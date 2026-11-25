@@ -54,6 +54,13 @@ const CONTROL_FIXER = 'fixer';
 /** The AI-spending rungs' controls, in rung order — the ONE list budget.js reads (Doctrine #4). */
 const AI_RUNG_CONTROLS = Object.freeze([CONTROL_SURGEON, CONTROL_FIXER]);
 
+/** The site-probe rotation: `cursor:claimedUntilMs:medianMs` (lib/medic/site-probes.js). */
+const CONTROL_SITE_CURSOR = 'site-cursor';
+/** The last site slice's summary, JSON (read by the coverage surface). */
+const CONTROL_SITE_LAST = 'site-last';
+/** The sweep's claim: the window bucket the last sweep took. */
+const CONTROL_SWEEP_BUCKET = 'sweep-bucket';
+
 /** Minimum gap between sweeps; the host tick fires more often than this. */
 const SWEEP_MIN_INTERVAL_MINUTES = 25;
 
@@ -91,19 +98,13 @@ async function recordCaseVerdict(sql, { caseId, status, reason, evidence, now = 
   `;
 }
 
+/** The named cases only: the site-probe rows (`site:...`) have readSiteBoard. */
 async function readBoard(sql) {
   const rows = await sql`
     SELECT case_id, status, reason, evidence_json, checked_at, red_since
-    FROM medic_board ORDER BY case_id
+    FROM medic_board WHERE case_id NOT LIKE 'site:%' ORDER BY case_id
   `;
-  return rows.map((r) => ({
-    caseId: r.case_id,
-    status: r.status,
-    reason: r.reason,
-    evidence: safeParse(r.evidence_json),
-    checkedAt: r.checked_at,
-    redSince: r.red_since,
-  }));
+  return rows.map(boardRow);
 }
 
 /** When the previous sweep started, or null on the first ever run. */
@@ -142,7 +143,7 @@ async function recordAction(sql, { runId, caseId, actionId, status, detail, now 
   `;
 }
 
-/** The last time an action ran for a case (any status) — cooldown input. */
+/** The last time an action ran for a case with status 'done' — cooldown input. */
 async function lastActionAt(sql, { caseId, actionId }) {
   const rows = await sql`
     SELECT created_at FROM medic_actions
@@ -193,6 +194,76 @@ function fixerEnabled(sql) {
   return aiRungEnabled(sql, CONTROL_FIXER);
 }
 
+/** One controls row, or null when absent. */
+async function readControl(sql, key) {
+  const rows = await sql`SELECT value FROM medic_controls WHERE key = ${key} LIMIT 1`;
+  return rows.length > 0 ? rows[0].value : null;
+}
+
+/** Unconditional write of one controls row (a value only this process owns). */
+async function writeControl(sql, key, value, now = new Date()) {
+  await sql`
+    INSERT INTO medic_controls (key, value, updated_at) VALUES (${key}, ${value}, ${now})
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
+  `;
+}
+
+/**
+ * Compare-and-set in ONE statement: the row becomes `next` only if it still
+ * holds `expected` (null: the row must be absent). Two processes that read the
+ * same value race on this write and exactly one wins; the loser gets false.
+ */
+async function casControl(sql, key, expected, next, now = new Date()) {
+  const rows = await sql`
+    INSERT INTO medic_controls (key, value, updated_at) VALUES (${key}, ${next}, ${now})
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
+    WHERE medic_controls.value = ${expected}
+    RETURNING key
+  `;
+  return rows.length > 0;
+}
+
+/**
+ * Site-probe verdicts, one multi-row upsert (the tick has seconds, not one
+ * round trip per entry). Same rule as recordCaseVerdict: red_since survives
+ * consecutive fails and a pass or not_checked clears it.
+ */
+async function recordSiteVerdicts(sql, rows, now = new Date()) {
+  if (rows.length === 0) return;
+  for (const r of rows) {
+    if (!CASE_STATUSES.includes(r.status)) throw new Error(`unknown case status: ${r.status}`);
+  }
+  const at = now.toISOString();
+  await sql`
+    INSERT INTO medic_board (case_id, status, reason, evidence_json, checked_at, red_since)
+    SELECT * FROM unnest(
+      ${rows.map((r) => r.caseId)}::text[], ${rows.map((r) => r.status)}::text[], ${rows.map((r) => r.reason || '')}::text[],
+      ${rows.map((r) => JSON.stringify(r.evidence === undefined ? null : r.evidence))}::text[],
+      ${rows.map(() => at)}::timestamptz[], ${rows.map((r) => (r.status === 'fail' ? at : null))}::timestamptz[]
+    )
+    ON CONFLICT (case_id) DO UPDATE SET
+      status = EXCLUDED.status, reason = EXCLUDED.reason, evidence_json = EXCLUDED.evidence_json,
+      checked_at = EXCLUDED.checked_at,
+      red_since = CASE WHEN EXCLUDED.status = 'fail' THEN COALESCE(medic_board.red_since, EXCLUDED.checked_at) ELSE NULL END
+  `;
+}
+
+/** The site-probe rows only (case_id `site:...`). */
+async function readSiteBoard(sql) {
+  const rows = await sql`
+    SELECT case_id, status, reason, evidence_json, checked_at, red_since
+    FROM medic_board WHERE case_id LIKE 'site:%' ORDER BY case_id
+  `;
+  return rows.map(boardRow);
+}
+
+function boardRow(r) {
+  return {
+    caseId: r.case_id, status: r.status, reason: r.reason, evidence: safeParse(r.evidence_json),
+    checkedAt: r.checked_at, redSince: r.red_since,
+  };
+}
+
 function safeParse(text) {
   if (text === null || text === undefined) return null;
   try {
@@ -208,6 +279,9 @@ module.exports = {
   CONTROL_AUTOPILOT,
   CONTROL_SURGEON,
   CONTROL_FIXER,
+  CONTROL_SITE_CURSOR,
+  CONTROL_SITE_LAST,
+  CONTROL_SWEEP_BUCKET,
   AI_RUNG_CONTROLS,
   SWEEP_MIN_INTERVAL_MINUTES,
   ESCALATE_COOLDOWN_HOURS,
@@ -223,4 +297,9 @@ module.exports = {
   aiRungEnabled,
   surgeonEnabled,
   fixerEnabled,
+  readControl,
+  writeControl,
+  casControl,
+  recordSiteVerdicts,
+  readSiteBoard,
 };

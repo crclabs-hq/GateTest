@@ -15,6 +15,7 @@
     "reliability-corpus/**",
     "config/retired-names.json",
     "config/merjax-rename.json",
+    "website/app/data/site-inventory.json",
     "**/package-lock.json"
   ]
 }

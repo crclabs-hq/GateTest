@@ -46,7 +46,22 @@ function blankComments(text) {
 
 // A string literal or quoted "identifier" that BEGINS with a destructive statement is that statement
 // (an `EXECUTE '...'` body, a migration language's `execute("...")` in a .sql file), not data or a name.
-const EMBEDDED_STATEMENT_RE = /^(?:drop\s+table|truncate)\b/i; // anchored, whitespace runs of any length: no character cap
+// A TRUNCATE statement names a table, so the bare word (`'TRUNCATE'`, `IF TG_OP = 'TRUNCATE'`) is a value, not a statement.
+// A string that ends right after the keyword and a space (`'TRUNCATE ' || tbl`) is a concatenated prefix: a statement.
+const EMBEDDED_STATEMENT_RE = /^(?:drop\s+table\b|truncate\s+(?:(?:table|only)\s+)*(?:[A-Za-z_"`[%]|$))/i; // anchored, whitespace runs of any length: no character cap
+
+/** Is the string about to be read a message or a compared value (`RAISE ... '...'`, `x = '...'`, `USING MESSAGE = '...'`), never executed? */
+function stringIsData(out) {
+  const prev = out[out.length - 1];
+  const before = out[out.length - 2];
+  // `:=` assigns (the string is then run by EXECUTE) and `=>` names an argument; neither compares.
+  const assigns = before && before.t === 'p' && ((prev.v === '=' && before.v === ':') || (prev.v === '>' && before.v === '='));
+  if (prev && prev.t === 'p' && !assigns && (prev.v === '=' || prev.v === '<' || prev.v === '>' || prev.v === '!')) return true;
+  for (let k = out.length - 1; k >= 0 && !(out[k].t === 'p' && out[k].v === ';'); k -= 1) {
+    if (out[k].t === 'w' && out[k].u === 'RAISE') return true; // the format string of a RAISE is text for a person
+  }
+  return false;
+}
 
 // The dialect of a file is unknown, so it is read under every reading that matters and the destructive
 // statements found are UNIONED: a false alarm is better than a false quiet.
@@ -113,7 +128,8 @@ function tokenize(text, reading = READINGS[0]) {
       // A Python """...""" reads as doubled quotes: skip any run of leading quotes and spaces (no length cap: a statement
       // behind 100 spaces is still a statement, never data).
       const lead = /^[\s"'`]*/.exec(body)[0].length;
-      if (ch !== '`' && EMBEDDED_STATEMENT_RE.test(body.slice(lead)) && (ch === "'" || /\s/.test(body))) {
+      if (ch !== '`' && EMBEDDED_STATEMENT_RE.test(body.slice(lead)) && (ch === "'" || /\s/.test(body))
+          && !stringIsData(out)) {
         push('p', ';');
         embedEnd = end;
         i += 1;
