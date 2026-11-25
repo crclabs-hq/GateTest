@@ -625,6 +625,8 @@ const STATE_CREATING_RE = /(?<![A-Za-z])(?:build|tests?|deploy|install|migrate|p
  * warning (wp-graphql `wp plugin activate x 2>/dev/null || true`, 2026-11-25).
  */
 const BLOCKING_WORK_RE = /(?<![A-Za-z])(?:build|tests?|deploy|install|migrate|publish|release|apply|push|compile|bundle|make|cargo|pytest|jest|vitest|mvn|gradle|pg_dump|mysqldump|rsync|scp|cp|mv|tar|dd|exec)(?![A-Za-z])|git\s+(?:clone|pull|fetch|checkout|reset)\b|systemctl\s+(?:re)?start\b/;
+/** The command without wp-env container names (`tests-cli`, `tests-wordpress`): they are not test runs. */
+const workWords = (cmd) => cmd.replace(/\btests?-(?:cli|wordpress|mysql|db)\b/g, ' ');
 /** `command -v tool >/dev/null && tool args || true`: use the tool when it is installed. */
 const OPTIONAL_TOOL_RE = /^\s*(?:-\s+)?(?:run:\s*)?(?:command\s+-v|which|type(?:\s+-[Pp])?)\s+(["']?)([\w./-]+)\1\s*(?:&>\s*\/dev\/null|>\s*\/dev\/null(?:\s+2>&1)?|2>\s*\/dev\/null)?\s*&&\s*["']?\$?\{?\2\b/;
 /** A read-only dump of a log or file: the thing a failure path prints before it exits. */
@@ -902,7 +904,7 @@ class BashSafetyModule extends BaseModule {
         const housekeeping = (inspected || tested || bestEffort || metadataOnly || teardown || notifyOnly || selfReporting)
           ? null : this._housekeepingReason(rawLine, this._continuedCommand(lines, idx), trapLines.has(idx), tempVars);
         // devnull-swallow is warning-grade except after build/test/deploy/install/copy work.
-        const baseSeverity = rule.code === 'devnull-swallow' && BLOCKING_WORK_RE.test(this._continuedCommand(lines, idx)) ? 'error' : rule.severity;
+        const baseSeverity = rule.code === 'devnull-swallow' && BLOCKING_WORK_RE.test(workWords(this._continuedCommand(lines, idx))) ? 'error' : rule.severity;
         const downgraded = inspected || tested || bestEffort || metadataOnly || teardown || notifyOnly || selfReporting || housekeeping !== null;
         result.addCheck(`bash-safety:${rule.code}:${rel}:${lineNum}`, false, {
           severity: downgraded ? 'warning' : baseSeverity,
@@ -1043,8 +1045,8 @@ class BashSafetyModule extends BaseModule {
   _quietSwallow(lines, idx, codeLine, cleanupLines) {
     const cont = this._continuedCommand(lines, idx);
     if (OPTIONAL_TOOL_RE.test(cont)) return true;
-    if (TEARDOWN_VERB_RE.test(cont) && !STATE_CREATING_RE.test(cont)) return true;
-    if (cleanupLines.has(idx) && !STATE_CREATING_RE.test(cont)) return true;
+    if (TEARDOWN_VERB_RE.test(cont) && !STATE_CREATING_RE.test(workWords(cont))) return true;
+    if (cleanupLines.has(idx) && !STATE_CREATING_RE.test(workWords(cont))) return true;
     if (DIAGNOSTIC_DUMP_RE.test(cont) && />&2\b/.test(cont) && this._failsNext(lines, idx)) return true;
     const head = guardedCommandHead(cont);
     return head !== null && this._countsFailures(lines, head);

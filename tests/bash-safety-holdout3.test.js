@@ -66,6 +66,10 @@ describe('bash-safety holdout 3: devnull-swallow is warning-grade', () => {
     assert.deepEqual(await findings(sh('npm run wp-env run "$ENV" -- wp plugin deactivate wp-graphql-ide 2>/dev/null || true')), []);
     assert.deepEqual(await findings(sh('npm run wp-env run "$ENV" -- wp post delete 1 --force 2>/dev/null || true')), []);
   });
+  it('QUIET: the wp-env container name tests-cli is not a test run (install-acf.sh:321)', async () => {
+    assert.deepEqual(await findings(sh('npm run --prefix ../.. wp-env run tests-cli -- wp plugin deactivate acf-extended --allow-root 2>/dev/null || true')), []);
+    assert.deepEqual(await findings(sh('npm run wp-env run tests-cli -- wp plugin activate x 2>/dev/null || true')), ['devnull-swallow/warning']);
+  });
   it('WARNING, not an error: wp plugin activate (bin/setup-wp-env.sh:20)', async () => {
     assert.deepEqual(await findings(sh('npm run wp-env run "$ENV" -- wp plugin activate wp-graphql 2>/dev/null || true')), ['devnull-swallow/warning']);
   });
