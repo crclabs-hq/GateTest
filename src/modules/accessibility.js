@@ -340,7 +340,12 @@ function sweep(defs, positions, visit) {
   const stack = [];
   let d = 0;
   for (const p of positions) {
-    while (d < defs.length && defs[d].start <= p.at) stack.push(defs[d++]);
+    while (d < defs.length && defs[d].start <= p.at) {
+      // A def that ended before this one starts is a sibling, not an ancestor: drop it first, or it
+      // would sit under the new top and be read as an enclosing function (Rail.tsx: `measure` beside `onScroll`).
+      while (stack.length && stack[stack.length - 1].end <= defs[d].start) stack.pop();
+      stack.push(defs[d++]);
+    }
     while (stack.length && stack[stack.length - 1].end <= p.at) stack.pop();
     visit(p, stack);
   }

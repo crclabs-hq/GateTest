@@ -78,4 +78,10 @@ describe('a11y:reduced-motion-js cost is linear in file size', () => {
       assert.ok(t8 < t1 * 24, `${name}: 8x input took ${(t8 / t1).toFixed(1)}x the CPU time (limit 24x)`);
     });
   }
+  it('quiet: scroll throttle, a sibling function declared before the scheduler (website Rail.tsx)', () => {
+    assert.equal(fired('function Rail(){ let raf = 0; const measure = () => { raf = 0; setActive(1); }; const onScroll = () => { if (!raf) raf = requestAnimationFrame(measure); }; measure(); window.addEventListener("scroll", onScroll); }'), false);
+  });
+  it('fires: a real loop declared after an unrelated sibling (control for the throttle case above)', () => {
+    assert.equal(fired('function Rail(){ const measure = () => { setActive(1); }; const tick = () => { measure(); raf = requestAnimationFrame(tick); }; tick(); }'), true);
+  });
 });
