@@ -49,6 +49,7 @@
 	header {
 		-Server
 		-X-Powered-By
+		-Via
 	}
 	# The largest legitimate body is a git-host webhook payload (25 MB cap).
 	request_body {
@@ -63,6 +64,10 @@
 	reverse_proxy 127.0.0.1:3000 {
 		lb_try_duration 20s
 		lb_try_interval 500ms
+		# reverse_proxy adds `Via: 1.1 Caddy` to the response it proxies, so it is
+		# removed here, where it is added (header_down), as well as above.
+		header_down -Via
+		header_down -Server
 	}
 }
 

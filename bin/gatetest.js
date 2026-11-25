@@ -36,7 +36,7 @@ const { crawlReportPaths, crawlExitCode, crawlResultLabel, buildCrawlFindings, c
 const { createConvergenceGuard, REASONS: CONVERGENCE_REASONS } = require('../src/core/convergence-guard');
 const { resolveReportDir, resolveMemoryRoot, ENV_REPORT_DIR, ENV_NO_ARTIFACTS, DEFAULT_REPORT_DIR, DEFAULT_ROOT_DIR } = require('../src/core/report-paths');
 const { isValidIsoDate } = require('../src/core/onboarding-mode');
-const { CI_HOST_IDS } = require('../src/core/ci-templates');
+const { CI_HOST_IDS, CI_HOST_ALIASES } = require('../src/core/ci-templates');
 const { DEFAULT_CONFIG, unknownNameError } = require('../src/core/config');
 const { moduleLoadFailureError, MODULE_LOAD_FAILED } = require('../src/core/registry');
 
@@ -389,7 +389,7 @@ const HELP = `
                        GITHUB_ACTIONS env var is set, so CI workflows
                        get this for free. Pass explicitly to force it
                        on outside Actions (e.g. local debugging).
-    --ci-init <type>   Generate CI config: ${CI_HOST_IDS.join(', ')}.
+    --ci-init <type>   Generate CI config: ${CI_HOST_IDS.join(', ')} (also accepted: ${Object.keys(CI_HOST_ALIASES).join(', ')}).
                        Never overwrites a different existing file.
     --project <path>   Set project root (default: cwd)
     --report-dir <path>
@@ -680,7 +680,7 @@ async function main() {
     process.exit(code || 0);
   }
   if (first === 'fix') {
-    if (require('../src/core/offline').isOffline()) {
+    if (require('../src/core/offline').isOffline() || rawArgs.includes('--offline')) {
       console.error('[GateTest] offline mode: `gatetest fix` needs the AI provider API. Unset GATETEST_OFFLINE to use it.');
       process.exit(2);
     }
@@ -691,6 +691,15 @@ async function main() {
     requireProjectDir(projectRoot);
     const code = await runFixApply(rawArgs.slice(1), projectRoot);
     process.exit(code || 0);
+  }
+  // A bare first word that is not a subcommand (`gatetest doctor`) used to be
+  // warned about and then ignored, and a full scan started. Refuse it: exit 2.
+  if (first && !first.startsWith('-') && first !== 'scan' && !KNOWN_SUBCOMMANDS.has(first)) {
+    const asFlag = `--${first}`;
+    const known = require('../src/core/cli-args').suggestFlag(asFlag);
+    console.error(`[GateTest] Error: unknown command "${first}".${known ? ` Did you mean "${known}"?` : ''} Nothing was scanned.`);
+    console.error('[GateTest] Run "gatetest --help" for the full option list.');
+    process.exit(2);
   }
   // 'scan' is an explicit alias for the default behavior. Consume it.
   const effectiveArgv = first === 'scan' ? rawArgs.slice(1) : rawArgs;
