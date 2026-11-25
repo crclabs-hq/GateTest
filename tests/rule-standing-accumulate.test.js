@@ -93,6 +93,22 @@ describe('accumulation across judged files', () => {
     assert.equal(row(l).held.evidence.n, 5);
     assert.match(row(l).held.reason, /n=5 of the 20/);
   });
+  it('an FP from a file that did not opt the rule in still drags the finding down, in either file order', () => {
+    const real = rows(0, 30);
+    const fps = real.map((v) => ({ ...v, verdict: 'false-positive' }));
+    for (const [da, db] of [['2026-11-21', '2026-11-22'], ['2026-11-22', '2026-11-21']]) {
+      const l = ledger([mk('a', da, [RULE], real), mk('b', db, [], fps)]);
+      assert.equal(row(l).tp, 0);
+      assert.equal(row(l).fp, 30);
+      assert.deepEqual(l.judgedConflicts, [{ rule: RULE, n: 30 }]);
+    }
+  });
+  it('control: a non-applier that agrees (real) adds no n beyond the applier\'s own findings', () => {
+    const l = ledger([mk('a', '2026-11-21', [RULE], rows(0, 25)), mk('b', '2026-11-22', [], [...rows(0, 25), ...rows(500, 40)])]);
+    assert.equal(row(l).tp, 25);
+    assert.equal(row(l).fp, 0);
+    assert.equal(l.judgedConflicts, undefined);
+  });
   it('control: the same 25 findings count when both files opt the rule in', () => {
     const l = ledger([mk('a', '2026-11-21', [RULE], rows(0, 5)), mk('b', '2026-11-22', [RULE], rows(100, 20))]);
     assert.equal(row(l).tp, 25);

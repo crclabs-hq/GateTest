@@ -342,15 +342,23 @@ function resolveFinding(members) {
   return { cls, conflict: members.some((m) => m.cls === 'fp') && members.some((m) => m.cls === 'real' || m.cls === 'acceptable') };
 }
 
-/** One finding per cluster among `rows`, resolved; `last` is the latest source that judged it. */
-function resolveRows(rows, rootOf) {
+/**
+ * One finding per cluster among ALL of a rule's rows, resolved over every judgement in it
+ * (an FP or unsure from any file, opted in or not, drags the finding down). `counts(members)`
+ * says whether the cluster is evidence at all; `last` is the latest source that judged it
+ * among those `credit(members)` returns.
+ */
+function resolveRows(rows, rootOf, counts, credit) {
   const groups = new Map();
   for (const r of rows) {
     const root = rootOf(r.index);
     if (!groups.has(root)) groups.set(root, []);
     groups.get(root).push(r);
   }
-  return [...groups.values()].map((members) => ({ ...resolveFinding(members), last: members[members.length - 1].src, module: members.find((m) => m.module)?.module || null }));
+  return [...groups.values()].filter(counts).map((members) => {
+    const credited = credit(members);
+    return { ...resolveFinding(members), last: credited[credited.length - 1].src, module: members.find((m) => m.module)?.module || null };
+  });
 }
 
 /**
@@ -363,8 +371,10 @@ function resolveRows(rows, rootOf) {
  *  - Conflicts: conservative. Any false-positive judgement makes the finding one; else any
  *    unsure makes it unsure; a true positive stands only when every judgement is true. A
  *    real/false-positive disagreement is returned as a conflict.
- *  - Opt-in: only verdicts from sources whose OWN `apply` lists the rule count toward it, and
- *    its standing moves only when that deduplicated total reaches MIN_JUDGED. A protected
+ *  - Opt-in: a finding counts toward a rule only if a source whose OWN `apply` lists the rule
+ *    judged it; its verdict is still resolved over every judgement of it, opted in or not, so a
+ *    false positive from any file drags it down. The rule's standing moves only when that
+ *    deduplicated total reaches MIN_JUDGED. A protected
  *    family takes evidence from every source (its floor holds, so evidence cannot demote it).
  *    Every other judged rule is recorded with its counts and `held`.
  *  - Order: sources are processed in (judgedOn, id) order, so the result does not
@@ -394,8 +404,11 @@ function applyJudgedSources(sources, get) {
     if (!appliers.size && (!STABLE_RULE_ID.test(rule) || /\d{4,}/.test(rule))) { skipped.push(rule); continue; }
     const module = (all.find((r) => r.module) || {}).module || null;
     const protectedRule = protectedFamilyFor({ module, rule });
-    const counted = appliers.size && !protectedRule ? all.filter((r) => appliers.has(r.src)) : all;
-    const findings = resolveRows(counted, rootOf);
+    // A finding is evidence for the rule only if an opted-in source judged it (or the rule is protected, or
+    // nobody opted in and the counts are informational); its verdict is resolved over EVERY judgement of it.
+    const mine = (members) => members.filter((m) => appliers.has(m.src));
+    const gated = appliers.size && !protectedRule;
+    const findings = resolveRows(all, rootOf, (members) => !gated || mine(members).length > 0, (members) => (gated ? mine(members) : members));
     const tally = { real: 0, acceptable: 0, fp: 0, unsure: 0 };
     for (const f of findings) tally[f.cls] += 1;
     const nConflicts = findings.filter((f) => f.conflict).length;
@@ -405,8 +418,8 @@ function applyJudgedSources(sources, get) {
     const against = tally.fp + tally.unsure;
     e.judged = e.judged || [];
     for (const src of srcs) {
-      const mine = findings.filter((f) => f.last === src);
-      if (mine.length) e.judged.push({ source: src.id, judgedOn: (src.source || {}).judgedOn, n: mine.length, real: mine.filter((f) => f.cls === 'real').length, acceptable: mine.filter((f) => f.cls === 'acceptable').length, falsePositive: mine.filter((f) => f.cls === 'fp').length, ...(tally.unsure ? { unsure: mine.filter((f) => f.cls === 'unsure').length } : {}) });
+      const mineF = findings.filter((f) => f.last === src);
+      if (mineF.length) e.judged.push({ source: src.id, judgedOn: (src.source || {}).judgedOn, n: mineF.length, real: mineF.filter((f) => f.cls === 'real').length, acceptable: mineF.filter((f) => f.cls === 'acceptable').length, falsePositive: mineF.filter((f) => f.cls === 'fp').length, ...(tally.unsure ? { unsure: mineF.filter((f) => f.cls === 'unsure').length } : {}) });
     }
     if ((appliers.size && n >= MIN_JUDGED) || protectedRule) {
       e.tp += tally.real + tally.acceptable;
