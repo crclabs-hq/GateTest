@@ -628,7 +628,7 @@ const BLOCKING_WORK_RE = /(?<![A-Za-z])(?:build|tests?|deploy|install|migrate|pu
 /** The command without wp-env container names (`tests-cli`, `tests-wordpress`): they are not test runs. */
 const workWords = (cmd) => cmd.replace(/\btests?-(?:cli|wordpress|mysql|db)\b/g, ' ');
 /** `command -v tool >/dev/null && tool args || true`: use the tool when it is installed. */
-const OPTIONAL_TOOL_RE = /^\s*(?:-\s+)?(?:run:\s*)?(?:command\s+-v|which|type(?:\s+-[Pp])?)\s+(["']?)([\w./-]+)\1\s*(?:&>\s*\/dev\/null|>\s*\/dev\/null(?:\s+2>&1)?|2>\s*\/dev\/null)?\s*&&\s*["']?\$?\{?\2\b(?:[^&;|]|2>&1|&>)*(?:\|\|\s*true\s*)?$/;
+const OPTIONAL_TOOL_RE = /^\s*(?:-\s+)?(?:run:\s*)?(?:command\s+-v|which|type(?:\s+-[Pp])?)\s+(["']?)([\w./-]+)\1\s*(?:&>\s*\/dev\/null|>\s*\/dev\/null(?:\s+2>&1)?|2>\s*\/dev\/null)?\s*&&\s*["']?\$?\{?\2\b[^&;|]*(?:&>[^&;|]*)?(?:\|\|\s*true\s*)?$/;
 /** A read-only dump of a log or file: the thing a failure path prints before it exits. */
 const DIAGNOSTIC_DUMP_RE = /^\s*(?:-\s+)?(?:run:\s*)?(?:(?:cat|tail|head|journalctl|dmesg)\b|(?:"[^"]*"|\S+)\s+(?:container\s+|compose\s+)?logs\b)/;
 /** Functions whose whole job is teardown: their body is cleanup scope. */
