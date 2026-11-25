@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const NPlusOneModule = require('../src/modules/n-plus-one');
-const { cpuClock } = require('./helpers/bounded-work');
+const { assertNotSuperlinear } = require('./helpers/bounded-work');
 
 async function run(body, file = 'src/x.ts') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-n1-holdout-'));
@@ -226,44 +226,56 @@ describe('nPlusOne holdout — unknown means per-item (second review)', () => {
   });
 });
 
+// Growth, not an absolute ceiling (merge-train preview: a 1000 ms CPU bound took 1465 ms on a loaded runner). `build(n)` returns the
+// source at scale n (about a quarter of the old 1 MB cases, so the file stays far under its timeout); the work at 4x the scale must cost under 4^1.5 (8x; linear is 4x, a quadratic read 16x). The 10 s guard is a hang guard.
+const HANG_GUARD_MS = 10000;
+const grows = async (label, big, build) => {
+  const m = await assertNotSuperlinear(assert, label, (n) => { const code = build(n); return () => run(code); }, { sizes: [Math.max(2, Math.round(big / 16)), Math.round(big / 4)], maxEscalation: 1 });
+  assert.ok(m.tLarge < HANG_GUARD_MS, `${label} took ${m.tLarge.toFixed(0)} ms of CPU`);
+};
+
 describe('nPlusOne holdout — speed (Doctrine 14): per-loop analysis is computed once', () => {
-  const timed = async (code) => {
-    // CPU time of the calling thread (the one shared clock, tests/helpers/bounded-work.js): a loaded machine does not inflate it.
-    const t = cpuClock();
-    await run(code);
-    return cpuClock() - t;
-  };
   const q = 'await prisma.user.findUnique({ where: { id: x.id } });\n';
-  it('160 loops, each with 90 chained assignments and 90 queries (about 1 MB) in under 1 s', async () => {
-    let code = 'export async function f(rows){\n';
-    for (let l = 0; l < 160; l += 1) {
-      code += 'for (const x of rows) {\nlet a0 = x.id;\n';
-      for (let i = 1; i <= 90; i += 1) code += `let a${i} = a${i - 1};\n`;
-      for (let i = 0; i < 90; i += 1) code += `await prisma.user.findUnique({ where: { id: a${i} } });\n`;
-      code += '}\n';
-    }
-    assert.ok(await timed(`${code}}\n`) < 1000);
+  it('160 loops, each with 90 chained assignments and 90 queries (about 1 MB) grow linearly', async () => {
+    await grows('160 loops of chained assignments', 160, (n) => {
+      let code = 'export async function f(rows){\n';
+      for (let l = 0; l < n; l += 1) {
+        code += 'for (const x of rows) {\nlet a0 = x.id;\n';
+        for (let i = 1; i <= 90; i += 1) code += `let a${i} = a${i - 1};\n`;
+        for (let i = 0; i < 90; i += 1) code += `await prisma.user.findUnique({ where: { id: a${i} } });\n`;
+        code += '}\n';
+      }
+      return `${code}}\n`;
+    });
   });
   it('the same weight in while loops with iterators, deep nesting, one loop with 400 queries, 300 loops', async () => {
-    let w = 'export async function f(it){\n';
-    for (let l = 0; l < 160; l += 1) {
-      w += `let r${l};\nwhile ((r${l} = it.next().value)) {\nlet a0 = r${l}.id;\n`;
-      for (let i = 1; i <= 90; i += 1) w += `a0 = a${i - 1 > 0 ? i - 1 : 0} ;\nlet a${i} = a0;\n`;
-      for (let i = 0; i < 90; i += 1) w += `await prisma.user.findUnique({ where: { id: a${i} } });\n`;
-      w += '}\n';
-    }
-    assert.ok(await timed(`${w}}\n`) < 1500);
-    let nest = 'export async function f(y){\n';
-    for (let i = 0; i < 120; i += 1) nest += `for (const x${i} of y) {\n`;
-    nest += q.replace('x.id', 'x1.id');
-    for (let i = 0; i < 120; i += 1) nest += '}\n';
-    assert.ok(await timed(`${nest}}\n`) < 1000);
-    let many = 'export async function f(){\nlet i = 0;\nwhile (true) {\n';
-    for (let i = 0; i < 400; i += 1) many += q.replace('x.id', `x${i}.id`);
-    assert.ok(await timed(`${many}}\n}\n`) < 1000);
-    let loops = 'export async function f(){\n';
-    for (let i = 0; i < 300; i += 1) loops += `while (it${i}.next()) {\nconst v${i} = it${i}.next().value;\n${q}}\n`;
-    assert.ok(await timed(`${loops}}\n`) < 1000);
+    await grows('while loops with iterators', 160, (n) => {
+      let w = 'export async function f(it){\n';
+      for (let l = 0; l < n; l += 1) {
+        w += `let r${l};\nwhile ((r${l} = it.next().value)) {\nlet a0 = r${l}.id;\n`;
+        for (let i = 1; i <= 90; i += 1) w += `a0 = a${i - 1 > 0 ? i - 1 : 0} ;\nlet a${i} = a0;\n`;
+        for (let i = 0; i < 90; i += 1) w += `await prisma.user.findUnique({ where: { id: a${i} } });\n`;
+        w += '}\n';
+      }
+      return `${w}}\n`;
+    });
+    await grows('120 nested loops', 120, (n) => {
+      let nest = 'export async function f(y){\n';
+      for (let i = 0; i < n; i += 1) nest += `for (const x${i} of y) {\n`;
+      nest += q.replace('x.id', 'x1.id');
+      for (let i = 0; i < n; i += 1) nest += '}\n';
+      return `${nest}}\n`;
+    });
+    await grows('one loop with 400 queries', 400, (n) => {
+      let many = 'export async function f(){\nlet i = 0;\nwhile (true) {\n';
+      for (let i = 0; i < n; i += 1) many += q.replace('x.id', `x${i}.id`);
+      return `${many}}\n}\n`;
+    });
+    await grows('300 loops', 300, (n) => {
+      let loops = 'export async function f(){\n';
+      for (let i = 0; i < n; i += 1) loops += `while (it${i}.next()) {\nconst v${i} = it${i}.next().value;\n${q}}\n`;
+      return `${loops}}\n`;
+    });
   });
 });
 
@@ -412,34 +424,41 @@ describe('nPlusOne holdout — class 6: a handler in an offline directory is a h
 });
 
 describe('nPlusOne holdout — speed of the new mechanisms (each about 1 MB)', () => {
-  const timed = async (code) => { const t = cpuClock(); await run(code); return cpuClock() - t; };
   it('member chains, bare-name calls and unclosed brackets in 100 loops of 190 lines stay linear', async () => {
-    let chains = 'export async function f(x){\n';
-    for (let l = 0; l < 100; l += 1) {
-      chains += 'let skip = 0;\nwhile (true) {\n';
-      for (let i = 0; i < 100; i += 1) chains += `a${i}.b.c[${i}].d = x.y.z${i}; s${i}.push(x${i}); o.m${i}(a${i});\n`;
-      chains += 'await prisma.t.findMany({ where: { id: a1.b }, take: 50, skip });\nskip += 50;\n}\n';
-    }
-    assert.ok(await timed(`${chains}}\n`) < 1000);
-    let open = 'export async function f(x){\n';
-    for (let l = 0; l < 80; l += 1) {
-      open += 'while (true) {\n';
-      for (let i = 0; i < 190; i += 1) open += `q${i} = ${'x['.repeat(25)}0;\n`;
-      open += 'await prisma.t.findMany({ where: { id: q1 }, take: 50, skip });\nskip += 50;\n}\n';
-    }
-    assert.ok(await timed(`${open}}\n`) < 1000);
+    await grows('member chains', 100, (n) => {
+      let chains = 'export async function f(x){\n';
+      for (let l = 0; l < n; l += 1) {
+        chains += 'let skip = 0;\nwhile (true) {\n';
+        for (let i = 0; i < 100; i += 1) chains += `a${i}.b.c[${i}].d = x.y.z${i}; s${i}.push(x${i}); o.m${i}(a${i});\n`;
+        chains += 'await prisma.t.findMany({ where: { id: a1.b }, take: 50, skip });\nskip += 50;\n}\n';
+      }
+      return `${chains}}\n`;
+    });
+    await grows('unclosed brackets', 80, (n) => {
+      let open = 'export async function f(x){\n';
+      for (let l = 0; l < n; l += 1) {
+        open += 'while (true) {\n';
+        for (let i = 0; i < 190; i += 1) open += `q${i} = ${'x['.repeat(25)}0;\n`;
+        open += 'await prisma.t.findMany({ where: { id: q1 }, take: 50, skip });\nskip += 50;\n}\n';
+      }
+      return `${open}}\n`;
+    });
   });
   it('a module with 22000 `let` declarations and a paging loop; 130 loops of 190 nested calls', async () => {
-    let mods = '';
-    for (let i = 0; i < 22000; i += 1) mods += `let m${i}a = 0, m${i}b = [1, 2], m${i}c;\n`;
-    assert.ok(await timed(`${mods}export async function f(){\n  let skip = 0;\n  while (true) {\n    const rows = await prisma.t.findMany({ where: { id: m1a }, take: 50, skip });\n    skip += 50;\n    if (!rows.length) break;\n  }\n}\n`) < 1000);
-    let nest = 'export async function f(x){\n';
-    for (let l = 0; l < 50; l += 1) {
-      nest += 'while (true) {\n';
-      for (let i = 0; i < 190; i += 1) nest += `const q${i} = ${'g('.repeat(20)}x${')'.repeat(20)};\n`;
-      nest += 'await prisma.t.findMany({ where: { id: q1 }, take: 50, skip });\nskip += 50;\n}\n';
-    }
-    assert.ok(await timed(`${nest}}\n`) < 1000);
+    await grows('22000 let declarations', 22000, (n) => {
+      let mods = '';
+      for (let i = 0; i < n; i += 1) mods += `let m${i}a = 0, m${i}b = [1, 2], m${i}c;\n`;
+      return `${mods}export async function f(){\n  let skip = 0;\n  while (true) {\n    const rows = await prisma.t.findMany({ where: { id: m1a }, take: 50, skip });\n    skip += 50;\n    if (!rows.length) break;\n  }\n}\n`;
+    });
+    await grows('50 loops of 190 nested calls', 50, (n) => {
+      let nest = 'export async function f(x){\n';
+      for (let l = 0; l < n; l += 1) {
+        nest += 'while (true) {\n';
+        for (let i = 0; i < 190; i += 1) nest += `const q${i} = ${'g('.repeat(20)}x${')'.repeat(20)};\n`;
+        nest += 'await prisma.t.findMany({ where: { id: q1 }, take: 50, skip });\nskip += 50;\n}\n';
+      }
+      return `${nest}}\n`;
+    });
   });
 });
 
@@ -462,13 +481,16 @@ describe('nPlusOne holdout — file-wide: a name the loop reads is invariant onl
     await q('class A {\n  async f(userId) {\n    let skip = 0;\n    while (true) {\n      const rows = await prisma.t.findMany({ where: { userId }, take: 50, skip });\n      skip += 50;\n      if (!rows.length) break;\n    }\n  }\n}\n');
     await q('const CFG = { a: 1 };\nexport async function f() {\n  let skip = 0;\n  while (true) {\n    const rows = await prisma.t.findMany({ where: { a: CFG.a }, take: 50, skip });\n    skip += 50;\n    if (!rows.length) break;\n  }\n}\n');
   });
-  it('speed: the index is built once per file (2000 loops, and a 1 MB file of declarations), under 1 s', async () => {
-    const timed = async (code) => { const t = cpuClock(); await run(code); return cpuClock() - t; };
-    let loops = 'let skip = 0;\nexport async function f(){\n';
-    for (let i = 0; i < 2000; i += 1) loops += `{ let skip${i} = 0; while (true) {\nconst rows = await prisma.t.findMany({ take: 50, skip: skip${i} }); skip${i} += 50; if (!rows.length) break; } }\n`;
-    assert.ok(await timed(`${loops}}\n`) < 1000);
-    let decls = '';
-    for (let i = 0; i < 20000; i += 1) decls += `let m${i}a = 0, m${i}b = [1, 2], m${i}c = { a: 1 };\n`;
-    assert.ok(await timed(`${decls}export async function f(){ let skip = 0; while (true) { const r = await prisma.t.findMany({ where: { id: m1a }, take: 50, skip }); skip += 50; if (!r.length) break; } }\n`) < 1000);
+  it('speed: the index is built once per file (2000 loops, and a 1 MB file of declarations) grows linearly', async () => {
+    await grows('2000 loops', 2000, (n) => {
+      let loops = 'let skip = 0;\nexport async function f(){\n';
+      for (let i = 0; i < n; i += 1) loops += `{ let skip${i} = 0; while (true) {\nconst rows = await prisma.t.findMany({ take: 50, skip: skip${i} }); skip${i} += 50; if (!rows.length) break; } }\n`;
+      return `${loops}}\n`;
+    });
+    await grows('20000 declarations', 20000, (n) => {
+      let decls = '';
+      for (let i = 0; i < n; i += 1) decls += `let m${i}a = 0, m${i}b = [1, 2], m${i}c = { a: 1 };\n`;
+      return `${decls}export async function f(){ let skip = 0; while (true) { const r = await prisma.t.findMany({ where: { id: m1a }, take: 50, skip }); skip += 50; if (!r.length) break; } }\n`;
+    });
   });
 });
