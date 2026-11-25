@@ -80,6 +80,7 @@ const IMPORTANT = [
 
 // Purely optional integrations.
 const OPTIONAL = [
+  "GATETEST_APP_TRUST", "GATETEST_APP_TRUSTED_REPOS", "GATETEST_APP_GIT_BASE",
   "GATETEST_CONSOLE",
   "SLACK_WEBHOOK_URL",
   "GATETEST_SHARE_SIGNING_KEY",
@@ -136,6 +137,9 @@ const OPTIONAL = [
 // object: `SOME_SECRET: "text"` reads as a hardcoded credential to the
 // secrets module (and to every other scanner a customer runs on this repo).
 const OPTIONAL_WHY_LIST = [
+  { name: "GATETEST_APP_TRUST", why: "set to trusted to run EVERY repository's scan unsandboxed on the hosted GitHub App server (src/app-server.js); unset, every repository is UNTRUSTED and sandboxed, the safe default" },
+  { name: "GATETEST_APP_TRUSTED_REPOS", why: "comma-separated owner/name list the hosted GitHub App server runs unsandboxed; unset, no repository is trusted (src/app-server.js)" },
+  { name: "GATETEST_APP_GIT_BASE", why: "git host base URL the hosted GitHub App server clones from; unset keeps https://github.com (src/app-server.js)" },
   { name: "GATETEST_CONSOLE", why: "set to 1 to serve the Mission Control console at /admin (the legacy admin moves to /admin/legacy); unset or anything else keeps the legacy admin and 404s the console routes (ADR-008)" },
   { name: "GATETEST_SHARE_SIGNING_KEY", why: "signs playground share links; unset, a key derived from SESSION_SECRET signs them" },
   { name: "GATETEST_SALES_PAUSED", why: "the sales switch: paid checkout is CLOSED unless this is exactly 0 — unset keeps every paid plan off sale (Craig 2026-10-01)" },
@@ -301,6 +305,10 @@ const IGNORED = [
   {
     reason: "the secrets panel's own path overrides (where it writes the unit env file / reads the app env file) — never a secret",
     names: ['GATETEST_UNIT_ENV_PATH', 'GATETEST_APP_ENV_PATH'],
+  },
+  {
+    reason: "written into the sandboxed child's env by src/core/hosted-mode.js (a private home for an untrusted run), never read from the operator's env",
+    names: ['USERPROFILE', 'XDG_CONFIG_HOME', 'TMPDIR'],
   },
 ];
 

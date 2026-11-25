@@ -21,9 +21,9 @@
 const { describe, test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
+const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir');
 const { spawnSync } = require('node:child_process');
 
 const { GateTestRunner } = require('../src/core/runner');
@@ -41,11 +41,11 @@ const ANSI_RE = /\x1b\[[0-9;]*m/g;
 const FAKE_PASS_RE = /GATE: PASSED|You're good|Nothing (NEW )?is blocking/;
 
 const fixtures = [];
-after(() => { for (const d of fixtures) fs.rmSync(d, { recursive: true, force: true }); });
+after(() => { for (const d of fixtures) removeTempDir(d); });
 
 /** The audited repo: one source file whose only line is a blocking eval(). gluecron:allow-static-scan — comment, not code */
 function evalFixture() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-budget-eval-'));
+  const dir = makeTempDir('gt-budget-eval-');
   fixtures.push(dir);
   fs.mkdirSync(path.join(dir, 'src'));
   fs.writeFileSync(path.join(dir, 'package.json'), '{ "name": "m4fix", "version": "1.0.0" }\n');
@@ -288,7 +288,7 @@ describe('empty tree + --budget 0 — the empty-scan line names the real verdict
   const STRICT_CLAIM_RE = /because --strict was set|Blocked under --strict/;
 
   function emptyTree() {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-budget-empty-'));
+    const dir = makeTempDir('gt-budget-empty-');
     fixtures.push(dir);
     fs.writeFileSync(path.join(dir, 'README.md'), '# only docs here\n');
     return dir;
@@ -388,7 +388,7 @@ describe('GATETEST_ADMIN=1 + --budget — softening never un-cuts a budget', () 
     }
   }
   function readmeOnlyTree() {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-budget-admin-'));
+    const dir = makeTempDir('gt-budget-admin-');
     fixtures.push(dir);
     fs.writeFileSync(path.join(dir, 'README.md'), '# only docs here\n');
     return dir;
@@ -493,7 +493,7 @@ describe('app-server: a budget-cut verdict never posts "All clear"', () => {
     const posts = src.match(/result\.commit\.state, result\.commit\.description/g) || [];
     assert.equal(posts.length, 2, 'push and pull_request final status both go through the mapping');
     assert.doesNotMatch(src, /result\.passed|gateExitCode/, 'never the exit code, which is 0 for PARTIAL');
-    assert.match(src, /gateStatus: report\.gatetest\.gateStatus,/, 'cloneAndScan carries the gate verdict');
+    assert.match(src, /gateStatus: report\.gatetest(?: && report\.gatetest)?\.gateStatus,/, 'cloneAndScan carries the gate verdict');
     assert.match(fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'commit-status.js'), 'utf8'), /require\('\.\/gate-status'\)/);
   });
 

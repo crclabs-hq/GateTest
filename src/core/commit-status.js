@@ -93,6 +93,45 @@ function incompleteResult(report, m, status, cut) {
   return null;
 }
 
+const KNOWN_STATUSES = new Set(['PASSED', 'BLOCKED', 'REPORT_ONLY', 'PARTIAL', 'NOT_CHECKED']);
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+/** A real, non-negative count: a number, not a numeric string. */
+const isCount = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+
+/**
+ * Why a report cannot be trusted to mean what its label says, or null when it is
+ * well-formed: every field the mapping reads has its real type (strict: a numeric
+ * string, an object where a list belongs or `"true"` for a boolean is not read
+ * leniently, because a hand-built or older report that gets a green tick is the
+ * "reports success while doing nothing" defect).
+ */
+function malformed(report) {
+  if (!KNOWN_STATUSES.has(report.gatetest.gateStatus)) return 'unknown verdict';
+  const s = report.summary;
+  if (!isObj(s)) return 'no summary';
+  const c = s.checks;
+  if (!isObj(c) || !isCount(c.passed) || !isCount(c.failed) || !isCount(c.total)) return 'checks are not counts';
+  if (c.infoFindings !== undefined && !isCount(c.infoFindings)) return 'info count is not a count';
+  if (!isObj(s.modules) || !isCount(s.modules.total) || !isCount(s.modules.passed)) return 'modules are not counts';
+  if (!Array.isArray(report.failures)) return 'failures is not a list';
+  if (report.failures.some((f) => !isObj(f) || (f.crashed !== undefined && typeof f.crashed !== 'boolean'))) return 'a failure entry is malformed';
+  if (!Array.isArray(s.skippedNotChecked) || !Array.isArray(s.notChecked)) return 'not-checked lists missing';
+  if (typeof s.nothingChecked !== 'boolean') return 'nothingChecked is not a boolean';
+  if (s.budget !== null && s.budget !== undefined && (!isObj(s.budget) || !isCount(s.budget.deferredCount))) return 'budget is malformed';
+  const judged = report.gatetest.gateStatus === 'PASSED' || report.gatetest.gateStatus === 'REPORT_ONLY';
+  if (judged && s.modules.total === 0) return 'no modules ran';
+  if (judged && c.total === 0) return 'no checks ran';
+  // Every module is passed, skipped (with a stated reason) or failed: a gap is a report that does not add up.
+  if (judged && s.nothingChecked !== true && s.modules.passed + (isCount(s.modules.skipped) ? s.modules.skipped : 0) < s.modules.total) return 'modules unaccounted for';
+  if (report.gatetest.gateStatus === 'PASSED') {
+    if (c.blockingErrors !== undefined && (!isCount(c.blockingErrors) || c.blockingErrors > 0)) return 'blocking errors behind a pass';
+    if (report.failures.length > 0 && !report.failures.every((f) => f.crashed === true)) return 'failed modules behind a pass';
+    if (c.passed + c.failed !== c.total) return 'check counts disagree';
+  }
+  if (judged && report.failures.some((f) => f.crashed === true)) return 'a module crashed but the verdict is a pass';
+  return null;
+}
+
 /**
  * @param {object|null} report  the parsed JSON report (bin/gatetest.js --report-dir), or null when none was read
  * @param {string} [consoleOutput]  the scan child's stdout, used only when there is no report
@@ -104,6 +143,8 @@ function commitStatusOf(report, consoleOutput = '') {
     if (/GATE:[^\n]*BLOCKED/.test(String(consoleOutput))) return { state: 'failure', description: 'Blocked — the scan report was unreadable, see the console log.' };
     return { state: 'error', description: SCAN_FAILED_DESCRIPTION };
   }
+  const bad = malformed(report);
+  if (bad) return { state: 'error', description: fit(`The scan report could not be read (${bad}) — this is not a pass.`, 'The scan report could not be read — this is not a pass.') };
   const status = report.gatetest.gateStatus;
   const m = summaryOf(report);
   const cut = cutStatusOf({ gateStatus: status, budget: m.s.budget, modules: { total: m.modulesTotal } });
