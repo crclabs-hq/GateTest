@@ -40,11 +40,11 @@ test('control: the explicit "scan" subcommand still scans', () => {
   assert.match(r.stdout, /Quality Assurance Gate/);
 });
 
-test('--ci-init merjax writes the gluecron template; help lists merjax; nonsense is still rejected', () => {
+test('--ci-init merjax writes the compatibility-named template; help lists merjax; nonsense is still rejected', () => {
   const dir = makeTempDir('gt-ci-');
   const r = cli(['--ci-init', 'merjax', '--project', dir]);
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.ok(fs.existsSync(path.join(dir, '.gluecron', 'workflows', 'gatetest.yml')));
+  assert.ok(fs.existsSync(path.join(dir, '.gluecron', 'workflows', 'gatetest.yml'))); // retired-ok: the workflow directory's compatibility name
   assert.match(cli(['--help']).stdout, /merjax/);
   assert.notStrictEqual(cli(['--ci-init', 'nonsense', '--project', dir]).status, 0);
 });

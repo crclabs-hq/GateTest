@@ -36,7 +36,7 @@ const { crawlReportPaths, crawlExitCode, crawlResultLabel, buildCrawlFindings, c
 const { createConvergenceGuard, REASONS: CONVERGENCE_REASONS } = require('../src/core/convergence-guard');
 const { resolveReportDir, resolveMemoryRoot, ENV_REPORT_DIR, ENV_NO_ARTIFACTS, DEFAULT_REPORT_DIR, DEFAULT_ROOT_DIR } = require('../src/core/report-paths');
 const { isValidIsoDate } = require('../src/core/onboarding-mode');
-const { CI_HOST_IDS } = require('../src/core/ci-templates');
+const { CI_HOST_IDS, CI_HOST_ALIASES } = require('../src/core/ci-templates');
 const { DEFAULT_CONFIG, unknownNameError } = require('../src/core/config');
 const { moduleLoadFailureError, MODULE_LOAD_FAILED } = require('../src/core/registry');
 
@@ -389,7 +389,7 @@ const HELP = `
                        GITHUB_ACTIONS env var is set, so CI workflows
                        get this for free. Pass explicitly to force it
                        on outside Actions (e.g. local debugging).
-    --ci-init <type>   Generate CI config: ${CI_HOST_IDS.join(', ')} (merjax = gluecron).
+    --ci-init <type>   Generate CI config: ${CI_HOST_IDS.join(', ')} (also accepted: ${Object.keys(CI_HOST_ALIASES).join(', ')}).
                        Never overwrites a different existing file.
     --project <path>   Set project root (default: cwd)
     --report-dir <path>
