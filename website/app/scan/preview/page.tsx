@@ -23,7 +23,6 @@ interface PreviewResult {
 }
 
 const EXAMPLE_REPOS = [
-  { label: "vercel/next.js",      url: "https://github.com/vercel/next.js",      note: "React framework" },
   { label: "expressjs/express",   url: "https://github.com/expressjs/express",   note: "Node.js server" },
   { label: "supabase/supabase",   url: "https://github.com/supabase/supabase",   note: "Open-source Firebase" },
   // Our own repository is offered only once it is public (distribution.actionPublic).

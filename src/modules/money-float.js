@@ -922,6 +922,37 @@ function isMinorUnitsDisplay(line, mArith, opIdx) {
   return !!(target && isDisplayTargetName(target[1]));
 }
 
+// A division whose result is only SHOWN: it sits in a JSX `${…}` text hole, or inside the argument list of a locale / currency
+// formatter call (`convertToLocale({ amount: total / item.quantity })`,
+// `formatPrice(price / 100)`, `new Intl.NumberFormat().format(x / 100)`).
+// Nothing is stored or summed, so there is no float to lose. The enclosing
+// `${` or `(` must still be open at the division — a divide that merely
+// follows a formatter on the line does not count, and an assignment, a
+// return or a call to any other function still fires.
+const FORMATTER_CALL_RE = /(?:\bformat[A-Za-z]*|\b[A-Za-z]*Formatter|\bconvert[A-Za-z]*Locale|\.toLocaleString|\bIntl\.NumberFormat)\s*\(\s*$/;
+function isDisplayDivision(line, mArith) {
+  if (mArith[2] !== '/') return false;
+  const before = line.slice(0, mArith.index);
+  // JSX text `<span>${price / 100}</span>`: a literal `$` then a `{…}` hole.
+  // A real template literal (an odd number of backticks before) is NOT this:
+  // an assigned or sent template string stores the value (log-sink tests).
+  if (/>[^<`]*\$\{[^}]*$/.test(before) && (before.match(/`/g) || []).length % 2 === 0) return true;
+  const stack = [];
+  for (let k = 0; k < before.length; k += 1) {
+    const c = before[k];
+    if (c === '(' || c === '{' || c === '[') stack.push(k);
+    else if (c === ')' || c === '}' || c === ']') stack.pop();
+  }
+  for (const open of stack) {
+    if (before[open] !== '(' && before[open] !== '{') continue;
+    if (FORMATTER_CALL_RE.test(before.slice(Math.max(0, open - 80), open + 1))) return true;
+    // `fmt({ amount: x / y })`: the brace is the call's single object argument.
+    if (before[open] === '{' && /\(\s*$/.test(before.slice(0, open))
+      && FORMATTER_CALL_RE.test(before.slice(Math.max(0, before.lastIndexOf('(', open) - 80), before.lastIndexOf('(', open) + 1))) return true;
+  }
+  return false;
+}
+
 // issue #771 (GT-06): JSX prose such as `<p>$19.99/month</p>` or
 // `<span>tax/fee included</span>` was read as arithmetic — a money-named
 // word ("tax") immediately followed by "/" and a non-space character is
@@ -1199,7 +1230,7 @@ class MoneyFloatModule extends BaseModule {
     if (isGeometryUse(code, mArith, opIdx, at.layout)) return 0;
     const isDisplayOfMinorUnits = isMinorUnitsDisplay(code, mArith, opIdx);
     const isExactIntegerScale = isIntegerTimesConstant(code, mArith, opIdx, at.intNames);
-    const fires = !isRegexLiteralTail && !isDisplayOfMinorUnits && !isExactIntegerScale && (generic ? hasCorroboratingMoneyIdentifier(code, mArith[1]) : true);
+    const fires = !isRegexLiteralTail && !isDisplayOfMinorUnits && !isDisplayDivision(code, mArith) && !isExactIntegerScale && (generic ? hasCorroboratingMoneyIdentifier(code, mArith[1]) : true);
     if (!fires) return 0;
     result.addCheck(`money-float:arithmetic:${at.rel}:${at.line}`, false, {
       severity: isLoggedInTemplate(code) ? 'info' : at.sev.err,

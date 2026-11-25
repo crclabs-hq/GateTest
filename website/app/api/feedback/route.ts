@@ -32,7 +32,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
-import { resolveGithubToken } from "@/app/lib/github-app";
+import { githubCallbackToken } from "@/app/lib/github-app";
 import { clientKey } from "@lib/client-ip";
 
 type Sql = ReturnType<typeof getDb>;
@@ -59,6 +59,7 @@ interface Decision {
 interface EscalationOutcome {
   escalated: boolean;
   reason?: string;
+  credentialRefused?: boolean;
   issueNumber?: number;
   ref?: string | null;
 }
@@ -112,7 +113,8 @@ async function runEscalation(sql: Sql, event: FeedbackEvent, rowId: string | nul
   const first = escalationDecision(event, null);
   if (first.kind === "none") return { escalated: false, reason: first.reason };
   try {
-    const auth = await resolveGithubToken(FEEDBACK_REPO.owner, FEEDBACK_REPO.repo);
+    // The App installation on the feedback repo first: the box-wide PAT is dead (ROADMAP KI 112) and is only the fallback.
+    const auth = await githubCallbackToken(FEEDBACK_REPO.owner, FEEDBACK_REPO.repo);
     if (!auth.token) {
       console.warn(`[feedback] stored row ${rowId} but could not escalate: ${auth.error || "no git host credential configured"}`);
       return { escalated: false, reason: "no git host credential configured" };
@@ -127,7 +129,9 @@ async function runEscalation(sql: Sql, event: FeedbackEvent, rowId: string | nul
     if (outcome.escalated) await markEscalated(sql, rowId, { issueNumber: outcome.issueNumber, ref: outcome.ref });
     else console.warn(`[feedback] stored row ${rowId} but could not escalate: ${outcome.reason}`);
     // The escalation's own reason can carry the git host's error text; the caller gets a fixed one.
-    return outcome.escalated ? outcome : { escalated: false, reason: "escalation did not complete" };
+    if (outcome.escalated) return outcome;
+    // A refused credential is said as such, never folded into a generic failure (Doctrine 1).
+    return { escalated: false, reason: outcome.credentialRefused ? "git host refused the credential" : "escalation did not complete" };
   } catch (err) {
     console.warn(`[feedback] stored row ${rowId} but could not escalate: escalation failed: ${err instanceof Error ? err.message : String(err)}`);
     return { escalated: false, reason: "escalation failed" };
