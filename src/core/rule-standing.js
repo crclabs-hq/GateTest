@@ -293,15 +293,18 @@ function enforcementOn({ explicit, hosted, env = process.env } = {}) {
 }
 
 /**
- * Identity of one judged finding, so the same finding judged in two files counts once:
- * its fingerprint where it has one, else (repo, file, line, rule). A row with neither
- * (the estate files carry only an opaque index) is distinct per source and index.
+ * The identities one judged row answers to: its fingerprint, and (repo, file, line, rule).
+ * A row may carry both, one or neither; two rows are the same finding when they share ANY
+ * key (applyJudgedSources unions them), so a fingerprint present in one file and missing in
+ * another still unifies through the location key. Neither key (the estate files carry only
+ * an opaque index) means the row is distinct.
  */
-function verdictKey(v, src, position) {
-  if (v.fingerprint) return `fp:${v.fingerprint}`;
+function verdictKeys(v, src) {
+  const keys = [];
+  if (v.fingerprint) keys.push(`fp:${v.rule}\u0000${v.fingerprint}`);
   const repo = v.repo || (src.source || {}).repository;
-  if (repo && v.file && v.line !== undefined && v.line !== null) return `loc:${repo}\u0000${v.file}\u0000${v.line}\u0000${v.rule}`;
-  return `src:${src.id}\u0000${v.i !== undefined ? v.i : position}\u0000${v.rule}`;
+  if (repo && v.file && v.line !== undefined && v.line !== null) keys.push(`loc:${repo}\u0000${v.file}\u0000${v.line}\u0000${v.rule}`);
+  return keys;
 }
 
 const judgedOnOf = (src) => String((src.source || {}).judgedOn || '');
@@ -311,18 +314,58 @@ const bySourceOrder = (a, b) => {
   if (da !== db) return da < db ? -1 : 1;
   return String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0;
 };
-const isTrue = (verdict) => verdict === 'real' || verdict === 'acceptable';
+/** real / acceptable are true positives, false-positive and unsure count against the rule; anything else is not rule evidence. */
+const VERDICT_CLASS = { real: 'real', acceptable: 'acceptable', 'false-positive': 'fp', unsure: 'unsure' };
+const CLASS_RANK = { fp: 3, unsure: 2, real: 1, acceptable: 1 };
+
+/** Union-find over rows: rows sharing any identity key land in one cluster (a finding). */
+function clusterRows(rows) {
+  const parent = rows.map((_, i) => i);
+  const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  const owner = new Map();
+  rows.forEach((r, i) => {
+    for (const k of r.keys) {
+      if (owner.has(k)) parent[find(i)] = find(owner.get(k)); else owner.set(k, i);
+    }
+  });
+  return (i) => find(i);
+}
+
+/**
+ * Resolve one finding judged by several rows, conservatively: any false positive makes it
+ * one; otherwise any unsure makes it unsure; a true positive stands only when every
+ * judgement is true. `acceptable` and `real` are both true; the finding keeps `real` if any row says so.
+ */
+function resolveFinding(members) {
+  const worst = members.reduce((w, m) => (CLASS_RANK[m.cls] > CLASS_RANK[w] ? m.cls : w), members[0].cls);
+  const cls = worst === 'real' || worst === 'acceptable' ? (members.some((m) => m.cls === 'real') ? 'real' : 'acceptable') : worst;
+  return { cls, conflict: members.some((m) => m.cls === 'fp') && members.some((m) => m.cls === 'real' || m.cls === 'acceptable') };
+}
+
+/** One finding per cluster among `rows`, resolved; `last` is the latest source that judged it. */
+function resolveRows(rows, rootOf) {
+  const groups = new Map();
+  for (const r of rows) {
+    const root = rootOf(r.index);
+    if (!groups.has(root)) groups.set(root, []);
+    groups.get(root).push(r);
+  }
+  return [...groups.values()].map((members) => ({ ...resolveFinding(members), last: members[members.length - 1].src, module: members.find((m) => m.module)?.module || null }));
+}
 
 /**
  * Fold every human-judged source (reliability-corpus/verdicts/*.json) into the
  * per-rule accumulator `get(rule, module)`, ONCE, across all files (ADR-021
  * "Accumulation"). `acceptable` (a true finding the owner lives with) counts as a
- * true positive, `real` likewise, `false-positive` as a false one.
- *  - Duplicates: a finding judged in several files counts once (verdictKey); if the
- *    files disagree the later `judgedOn` (then later id) wins and the conflict is returned.
- *  - Opt-in: a rule's standing moves only when the accumulated count reaches
- *    MIN_JUDGED AND at least one source lists it in `apply` (the union of the lists),
- *    or the rule is in a protected family (its floor holds, so evidence cannot demote it).
+ * true positive, `real` likewise, `false-positive` as a false one, `unsure` against the rule.
+ *  - Identity: a finding judged in several files counts once; rows unify on a shared
+ *    fingerprint OR a shared (repo, file, line, rule), so no finding gets two identities.
+ *  - Conflicts: conservative. Any false-positive judgement makes the finding one; else any
+ *    unsure makes it unsure; a true positive stands only when every judgement is true. A
+ *    real/false-positive disagreement is returned as a conflict.
+ *  - Opt-in: only verdicts from sources whose OWN `apply` lists the rule count toward it, and
+ *    its standing moves only when that deduplicated total reaches MIN_JUDGED. A protected
+ *    family takes evidence from every source (its floor holds, so evidence cannot demote it).
  *    Every other judged rule is recorded with its counts and `held`.
  *  - Order: sources are processed in (judgedOn, id) order, so the result does not
  *    depend on the order the files were read.
@@ -331,56 +374,54 @@ const isTrue = (verdict) => verdict === 'real' || verdict === 'acceptable';
  */
 function applyJudgedSources(sources, get) {
   const srcs = [...sources].sort(bySourceOrder);
-  const apply = new Set();
-  for (const src of srcs) for (const r of src.apply || []) apply.add(r);
-  const winners = new Map();
-  const conflicts = new Map();
+  const rows = [];
   for (const src of srcs) {
-    (src.verdicts || []).forEach((v, position) => {
-      const key = verdictKey(v, src, position);
-      const prior = winners.get(key);
-      if (prior && prior.verdict !== v.verdict && isTrue(prior.verdict) !== isTrue(v.verdict)) conflicts.set(v.rule, (conflicts.get(v.rule) || 0) + 1);
-      winners.set(key, { rule: v.rule, module: v.module, verdict: v.verdict, src }); // sorted order: a later source overwrites
+    (src.verdicts || []).forEach((v) => {
+      const cls = VERDICT_CLASS[v.verdict];
+      if (cls) rows.push({ index: rows.length, rule: v.rule, module: v.module, cls, src, keys: verdictKeys(v, src) });
     });
   }
-  const groups = new Map();
-  for (const w of winners.values()) {
-    const g = groups.get(w.rule) || { module: null, total: { real: 0, acceptable: 0, fp: 0 }, by: new Map() };
-    if (!g.module && w.module) g.module = w.module;
-    const sg = g.by.get(w.src) || { real: 0, acceptable: 0, fp: 0 };
-    const field = w.verdict === 'real' ? 'real' : w.verdict === 'acceptable' ? 'acceptable' : w.verdict === 'false-positive' ? 'fp' : null;
-    if (field) { sg[field] += 1; g.total[field] += 1; g.by.set(w.src, sg); }
-    groups.set(w.rule, g);
-  }
+  const rootOf = clusterRows(rows);
+  const byRule = new Map();
+  for (const r of rows) { if (!byRule.has(r.rule)) byRule.set(r.rule, []); byRule.get(r.rule).push(r); }
   const skipped = [];
-  for (const rule of [...groups.keys()].sort()) {
-    const g = groups.get(rule);
+  const conflicts = [];
+  for (const rule of [...byRule.keys()].sort()) {
+    const all = byRule.get(rule);
+    const appliers = new Set(srcs.filter((x) => (x.apply || []).includes(rule)));
     // A rule named by an explicit `apply` entry is always kept; any other id must be a stable
     // lower-case shape (no message text, no data names, no digit runs such as model ids).
-    if (!apply.has(rule) && (!STABLE_RULE_ID.test(rule) || /\d{4,}/.test(rule))) { skipped.push(rule); continue; }
-    const e = get(rule, g.module);
-    const { real, acceptable, fp } = g.total;
-    const n = real + acceptable + fp;
+    if (!appliers.size && (!STABLE_RULE_ID.test(rule) || /\d{4,}/.test(rule))) { skipped.push(rule); continue; }
+    const module = (all.find((r) => r.module) || {}).module || null;
+    const protectedRule = protectedFamilyFor({ module, rule });
+    const counted = appliers.size && !protectedRule ? all.filter((r) => appliers.has(r.src)) : all;
+    const findings = resolveRows(counted, rootOf);
+    const tally = { real: 0, acceptable: 0, fp: 0, unsure: 0 };
+    for (const f of findings) tally[f.cls] += 1;
+    const nConflicts = findings.filter((f) => f.conflict).length;
+    if (nConflicts) conflicts.push({ rule, n: nConflicts });
+    const e = get(rule, module);
+    const n = findings.length;
+    const against = tally.fp + tally.unsure;
     e.judged = e.judged || [];
     for (const src of srcs) {
-      const sg = g.by.get(src);
-      if (sg) e.judged.push({ source: src.id, judgedOn: (src.source || {}).judgedOn, n: sg.real + sg.acceptable + sg.fp, real: sg.real, acceptable: sg.acceptable, falsePositive: sg.fp });
+      const mine = findings.filter((f) => f.last === src);
+      if (mine.length) e.judged.push({ source: src.id, judgedOn: (src.source || {}).judgedOn, n: mine.length, real: mine.filter((f) => f.cls === 'real').length, acceptable: mine.filter((f) => f.cls === 'acceptable').length, falsePositive: mine.filter((f) => f.cls === 'fp').length, ...(tally.unsure ? { unsure: mine.filter((f) => f.cls === 'unsure').length } : {}) });
     }
-    const protectedRule = protectedFamilyFor({ module: g.module, rule });
-    if ((apply.has(rule) && n >= MIN_JUDGED) || protectedRule) {
-      e.tp += real + acceptable;
-      e.fp += fp;
-      if (apply.has(rule)) {
-        const from = g.by.size === 1 ? 'one estate repository' : `${g.by.size} judging runs`;
-        const last = srcs.filter((x) => g.by.has(x)).pop();
-        e.evidenceNote = `judged on ${n} findings from ${from} (${(last.source || {}).judgedOn}): ${real} real, ${acceptable} acceptable (counted true), ${fp} false positive`;
+    if ((appliers.size && n >= MIN_JUDGED) || protectedRule) {
+      e.tp += tally.real + tally.acceptable;
+      e.fp += against;
+      if (appliers.size) {
+        const from = e.judged.length === 1 ? 'one estate repository' : `${e.judged.length} judging runs`;
+        const last = e.judged[e.judged.length - 1];
+        e.evidenceNote = `judged on ${n} findings from ${from} (${last.judgedOn}): ${tally.real} real, ${tally.acceptable} acceptable (counted true), ${tally.fp} false positive${tally.unsure ? `, ${tally.unsure} unsure (counted against)` : ''}`;
       }
     } else {
-      const why = apply.has(rule) ? `held: n=${n} of the ${MIN_JUDGED} needed` : 'held: not in the apply list';
-      e.held = { reason: why, evidence: { n, tp: real + acceptable, fp, lowerBound: round4(wilsonLowerBound(real + acceptable, n)) } };
+      const why = appliers.size ? `held: n=${n} of the ${MIN_JUDGED} needed` : 'held: not in the apply list';
+      e.held = { reason: why, evidence: { n, tp: tally.real + tally.acceptable, fp: against, lowerBound: round4(wilsonLowerBound(tally.real + tally.acceptable, n)) } };
     }
   }
-  return { skipped, conflicts: [...conflicts].map(([rule, n]) => ({ rule, n })).sort((x, y) => (x.rule < y.rule ? -1 : 1)) };
+  return { skipped, conflicts: conflicts.sort((x, y) => (x.rule < y.rule ? -1 : 1)) };
 }
 
 /**
