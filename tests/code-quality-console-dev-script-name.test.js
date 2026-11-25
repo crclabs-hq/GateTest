@@ -26,12 +26,12 @@ async function severityOf(rel) {
 }
 
 describe('console.log — a dev script named for what it is (GT-F.263)', () => {
-  for (const rel of ['pkgs/tz/playground.mjs', 'src/demo.js', 'src/foo.example.js', 'tools-x/sandbox-run.ts', 'lib/scratch_run.js']) {
+  for (const rel of ['pkgs/tz/playground.mjs', 'src/demo.js', 'tools/sandbox.ts', 'src/example.ts']) {
     it(`QUIET: ${rel} is not library code`, async () => {
       assert.strictEqual(await severityOf(rel), 'info');
     });
   }
-  for (const rel of ['lib/index.js', 'lib/playgrounds.js', 'lib/exampleService.js', 'lib/sample.js', 'lib/demonstrate.js']) {
+  for (const rel of ['lib/index.js', 'lib/playgrounds.js', 'lib/exampleService.js', 'lib/sample.js', 'lib/demonstrate.js', 'src/lib/sandbox-runtime.js', 'src/lib/demo-mode.js', 'src/http/example_client.js', 'src/api/examples.controller.js', 'src/lib/sandbox.service.js', 'src/lib/demo.js', 'src/api/example.js', 'src/foo.example.js']) {
     it(`FIRE: ${rel} is library code and stays an error`, async () => {
       assert.strictEqual(await severityOf(rel), 'error');
     });

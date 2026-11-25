@@ -92,7 +92,6 @@ const WIDGET_OBJECT = [
   '            link.addEventListener("click", open);',
   '            document.addEventListener("keyup", function (e) { if (e.key === "Escape") close(inp); });',
   '            document.addEventListener("keydown", function (e) { trap(inp, e); });',
-        '            window.addEventListener("blur", function () { close(inp); });',
   '        },',
   '    };',
   '    window.addEventListener("load", Shortcuts.init);',
@@ -573,9 +572,65 @@ describe('perf:event-cleanup — GT-F.263: only a listener on a page-lifetime ta
     const src = ['export class W {', '  mount() {', '    this.sock = new WebSocket(url);', "    this.sock.addEventListener('open', a);", "    this.sock.addEventListener('message', b);", "    this.sock.addEventListener('error', c);", '  }', '}'].join('\n');
     assert.deepStrictEqual(run({ 'src/W.js': src }), ['perf:event-cleanup:src/W.js']);
   });
-  it('QUIET: a Worker the page starts once (go-gitea worker.ts)', () => {
-    const src = ['export function initWorker() {', "  const sharedWorker = new SharedWorker('/w.js');", "  sharedWorker.addEventListener('error', a);", "  sharedWorker.port.addEventListener('messageerror', b);", "  sharedWorker.port.addEventListener('message', c);", '}'].join('\n');
+  it('QUIET: a Worker built once at module level (go-gitea worker.ts shape)', () => {
+    const src = ["const sharedWorker = new SharedWorker('/w.js');", 'export function initWorker() {', "  sharedWorker.addEventListener('error', a);", "  sharedWorker.port.addEventListener('messageerror', b);", "  sharedWorker.port.addEventListener('message', c);", '}'].join('\n');
     assert.deepStrictEqual(run({ 'src/worker.ts': src }), []);
   });
+  it('FIRE: a `new Worker` built per call and never terminated', () => {
+    const src = ['export function initWorker() {', "  const w = new Worker('/w.js');", "  w.addEventListener('error', a);", "  w.addEventListener('messageerror', b);", "  w.addEventListener('message', c);", '}'].join('\n');
+    assert.deepStrictEqual(run({ 'src/worker.ts': src }), ['perf:event-cleanup:src/worker.ts']);
+  });
 
+
+});
+
+describe('perf:event-cleanup — GT-F.263 review: an alias of a page-lifetime target is still the target', () => {
+  const caller = { 'src/caller.js': "import { init } from './t.js'; document.addEventListener('turbo:load', () => init());" };
+  const three = (r) => [`  ${r}.addEventListener('a', x);`, `  ${r}.addEventListener('b', y);`, `  ${r}.addEventListener('c', z);`].join('\n');
+  const inInit = (pre, r, sig = '') => `export function init(${sig}) {\n${pre}\n${three(r)}\n}`;
+  const FIRE = {
+    'const w = window': inInit('  const w = window;', 'w'),
+    'const d = document': inInit('  const d = document;', 'd'),
+    'const b = document.body': inInit('  const b = document.body;', 'b'),
+    'documentElement': inInit('  const b = document.documentElement;', 'b'),
+    'default parameter init(w = window)': inInit('', 'w', 'w = window'),
+    'this.w = window': `export class K { constructor() { this.w = window; } m() {\n${three('this.w')}\n} }`,
+    'el.ownerDocument': inInit('  const d = el.ownerDocument;', 'd', 'el'),
+    'document.defaultView': inInit('  const w = document.defaultView;', 'w'),
+    '(window as any)': `export function init() {\n${three('(window as any)')}\n}`,
+    '(window)': `export function init() {\n${three('(window)')}\n}`,
+    'window?.': `export function init() {\n${three('window?')}\n}`,
+    'getDoc() (unresolvable call)': `export function init() {\n${three('getDoc()')}\n}`,
+    "querySelector('body')": inInit("  const el = document.querySelector('body');", 'el'),
+    "querySelector('html')": inInit("  const el = document.querySelector('html');", 'el'),
+    "querySelector('#app')": inInit("  const el = document.querySelector('#app');", 'el'),
+    'window.matchMedia(...)': inInit("  const m = window.matchMedia('(x)');", 'm'),
+    'an imported binding (unresolvable)': `import { bus } from './bus.js';\nexport function init() {\n${three('bus')}\n}`,
+  };
+  for (const [label, src] of Object.entries(FIRE)) {
+    it(`FIRE: ${label}`, () => {
+      assert.deepStrictEqual(run({ 'src/t.js': src, ...caller }), ['perf:event-cleanup:src/t.js']);
+    });
+  }
+  it('QUIET beside them: the same init on an element it was handed / queried', () => {
+    assert.deepStrictEqual(run({ 'src/t.js': inInit('', 'el', 'el'), ...caller }), []);
+    assert.deepStrictEqual(run({ 'src/t.js': inInit("  const el = document.querySelector('.panel');", 'el'), ...caller }), []);
+  });
+  it('FIRE: the ORIGINAL django DateTimeShortcuts shape (one looked-up link plus two document listeners per formset row)', () => {
+    const W = ['"use strict";', '{', '    const Shortcuts = {', '        init: function () {', '            for (const inp of document.getElementsByTagName("input")) {', '                Shortcuts.addClock(inp);', '            }', '        },', '        addClock: function (inp) {', '            const link = document.getElementById(inp.id + "_link");', '            link.addEventListener("click", open);', '            document.addEventListener("keyup", function (e) { if (e.key === "Escape") close(inp); });', '            document.addEventListener("keydown", function (e) { trap(inp, e); });', '        },', '    };', '    window.addEventListener("load", Shortcuts.init);', '    window.Shortcuts = Shortcuts;', '}'].join('\n');
+    const R = '"use strict";\n{\n    function onAdded() {\n        Shortcuts.init();\n    }\n    document.addEventListener("formset:added", onAdded);\n}';
+    assert.deepStrictEqual(run({ 'static/admin/js/DateTimeShortcuts.js': W, 'static/admin/js/inlines.js': R }), ['perf:event-cleanup:static/admin/js/DateTimeShortcuts.js']);
+  });
+  it('FIRE: a comment or string that mentions importScripts( does not make a page a worker', () => {
+    const src = `export function init() {\n  // see importScripts( docs\n  const s = 'self.onconnect = x';\n${three('document')}\n}`;
+    assert.deepStrictEqual(run({ 'src/t.js': src, ...caller }), ['perf:event-cleanup:src/t.js']);
+  });
+  it('FIRE: `const onconnect = 1` in a page is not a shared-worker entry point', () => {
+    const src = `export function init() {\n  const onconnect = 1;\n${three('document')}\n}`;
+    assert.deepStrictEqual(run({ 'src/t.js': src, ...caller }), ['perf:event-cleanup:src/t.js']);
+  });
+  it('QUIET: a real worker script (importScripts in code) listening on its own scope', () => {
+    const src = `importScripts('/lib.js');\nexport function init() {\n${three('self')}\n}`;
+    assert.deepStrictEqual(run({ 'src/t.js': src, ...caller }), []);
+  });
 });

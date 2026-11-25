@@ -52,4 +52,35 @@ describe('go:sql-sprintf — a bound query naming its table is a warning, a valu
       assert.deepStrictEqual(sev(body), { 'sql-sprintf': 'error' });
     });
   }
+
+  // GT-F.263 review: where the name comes from decides, not only where it sits.
+  const fromRequest = {
+    'a query-string table': '\tdb.Query(fmt.Sprintf("SELECT * FROM %s WHERE id=?", r.URL.Query().Get("t")), id)',
+    'FormValue': '\tdb.Exec(fmt.Sprintf("DELETE FROM %s WHERE id=$1", r.FormValue("table")), id)',
+    'req.Table': '\tdb.Exec(fmt.Sprintf("UPDATE %s SET a=? WHERE id=?", req.Table), a, id)',
+    'a %s.users qualifier from the request': '\tdb.Query(fmt.Sprintf("SELECT * FROM %s.users WHERE id=?", r.URL.Query().Get("schema")), id)',
+    'a quoted identifier from the request': '\tdb.Query(fmt.Sprintf("SELECT * FROM \\"%s\\" WHERE id=?", r.URL.Query().Get("t")), id)',
+    'UNION SELECT ... FROM %s from the request': '\tdb.Query(fmt.Sprintf("SELECT a FROM t WHERE id=? UNION SELECT a FROM %s", r.URL.Query().Get("x")), id)',
+    'a Header': '\tdb.Query(fmt.Sprintf("SELECT * FROM %s WHERE id=?", r.Header.Get("X-Table")), id)',
+    'mux.Vars': '\tdb.Query(fmt.Sprintf("SELECT * FROM %s WHERE id=?", mux.Vars(r)["t"]), id)',
+    'c.Param': '\tdb.Query(fmt.Sprintf("SELECT * FROM %s WHERE id=?", c.Param("t")), id)',
+    'a local assigned from the request': '\tt := r.FormValue("t")\n\tdb.Query(fmt.Sprintf("SELECT * FROM %s WHERE id=?", t), id)',
+  };
+  for (const [label, body] of Object.entries(fromRequest)) {
+    it(`FIRE: ${label} stays an error`, () => {
+      assert.deepStrictEqual(sev(body), { 'sql-sprintf': 'error' });
+    });
+  }
+  const notAName = {
+    "'copied from %s' (keyword inside a quoted literal)": '\tq := fmt.Sprintf("SELECT a FROM t WHERE id=? AND note=\'copied from %s\'", n)',
+    "'insert into %s' (keyword inside a quoted literal)": '\tq := fmt.Sprintf("SELECT a FROM t WHERE id=? AND note=\'insert into %s\'", n)',
+    'a ? only inside a comment': '\tq := fmt.Sprintf("SELECT * FROM %s WHERE id=1 -- ?", tbl)',
+    'a ? only inside a quoted literal': '\tq := fmt.Sprintf("SELECT * FROM %s WHERE note=\'?\'", tbl)',
+    'a quoted column in a WHERE value-side expression': '\tq := fmt.Sprintf("SELECT a FROM t WHERE x = %s AND id=?", n)',
+  };
+  for (const [label, body] of Object.entries(notAName)) {
+    it(`FIRE: ${label} stays an error`, () => {
+      assert.deepStrictEqual(sev(body), { 'sql-sprintf': 'error' });
+    });
+  }
 });

@@ -326,17 +326,21 @@ class CodeQualityModule extends BaseModule {
   ]);
 
   /**
-   * A dev script named for what it is: `playground.mjs`, `demo.js`,
-   * `sandbox.ts`, `foo.example.js`, `scratch_run.js` (date-fns
+   * A dev script named for what it is: the WHOLE file stem is `playground`,
+   * `sandbox`, `scratch`, `demo(s)` or `example(s)` (date-fns
    * `pkgs/tz/playground.mjs`: 46 of 47 blocking console.log findings). The
    * directory form (`examples/`, `playground/`) is already judged by
    * `isIllustrationPath`; this applies that SAME definition to the file's own
-   * name tokens, split on `-`, `_` and `.`. Only the tokens that say "not
-   * shipped" (not `sample` or `fixture`, which name real modules too).
+   * stem. A stem that merely CONTAINS the word (`sandbox-runtime.js`,
+   * `demo-mode.js`, `examples.controller.js`) is a module, and anything under
+   * a library directory (`lib`, `api`, `http`, `core`, `server`, `service(s)`)
+   * stays library code.
    */
   static _isDevScriptName(relFwd) {
-    const base = path.posix.basename(relFwd).replace(/\.[^.]+$/, '');
-    return base.split(/[-_.]/).some((t) => /^(?:playground|sandbox|scratch|demos?|examples?)$/i.test(t) && isIllustrationPath(`${t}/`));
+    const segs = relFwd.split('/');
+    if (segs.slice(0, -1).some((d) => /^(?:lib|api|http|core|server|services?)$/i.test(d))) return false;
+    const stem = segs[segs.length - 1].replace(/\.[^.]+$/, '');
+    return /^(?:playground|sandbox|scratch|demos?|examples?)$/i.test(stem) && isIllustrationPath(`${stem}/`);
   }
 
   /**

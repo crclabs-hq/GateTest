@@ -46,25 +46,96 @@ const SQL_VERB_RE = /%[-+# 0-9.]*[sqv]/g;
 // Where a verb stands as a NAME, not a value: after a clause keyword that takes
 // a table or sequence (`FROM %s`, `INSERT INTO %s`, `UPDATE %s`), inside a
 // quoted identifier (`` `%s` ``, `"%s"`), as a qualifier (`%s.max_index`), or as
-// the sequence argument of setval/nextval/currval.
+// the sequence argument of setval/nextval/currval. Read on a view of the SQL
+// with string literals and comments blanked, so a keyword inside `'copied from
+// %s'` is not a clause and a `?` inside a comment is not a bound value.
 const IDENT_BEFORE_RE = /\b(?:FROM|INTO|UPDATE|JOIN|TABLE|SEQUENCE|REFERENCES)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?$/i;
 const SEQ_BEFORE_RE = /\b(?:setval|nextval|currval)\s*\(\s*'$/i;
+// Where an interpolated name may come from. A name read from the request is
+// the injection (CWE-89), whatever the position; only a constant, the code's
+// own identifier or an allow-list lookup is a mere name.
+const TAINT_RE = /\b(?:r|req|request|httpReq)\s*\.|\b(?:URL|FormValue|PostFormValue|PostForm|Form|Header|Cookie|Cookies|Body|PathValue|QueryParam|QueryParams|Param|Params|Query|GetQuery|DefaultQuery|URLParam|Vars|Args|Input)\b/;
 
-function verbIsIdentifier(text, at, len) {
-  const before = text.slice(0, at);
-  const after = text.slice(at + len);
+/** SQL with `'…'` literal contents, `--` / `/* *\/` comments blanked (same length). Returns the view and, per index, whether it sits inside a single-quoted literal. */
+function sqlView(text) {
+  const view = text.split('');
+  const inString = new Array(text.length).fill(false);
+  const verbAt = new Array(text.length).fill(false); // a verb inside a literal stays visible, to be judged as a value
+  for (const v of text.matchAll(SQL_VERB_RE)) for (let k = v.index; k < v.index + v[0].length; k += 1) verbAt[k] = true;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '-' && text[i + 1] === '-') { while (i < text.length && text[i] !== '\n') { view[i] = ' '; i += 1; } continue; }
+    if (ch === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      const stop = end < 0 ? text.length : end + 2;
+      for (; i < stop; i += 1) view[i] = ' ';
+      continue;
+    }
+    if (ch === "'") {
+      let j = i + 1;
+      while (j < text.length && !(text[j] === "'" && text[j + 1] !== "'")) j += text[j] === "'" ? 2 : 1;
+      for (let k = i + 1; k < Math.min(j, text.length); k += 1) { inString[k] = true; if (!verbAt[k]) view[k] = ' '; }
+      i = j + 1;
+      continue;
+    }
+    i += 1;
+  }
+  return { view: view.join(''), inString };
+}
+
+function verbIsIdentifier(view, inString, at, len) {
+  const before = view.slice(0, at);
+  const after = view.slice(at + len);
+  if (inString[at]) return SEQ_BEFORE_RE.test(before) && after.startsWith("'");
   if (IDENT_BEFORE_RE.test(before) || /^\.[A-Za-z_]/.test(after)) return true;
-  if (/[`"]$/.test(before) && /^[`"]/.test(after)) return true;
-  return SEQ_BEFORE_RE.test(before) && after.startsWith("'");
+  return /[`"]$/.test(before) && /^[`"]/.test(after);
+}
+
+/** Top-level comma-split of an argument list, respecting strings and nesting. */
+function splitArgs(src) {
+  const out = [];
+  let depth = 0;
+  let cur = '';
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (ch === '"' || ch === '`' || ch === "'") {
+      let j = i + 1;
+      while (j < src.length && src[j] !== ch) j += ch !== '`' && src[j] === '\\' ? 2 : 1;
+      cur += src.slice(i, j + 1);
+      i = j;
+      continue;
+    }
+    if ('([{'.includes(ch)) depth += 1;
+    else if (')]}'.includes(ch)) { if (depth === 0) break; depth -= 1; }
+    if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+/** Is this Sprintf argument a name from the request, or a local assigned from one? */
+function argIsTainted(ctx, arg) {
+  if (TAINT_RE.test(arg)) return true;
+  if (!/^[A-Za-z_]\w*$/.test(arg)) return false;
+  const assign = new RegExp(`(?:^|[\\s,(])${arg}\\s*(?::=|=)\\s*(.+)$`);
+  for (let k = ctx.index; k >= 0 && k > ctx.index - 60; k -= 1) {
+    if (k < ctx.index && /^func\b/.test(ctx.maskedLines[k])) break;
+    const m = assign.exec(k === ctx.index ? '' : ctx.rawLines[k]);
+    if (m && TAINT_RE.test(m[1])) return true;
+  }
+  return false;
 }
 
 /**
- * The SQL text of a Sprintf call: its first literal plus the literals of the
- * lines it continues onto with `"..." +` (gofmt keeps a long query that way).
+ * The SQL text of a Sprintf call (its first literal plus the literals of the
+ * lines it continues onto with `"..." +`) and its arguments after the format.
  */
-function sqlTextAt(ctx, end) {
-  let text = stringLiteralAt(ctx.raw, end);
-  if (text === null) return null;
+function sprintfParts(ctx, end) {
+  const first = stringLiteralAt(ctx.raw, end);
+  if (first === null) return null;
+  let text = first;
   let line = ctx.raw;
   for (let k = ctx.index + 1; k < ctx.rawLines.length && k < ctx.index + 8 && /"\s*\+\s*$/.test(line); k += 1) {
     line = ctx.rawLines[k];
@@ -72,32 +143,37 @@ function sqlTextAt(ctx, end) {
     if (more === null) break;
     text += more;
   }
-  return text;
+  const tail = ctx.raw.slice(end) + '\n' + ctx.rawLines.slice(ctx.index + 1, ctx.index + 9).join('\n');
+  const args = splitArgs(tail);
+  return { text, args: args.slice(1) };
 }
 
 /**
- * Classify the verbs of one `fmt.Sprintf("<SQL>", ...)`: 'value' when any verb
- * stands where a value goes (it can carry a quote), 'identifier' when every
- * verb names a table or sequence AND the query binds its values with `?` /
- * `$n`, else 'value' (an identifier with nothing bound is not proven benign).
+ * Classify one `fmt.Sprintf("<SQL>", ...)`: 'value' when any verb stands where
+ * a value goes, or its argument can come from a request, or the query binds
+ * nothing; 'identifier' when every verb names a table or sequence from the
+ * code's own data AND the values are bound with `?` / `$n`.
  */
 function sprintfSqlKind(ctx) {
   let kind = null;
   for (const { end } of codeMatches(ctx, /\bfmt\.Sprintf\s*\(/g)) {
     const first = stringLiteralAt(ctx.raw, end);
     if (first === null || !SQL_SHAPE_RE.test(first) || !/%[-+# 0-9.]*[sqv]/.test(first)) continue;
-    const text = sqlTextAt(ctx, end);
-    const verbs = [...text.matchAll(SQL_VERB_RE)];
-    const identOnly = verbs.length > 0 && verbs.every((v) => verbIsIdentifier(text, v.index, v[0].length)) && /\?|\$\d/.test(text);
-    if (!identOnly) return 'value';
+    const parts = sprintfParts(ctx, end);
+    const text = parts.text.replace(/%%/g, '__');
+    const { view, inString } = sqlView(text);
+    const verbs = [...view.matchAll(SQL_VERB_RE)];
+    const named = verbs.length > 0 && !/%\[/.test(text) && verbs.length <= parts.args.length
+      && verbs.every((v, n) => verbIsIdentifier(view, inString, v.index, v[0].length) && !argIsTainted(ctx, parts.args[n]));
+    if (!named || !/\?|\$\d/.test(view)) return 'value';
     kind = 'identifier';
   }
   return kind;
 }
 
-/** `fmt.Sprintf("SELECT … %s", x)` — SQL text built with a string verb in a VALUE position. */
+/** `fmt.Sprintf("SELECT … %s", x)` — SQL text built with a string verb in a VALUE position, or from the request. */
 const sqlSprintf = (ctx) => sprintfSqlKind(ctx) === 'value';
-/** The same call where every verb is a table / sequence name and the values are bound: not injection of a value, still a name that must be trusted. */
+/** The same call where every verb is a table / sequence name of the code's own and the values are bound: not injection of a value, still a name that must be trusted. */
 const sqlSprintfIdentifier = (ctx) => sprintfSqlKind(ctx) === 'identifier';
 
 const GO_SPEC = {

@@ -10,7 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { maskSource } = require('../core/source-strip');
-const { createLifetimeOracle } = require('../core/listener-lifetime');
+const { createLifetimeOracle, createReceiverResolver } = require('../core/listener-lifetime');
 const { matchForward, matchBackward, insideLoop } = require('../core/js-functions');
 const { writesRootAtEvaluation } = require('../core/pre-paint-guard');
 const { createCallerIndex } = require('../core/caller-index');
@@ -24,12 +24,10 @@ const { nextFirstLoad, notCheckedReason } = require('../core/next-build');
 // Same matches, same `index` (the receiver's first character, else the `addEventListener` itself).
 const LISTENER_CALL_RE = /addEventListener\s*\(/g;
 const IDENT_BODY_CH = /[\w$.]/;
-// Targets that live as long as the page. A bare `addEventListener(` is `window`'s.
-const GLOBAL_TARGET_RE = /^(?:window|globalThis|self|document(?:\.(?:body|documentElement))?)$/;
-// A call that returns an element, not a handle to something that must be closed.
-const DOM_LOOKUP_RE = /(?:querySelector(?:All)?|getElementById|getElementsBy\w+|createElement(?:NS)?|closest|cloneNode|\$|jQuery|find)\s*\(/;
-// A worker script: its own global scope, not a page (`self.onconnect`, `importScripts`, a webworker lib reference).
-const WORKER_SCOPE_RE = /\bself\s*\.\s*onconnect\b|\bonconnect\s*=|\bimportScripts\s*\(|\/\/\/\s*<reference\s+lib=["']webworker["']|\bDedicatedWorkerGlobalScope\b|\bSharedWorkerGlobalScope\b/;
+// A worker script: its own global scope, not a page. Read from CODE (comments and strings blanked), plus the leading triple-slash directive.
+const WORKER_SCOPE_RE = /(?:\b(?:self|globalThis)\s*\.\s*onconnect\s*=|^[ \t]*onconnect\s*=|\bimportScripts\s*\(|\bDedicatedWorkerGlobalScope\b|\bSharedWorkerGlobalScope\b)/m;
+const WORKER_REFERENCE_RE = /^\s*\/\/\/\s*<reference\s+lib=["']webworker["']/m;
+function isWorkerScript(masked, raw) { return WORKER_SCOPE_RE.test(masked) || WORKER_REFERENCE_RE.test(raw.slice(0, 1500)); }
 function addEventListenerCalls(text) {
   const out = [];
   const re = new RegExp(LISTENER_CALL_RE.source, 'g');
@@ -450,7 +448,7 @@ class PerformanceModule extends BaseModule {
       // install / activate / fetch / push / message listeners on `self` ARE
       // the worker and live exactly as long as it does — there is no
       // unmount to remove them in (DavenRoe frontend/public/sw.js, #842 DR-5).
-      const addCount = (this._isServiceWorker(content) || WORKER_SCOPE_RE.test(raw)) ? 0 : this._leakyListenerCount(content, {
+      const addCount = (this._isServiceWorker(content) || isWorkerScript(content, raw)) ? 0 : this._leakyListenerCount(content, {
         raw,
         isExternallyReferenced: (name) => isExternallyReferenced(name, file),
       });
@@ -712,64 +710,29 @@ class PerformanceModule extends BaseModule {
       return new RegExp(`(?:\\b(?:const|let|var)\\s+|(?<![\\w$.]))${n}\\s*(?::[^=;]+)?=\\s*document\\s*\\.\\s*createElement(?:NS)?\\s*\\(`).test(scope);
     };
 
-    // A receiver rooted in a binding of the registering function (or one it
-    // sits inside): a parameter, or a `const/let/var` that is not a `new`
-    // object. It is the element that run was handed or queried, and it goes
-    // with its element. `this.x`, a module-level binding and a constructed
-    // `new XMLHttpRequest/WebSocket` receiver are not local and keep counting.
-    const isLocalElement = (receiver, idx) => {
-      const segs = String(receiver).split('.');
-      const root = segs[0];
-      // A component's own element (`this.textarea`, `this.node`) goes with the
-      // instance, unless the file builds that member with `new` (`this.xhr`,
-      // `this.ws`: an object that is re-used or must be closed).
-      if (root === 'this') {
-        const prop = (segs[1] || '').replace(/[$]/g, '\\$&');
-        if (!prop) return false;
-        const assigned = new RegExp(`\\bthis\\s*\\.\\s*${prop}\\s*(?::[^=;]+)?=(?!=)\\s*([^;\\n]+)`, 'g');
-        for (const a of content.matchAll(assigned)) {
-          const rhs = a[1].replace(/^(?:[\w$.]+\s*=\s*)+/, '').trim();
-          if (/^(?:await\s+)?new\b/.test(rhs)) return false;
-          if (/^[\w$.!?]*\w\s*\(/.test(rhs) && !DOM_LOOKUP_RE.test(rhs)) return false;
-        }
-        return true;
-      }
-      if (!/^[A-Za-z_$][\w$]*$/.test(root)) return false;
-      const n = root.replace(/[$]/g, '\\$&');
-      const decl = new RegExp(`\\b(?:const|let|var)\\s+${n}\\b(?:\\s*:[^=;]+)?\\s*=[ \\t]*(?![ \\t])(?!(?:await\\s+)?new\\b)`);
-      const forEach = new RegExp(`\\bfor\\s*(?:await\\s*)?\\(\\s*(?:const|let|var)\\s+${n}\\s+(?:of|in)\\b`);
-      for (let fn = lifetime.enclosingFunction(idx); fn; fn = lifetime.enclosingFunction(fn.head)) {
-        if (fn.params.includes(root)) return true;
-        const scope = content.slice(fn.bodyStart, idx);
-        if (decl.test(scope) || forEach.test(scope)) return true;
-      }
-      return false;
-    };
-    // A Worker / SharedWorker the page starts is one for the page's life; its
-    // listeners are its wiring, not a pile-up (go-gitea modules/worker.ts).
-    const isPageOwnedWorker = (receiver) => {
+    const receivers = createReceiverResolver(content, raw, lifetime);
+    // A Worker built at module level exists once for the page; one built inside
+    // a function that can re-run is a new worker (and new listeners) per call.
+    const isModuleWorker = (receiver) => {
       const root = String(receiver || '').split('.')[0].replace(/[$]/g, '\\$&');
-      return Boolean(root) && new RegExp(`(?<![\\w$.])${root}\\s*(?::[^=;]+)?=\\s*(?:await\\s+)?new\\s+(?:Shared)?Worker\\b`).test(content);
+      const d = root && new RegExp(`(?<![\\w$.])${root}\\s*(?::[^=;]+)?=\\s*(?:await\\s+)?new\\s+(?:Shared)?Worker\\b`).exec(content);
+      return Boolean(d) && !lifetime.enclosingFunction(d.index);
     };
     let count = 0;
-    const isGlobalReceiver = (r) => !r || GLOBAL_TARGET_RE.test(r);
-    // `addEventListenerCalls` reads no receiver for `qs('#x')!.addEventListener`
-    // or `el?.addEventListener`: a `.` before the call with nothing named is an
-    // element reached through a call or an optional chain, never the page.
-    const hasComplexReceiver = (m) => !m[1] && /\.\s*$/.test(content.slice(Math.max(0, m.index - 3), m.index));
+    let elementCount = 0;
     for (const m of addEventListenerCalls(content)) {
-      if (hasComplexReceiver(m) || isPageOwnedWorker(m[1])) continue;
       // `{ signal }` / `{ signal: c.signal }` in THIS call's argument list —
       // scanned to the matching `)` so a `signal` belonging to some later call
       // cannot exempt this one.
       if (/\bsignal\b/.test(this._callArgs(content, m.end - 1))) continue;
       if (isDisposable(m[1])) continue;
-      // Only a listener on a target that OUTLIVES the registering code piles
-      // up: `document` / `window` (and `document.body`, `globalThis`). A
-      // listener on an element the code queried, created or was handed dies
-      // with that element (go-gitea LabelEdit.ts `elModal.addEventListener`,
-      // `btn.addEventListener`), and a worker's `self` is its own scope.
-      if ((!isGlobalReceiver(m[1]) && isLocalElement(m[1], m.index) && !isUndisposedResource(m[1]))) continue;
+      if (isModuleWorker(m[1])) continue;
+      // A listener piles up only on a target that OUTLIVES the registering
+      // code. A receiver proven to be an element this run was handed or looked
+      // up goes with that element; it still adds to the tally of a file that
+      // also leaks on a page-lifetime target. An unresolvable receiver counts.
+      const expr = receivers.exprBefore(content.indexOf('addEventListener', m.index));
+      const onElement = expr !== null && receivers.resolve(expr, m.index) === 'element' && !isUndisposedResource(m[1]);
       const lineStart = content.lastIndexOf('\n', m.index) + 1;
       const head = content.slice(lineStart, m.index);
       // Registered a bounded number of times per page load — module top
@@ -788,9 +751,9 @@ class PerformanceModule extends BaseModule {
         const after = content.slice(m.end + args.length + 1, m.end + args.length + 5);
         if (/^\s*:/.test(after)) continue;
       }
-      count++;
+      if (onElement) elementCount++; else count++;
     }
-    return count;
+    return count > 0 ? count + elementCount : 0;
   }
 
   /** See src/core/caller-index.js. */
