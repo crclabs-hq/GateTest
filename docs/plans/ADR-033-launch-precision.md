@@ -1,7 +1,7 @@
 # ADR-033: Launch precision: labelled answer keys, absorbed open-source engines, AI referee, report-first default
 
 **Status:** PROPOSED, 2026-11-25. Design only; nothing in this PR changes code. Stage 0 to 2 below are routine work inside the approved architecture; every stage that adds a dependency, runs a third-party binary on the box or changes what blocks at launch waits for Craig (section 6).
-**Plan item:** `GT-F.315` in `docs/plans/build-plan.json` (proposed).
+**Plan item:** `GT-F.315` in `docs/plans/build-plan.json` (open; the plan has no "proposed" status).
 **Number:** 033. Highest on `merjax/main` at `a0bf03155` is 032; no remote ref carries 033 or above (`git ls-remote merjax`, 2026-11-25).
 **Builds on:** ADR-021 (rule standing gates blocking), ADR-030 (model gateway and redactor; PROPOSED, not built), ADR-029 (amber state), DOCTRINE 2, 3, 16.
 **Rewrites:** none now. Stage 5 changes the launch blocking default, which ADR-021 section 4 sets as "blocks by standing, grace until 2027-01-17"; the amendment lands with that stage, not here.
