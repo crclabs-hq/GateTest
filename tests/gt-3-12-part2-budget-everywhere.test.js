@@ -313,13 +313,37 @@ const { loadTsRoute } = require('./helpers/load-ts-route');
 installTsRequire();
 const realDispatch = require('../website/app/lib/scan-engine-dispatch.ts');
 
+// 'cut'   = the engine stopped starting modules AFTER the first one ran: the CUT fixture, which is what the
+//           engine returns for such a run (deterministic: a real mid-run cut would depend on module timing).
+// 'empty' = the real dispatcher and engine with the deadline already past: no module ran at all.
+// 'full'  = the real dispatcher and engine with time to spare.
+// What the engine returns when the budget ran out after the first hosted quick module: that one ran, every other
+// hosted module is deferred (the free routes must not call those "locked": they were never reached, not paid).
+function cutAfterFirst() {
+  const [first, ...rest] = realDispatch.hostedModulesForTier('quick') || [];
+  return {
+    ...CUT,
+    modules: [MOD(first)],
+    findings: [],
+    duration: 12,
+    engine: 'cli',
+    engineMeta: {
+      ...CUT.engineMeta,
+      deferred: rest.map((module) => ({ module, reason: 'budget 12s exhausted' })),
+      budget: { seconds: 12, intended: rest.length + 1, ran: 1, deferredCount: rest.length },
+    },
+  };
+}
+
 function dispatchDouble(mode) {
   return {
     hostedModulesForTier: realDispatch.hostedModulesForTier,
-    runEngineForTier: (input) => realDispatch.runEngineForTier({
-      ...input,
-      deadlineMs: mode === 'cut' ? Date.now() - 1 : Date.now() + 120_000,
-    }),
+    runEngineForTier: mode === 'cut'
+      ? async () => cutAfterFirst()
+      : (input) => realDispatch.runEngineForTier({
+        ...input,
+        deadlineMs: mode === 'empty' ? Date.now() - 1 : Date.now() + 120_000,
+      }),
   };
 }
 
@@ -348,11 +372,32 @@ describe('GT-3.12 part 2 — the real /api/scan/preview handler, engine cut vs f
     '@/app/lib/scan-engine-dispatch': dispatchDouble(mode),
   }).POST;
 
-  it('cut before any module ran: a 503 not_checked with the one busy sentence, never a 200 with no findings', async () => {
-    // A run that scanned nothing is not a result (free-suite.js emptyRunReasonOf): it is answered as not checked.
+  it('cut after one module: partial, the engine sentence in partial and in the next step, no findings that read as a pass', async () => {
     const res = await post('cut')(freeRequest('198.51.100.51', { repoUrl: 'https://github.com/o/r' }));
     const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.checked, 'partial');
+    assert.equal(body.partial.status, 'PARTIAL');
+    assert.match(body.partial.sentence, /Partial/);
+    assert.ok(body.nextStep.message.startsWith(body.partial.sentence), 'the next step leads with the one sentence');
+    assert.deepEqual(body.modulesRun, [cutAfterFirst().modules[0].name]);
+    assert.equal(body.total, 0);
+  });
+
+  it('the page prints the busy sentence for the 503 not_checked body (api-error.js carries the same words as scan-error.js)', () => {
+    const { customerApiError } = require('../website/app/lib/api-error');
+    const busy = require('../website/app/lib/scan-error').scanErrorView('busy').sentence;
+    assert.equal(customerApiError({ ok: false, code: 'not_checked', reason: 'busy' }, 'Preview scan failed'), busy);
+    // CONTROL: an unknown code still prints the page's own fallback.
+    assert.equal(customerApiError({ code: 'nope' }, 'Preview scan failed'), 'Preview scan failed');
+  });
+
+  it('empty: a run that scanned nothing is a 503 not_checked with the one busy sentence, never a 200 with no findings', async () => {
+    // free-suite.js emptyRunReasonOf: zero modules is not a result.
+    const res = await post('empty')(freeRequest('198.51.100.53', { repoUrl: 'https://github.com/o/r' }));
+    const body = await res.json();
     assert.equal(res.status, 503);
+    assert.equal(res.headers.get('Retry-After'), '30');
     assert.equal(body.ok, false);
     assert.equal(body.code, 'not_checked');
     assert.equal(body.reason, 'busy');
@@ -384,8 +429,22 @@ describe('GT-3.12 part 2 — the real /api/playground/scan/stream handler, engin
     return { events, complete: (events.find((e) => e.event === 'complete') || {}).data };
   };
 
-  it('cut before any module ran: an error event with the busy sentence, no complete event, no grade', async () => {
+  it('cut after one module: no grade, no score, the sentence as the summary, partial, and no module is "locked" for being unreached', async () => {
     const { events, complete } = await run('cut', '198.51.100.61');
+    assert.ok(complete, JSON.stringify(events.filter((e) => e.event === 'error')));
+    assert.equal(complete.checked, 'partial');
+    assert.equal(complete.partial.status, 'PARTIAL');
+    assert.equal(complete.grade, '—');
+    assert.equal(complete.healthScore, null);
+    assert.ok(complete.gradeSummary.startsWith(complete.partial.sentence));
+    const deferred = new Set(realDispatch.hostedModulesForTier('quick') || []);
+    const locked = events.filter((e) => e.event === 'module:locked').map((e) => e.data.name);
+    for (const name of deferred) assert.ok(!locked.includes(name), `${name} was never reached, not paid`);
+    assert.ok(locked.length > 0, 'control: modules outside the free suite are still locked');
+  });
+
+  it('empty: a run that scanned nothing is an error event with the busy sentence, no complete event, no grade', async () => {
+    const { events, complete } = await run('empty', '198.51.100.63');
     assert.equal(complete, undefined, 'a run that scanned nothing is never a complete event');
     const err = events.find((e) => e.event === 'error');
     assert.ok(err, 'an error event is sent');
