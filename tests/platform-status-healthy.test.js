@@ -56,7 +56,7 @@ describe('the ai check: a quiet day is unverified, not unhealthy', () => {
     assert.deepEqual(r, { healthy: false, healthReasons: ['backups_not_checked'], healthNotes: ['ai_unverified'] });
   });
   it('notes are a fixed list and never appear as reasons', () => {
-    assert.deepEqual(HEALTH_NOTES, ['ai_unverified', 'self_scan_stale', 'self_scan_not_checked']);
+    assert.deepEqual(HEALTH_NOTES, ['ai_unverified', 'ai_byok', 'self_scan_stale', 'self_scan_not_checked']);
     assert.ok(!HEALTH_REASONS.includes('ai_unverified'));
   });
 });
@@ -107,6 +107,7 @@ describe('the route', () => {
   function route({ required, backups, throws = false }) {
     return loadTsRoute('app/api/platform-status/route.ts', {
       'next/server': { NextResponse: { json: (body, init) => ({ body, init }) } },
+      '../../../../src/core/deploy-lag': { readDeployLag: async () => ({ state: 'ok', live: 'a'.repeat(40), main: 'a'.repeat(40), behind_minutes: 0 }) },
       '@/app/lib/platform-siblings': { siblingUrlMap: () => ({}) },
       '@/app/lib/db': { getDb: () => ({}) },
       '@/app/lib/tallrig-push-event-store': { lastTallrigDeploy: () => null },

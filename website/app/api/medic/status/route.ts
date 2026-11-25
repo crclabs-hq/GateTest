@@ -23,6 +23,9 @@ const medicStore = require("@/app/lib/medic/store") as {
   surgeonEnabled: (sql: unknown) => Promise<boolean>;
   fixerEnabled: (sql: unknown) => Promise<boolean>;
 };
+const { siteCoverageView } = require("@/app/lib/medic/dashboard") as {
+  siteCoverageView: (sql: unknown) => Promise<unknown>;
+};
 
 export async function GET(req: NextRequest) {
   const refused = await requireAdminRouteAsync(req);
@@ -41,12 +44,13 @@ export async function GET(req: NextRequest) {
       { status: 503, headers: { "Cache-Control": "no-store" } },
     );
   }
-  const [board, lastRunAt, autopilot, surgeon, fixer] = await Promise.all([
+  const [board, lastRunAt, autopilot, surgeon, fixer, site] = await Promise.all([
     medicStore.readBoard(sql),
     medicStore.lastRunStartedAt(sql),
     medicStore.autopilotEnabled(sql),
     medicStore.surgeonEnabled(sql),
     medicStore.fixerEnabled(sql),
+    siteCoverageView(sql),
   ]);
 
   return NextResponse.json(
@@ -56,6 +60,7 @@ export async function GET(req: NextRequest) {
       autopilot,
       surgeon,
       fixer,
+      site,
       timestamp: new Date().toISOString(),
     },
     { headers: { "Cache-Control": "no-store" } },
