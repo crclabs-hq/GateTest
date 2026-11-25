@@ -196,7 +196,7 @@ export const COUNTRIES: Country[] = [
         clause: "DORA Article 9 — ICT risk management",
         module: "tlsSecurity",
         explanation:
-          "TLS Security flags rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0, verify=False (Python) — the MITM-shipping pattern DORA explicitly calls out.",
+          "TLS Security flags rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0, verify=False (Python) — the MITM-shipping pattern DORA explicitly calls out.", // merjax:allow-static-scan — product copy naming the pattern the rule detects; no TLS call
       },
       {
         clause: "GDPR Article 25 — data-protection by design",
@@ -346,7 +346,7 @@ export const COUNTRIES: Country[] = [
         clause: "IM8 — encryption in transit",
         module: "tlsSecurity",
         explanation:
-          "TLS Security flags rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0, Python verify=False / CERT_NONE / _create_unverified_context — the MITM-shipping anti-patterns IM8 explicitly forbids.",
+          "TLS Security flags rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0, Python verify=False / CERT_NONE / _create_unverified_context — the MITM-shipping anti-patterns IM8 explicitly forbids.", // merjax:allow-static-scan — product copy naming the pattern the rule detects; no TLS call
       },
       {
         clause: "IM8 — software supply chain",
