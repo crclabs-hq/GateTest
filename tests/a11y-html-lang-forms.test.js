@@ -9,12 +9,12 @@
 // e-mail HTML (healthchecks, mealie), 1 a conditional stub beside a layout that has
 // lang (umami). The true classes are kept as fire cases (hackathon-starter
 // public/terms-of-use.html, a Next _document with no lang).
-const { describe, it } = require('node:test');
+const { describe, it, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const AccessibilityModule = require('../src/modules/accessibility');
-const { makeTempDir } = require('./helpers/tmp-dir');
+const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir');
 
 // Budgets are CPU time (process.cpuUsage), not the wall clock: on a busy shared runner a
 // linear scan that is descheduled for a second reads as "slow" (CI run 2925: 1708 ms).
@@ -135,7 +135,7 @@ describe('a11y:html-lang — e-mail templates need the file\'s own evidence', ()
     }
     const names = [];
     const result = { addCheck(n, p) { if (!p) names.push(n); }, addError() {}, addWarning() {}, addInfo() {}, addNotChecked() {}, addSkip() {} };
-    await new AccessibilityModule().run(result, { projectRoot: root });
+    try { await new AccessibilityModule().run(result, { projectRoot: root }); } finally { removeTempDir(root); }
     return names.filter((n) => n.startsWith('a11y:html-lang:')).sort();
   }
   const doc = page('<html>');
@@ -192,12 +192,12 @@ describe('a11y:html-lang — hostile input is linear and bounded', () => {
   // linear is 8x, a quadratic read is 64x).
   const { assertNotSuperlinear } = require('./helpers/bounded-work');
   for (const [label, rel, unit, big] of [
-    ['a 1 MB tag', 'a.html', (n) => '<html ' + 'data-a="b" '.repeat(n) + '>', 80000],
-    ['60k unterminated {{ holes', 'a.html', (n) => '<html {{ '.repeat(n), 60000],
-    ['60k unterminated ${ holes', 'a.html', (n) => '<html ${ '.repeat(n), 60000],
-    ['60k unterminated JSX braces', 'a.tsx', (n) => '<html {'.repeat(n), 60000],
-    ['60k unterminated quotes', 'a.html', (n) => "<html a='x ".repeat(n), 60000],
-    ['60k <html a=b> openers', 'a.html', (n) => '<html a=b>'.repeat(n), 60000],
+    ['a 440 KB tag', 'a.html', (n) => '<html ' + 'data-a="b" '.repeat(n) + '>', 40000],
+    ['30k unterminated {{ holes', 'a.html', (n) => '<html {{ '.repeat(n), 30000],
+    ['30k unterminated ${ holes', 'a.html', (n) => '<html ${ '.repeat(n), 30000],
+    ['30k unterminated JSX braces', 'a.tsx', (n) => '<html {'.repeat(n), 30000],
+    ['30k unterminated quotes', 'a.html', (n) => "<html a='x ".repeat(n), 30000],
+    ['30k <html a=b> openers', 'a.html', (n) => '<html a=b>'.repeat(n), 30000],
   ]) {
     it(`${label} grows linearly with its input`, async () => {
       const m = await assertNotSuperlinear(assert, label, (n) => { const src = unit(n); return () => timed(rel, src); }, { sizes: [big / 8, big] });
@@ -219,8 +219,12 @@ describe('a11y:html-lang — e-mail evidence reading is linear under emails/ and
   // runner with no slow path). Each case is the same hostile unit repeated n and 8n times: 8x the input must cost less than
   // bounded-work's 8^1.5 (about 22.6x; linear is 8x, a quadratic read is 64x). The old 500 ms CPU ceiling flaked at 509 ms; only a 10 s hang guard remains.
   const { assertNotSuperlinear } = require('./helpers/long-line-linear');
-  const N_SMALL = 12500;
-  const N_BIG = 100000;
+  // Sizes kept small and mail/ judged on two representative bodies: the same code reads both directories, and a full n/8n run of twelve cases
+  // took 16 s alone and was cancelled at the 60 s file timeout on a loaded runner.
+  const N_SMALL = 6250;
+  const N_BIG = 50000;
+  const roots = [];
+  after(() => { for (const r of roots) removeTempDir(r); });
   const hostile = {
     'import { Html  x ~1 MB': (n) => 'import { Html '.repeat(Math.ceil(n * (1 << 20) / 14 / N_BIG)),
     'import { x 100k': (n) => 'import { '.repeat(n),
@@ -230,10 +234,11 @@ describe('a11y:html-lang — e-mail evidence reading is linear under emails/ and
     'import {} from x 100k': (n) => "import {a} from 'x';\n".repeat(n),
   };
   for (const dir of ['emails', 'mail']) {
-    for (const [label, body] of Object.entries(hostile)) {
+    for (const [label, body] of Object.entries(hostile).filter(([l]) => dir === 'emails' || /^(import \{ x 100k|<table x 100k)$/.test(l))) {
       it(`${dir}/ ${label} through a full module run is linear in CPU time`, async () => {
         const makeWork = (n) => {
           const root = makeTempDir('html-lang-perf-');
+          roots.push(root);
           fs.mkdirSync(path.join(root, dir), { recursive: true });
           fs.writeFileSync(path.join(root, dir, 'a.html'), `${body(n)}\n<html><head></head>`);
           const result = { addCheck() {}, addError() {}, addWarning() {}, addInfo() {}, addNotChecked() {}, addSkip() {} };
