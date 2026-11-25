@@ -63,7 +63,7 @@ function runCli(args, extraEnv = {}) {
 
 // The in-process runs register their own modules; the end-of-scan summary walks the project root, so it is an empty
 // temp dir, never the checkout (untracked worktrees beside it make that walk tens of GB).
-const RUN_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-budget-run-'));
+const RUN_ROOT = makeTempDir('gt-budget-run-');
 fixtures.push(RUN_ROOT);
 
 function makeRunner(options) {
