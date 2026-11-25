@@ -115,6 +115,65 @@ function changedLines(before, after) {
   return lines;
 }
 
+// git's default rename threshold (-M50%) and a bound on the pairwise work: past RENAME_PAIR_CAP candidate pairs only exact
+// copies are paired (git's own rename limit makes the same trade).
+const RENAME_MIN_SIMILARITY = 0.5;
+const RENAME_PAIR_CAP = 40000;
+
+function lineBag(text) {
+  const bag = new Map();
+  for (const l of splitLines(text)) bag.set(l, (bag.get(l) || 0) + 1);
+  return bag;
+}
+
+function similarity(bagA, totalA, bagB, totalB) {
+  const denom = Math.max(totalA, totalB);
+  if (denom === 0) return 0;
+  let common = 0;
+  for (const [l, n] of bagA) { const m = bagB.get(l); if (m) common += Math.min(n, m); }
+  return common / denom;
+}
+
+/**
+ * Which new paths are git-style renames of a path that existed at the base and is gone at the head?
+ * A moved file's old lines are not "in this change": the base text to diff against is the rename SOURCE.
+ * Exact copies pair first, then the best-matching pair at or over RENAME_MIN_SIMILARITY, each source used once.
+ *
+ * @param {Array<{path:string, content:string}>} added   head files with no base version
+ * @param {Array<{path:string, content:string}>} removed base files absent at the head
+ * @returns {Map<string,string>} new path -> base text of its rename source
+ */
+function renameSources(added, removed) {
+  const out = new Map();
+  if (!added.length || !removed.length) return out;
+  const usedSrc = new Set();
+  const byText = new Map();
+  for (const r of removed) { if (!byText.has(r.content)) byText.set(r.content, []); byText.get(r.content).push(r); }
+  const rest = [];
+  for (const a of added) {
+    const hit = (byText.get(a.content) || []).find((r) => !usedSrc.has(r.path));
+    if (hit) { usedSrc.add(hit.path); out.set(a.path, hit.content); } else rest.push(a);
+  }
+  const left = removed.filter((r) => !usedSrc.has(r.path));
+  if (!rest.length || !left.length || rest.length * left.length > RENAME_PAIR_CAP) return out;
+  const srcBags = left.map((r) => { const bag = lineBag(r.content); let t = 0; for (const n of bag.values()) t += n; return { r, bag, t }; });
+  const scored = [];
+  for (const a of rest) {
+    const bag = lineBag(a.content); let t = 0; for (const n of bag.values()) t += n;
+    for (const s of srcBags) {
+      const sim = similarity(bag, t, s.bag, s.t);
+      if (sim >= RENAME_MIN_SIMILARITY) scored.push({ a, s: s.r, sim });
+    }
+  }
+  scored.sort((x, y) => (y.sim - x.sim) || (x.a.path < y.a.path ? -1 : 1) || (x.s.path < y.s.path ? -1 : 1));
+  const usedNew = new Set();
+  for (const c of scored) {
+    if (usedNew.has(c.a.path) || usedSrc.has(c.s.path)) continue;
+    usedNew.add(c.a.path); usedSrc.add(c.s.path); out.set(c.a.path, c.s.content);
+  }
+  return out;
+}
+
 /**
  * Does a finding at `line` fall inside what the change touched? A finding
  * with no line anchor in a changed file is attributed to the change — the
@@ -127,4 +186,4 @@ function lineInChange(changed, line) {
   return changed.has(line);
 }
 
-module.exports = { changedLines, lineInChange, ALL, REWRITE_EDIT_CAP, TRACE_MAX_BYTES };
+module.exports = { changedLines, lineInChange, renameSources, RENAME_MIN_SIMILARITY, ALL, REWRITE_EDIT_CAP, TRACE_MAX_BYTES };
