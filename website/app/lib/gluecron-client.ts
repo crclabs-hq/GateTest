@@ -265,7 +265,7 @@ export function isRepoNotFound(err: unknown): err is RepoNotFoundError {
  * A plain "not found" with no readable metadata stays RepoNotFoundError.
  */
 export type GitHostReadKind =
-  | "credential_rejected" | "server_credential_rejected" | "no_credential" | "host_error" | "unreachable" | "tree_refused" | "ref_moved";
+  | "credential_rejected" | "server_credential_rejected" | "no_credential" | "host_error" | "unreachable" | "tree_refused" | "ref_moved" | "host_busy" | "archive_missing";
 
 /**
  * The ONE definition of whose credential a host read used (Doctrine 4): a read inside
@@ -277,7 +277,7 @@ export function refusedCredentialKind(): "credential_rejected" | "server_credent
 }
 
 /** Kinds that can clear on their own, so the worker retries them instead of dead-lettering. */
-const RETRYABLE_KINDS: ReadonlySet<GitHostReadKind> = new Set<GitHostReadKind>(["host_error", "unreachable", "server_credential_rejected"]);
+const RETRYABLE_KINDS: ReadonlySet<GitHostReadKind> = new Set<GitHostReadKind>(["host_error", "unreachable", "server_credential_rejected", "host_busy"]);
 
 /**
  * The operator signal for a refused SERVER credential: one stable, greppable error line
@@ -324,6 +324,8 @@ export class GitHostReadError extends Error {
     }
     else if (kind === "host_error") msg = `The git host answered ${httpStatus ? `HTTP ${httpStatus}` : "an unusable response"}${detail ? ` (${detail})` : ""} while reading ${t}: a problem on the host, not a problem with your repository`;
     else if (kind === "unreachable") msg = `The git host could not be reached while reading ${t} (${detail || "network error"}): not a problem with your repository`;
+    else if (kind === "host_busy") msg = "Merjax is busy, try again in a minute";
+    else if (kind === "archive_missing") msg = `${t} is public but the git host returned no archive for ${refLabel(ref)}: the repository may be empty, so nothing was scored`;
     else if (kind === "tree_refused") msg = `The repository ${t} is readable but the tree at ${refLabel(ref)} was refused or not found (HTTP ${httpStatus})`;
     else msg = `commit ${ref} is no longer the head of ${detail}: it was not scanned (GateTest never scans a different commit than the one queued)`;
     super(msg);
@@ -1058,6 +1060,43 @@ export async function fetchCommitOnBranch(
   }
 }
 
+/** What the free scan may do with a Merjax URL: only a repository the host itself calls public is read. */
+export type PublicMerjaxGate =
+  | { state: "public"; ref: string; defaultBranch: string }
+  | { state: "empty"; defaultBranch: string }
+  | { state: "busy" }
+  | { state: "private" };
+
+/**
+ * Is this Merjax repository public, and what is its head? The free scan's one gate (Doctrine 1: unknown is private).
+ * GET /api/v2/repos/:owner/:repo answers anonymously: 200 with `isPrivate === false` is public and NOTHING else is
+ * (a 404, a 5xx, a timeout, a missing field or an unparseable body all read as private); 429 is the host's limit,
+ * said as busy, never as a pass. The head is the default branch's newest commit, so the archive is asked for a
+ * full sha; a branch with no commit is an empty repository. Runs with no credential on any rung.
+ */
+export function gatePublicMerjaxRepo(owner: string, repo: string): Promise<PublicMerjaxGate> {
+  return readScope.run({ host: "gluecron", supplied: "" }, async (): Promise<PublicMerjaxGate> => {  // retired-ok: compatibility identifier
+    try {
+      const meta = await gluecronApi("GET", `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`);  // retired-ok: compatibility identifier
+      if (meta.status === 429) return { state: "busy" };
+      const data = meta.data as { isPrivate?: unknown; defaultBranch?: unknown } | null;
+      if (meta.status !== 200 || !data || typeof data !== "object" || data.isPrivate !== false) return { state: "private" };
+      const branch = typeof data.defaultBranch === "string" && /^[A-Za-z0-9._\/-]{1,255}$/.test(data.defaultBranch) ? data.defaultBranch : "main";
+      const commits = await gluecronApi("GET", `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?ref=${encodeURIComponent(branch)}&limit=1`);  // retired-ok: compatibility identifier
+      if (commits.status === 429) return { state: "busy" };
+      if (commits.status === 200 && Array.isArray(commits.data) && commits.data.length === 0) return { state: "empty", defaultBranch: branch };
+      const first = Array.isArray(commits.data) ? (commits.data[0] as { sha?: unknown } | undefined) : undefined;
+      // The head could not be named (the listing refused): ask the archive for the branch itself rather than guess a sha.
+      const sha = first && typeof first.sha === "string" && /^[0-9a-f]{40}$/i.test(first.sha) ? first.sha.toLowerCase() : "";
+      return { state: "public", ref: sha || branch, defaultBranch: branch };
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error(`[merjax-public-gate] ${owner}/${repo}: ${err instanceof Error ? err.message : "failed"}`);
+      return { state: "private" };
+    }
+  });
+}
+
 export async function fetchTree(
   owner: string,
   repo: string,
@@ -1301,6 +1340,12 @@ interface LoadRepoFilesOptions {
   onlyPaths?: ReadonlySet<string>;
   /** the repository's host, stated by the caller (required; a call inside withoutServerCredential is also stated by that scope): "gluecron" = never any GitHub host, "github" = never the Gluecron host */
   host: "gluecron" | "github";
+  /**
+   * Merjax only: the caller has just proved the repository public (gatePublicMerjaxRepo), so the archive is
+   * read with NO credential and a refusal ends the read as a typed outcome (busy, or no archive) instead of
+   * falling to the per-file API path, which an anonymous reader can never use.
+   */
+  anonymousPublic?: boolean;
   /** the branch the queued commit came from (`refs/heads/<name>`): read when the sha itself is refused, only if it still is that head */
   branchRef?: string;
   /** test seam: injected sleep / clock / policy for the retry and pacing (host-read.js) */
@@ -1615,11 +1660,12 @@ export async function loadRepoFiles(
   const gluecronHosted = onGluecron(readDeps);
   // Only with a Gluecron credential in hand: a load that holds none (a paid
   // session that must not use the server's token) never asks the host at all.
-  if (gluecronHosted && hostCredential.isGluecronToken(token)) {
+  const anonymousPublic = gluecronHosted && opts.anonymousPublic === true && !hostCredential.isGluecronToken(token);  // retired-ok: compatibility identifier
+  if (gluecronHosted && (anonymousPublic || hostCredential.isGluecronToken(token))) {  // retired-ok: compatibility identifier
     const archiveStart = Date.now();
     try {
       const snap = await repoSnapshot.fetchGluecronArchiveSnapshot(owner, repo, ref || "HEAD", {
-        baseUrl: getBaseUrl(), token, retry: retryDeps(readDeps), maxFiles: Math.max(maxFiles * 3, maxFiles + 2000),
+        baseUrl: getBaseUrl(), token: anonymousPublic ? "" : token, retry: retryDeps(readDeps), maxFiles: Math.max(maxFiles * 3, maxFiles + 2000),
         ...(opts.onlyPaths ? { onlyPaths: opts.onlyPaths } : {}),
       });
       return resultFromSnapshot(snap, "gluecron-archive", filter, prioritize, maxFiles, withDigests);
@@ -1627,6 +1673,13 @@ export async function loadRepoFiles(
       const reason = err instanceof Error ? err.message : String(err);
       failures.push(reason);
       const status = archiveStatus(err) || null;
+      if (anonymousPublic) {
+        // Public, proven so: there is no other rung an anonymous reader can use. 429/503 is the host's limit
+        // (after the bounded retries), 404 means the host has no archive for a repository it called public.
+        if (status === 429 || status === 503) throw new GitHostReadError("host_busy", owner, repo, ref, status);
+        if (status === 404) throw new GitHostReadError("archive_missing", owner, repo, ref, status);
+        throw new GitHostReadError("host_error", owner, repo, ref, status ?? 0, reason.slice(0, 120));
+      }
       archiveFallback = { reason, status, elapsedMs: Date.now() - archiveStart };
       // eslint-disable-next-line no-console
       console.error(`[git-host-archive] ${owner}/${repo} fallback status=${status ?? "none"} elapsedMs=${archiveFallback.elapsedMs} reason=${JSON.stringify(reason.slice(0, 300))}`);

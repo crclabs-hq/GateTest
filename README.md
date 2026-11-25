@@ -4,10 +4,6 @@
 
 **AI-powered code quality. Pay per scan via Stripe.**
 
-<!-- Our own live GateTest grade — the flagship example of the embeddable
-     badge at /badge/:owner/:repo (dynamic SVG, cached 5 min, "not scanned"
-     fallback when no scan is on record yet — see website/app/badge). -->
-[![GateTest](https://gatetest.io/badge/crclabs-hq/GateTest)](https://gatetest.io)
 [![npm](https://img.shields.io/npm/v/@gatetest/cli.svg)](https://www.npmjs.com/package/@gatetest/cli)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Modules](https://img.shields.io/badge/modules-125-purple.svg)](#what-it-replaces)
@@ -90,7 +86,7 @@ The flags used most often; `gatetest --help` is the complete, authoritative list
 
 ### No-Slop gate
 
-`gatetest --suite no-slop --diff` is the pre-merge banned-pattern gate (Craig 2026-11-04: every platform that runs CI should have it). Module `noSlop` also fails the run, as an error, on any line a change **adds** that carries an unfinished-work marker, a TypeScript suppression directive, an `any` annotation, an empty `catch` or a `console.log`: add `gatetest --module noSlop --since origin/main` as a CI step. It judges added lines only, says "not checked" when no diff base resolves, and a deliberate case carries `// no-slop-ok`. The rules are in [gatetest.io/no-slop](https://gatetest.io/no-slop).
+`gatetest --suite no-slop --diff` is the pre-merge banned-pattern gate. It needs a GateTest key (`GATETEST_API_KEY`); without one the run exits 3 (not checked), so set the key as a secret in your CI before adding it as a step. Module `noSlop` also fails the run, as an error, on any line a change **adds** that carries an unfinished-work marker, a TypeScript suppression directive, an `any` annotation, an empty `catch` or a `console.log`: add `gatetest --module noSlop --since origin/main` as a CI step (also key-gated). It judges added lines only, says "not checked" when no diff base resolves, and a deliberate case carries `// no-slop-ok`. The rules are in [gatetest.io/no-slop](https://gatetest.io/no-slop).
 
 The No-Slop Gate is a paid, key-gated module ($49/mo per org): it runs with a GateTest key in `GATETEST_API_KEY`, in hosted Full, Scan+Fix, Forensic and Continuous scans, and it is no longer in the default `standard` suite. Without a key it reports "not checked" and the exit code is unaffected.
 
