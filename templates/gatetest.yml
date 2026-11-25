@@ -19,7 +19,7 @@ spec:
       default: quick
       description: 'GateTest suite: quick, standard, full or nuclear.'
     cli_version:
-      default: '1.64.0'
+      default: '1.64.1'
       description: 'Pinned @gatetest/cli version (never latest). Tests tie it to the package version.'
     image:
       default: node:22
