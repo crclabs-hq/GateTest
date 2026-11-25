@@ -261,9 +261,12 @@ const AFTER_PARAMS_RE = /\s*(?::[^{};]{0,200})?\{/y;
 const ARROW_TYPE_RE = /\s*(?::[^{};=]{0,200})?=>/y;
 const FN_NAME_RE = /function\s*\*?\s*([\w$]*)\s*\(/g;
 const METHOD_RE = /(?<![\w$.])(?:(?:async|static|get|set)\s+)*([\w$]+)\s*\(/g;
-const ASSIGN_RE = /(?:(?<![\w$.])|(?<=\bthis\.))([\w$]+)\s*(?:(?::[^=;{}()]{0,80})?=(?!=)|:)\s*(?=\(|async\b|function\b|[\w$]+\s*=>)/g;
+const ASSIGN_RE = /(?:(?<![\w$.])|(?<=\bthis\.))([\w$]+)\s*(?:(?::[^=;{}()]{0,80})?=(?!=)|:)\s*(?=\(|async\b|function\b|[\w$]+\s*=>|[\w$.]+\s*\()/g;
 const ASSIGN_HEAD_RE = /(?:async\s+)?(?:function\s*\*?\s*[\w$]*\s*(?=\())?/y;
 const ONE_PARAM_ARROW_RE = /[\w$]+\s*=>/y;
+// `name = useCallback(() => ...)`, `useMemo(`, `wrapper(function...)`: the function is the first argument. Scheduling and iteration calls are not wrappers.
+const WRAP_CALL_RE = /([\w$.]+)\s*\(\s*/y;
+const NOT_WRAPPER_RE = /(?:^|\.)(?:requestAnimationFrame|setTimeout|setInterval|setImmediate|queueMicrotask|then|catch|finally|forEach|map|filter|reduce|some|every|find|addEventListener)$/;
 
 /** Matching-bracket table for the masked text, built in one pass. */
 function bracketTable(text) {
@@ -316,23 +319,43 @@ function collectDefs(text, match) {
     re.lastIndex = 0;
     while ((m = re.exec(text)) !== null) add(m[1], bodyAfterParams(text, match, m.index + m[0].length - 1));
   }
-  ASSIGN_RE.lastIndex = 0;
-  while ((m = ASSIGN_RE.exec(text)) !== null) {
-    let i = m.index + m[0].length;
+  const fnSpan = (i) => {
     ASSIGN_HEAD_RE.lastIndex = i;
     i += ASSIGN_HEAD_RE.exec(text)[0].length;
     if (text[i] === '(' && match[i] >= 0) {
       ARROW_TYPE_RE.lastIndex = match[i] + 1;
       const a = ARROW_TYPE_RE.exec(text);
-      if (a) add(m[1], arrowBody(text, match, match[i] + 1 + a[0].length));
-      else add(m[1], bodyAfterParams(text, match, i));
-    } else {
-      ONE_PARAM_ARROW_RE.lastIndex = i;
-      const a = ONE_PARAM_ARROW_RE.exec(text);
-      if (a) add(m[1], arrowBody(text, match, i + a[0].length));
+      return a ? arrowBody(text, match, match[i] + 1 + a[0].length) : bodyAfterParams(text, match, i);
     }
+    ONE_PARAM_ARROW_RE.lastIndex = i;
+    const a = ONE_PARAM_ARROW_RE.exec(text);
+    return a ? arrowBody(text, match, i + a[0].length) : null;
+  };
+  ASSIGN_RE.lastIndex = 0;
+  while ((m = ASSIGN_RE.exec(text)) !== null) {
+    const i = m.index + m[0].length;
+    let span = fnSpan(i);
+    if (!span) {
+      WRAP_CALL_RE.lastIndex = i;
+      const w = WRAP_CALL_RE.exec(text);
+      if (w && !NOT_WRAPPER_RE.test(w[1])) span = fnSpan(i + w[0].length);
+    }
+    add(m[1], span);
   }
-  return defs.sort((x, y) => x.start - y.start);
+  defs.sort((x, y) => x.start - y.start || y.end - x.end);
+  const out = [];
+  const stack = [];
+  for (const d of defs) {
+    const prev = out[out.length - 1];
+    if (prev && prev.name === d.name && prev.start === d.start && prev.end === d.end) continue; // FN_NAME_RE and METHOD_RE both see `function f(`
+    while (stack.length && stack[stack.length - 1].end <= d.start) stack.pop();
+    d.id = out.length;
+    d.parent = stack.length ? stack[stack.length - 1].id : -1;
+    d.depth = stack.length;
+    out.push(d);
+    stack.push(d);
+  }
+  return out;
 }
 
 /** Visit sorted positions with the stack of named bodies that contain each. */
@@ -412,13 +435,28 @@ function hasRafLoop(masked) {
   const sites = rafSites(masked, match);
   if (sites.length === 0) return false;
   const defs = collectDefs(masked, match);
+  // A name means the def declared in the nearest enclosing scope that has one, never any def that shares the
+  // name elsewhere in the file (`const tick` in two components are two functions).
+  const scopes = new Map();
+  for (const d of defs) scopes.set(`${d.parent}\u0000${d.name}`, d.id);
+  const resolve = (name, stack) => {
+    for (let k = stack.length - 1, n = 0; k >= 0 && n < 64; k--, n++) {
+      const id = scopes.get(`${stack[k].id}\u0000${name}`);
+      if (id !== undefined) return id;
+    }
+    const top = scopes.get(`-1\u0000${name}`);
+    return top === undefined ? -1 : top;
+  };
   const defNames = new Set(defs.map((d) => d.name));
   const refs = [];
   const idRe = /[A-Za-z_$][\w$]*/g;
   let m;
-  while ((m = idRe.exec(masked)) !== null) if (defNames.has(m[0])) refs.push({ at: m.index, name: m[0] });
-  const adj = new Map([...defNames].map((n) => [n, new Set()]));
-  sweep(defs, refs, (r, stack) => { if (stack.length) adj.get(stack[stack.length - 1].name).add(r.name); });
+  while ((m = idRe.exec(masked)) !== null) if (defNames.has(m[0])) refs.push({ at: m.index, name: m[0], to: -1 });
+  const adj = new Map(defs.map((d) => [d.id, new Set()]));
+  sweep(defs, refs, (r, stack) => {
+    r.to = resolve(r.name, stack);
+    if (stack.length && r.to >= 0) adj.get(stack[stack.length - 1].id).add(r.to);
+  });
   const comp = components(adj);
   const refStart = (pos) => {
     let lo = 0; let hi = refs.length;
@@ -428,9 +466,9 @@ function hasRafLoop(masked) {
   let found = false;
   sweep(defs, sites, (s, stack) => {
     if (found || stack.length === 0) return;
-    const ids = new Set(stack.slice(-8).map((d) => comp.get(d.name)));
+    const ids = new Set(stack.slice(-8).map((d) => comp.get(d.id)));
     for (let k = refStart(s.open); k < refs.length && refs[k].at < s.close; k++) {
-      if (ids.has(comp.get(refs[k].name))) { found = true; return; }
+      if (refs[k].to >= 0 && ids.has(comp.get(refs[k].to))) { found = true; return; }
     }
   });
   return found;

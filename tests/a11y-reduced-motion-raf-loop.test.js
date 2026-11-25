@@ -84,4 +84,22 @@ describe('a11y:reduced-motion-js cost is linear in file size', () => {
   it('fires: a real loop declared after an unrelated sibling (control for the throttle case above)', () => {
     assert.equal(fired('function Rail(){ const measure = () => { setActive(1); }; const tick = () => { measure(); raf = requestAnimationFrame(tick); }; tick(); }'), true);
   });
+  it('fires: a useCallback loop started from a useEffect (call-wrapped arrow)', () => {
+    assert.equal(fired('function Hero(){ const raf = useRef(0); const tick = useCallback(() => { draw(); raf.current = requestAnimationFrame(tick) }, []); useEffect(() => { tick(); return () => cancelAnimationFrame(raf.current) }, [tick]); }'), true);
+  });
+  it('fires: a useMemo-built loop (the factory arrow holds the rescheduling arrow)', () => {
+    assert.equal(fired('function H(){ const step = useMemo(() => () => { draw(); requestAnimationFrame(step) }, []); }'), true);
+  });
+  it('fires: any wrapper(function () { ... }) whose body reschedules itself', () => {
+    assert.equal(fired('function H(){ const tick = throttle(function () { draw(); requestAnimationFrame(tick) }, 16); }'), true);
+  });
+  it('quiet: a wrapped callback that schedules once and never reaches back', () => {
+    assert.equal(fired('function H(){ const go = useCallback(() => { draw(); }, []); useEffect(() => { requestAnimationFrame(go) }, [go]); }'), false);
+  });
+  it('quiet: two same-named locals in different functions are two functions (no cross-scope cycle)', () => {
+    assert.equal(fired('function A(){ const tick = () => { x() }; requestAnimationFrame(tick) } function B(){ const tick = () => { A() }; tick() }'), false);
+  });
+  it('fires: the same-name pair when one of them really reschedules itself', () => {
+    assert.equal(fired('function A(){ const tick = () => { x() }; requestAnimationFrame(tick) } function B(){ const tick = () => { requestAnimationFrame(tick) } }'), true);
+  });
 });
