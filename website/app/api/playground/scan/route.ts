@@ -29,10 +29,11 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { runScan } from "@/app/lib/scan-executor";
 import { trackFunnel } from "@/app/lib/adoption-track";
-import { resolveBaseBranchSha, withoutServerCredential } from "@/app/lib/gluecron-client";
+import { resolveBaseBranchSha, withoutServerCredential, gatePublicMerjaxRepo } from "@/app/lib/gluecron-client";
 import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
-import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
+import { createFreeSuiteGuard } from "@/app/lib/free-suite-limit";
+import { visitorLimitBody } from "../limit-body";
 import { customerReason } from "@/app/lib/not-checked-copy";
 import { customerModules } from "@/app/lib/customer-scan-payload";
 
@@ -42,8 +43,8 @@ const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
 };
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { needsSignInNotice } = require("@/app/lib/read-coverage") as {
-  needsSignInNotice: (owner: string, repo: string) => { error: string; hint: string };
+const { merjaxGateRefusal } = require("@/app/lib/read-coverage") as {
+  merjaxGateRefusal: (gate: { state: string }, owner: string, repo: string) => { status: number; code: string; error: string; hint: string; retryAfter?: number } | null;
 };
 
 // GT-3.12 — a free scan the time budget cut short has no grade and says so
@@ -116,8 +117,8 @@ export async function POST(req: NextRequest) {
   if (!limit.allowed) {
     return NextResponse.json(
       {
-        error: `Too many free scans — wait and try again (${freeSuiteLimitWords()}).`,
-        code: "free_scan_limited",
+        ...visitorLimitBody(),
+        code: "free_scan_limited", // the API's one code for this meaning (api-error.js); the MCP renders its authored sentence from it
         // A number, never free text: the MCP tools render "try again in about N seconds" from it.
         ...(typeof limit.body?.retryAfter === "number" ? { retryAfter: limit.body.retryAfter } : {}),
       },
@@ -141,11 +142,18 @@ export async function POST(req: NextRequest) {
   // The parsed hostname decides the platform (repo-url.js); this surface reads
   // public GitHub repositories only. runScan parses the same URL strictly.
   const parsedRepo = parseHostedRepoUrl(repoUrl);
+  // Merjax: only a repository the host itself calls public is read (gatePublicMerjaxRepo); anything else is refused or said honestly.
+  let merjaxRef: string | null = null;
   if (parsedRepo && parsedRepo.host === "gluecron") {
-    const notice = needsSignInNotice(parsedRepo.owner, parsedRepo.repo);
-    return NextResponse.json({ error: notice.error, hint: notice.hint, code: "private_repo_sign_in" }, { status: 403 });
+    const gate = await gatePublicMerjaxRepo(parsedRepo.owner, parsedRepo.repo);
+    const refusal = merjaxGateRefusal(gate, parsedRepo.owner, parsedRepo.repo);
+    if (refusal) {
+      const { status, retryAfter, ...body } = refusal;
+      return NextResponse.json(body, { status, ...(retryAfter ? { headers: { "Retry-After": String(retryAfter) } } : {}) });
+    }
+    merjaxRef = gate.state === "public" ? gate.ref : null;
   }
-  if (!parsedRepo || parsedRepo.host !== "github") {
+  if (!parsedRepo || (parsedRepo.host !== "github" && !merjaxRef)) {
     return problem(400, "repo_url must be a public github.com URL — e.g. https://github.com/owner/repo", "repo_url_invalid");
   }
 
@@ -155,7 +163,10 @@ export async function POST(req: NextRequest) {
   await trackFunnel(req, "playground", { kind: "scan", id: scanId });
   // An anonymous visitor: the read never uses the server's own git token (runScan
   // enters withoutServerCredential for a supplied credential, even an anonymous one).
-  const result = await runScan(repoUrl, freeSuite.FREE_SUITE_TIER, { credential: { token: "", source: "anonymous" } });
+  const result = await runScan(repoUrl, freeSuite.FREE_SUITE_TIER, {
+    credential: { token: "", source: "anonymous" },
+    ...(merjaxRef ? { ref: merjaxRef, publicMerjax: true } : {}),
+  });
 
   // Every finding banded by the severity map, most severe first; the grade
   // and the counts read all of them, the response lists the first eight.

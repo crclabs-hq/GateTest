@@ -51,7 +51,7 @@ const nextjsModules = [
   {
     name: "webHeaders",
     label: "Security Headers",
-    description: "Reads next.config.js headers() export and vercel.json. Flags CSP unsafe-eval/unsafe-inline, wildcard CORS with credentials, HSTS max-age below 180 days, missing X-Content-Type-Options.",
+    description: "Reads next.config.js headers() export and your hosting platform's JSON config. Flags CSP unsafe-eval/unsafe-inline, wildcard CORS with credentials, HSTS max-age below 180 days, missing X-Content-Type-Options.",
     tag: "Security",
   },
   {
@@ -105,11 +105,11 @@ const faqItems = [
   },
   {
     q: "Does GateTest check my next.config.js for security issues?",
-    a: "Yes. The Web Headers module reads next.config.js (including the headers() async function), vercel.json, and _headers files. It flags: CSP with unsafe-eval (blocks arbitrary JS execution) or unsafe-inline (XSS risk), wildcard Access-Control-Allow-Origin combined with credentials: true (CORS credential leakage), HSTS max-age below 180 days (HSTS preload ineligible), and missing X-Content-Type-Options (MIME-sniffing attacks).",
+    a: "Yes. The Web Headers module reads next.config.js (including the headers() async function), your hosting platform's JSON config, and _headers files. It flags: CSP with unsafe-eval (blocks arbitrary JS execution) or unsafe-inline (XSS risk), wildcard Access-Control-Allow-Origin combined with credentials: true (CORS credential leakage), HSTS max-age below 180 days (HSTS preload ineligible), and missing X-Content-Type-Options (MIME-sniffing attacks).",
   },
   {
     q: "Can GateTest detect environment variable issues in Next.js apps?",
-    a: "Yes. The Env Vars module cross-references your .env.example, vercel.json env declarations, and actual process.env.* reads in source code. For Next.js specifically, it flags NEXT_PUBLIC_* variables — these are bundled into client JavaScript and visible to all users. If you accidentally declare NEXT_PUBLIC_STRIPE_SECRET_KEY, GateTest catches it before it ships.",
+    a: "Yes. The Env Vars module cross-references your .env.example, hosting-config env declarations, and actual process.env.* reads in source code. For Next.js specifically, it flags NEXT_PUBLIC_* variables — these are bundled into client JavaScript and visible to all users. If you accidentally declare NEXT_PUBLIC_STRIPE_SECRET_KEY, GateTest catches it before it ships.",
   },
   {
     q: "Does GateTest validate TypeScript strictness for Next.js projects?",
@@ -120,8 +120,8 @@ const faqItems = [
     a: "Server Actions are TypeScript/JavaScript source files — all GateTest source-code modules apply: security patterns, N+1 query detection, SSRF checks, error-swallow detection, and AI code review. The Agentic module investigates the most suspicious patterns in your action handlers with full AI context.",
   },
   {
-    q: "How does GateTest handle Vercel deployment checks?",
-    a: "GateTest reads vercel.json for security header configuration, env var declarations, and cron job expressions. The Cron Expression module validates vercel.json crons[].schedule fields — catching impossible cron expressions like '0 0 31 2 *' (Feb 31 — never fires) before they reach production.",
+    q: "How does GateTest handle deployment checks?",
+    a: "GateTest reads your hosting platform's JSON config for security header configuration, env var declarations, and cron job expressions. The Cron Expression module validates crons[].schedule fields in that config — catching impossible cron expressions like '0 0 31 2 *' (Feb 31 — never fires) before they reach production.",
   },
 ];
 
@@ -202,7 +202,7 @@ export default function NextJsPage() {
         }
         lede={
           <>
-            GateTest understands Next.js — App Router conventions, server actions, Vercel deployment config,
+            GateTest understands Next.js — App Router conventions, server actions, deployment config,
             next.config.js security headers, and NEXT_PUBLIC_* environment variable exposure. {TOTAL_MODULES} modules
             built for the way modern Next.js apps are actually structured.
           </>

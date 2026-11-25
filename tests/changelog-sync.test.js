@@ -260,7 +260,11 @@ describe('/changelog — the page, the footer and the sitemap', () => {
     assert.match(src, /generate-changelog\.js/);
   });
   it('the footer and the sitemap link /changelog', () => {
-    assert.match(fs.readFileSync(path.join(ROOT, 'website', 'app', 'components', 'Footer.tsx'), 'utf8'), /href="\/changelog"/);
+    // The footer's columns are generated from NAV_MENUS, and its call to action uses FOLLOW.href.
+    const nav = fs.readFileSync(path.join(ROOT, 'website', 'app', 'components', 'site-nav.ts'), 'utf8');
+    assert.match(fs.readFileSync(path.join(ROOT, 'website', 'app', 'components', 'Footer.tsx'), 'utf8'), /NAV_MENUS\.map/);
+    assert.match(nav, /href: "\/changelog"/);
+    assert.match(nav, /FOLLOW = \{[^}]*href: "\/changelog"/);
     assert.match(listedRoutes(), routeRe('/changelog'));
   });
   it('the website prebuild and the nightly regenerate the file', () => {

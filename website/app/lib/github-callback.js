@@ -30,7 +30,7 @@ const { isTierExclusionDeferral } = require('./tier-exclusions');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { GATE_SHAPES } = require('../../../src/core/gate-status.js');
-const { computeGateVerdict, commitStateOf, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, notCheckedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, baseUnreadOf, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
+const { computeGateVerdict, commitStateOf, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, notCheckedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, baseUnreadOf, unreadChangedLines, unreadChangedStatusText, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
 // Gluecron path. Relative require: this file also runs under plain node in
@@ -194,6 +194,8 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
     return `${GATE_SHAPES.PARTIAL} Partial: ${rp.unread} of ${rp.attempted} files could not be read from the git host · retrying the unread files`.slice(0, 140);
   }
   if (verdict.state === 'error' && readVerdictSentence(scanResult)) return readVerdictSentence(scanResult).slice(0, 140);
+  // A changed file that was not read: the status says how many and which (the PR comment lists them all).
+  if (verdict.state === 'error' && unreadChangedStatusText(scanResult)) return unreadChangedStatusText(scanResult);
   if (verdict.cut && verdict.state !== 'failure') {
     const cutText = partialDescription(verdict.cut, totalIssues, mode);
     return (diffScopeOf(scanResult) ? `Diff-scoped · ${cutText}` : cutText).slice(0, 140);
@@ -367,6 +369,9 @@ function notCheckedLines(scanResult, modules) {
   // Files no scan can read (binary, over the per-file limit): said whenever there are any (KI 182).
   const unreadFiles = unreadFilesOf(scanResult);
   if (unreadFiles) out.push(`> **Not read:** ${unreadFiles.sentence}.`);
+  // The changed files that were not read, named with the reason and what to do (the count alone cost a sibling
+  // platform a day): the paths go only to the PR on the repository they came from, like a finding's path.
+  out.push(...unreadChangedLines(scanResult));
   const baseUnread = baseUnreadOf(scanResult);
   if (baseUnread) out.push(`> **Attribution:** ${baseUnread.sentence}.`);
   // ADR-020: a diff-scoped scan says what its scope was, on every comment that lists what was not checked.

@@ -58,6 +58,7 @@ const { ruleIdentity } = require('../../../src/core/rule-identity.js');
 const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES, BUDGET_SKIP_REASON } = require('../../../src/core/gate-status.js');
 
 const { LICENSED_MODULE_IDS } = require('./licensed-entitlement');
+const { DEFAULT_MAX_FILE_BYTES } = require('./snapshot-limits');
 
 const ENFORCING_MODES = new Set(['strict', 'admin']);
 
@@ -331,12 +332,125 @@ function unreadChangedSentence(scanResult) {
   if (count === null) {
     return 'Not judged: at least one file changed in this PR was not read (the scan file cap), so this is not a pass for the change.';
   }
-  const paths = Array.isArray(u.paths) ? u.paths.filter((x) => typeof x === 'string' && x).map(safePathText).filter(Boolean) : [];
+  const entries = unreadEntriesOf(u);
+  const paths = entries.map((e) => safePathText(e.path)).filter(Boolean);
   const named = paths.slice(0, 5);
   const more = count - named.length;
   const list = named.length ? `: ${named.join(', ')}${more > 0 ? ` +${more} more` : ''}` : '';
   const what = count === 1 ? '1 file changed in this PR was' : `${count} files changed in this PR were`;
   return `Not judged: ${what} not read (${unreadCauseText(u.byReason)})${list}. This is not a pass for the change.`;
+}
+
+/** The most changed-file paths any surface lists; the rest are counted ("and N more"). One home. */
+const UNREAD_CHANGED_LISTED_MAX = 20;
+
+/** `changedUnread.paths` as bare path strings (the executor's one shape); anything else is dropped. */
+function unreadEntriesOf(u) {
+  const raw = u && Array.isArray(u.paths) ? u.paths : [];
+  return raw.filter((x) => typeof x === 'string' && x).map((path) => ({ path }));
+}
+
+/**
+ * What to do about an unread changed file, by the reasons the executor recorded for the SET
+ * (`changedUnread.byReason`; the cause words are oversize-read.js `unreadCauseText`, the one home).
+ * The executor records a count per reason, not one reason per path, so the cause and the action are the
+ * set's and are the same on every listed path rather than a guess per path.
+ */
+function unreadActionText(byReason) {
+  const mib = DEFAULT_MAX_FILE_BYTES / (1024 * 1024);
+  const keys = Object.entries(byReason || {}).filter(([, n]) => Number.isInteger(n) && n > 0).map(([r]) => r);
+  const acts = new Set();
+  if (keys.length === 0 || keys.includes('file-cap')) acts.add('reduce how many files this change touches, or re-run');
+  if (keys.some((r) => r === 'oversize-changed-over-cap' || r === 'not-readable')) acts.add(`text files over ${mib} MiB are not read (keep it under, or split it); binary files are never read`);
+  if (keys.includes('fetch-failed')) acts.add('re-run the scan');
+  return [...acts].join('; ');
+}
+
+/**
+ * The changed files a verdict could not judge, named: the ONE structured definition behind the Merjax
+ * payload (`changedUnread`), the PR comment on both hosts and the verdict sentence. Null unless the scan
+ * says a changed file was not read (`changedAllRead === false`) with a known count. At most
+ * UNREAD_CHANGED_LISTED_MAX paths; `truncated` when the count is larger than the list.
+ * @returns {{count:number, paths:Array<{path:string, reason:string, action:string}>, truncated:boolean}|null}
+ */
+function unreadChangedFilesOf(scanResult) {
+  if (!scanResult || scanResult.changedAllRead !== false) return null;
+  const u = scanResult.changedUnread;
+  const count = u && Number.isInteger(u.count) && u.count > 0 ? u.count : null;
+  if (count === null) return null;
+  const cause = unreadCauseText(u.byReason);
+  const action = unreadActionText(u.byReason);
+  const seen = new Set();
+  const paths = [];
+  for (const e of unreadEntriesOf(u)) {
+    if (seen.has(e.path) || paths.length >= UNREAD_CHANGED_LISTED_MAX) continue;
+    seen.add(e.path);
+    paths.push({ path: e.path.slice(0, 500), reason: cause, action });
+  }
+  return { count, paths, truncated: count > paths.length };
+}
+
+/** A repository path as one Markdown code span: a customer's path is untrusted text, so control characters
+ *  and Unicode line separators become spaces, a backtick becomes an apostrophe (it would close the span),
+ *  and a long path is cut. Inside a span a mention, link, tag or pipe is literal. */
+function pathCodeSpan(p) {
+  const flat = String(p).replace(PATH_INVISIBLE, ' ').replace(/`/g, "'").trim();
+  return `\`${cutCodePoints(flat, 120)}\``;
+}
+
+/**
+ * The commit-status text for a verdict that could not judge a changed file (at most 140 characters): the
+ * count, then as many paths as fit, then "+N more"; the full list is in the PR comment. Null when the scan
+ * names no files (a count only, or an unknown changed set).
+ * @returns {string|null}
+ */
+function unreadChangedStatusText(scanResult) {
+  const f = unreadChangedFilesOf(scanResult);
+  if (!f || f.paths.length === 0) return null;
+  const head = `${GATE_SHAPES.PARTIAL} Not judged: ${f.count} changed file${f.count === 1 ? '' : 's'} not read`;
+  const tail = ' · not a pass';
+  const names = f.paths.map((x) => String(x.path).replace(PATH_INVISIBLE, ' ').replace(/[`*_[\]<>|]/g, '').trim()).filter(Boolean);
+  // The tail is reserved first: it is the part that says this is not a pass, so no name may push it out.
+  const room = 140 - head.length - tail.length;
+  let listed = '';
+  let shown = 0;
+  for (const name of names) {
+    const left = f.count - shown - 1;
+    const more = left > 0 ? ` +${left} more` : '';
+    const sep = shown === 0 ? ': ' : ', ';
+    const avail = room - listed.length - sep.length - more.length;
+    if (shown === 0) {
+      let fitted = middleCut(name, avail);
+      // The limit is in UTF-16 units: shorten until it fits (an astral character is two).
+      while (fitted && fitted.length > avail) fitted = middleCut(name, Array.from(fitted).length - 1);
+      if (!fitted) break;
+      listed = `${sep}${fitted}`;
+      shown++;
+      if (fitted !== name) break;
+    } else {
+      if (name.length > avail) break;
+      listed += `${sep}${name}`;
+      shown++;
+    }
+  }
+  const rest = f.count - shown;
+  const tailMore = shown > 0 && rest > 0 ? ` +${rest} more` : '';
+  if (shown > 0 && `${listed}${tailMore}`.length > room) listed = '', shown = 0;
+  return `${head}${listed}${shown > 0 ? tailMore : ''}${tail}`;
+}
+
+/**
+ * The PR-comment lines naming the unread changed files (empty when none): each path with why and what
+ * to do, up to UNREAD_CHANGED_LISTED_MAX, then "and N more".
+ * @returns {string[]}
+ */
+function unreadChangedLines(scanResult) {
+  const f = unreadChangedFilesOf(scanResult);
+  if (!f || f.paths.length === 0) return [];
+  const out = [`> **Not judged — ${f.count === 1 ? 'this file' : `these ${f.count} files`} changed in this PR ${f.count === 1 ? 'was' : 'were'} not read:**`];
+  for (const x of f.paths) out.push(`> - ${pathCodeSpan(x.path)} — ${x.reason}; ${x.action}`);
+  if (f.truncated) out.push(`> - and ${f.count - f.paths.length} more`);
+  return out;
 }
 
 /**
@@ -374,8 +488,28 @@ function baseUnreadOf(scanResult) {
  *  separators (U+0085, U+2028, U+2029) become spaces,
  *  markdown punctuation is dropped, and the result is capped at 120 characters. */
 function safePathText(p) {
-  const flat = String(p).replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]+/g, ' ').replace(/[`*_[\]<>|]/g, '').trim();
-  return flat.length > 120 ? `${flat.slice(0, 119)}…` : flat;
+  const flat = String(p).replace(PATH_INVISIBLE, ' ').replace(/[`*_[\]<>|]/g, '').trim();
+  return cutCodePoints(flat, 120);
+}
+
+// Control characters, line separators, and the bidi and zero-width characters a path could use to spoof
+// how it reads (`a<RLO>exe.js`): all become a space.
+const PATH_INVISIBLE = /[\u0000-\u001f\u007f\u0085\u2028\u2029\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]+/g;
+
+/** `s` cut to at most `max` code points (never inside a surrogate pair), with an ellipsis when cut. */
+function cutCodePoints(s, max) {
+  const cps = Array.from(s);
+  return cps.length > max ? `${cps.slice(0, max - 1).join('')}…` : s;
+}
+
+/** Middle-truncate to `max` code points, keeping the end (the basename) whole where it can. */
+function middleCut(s, max) {
+  const cps = Array.from(s);
+  if (cps.length <= max) return s;
+  if (max < 4) return '';
+  const tail = Math.min(cps.length, Math.max(1, Math.floor((max - 1) / 2)));
+  const head = max - 1 - tail;
+  return `${cps.slice(0, head).join('')}…${cps.slice(cps.length - tail).join('')}`;
 }
 
 /**
@@ -1254,4 +1388,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, CHANGED_READ_CLAUSE, CHANGED_READ_CLAUSE_UNDER_LIMIT, changedReadClauseFor, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, commitStateOf, unreadChangedSentence, unreadFilesOf, baseUnreadOf, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql, notCheckedModulesOf, notCheckedSentence, neutralReason };
+module.exports = { unreadChangedStatusText, unreadChangedFilesOf, unreadChangedLines, pathCodeSpan, UNREAD_CHANGED_LISTED_MAX, readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, CHANGED_READ_CLAUSE, CHANGED_READ_CLAUSE_UNDER_LIMIT, changedReadClauseFor, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, commitStateOf, unreadChangedSentence, unreadFilesOf, baseUnreadOf, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql, notCheckedModulesOf, notCheckedSentence, neutralReason };

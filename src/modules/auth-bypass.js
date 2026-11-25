@@ -162,6 +162,25 @@ const PUBLIC_ROUTE_KEYWORDS = [
 const SENSITIVE_PATH_RE = /\b(admin|internal|private|account|settings|billing|user|users|me|profile|secret|token|key|keys|db|database|config|debug|cron|tick|worker|fix|server-fix|nuclear|delete|export)\b/i;
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE', 'ALL', 'ROUTE']);
 
+// Auth-flow routes are unauthenticated by design: the caller has no session
+// yet (the refresh token, the reset link or the password travels in the
+// request body). Judged by the LAST PATH SEGMENT, never a substring: the
+// unambiguous compounds count anywhere, the bare words (`refresh`, `reset`,
+// `forgot`) only directly under an auth-flavoured segment, and nothing under a
+// privileged segment (`/admin/refresh-tokens`, `/db/reset`) is ever exempt.
+const AUTH_FLOW_COMPOUND_RE = /^(?:refresh[-_]?tokens?|token[-_]refresh|forgot[-_]password|reset[-_]password|password[-_](?:reset|forgot)|sign[-_]?in|sign[-_]?up)$/;
+const AUTH_FLOW_BARE_RE = /^(?:refresh|reset|forgot)$/;
+const AUTH_FLOW_PARENT_RE = /^(?:auth|oauth|token|tokens|session|sessions|jwt|password|passwords)$/;
+const PRIVILEGED_SEGMENT_RE = /^(?:admin|administrator|internal|private|debug|db|database|root|superuser|system)$/;
+
+function isAuthFlowRoute(routePath) {
+  const segs = String(routePath).toLowerCase().split('/').filter(Boolean);
+  if (segs.length === 0 || segs.some((x) => PRIVILEGED_SEGMENT_RE.test(x))) return false;
+  const last = segs[segs.length - 1];
+  if (AUTH_FLOW_COMPOUND_RE.test(last)) return true;
+  return AUTH_FLOW_BARE_RE.test(last) && segs.length > 1 && AUTH_FLOW_PARENT_RE.test(segs[segs.length - 2]);
+}
+
 function isPublicRoute(routePath) {
   // GT-11 (#771): `/`, `/v1`, `/v1/uptime`, `/openapi.yaml`, `/.well-known/*`,
   // `/healthz`, `/api/version` — public-by-design discovery endpoints, one
@@ -171,6 +190,7 @@ function isPublicRoute(routePath) {
   // below, which is looser by design for the rest of this module's
   // exemptions.
   if (isPublicDiscoveryRoute(routePath)) return true;
+  if (isAuthFlowRoute(routePath)) return true;
   return PUBLIC_ROUTE_KEYWORDS.some(kw => routePath.toLowerCase().includes(kw));
 }
 
@@ -645,10 +665,36 @@ function gatesWithReject(text, condTest, valueTest) {
   return false;
 }
 
+// The request's own Authorization header: `req.headers.authorization`,
+// `headers['authorization']`, `headers.get('authorization')`.
+const PRESENTED_CREDENTIAL_RE = /\bheaders\s*(?:\.\s*authorization\b|\[\s*['"`]authorization['"`]\s*\]|\.\s*get\s*\(\s*['"`]authorization['"`]\s*\))/i;
+
+/**
+ * `v = verify(<Authorization header>, <expected>)`: a call handed the presented
+ * credential AND something to check it against. Its result gating a rejection
+ * is a credential check whatever the verifier or the middleware is called
+ * (#23574: `const guard = (req, res, next) => { const a = tallrigAuth(
+ * req.headers.authorization, token); if (!a.ok) return res.status(..)..; next(); }`
+ * fired, the same body named `requireTallrigToken` did not). A one-argument
+ * call (`String(req.headers.authorization)`) only reads the header: presence
+ * verifies nothing.
+ */
+function verifiesPresentedCredential(rhs) {
+  const call = /^\s*(?:await\s+)?[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.exec(rhs);
+  if (!call) return false;
+  const args = topArgs(balancedArgs(rhs, call[0].length - 1)).filter(Boolean);
+  const hasPresented = args.some((a) => PRESENTED_CREDENTIAL_RE.test(a));
+  // The other argument must be the expected value: a non-literal secret-named
+  // identifier. `parse(h, 'Bearer')` / `parse(h, {strict:false})` pass options,
+  // so their result checks presence only.
+  const isExpected = (a) => !PRESENTED_CREDENTIAL_RE.test(a) && !/^\s*(?:['"`{[]|-?\d|true\b|false\b|null\b|undefined\b)/.test(a) && CRED_WORD_RE.test(a);
+  return hasPresented && args.some(isExpected);
+}
+
 /** A credential compared/verified with the failure path rejecting. */
 function credentialEnforced(text) {
   const isCompare = (t) => COMPARE_FN_RE.test(t) || (CRED_WORD_RE.test(t) && /[!=]==?/.test(t));
-  return gatesWithReject(text, isCompare, isCompare);
+  return gatesWithReject(text, isCompare, (t) => isCompare(t) || verifiesPresentedCredential(t));
 }
 
 const ENFORCES_RE = /\breturn\b|\bthrow\b|\bnext\s*\(\s*(?:new\s+\w+|err\w*|error\w*|e)\b|\bprocess\.exit\b/;
@@ -1005,8 +1051,105 @@ function makeGuardClassifier(projectRoot, files) {
   return (file, content) => {
     const kindOf = (name) => classify(file, content, name, new Set());
     kindOf.provesGate = (name) => provesGate(file, content, name);
+    kindOf.provesGateFrom = (f, c, name) => provesGate(f, c, name);
+    // Where `name` is defined, for a call in `file`: this file, or the repo file it is imported from.
+    kindOf.locateFrom = (f, c, name) => {
+      const def = locate(f, c, name);
+      const body = def ? bodiesOf(def.file, def.text).get(def.name) : undefined;
+      return body === undefined ? null : { file: def.file, text: def.text, name: def.name, body };
+    };
     return kindOf;
   };
+}
+
+// A cookie read proves a session only when something session-shaped is named.
+const SESSIONISH_RE = /['"`][\w.-]*(?:session|token|auth|jwt|sid)[\w.-]*['"`]/i;
+
+/**
+ * The route delegates to a function defined in ANOTHER file of the repo
+ * (`return revalidate(req)`, `const user = await getUser()`), and that
+ * function does the auth or secret check. Found through the one import graph
+ * (the guard classifier's `locateFrom`); the callee must itself carry the
+ * auth vocabulary AND enforcing shape (`hasAuth`), judged on its own masked
+ * text. A bare `cookies()` read counts only with a session-shaped name. Two
+ * hops at most; a callee that does not check, however it is named, protects
+ * nothing.
+ */
+function importedCalleeAuth(kindOf, file, content, handlerBody, seen = new Set(), depth = 0) {
+  if (depth >= 2 || typeof kindOf.locateFrom !== 'function') return false;
+  for (const { chain } of callsIn(maskOf(handlerBody))) {
+    if (chain.length !== 1 || isSafeBuiltin(chain)) continue;
+    // A callee NAMED like a guard is judged by its definition and by what the
+    // handler does with its result (withoutInertGuards); a discarded verdict
+    // must not become protection here.
+    if (AUTH_SIGNAL_RE.test(chain[0]) || LOOPBACK_GUARD_RE.test(chain[0]) || COMPARE_FN_RE.test(chain[0])) continue;
+    const def = kindOf.locateFrom(file, content, chain[0]);
+    if (!def || (depth === 0 && def.file === file)) continue;
+    const key = `${def.file}#${def.name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    // A callee that REFUSES for its caller is a gate: its placement and the use of
+    // its result are judged by the gate machinery, never by this delegation.
+    if (kindOf.provesGateFrom(file, content, chain[0])) continue;
+    // Two proofs only, both read off the callee's own text: an enforced
+    // credential compare (`secret !== process.env.X` rejecting), or a read of a
+    // session-named cookie that is then verified. A name, a status literal or a
+    // bare vocabulary hit is the gate machinery's business, not this one's.
+    const text = stripComments(def.body);
+    if (credentialEnforced(text) && /\b(?:process\.env|env)\.[A-Z0-9_]*(?:SECRET|TOKEN|KEY)[A-Z0-9_]*\b/.test(text)) return true;
+    const readsSessionCookie = /\bcookies\s*\(\)|\bcookieStore\b/.test(text) && SESSIONISH_RE.test(text);
+    if (readsSessionCookie && /\b(?:verifyToken|verifyJwt|jwt\.verify|verifySession|getSession|getServerSession|validateToken|decrypt)\s*\(/.test(text)) return true;
+    if (importedCalleeAuth(kindOf, def.file, def.text, def.body, seen, depth + 1)) return true;
+  }
+  return false;
+}
+
+// ─── environment-gated Python routers ──────────────────────────────────────
+//
+//     if settings.FASTAPI_ENV == "development":
+//         api_router.include_router(private.router)
+//
+// A router mounted ONLY when the environment names a development tier does not
+// exist in production: there is no endpoint to protect. The gate must be an
+// `if`/`elif` line indented LESS than the include, comparing an environment-
+// shaped name with a development literal (`==` / `in`), or with `production`
+// (`!=` / `not in`). Every include of the stem must be gated; one plain
+// include elsewhere keeps it reported.
+const ENV_NAME_RE = /\b\w*(?:env|environment|mode|stage|debug)\w*\b/i;
+const DEV_LITERAL_RE = /['"](?:local|dev|development|debug|test|testing)['"]/i;
+const PROD_LITERAL_RE = /['"](?:prod|production)['"]/i;
+
+function isDevOnlyCondition(cond) {
+  if (!ENV_NAME_RE.test(cond)) return false;
+  if (/\bnot\s+in\b|!=/.test(cond)) return PROD_LITERAL_RE.test(cond) && !DEV_LITERAL_RE.test(cond);
+  if (/==|\bin\b/.test(cond)) return DEV_LITERAL_RE.test(cond) && !PROD_LITERAL_RE.test(cond);
+  return /^\s*(?:\w+\.)*debug\s*$/i.test(cond);
+}
+
+/** Stems of Python routers that the app includes only under a development-only `if`. */
+function envGatedRouterStems(pyFiles) {
+  const gated = new Map();
+  for (const { content } of pyFiles) {
+    if (typeof content !== 'string' || !content.includes('include_router')) continue;
+    const lines = content.split(/\r?\n/);
+    lines.forEach((line, i) => {
+      const inc = /\.include_router\s*\(\s*([\w.]+)\.router\b/.exec(line);
+      if (!inc) return;
+      const stem = inc[1].split('.').pop();
+      const indent = line.match(/^\s*/)[0].length;
+      let ok = false;
+      for (let j = i - 1; j >= 0; j -= 1) {
+        if (!lines[j].trim() || lines[j].trim().startsWith('#')) continue;
+        const ind = lines[j].match(/^\s*/)[0].length;
+        if (ind >= indent) continue;
+        const cond = /^\s*(?:if|elif)\s+(.+?):\s*(?:#.*)?$/.exec(lines[j]);
+        ok = cond !== null && isDevOnlyCondition(cond[1]);
+        break;
+      }
+      gated.set(stem, (gated.get(stem) ?? true) && ok);
+    });
+  }
+  return new Set([...gated].filter(([, ok]) => ok).map(([stem]) => stem));
 }
 
 /** A literal text as a RegExp source (a gate name may contain `$`). */
@@ -1402,7 +1545,7 @@ class AuthBypassDetector extends BaseModule {
           if (!f.endsWith('.py')) continue;
           try { py.push({ content: fs.readFileSync(f, 'utf-8') }); } catch { /* unreadable: not a router include */ }
         }
-        appProtected = appLevelProtectedRouters(py);
+        appProtected = new Set([...appLevelProtectedRouters(py), ...envGatedRouterStems(py)]);
       }
       return appProtected;
     };
@@ -1724,6 +1867,8 @@ class AuthBypassDetector extends BaseModule {
         if (fnBodies === null) fnBodies = sameFileFunctionBodies(content);
         const paramName = firstParamName(paramListAt(content, matchIdx));
         if (delegatedAuth(content, body, paramName, fnBodies, new Set([method]))) continue;
+        // ... or in another file of the repo, reached through its import.
+        if (importedCalleeAuth(kindOf, file, content, body)) continue;
 
         // Derive route from file path. The app dir may be nested
         // (`website/app/api/...`), so strip everything up to and including

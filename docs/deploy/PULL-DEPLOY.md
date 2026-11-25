@@ -120,9 +120,16 @@ gate") has passed on that exact commit.
 checks in "Security model":
 
 1. It asks
-   `GET /api/v2/repos/ccantynz/gatetest/actions/workflows/ci.yml/runs?head_sha=<new main>`
+   `GET /api/v2/repos/ccantynz/gatetest/actions/runs?head_sha=<new main>&per_page=100`
    whether the gate passed on **exactly** that commit
-   (`scripts/deploy/gluecron-ci-verdict.js`). Status and conclusion must both
+   (`scripts/deploy/gluecron-ci-verdict.js`). Only runs named exactly like the <!-- retired-ok: compatibility name -->
+   merge gate count: the name is the `name:` of `.gluecron/workflows/ci.yml` <!-- retired-ok: compatibility name -->
+   at that commit (one definition, never typed twice), and
+   `PULL_DEPLOY_GLUECRON_WORKFLOW` selects another workflow file or a run <!-- retired-ok: compatibility name -->
+   name. Other workflows' runs on the commit never count either way. (Not the
+   per-workflow `.../workflows/ci.yml/runs` route: Merjax resolves that
+   basename to a deleted workflow record with no runs, which stalled every
+   deploy from 2026-11-24 02:22Z.) Status and conclusion must both
    be `success`. A skipped run, a cancelled run or a run on another commit
    does not count.
 2. **Green:** it deploys that commit, pinned. `deploy-on-box.sh` gets
@@ -281,6 +288,27 @@ loopback, private, CGNAT, link-local, unique-local or `unknown`, the app logs
 once per kind — in production that line means the number no longer matches
 the front door. Limits and the lockout key IPv6 clients on their /64; audit
 rows keep the full address.
+
+## The unit file: the deploy keeps the web unit equal to the checkout's (2026-11-23)
+
+The web unit (`infra/systemd/gatetest-web.service`) carries the memory budget the engine child processes assume: `NODE_OPTIONS=--max-old-space-size=640`, `MemoryHigh=2560M`, `MemoryMax=2816M`, `OOMPolicy=continue` (`website/app/lib/scan-memory-budget.js` is the one home of the numbers; the unit's comment and `tests/scan-oom-isolation.test.js` carry the arithmetic for both units). It used to be installed only by `scripts/new-box/bootstrap.sh`, so a deploy could run new code under the old limits. The `units` step (`scripts/deploy/sync-units.sh`, between the swap and the drain) compares the installed unit and its drop-ins with the checkout's:
+
+- **Equal:** nothing happens (`[units] in sync`), no reload.
+- **Different and the deploy may write unit files (root):** each file is checked with `systemd-analyze verify` when the box has it (a refusal installs nothing: exit 12), installed to a temporary name and renamed (mode 0644, root:root, the bootstrap's own `put`), then ONE `systemctl daemon-reload`, then the normal restart. An install or reload that fails stops the deploy before the restart with the old unit in place: exit **22**.
+- **Different and the deploy runs as the unprivileged `gatetest` user (the box today, ADR-009):** it cannot, by design: `infra/polkit/50-gatetest-restart-web.rules` grants restart, start and stop of the one unit and no unit-file change, because letting the deploy user rewrite a unit root runs would be a privilege escalation. This is reported as `units: NOT CHECKED` and the deploy goes on.
+
+**Required order for the engine-child change (KI 221): an operator applies the unit on the box BEFORE the code that needs it is merged and deployed:** `sudo bash /opt/gatetest/scripts/deploy/sync-units.sh apply` (`check` exits 10 while it differs; `/api/platform-status` `memory.unitApplied` reads `true` once the live `memory.max` and `memory.high` equal the unit's). Measured on the box 2026-11-23 (read-only): the old unit is `OOMPolicy=stop` with `MemoryHigh` 1536M and `MemoryMax` 2G, the web process RSS is 1,210 MB with a 2,003 MB default heap limit, `memory.high` has fired 18,577 times.
+
+**What the box does before and after the unit is applied.** The plan is re-made from the process's own cgroup (`/proc/self/cgroup`, then that directory's `memory.max` and `memory.high`, the smallest of it and its parents) and the web process's measured RSS at every scan start (`scan-memory-live.js`), and it keeps the planned peak under 92% of `memory.high`:
+
+| | old unit (1536M / 2G, web RSS 1,210 MB) | new unit (2560M / 2816M, web RSS planned 704 MB) |
+|---|---|---|
+| web process planned | 1,338 MB | 832 MB |
+| engine child heap | none fits (92% of 1,536 = 1,413): scans are deferred (`engine:memory-budget`, retried) | 512 MB each, 2 at once |
+| planned peak | 1,338 MB | 2,240 MB, under 2,355 (92% of 2,560) |
+| left of the 3,910 MB host | 1,862 MB (limit 2G) | 1,094 MB (limit 2,816M) for PostgreSQL, Caddy, the OS and the deploy build |
+
+The new unit's web RSS under the 640 MB heap cap is not measured (planned as the cap plus 192 MB); the plan reads the real RSS at each scan and shrinks the child heap, then runs one child at a time, then defers, if the web process has grown. When the limit cannot be read, or the planned peak would pass `memory.high`, ONE child runs at a time. On the old unit an OOM kill of a child would stop the whole service (`OOMPolicy=stop`): that is why the unit is applied first. A deploy restart signals the whole control group; the child ignores SIGTERM and ends when the web process closes its stdin, and a scan that was running is handed back with its attempt by the shutdown (`scan-shutdown.js`), not consumed as a crash.
 
 ## The drain step: a deploy waits for running scans (2026-11-20)
 

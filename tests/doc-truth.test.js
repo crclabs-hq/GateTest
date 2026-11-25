@@ -104,13 +104,13 @@ describe('doc truth 1: cadences claimed in docs match on.schedule / the systemd 
     assert.match(r.problems[0].message, /no schedule/);
   });
 
-  it('control: a planted lie in the REAL doc is caught (every 30 min -> every 31 min)', () => {
+  it('control: a planted lie in the REAL doc is caught (every 3 hours -> every 4 hours)', () => {
     const real = read('docs/ops/off-github.md');
-    const at = real.indexOf('every 30 min');
-    assert.ok(at > 0, 'the estate-probe row no longer says "every 30 min": point this control at another claim');
-    const lie = real.slice(0, at) + 'every 31 min' + real.slice(at + 'every 30 min'.length);
+    const at = real.indexOf('every 3 hours');
+    assert.ok(at > 0, 'the estate-probe row no longer says "every 3 hours": point this control at another claim');
+    const lie = real.slice(0, at) + 'every 4 hours' + real.slice(at + 'every 3 hours'.length);
     const r = dt.cadenceProblems('off', lie, truth);
-    assert.ok(r.problems.some((p) => p.claim === 'every 31 min'), 'the planted cadence lie was not reported');
+    assert.ok(r.problems.some((p) => p.claim === 'every 4 hours'), 'the planted cadence lie was not reported');
   });
 
   it('control: history wording and a removal are not claims (a removed schedule is not a contradiction)', () => {

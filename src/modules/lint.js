@@ -129,7 +129,24 @@ class LintModule extends BaseModule {
     for (const bin of candidates) {
       if (fs.existsSync(bin)) return { file: win ? `"${bin}"` : bin, shell: win };
     }
+    // The repo has no ESLint of its own: use the one GateTest ships (a
+    // dependency), run by node, before reaching for `npx`, which needs a warm
+    // cache or the network and otherwise leaves the repo unlinted.
+    const own = this._bundledEslintBin();
+    if (own) return { file: process.execPath, prefix: [own], shell: false };
     return { file: win ? 'npx.cmd' : 'npx', prefix: ['eslint'], shell: win };
+  }
+
+  _bundledEslintBin() {
+    try {
+      const pkgPath = require.resolve('eslint/package.json');
+      const bin = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')).bin;
+      const rel = typeof bin === 'string' ? bin : bin && bin.eslint;
+      const abs = rel ? path.join(path.dirname(pkgPath), rel) : null;
+      return abs && fs.existsSync(abs) ? abs : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -181,7 +198,18 @@ class LintModule extends BaseModule {
     if (artifactsDisabled()) return [];
     const cacheLocation = path.join(resolveMemoryRoot(projectRoot), '.eslintcache');
     try { fs.mkdirSync(path.dirname(cacheLocation), { recursive: true }); } catch { /* error-ok — best-effort — eslint still runs without a cache dir */ }
-    return ['--cache', '--cache-location', quote(cacheLocation)];
+    // `content` hashes the file instead of comparing mtime and size: a same-size
+    // edit inside one timestamp tick (an `i++` -> `i--` rewrite on a fast disk)
+    // otherwise reuses the stale clean verdict. ESLint < 7.21 does not know the
+    // flag; _runEslint retries once without it (see _withoutCacheStrategy).
+    return ['--cache', '--cache-strategy', 'content', '--cache-location', quote(cacheLocation)];
+  }
+
+  // The same argv with `--cache-strategy <x>` removed, for an ESLint that
+  // rejected the option; the cache itself stays on.
+  _withoutCacheStrategy(args) {
+    const i = args.indexOf('--cache-strategy');
+    return i < 0 ? args : [...args.slice(0, i), ...args.slice(i + 2)];
   }
 
   _runEslint(projectRoot, result) {
@@ -207,11 +235,17 @@ class LintModule extends BaseModule {
     // the same scope `_collectFiles` already honours (issue #767 / #776).
     const ignoreFlags = this._ignoredDirPatterns(projectRoot)
       .flatMap((rel) => ['--ignore-pattern', q(`${rel}/**`)]);
-    const { exitCode, stdout, stderr, timedOut } = this._execFile(
-      eslintBin.file,
-      [...(eslintBin.prefix || []), '.', '--format', 'json', ...cacheFlags, ...ignoreFlags],
-      { cwd: projectRoot, timeout: 180000, shell: eslintBin.shell }
-    );
+    const argv = [...(eslintBin.prefix || []), '.', '--format', 'json', ...cacheFlags, ...ignoreFlags];
+    const execOpts = { cwd: projectRoot, timeout: 180000, shell: eslintBin.shell };
+    let ran = this._execFile(eslintBin.file, argv, execOpts);
+    // ESLint < 7.21 rejects --cache-strategy ("Invalid option"): retry once without it; the retry's result is still reported below, never swallowed.
+    // A project's own ESLint older than 7.21 refuses --cache-strategy with
+    // "Invalid option" and no JSON: that is our flag, not a crash in their code.
+    if (ran.exitCode !== 0 && !ran.timedOut && argv.includes('--cache-strategy')
+      && /cache-strategy/.test(`${ran.stderr || ''}${ran.stdout || ''}`)) {
+      ran = this._execFile(eslintBin.file, this._withoutCacheStrategy(argv), execOpts);
+    }
+    const { exitCode, stdout, stderr, timedOut } = ran;
 
     if (timedOut) {
       // Do NOT call this a crash — it isn't one. A timeout on a large
@@ -257,9 +291,12 @@ class LintModule extends BaseModule {
         // .eslintrc.yml, so it exited 2 — and GateTest reported the customer's
         // code as failing. Express's own pinned ESLint passes cleanly. Our
         // tool-version mismatch is our problem to report, not theirs to fix.
+        // Never a pass: ESLint did not run, so say so (Doctrine 1). notChecked
+        // puts the reason on the summary's "Not checked:" line.
         result.addCheck('lint:eslint', false, {
-          severity: 'warning',
-          message: `ESLint could not run (exit ${exitCode}): ${diagnostic}`,
+          severity: 'info',
+          notChecked: true,
+          message: `ESLint could not run (exit ${exitCode}): ${diagnostic}; not checked`,
           suggestion: 'Run "npx eslint ." manually to diagnose. If this project pins its own ESLint, install dependencies before scanning so GateTest uses it instead of the fallback.',
         });
         return;

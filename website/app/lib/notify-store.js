@@ -26,8 +26,18 @@ const { assertSchema } = require('./migrate/require-schema');
  * "no topic collects an email it cannot remove").
  *   pentest  — the penetration-testing waitlist (no page posts it today)
  *   gluecron — /connect/gluecron, the Gluecron door (not open yet)
+ *   exploit-proof, detonation, server-shield, threat-intel, assurance-modes —
+ *     the five other items on /coming, one list each (ids equal the page anchors)
  */
-const VALID_TOPICS = new Set(['pentest', 'gluecron']);
+const VALID_TOPICS = new Set([
+  'pentest',
+  'gluecron',
+  'exploit-proof',
+  'detonation',
+  'server-shield',
+  'threat-intel',
+  'assurance-modes',
+]);
 
 const MAX_EMAIL_LENGTH = 254; // RFC 5321 upper bound
 
