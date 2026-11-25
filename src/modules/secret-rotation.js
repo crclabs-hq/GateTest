@@ -38,7 +38,7 @@
  * than zero.
  *
  * Hosted scans without a local clone are tracked as Known Issue 262
- * (docs/ROADMAP.md): the git-blame calls need a Gluecron hosted scan API.
+ * (docs/ROADMAP.md): the git-blame calls need a Merjax hosted scan API.
  */
 
 const fs = require('fs');
