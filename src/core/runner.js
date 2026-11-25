@@ -848,6 +848,41 @@ class GateTestRunner extends EventEmitter {
       ? options.budgetMs
       : null;
     this._budgetDeferredModules = [];
+    // A kill (SIGTERM / SIGINT) is a cut like the budget: modules not yet
+    // started and the ones in flight become NOT CHECKED, the rest report.
+    this._interrupted = null;
+    this._interruptedRunning = new Set();
+    this._interruptGate = new Promise((resolve) => { this._interruptNow = resolve; });
+  }
+
+  /** Cut the run short: report what finished, mark the rest not checked (GT-F.263). */
+  interrupt(signal) {
+    if (this._interrupted) return;
+    this._interrupted = signal || 'SIGTERM';
+    this._interruptNow();
+  }
+
+  /** The signal that cut this run, or null. */
+  interruptedBy() { return this._interrupted; }
+
+  /** Run one module unless the run is interrupted first; an abandoned module is deferred, never dropped. */
+  async _runModuleUnlessInterrupted(name) {
+    const INTERRUPTED = Symbol('interrupted');
+    const result = await Promise.race([this._runModule(name), this._interruptGate.then(() => INTERRUPTED)]);
+    if (result !== INTERRUPTED) return result;
+    this._interruptedRunning.add(name);
+    this._budgetDeferredModules.push(name);
+    return undefined;
+  }
+
+  /** Why a module did not run: the kill, or the whole-run budget. */
+  _deferralReason(module) {
+    if (!this._interrupted) {
+      return `budget ${Math.round(this._budgetMs / 1000)}s exhausted after ${this.results.length} of ${this._intendedModuleCount} modules`;
+    }
+    return this._interruptedRunning.has(module)
+      ? `interrupted by ${this._interrupted} while running`
+      : `interrupted by ${this._interrupted} before it started`;
   }
 
   /**
@@ -1130,6 +1165,7 @@ class GateTestRunner extends EventEmitter {
    * so a `--budget 0` is not silently treated as "no budget".
    */
   _budgetExhausted() {
+    if (this._interrupted) return true;
     if (this._budgetMs === null) return false;
     return (Date.now() - this._runStartTime) >= this._budgetMs;
   }
@@ -1140,7 +1176,8 @@ class GateTestRunner extends EventEmitter {
         this._budgetDeferredModules.push(name);
         continue;
       }
-      const result = await this._runModule(name);
+      const result = await this._runModuleUnlessInterrupted(name);
+      if (!result) continue;
       this.results.push(result);
 
       if (result.status === 'failed' && this.options.stopOnFirstFailure) {
@@ -1167,7 +1204,7 @@ class GateTestRunner extends EventEmitter {
           this._budgetDeferredModules.push(moduleNames[i]);
           continue;
         }
-        slots[i] = await this._runModule(moduleNames[i]);
+        slots[i] = await this._runModuleUnlessInterrupted(moduleNames[i]);
       }
     };
     await Promise.all(Array.from({ length: Math.min(limit, moduleNames.length) }, lane));
@@ -1972,8 +2009,8 @@ class GateTestRunner extends EventEmitter {
     // with no second code path to keep honest.
     const budgetDeferredEntries = this._budgetDeferredModules.map((module) => ({
       module,
-      reason: `budget ${Math.round(this._budgetMs / 1000)}s exhausted after ${this.results.length} of ${this._intendedModuleCount} modules`,
-      runsIn: 'a run without --budget, or a higher one',
+      reason: this._deferralReason(module),
+      runsIn: this._interrupted ? 'a run that is not interrupted' : 'a run without --budget, or a higher one',
     }));
     const deferred = [...(this.options.deferredModules || []), ...(this._historyNotChecked || []), ...budgetDeferredEntries];
 
