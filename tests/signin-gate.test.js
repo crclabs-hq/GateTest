@@ -433,8 +433,10 @@ describe('next.config redirects', () => {
     assert.match(cfg, /\.\.\.SIGNUP_URLS,/);
   });
 
-  it('/docs, /scan, /scans are config redirects (307, empty body), not pages that call redirect()', () => {
-    for (const [source, destination] of [['/docs', '/developers'], ['/scan', '/playground'], ['/scans', '/precision']]) {
+  it('/scan, /scans are config redirects (307, empty body), not pages that call redirect(); /docs is a real index page', () => {
+    assert.doesNotMatch(cfg, /source: "\/docs"/, '/docs must not redirect: it is the documentation home');
+    assert.ok(fs.existsSync(path.join(WEB, 'app', 'docs', 'page.tsx')), '/docs/page.tsx is the documentation index');
+    for (const [source, destination] of [['/scan', '/playground'], ['/scans', '/precision']]) {
       assert.match(cfg, new RegExp(`\\{ source: "${source}", destination: "${destination}", permanent: false \\}`), source);
       assert.ok(!fs.existsSync(path.join(WEB, 'app', source, 'page.tsx')), `${source}/page.tsx must not exist - a prerendered redirect page ships an __next_error__ body`);
     }

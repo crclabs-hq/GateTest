@@ -213,6 +213,25 @@ function receiverTopLevel(receiverExpr) {
 // module's own doc claimed it did. It reports at warning, like a
 // comment-only `catch {}`: a comment documents intent, it does not handle
 // the error.
+/**
+ * An explicit author waiver of ESLint's own `no-empty` rule, which is the same
+ * question this rule asks about a bare `catch {}`: the config comment
+ * `/* eslint no-empty: 0 *\/` (file-wide in ESLint). Read on the RAW lines.
+ * Only the config form: a `// eslint-disable-next-line no-empty` is a per-line
+ * lint silencer that tests/error-swallow-got-shapes.test.js pins as NOT
+ * documenting a swallowed commit.
+ */
+const ESLINT_CONFIG_NO_EMPTY_RE = /\/\*\s*eslint\s+(?:[^*]*?[,\s])?no-empty\s*:\s*(?:0\b|\[\s*(?:0\b|['"]off['"])|['"]?off\b)/;
+function eslintWaivesNoEmpty(lines) {
+  return lines.some((l) => ESLINT_CONFIG_NO_EMPTY_RE.test(l));
+}
+
+// An optional enrichment: the try only ASSIGNS (`x = await f()`, `h[k] ??= x[k]`),
+// every call in it is a read-shaped name, and each variable it sets was declared
+// as optional (`let x: T | undefined`, or `let x`) and is read after the catch
+// only where undefined is tolerated (`...x`, `x?.`, `x ??`, `x ||`, `if (x)`).
+const MUTATING_CALL_RE = /\b(?:create|update|upsert|delete|remove|destroy|save|write|post|put|patch|charge|pay\w*|refund|capture|transfer|login|logout|sign\w*|auth\w*|verify\w*|insert|commit|send|publish|grant|revoke|set(?:Password|Token|Session|Cookie)\w*)[A-Z_(\s]/;
+
 function noopCatchAt(code, line, re) {
   const m = code.match(re);
   if (!m) return null;
@@ -309,20 +328,30 @@ const SENTINEL_CHECK_LINES = 81;
 // is being torn down (the failure is reported by the next statement). Linear:
 // no regex backtracks over the caller's whitespace or identifier run (a 100 KB
 // line must not cost seconds), so the call is read with indexOf and trims.
-function cancelReceiver(before) {
+function cancelReceiver(before, method = 'cancel') {
   const s = before.trimEnd();
   if (s[s.length - 1] !== ')') return null;
   const open = s.lastIndexOf('(');
   if (open < 0 || !/^[\w$.]*$/.test(s.slice(open + 1, -1).trim())) return null;
   let head = s.slice(0, open).trimEnd();
-  if (!head.endsWith('.cancel')) return null;
-  head = head.slice(0, -'.cancel'.length);
+  if (!head.endsWith(`.${method}`)) return null;
+  head = head.slice(0, -(method.length + 1));
   if (head.endsWith('?')) head = head.slice(0, -1);
   head = head.trimEnd();
   let start = head.length;
   while (start > 0 && head.length - start < 100 && /[\w$]/.test(head[start - 1])) start -= 1;
   const name = head.slice(start).replace(/^\d+/, '');
   return name || null;
+}
+// `iterator.return()` is how a generator or async iterator is closed early
+// (axios `trackStream`: a progress callback failed while the source was
+// suspended at a yield; the original error is rethrown on the next lines).
+// Same standing as a stream cancel: the receiver must name an iterator by word,
+// so a business `order.return()` keeps blocking.
+const ITERATOR_RECEIVER_WORDS = new Set(['iterator', 'iter', 'iterable', 'generator', 'gen']);
+function isIteratorClose(before) {
+  const name = cancelReceiver(before, 'return');
+  return name !== null && nameWords(name).some((w) => ITERATOR_RECEIVER_WORDS.has(w));
 }
 function isStreamCancel(before) {
   const name = cancelReceiver(before);
@@ -566,7 +595,8 @@ class ErrorSwallowModule extends BaseModule {
   // intentional fire-and-forget. We walk back up to 2 lines looking
   // for a `void ` at statement start, stopping at a prior statement
   // boundary so we don't accidentally accept an unrelated `void` above.
-  _isVoidFireAndForget(masked, lineIdx) {
+  _isVoidFireAndForget(masked, lineIdx, col = -1) {
+    if (col >= 0 && this._statementIsVoid(masked, lineIdx, col)) return true;
     for (let j = lineIdx; j >= Math.max(0, lineIdx - 2); j -= 1) {
       const trimmed = (masked[j] || '').trim();
       if (/^void\s+[\w$(]/.test(trimmed)) return true;
@@ -576,6 +606,29 @@ class ErrorSwallowModule extends BaseModule {
       if (j !== lineIdx && /;\s*$/.test(trimmed)) return false;
     }
     return false;
+  }
+
+  /**
+   * Does the statement the `.catch` at (lineIdx, col) ends START with `void`?
+   * Walks back through the masked text with bracket balance, so a chain whose
+   * callbacks span lines (`void p.finally(() => { ...; }).catch(() => undefined)`)
+   * is read as ONE statement; the first `;` at depth zero, or an unbalanced
+   * opening bracket, is the start. At most 60 lines back.
+   */
+  _statementIsVoid(masked, lineIdx, col) {
+    const from = Math.max(0, lineIdx - 60);
+    const text = [...masked.slice(from, lineIdx), (masked[lineIdx] || '').slice(0, col)].join('\n');
+    let depth = 0;
+    let start = 0;
+    for (let p = text.length - 1; p >= 0; p -= 1) {
+      const ch = text[p];
+      if (ch === ')' || ch === '}' || ch === ']') depth += 1;
+      else if (ch === '(' || ch === '{' || ch === '[') {
+        if (depth === 0) { start = p + 1; break; }
+        depth -= 1;
+      } else if (ch === ';' && depth === 0) { start = p + 1; break; }
+    }
+    return /^\s*void\s+[\w$(]/.test(text.slice(start));
   }
 
   _scanFile(file, projectRoot, result) {
@@ -618,7 +671,9 @@ class ErrorSwallowModule extends BaseModule {
         // body is not empty but whose code is.
         const isBareEmpty = block.closed && block.body === '';
         const isCommentOnly = block.closed && !isBareEmpty && block.code === '';
-        if (isBareEmpty || isCommentOnly) {
+        if (isBareEmpty && eslintWaivesNoEmpty(lines)) {
+          // The author waived ESLint's `no-empty` for this catch by name.
+        } else if (isBareEmpty || isCommentOnly) {
           // Is the failure observable by the code around the catch? A
           // fallthrough alternative, or a target the next statement tests, is
           // a handled branch rather than a swallow. Only worth asking about a
@@ -665,7 +720,7 @@ class ErrorSwallowModule extends BaseModule {
       // Suppressed when the chain is part of a `void expression`
       // statement — the idiomatic JS fire-and-forget pattern.
       const catchNoop = noopCatchAt(code, line, /\.catch\s*\(\s*(?:\(\s*\w*\s*\)|\w+)?\s*=>\s*(?:\{\s*\}|null|undefined|false|void\s+0)\s*\)/);
-      if (catchNoop && !this._isSuppressed(lines, i) && !this._isVoidFireAndForget(masked, i)) {
+      if (catchNoop && !this._isSuppressed(lines, i) && !this._isVoidFireAndForget(masked, i, catchNoop.index)) {
         // The sentinel idiom (issue #769): a catch that RETURNS a value
         // (null/undefined/false — never a bare `{}` noop, which returns
         // nothing meaningful) is not a swallow if the caller actually reads
@@ -693,7 +748,7 @@ class ErrorSwallowModule extends BaseModule {
       // `.catch(noop)` / `.catch(ignore)` / `.catch(() => { /* ignore */ })`
       // — same void-prefix suppression applies.
       const catchNamedNoop = noopCatchAt(code, line, /\.catch\s*\(\s*(?:noop|ignore|swallow|_)\s*\)/);
-      if (catchNamedNoop && !this._isSuppressed(lines, i) && !this._isVoidFireAndForget(masked, i)) {
+      if (catchNamedNoop && !this._isSuppressed(lines, i) && !this._isVoidFireAndForget(masked, i, catchNamedNoop.index)) {
         const guard = isHarness ? { guarded: false } : this._catchNoopGuard(masked, i, catchNamedNoop, file, content);
         issues += this._flag(result, `error-swallow:catch-noop:${rel}:${i + 1}`, this._catchNoopDetails({
           rel,
@@ -1212,6 +1267,7 @@ class ErrorSwallowModule extends BaseModule {
     }
 
     if (isStreamCancel(before)) return { guarded: true, shape: 'cleanup', context: 'a stream `.cancel()`' };
+    if (isIteratorClose(before)) return { guarded: true, shape: 'cleanup', context: 'an iterator `.return()`' };
     if (BODY_DRAIN_RE.test(before)) return { guarded: true, shape: 'body-drain' };
 
     // cleanup: `x.close().catch(...)` / `destroyPool(...).catch(...)`.
@@ -1290,11 +1346,38 @@ class ErrorSwallowModule extends BaseModule {
     const tryInfo = tryBlockBefore(masked, lineIdx, catchIdx);
     if (!tryInfo) return { guarded: false };
     const body = tryInfo.body.trim().replace(/;\s*$/, '');
-    if (!body || body.includes(';')) return { guarded: false };
-    if (SETTLE_WAIT_STMT_RE.test(body)) return { guarded: true, shape: 'tolerated-timeout' };
-    if (FS_REMOVE_STMT_RE.test(body)) return { guarded: true, shape: 'cleanup', context: 'a filesystem remove' };
-    if (isSingleCall(body, STDERR_WRITE_HEAD_RE)) return { guarded: true, shape: 'best-effort-notice' };
-    return { guarded: false };
+    if (body && !body.includes(';')) {
+      if (SETTLE_WAIT_STMT_RE.test(body)) return { guarded: true, shape: 'tolerated-timeout' };
+      if (FS_REMOVE_STMT_RE.test(body)) return { guarded: true, shape: 'cleanup', context: 'a filesystem remove' };
+      if (isSingleCall(body, STDERR_WRITE_HEAD_RE)) return { guarded: true, shape: 'best-effort-notice' };
+    }
+    return this._optionalEnrichment(masked, tryInfo, lineIdx);
+  }
+
+  /** See MUTATING_CALL_RE: a read-shaped try assigning optional variables that later code tolerates absent. */
+  _optionalEnrichment(masked, tryInfo, catchLine) {
+    const body = tryInfo.body.trim();
+    if (!body || MUTATING_CALL_RE.test(`${body} `)) return { guarded: false };
+    const stmts = body.split(/;|\n/).map((x) => x.trim()).filter(Boolean);
+    const assign = /^([A-Za-z_$][\w$]*)\s*=\s*(?!=)/;
+    const targets = stmts.map((x) => assign.exec(x)).filter(Boolean).map((m) => m[1]);
+    if (stmts.length > 3 || targets.length === 0) return { guarded: false };
+    const head = masked.slice(Math.max(0, tryInfo.tryLine - 12), tryInfo.tryLine).join('\n');
+    const tail = masked.slice(catchLine + 1, catchLine + 21).join('\n');
+    for (const name of targets) {
+      const n = name.replace(/\$/g, '\\$');
+      const decl = new RegExp(`\\b(?:let|var)\\s+${n}\\b([^=;\\n]*)(=)?`).exec(head);
+      if (!decl || (decl[2] && !/^\s*=\s*(?:undefined|null)\b/.test(decl[0].slice(decl[0].indexOf(name) + name.length)))) return { guarded: false };
+      if (decl[1] && !/\bundefined\b|\bnull\b/.test(decl[1])) return { guarded: false };
+      const uses = [...tail.matchAll(new RegExp(`(?<![\\w$])${n}(?![\\w$])`, 'g'))]
+        .filter((u) => !/(?<!\.)\.\s*$/.test(tail.slice(0, u.index)));
+      if (uses.length === 0) return { guarded: false };
+      const tolerated = (u) => /\.\.\.\s*$/.test(tail.slice(Math.max(0, u.index - 6), u.index))
+        || /^\s*(?:\?\.|\?\?|\|\||&&)/.test(tail.slice(u.index + name.length, u.index + name.length + 4))
+        || /\b(?:if|while)\s*\(\s*!?\s*$/.test(tail.slice(Math.max(0, u.index - 12), u.index));
+      if (!uses.every(tolerated)) return { guarded: false };
+    }
+    return { guarded: true, shape: 'optional-enrichment', target: targets[0] };
   }
 
   /**
@@ -1399,6 +1482,7 @@ class ErrorSwallowModule extends BaseModule {
         'tolerated-timeout': 'the try block is one settle-wait (`waitForLoadState` / `waitForTimeout`) - a timeout is the tolerated outcome and the page state is judged elsewhere',
         'result-return': 'the try block returns on its success paths and the code after the catch returns its own value — the caller receives the outcome',
         'predicate-return': `the try only computes \`${guard.target}\`, a yes/no answer that starts falsy and is returned — a failed attempt reads as "no"`,
+        'optional-enrichment': `the try only sets \`${guard.target}\`, declared optional, and the code after the catch reads it where absent is tolerated (spread, \`?.\`, \`??\`) - read-only enrichment, the request proceeds without it`,
         'best-effort-notice': 'the try block is one write to stderr — a best-effort notice; if the diagnostic channel itself is closed there is nowhere else to report it',
       }[guard.shape];
       return {

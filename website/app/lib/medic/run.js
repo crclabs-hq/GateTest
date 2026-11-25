@@ -21,7 +21,13 @@
  * disabled) and a per-sweep cap (rows for the surgeon, one run for the
  * fixer).
  *
- * deps: { sql, fetchJson, deliver, env, now, mailTransport, fetch, gluecron }
+ * Every tick also runs ONE slice of the whole-site probes (site-probes.js:
+ * the generated inventory of pages, routes and units, covered once per ~30
+ * minutes), whether or not the named cases are due, inside the same abort
+ * signal. The slice never raises; it reports ran:false with a reason.
+ *
+ * deps: { sql, fetchJson, deliver, env, now, mailTransport, fetch, gluecron,
+ *         signal, siteBase, guardedFetch }
  * — `fetch` and `gluecron` (lib/gluecron-client.ts, built by the host tick)
  * are what the rungs read, spend and propose through; absent, each records
  * why and escalates (and ci:main-red is not_checked).
@@ -31,6 +37,7 @@ const store = require('./store');
 const healStore = require('../heal/store');
 const { MEDIC_CASES } = require('./cases');
 const { REPAIR_ACTIONS, actionsForCase } = require('./repair-registry');
+const { runSiteSlice } = require('./site-probes');
 
 /** A probe gets this long before its verdict is 'not_checked: timed out'. */
 const PROBE_TIMEOUT_MS = 4000;
@@ -69,125 +76,154 @@ async function runProbeSafely(medicCase, deps) {
   }
 }
 
+/** The sweep window this instant falls in: one claim per window, whoever gets there first. */
+const sweepBucket = (now) => String(Math.floor(now.getTime() / (store.SWEEP_MIN_INTERVAL_MINUTES * 60_000)));
+
 /**
- * One sweep. deps: { sql, fetchJson, deliver, env, now, mailTransport }.
- * Returns a summary the host tick can include in its JSON — or
- * { ran: false, reason } when the gate said not yet. Never throws.
+ * One atomic claim of this window (compare-and-set on one controls row), so two
+ * processes never both sweep. Returns { claimed: true } or { claimed: false, reason }.
  */
-async function runMedicSweep(deps) {
-  const now = deps.now || new Date();
-  const d = { ...deps, now };
+async function claimSweep(d, now) {
+  const last = await store.lastRunStartedAt(d.sql);
+  if (last && now.getTime() - last.getTime() < store.SWEEP_MIN_INTERVAL_MINUTES * 60_000) {
+    return { claimed: false, reason: 'swept recently', lastRunAt: last.toISOString() };
+  }
+  const bucket = sweepBucket(now);
+  const current = await store.readControl(d.sql, store.CONTROL_SWEEP_BUCKET);
+  if (current === bucket || !(await store.casControl(d.sql, store.CONTROL_SWEEP_BUCKET, current, bucket, now))) {
+    return { claimed: false, reason: 'swept recently' };
+  }
+  return { claimed: true };
+}
+
+/** red_since per case from the board, so an escalation says how long a case has been red. */
+async function priorRedSince(sql) {
   try {
-    await store.ensureMedicTables(d.sql);
-    // heal_log is the intake the medic consumes (errors:production + the
-    // surgeon, ci:main-red + the fixer); its schema has one home,
-    // lib/heal/store.js, shared with the Sentry webhook that writes it. Its
-    // answer — whether the (kind, source_id) unique index could exist, or
-    // how many duplicate keys stop it — rides on the sweep summary so the
-    // tick's response reports it (review of PR 6967, note 1).
-    const healSchema = await healStore.ensureHealLogTable(d.sql);
+    return new Map((await store.readBoard(sql)).map((r) => [r.caseId, r.redSince]));
+  } catch {
+    return new Map();
+  }
+}
 
-    const last = await store.lastRunStartedAt(d.sql);
-    if (last && now.getTime() - last.getTime() < store.SWEEP_MIN_INTERVAL_MINUTES * 60_000) {
-      return { ran: false, reason: 'swept recently', lastRunAt: last.toISOString() };
+/** The named cases: observe, decide, act, verify, record. Returns the sweep summary. */
+async function sweepCases(d) {
+  await store.ensureMedicTables(d.sql);
+  const healSchema = await healStore.ensureHealLogTable(d.sql);
+  const claim = await claimSweep(d, d.now);
+  if (!claim.claimed) return { ran: false, reason: claim.reason, lastRunAt: claim.lastRunAt };
+
+  const runId = await store.openRun(d.sql, { now: d.now });
+  const autopilot = await store.autopilotEnabled(d.sql);
+  const redSince = await priorRedSince(d.sql);
+  const results = [];
+  let reds = 0;
+  let notChecked = 0;
+
+  for (const medicCase of MEDIC_CASES) {
+    if (d.signal && d.signal.aborted) {
+      results.push({ caseId: medicCase.id, status: 'not_checked', reason: 'tick budget spent before this case ran', actions: [] });
+      notChecked += 1;
+      continue;
     }
+    let verdict = await runProbeSafely(medicCase, d);
 
-    const runId = await store.openRun(d.sql, { now });
-    const autopilot = await store.autopilotEnabled(d.sql);
-    const results = [];
-    let reds = 0;
-    let notChecked = 0;
-
-    for (const medicCase of MEDIC_CASES) {
-      let verdict = await runProbeSafely(medicCase, d);
-
-      const actions = [];
-      if (verdict.status === 'fail') {
-        // Each rung sees what the rungs before it did (the escalation
-        // email carries the surgeon's diagnosis when it could not propose).
-        const priorActions = [];
-        for (const actionId of actionsForCase(medicCase.id)) {
-          const action = REPAIR_ACTIONS[actionId];
-          if (!action) continue;
-          if (!autopilot) {
-            await store.recordAction(d.sql, {
-              runId,
-              caseId: medicCase.id,
-              actionId,
-              status: 'skipped',
-              detail: { reason: 'autopilot off' },
-              now: new Date(),
-            });
-            actions.push({ actionId, status: 'skipped' });
-            continue;
-          }
-          const outcome = await action.execute(d, {
-            caseId: medicCase.id,
-            runId,
-            reason: verdict.reason,
-            evidence: verdict.evidence,
-            // Escalation fires in the same sweep the red is found, so
-            // red-since ≈ now; the board row carries the durable value.
-            redSince: null,
-            runProbe: () => runProbeSafely(medicCase, d),
-            priorActions: priorActions.slice(),
-          });
+    const actions = [];
+    if (verdict.status === 'fail') {
+      // Each rung sees what the rungs before it did (the escalation
+      // email carries the surgeon's diagnosis when it could not propose).
+      const priorActions = [];
+      for (const actionId of actionsForCase(medicCase.id)) {
+        const action = REPAIR_ACTIONS[actionId];
+        if (!action) continue;
+        if (!autopilot) {
           await store.recordAction(d.sql, {
             runId,
             caseId: medicCase.id,
             actionId,
-            status: outcome.status,
-            detail: outcome.detail,
+            status: 'skipped',
+            detail: { reason: 'autopilot off' },
             now: new Date(),
           });
-          actions.push({ actionId, status: outcome.status });
-          priorActions.push({ actionId, status: outcome.status, detail: outcome.detail });
-          // Verification is the registry's contract: an action hands back
-          // the re-probed verdict, and a pass means the red is cleared (a
-          // flap, or every observed row proposed) — the board records the
-          // recovery and the escalate rung never fires. A rung that took
-          // everything it was allowed to and still sees red (`settled`)
-          // keeps the red for its own next sweep rather than paging. A
-          // re-probe that could not run (not_checked) never overwrites the
-          // measured red.
-          if (outcome.verdict && (outcome.verdict.status === 'pass' || outcome.verdict.status === 'fail')) {
-            verdict = outcome.verdict;
-          }
-          if (verdict.status === 'pass') break;
-          if (outcome.status === 'done' && outcome.settled === true) break;
+          actions.push({ actionId, status: 'skipped' });
+          continue;
         }
+        const outcome = await action.execute(d, {
+          caseId: medicCase.id,
+          runId,
+          reason: verdict.reason,
+          evidence: verdict.evidence,
+          // The board's durable value; a red found this sweep is red since now.
+          redSince: redSince.get(medicCase.id) || d.now,
+          runProbe: () => runProbeSafely(medicCase, d),
+          priorActions: priorActions.slice(),
+        });
+        await store.recordAction(d.sql, {
+          runId,
+          caseId: medicCase.id,
+          actionId,
+          status: outcome.status,
+          detail: outcome.detail,
+          now: new Date(),
+        });
+        actions.push({ actionId, status: outcome.status });
+        priorActions.push({ actionId, status: outcome.status, detail: outcome.detail });
+        // Verification is the registry's contract: an action hands back
+        // the re-probed verdict, and a pass means the red is cleared (a
+        // flap, or every observed row proposed) — the board records the
+        // recovery and the escalate rung never fires. A rung that took
+        // everything it was allowed to and still sees red (`settled`)
+        // keeps the red for its own next sweep rather than paging. A
+        // re-probe that could not run (not_checked) never overwrites the
+        // measured red.
+        if (outcome.verdict && (outcome.verdict.status === 'pass' || outcome.verdict.status === 'fail')) {
+          verdict = outcome.verdict;
+        }
+        if (verdict.status === 'pass') break;
+        if (outcome.status === 'done' && outcome.settled === true) break;
       }
-
-      if (verdict.status === 'fail') reds += 1;
-      if (verdict.status === 'not_checked') notChecked += 1;
-      await store.recordCaseVerdict(d.sql, {
-        caseId: medicCase.id,
-        status: verdict.status,
-        reason: verdict.reason,
-        evidence: verdict.evidence,
-        now: new Date(),
-      });
-      results.push({ caseId: medicCase.id, status: verdict.status, reason: verdict.reason, actions });
     }
 
-    await store.closeRun(d.sql, {
-      runId,
-      casesTotal: MEDIC_CASES.length,
-      reds,
-      notChecked,
-      summary: { autopilot, results },
+    if (verdict.status === 'fail') reds += 1;
+    if (verdict.status === 'not_checked') notChecked += 1;
+    await store.recordCaseVerdict(d.sql, {
+      caseId: medicCase.id,
+      status: verdict.status,
+      reason: verdict.reason,
+      evidence: verdict.evidence,
       now: new Date(),
     });
+    results.push({ caseId: medicCase.id, status: verdict.status, reason: verdict.reason, actions });
+  }
 
-    return { ran: true, runId, casesTotal: MEDIC_CASES.length, reds, notChecked, autopilot, healLog: healSchema, results };
+  await store.closeRun(d.sql, {
+    runId,
+    casesTotal: MEDIC_CASES.length,
+    reds,
+    notChecked,
+    summary: { autopilot, results },
+    now: new Date(),
+  });
+
+  return { ran: true, runId, casesTotal: MEDIC_CASES.length, reds, notChecked, autopilot, healLog: healSchema, results };
+}
+
+/**
+ * One tick's medic work: the named cases when due, then one site slice.
+ * deps: { sql, fetchJson, deliver, env, now, mailTransport, ... }. Returns a
+ * summary the host tick can include in its JSON, `siteProbes` included. Never
+ * throws.
+ */
+async function runMedicSweep(deps) {
+  const now = deps.now || new Date();
+  const d = { ...deps, now, sweepStartedMs: (deps.clock || Date.now)() };
+  let summary;
+  try {
+    summary = await sweepCases(d);
   } catch (err) {
     // The medic observes the platform; it must never become its outage.
-    return {
-      ran: false,
-      reason: 'sweep errored',
-      error: err instanceof Error ? err.message : String(err),
-    };
+    summary = { ran: false, reason: 'sweep errored', error: err instanceof Error ? err.message : String(err) };
   }
+  return { ...summary, siteProbes: await runSiteSlice(d) };
 }
 
 module.exports = {

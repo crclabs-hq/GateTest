@@ -101,8 +101,33 @@ const ALLOWLIST = {
     { includes: 'label="Email me when pen testing opens"', reason: 'notify-me button label for a product that has not opened; says "when it opens"' },
     { includes: 'recordedText="Recorded. You will get one email when pen testing opens."', reason: 'notify-me confirmation for a product that has not opened; says "when pen testing opens"' },
   ],
+  'website/app/coming/page.tsx': [
+    { includes: 'a future separate pen-testing product that is in no current plan', reason: '/coming meta description: says pen testing is a future product in NO current plan' },
+  ],
+  'website/app/components/NavComing.tsx': [
+    { includes: '<p className="mega-feature-title">Pen testing, consent first</p>', reason: 'header Coming-next panel: notify-me for a product that has not opened; the next line says one email when it opens' },
+    { includes: 'label="Email me when pen testing opens"', reason: 'notify-me button label for a product that has not opened; says "when it opens"' },
+    { includes: 'recordedText="Recorded. You will get one email when pen testing opens."', reason: 'notify-me confirmation for a product that has not opened' },
+  ],
+  'website/app/components/site-nav.ts': [
+    { includes: 'notifyTopic: "pentest",', reason: 'notify-me topic id for the not-available pen testing list, not copy' },
+    { includes: '{ label: "Pen testing", href: "/coming#pen-testing"', reason: 'Coming-next menu row, labelled Planned, not scheduled' },
+    { includes: 'title: "Pen testing, consent first",', reason: 'Coming-next featured card for a product that has not opened; its text says one email when it opens' },
+    { includes: 'href: "/coming#pen-testing",', reason: 'link to the coming page anchor, not copy' },
+  ],
+  'website/app/product/signed-reports/signed-reports-data.ts': [
+    { includes: 'There is no SOC 2 mapping and no penetration testing in this pack or in any plan.', reason: 'signed-reports page: states the pack has NO SOC 2 mapping and NO pen testing, each a separate future product' },
+  ],
   'website/app/lib/notify-store.js': [
-    { includes: "const VALID_TOPICS = new Set(['pentest', 'gluecron']);", reason: 'topic id for the "Penetration Testing — not available" notify-me list (gluecron is the Gluecron door); stores emails, sells nothing' },
+    { includes: "  'pentest',", reason: 'topic id for the penetration-testing waitlist (a product that is NOT available); stores emails, sells nothing' },
+  ],
+  'website/app/coming/coming-items.ts': [
+    { includes: 'export type ComingTopic = "pentest"', reason: 'type of the notify topic ids, one of which is the not-available penetration-testing waitlist; stores emails, sells nothing' },
+    { includes: 'no penetration testing in any current plan', reason: '/coming source line: says there is NO penetration testing in any plan' },
+    { includes: 'notifyTopic: "pentest",', reason: 'topic id for the penetration-testing waitlist (a product that is not available); stores emails, sells nothing' },
+    { includes: 'id: "pen-testing",', reason: 'stable anchor id (#pen-testing) on /coming, not copy' },
+    { includes: 'title: "Penetration testing",', reason: '/coming item title; the item is labelled "Planned, not scheduled" and says it is in no current plan' },
+    { includes: 'Penetration testing will be its own paid edition, kept apart from every scan you can buy today. It is in no current plan, and no scan you run now sends an attack.', reason: '/coming copy: says penetration testing is NOT in any plan and no scan sends an attack' },
   ],
   'website/app/lib/mcp-remote-modules.json': [
     { includes: '(dormant — not run by any scan; reserved for a future penetration-testing product)', reason: 'generated from the five dormant src/modules/live-*.js probes; says they are NOT run and NOT sold' },

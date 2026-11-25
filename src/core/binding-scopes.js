@@ -16,6 +16,8 @@
  * Input is the string-masked source joined with "\n" (string and comment
  * bodies blanked, offsets preserved).
  */
+
+const { BoundedLru } = require('./bounded-lru');
 const CONTROL = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'function', 'return']);
 const esc = (n) => n.replace(/\$/g, '\\$');
 
@@ -93,8 +95,10 @@ function countBindings(text, name) {
 // in every scope), and the parameter lists of the text last asked about (a
 // text is asked about once per candidate name, and its lists do not change).
 // Both are bounded: one text, and at most BINDING_RES_CAP names.
-const BINDING_RES_CAP = 4096;
-const bindingResCache = new Map();
+// Measured 2026-11-24: 4096 names held 42.8 MB of heap (compiled RegExps, ~10 KB per name once used), so the cap is 512
+// (~5 MB), evicting the least recently used name; a name rebuilt after eviction gets the same RegExps.
+const BINDING_RES_CAP = 512;
+const bindingResCache = new BoundedLru({ maxEntries: BINDING_RES_CAP });
 function bindingRes(name) {
   let hit = bindingResCache.get(name);
   if (hit) return hit;
@@ -109,7 +113,6 @@ function bindingRes(name) {
     forIn: new RegExp(`\\bfor\\s*\\(\\s*${tok}\\s+(?:of|in)\\b`, 'g'),
     name: new RegExp(tok),
   };
-  if (bindingResCache.size >= BINDING_RES_CAP) bindingResCache.clear();
   bindingResCache.set(name, hit);
   return hit;
 }
