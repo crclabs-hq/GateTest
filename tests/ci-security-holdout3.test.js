@@ -77,6 +77,40 @@ describe('ci-security holdout 3 — shell-injection input trust', () => {
     wf(tmp, 'c1.yml', caller('${{ github.event.pull_request.title }}'));
     assert.strictEqual((await names(tmp, 'shell-injection')).length, 1);
   });
+  // Reviewer blockers on #10458: every shape below once went quiet while the caller passes github.head_ref.
+  const callerWith = (withLines, extra = []) => [...HEAD, 'on: pull_request', ...extra, 'jobs:', '  c:', '    uses: ./.github/workflows/reuse.yml', ...withLines];
+  const fires = async (callerLines, dir = '.github') => {
+    wf(tmp, 'reuse.yml', [...HEAD, ...reusable]);
+    if (dir === '.github') wf(tmp, 'c.yml', callerLines);
+    else { const d = path.join(tmp, dir, 'workflows'); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'c.yml'), callerLines.join('\n') + '\n'); wf(tmp, 'ok.yml', caller('main')); }
+    return (await names(tmp, 'shell-injection')).length;
+  };
+  it('FIRE: flow-style with', async () => { assert.strictEqual(await fires(callerWith(['    with: { ref: "${{ github.head_ref }}" }'])), 1); });
+  it('FIRE: quoted key', async () => { assert.strictEqual(await fires(callerWith(['    with:', '      "ref": ${{ github.head_ref }}'])), 1); });
+  it('FIRE: block scalar value', async () => { assert.strictEqual(await fires(callerWith(['    with:', '      ref: >-', '        ${{ github.head_ref }}'])), 1); });
+  it('FIRE: anchor value', async () => { assert.strictEqual(await fires(callerWith(['    with:', '      ref: &r ${{ github.head_ref }}'])), 1); });
+  it('FIRE: matrix value from fromJSON', async () => {
+    assert.strictEqual(await fires(callerWith(['    strategy:', '      matrix:', '        v: ${{ fromJSON(needs.p.outputs.m) }}', '    with:', '      ref: ${{ matrix.v }}'])), 1);
+  });
+  it('FIRE: tainted caller under the compatibility dir or .merjax beside a constant .github caller', async () => {
+    const tainted = callerWith(['    with:', '      ref: ${{ github.head_ref }}']);
+    assert.strictEqual(await fires(tainted, '.gluecron'), 1); // retired-ok: compatibility workflow directory
+    assert.strictEqual(await fires(tainted, '.merjax'), 1);
+  });
+  it('FIRE: callee that is also dispatchable has callers we cannot see; QUIET: the same callee when workflow_call is its only trigger', async () => {
+    const callee = (on) => [...HEAD, ...on, '    inputs:', '      ref:', '        type: string', ...job('echo "${{ inputs.ref }}"')];
+    wf(tmp, 'reuse.yml', callee(['on:', '  workflow_call:', '  workflow_dispatch:']));
+    wf(tmp, 'c.yml', caller('main'));
+    assert.strictEqual((await names(tmp, 'shell-injection')).length, 1);
+    wf(tmp, 'reuse.yml', [...HEAD, ...reusable]);
+    assert.deepStrictEqual(await names(tmp, 'shell-injection'), []);
+  });
+  it('FIRE: a caller `uses:` this reader cannot parse (quoted with a ref comment is fine, an @ref is not)', async () => {
+    wf(tmp, 'reuse.yml', [...HEAD, ...reusable]);
+    wf(tmp, 'c1.yml', caller('main'));
+    wf(tmp, 'c2.yml', [...HEAD, 'on: pull_request', 'jobs:', '  c:', '    uses: ./.github/workflows/reuse.yml@main', '    with:', '      ref: ${{ github.head_ref }}']);
+    assert.strictEqual((await names(tmp, 'shell-injection')).length, 1);
+  });
   it('FIRE: reusable workflow with no visible caller (unknown callers)', async () => {
     wf(tmp, 'reuse.yml', [...HEAD, ...reusable]);
     assert.strictEqual((await names(tmp, 'shell-injection')).length, 1);
@@ -97,5 +131,8 @@ describe('ci-security holdout 3 — secret-echo and add-mask', () => {
     assert.strictEqual(await run('echo "token=$API_TOKEN"'), 1);
     assert.strictEqual(await run('echo "::add-mask::$API_TOKEN" && echo "$API_TOKEN"'), 1);
     assert.strictEqual(await run('echo "${{ secrets.TOKEN }}"'), 1);
+    // a quote that runs on to the next line can print the value after the mask
+    assert.strictEqual(await run('echo "::add-mask::$API_TOKEN', '$API_TOKEN"'), 1);
+    assert.strictEqual(await run('echo "::add-mask::$API_TOKEN" | tee x', 'echo -e "::add-mask::$API_TOKEN\\n$API_TOKEN"'), 1);
   });
 });

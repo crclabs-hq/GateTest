@@ -225,34 +225,56 @@ const OUTSIDER_EVENTS = new Set(['pull_request_target', 'issue_comment', 'issues
 // Owner-controlled leaves of `github.event.*`: the repository's own name.
 const OWNER_EVENT_LEAF_RE = /^repository\.(?:name|full_name|owner\.login|default_branch|html_url|clone_url)$/;
 // An expression in a caller's `with:` value that an outsider cannot shape.
-const TRUSTED_EXPR_RE = /^(?:github\.(?:repository|repository_owner|sha|run_id|run_number|run_attempt|event_name|workflow|server_url|event\.repository\.(?:name|full_name|owner\.login|default_branch))|runner\.\w+|vars\.[\w-]+|secrets\.[\w-]+|matrix\.[\w.-]+)$/;
-const LOCAL_WORKFLOW_USES_RE = /^\s*(?:-\s*)?uses\s*:\s*['"]?\.\/\.(?:github|gluecron)\/workflows\/([\w.-]+?)\.ya?ml['"]?\s*(?:#.*)?$/; // retired-ok: the compatibility workflow directory name
+const TRUSTED_EXPR_RE = /^(?:github\.(?:repository|repository_owner|sha|run_id|run_number|run_attempt|event_name|workflow|server_url|event\.repository\.(?:name|full_name|owner\.login|default_branch))|runner\.\w+|vars\.[\w-]+|secrets\.[\w-]+)$/;
+const WORKFLOW_DIRS = ['.github', '.gluecron', '.merjax']; // retired-ok: the compatibility workflow directory names
+const LOCAL_WORKFLOW_USES_RE = /^\s*(?:-\s*)?uses\s*:\s*(['"]?)\.\/(\.(?:github|gluecron|merjax)\/workflows\/[\w.-]+?\.ya?ml)\1\s*(?:#.*)?$/; // retired-ok: the compatibility workflow directory names
+// Any `uses:` line naming a workflow file that the strict regex above did not
+// parse (an odd quoting, a `@ref`): the callee has a caller we cannot read.
+const ANY_WORKFLOW_USES_RE = /\buses\s*:.*\/workflows\/([\w.-]+?\.ya?ml)/;
 const indentOf = (l) => l.match(/^(\s*)/)[1].length;
+// A `with:` entry the strict reader accepts: bare key, value on the same line,
+// no anchor, alias, tag, flow collection or block scalar.
+const WITH_ENTRY_RE = /^([\w-]+)\s*:\s+(?!["'|>&*!{[])(\S.*?)\s*$|^([\w-]+)\s*:\s+(?:"([^"\\]*)"|'([^'\\]*)')\s*$/;
 
-/** Every local `uses: ./.github/workflows/<name>` in a file, with the `with:` values it passes. */
+/**
+ * Every local `uses: ./.github/workflows/<name>` in a file with the `with:`
+ * values it passes. A caller whose `with:` this reader cannot take key by key
+ * (flow mapping, quoted key, block scalar, anchor, nested line) is `opaque`:
+ * every input of its callee is then untrusted. It never guesses.
+ */
 function localCallsIn(lines) {
   const calls = [];
   lines.forEach((line, idx) => {
     const m = LOCAL_WORKFLOW_USES_RE.exec(line);
     if (!m) return;
     const base = indentOf(line);
-    // The job block: contiguous lines indented at least as deep as the `uses:` key.
     let start = idx;
     while (start > 0 && (!lines[start - 1].trim() || indentOf(lines[start - 1]) >= base)) start -= 1;
     let end = idx;
     while (end + 1 < lines.length && (!lines[end + 1].trim() || indentOf(lines[end + 1]) >= base)) end += 1;
     const withValues = new Map();
+    let opaque = false;
     let inWith = false;
-    for (let j = start; j <= end; j += 1) {
+    let entryIndent = -1;
+    for (let j = start; j <= end && !opaque; j += 1) {
       const l = lines[j].replace(/(^|\s)#.*$/, '');
       if (!l.trim()) continue;
       const ind = indentOf(l);
-      if (ind === base && /^\s*with\s*:\s*$/.test(l)) { inWith = true; continue; }
-      if (ind <= base) inWith = false;
-      const kv = inWith && /^\s*([\w-]+)\s*:\s*(.*?)\s*$/.exec(l);
-      if (kv) withValues.set(kv[1], kv[2].replace(/^['"]|['"]$/g, ''));
+      const t = l.trim();
+      if (ind === base) {
+        inWith = false;
+        if (/^["']?with["']?\s*:/.test(t)) {
+          if (/^with\s*:\s*$/.test(t)) { inWith = true; entryIndent = -1; } else opaque = true;
+        } else if (/^<<\s*:/.test(t)) opaque = true;
+        continue;
+      }
+      if (!inWith) continue;
+      if (entryIndent < 0) entryIndent = ind;
+      const e = ind === entryIndent ? WITH_ENTRY_RE.exec(t) : null;
+      if (!e) { opaque = true; break; }
+      withValues.set(e[1] || e[3], e[2] !== undefined ? e[2] : (e[4] !== undefined ? e[4] : e[5]));
     }
-    calls.push({ name: m[1], withValues });
+    calls.push({ target: m[2], withValues, opaque });
   });
   return calls;
 }
@@ -264,9 +286,10 @@ function callerValueTrusted(value, callerTrustsInputs) {
     || (callerTrustsInputs && /^(?:inputs|github\.event\.inputs)\.[\w-]+$/.test(e)));
 }
 // `echo "::add-mask::$KEY"` is the runner's masking command, the opposite of a
-// leak. Only when it is the whole echo: a second echo, a pipe, `;`, `&&` or
-// `||` after it can still print the value.
-const MASK_ECHO_RE = /^\s*(?:-[neE]+\s+)*["']?::add-mask::[^;&|]*$/;
+// leak. Only when it is the whole echo with its quote closed on this line: a
+// second echo, a pipe, `;`, `&&`, `||` or a quote that runs on to the next
+// line can still print the value.
+const MASK_ECHO_RE = /^\s*(?:-n\s+)?(?:"::add-mask::[^"\\]*"|'::add-mask::[^'\\]*'|::add-mask::(?:[^\s"'`;&|\\$]|\$(?!\{\{)|\$\{\{[^}]*\}\})*)\s*(?:#.*)?$/;
 function echoesCredentialVar(text) {
   return [...text.matchAll(SECRET_VAR_RE)].some((m) => !NON_CREDENTIAL_SUFFIX_RE.test(m[0]));
 }
@@ -334,39 +357,54 @@ class CiSecurityModule extends BaseModule {
    * no outsider event can also start.
    */
   _indexLocalCalls(files, projectRoot) {
-    const index = new Map();
-    for (const file of files) {
-      const rel = repoRelative(projectRoot, file);
-      if (CiSecurityModule.hostOf(rel) !== 'github') continue;
+    const index = new Map(); // callee path -> [{ withValues, opaque, trustsInputs }]
+    const unparsed = new Set(); // basenames named by a `uses:` this reader could not parse
+    const paths = new Set(files.map((f) => path.resolve(f)));
+    for (const dir of WORKFLOW_DIRS) {
+      const d = path.join(projectRoot, dir, 'workflows');
+      let names = [];
+      try { names = fs.readdirSync(d); } catch { /* no such directory */ }
+      names.filter((n) => /\.ya?ml$/.test(n)).forEach((n) => paths.add(path.resolve(d, n)));
+    }
+    for (const file of paths) {
       let lines;
       try { lines = fs.readFileSync(file, 'utf-8').split(/\r?\n/); } catch { continue; }
+      for (const l of lines) {
+        const u = ANY_WORKFLOW_USES_RE.exec(l);
+        if (u && !LOCAL_WORKFLOW_USES_RE.test(l)) unparsed.add(u[1]);
+      }
       const calls = localCallsIn(lines);
       if (calls.length === 0) continue;
       const triggers = workflowTriggers(lines);
       const trustsInputs = triggers.has('workflow_dispatch') && !triggers.has('workflow_call')
         && ![...triggers].some((t) => OUTSIDER_EVENTS.has(t));
       for (const c of calls) {
-        if (!index.has(c.name)) index.set(c.name, []);
-        index.get(c.name).push({ withValues: c.withValues, trustsInputs });
+        if (!index.has(c.target)) index.set(c.target, []);
+        index.get(c.target).push({ withValues: c.withValues, opaque: c.opaque, trustsInputs });
       }
     }
+    index.unparsed = unparsed;
     return index;
   }
 
   /**
    * Which `inputs.<name>` of this workflow an outsider cannot shape. A workflow
-   * an outsider event can start gets none. `workflow_dispatch` input is typed
-   * by someone with write access. `workflow_call` input is trusted only when
-   * every caller in this repo is visible and passes an owner-controlled value
-   * (or nothing: the declared default is a constant); no visible caller means
-   * an unknown caller, so nothing is trusted.
+   * an outsider event can start gets none. A dispatch-only workflow's input is
+   * typed by someone with write access. A `workflow_call` workflow is trusted
+   * only when it is callable from nowhere else (`workflow_call` is its only
+   * trigger: any other trigger makes it callable by repositories we cannot see),
+   * every caller is a readable local one, and each passes an owner-controlled
+   * value or nothing (the declared default is a constant). No visible caller,
+   * an unreadable caller or a tainted one trusts nothing.
    */
   _trustedInputs(triggers, lines, rel) {
     if ([...triggers].some((t) => OUTSIDER_EVENTS.has(t))) return new Set();
     if (!triggers.has('workflow_call')) return triggers.has('workflow_dispatch') ? new Set(['*']) : new Set();
-    const base = path.basename(rel).replace(/\.ya?ml$/, '');
-    const callers = (this._callIndex && this._callIndex.get(base)) || [];
-    if (callers.length === 0) return new Set();
+    if ([...triggers].some((t) => t !== 'workflow_call')) return new Set();
+    const idx = this._callIndex;
+    const callers = (idx && idx.get(rel.replace(/\\/g, '/').replace(/^.*?(?=\.(?:github|gluecron|merjax)\/workflows\/)/, ''))) || []; // retired-ok: the compatibility workflow directory names
+    if (callers.length === 0 || callers.some((c) => c.opaque)) return new Set();
+    if (idx.unparsed.has(path.basename(rel))) return new Set();
     const used = new Set([...lines.join('\n').matchAll(/(?:github\.event\.)?inputs\.([\w-]+)/g)].map((m) => m[1]));
     const trusted = new Set();
     for (const name of used) {
