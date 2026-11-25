@@ -277,6 +277,56 @@ function forTargetSpan(m) {
   return inAt < 0 ? false : [forEnd, forEnd + inAt];
 }
 
+const MAX_FILE_BYTES = 5 * 1024 * 1024;
+
+/**
+ * One linear pass over a Python file's lines. Returns, per line, the code on
+ * it with triple-quoted string bodies and comments blanked, or null when the
+ * line holds no code because it is inside a triple-quoted string. Tracks `"""`
+ * and `'''` (an r/b/f prefix needs no case of its own: the quote delimits), an
+ * opener and closer on one line, an assignment opener, a bare docstring, a
+ * backslash escape, and the other triple quote inside a block. Single-line
+ * strings stay verbatim in the code but their quotes are respected, so `"#"`
+ * never starts a comment and `'"""'` never opens a block.
+ */
+function scanPyCode(lines) {
+  const out = new Array(lines.length);
+  let tri = null; // the open triple delimiter, or null
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const startedInside = tri !== null;
+    let code = '';
+    let single = null;
+    let sawCode = false;
+    for (let j = 0; j < line.length; j += 1) {
+      const ch = line[j];
+      if (tri) {
+        if (ch === '\\') { j += 1; continue; }
+        if (line.startsWith(tri, j)) { j += 2; tri = null; }
+        continue;
+      }
+      if (single) {
+        code += ch;
+        if (ch === '\\' && j + 1 < line.length) { code += line[j + 1]; j += 1; }
+        else if (ch === single) single = null;
+        continue;
+      }
+      if (ch === '#') break;
+      if ((ch === '"' || ch === "'") && line.startsWith(ch.repeat(3), j)) {
+        tri = ch.repeat(3);
+        j += 2;
+        code += ' ';
+        continue;
+      }
+      if (ch === '"' || ch === "'") single = ch;
+      if (!/\s/.test(ch)) sawCode = true;
+      code += ch;
+    }
+    out[i] = startedInside && !sawCode ? null : code;
+  }
+  return out;
+}
+
 /**
  * Every place a name can be rebound, found FAIL-CLOSED in ONE pass per file.
  * Every whole-token occurrence of every identifier is judged, strings and
@@ -570,7 +620,16 @@ class CookieSecurityModule extends BaseModule {
       } catch {
         continue;
       }
-      if (text.length > 5 * 1024 * 1024) continue;
+      if (text.length > MAX_FILE_BYTES) {
+        // Doctrine 1/6: a file we did not read is reported as not checked, never a pass.
+        result.addCheck(`cookie-sec:not-checked:oversize:${rel}`, false, {
+          severity: 'info',
+          notChecked: true,
+          file: rel,
+          message: `not checked: ${rel} is over ${MAX_FILE_BYTES / (1024 * 1024)} MB, so cookie flags in it were not read`,
+        });
+        continue;
+      }
 
       const ext = path.extname(abs).toLowerCase();
       if (JS_EXTS.has(ext)) {
@@ -835,33 +894,13 @@ class CookieSecurityModule extends BaseModule {
       : '';
     const lines = text.split(/\r?\n/);
     let issues = 0;
-    let inDocstring = false;
-    let docQuote = null;
+    const scanned = scanPyCode(lines);
     let nameIndex = null; // every identifier's bindings and rebinds, built once per file on first need
 
     for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
+      if (scanned[i] === null) continue; // wholly inside a triple-quoted string: documentation, not code
 
-      if (inDocstring) {
-        if (line.includes(docQuote)) {
-          inDocstring = false;
-          docQuote = null;
-        }
-        continue;
-      }
-      const md = line.match(/^\s*(["']{3})/);
-      if (md) {
-        const rest = line.slice(line.indexOf(md[1]) + 3);
-        if (!rest.includes(md[1])) {
-          inDocstring = true;
-          docQuote = md[1];
-          continue;
-        }
-      }
-
-      let codeLine = line;
-      const hashIdx = this._findUnquotedHash(codeLine);
-      if (hashIdx !== -1) codeLine = codeLine.slice(0, hashIdx);
+      const codeLine = scanned[i];
 
       if (this._suppressed(lines, i)) continue;
 
