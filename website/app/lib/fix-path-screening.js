@@ -189,7 +189,8 @@ function buildGuidancePrompt({ module: mod, detail }) {
 /** AI-review user prompt: every file path and body is repository content. */
 function buildAiReviewPrompt(files) {
   const blocks = (files || [])
-    .map((f) => `====== FILE (data) ======\n${wrapUntrusted('file-path', safePath(f.path))}\n${wrapUntrusted('file-content', f.content)}`)
+    .map((file) => ({ path: safePath(file.path), content: file.content }))
+    .map((f) => `====== FILE (data) ======\n${wrapUntrusted("file-path", f.path)}\n${wrapUntrusted("file-content", f.content)}`)
     .join('\n\n');
   return withPreamble(
     `${blocks}\n\nReturn findings as a JSON array. Each finding: { file: string, severity: 'critical'|'high'|'medium'|'low', issue: string, line?: number }. Return [] if no real bugs. Output ONLY the JSON array, nothing else.`,
