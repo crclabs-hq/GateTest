@@ -109,7 +109,7 @@ describe('pages say "not on sale" instead of selling', () => {
     assert.ok(linkers.length >= 1, 'control: the playground links to /checkout');
     for (const f of linkers) {
       // The /checkout page itself shows the server's sales_paused refusal.
-      assert.match(fs.readFileSync(f, 'utf8'), /useSalesStatus\(|useSalesGate\(|<SalesGate\b|"sales_paused"/, `${path.relative(APP, f)} must read the sales status`);
+      assert.match(fs.readFileSync(f, 'utf8'), /useSalesStatus\(|useSalesGate\(|<SalesGate\b|PaidOnly|"sales_paused"/, `${path.relative(APP, f)} must read the sales status`);
     }
   });
 

@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-15",
+  "generatedAt": "2026-11-24",
   "source": "scripts/generate-mcp-remote-modules.js — generated from src/core/registry.js, do not hand-edit",
   "count": 125,
   "modules": [
@@ -229,7 +229,7 @@
     },
     {
       "name": "webHeaders",
-      "description": "Web Headers — CSP/HSTS/XFO/CORS misconfig across Next.js, Vercel, Netlify, nginx, Apache, Caddy and server source in any language"
+      "description": "Web Headers — CSP/HSTS/XFO/CORS misconfig across Next.js, nginx, Apache, Caddy, hosting-platform config files and server source in any language"
     },
     {
       "name": "estate",
