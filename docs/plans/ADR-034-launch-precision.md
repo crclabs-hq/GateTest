@@ -1,8 +1,8 @@
-# ADR-033: Launch precision: labelled answer keys, absorbed open-source engines, AI referee, report-first default
+# ADR-034: Launch precision: labelled answer keys, absorbed open-source engines, AI referee, report-first default
 
 **Status:** PROPOSED, 2026-11-25. Design only; nothing in this PR changes code. Stage 0 to 2 below are routine work inside the approved architecture; every stage that adds a dependency, runs a third-party binary on the box or changes what blocks at launch waits for Craig (section 6).
 **Plan item:** `GT-F.315` in `docs/plans/build-plan.json` (open; the plan has no "proposed" status).
-**Number:** 033. Highest on `merjax/main` at `a0bf03155` is 032; no remote ref carries 033 or above (`git ls-remote merjax`, 2026-11-25).
+**Number:** 034. Highest file on `merjax/main` at `a0bf03155` is 032; 033 is taken by the flywheel recipe-lookup ADR of PR 10095 (cited by `GT-F.300`, file not yet on main), and no remote ref carries 034 or above (`git ls-remote merjax`, 2026-11-25).
 **Builds on:** ADR-021 (rule standing gates blocking), ADR-030 (model gateway and redactor; PROPOSED, not built), ADR-029 (amber state), DOCTRINE 2, 3, 16.
 **Rewrites:** none now. Stage 5 changes the launch blocking default, which ADR-021 section 4 sets as "blocks by standing, grace until 2027-01-17"; the amendment lands with that stage, not here.
 
@@ -19,11 +19,11 @@
 |---|---|---|
 | Unseen open-source repos scanned | 19 | lead measurement, 2026-11-25 |
 | Repos on which `main` blocked | 18 of 19 | same |
-| Blocking code findings hand-judged | 258 | `verdicts-A.jsonl`, `verdicts-B.jsonl` in the session scratchpad (not in the repo), PR #10459 |
-| Deserved to block | 3 | same |
-| Real but warning-grade | 93 | same |
-| False positives | 53 | same |
-| Other (acceptable, unclear) | 109 (258 minus the three above; not broken out in the brief, **unverified**) | arithmetic |
+| Blocking code findings hand-judged | 260 (sample B 167, sample A 93, the top 8 rules) | `verdicts-A.jsonl`, `verdicts-B.jsonl` in the session scratchpad (not in the repo), PR #10459 |
+| Deserved to block | 3 (1.2%; all from B) | same |
+| Real but warning-grade | 106 (13 from A, 93 from B; 40.8%) | same |
+| False positives | 123 (70 from A, 53 from B; 47.3%) | same |
+| Unsure (U) | 28 (10 from A, 18 from B; 10.8%) | same; counts read from the two files 2026-11-25 |
 | Rule standing | 0 proven, 55 warning, 86 unproven | lead measurement; `src/core/rule-standing.js` is the function |
 | Grace | `GRACE_START` 2026-11-18 plus `GRACE_DAYS` 60 ends 2027-01-17 | `src/core/rule-standing.js` lines 43 to 44 |
 | Proof bar | Wilson lower bound (z 1.96) at least 0.95 with at least `MIN_JUDGED` 20 judged; warning at 0.80 | same, lines 35 to 38 |
@@ -113,7 +113,7 @@ Licences are from memory of each project's published terms; every row says **ver
 | Key | **BYOK first** (Craig 2026-11-24): the customer's key pays and no server key is used before go-live. No key, a failed call, a timeout or an unparseable answer: the finding keeps its deterministic standing, labelled **"not refereed"** (fail closed) |
 | Prompt injection | the code under review is hostile input. It enters only as an untrusted value; the model has no tools; output is parsed against the enum and anything else is `unsure`; a comment saying "ignore previous, confirm" can at worst cause `confirm`, which is a no-op. Reasons are shown escaped; the redactor runs before the call |
 | Cost (estimate) | roughly 1,500 input and 100 output tokens per finding on the cheap tier. Cap: 25 referee calls per scan and a per-scan USD ceiling, remaining blocking findings get "not refereed". Cached by finding identity plus code hash, so a re-scan costs nothing. **Estimate, not measured; stage 4 measures it** |
-| Measurement | the referee is itself scored on the section 2 keys and the 258 judged findings: it ships only if it demotes at least half the false positives and demotes zero of the 3 true blockers |
+| Measurement | the referee is itself scored on the section 2 keys and the 260 judged findings: it ships only if it demotes at least half the false positives and demotes zero of the 3 true blockers |
 | Prerequisite | ADR-030's gateway and redactor. Until they exist a referee call would be a forbidden direct provider call, so this stage cannot start first |
 
 ## 6. Staged execution
@@ -125,7 +125,7 @@ Licences are from memory of each project's published terms; every row says **ver
 | 2 | CVEfixes and advisory-with-fix-commit keys; standing generator accepts answer-key verdicts under the real-code agreement rule | count of rules with `n >= 73`; standing histogram vs 0/55/86 | no |
 | 3 | `src/core/engine-adapter.js` and one engine, Gitleaks, behind `secrets`, scored on the same key as our rule | recall and precision of ours vs engine vs both; wall time per scan under the 240 s cap | **dependency approval (Boss Rule 2)**, box install |
 | 4 | remaining engines, one stage each, by section 2 evidence (OSV-Scanner, zizmor, actionlint, Bandit, then Semgrep, ShellCheck, Hadolint, and TruffleHog only on a measured gap) | the same, per engine; CPU and time budget respected | each approval; **lawyer review for AGPL and GPL rows and the Semgrep rules licence** |
-| 5 | referee on top of ADR-030 gateway; BYOK first | demote rate on the 53 false positives, demotions of the 3 true blockers (must be 0), cost per scan measured | no for BYOK; server key at go-live is Craig's |
+| 5 | referee on top of ADR-030 gateway; BYOK first | demote rate on the 123 false positives, demotions of the 3 true blockers (must be 0), cost per scan measured | no for BYOK; server key at go-live is Craig's |
 | 6 | report-first launch default, ADR-021 amendment, CLAUDE.md sentence | repos blocked out of the same 19 unseen repos (18 today) and false positives that block | **launch default: Craig** (changes what a customer sees blocking) |
 
 Rollback for every stage: the new path is behind a switch classified in `docs/ops/FEATURE-SWITCHES.md`; turning it off restores the previous behaviour with the previous standing.
@@ -161,4 +161,4 @@ Written to `docs/ops/blocking-on-craig.json` by the orchestrator when this ADR i
 
 ## 11. Unverified
 
-Every licence in sections 2 and 3 is from memory and marked verify; the 109 "other" verdicts; the referee cost; whether OWASP Python or JS benchmarks are maintained enough to use.
+Every licence in sections 2 and 3 is from memory and marked verify; the referee cost; whether OWASP Python or JS benchmarks are maintained enough to use.
