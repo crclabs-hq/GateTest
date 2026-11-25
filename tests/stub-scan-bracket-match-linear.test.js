@@ -15,6 +15,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { HANG_GUARD_MS } = require('./helpers/growth-guard');
 const { makeTempDir } = require('./helpers/tmp-dir');
 const { matchClose, hasRouteHint, emptyFnNames } = require('../src/modules/forensic-stub-scan');
 
@@ -244,10 +245,14 @@ describe('hasRouteHint and emptyFnNames identity with the old expressions', () =
 describe('whole modules are linear on one hostile line', () => {
   for (const [name, make] of Object.entries(SHAPES)) {
     for (const mod of MODS) {
-      it(`${mod}: 1,000,000-byte line of ${name} under 1.5 s CPU`, () => {
-        const ms = cpuMs(make(1000000), mod);
-        assert.notStrictEqual(ms, null, 'timed out or crashed: NOT CHECKED');
-        assert.ok(ms < 1500, `${ms} ms`);
+      it(`${mod}: 1,000,000-byte line of ${name} grows linearly (8x the input, hang guard)`, () => {
+        const small = cpuMs(make(125000), mod);
+        const big = cpuMs(make(1000000), mod);
+        assert.notStrictEqual(small, null, 'timed out or crashed: NOT CHECKED');
+        assert.notStrictEqual(big, null, 'timed out or crashed: NOT CHECKED');
+        const ms = big;
+        assert.ok(ms < HANG_GUARD_MS, `${ms} ms`);
+        assert.ok(big / Math.max(small, 50) < 20, `${small} ms -> ${big} ms`);
       });
     }
   }

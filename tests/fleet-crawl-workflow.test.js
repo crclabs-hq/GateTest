@@ -15,11 +15,17 @@
 // does not escalate; an existing open issue is commented on, not duplicated).
 // =============================================================================
 
-const { describe, it } = require('node:test');
-const { makeTempDir } = require('./helpers/tmp-dir');
+const { describe, it, after } = require('node:test');
+const { makeTempDir: makeScratch, removeTempDir } = require('./helpers/tmp-dir');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+
+// Every scratch dir is removed when the file's tests end and, through makeTempDir, when the process exits: a cancelled file (the runner's
+// file timeout) used to leave its fleet-* dirs behind.
+const scratchDirs = [];
+const makeTempDir = (prefix) => { const d = makeScratch(prefix); scratchDirs.push(d); return d; };
+after(() => { for (const d of scratchDirs) removeTempDir(d); });
 const http = require('node:http');
 const { spawn, spawnSync } = require('node:child_process');
 
@@ -271,7 +277,7 @@ async function runMain(current, stub, extraArgs = []) {
   console.log = (s) => lines.push(String(s));
   try {
     await escalateMod.main(['--current', file, ...extraArgs], { GITHUB_REPOSITORY: REPO, GITHUB_RUN_ID: '200' }, { github: stub.github });
-  } finally { console.log = orig; }
+  } finally { console.log = orig; removeTempDir(dir); }
   return lines.join('\n');
 }
 
