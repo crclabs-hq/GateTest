@@ -69,7 +69,7 @@ jobs:
         run: node --test tests/wp-plugin-package.test.js
 
       - name: Build the zip the release job ships
-        run: SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" node scripts/build-wp-plugin-zip.js
+        run: SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" node scripts/build-wp-plugin-zip.js --out dist/gatetest-health-check.zip
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

@@ -55,7 +55,7 @@ const SECTIONS_1: LegalSection[] = [
           ["TLS", "Let's Encrypt", "—", "Certificates are issued by Let's Encrypt and terminated at our edge, renewed automatically."],
         ],
       } },
-      { p: "GateTest does not run on Vercel or any other serverless platform. The full list of third parties that touch customer data, with what each receives, is the [Sub-processors](/legal/sub-processors) page." },
+      { p: "GateTest runs on its own servers, not on a serverless platform. The full list of third parties that touch customer data, with what each receives, is the [Sub-processors](/legal/sub-processors) page." },
     ],
   },
   {
