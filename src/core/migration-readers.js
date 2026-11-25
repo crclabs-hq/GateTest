@@ -85,7 +85,19 @@ function readDrop(toks, i, out) {
   }
 }
 
+// Words that put TRUNCATE in a trigger's event list or a privilege list: `BEFORE|AFTER|INSTEAD OF|OR TRUNCATE`, `GRANT|REVOKE
+// TRUNCATE ON t`, `GRANT SELECT, TRUNCATE`. There it names an event or a privilege; nothing is emptied.
+const TRUNCATE_NAMES_AN_EVENT = new Set(['BEFORE', 'AFTER', 'OF', 'OR', 'GRANT', 'REVOKE']);
+
+/** Is the TRUNCATE word at `i` an event or privilege name (trigger event list, GRANT/REVOKE) rather than a statement? */
+function truncateIsEventName(toks, i) {
+  const prev = toks[i - 1];
+  if (prev && ((prev.t === 'w' && TRUNCATE_NAMES_AN_EVENT.has(prev.u)) || isPunct(prev, ','))) return true;
+  return isWord(toks[i + 1], 'ON'); // `TRUNCATE ON t` can only be a privilege or event: ON is reserved, never a table
+}
+
 function readTruncate(toks, i, out) {
+  if (truncateIsEventName(toks, i)) return;
   let j = i + 1;
   if (isWord(toks[j], 'TABLE')) j += 1;
   if (isWord(toks[j], 'ONLY')) j += 1;

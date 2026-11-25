@@ -197,3 +197,33 @@ describe('relay accept recorded as delivered: NOT CHECKED', () => {
     assert.match(notChecked(cs)[0].message, /NOT CHECKED/);
   });
 });
+
+// DavenRoe PR #9691 (frontend/src/services/api.js:150). The write sits inside
+// `if (MOCK_MODE)`, but MOCK_MODE is `import.meta.env.VITE_USE_MOCK_DATA !== 'false'`:
+// ON unless an env var turns it off, so it ships to production. A mock/demo flag is a
+// deploy-time setting, not a proof the branch is dead, so the rule does NOT exempt it.
+// This pins that decision; the finding stays reported for the owner to accept.
+describe('tokens in web storage: a mock-mode guard is not an exemption', () => {
+  it('FIRES: write inside `if (MOCK_MODE)` whose flag defaults on', async () => {
+    const f = fired(await scan({ 'src/services/api.js': [
+      "const LEGACY_TOKEN_KEY = 'davenroe_token';",
+      "const MOCK_MODE = import.meta.env.VITE_USE_MOCK_DATA !== 'false';",
+      'export function startSession(data) {',
+      '  if (MOCK_MODE) {',
+      '    localStorage.setItem(LEGACY_TOKEN_KEY, data.access_token);',
+      '  } else {',
+      '    localStorage.removeItem(LEGACY_TOKEN_KEY);',
+      '  }',
+      '}',
+    ].join('\n') }, STORE));
+    assert.strictEqual(f.length, 1);
+    assert.strictEqual(f[0].line, 5);
+  });
+  it('QUIET control: the same file with no credential key', async () => {
+    const f = fired(await scan({ 'src/services/api.js': [
+      "const THEME_KEY = 'davenroe_theme';",
+      'export function setTheme(t) { localStorage.setItem(THEME_KEY, t); }',
+    ].join('\n') }, STORE));
+    assert.deepStrictEqual(f, []);
+  });
+});

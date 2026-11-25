@@ -291,9 +291,12 @@ class LintModule extends BaseModule {
         // .eslintrc.yml, so it exited 2 — and GateTest reported the customer's
         // code as failing. Express's own pinned ESLint passes cleanly. Our
         // tool-version mismatch is our problem to report, not theirs to fix.
+        // Never a pass: ESLint did not run, so say so (Doctrine 1). notChecked
+        // puts the reason on the summary's "Not checked:" line.
         result.addCheck('lint:eslint', false, {
-          severity: 'warning',
-          message: `ESLint could not run (exit ${exitCode}): ${diagnostic}`,
+          severity: 'info',
+          notChecked: true,
+          message: `ESLint could not run (exit ${exitCode}): ${diagnostic}; not checked`,
           suggestion: 'Run "npx eslint ." manually to diagnose. If this project pins its own ESLint, install dependencies before scanning so GateTest uses it instead of the fallback.',
         });
         return;

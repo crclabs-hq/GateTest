@@ -23,9 +23,13 @@ const CI_HOSTS = Object.freeze([
 
 const CI_HOST_IDS = Object.freeze(CI_HOSTS.map((h) => h.id));
 
+/** Accepted spellings that name another host's template: Merjax is the old host's new name. */
+const CI_HOST_ALIASES = Object.freeze({ merjax: 'gluecron' }); // retired-ok: the template id keeps its compatibility name
+
 /** @returns {CiHost|null} */
 function ciHost(id) {
-  return CI_HOSTS.find((h) => h.id === id) || null;
+  const wanted = Object.prototype.hasOwnProperty.call(CI_HOST_ALIASES, id) ? CI_HOST_ALIASES[id] : id;
+  return CI_HOSTS.find((h) => h.id === wanted) || null;
 }
 
-module.exports = { CI_HOSTS, CI_HOST_IDS, ciHost };
+module.exports = { CI_HOSTS, CI_HOST_IDS, CI_HOST_ALIASES, ciHost };

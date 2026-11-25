@@ -286,9 +286,17 @@ class TestResult {
     // one defect two blocking units, so a failing rollup is a note: it keeps
     // the count visible and never adds a blocker (report honesty, 2026-10-31).
     if (!passed && details.rollup === true) severity = Severity.INFO;
+    let severityFloor = null;
     // Only a failing error/warning is re-levelled; an info note stays a note.
     if (!passed && this._severityOverride && (severity === Severity.ERROR || severity === Severity.WARNING)) {
       severity = this._severityOverride;
+      // Doctrine 16: a protected family is never below warning, whatever the
+      // config says. The family list has one home (rule-standing.js).
+      const family = _ruleStanding ? _ruleStanding.protectedFamilyFor({ module: this.module }) : null;
+      if (family && severity === Severity.INFO) {
+        severity = Severity.WARNING;
+        severityFloor = `modules.${this.module}.severity "info" raised to warning: protected family "${family}" is never below warning`;
+      }
     }
 
     // Field-measured demotion (the Fifty, move 08): applied here — the one
@@ -377,6 +385,10 @@ class TestResult {
       wouldBlock: wouldBlockFinding({ severity, confidence, passed }, this._blockThreshold),
     };
     if (demotedBy) check.demotedBy = demotedBy;
+    if (severityFloor) {
+      check.severityFloor = severityFloor;
+      if (typeof check.message === 'string') check.message += ` [${severityFloor}]`;
+    }
     // ADR-021: stamp the rule's standing after `severity` and `wouldBlock`
     // are final; under enforcement (Stage 1) the one decision lowers a
     // finding of a rule that has not earned blocking, or labels it as

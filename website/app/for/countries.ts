@@ -59,41 +59,41 @@ export const COUNTRIES: Country[] = [
         clause: "HIPAA §164.308(a)(5)(ii)(D) — credential management",
         module: "secretRotation",
         explanation:
-          "secretRotation module flags credentials older than 90 days (error) and 30 days (warning) using git-history-aware dating — directly maps to HIPAA's password-management standard.",
+          "Secret Rotation module flags credentials older than 90 days (error) and 30 days (warning) using git-history-aware dating — directly maps to HIPAA's password-management standard.",
       },
       {
         clause: "CCPA §1798.150 — reasonable security",
         module: "secrets",
         explanation:
-          "secrets module catches hardcoded API keys, AWS access tokens, GitHub PATs, Stripe live keys, JWTs and private keys before they reach the repo — the lowest bar for 'reasonable security' under CCPA's private right of action.",
+          "Secrets module catches hardcoded API keys, AWS access tokens, GitHub PATs, Stripe live keys, JWTs and private keys before they reach the repo — the lowest bar for 'reasonable security' under CCPA's private right of action.",
       },
       {
         clause: "PCI-DSS Requirement 6.2 — secure coding",
         module: "ssrf",
         explanation:
-          "ssrf module taints req.body / req.query / req.params and flags when tainted values reach fetch/axios/http.request without an allowlist — the technical SSRF / IDOR class PCI auditors ask about.",
+          "SSRF module taints req.body / req.query / req.params and flags when tainted values reach fetch/axios/http.request without an allowlist — the technical SSRF / IDOR class PCI auditors ask about.",
       },
       {
         clause: "SOX ITGC — change-management evidence",
         module: "prSize",
         explanation:
-          "prSize module enforces a per-PR file + line cap so no change lands unreviewably large, and every gate run leaves a timestamped scan record against the commit — the reviewable-change evidence a SOX auditor asks for under change-management controls.",
+          "PR Size module enforces a per-PR file + line cap so no change lands unreviewably large, and every gate run leaves a timestamped scan record against the commit — the reviewable-change evidence a SOX auditor asks for under change-management controls.",
       },
       {
         clause: "HIPAA §164.312(b) — audit logs without PII leakage",
         module: "logPii",
         explanation:
-          "logPii module flags console.log / logger.info calls that dump req.body, JSON.stringify(user), or template-string interpolation of password/token/jwt — the GDPR/HIPAA logging violation that ships in nearly every codebase.",
+          "Log PII module flags console.log / logger.info calls that dump req.body, JSON.stringify(user), or template-string interpolation of password/token/jwt — the GDPR/HIPAA logging violation that ships in nearly every codebase.",
       },
       {
         clause: "PCI-DSS 6.3.2 — third-party software inventory",
         module: "dependencies",
         explanation:
-          "dependencies module scans npm / pip / Poetry / go.mod / Cargo / Bundler / Composer / Maven / Gradle and flags wildcards, 'latest' pins, deprecated packages and missing lockfiles — produces the SBOM-adjacent evidence auditors collect.",
+          "Dependencies module scans npm / pip / Poetry / go.mod / Cargo / Bundler / Composer / Maven / Gradle and flags wildcards, 'latest' pins, deprecated packages and missing lockfiles — produces the SBOM-adjacent evidence auditors collect.",
       },
     ],
     useCases: [
-      "Series A health-tech shipping a HIPAA-bound EHR integration on Vercel",
+      "Series A health-tech shipping a HIPAA-bound EHR integration on a managed hosting platform",
       "Fintech building card-present flows that need PCI-DSS technical evidence before SAQ-D",
       "Mid-market SaaS with a CCPA private-right-of-action exposure window",
     ],
@@ -117,31 +117,31 @@ export const COUNTRIES: Country[] = [
         clause: "UK GDPR Article 32 — security of processing",
         module: "secrets",
         explanation:
-          "secrets module catches hardcoded credentials before commit; the ICO treats committed secrets as a textbook Article 32 failure when they appear in a breach notification.",
+          "Secrets module catches hardcoded credentials before commit; the ICO treats committed secrets as a textbook Article 32 failure when they appear in a breach notification.",
       },
       {
         clause: "UK GDPR Article 5(1)(f) — integrity and confidentiality",
         module: "logPii",
         explanation:
-          "logPii flags logger calls that dump request bodies, headers, cookies, sessions or sensitive identifiers — the leakage path most often cited in ICO enforcement notices.",
+          "Log PII flags logger calls that dump request bodies, headers, cookies, sessions or sensitive identifiers — the leakage path most often cited in ICO enforcement notices.",
       },
       {
         clause: "Cyber Essentials — secure configuration",
         module: "webHeaders",
         explanation:
-          "webHeaders reads next.config / vercel.json / netlify.toml / nginx.conf and flags CSP unsafe-eval, wildcard CORS with credentials, HSTS below 180 days, missing X-Content-Type-Options — the headers Cyber Essentials Plus testers actually check.",
+          "Web Headers reads next.config / hosting config files / netlify.toml / nginx.conf and flags CSP unsafe-eval, wildcard CORS with credentials, HSTS below 180 days, missing X-Content-Type-Options — the headers Cyber Essentials Plus testers actually check.",
       },
       {
         clause: "Cyber Essentials — software updates / patch management",
         module: "dependencies",
         explanation:
-          "dependencies module flags wildcard versions, 'latest' pins, deprecated packages and missing lockfiles across npm / pip / Bundler / Composer / Maven / Gradle.",
+          "Dependencies module flags wildcard versions, 'latest' pins, deprecated packages and missing lockfiles across npm / pip / Bundler / Composer / Maven / Gradle.",
       },
       {
         clause: "UK GDPR Article 25 — data protection by design",
         module: "envVars",
         explanation:
-          "envVars cross-references .env.example with actual process.env reads and flags NEXT_PUBLIC_* / VITE_* / REACT_APP_* client-bundled keys — exactly the 'designed-in' leak Article 25 is about.",
+          "Env Vars cross-references .env.example with actual process.env reads and flags NEXT_PUBLIC_* / VITE_* / REACT_APP_* client-bundled keys — exactly the 'designed-in' leak Article 25 is about.",
       },
     ],
     useCases: [
@@ -169,13 +169,13 @@ export const COUNTRIES: Country[] = [
         clause: "GDPR Article 32 — appropriate technical measures",
         module: "secrets",
         explanation:
-          "Hardcoded credentials are the single most common Article 32 failure cited in DPA notices. secrets module catches AKIA-prefixed AWS keys, GitHub PAT / OAuth / fine-grained tokens, Stripe live keys, Slack tokens, private-key blocks, JWTs and password-bearing database URLs pre-commit.",
+          "Hardcoded credentials are the single most common Article 32 failure cited in DPA notices. Secrets module catches AKIA-prefixed AWS keys, GitHub PAT / OAuth / fine-grained tokens, Stripe live keys, Slack tokens, private-key blocks, JWTs and password-bearing database URLs pre-commit.",
       },
       {
         clause: "GDPR Article 5(1)(f) — confidentiality",
         module: "logPii",
         explanation:
-          "logPii blocks the PII-into-logs class — bare logger calls with password/token/jwt/req.body, JSON.stringify(user), template-string interpolation of sensitive identifiers.",
+          "Log PII blocks the PII-into-logs class — bare logger calls with password/token/jwt/req.body, JSON.stringify(user), template-string interpolation of sensitive identifiers.",
       },
       {
         clause: "NIS2 Article 21 — risk-management measures",
@@ -187,13 +187,13 @@ export const COUNTRIES: Country[] = [
         clause: "DORA Article 9 — ICT risk management",
         module: "tlsSecurity",
         explanation:
-          "tlsSecurity flags rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0, verify=False (Python) — the MITM-shipping pattern DORA explicitly calls out.",
+          "TLS Security flags rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0, verify=False (Python) — the MITM-shipping pattern DORA explicitly calls out.", // merjax:allow-static-scan — product copy naming the pattern the rule detects; no TLS call
       },
       {
         clause: "GDPR Article 25 — data-protection by design",
         module: "envVars",
         explanation:
-          "envVars flags NEXT_PUBLIC_* / VITE_* / REACT_APP_* prefixes that bundle secrets into client JS, plus declared-but-unused env vars that signal abandoned configuration.",
+          "Env Vars flags NEXT_PUBLIC_* / VITE_* / REACT_APP_* prefixes that bundle secrets into client JS, plus declared-but-unused env vars that signal abandoned configuration.",
       },
     ],
     useCases: [
@@ -202,7 +202,7 @@ export const COUNTRIES: Country[] = [
       "Paris e-commerce shop needing CNIL-defensible technical controls",
     ],
     countryCaveats: [
-      "Data-residency in the EU is a host-level concern — Vercel, AWS and Cloudflare all offer EU-only regions; GateTest doesn't verify your deployment region.",
+      "Data-residency in the EU is a host-level concern — AWS, Cloudflare and most managed hosts offer EU-only regions; GateTest doesn't verify your deployment region.",
       "Member-state implementations of NIS2 differ on penalties and timelines; check your national transposition.",
     ],
     ogLocale: "en_GB",
@@ -221,31 +221,31 @@ export const COUNTRIES: Country[] = [
         clause: "APP 11 — security of personal information",
         module: "secrets",
         explanation:
-          "secrets module catches credential shapes before commit. The OAIC's recent Notifiable Data Breach reports consistently cite exposed credentials in source as a root cause.",
+          "Secrets module catches credential shapes before commit. The OAIC's recent Notifiable Data Breach reports consistently cite exposed credentials in source as a root cause.",
       },
       {
         clause: "Essential Eight — patch applications",
         module: "dependencies",
         explanation:
-          "dependencies flags wildcard and 'latest' pins (silent drift), deprecated packages and missing lockfiles across every major ecosystem, and the security module's npm audit adds reachability-triaged advisories for npm projects — the patching evidence ACSC Essential Eight maturity 2 asks for.",
+          "dependencies flags wildcard and 'latest' pins (silent drift), deprecated packages and missing lockfiles across every major ecosystem, and the Security module's npm audit adds reachability-triaged advisories for npm projects — the patching evidence ACSC Essential Eight maturity 2 asks for.",
       },
       {
         clause: "Essential Eight — restrict administrative privileges",
         module: "kubernetes",
         explanation:
-          "kubernetes module flags privileged containers, hostNetwork, runAsUser: 0, docker.sock mounts and dangerous capabilities — the misconfigurations Essential Eight 'restrict administrative privileges' translates into for K8s.",
+          "Kubernetes module flags privileged containers, hostNetwork, runAsUser: 0, docker.sock mounts and dangerous capabilities — the misconfigurations Essential Eight 'restrict administrative privileges' translates into for K8s.",
       },
       {
         clause: "APP 11 — destruction or de-identification when no longer needed",
         module: "logPii",
         explanation:
-          "logPii flags PII written to application logs — logs that get archived become a quiet APP 11 violation when retention exceeds need.",
+          "Log PII flags PII written to application logs — logs that get archived become a quiet APP 11 violation when retention exceeds need.",
       },
       {
         clause: "Essential Eight — application control",
         module: "ciSecurity",
         explanation:
-          "ciSecurity flags unpinned GitHub Actions, pwn-request shapes, shell-injection via ${{ github.event.* }}, secret-echo, missing permissions: — the supply-chain holes Essential Eight maturity 3 calls out.",
+          "CI Security flags unpinned GitHub Actions, pwn-request shapes, shell-injection via ${{ github.event.* }}, secret-echo, missing permissions: — the supply-chain holes Essential Eight maturity 3 calls out.",
       },
     ],
     useCases: [
@@ -273,31 +273,31 @@ export const COUNTRIES: Country[] = [
         clause: "IPP 5 — storage and security of personal information",
         module: "secrets",
         explanation:
-          "secrets module catches hardcoded credentials before commit — the most common IPP 5 failure cited in OPC compliance notices.",
+          "Secrets module catches hardcoded credentials before commit — the most common IPP 5 failure cited in OPC compliance notices.",
       },
       {
         clause: "IPP 5 — reasonable security safeguards",
         module: "logPii",
         explanation:
-          "logPii flags PII written to console / logger / structlog / pino calls — including JSON.stringify(req.body) and template-string interpolation of password/token/jwt.",
+          "Log PII flags PII written to console / logger / structlog / pino calls — including JSON.stringify(req.body) and template-string interpolation of password/token/jwt.",
       },
       {
         clause: "NZISM 17.1.10 — web application security",
         module: "webHeaders",
         explanation:
-          "webHeaders flags CSP unsafe-eval / unsafe-inline, missing HSTS, wildcard CORS with credentials, missing X-Content-Type-Options — the headers NZISM web-application-security control explicitly lists.",
+          "Web Headers flags CSP unsafe-eval / unsafe-inline, missing HSTS, wildcard CORS with credentials, missing X-Content-Type-Options — the headers NZISM web-application-security control explicitly lists.",
       },
       {
         clause: "Privacy Act 2020 §115 — notifiable privacy breaches",
         module: "errorSwallow",
         explanation:
-          "errorSwallow catches empty catch blocks, .catch(() => {}) on Promise chains, and Node-callback (err, ...) handlers that ignore err — the silent-failure path that turns a breach into a silent breach.",
+          "Error Swallow catches empty catch blocks, .catch(() => {}) on Promise chains, and Node-callback (err, ...) handlers that ignore err — the silent-failure path that turns a breach into a silent breach.",
       },
       {
         clause: "NZISM 14.1.8 — patching",
         module: "dependencies",
         explanation:
-          "dependencies flags wildcard and 'latest' pins, deprecated packages and missing lockfiles, and the security module's npm audit surfaces known advisories in npm projects. The NZISM patching control treats outdated runtime dependencies as a finding.",
+          "dependencies flags wildcard and 'latest' pins, deprecated packages and missing lockfiles, and the Security module's npm audit surfaces known advisories in npm projects. The NZISM patching control treats outdated runtime dependencies as a finding.",
       },
     ],
     useCases: [
@@ -325,13 +325,13 @@ export const COUNTRIES: Country[] = [
         clause: "PDPA §24 — protection obligation",
         module: "secrets",
         explanation:
-          "secrets module catches the credential-shape findings the PDPC has cited in successive financial penalty decisions — AWS keys, Stripe live, GitHub PATs, JWTs, private keys.",
+          "Secrets module catches the credential-shape findings the PDPC has cited in successive financial penalty decisions — AWS keys, Stripe live, GitHub PATs, JWTs, private keys.",
       },
       {
         clause: "IM8 — encryption in transit",
         module: "tlsSecurity",
         explanation:
-          "tlsSecurity flags rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0, Python verify=False / CERT_NONE / _create_unverified_context — the MITM-shipping anti-patterns IM8 explicitly forbids.",
+          "TLS Security flags rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0, Python verify=False / CERT_NONE / _create_unverified_context — the MITM-shipping anti-patterns IM8 explicitly forbids.", // merjax:allow-static-scan — product copy naming the pattern the rule detects; no TLS call
       },
       {
         clause: "IM8 — software supply chain",
@@ -343,7 +343,7 @@ export const COUNTRIES: Country[] = [
         clause: "PDPA §24 — reasonable security arrangements",
         module: "cookieSecurity",
         explanation:
-          "cookieSecurity flags httpOnly: false, secure: false, weak session secrets ('changeme', 'keyboard cat'), Python SESSION_COOKIE_HTTPONLY = False — the configuration findings the PDPC commonly cites.",
+          "Cookies flags httpOnly: false, secure: false, weak session secrets ('changeme', 'keyboard cat'), Python SESSION_COOKIE_HTTPONLY = False — the configuration findings the PDPC commonly cites.",
       },
       {
         clause: "IM8 — secure coding",
@@ -377,31 +377,31 @@ export const COUNTRIES: Country[] = [
         clause: "PIPEDA Principle 7 — safeguards",
         module: "secrets",
         explanation:
-          "secrets module catches AWS / GitHub / Stripe / Slack credential shapes, private keys and password-bearing database URLs pre-commit — the OPC's PIPEDA reports list exposed credentials as a recurring root cause.",
+          "Secrets module catches AWS / GitHub / Stripe / Slack credential shapes, private keys and password-bearing database URLs pre-commit — the OPC's PIPEDA reports list exposed credentials as a recurring root cause.",
       },
       {
         clause: "PIPEDA Principle 7 — physical, organizational, technological",
         module: "logPii",
         explanation:
-          "logPii flags PII into application logs — the silent-leak path PIPEDA's breach-notification regime turns into a notifiable event.",
+          "Log PII flags PII into application logs — the silent-leak path PIPEDA's breach-notification regime turns into a notifiable event.",
       },
       {
         clause: "Bill C-26 (CCSPA) — cyber-security programs",
         module: "dependencies",
         explanation:
-          "dependencies flags deprecated packages, wildcard / 'latest' pins and missing lockfiles, and the security module's npm audit adds known advisories for npm projects — the supply-chain control CCSPA explicitly requires designated operators to maintain.",
+          "dependencies flags deprecated packages, wildcard / 'latest' pins and missing lockfiles, and the Security module's npm audit adds known advisories for npm projects — the supply-chain control CCSPA explicitly requires designated operators to maintain.",
       },
       {
         clause: "PIPEDA Principle 7 — authentication strength",
         module: "cookieSecurity",
         explanation:
-          "cookieSecurity flags httpOnly: false, secure: false, and weak session secrets ('changeme', 'default', 'mysecret') across Express, Next.js, FastAPI, Starlette, Django.",
+          "Cookies flags httpOnly: false, secure: false, and weak session secrets ('changeme', 'default', 'mysecret') across Express, Next.js, FastAPI, Starlette, Django.",
       },
       {
         clause: "Bill C-26 — incident reporting readiness",
         module: "errorSwallow",
         explanation:
-          "errorSwallow catches empty catch blocks, swallowed Promise rejections, Node-callback handlers that drop err — the silent-failure path that prevents an incident from being detected.",
+          "Error Swallow catches empty catch blocks, swallowed Promise rejections, Node-callback handlers that drop err — the silent-failure path that prevents an incident from being detected.",
       },
     ],
     useCases: [
