@@ -93,7 +93,7 @@ export const COUNTRIES: Country[] = [
       },
     ],
     useCases: [
-      "Series A health-tech shipping a HIPAA-bound EHR integration on Vercel",
+      "Series A health-tech shipping a HIPAA-bound EHR integration on a managed hosting platform",
       "Fintech building card-present flows that need PCI-DSS technical evidence before SAQ-D",
       "Mid-market SaaS with a CCPA private-right-of-action exposure window",
     ],
@@ -129,7 +129,7 @@ export const COUNTRIES: Country[] = [
         clause: "Cyber Essentials — secure configuration",
         module: "webHeaders",
         explanation:
-          "webHeaders reads next.config / vercel.json / netlify.toml / nginx.conf and flags CSP unsafe-eval, wildcard CORS with credentials, HSTS below 180 days, missing X-Content-Type-Options — the headers Cyber Essentials Plus testers actually check.",
+          "webHeaders reads next.config / hosting config files / netlify.toml / nginx.conf and flags CSP unsafe-eval, wildcard CORS with credentials, HSTS below 180 days, missing X-Content-Type-Options — the headers Cyber Essentials Plus testers actually check.",
       },
       {
         clause: "Cyber Essentials — software updates / patch management",
@@ -202,7 +202,7 @@ export const COUNTRIES: Country[] = [
       "Paris e-commerce shop needing CNIL-defensible technical controls",
     ],
     countryCaveats: [
-      "Data-residency in the EU is a host-level concern — Vercel, AWS and Cloudflare all offer EU-only regions; GateTest doesn't verify your deployment region.",
+      "Data-residency in the EU is a host-level concern — AWS, Cloudflare and most managed hosts offer EU-only regions; GateTest doesn't verify your deployment region.",
       "Member-state implementations of NIS2 differ on penalties and timelines; check your national transposition.",
     ],
     ogLocale: "en_GB",

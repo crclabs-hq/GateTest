@@ -161,7 +161,8 @@ While working, if you see broken state (failing test or build, dead link, runtim
 7. `grep -rn "TODO\|FIXME" src/ website/app/ --include="*.js" --include="*.ts" --include="*.tsx"` → none in code you touched; no `console.log` in library code.
 8. **A rule's recall or scope changed:** the real-world corpus, every repo at or under its ceiling and NodeGoat at or over its floor (numbers in `reliability-corpus/real-world.json`, their one home): `node scripts/real-world-precision.js`, or dispatch "Precision corpus — Nightly" (`.gluecron/workflows/precision.yml`, `docs/ops/precision-nightly.md`) on the branch and cite the run. **A module's file set or the runner changed:** `node scripts/determinism-check.js`.
 9. **Last:** `GATETEST_NO_TELEMETRY=1 node bin/gatetest.js --suite quick --parallel` → `GATE: PASSED`, 0 blocking, run AFTER the final edit.
-10. Known Issues (`docs/ROADMAP.md`) and `docs/THE-FIFTY.md` reviewed; a move that landed gets its status and evidence; CLAUDE.md updated if a rule or current fact changed; a customer-facing feature with a prerequisite has its check in `src/core/doctor.js`.
+10. **Live parity:** `node scripts/ops/deploy-lag.js` → `ok` (exit 0). `behind` (exit 1) means main has been green 30+ minutes and production differs: find the cause (`/api/platform-status` `lastPullDeploy`, `deploy`), do not wait. `not_checked` (exit 3) names the unreadable source.
+11. Known Issues (`docs/ROADMAP.md`) and `docs/THE-FIFTY.md` reviewed; a move that landed gets its status and evidence; CLAUDE.md updated if a rule or current fact changed; a customer-facing feature with a prerequisite has its check in `src/core/doctor.js`.
 
 **Failure response:** STOP, identify the file, line and state, find the ROOT CAUSE (never the symptom), fix it, verify end to end, run all tests, build the site, load the modules, commit. Never ask Craig "should I fix this?": yes, always.
 
