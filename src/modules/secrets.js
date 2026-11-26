@@ -222,11 +222,18 @@ const VENDOR_SHAPED_TYPES = new Set([
   'Private Key',
   'GitHub PAT',
   'GitHub OAuth Token',
+  'GitHub User/Server/Refresh Token',
   'GitHub Fine-Grained Token',
   'OpenAI/Stripe Key',
+  'API Secret Key',
   'Stripe Live Key',
+  'Stripe Restricted Live Key',
+  'Stripe Webhook Secret',
   'Slack Token',
   'AWS Access Key ID',
+  'npm Access Token',
+  'SendGrid API Key',
+  'PyPI Upload Token',
 ]);
 
 /**
@@ -570,10 +577,17 @@ function buildSecretPatterns() {
     { regex: /-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PGP) )?PRIVATE KEY(?: BLOCK)?-----/g, type: 'Private Key', illustrationIfElided: true },
     { regex: /ghp_[A-Za-z0-9_]{36,}/g, type: 'GitHub PAT' },
     { regex: /gho_[A-Za-z0-9_]{36,}/g, type: 'GitHub OAuth Token' },
+    { regex: /gh[usr]_[A-Za-z0-9_]{36,}/g, type: 'GitHub User/Server/Refresh Token' },
     { regex: /github_pat_[A-Za-z0-9_]{22,}/g, type: 'GitHub Fine-Grained Token' },
     { regex: /sk-[A-Za-z0-9]{32,}/g, type: 'OpenAI/Stripe Key' },
+    { regex: /sk-(?:proj|ant-api\d+|svcacct)-[A-Za-z0-9_-]{24,}/g, type: 'API Secret Key' },
     { regex: /sk_live_[A-Za-z0-9]{24,}/g, type: 'Stripe Live Key' },
+    { regex: /rk_live_[A-Za-z0-9]{24,}/g, type: 'Stripe Restricted Live Key' },
+    { regex: /whsec_[A-Za-z0-9]{32,}/g, type: 'Stripe Webhook Secret' },
     { regex: /xox[bprs]-[A-Za-z0-9-]{10,}/g, type: 'Slack Token' },
+    { regex: /npm_[A-Za-z0-9]{36}/g, type: 'npm Access Token' },
+    { regex: /SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}/g, type: 'SendGrid API Key' },
+    { regex: /pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}/g, type: 'PyPI Upload Token' },
     // A backtick closes a template literal or a Markdown code span the same
     // way a quote closes a string; without it `mongodb://localhost` in a
     // sentence of docs/HISTORY.md read as `localhost\`` — a host that no
