@@ -3,29 +3,16 @@
 /**
  * Zero-Dependency Linear-Time PHP Lexical Tokenizer (`ast-php-lexer.js`).
  *
- * Uses an explicit state machine (html / code / single / double / line-comment /
- * block-comment) to tokenize PHP source files in O(n) time without backtracking
- * regexes. Extracts double-quoted variable interpolations (`"$id"`, `"{$_GET['x']}"`)
- * so downstream AST/dataflow provers catch PHP's #1 SQL injection vector cleanly.
+ * Explicit state machine (html / code / single / double / heredoc / nowdoc /
+ * line-comment / block-comment) running in O(n) time without backtracking
+ * regexes. Extracts double-quoted and heredoc interpolations while keeping
+ * single-quoted strings and nowdocs (`<<<'EOD'`) strictly verbatim.
  */
 
-const INTERP_VAR_RE = /\{\s*(\$[A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^\]]+\])?)\s*\}|(\$[A-Za-z_][A-Za-z0-9_]*(?:\[['"][^'"]+['"]\])?)/g;
-
-function extractInterpolatedVars(str) {
-  const vars = [];
-  INTERP_VAR_RE.lastIndex = 0;
-  let m;
-  while ((m = INTERP_VAR_RE.exec(str)) !== null) {
-    const raw = (m[1] || m[2] || '').trim();
-    if (!raw) continue;
-    const baseMatch = /^(\$[A-Za-z_][A-Za-z0-9_]*)/.exec(raw);
-    if (baseMatch) vars.push({ name: baseMatch[1], raw });
-  }
-  return vars;
-}
-
 function isIdentStart(ch) {
-  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_' || ch.charCodeAt(0) >= 0x80;
+  return Boolean(ch) && (
+    (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_' || ch.charCodeAt(0) >= 0x80
+  );
 }
 
 function isIdentPart(ch) {
@@ -36,10 +23,143 @@ function isDigit(ch) {
   return ch >= '0' && ch <= '9';
 }
 
+function isDocCloseTerminator(ch) {
+  return ch === '' || ch === ';' || ch === ',' || ch === ')' || ch === ']'
+    || ch === '.' || ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n';
+}
+
+function scanBalancedBraceEnd(str, startIdx) {
+  const len = str.length;
+  let end = startIdx;
+  let depth = 1;
+  while (end < len && depth > 0) {
+    if (str[end] === '\\') { end += 2; continue; }
+    if (str[end] === '{') depth += 1;
+    else if (str[end] === '}') depth -= 1;
+    if (depth > 0) end += 1;
+  }
+  return depth === 0 ? end : -1;
+}
+
+/**
+ * Linear-time extractor for interpolated PHP variables inside double-quoted
+ * strings and heredocs. Respects backslash escapes (`\$var`) and supports
+ * `$var`, `$var['k']`, `{$var['k']}`, `{$obj->prop}`, and `${var}`.
+ */
+function extractInterpolatedVars(str) {
+  const vars = [];
+  const len = str.length;
+  let i = 0;
+
+  while (i < len) {
+    const ch = str[i];
+    if (ch === '\\') { i += 2; continue; }
+
+    // Curly interpolations: {$var...} or ${var...}
+    const isBraceDollar = ch === '{' && i + 2 < len && str[i + 1] === '$' && isIdentStart(str[i + 2]);
+    const isDollarBrace = ch === '$' && i + 2 < len && str[i + 1] === '{' && isIdentStart(str[i + 2]);
+    if (isBraceDollar || isDollarBrace) {
+      let nameEnd = i + 2;
+      while (nameEnd < len && isIdentPart(str[nameEnd])) nameEnd += 1;
+      const name = isBraceDollar ? str.slice(i + 1, nameEnd) : '$' + str.slice(i + 2, nameEnd);
+      const closeIdx = scanBalancedBraceEnd(str, nameEnd);
+      if (closeIdx >= 0) {
+        const inner = isBraceDollar ? str.slice(i + 1, closeIdx).trim() : '$' + str.slice(i + 2, closeIdx).trim();
+        vars.push({ name, raw: inner });
+        i = closeIdx + 1;
+      } else {
+        vars.push({ name, raw: name });
+        i = nameEnd;
+      }
+      continue;
+    }
+
+    // Simple interpolation: $var, $var['key'], $var["key"], $var[key]
+    if (ch === '$' && i + 1 < len && isIdentStart(str[i + 1])) {
+      let p = i + 1;
+      while (p < len && isIdentPart(str[p])) p += 1;
+      const name = str.slice(i, p);
+      let rawEnd = p;
+      if (p < len && str[p] === '[') {
+        let q = p + 1;
+        while (q < len && str[q] !== ']' && str[q] !== '\n' && str[q] !== '\r') q += 1;
+        if (q < len && str[q] === ']') rawEnd = q + 1;
+      }
+      vars.push({ name, raw: str.slice(i, rawEnd) });
+      i = rawEnd;
+      continue;
+    }
+
+    i += 1;
+  }
+
+  return vars;
+}
+
+/**
+ * Scan PHP heredoc (`<<<EOT` / `<<<"EOT"`) or nowdoc (`<<<'EOD'`) starting at `<<<`.
+ * Supports PHP 7.3+ indented closing identifiers and leaves trailing delimiters intact.
+ */
+function scanDocString(src, startIdx, startLine) {
+  const len = src.length;
+  let p = startIdx + 3;
+  while (p < len && (src[p] === ' ' || src[p] === '\t')) p += 1;
+  if (p >= len) return null;
+
+  let isNowdoc = false;
+  let labelDelim = '';
+  if (src[p] === "'") { isNowdoc = true; labelDelim = "'"; p += 1; }
+  else if (src[p] === '"') { labelDelim = '"'; p += 1; }
+
+  if (p >= len || !isIdentStart(src[p])) return null;
+  const labelStart = p;
+  while (p < len && isIdentPart(src[p])) p += 1;
+  const label = src.slice(labelStart, p);
+
+  if (labelDelim !== '') {
+    if (p >= len || src[p] !== labelDelim) return null;
+    p += 1;
+  }
+
+  if (p >= len) return null;
+  if (src[p] === '\r' && src[p + 1] === '\n') p += 2;
+  else if (src[p] === '\n' || src[p] === '\r') p += 1;
+  else return null;
+
+  let cur = p;
+  let curLine = startLine + 1;
+  const bodyStart = cur;
+  let bodyEnd = len;
+
+  while (cur < len) {
+    const lineStart = cur;
+    let ws = lineStart;
+    while (ws < len && (src[ws] === ' ' || src[ws] === '\t')) ws += 1;
+    if (src.startsWith(label, ws) && isDocCloseTerminator(ws + label.length < len ? src[ws + label.length] : '')) {
+      if (lineStart > bodyStart && src[lineStart - 1] === '\n') {
+        bodyEnd = lineStart - 2 >= bodyStart && src[lineStart - 2] === '\r' ? lineStart - 2 : lineStart - 1;
+      } else {
+        bodyEnd = lineStart;
+      }
+      cur = ws + label.length;
+      break;
+    }
+    const nl = src.indexOf('\n', cur);
+    if (nl < 0) { cur = len; bodyEnd = len; break; }
+    cur = nl + 1;
+    curLine += 1;
+  }
+
+  const value = src.slice(bodyStart, bodyEnd);
+  return {
+    token: { type: 'string', value, line: startLine, interpolatedVars: isNowdoc ? [] : extractInterpolatedVars(value) },
+    nextIndex: cur,
+    nextLine: curLine,
+  };
+}
+
 /**
  * Tokenize a PHP source file into a flat token array with 1-based line numbers.
- * @param {string} source
- * @returns {Array<{ type: string, value: string, line: number, interpolatedVars?: Array<{ name: string, raw: string }> }>}
  */
 function tokenizePhp(source) {
   const src = String(source || '');
@@ -60,8 +180,14 @@ function tokenizePhp(source) {
     if (mode === 'html') {
       const openIdx = src.indexOf('<?', i);
       if (openIdx < 0) break;
-      while (i < openIdx) advance(1);
-      if (src.slice(i, i + 5).toLowerCase() === '<?php' && (i + 5 >= len || /\s/.test(src[i + 5]))) {
+      let nl = src.indexOf('\n', i);
+      while (nl >= 0 && nl < openIdx) { line += 1; nl = src.indexOf('\n', nl + 1); }
+      i = openIdx;
+      const afterPhp = i + 5 < len ? src[i + 5] : '';
+      if (
+        src.slice(i, i + 5).toLowerCase() === '<?php'
+        && (i + 5 >= len || afterPhp === ' ' || afterPhp === '\t' || afterPhp === '\r' || afterPhp === '\n')
+      ) {
         advance(5);
         mode = 'code';
       } else if (src.slice(i, i + 3) === '<?=') {
@@ -77,20 +203,10 @@ function tokenizePhp(source) {
     const ch = src[i];
     const next = i + 1 < len ? src[i + 1] : '';
 
-    // Close PHP tag
-    if (ch === '?' && next === '>') {
-      advance(2);
-      mode = 'html';
-      continue;
-    }
+    if (ch === '?' && next === '>') { advance(2); mode = 'html'; continue; }
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') { advance(1); continue; }
 
-    // Whitespace
-    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
-      advance(1);
-      continue;
-    }
-
-    // Line comments: // or #
+    // Line comments: // or # (preserve PHP 8 #[Attribute] syntax)
     if ((ch === '/' && next === '/') || (ch === '#' && next !== '[')) {
       while (i < len && src[i] !== '\n') {
         if (src[i] === '?' && src[i + 1] === '>') break;
@@ -103,13 +219,16 @@ function tokenizePhp(source) {
     if (ch === '/' && next === '*') {
       advance(2);
       while (i < len) {
-        if (src[i] === '*' && src[i + 1] === '/') {
-          advance(2);
-          break;
-        }
+        if (src[i] === '*' && src[i + 1] === '/') { advance(2); break; }
         advance(1);
       }
       continue;
+    }
+
+    // Heredoc (<<<EOT / <<<"EOT") and Nowdoc (<<<'EOD')
+    if (ch === '<' && next === '<' && src[i + 2] === '<') {
+      const doc = scanDocString(src, i, line);
+      if (doc) { tokens.push(doc.token); i = doc.nextIndex; line = doc.nextLine; continue; }
     }
 
     // Single-quoted string literal (no variable interpolation)
@@ -123,10 +242,7 @@ function tokenizePhp(source) {
           advance(2);
           continue;
         }
-        if (src[i] === "'") {
-          advance(1);
-          break;
-        }
+        if (src[i] === "'") { advance(1); break; }
         val += src[i];
         advance(1);
       }
@@ -138,67 +254,50 @@ function tokenizePhp(source) {
     if (ch === '"') {
       const startLine = line;
       advance(1);
-      let val = '';
+      const strStart = i;
+      let strEnd = len;
       while (i < len) {
-        if (src[i] === '\\' && i + 1 < len) {
-          val += src[i] + src[i + 1];
-          advance(2);
-          continue;
-        }
-        if (src[i] === '"') {
-          advance(1);
-          break;
-        }
-        val += src[i];
+        if (src[i] === '\\' && i + 1 < len) { advance(2); continue; }
+        if (src[i] === '"') { strEnd = i; advance(1); break; }
         advance(1);
       }
-      tokens.push({
-        type: 'string',
-        value: val,
-        line: startLine,
-        interpolatedVars: extractInterpolatedVars(val),
-      });
+      const val = src.slice(strStart, strEnd);
+      tokens.push({ type: 'string', value: val, line: startLine, interpolatedVars: extractInterpolatedVars(val) });
       continue;
     }
 
-    // PHP variable ($name)
     if (ch === '$' && isIdentStart(next)) {
       const startLine = line;
-      let val = '$';
+      const varStart = i;
       advance(1);
-      while (i < len && isIdentPart(src[i])) {
-        val += src[i];
-        advance(1);
-      }
-      tokens.push({ type: 'var', value: val, line: startLine });
+      while (i < len && isIdentPart(src[i])) advance(1);
+      tokens.push({ type: 'var', value: src.slice(varStart, i), line: startLine });
       continue;
     }
 
-    // Numbers
     if (isDigit(ch)) {
       const startLine = line;
-      let val = '';
-      while (i < len && (isDigit(src[i]) || src[i] === '.' || src[i] === '_')) {
-        val += src[i];
-        advance(1);
-      }
-      tokens.push({ type: 'number', value: val, line: startLine });
+      const numStart = i;
+      while (i < len && (isDigit(src[i]) || src[i] === '.' || src[i] === '_')) advance(1);
+      tokens.push({ type: 'number', value: src.slice(numStart, i), line: startLine });
       continue;
     }
 
-    // Identifiers / keywords
     if (isIdentStart(ch)) {
       const startLine = line;
-      let val = '';
-      while (i < len && isIdentPart(src[i])) {
-        val += src[i];
-        advance(1);
-      }
-      tokens.push({ type: 'ident', value: val, line: startLine });
+      const idStart = i;
+      while (i < len && isIdentPart(src[i])) advance(1);
+      tokens.push({ type: 'ident', value: src.slice(idStart, i), line: startLine });
       continue;
     }
 
-    // Multi-char operators
+    const three = ch + next + (i + 2 < len ? src[i + 2] : '');
+    if (three === '===' || three === '!==' || three === '<=>' || three === '??=' || three === '?->') {
+      tokens.push({ type: 'op', value: three, line });
+      advance(3);
+      continue;
+    }
+
     const two = ch + next;
     if (two === '->' || two === '=>' || two === '::' || two === '.=' || two === '??' || two === '==' || two === '!=' || two === '&&' || two === '||') {
       tokens.push({ type: 'op', value: two, line });
@@ -206,7 +305,6 @@ function tokenizePhp(source) {
       continue;
     }
 
-    // Single-char punctuation / operators
     tokens.push({ type: 'punct', value: ch, line });
     advance(1);
   }

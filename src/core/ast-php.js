@@ -163,18 +163,33 @@ function analyzeWpdbSqliInSlice(tokens, findings) {
   for (let i = 0; i < tokens.length; i += 1) {
     const t = tokens[i];
 
-    // Variable assignment: $x = <expr>; or $x .= <expr>;
-    if (t.type === 'var' && !SUPERGLOBALS.has(t.value) && tokens[i + 1] && (tokens[i + 1].value === '=' || tokens[i + 1].value === '.=')) {
+    // Variable assignment: $x = <expr>; or $x .= <expr>; or $x ??= <expr>;
+    if (
+      t.type === 'var' && !SUPERGLOBALS.has(t.value)
+      && tokens[i + 1]
+      && (tokens[i + 1].value === '=' || tokens[i + 1].value === '.=' || tokens[i + 1].value === '??=')
+    ) {
       let end = i + 2;
       let paren = 0;
       let bracket = 0;
+      let brace = 0;
       while (end < tokens.length) {
         const v = tokens[end].value;
         if (v === '(') paren += 1;
-        else if (v === ')') paren -= 1;
-        else if (v === '[') bracket += 1;
-        else if (v === ']') bracket -= 1;
-        else if (v === ';' && paren === 0 && bracket === 0) break;
+        else if (v === ')') {
+          if (paren === 0) break;
+          paren -= 1;
+        } else if (v === '[') bracket += 1;
+        else if (v === ']') {
+          if (bracket === 0) break;
+          bracket -= 1;
+        } else if (v === '{') brace += 1;
+        else if (v === '}') {
+          if (brace === 0) break;
+          brace -= 1;
+        } else if ((v === ';' || v === ',') && paren === 0 && bracket === 0 && brace === 0) {
+          break;
+        }
         end += 1;
       }
       const rhs = tokens.slice(i + 2, end);
