@@ -22,7 +22,6 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const acorn = require('acorn');
 const { BoundedLru } = require('./bounded-lru');
 
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
@@ -30,6 +29,18 @@ const TS_OR_JSX_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.jsx']);
 const MAX_PARSE_BYTES = 1024 * 1024; // 1 MB guard against minified bundles
 const DEFAULT_MAX_ENTRIES = 2000;
 const DEFAULT_MAX_WEIGHT = 64 * 1024 * 1024; // ~64 MB char-weighted budget
+
+let _acornCached;
+function loadAcorn() {
+  if (_acornCached !== undefined) return _acornCached;
+  try {
+    _acornCached = require('acorn');
+    return _acornCached;
+  } catch {
+    _acornCached = null;
+    return null;
+  }
+}
 
 let _tsCached;
 function loadTypeScript() {
@@ -69,7 +80,7 @@ function detectLanguage(filePath) {
   return 'other';
 }
 
-function parseEstree(content, filePath) {
+function parseEstree(content, filePath, acorn) {
   const ext = path.extname(filePath).toLowerCase();
   const baseOpts = {
     ecmaVersion: 'latest',
@@ -601,24 +612,9 @@ class ParseIndex {
     let entry;
 
     if (JS_EXTS.has(ext)) {
-      try {
-        const ast = parseEstree(text, absPath);
-        entry = {
-          ok: true,
-          filePath: absPath,
-          language,
-          dialect: 'estree',
-          hash,
-          ast,
-          size: text.length * 4,
-          _facts: null,
-          get facts() {
-            if (!this._facts) this._facts = extractEstreeFacts(this.ast);
-            return this._facts;
-          },
-        };
-      } catch (err) {
-        this._stats.parseErrors += 1;
+      const acorn = loadAcorn();
+      if (!acorn) {
+        this._stats.unsupported += 1;
         entry = {
           ok: false,
           filePath: absPath,
@@ -626,9 +622,38 @@ class ParseIndex {
           hash,
           ast: null,
           size: 256,
-          reason: 'parse_error',
-          error: err && err.message ? err.message : String(err),
+          reason: 'parser_unavailable',
         };
+      } else {
+        try {
+          const ast = parseEstree(text, absPath, acorn);
+          entry = {
+            ok: true,
+            filePath: absPath,
+            language,
+            dialect: 'estree',
+            hash,
+            ast,
+            size: text.length * 4,
+            _facts: null,
+            get facts() {
+              if (!this._facts) this._facts = extractEstreeFacts(this.ast);
+              return this._facts;
+            },
+          };
+        } catch (err) {
+          this._stats.parseErrors += 1;
+          entry = {
+            ok: false,
+            filePath: absPath,
+            language,
+            hash,
+            ast: null,
+            size: 256,
+            reason: 'parse_error',
+            error: err && err.message ? err.message : String(err),
+          };
+        }
       }
     } else if (TS_OR_JSX_EXTS.has(ext)) {
       const ts = loadTypeScript();
