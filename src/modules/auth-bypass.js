@@ -1656,6 +1656,7 @@ class AuthBypassDetector extends BaseModule {
     if (routeFiles === 0) {
       result.addCheck('auth-bypass:no-routes', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'No route files found — auth bypass check skipped',
       });
       return;
