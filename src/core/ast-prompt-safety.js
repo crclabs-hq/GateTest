@@ -21,11 +21,7 @@
  *      delimiter awareness (`<user_input>${userInput}</user_input>` stays quiet).
  */
 
-const path = require('path');
-const { tsToEstree } = require('./ts-estree-adapter');
-
-const JS_TS_EXTS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts']);
-const TS_STRIPPABLE_EXTS = new Set(['.ts', '.mts', '.cts']);
+const { parseToEstree } = require('./ast-prompt-parse');
 
 const PUBLIC_ENV_PREFIX = /^(?:NEXT_PUBLIC_|VITE_|REACT_APP_|EXPO_PUBLIC_|PUBLIC_)/;
 const KEYISH_SUFFIX = /(?:API_KEY|APIKEY|SECRET|TOKEN|PRIVATE_KEY)$/;
@@ -55,77 +51,6 @@ const LANGCHAIN_CLASSES = new Set([
   'ChatOpenAI', 'ChatAnthropic', 'ChatBedrock', 'ChatGoogleGenerativeAI',
   'ChatVertexAI', 'ChatOllama', 'ChatGroq', 'ChatMistral',
 ]);
-
-let _acorn;
-function loadAcorn() {
-  if (_acorn !== undefined) return _acorn;
-  try { _acorn = require('acorn'); } catch { _acorn = null; }
-  return _acorn;
-}
-
-let _ts;
-function loadTypeScript() {
-  if (_ts !== undefined) return _ts;
-  try { _ts = require('typescript'); } catch { _ts = null; }
-  return _ts;
-}
-
-let _stripTs;
-function loadStripTypeScriptTypes() {
-  if (_stripTs !== undefined) return _stripTs;
-  try {
-    const mod = require('module');
-    _stripTs = typeof mod.stripTypeScriptTypes === 'function' ? mod.stripTypeScriptTypes : null;
-  } catch {
-    _stripTs = null;
-  }
-  return _stripTs;
-}
-
-function parseToEstree(filePath, content, parseIndex) {
-  const ext = path.extname(String(filePath || '')).toLowerCase();
-  if (!JS_TS_EXTS.has(ext)) return null;
-
-  if (parseIndex && typeof parseIndex.parse === 'function') {
-    const parsed = parseIndex.parse(filePath, content);
-    if (parsed && parsed.ok && parsed.ast) {
-      if (parsed.parser === 'acorn') return parsed.ast;
-      if (parsed.parser === 'typescript') {
-        const ts = loadTypeScript();
-        if (ts) return tsToEstree(parsed.ast, parsed.ast, ts);
-      }
-    }
-  }
-
-  // Fallback for `.ts/.mts/.cts` when optional `typescript` peer is absent:
-  // Node 22+ built-in `stripTypeScriptTypes` preserves exact line numbers.
-  const acorn = loadAcorn();
-  if (!acorn) return null;
-  let source = content;
-  if (TS_STRIPPABLE_EXTS.has(ext)) {
-    const strip = loadStripTypeScriptTypes();
-    if (!strip) return null;
-    try {
-      source = strip(content, { mode: 'strip' });
-    } catch {
-      return null;
-    }
-  } else if (ext === '.tsx' || ext === '.jsx') {
-    return null;
-  }
-
-  const opts = {
-    ecmaVersion: 'latest',
-    locations: true,
-    ranges: true,
-    allowHashBang: true,
-    allowReturnOutsideFunction: true,
-    allowAwaitOutsideFunction: true,
-    allowImportExportEverywhere: true,
-  };
-  try { return acorn.parse(source, { ...opts, sourceType: 'module' }); } catch { /* retry script */ }
-  try { return acorn.parse(source, { ...opts, sourceType: 'script' }); } catch { return null; }
-}
 
 function lineOfNode(node) {
   return (node && node.loc && node.loc.start && node.loc.start.line) || 1;
