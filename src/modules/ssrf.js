@@ -307,6 +307,7 @@ class SSRFModule extends BaseModule {
     if (files.length === 0) {
       result.addCheck('ssrf:no-files', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'No JS/TS source files found — skipping',
       });
       return;
@@ -403,7 +404,9 @@ class SSRFModule extends BaseModule {
       );
       if (destruct) {
         for (const name of destruct[1].split(',')) {
-          const clean = name.trim().split(/[:=\s]/)[0];
+          const trimmed = name.trim().replace(/^\.{3}/, '');
+          const colonIdx = trimmed.indexOf(':');
+          const clean = (colonIdx >= 0 ? trimmed.slice(colonIdx + 1) : trimmed).split('=')[0].trim();
           if (clean && /^[A-Za-z_$][\w$]*$/.test(clean)) top().map.set(clean, i);
         }
       }
@@ -455,9 +458,11 @@ class SSRFModule extends BaseModule {
         continue;
       }
 
-      // Tainted variable reference: the argument's first identifier
-      // is in the taint map AND no validator ran in between.
-      const firstIdent = argCode.match(/^[\s(]*([A-Za-z_$][\w$]*)\b/);
+      // Tainted variable reference: the argument's first identifier (including
+      // `new URL(taintedVar)` / `String(taintedVar)`) is in the taint map AND
+      // no validator ran in between.
+      const firstIdent = argCode.match(/^[\s(]*(?:new\s+URL|String)\s*\(\s*([A-Za-z_$][\w$]*)\b/)
+        || argCode.match(/^[\s(]*([A-Za-z_$][\w$]*)\b/);
       const taintLine = firstIdent ? this._lookupTaint(stack, firstIdent[1]) : null;
       if (taintLine != null) {
         if (this._validatedBetween(masked, taintLine, i, [firstIdent[1]], sinkScope)) {

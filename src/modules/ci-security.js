@@ -254,6 +254,7 @@ class CiSecurityModule extends BaseModule {
     if (files.length === 0) {
       result.addCheck('ci-security:no-files', true, {
         severity: 'info',
+        notApplicable: true,
         message: retiredCount > 0 ? 'No live CI workflow files found — skipping' : 'No CI workflow files found — skipping',
       });
       return;
