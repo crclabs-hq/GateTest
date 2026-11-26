@@ -1,0 +1,105 @@
+# GateTest Sovereign Verification Appliance — Single-Tenant Air-Gapped Stack
+# Zero source-code egress: `gatetest-worker` and `postgres` sit strictly on an
+# `internal: true` network with read-only rootfs, all Linux capabilities dropped,
+# and strict rule-standing enforcement (`GATETEST_ENFORCE_STANDING=1`).
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      POSTGRES_DB: gatetest
+      POSTGRES_USER: gatetest
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_password
+    secrets:
+      - pg_password
+    volumes:
+      - gatetest_pgdata:/var/lib/postgresql/data
+      - type: tmpfs
+        target: /tmp
+      - type: tmpfs
+        target: /var/run/postgresql
+    networks:
+      - sovereign_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gatetest -d gatetest"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  gatetest-worker:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    user: "1001:1001"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      NODE_ENV: production
+      GATETEST_AIRGAP: "1"
+      GATETEST_OFFLINE: "1"
+      GATETEST_NO_TELEMETRY: "1"
+      GATETEST_ENFORCE_STANDING: "1"
+      GATETEST_ATTESTATION_KEY_FILE: /run/secrets/attestation_private_key
+    secrets:
+      - attestation_private_key
+    volumes:
+      - type: tmpfs
+        target: /tmp
+        tmpfs:
+          size: 512m
+      - gatetest_receipts:/var/lib/gatetest/receipts
+    networks:
+      - sovereign_internal
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  gatetest-mcp:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    user: "1001:1001"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    command: ["node", "/app/bin/gatetest-mcp.mjs"]
+    environment:
+      GATETEST_AIRGAP: "1"
+      GATETEST_OFFLINE: "1"
+      GATETEST_NO_TELEMETRY: "1"
+      GATETEST_ENFORCE_STANDING: "1"
+    ports:
+      - "127.0.0.1:3847:3847"
+    volumes:
+      - type: tmpfs
+        target: /tmp
+    networks:
+      - sovereign_internal
+
+secrets:
+  pg_password:
+    file: ./secrets/pg_password.txt
+  attestation_private_key:
+    file: ./secrets/attestation_ed25519.pem
+
+volumes:
+  gatetest_pgdata:
+  gatetest_receipts:
+
+networks:
+  sovereign_internal:
+    driver: bridge
+    internal: true
