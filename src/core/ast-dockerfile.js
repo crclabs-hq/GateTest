@@ -73,7 +73,7 @@ function extractHeredocDelimiters(text) {
 function tokenizeArgs(input) {
   const tokens = [];
   let current = '';
-  let quote = null;
+  let mode = 'plain';
   let escaped = false;
   for (let i = 0; i < input.length; i += 1) {
     const ch = input[i];
@@ -82,19 +82,22 @@ function tokenizeArgs(input) {
       escaped = false;
       continue;
     }
-    if (ch === '\\' && quote !== "'") {
+    if (ch === '\\' && mode !== 'single') {
       escaped = true;
       continue;
     }
-    if (quote) {
-      if (ch === quote) quote = null;
+    if (mode === 'single') {
+      if (ch === "'") mode = 'plain';
       else current += ch;
       continue;
     }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
+    if (mode === 'double') {
+      if (ch === '"') mode = 'plain';
+      else current += ch;
       continue;
     }
+    if (ch === "'") { mode = 'single'; continue; }
+    if (ch === '"') { mode = 'double'; continue; }
     if (/\s/.test(ch)) {
       if (current.length > 0) {
         tokens.push(current);
