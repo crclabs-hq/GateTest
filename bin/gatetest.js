@@ -51,7 +51,7 @@ const { moduleLoadFailureError, MODULE_LOAD_FAILED } = require('../src/core/regi
 /** Run the --module selection: one name keeps runModule, several run as one summary. */
 function runNamedModules(gatetest, names) {
   if (names.length === 1) return gatetest.runModule(names[0]);
-  return gatetest.runModules(names, { module: names.join(',') });
+  return gatetest.runModules(names, { module: names.join(','), requested: names });
 }
 
 /** The usage error for a --module / --suite name that does not exist, or null. */
