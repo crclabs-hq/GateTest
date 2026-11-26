@@ -70,12 +70,30 @@ describe('Actionable vs Acceptable Precision Honesty (rule-standing)', () => {
 });
 
 describe('Architectural Ratchet — No New Regex-Based Security Modules', () => {
-  it('repository has zero unapproved regex security modules and zero missing legacy entries', () => {
+  it('repository has zero unapproved regex security modules and all 13 AST-backed security modules register cleanly', () => {
     const audit = auditSecurityParserArchitecture(ROOT);
     assert.strictEqual(audit.status, 'checked');
     assert.deepStrictEqual(audit.violations, [], `Unapproved regex security module(s): ${JSON.stringify(audit.violations)}`);
     assert.deepStrictEqual(audit.staleMissing, [], `Deleted legacy entries still in allowlist: ${JSON.stringify(audit.staleMissing)}`);
-    assert.ok(audit.astBacked.includes('redos.js'), 'redos.js must remain classified as AST-backed');
+    assert.deepStrictEqual(audit.migrated, [], `Already-migrated modules must be removed from LEGACY_REGEX_SECURITY_MODULES: ${JSON.stringify(audit.migrated)}`);
+    const expectedAstBacked = [
+      'auth-bypass.js',
+      'ci-security.js',
+      'cookie-security.js',
+      'cross-file-taint.js',
+      'dockerfile.js',
+      'prompt-safety.js',
+      'redos.js',
+      'secret-rotation.js',
+      'secrets.js',
+      'security.js',
+      'ssrf.js',
+      'terraform.js',
+      'tls-security.js',
+    ];
+    for (const mod of expectedAstBacked) {
+      assert.ok(audit.astBacked.includes(mod), `${mod} must remain classified as AST-backed`);
+    }
   });
 
   it('control pair: planting a new regex security module FAILS; planting an AST-backed security module PASSES', () => {
@@ -110,9 +128,9 @@ describe('Architectural Ratchet — No New Regex-Based Security Modules', () => 
     }
   });
 
-  it('legacy allowlist stays strictly bounded and sorted', () => {
+  it('legacy allowlist stays strictly bounded (<= 2) and sorted', () => {
     const sorted = [...LEGACY_REGEX_SECURITY_MODULES].sort();
     assert.deepStrictEqual([...LEGACY_REGEX_SECURITY_MODULES], sorted);
-    assert.ok(LEGACY_REGEX_SECURITY_MODULES.length <= 14);
+    assert.ok(LEGACY_REGEX_SECURITY_MODULES.length <= 2, `Expected <= 2 legacy regex modules, got ${LEGACY_REGEX_SECURITY_MODULES.length}`);
   });
 });
