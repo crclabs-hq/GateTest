@@ -24,13 +24,12 @@ const SOURCE_WALK_RE = /(?:_collectFiles|readdirSync|readFileSync|_read\s*\(|run
 
 /**
  * Shrink-only baseline of pre-existing non-AST security modules.
- * All 9 JS/TS security modules and all 3 IaC/CI security modules (Dockerfile,
- * Terraform/HCL, CI YAML) have been migrated to dedicated AST/CFG provers and
- * permanently removed from this allowlist (14 -> 2).
+ * All 9 JS/TS security modules, all 3 IaC/CI security modules (Dockerfile,
+ * Terraform/HCL, CI YAML), and Bash Safety have been migrated to dedicated
+ * AST/CFG provers and permanently removed from this allowlist (14 -> 1).
  * NEVER add new entries here — only shrink further.
  */
 const LEGACY_REGEX_SECURITY_MODULES = Object.freeze([
-  'bash-safety.js',
   'sql-migrations.js',
 ]);
 
