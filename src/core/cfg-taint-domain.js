@@ -5,7 +5,69 @@
  * for `src/core/cfg-taint.js`.
  */
 
+const path = require('path');
+
 const ALL_SINKS = new Set(['sql-query', 'shell-exec', 'code-eval', 'path-traversal', 'xss', 'open-redirect']);
+const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
+const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.jsx']);
+
+let _acornCached;
+function loadAcorn() {
+  if (_acornCached !== undefined) return _acornCached;
+  try { _acornCached = require('acorn'); } catch { _acornCached = null; }
+  return _acornCached;
+}
+
+let _tsCached;
+function loadTypeScript() {
+  if (_tsCached !== undefined) return _tsCached;
+  try { _tsCached = require('typescript'); } catch { _tsCached = null; }
+  return _tsCached;
+}
+
+function parseJsAst(code, filePath, parseIndex, tsOverride = null) {
+  if (parseIndex && typeof parseIndex.parse === 'function') {
+    const entry = parseIndex.parse(filePath, code);
+    if (!entry.ok) return { status: entry.reason || 'parse_error', ast: null, dialect: null, error: entry.error };
+    return { status: 'ok', ast: entry.ast, dialect: entry.dialect };
+  }
+
+  const ext = path.extname(String(filePath || '')).toLowerCase();
+  if (JS_EXTS.has(ext) || !ext) {
+    const acorn = loadAcorn();
+    if (!acorn) return { status: 'parser_unavailable', ast: null, dialect: null };
+    const opts = {
+      ecmaVersion: 'latest', locations: true, ranges: true,
+      allowHashBang: true, allowReturnOutsideFunction: true,
+      allowAwaitOutsideFunction: true, allowImportExportEverywhere: true,
+    };
+    try {
+      const ast = ext === '.cjs'
+        ? acorn.parse(code, { ...opts, sourceType: 'script' })
+        : acorn.parse(code, { ...opts, sourceType: 'module' });
+      return { status: 'ok', ast, dialect: 'estree' };
+    } catch {
+      try {
+        return { status: 'ok', ast: acorn.parse(code, { ...opts, sourceType: 'script' }), dialect: 'estree' };
+      } catch (err) {
+        return { status: 'parse_error', ast: null, dialect: null, error: err.message };
+      }
+    }
+  }
+
+  if (TS_EXTS.has(ext)) {
+    const ts = tsOverride || loadTypeScript();
+    if (!ts) return { status: 'parser_unavailable', ast: null, dialect: null };
+    const kind = ext === '.tsx' ? ts.ScriptKind.TSX : ext === '.jsx' ? ts.ScriptKind.JSX : ts.ScriptKind.TS;
+    const sf = ts.createSourceFile(filePath, code, ts.ScriptTarget.Latest, true, kind);
+    if (sf.parseDiagnostics && sf.parseDiagnostics.length > 0) {
+      return { status: 'parse_error', ast: null, dialect: null, error: String(sf.parseDiagnostics[0].messageText || 'syntax error') };
+    }
+    return { status: 'ok', ast: sf, dialect: 'typescript' };
+  }
+
+  return { status: 'unsupported_language', ast: null, dialect: null };
+}
 
 const REQUEST_SOURCE_RE = /^(?:req|request)\.(?:body|query|params|headers)(?:\.|\[|$)|^ctx\.request\.(?:body|query|params)(?:\.|\[|$)|^(?:event|evt|e)\.body(?:\.|\[|$)|^c\.req\.(?:body|query|param)(?:\(\)|\.|\[|$)|^context\.request\.body(?:\.|\[|$)/;
 
@@ -278,4 +340,6 @@ module.exports = {
   extractExitGuardSanitization,
   classifyCallSink,
   redirectArgIsSafeLiteralShape,
+  loadTypeScript,
+  parseJsAst,
 };
