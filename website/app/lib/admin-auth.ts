@@ -61,7 +61,9 @@ export function verifyAdminPassword(password: string): boolean {
  * Set-Cookie header that clears a leftover legacy `gt_admin` cookie.
  */
 export function buildAdminClearCookieHeader(): string {
-  return `${COOKIE_NAME}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax`;
+  const parts = [`${COOKIE_NAME}=`, "Max-Age=0", "Path=/", "HttpOnly", "SameSite=Lax"];
+  if (process.env.NODE_ENV === "production") parts.push("Secure");
+  return parts.join("; ");
 }
 
 /**

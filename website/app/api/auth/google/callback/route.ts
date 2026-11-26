@@ -17,6 +17,8 @@ import {
 } from "../../../../lib/customer-session";
 import { loginErrorPath, safeNext } from "../../../../lib/session-gate";
 import { CLAIM_COOKIE, saveClaimOnSignIn } from "../../../../lib/scan-claim-server";
+import { isAdminEmail } from "../../../../lib/admin-allowlist";
+import { issueAdminSession, buildAdminSessionCookieHeader } from "../../../../lib/admin-session";
 
 export async function GET(req: NextRequest) {
   const url = new URL(req.url);
@@ -94,6 +96,19 @@ export async function GET(req: NextRequest) {
   const token = signCustomerSession(login, email, sessionSecret, undefined, emailVerified);
   const isProduction = process.env.NODE_ENV === "production";
 
+  // Scope-isolated admin session: only when signing in explicitly for /admin
+  // with a provider-verified allowlisted email do we mint a dedicated,
+  // Postgres-backed revocable admin session cookie. Customer cookies alone
+  // never grant /admin access.
+  const wantsAdmin = Boolean(next && (next === "/admin" || next.startsWith("/admin/")));
+  let adminCookieHeader: string | null = null;
+  let adminSessionUnavailable = false;
+  if (wantsAdmin && isAdminEmail(email, emailVerified)) {
+    const adminIssued = await issueAdminSession(email.trim().toLowerCase(), "email");
+    if (adminIssued) adminCookieHeader = buildAdminSessionCookieHeader(adminIssued.token);
+    else adminSessionUnavailable = true;
+  }
+
   // "Save this scan" (lib/scan-claim.js): the pending claim becomes a row
   // for this account; the landing page checks whether it landed.
   const claimCookie = cookieStore.get(CLAIM_COOKIE)?.value;
@@ -105,6 +120,9 @@ export async function GET(req: NextRequest) {
   if (claimCookie && claimResult !== "unverified") cookieStore.delete(CLAIM_COOKIE);
 
   const response = NextResponse.redirect(`${baseUrl}${landing}`);
+  if (adminSessionUnavailable) {
+    response.headers.set("Location", `${baseUrl}/admin?error=admin_session_unavailable`);
+  }
   response.headers.set(
     "Set-Cookie",
     [
@@ -116,6 +134,9 @@ export async function GET(req: NextRequest) {
       ...(isProduction ? ["Secure"] : []),
     ].join("; ")
   );
+  if (adminCookieHeader) {
+    response.headers.append("Set-Cookie", adminCookieHeader);
+  }
 
   return response;
 }
