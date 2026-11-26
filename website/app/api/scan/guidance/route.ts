@@ -14,7 +14,9 @@ import { dbLimiter } from "@/app/lib/db-rate-limit";
 const _guidanceLimiter = dbLimiter({ namespace: "scan-guidance", preset: "scanFix", failMode: "closed" });
 import { httpsJsonRequest } from "../../../lib/github-app";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
-import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "@/app/lib/customer-session";
+import { CUSTOMER_COOKIE_NAME } from "@/app/lib/customer-session";
+import { accountFromToken } from "@/app/lib/verified-account";
+import { csrfOk } from "@/app/lib/password-auth-http";
 import { getDb } from "@/app/lib/db";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -284,7 +286,8 @@ export async function POST(req: NextRequest) {
   if (!authorized) {
     const secret = process.env.SESSION_SECRET || "";
     const customerCookie = req.cookies?.get?.(CUSTOMER_COOKIE_NAME)?.value;
-    if (secret && customerCookie && verifyCustomerSession(customerCookie, secret)) {
+    const account = accountFromToken(customerCookie, secret);
+    if (account.state === "verified" && csrfOk(req)) {
       authorized = true;
     }
   }
@@ -295,13 +298,13 @@ export async function POST(req: NextRequest) {
     if (mcp.state === "active") {
       authorized = true;
     } else if (mcp.state === "inactive") {
-      return NextResponse.json({ error: "Active subscription required", code: "subscription_required" }, { status: 402 });
+      return NextResponse.json({ error: "Active subscription required", code: "mcp_subscription_inactive" }, { status: 402 });
     } else if (mcp.state === "not_checked") {
-      return NextResponse.json({ error: "Subscription verification unavailable", code: "entitlement_not_checked" }, { status: 503 });
+      return NextResponse.json({ error: "Subscription verification unavailable", code: "mcp_subscription_unverified" }, { status: 503 });
     }
   }
   if (!authorized) {
-    return NextResponse.json({ error: "Authentication required", code: "auth_required" }, { status: 401 });
+    return NextResponse.json({ error: "Authentication required", code: "scan_auth_invalid" }, { status: 401 });
   }
 
   let body: { issues?: unknown };

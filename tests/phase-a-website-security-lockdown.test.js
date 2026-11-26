@@ -16,7 +16,8 @@ describe('Phase A1 — website security lockdown', () => {
     const src = readWeb('app/api/scan/guidance/route.ts');
     assert.doesNotMatch(src, /\/\/\s*auth-public/);
     assert.match(src, /isAdminRequestSameOriginAsync\(req\)/);
-    assert.match(src, /verifyCustomerSession\(/);
+    assert.match(src, /accountFromToken\(/);
+    assert.match(src, /csrfOk\(req\)/);
     assert.match(src, /verifyMcpFixEntitlement\(/);
     assert.match(src, /status:\s*401/);
     assert.match(src, /status:\s*402/);
