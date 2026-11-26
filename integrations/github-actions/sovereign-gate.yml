@@ -1,0 +1,83 @@
+# ============================================================================
+# GATETEST SOVEREIGN VERIFICATION GATE — GITHUB ACTIONS TEMPLATE
+# ============================================================================
+# Hardened zero-egress enterprise workflow:
+#   - Least-privilege token permissions (contents: read)
+#   - Full 40-char SHA-pinned actions (zero mutable tag drift)
+#   - Hard rule-standing gate (GATETEST_ENFORCE_STANDING=1)
+#   - Air-gap & zero-telemetry execution (GATETEST_AIRGAP=1, GATETEST_NO_TELEMETRY=1)
+#   - Emits signed Ed25519 merge attestation + CycloneDX 1.6 SBOM/AIBOM artifacts
+
+name: GateTest Sovereign Gate
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gatetest-sovereign-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sovereign-verify:
+    name: Sovereign AST/CFG Verification & Attestation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GATETEST_AIRGAP: "1"
+      GATETEST_NO_TELEMETRY: "1"
+      GATETEST_ENFORCE_STANDING: "1"
+      GATETEST_FAIL_CLOSED: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Run GateTest Sovereign Verification
+        run: |
+          mkdir -p .gatetest-artifacts
+          npx --no-install gatetest --suite quick --parallel --format json --output .gatetest-artifacts/report.json
+
+      - name: Export CycloneDX 1.6 SBOM & AIBOM + Ed25519 Attestation
+        env:
+          GATETEST_ATTESTATION_KEY_PEM: ${{ secrets.GATETEST_ATTESTATION_KEY_PEM }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { generateAibomCycloneDx } = require("gatetest/src/core/aibom-cyclonedx");
+            const { signMergeAttestation } = require("gatetest/src/core/merge-attestation");
+            const report = JSON.parse(fs.readFileSync(".gatetest-artifacts/report.json", "utf8"));
+            const aibom = generateAibomCycloneDx(process.cwd(), { commitSha: process.env.GITHUB_SHA || "HEAD" });
+            fs.writeFileSync(".gatetest-artifacts/aibom.cdx.json", JSON.stringify(aibom, null, 2));
+            if (process.env.GATETEST_ATTESTATION_KEY_PEM) {
+              const att = signMergeAttestation({
+                commitSha: process.env.GITHUB_SHA || "HEAD",
+                repo: process.env.GITHUB_REPOSITORY || path.basename(process.cwd()),
+                report,
+                aibom,
+              }, process.env.GATETEST_ATTESTATION_KEY_PEM);
+              fs.writeFileSync(".gatetest-artifacts/attestation.ed25519.json", JSON.stringify(att, null, 2));
+            }
+          '
+
+      - name: Upload Sovereign Evidence Bundle
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gatetest-sovereign-evidence
+          path: .gatetest-artifacts/
+          retention-days: 90
