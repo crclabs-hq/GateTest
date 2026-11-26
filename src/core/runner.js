@@ -1032,7 +1032,7 @@ class GateTestRunner extends EventEmitter {
           `[GateTest] Incremental scan unavailable: ${resolved.error}. Falling back to full scan.`,
         );
         // _incrementalMode stays false — full scan proceeds
-      } else if (resolved.files.length === 0) {
+      } else if (resolved.files.length === 0 && (!resolved.rawFiles || resolved.rawFiles.length === 0)) {
         console.error('[GateTest] No relevant files changed since base. Nothing to scan.');
         const endTime = Date.now();
         const summary = {
@@ -1052,6 +1052,10 @@ class GateTestRunner extends EventEmitter {
         this.emit('suite:end', summary);
         return summary;
       } else {
+        // Note: when rawFiles is non-empty but files is empty (e.g. a deletion-only
+        // PR or non-listed file change), do NOT short-circuit to PASSED: stay in
+        // incremental mode with an empty file set so alwaysRunList (secrets,
+        // ciSecurity, prSize, prQuality, secretRotation) and fakeFixDetector run.
         this._incrementalMode = true;
         this._incrementalFileSet = new Set(resolved.files);
       }
@@ -1720,17 +1724,17 @@ class GateTestRunner extends EventEmitter {
           this.config.config.incremental.sourceExtensions) || [],
       );
 
-      const files = raw.split('\n')
-        .filter(Boolean)
+      const rawFiles = raw.split('\n').filter(Boolean);
+      const files = rawFiles
         .filter((rel) => {
           if (!sourceExts.size) return true;
-          const ext = path.extname(rel).toLowerCase() || rel.toLowerCase();
-          return sourceExts.has(ext);
+          const ext = path.extname(rel).toLowerCase() || path.basename(rel).toLowerCase();
+          return sourceExts.has(ext) || sourceExts.has(path.basename(rel).toLowerCase());
         })
         .map((rel) => path.resolve(projectRoot, rel))
         .filter((abs) => fs.existsSync(abs));
 
-      return { files };
+      return { files, rawFiles };
     } catch (err) {
       return { error: err.message || String(err) };
     }

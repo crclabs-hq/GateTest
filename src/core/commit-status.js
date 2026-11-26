@@ -86,7 +86,10 @@ function incompleteResult(report, m, status, cut) {
     return error(shape, `${shape === 'PARTIAL' ? 'Partial' : 'Not checked'}: ${plural(m.crashed.length, 'module')} did not complete (${names(m.crashed)}) — this is not a pass.`, `${plural(m.crashed.length, 'module')} did not complete — not a pass.`);
   }
   const skipped = Array.isArray(m.s.skippedNotChecked) ? m.s.skippedNotChecked.map((e) => String(e && e.module)) : [];
-  if (skipped.length > 0) return error('PARTIAL', `Not checked: ${names(skipped)} — the rest ran; this is not a full pass.`, `${plural(skipped.length, 'module')} not checked — not a full pass.`);
+  // In enforcing mode (`PASSED`), a not-checked module refuses a green "All clear" pass (Doctrine 1/6).
+  // In explicit onboarding `REPORT_ONLY` mode ("gate not applied"), the status never claims a pass,
+  // so a missing optional config (e.g. no ESLint config) does not override the report-only status.
+  if (skipped.length > 0 && status !== 'REPORT_ONLY') return error('PARTIAL', `Not checked: ${names(skipped)} — the rest ran; this is not a full pass.`, `${plural(skipped.length, 'module')} not checked — not a full pass.`);
   const files = Array.isArray(m.s.notChecked) ? m.s.notChecked.length : 0;
   if (files > 0) return error('PARTIAL', `Partial: ${plural(files, 'file')} over the size limit not read — this is not a full pass.`, `${plural(files, 'file')} not read — not a full pass.`);
   if (m.s.nothingChecked === true) return error('NOT_CHECKED', 'Not checked: no source file was found to inspect — this is not a pass.', 'No source file found — not a pass.');

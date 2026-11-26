@@ -5,7 +5,7 @@
 
 const BaseModule = require('./base-module');
 const { honoured } = require('../core/inline-markers');
-const { findRepoRoot } = require('../core/repo-root');
+const { findRepoRoot, isOwnGateTestRepo } = require('../core/repo-root');
 const { gitignoreCovers } = require('../core/gitignore-covers');
 const fs = require('fs');
 const path = require('path');
@@ -1572,11 +1572,11 @@ class SecretsModule extends BaseModule {
       // `counterexample-search/` (2026-09-05).
       if (FIXTURE_PATH_RE.test(relPath.replace(/\\/g, '/'))) continue;
 
-      // Skip module source files — they contain detection pattern strings
-      // that match the very rules they implement (e.g. cookie-security.js
-      // has "changeme" as a weak-secret pattern, not an actual secret).
+      // Skip GateTest's own detector module source files (they contain literal
+      // pattern strings for the rules they implement). Never skip `src/modules/`
+      // in customer repositories (NestJS, Angular, modular Node/TS).
       const relUnix = relPath.replace(/\\/g, '/');
-      if (/(?:^|\/)src[\\/]modules[\\/]/.test(relUnix)) continue;
+      if (isOwnGateTestRepo(projectRoot) && /(?:^|\/)src[\\/]modules[\\/]/.test(relUnix)) continue;
 
       if (KEY_FILE_EXTENSIONS.has(path.extname(file).toLowerCase())) {
         const kind = this._classifyKeyFile(file);
@@ -1712,9 +1712,10 @@ class SecretsModule extends BaseModule {
 
   /** `secrets:history` (GT-S.7): see src/core/secret-history.js `checkHistory`; the detector it calls is `_findInContent`. */
   _checkHistory(projectRoot, result, config, treeSecrets = 0) {
+    const ownRepo = isOwnGateTestRepo(projectRoot);
     checkHistory(this, projectRoot, result, config, treeSecrets, {
       sourceExtensions: SOURCE_EXTENSIONS,
-      wantsPath: (rel) => !FIXTURE_PATH_RE.test(rel) && !/(?:^|\/)src\/modules\//.test(rel),
+      wantsPath: (rel) => !FIXTURE_PATH_RE.test(rel) && !(ownRepo && /(?:^|\/)src\/modules\//.test(rel)),
     });
   }
 
