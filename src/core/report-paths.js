@@ -195,13 +195,22 @@ function isConfig(x) {
  * @param {{ get(key: string): any, projectRoot: string } | string} configOrRoot
  * @returns {string}
  */
+function isInsideRoot(root, target) {
+  const rel = path.relative(path.resolve(root), path.resolve(target));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
 function resolveReportDir(configOrRoot) {
   if (isConfig(configOrRoot)) {
     const configured = configOrRoot.get('reporting.outputDir') || DEFAULT_REPORT_DIR;
     // Default location lives under the REPO root, never inside a scanned
     // subtree (#19547); an explicit outputDir stays relative to the scan path.
     const base = configured === DEFAULT_REPORT_DIR ? artifactBase(configOrRoot.projectRoot) : configOrRoot.projectRoot;
-    return path.resolve(base, configured);
+    const resolved = path.resolve(base, configured);
+    if (configOrRoot._runnerOptions && configOrRoot._runnerOptions.hosted === true && configured !== DEFAULT_REPORT_DIR && !isInsideRoot(configOrRoot.projectRoot, resolved)) {
+      return path.join(artifactBase(configOrRoot.projectRoot), DEFAULT_REPORT_DIR);
+    }
+    return resolved;
   }
   const projectRoot = String(configOrRoot || process.cwd());
   const override = process.env[ENV_REPORT_DIR];

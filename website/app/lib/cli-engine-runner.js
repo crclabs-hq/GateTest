@@ -1078,7 +1078,7 @@ const RESULT_LIMITS = Object.freeze({ modules: 2000, findings: 5000, details: 10
 
 /** @returns {Record<string,string>} the explicit environment of one engine child */
 function engineChildEnv(env = process.env, allowAiKey = false) {
-  const out = { GATETEST_NO_TELEMETRY: '1' };
+  const out = { GATETEST_NO_TELEMETRY: '1', GATETEST_NO_ARTIFACTS: '1' };
   for (const name of [...ENGINE_CHILD_ENV_NAMES, ...(allowAiKey ? ENGINE_CHILD_AI_ENV_NAMES : [])]) {
     if (typeof env[name] === 'string') out[name] = env[name];
   }

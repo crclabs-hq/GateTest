@@ -398,7 +398,11 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
     // /api/v1/scans/:id returns the verdict as `partial` / `checked`, so a
     // budget-cut run reads "partial" or "not_checked" there, never a clean
     // "completed" (review of PR 7173).
-    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => (Object.keys(scopedOpts).length > 0 ? runScan(targetUrl, tier, scopedOpts) : runScan(targetUrl, tier)) });
+    // Always read anonymously for API-submitted repo URLs: an API key does
+    // not prove ownership of an arbitrary GitHub/Merjax installation, so
+    // never fall back to the server's GitHub App token or host PAT.
+    const apiRunOpts = { ...scopedOpts, credential: { token: '', source: 'anonymous' } };
+    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => runScan(targetUrl, tier, apiRunOpts) });
   } catch (err) {
     scanResult = {
       status: 'failed',

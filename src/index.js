@@ -243,7 +243,7 @@ class GateTest {
     // document are built from the in-memory summary either way, so nothing
     // else depends on these having run.
     if (!this.options.silent) new ConsoleReporter(runner, { showAll: this.options.showAll, timings: this.options.timings });
-    const noArtifacts = Boolean(this.config.get('reporting.noArtifacts'));
+    const noArtifacts = Boolean(this.config.get('reporting.noArtifacts')) || this.options.hosted === true;
     if (!noArtifacts) {
       new JsonReporter(runner, this.config);
       new HtmlReporter(runner, this.config);
