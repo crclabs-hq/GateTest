@@ -8,6 +8,7 @@ const { EventEmitter } = require('events');
 const fs = require('fs');
 const path = require('path');
 const { BoundedLru } = require('./bounded-lru');
+const { ParseIndex } = require('./parse-index');
 const { repoRelative, toPosix } = require('./repo-path');
 const { historyGate } = require('./git-history');
 const { NO_MODULE_RAN } = require('./history-checks');
@@ -798,9 +799,10 @@ class GateTestRunner extends EventEmitter {
           ? config.get('gate.enforceStanding') : options.enforceStanding),
       hosted: require('./hosted-mode').isHosted(this.options),
     }) : false;
-    // Shared source cache for confidence scoring across all modules
+    // Shared source cache and single-pass AST parse index across all modules
     const projectRoot = (config && config.projectRoot) || process.cwd();
     this._sourceCache = new SourceCache(projectRoot);
+    this._parseIndex = new ParseIndex(projectRoot, { sourceCache: this._sourceCache });
     // .gatetestignore matcher + flywheel-learned per-module confidence
     // penalties. Both are loaded once here (best-effort — a missing file or
     // memory just yields an empty matcher / no penalties) and threaded into
@@ -1355,9 +1357,11 @@ class GateTestRunner extends EventEmitter {
     }
 
     try {
-      // Pass diff-mode context to module
+      // Pass diff-mode context and shared single-pass caches to module
       const moduleConfig = Object.create(this.config);
       moduleConfig._runnerOptions = this.options;
+      moduleConfig._sourceCache = this._sourceCache;
+      moduleConfig._parseIndex = this._parseIndex;
       moduleConfig._plannedModules = this._plannedModules;
       moduleConfig._budgetDeferredModules = this._budgetDeferredModules;
       // deployReadiness reads all prior results to compute the aggregate score
