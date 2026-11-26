@@ -164,6 +164,7 @@ class GateTest {
       deferred: opts.deferred || [],
       suite: opts.suite || null,
       module: opts.module || null,
+      requested: opts.requested || null,
       noRepositoryFileSet: opts.noRepositoryFileSet === true,
     });
   }
