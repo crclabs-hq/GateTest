@@ -79,7 +79,9 @@ describe('sovereign 100k CISO live demo and offline appliance installer', () => 
     assert.equal(verified.status, 'verified');
 
     const tampered = structuredClone(receipt);
-    tampered.attestation.verdict = 'PASSED';
+    const decoded = JSON.parse(Buffer.from(tampered.payload, 'base64').toString('utf8'));
+    decoded.predicate.verdict = 'PASSED';
+    tampered.payload = Buffer.from(JSON.stringify(decoded), 'utf8').toString('base64');
     const tamperedResult = verifyMergeAttestation(tampered, publicPem);
     assert.equal(tamperedResult.ok, false);
     assert.equal(tamperedResult.status, 'invalid');

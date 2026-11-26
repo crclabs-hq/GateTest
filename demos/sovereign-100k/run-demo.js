@@ -18,7 +18,7 @@ const REPO_ROOT = path.resolve(DEMO_ROOT, '../..');
 const { analyzeJsTaint } = require(path.join(REPO_ROOT, 'src/core/cfg-taint'));
 const { analyzePhpWordPress } = require(path.join(REPO_ROOT, 'src/core/ast-php'));
 const { verifyInvariantPack, evaluateInvariantPack } = require(path.join(REPO_ROOT, 'src/core/invariant-sdk'));
-const { generateAibom } = require(path.join(REPO_ROOT, 'src/core/aibom-cyclonedx'));
+const { generateAibom, summarizeAibom } = require(path.join(REPO_ROOT, 'src/core/aibom-cyclonedx'));
 const {
   generateAttestationKeypair,
   buildMergeAttestation,
@@ -143,7 +143,7 @@ function runDemo(outDir) {
 
   // 6. Progressive-disclosure summary (executive plain English + engineering proof)
   const demoSummary = {
-    verdict: receipt.attestation.verdict,
+    verdict: verification.verdict,
     airgap: true,
     plainEnglish: {
       headline: `Blocked ${blockingTotal} verified security and tenant-isolation defects with 0 false positives on clean controls.`,
@@ -178,7 +178,7 @@ function runDemo(outDir) {
       aibom: {
         bomFormat: aibom.bomFormat,
         specVersion: aibom.specVersion,
-        summary: aibom.summary,
+        summary: summarizeAibom(aibom),
       },
       attestationVerification: verification,
     },
