@@ -74,7 +74,7 @@ TMP_LIST="$(mktemp)"
 trap 'rm -f "$TMP_LIST"' EXIT
 
 find "$ROOT_DIR" \
-  -type d \( -name node_modules -o -name .next -o -name build -o -name .git \) -prune \
+  -type d \( -name node_modules -o -name .next -o -name build -o -name .git -o -name .worktrees -o -name scratchpad -o -name reliability-corpus \) -prune \
   -o -type f -name package.json -print \
   | sort > "$TMP_LIST"
 
@@ -84,9 +84,10 @@ FAILED=0
 while IFS= read -r PKG_JSON; do
   PKG_DIR="$(dirname "$PKG_JSON")"
 
-  # Skip the .claude/ worktrees — they're nested checkouts of the same repo.
+  # Skip nested checkouts and static benchmark/scaffold fixtures that are
+  # never executed as runtime workspaces in CI.
   case "$PKG_DIR" in
-    *"/.claude/"*)
+    *"/.claude/"*|*"/arena-scaffold"|*"/benchmarks/bench-target")
       continue
       ;;
   esac

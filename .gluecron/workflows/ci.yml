@@ -261,7 +261,7 @@ jobs:
       # `grep -A 14 "^✗ "` below.
       - name: Independent checks as concurrent lanes (tests, types, lint, heavy files)
         run: |
-          node scripts/ci/run-lanes.js --timeout-ms 1200000 \
+          node scripts/ci/run-lanes.js --timeout-ms 1200000 --max-parallel 3 \
             --lane 'fast-suite@900=set -o pipefail
           export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest
           export GATETEST_REQUIRE_BABEL=1
@@ -283,7 +283,7 @@ jobs:
             --lane 'package-smoke=node scripts/run-tests.js --timeout 300000 tests/heavy/package-smoke.test.js' \
             --lane 'inert-sweep=node scripts/run-tests.js --timeout 300000 tests/heavy/inert-fixture-sweep.test.js' \
             --lane 'pg-queue=GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 300000 tests/heavy/scan-queue-real-postgres.test.js' \
-            --lane 'pg-stores=GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 120000 tests/heavy/admin-session-store-pg.test.js tests/heavy/support-inbound-pg.test.js tests/heavy/installation-store-pg.test.js tests/heavy/noise-dismissals-pg.test.js tests/heavy/control-core-pg.test.js tests/heavy/db-backup-pg.test.js tests/heavy/db-migrate-pg.test.js tests/heavy/console-migrate-pg.test.js tests/heavy/control-actions-rowcount-pg.test.js tests/heavy/control-jobs-pg.test.js tests/heavy/control-search-pg.test.js tests/heavy/control-rate-pg.test.js tests/heavy/queue-events-isolation-pg.test.js' \
+            --lane 'pg-stores=GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --concurrency 2 --timeout 120000 tests/heavy/admin-session-store-pg.test.js tests/heavy/support-inbound-pg.test.js tests/heavy/installation-store-pg.test.js tests/heavy/noise-dismissals-pg.test.js tests/heavy/control-core-pg.test.js tests/heavy/db-backup-pg.test.js tests/heavy/db-migrate-pg.test.js tests/heavy/console-migrate-pg.test.js tests/heavy/control-actions-rowcount-pg.test.js tests/heavy/control-jobs-pg.test.js tests/heavy/control-search-pg.test.js tests/heavy/control-rate-pg.test.js tests/heavy/queue-events-isolation-pg.test.js' \
             --lane 'ci-templates=node scripts/run-tests.js --timeout 900000 tests/heavy/ci-templates-execute.test.js' \
             --lane 'app-server-untrusted=node scripts/run-tests.js --timeout 600000 tests/heavy/app-server-no-exec.test.js tests/heavy/app-server-untrusted.test.js'
 
