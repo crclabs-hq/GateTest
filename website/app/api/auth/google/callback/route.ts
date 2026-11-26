@@ -123,7 +123,7 @@ export async function GET(req: NextRequest) {
   if (adminSessionUnavailable) {
     response.headers.set("Location", `${baseUrl}/admin?error=admin_session_unavailable`);
   }
-  response.headers.append(
+  response.headers.set(
     "Set-Cookie",
     [
       `${CUSTOMER_COOKIE_NAME}=${token}`,
