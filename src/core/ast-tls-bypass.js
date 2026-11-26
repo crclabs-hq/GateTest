@@ -1,0 +1,294 @@
+'use strict';
+
+/**
+ * AST-backed TLS certificate-validation bypass prover for JS/TS.
+ *
+ * Replaces fragile regex matching on raw lines with constant-propagating AST
+ * analysis over Acorn (JS/MJS/CJS/JSX) and TypeScript (TS Compiler API or
+ * Node built-in type-stripping + Acorn):
+ *   - Catches constant/variable indirection (`const v = false; { rejectUnauthorized: v }`,
+ *     shorthand `{ rejectUnauthorized }`, member assignments `opts.rejectUnauthorized = false`)
+ *   - Catches aliased/computed env bypasses (`const { env } = process; env[KEY] = '0'`,
+ *     `Object.assign(process.env, { NODE_TLS_REJECT_UNAUTHORIZED: '0' })`, numeric `= 0`)
+ *   - Eliminates false positives on TypeScript type/interface declarations
+ *     (`interface Opts { rejectUnauthorized: false }`)
+ *   - Performs AST-parent-chain graded TLS probe exemption (`tls.connect({ rejectUnauthorized: false })`
+ *     when the same file inspects `socket.authorized`, `getPeerCertificate()`, or `authorizationError`).
+ */
+
+const { parseProgram } = require('./ast-tls-parse');
+
+const RULE_MESSAGES = {
+  'js-reject-unauthorized': '`rejectUnauthorized: false` disables TLS cert validation — every cert, including attacker-issued ones, is trusted. MITM risk.',
+  'js-strict-ssl': '`strictSSL: false` disables TLS cert validation in the `request` / `superagent` / `got` family.',
+  'js-insecure-flag': '`insecure: true` disables TLS validation in several HTTP-client configurations.',
+  'js-env-bypass': '`NODE_TLS_REJECT_UNAUTHORIZED = "0"` globally disables TLS validation for the entire Node process. Every outbound HTTPS call becomes vulnerable to MITM.',
+};
+
+const BOOL_PROP_RULES = new Map([
+  ['rejectUnauthorized', { id: 'js-reject-unauthorized', bad: false }],
+  ['strictSSL', { id: 'js-strict-ssl', bad: false }],
+  ['insecure', { id: 'js-insecure-flag', bad: true }],
+]);
+
+const ENV_VAR_NAME = 'NODE_TLS_REJECT_UNAUTHORIZED';
+// Fast pre-filter: a file without any of these tokens cannot trigger any of the
+// four TLS bypass rules (including string-concatenated env keys like
+// "NODE_TLS_" + "REJECT_UNAUTHORIZED"), so skip AST parsing in O(n) scan time.
+const CANDIDATE_RE = /rejectUnauthorized|strictSSL|insecure|NODE_TLS_|REJECT_UNAUTHORIZED/;
+
+const UNKNOWN = Symbol('unknown');
+const PROCESS_ENV = Symbol('process.env');
+const PROCESS_OBJ = Symbol('process');
+
+function evalConst(node, env) {
+  if (!node) return UNKNOWN;
+  switch (node.type) {
+    case 'Literal':
+      return node.value;
+    case 'TemplateLiteral':
+      if (node.expressions.length === 0 && node.quasis.length === 1) return node.quasis[0].value.cooked;
+      return UNKNOWN;
+    case 'Identifier':
+      if (node.name === 'process') return PROCESS_OBJ;
+      return env.has(node.name) ? env.get(node.name) : UNKNOWN;
+    case 'UnaryExpression': {
+      const arg = evalConst(node.argument, env);
+      if (arg === UNKNOWN || arg === PROCESS_ENV || arg === PROCESS_OBJ) return UNKNOWN;
+      if (node.operator === '!') return !arg;
+      if (node.operator === '+') return +arg;
+      if (node.operator === '-') return -arg;
+      return UNKNOWN;
+    }
+    case 'BinaryExpression': {
+      const left = evalConst(node.left, env);
+      const right = evalConst(node.right, env);
+      if (typeof left === 'string' && typeof right === 'string' && node.operator === '+') return left + right;
+      return UNKNOWN;
+    }
+    case 'MemberExpression': {
+      const obj = evalConst(node.object, env);
+      const prop = memberPropName(node, env);
+      if (obj === PROCESS_OBJ && prop === 'env') return PROCESS_ENV;
+      return UNKNOWN;
+    }
+    case 'CallExpression': {
+      if (node.callee && node.callee.type === 'Identifier' && node.arguments.length === 1) {
+        const arg = evalConst(node.arguments[0], env);
+        if (arg !== UNKNOWN && arg !== PROCESS_ENV && arg !== PROCESS_OBJ) {
+          if (node.callee.name === 'Boolean') return Boolean(arg);
+          if (node.callee.name === 'String') return String(arg);
+        }
+      }
+      return UNKNOWN;
+    }
+    default:
+      return UNKNOWN;
+  }
+}
+
+function propKeyName(prop, env) {
+  if (!prop) return null;
+  if (!prop.computed) {
+    if (prop.key && prop.key.type === 'Identifier') return prop.key.name;
+    if (prop.key && prop.key.type === 'Literal') return String(prop.key.value);
+    return null;
+  }
+  const v = evalConst(prop.key, env);
+  return typeof v === 'string' ? v : null;
+}
+
+function memberPropName(node, env) {
+  if (!node || node.type !== 'MemberExpression') return null;
+  if (!node.computed) return node.property && node.property.type === 'Identifier' ? node.property.name : null;
+  const v = evalConst(node.property, env);
+  return typeof v === 'string' ? v : null;
+}
+
+function isZeroEnvValue(v) {
+  return v === '0' || v === 0;
+}
+
+function calleeEndsWithConnect(callNode) {
+  if (!callNode || callNode.type !== 'CallExpression') return false;
+  const c = callNode.callee;
+  if (!c) return false;
+  if (c.type === 'Identifier') return c.name === 'connect';
+  if (c.type === 'MemberExpression' && !c.computed && c.property && c.property.type === 'Identifier') {
+    return c.property.name === 'connect';
+  }
+  return false;
+}
+
+function isObjectAssignToEnv(node, env) {
+  if (!node || node.type !== 'CallExpression') return false;
+  const c = node.callee;
+  if (!c || c.type !== 'MemberExpression' || c.computed) return false;
+  if (!c.object || c.object.type !== 'Identifier' || c.object.name !== 'Object') return false;
+  if (!c.property || c.property.type !== 'Identifier' || c.property.name !== 'assign') return false;
+  if (!node.arguments || node.arguments.length < 2) return false;
+  return evalConst(node.arguments[0], env) === PROCESS_ENV;
+}
+
+function hasHandshakeInspection(root) {
+  let found = false;
+  function scan(node) {
+    if (!node || typeof node !== 'object' || found) return;
+    if (node.type === 'MemberExpression' && !node.computed && node.property && node.property.type === 'Identifier') {
+      const prop = node.property.name;
+      if (prop === 'getPeerCertificate' || prop === 'authorizationError') { found = true; return; }
+      if (prop === 'authorized' && node.object && node.object.type === 'Identifier' && node.object.name === 'socket') { found = true; return; }
+    }
+    if (node.type === 'Identifier' && node.name === 'authorizationError') { found = true; return; }
+    for (const key of Object.keys(node)) {
+      if (key === 'loc' || key === 'start' || key === 'end') continue;
+      const val = node[key];
+      if (Array.isArray(val)) { for (const child of val) scan(child); }
+      else if (val && typeof val === 'object' && val.type) scan(val);
+    }
+  }
+  scan(root);
+  return found;
+}
+
+function isInsideTlsConnectCall(ancestors) {
+  for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+    const anc = ancestors[i];
+    if (anc.type === 'CallExpression' || anc.type === 'NewExpression') {
+      return anc.type === 'CallExpression' && calleeEndsWithConnect(anc);
+    }
+  }
+  return false;
+}
+
+function bindPattern(pattern, value, env) {
+  if (!pattern) return;
+  if (pattern.type === 'Identifier') {
+    if (value === UNKNOWN) env.delete(pattern.name);
+    else env.set(pattern.name, value);
+    return;
+  }
+  if (pattern.type === 'ObjectPattern' && value === PROCESS_OBJ) {
+    for (const prop of pattern.properties || []) {
+      const k = prop.key && prop.key.type === 'Identifier' ? prop.key.name : null;
+      if (k === 'env' && prop.value && prop.value.type === 'Identifier') env.set(prop.value.name, PROCESS_ENV);
+    }
+  }
+}
+
+/**
+ * Analyze one JS/TS source file for TLS certificate-validation bypasses.
+ * @param {string} code
+ * @param {string} filePath
+ * @param {{ ts?: object }} [options]
+ * @returns {{ ok: boolean, reason?: string, findings: Array<{ id: string, line: number, message: string }> }}
+ */
+function analyzeJsTlsBypasses(code, filePath, options = {}) {
+  if (!CANDIDATE_RE.test(code)) return { ok: true, findings: [] };
+  const parsed = parseProgram(code, filePath, options);
+  if (!parsed.ok) return { ok: false, reason: parsed.reason, findings: [] };
+
+  const program = parsed.program;
+  const fileInspectsHandshake = hasHandshakeInspection(program);
+  const findings = [];
+  const seen = new Set();
+
+  function emit(id, node) {
+    const line = node && node.loc && node.loc.start ? node.loc.start.line : 1;
+    const key = `${id}:${line}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    findings.push({ id, line, message: RULE_MESSAGES[id] });
+  }
+
+  function walk(node, env, ancestors) {
+    if (!node || typeof node !== 'object') return;
+
+    if (node.type === 'BlockStatement' || node.type === 'FunctionDeclaration'
+      || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression'
+      || node.type === 'FunctionBodyWrapper') {
+      const childEnv = new Map(env);
+      ancestors.push(node);
+      if (Array.isArray(node.body)) {
+        for (const stmt of node.body) walk(stmt, childEnv, ancestors);
+      } else if (node.body) {
+        walk(node.body, childEnv, ancestors);
+      }
+      ancestors.pop();
+      return;
+    }
+
+    if (node.type === 'VariableDeclaration') {
+      for (const decl of node.declarations || []) {
+        if (decl.init) walk(decl.init, env, ancestors);
+        bindPattern(decl.id, evalConst(decl.init, env), env);
+      }
+      return;
+    }
+
+    if (node.type === 'AssignmentExpression' && node.operator === '=') {
+      walk(node.right, env, ancestors);
+      if (node.left && node.left.type === 'Identifier') {
+        bindPattern(node.left, evalConst(node.right, env), env);
+      } else if (node.left && node.left.type === 'MemberExpression') {
+        const objVal = evalConst(node.left.object, env);
+        const propName = memberPropName(node.left, env);
+        const rhsVal = evalConst(node.right, env);
+        if (objVal === PROCESS_ENV && propName === ENV_VAR_NAME && isZeroEnvValue(rhsVal)) {
+          emit('js-env-bypass', node);
+        } else if (propName && BOOL_PROP_RULES.has(propName)) {
+          const rule = BOOL_PROP_RULES.get(propName);
+          if (rhsVal === rule.bad) emit(rule.id, node);
+        }
+      }
+      return;
+    }
+
+    if (node.type === 'CallExpression' && isObjectAssignToEnv(node, env)) {
+      for (let i = 1; i < node.arguments.length; i += 1) {
+        const arg = node.arguments[i];
+        if (arg && arg.type === 'ObjectExpression') {
+          for (const prop of arg.properties || []) {
+            if (prop.type !== 'Property') continue;
+            if (propKeyName(prop, env) === ENV_VAR_NAME && isZeroEnvValue(evalConst(prop.value, env))) {
+              emit('js-env-bypass', prop);
+            }
+          }
+        }
+      }
+    }
+
+    if (node.type === 'Property') {
+      const k = propKeyName(node, env);
+      if (k && BOOL_PROP_RULES.has(k)) {
+        const rule = BOOL_PROP_RULES.get(k);
+        if (evalConst(node.value, env) === rule.bad) {
+          if (rule.id === 'js-reject-unauthorized' && fileInspectsHandshake && isInsideTlsConnectCall(ancestors)) {
+            return;
+          }
+          emit(rule.id, node);
+        }
+      }
+      if (node.value) {
+        ancestors.push(node);
+        walk(node.value, env, ancestors);
+        ancestors.pop();
+      }
+      return;
+    }
+
+    ancestors.push(node);
+    for (const key of Object.keys(node)) {
+      if (key === 'loc' || key === 'start' || key === 'end' || key === 'id' || key === 'params') continue;
+      const val = node[key];
+      if (Array.isArray(val)) { for (const child of val) walk(child, env, ancestors); }
+      else if (val && typeof val === 'object' && val.type) walk(val, env, ancestors);
+    }
+    ancestors.pop();
+  }
+
+  walk(program, new Map(), []);
+  return { ok: true, findings };
+}
+
+module.exports = { analyzeJsTlsBypasses };
