@@ -21,15 +21,20 @@ const indentOf = (line) => line.length - line.trimStart().length;
 
 /** Strip an unquoted trailing YAML `# comment` from a single line. */
 function stripYamlComment(raw) {
-  let quote = null;
+  let mode = 'plain';
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw[i];
-    if (quote) {
-      if (ch === '\\' && quote === '"') { i += 1; continue; }
-      if (ch === quote) quote = null;
+    if (mode === 'single') {
+      if (ch === "'") mode = 'plain';
       continue;
     }
-    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (mode === 'double') {
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === '"') mode = 'plain';
+      continue;
+    }
+    if (ch === "'") { mode = 'single'; continue; }
+    if (ch === '"') { mode = 'double'; continue; }
     if (ch === '#' && (i === 0 || /\s/.test(raw[i - 1]))) {
       return raw.slice(0, i).replace(/\s+$/, '');
     }
@@ -40,15 +45,20 @@ function stripYamlComment(raw) {
 /** Net open flow delimiters (`[`, `{`) in a YAML line fragment. */
 function flowDepth(text) {
   let depth = 0;
-  let quote = null;
+  let mode = 'plain';
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
-    if (quote) {
-      if (ch === '\\' && quote === '"') { i += 1; continue; }
-      if (ch === quote) quote = null;
+    if (mode === 'single') {
+      if (ch === "'") mode = 'plain';
       continue;
     }
-    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (mode === 'double') {
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === '"') mode = 'plain';
+      continue;
+    }
+    if (ch === "'") { mode = 'single'; continue; }
+    if (ch === '"') { mode = 'double'; continue; }
     if (ch === '[' || ch === '{') depth += 1;
     else if (ch === ']' || ch === '}') depth -= 1;
   }
@@ -61,17 +71,23 @@ function splitFlowEntries(value) {
   const inner = trimmed.replace(/^[[{]/, '').replace(/[\]}]\s*$/, '');
   const entries = [];
   let depth = 0;
-  let quote = null;
+  let mode = 'plain';
   let buf = '';
   for (let i = 0; i < inner.length; i += 1) {
     const ch = inner[i];
-    if (quote) {
+    if (mode === 'single') {
       buf += ch;
-      if (ch === '\\' && quote === '"') { i += 1; buf += inner[i] || ''; continue; }
-      if (ch === quote) quote = null;
+      if (ch === "'") mode = 'plain';
       continue;
     }
-    if (ch === '"' || ch === "'") { quote = ch; buf += ch; continue; }
+    if (mode === 'double') {
+      buf += ch;
+      if (ch === '\\') { i += 1; buf += inner[i] || ''; continue; }
+      if (ch === '"') mode = 'plain';
+      continue;
+    }
+    if (ch === "'") { mode = 'single'; buf += ch; continue; }
+    if (ch === '"') { mode = 'double'; buf += ch; continue; }
     if (ch === '[' || ch === '{') depth += 1;
     else if (ch === ']' || ch === '}') depth -= 1;
     if (ch === ',' && depth === 0) {
