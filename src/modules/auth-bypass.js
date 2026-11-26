@@ -523,11 +523,6 @@ function isRouterAuthGuarded(rules, receiver, routePath, matchIdx) {
   return false;
 }
 
-function routerLevelAuthOffset(content) {
-  const rules = routerLevelAuthRules(content);
-  return rules.length > 0 ? rules[0].index : -1;
-}
-
 /** Text between `(` at `open` and its matching `)`, capped at `cap` chars. */
 function balancedArgs(content, open, cap = 4000) {
   let depth = 0;
