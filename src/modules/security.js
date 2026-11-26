@@ -71,8 +71,8 @@ const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules
 const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
 const { isCredentialShaped, valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert, isEnvNameTableEntry, secretShape } = require('../core/secret-value-shape');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
-const http = require('http');
-const https = require('https');
+const { guardedFetch } = require('../core/guarded-fetch');
+const { isOffline } = require('../core/offline');
 
 // SQL injection via string concatenation or template-literal interpolation
 // of an identifier into a SQL string, built or used at a query-like sink
@@ -2233,6 +2233,26 @@ class SecurityModule extends BaseModule {
       return;
     }
 
+    // Hosted repository scans must never fetch a URL committed inside the
+    // scanned repository's .gatetest.json (SSRF / internal network probe).
+    if (this._isHosted(config)) {
+      result.addCheck('security:headers:not-checked', false, {
+        severity: 'info',
+        notChecked: true,
+        message: 'Live security headers check skipped on hosted repository scan (repo-configured URL refused)',
+      });
+      return;
+    }
+
+    if (isOffline()) {
+      result.addCheck('security:headers:not-checked', false, {
+        severity: 'info',
+        notChecked: true,
+        message: 'Live security headers check skipped in offline mode',
+      });
+      return;
+    }
+
     try {
       const headers = await this._fetchHeaders(url, 10000);
 
@@ -2534,18 +2554,27 @@ class SecurityModule extends BaseModule {
     }
   }
 
-  _fetchHeaders(url, timeout) {
-    return new Promise((resolve, reject) => {
-      const parsedUrl = new (require('url').URL)(url);
-      const client = parsedUrl.protocol === 'https:' ? https : http;
-
-      const req = client.get(url, { timeout, headers: { 'User-Agent': 'GateTest/1.0' } }, (res) => {
-        resolve(res.headers);
-        res.resume();
-      });
-      req.on('error', reject);
-      req.on('timeout', () => { req.destroy(); reject(new Error('Timeout')); });
+  async _fetchHeaders(url, timeout) {
+    const { response } = await guardedFetch(
+      url,
+      {
+        method: 'GET',
+        headers: { 'User-Agent': 'GateTest/1.0' },
+        signal: AbortSignal.timeout(timeout),
+      },
+      this._egress()
+    );
+    const headers = {};
+    response.headers.forEach((value, key) => {
+      headers[key.toLowerCase()] = value;
     });
+    try {
+      if (response.body && typeof response.body.cancel === 'function') {
+        await response.body.cancel();
+      }
+    } catch { // error-ok — response body already closed or drained
+    }
+    return headers;
   }
 }
 

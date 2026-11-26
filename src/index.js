@@ -10,6 +10,7 @@ const { GateTestConfig, unknownNameError, DEFAULT_CONFIG } = require('./core/con
 const { GateTestRunner, TestResult, Severity } = require('./core/runner');
 const { ModuleRegistry, moduleLoadFailureError } = require('./core/registry');
 const { isHosted } = require('./core/hosted-mode');
+const { hasExplicitReportDir } = require('./core/report-paths');
 const { ClaudeMdParser } = require('./core/claude-md-parser');
 const { ConsoleReporter } = require('./reporters/console-reporter');
 const { JsonReporter } = require('./reporters/json-reporter');
@@ -243,7 +244,7 @@ class GateTest {
     // document are built from the in-memory summary either way, so nothing
     // else depends on these having run.
     if (!this.options.silent) new ConsoleReporter(runner, { showAll: this.options.showAll, timings: this.options.timings });
-    const noArtifacts = Boolean(this.config.get('reporting.noArtifacts'));
+    const noArtifacts = Boolean(this.config.get('reporting.noArtifacts')) || (this.options.hosted === true && !hasExplicitReportDir(this.options));
     if (!noArtifacts) {
       new JsonReporter(runner, this.config);
       new HtmlReporter(runner, this.config);

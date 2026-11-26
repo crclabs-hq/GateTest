@@ -164,6 +164,19 @@ function githubCredential(token) {
   return credentialMayGoTo(GITHUB_API_ORIGIN, token) ? token : "";
 }
 
+const { AsyncLocalStorage } = require("node:async_hooks");
+
+/**
+ * Per-async-request scope enforcing that no server credential (GitHub App
+ * installation token, GITHUB_TOKEN, or MERJAX_API_TOKEN) is used inside
+ * customer/public scan paths (v1 API, api-host worker rows, checkout previews).
+ */
+const readScope = new AsyncLocalStorage();
+
+function withoutServerCredential(host, supplied, fn) {
+  return readScope.run({ host, supplied }, fn);
+}
+
 /** `bearerHeaderFor` for the GitHub REST API: the header a GitHub-bound call carries. */
 function githubAuthHeader(token) {
   return bearerHeaderFor(GITHUB_API_ORIGIN, token);
@@ -183,4 +196,6 @@ module.exports = {
   bearerHeaderFor,
   githubCredential,
   githubAuthHeader,
+  readScope,
+  withoutServerCredential,
 };

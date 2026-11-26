@@ -483,8 +483,8 @@ export async function runScan(
   // The host is a fact of the job: the URL carries it (scan-worker builds it from
   // the queue row's host, scan-history-store repoUrlFor). A Gluecron-hosted job
   // never touches a GitHub host, and a GitHub-hosted one never touches Gluecron.
-  // A caller that supplies a credential (the paid-scan job: App installation or anonymous) never
-  // reaches the server's own token; the worker and the other callers keep resolveRepoAuth.
+  // A caller that supplies a credential (or runs inside withoutServerCredential)
+  // never reaches the server's own token or GitHub App installation.
   const auth = opts.credential ?? await resolveRepoAuth(owner, repo, { host });
   if (!opts.credential && host === "gluecron" && !auth.token) {
     const refused = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error || "Merjax could not be read"}`, auth.source);

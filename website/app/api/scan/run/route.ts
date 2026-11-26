@@ -628,10 +628,11 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
     }
   }
 
-  // Async scan-result callback to Gluecron. Fires only when the inbound
-  // request was originated by Gluecron (source === "gluecron") AND both
-  // env vars are configured. Failure here MUST NOT break the sync response.
+  // Async scan-result callback to Merjax. Fires ONLY on authenticated admin
+  // requests (never client-forged customer requests) when source === "gluecron"
+  // AND both env vars are configured. Failure here MUST NOT break the sync response.
   if (
+    isAdmin &&
     source === "gluecron" &&
     merjaxEnv("CALLBACK_URL") &&
     merjaxEnv("CALLBACK_SECRET")
