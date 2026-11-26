@@ -11,6 +11,7 @@
 
 const { SQL_SHAPE_RE, indentOf, codeMatches, stringLiteralAt, enclosingHeader } = require('./shared');
 const { goSqlConcatFlow } = require('../multiline-sql-flow');
+const { nilMapWrite } = require('../go-nil-map-flow');
 
 /** Name of the top-level function a line sits in (gofmt puts `func` at column 0). */
 function enclosingGoFunc(maskedLines, index) {
@@ -258,6 +259,9 @@ const GO_SPEC = {
     { name: 'defer-in-loop', detect: deferInLoop, severity: 'warning',
       message: 'defer inside a loop — every iteration holds its resource until the function returns',
       suggestion: 'Move the loop body into a function (or close the resource explicitly each iteration).' },
+    { name: 'nil-map-write', detect: nilMapWrite, severity: 'error',
+      message: 'Write to an unallocated/nil Go map — panics at runtime (CWE-476)',
+      suggestion: 'Allocate the map with make(map[K]V) in a constructor or guard with `if m == nil { m = make(...) }` before writing.' },
   ],
 };
 
