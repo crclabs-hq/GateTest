@@ -70,7 +70,7 @@ describe('Actionable vs Acceptable Precision Honesty (rule-standing)', () => {
 });
 
 describe('Architectural Ratchet — No New Regex-Based Security Modules', () => {
-  it('repository has zero unapproved regex security modules and all 13 AST-backed security modules register cleanly', () => {
+  it('repository has zero unapproved regex security modules and all 14 AST-backed security modules register cleanly', () => {
     const audit = auditSecurityParserArchitecture(ROOT);
     assert.strictEqual(audit.status, 'checked');
     assert.deepStrictEqual(audit.violations, [], `Unapproved regex security module(s): ${JSON.stringify(audit.violations)}`);
@@ -78,6 +78,7 @@ describe('Architectural Ratchet — No New Regex-Based Security Modules', () => 
     assert.deepStrictEqual(audit.migrated, [], `Already-migrated modules must be removed from LEGACY_REGEX_SECURITY_MODULES: ${JSON.stringify(audit.migrated)}`);
     const expectedAstBacked = [
       'auth-bypass.js',
+      'bash-safety.js',
       'ci-security.js',
       'cookie-security.js',
       'cross-file-taint.js',
