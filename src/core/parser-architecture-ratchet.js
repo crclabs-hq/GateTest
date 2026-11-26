@@ -31,7 +31,6 @@ const SOURCE_WALK_RE = /(?:_collectFiles|readdirSync|readFileSync|_read\s*\(|run
  */
 const LEGACY_REGEX_SECURITY_MODULES = Object.freeze([
   'bash-safety.js',
-  'sql-migrations.js',
 ]);
 
 /**
