@@ -158,7 +158,7 @@ function verifySession(
   // A token minted before sessions had ids carries no `j`: it cannot be
   // checked against the store, so it is not honoured (one-time re-login).
   if (typeof payload.j !== "string" || !payload.j) return null;
-  if (payload.k !== "github" && payload.k !== "password") return null;
+  if (payload.k !== "github" && payload.k !== "password" && payload.k !== "email") return null;
 
   return payload;
 }
@@ -260,27 +260,24 @@ export async function getAdminSessionLoginAsync(cookieStore: CookieReader): Prom
     const status = getAdminConfig();
     if (!status.ok || !status.config) return null;
     if (!status.config.allowlist.includes(payload.u.toLowerCase())) return null;
+  } else if (payload.k === "email") {
+    if (!isAdminEmail(payload.u, true)) return null;
   } else if (!process.env.GATETEST_ADMIN_PASSWORD || payload.u !== "admin") {
     return null;
   }
   const state = await adminSessionState(payload.j, payload.u);
-  return state === "active" ? payload.u : null;
+  return state === "active" ? (payload.k === "email" ? payload.u.trim().toLowerCase() : payload.u) : null;
 }
 
 /**
  * What a step-up (`gt_admin_fresh`) cookie is bound to, or null when this
- * request has no session to bind to (a machine token, no sign-in): the live
- * admin session's id, else a hash of the allowlisted customer sign-in cookie.
+ * request has no live admin session to bind to (a machine token, no sign-in).
  * A different session, or a revoked one, can never present the same binding.
  */
 export async function adminStepUpBindingAsync(cookieStore: CookieReader): Promise<string | null> {
   if (await getAdminSessionLoginAsync(cookieStore)) {
     const payload = verifySession(cookieStore.get(SESSION_COOKIE_NAME)?.value, adminSessionSecret());
     return payload?.j ? `admin:${payload.j}` : null;
-  }
-  const raw = cookieStore.get(CUSTOMER_COOKIE_NAME)?.value || "";
-  if (raw && getCustomerAdminStatus(cookieStore).email) {
-    return `customer:${crypto.createHash("sha256").update(raw).digest("hex")}`;
   }
   return null;
 }
@@ -299,20 +296,13 @@ export async function revokeCurrentAdminSession(cookieStore: CookieReader): Prom
 }
 
 /**
- * The one definition of "who is signed in as admin" (Doctrine #4), in order:
- *   1. the admin session cookie (GitHub OAuth login on the allowlist, or the
- *      admin-password sign-in, which reads "admin"), live in admin_sessions;
- *   2. a customer sign-in whose provider-verified email is on the allowlist
- *      (GATETEST_ADMIN_EMAILS, or an email entry in GATETEST_ADMIN_USERNAMES)
- *      → that email, so the admin shows who is signed in.
- * The old `gt_admin` cookie (an HMAC of the password, the same value for every
- * login and impossible to revoke) is no longer accepted. The /admin shell
- * layout, the /admin pages and requireAdminRouteAsync (admin-guard.ts) all
- * call this one.
+ * The one definition of "who is signed in as admin" (Doctrine #4):
+ * ONLY a dedicated, server-side revocable `gatetest_admin_session` cookie
+ * backed by a live row in Postgres `admin_sessions` (GitHub admin OAuth,
+ * admin-password sign-in, or verified allowlisted email issued via /admin
+ * OAuth). Stateless customer cookies (`gatetest_customer`) are strictly
+ * scope-isolated and NEVER escalate to /admin or /api/admin/*.
  */
 export async function getAdminLoginFromCookiesAsync(cookieStore: CookieReader): Promise<string | null> {
-  const login = await getAdminSessionLoginAsync(cookieStore);
-  if (login) return login;
-  const customer = getCustomerAdminStatus(cookieStore);
-  return customer.email;
+  return getAdminSessionLoginAsync(cookieStore);
 }
