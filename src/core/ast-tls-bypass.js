@@ -6,23 +6,22 @@
  * Replaces fragile regex matching on raw lines with constant-propagating AST
  * analysis over Acorn (JS/MJS/CJS/JSX) and TypeScript (TS Compiler API or
  * Node built-in type-stripping + Acorn):
- *   - Catches constant/variable indirection (`const v = false; { rejectUnauthorized: v }`,
- *     shorthand `{ rejectUnauthorized }`, member assignments `opts.rejectUnauthorized = false`)
- *   - Catches aliased/computed env bypasses (`const { env } = process; env[KEY] = '0'`,
- *     `Object.assign(process.env, { NODE_TLS_REJECT_UNAUTHORIZED: '0' })`, numeric `= 0`)
+ *   - Catches constant/variable indirection (shorthand flags, aliased booleans,
+ *     and member assignments disabling certificate verification)
+ *   - Catches aliased/computed env bypasses (process.env destructuring,
+ *     Object.assign into process.env, and numeric 0 assignments)
  *   - Eliminates false positives on TypeScript type/interface declarations
- *     (`interface Opts { rejectUnauthorized: false }`)
- *   - Performs AST-parent-chain graded TLS probe exemption (`tls.connect({ rejectUnauthorized: false })`
+ *   - Performs AST-parent-chain graded TLS probe exemption (`tls.connect(...)`
  *     when the same file inspects `socket.authorized`, `getPeerCertificate()`, or `authorizationError`).
  */
 
 const { parseProgram } = require('./ast-tls-parse');
 
 const RULE_MESSAGES = {
-  'js-reject-unauthorized': '`rejectUnauthorized: false` disables TLS cert validation — every cert, including attacker-issued ones, is trusted. MITM risk.',
-  'js-strict-ssl': '`strictSSL: false` disables TLS cert validation in the `request` / `superagent` / `got` family.',
-  'js-insecure-flag': '`insecure: true` disables TLS validation in several HTTP-client configurations.',
-  'js-env-bypass': '`NODE_TLS_REJECT_UNAUTHORIZED = "0"` globally disables TLS validation for the entire Node process. Every outbound HTTPS call becomes vulnerable to MITM.',
+  'js-reject-unauthorized': 'Disabling `rejectUnauthorized` turns off TLS certificate validation — every cert, including attacker-issued ones, is trusted. MITM risk.',
+  'js-strict-ssl': 'Disabling `strictSSL` turns off TLS cert validation in the `request` / `superagent` / `got` family.',
+  'js-insecure-flag': 'Enabling `insecure` turns off TLS validation in several HTTP-client configurations.',
+  'js-env-bypass': 'Setting `NODE_TLS_REJECT_UNAUTHORIZED` to `"0"` globally disables TLS validation for the entire Node process. Every outbound HTTPS call becomes vulnerable to MITM.',
 };
 
 const BOOL_PROP_RULES = new Map([
