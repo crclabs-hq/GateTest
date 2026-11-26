@@ -19,6 +19,7 @@
 
 const path = require('path');
 const { tsToEstree } = require('./ts-estree-adapter');
+const { honoured } = require('./inline-markers');
 
 const JS_TS_EXTS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts']);
 const TS_STRIPPABLE_EXTS = new Set(['.ts', '.mts', '.cts']);
@@ -305,10 +306,21 @@ function findAstReconstructedSecrets(filePath, content, options = {}) {
   const ast = parseToEstree(filePath, content, options.parseIndex);
   if (!ast) return [];
 
-  // Pass 1: collect local string variable bindings.
+  // Pass 1: collect local string variable bindings (skipping bindings whose
+  // declaration line is explicitly marked `secrets-ok` / `gitleaks:allow`).
+  const lines = content.split(/\r?\n/);
   const bindings = new Map();
   walkAst(ast, (node) => {
     if (node.type === 'VariableDeclarator' && node.id && node.id.type === 'Identifier' && node.init) {
+      const declLine = lineOf(node);
+      const lnText = lines[declLine - 1] || '';
+      const prevText = declLine > 1 ? (lines[declLine - 2] || '') : '';
+      if (
+        honoured('secrets-ok', /\bsecrets-ok\b/.test(lnText) || /\bsecrets-ok\b/.test(prevText))
+        || honoured('gitleaks:allow', /\bgitleaks:allow\b/i.test(lnText) || /\bgitleaks:allow\b/i.test(prevText))
+      ) {
+        return;
+      }
       if (!bindings.has(node.id.name)) {
         bindings.set(node.id.name, node.init);
       }

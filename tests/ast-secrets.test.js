@@ -91,7 +91,9 @@ describe('AST Secrets Prover — reconstructed & obfuscated vendor credentials (
       `const placeholder = "${STRIPE_LIVE_PREFIX}" + "YOUR_API_KEY_HERE_1234567890";`,
       `const hello = Buffer.from("${benignB64}", "base64").toString("utf8");`,
       'const pemHeaderScaffold = "-----BEGIN " + "RSA " + "PRIVATE KEY-----";',
-      'module.exports = { matcher, docExample, placeholder, hello, pemHeaderScaffold };',
+      `const FIXTURE = ["sk", "live", "${STRIPE_LIVE_TAIL}"].join("_"); // secrets-ok — fixture`,
+      'const fixtureSrc = `const k = "${FIXTURE}";`;',
+      'module.exports = { matcher, docExample, placeholder, hello, pemHeaderScaffold, fixtureSrc };',
     ].join('\n'));
 
     const r = await run(tmp);
