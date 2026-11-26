@@ -81,6 +81,7 @@ const BaseModule = require('./base-module');
 const { discoverCi, KNOWN_HOSTS } = require('../core/ci-hosts');
 const { scanWorkflowAttacks } = require('../core/ci-attacks');
 const { compromisedAction } = require('../core/ci-compromised');
+const { parseWorkflowAst, parseBoundedInputs } = require('../core/ast-ci-yaml');
 
 // Pinned short SHA or full SHA — 7-40 hex chars.
 const SHA_REGEX = /^[a-f0-9]{7,40}$/i;
@@ -88,68 +89,6 @@ const SHA_REGEX = /^[a-f0-9]{7,40}$/i;
 // over branch names, but still warn (SHA is the gold standard).
 const TAG_LOOKS_SEMVER = /^v?\d+(\.\d+)*([.-][A-Za-z0-9_.-]+)?$/;
 // Pull-request-target + untrusted checkout is the classic pwn-request.
-const TRIGGER_KEY_RE = /^["']?on["']?\s*:\s*(.*)$/;
-const EVENT_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
-const unquote = (t) => t.trim().replace(/^["']|["']$/g, '');
-
-/** Net open brackets in a flow value; above zero means it continues on the next line. */
-const flowDepth = (text) => [...text].reduce((d, ch) => d + ('[{'.includes(ch) ? 1 : (']}'.includes(ch) ? -1 : 0)), 0);
-
-/** Top-level entries of a flow value (`[a, b]` or `{ a: {}, b: }`); each entry's name is the text before any colon. */
-function flowEvents(value) {
-  const inner = value.replace(/^[[{]/, '').replace(/[\]}]\s*$/, '');
-  const names = [];
-  let depth = 0;
-  let item = '';
-  for (const ch of inner + ',') {
-    if (ch === '[' || ch === '{') depth += 1;
-    if (ch === ']' || ch === '}') depth -= 1;
-    if (ch === ',' && depth === 0) { names.push(unquote(item.split(':')[0])); item = ''; } else item += ch;
-  }
-  return names.filter((n) => EVENT_NAME_RE.test(n));
-}
-
-/**
- * The event names a workflow's top-level `on:` declares, in all three YAML
- * forms: scalar (`on: push`), list (flow `[a, b]` or block `- a`) and mapping
- * (block `a:` keys or flow `{ a: {} }`). One parser, comments stripped; only
- * the first indent level under `on:` names events, so a nested key never does.
- */
-function workflowTriggers(lines) {
-  const events = new Set();
-  let inOn = false;
-  let childIndent = -1;
-  let flowBuf = null; // a flow sequence/mapping still open across lines
-  for (const raw of lines) {
-    const line = raw.replace(/(^|\s)#.*$/, '').replace(/\s+$/, '');
-    if (!line.trim()) continue;
-    if (flowBuf !== null) {
-      flowBuf += ' ' + line.trim();
-      if (flowDepth(flowBuf) <= 0) { flowEvents(flowBuf).forEach((e) => events.add(e)); flowBuf = null; }
-      continue;
-    }
-    const indent = line.length - line.trimStart().length;
-    if (indent === 0) {
-      const m = TRIGGER_KEY_RE.exec(line);
-      inOn = Boolean(m);
-      childIndent = -1;
-      const value = m ? m[1].trim() : '';
-      if (/^[[{]/.test(value)) {
-        if (flowDepth(value) > 0) flowBuf = value;
-        else flowEvents(value).forEach((e) => events.add(e));
-      }
-      else if (value) events.add(unquote(value));
-      continue;
-    }
-    if (!inOn) continue;
-    if (childIndent < 0) childIndent = indent;
-    if (indent !== childIndent) continue;
-    const entry = /^-\s*(.*)$/.exec(line.trim()) || /^([^:\s]+)\s*:/.exec(line.trim());
-    if (entry && EVENT_NAME_RE.test(unquote(entry[1]))) events.add(unquote(entry[1]));
-  }
-  return events;
-}
-
 const DANGEROUS_PR_REF = /github\.event\.pull_request\.head\.(sha|ref)|github\.head_ref/;
 
 // Per host: where shell text lives (`keys`), the expansions the host
@@ -200,20 +139,8 @@ const NON_CREDENTIAL_SUFFIX_RE = /_(?:IP|HOST|HOSTNAME|DOMAIN|URL_HOST|REGION|PO
 // options / type, so it cannot carry shell metacharacters (trpc's
 // release-manual.yml: `${{ inputs.version_bump }}` is a choice of patch|minor).
 // Names are read from the file's own `inputs:` declarations.
-const BOUNDED_INPUT_TYPES = new Set(['choice', 'boolean', 'number', 'environment']);
 function boundedInputNames(lines) {
-  const names = new Set();
-  const stack = [];
-  for (const raw of lines) {
-    const m = /^(\s*)([\w-]+)\s*:\s*(.*?)\s*(?:#.*)?$/.exec(raw);
-    if (!m) continue;
-    const indent = m[1].length;
-    while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
-    if (m[2] === 'type' && stack.length >= 2 && stack[stack.length - 2].key === 'inputs'
-      && BOUNDED_INPUT_TYPES.has(m[3].replace(/['"]/g, ''))) names.add(stack[stack.length - 1].key);
-    stack.push({ indent, key: m[2] });
-  }
-  return names;
+  return parseBoundedInputs(lines);
 }
 function echoesCredentialVar(text) {
   return [...text.matchAll(SECRET_VAR_RE)].some((m) => !NON_CREDENTIAL_SUFFIX_RE.test(m[0]));
@@ -300,31 +227,60 @@ class CiSecurityModule extends BaseModule {
     const lines = content.split(/\r?\n/);
     let issues = 0;
 
-    let hasPermissionsBlock = false;
-    let hasCheckoutPrHead = false;
     const host = HOSTS[CiSecurityModule.hostOf(rel)];
     const isGitHubActions = host === HOSTS.github;
-    const triggers = isGitHubActions ? workflowTriggers(lines) : new Set();
+    const workflowAst = isGitHubActions ? parseWorkflowAst(lines) : null;
+    const triggers = workflowAst ? workflowAst.triggers : new Set();
     const hasPullRequestTarget = triggers.has('pull_request_target');
-    let grantsIdToken = false;
+    const allPerms = workflowAst
+      ? [workflowAst.topPermissions, ...workflowAst.jobs.map((j) => j.permissions)].filter((p) => p && p.present)
+      : [];
+    let hasPermissionsBlock = Boolean(workflowAst && workflowAst.topPermissions.present);
+    let hasCheckoutPrHead = false;
+    let grantsIdToken = allPerms.some((p) => p.scopes.get('id-token') === 'write');
     // GITHUB_TOKEN scopes (`permissions:`, actions: read) exist only on GitHub: a Gluecron
     // workflow shares the syntax and every shell rule, but has no such token to narrow.
     const hasGithubToken = isGitHubActions && !/(?:^|\/)\.gluecron\/workflows\//.test(rel);
-    // `workflow_run` trigger downstream of another workflow needs explicit
-    // `actions: read` to fetch the upstream run's logs/artifacts via API.
-    // Default GITHUB_TOKEN omits the `actions:` scope.
-    let hasWorkflowRunTrigger = false;
-    // `github/codeql-action/upload-sarif@*` also needs `actions: read`
-    // to attach SARIF results to the workflow run via the API. Without
-    // it, the SARIF upload step fails with "Resource not accessible by
-    // integration" and the customer's GitHub Security tab never updates.
+    let hasWorkflowRunTrigger = hasGithubToken && triggers.has('workflow_run');
     let hasCodeqlSarifUpload = false;
-    // Granted by an exact `actions: read` / `actions: write` line under a
-    // `permissions:` block. We also accept `permissions: read-all` /
-    // `write-all` (covered by the separate `hasReadAllOrWriteAll` flag) —
-    // those grant every scope including `actions`.
-    let hasActionsScopeGranted = false;
-    let hasReadAllOrWriteAll = false;
+    let hasActionsScopeGranted = allPerms.some((p) => {
+      const v = p.scopes.get('actions');
+      return v === 'read' || v === 'write';
+    });
+    let hasReadAllOrWriteAll = allPerms.some((p) => p.shorthand === 'read-all' || p.shorthand === 'write-all');
+
+    // Inspect whole AST steps for checkout ref, upload-sarif, and GateTest soft-fail
+    // regardless of step length or key ordering.
+    const astSoftFailLines = new Set();
+    if (workflowAst) {
+      for (const job of workflowAst.jobs) {
+        for (const step of job.steps) {
+          if (step.uses && /actions\/checkout/i.test(step.uses)) {
+            const refEntry = step.withMap.get('ref');
+            if (refEntry && DANGEROUS_PR_REF.test(refEntry.value)) {
+              hasCheckoutPrHead = true;
+            }
+          }
+          if (hasGithubToken && step.uses && /github\/codeql-action\/upload-sarif@/i.test(step.uses)) {
+            hasCodeqlSarifUpload = true;
+          }
+          if (step.continueOnError && step.continueOnErrorLine) {
+            const runsGate = (step.run && /\bgatetest\b/i.test(step.run))
+              || (step.uses && /gatetest/i.test(step.uses));
+            if (runsGate) {
+              astSoftFailLines.add(step.continueOnErrorLine);
+              issues += this._flag(result, `ci-security:soft-fail-gate:${rel}:${step.continueOnErrorLine}`, {
+                severity: 'error',
+                file: rel,
+                line: step.continueOnErrorLine,
+                message: '`continue-on-error: true` on a GateTest step — Bible Forbidden #24: never soft-fail the gate',
+                suggestion: 'Remove `continue-on-error` on the GateTest step. If the gate fails, the build MUST fail.',
+              });
+            }
+          }
+        }
+      }
+    }
 
     // Track the most recent step name so continue-on-error diagnostics
     // can reference the step.
@@ -336,36 +292,16 @@ class CiSecurityModule extends BaseModule {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith('#')) continue;
 
-      // Top-level permissions detection (left-most indentation).
-      if (/^permissions\s*:/.test(line)) hasPermissionsBlock = true;
-
-      // `permissions: read-all` / `write-all` is a shorthand that grants
-      // every scope including `actions:` — satisfies the workflow_run
-      // requirement without an explicit `actions:` line.
-      if (/^\s*permissions\s*:\s*(?:read-all|write-all)\s*(?:#.*)?$/i.test(line)) {
-        hasReadAllOrWriteAll = true;
+      if (!isGitHubActions) {
+        if (/^permissions\s*:/.test(line)) hasPermissionsBlock = true;
+        if (/^\s*permissions\s*:\s*(?:read-all|write-all)\s*(?:#.*)?$/i.test(line)) hasReadAllOrWriteAll = true;
+        if (/^\s*actions\s*:\s*(?:read|write)\s*(?:#.*)?$/i.test(line)) hasActionsScopeGranted = true;
       }
 
-      // Explicit `actions: read` / `actions: write` line under a
-      // `permissions:` block. Must be the entire value on the line — not
-      // a substring — so workflow names like `name: GitHub Actions Foo`
-      // don't false-positive. Trailing comment allowed.
-      if (/^\s*actions\s*:\s*(?:read|write)\s*(?:#.*)?$/i.test(line)) {
-        hasActionsScopeGranted = true;
-      }
-
-      // Event triggers
-      // Downstream workflow trigger — silent-403 footgun if no actions: read.
-      if (hasGithubToken && /^\s*workflow_run\s*:/.test(line)) {
-        hasWorkflowRunTrigger = true;
-      }
-      // codeql-action/upload-sarif — same actions:read requirement as
-      // workflow_run, different failure mode. Matches any version pin.
+      // codeql-action/upload-sarif fallback for reusable/nested references
       if (hasGithubToken && /github\/codeql-action\/upload-sarif@/.test(line)) {
         hasCodeqlSarifUpload = true;
       }
-
-      if (isGitHubActions && /^\s*id-token\s*:\s*write\b/.test(line)) grantsIdToken = true;
 
       // `uses: ...` pinning check
       const usesMatch = trimmed.match(/^(?:-\s*)?uses\s*:\s*['"]?([^'"#\s]+)['"]?/);
@@ -468,7 +404,7 @@ class CiSecurityModule extends BaseModule {
       // any line mentioning gatetest (which would also catch step `name:`
       // labels, comments, and the upload-sarif step that references the
       // gate's output path).
-      if (/^\s*continue-on-error\s*:\s*true\b/i.test(line)) {
+      if (/^\s*continue-on-error\s*:\s*true\b/i.test(line) && !astSoftFailLines.has(i + 1)) {
         // Inspect the whole surrounding step (both BEFORE and AFTER `continue-on-error: true`),
         // stopping at the previous/next YAML step boundary (`- `) so key order cannot bypass it.
         const curIndent = (line.match(/^(\s*)/) || ['', ''])[1].length;
