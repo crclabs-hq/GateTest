@@ -1306,7 +1306,8 @@ class SecretsModule extends BaseModule {
     const secCfg = typeof config.getModuleConfig === 'function' ? (config.getModuleConfig('security') || {}) : {};
     if (secCfg.enabled === false) return owned;
     if (secCfg.severity && secCfg.severity !== 'error') return owned;
-    if (typeof opts.budgetMs === 'number' && opts.budgetMs >= 0) return owned;
+    if (Array.isArray(config._budgetDeferredModules) && config._budgetDeferredModules.includes('security')) return owned;
+    if (typeof opts.budgetMs === 'number' && opts.budgetMs === 0) return owned;
     try {
       const members = config.getSuite(suite);
       if (!Array.isArray(members) || !members.includes('security') || !members.includes('secrets')) return owned;

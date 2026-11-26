@@ -48,6 +48,7 @@ describe('P1-3 — secrets.js never drops real secrets when security is skipped/
     const modCfg = Object.create(cfg);
     modCfg._runnerOptions = { suite: 'standard', ...opts };
     if (opts._plannedModules) modCfg._plannedModules = opts._plannedModules;
+    if (opts._budgetDeferredModules) modCfg._budgetDeferredModules = opts._budgetDeferredModules;
     const res = makeResult();
     await new SecretsModule().run(res, modCfg);
     return res.checks.filter((c) => !c.passed && c.name === 'secrets:src/pay.js');
@@ -68,9 +69,11 @@ describe('P1-3 — secrets.js never drops real secrets when security is skipped/
     assert.ok(hits.length >= 1, 'secrets must not defer blocking credentials to a warning-only security module');
   });
 
-  it('POSITIVE: whole-run budgetMs keeps secrets reporting the key', async () => {
-    const hits = await runSecretsWith({ budgetMs: 30000 });
-    assert.ok(hits.length >= 1, 'secrets must not assume security ran under a whole-run budget');
+  it('POSITIVE: budget-deferred security or zero budgetMs keeps secrets reporting the key', async () => {
+    const hitsZero = await runSecretsWith({ budgetMs: 0 });
+    assert.ok(hitsZero.length >= 1, 'secrets must not assume security ran under a zero budget');
+    const hitsDeferred = await runSecretsWith({ _budgetDeferredModules: ['security'] });
+    assert.ok(hitsDeferred.length >= 1, 'secrets must not defer to a budget-deferred security module');
   });
 
   it('CONTROL: unrestricted standard suite still defers the overlapping line to security:secret', async () => {

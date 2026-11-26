@@ -1359,6 +1359,7 @@ class GateTestRunner extends EventEmitter {
       const moduleConfig = Object.create(this.config);
       moduleConfig._runnerOptions = this.options;
       moduleConfig._plannedModules = this._plannedModules;
+      moduleConfig._budgetDeferredModules = this._budgetDeferredModules;
       // deployReadiness reads all prior results to compute the aggregate score
       moduleConfig._allResults = this.results;
       // Incremental: pass file filter to normal modules (not alwaysRunList ones)
