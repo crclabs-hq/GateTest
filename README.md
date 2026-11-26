@@ -310,11 +310,11 @@ Connect GateTest directly to Claude Code (or any MCP-compatible AI) in one comma
 claude mcp add gatetest -- npx -y @gatetest/mcp-server
 ```
 
-24 tools in four groups:
+28 tools in four groups:
 
 | Group | Tools | What it does |
 |-------|-------|--------------|
-| **Scan the code** | `scan_local`, `run_module`, `list_modules`, `check_health`, `fix_issue`, `explain_finding`, `compose_pr`, `scan_url`, `scan_repo`, `get_badge`, `get_report`, `audit_log`, `compare_repos` | Scan and fix local code, a live URL or a public repository |
+| **Scan the code** | `scan_local`, `run_module`, `list_modules`, `check_health`, `fix_issue`, `explain_finding`, `compose_pr`, `scan_url`, `scan_repo`, `get_badge`, `get_report`, `audit_log`, `compare_repos`, `sovereign_aibom`, `sovereign_php_audit`, `sovereign_ide_audit`, `sovereign_ci_template` | Scan and fix local code, a live URL or a public repository, plus offline sovereign AIBOM, PHP/IDE auditing, and CI templates |
 | **See the live page** | `capture_screenshot`, `get_visual_diff`, `run_live_checks` | Capture the rendered page as an image; report runtime and console errors on a live URL |
 | **Read production errors** | `get_production_errors`, `resolve_stack_trace`, `blame_regression` | Sentry/Datadog/Rollbar errors with file:line; resolve a minified stack trace via source maps; find the git commit that introduced a line. The last two are also CLI subcommands (`gatetest trace`, `gatetest blame`), one implementation for both entry points |
 | **Verify the fix** | `verify_fix`, `run_tests`, `stream_logs`, `query_db`, `http_request` | Pass/fail re-check scoped to the files you edited; run the project's tests; tail logs; read-only queries; call an API |
