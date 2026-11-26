@@ -111,8 +111,8 @@ async function verifyTargetOwnership(targetUrl, options = {}) {
     return { authorized: true, mode: 'loopback-sandbox', reason: 'loopback_sandbox_allowed', origin: parsed.origin };
   }
 
-  // Non-loopback target: refused unconditionally in air-gap mode
-  if (options.airgap === true || process.env.GATETEST_AIRGAP === '1') {
+  // Non-loopback target: refused unconditionally when air-gap mode is enforced
+  if (options.airgap === true) {
     return { authorized: false, mode: 'refused', reason: 'airgap_blocks_external_target' };
   }
 
