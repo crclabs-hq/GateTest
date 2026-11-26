@@ -44,6 +44,8 @@
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { ParseIndex } = require('../core/parse-index');
+const { extractAstSecretContext, JS_EXTS } = require('../core/ast-secret-literals');
 const BaseModule = require('./base-module');
 
 // Excludes beyond BaseModule._collectFiles' defaults (KI #104).
@@ -68,9 +70,22 @@ const CREDENTIAL_PATTERNS = [
   { kind: 'slack-token',    re: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g },
   { kind: 'google-api',     re: /\bAIza[0-9A-Za-z_-]{35}\b/g },
   { kind: 'anthropic-key',  re: /\bsk-ant-api\d{2}-[A-Za-z0-9_-]{32,}\b/g },
+  { kind: 'openai-project-key', re: /\bsk-proj-[A-Za-z0-9_-]{48,}\b/g },
+  { kind: 'npm-token',      re: /\bnpm_[A-Za-z0-9]{36}\b/g },
+  { kind: 'pypi-token',     re: /\bpypi-[A-Za-z0-9_-]{50,}\b/g },
+  { kind: 'huggingface-token', re: /\bhf_[A-Za-z0-9]{34,}\b/g },
+  { kind: 'groq-key',       re: /\bgsk_[A-Za-z0-9]{48,}\b/g },
+  { kind: 'xai-key',        re: /\bxai-[A-Za-z0-9]{48,}\b/g },
+  { kind: 'replicate-token', re: /\br8_[A-Za-z0-9]{37,}\b/g },
+  { kind: 'stripe-webhook', re: /\bwhsec_[A-Za-z0-9]{32,}\b/g },
   { kind: 'private-key',    re: /-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/g },
   { kind: 'jwt',            re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g },
 ];
+
+// Fast pre-filter for AST constant-string folding in JS/TS files: only invoke
+// the AST folder when a file contains concatenation, join, or regex syntax AND
+// a plausible credential prefix/marker.
+const AST_FOLD_CANDIDATE_RE = /(?:AKIA|ASIA|ghp_|gho_|ghs_|github_pat_|sk_live_|rk_live_|xox[baprs]-|AIza|sk-ant-|sk-proj-|npm_|pypi-|hf_|gsk_|xai-|r8_|whsec_|PRIVATE KEY|eyJ)/;
 
 // Don't scan these file types for credential shapes — they produce
 // false positives (test fixtures, lockfiles, binary blobs, etc.).
@@ -129,12 +144,13 @@ class SecretRotationModule extends BaseModule {
 
     // 1. Find credential-shaped strings in tracked code, measure age
     const codeFiles = this._findCodeFiles(projectRoot);
+    const parseIndex = (config && config.parseIndex) || new ParseIndex();
     let totalIssues = 0;
     let scanned = 0;
     const findings = [];
 
     for (const file of codeFiles) {
-      const hits = this._scanForSecrets(file, projectRoot);
+      const hits = this._scanForSecrets(file, projectRoot, parseIndex);
       if (hits.length === 0) continue;
       scanned += 1;
       const mtime = this._lastModifiedMs(file, projectRoot, isGit);
@@ -222,7 +238,7 @@ class SecretRotationModule extends BaseModule {
     });
   }
 
-  _scanForSecrets(file, projectRoot) {
+  _scanForSecrets(file, projectRoot, parseIndex) {
     let content;
     try {
       content = fs.readFileSync(file, 'utf-8');
@@ -230,17 +246,33 @@ class SecretRotationModule extends BaseModule {
       return [];
     }
     const rel = repoRelative(projectRoot, file);
+    const ext = path.extname(file).toLowerCase();
+    const astCtx = JS_EXTS.has(ext) && AST_FOLD_CANDIDATE_RE.test(content)
+      ? extractAstSecretContext(content, rel, parseIndex)
+      : { foldedStrings: [], regexSpans: [] };
+    const inRegex = (idx) => astCtx.regexSpans.some(([s, e]) => idx >= s && idx < e);
     const hits = [];
     for (const { kind, re } of CREDENTIAL_PATTERNS) {
       re.lastIndex = 0;
       let m;
       while ((m = re.exec(content)) !== null) {
+        if (inRegex(m.index)) continue;
         const lineNo = content.slice(0, m.index).split(/\r?\n/).length;
         // De-duplicate: don't flag the same kind at the same line twice
         if (hits.find((h) => h.kind === kind && h.line === lineNo)) continue;
         if (kind === 'jwt' && jwtIsDocExample(m[0], content, lineNo)) continue;
         hits.push({ kind, rel, line: lineNo });
         if (hits.length > 50) return hits; // cap per file
+      }
+      for (const folded of astCtx.foldedStrings) {
+        re.lastIndex = 0;
+        let fm;
+        while ((fm = re.exec(folded.value)) !== null) {
+          if (hits.find((h) => h.kind === kind && h.line === folded.line)) continue;
+          if (kind === 'jwt' && jwtIsDocExample(fm[0], content, folded.line)) continue;
+          hits.push({ kind, rel, line: folded.line });
+          if (hits.length > 50) return hits;
+        }
       }
     }
     return hits;
