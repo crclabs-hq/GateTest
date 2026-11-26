@@ -59,6 +59,19 @@ function loadStripTypeScriptTypes() {
   return _stripTs;
 }
 
+function tryAcornParse(acorn, source, opts) {
+  try {
+    return acorn.parse(source, { ...opts, sourceType: 'module' });
+  } catch (moduleErr) {
+    if (!moduleErr) return null;
+    try {
+      return acorn.parse(source, { ...opts, sourceType: 'script' });
+    } catch (scriptErr) {
+      return scriptErr ? null : null;
+    }
+  }
+}
+
 function parseEstreeWithRanges(filePath, content, parseIndex) {
   const ext = path.extname(String(filePath || '')).toLowerCase();
   if (!JS_TS_EXTS.has(ext)) return { ast: null, tsSf: null, ts: null };
@@ -66,6 +79,15 @@ function parseEstreeWithRanges(filePath, content, parseIndex) {
   // Prefer Acorn for JS (and stripped TS when possible) because Acorn preserves exact
   // character ranges `[start, end]` and `ExportNamedDeclaration` nodes natively.
   const acorn = loadAcorn();
+  const baseOpts = {
+    ecmaVersion: 'latest',
+    locations: true,
+    ranges: true,
+    allowHashBang: true,
+    allowReturnOutsideFunction: true,
+    allowAwaitOutsideFunction: true,
+    allowImportExportEverywhere: true,
+  };
   if (acorn && (ext === '.js' || ext === '.mjs' || ext === '.cjs')) {
     if (parseIndex && typeof parseIndex.parse === 'function') {
       const parsed = parseIndex.parse(filePath, content);
@@ -74,17 +96,7 @@ function parseEstreeWithRanges(filePath, content, parseIndex) {
       }
       return { ast: null, tsSf: null, ts: null };
     }
-    const opts = {
-      ecmaVersion: 'latest',
-      locations: true,
-      ranges: true,
-      allowHashBang: true,
-      allowReturnOutsideFunction: true,
-      allowAwaitOutsideFunction: true,
-      allowImportExportEverywhere: true,
-    };
-    try { return { ast: acorn.parse(content, { ...opts, sourceType: 'module' }), tsSf: null, ts: null }; } catch { /* retry */ }
-    try { return { ast: acorn.parse(content, { ...opts, sourceType: 'script' }), tsSf: null, ts: null }; } catch { return { ast: null, tsSf: null, ts: null }; }
+    return { ast: tryAcornParse(acorn, content, baseOpts), tsSf: null, ts: null };
   }
 
   // TypeScript / TSX / JSX via ParseIndex (or built-in stripTypeScriptTypes fallback).
@@ -101,21 +113,15 @@ function parseEstreeWithRanges(filePath, content, parseIndex) {
   if (acorn && TS_STRIPPABLE_EXTS.has(ext)) {
     const strip = loadStripTypeScriptTypes();
     if (strip) {
+      let stripped = null;
       try {
-        const stripped = strip(content, { mode: 'strip' });
-        const opts = {
-          ecmaVersion: 'latest',
-          locations: true,
-          ranges: true,
-          allowHashBang: true,
-          allowReturnOutsideFunction: true,
-          allowAwaitOutsideFunction: true,
-          allowImportExportEverywhere: true,
-        };
-        try { return { ast: acorn.parse(stripped, { ...opts, sourceType: 'module' }), tsSf: null, ts: null }; } catch { /* retry */ }
-        try { return { ast: acorn.parse(stripped, { ...opts, sourceType: 'script' }), tsSf: null, ts: null }; } catch { /* fall through */ }
-      } catch {
-        // fall through
+        stripped = strip(content, { mode: 'strip' });
+      } catch (stripErr) {
+        stripped = stripErr ? null : null;
+      }
+      if (stripped !== null) {
+        const ast = tryAcornParse(acorn, stripped, baseOpts);
+        if (ast) return { ast, tsSf: null, ts: null };
       }
     }
   }
