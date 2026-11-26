@@ -13,9 +13,10 @@
  *                     or credentialed CORS origin reflection).
  *   - `ADVISORY`    — Unproven static warning with no runtime confirmation.
  *   - `NOT_CHECKED` — Target ownership refused, air-gap prevented external
- *                     check, target unreachable, or zero checks executed.
+ *                     check, target unreachable, redirect blocked, or zero checks executed.
  *
- * Strictly read-only, non-destructive HTTP assertions (GET/HEAD/OPTIONS only).
+ * Strictly read-only, non-destructive HTTP assertions (GET/HEAD/OPTIONS only),
+ * using DNS-pinned sockets with zero redirect following.
  */
 
 const http = require('node:http');
@@ -29,7 +30,7 @@ const VERDICTS = Object.freeze({
   NOT_CHECKED: 'NOT_CHECKED',
 });
 
-function httpProbe(urlObj, method = 'GET', headers = {}, timeoutMs = 4000) {
+function httpProbe(urlObj, method = 'GET', headers = {}, timeoutMs = 4000, pinnedLookup = undefined) {
   return new Promise((resolve) => {
     let settled = false;
     const done = (val) => {
@@ -38,11 +39,18 @@ function httpProbe(urlObj, method = 'GET', headers = {}, timeoutMs = 4000) {
       resolve(val);
     };
     const transport = urlObj.protocol === 'https:' ? https : http;
-    const req = transport.request(urlObj, { method, headers, timeout: timeoutMs }, (res) => {
+    const reqOpts = { method, headers, timeout: timeoutMs };
+    if (typeof pinnedLookup === 'function') reqOpts.lookup = pinnedLookup;
+    const req = transport.request(urlObj, reqOpts, (res) => {
       res.resume();
+      const statusCode = res.statusCode || 0;
+      if (statusCode >= 300 && statusCode < 400) {
+        done({ ok: false, reason: 'redirect_blocked', statusCode, headers: res.headers || {} });
+        return;
+      }
       done({
         ok: true,
-        statusCode: res.statusCode || 0,
+        statusCode,
         headers: res.headers || {},
       });
     });
@@ -55,12 +63,15 @@ function httpProbe(urlObj, method = 'GET', headers = {}, timeoutMs = 4000) {
   });
 }
 
-async function runSingleAssertion(origin, spec, timeoutMs) {
+async function runSingleAssertion(origin, spec, timeoutMs, pinnedLookup) {
   const pathName = spec.path || '/';
   const target = new URL(pathName, origin);
+  if (target.origin !== origin) {
+    return { id: spec.id, kind: spec.kind, path: pathName, state: VERDICTS.NOT_CHECKED, reason: 'cross_origin_path_blocked' };
+  }
 
   if (spec.kind === 'require-auth-fail-closed') {
-    const res = await httpProbe(target, 'GET', {}, timeoutMs);
+    const res = await httpProbe(target, 'GET', {}, timeoutMs, pinnedLookup);
     if (!res.ok) return { id: spec.id, kind: spec.kind, path: pathName, state: VERDICTS.NOT_CHECKED, reason: res.reason };
     const allowed = Array.isArray(spec.expectedStatuses) ? spec.expectedStatuses : [401, 403];
     if (allowed.includes(res.statusCode)) {
@@ -77,7 +88,7 @@ async function runSingleAssertion(origin, spec, timeoutMs) {
   }
 
   if (spec.kind === 'require-security-headers') {
-    const res = await httpProbe(target, 'GET', {}, timeoutMs);
+    const res = await httpProbe(target, 'GET', {}, timeoutMs, pinnedLookup);
     if (!res.ok) return { id: spec.id, kind: spec.kind, path: pathName, state: VERDICTS.NOT_CHECKED, reason: res.reason };
     const required = Array.isArray(spec.headers) ? spec.headers : ['content-security-policy', 'x-content-type-options'];
     const missing = required.filter((h) => !res.headers[h.toLowerCase()]);
@@ -96,7 +107,7 @@ async function runSingleAssertion(origin, spec, timeoutMs) {
   }
 
   if (spec.kind === 'require-cookie-flags') {
-    const res = await httpProbe(target, 'GET', {}, timeoutMs);
+    const res = await httpProbe(target, 'GET', {}, timeoutMs, pinnedLookup);
     if (!res.ok) return { id: spec.id, kind: spec.kind, path: pathName, state: VERDICTS.NOT_CHECKED, reason: res.reason };
     const rawCookies = res.headers['set-cookie'];
     const cookies = Array.isArray(rawCookies) ? rawCookies : (rawCookies ? [rawCookies] : []);
@@ -115,7 +126,7 @@ async function runSingleAssertion(origin, spec, timeoutMs) {
 
   if (spec.kind === 'forbid-cors-origin-reflection') {
     const untrustedOrigin = 'https://untrusted-origin.invalid';
-    const res = await httpProbe(target, 'GET', { Origin: untrustedOrigin }, timeoutMs);
+    const res = await httpProbe(target, 'GET', { Origin: untrustedOrigin }, timeoutMs, pinnedLookup);
     if (!res.ok) return { id: spec.id, kind: spec.kind, path: pathName, state: VERDICTS.NOT_CHECKED, reason: res.reason };
     const acao = String(res.headers['access-control-allow-origin'] || '').trim();
     const acac = String(res.headers['access-control-allow-credentials'] || '').trim().toLowerCase();
@@ -196,7 +207,7 @@ async function verifySandboxCompliance(targetUrl, assertions = [], options = {})
   const results = [];
   for (let idx = 0; idx < assertions.length; idx += 1) {
     const spec = { id: `assertion-${idx + 1}`, ...assertions[idx] };
-    results.push(await runSingleAssertion(ownership.origin, spec, timeoutMs));
+    results.push(await runSingleAssertion(ownership.origin, spec, timeoutMs, ownership.pinnedLookup));
   }
 
   const summary = classifyFourStateVerdict({
