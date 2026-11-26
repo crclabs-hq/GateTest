@@ -143,10 +143,15 @@ describe('admin sign-out ends every identity that grants admin', () => {
     assert.equal(await session.getAdminLoginFromCookiesAsync(cookiesOf(applyCookies(jar, out.setCookies))), null);
   });
 
-  it('customer-only owner (no admin cookie) is also signed out', async () => {
-    const jar = { gatetest_customer: custTok(OWNER, true) };
-    assert.equal(await session.getAdminLoginFromCookiesAsync(cookiesOf(jar)), OWNER, 'control: admitted before');
+  it('email admin session + customer cookie: revokes DB session and clears both cookies; bare customer cookie never had admin', async () => {
+    const bare = { gatetest_customer: custTok(OWNER, true) };
+    assert.equal(await session.getAdminLoginFromCookiesAsync(cookiesOf(bare)), null, 'stateless customer cookie never grants admin');
+    const emailAdminTok = (await session.issueAdminSession(OWNER, 'email')).token;
+    const jar = { gatetest_admin_session: emailAdminTok, gatetest_customer: custTok(OWNER, true) };
+    assert.equal(await session.getAdminLoginFromCookiesAsync(cookiesOf(jar)), OWNER, 'control: revocable email admin session admitted before');
     const out = await authRoute.DELETE(fakeReq({ cookies: jar, headers: SAME }));
+    assert.equal(out.body.revoked, true);
+    assert.equal(await session.getAdminLoginFromCookiesAsync(cookiesOf(jar)), null, 'revoked in DB even if cookie is replayed');
     assert.equal(await session.getAdminLoginFromCookiesAsync(cookiesOf(applyCookies(jar, out.setCookies))), null);
   });
 

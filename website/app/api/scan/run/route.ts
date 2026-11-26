@@ -290,6 +290,18 @@ async function scanRepo(host: "github" | "gluecron", owner: string, repo: string
     // (`partial`, `checked`).
     deadlineMs: deadline,
   }));
+  if (engineMeta && typeof (engineMeta as Record<string, unknown>).engineReason === "string") {
+    const engineError = String((engineMeta as Record<string, unknown>).error || "Scan engine did not complete");
+    return {
+      modules: [],
+      totalIssues: 0,
+      duration: Date.now() - startTime,
+      authSource: auth.source,
+      error: engineError,
+      engine: engineUsed,
+      engineMeta,
+    };
+  }
   if (engineTier && engineUsed !== "cli") {
     console.warn(`[scan/run] ${owner}/${repo} (${shadowTier}): CLI engine unavailable — served in-memory ${modules.length}-module fallback`);
   }
