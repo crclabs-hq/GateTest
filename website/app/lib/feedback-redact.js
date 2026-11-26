@@ -58,6 +58,7 @@ const VENDOR_TOKEN_RES = [
   /\bwhsec_[A-Za-z0-9+/=_-]{6,}/g,                      // webhook signing secret (Stripe; Svix-style base64)
   /\bglpat-[A-Za-z0-9_-]{10,}/g,                        // GitLab personal access token
   /\bnpm_[A-Za-z0-9]{16,}/g,                            // npm token
+  /\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{20,}/g,          // PyPI upload token
   /\bxox[baprs]-[A-Za-z0-9-]{10,}/g,                    // Slack tokens
   /\bgtmcp_[A-Za-z0-9]{20,}\b/g,                        // our own hosted-MCP key
   // JWT: header, payload, and a signature of ANY length (or none: an unsigned token).
