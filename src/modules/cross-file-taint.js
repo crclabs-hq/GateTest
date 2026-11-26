@@ -572,6 +572,7 @@ class CrossFileTaintModule extends BaseModule {
     if (files.length === 0) {
       result.addCheck('cross-file-taint:no-files', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'No JS/TS source files to scan',
       });
       return;
@@ -783,6 +784,7 @@ class CrossFileTaintModule extends BaseModule {
       result.addCheck('cross-file-taint:not-checked', true, {
         severity: 'info',
         notChecked: true,
+        partial: true,
         message: `Taint analysis stopped at its time budget (${Math.round((config._moduleTimeoutMs * BUDGET_SHARE) / 1000)}s of the module's ${Math.round(config._moduleTimeoutMs / 1000)}s): ${notAnalysed} of ${files.length} file(s) not analysed and ${phase2Cut} analysed file(s) not traced across files. Findings below cover only the rest.`,
         notAnalysed,
         notTraced: phase2Cut,
@@ -837,7 +839,10 @@ class CrossFileTaintModule extends BaseModule {
     } catch {
       return data;
     }
-    if (text.length > MAX_FILE_SIZE) return data;
+    const maxBytes = (this._scanLimits && typeof this._scanLimits.maxFileSize === 'number')
+      ? this._scanLimits.maxFileSize
+      : MAX_FILE_SIZE;
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) return data;
 
     // One-time scan for parameterised-ORM imports — when present, downgrade
     // any sql-query sink in this file from error to warning (Drizzle &c.
@@ -1013,7 +1018,9 @@ class CrossFileTaintModule extends BaseModule {
         const destruct = TAINT_DESTRUCT_RE.exec(sinkSafeLine);
         if (destruct && !this._isBoundQueryOutput(destruct[2])) {
           for (const part of destruct[1].split(',')) {
-            const t = part.trim().split(':')[0].trim(); // handle { id: userId }
+            const cleaned = part.trim().replace(/^\.{3}/, '');
+            const colonIdx = cleaned.indexOf(':');
+            const t = (colonIdx >= 0 ? cleaned.slice(colonIdx + 1) : cleaned).split('=')[0].trim(); // handle { id: userId = '0' }
             if (t && /^\w+$/.test(t)) markTainted(t, sinkSafeLine);
           }
         }
@@ -1531,28 +1538,7 @@ class CrossFileTaintModule extends BaseModule {
   }
 
   _collectFiles(root) {
-    const out = [];
-    const walk = (dir) => {
-      let entries;
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const e of entries) {
-        if (EXCLUDE_DIRS.has(e.name)) continue;
-        if (e.name.startsWith('.') && e.name !== '.') continue;
-        const full = path.join(dir, e.name);
-        if (e.isDirectory()) {
-          walk(full);
-        } else if (e.isFile() && JS_EXTS.has(path.extname(e.name).toLowerCase())) {
-          out.push(full);
-        }
-      }
-    };
-    walk(root);
-    // Same size ceiling as BaseModule._collectFiles (one definition).
-    return this._sizeLimits(root).filter(out, root);
+    return super._collectFiles(root, Array.from(JS_EXTS), Array.from(EXCLUDE_DIRS));
   }
 
   _resolve(spec, fromDir, fileSet) {
