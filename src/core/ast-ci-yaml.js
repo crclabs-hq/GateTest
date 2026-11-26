@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Structural YAML AST Parser for CI Workflows (GitHub Actions / Gluecron).
+ * Structural YAML AST Parser for CI Workflows (GitHub Actions / Merjax).
  *
  * Parses top-level `on:` triggers, top-level & job-level `permissions:`
  * (block mappings, inline/multi-line flow mappings, and `read-all`/`write-all`
@@ -360,7 +360,7 @@ function parseBoundedInputs(lines) {
 }
 
 /**
- * Parse a GitHub Actions / Gluecron workflow into a typed structural AST.
+ * Parse a GitHub Actions / Merjax workflow into a typed structural AST.
  */
 function parseWorkflowAst(lines) {
   const triggers = parseTriggers(lines);
