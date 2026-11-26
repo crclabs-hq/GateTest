@@ -46,6 +46,16 @@ function loadTs() {
   return _ts;
 }
 
+let _stripTs;
+function loadStripTs() {
+  if (_stripTs !== undefined) return _stripTs;
+  try {
+    const m = require('module');
+    _stripTs = typeof m.stripTypeScriptTypes === 'function' ? m.stripTypeScriptTypes : null;
+  } catch { _stripTs = null; }
+  return _stripTs;
+}
+
 /** Split specifier into `{ pkg, subpathSymbol }`. `'lodash/merge'` -> `{ pkg: 'lodash', subpathSymbol: 'merge' }`. */
 function parsePackageSpec(spec) {
   if (!spec || spec.startsWith('.') || spec.startsWith('/') || spec.startsWith('node:') || spec.startsWith('#')) return null;
@@ -285,15 +295,30 @@ function buildSymbolReachabilityIndex(projectRoot, options = {}) {
       parsedFiles += 1;
     } else if (TS_EXTS.has(ext)) {
       const ts = options.ts || loadTs();
-      if (!ts) { notCheckedFiles.push({ file: rel, reason: 'parser_unavailable' }); continue; }
-      const kind = ext === '.tsx' ? ts.ScriptKind.TSX : ext === '.jsx' ? ts.ScriptKind.JSX : ts.ScriptKind.TS;
-      const sf = ts.createSourceFile(abs, text, ts.ScriptTarget.Latest, true, kind);
-      if (sf.parseDiagnostics && sf.parseDiagnostics.length > 0) {
-        notCheckedFiles.push({ file: rel, reason: 'parse_error' });
-        continue;
+      if (ts) {
+        const kind = ext === '.tsx' ? ts.ScriptKind.TSX : ext === '.jsx' ? ts.ScriptKind.JSX : ts.ScriptKind.TS;
+        const sf = ts.createSourceFile(abs, text, ts.ScriptTarget.Latest, true, kind);
+        if (sf.parseDiagnostics && sf.parseDiagnostics.length > 0) {
+          notCheckedFiles.push({ file: rel, reason: 'parse_error' });
+          continue;
+        }
+        analyseTypeScriptFile(sf, ts, rel, pkgMap);
+        parsedFiles += 1;
+      } else if (ext === '.ts' || ext === '.mts' || ext === '.cts') {
+        const stripTs = loadStripTs();
+        const acorn = loadAcorn();
+        if (!stripTs || !acorn) { notCheckedFiles.push({ file: rel, reason: 'parser_unavailable' }); continue; }
+        let ast = null;
+        try {
+          const stripped = stripTs(text, { mode: 'strip' });
+          ast = acorn.parse(stripped, { ecmaVersion: 'latest', locations: true, allowHashBang: true, allowReturnOutsideFunction: true, allowImportExportEverywhere: true, sourceType: 'module' });
+        } catch { ast = null; }
+        if (!ast) { notCheckedFiles.push({ file: rel, reason: 'parse_error' }); continue; }
+        analyseEstreeFile(ast, rel, pkgMap);
+        parsedFiles += 1;
+      } else {
+        notCheckedFiles.push({ file: rel, reason: 'parser_unavailable' });
       }
-      analyseTypeScriptFile(sf, ts, rel, pkgMap);
-      parsedFiles += 1;
     }
   }
 
