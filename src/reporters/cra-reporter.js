@@ -18,7 +18,7 @@ const NOT_ASSESSED = Object.freeze([
   'Conformity with the EU Cyber Resilience Act is NOT certified or assessed by this pack; it is supporting evidence only.',
   'Vulnerability-handling process obligations (coordinated disclosure, security updates, reporting duties) are not assessed.',
   'Known-vulnerability data is not included: no offline vulnerability source is used and no network service is called.',
-  'Only the root-level package-lock.json is parsed; other lockfiles and ecosystems are listed under notChecked, not in the SBOM.',
+  'Root-level supported lockfiles (npm, yarn, pnpm, bun, poetry, uv, requirements.txt, Cargo, Go, Ruby, Composer) are parsed; unsupported lockfiles are listed under notChecked.',
 ]);
 
 /** Pure: the pack body (without provenance) for a project root. */
