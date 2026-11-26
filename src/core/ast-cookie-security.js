@@ -27,16 +27,11 @@ const COOKIE_SETTER_RE = /^(?:setCookie|cookie|set)$/;
 const UNKNOWN = Symbol('unknown');
 
 let _acorn;
-let _acornJsx;
 let _stripTs;
 
 function loadAcorn() {
   if (_acorn === undefined) { try { _acorn = require('acorn'); } catch { _acorn = null; } }
   return _acorn;
-}
-function loadAcornJsx() {
-  if (_acornJsx === undefined) { try { _acornJsx = require('acorn-jsx'); } catch { _acornJsx = null; } }
-  return _acornJsx;
 }
 function loadStripTs() {
   if (_stripTs === undefined) {
@@ -48,17 +43,12 @@ function loadStripTs() {
   return _stripTs;
 }
 
-function parseAcorn(code, ext, useJsx) {
+function parseAcorn(code, ext) {
   const acorn = loadAcorn();
   if (!acorn) return { ok: false, reason: 'parser_unavailable' };
-  let parser = acorn;
-  if (useJsx) {
-    const jsx = loadAcornJsx();
-    if (jsx) parser = acorn.Parser.extend(jsx());
-  }
   const opts = { ecmaVersion: 'latest', locations: true, allowHashBang: true, allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true, allowImportExportEverywhere: true };
-  try { return { ok: true, program: parser.parse(code, { ...opts, sourceType: ext === '.cjs' ? 'script' : 'module' }) }; } catch {
-    try { return { ok: true, program: parser.parse(code, { ...opts, sourceType: 'script' }) }; } catch { return { ok: false, reason: 'parse_error' }; }
+  try { return { ok: true, program: acorn.parse(code, { ...opts, sourceType: ext === '.cjs' ? 'script' : 'module' }) }; } catch {
+    try { return { ok: true, program: acorn.parse(code, { ...opts, sourceType: 'script' }) }; } catch { return { ok: false, reason: 'parse_error' }; }
   }
 }
 
@@ -68,22 +58,12 @@ function parseProgram(code, filePath, options = {}) {
     const entry = options.parseIndex.parse(filePath, code);
     if (entry.ok && entry.dialect === 'estree' && entry.ast) return { ok: true, program: entry.ast };
   }
-  if (JS_EXTS.has(ext) || !ext) return parseAcorn(code, ext, false);
-  if (ext === '.jsx') {
-    const r = parseAcorn(code, ext, true);
-    if (r.ok) return r;
-  }
+  if (JS_EXTS.has(ext) || !ext) return parseAcorn(code, ext);
   if (TS_EXTS.has(ext)) {
     if (ext === '.ts' || ext === '.mts' || ext === '.cts') {
       const stripTs = loadStripTs();
       if (stripTs) {
-        try { return parseAcorn(stripTs(code, { mode: 'strip' }), ext, false); } catch { return { ok: false, reason: 'parse_error' }; }
-      }
-    }
-    if (ext === '.tsx') {
-      const stripTs = loadStripTs();
-      if (stripTs) {
-        try { return parseAcorn(stripTs(code, { mode: 'strip' }), ext, true); } catch { /* fall through */ }
+        try { return parseAcorn(stripTs(code, { mode: 'strip' }), ext); } catch { return { ok: false, reason: 'parse_error' }; }
       }
     }
     return { ok: false, reason: 'parser_unavailable' };
