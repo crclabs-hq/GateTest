@@ -12,17 +12,12 @@ const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.jsx']);
 
 let _acorn;
-let _acornJsx;
 let _ts;
 let _stripTs;
 
 function loadAcorn() {
   if (_acorn === undefined) { try { _acorn = require('acorn'); } catch { _acorn = null; } }
   return _acorn;
-}
-function loadAcornJsx() {
-  if (_acornJsx === undefined) { try { _acornJsx = require('acorn-jsx'); } catch { _acornJsx = null; } }
-  return _acornJsx;
 }
 function loadTypeScript() {
   if (_ts === undefined) { try { _ts = require('typescript'); } catch { _ts = null; } }
@@ -124,29 +119,20 @@ function normalizeTs(node, sf, ts) {
   return null;
 }
 
-function parseWithAcorn(code, ext, useJsx) {
+function parseWithAcorn(code, ext) {
   const acorn = loadAcorn();
   if (!acorn) return { ok: false, reason: 'parser_unavailable' };
-  let parser = acorn;
-  if (useJsx) {
-    const jsx = loadAcornJsx();
-    if (jsx) parser = acorn.Parser.extend(jsx());
-  }
   const opts = { ecmaVersion: 'latest', locations: true, allowHashBang: true, allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true, allowImportExportEverywhere: true };
   try {
-    return { ok: true, program: parser.parse(code, { ...opts, sourceType: ext === '.cjs' ? 'script' : 'module' }) };
+    return { ok: true, program: acorn.parse(code, { ...opts, sourceType: ext === '.cjs' ? 'script' : 'module' }) };
   } catch {
-    try { return { ok: true, program: parser.parse(code, { ...opts, sourceType: 'script' }) }; } catch { return { ok: false, reason: 'parse_error' }; }
+    try { return { ok: true, program: acorn.parse(code, { ...opts, sourceType: 'script' }) }; } catch { return { ok: false, reason: 'parse_error' }; }
   }
 }
 
 function parseProgram(code, filePath, options = {}) {
   const ext = path.extname(String(filePath || '')).toLowerCase();
-  if (JS_EXTS.has(ext) || !ext) return parseWithAcorn(code, ext, false);
-  if (ext === '.jsx') {
-    const jsxParsed = parseWithAcorn(code, ext, true);
-    if (jsxParsed.ok) return jsxParsed;
-  }
+  if (JS_EXTS.has(ext) || !ext) return parseWithAcorn(code, ext);
   if (TS_EXTS.has(ext)) {
     const ts = options.ts || loadTypeScript();
     if (ts) {
@@ -158,7 +144,7 @@ function parseProgram(code, filePath, options = {}) {
     if (ext === '.ts' || ext === '.mts' || ext === '.cts') {
       const stripTs = loadStripTs();
       if (stripTs) {
-        try { return parseWithAcorn(stripTs(code, { mode: 'strip' }), ext, false); } catch { return { ok: false, reason: 'parse_error' }; }
+        try { return parseWithAcorn(stripTs(code, { mode: 'strip' }), ext); } catch { return { ok: false, reason: 'parse_error' }; }
       }
     }
     return { ok: false, reason: 'parser_unavailable' };
