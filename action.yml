@@ -208,11 +208,20 @@ runs:
       shell: bash
       env:
         GATETEST_FAIL_ON_WARNING: ${{ inputs.fail-on-warning }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_REPORT_FORMAT: ${{ inputs.report-format }}
+        INPUT_COMPLIANCE: ${{ inputs.compliance }}
+        INPUT_SARIF_UPLOAD: ${{ inputs.sarif-upload }}
+        INPUT_BLOCK: ${{ inputs.block }}
+        INPUT_DIFF_ONLY: ${{ inputs.diff-only }}
+        INPUT_SUITE: ${{ inputs.suite }}
+        EVENT_NAME: ${{ github.event_name }}
+        MQ_BASE: ${{ github.event.merge_group.base_sha }}
       run: |
         set -uo pipefail
-        cd "${{ inputs.working-directory }}"
+        cd "$INPUT_WORKING_DIRECTORY"
 
-        REPORT_FORMAT="${{ inputs.report-format }}"
+        REPORT_FORMAT="$INPUT_REPORT_FORMAT"
         REPORT_DIR=".gatetest/reports"
         REPORT_PATH=""
         EXTRA_FLAGS=""
@@ -226,14 +235,23 @@ runs:
             exit 2
             ;;
         esac
-        if [ "${{ inputs.compliance }}" = "true" ]; then
+        if [ "$INPUT_COMPLIANCE" = "true" ]; then
           EXTRA_FLAGS="$EXTRA_FLAGS --compliance"
         fi
         # The Security-tab upload below reads the SARIF file; --sarif ADDS a
         # format, so the JSON report the counts and grade read is unchanged.
-        if [ "${{ inputs.sarif-upload }}" = "true" ] && [ "$REPORT_FORMAT" != "sarif" ]; then
+        if [ "$INPUT_SARIF_UPLOAD" = "true" ] && [ "$REPORT_FORMAT" != "sarif" ]; then
           EXTRA_FLAGS="$EXTRA_FLAGS --sarif"
         fi
+
+        # Validate suite from env before passing it to the CLI.
+        case "$INPUT_SUITE" in
+          quick|standard|full|nuclear) ;;
+          *)
+            echo "::error title=GateTest::Unknown suite '$INPUT_SUITE' — must be quick / standard / full / nuclear."
+            exit 2
+            ;;
+        esac
 
         # Whether the workflow exits non-zero on a blocking finding.
         #
@@ -246,10 +264,11 @@ runs:
         # that made the gate unable to fail. A quality gate that cannot say
         # no is a linter with better marketing.
         #
-        # So: enforcing by default, with the day-1 problem handled below by
-        # --pr on pull requests and a committed baseline on full-repo runs.
+        # So: enforcing by default, with the day-1 problem handled by
+        # --pr on pull requests and an explicitly committed .gatetest/baseline.json
+        # on full-repo runs.
         BLOCK_FLAG=""
-        if [ "${{ inputs.block }}" = "false" ]; then
+        if [ "$INPUT_BLOCK" = "false" ]; then
           BLOCK_FLAG="--report-only"
           echo "::warning title=GateTest is not enforcing::block:false runs the gate in report-only mode — findings are reported but the build can never fail. Remove block:false to let the gate enforce."
         else
@@ -264,7 +283,7 @@ runs:
         # usually shallow); if the fetch or diff fails, the engine itself
         # falls back to a full scan rather than erroring.
         DIFF_FLAG=""
-        if [ "${{ inputs.diff-only }}" = "true" ] && { [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ github.event_name }}" = "pull_request_target" ]; }; then
+        if [ "$INPUT_DIFF_ONLY" = "true" ] && { [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "pull_request_target" ]; }; then
           if [ -n "${GITHUB_BASE_REF:-}" ]; then
             if ! git fetch --no-tags --depth=1 origin "$GITHUB_BASE_REF"; then
               echo "::warning::could not fetch origin/$GITHUB_BASE_REF — the engine will fall back to a full-repo scan"
@@ -278,9 +297,8 @@ runs:
         # GITHUB_BASE_REF is empty there. Fetch that commit so the engine can
         # diff against it (src/core/diff-base.js reads the payload); if the
         # fetch fails the engine falls through to origin/<base_ref>.
-        if [ "${{ inputs.diff-only }}" = "true" ] && [ "${{ github.event_name }}" = "merge_group" ]; then
-          MQ_BASE="${{ github.event.merge_group.base_sha }}"
-          if [ -n "$MQ_BASE" ]; then
+        if [ "$INPUT_DIFF_ONLY" = "true" ] && [ "$EVENT_NAME" = "merge_group" ]; then
+          if [ -n "${MQ_BASE:-}" ]; then
             if ! git fetch --no-tags --depth=1 origin "$MQ_BASE"; then
               echo "::warning::could not fetch merge-queue base $MQ_BASE — the engine will fall back to origin/<base_ref>"
             fi
@@ -289,24 +307,19 @@ runs:
           echo "Merge-queue mode: scanning only files this group changes vs its base ${MQ_BASE:-<unknown>}."
         fi
 
-        # A full-repo scan is the one shape that can dump years of backlog on
-        # a team the first time it runs. When we are enforcing and NOT
-        # diff-scoped, grandfather what is already there: the first run
-        # snapshots .gatetest/baseline.json and passes, every run after it
-        # fails on NEW findings only.
-        #
-        # Measured on colinhacks/zod: 50 blocking before, 554 grandfathered,
-        # 0 blocking after — and a planted command injection plus a hardcoded
-        # live key still exited 1.
-        BASELINE_FLAG=""
-        if [ -z "$DIFF_FLAG" ] && [ "${{ inputs.block }}" != "false" ] && [ ! -f "$(pwd)/.gatetest/baseline.json" ]; then
-          BASELINE_FLAG="--baseline"
-          echo "::notice title=GateTest baseline created::No .gatetest/baseline.json found, so this full-repo run snapshots the findings already present and passes. Commit that file — from then on the gate fails on new findings only."
+        # Never silently pass --baseline on ephemeral CI checkouts: without a
+        # committed .gatetest/baseline.json, auto-baselining would snapshot all
+        # findings and exit 0 on every push forever. If a team wants to
+        # grandfather existing debt on full-repo scans, commit .gatetest/baseline.json
+        # locally via `npx gatetest --baseline`; when present, the engine loads it automatically.
+        if [ -z "$DIFF_FLAG" ] && [ "$INPUT_BLOCK" != "false" ] && [ ! -f "$(pwd)/.gatetest/baseline.json" ]; then
+          echo "::notice title=GateTest full-repo enforcing::Running full-repo scan in enforcing mode. To grandfather pre-existing findings, run 'npx @gatetest/cli --baseline' locally and commit .gatetest/baseline.json."
         fi
 
         # Run the gate, capture stdout for parsing.
+        # (inputs.suite is validated above via INPUT_SUITE; kept quoted via env below.)
         set +e
-        OUTPUT=$(${GATETEST_BIN} --suite "${{ inputs.suite }}" $EXTRA_FLAGS $BLOCK_FLAG $DIFF_FLAG $BASELINE_FLAG --project "$(pwd)" 2>&1)
+        OUTPUT=$(${GATETEST_BIN} --suite "$INPUT_SUITE" $EXTRA_FLAGS $BLOCK_FLAG $DIFF_FLAG --project "$(pwd)" 2>&1)
         EXIT_CODE=$?
         set -e
         echo "$OUTPUT"
@@ -357,9 +370,9 @@ runs:
         # Surface the verdict in the Actions UI even when the customer
         # uses an exotic theme that hides red exit codes in the log.
         if [ "$GATE_STATUS" = "blocked" ]; then
-          echo "::warning title=GateTest gate blocked::$ERR_COUNT error(s), $WARN_COUNT warning(s). Suite=${{ inputs.suite }}."
+          echo "::warning title=GateTest gate blocked::$ERR_COUNT error(s), $WARN_COUNT warning(s). Suite=$INPUT_SUITE."
         else
-          echo "::notice title=GateTest gate passed::$ERR_COUNT error(s), $WARN_COUNT warning(s). Suite=${{ inputs.suite }}."
+          echo "::notice title=GateTest gate passed::$ERR_COUNT error(s), $WARN_COUNT warning(s). Suite=$INPUT_SUITE."
         fi
 
         # Defer the failure to the final step so auto-fix can run first

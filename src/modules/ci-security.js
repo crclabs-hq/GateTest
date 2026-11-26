@@ -468,8 +468,29 @@ class CiSecurityModule extends BaseModule {
       // labels, comments, and the upload-sarif step that references the
       // gate's output path).
       if (/^\s*continue-on-error\s*:\s*true\b/i.test(line)) {
-        const lookback = lines.slice(Math.max(0, i - 4), i).join('\n');
-        if (/\brun\s*:.*gatetest/i.test(lookback)) {
+        // Inspect the whole surrounding step (both BEFORE and AFTER `continue-on-error: true`),
+        // stopping at the previous/next YAML step boundary (`- `) so key order cannot bypass it.
+        const curIndent = (line.match(/^(\s*)/) || ['', ''])[1].length;
+        let stepStart = i;
+        for (let b = i - 1; b >= Math.max(0, i - 15); b -= 1) {
+          const bl = lines[b];
+          if (!bl.trim()) continue;
+          const bi = (bl.match(/^(\s*)/) || ['', ''])[1].length;
+          if (/^\s*-\s/.test(bl) && bi <= curIndent) { stepStart = b; break; }
+          if (bi < curIndent) break;
+          stepStart = b;
+        }
+        let stepEnd = i;
+        for (let f = i + 1; f < Math.min(lines.length, i + 15); f += 1) {
+          const fl = lines[f];
+          if (!fl.trim()) { stepEnd = f; continue; }
+          const fi = (fl.match(/^(\s*)/) || ['', ''])[1].length;
+          if (/^\s*-\s/.test(fl) && fi <= curIndent) break;
+          if (fi < curIndent) break;
+          stepEnd = f;
+        }
+        const stepSlice = lines.slice(stepStart, stepEnd + 1).join('\n');
+        if (/\brun\s*:[^\n]*gatetest/i.test(stepSlice) || /\brun\s*:\s*[|>][\s\S]{0,400}\bgatetest\b/i.test(stepSlice) || /\buses\s*:[^\n]*gatetest/i.test(stepSlice)) {
           issues += this._flag(result, `ci-security:soft-fail-gate:${rel}:${i + 1}`, {
             severity: 'error',
             file: rel,
@@ -648,8 +669,11 @@ class CiSecurityModule extends BaseModule {
       // redirected / piped never reaches stdout.
       const echoed = /\becho\b(.*)$/.exec(l);
       const captured = echoed && (/(?:[<$]\(|`)\s*$/.test(l.slice(0, echoed.index)) || this._groupRedirected(block, k));
+      // Piping a secret to a stdout-printing encoder (base64, xxd, rev, tr, cat, sed, awk, od, hexdump, tee)
+      // defeats CI log masking and leaks the secret to logs.
+      const pipesToStdoutEncoder = echoed && /\|\s*(?:base64|xxd|od|hexdump|rev|tr|cat|sed|awk|tee|cut|fold)\b/.test(echoed[1]);
       const secretEnv = echoed && !captured && echoesCredentialVar(echoed[1])
-        && !/\|/.test(echoed[1]) && !REDIRECTED_TO_FILE_RE.test(echoed[1]);
+        && (!/\|/.test(echoed[1]) || pipesToStdoutEncoder) && !REDIRECTED_TO_FILE_RE.test(echoed[1]);
       const toFile = echoed && REDIRECTED_TO_FILE_RE.test(echoed[1]);
       if ((/\becho\b.*\$\{\{\s*secrets\./.test(l) && !toFile) || secretEnv) {
         issues += this._flag(result, `ci-security:secret-echo:${rel}:${lineNo}`, {
@@ -683,10 +707,21 @@ class CiSecurityModule extends BaseModule {
       // through (#418's control pair, 2026-09-02).
       // `inputs.*` (workflow_dispatch / workflow_call) is the same free text as
       // `github.event.inputs.*`; it is reduced to the leaf name the same way.
-      const leaves = [...l.matchAll(/\$\{\{\s*(?:github\.event\.|(?=inputs\.))([\w.]+)/g)].map((m) => m[1])
-        .filter((leaf) => !(leaf.startsWith('inputs.') && bounded.has(leaf.slice(7))));
+      // Inspect inside EVERY `${{ ... }}` expression on the line (including function
+      // wrappers like `${{ format('{0}', github.event.issue.title) }}` or `toJSON(...)`).
+      const exprs = [...l.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].map((m) => m[1]);
+      const leaves = [];
+      let hasHeadRef = false;
+      for (const expr of exprs) {
+        if (/\bgithub\.head_ref\b/.test(expr)) hasHeadRef = true;
+        for (const m of expr.matchAll(/\b(?:github\.event\.|(?=inputs\.))([\w.]+)/g)) {
+          const leaf = m[1];
+          if (leaf.startsWith('inputs.') && bounded.has(leaf.slice(7))) continue;
+          leaves.push(leaf);
+        }
+      }
       const unsafe = leaves.some((leaf) => !/(?:^|\.)(?:sha|number|id|node_id|run_number|run_id)$/.test(leaf));
-      if (unsafe || /\$\{\{\s*github\.head_ref\s*\}\}/.test(l)) {
+      if (unsafe || hasHeadRef) {
         return { how: 'interpolated into a shell script', fix: 'Assign to an env var via `env:` with ${{ github.event.* }} and reference it as $VAR in the shell. GitHub Actions expansion into a shell is unsafe.' };
       }
     } else if (host.template && host.template.test(l)) {

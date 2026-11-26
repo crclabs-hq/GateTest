@@ -506,7 +506,7 @@ describe('ComplianceReporter — the evidence pack is signed and verifiable (the
     assert.deepStrictEqual(report.frameworks.owasp.controls['A10:2021'].modules.ran, ['ssrf']);
     assert.ok(Array.isArray(report.results), 'the raw results ride along for the digest');
     assert.strictEqual(report.signature.keyId.length > 0, true);
-    assert.deepStrictEqual(verifyReport(report, KEY), { ok: true, reason: 'signature and findings digest verified' });
+    assert.deepStrictEqual(verifyReport(report, KEY), { ok: true, reason: 'signature, findings digest and evidence-pack claims verified (gatetest, frameworks, totals, attribution)' });
 
     report.results[0].checks[0].message = 'edited after the fact';
     assert.strictEqual(verifyReport(report, KEY).ok, false, 'an edited finding must fail verification');
