@@ -131,6 +131,13 @@ const { resolveStackTrace } = require('../src/core/source-map-resolver.js');
 const { blameLine, blameRange, showCommit, findLikelyRegressionCommit } = require('../src/core/regression-bisector.js');
 const { resolveModelChoice, allowedModelIds, ALLOWED_FIX_MODELS, CHEAP_MODEL } = require('../src/core/engine-models.js');
 const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require('../src/core/anthropic-config');
+const {
+  dispatchSovereignTool,
+  handleSovereignAibom,
+  handleSovereignPhpAudit,
+  handleSovereignIdeAudit,
+  handleSovereignCiTemplate,
+} = require('../src/core/mcp-sovereign-tools.js');
 
 // Every value a user may pass as `model` — exact ids plus their aliases. Built
 // from the engine-models allow-list so the schema enum can never drift.
@@ -886,6 +893,49 @@ const TOOLS = [
         followRedirects: { type: 'boolean', description: 'Follow 3xx redirects (default true, max 5)' },
       },
       required: ['url'],
+    },
+  },
+  {
+    name: 'sovereign_aibom',
+    description: 'Generate an offline CycloneDX 1.6 AI Bill of Materials (AIBOM) for a local repository directory — AI SDKs, MCP server configs, instruction-file SHA-256 digests, and static model references. Zero network egress.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: { type: 'string', description: 'Absolute path to the local repository directory (default: current directory)' },
+      },
+    },
+  },
+  {
+    name: 'sovereign_php_audit',
+    description: 'Run the offline zero-dependency PHP/WordPress AST/CFG security prover on a PHP file or source snippet (wpdb SQLi taint, unauthenticated AJAX mutations, open REST permission callbacks).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        filePath: { type: 'string', description: 'Path to a local PHP file to audit' },
+        source: { type: 'string', description: 'Raw PHP source snippet to audit directly' },
+      },
+    },
+  },
+  {
+    name: 'sovereign_ide_audit',
+    description: 'Statically audit an unpacked IDE extension folder for supply-chain trojans (malicious install hooks, obfuscated runtime execution, credential exfiltration shapes, and typosquatting). Offline, never executes code.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: { type: 'string', description: 'Absolute path to the unpacked IDE extension directory' },
+      },
+      required: ['dir'],
+    },
+  },
+  {
+    name: 'sovereign_ci_template',
+    description: 'Return a SHA-pinned, fail-closed, zero-egress sovereign verification CI template and canonical install path for GitHub Actions, GitLab CI, or Forgejo/Gitea Actions.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        vcs: { type: 'string', enum: ['github-actions', 'gitlab', 'forgejo'], description: 'Target VCS CI platform' },
+      },
+      required: ['vcs'],
     },
   },
 ];
@@ -2672,6 +2722,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'stream_logs':            _result = await handleStreamLogs(args); break;
       case 'query_db':               _result = await handleQueryDb(args); break;
       case 'http_request':           _result = await handleHttpRequest(args); break;
+      case 'sovereign_aibom':
+      case 'sovereign_php_audit':
+      case 'sovereign_ide_audit':
+      case 'sovereign_ci_template':  _result = dispatchSovereignTool(name, args); break;
       default:
         _result = { content: [{ type: 'text', text: `Unknown tool: ${name}` }], isError: true };
     }
@@ -2800,6 +2854,10 @@ export {
   handleHttpRequest,
   handleResolveStackTrace,
   handleBlameRegression,
+  handleSovereignAibom,
+  handleSovereignPhpAudit,
+  handleSovereignIdeAudit,
+  handleSovereignCiTemplate,
   normalizeRelPath,
   pathsTailMatch,
   collectFlaggedChecks,

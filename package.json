@@ -8,6 +8,8 @@
     "gatetest": "bin/gatetest.js",
     "cli": "bin/gatetest.js",
     "gatetest-mcp": "bin/gatetest-mcp.mjs",
+    "gatetest-lsp": "bin/gatetest-lsp.js",
+    "gatetest-sovereign": "bin/gatetest-sovereign.js",
     "gatetest-reliability": "bin/gatetest-reliability.js",
     "gatetest-agent-hooks": "plugins/adapters/install.js"
   },
@@ -15,6 +17,9 @@
     "bin/",
     "src/",
     "lib/",
+    "integrations/github-actions/sovereign-gate.yml",
+    "integrations/gitlab/sovereign-gate.gitlab-ci.yml",
+    "integrations/forgejo/sovereign-gate.yml",
     "plugins/claude-code/",
     "plugins/adapters/",
     "scripts/ai-ci-fixer.js",

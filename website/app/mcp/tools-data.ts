@@ -41,6 +41,10 @@ export const ALL_TOOLS = [
   { name: "scan_repo", paid: false, desc: "Scan any public git repo via the hosted API" },
   { name: "resolve_stack_trace", paid: false, desc: "Production errors: minified/bundled stack trace → original file:line via source maps" },
   { name: "blame_regression", paid: false, desc: "Production errors: which git commit introduced this line — read-only, ranks candidates across a stack trace" },
+  { name: "sovereign_aibom", paid: false, desc: "Offline CycloneDX 1.6 AI Bill of Materials (AIBOM) inventory for a local repository" },
+  { name: "sovereign_php_audit", paid: false, desc: "Offline PHP/WordPress AST/CFG security audit for SQLi, unauth AJAX, and open REST callbacks" },
+  { name: "sovereign_ide_audit", paid: false, desc: "Offline static provenance and supply-chain malware audit for unpacked IDE extensions" },
+  { name: "sovereign_ci_template", paid: false, desc: "SHA-pinned, zero-egress sovereign verification CI templates for GitHub Actions, GitLab, and Forgejo" },
 ];
 
 // Distinct tool count — scan_local appears twice above (quick = free,
