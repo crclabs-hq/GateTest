@@ -87,6 +87,7 @@ describe('Architectural Ratchet — No New Regex-Based Security Modules', () => 
       'secret-rotation.js',
       'secrets.js',
       'security.js',
+      'sql-migrations.js',
       'ssrf.js',
       'terraform.js',
       'tls-security.js',
