@@ -95,11 +95,15 @@ function hasGitSegment(relPath) {
   return String(relPath).split(/[\\/]+/).some((segment) => segment.toLowerCase() === '.git');
 }
 
-function writeFilesToWorkspace(workspaceRoot, fileContents) {
+function writeFilesToWorkspace(workspaceRoot, fileContents, maxBytes = MAX_WORKSPACE_BYTES) {
   let bytesWritten = 0;
   let filesWritten = 0;
   let filesSkipped = 0;
-  for (const { path: relPath, content } of fileContents) {
+  let workspaceTruncated = false;
+  let droppedByCap = 0;
+  const droppedPaths = [];
+  for (let idx = 0; idx < fileContents.length; idx += 1) {
+    const { path: relPath, content } = fileContents[idx];
     if (typeof relPath !== 'string' || typeof content !== 'string') {
       filesSkipped += 1;
       continue;
@@ -116,8 +120,19 @@ function writeFilesToWorkspace(workspaceRoot, fileContents) {
     }
     const fullPath = path.resolve(workspaceRoot, relPath);
     const bytes = Buffer.byteLength(content);
-    if (bytesWritten + bytes > MAX_WORKSPACE_BYTES) {
-      console.warn(`[cli-engine-runner] hit workspace size cap at ${filesWritten} files / ${bytesWritten} bytes`);
+    if (bytesWritten + bytes > maxBytes) {
+      if (!workspaceTruncated) {
+        console.warn(`[cli-engine-runner] hit workspace size cap at ${filesWritten} files / ${bytesWritten} bytes`);
+      }
+      workspaceTruncated = true;
+      for (let j = idx; j < fileContents.length; j += 1) {
+        const dropped = fileContents[j];
+        filesSkipped += 1;
+        droppedByCap += 1;
+        if (dropped && typeof dropped.path === 'string' && droppedPaths.length < 50) {
+          droppedPaths.push(dropped.path);
+        }
+      }
       break;
     }
     try {
@@ -130,7 +145,7 @@ function writeFilesToWorkspace(workspaceRoot, fileContents) {
       filesSkipped += 1;
     }
   }
-  return { filesWritten, filesSkipped, bytesWritten };
+  return { filesWritten, filesSkipped, bytesWritten, workspaceTruncated, droppedByCap, droppedPaths };
 }
 
 /**
@@ -538,13 +553,16 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     requested = checked.modules;
   }
   const started = Date.now();
-  const treeCoverage = normaliseCoverage(coverage);
+  let treeCoverage = normaliseCoverage(coverage);
   const parent = workspaceParent || os.tmpdir();
   const workspaceRoot = prepared ? prepared.root : fs.mkdtempSync(path.join(parent, 'gatetest-scan-'));
 
   try {
     // Materialise files.
     const writeStats = prepared ? prepared.writeStats : writeFilesToWorkspace(workspaceRoot, fileContents);
+    if (writeStats && writeStats.workspaceTruncated) {
+      treeCoverage = { ...(treeCoverage || {}), truncated: true, read: writeStats.filesWritten, total: fileContents.length };
+    }
     if (writeStats.filesWritten === 0) {
       return {
         modules: [],
@@ -708,6 +726,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         filesWritten: writeStats.filesWritten,
         filesSkipped: writeStats.filesSkipped,
         workspaceBytes: writeStats.bytesWritten,
+        ...(writeStats.workspaceTruncated ? { workspaceTruncated: true, droppedByCap: writeStats.droppedByCap, droppedPaths: writeStats.droppedPaths } : {}),
         gateStatus: summary.gateStatus,
         // ADR-020: non-null only for a diff-scoped run; every surface prints its sentence.
         ...(diffScopeMeta ? { diffScope: diffScopeMeta } : {}),
