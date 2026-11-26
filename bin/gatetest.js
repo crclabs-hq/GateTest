@@ -273,6 +273,10 @@ const HELP = `
                        labelled, until the grace date. Hosted scans enforce
                        by default; or set gate.enforceStanding, or
                        GATETEST_ENFORCE_STANDING=1 (=0 forces it off).
+    --sovereign        Sovereign appliance mode: activates strict rule-standing
+                       enforcement (zero unproven rules may block), air-gapped
+                       offline mode (--offline), and telemetry suppression in
+                       a single flag.
     --baseline         Snapshot every CURRENT finding into
                        .gatetest/baseline.json ("clean as you code").
                        Commit the file; later runs only fail on NEW
@@ -1028,6 +1032,8 @@ async function main() {
     ...(args.modelVerdictsBlock === true ? { modelVerdictsBlock: true } : {}),
     // ADR-021 Stage 1 — the flag wins; config key / env are read in the runner.
     ...(args.enforceStanding === true ? { enforceStanding: true } : {}),
+    // Sovereign appliance posture — strict standing (zero unproven blocking).
+    ...(args.sovereign === true ? { sovereign: true } : {}),
     ...(args.baseline ? { captureBaseline: true } : {}),
     ...(incrementalSince ? { incrementalSince } : {}),
     ...(typeof args.confidenceThreshold === 'number'

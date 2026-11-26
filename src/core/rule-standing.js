@@ -255,7 +255,7 @@ function hasEnoughEvidence(stamp) {
 function standingDecision(stamp, opts = {}) {
   if (!opts.enforce || !stamp) return { effect: 'unchanged', label: null };
   if (stamp.state === 'proven') return { effect: 'block', label: null };
-  if (!hasEnoughEvidence(stamp) && graceActive(opts.now)) {
+  if (!opts.noGrace && !hasEnoughEvidence(stamp) && graceActive(opts.now)) {
     const until = graceEnd();
     return { effect: 'block', grace: true, until, label: `unproven — blocking under grace until ${until}` };
   }

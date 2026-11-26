@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 1,
+  "commitSha": "574e849ded89c3d575b5b09d1c5c7835ac884848",
+  "generatedAt": "2026-11-26T22:05:15.305Z",
+  "moduleAccounting": {
+    "status": "checked",
+    "totalFiles": 165,
+    "registeredCount": 125,
+    "helperCount": 40,
+    "counts": {
+      "astCfgSecurityProver": 15,
+      "legacyRatchetTracked": 1,
+      "deterministicStructural": 109,
+      "helperModule": 40,
+      "unclassifiedRegexSecurity": 0
+    },
+    "astCfgSecurityProvers": [
+      "ai-hallucination.js",
+      "auth-bypass.js",
+      "ci-security.js",
+      "cookie-security.js",
+      "cross-file-taint.js",
+      "dockerfile.js",
+      "prompt-safety.js",
+      "redos.js",
+      "secret-rotation.js",
+      "secrets.js",
+      "security.js",
+      "sql-migrations.js",
+      "ssrf.js",
+      "terraform.js",
+      "tls-security.js"
+    ],
+    "legacyRatchetTracked": [
+      "bash-safety.js"
+    ],
+    "unclassifiedRegexSecurity": []
+  },
+  "corpusId": "estate-a-2026-11-21",
+  "ledgerCounts": {
+    "proven": 0,
+    "warning": 55,
+    "unproven": 86,
+    "total": 141
+  },
+  "estateABaselineBefore": {
+    "totalJudged": 404,
+    "blocking": 404,
+    "downgraded": 0,
+    "downgradedToWarning": 0,
+    "downgradedToNotChecked": 0,
+    "blockingUnderGrace": 0,
+    "blockingBreakdown": {
+      "real": 24,
+      "acceptable": 237,
+      "falsePositive": 143,
+      "unsure": 0
+    },
+    "nonActionableBlocking": 380,
+    "nonActionableRate": 0.9406,
+    "falsePositiveRate": 0.354
+  },
+  "estateAStage1Grace": {
+    "totalJudged": 404,
+    "blocking": 351,
+    "downgraded": 53,
+    "downgradedToWarning": 0,
+    "downgradedToNotChecked": 53,
+    "blockingUnderGrace": 351,
+    "blockingBreakdown": {
+      "real": 24,
+      "acceptable": 185,
+      "falsePositive": 142,
+      "unsure": 0
+    },
+    "nonActionableBlocking": 327,
+    "nonActionableRate": 0.9316,
+    "falsePositiveRate": 0.4046
+  },
+  "estateASovereignAfter": {
+    "totalJudged": 404,
+    "blocking": 0,
+    "downgraded": 404,
+    "downgradedToWarning": 16,
+    "downgradedToNotChecked": 388,
+    "blockingUnderGrace": 0,
+    "blockingBreakdown": {
+      "real": 0,
+      "acceptable": 0,
+      "falsePositive": 0,
+      "unsure": 0
+    },
+    "nonActionableBlocking": 0,
+    "nonActionableRate": 0,
+    "falsePositiveRate": 0
+  },
+  "nonActionableRateBefore": 0.9406,
+  "nonActionableRateAfter": 0,
+  "falsePositiveRateBefore": 0.354,
+  "falsePositiveRateAfter": 0,
+  "meetsSovereignCeiling": true
+}
