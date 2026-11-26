@@ -117,4 +117,149 @@ function acme_plugin_init() {
     assert.ok(tokens.length > 10000);
     assert.ok(elapsedMs < 500, `expected linear tokenization under 500ms, took ${elapsedMs}ms`);
   });
+
+  it('heredoc: catches tainted variable interpolation (including PHP 7.3+ indented closing labels) and stays quiet when sanitized', () => {
+    const vulnHeredoc = `<?php
+function fetch_by_heredoc() {
+  global $wpdb;
+  $user_id = $_GET['id'];
+  $sql = <<<SQL
+    SELECT * FROM wp_users WHERE id = $user_id
+  SQL;
+  $wpdb->query($sql);
+
+  $wpdb->get_results(<<<"QUERY"
+    SELECT * FROM wp_orders WHERE tag = '{$_POST['tag']}'
+    QUERY);
+}
+`;
+    const vulnRes = analyzePhpWordPress(vulnHeredoc, 'heredoc-vuln.php');
+    assert.strictEqual(vulnRes.ok, false);
+    const sqli = vulnRes.findings.filter((f) => f.rule === 'wp-php:wpdb-sqli');
+    assert.strictEqual(sqli.length, 2, `expected 2 heredoc SQLi hits, got ${JSON.stringify(vulnRes.findings)}`);
+
+    const safeHeredoc = `<?php
+function fetch_by_heredoc_safe() {
+  global $wpdb;
+  $user_id = absint($_GET['id']);
+  $sql = <<<SQL
+    SELECT * FROM wp_users WHERE id = $user_id AND literal = \\$raw_ignored
+  SQL;
+  $wpdb->query($sql);
+
+  $prepared = $wpdb->prepare(<<<"QUERY"
+    SELECT * FROM wp_orders WHERE tag = %s
+    QUERY, $_POST['tag']);
+  $wpdb->get_results($prepared);
+}
+`;
+    const safeRes = analyzePhpWordPress(safeHeredoc, 'heredoc-safe.php');
+    assert.strictEqual(safeRes.ok, true, `unexpected findings: ${JSON.stringify(safeRes.findings)}`);
+  });
+
+  it('nowdoc: produces zero false positives on literal PHP code inside nowdocs and resumes lexing cleanly after closing label', () => {
+    const safeNowdoc = `<?php
+function render_docs_example() {
+  $snippet = <<<'EOD'
+    // Example vulnerable code inside documentation nowdoc — must NOT be tokenized as PHP!
+    $wpdb->query("SELECT * FROM wp_users WHERE id = " . $_GET['id']);
+    add_action('wp_ajax_nopriv_wipe', function () {
+      update_option('site_url', $_POST['url']);
+    });
+    EOD_NOT_CLOSING
+    ?> still inside nowdoc
+  EOD;
+  return $snippet;
+}
+`;
+    const toks = tokenizePhp(safeNowdoc);
+    const strTok = toks.find((t) => t.type === 'string' && t.value.includes('wp_ajax_nopriv_wipe'));
+    assert.ok(strTok, 'expected nowdoc body to be emitted as a single string token');
+    assert.deepStrictEqual(strTok.interpolatedVars, []);
+    assert.ok(strTok.value.includes('?> still inside nowdoc'));
+
+    const safeRes = analyzePhpWordPress(safeNowdoc, 'nowdoc-safe.php');
+    assert.strictEqual(safeRes.ok, true, `unexpected findings: ${JSON.stringify(safeRes.findings)}`);
+
+    // Positive control: vulnerable query right after a CRLF nowdoc is still caught
+    const vulnAfterNowdoc = '<?php\r\n'
+      + '$doc = <<<\'EOD\'\r\n'
+      + '$wpdb->query("SELECT * FROM wp_users WHERE id = " . $_GET[\'id\']);\r\n'
+      + 'EOD;\r\n'
+      + '$real_id = $_GET[\'real_id\'];\r\n'
+      + '$wpdb->query("SELECT * FROM wp_users WHERE id = $real_id");\r\n';
+    const vulnRes = analyzePhpWordPress(vulnAfterNowdoc, 'nowdoc-then-vuln.php');
+    assert.strictEqual(vulnRes.ok, false);
+    const sqli = vulnRes.findings.filter((f) => f.rule === 'wp-php:wpdb-sqli');
+    assert.strictEqual(sqli.length, 1, `expected exactly 1 SQLi hit after nowdoc, got ${JSON.stringify(vulnRes.findings)}`);
+  });
+
+  it('PHP 8.4: handles asymmetric visibility and property hooks accurately for vulnerable and safe classes', () => {
+    const vulnPhp84 = `<?php
+#[\\AllowDynamicProperties]
+class OrderRepository {
+  public private(set) string $table = 'wp_orders';
+  public protected(set) string $latestLookup {
+    get {
+      global $wpdb;
+      $id = $_GET['order_id'];
+      return (string) $wpdb->get_var("SELECT status FROM {$this->table} WHERE id = $id");
+    }
+    set(string $value) {
+      $this->latestLookup = trim($value);
+    }
+  }
+}
+`;
+    const vulnRes = analyzePhpWordPress(vulnPhp84, 'php84-vuln.php');
+    assert.strictEqual(vulnRes.ok, false);
+    assert.ok(vulnRes.findings.some((f) => f.rule === 'wp-php:wpdb-sqli'));
+
+    const safePhp84 = `<?php
+class SafeOrderRepository {
+  public private(set) string $table = 'wp_orders';
+  public protected(set) string $latestLookup {
+    get {
+      global $wpdb;
+      $id = absint($_GET['order_id']);
+      return (string) $wpdb->get_var($wpdb->prepare("SELECT status FROM wp_orders WHERE id = %d", $id));
+    }
+    set(string $value) => $this->latestLookup = sanitize_key($value);
+  }
+}
+`;
+    const safeRes = analyzePhpWordPress(safePhp84, 'php84-safe.php');
+    assert.strictEqual(safeRes.ok, true, `unexpected findings: ${JSON.stringify(safeRes.findings)}`);
+  });
+
+  it('mixed HTML: ignores PHP-looking text in HTML/XML sections while catching SQLi in PHP blocks', () => {
+    const safeHtml = `<?xml version="1.0" encoding="UTF-8"?>
+<div class="docs">
+  <pre>$wpdb->query("SELECT * FROM wp_users WHERE id = " . $_GET['id']);</pre>
+  <h1><?= esc_html($heading) ?></h1>
+</div>
+<?php
+$id = intval($_GET['id']);
+$wpdb->get_row($wpdb->prepare("SELECT * FROM wp_posts WHERE ID = %d", $id));
+?>
+<footer>$wpdb->query($_POST['raw']);</footer>
+`;
+    const safeRes = analyzePhpWordPress(safeHtml, 'template-safe.php');
+    assert.strictEqual(safeRes.ok, true, `unexpected findings: ${JSON.stringify(safeRes.findings)}`);
+
+    const vulnHtml = `<!doctype html>
+<html><body>
+  <p>Static HTML before PHP</p>
+  <?= esc_html($title) ?>
+  <?php
+    global $wpdb;
+    $slug = $_POST['slug'];
+    $wpdb->query("DELETE FROM wp_posts WHERE post_name = '$slug'");
+  ?>
+</body></html>
+`;
+    const vulnRes = analyzePhpWordPress(vulnHtml, 'template-vuln.php');
+    assert.strictEqual(vulnRes.ok, false);
+    assert.ok(vulnRes.findings.some((f) => f.rule === 'wp-php:wpdb-sqli'));
+  });
 });

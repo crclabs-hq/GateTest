@@ -8,9 +8,13 @@
 
 ## THE PRIME DIRECTIVE
 
-**GateTest kills SonarQube. GateTest kills Snyk. GateTest kills every fragmented QA tool.** Teams duct-tape ten tools together, each with its own config, dashboard and bill; we are the unification. The standard is 80-90% ahead of every competitor at all times. If a competitor closes the gap we accelerate; if new technology threatens our lead we absorb it. There is no second place: we dominate or we die.
+**GateTest is a $100k Agency Sovereign Enterprise Verification Appliance.** GateTest kills SonarQube. GateTest kills Snyk. GateTest kills every noisy, fragmented AppSec tool. Teams duct-tape ten cloud scanners together, suffer 95% alert fatigue, and leak source code to third-party proxies; GateTest delivers deployed, zero-egress mathematical verification directly inside the client's own infrastructure. The standard is 80-90% ahead of every competitor at all times. If a competitor closes the gap we accelerate; if new technology threatens our lead we absorb it.
 
-**The mission:** the most advanced QA platform ever made. 125 modules, one gate, one decision, AI-assisted review, pay-per-scan pricing that removes the customer's risk, and a scan experience customers want to watch. The website must look like it was built in 2026 by the most advanced AI on the planet: never an 80s website, never "functional but ugly". If a competitor does something we do not, that is a GateTest bug. This is not a hobby project: it is a business, Craig needs revenue, and every feature, check and report must be the best implementation available: deeper than the competition, more actionable, catching real bugs.
+**The mission & non-negotiable $100k enterprise standard:**
+- **Sovereign Verification Appliance first:** Zero-egress air-gapped execution (`src/core/sovereign-appliance.js`, `infra/appliance/`), cryptographically signed Ed25519 merge attestations, CycloneDX 1.6 SBOM + AIBOM bundles, bespoke client AST/CFG invariants (`src/core/invariant-sdk.js`), zero-egress local IDE LSP & extension provenance auditing, hardened cross-VCS CI templates, PHP/WordPress AST security, and cryptographic target-ownership + four-state compliance verification.
+- **Deterministic AST/CFG analysis over regex sprawl:** New security rules use real AST/CFG parsers (`src/core/parse-index.js`, `src/core/cfg-taint.js`, `src/core/ast-*.js`). `LEGACY_REGEX_SECURITY_MODULES` ratchets strictly downward (`<= 2` locked by `tests/precision-governance-and-parser-ratchet.test.js`).
+- **Strict four-state honesty & <5% false-positive ceiling:** Every verdict is strictly `PASSED`, `BLOCKED` (proven standing or runtime-confirmed only), `ADVISORY` (unproven warnings never block merges), or `NOT CHECKED` (missing tool, unverified ownership, air-gap refusal, or zero checks run).
+- **Ruthless subtraction & enterprise craft:** Never bolt on noisy SaaS sprawl, empty catches, weakened tests, or unverified claims. Every feature, check, and report must impress staff security engineers and enterprise compliance auditors on first inspection.
 
 ---
 

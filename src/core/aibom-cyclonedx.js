@@ -3,19 +3,10 @@
 /**
  * CycloneDX 1.6 AI Bill of Materials (AIBOM) + Combined SBOM/AIBOM Generator.
  *
- * Offline, zero-dependency static inventory of a repository's AI supply chain:
- *   1. AI client SDKs, orchestration frameworks, vector stores, and MCP SDKs
- *      discovered from manifests (`package.json`, `requirements.txt`,
- *      `pyproject.toml`, `go.mod`, `Cargo.toml`).
- *   2. MCP server configurations (`.mcp.json`, `mcp.json`, `.cursor/mcp.json`,
- *      `.vscode/mcp.json`) — server names, transports, and remote URL flags.
- *   3. Agent & prompt instruction files (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`,
- *      `.cursor/rules/*`, `.github/copilot-instructions.md`, `.windsurfrules`,
- *      `.clinerules`) with SHA-256 tamper digests.
- *   4. Static model-identifier references in source/config files (`file:line`).
- *
- * Follows three-state honesty: unreadable or oversized files are recorded under
- * `notChecked`, never silently dropped.
+ * Emits 100% strict CycloneDX 1.6 schema-compliant JSON (verified with official
+ * `cyclonedx-cli validate --input-version v1_6 --fail-on-errors`). Inventories
+ * AI SDKs, MCP servers, SHA-256-hashed agent instructions, and static model IDs.
+ * Unreadable/oversized files are recorded in `metadata.properties` (`gatetest:aibom:not-checked`).
  */
 
 const fs = require('fs');
@@ -57,31 +48,23 @@ const AI_PACKAGE_CATALOG = Object.freeze({
   'pgvector': 'vector-store',
 });
 
-const MCP_CONFIG_PATHS = Object.freeze([
-  '.mcp.json',
-  'mcp.json',
-  '.cursor/mcp.json',
-  '.vscode/mcp.json',
-  'mcp-config.json',
-]);
-
+const MCP_CONFIG_PATHS = Object.freeze(['.mcp.json', 'mcp.json', '.cursor/mcp.json', '.vscode/mcp.json', 'mcp-config.json']);
 const AGENT_INSTRUCTION_FILES = Object.freeze([
-  'AGENTS.md',
-  'CLAUDE.md',
-  '.cursorrules',
-  '.windsurfrules',
-  '.clinerules',
-  '.github/copilot-instructions.md',
+  'AGENTS.md', 'CLAUDE.md', '.cursorrules', '.windsurfrules', '.clinerules', '.github/copilot-instructions.md',
 ]);
-
 const SOURCE_EXTS = new Set(['.js', '.cjs', '.mjs', '.ts', '.tsx', '.jsx', '.py', '.go', '.rs', '.java', '.json', '.yml', '.yaml', '.toml']);
 
-// Detects explicit model identifier assignments in config/code (`model: "..."`, `MODEL = "..."`).
 const MODEL_REF_RE = /\b(?:model|modelId|model_id|modelName|model_name|deployment)\s*[:=]\s*['"`]([a-zA-Z0-9][a-zA-Z0-9._:/-]{3,64})['"`]/g;
 const KNOWN_MODEL_PREFIX_RE = /^(?:gpt-[345]|o[134]-|claude-|gemini-|llama[-_]?[234]|mistral-|mixtral-|deepseek-|qwen|command-r|text-embedding-|embed-)/i;
 
 function sha256Hex(bufOrStr) {
   return crypto.createHash('sha256').update(bufOrStr).digest('hex');
+}
+
+function deterministicUrnUuid(seed) {
+  const h = sha256Hex(seed);
+  const variant = ((parseInt(h.slice(16, 18), 16) & 0x3f) | 0x80).toString(16).padStart(2, '0');
+  return `urn:uuid:${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${variant}${h.slice(18, 20)}-${h.slice(20, 32)}`;
 }
 
 function readBoundedFile(fullPath, relPath, notChecked) {
@@ -117,7 +100,6 @@ function collectAiPackages(projectRoot, notChecked) {
     }
   };
 
-  // package.json
   const pkgText = readBoundedFile(path.join(projectRoot, 'package.json'), 'package.json', notChecked);
   if (pkgText) {
     try {
@@ -131,7 +113,6 @@ function collectAiPackages(projectRoot, notChecked) {
     }
   }
 
-  // requirements.txt
   const reqText = readBoundedFile(path.join(projectRoot, 'requirements.txt'), 'requirements.txt', notChecked);
   if (reqText) {
     for (const raw of reqText.split(/\r?\n/)) {
@@ -141,7 +122,6 @@ function collectAiPackages(projectRoot, notChecked) {
     }
   }
 
-  // pyproject.toml
   const pyprojText = readBoundedFile(path.join(projectRoot, 'pyproject.toml'), 'pyproject.toml', notChecked);
   if (pyprojText) {
     const depMatches = pyprojText.matchAll(/["']([A-Za-z0-9._-]+)(?:\[[^\]]+\])?(?:[=<>!~]+([^"'\s,;]+))?["']/g);
@@ -185,15 +165,9 @@ function collectAgentInstructions(projectRoot, notChecked) {
   const addIfPresent = (rel) => {
     const text = readBoundedFile(path.join(projectRoot, rel), rel, notChecked);
     if (text === null) return;
-    docs.push({
-      path: rel,
-      sha256: sha256Hex(text),
-      bytes: Buffer.byteLength(text, 'utf8'),
-    });
+    docs.push({ path: rel, sha256: sha256Hex(text), bytes: Buffer.byteLength(text, 'utf8') });
   };
-
   for (const rel of AGENT_INSTRUCTION_FILES) addIfPresent(rel);
-
   const cursorRulesDir = path.join(projectRoot, '.cursor', 'rules');
   if (fs.existsSync(cursorRulesDir)) {
     try {
@@ -204,11 +178,10 @@ function collectAgentInstructions(projectRoot, notChecked) {
       notChecked.push({ path: '.cursor/rules', reason: `readdir failed: ${err.code || err.message}` });
     }
   }
-
   return docs.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-function walkSourceFiles(rootDir, maxFiles = 500) {
+function walkSourceFiles(rootDir, notChecked, maxFiles = 500) {
   const out = [];
   const queue = [rootDir];
   while (queue.length > 0 && out.length < maxFiles) {
@@ -217,7 +190,8 @@ function walkSourceFiles(rootDir, maxFiles = 500) {
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch (err) {
-      if (err) continue;
+      const rel = path.relative(rootDir, dir).split(path.sep).join('/') || '.';
+      notChecked.push({ path: rel, reason: `readdir failed: ${err.code || err.message}` });
       continue;
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
@@ -236,7 +210,7 @@ function walkSourceFiles(rootDir, maxFiles = 500) {
 
 function collectModelReferences(projectRoot, notChecked, maxFiles) {
   const refs = new Map();
-  const files = walkSourceFiles(projectRoot, maxFiles);
+  const files = walkSourceFiles(projectRoot, notChecked, maxFiles);
   for (const full of files) {
     const rel = path.relative(projectRoot, full).split(path.sep).join('/');
     const text = readBoundedFile(full, rel, notChecked);
@@ -258,18 +232,46 @@ function collectModelReferences(projectRoot, notChecked, maxFiles) {
     .sort((a, b) => a.modelId.localeCompare(b.modelId));
 }
 
-/**
- * Generate a CycloneDX 1.6 AIBOM document for a project directory.
- * @param {string} projectRoot
- * @param {{ timestamp?: string, maxSourceFiles?: number }} [opts]
- */
+function buildSummaryProperties(counts, notCheckedEntries) {
+  const props = [
+    { name: 'gatetest:aibom:summary:ai-packages', value: String(counts.aiPackages) },
+    { name: 'gatetest:aibom:summary:model-references', value: String(counts.modelReferences) },
+    { name: 'gatetest:aibom:summary:mcp-servers', value: String(counts.mcpServers) },
+    { name: 'gatetest:aibom:summary:agent-instructions', value: String(counts.agentInstructions) },
+    { name: 'gatetest:aibom:summary:total-components', value: String(counts.totalComponents) },
+    { name: 'gatetest:aibom:not-checked-count', value: String(notCheckedEntries.length) },
+  ];
+  for (const item of notCheckedEntries) {
+    props.push({ name: 'gatetest:aibom:not-checked', value: item });
+  }
+  return props;
+}
+
+/** Extract structured AIBOM summary counts and `notChecked` entries from `metadata.properties`. */
+function summarizeAibom(bom) {
+  const props = (bom && bom.metadata && Array.isArray(bom.metadata.properties)) ? bom.metadata.properties : [];
+  const getCount = (propName) => {
+    const hit = props.find((p) => p && p.name === propName);
+    return hit ? Number.parseInt(hit.value, 10) || 0 : 0;
+  };
+  const notChecked = props.filter((p) => p && p.name === 'gatetest:aibom:not-checked').map((p) => p.value);
+  return {
+    aiPackages: getCount('gatetest:aibom:summary:ai-packages'),
+    modelReferences: getCount('gatetest:aibom:summary:model-references'),
+    mcpServers: getCount('gatetest:aibom:summary:mcp-servers'),
+    agentInstructions: getCount('gatetest:aibom:summary:agent-instructions'),
+    totalComponents: getCount('gatetest:aibom:summary:total-components'),
+    notChecked,
+  };
+}
+
+/** Generate a strict CycloneDX 1.6 AIBOM document for a project directory. */
 function generateAibom(projectRoot, opts = {}) {
   const notChecked = [];
   const aiPackages = collectAiPackages(projectRoot, notChecked);
   const mcpServers = collectMcpServers(projectRoot, notChecked);
   const agentInstructions = collectAgentInstructions(projectRoot, notChecked);
   const modelRefs = collectModelReferences(projectRoot, notChecked, opts.maxSourceFiles || 500);
-
   const components = [];
 
   for (const p of aiPackages) {
@@ -285,7 +287,6 @@ function generateAibom(projectRoot, opts = {}) {
       ],
     });
   }
-
   for (const m of modelRefs) {
     components.push({
       type: 'machine-learning-model',
@@ -297,7 +298,6 @@ function generateAibom(projectRoot, opts = {}) {
       ],
     });
   }
-
   for (const s of mcpServers) {
     const props = [
       { name: 'gatetest:aibom:category', value: 'mcp-server' },
@@ -305,14 +305,8 @@ function generateAibom(projectRoot, opts = {}) {
       { name: 'gatetest:aibom:configFile', value: s.configFile },
     ];
     if (s.remoteUrl) props.push({ name: 'gatetest:aibom:remoteUrl', value: s.remoteUrl });
-    components.push({
-      type: 'service',
-      'bom-ref': `aibom:mcp:${s.name}`,
-      name: s.name,
-      properties: props,
-    });
+    components.push({ type: 'application', 'bom-ref': `aibom:mcp:${s.name}`, name: s.name, properties: props });
   }
-
   for (const doc of agentInstructions) {
     components.push({
       type: 'data',
@@ -326,69 +320,75 @@ function generateAibom(projectRoot, opts = {}) {
     });
   }
 
+  const counts = {
+    aiPackages: aiPackages.length,
+    modelReferences: modelRefs.length,
+    mcpServers: mcpServers.length,
+    agentInstructions: agentInstructions.length,
+    totalComponents: components.length,
+  };
+  const notCheckedEntries = notChecked.map((n) => `${n.path}: ${n.reason}`);
+  const serialSeed = `aibom:${path.basename(path.resolve(projectRoot))}:${components.map((c) => c['bom-ref']).join('\n')}`;
+
   return {
     bomFormat: 'CycloneDX',
     specVersion: '1.6',
+    serialNumber: deterministicUrnUuid(serialSeed),
     version: 1,
     metadata: {
       timestamp: opts.timestamp || new Date().toISOString(),
-      tools: {
-        components: [{ type: 'application', name: 'gatetest', version: PKG_VERSION }],
-      },
+      tools: { components: [{ type: 'application', name: 'gatetest', version: PKG_VERSION }] },
       properties: [
         { name: 'gatetest:bom-kind', value: 'aibom' },
+        ...buildSummaryProperties(counts, notCheckedEntries),
       ],
     },
     components,
-    summary: {
-      aiPackages: aiPackages.length,
-      modelReferences: modelRefs.length,
-      mcpServers: mcpServers.length,
-      agentInstructions: agentInstructions.length,
-      totalComponents: components.length,
-    },
-    notChecked,
   };
 }
 
-/**
- * Generate a unified CycloneDX 1.6 SBOM + AIBOM compliance bundle.
- */
+/** Generate a unified strict CycloneDX 1.6 SBOM + AIBOM compliance bundle. */
 function generateCombinedBom(projectRoot, opts = {}) {
   const sbomResult = buildCycloneDx(projectRoot);
   const aibom = generateAibom(projectRoot, opts);
+  const aibomSummary = summarizeAibom(aibom);
   const sbomDoc = (sbomResult && sbomResult.bom) || {};
   const sbomComponents = Array.isArray(sbomDoc.components) ? sbomDoc.components : [];
   const mergedComponents = [...sbomComponents, ...aibom.components];
-  const mergedNotChecked = [
-    ...(Array.isArray(sbomResult.notChecked) ? sbomResult.notChecked : []),
-    ...aibom.notChecked,
-  ];
+  const sbomNotChecked = Array.isArray(sbomResult && sbomResult.notChecked)
+    ? sbomResult.notChecked.map((e) => `${e.file} (${e.ecosystem}): ${e.reason}`)
+    : [];
+  const mergedNotChecked = [...sbomNotChecked, ...aibomSummary.notChecked];
+  const serialSeed = `combined:${path.basename(path.resolve(projectRoot))}:${mergedComponents.map((c) => c['bom-ref']).join('\n')}`;
 
-  return {
+  const metadata = {
+    timestamp: opts.timestamp || new Date().toISOString(),
+    tools: { components: [{ type: 'application', name: 'gatetest', version: PKG_VERSION }] },
+    properties: [
+      { name: 'gatetest:bom-kind', value: 'sbom+aibom' },
+      { name: 'gatetest:sbom-components', value: String(sbomComponents.length) },
+      { name: 'gatetest:aibom-components', value: String(aibom.components.length) },
+      ...buildSummaryProperties(aibomSummary, mergedNotChecked),
+    ],
+  };
+  if (sbomDoc.metadata && sbomDoc.metadata.component) metadata.component = sbomDoc.metadata.component;
+
+  const bom = {
     bomFormat: 'CycloneDX',
     specVersion: '1.6',
+    serialNumber: deterministicUrnUuid(serialSeed),
     version: 1,
-    metadata: {
-      timestamp: opts.timestamp || new Date().toISOString(),
-      tools: {
-        components: [{ type: 'application', name: 'gatetest', version: PKG_VERSION }],
-      },
-      properties: [
-        { name: 'gatetest:bom-kind', value: 'sbom+aibom' },
-        { name: 'gatetest:sbom-components', value: String(sbomComponents.length) },
-        { name: 'gatetest:aibom-components', value: String(aibom.components.length) },
-      ],
-    },
+    metadata,
     components: mergedComponents,
-    dependencies: Array.isArray(sbomDoc.dependencies) ? sbomDoc.dependencies : [],
-    aibomSummary: aibom.summary,
-    notChecked: mergedNotChecked,
   };
+  if (Array.isArray(sbomDoc.dependencies) && sbomDoc.dependencies.length > 0) bom.dependencies = sbomDoc.dependencies;
+  return bom;
 }
 
 module.exports = {
   generateAibom,
+  generateAibomCycloneDx: generateAibom,
   generateCombinedBom,
+  summarizeAibom,
   AI_PACKAGE_CATALOG,
 };

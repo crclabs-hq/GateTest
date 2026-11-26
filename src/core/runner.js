@@ -259,7 +259,8 @@ class TestResult {
     // ADR-021 Stage 1: rule standing gates blocking (src/core/rule-standing.js
     // `standingDecision`, the one decision). Off when absent, so a TestResult
     // built directly keeps today's behaviour.
-    this._enforceStanding = options.enforceStanding === true;
+    this._enforceStanding = options.enforceStanding === true || options.sovereign === true;
+    this._standingNoGrace = options.sovereign === true || options.noGrace === true;
     this._standingNow = options.now;
   }
 
@@ -401,7 +402,11 @@ class TestResult {
       const stamp = _ruleStanding.standingFor(_ruleIdentity({ name, file: details.file || details.filePath }), this.module, { cls });
       if (stamp) {
         check.standing = stamp;
-        _ruleStanding.applyStanding(check, { enforce: this._enforceStanding, now: this._standingNow });
+        _ruleStanding.applyStanding(check, {
+          enforce: this._enforceStanding,
+          now: this._standingNow,
+          noGrace: this._standingNoGrace,
+        });
       }
     }
 
@@ -793,12 +798,14 @@ class GateTestRunner extends EventEmitter {
     // ADR-021 Stage 1: rule standing gates blocking. Explicit option > config
     // `gate.enforceStanding` > hosted default on; GATETEST_ENFORCE_STANDING
     // 1/0 beats all (src/core/rule-standing.js `enforcementOn`, the one rule).
-    this._enforceStanding = _ruleStanding ? _ruleStanding.enforcementOn({
+    // Sovereign mode (--sovereign) enforces strict standing with zero grace.
+    this._sovereign = options.sovereign === true;
+    this._enforceStanding = this._sovereign ? true : (_ruleStanding ? _ruleStanding.enforcementOn({
       explicit: options.enforceStanding === true ? true
         : (config && typeof config.get === 'function' && typeof config.get('gate.enforceStanding') === 'boolean'
           ? config.get('gate.enforceStanding') : options.enforceStanding),
       hosted: require('./hosted-mode').isHosted(this.options),
-    }) : false;
+    }) : false);
     // Shared source cache and single-pass AST parse index across all modules
     const projectRoot = (config && config.projectRoot) || process.cwd();
     this._sourceCache = new SourceCache(projectRoot);
@@ -1287,6 +1294,7 @@ class GateTestRunner extends EventEmitter {
       confidencePenalties: this._confidencePenalties,
       modelVerdictsBlock: this._modelVerdictsBlock,
       enforceStanding: this._enforceStanding,
+      sovereign: this._sovereign,
       now: this.options.now,
       severityOverride: this.config && typeof this.config.getModuleConfig === 'function'
         ? (this.config.getModuleConfig(name) || {}).severity
