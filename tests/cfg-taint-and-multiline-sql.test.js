@@ -12,6 +12,11 @@ const PythonModule = require('../src/modules/python');
 const JavaModule = require('../src/modules/java');
 const { runLanguageChecks } = require('../src/core/universal-checker');
 
+let tsCompiler = null;
+try { tsCompiler = require('typescript'); } catch {
+  try { tsCompiler = require('../website/node_modules/typescript'); } catch { tsCompiler = null; }
+}
+
 describe('AST CFG Dataflow Taint Engine (src/core/cfg-taint.js)', () => {
   it('catches multi-line JS SQLi across template literals, += accumulation, and nested destructuring', () => {
     const src = [
@@ -42,7 +47,7 @@ describe('AST CFG Dataflow Taint Engine (src/core/cfg-taint.js)', () => {
       '  return runQuery(db, q);',
       '}',
     ].join('\n');
-    const out = analyzeJsTaint(src, '/app/src/orders.ts');
+    const out = analyzeJsTaint(src, '/app/src/orders.ts', { ts: tsCompiler });
     assert.strictEqual(out.status, 'analyzed');
     assert.ok(out.findings.some((f) => f.sink === 'sql-query' && f.line === 5), `expected sink finding at line 5, got ${JSON.stringify(out.findings)}`);
     assert.ok(out.summary.helperSummaries >= 2);
@@ -182,7 +187,7 @@ describe('Multi-line SQLi variable-flow control pairs (Python, Java, Go)', () =>
     const lines = checks
       .filter((c) => !c.passed && c.severity === 'error' && c.name.startsWith('python:sql-concat:'))
       .map((c) => c.line);
-    assert.deepStrictEqual(lines, [3, 6, 9, 12, 16]);
+    assert.deepStrictEqual(lines, [2, 5, 8, 11, 15]);
   });
 
   it('Java: catches 2-line +, String.format, StringBuilder.append SQLi while staying quiet on PreparedStatement ? & constants', async () => {
@@ -218,7 +223,7 @@ describe('Multi-line SQLi variable-flow control pairs (Python, Java, Go)', () =>
     const lines = checks
       .filter((c) => !c.passed && c.severity === 'error' && c.name.startsWith('java:sql-concat:'))
       .map((c) => c.line);
-    assert.deepStrictEqual(lines, [4, 8, 13]);
+    assert.deepStrictEqual(lines, [3, 7, 12]);
   });
 
   it('Go: catches inline and 2-line +/+= SQL concat while staying quiet on parameterized & constant-only queries', () => {
@@ -248,6 +253,6 @@ describe('Multi-line SQLi variable-flow control pairs (Python, Java, Go)', () =>
     const lines = checks
       .filter((c) => !c.passed && c.severity === 'error' && c.name.startsWith('go:sql-concat:'))
       .map((c) => c.line);
-    assert.deepStrictEqual(lines, [3, 7, 12]);
+    assert.deepStrictEqual(lines, [3, 6, 11]);
   });
 });

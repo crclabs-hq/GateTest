@@ -4,53 +4,41 @@
  * Structured multi-line variable-flow SQL injection analyzers for Python, Java,
  * and Go.
  *
- * Single-line regex rules miss the most common enterprise SQLi pattern:
- *   Python:
- *     q = f"SELECT * FROM users WHERE id = {user_id}"
- *     cursor.execute(q)
- *   Java:
- *     String sql = "SELECT * FROM users WHERE id = " + userId;
- *     stmt.executeQuery(sql);
- *   Go:
- *     q := "SELECT * FROM users WHERE id = " + userId
- *     db.Query(q)
+ * Detects SQL queries constructed dynamically on one line (f-string, `+`, `%`,
+ * `.format()`, `+=`, `String.format`, `StringBuilder.append`) and passed
+ * through a local variable to a SQL sink on a later line within the same
+ * enclosing function/method scope (bounded to 60 lines ahead), stopping if the
+ * variable is cleanly rebound before the sink.
  *
- * Each analyzer walks the enclosing function/method scope (bounded to 120 lines
- * above the sink line), tracks variables assigned dynamically-constructed SQL
- * (f-strings, `+`, `%`, `.format()`, `String.format`, `StringBuilder.append`),
- * respects rebinding to clean literals, parameterized queries, `quote_name(...)`
- * identifier quoters, and SCREAMING_CASE constants — then checks whether a
- * tracked unsafe SQL variable is passed as argument 0 to the SQL sink on `ctx.index`.
+ * Reports at the construction/append line (matching GateTest's `security.js`
+ * and OWASP language-recall convention), while staying strictly quiet on:
+ *   - parameterized queries (`%s` / `?` / `$1` with bound args)
+ *   - backend identifier quoters (`quote_name`, `quote_ident`, `quote_identifier`)
+ *   - compile-time constant / SCREAMING_CASE splices
  */
 
 const { SQL_SHAPE_RE } = require('./language-rules/shared');
-const { pythonSqlIsBoundOrQuoted } = require('./python-sql-safety');
 
-const PYTHON_SQL_SINK_RE = /(?<![.\w])(?:[\w.]+\.)?(?:execute|executemany|query)\s*\(\s*([A-Za-z_]\w*)\s*(?:,|\))/;
 const PYTHON_ASSIGN_RE = /^(\s*)([A-Za-z_]\w*)\s*(\+?=)(?!=)\s*(.+)$/;
 const PYTHON_FSTRING_SQL_RE = /^[fF][rR]?(?:"""|'''|["'])/;
 const PYTHON_PERCENT_FMT_RE = /^(?:[rRbBuU]{0,2})(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"[^"\n]*"|'[^'\n]*')\s*%(?!=)\s*(.+)$/;
 const PYTHON_DOT_FORMAT_RE = /^(?:[rRbBuU]{0,2})(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"[^"\n]*"|'[^'\n]*')\s*\.format\s*\(/;
 const PYTHON_PLUS_CONCAT_RE = /^(?:[rRbBuU]{0,2})(?:"[^"\n]*"|'[^'\n]*')\s*\+\s*(.+)$/;
 const PYTHON_QUOTER_ASSIGN_RE = /^\s*([A-Za-z_]\w*)\s*=\s*(?:[A-Za-z_]\w*\s*\.\s*)*(?:quote_name|quote_ident|quote_identifier)\s*\(/;
+const PYTHON_SQL_SINK_CALL_RE = /(?<![.\w])(?:[\w.]+\.)?(?:execute|executemany|query)\s*\(\s*([A-Za-z_]\w*)\s*(?:,|\))/;
 
 function indentOf(line) {
   const m = /^[\t ]*/.exec(line || '');
   return m ? m[0].length : 0;
 }
 
-function enclosingPythonScopeStart(maskedLines, index) {
-  const curIndent = indentOf(maskedLines[index]);
-  const floor = Math.max(0, index - 120);
-  for (let i = index - 1; i >= floor; i -= 1) {
-    const line = maskedLines[i] || '';
-    const d = /^(\s*)(?:async\s+)?def\s+\w+/.exec(line);
-    if (d && d[1].length < curIndent) return i + 1;
-  }
-  return floor;
+function extractLeadingString(raw) {
+  const m = /^\s*[rRbBuUfF]{0,2}(?:"""([\s\S]*?)"""|'''([\s\S]*?)'''|"([^"\n]*)"|'([^'\n]*)')/.exec(raw);
+  if (!m) return null;
+  return m[1] ?? m[2] ?? m[3] ?? m[4] ?? '';
 }
 
-function hasFStringHole(rawRhs) {
+function hasFStringSqlHole(rawRhs) {
   const trimmed = rawRhs.trim();
   const m = /^[fF][rR]?("""|'''|["'])/.exec(trimmed);
   if (!m) return false;
@@ -68,101 +56,108 @@ function isPureQuotedPercentOperand(maskedRhs, rawRhs, quotedVars) {
   if (operand.startsWith('(') && operand.endsWith(')')) operand = operand.slice(1, -1);
   const parts = operand.split(',').map((s) => s.trim()).filter(Boolean);
   if (parts.length === 0) return false;
-  return parts.every((p) => quotedVars.has(p) || /^(?:[A-Za-z_]\w*\s*\.\s*)*(?:quote_name|quote_ident|quote_identifier)\s*\(/.test(p) || /^\d+$/.test(p) || /^["'][^"']*["']$/.test(p));
+  return parts.every((p) => quotedVars.has(p)
+    || /^(?:[A-Za-z_]\w*\s*\.\s*)*(?:quote_name|quote_ident|quote_identifier)\s*\(/.test(p)
+    || /^\d+$/.test(p)
+    || /^["'][^"']*["']$/.test(p));
 }
 
-function extractLeadingString(raw) {
-  const m = /^\s*[rRbBuUfF]{0,2}(?:"""([\s\S]*?)"""|'''([\s\S]*?)'''|"([^"\n]*)"|'([^'\n]*)')/.exec(raw);
-  if (!m) return null;
-  return m[1] ?? m[2] ?? m[3] ?? m[4] ?? '';
+function collectPythonQuotedVarsAbove(maskedLines, index) {
+  const curIndent = indentOf(maskedLines[index]);
+  let start = Math.max(0, index - 80);
+  for (let i = index - 1; i >= start; i -= 1) {
+    const d = /^(\s*)(?:async\s+)?def\s+\w+/.exec(maskedLines[i] || '');
+    if (d && d[1].length < curIndent) { start = i + 1; break; }
+  }
+  const quoted = new Set();
+  for (let i = start; i < index; i += 1) {
+    const line = maskedLines[i] || '';
+    const qm = PYTHON_QUOTER_ASSIGN_RE.exec(line);
+    if (qm) { quoted.add(qm[1]); continue; }
+    const am = PYTHON_ASSIGN_RE.exec(line);
+    if (am) quoted.delete(am[2]);
+  }
+  return { start, quoted };
 }
 
-/**
- * Multi-line Python SQL variable flow detector.
- * Returns true if `ctx.index` passes a local variable containing dynamically
- * formatted/concatenated SQL to `execute(q)` / `executemany(q)` / `query(q)`.
- */
-function pythonMultilineSqlFlow(ctx) {
-  const sinkMatch = PYTHON_SQL_SINK_RE.exec(ctx.masked);
-  if (!sinkMatch) return false;
-  const targetVar = sinkMatch[1];
-  // If the line itself is already cleared by pythonSqlIsBoundOrQuoted (e.g. inline literal), skip
-  if (pythonSqlIsBoundOrQuoted(ctx.rawLines, ctx.index)) return false;
-
-  const start = enclosingPythonScopeStart(ctx.maskedLines, ctx.index);
-  const unsafeSqlVars = new Set();
-  const cleanSqlVars = new Set();
-  const quotedVars = new Set();
-
-  for (let i = start; i < ctx.index; i += 1) {
-    const maskedLine = ctx.maskedLines[i] || '';
-    const rawLine = (ctx.rawLines[i] || '').replace(/\r$/, '');
-
-    // Track `table = connection.ops.quote_name(...)`
-    const qm = PYTHON_QUOTER_ASSIGN_RE.exec(maskedLine);
-    if (qm) {
-      quotedVars.add(qm[1]);
-      continue;
+function pythonVarIsCleanSqlAbove(maskedLines, rawLines, start, index, varName) {
+  let clean = false;
+  for (let i = start; i < index; i += 1) {
+    const am = PYTHON_ASSIGN_RE.exec(maskedLines[i] || '');
+    if (!am || am[2] !== varName) continue;
+    if (am[3] === '=') {
+      const raw = (rawLines[i] || '').replace(/\r$/, '');
+      const eq = raw.indexOf('=');
+      const lead = eq >= 0 ? extractLeadingString(raw.slice(eq + 1)) : null;
+      clean = lead !== null && SQL_SHAPE_RE.test(lead);
     }
+  }
+  return clean;
+}
 
-    const am = PYTHON_ASSIGN_RE.exec(maskedLine);
-    if (!am) continue;
-    const varName = am[2];
-    const op = am[3];
-    const maskedRhs = am[4].trim();
-    const rawEqIdx = rawLine.indexOf('=');
-    const rawRhs = rawEqIdx >= 0 ? rawLine.slice(rawEqIdx + 1).trim() : '';
-
-    if (op === '+=') {
-      // Appending dynamic non-literal expression to an existing SQL string makes it unsafe
-      if ((unsafeSqlVars.has(varName) || cleanSqlVars.has(varName)) && !/^["']\s*["']$/.test(maskedRhs)) {
-        unsafeSqlVars.add(varName);
-        cleanSqlVars.delete(varName);
-      }
-      continue;
-    }
-
-    // Plain reassignment clears previous quoted/unsafe state for this variable
-    quotedVars.delete(varName);
-    unsafeSqlVars.delete(varName);
-    cleanSqlVars.delete(varName);
-
-    const lead = extractLeadingString(rawRhs);
-    const isSqlLiteral = lead !== null && SQL_SHAPE_RE.test(lead);
-
-    if (PYTHON_FSTRING_SQL_RE.test(rawRhs) && hasFStringHole(rawRhs)) {
-      unsafeSqlVars.add(varName);
-    } else if (isSqlLiteral && PYTHON_PLUS_CONCAT_RE.test(maskedRhs)) {
-      const rest = maskedRhs.replace(/^["']\s*["']\s*\+\s*/, '').trim();
-      // Only constant string + constant string is safe; any identifier makes it unsafe
-      const parts = rest.split('+').map((s) => s.trim());
-      if (parts.some((p) => !/^["']\s*["']$/.test(p) && !/^[A-Z][A-Z0-9_]*$/.test(p))) {
-        unsafeSqlVars.add(varName);
-      } else {
-        cleanSqlVars.add(varName);
-      }
-    } else if (isSqlLiteral && PYTHON_PERCENT_FMT_RE.test(maskedRhs)) {
-      if (!isPureQuotedPercentOperand(maskedRhs, rawRhs, quotedVars)) {
-        unsafeSqlVars.add(varName);
-      }
-    } else if (isSqlLiteral && PYTHON_DOT_FORMAT_RE.test(maskedRhs)) {
-      unsafeSqlVars.add(varName);
-    } else if (isSqlLiteral && /^["']\s*["']$/.test(maskedRhs)) {
-      cleanSqlVars.add(varName);
-    } else {
-      // Propagation: `q2 = q1` or `q2 = q1 + " ORDER BY " + col`
-      const tokens = maskedRhs.match(/[A-Za-z_]\w*/g) || [];
-      if (tokens.some((t) => unsafeSqlVars.has(t))) {
-        unsafeSqlVars.add(varName);
+function pythonVarFlowsToSink(maskedLines, fromIndex, varName) {
+  const baseIndent = indentOf(maskedLines[fromIndex]);
+  const tracked = new Set([varName]);
+  const limit = Math.min(maskedLines.length, fromIndex + 60);
+  for (let j = fromIndex + 1; j < limit; j += 1) {
+    const line = maskedLines[j] || '';
+    if (!line.trim()) continue;
+    if (/^\s*(?:async\s+)?def\s+\w+/.test(line) && indentOf(line) <= baseIndent) break;
+    const sm = PYTHON_SQL_SINK_CALL_RE.exec(line);
+    if (sm && tracked.has(sm[1])) return true;
+    const am = PYTHON_ASSIGN_RE.exec(line);
+    if (am) {
+      const lhs = am[2];
+      const rhsTokens = am[4].match(/[A-Za-z_]\w*/g) || [];
+      if (am[3] === '=') {
+        if (rhsTokens.some((t) => tracked.has(t))) tracked.add(lhs);
+        else tracked.delete(lhs);
       }
     }
   }
+  return false;
+}
 
-  return unsafeSqlVars.has(targetVar);
+/** Multi-line Python SQL variable flow detector (reports at construction/append line). */
+function pythonMultilineSqlFlow(ctx) {
+  const am = PYTHON_ASSIGN_RE.exec(ctx.masked);
+  if (!am) return false;
+  const varName = am[2];
+  const op = am[3];
+  const maskedRhs = am[4].trim();
+  const rawLine = (ctx.raw || '').replace(/\r$/, '');
+  const eqIdx = rawLine.indexOf('=');
+  const rawRhs = eqIdx >= 0 ? rawLine.slice(eqIdx + 1).trim() : '';
+
+  const { start, quoted } = collectPythonQuotedVarsAbove(ctx.maskedLines, ctx.index);
+
+  if (op === '+=') {
+    if (/^["']\s*["']$/.test(maskedRhs)) return false;
+    if (!pythonVarIsCleanSqlAbove(ctx.maskedLines, ctx.rawLines, start, ctx.index, varName)) return false;
+    return pythonVarFlowsToSink(ctx.maskedLines, ctx.index, varName);
+  }
+
+  const lead = extractLeadingString(rawRhs);
+  const isSqlLiteral = lead !== null && SQL_SHAPE_RE.test(lead);
+  let dynamicSql = false;
+
+  if (PYTHON_FSTRING_SQL_RE.test(rawRhs) && hasFStringSqlHole(rawRhs)) {
+    dynamicSql = true;
+  } else if (isSqlLiteral && PYTHON_PLUS_CONCAT_RE.test(maskedRhs)) {
+    const rest = maskedRhs.replace(/^["']\s*["']\s*\+\s*/, '').trim();
+    const parts = rest.split('+').map((s) => s.trim());
+    dynamicSql = parts.some((p) => !/^["']\s*["']$/.test(p) && !/^[A-Z][A-Z0-9_]*$/.test(p));
+  } else if (isSqlLiteral && PYTHON_PERCENT_FMT_RE.test(maskedRhs)) {
+    dynamicSql = !isPureQuotedPercentOperand(maskedRhs, rawRhs, quoted);
+  } else if (isSqlLiteral && PYTHON_DOT_FORMAT_RE.test(maskedRhs)) {
+    dynamicSql = true;
+  }
+
+  return dynamicSql && pythonVarFlowsToSink(ctx.maskedLines, ctx.index, varName);
 }
 
 // ---------------------------------------------------------------------------
-// Java multi-line SQL flow analyzer
+// Java multi-line SQL flow analyzer (reports at construction/append line)
 // ---------------------------------------------------------------------------
 
 const JAVA_SQL_SINK_VAR_RE = /\.(?:executeQuery|executeUpdate|executeLargeUpdate|execute|prepareStatement|prepareCall|addBatch|createQuery|createNativeQuery)\s*\(\s*([A-Za-z_$][\w$]*)(?:\.toString\s*\(\s*\))?\s*(?:,|\))/;
@@ -176,111 +171,84 @@ function javaOperandsHaveDynamic(maskedExpr) {
   return parts.some((p) => !/^"\s*"$/.test(p) && !/^(?:[\w$]+\.)*[A-Z][A-Z0-9_]*$/.test(p) && !/^\d+$/.test(p));
 }
 
-function enclosingBraceScopeStart(maskedLines, index, headRe) {
-  const floor = Math.max(0, index - 120);
-  for (let i = index - 1; i >= floor; i -= 1) {
-    if (headRe.test(maskedLines[i] || '')) return i + 1;
+function javaVarFlowsToSink(maskedLines, fromIndex, varName) {
+  const tracked = new Set([varName]);
+  const limit = Math.min(maskedLines.length, fromIndex + 60);
+  for (let j = fromIndex + 1; j < limit; j += 1) {
+    const line = maskedLines[j] || '';
+    if (JAVA_METHOD_HEAD_RE.test(line)) break;
+    const sm = JAVA_SQL_SINK_VAR_RE.exec(line);
+    if (sm && tracked.has(sm[1])) return true;
+    const am = JAVA_DECL_OR_ASSIGN_RE.exec(line);
+    if (am && am[2] === '=') {
+      const rhsTokens = am[3].match(/[A-Za-z_$][\w$]*/g) || [];
+      if (rhsTokens.some((t) => tracked.has(t))) tracked.add(am[1]);
+      else tracked.delete(am[1]);
+    }
   }
-  return floor;
+  return false;
 }
 
-/**
- * Multi-line Java SQL variable flow detector.
- * Catches:
- *   String sql = "SELECT * FROM users WHERE id = " + userId;
- *   stmt.executeQuery(sql);
- *   String sql = String.format("SELECT * FROM users WHERE name = '%s'", name);
- *   stmt.executeQuery(sql);
- *   StringBuilder sb = new StringBuilder("SELECT * FROM users WHERE id = ");
- *   sb.append(userId);
- *   stmt.executeQuery(sb.toString());
- */
+function javaVarHoldsSqlAbove(maskedLines, rawLines, index, varName) {
+  const floor = Math.max(0, index - 80);
+  let holds = false;
+  for (let i = index - 1; i >= floor; i -= 1) {
+    if (JAVA_METHOD_HEAD_RE.test(maskedLines[i] || '')) break;
+    const am = JAVA_DECL_OR_ASSIGN_RE.exec(maskedLines[i] || '');
+    if (!am || am[1] !== varName || am[2] !== '=') continue;
+    const raw = (rawLines[i] || '').replace(/\r$/, '');
+    const eq = raw.indexOf('=');
+    const rhs = eq >= 0 ? raw.slice(eq + 1).trim() : '';
+    const sbInit = /new\s+String(?:Builder|Buffer)\s*\(\s*"([^"\n]*)"/.exec(rhs);
+    const lead = sbInit ? sbInit[1] : extractLeadingString(rhs);
+    holds = lead !== null && SQL_SHAPE_RE.test(lead);
+    break;
+  }
+  return holds;
+}
+
 function javaMultilineSqlFlow(ctx) {
-  const sinkMatch = JAVA_SQL_SINK_VAR_RE.exec(ctx.masked);
-  if (!sinkMatch) return false;
-  const targetVar = sinkMatch[1];
-
-  const start = enclosingBraceScopeStart(ctx.maskedLines, ctx.index, JAVA_METHOD_HEAD_RE);
-  const unsafeSqlVars = new Set();
-  const cleanSqlVars = new Set();
-
-  for (let i = start; i < ctx.index; i += 1) {
-    const maskedLine = ctx.maskedLines[i] || '';
-    const rawLine = (ctx.rawLines[i] || '').replace(/\r$/, '');
-
-    // StringBuilder.append(nonConst)
-    const sb = JAVA_SB_APPEND_RE.exec(maskedLine);
-    if (sb) {
-      const sbName = sb[1];
-      const arg = sb[2].trim();
-      if ((cleanSqlVars.has(sbName) || unsafeSqlVars.has(sbName)) && !/^"\s*"$/.test(arg) && !/^(?:[\w$]+\.)*[A-Z][A-Z0-9_]*$/.test(arg)) {
-        unsafeSqlVars.add(sbName);
-        cleanSqlVars.delete(sbName);
-      }
-      continue;
+  // Case 1: sb.append(dynamic)
+  const sb = JAVA_SB_APPEND_RE.exec(ctx.masked);
+  if (sb) {
+    const sbName = sb[1];
+    const arg = sb[2].trim();
+    if (!/^"\s*"$/.test(arg) && !/^(?:[\w$]+\.)*[A-Z][A-Z0-9_]*$/.test(arg)
+        && javaVarHoldsSqlAbove(ctx.maskedLines, ctx.rawLines, ctx.index, sbName)) {
+      return javaVarFlowsToSink(ctx.maskedLines, ctx.index, sbName);
     }
-
-    const am = JAVA_DECL_OR_ASSIGN_RE.exec(maskedLine);
-    if (!am) continue;
-    const varName = am[1];
-    const op = am[2];
-    const maskedRhs = am[3].trim();
-    const rawEqIdx = rawLine.indexOf('=');
-    const rawRhs = rawEqIdx >= 0 ? rawLine.slice(rawEqIdx + 1).trim() : '';
-
-    if (op === '+=') {
-      if ((unsafeSqlVars.has(varName) || cleanSqlVars.has(varName)) && !/^"\s*"$/.test(maskedRhs) && !/^(?:[\w$]+\.)*[A-Z][A-Z0-9_]*$/.test(maskedRhs)) {
-        unsafeSqlVars.add(varName);
-        cleanSqlVars.delete(varName);
-      }
-      continue;
-    }
-
-    unsafeSqlVars.delete(varName);
-    cleanSqlVars.delete(varName);
-
-    // String.format("SELECT ... %s", userId)
-    if (/\bString\.format\s*\(/.test(maskedRhs)) {
-      const lit = /String\.format\s*\(\s*"([^"\n]*)"/.exec(rawRhs);
-      if (lit && SQL_SHAPE_RE.test(lit[1]) && /%[-+# 0-9.]*[sqv]/.test(lit[1])) {
-        unsafeSqlVars.add(varName);
-        continue;
-      }
-    }
-
-    // new StringBuilder("SELECT ...")
-    const sbInit = /new\s+String(?:Builder|Buffer)\s*\(\s*"([^"\n]*)"/.exec(rawRhs);
-    if (sbInit && SQL_SHAPE_RE.test(sbInit[1])) {
-      if (javaOperandsHaveDynamic(maskedRhs.replace(/^new\s+String(?:Builder|Buffer)\s*\(/, '').replace(/\)$/, ''))) {
-        unsafeSqlVars.add(varName);
-      } else {
-        cleanSqlVars.add(varName);
-      }
-      continue;
-    }
-
-    const lead = extractLeadingString(rawRhs);
-    if (lead !== null && SQL_SHAPE_RE.test(lead)) {
-      if (javaOperandsHaveDynamic(maskedRhs)) {
-        unsafeSqlVars.add(varName);
-      } else {
-        cleanSqlVars.add(varName);
-      }
-      continue;
-    }
-
-    // Propagation: `String q2 = q1;`
-    const tokens = maskedRhs.match(/[A-Za-z_$][\w$]*/g) || [];
-    if (tokens.some((t) => unsafeSqlVars.has(t))) {
-      unsafeSqlVars.add(varName);
-    }
+    return false;
   }
 
-  return unsafeSqlVars.has(targetVar);
+  const am = JAVA_DECL_OR_ASSIGN_RE.exec(ctx.masked);
+  if (!am) return false;
+  const varName = am[1];
+  const op = am[2];
+  const maskedRhs = am[3].trim();
+  const rawLine = (ctx.raw || '').replace(/\r$/, '');
+  const eqIdx = rawLine.indexOf('=');
+  const rawRhs = eqIdx >= 0 ? rawLine.slice(eqIdx + 1).trim() : '';
+
+  if (op === '+=') {
+    if (/^"\s*"$/.test(maskedRhs) || /^(?:[\w$]+\.)*[A-Z][A-Z0-9_]*$/.test(maskedRhs)) return false;
+    return javaVarHoldsSqlAbove(ctx.maskedLines, ctx.rawLines, ctx.index, varName)
+      && javaVarFlowsToSink(ctx.maskedLines, ctx.index, varName);
+  }
+
+  let dynamicSql = false;
+  if (/\bString\.format\s*\(/.test(maskedRhs)) {
+    const lit = /String\.format\s*\(\s*"([^"\n]*)"/.exec(rawRhs);
+    dynamicSql = Boolean(lit && SQL_SHAPE_RE.test(lit[1]) && /%[-+# 0-9.]*[sqv]/.test(lit[1]));
+  } else {
+    const lead = extractLeadingString(rawRhs);
+    dynamicSql = Boolean(lead !== null && SQL_SHAPE_RE.test(lead) && javaOperandsHaveDynamic(maskedRhs));
+  }
+
+  return dynamicSql && javaVarFlowsToSink(ctx.maskedLines, ctx.index, varName);
 }
 
 // ---------------------------------------------------------------------------
-// Go multi-line & inline SQL concatenation flow analyzer
+// Go inline & multi-line SQL concatenation flow analyzer
 // ---------------------------------------------------------------------------
 
 const GO_SQL_SINK_RE = /\.(?:Query|QueryRow|QueryContext|QueryRowContext|Exec|ExecContext)\s*\(\s*(?:(?:ctx|context\.Background\(\)|context\.TODO\(\))\s*,\s*)?/;
@@ -298,96 +266,85 @@ function extractGoLeadingString(raw) {
   return m[1] ?? m[2] ?? '';
 }
 
-/**
- * Go SQL string concatenation detector (both inline and multi-line variable flow).
- * Catches:
- *   db.Query("SELECT * FROM users WHERE id = " + userId)
- *   q := "SELECT * FROM users WHERE id = " + userId; db.Query(q)
- *   q := "SELECT * FROM users WHERE id = "; q += userId; db.Query(q)
- * Quiet on parameterized `db.Query("SELECT * FROM users WHERE id = $1", userId)`
- * and constant-only `"SELECT * FROM " + "users"`.
- */
+function goVarFlowsToSink(maskedLines, fromIndex, varName) {
+  const tracked = new Set([varName]);
+  const limit = Math.min(maskedLines.length, fromIndex + 60);
+  for (let j = fromIndex + 1; j < limit; j += 1) {
+    const line = maskedLines[j] || '';
+    if (/^func\b/.test(line)) break;
+    const sm = GO_SQL_SINK_RE.exec(line);
+    if (sm) {
+      const vm = /^([A-Za-z_]\w*)\s*(?:,|\))/.exec(line.slice(sm.index + sm[0].length));
+      if (vm && tracked.has(vm[1])) return true;
+    }
+    const am = GO_ASSIGN_RE.exec(line);
+    if (am && am[2] !== '+=') {
+      const rhsTokens = am[3].match(/[A-Za-z_]\w*/g) || [];
+      if (rhsTokens.some((t) => tracked.has(t))) tracked.add(am[1]);
+      else tracked.delete(am[1]);
+    }
+  }
+  return false;
+}
+
+function goVarHoldsSqlAbove(maskedLines, rawLines, index, varName) {
+  const floor = Math.max(0, index - 80);
+  for (let i = index - 1; i >= floor; i -= 1) {
+    if (/^func\b/.test(maskedLines[i] || '')) break;
+    const am = GO_ASSIGN_RE.exec(maskedLines[i] || '');
+    if (!am || am[1] !== varName || am[2] === '+=') continue;
+    const raw = (rawLines[i] || '').replace(/\r$/, '');
+    const opIdx = raw.indexOf(am[2]);
+    const lead = opIdx >= 0 ? extractGoLeadingString(raw.slice(opIdx + am[2].length)) : null;
+    return lead !== null && SQL_SHAPE_RE.test(lead);
+  }
+  return false;
+}
+
 function goSqlConcatFlow(ctx) {
-  const sinkMatch = GO_SQL_SINK_RE.exec(ctx.masked);
-  if (!sinkMatch) return false;
-
-  const afterOpen = sinkMatch.index + sinkMatch[0].length;
-  const restMasked = ctx.masked.slice(afterOpen);
-  const restRaw = ctx.raw.slice(afterOpen);
-
   // Case 1: Inline concatenation right inside db.Query("SELECT ..." + id)
-  const leadInline = extractGoLeadingString(restRaw);
-  if (leadInline !== null && SQL_SHAPE_RE.test(leadInline)) {
-    // Take first argument (up to top-level `,` or `)`)
-    let depth = 0;
-    let end = restMasked.length;
-    for (let k = 0; k < restMasked.length; k += 1) {
-      const ch = restMasked[k];
-      if (ch === '(' || ch === '[' || ch === '{') depth += 1;
-      else if (ch === ')' || ch === ']' || ch === '}') {
-        if (depth === 0) { end = k; break; }
-        depth -= 1;
-      } else if (ch === ',' && depth === 0) {
-        end = k;
-        break;
+  const sinkMatch = GO_SQL_SINK_RE.exec(ctx.masked);
+  if (sinkMatch) {
+    const afterOpen = sinkMatch.index + sinkMatch[0].length;
+    const restMasked = ctx.masked.slice(afterOpen);
+    const restRaw = ctx.raw.slice(afterOpen);
+    const leadInline = extractGoLeadingString(restRaw);
+    if (leadInline !== null && SQL_SHAPE_RE.test(leadInline)) {
+      let depth = 0;
+      let end = restMasked.length;
+      for (let k = 0; k < restMasked.length; k += 1) {
+        const ch = restMasked[k];
+        if (ch === '(' || ch === '[' || ch === '{') depth += 1;
+        else if (ch === ')' || ch === ']' || ch === '}') {
+          if (depth === 0) { end = k; break; }
+          depth -= 1;
+        } else if (ch === ',' && depth === 0) { end = k; break; }
       }
-    }
-    const arg0 = restMasked.slice(0, end).trim();
-    if (arg0.includes('+') && goConcatExprHasDynamic(arg0)) return true;
-    return false;
-  }
-
-  // Case 2: Multi-line variable passed as query arg: `db.Query(q)` or `db.QueryContext(ctx, q)`
-  const varMatch = /^([A-Za-z_]\w*)\s*(?:,|\))/.exec(restMasked);
-  if (!varMatch) return false;
-  const targetVar = varMatch[1];
-
-  let start = ctx.index;
-  const floor = Math.max(0, ctx.index - 120);
-  while (start > floor && !/^func\b/.test(ctx.maskedLines[start] || '')) start -= 1;
-
-  const unsafeSqlVars = new Set();
-  const cleanSqlVars = new Set();
-
-  for (let i = start; i < ctx.index; i += 1) {
-    const maskedLine = ctx.maskedLines[i] || '';
-    const rawLine = (ctx.rawLines[i] || '').replace(/\r$/, '');
-    const am = GO_ASSIGN_RE.exec(maskedLine);
-    if (!am) continue;
-    const varName = am[1];
-    const op = am[2];
-    const maskedRhs = am[3].trim();
-    const rawOpIdx = rawLine.indexOf(op);
-    const rawRhs = rawOpIdx >= 0 ? rawLine.slice(rawOpIdx + op.length).trim() : '';
-
-    if (op === '+=') {
-      if ((unsafeSqlVars.has(varName) || cleanSqlVars.has(varName)) && !/^["`]\s*["`]$/.test(maskedRhs)) {
-        unsafeSqlVars.add(varName);
-        cleanSqlVars.delete(varName);
-      }
-      continue;
-    }
-
-    unsafeSqlVars.delete(varName);
-    cleanSqlVars.delete(varName);
-
-    const lead = extractGoLeadingString(rawRhs);
-    if (lead !== null && SQL_SHAPE_RE.test(lead)) {
-      if (maskedRhs.includes('+') && goConcatExprHasDynamic(maskedRhs)) {
-        unsafeSqlVars.add(varName);
-      } else {
-        cleanSqlVars.add(varName);
-      }
-      continue;
-    }
-
-    const tokens = maskedRhs.match(/[A-Za-z_]\w*/g) || [];
-    if (tokens.some((t) => unsafeSqlVars.has(t))) {
-      unsafeSqlVars.add(varName);
+      const arg0 = restMasked.slice(0, end).trim();
+      return arg0.includes('+') && goConcatExprHasDynamic(arg0);
     }
   }
 
-  return unsafeSqlVars.has(targetVar);
+  // Case 2: Multi-line construction or `+=` flowing to a Go SQL sink below
+  const am = GO_ASSIGN_RE.exec(ctx.masked);
+  if (!am) return false;
+  const varName = am[1];
+  const op = am[2];
+  const maskedRhs = am[3].trim();
+  const rawLine = (ctx.raw || '').replace(/\r$/, '');
+  const opIdx = rawLine.indexOf(op);
+  const rawRhs = opIdx >= 0 ? rawLine.slice(opIdx + op.length).trim() : '';
+
+  if (op === '+=') {
+    if (/^["`]\s*["`]$/.test(maskedRhs)) return false;
+    return goVarHoldsSqlAbove(ctx.maskedLines, ctx.rawLines, ctx.index, varName)
+      && goVarFlowsToSink(ctx.maskedLines, ctx.index, varName);
+  }
+
+  const lead = extractGoLeadingString(rawRhs);
+  if (lead === null || !SQL_SHAPE_RE.test(lead)) return false;
+  if (!maskedRhs.includes('+') || !goConcatExprHasDynamic(maskedRhs)) return false;
+  return goVarFlowsToSink(ctx.maskedLines, ctx.index, varName);
 }
 
 module.exports = {

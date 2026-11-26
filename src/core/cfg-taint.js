@@ -55,16 +55,12 @@ function loadTypeScript() {
   try {
     _tsCached = require('typescript');
   } catch {
-    try {
-      _tsCached = require(path.join(__dirname, '..', '..', 'website', 'node_modules', 'typescript'));
-    } catch {
-      _tsCached = null;
-    }
+    _tsCached = null;
   }
   return _tsCached;
 }
 
-function parseJsAst(code, filePath, parseIndex) {
+function parseJsAst(code, filePath, parseIndex, tsOverride = null) {
   if (parseIndex && typeof parseIndex.parse === 'function') {
     const entry = parseIndex.parse(filePath, code);
     if (!entry.ok) return { status: entry.reason || 'parse_error', ast: null, dialect: null, error: entry.error };
@@ -95,7 +91,7 @@ function parseJsAst(code, filePath, parseIndex) {
   }
 
   if (TS_EXTS.has(ext)) {
-    const ts = loadTypeScript();
+    const ts = tsOverride || loadTypeScript();
     if (!ts) return { status: 'parser_unavailable', ast: null, dialect: null };
     const kind = ext === '.tsx' ? ts.ScriptKind.TSX : ext === '.jsx' ? ts.ScriptKind.JSX : ts.ScriptKind.TS;
     const sf = ts.createSourceFile(filePath, code, ts.ScriptTarget.Latest, true, kind);
@@ -232,6 +228,20 @@ function evalCallOrNew(expr, env, ctx, sinkRecorder) {
   return null;
 }
 
+function isQuoteDoublingCall(expr) {
+  if (!expr || expr.type !== 'CallExpression' || !expr.callee || expr.callee.type !== 'MemberExpression') return false;
+  const prop = expr.callee.property && expr.callee.property.name;
+  if (prop !== 'replace' && prop !== 'replaceAll') return false;
+  const args = expr.arguments || [];
+  if (args.length < 2) return false;
+  const a0 = args[0];
+  const a1 = args[1];
+  const targetsQuote = (a0 && a0.type === 'Literal' && a0.value === '"')
+    || (a0 && a0.type === 'Literal' && a0.regex && (a0.regex.pattern === '"' || a0.regex.pattern === '/"/g'));
+  const doublesQuote = a1 && a1.type === 'Literal' && a1.value === '""';
+  return Boolean(targetsQuote && doublesQuote);
+}
+
 function evalExpr(expr, env, ctx, sinkRecorder) {
   if (!expr) return null;
   switch (expr.type) {
@@ -270,8 +280,18 @@ function evalExpr(expr, env, ctx, sinkRecorder) {
     }
     case 'TemplateLiteral': {
       let acc = null;
-      for (const sub of expr.expressions || []) {
-        const t = evalExpr(sub, env, ctx, sinkRecorder);
+      const exprs = expr.expressions || [];
+      const quasis = expr.quasis || [];
+      for (let i = 0; i < exprs.length; i += 1) {
+        const sub = exprs[i];
+        let t = evalExpr(sub, env, ctx, sinkRecorder);
+        if (t && isQuoteDoublingCall(sub)) {
+          const prevRaw = (quasis[i] && quasis[i].value && (quasis[i].value.cooked ?? quasis[i].value.raw)) || '';
+          const nextRaw = (quasis[i + 1] && quasis[i + 1].value && (quasis[i + 1].value.cooked ?? quasis[i + 1].value.raw)) || '';
+          if (prevRaw.endsWith('"') && nextRaw.startsWith('"')) {
+            t = cloneTaintWithSanitizers(t, ['sql-query']);
+          }
+        }
         if (t) acc = acc ? mergeTaints(acc, t) : t;
       }
       return acc;
@@ -465,14 +485,14 @@ function buildHelperSummaries(namedFns, ctx) {
 }
 
 function analyzeJsTaint(code, filePath, options = {}) {
-  const parsed = parseJsAst(code, filePath, options.parseIndex);
+  const ts = options.ts || loadTypeScript();
+  const parsed = parseJsAst(code, filePath, options.parseIndex, ts);
   if (parsed.status !== 'ok') {
     return { status: parsed.status, findings: [], summary: { functionsAnalyzed: 0, helperSummaries: 0 }, error: parsed.error || null };
   }
 
   let program = parsed.ast;
   if (parsed.dialect === 'typescript') {
-    const ts = loadTypeScript();
     if (!ts) return { status: 'parser_unavailable', findings: [], summary: { functionsAnalyzed: 0, helperSummaries: 0 } };
     program = tsToEstree(parsed.ast, parsed.ast, ts);
   }
