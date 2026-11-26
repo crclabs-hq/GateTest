@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
-  "commitSha": "574e849ded89c3d575b5b09d1c5c7835ac884848",
-  "generatedAt": "2026-11-26T22:05:15.305Z",
+  "commitSha": "a11364788e6a0711150b1104e17fd6eca16bcc17",
+  "generatedAt": "2026-11-26T23:32:19.919Z",
   "moduleAccounting": {
     "status": "checked",
     "totalFiles": 165,
     "registeredCount": 125,
     "helperCount": 40,
     "counts": {
-      "astCfgSecurityProver": 15,
-      "legacyRatchetTracked": 1,
+      "astCfgSecurityProver": 16,
+      "legacyRatchetTracked": 0,
       "deterministicStructural": 109,
       "helperModule": 40,
       "unclassifiedRegexSecurity": 0
@@ -17,6 +17,7 @@
     "astCfgSecurityProvers": [
       "ai-hallucination.js",
       "auth-bypass.js",
+      "bash-safety.js",
       "ci-security.js",
       "cookie-security.js",
       "cross-file-taint.js",
@@ -31,9 +32,7 @@
       "terraform.js",
       "tls-security.js"
     ],
-    "legacyRatchetTracked": [
-      "bash-safety.js"
-    ],
+    "legacyRatchetTracked": [],
     "unclassifiedRegexSecurity": []
   },
   "corpusId": "estate-a-2026-11-21",
