@@ -217,3 +217,40 @@ describe('P0-9: --since / --pr never short-circuits deletion-only PRs or .pem ad
     }
   });
 });
+
+describe('P0-5 downstream honesty: daily-full-scan unread files and commitStatusOf REPORT_ONLY', () => {
+  const { judge } = require('../scripts/ops/daily-full-scan-verdict');
+  const { commitStatusOf } = require('../src/core/commit-status');
+
+  it('daily-full-scan-verdict ignores module-skip entries in report.notChecked and still flags unread file entries (control pair)', () => {
+    const base = (notChecked) => ({
+      sha: 'abc', scanExit: 0, verifyExit: 0, filesTotal: '10',
+      banner: { files: 10, inScope: 10 },
+      report: { counts: { blocking: 0 }, notChecked, notCheckedModules: [], coverage: null },
+      signed: { signature: { algorithm: 'HMAC-SHA256' }, summary: { modules: { passed: 10, failed: 0 } }, provenance: { modules: { skipped: [], deferred: [] } } },
+    });
+    assert.deepEqual(judge(base([{ module: 'lint', reason: 'NOT CHECKED: no eslint config', kind: 'not_checked' }])).red, []);
+    assert.ok(judge(base([{ path: 'huge.bin', bytes: 9e6 }])).red.some((r) => /1 file\(s\) were never read/.test(r)));
+  });
+
+  it('commitStatusOf keeps enforcing PASSED as error on skippedNotChecked, while REPORT_ONLY stays Report only unless cut (control pair)', () => {
+    const mk = (gateStatus, extra = {}) => ({
+      gatetest: { gateStatus },
+      summary: {
+        checks: { passed: 10, failed: 0, total: 10, infoFindings: 0 },
+        modules: { passed: 9, skipped: 1, total: 10 },
+        skippedNotChecked: [{ module: 'lint', reason: 'NOT CHECKED: no eslint config' }],
+        notChecked: [],
+        nothingChecked: false,
+        budget: null,
+        ...extra,
+      },
+      failures: [],
+    });
+    assert.equal(commitStatusOf(mk('PASSED')).state, 'error');
+    const ro = commitStatusOf(mk('REPORT_ONLY'));
+    assert.equal(ro.state, 'success');
+    assert.match(ro.description, /^Report only — 0 issues found, gate not applied$/);
+    assert.equal(commitStatusOf(mk('REPORT_ONLY', { budget: { seconds: 30, intended: 10, ran: 4, deferredCount: 6, deferred: [] } })).state, 'error');
+  });
+});
