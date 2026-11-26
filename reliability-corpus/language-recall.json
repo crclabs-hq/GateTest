@@ -17,9 +17,21 @@
     "on purpose — they are what the parser proposal in the move-11 PR is for."
   ],
   "languages": {
-    "go": { "minCaught": 7, "maxFalsePositives": 0 },
-    "python": { "minCaught": 8, "maxFalsePositives": 0 },
-    "java": { "minCaught": 6, "maxFalsePositives": 0 },
-    "rust": { "minCaught": 7, "maxFalsePositives": 0 }
+    "go": {
+      "minCaught": 7,
+      "maxFalsePositives": 0
+    },
+    "python": {
+      "minCaught": 9,
+      "maxFalsePositives": 0
+    },
+    "java": {
+      "minCaught": 7,
+      "maxFalsePositives": 0
+    },
+    "rust": {
+      "minCaught": 7,
+      "maxFalsePositives": 0
+    }
   }
 }

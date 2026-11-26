@@ -10,6 +10,7 @@
  */
 
 const { SQL_SHAPE_RE, indentOf, codeMatches, stringLiteralAt, enclosingHeader } = require('./shared');
+const { goSqlConcatFlow } = require('../multiline-sql-flow');
 
 /** Name of the top-level function a line sits in (gofmt puts `func` at column 0). */
 function enclosingGoFunc(maskedLines, index) {
@@ -245,6 +246,9 @@ const GO_SPEC = {
     { name: 'sql-sprintf-identifier', detect: sqlSprintfIdentifier, severity: 'warning',
       message: 'SQL built with fmt.Sprintf: a table or sequence NAME is interpolated, values are bound — safe only while the name is a constant of yours',
       suggestion: 'Keep the name from a fixed allow-list or constant; never from a request.' },
+    { name: 'sql-concat', detect: goSqlConcatFlow, severity: 'error',
+      message: 'SQL built by string concatenation — SQL injection risk (CWE-89)',
+      suggestion: 'Pass values as query arguments: db.Query("… WHERE id = $1", id).' },
     { name: 'tls-insecure-skip-verify', pattern: /\bInsecureSkipVerify\s*(?::|=)\s*true\b/, severity: 'error',
       message: 'TLS certificate verification disabled (InsecureSkipVerify: true) — CWE-295',
       suggestion: 'Remove it, or pin the expected certificate with RootCAs / VerifyPeerCertificate.' },

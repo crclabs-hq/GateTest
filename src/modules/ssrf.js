@@ -81,6 +81,7 @@ const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { splitLines } = require('../core/text-lines');
+const { analyzeSsrfAst } = require('../core/ast-ssrf');
 
 const SOURCE_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
 
@@ -319,8 +320,9 @@ class SSRFModule extends BaseModule {
     });
 
     let issues = 0;
+    const parseIndex = config && config._parseIndex;
     for (const file of files) {
-      issues += this._scanFile(file, projectRoot, result);
+      issues += this._scanFile(file, projectRoot, result, parseIndex);
     }
 
     result.addCheck('ssrf:summary', true, {
@@ -336,7 +338,7 @@ class SSRFModule extends BaseModule {
     return this._collectFiles(projectRoot, [...SOURCE_EXTS], ['.terraform']);
   }
 
-  _scanFile(file, projectRoot, result) {
+  _scanFile(file, projectRoot, result, parseIndex) {
     let content;
     try { content = fs.readFileSync(file, 'utf-8'); } catch { return 0; }
 
@@ -345,6 +347,7 @@ class SSRFModule extends BaseModule {
     const lines = content.split(/\r?\n/);
     const masked = this._maskedLines(content);
     let issues = 0;
+    const flaggedLines = new Set();
 
     // Library-ok short-circuit: if the file imports an SSRF-filter,
     // we record info and still scan (library presence ≠ usage on every
@@ -447,6 +450,7 @@ class SSRFModule extends BaseModule {
         // preceding 5 lines referencing the argument).
         const inline = argCode.match(INLINE_TAINT_RE);
         if (this._validatedBetween(masked, Math.max(scopeStart(), i - 5), i, [inline[0]], sinkScope)) continue;
+        flaggedLines.add(i + 1);
         issues += this._flag(result, `ssrf:tainted-url:${rel}:${i + 1}`, {
           severity: isTestFile ? 'info' : 'error',
           file: rel,
@@ -469,6 +473,7 @@ class SSRFModule extends BaseModule {
           this._forgetTaint(stack, firstIdent[1]);
           continue;
         }
+        flaggedLines.add(i + 1);
         issues += this._flag(result, `ssrf:tainted-url:${rel}:${i + 1}`, {
           severity: isTestFile ? 'info' : 'error',
           file: rel,
@@ -487,6 +492,7 @@ class SSRFModule extends BaseModule {
         // Look back 10 lines for a validator call on this var or
         // nearby.
         if (this._validatedBetween(masked, Math.max(scopeStart(), i - 10), i, [susVar[0]], sinkScope)) continue;
+        flaggedLines.add(i + 1);
         issues += this._flag(result, `ssrf:unvalidated-url-var:${rel}:${i + 1}`, {
           severity: 'warning',
           file: rel,
@@ -495,6 +501,25 @@ class SSRFModule extends BaseModule {
           kind: 'unvalidated-url-var',
           message: `${rel}:${i + 1} HTTP call uses variable \`${susVar[0]}\` whose name suggests user-controlled URL, with no visible validation — possible SSRF`,
           suggestion: `Validate \`${susVar[0]}\` against a hostname allowlist before the HTTP call, or route through an SSRF-filtering agent.`,
+        });
+      }
+    }
+
+    // AST pass: catches renamed/nested destructuring, options-object sinks
+    // (`axios({ url })`), template-host URLs, object-property taint, and
+    // inter-procedural helper flows without duplicating line findings.
+    const astRes = analyzeSsrfAst(content, file, { parseIndex });
+    if (astRes.status === 'analyzed') {
+      for (const f of astRes.findings) {
+        if (flaggedLines.has(f.line)) continue;
+        flaggedLines.add(f.line);
+        issues += this._flag(result, `ssrf:tainted-url:${rel}:${f.line}`, {
+          severity: isTestFile ? 'info' : 'error',
+          file: rel,
+          line: f.line,
+          kind: 'tainted-url',
+          message: `${rel}:${f.line} HTTP call \`${f.callee}\` receives tainted URL from \`${f.source}\` (line ${f.sourceLine}) with no AST-verified allowlist/validator guard — SSRF (OWASP A10)`,
+          suggestion: 'Parse the URL with `new URL(input)`, enforce a hostname allowlist and `https:` protocol, and reject private/link-local IP ranges before making the request.',
         });
       }
     }
