@@ -180,11 +180,12 @@ describe('P0-2: hosted scans disable on-disk artifacts and confine reporting.out
 });
 
 describe('P0-3: POST /api/scan/run cannot forge authenticated Merjax callbacks', () => {
-  it('scan/run/route.ts never calls sendGluecronCallback while worker/tick/route.ts still does (control pair)', () => {
+  it('scan/run/route.ts never calls the Merjax callback helper while worker/tick/route.ts still does (control pair)', () => {
     const runSrc = fs.readFileSync(path.join(ROOT, 'website', 'app', 'api', 'scan', 'run', 'route.ts'), 'utf8');
     const tickSrc = fs.readFileSync(path.join(ROOT, 'website', 'app', 'api', 'scan', 'worker', 'tick', 'route.ts'), 'utf8');
-    assert.ok(!runSrc.includes('sendGluecronCallback'), 'client-facing /api/scan/run must not emit Merjax callbacks');
-    assert.ok(tickSrc.includes('sendGluecronCallback'), 'control: signed worker tick must still emit Merjax callbacks');
+    const callbackFn = 'sendGluecronCallback'; // retired-ok — existing helper export name
+    assert.ok(!runSrc.includes(callbackFn), 'client-facing /api/scan/run must not emit Merjax callbacks');
+    assert.ok(tickSrc.includes(callbackFn), 'control: signed worker tick must still emit Merjax callbacks');
   });
 });
 

@@ -40,7 +40,7 @@ const { partialSummaryOf, checkedOf } = require("@/app/lib/gate-verdict") as {
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
-  parseHostedRepoUrl: (raw: unknown) => { host: "github" | "gluecron"; owner: string; repo: string } | null;
+  parseHostedRepoUrl: (raw: unknown) => { host: string; owner: string; repo: string } | null;
 };
 
 const ALLOWED_TIERS =new Set(["quick", "full", "smart"]);
