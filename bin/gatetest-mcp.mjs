@@ -897,12 +897,27 @@ const TOOLS = [
 function formatScanResult(result) {
   const lines = [];
   const blocked = result.gateStatus === 'BLOCKED';
-  // A budget cut (PARTIAL / NOT_CHECKED, src/core/gate-status.js) never
-  // wears the pass tick — its sentence says how much never ran.
+  const crashedModules = Array.isArray(result.notCheckedModules) ? result.notCheckedModules : [];
+  const skippedNotChecked = Array.isArray(result.skippedNotChecked) ? result.skippedNotChecked : [];
+  // A budget cut, crash, or nothing-checked verdict (PARTIAL / NOT_CHECKED, src/core/gate-status.js)
+  // never wears the pass tick — its sentence says what was not checked.
   const budgetSentence = budgetVerdictSentence(result);
-  const status = blocked ? '❌ BLOCKED'
-    : (result.gateStatus === 'REPORT_ONLY' ? '⚠️ REPORT ONLY — gate not applied'
-      : (budgetSentence ? `${GATE_LABELS[result.gateStatus]} — ${budgetSentence}` : '✅ PASSED'));
+  let status;
+  if (blocked) {
+    status = '❌ BLOCKED';
+  } else if (result.gateStatus === 'REPORT_ONLY') {
+    status = '⚠️ REPORT ONLY — gate not applied';
+  } else if (budgetSentence) {
+    status = `${GATE_LABELS[result.gateStatus]} — ${budgetSentence}`;
+  } else if (result.gateStatus === 'NOT_CHECKED' || result.nothingChecked === true) {
+    status = '⊘ NOT CHECKED — nothing was verified';
+  } else if (result.gateStatus === 'PARTIAL' || crashedModules.length > 0) {
+    status = `◐ PARTIAL — ${crashedModules.length > 0 ? `${crashedModules.length} module(s) crashed/not checked` : 'incomplete scan'}`;
+  } else if (skippedNotChecked.length > 0) {
+    status = `◐ PARTIAL — ${skippedNotChecked.length} module(s) not checked (${skippedNotChecked.map((s) => s.module).join(', ')})`;
+  } else {
+    status = '✅ PASSED';
+  }
   lines.push(`## GateTest Scan — ${status}`);
   lines.push('');
 
@@ -1546,10 +1561,18 @@ async function handleScanRepo(args) {
       return { content: [{ type: 'text', text: `scan_repo failed: ${data.error || `HTTP ${status}`}` }], isError: true };
     }
     lastScanResult = { source: 'scan_repo', repoUrl, data, at: new Date().toISOString() };
+    const partialNote = data.partial && data.partial.sentence
+      ? `\n**Coverage (NOT a full pass):** ${data.partial.sentence}\n`
+      : (data.checked === 'not_checked' || data.checked === 'partial'
+        ? `\n**Coverage (${String(data.checked).toUpperCase()}):** scan was incomplete — do not treat 0 issues as a clean pass.\n`
+        : '');
+    const notCheckedList = Array.isArray(data.notCheckedModules) && data.notCheckedModules.length > 0
+      ? `\n### NOT CHECKED\n${data.notCheckedModules.map((m) => `- ${typeof m === 'string' ? m : `${m.module}: ${m.reason || m.error || 'not checked'}`}`).join('\n')}\n`
+      : '';
     const header =
       `## GateTest scan — ${repoUrl}\n\n` +
       `**Grade:** ${data.grade ?? '?'} (${data.healthScore ?? '?'}/100)  |  ` +
-      `**Total issues:** ${data.totalIssues ?? '?'}  |  **Duration:** ${data.duration ? `${(data.duration / 1000).toFixed(1)}s` : '?'}\n`;
+      `**Total issues:** ${data.totalIssues ?? '?'}  |  **Duration:** ${data.duration ? `${(data.duration / 1000).toFixed(1)}s` : '?'}\n${partialNote}${notCheckedList}`;
     const findingsText = formatHostedFindings('### Top findings (free-tier preview)', data.topFindings);
     const upsell = data.upgradeNote ? `\n\n---\n${data.upgradeNote} ${API_BASE_URL}/playground` : '';
     return { content: [{ type: 'text', text: `${header}\n${findingsText}${upsell}` }] };
@@ -1664,26 +1687,36 @@ async function handleVerifyFix(args) {
     const flagged = collectFlaggedChecks(result);
     const totalErrors = flagged.filter((c) => c.severity === 'error').length;
     const totalWarnings = flagged.filter((c) => c.severity === 'warning').length;
+    const crashed = Array.isArray(result.notCheckedModules) ? result.notCheckedModules : [];
+    const scanIncomplete = crashed.length > 0
+      || result.nothingChecked === true
+      || result.gateStatus === 'NOT_CHECKED'
+      || result.gateStatus === 'PARTIAL'
+      || result.budgetLimited === true;
 
     const lines = [];
 
     if (changedFiles.length === 0) {
       // No file scope — be honest: the verdict is project-wide, not fix-scoped.
-      const verified = totalErrors === 0;
+      const verified = totalErrors === 0 && !scanIncomplete;
       lines.push(verified
         ? `✅ PROJECT CLEAN — 0 error-severity findings (no changed files detected, so this verdict is project-wide, not fix-scoped)`
-        : `❌ NOT VERIFIED — ${totalErrors} error-severity finding${totalErrors === 1 ? '' : 's'} project-wide (no changed files detected to scope the verdict)`);
+        : (totalErrors > 0
+          ? `❌ NOT VERIFIED — ${totalErrors} error-severity finding${totalErrors === 1 ? '' : 's'} project-wide (no changed files detected to scope the verdict)`
+          : `⚠️ NOT VERIFIED (NOT CHECKED) — scan was incomplete (${crashed.length > 0 ? `${crashed.length} module(s) crashed: ${crashed.map((c) => c.module).join(', ')}` : (result.gateStatus || 'nothing checked')})`));
       lines.push('');
       lines.push('Tip: pass `files: ["src/the/file/you/edited.js"]` for a fix-scoped verdict.');
     } else {
       const scoped = flagged.filter((c) => c.file && changedFiles.some((f) => pathsTailMatch(c.file, f)));
       const scopedErrors = scoped.filter((c) => c.severity === 'error');
       const scopedWarnings = scoped.filter((c) => c.severity === 'warning');
-      const verified = scopedErrors.length === 0;
+      const verified = scopedErrors.length === 0 && !scanIncomplete;
 
       lines.push(verified
         ? `✅ FIX VERIFIED — 0 error-severity findings remain on your ${changedFiles.length} changed file${changedFiles.length === 1 ? '' : 's'}`
-        : `❌ NOT VERIFIED — ${scopedErrors.length} error-severity finding${scopedErrors.length === 1 ? '' : 's'} remain on your changed files`);
+        : (scopedErrors.length > 0
+          ? `❌ NOT VERIFIED — ${scopedErrors.length} error-severity finding${scopedErrors.length === 1 ? '' : 's'} remain on your changed files`
+          : `⚠️ NOT VERIFIED (NOT CHECKED) — scan was incomplete (${crashed.length > 0 ? `${crashed.length} module(s) crashed: ${crashed.map((c) => c.module).join(', ')}` : (result.gateStatus || 'nothing checked')})`));
       lines.push('');
       lines.push(`**Changed files:** ${changedFiles.map((f) => `\`${normalizeRelPath(f)}\``).join(', ')}`);
 

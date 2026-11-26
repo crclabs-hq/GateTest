@@ -444,7 +444,7 @@ const PATTERN_RULES = [
     // the directive must be a comment on its own line, not a trailing note.
     id: 'ts-ignore-added',
     direction: 'added',
-    pattern: /^\+\s*\/\/\s*@ts-(?:ignore|nocheck|expect-error)\b/,
+    pattern: /^\+\s*(?:\/\/|\/\*)\s*@ts-(?:ignore|nocheck|expect-error)\b/,
     severity: 'error',
     title: 'TypeScript error suppressed with @ts-ignore',
     explanation: 'Type errors are being suppressed rather than fixed. The underlying type issue remains.',

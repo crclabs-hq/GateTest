@@ -491,21 +491,41 @@ function delegatedAuth(content, body, paramName, bodies, seen = new Set(), depth
 
 /**
  * Router-level protection: `app.use(requireAuth)` / `router.use('/admin',
- * adminOnly)` before a route protects every route registered after it.
- * Returns the content offset after which routes count as guarded, or -1.
+ * adminOnly)` before a route protects matching routes on the SAME receiver
+ * registered after it. Path-scoped middleware (`router.use('/admin', auth)`)
+ * only protects routes under that prefix — never sibling routes like `/billing`.
  */
-function routerLevelAuthOffset(content) {
-  // The argument list is read to its MATCHING paren: `[^)]*` stopped at the
-  // first `)`, so `app.use("/agents/v1/*", async (c, next) => { …
-  // authenticateFleetAgent… })` was read as `"/agents/v1/*", async (c, next`
-  // and the auth inside the callback was never seen (Tallrig, 2026-10-03:
-  // eight Hono services whose every route sits behind such a use()).
-  const re = /\.use\s*\(/g;
+function routerLevelAuthRules(content) {
+  const rules = [];
+  const re = /\b([A-Za-z_$][\w$]*)\s*\.\s*use\s*\(/g;
   let m;
   while ((m = re.exec(content)) !== null) {
-    if (hasAuth(balancedArgs(content, re.lastIndex - 1))) return m.index;
+    const args = balancedArgs(content, re.lastIndex - 1);
+    if (!hasAuth(args)) continue;
+    const prefixMatch = /^\s*['"`]([^'"`]*)['"`]\s*,/.exec(args);
+    let prefix = '';
+    if (prefixMatch) {
+      const raw = prefixMatch[1].trim().replace(/\/?\*.*$/, '').replace(/\/+$/, '');
+      prefix = raw && raw !== '/' ? raw : '';
+    }
+    rules.push({ receiver: m[1], prefix, index: m.index });
   }
-  return -1;
+  return rules;
+}
+
+function isRouterAuthGuarded(rules, receiver, routePath, matchIdx) {
+  for (const rule of rules) {
+    if (matchIdx <= rule.index) continue;
+    if (rule.receiver !== receiver) continue;
+    if (!rule.prefix) return true;
+    if (routePath === rule.prefix || routePath.startsWith(`${rule.prefix}/`)) return true;
+  }
+  return false;
+}
+
+function routerLevelAuthOffset(content) {
+  const rules = routerLevelAuthRules(content);
+  return rules.length > 0 ? rules[0].index : -1;
 }
 
 /** Text between `(` at `open` and its matching `)`, capped at `cap` chars. */
@@ -1686,7 +1706,8 @@ class AuthBypassDetector extends BaseModule {
     if (app.length === 0) return;
     const suppressed = (raw, line) => {
       const lines = raw.split(/\r?\n/);
-      return /auth-public|no-auth/.test(lines[line - 1] || '') || /auth-public|no-auth/.test(lines[line - 2] || '');
+      const present = /auth-public|no-auth/.test(lines[line - 1] || '') || /auth-public|no-auth/.test(lines[line - 2] || '');
+      return honoured('auth-public', present);
     };
 
     // ── session fixation ──
@@ -1849,11 +1870,11 @@ class AuthBypassDetector extends BaseModule {
         const lineNo   = content.slice(0, matchIdx).split(/\r?\n/).length;
         const lineText = lines[lineNo - 1] || '';
 
-        if (lineText.includes('// auth-public') || lineText.includes('// no-auth')) continue;
+        if (honoured('auth-public', lineText.includes('// auth-public') || lineText.includes('// no-auth'))) continue;
 
         // Suppression may be anywhere in the comment block attached above.
         const context = precedingCommentBlock(lines, lineNo);
-        if (context.includes('// auth-public') || context.includes('// no-auth')) continue;
+        if (honoured('auth-public', context.includes('// auth-public') || context.includes('// no-auth'))) continue;
 
         const body = extractHandlerBody(content, matchIdx);
         const kindOf = this._guardClassifier(file, content);
@@ -1893,7 +1914,7 @@ class AuthBypassDetector extends BaseModule {
     // Express / Fastify / Hono / Koa — one registration grammar, one pass
     // (the per-framework regexes used to overlap and list each route 2–3×).
     const routePatterns = [{ re: EXPRESS_ROUTE_RE, framework: 'express' }];
-    const guardedFrom = routerLevelAuthOffset(content);
+    const routerAuthRules = routerLevelAuthRules(content);
     const guardedLoopbackFrom = routerLevelLoopbackOffset(content);
     const seen = new Set();
     // Strings, regex literals and comments blanked to spaces, offsets kept
@@ -1911,15 +1932,15 @@ class AuthBypassDetector extends BaseModule {
         if (isPublicRoute(routePath)) continue;
 
         const matchIdx = m.index;
-        // Registered after a router-level auth middleware → protected.
-        if (guardedFrom !== -1 && matchIdx > guardedFrom) continue;
+        // Registered after a matching router-level auth middleware on the same receiver → protected.
+        if (isRouterAuthGuarded(routerAuthRules, receiver, routePath, matchIdx)) continue;
         const key = `${method}:${routePath}:${matchIdx}`;
         if (seen.has(key)) continue;
         seen.add(key);
         const lineNo   = content.slice(0, matchIdx).split(/\r?\n/).length;
         const lineText = lines[lineNo - 1] || '';
 
-        if (lineText.includes('// auth-public') || lineText.includes('// no-auth')) continue;
+        if (honoured('auth-public', lineText.includes('// auth-public') || lineText.includes('// no-auth'))) continue;
 
         // A route quoted inside a string literal or a comment is not a route.
         //
