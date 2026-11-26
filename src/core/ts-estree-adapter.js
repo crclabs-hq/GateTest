@@ -129,6 +129,15 @@ function tsToEstree(node, sf, ts) {
   if (node.kind === K.TrueKeyword || node.kind === K.FalseKeyword) return { type: 'Literal', loc, value: node.kind === K.TrueKeyword };
   if (node.kind === K.NullKeyword) return { type: 'Literal', loc, value: null };
   if (node.kind === K.ThisKeyword) return { type: 'ThisExpression', loc };
+  if (ts.isMetaProperty(node)) {
+    const metaName = node.keywordToken === K.ImportKeyword ? 'import' : 'new';
+    return {
+      type: 'MetaProperty',
+      loc,
+      meta: { type: 'Identifier', loc, name: metaName },
+      property: tsToEstree(node.name, sf, ts),
+    };
+  }
   if (ts.isTemplateExpression(node)) {
     const quasis = [{ type: 'TemplateElement', value: { raw: node.head.rawText || node.head.text, cooked: node.head.text } }];
     const expressions = [];
