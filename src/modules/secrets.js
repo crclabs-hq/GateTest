@@ -13,6 +13,8 @@ const { repoRelative } = require('../core/repo-path');
 const { WALK_EXCLUDES, isSecretScanPath } = require('../core/walk-excludes');
 const { literalKindAt } = require('../core/source-strip');
 const { checkHistory } = require('../core/secret-history');
+const { ParseIndex } = require('../core/parse-index');
+const { findAstReconstructedSecrets } = require('../core/ast-secrets');
 
 /**
  * Values that ANNOUNCE they are not credentials.
@@ -1604,12 +1606,46 @@ class SecretsModule extends BaseModule {
         pattern.regex.lastIndex = 0;
       }
     }
+
+    // AST-backed reconstructed/obfuscated vendor credential pass (split concat,
+    // const folding, template splice, array join, static base64 decoding).
+    const vendorPatterns = this.patterns.filter((p) => VENDOR_SHAPED_TYPES.has(p.type));
+    const astHits = findAstReconstructedSecrets(file, content, {
+      parseIndex: this._parseIndex || null,
+      vendorPatterns,
+    });
+    if (astHits.length > 0) {
+      const foundLines = new Set(found.map((f) => f.line));
+      for (const hit of astHits) {
+        if (foundLines.has(hit.line)) continue;
+        const lineText = lines[hit.line - 1] || '';
+        const prevText = hit.line > 1 ? (lines[hit.line - 2] || '') : '';
+        if (honoured('secrets-ok', /\bsecrets-ok\b/.test(lineText) || /\bsecrets-ok\b/.test(prevText))
+          || honoured('gitleaks:allow', /\bgitleaks:allow\b/i.test(lineText) || /\bgitleaks:allow\b/i.test(prevText))) continue;
+        if (documentedExamplesIn(hit.match).length > 0) {
+          documentedLines.push(hit.line);
+          continue;
+        }
+        if (isFillerValue(hit.match.toLowerCase()) || MASKED_VALUE_RE.test(hit.match) || /\.{3,}|\u2026/.test(hit.match)) continue;
+        const pat = vendorPatterns.find((p) => p.type === hit.type) || { type: hit.type };
+        foundLines.add(hit.line);
+        found.push({
+          type: `${hit.type} (${hit.via})`,
+          line: hit.line,
+          preview: safePreview(lineText, hit.match, hit.type),
+          shape: secretShape(hit.match),
+          live: this._couldBeLive(pat, hit.match, lines, hit.line - 1),
+        });
+      }
+    }
+
     return { found, documentedLines };
   }
 
   async run(result, config) {
     this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
+    this._parseIndex = config.parseIndex || new ParseIndex(projectRoot);
     const sourceExtensions = SOURCE_EXTENSIONS;
 
     const files = this._collectFiles(projectRoot, sourceExtensions, [], { agentFiles: true });
