@@ -57,9 +57,7 @@ const { repoPathFor } = require("@/app/lib/heal/repo-path") as {
 function verifySignature(body: string, header: string | null, secret: string): boolean {
   if (!secret) return false;
   if (!header) return false;
-  const expected = createHmac("sha256", secret)
-    .update(body, "utf-8")
-    .digest("hex");
+  const expected = createHmac("sha256", secret).update(body, "utf-8").digest("hex");
   const a = Buffer.from(header, "utf-8");
   const b = Buffer.from(expected, "utf-8");
   return a.length === b.length && timingSafeEqual(a, b);
