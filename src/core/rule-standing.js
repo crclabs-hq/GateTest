@@ -502,6 +502,70 @@ function countStandings(rules) {
   return counts;
 }
 
+/**
+ * Separate genuinely actionable blocking true positives (`real`) from
+ * non-blocking `acceptable` findings and false positives (`falsePositive` + `unsure`)
+ * for a single ledger rule entry so `acceptable` verdicts never inflate
+ * blocking precision metrics.
+ */
+function actionableMetricsForRule(ruleEntry) {
+  const judged = Array.isArray(ruleEntry && ruleEntry.judged) ? ruleEntry.judged : [];
+  let real = 0;
+  let acceptable = 0;
+  let fp = 0;
+  for (const j of judged) {
+    real += Number(j.real) || 0;
+    acceptable += Number(j.acceptable) || 0;
+    fp += (Number(j.falsePositive) || 0) + (Number(j.unsure) || 0);
+  }
+  const n = real + acceptable + fp;
+  return {
+    ruleId: (ruleEntry && ruleEntry.ruleId) || null,
+    n,
+    real,
+    acceptable,
+    fp,
+    actionableRate: n > 0 ? round4(real / n) : null,
+    actionableLowerBound: round4(wilsonLowerBound(real, n)),
+    nonActionableRate: n > 0 ? round4((acceptable + fp) / n) : null,
+    inflatedByAcceptable: n > 0 && acceptable > 0,
+  };
+}
+
+/**
+ * Aggregate actionable vs acceptable vs false-positive precision across an entire
+ * rule-standing ledger. Never folds `acceptable` into actionable precision.
+ */
+function actionableSummary(ledger) {
+  const rules = (ledger && Array.isArray(ledger.rules)) ? ledger.rules : [];
+  let judgedRules = 0;
+  let real = 0;
+  let acceptable = 0;
+  let fp = 0;
+  let inflatedRules = 0;
+  for (const r of rules) {
+    const m = actionableMetricsForRule(r);
+    if (m.n === 0) continue;
+    judgedRules += 1;
+    real += m.real;
+    acceptable += m.acceptable;
+    fp += m.fp;
+    if (m.inflatedByAcceptable) inflatedRules += 1;
+  }
+  const n = real + acceptable + fp;
+  return {
+    judgedRules,
+    inflatedRules,
+    n,
+    real,
+    acceptable,
+    fp,
+    actionableRate: n > 0 ? round4(real / n) : null,
+    actionableLowerBound: round4(wilsonLowerBound(real, n)),
+    nonActionableRate: n > 0 ? round4((acceptable + fp) / n) : null,
+  };
+}
+
 let _cache = null;
 let _ledgerOverride = null;
 
@@ -586,6 +650,6 @@ function provenanceLine(opts = {}) {
 module.exports = {
   Z, MIN_JUDGED, PROVEN_BOUND, WARNING_BOUND, GRACE_START, GRACE_DAYS, STANDINGS,
   FAMILY_CLASSES, FAMILY_RULE_TOKENS, protectedFamilyFor, graceEnd, graceActive, hasEnoughEvidence, standingDecision, applyStanding, enforcementOn, PROTECTED_FAMILIES, DEFAULT_LEDGER_PATH,
-  wilsonLowerBound, computeStanding, buildLedger, countStandings, protectedFamily, explain,
+  wilsonLowerBound, computeStanding, buildLedger, countStandings, actionableMetricsForRule, actionableSummary, protectedFamily, explain,
   loadLedger, standingFor, provenanceLine, _resetCache, _useLedger,
 };

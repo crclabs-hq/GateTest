@@ -6,7 +6,7 @@
  * blocks. "unproven" is "not yet proven", never "failing".
  */
 
-const { loadLedger, countStandings, MIN_JUDGED, PROVEN_BOUND } = require('./rule-standing');
+const { loadLedger, countStandings, actionableSummary, MIN_JUDGED, PROVEN_BOUND } = require('./rule-standing');
 
 const ORDER = ['proven', 'warning', 'unproven'];
 
@@ -14,14 +14,22 @@ const ORDER = ['proven', 'warning', 'unproven'];
 function standingLines(ledger) {
   const rules = ledger.rules || [];
   const c = countStandings(rules);
+  const act = actionableSummary(ledger);
   const lines = [
     '',
     'GateTest rule standing (read-only; nothing here changes what blocks)',
     `  ${c.proven} proven, ${c.warning} warning, ${c.unproven} unproven of ${c.total} rules`,
     `  proven = at least ${MIN_JUDGED} judged findings, precision lower bound >= ${PROVEN_BOUND}, and a control pair`,
     '  warning = has a control pair, not yet enough judged evidence to prove it; unproven = not yet proven',
-    '',
   ];
+  if (act.n > 0) {
+    const actPct = (act.actionableRate * 100).toFixed(1);
+    const nonActPct = (act.nonActionableRate * 100).toFixed(1);
+    lines.push(
+      `  actionable precision (real-only, excluding acceptable): ${act.real}/${act.n} (${actPct}% actionable, ${nonActPct}% non-actionable: ${act.acceptable} acceptable + ${act.fp} false positive)`,
+    );
+  }
+  lines.push('');
   for (const standing of ORDER) {
     const group = rules.filter((r) => r.standing === standing);
     lines.push(`${standing} (${group.length})`);
