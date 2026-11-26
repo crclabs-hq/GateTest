@@ -36,7 +36,7 @@ const { holeIsSanitised, sanitisedSpans, sqlStateBefore, slotAllows } = require(
 const { everyEvalIsFixedLiteral } = require('../core/static-literal');
 const fs = require('fs');
 const path = require('path');
-const { findRepoRoot } = require('../core/repo-root');
+const { findRepoRoot, isOwnGateTestRepo } = require('../core/repo-root');
 const { repoRelative } = require('../core/repo-path');
 const { hostedNotCheckedReason } = require('../core/hosted-mode');
 const { literalKindAt } = require('../core/source-strip');
@@ -1037,7 +1037,9 @@ class SecurityModule extends BaseModule {
     // website/app/api/scan/* — orchestrator code that talks ABOUT eval patterns
     //                          in PR/result text, not eval() calls
     // website/app/components/LiveScanTerminal — Math.random for animation timing
-    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|website\/app\/lib\/scan-modules|website\/app\/components\/howitworks|website\/app\/for|website\/app\/api\/admin\/auth|website\/app\/api\/scan|website\/app\/components\/LiveScanTerminal|tests|integrations\/infra)\//;
+    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
+      ? /(?:^|\/)(?:src\/modules|src\/core|website\/app\/lib\/scan-modules|website\/app\/components\/howitworks|website\/app\/for|website\/app\/api\/admin\/auth|website\/app\/api\/scan|website\/app\/components\/LiveScanTerminal|tests|integrations\/infra)\//
+      : /(?:^|\/)tests\//;
 
     // Project-level middleware posture (2026-08-18 audit advancement #6:
     // helmet + CSRF were recall misses). Signals are collected from
@@ -1192,7 +1194,9 @@ class SecurityModule extends BaseModule {
     // Same exclusion list as _checkSourcePatterns — this scanner's own
     // pattern definitions and marketing copy describing SQL injection
     // legitimately contain the shapes it's designed to detect.
-    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|website\/app\/lib\/scan-modules|website\/app\/components\/howitworks|website\/app\/for|website\/app\/api\/admin\/auth|website\/app\/api\/scan|website\/app\/components\/LiveScanTerminal|tests|integrations\/infra)\//;
+    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
+      ? /(?:^|\/)(?:src\/modules|src\/core|website\/app\/lib\/scan-modules|website\/app\/components\/howitworks|website\/app\/for|website\/app\/api\/admin\/auth|website\/app\/api\/scan|website\/app\/components\/LiveScanTerminal|tests|integrations\/infra)\//
+      : /(?:^|\/)tests\//;
 
     let totalFindings = 0;
     const importCache = new Map(); // one per run: a helper file is read once
@@ -1368,7 +1372,9 @@ class SecurityModule extends BaseModule {
    * nothing at all, while every competitor ships this check (KI #89).
    */
   _checkDisclosure(projectRoot, result) {
-    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
+      ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
+      : /(?:^|\/)tests\//;
     const configTexts = [];
     for (const file of this._within(this._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
       const relPath = repoRelative(projectRoot, file);
@@ -1425,7 +1431,9 @@ class SecurityModule extends BaseModule {
 
   _checkWeakPasswordHashing(projectRoot, result) {
     const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
-    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
+      ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
+      : /(?:^|\/)tests\//;
 
     // A weak, fast digest being constructed: the call shape is located on
     // the masked line, the algorithm name is string content read from the raw
@@ -1499,7 +1507,9 @@ class SecurityModule extends BaseModule {
    * severity: its precision is measured on its own id (Doctrine 16).
    */
   _checkWeakIntegrityHash(projectRoot, result) {
-    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
+      ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
+      : /(?:^|\/)tests\//;
     for (const file of this._within(this._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/')) || isTestPath(relPath)) continue;
@@ -1552,7 +1562,9 @@ class SecurityModule extends BaseModule {
    */
   _checkPasswordHandling(projectRoot, result) {
     const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
-    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
+      ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
+      : /(?:^|\/)tests\//;
     const sources = [];
     for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file).replace(/\\/g, '/');
@@ -1592,7 +1604,9 @@ class SecurityModule extends BaseModule {
    */
   _checkMarkedSanitize(projectRoot, result) {
     const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
-    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
+      ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
+      : /(?:^|\/)tests\//;
     for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file).replace(/\\/g, '/');
       if (SCANNER_PATH_RE.test(relPath) || isTestPath(relPath) || isIllustrationPath(relPath.toLowerCase())) continue;
@@ -1641,7 +1655,9 @@ class SecurityModule extends BaseModule {
   _checkPrototypePollution(projectRoot, result) {
     const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
     const importCache = new Map(); // one-hop imports, per run
-    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
+      ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
+      : /(?:^|\/)tests\//;
 
     // `something[req.body…] = ` / `[req.query…]` / `[req.params…]`, also
     // ctx/request/event for Koa/Lambda-style handlers.
@@ -1708,7 +1724,9 @@ class SecurityModule extends BaseModule {
   _checkPathTraversal(projectRoot, result) {
     const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
     const importCache = new Map(); // one-hop imports, per run
-    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
+      ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
+      : /(?:^|\/)tests\//;
 
     const FS_SINK_RE = new RegExp(String.raw`\b(?:fs|fsp|fsPromises)\s*\.\s*(?:promises\s*\.\s*)?(?:readFile|readFileSync|writeFile|writeFileSync|appendFile|appendFileSync|createReadStream|createWriteStream|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|open|openSync)\s*\([^)]*${REQUEST_DATA_RE.source}`);
     // sendFile/download take a path just as directly.
@@ -1861,7 +1879,9 @@ class SecurityModule extends BaseModule {
 
   /** Shared walk for the two rules above: one finding per file, test and scanner paths skipped. */
   _requestSinkRule(projectRoot, result, finder, spec) {
-    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
+      ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
+      : /(?:^|\/)tests\//;
     for (const file of this._within(this._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/')) || this._isTestPath(relPath)) continue;
@@ -2009,8 +2029,14 @@ class SecurityModule extends BaseModule {
     // happen to contain the word, and they still fire — the first cut of
     // this rule skipped them, which is the recall hole this comment guards.
     const CREDENTIAL_WORD = 'password|passwd|secret|token|api[_-]?key|credential';
-    const LABEL_RE = new RegExp(
-      `^(?:${CREDENTIAL_WORD})$|^[a-z]*[_.-][a-z_.-]*(?:${CREDENTIAL_WORD})[a-z_.-]*$|^[a-z_.-]*(?:${CREDENTIAL_WORD})[a-z_.-]*[_.-][a-z_.-]*$`, 'i');
+    // Linear O(n) label matcher — avoids cubic ReDoS from overlapping `[a-z_.-]*` quantifiers.
+    const CREDENTIAL_WORD_EXACT_RE = new RegExp(`^(?:${CREDENTIAL_WORD})$`, 'i');
+    const CREDENTIAL_WORD_ANY_RE = new RegExp(`(?:${CREDENTIAL_WORD})`, 'i');
+    const isCredentialLabel = (v) => {
+      if (!v || !/^[a-z_.-]+$/i.test(v)) return false;
+      if (CREDENTIAL_WORD_EXACT_RE.test(v)) return true;
+      return /[_.-]/.test(v) && CREDENTIAL_WORD_ANY_RE.test(v);
+    };
     // A value that names a FILE (`token = "make.bat"`, django
     // docs/_ext/djangodocs.py:287 — the loop variable of a command-line
     // rewriter) or a credential slot is a name, not a credential. The one
@@ -2026,7 +2052,7 @@ class SecurityModule extends BaseModule {
     const labelValue = (matched, ctx) => {
       const q = matched.match(/['"]([^'"]*)['"]\s*$/);
       if (!q) return false;
-      if (LABEL_RE.test(q[1]) || valueNamesSomething(q[1])) return true;
+      if (isCredentialLabel(q[1]) || valueNamesSomething(q[1])) return true;
       const slot = ((ctx && ctx.before) || '') + matched.match(/^[\w$]*/)[0];
       // An error code or enum member of the slot's own name
       // (`password: 'incorrectPassword'`, `RESET_PASSWORD: 'resetPassword'`) and a

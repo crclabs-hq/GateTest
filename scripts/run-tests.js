@@ -215,7 +215,7 @@ function endTestProcess(child) {
 }
 
 /** Spawn one plain `node --test` for a file, TAP on stdout. */
-function spawnTestFile(file, opts, tmpDir, telemetryDir) {
+function spawnTestFile(file, opts, tmpDir, telemetryDir, compileCacheDir) {
   // NODE_TEST_CONTEXT is what a `node --test` parent stamps on its children;
   // inherited here it makes the child refuse to run ("called recursively").
   // Dropping it lets this runner be invoked from inside a test.
@@ -228,6 +228,11 @@ function spawnTestFile(file, opts, tmpDir, telemetryDir) {
   // its top rule keys were this suite's fixtures (src/core/telemetry-home.js).
   // A sibling of tmpDir, not inside it, so a telemetry write is not a leak.
   if (telemetryDir) env.GATETEST_TELEMETRY_DIR = telemetryDir;
+  // Share one runner-owned V8 bytecode compile cache across all spawned files
+  // instead of discarding $TMPDIR/node-compile-cache on every file exit. Lives
+  // beside per-file tmpDir under tmpRoot so per-file leak checks stay strict
+  // and the runner removes it cleanly on exit.
+  if (compileCacheDir && !env.NODE_COMPILE_CACHE) env.NODE_COMPILE_CACHE = compileCacheDir;
   return spawn(process.execPath, ['--test', `--test-timeout=${opts.timeout}`, '--test-reporter=tap', file], {
     stdio: ['ignore', 'pipe', 'pipe'], env, detached: !WIN,
   });
@@ -241,6 +246,8 @@ const running = new Map();
 // The runner-owned root every file's temp dir lives under (null with
 // --shared-tmp). Removed when the runner ends, however it ends.
 let tmpRoot = null;
+// Shared V8 compile cache dir under tmpRoot (cleaned up with tmpRoot on exit).
+let compileCacheDir = null;
 // mkdtemp makes 0700 dirs. A test that runs a helper as another account
 // (tests/heavy/support-store-pg.test.js runs initdb as `postgres` when the
 // suite runs as root) must be able to pass through them to its own subdir:
@@ -273,7 +280,7 @@ function runFile(file, opts) {
     const tmpDir = tmpRoot ? makeTmp(tmpRoot, 'f') : null;
     const telemetryDir = tmpRoot ? makeTmp(tmpRoot, 't') : null;
     const startedAt = Date.now();
-    const child = spawnTestFile(file, opts, tmpDir, telemetryDir);
+    const child = spawnTestFile(file, opts, tmpDir, telemetryDir, compileCacheDir);
     live.add(child);
     running.set(file, startedAt);
     let buf = '';
@@ -438,7 +445,10 @@ async function pool(items, n, fn) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const t0 = Date.now();
-  if (!opts.sharedTmp) tmpRoot = makeTmp(os.tmpdir(), 'gt-rt-');
+  if (!opts.sharedTmp) {
+    tmpRoot = makeTmp(os.tmpdir(), 'gt-rt-');
+    compileCacheDir = makeTmp(tmpRoot, 'cc');
+  }
   let doneCount = 0;
   const beat = opts.heartbeat > 0 ? setInterval(() => {
     process.stderr.write(`${heartbeatLine(doneCount, opts.files.length, running, Date.now())}\n`);

@@ -206,7 +206,9 @@ const SANITISE_RES = [
   /allowedHosts\.includes|ALLOWLIST\.has|whitelist\.includes/i,
   /new URL\([^)]+\)\.hostname/,
   /parseInt\s*\(|parseFloat\s*\(|Number\s*\(|Boolean\s*\(/,
-  /\.trim\s*\(\s*\)|\.slice\s*\(|\.substring\s*\(/,
+  // Note: .trim() / .slice() / .substring() are NOT sanitisers for injection
+  // sinks (command, SQL, eval, XSS, path traversal, open redirect) and must
+  // never suppress tainted data reaching a sink.
   /validator\.|xss\(|DOMPurify\./,
   // Tagged-template SQL — Drizzle / Postgres.js / Prisma.sql / Kysely sql
   // — these auto-parameterise every interpolation. Treat as sanitiser when
