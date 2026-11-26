@@ -321,14 +321,14 @@ function parseBashScript(source, options = {}) {
         const setInfo = analyzeSetCommand(cmd);
         if (setInfo) {
           setFlags.push(setInfo);
-          if (setInfo.disablesErrexit) errorSwallows.push({ kind: 'set-plus-e', ruleCode: 'set-e-disabled', line: cmd.line, endLine: cmd.endLine, guardedCommand: cmd, guardedPipeline: pipe, swallowToken: '+e', inSubstitution: Boolean(inSubstitution) });
+          if (setInfo.disablesErrexit) errorSwallows.push({ kind: 'set-plus-e', ruleCode: 'set-e-disabled', line: cmd.line, endLine: cmd.endLine, guardedCommand: cmd, guardedPipeline: pipe, swallowMarker: '+e', inSubstitution: Boolean(inSubstitution) });
         }
         const headName = baseCmd(cmd.head);
         if (DANGEROUS_EXP_CMDS.has(headName)) {
           for (const wd of cmd.words.slice(1)) for (const exp of wd.unquotedExpansions) if (!exp.guarded) unquotedExpansions.push({ line: exp.line, command: headName, variable: exp.name, raw: exp.raw });
         }
         if (cmd.hasDevNullStderr && !(ci === pipe.commands.length - 1 && entry.nextOp === '||')) {
-          errorSwallows.push({ kind: 'devnull-only', ruleCode: 'devnull-only', line: cmd.endLine, endLine: cmd.endLine, guardedCommand: cmd, guardedPipeline: pipe, swallowToken: '2>/dev/null', inSubstitution: Boolean(inSubstitution) });
+          errorSwallows.push({ kind: 'devnull-only', ruleCode: 'devnull-only', line: cmd.endLine, endLine: cmd.endLine, guardedCommand: cmd, guardedPipeline: pipe, swallowMarker: '2>/dev/null', inSubstitution: Boolean(inSubstitution) });
         }
         for (const a of cmd.assignments) for (const s of a.commandSubs) collectSub(s);
         for (const wd of cmd.words) for (const s of wd.commandSubs) collectSub(s);
@@ -338,11 +338,11 @@ function parseBashScript(source, options = {}) {
       if (entry.nextOp === '||' && (nextHead === 'true' || nextHead === ':')) {
         const hasDevNull = Boolean(lastCmd && lastCmd.hasDevNullStderr);
         const kind = hasDevNull ? (nextHead === ':' ? 'devnull-or-colon' : 'devnull-or-true') : (nextHead === ':' ? 'or-colon' : 'or-true');
-        errorSwallows.push({ kind, ruleCode: hasDevNull ? 'devnull-swallow' : 'pipe-true', line: entry.nextOpLine || nextEntry.pipeline.line, endLine: nextEntry.pipeline.endLine, guardedCommand: lastCmd, guardedPipeline: pipe, swallowToken: nextHead, inSubstitution: Boolean(inSubstitution) });
+        errorSwallows.push({ kind, ruleCode: hasDevNull ? 'devnull-swallow' : 'pipe-true', line: entry.nextOpLine || nextEntry.pipeline.line, endLine: nextEntry.pipeline.endLine, guardedCommand: lastCmd, guardedPipeline: pipe, swallowMarker: nextHead, inSubstitution: Boolean(inSubstitution) });
       } else if (entry.nextOp === ';' && nextHead === 'true' && nextEntry.pipeline.commands[0].words.length === 1) {
         const afterNext = list.entries[idx + 2];
         if (!afterNext || afterNext.nextOp === null || nextEntry.nextOp === ';') {
-          errorSwallows.push({ kind: 'semi-true', ruleCode: 'semicolon-true', line: entry.nextOpLine || nextEntry.pipeline.line, endLine: nextEntry.pipeline.endLine, guardedCommand: lastCmd, guardedPipeline: pipe, swallowToken: 'true', inSubstitution: Boolean(inSubstitution) });
+          errorSwallows.push({ kind: 'semi-true', ruleCode: 'semicolon-true', line: entry.nextOpLine || nextEntry.pipeline.line, endLine: nextEntry.pipeline.endLine, guardedCommand: lastCmd, guardedPipeline: pipe, swallowMarker: 'true', inSubstitution: Boolean(inSubstitution) });
         }
       }
     }

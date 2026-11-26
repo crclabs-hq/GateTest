@@ -170,7 +170,7 @@ describe('ast-bash — error swallowing (|| true, || :, 2>/dev/null || true, ; t
       'x="$(rm -rf "$d" 2>/dev/null || true)"',
     ].join('\n');
     const swallows = findErrorSwallows(script);
-    assert.deepEqual(swallows.map((s) => [s.line, s.kind, s.swallowToken]), [
+    assert.deepEqual(swallows.map((s) => [s.line, s.kind, s.swallowMarker]), [
       [2, 'or-true', 'true'],
       [3, 'or-colon', ':'],
       [4, 'devnull-or-true', 'true'],
