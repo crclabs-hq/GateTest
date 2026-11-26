@@ -728,6 +728,7 @@ class SecurityModule extends BaseModule {
       result.addCheck('security:not-checked', true, {
         severity: 'info',
         notChecked: true,
+        partial: true,
         message: `Security scan stopped at its time budget (${Math.round((budgetMs * MODULE_BUDGET_SHARE) / 1000)}s of the module's ${Math.round(budgetMs / 1000)}s): ` +
           `${this._notAnalysed} file(s) not analysed by the scan that was cut` +
           `${budgetSkipped.length ? `; not run at all: ${budgetSkipped.join(', ')}` : ''}. Findings cover only the rest.`,
@@ -738,6 +739,8 @@ class SecurityModule extends BaseModule {
     if (skipped.length > 0) {
       result.addCheck('security:budget', true, {
         severity: 'info',
+        notChecked: true,
+        partial: true,
         details: skipped,
         message: `budget cut after ${fileScans.length - skipped.length}/${fileScans.length} checks — ` +
           `the ${Math.round(timeBudgetMs / 1000)}s security file-scan time budget was reached before: ` +
@@ -1945,13 +1948,23 @@ class SecurityModule extends BaseModule {
     try {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
       const scripts = pkg.scripts || {};
-      const suspicious = ['curl', 'wget', 'nc ', 'netcat', 'base64', '| sh', '| bash'];
+      const suspicious = [
+        { label: 'curl', re: /(?:^|[\s;&|`(])curl\b/ },
+        { label: 'wget', re: /(?:^|[\s;&|`(])wget\b/ },
+        { label: 'nc ', re: /(?:^|[\s;&|`(])nc\s+/ },
+        { label: 'netcat', re: /(?:^|[\s;&|`(])netcat\b/ },
+        { label: 'base64', re: /(?:^|[\s;&|`(])base64\b/ },
+        { label: '| sh', re: /\|\s*sh\b/ },
+        { label: '| bash', re: /\|\s*bash\b/ },
+      ];
 
       for (const [name, cmd] of Object.entries(scripts)) {
-        for (const pattern of suspicious) {
-          if (cmd.includes(pattern)) {
+        if (typeof cmd !== 'string') continue;
+        for (const { label, re } of suspicious) {
+          if (re.test(cmd)) {
             result.addCheck(`security:script:${name}`, false, {
-              message: `Suspicious pattern "${pattern}" in script "${name}"`,
+              file: 'package.json',
+              message: `Suspicious pattern "${label}" in script "${name}"`,
               suggestion: 'Review this script for supply chain attack vectors',
             });
           }
@@ -1992,21 +2005,21 @@ class SecurityModule extends BaseModule {
       // Slack tokens
       { regex: /(?<![a-zA-Z0-9_])(xoxb-[a-zA-Z0-9-]+|xoxp-[a-zA-Z0-9-]+|xoxs-[a-zA-Z0-9-]+)/g, name: 'Slack Token' },
       // Stripe keys
-      { regex: /(?<![a-zA-Z0-9_])(sk_live_[a-zA-Z0-9]{20,}|pk_live_[a-zA-Z0-9]{20,}|sk_test_[a-zA-Z0-9]{20,})/g, name: 'Stripe Key' },
+      { regex: /(?<![a-zA-Z0-9_])(sk_live_[a-zA-Z0-9]{20,}|sk_test_[a-zA-Z0-9]{20,})/g, name: 'Stripe Key' },
       // Private keys
       { regex: /-----BEGIN\s+(RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/g, name: 'Private Key' },
       // JWT tokens (eyJ followed by base64)
       { regex: /(?<![a-zA-Z0-9_/])(eyJ[a-zA-Z0-9_-]{30,}\.eyJ[a-zA-Z0-9_-]{30,}\.[a-zA-Z0-9_-]+)/g, name: 'JWT Token' },
       // Database connection strings with credentials
       { regex: /(mongodb(\+srv)?|postgres|postgresql|mysql|mariadb|redis|amqp):\/\/[^:\s]+:[^@\s]+@[^\s"'`]+/gi, name: 'Database Connection String with Credentials' },
-      // Generic API key assignments
-      { regex: /(?:api[_-]?key|apikey)\s*[:=]\s*['"][a-zA-Z0-9_\-/.]{10,}['"]/gi, name: 'API Key', identifierKeyed: true },
+      // Generic API key assignments (including env-fallback literals like `process.env.KEY || 'secret'`)
+      { regex: /(?:api[_-]?key|apikey)\s*[:=]\s*(?:0+\s*(?:\|\||\?\?)\s*)?['"][a-zA-Z0-9_\-/.]{10,}['"]/gi, name: 'API Key', identifierKeyed: true },
       // Generic secrets/passwords/tokens in assignments
-      { regex: /(?:secret|password|passwd|pwd|token|auth_token|access_token|refresh_token|client_secret)\s*[:=]\s*['"][a-zA-Z0-9_\-/.+]{8,}['"]/gi, name: 'Hardcoded Secret/Password/Token', identifierKeyed: true },
+      { regex: /(?:secret|password|passwd|pwd|token|auth_token|access_token|refresh_token|client_secret)\s*[:=]\s*(?:0+\s*(?:\|\||\?\?)\s*)?['"][a-zA-Z0-9_\-/.+]{8,}['"]/gi, name: 'Hardcoded Secret/Password/Token', identifierKeyed: true },
       // High-entropy hex strings assigned to suspicious variable names
-      { regex: /(?:secret|key|token|password|credential|auth)\s*[:=]\s*['"][0-9a-fA-F]{32,}['"]/gi, name: 'High-Entropy Hex String', identifierKeyed: true },
+      { regex: /(?:secret|key|token|password|credential|auth)\s*[:=]\s*(?:0+\s*(?:\|\||\?\?)\s*)?['"][0-9a-fA-F]{32,}['"]/gi, name: 'High-Entropy Hex String', identifierKeyed: true },
       // High-entropy base64 strings assigned to suspicious variable names
-      { regex: /(?:secret|key|token|password|credential|auth)\s*[:=]\s*['"][A-Za-z0-9+/]{32,}={0,2}['"]/gi, name: 'High-Entropy Base64 String', identifierKeyed: true },
+      { regex: /(?:secret|key|token|password|credential|auth)\s*[:=]\s*(?:0+\s*(?:\|\||\?\?)\s*)?['"][A-Za-z0-9+/]{32,}={0,2}['"]/gi, name: 'High-Entropy Base64 String', identifierKeyed: true },
     ];
 
     // Two kinds of pattern above, and they must be told apart (secrets.js
@@ -2136,67 +2149,82 @@ class SecurityModule extends BaseModule {
         // case it was written for. Expansions are now masked positionally by
         // `maskInterpolations` below, which handles both correctly.
         // Measured by tests/secrets-interpolated-credentials.test.js.
-        if (/CHANGE_?ME|YOUR[_-]?[A-Z_]*(KEY|SECRET|TOKEN)|<[^>]*(key|secret|token|password)[^>]*>|x{6,}|process\.env\.|os\.environ|getenv\(|placeholder|REPLACE_?ME|insert[_-]?(key|token)/i.test(line)) {
+        if (/CHANGE_?ME|YOUR[_-]?[A-Z_]*(KEY|SECRET|TOKEN)|<[^>]*(key|secret|token|password)[^>]*>|placeholder|REPLACE_?ME|insert[_-]?(key|token)/i.test(line)) {
           continue;
         }
 
-        // A credential built out of variable EXPANSIONS is a reference, not a
-        // committed secret. Matching runs against a length-preserving mask so
-        // an expansion cannot supply the characters a credential is made of,
-        // while `match.index` still points at the real line.
-        //
-        // Deliberately NOT a whole-line skip: masking removes only the
-        // expansion, so a literal secret sharing the line — or sitting in the
-        // password position beside an expanded username — still matches. See
-        // tests/secrets-interpolated-credentials.test.js.
-        const maskedLine = maskInterpolations(line);
+        // A credential built out of variable EXPANSIONS or env reads is a
+        // reference, not a committed secret. Matching runs against a
+        // length-preserving mask so an expansion or `process.env.*` read
+        // cannot supply the characters a credential is made of, while
+        // `match.index` still points at the real line and a fallback literal
+        // or sibling secret on the same line still matches.
+        const maskedLine = maskInterpolations(line).replace(
+          /process\.env(?:\.[A-Za-z_$][\w$]*|\[\s*(['"])[^'"]*\1\s*\])?|os\.environ(?:\.get\s*\([^)]*\)|\[\s*(['"])[^'"]*\2\s*\])?|(?<![.\w])getenv\s*\([^)]*\)/g,
+          (m) => '0'.repeat(m.length),
+        );
 
         let matchedThisLine = false;
         for (const pattern of secretPatterns) {
           if (matchedThisLine) break; // one line = one secret, not one per overlapping pattern
           pattern.regex.lastIndex = 0;
-          const match = pattern.regex.exec(maskedLine);
-          if (match) {
+          let match;
+          while ((match = pattern.regex.exec(maskedLine)) !== null) {
+            if (match[0].length === 0) {
+              if (!pattern.regex.global) break;
+              pattern.regex.lastIndex += 1;
+              continue;
+            }
+            if (/x{6,}/i.test(match[0])) {
+              if (!pattern.regex.global) break;
+              continue;
+            }
             // The permissive userinfo classes of the connection-string rule
             // are the one place a mask can still satisfy the pattern, so the
             // password position is checked explicitly.
-            if (credentialIsFullyExpanded(match[0])) continue;
-            if (connectionStringIsDevDefault(match[0], line)) continue;
-            if (pattern.identifierKeyed && labelValue(match[0], { before: (line.slice(0, match.index).match(/[\w$]*$/) || [''])[0], readNames, lines, i })) continue;
+            if (credentialIsFullyExpanded(match[0])) { if (!pattern.regex.global) break; continue; }
+            if (connectionStringIsDevDefault(match[0], line)) { if (!pattern.regex.global) break; continue; }
+            if (pattern.identifierKeyed && labelValue(match[0], { before: (line.slice(0, match.index).match(/[\w$]*$/) || [''])[0], readNames, lines, i })) { if (!pattern.regex.global) break; continue; }
             // A table mapping slots to the env-var names they live under.
-            if (pattern.identifierKeyed && isEnvNameTableEntry(lines, i, readNames)) continue;
+            if (pattern.identifierKeyed && isEnvNameTableEntry(lines, i, readNames)) { if (!pattern.regex.global) break; continue; }
             // AWS documents `AKIAIOSFODNN7EXAMPLE` as THE key to write in
             // docs; it authenticates nothing anywhere. secrets.js already
             // knew that (PUBLISHED_EXAMPLE_CREDENTIALS) — this rule reported
             // that module's own copy of the list and blocked this repo's
             // full suite (src/modules/secrets.js:166, 2026-09-14).
-            if (PUBLISHED_EXAMPLE_CREDENTIALS.has(match[0])) continue;
+            if (PUBLISHED_EXAMPLE_CREDENTIALS.has(match[0])) { if (!pattern.regex.global) break; continue; }
             // The source of a regex literal describes a shape; it is not a
             // value. Same column on the raw line — the mask is length-
             // preserving.
-            if (masked && literalKindAt(lines, masked, i, match.index) === 'regex') continue;
+            if (masked && literalKindAt(lines, masked, i, match.index) === 'regex') { if (!pattern.regex.global) break; continue; }
             // Prose inside a block comment whose lines carry no `*` leader
             // (ky source/types/options.ts:409, `token: 'secret123'` in a doc example).
-            if (masked && literalKindAt(lines, masked, i, match.index) === 'comment') continue;
+            if (masked && literalKindAt(lines, masked, i, match.index) === 'comment') { if (!pattern.regex.global) break; continue; }
             // A seed file's dev login (`const password = 'admin123'`): quiet unless
             // the value is itself credential-shaped (long, high entropy).
             if (pattern.identifierKeyed && isSeedOrFixturePath(relPath)
-              && !isCredentialShaped(((match[0].match(/['"]([^'"]*)['"]\s*$/) || [])[1] || ''))) continue;
+              && !isCredentialShaped(((match[0].match(/['"]([^'"]*)['"]\s*$/) || [])[1] || ''))) { if (!pattern.regex.global) break; continue; }
             // An example JWT under an OpenAPI `example:` block documents a response shape.
             // A URL-parser test-vector table (WHATWG urltestdata.json): the URL is the input being parsed.
-            if (pattern.name === 'Database Connection String with Credentials' && /\.json$/i.test(basename) && isUrlParserVector(lines, i)) continue;
-            if (pattern.name === 'JWT Token' && /\.(?:ya?ml|json)$/i.test(basename) && isDocExampleLine(lines, i)) continue;
+            if (pattern.name === 'Database Connection String with Credentials' && /\.json$/i.test(basename) && isUrlParserVector(lines, i)) { if (!pattern.regex.global) break; continue; }
+            if (pattern.name === 'JWT Token' && /\.(?:ya?ml|json)$/i.test(basename) && isDocExampleLine(lines, i)) { if (!pattern.regex.global) break; continue; }
             // `'jwtSecret' in options` — the quoted text is a property NAME
             // being tested for, not a value being assigned (prisma
             // packages/3-extensions/supabase/src/runtime/supabase.ts:183).
-            if (pattern.identifierKeyed && /^\s+in\b/.test(maskedLine.slice(match.index + match[0].length))) continue;
+            if (pattern.identifierKeyed && /^\s+in\b/.test(maskedLine.slice(match.index + match[0].length))) { if (!pattern.regex.global) break; continue; }
             // Algolia DocSearch config — `algolia: { appId, apiKey, indexName }`
             // in a Docusaurus site. That apiKey is the SEARCH-ONLY key Algolia
             // tells you to commit; every DocSearch site ships it in the
-            // browser bundle (trpc www/docusaurus.config.ts:48). Only the
-            // `apiKey` inside a block that opens with `algolia:` is exempt.
-            if (pattern.identifierKeyed && /\bapi[_-]?key\s*[:=]/i.test(line)
-              && lines.slice(Math.max(0, i - 6), i + 1).some((l) => /\balgolia\s*[:=]\s*\{/.test(l))) continue;
+            // browser bundle (trpc www/docusaurus.config.ts:48). Only a bare
+            // `apiKey` (never `adminApiKey`) inside an open `algolia: {` block
+            // (no closing `}` in between) is exempt.
+            if (pattern.identifierKeyed) {
+              const slotName = ((line.slice(0, match.index).match(/[\w$]*$/) || [''])[0]) + (match[0].match(/^[\w$-]*/) || [''])[0];
+              if (/^api[_-]?key$/i.test(slotName) && this._inAlgoliaBlock(lines, i)) {
+                if (!pattern.regex.global) break;
+                continue;
+              }
+            }
             matchedThisLine = true;
             // Preview comes from the ORIGINAL line — the mask is
             // length-preserving, so the offsets carry over.
@@ -2213,7 +2241,9 @@ class SecurityModule extends BaseModule {
               suggestion: 'Move this value to environment variables or a secrets manager. Never commit secrets to source control.',
             });
             totalFindings++;
+            break;
           }
+          pattern.regex.lastIndex = 0;
         }
       }
     }
@@ -2242,6 +2272,20 @@ class SecurityModule extends BaseModule {
         ...this._rollupStrength(result, 'security:secret:'),
       });
     }
+  }
+
+  _inAlgoliaBlock(lines, lineIdx) {
+    const start = Math.max(0, lineIdx - 6);
+    for (let k = lineIdx; k >= start; k--) {
+      const l = lines[k];
+      const openMatch = /\balgolia\s*[:=]\s*\{/.exec(l);
+      if (openMatch) {
+        if (k === lineIdx) return true;
+        return !l.slice(openMatch.index + openMatch[0].length).includes('}');
+      }
+      if (k < lineIdx && l.includes('}')) return false;
+    }
+    return false;
   }
 
   async _checkSecurityHeaders(config, result) {

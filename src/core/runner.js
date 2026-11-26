@@ -851,6 +851,7 @@ class GateTestRunner extends EventEmitter {
       ? options.budgetMs
       : null;
     this._budgetDeferredModules = [];
+    this._stoppedEarlyModules = [];
     // A kill (SIGTERM / SIGINT) is a cut like the budget: modules not yet
     // started and the ones in flight become NOT CHECKED, the rest report.
     this._interrupted = null;
@@ -999,6 +1000,8 @@ class GateTestRunner extends EventEmitter {
     const startTime = Date.now();
     this._runStartTime = startTime;
     this._budgetDeferredModules = [];
+    this._stoppedEarlyModules = [];
+    this._plannedModules = null;
     this._interruptedRunning = new Set();
     this._interruptedNotStarted = [];
     this._historyNotChecked = [];
@@ -1138,6 +1141,7 @@ class GateTestRunner extends EventEmitter {
       this._nothingCheckedWhy = NO_MODULE_RAN;
     }
     this._intendedModuleCount = modulesToRun.length;
+    this._plannedModules = modulesToRun.slice();
 
     this.emit('suite:start', { modules: modulesToRun, diffOnly: this.options.diffOnly });
 
@@ -1191,7 +1195,8 @@ class GateTestRunner extends EventEmitter {
   }
 
   async _runSequential(moduleNames) {
-    for (const name of moduleNames) {
+    for (let idx = 0; idx < moduleNames.length; idx++) {
+      const name = moduleNames[idx];
       if (this._interrupted) {
         this._interruptedNotStarted.push(name);
         continue;
@@ -1205,6 +1210,7 @@ class GateTestRunner extends EventEmitter {
       this.results.push(result);
 
       if (result.status === 'failed' && this.options.stopOnFirstFailure) {
+        this._stoppedEarlyModules.push(...moduleNames.slice(idx + 1));
         break;
       }
     }
@@ -1352,6 +1358,7 @@ class GateTestRunner extends EventEmitter {
       // Pass diff-mode context to module
       const moduleConfig = Object.create(this.config);
       moduleConfig._runnerOptions = this.options;
+      moduleConfig._plannedModules = this._plannedModules;
       // deployReadiness reads all prior results to compute the aggregate score
       moduleConfig._allResults = this.results;
       // Incremental: pass file filter to normal modules (not alwaysRunList ones)
@@ -1538,7 +1545,7 @@ class GateTestRunner extends EventEmitter {
   _scopedFileSet() {
     const root = this.config && this.config.projectRoot;
     const rel = (f) => {
-      return root && path.isAbsolute(f) ? repoRelative(root, f) : toPosix(f);
+      return (root && path.isAbsolute(f) ? repoRelative(root, f) : toPosix(f)).replace(/^\.\//, '');
     };
     if (this.options.diffOnly && Array.isArray(this.options.changedFiles) && this.options.changedFiles.length > 0) {
       return new Set(this.options.changedFiles.map(rel));
@@ -1975,9 +1982,13 @@ class GateTestRunner extends EventEmitter {
     const budgetDeferredCount = this._budgetDeferredModules.length;
     const budgetLimited = budgetDeferredCount > 0;
     // A kill is a cut of its own (never folded into the budget numbers): the
-    // verdict counts it, `summary.interrupted` states it.
-    const cutCount = budgetDeferredCount + this._interruptedCount();
+    // verdict counts it, `summary.interrupted` states it. Modules skipped due
+    // to `--stop-first` also count as a cut so auto-fix or GATETEST_ADMIN=1
+    // can never turn an incomplete run into PASSED.
+    const stoppedEarlyCount = this._stoppedEarlyModules ? this._stoppedEarlyModules.length : 0;
+    const cutCount = budgetDeferredCount + this._interruptedCount() + stoppedEarlyCount;
     const strictEmpty = nothingChecked && this.options.strict === true;
+    const strictConfigError = Boolean(this.options.strict === true && this.config && this.config.parseError);
     // Report-only (the flag, or an active --report-only-until window) never
     // made a verdict: the block threshold was Infinity, so
     // `totalBlockingErrors` is 0 by construction. Saying PASSED there is
@@ -1986,7 +1997,7 @@ class GateTestRunner extends EventEmitter {
     // exit code stays 0 (json-output.js `blocksGate`). A crashed module is
     // still BLOCKED — that is GateTest failing, not a finding.
     const reportOnlyActive = this.options.reportOnly === true || this._reportOnlyUntilActive;
-    const gateOpen = failed.length === 0 && totalBlockingErrors === 0 && !strictEmpty;
+    const gateOpen = failed.length === 0 && totalBlockingErrors === 0 && !strictEmpty && !strictConfigError;
     const rawGateStatus = resolveGateStatus({
       gateOpen,
       reportOnly: reportOnlyActive,
