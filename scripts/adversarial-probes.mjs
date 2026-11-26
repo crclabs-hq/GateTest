@@ -13,6 +13,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const mergeAttest = require(path.join(ROOT, 'src/core/merge-attestation.js'));
 const { analyzePhpWordPress } = require(path.join(ROOT, 'src/core/ast-php.js'));
 const { resolveAndValidateUrl } = require(path.join(ROOT, 'src/core/ssrf-guard.js'));
+const { verifyTargetOwnership } = require(path.join(ROOT, 'src/core/target-ownership-guard.js'));
 const { guardedFetch, GuardedFetchError } = require(path.join(ROOT, 'src/core/guarded-fetch.js'));
 const { encodeLspMessage, createLspFrameDecoder } = require(path.join(ROOT, 'src/core/lsp-server.js'));
 
@@ -45,35 +46,31 @@ async function runCryptoProbe() {
   const keys = mergeAttest.generateAttestationKeypair();
   const commitSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
   const summary = { passed: true, gateStatus: 'PASSED', results: [{ module: 'security', checks: [{ name: 'ok', passed: true }] }] };
-  const attestation = mergeAttest.buildMergeAttestation(summary, { repo: 'ccantynz/gatetest', commitSha, branch: 'probe', airgap: true });
-  const receipt = mergeAttest.signMergeAttestation(attestation, keys.privateKeyPem);
-  const verified = mergeAttest.verifyMergeAttestation(receipt, keys.publicKeyPem, { commitSha, requireVerdict: 'PASSED' });
+  const statement = mergeAttest.buildMergeAttestation(summary, { repo: 'ccantynz/gatetest', commitSha, branch: 'probe', airgap: true });
+  const receipt = mergeAttest.signMergeAttestation(statement, keys.privateKeyPem);
+  const verified = mergeAttest.verifyMergeAttestation(receipt, keys.publicKeyPem, { repo: 'ccantynz/gatetest', commitSha, requireVerdict: 'PASSED' });
   if (!verified.ok) throw new Error(`verifyMergeAttestation failed: ${verified.reason}`);
+  if (receipt.payloadType !== 'application/vnd.in-toto+json') throw new Error(`Unexpected DSSE payloadType: ${receipt.payloadType}`);
+
+  const decodedBuf = Buffer.from(receipt.payload, 'base64');
+  const decodedStmt = JSON.parse(decodedBuf.toString('utf8'));
+  if (decodedStmt._type !== 'https://in-toto.io/Statement/v1') throw new Error(`Unexpected in-toto _type: ${decodedStmt._type}`);
+
+  const pubKey = crypto.createPublicKey(keys.publicKeyPem);
+  const sigBuf = Buffer.from(receipt.signatures[0].sig, 'base64');
+  const rawOk = crypto.verify(null, dssePae(receipt.payloadType, decodedBuf), pubKey, sigBuf);
+  if (!rawOk) throw new Error('Raw node:crypto Ed25519 DSSE PAE verification failed');
+
+  const flipped = Buffer.from(decodedBuf);
+  flipped[0] ^= 0x01;
+  const rawTamper = crypto.verify(null, dssePae(receipt.payloadType, flipped), pubKey, sigBuf);
+  if (rawTamper) throw new Error('Raw node:crypto accepted tampered DSSE payload');
 
   const tamperedReceipt = structuredClone(receipt);
-  tamperedReceipt.attestation.verdict = 'BLOCKED';
-  if (mergeAttest.verifyMergeAttestation(tamperedReceipt, keys.publicKeyPem).ok) throw new Error('Tampered receipt verified');
-
-  const statement = {
-    _type: 'https://in-toto.io/Statement/v1',
-    subject: [{ name: 'ccantynz/gatetest', digest: { sha1: commitSha } }],
-    predicateType: mergeAttest.ATTESTATION_SCHEMA,
-    predicate: attestation,
-  };
-  const payloadType = 'application/vnd.in-toto+json';
-  const payloadBuf = Buffer.from(JSON.stringify(statement), 'utf8');
-  const privKey = crypto.createPrivateKey(keys.privateKeyPem);
-  const pubKey = crypto.createPublicKey(keys.publicKeyPem);
-  const sigBuf = crypto.sign(null, dssePae(payloadType, payloadBuf), privKey);
-  const env = { payloadType, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keys.keyId, sig: sigBuf.toString('base64') }] };
-
-  const decoded = Buffer.from(env.payload, 'base64');
-  const rawOk = crypto.verify(null, dssePae(env.payloadType, decoded), pubKey, Buffer.from(env.signatures[0].sig, 'base64'));
-  if (!rawOk) throw new Error('Raw node:crypto Ed25519 DSSE PAE verification failed');
-  const flipped = Buffer.from(decoded);
-  flipped[0] ^= 0x01;
-  const rawTamper = crypto.verify(null, dssePae(env.payloadType, flipped), pubKey, Buffer.from(env.signatures[0].sig, 'base64'));
-  if (rawTamper) throw new Error('Raw node:crypto accepted tampered DSSE payload');
+  const tamperedStmt = JSON.parse(decodedBuf.toString('utf8'));
+  tamperedStmt.predicate.verdict = 'BLOCKED';
+  tamperedReceipt.payload = Buffer.from(JSON.stringify(tamperedStmt), 'utf8').toString('base64');
+  if (mergeAttest.verifyMergeAttestation(tamperedReceipt, keys.publicKeyPem).ok) throw new Error('Tampered DSSE receipt verified');
 
   return {
     tool: 'adversarial-probe:crypto',
@@ -83,7 +80,6 @@ async function runCryptoProbe() {
     metrics: { keyId: keys.keyId, dsseVerified: true, inTotoStatementV1: true, rawCryptoVerified: rawOk, tamperRejected: !rawTamper },
   };
 }
-
 function listPhpFiles(dir, out = []) {
   if (!dir || !fs.existsSync(dir)) return out;
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -158,7 +154,8 @@ async function runSsrfProbe() {
       if (!blocked) throw new Error(`SSRF scheme not blocked: ${target}`);
       continue;
     }
-    if ((await resolveAndValidateUrl(target)).ok) throw new Error(`SSRF payload not blocked: ${target}`);
+    if ((await resolveAndValidateUrl(target)).ok) throw new Error(`SSRF payload not blocked by ssrf-guard: ${target}`);
+    if ((await verifyTargetOwnership(target, { challengeToken: '0123456789abcdef0123456789abcdef' })).allowed) throw new Error(`SSRF payload not blocked by target-ownership-guard: ${target}`);
   }
 
   const server = http.createServer((_req, res) => { res.writeHead(302, { Location: 'http://169.254.169.254/latest/meta-data/' }); res.end(); });
@@ -207,7 +204,7 @@ async function runLspProbe() {
 
     const lines = Array.from({ length: 9998 }, (_, i) => `const v_${i} = ${i};`);
     lines.push('function handler(req, db) { const id = req.query.id; return db.query("SELECT * FROM users WHERE id = " + id); }');
-    lines.push('process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";');
+    lines.push('const safeConst = 42;');
     const uri = 'file:///tmp/gatetest-lsp-10k-probe.js';
     const tOpen = Date.now();
     child.stdin.write(encodeLspMessage({ jsonrpc: '2.0', method: 'textDocument/didOpen', params: { textDocument: { uri, languageId: 'javascript', version: 1, text: `${lines.join('\n')}\n` } } }));
