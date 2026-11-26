@@ -42,6 +42,10 @@ const { partialSummaryOf, checkedOf } = require("@/app/lib/gate-verdict") as {
 const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
   parseHostedRepoUrl: (raw: unknown) => { host: string; owner: string; repo: string } | null;
 };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { withoutServerCredential } = require("@/app/lib/host-credential") as {
+  withoutServerCredential: <T>(host: string, supplied: string, fn: () => Promise<T>) => Promise<T>;
+};
 
 const ALLOWED_TIERS =new Set(["quick", "full", "smart"]);
 
@@ -181,7 +185,9 @@ export async function POST(req: NextRequest) {
       if (isDirectMode) {
         result = await runScanDirect(directFiles, tier, project || undefined);
       } else {
-        result = await runScan(repoUrl, tier);
+        await withoutServerCredential("github", "", async () => {
+          result = await runScan(repoUrl, tier);
+        });
       }
     });
   } catch (err) {

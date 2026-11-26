@@ -195,6 +195,10 @@ function isConfig(x) {
  * @param {{ get(key: string): any, projectRoot: string } | string} configOrRoot
  * @returns {string}
  */
+function hasExplicitReportDir(options) {
+  return Boolean((options && options.reportDir) || process.env[ENV_REPORT_DIR]);
+}
+
 function isInsideRoot(root, target) {
   const rel = path.relative(path.resolve(root), path.resolve(target));
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
@@ -398,6 +402,7 @@ module.exports = {
   LATEST_JSON_REPORT,
   isolatedChildReport,
   resolveReportDir,
+  hasExplicitReportDir,
   resolveMemoryRoot,
   resolveCommittedRoot,
   resolveSeededRead,

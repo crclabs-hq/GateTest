@@ -49,7 +49,8 @@ function makeJsonReq(body, headers = {}) {
 }
 
 describe('P0-1: v1 scan APIs read anonymously and reject host-confusion URLs', () => {
-  it('POST /api/v1/scan rejects host-confusion URL targeting Merjax and never passes allowServerAuth for valid GitHub URL (control pair)', async () => {
+  it('POST /api/v1/scan rejects host-confusion URL targeting Merjax and runs valid GitHub URL inside withoutServerCredential (control pair)', async () => {
+    const { readScope } = require('../website/app/lib/host-credential');
     const runScanCalls = [];
     const route = loadTsRoute('app/api/v1/scan/route.ts', {
       'next/server': NEXT_STUB,
@@ -61,7 +62,7 @@ describe('P0-1: v1 scan APIs read anonymously and reject host-confusion URLs', (
       },
       '@/app/lib/scan-executor': {
         runScan: async (url, tier, opts) => {
-          runScanCalls.push({ url, tier, opts });
+          runScanCalls.push({ url, tier, opts, scope: readScope.getStore() });
           return { status: 'complete', modules: [], totalIssues: 0, totalModules: 0, duration: 1 };
         },
         runScanDirect: async () => ({ status: 'complete', modules: [], totalIssues: 0, totalModules: 0, duration: 1 }),
@@ -75,24 +76,41 @@ describe('P0-1: v1 scan APIs read anonymously and reject host-confusion URLs', (
     assert.equal(bad.status, 400);
     assert.equal(runScanCalls.length, 0);
 
-    // Control: valid GitHub URL proceeds without allowServerAuth (runScan defaults to anonymous)
+    // Control: valid GitHub URL runs inside anonymous withoutServerCredential scope
     const ok = await route.POST(makeJsonReq({ repo_url: 'https://github.com/acme/public-app', tier: 'quick' }));
     assert.equal(ok.status, 200);
     assert.equal(runScanCalls.length, 1);
-    assert.notEqual(runScanCalls[0].opts && runScanCalls[0].opts.allowServerAuth, true);
+    assert.deepEqual(runScanCalls[0].scope, { host: 'github', supplied: '' });
   });
 
-  it('runScan defaults to anonymous (never calls resolveRepoAuth) unless allowServerAuth is true (control pair)', () => {
-    const execSrc = fs.readFileSync(path.join(ROOT, 'website', 'app', 'lib', 'scan-executor.ts'), 'utf8');
-    assert.match(execSrc, /allowServerAuth \? await resolveRepoAuth\(owner, repo, \{ host \}\) : \{ token: "", source: "anonymous" \}/);
-    const workerSrc = fs.readFileSync(path.join(ROOT, 'website', 'app', 'lib', 'scan-worker.js'), 'utf8');
-    const apiIdx = workerSrc.indexOf('async function runApiHostJob');
-    const apiEnd = workerSrc.indexOf('\nasync function ', apiIdx + 1);
-    assert.ok(apiIdx > 0 && apiEnd > apiIdx);
-    assert.ok(!workerSrc.slice(apiIdx, apiEnd).includes('allowServerAuth'), 'api-host worker must never opt into server auth');
+  it('resolveRepoAuth withholds GitHub App & server PAT inside withoutServerCredential (control: outside scope resolves)', async () => {
+    const { withoutServerCredential } = require('../website/app/lib/host-credential');
+    const client = loadTsRoute('app/lib/gluecron-client.ts', {}); // retired-ok — existing filename
+    let appCalls = 0;
+    const fakeInstall = async () => { appCalls += 1; return { token: 'ghs_leaked_app_token' }; };
+    const prevPat = process.env.GITHUB_TOKEN;
+    process.env.GITHUB_TOKEN = 'ghp_leaked_box_pat';
+    try {
+      const inside = await withoutServerCredential('github', '', () =>
+        client.resolveRepoAuth('victim', 'private-repo', { host: 'github', installationTokenForRepo: fakeInstall })
+      );
+      assert.equal(inside.token, null);
+      assert.equal(inside.source, 'none');
+      assert.equal(appCalls, 0, 'GitHub App installation token must never be minted inside anonymous scope');
+
+      // Control: outside anonymous scope (signed webhook worker), App token resolves normally
+      const outside = await client.resolveRepoAuth('victim', 'private-repo', { host: 'github', installationTokenForRepo: fakeInstall });
+      assert.equal(outside.token, 'ghs_leaked_app_token');
+      assert.equal(outside.source, 'github-app');
+      assert.equal(appCalls, 1);
+    } finally {
+      if (prevPat === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = prevPat;
+    }
   });
 
-  it('runWorkerTick (api host) invokes runScan without allowServerAuth', async () => {
+  it('runWorkerTick (api host) invokes runScan inside anonymous withoutServerCredential scope', async () => {
+    const { readScope } = require('../website/app/lib/host-credential');
     const runScanCalls = [];
     const job = {
       id: 42,
@@ -116,13 +134,13 @@ describe('P0-1: v1 scan APIs read anonymously and reject host-confusion URLs', (
       sql: async () => [],
       queueStore,
       runScan: async (url, tier, opts) => {
-        runScanCalls.push({ url, tier, opts });
+        runScanCalls.push({ url, tier, opts, scope: readScope.getStore() });
         return { status: 'complete', modules: [], totalIssues: 0, totalModules: 1, completedModules: 1, duration: 5 };
       },
       env: {},
     });
     assert.equal(runScanCalls.length, 1);
-    assert.notEqual(runScanCalls[0].opts && runScanCalls[0].opts.allowServerAuth, true);
+    assert.deepEqual(runScanCalls[0].scope, { host: 'github', supplied: '' });
     assert.deepEqual(runScanCalls[0].opts.modules, ['syntax']);
   });
 });
