@@ -31,19 +31,23 @@ function makeResult() {
 
 async function scan(files) {
   const tmp = makeTempDir('gt-rules-rollback-');
-  for (const [rel, content] of Object.entries(files)) {
-    const abs = path.join(tmp, rel);
-    fs.mkdirSync(path.dirname(abs), { recursive: true });
-    fs.writeFileSync(abs, content);
+  try {
+    for (const [rel, content] of Object.entries(files)) {
+      const abs = path.join(tmp, rel);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, content);
+    }
+    const r = makeResult();
+    await new RollbackHonesty().run(r, { projectRoot: tmp });
+    return {
+      lies: r.checks.filter(c => !c.passed && c.name.startsWith('rollback:announces-without-action')),
+      performed: r.checks.filter(c => c.passed && c.name.startsWith('rollback:performed')),
+      notChecked: r.checks.some(c => c.notChecked === true),
+      r,
+    };
+  } finally {
+    removeTempDir(tmp);
   }
-  const r = makeResult();
-  await new RollbackHonesty().run(r, { projectRoot: tmp });
-  return {
-    lies: r.checks.filter(c => !c.passed && c.name.startsWith('rollback:announces-without-action')),
-    performed: r.checks.filter(c => c.passed && c.name.startsWith('rollback:performed')),
-    notChecked: r.checks.some(c => c.notChecked === true),
-    r,
-  };
 }
 
 const DEPLOY_HEAD = '#!/bin/bash\nset -e\nPREV=$(readlink current)\ngit pull origin main\nsystemctl restart app\n';
@@ -823,16 +827,20 @@ describe('rollbackHonesty: cost is linear in the file, and a pathological file i
     test(`${name}: scales linearly, no throw`, async () => {
       const content = build(large);
       assert(content.length < 1048576, `${name} must stay under the scan size ceiling (${content.length})`);
-      const { r, load } = await timeIt(content);
+      let largeResult = null;
       const grew1 = await assertGrowsLinearly(assert, name, (n) => {
         const tmp = makeTempDir('gt-rules-rollback-lin-');
         dirs.push(tmp);
-        fs.writeFileSync(path.join(tmp, 'deploy.sh'), build(n));
-        return () => new RollbackHonesty().run(makeResult(), { projectRoot: tmp });
+        fs.writeFileSync(path.join(tmp, 'deploy.sh'), n === large ? content : build(n));
+        return async () => {
+          const res = makeResult();
+          await new RollbackHonesty().run(res, { projectRoot: tmp });
+          if (n === large) largeResult = res;
+        };
       }, { sizes: [Math.floor(large / 8), large], maxEscalation: 1, targetMs: 20 });
       const ms = grew1.tLarge;
-      assert(ms < HANG_GUARD_MS, `${name}: ${ms} ms (1-minute load ${load})`); // no climb: a bigger file passes the 1 MiB scan ceiling and is skipped
-      assert(r.r.checks.length > 0, 'the file was read: at least one check');
+      assert(ms < HANG_GUARD_MS, `${name}: ${ms} ms`); // no climb: a bigger file passes the 1 MiB scan ceiling and is skipped
+      assert(largeResult && largeResult.checks.length > 0, 'the file was read: at least one check');
     });
   }
 
@@ -845,22 +853,26 @@ describe('rollbackHonesty: cost is linear in the file, and a pathological file i
 
   test('the per-file visit budget is enforced: a lowered budget turns a judged file into NOT CHECKED', async () => {
     const tmp = makeTempDir('gt-rules-budget-');
-    fs.writeFileSync(path.join(tmp, 'deploy.sh'), 'echo "rolled back"\n\n'.repeat(500));
-    const run = async (budget) => {
-      const r = makeResult();
-      const m = new RollbackHonesty();
-      if (budget !== undefined) m._workBudget = budget;
-      await m.run(r, { projectRoot: tmp });
-      return { r };
-    };
-    const small = await run(50);
-    assert(small.r.checks.some(c => c.name === 'rollback:not-checked:deploy.sh' && c.notChecked === true), 'over the budget: not checked');
-    assert(!small.r.checks.some(c => c.name.startsWith('rollback:announces-without-action')), 'and nothing is judged');
-    assert(small.r.checks.length > 0, 'the lowered-budget run still reports');
-    const full = await run();
-    // control: the default budget judges all 500 (25 listed + one summary that states the total)
-    assert.strictEqual(full.r.checks.filter(c => c.name.startsWith('rollback:announces-without-action:')).length, 25);
-    assert.match(full.r.checks.find(c => c.name.startsWith('rollback:announces-without-action-more:')).fix, /500 in all/);
+    try {
+      fs.writeFileSync(path.join(tmp, 'deploy.sh'), 'echo "rolled back"\n\n'.repeat(500));
+      const run = async (budget) => {
+        const r = makeResult();
+        const m = new RollbackHonesty();
+        if (budget !== undefined) m._workBudget = budget;
+        await m.run(r, { projectRoot: tmp });
+        return { r };
+      };
+      const small = await run(50);
+      assert(small.r.checks.some(c => c.name === 'rollback:not-checked:deploy.sh' && c.notChecked === true), 'over the budget: not checked');
+      assert(!small.r.checks.some(c => c.name.startsWith('rollback:announces-without-action')), 'and nothing is judged');
+      assert(small.r.checks.length > 0, 'the lowered-budget run still reports');
+      const full = await run();
+      // control: the default budget judges all 500 (25 listed + one summary that states the total)
+      assert.strictEqual(full.r.checks.filter(c => c.name.startsWith('rollback:announces-without-action:')).length, 25);
+      assert.match(full.r.checks.find(c => c.name.startsWith('rollback:announces-without-action-more:')).fix, /500 in all/);
+    } finally {
+      removeTempDir(tmp);
+    }
   });
 
   test('a command is judged in its own file and branch (memo is per command, not per text): the same `do_it` call in two files and two branches gets different verdicts', async () => {

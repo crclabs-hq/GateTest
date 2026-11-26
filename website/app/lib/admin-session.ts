@@ -242,7 +242,15 @@ export function buildAdminSessionCookieHeader(token: string): string {
 
 /** Set-Cookie value that clears the admin session cookie. */
 export function buildAdminSessionClearCookieHeader(): string {
-  return `${SESSION_COOKIE_NAME}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax`;
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    "Max-Age=0",
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+  ];
+  if (process.env.NODE_ENV === "production") parts.push("Secure");
+  return parts.join("; ");
 }
 
 /**
