@@ -18,10 +18,11 @@
 const fs = require('fs');
 const path = require('path');
 const { ParseIndex } = require('./parse-index');
-const { analyzeTaint } = require('./cfg-taint');
+const { analyzeJsTaint } = require('./cfg-taint');
+const { WALK_EXCLUDES } = require('./walk-excludes');
 
 const JS_TS_EXTS = new Set(['.js', '.cjs', '.mjs', '.jsx', '.ts', '.tsx']);
-const SKIP_DIRS = new Set(['node_modules', '.git', '.next', 'dist', 'build', 'coverage']);
+const SKIP_DIRS = new Set(WALK_EXCLUDES);
 const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'all', 'use']);
 const NEXT_HANDLERS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -298,7 +299,8 @@ function evaluateRuleOnSource(rule, source, relFile, parseIndex = new ParseIndex
       walkAst,
       memberChain,
       lineOf,
-      analyzeTaint,
+      analyzeJsTaint,
+      analyzeTaint: analyzeJsTaint,
     }) || [];
   }
 
