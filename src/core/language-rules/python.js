@@ -11,6 +11,7 @@
 const { indentOf, isCodeAt } = require('./shared');
 const { isPythonStartupFileExec, isInteractivePromptEval } = require('../language-idioms');
 const { pythonSqlIsBoundOrQuoted } = require('../python-sql-safety');
+const { pythonMultilineSqlFlow } = require('../multiline-sql-flow');
 
 /**
  * A string literal argument that is FORMATTED: a literal followed by `%`,
@@ -138,7 +139,7 @@ const PYTHON_SPEC = {
     // still does and is what the proof clears. Not a severity change: the
     // line is not reported at all, and everything it cannot prove still
     // fires.
-    { name: 'sql-concat', detect: (ctx) => formattedCall(ctx, SQL_CALL_RE), severity: 'error',
+    { name: 'sql-concat', detect: (ctx) => formattedCall(ctx, SQL_CALL_RE) || pythonMultilineSqlFlow(ctx), severity: 'error',
       exempt: (line, lines, i, m, content, relPath, repo) => pythonSqlIsBoundOrQuoted(lines, i, repo),
       message: 'Likely SQL string concatenation — SQL injection risk',
       suggestion: 'Use parameterised queries: cursor.execute(sql, params).' },
