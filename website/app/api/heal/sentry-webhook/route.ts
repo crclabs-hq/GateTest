@@ -32,7 +32,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { createHmac } from "crypto";
+import { createHmac, timingSafeEqual } from "crypto";
 import { getDb } from "@/app/lib/db";
 
 const healStore = require("@/app/lib/heal/store") as {
@@ -60,7 +60,9 @@ function verifySignature(body: string, header: string | null, secret: string): b
   const expected = createHmac("sha256", secret)
     .update(body, "utf-8")
     .digest("hex");
-  return header === expected;
+  const a = Buffer.from(header, "utf-8");
+  const b = Buffer.from(expected, "utf-8");
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
