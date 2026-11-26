@@ -181,10 +181,7 @@ export async function POST(req: NextRequest) {
       if (isDirectMode) {
         result = await runScanDirect(directFiles, tier, project || undefined);
       } else {
-        // API keys are not bound to a specific GitHub installation or repo:
-        // always read anonymously so no caller can use the server's App
-        // installation token or PAT to scan another tenant's private repo.
-        result = await runScan(repoUrl, tier, { credential: { token: "", source: "anonymous" } });
+        result = await runScan(repoUrl, tier);
       }
     });
   } catch (err) {

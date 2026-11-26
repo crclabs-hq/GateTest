@@ -398,11 +398,7 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
     // /api/v1/scans/:id returns the verdict as `partial` / `checked`, so a
     // budget-cut run reads "partial" or "not_checked" there, never a clean
     // "completed" (review of PR 7173).
-    // Always read anonymously for API-submitted repo URLs: an API key does
-    // not prove ownership of an arbitrary GitHub/Merjax installation, so
-    // never fall back to the server's GitHub App token or host PAT.
-    const apiRunOpts = { ...scopedOpts, credential: { token: '', source: 'anonymous' } };
-    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => runScan(targetUrl, tier, apiRunOpts) });
+    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => (Object.keys(scopedOpts).length > 0 ? runScan(targetUrl, tier, scopedOpts) : runScan(targetUrl, tier)) });
   } catch (err) {
     scanResult = {
       status: 'failed',
@@ -945,6 +941,7 @@ async function claimAndRunNextJob({
     jobCredentialNote = credentialNote || null;
     const readOptions = { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules, diffScope };
     if (credential) readOptions.credential = credential; // both runs read through the installation
+    else readOptions.allowServerAuth = true; // signed repo-host webhook row may use host auth
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
       run: () => withPaidRun(paidRun, () => scanForAudience(

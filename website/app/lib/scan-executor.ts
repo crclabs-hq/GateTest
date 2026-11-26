@@ -483,10 +483,14 @@ export async function runScan(
   // The host is a fact of the job: the URL carries it (scan-worker builds it from
   // the queue row's host, scan-history-store repoUrlFor). A Gluecron-hosted job
   // never touches a GitHub host, and a GitHub-hosted one never touches Gluecron.
-  // A caller that supplies a credential (the paid-scan job: App installation or anonymous) never
-  // reaches the server's own token; the worker and the other callers keep resolveRepoAuth.
-  const auth = opts.credential ?? await resolveRepoAuth(owner, repo, { host });
-  if (!opts.credential && host === "gluecron" && !auth.token) {
+  // Fail closed by default: callers without an explicit credential read
+  // anonymously unless they are a verified server-originated webhook job
+  // (`allowServerAuth: true`). Prevents public API routes (/api/v1/scan,
+  // api-host worker rows) from reading private repos via App or box tokens.
+  const allowServerAuth = (opts as { allowServerAuth?: boolean }).allowServerAuth === true;
+  const auth = opts.credential
+    ?? (allowServerAuth ? await resolveRepoAuth(owner, repo, { host }) : { token: "", source: "anonymous" });
+  if (!opts.credential && allowServerAuth && host === "gluecron" && !auth.token) {
     const refused = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error || "Merjax could not be read"}`, auth.source);
     // Our own token refused: typed like the tree read's server_credential_rejected, so it retries (never terminal by its text).
     if ("serverCredentialRejected" in auth && auth.serverCredentialRejected) refused.notCheckedReason = "git-host:server_credential_rejected";

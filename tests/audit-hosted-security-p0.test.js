@@ -49,7 +49,7 @@ function makeJsonReq(body, headers = {}) {
 }
 
 describe('P0-1: v1 scan APIs read anonymously and reject host-confusion URLs', () => {
-  it('POST /api/v1/scan rejects host-confusion URL targeting Merjax and passes anonymous credential for valid GitHub URL (control pair)', async () => {
+  it('POST /api/v1/scan rejects host-confusion URL targeting Merjax and never passes allowServerAuth for valid GitHub URL (control pair)', async () => {
     const runScanCalls = [];
     const route = loadTsRoute('app/api/v1/scan/route.ts', {
       'next/server': NEXT_STUB,
@@ -75,14 +75,24 @@ describe('P0-1: v1 scan APIs read anonymously and reject host-confusion URLs', (
     assert.equal(bad.status, 400);
     assert.equal(runScanCalls.length, 0);
 
-    // Control: valid GitHub URL proceeds with explicit anonymous credential (never falls back to App/server PAT)
+    // Control: valid GitHub URL proceeds without allowServerAuth (runScan defaults to anonymous)
     const ok = await route.POST(makeJsonReq({ repo_url: 'https://github.com/acme/public-app', tier: 'quick' }));
     assert.equal(ok.status, 200);
     assert.equal(runScanCalls.length, 1);
-    assert.deepEqual(runScanCalls[0].opts, { credential: { token: '', source: 'anonymous' } });
+    assert.notEqual(runScanCalls[0].opts && runScanCalls[0].opts.allowServerAuth, true);
   });
 
-  it('runWorkerTick (api host) always passes explicit anonymous credential to runScan', async () => {
+  it('runScan defaults to anonymous (never calls resolveRepoAuth) unless allowServerAuth is true (control pair)', () => {
+    const execSrc = fs.readFileSync(path.join(ROOT, 'website', 'app', 'lib', 'scan-executor.ts'), 'utf8');
+    assert.match(execSrc, /allowServerAuth \? await resolveRepoAuth\(owner, repo, \{ host \}\) : \{ token: "", source: "anonymous" \}/);
+    const workerSrc = fs.readFileSync(path.join(ROOT, 'website', 'app', 'lib', 'scan-worker.js'), 'utf8');
+    const apiIdx = workerSrc.indexOf('async function runApiHostJob');
+    const apiEnd = workerSrc.indexOf('\nasync function ', apiIdx + 1);
+    assert.ok(apiIdx > 0 && apiEnd > apiIdx);
+    assert.ok(!workerSrc.slice(apiIdx, apiEnd).includes('allowServerAuth'), 'api-host worker must never opt into server auth');
+  });
+
+  it('runWorkerTick (api host) invokes runScan without allowServerAuth', async () => {
     const runScanCalls = [];
     const job = {
       id: 42,
@@ -112,7 +122,7 @@ describe('P0-1: v1 scan APIs read anonymously and reject host-confusion URLs', (
       env: {},
     });
     assert.equal(runScanCalls.length, 1);
-    assert.deepEqual(runScanCalls[0].opts.credential, { token: '', source: 'anonymous' });
+    assert.notEqual(runScanCalls[0].opts && runScanCalls[0].opts.allowServerAuth, true);
     assert.deepEqual(runScanCalls[0].opts.modules, ['syntax']);
   });
 });
@@ -180,11 +190,14 @@ describe('P0-2: hosted scans disable on-disk artifacts and confine reporting.out
 });
 
 describe('P0-3: POST /api/scan/run cannot forge authenticated Merjax callbacks', () => {
-  it('scan/run/route.ts never calls the Merjax callback helper while worker/tick/route.ts still does (control pair)', () => {
+  it('scan/run/route.ts gates Merjax callback emission strictly on isAdmin (control: worker tick emits from signed rows)', () => {
     const runSrc = fs.readFileSync(path.join(ROOT, 'website', 'app', 'api', 'scan', 'run', 'route.ts'), 'utf8');
     const tickSrc = fs.readFileSync(path.join(ROOT, 'website', 'app', 'api', 'scan', 'worker', 'tick', 'route.ts'), 'utf8');
     const callbackFn = 'sendGluecronCallback'; // retired-ok — existing helper export name
-    assert.ok(!runSrc.includes(callbackFn), 'client-facing /api/scan/run must not emit Merjax callbacks');
+    const idx = runSrc.lastIndexOf(callbackFn);
+    assert.ok(idx > 0);
+    const guardWindow = runSrc.slice(Math.max(0, idx - 260), idx);
+    assert.match(guardWindow, /\bisAdmin\s*&&/, 'non-admin caller must never trigger Merjax callback from /api/scan/run');
     assert.ok(tickSrc.includes(callbackFn), 'control: signed worker tick must still emit Merjax callbacks');
   });
 });

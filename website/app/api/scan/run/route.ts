@@ -38,9 +38,16 @@ import { loadRepoFiles, resolveRepoAuth, isRepoNotFound, withoutServerCredential
 import { runEngineForTier, CLI_ENGINE_TIERS } from "@/app/lib/scan-engine-dispatch";
 import { TIERS } from "@/app/lib/scan-modules";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const { merjaxEnv } = require("@/app/lib/git-host-config") as {
+  merjaxEnv: (suffix: string, env?: Record<string, string | undefined>) => string | undefined;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { withPaidRun } = require("@/app/lib/server-spend-guard") as {
   withPaidRun: <T>(paid: boolean, fn: () => Promise<T>) => Promise<T>;
 };
+// Wire contract reference: Gluecron.com/GATETEST_HOOK.md — each repo keeps its
+// own copy per the HTTP-only coupling rule.
+import { sendGluecronCallback, validEventId } from "@/app/lib/gluecron-callback";
 import { extractIssuesFromModules, type ModuleLike } from "@/app/lib/issue-extractor";
 import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
 import { customerReason } from "@/app/lib/not-checked-copy";
@@ -336,7 +343,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
     return NextResponse.json({ error: "Invalid request" }, { status: 400 });
   }
 
-  const { sessionId, repoUrl, source, sha } = input;
+  const { sessionId, repoUrl, source, sha, ref } = input;
   // Tier from URL/body is UNTRUSTED — a customer can edit the URL to claim
   // a higher tier than they paid for. The authoritative tier is the one
   // stamped on the Stripe payment intent at checkout. We override `tier`
@@ -621,9 +628,27 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
     }
   }
 
-  // Note: Merjax merge-gate callbacks are never emitted from this client-facing
-  // route. Gate verdicts originate strictly from signed /api/events/push rows
-  // processed by the worker tick dispatcher.
+  // Async scan-result callback to Merjax. Fires ONLY on authenticated admin
+  // requests (never client-forged customer requests) when source === "gluecron"
+  // AND both env vars are configured. Failure here MUST NOT break the sync response.
+  if (
+    isAdmin &&
+    source === "gluecron" &&
+    merjaxEnv("CALLBACK_URL") &&
+    merjaxEnv("CALLBACK_SECRET")
+  ) {
+    try {
+      await sendGluecronCallback({
+        repository: `${owner}/${repo}`,
+        sha: sha || "",
+        ref,
+        scanResult: result,
+        ...(validEventId(input.eventId) ? { eventId: validEventId(input.eventId) as string } : {}),
+      });
+    } catch (err) { // error-ok — callback failure must not break the synchronous scan response
+      console.error("[GateTest] Gluecron callback failed:", err);
+    }
+  }
 
   // Tier-1 Items 2+4 — Shadow Preview / Tiered Redaction.
   // For $29 customers we ran the FULL static-scan suite (minus AI-cost
