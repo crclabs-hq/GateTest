@@ -18,29 +18,20 @@ const fs = require('fs');
 const path = require('path');
 
 const SECURITY_MODULE_NAME_RE = /(?:security|secret|taint|ssrf|xss|sql|auth|csrf|cors|cookie|jwt|crypto|injection|traversal|prompt|prototype|deserial|redirect|redos|iac|terraform|docker|k8s|helm|workflow|ci-security|bash|python|java|go-lang|rust|php|ruby)/i;
-const AST_PARSER_IMPORT_RE = /require\s*\(\s*['"][^'"]*(?:acorn|typescript|parse-index|cfg-taint|regex-ast|tree-sitter|babel|espree)[^'"]*['"]\s*\)/;
+const AST_PARSER_IMPORT_RE = /require\s*\(\s*['"][^'"]*(?:acorn|typescript|parse-index|cfg-taint|regex-ast|ast-[a-z-]+|tree-sitter|babel|espree)[^'"]*['"]\s*\)/;
 const REGEX_SCAN_RE = /(?:\.test\s*\(|\.exec\s*\(|\.match(?:All)?\s*\(|new\s+RegExp\s*\()/;
 const SOURCE_WALK_RE = /(?:_collectFiles|readdirSync|readFileSync|_read\s*\(|runLanguageChecks)/;
 
 /**
- * Shrink-only baseline of pre-existing regex-based security modules.
- * NEVER add new entries here — migrate existing ones to AST analysis and delete them.
+ * Shrink-only baseline of pre-existing non-AST security modules.
+ * All 9 JS/TS security modules and all 3 IaC/CI security modules (Dockerfile,
+ * Terraform/HCL, CI YAML) have been migrated to dedicated AST/CFG provers and
+ * permanently removed from this allowlist (14 -> 2).
+ * NEVER add new entries here — only shrink further.
  */
 const LEGACY_REGEX_SECURITY_MODULES = Object.freeze([
-  'auth-bypass.js',
   'bash-safety.js',
-  'ci-security.js',
-  'cookie-security.js',
-  'cross-file-taint.js',
-  'dockerfile.js',
-  'prompt-safety.js',
-  'secret-rotation.js',
-  'secrets.js',
-  'security.js',
   'sql-migrations.js',
-  'ssrf.js',
-  'terraform.js',
-  'tls-security.js',
 ]);
 
 /**
