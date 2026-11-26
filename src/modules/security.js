@@ -73,6 +73,8 @@ const { isCredentialShaped, valueNamesSomething, assignmentNamesSomething, envNa
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const { guardedFetch } = require('../core/guarded-fetch');
 const { isOffline } = require('../core/offline');
+const { ParseIndex } = require('../core/parse-index');
+const { analyzeJsTaint } = require('../core/cfg-taint');
 
 // SQL injection via string concatenation or template-literal interpolation
 // of an identifier into a SQL string, built or used at a query-like sink
@@ -87,6 +89,7 @@ const SQL_KEYWORDS = 'SELECT|INSERT|UPDATE|DELETE|CREATE|DROP';
 const SQL_CONCAT_RE = new RegExp(`(['"])(?:${SQL_KEYWORDS})\\b(?:(?!\\1).)*\\1\\s*\\+\\s*[A-Za-z_$][\\w.$]*`, 'i');
 const SQL_TEMPLATE_RE = new RegExp('(?<![\\w$)\\]])`(?:' + SQL_KEYWORDS + ')\\b(?:(?!`).)*\\$\\{[^}]+\\}(?:(?!`).)*`', 'i');
 const SQL_SINK_RE = /\.\s*(?:query|execute|raw|run|all)\s*\(/;
+const SQL_TAINT_SOURCE_RE = /\b(?:req|request|ctx|c)\s*\.(?:body|query|params|headers|cookies)\b|\bsearchParams\.get\s*\(|\bformData\s*\(/;
 const SQL_ASSIGN_RE = /^\s*(?:const|let|var)\s+(\w+)\s*=/;
 const SQL_INJECTION_LOOKAHEAD = 15;
 
@@ -658,6 +661,7 @@ class SecurityModule extends BaseModule {
   async run(result, config) {
     this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
+    this._parseIndex = (config && (config._parseIndex || config.parseIndex)) || new ParseIndex(projectRoot);
     const budgetMs = config && config._moduleTimeoutMs;
     this._budgetAt = typeof budgetMs === 'number' && budgetMs > 0 ? Date.now() + budgetMs * MODULE_BUDGET_SHARE : null;
     this._notAnalysed = 0;
@@ -1224,6 +1228,7 @@ class SecurityModule extends BaseModule {
       // lines.
       const masked = this._maskedLines(content);
       const resolveImport = makeImportResolver({ projectRoot, file, lines, cache: importCache });
+      const reportedLines = new Set();
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
@@ -1236,6 +1241,7 @@ class SecurityModule extends BaseModule {
 
         // Built and used at a sink on the same line — flag directly.
         if (SQL_SINK_RE.test(line)) {
+          reportedLines.add(i + 1);
           this._reportSqlInjection(result, relPath, i + 1);
           totalFindings++;
           continue;
@@ -1248,8 +1254,35 @@ class SecurityModule extends BaseModule {
         const varRe = new RegExp(`\\b${assignMatch[1]}\\b`);
         const lookahead = lines.slice(i + 1, i + 1 + SQL_INJECTION_LOOKAHEAD);
         if (lookahead.some((l) => SQL_SINK_RE.test(l) && varRe.test(l))) {
+          reportedLines.add(i + 1);
           this._reportSqlInjection(result, relPath, i + 1);
           totalFindings++;
+        }
+      }
+
+      // AST CFG intra/inter-procedural dataflow taint pass (src/core/cfg-taint.js):
+      // catches multi-line `+=` SQL accumulation, destructured request inputs,
+      // and helper-function SQL builders missed by the 15-line regex lookahead.
+      if (SQL_SINK_RE.test(content) && SQL_TAINT_SOURCE_RE.test(content)) {
+        const cfg = analyzeJsTaint(content, file, { parseIndex: this._parseIndex || null });
+        if (cfg.status === 'analyzed' && cfg.findings.length > 0) {
+          for (const f of cfg.findings) {
+            if (f.sink !== 'sql-query') continue;
+            if (reportedLines.has(f.line)) continue;
+            // Also avoid double-reporting when the regex pass already flagged the
+            // SQL string build line just above the sink in the same statement window.
+            let nearDuplicate = false;
+            for (const prev of reportedLines) {
+              if (prev <= f.line && f.line - prev <= SQL_INJECTION_LOOKAHEAD) {
+                nearDuplicate = true;
+                break;
+              }
+            }
+            if (nearDuplicate) continue;
+            reportedLines.add(f.line);
+            this._reportSqlInjection(result, relPath, f.line);
+            totalFindings++;
+          }
         }
       }
     }
