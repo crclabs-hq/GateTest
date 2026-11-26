@@ -9,6 +9,11 @@ const path = require('node:path');
 const { buildCycloneDx, purlFor } = require('../src/core/sbom-cyclonedx');
 const { buildSymbolReachabilityIndex, classifySymbolReachability } = require('../src/core/sca-reachability');
 
+let tsCompiler = null;
+try { tsCompiler = require('typescript'); } catch {
+  try { tsCompiler = require('../website/node_modules/typescript'); } catch { tsCompiler = null; }
+}
+
 describe('CycloneDX 1.6 Multi-Ecosystem SBOM & Dependency Graph', () => {
   let tmp;
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-sbom16-')); });
@@ -132,7 +137,7 @@ describe('Symbol-Level AST SCA Reachability (src/core/sca-reachability.js)', () 
       'exploit();',
     ].join('\n'));
 
-    const idx = buildSymbolReachabilityIndex(tmp);
+    const idx = buildSymbolReachabilityIndex(tmp, { ts: tsCompiler });
     assert.strictEqual(idx.status, 'checked');
     assert.strictEqual(idx.parsedFiles, 5);
 

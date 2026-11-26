@@ -42,9 +42,7 @@ function loadAcorn() {
 let _ts;
 function loadTs() {
   if (_ts !== undefined) return _ts;
-  try { _ts = require('typescript'); } catch {
-    try { _ts = require(path.join(__dirname, '..', '..', 'website', 'node_modules', 'typescript')); } catch { _ts = null; }
-  }
+  try { _ts = require('typescript'); } catch { _ts = null; }
   return _ts;
 }
 
@@ -267,7 +265,7 @@ function buildSymbolReachabilityIndex(projectRoot, options = {}) {
       }
       if (entry.dialect === 'estree') analyseEstreeFile(entry.ast, rel, pkgMap);
       else if (entry.dialect === 'typescript') {
-        const ts = loadTs();
+        const ts = options.ts || loadTs();
         if (ts) analyseTypeScriptFile(entry.ast, ts, rel, pkgMap);
       }
       parsedFiles += 1;
@@ -286,7 +284,7 @@ function buildSymbolReachabilityIndex(projectRoot, options = {}) {
       analyseEstreeFile(ast, rel, pkgMap);
       parsedFiles += 1;
     } else if (TS_EXTS.has(ext)) {
-      const ts = loadTs();
+      const ts = options.ts || loadTs();
       if (!ts) { notCheckedFiles.push({ file: rel, reason: 'parser_unavailable' }); continue; }
       const kind = ext === '.tsx' ? ts.ScriptKind.TSX : ext === '.jsx' ? ts.ScriptKind.JSX : ts.ScriptKind.TS;
       const sf = ts.createSourceFile(abs, text, ts.ScriptTarget.Latest, true, kind);
