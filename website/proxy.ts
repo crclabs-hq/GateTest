@@ -81,16 +81,10 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    // Every document/API response needs the CSP + nonce; static assets
-    // under _next/static and _next/image and the favicon don't execute
-    // scripts and don't need either, so they're excluded (Next.js CSP
-    // guide's own recommended matcher shape).
-    {
-      source: "/((?!_next/static|_next/image|favicon\\.ico).*)",
-      missing: [
-        { type: "header", key: "next-router-prefetch" },
-        { type: "header", key: "purpose", value: "prefetch" },
-      ],
-    },
+    // Every document/API response needs the CSP + nonce AND the session gate,
+    // including requests carrying prefetch headers (no header-based bypass).
+    // Static assets under _next/static, _next/image, and favicon.ico don't
+    // execute scripts and are excluded.
+    "/((?!_next/static|_next/image|favicon\\.ico).*)",
   ],
 };

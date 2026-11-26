@@ -294,6 +294,11 @@ describe('guidance route', () => {
       }
       if (/server-spend-guard$/.test(request)) return { checkServerSpend: async () => ({ allowed: true }), recordServerSpend: async () => ({ recorded: true }) };
       if (/db-rate-limit$/.test(request)) return { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) };
+      if (/admin-auth-origin$/.test(request)) return { isAdminRequestSameOriginAsync: async () => true };
+      if (/customer-session$/.test(request)) return { CUSTOMER_COOKIE_NAME: 'gatetest_customer', verifyCustomerSession: () => null };
+      if (/\/db$/.test(request)) return { getDb: () => null };
+      if (/mcp-fix-entitlement$/.test(request)) return { verifyMcpFixEntitlement: async () => ({ state: 'none' }) };
+      if (/mcp-subscription-store$/.test(request)) return { findByApiKey: async () => null };
       return realLoad2.call(this, request, ...rest);
     };
     const file = path.join(ROOT, 'website/app/api/scan/guidance/route.ts');
