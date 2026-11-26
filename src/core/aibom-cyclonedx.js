@@ -22,10 +22,11 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { buildCycloneDx, purlFor } = require('./sbom-cyclonedx');
+const { WALK_EXCLUDES } = require('./walk-excludes');
 
 const PKG_VERSION = require('../../package.json').version;
 const MAX_SCAN_FILE_BYTES = 512 * 1024;
-const SKIP_DIRS = new Set(['node_modules', '.git', '.next', 'dist', 'build', 'coverage', '.venv', 'venv', 'target', 'vendor']);
+const SKIP_DIRS = new Set(WALK_EXCLUDES);
 
 const AI_PACKAGE_CATALOG = Object.freeze({
   '@anthropic-ai/sdk': 'model-sdk',
