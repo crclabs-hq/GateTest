@@ -1,5 +1,7 @@
 'use strict';
 
+const { summarizeAibom } = require('../src/core/aibom-cyclonedx');
+
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -44,7 +46,7 @@ describe('bin/gatetest-sovereign.js CLI subprocesses', () => {
     const bom = JSON.parse(r1.stdout);
     assert.equal(bom.bomFormat, 'CycloneDX');
     assert.equal(bom.specVersion, '1.6');
-    assert.equal(bom.summary.aiPackages, 1);
+    assert.equal(summarizeAibom(bom).aiPackages, 1);
 
     const outPath = path.join(dir, 'nested', 'aibom.json');
     const r2 = runCli(['aibom', '--dir', dir, '--out', outPath]);
@@ -157,7 +159,7 @@ describe('src/core/mcp-sovereign-tools.js + bin/gatetest-mcp.mjs wiring', () => 
 
     const aibomRes = dispatchSovereignTool('sovereign_aibom', { dir });
     assert.notEqual(aibomRes.isError, true);
-    assert.equal(JSON.parse(aibomRes.content[0].text).summary.aiPackages, 1);
+    assert.equal(summarizeAibom(JSON.parse(aibomRes.content[0].text)).aiPackages, 1);
 
     const phpSrcRes = handleSovereignPhpAudit({ source: '<?php $id = intval($_GET["id"]); $wpdb->query("SELECT " . $id); ?>' });
     assert.equal(JSON.parse(phpSrcRes.content[0].text).ok, true);

@@ -12,7 +12,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { generateAibom } = require('../src/core/aibom-cyclonedx');
+const { generateAibom, summarizeAibom } = require('../src/core/aibom-cyclonedx');
 const { verifyMergeAttestation } = require('../src/core/merge-attestation');
 const { enforceAirgapPolicy } = require('../src/core/sovereign-appliance');
 const { auditIdeExtensionDir } = require('../src/core/ide-extension-audit');
@@ -100,7 +100,7 @@ function cmdAibom(flags) {
     const outPath = path.resolve(flags.out);
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     fs.writeFileSync(outPath, `${JSON.stringify(bom, null, 2)}\n`, 'utf8');
-    writeJson({ ok: true, out: outPath, summary: bom.summary });
+    writeJson({ ok: true, out: outPath, summary: summarizeAibom(bom) });
   } else {
     writeJson(bom);
   }
