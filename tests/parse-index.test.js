@@ -60,7 +60,11 @@ describe('ParseIndex — single-pass AST parsing with content-hash caching', () 
   });
 
   it('parses TypeScript and TSX files with exact line numbers and distinguishes import type', () => {
-    const idx = new ParseIndex('/virtual');
+    let ts;
+    try { ts = require('typescript'); } catch {
+      try { ts = require(path.join(__dirname, '..', 'website', 'node_modules', 'typescript')); } catch { ts = null; }
+    }
+    const idx = new ParseIndex('/virtual', { ts });
     const tsx = [
       "import type { NextRequest } from 'next/server';",
       "import { NextResponse } from 'next/server';",
