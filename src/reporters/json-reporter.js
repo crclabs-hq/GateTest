@@ -9,7 +9,7 @@ const path = require('path');
 // (consumers read gateStatus/timestamp) and no schema version is documented,
 // so deriving it makes it meaningful rather than decorative.
 const PKG_VERSION = require('../../package.json').version;
-const { buildProvenance, signatureFor } = require('../core/report-provenance');
+const { buildProvenance, signatureFor, packClaimDigests, REPORT_CLAIM_FIELDS } = require('../core/report-provenance');
 const { resolveReportDir, REPORT_FILE_NAMES } = require('../core/report-paths');
 const { REPORT_SCHEMA_VERSION, REPORT_DEPRECATED } = require('../core/report-schema');
 
@@ -70,6 +70,8 @@ class JsonReporter {
         // budget was set (runner.js `_buildSummary`; `gateStatus` is then
         // PARTIAL or NOT_CHECKED, never PASSED).
         budget: summary.budget || null,
+        // A signal (SIGTERM / SIGINT) cut this run short: { signal, running, notStarted }, or null.
+        interrupted: summary.interrupted || null,
         // `.gatetest.json` keys this scan ignored; always an array.
         config: { ignoredKeys: (summary.configCheck && summary.configCheck.keys) || [] },
         // Root cause on every red run (move 12) — why, which commit
@@ -134,7 +136,9 @@ class JsonReporter {
     // findings — signed with GATETEST_REPORT_SIGNING_KEY when set, and
     // explicitly unsigned otherwise. `gatetest verify-report <file>` checks
     // both the signature and that the findings match the digest.
-    report.provenance = buildProvenance(summary, { projectRoot: this.config.projectRoot });
+    const provenance = buildProvenance(summary, { projectRoot: this.config.projectRoot });
+    provenance.artifacts = { ...(provenance.artifacts || {}), reportClaims: packClaimDigests(report, REPORT_CLAIM_FIELDS) };
+    report.provenance = provenance;
     report.signature = signatureFor(report.provenance);
 
     fs.writeFileSync(filepath, JSON.stringify(report, null, 2));

@@ -1,112 +1,63 @@
 "use client";
 
 import type { ScanCut } from "@/app/lib/scan-outcome";
-import { cutFallbackSentence, type FixResult, type ModuleResult, type ScanParams, type ScanResult } from "./scan-state";
+import REGISTRY_MODULES from "@/app/lib/mcp-remote-modules.json";
+import { ModuleRows } from "./ScanStatusPanels";
+import { formatMs } from "@/app/components/report/report-logic";
+import { cutFallbackSentence, fixScopeSentence, notAPassLine, type FixResult, type ModuleResult, type ScanResult } from "./scan-state";
 
-/** The progress bar: shown once the client knows there is a scan. */
-export function ProgressBar({ loading, scanResult, animIndex, animModules, displayProgress, scanning, isComplete, isFailed, elapsed, formatTime }: {
-  loading: boolean; scanResult: ScanResult | null; animIndex: number; animModules: ModuleResult[];
-  displayProgress: number; scanning: boolean; isComplete: boolean; isFailed: boolean;
-  elapsed: number; formatTime: (s: number) => string;
-}) {
-  return (
-    <>
-    {/* Progress — never rendered before the client knows there is a scan */}
-    {!loading && (
-    <div className="mb-8">
-      <div className="flex justify-between items-center text-sm mb-2">
-        <span className="text-muted">{scanResult ? `${scanResult.completedModules} modules` : `Module ${animIndex + 1} of ${animModules.length}`}</span>
-        <span className="font-bold text-accent">{displayProgress}%</span>
-        <span className="text-muted font-mono">{formatTime(elapsed)}</span>
-      </div>
-      <div className="w-full h-2 bg-[var(--border)] rounded-full overflow-hidden">
-        <div className={`h-full rounded-full transition-all duration-700 ${scanning ? "progress-glow" : ""}`}
-          style={{
-            width: `${displayProgress}%`,
-            background: isComplete
-              ? (scanResult?.totalIssues || 0) === 0 ? "#059669" : "#059669"
-              : isFailed ? "#059669" : "#059669",
-          }} />
-      </div>
-    </div>
-    )}
-    </>
-  );
-}
+/** The Quick tier's four modules; every other tier runs the registry's list (the hosted MCP manifest, generated from src/core/registry.js). */
+const QUICK_MODULES = ["syntax", "lint", "secrets", "codeQuality"];
 
-/** The four stat tiles. */
-export function StatsGrid({ scanResult, animIndex, elapsed, formatTime }: {
-  scanResult: ScanResult | null; animIndex: number; elapsed: number; formatTime: (s: number) => string;
+/**
+ * The modules this scan will run, every one "result pending". The engine reports every module together when it
+ * finishes, so nothing here moves: no timer, no percentage, no bar, no row ticking to passed.
+ */
+export function PendingModules({ loading, scanResult, isComplete, isFailed, tier }: {
+  loading: boolean; scanResult: ScanResult | null; isComplete: boolean; isFailed: boolean; tier: string;
 }) {
-  return (
-    <div className="grid grid-cols-4 gap-3 mb-8">
-      {[
-        { value: scanResult?.completedModules || animIndex, label: "Modules", color: "text-accent" },
-        { value: scanResult?.totalIssues || 0, label: "Issues", color: (scanResult?.totalIssues || 0) > 0 ? "text-accent" : "text-foreground" },
-        { value: scanResult?.totalFixed || 0, label: "Fixed", color: "text-success" },
-        { value: formatTime(elapsed), label: "Time", color: "text-foreground" },
-      ].map((stat) => (
-        <div key={stat.label} className="text-center p-4 rounded-xl card">
-          <div className={`text-2xl font-bold ${stat.color}`}>{stat.value}</div>
-          <div className="text-xs text-muted mt-1">{stat.label}</div>
-        </div>
-      ))}
-    </div>
-  );
+  // A failed, expired or finished run has its own panels: a list of pending modules under them would read as still running.
+  if (loading || isFailed || isComplete || scanResult?.status === "expired") return null;
+  const names = tier === "quick" ? QUICK_MODULES : (REGISTRY_MODULES.modules as Array<{ name: string }>).map((m) => m.name);
+  const rows: ModuleResult[] = names.map((name) => ({ name, status: "pending", checks: 0, issues: 0, duration: 0 }));
+  return <ModuleRows modules={rows} pending />;
 }
 
 /** The result summary card and the one-click fix hero for a completed scan. */
-export function ResultSummary({ scanResult, cut, params, fixResult, fixing, runFix }: {
-  scanResult: ScanResult | null; cut: ScanCut | null; params: ScanParams;
-  fixResult: FixResult | null; fixing: boolean; runFix: () => void;
+export function ResultSummary({ scanResult, cut, notRunAll, clean, totalIssues, fixTier, fixableCount, fixResult, fixing, runFix }: {
+  scanResult: ScanResult | null; cut: ScanCut | null; notRunAll: string[]; clean: boolean; totalIssues: number;
+  fixTier: boolean; fixableCount: number; fixResult: FixResult | null; fixing: boolean; runFix: () => void;
 }) {
+  const zero = typeof scanResult?.totalIssues === "number" && scanResult.totalIssues === 0;
   return (
     <>
-    {/* Result summary */}
-    <div className={`p-5 rounded-xl border ${
-      (scanResult?.totalIssues || 0) === 0 && !cut
-        ? "bg-green-50 border-green-200"
-        : "bg-amber-50 border-amber-200"
-    }`}>
-      <p className="font-bold text-foreground">
-        {(scanResult?.totalIssues || 0) === 0
+    {/* Result summary: "passed all checks" only for a clean run (scan-state isClean), never for one that skipped something */}
+    <section className="glass-card rp-card rp-panel" data-summary={zero && !cut && clean ? "clear" : "attention"}>
+      <h2>
+        {zero && clean
+          ? "Your code passed all checks."
+          : (scanResult?.totalIssues || 0) === 0
           ? (cut
             ? (cut.sentence || cutFallbackSentence(scanResult?.partial?.crashed))
-            : "Your code passed all checks.")
+            : notAPassLine({ totalIssues: scanResult?.totalIssues, modules: scanResult?.modules ?? [], notRun: notRunAll }))
           : `${scanResult?.totalIssues} issue${(scanResult?.totalIssues || 0) > 1 ? "s" : ""} need attention.`}
+      </h2>
+      <p className="!mb-0">
+        {scanResult?.completedModules} module{scanResult?.completedModules === 1 ? "" : "s"} scanned in {formatMs(scanResult?.duration ?? NaN)}
       </p>
-      <p className="text-sm text-muted mt-1">
-        {scanResult?.completedModules} modules scanned in {scanResult?.duration}ms
-      </p>
-    </div>
+    </section>
 
-    {/* ── ONE-CLICK FIX HERO — surfaces immediately when issues found on fix tier ── */}
-    {(scanResult?.totalIssues || 0) > 0
-      && (params.tier === "scan_fix" || params.tier === "nuclear")
-      && !fixResult && !fixing && (
-      <div
-        className="rounded-2xl p-5 flex flex-col sm:flex-row items-start sm:items-center gap-4"
-        style={{
-          background: "linear-gradient(135deg, rgba(5,150,105,0.12), rgba(8,145,178,0.12))",
-          border: "1px solid rgba(5,150,105,0.35)",
-        }}
-      >
-        <div className="flex-1 space-y-1">
-          <p className="font-bold text-foreground text-base">
-            Fix all {scanResult?.totalIssues} issue{(scanResult?.totalIssues || 0) !== 1 ? "s" : ""} automatically
-          </p>
-          <p className="text-sm text-muted">
+    {/* One-click fix: surfaces immediately when fixable issues are found on a fix tier */}
+    {totalIssues > 0 && fixTier && fixableCount > 0 && !fixResult && !fixing && (
+      <section className="glass-card rp-card rp-panel flex flex-col sm:flex-row items-start sm:items-center gap-4">
+        <div className="flex-1">
+          <h2>{fixScopeSentence(totalIssues, fixableCount)}</h2>
+          <p className="!mb-0">
             The fix engine reads each finding, writes the patch, re-validates it, adds a regression test, and opens a pull request. Included in your tier.
           </p>
         </div>
-        <button
-          onClick={runFix}
-          className="shrink-0 px-7 py-3.5 rounded-xl text-sm font-bold text-white shadow-lg transition-all hover:scale-[1.03] active:scale-[0.98]"
-          style={{ background: "linear-gradient(135deg, #059669, #0891b2)" }}
-        >
-          Open Fix PR →
-        </button>
-      </div>
+        <button onClick={runFix} className="btn-primary rp-btn shrink-0">Open fix PR</button>
+      </section>
     )}
     </>
   );

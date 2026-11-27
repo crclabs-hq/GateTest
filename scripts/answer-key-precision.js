@@ -1,0 +1,201 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * Labelled answer-key precision scorer (ADR-034 stage 1).
+ *
+ * Fetches pinned public datasets whose labels are known (OWASP Benchmark for
+ * Java and Python, Juice Shop's coding-challenge fixes) into a cache OUTSIDE
+ * the repository, runs the engine over them, and scores every mapped rule:
+ * TP / FP / FN / TN, precision, recall and the 95% lower bound, per rule
+ * and per CWE. A dataset that cannot be fetched, verified or scanned is
+ * reported NOT CHECKED with its reason, never skipped silently, and a failed
+ * control marks its numbers untrusted.
+ *
+ *   node scripts/answer-key-precision.js [--dataset id[,id]] [--out-dir dir]
+ *                                        [--date YYYY-MM-DD] [--list]
+ *   env GATETEST_ANSWER_KEY_DIR   cache directory (default ~/.cache/gatetest-answer-keys)
+ *
+ * Exit: 0 every selected dataset scored with passing controls; 1 otherwise.
+ * `--write-verdicts` is reserved (see parseArgs): not implemented here.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const { runFreshScan } = require('./lib/fresh-scan-report');
+const { ensureDataset } = require('./lib/answer-key-fetch');
+const S = require('./lib/answer-key-scoring');
+const { ruleIdentity } = require('../src/core/rule-identity');
+
+const ROOT = path.join(__dirname, '..');
+const GATETEST = path.join(ROOT, 'bin', 'gatetest.js');
+const KEY_DIR = path.join(ROOT, 'reliability-corpus', 'answer-keys');
+const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+
+function parseArgs(argv) {
+  const o = { datasets: null, outDir: KEY_DIR, date: new Date().toISOString().slice(0, 10), list: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--dataset') { o.datasets = String(argv[++i] || '').split(',').filter(Boolean); }
+    else if (a === '--out-dir') o.outDir = path.resolve(argv[++i]);
+    else if (a === '--date') o.date = argv[++i];
+    else if (a === '--list') o.list = true;
+    else if (a === '--write-verdicts') throw new Error('--write-verdicts is reserved and not implemented: the verdict combiner is being changed (accumulate-across-files), so no answer-key verdicts are written yet (ADR-034 stage 2)');
+    else throw new Error(`unknown option ${a}`);
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(o.date)) throw new Error(`--date must be YYYY-MM-DD, got ${o.date}`);
+  return o;
+}
+
+/** Labelled items of one fetched dataset: { items, excluded, bad }. */
+function loadItems(ds, dir, map) {
+  if (ds.kind === 'owasp-benchmark') {
+    const text = fs.readFileSync(path.join(dir, ds.labelFile), 'utf8');
+    const { items, bad } = S.parseBenchmarkCsv(text, ds);
+    const present = items.filter((i) => fs.existsSync(path.join(dir, i.file)));
+    return { items: S.relativeTo(present, ds.scanRoot), excluded: {}, bad, missingFiles: items.length - present.length };
+  }
+  if (ds.kind === 'juice-shop-codefixes') {
+    const names = fs.readdirSync(path.join(dir, ds.testDir));
+    const { items, excluded } = S.juiceShopItems(names, map.juiceShopChallengeCwe, ds);
+    return { items: S.relativeTo(items, ds.scanRoot), excluded, bad: [], missingFiles: 0 };
+  }
+  throw new Error(`unknown dataset kind ${ds.kind}`);
+}
+
+/** Every failed check that names a file, as { file, rule } relative to the scan root. */
+function findingsFromReport(report, root) {
+  const out = [];
+  const prefix = `${S.normPath(root).replace(/\/$/, '')}/`;
+  for (const m of report.results || []) {
+    for (const c of m.checks || []) {
+      if (c.passed || !c.file) continue;
+      let file = S.normPath(c.file);
+      if (file.startsWith(prefix)) file = file.slice(prefix.length);
+      out.push({ file, rule: ruleIdentity({ name: c.name, file }) });
+    }
+  }
+  return out;
+}
+
+/** Run the engine over the dataset. Throws NOT CHECKED reasons; returns { findings, modules }. */
+function scanDataset(ds, dir, run = runFreshScan) {
+  const root = path.join(dir, ds.scanRoot);
+  const r = run([GATETEST, 'scan', '--module', ds.modules.join(','), '--project', root, '--json'], {
+    cwd: ROOT, maxBuffer: 256 * 1024 * 1024, timeout: 20 * 60 * 1000,
+    env: { ...process.env, GATETEST_NO_TELEMETRY: '1' },
+  }, { label: `answer-key-${ds.id}` });
+  if (r.crash) throw new Error(r.crash);
+  if (!r.report) throw new Error(r.noReport || 'the scan wrote no report');
+  const modules = (r.report.results || []).map((m) => ({ module: m.module, status: m.status, error: m.error || null }));
+  // A module that failed ON FINDINGS carries "N error(s): ..."; any other error text is a crash.
+  const broken = modules.filter((m) => m.error && !/^\d+ error\(s\):/.test(String(m.error)));
+  if (broken.length) throw new Error(`module(s) failed to run: ${broken.map((m) => `${m.module} (${m.error})`).join(', ')}`);
+  return { findings: findingsFromReport(r.report, root), modules };
+}
+
+/** One dataset, end to end. Never throws: a failure becomes status "not checked" with a reason. */
+function scoreOne(ds, map, deps = {}) {
+  const base = { ruleScope: ds.ruleScope, id: ds.id, title: ds.title, url: ds.url, sha: ds.sha, ref: ds.ref, license: ds.license, licenseNote: ds.licenseNote, modules: ds.modules };
+  try {
+    const { dir, reused } = (deps.ensure || ensureDataset)(ds);
+    const { items, excluded, bad, missingFiles } = loadItems(ds, dir, map);
+    if (!items.length) throw new Error('the label file produced no labelled items');
+    const { findings, modules } = (deps.scan || scanDataset)(ds, dir);
+    const scored = S.scoreDataset(items, findings, map, ds.ruleScope);
+    const controls = S.checkControls(ds.controls, findings);
+    const trusted = controls.length > 0 && controls.every((c) => c.ok);
+    return {
+      ...base, status: trusted ? 'scored' : 'scored-untrusted', cacheReused: reused, controls, trusted,
+      items: items.length, vulnerableItems: items.filter((i) => i.vulnerable).length,
+      excludedChallenges: excluded, malformedLabelRows: bad.length, labelFilesMissing: missingFiles,
+      modulesRun: modules, findingsOnDataset: findings.length,
+      totals: S.totals(scored.cwes), cwes: scored.cwes, rules: scored.rules, unlabelled: scored.unlabelled,
+    };
+  } catch (err) { // error-ok — the reason is the answer: reported as NOT CHECKED, never as a score
+    return { ...base, status: 'not checked', reason: String(err && err.message ? err.message : err) };
+  }
+}
+
+const pct = (n) => (n === null || n === undefined ? '  n/a' : `${(n * 100).toFixed(1)}%`.padStart(6));
+
+function rankings(rules) {
+  const fired = rules.filter((r) => r.tp + r.fp > 0);
+  const worst = [...fired].sort((a, b) => a.precision - b.precision || b.fp - a.fp).slice(0, 10);
+  const best = rules.filter((r) => r.tp > 0)
+    .sort((a, b) => b.recall - a.recall || b.tp - a.tp || a.rule.localeCompare(b.rule)).slice(0, 10);
+  return { worst, best };
+}
+
+function summarise(d) {
+  const lines = [`\n== ${d.title} (${d.license}, ${d.sha.slice(0, 10)}) ==`];
+  if (d.status === 'not checked') return [...lines, `NOT CHECKED: ${d.reason}`];
+  if (!d.trusted) lines.push(`UNTRUSTED: a control failed: ${d.controls.filter((c) => !c.ok).map((c) => `${c.kind} ${c.rule} @ ${c.file}`).join('; ')}`);
+  const t = d.totals;
+  lines.push(`items ${d.items} (${d.vulnerableItems} vulnerable); scored TP ${t.tp} FP ${t.fp} FN ${t.fn} TN ${t.tn}; precision ${pct(t.precision)} recall ${pct(t.recall)}; not checked (no rule maps): ${t.notCheckedItems} items, ${t.notCheckedVulnerable} vulnerable`);
+  lines.push('CWE      status       items  TP   FP   FN   TN   recall  name');
+  for (const c of d.cwes) {
+    lines.push(`${String(c.cwe).padEnd(8)} ${c.status.padEnd(12)} ${String(c.items).padStart(5)} ${String(c.tp).padStart(4)} ${String(c.fp).padStart(4)} ${String(c.fn).padStart(4)} ${String(c.tn || 0).padStart(4)} ${c.status === 'scored' ? pct(c.recall) : '   n/a'}  ${c.name || ''}${c.reason ? ` (${c.reason})` : ''}`);
+  }
+  const { worst, best } = rankings(d.rules);
+  const row = (r) => `  ${r.rule.padEnd(62)} TP ${r.tp} FP ${r.fp} FN ${r.fn} TN ${r.tn}  precision ${pct(r.precision)} (bound ${pct(r.precisionLowerBound)})  recall ${pct(r.recall)}`;
+  lines.push('worst precision:', ...(worst.length ? worst.map(row) : ['  (no mapped rule fired on this key)']));
+  lines.push('best recall:', ...(best.length ? best.map(row) : ['  (none)']));
+  return lines;
+}
+
+/** One compact JSON line per array entry (matching generate-rule-standing.js). */
+function formatResultsJson(doc) {
+  const onePerLineKeys = new Set(['controls', 'modulesRun', 'cwes', 'rules']);
+  const fmtDs = (ds) => {
+    const entries = Object.entries(ds).map(([k, v]) => {
+      if (onePerLineKeys.has(k) && Array.isArray(v)) {
+        if (!v.length) return `      ${JSON.stringify(k)}: []`;
+        return `      ${JSON.stringify(k)}: [\n${v.map((item) => `        ${JSON.stringify(item)}`).join(',\n')}\n      ]`;
+      }
+      return `      ${JSON.stringify(k)}: ${JSON.stringify(v)}`;
+    });
+    return `    {\n${entries.join(',\n')}\n    }`;
+  };
+  const top = Object.entries(doc).map(([k, v]) => {
+    if (k === 'datasets' && Array.isArray(v)) {
+      if (!v.length) return '  "datasets": []';
+      return `  "datasets": [\n${v.map(fmtDs).join(',\n')}\n  ]`;
+    }
+    return `  ${JSON.stringify(k)}: ${JSON.stringify(v)}`;
+  });
+  return `{\n${top.join(',\n')}\n}\n`;
+}
+
+function main(argv, deps = {}) {
+  const opts = parseArgs(argv);
+  const manifest = readJson(path.join(KEY_DIR, 'datasets.json'));
+  const map = readJson(path.join(KEY_DIR, 'map.json'));
+  if (opts.list) { for (const d of manifest.datasets) console.log(`${d.id}\t${d.license}\t${d.sha}\t${d.url}`); return 0; }
+  const wanted = opts.datasets || manifest.datasets.map((d) => d.id);
+  const unknown = wanted.filter((id) => !manifest.datasets.some((d) => d.id === id));
+  if (unknown.length) throw new Error(`unknown dataset ${unknown.join(', ')} (known: ${manifest.datasets.map((d) => d.id).join(', ')})`);
+  const results = manifest.datasets.filter((d) => wanted.includes(d.id)).map((d) => scoreOne(d, map, deps));
+  const doc = {
+    schema: 1, generatedAt: new Date().toISOString(), date: opts.date,
+    engine: require('../package.json').version,
+    caveat: 'Synthetic suites over-represent clean patterns; a finding absent on a labelled file also covers a file the engine did not analyse (the reach control proves the scan reached the key). Rule standing from a key is capped at warning unless real-code evidence agrees (ADR-034 section 2).',
+    datasets: results,
+  };
+  fs.mkdirSync(opts.outDir, { recursive: true });
+  const out = path.join(opts.outDir, `results-${opts.date}.json`);
+  fs.writeFileSync(out, formatResultsJson(doc));
+  for (const d of results) console.log(summarise(d).join('\n'));
+  console.log(`\nWrote ${out}`);
+  const bad = results.filter((d) => d.status !== 'scored');
+  if (bad.length) console.log(`NOT CHECKED OR UNTRUSTED: ${bad.map((d) => `${d.id} (${d.status})`).join(', ')}`);
+  return bad.length ? 1 : 0;
+}
+
+if (require.main === module) {
+  try { process.exitCode = main(process.argv.slice(2)); } catch (err) { // error-ok — printed, exit 2
+    process.stderr.write(`answer-key-precision: ${err.message}\n`);
+    process.exitCode = 2;
+  }
+}
+
+module.exports = { parseArgs, loadItems, findingsFromReport, scoreOne, rankings, formatResultsJson, main };

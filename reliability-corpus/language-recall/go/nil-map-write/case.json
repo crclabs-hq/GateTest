@@ -11,6 +11,5 @@
   "quiet": [
     "quiet.go"
   ],
-  "quietIdiom": "the map allocated on first use",
-  "lineRuleLimit": "Whether c.hits can be nil depends on every constructor of Counter and every path to Hit: type and data-flow knowledge that a per-line rule does not have."
+  "quietIdiom": "the map allocated on first use"
 }

@@ -127,6 +127,7 @@ function cpuMsMin(re, inputs, holds, repeats = 5) {
   }
   return best;
 }
+const LINEAR_GROWTH_LIMIT = 16 ** 1.5;
 const isExponential = ([a, c]) => c >= 10 && (c === Infinity || c > a * 8);
 
 describe('redos verdicts equal the measured engine on random instantiations', () => {
@@ -155,8 +156,11 @@ describe('redos verdicts equal the measured engine on random instantiations', ()
       } else {
         // XY: alternate X-member and Y so the match proceeds; the others: a long run
         const attack = (n) => (t.name === '(?:XY)+$' ? `${(run + String.fromCharCode(y)).repeat(n)}!` : `${run.repeat(n)}${String.fromCharCode(stop)}`);
-        const ms = cpuMsMin(re, [800, 3200].map(attack), (m) => m[1] < 200);
-        assert.ok(ms[1] < 200, `${label}: expected linear, CPU ms ${ms.join('/')}`);
+        // Growth, not a millisecond ceiling: 16x the run must cost about 16x (a quadratic about 256x, limit 16^1.5 = 64x). The small
+        // reading is floored at 1 ms so a sub-tick CPU reading cannot make the ratio noise; the child's own 4 s timeout reads Infinity.
+        const ms = cpuMsMin(re, [800, 12800].map(attack), (m) => m[1] / Math.max(m[0], 1) < LINEAR_GROWTH_LIMIT);
+        assert.ok(ms[1] / Math.max(ms[0], 1) < LINEAR_GROWTH_LIMIT, `${label}: expected linear, CPU ms ${ms.join('/')} (limit x${LINEAR_GROWTH_LIMIT})`);
+        assert.ok(ms[1] < 4000, `${label}: hang guard, CPU ms ${ms.join('/')}`);
         seen.linear += 1;
       }
       measured += 1;

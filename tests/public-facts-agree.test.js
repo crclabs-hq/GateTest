@@ -55,9 +55,9 @@ describe('1 Quick: three named numbers, never equated', () => {
     for (const name of ['FREE_SCAN_MODULES', 'QUICK_TIER_MODULES', 'CLI_QUICK_SUITE_MODULES']) assert.match(src, new RegExp(`\\$\\{${name}\\}`), name);
     assert.doesNotMatch(src, /same checks a paid Quick Scan does/);
   });
-  it('control: the three numbers really differ, so equating any two is a claim the code refutes', () => {
+  it('control: hosted Quick/Free modules all run hosted, while the CLI quick suite stays distinct', () => {
     assert.notEqual(facts.CLI_QUICK_SUITE_MODULES, facts.QUICK_TIER_MODULES);
-    assert.ok(facts.FREE_SCAN_MODULES < facts.QUICK_TIER_MODULES);
+    assert.equal(facts.FREE_SCAN_MODULES, facts.QUICK_TIER_MODULES);
     assert.equal(facts.FREE_SCAN_MODULES, stats.hosted.free);
   });
   it('/mcp calls the local scan a suite on your machine, not the hosted Quick tier', () => {
@@ -191,6 +191,11 @@ describe('8 vendor-neutral: where the old guard could not see', () => {
     assert.equal(publicModuleName('syntax'), 'syntax');
     assert.doesNotMatch(publicRuleId('claudeCompliance:mock-data'), FORBIDDEN);
     assert.equal(publicRuleId('secrets:aws-key'), 'secrets:aws-key');
+    // the kebab spelling is what check names carry, and what /noise printed
+    assert.match('claude-compliance:mock-data', /claude/i);
+    assert.equal(publicRuleId('claude-compliance:mock-data'), 'ai-output-compliance:mock-data');
+    assert.equal(publicRuleId('claude-compliance'), 'ai-output-compliance');
+    assert.doesNotMatch(publicRuleId('claude-compliance:any-density'), FORBIDDEN);
   });
   it('every component that prints a catalogue module id passes it through publicModuleName / publicRuleId', () => {
     // The old guard strips identifiers (a module id is "not prose") and so cannot see an id

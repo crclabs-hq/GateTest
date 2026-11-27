@@ -1,0 +1,23 @@
+{
+  "_comment": [
+    "Judged false positives on NodeGoat (OWASP, pinned at c5cb68a7 in real-world.json) that the engine no longer reports. Each unit here is the evidence the precision ratchet (tests/helpers/precision-ratchet.js floorEvidence) requires before NodeGoat's minBlocking floor may drop by one.",
+    "`apply` is empty on purpose: these rows are recorded in the standing ledger's judged counts but move no rule's standing."
+  ],
+  "schemaVersion": 1,
+  "id": "nodegoat-2026-11-25",
+  "source": { "repository": "OWASP/NodeGoat", "sha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8", "judge": "builder agent, reviewed on PR 10269", "judgedOn": "2026-11-25" },
+  "apply": [],
+  "verdicts": [
+    {
+      "repo": "NodeGoat",
+      "module": "secrets",
+      "rule": "secrets",
+      "file": "docker-compose.yml",
+      "line": 8,
+      "verdict": "false-positive",
+      "reason": "`MONGODB_URI: mongodb://mongo:27017/nodegoat` carries no user or password: a connection string to a compose service name, with no credential in it.",
+      "fixRef": "#10269",
+      "checkedOn": "2026-11-25"
+    }
+  ]
+}

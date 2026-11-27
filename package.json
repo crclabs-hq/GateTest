@@ -1,13 +1,15 @@
 {
   "name": "@gatetest/cli",
   "mcpName": "ai.gatetest.www/gatetest",
-  "version": "1.64.0",
+  "version": "1.64.1",
   "description": "GateTest — 125-module QA gate with MCP. Eyes (screenshot live pages), ears (production errors), hands (verify fixes worked). Security, supply chain, AI safety, mutation testing. Iterative AI fix loop. Replaces SonarQube + Snyk + ESLint + 10 others.",
   "main": "src/index.js",
   "bin": {
     "gatetest": "bin/gatetest.js",
     "cli": "bin/gatetest.js",
     "gatetest-mcp": "bin/gatetest-mcp.mjs",
+    "gatetest-lsp": "bin/gatetest-lsp.js",
+    "gatetest-sovereign": "bin/gatetest-sovereign.js",
     "gatetest-reliability": "bin/gatetest-reliability.js",
     "gatetest-agent-hooks": "plugins/adapters/install.js"
   },
@@ -15,6 +17,12 @@
     "bin/",
     "src/",
     "lib/",
+    "packs/_sdk/",
+    "infra/appliance/",
+    "integrations/vscode/",
+    "integrations/github-actions/sovereign-gate.yml",
+    "integrations/gitlab/sovereign-gate.gitlab-ci.yml",
+    "integrations/forgejo/sovereign-gate.yml",
     "plugins/claude-code/",
     "plugins/adapters/",
     "scripts/ai-ci-fixer.js",
@@ -56,7 +64,12 @@
     "sync-lib": "node scripts/sync-lib.js",
     "prepublishOnly": "node scripts/sync-lib.js --check",
     "precommit": "node src/hooks/pre-commit.js",
-    "prepush": "node src/hooks/pre-push.js"
+    "prepush": "node src/hooks/pre-push.js",
+    "sovereign:verify": "bash scripts/adversarial-verify.sh",
+    "sovereign:demo": "node demos/sovereign-100k/run-demo.js",
+    "proof:build": "node scripts/build-goal-proof.mjs",
+    "guardrails:local": "node scripts/enforce-goal-guardrails.mjs --mode=local",
+    "guardrails:ci": "node scripts/enforce-goal-guardrails.mjs --mode=ci"
   },
   "keywords": [
     "testing",
@@ -73,7 +86,7 @@
     "seo"
   ],
   "author": "GateTest Team",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "engines": {
     "node": ">=20.0.0"
   },

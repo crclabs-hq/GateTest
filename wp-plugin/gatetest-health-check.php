@@ -2,16 +2,29 @@
 /**
  * Plugin Name:       GateTest Health Check
  * Plugin URI:        https://gatetest.io
- * Description:       Audit your WordPress site with 31 security, performance, and quality checks. Plain-language report. Powered by the GateTest engine.
- * Version:           0.1.0
+ * Description:       Audit your WordPress site with 31 security, performance, and quality checks. Anything that cannot be checked is listed, never passed. Powered by the GateTest engine.
+ * Version:           0.1.1
  * Requires at least: 6.0
  * Tested up to:      7.1
  * Requires PHP:      7.4
  * Author:            GateTest
  * Author URI:        https://gatetest.io
- * License:           MIT
- * License URI:       https://opensource.org/licenses/MIT
+ * License:           GPLv2 or later
+ * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain:       gatetest-health-check
+ *
+ * GateTest Health Check
+ * Copyright (C) GateTest
+ *
+ * This program is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by the Free
+ * Software Foundation; either version 2 of the License, or (at your option)
+ * any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
+ * more details: https://www.gnu.org/licenses/gpl-2.0.html
  *
  * GateTest Health Check is a thin client for the gatetest.io scan engine.
  * It does NOT do the scanning locally — that runs at gatetest.io. This plugin:
@@ -39,7 +52,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('GATETEST_HC_VERSION', '0.1.0');
+define('GATETEST_HC_VERSION', '0.1.1');
 define('GATETEST_HC_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('GATETEST_HC_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('GATETEST_HC_API_BASE', 'https://gatetest.io');

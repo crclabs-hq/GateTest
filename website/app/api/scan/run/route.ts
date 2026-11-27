@@ -290,6 +290,18 @@ async function scanRepo(host: "github" | "gluecron", owner: string, repo: string
     // (`partial`, `checked`).
     deadlineMs: deadline,
   }));
+  if (engineMeta && typeof (engineMeta as Record<string, unknown>).engineReason === "string") {
+    const engineError = String((engineMeta as Record<string, unknown>).error || "Scan engine did not complete");
+    return {
+      modules: [],
+      totalIssues: 0,
+      duration: Date.now() - startTime,
+      authSource: auth.source,
+      error: engineError,
+      engine: engineUsed,
+      engineMeta,
+    };
+  }
   if (engineTier && engineUsed !== "cli") {
     console.warn(`[scan/run] ${owner}/${repo} (${shadowTier}): CLI engine unavailable — served in-memory ${modules.length}-module fallback`);
   }
@@ -361,7 +373,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
   // "gluecron.com/..." anywhere in the URL.
   const parsedRepo = parseHostedRepoUrl(repoUrl);
   if (!parsedRepo) {
-    return NextResponse.json({ error: "Invalid repo URL (expected github.com/<owner>/<repo> or merjax.com/<owner>/<repo>)" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid repo URL (expected merjax.com/<owner>/<repo> or github.com/<owner>/<repo>)" }, { status: 400 });
   }
 
   const owner = parsedRepo.owner;
@@ -628,10 +640,11 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
     }
   }
 
-  // Async scan-result callback to Gluecron. Fires only when the inbound
-  // request was originated by Gluecron (source === "gluecron") AND both
-  // env vars are configured. Failure here MUST NOT break the sync response.
+  // Async scan-result callback to Merjax. Fires ONLY on authenticated admin
+  // requests (never client-forged customer requests) when source === "gluecron"
+  // AND both env vars are configured. Failure here MUST NOT break the sync response.
   if (
+    isAdmin &&
     source === "gluecron" &&
     merjaxEnv("CALLBACK_URL") &&
     merjaxEnv("CALLBACK_SECRET")

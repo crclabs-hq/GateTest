@@ -43,13 +43,17 @@ export async function POST(req: NextRequest) {
   // The session cookie is the credential: only this site may use it on a POST.
   if (!csrfOk(req)) return NextResponse.json({ error: "cross_origin" }, { status: 403, headers: { "cache-control": "no-store" } });
   // Identity comes from the verified session cookie, not the body.
+  // Fall back to SESSION_SECRET directly so non-GitHub sign-in providers
+  // (Google, GitLab, Merjax, email+password) still work if GitHub OAuth vars
+  // are unset.
   const oauth = getOAuthConfig();
-  if (!oauth.ok || !oauth.config) {
+  const sessionSecret = (oauth.ok && oauth.config && oauth.config.sessionSecret) || process.env.SESSION_SECRET || "";
+  if (!sessionSecret) {
     return NextResponse.json({ error: "Not configured" }, { status: 503 });
   }
   const cookieStore = await cookies();
   const token = cookieStore.get(CUSTOMER_COOKIE_NAME)?.value;
-  const account = accountFromToken(token, oauth.config.sessionSecret);
+  const account = accountFromToken(token, sessionSecret);
   if (account.state === "signed_out") {
     return NextResponse.json(
       { error: "Sign in to view your scan history" },

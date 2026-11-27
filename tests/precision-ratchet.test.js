@@ -29,7 +29,7 @@ describe('precision ratchet — the live tree against its base', () => {
     if (bc === null || bs === null) { t.skip(`NOT CHECKED: a bar file is absent at ${base.sha.slice(0, 9)}`); return; }
     const bl = R.showAt(ROOT, base.sha, R.LEDGER);
     const found = [
-      ...R.compareCorpus(JSON.parse(bc), corpus()),
+      ...R.compareCorpus(JSON.parse(bc), corpus(), { verdicts: R.loadVerdicts(ROOT), baseDate: R.commitDate(ROOT, base.sha) }),
       ...R.compareConstants(R.parseConstants(bs), consts()),
       ...(bl === null ? [] : R.compareStanding(JSON.parse(bl), ledger())),
     ];
@@ -57,9 +57,43 @@ describe('precision ratchet — planted controls (copies, never the real files)'
     const h = clone(corpus()); delete h.repos.find((x) => typeof x.maxBlocking === 'number').maxBlocking;
     assert.equal(R.compareCorpus(corpus(), h).length, 1);
   });
-  it('a lowered NodeGoat floor fails', () => {
-    const h = clone(corpus()); h.repos.find((x) => x.name === 'NodeGoat').minBlocking -= 1;
-    assert.match(R.compareCorpus(corpus(), h).join('\n'), /NodeGoat: minBlocking floor loosened/);
+  // A floor drops only with judged false-positive verdicts for the lost units (one per unit, same repo, dated on or after the base).
+  const BASE_DATE = '2026-11-20';
+  const fp = (o = {}) => ({ repo: 'NodeGoat', module: 'secrets', rule: 'secrets', file: 'a.yml', line: 8, verdict: 'false-positive', reason: 'no credential in the value', fixRef: '#10269', checkedOn: '2026-11-25', ...o });
+  const lowered = (n) => { const h = clone(corpus()); h.repos.find((x) => x.name === 'NodeGoat').minBlocking -= n; return h; };
+  const judge = (h, verdicts) => R.compareCorpus(corpus(), h, { verdicts, baseDate: BASE_DATE }).join('\n');
+  it('a lowered NodeGoat floor with no verdict fails', () => {
+    assert.match(R.compareCorpus(corpus(), lowered(1)).join('\n'), /NodeGoat: minBlocking floor loosened/);
+    assert.match(judge(lowered(1), []), /with 0 judged false-positive verdict/);
+  });
+  it('a floor lowered by 2 with only 1 verdict fails', () => {
+    assert.match(judge(lowered(2), [fp()]), /with 1 judged false-positive verdict.*for 2 lost unit/);
+  });
+  it('a verdict judged "real" does not lower the floor', () => {
+    assert.match(judge(lowered(1), [fp({ verdict: 'real' })]), /floor loosened/);
+  });
+  it('a verdict for a different repo does not lower the floor', () => {
+    assert.match(judge(lowered(1), [fp({ repo: 'flask' })]), /floor loosened/);
+  });
+  it('a verdict without a fixRef, a reason, a line, or dated before the base does not lower the floor', () => {
+    for (const bad of [{ fixRef: '' }, { reason: ' ' }, { line: null }, { checkedOn: '2026-11-19' }, { file: '' }]) {
+      assert.match(judge(lowered(1), [fp(bad)]), /floor loosened/, JSON.stringify(bad));
+    }
+  });
+  it('two verdicts for the same unit count once', () => {
+    assert.match(judge(lowered(2), [fp(), fp()]), /floor loosened/);
+  });
+  it('a floor removed outright fails even with verdicts', () => {
+    const h = clone(corpus()); delete h.repos.find((x) => x.name === 'NodeGoat').minBlocking;
+    assert.match(judge(h, [fp(), fp({ line: 9 })]), /floor loosened .* -> none/);
+  });
+  it('POSITIVE CONTROL: a floor lowered by 1 with one matching false-positive verdict passes; by 2 with two passes', () => {
+    assert.deepEqual(R.compareCorpus(corpus(), lowered(1), { verdicts: [fp()], baseDate: BASE_DATE }), []);
+    assert.deepEqual(R.compareCorpus(corpus(), lowered(2), { verdicts: [fp(), fp({ line: 9 })], baseDate: BASE_DATE }), []);
+  });
+  it('a raised ceiling fails even with verdicts', () => {
+    const h = lowered(1); const r = h.repos.find((x) => typeof x.maxBlocking === 'number'); r.maxBlocking += 1;
+    assert.match(judge(h, [fp()]), /maxBlocking ceiling loosened/);
   });
   it('a deleted repo fails', () => {
     const h = clone(corpus()); h.repos.splice(0, 1);

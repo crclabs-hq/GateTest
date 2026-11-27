@@ -341,10 +341,11 @@ describe('scan/server and scan/nuclear: limiter before DNS, typed url, rebinding
     assert.ok(dials.length >= 2);
     for (const d of dials) { assert.strictEqual(d.pinned, true); assert.strictEqual(d.err, 'resolves-to-private-address'); }
   });
-  it('nuclear control: a public second resolution is probed', async () => {
-    const { route, probes } = loadNuclear({ resolveTo: '93.184.216.34', order: [] });
+  it('nuclear control: a public second resolution is probed over guarded TLS/HTTP with zero raw TCP port scans', async () => {
+    const { route, probes, dials } = loadNuclear({ resolveTo: '93.184.216.34', order: [] });
     await route.POST(jsonReq({ url: 'https://example.com' }));
-    assert.ok(probes.length > 0 && probes.every((h) => h === '93.184.216.34'));
+    assert.deepStrictEqual(probes, [], 'raw TCP port probing must stay disabled on hosted public scans');
+    assert.ok(dials.length >= 2 && dials.every((d) => d.pinned), 'public host must still be probed over guarded TLS/HTTP');
   });
 });
 

@@ -372,19 +372,20 @@ describe('GT-3.12 — consumers of /api/scan/run never read a cut run as passed'
 
   it('the scan page gives a partial scan its next step: rerun, or the support address read from SUPPORT_EMAIL (no refund promise: refunds belong to the owner)', () => {
     const page = read('website/app/scan/status/page.tsx') + read('website/app/scan/status/ScanStatusPanels.tsx'); // the page and the panels it renders
-    assert.match(page, /<a className="underline" href=\{`mailto:\$\{SUPPORT_EMAIL\}`\}>\{SUPPORT_EMAIL\}<\/a>/);
+    assert.match(page, /<a href=\{`mailto:\$\{SUPPORT_EMAIL\}`\}>\{SUPPORT_EMAIL\}<\/a>/);
     // It sits inside the cut notice, so a full run never shows it.
-    assert.match(page, /\{cut && \(\s+<div role="status"[\s\S]*?Rerun the scan, or contact[\s\S]*?<\/div>\s+\)\}/);
-    assert.doesNotMatch(page.match(/\{cut && \([\s\S]*?\n          \)\}/)[0], /refund|credit|money back|free re-?run/i, 'no refund promise (pricing and refunds are the owner\'s)');
+    assert.match(page, /\{cut && \(\s+<ReportNote>[\s\S]*?Rerun the scan, or contact[\s\S]*?<\/ReportNote>\s+\)\}/);
+    assert.doesNotMatch(page.match(/\{cut && \(\s+<ReportNote>[\s\S]*?<\/ReportNote>\s+\)\}/)[0], /refund|credit|money back|free re-?run/i, 'no refund promise (pricing and refunds are the owner\'s)');
     assert.doesNotMatch(page, /support@gatetest/, 'no address literal on the page');
   });
 
   it('the scan page, admin Repo Scan tab, watchdog, fleet and watch tick read the cut (source pins; the logic they call is tested above)', () => {
     const page = read('website/app/scan/status/page.tsx') + read('website/app/scan/status/ScanStatusPanels.tsx'); // the page and the panels it renders
     assert.match(page, /const cut = isComplete \? cutOfResponse\(scanResult\) : null;/);
-    assert.match(page, /\? \(cut \? \(cut\.status === "NOT_CHECKED" \? "Not Checked" : "Partial Scan"\) : "All Clear"\)/, 'no "All Clear" on a cut run');
+    assert.match(page, /headlineOf\(\{ totalIssues: scanResult\?\.totalIssues, clean, cut, ran:/, 'no "All Clear" on a cut run'); // the headline is scan-state headlineOf over isClean (tests/scan-status-honest-states.test.js holds its truth table)
+    assert.match(read('website/app/scan/status/scan-state.ts'), /if \(a\.cut\) return a\.cut\.status === "NOT_CHECKED" \? "Not Checked" : "Partial Scan";/, 'no "All Clear" on a cut run');
     assert.match(page, /\(scanResult\?\.totalIssues \|\| 0\) === 0 && !cut/, 'no green "passed all checks" card or "Clean across" upsell on a cut run');
-    assert.match(page, /\{cut && \(\s+<div role="status"[^>]*>\s+<p className="font-semibold">\{cut\.status === "NOT_CHECKED" \? "Not checked" : "Partial scan"\} — not a pass<\/p>\s+\{cut\.sentence && <p className="mt-1">\{cut\.sentence\}<\/p>\}/, 'the engine sentence is printed under the headline');
+    assert.match(page, /\{cut && \(\s+<ReportNote>\s+<p><strong>\{cut\.status === "NOT_CHECKED" \? "Not checked" : "Partial scan"\} — not a pass<\/strong><\/p>\s+\{cut\.sentence && <p>\{cut\.sentence\}<\/p>\}/, 'the engine sentence is printed under the headline');
 
     const tab = read('website/app/admin/tabs/RepoScanTab.tsx');
     assert.match(tab, /cutOfResponse\(result\)/);

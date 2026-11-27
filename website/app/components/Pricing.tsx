@@ -20,10 +20,10 @@ export const pricingScans = [
     name: "Quick Scan",
     price: "$29",
     period: "per run",
-    description: `${QUICK_TIER_MODULES}-module rapid scan: syntax errors, lint violations, exposed secrets, and code quality. Results in seconds.`,
+    description: `${QUICK_TIER_MODULES}-module rapid scan: syntax errors, dependency risks, exposed secrets, and code quality. Results in seconds.`,
     features: [
       "Syntax Error Detection",
-      "Lint Violation Scanner",
+      "Dependency & Vulnerability Audit",
       "Secret & API Key Exposure",
       "Code Quality Baseline",
       "JSON / SARIF / JUnit / compliance evidence output via the CLI & GitHub Action",
@@ -222,7 +222,7 @@ function TierCard({
     if (!expanded) { setExpanded(true); return; }
     const url = repo.trim();
     if (!(url.includes("github.com") || url.includes("merjax.com") || url.includes("gluecron.com"))) { // retired-ok: old host URLs still pasted
-      setError("Enter a public GitHub or Merjax repo URL.");
+      setError("Enter a public Merjax or GitHub repo URL.");
       return;
     }
     setBusy(true);
@@ -240,7 +240,7 @@ function TierCard({
     >
       {(popular || badge) && (
         <span className="absolute -top-3 left-1/2 -translate-x-1/2 bg-[var(--accent)] text-white text-2xs font-bold px-3 py-1 rounded-full uppercase tracking-wider whitespace-nowrap">
-          {badge || "Most Popular"}
+          {badge || "Recommended"}
         </span>
       )}
       <div className="mb-5">

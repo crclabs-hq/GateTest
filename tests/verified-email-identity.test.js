@@ -77,7 +77,11 @@ describe('mint paths: a provider address that is not verified never leaves with 
     const { mocks } = h.sessionMocks(cs, jar);
     const sql = h.recordingSql();
     const claimServer = loadTsRoute('app/lib/scan-claim-server.ts', { './db': { getDb: () => sql } });
-    for (const prefix of ['../../../lib/', '../../../../lib/']) mocks[`${prefix}scan-claim-server`] = claimServer;
+    for (const prefix of ['../../../lib/', '../../../../lib/']) {
+      mocks[`${prefix}scan-claim-server`] = claimServer;
+      mocks[`${prefix}admin-allowlist`] = { isAdminEmail: () => false };
+      mocks[`${prefix}admin-session`] = { issueAdminSession: async () => null, buildAdminSessionCookieHeader: () => '' };
+    }
     globalThis.fetch = fetchFn;
     const route = loadTsRoute(routeRel, mocks);
     const res = await route.GET({ url: 'https://site.test/cb?code=c&state=s' });

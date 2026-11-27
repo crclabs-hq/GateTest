@@ -12,7 +12,8 @@
  * standing rises in the generated ledger with no more judged findings than
  * the base had. Tightening and adding repos never violate.
  *
- * There is NO escape hatch: a bar that must move is Craig's decision, made by
+ * A floor may be lowered only by judged false-positive verdicts for the lost
+ * units (floorEvidence). There is NO other escape hatch: a bar that must move is Craig's decision, made by
  * him in a PR that changes this contract, not a field a PR can set for itself.
  */
 const { execFileSync } = require('child_process');
@@ -26,7 +27,32 @@ const STRICTER_WHEN_HIGHER = Object.freeze(['MIN_JUDGED', 'PROVEN_BOUND', 'WARNI
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
-function compareCorpus(base, head) {
+/**
+ * The judged false-positive verdicts that justify lowering `repo`'s floor: same
+ * repo, a module, rule, file and line, `verdict: "false-positive"`, a reason, a
+ * fixRef and a `checkedOn` (YYYY-MM-DD) on or after the base commit's date.
+ * One unit is one (module, rule, file, line). Anything else is not evidence.
+ */
+function floorEvidence(repo, verdicts, baseDate) {
+  const units = new Set();
+  const text = (v) => typeof v === 'string' && v.trim() !== '';
+  for (const v of verdicts || []) {
+    if (!v || v.repo !== repo || v.verdict !== 'false-positive') continue;
+    if (!text(v.module) || !text(v.rule) || !text(v.file) || !Number.isInteger(v.line)) continue;
+    if (!text(v.reason) || !text(v.fixRef) || !text(v.checkedOn)) continue;
+    if (!baseDate || !(v.checkedOn.slice(0, 10) >= baseDate)) continue;
+    units.add(`${v.module}|${v.rule}|${v.file}|${v.line}`);
+  }
+  return units.size;
+}
+
+/**
+ * `ctx` = { verdicts: every judged verdict at head, baseDate: 'YYYY-MM-DD' of the
+ * base commit }. A floor may drop from N to M only with at least N - M judged
+ * false-positive verdicts (floorEvidence); a raise never needs evidence; a
+ * ceiling may only go down; removing a floor is never allowed. No allowlist.
+ */
+function compareCorpus(base, head, ctx = {}) {
   const out = [];
   const headBy = new Map((head.repos || []).map((r) => [r.name, r]));
   for (const b of base.repos || []) {
@@ -35,7 +61,11 @@ function compareCorpus(base, head) {
     const bMax = num(b.maxBlocking), hMax = num(h.maxBlocking);
     if (bMax !== null && (hMax === null || hMax > bMax)) out.push(`${b.name}: maxBlocking ceiling loosened ${bMax} -> ${hMax === null ? 'none' : hMax}`);
     const bMin = num(b.minBlocking), hMin = num(h.minBlocking);
-    if (bMin !== null && (hMin === null || hMin < bMin)) out.push(`${b.name}: minBlocking floor loosened ${bMin} -> ${hMin === null ? 'none' : hMin}`);
+    if (bMin === null || (hMin !== null && hMin >= bMin)) continue;
+    if (hMin === null) { out.push(`${b.name}: minBlocking floor loosened ${bMin} -> none`); continue; }
+    const need = bMin - hMin;
+    const have = floorEvidence(b.name, ctx.verdicts, ctx.baseDate);
+    if (have < need) out.push(`${b.name}: minBlocking floor loosened ${bMin} -> ${hMin} with ${have} judged false-positive verdict(s) dated on or after ${ctx.baseDate || 'the base commit'} for ${need} lost unit(s)`);
   }
   return out;
 }
@@ -118,4 +148,21 @@ function showAt(cwd, sha, file) {
   try { return git(['show', `${sha}:${file}`], cwd); } catch { return null; } // error-ok — absent at base is "not checked"
 }
 
-module.exports = { CORPUS, STANDING_SRC, LEDGER, compareCorpus, parseConstants, compareConstants, compareStanding, resolveBase, showAt };
+/** Commit date (YYYY-MM-DD) of `sha`, or null. */
+function commitDate(cwd, sha) {
+  try { return git(['show', '-s', '--format=%cs', sha], cwd).trim() || null; } catch { return null; } // error-ok — unknown date means no evidence is accepted
+}
+
+/** Every judged verdict in the tree at `cwd`: verdicts.json plus reliability-corpus/verdicts/*.json. */
+function loadVerdicts(cwd) {
+  const fs = require('fs');
+  const path = require('path');
+  const dir = path.join(cwd, 'reliability-corpus');
+  const read = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+  const out = [...(read(path.join(dir, 'verdicts.json')).verdicts || [])];
+  const sub = path.join(dir, 'verdicts');
+  if (fs.existsSync(sub)) for (const f of fs.readdirSync(sub).filter((n) => n.endsWith('.json')).sort()) out.push(...(read(path.join(sub, f)).verdicts || []));
+  return out;
+}
+
+module.exports = { floorEvidence, commitDate, loadVerdicts, CORPUS, STANDING_SRC, LEDGER, compareCorpus, parseConstants, compareConstants, compareStanding, resolveBase, showAt };

@@ -59,10 +59,26 @@ describe('run-lanes: control pair', () => {
     assert.ok(Date.now() - t0 < 4000, 'three 1.5 s lanes must take about 1.5 s, not 4.5 s');
   });
 
-  it('refuses to pass with nothing to run, and a bad spec is not a pass', () => {
+  it('--max-parallel caps concurrent lanes and reports real wall-clock duration', () => {
+    const t0 = Date.now();
+    const r = run(['--max-parallel', '2', '--lane', 'a=sleep 1', '--lane', 'b=sleep 1', '--lane', 'c=sleep 1']);
+    const elapsed = Date.now() - t0;
+    assert.equal(r.code, 0, r.out);
+    assert.ok(elapsed >= 1800, `expected >= 1800 ms with max-parallel 2 for three 1 s lanes, got ${elapsed} ms`);
+    assert.ok(elapsed < 4500, `expected < 4500 ms with max-parallel 2, got ${elapsed} ms`);
+    assert.match(r.out, /max parallel 2/);
+    assert.match(r.out, /LANES PASSED: 3 of 3/);
+    // Declaration order is preserved in the report
+    assert.ok(r.out.indexOf('===== lane: a |') < r.out.indexOf('===== lane: b |'));
+    assert.ok(r.out.indexOf('===== lane: b |') < r.out.indexOf('===== lane: c |'));
+  });
+
+  it('refuses to pass with nothing to run, and a bad spec or --max-parallel is not a pass', () => {
     assert.equal(run([]).code, 2);
     assert.equal(run(['--lane', 'no-command']).code, 2);
     assert.equal(run(['--lane', 'x=echo 1', '--lane', 'x=echo 2']).code, 2);
+    assert.equal(run(['--max-parallel', '0', '--lane', 'x=echo 1']).code, 2);
+    assert.equal(run(['--max-parallel', 'abc', '--lane', 'x=echo 1']).code, 2);
   });
 });
 

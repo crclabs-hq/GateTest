@@ -37,6 +37,7 @@ const PKG_VERSION = require('../../package.json').version;
 const { REPORT_SCHEMA_VERSION, gateExitCode } = require('./report-schema');
 const { USAGE_EXIT_CODE } = require('./cli-args');
 const { bandOf } = require('./severity-map');
+const { interruptedTail } = require('./gate-status');
 
 /** The severities an issue may carry — pinned so a consumer can switch on them. */
 const SEVERITIES = ['error', 'warning', 'info'];
@@ -104,7 +105,7 @@ function plural(n, word) {
  * One line a status bar or output channel can show.
  * "quick scan BLOCKED — 2 errors, 3 warnings, 1 note across 12 modules (1.2s)"
  */
-function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChecked, nothingCheckedWhy, files, budget, notChecked, skippedNotChecked }) {
+function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChecked, nothingCheckedWhy, files, budget, interrupted, notChecked, skippedNotChecked }) {
   const parts = [plural(counts.errors, 'error'), plural(counts.warnings, 'warning'), plural(counts.notes, 'note')];
   const where = files && files.length ? ` in ${plural(files.length, 'file')}` : '';
   const secs = typeof duration === 'number' ? ` (${(duration / 1000).toFixed(1)}s)` : '';
@@ -113,6 +114,7 @@ function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChec
   const cut = budget && budget.deferredCount > 0
     ? ` — ${budget.deferredCount} of ${plural(budget.intended, 'module')} never started (budget ${budget.seconds}s)`
     : '';
+  const killed = interrupted ? interruptedTail({ interrupted }) : '';
   // A module that crashed is said in the headline beside the findings, never behind them.
   const list = Array.isArray(notChecked) ? notChecked : [];
   const loadFailed = list.filter((m) => m.loadFailed === true);
@@ -126,7 +128,7 @@ function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChec
   const skips = Array.isArray(skippedNotChecked) && skippedNotChecked.length > 0
     ? ` — NOT CHECKED: ${skippedNotChecked.map((m) => m.module).join(', ')} could not look here (see each reason)`
     : '';
-  return `${scope} ${gateStatus} — ${parts.join(', ')}${where} across ${plural(modules.total, 'module')}${secs}${empty}${cut}${crashed}${skips}`;
+  return `${scope} ${gateStatus} — ${parts.join(', ')}${where} across ${plural(modules.total, 'module')}${secs}${empty}${cut}${killed}${crashed}${skips}`;
 }
 
 /**
@@ -244,7 +246,7 @@ function buildJsonOutput(summary, ctx) {
     rawGateStatus: summary.rawGateStatus || gateStatus,
     exitCode: ctx.exitCode,
     nothingChecked: summary.nothingChecked === true,
-    summary: summaryLine({ scope, gateStatus, counts, modules, duration: summary.duration, nothingChecked: summary.nothingChecked === true, nothingCheckedWhy: summary.nothingCheckedWhy || null, files, budget: summary.budget || null, notChecked, skippedNotChecked: Array.isArray(summary.skippedNotChecked) ? summary.skippedNotChecked : [] }),
+    summary: summaryLine({ scope, gateStatus, counts, modules, duration: summary.duration, nothingChecked: summary.nothingChecked === true, nothingCheckedWhy: summary.nothingCheckedWhy || null, files, budget: summary.budget || null, interrupted: summary.interrupted || null, notChecked, skippedNotChecked: Array.isArray(summary.skippedNotChecked) ? summary.skippedNotChecked : [] }),
     counts,
     modules: {
       total: modules.total || 0,
@@ -272,6 +274,9 @@ function buildJsonOutput(summary, ctx) {
     // null when no --budget was set — which modules the budget cut, as
     // data (runner.js `_buildSummary`). Never omitted.
     budget: summary.budget || null,
+    // A run a signal (SIGTERM / SIGINT) cut short: `{ signal, running: [module], notStarted: [module] }`,
+    // or null. Never folded into `budgetLimited` / `budget`. Always present.
+    interrupted: summary.interrupted || null,
     // Onboarding mode (move 15) — same fields as json-reporter.js's on-disk
     // `summary.enforcing` / `summary.reportOnlyUntil`: `enforcing: false`
     // is the flag an editor/script must check before treating
