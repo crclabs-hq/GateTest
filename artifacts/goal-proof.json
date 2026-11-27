@@ -1,0 +1,198 @@
+{
+  "schemaVersion": "2.0.0",
+  "commitSha": "53701b2f1186575c329da93f1d857acdfa4a48bf",
+  "baseRef": "merjax/main",
+  "generatedAt": "2026-11-27T10:11:15.076Z",
+  "allPassed": true,
+  "netLocDelta": -12,
+  "locJustification": null,
+  "sourceArtifacts": [
+    {
+      "path": "artifacts/wave1-3-external-proof.json",
+      "sha256": "c2955e3a8706782cc4e3e3ec61fd0f014182c9afbdfd573537eb69945aab0944"
+    },
+    {
+      "path": "artifacts/precision-proof.json",
+      "sha256": "81bcf5e3c4e53a1f666ce3ae0d7dcbcc3fa22fa9c3991abf68fe9064f9aab203"
+    },
+    {
+      "path": "artifacts/sovereign-calibration-proof.json",
+      "sha256": "039fbcbd4c848b7aca46172cf7abcaf47bdc0646872875b86923376dde718999"
+    },
+    {
+      "path": "artifacts/unseen-repo-pilot-proof.json",
+      "sha256": "ff66c14e6c5222ea350be4b4f1273453f17226c25d547eb4e7782fbd5d363377"
+    },
+    {
+      "path": "artifacts/cve-harvest-scorecard.json",
+      "sha256": "e189daa7356a1b995e82c84555fc2c190d7f861839d4fa4d53267a5be8538a20"
+    }
+  ],
+  "externalOracles": [
+    {
+      "tool": "adversarial-probe:crypto",
+      "command": "node scripts/adversarial-probes.mjs --probe=crypto",
+      "exitCode": 0,
+      "durationMs": 10,
+      "metrics": {
+        "keyId": "4e7a6b4f4f66f699fcc3e788e55b13f245c519bf1576f020bf80eb31c667f740",
+        "dsseVerified": true,
+        "inTotoStatementV1": true,
+        "rawCryptoVerified": true,
+        "tamperRejected": true
+      }
+    },
+    {
+      "tool": "adversarial-probe:php",
+      "command": "node scripts/adversarial-probes.mjs --probe=php",
+      "exitCode": 0,
+      "durationMs": 41,
+      "metrics": {
+        "oneMbBytes": 1048615,
+        "oneMbMs": 34,
+        "controlPairsPassed": 3,
+        "php84NowdocClean": true,
+        "corpusFilesScanned": 5,
+        "corpusBytesScanned": 25060,
+        "externalCorpusScanned": false,
+        "crashes": 0
+      }
+    },
+    {
+      "tool": "adversarial-probe:ssrf",
+      "command": "node scripts/adversarial-probes.mjs --probe=ssrf",
+      "exitCode": 0,
+      "durationMs": 13,
+      "metrics": {
+        "hostilePayloadsTested": 18,
+        "hostilePayloadsBlocked": 18,
+        "live302ImdsRedirectBlocked": true
+      }
+    },
+    {
+      "tool": "adversarial-probe:lsp",
+      "command": "node scripts/adversarial-probes.mjs --probe=lsp",
+      "exitCode": 0,
+      "durationMs": 222,
+      "metrics": {
+        "linesSent": 10000,
+        "diagnosticsReported": 1,
+        "latencyMs": 130,
+        "under2000ms": true
+      }
+    },
+    {
+      "tool": "adversarial-probe:standing",
+      "command": "node scripts/adversarial-probes.mjs --probe=standing",
+      "exitCode": 0,
+      "durationMs": 0,
+      "metrics": {
+        "totalRules": 141,
+        "proven": 0,
+        "warning": 55,
+        "unproven": 86,
+        "provenViolations": 0
+      }
+    },
+    {
+      "tool": "unseen-repo-pilot",
+      "command": "node scripts/run-unseen-repo-pilot.mjs",
+      "exitCode": 0,
+      "durationMs": 6899,
+      "metrics": {
+        "reposChecked": 8,
+        "totalFilesScanned": 4544,
+        "totalCrashes": 0
+      }
+    },
+    {
+      "tool": "cve-diff-harvester-offline-replay",
+      "command": "node scripts/cve-diff-harvester.mjs --offline-replay",
+      "exitCode": 0,
+      "durationMs": 5,
+      "metrics": {
+        "crashCount": 0,
+        "p95ParseMs": 4.677
+      }
+    }
+  ],
+  "precisionBenchmark": {
+    "corpusId": "unified-sovereign-live-pilot+controls",
+    "blockingTotal": 12,
+    "truePositives": 12,
+    "falsePositives": 0,
+    "acceptable": 0,
+    "falsePositiveRate": 0,
+    "deafScannerDetected": false
+  },
+  "cveRecall": {
+    "total": 20,
+    "trueCatch": 10,
+    "blindSpot": 10,
+    "staleFp": 0,
+    "regressionNoise": 0,
+    "skipped": 0,
+    "recall": 0.5,
+    "train": {
+      "total": 15,
+      "trueCatch": 8,
+      "blindSpot": 7,
+      "staleFp": 0,
+      "regressionNoise": 0,
+      "skipped": 0,
+      "recall": 0.533333
+    },
+    "holdout": {
+      "total": 5,
+      "trueCatch": 2,
+      "blindSpot": 3,
+      "staleFp": 0,
+      "regressionNoise": 0,
+      "skipped": 0,
+      "recall": 0.4
+    },
+    "ecosystems": {
+      "wordpress": {
+        "total": 10,
+        "trueCatch": 6,
+        "blindSpot": 4,
+        "staleFp": 0,
+        "regressionNoise": 0,
+        "skipped": 0,
+        "recall": 0.6
+      },
+      "npm": {
+        "total": 10,
+        "trueCatch": 4,
+        "blindSpot": 6,
+        "staleFp": 0,
+        "regressionNoise": 0,
+        "skipped": 0,
+        "recall": 0.4
+      }
+    },
+    "crashes": 0,
+    "p95Ms": 4.677
+  },
+  "calibration": {
+    "provenReadyCount": 20,
+    "totalRulesCalibrated": 20,
+    "syntheticTp": 1600,
+    "syntheticFp": 0,
+    "minLowerBound": 0.9542
+  },
+  "unseenRepoPilot": {
+    "reposChecked": 8,
+    "totalFilesScanned": 4544,
+    "totalCrashes": 0,
+    "blockingFindings": 21,
+    "cleanControlFalsePositives": 0
+  },
+  "phase2Gates": {
+    "gapA_cveRecall": true,
+    "gapB_nonVacuousBlocking": true,
+    "gapC_canonicalGoalProof": true,
+    "waveAPacksVerified": false,
+    "allPassed": true
+  }
+}
