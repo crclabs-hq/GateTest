@@ -12,7 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const PKG_VERSION = require('../../package.json').version;
-const { buildProvenance, signatureFor } = require('../core/report-provenance');
+const { buildProvenance, signatureFor, packClaimDigests, PACK_KINDS } = require('../core/report-provenance');
 const { buildComplianceEvidence, renderComplianceMarkdown } = require('../core/compliance-evidence');
 const { resolveReportDir } = require('../core/report-paths');
 
@@ -29,7 +29,6 @@ class ComplianceReporter {
 
     const evidence = buildComplianceEvidence(summary);
     const provenance = buildProvenance(summary, { projectRoot: this.config.projectRoot });
-    const signature = signatureFor(provenance);
     const report = {
       gatetest: { version: PKG_VERSION, timestamp: summary.timestamp, gateStatus: summary.gateStatus, kind: 'compliance-evidence' },
       ...evidence,
@@ -37,8 +36,11 @@ class ComplianceReporter {
       // recomputes the provenance digest over these.
       results: summary.results,
       provenance,
-      signature,
+      signature: null,
     };
+    provenance.artifacts = { packClaims: packClaimDigests(report, PACK_KINDS['compliance-evidence']) };
+    const signature = signatureFor(provenance);
+    report.signature = signature;
     const markdown = renderComplianceMarkdown(evidence, {
       version: PKG_VERSION,
       timestamp: summary.timestamp,

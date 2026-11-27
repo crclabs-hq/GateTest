@@ -2,15 +2,15 @@
   "schemaVersion": 1,
   "source": "scripts/language-recall.js",
   "corpus": "reliability-corpus/language-recall",
-  "generatedAt": "2026-10-16T14:53:32.838Z",
-  "engineVersion": "1.62.0",
+  "generatedAt": "2026-11-26T15:02:30.700Z",
+  "engineVersion": "1.64.1",
   "languages": [
     {
       "language": "go",
       "displayName": "Go",
       "cases": 7,
       "expected": 8,
-      "caught": 7,
+      "caught": 8,
       "falsePositives": 0,
       "quietCases": 7,
       "quietCasesClean": 7,
@@ -72,12 +72,10 @@
           },
           "cwe": "CWE-476",
           "quietIdiom": "the map allocated on first use",
-          "lineRuleLimit": "Whether c.hits can be nil depends on every constructor of Counter and every path to Hit: type and data-flow knowledge that a per-line rule does not have.",
+          "lineRuleLimit": null,
           "expected": 1,
-          "caught": 0,
-          "missedRules": [
-            "nil-map-write"
-          ],
+          "caught": 1,
+          "missedRules": [],
           "falsePositives": [],
           "quietClean": true
         },
@@ -136,7 +134,7 @@
       "displayName": "Python",
       "cases": 8,
       "expected": 9,
-      "caught": 8,
+      "caught": 9,
       "falsePositives": 0,
       "quietCases": 8,
       "quietCasesClean": 8,
@@ -214,12 +212,10 @@
           },
           "cwe": "CWE-89",
           "quietIdiom": "the query held in a variable with a %s placeholder and the value passed separately",
-          "lineRuleLimit": "The string is built on one line and reaches execute() through a variable on another; joining the two is data flow, which a per-line rule cannot do.",
+          "lineRuleLimit": null,
           "expected": 1,
-          "caught": 0,
-          "missedRules": [
-            "sql-concat"
-          ],
+          "caught": 1,
+          "missedRules": [],
           "falsePositives": [],
           "quietClean": true
         },
@@ -278,7 +274,7 @@
       "displayName": "Java",
       "cases": 7,
       "expected": 7,
-      "caught": 6,
+      "caught": 7,
       "falsePositives": 0,
       "quietCases": 7,
       "quietCasesClean": 7,
@@ -356,12 +352,10 @@
           },
           "cwe": "CWE-89",
           "quietIdiom": "the same query as a PreparedStatement",
-          "lineRuleLimit": "The query string is built on one line and executed through a variable on another; joining the two is data flow, which a per-line rule cannot do.",
+          "lineRuleLimit": null,
           "expected": 1,
-          "caught": 0,
-          "missedRules": [
-            "sql-concat"
-          ],
+          "caught": 1,
+          "missedRules": [],
           "falsePositives": [],
           "quietClean": true
         },
@@ -404,7 +398,7 @@
       "displayName": "Rust",
       "cases": 6,
       "expected": 8,
-      "caught": 7,
+      "caught": 8,
       "falsePositives": 0,
       "quietCases": 6,
       "quietCasesClean": 6,
@@ -450,12 +444,10 @@
           },
           "cwe": "CWE-248",
           "quietIdiom": "the first borrow dropped in its own scope before the second",
-          "lineRuleLimit": "The panic needs both borrows alive at once; knowing the first guard is still in scope on the second line is ownership analysis, which a per-line rule cannot do.",
+          "lineRuleLimit": null,
           "expected": 1,
-          "caught": 0,
-          "missedRules": [
-            "refcell-double-borrow"
-          ],
+          "caught": 1,
+          "missedRules": [],
           "falsePositives": [],
           "quietClean": true
         },

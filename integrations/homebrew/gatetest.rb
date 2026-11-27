@@ -17,7 +17,7 @@ class Gatetest < Formula
   homepage "https://gatetest.io"
   url "https://registry.npmjs.org/gatetest/-/gatetest-1.0.0.tgz"
   sha256 "REPLACE_WITH_TARBALL_SHA256_AFTER_PUBLISH"
-  license "MIT"
+  license :cannot_represent
 
   depends_on "node"
 

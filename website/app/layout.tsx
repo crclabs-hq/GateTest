@@ -156,7 +156,7 @@ export default async function RootLayout({
                   name: "Quick Scan",
                   price: schemaPrice("quick"),
                   priceCurrency: "USD",
-                  description: `${HOSTED_QUICK_TIER_MODULES} modules: syntax, lint, secrets, code quality`,
+                  description: `${HOSTED_QUICK_TIER_MODULES} modules: syntax, dependencies, secrets, code quality`,
                 },
                 {
                   "@type": "Offer",

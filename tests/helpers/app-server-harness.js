@@ -16,6 +16,10 @@ const SECRET = 'harness-secret';
 const SHA = 'a'.repeat(40);
 const calls = [];
 let scenario = null;
+const realExec = childProcess.execFileSync;
+/** Every child process the handler started: {file, args, env}. */
+const execCalls = [];
+const TOKEN = 'ghs_HARNESSTOKEN0123456789';
 
 /** A JSON report as bin/gatetest.js writes it (json-reporter.js), overridable per row. */
 function report(o = {}) {
@@ -37,13 +41,24 @@ function report(o = {}) {
   };
 }
 
-function fakeExec(file, args) {
+function fakeExec(file, args, opts) {
   if (!scenario) throw new Error('no scenario');
+  execCalls.push({ file, args: args.slice(), env: opts && opts.env ? { ...opts.env } : null });
+  // `real: true` runs the REAL git clone and the REAL engine child (the repository comes from a local bare repo).
+  if (scenario.real) return realExec(file, args, opts);
   if (file === 'git') {
+    if (scenario.cloneLeaks) {
+      // What the real execFileSync error carries: the whole argv in message, cmd, spawnargs and the streams.
+      const url = `https://x-access-token:${TOKEN}@github.com/o/r.git`;
+      const e = new Error(`Command failed: git clone ${url}\nfatal: unable to access '${url}'`);
+      Object.assign(e, { cmd: `git clone ${url}`, spawnargs: ['clone', url], stderr: Buffer.from(url), stdout: Buffer.from('') });
+      throw e;
+    }
     if (scenario.cloneThrows) throw new Error('clone failed');
     return '';
   }
-  const dir = args[args.indexOf('--report-dir') + 1];
+  // The CLI child gets --report-dir; the hosted-mode child gets GATETEST_REPORT_DIR in its env.
+  const dir = args.includes('--report-dir') ? args[args.indexOf('--report-dir') + 1] : opts.env.GATETEST_REPORT_DIR;
   if (scenario.report) fs.writeFileSync(path.join(dir, LATEST_JSON_REPORT), JSON.stringify(scenario.report));
   return scenario.output || '';
 }
@@ -58,7 +73,9 @@ function fakeRequest(options, cb) {
       const parsed = body ? JSON.parse(body) : null;
       calls.push({ method: options.method, path: options.path, body: parsed });
       let status = 200; let data = {};
-      if (/access_tokens$/.test(options.path)) { status = 201; data = { token: 'tok' }; }
+      // `statusFailures: n` fails the first n FINAL status posts with HTTP 502 (transient host trouble).
+      if (/\/statuses\//.test(options.path) && parsed && parsed.state !== 'pending' && scenario && scenario.statusFailures > 0) { scenario.statusFailures -= 1; status = 502; }
+      if (/access_tokens$/.test(options.path)) { status = 201; data = { token: TOKEN }; }
       else if (/\/comments/.test(options.path)) data = options.method === 'GET' ? [] : { id: 1 };
       const res = { statusCode: status, on(ev, fn) { if (ev === 'data') fn(Buffer.from(JSON.stringify(data))); if (ev === 'end') setImmediate(fn); return res; } };
       setImmediate(() => cb(res));
@@ -87,7 +104,7 @@ function post(port, event, payload) {
   const body = JSON.stringify(payload);
   const sig = 'sha256=' + crypto.createHmac('sha256', SECRET).update(body).digest('hex');
   return new Promise((resolve, reject) => {
-    const req = http.request({ hostname: '127.0.0.1', port, path: '/webhook', method: 'POST', headers: { 'x-github-event': event, 'x-hub-signature-256': sig, 'Content-Length': Buffer.byteLength(body) } }, (res) => { res.resume(); res.on('end', resolve); });
+    const req = http.request({ hostname: '127.0.0.1', port, path: '/webhook', method: 'POST', agent: false, headers: { 'x-github-event': event, 'x-hub-signature-256': sig, 'Content-Length': Buffer.byteLength(body) } }, (res) => { res.resume(); res.on('end', resolve); });
     req.on('error', reject);
     req.end(body);
   });
@@ -98,7 +115,7 @@ const statuses = () => calls.filter((c) => /\/statuses\//.test(c.path)).map((c) 
 /** Deliver one event under `sc` and answer the statuses posted (interim + final). */
 async function run(sc, event = 'push', waitMs = 4000) {
   const { port } = load();
-  scenario = sc; calls.length = 0;
+  scenario = sc; calls.length = 0; execCalls.length = 0;
   const payload = event === 'push'
     ? { installation: { id: 1 }, repository: { name: 'r', owner: { login: 'o' } }, after: SHA, ref: 'refs/heads/main' }
     : { action: 'opened', installation: { id: 1 }, repository: { name: 'r', owner: { login: 'o' } }, pull_request: { number: 7, head: { sha: SHA, ref: 'feat' } } };
@@ -110,4 +127,27 @@ async function run(sc, event = 'push', waitMs = 4000) {
 
 const finalStatus = (r) => r.statuses.filter((s) => s.state !== 'pending').pop() || null;
 
-module.exports = { report, run, finalStatus, load };
+/** Let code under test call the real git / engine (a test of a helper that is not behind the webhook). */
+function useRealChildren() { load(); scenario = { real: true }; }
+
+/** A bare repo `<base>/o/r.git` holding `files` (path -> text, or {text, mode}) on branches main and feat; returns the file:// base. */
+function bareRepo(files) {
+  const { makeTempDir } = require('./tmp-dir');
+  const root = makeTempDir('gt-appsrv-');
+  const work = path.join(root, 'work');
+  fs.mkdirSync(work);
+  const git = (cwd, ...a) => realExec('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd, stdio: 'pipe' });
+  git(work, 'init', '-q', '-b', 'main');
+  for (const [name, body] of Object.entries(files)) {
+    const file = path.join(work, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, typeof body === 'string' ? body : body.text);
+    if (body && body.mode) fs.chmodSync(file, body.mode);
+  }
+  git(work, 'add', '-A'); git(work, 'commit', '-q', '-m', 'x'); git(work, 'branch', 'feat');
+  fs.mkdirSync(path.join(root, 'o'));
+  git(root, 'clone', '-q', '--bare', work, path.join(root, 'o', 'r.git'));
+  return `file://${root}`;
+}
+
+module.exports = { bareRepo, useRealChildren, report, run, finalStatus, load, execCalls, TOKEN, calls };

@@ -81,6 +81,7 @@ const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { splitLines } = require('../core/text-lines');
+const { analyzeSsrfAst } = require('../core/ast-ssrf');
 
 const SOURCE_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
 
@@ -307,6 +308,7 @@ class SSRFModule extends BaseModule {
     if (files.length === 0) {
       result.addCheck('ssrf:no-files', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'No JS/TS source files found — skipping',
       });
       return;
@@ -318,8 +320,9 @@ class SSRFModule extends BaseModule {
     });
 
     let issues = 0;
+    const parseIndex = config && config._parseIndex;
     for (const file of files) {
-      issues += this._scanFile(file, projectRoot, result);
+      issues += this._scanFile(file, projectRoot, result, parseIndex);
     }
 
     result.addCheck('ssrf:summary', true, {
@@ -335,7 +338,7 @@ class SSRFModule extends BaseModule {
     return this._collectFiles(projectRoot, [...SOURCE_EXTS], ['.terraform']);
   }
 
-  _scanFile(file, projectRoot, result) {
+  _scanFile(file, projectRoot, result, parseIndex) {
     let content;
     try { content = fs.readFileSync(file, 'utf-8'); } catch { return 0; }
 
@@ -344,6 +347,7 @@ class SSRFModule extends BaseModule {
     const lines = content.split(/\r?\n/);
     const masked = this._maskedLines(content);
     let issues = 0;
+    const flaggedLines = new Set();
 
     // Library-ok short-circuit: if the file imports an SSRF-filter,
     // we record info and still scan (library presence ≠ usage on every
@@ -403,7 +407,9 @@ class SSRFModule extends BaseModule {
       );
       if (destruct) {
         for (const name of destruct[1].split(',')) {
-          const clean = name.trim().split(/[:=\s]/)[0];
+          const trimmed = name.trim().replace(/^\.{3}/, '');
+          const colonIdx = trimmed.indexOf(':');
+          const clean = (colonIdx >= 0 ? trimmed.slice(colonIdx + 1) : trimmed).split('=')[0].trim();
           if (clean && /^[A-Za-z_$][\w$]*$/.test(clean)) top().map.set(clean, i);
         }
       }
@@ -415,7 +421,7 @@ class SSRFModule extends BaseModule {
         if (m) { httpMatch = m; break; }
       }
       if (!httpMatch) continue;
-      const sinkScope = { events: allEvents, sinkCol: httpMatch.index };
+      const sinkScope = { events: allEvents, sinkCol: httpMatch.index, rawLines: lines };
 
       // Pull the first argument: text from after '(' to matching ')' or
       // first ',' at depth 0, on this line + up to 3 continuation lines.
@@ -444,6 +450,7 @@ class SSRFModule extends BaseModule {
         // preceding 5 lines referencing the argument).
         const inline = argCode.match(INLINE_TAINT_RE);
         if (this._validatedBetween(masked, Math.max(scopeStart(), i - 5), i, [inline[0]], sinkScope)) continue;
+        flaggedLines.add(i + 1);
         issues += this._flag(result, `ssrf:tainted-url:${rel}:${i + 1}`, {
           severity: isTestFile ? 'info' : 'error',
           file: rel,
@@ -455,15 +462,18 @@ class SSRFModule extends BaseModule {
         continue;
       }
 
-      // Tainted variable reference: the argument's first identifier
-      // is in the taint map AND no validator ran in between.
-      const firstIdent = argCode.match(/^[\s(]*([A-Za-z_$][\w$]*)\b/);
+      // Tainted variable reference: the argument's first identifier (including
+      // `new URL(taintedVar)` / `String(taintedVar)`) is in the taint map AND
+      // no validator ran in between.
+      const firstIdent = argCode.match(/^[\s(]*(?:new\s+URL|String)\s*\(\s*([A-Za-z_$][\w$]*)\b/)
+        || argCode.match(/^[\s(]*([A-Za-z_$][\w$]*)\b/);
       const taintLine = firstIdent ? this._lookupTaint(stack, firstIdent[1]) : null;
       if (taintLine != null) {
         if (this._validatedBetween(masked, taintLine, i, [firstIdent[1]], sinkScope)) {
           this._forgetTaint(stack, firstIdent[1]);
           continue;
         }
+        flaggedLines.add(i + 1);
         issues += this._flag(result, `ssrf:tainted-url:${rel}:${i + 1}`, {
           severity: isTestFile ? 'info' : 'error',
           file: rel,
@@ -482,6 +492,7 @@ class SSRFModule extends BaseModule {
         // Look back 10 lines for a validator call on this var or
         // nearby.
         if (this._validatedBetween(masked, Math.max(scopeStart(), i - 10), i, [susVar[0]], sinkScope)) continue;
+        flaggedLines.add(i + 1);
         issues += this._flag(result, `ssrf:unvalidated-url-var:${rel}:${i + 1}`, {
           severity: 'warning',
           file: rel,
@@ -490,6 +501,25 @@ class SSRFModule extends BaseModule {
           kind: 'unvalidated-url-var',
           message: `${rel}:${i + 1} HTTP call uses variable \`${susVar[0]}\` whose name suggests user-controlled URL, with no visible validation — possible SSRF`,
           suggestion: `Validate \`${susVar[0]}\` against a hostname allowlist before the HTTP call, or route through an SSRF-filtering agent.`,
+        });
+      }
+    }
+
+    // AST pass: catches renamed/nested destructuring, options-object sinks
+    // (`axios({ url })`), template-host URLs, object-property taint, and
+    // inter-procedural helper flows without duplicating line findings.
+    const astRes = analyzeSsrfAst(content, file, { parseIndex });
+    if (astRes.status === 'analyzed') {
+      for (const f of astRes.findings) {
+        if (flaggedLines.has(f.line)) continue;
+        flaggedLines.add(f.line);
+        issues += this._flag(result, `ssrf:tainted-url:${rel}:${f.line}`, {
+          severity: isTestFile ? 'info' : 'error',
+          file: rel,
+          line: f.line,
+          kind: 'tainted-url',
+          message: `${rel}:${f.line} HTTP call \`${f.callee}\` receives tainted URL from \`${f.source}\` (line ${f.sourceLine}) with no AST-verified allowlist/validator guard — SSRF (OWASP A10)`,
+          suggestion: 'Parse the URL with `new URL(input)`, enforce a hostname allowlist and `https:` protocol, and reject private/link-local IP ranges before making the request.',
         });
       }
     }
@@ -536,12 +566,14 @@ class SSRFModule extends BaseModule {
   _validatedBetween(masked, from, to, seeds, sc) {
     const lines = masked.slice(from, to + 1);
     const W = lines.join('\n');
+    const rawW = sc.rawLines ? sc.rawLines.slice(from, to + 1).join('\n') : W;
     const sinkLine = lines[lines.length - 1] || '';
+    const rawSinkLine = sc.rawLines ? (sc.rawLines[to] || '') : sinkLine;
     const sinkOff = W.length - sinkLine.length + sc.sinkCol; // the sink's own offset, not its line's
     const { names, schemes, built } = this._derivedNames(W, seeds);
-    const ctx = { names, schemes, built, aliases: new Set(), seeds: new Set(seeds), from, to, sc, W, sinkOff };
+    const ctx = { names, schemes, built, aliases: new Set(), seeds: new Set(seeds), from, to, sc, W, rawW, sinkOff };
     ctx.mention = new RegExp(`(?<![\\w$.])(?:${[...names].sort((a, b) => b.length - a.length).map(escapeRe).join('|')})(?![\\w$])`);
-    return this._validatingCall(W, ctx) || this._exitingTest(W, ctx, sinkOff) || this._sinkLineGate(sinkLine, ctx);
+    return this._validatingCall(W, ctx) || this._exitingTest(W, ctx, sinkOff) || this._sinkLineGate(sinkLine, ctx, rawSinkLine);
   }
 
   _derivedNames(W, seeds) {
@@ -648,11 +680,27 @@ class SSRFModule extends BaseModule {
 
   // Tests in a text: [{allowed}] where `allowed` is whether the test being TRUE
   // means the value is in the allowed set / equals an allowed literal / passed.
-  _testAtoms(text, ctx) {
+  _testAtoms(text, ctx, rawText = text) {
     const atoms = [];
-    for (const piece of text.split(/&&|\|\|/)) {
+    const sepRe = /&&|\|\|/g;
+    const spans = [];
+    let start = 0;
+    let sm;
+    while ((sm = sepRe.exec(text)) !== null) {
+      spans.push([start, sm.index]);
+      start = sm.index + sm[0].length;
+    }
+    spans.push([start, text.length]);
+    for (const [s0, s1] of spans) {
+      const piece = text.slice(s0, s1);
+      const rawPiece = rawText.slice(s0, s1);
       const neg = (piece.match(/^[\s(]*(!)/) ? 1 : 0);
-      const core = piece.replace(/^[\s(!]+/, '').replace(/[\s)]+$/, '');
+      const leadMatch = piece.match(/^[\s(!]+/);
+      const leadLen = leadMatch ? leadMatch[0].length : 0;
+      const trailMatch = piece.match(/[\s)]+$/);
+      const trailLen = trailMatch ? trailMatch[0].length : 0;
+      const core = piece.slice(leadLen, piece.length - trailLen);
+      const rawCore = rawPiece.slice(leadLen, rawPiece.length - trailLen);
       if (!core) continue;
       if (ctx.aliases.has(core)) { atoms.push({ allowed: !neg }); continue; }
       const call = core.match(/^(?:await\s+)?([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\(/);
@@ -660,10 +708,16 @@ class SSRFModule extends BaseModule {
         const open = core.indexOf('(', call.index + call[1].length);
         const close = matchClose(core, open, MAX_SPAN_LINES);
         const args = core.slice(open + 1, close < 0 ? core.length : close);
+        const rawArgs = rawCore.slice(open + 1, close < 0 ? rawCore.length : close);
         const chain = call[1].replace(/\s+/g, '');
         const lastPart = chain.split('.').pop();
         if (/^(?:has|includes|some)$/.test(lastPart) && ctx.mention.test(args)) { if (!ctx.built.has(chain.split('.')[0])) atoms.push({ allowed: !neg }); }
-        else if (lastPart === 'endsWith' && chain.includes('.') && ctx.mention.test(chain.slice(0, chain.lastIndexOf('.'))) && !SCHEME_RE.test(chain)) atoms.push({ allowed: !neg });
+        else if (lastPart === 'endsWith' && chain.includes('.') && ctx.mention.test(chain.slice(0, chain.lastIndexOf('.'))) && !SCHEME_RE.test(chain)) {
+          // A hostname suffix check without a leading dot (`hostname.endsWith('example.com')`)
+          // is bypassed by `evil-example.com`; only dot-anchored suffixes (`.example.com`) guard SSRF.
+          const lit = rawArgs.trim().match(/^['"`]([^'"`]*)['"`]$/);
+          if (!lit || lit[1].startsWith('.')) atoms.push({ allowed: !neg });
+        }
         else if (classifyCallee(chain) && ctx.mention.test(args)) atoms.push({ allowed: !neg });
         continue;
       }
@@ -684,13 +738,14 @@ class SSRFModule extends BaseModule {
       const close = matchClose(W, open, MAX_SPAN_LINES);
       if (close < 0) continue;
       const cond = W.slice(open + 1, close);
+      const rawCond = ctx.rawW ? ctx.rawW.slice(open + 1, close) : cond;
       if (!ctx.mention.test(cond) && ![...ctx.aliases].some((a) => cond.includes(a))) continue;
       let q = close + 1;
       while (q < W.length && /\s/.test(W[q])) q += 1;
       let end;
       if (W[q] === '{') { end = matchClose(W, q, 60); if (end < 0) end = W.length; }
       else { end = W.indexOf(';', q); if (end < 0) end = W.length; }
-      const atoms = this._testAtoms(cond, ctx);
+      const atoms = this._testAtoms(cond, ctx, rawCond);
       // Exit when the test says "not allowed": reached only when allowed.
       const exits = this._exitsIn(ctx, q, end + 1, EXIT_RE);
       const throwOnly = exits && !this._exitsIn(ctx, q, end + 1, LEAVE_RE);
@@ -715,12 +770,19 @@ class SSRFModule extends BaseModule {
   }
 
   // `allowed(url) && fetch(url)` / `allowed(url) ? fetch(url) : null` on the sink line.
-  _sinkLineGate(sinkLine, ctx) {
+  _sinkLineGate(sinkLine, ctx, rawSinkLine = sinkLine) {
     let guardText = null;
+    let rawGuard = null;
     const q = sinkLine.indexOf('?');
-    if (q >= 0) guardText = sinkLine.slice(0, q);
-    else if (sinkLine.includes('&&')) guardText = sinkLine.slice(0, sinkLine.lastIndexOf('&&'));
-    return guardText != null && this._testAtoms(guardText, ctx).some((a) => a.allowed);
+    if (q >= 0) {
+      guardText = sinkLine.slice(0, q);
+      rawGuard = rawSinkLine.slice(0, q);
+    } else if (sinkLine.includes('&&')) {
+      const idx = sinkLine.lastIndexOf('&&');
+      guardText = sinkLine.slice(0, idx);
+      rawGuard = rawSinkLine.slice(0, idx);
+    }
+    return guardText != null && this._testAtoms(guardText, ctx, rawGuard).some((a) => a.allowed);
   }
 
   _extractFirstArg(masked, lines, startLine, startCol) {

@@ -24,7 +24,7 @@ const INLINE_MARKERS = Object.freeze([
   'web-headers-ok', 'gatetest-pattern-ok', 'gatetest-self-pattern', 'idor-ok', 'hallucination-ok', 'trpc-ok', 'zod-ok', 'monorepo-ok',
   'undefined-ref-ok', 'taint-ok', 'tls-ok', 'cookie-ok', 'cron-ok', 'datetime-ok', 'money-float-ok', 'redos-ok', 'flag-ok',
   'async-iteration-ok', 'claude-ok', 'forensic-ok', 'pii-ok', 'data-ok', 'delivery-ok', 'import-cycle-ok', 'error-detail-ok',
-  'bun-timeout-ok', 'gatetest:swallow-ok', 'retired-ok', 'pr-size-ok', 'sql-ok', 'n-plus-one-ok',
+  'bun-timeout-ok', 'gatetest:swallow-ok', 'retired-ok', 'pr-size-ok', 'sql-ok', 'n-plus-one-ok', 'auth-public', 'no-auth',
 ]);
 
 /**

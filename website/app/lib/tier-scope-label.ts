@@ -10,7 +10,7 @@
 import { TIERS } from "./checkout-tiers";
 
 const LABELS: Record<string, string> = {
-  "syntax, lint, secrets, codeQuality": "Syntax, lint, secrets and code quality",
+  "syntax, dependencies, secrets, codeQuality": "Syntax, dependencies, secrets and code quality",
   "all-applicable": "Every module that applies to a repository",
   "all-applicable+pair-review+architecture": "Every applicable module, plus pair review and an architecture report",
   "all-applicable+forensic-stack": "Every applicable module, plus forensic diagnosis, correlation and board reports",

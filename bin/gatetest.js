@@ -15,6 +15,14 @@
  *   gatetest --init             Initialize GateTest in a project
  */
 
+// A scan runs in a supervised child so a kill ends it even when a module is stuck in
+// synchronous work, and installs its own signal handlers before anything else (GT-F.263).
+const interruptSupervisor = require('../src/core/interrupt-supervisor');
+// The child re-runs the SAME entry script (the first-party wrapper takes its grant in-process, so
+// re-running bin/gatetest.js itself would lose it).
+if (interruptSupervisor.superviseScan(process.argv.slice(2), process.argv[1] || __filename)) return;
+const interrupts = interruptSupervisor.installInterruptHandlers(process.argv.slice(2));
+
 const path = require('path');
 const fs = require('fs');
 const { GateTest } = require('../src/index');
@@ -43,7 +51,7 @@ const { moduleLoadFailureError, MODULE_LOAD_FAILED } = require('../src/core/regi
 /** Run the --module selection: one name keeps runModule, several run as one summary. */
 function runNamedModules(gatetest, names) {
   if (names.length === 1) return gatetest.runModule(names[0]);
-  return gatetest.runModules(names, { module: names.join(',') });
+  return gatetest.runModules(names, { module: names.join(','), requested: names });
 }
 
 /** The usage error for a --module / --suite name that does not exist, or null. */
@@ -265,6 +273,10 @@ const HELP = `
                        labelled, until the grace date. Hosted scans enforce
                        by default; or set gate.enforceStanding, or
                        GATETEST_ENFORCE_STANDING=1 (=0 forces it off).
+    --sovereign        Sovereign appliance mode: activates strict rule-standing
+                       enforcement (zero unproven rules may block), air-gapped
+                       offline mode (--offline), and telemetry suppression in
+                       a single flag.
     --baseline         Snapshot every CURRENT finding into
                        .gatetest/baseline.json ("clean as you code").
                        Commit the file; later runs only fail on NEW
@@ -1020,6 +1032,8 @@ async function main() {
     ...(args.modelVerdictsBlock === true ? { modelVerdictsBlock: true } : {}),
     // ADR-021 Stage 1 — the flag wins; config key / env are read in the runner.
     ...(args.enforceStanding === true ? { enforceStanding: true } : {}),
+    // Sovereign appliance posture — strict standing (zero unproven blocking).
+    ...(args.sovereign === true ? { sovereign: true } : {}),
     ...(args.baseline ? { captureBaseline: true } : {}),
     ...(incrementalSince ? { incrementalSince } : {}),
     ...(typeof args.confidenceThreshold === 'number'
@@ -1030,6 +1044,7 @@ async function main() {
     ...(budgetMs !== null ? { budgetMs } : {}),
   });
 
+  interrupts.attach(gatetest);
   gatetest.init();
 
   // An unknown --module or --suite is a usage error before anything runs:
@@ -1415,7 +1430,7 @@ async function main() {
   // PARTIAL exits 0, NOT_CHECKED (nothing ran) exits 3, and under --strict
   // either is a USAGE failure (exit 2, same family as a bad --project path).
   // One exit-code definition: src/core/json-output.js `scanExitCode`.
-  const exitCode = scanExitCode(summary, { strict: args.strict === true });
+  const exitCode = interrupts.exitCode() !== null ? interrupts.exitCode() : scanExitCode(summary, { strict: args.strict === true });
   if (exitCode === USAGE_EXIT_CODE) {
     // Say the actual cause: a budget cut, or a licensed module the caller asked for that could not run.
     const unlicensed = Array.isArray(summary.licenseNotChecked) ? summary.licenseNotChecked : [];
@@ -2185,11 +2200,12 @@ async function runCrawl(gatetest, url, maxPages, crawlOptions = {}, jsonMode = f
   const extraModules = selection.modules.filter((m) => m !== 'liveCrawler');
   let summary;
   if (extraModules.length === 0 && selection.skipped.length === 0) {
-    summary = await gatetest.runModule('liveCrawler');
+    summary = await gatetest.runModule('liveCrawler', { noRepositoryFileSet: true });
   } else {
     if (extraModules.length > 0) await wireCrawlTarget(gatetest, url, authConfig);
     summary = await gatetest.runModules(['liveCrawler', ...extraModules], {
       module: 'liveCrawler',
+      noRepositoryFileSet: true,
       deferred: selection.skipped.map((module) => ({
         module,
         reason: `not crawl-capable (${selection.requestedBy} with --crawl)`,
@@ -2290,7 +2306,7 @@ async function runCrawlLoop(gatetest, url, maxPages, authConfig = {}) {
     console.log(`[GateTest] Testing: ${url}`);
     console.log(`${'='.repeat(50)}\n`);
 
-    const summary = await gatetest.runModule('liveCrawler');
+    const summary = await gatetest.runModule('liveCrawler', { noRepositoryFileSet: true });
     gatetest._lastCrawlSummary = summary;
     printOwnCrawlReport(gatetest, url);
 
