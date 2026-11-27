@@ -70,16 +70,30 @@ function parseArgs(argv) {
 }
 
 function copyFileExact(src, dest, mode) {
-  if (!fs.existsSync(src)) fail(`Missing required source file: ${src}`);
-  if (!fs.lstatSync(src).isFile()) fail(`Expected regular file at: ${src}`);
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  fs.copyFileSync(src, dest);
-  if (mode !== null && mode !== undefined) fs.chmodSync(dest, mode);
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  let fd;
+  try {
+    fd = fs.openSync(src, openFlags);
+  } catch (err) {
+    fail(`Cannot open source file: ${src} (${err.code || err.message})`);
+  }
+  try {
+    if (!fs.fstatSync(fd).isFile()) fail(`Expected regular file at: ${src}`);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    const data = fs.readFileSync(fd);
+    fs.writeFileSync(dest, data, mode !== null && mode !== undefined ? { mode } : undefined);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function copyDirTree(srcDir, destDir) {
-  if (!fs.existsSync(srcDir)) fail(`Missing required source directory: ${srcDir}`);
-  const srcReal = fs.realpathSync(srcDir);
+  let srcReal;
+  try {
+    srcReal = fs.realpathSync(srcDir);
+  } catch (err) {
+    fail(`Missing required source directory: ${srcDir} (${err.code || err.message})`);
+  }
   const walk = (curSrc, curDest) => {
     fs.mkdirSync(curDest, { recursive: true });
     for (const ent of fs.readdirSync(curSrc, { withFileTypes: true }).sort((a, b) => cmpCodepoints(a.name, b.name))) {
