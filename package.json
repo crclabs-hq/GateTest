@@ -17,6 +17,7 @@
     "bin/",
     "src/",
     "lib/",
+    "packs/_sdk/",
     "infra/appliance/",
     "integrations/vscode/",
     "integrations/github-actions/sovereign-gate.yml",

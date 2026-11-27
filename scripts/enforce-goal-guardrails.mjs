@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
+const require = createRequire(import.meta.url);
 const DEFAULT_BASE_REFS = ['gluecron/main', 'origin/main', 'main', 'HEAD~1']; // retired-ok: git remote compatibility name
 const IMMUTABLE_FILES = new Set([
   'CODEOWNERS', '.githooks/pre-push', 'scripts/enforce-goal-guardrails.mjs',
   'scripts/adversarial-verify.sh', 'scripts/adversarial-probes.mjs',
   'docs/ops/goal-guardrails.md', 'eslint.config.mjs',
+  'packs/_sdk/pack-contract.js', 'docs/MASTER_BUILD_PLAN.md',
 ]);
 const ZERO_TOUCH_PATTERNS = [
   /(^|\/)(?:stripe|billing|checkout|subscription)[^/]*$/i,
@@ -324,6 +327,41 @@ function checkGuardrails(opts) {
     }
   }
   record('G14:CLEAN-CODE', g14.length ? 'BLOCKED' : 'PASSED', g14);
+
+  // G15:PACK-CONTRACT
+  const g15 = [];
+  const packContractPath = path.resolve(cwd, 'packs/_sdk/pack-contract.js');
+  const packsDirPath = path.resolve(cwd, 'packs');
+  let packContractMod = null;
+  try {
+    packContractMod = require(packContractPath);
+  } catch (err) {
+    const isMissingContract = Boolean(
+      err && err.code === 'MODULE_NOT_FOUND'
+      && (!Array.isArray(err.requireStack) || err.requireStack[0] !== packContractPath),
+    );
+    if (!isMissingContract) {
+      g15.push(`Failed to load packs/_sdk/pack-contract.js: ${err && err.message ? err.message : String(err)}`);
+    }
+  }
+  if (packContractMod && typeof packContractMod.validateAllPacks === 'function') {
+    const packAudit = packContractMod.validateAllPacks(cwd);
+    if (!packAudit.ok) g15.push(...packAudit.violations);
+  } else if (g15.length === 0) {
+    let packEntries = [];
+    try {
+      packEntries = fs.readdirSync(packsDirPath, { withFileTypes: true });
+    } catch (err) {
+      packEntries = err && err.code === 'ENOENT' ? [] : [];
+    }
+    const userPacks = packEntries.filter(
+      (e) => !e.name.startsWith('.') && e.name !== '_sdk' && (e.isDirectory() || e.isSymbolicLink()),
+    );
+    if (userPacks.length > 0) {
+      g15.push('packs/ contains revenue packs but packs/_sdk/pack-contract.js is missing');
+    }
+  }
+  record('G15:PACK-CONTRACT', g15.length ? 'BLOCKED' : 'PASSED', g15);
 
   return { ok: results.every((r) => r.status !== 'BLOCKED'), mode: opts.mode, baseRef, changedCount: allFiles.length, results };
 }
