@@ -11,6 +11,5 @@
   "quiet": [
     "quiet.java"
   ],
-  "quietIdiom": "the same query as a PreparedStatement",
-  "lineRuleLimit": "The query string is built on one line and executed through a variable on another; joining the two is data flow, which a per-line rule cannot do."
+  "quietIdiom": "the same query as a PreparedStatement"
 }

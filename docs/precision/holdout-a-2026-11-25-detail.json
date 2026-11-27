@@ -1,0 +1,43 @@
+{
+ "id": "holdout-a-2026-11-25",
+ "note": "Per-finding detail for the verdict file of the same id. All repositories are public. inLedger=false rows are not in the verdict file. judgedAs keeps TP-block/TP-warn/FP/TP/FP as the judge wrote it.",
+ "source": {
+  "repository": "20 public third-party repositories (first holdout)",
+  "judge": "GateTest integration reviewer",
+  "judgedOn": "2026-11-25",
+  "engine": "1.64.0 (integration build of eight precision PRs on main 68ef6bb9)",
+  "suite": "quick gate",
+  "judgedIndividually": 28,
+  "skippedUnsure": 11
+ },
+ "findings": [
+  {"repo":"fastapi_full-stack-fastapi-template","module":"dataIntegrity","rule":"data:pii:Sensitive data in localStorage","file":"frontend/src/hooks/useAuth.ts","line":45,"fingerprint":"dataintegrity::data:pii:sensitive data in localstorage::frontend/src/hooks/useauth.ts","verdict":"real","judgedAs":"TP","inLedger":false},
+  {"repo":"fastapi_full-stack-fastapi-template","module":"dockerfile","rule":"dockerfile:curl-pipe-sh","file":"frontend/Dockerfile.playwright","line":8,"fingerprint":"dockerfile::dockerfile:curl-pipe-sh::frontend/dockerfile.playwright","verdict":"real","judgedAs":"TP","inLedger":true},
+  {"repo":"sahat_hackathon-starter","module":"accessibility","rule":"a11y:contrast-static","file":"public/css/main.scss","line":44,"fingerprint":"accessibility::a11y:contrast-static::public/css/main.scss","verdict":"real","judgedAs":"TP","inLedger":true},
+  {"repo":"sahat_hackathon-starter","module":"accessibility","rule":"a11y:html-lang","file":"public/privacy-policy.html","line":2,"fingerprint":"accessibility::a11y:html-lang::public/privacy-policy.html","verdict":"real","judgedAs":"TP","inLedger":true},
+  {"repo":"sahat_hackathon-starter","module":"accessibility","rule":"a11y:html-lang","file":"public/terms-of-use.html","line":2,"fingerprint":"accessibility::a11y:html-lang::public/terms-of-use.html","verdict":"real","judgedAs":"TP","inLedger":true},
+  {"repo":"sahat_hackathon-starter","module":"accessibility","rule":"a11y:landmark-main","file":"public/privacy-policy.html","line":null,"fingerprint":"accessibility::a11y:landmark-main::public/privacy-policy.html","verdict":"real","judgedAs":"TP","inLedger":true},
+  {"repo":"sahat_hackathon-starter","module":"accessibility","rule":"a11y:landmark-main","file":"public/terms-of-use.html","line":null,"fingerprint":"accessibility::a11y:landmark-main::public/terms-of-use.html","verdict":"real","judgedAs":"TP","inLedger":true},
+  {"repo":"sahat_hackathon-starter","module":"seo","rule":"seo:description","file":"public/privacy-policy.html","line":null,"fingerprint":"seo::seo:description::public/privacy-policy.html","verdict":"real","judgedAs":"TP","inLedger":false},
+  {"repo":"sahat_hackathon-starter","module":"seo","rule":"seo:description","file":"public/terms-of-use.html","line":null,"fingerprint":"seo::seo:description::public/terms-of-use.html","verdict":"real","judgedAs":"TP","inLedger":false},
+  {"repo":"vercel_ai-chatbot","module":"importCycle","rule":"import-cycle:cycle","file":null,"line":null,"fingerprint":"importcycle::import-cycle:cycle::","verdict":"real","judgedAs":"TP","inLedger":true},
+  {"repo":"WordPress_two-factor","module":"codeQuality","rule":"quality:innerHTML assignment detected — use textContent or sanitize","file":"providers/js/totp-admin-qrcode.js","line":17,"fingerprint":"codequality::quality:innerhtml assignment detected — use textcontent or sanitize::providers/js/totp-admin-qrcode.js","verdict":"false-positive","judgedAs":"FP","inLedger":true},
+  {"repo":"axios_axios","module":"hardcodedUrl","rule":"hardcoded-url:localhost","file":"lib/adapters/http.js","line":825,"fingerprint":"hardcodedurl::hardcoded-url:localhost::lib/adapters/http.js","verdict":"false-positive","judgedAs":"FP","inLedger":true},
+  {"repo":"brocoders_nestjs-boilerplate","module":"secrets","rule":"secrets","file":"src/auth/auth.service.ts","line":59,"fingerprint":"secrets::secrets::src/auth/auth.service.ts","verdict":"false-positive","judgedAs":"FP","inLedger":false,"heldOut":"generator collision with estate-a-2026-11-21 (see verdict file comment)"},
+  {"repo":"fastapi_full-stack-fastapi-template","module":"secrets","rule":"secrets:tracked-","file":".env","line":null,"fingerprint":"secrets::secrets:tracked-::.env","verdict":"false-positive","judgedAs":"FP","inLedger":false},
+  {"repo":"fastapi_full-stack-fastapi-template","module":"documentation","rule":"docs:env-example","file":null,"line":null,"fingerprint":"documentation::docs:env-example::","verdict":"false-positive","judgedAs":"FP","inLedger":false},
+  {"repo":"leerob_next-saas-starter","module":"secrets","rule":"secrets","file":"lib/db/seed.ts","line":44,"fingerprint":"secrets::secrets::lib/db/seed.ts","verdict":"false-positive","judgedAs":"FP","inLedger":false,"heldOut":"generator collision with estate-a-2026-11-21 (see verdict file comment)"},
+  {"repo":"leerob_next-saas-starter","module":"hardcodedUrl","rule":"hardcoded-url:localhost","file":"lib/db/setup.ts","line":202,"fingerprint":"hardcodedurl::hardcoded-url:localhost::lib/db/setup.ts","verdict":"false-positive","judgedAs":"FP","inLedger":true},
+  {"repo":"leerob_next-saas-starter","module":"moneyFloat","rule":"money-float:arithmetic","file":"app/(dashboard)/pricing/page.tsx","line":75,"fingerprint":"moneyfloat::money-float:arithmetic::app/(dashboard)/pricing/page.tsx","verdict":"false-positive","judgedAs":"FP","inLedger":false,"heldOut":"generator collision with estate-a-2026-11-21 (see verdict file comment)"},
+  {"repo":"medusajs_nextjs-starter-medusa","module":"moneyFloat","rule":"money-float:arithmetic","file":"src/modules/common/components/line-item-unit-price/index.tsx","line":53,"fingerprint":"moneyfloat::money-float:arithmetic::src/modules/common/components/line-item-unit-price/index.tsx","verdict":"false-positive","judgedAs":"FP","inLedger":false,"heldOut":"generator collision with estate-a-2026-11-21 (see verdict file comment)"},
+  {"repo":"medusajs_nextjs-starter-medusa","module":"hardcodedUrl","rule":"hardcoded-url:localhost","file":"src/lib/util/env.ts","line":2,"fingerprint":"hardcodedurl::hardcoded-url:localhost::src/lib/util/env.ts","verdict":"false-positive","judgedAs":"FP","inLedger":true},
+  {"repo":"medusajs_nextjs-starter-medusa","module":"cookieSecurity","rule":"cookie-sec:js-httponly-false","file":"src/lib/data/locale-actions.ts","line":29,"fingerprint":"cookiesecurity::cookie-sec:js-httponly-false::src/lib/data/locale-actions.ts","verdict":"false-positive","judgedAs":"FP","inLedger":false},
+  {"repo":"sahat_hackathon-starter","module":"security","rule":"security:open redirect risk","file":"controllers/user.js","line":649,"fingerprint":"security::security:open redirect risk::controllers/user.js","verdict":"false-positive","judgedAs":"FP","inLedger":true},
+  {"repo":"sahat_hackathon-starter","module":"dataIntegrity","rule":"data:pii:PII in logs","file":"controllers/user.js","line":575,"fingerprint":"dataintegrity::data:pii:pii in logs::controllers/user.js","verdict":"false-positive","judgedAs":"FP","inLedger":false},
+  {"repo":"t3-oss_create-t3-turbo","module":"secrets","rule":"secrets","file":"packages/auth/script/auth-cli.ts","line":26,"fingerprint":"secrets::secrets::packages/auth/script/auth-cli.ts","verdict":"false-positive","judgedAs":"FP","inLedger":false,"heldOut":"generator collision with estate-a-2026-11-21 (see verdict file comment)"},
+  {"repo":"t3-oss_create-t3-turbo","module":"hardcodedUrl","rule":"hardcoded-url:localhost","file":"apps/nextjs/src/auth/server.ts","line":16,"fingerprint":"hardcodedurl::hardcoded-url:localhost::apps/nextjs/src/auth/server.ts","verdict":"false-positive","judgedAs":"FP","inLedger":true},
+  {"repo":"t3-oss_create-t3-turbo","module":"hardcodedUrl","rule":"hardcoded-url:localhost","file":"packages/auth/script/auth-cli.ts","line":22,"fingerprint":"hardcodedurl::hardcoded-url:localhost::packages/auth/script/auth-cli.ts","verdict":"false-positive","judgedAs":"FP","inLedger":true},
+  {"repo":"t3-oss_create-t3-turbo","module":"hardcodedUrl","rule":"hardcoded-url:localhost","file":"packages/auth/script/auth-cli.ts","line":23,"fingerprint":"hardcodedurl::hardcoded-url:localhost::packages/auth/script/auth-cli.ts","verdict":"false-positive","judgedAs":"FP","inLedger":true},
+  {"repo":"t3-oss_create-t3-turbo","module":"accessibility","rule":"a11y:input-label","file":"packages/ui/src/input.tsx","line":9,"fingerprint":"accessibility::a11y:input-label::packages/ui/src/input.tsx","verdict":"false-positive","judgedAs":"FP","inLedger":true}
+ ]
+}

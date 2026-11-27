@@ -1,0 +1,7 @@
+[
+  { "file": "testcode/BenchmarkTest00001.java", "rule": "java:sql-concat" },
+  { "file": "testcode/BenchmarkTest00002.java", "rule": "java:sql-concat" },
+  { "file": "testcode/BenchmarkTest00003.java", "rule": "java:sql-concat" },
+  { "file": "testcode/BenchmarkTest00006.java", "rule": "java:sql-concat" },
+  { "file": "testcode/BenchmarkTest00004.java", "rule": "java:sysout" }
+]

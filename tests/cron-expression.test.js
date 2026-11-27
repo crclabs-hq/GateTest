@@ -380,3 +380,28 @@ describe('CronExpressionModule — strings, templates and comments are not sched
     assert.deepStrictEqual(bad.map((c) => [c.name.split(':')[1], c.line]), [['out-of-range', 2]]);
   });
 });
+
+describe('CronExpressionModule — templated schedules are not checked, not miscounted (GT-F.263)', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-cron-tpl-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it("QUIET and said so: mastodon config/sidekiq.yml ERB placeholders", async () => {
+    write(tmp, 'config/sidekiq.yml', ":scheduler:\n  :schedule:\n    vacuum:\n      cron: '<%= Random.rand(0..59) %> <%= Random.rand(3..5) %> * * *'\n");
+    const r = await run(tmp);
+    assert.equal(r.checks.filter((c) => !c.passed).length, 0);
+    const nc = r.checks.find((c) => c.name.startsWith('cron:not-checked:config/sidekiq.yml:4'));
+    assert.ok(nc && nc.notChecked === true && /template placeholder/.test(nc.message));
+  });
+  it('QUIET: a {{ }} placeholder (never harvested as cron)', async () => {
+    write(tmp, 'chart/cron.yaml', "spec:\n  schedule: '{{ .Values.minute }} 3 * * *'\n");
+    const r = await run(tmp);
+    assert.equal(r.checks.filter((c) => !c.passed).length, 0);
+  });
+  it('FIRES: the same schedule with a real field-count error and no placeholder', async () => {
+    write(tmp, 'config/sidekiq.yml', "cron: '5 3 * * * * * *'\n");
+    write(tmp, 'config/other.yml', "cron: '0 0 0 1 * * *'\n");
+    const r = await run(tmp);
+    assert.ok(r.checks.some((c) => !c.passed && c.name.startsWith('cron:field-count:')), JSON.stringify(r.checks.map((c) => c.name)));
+  });
+});

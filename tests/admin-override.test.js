@@ -31,7 +31,12 @@ const { GateTestRunner } = require('../src/core/runner');
 const { buildJsonOutput, scanExitCode } = require('../src/core/json-output');
 const adminOverride = require('../src/core/admin-override');
 
+const { makeTempDir } = require('./helpers/tmp-dir');
+
 const ROOT = path.resolve(__dirname, '..');
+// The in-process runs need a project root, not the checkout: the end-of-scan summary walks it, and a checkout with
+// untracked worktrees beside it is tens of GB. An empty temp dir keeps every assertion and bounds the walk.
+const RUN_ROOT = makeTempDir('gt-admin-run-');
 const BIN = path.join(ROOT, 'bin', 'gatetest.js');
 const FAKE_KEY = ['sk_live_51', 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij'].join(''); // split so this file isn't its own finding
 
@@ -52,7 +57,7 @@ function runCli(args, extraEnv = {}) {
 }
 
 function makeRunner(options = {}) {
-  return new GateTestRunner({ projectRoot: process.cwd() }, options);
+  return new GateTestRunner({ projectRoot: RUN_ROOT }, options);
 }
 
 /** A module that reports one confident, blocking error. */
@@ -128,7 +133,7 @@ test('(a) blocking finding, GATETEST_ADMIN unset → gate BLOCKED, exit non-zero
     const exitCode = scanExitCode(summary);
     assert.equal(exitCode, 1, 'no env var set — the gate must fail closed');
 
-    const doc = buildJsonOutput(summary, { projectRoot: process.cwd(), exitCode });
+    const doc = buildJsonOutput(summary, { projectRoot: RUN_ROOT, exitCode });
     assert.equal(doc.gateStatus, 'BLOCKED');
     assert.equal(doc.exitCode, 1);
     assert.equal(doc.adminOverride, false);
@@ -163,7 +168,7 @@ test('(b) same finding, GATETEST_ADMIN=1 → softened result reported, gate exit
     assert.match(notice, /SOFTENED/);
 
     // ... and the same disclosure travels in the JSON contract, not just stderr.
-    const doc = buildJsonOutput(resolved, { projectRoot: process.cwd(), exitCode });
+    const doc = buildJsonOutput(resolved, { projectRoot: RUN_ROOT, exitCode });
     assert.equal(doc.gateStatus, 'PASSED');
     assert.equal(doc.exitCode, 0);
     assert.equal(doc.adminOverride, true, 'JSON consumers must be able to see the override too');

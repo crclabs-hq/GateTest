@@ -150,7 +150,10 @@ test("robots: opts in named AI crawlers and points at the sitemap", () => {
   // advertising a host the pages no longer serve on, and the test would agree.
   // Assert the WIRING instead, plus that the resolver yields a sane absolute URL.
   assert.match(robots, /sitemap:\s*siteUrl\(\s*"\/sitemap\.xml"\s*\)/, "robots must derive the sitemap URL");
-  assert.match(robots, /host:\s*SITE_URL/, "robots must derive the host");
+  // The non-standard Host: directive was dropped on purpose (no major crawler reads
+  // it; tests/readiness-surfaces.test.js owns that rule), so the host is carried by
+  // the absolute sitemap URL alone. Control: the sitemap wiring above stays required.
+  assert.doesNotMatch(robots, /\bhost\s*:/, "robots must not emit the ignored Host directive");
   const { siteUrl } = require("../website/app/lib/site-url");
   assert.match(siteUrl("/sitemap.xml"), /^https:\/\/[^/]+\/sitemap\.xml$/);
   // sensitive surfaces stay out of the index

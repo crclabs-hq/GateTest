@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
 import "./globals.css";
 import { ChatWidget } from "./components/ChatWidget";
+import { readSalesState } from "./lib/sales-state";
 import { SiteHeader, SiteFooter } from "./components/SiteChrome";
 import { organizationSchema, webSiteSchema, jsonLd } from "./lib/seo/schema";
 import { SITE_URL } from "./lib/site-url";
@@ -155,7 +156,7 @@ export default async function RootLayout({
                   name: "Quick Scan",
                   price: schemaPrice("quick"),
                   priceCurrency: "USD",
-                  description: `${HOSTED_QUICK_TIER_MODULES} modules: syntax, lint, secrets, code quality`,
+                  description: `${HOSTED_QUICK_TIER_MODULES} modules: syntax, dependencies, secrets, code quality`,
                 },
                 {
                   "@type": "Offer",
@@ -208,7 +209,7 @@ export default async function RootLayout({
             from growing past ITS OWN min-content, not past the viewport.
             min-w-0 makes it respect the actual available width instead. */}
         <div className="flex-1 flex flex-col min-w-0">{children}</div>
-        <SiteFooter />
+        <SiteFooter salesState={readSalesState()} />
         <ChatWidget />
       </body>
     </html>

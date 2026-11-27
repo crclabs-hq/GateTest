@@ -11,7 +11,7 @@ export const metadata: Metadata = withDefaultOgImage({
     "CI deploy live skew",
     "stuck deployment",
     "GitHub Actions trace",
-    "Vercel deploy lag",
+    "hosting deploy lag",
     "edge cache stale",
     "deploy divergence",
     "GateTest pipeline trace",

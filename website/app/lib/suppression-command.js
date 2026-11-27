@@ -105,8 +105,8 @@ async function applySuppression({ owner, repo, prNumber, rule, actor, token, fet
     head = pr && pr.head;
     if (!head || !head.ref) return { ok: false, reason: 'pull has no head ref' };
     const headRepo = head.repo && head.repo.full_name;
-    if (headRepo && headRepo.toLowerCase() !== `${owner}/${repo}`.toLowerCase()) {
-      return { ok: false, reason: 'fork PR — GateTest does not push to branches the repository does not own' };
+    if (!headRepo || headRepo.toLowerCase() !== `${owner}/${repo}`.toLowerCase()) {
+      return { ok: false, reason: 'fork PR (or deleted head repository) — GateTest does not push to branches the repository does not own' };
     }
   } catch (err) {
     return { ok: false, reason: loggedFailure('suppression-command', err, 'pull lookup error') };

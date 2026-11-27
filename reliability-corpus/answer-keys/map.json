@@ -1,0 +1,46 @@
+{
+  "_comment": [
+    "The ONE definition of which GateTest rule answers which CWE (Doctrine 4); ADR-034 section 2. Read by scripts/answer-key-precision.js and nothing else.",
+    "cweRules: CWE id -> the rule entries that count as 'GateTest flagged this class'. An entry is an exact rule id (`module:rule`, the ruleIdentity of a finding) or a prefix ending in `*`. A rule is scored over every labelled item whose CWE is its CWE or a descendant of it (cweParents).",
+    "A finding of a rule that is NOT mapped to the item's CWE on a labelled file is neither a TP nor an FP: it is counted as `unlabelled` so no rule is flattered or blamed for a label that was never about it.",
+    "A CWE with items but no mapped rule is reported `not checked: no rule maps`, never silent and never a zero-recall pass."
+  ],
+  "cweNames": {
+    "22": "Path traversal", "74": "Injection (family)", "78": "OS command injection", "79": "Cross-site scripting",
+    "89": "SQL injection", "90": "LDAP injection", "94": "Code injection", "200": "Information exposure",
+    "327": "Weak cipher", "328": "Weak hash", "330": "Weak randomness", "501": "Trust boundary violation",
+    "502": "Unsafe deserialization", "521": "Weak password requirements", "548": "Directory listing exposure",
+    "601": "Open redirect", "611": "XXE", "614": "Cookie without Secure", "639": "Insecure direct object reference",
+    "640": "Weak password recovery", "643": "XPath injection", "915": "Mass assignment", "943": "NoSQL injection"
+  },
+  "cweParents": { "78": "74", "79": "74", "89": "74", "90": "74", "94": "74", "643": "74", "943": "74" },
+  "cweRules": {
+    "22": ["security:path traversal risk", "cross-file-taint:sink:file-read", "cross-file-taint:sink:file-write", "cross-file-taint:sink:path-join"],
+    "74": ["security:unsanitized user input in template"],
+    "78": ["security:shell exec without sanitization", "security:shell exec with interpolated input", "python:shell-injection", "cross-file-taint:sink:exec", "cross-file-taint:sink:spawn", "cross-file-taint:sink:child-process"],
+    "79": ["security:innerHTML assignment", "security:document.write()", "security:template auto-escaping disabled (XSS)", "cross-file-taint:sink:dom-inject"],
+    "89": ["security:sql-injection", "java:sql-concat", "python:sql-concat", "cross-file-taint:sink:sql-query"],
+    "94": ["security:eval()", "security:Function constructor", "python:eval", "python:exec", "cross-file-taint:sink:eval", "cross-file-taint:sink:new-function", "cross-file-taint:sink:vm-run"],
+    "327": ["java:cipher-ecb"],
+    "330": ["security:Math.random() for a security-sensitive value (use crypto.randomBytes / randomUUID)"],
+    "502": ["java:object-input-stream", "python:pickle-load", "python:yaml-unsafe-load"],
+    "601": ["security:open redirect risk", "cross-file-taint:sink:redirect"],
+    "614": ["cookie-sec:*"],
+    "943": ["security:NoSQL injection ($where with interpolated input)", "security:NoSQL injection ($where with concatenated input)"]
+  },
+  "benchmarkCategoryCwe": {
+    "_comment": "Not needed for scoring: the OWASP Benchmark CSV carries the CWE in its own fourth column, which is used. Kept as the human legend for the summary table.",
+    "cmdi": "78", "crypto": "327", "hash": "328", "ldapi": "90", "pathtraver": "22", "securecookie": "614",
+    "sqli": "89", "trustbound": "501", "weakrand": "330", "xpathi": "643", "xss": "79",
+    "codeinj": "94", "deserialization": "502", "redirect": "601", "xxe": "611"
+  },
+  "juiceShopChallengeCwe": {
+    "_comment": "Which CWE each Juice Shop coding challenge is about. ASSIGNED BY GATETEST from the challenge text (the dataset labels which snippet is the correct fix, not the CWE); only challenges whose class is unambiguous are listed, the rest are excluded and counted.",
+    "dbSchemaChallenge": "89", "unionSqlInjectionChallenge": "89", "loginAdminChallenge": "89", "loginBenderChallenge": "89", "loginJimChallenge": "89",
+    "localXssChallenge": "79", "restfulXssChallenge": "79", "xssBonusChallenge": "79",
+    "noSqlReviewsChallenge": "943",
+    "redirectChallenge": "601", "redirectCryptoCurrencyChallenge": "601",
+    "accessLogDisclosureChallenge": "548", "directoryListingChallenge": "548",
+    "forgedReviewChallenge": "639", "weakPasswordChallenge": "521", "registerAdminChallenge": "915"
+  }
+}

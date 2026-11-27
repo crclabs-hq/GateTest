@@ -104,7 +104,7 @@ export async function GET(req: NextRequest) {
 
   const host = searchParams.get("host") || "github.com";
   if (!(SCAN_HOSTS as string[]).includes(canonicalScanHost(host))) {
-    return refuse(format, "host must be one of: github.com, merjax.com (gluecron.com is the same host)", 400);
+    return refuse(format, "host must be one of: merjax.com, github.com (gluecron.com is the same host)", 400);
   }
   // Rejected, not "cleaned": stripping characters used to turn `a/b` into `ab`
   // and answer for a different repository (those characters are the only thing

@@ -93,6 +93,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { isShellScript } = require('../core/shell-files');
 const { stripLineLiterals } = require('../core/source-strip');
+const { analyzeJsTlsBypasses } = require('../core/ast-tls-bypass');
 
 const JS_EXTS = new Set([
   '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
@@ -191,6 +192,20 @@ function _enclosingCallName(maskedLines, lineIdx, col) {
 const PY_VERIFY_FALSE_RE = /[,(]\s*(verify|verify_ssl|ssl)\s*=\s*False\b/;
 const PY_UNVERIFIED_CTX_RE = /\bssl\._create_unverified_context\s*\(/;
 const PY_CHECK_HOSTNAME_FALSE_RE = /\.check_hostname\s*=\s*False\b/;
+// A branch condition that names the caller's TLS opt-out parameter.
+const PY_OPT_OUT_COND_RE = /\b(?:verify|verify_ssl|ssl_verify|verify_tls|insecure|insecure_ssl|no_verify|skip_verify|disable_verify)\b/i;
+// Which arm of `if <cond>:` is the caller's opt-out? `if not verify:` /
+// `if verify is False:` and `else` of `if verify:` are; `if verify:` itself is
+// the verifying arm and stays a finding. A condition naming an insecure flag
+// reads the other way round (`if insecure:` is the opt-out arm).
+const PY_NEGATED_RE = /\bnot\s+(?:\w+\.)*\w*(?:verify|insecure|no_verify|skip_verify)\w*|\b\w*(?:verify|insecure)\w*\s*(?:is|==)\s*(?:False|None)\b|!\s*\w*(?:verify|insecure)/i;
+const PY_INSECURE_COND_RE = /\b(?:insecure|insecure_ssl|no_verify|skip_verify|disable_verify)\b/i;
+function pyArmIsOptOut(head, elseArm) {
+  if (!PY_OPT_OUT_COND_RE.test(head)) return false;
+  const negated = PY_NEGATED_RE.test(head);
+  const optOutWhenTrue = PY_INSECURE_COND_RE.test(head) ? !negated : negated;
+  return elseArm ? !optOutWhenTrue : optOutWhenTrue;
+}
 const PY_CERT_NONE_RE = /\bssl\.CERT_NONE\b|cert_reqs\s*=\s*['"]CERT_NONE['"]/;
 const PY_DISABLE_WARNINGS_RE =
   /\burllib3\.disable_warnings\s*\([^)]*InsecureRequestWarning/;
@@ -372,6 +387,27 @@ class TlsSecurityModule extends BaseModule {
     const isTest = this._isTestPath(rel);
     const errSev = isTest ? 'warning' : 'error';
     const lines = text.split(/\r?\n/);
+
+    // Primary path: AST constant-propagation prover (catches shorthand/const
+    // indirection, member assignment, aliased process.env, Object.assign, and
+    // ignores TypeScript type/interface declarations). Falls back to masked-line
+    // scanning only when the parser is unavailable or the file cannot parse.
+    const astRes = analyzeJsTlsBypasses(text, rel);
+    if (astRes.ok) {
+      let issues = 0;
+      for (const hit of astRes.findings) {
+        if (this._suppressed(lines, hit.line - 1)) continue;
+        result.addCheck(`tls-security:${hit.id}:${rel}:${hit.line}`, false, {
+          severity: errSev,
+          message: hit.message,
+          file: rel,
+          line: hit.line,
+        });
+        issues += 1;
+      }
+      return issues;
+    }
+
     const masked = this._maskedLines(text);
     // Whole-file signal 2 of the tls-probe exemption (issue #657): computed
     // once per file, not per match — "inspected … in the same function or
@@ -406,6 +442,41 @@ class TlsSecurityModule extends BaseModule {
       }
     }
     return issues;
+  }
+
+  /**
+   * Is line `i` inside a branch decided by the caller's own verify /
+   * insecure flag? `if verify is False: ctx.check_hostname = False` (httpx
+   * _config.py) and `if ... and verify: ... else: conn.cert_reqs = "CERT_NONE"`
+   * (requests adapters.py) are a library honouring an explicit opt-out; the
+   * unconditional form stays a finding. Walks up through enclosing headers
+   * (an `else:` is read with its `if`), so the evidence is the branch
+   * condition itself, never the file or the function name.
+   */
+  _inPyOptOutBranch(lines, i) {
+    const indentOf = (l) => l.match(/^\s*/)[0].replace(/\t/g, '    ').length;
+    let cur = indentOf(lines[i]);
+    for (let j = i - 1; j >= 0 && cur > 0; j -= 1) {
+      const l = lines[j];
+      if (!l.trim() || /^\s*#/.test(l)) continue;
+      const ind = indentOf(l);
+      if (ind >= cur) continue;
+      cur = ind;
+      let head = l.trim();
+      let elseArm = false;
+      if (/^(else|try|finally)\s*:/.test(head) || /^except\b/.test(head)) {
+        if (!/^else\s*:/.test(head)) continue;
+        // Join with the if/elif chain at the same indent.
+        let k = j - 1;
+        for (; k >= 0; k -= 1) {
+          if (!lines[k].trim()) continue;
+          if (indentOf(lines[k]) === ind && /^\s*(if|elif)\b/.test(lines[k])) { head = lines[k].trim(); elseArm = true; break; }
+          if (indentOf(lines[k]) < ind) break;
+        }
+      }
+      if (/^(if|elif)\b/.test(head) && pyArmIsOptOut(head, elseArm)) return true;
+    }
+    return false;
   }
 
   _scanPy(rel, text, result) {
@@ -461,7 +532,7 @@ class TlsSecurityModule extends BaseModule {
         });
         issues += 1;
       }
-      if (PY_CHECK_HOSTNAME_FALSE_RE.test(codeLine)) {
+      if (PY_CHECK_HOSTNAME_FALSE_RE.test(codeLine) && !this._inPyOptOutBranch(lines, i)) {
         result.addCheck(`tls-security:py-check-hostname-false:${rel}:${i + 1}`, false, {
           severity: errSev,
           message: '`.check_hostname = False` disables hostname validation. An attacker\'s valid cert for a different domain will pass.',
@@ -470,7 +541,7 @@ class TlsSecurityModule extends BaseModule {
         });
         issues += 1;
       }
-      if (PY_CERT_NONE_RE.test(codeLine)) {
+      if (PY_CERT_NONE_RE.test(codeLine) && !this._inPyOptOutBranch(lines, i)) {
         result.addCheck(`tls-security:py-cert-none:${rel}:${i + 1}`, false, {
           severity: errSev,
           message: '`ssl.CERT_NONE` / `cert_reqs=\'CERT_NONE\'` disables cert validation — any cert (or no cert) is accepted.',
