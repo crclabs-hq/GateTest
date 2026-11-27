@@ -36,7 +36,7 @@
     "note": "scan_fix runs the same suite as full (engineSuiteForTier); free = the quick tier key."
   },
   "mcpTools": {
-    "count": 28,
+    "count": 30,
     "names": [
       "audit_log",
       "blame_regression",
@@ -61,9 +61,11 @@
       "scan_repo",
       "scan_url",
       "sovereign_aibom",
+      "sovereign_calibrate",
       "sovereign_ci_template",
       "sovereign_ide_audit",
       "sovereign_php_audit",
+      "sovereign_trust_verify",
       "stream_logs",
       "verify_fix"
     ]

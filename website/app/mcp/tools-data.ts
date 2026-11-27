@@ -45,6 +45,8 @@ export const ALL_TOOLS = [
   { name: "sovereign_php_audit", paid: false, desc: "Offline PHP/WordPress AST/CFG security audit for SQLi, unauth AJAX, and open REST callbacks" },
   { name: "sovereign_ide_audit", paid: false, desc: "Offline static provenance and supply-chain malware audit for unpacked IDE extensions" },
   { name: "sovereign_ci_template", paid: false, desc: "SHA-pinned, zero-egress sovereign verification CI templates for GitHub Actions, GitLab, and Forgejo" },
+  { name: "sovereign_trust_verify", paid: false, desc: "Offline DSSE v1 Ed25519 merge attestation verification against a multi-key trust bundle or public key" },
+  { name: "sovereign_calibrate", paid: false, desc: "Offline deterministic AST/CFG prover calibration with Wilson 95% lower bounds and TP/FP/TN/FN matrices" },
 ];
 
 // Distinct tool count — scan_local appears twice above (quick = free,

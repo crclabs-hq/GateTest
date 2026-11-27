@@ -137,6 +137,8 @@ const {
   handleSovereignPhpAudit,
   handleSovereignIdeAudit,
   handleSovereignCiTemplate,
+  handleSovereignTrustVerify,
+  handleSovereignCalibrate,
 } = require('../src/core/mcp-sovereign-tools.js');
 
 // Every value a user may pass as `model` — exact ids plus their aliases. Built
@@ -936,6 +938,35 @@ const TOOLS = [
         vcs: { type: 'string', enum: ['github-actions', 'gitlab', 'forgejo'], description: 'Target VCS CI platform' },
       },
       required: ['vcs'],
+    },
+  },
+  {
+    name: 'sovereign_trust_verify',
+    description: 'Verify a DSSE v1 Ed25519 merge attestation offline against a multi-key trust bundle (supporting active, retired, and fail-closed revoked keys) or a standalone Ed25519 public key PEM. Zero network egress.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        attestation: { type: 'object', description: 'Signed DSSE v1 merge attestation JSON object' },
+        attestationPath: { type: 'string', description: 'Path to a local DSSE v1 merge attestation JSON file' },
+        trustBundle: { type: 'object', description: 'Multi-key Ed25519 trust bundle JSON object' },
+        trustBundlePath: { type: 'string', description: 'Path to a local multi-key Ed25519 trust bundle JSON file' },
+        publicKeyPem: { type: 'string', description: 'Standalone Ed25519 public key in SPKI PEM format' },
+        publicKeyPath: { type: 'string', description: 'Path to a local Ed25519 public key PEM file' },
+        commitSha: { type: 'string', description: 'Optional expected git commit SHA bound in the attestation subject' },
+        repo: { type: 'string', description: 'Optional expected repository name bound in the attestation subject' },
+        requireVerdict: { type: 'string', enum: ['PASSED', 'BLOCKED', 'NOT_CHECKED'], description: 'Optional required merge verdict' },
+      },
+    },
+  },
+  {
+    name: 'sovereign_calibrate',
+    description: 'Run offline deterministic AST/CFG prover precision and recall calibration across positive/negative control suites, returning per-prover Wilson 95% lower bounds, TP/FP/TN/FN matrices, and provenReadyCount. Zero network egress.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        realCorpusDir: { type: 'string', description: 'Optional path to a local corpus directory for separate zero-crash real-world scanning' },
+        maxFiles: { type: 'number', description: 'Optional maximum file cap when scanning realCorpusDir (1-10000)' },
+      },
     },
   },
 ];
@@ -2725,7 +2756,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'sovereign_aibom':
       case 'sovereign_php_audit':
       case 'sovereign_ide_audit':
-      case 'sovereign_ci_template':  _result = dispatchSovereignTool(name, args); break;
+      case 'sovereign_ci_template':
+      case 'sovereign_trust_verify':
+      case 'sovereign_calibrate':    _result = dispatchSovereignTool(name, args); break;
       default:
         _result = { content: [{ type: 'text', text: `Unknown tool: ${name}` }], isError: true };
     }
@@ -2858,6 +2891,8 @@ export {
   handleSovereignPhpAudit,
   handleSovereignIdeAudit,
   handleSovereignCiTemplate,
+  handleSovereignTrustVerify,
+  handleSovereignCalibrate,
   normalizeRelPath,
   pathsTailMatch,
   collectFlaggedChecks,

@@ -17,6 +17,8 @@
     "bin/",
     "src/",
     "lib/",
+    "infra/appliance/",
+    "integrations/vscode/",
     "integrations/github-actions/sovereign-gate.yml",
     "integrations/gitlab/sovereign-gate.gitlab-ci.yml",
     "integrations/forgejo/sovereign-gate.yml",
