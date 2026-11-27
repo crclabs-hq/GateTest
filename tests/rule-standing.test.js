@@ -54,8 +54,20 @@ describe('Wilson lower bound: the one definition, pinned at the ADR-021 values',
       }
     };
     for (const d of ['src', 'scripts', path.join('website', 'app', 'lib')]) walk(path.join(ROOT, d));
-    const allowed = new Set(['src/core/rule-standing.js', 'src/core/rule-standing-report.js']);
+    const allowed = new Set([
+      'src/core/rule-standing.js',
+      'src/core/rule-standing-report.js',
+      'src/core/sovereign-calibration.js',
+      'src/core/sovereign-policy.js',
+      'scripts/calibrate-sovereign-provers.mjs',
+    ]);
     assert.deepEqual(hits.filter((h) => !allowed.has(h.split(path.sep).join('/'))), []);
+    for (const consumer of allowed) {
+      if (consumer === 'src/core/rule-standing.js') continue;
+      const src = fs.readFileSync(path.join(ROOT, consumer), 'utf8');
+      assert.doesNotMatch(src, /function\s+wilsonLowerBound\b/, `${consumer} must import wilsonLowerBound, never redefine it`);
+      assert.doesNotMatch(src, /\bZ\s*=\s*1\.96\b/, `${consumer} must not duplicate the Wilson Z constant`);
+    }
   });
 });
 
@@ -106,7 +118,7 @@ describe('the committed ledger', () => {
   });
   it('no junk id from a quoted marker enters the ledger', () => {
     const l = JSON.parse(fs.readFileSync(LEDGER, 'utf8'));
-    const fromMarkerAlone = l.rules.filter((r) => r.observed === 0 && r.n === 0);
+    const fromMarkerAlone = l.rules.filter((r) => r.observed === 0 && r.n === 0 && !r.judged); // a judged row comes from a verdicts file, not a marker
     assert.ok(fromMarkerAlone.length > 0);
     for (const r of fromMarkerAlone) assert.match(r.ruleId, /^[A-Za-z][A-Za-z0-9:_.-]*$/);
   });

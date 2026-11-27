@@ -126,6 +126,9 @@ const FLAG_SPEC = [
   // (hosted scans do by default; `gate.enforceStanding`, env
   // GATETEST_ENFORCE_STANDING=1|0). The CLI default flips at Stage 2.
   { flags: ['--enforce-standing'], key: 'enforceStanding', type: 'boolean' },
+  // Sovereign appliance posture: strict standing enforcement (zero unproven
+  // blocking), air-gapped offline mode, and telemetry suppression in one flag.
+  { flags: ['--sovereign'], key: 'sovereign', type: 'boolean', also: ['enforceStanding', 'offline', 'noTelemetry'] },
   { flags: ['--feedback'], key: 'feedback', type: 'boolean' },
   { flags: ['--monitor-heal'], key: 'monitorHeal', type: 'boolean' },
   // `--json` is `--format json` spelled the way most CLIs spell it. Same key,

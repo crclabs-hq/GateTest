@@ -99,6 +99,20 @@ import { runTier } from "@/app/lib/scan-modules";
 import { runConsensus, renderConsensusReport } from "@/app/lib/multi-agent-consensus";
 import type { ConsensusResult } from "@/app/lib/multi-agent-consensus";
 import { isOpenAiConfigured } from "@/app/lib/openai-client";
+import { publicError, redactForLog } from "@/app/lib/api-error";
+
+/** The machine code of each repository-credential refusal (the sentence for a code is api-error.js API_ERROR_COPY). */
+const CREDENTIAL_REFUSAL_CODE = {
+  no_proving_credential: "repo_credential_missing",
+  host_not_supported: "repo_host_unsupported",
+  not_checked: "repo_access_not_checked",
+} as const;
+
+/** The machine code of a payment lookup that did not come back paid. */
+function paymentRefusalCode(state: string, reason: string | undefined): string {
+  if (state === "not_checked") return "payment_not_checked";
+  return reason === "not_succeeded" || reason === "pi_not_found" ? "payment_not_completed" : "checkout_invalid";
+}
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { resolveConsensusGate } = require("@/app/lib/consensus-gate") as {
   resolveConsensusGate: (opts: { consensusRequested: boolean; tierIsNuclear: boolean; openAiConfigured: boolean }) => { useConsensus: boolean; reason: string | null };
@@ -337,6 +351,22 @@ const { validateFixesSyntax, summariseSyntaxGate } = require("@/app/lib/cross-fi
   };
   summariseSyntaxGate: (result: { accepted: unknown[]; rejected: unknown[] }) => string;
 };
+// Fix-path screening: untrusted wrapper for every prompt, leak screen for every
+// generated artifact before it is committed (one home: lib/fix-path-screening.js).
+const fixScreen = require("@/app/lib/fix-path-screening") as {
+  withPreamble: (prompt: string) => string;
+  wrapRepoText: (label: string, text: string) => string;
+  prepareWholeFile: (o: { conventionsHeader: string; filePath: string; issues: string[]; code: string; totalModules: number; variant: "single" | "consensus" }) => { prompt: string; restore: (out: string) => { ok: boolean; text: string } };
+  restoreOrFail: (restore: (out: string) => { ok: boolean; text: string }, output: string) => string;
+  ROUND_TRIP_FAILED: string;
+  buildCreatePrompt: (o: { filePath: string; context: string[] }) => string;
+  screenGeneratedArtifact: (original: string, generated: string) => { ok: boolean; kind: string; reason: string | null; ids: string[] };
+  redactForDisplay: (text: string) => string;
+  screenError: (reason?: string) => Error;
+  NOT_APPLIED: string;
+  describeScreenForLog: (file: string, screen: { kind: string; ids: string[] }) => string;
+};
+
 // Day-2 — Surgical-diff fix mode. Sends Claude only the issue ± N lines of
 // context, gets back a replacement block, splices into the original. Bytes
 // outside the splice are byte-identical because we never sent them.
@@ -346,6 +376,7 @@ const surgicalFix = require("@lib/surgical-fix") as {
     slice: string; startLine: number; endLine: number; totalLines: number; lineEnding: string;
   };
   buildSurgicalPrompt: (opts: { filePath: string; slice: string; startLine: number; endLine: number; issues: string[] }) => string;
+  buildSurgicalPromptRT: (opts: { filePath: string; slice: string; startLine: number; endLine: number; issues: string[] }) => { prompt: string; restore: (out: string) => { ok: boolean; text: string } };
   parseReplacementBlock: (claudeResponse: string) => string;
   spliceReplacement: (originalContent: string, startLine: number, endLine: number, replacement: string, lineEnding?: string) => string;
   validateSurgicalFix: (opts: { originalContent: string; fixedContent: string; startLine: number; endLine: number; lineEnding?: string }) => {
@@ -615,6 +646,17 @@ const DEFAULT_MAX_ATTEMPTS = Number(process.env.GATETEST_FIX_MAX_ATTEMPTS) || 3;
 // Vercel Pro allows up to 300s. Fix runs 44 issues across ~10 files, each file
 // needs a Claude call + GitHub read + commit. 300s gives headroom for retries
 // without pushing browser into connection-reset territory.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { loadStoredScan, planPaidFix, withWorklistNotes, buildPaidInput } = require("@/app/lib/paid-fix-worklist") as {
+  buildPaidInput: (body: unknown, plan: object, paidTier: string) => object;
+  loadStoredScan: (sql: unknown, sessionId: string) => Promise<unknown>;
+  planPaidFix: (loaded: unknown, targetKey: string, selection: { findingIds?: unknown; issues?: unknown }) =>
+    | { ok: true; worklist: object[]; refused: object[]; legacy: boolean; baseline: Record<string, string[]> }
+    | { ok: false; status: number; headers?: Record<string, string>; body: object };
+  withWorklistNotes: (res: Response, plan: { refused: object[]; legacy: boolean }) => Promise<Response>;
+};
+/** The database for the stored-scan read; null (read as not checked) when there is none. */
+function storedScanSql(): unknown { try { return process.env.DATABASE_URL ? getDb() : null; } catch { return null; } } // error-ok: no database is "not checked"
 export const maxDuration = 300;
 export const runtime = "nodejs";
 
@@ -659,7 +701,7 @@ async function verifyFixPayment(
     return {
       ok: false,
       response: NextResponse.json(
-        { error: "Missing sessionId — a completed checkout session is required to run auto-fix" },
+        { error: "Missing sessionId — a completed checkout session is required to run auto-fix", code: "payment_required" },
         { status: 402 },
       ),
     };
@@ -669,9 +711,9 @@ async function verifyFixPayment(
   // Nothing is claimed or run before this answers: the single-use claim is taken after it.
   const looked = (await lookupPaidCheckout({ sessionId, stripeSecretKey: STRIPE_SECRET_KEY })) as
     | { state: "paid"; session: PaidSessionLookup; pi: { metadata?: Record<string, string>; status?: string } }
-    | { state: "denied" | "not_checked"; status: number; body: object; headers: Record<string, string> };
+    | { state: "denied" | "not_checked"; reason?: string; status: number; body: object; headers: Record<string, string> };
   if (looked.state !== "paid") {
-    return { ok: false, response: NextResponse.json(looked.body, { status: looked.status, headers: looked.headers }) };
+    return { ok: false, response: NextResponse.json({ ...looked.body, code: paymentRefusalCode(looked.state, looked.reason) }, { status: looked.status, headers: looked.headers }) };
   }
   const existing = looked.session;
   const pi = looked.pi;
@@ -699,6 +741,15 @@ const MAX_AI_INVOCATIONS = 1000;
 // "SSL alert number 80" which hits hard when undici's keep-alive pool gets
 // poisoned by a single bad socket and subsequent parallel writes inherit the
 // failure. Retry with a fresh request (and jitter) to sidestep the pool.
+/**
+ * A failed step's customer-visible reason: the step did not complete. The exception's own text goes to the
+ * server log (redacted), never into the response, the PR body or the fix report.
+ */
+function stepFailure(step: string, err: unknown): string {
+  console.error(`[scan/fix] ${step} failed:`, redactForLog(err instanceof Error ? err.message : String(err)));
+  return "the step did not complete";
+}
+
 function isRetryableNetworkError(err: unknown): boolean {
   if (!err) return false;
   const msg = err instanceof Error ? err.message : String(err);
@@ -868,35 +919,9 @@ async function askClaude(fileContent: string, filePath: string, issues: string[]
     return issue;
   }));
 
-  const prompt = `${conventionsHeader}You are an expert code fixer for GateTest, an AI-powered QA platform with ${TOTAL_MODULES} scanning modules.
-
-Fix ALL of the following issues in this file. Every fix must pass GateTest's re-scan.
-
-FILE: ${filePath}
-ISSUES TO FIX:
-${enrichedIssues.map((i, idx) => `${idx + 1}. ${i}`).join("\n")}
-
-CURRENT CODE:
-\`\`\`
-${fileContent}
-\`\`\`
-
-CRITICAL RULES — violations will cause re-scan failure:
-- Return ONLY the complete fixed file content. No explanations. No markdown code fences.
-- Fix the ROOT CAUSE, not the symptom. Never patch over an issue.
-- NEVER introduce these patterns (GateTest scans for them):
-  * console.log / console.debug / console.info in library code
-  * debugger statements
-  * TODO / FIXME / HACK / XXX comments
-  * eval() or Function() calls
-  * Hardcoded secrets, API keys, tokens, passwords
-  * var declarations (use const/let)
-  * Empty catch blocks
-  * Unused imports or variables
-- Preserve every non-issue line exactly — do not rewrite or reformat unrelated code.
-- Never remove functionality to "fix" a warning.
-- If a fix would require context you don't have, output the UNCHANGED original file verbatim.
-- The fixed code will be automatically re-scanned. If it fails, the fix is rejected.`;
+  const { prompt, restore } = fixScreen.prepareWholeFile({
+    conventionsHeader, filePath, issues: enrichedIssues, code: fileContent, totalModules: TOTAL_MODULES, variant: "single",
+  });
 
   const fixModel = activeFixModel();
   const body = JSON.stringify({
@@ -912,7 +937,8 @@ CRITICAL RULES — violations will cause re-scan failure:
     let fixedCode = content?.[0]?.text || "";
     // Strip markdown code fences if Claude added them despite instructions
     fixedCode = fixedCode.replace(/^```[\w]*\n?/, "").replace(/\n?```$/, "");
-    return fixedCode;
+    // Placeholders for neutralised spans go back to the customer's original text, or the fix fails closed.
+    return fixScreen.restoreOrFail(restore, fixedCode);
   }
   const errSnippet = JSON.stringify(res.data).slice(0, 200);
   throw new Error(`AI provider error ${res.status}: ${errSnippet}`);
@@ -949,23 +975,9 @@ async function askClaudeConsensus(
   onReport: (result: ConsensusResult) => void
 ): Promise<string> {
   const systemPrompt = `You are an expert code fixer for GateTest, an AI-powered QA platform with ${TOTAL_MODULES} scanning modules.`;
-  const userPrompt = `${conventionsHeader}Fix ALL of the following issues in this file. Every fix must pass GateTest's re-scan.
-
-FILE: ${filePath}
-ISSUES TO FIX:
-${issues.map((i, idx) => `${idx + 1}. ${i}`).join("\n")}
-
-CURRENT CODE:
-\`\`\`
-${fileContent}
-\`\`\`
-
-CRITICAL RULES — violations will cause re-scan failure:
-- Fix the ROOT CAUSE, not the symptom. Never patch over an issue.
-- Preserve every non-issue line exactly — do not rewrite or reformat unrelated code.
-- Never remove functionality to "fix" a warning.
-- If a fix would require context you don't have, output the UNCHANGED original file verbatim.
-- Return your answer as EXACTLY ONE fenced code block containing the complete fixed file content — nothing outside the fence, no explanation.`;
+  const { prompt: userPrompt, restore } = fixScreen.prepareWholeFile({
+    conventionsHeader, filePath, issues, code: fileContent, totalModules: TOTAL_MODULES, variant: "consensus",
+  });
 
   const fixModel = activeFixModel();
   const claudeCall = async () => {
@@ -996,16 +1008,34 @@ CRITICAL RULES — violations will cause re-scan failure:
     claudeCall,
   });
 
-  onReport(result);
+  // The report is shown to the customer and carries diff lines of both fixes:
+  // redact credential shapes before it leaves this function.
+  onReport({ ...result, differences: result.differences.map((d) => fixScreen.redactForDisplay(d)) });
 
-  return result.mergedFix ?? fileContent;
+  return result.mergedFix === null ? fileContent : fixScreen.restoreOrFail(restore, result.mergedFix);
 }
 
 /**
  * Validate Claude's fix output before we commit it.
  * Catches truncation (max_tokens hit), refusals, and obvious garbage.
  */
+/**
+ * Leak screen shared by every place a generated artifact is accepted. A
+ * credential-shaped string that was not already in `original` drops the fix;
+ * a pre-existing one left untouched does not. The log line carries ids only.
+ */
+function screenFixOutput(original: string, generated: string, file: string): { ok: boolean; reason?: string } {
+  const screen = fixScreen.screenGeneratedArtifact(original, generated);
+  if (screen.ok) return { ok: true };
+  console.warn(`[scan/fix] ${fixScreen.describeScreenForLog(file, screen)}`);
+  return { ok: false, reason: screen.reason || "not applied" };
+}
+
 function validateFix(original: string, fixed: string): { ok: boolean; reason?: string } {
+  if (fixed === fixScreen.ROUND_TRIP_FAILED) {
+    console.warn(`[scan/fix] ${fixScreen.describeScreenForLog("", { kind: "round-trip", ids: ["placeholder"] })}`);
+    return { ok: false, reason: fixScreen.NOT_APPLIED };
+  }
   if (!fixed || fixed.trim().length === 0) {
     return { ok: false, reason: "empty output" };
   }
@@ -1020,7 +1050,7 @@ function validateFix(original: string, fixed: string): { ok: boolean; reason?: s
   if (refusalMarkers.some((m) => firstLine.startsWith(m))) {
     return { ok: false, reason: "model refused" };
   }
-  return { ok: true };
+  return screenFixOutput(original, fixed, "");
 }
 
 /**
@@ -1096,12 +1126,12 @@ const MAX_FILE_BYTES = 400 * 1024;
  * returns the raw text. Same model + retry behaviour as the main
  * fix path.
  */
-async function askClaudeForTest(prompt: string): Promise<string> {
+async function askClaudeForTest(prompt: string, opts?: { screen?: boolean }): Promise<string> {
   const fixModel = activeFixModel();
   const body = JSON.stringify({
     model: fixModel,
     max_tokens: 4096,
-    messages: [{ role: "user", content: prompt }],
+    messages: [{ role: "user", content: fixScreen.withPreamble(prompt) }],
     ...fixModelExtras(fixModel),
   });
   const res = await anthropicCallWithRetry(body);
@@ -1110,24 +1140,19 @@ async function askClaudeForTest(prompt: string): Promise<string> {
     throw new Error(`AI provider error ${res.status}: ${errSnippet}`);
   }
   const content = res.data.content as Array<{ type: string; text: string }>;
-  return content?.[0]?.text || "";
+  const text = content?.[0]?.text || "";
+  // Generated tests, reviews and annotations have no original to compare with:
+  // any new credential shape withholds the text. Surgical fixes screen against
+  // their own window (they pass screen:false) because the window may already
+  // hold the secret being fixed.
+  if (opts?.screen === false) return text;
+  const screened = screenFixOutput("", text, "");
+  if (!screened.ok) throw fixScreen.screenError(screened.reason || undefined);
+  return text;
 }
 
 async function askClaudeCreate(filePath: string, context: string[]): Promise<string> {
-  const prompt = `You are an expert developer. Generate the COMPLETE contents of a new file.
-
-FILE TO CREATE: ${filePath}
-CONTEXT / REASON:
-${context.map((c, i) => `${i + 1}. ${c}`).join("\n")}
-
-Rules:
-- Return ONLY the file content. No explanations. No markdown code fences.
-- Generate a production-ready file, not a stub.
-- For .gitignore: include standard Node, env, and secret exclusions.
-- For README.md: include project purpose, installation, usage sections.
-- For .env.example: include common env vars with descriptions.
-- For tsconfig.json: use modern strict settings.
-- Follow whatever format the file extension implies.`;
+  const prompt = fixScreen.buildCreatePrompt({ filePath, context });
 
   const fixModel = activeFixModel();
   const body = JSON.stringify({
@@ -1147,6 +1172,8 @@ Rules:
   const content = res.data.content as Array<{ type: string; text: string }>;
   let newFile = content?.[0]?.text || "";
   newFile = newFile.replace(/^```[\w]*\n?/, "").replace(/\n?```$/, "");
+  const screened = screenFixOutput("", newFile, filePath);
+  if (!screened.ok) throw fixScreen.screenError(screened.reason || undefined);
   return newFile;
 }
 
@@ -1217,6 +1244,9 @@ export async function POST(req: NextRequest) {
   let input: {
     repoUrl?: string;
     issues?: IssueInput[];
+    // A selection from the stored scan the customer paid for (paid-fix-worklist.js): ids as listed by
+    // /api/scan/status. Paid-session callers never supply the issue text the server trusts.
+    findingIds?: string[];
     runtimeEvents?: RuntimeEventInput[];
     originalFileContents?: OriginalFileInput[];
     originalFindingsByModule?: Record<string, string[]>;
@@ -1262,13 +1292,15 @@ export async function POST(req: NextRequest) {
   try {
     input = await req.json();
   } catch {
-    return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid request body", code: "invalid_request" }, { status: 400 });
   }
 
-  const { repoUrl, issues: rawIssues } = input;
+  const { repoUrl } = input;
+  let rawIssues: IssueInput[] | undefined = Array.isArray(input.issues) ? input.issues : undefined;
 
-  if (!repoUrl || !rawIssues || rawIssues.length === 0) {
-    return NextResponse.json({ error: "Missing repoUrl or issues" }, { status: 400 });
+  // A paid-session caller names no issue text: the worklist comes from its stored scan (below).
+  if (!repoUrl || (!input.sessionId && (!rawIssues || rawIssues.length === 0))) {
+    return NextResponse.json({ error: "Missing repoUrl or issues", code: "invalid_request" }, { status: 400 });
   }
 
   // Payment verification — no free tier on this route. Admin requests skip
@@ -1286,6 +1318,7 @@ export async function POST(req: NextRequest) {
   // runs the Full-tier fix (never a higher tier than the subscription sells).
   let mcpSubscriptionId: string | null = null;
   let paidBinding: { tier: string; targetKey: string; target?: { host: string; owner: string; name: string } } | null = null;
+  let worklistPlan: { refused: object[]; legacy: boolean } | null = null;
   const mcpEntitlement = isAdmin ? { state: "none" as const } : await verifyMcpFixEntitlement({
     headers: req.headers,
     sql: process.env.DATABASE_URL ? getDb() : null,
@@ -1293,13 +1326,13 @@ export async function POST(req: NextRequest) {
   });
   if (mcpEntitlement.state === "inactive") {
     return NextResponse.json(
-      { error: "This GateTest MCP key has no active subscription — renew at https://gatetest.io/mcp" },
+      { error: "This GateTest MCP key has no active subscription — renew at https://gatetest.io/mcp", code: "mcp_subscription_inactive" },
       { status: 402 },
     );
   }
   if (mcpEntitlement.state === "not_checked") {
     return NextResponse.json(
-      { error: `MCP subscription could not be verified right now (${mcpEntitlement.reason}) — not charged, try again` },
+      { error: `MCP subscription could not be verified right now (${mcpEntitlement.reason}) — not charged, try again`, code: "mcp_subscription_unverified" },
       { status: 503 },
     );
   }
@@ -1318,19 +1351,34 @@ export async function POST(req: NextRequest) {
     const bound = bindPaidSession("fix", paymentCheck.facts, repoUrl);
     if (!bound.ok) return bound.response;
     paidBinding = bound;
+    // The worklist is the paid scan's own stored findings (paid-fix-worklist.js): refused before the
+    // claim and before any spend when the stored scan is unreadable, another repository's, or unmatched.
+    const planned = planPaidFix(await loadStoredScan(storedScanSql(), input.sessionId as string), bound.targetKey,
+      { findingIds: input.findingIds, issues: rawIssues });
+    if (!planned.ok) {
+      return NextResponse.json(planned.body, { status: planned.status, headers: planned.headers });
+    }
+    worklistPlan = planned;
+    // From here the request is a fresh object built from an allow-list (paid-fix-worklist.js buildPaidInput):
+    // the stored worklist and baseline, the PAID tier (never the body's), no client file contents and no client
+    // runtime events. A field the client adds that the list does not name is never read.
+    if (input.tier !== bound.tier) {
+      console.warn(`[GateTest] scan/fix tier mismatch on session ${(input.sessionId || "").slice(0, 12)}... — requested ${input.tier || "<none>"}, paid ${bound.tier}. Using paid tier.`);
+    }
+    input = buildPaidInput(input, planned, bound.tier) as typeof input;
+    rawIssues = input.issues;
     ledgerEmail = paymentCheck.customerEmail;
     ledgerStripeCustomerId = paymentCheck.stripeCustomerId;
-    if (paymentCheck.paidTier && paymentCheck.paidTier !== input.tier) {
-      console.warn(
-        `[GateTest] scan/fix tier mismatch on session ${(input.sessionId || "").slice(0, 12)}... — requested ${input.tier || "<none>"}, paid ${paymentCheck.paidTier}. Using paid tier.`
-      );
-      input.tier = paymentCheck.paidTier;
-    }
   }
+
+  if (!rawIssues || rawIssues.length === 0) {
+    return NextResponse.json({ error: "Missing repoUrl or issues" }, { status: 400 });
+  }
+  const issuesIn: IssueInput[] = rawIssues;
 
   if (Array.isArray(input.originalFileContents) && input.originalFileContents.length > 500) {
     return NextResponse.json(
-      { error: "originalFileContents too large (max 500 files)" },
+      { error: "originalFileContents too large (max 500 files)", code: "fix_input_too_large" },
       { status: 400 },
     );
   }
@@ -1342,7 +1390,7 @@ export async function POST(req: NextRequest) {
     const choice = resolveModelChoice(input.model);
     if (!choice.ok) {
       return NextResponse.json(
-        { error: choice.error, allowedModels: allowedModelIds() },
+        { error: choice.error, code: "fix_model_invalid", allowedModels: allowedModelIds() },
         { status: 400 },
       );
     }
@@ -1355,7 +1403,7 @@ export async function POST(req: NextRequest) {
     : null;
   if (byokKey && !/^sk-ant-/.test(byokKey)) {
     return NextResponse.json(
-      { error: "anthropicApiKey must be a valid provider API key (sk-ant-...)" },
+      { error: "anthropicApiKey must be a valid provider API key (sk-ant-...)", code: "byok_key_invalid" },
       { status: 400 },
     );
   }
@@ -1365,7 +1413,7 @@ export async function POST(req: NextRequest) {
     // never into the customer's response (security:error-detail-leak).
     console.warn("[scan/fix] ANTHROPIC_API_KEY is not configured — AI fixing unavailable without BYOK");
     return NextResponse.json(
-      { error: "AI fixing is unavailable right now — supply anthropicApiKey (bring your own key) to run on your own key" },
+      { error: "AI fixing is unavailable right now — supply anthropicApiKey (bring your own key) to run on your own key", code: "ai_unavailable" },
       { status: 503 },
     );
   }
@@ -1378,7 +1426,7 @@ export async function POST(req: NextRequest) {
   // Callers may also pass pre-flagged `issue.live` directly; both paths
   // merge. Best-effort: correlation failure never blocks the fix flow.
   let liveCorrelation: { liveCount: number; findings: Array<Record<string, unknown>> } | null = null;
-  let issuesForClustering: IssueInput[] = rawIssues;
+  let issuesForClustering: IssueInput[] = issuesIn;
   if (Array.isArray(input.runtimeEvents) && input.runtimeEvents.length > 0) {
     try {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -1389,7 +1437,7 @@ export async function POST(req: NextRequest) {
         }) => { findings: Array<{ file: string; line: number; detail: string; live: boolean }>; liveCount: number };
       };
       const corr = correlateFindingsWithRuntime({
-        findings: rawIssues.map((i) => ({
+        findings: issuesIn.map((i) => ({
           file: i.file,
           line: i.line || 0,
           severity: "error",
@@ -1402,7 +1450,7 @@ export async function POST(req: NextRequest) {
           .filter((f) => f.live)
           .map((f) => `${f.file}::${f.line || 0}::${f.detail}`),
       );
-      issuesForClustering = rawIssues.map((i) => ({
+      issuesForClustering = issuesIn.map((i) => ({
         ...i,
         live: i.live === true || liveKeys.has(`${i.file}::${i.line || 0}::${i.issue}`),
       }));
@@ -1444,6 +1492,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         status: "no_fixable",
+        code: "fix_no_fixable",
         message: `No error/warning-severity findings to fix. ${clusterResult.advisory.info.length} info-level findings were excluded as non-actionable.`,
         cluster: {
           totalIssuesIn: clusterResult.totalIssuesIn,
@@ -1507,7 +1556,7 @@ export async function POST(req: NextRequest) {
   // (repo-url.js, the one definition); a substring of the text never does.
   const parsedRepo = parseHostedRepoUrl(repoUrl);
   if (!parsedRepo) {
-    return NextResponse.json({ error: "Invalid repo URL (expected github.com/<owner>/<repo> or merjax.com/<owner>/<repo>)" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid repo URL (expected merjax.com/<owner>/<repo> or github.com/<owner>/<repo>)", code: "repo_url_invalid" }, { status: 400 });
   }
 
   const { host, owner, repo } = parsedRepo;
@@ -1515,7 +1564,7 @@ export async function POST(req: NextRequest) {
   // The session was bound to what the URL PARSER says (host/owner/name), the same
   // parse used here. A URL where the two disagree is refused.
   if (paidBinding?.target && (!boundHostMatches(host, paidBinding.target.host) || owner.toLowerCase() !== paidBinding.target.owner || repo.toLowerCase() !== paidBinding.target.name)) {
-    return NextResponse.json({ error: "Invalid repo URL", reason: "target_mismatch" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid repo URL", code: "repo_target_mismatch", reason: "target_mismatch" }, { status: 400 });
   }
 
   // Top-level guard — wraps everything from auth resolution through PR creation.
@@ -1596,6 +1645,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           error: "Supplied PAT doesn't match a recognised GitHub token shape",
+          code: "pat_invalid_shape",
           hint: "Use a classic PAT (ghp_*), fine-grained PAT (github_pat_*), or installation token (ghs_*). Generate at https://github.com/settings/tokens",
         },
         { status: 400 }
@@ -1614,19 +1664,19 @@ export async function POST(req: NextRequest) {
     });
     if (probeRes.status === 401) {
       return NextResponse.json(
-        { error: "GitHub PAT was rejected (401 unauthorised). Check the token is valid + not expired." },
+        { error: "GitHub PAT was rejected (401 unauthorised). Check the token is valid + not expired.", code: "pat_rejected" },
         { status: 401 }
       );
     }
     if (probeRes.status === 404) {
       return NextResponse.json(
-        { error: `Repo ${owner}/${repo} not found OR the PAT doesn't grant access to it.`, hint: "If the repo is private, ensure the PAT was issued with the repo selected (fine-grained) or full repo scope (classic)." },
+        { error: `Repo ${owner}/${repo} not found OR the PAT doesn't grant access to it.`, code: "repo_access_denied", hint: "If the repo is private, ensure the PAT was issued with the repo selected (fine-grained) or full repo scope (classic)." },
         { status: 404 }
       );
     }
     if (probeRes.status !== 200) {
       return NextResponse.json(
-        { error: `GitHub repo probe failed with HTTP ${probeRes.status}` },
+        { error: `GitHub repo probe failed with HTTP ${probeRes.status}`, code: "repo_probe_failed" },
         { status: 502 }
       );
     }
@@ -1646,7 +1696,7 @@ export async function POST(req: NextRequest) {
           ? "API clients: pass customerPat with a token for your own repository (scope 'repo'); a subscription key does not prove ownership."
           : cred.hint;
         return NextResponse.json(
-          { error: cred.error, hint, reason: cred.reason, installUrl: appInstallUrl() },
+          { error: cred.error, code: CREDENTIAL_REFUSAL_CODE[cred.reason], hint, reason: cred.reason, installUrl: appInstallUrl() },
           { status: cred.status },
         );
       }
@@ -1660,6 +1710,7 @@ export async function POST(req: NextRequest) {
           error:
             auth.error ||
             "No write access to this repo. Install the GateTest GitHub App OR paste a GitHub PAT (scope 'repo') in the customerPat field to authorise this one fix.",
+          code: "repo_credential_missing",
           hint: `Install: ${appInstallUrl()} — or generate a PAT at https://github.com/settings/tokens (Classic) / https://github.com/settings/personal-access-tokens (Fine-grained).`,
         },
         { status: 503 }
@@ -1704,7 +1755,7 @@ export async function POST(req: NextRequest) {
   }
 
   if (issuesByFile.size === 0) {
-    return NextResponse.json({ error: "No fixable issues (issues must have file paths)" }, { status: 400 });
+    return NextResponse.json({ error: "No fixable issues (issues must have file paths)", code: "fix_no_issues" }, { status: 400 });
   }
 
   type Fix = { file: string; original: string; fixed: string; issues: string[]; cve?: boolean };
@@ -1947,7 +1998,7 @@ export async function POST(req: NextRequest) {
           errors.push(`Could not generate ${filePath}: empty response`);
         }
       } catch (err) {
-        errors.push(`Could not generate ${filePath}: ${err instanceof Error ? err.message : "unknown"}`);
+        errors.push(`Could not generate ${filePath}: ${stepFailure("generate fix", err)}`);
       }
       return;
     }
@@ -1983,10 +2034,11 @@ export async function POST(req: NextRequest) {
         for (const issue of sortedIssues) {
           const ctx = surgicalFix.extractIssueContext(workingContent, issue.line!, 20);
           let issueOk = false;
+          let screenedReason: string | null = null;
           for (let attempt = 1; attempt <= DEFAULT_MAX_ATTEMPTS; attempt++) {
             const startedAtAttempt = Date.now();
             try {
-              const rawSurgicalPrompt = surgicalFix.buildSurgicalPrompt({
+              const surgical = surgicalFix.buildSurgicalPromptRT({
                 filePath,
                 slice: ctx.slice,
                 startLine: ctx.startLine,
@@ -1995,9 +2047,9 @@ export async function POST(req: NextRequest) {
               });
               // Prepend grounding header so Claude respects project conventions
               // even when it only sees a ±20-line slice of the file.
-              const prompt = conventionsHeader + rawSurgicalPrompt;
-              const claudeText = await askClaudeForTest(prompt);
-              const replacement = surgicalFix.parseReplacementBlock(claudeText);
+              const prompt = (conventionsHeader ? fixScreen.wrapRepoText("repo-conventions", conventionsHeader) + "\n" : "") + surgical.prompt;
+              const claudeText = await askClaudeForTest(prompt, { screen: false });
+              const replacement = fixScreen.restoreOrFail(surgical.restore, surgicalFix.parseReplacementBlock(claudeText));
               const newContent = surgicalFix.spliceReplacement(
                 workingContent,
                 ctx.startLine,
@@ -2012,6 +2064,21 @@ export async function POST(req: NextRequest) {
                 endLine: ctx.endLine,
                 lineEnding: ctx.lineEnding,
               });
+              const screened = v.ok ? screenFixOutput(workingContent, newContent, filePath) : { ok: true };
+              if (!screened.ok) {
+                // A screened-out fix is not retried with the same prompt.
+                surgicalAttempts.push({
+                  attemptNumber: surgicalAttempts.length + 1,
+                  startedAt: startedAtAttempt,
+                  durationMs: Date.now() - startedAtAttempt,
+                  outcome: "validation-fail",
+                  validationReason: screened.reason || "not applied",
+                  qualityIssues: [],
+                  claudeError: null,
+                });
+                screenedReason = screened.reason || "not applied";
+                break;
+              }
               if (!v.ok) {
                 surgicalAttempts.push({
                   attemptNumber: surgicalAttempts.length + 1,
@@ -2044,13 +2111,15 @@ export async function POST(req: NextRequest) {
                 outcome: "claude-error",
                 validationReason: null,
                 qualityIssues: [],
-                claudeError: err instanceof Error ? err.message : "unknown",
+                claudeError: stepFailure("fix attempt", err),
               });
             }
           }
           if (!issueOk) {
             surgicalOk = false;
-            surgicalFinalReason = `surgical fix failed at line ${issue.line} after ${DEFAULT_MAX_ATTEMPTS} attempts`;
+            surgicalFinalReason = screenedReason
+              ? `surgical fix at line ${issue.line} ${screenedReason}`
+              : `surgical fix failed at line ${issue.line} after ${DEFAULT_MAX_ATTEMPTS} attempts`;
             break;
           }
         }
@@ -2169,7 +2238,7 @@ export async function POST(req: NextRequest) {
           : `${filePath}: AI provider temporarily unavailable — queued for retry`;
         errors.push(msg);
       } else {
-        errors.push(`Failed to fix ${filePath}: ${raw}`);
+        errors.push(`Failed to fix ${filePath}: ${stepFailure("fix attempt", err)}`);
       }
     }
   });
@@ -2213,7 +2282,7 @@ export async function POST(req: NextRequest) {
       repo: `${owner}/${repo}`,
       suite: tierForCap,
       tier: tierForCap,
-      modulesRun: new Set(rawIssues.map((i) => i.module).filter(Boolean)).size,
+      modulesRun: new Set(issuesIn.map((i) => i.module).filter(Boolean)).size,
       findingsTotal: clusterResult.totalIssuesIn,
       findingsBlocking: issues.length,
       aiCalls: trackerSnap.callCount,
@@ -2255,14 +2324,21 @@ export async function POST(req: NextRequest) {
 
   if (fixes.length === 0) {
     const apiDegraded = failedFiles.length > 0 && failedFiles.length === fileEntries.length;
+    // Fixes the model produced and the output check withheld are not "no fixes
+    // could be generated": say what happened, N of M, with the one reason.
+    const withheldByCheck = errors.filter((e) => e.includes(fixScreen.NOT_APPLIED)).length;
+    const onlyWithheld = !apiDegraded && skippedForBudget === 0 && withheldByCheck > 0;
     return NextResponse.json({
-      status: apiDegraded ? "api_unavailable" : "no_fixes",
+      status: apiDegraded ? "api_unavailable" : onlyWithheld ? "withheld_by_output_check" : "no_fixes",
       message: apiDegraded
         ? `The AI provider is temporarily degraded — every file failed with a network/TLS error. All ${failedFiles.length} files are queued for retry. Click "Retry Failed" in 1-2 minutes; if the problem persists, the provider is likely having an incident.`
         : skippedForBudget > 0
         ? `All ${skippedForBudget} files skipped — function time budget exhausted before the fix engine could finish. Try again — the second run will typically complete since results cache and retries kick in faster.`
+        : onlyWithheld
+        ? `Fixes were generated for ${withheldByCheck} of ${fileEntries.length} files and withheld by the output check; nothing was committed. ${fixScreen.NOT_APPLIED}.`
         : "No fixes could be generated",
       errors,
+      withheldByOutputCheck: withheldByCheck,
       skippedForBudget,
       skippedForAiBudget,
       failedFiles,
@@ -2400,7 +2476,7 @@ export async function POST(req: NextRequest) {
   }).catch((err) => {
     // Failing the WHOLE batch shouldn't kill the PR. Log and proceed
     // with no generated tests.
-    const message = err instanceof Error ? err.message : "test generation failed";
+    const message = stepFailure("test generation", err);
     errors.push(`Test generation failed (no regression tests added): ${message}`);
     return { tests: [] as Array<{ path: string; content: string; sourceFile: string }>, skipped: [] as Array<{ sourceFile: string; reason: string }>, summary: `test generation: failed (${message})` };
   });
@@ -2470,6 +2546,7 @@ export async function POST(req: NextRequest) {
     if (!baseSha) {
       return NextResponse.json({
         error: "Could not resolve base branch SHA from Merjax or GitHub",
+        code: "base_branch_unresolved",
         hint: "Confirm the repository is reachable and GateTest has read access to it (GitHub App installed, or a PAT with repo scope).",
         defaultBranch,
       }, { status: 500 });
@@ -2481,13 +2558,14 @@ export async function POST(req: NextRequest) {
     // From here we write to the customer's repository: mark the paid claim 'delivering' first, so a
     // crash can never be mistaken for "nothing was delivered" and re-run into a second PR.
     if (claimKey && !(await markPaidDelivering(claimKey))) {
-      return NextResponse.json({ error: "Your purchase could not be marked for delivery right now. Nothing was written; try again in a minute.", reason: "not_checked" }, { status: 503 });
+      return NextResponse.json({ error: "Your purchase could not be marked for delivery right now. Nothing was written; try again in a minute.", code: "delivery_not_marked", reason: "not_checked" }, { status: 503 });
     }
     const branchRes = await createBranch(owner, repo, branchName, baseSha, token);
 
     if (branchRes.status !== 201) {
       return NextResponse.json({
         error: "Could not create branch — check Merjax token permissions",
+        code: "branch_create_failed",
         details: branchRes.data,
       }, { status: 500 });
     }
@@ -2544,7 +2622,7 @@ export async function POST(req: NextRequest) {
             }
           }
         } else {
-          for (const iss of rawIssues || []) {
+          for (const iss of issuesIn) {
             cisoFindings.push({ module: iss.module, detail: iss.issue, severity: "error" });
           }
         }
@@ -2600,7 +2678,7 @@ export async function POST(req: NextRequest) {
         } catch (commitErr) {
           // Treat commit failure the same as generation failure — surface
           // in PR body as advisory, do not block the PR.
-          const msg = commitErr instanceof Error ? commitErr.message : "commit failed";
+          const msg = stepFailure("ciso commit", commitErr);
           errors.push(`CISO report commit failed (report not attached to PR): ${msg}`);
           cisoReportDescriptor = { failed: true };
           cisoReportSummary = `ciso: commit failed (${msg})`;
@@ -2618,7 +2696,7 @@ export async function POST(req: NextRequest) {
       } catch (err) {
         // Generation failed entirely — Claude error, mapping crash, etc.
         // Customer still gets the fixes; PR body gets a soft advisory.
-        const msg = err instanceof Error ? err.message : "ciso report failed";
+        const msg = stepFailure("ciso report", err);
         errors.push(`CISO report generation failed (report not attached to PR): ${msg}`);
         cisoReportDescriptor = { failed: true };
         cisoReportSummary = `ciso: failed (${msg})`;
@@ -2645,7 +2723,7 @@ export async function POST(req: NextRequest) {
           forensicSummary = `forensic: ${forensic.diagnosed} finding(s) diagnosed, ${forensic.skipped} skipped, executive summary ${forensic.executiveSummary ? "included" : "not generated"} — ${path}`;
         }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "forensic report failed";
+        const msg = stepFailure("forensic report", err);
         errors.push(`Forensic diagnosis report failed (report not attached to PR): ${msg}`);
         forensicSummary = `forensic: failed (${msg})`;
       }
@@ -2774,7 +2852,8 @@ export async function POST(req: NextRequest) {
       }
       fixReport.verification = verificationSection(totalIssuesFixed, remainingIssues);
     } catch (err) { // error-ok: the PR exists; the report says verification failed rather than omitting it
-      fixReport.verification = { state: "failed", reason: `re-scan error: ${err instanceof Error ? err.message : String(err)}` };
+      fixReport.verification = { state: "failed", reason: "the re-scan did not complete" };
+      console.error("[scan/fix] re-scan error:", err instanceof Error ? err.message : String(err));
     }
 
     // Phase 2.2 — architecture annotator. Runs only on the $199 tier.
@@ -2799,7 +2878,7 @@ export async function POST(req: NextRequest) {
           : `architecture: skipped (${arch.reason})`;
         fixReport.architecture = { state: "ok", markdown: renderArchitectureComment(arch) };
       } catch (err) {
-        const message = err instanceof Error ? err.message : "architecture annotator failed";
+        const message = stepFailure("architecture annotator", err);
         errors.push(`Architecture annotation failed (no report posted): ${message}`);
         architectureSummary = `architecture: failed (${message})`;
         fixReport.architecture = { state: "failed", reason: message };
@@ -2872,7 +2951,7 @@ export async function POST(req: NextRequest) {
         } catch (confErr) {
           // Non-critical — fix shipped, pair review recorded, only the
           // confidence summary failed.
-          const message = confErr instanceof Error ? confErr.message : "confidence report failed";
+          const message = stepFailure("confidence report", confErr);
           errors.push(`Confidence report failed (no comment posted): ${message}`);
           confidenceSummary = `confidence: failed (${message})`;
           fixReport.confidence = { state: "failed", reason: message };
@@ -2881,7 +2960,7 @@ export async function POST(req: NextRequest) {
         // Non-critical — PR + verification already recorded. Pair review
         // is a $199-tier value-add; if the model is degraded, the rest
         // of the deliverable still ships.
-        const message = err instanceof Error ? err.message : "pair review failed";
+        const message = stepFailure("pair review", err);
         errors.push(`Pair review failed (no critique posted): ${message}`);
         pairReviewSummary = `pair review: failed (${message})`;
         fixReport.pairReview = { state: "failed", reason: message };
@@ -2977,7 +3056,7 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return NextResponse.json({
       status: "error",
-      error: err instanceof Error ? err.message : "Failed to create PR",
+      ...publicError(err, "fix_failed", "create PR"),
       fixesGenerated: fixes.length,
       errors,
     }, { status: 500 });
@@ -3038,6 +3117,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           status: "error",
+          code: "fix_budget_exhausted",
           error: summary402.retry.message
             || "This run used its full AI budget before any fixes were ready to ship. Run the fix again from this page.",
           budget: { ...summary402, snapshot: snap },
@@ -3048,7 +3128,7 @@ export async function POST(req: NextRequest) {
     const msg = outerErr instanceof Error ? outerErr.message : "Unexpected fix-route error";
     console.error("[GateTest] scan/fix route crashed:", msg);
     return NextResponse.json(
-      { status: "error", error: "Fix failed — please try again or contact support." },
+      { status: "error", code: "fix_failed", error: "Fix failed — please try again or contact support." },
       { status: 500 }
     );
   }
@@ -3062,6 +3142,7 @@ export async function POST(req: NextRequest) {
     const settled = await fixRunOutcome(paidResponse);
     await settlePaidRun(claimKey, settled.outcome, settled.ref);
   }
-  return paidResponse;
+  // Items refused from the stored scan, and the old-client notice, ride on the answer (named, never silent).
+  return worklistPlan ? ((await withWorklistNotes(paidResponse, worklistPlan)) as NextResponse) : paidResponse;
 }
 

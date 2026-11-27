@@ -10,7 +10,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const { makeTempDir } = require('./helpers/tmp-dir');
+const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir');
 const DataIntegrity = require('../src/modules/data-integrity');
 const { isRowIdName } = require('../src/core/record-id-names');
 
@@ -49,6 +49,14 @@ const FIRE = [
   'JSON.stringify({ refreshToken: r })',
   'JSON.stringify(auth.token)',
   'JSON.stringify({ password: p, userId: u.id })',
+  'JSON.stringify({ tokenId: req.sessionID ?? null })',
+  'JSON.stringify({ tokenId: auth.token ?? null })',
+  'JSON.stringify({ tokenId: auth.tokenId ?? req.headers.authorization })',
+  'JSON.stringify({ tokenId: row.id ?? process.env.TOKEN_ID })',
+  'JSON.stringify({ token: auth.token ?? null })',
+  'JSON.stringify({ password: p ?? null, tokenId: auth.tokenId ?? null })',
+  'JSON.stringify(f(user.password, auth.tokenId ?? null))',
+  'JSON.stringify(f(payload.details, auth.token ?? null))',
 ];
 const QUIET = [
   'JSON.stringify([...response.headers])',
@@ -58,6 +66,13 @@ const QUIET = [
   'JSON.stringify({ tokenId: auth.tokenId, secretId: row.secretId })',
   'JSON.stringify({ tokenId: auth.tokenId, via: "pat" })',
   'JSON.stringify({ tokenId: auth.tokenId })',
+  'JSON.stringify({ tokenId: auth.tokenId ?? null })',
+  // Merjax PR 9870 src/routes/hooks.ts:1099 (the real line; a helper call, not an object literal).
+  // `payload.details` carries no credential word and is judged on its own text; only a
+  // credential-named argument keeps the call loud (see the FIRE rows).
+  'JSON.stringify(patGateRunDetails(payload.details, auth.tokenId ?? null))',
+  'JSON.stringify({ tokenId: auth?.tokenId ?? null, via: "pat" })',
+  'JSON.stringify({ tokenId: auth.tokenId || undefined })',
   'JSON.stringify({ token_id: row.id })',
   'JSON.stringify({ apiTokenId: auth.apiTokenId, repo })',
   'JSON.stringify({ refreshTokenId: rt.id })',
@@ -72,13 +87,17 @@ const QUIET = [
   'JSON.stringify({ ok: true, credentials: { token_id: row.id } })',
 ];
 
-function fires(snippet) {
+async function fires(snippet) {
   const root = makeTempDir('gt-di-rowid-');
-  fs.mkdirSync(path.join(root, 'src'), { recursive: true });
-  fs.writeFileSync(path.join(root, 'src', 'runs.ts'), `export const d = { details: ${snippet} };\n`);
-  const result = { checks: [], addCheck(name, passed, d = {}) { this.checks.push({ name, passed, ...d }); } };
-  return new DataIntegrity().run(result, { projectRoot: root })
-    .then(() => result.checks.some((c) => !c.passed && c.name.startsWith('data:pii:Sensitive data serialized')));
+  try {
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'src', 'runs.ts'), `export const d = { details: ${snippet} };\n`);
+    const result = { checks: [], addCheck(name, passed, d = {}) { this.checks.push({ name, passed, ...d }); } };
+    await new DataIntegrity().run(result, { projectRoot: root });
+    return result.checks.some((c) => !c.passed && c.name.startsWith('data:pii:Sensitive data serialized'));
+  } finally {
+    removeTempDir(root);
+  }
 }
 
 describe('data-integrity: credential row id vs credential', () => {

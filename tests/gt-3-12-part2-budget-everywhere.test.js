@@ -218,14 +218,21 @@ describe('GT-3.12 part 2 — the playground (stream and non-streaming)', () => {
     assert.equal(full.verdict.score, 100);
   });
 
-  it('the /playground page shows the notice and no grade for a cut run, and drops the "rest are not in the free suite" line that would be false for it', () => {
+  it('the /playground page wires the cut notice and the no-grade ring from the component that decides them (rendered in tests/playground-result-verdict.test.js)', () => {
     const page = read('website/app/playground/page.tsx');
-    assert.match(page, /const resultCut = result && result\.partial && \(result\.partial\.status === "PARTIAL" \|\| result\.partial\.status === "NOT_CHECKED"\) \? result\.partial : null;/);
-    assert.match(page, /\{resultCut && \(\s+<div role="status" data-engine-verdict="cut"[\s\S]*?\{resultCut\.sentence && <p className="text-xs text-muted">\{resultCut\.sentence\}<\/p>\}/);
-    assert.match(page, /\{result\.totalModules && !resultCut \? \(/);
+    const comp = read('website/app/playground/_components/ResultVerdict.tsx');
+    // The page derives both decisions from the one component, never inline.
+    assert.match(page, /const resultCut = result \? cutOf\(result\.partial\) : null;/);
+    assert.match(page, /<VerdictNotices notEngine=\{resultNotEngine\} engineNote=\{result\.engineNote\} cut=\{resultCut\} \/>/);
+    assert.match(page, /<GradeRing\s+grade=\{result\.grade\}\s+score=\{result\.healthScore\}/);
+    // The component keeps the cut statuses and the sentence line.
+    assert.match(comp, /partial\.status === "PARTIAL" \|\| partial\.status === "NOT_CHECKED"/);
+    assert.match(comp, /\{cut\.sentence && <p className="text-xs text-muted">\{cut\.sentence\}<\/p>\}/);
+    // The "N of M modules ran. The rest are not in the free suite" line is the component's, dropped for a cut run (rendered in the verdict test).
+    assert.match(page, /<ModulesRanNote ran=\{result\.freeModules \?\? result\.modules\.length\} total=\{result\.totalModules\} cut=\{resultCut\} suiteLabel=\{FREE_SUITE_LABEL\} \/>/);
+    // CONTROL: the line a full run shows is still there.
+    assert.match(comp, /modules ran\. The rest are not in the \{suiteLabel\}\./);
     assert.match(page, /if \(completed\.partial\?\.sentence\) addLine\("info", completed\.partial\.sentence\);/);
-    // CONTROL: the line a full run shows is still there, and a result with no `partial` is never claimed cut.
-    assert.match(page, /modules ran\. The rest are not in the \{FREE_SUITE_LABEL\}\./);
   });
 });
 
@@ -288,7 +295,7 @@ describe('GT-3.12 part 2 — the paid checkout job (runScanJob) keeps the cut', 
   });
 
   it('the stored summary names the cut; a full run keeps "N modules, M issues"', () => {
-    assert.match(exec, /const summaryText = result\.error \|\| `\$\{result\.totalModules\} modules, \$\{result\.totalIssues\} issues\$\{cutSentence \? ` — \$\{cutSentence\}` : ""\}`;/);
+    assert.match(exec, /const summaryText = result\.error \? customerReason\(result\.error, undefined, "failed"\) : `\$\{result\.totalModules\} modules, \$\{result\.totalIssues\} issues\$\{cutSentence \? ` — \$\{cutSentence\}` : ""\}`;/);
     assert.equal(gv.partialSentence(FULL), null, 'no suffix for a full run');
     assert.ok(gv.partialSentence(CUT).length > 0);
   });
@@ -306,13 +313,37 @@ const { loadTsRoute } = require('./helpers/load-ts-route');
 installTsRequire();
 const realDispatch = require('../website/app/lib/scan-engine-dispatch.ts');
 
+// 'cut'   = the engine stopped starting modules AFTER the first one ran: the CUT fixture, which is what the
+//           engine returns for such a run (deterministic: a real mid-run cut would depend on module timing).
+// 'empty' = the real dispatcher and engine with the deadline already past: no module ran at all.
+// 'full'  = the real dispatcher and engine with time to spare.
+// What the engine returns when the budget ran out after the first hosted quick module: that one ran, every other
+// hosted module is deferred (the free routes must not call those "locked": they were never reached, not paid).
+function cutAfterFirst() {
+  const [first, ...rest] = realDispatch.hostedModulesForTier('quick') || [];
+  return {
+    ...CUT,
+    modules: [MOD(first)],
+    findings: [],
+    duration: 12,
+    engine: 'cli',
+    engineMeta: {
+      ...CUT.engineMeta,
+      deferred: rest.map((module) => ({ module, reason: 'budget 12s exhausted' })),
+      budget: { seconds: 12, intended: rest.length + 1, ran: 1, deferredCount: rest.length },
+    },
+  };
+}
+
 function dispatchDouble(mode) {
   return {
     hostedModulesForTier: realDispatch.hostedModulesForTier,
-    runEngineForTier: (input) => realDispatch.runEngineForTier({
-      ...input,
-      deadlineMs: mode === 'cut' ? Date.now() - 1 : Date.now() + 120_000,
-    }),
+    runEngineForTier: mode === 'cut'
+      ? async () => cutAfterFirst()
+      : (input) => realDispatch.runEngineForTier({
+        ...input,
+        deadlineMs: mode === 'empty' ? Date.now() - 1 : Date.now() + 120_000,
+      }),
   };
 }
 
@@ -341,16 +372,38 @@ describe('GT-3.12 part 2 — the real /api/scan/preview handler, engine cut vs f
     '@/app/lib/scan-engine-dispatch': dispatchDouble(mode),
   }).POST;
 
-  it('cut: not_checked, the engine sentence in partial and in the next step, no findings that read as a pass', async () => {
+  it('cut after one module: partial, the engine sentence in partial and in the next step, no findings that read as a pass', async () => {
     const res = await post('cut')(freeRequest('198.51.100.51', { repoUrl: 'https://github.com/o/r' }));
     const body = await res.json();
     assert.equal(body.ok, true);
-    assert.equal(body.checked, 'not_checked');
-    assert.equal(body.partial.status, 'NOT_CHECKED');
-    assert.match(body.partial.sentence, /Not checked/);
+    assert.equal(body.checked, 'partial');
+    assert.equal(body.partial.status, 'PARTIAL');
+    assert.match(body.partial.sentence, /Partial/);
     assert.ok(body.nextStep.message.startsWith(body.partial.sentence), 'the next step leads with the one sentence');
-    assert.deepEqual(body.modulesRun, []);
+    assert.deepEqual(body.modulesRun, [cutAfterFirst().modules[0].name]);
     assert.equal(body.total, 0);
+  });
+
+  it('the page prints the busy sentence for the 503 not_checked body (api-error.js carries the same words as scan-error.js)', () => {
+    const { customerApiError } = require('../website/app/lib/api-error');
+    const busy = require('../website/app/lib/scan-error').scanErrorView('busy').sentence;
+    assert.equal(customerApiError({ ok: false, code: 'not_checked', reason: 'busy' }, 'Preview scan failed'), busy);
+    // CONTROL: an unknown code still prints the page's own fallback.
+    assert.equal(customerApiError({ code: 'nope' }, 'Preview scan failed'), 'Preview scan failed');
+  });
+
+  it('empty: a run that scanned nothing is a 503 not_checked with the one busy sentence, never a 200 with no findings', async () => {
+    // free-suite.js emptyRunReasonOf: zero modules is not a result.
+    const res = await post('empty')(freeRequest('198.51.100.53', { repoUrl: 'https://github.com/o/r' }));
+    const body = await res.json();
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.get('Retry-After'), '30');
+    assert.equal(body.ok, false);
+    assert.equal(body.code, 'not_checked');
+    assert.equal(body.reason, 'busy');
+    assert.equal(body.checked, 'not_checked');
+    assert.ok(body.message.startsWith(require('../website/app/lib/scan-error').scanErrorView('busy').sentence), 'the sentence is the one definition');
+    assert.equal(body.findings, undefined, 'no findings list that could read as a pass');
   });
 
   it('CONTROL full: checked "full", partial null, the next step is the unchanged one', async () => {
@@ -376,11 +429,11 @@ describe('GT-3.12 part 2 — the real /api/playground/scan/stream handler, engin
     return { events, complete: (events.find((e) => e.event === 'complete') || {}).data };
   };
 
-  it('cut: no grade, no score, the sentence as the summary, partial + not_checked, and no module is "locked" for being unreached', async () => {
+  it('cut after one module: no grade, no score, the sentence as the summary, partial, and no module is "locked" for being unreached', async () => {
     const { events, complete } = await run('cut', '198.51.100.61');
     assert.ok(complete, JSON.stringify(events.filter((e) => e.event === 'error')));
-    assert.equal(complete.checked, 'not_checked');
-    assert.equal(complete.partial.status, 'NOT_CHECKED');
+    assert.equal(complete.checked, 'partial');
+    assert.equal(complete.partial.status, 'PARTIAL');
     assert.equal(complete.grade, '—');
     assert.equal(complete.healthScore, null);
     assert.ok(complete.gradeSummary.startsWith(complete.partial.sentence));
@@ -388,6 +441,15 @@ describe('GT-3.12 part 2 — the real /api/playground/scan/stream handler, engin
     const locked = events.filter((e) => e.event === 'module:locked').map((e) => e.data.name);
     for (const name of deferred) assert.ok(!locked.includes(name), `${name} was never reached, not paid`);
     assert.ok(locked.length > 0, 'control: modules outside the free suite are still locked');
+  });
+
+  it('empty: a run that scanned nothing is an error event with the busy sentence, no complete event, no grade', async () => {
+    const { events, complete } = await run('empty', '198.51.100.63');
+    assert.equal(complete, undefined, 'a run that scanned nothing is never a complete event');
+    const err = events.find((e) => e.event === 'error');
+    assert.ok(err, 'an error event is sent');
+    assert.equal(err.data.code, 'busy');
+    assert.equal(err.data.error, require('../website/app/lib/scan-error').scanErrorView('busy').sentence);
   });
 
   it('CONTROL full: graded, partial null, checked "full"', async () => {
@@ -555,7 +617,7 @@ describe('GT-3.12 part 2 — the paid scan DB branch of /api/scan/status (real h
 
   it('CONTROL: a pending row is not cut, and a failed row is not read as one', async () => {
     const pending = await get({ ...rowFor(PAID_CUT), status: 'pending', results: null, score: null });
-    assert.equal(pending.status, 'scanning');
+    assert.equal(pending.status, 'queued'); // a pending row is queued (not "scanning": nothing says a worker has it)
     assert.equal(pending.partial, undefined);
     const failed = await get({ ...rowFor(PAID_CUT), status: 'failed' });
     assert.equal(failed.status, 'failed');
@@ -591,9 +653,10 @@ describe('GT-3.12 part 2 — the paid scan DB branch of /api/scan/status (real h
     const page = read('website/app/scan/status/page.tsx') + read('website/app/scan/status/ScanStatusPanels.tsx'); // the page and the panels it renders
     assert.match(page, /const notRun = cut \? \(scanResult\?\.engineMeta\?\.deferred \?\? \[\]\)\.map\(\(d\) => d\.module\) : \[\];/);
     assert.match(page, /Did not run: \{notRun\.slice\(0, NOT_RUN_LISTED\)\.join\(", "\)\}/);
-    assert.match(page, /Rerun the scan, or contact\{" "\}\s*<a className="underline" href=\{`mailto:\$\{SUPPORT_EMAIL\}`\}>/);
+    assert.match(page, /Rerun the scan, or contact\{" "\}\s*<a href=\{`mailto:\$\{SUPPORT_EMAIL\}`\}>/);
     assert.doesNotMatch(page, /for a refund/, 'no refund promise on the page: refunds are the owner\'s, at the discretion the refund policy states');
-    assert.match(page, /\? \(cut \? \(cut\.status === "NOT_CHECKED" \? "Not Checked" : "Partial Scan"\) : "All Clear"\)/, 'All Clear only without a cut');
+    assert.match(page, /headlineOf\(\{ totalIssues: scanResult\?\.totalIssues, clean, cut, ran:/, 'All Clear only without a cut'); // the headline is scan-state headlineOf over isClean (tests/scan-status-honest-states.test.js holds its truth table)
+    assert.match(read('website/app/scan/status/scan-state.ts'), /if \(a\.cut\) return a\.cut\.status === "NOT_CHECKED" \? "Not Checked" : "Partial Scan";/, 'All Clear only without a cut');
     assert.doesNotMatch(page, /support@gatetest|Claude|Anthropic/, 'no address literal and no vendor name');
   });
 });

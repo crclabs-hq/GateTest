@@ -285,10 +285,11 @@ describe('escalation against the git host', () => {
     const none = await esc.escalate({ decision: esc.escalationDecision({ ...event, rating: 'up' }), event, rowId: '1', token: TOKEN, fetchImpl: makeFakeGithub(() => ({ status: 201, data: {} })).fetchImpl });
     assert.deepStrictEqual(none, { escalated: false, reason: 'rating is not down' });
     const forbidden = await esc.escalate({ decision: esc.escalationDecision(event), event, rowId: '1', token: TOKEN, fetchImpl: makeFakeGithub(() => ({ status: 403, data: {} })).fetchImpl });
-    assert.deepStrictEqual(forbidden, { escalated: false, reason: 'git host returned 403' });
+    assert.deepStrictEqual(forbidden, { escalated: false, credentialRefused: true, reason: 'git host refused the credential (403)' });
     const down = await esc.escalate({ decision: esc.escalationDecision(event), event, rowId: '1', token: TOKEN, fetchImpl: async () => { throw new Error('ECONNRESET'); } });
     assert.strictEqual(down.escalated, false);
-    assert.match(down.reason, /ECONNRESET/);
+    assert.equal(down.reason, "git host request failed");
+    assert.doesNotMatch(down.reason, /ECONNRESET/);
   });
 
   it('isIssueOpen is true only for an open issue', async () => {
@@ -390,7 +391,7 @@ describe('POST /api/feedback — route shape', () => {
   });
 
   it('escalates with the server-side git host credential and never fails the request over it', () => {
-    assert.match(src, /resolveGithubToken\(FEEDBACK_REPO\.owner, FEEDBACK_REPO\.repo\)/);
+    assert.match(src, /githubCallbackToken\(FEEDBACK_REPO\.owner, FEEDBACK_REPO\.repo\)/);
     assert.match(src, /stored:\s*true/);
     assert.match(src, /escalated:\s*false/);
     assert.match(src, /no git host credential configured/);

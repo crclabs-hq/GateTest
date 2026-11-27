@@ -22,6 +22,7 @@
 'use strict';
 
 const { siteUrl } = require('./site-url');
+const { loggedFailure } = require('./api-error');
 
 const GITHUB_API = 'https://api.github.com';
 const USER_AGENT = 'GateTest/1.0';
@@ -124,12 +125,13 @@ async function escalate({ decision, event, rowId, token, fetchImpl }) {
     const res = await doFetch(url, {
       method: 'POST', signal: fetchTimeoutSignal(), headers: ghHeaders(token), body: JSON.stringify(payload),
     });
+    if (res.status === 401 || res.status === 403) return { escalated: false, credentialRefused: true, reason: `git host refused the credential (${res.status})` };
     if (res.status !== 201) return { escalated: false, reason: `git host returned ${res.status}` };
     const data = await res.json();
     const issueNumber = decision.kind === 'comment' ? decision.issueNumber : Number(data && data.number);
     return { escalated: true, kind: decision.kind, issueNumber, ref: (data && data.html_url) || null };
   } catch (err) {
-    return { escalated: false, reason: `git host request failed: ${err && err.message ? err.message : err}` };
+    return { escalated: false, reason: loggedFailure('feedback-escalation', err, 'git host request failed') };
   }
 }
 

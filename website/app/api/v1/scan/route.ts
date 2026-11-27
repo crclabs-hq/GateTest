@@ -25,6 +25,8 @@ import {
 import { runScan, runScanDirect } from "@/app/lib/scan-executor";
 import { notifyScanComplete } from "@/app/lib/slack-notifier";
 import { siteUrl } from "@/app/lib/site-url";
+import { customerReason } from "@/app/lib/not-checked-copy";
+import { customerModules } from "@/app/lib/customer-scan-payload";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { withPaidRun } = require("@/app/lib/server-spend-guard") as {
@@ -34,6 +36,15 @@ const { withPaidRun } = require("@/app/lib/server-spend-guard") as {
 const { partialSummaryOf, checkedOf } = require("@/app/lib/gate-verdict") as {
   partialSummaryOf: (r: unknown) => Record<string, unknown> | null;
   checkedOf: (r: unknown) => "full" | "partial" | "not_checked";
+};
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
+  parseHostedRepoUrl: (raw: unknown) => { host: string; owner: string; repo: string } | null;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { withoutServerCredential } = require("@/app/lib/host-credential") as {
+  withoutServerCredential: <T>(host: string, supplied: string, fn: () => Promise<T>) => Promise<T>;
 };
 
 const ALLOWED_TIERS =new Set(["quick", "full", "smart"]);
@@ -83,7 +94,8 @@ export async function POST(req: NextRequest) {
     await recordApiCall({ apiKeyId: key.id, statusCode: 400, durationMs: Date.now() - started });
     return problem(400, "Provide either repo_url (GitHub) or files[] (direct upload)");
   }
-  if (repoUrl && !isDirectMode && !/github\.com\/[^/]+\/[^/?#]+/.test(repoUrl)) {
+  const parsedRepo = repoUrl && !isDirectMode ? parseHostedRepoUrl(repoUrl) : null;
+  if (repoUrl && !isDirectMode && (!parsedRepo || parsedRepo.host !== "github")) {
     await recordApiCall({ apiKeyId: key.id, repoUrl, statusCode: 400, durationMs: Date.now() - started });
     return problem(400, "repo_url must be a github.com URL");
   }
@@ -173,7 +185,9 @@ export async function POST(req: NextRequest) {
       if (isDirectMode) {
         result = await runScanDirect(directFiles, tier, project || undefined);
       } else {
-        result = await runScan(repoUrl, tier);
+        await withoutServerCredential("github", "", async () => {
+          result = await runScan(repoUrl, tier);
+        });
       }
     });
   } catch (err) {
@@ -198,13 +212,13 @@ export async function POST(req: NextRequest) {
     status: result.error ? "failed" : "complete",
     ...(isDirectMode ? { project: project || "direct-upload", mode: "direct" } : { repo_url: repoUrl }),
     tier,
-    modules: result.modules,
+    modules: customerModules(result.modules),
     totalModules: result.modules.length,
     completedModules: result.modules.length,
     totalIssues: result.totalIssues,
     duration: result.duration,
     authSource: result.authSource,
-    error: result.error,
+    error: result.error ? customerReason(result.error, undefined, "failed") : undefined,
     // The budget cut, with its one sentence (null for a full run) — so the
     // Slack notification below, and any API caller, can say "partial", never
     // "clean" (GT-F.15; the same field GET /api/v1/scans/:id returns).

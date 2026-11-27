@@ -16,11 +16,16 @@ import https from "https";
 import { getDb } from "./db";
 import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound, isGitHostReadError, withoutServerCredential } from "./gluecron-client";
 import { type RepoFile, TIERS } from "./scan-modules";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { ENGINE_REASONS } = require("./scan-memory-budget") as { ENGINE_REASONS: Record<string, { terminal: boolean; text: string }> };
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
-import { changedLines, lineInChange } from "./changed-lines";
+import { changedLines, lineInChange, renameSources } from "./changed-lines";
 import { planDiffScope } from "./diff-scope";
-import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
+import { HOSTED_SCAN_BUDGET_MS, HOSTED_LOAD_ALLOWANCE_MS } from "./scan-queue-store";
+import { hostedEngineBudget } from "./hosted-budget";
 import { readBlob } from "./gluecron-client";
+import { customerFailure, customerReason } from "./not-checked-copy";
+import { loggedFailure } from "./api-error";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("./repo-url") as {
   parseHostedRepoUrl: (raw: unknown) => { host: "github" | "gluecron"; owner: string; repo: string } | null;
@@ -135,6 +140,23 @@ function unreadByReason(unread: string[], reasons: Map<string, string>, beyondCa
   for (const p of unread) { const r = reasons.get(p) ?? "file-cap"; out[r] = (out[r] ?? 0) + 1; }
   if (beyondCap.length > 0) out["file-cap"] = (out["file-cap"] ?? 0) + beyondCap.length;
   return out;
+}
+
+/**
+ * A capped tree's changed set, from the change's own path list as the host gave it (KI 178). The
+ * digest compare cannot answer when the head read was cut at the wide cap; the host's list can: a listed
+ * path that is in the head tree must have been read (else it is named as not read, never narrowed past),
+ * and one absent from the head tree was deleted. Unread unchanged files do not matter: they stay "not read".
+ */
+export function changedSetFromHostList(hostPaths: readonly string[], headTree: readonly string[], readPaths: readonly string[]): { read: string[]; unread: string[]; deleted: string[] } {
+  const inTree = new Set(headTree), wasRead = new Set(readPaths);
+  const read: string[] = [], unread: string[] = [], deleted: string[] = [];
+  for (const p of new Set(hostPaths)) {
+    if (!inTree.has(p)) deleted.push(p);
+    else if (wasRead.has(p)) read.push(p);
+    else unread.push(p);
+  }
+  return { read: read.sort(), unread: unread.sort(), deleted: deleted.sort() };
 }
 
 interface ScanModuleResult {
@@ -257,6 +279,9 @@ function scopedEngineFailure(requested: string[] | undefined, engineMeta?: Recor
 }
 
 function emptyResult(startTime: number, error: string, authSource?: string | null): ScanResult {
+  // `error` here is the composed internal text (typed git-host messages plus sometimes a library's detail). Every
+  // customer-visible reader routes it: the stored summary below, the dashboard and /api/scan/status
+  // (customerScanSummary), the PR comment and commit status (customerReason), the public API bodies.
   return {
     status: "failed",
     modules: [],
@@ -268,6 +293,20 @@ function emptyResult(startTime: number, error: string, authSource?: string | nul
     authSource: authSource ?? null,
     error,
   };
+}
+
+/**
+ * The hosted engine did not finish (scan-engine-dispatch.ts engineNotChecked): not checked, said so with the authored
+ * reason, never a pass and never a finding. A reason retrying cannot change (out of memory, result too large, time
+ * budget, box memory budget) is marked notChecked, which the queue treats as terminal; a transient one (the child
+ * could not start, crashed) keeps its reason on a failed result so the queue's normal attempts retry it.
+ */
+function engineNotCheckedResult(startTime: number, engineMeta: Record<string, unknown> | undefined, authSource?: string | null): ScanResult | null {
+  if (!engineMeta || typeof engineMeta.engineReason !== "string") return null;
+  const reason = engineMeta.engineReason;
+  const result: ScanResult = { ...emptyResult(startTime, String(engineMeta.error), authSource), notCheckedReason: reason, engineMeta };
+  if (ENGINE_REASONS[reason]?.terminal) result.notChecked = true;
+  return result;
 }
 
 /**
@@ -297,6 +336,8 @@ export async function runScanDirect(
     fileContents: capped,
     deadlineMs: startTime + ENGINE_TIME_BUDGET_MS,
   });
+  const engineStopped = engineNotCheckedResult(startTime, engineMeta, "direct");
+  if (engineStopped) return engineStopped;
 
   return {
     status: "complete",
@@ -394,6 +435,8 @@ async function runGitlabScan(
     coverage: { truncated: loaded.truncated },
     ...(scopedModules ? { modules: scopedModules } : {}),
   });
+  const engineStopped = engineNotCheckedResult(startTime, engineMeta, "gitlab");
+  if (engineStopped) return engineStopped;
   const scopedFailure = scopedEngineFailure(scopedModules, engineMeta);
   if (scopedFailure) return { ...emptyResult(startTime, scopedFailure, "gitlab"), engineMeta };
 
@@ -426,7 +469,7 @@ async function runGitlabScan(
 export async function runScan(
   repoUrl: string,
   tier: string,
-  opts: { ref?: string; branchRef?: string; baseRef?: string; diffScope?: { eligible: boolean; decidedBy?: string }; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; credential?: { token: string | null; source: string; error?: string } } = {}
+  opts: { ref?: string; branchRef?: string; baseRef?: string; changedPaths?: string[]; diffScope?: { eligible: boolean; decidedBy?: string }; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; publicMerjax?: boolean; credential?: { token: string | null; source: string; error?: string } } = {}
 ): Promise<ScanResult> {
   const startTime = Date.now();
   // Scan the commit that was pushed, not whatever HEAD is by the time the
@@ -451,15 +494,15 @@ export async function runScan(
   // definition); anything it does not recognise is invalid, never a guess.
   const parsedRepo = parseHostedRepoUrl(repoUrl);
   if (!parsedRepo) {
-    return emptyResult(startTime, "Invalid repository URL (expected github.com/<owner>/<repo> or merjax.com/<owner>/<repo>)");
+    return emptyResult(startTime, "Invalid repository URL (expected merjax.com/<owner>/<repo> or github.com/<owner>/<repo>)");
   }
   const { owner, repo, host } = parsedRepo;
 
   // The host is a fact of the job: the URL carries it (scan-worker builds it from
   // the queue row's host, scan-history-store repoUrlFor). A Gluecron-hosted job
   // never touches a GitHub host, and a GitHub-hosted one never touches Gluecron.
-  // A caller that supplies a credential (the paid-scan job: App installation or anonymous) never
-  // reaches the server's own token; the worker and the other callers keep resolveRepoAuth.
+  // A caller that supplies a credential (or runs inside withoutServerCredential)
+  // never reaches the server's own token or GitHub App installation.
   const auth = opts.credential ?? await resolveRepoAuth(owner, repo, { host });
   if (!opts.credential && host === "gluecron" && !auth.token) {
     const refused = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error || "Merjax could not be read"}`, auth.source);
@@ -472,7 +515,8 @@ export async function runScan(
   const token = auth.token || "";
   const normalisedTier = KNOWN_TIERS.has(tier) ? tier : "quick";
   const engineTier = CLI_ENGINE_TIERS.has(normalisedTier);
-  const deadlineMs = startTime + ENGINE_TIME_BUDGET_MS;
+  // The archive and workspace load has its own allowance; the engine budget starts when the engine starts (hosted-budget.js).
+  const loadDeadlineMs = startTime + HOSTED_LOAD_ALLOWANCE_MS;
 
   // Whole repo in one archive read (credentialed → anonymous → per-blob API).
   // The 50-file sample this used to take meant a paid Full scan of a
@@ -482,9 +526,11 @@ export async function runScan(
     const load = () => loadRepoFiles(owner, repo, ref, token, {
       maxFiles: engineTier ? (baseRef ? WIDE_MAX_FILES : ENGINE_MAX_FILES) : QUICK_MAX_FILES,
       prioritize: prioritizeManifest,
-      deadlineMs,
+      deadlineMs: loadDeadlineMs,
       host,
       branchRef: opts.branchRef,
+      // The free scan has just proved this Merjax repository public (gatePublicMerjaxRepo): read its archive with no credential.
+      ...(opts.publicMerjax === true && host === "gluecron" ? { anonymousPublic: true } : {}),  // retired-ok: compatibility identifier
       withDigests: engineTier && !!baseRef,
     });
     // A caller that supplied a credential (even the anonymous one) reads with NO server credential,
@@ -551,19 +597,22 @@ export async function runScan(
   // past the stuck-row threshold).
   const headUnread = loaded.readCoverage ? loaded.readCoverage.unread : 0;
   const headCount = fileContents.length;
+  const headEndMissing = Boolean((loaded as { endMissing?: boolean }).endMissing);
   const headCutAtWideCap = loaded.truncated === true;
-  if (baseRef && engineTier && headUnread === 0 && Date.now() < deadlineMs) {
+  let baseEndMissing = false;
+  if (baseRef && engineTier && headUnread === 0 && Date.now() < loadDeadlineMs) {
     try {
       const loadBase = () => loadRepoFiles(owner, repo, baseRef, token, {
         maxFiles: WIDE_MAX_FILES,
         prioritize: prioritizeManifest,
-        deadlineMs,
+        deadlineMs: loadDeadlineMs,
         host,
         withDigests: true,
       });
       // The base commit is read under the same rule as the head: a caller-supplied
       // credential means NO server credential on any rung.
       let baseLoaded: Awaited<ReturnType<typeof loadRepoFiles>> | null = await (opts.credential ? withoutServerCredential(host, token, loadBase) : loadBase());
+      baseEndMissing = Boolean((baseLoaded as { endMissing?: boolean }).endMissing);
       // A base tree that could not be read in full would make every unread file
       // look "new in this change"; unattributed is the honest answer.
       if (baseLoaded.readCoverage && baseLoaded.readCoverage.unread > 0) {
@@ -579,14 +628,16 @@ export async function runScan(
       // The archive reader's retention budget (file count, retained bytes) can drop the text of a file whose
       // digest it still holds. A changed path with no text on a side is fetched by a targeted re-read of
       // just those paths, so a large repository's late-sorting changed file is read, not "not read".
-      if (byDigest && headD && baseD && headContentOf && baseContentOf && Date.now() < deadlineMs) {
+      if (byDigest && headD && baseD && headContentOf && baseContentOf && Date.now() < loadDeadlineMs) {
         const want = missingChangedText(headD, baseD, headContentOf, baseContentOf, fileContents, ENGINE_MAX_FILES);
         if (want.head.size > 0 || want.base.size > 0) {
           const reread = async (r: string, paths: ReadonlySet<string>) => {
             if (paths.size === 0) return new Map<string, string>();
-            const run = () => loadRepoFiles(owner, repo, r, token, { maxFiles: paths.size, deadlineMs, host, branchRef: opts.branchRef, onlyPaths: paths, withDigests: true });
+            const run = () => loadRepoFiles(owner, repo, r, token, { maxFiles: paths.size, deadlineMs: loadDeadlineMs, host, branchRef: opts.branchRef, onlyPaths: paths, withDigests: true });
             const got = await (opts.credential ? withoutServerCredential(host, token, run) : run());
-            return new Map(got.fileContents.map((f) => [f.path, f.content] as [string, string]));
+            const text = new Map(got.fileContents.map((f) => [f.path, f.content] as [string, string]));
+            if (got.dispose) got.dispose(); // the few re-read files are in hand: the on-disk copy is not needed
+            return text;
           };
           try {
             const [h, b] = await Promise.all([reread(ref, want.head), reread(baseRef, want.base)]);
@@ -625,7 +676,7 @@ export async function runScan(
         if (oversizeCandidates.length > 0) {
           const baseHost = baseRef as string;
           const got = await readOversizeChanged(oversizeCandidates, async (p, side) => {
-            if (Date.now() >= deadlineMs) return { state: "unreadable", content: "" };
+            if (Date.now() >= loadDeadlineMs) return { state: "unreadable", content: "" };
             return readBlob(owner, repo, p, side === "head" ? ref : baseHost, token, { host, maxBytes: OVERSIZE_READ_MAX_RESPONSE_BYTES });
           });
           for (const [p, v] of got.read) {
@@ -645,14 +696,28 @@ export async function runScan(
         loaded.contentOf = undefined;
         loaded.digests = undefined;
       } else {
-        const headByPath = new Map(fileContents.map((f) => [f.path, f.content]));
+        // Compared one file at a time: a file's text may live on disk (snapshot-spool.js), so no map of every head text.
+        const headByPath = new Map(fileContents.map((f) => [f.path, f]));
         for (const f of baseLoaded.fileContents) {
-          if (headByPath.get(f.path) === f.content) sameAsHead.add(f.path);
-          else baseByPath.set(f.path, f.content);
+          const text = f.content;
+          if (headByPath.get(f.path)?.content === text) sameAsHead.add(f.path);
+          else baseByPath.set(f.path, text);
         }
       }
       const headPaths = new Set(files);
       deletedFiles = baseLoaded.paths.filter((p: string) => !headPaths.has(p));
+      // A path new at the head may be a git rename (-M50%) of one the change removed: its old lines are the
+      // rename source's, not new in this change (changed-lines.js `renameSources`, the one definition).
+      const newPaths = readable.filter((f) => !baseByPath.has(f.path) && !sameAsHead.has(f.path));
+      if (newPaths.length > 0 && deletedFiles.length > 0) {
+        const removedTexts: Array<{ path: string; content: string }> = [];
+        const bl = baseLoaded;
+        const baseText = byDigest && baseContentOf ? baseContentOf : (p: string) => bl.fileContents.find((f) => f.path === p)?.content;
+        for (const p of deletedFiles) { const t = baseText(p); if (typeof t === "string") removedTexts.push({ path: p, content: t }); }
+        for (const [p, t] of renameSources(newPaths, removedTexts)) baseByPath.set(p, t);
+      }
+      // Every base text that matters is in `baseByPath` now; the base snapshot's on-disk copy goes with it.
+      if (baseLoaded.dispose) baseLoaded.dispose();
       baseLoaded = null;
       const changedAll = new Map<string, ReturnType<typeof changedLines>>();
       for (const f of readable) {
@@ -674,7 +739,7 @@ export async function runScan(
       // answer for the null case needs the change's path list from the git host (KI 178).
       // With digests on both sides the changed set is complete, so the count is exact and a cut head read
       // no longer makes the answer unknown.
-      const setComplete = byDigest || !headCutAtWideCap;
+      const setComplete = byDigest || (!headCutAtWideCap && !headEndMissing && !baseEndMissing);
       if (baseUnreadPaths.length > 0) baseUnread = { count: baseUnreadPaths.length, paths: [...baseUnreadPaths].sort().slice(0, 20) };
       const unreadCount = capped.changedBeyondCap + unreadableChanged.length;
       if (unreadCount > 0) changedAllRead = false;
@@ -711,6 +776,20 @@ export async function runScan(
     loaded.truncated = true;
     loaded.warning = loaded.warning || `Repository has more text files than the ${ENGINE_MAX_FILES}-file scan cap — analysed the first ${ENGINE_MAX_FILES}; findings in the remainder are not reported.`;
   }
+  // A capped tree whose digests could not answer: the host's own path list for the change can. Every listed path
+  // that is in the head tree must have been read; one that was not is named and the plan falls back (never narrowed).
+  if (engineTier && changedAllRead === null && !headEndMissing && changedFiles && Array.isArray(opts.changedPaths) && opts.changedPaths.length > 0) {
+    const hostSet = changedSetFromHostList(opts.changedPaths, files, fileContents.map((f) => f.path));
+    if (hostSet.unread.length > 0) {
+      changedAllRead = false;
+      changedUnread = { count: hostSet.unread.length, paths: hostSet.unread.slice(0, 20), byReason: { "file-cap": hostSet.unread.length } };
+    } else {
+      changedAllRead = true;
+      const text = new Map(fileContents.map((f) => [f.path, f] as const));
+      for (const p of hostSet.read) if (!changedFiles.has(p)) changedFiles.set(p, changedLines(undefined, (text.get(p) as { content: string }).content));
+      for (const p of hostSet.deleted) if (!deletedFiles.includes(p)) deletedFiles.push(p);
+    }
+  }
   const attribute = (f: RankedFinding) => {
     if (!changedFiles) return f;
     const lines = f.file ? changedFiles.get(f.file) : undefined;
@@ -731,6 +810,8 @@ export async function runScan(
     // A capped tree is diff-scoped only when the changed set is exact and every changed file was read.
     changedSetComplete: headUnread === 0 && changedAllRead === true,
   });
+  // The engine's budget starts now, not at the scan's start: the load above had its own allowance.
+  const budgetPlan = hostedEngineBudget({ startTime, now: Date.now(), engineBudgetMs: ENGINE_TIME_BUDGET_MS, loadAllowanceMs: HOSTED_LOAD_ALLOWANCE_MS });
   const { modules, totalIssues, engineUsed, findings, findingSummary, rootCause, engineMeta } = await runEngineForTier({
     tier: normalisedTier,
     owner,
@@ -738,23 +819,57 @@ export async function runScan(
     files,
     fileContents,
     token,
-    deadlineMs,
+    deadlineMs: budgetPlan.engineDeadlineMs,
     coverage: { truncated: loaded.truncated },
     trust: opts.trust,
     ...(opts.licensedModules ? { licensedModules: opts.licensedModules } : {}),
     ...(opts.modules ? { modules: opts.modules } : {}),
-    ...(diffPlan.scope === "diff" ? { diffScope: { base: diffPlan.base, changed: diffPlan.changed, ...(diffPlan.treeCapped ? { treeCapped: true, filesInTree: files.length } : {}) } } : {}),
+    ...(diffPlan.scope === "diff" ? { diffScope: { base: diffPlan.base, changed: diffPlan.changed, ...(diffPlan.oversized ? { oversized: true } : {}), ...(diffPlan.deleted ? { deleted: diffPlan.deleted } : {}), ...(diffPlan.deletedNotLookedFor ? { deletedNotLookedFor: diffPlan.deletedNotLookedFor } : {}), ...(diffPlan.treeCapped ? { treeCapped: true, filesInTree: files.length } : {}) } } : {}),
   });
   // An eligible row that ran in full says why, on the result (engineMeta is absent only on the in-memory fallback).
   if (opts.diffScope?.eligible === true && diffPlan.scope === "full" && engineMeta) engineMeta.diffScopeFallback = diffPlan.reason;
+  // What the next diagnosis needs without a database read: the plan, the load time, the engine's budget, each module's time.
+  if (engineMeta) {
+    engineMeta.loadMs = budgetPlan.loadMs;
+    engineMeta.engineBudgetMs = budgetPlan.engineBudgetMs;
+    engineMeta.moduleDurationsMs = Object.fromEntries(modules.map((m) => [m.name, m.duration]));
+    if (opts.diffScope?.eligible === true) {
+      engineMeta.diffScopePlan = diffPlan.scope === "diff"
+        ? { scope: "diff", changed: diffPlan.changed.length, ...(diffPlan.treeCapped ? { treeCapped: true } : {}), ...(diffPlan.oversized ? { oversized: true } : {}) }
+        : { scope: "full", reason: diffPlan.reason };
+    }
+  }
   // Which rule decided the row was eligible (pull-request, the real default branch, or the name list).
   if (opts.diffScope?.eligible === true && opts.diffScope.decidedBy && engineMeta) engineMeta.diffScopeDecidedBy = opts.diffScope.decidedBy;
+  const engineStopped = engineNotCheckedResult(startTime, engineMeta, auth.source);
+  if (engineStopped) return engineStopped;
   const scopedFailure = scopedEngineFailure(opts.modules, engineMeta);
   if (scopedFailure) return { ...emptyResult(startTime, scopedFailure, auth.source), engineMeta };
   if (engineTier && engineUsed !== "cli") {
     // eslint-disable-next-line no-console
     console.warn(`[scan-executor] ${owner}/${repo} (${normalisedTier}): CLI engine unavailable — served in-memory ${modules.length}-module fallback`);
   }
+
+  const workspaceTruncated = Boolean(engineMeta && (engineMeta as { workspaceTruncated?: boolean }).workspaceTruncated === true);
+  const workspaceDropped = Array.isArray((engineMeta as { droppedPaths?: unknown } | undefined)?.droppedPaths)
+    ? ((engineMeta as { droppedPaths: string[] }).droppedPaths)
+    : [];
+  const workspaceDroppedCount = Number((engineMeta as { droppedByCap?: unknown } | undefined)?.droppedByCap) || workspaceDropped.length;
+  if (workspaceTruncated && changedFiles && changedFiles.size > 0) {
+    const droppedChanged = workspaceDropped.filter((p) => changedFiles!.has(p));
+    if (droppedChanged.length > 0 || workspaceDroppedCount > workspaceDropped.length) {
+      changedAllRead = false;
+      const existingPaths = changedUnread && Array.isArray(changedUnread.paths) ? changedUnread.paths : [];
+      const mergedPaths = [...new Set([...existingPaths, ...droppedChanged])].slice(0, 20);
+      const prevCount = changedUnread && typeof changedUnread.count === "number" ? changedUnread.count : 0;
+      const prevReasons = (changedUnread && changedUnread.byReason) ? { ...changedUnread.byReason } : {};
+      prevReasons["workspace-cap"] = (prevReasons["workspace-cap"] ?? 0) + (droppedChanged.length || workspaceDroppedCount);
+      changedUnread = { count: prevCount + (droppedChanged.length || workspaceDroppedCount), paths: mergedPaths, byReason: prevReasons };
+    }
+  }
+  const filesAnalysedCount = workspaceTruncated && typeof (engineMeta as { filesWritten?: unknown } | undefined)?.filesWritten === "number"
+    ? (engineMeta as { filesWritten: number }).filesWritten
+    : fileContents.length;
 
   return {
     status: "complete",
@@ -765,10 +880,15 @@ export async function runScan(
     totalFixed: 0,
     duration: Date.now() - startTime,
     authSource: auth.source,
-    filesAnalysed: fileContents.length,
+    filesAnalysed: filesAnalysedCount,
     filesInRepo: files.length,
-    coverageTruncated: loaded.truncated,
-    coverageReason: loaded.archiveFallback ? loaded.archiveFallback.reason : null,
+    // A result the child had to trim to the server's cap says so here (engineMeta.resultTruncated), never silently.
+    coverageTruncated: loaded.truncated || workspaceTruncated || Boolean(engineMeta && engineMeta.resultTruncated),
+    coverageReason: loaded.archiveFallback
+      ? loaded.archiveFallback.reason
+      : (workspaceTruncated
+        ? `Workspace size cap exceeded: ${workspaceDroppedCount} file(s) were not written to the scan workspace`
+        : (engineMeta && engineMeta.resultTruncated ? String((engineMeta.resultTruncated as { reason?: unknown }).reason) : null)),
     readCoverage: loaded.readCoverage && loaded.readCoverage.unread > 0 ? loaded.readCoverage : null,
     unreadFiles: loaded.unreadFiles && loaded.unreadFiles.binary + loaded.unreadFiles.oversize + loaded.unreadFiles.unspecified > 0 ? loaded.unreadFiles : null,
     engine: engineUsed,
@@ -857,7 +977,8 @@ export async function runScanJob(params: {
       totalIssues: 0,
       totalFixed: 0,
       duration: 0,
-      error: `Scan crashed: ${(err as Error).message}`,
+      // The raw text goes to the log; the result carries the authored sentence (and is stored as such).
+      error: loggedFailure("scan-executor", err, "The scan crashed before it could finish."),
     };
   }
 
@@ -910,7 +1031,8 @@ export async function runScanJob(params: {
     });
 
     if (result.error) {
-      updateParams.set("metadata[scan_error]", result.error.slice(0, 500));
+      // Payment metadata is read back by /api/scan/status: only the authored sentence (customerFailure) is written, never raw text.
+      updateParams.set("metadata[scan_error]", customerFailure(result.error).slice(0, 500));
     }
 
     await stripeApi(
@@ -943,7 +1065,10 @@ export async function runScanJob(params: {
       const resultsJson = JSON.stringify([...result.modules, ...deferredModulesForStorage(result)]);
       const modulesRun = result.modules.map((m) => m.name);
       const cutSentence = partialSentence(result);
-      const summaryText = result.error || `${result.totalModules} modules, ${result.totalIssues} issues${cutSentence ? ` — ${cutSentence}` : ""}`;
+      // The customer-visible summary of a failed run is an authored sentence (dashboard and /api/scan/status print it);
+      // the raw engine text goes to the server log. No new column: the sentence is stored in `summary`, as before.
+      if (result.error) console.error("[scan-executor] scan failed:", result.error);
+      const summaryText = result.error ? customerReason(result.error, undefined, "failed") : `${result.totalModules} modules, ${result.totalIssues} issues${cutSentence ? ` — ${cutSentence}` : ""}`;
       const durationMs = result.duration;
 
       await sql`UPDATE scans SET

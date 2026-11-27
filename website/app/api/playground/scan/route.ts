@@ -29,10 +29,13 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { runScan } from "@/app/lib/scan-executor";
 import { trackFunnel } from "@/app/lib/adoption-track";
-import { resolveBaseBranchSha, withoutServerCredential } from "@/app/lib/gluecron-client";
+import { resolveBaseBranchSha, withoutServerCredential, gatePublicMerjaxRepo } from "@/app/lib/gluecron-client";
 import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
-import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
+import { createFreeSuiteGuard } from "@/app/lib/free-suite-limit";
+import { visitorLimitBody } from "../limit-body";
+import { customerReason } from "@/app/lib/not-checked-copy";
+import { customerModules } from "@/app/lib/customer-scan-payload";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
@@ -40,8 +43,8 @@ const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
 };
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { needsSignInNotice } = require("@/app/lib/read-coverage") as {
-  needsSignInNotice: (owner: string, repo: string) => { error: string; hint: string };
+const { merjaxGateRefusal } = require("@/app/lib/read-coverage") as {
+  merjaxGateRefusal: (gate: { state: string }, owner: string, repo: string) => { status: number; code: string; error: string; hint: string; retryAfter?: number } | null;
 };
 
 // GT-3.12 — a free scan the time budget cut short has no grade and says so
@@ -97,8 +100,8 @@ const scanGrade = require("@/app/lib/scan-grade") as {
   coverageQualifier: (coverage: { scanned: number; total: number; partial: boolean } | null | undefined) => string;
 };
 
-function problem(status: number, error: string) {
-  return NextResponse.json({ error }, { status });
+function problem(status: number, error: string, code: string) {
+  return NextResponse.json({ error, code }, { status });
 }
 
 export async function POST(req: NextRequest) {
@@ -113,7 +116,12 @@ export async function POST(req: NextRequest) {
   const limit = await freeSuiteGuard(req);
   if (!limit.allowed) {
     return NextResponse.json(
-      { error: `Too many free scans — wait and try again (${freeSuiteLimitWords()}).` },
+      {
+        ...visitorLimitBody(),
+        code: "free_scan_limited", // the API's one code for this meaning (api-error.js); the MCP renders its authored sentence from it
+        // A number, never free text: the MCP tools render "try again in about N seconds" from it.
+        ...(typeof limit.body?.retryAfter === "number" ? { retryAfter: limit.body.retryAfter } : {}),
+      },
       { status: 429, headers: limit.headers }
     );
   }
@@ -122,24 +130,31 @@ export async function POST(req: NextRequest) {
   try {
     body = await req.json();
   } catch {
-    return problem(400, "Invalid JSON body");
+    return problem(400, "Invalid JSON body", "invalid_request");
   }
-  if (!isPlainObject(body)) return problem(400, "Invalid JSON body");
+  if (!isPlainObject(body)) return problem(400, "Invalid JSON body", "invalid_request");
 
   const repoUrl = (body.repo_url || "").trim().replace(/\.git$/, "");
 
   if (!repoUrl) {
-    return problem(400, "repo_url is required");
+    return problem(400, "repo_url is required", "repo_url_invalid");
   }
   // The parsed hostname decides the platform (repo-url.js); this surface reads
   // public GitHub repositories only. runScan parses the same URL strictly.
   const parsedRepo = parseHostedRepoUrl(repoUrl);
+  // Merjax: only a repository the host itself calls public is read (gatePublicMerjaxRepo); anything else is refused or said honestly.
+  let merjaxRef: string | null = null;
   if (parsedRepo && parsedRepo.host === "gluecron") {
-    const notice = needsSignInNotice(parsedRepo.owner, parsedRepo.repo);
-    return NextResponse.json({ error: notice.error, hint: notice.hint }, { status: 403 });
+    const gate = await gatePublicMerjaxRepo(parsedRepo.owner, parsedRepo.repo);
+    const refusal = merjaxGateRefusal(gate, parsedRepo.owner, parsedRepo.repo);
+    if (refusal) {
+      const { status, retryAfter, ...body } = refusal;
+      return NextResponse.json(body, { status, ...(retryAfter ? { headers: { "Retry-After": String(retryAfter) } } : {}) });
+    }
+    merjaxRef = gate.state === "public" ? gate.ref : null;
   }
-  if (!parsedRepo || parsedRepo.host !== "github") {
-    return problem(400, "repo_url must be a public github.com URL — e.g. https://github.com/owner/repo");
+  if (!parsedRepo || (parsedRepo.host !== "github" && !merjaxRef)) {
+    return problem(400, "repo_url must be a public github.com URL — e.g. https://github.com/owner/repo", "repo_url_invalid");
   }
 
   const scanId = `scn_${crypto.randomBytes(9).toString("hex")}`;
@@ -148,7 +163,10 @@ export async function POST(req: NextRequest) {
   await trackFunnel(req, "playground", { kind: "scan", id: scanId });
   // An anonymous visitor: the read never uses the server's own git token (runScan
   // enters withoutServerCredential for a supplied credential, even an anonymous one).
-  const result = await runScan(repoUrl, freeSuite.FREE_SUITE_TIER, { credential: { token: "", source: "anonymous" } });
+  const result = await runScan(repoUrl, freeSuite.FREE_SUITE_TIER, {
+    credential: { token: "", source: "anonymous" },
+    ...(merjaxRef ? { ref: merjaxRef, publicMerjax: true } : {}),
+  });
 
   // Every finding banded by the severity map, most severe first; the grade
   // and the counts read all of them, the response lists the first eight.
@@ -178,7 +196,7 @@ export async function POST(req: NextRequest) {
           sha: null as string | null,
           defaultBranch: "",
           source: "none" as const,
-          reason: err instanceof Error ? `sha resolution crashed (${err.message})` : "sha resolution crashed",
+          reason: "sha resolution crashed",
         }))
     : { sha: null as string | null, defaultBranch: "", source: "none" as const, reason: "repo_url could not be parsed" };
   const scannedAt = new Date().toISOString();
@@ -195,7 +213,7 @@ export async function POST(req: NextRequest) {
     // explanation. A typo'd repo was told it scored F rather than that it was
     // never found — a silent failure (Forbidden #16) and a false finding.
     // The streaming sibling route already forwards this; now both agree.
-    ...(result.error ? { error: result.error } : {}),
+    ...(result.error ? { error: customerReason(result.error, undefined, "failed") } : {}),
     repo_url:        repoUrl,
     tier:            freeSuite.FREE_SUITE_TIER,
     suite:           freeSuite.FREE_SUITE_LABEL,
@@ -205,7 +223,7 @@ export async function POST(req: NextRequest) {
     // vouches for; a cut run carries no grade (GT-3.12).
     partial,
     checked:         gateVerdict.checkedOf(result),
-    modules:         result.modules,
+    modules:         customerModules(result.modules),
     totalModules:    result.totalModules,
     freeModules:     ran.freeModules,
     totalIssues:     result.totalIssues,

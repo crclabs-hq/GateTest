@@ -1,0 +1,72 @@
+/* ===================================================================== */
+/* /for personalised sections: journey, stacks, built with you,          */
+/* enterprise band, country cards. Composes country.css and home.css.    */
+/* Every colour is a token or a colour-mix of one.                       */
+/* ===================================================================== */
+
+.fc-sub { margin: 14px 0 0; max-width: 33em; font-size: 15.5px; line-height: 1.5; color: var(--ink-2); }
+.fc-fine { margin: 20px 0 0; max-width: 46em; font-size: 14.5px; line-height: 1.55; color: var(--ink-2); }
+.fc-fine a, .fc-zone a, .fc-built-body a { color: var(--sky); text-decoration: underline; text-underline-offset: 3px; }
+
+.fc-paths { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(14px, 1.6vw, 22px); margin-top: clamp(28px, 3vw, 44px); }
+.fc-path { display: flex; flex-direction: column; min-width: 0; padding: clamp(22px, 2.4vw, 32px); border-radius: 24px; }
+.fc-path-tag { margin: 0; font-size: 14.5px; font-weight: 500; color: var(--sky); }
+.fc-path h3 { margin: 8px 0 0; font-size: 22px; line-height: 1.2; font-weight: 600; letter-spacing: -0.02em; color: var(--ink); }
+.fc-path > p { margin: 12px 0 0; font-size: 15.5px; line-height: 1.55; color: var(--ink-2); }
+.fc-path > p a { color: var(--sky); text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.fc-art { margin: 18px 0 0; padding: 14px 16px; border: 1px solid var(--line-2); border-radius: 14px; background: var(--panel); color: var(--ink); font: 13.5px/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; }
+.fc-art-comment { white-space: normal; overflow-wrap: anywhere; font-family: var(--font-sans, inherit); font-size: 14px; }
+.fc-art-comment b { display: block; font-weight: 600; }
+.fc-art-comment ul { margin: 8px 0; padding: 0 0 0 18px; }
+.fc-art-comment code { font: 13px var(--font-mono); color: var(--ink-2); }
+.fc-art-comment small { display: block; font-size: 13px; line-height: 1.5; color: var(--ink-2); }
+.fc-art:focus-visible { outline: 3px solid var(--sky); outline-offset: 3px; }
+.fc-path-go { display: inline-flex; align-items: center; min-height: 44px; margin-top: auto; padding-top: 14px; color: var(--sky); font-weight: 500; text-decoration: underline; text-underline-offset: 4px; }
+
+.fc-stack-list { list-style: none; margin: clamp(28px, 3vw, 44px) 0 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(14px, 1.6vw, 22px); }
+.fc-stack-list > li { border-radius: 22px; }
+.fc-stack-list a { display: flex; flex-direction: column; gap: 10px; height: 100%; padding: clamp(20px, 2.2vw, 28px); color: inherit; text-decoration: none; }
+.fc-stack-list h3 { margin: 0; font: 600 20px var(--font-mono); letter-spacing: -0.01em; color: var(--ink); }
+.fc-stack-list a:hover h3 { text-decoration: underline; text-underline-offset: 4px; }
+.fc-stack-list p { margin: 0; font-size: 15.5px; line-height: 1.55; color: var(--ink-2); }
+.fc-eg-l { color: var(--ink-2); }
+.fc-eg { margin-top: auto; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--panel); font: 13px/1.5 var(--font-mono); color: var(--found-ink); overflow-wrap: anywhere; }
+
+.fc-with { list-style: none; margin: clamp(28px, 3vw, 44px) 0 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-radius: 24px; }
+.fc-with > li + li { border-left: 1px solid var(--line); }
+.fc-with a { display: block; height: 100%; padding: clamp(20px, 2.2vw, 28px); color: inherit; text-decoration: none; }
+.fc-with a:hover h3 { text-decoration: underline; text-underline-offset: 4px; }
+.fc-with h3 { margin: 0; font-size: 19px; line-height: 1.25; font-weight: 600; letter-spacing: -0.015em; color: var(--ink); }
+.fc-with p { margin: 10px 0 0; font-size: 15px; line-height: 1.55; color: var(--ink-2); }
+.fc-zone { margin: 22px 0 0; max-width: 46em; font-size: 15.5px; line-height: 1.55; color: var(--ink-2); }
+
+.fc-ent { padding: clamp(40px, 5vw, 72px) 0; border-top: 1px solid transparent; border-image: var(--hm-rule) 1; background: radial-gradient(800px 420px at 90% 50%, color-mix(in srgb, var(--blue) 20%, transparent) 0, transparent 62%), var(--mist); }
+.fc-ent-plate { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 24px clamp(24px, 4vw, 56px); align-items: center; padding: clamp(26px, 3.4vw, 46px); border-radius: 28px; }
+.fc-ent-plate p { margin: 14px 0 0; max-width: 40em; font-size: 16.5px; line-height: 1.55; color: var(--ink-2); }
+.fc-ent-plate .fc-acts { margin: 0; }
+.fc-ent-plate .hm-btn { overflow-wrap: anywhere; }
+
+/* /for index: a card per country with its own line */
+.fc-cards { list-style: none; margin: clamp(28px, 3vw, 44px) 0 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(14px, 1.6vw, 22px); }
+.fc-cards > li { border-radius: 22px; }
+.fc-cards a { display: flex; flex-direction: column; gap: 8px; height: 100%; padding: clamp(20px, 2.2vw, 28px); color: inherit; text-decoration: none; }
+.fc-cards a:hover h3 { text-decoration: underline; text-underline-offset: 4px; }
+.fc-cards h3 { margin: 0; font-size: 21px; line-height: 1.2; font-weight: 600; letter-spacing: -0.015em; color: var(--ink); }
+.fc-cards p { margin: 0; font-size: 15.5px; line-height: 1.5; color: var(--ink-2); }
+.fc-cards .fc-index-code { font: 500 13.5px var(--font-mono); color: var(--sky); }
+.fc-cards .fc-card-go { margin-top: auto; padding-top: 6px; color: var(--sky); font-weight: 500; }
+
+@media (max-width: 1100px) {
+  .fc-with { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fc-with > li:nth-child(n + 3) { border-top: 1px solid var(--line); }
+  .fc-with > li:nth-child(3) { border-left: 0; }
+}
+@media (max-width: 960px) {
+  .fc-paths { grid-template-columns: minmax(0, 1fr); }
+  .fc-ent-plate { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 700px) {
+  .fc-stack-list, .fc-cards { grid-template-columns: minmax(0, 1fr); }
+  .fc-with { grid-template-columns: minmax(0, 1fr); }
+  .fc-with > li + li { border-left: 0; border-top: 1px solid var(--line); }
+}

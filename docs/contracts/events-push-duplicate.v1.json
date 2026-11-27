@@ -1,0 +1,43 @@
+{
+  "contract": "events-push-duplicate.v1",
+  "about": "The 200 answer of POST /api/events/push when the event id is already held. Additive: duplicate and eventId are unchanged. state and verdict are present only when the stored row's repository equals the request's repository (case-sensitive, exact). verdict is exactly the body buildGluecronPayload (website/app/lib/gluecron-callback.js) builds for the stored row, the same body the callback sends; the raw result_json is never carried. A read error or a repository mismatch answers the plain duplicate. state is one of done, queued, running, failed, not_checked; only done carries a verdict.",
+  "eventId": "11111111-2222-4333-8444-555555555555",
+  "examples": [
+    {
+      "name": "done, same repository",
+      "row": { "repository": "acme/app", "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", "ref": "refs/heads/main", "status": "done", "result_json": { "totalIssues": 0, "duration": 1200, "modules": [{ "name": "syntax" }] }, "metadata": { "eventId": "11111111-2222-4333-8444-555555555555" } },
+      "requestRepository": "acme/app",
+      "expect": { "duplicate": true, "eventId": "11111111-2222-4333-8444-555555555555", "state": "done", "verdict": "buildGluecronPayload(row)" }
+    },
+    {
+      "name": "done, different repository",
+      "row": { "repository": "acme/app", "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", "ref": "refs/heads/main", "status": "done", "result_json": { "totalIssues": 0, "duration": 1200, "modules": [{ "name": "syntax" }] } },
+      "requestRepository": "other/app",
+      "expect": { "duplicate": true, "eventId": "11111111-2222-4333-8444-555555555555" }
+    },
+    {
+      "name": "queued",
+      "row": { "repository": "acme/app", "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", "status": "queued", "result_json": null },
+      "requestRepository": "acme/app",
+      "expect": { "duplicate": true, "eventId": "11111111-2222-4333-8444-555555555555", "state": "queued" }
+    },
+    {
+      "name": "running",
+      "row": { "repository": "acme/app", "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", "status": "running", "result_json": null },
+      "requestRepository": "acme/app",
+      "expect": { "duplicate": true, "eventId": "11111111-2222-4333-8444-555555555555", "state": "running" }
+    },
+    {
+      "name": "superseded (not_checked)",
+      "row": { "repository": "acme/app", "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", "status": "not_checked", "result_json": { "notChecked": true, "reason": "superseded" } },
+      "requestRepository": "acme/app",
+      "expect": { "duplicate": true, "eventId": "11111111-2222-4333-8444-555555555555", "state": "not_checked" }
+    },
+    {
+      "name": "read error",
+      "readError": true,
+      "requestRepository": "acme/app",
+      "expect": { "duplicate": true, "eventId": "11111111-2222-4333-8444-555555555555" }
+    }
+  ]
+}

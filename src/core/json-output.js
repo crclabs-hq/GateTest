@@ -31,11 +31,13 @@
 const path = require('path');
 const { repoRelative, toPosix } = require('./repo-path');
 const { hasFixer } = require('./fixable');
+const { moduleNotCheckedFacts } = require('./not-checked');
 
 const PKG_VERSION = require('../../package.json').version;
 const { REPORT_SCHEMA_VERSION, gateExitCode } = require('./report-schema');
 const { USAGE_EXIT_CODE } = require('./cli-args');
 const { bandOf } = require('./severity-map');
+const { interruptedTail } = require('./gate-status');
 
 /** The severities an issue may carry — pinned so a consumer can switch on them. */
 const SEVERITIES = ['error', 'warning', 'info'];
@@ -103,7 +105,7 @@ function plural(n, word) {
  * One line a status bar or output channel can show.
  * "quick scan BLOCKED — 2 errors, 3 warnings, 1 note across 12 modules (1.2s)"
  */
-function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChecked, nothingCheckedWhy, files, budget, notChecked, skippedNotChecked }) {
+function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChecked, nothingCheckedWhy, files, budget, interrupted, notChecked, skippedNotChecked }) {
   const parts = [plural(counts.errors, 'error'), plural(counts.warnings, 'warning'), plural(counts.notes, 'note')];
   const where = files && files.length ? ` in ${plural(files.length, 'file')}` : '';
   const secs = typeof duration === 'number' ? ` (${(duration / 1000).toFixed(1)}s)` : '';
@@ -112,15 +114,21 @@ function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChec
   const cut = budget && budget.deferredCount > 0
     ? ` — ${budget.deferredCount} of ${plural(budget.intended, 'module')} never started (budget ${budget.seconds}s)`
     : '';
+  const killed = interrupted ? interruptedTail({ interrupted }) : '';
   // A module that crashed is said in the headline beside the findings, never behind them.
-  const crashed = Array.isArray(notChecked) && notChecked.length > 0
-    ? ` — NOT CHECKED: ${notChecked.map((m) => m.module).join(', ')} crashed (findings from ${notChecked.length === 1 ? 'it are' : 'them are'} partial)`
-    : '';
+  const list = Array.isArray(notChecked) ? notChecked : [];
+  const loadFailed = list.filter((m) => m.loadFailed === true);
+  const crashedOnly = list.filter((m) => m.loadFailed !== true);
+  const crashed = (crashedOnly.length > 0
+    ? ` — NOT CHECKED: ${crashedOnly.map((m) => m.module).join(', ')} crashed (findings from ${crashedOnly.length === 1 ? 'it are' : 'them are'} partial)`
+    : '') + (loadFailed.length > 0
+    ? ` — NOT CHECKED: ${loadFailed.map((m) => m.module).join(', ')} could not load, so ${loadFailed.length === 1 ? 'it' : 'they'} did not run`
+    : '');
   // A module that could not look here (skipKind not_checked) is named too, beside the crashed ones.
   const skips = Array.isArray(skippedNotChecked) && skippedNotChecked.length > 0
     ? ` — NOT CHECKED: ${skippedNotChecked.map((m) => m.module).join(', ')} could not look here (see each reason)`
     : '';
-  return `${scope} ${gateStatus} — ${parts.join(', ')}${where} across ${plural(modules.total, 'module')}${secs}${empty}${cut}${crashed}${skips}`;
+  return `${scope} ${gateStatus} — ${parts.join(', ')}${where} across ${plural(modules.total, 'module')}${secs}${empty}${cut}${killed}${crashed}${skips}`;
 }
 
 /**
@@ -145,7 +153,8 @@ function buildJsonOutput(summary, ctx) {
   // count in modules.failed); `crashed` / `notChecked` say it was not a finding, and every finding they
   // recorded before the throw is `partial`: the module never finished its files.
   const notChecked = Array.isArray(summary.notCheckedModules) ? summary.notCheckedModules : [];
-  const crashedNames = new Set(notChecked.map((m) => m.module));
+  const crashedByName = new Map(notChecked.map((m) => [m.module, m]));
+  const crashedNames = new Set(crashedByName.keys());
   for (const f of Array.isArray(summary.findings) ? summary.findings : []) {
     if (f.duplicateOf) { duplicatesCollapsed++; continue; }
     const c = checks.get(f.id) || {};
@@ -205,10 +214,9 @@ function buildJsonOutput(summary, ctx) {
       module: r.module,
       status: r.status,
       crashed: crashedNames.has(r.module),
-      notChecked: crashedNames.has(r.module),
       durationMs: typeof r.duration === 'number' ? r.duration : null,
-      // A module that did not check anything says why (src/core/not-checked.js).
-      ...(r.status === 'skipped' ? { notChecked: true, reason: r.error || null, kind: r.skipKind || null } : {}),
+      // A module that did not check anything says why: one reading for a skip and a crash (src/core/not-checked.js).
+      ...moduleNotCheckedFacts(r, crashedByName.get(r.module)),
     }))
     : [];
   const gateStatus = summary.gateStatus || 'BLOCKED';
@@ -238,13 +246,15 @@ function buildJsonOutput(summary, ctx) {
     rawGateStatus: summary.rawGateStatus || gateStatus,
     exitCode: ctx.exitCode,
     nothingChecked: summary.nothingChecked === true,
-    summary: summaryLine({ scope, gateStatus, counts, modules, duration: summary.duration, nothingChecked: summary.nothingChecked === true, nothingCheckedWhy: summary.nothingCheckedWhy || null, files, budget: summary.budget || null, notChecked, skippedNotChecked: Array.isArray(summary.skippedNotChecked) ? summary.skippedNotChecked : [] }),
+    summary: summaryLine({ scope, gateStatus, counts, modules, duration: summary.duration, nothingChecked: summary.nothingChecked === true, nothingCheckedWhy: summary.nothingCheckedWhy || null, files, budget: summary.budget || null, interrupted: summary.interrupted || null, notChecked, skippedNotChecked: Array.isArray(summary.skippedNotChecked) ? summary.skippedNotChecked : [] }),
     counts,
     modules: {
       total: modules.total || 0,
       passed: modules.passed || 0,
       failed: modules.failed || 0,
       skipped: modules.skipped || 0,
+      // Modules whose file would not load: NOT CHECKED, counted in none of the four above.
+      notLoaded: modules.notLoaded || 0,
       list: moduleTimings,
     },
     checks: summary.checks || null,
@@ -264,6 +274,9 @@ function buildJsonOutput(summary, ctx) {
     // null when no --budget was set — which modules the budget cut, as
     // data (runner.js `_buildSummary`). Never omitted.
     budget: summary.budget || null,
+    // A run a signal (SIGTERM / SIGINT) cut short: `{ signal, running: [module], notStarted: [module] }`,
+    // or null. Never folded into `budgetLimited` / `budget`. Always present.
+    interrupted: summary.interrupted || null,
     // Onboarding mode (move 15) — same fields as json-reporter.js's on-disk
     // `summary.enforcing` / `summary.reportOnlyUntil`: `enforcing: false`
     // is the flag an editor/script must check before treating

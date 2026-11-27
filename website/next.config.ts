@@ -50,6 +50,7 @@ const ENGINE_THREAD_ROUTES = [
 const ENGINE_THREAD_FILES = [
   "../src/**",
   "./app/lib/engine-thread.js",
+  "./app/lib/engine-child.js",
   "./app/lib/cli-engine-runner.js",
   "./app/lib/engine-entry-resolver.js",
   "./app/lib/severity-map.js",
@@ -90,13 +91,12 @@ const SIGNUP_URLS = ["/register", "/signup", "/sign-up"].map((source) => ({
 // Redirect-only routes live here, not in a page.tsx that calls redirect().
 // A statically prerendered page that redirects is served as its 307 PLUS the
 // rendered Next.js error shell (`<html id="__next_error__">`, 16,518 bytes for
-// /docs — #812), which crawlers and monitors read as an error page. A config
+// /docs then — #812), which crawlers and monitors read as an error page. A config
 // redirect is the same 307 with an empty body. Same targets as the pages they
-// replaced: /docs has no index of its own (live-site audit 2026-09-10), /scan
+// replaced: /scan
 // was a primary CTA target with no page, and the Hall of Scans was retired
 // 2026-09-10 (current numbers live on /precision).
 const REDIRECT_ONLY_ROUTES: Array<{ source: string; destination: string; permanent: boolean }> = [
-  { source: "/docs", destination: "/developers", permanent: false },
   { source: "/scan", destination: "/playground", permanent: false },
   { source: "/scans", destination: "/precision", permanent: false },
   // Parent paths with no page of their own (bug-hunt 2026-11-21, kept honest
@@ -104,7 +104,7 @@ const REDIRECT_ONLY_ROUTES: Array<{ source: string; destination: string; permane
   // page and its post-install landing, so the entry point is the install page;
   // /connect holds one page, the Merjax door, which links the doors that work.
   { source: "/github", destination: "/github/setup", permanent: false },
-  { source: "/connect", destination: "/connect/gluecron", permanent: false },
+  { source: "/connect", destination: "/connect/merjax", permanent: false },
   // /score/<owner> (a repo URL trimmed once) has no page; the score index is
   // where a visitor picks a repository (page lands with PR #9769).
   { source: "/score/:owner", destination: "/score", permanent: false },

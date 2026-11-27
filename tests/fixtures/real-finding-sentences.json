@@ -1,0 +1,74 @@
+[
+ {
+  "module": "ciSecurity",
+  "message": ".github/workflows/moderator.yml has no top-level `permissions:` block — GITHUB_TOKEN defaults to broad read/write scopes"
+ },
+ {
+  "module": "envVars",
+  "message": "`process.env.NO_PROXY` is read in 1 location(s) (first: lib/helpers/shouldBypassProxy.js:462) but `NO_PROXY` is NOT in `.env.example` / `.env.sample` / CI env (every read has a fallback, so this is documentation debt, not a boot risk)"
+ },
+ {
+  "module": "featureFlag",
+  "message": "Flag-named constant \"USE_TZ\" bound to literal True — not a real flag."
+ },
+ {
+  "module": "hardcodedUrl",
+  "message": "lib/adapters/http.js:825 hardcoded `http://localhost` in source — localhost leaks break every non-developer machine the moment this ships"
+ },
+ {
+  "module": "hardcodedUrl",
+  "message": "tests/setup/formBodyLengthCases.js:40 hardcoded `http://localhost` in a test file — a fixture, not a leak; reported so the address is on record"
+ },
+ {
+  "module": "hardcodedUrl",
+  "message": "tests/setup/formBodyLengthCases.js:66 hardcoded `http://localhost` in a test file — a fixture, not a leak; reported so the address is on record"
+ },
+ {
+  "module": "hardcodedUrl",
+  "message": "sandbox/client.js:3 hardcoded `http://127.0.0.1:3000` in a test file — a fixture, not a leak; reported so the address is on record"
+ },
+ {
+  "module": "hardcodedUrl",
+  "message": "tests/unit/adapters/directAgent.test.js:48 hardcoded `http://127.0.0.1` in a test file — a fixture, not a leak; reported so the address is on record"
+ },
+ {
+  "module": "hardcodedUrl",
+  "message": "tests/unit/adapters/directAgent.test.js:60 hardcoded `http://127.0.0.1` in a test file — a fixture, not a leak; reported so the address is on record"
+ },
+ {
+  "module": "cveFeed",
+  "message": "vite@5.4.21 — CVE-2026-39365: Vite Vulnerable to Path Traversal in Optimized Deps `.map` Handling"
+ },
+ {
+  "module": "cveFeed",
+  "message": "vite@5.4.21 — CVE-2026-112942: launch-editor: `fs.existsSync()` existence check can be bypassed on Windows"
+ },
+ {
+  "module": "cveFeed",
+  "message": "vite@5.4.21 — CVE-2026-112943: launch-editor: escapeCmdArgs() omits % escaping on Windows"
+ },
+ {
+  "module": "errorSwallow",
+  "message": "lib/core/AxiosError.js:148 catch block contains only comments — a comment documents intent but does not handle the error"
+ },
+ {
+  "module": "security",
+  "message": "CRITICAL: SQL injection risk — SQL query built via string concatenation/interpolation of an identifier at pg-recall/adv-comp/src/c04_tx_Q.ts:4"
+ },
+ {
+  "module": "security",
+  "message": "CRITICAL: SQL injection risk — SQL query built via string concatenation/interpolation of an identifier at pg-recall/adv-comp/src/c05_helper2_F.ts:2"
+ },
+ {
+  "module": "security",
+  "message": "CRITICAL: SQL injection risk — SQL query built via string concatenation/interpolation of an identifier at pg-recall/adv-comp/src/c05_helper2_F.ts:8"
+ },
+ {
+  "module": "dockerfile",
+  "message": "apt-get install without `rm -rf /var/lib/apt/lists/*` — persistent cache bloats image"
+ },
+ {
+  "module": "ciSecurity",
+  "message": ".github/workflows/build.yml has no top-level `permissions:` block — GITHUB_TOKEN defaults to broad read/write scopes"
+ }
+]

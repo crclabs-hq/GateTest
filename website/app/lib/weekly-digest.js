@@ -17,7 +17,7 @@
  *     → sendDigestEmail() (email)
  */
 
-const { getRepoHistory }  = require('./scan-history-store');
+const { getRepoHistory, completenessOfStoredModules } = require('./scan-history-store');
 const subscriptionStore = require('./continuous-subscription-store');
 const { notifyDigest }    = require('./slack-notifier');
 const { assertSchema }    = require('./migrate/require-schema');
@@ -60,13 +60,7 @@ function cutStatusOfHistoryRow(row) {
  * says nothing about coverage: `unknown`, which the digest never shows green.
  */
 function completenessOfHistoryRow(row) {
-  const mods = row && Array.isArray(row.module_summary) ? row.module_summary : [];
-  if (mods.length === 0) return completenessOf(null);
-  const notChecked = mods.filter((m) => {
-    const s = m && typeof m.status === 'string' ? m.status.trim().toLowerCase() : '';
-    return !(s === 'passed' || s === 'pass' || s === 'failed' || s === 'fail') || (m && (m.crashed || m.skipped));
-  });
-  return completenessOf({ totalModules: mods.length, notChecked });
+  return completenessOfStoredModules(row && row.module_summary);
 }
 
 function buildTrendFromHistory(rows, windowDays = 7) {

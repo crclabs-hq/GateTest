@@ -26,6 +26,7 @@
 'use strict';
 
 const { assertSchema } = require('./migrate/require-schema');
+const { loggedFailure } = require('./api-error');
 
 const GITHUB_API = 'https://api.github.com';
 const USER_AGENT = 'GateTest/1.0';
@@ -104,11 +105,11 @@ async function applySuppression({ owner, repo, prNumber, rule, actor, token, fet
     head = pr && pr.head;
     if (!head || !head.ref) return { ok: false, reason: 'pull has no head ref' };
     const headRepo = head.repo && head.repo.full_name;
-    if (headRepo && headRepo.toLowerCase() !== `${owner}/${repo}`.toLowerCase()) {
-      return { ok: false, reason: 'fork PR — GateTest does not push to branches the repository does not own' };
+    if (!headRepo || headRepo.toLowerCase() !== `${owner}/${repo}`.toLowerCase()) {
+      return { ok: false, reason: 'fork PR (or deleted head repository) — GateTest does not push to branches the repository does not own' };
     }
   } catch (err) {
-    return { ok: false, reason: `pull lookup error: ${err && err.message ? err.message : err}` };
+    return { ok: false, reason: loggedFailure('suppression-command', err, 'pull lookup error') };
   }
   const branch = head.ref;
 
@@ -127,7 +128,7 @@ async function applySuppression({ owner, repo, prNumber, rule, actor, token, fet
       return { ok: false, reason: `.gatetestignore read failed (${res.status})` };
     }
   } catch (err) {
-    return { ok: false, reason: `.gatetestignore read error: ${err && err.message ? err.message : err}` };
+    return { ok: false, reason: loggedFailure('suppression-command', err, '.gatetestignore read error') };
   }
 
   // 3. Idempotent: an already-present rule is a success, not a duplicate line.
@@ -160,7 +161,7 @@ async function applySuppression({ owner, repo, prNumber, rule, actor, token, fet
       return { ok: false, reason: `.gatetestignore write failed (${res.status})` };
     }
   } catch (err) {
-    return { ok: false, reason: `.gatetestignore write error: ${err && err.message ? err.message : err}` };
+    return { ok: false, reason: loggedFailure('suppression-command', err, '.gatetestignore write error') };
   }
 
   // 5. Acknowledge in the thread — best-effort, the suppression already landed.

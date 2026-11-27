@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "milestone": "M3.1+M3.2",
+  "generatedAt": "2026-11-27T07:30:58.585Z",
+  "commitSha": "9df643b5cdcf87bc75eb55f0e17f4bb2f3a4a576",
+  "passed": true,
+  "thresholds": {
+    "lspMaxLatencyMs": 2000
+  },
+  "checks": {
+    "lsp": {
+      "passed": true,
+      "serverName": "gatetest-lsp",
+      "textDocumentSync": 2,
+      "js10kLines": 10000,
+      "js10kOpenMs": 436.89,
+      "js10kOpenDiagnostics": 2,
+      "js10kOpenCodes": [
+        "cfg-taint:sql-query",
+        "tls-security:js-reject-unauthorized"
+      ],
+      "js10kIncrementalMs": 502.27,
+      "js10kIncrementalDiagnostics": 2,
+      "js10kIncrementalCodes": [
+        "cfg-taint:sql-query",
+        "ssrf:fetch"
+      ],
+      "jsIncrementalDeltaVerified": true,
+      "phpOpenMs": 0.78,
+      "phpVulnDiagnostics": 1,
+      "phpCleanDiagnostics": 0,
+      "pyOpenMs": 0.75,
+      "pyVulnDiagnostics": 1,
+      "pyCleanDiagnostics": 0,
+      "exitCode": 0
+    },
+    "applianceDoctor": {
+      "passed": true,
+      "airgapPolicyOk": true,
+      "airgapNegativeControlBlocked": true,
+      "applianceManifestsOk": true,
+      "sovereignSlaControlsOk": true,
+      "ed25519RoundTripVerified": true,
+      "ed25519TamperRejected": true,
+      "aibomSpecVersion": "1.6",
+      "aibomComponents": 3,
+      "vsixManifestOk": true,
+      "vsixAuditClean": true,
+      "vsixDeterministic": true,
+      "vsixBytes": 3681
+    }
+  },
+  "durationMs": 1047.81
+}

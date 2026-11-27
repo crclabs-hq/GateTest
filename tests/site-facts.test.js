@@ -58,8 +58,9 @@ describe('Full is the generated suite size, never "All modules"', () => {
     assert.deepEqual(bad, []);
   });
 
+  // The country pages show plans through PaidPlans (names and prices from the tier table, no module count typed).
   it('the tier tables import the Full count instead of typing it', () => {
-    for (const rel of ['components/howitworks/TierTable.tsx', 'regulation/[slug]/page.tsx', 'for/[country]/page.tsx']) {
+    for (const rel of ['components/howitworks/TierTable.tsx', 'regulation/[slug]/page.tsx']) {
       assert.match(fs.readFileSync(path.join(APP, rel), 'utf8'), /FULL_SCAN_MODULES/, rel);
     }
   });
@@ -87,7 +88,8 @@ describe('module display labels', () => {
     assert.equal(moduleLabel('liveXss'), 'Live XSS');
     assert.equal(moduleLabel('wpPluginCveCheck'), 'WP Plugin CVE Check');
     assert.equal(moduleLabel('moneyFloat'), 'Money Float');
-    assert.equal(moduleLabel('syntax'), 'Syntax');
+    assert.equal(moduleLabel('syntax'), 'Syntax validation');
+    assert.equal(moduleLabel('secrets'), 'Secrets', 'the plain humaniser still applies where no customer wording is set');
   });
 
   it('no registered module renders a vendor name; the engine id is unchanged', () => {

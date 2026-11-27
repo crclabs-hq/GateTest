@@ -4,45 +4,45 @@ Tags: security, audit, performance, accessibility, seo
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.1.0
-License: MIT
-License URI: https://opensource.org/licenses/MIT
+Stable tag: 0.1.1
+License: GPLv2 or later
+License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Free WordPress health check from inside wp-admin: security, performance, accessibility and SEO issues in a plain-language report. Powered by gatetest.io.
+Free health check from wp-admin: security, performance, accessibility and SEO issues in a plain-language report. Powered by gatetest.io.
 
 == Description ==
 
 **GateTest Health Check** runs the gatetest.io WordPress audit against your site from the **Tools → GateTest** page and shows the result in plain language. No account, no API key, no charge.
 
-You probably already use Wordfence for the firewall, Yoast for SEO, WP Rocket for performance, and Sucuri for cleanup. GateTest does NOT replace them — it's the **audit layer that tells you what's actually wrong across all of those concerns in one scan**.
+It is an **audit layer**: it tells you what is wrong, where, and how to fix it. It sits beside your firewall, SEO and caching plugins and does not replace them. The audit suite has 31 modules; the report lists every module that could not run on your site and why, so a partial result is never shown as a clean one.
 
 = What it checks =
 
-* Exposed sensitive files (wp-config.php.bak, debug.log, .git, .env, SQL backups)
-* WordPress version leak vectors (readme.html, meta generator, RSS feed)
-* XML-RPC exposure + pingback DDoS reflector risk
-* Plugin CVEs (cross-referenced against a curated 2024-2026 database)
-* Active theme abandonment / known theme CVEs
-* Malware patterns in your rendered HTML (eval/atob, hidden iframes, base64 payloads)
-* Username enumeration vectors (?author=1 redirect, REST API leak)
-* Admin login hardening (WAF, 2FA detection, cookie hardening)
-* PHP version end-of-life status
-* Backup plugin presence + exposed-backup detection
-* HTTPS / TLS configuration + missing security headers
-* Cookie hardening (HttpOnly, Secure, SESSION_COOKIE_* flags)
-* Accessibility issues (WCAG 2.1 AA via axe-core)
-* SEO basics (meta, schema.org, sitemap, hreflang)
-* Broken links + dead images
-* Performance / Core Web Vitals
+Each check probes your public site from outside. The report says which ones ran and which could not:
+
+* Exposed sensitive files (backup copies of wp-config.php, debug logs, .git, .env, SQL dumps)
+* WordPress version leak vectors (readme.html, meta generator tag, RSS feed)
+* XML-RPC exposure and the pingback reflection risk
+* Plugin versions read from your page's asset URLs, matched against a small hand-verified advisory list (a plugin that is not on the list is reported as not checked, never as safe)
+* The active theme, with a note when it cannot be assessed
+* Malware signatures in your rendered HTML and linked scripts (obfuscated eval, hidden iframes, long base64 payloads)
+* Username enumeration vectors (the ?author=1 redirect, the REST API users list)
+* Login page and admin hardening signals (firewall presence, cookie flags)
+* PHP version end-of-life status, when your server reveals its version
+* Backup plugin presence and exposed backup files
+* Security headers and cookie hardening (HttpOnly, Secure, SameSite)
+* Accessibility checks on the rendered page, including colour contrast and ARIA
+* SEO basics (title, meta description, structured data, sitemap, hreflang)
+* Broken links and broken images
+
+Checks that need a real browser (performance measurement, mobile rendering, console errors) run only where the scan service has one available. When they do not run, the report lists them as not checked.
 
 = What it does NOT do =
 
-* Remove malware (Sucuri's lane)
-* Block attackers in real time (Wordfence / Cloudflare's lane)
-* Take backups (UpdraftPlus is free; we tell you if you don't have it)
-* Change anything on your site — it reads, it never writes
-
-We are the **audit** layer. We tell you exactly what's wrong, where, and how to fix it. The other tools handle the active defence; we make sure they're configured correctly and nothing slipped through.
+* Remove malware. Use a malware-removal service for cleanup.
+* Block attackers in real time. Use a firewall for that.
+* Take backups. It tells you whether a backup plugin is present and whether backup files are exposed.
+* Change anything on your site. It reads, it never writes.
 
 = How it works =
 
@@ -90,14 +90,28 @@ No. The free health check runs without either. The API Key field in Settings is 
 
 For most sites, it surfaces the top 3 most urgent findings. That's enough to know whether you need to dig deeper. If the report says everything was checked and nothing was found, you probably don't need the full report. If it says some things could not be checked, it is not a clean result: it lists what was skipped and why.
 
-= How does this compare to Wordfence? =
+= Does this replace my firewall or security plugin? =
 
-Wordfence is a firewall — it blocks attacks in real time. GateTest is an audit — it tells you what's wrong before you get attacked. Use both. They don't overlap.
+No. A firewall blocks attacks as they happen. GateTest is an audit: it reports what looks wrong from the outside, so you can fix it before someone else finds it. Use both.
+
+= Why does the report say some things were not checked? =
+
+A scan can only report what it was able to look at. If a check could not run (for example, a page blocked the request, or the check needs a browser that was not available), the report lists it with the reason instead of counting it as a pass.
 
 == Changelog ==
 
+= 0.1.1 =
+* Licence changed to GPLv2 or later, as the WordPress directory requires.
+* Readme and plugin copy now describe only what the scan does, and say which checks may not run on a given site.
+* Readme gains an upgrade notice; third-party product names removed from the copy.
+
 = 0.1.0 =
 * Initial release: free health check under Tools → GateTest, plain-language findings on the same page, optional weekly re-check via WP-Cron.
+
+== Upgrade Notice ==
+
+= 0.1.1 =
+Licence is now GPLv2 or later and the descriptions of what is checked are corrected. No change to what is sent to gatetest.io.
 
 == Privacy ==
 

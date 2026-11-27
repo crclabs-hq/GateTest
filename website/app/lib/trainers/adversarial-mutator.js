@@ -67,7 +67,7 @@ const MutationEngine = require('../../../../src/core/mutation-engine.js');
 const { notCheckedLines } = require('./not-checked.js');
 const {
   DEFAULT_TIMEOUT_PER_RUN_MS, gateArgs, runGate, parseJsonSafe, sidecarPath, writeSidecar, clearSidecar,
-  restoreFromSidecar, SIDECAR_SKIPPED, LINT_STYLE_MODULES, errorCountByRule, classifyMutant, mutationWasCaught, parseCheck,
+  restoreFromSidecar, SIDECAR_SKIPPED, LINT_STYLE_MODULES, lintDidNotRun, errorCountByRule, classifyMutant, mutationWasCaught, parseCheck,
 } = require('./mutator-gate.js');
 
 const DEFAULT_MAX_FILES = 6;
@@ -147,6 +147,9 @@ function listSourceFiles(repoRoot, opts = {}) {
  * @param {number} [opts.timeoutMs]        per gate run
  * @param {number} [opts.budgetMs]         wall clock for the whole run
  * @param {string} [opts.gateBin]          the CLI to run (default: this package's)
+ * @param {function(string): void} [opts.onProgress] one line before every gate
+ *                                         run (the CLI writes it to stderr so
+ *                                         the CI idle timeout sees activity)
  * @param {object} [opts.env]              env for the gate (default process.env)
  * @returns {Promise<object>}
  */
@@ -159,6 +162,7 @@ async function run(opts = {}) {
   const timeoutMs = opts.timeoutMs || DEFAULT_TIMEOUT_PER_RUN_MS;
   const budgetMs = opts.budgetMs || DEFAULT_BUDGET_MS;
   const startedAt = Date.now();
+  const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : () => {};
 
   const result = {
     generatedAt: new Date().toISOString(),
@@ -248,8 +252,10 @@ async function run(opts = {}) {
 
       // Baseline: the same file, unmutated, same scope.
       result.gateRuns++;
-      const base = await runGate(repoRoot, suite, timeoutMs, { ...gateOpts, file: rel });
+      onProgress(`[adversarial-mutator] gate run ${result.gateRuns}: baseline ${rel} (${Math.round((Date.now() - startedAt) / 1000)}s elapsed)`);
+      let base = await runGate(repoRoot, suite, timeoutMs, { ...gateOpts, file: rel });
       if (result.terminated) { filesNotReached.push(rel); continue; }
+      if (base.report && lintDidNotRun(base.report)) base = { report: null, why: `the gate's lint step did not run (${lintDidNotRun(base.report)})` };
       if (!base.report) {
         result.errors.push(`${rel}: baseline gate run failed: ${base.why}`);
         result.notChecked.push({ input: 'gate-baseline', reason: `${rel}: ${base.why}, so none of its mutations were tried` });
@@ -282,6 +288,7 @@ async function run(opts = {}) {
           writeSidecar(repoRoot, rel, source, mutated);
           fs.writeFileSync(abs, mutated, 'utf8');
           result.gateRuns++;
+          onProgress(`[adversarial-mutator] gate run ${result.gateRuns}: mutant ${at} (${operator}, ${Math.round((Date.now() - startedAt) / 1000)}s elapsed)`);
           mut = await runGate(repoRoot, suite, timeoutMs, { ...gateOpts, file: rel });
         } catch (err) {
           mut = { report: null, why: `write failed: ${err.message}` };
@@ -301,6 +308,7 @@ async function run(opts = {}) {
           reached--;
           break;
         }
+        if (mut.report && lintDidNotRun(mut.report)) mut = { report: null, why: `the gate's lint step did not run (${lintDidNotRun(mut.report)})` };
         if (!mut.report) {
           result.mutationsErrored++;
           result.errors.push(`${at}: gate run on the mutant failed: ${mut.why}`);
@@ -431,12 +439,17 @@ function renderMarkdown(report) {
 // CLI
 // ---------------------------------------------------------------------------
 
+/** Progress goes to stderr: stdout is the markdown report the workflow redirects to a file. */
+function defaultProgress(line) {
+  process.stderr.write(`${line}\n`);
+}
+
 /**
  * Run, print the markdown, write the JSON copies. A terminated run writes
  * its NOT CHECKED report and exits 143 (130 for SIGINT).
  */
 async function runCli(opts = {}) {
-  const report = await run(opts);
+  const report = await run({ onProgress: defaultProgress, ...opts });
   // eslint-disable-next-line no-console
   console.log(renderMarkdown(report)); // code-quality-ok — CLI trainer prints markdown report to stdout
   const json = JSON.stringify(report, null, 2);
@@ -498,6 +511,7 @@ module.exports = {
   _classifyMutant: classifyMutant,
   _gateArgs: gateArgs,
   _parseJsonSafe: parseJsonSafe,
+  _defaultProgress: defaultProgress,
   reportNotChecked,
   LINT_STYLE_MODULES,
 };

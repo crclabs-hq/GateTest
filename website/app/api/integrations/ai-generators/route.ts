@@ -53,6 +53,7 @@ const { withPaidRun } = require('@/app/lib/server-spend-guard') as {
   withPaidRun: <T>(paid: boolean, fn: () => Promise<T>) => Promise<T>;
 };
 import type { ModuleContext, RepoFile } from '@/app/lib/scan-modules';
+import { publicError } from "@/app/lib/api-error";
 
 const ALLOWED_GENERATORS = ['v0', 'lovable', 'bolt', 'replit', 'cursor', 'copilot', 'other'];
 const ALLOWED_SUITES = ['quick', 'security', 'full'];
@@ -234,8 +235,7 @@ export async function POST(req: NextRequest) {
   try {
     scanResult = await withPaidRun(paid, () => runTier(suite as 'quick' | 'full', ctx));
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Scan failed';
-    return NextResponse.json({ ok: false, error: msg }, { status: 500 });
+    return NextResponse.json({ ok: false, ...publicError(err, 'scan_failed', 'ai-generators') }, { status: 500 });
   }
 
   const result = scanResult as Record<string, unknown>;

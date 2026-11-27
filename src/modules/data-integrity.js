@@ -19,6 +19,7 @@ const { isOperatorCliFile } = require('../core/operator-cli');
 const { findWebStorageSecretWrites } = require('../core/web-storage-secrets');
 const { namesCredential } = require('../core/record-id-names');
 const { findRelayAcceptAsDelivered } = require('../core/relay-delivery-claims');
+const { findUnqualifiedSubqueryColumns } = require('../core/drizzle-outer-column');
 const { HistoryNote, analyzeFile, scanHostText, notCheckedFile } = require('../core/migration-history');
 const { migrationNewness } = require('../core/migration-git-proof');
 
@@ -101,6 +102,7 @@ class DataIntegrityModule extends BaseModule {
     this._checkModels(projectRoot, result);
     this._checkPiiHandling(projectRoot, result);
     this._checkRelayDelivery(projectRoot, result);
+    this._checkDrizzleOuterColumn(projectRoot, result);
     this._checkDataValidation(projectRoot, result);
     this._checkSqlInjection(projectRoot, result);
     this._checkIdempotency(projectRoot, result, migrationDirs);
@@ -340,6 +342,17 @@ class DataIntegrityModule extends BaseModule {
       {
         regex: /console\.(log|info|debug)\s*\(.*(?:email|password|ssn|credit.?card|phone)/gi,
         type: 'PII in logs',
+        // `console.log('Login by email link: User not found')` logs a constant
+        // message: the word "email" is prose, no PII value reaches the log.
+        // Exempt only when the call's whole argument list is ONE string
+        // literal with no interpolation and no concatenation; any other
+        // argument (`console.log('email:', email)`) still fires.
+        // Every console call on the line is judged on its own arguments.
+        exempt: (line, idx) => {
+          const rest = line.slice(idx);
+          const calls = [...rest.matchAll(/console\.(?:log|info|debug)\s*\(/g)];
+          return calls.length > 0 && calls.every((c) => /^console\.(?:log|info|debug)\s*\(\s*(?:'[^'\\]*'|"[^"\\]*"|`[^`\\$]*`)\s*\)/.test(rest.slice(c.index)));
+        },
       },
       {
         // `...` so a spread of a credential-named object reaches the judge below
@@ -535,6 +548,41 @@ class DataIntegrityModule extends BaseModule {
     }
     if (fired === 0 && unlinked.length === 0) {
       result.addCheck('data:relay-delivered', true, { severity: 'info', message: 'No relay accept recorded as delivered' });
+    }
+  }
+
+  /**
+   * A Drizzle sql`` fragment used as a select / returning field renders its
+   * columns unqualified, so an outer column inside a correlated subquery binds
+   * to the subquery's own table when that table has a column of the same name.
+   * Logic and the measured rendering: src/core/drizzle-outer-column.js.
+   */
+  _checkDrizzleOuterColumn(projectRoot, result) {
+    const sources = [];
+    for (const file of this._collectFiles(projectRoot, JS_SOURCE_EXTS_NO_JSX)) {
+      let content;
+      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      const rel = repoRelative(projectRoot, file);
+      if (!this._isTestPath(rel) && DRIZZLE_IMPORT_RE.test(content)) sources.push({ path: rel, content });
+    }
+    const found = findUnqualifiedSubqueryColumns(sources);
+    for (const e of found.errors) {
+      result.addCheck(`data:drizzle-unqualified-subquery-column:${e.file}:${e.line}`, false, {
+        file: e.file,
+        line: e.line,
+        severity: 'error',
+        message: `\`\${${e.written}}\` renders as bare \`"${e.col}"\` inside a subquery of a \`.${e.method}()\` field (used at ${e.usedAt}), so it binds to \`${e.captured.join('` / `')}\`, not \`${e.outerTable}.${e.col}\``,
+        suggestion: `Qualify the outer column in the SQL text (\`${e.outerTable}.${e.col}\`) or move the predicate into .where(), where Drizzle keeps the table name`,
+      });
+    }
+    for (const u of found.unresolved) {
+      result.addCheck(`data:drizzle-unqualified-subquery-not-checked:${u.file}:${u.line}`, false, {
+        file: u.file,
+        line: u.line,
+        severity: 'warning',
+        message: `NOT CHECKED: \`\${${u.written}}\` renders unqualified inside a subquery of a \`.${u.method}()\` field (used at ${u.usedAt}) and the subquery reads \`${u.unresolved}\`, whose columns could not be resolved from a Drizzle schema in this repo`,
+        suggestion: `If \`${u.unresolved}\` has a column named \`${u.col}\` the reference binds to it; qualify it as \`${u.outerTable}.${u.col}\` in the SQL text`,
+      });
     }
   }
 

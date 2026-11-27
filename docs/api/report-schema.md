@@ -89,6 +89,7 @@ At version 1, `deprecated` is empty.
 - `nothingChecked` - true when no source file was found; a `PASSED` then means nothing was inspected.
 - `deferred` - modules deliberately not run (suite deferral or budget).
 - `budgetLimited` - true when `--budget` cut modules; the verdict is then `PARTIAL`, `NOT_CHECKED` or `BLOCKED`, never `PASSED`.
+- `interrupted` - `null`, or `{ signal, running, notStarted }` when SIGTERM / SIGINT cut the run short: the module(s) in flight and the modules never started are NOT CHECKED (also in `deferred`), the verdict is `PARTIAL`, `NOT_CHECKED` or `BLOCKED`, never `PASSED`, and the exit code is 128 plus the signal. Separate from `budgetLimited` and `budget`.
 - `budget` - `null` when no `--budget` was set, else `{ seconds, intended, ran, deferredCount, deferred }`:
   the budget, how many modules the run meant to start, how many ran, and the names of the ones it never started.
 - `rootCause` - why, since which commit, and how to replay a `BLOCKED` run; `null` when passed.

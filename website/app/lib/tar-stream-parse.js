@@ -21,6 +21,7 @@ const crypto = require("node:crypto");
 
 const BLOCK = 512;
 const MAX_META_BYTES = 64 * 1024; // a long-name / PAX record over this is ignored (its path is lost; the entry keeps its header name)
+const DEFAULT_MAX_ENTRIES = 200_000; // hard upper bound on tar entries to prevent entry-count OOM bombs
 
 /** Read a NUL-terminated ASCII field from a tar header. */
 function field(buf, off, len) {
@@ -54,13 +55,17 @@ class TarStreamParser {
    * Every non-binary file within `maxFileBytes` is DIGESTED whether or not its text is kept (`digests`), so the
    * retention budget (`maxFiles`, `maxRetainedBytes`) bounds memory and never the answer to "which files differ".
    */
-  constructor({ maxFileBytes, maxFiles, maxRetainedBytes, onlyPaths = null }) {
+  constructor({ maxFileBytes, maxFiles, maxRetainedBytes, maxEntries = DEFAULT_MAX_ENTRIES, onlyPaths = null, spool = null }) {
+    // With a `spool` (snapshot-spool.js) a kept file is written to disk as it finishes and `contents` is the lazy
+    // reader over it: the retention budget below is unchanged, the text just never sits in this process's heap.
+    this.spool = spool;
     this.onlyPaths = onlyPaths;
     this.digests = new Map();
     this.maxFileBytes = maxFileBytes;
     this.maxFiles = maxFiles;
     this.maxRetainedBytes = maxRetainedBytes;
-    this.contents = new Map();
+    this.maxEntries = maxEntries;
+    this.contents = spool ? spool.contents() : new Map();
     this.paths = [];
     // Listed but never read, with the reason (as parseTar's `skipped`): "oversize" | "binary".
     this.skipped = new Map();
@@ -137,6 +142,9 @@ class TarStreamParser {
     const slash = name.indexOf("/");
     const rel = slash === -1 ? name : name.slice(slash + 1);
     if (!rel || !isSafeRelativePath(rel)) return skip;
+    if (this.paths.length >= this.maxEntries) {
+      throw new Error(`tar archive exceeded the ${this.maxEntries}-entry limit`);
+    }
     this.paths.push(rel);
     if (size > this.maxFileBytes) {
       this.skipped.set(rel, "oversize");
@@ -197,7 +205,7 @@ class TarStreamParser {
       const text = data.toString("utf8");
       this.digests.set(cur.name, crypto.createHash("sha256").update(text).digest("hex"));
       if (!cur.keep) return;
-      this.contents.set(cur.name, text);
+      if (this.spool) this.spool.add(cur.name, data); else this.contents.set(cur.name, text);
       this.retainedBytes += data.length;
       return;
     }
@@ -217,4 +225,4 @@ function snapshotDigestsComplete(snap, streamed) {
   return streamed ? true : !snap.truncated;
 }
 
-module.exports = { TarStreamParser, snapshotDigestsComplete, field, octal, looksBinary, isSafeRelativePath, BLOCK };
+module.exports = { TarStreamParser, snapshotDigestsComplete, field, octal, looksBinary, isSafeRelativePath, BLOCK, DEFAULT_MAX_ENTRIES };

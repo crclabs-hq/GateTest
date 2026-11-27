@@ -419,8 +419,8 @@ describe('header: Install Gluecron replaces Install GitHub App', () => {
     assert.match(home, /<HeroScan \/>/);
     assert.doesNotMatch(home, /v2-btn-primary|btn-cta/, 'the page itself adds no second primary button');
     assert.equal((hero.match(/v2-btn-primary/g) || []).length, 1, 'exactly one primary button in the hero');
-    assert.match(hero, /<button type="submit" className="v2-btn v2-btn-primary[^"]*"[^>]*>\s*Scan\s*<\/button>/, 'the primary is the Scan submit');
-    assert.match(hero, /<a href=\{appInstallUrl\(\)\} className="v2-btn[^"]*">Install the GitHub App<\/a>/);
+    assert.match(hero, /<button type="submit" className="v2-btn v2-btn-primary[^"]*"[^>]*>\s*\{host === "merjax" \? "Check score" : "Scan"\}\s*<\/button>/, 'the primary is the Scan submit (Check score while Merjax is chosen)');
+    assert.match(hero, /<a href=\{appInstallUrl\(\)\} className="v2-btn[^"]*"[^>]*>Install the GitHub App<\/a>/);
     assert.ok(hero.indexOf('v2-btn-primary') < hero.indexOf('>Install the GitHub App</a>'), 'scan box comes first');
   });
 });
@@ -433,8 +433,10 @@ describe('next.config redirects', () => {
     assert.match(cfg, /\.\.\.SIGNUP_URLS,/);
   });
 
-  it('/docs, /scan, /scans are config redirects (307, empty body), not pages that call redirect()', () => {
-    for (const [source, destination] of [['/docs', '/developers'], ['/scan', '/playground'], ['/scans', '/precision']]) {
+  it('/scan, /scans are config redirects (307, empty body), not pages that call redirect(); /docs is a real index page', () => {
+    assert.doesNotMatch(cfg, /source: "\/docs"/, '/docs must not redirect: it is the documentation home');
+    assert.ok(fs.existsSync(path.join(WEB, 'app', 'docs', 'page.tsx')), '/docs/page.tsx is the documentation index');
+    for (const [source, destination] of [['/scan', '/playground'], ['/scans', '/precision']]) {
       assert.match(cfg, new RegExp(`\\{ source: "${source}", destination: "${destination}", permanent: false \\}`), source);
       assert.ok(!fs.existsSync(path.join(WEB, 'app', source, 'page.tsx')), `${source}/page.tsx must not exist - a prerendered redirect page ships an __next_error__ body`);
     }

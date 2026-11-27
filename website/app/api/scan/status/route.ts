@@ -3,23 +3,32 @@
  *
  * GET /api/scan/status?id=<checkoutSessionId>
  *
- * Simple logic:
- * 1. Fetch checkout session from Stripe
- * 2. Fetch payment intent
- * 3. If scan_status exists in metadata → return the result
- * 4. If payment cancelled → return failed
- * 5. Otherwise → show scanning animation
+ * The answer is the scan's REAL state, never an estimate:
+ *   complete / failed  the stored result, with every module's row
+ *   queued / running   the scan row exists and is not finished (`ageSeconds`
+ *                      says how long it has waited; no module rows, no
+ *                      percentage: the engine reports once, when it finishes)
+ *   not_started        paid, and no scan has begun: the page starts it
+ *   awaiting_payment   checkout not completed
+ *   expired            the checkout session was cancelled
+ * A missing id is HTTP 400, an id that names no scan is HTTP 404, and a lookup
+ * that itself broke is HTTP 503, each with a JSON `error` and `code`.
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import https from "https";
 import { getDb } from "../../../lib/db";
+import { customerFailure, customerScanSummary } from "@/app/lib/not-checked-copy";
+import { customerModules } from "@/app/lib/customer-scan-payload";
 
 // GT-F.99: a CI fix recorded as ci_fix.not_checked is told to the customer here.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { loadCiFixNotice } = require("@/app/lib/ci-fix-notice") as {
   loadCiFixNotice: (sql: unknown, repoUrl: unknown) => Promise<{ status: string; sentence: string } | null>;
 };
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { withFindingIds } = require("@/app/lib/paid-fix-worklist") as { withFindingIds: (modules: unknown) => unknown };
 
 // One definition of "this stored scan was cut short" (gate-verdict.js).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -105,64 +114,28 @@ function parseModulesFromMetadata(meta: Record<string, string>): Array<Record<st
   return modules;
 }
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { QUICK_ANIMATION_MODULES, FULL_ANIMATION_MODULES } = require("@/app/lib/scan-animation-modules.js") as {
-  QUICK_ANIMATION_MODULES: string[];
-  FULL_ANIMATION_MODULES: string[];
-};
-
-function buildModuleAnimation(tier: string, startTime: number) {
-  // The while-scanning progress view. Module names are the REAL suite the
-  // paid scan runs (see scan-animation-modules.js — drift-tested against
-  // the engine config). Timing is a wall-clock ESTIMATE (`estimated: true`)
-  // because the scan executes inside a single serverless function response
-  // and can't report per-module progress mid-flight; what we never do is
-  // invent per-module check counts or durations — those stay 0 until the
-  // real result lands (KI #61: the old version fabricated `5 + i*3` checks
-  // and listed modules the website scan doesn't even run).
-  const moduleNames = tier === "quick" ? QUICK_ANIMATION_MODULES : FULL_ANIMATION_MODULES;
-
-  // Progress based on time since scan started — never resets
-  const elapsedMs = Date.now() - startTime;
-  const totalEstimatedMs = moduleNames.length * 2000; // ~2s per module estimate
-  const progress = Math.min(Math.round((elapsedMs / totalEstimatedMs) * 95) + 5, 95);
-  const completed = Math.min(
-    Math.floor((elapsedMs / totalEstimatedMs) * moduleNames.length),
-    moduleNames.length - 1
-  );
-
-  return {
-    status: "scanning" as const,
-    estimated: true,
-    progress,
-    currentModule: moduleNames[completed],
-    modules: moduleNames.map((name, i) => ({
-      name,
-      status: i < completed ? "passed" : i === completed ? "running" : "pending",
-      checks: 0,
-      issues: 0,
-      duration: 0,
-    })),
-    totalModules: moduleNames.length,
-    completedModules: completed,
-    totalIssues: 0,
-    totalFixed: 0,
-  };
+/** Whole seconds since `from` (a Date or ISO string), never negative. */
+function ageSecondsSince(from: unknown): number | null {
+  const t = from ? new Date(from as string).getTime() : NaN;
+  return Number.isFinite(t) ? Math.max(0, Math.round((Date.now() - t) / 1000)) : null;
 }
+
+const EMPTY_RESULT = { progress: 0, modules: [], totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0 };
 
 export async function GET(req: NextRequest) {
   const scanId = req.nextUrl.searchParams.get("id");
 
   if (!scanId) {
-    return NextResponse.json({
-      id: scanId, status: "pending", progress: 0, modules: [],
-      totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0,
-    });
+    return NextResponse.json(
+      { id: null, error: "A scan id is required: GET /api/scan/status?id=<session id>", code: "MISSING_ID", ...EMPTY_RESULT },
+      { status: 400 },
+    );
   }
 
   // ──────────────────────────────────────────────────
   // Try database first (new path)
   // ──────────────────────────────────────────────────
+  let dbFailed = false;
   try {
     const sql = getDb();
 
@@ -177,7 +150,8 @@ export async function GET(req: NextRequest) {
       const results = scan.results as Array<Record<string, unknown>> | null;
 
       if (dbStatus === "completed" || dbStatus === "failed") {
-        const modules = Array.isArray(results) ? results : [];
+        // Each stored finding carries its id: the fix route's selection names findings by it (paid-fix-worklist.js).
+        const modules = Array.isArray(results) ? withFindingIds(results) as Array<Record<string, unknown>> : [];
         const totalIssues = modules.reduce(
           (sum, m) => sum + ((m.issues as number) || 0), 0
         );
@@ -196,7 +170,7 @@ export async function GET(req: NextRequest) {
           id: scanId,
           status: dbStatus === "completed" ? "complete" : "failed",
           progress: 100,
-          modules,
+          modules: customerModules(modules),
           totalModules: modules.length,
           // A module that did not complete (stamped `crashed`) is never counted as scanned (GT-F.94).
           completedModules: completedModulesOf({ modules }, typeof ran === "number" ? ran : modules.length),
@@ -213,22 +187,18 @@ export async function GET(req: NextRequest) {
           gradeWithheld,
           ...verdictFields,
           ciFix,
-          error: dbStatus === "failed" ? (scan.summary || "Scan failed") : null,
+          error: dbStatus === "failed" ? (scan.summary ? customerScanSummary(scan.summary) : "Scan failed") : null,
         });
       }
 
-      // Scan is pending or running — show animation
+      // Not finished: say which, and how long it has waited. No module rows
+      // and no percentage — the engine reports once, when it finishes.
       if (dbStatus === "pending" || dbStatus === "running") {
-        const createdAt = scan.created_at
-          ? new Date(scan.created_at as string).getTime()
-          : Date.now();
-        const animation = buildModuleAnimation(
-          (scan.tier as string) || "full",
-          createdAt
-        );
         return NextResponse.json({
           id: scanId,
-          ...animation,
+          status: dbStatus === "pending" ? "queued" : "running",
+          ageSeconds: ageSecondsSince(scan.created_at),
+          ...EMPTY_RESULT,
           repoUrl: scan.repo_url,
           tier: scan.tier,
         });
@@ -236,16 +206,25 @@ export async function GET(req: NextRequest) {
     }
   } catch {
     // error-ok — DB not available — fall through to Stripe metadata
+    dbFailed = true;
   }
 
   // ──────────────────────────────────────────────────
   // Fallback: Stripe metadata (for old scans / no DB)
   // ──────────────────────────────────────────────────
+  if (!STRIPE_SECRET_KEY && dbFailed) {
+    return NextResponse.json(
+      { id: scanId, error: "The scan status lookup failed. Try again in a moment.", code: "STATUS_LOOKUP_FAILED", ...EMPTY_RESULT },
+      { status: 503 },
+    );
+  }
   if (!STRIPE_SECRET_KEY) {
-    return NextResponse.json({
-      id: scanId, status: "pending", progress: 0, modules: [],
-      totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0,
-    });
+    // The database had no row and there is no payment record to ask: this id
+    // names no scan we can find (or the lookup could not reach either store).
+    return NextResponse.json(
+      { id: scanId, error: "No scan matches this id", code: "UNKNOWN_SCAN", ...EMPTY_RESULT },
+      { status: 404 },
+    );
   }
 
   try {
@@ -259,25 +238,19 @@ export async function GET(req: NextRequest) {
     };
 
     if (session.error) {
-      return NextResponse.json({
-        id: scanId, status: "failed", progress: 0, modules: [],
-        totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0,
-        error: "Invalid scan ID",
-      });
+      return NextResponse.json(
+        { id: scanId, error: "No scan matches this id", code: "UNKNOWN_SCAN", ...EMPTY_RESULT },
+        { status: 404 },
+      );
     }
 
     const sessionMeta = session.metadata || {};
     const tier = sessionMeta.tier || "full";
     const repoUrl = sessionMeta.repo_url || "";
-    const sessionCreated = (session.created || Math.floor(Date.now() / 1000)) * 1000;
 
     // No payment intent — checkout not completed yet
     if (!session.payment_intent) {
-      return NextResponse.json({
-        id: scanId, status: "pending", progress: 0, modules: [],
-        totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0,
-        repoUrl, tier,
-      });
+      return NextResponse.json({ id: scanId, status: "awaiting_payment", ...EMPTY_RESULT, repoUrl, tier });
     }
 
     // Step 2: Get payment intent
@@ -304,7 +277,7 @@ export async function GET(req: NextRequest) {
         id: scanId,
         status: piMeta.scan_status === "complete" ? "complete" : "failed",
         progress: 100,
-        modules,
+        modules: customerModules(modules),
         totalModules: parseInt(piMeta.total_modules || "0"),
         completedModules: completedModulesOf({ engineMeta: storedMeta }, parseInt(piMeta.total_modules || "0")),
         totalIssues: parseInt(piMeta.total_issues || "0"),
@@ -313,7 +286,7 @@ export async function GET(req: NextRequest) {
         tier: piMeta.tier || tier,
         completedAt: piMeta.scan_completed,
         duration: parseInt(piMeta.scan_duration || "0"),
-        error: piMeta.scan_status === "failed" ? (piMeta.scan_error || "Scan failed") : null,
+        error: piMeta.scan_status === "failed" ? (piMeta.scan_error ? customerFailure(piMeta.scan_error) : "Scan failed") : null,
         ...verdictFieldsOf(storedMeta),
       });
     }
@@ -340,25 +313,17 @@ export async function GET(req: NextRequest) {
     }
 
     // ──────────────────────────────────────────────────
-    // PRIORITY 3: Scan is still running — show animation
-    // Progress is based on time since checkout, never resets
+    // PRIORITY 3: paid, and no result stored. Nothing here proves a scan is
+    // running, so the page starts it (the run route claims the purchase
+    // atomically, so a second start is refused, never run twice).
     // ──────────────────────────────────────────────────
-    const animation = buildModuleAnimation(tier, sessionCreated);
-
-    return NextResponse.json({
-      id: scanId,
-      ...animation,
-      repoUrl, tier,
-    });
+    return NextResponse.json({ id: scanId, status: "not_started", ...EMPTY_RESULT, repoUrl, tier });
 
   } catch (err) {
     console.error("[api/scan/status] STATUS_LOOKUP_FAILED:", err instanceof Error ? err.message : String(err));
-    return NextResponse.json({
-      id: scanId, status: "failed", progress: 0, modules: [],
-      totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0,
-      // The "Error:" prefix is what scan/status/page.tsx reads to tell a broken lookup from an unknown id.
-      error: "Error: the scan status lookup failed",
-      code: "STATUS_LOOKUP_FAILED",
-    });
+    return NextResponse.json(
+      { id: scanId, error: "The scan status lookup failed. Try again in a moment.", code: "STATUS_LOOKUP_FAILED", ...EMPTY_RESULT },
+      { status: 503 },
+    );
   }
 }

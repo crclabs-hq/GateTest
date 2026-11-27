@@ -74,3 +74,53 @@ test('a partial PR scan never headlines its comment as PASSED', async () => {
   const clean = await h.run({ report: R() }, 'pull_request');
   assert.match(clean.calls.find((c) => /\/issues\/7\/comments$/.test(c.path) && c.method === 'POST').body.body, /GateTest: PASSED/);
 });
+
+for (const event of ['push', 'pull_request']) {
+  test(`${event}: one transient failure of the final status post is retried, so the commit is not left pending`, async () => {
+    await h.run({ report: R(), statusFailures: 1 }, event, 8000);
+    await new Promise((res) => setTimeout(res, 1800)); // the retry waits 750 ms
+    const finals = h.calls.filter((c) => /\/statuses\//.test(c.path) && c.body.state !== 'pending');
+    assert.equal(finals.length, 2, 'posted, failed, posted again (one bounded retry)');
+    assert.equal(finals[1].body.state, 'success');
+  });
+
+  test(`${event}: a status post that keeps failing is tried twice, logged scrubbed, and never throws`, async () => {
+    const lines = [];
+    const orig = console.error;
+    console.error = (...a) => lines.push(a.map(String).join(' '));
+    let r;
+    try { r = await h.run({ report: R(), statusFailures: 5 }, event, 8000); await new Promise((res) => setTimeout(res, 2000)); } finally { console.error = orig; }
+    assert.equal(h.calls.filter((c) => /\/statuses\//.test(c.path) && c.body.state !== 'pending').length, 2, 'bounded: exactly two attempts');
+    assert.ok(lines.some((l) => /not accepted \(HTTP 502/.test(l)), 'the failure is logged');
+    assert.doesNotMatch(lines.join('\n'), /x-access-token|ghs_HARNESS/);
+  });
+}
+
+// Doctrine 6 on the status itself: a push has no comment, so an untrusted run that did not run lint and the
+// repository's tests says so in the one place it can (derived from the report's deferred list, never hard-coded).
+const dfr = (...mods) => mods.map((module) => ({ module, reason: 'hosted: not run', runsIn: 'your own CI' }));
+for (const event of ['push', 'pull_request']) {
+  test(`${event}: a clean run that did not run lint and tests says so within the limit`, async () => {
+    const r = await h.run({ report: R({ deferred: dfr('lint', 'unitTests', 'integrationTests') }) }, event);
+    const fin = h.finalStatus(r);
+    assert.equal(fin.state, 'success');
+    assert.equal(fin.description, 'All clear — 40 checks passed · lint and tests not run on this server');
+    assert.ok(fin.description.length <= DESCRIPTION_MAX);
+  });
+  test(`${event}: a long list says how many, and a failing run keeps its finding count`, async () => {
+    const six = await h.run({ report: R({ deferred: dfr('lint', 'unitTests', 'integrationTests', 'e2e', 'mutation', 'chaos') }) }, event);
+    assert.equal(h.finalStatus(six).description, 'All clear — 40 checks passed · 6 checks not run on this server');
+    const bad = await h.run({ report: R({ gateStatus: 'BLOCKED', failed: 12, failures: [realFail, crash], deferred: dfr('lint', 'unitTests', 'integrationTests', 'e2e', 'mutation', 'chaos') }) }, event);
+    const fin = h.finalStatus(bad);
+    assert.equal(fin.state, 'failure');
+    assert.match(fin.description, /^12 issues found/);
+    assert.ok(fin.description.length <= DESCRIPTION_MAX, `${fin.description.length}: ${fin.description}`);
+    assert.match(fin.description, /not run/);
+  });
+  test(`${event}: nothing deferred, or an error state, is unchanged (control)`, async () => {
+    assert.equal(h.finalStatus(await h.run({ report: R() }, event)).description, 'All clear — 40 checks passed');
+    const err = h.finalStatus(await h.run({ report: R({ gateStatus: 'PARTIAL', budget: budget(6, 4), deferred: dfr('lint') }) }, event));
+    assert.equal(err.state, 'error');
+    assert.doesNotMatch(err.description, /not run on this server/);
+  });
+}

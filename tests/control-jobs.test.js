@@ -36,7 +36,7 @@ describe('the handler registry', () => {
   });
 
   it('has one empty-or-declared list per owner', () => {
-    assert.deepEqual(Object.keys(registry.OWNERS).sort(), []);
+    assert.deepEqual(Object.keys(registry.OWNERS).sort(), ['scans']);
     for (const o of Object.keys(registry.OWNERS)) assert.ok(fs.existsSync(path.join(WEB, 'app/lib/control/jobs', `${o}.ts`)));
   });
 
@@ -300,6 +300,7 @@ describe('the worker tick with the console behind', () => {
     assert.equal(res.status, 200);
     assert.equal(body.ok, true);
     assert.equal(body.jobs.state, 'not_checked');
-    assert.match(body.jobs.reason, /handler exploded/);
+    assert.equal(body.jobs.reason, "job drain failed");
+    assert.doesNotMatch(body.jobs.reason, /handler exploded/);
   });
 });

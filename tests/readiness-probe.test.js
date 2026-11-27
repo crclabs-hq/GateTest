@@ -458,16 +458,37 @@ describe('readiness probe — does the product actually work?', () => {
     assert.match(stepNamed(report, 'product/scan').detail, /scanned nothing/i);
   });
 
-  it('does NOT cry wolf when the probe merely rate-limited itself', async () => {
-    // Self-inflicted throttling is not a product defect. A monitor that
-    // reports its own impatience as an outage gets muted, and a muted
-    // monitor is worse than none.
+  it('does not cry wolf when the probe merely rate-limited itself, and does not call it a pass either', async () => {
+    // Self-inflicted throttling is not a product defect (it does not fail readiness), but a 429 means NO scan ran, so
+    // it is reported NOT CHECKED, never a green tick (doctrine 1).
     const report = await run({
       ...HEALTHY,
       'POST /api/scan/preview': { status: 429, body: JSON.stringify({ error: 'rate limit — wait 10 seconds between previews' }) },
     });
     assert.strictEqual(report.ready, true);
-    assert.strictEqual(stepNamed(report, 'product/scan').ok, true);
+    const step = stepNamed(report, 'product/scan');
+    assert.strictEqual(step.ok, false);
+    assert.strictEqual(step.notChecked, true);
+    assert.strictEqual(step.severity, 'warning');
+  });
+
+  it('a 503 not_checked busy (the visitor got nothing) is CRITICAL and names why, with a body excerpt', async () => {
+    const body = JSON.stringify({ ok: false, code: 'not_checked', reason: 'busy', message: 'Not checked: nothing was scanned because our scanners are busy.' });
+    const report = await run({ ...HEALTHY, 'POST /api/scan/preview': { status: 503, body } });
+    assert.strictEqual(report.ready, false);
+    const step = stepNamed(report, 'product/scan');
+    assert.strictEqual(step.ok, false);
+    assert.strictEqual(step.severity, 'critical');
+    assert.match(step.detail, /free scan not checked: scanners busy/);
+    assert.match(step.body, /not_checked/);
+  });
+
+  it('a 200 that says checked:not_checked is CRITICAL; a real 3-module result passes (control)', async () => {
+    const cut = await run({ ...HEALTHY, 'POST /api/scan/preview': { status: 200, body: JSON.stringify({ ok: true, checked: 'not_checked', moduleSummary: [{ module: 'a' }], findings: [], total: 0 }) } });
+    assert.strictEqual(stepNamed(cut, 'product/scan').severity, 'critical');
+    const good = await run({ ...HEALTHY, 'POST /api/scan/preview': { status: 200, body: JSON.stringify({ ok: true, checked: 'full', moduleSummary: [{ module: 'a' }, { module: 'b' }, { module: 'c' }], findings: [], total: 0 }) } });
+    assert.strictEqual(stepNamed(good, 'product/scan').ok, true);
+    assert.match(stepNamed(good, 'product/scan').detail, /3 module result/);
   });
 
   it('flags productBroken separately so a new break is legible inside a familiar red', async () => {
@@ -535,6 +556,30 @@ describe('readiness probe — content checks, not just status codes', () => {
     const report = await run({ ...HEALTHY, '/': { status: 200, body: '<html>nothing here</html>' } });
     assert.strictEqual(report.ready, false);
     assert.match(stepNamed(report, 'surface/').detail, /missing id="pricing"/);
+  });
+
+  // Issues #22372, #22397, #22758: HomePricing renders inside <PaidOnly>, so
+  // while the owner's sales switch is paused the anchor is absent by design.
+  // The probe asks /api/sales-status, the same switch, before calling it gutted.
+  const GONE = { status: 200, body: '<html>nothing here</html>' };
+  it('passes a home page with no pricing anchor while sales are paused', async () => {
+    const report = await run({ ...HEALTHY, '/': GONE,
+      '/api/sales-status': { status: 200, body: JSON.stringify({ paused: true, message: 'not on sale' }) } });
+    assert.strictEqual(report.ready, true, JSON.stringify(report.failures, null, 2));
+    assert.match(stepNamed(report, 'surface/').detail, /sales are paused/);
+  });
+
+  it('still fails a missing pricing anchor when sales are open or the switch cannot be read', async () => {
+    for (const sales of [
+      { status: 200, body: JSON.stringify({ paused: false }) },
+      { status: 200, body: '<html>not json</html>' },
+      { status: 500, body: JSON.stringify({ paused: true }) },
+      { throws: 'ECONNRESET' },
+    ]) {
+      const report = await run({ ...HEALTHY, '/': GONE, '/api/sales-status': sales });
+      assert.strictEqual(report.ready, false, JSON.stringify(sales));
+      assert.match(stepNamed(report, 'surface/').detail, /missing id="pricing"/);
+    }
   });
 
   it('does not probe /pricing — it is an anchor, never a route', async () => {

@@ -400,10 +400,26 @@ function envNamesReadIn(text) {
   return names;
 }
 
+const KEY_NAME_CRED_WORDS = new Set(['secret', 'token', 'password', 'passwd', 'credential', 'credentials']);
+const KEY_NAME_VALUE_TAILS = new Set(['token', 'secret', 'key', 'password', 'passwd', 'pwd']);
+
+/** `X_<TOKEN|SECRET|...>_KEY = "Y_TOKEN"`: the constant holds the NAME the credential is stored under. */
+function isKeyNameConstant(identifier, value) {
+  if (typeof identifier !== 'string' || !ENV_SLOT_NAME_RE.test(identifier) || !ENV_NAME_VALUE_RE.test(value)) return false;
+  const w = slotWords(identifier);
+  if (w.length < 3 || w[w.length - 1] !== 'key' || !KEY_NAME_CRED_WORDS.has(w[w.length - 2])) return false;
+  const v = value.toLowerCase().split('_');
+  return KEY_NAME_VALUE_TAILS.has(v[v.length - 1]);
+}
+
 function envNameIsReference(identifier, value, readNames) {
   if (!ENV_NAME_VALUE_RE.test(value)) return false;
   if (isReferenceSlot(identifier)) return true;
   if (readNames && readNames.has(value)) return true;
+  // A key-NAME constant: an UPPER_SNAKE `<credential word>_KEY` constant (the key a secret is stored under) holding an
+  // UPPER_SNAKE env-var name that ends in a credential word (`MERJAX_LEGACY_TOKEN_SECRET_KEY = "OLDHOST_API_TOKEN"`).
+  // Narrow on purpose: a plain `API_KEY = "SOME_REAL_LOOKING_KEY"` or random upper-case words in a key slot still fire.
+  if (isKeyNameConstant(identifier, value)) return true;
   const slot = slotWords(identifier);
   const val = value.toLowerCase().split('_');
   const norm = (a) => a.join('');
@@ -527,6 +543,41 @@ function isBrandWordInTokenSlot(identifier, value) {
   return (value.match(/[A-Z]/g) || []).length <= 2;
 }
 
+// The last word of a phrase that NAMES a kind of credential (`a deploy token`, `an SSH key`, `a signed-in web session`).
+// `password` and `passphrase` are not here: a phrase ending in one is a candidate secret, never a kind label.
+const CREDENTIAL_KIND_NOUNS = new Set(['token', 'tokens', 'key', 'keys', 'secret', 'secrets', 'credential', 'credentials', 'grant', 'session', 'cookie', 'certificate', 'login']);
+// The acronyms a kind label may carry in capitals (`a CI workflow token`, `an OAuth app grant`, `an SSH key`).
+const KIND_ACRONYMS = new Set(['CI', 'SSH', 'OAuth', 'API', 'PAT', 'GPG', 'TLS', 'JWT', 'SSO', 'SAML', 'OIDC', 'CLI', 'SDK', 'MFA', 'TOTP', 'SMS', 'ID', 'AWS', 'GCP']);
+// The imperative verbs an action-label map may open with (`create_api_key: "create an API key"`); the slot must start with the same verb.
+const ACTION_VERBS = new Set(['create', 'generate', 'rotate', 'revoke', 'delete', 'regenerate', 'issue', 'copy', 'view', 'reveal', 'add', 'remove', 'reset', 'refresh', 'manage', 'use', 'enter', 'paste']);
+// A slot that holds a human-chosen secret: never read as a label holder.
+const PASSPHRASE_SLOT_RE_WORDS = new Set(['password', 'passwd', 'pwd', 'passphrase', 'pass']);
+
+/**
+ * `a personal access token`, `an app installation token`, `a CI workflow token`: a label that names the KIND of credential a
+ * map entry stands for (`deploy_token: "a deploy token"`). Judged on the value, and never in a password or passphrase slot: a
+ * lower-case article, then one to three more words (hyphenated compounds allowed), each lower case (at most 12 letters) or a
+ * known acronym, the last a credential noun. Capitalised words, digits, underscores, a long run or any other shape is not a
+ * label, so a vendor-prefixed or high-entropy value never passes (`ghp_...`, `glpat-...` carry no spaces at all).
+ * Stated limit: a four-word passphrase spelled as an article phrase ending in a credential noun is read as a label.
+ * @param {string} value
+ * @param {string} [identifier] the full assigned name, when known
+ * @returns {boolean}
+ */
+function namesACredentialKind(value, identifier) {
+  if (typeof value !== 'string' || value.length > 60 || isCredentialShaped(value)) return false;
+  if (slotWords(identifier).some((w) => PASSPHRASE_SLOT_RE_WORDS.has(w))) return false;
+  let words = value.split(' ');
+  // An action label (`create_api_key: "create an API key"`): one closed-list imperative verb, then the article phrase. The
+  // slot's own first word must be that same verb, so `token: "use the admin key"` (no verb in the slot) is still a candidate.
+  const verbed = ACTION_VERBS.has(words[0]) && slotWords(identifier)[0] === words[0];
+  if (verbed) words = words.slice(1);
+  if (words.length < 3 || words.length > 4 || !/^(?:a|an|the)$/.test(words[0])) return false;
+  const plain = (w) => w.split('-').every((part) => /^[a-z]{1,12}$/.test(part) || KIND_ACRONYMS.has(part));
+  if (!words.slice(1).every(plain)) return false;
+  return CREDENTIAL_KIND_NOUNS.has(words[words.length - 1].toLowerCase());
+}
+
 /**
  * Slot-aware form. `valueNamesSomething`, plus, by what the slot is:
  *   - prose in a description slot, or a sentence about a credential (not a
@@ -544,6 +595,7 @@ function assignmentNamesSomething(identifier, value, ctx) {
   if (typeof value !== 'string' || !value) return false;
   if (valueNamesSomething(value)) return true;
   if (isCredentialShaped(value)) return false;
+  if (namesACredentialKind(value, identifier)) return true;
   // The engine's one stand-in shape (`change-me`, `your-key`, `dummy`,
   // `...`): secrets: applies it to the whole match, so security:secret must too.
   if (PLACEHOLDER_VALUE_RE.test(value)) return true;
@@ -660,6 +712,7 @@ function secretShape(matchText) {
 
 module.exports = {
   secretShape,
+  namesACredentialKind,
   FILENAME_VALUE_RE,
   CREDENTIAL_SHAPE_MIN_LENGTH,
   shannonEntropy,

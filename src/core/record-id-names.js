@@ -45,9 +45,15 @@ const SECRETISH = new Set(['token', 'secret']);
 const SPREAD_CRED = new Set([...[...BEARER].filter((x) => x !== 'env' && x !== 'headers' && x !== 'header'), 'token', 'secret', 'auth']);
 const SENSITIVE_WORD_RE = /password|secret|token/i;
 
-const isIdStart = (c) => /[A-Za-z_$]/.test(c);
-const isIdPart = (c) => /[\w$]/.test(c);
-const isSpace = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f' || c === '\v';
+function isIdStartCode(code) {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36;
+}
+function isIdPartCode(code) {
+  return isIdStartCode(code) || (code >= 48 && code <= 57);
+}
+function isSpaceCode(code) {
+  return code === 32 || (code >= 9 && code <= 13);
+}
 
 function words(name) {
   return (String(name).match(WORD_RE) || []).map((w) => w.toLowerCase());
@@ -72,15 +78,16 @@ function parseChain(text) {
   let i = 0;
   const n = text.length;
   for (;;) {
-    while (i < n && isSpace(text[i])) i += 1;
-    if (i >= n || !isIdStart(text[i])) return null;
+    while (i < n && isSpaceCode(text.charCodeAt(i))) i += 1;
+    if (i >= n || !isIdStartCode(text.charCodeAt(i))) return null;
     const s = i;
-    while (i < n && isIdPart(text[i])) i += 1;
+    while (i < n && isIdPartCode(text.charCodeAt(i))) i += 1;
     segs.push(text.slice(s, i));
-    while (i < n && isSpace(text[i])) i += 1;
+    while (i < n && isSpaceCode(text.charCodeAt(i))) i += 1;
     if (i >= n) return segs;
-    if (text[i] === '?' && text[i + 1] === '.') i += 2;
-    else if (text[i] === '.') i += 1;
+    const ch = text.charCodeAt(i);
+    if (ch === 63 && text.charCodeAt(i + 1) === 46) i += 2;
+    else if (ch === 46) i += 1;
     else return null;
   }
 }
@@ -91,8 +98,21 @@ function isRowIdChainSegs(segs) {
   return !segs.slice(0, -1).some((s) => words(s).some((x) => BEARER.has(x) || SECRETISH.has(x)));
 }
 
+/**
+ * `auth.tokenId ?? null`: a trailing fallback to the literal null or undefined adds no
+ * value of its own, so the row id left of it is what is judged. Only the LAST `??` / `||`
+ * is read and only a bare null / undefined tail is dropped, so `a ?? b.token` and
+ * `a ?? null ?? b` keep their whole text and are judged as the chain they are (not one).
+ */
+function withoutAbsentFallback(text) {
+  const at = Math.max(text.lastIndexOf('??'), text.lastIndexOf('||'));
+  if (at < 0) return text;
+  const tail = text.slice(at + 2).trim();
+  return tail === 'null' || tail === 'undefined' ? text.slice(0, at) : text;
+}
+
 function isRowIdChain(text) {
-  return isRowIdChainSegs(parseChain(text));
+  return isRowIdChainSegs(parseChain(withoutAbsentFallback(text)));
 }
 
 function isUuidLiteral(v) {
@@ -104,21 +124,21 @@ function isUuidLiteral(v) {
 function splitPair(item) {
   let i = 0;
   const n = item.length;
-  while (i < n && isSpace(item[i])) i += 1;
+  while (i < n && isSpaceCode(item.charCodeAt(i))) i += 1;
   let key;
-  if (item[i] === '"' || item[i] === "'" || item[i] === '`') {
-    const q = item[i];
-    const e = item.indexOf(q, i + 1);
+  const c0 = item.charCodeAt(i);
+  if (c0 === 34 || c0 === 39 || c0 === 96) {
+    const e = item.indexOf(item[i], i + 1);
     if (e < 0) return null;
     key = item.slice(i + 1, e);
     i = e + 1;
   } else {
     const s = i;
-    while (i < n && isIdPart(item[i])) i += 1;
+    while (i < n && isIdPartCode(item.charCodeAt(i))) i += 1;
     key = item.slice(s, i);
   }
-  while (i < n && isSpace(item[i])) i += 1;
-  if (!key || item[i] !== ':') return null;
+  while (i < n && isSpaceCode(item.charCodeAt(i))) i += 1;
+  if (!key || item.charCodeAt(i) !== 58) return null;
   return { key, value: item.slice(i + 1).trim() };
 }
 
@@ -132,7 +152,7 @@ function itemIsRowId(raw) {
     if (!isCleanRowIdName(pair.key)) return false;
     return isUuidLiteral(pair.value) || isRowIdChain(pair.value);
   }
-  const segs = parseChain(item);
+  const segs = parseChain(withoutAbsentFallback(item));
   return !!segs && isRowIdChainSegs(segs);
 }
 
@@ -151,18 +171,24 @@ function items(text) {
   let i = 0;
   const n = text.length;
   while (i < n) {
-    const c = text[i];
-    if (c === '"' || c === "'" || c === '`') {
+    const code = text.charCodeAt(i);
+    if (code === 34 || code === 39 || code === 96) {
       i += 1;
-      while (i < n && text[i] !== c) i += text[i] === '\\' ? 2 : 1;
+      while (i < n) {
+        const ch = text.charCodeAt(i);
+        if (ch === code) break;
+        i += ch === 92 ? 2 : 1;
+      }
       i += 1;
-    } else if (c === '{' || c === '}' || c === '[' || c === ']' || c === '(' || c === ')' || c === ',') {
-      out.push(text.slice(start, i));
+    } else if (code === 123 || code === 125 || code === 91 || code === 93 || code === 40 || code === 41 || code === 44) {
+      if (i > start) out.push(text.slice(start, i));
       i += 1;
       start = i;
-    } else i += 1;
+    } else {
+      i += 1;
+    }
   }
-  out.push(text.slice(start));
+  if (start < n) out.push(text.slice(start));
   return out;
 }
 
@@ -173,9 +199,17 @@ function withoutRowIds(args) {
 
 /** The rule's question: does this call's argument text name a credential? */
 function namesCredential(args) {
-  const parts = items(String(args));
-  return parts.some((it) => itemSpreadsCredential(it))
-    || SENSITIVE_WORD_RE.test(parts.filter((it) => !itemIsRowId(it)).join(' '));
+  const raw = String(args);
+  const hasSpread = raw.includes('...');
+  const hasSensitive = SENSITIVE_WORD_RE.test(raw);
+  if (!hasSpread && !hasSensitive) return false;
+  const parts = items(raw);
+  for (let i = 0; i < parts.length; i += 1) {
+    const it = parts[i];
+    if (hasSpread && it.includes('...') && itemSpreadsCredential(it)) return true;
+    if (hasSensitive && SENSITIVE_WORD_RE.test(it) && !itemIsRowId(it)) return true;
+  }
+  return false;
 }
 
 module.exports = { isRowIdName, isRowIdChain, withoutRowIds, namesCredential };

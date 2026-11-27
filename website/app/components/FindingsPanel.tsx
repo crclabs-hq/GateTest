@@ -6,9 +6,11 @@ import { FindingDismiss } from "./FindingDismiss";
 import { StateGlyph, type GlyphState } from "./StateGlyph";
 import { ReportTabs, type ReportTab } from "./report/ReportTabs";
 import { CheckTable } from "./report/CheckTable";
-import { buildFindings, MODULE_LABELS, type Finding, type ModuleResult } from "./findings-parse";
+import { buildFindings, type Finding, type ModuleResult } from "./findings-parse";
 import "./report/report.css";
 import "./report/report-rows.css";
+import { moduleLabel } from "@/app/lib/module-label";
+import { customerCrash } from "@/app/lib/not-checked-copy";
 
 export { buildFindings };
 export type { Finding };
@@ -37,6 +39,10 @@ interface Props {
   onUpgradeToFix?: (finding: Finding) => void;
   /** Hosted scan id — rides on the per-finding "Wrong?" report */
   scanId?: string;
+  /** Modules the scan did not run, when the page knows more than the rows say (a budget cut). */
+  notChecked?: string[];
+  /** The scan was cut, partial or not checked: an empty list is not "All clear" even when no module is named. */
+  incomplete?: boolean;
 }
 
 function copyToClipboard(text: string): void {
@@ -91,7 +97,7 @@ function FindingRow({ f, base, showFix, onFix, scanId, tier }: { f: Finding; bas
   );
 }
 
-export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, scanId }: Props) {
+export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, scanId, notChecked = [], incomplete = false }: Props) {
   const showFix = (tier === "quick" || tier === "full") && !!onUpgradeToFix;
   const findings = useMemo(() => buildFindings(modules), [modules]);
   const [moduleFilter, setModuleFilter] = useState("all");
@@ -108,9 +114,20 @@ export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, 
   }, [findings, moduleFilter, query]);
 
   if (findings.length === 0) {
+    // "All clear" only for a scan that ran everything it was meant to: a module that did not run
+    // is named, and the line says it is not a pass (doctrine 1 and 6).
+    const skipped = Array.from(new Set([...modules.filter((m) => m.status === "skipped" || (m as { crashed?: unknown }).crashed).map((m) => m.name), ...notChecked]));
+    const ran = modules.filter((m) => !skipped.includes(m.name)).length;
     return (
       <div className="glass-card rp-card rp-empty" data-findings-clear>
-        <StateGlyph state="pass" label={<span><strong>All clear.</strong> No findings across {modules.length} module{modules.length === 1 ? "" : "s"}.</span>} />
+        {skipped.length > 0 || incomplete ? (
+          <StateGlyph
+            state="notChecked"
+            label={<span><strong>No findings in the {ran} module{ran === 1 ? "" : "s"} that ran. Not a pass.</strong>{skipped.length > 0 ? ` Not checked: ${skipped.join(", ")}.` : " The scan was not completed."}</span>}
+          />
+        ) : (
+          <StateGlyph state="pass" label={<span><strong>All clear.</strong> No findings across {modules.length} module{modules.length === 1 ? "" : "s"}.</span>} />
+        )}
       </div>
     );
   }
@@ -125,7 +142,7 @@ export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, 
           <label className="sr-only" htmlFor="findings-module">Filter by module</label>
           <select id="findings-module" value={moduleFilter} onChange={(e) => setModuleFilter(e.target.value)} className="rp-field" style={{ flex: "0 1 14rem", width: "auto", fontFamily: "var(--font-sans)" }}>
             <option value="all">All modules</option>
-            {availableModules.map((m) => <option key={m} value={m}>{MODULE_LABELS[m] || m}</option>)}
+            {availableModules.map((m) => <option key={m} value={m}>{moduleLabel(m)}</option>)}
           </select>
         </>
       )}
@@ -152,6 +169,11 @@ export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, 
     );
   };
 
+  // A module stamped `crashed` did not complete, whatever status it carries: the table says not checked, with the reason.
+  const checkRows = modules.map((m) => {
+    const c = (m as { crashed?: unknown }).crashed;
+    return c ? { ...m, status: "skipped" as const, skipped: customerCrash(c) } : m;
+  });
   const tabs: ReportTab[] = [
     { id: "errors", label: "Errors", count: total("error"), panel: panel("error") },
     { id: "warnings", label: "Warnings", count: total("warning"), panel: panel("warning") },
@@ -159,7 +181,7 @@ export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, 
     { id: "checks", label: "All checks", count: modules.length, panel: (
       <>
         <p className="rp-lede">Every check that ran, with what it covered and how long it took. A check that did not run is listed as not checked.</p>
-        <CheckTable rows={modules} />
+        <CheckTable rows={checkRows} />
       </>
     ) },
   ];

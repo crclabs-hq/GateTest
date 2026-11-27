@@ -21,8 +21,9 @@ const net = require('node:net');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
+const { captureWorkerError } = require('./worker-capture');
 const { hostDomainOf, repoUrlFor } = require('./scan-history-store');
-const { HOSTED_SCAN_BUDGET_MS, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
+const { HOSTED_SCAN_BUDGET_MS, HOSTED_LOAD_ALLOWANCE_MS, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 const { egressCanary } = require('./scan-egress-canary');
 const { validateScanResult } = require('./scan-result-schema');
 
@@ -50,7 +51,7 @@ const ALLOWED_PREFIX = 'GATETEST_SCAN_';
 const ALLOWED_CATALOGUE_NAMES = Object.freeze(['NEXT_PUBLIC_BASE_URL', 'NODE_ENV', 'PATH', 'HOME', 'GATETEST_SCAN_CONCURRENCY']);
 
 const DEFAULT_LIMITS = Object.freeze({
-  wallClockMs: HOSTED_SCAN_BUDGET_MS + 90_000, // the engine's own budget plus one in-flight module's margin
+  wallClockMs: HOSTED_SCAN_BUDGET_MS + HOSTED_LOAD_ALLOWANCE_MS + 90_000, // the load allowance, the engine's own budget, plus one in-flight module's margin
   maxResultBytes: 8 * 1024 * 1024, // also the cap on everything the child may write back
   credentialMarginMs: 30_000,
 });
@@ -90,7 +91,7 @@ function exchangeOver(open, doc, limits) {
     });
     conn.onError((e) => finish({ error: `scan child unreachable: ${e.code || e.message}`, terminal: false }));
     conn.onEnd((info) => {
-      if (info && info.code) return finish({ error: `scan child exited ${info.signal || info.code}`, terminal: false });
+      if (info && (info.code || info.signal)) return finish({ error: `scan child exited ${info.signal || info.code}`, terminal: false });
       return finish({ text: Buffer.concat(chunks).toString('utf8') });
     });
     conn.send(JSON.stringify(doc));
@@ -138,7 +139,7 @@ async function establishIsolation({ env = process.env, transport, limits = { ...
   let probe = { state: 'not_checked', detail: `${transport.kind} transport has no kernel egress wall` };
   if (transport.kind === 'socket') {
     const r = await transport.exchange({ probe: true, requireWall: true }, limits);
-    try { probe = r.text ? (JSON.parse(r.text).probe || probe) : { state: 'not_checked', detail: r.error }; } catch { probe = { state: 'not_checked', detail: 'unreadable probe answer' }; }
+    try { probe = r.text ? (JSON.parse(r.text).probe || probe) : { state: 'not_checked', detail: r.error }; } catch (err) { captureWorkerError(err, 'scan-worker:probe-answer'); probe = { state: 'not_checked', detail: 'unreadable probe answer' }; }
   }
   if (probe.state === 'blocked') return { ok: true, isolation: { isolated: true, egressWall: 'proven', detail: probe.detail } };
   if (!allowed) return { ok: false, reason: `kernel egress wall ${probe.state === 'open' ? 'is NOT active' : 'could not be checked'} (${probe.detail}); refusing to scan customer code. Set GATETEST_SCAN_WORKER_ALLOW_UNISOLATED=1 only on a development machine.` };
@@ -162,7 +163,7 @@ async function runJobInChild({ job, token, runnerPath, transport, requireWall, l
   const ex = await transport.exchange(doc, limits);
   if (ex.error) return { ok: false, error: ex.error, terminal: ex.terminal };
   let ans;
-  try { ans = JSON.parse(ex.text); } catch { return { ok: false, error: 'scan child wrote an unreadable answer', terminal: false }; }
+  try { ans = JSON.parse(ex.text); } catch (err) { captureWorkerError(err, 'scan-worker:child-answer'); return { ok: false, error: 'scan child wrote an unreadable answer', terminal: false }; }
   if (!ans || ans.ok !== true) return { ok: false, error: String((ans && ans.error) || 'scan child failed').slice(0, 1000), terminal: Boolean(ans && ans.terminal) };
   const v = validateScanResult(ans.result);
   if (!v.ok) return { ok: false, error: `[terminal] scan result rejected: ${v.problems.slice(0, 3).join('; ')}`, terminal: true };
@@ -205,6 +206,7 @@ async function runLoop({ stop, sleep = (ms) => new Promise((r) => setTimeout(r, 
       if (r.state === 'idle' || r.state === 'deferred') await sleep(idleMs);
     } catch (err) {
       failures += 1;
+      captureWorkerError(err, 'scan-worker:loop');
       log({ state: 'error', error: err && err.message ? err.message : String(err) });
       await sleep(Math.min(30_000, idleMs * 2 ** Math.min(failures, 4)));
     }
@@ -213,6 +215,6 @@ async function runLoop({ stop, sleep = (ms) => new Promise((r) => setTimeout(r, 
 
 module.exports = {
   FLAG, MODES, ROLE_NAME, ALLOWED_ENV, ALLOWED_PREFIX, ALLOWED_CATALOGUE_NAMES, DEFAULT_LIMITS,
-  workerMode, envViolations, egressCanary, establishIsolation, loadCredential, socketTransport, localTransport,
+  workerMode, envViolations, egressCanary, establishIsolation, loadCredential, exchangeOver, socketTransport, localTransport,
   runJobInChild, processOneJob, runLoop, resolveChildEntry: () => path.resolve(__dirname, '..', '..', '..', 'scripts', 'scan-worker.js'),
 };

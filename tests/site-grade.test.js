@@ -158,7 +158,7 @@ describe('gradeSite: the not-checked rule (Doctrine #1)', () => {
     assert.deepEqual(g.ceilings, ['category-not-checked']);
     assert.deepEqual(g.notChecked.map((n) => n.category), ['a11y']);
     assert.match(g.summary, /Graded on 3 of 4 categories; the rest were not checked/);
-    assert.match(g.summary, /accessibility not checked/);
+    assert.match(g.summary, /Accessibility not checked/, 'the category label, not a lower-cased id');
   });
 
   it('the rule is carried by constants a test can pin', () => {

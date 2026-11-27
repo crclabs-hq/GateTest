@@ -8,6 +8,8 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
+import { customerApiError } from "@/app/lib/api-error";
+import { PanelHead, PanelMessage, PanelShell, StateCard } from "@/app/components/panel/PanelParts";
 
 export default function BillingPage() {
   const [email, setEmail] = useState("");
@@ -42,10 +44,10 @@ export default function BillingPage() {
       });
       const data = (await res.json()) as { ok?: boolean; message?: string; error?: string };
       if (res.ok && data.ok) {
-        setMessage(data.message || "Check your inbox for the manage-subscription link.");
+        setMessage("Check your inbox for the manage-subscription link.");
         setPhase("sent");
       } else {
-        setMessage(data.error || "Something went wrong. Please try again.");
+        setMessage(customerApiError(data, "Something went wrong. Please try again."));
         setPhase("error");
       }
     } catch {
@@ -55,59 +57,54 @@ export default function BillingPage() {
   }
 
   return (
-    <div className="flex-1 flex items-center justify-center bg-[var(--v2-bg)] px-6 py-16 sm:py-24">
-      <div className="v2-wrap-narrow max-w-md w-full text-center">
-        <h1 className="v2-h1 !text-2xl sm:!text-3xl mb-2">Manage your subscription</h1>
-        <p className="text-[var(--v2-muted)] text-sm mb-8">
-          Enter the email you used at checkout. We&rsquo;ll send you a secure link to
-          update your payment method, view invoices, change plan, or cancel.
-        </p>
+    <PanelShell width="form">
+      <PanelHead
+        title="Manage your subscription"
+        size="md"
+        sub="Enter the email you used at checkout. We’ll send you a secure link to update your payment method, view invoices, change plan, or cancel."
+      />
 
-        {(phase === "form" || phase === "sending" || phase === "error") && (
+      {(phase === "form" || phase === "sending" || phase === "error") && (
+        <div className="glass-card rp-card cp-form">
           <form onSubmit={requestLink}>
-            <label htmlFor="billing-email" className="block text-sm text-[var(--v2-muted)] mb-2 text-left">
-              Email used at checkout
-            </label>
-            <input
-              id="billing-email"
-              type="email"
-              required
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@company.com"
-              className="w-full px-4 py-3 rounded-[var(--v2-radius-sm)] border border-[var(--v2-line-strong)] bg-transparent text-sm mb-4 text-[var(--v2-fg)]"
-            />
-            {phase === "error" && <p className="text-sm text-[var(--v2-bad)] mb-4">{message}</p>}
-            <button
-              type="submit"
-              disabled={phase === "sending"}
-              className="v2-btn v2-btn-primary w-full justify-center disabled:opacity-60"
-            >
+            <div>
+              <label htmlFor="billing-email" className="rp-label">Email used at checkout</label>
+              <input
+                id="billing-email"
+                type="email"
+                required
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@company.com"
+                className="rp-field"
+              />
+            </div>
+            {phase === "error" && <PanelMessage tone="found" role="alert">{message}</PanelMessage>}
+            <button type="submit" disabled={phase === "sending"} className="btn-primary rp-btn" aria-busy={phase === "sending"}>
               {phase === "sending" ? "Sending…" : "Email me a secure link"}
             </button>
           </form>
-        )}
+        </div>
+      )}
 
-        {phase === "sent" && (
-          <div>
-            <p className="text-sm mb-6">{message}</p>
-            <button
-              onClick={() => { setPhase("form"); setMessage(""); }}
-              className="text-sm text-[var(--v2-muted)] underline"
-            >
-              Use a different email
-            </button>
-          </div>
-        )}
+      {phase === "sent" && (
+        <StateCard
+          kind="empty"
+          markWord="Link sent"
+          title="Check your inbox"
+          actions={<button type="button" onClick={() => { setPhase("form"); setMessage(""); }} className="btn-secondary rp-btn">Use a different email</button>}
+        >
+          <p>{message}</p>
+        </StateCard>
+      )}
 
-        <p className="text-xs text-[var(--v2-muted)] mt-10">
-          Trouble managing your plan?{" "}
-          <a href={`mailto:${SUPPORT_EMAIL}`} className="underline">{SUPPORT_EMAIL}</a>
-          {" · "}
-          <Link href="/pricing" className="underline">Pricing</Link>
-        </p>
-      </div>
-    </div>
+      <p className="cp-foot">
+        Trouble managing your plan?{" "}
+        <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>
+        {" · "}
+        <Link href="/pricing">Pricing</Link>
+      </p>
+    </PanelShell>
   );
 }

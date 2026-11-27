@@ -6,8 +6,6 @@
  *
  * Runs the full diagnostic in parallel:
  *   - DNS resolution (A, AAAA, MX, TXT, DMARC)
- *   - Ping (is the server alive at IP?)
- *   - Port scan (80, 443, 22, 21, 8080, 3000)
  *   - SSL certificate inspection
  *   - HTTP status on HTTPS and HTTP
  *   - Security headers
@@ -44,7 +42,7 @@ const _hostScanLimiter = dbLimiter({ namespace: "scan-nuclear", preset: "webScan
 import https from "https";
 import http from "http";
 import dns from "dns";
-import net from "net";
+import type net from "net";
 import tls from "tls";
 
 export const maxDuration = 60;
@@ -75,24 +73,6 @@ function resolveTxt(host: string): Promise<string[][]> {
   return new Promise((res, rej) => dns.resolveTxt(host, (e, a) => e ? rej(e) : res(a)));
 }
 
-function tcpProbe(host: string, port: number, timeout = 4000): Promise<{ open: boolean; reason?: string }> {
-  return new Promise((resolve) => {
-    const socket = new net.Socket();
-    let done = false;
-    const finish = (open: boolean, reason?: string) => {
-      if (done) return;
-      done = true;
-      socket.destroy();
-      resolve({ open, reason });
-    };
-    socket.setTimeout(timeout);
-    socket.once("connect", () => finish(true));
-    socket.once("timeout", () => finish(false, "timeout"));
-    socket.once("error", (err) => finish(false, (err as NodeJS.ErrnoException).code || err.message));
-    socket.connect(port, host);
-  });
-}
-
 function inspectSSL(host: string, port: number): Promise<Record<string, unknown>> {
   return new Promise((resolve) => {
     const socket = tls.connect({ host, port, servername: host, timeout: 8000, lookup: guardedLookup }, () => {
@@ -112,7 +92,7 @@ function inspectSSL(host: string, port: number): Promise<Record<string, unknown>
         altNames: cert.subjectaltname || null,
       });
     });
-    socket.on("error", (err) => resolve({ ok: false, error: err.message }));
+    socket.on("error", () => resolve({ ok: false, error: "unreachable" }));
     socket.setTimeout(8000, () => { socket.destroy(); resolve({ ok: false, error: "timeout" }); });
   });
 }
@@ -232,31 +212,23 @@ export async function POST(req: NextRequest) {
   }
 
   // The A record above is a second resolution, after the one resolveAndValidateUrl checked: a rebinding
-  // name can answer a private address here. Never dial it (tcpProbe connects to the bare address).
+  // name can answer a private address here. Refuse it before inspecting TLS/HTTP.
   if (resolvedIp && isPrivateOrReservedIp(resolvedIp)) {
     findings.push({ category: "DNS", severity: "error", title: "Host resolves to a non-public address", detail: "Probing stopped: this name no longer resolves to a public internet address." });
     resolvedIp = null;
   }
 
-  // --- Reachability + port scan (only if we have an IP) ---
+  // --- Reachability note (raw TCP port scanning of non-web ports like 21/22
+  // is intentionally disabled on hosted public scans to prevent outbound port
+  // scanning abuse from shared infrastructure) ---
   if (resolvedIp) {
     findings.push({ category: "Network", severity: "info", title: "Resolved IP", detail: resolvedIp });
-
-    const ports = [443, 80, 22, 21, 8080, 3000];
-    const portResults = await Promise.all(ports.map((p) => tcpProbe(resolvedIp!, p)));
-    for (let i = 0; i < ports.length; i++) {
-      const port = ports[i];
-      const r = portResults[i];
-      const severity: Severity = port === 443 ? (r.open ? "pass" : "error")
-        : port === 80 ? "info"
-        : "info";
-      findings.push({
-        category: "Ports",
-        severity,
-        title: `Port ${port}`,
-        detail: r.open ? "OPEN (something listening)" : `CLOSED (${r.reason || "no response"})`,
-      });
-    }
+    findings.push({
+      category: "Ports",
+      severity: "info",
+      title: "Port scan not checked (hosted public scan)",
+      detail: "Raw TCP port probing (SSH/FTP/non-web ports) is disabled on hosted scans; only HTTPS/TLS and HTTP web endpoints are inspected.",
+    });
   }
 
   // --- SSL inspection ---
@@ -329,11 +301,12 @@ export async function POST(req: NextRequest) {
       detail: r.headers["cache-control"] || "No Cache-Control header — every request is uncached",
     });
   } catch (err) {
+    console.error("[scan/nuclear] HTTPS request failed:", err instanceof Error ? err.message : String(err));
     findings.push({
       category: "HTTP",
       severity: "error",
       title: "HTTPS request failed",
-      detail: err instanceof Error ? err.message : "Unknown error",
+      detail: "The HTTPS request to the site did not complete.",
     });
   }
 

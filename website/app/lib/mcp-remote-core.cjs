@@ -15,6 +15,50 @@
 'use strict';
 
 const MODULES = require('./mcp-remote-modules.json');
+const { loggedFailure, customerHostedFailure, isKnownApiErrorCode, redactForLog } = require('./api-error');
+const { customerModules, customerFindings } = require('./customer-scan-payload');
+const { customerFixError, customerReason, customerFailure } = require('./not-checked-copy');
+
+/** The text of a failed hosted call: the registry sentence for the body's `code` (api-error.js), else a generic sentence for the status class; `error` is logged, never returned. */
+function hostedFailure(where, status, data) {
+  if (data && typeof data.error === 'string') console.error(`[mcp-remote] ${where}:`, redactForLog(data.error)); // eslint-disable-line no-console
+  // A 200 whose body names a failure: the route's own failure sentence when it is one of the authored ones, else the standalone sentence.
+  const hasCode = data && typeof data === 'object' && isKnownApiErrorCode(data.code);
+  if (status >= 200 && status < 300 && !hasCode && data && typeof data.error === 'string') return customerFailure(data.error);
+  return customerHostedFailure(status, data);
+}
+
+/**
+ * A hosted result body as the client gets it: every key main returned is kept EXCEPT the ones that carried free text
+ * from a failure path, so a report still has its score, grade, counts, header and findings.
+ *   dropped at the top level: error, stack, hint, diagnostic, message, reason, engineMeta, persistence, raw
+ *     (an exception's text or an internal record); modules[].error etc. go through the module serializer.
+ *   mapped: modules -> customerModules; findings and topFindings -> the per-finding mapper (customerFindings);
+ *     errors -> customerFixError; failedFiles[].reason -> customerReason.
+ * Nested objects keep their keys (depth 4), minus the same free-text keys, strings capped at 2000 characters.
+ */
+const REPORT_DROP = new Set(['error', 'stack', 'hint', 'diagnostic', 'reason', 'engineMeta', 'persistence', 'raw']);
+function scrubNested(v, depth) {
+  if (typeof v === 'string') return v.slice(0, 2000);
+  if (!v || typeof v !== 'object' || depth > 4) return depth > 4 ? undefined : v;
+  if (Array.isArray(v)) return v.slice(0, 500).map((x) => scrubNested(x, depth + 1));
+  const out = {};
+  for (const [k, x] of Object.entries(v)) if (!REPORT_DROP.has(k)) out[k] = scrubNested(x, depth + 1);
+  return out;
+}
+function closedBody(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (REPORT_DROP.has(k) || k === 'message') continue;
+    if (k === 'modules') out.modules = customerModules(v);
+    else if (k === 'findings' || k === 'topFindings') out[k] = customerFindings(v);
+    else if (k === 'errors' && Array.isArray(v)) out.errors = v.slice(0, 200).map((e) => customerFixError(String(e)));
+    else if (k === 'failedFiles' && Array.isArray(v)) out.failedFiles = v.slice(0, 200).map((f) => ({ file: f && typeof f.file === 'string' ? f.file : null, issues: f && f.issues, reason: customerReason(f && f.reason) }));
+    else out[k] = scrubNested(v, 0);
+  }
+  return out;
+}
 
 const PROTOCOL_VERSION = '2024-11-05';
 const SERVER_INFO = { name: 'gatetest', version: '1.1.3' };
@@ -114,8 +158,8 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        owner: { type: 'string', description: 'GitHub owner/org, e.g. "vercel"' },
-        repo: { type: 'string', description: 'Repository name, e.g. "next.js"' },
+        owner: { type: 'string', description: 'GitHub owner/org, e.g. "octocat"' },
+        repo: { type: 'string', description: 'Repository name, e.g. "Hello-World"' },
       },
       required: ['owner', 'repo'],
     },
@@ -296,7 +340,7 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
         const res = await fetchImpl(`${base}/api/v1/health`, { signal: AbortSignal.timeout(8000) });
         engine = res.ok ? 'ok' : `HTTP ${res.status}`;
       } catch (err) {
-        engine = `unreachable (${err && err.message ? err.message : String(err)})`;
+        engine = loggedFailure('mcp-remote', err, 'unreachable');
       }
       return toolText(
         `## GateTest remote MCP — health\n\n` +
@@ -329,7 +373,7 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
       const { url } = args || {};
       if (!url || typeof url !== 'string') return toolText('Error: url is required and must be a string', true);
       const { status, data } = await postJson('/api/web/scan', { url });
-      if (status !== 200 || data.error) return toolText(`scan_url failed: ${data.error || `HTTP ${status}`}`, true);
+      if (status !== 200 || data.error) return toolText(`scan_url failed: ${hostedFailure('scan_url', status, data)}`, true);
       lastScanBySession.set(ctx.sessionId, { source: 'scan_url', url, data });
       const header =
         `## GateTest scan — ${url}\n\n` +
@@ -346,7 +390,7 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
       const { repoUrl } = args || {};
       if (!repoUrl || typeof repoUrl !== 'string') return toolText('Error: repoUrl is required and must be a string', true);
       const { status, data } = await postJson('/api/playground/scan', { repo_url: repoUrl });
-      if (status !== 200 || data.error) return toolText(`scan_repo failed: ${data.error || `HTTP ${status}`}`, true);
+      if (status !== 200 || data.error) return toolText(`scan_repo failed: ${hostedFailure('scan_repo', status, data)}`, true);
       lastScanBySession.set(ctx.sessionId, { source: 'scan_repo', repoUrl, data });
       const header =
         `## GateTest scan — ${repoUrl}\n\n` +
@@ -362,16 +406,18 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
       if (!last) return toolText('No scan has run in this session yet. Call scan_url or scan_repo first.', true);
       return toolText(
         `## Full report — ${last.source} (${last.url || last.repoUrl})\n\n` +
-        '```json\n' + JSON.stringify(last.data, null, 2) + '\n```',
+        // A module record in a hosted result goes through the one serializer (a crashed module's text is mapped).
+        '```json\n' + JSON.stringify(closedBody(last.data), null, 2) + '\n```',
       );
     },
 
-    async explain_finding(args) {
+    async explain_finding(args, ctx) {
       const { module: mod, detail } = args || {};
       if (!mod || !detail) return toolText('Error: module and detail are both required', true);
-      const { status, data } = await postJson('/api/scan/guidance', { issues: [{ module: mod, detail }] });
+      const authHeaders = ctx && ctx.key ? { Authorization: `Bearer ${ctx.key}` } : undefined;
+      const { status, data } = await postJson('/api/scan/guidance', { issues: [{ module: mod, detail }] }, undefined, authHeaders);
       if (status !== 200 || !Array.isArray(data.guidance) || data.guidance.length === 0) {
-        return toolText(`explain_finding failed: ${data.error || `HTTP ${status}`}`, true);
+        return toolText(`explain_finding failed: ${hostedFailure('explain_finding', status, data)}`, true);
       }
       const g = data.guidance[0];
       const lines = [
@@ -404,13 +450,13 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
       // (mcp-fix-entitlement.js). Without it every paid call was a 402.
       const { status, data } = await postJson('/api/scan/fix', body, 300_000, { Authorization: `Bearer ${ctx && ctx.key}` });
       if (status !== 200 || data.error) {
-        return toolText(`fix_issue failed: ${data.error || `HTTP ${status}`}${status === 401 || status === 403 ? ' — check the githubToken has repo scope' : ''}`, true);
+        return toolText(`fix_issue failed: ${hostedFailure('fix_issue', status, data)}${status === 401 || status === 403 ? ' — check the githubToken has repo scope' : ''}`, true);
       }
       const pr = data.prUrl || data.pullRequestUrl || (data.pr && data.pr.url);
       return toolText(
         `## Fix ${pr ? 'shipped' : 'attempted'} — ${file}\n\n` +
         (pr ? `**Pull request:** ${pr}\n\n` : '') +
-        '```json\n' + JSON.stringify(data, null, 2) + '\n```',
+        '```json\n' + JSON.stringify(closedBody(data), null, 2) + '\n```',
       );
     },
   };
@@ -486,7 +532,7 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
       try {
         result = await handler(args, { keyValid, sessionId, key });
       } catch (err) {
-        result = toolText(`${name} failed: ${err && err.message ? err.message : String(err)}`, true);
+        result = toolText(`${name} failed: ${loggedFailure('mcp-remote', err, 'the tool did not complete')}`, true);
       }
       // Flywheel telemetry: same event contract the local stdio server logs to
       // ~/.gatetest/mcp-telemetry.jsonl — the nightly pattern-miner trains on

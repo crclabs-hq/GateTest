@@ -95,13 +95,13 @@ describe('each row says what happened to its module, by shape and word', () => {
 
   it('a module that ran no check is never "passed": thrown is failed to run, skipped is not checked with its reason', () => {
     assert.deepEqual(moduleOutcome({ name: 'x', status: 'failed', checks: 0, issues: 1 }), { glyph: 'failed', word: 'failed to run' });
-    assert.deepEqual(moduleOutcome({ name: 'x', status: 'skipped', checks: 0, skipped: 'scan time budget exceeded' }), { glyph: 'notChecked', word: 'not checked: scan time budget exceeded' });
+    assert.deepEqual(moduleOutcome({ name: 'x', status: 'skipped', checks: 0, skipped: 'scan time budget exceeded' }), { glyph: 'notChecked', word: 'not checked: the scan ran out of time before this check could start' });
     assert.deepEqual(moduleOutcome({ name: 'x', status: 'what' }), { glyph: 'notChecked', word: 'cannot tell' });
   });
 
   it('a module from the engine carries the severity map\'s band counts and is read from them, worst band first', () => {
     const { bandInfo } = require('../src/core/severity-map');
-    assert.deepEqual(moduleOutcome({ name: 'lint', status: 'failed', checks: 5, issues: 3, bands: { blocking: 0, held: 0, warning: 3, info: 0 } }), { glyph: 'medium', word: '3 warning' });
+    assert.deepEqual(moduleOutcome({ name: 'lint', status: 'failed', checks: 5, issues: 3, bands: { blocking: 0, held: 0, warning: 3, info: 0 } }), { glyph: 'medium', word: '3 warnings' });
     assert.deepEqual(moduleOutcome({ name: 'secrets', status: 'failed', checks: 5, issues: 2, bands: { blocking: 1, held: 0, warning: 0, info: 1 } }), { glyph: 'blocking', word: '1 blocking · 1 info' });
     assert.deepEqual(moduleOutcome({ name: 'x', status: 'failed', checks: 5, issues: 1, bands: { blocking: 0, held: 1, warning: 0, info: 0 } }), { glyph: bandInfo('held').glyphState, word: `1 ${bandInfo('held').word}` });
     // No module-level severity on an engine row: bands decide, never a "blocking" default.

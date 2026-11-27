@@ -51,6 +51,8 @@ const { isPublicDiscoveryRoute } = require('../core/public-discovery-routes');
 const { isHttpClientCall } = require('../core/http-client-calls');
 const { isPythonRouteFile, findPythonRoutes, appLevelProtectedRouters } = require('../core/python-routes');
 const { maskSource } = require('../core/source-strip');
+const { ParseIndex } = require('../core/parse-index');
+const { analyzeAuthBypassAst } = require('../core/ast-auth-bypass');
 const {
   findSessionIdentityWrites, regeneratingFunctions, adminDestinations, adminGates, gateAliases, ungatedAdminRoutes,
 } = require('../core/session-auth-rules');
@@ -162,6 +164,25 @@ const PUBLIC_ROUTE_KEYWORDS = [
 const SENSITIVE_PATH_RE = /\b(admin|internal|private|account|settings|billing|user|users|me|profile|secret|token|key|keys|db|database|config|debug|cron|tick|worker|fix|server-fix|nuclear|delete|export)\b/i;
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE', 'ALL', 'ROUTE']);
 
+// Auth-flow routes are unauthenticated by design: the caller has no session
+// yet (the refresh token, the reset link or the password travels in the
+// request body). Judged by the LAST PATH SEGMENT, never a substring: the
+// unambiguous compounds count anywhere, the bare words (`refresh`, `reset`,
+// `forgot`) only directly under an auth-flavoured segment, and nothing under a
+// privileged segment (`/admin/refresh-tokens`, `/db/reset`) is ever exempt.
+const AUTH_FLOW_COMPOUND_RE = /^(?:refresh[-_]?tokens?|token[-_]refresh|forgot[-_]password|reset[-_]password|password[-_](?:reset|forgot)|sign[-_]?in|sign[-_]?up)$/;
+const AUTH_FLOW_BARE_RE = /^(?:refresh|reset|forgot)$/;
+const AUTH_FLOW_PARENT_RE = /^(?:auth|oauth|token|tokens|session|sessions|jwt|password|passwords)$/;
+const PRIVILEGED_SEGMENT_RE = /^(?:admin|administrator|internal|private|debug|db|database|root|superuser|system)$/;
+
+function isAuthFlowRoute(routePath) {
+  const segs = String(routePath).toLowerCase().split('/').filter(Boolean);
+  if (segs.length === 0 || segs.some((x) => PRIVILEGED_SEGMENT_RE.test(x))) return false;
+  const last = segs[segs.length - 1];
+  if (AUTH_FLOW_COMPOUND_RE.test(last)) return true;
+  return AUTH_FLOW_BARE_RE.test(last) && segs.length > 1 && AUTH_FLOW_PARENT_RE.test(segs[segs.length - 2]);
+}
+
 function isPublicRoute(routePath) {
   // GT-11 (#771): `/`, `/v1`, `/v1/uptime`, `/openapi.yaml`, `/.well-known/*`,
   // `/healthz`, `/api/version` — public-by-design discovery endpoints, one
@@ -171,6 +192,7 @@ function isPublicRoute(routePath) {
   // below, which is looser by design for the rest of this module's
   // exemptions.
   if (isPublicDiscoveryRoute(routePath)) return true;
+  if (isAuthFlowRoute(routePath)) return true;
   return PUBLIC_ROUTE_KEYWORDS.some(kw => routePath.toLowerCase().includes(kw));
 }
 
@@ -303,7 +325,7 @@ function isMethodNotAllowedStub(body) {
   if (/\bawait\b/.test(body)) return false;
   const statuses = body.match(/status\s*:\s*(\d{3})/g) || [];
   if (statuses.length === 0) return false;
-  if (!statuses.every((s) => /405/.test(s))) return false;
+  if (!statuses.every((s) => /(?:404|405|410)/.test(s))) return false;
   return (body.match(/\breturn\b/g) || []).length === 1;
 }
 
@@ -471,21 +493,36 @@ function delegatedAuth(content, body, paramName, bodies, seen = new Set(), depth
 
 /**
  * Router-level protection: `app.use(requireAuth)` / `router.use('/admin',
- * adminOnly)` before a route protects every route registered after it.
- * Returns the content offset after which routes count as guarded, or -1.
+ * adminOnly)` before a route protects matching routes on the SAME receiver
+ * registered after it. Path-scoped middleware (`router.use('/admin', auth)`)
+ * only protects routes under that prefix — never sibling routes like `/billing`.
  */
-function routerLevelAuthOffset(content) {
-  // The argument list is read to its MATCHING paren: `[^)]*` stopped at the
-  // first `)`, so `app.use("/agents/v1/*", async (c, next) => { …
-  // authenticateFleetAgent… })` was read as `"/agents/v1/*", async (c, next`
-  // and the auth inside the callback was never seen (Tallrig, 2026-10-03:
-  // eight Hono services whose every route sits behind such a use()).
-  const re = /\.use\s*\(/g;
+function routerLevelAuthRules(content) {
+  const rules = [];
+  const re = /\b([A-Za-z_$][\w$]*)\s*\.\s*use\s*\(/g;
   let m;
   while ((m = re.exec(content)) !== null) {
-    if (hasAuth(balancedArgs(content, re.lastIndex - 1))) return m.index;
+    const args = balancedArgs(content, re.lastIndex - 1);
+    if (!hasAuth(args)) continue;
+    const prefixMatch = /^\s*['"`]([^'"`]*)['"`]\s*,/.exec(args);
+    let prefix = '';
+    if (prefixMatch) {
+      const raw = prefixMatch[1].trim().replace(/\/?\*.*$/, '').replace(/\/+$/, '');
+      prefix = raw && raw !== '/' ? raw : '';
+    }
+    rules.push({ receiver: m[1], prefix, index: m.index });
   }
-  return -1;
+  return rules;
+}
+
+function isRouterAuthGuarded(rules, receiver, routePath, matchIdx) {
+  for (const rule of rules) {
+    if (matchIdx <= rule.index) continue;
+    if (rule.receiver !== receiver) continue;
+    if (!rule.prefix) return true;
+    if (routePath === rule.prefix || routePath.startsWith(`${rule.prefix}/`)) return true;
+  }
+  return false;
 }
 
 /** Text between `(` at `open` and its matching `)`, capped at `cap` chars. */
@@ -645,10 +682,36 @@ function gatesWithReject(text, condTest, valueTest) {
   return false;
 }
 
+// The request's own Authorization header: `req.headers.authorization`,
+// `headers['authorization']`, `headers.get('authorization')`.
+const PRESENTED_CREDENTIAL_RE = /\bheaders\s*(?:\.\s*authorization\b|\[\s*['"`]authorization['"`]\s*\]|\.\s*get\s*\(\s*['"`]authorization['"`]\s*\))/i;
+
+/**
+ * `v = verify(<Authorization header>, <expected>)`: a call handed the presented
+ * credential AND something to check it against. Its result gating a rejection
+ * is a credential check whatever the verifier or the middleware is called
+ * (#23574: `const guard = (req, res, next) => { const a = tallrigAuth(
+ * req.headers.authorization, token); if (!a.ok) return res.status(..)..; next(); }`
+ * fired, the same body named `requireTallrigToken` did not). A one-argument
+ * call (`String(req.headers.authorization)`) only reads the header: presence
+ * verifies nothing.
+ */
+function verifiesPresentedCredential(rhs) {
+  const call = /^\s*(?:await\s+)?[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.exec(rhs);
+  if (!call) return false;
+  const args = topArgs(balancedArgs(rhs, call[0].length - 1)).filter(Boolean);
+  const hasPresented = args.some((a) => PRESENTED_CREDENTIAL_RE.test(a));
+  // The other argument must be the expected value: a non-literal secret-named
+  // identifier. `parse(h, 'Bearer')` / `parse(h, {strict:false})` pass options,
+  // so their result checks presence only.
+  const isExpected = (a) => !PRESENTED_CREDENTIAL_RE.test(a) && !/^\s*(?:['"`{[]|-?\d|true\b|false\b|null\b|undefined\b)/.test(a) && CRED_WORD_RE.test(a);
+  return hasPresented && args.some(isExpected);
+}
+
 /** A credential compared/verified with the failure path rejecting. */
 function credentialEnforced(text) {
   const isCompare = (t) => COMPARE_FN_RE.test(t) || (CRED_WORD_RE.test(t) && /[!=]==?/.test(t));
-  return gatesWithReject(text, isCompare, isCompare);
+  return gatesWithReject(text, isCompare, (t) => isCompare(t) || verifiesPresentedCredential(t));
 }
 
 const ENFORCES_RE = /\breturn\b|\bthrow\b|\bnext\s*\(\s*(?:new\s+\w+|err\w*|error\w*|e)\b|\bprocess\.exit\b/;
@@ -1005,8 +1068,105 @@ function makeGuardClassifier(projectRoot, files) {
   return (file, content) => {
     const kindOf = (name) => classify(file, content, name, new Set());
     kindOf.provesGate = (name) => provesGate(file, content, name);
+    kindOf.provesGateFrom = (f, c, name) => provesGate(f, c, name);
+    // Where `name` is defined, for a call in `file`: this file, or the repo file it is imported from.
+    kindOf.locateFrom = (f, c, name) => {
+      const def = locate(f, c, name);
+      const body = def ? bodiesOf(def.file, def.text).get(def.name) : undefined;
+      return body === undefined ? null : { file: def.file, text: def.text, name: def.name, body };
+    };
     return kindOf;
   };
+}
+
+// A cookie read proves a session only when something session-shaped is named.
+const SESSIONISH_RE = /['"`][\w.-]*(?:session|token|auth|jwt|sid)[\w.-]*['"`]/i;
+
+/**
+ * The route delegates to a function defined in ANOTHER file of the repo
+ * (`return revalidate(req)`, `const user = await getUser()`), and that
+ * function does the auth or secret check. Found through the one import graph
+ * (the guard classifier's `locateFrom`); the callee must itself carry the
+ * auth vocabulary AND enforcing shape (`hasAuth`), judged on its own masked
+ * text. A bare `cookies()` read counts only with a session-shaped name. Two
+ * hops at most; a callee that does not check, however it is named, protects
+ * nothing.
+ */
+function importedCalleeAuth(kindOf, file, content, handlerBody, seen = new Set(), depth = 0) {
+  if (depth >= 2 || typeof kindOf.locateFrom !== 'function') return false;
+  for (const { chain } of callsIn(maskOf(handlerBody))) {
+    if (chain.length !== 1 || isSafeBuiltin(chain)) continue;
+    // A callee NAMED like a guard is judged by its definition and by what the
+    // handler does with its result (withoutInertGuards); a discarded verdict
+    // must not become protection here.
+    if (AUTH_SIGNAL_RE.test(chain[0]) || LOOPBACK_GUARD_RE.test(chain[0]) || COMPARE_FN_RE.test(chain[0])) continue;
+    const def = kindOf.locateFrom(file, content, chain[0]);
+    if (!def || (depth === 0 && def.file === file)) continue;
+    const key = `${def.file}#${def.name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    // A callee that REFUSES for its caller is a gate: its placement and the use of
+    // its result are judged by the gate machinery, never by this delegation.
+    if (kindOf.provesGateFrom(file, content, chain[0])) continue;
+    // Two proofs only, both read off the callee's own text: an enforced
+    // credential compare (`secret !== process.env.X` rejecting), or a read of a
+    // session-named cookie that is then verified. A name, a status literal or a
+    // bare vocabulary hit is the gate machinery's business, not this one's.
+    const text = stripComments(def.body);
+    if (credentialEnforced(text) && /\b(?:process\.env|env)\.[A-Z0-9_]*(?:SECRET|TOKEN|KEY)[A-Z0-9_]*\b/.test(text)) return true;
+    const readsSessionCookie = /\bcookies\s*\(\)|\bcookieStore\b/.test(text) && SESSIONISH_RE.test(text);
+    if (readsSessionCookie && /\b(?:verifyToken|verifyJwt|jwt\.verify|verifySession|getSession|getServerSession|validateToken|decrypt)\s*\(/.test(text)) return true;
+    if (importedCalleeAuth(kindOf, def.file, def.text, def.body, seen, depth + 1)) return true;
+  }
+  return false;
+}
+
+// ─── environment-gated Python routers ──────────────────────────────────────
+//
+//     if settings.FASTAPI_ENV == "development":
+//         api_router.include_router(private.router)
+//
+// A router mounted ONLY when the environment names a development tier does not
+// exist in production: there is no endpoint to protect. The gate must be an
+// `if`/`elif` line indented LESS than the include, comparing an environment-
+// shaped name with a development literal (`==` / `in`), or with `production`
+// (`!=` / `not in`). Every include of the stem must be gated; one plain
+// include elsewhere keeps it reported.
+const ENV_NAME_RE = /\b\w*(?:env|environment|mode|stage|debug)\w*\b/i;
+const DEV_LITERAL_RE = /['"](?:local|dev|development|debug|test|testing)['"]/i;
+const PROD_LITERAL_RE = /['"](?:prod|production)['"]/i;
+
+function isDevOnlyCondition(cond) {
+  if (!ENV_NAME_RE.test(cond)) return false;
+  if (/\bnot\s+in\b|!=/.test(cond)) return PROD_LITERAL_RE.test(cond) && !DEV_LITERAL_RE.test(cond);
+  if (/==|\bin\b/.test(cond)) return DEV_LITERAL_RE.test(cond) && !PROD_LITERAL_RE.test(cond);
+  return /^\s*(?:\w+\.)*debug\s*$/i.test(cond);
+}
+
+/** Stems of Python routers that the app includes only under a development-only `if`. */
+function envGatedRouterStems(pyFiles) {
+  const gated = new Map();
+  for (const { content } of pyFiles) {
+    if (typeof content !== 'string' || !content.includes('include_router')) continue;
+    const lines = content.split(/\r?\n/);
+    lines.forEach((line, i) => {
+      const inc = /\.include_router\s*\(\s*([\w.]+)\.router\b/.exec(line);
+      if (!inc) return;
+      const stem = inc[1].split('.').pop();
+      const indent = line.match(/^\s*/)[0].length;
+      let ok = false;
+      for (let j = i - 1; j >= 0; j -= 1) {
+        if (!lines[j].trim() || lines[j].trim().startsWith('#')) continue;
+        const ind = lines[j].match(/^\s*/)[0].length;
+        if (ind >= indent) continue;
+        const cond = /^\s*(?:if|elif)\s+(.+?):\s*(?:#.*)?$/.exec(lines[j]);
+        ok = cond !== null && isDevOnlyCondition(cond[1]);
+        break;
+      }
+      gated.set(stem, (gated.get(stem) ?? true) && ok);
+    });
+  }
+  return new Set([...gated].filter(([, ok]) => ok).map(([stem]) => stem));
 }
 
 /** A literal text as a RegExp source (a gate name may contain `$`). */
@@ -1402,13 +1562,14 @@ class AuthBypassDetector extends BaseModule {
           if (!f.endsWith('.py')) continue;
           try { py.push({ content: fs.readFileSync(f, 'utf-8') }); } catch { /* unreadable: not a router include */ }
         }
-        appProtected = appLevelProtectedRouters(py);
+        appProtected = new Set([...appLevelProtectedRouters(py), ...envGatedRouterStems(py)]);
       }
       return appProtected;
     };
 
     this._checkSessionFixationAndAdminGates(projectRoot, files, result);
     this._guardClassifier = makeGuardClassifier(projectRoot, files);
+    const parseIndex = config.parseIndex || new ParseIndex(projectRoot);
 
     for (const file of files) {
       // Forward slashes always — findings must not differ by host OS.
@@ -1418,19 +1579,27 @@ class AuthBypassDetector extends BaseModule {
       let content;
       try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
 
+      const isPy = file.endsWith('.py');
+      const isNextRouteFile = !isPy && (file.includes('/api/') || file.endsWith('route.ts') || file.endsWith('route.js'));
+      const astAnalysis = isPy ? null : analyzeAuthBypassAst(file, content, { parseIndex, isNextRouteFile });
+
       // IDOR / identity-shadowing runs on EVERY file that touches
       // req.session — the vulnerable handler is often in a module the
       // route regexes don't recognise (NodeGoat exports a function that
       // receives `app`).
-      this._checkSessionIdentityShadowing(rel, content, result);
+      this._checkSessionIdentityShadowing(rel, content, result, astAnalysis);
 
       // Skip files with no route definitions
-      const hasRoutes = file.endsWith('.py') ? isPythonRouteFile(content) : (
+      const hasRoutes = isPy ? isPythonRouteFile(content) : (
         EXPRESS_ROUTE_RE.test(content) ||
         NEXTJS_EXPORT_RE.test(content) ||
         FASTIFY_ROUTE_RE.test(content) ||
         HONO_ROUTE_RE.test(content) ||
-        KOA_ROUTE_RE.test(content)
+        KOA_ROUTE_RE.test(content) ||
+        Boolean(astAnalysis && astAnalysis.ok && (
+          astAnalysis.supplementalExpressRoutes.length > 0
+          || astAnalysis.supplementalNextExports.length > 0
+        ))
       );
 
       // Reset lastIndex after test()
@@ -1444,9 +1613,9 @@ class AuthBypassDetector extends BaseModule {
       routeFiles++;
 
       const lines = content.split(/\r?\n/);
-      const issues = file.endsWith('.py')
+      const issues = isPy
         ? this._findUnauthenticatedPythonRoutes(rel, content, appProtectedRouters)
-        : this._findUnauthenticatedRoutes(file, rel, content, lines);
+        : this._findUnauthenticatedRoutes(file, rel, content, lines, astAnalysis);
 
       const loopbackOnly = issues.filter((i) => i.kind === 'loopback-only');
       if (loopbackOnly.length > 0) {
@@ -1498,6 +1667,7 @@ class AuthBypassDetector extends BaseModule {
     if (routeFiles === 0) {
       result.addCheck('auth-bypass:no-routes', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'No route files found — auth bypass check skipped',
       });
       return;
@@ -1543,7 +1713,8 @@ class AuthBypassDetector extends BaseModule {
     if (app.length === 0) return;
     const suppressed = (raw, line) => {
       const lines = raw.split(/\r?\n/);
-      return /auth-public|no-auth/.test(lines[line - 1] || '') || /auth-public|no-auth/.test(lines[line - 2] || '');
+      const present = /auth-public|no-auth/.test(lines[line - 1] || '') || /auth-public|no-auth/.test(lines[line - 2] || '');
+      return honoured('auth-public', present);
     };
 
     // ── session fixation ──
@@ -1608,8 +1779,30 @@ class AuthBypassDetector extends BaseModule {
    * the client read to come AFTER the session read within a 40-line
    * window (same handler in practice). Suppress with `// idor-ok`.
    */
-  _checkSessionIdentityShadowing(rel, content, result) {
+  _checkSessionIdentityShadowing(rel, content, result, astAnalysis = null) {
     const lines = content.split(/\r?\n/);
+    if (astAnalysis && astAnalysis.ok) {
+      let flagged = 0;
+      const seen = new Set();
+      for (const hit of astAnalysis.shadowing) {
+        const key = `${hit.name}:${hit.overrideLine}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const lineIdx = hit.overrideLine - 1;
+        const line = lines[lineIdx] || '';
+        if (honoured('idor-ok', /\bidor-ok\b/.test(line) || (lineIdx > 0 && /\bidor-ok\b/.test(lines[lineIdx - 1])))) continue;
+        result.addCheck(`auth-bypass:idor-shadow:${rel}:${hit.overrideLine}`, false, {
+          severity: 'error',
+          message: `\`${hit.name}\` from the session (line ${hit.sessionLine}) is overridden by client-controlled \`req.params/query/body\` at line ${hit.overrideLine} — any caller can act as any ${hit.name} (IDOR)`,
+          file: rel,
+          line: hit.overrideLine,
+          fix: `Use the session-derived \`${hit.name}\` for authorization; if the client may pass one, verify it matches the session identity (or the caller's permissions) before use. Mark a reviewed exception with \`// idor-ok\`.`,
+        });
+        flagged += 1;
+      }
+      return flagged;
+    }
+
     const sessionReads = new Map(); // name → first line (1-indexed)
     const SESSION_DESTRUCTURE = /(?:const|let|var)\s*\{([^}]*)\}\s*=\s*req\.session\b/;
     const SESSION_ASSIGN = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*req\.session\.([A-Za-z_$][\w$]*)/;
@@ -1684,7 +1877,7 @@ class AuthBypassDetector extends BaseModule {
     return issues;
   }
 
-  _findUnauthenticatedRoutes(file, rel, content, lines) {
+  _findUnauthenticatedRoutes(file, rel, content, lines, astAnalysis = null) {
     const issues = [];
 
     // Check Next.js App Router exports first (method-level granularity)
@@ -1698,19 +1891,21 @@ class AuthBypassDetector extends BaseModule {
       // grammar. Track whether this really is an App Router file; if not,
       // fall through to the Express/Fastify pass below.
       let sawNextExport = false;
+      const seenNextMethods = new Set();
       NEXTJS_EXPORT_RE.lastIndex = 0;
       while ((m = NEXTJS_EXPORT_RE.exec(content)) !== null) {
         const method = m[1] || m[2];
         sawNextExport = true;
+        seenNextMethods.add(method);
         const matchIdx = m.index;
         const lineNo   = content.slice(0, matchIdx).split(/\r?\n/).length;
         const lineText = lines[lineNo - 1] || '';
 
-        if (lineText.includes('// auth-public') || lineText.includes('// no-auth')) continue;
+        if (honoured('auth-public', lineText.includes('// auth-public') || lineText.includes('// no-auth'))) continue;
 
         // Suppression may be anywhere in the comment block attached above.
         const context = precedingCommentBlock(lines, lineNo);
-        if (context.includes('// auth-public') || context.includes('// no-auth')) continue;
+        if (honoured('auth-public', context.includes('// auth-public') || context.includes('// no-auth'))) continue;
 
         const body = extractHandlerBody(content, matchIdx);
         const kindOf = this._guardClassifier(file, content);
@@ -1724,6 +1919,8 @@ class AuthBypassDetector extends BaseModule {
         if (fnBodies === null) fnBodies = sameFileFunctionBodies(content);
         const paramName = firstParamName(paramListAt(content, matchIdx));
         if (delegatedAuth(content, body, paramName, fnBodies, new Set([method]))) continue;
+        // ... or in another file of the repo, reached through its import.
+        if (importedCalleeAuth(kindOf, file, content, body)) continue;
 
         // Derive route from file path. The app dir may be nested
         // (`website/app/api/...`), so strip everything up to and including
@@ -1741,6 +1938,42 @@ class AuthBypassDetector extends BaseModule {
         issues.push({ method, route: routePath, line: lineNo });
       }
       NEXTJS_EXPORT_RE.lastIndex = 0;
+
+      // AST-resolved Next.js aliased/re-exported handlers (`export const POST = handlePost;` / `export { handleDelete as DELETE };`)
+      if (astAnalysis && astAnalysis.ok && astAnalysis.supplementalNextExports.length > 0) {
+        const routePath = rel
+          .replace(/\\/g, '/')
+          .replace(/^(?:.*\/)?(?:app|pages)\//, '/')
+          .replace(/^app$/, '/')
+          .replace(/\/route\.(ts|js|tsx|jsx)$/, '')
+          .replace(/\/\(.*?\)/g, '')
+          || '/';
+
+        for (const exp of astAnalysis.supplementalNextExports) {
+          if (seenNextMethods.has(exp.method)) continue;
+          sawNextExport = true;
+          seenNextMethods.add(exp.method);
+          const lineNo = exp.line;
+          const lineText = lines[lineNo - 1] || '';
+          if (honoured('auth-public', lineText.includes('// auth-public') || lineText.includes('// no-auth'))) continue;
+          const context = precedingCommentBlock(lines, lineNo);
+          if (honoured('auth-public', context.includes('// auth-public') || context.includes('// no-auth'))) continue;
+
+          const body = exp.handlerText;
+          const kindOf = this._guardClassifier(file, content);
+          if (hasAuth(withoutInertGuards(withProvenGates(stripComments(body), kindOf, exp.paramList), unwrapGateKind(kindOf)))) continue;
+          if (hasPublicByDesignReason(context + '\n' + lineText + '\n' + commentsIn(body), exp.method)) continue;
+          if (isMethodNotAllowedStub(body)) continue;
+          if (fnBodies === null) fnBodies = sameFileFunctionBodies(content);
+          const paramName = firstParamName(exp.paramList);
+          if (delegatedAuth(content, body, paramName, fnBodies, new Set([exp.method, exp.targetName]))) continue;
+          if (importedCalleeAuth(kindOf, file, content, body)) continue;
+          if (isPublicRoute(routePath)) continue;
+
+          issues.push({ method: exp.method, route: routePath, line: lineNo });
+        }
+      }
+
       if (sawNextExport) return issues;
       // Not an App Router handler after all — keep going.
     }
@@ -1748,7 +1981,7 @@ class AuthBypassDetector extends BaseModule {
     // Express / Fastify / Hono / Koa — one registration grammar, one pass
     // (the per-framework regexes used to overlap and list each route 2–3×).
     const routePatterns = [{ re: EXPRESS_ROUTE_RE, framework: 'express' }];
-    const guardedFrom = routerLevelAuthOffset(content);
+    const routerAuthRules = routerLevelAuthRules(content);
     const guardedLoopbackFrom = routerLevelLoopbackOffset(content);
     const seen = new Set();
     // Strings, regex literals and comments blanked to spaces, offsets kept
@@ -1766,15 +1999,15 @@ class AuthBypassDetector extends BaseModule {
         if (isPublicRoute(routePath)) continue;
 
         const matchIdx = m.index;
-        // Registered after a router-level auth middleware → protected.
-        if (guardedFrom !== -1 && matchIdx > guardedFrom) continue;
+        // Registered after a matching router-level auth middleware on the same receiver → protected.
+        if (isRouterAuthGuarded(routerAuthRules, receiver, routePath, matchIdx)) continue;
         const key = `${method}:${routePath}:${matchIdx}`;
         if (seen.has(key)) continue;
         seen.add(key);
         const lineNo   = content.slice(0, matchIdx).split(/\r?\n/).length;
         const lineText = lines[lineNo - 1] || '';
 
-        if (lineText.includes('// auth-public') || lineText.includes('// no-auth')) continue;
+        if (honoured('auth-public', lineText.includes('// auth-public') || lineText.includes('// no-auth'))) continue;
 
         // A route quoted inside a string literal or a comment is not a route.
         //
@@ -1843,6 +2076,39 @@ class AuthBypassDetector extends BaseModule {
         issues.push({ method, route: routePath, line: lineNo });
       }
       re.lastIndex = 0;
+    }
+
+    // AST-resolved constant-path (`router.delete(ADMIN_PATH, handler)`) and chained
+    // (`router.route('/admin').post(handler)`) routes missed by literal-quote regexes.
+    if (astAnalysis && astAnalysis.ok && astAnalysis.supplementalExpressRoutes.length > 0) {
+      for (const sr of astAnalysis.supplementalExpressRoutes) {
+        if (isPublicRoute(sr.route)) continue;
+        const lineNo = sr.line;
+        const lineText = lines[lineNo - 1] || '';
+        const approxOffset = lines.slice(0, Math.max(0, lineNo - 1)).join('\n').length;
+        if (isRouterAuthGuarded(routerAuthRules, sr.receiver, sr.route, approxOffset)) continue;
+        if (honoured('auth-public', lineText.includes('// auth-public') || lineText.includes('// no-auth'))) continue;
+        const body = sr.callText;
+        if (isHttpClientCall({ content, masked: maskOf(content), receiver: sr.receiver, start: approxOffset, end: approxOffset + body.length })) continue;
+        const named = namedHandlerBodies(content, body);
+        const all = body + '\n' + named;
+        const loopbackGated = loopbackEnforced(all) || bareArgs(body).some((a) => {
+          if (!LOOPBACK_GUARD_RE.test(a)) return false;
+          const def = namedFunctionBodies(content).get(a);
+          return def === undefined || loopbackEnforced(def);
+        });
+        const handlerText = loopbackGated ? withoutLoopbackGuard(all) : all;
+        if (hasAuth(withoutInertGuards(stripComments(handlerText), this._guardClassifier(file, content)))) continue;
+        if (pathTokenVerified(sr.route, all)) continue;
+        if (hasPublicByDesignReason(precedingCommentBlock(lines, lineNo) + '\n' + lineText + '\n' + commentsIn(all), sr.method)) continue;
+        const loopback = loopbackGated || loopbackBoundFor(content, sr.receiver) ||
+          (guardedLoopbackFrom !== -1 && approxOffset > guardedLoopbackFrom);
+        if (loopback) {
+          if (isControlRoute(sr.route)) issues.push({ method: sr.method, route: sr.route, line: lineNo, kind: 'loopback-only' });
+          continue;
+        }
+        issues.push({ method: sr.method, route: sr.route, line: lineNo });
+      }
     }
 
     return issues;
