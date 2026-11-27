@@ -67,6 +67,7 @@
     "prepush": "node src/hooks/pre-push.js",
     "sovereign:verify": "bash scripts/adversarial-verify.sh",
     "sovereign:demo": "node demos/sovereign-100k/run-demo.js",
+    "proof:build": "node scripts/build-goal-proof.mjs",
     "guardrails:local": "node scripts/enforce-goal-guardrails.mjs --mode=local",
     "guardrails:ci": "node scripts/enforce-goal-guardrails.mjs --mode=ci"
   },
