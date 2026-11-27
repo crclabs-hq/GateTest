@@ -1,0 +1,374 @@
+'use strict';
+
+/**
+ * Extended Offline, Zero-Egress Sovereign Enterprise MCP Tool Suite (Wave 22D).
+ *
+ * Exposes Wave 16-20 deterministic verification engines through the standard MCP
+ * tool response contract (`{ content: [{ type: 'text', text }], isError? }`)
+ * with zero network egress, zero checkout mutations, zero external npm
+ * dependencies, and fail-closed `O_NOFOLLOW` + `fstatSync` bounded file I/O.
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { auditMcpAndIdeSupplyChain, renderMcpSupplyChainMarkdown } = require('./mcp-supply-chain-auditor');
+const { buildCraTechnicalAnnex, verifyCraAnnex, renderCraAnnexMarkdown } = require('./cra-annex-builder');
+const { VALID_RISK_TIERS, evaluateAiActReadiness, verifyAiActDossier, renderAiActMarkdown } = require('./eu-ai-act-conformity');
+const { scanPackageManifest, scanPackageLock, scanSupplyChainDirectory } = require('./pkg-supply-chain-prover');
+const { scanSqlSource, scanSqlDirectory } = require('./sql-migration-prover');
+const { diffSarifReports, renderSarifDiffMarkdown } = require('./sarif-diff');
+const { buildFleetScorecard, renderScorecardMarkdown, renderScorecardHtml } = require('./executive-scorecard');
+
+const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
+const PKG_KINDS = ['package.json', 'package-lock.json', 'composer.json', 'requirements.txt', 'pyproject.toml'];
+const EXTENDED_SOVEREIGN_TOOL_NAMES = Object.freeze([
+  'sovereign_mcp_supply_chain', 'sovereign_cra_annex', 'sovereign_eu_ai_act',
+  'sovereign_pkg_supply_chain', 'sovereign_sql_migration', 'sovereign_sarif_diff',
+  'sovereign_executive_scorecard',
+]);
+
+const str = (description, extra) => ({ type: 'string', description, ...(extra || {}) });
+const bool = (description) => ({ type: 'boolean', description });
+const int = (description) => ({ type: 'integer', description });
+const obj = (description) => ({ type: 'object', description });
+const arr = (items, description) => ({ type: 'array', items, description });
+const defTool = (name, description, properties, required) => Object.freeze({
+  name, description, inputSchema: { type: 'object', properties, ...(required ? { required } : {}) },
+});
+
+const EXTENDED_SOVEREIGN_TOOL_DEFS = Object.freeze([
+  defTool('sovereign_mcp_supply_chain', 'Audit a local directory offline for MCP server security posture (lockfile SHA-256 pinning, OAuth/PKCE, over-broad permissions) and IDE extension or VSIX supply-chain risks. Zero network egress, read-only.', {
+    dir: str('Local directory path to audit for MCP configs, lockfiles, and IDE extensions'),
+    allowedPublishers: arr({ type: 'string' }, 'Optional allowlist of trusted IDE extension publishers'),
+    scanAllJsSources: bool('Scan all JS/TS source files for MCP server definitions'),
+    liveTools: arr({ type: 'object' }, 'Optional live MCP tool manifests to verify against lockfiles'),
+    maxFiles: int('Maximum files to walk (1 to 5000)'), maxDepth: int('Maximum recursion depth (1 to 32)'),
+    includeMarkdown: bool('Include rendered executive Markdown report'),
+  }, ['dir']),
+  defTool('sovereign_cra_annex', 'Build a deterministic EU Cyber Resilience Act (Regulation (EU) 2024/2847) Annex I and VII technical dossier with four-state honesty, or verify a signed DSSE v1 Ed25519 CRA annex offline.', {
+    evidence: obj('CRA compliance evidence object (SBOM, VEX, SCA, static gate, attestations, secrets)'),
+    evidencePath: str('Path to a local JSON file containing CRA compliance evidence'),
+    sbomPath: str('Optional path to CycloneDX 1.6 SBOM JSON'), vexPath: str('Optional path to CycloneDX VEX JSON'),
+    scaPath: str('Optional path to SCA JSON artifact'), productName: str('Product name for Annex VII metadata'),
+    productVersion: str('Product version for Annex VII metadata'), repo: str('Repository identifier'),
+    commitSha: str('Commit SHA'), releaseTag: str('Release tag'), generatedAt: str('Optional ISO-8601 timestamp'),
+    envelope: obj('Signed DSSE v1 Ed25519 CRA annex envelope to verify offline'),
+    envelopePath: str('Path to a local signed DSSE v1 CRA annex envelope JSON file'),
+    publicKeyPem: str('Trusted Ed25519 public key PEM'), publicKeyPath: str('Path to Ed25519 public key PEM file'),
+    requireVerdict: str('Optional required verdict during verification'),
+    sbomSha256: str('Optional expected SBOM SHA-256 digest during verification'),
+    includeMarkdown: bool('Include conformity-assessor Markdown output'),
+  }),
+  defTool('sovereign_eu_ai_act', 'Evaluate EU AI Act (Regulation (EU) 2024/1689) conformity readiness across Articles 11, 12, 14, 15, and 53 with strict four-state honesty, or verify a signed DSSE v1 Ed25519 dossier offline.', {
+    inputs: obj('EU AI Act conformity inputs (aibom, inventory, attestations, oversightReviews, securitySummary)'),
+    inputsPath: str('Path to a local JSON file containing EU AI Act conformity inputs'),
+    aibomPath: str('Optional path to a CycloneDX 1.6 AIBOM JSON file'),
+    riskTier: str('EU AI Act risk tier classification', { enum: [...VALID_RISK_TIERS] }),
+    repo: str('Repository or system identifier'), commitSha: str('Commit SHA binding'),
+    evaluatedAt: str('Optional deterministic ISO-8601 evaluation timestamp'),
+    envelope: obj('Signed DSSE v1 Ed25519 conformity dossier envelope to verify offline'),
+    envelopePath: str('Path to a local signed DSSE v1 conformity dossier JSON file'),
+    publicKeyPem: str('Trusted Ed25519 public key PEM'), publicKeyPath: str('Path to Ed25519 public key PEM file'),
+    requireVerdict: str('Optional required verdict during verification'),
+    includeMarkdown: bool('Include compliance Markdown dossier output'),
+  }),
+  defTool('sovereign_pkg_supply_chain', 'Statically audit package manifests and lockfiles (npm, Python, PHP Composer) offline for suspicious install lifecycle scripts, typosquatting candidates, unpinned VCS or HTTP dependencies, and lockfile integrity tampering.', {
+    dir: str('Local directory to recursively audit for package manifests and lockfiles'),
+    filePath: str('Path to a single package manifest or lockfile to audit'),
+    content: { description: 'Inline manifest or lockfile text (string) or parsed JSON object' },
+    kind: str('Optional explicit manifest type', { enum: PKG_KINDS }),
+    maxFiles: int('Maximum files to audit in directory mode (1 to 5000)'),
+    maxDepth: int('Maximum recursion depth in directory mode (1 to 32)'),
+  }),
+  defTool('sovereign_sql_migration', 'Audit SQL database migration source, a single SQL file, or a local migrations directory offline for row-level security disablement, permissive write policies, unsafe privileged function definitions, broad public grants, and blocking index operations.', {
+    dir: str('Local directory of .sql migration files to scan recursively'),
+    filePath: str('Path to a single local .sql migration file to scan'),
+    source: str('Inline SQL migration source text to scan directly'),
+    maxFiles: int('Maximum .sql files to scan in directory mode (1 to 5000)'),
+  }),
+  defTool('sovereign_sarif_diff', 'Compute a deterministic, line-shift-resistant SARIF 2.1.0 differential regression ratchet between baseline and current SARIF reports (inline JSON or local files) offline.', {
+    baseline: obj('Baseline SARIF 2.1.0 JSON object'), baselinePath: str('Path to local baseline SARIF 2.1.0 JSON'),
+    current: obj('Current SARIF 2.1.0 JSON object'), currentPath: str('Path to local current SARIF 2.1.0 JSON'),
+    failOnWarning: bool('Treat new warning-level findings as blocking regressions'),
+    includeMarkdown: bool('Include rendered Markdown differential ratchet summary'),
+  }),
+  defTool('sovereign_executive_scorecard', 'Aggregate multi-repository verification results into a deterministic, four-state-honest executive fleet risk scorecard with canonical SHA-256 digest and optional Markdown/HTML rendering (read-only, zero disk writes).', {
+    repos: arr({ type: 'object' }, 'Array of repository verification summary objects'),
+    reposPath: str('Path to local JSON file containing an array of repository entries or { repos: [...] }'),
+    fleetName: str('Display name for the portfolio or fleet'), organization: str('Optional organization label'),
+    generatedAt: str('Optional deterministic ISO-8601 timestamp'), message: str('Optional executive summary note'),
+    includeMarkdown: bool('Include rendered Markdown scorecard'),
+    includeHtml: bool('Include strict-CSP self-contained HTML boardroom scorecard'),
+  }),
+]);
+
+const isPlainObject = (val) => Boolean(val && typeof val === 'object' && !Array.isArray(val));
+const jsonResult = (payload) => ({ content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] });
+const errorResult = (message) => ({ content: [{ type: 'text', text: `Error: ${message}` }], isError: true });
+const hasText = (val) => typeof val === 'string' && val.trim().length > 0;
+const isNonEmptyArg = (val) => val !== undefined && val !== null && val !== '';
+
+function validateRawPath(rawPath, label) {
+  if (!hasText(rawPath)) return { error: `${label} must be a non-empty path` };
+  const trimmed = rawPath.trim();
+  if (trimmed.includes('\0')) return { error: `${label} contains an illegal NUL byte` };
+  if (trimmed.split(/[\\/]/).includes('..')) return { error: `${label} path traversal ("..") is refused` };
+  return { abs: path.resolve(trimmed), trimmed };
+}
+
+function formatOpenError(err, label, abs, verb) {
+  if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return `${label} symlink refused (O_NOFOLLOW): "${abs}"`;
+  return `${verb} ${label} "${abs}": ${(err && (err.code || err.message)) || 'io_error'}`;
+}
+
+function resolveSafeDir(rawDir, label) {
+  const checked = validateRawPath(rawDir, label);
+  if (checked.error) return checked;
+  let fd;
+  try {
+    fd = fs.openSync(checked.abs, fs.constants.O_RDONLY | O_NOFOLLOW);
+    if (!fs.fstatSync(fd).isDirectory()) return { error: `${label} "${checked.abs}" is not a directory` };
+    return { dir: checked.abs };
+  } catch (err) {
+    return { error: formatOpenError(err, label, checked.abs, 'Cannot access') };
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+function readFileNoFollow(rawPath, label, maxBytes = MAX_FILE_BYTES) {
+  const checked = validateRawPath(rawPath, label);
+  if (checked.error) return checked;
+  let fd;
+  try {
+    fd = fs.openSync(checked.abs, fs.constants.O_RDONLY | O_NOFOLLOW);
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return { error: `${label} "${checked.abs}" is not a regular file` };
+    if (stat.size > maxBytes) return { error: `${label} "${checked.abs}" exceeds ${maxBytes} byte cap` };
+    const buf = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const readLen = fs.readSync(fd, buf, offset, stat.size - offset, offset);
+      if (readLen <= 0) break;
+      offset += readLen;
+    }
+    return { text: buf.subarray(0, offset).toString('utf8'), path: checked.abs };
+  } catch (err) {
+    return { error: formatOpenError(err, label, checked.abs, 'Failed to read') };
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+function readJsonFileNoFollow(rawPath, label, allowArray = false) {
+  const fileRes = readFileNoFollow(rawPath, label);
+  if (fileRes.error) return fileRes;
+  let parsed;
+  try { parsed = JSON.parse(fileRes.text); } catch (err) {
+    return { error: `Invalid JSON in ${label} "${fileRes.path}": ${err.message}` };
+  }
+  const ok = allowArray ? (Array.isArray(parsed) || isPlainObject(parsed)) : isPlainObject(parsed);
+  return ok ? { value: parsed, path: fileRes.path } : { error: `${label} "${fileRes.path}" must contain a JSON ${allowArray ? 'array or object' : 'object'}` };
+}
+
+function loadJsonArg(objVal, pathVal, label, allowArray = false) {
+  if (objVal !== undefined) {
+    const ok = allowArray ? (Array.isArray(objVal) || isPlainObject(objVal)) : isPlainObject(objVal);
+    return ok ? { value: objVal } : { error: `${label} must be a JSON ${allowArray ? 'array or object' : 'object'}` };
+  }
+  return isNonEmptyArg(pathVal) ? readJsonFileNoFollow(pathVal, `${label}Path`, allowArray) : { error: `Provide either "${label}" or "${label}Path"` };
+}
+
+function readWalkOpts(input, allowDepth) {
+  const opts = {};
+  for (const [k, max] of allowDepth ? [['maxFiles', 5000], ['maxDepth', 32]] : [['maxFiles', 5000]]) {
+    if (input[k] !== undefined) {
+      if (typeof input[k] !== 'number' || !Number.isInteger(input[k]) || input[k] < 1 || input[k] > max) {
+        return { error: `${k} must be an integer between 1 and ${max}` };
+      }
+      opts[k] = input[k];
+    }
+  }
+  return { value: opts };
+}
+
+function pickStringOpts(input, keys) {
+  const opts = {};
+  for (const key of keys) {
+    if (input[key] !== undefined) {
+      if (!hasText(input[key])) return { error: `${key} must be a non-empty string when provided` };
+      opts[key] = input[key].trim();
+    }
+  }
+  return { value: opts };
+}
+
+function verifyDsseEnvelope(input, verifyFn, expectedKeys) {
+  const envRes = loadJsonArg(input.envelope, input.envelopePath, 'envelope');
+  if (envRes.error) return errorResult(envRes.error);
+  let pubPem = hasText(input.publicKeyPem) ? input.publicKeyPem : '';
+  if (!pubPem) {
+    if (!isNonEmptyArg(input.publicKeyPath)) return errorResult('Provide either "publicKeyPem" or "publicKeyPath"');
+    const keyRes = readFileNoFollow(input.publicKeyPath, 'publicKeyPath');
+    if (keyRes.error) return errorResult(keyRes.error);
+    pubPem = keyRes.text;
+  }
+  const expRes = pickStringOpts(input, expectedKeys);
+  return expRes.error ? errorResult(expRes.error) : jsonResult({ mode: 'verify', ...verifyFn(envRes.value, pubPem, expRes.value) });
+}
+
+function handleSovereignMcpSupplyChain(args = {}) {
+  const input = isPlainObject(args) ? args : {};
+  const checked = resolveSafeDir(input.dir, 'dir');
+  if (checked.error) return errorResult(checked.error);
+  const walkRes = readWalkOpts(input, true);
+  if (walkRes.error) return errorResult(walkRes.error);
+  const opts = { ...walkRes.value, scanAllJsSources: input.scanAllJsSources === true };
+  if (input.allowedPublishers !== undefined) {
+    if (!Array.isArray(input.allowedPublishers) || input.allowedPublishers.some((p) => !hasText(p))) {
+      return errorResult('allowedPublishers must be an array of non-empty strings');
+    }
+    opts.allowedPublishers = input.allowedPublishers.map((p) => p.trim().toLowerCase());
+  }
+  if (input.liveTools !== undefined) {
+    if (!Array.isArray(input.liveTools)) return errorResult('liveTools must be an array of tool objects');
+    opts.liveTools = input.liveTools;
+  }
+  const report = auditMcpAndIdeSupplyChain(checked.dir, opts);
+  return jsonResult(input.includeMarkdown === true ? { ...report, markdown: renderMcpSupplyChainMarkdown(report) } : report);
+}
+
+function handleSovereignCraAnnex(args = {}) {
+  const input = isPlainObject(args) ? args : {};
+  if (input.envelope !== undefined || hasText(input.envelopePath)) return verifyDsseEnvelope(input, verifyCraAnnex, ['requireVerdict', 'sbomSha256']);
+  const evRes = loadJsonArg(input.evidence, input.evidencePath, 'evidence');
+  if (evRes.error) return errorResult(evRes.error);
+  const evidence = { ...evRes.value };
+  for (const [pathKey, field] of [['sbomPath', 'sbom'], ['vexPath', 'vex'], ['scaPath', 'sca']]) {
+    if (isNonEmptyArg(input[pathKey])) {
+      const loaded = readJsonFileNoFollow(input[pathKey], pathKey);
+      if (loaded.error) return errorResult(loaded.error);
+      evidence[field] = loaded.value;
+    }
+  }
+  const optsRes = pickStringOpts(input, ['productName', 'productVersion', 'repo', 'commitSha', 'releaseTag', 'generatedAt']);
+  if (optsRes.error) return errorResult(optsRes.error);
+  const annex = buildCraTechnicalAnnex(evidence, optsRes.value);
+  return jsonResult(input.includeMarkdown === true ? { ...annex, markdown: renderCraAnnexMarkdown(annex) } : annex);
+}
+
+function handleSovereignEuAiAct(args = {}) {
+  const input = isPlainObject(args) ? args : {};
+  if (input.envelope !== undefined || hasText(input.envelopePath)) return verifyDsseEnvelope(input, verifyAiActDossier, ['requireVerdict', 'commitSha']);
+  const inRes = loadJsonArg(input.inputs, input.inputsPath, 'inputs');
+  if (inRes.error) return errorResult(inRes.error);
+  const merged = { ...inRes.value };
+  if (isNonEmptyArg(input.aibomPath)) {
+    const bom = readJsonFileNoFollow(input.aibomPath, 'aibomPath');
+    if (bom.error) return errorResult(bom.error);
+    merged.aibom = bom.value;
+  }
+  if (isNonEmptyArg(input.publicKeyPath)) {
+    const key = readFileNoFollow(input.publicKeyPath, 'publicKeyPath');
+    if (key.error) return errorResult(key.error);
+    merged.publicKeyPem = key.text;
+  }
+  const optsRes = pickStringOpts(input, ['riskTier', 'repo', 'commitSha', 'evaluatedAt', 'publicKeyPem']);
+  if (optsRes.error) return errorResult(optsRes.error);
+  const tier = String(optsRes.value.riskTier || merged.riskTier || 'high-risk').toLowerCase().trim();
+  if (!VALID_RISK_TIERS.includes(tier)) return errorResult(`Invalid riskTier "${tier}"; expected one of: ${VALID_RISK_TIERS.join(', ')}`);
+  const dossier = evaluateAiActReadiness(merged, optsRes.value);
+  return jsonResult(input.includeMarkdown === true ? { ...dossier, markdown: renderAiActMarkdown(dossier) } : dossier);
+}
+
+function handleSovereignPkgSupplyChain(args = {}) {
+  const input = isPlainObject(args) ? args : {};
+  const [hasDir, hasFile, hasContent] = [isNonEmptyArg(input.dir), isNonEmptyArg(input.filePath), input.content !== undefined];
+  if (!hasDir && !hasFile && !hasContent) return errorResult('Provide "dir", "filePath", or "content" to audit package supply chain');
+  if (hasDir && (hasFile || hasContent)) return errorResult('Provide either "dir" or a single manifest ("filePath"/"content"), not both');
+  if (hasDir) {
+    const checked = resolveSafeDir(input.dir, 'dir');
+    if (checked.error) return errorResult(checked.error);
+    const walkRes = readWalkOpts(input, true);
+    return walkRes.error ? errorResult(walkRes.error) : jsonResult(scanSupplyChainDirectory(checked.dir, walkRes.value));
+  }
+  const kind = hasText(input.kind) ? input.kind.trim() : undefined;
+  const runSingle = (payload, label) => {
+    const isLock = kind === 'package-lock.json' || path.basename(label).toLowerCase() === 'package-lock.json';
+    return jsonResult(isLock ? scanPackageLock(payload, { filePath: label }) : scanPackageManifest(payload, { filePath: label, kind }));
+  };
+  if (hasContent) {
+    if (typeof input.content !== 'string' && !isPlainObject(input.content)) return errorResult('content must be a string or JSON object');
+    return runSingle(input.content, hasText(input.filePath) ? input.filePath.trim() : (kind || 'package.json'));
+  }
+  const fileRes = readFileNoFollow(input.filePath, 'filePath');
+  return fileRes.error ? errorResult(fileRes.error) : runSingle(fileRes.text, input.filePath.trim());
+}
+
+function handleSovereignSqlMigration(args = {}) {
+  const input = isPlainObject(args) ? args : {};
+  const [hasDir, hasFile, hasSource] = [isNonEmptyArg(input.dir), isNonEmptyArg(input.filePath), input.source !== undefined];
+  if (!hasDir && !hasFile && !hasSource) return errorResult('Provide "dir", "filePath", or "source" to audit SQL migrations');
+  if (hasDir && (hasFile || hasSource)) return errorResult('Provide either "dir" or a single SQL target ("filePath"/"source"), not both');
+  if (hasDir) {
+    const checked = resolveSafeDir(input.dir, 'dir');
+    if (checked.error) return errorResult(checked.error);
+    const walkRes = readWalkOpts(input, false);
+    return walkRes.error ? errorResult(walkRes.error) : jsonResult(scanSqlDirectory(checked.dir, walkRes.value));
+  }
+  if (hasSource) {
+    if (typeof input.source !== 'string') return errorResult('source must be a SQL string');
+    return jsonResult(scanSqlSource(input.source, hasText(input.filePath) ? input.filePath.trim() : '<inline.sql>'));
+  }
+  const fileRes = readFileNoFollow(input.filePath, 'filePath');
+  return fileRes.error ? errorResult(fileRes.error) : jsonResult(scanSqlSource(fileRes.text, input.filePath.trim()));
+}
+
+function handleSovereignSarifDiff(args = {}) {
+  const input = isPlainObject(args) ? args : {};
+  const baseRes = loadJsonArg(input.baseline, input.baselinePath, 'baseline');
+  if (baseRes.error) return errorResult(baseRes.error);
+  const currRes = loadJsonArg(input.current, input.currentPath, 'current');
+  if (currRes.error) return errorResult(currRes.error);
+  const diff = diffSarifReports(baseRes.value, currRes.value, { failOnWarning: input.failOnWarning === true });
+  return jsonResult(input.includeMarkdown === true ? { ...diff, markdown: renderSarifDiffMarkdown(diff) } : diff);
+}
+
+function handleSovereignExecutiveScorecard(args = {}) {
+  const input = isPlainObject(args) ? args : {};
+  const reposRes = loadJsonArg(input.repos, input.reposPath, 'repos', true);
+  if (reposRes.error) return errorResult(reposRes.error);
+  const repoList = Array.isArray(reposRes.value)
+    ? reposRes.value
+    : (isPlainObject(reposRes.value) && Array.isArray(reposRes.value.repos) ? reposRes.value.repos : null);
+  if (!repoList) return errorResult('repos must be an array of repository entries or an object with a "repos" array');
+  const optsRes = pickStringOpts(input, ['fleetName', 'organization', 'generatedAt', 'message']);
+  if (optsRes.error) return errorResult(optsRes.error);
+  const scorecard = buildFleetScorecard(repoList, optsRes.value);
+  const payload = { ...scorecard };
+  if (input.includeMarkdown === true) payload.markdown = renderScorecardMarkdown(scorecard);
+  if (input.includeHtml === true) payload.html = renderScorecardHtml(scorecard);
+  return jsonResult(payload);
+}
+
+const HANDLERS = {
+  sovereign_mcp_supply_chain: handleSovereignMcpSupplyChain,
+  sovereign_cra_annex: handleSovereignCraAnnex,
+  sovereign_eu_ai_act: handleSovereignEuAiAct,
+  sovereign_pkg_supply_chain: handleSovereignPkgSupplyChain,
+  sovereign_sql_migration: handleSovereignSqlMigration,
+  sovereign_sarif_diff: handleSovereignSarifDiff,
+  sovereign_executive_scorecard: handleSovereignExecutiveScorecard,
+};
+
+function dispatchExtendedSovereignTool(toolName, args = {}) {
+  return Object.prototype.hasOwnProperty.call(HANDLERS, toolName) ? HANDLERS[toolName](args) : null;
+}
+
+module.exports = {
+  EXTENDED_SOVEREIGN_TOOL_NAMES, EXTENDED_SOVEREIGN_TOOL_DEFS, dispatchExtendedSovereignTool,
+  handleSovereignMcpSupplyChain, handleSovereignCraAnnex, handleSovereignEuAiAct,
+  handleSovereignPkgSupplyChain, handleSovereignSqlMigration, handleSovereignSarifDiff,
+  handleSovereignExecutiveScorecard,
+};
