@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-27T05:08:32.499Z",
-  "durationMs": 2450,
+  "generatedAt": "2026-11-27T08:08:15.974Z",
+  "durationMs": 5022,
   "maxFilesCap": 10000,
   "summary": {
     "reposChecked": 8,
@@ -25,7 +25,7 @@
       "advisoryCount": 0,
       "notCheckedCount": 0,
       "crashes": 0,
-      "durationMs": 164,
+      "durationMs": 257,
       "findingsByRule": {},
       "passed": true,
       "failures": []
@@ -43,7 +43,7 @@
       "advisoryCount": 0,
       "notCheckedCount": 33,
       "crashes": 0,
-      "durationMs": 150,
+      "durationMs": 349,
       "findingsByRule": {},
       "passed": true,
       "failures": []
@@ -61,7 +61,7 @@
       "advisoryCount": 0,
       "notCheckedCount": 0,
       "crashes": 0,
-      "durationMs": 28,
+      "durationMs": 33,
       "findingsByRule": {},
       "passed": true,
       "failures": []
@@ -79,7 +79,7 @@
       "advisoryCount": 0,
       "notCheckedCount": 0,
       "crashes": 0,
-      "durationMs": 7,
+      "durationMs": 17,
       "findingsByRule": {},
       "passed": true,
       "failures": []
@@ -92,15 +92,16 @@
       "verdict": "BLOCKED",
       "expectedVerdict": "BLOCKED",
       "filesScanned": 46,
-      "totalFindings": 4,
+      "totalFindings": 5,
       "blockingCount": 4,
-      "advisoryCount": 0,
+      "advisoryCount": 1,
       "notCheckedCount": 0,
       "crashes": 0,
-      "durationMs": 9,
+      "durationMs": 16,
       "findingsByRule": {
         "taint:code-eval": 3,
-        "taint:open-redirect": 1
+        "taint:open-redirect": 1,
+        "taint:redos": 1
       },
       "passed": true,
       "failures": []
@@ -118,7 +119,7 @@
       "advisoryCount": 0,
       "notCheckedCount": 0,
       "crashes": 0,
-      "durationMs": 22,
+      "durationMs": 29,
       "findingsByRule": {
         "python:unsafe-yaml": 1,
         "python:taint-cmdi": 1,
@@ -137,14 +138,16 @@
       "verdict": "BLOCKED",
       "expectedVerdict": null,
       "filesScanned": 96,
-      "totalFindings": 1,
-      "blockingCount": 1,
-      "advisoryCount": 0,
+      "totalFindings": 3,
+      "blockingCount": 2,
+      "advisoryCount": 1,
       "notCheckedCount": 0,
       "crashes": 0,
-      "durationMs": 36,
+      "durationMs": 86,
       "findingsByRule": {
-        "wp-php:rest-open-permission-callback": 1
+        "taint:xss": 1,
+        "wp-php:rest-open-permission-callback": 1,
+        "taint:redos": 1
       },
       "recordedFindings": {
         "wp-php:rest-open-permission-callback": {
@@ -168,19 +171,28 @@
       "verdict": "BLOCKED",
       "expectedVerdict": null,
       "filesScanned": 3718,
-      "totalFindings": 3,
-      "blockingCount": 3,
-      "advisoryCount": 0,
+      "totalFindings": 96,
+      "blockingCount": 10,
+      "advisoryCount": 86,
       "notCheckedCount": 3,
       "crashes": 0,
-      "durationMs": 1580,
+      "durationMs": 3815,
       "findingsByRule": {
-        "wp-php:rest-open-permission-callback": 3
+        "taint:prototype-pollution": 17,
+        "taint:redos": 4,
+        "taint:xss": 5,
+        "wp-php:xss-echo": 50,
+        "wp-php:unauth-state-mutation": 15,
+        "wp-php:rest-open-permission-callback": 5
       },
       "recordedFindings": {
         "wp-php:rest-open-permission-callback": {
-          "count": 3,
+          "count": 5,
           "locations": [
+            {
+              "file": "woocommerce/includes/class-wc-rest-authentication.php",
+              "line": 792
+            },
             {
               "file": "woocommerce/src/Admin/API/MobileAppQRLogin.php",
               "line": 220
@@ -188,6 +200,10 @@
             {
               "file": "woocommerce/src/Admin/API/MobileAppQRLogin.php",
               "line": 298
+            },
+            {
+              "file": "woocommerce/src/Admin/API/MobileAppQRLogin.php",
+              "line": 377
             },
             {
               "file": "woocommerce/src/Internal/MCP/McpEndpointRemoval.php",
@@ -224,8 +240,8 @@
       "dsseOfflineVerify": {
         "ok": true,
         "verdict": "PASSED",
-        "keyId": "02a5329d61259068f30c9a7ff818dc14b8d16714f9029271262c963b45420857",
-        "reason": "DSSE v1 Ed25519 merge attestation verified (keyid=02a5329d61259068f30c9a7ff818dc14b8d16714f9029271262c963b45420857, verdict=PASSED)"
+        "keyId": "6878b8ecda698e7038f48adf86654e7d19270126f31497f2f6c669bfb3f2f771",
+        "reason": "DSSE v1 Ed25519 merge attestation verified (keyid=6878b8ecda698e7038f48adf86654e7d19270126f31497f2f6c669bfb3f2f771, verdict=PASSED)"
       },
       "passed": true
     },
@@ -252,8 +268,8 @@
       "dsseOfflineVerify": {
         "ok": true,
         "verdict": "BLOCKED",
-        "keyId": "f0de97e69c371aa0d4b747699297c331cc19d5fe5fd83c944013ce1d26c73487",
-        "reason": "DSSE v1 Ed25519 merge attestation verified (keyid=f0de97e69c371aa0d4b747699297c331cc19d5fe5fd83c944013ce1d26c73487, verdict=BLOCKED)"
+        "keyId": "f3667dfcb9b6f0b78cde55d841ed2a9c7a84fa95e281ee088a16ee1e42f029fe",
+        "reason": "DSSE v1 Ed25519 merge attestation verified (keyid=f3667dfcb9b6f0b78cde55d841ed2a9c7a84fa95e281ee088a16ee1e42f029fe, verdict=BLOCKED)"
       },
       "passed": true
     }

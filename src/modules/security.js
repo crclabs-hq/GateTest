@@ -53,6 +53,7 @@ const {
 } = require('../core/security-fp-evidence');
 const { findPasswordDefects, hashesPasswordOnModel } = require('../core/password-rules');
 const { findMarkedSanitize } = require('../core/marked-sanitize');
+const { judgeWebViewFile, MAX_TAG_CHARS } = require('../core/webview-rules');
 const { isIllustrationPath } = require('../core/scan-scope');
 const {
   guardCoversSink, taintedExpressions, wrappedBy, unprovenHelpers, sanitisedBy,
@@ -825,6 +826,8 @@ class SecurityModule extends BaseModule {
       // marked's own `sanitize` option — documented as not secure
       // (src/core/marked-sanitize.js). Also last, for the same reason.
       ['unsafe markdown sanitiser', () => this._checkMarkedSanitize(projectRoot, result)],
+      // Untrusted HTML in a react-native-webview (src/core/webview-rules.js).
+      ['webview untrusted html', () => this._checkWebViewHtml(projectRoot, result)],
     ];
     const skipped = [];
     const budgetSkipped = [];
@@ -1769,6 +1772,51 @@ class SecurityModule extends BaseModule {
           severity: 'error',
           impact: 'high',
           message: `${relPath}:${f.line} HIGH: ${f.message}`,
+          suggestion: f.fix,
+        });
+      }
+    }
+  }
+
+  /**
+   * Untrusted HTML in a React Native WebView (src/core/webview-rules.js): the
+   * origin whitelist sends non-whitelisted URLs to the OS before the app's
+   * navigation handler runs, and a handler that ignores `navigationType`
+   * treats a redirect the HTML performs itself as a tap. Warnings: no judged
+   * precision on third-party code yet. `// gatetest-pattern-ok` suppresses.
+   */
+  _checkWebViewHtml(projectRoot, result) {
+    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    for (const file of this._within(this._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
+      const relPath = repoRelative(projectRoot, file).replace(/\\/g, '/');
+      if (SCANNER_PATH_RE.test(relPath) || isTestPath(relPath) || isIllustrationPath(relPath.toLowerCase())) continue;
+      let content;
+      try { content = this._read(file); } catch { continue; }
+      if (content.length > 2 * 1024 * 1024 || !content.includes('react-native-webview')) continue;
+      const lines = content.split(/\r?\n/);
+      const judged = judgeWebViewFile(content);
+      const nc = judged.notChecked;
+      if (nc) {
+        result.addCheck(`security:webview-not-checked:${relPath}`, true, {
+          file: relPath,
+          line: nc.line,
+          severity: 'info',
+          notChecked: true,
+          partial: true,
+          message: nc.reason === 'budget'
+            ? `WebView HTML rules: not checked past line ${nc.line} of ${relPath} (work budget reached); findings above that line stand`
+            : `WebView HTML rules: not checked at line ${nc.line} of ${relPath} (${nc.count} WebView tag(s) longer than ${MAX_TAG_CHARS} characters were skipped)`,
+        });
+      }
+      for (const f of judged.findings) {
+        const at = f.line - 1;
+        if (honoured('gatetest-pattern-ok', /gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || '')))) continue;
+        result.addCheck(`security:${f.rule}:${relPath}:${f.line}`, false, {
+          file: relPath,
+          line: f.line,
+          severity: 'warning',
+          impact: 'medium',
+          message: `${relPath}:${f.line} ${f.message}`,
           suggestion: f.fix,
         });
       }
