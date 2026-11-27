@@ -73,9 +73,10 @@ describe('Navbar.tsx — shared chrome', () => {
     assert.equal(isSized(m[1]), true, `LINK = "${m[1]}"`);
   });
 
-  it('ItemLink (desktop dropdown items + phone drawer group items) is sized to 44px', () => {
-    const m = src.match(/const cls = `([^`]+)`;/);
-    assert.ok(m, 'ItemLink cls template not found in Navbar.tsx');
+  it('ItemLink (desktop mega-menu items + phone sheet items) is sized to 44px', () => {
+    const parts = read(path.join(APP, 'components', 'NavParts.tsx'));
+    const m = parts.match(/const cls = `([^`]+)`;/);
+    assert.ok(m, 'ItemLink cls template not found in NavParts.tsx');
     assert.match(m[1], /min-h-11/, `cls = "${m[1]}"`);
   });
 
@@ -85,18 +86,21 @@ describe('Navbar.tsx — shared chrome', () => {
     assert.match(src, /"btn-cta" : "[^"]*"\} inline-flex items-center min-h-6 px-4 py-2/);
   });
 
-  it('the phone hamburger button is a fixed 44x44 box', () => {
+  it('the phone hamburger and the sheet close button are fixed 44x44 boxes', () => {
     assert.match(src, /w-11 h-11 -mr-2/);
+    assert.match(read(path.join(APP, 'components', 'NavMobileSheet.tsx')), /w-11 h-11 -mr-2/);
   });
 
-  it('phone drawer bottom nav links (Docs, Pricing) are sized to 44px', () => {
-    assert.match(src, /flex items-center min-h-11 px-3 py-3 font-medium \$\{pathname/);
+  const sheet = read(path.join(APP, 'components', 'NavMobileSheet.tsx'));
+
+  it('phone sheet bottom nav links (Docs, Pricing) are sized to 44px', () => {
+    assert.match(sheet, /flex items-center min-h-11 px-3 py-3 font-medium \$\{pathname/);
   });
 
   // The account control (Sign in, or the signed-in monogram) lives in
   // AccountLink.tsx since onboarding PR 6; the drawer renders its 44px variant.
   it('phone drawer account control (sign-in link or avatar) is sized to 44px', () => {
-    assert.match(src, /<AccountLink account=\{account\} variant="drawer"/);
+    assert.match(sheet, /<AccountLink account=\{account\} variant="drawer"/);
     const account = read(path.join(APP, 'components', 'AccountLink.tsx'));
     assert.match(account, /"flex items-center min-h-11 px-3 py-3 font-medium text-foreground"/, 'signed-out drawer link');
     assert.match(account, /className="flex items-center gap-3 min-h-11 px-3 py-3 font-medium text-foreground"/, 'signed-in drawer link');
@@ -104,7 +108,7 @@ describe('Navbar.tsx — shared chrome', () => {
   });
 
   it('phone drawer Scan free button is sized to 44px', () => {
-    const count = (src.match(/flex items-center justify-center min-h-11 text-center px-4 py-3/g) || []).length;
+    const count = (sheet.match(/flex items-center justify-center min-h-11 text-center px-4 py-3/g) || []).length;
     assert.equal(count, 1, 'expected the drawer Scan-free button sized');
   });
 });
@@ -124,11 +128,16 @@ describe('Footer.tsx — footer link list', () => {
   const file = path.join(APP, 'components', 'Footer.tsx');
   const src = read(file);
 
-  it('every footer link carries the sized className, and none of the old bare className survives', () => {
-    const sizedCount = (src.match(/inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground transition-colors/g) || []).length;
-    const bareCount = (src.match(/(?<!inline-flex items-center min-h-6 )text-sm text-muted hover:text-foreground transition-colors/g) || []).length;
-    assert.ok(sizedCount >= 30, `expected at least 30 sized footer links, found ${sizedCount}`);
-    assert.equal(bareCount, 0, `${bareCount} footer link(s) still missing the sized className`);
+  it('every footer link carries the one sized className (FOOT_LINK), and no bare className survives', () => {
+    const m = src.match(/const FOOT_LINK = "([^"]+)";/);
+    assert.ok(m, 'FOOT_LINK constant not found in Footer.tsx');
+    assert.equal(isSized(m[1]), true, `FOOT_LINK = "${m[1]}"`);
+    const bare = (src.match(/text-sm text-muted hover:text-foreground transition-colors/g) || []).length;
+    assert.equal(bare, 1, 'the class string appears once, in the constant');
+    // Every plain-string className on an anchor or Link is itself sized; the rest go through FOOT_LINK.
+    const others = src.match(/<(?:a|Link) [^>]*className="[^"]*"/g) || [];
+    for (const o of others) assert.match(o, /min-h-(6|11)/, `unsized footer link: ${o}`);
+    assert.ok((src.match(/FOOT_LINK/g) || []).length >= 6, 'footer links are rendered through FOOT_LINK');
   });
 });
 

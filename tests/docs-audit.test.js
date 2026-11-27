@@ -198,14 +198,14 @@ describe('a planted contradiction in a temp copy of the real docs turns the audi
     } finally { p.restore(); }
   });
 
-  it('planted cadence in off-github.md (every 30 min -> every 31 min): exit 1', () => {
-    const p = plant('docs/ops/off-github.md', 'every 30 min', 'every 31 min');
+  it('planted cadence in off-github.md (every 3 hours -> every 4 hours): exit 1', () => {
+    const p = plant('docs/ops/off-github.md', 'every 3 hours', 'every 4 hours');
     p.apply();
     try {
       const r = cli(['--root', tmp, '--only', SECTIONS]);
       assert.equal(r.code, 1, r.stdout);
       assert.match(r.stdout, /### Cadences claimed in docs: 1 finding/);
-      assert.match(r.stdout, /says "every 31 min" of estate-probe\.yml/);
+      assert.match(r.stdout, /says "every 4 hours" of estate-probe\.yml/);
     } finally { p.restore(); }
   });
 

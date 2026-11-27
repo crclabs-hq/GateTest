@@ -158,8 +158,8 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        owner: { type: 'string', description: 'GitHub owner/org, e.g. "vercel"' },
-        repo: { type: 'string', description: 'Repository name, e.g. "next.js"' },
+        owner: { type: 'string', description: 'GitHub owner/org, e.g. "octocat"' },
+        repo: { type: 'string', description: 'Repository name, e.g. "Hello-World"' },
       },
       required: ['owner', 'repo'],
     },
@@ -411,10 +411,11 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
       );
     },
 
-    async explain_finding(args) {
+    async explain_finding(args, ctx) {
       const { module: mod, detail } = args || {};
       if (!mod || !detail) return toolText('Error: module and detail are both required', true);
-      const { status, data } = await postJson('/api/scan/guidance', { issues: [{ module: mod, detail }] });
+      const authHeaders = ctx && ctx.key ? { Authorization: `Bearer ${ctx.key}` } : undefined;
+      const { status, data } = await postJson('/api/scan/guidance', { issues: [{ module: mod, detail }] }, undefined, authHeaders);
       if (status !== 200 || !Array.isArray(data.guidance) || data.guidance.length === 0) {
         return toolText(`explain_finding failed: ${hostedFailure('explain_finding', status, data)}`, true);
       }

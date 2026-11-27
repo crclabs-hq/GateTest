@@ -65,16 +65,19 @@ describe('src/app-server.js — webhook input never reaches a shell', () => {
       .map(({ line, no }) => `${no}: ${line.trim()}`);
     assert.deepStrictEqual(codeWithRmRf, [],
       'rm -rf through a shell, with an owner/repo-derived path, is the finding this replaced');
-    assert.match(source, /fs\.rmSync\(tmpDir,\s*\{\s*recursive:\s*true,\s*force:\s*true\s*\}\)/);
+    // tmpRoot is the private mkdtemp directory that holds the clone (tmpDir) and the child's home and tmp.
+    assert.match(source, /fs\.rmSync\(tmpRoot,\s*\{\s*recursive:\s*true,\s*force:\s*true\s*\}\)/);
   });
 
   it('runs the scan through execFileSync with an argv array', () => {
     assert.match(
       source,
       // `...childReport.args` (move 17): the scan's own --report-dir, also argv elements.
-      /execFileSync\(\s*process\.execPath,\s*\[[^\]]*'--project',\s*tmpDir(?:,\s*\.\.\.childReport\.args)?\]/,
+      /'--project',\s*tmpDir(?:,\s*\.\.\.childReport\.args)?\]/,
       'the scan invocation must pass --project as its own argv element',
     );
+    // The argv array is built once (trusted CLI or the hosted-mode child), then handed to execFileSync: never a string.
+    assert.match(source, /execFileSync\(process\.execPath,\s*argv,/, 'the scan runs through execFileSync with that argv array');
   });
 
   it('POSITIVE CONTROL: the detector above still finds a real shell-exec bug', () => {

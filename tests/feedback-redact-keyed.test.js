@@ -120,11 +120,18 @@ describe('feedback redaction: engine pattern table has no drift', () => {
     'Private Key': PEM_BEGIN,
     'GitHub PAT': 'ghp_' + 'a'.repeat(36),
     'GitHub OAuth Token': 'gho_' + 'a'.repeat(36),
+    'GitHub User/Server/Refresh Token': 'ghu_' + 'a'.repeat(36),
     'GitHub Fine-Grained Token': 'github_pat_' + 'a'.repeat(22),
     'OpenAI/Stripe Key': 'sk-' + 'a1'.repeat(16),
+    'API Secret Key': 'sk-proj-' + 'a1B2'.repeat(8),
     'Stripe Live Key': 'sk_live_' + 'a'.repeat(24),
+    'Stripe Restricted Live Key': 'rk_live_' + 'a'.repeat(24),
+    'Stripe Webhook Secret': 'whsec_' + 'a1'.repeat(16),
     'Slack Token': 'xoxb-' + '1234567890-ab',
     'AWS Access Key ID': 'AKIA' + 'A'.repeat(16),
+    'npm Access Token': 'npm_' + 'a1'.repeat(18),
+    'SendGrid API Key': 'SG.' + 'a1'.repeat(11) + '.' + 'b2'.repeat(21) + 'x',
+    'PyPI Upload Token': 'pypi-AgEIcHlwaS5vcmc' + 'a1B2'.repeat(14),
   };
   it('every vendor-shaped type the scanner knows has a sample that the engine matches and this redactor removes', () => {
     const table = secrets.buildSecretPatterns();

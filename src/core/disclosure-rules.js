@@ -78,6 +78,34 @@ function isComment(line) {
   return t.startsWith('//') || t.startsWith('*') || t.startsWith('/*');
 }
 
+// A token in the query string of a SERVER-SIDE outbound call is the documented
+// shape of third-party APIs (Facebook Graph `access_token=`): the request goes
+// from our server to theirs and never to a browser, a link or a redirect. Two
+// proofs, both from this file: it is server code (no client signal, positive
+// server signal), and the URL is consumed by an outbound call, never by a
+// redirect or a link. Holdout 2026-11-24: brocoders/nestjs-boilerplate x2,
+// sahat/hackathon-starter x1.
+const SERVER_SOURCE_EXT_RE = /\.(?:[cm]?js|[cm]?ts)$/;
+const CLIENT_SIGNAL_RE = /^\s*['"]use client['"]|\b(?:window|document|localStorage|sessionStorage|navigator)\./m;
+const SERVER_SIGNAL_RE = /@nestjs\/|@Injectable\s*\(|@Controller\s*\(|\bprocess\.env\b|from\s+['"]server-only['"]|require\(\s*['"](?:express|fs|http|https|crypto|node:[a-z/]+)['"]\s*\)|from\s+['"](?:express|node:[a-z/]+)['"]|\(\s*req\s*,\s*res\b/;
+const OUTBOUND = '(?:fetch|axios(?:\\.\\w+)?|got(?:\\.\\w+)?|ky(?:\\.\\w+)?|https?\\.get|undici\\.request)';
+function urlGoesToServerFetch(relPath, lines, i, matchIndex) {
+  if (!SERVER_SOURCE_EXT_RE.test(relPath)) return false;
+  const file = lines.join('\n');
+  if (CLIENT_SIGNAL_RE.test(file) || !SERVER_SIGNAL_RE.test(file)) return false;
+  const line = lines[i];
+  const before = line.slice(0, matchIndex);
+  if (new RegExp(`\\b${OUTBOUND}\\s*\\(\\s*[\`'"]`).test(before)) return true;
+  const name = /([A-Za-z_$][\w$]*)\.$/.exec(before)
+    || /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/.exec(before);
+  if (!name) return false;
+  const v = name[1].replace(/\$/g, '\\$');
+  const after = lines.slice(i, i + 12).join('\n');
+  const consumed = new RegExp(`\\b${OUTBOUND}\\s*\\(\\s*${v}\\b`).test(after);
+  const leaked = new RegExp(`(?:redirect|href|location|Location|\\.json|\\.send|setHeader)[^\\n]*\\b${v}\\b`).test(after);
+  return consumed && !leaked;
+}
+
 function urlCredentialParam(relPath, lines) {
   const out = [];
   for (let i = 0; i < lines.length; i++) {
@@ -99,6 +127,7 @@ function urlCredentialParam(relPath, lines) {
     }
     const w = CLIENT_WRITE_RE.exec(line);
     if (w) {
+      if (urlGoesToServerFetch(relPath, lines, i, w.index)) continue;
       const value = (w[1] || w[2] || '').trim();
       const before = lines.slice(Math.max(0, i - WINDOW), i + 1).join('\n');
       const varName = (value.match(/^[\w$.]+/) || [''])[0];

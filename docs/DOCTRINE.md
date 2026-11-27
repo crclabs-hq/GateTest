@@ -39,7 +39,10 @@ got, zod and hono were all blocked.
 **Method.** `reliability-corpus/real-world.json` pins nineteen third-party
 repositories at exact commits, each with a blocking ceiling that only ratchets
 down, plus OWASP NodeGoat held to a *floor* so precision cannot be bought with
-silence. `node scripts/real-world-precision.js` runs them; the Merjax (formerly Gluecron)
+silence. A floor may be lowered only by judged false-positive verdicts (the one
+helper `tests/helpers/precision-ratchet.js`: same repo, module, rule, file and line,
+a reason, a `fixRef`, dated on or after the base commit) for each lost unit; a
+ceiling may only go down. `node scripts/real-world-precision.js` runs them; the Merjax (formerly Gluecron)
 nightly runs it in shards (`.gluecron/workflows/precision.yml`,
 `docs/ops/precision-nightly.md` — GitHub CI ran it on every push until
 Actions stopped on 2026-10-08); `/precision` renders it. **Any change to a rule's recall or scope is

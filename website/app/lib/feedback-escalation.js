@@ -125,6 +125,7 @@ async function escalate({ decision, event, rowId, token, fetchImpl }) {
     const res = await doFetch(url, {
       method: 'POST', signal: fetchTimeoutSignal(), headers: ghHeaders(token), body: JSON.stringify(payload),
     });
+    if (res.status === 401 || res.status === 403) return { escalated: false, credentialRefused: true, reason: `git host refused the credential (${res.status})` };
     if (res.status !== 201) return { escalated: false, reason: `git host returned ${res.status}` };
     const data = await res.json();
     const issueNumber = decision.kind === 'comment' ? decision.issueNumber : Number(data && data.number);

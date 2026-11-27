@@ -251,7 +251,8 @@ describe('isolatedChildReport — one report dir per child scan', () => {
     const code = src.split('\n').filter((l) => !/^\s*(?:\*|\/\/)/.test(l)).join('\n');
     assert.match(code, /const childReport = isolatedChildReport\('webhook'\)/);
     assert.match(code, /'--project', tmpDir, \.\.\.childReport\.args\]/, 'the child is TOLD where to write');
-    assert.match(code, /env: \{ \.\.\.process\.env, \.\.\.childReport\.env \}/);
+    assert.match(code, /const extra = trusted \? childReport\.env : \{ \.\.\.childReport\.env, GATETEST_REPORT_DIR: childReport\.dir \};/, 'the child env carries its own report dir on both the trusted and the sandboxed path');
+    assert.match(code, /env: scanEnv\(owner, name, extra, process\.env, tmpRoot\)/, 'and reaches the child through scanEnv');
     assert.match(code, /const reportPath = childReport\.latestReport;/, 'the parent reads where it told the child to write');
     assert.doesNotMatch(code, /resolveReportDir\(/, 'never the ambient report dir');
     assert.match(code, /childReport\.cleanup\(\)/);

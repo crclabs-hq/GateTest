@@ -39,7 +39,7 @@ async function pciPack() {
 function craPack() {
   const dir = makeTempDir('gt-tamper-cra-');
   fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'd', version: '1.0.0' }, 'node_modules/left-pad': { version: '1.3.0' } } }));
-  fs.writeFileSync(path.join(dir, 'Cargo.lock'), '[[package]]\nname = "x"\nversion = "1.0.0"\n');
+  fs.writeFileSync(path.join(dir, 'Pipfile.lock'), JSON.stringify({ default: { requests: { version: '==2.32.0' } } }));
   process.env.GATETEST_REPORT_SIGNING_KEY = KEY;
   try {
     const runner = new EventEmitter();

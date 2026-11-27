@@ -165,7 +165,7 @@ class SeoModule extends BaseModule {
    */
   static isFullDocument(normalisedPath, content) {
     const p = normalisedPath.toLowerCase();
-    if (/(^|\/)(templates?|views?|partials?|fragments?|includes?|_includes|_layouts|layouts?|emails?|mail|components?|snippets?|__tests__|tests?|spec|fixtures?|test_apps?|testdata|__snapshots__|examples?|docs?_src|node_modules)\//.test(p)) {
+    if (/(^|\/)(templates?|views?|partials?|fragments?|includes?|_includes|_layouts|layouts?|emails?|e-?mail[-_]?templates?|mail|components?|snippets?|__tests__|tests?|spec|fixtures?|test_apps?|testdata|__snapshots__|examples?|docs?_src|node_modules)\//.test(p)) {
       return false;
     }
     if (!/<html[\s>]/i.test(content) || !/<head[\s>]/i.test(content)) return false;

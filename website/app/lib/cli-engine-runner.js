@@ -95,11 +95,15 @@ function hasGitSegment(relPath) {
   return String(relPath).split(/[\\/]+/).some((segment) => segment.toLowerCase() === '.git');
 }
 
-function writeFilesToWorkspace(workspaceRoot, fileContents) {
+function writeFilesToWorkspace(workspaceRoot, fileContents, maxBytes = MAX_WORKSPACE_BYTES) {
   let bytesWritten = 0;
   let filesWritten = 0;
   let filesSkipped = 0;
-  for (const { path: relPath, content } of fileContents) {
+  let workspaceTruncated = false;
+  let droppedByCap = 0;
+  const droppedPaths = [];
+  for (let idx = 0; idx < fileContents.length; idx += 1) {
+    const { path: relPath, content } = fileContents[idx];
     if (typeof relPath !== 'string' || typeof content !== 'string') {
       filesSkipped += 1;
       continue;
@@ -116,8 +120,19 @@ function writeFilesToWorkspace(workspaceRoot, fileContents) {
     }
     const fullPath = path.resolve(workspaceRoot, relPath);
     const bytes = Buffer.byteLength(content);
-    if (bytesWritten + bytes > MAX_WORKSPACE_BYTES) {
-      console.warn(`[cli-engine-runner] hit workspace size cap at ${filesWritten} files / ${bytesWritten} bytes`);
+    if (bytesWritten + bytes > maxBytes) {
+      if (!workspaceTruncated) {
+        console.warn(`[cli-engine-runner] hit workspace size cap at ${filesWritten} files / ${bytesWritten} bytes`);
+      }
+      workspaceTruncated = true;
+      for (let j = idx; j < fileContents.length; j += 1) {
+        const dropped = fileContents[j];
+        filesSkipped += 1;
+        droppedByCap += 1;
+        if (dropped && typeof dropped.path === 'string' && droppedPaths.length < 50) {
+          droppedPaths.push(dropped.path);
+        }
+      }
       break;
     }
     try {
@@ -130,7 +145,7 @@ function writeFilesToWorkspace(workspaceRoot, fileContents) {
       filesSkipped += 1;
     }
   }
-  return { filesWritten, filesSkipped, bytesWritten };
+  return { filesWritten, filesSkipped, bytesWritten, workspaceTruncated, droppedByCap, droppedPaths };
 }
 
 /**
@@ -538,13 +553,16 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     requested = checked.modules;
   }
   const started = Date.now();
-  const treeCoverage = normaliseCoverage(coverage);
+  let treeCoverage = normaliseCoverage(coverage);
   const parent = workspaceParent || os.tmpdir();
   const workspaceRoot = prepared ? prepared.root : fs.mkdtempSync(path.join(parent, 'gatetest-scan-'));
 
   try {
     // Materialise files.
     const writeStats = prepared ? prepared.writeStats : writeFilesToWorkspace(workspaceRoot, fileContents);
+    if (writeStats && writeStats.workspaceTruncated) {
+      treeCoverage = { ...(treeCoverage || {}), truncated: true, read: writeStats.filesWritten, total: fileContents.length };
+    }
     if (writeStats.filesWritten === 0) {
       return {
         modules: [],
@@ -708,6 +726,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         filesWritten: writeStats.filesWritten,
         filesSkipped: writeStats.filesSkipped,
         workspaceBytes: writeStats.bytesWritten,
+        ...(writeStats.workspaceTruncated ? { workspaceTruncated: true, droppedByCap: writeStats.droppedByCap, droppedPaths: writeStats.droppedPaths } : {}),
         gateStatus: summary.gateStatus,
         // ADR-020: non-null only for a diff-scoped run; every surface prints its sentence.
         ...(diffScopeMeta ? { diffScope: diffScopeMeta } : {}),
@@ -1078,7 +1097,7 @@ const RESULT_LIMITS = Object.freeze({ modules: 2000, findings: 5000, details: 10
 
 /** @returns {Record<string,string>} the explicit environment of one engine child */
 function engineChildEnv(env = process.env, allowAiKey = false) {
-  const out = { GATETEST_NO_TELEMETRY: '1' };
+  const out = { GATETEST_NO_TELEMETRY: '1', GATETEST_NO_ARTIFACTS: '1' };
   for (const name of [...ENGINE_CHILD_ENV_NAMES, ...(allowAiKey ? ENGINE_CHILD_AI_ENV_NAMES : [])]) {
     if (typeof env[name] === 'string') out[name] = env[name];
   }
@@ -1251,8 +1270,19 @@ function liveChildren() {
 function engineChildCount() { return liveChildren().size; }
 
 /** Resolves when a child ends, so a scan held back by the concurrency plan can plan again. */
-function waitForChildSlot() {
-  return new Promise((resolve) => { (globalThis[WAITERS_KEY] = globalThis[WAITERS_KEY] || []).push(resolve); });
+function waitForChildSlot(untilMs) {
+  const slot = new Promise((resolve) => { (globalThis[WAITERS_KEY] = globalThis[WAITERS_KEY] || []).push(resolve); });
+  if (!Number.isFinite(untilMs)) return slot;
+  // Bounded by the caller's deadline: 'busy' when it passes first, so a scan is never held past its own time budget.
+  let timer;
+  const expiry = new Promise((resolve) => { timer = setTimeout(() => resolve('busy'), Math.max(0, untilMs - Date.now())); });
+  return Promise.race([slot, expiry]).finally(() => clearTimeout(timer));
+}
+/** Children of one lane alive in this process ('interactive' = a visitor's free scan; anything else = queue/paid). */
+function laneChildCount(interactive) {
+  let n = 0;
+  for (const c of liveChildren()) if ((c.gtInteractive === true) === interactive) n += 1;
+  return n;
 }
 function releaseWaiters() {
   const w = globalThis[WAITERS_KEY] || [];
@@ -1315,22 +1345,32 @@ function makeLineReader(maxLine, onLine, onOverflow) {
  * @param {Parameters<typeof runFullEngine>[0] & { threadKillGraceMs?: number, threadHeapMb?: number, allowAiKey?: boolean, resultMaxBytes?: number, threadExecPath?: string, threadPlan?: Function, oomKillReader?: Function }} opts
  * @returns {ReturnType<typeof runFullEngine>}
  */
-async function runFullEngineInChild(opts) {
-  const { onModuleEnd, trust, threadKillGraceMs, threadHeapMb, allowAiKey, resultMaxBytes, threadExecPath, threadPlan, oomKillReader, fileContents, ...rest } = opts || {};
+async function runFullEngineInChildOnce(opts) {
+  const { onModuleEnd, trust, interactive: interactiveLane, threadKillGraceMs, threadHeapMb, allowAiKey, resultMaxBytes, threadExecPath, threadPlan, oomKillReader, fileContents, ...rest } = opts || {};
   if (!Array.isArray(fileContents)) throw new TypeError('fileContents must be an array of { path, content }');
   const live = require('./scan-memory-live.js'); // eslint-disable-line global-require
   // Plan now, at this scan's start: the web process's RSS and the cgroup's limits as they are, how many children may
   // run at once, and how large this one's heap may be. A scan the plan cannot place waits for a child to end (it does
   // not use an attempt); a plan with no room at all defers the scan (engine:memory-budget, retried by the queue).
+  // A spent budget never starts a child: the engine would defer every module and answer "0 modules" (doctrine 1).
+  const spent = () => Number.isFinite(rest.deadlineMs) && rest.deadlineMs - Date.now() <= 0;
+  if (spent()) throw engineError('engine:busy', 'no time left to start a scan: the deadline passed before an engine slot was free');
   let heapMb;
   if (threadHeapMb !== undefined && threadHeapMb !== null) {
     heapMb = engineWorkerHeapMb(threadHeapMb);
   } else {
+    const { laneChildLimit } = require('./scan-memory-budget.js'); // eslint-disable-line global-require
+    const interactive = interactiveLane === true;
     for (;;) {
+      if (spent()) throw engineError('engine:busy', 'no time left to start a scan: the deadline passed before an engine slot was free');
       const plan = typeof threadPlan === 'function' ? threadPlan() : live.liveMemoryBudget();
       if (plan.childHeapMb < 1) { threadCounts.workerCrashed += 1; throw engineError('engine:memory-budget', `no engine child can be given the minimum heap (web RSS ${plan.webRssMb} MB, cgroup high ${plan.cgroupHighMb} MB, max ${plan.cgroupMaxMb} MB)`); }
-      if (engineChildCount() < plan.concurrent) { heapMb = plan.childHeapMb; break; }
-      await waitForChildSlot();
+      // Interactive: any free slot. Queue: its own lane stops one short, so a visitor always has a slot.
+      const fits = interactive
+        ? engineChildCount() < plan.concurrent
+        : engineChildCount() < plan.concurrent && laneChildCount(false) < laneChildLimit(plan.concurrent, false);
+      if (fits) { heapMb = plan.childHeapMb; break; }
+      if (await waitForChildSlot(rest.deadlineMs) === 'busy') throw engineError('engine:busy', 'every engine slot was held until the scan deadline');
     }
   }
   const carry = carriesSuppressed();
@@ -1475,6 +1515,7 @@ async function runFullEngineInChild(opts) {
       reject(annotate(engineError('engine:could-not-start', err && err.message ? err.message : String(err))));
       return;
     }
+    child.gtInteractive = interactiveLane === true;
     liveChildren().add(child);
     child.stderr.on('data', guard((d) => { stderrTail = (stderrTail + d.toString('utf8')).slice(-CHILD_STDERR_CAP_BYTES); }));
     child.stderr.on('error', guard(() => {}));
@@ -1494,11 +1535,71 @@ async function runFullEngineInChild(opts) {
   });
 }
 
+/** The reason a module the engine child died in is reported as not checked. */
+const OOM_NOT_CHECKED_REASON = 'out of memory';
+
+/** The module list for the retry without `name`: `skipModules` for a suite run, the filtered list for a module-scoped run. */
+function retryOptionsWithout(opts, name) {
+  if (Array.isArray(opts.modules)) {
+    const left = opts.modules.filter((m) => m !== name);
+    return left.length > 0 ? { ...opts, modules: left } : null;
+  }
+  return { ...opts, skipModules: [...new Set([...(Array.isArray(opts.skipModules) ? opts.skipModules : []), name])] };
+}
+
+/**
+ * The envelope a skipped-for-memory module wears: skipped, NOT CHECKED with its reason. `crashed` is what makes the verdict
+ * read the run as partial (gate-verdict.js crashedModulesOf: never a green tick, never a failed scan); `notChecked` is the
+ * same reason for readers of the not-checked list.
+ */
+function oomNotCheckedEnvelope(name) {
+  return { name, status: 'skipped', checks: 0, issues: 0, duration: 0, details: [], bands: bandCountsOfResult({}), skipped: `not checked: ${OOM_NOT_CHECKED_REASON}`, notChecked: OOM_NOT_CHECKED_REASON, crashed: OOM_NOT_CHECKED_REASON };
+}
+
+/**
+ * runFullEngineInChild with one honest retry. A child that dies of memory while a module is in flight loses the whole
+ * scan, though that module is the one at fault. When the child's own progress events name it, run once more WITHOUT it
+ * and report it as NOT CHECKED ("out of memory"): never a pass, and the other modules' results stand. The retry is
+ * once: a second out-of-memory (or any other failure) rejects with its own `engineReason`, exactly as before (the
+ * executor turns it into a not-checked or retried result). No module in flight (the child died before the first
+ * module started) is not retried: nothing to skip.
+ * @type {typeof runFullEngineInChildOnce}
+ */
+async function runFullEngineInChild(opts) {
+  const seen = new Set();
+  const first = { ...opts, ...(typeof (opts && opts.onModuleEnd) === 'function' ? { onModuleEnd: (e) => { if (e && e.name) seen.add(e.name); return opts.onModuleEnd(e); } } : {}) };
+  try {
+    return await runFullEngineInChildOnce(first);
+  } catch (err) {
+    const name = err && err.engineReason === 'engine:out-of-memory' && err.inFlightModule ? String(err.inFlightModule.name || '') : '';
+    const retry = name && name !== 'unknown' ? retryOptionsWithout(opts, name) : null;
+    if (!retry) throw err;
+    console.warn(`[engine-child] out of memory in ${name}; retrying once without it (it will be reported as not checked)`);
+    // A streaming caller already saw the modules the first attempt finished: not told twice.
+    if (typeof retry.onModuleEnd === 'function') retry.onModuleEnd = (e) => { if (!(e && seen.has(e.name))) opts.onModuleEnd(e); };
+    let result;
+    try {
+      result = await runFullEngineInChildOnce(retry);
+    } catch (second) {
+      if (second && typeof second === 'object') second.firstAttemptOutOfMemoryIn = name;
+      throw second;
+    }
+    const envelope = oomNotCheckedEnvelope(name);
+    if (typeof opts.onModuleEnd === 'function') { try { opts.onModuleEnd(envelope); } catch { /* error-ok: a failing progress hook never stops the scan */ } }
+    result.modules = [...(Array.isArray(result.modules) ? result.modules : []), envelope];
+    result.engineMeta = { ...(result.engineMeta || {}), outOfMemory: { modules: [name], reason: OOM_NOT_CHECKED_REASON, retried: true } };
+    return result;
+  }
+}
+
 module.exports = {
   runFullEngine,
   hostedParallelOptions,
   runFullEngineOffThread,
   runFullEngineInChild,
+  runFullEngineInChildOnce,
+  oomNotCheckedEnvelope,
+  OOM_NOT_CHECKED_REASON,
   resolveEngineChildScript,
   engineChildEnv,
   readBoundedResult,
@@ -1509,6 +1610,7 @@ module.exports = {
   boundEngineResult,
   writeFilesToWorkspace,
   engineChildCount,
+  laneChildCount,
   ENGINE_CHILD_ENV_NAMES,
   ENGINE_CHILD_AI_ENV_NAMES,
   resolveEngineThreadScript,

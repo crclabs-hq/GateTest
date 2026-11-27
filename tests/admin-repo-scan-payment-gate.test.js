@@ -30,7 +30,7 @@ const ADMIN_EMAIL = 'owner@example.test';
 const SECRET = 'repo-scan-test-' + crypto.randomBytes(6).toString('hex');
 const PASSWORD = 'pw-' + crypto.randomBytes(6).toString('hex');
 
-let post, customerCookie, adminCookie, calls, saved;
+let post, customerCookie, emailAdminCookie, adminCookie, calls, saved;
 const KEYS = ['SESSION_SECRET', 'GATETEST_ADMIN_EMAILS', 'GATETEST_ADMIN_USERNAMES', 'GATETEST_ADMIN_PASSWORD', 'NEXT_PUBLIC_BASE_URL', 'DATABASE_URL', 'STRIPE_SECRET_KEY'];
 
 function req({ cookies = {}, headers = {}, body }) {
@@ -62,6 +62,7 @@ before(async () => {
   const session = loadTsTree('app/lib/admin-session.ts', { './db': db.module });
   const cs = loadTsTree('app/lib/customer-session.ts', {});
   customerCookie = (email, verified) => ({ [cs.CUSTOMER_COOKIE_NAME]: cs.signCustomerSession('someone', email, SECRET, undefined, verified) });
+  emailAdminCookie = { [session.SESSION_COOKIE_NAME]: (await session.issueAdminSession(ADMIN_EMAIL, 'email')).token };
   adminCookie = { [session.SESSION_COOKIE_NAME]: (await session.issueAdminSession('admin', 'password')).token };
 
   calls = [];
@@ -95,11 +96,18 @@ after(() => {
 const run = (extra, repoUrl = 'https://github.com/acme/app') => post(req({ ...extra, body: { repoUrl, tier: 'quick' } }));
 
 describe('the admin Repo Scan is exempt from payment, and only the admin', () => {
-  it('a customer sign-in on the admin allowlist (verified e-mail), same-origin: past the payment gate', async () => {
+  it('a revocable email admin session on the admin allowlist, same-origin: past the payment gate', async () => {
     calls.length = 0;
-    const res = await run({ cookies: customerCookie(ADMIN_EMAIL, true) });
+    const res = await run({ cookies: emailAdminCookie });
     assert.notEqual(res.status, 402, `charged an admin: ${JSON.stringify(res.body)}`);
     assert.deepEqual(calls, [{ owner: 'acme', repo: 'app' }], 'the scan was started (positive control)');
+  });
+
+  it('CONTROL: a bare stateless customer cookie NEVER bypasses payment as admin (hard scope separation)', async () => {
+    calls.length = 0;
+    const res = await run({ cookies: customerCookie(ADMIN_EMAIL, true) });
+    assert.equal(res.status, 402);
+    assert.equal(calls.length, 0);
   });
 
   it('the admin session cookie keeps working', async () => {
@@ -127,14 +135,14 @@ describe('the admin Repo Scan is exempt from payment, and only the admin', () =>
     assert.equal(res.status, 402);
   });
 
-  it('CONTROL: the allowlisted cookie from another site (CSRF) is not admin', async () => {
-    const res = await run({ cookies: customerCookie(ADMIN_EMAIL, true), headers: { 'sec-fetch-site': 'cross-site', origin: 'https://evil.example' } });
+  it('CONTROL: the email admin session cookie from another site (CSRF) is not admin', async () => {
+    const res = await run({ cookies: emailAdminCookie, headers: { 'sec-fetch-site': 'cross-site', origin: 'https://evil.example' } });
     assert.equal(res.status, 402);
   });
 });
 
 describe('the repository URL names a host exactly', () => {
-  const ADMIN = () => ({ cookies: customerCookie(ADMIN_EMAIL, true) });
+  const ADMIN = () => ({ cookies: emailAdminCookie });
   it('a gluecron.com repository is accepted, the same as a github.com one', async () => {
     calls.length = 0;
     const res = await run(ADMIN(), 'https://gluecron.com/acme/app.git');

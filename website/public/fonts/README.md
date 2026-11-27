@@ -58,7 +58,6 @@ Delete the file and its loader in `admin/layout.tsx` in that stage
   self-hosting, bundling, and redistribution. Full text:
   https://scripts.sil.org/OFL
 - **Copyright:** Copyright 2024 The Geist Project Authors
-  (https://github.com/vercel/geist-font)
 - **Source:** the Geist upstream project above (also published on Google
   Fonts as "Geist" and "Geist Mono"). Self-hosted for the same reason as
   Bricolage Grotesque: `next build` must never depend on a font CDN.
