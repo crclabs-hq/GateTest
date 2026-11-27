@@ -317,7 +317,7 @@ function buildJsonOutput(summary, ctx) {
     trust: withRefusedState(summary.trust, issues),
     // Files the size ceiling kept out of the scan, `{path, bytes, limitBytes,
     // message}` each — always an array, so an empty list says "none".
-    notChecked: [...(Array.isArray(summary.notChecked) ? summary.notChecked : []), ...moduleNotChecked(moduleTimings, notChecked)],
+    notChecked: [...(Array.isArray(summary.notChecked) ? summary.notChecked : []), ...moduleNotChecked(moduleTimings, notChecked), ...partialNotChecked(summary)],
     fileSizeLimit: summary.fileSizeLimit || null,
   };
 }
@@ -342,6 +342,11 @@ function moduleNotChecked(timings, crashes) {
   return (Array.isArray(timings) ? timings : [])
     .filter((m) => m.notChecked === true && m.kind !== 'not_applicable')
     .map((m) => ({ module: m.module, reason: m.reason || why.get(m.module) || null, kind: m.kind || (m.crashed ? 'crashed' : 'not_checked') }));
+}
+
+/** Modules that ran but could not look at part of their job ({ module, reason, kind: 'partial' }); see runner.js. */
+function partialNotChecked(summary) {
+  return (Array.isArray(summary.skippedNotChecked) ? summary.skippedNotChecked : []).filter((e) => e && e.kind === 'partial');
 }
 
 module.exports = { buildJsonOutput, scanExitCode, summaryLine, SEVERITIES };

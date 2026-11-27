@@ -28,9 +28,9 @@
   },
   "counts": {
     "proven": 0,
-    "warning": 55,
+    "warning": 57,
     "unproven": 86,
-    "total": 141
+    "total": 143
   },
   "judgedRulesSkippedUnstableId": 7,
   "unstableIds": [
@@ -174,6 +174,8 @@
     {"ruleId":"security:upstream-error-leak","module":"security","n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":false,"standing":"unproven","reason":"not yet proven: no control pair; no judged findings; needs at least 20 judged findings with a lower bound of 0.95; held: n=10 of the 20 needed","controlPairs":0,"demoted":false,"observed":0,"judged":[{"source":"estate-a-2026-11-21","judgedOn":"2026-11-21","n":10,"real":0,"acceptable":5,"falsePositive":5}],"held":{"reason":"held: n=10 of the 20 needed","evidence":{"n":10,"tp":5,"fp":5,"lowerBound":0.2366}}},
     {"ruleId":"security:weak-kdf","module":"security","n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":false,"standing":"unproven","reason":"not yet proven: no control pair; no judged findings; needs at least 20 judged findings with a lower bound of 0.95; held: not in the apply list","controlPairs":0,"demoted":false,"observed":0,"judged":[{"source":"estate-a-2026-11-21","judgedOn":"2026-11-21","n":2,"real":0,"acceptable":2,"falsePositive":0}],"held":{"reason":"held: not in the apply list","evidence":{"n":2,"tp":2,"fp":0,"lowerBound":0.3424}}},
     {"ruleId":"security:weak-password-policy","module":"security","n":1,"tp":1,"fp":0,"lowerBound":0.2065,"controlPair":true,"standing":"warning","reason":"not yet proven: 1 judged finding, 0 false positives, precision lower bound 0.2065; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":2,"demoted":false,"observed":1},
+    {"ruleId":"security:webview-navigation-without-gesture","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":1,"demoted":false,"observed":0},
+    {"ruleId":"security:webview-whitelist-bypasses-handler","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":1,"demoted":false,"observed":0},
     {"ruleId":"security:wildcard-bind","module":"security","n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":false,"standing":"unproven","reason":"not yet proven: no control pair; no judged findings; needs at least 20 judged findings with a lower bound of 0.95; held: not in the apply list","controlPairs":0,"demoted":false,"observed":0,"judged":[{"source":"estate-a-2026-11-21","judgedOn":"2026-11-21","n":3,"real":0,"acceptable":2,"falsePositive":1}],"held":{"reason":"held: not in the apply list","evidence":{"n":3,"tp":2,"fp":1,"lowerBound":0.2077}}},
     {"ruleId":"sql:add-notnull-no-default","module":"sqlMigrations","n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":false,"standing":"unproven","reason":"not yet proven: no control pair; no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":0,"demoted":false,"observed":1},
     {"ruleId":"sql:drop-column","module":"sqlMigrations","n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":false,"standing":"unproven","reason":"not yet proven: no control pair; no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":0,"demoted":false,"observed":1},
