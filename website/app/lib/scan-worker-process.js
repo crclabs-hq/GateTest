@@ -23,7 +23,7 @@ const { spawn } = require('node:child_process');
 
 const { captureWorkerError } = require('./worker-capture');
 const { hostDomainOf, repoUrlFor } = require('./scan-history-store');
-const { HOSTED_SCAN_BUDGET_MS, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
+const { HOSTED_SCAN_BUDGET_MS, HOSTED_LOAD_ALLOWANCE_MS, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 const { egressCanary } = require('./scan-egress-canary');
 const { validateScanResult } = require('./scan-result-schema');
 
@@ -51,7 +51,7 @@ const ALLOWED_PREFIX = 'GATETEST_SCAN_';
 const ALLOWED_CATALOGUE_NAMES = Object.freeze(['NEXT_PUBLIC_BASE_URL', 'NODE_ENV', 'PATH', 'HOME', 'GATETEST_SCAN_CONCURRENCY']);
 
 const DEFAULT_LIMITS = Object.freeze({
-  wallClockMs: HOSTED_SCAN_BUDGET_MS + 90_000, // the engine's own budget plus one in-flight module's margin
+  wallClockMs: HOSTED_SCAN_BUDGET_MS + HOSTED_LOAD_ALLOWANCE_MS + 90_000, // the load allowance, the engine's own budget, plus one in-flight module's margin
   maxResultBytes: 8 * 1024 * 1024, // also the cap on everything the child may write back
   credentialMarginMs: 30_000,
 });

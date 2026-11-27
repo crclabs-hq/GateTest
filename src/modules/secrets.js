@@ -308,6 +308,18 @@ function withoutDocumentedExamples(text, examples) {
 // (a mnemonic, a diceware phrase) is a credential there.
 const PASSPHRASE_SLOT_WORDS = new Set(['password', 'passwd', 'pwd', 'pw', 'pass', 'passcode', 'passphrase', 'phrase', 'secret', 'secrets',
   'credential', 'credentials', 'cred', 'creds', 'seed', 'mnemonic', 'recovery', 'wallet']);
+// A UI-copy slot (`create_api_key`, `api_key_label`) or the copy map holding it (`FOO_COPY`): the slot, never the value alone.
+const COPY_SLOT_LEAD_WORDS = new Set(['create', 'new', 'add', 'get', 'generate', 'copy', 'show', 'your', 'enter', 'revoke', 'rotate', 'delete', 'remove', 'view', 'manage', 'edit', 'update', 'regenerate', 'reveal', 'paste']);
+const COPY_SLOT_TRAIL_WORDS = new Set(['label', 'hint', 'title', 'copy', 'text', 'message', 'placeholder', 'description', 'help', 'cta']);
+// Stated limit: a passphrase made only of ordinary message words under a verb-led slot
+// (`your_api_key`, `new_api_key`) is accepted; a bare `apiKey` slot never is.
+const COPY_MAP_LAST_WORDS = new Set(['copy', 'labels', 'messages', 'strings', 'text', 'i18n']);
+/** Is the LAST WORD of the object name (split on `_`, `$`, camelCase) a copy-map word? `CONTEXT` and `pretext` are not. */
+const isCopyMapName = (name) => {
+  const w = String(name).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).filter(Boolean);
+  return w.length > 0 && COPY_MAP_LAST_WORDS.has(w[w.length - 1].toLowerCase());
+};
+const MAP_OPEN_RE = /(?:^|[\s,(])([A-Za-z_$][\w$]*)\s*(?::[^=]*)?=\s*\{\s*$/;
 // A slot that names a MESSAGE for a person (`InvalidProviderToken`), not a credential slot.
 const MESSAGE_LEAD_WORDS = new Set(['invalid', 'expired', 'missing', 'bad', 'unknown', 'unexpected', 'wrong', 'failed', 'rejected', 'denied']);
 const MESSAGE_ANY_WORDS = new Set(['error', 'errors', 'message', 'msg', 'description', 'desc', 'label', 'title', 'hint', 'reason', 'text', 'help', 'tooltip', 'placeholder', 'caption']);
@@ -1232,19 +1244,66 @@ class SecretsModule extends BaseModule {
     return value;
   }
 
-  /** The assigned name and the whole quoted value of a Token match, through the closing quote. */
-  _tokenSlotHoldsProse(scanLine, m, lines, i) {
+  /** The assigned name and the whole quoted value of a name-keyed match, through the closing quote; null when the literal is not the whole right-hand side. */
+  _wholeQuotedSlotValue(scanLine, m, lines, i) {
     const quote = (m[0].match(/(['"])[^'"]*$/) || [])[1];
-    if (!quote) return false;
+    if (!quote) return null;
     const rest = scanLine.slice(m.index + m[0].length);
     const end = rest.indexOf(quote);
     // No closing quote on the line, or the literal is not the whole right-hand side (`'a' + 'b'`,
     // `.concat(`, `% x`, `.format(`, `'a' 'b'`, a `\` continuation, `|| 'b'`, an operand on a later line):
     // the first literal is then not the whole value.
-    if (end < 0 || !literalIsWholeValue(rest.slice(end + 1), lines || [], i)) return false;
+    if (end < 0 || !literalIsWholeValue(rest.slice(end + 1), lines || [], i)) return null;
     const value = m[0].slice(m[0].lastIndexOf(quote) + 1) + rest.slice(0, end);
     const before = (scanLine.slice(0, m.index).match(/[\w$]*$/) || [''])[0];
-    return this._isProseTokenValue(before + m[0].match(/^[\w$]*/)[0], value);
+    return { identifier: before + m[0].match(/^[\w$]*/)[0], value };
+  }
+
+  _tokenSlotHoldsProse(scanLine, m, lines, i) {
+    const slot = this._wholeQuotedSlotValue(scanLine, m, lines, i);
+    return slot !== null && this._isProseTokenValue(slot.identifier, slot.value);
+  }
+
+  /**
+   * `create_api_key: "create an API key"` (Sazvy, apps/api verified-email.ts): a UI-copy map whose
+   * KEY names an API key and whose value is an English sentence. The evidence is the value's own
+   * shape, never the slot's name: the whole quoted value is a sentence of ordinary message words
+   * (src/core/message-vocabulary.js: every token positively known, function words in a quarter), so
+   * any digit, symbol, unlisted word or interior capital keeps it a candidate key. A slot that
+   * names a passphrase (password, secret, seed...) never takes it.
+   */
+  _apiKeySlotHoldsProse(scanLine, m, lines, i) {
+    const slot = this._wholeQuotedSlotValue(scanLine, m, lines, i);
+    if (slot === null) return false;
+    const words = String(slot.identifier).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w.toLowerCase());
+    if (words.some((w) => PASSPHRASE_SLOT_WORDS.has(w))) return false;
+    if (!this._isCopySlot(words, lines, i, scanLine.slice(0, m.index))) return false;
+    return isMessageText(slot.value, this._readNames);
+  }
+
+  /**
+   * Is the slot shaped like UI copy: its key leads with an action verb or ends with a copy
+   * suffix, or the object holding it is named like a copy map? A bare `apiKey` / `api_key` /
+   * `x_api_key` slot never is, whatever its value (`apiKey = "let me in"` is a passphrase).
+   */
+  _isCopySlot(words, lines, i, sameLinePrefix) {
+    if (words.length > 1 && (COPY_SLOT_LEAD_WORDS.has(words[0]) || COPY_SLOT_TRAIL_WORDS.has(words[words.length - 1]))) return true;
+    // `const API_KEY_COPY = { apiKey: "..." }`: the map opens earlier on this very line.
+    const inline = MAP_OPEN_RE.exec(String(sameLinePrefix).replace(/\{[^{}]*$/, '{'));
+    if (inline !== null && isCopyMapName(inline[1]) && /\{[^{}]*$/.test(sameLinePrefix)) return true;
+    let depth = 0;
+    for (let k = i - 1; k >= 0 && k >= i - 200; k--) {
+      const line = lines[k];
+      for (let c = line.length - 1; c >= 0; c--) {
+        if (line[c] === '}') depth += 1;
+        else if (line[c] === '{') depth -= 1;
+      }
+      if (depth < 0) {
+        const open = MAP_OPEN_RE.exec(line);
+        return open !== null && isCopyMapName(open[1]);
+      }
+    }
+    return false;
   }
 
   /**
@@ -1574,6 +1633,7 @@ class SecretsModule extends BaseModule {
             // a key.
             if (this._isLabelValue(m[0], scanLine, m)) { if (!pattern.regex.global) break; continue; }
             if (pattern.type === 'Token' && this._tokenSlotHoldsProse(scanLine, m, lines, i)) { if (!pattern.regex.global) break; continue; }
+            if (pattern.type === 'API Key' && this._apiKeySlotHoldsProse(scanLine, m, lines, i)) { if (!pattern.regex.global) break; continue; }
             // A table mapping slots to the env-var names they live under.
             if (isEnvNameTableEntry(lines, i, this._readNames)) { if (!pattern.regex.global) break; continue; }
             if (this._valueQuoteClosesString(scanLine, m)) { if (!pattern.regex.global) break; continue; }

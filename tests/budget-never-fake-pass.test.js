@@ -61,8 +61,13 @@ function runCli(args, extraEnv = {}) {
   return { ...res, all: `${res.stdout}\n${res.stderr}`.replace(ANSI_RE, '') };
 }
 
+// The in-process runs register their own modules; the end-of-scan summary walks the project root, so it is an empty
+// temp dir, never the checkout (untracked worktrees beside it make that walk tens of GB).
+const RUN_ROOT = makeTempDir('gt-budget-run-');
+fixtures.push(RUN_ROOT);
+
 function makeRunner(options) {
-  return new GateTestRunner({ projectRoot: process.cwd() }, options);
+  return new GateTestRunner({ projectRoot: RUN_ROOT }, options);
 }
 const okModule = (delayMs = 0) => ({
   async run(result) {

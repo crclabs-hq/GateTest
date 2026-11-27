@@ -253,6 +253,43 @@ function encodeLspMessage(payload) {
 }
 
 /**
+ * Convert an LSP UTF-16 `{ line, character }` position to a string index.
+ */
+function positionToOffset(text, pos) {
+  const targetLine = Math.max(0, Number(pos && pos.line) || 0);
+  const targetChar = Math.max(0, Number(pos && pos.character) || 0);
+  let line = 0;
+  let offset = 0;
+  while (line < targetLine && offset < text.length) {
+    const nl = text.indexOf('\n', offset);
+    if (nl < 0) return text.length;
+    offset = nl + 1;
+    line += 1;
+  }
+  const lineEnd = text.indexOf('\n', offset);
+  const maxEnd = lineEnd < 0 ? text.length : lineEnd;
+  return Math.min(offset + targetChar, maxEnd);
+}
+
+/**
+ * Apply LSP `contentChanges` (both incremental ranged edits and full replacements).
+ */
+function applyContentChanges(currentText, changes) {
+  let text = typeof currentText === 'string' ? currentText : '';
+  for (const change of changes) {
+    if (!change || typeof change.text !== 'string') continue;
+    if (!change.range || !change.range.start || !change.range.end) {
+      text = change.text;
+      continue;
+    }
+    const start = positionToOffset(text, change.range.start);
+    const end = Math.max(start, positionToOffset(text, change.range.end));
+    text = text.slice(0, start) + change.text + text.slice(end);
+  }
+  return text;
+}
+
+/**
  * Stateful JSON-RPC 2.0 LSP message processor (transport-agnostic for easy
  * stdio streaming and deterministic unit testing).
  */
@@ -276,7 +313,7 @@ class GateTestLspSession {
         result: {
           serverInfo: { name: 'gatetest-lsp', version: PKG_VERSION },
           capabilities: {
-            textDocumentSync: 1, // Full document sync
+            textDocumentSync: 2, // Incremental + full document sync
             codeActionProvider: true,
           },
         },
@@ -304,11 +341,9 @@ class GateTestLspSession {
       const doc = msg.params && msg.params.textDocument;
       const changes = msg.params && msg.params.contentChanges;
       if (doc && doc.uri && Array.isArray(changes) && changes.length > 0) {
-        const latest = changes[changes.length - 1];
-        if (typeof latest.text === 'string') {
-          this.documents.set(doc.uri, latest.text);
-          this._publish(doc.uri, latest.text, this.languages.get(doc.uri) || '');
-        }
+        const nextText = applyContentChanges(this.documents.get(doc.uri) || '', changes);
+        this.documents.set(doc.uri, nextText);
+        this._publish(doc.uri, nextText, this.languages.get(doc.uri) || '');
       }
       return;
     }
@@ -416,6 +451,7 @@ function startStdioLspServer(stdin = process.stdin, stdout = process.stdout) {
 
 module.exports = {
   analyzeDocument,
+  applyContentChanges,
   encodeLspMessage,
   createLspFrameDecoder,
   GateTestLspSession,

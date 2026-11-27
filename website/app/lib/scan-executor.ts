@@ -21,7 +21,8 @@ const { ENGINE_REASONS } = require("./scan-memory-budget") as { ENGINE_REASONS: 
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
 import { changedLines, lineInChange, renameSources } from "./changed-lines";
 import { planDiffScope, baseForMergeHead, mergedInParent, BASE_SOURCES } from "./diff-scope";
-import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
+import { HOSTED_SCAN_BUDGET_MS, HOSTED_LOAD_ALLOWANCE_MS } from "./scan-queue-store";
+import { hostedEngineBudget } from "./hosted-budget";
 import { readBlob } from "./gluecron-client";
 import { customerFailure, customerReason } from "./not-checked-copy";
 import { loggedFailure } from "./api-error";
@@ -139,6 +140,23 @@ function unreadByReason(unread: string[], reasons: Map<string, string>, beyondCa
   for (const p of unread) { const r = reasons.get(p) ?? "file-cap"; out[r] = (out[r] ?? 0) + 1; }
   if (beyondCap.length > 0) out["file-cap"] = (out["file-cap"] ?? 0) + beyondCap.length;
   return out;
+}
+
+/**
+ * A capped tree's changed set, from the change's own path list as the host gave it (KI 178). The
+ * digest compare cannot answer when the head read was cut at the wide cap; the host's list can: a listed
+ * path that is in the head tree must have been read (else it is named as not read, never narrowed past),
+ * and one absent from the head tree was deleted. Unread unchanged files do not matter: they stay "not read".
+ */
+export function changedSetFromHostList(hostPaths: readonly string[], headTree: readonly string[], readPaths: readonly string[]): { read: string[]; unread: string[]; deleted: string[] } {
+  const inTree = new Set(headTree), wasRead = new Set(readPaths);
+  const read: string[] = [], unread: string[] = [], deleted: string[] = [];
+  for (const p of new Set(hostPaths)) {
+    if (!inTree.has(p)) deleted.push(p);
+    else if (wasRead.has(p)) read.push(p);
+    else unread.push(p);
+  }
+  return { read: read.sort(), unread: unread.sort(), deleted: deleted.sort() };
 }
 
 interface ScanModuleResult {
@@ -451,7 +469,7 @@ async function runGitlabScan(
 export async function runScan(
   repoUrl: string,
   tier: string,
-  opts: { ref?: string; branchRef?: string; baseRef?: string; diffScope?: { eligible: boolean; decidedBy?: string }; rebase?: { baseSource: string; defaultBranch: string }; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; publicMerjax?: boolean; credential?: { token: string | null; source: string; error?: string } } = {}
+  opts: { ref?: string; branchRef?: string; baseRef?: string; changedPaths?: string[]; diffScope?: { eligible: boolean; decidedBy?: string }; rebase?: { baseSource: string; defaultBranch: string }; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; publicMerjax?: boolean; credential?: { token: string | null; source: string; error?: string } } = {}
 ): Promise<ScanResult> {
   const startTime = Date.now();
   // Scan the commit that was pushed, not whatever HEAD is by the time the
@@ -497,7 +515,8 @@ export async function runScan(
   const token = auth.token || "";
   const normalisedTier = KNOWN_TIERS.has(tier) ? tier : "quick";
   const engineTier = CLI_ENGINE_TIERS.has(normalisedTier);
-  const deadlineMs = startTime + ENGINE_TIME_BUDGET_MS;
+  // The archive and workspace load has its own allowance; the engine budget starts when the engine starts (hosted-budget.js).
+  const loadDeadlineMs = startTime + HOSTED_LOAD_ALLOWANCE_MS;
 
   // A head that merges the target branch into the PR branch is compared against the side merged IN,
   // not the branch's previous tip (diff-scope.js baseForMergeHead). Narrowing must be PROVEN: the base
@@ -525,7 +544,7 @@ export async function runScan(
     const load = () => loadRepoFiles(owner, repo, ref, token, {
       maxFiles: engineTier ? (baseRef ? WIDE_MAX_FILES : ENGINE_MAX_FILES) : QUICK_MAX_FILES,
       prioritize: prioritizeManifest,
-      deadlineMs,
+      deadlineMs: loadDeadlineMs,
       host,
       branchRef: opts.branchRef,
       // The free scan has just proved this Merjax repository public (gatePublicMerjaxRepo): read its archive with no credential.
@@ -599,12 +618,12 @@ export async function runScan(
   const headEndMissing = Boolean((loaded as { endMissing?: boolean }).endMissing);
   const headCutAtWideCap = loaded.truncated === true;
   let baseEndMissing = false;
-  if (baseRef && engineTier && headUnread === 0 && Date.now() < deadlineMs) {
+  if (baseRef && engineTier && headUnread === 0 && Date.now() < loadDeadlineMs) {
     try {
       const loadBase = () => loadRepoFiles(owner, repo, baseRef, token, {
         maxFiles: WIDE_MAX_FILES,
         prioritize: prioritizeManifest,
-        deadlineMs,
+        deadlineMs: loadDeadlineMs,
         host,
         withDigests: true,
       });
@@ -627,12 +646,12 @@ export async function runScan(
       // The archive reader's retention budget (file count, retained bytes) can drop the text of a file whose
       // digest it still holds. A changed path with no text on a side is fetched by a targeted re-read of
       // just those paths, so a large repository's late-sorting changed file is read, not "not read".
-      if (byDigest && headD && baseD && headContentOf && baseContentOf && Date.now() < deadlineMs) {
+      if (byDigest && headD && baseD && headContentOf && baseContentOf && Date.now() < loadDeadlineMs) {
         const want = missingChangedText(headD, baseD, headContentOf, baseContentOf, fileContents, ENGINE_MAX_FILES);
         if (want.head.size > 0 || want.base.size > 0) {
           const reread = async (r: string, paths: ReadonlySet<string>) => {
             if (paths.size === 0) return new Map<string, string>();
-            const run = () => loadRepoFiles(owner, repo, r, token, { maxFiles: paths.size, deadlineMs, host, branchRef: opts.branchRef, onlyPaths: paths, withDigests: true });
+            const run = () => loadRepoFiles(owner, repo, r, token, { maxFiles: paths.size, deadlineMs: loadDeadlineMs, host, branchRef: opts.branchRef, onlyPaths: paths, withDigests: true });
             const got = await (opts.credential ? withoutServerCredential(host, token, run) : run());
             const text = new Map(got.fileContents.map((f) => [f.path, f.content] as [string, string]));
             if (got.dispose) got.dispose(); // the few re-read files are in hand: the on-disk copy is not needed
@@ -675,7 +694,7 @@ export async function runScan(
         if (oversizeCandidates.length > 0) {
           const baseHost = baseRef as string;
           const got = await readOversizeChanged(oversizeCandidates, async (p, side) => {
-            if (Date.now() >= deadlineMs) return { state: "unreadable", content: "" };
+            if (Date.now() >= loadDeadlineMs) return { state: "unreadable", content: "" };
             return readBlob(owner, repo, p, side === "head" ? ref : baseHost, token, { host, maxBytes: OVERSIZE_READ_MAX_RESPONSE_BYTES });
           });
           for (const [p, v] of got.read) {
@@ -775,6 +794,20 @@ export async function runScan(
     loaded.truncated = true;
     loaded.warning = loaded.warning || `Repository has more text files than the ${ENGINE_MAX_FILES}-file scan cap — analysed the first ${ENGINE_MAX_FILES}; findings in the remainder are not reported.`;
   }
+  // A capped tree whose digests could not answer: the host's own path list for the change can. Every listed path
+  // that is in the head tree must have been read; one that was not is named and the plan falls back (never narrowed).
+  if (engineTier && changedAllRead === null && !headEndMissing && changedFiles && Array.isArray(opts.changedPaths) && opts.changedPaths.length > 0) {
+    const hostSet = changedSetFromHostList(opts.changedPaths, files, fileContents.map((f) => f.path));
+    if (hostSet.unread.length > 0) {
+      changedAllRead = false;
+      changedUnread = { count: hostSet.unread.length, paths: hostSet.unread.slice(0, 20), byReason: { "file-cap": hostSet.unread.length } };
+    } else {
+      changedAllRead = true;
+      const text = new Map(fileContents.map((f) => [f.path, f] as const));
+      for (const p of hostSet.read) if (!changedFiles.has(p)) changedFiles.set(p, changedLines(undefined, (text.get(p) as { content: string }).content));
+      for (const p of hostSet.deleted) if (!deletedFiles.includes(p)) deletedFiles.push(p);
+    }
+  }
   const attribute = (f: RankedFinding) => {
     if (!changedFiles) return f;
     const lines = f.file ? changedFiles.get(f.file) : undefined;
@@ -796,6 +829,8 @@ export async function runScan(
     // A capped tree is diff-scoped only when the changed set is exact and every changed file was read.
     changedSetComplete: headUnread === 0 && changedAllRead === true,
   });
+  // The engine's budget starts now, not at the scan's start: the load above had its own allowance.
+  const budgetPlan = hostedEngineBudget({ startTime, now: Date.now(), engineBudgetMs: ENGINE_TIME_BUDGET_MS, loadAllowanceMs: HOSTED_LOAD_ALLOWANCE_MS });
   const { modules, totalIssues, engineUsed, findings, findingSummary, rootCause, engineMeta } = await runEngineForTier({
     tier: normalisedTier,
     owner,
@@ -803,7 +838,7 @@ export async function runScan(
     files,
     fileContents,
     token,
-    deadlineMs,
+    deadlineMs: budgetPlan.engineDeadlineMs,
     coverage: { truncated: loaded.truncated },
     trust: opts.trust,
     ...(opts.licensedModules ? { licensedModules: opts.licensedModules } : {}),
@@ -812,6 +847,17 @@ export async function runScan(
   });
   // An eligible row that ran in full says why, on the result (engineMeta is absent only on the in-memory fallback).
   if (opts.diffScope?.eligible === true && diffPlan.scope === "full" && engineMeta) engineMeta.diffScopeFallback = diffPlan.reason;
+  // What the next diagnosis needs without a database read: the plan, the load time, the engine's budget, each module's time.
+  if (engineMeta) {
+    engineMeta.loadMs = budgetPlan.loadMs;
+    engineMeta.engineBudgetMs = budgetPlan.engineBudgetMs;
+    engineMeta.moduleDurationsMs = Object.fromEntries(modules.map((m) => [m.name, m.duration]));
+    if (opts.diffScope?.eligible === true) {
+      engineMeta.diffScopePlan = diffPlan.scope === "diff"
+        ? { scope: "diff", changed: diffPlan.changed.length, ...(diffPlan.treeCapped ? { treeCapped: true } : {}), ...(diffPlan.oversized ? { oversized: true } : {}) }
+        : { scope: "full", reason: diffPlan.reason };
+    }
+  }
   // Which rule decided the row was eligible (pull-request, the real default branch, or the name list).
   if (opts.diffScope?.eligible === true && opts.diffScope.decidedBy && engineMeta) engineMeta.diffScopeDecidedBy = opts.diffScope.decidedBy;
   const engineStopped = engineNotCheckedResult(startTime, engineMeta, auth.source);
