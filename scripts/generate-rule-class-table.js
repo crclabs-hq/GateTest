@@ -58,6 +58,7 @@ const ENUM_HEADS = Object.freeze([
   'security:${spec.id}',
   'seo:${tag}',
   'tls-security:${hit.id}',
+  "tls-security:${hit.id || 'tls-bypass'}",
   'tls-security:${rule.id}',
   'web-headers:${f.id}',
   'wp-malware:${pattern.name}',
