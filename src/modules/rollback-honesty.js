@@ -360,7 +360,8 @@ function rollbackUnits(content, yaml, budget = WORK_BUDGET) {
     // Nested inside a FAILURE branch or a `case` arm (`if [ "$DEPLOY_FAILED" = 1 ]; then <rollback>; if rb_ok; then
     // notify "rollback succeeded"; fi; fi`; `fail) git checkout x; case ... echo "rolled back"`): what each enclosing
     // branch did BEFORE this one began is part of the same rollback. What runs after it, or in a sibling arm, is not.
-    own = inheritedCommands(cmds, lines, index, chain ? base : seg, chain ? idx : -1).concat(own);
+    const inherited = inheritedCommands(cmds, lines, index, chain ? base : seg, chain ? idx : -1);
+    if (inherited.length > 0) own = inherited.concat(own);
     work += own.length;
     if (work > budget) return { units: [], notChecked: 'judging its rollback branches would exceed the work limit for one file' };
     const head = chain ? null : FUNC_DEF_RE.exec(lines[a] || '');
@@ -398,15 +399,20 @@ function judgeUnit(u, functions, dead) {
   const swallowed = [];
   if (u.dead) return { real, swallowed };
   if (u.self) functions.active.add(u.self);
-  u.cmds.forEach((cmd, i) => {
-    const next = u.cmds[i + 1];
-    if (dead.has(cmd)) return;
-    if (cmd.pattern) return; // a `case` pattern (`fail)`, `0)`, `a|b)`), not a command
+  const unitCmds = u.cmds;
+  for (let i = 0; i < unitCmds.length; i++) {
+    const cmd = unitCmds[i];
+    if (dead.has(cmd)) continue;
+    if (cmd.pattern) continue; // a `case` pattern (`fail)`, `0)`, `a|b)`), not a command
+    const labels = leafLabels(cmd, functions);
+    if (labels.length === 0) continue;
+    const next = unitCmds[i + 1];
     const nc = next && (next.sep === '||' || next.sep === ';') ? commandOf(next) : null;
     // `|| true`, `|| :` and `|| echo ...` swallow the failure; `|| exit 1` does not.
     const swallows = !!nc && (/^(?:true|:)$/.test(nc.name) || (next.sep === '||' && PRINT_COMMANDS.has(nc.name)));
-    for (const label of leafLabels(cmd, functions)) (swallows ? swallowed : real).push(label);
-  });
+    const target = swallows ? swallowed : real;
+    for (let j = 0; j < labels.length; j++) target.push(labels[j]);
+  }
   if (u.self) functions.active.delete(u.self);
   return { real, swallowed };
 }

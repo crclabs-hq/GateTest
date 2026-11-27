@@ -24,20 +24,27 @@
  * @param {Array<object>} checks a TestResult's checks
  * @returns {{ kind: 'not_applicable'|'not_checked', reason: string } | null}
  */
+function isNotCheckedMarker(c) {
+  return Boolean(c && (c.notApplicable === true || c.notChecked === true) && (c.passed !== false || c.severity === 'info'));
+}
+
+function isRealFailure(c) {
+  return Boolean(c && c.passed === false && !isNotCheckedMarker(c));
+}
+
 function notCheckedVerdict(checks) {
   if (!Array.isArray(checks) || checks.length === 0) return null;
   // `partial: true` beside `notChecked: true`: part of the module's job could not run (the tree
   // was read, the history was not). It outranks the `evidence` of the part that did run, so the
   // module is not filed passed. A finding anywhere still wins: never hide a failure.
-  const partial = checks.find((c) => c && c.notChecked === true && c.partial === true && c.passed !== false);
-  if (partial && !checks.some((c) => c && c.passed === false)) {
+  const partial = checks.find((c) => isNotCheckedMarker(c) && c.notChecked === true && c.partial === true);
+  if (partial && !checks.some(isRealFailure)) {
     return { kind: 'not_checked', reason: `NOT CHECKED: ${String(partial.message || partial.name || 'part of the module was not checked')}` };
   }
   const marked = [];
   for (const c of checks) {
     if (!c) continue;
-    if (c.notApplicable === true || c.notChecked === true) {
-      if (c.passed === false) return null;
+    if (isNotCheckedMarker(c)) {
       marked.push(c);
       continue;
     }

@@ -1,0 +1,149 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAt": "2026-11-27T06:19:15.334Z",
+  "gate": {
+    "passed": true,
+    "minTrainDelta": 2,
+    "failures": []
+  },
+  "before": {
+    "totals": {
+      "total": 20,
+      "TRUE_CATCH": 1,
+      "BLIND_SPOT": 19,
+      "STALE_FP": 0,
+      "REGRESSION_NOISE": 0,
+      "SKIPPED_UNAVAILABLE": 0
+    },
+    "train": {
+      "total": 15,
+      "TRUE_CATCH": 1,
+      "BLIND_SPOT": 14,
+      "STALE_FP": 0,
+      "REGRESSION_NOISE": 0,
+      "SKIPPED_UNAVAILABLE": 0
+    },
+    "holdout": {
+      "total": 5,
+      "TRUE_CATCH": 0,
+      "BLIND_SPOT": 5,
+      "STALE_FP": 0,
+      "REGRESSION_NOISE": 0,
+      "SKIPPED_UNAVAILABLE": 0
+    },
+    "crashCount": 0,
+    "p95ParseMs": 1.858
+  },
+  "after": {
+    "totals": {
+      "total": 20,
+      "TRUE_CATCH": 4,
+      "BLIND_SPOT": 16,
+      "STALE_FP": 0,
+      "REGRESSION_NOISE": 0,
+      "SKIPPED_UNAVAILABLE": 0
+    },
+    "train": {
+      "total": 15,
+      "TRUE_CATCH": 4,
+      "BLIND_SPOT": 11,
+      "STALE_FP": 0,
+      "REGRESSION_NOISE": 0,
+      "SKIPPED_UNAVAILABLE": 0
+    },
+    "holdout": {
+      "total": 5,
+      "TRUE_CATCH": 0,
+      "BLIND_SPOT": 5,
+      "STALE_FP": 0,
+      "REGRESSION_NOISE": 0,
+      "SKIPPED_UNAVAILABLE": 0
+    },
+    "byEcosystem": {
+      "npm": {
+        "total": 10,
+        "TRUE_CATCH": 1,
+        "BLIND_SPOT": 9,
+        "STALE_FP": 0,
+        "REGRESSION_NOISE": 0,
+        "SKIPPED_UNAVAILABLE": 0
+      },
+      "wordpress": {
+        "total": 10,
+        "TRUE_CATCH": 3,
+        "BLIND_SPOT": 7,
+        "STALE_FP": 0,
+        "REGRESSION_NOISE": 0,
+        "SKIPPED_UNAVAILABLE": 0
+      }
+    },
+    "crashCount": 0,
+    "p95ParseMs": 1.776
+  },
+  "deltas": {
+    "totalTrueCatch": 3,
+    "trainTrueCatch": 3,
+    "holdoutTrueCatch": 0,
+    "holdoutTrueCatchRegressions": 0,
+    "staleFp": 0,
+    "regressionNoise": 0
+  },
+  "trainTransitions": [
+    {
+      "cveId": "CVE-2015-1164",
+      "ecosystem": "npm",
+      "package": "serve-static",
+      "cwe": "CWE-601",
+      "before": "BLIND_SPOT",
+      "after": "TRUE_CATCH",
+      "vulnerableRules": [
+        "cfg-taint:open-redirect"
+      ],
+      "patchedRules": []
+    },
+    {
+      "cveId": "CVE-2023-6063",
+      "ecosystem": "wordpress",
+      "package": "wp-fastest-cache",
+      "cwe": "CWE-89",
+      "before": "BLIND_SPOT",
+      "after": "TRUE_CATCH",
+      "vulnerableRules": [
+        "wp-php:wpdb-sqli"
+      ],
+      "patchedRules": []
+    },
+    {
+      "cveId": "CVE-2023-6553",
+      "ecosystem": "wordpress",
+      "package": "backup-backup",
+      "cwe": "CWE-94",
+      "before": "BLIND_SPOT",
+      "after": "TRUE_CATCH",
+      "vulnerableRules": [
+        "wp-php:untrusted-define"
+      ],
+      "patchedRules": []
+    }
+  ],
+  "standingPromotionRecommendations": [
+    {
+      "ruleId": "cfg-taint:open-redirect",
+      "gainedTrainCatches": 1,
+      "action": "CANDIDATE_FOR_CALIBRATION_REVIEW",
+      "note": "Read-only recommendation; website/app/data/rule-standing.json is never auto-mutated."
+    },
+    {
+      "ruleId": "wp-php:untrusted-define",
+      "gainedTrainCatches": 1,
+      "action": "CANDIDATE_FOR_CALIBRATION_REVIEW",
+      "note": "Read-only recommendation; website/app/data/rule-standing.json is never auto-mutated."
+    },
+    {
+      "ruleId": "wp-php:wpdb-sqli",
+      "gainedTrainCatches": 1,
+      "action": "CANDIDATE_FOR_CALIBRATION_REVIEW",
+      "note": "Read-only recommendation; website/app/data/rule-standing.json is never auto-mutated."
+    }
+  ]
+}

@@ -483,8 +483,8 @@ export async function runScan(
   // The host is a fact of the job: the URL carries it (scan-worker builds it from
   // the queue row's host, scan-history-store repoUrlFor). A Gluecron-hosted job
   // never touches a GitHub host, and a GitHub-hosted one never touches Gluecron.
-  // A caller that supplies a credential (the paid-scan job: App installation or anonymous) never
-  // reaches the server's own token; the worker and the other callers keep resolveRepoAuth.
+  // A caller that supplies a credential (or runs inside withoutServerCredential)
+  // never reaches the server's own token or GitHub App installation.
   const auth = opts.credential ?? await resolveRepoAuth(owner, repo, { host });
   if (!opts.credential && host === "gluecron" && !auth.token) {
     const refused = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error || "Merjax could not be read"}`, auth.source);
@@ -596,7 +596,9 @@ export async function runScan(
   // past the stuck-row threshold).
   const headUnread = loaded.readCoverage ? loaded.readCoverage.unread : 0;
   const headCount = fileContents.length;
+  const headEndMissing = Boolean((loaded as { endMissing?: boolean }).endMissing);
   const headCutAtWideCap = loaded.truncated === true;
+  let baseEndMissing = false;
   if (baseRef && engineTier && headUnread === 0 && Date.now() < deadlineMs) {
     try {
       const loadBase = () => loadRepoFiles(owner, repo, baseRef, token, {
@@ -609,6 +611,7 @@ export async function runScan(
       // The base commit is read under the same rule as the head: a caller-supplied
       // credential means NO server credential on any rung.
       let baseLoaded: Awaited<ReturnType<typeof loadRepoFiles>> | null = await (opts.credential ? withoutServerCredential(host, token, loadBase) : loadBase());
+      baseEndMissing = Boolean((baseLoaded as { endMissing?: boolean }).endMissing);
       // A base tree that could not be read in full would make every unread file
       // look "new in this change"; unattributed is the honest answer.
       if (baseLoaded.readCoverage && baseLoaded.readCoverage.unread > 0) {
@@ -735,7 +738,7 @@ export async function runScan(
       // answer for the null case needs the change's path list from the git host (KI 178).
       // With digests on both sides the changed set is complete, so the count is exact and a cut head read
       // no longer makes the answer unknown.
-      const setComplete = byDigest || !headCutAtWideCap;
+      const setComplete = byDigest || (!headCutAtWideCap && !headEndMissing && !baseEndMissing);
       if (baseUnreadPaths.length > 0) baseUnread = { count: baseUnreadPaths.length, paths: [...baseUnreadPaths].sort().slice(0, 20) };
       const unreadCount = capped.changedBeyondCap + unreadableChanged.length;
       if (unreadCount > 0) changedAllRead = false;
@@ -820,6 +823,27 @@ export async function runScan(
     console.warn(`[scan-executor] ${owner}/${repo} (${normalisedTier}): CLI engine unavailable — served in-memory ${modules.length}-module fallback`);
   }
 
+  const workspaceTruncated = Boolean(engineMeta && (engineMeta as { workspaceTruncated?: boolean }).workspaceTruncated === true);
+  const workspaceDropped = Array.isArray((engineMeta as { droppedPaths?: unknown } | undefined)?.droppedPaths)
+    ? ((engineMeta as { droppedPaths: string[] }).droppedPaths)
+    : [];
+  const workspaceDroppedCount = Number((engineMeta as { droppedByCap?: unknown } | undefined)?.droppedByCap) || workspaceDropped.length;
+  if (workspaceTruncated && changedFiles && changedFiles.size > 0) {
+    const droppedChanged = workspaceDropped.filter((p) => changedFiles!.has(p));
+    if (droppedChanged.length > 0 || workspaceDroppedCount > workspaceDropped.length) {
+      changedAllRead = false;
+      const existingPaths = changedUnread && Array.isArray(changedUnread.paths) ? changedUnread.paths : [];
+      const mergedPaths = [...new Set([...existingPaths, ...droppedChanged])].slice(0, 20);
+      const prevCount = changedUnread && typeof changedUnread.count === "number" ? changedUnread.count : 0;
+      const prevReasons = (changedUnread && changedUnread.byReason) ? { ...changedUnread.byReason } : {};
+      prevReasons["workspace-cap"] = (prevReasons["workspace-cap"] ?? 0) + (droppedChanged.length || workspaceDroppedCount);
+      changedUnread = { count: prevCount + (droppedChanged.length || workspaceDroppedCount), paths: mergedPaths, byReason: prevReasons };
+    }
+  }
+  const filesAnalysedCount = workspaceTruncated && typeof (engineMeta as { filesWritten?: unknown } | undefined)?.filesWritten === "number"
+    ? (engineMeta as { filesWritten: number }).filesWritten
+    : fileContents.length;
+
   return {
     status: "complete",
     modules,
@@ -829,11 +853,15 @@ export async function runScan(
     totalFixed: 0,
     duration: Date.now() - startTime,
     authSource: auth.source,
-    filesAnalysed: fileContents.length,
+    filesAnalysed: filesAnalysedCount,
     filesInRepo: files.length,
     // A result the child had to trim to the server's cap says so here (engineMeta.resultTruncated), never silently.
-    coverageTruncated: loaded.truncated || Boolean(engineMeta && engineMeta.resultTruncated),
-    coverageReason: loaded.archiveFallback ? loaded.archiveFallback.reason : (engineMeta && engineMeta.resultTruncated ? String((engineMeta.resultTruncated as { reason?: unknown }).reason) : null),
+    coverageTruncated: loaded.truncated || workspaceTruncated || Boolean(engineMeta && engineMeta.resultTruncated),
+    coverageReason: loaded.archiveFallback
+      ? loaded.archiveFallback.reason
+      : (workspaceTruncated
+        ? `Workspace size cap exceeded: ${workspaceDroppedCount} file(s) were not written to the scan workspace`
+        : (engineMeta && engineMeta.resultTruncated ? String((engineMeta.resultTruncated as { reason?: unknown }).reason) : null)),
     readCoverage: loaded.readCoverage && loaded.readCoverage.unread > 0 ? loaded.readCoverage : null,
     unreadFiles: loaded.unreadFiles && loaded.unreadFiles.binary + loaded.unreadFiles.oversize + loaded.unreadFiles.unspecified > 0 ? loaded.unreadFiles : null,
     engine: engineUsed,

@@ -84,7 +84,11 @@ const PACK_KINDS = Object.freeze({
   'pci-evidence': Object.freeze(['gatetest', 'framework', 'inventory', 'changeDetection', 'notChecked', 'notAssessed']),
   'cra-evidence': Object.freeze(['gatetest', 'framework', 'sbom', 'notChecked', 'notAssessed']),
   'eaa-evidence': Object.freeze(['gatetest', 'framework', 'accessibility', 'statement', 'notChecked', 'notAssessed']),
+  'compliance-evidence': Object.freeze(['gatetest', 'frameworks', 'totals', 'attribution']),
 });
+const REPORT_CLAIM_FIELDS = Object.freeze([
+  'schemaVersion', 'gatetest', 'summary', 'failures', 'findings', 'findingSummary', 'overrides', 'flaky', 'deprecated',
+]);
 const PACK_ENVELOPE = Object.freeze(['results', 'provenance', 'signature']);
 
 /** Digest of one claim field; presence is hashed, so null and deleted differ. */
@@ -101,6 +105,17 @@ function packClaimDigests(report, fields) {
   const out = {};
   for (const f of fields) out[f] = claimDigest(report, f);
   return out;
+}
+
+function verifyReportClaims(report, claims) {
+  const bad = Object.keys(claims).filter((f) => claimDigest(report, f) !== claims[f]);
+  if (bad.length) return { ok: false, reason: `report field(s) do not match the signed digest — edited after signing: ${bad.join(', ')}` };
+  const missing = REPORT_CLAIM_FIELDS.filter((f) => !Object.prototype.hasOwnProperty.call(claims, f));
+  if (missing.length) return { ok: false, reason: `signed report claims do not cover required field(s): ${missing.join(', ')}` };
+  const allowed = new Set([...REPORT_CLAIM_FIELDS, ...PACK_ENVELOPE]);
+  const extra = Object.keys(report).filter((k) => !allowed.has(k));
+  if (extra.length) return { ok: false, reason: `report has unsigned top-level key(s) not written by the reporter: ${extra.join(', ')}` };
+  return { ok: true, reason: 'signature, findings digest and report claims verified' };
 }
 
 function verifyPackClaims(report, claims) {
@@ -147,6 +162,14 @@ function buildProvenance(summary, opts = {}) {
     runtime: { node: process.version, platform: `${process.platform}-${process.arch}` },
     timestamp: summary.timestamp || null,
     gateStatus: summary.gateStatus || null,
+    honesty: {
+      enforcing: summary.reportOnly !== true,
+      reportOnlyUntil: summary.reportOnlyUntil || null,
+      nothingChecked: summary.nothingChecked === true,
+      budgetLimited: summary.budgetLimited === true,
+      interrupted: Boolean(summary.interrupted),
+      trustMode: (summary.trust && summary.trust.mode) || null,
+    },
     confidenceThreshold: typeof summary.confidenceThreshold === 'number' ? summary.confidenceThreshold : null,
     scope: {
       diffOnly: summary.diffOnly === true,
@@ -235,16 +258,18 @@ function signatureFor(provenance, env = process.env) {
 function verifyReport(report, key) {
   if (!report || !report.provenance) return { ok: false, reason: 'report has no provenance block' };
   if (!report.signature || !report.signature.signature) return { ok: false, reason: 'report is unsigned' };
+  if (report.signature.algorithm && report.signature.algorithm !== 'HMAC-SHA256') return { ok: false, reason: `unsupported signature algorithm (${report.signature.algorithm})` };
   const expected = signProvenance(report.provenance, key);
   if (expected.keyId !== report.signature.keyId) return { ok: false, reason: `signed with a different key (keyId ${report.signature.keyId})` };
   const a = Buffer.from(expected.signature, 'hex');
   const b = Buffer.from(String(report.signature.signature), 'hex');
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return { ok: false, reason: 'signature does not match the provenance — the provenance block was edited' };
-  if (report.gatetest && report.provenance.gateStatus !== undefined && report.gatetest.gateStatus !== report.provenance.gateStatus) return { ok: false, reason: `gate status in the report (${report.gatetest.gateStatus}) does not match the signed provenance (${report.provenance.gateStatus}) — the status was edited` };
+  if (report.provenance.gateStatus !== undefined && (!report.gatetest || report.gatetest.gateStatus !== report.provenance.gateStatus)) return { ok: false, reason: `gate status in the report (${report.gatetest && report.gatetest.gateStatus}) does not match the signed provenance (${report.provenance.gateStatus}) — the status was edited` };
   const digest = sha256(fingerprintFindings(report.results).join('\n'));
   if (digest !== report.provenance.findings.sha256) return { ok: false, reason: 'findings digest does not match the results — the findings were edited' };
   const art = report.provenance.artifacts;
   if (art && art.packClaims) return verifyPackClaims(report, art.packClaims);
+  if (art && art.reportClaims) return verifyReportClaims(report, art.reportClaims);
   // Legacy packs (before packClaims) signed only the SBOM or the PCI inventory.
   // They still verify, but the reason says what the signature does not cover.
   if (art && art.sbomSha256) {
@@ -261,4 +286,4 @@ function verifyReport(report, key) {
 
 module.exports = {
   MIN_SIGNING_KEY_LENGTH,
-  signingKeyProblem, fingerprintFindings, buildProvenance, signProvenance, signatureFor, verifyReport, canonicalJson, packClaimDigests, PACK_KINDS };
+  signingKeyProblem, fingerprintFindings, buildProvenance, signProvenance, signatureFor, verifyReport, canonicalJson, packClaimDigests, PACK_KINDS, REPORT_CLAIM_FIELDS };

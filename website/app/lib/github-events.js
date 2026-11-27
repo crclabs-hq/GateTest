@@ -178,6 +178,7 @@ function extractGitHubEvent(eventType, delivery, parsed) {
         prNumber,
         rule: cmd.rule,
         actor: user && typeof user.login === 'string' ? user.login : 'unknown',
+        installationId: installationIdOf(p),
       },
     };
   }
@@ -378,6 +379,7 @@ async function processGitHubEvent({
   queueStore,
   fetchImpl,
   baseUrl,
+  githubApp,
 }) {
   const secret = env.GITHUB_WEBHOOK_SECRET;
   if (!secret) {
@@ -411,16 +413,31 @@ async function processGitHubEvent({
   // Suppression command (advancement #13) — write .gatetestignore on the
   // PR head branch and record the dismissal for the precision flywheel.
   if (extracted.kind === 'suppress') {
-    const { repository, prNumber, rule, actor } = extracted.payload;
+    const { repository, prNumber, rule, actor, installationId } = extracted.payload;
     // eslint-disable-next-line global-require
     const { applySuppression, recordSuppression } = require('./suppression-command');
     // eslint-disable-next-line global-require
     const { resolveGitHubToken } = require('./github-callback');
-    const token = resolveGitHubToken(env);
+    const [owner, repo] = repository.split('/');
+    let token = null;
+    if (installationId) {
+      try {
+        // eslint-disable-next-line global-require
+        const app = githubApp || require('./github-app');
+        const inst = await app.installationTokenForRepo(owner, repo, Number(installationId));
+        token = inst && inst.token ? inst.token : null;
+      } catch {
+        token = null;
+      }
+      if (!token) {
+        return { status: 200, body: { suppressed: false, reason: 'GitHub App installation token unavailable for this repository' } };
+      }
+    } else {
+      token = resolveGitHubToken(env);
+    }
     if (!token) {
       return { status: 200, body: { suppressed: false, reason: 'no GitHub token configured' } };
     }
-    const [owner, repo] = repository.split('/');
     const outcome = await applySuppression({
       owner, repo, prNumber, rule, actor, token,
       fetchImpl: fetchImpl || fetch,

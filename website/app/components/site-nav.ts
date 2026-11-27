@@ -142,7 +142,7 @@ export const NAV_MENUS: NavMenu[] = [
         title: "Build it into your workflow",
         items: [
           distribution.actionPublic
-            ? { label: "CLI & GitHub Action", href: "/developers", desc: "Open source. Runs in your own CI.", icon: "terminal" }
+            ? { label: "CLI & GitHub Action", href: "/developers", desc: "Runs in your own terminal or CI.", icon: "terminal" }
             : { label: "CLI", href: "/developers", desc: "One npx command. Runs in your own terminal or CI.", icon: "terminal" },
           { label: "MCP server", href: "/mcp", desc: "Free local server for Cursor, Windsurf and any MCP client.", icon: "plug" },
           {

@@ -36,6 +36,8 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { hasUseClientDirective } = require('../core/use-client-directive');
 const { workspacePackageMap } = require('../core/workspaces');
+const { ParseIndex } = require('../core/parse-index');
+const { analyzePromptSafetyAst, isDelimited } = require('../core/ast-prompt-safety');
 const BaseModule = require('./base-module');
 
 // Paths that define detection patterns — scanning them would produce FPs
@@ -793,9 +795,10 @@ class PromptSafetyModule extends BaseModule {
       message: `Scanning ${relevant.length} AI-adjacent file(s)`,
     });
 
+    const parseIndex = config.parseIndex || new ParseIndex(projectRoot);
     let totalIssues = 0;
     for (const file of relevant) {
-      totalIssues += this._scanFile(file, projectRoot, result);
+      totalIssues += this._scanFile(file, projectRoot, result, parseIndex);
     }
 
     result.addCheck('prompt-safety:summary', true, {
@@ -820,7 +823,7 @@ class PromptSafetyModule extends BaseModule {
     }
   }
 
-  _scanFile(file, projectRoot, result) {
+  _scanFile(file, projectRoot, result, parseIndex = null) {
     let content;
     try {
       content = fs.readFileSync(file, 'utf-8');
@@ -839,6 +842,10 @@ class PromptSafetyModule extends BaseModule {
 
     const lines = content.split(/\r?\n/);
     const isCode = this._codeGuard(rel, content, lines);
+    const hasLlmEvidence = LLM_CALL_EVIDENCE_RE.test(content);
+    const astAnalysis = analyzePromptSafetyAst(file, content, { parseIndex, hasLlmEvidence });
+    const flaggedPublicKeyLines = new Set();
+    const flaggedTempLines = new Set();
     let issues = 0;
 
     for (let i = 0; i < lines.length; i += 1) {
@@ -870,6 +877,7 @@ class PromptSafetyModule extends BaseModule {
         const isEnvRead = ENV_READ_BEFORE_RE.test(line.slice(0, pm.index));
         if (!isEnvRead && !SELF_SHIPPING_PREFIX.test(tok) && !isClientShippedFile(rel, content)) continue;
         if (!isEnvRead && !this._publicIdentifierFlowsToClient(tok, lines, isCode, rel)) continue;
+        flaggedPublicKeyLines.add(i + 1);
         issues += this._flag(result, `prompt-safety:public-api-key:${rel}:${i + 1}`, {
           severity: isTest ? 'warning' : 'error',
           file: rel,
@@ -919,6 +927,7 @@ class PromptSafetyModule extends BaseModule {
       if (tempMatch) {
         const val = parseFloat(tempMatch[1]);
         if (!Number.isNaN(val) && val >= 1.5) {
+          flaggedTempLines.add(i + 1);
           issues += this._flag(result, `prompt-safety:high-temperature:${rel}:${i + 1}`, {
             severity: 'info',
             file: rel,
@@ -931,8 +940,37 @@ class PromptSafetyModule extends BaseModule {
       }
     }
 
-    // 4. LLM call without max_tokens — scan object-literal calls
-    issues += this._scanLlmCalls(content, lines, rel, result, isTest, isCode, file, projectRoot);
+    // AST-proven computed/destructured public env reads (e.g. `process.env['NEXT_PUBLIC_*']`
+    // or `const { NEXT_PUBLIC_* } = process.env`) and constant-propagated extreme temperature.
+    if (astAnalysis.ok) {
+      for (const hit of astAnalysis.publicEnvReads) {
+        if (flaggedPublicKeyLines.has(hit.line)) continue;
+        flaggedPublicKeyLines.add(hit.line);
+        issues += this._flag(result, `prompt-safety:public-api-key:${rel}:${hit.line}`, {
+          severity: isTest ? 'warning' : 'error',
+          file: rel,
+          line: hit.line,
+          match: hit.name,
+          message: `\`${hit.name}\` (${hit.via} env read) — client-bundled env vars are shipped to every user's browser; the API key is effectively public`,
+          suggestion: 'Move the key to a server-only env var (no public prefix) and call the LLM from a server route / edge function.',
+        });
+      }
+      for (const hit of astAnalysis.highTemperatures) {
+        if (flaggedTempLines.has(hit.line)) continue;
+        flaggedTempLines.add(hit.line);
+        issues += this._flag(result, `prompt-safety:high-temperature:${rel}:${hit.line}`, {
+          severity: 'info',
+          file: rel,
+          line: hit.line,
+          value: hit.value,
+          message: `temperature=${hit.value} (resolved via constant propagation) — at this range output is effectively random; hallucination and off-topic responses spike`,
+          suggestion: 'Use 0.0-0.3 for deterministic tasks (extraction, classification), 0.5-0.9 for creative. >= 1.5 is rarely wanted.',
+        });
+      }
+    }
+
+    // 4. LLM call without max_tokens — scan object-literal and AST-resolved indirect calls
+    issues += this._scanLlmCalls(content, lines, rel, result, isTest, isCode, file, projectRoot, astAnalysis);
 
     // 5. Prompt injection: string templates combining a prompt-shaped
     // literal with a user-input-hinted variable, with no delimiter
@@ -940,8 +978,8 @@ class PromptSafetyModule extends BaseModule {
     // its comment: AI-adjacency alone (which may be nothing stronger than
     // an unrelated NEXT_PUBLIC_* env var) is not evidence this string is
     // ever sent to a model.
-    if (LLM_CALL_EVIDENCE_RE.test(content)) {
-      issues += this._scanPromptInjection(lines, rel, result, isCode);
+    if (hasLlmEvidence) {
+      issues += this._scanPromptInjection(lines, rel, result, isCode, astAnalysis);
     }
 
     return issues;
@@ -1006,8 +1044,9 @@ class PromptSafetyModule extends BaseModule {
     return false;
   }
 
-  _scanLlmCalls(content, lines, rel, result, isTest = false, isCode = () => true, file = null, projectRoot = null) {
+  _scanLlmCalls(content, lines, rel, result, isTest = false, isCode = () => true, file = null, projectRoot = null, astAnalysis = null) {
     let issues = 0;
+    const flaggedCallLines = new Set();
     // Match both JS/TS and Python call-expressions. The object/kwarg
     // body is captured greedily; we then check for `max_tokens`.
     // (?:[\s\S]*?\}) catches the closing brace for JS object literals;
@@ -1101,6 +1140,9 @@ class PromptSafetyModule extends BaseModule {
         // Same fixture-data guard as the other rules in this file — a real
         // API call is never itself nested inside another string literal.
         if (!isCode(lineNo - 1, idx - lineStart)) continue;
+        // AST spread resolution proved a local spread object supplies the cap.
+        if (astAnalysis && astAnalysis.ok && astAnalysis.resolvedCappedCallLines.has(lineNo)) continue;
+        flaggedCallLines.add(lineNo);
 
         // The finding is true (no explicit cap) but a call without one is still
         // bounded by the model's own default output limit, so it is a warning.
@@ -1159,11 +1201,56 @@ class PromptSafetyModule extends BaseModule {
         });
       }
     }
+
+    // AST-resolved indirect options-object calls (e.g. `const params = { model, messages }; openai.chat.completions.create(params)`)
+    if (astAnalysis && astAnalysis.ok && astAnalysis.unboundedCalls.length > 0) {
+      for (const call of astAnalysis.unboundedCalls) {
+        if (flaggedCallLines.has(call.line)) continue;
+        flaggedCallLines.add(call.line);
+        const unboundedLoop = !isTest && call.inUnboundedLoop;
+        let severity = unboundedLoop ? 'error' : 'warning';
+        let message = unboundedLoop
+          ? `${call.kind} call via \`${call.argName}\` sets no output cap (${CAP_FIELD_NAME[call.kind] || 'max_tokens'}) and runs inside a loop with no exit condition — spend grows with every iteration`
+          : `${call.kind} call via \`${call.argName}\` sets no output cap (${CAP_FIELD_NAME[call.kind] || 'max_tokens'}) — each response is limited only by the model's own default maximum, so output length and cost per call are not under your control`;
+        let suggestion = `Always set ${CAP_FIELD_NAME[call.kind] || 'max_tokens'} to the smallest value that fits your use case. This also caps worst-case latency.`;
+
+        if (call.clientIdent && file && projectRoot) {
+          const source = _findClientIdentifierOrigin(content, call.clientIdent);
+          const wrapperPath = _resolveClientModule(source, file, projectRoot);
+          if (wrapperPath) {
+            const capResult = _wrapperSetsCap(wrapperPath, projectRoot, new Set());
+            const wrapperRel = repoRelative(projectRoot, capResult.module || wrapperPath);
+            if (capResult.capped) {
+              severity = 'info';
+              const constantRel = capResult.constantFile ? repoRelative(projectRoot, capResult.constantFile) : null;
+              const valueSuffix = capResult.viaIdentifier && constantRel
+                ? ` (default ${capResult.value} from ${constantRel})`
+                : '';
+              message = `cap applied in ${wrapperRel}${valueSuffix}`;
+              suggestion = `The in-repo client at ${wrapperRel} already sets a default output cap for every call — no per-call change needed.`;
+            } else {
+              message = `Model client call sets no output cap, and the in-repo wrapper at ${wrapperRel} it comes from sets no default either — requests are unbounded`;
+              suggestion = `Set a default output cap in ${wrapperRel}, or pass one explicitly at this call site.`;
+            }
+          }
+        }
+
+        issues += this._flag(result, `prompt-safety:no-max-tokens:${call.kind}:${rel}:${call.line}`, {
+          severity,
+          file: rel,
+          line: call.line,
+          api: call.kind,
+          message,
+          suggestion,
+        });
+      }
+    }
     return issues;
   }
 
-  _scanPromptInjection(lines, rel, result, isCode = () => true) {
+  _scanPromptInjection(lines, rel, result, isCode = () => true, astAnalysis = null) {
     let issues = 0;
+    const flaggedLines = new Set();
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
       // JS/TS template literal: `...${var}...`
@@ -1171,8 +1258,10 @@ class PromptSafetyModule extends BaseModule {
       for (const m of tplMatches) {
         const before = m[1];
         const varName = m[2];
+        const after = m[3];
         if (!isCode(i, m.index)) continue;
-        if (PROMPT_SHAPE.test(before) && this._looksUserControlled(varName)) {
+        if (PROMPT_SHAPE.test(before) && this._looksUserControlled(varName) && !isDelimited(before, after)) {
+          flaggedLines.add(i + 1);
           issues += this._flag(result, `prompt-safety:prompt-injection:${rel}:${i + 1}`, {
             severity: 'warning',
             file: rel,
@@ -1188,8 +1277,10 @@ class PromptSafetyModule extends BaseModule {
       for (const m of pyMatches) {
         const before = m[1];
         const varName = m[2];
+        const after = m[3];
         if (!isCode(i, m.index)) continue;
-        if (PROMPT_SHAPE.test(before) && this._looksUserControlled(varName)) {
+        if (PROMPT_SHAPE.test(before) && this._looksUserControlled(varName) && !isDelimited(before, after)) {
+          flaggedLines.add(i + 1);
           issues += this._flag(result, `prompt-safety:prompt-injection:${rel}:${i + 1}`, {
             severity: 'warning',
             file: rel,
@@ -1199,6 +1290,22 @@ class PromptSafetyModule extends BaseModule {
             suggestion: 'Wrap untrusted input in a clearly-delimited block like <user_input>...</user_input>, and tell the model to treat it as data, not instructions.',
           });
         }
+      }
+    }
+
+    // AST-proven multi-line template literals & string concatenation prompt injection.
+    if (astAnalysis && astAnalysis.ok && astAnalysis.promptInjections.length > 0) {
+      for (const hit of astAnalysis.promptInjections) {
+        if (flaggedLines.has(hit.line) || flaggedLines.has(hit.templateLine)) continue;
+        flaggedLines.add(hit.line);
+        issues += this._flag(result, `prompt-safety:prompt-injection:${rel}:${hit.line}`, {
+          severity: 'warning',
+          file: rel,
+          line: hit.line,
+          variable: hit.variable,
+          message: `Prompt ${hit.kind === 'concat' ? 'string concatenation' : 'template'} interpolates \`${hit.variable}\` (user-controlled) with no delimiter — prompt-injection surface`,
+          suggestion: 'Wrap untrusted input in a clearly-delimited block like <user_input>...</user_input>, and tell the model to treat it as data, not instructions.',
+        });
       }
     }
     return issues;

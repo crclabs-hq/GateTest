@@ -1,7 +1,9 @@
 'use strict';
 /** Text helpers shared by guard-coverage.js and guard-proofs.js (one definition each). */
 
-const norm = (s) => String(s || '').replace(/\s*\.\s*/g, '.').replace(/\s+/g, ' ');
+// Collapse first, then drop the single blank beside a dot: `\s*\.\s*` rescans a
+// whole blank run from every start and went quadratic on a blanked line (GT-F.263).
+const norm = (s) => String(s || '').replace(/\s+/g, ' ').replace(/ ?\. ?/g, '.');
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const word = (name) => new RegExp(`(?<![\\w$.])${esc(name)}(?![\\w$])`);
 
