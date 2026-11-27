@@ -13,6 +13,7 @@ const CONTRACT_PATH = path.join(REPO_ROOT, 'packs', '_sdk', 'pack-contract.js');
 
 const { checkCoreIsolation } = require(CONTRACT_PATH);
 const {
+  OPTIONAL_CORE_MODULES,
   createCoreContext,
   collectRepoFiles,
   validateSarifReport,
@@ -161,17 +162,47 @@ describe('src/core/pack-context.js — CoreContext primitives', () => {
       assert.equal(ctx.generateAibom(repoDir).bomFormat, 'CycloneDX');
       assert.equal(ctx.evaluateInvariants(repoDir, { name: 'empty', rules: [] }).filesScanned, 1);
 
-      const wpDiff = loadOptionalCore('wp-diff-auditor');
-      assert.ok(wpDiff && typeof wpDiff === 'object');
-      for (const optName of [
-        'license-graph', 'ai-app-invariants', 'data-room-dossier',
-        'ai-inventory-ast', 'vex-reachability', 'mcp-schema-pin',
-      ]) {
+      const expectedOptionalModules = [
+        'wp-diff-auditor',
+        'license-graph',
+        'ai-app-invariants',
+        'data-room-dossier',
+        'ai-inventory-ast',
+        'vex-reachability',
+        'mcp-schema-pin',
+        'cra-annex-builder',
+        'eu-ai-act-conformity',
+        'mcp-supply-chain-auditor',
+        'ide-extension-audit',
+        'go-ast-prover',
+        'rust-ast-prover',
+        'java-ast-prover',
+        'csharp-ast-prover',
+        'k8s-iac-prover',
+        'terraform-iac-prover',
+        'pkg-supply-chain-prover',
+        'sql-migration-prover',
+        'attestation-ledger',
+        'executive-scorecard',
+        'sarif-diff',
+        'siem-exporter',
+        'pr-comment-renderer',
+        'appliance-license',
+      ];
+      assert.equal(OPTIONAL_CORE_MODULES.size, expectedOptionalModules.length);
+      for (const expectedName of expectedOptionalModules) {
+        assert.equal(OPTIONAL_CORE_MODULES.has(expectedName), true, `OPTIONAL_CORE_MODULES missing ${expectedName}`);
+      }
+      for (const optName of OPTIONAL_CORE_MODULES) {
         const mod = loadOptionalCore(optName);
-        assert.ok(mod === null || typeof mod === 'object', `${optName} must be null or module object`);
+        assert.ok(mod !== null && typeof mod === 'object', `${optName} must load as a non-null module object`);
+        assert.ok(Object.keys(mod).length > 0, `${optName} must export at least one symbol`);
       }
       assert.equal(loadOptionalCore('../escape'), null);
+      assert.equal(loadOptionalCore('./pack-context'), null);
       assert.equal(loadOptionalCore('not-allowlisted'), null);
+      assert.equal(loadOptionalCore(''), null);
+      assert.equal(loadOptionalCore(null), null);
     });
   });
 });
