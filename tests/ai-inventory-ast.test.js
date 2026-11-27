@@ -4,9 +4,9 @@ const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
+const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir');
 
 const {
   inventoryAiAssets,
@@ -19,12 +19,21 @@ const {
   createMergeAttestation,
 } = require('../src/core/merge-attestation');
 
+function tempDirEnv(dir) {
+  return { ...process.env, TMPDIR: dir, TEMP: dir, TMP: dir };
+}
+
 function findCycloneDxBin() {
-  for (const bin of ['/opt/homebrew/bin/cyclonedx', 'cyclonedx']) {
-    const probe = spawnSync(bin, ['--version'], { stdio: 'ignore' });
-    if (probe.status === 0) return bin;
+  const probeTmp = makeTempDir('gt-ai-inv-probe-');
+  try {
+    for (const bin of ['/opt/homebrew/bin/cyclonedx', 'cyclonedx']) {
+      const probe = spawnSync(bin, ['--version'], { stdio: 'ignore', env: tempDirEnv(probeTmp) });
+      if (probe.status === 0) return bin;
+    }
+    return null;
+  } finally {
+    removeTempDir(probeTmp);
   }
-  return null;
 }
 
 const CYCLONEDX_BIN = findCycloneDxBin();
@@ -41,14 +50,14 @@ function validateCycloneDxV16(bom, tmpDir, fileName = 'aibom.cdx.json') {
   return execFileSync(
     CYCLONEDX_BIN,
     ['validate', '--input-file', outPath, '--input-version', 'v1_6', '--fail-on-errors'],
-    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: tempDirEnv(tmpDir) },
   ).trim();
 }
 
 describe('Wave 12J: Multi-Language AI Inventory, Oversight Log & Extended CycloneDX 1.6 AIBOM', () => {
   let tmp;
-  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ai-inv-')); });
-  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  beforeEach(() => { tmp = makeTempDir('gt-ai-inv-'); });
+  afterEach(() => { removeTempDir(tmp); });
 
   it('positive control: inventories JS/TS + Python imports, local .gguf weight, prompt template, and .mcp.json, verifies Ed25519 oversight log, and passes cyclonedx validate v1_6', () => {
     const repoDir = path.join(tmp, 'ml-service');
