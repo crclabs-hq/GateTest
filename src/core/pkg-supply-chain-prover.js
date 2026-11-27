@@ -9,6 +9,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { stripPythonStringsAndComments } = require('./source-strip');
 const { isExcludedDirAt } = require('./walk-excludes');
 
 const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -242,14 +243,11 @@ function scanRequirementsTxt(text, filePath, findings) {
   }
 }
 function stripTomlComment(line) {
-  let quote = null;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (quote) { if (ch === '\\' && quote === '"') { i += 1; continue; } if (ch === quote) quote = null; }
-    else if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === '#') return line.slice(0, i);
-  }
-  return line;
+  const masked = stripPythonStringsAndComments(line);
+  const trimmed = masked.trimEnd();
+  if (trimmed.length === line.trimEnd().length) return line;
+  const hashIdx = line.indexOf('#', trimmed.length);
+  return hashIdx >= 0 ? line.slice(0, hashIdx) : line;
 }
 
 function scanPyprojectToml(text, filePath, findings) {
