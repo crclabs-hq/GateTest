@@ -67,6 +67,11 @@ const SCAN_ERRORS = Object.freeze({
     sentence: 'You can run one free scan every {window}; {retry}.',
     glyph: 'notChecked', retry: true, local: true,
   },
+  busy: {
+    // The page adds the retry button and the local command (retry/local below); the sentence stays one sentence.
+    sentence: 'Not checked: nothing was scanned because our scanners are busy, so try again in a minute.',
+    glyph: 'notChecked', retry: true, local: true,
+  },
   timeout: {
     sentence: 'The scan ran out of time before it finished, so nothing was scored.',
     glyph: 'failed', retry: true, local: true,
@@ -218,7 +223,9 @@ function classifyRepoReadFailure(message) {
   // The git host itself refused the tree read (gluecron-client.ts retried it): a
   // limit on OUR reads, whatever the GitHub archive rung said about a repo it
   // never had (every Gluecron-only repo 404s there).
-  if (/git host returned HTTP 429/i.test(m)) return 'rate-limit';
+  if (/git host returned HTTP 429|Merjax is busy/i.test(m)) return 'rate-limit';
+  // A public Merjax repository whose archive the host does not have: nothing to read, not a credential fault.
+  if (/is public but the git host returned no archive/i.test(m)) return 'no-source';
   if (/public archive for \S+ not found \(404\)|repository is private|requires a credential to view|does not exist or is private|could not find the repository \(404\)/i.test(m)) {
     return 'private-or-missing';
   }

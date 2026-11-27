@@ -10,6 +10,7 @@ const { GateTestConfig, unknownNameError, DEFAULT_CONFIG } = require('./core/con
 const { GateTestRunner, TestResult, Severity } = require('./core/runner');
 const { ModuleRegistry, moduleLoadFailureError } = require('./core/registry');
 const { isHosted } = require('./core/hosted-mode');
+const { hasExplicitReportDir } = require('./core/report-paths');
 const { ClaudeMdParser } = require('./core/claude-md-parser');
 const { ConsoleReporter } = require('./reporters/console-reporter');
 const { JsonReporter } = require('./reporters/json-reporter');
@@ -142,14 +143,14 @@ class GateTest {
   /**
    * Run a specific module by name.
    */
-  async runModule(moduleName) {
+  async runModule(moduleName, opts = {}) {
     // Unregistered used to become a [SKIP] under GATE: PASSED with 0 checks.
     if (!this.registry.get(moduleName)) {
       const reason = this.registry.loadFailure(moduleName);
       if (reason) throw moduleLoadFailureError(moduleName, reason);
       throw unknownNameError('module', moduleName, this.registry.list());
     }
-    return this._run([moduleName], { module: moduleName });
+    return this._run([moduleName], { module: moduleName, noRepositoryFileSet: opts.noRepositoryFileSet === true });
   }
 
   /**
@@ -163,6 +164,8 @@ class GateTest {
       deferred: opts.deferred || [],
       suite: opts.suite || null,
       module: opts.module || null,
+      requested: opts.requested || null,
+      noRepositoryFileSet: opts.noRepositoryFileSet === true,
     });
   }
 
@@ -199,6 +202,15 @@ class GateTest {
     }));
   }
 
+  /** Cut the run in flight short (SIGTERM / SIGINT): the report is still written, the rest is not checked. */
+  interrupt(signal) {
+    this._interruptedBy = this._interruptedBy || signal || 'SIGTERM';
+    if (this._runner) this._runner.interrupt(this._interruptedBy);
+  }
+
+  /** The signal that interrupted this run, or null. */
+  interruptedBy() { return this._interruptedBy || null; }
+
   async _run(moduleNames, runOpts = {}) {
     const runner = new GateTestRunner(this.config, {
       ...this.options,
@@ -210,7 +222,12 @@ class GateTest {
       suite: runOpts.suite || null,
       moduleName: runOpts.module || null,
       requestedModules: runOpts.requested || null,
+      // A crawl scans a URL, not the repository: the summary does not count the working directory's ignored files.
+      ...(runOpts.noRepositoryFileSet ? { noRepositoryFileSet: true } : {}),
     });
+
+    this._runner = runner;
+    if (this._interruptedBy) runner.interrupt(this._interruptedBy);
 
     // Register modules
     // Only the modules this run names are required (GT-F.106): the rest stay
@@ -228,7 +245,7 @@ class GateTest {
     // document are built from the in-memory summary either way, so nothing
     // else depends on these having run.
     if (!this.options.silent) new ConsoleReporter(runner, { showAll: this.options.showAll, timings: this.options.timings });
-    const noArtifacts = Boolean(this.config.get('reporting.noArtifacts'));
+    const noArtifacts = Boolean(this.config.get('reporting.noArtifacts')) || (this.options.hosted === true && !hasExplicitReportDir(this.options));
     if (!noArtifacts) {
       new JsonReporter(runner, this.config);
       new HtmlReporter(runner, this.config);

@@ -13,6 +13,24 @@ import { NextRequest, NextResponse } from "next/server";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 const _guidanceLimiter = dbLimiter({ namespace: "scan-guidance", preset: "scanFix", failMode: "closed" });
 import { httpsJsonRequest } from "../../../lib/github-app";
+import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
+import { CUSTOMER_COOKIE_NAME } from "@/app/lib/customer-session";
+import { accountFromToken } from "@/app/lib/verified-account";
+import { csrfOk } from "@/app/lib/password-auth-http";
+import { getDb } from "@/app/lib/db";
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { verifyMcpFixEntitlement } = require("@/app/lib/mcp-fix-entitlement") as {
+  verifyMcpFixEntitlement: (deps: {
+    headers: Headers;
+    sql: unknown;
+    findByApiKey: (sql: unknown, key: string) => Promise<{ status?: string; customerEmail?: string | null; stripeSubscriptionId?: string | null } | null>;
+  }) => Promise<{ state: "none" } | { state: "active"; customerEmail: string | null; subscriptionId: string | null } | { state: "inactive" } | { state: "not_checked"; reason: string }>;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { findByApiKey } = require("@/app/lib/mcp-subscription-store") as {
+  findByApiKey: (sql: unknown, key: string) => Promise<{ status?: string; customerEmail?: string | null; stripeSubscriptionId?: string | null } | null>;
+};
 
 // Resolved through engine-models so GATETEST_CHEAP_MODEL reaches this
 // route — it was an inline literal, invisible to the override (KI #78).
@@ -184,6 +202,11 @@ const PATTERNS: Array<{
   },
 ];
 
+const { buildGuidancePrompt, screenGeneratedArtifact } = require("@/app/lib/fix-path-screening") as {
+  buildGuidancePrompt: (i: { module: string; detail: string }) => string;
+  screenGeneratedArtifact: (original: string, generated: string) => { ok: boolean };
+};
+
 async function askClaudeGuidance(issue: IssueInput, onUsage?: (u: { inputTokens: number; outputTokens: number }) => void): Promise<Guidance> {
   if (!ANTHROPIC_API_KEY) {
     return {
@@ -195,24 +218,7 @@ async function askClaudeGuidance(issue: IssueInput, onUsage?: (u: { inputTokens:
     };
   }
 
-  const prompt = `You are a senior engineer explaining a code quality issue to a junior developer who needs to fix it themselves.
-
-MODULE: ${issue.module}
-ISSUE: ${issue.detail}
-
-Respond in JSON format only:
-{
-  "title": "Short action-oriented title (e.g. 'Fix X', 'Add Y')",
-  "why": "One-sentence explanation of why this matters",
-  "steps": ["Specific step 1", "Specific step 2", "..."],
-  "commands": ["exact command 1", "exact command 2"]
-}
-
-Rules:
-- Be direct and actionable. No fluff.
-- Steps must be concrete — not "consider fixing X" but "change X to Y in file Z".
-- Include commands only if they're well-known and safe to run.
-- 3-5 steps max.`;
+  const prompt = buildGuidancePrompt(issue);
 
   const body = JSON.stringify({
     model: CHEAP_MODEL,
@@ -244,6 +250,9 @@ Rules:
     const jsonMatch = text.match(/\{[\s\S]*\}/);
     if (!jsonMatch) throw new Error("No JSON in response");
     const parsed = JSON.parse(jsonMatch[0]);
+    // The reply is shown to a user: a credential shape or an echo of our
+    // instructions withholds it (fallback below), never reaches the page.
+    if (!screenGeneratedArtifact(issue.detail, jsonMatch[0]).ok) throw new Error("guidance withheld");
 
     return {
       module: issue.module,
@@ -264,22 +273,40 @@ Rules:
   }
 }
 
-// auth-public — reached credential-free ON PURPOSE: the hosted MCP core
-// (app/lib/mcp-remote-core.cjs) proxies explain_finding here server-to-server and
-// forwards no caller key, and the admin panels call it from the browser. The
-// deliberate control for the Claude spend is _guidanceLimiter above (chosen over
-// auth in the 2026-08-18 audit, asserted by tests/api-hardening-2026-08-18.test.js).
-// KNOWN GAP, escalated to Craig 2026-08-31: because the paid MCP gate sits in the
-// MCP layer and not here, calling this route directly bypasses the $29/mo tier.
-// Closing it means threading an internal service token through mcp-remote-core —
-// a paid-tier change, so Boss Rule, not a unilateral fix.
-// Spend controls: cleanGuidanceIssues bounds each request (at most 50 issues,
-// 2,000-character fields, MAX_AI_ISSUES model calls — its cost is capped
-// before the ceiling is asked), the per-IP limiter bounds how many requests,
-// and checkServerSpend is the daily server-key ceiling
-// (GATETEST_DAILY_API_BUDGET_USD; unset = no ceiling, so it must be set on
-// the box for Meter 3 to hold).
+// Auth gate: require an authenticated admin session, a verified signed-in
+// customer session, or an active hosted MCP subscription bearer key before
+// invoking model spend on the platform key.
 export async function POST(req: NextRequest) {
+  let authorized = false;
+  try {
+    authorized = await isAdminRequestSameOriginAsync(req);
+  } catch {
+    authorized = false;
+  }
+  if (!authorized) {
+    const secret = process.env.SESSION_SECRET || "";
+    const customerCookie = req.cookies?.get?.(CUSTOMER_COOKIE_NAME)?.value;
+    const account = accountFromToken(customerCookie, secret);
+    if (account.state === "verified" && csrfOk(req)) {
+      authorized = true;
+    }
+  }
+  if (!authorized) {
+    let sql: unknown = null;
+    try { sql = getDb(); } catch { sql = null; }
+    const mcp = await verifyMcpFixEntitlement({ headers: req.headers, sql, findByApiKey });
+    if (mcp.state === "active") {
+      authorized = true;
+    } else if (mcp.state === "inactive") {
+      return NextResponse.json({ error: "Active subscription required", code: "mcp_subscription_inactive" }, { status: 402 });
+    } else if (mcp.state === "not_checked") {
+      return NextResponse.json({ error: "Subscription verification unavailable", code: "mcp_subscription_unverified" }, { status: 503 });
+    }
+  }
+  if (!authorized) {
+    return NextResponse.json({ error: "Authentication required", code: "scan_auth_invalid" }, { status: 401 });
+  }
+
   let body: { issues?: unknown };
   try { body = await req.json(); } catch {
     return NextResponse.json({ error: "Invalid request", code: "invalid_request" }, { status: 400 });

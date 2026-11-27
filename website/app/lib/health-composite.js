@@ -92,6 +92,13 @@ const OVERALLS = Object.freeze(['ok', 'not-checked', 'degraded', 'down']);
 const DEFAULT_TIMEOUT_MS = 2500;
 /** A successful AI call older than this no longer proves the key works. */
 const AI_RECENT_HOURS = 24;
+/** The fixed reason of a server AI check that is off on purpose (BYOK): the one string every reader matches. */
+const AI_BYOK_REASON = 'server AI off by design: BYOK';
+/** The explicit server-side switch: GATETEST_AI_MODE=byok. Anything else, unset included, is not BYOK. */
+function aiModeByok(env) {
+  const v = isObject(env) && typeof env.GATETEST_AI_MODE === 'string' ? env.GATETEST_AI_MODE : '';
+  return v.trim().toLowerCase() === 'byok';
+}
 /** Verdict cache, shared by the route and its Cache-Control header. */
 const HEALTH_TTL_SECONDS = 30;
 
@@ -189,11 +196,16 @@ function overallOf(checks) {
  * column), so a failed call leaves no trace there: the provider answer is the
  * only proof of a rejected key. A quiet day is never a failure.
  *
- * @param {{ keyConfigured: boolean, provider: 'alive'|'dead'|'cannot-tell', lastCallAt?: string|null, now?: number }} input
+ * `byok: true` (GATETEST_AI_MODE=byok) with no key reads not-checked, never a pass.
+ *
+ * @param {{ keyConfigured: boolean, byok?: boolean, provider: 'alive'|'dead'|'cannot-tell', lastCallAt?: string|null, now?: number }} input
  * @returns {{ status: 'ok'|'down'|'not-checked', reason: string }}
  */
 function judgeAi(input) {
   const i = isObject(input) ? input : {};
+  // Deliberately off: only the explicit operator flag (aiModeByok) says so. A missing key with no
+  // flag stays `down`, and a configured key is judged on its own merits whatever the flag says.
+  if (!i.keyConfigured && i.byok === true) return { status: 'not-checked', reason: AI_BYOK_REASON };
   if (!i.keyConfigured) return { status: 'down', reason: 'AI provider key not configured' };
   if (i.provider === 'dead') return { status: 'down', reason: 'AI provider rejected the key' };
   if (i.provider === 'alive') return { status: 'ok', reason: 'AI provider accepted the key (read-only check; no model call made)' };
@@ -283,6 +295,8 @@ module.exports = {
   runCheck,
   runChecks,
   judgeAi,
+  AI_BYOK_REASON,
+  aiModeByok,
   composeHealth,
   httpStatusOf,
 };

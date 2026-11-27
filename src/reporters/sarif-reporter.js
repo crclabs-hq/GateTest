@@ -37,6 +37,41 @@ const { formatWarning: formatIgnoreWarning } = require('../core/ignore-file');
 // resilience / hygiene issues (config drift, dead code, etc.) score low.
 const MODULE_SECURITY_META = {
   // Active-exploit security findings — high severity
+  security: {
+    cwe: 'CWE-20',
+    securitySeverity: '8.5',
+    tags: ['security', 'injection', 'xss', 'external/cwe/cwe-20'],
+  },
+  authBypass: {
+    cwe: 'CWE-306',
+    securitySeverity: '9.0',
+    tags: ['security', 'auth', 'access-control', 'external/cwe/cwe-306'],
+  },
+  crossFileTaint: {
+    cwe: 'CWE-89',
+    securitySeverity: '8.8',
+    tags: ['security', 'taint', 'injection', 'external/cwe/cwe-89'],
+  },
+  cveFeed: {
+    cwe: 'CWE-1395',
+    securitySeverity: '8.0',
+    tags: ['security', 'cve', 'supply-chain', 'external/cwe/cwe-1395'],
+  },
+  shell: {
+    cwe: 'CWE-78',
+    securitySeverity: '8.6',
+    tags: ['security', 'command-injection', 'shell', 'external/cwe/cwe-78'],
+  },
+  sqlMigrations: {
+    cwe: 'CWE-89',
+    securitySeverity: '7.0',
+    tags: ['security', 'sql', 'database', 'external/cwe/cwe-89'],
+  },
+  aiGuardrails: {
+    cwe: 'CWE-1426',
+    securitySeverity: '7.5',
+    tags: ['security', 'llm', 'guardrails', 'external/cwe/cwe-1426'],
+  },
   ssrf: {
     cwe: 'CWE-918',
     securitySeverity: '8.6',

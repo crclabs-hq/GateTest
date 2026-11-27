@@ -37,7 +37,7 @@ export const SECTIONS_3: LegalSection[] = [
         rows: [
           ["Identifiers", "Name, e-mail address, git-host login, IP address", "Account, delivery, security"],
           ["Commercial information", "Tier purchased, payment identifiers, repository URL on the receipt", "Payment, records"],
-          ["Internet or network activity", "Request logs, error reports, sampled session replays", "Security, error monitoring"],
+          ["Internet or network activity", "Request logs, error reports", "Security, error monitoring"],
           ["Professional information", "Git-host organisation and repository names", "Delivering scans to the right place"],
         ],
       } },

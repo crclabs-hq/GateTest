@@ -118,8 +118,7 @@ class WpPhpVersionEolModule extends BaseModule {
   async run(result, config) {
     const moduleConfig = (config && config.wpPhpVersionEol) || {};
     const url = moduleConfig.url
-      || (config && config.targetUrl)
-      || (config && config.wpUrl);
+      || this._liveTargetUrl(config);
     if (!url) {
       result.addCheck('wp-php-eol:no-url', true, {
         severity: 'info',

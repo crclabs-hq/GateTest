@@ -15,6 +15,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const { assertNotSuperlinear } = require('./helpers/bounded-work');
+const { assertGrowsLinearly } = require('./helpers/growth-guard');
 const fs = require('fs');
 const path = require('path');
 const { GUARD_OPERATOR_AFTER_CLOSERS_RE } = require('../src/modules/env-vars');
@@ -43,7 +44,9 @@ const FILES = DIRS.flatMap((d) => walk(path.join(ROOT, d), []));
 const SOURCES = FILES.map((f) => ({ f, text: fs.readFileSync(f, 'utf8') }));
 const LINES = SOURCES.flatMap((s) => s.text.split('\n'));
 
-const within = (ms, fn) => { const t0 = process.hrtime.bigint(); const r = fn(); const took = Number(process.hrtime.bigint() - t0) / 1e6; assert.ok(took < ms, `took ${took.toFixed(0)} ms, budget ${ms} ms`); return r; };
+// Growth, not milliseconds (tests/helpers/growth-guard.js): the build runs inside the clock and is linear in `MB`, which is the parameter,
+// so each shape is measured at MB/8 and at MB: 8x the input must cost about 8x. No size climb (maxEscalation: 1): 1 MB is the contract, and a regex overflows its stack past it. The label is the shape's own source.
+const grows = (fn) => assertGrowsLinearly(assert, fn.toString().slice(0, 90), (n) => () => fn(n), { sizes: [MB / 8, MB], maxEscalation: 1 });
 const MB = 1024 * 1024;
 
 test('corpus is real (not vacuous)', () => {
@@ -74,10 +77,10 @@ test('env-vars guard tail: identical on every tail in the corpus', () => {
   assert.ok(!GUARD_OPERATOR_AFTER_CLOSERS_RE.test(').trim()'));
 });
 
-test('env-vars guard tail: 1 MB of closers or blanks that fail is linear', () => {
-  within(1000, () => GUARD_OPERATOR_AFTER_CLOSERS_RE.test(`${')'.repeat(MB)}x`));
-  within(1000, () => GUARD_OPERATOR_AFTER_CLOSERS_RE.test(`${') '.repeat(MB / 2)}x`));
-  within(1000, () => GUARD_OPERATOR_AFTER_CLOSERS_RE.test(`${' '.repeat(MB)}x`));
+test('env-vars guard tail: 1 MB of closers or blanks that fail is linear', async () => {
+  await grows((MB) => GUARD_OPERATOR_AFTER_CLOSERS_RE.test(`${')'.repeat(MB)}x`));
+  await grows((MB) => GUARD_OPERATOR_AFTER_CLOSERS_RE.test(`${') '.repeat(MB / 2)}x`));
+  await grows((MB) => GUARD_OPERATOR_AFTER_CLOSERS_RE.test(`${' '.repeat(MB)}x`));
 });
 
 // ------------------------------------------------------------- sql-in-code
@@ -104,13 +107,13 @@ test('sql-in-code leading trivia: same stripped text and same verdict on corpus 
   assert.ok(!isSqlShaped('/* select */ hello'));
 });
 
-test('sql-in-code leading trivia: 1 MB of blanks and comments is linear', () => {
-  within(1000, () => isSqlShaped(`${' '.repeat(MB)}x`));
-  within(1000, () => isSqlShaped('/**/ '.repeat(MB / 5)));
-  within(1000, () => isSqlShaped('-- a\n'.repeat(MB / 5)));
-  within(1000, () => isSqlShaped('-- '.repeat(MB / 3)));
-  within(1000, () => isSqlShaped('/*'.repeat(MB / 2)));
-  within(1000, () => isSqlShaped(`${'\n'.repeat(MB)}select`));
+test('sql-in-code leading trivia: 1 MB of blanks and comments is linear', async () => {
+  await grows((MB) => isSqlShaped(`${' '.repeat(MB)}x`));
+  await grows((MB) => isSqlShaped('/**/ '.repeat(MB / 5)));
+  await grows((MB) => isSqlShaped('-- a\n'.repeat(MB / 5)));
+  await grows((MB) => isSqlShaped('-- '.repeat(MB / 3)));
+  await grows((MB) => isSqlShaped('/*'.repeat(MB / 2)));
+  await grows((MB) => isSqlShaped(`${'\n'.repeat(MB)}select`));
 });
 
 // ----------------------------------------------------------- accessibility
@@ -139,12 +142,12 @@ test('accessibility code-sample declarations: documented divergences stay delibe
 });
 
 test('accessibility code-sample declarations: 1 MB adversarial input is linear', async () => {
-  const run = (s) => within(1000, () => s.replace(CODE_SAMPLE_DECL_RE, ' '));
-  run(`const a = \`${'$'.repeat(MB)}`);
-  run(`const a = \`${'${}'.repeat(MB / 3)}x`);
-  run(`const a = \`${'${'.repeat(MB / 2)}`);
-  run(`const a = \`${'$\\'.repeat(MB / 2)}`);
-  run(`const a = \`${'x'.repeat(MB)}`);
+  const run = (build) => grows((MB) => build(MB).replace(CODE_SAMPLE_DECL_RE, ' '));
+  await run((MB) => `const a = \`${'$'.repeat(MB)}`);
+  await run((MB) => `const a = \`${'${}'.repeat(MB / 3)}x`);
+  await run((MB) => `const a = \`${'${'.repeat(MB / 2)}`);
+  await run((MB) => `const a = \`${'$\\'.repeat(MB / 2)}`);
+  await run((MB) => `const a = \`${'x'.repeat(MB)}`);
   // every line a fresh unclosed head: each head used to rescan to the end of the file (28 s at 1 MB).
   // Judged by growth, not a wall-clock budget: a fixed 2 s budget measured 0.66 s on a workstation and
   // 2.03 to 2.08 s on loaded merge-gate runners (CI #1643, #1669), while the old quadratic shape is 28 s.
@@ -196,12 +199,12 @@ test('rule-based-fixer datetime import list: a newline right after a comma no lo
   assert.strictEqual(fixer(DATETIME_IMPORT_LIST_RE)(next), next);
 });
 
-test('rule-based-fixer datetime import list: 1 MB adversarial lines are linear', () => {
-  within(1000, () => DATETIME_IMPORT_LIST_RE.test(`from datetime import a${', a'.repeat(MB / 3)},\n\n`));
-  within(1000, () => DATETIME_IMPORT_LIST_RE.test(`from datetime import a,${' '.repeat(MB)},x\n`));
-  within(1000, () => DATETIME_IMPORT_LIST_RE.test(`from datetime import ${'a'.repeat(MB)}`));
-  within(1000, () => DATETIME_IMPORT_LIST_RE.test(`from datetime import${' '.repeat(MB)}`));
-  within(1000, () => DATETIME_IMPORT_LIST_RE.test(`${'from datetime import a,\n'.repeat(MB / 24)}`));
+test('rule-based-fixer datetime import list: 1 MB adversarial lines are linear', async () => {
+  await grows((MB) => DATETIME_IMPORT_LIST_RE.test(`from datetime import a${', a'.repeat(MB / 3)},\n\n`));
+  await grows((MB) => DATETIME_IMPORT_LIST_RE.test(`from datetime import a,${' '.repeat(MB)},x\n`));
+  await grows((MB) => DATETIME_IMPORT_LIST_RE.test(`from datetime import ${'a'.repeat(MB)}`));
+  await grows((MB) => DATETIME_IMPORT_LIST_RE.test(`from datetime import${' '.repeat(MB)}`));
+  await grows((MB) => DATETIME_IMPORT_LIST_RE.test(`${'from datetime import a,\n'.repeat(MB / 24)}`));
 });
 
 // ------------------------------------------------------ test-file regexes
@@ -242,9 +245,9 @@ test('wp-plugin i18n regex: same matches on every PHP file of the plugin', () =>
   }
 });
 
-test('test-file regexes: 1 MB adversarial input is linear', () => {
-  within(1000, () => `if (/${'[a'.repeat(MB / 2)}`.match(SKIP_NEW));
-  within(1000, () => `if (/${'\\'.repeat(MB)}`.match(SKIP_NEW));
-  within(1000, () => `__( '${'\\'.repeat(MB)}`.match(I18N_NEW));
-  within(1000, () => `__( '${"a\\'".repeat(MB / 3)}`.match(I18N_NEW));
+test('test-file regexes: 1 MB adversarial input is linear', async () => {
+  await grows((MB) => `if (/${'[a'.repeat(MB / 2)}`.match(SKIP_NEW));
+  await grows((MB) => `if (/${'\\'.repeat(MB)}`.match(SKIP_NEW));
+  await grows((MB) => `__( '${'\\'.repeat(MB)}`.match(I18N_NEW));
+  await grows((MB) => `__( '${"a\\'".repeat(MB / 3)}`.match(I18N_NEW));
 });
