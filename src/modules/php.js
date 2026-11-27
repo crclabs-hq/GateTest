@@ -11,7 +11,6 @@ const { runLanguageChecks } = require('../core/universal-checker');
 const { isPartialTree } = require('../core/tree-coverage');
 const { isExcludedDir } = require('../core/walk-excludes');
 const { repoRelative } = require('../core/repo-path');
-const { analyzePhpWordPress } = require('../core/ast-php');
 
 const MAX_FILES = 2000;
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -25,7 +24,7 @@ function readBoundedPhp(absPath) {
     if (stat.size > MAX_FILE_BYTES) return { skipped: 'size-cap', size: stat.size };
     return { content: fs.readFileSync(fd, 'utf8') };
   } catch (err) {
-    return { skipped: 'read-error', reason: (err && (err.code || err.message)) || 'unreadable' };
+    return { skipped: 'read-error', diagnostic: (err && err.code) || 'unreadable' };
   } finally {
     if (fd !== undefined) {
       try { fs.closeSync(fd); } catch (err) {
@@ -47,7 +46,7 @@ function walkPhpFiles(rootDir) {
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch (err) {
-      skippedDirs.push(`${repoRelative(rootDir, dir) || '.'} (${(err && (err.code || err.message)) || 'unreadable'})`);
+      skippedDirs.push(repoRelative(rootDir, dir) || '.');
       continue;
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
@@ -65,7 +64,7 @@ function walkPhpFiles(rootDir) {
 
 class PhpModule extends BaseModule {
   constructor() {
-    super('php', 'PHP Checks — eval, legacy mysql_, XSS, debug output, WordPress AST/CFG security');
+    super('php', 'PHP Checks — eval, legacy mysql_, XSS, debug output');
   }
 
   async run(result, config) {
@@ -75,6 +74,7 @@ class PhpModule extends BaseModule {
   }
 
   _runPhpAstChecks(projectRoot, result) {
+    const { analyzePhpWordPress } = require('../core/ast-php');
     const { files, skippedDirs, capped } = walkPhpFiles(projectRoot);
     const seen = new Set();
     const skippedFiles = [];
