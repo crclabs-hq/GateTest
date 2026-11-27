@@ -262,4 +262,81 @@ $wpdb->get_row($wpdb->prepare("SELECT * FROM wp_posts WHERE ID = %d", $id));
     assert.strictEqual(vulnRes.ok, false);
     assert.ok(vulnRes.findings.some((f) => f.rule === 'wp-php:wpdb-sqli'));
   });
+
+  it('foreach loop taint propagation: catches unsanitized $_COOKIE/$_POST loop values in $wpdb and stays quiet when escaped', () => {
+    const vulnForeach = `<?php
+class SessionLookup {
+  public function find_user() {
+    global $wpdb;
+    foreach ((array)$_COOKIE as $k => $v) {
+      if (preg_match('/session/i', $k)) {
+        $name = preg_replace('/^([^|]+)\\|.+/', '$1', $v);
+        break;
+      }
+    }
+    if (isset($name) && $name) {
+      return $wpdb->get_var("SELECT ID FROM wp_users WHERE user_login = \\"$name\\"");
+    }
+    return false;
+  }
+}
+`;
+    const vulnRes = analyzePhpWordPress(vulnForeach, 'foreach-vuln.php');
+    assert.strictEqual(vulnRes.ok, false);
+    assert.ok(vulnRes.findings.some((f) => f.rule === 'wp-php:wpdb-sqli'));
+
+    const safeForeach = `<?php
+class SafeSessionLookup {
+  public function find_user() {
+    global $wpdb;
+    foreach ((array)$_COOKIE as $k => $v) {
+      $name = preg_replace('/^([^|]+)\\|.+/', '$1', $v);
+    }
+    if (isset($name) && $name) {
+      $name = esc_sql($name);
+      return $wpdb->get_var("SELECT ID FROM wp_users WHERE user_login = \\"$name\\"");
+    }
+    $static = ['alpha', 'beta'];
+    foreach ($static as $item) {
+      $wpdb->get_var("SELECT ID FROM wp_users WHERE user_login = '$item'");
+    }
+    return false;
+  }
+}
+`;
+    const safeRes = analyzePhpWordPress(safeForeach, 'foreach-safe.php');
+    assert.strictEqual(safeRes.ok, true, `unexpected findings: ${JSON.stringify(safeRes.findings)}`);
+  });
+
+  it('HTTP header sources & untrusted define(): catches tainted constant injection and allows validated/boolean defines', () => {
+    const vulnDefine = `<?php
+function read_req_headers() {
+  $out = [];
+  foreach ($_SERVER as $name => $val) {
+    if (substr($name, 0, 5) === 'HTTP_') {
+      $out[strtolower($name)] = $val;
+    }
+  }
+  return $out;
+}
+$hdrs = read_req_headers();
+define('APP_ROOT', $hdrs['http_x_root']);
+$raw = getallheaders();
+define('APP_CONTENT', $raw['X-Content-Dir']);
+`;
+    const vulnRes = analyzePhpWordPress(vulnDefine, 'define-vuln.php');
+    assert.strictEqual(vulnRes.ok, false);
+    const hits = vulnRes.findings.filter((f) => f.rule === 'wp-php:untrusted-define');
+    assert.strictEqual(hits.length, 2, `expected 2 untrusted-define hits, got ${JSON.stringify(vulnRes.findings)}`);
+
+    const safeDefine = `<?php
+$hdrs = getallheaders();
+define('APP_LIMIT', intval($hdrs['X-Limit']));
+define('APP_DEBUG', isset($_GET['debug']));
+define('APP_STRICT', $_GET['mode'] === 'strict');
+define('APP_DIR', __DIR__ . '/includes');
+`;
+    const safeRes = analyzePhpWordPress(safeDefine, 'define-safe.php');
+    assert.strictEqual(safeRes.ok, true, `unexpected findings: ${JSON.stringify(safeRes.findings)}`);
+  });
 });

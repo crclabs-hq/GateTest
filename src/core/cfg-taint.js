@@ -36,6 +36,7 @@ const {
   extractExitGuardSanitization,
   classifyCallSink,
   redirectArgIsSafeLiteralShape,
+  isRequestSourceCall,
   loadTypeScript,
   parseJsAst,
 } = require('./cfg-taint-domain');
@@ -89,7 +90,7 @@ function evalCallOrNew(expr, env, ctx, sinkRecorder) {
   const fnShort = cp.split('.').pop() || '';
   const argTaints = (expr.arguments || []).map((a) => evalExpr(a && a.type === 'SpreadElement' ? a.argument : a, env, ctx, sinkRecorder));
 
-  if (REQUEST_SOURCE_RE.test(cp)) return makeTaint(cp, nodeLine(expr));
+  if (REQUEST_SOURCE_RE.test(cp) || isRequestSourceCall(expr)) return makeTaint(cp, nodeLine(expr));
   if (isConstantTableLookup(expr)) return null;
   if (NUMERIC_SANITIZERS.has(cp)) return null;
   if (SQL_IDENT_SANITIZERS.has(fnShort) || cp === 'sql.identifier' || cp === 'sql.literal') {
@@ -150,7 +151,7 @@ function evalCallOrNew(expr, env, ctx, sinkRecorder) {
       return recvT && argT ? mergeTaints(recvT, argT) : (recvT || argT || null);
     }
   }
-  if (cp === 'path.join' || cp === 'path.resolve' || cp === 'String') {
+  if (cp === 'path.join' || cp === 'path.resolve' || cp === 'String' || cp === 'url.format' || cp === 'encodeUrl' || cp === 'encodeURI' || cp === 'decodeURI') {
     let acc = null;
     for (const t of argTaints) if (t) acc = acc ? mergeTaints(acc, t) : t;
     return acc;
@@ -262,10 +263,19 @@ function evalExpr(expr, env, ctx, sinkRecorder) {
     }
     case 'AssignmentExpression': {
       const rhsTaint = evalExpr(expr.right, env, ctx, sinkRecorder);
-      if (expr.left && expr.left.type === 'MemberExpression' && !expr.left.computed
-          && expr.left.property && (expr.left.property.name === 'innerHTML' || expr.left.property.name === 'outerHTML')) {
-        if (rhsTaint && !rhsTaint.sanitizedFor.has('xss') && sinkRecorder) sinkRecorder('xss', nodeLine(expr), rhsTaint);
-        return rhsTaint;
+      if (expr.left && expr.left.type === 'MemberExpression' && !expr.left.computed && expr.left.property) {
+        const propName = expr.left.property.name;
+        if (propName === 'innerHTML' || propName === 'outerHTML') {
+          if (rhsTaint && !rhsTaint.sanitizedFor.has('xss') && sinkRecorder) sinkRecorder('xss', nodeLine(expr), rhsTaint);
+          return rhsTaint;
+        }
+        if (expr.operator === '=' && expr.left.object && expr.left.object.type === 'Identifier'
+            && (propName === 'pathname' || propName === 'path' || propName === 'href')) {
+          const existing = env.get(expr.left.object.name);
+          if (existing && rhsTaint && rhsTaint.sanitizedFor.has('open-redirect')) {
+            env.set(expr.left.object.name, cloneTaintWithSanitizers(existing, ['open-redirect']));
+          }
+        }
       }
       if (expr.left && expr.left.type === 'Identifier') {
         const name = expr.left.name;
