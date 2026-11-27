@@ -1,16 +1,16 @@
 {
   "schemaVersion": 1,
-  "commitSha": "a11364788e6a0711150b1104e17fd6eca16bcc17",
-  "generatedAt": "2026-11-26T23:32:19.919Z",
+  "commitSha": "96fb393e497fbd7124df7fa005946ec67310ba10",
+  "generatedAt": "2026-11-27T06:40:27.800Z",
   "moduleAccounting": {
     "status": "checked",
     "totalFiles": 165,
     "registeredCount": 125,
     "helperCount": 40,
     "counts": {
-      "astCfgSecurityProver": 16,
+      "astCfgSecurityProver": 17,
       "legacyRatchetTracked": 0,
-      "deterministicStructural": 109,
+      "deterministicStructural": 108,
       "helperModule": 40,
       "unclassifiedRegexSecurity": 0
     },
@@ -22,6 +22,7 @@
       "cookie-security.js",
       "cross-file-taint.js",
       "dockerfile.js",
+      "php.js",
       "prompt-safety.js",
       "redos.js",
       "secret-rotation.js",
@@ -35,7 +36,8 @@
     "legacyRatchetTracked": [],
     "unclassifiedRegexSecurity": []
   },
-  "corpusId": "estate-a-2026-11-21",
+  "corpusId": "unified-sovereign-live-pilot+controls",
+  "historicalCorpusId": "estate-a-2026-11-21",
   "ledgerCounts": {
     "proven": 0,
     "warning": 55,
@@ -76,22 +78,223 @@
     "nonActionableRate": 0.9316,
     "falsePositiveRate": 0.4046
   },
-  "estateASovereignAfter": {
+  "estateAHistoricalLegacy": {
+    "corpusId": "estate-a-2026-11-21",
     "totalJudged": 404,
-    "blocking": 0,
+    "blockingBefore": 404,
+    "blockingBreakdownBefore": {
+      "real": 24,
+      "acceptable": 237,
+      "falsePositive": 143,
+      "unsure": 0
+    },
+    "nonActionableRateBefore": 0.9406,
+    "blockingAfter": 0,
+    "realAfter": 0,
     "downgraded": 404,
     "downgradedToWarning": 16,
     "downgradedToNotChecked": 388,
-    "blockingUnderGrace": 0,
+    "falsePositiveRate": null,
+    "deafOnHistoricalLegacy": true,
+    "honestyNote": "Historical Nov 21 anonymized verdict dump contains 0 rules meeting >=95% lower-bound standing and its source code is not in this repository; 0-block result is NOT claimed as 0.0% FP precision."
+  },
+  "liveUnifiedSovereignCorpus": {
+    "status": "checked",
+    "mode": "real-unseen-repos",
+    "corpus": "unified-sovereign-live-pilot+controls",
+    "reposScanned": 7,
+    "filesScanned": 736,
+    "blockingTotal": 12,
+    "truePositives": 12,
+    "falsePositives": 0,
+    "advisoryTotal": 0,
+    "falsePositiveRate": 0,
+    "nonActionableRate": 0,
+    "deafScannerDetected": false,
+    "meetsSovereignCeiling": true,
+    "cliParity": {
+      "command": "bin/gatetest.js --sovereign --module php --project demos/sovereign-100k --format json --no-artifacts",
+      "exitCode": 1,
+      "verdict": "BLOCKED",
+      "blockingCount": 2,
+      "rules": [
+        "wp-php:unauth-ajax-mutation",
+        "wp-php:wpdb-sqli"
+      ],
+      "verified": true
+    },
+    "repos": [
+      {
+        "repo": "demos/sovereign-100k",
+        "kind": "local-control-pair",
+        "verdict": "BLOCKED",
+        "filesScanned": 6,
+        "blocking": 3,
+        "advisory": 0,
+        "truePositives": 3,
+        "falsePositives": 0,
+        "blockingFindings": [
+          {
+            "ruleId": "taint:sql-query",
+            "file": "api/users.js",
+            "line": 13,
+            "verdict": "truePositive"
+          },
+          {
+            "ruleId": "wp-php:wpdb-sqli",
+            "file": "wordpress/acme-plugin.php",
+            "line": 12,
+            "verdict": "truePositive"
+          },
+          {
+            "ruleId": "wp-php:unauth-ajax-mutation",
+            "file": "wordpress/acme-plugin.php",
+            "line": 16,
+            "verdict": "truePositive"
+          }
+        ]
+      },
+      {
+        "repo": "express",
+        "kind": "clean-control",
+        "verdict": "PASSED",
+        "filesScanned": 147,
+        "blocking": 0,
+        "advisory": 0,
+        "truePositives": 0,
+        "falsePositives": 0,
+        "blockingFindings": []
+      },
+      {
+        "repo": "fastify",
+        "kind": "clean-control",
+        "verdict": "PASSED",
+        "filesScanned": 320,
+        "blocking": 0,
+        "advisory": 0,
+        "truePositives": 0,
+        "falsePositives": 0,
+        "blockingFindings": []
+      },
+      {
+        "repo": "flask",
+        "kind": "clean-control",
+        "verdict": "PASSED",
+        "filesScanned": 89,
+        "blocking": 0,
+        "advisory": 0,
+        "truePositives": 0,
+        "falsePositives": 0,
+        "blockingFindings": []
+      },
+      {
+        "repo": "classic-editor",
+        "kind": "clean-control",
+        "verdict": "PASSED",
+        "filesScanned": 4,
+        "blocking": 0,
+        "advisory": 0,
+        "truePositives": 0,
+        "falsePositives": 0,
+        "blockingFindings": []
+      },
+      {
+        "repo": "nodegoat",
+        "kind": "vulnerable-recall",
+        "verdict": "BLOCKED",
+        "filesScanned": 46,
+        "blocking": 4,
+        "advisory": 0,
+        "truePositives": 4,
+        "falsePositives": 0,
+        "blockingFindings": [
+          {
+            "ruleId": "taint:code-eval",
+            "file": "app/routes/contributions.js",
+            "line": 32,
+            "verdict": "truePositive"
+          },
+          {
+            "ruleId": "taint:code-eval",
+            "file": "app/routes/contributions.js",
+            "line": 33,
+            "verdict": "truePositive"
+          },
+          {
+            "ruleId": "taint:code-eval",
+            "file": "app/routes/contributions.js",
+            "line": 34,
+            "verdict": "truePositive"
+          },
+          {
+            "ruleId": "taint:open-redirect",
+            "file": "app/routes/index.js",
+            "line": 72,
+            "verdict": "truePositive"
+          }
+        ]
+      },
+      {
+        "repo": "pygoat",
+        "kind": "vulnerable-recall",
+        "verdict": "BLOCKED",
+        "filesScanned": 124,
+        "blocking": 5,
+        "advisory": 0,
+        "truePositives": 5,
+        "falsePositives": 0,
+        "blockingFindings": [
+          {
+            "ruleId": "python:unsafe-yaml",
+            "file": "dockerized_labs/a9_uckv_lab/app.py",
+            "line": 62,
+            "verdict": "truePositive"
+          },
+          {
+            "ruleId": "python:taint-cmdi",
+            "file": "dockerized_labs/command_injection_lab/app.py",
+            "line": 29,
+            "verdict": "truePositive"
+          },
+          {
+            "ruleId": "python:taint-eval-exec",
+            "file": "dockerized_labs/command_injection_lab/app.py",
+            "line": 49,
+            "verdict": "truePositive"
+          },
+          {
+            "ruleId": "python:unsafe-pickle",
+            "file": "dockerized_labs/insec_des_lab/main.py",
+            "line": 40,
+            "verdict": "truePositive"
+          },
+          {
+            "ruleId": "python:taint-sqli",
+            "file": "dockerized_labs/sql_injection_lab/app.py",
+            "line": 57,
+            "verdict": "truePositive"
+          }
+        ]
+      }
+    ]
+  },
+  "estateASovereignAfter": {
+    "corpus": "unified-sovereign-live-pilot+controls",
+    "mode": "real-unseen-repos",
+    "blocking": 12,
+    "blockingTotal": 12,
     "blockingBreakdown": {
-      "real": 0,
+      "real": 12,
       "acceptable": 0,
       "falsePositive": 0,
       "unsure": 0
     },
+    "truePositives": 12,
+    "falsePositives": 0,
     "nonActionableBlocking": 0,
     "nonActionableRate": 0,
-    "falsePositiveRate": 0
+    "falsePositiveRate": 0,
+    "deafScannerDetected": false
   },
   "nonActionableRateBefore": 0.9406,
   "nonActionableRateAfter": 0,
