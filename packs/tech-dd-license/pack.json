@@ -1,0 +1,55 @@
+{
+  "id": "tech-dd-license",
+  "version": "1.0.0",
+  "name": "M&A Tech DD & Transitive License Contamination Pack",
+  "description": "Offline M&A technical due-diligence pack: transitive copyleft license contamination with multi-hop paths, CycloneDX 1.6 SBOM/AIBOM, reachable CVEs, AST/CFG deal blockers, and Executive Data-Room Dossier.",
+  "entry": "index.js",
+  "zeroEgress": true,
+  "standingThreshold": 0.95,
+  "requiredCoreParsers": [
+    "js-ts",
+    "php",
+    "python",
+    "lockfile",
+    "cyclonedx"
+  ],
+  "reportTemplates": [
+    "md",
+    "html",
+    "json",
+    "sarif",
+    "cyclonedx"
+  ],
+  "rules": [
+    {
+      "id": "transitive-strong-copyleft",
+      "defaultVerdict": "BLOCKED",
+      "standing": "proven",
+      "description": "Blocks strong copyleft licenses (AGPL/GPL/SSPL/EUPL/OSL/CPAL) anywhere in the transitive dependency graph with exact multi-hop paths."
+    },
+    {
+      "id": "incompatible-spdx-license",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Flags weak copyleft or restrictive compound SPDX obligations requiring legal compliance review."
+    },
+    {
+      "id": "missing-package-license",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Flags lockfile dependencies with missing, unknown, or non-standard SPDX license metadata."
+    },
+    {
+      "id": "critical-ast-deal-blocker",
+      "defaultVerdict": "BLOCKED",
+      "standing": "proven",
+      "description": "Blocks high-confidence AST/CFG security vulnerabilities across JS/TS, PHP, and Python application code."
+    },
+    {
+      "id": "reachable-advisory-cve",
+      "defaultVerdict": "BLOCKED",
+      "standing": "proven",
+      "description": "Blocks offline CVE advisories whose vulnerable symbols are directly invoked in non-test application source."
+    }
+  ]
+}
