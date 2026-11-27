@@ -15,6 +15,14 @@
  *   gatetest --init             Initialize GateTest in a project
  */
 
+// A scan runs in a supervised child so a kill ends it even when a module is stuck in
+// synchronous work, and installs its own signal handlers before anything else (GT-F.263).
+const interruptSupervisor = require('../src/core/interrupt-supervisor');
+// The child re-runs the SAME entry script (the first-party wrapper takes its grant in-process, so
+// re-running bin/gatetest.js itself would lose it).
+if (interruptSupervisor.superviseScan(process.argv.slice(2), process.argv[1] || __filename)) return;
+const interrupts = interruptSupervisor.installInterruptHandlers(process.argv.slice(2));
+
 const path = require('path');
 const fs = require('fs');
 const { GateTest } = require('../src/index');
@@ -36,14 +44,14 @@ const { crawlReportPaths, crawlExitCode, crawlResultLabel, buildCrawlFindings, c
 const { createConvergenceGuard, REASONS: CONVERGENCE_REASONS } = require('../src/core/convergence-guard');
 const { resolveReportDir, resolveMemoryRoot, ENV_REPORT_DIR, ENV_NO_ARTIFACTS, DEFAULT_REPORT_DIR, DEFAULT_ROOT_DIR } = require('../src/core/report-paths');
 const { isValidIsoDate } = require('../src/core/onboarding-mode');
-const { CI_HOST_IDS } = require('../src/core/ci-templates');
+const { CI_HOST_IDS, CI_HOST_ALIASES } = require('../src/core/ci-templates');
 const { DEFAULT_CONFIG, unknownNameError } = require('../src/core/config');
 const { moduleLoadFailureError, MODULE_LOAD_FAILED } = require('../src/core/registry');
 
 /** Run the --module selection: one name keeps runModule, several run as one summary. */
 function runNamedModules(gatetest, names) {
   if (names.length === 1) return gatetest.runModule(names[0]);
-  return gatetest.runModules(names, { module: names.join(',') });
+  return gatetest.runModules(names, { module: names.join(','), requested: names });
 }
 
 /** The usage error for a --module / --suite name that does not exist, or null. */
@@ -265,6 +273,10 @@ const HELP = `
                        labelled, until the grace date. Hosted scans enforce
                        by default; or set gate.enforceStanding, or
                        GATETEST_ENFORCE_STANDING=1 (=0 forces it off).
+    --sovereign        Sovereign appliance mode: activates strict rule-standing
+                       enforcement (zero unproven rules may block), air-gapped
+                       offline mode (--offline), and telemetry suppression in
+                       a single flag.
     --baseline         Snapshot every CURRENT finding into
                        .gatetest/baseline.json ("clean as you code").
                        Commit the file; later runs only fail on NEW
@@ -389,7 +401,7 @@ const HELP = `
                        GITHUB_ACTIONS env var is set, so CI workflows
                        get this for free. Pass explicitly to force it
                        on outside Actions (e.g. local debugging).
-    --ci-init <type>   Generate CI config: ${CI_HOST_IDS.join(', ')}.
+    --ci-init <type>   Generate CI config: ${CI_HOST_IDS.join(', ')} (also accepted: ${Object.keys(CI_HOST_ALIASES).join(', ')}).
                        Never overwrites a different existing file.
     --project <path>   Set project root (default: cwd)
     --report-dir <path>
@@ -680,7 +692,7 @@ async function main() {
     process.exit(code || 0);
   }
   if (first === 'fix') {
-    if (require('../src/core/offline').isOffline()) {
+    if (require('../src/core/offline').isOffline() || rawArgs.includes('--offline')) {
       console.error('[GateTest] offline mode: `gatetest fix` needs the AI provider API. Unset GATETEST_OFFLINE to use it.');
       process.exit(2);
     }
@@ -691,6 +703,15 @@ async function main() {
     requireProjectDir(projectRoot);
     const code = await runFixApply(rawArgs.slice(1), projectRoot);
     process.exit(code || 0);
+  }
+  // A bare first word that is not a subcommand (`gatetest doctor`) used to be
+  // warned about and then ignored, and a full scan started. Refuse it: exit 2.
+  if (first && !first.startsWith('-') && first !== 'scan' && !KNOWN_SUBCOMMANDS.has(first)) {
+    const asFlag = `--${first}`;
+    const known = require('../src/core/cli-args').suggestFlag(asFlag);
+    console.error(`[GateTest] Error: unknown command "${first}".${known ? ` Did you mean "${known}"?` : ''} Nothing was scanned.`);
+    console.error('[GateTest] Run "gatetest --help" for the full option list.');
+    process.exit(2);
   }
   // 'scan' is an explicit alias for the default behavior. Consume it.
   const effectiveArgv = first === 'scan' ? rawArgs.slice(1) : rawArgs;
@@ -1011,6 +1032,8 @@ async function main() {
     ...(args.modelVerdictsBlock === true ? { modelVerdictsBlock: true } : {}),
     // ADR-021 Stage 1 — the flag wins; config key / env are read in the runner.
     ...(args.enforceStanding === true ? { enforceStanding: true } : {}),
+    // Sovereign appliance posture — strict standing (zero unproven blocking).
+    ...(args.sovereign === true ? { sovereign: true } : {}),
     ...(args.baseline ? { captureBaseline: true } : {}),
     ...(incrementalSince ? { incrementalSince } : {}),
     ...(typeof args.confidenceThreshold === 'number'
@@ -1021,6 +1044,7 @@ async function main() {
     ...(budgetMs !== null ? { budgetMs } : {}),
   });
 
+  interrupts.attach(gatetest);
   gatetest.init();
 
   // An unknown --module or --suite is a usage error before anything runs:
@@ -1406,7 +1430,7 @@ async function main() {
   // PARTIAL exits 0, NOT_CHECKED (nothing ran) exits 3, and under --strict
   // either is a USAGE failure (exit 2, same family as a bad --project path).
   // One exit-code definition: src/core/json-output.js `scanExitCode`.
-  const exitCode = scanExitCode(summary, { strict: args.strict === true });
+  const exitCode = interrupts.exitCode() !== null ? interrupts.exitCode() : scanExitCode(summary, { strict: args.strict === true });
   if (exitCode === USAGE_EXIT_CODE) {
     // Say the actual cause: a budget cut, or a licensed module the caller asked for that could not run.
     const unlicensed = Array.isArray(summary.licenseNotChecked) ? summary.licenseNotChecked : [];
@@ -2176,11 +2200,12 @@ async function runCrawl(gatetest, url, maxPages, crawlOptions = {}, jsonMode = f
   const extraModules = selection.modules.filter((m) => m !== 'liveCrawler');
   let summary;
   if (extraModules.length === 0 && selection.skipped.length === 0) {
-    summary = await gatetest.runModule('liveCrawler');
+    summary = await gatetest.runModule('liveCrawler', { noRepositoryFileSet: true });
   } else {
     if (extraModules.length > 0) await wireCrawlTarget(gatetest, url, authConfig);
     summary = await gatetest.runModules(['liveCrawler', ...extraModules], {
       module: 'liveCrawler',
+      noRepositoryFileSet: true,
       deferred: selection.skipped.map((module) => ({
         module,
         reason: `not crawl-capable (${selection.requestedBy} with --crawl)`,
@@ -2281,7 +2306,7 @@ async function runCrawlLoop(gatetest, url, maxPages, authConfig = {}) {
     console.log(`[GateTest] Testing: ${url}`);
     console.log(`${'='.repeat(50)}\n`);
 
-    const summary = await gatetest.runModule('liveCrawler');
+    const summary = await gatetest.runModule('liveCrawler', { noRepositoryFileSet: true });
     gatetest._lastCrawlSummary = summary;
     printOwnCrawlReport(gatetest, url);
 

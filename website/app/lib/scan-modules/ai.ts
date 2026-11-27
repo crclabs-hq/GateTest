@@ -12,9 +12,13 @@ const { priceFor } = require("../budget-tracker");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { CHEAP_MODEL } = require("../engine-models") as { CHEAP_MODEL: string };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { wrapUntrusted, ANTI_INJECTION_PREAMBLE } = require("../prompt-injection-guard") as { wrapUntrusted: (label: string, content: string) => string; ANTI_INJECTION_PREAMBLE: string };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require("../anthropic-config") as { endpoint: () => { hostname: string; port: number }; apiPath: (r?: string) => string; apiVersion: () => string };
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { buildAiReviewPrompt, screenGeneratedArtifact } = require("../fix-path-screening") as {
+  buildAiReviewPrompt: (files: RepoFile[]) => string;
+  screenGeneratedArtifact: (original: string, generated: string) => { ok: boolean };
+};
 
 // This module spends GateTest's own key on a customer's hosted scan, so it
 // sits under the daily server-key ceiling like every other automatic server-key
@@ -69,12 +73,6 @@ function selectFiles(fc: RepoFile[]): RepoFile[] {
     picked.push(f);
   }
   return picked;
-}
-
-function buildPrompt(files: RepoFile[]): string {
-  // Repository paths and contents are customer-controlled: wrapped, never bare.
-  const blocks = files.map((f) => `====== FILE ======\n${wrapUntrusted("file-path", f.path)}\n${wrapUntrusted("file-content", f.content)}`).join("\n\n");
-  return `${ANTI_INJECTION_PREAMBLE}\n${blocks}\n\nReturn findings as a JSON array. Each finding: { file: string, severity: 'critical'|'high'|'medium'|'low', issue: string, line?: number }. Return [] if no real bugs. Output ONLY the JSON array, nothing else.`;
 }
 
 interface ApiResult {
@@ -174,7 +172,7 @@ export const aiReview: ModuleRunner = async (ctx: ModuleContext): Promise<Module
     }
   }
 
-  const prompt = buildPrompt(files);
+  const prompt = buildAiReviewPrompt(files);
 
   let result: ApiResult;
   try {
@@ -216,8 +214,12 @@ export const aiReview: ModuleRunner = async (ctx: ModuleContext): Promise<Module
     return { checks: 1, issues: 1, details: ["AI review response parse failed"], costUsd, tokensIn, tokensOut };
   }
 
-  const details = findings.map(
-    (f) => `${f.file}: [${f.severity}] ${f.issue}${typeof f.line === "number" ? ` (line ${f.line})` : ""}`,
-  );
+  // A finding's text is shown to the customer: one that quotes a credential
+  // shape or echoes our instructions keeps its file and severity, loses the text.
+  const WITHHELD = "(finding text withheld: it contained what looks like a credential or echoed internal text)";
+  const details = findings.map((f) => {
+    const issueText = screenGeneratedArtifact("", String(f.issue)).ok ? String(f.issue) : WITHHELD;
+    return `${f.file}: [${f.severity}] ${issueText}${typeof f.line === "number" ? ` (line ${f.line})` : ""}`;
+  });
   return { checks: files.length, issues: findings.length, details, costUsd, tokensIn, tokensOut };
 };

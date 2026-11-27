@@ -360,8 +360,8 @@ test('buildDiagnosisPrompt — embeds prior-art when supplied', () => {
   assert.match(prompt, /PRIOR-ART \(12 similar/);
   assert.match(prompt, /secrets fired in 75%/);
   // Wrapped as untrusted, like every other externally-derived value.
-  assert.match(prompt, /<untrusted_prior_art>/);
-  assert.match(prompt, /<\/untrusted_prior_art>/);
+  assert.match(prompt, /<untrusted_prior_art_[0-9a-f]{24}>/);
+  assert.match(prompt, /<\/untrusted_prior_art_[0-9a-f]{24}>/);
 });
 
 test('buildDiagnosisPrompt — ships the anti-template guard with the prior-art', () => {

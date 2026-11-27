@@ -118,6 +118,8 @@ const { maskSource } = require('../core/source-strip');
 const { isIllustrationPath } = require('../core/scan-scope');
 const { unusedTlsCredentials } = require('../core/tls-credentials');
 const { isPartialTree } = require('../core/tree-coverage');
+const { ParseIndex } = require('../core/parse-index');
+const { analyzeJsCookieSecurity } = require('../core/ast-cookie-security');
 
 // Transport facts, read from LIVE code (a match must start where the masked
 // text shows code — a commented-out `https.createServer` is not TLS).
@@ -163,6 +165,18 @@ const JS_WEAK_SECRET_RE =
 // keeps firing whatever its case.
 const LABEL_ENTRY_RE = /^\s*(?:[A-Za-z_$][\w$]*|["'][^"']+["'])\s*:\s*["'][^"']*["']\s*,?\s*$/;
 const SESSION_CONTEXT_RE = /session|cookie|csrf|jwt|auth|signing|hmac/i;
+
+// A script that exists only to feed a code generator (`packages/auth/script/
+// auth-cli.ts`: the auth library's CLI reads it to emit the database schema, it
+// never serves a request) carries dummy config. Both facts are required: the
+// file sits under a `script(s)` directory segment AND its own comments say it
+// is for generation. A secret in a server file under `scripts/` that never
+// says so keeps firing.
+const GENERATION_ONLY_COMMENT_RE = /(?:\/\/|\/\*|^\s*\*)[^\n]*\b(?:only|solely|just|purely)\b[^\n]*\b(?:generat\w*|codegen|schema)\b/im;
+function isGenerationOnlyScript(rel, text) {
+  const segs = String(rel).replace(/\\/g, '/').toLowerCase().split('/');
+  return segs.slice(0, -1).some((s) => s === 'script' || s === 'scripts') && GENERATION_ONLY_COMMENT_RE.test(text);
+}
 
 function isLabelMapEntry(value, lines, i) {
   if (value !== 'Secret') return false;
@@ -486,7 +500,7 @@ function isNonCredentialCookieName(name) {
 // NAME is a string literal or a bare identifier (resolved against a same-file
 // `const X = "literal"`).
 const COOKIE_CALL_RE =
-  /(?:\bsetCookie|\.cookie|\bcookies?\.set)\s*\(\s*(?:[A-Za-z_$][\w$]*\s*,\s*)?(?:(['"`])([^'"`\n]+)\1|([A-Za-z_$][\w$]*))/g;
+  /(?:\bsetCookie|\.cookie|\bcookies?\.set|\)\s*\.set)\s*\(\s*(?:[A-Za-z_$][\w$]*\s*,\s*)?(?:(['"`])([^'"`\n]+)\1|([A-Za-z_$][\w$]*))/g;
 const COOKIE_LOOKBACK_LINES = 10;
 
 /** The cookie name of the nearest `setCookie(...)`-style call at or above
@@ -504,6 +518,21 @@ function cookieNameNear(lines, i, text) {
     return decl ? decl[2] : null;
   }
   return null;
+}
+
+/** A cookie is exempt from `httpOnly:false` only when its resolved name reads
+ *  as a PREFERENCE (`locale`, `_medusa_locale`, `theme`, `consent`) and
+ *  carries no credential stem anywhere in it. The stems are matched as
+ *  substrings of the lower-cased name with separators removed, so the
+ *  single-token session names (`PHPSESSID`, `JSESSIONID`, `.ASPXAUTH`, `uid`,
+ *  `ticket`) are credentials. Any other name keeps firing. */
+const PREFERENCE_NAME_SEGMENTS = new Set(['locale', 'lang', 'language', 'theme', 'consent', 'currency', 'timezone', 'tz', 'region', 'country']);
+const CREDENTIAL_STEM_RE = /sess|sid|auth|token|jwt|ticket|login|secret|passw|credential|remember|uid|identity|account|bearer|apikey|oauth|csrf|xsrf|user/;
+function isPreferenceCookieName(name) {
+  const flat = String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  if (CREDENTIAL_STEM_RE.test(flat)) return false;
+  return String(name || '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+    .split(/[^a-z0-9]+/).filter(Boolean).some((seg) => PREFERENCE_NAME_SEGMENTS.has(seg));
 }
 
 /** Every `Set-Cookie` header on a fetched response — a WHATWG `Headers`
@@ -611,6 +640,7 @@ class CookieSecurityModule extends BaseModule {
     // Session configs without `secure`, and the app's transport, are judged
     // together once every file is read (_reportSessionTransport).
     const transport = { sessions: [], listeners: [], tls: false };
+    const parseIndex = (config && config.parseIndex) || new ParseIndex();
 
     for (const abs of files) {
       const rel = repoRelative(projectRoot, abs);
@@ -633,8 +663,9 @@ class CookieSecurityModule extends BaseModule {
 
       const ext = path.extname(abs).toLowerCase();
       if (JS_EXTS.has(ext)) {
-        issues += this._scanJs(rel, text, result);
-        const absent = this._checkSessionCookieConfig(rel, text);
+        const astRes = analyzeJsCookieSecurity(text, rel, { parseIndex });
+        issues += this._scanJs(rel, text, result, astRes);
+        const absent = this._checkSessionCookieConfig(rel, text, astRes);
         if (absent) transport.sessions.push(absent);
         this._readTransport(rel, text, transport);
       } else if (PY_EXTS.has(ext)) {
@@ -718,10 +749,14 @@ class CookieSecurityModule extends BaseModule {
    * Comments are blanked (newlines preserved, so line numbers hold) before
    * the check — a commented-out flag is an absent flag.
    */
-  _checkSessionCookieConfig(rel, text) {
+  _checkSessionCookieConfig(rel, text, astRes) {
     // Both module systems: the CommonJS-only test let every ESM
     // `import session from 'express-session'` skip this rule (2026-09-05).
     if (!SESSION_MIDDLEWARE_RE.test(text)) return null;
+    if (astRes && astRes.ok && astRes.sessionAbsentLines.length > 0) {
+      const isExample = /(^|\/)(examples?|samples?|demos?)\//.test(rel) || isIllustrationPath(rel.toLowerCase());
+      return { rel, line: astRes.sessionAbsentLines[0], appCode: !(this._isTestPath(rel) || isExample) };
+    }
     const live = text
       .replace(/\/\*[\s\S]*?\*\//g, (s) => s.replace(/[^\n]/g, ' '))
       .replace(/\/\/[^\n]*/g, ' ');
@@ -836,11 +871,60 @@ class CookieSecurityModule extends BaseModule {
     return n;
   }
 
-  _scanJs(rel, text, result) {
+  _scanJs(rel, text, result, astRes) {
     const isTest = this._isTestPath(rel);
     const errSev = isTest ? 'warning' : 'error';
     const warnSev = isTest ? 'info' : 'warning';
     const lines = text.split(/\r?\n/);
+
+    // Primary path: AST constant-propagation prover via ParseIndex. Falls back
+    // to masked-line regex only when the parser is unavailable or fails to parse.
+    if (astRes && astRes.ok) {
+      let issues = 0;
+      for (const hit of astRes.findings) {
+        const lineIdx = hit.line - 1;
+        if (this._suppressed(lines, lineIdx)) continue;
+        if (hit.id === 'js-httponly-false') {
+          const cookieName = hit.cookieName || cookieNameNear(lines, lineIdx, text);
+          if (cookieName && (isCsrfTokenCookieName(cookieName) || isNonCredentialCookieName(cookieName) || isPreferenceCookieName(cookieName))) continue;
+          result.addCheck(`cookie-sec:js-httponly-false:${rel}:${hit.line}`, false, {
+            severity: errSev,
+            message: '`httpOnly: false` on a session cookie — readable from JS. XSS becomes session takeover.',
+            file: rel,
+            line: hit.line,
+          });
+          issues += 1;
+        } else if (hit.id === 'js-secure-false') {
+          result.addCheck(`cookie-sec:js-secure-false:${rel}:${hit.line}`, false, {
+            severity: warnSev,
+            message: '`secure: false` allows the cookie over plain HTTP — a network attacker can read it.',
+            file: rel,
+            line: hit.line,
+          });
+          issues += 1;
+        } else if (hit.id === 'js-samesite-none-insecure') {
+          result.addCheck(`cookie-sec:js-samesite-none-insecure:${rel}:${hit.line}`, false, {
+            severity: warnSev,
+            message: '`sameSite: "none"` without `secure: true` — browsers reject or drop cross-site cookies sent over plain HTTP.',
+            file: rel,
+            line: hit.line,
+          });
+          issues += 1;
+        } else if (hit.id === 'js-weak-secret') {
+          if (isLabelMapEntry(hit.value, lines, lineIdx) || isGenerationOnlyScript(rel, text)) continue;
+          result.addCheck(`cookie-sec:js-weak-secret:${rel}:${hit.line}`, false, {
+            severity: errSev,
+            message: `Session secret is a known-weak placeholder ("${hit.value}") — replace before deploy.`,
+            file: rel,
+            line: hit.line,
+            value: hit.value,
+          });
+          issues += 1;
+        }
+      }
+      return issues;
+    }
+
     const masked = this._maskedLines(text);
     let issues = 0;
 
@@ -856,7 +940,7 @@ class CookieSecurityModule extends BaseModule {
           // read by page JS on purpose (the live-response check already
           // exempts the CSRF name; this is the static twin).
           const cookieName = cookieNameNear(lines, i, text);
-          if (cookieName && (isCsrfTokenCookieName(cookieName) || isNonCredentialCookieName(cookieName))) continue;
+          if (cookieName && (isCsrfTokenCookieName(cookieName) || isNonCredentialCookieName(cookieName) || isPreferenceCookieName(cookieName))) continue;
         }
         result.addCheck(`cookie-sec:${rule.id}:${rel}:${i + 1}`, false, {
           severity: rule.sev === 'err' ? errSev : warnSev,
@@ -868,7 +952,7 @@ class CookieSecurityModule extends BaseModule {
       }
 
       const weakMatch = this._matchOnRaw(code, line, JS_WEAK_SECRET_SHAPE_RE, JS_WEAK_SECRET_RE);
-      if (weakMatch && !isLabelMapEntry(weakMatch[1], lines, i)) {
+      if (weakMatch && !isLabelMapEntry(weakMatch[1], lines, i) && !isGenerationOnlyScript(rel, text)) {
         result.addCheck(`cookie-sec:js-weak-secret:${rel}:${i + 1}`, false, {
           severity: errSev,
           message: `Session secret is a known-weak placeholder ("${weakMatch[1]}") — replace before deploy.`,

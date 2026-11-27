@@ -4,12 +4,8 @@
 
 **AI-powered code quality. Pay per scan via Stripe.**
 
-<!-- Our own live GateTest grade — the flagship example of the embeddable
-     badge at /badge/:owner/:repo (dynamic SVG, cached 5 min, "not scanned"
-     fallback when no scan is on record yet — see website/app/badge). -->
-[![GateTest](https://gatetest.io/badge/crclabs-hq/GateTest)](https://gatetest.io)
 [![npm](https://img.shields.io/npm/v/@gatetest/cli.svg)](https://www.npmjs.com/package/@gatetest/cli)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: Proprietary](https://img.shields.io/badge/license-Proprietary-blue.svg)](LICENSE)
 [![Modules](https://img.shields.io/badge/modules-125-purple.svg)](#what-it-replaces)
 [![Tests](https://img.shields.io/badge/tests-6000%2B-brightgreen.svg)](#real-repo-proofs)
 [![Node](https://img.shields.io/badge/node-%E2%89%A520-339933.svg)](https://nodejs.org/)
@@ -90,7 +86,7 @@ The flags used most often; `gatetest --help` is the complete, authoritative list
 
 ### No-Slop gate
 
-`gatetest --suite no-slop --diff` is the pre-merge banned-pattern gate (Craig 2026-11-04: every platform that runs CI should have it). Module `noSlop` also fails the run, as an error, on any line a change **adds** that carries an unfinished-work marker, a TypeScript suppression directive, an `any` annotation, an empty `catch` or a `console.log`: add `gatetest --module noSlop --since origin/main` as a CI step. It judges added lines only, says "not checked" when no diff base resolves, and a deliberate case carries `// no-slop-ok`. The rules are in [gatetest.io/no-slop](https://gatetest.io/no-slop).
+`gatetest --suite no-slop --diff` is the pre-merge banned-pattern gate. It needs a GateTest key (`GATETEST_API_KEY`); without one the run exits 3 (not checked), so set the key as a secret in your CI before adding it as a step. Module `noSlop` also fails the run, as an error, on any line a change **adds** that carries an unfinished-work marker, a TypeScript suppression directive, an `any` annotation, an empty `catch` or a `console.log`: add `gatetest --module noSlop --since origin/main` as a CI step (also key-gated). It judges added lines only, says "not checked" when no diff base resolves, and a deliberate case carries `// no-slop-ok`. The rules are in [gatetest.io/no-slop](https://gatetest.io/no-slop).
 
 The No-Slop Gate is a paid, key-gated module ($49/mo per org): it runs with a GateTest key in `GATETEST_API_KEY`, in hosted Full, Scan+Fix, Forensic and Continuous scans, and it is no longer in the default `standard` suite. Without a key it reports "not checked" and the exit code is unaffected.
 
@@ -314,11 +310,11 @@ Connect GateTest directly to Claude Code (or any MCP-compatible AI) in one comma
 claude mcp add gatetest -- npx -y @gatetest/mcp-server
 ```
 
-24 tools in four groups:
+30 tools in four groups:
 
 | Group | Tools | What it does |
 |-------|-------|--------------|
-| **Scan the code** | `scan_local`, `run_module`, `list_modules`, `check_health`, `fix_issue`, `explain_finding`, `compose_pr`, `scan_url`, `scan_repo`, `get_badge`, `get_report`, `audit_log`, `compare_repos` | Scan and fix local code, a live URL or a public repository |
+| **Scan the code** | `scan_local`, `run_module`, `list_modules`, `check_health`, `fix_issue`, `explain_finding`, `compose_pr`, `scan_url`, `scan_repo`, `get_badge`, `get_report`, `audit_log`, `compare_repos`, `sovereign_aibom`, `sovereign_php_audit`, `sovereign_ide_audit`, `sovereign_ci_template`, `sovereign_trust_verify`, `sovereign_calibrate` | Scan and fix local code, a live URL or a public repository, plus offline sovereign AIBOM, PHP/IDE auditing, CI templates, trust-bundle attestation verification, and prover calibration |
 | **See the live page** | `capture_screenshot`, `get_visual_diff`, `run_live_checks` | Capture the rendered page as an image; report runtime and console errors on a live URL |
 | **Read production errors** | `get_production_errors`, `resolve_stack_trace`, `blame_regression` | Sentry/Datadog/Rollbar errors with file:line; resolve a minified stack trace via source maps; find the git commit that introduced a line. The last two are also CLI subcommands (`gatetest trace`, `gatetest blame`), one implementation for both entry points |
 | **Verify the fix** | `verify_fix`, `run_tests`, `stream_logs`, `query_db`, `http_request` | Pass/fail re-check scoped to the files you edited; run the project's tests; tail logs; read-only queries; call an API |
@@ -719,7 +715,7 @@ GateTest is not magic. The things it does not yet do, said out loud:
 
 **AI layer.** In the CLI the customer brings their own `ANTHROPIC_API_KEY` and pays the provider directly. On the website the key is managed and the cost is folded into the tier price. Every AI success is distilled into a recipe by the flywheel orchestrator (see [`lib/`](lib/) and the AI CI-fixer at [`scripts/ai-ci-fixer.js`](scripts/ai-ci-fixer.js)) so subsequent runs on the same pattern are deterministic and free.
 
-The codebase ships under MIT and the gate runs on your machine. The one thing that can leave it is the anonymized telemetry upload, which is on by default and carries only module and rule ids with counts and one random install id — never code, paths, findings or repo names (what is sent and the three ways to turn it off: [Self-hosted and air-gapped](#self-hosted-and-air-gapped)). The AI-backed fix paths are the only other network use, and they are opt-in.
+The CLI is proprietary software provided free to run on your machine. The one thing that can leave it is the anonymized telemetry upload, which is on by default and carries only module and rule ids with counts and one random install id — never code, paths, findings or repo names (what is sent and the three ways to turn it off: [Self-hosted and air-gapped](#self-hosted-and-air-gapped)). The AI-backed fix paths are the only other network use, and they are opt-in.
 
 ---
 
@@ -752,7 +748,7 @@ Bug reports and feature requests are welcome at [gatetest.io/support](https://ga
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Proprietary — All Rights Reserved. See [LICENSE](LICENSE).
 
 ---
 

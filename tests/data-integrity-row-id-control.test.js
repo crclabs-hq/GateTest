@@ -10,7 +10,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const { makeTempDir } = require('./helpers/tmp-dir');
+const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir');
 const DataIntegrity = require('../src/modules/data-integrity');
 const { isRowIdName } = require('../src/core/record-id-names');
 
@@ -87,13 +87,17 @@ const QUIET = [
   'JSON.stringify({ ok: true, credentials: { token_id: row.id } })',
 ];
 
-function fires(snippet) {
+async function fires(snippet) {
   const root = makeTempDir('gt-di-rowid-');
-  fs.mkdirSync(path.join(root, 'src'), { recursive: true });
-  fs.writeFileSync(path.join(root, 'src', 'runs.ts'), `export const d = { details: ${snippet} };\n`);
-  const result = { checks: [], addCheck(name, passed, d = {}) { this.checks.push({ name, passed, ...d }); } };
-  return new DataIntegrity().run(result, { projectRoot: root })
-    .then(() => result.checks.some((c) => !c.passed && c.name.startsWith('data:pii:Sensitive data serialized')));
+  try {
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'src', 'runs.ts'), `export const d = { details: ${snippet} };\n`);
+    const result = { checks: [], addCheck(name, passed, d = {}) { this.checks.push({ name, passed, ...d }); } };
+    await new DataIntegrity().run(result, { projectRoot: root });
+    return result.checks.some((c) => !c.passed && c.name.startsWith('data:pii:Sensitive data serialized'));
+  } finally {
+    removeTempDir(root);
+  }
 }
 
 describe('data-integrity: credential row id vs credential', () => {

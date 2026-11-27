@@ -5,6 +5,16 @@ Completed build plans, shipped specs, version changelogs, and resolved Known Iss
 > Split out of CLAUDE.md (the Bible) 2026-07-07 to keep every session's context lean.
 > The Bible holds rules + current truth; this file holds the detail. Nothing was deleted.
 
+## 2026-11-26 — v1.64.1 prepared (@gatetest/cli 1.64.1, @gatetest/mcp-server 1.3.1)
+
+Craig approved the v1.64.1 release on 2026-11-26. Not on npm until the tag `v1.64.1` is pushed after merge (`.gluecron/workflows/publish.yml`).
+
+**Why now:** supersedes the unpublished `v1.64.0` tag (which predated the proprietary license cleanup) so npm publishes `@gatetest/cli` 1.64.1 and `@gatetest/mcp-server` 1.3.1 with the proprietary `LICENSE` and cleaned package metadata (#10479), plus aligned hosted Free/Quick Scan checks (#10480).
+
+**Also shipped since v1.64.0 prepared:** proprietary license alignment across CLI, MCP server, VS Code extension, and site copy (#10479); hosted Free/Quick Scan module honesty (`syntax, dependencies, secrets, codeQuality`, #10480); eight customer CLI fixes (#10267); private-repository visibility isolation; diff-scoped estate PR scanning and worker memory isolation (#9975, #10070, #10147, #10246).
+
+**Packages:** `@gatetest/cli` 1.64.1 and `@gatetest/mcp-server` 1.3.1 (still requiring `@gatetest/cli` `^1.62.0`, never the version being released).
+
 ## 2026-11-21 — Box 161 deploy path: second retirement step (the chained leftovers)
 
 **Removed:** `scripts/deploy/switch-proxy.sh`, `scripts/deploy/systemd/gatetest-web@.service`, the blue/green branch of `blue-green-restart.sh` (the file keeps its name and is now `systemctl restart gatetest-web`, used by `secrets-apply.sh`), the template copy in `install-pull-deploy.sh`, the template install and the `rm` of it in `install-secrets.sh` / `bootstrap.sh`, and `pull-deploy.sh`'s blue/green mode (it always deploys in place now). `install-secrets.sh` reads the vault owner from `infra/systemd/gatetest-web.service`.

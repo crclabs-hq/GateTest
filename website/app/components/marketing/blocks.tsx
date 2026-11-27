@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { moduleLabel } from "@/app/lib/module-label";
 
 /**
  * Body blocks shared by the stack pages (/for/nextjs, /for/nodejs,
@@ -49,7 +50,7 @@ export function ExampleList({ items }: { items: ExampleItem[] }) {
         <div key={e.code} className="mk-glass mk-card">
           <p style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
             {e.severity && <><i className="mk-found-sq" aria-hidden="true" /><span style={{ color: "var(--found-hot)" }}>{e.severity}</span></>}
-            <span className="mk-mono" style={{ margin: 0 }}>{e.module}</span>
+            <span className="mk-mono" style={{ margin: 0 }}>{moduleLabel(e.module)}</span>
           </p>
           {e.title && <h3>{e.title}</h3>}
           <pre className="mk-mono" style={{ margin: "0 0 12px", fontSize: 13, whiteSpace: "pre-wrap", overflowWrap: "anywhere", color: "var(--ink)" }}>{e.code}</pre>

@@ -1,10 +1,12 @@
-const { describe, it, beforeEach, afterEach } = require('node:test');
+const { describe, it, beforeEach, afterEach, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
 const ErrorSwallowModule = require('../src/modules/error-swallow');
+const { assertGrowsLinearly } = require('./helpers/growth-guard');
+const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir');
 
 function makeResult() {
   return {
@@ -122,11 +124,12 @@ describe('errorSwallow — a sentinel whose first test visibly handles the absen
   });
 });
 
-// A 100 KB adversarial line must not cost seconds: `.cancel(` is read with
-// indexOf and trims, never a regex that backtracks over the caller's text.
+// An adversarial line must not cost super-linear time: `.cancel(` is read with
+// indexOf and trims, never a regex that backtracks over the caller's text. Growth
+// at 8x the line (12.5 KB -> 100 KB) is the judge, with a hang guard, never milliseconds.
 describe('errorSwallow — the stream-cancel read is linear', () => {
-  const { performance } = require('node:perf_hooks');
-  const BIG = 100 * 1024;
+  const dirs = [];
+  after(() => { for (const d of dirs) removeTempDir(d); });
   const LINES = {
     'whitespace run after a.cancel(': (n) => `a.cancel(${' '.repeat(n)}x`,
     'whitespace run then a bad char': (n) => `a.cancel(${' '.repeat(n)}!)`,
@@ -135,15 +138,14 @@ describe('errorSwallow — the stream-cancel read is linear', () => {
     'question marks': (n) => `a${'?'.repeat(n)}.cancel(`,
   };
   for (const [label, make] of Object.entries(LINES)) {
-    it(`under 500 ms: ${label}`, async () => {
-      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-es-linear-'));
-      try {
+    it(`grows linearly: ${label}`, async () => {
+      await assertGrowsLinearly(assert, label, (n) => {
+        const tmp = makeTempDir('gt-es-linear-');
+        dirs.push(tmp);
         fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
-        fs.writeFileSync(path.join(tmp, 'src/a.ts'), `async function f(a, x) {\n  ${make(BIG)}).catch(() => {});\n}\n`);
-        const t0 = performance.now();
-        await scan(tmp);
-        assert.ok(performance.now() - t0 < 500, `took ${Math.round(performance.now() - t0)} ms`);
-      } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+        fs.writeFileSync(path.join(tmp, 'src/a.ts'), `async function f(a, x) {\n  ${make(n)}).catch(() => {});\n}\n`);
+        return () => scan(tmp);
+      }, { sizes: [12800, 102400] });
     });
   }
   it('control: a real stream cancel with a reason is still teardown', () => {

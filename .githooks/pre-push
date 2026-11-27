@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# GateTest Fail-Closed Pre-Push Hook
+# Activate locally with: git config core.hooksPath .githooks
+
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+ENFORCER="${ROOT_DIR}/scripts/enforce-goal-guardrails.mjs"
+
+NODE_BIN=""
+if command -v node >/dev/null; then
+  NODE_BIN="$(command -v node)"
+elif [ -x "/opt/homebrew/bin/node" ]; then
+  NODE_BIN="/opt/homebrew/bin/node"
+else
+  echo "BLOCKED: node executable not found in PATH or /opt/homebrew/bin/node" >&2
+  exit 1
+fi
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ -z "${remote_ref:-}" ]; then
+    continue
+  fi
+  if [ "$remote_ref" = "refs/heads/main" ]; then
+    echo "BLOCKED: Direct push to refs/heads/main is prohibited. Push a feature branch and use Merjax auto-merge." >&2
+    exit 1
+  fi
+done
+
+BASE_REF=""
+for candidate in gluecron/main origin/main main; do # retired-ok: git remote compatibility name
+  if git rev-parse --verify "${candidate}^{commit}" >/dev/null; then
+    BASE_REF="$candidate"
+    break
+  fi
+done
+
+if [ -z "$BASE_REF" ]; then
+  echo "BLOCKED: Unable to resolve a valid base ref for pre-push guardrails." >&2
+  exit 1
+fi
+
+CHANGED_FILES="$(git diff --name-only "${BASE_REF}...HEAD")"
+if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(CODEOWNERS|\.githooks/pre-push)$'; then
+  echo "BLOCKED: Modifying CODEOWNERS or .githooks/pre-push requires human governance approval." >&2
+  exit 1
+fi
+
+if [ ! -f "$ENFORCER" ]; then
+  echo "BLOCKED: Missing guardrail enforcer at ${ENFORCER}" >&2
+  exit 1
+fi
+
+exec "$NODE_BIN" "$ENFORCER" --mode=local --base="$BASE_REF"

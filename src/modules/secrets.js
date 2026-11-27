@@ -5,7 +5,7 @@
 
 const BaseModule = require('./base-module');
 const { honoured } = require('../core/inline-markers');
-const { findRepoRoot } = require('../core/repo-root');
+const { findRepoRoot, isOwnGateTestRepo } = require('../core/repo-root');
 const { gitignoreCovers } = require('../core/gitignore-covers');
 const fs = require('fs');
 const path = require('path');
@@ -13,6 +13,8 @@ const { repoRelative } = require('../core/repo-path');
 const { WALK_EXCLUDES, isSecretScanPath } = require('../core/walk-excludes');
 const { literalKindAt } = require('../core/source-strip');
 const { checkHistory } = require('../core/secret-history');
+const { ParseIndex } = require('../core/parse-index');
+const { findAstReconstructedSecrets } = require('../core/ast-secrets');
 
 /**
  * Values that ANNOUNCE they are not credentials.
@@ -85,6 +87,18 @@ const MASKED_VALUE_RE = /[\u2022*]{3,}/;
  */
 const DB_URL_PARTS_RE = /^[a-z][a-z0-9+.-]*:\/\/(?:([^:@/?#]*)(?::([^@/?#]*))?@)?(\[[^\]]+\]|[^:/?#]+)/i;
 const LOOPBACK_HOST_RE = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|::1)$/i;
+// Filler the shared PLACEHOLDER_VALUE_RE does not name (holdout 2026-11-24:
+// fastapi's `.env` full of `changethis`), and values that are not secrets at all.
+const EXTRA_FILLER_RE = /(?:^|[^a-z0-9])(?:change[_-]?this|your[_-][\w-]*here)(?=[^a-z0-9]*$)/i;
+// `password = "{{ password }}"`: a template slot filled at render time.
+const TEMPLATE_SLOT_VALUE_RE = /["'`]\s*\{\{[^{}]*\}\}\s*["'`]?$/;
+// A bcrypt hash is a one-way digest, never a credential, wherever it sits.
+const BCRYPT_HASH_VALUE_RE = /["'`]\$2[abxy]\$\d{2}\$[./A-Za-z0-9]{53}["'`]?/;
+// `${VAR:?Variable not set}`: a message with a space is an error sentence, not a value.
+// One word (`${P:?RealPw99}`) could be the password itself and stays judged.
+const ERROR_EXPANSION_RE = /\$\{([A-Za-z_]\w*):?\?[^}\s]*\s[^}]*\}/g;
+const isFillerValue = (v) => PLACEHOLDER_VALUE_RE.test(v) || EXTRA_FILLER_RE.test(v);
+
 const PLACEHOLDER_HOST_RE = /^(?:host|hostname|server|db[-_]?host|your[-_]?host|my[-_]?host|(?:[a-z0-9-]+\.)*example\.(?:com|org|net))$/i;
 const COMPOSE_SAME_DEFAULT_RE = /^[a-z][a-z0-9+.-]*:\/\/\$\{[A-Za-z_]\w*:?-([A-Za-z0-9_]+)\}:\$\{[A-Za-z_]\w*:?-\1\}@[a-z0-9_-]+(?::\d+)?(?:[/?#]|$)/i;
 const QUERY_PASSWORD_PARAM_RE = /(?:password|passwd|pwd|pass)$/i;
@@ -210,11 +224,18 @@ const VENDOR_SHAPED_TYPES = new Set([
   'Private Key',
   'GitHub PAT',
   'GitHub OAuth Token',
+  'GitHub User/Server/Refresh Token',
   'GitHub Fine-Grained Token',
   'OpenAI/Stripe Key',
+  'API Secret Key',
   'Stripe Live Key',
+  'Stripe Restricted Live Key',
+  'Stripe Webhook Secret',
   'Slack Token',
   'AWS Access Key ID',
+  'npm Access Token',
+  'SendGrid API Key',
+  'PyPI Upload Token',
 ]);
 
 /**
@@ -558,10 +579,17 @@ function buildSecretPatterns() {
     { regex: /-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PGP) )?PRIVATE KEY(?: BLOCK)?-----/g, type: 'Private Key', illustrationIfElided: true },
     { regex: /ghp_[A-Za-z0-9_]{36,}/g, type: 'GitHub PAT' },
     { regex: /gho_[A-Za-z0-9_]{36,}/g, type: 'GitHub OAuth Token' },
+    { regex: /gh[usr]_[A-Za-z0-9_]{36,}/g, type: 'GitHub User/Server/Refresh Token' },
     { regex: /github_pat_[A-Za-z0-9_]{22,}/g, type: 'GitHub Fine-Grained Token' },
     { regex: /sk-[A-Za-z0-9]{32,}/g, type: 'OpenAI/Stripe Key' },
+    { regex: /sk-(?:proj|ant-api\d+|svcacct)-[A-Za-z0-9_-]{24,}/g, type: 'API Secret Key' },
     { regex: /sk_live_[A-Za-z0-9]{24,}/g, type: 'Stripe Live Key' },
+    { regex: /rk_live_[A-Za-z0-9]{24,}/g, type: 'Stripe Restricted Live Key' },
+    { regex: /whsec_[A-Za-z0-9]{32,}/g, type: 'Stripe Webhook Secret' },
     { regex: /xox[bprs]-[A-Za-z0-9-]{10,}/g, type: 'Slack Token' },
+    { regex: /npm_[A-Za-z0-9]{36}/g, type: 'npm Access Token' },
+    { regex: /SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}/g, type: 'SendGrid API Key' },
+    { regex: /pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}/g, type: 'PyPI Upload Token' },
     // A backtick closes a template literal or a Markdown code span the same
     // way a quote closes a string; without it `mongodb://localhost` in a
     // sentence of docs/HISTORY.md read as `localhost\`` — a host that no
@@ -755,6 +783,8 @@ class SecretsModule extends BaseModule {
     if (!parts) return false;
     const [, user = '', password = '', host = ''] = parts;
     const loopback = LOOPBACK_HOST_RE.test(host);
+    // No userinfo at all (`mongodb://mongodb:27017/x`): nothing in it can authenticate.
+    if (/^[a-z][a-z0-9+.-]*:\/\/[^@:/?#\s]+(?::\d+)?(?:[/?#]|$)/i.test(url)) return true;
     if (!password) {
       // `user@host` with no password is still no credential.
       return loopback || PLACEHOLDER_HOST_RE.test(host);
@@ -1282,15 +1312,29 @@ class SecretsModule extends BaseModule {
    */
   _linesSecurityReports(projectRoot, config) {
     const owned = new Map();
-    const suite = config && config._runnerOptions && config._runnerOptions.suite;
+    const opts = (config && config._runnerOptions) || {};
+    const suite = opts.suite;
     if (!suite || suite === 'smart' || typeof config.getSuite !== 'function') return owned;
+    // Never defer to `security` when it is skipped, disabled, softened below error, or budget-constrained.
+    if (Array.isArray(opts.skipModules) && opts.skipModules.includes('security')) return owned;
+    if (Array.isArray(config._plannedModules) && !config._plannedModules.includes('security')) return owned;
+    if (typeof config.isModuleEnabled === 'function' && !config.isModuleEnabled('security')) return owned;
+    const secCfg = typeof config.getModuleConfig === 'function' ? (config.getModuleConfig('security') || {}) : {};
+    if (secCfg.enabled === false) return owned;
+    if (secCfg.severity && secCfg.severity !== 'error') return owned;
+    if (Array.isArray(config._budgetDeferredModules) && config._budgetDeferredModules.includes('security')) return owned;
+    if (typeof opts.budgetMs === 'number' && opts.budgetMs === 0) return owned;
     try {
       const members = config.getSuite(suite);
       if (!Array.isArray(members) || !members.includes('security') || !members.includes('secrets')) return owned;
       const SecurityModule = require('./security');
       const checks = [];
       const sink = { checks, addCheck(name, passed, meta) { checks.push({ name, passed, ...(meta || {}) }); } };
-      new SecurityModule()._scanForSecrets(projectRoot, sink);
+      const secMod = new SecurityModule();
+      if (this._incrementalContext) secMod._incrementalContext = this._incrementalContext;
+      if (this._scanPathFilter) secMod._scanPathFilter = this._scanPathFilter;
+      if (this._scanLimits) secMod._scanLimits = this._scanLimits;
+      secMod._scanForSecrets(projectRoot, sink);
       for (const c of checks) {
         if (c.passed || !String(c.name).startsWith('security:secret:') || !c.file || !c.line) continue;
         const key = String(c.file).replace(/\\/g, '/');
@@ -1358,7 +1402,7 @@ class SecretsModule extends BaseModule {
       //   const K = process.env.NODE_ENV === 'production' ? 'sk_live_…' : …
       // which is a live key the module has an explicit pattern for.
       // Strip the operands; whatever literal is left is still a literal.
-      let scanLine = this._stripComparisonLiterals(line);
+      let scanLine = this._stripComparisonLiterals(line).replace(ERROR_EXPANSION_RE, '${$1}');
 
       // A vendor-DOCUMENTED example credential (exact value, see
       // PUBLISHED_EXAMPLE_CREDENTIALS) authenticates nothing anywhere: it is
@@ -1436,108 +1480,172 @@ class SecretsModule extends BaseModule {
       }
 
       for (const pattern of this.patterns) {
-        // Reset regex lastIndex for global regexes
+        // Iterate every match on the line so an earlier placeholder/reference
+        // match (e.g. `{ a: "$TOK", b: "real_live_secret_99" }`) never blinds a
+        // later real credential matching the same pattern on the same line.
         pattern.regex.lastIndex = 0;
-        if (pattern.regex.test(scanLine)) {
-          // Re-anchor before exec. `test()` above ADVANCED lastIndex on
-          // these /g regexes, so the exec used to resume past the match it
-          // had just found and return null — which silently disabled every
-          // value-based suppression below (placeholders included) for as
-          // long as this module has shipped. Reset, exec, reset again.
-          pattern.regex.lastIndex = 0;
-          // Skip known stand-in / sentinel values that are intentionally visible
-          const m = pattern.regex.exec(scanLine);
-          pattern.regex.lastIndex = 0;
-          if (m) {
-            const val = m[0].toLowerCase();
-            // `your[_-]?(?:\w+[_-])?` so the extremely common
-            // `your_api_key_here` / `your-github-token` shapes are covered,
-            // not just the bare `your_key`.
-            // `example` is bounded so it only suppresses a standalone
-            // stand-in word (`example_secret`, `"example"`). Left
-            // unbounded it swallows any high-entropy value that merely
-            // contains the substring — including AWS's canonical
-            // AKIAIOSFODNN7EXAMPLE — and a secrets module must fail
-            // toward detection, never toward silence.
-            if (PLACEHOLDER_VALUE_RE.test(pattern.type === 'Database URL' ? urlWithoutCredentialValues(m[0]) : val)) continue;
-            // A masked display value — `secret: "whsec_••••••••"` — shows
-            // bullets/asterisks standing in for the real bytes. See
-            // MASKED_VALUE_RE.
-            if (MASKED_VALUE_RE.test(m[0])) continue;
-            // A structural header (a PEM marker) matches on its own, so an
-            // ellipsis beside it never reaches the value check above. On a
-            // line showing a redacted example the header is a description
-            // of a format, not a credential.
-            if (pattern.illustrationIfElided && /\.{3,}|\u2026/.test(line)) continue;
-            // Skip prose values. `CRON_SECRET: 'the scan queue is never
-            // drained'` is a docs/description map keyed by env-var NAME —
-            // the name matches the rule, the value is an English sentence.
-            // Credentials are contiguous high-entropy strings; sentences
-            // are not. See _looksLikeProse for the exact test.
-            if (this._looksLikeProse(m[0], scanLine, m, lines, i)) continue;
-            // Skip values that READ a secret rather than contain one.
-            // See _looksLikeReference for the exact test.
-            if (this._looksLikeReference(m[0])) continue;
-            // A connection string with no credential in it, or a
-            // template one. See _databaseUrlIsPlaceholder. The JSX-text
-            // check re-finds the column on the RAW line (scanLine may have
-            // been rewritten by the comparison/env-read neutralisers),
-            // mirroring _inRegexLiteral just below.
-            if (pattern.type === 'Database URL'
-              && this._databaseUrlIsPlaceholder(m[0], this._isJsxDisplayText(line, line.indexOf(m[0]), ext), line)) continue;
-            // A URL spelled from adjacent string LITERALS (`"postgres://u:" + "pw-" + "x9" + "@h"`)
-            // is cut by the pattern at the first quote; judge the URL the pieces spell.
-            if (pattern.type === 'Database URL' && this._spelledUrlIsPlaceholder(line, m)) continue;
-            // `DYNAMIC_TOKEN = 'DYNAMIC_TOKEN'`, `'jwtSecret' in options`.
-            if (this._isSelfReferentialValue(scanLine, m)) continue;
-            // Stripe `pk_live_…`, an Algolia DocSearch key in its block.
-            if (this._isPublicByDesign(lines, i, m[0], masked, Math.max(0, line.indexOf(m[0])))) continue;
-            if (IDENTIFIER_KEYED_TYPES.has(pattern.type)) {
-              // A name-keyed match is only as good as its value and its
-              // context. `token = "make.bat"`, `reset_url_token =
-              // "set-password"`, a `>>>` doctest, a `secret: 'passphrase'`
-              // inside a TSDoc example — none is a credential. Vendor-shaped
-              // matches never reach here: an AKIA key in a comment is still
-              // a key.
-              if (this._isLabelValue(m[0], scanLine, m)) continue;
-              if (pattern.type === 'Token' && this._tokenSlotHoldsProse(scanLine, m, lines, i)) continue;
-              // A table mapping slots to the env-var names they live under.
-              if (isEnvNameTableEntry(lines, i, this._readNames)) continue;
-              if (this._valueQuoteClosesString(scanLine, m)) continue;
-              // A `.json` data file only: the value's quote is shell or prose
-              // text inside a long JSON string (a ledger note naming a
-              // command). Agent files (settings, transcripts) never take it:
-              // a token pasted into an allow-rule is exactly what they hold.
-              if (ext === '.json' && !isSecretScanPath(relUnix) && !jsonKeyIsCredential(line) && this._valueInsideProseString(scanLine, m)) continue;
-              if (this._isOAuthEnumValue(scanLine, m)) continue;
-              if (DOCTEST_LINE_RE.test(line)) continue;
-              if (masked && this._inDocContext(lines, masked, i, python)) continue;
-            } else if (masked) {
-              // `/AKIA[0-9A-Z]{16}/` — the source of a regex literal is a
-              // description of a key's shape, not a key. `scanLine` may
-              // have been rewritten (comparison operands, env reads), so
-              // the column is re-found on the raw line; unknown → not a
-              // regex, reported (fail toward detection).
-              if (this._inRegexLiteral(lines, masked, i, line.indexOf(m[0]))) continue;
-            }
+        let m;
+        while ((m = pattern.regex.exec(scanLine)) !== null) {
+          if (m[0].length === 0) {
+            if (!pattern.regex.global) break;
+            pattern.regex.lastIndex += 1;
+            continue;
+          }
+          const val = m[0].toLowerCase();
+          // `your[_-]?(?:\w+[_-])?` so the extremely common
+          // `your_api_key_here` / `your-github-token` shapes are covered,
+          // not just the bare `your_key`.
+          // `example` is bounded so it only suppresses a standalone
+          // stand-in word (`example_secret`, `"example"`). Left
+          // unbounded it swallows any high-entropy value that merely
+          // contains the substring — including AWS's canonical
+          // AKIAIOSFODNN7EXAMPLE — and a secrets module must fail
+          // toward detection, never toward silence.
+          if (isFillerValue(pattern.type === 'Database URL' ? urlWithoutCredentialValues(m[0]) : val)) {
+            if (!pattern.regex.global) break;
+            continue;
+          }
+          if (TEMPLATE_SLOT_VALUE_RE.test(m[0]) || BCRYPT_HASH_VALUE_RE.test(m[0])) {
+            if (!pattern.regex.global) break;
+            continue;
+          }
+          // A masked display value — `secret: "whsec_••••••••"` — shows
+          // bullets/asterisks standing in for the real bytes. See
+          // MASKED_VALUE_RE.
+          if (MASKED_VALUE_RE.test(m[0])) {
+            if (!pattern.regex.global) break;
+            continue;
+          }
+          // A structural header (a PEM marker) matches on its own, so an
+          // ellipsis beside it never reaches the value check above. On a
+          // line showing a redacted example the header is a description
+          // of a format, not a credential.
+          if (pattern.illustrationIfElided && /\.{3,}|\u2026/.test(line)) {
+            if (!pattern.regex.global) break;
+            continue;
+          }
+          // Skip prose values. `CRON_SECRET: 'the scan queue is never
+          // drained'` is a docs/description map keyed by env-var NAME —
+          // the name matches the rule, the value is an English sentence.
+          // Credentials are contiguous high-entropy strings; sentences
+          // are not. See _looksLikeProse for the exact test.
+          if (this._looksLikeProse(m[0], scanLine, m, lines, i)) {
+            if (!pattern.regex.global) break;
+            continue;
+          }
+          // Skip values that READ a secret rather than contain one.
+          // See _looksLikeReference for the exact test.
+          if (this._looksLikeReference(m[0])) {
+            if (!pattern.regex.global) break;
+            continue;
+          }
+          // A connection string with no credential in it, or a
+          // template one. See _databaseUrlIsPlaceholder. The JSX-text
+          // check re-finds the column on the RAW line (scanLine may have
+          // been rewritten by the comparison/env-read neutralisers),
+          // mirroring _inRegexLiteral just below.
+          if (pattern.type === 'Database URL'
+            && this._databaseUrlIsPlaceholder(m[0], this._isJsxDisplayText(line, line.indexOf(m[0]), ext), line)) {
+            if (!pattern.regex.global) break;
+            continue;
+          }
+          // A URL spelled from adjacent string LITERALS (`"postgres://u:" + "pw-" + "x9" + "@h"`)
+          // is cut by the pattern at the first quote; judge the URL the pieces spell.
+          if (pattern.type === 'Database URL' && this._spelledUrlIsPlaceholder(line, m)) {
+            if (!pattern.regex.global) break;
+            continue;
+          }
+          // `DYNAMIC_TOKEN = 'DYNAMIC_TOKEN'`, `'jwtSecret' in options`.
+          if (this._isSelfReferentialValue(scanLine, m)) {
+            if (!pattern.regex.global) break;
+            continue;
+          }
+          // Stripe `pk_live_…`, an Algolia DocSearch key in its block.
+          if (this._isPublicByDesign(lines, i, m[0], masked, Math.max(0, line.indexOf(m[0])))) {
+            if (!pattern.regex.global) break;
+            continue;
+          }
+          if (IDENTIFIER_KEYED_TYPES.has(pattern.type)) {
+            // A name-keyed match is only as good as its value and its
+            // context. `token = "make.bat"`, `reset_url_token =
+            // "set-password"`, a `>>>` doctest, a `secret: 'passphrase'`
+            // inside a TSDoc example — none is a credential. Vendor-shaped
+            // matches never reach here: an AKIA key in a comment is still
+            // a key.
+            if (this._isLabelValue(m[0], scanLine, m)) { if (!pattern.regex.global) break; continue; }
+            if (pattern.type === 'Token' && this._tokenSlotHoldsProse(scanLine, m, lines, i)) { if (!pattern.regex.global) break; continue; }
+            // A table mapping slots to the env-var names they live under.
+            if (isEnvNameTableEntry(lines, i, this._readNames)) { if (!pattern.regex.global) break; continue; }
+            if (this._valueQuoteClosesString(scanLine, m)) { if (!pattern.regex.global) break; continue; }
+            // A `.json` data file only: the value's quote is shell or prose
+            // text inside a long JSON string (a ledger note naming a
+            // command). Agent files (settings, transcripts) never take it:
+            // a token pasted into an allow-rule is exactly what they hold.
+            if (ext === '.json' && !isSecretScanPath(relUnix) && !jsonKeyIsCredential(line) && this._valueInsideProseString(scanLine, m)) { if (!pattern.regex.global) break; continue; }
+            if (this._isOAuthEnumValue(scanLine, m)) { if (!pattern.regex.global) break; continue; }
+            if (DOCTEST_LINE_RE.test(line)) { if (!pattern.regex.global) break; continue; }
+            if (masked && this._inDocContext(lines, masked, i, python)) { if (!pattern.regex.global) break; continue; }
+          } else if (masked) {
+            // `/AKIA[0-9A-Z]{16}/` — the source of a regex literal is a
+            // description of a key's shape, not a key. `scanLine` may
+            // have been rewritten (comparison operands, env reads), so
+            // the column is re-found on the raw line; unknown → not a
+            // regex, reported (fail toward detection).
+            if (this._inRegexLiteral(lines, masked, i, line.indexOf(m[0]))) { if (!pattern.regex.global) break; continue; }
           }
           found.push({
             type: pattern.type,
             line: i + 1,
-            preview: safePreview(line, m ? m[0] : null, pattern.type),
-            shape: secretShape(m ? m[0] : ''),
+            preview: safePreview(line, m[0], pattern.type),
+            shape: secretShape(m[0]),
             // Decides the tier in a test tree or prose; irrelevant in src/.
-            live: this._couldBeLive(pattern, m ? m[0] : '', lines, i),
+            live: this._couldBeLive(pattern, m[0], lines, i),
           });
+          break;
         }
+        pattern.regex.lastIndex = 0;
       }
     }
+
+    // AST-backed reconstructed/obfuscated vendor credential pass (split concat,
+    // const folding, template splice, array join, static base64 decoding).
+    const vendorPatterns = this.patterns.filter((p) => VENDOR_SHAPED_TYPES.has(p.type));
+    const astHits = findAstReconstructedSecrets(file, content, {
+      parseIndex: this._parseIndex || null,
+      vendorPatterns,
+    });
+    if (astHits.length > 0) {
+      const foundLines = new Set(found.map((f) => f.line));
+      for (const hit of astHits) {
+        if (foundLines.has(hit.line)) continue;
+        const lineText = lines[hit.line - 1] || '';
+        const prevText = hit.line > 1 ? (lines[hit.line - 2] || '') : '';
+        if (honoured('secrets-ok', /\bsecrets-ok\b/.test(lineText) || /\bsecrets-ok\b/.test(prevText))
+          || honoured('gitleaks:allow', /\bgitleaks:allow\b/i.test(lineText) || /\bgitleaks:allow\b/i.test(prevText))) continue;
+        if (documentedExamplesIn(hit.match).length > 0) {
+          documentedLines.push(hit.line);
+          continue;
+        }
+        if (isFillerValue(hit.match.toLowerCase()) || MASKED_VALUE_RE.test(hit.match) || /\.{3,}|\u2026/.test(hit.match)) continue;
+        const pat = vendorPatterns.find((p) => p.type === hit.type) || { type: hit.type };
+        foundLines.add(hit.line);
+        found.push({
+          type: `${hit.type} (${hit.via})`,
+          line: hit.line,
+          preview: safePreview(lineText, hit.match, hit.type),
+          shape: secretShape(hit.match),
+          live: this._couldBeLive(pat, hit.match, lines, hit.line - 1),
+        });
+      }
+    }
+
     return { found, documentedLines };
   }
 
   async run(result, config) {
     this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
+    this._parseIndex = config.parseIndex || new ParseIndex(projectRoot);
     const sourceExtensions = SOURCE_EXTENSIONS;
 
     const files = this._collectFiles(projectRoot, sourceExtensions, [], { agentFiles: true });
@@ -1557,11 +1665,11 @@ class SecretsModule extends BaseModule {
       // `counterexample-search/` (2026-09-05).
       if (FIXTURE_PATH_RE.test(relPath.replace(/\\/g, '/'))) continue;
 
-      // Skip module source files — they contain detection pattern strings
-      // that match the very rules they implement (e.g. cookie-security.js
-      // has "changeme" as a weak-secret pattern, not an actual secret).
+      // Skip GateTest's own detector module source files (they contain literal
+      // pattern strings for the rules they implement). Never skip `src/modules/`
+      // in customer repositories (NestJS, Angular, modular Node/TS).
       const relUnix = relPath.replace(/\\/g, '/');
-      if (/(?:^|\/)src[\\/]modules[\\/]/.test(relUnix)) continue;
+      if (isOwnGateTestRepo(projectRoot) && /(?:^|\/)src[\\/]modules[\\/]/.test(relUnix)) continue;
 
       if (KEY_FILE_EXTENSIONS.has(path.extname(file).toLowerCase())) {
         const kind = this._classifyKeyFile(file);
@@ -1697,9 +1805,10 @@ class SecretsModule extends BaseModule {
 
   /** `secrets:history` (GT-S.7): see src/core/secret-history.js `checkHistory`; the detector it calls is `_findInContent`. */
   _checkHistory(projectRoot, result, config, treeSecrets = 0) {
+    const ownRepo = isOwnGateTestRepo(projectRoot);
     checkHistory(this, projectRoot, result, config, treeSecrets, {
       sourceExtensions: SOURCE_EXTENSIONS,
-      wantsPath: (rel) => !FIXTURE_PATH_RE.test(rel) && !/(?:^|\/)src\/modules\//.test(rel),
+      wantsPath: (rel) => !FIXTURE_PATH_RE.test(rel) && !(ownRepo && /(?:^|\/)src\/modules\//.test(rel)),
     });
   }
 
@@ -1793,7 +1902,7 @@ class SecretsModule extends BaseModule {
         const v = m[1].replace(/^['"]|['"]$/g, '').trim();
         if (v.length < 8) return false;
         if (/^\$\{?[A-Za-z_]/.test(v)) return false;           // ${VAR} / $VAR reference
-        return !PLACEHOLDER_VALUE_RE.test(v);
+        return !isFillerValue(v);
       });
       return live
         ? { severity: 'error', message: `${tracked} and holds at least one real-looking value` }
