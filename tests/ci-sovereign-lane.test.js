@@ -6,7 +6,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
-const CI_PATH = path.join(ROOT, '.gluecron', 'workflows', 'ci.yml');
+const requiredChecks = require('../scripts/ops/required-checks');
+const MERGE_GATE_SPEC = Object.values(requiredChecks).find((v) => v && typeof v === 'object' && v.workflow);
+const CI_PATH = path.join(ROOT, MERGE_GATE_SPEC.workflow);
 const PKG_PATH = path.join(ROOT, 'package.json');
 
 function loadYaml(text) {
@@ -49,7 +51,7 @@ function validateSovereignLane(wf) {
   return issues;
 }
 
-describe('.gluecron/workflows/ci.yml sovereign-oracles lane', () => {
+describe('Merjax merge-gate workflow sovereign-oracles lane', () => {
   const raw = fs.readFileSync(CI_PATH, 'utf8');
   const wf = loadYaml(raw);
 
