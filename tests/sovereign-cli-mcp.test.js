@@ -10,9 +10,11 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const { generateAttestationKeypair, buildMergeAttestation, signMergeAttestation } = require('../src/core/merge-attestation');
+const { createTrustBundle, rotateTrustBundle, revokeTrustKey } = require('../src/core/trust-bundle');
 const {
   SOVEREIGN_TOOL_NAMES, handleSovereignPhpAudit, handleSovereignIdeAudit,
-  handleSovereignCiTemplate, dispatchSovereignTool,
+  handleSovereignCiTemplate, handleSovereignTrustVerify, handleSovereignCalibrate,
+  dispatchSovereignTool,
 } = require('../src/core/mcp-sovereign-tools');
 
 const CLI = path.join(__dirname, '..', 'bin', 'gatetest-sovereign.js');
@@ -144,15 +146,16 @@ describe('bin/gatetest-sovereign.js CLI subprocesses', () => {
 });
 
 describe('src/core/mcp-sovereign-tools.js + bin/gatetest-mcp.mjs wiring', () => {
-  it('registers all 4 sovereign tools in bin/gatetest-mcp.mjs TOOLS', async () => {
+  it('registers all 6 sovereign tools in bin/gatetest-mcp.mjs TOOLS', async () => {
     const mcp = await import('../bin/gatetest-mcp.mjs');
     const names = new Set(mcp.TOOLS.map((t) => t.name));
+    assert.equal(SOVEREIGN_TOOL_NAMES.length, 6);
     for (const toolName of SOVEREIGN_TOOL_NAMES) {
       assert.ok(names.has(toolName), `missing ${toolName} in MCP TOOLS`);
     }
   });
 
-  it('executes all 4 sovereign MCP handlers offline with positive and negative controls', () => withTmp((dir) => {
+  it('executes all 4 original sovereign MCP handlers offline with positive and negative controls', () => withTmp((dir) => {
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ publisher: 'acme', name: 'clean-ext', dependencies: { openai: '^4.0.0' } }));
     const phpPath = path.join(dir, 'vuln.php');
     fs.writeFileSync(phpPath, '<?php $wpdb->query("SELECT * FROM u WHERE id=" . $_POST["id"]); ?>');
@@ -177,4 +180,101 @@ describe('src/core/mcp-sovereign-tools.js + bin/gatetest-mcp.mjs wiring', () => 
     assert.equal(handleSovereignCiTemplate({ vcs: 'nope' }).isError, true);
     assert.equal(dispatchSovereignTool('not_sovereign', {}), null);
   }));
+
+  it('sovereign_trust_verify verifies active/retired keys and fails closed on revoked keys, tampering, and bad inputs', () => withTmp((dir) => {
+    const kp1 = generateAttestationKeypair();
+    const kp2 = generateAttestationKeypair();
+    const summary = { gateStatus: 'PASSED', passed: true, results: [] };
+    const preRotAtt = signMergeAttestation(
+      buildMergeAttestation(summary, { commitSha: '1111aaa', repo: 'acme/app', issuedAt: '2026-10-01T00:00:00.000Z' }),
+      kp1.privateKeyPem,
+    );
+    const activeAtt = signMergeAttestation(
+      buildMergeAttestation(summary, { commitSha: '2222bbb', repo: 'acme/app', issuedAt: '2026-10-10T00:00:00.000Z' }),
+      kp2.privateKeyPem,
+    );
+
+    const bundleV1 = createTrustBundle(kp1, { createdAt: '2026-09-01T00:00:00.000Z' });
+    const rotated = rotateTrustBundle(bundleV1, kp2, { rotatedAt: '2026-10-05T00:00:00.000Z' });
+    const revoked = revokeTrustKey(rotated, kp1.keyId, 'compromised test key', { revokedAt: '2026-10-12T00:00:00.000Z' });
+
+    const attPath = path.join(dir, 'active.json');
+    const bundlePath = path.join(dir, 'trust-bundle.json');
+    const pubPath = path.join(dir, 'kp2.pub.pem');
+    fs.writeFileSync(attPath, JSON.stringify(activeAtt, null, 2));
+    fs.writeFileSync(bundlePath, JSON.stringify(rotated, null, 2));
+    fs.writeFileSync(pubPath, kp2.publicKeyPem);
+
+    // Positive control: active key via file paths + subject bindings
+    const activeRes = dispatchSovereignTool('sovereign_trust_verify', {
+      attestationPath: attPath,
+      trustBundlePath: bundlePath,
+      commitSha: '2222bbb',
+      repo: 'acme/app',
+      requireVerdict: 'PASSED',
+    });
+    assert.notEqual(activeRes.isError, true);
+    const activeBody = JSON.parse(activeRes.content[0].text);
+    assert.equal(activeBody.ok, true);
+    assert.equal(activeBody.status, 'verified');
+    assert.equal(activeBody.keyStatus, 'active');
+
+    // Positive control: retired key (receipt timestamp precedes retirement)
+    const retiredRes = handleSovereignTrustVerify({ attestation: preRotAtt, trustBundle: rotated, commitSha: '1111aaa' });
+    const retiredBody = JSON.parse(retiredRes.content[0].text);
+    assert.equal(retiredBody.ok, true);
+    assert.equal(retiredBody.status, 'verified');
+    assert.equal(retiredBody.keyStatus, 'retired');
+
+    // Positive control: standalone publicKeyPath
+    const pubRes = handleSovereignTrustVerify({ attestationPath: attPath, publicKeyPath: pubPath, commitSha: '2222bbb' });
+    const pubBody = JSON.parse(pubRes.content[0].text);
+    assert.equal(pubBody.ok, true);
+    assert.equal(pubBody.mode, 'public-key');
+
+    // Negative control: revoked key fails closed
+    const revokedRes = handleSovereignTrustVerify({ attestation: preRotAtt, trustBundle: revoked });
+    const revokedBody = JSON.parse(revokedRes.content[0].text);
+    assert.equal(revokedBody.ok, false);
+    assert.equal(revokedBody.status, 'revoked');
+    assert.equal(revokedBody.keyStatus, 'revoked');
+
+    // Negative control: tampered payload fails closed
+    const tampered = { ...activeAtt, payload: Buffer.from('{"tampered":true}', 'utf8').toString('base64') };
+    const tamperedRes = handleSovereignTrustVerify({ attestation: tampered, trustBundle: rotated });
+    const tamperedBody = JSON.parse(tamperedRes.content[0].text);
+    assert.equal(tamperedBody.ok, false);
+    assert.equal(tamperedBody.status, 'invalid');
+
+    // Negative control: mismatched commit SHA fails closed
+    const badCommitRes = handleSovereignTrustVerify({ attestation: activeAtt, publicKeyPem: kp2.publicKeyPem, commitSha: 'deadbeef' });
+    assert.equal(JSON.parse(badCommitRes.content[0].text).ok, false);
+
+    // Negative control: missing/conflicting/unreadable inputs fail closed with isError
+    assert.equal(handleSovereignTrustVerify({}).isError, true);
+    assert.equal(handleSovereignTrustVerify({ attestation: activeAtt }).isError, true);
+    assert.equal(handleSovereignTrustVerify({ attestation: activeAtt, trustBundle: rotated, publicKeyPem: kp2.publicKeyPem }).isError, true);
+    assert.equal(handleSovereignTrustVerify({ attestationPath: path.join(dir, 'missing.json'), trustBundle: rotated }).isError, true);
+  }));
+
+  it('sovereign_calibrate runs offline prover calibration with >=15 proven rules and 0 FPs', () => withTmp((dir) => {
+    const res = dispatchSovereignTool('sovereign_calibrate', {});
+    assert.notEqual(res.isError, true);
+    const body = JSON.parse(res.content[0].text);
+    assert.ok(body.provenReadyCount >= 15, `expected provenReadyCount >= 15, got ${body.provenReadyCount}`);
+    assert.equal(body.totalFalsePositives, 0);
+    assert.equal(body.syntheticControlSuite.totals.fp, 0);
+    assert.ok(Array.isArray(body.syntheticControlSuite.rules) && body.syntheticControlSuite.rules.length >= 15);
+    assert.equal(body.externalRealCorpus.status, 'not-checked');
+
+    // Negative control: nonexistent realCorpusDir fails closed
+    const badRes = handleSovereignCalibrate({ realCorpusDir: path.join(dir, 'does-not-exist') });
+    assert.equal(badRes.isError, true);
+  }));
+
+  it('package.json files array packages infra/appliance/ and integrations/vscode/ for air-gap installs', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+    assert.ok(pkg.files.includes('infra/appliance/'), 'package.json files must include infra/appliance/');
+    assert.ok(pkg.files.includes('integrations/vscode/'), 'package.json files must include integrations/vscode/');
+  });
 });
