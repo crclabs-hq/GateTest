@@ -11,6 +11,8 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { verifyMergeAttestation } = require('./merge-attestation');
+const { verifyWithTrustBundle } = require('./trust-bundle');
 
 const LOOPBACK_HOSTS = Object.freeze(new Set(['127.0.0.1', '::1']));
 const ALLOWED_METHODS = Object.freeze(new Set(['GET', 'HEAD']));
@@ -107,20 +109,65 @@ function decodeEd25519Signature(sig) {
   return buf.length === 64 ? buf : null;
 }
 
-function verifyAttestationOffline(attResult, publicKeyPem) {
-  if (attResult.status === 'refused') return { status: 'BLOCKED', verified: false, reason: attResult.reason, keyId: null, algorithm: null };
-  if (attResult.status === 'missing') return { status: 'NOT CHECKED', verified: false, reason: 'attestation.ed25519.json not present', keyId: null, algorithm: null };
-  if (attResult.status !== 'ok') return { status: 'BLOCKED', verified: false, reason: attResult.reason, keyId: null, algorithm: null };
+function resolveTrustBundle(trustBundleOpts) {
+  if (!trustBundleOpts) return { configured: false, bundle: null, error: null };
+  if (typeof trustBundleOpts === 'object' && Array.isArray(trustBundleOpts.keys)) {
+    return { configured: true, bundle: trustBundleOpts, error: null };
+  }
+  if (typeof trustBundleOpts === 'object' && trustBundleOpts.trustBundle) {
+    return { configured: true, bundle: trustBundleOpts.trustBundle, error: null };
+  }
+  const bundlePath = typeof trustBundleOpts === 'string'
+    ? trustBundleOpts
+    : (typeof trustBundleOpts === 'object' ? trustBundleOpts.trustBundlePath : null);
+  if (typeof bundlePath === 'string' && bundlePath.trim()) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.resolve(bundlePath.trim()), 'utf8'));
+      return { configured: true, bundle: parsed, error: null };
+    } catch (err) {
+      return { configured: true, bundle: null, error: `Failed to read trust bundle: ${err.message}` };
+    }
+  }
+  return { configured: false, bundle: null, error: null };
+}
+
+function verifyAttestationOffline(attResult, publicKeyPem, trustBundleOpts = null) {
+  if (attResult.status === 'refused') return { status: 'BLOCKED', verified: false, reason: attResult.reason, keyId: null, keyStatus: null, algorithm: null };
+  if (attResult.status === 'missing') return { status: 'NOT CHECKED', verified: false, reason: 'attestation.ed25519.json not present', keyId: null, keyStatus: null, algorithm: null };
+  if (attResult.status !== 'ok') return { status: 'BLOCKED', verified: false, reason: attResult.reason, keyId: null, keyStatus: null, algorithm: null };
 
   const att = attResult.data;
   const keyId = att.keyId || (att.signatures && att.signatures[0] && att.signatures[0].keyid) || null;
   const algorithm = att.algorithm || 'Ed25519';
+
+  const resolvedBundle = resolveTrustBundle(trustBundleOpts);
+  if (resolvedBundle.configured) {
+    if (resolvedBundle.error) {
+      return { status: 'INVALID', verified: false, reason: resolvedBundle.error, keyId, keyStatus: null, algorithm };
+    }
+    const tbRes = verifyWithTrustBundle(att, resolvedBundle.bundle);
+    if (tbRes.ok) {
+      return { status: 'VERIFIED', verified: true, reason: tbRes.reason, keyId: tbRes.keyId || keyId, keyStatus: tbRes.keyStatus || 'active', algorithm };
+    }
+    if (tbRes.status === 'revoked') {
+      return { status: 'REVOKED', verified: false, reason: tbRes.reason, keyId: tbRes.keyId || keyId, keyStatus: 'revoked', algorithm };
+    }
+    return { status: 'INVALID', verified: false, reason: tbRes.reason, keyId: tbRes.keyId || keyId, keyStatus: tbRes.keyStatus || null, algorithm };
+  }
+
   if (!publicKeyPem) {
-    return { status: 'NOT CHECKED', verified: false, reason: 'public key not configured for offline Ed25519 verification', keyId, algorithm };
+    return { status: 'NOT CHECKED', verified: false, reason: 'public key not configured for offline Ed25519 verification', keyId, keyStatus: null, algorithm };
+  }
+
+  if (att.payloadType === 'application/vnd.in-toto+json' && Array.isArray(att.signatures)) {
+    const dsseRes = verifyMergeAttestation(att, publicKeyPem);
+    return dsseRes.ok
+      ? { status: 'VERIFIED', verified: true, reason: dsseRes.reason, keyId: dsseRes.keyId || keyId, keyStatus: null, algorithm }
+      : { status: 'INVALID', verified: false, reason: dsseRes.reason, keyId, keyStatus: null, algorithm };
   }
 
   const sigBuf = decodeEd25519Signature(att.signature || (att.signatures && att.signatures[0] && att.signatures[0].sig) || null);
-  if (!sigBuf) return { status: 'INVALID', verified: false, reason: 'missing or malformed 64-byte Ed25519 signature', keyId, algorithm };
+  if (!sigBuf) return { status: 'INVALID', verified: false, reason: 'missing or malformed 64-byte Ed25519 signature', keyId, keyStatus: null, algorithm };
 
   const candidates = [];
   if (typeof att.canonicalPayload === 'string') candidates.push(Buffer.from(att.canonicalPayload, 'utf8'));
@@ -142,11 +189,11 @@ function verifyAttestationOffline(attResult, publicKeyPem) {
       if (crypto.verify(null, msgBuf, publicKeyPem, sigBuf)) { verified = true; break; }
     }
   } catch (err) {
-    return { status: 'INVALID', verified: false, reason: `Ed25519 verification error: ${err.message}`, keyId, algorithm };
+    return { status: 'INVALID', verified: false, reason: `Ed25519 verification error: ${err.message}`, keyId, keyStatus: null, algorithm };
   }
   return verified
-    ? { status: 'VERIFIED', verified: true, reason: 'Ed25519 signature verified offline', keyId, algorithm }
-    : { status: 'INVALID', verified: false, reason: 'Ed25519 signature verification failed', keyId, algorithm };
+    ? { status: 'VERIFIED', verified: true, reason: 'Ed25519 signature verified offline', keyId, keyStatus: null, algorithm }
+    : { status: 'INVALID', verified: false, reason: 'Ed25519 signature verification failed', keyId, keyStatus: null, algorithm };
 }
 
 function summarizeCdx(result) {
@@ -204,7 +251,7 @@ function deriveVerdict(reportRes, findings, refusedFiles) {
   return findings.length > 0 ? 'ADVISORY' : 'NOT CHECKED';
 }
 
-function loadEvidence(evidenceDir, publicKeyPem) {
+function loadEvidence(evidenceDir, publicKeyPem, trustBundleOpts = null) {
   const raw = {
     report: readContainedJson(evidenceDir, EVIDENCE_FILES.report),
     attestation: readContainedJson(evidenceDir, EVIDENCE_FILES.attestation),
@@ -223,7 +270,7 @@ function loadEvidence(evidenceDir, publicKeyPem) {
     evidenceDir: path.resolve(evidenceDir),
     verdict: deriveVerdict(raw.report, findings, refusedFiles),
     timestamp: (raw.report.data && ((raw.report.data.gatetest && raw.report.data.gatetest.timestamp) || raw.report.data.timestamp)) || null,
-    attestation: verifyAttestationOffline(raw.attestation, publicKeyPem),
+    attestation: verifyAttestationOffline(raw.attestation, publicKeyPem, trustBundleOpts),
     sbom: summarizeCdx(raw.sbom),
     aibom: summarizeCdx(raw.aibom),
     invariants: {
@@ -275,7 +322,7 @@ function renderDashboardHtml(ev) {
   ${alertBanner}
   <section class="grid">
     <article class="card"><div class="label">Four-State Verdict</div><div class="val" style="color:${tone}">${escapeHtml(ev.verdict)}</div><div class="muted">${ev.timestamp ? `Timestamp: ${escapeHtml(ev.timestamp)}` : 'Timestamp not recorded'}</div></article>
-    <article class="card"><div class="label">Ed25519 Attestation</div><div class="val">${escapeHtml(ev.attestation.status)}</div><div class="muted">${escapeHtml(ev.attestation.reason)}${ev.attestation.keyId ? ` · Key ${escapeHtml(ev.attestation.keyId)}` : ''}</div></article>
+    <article class="card"><div class="label">Ed25519 Attestation</div><div class="val">${escapeHtml(ev.attestation.status)}</div><div class="muted">${escapeHtml(ev.attestation.reason)}${ev.attestation.keyId ? ` · Key ${escapeHtml(ev.attestation.keyId)}` : ''}${ev.attestation.keyStatus ? ` · Status: ${escapeHtml(ev.attestation.keyStatus)}` : ''}</div></article>
     <article class="card"><div class="label">CycloneDX 1.6 SBOM / AIBOM</div><div class="val">${escapeHtml(ev.sbom.componentCount)} SBOM · ${escapeHtml(ev.aibom.componentCount)} AIBOM</div><div class="muted">SBOM: ${escapeHtml(ev.sbom.status)} (${escapeHtml(ev.sbom.specVersion || 'n/a')}) · AIBOM: ${escapeHtml(ev.aibom.status)} (${escapeHtml(ev.aibom.specVersion || 'n/a')})</div></article>
     <article class="card"><div class="label">Client Invariants</div><div class="val">${escapeHtml(ev.invariants.verifiedRules)} Verified</div><div class="muted">${escapeHtml(ev.invariants.status)}${ev.invariants.packName ? ` · ${escapeHtml(ev.invariants.packName)}` : ''} · ${escapeHtml(ev.invariants.findingCount)} findings</div></article>
   </section>
@@ -301,7 +348,15 @@ function createSovereignConsoleServer(options = {}) {
     throw new Error(`Invalid port "${options.port}"; expected integer 0..65535`);
   }
   const evidenceDir = path.resolve(options.evidenceDir);
-  const publicKeyPem = typeof options.publicKeyPem === 'string' && options.publicKeyPem.trim() ? options.publicKeyPem : null;
+  let publicKeyPem = typeof options.publicKeyPem === 'string' && options.publicKeyPem.trim() ? options.publicKeyPem : null;
+  if (!publicKeyPem && typeof options.publicKeyPath === 'string' && options.publicKeyPath.trim()) {
+    publicKeyPem = fs.readFileSync(path.resolve(options.publicKeyPath.trim()), 'utf8');
+  }
+  const trustBundleOpts = options.trustBundle
+    ? { trustBundle: options.trustBundle }
+    : (typeof options.trustBundlePath === 'string' && options.trustBundlePath.trim()
+      ? { trustBundlePath: path.resolve(options.trustBundlePath.trim()) }
+      : null);
 
   const server = http.createServer((req, res) => {
     const method = String(req.method || 'GET').toUpperCase();
@@ -318,11 +373,11 @@ function createSovereignConsoleServer(options = {}) {
       return;
     }
     if (pathname === '/api/evidence') {
-      sendResponse(res, method, 200, 'application/json; charset=utf-8', JSON.stringify(loadEvidence(evidenceDir, publicKeyPem)));
+      sendResponse(res, method, 200, 'application/json; charset=utf-8', JSON.stringify(loadEvidence(evidenceDir, publicKeyPem, trustBundleOpts)));
       return;
     }
     if (pathname === '/') {
-      sendResponse(res, method, 200, 'text/html; charset=utf-8', renderDashboardHtml(loadEvidence(evidenceDir, publicKeyPem)));
+      sendResponse(res, method, 200, 'text/html; charset=utf-8', renderDashboardHtml(loadEvidence(evidenceDir, publicKeyPem, trustBundleOpts)));
       return;
     }
     sendResponse(res, method, 404, 'application/json; charset=utf-8', JSON.stringify({ error: 'Not Found' }));
