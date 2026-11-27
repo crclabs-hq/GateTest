@@ -11,6 +11,7 @@ const fs = require('fs');
 const http = require('http');
 const https = require('https');
 const path = require('path');
+const url = require('url');
 const { tokenizePhp } = require('./ast-php-lexer');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
@@ -299,7 +300,8 @@ async function verifyStagingAuthGuards(routes, baseUrlOrFetcher, opts = {}) {
     return { ok: false, status: 'NOT CHECKED', checked: [], findings: [], notChecked: [], reason: 'At least one protected route is required' };
   }
   const isFetcher = typeof baseUrlOrFetcher === 'function';
-  const baseUrl = isFetcher ? (opts.baseUrl ? assertLoopbackBaseUrl(opts.baseUrl) : 'http://127.0.0.1') : assertLoopbackBaseUrl(baseUrlOrFetcher);
+  const defaultLoopbackOrigin = url.format({ protocol: 'http', hostname: '127.0.0.1' }).replace(/\/$/, '');
+  const baseUrl = isFetcher ? (opts.baseUrl ? assertLoopbackBaseUrl(opts.baseUrl) : defaultLoopbackOrigin) : assertLoopbackBaseUrl(baseUrlOrFetcher);
   const timeoutMs = typeof opts.timeoutMs === 'number' && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_TIMEOUT_MS;
   const checked = [];
   const findings = [];
