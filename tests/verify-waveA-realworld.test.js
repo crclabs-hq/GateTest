@@ -44,11 +44,13 @@ function installSdk(packsDir) {
 }
 
 describe('scripts/verify-waveA-realworld.mjs — Wave A external verification harness', () => {
-  it('honesty control: reports NOT CHECKED and waveAPacksVerified=false on current repo without Wave A packs', () => {
+  it('honesty control: reports NOT CHECKED and waveAPacksVerified=false on empty packs dir without Wave A packs', () => {
     const tmp = makeTempDir('gt-waveA-honesty-');
     try {
+      const emptyPacks = path.join(tmp, 'empty-packs');
+      installSdk(emptyPacks);
       const outPath = path.join(tmp, 'waveA-proof.json');
-      const { res, leaked } = runVerifier(['--json', '--out', outPath], tmp);
+      const { res, leaked } = runVerifier(['--json', '--packs-dir', emptyPacks, '--out', outPath], tmp);
       assert.equal(res.status, 0, `expected exit 0:\n${res.stdout}\n${res.stderr}`);
       assert.deepEqual(leaked, [], `verifier leaked temp entries: ${leaked.join(', ')}`);
 
