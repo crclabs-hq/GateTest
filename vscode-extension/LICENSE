@@ -1,21 +1,26 @@
-MIT License
+Proprietary License
 
-Copyright (c) 2026 GateTest
+Copyright (c) 2026 GateTest. All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+This software and its associated documentation files (the "Software") are the
+proprietary property of GateTest. The Software is NOT open source.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+GateTest grants you a limited, non-exclusive, non-transferable, revocable
+license to install and run the unmodified Software solely for your internal
+business or personal code-quality scanning purposes, subject to the GateTest
+Terms of Service (https://gatetest.io/legal/terms).
+
+Without prior written permission from GateTest, you may not:
+- copy, modify, adapt, translate, or create derivative works of the Software;
+- distribute, publish, sublicense, rent, lease, lend, resell, or white-label
+  the Software;
+- reverse-engineer, decompile, or attempt to extract rules, prompts, or source
+  code, except to the extent permitted by applicable law that cannot be
+  excluded; or
+- use the Software to build, train, or operate a competing product or service.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL
+GATETEST BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OF THE SOFTWARE.

@@ -418,14 +418,18 @@ class LinksModule extends BaseModule {
   }
 
   /**
-   * Is the `href="#"` at `idx` an anchor some script drives? Three tokens say
-   * so, any one is enough: a `data-*-target` attribute, a `js-*` class hook,
-   * or an `id` the repo's scripts look up (`getElementById('id')`,
-   * `querySelector('#id')`). A bare `<a href="#">Docs</a>` has none of them.
+   * Is the `href="#"` at `idx` an anchor some script drives? Four tokens say
+   * so, any one is enough: an inline click handler on the same opening tag
+   * (`onClick={...}`, `(click)="..."`, `@click="..."`, `v-on:click="..."`,
+   * `on:click={...}`, `onclick="..."` — excluding empty string literals), a
+   * `data-*-target` attribute, a `js-*` class hook, or an `id` the repo's
+   * scripts look up (`getElementById('id')`, `querySelector('#id')`). A bare
+   * `<a href="#">Docs</a>` has none of them.
    */
   _isScriptWired(projectRoot, content, idx) {
     const tag = this._openingTagAt(content, idx);
     if (!tag) return false;
+    if (/\s(?:onclick|on:click|v-on:click(?:\.[\w-]+)*|@click(?:\.[\w-]+)*|\(click\))\s*=\s*(?!""|''|\{\s*\})/i.test(tag)) return true;
     if (/\sdata-[\w-]*target\s*=/i.test(tag)) return true;
     const cls = /\s(?:class|className)\s*=\s*(?:\{\s*)?["'`]([^"'`]*)["'`]/i.exec(tag);
     if (cls && cls[1].split(/\s+/).some((c) => /^js-[\w-]+$/.test(c))) return true;

@@ -44,7 +44,7 @@ export const DOC: LegalDoc = {
           "**No advertising networks** — we set no ad or retargeting cookies and load no ad scripts.",
           "**No analytics trackers** — there is no page-view analytics service on the site.",
           "**No cross-site tracking** — nothing we set identifies you on any other website, and we do not sell or share cookie data.",
-          "The only third-party storage is the short replay buffer kept by our error-monitoring provider so it can show us what happened just before an error. It is scrubbed of form input, keys and cookies before anything leaves your browser.",
+          "**No session replay** — our error-monitoring provider stores nothing in your browser and we do not record sessions.",
         ] },
         { p: "Because we set only strictly necessary cookies, we do not show a cookie banner. If that ever changes, this page and the banner will change together." },
       ],

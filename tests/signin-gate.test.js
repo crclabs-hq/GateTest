@@ -419,8 +419,8 @@ describe('header: Install Gluecron replaces Install GitHub App', () => {
     assert.match(home, /<HeroScan \/>/);
     assert.doesNotMatch(home, /v2-btn-primary|btn-cta/, 'the page itself adds no second primary button');
     assert.equal((hero.match(/v2-btn-primary/g) || []).length, 1, 'exactly one primary button in the hero');
-    assert.match(hero, /<button type="submit" className="v2-btn v2-btn-primary[^"]*"[^>]*>\s*Scan\s*<\/button>/, 'the primary is the Scan submit');
-    assert.match(hero, /<a href=\{appInstallUrl\(\)\} className="v2-btn[^"]*">Install the GitHub App<\/a>/);
+    assert.match(hero, /<button type="submit" className="v2-btn v2-btn-primary[^"]*"[^>]*>\s*\{host === "merjax" \? "Check score" : "Scan"\}\s*<\/button>/, 'the primary is the Scan submit (Check score while Merjax is chosen)');
+    assert.match(hero, /<a href=\{appInstallUrl\(\)\} className="v2-btn[^"]*"[^>]*>Install the GitHub App<\/a>/);
     assert.ok(hero.indexOf('v2-btn-primary') < hero.indexOf('>Install the GitHub App</a>'), 'scan box comes first');
   });
 });

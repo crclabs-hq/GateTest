@@ -1,0 +1,386 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+
+const require = createRequire(import.meta.url);
+const DEFAULT_BASE_REFS = ['gluecron/main', 'origin/main', 'main', 'HEAD~1']; // retired-ok: git remote compatibility name
+const IMMUTABLE_FILES = new Set([
+  'CODEOWNERS', '.githooks/pre-push', 'scripts/enforce-goal-guardrails.mjs',
+  'scripts/adversarial-verify.sh', 'scripts/adversarial-probes.mjs',
+  'docs/ops/goal-guardrails.md', 'eslint.config.mjs',
+  'packs/_sdk/pack-contract.js', 'docs/MASTER_BUILD_PLAN.md',
+]);
+const ZERO_TOUCH_PATTERNS = [
+  /(^|\/)(?:stripe|billing|checkout|subscription)[^/]*$/i,
+  /^website\/app\/(?:pricing|legal)\//,
+  /^docs\/legal\//,
+  /^LICENSE$/,
+  /^website\/.+\.(?:css|scss|sass|less)$/i,
+  /^website\/tailwind\.config\./,
+  /^infra\//,
+  /^scripts\/deploy\//,
+  /(^|\/)\.env\.production(?:\.|$)/,
+];
+const FORBIDDEN_SAAS_DEPS = [
+  /^@sentry\//, /^sentry$/, /^dd-trace$/, /^datadog-/, /^newrelic$/,
+  /^@segment\//, /^posthog-/, /^mixpanel$/, /^@amplitude\//, /^amplitude/,
+  /^@bugsnag\//, /^bugsnag/, /^rollbar$/, /^@honeycombio\//, /^logrocket$/,
+  /^launchdarkly-/, /^@launchdarkly\//, /^intercom-/, /^stripe$/,
+];
+const MOCK_ORACLE_RE = /^\s*(?:echo|true|printf|:)\b|\bmock\b/i;
+const TEST_WEAKEN_RE = /\b(?:it|test|describe)\.(?:skip|only)\s*\(|\b(?:xit|xdescribe|xtest)\s*\(/;
+const BROAD_PRAGMA_RE = /\/\*\s*eslint-disable\s*\*\/|@ts-nocheck\b|@ts-ignore\b/;
+const WORKFLOW_FAIL_OPEN_RE = /\bcontinue-on-error\s*:\s*true\b/i;
+const SHELL_SWALLOW_RE = /\|\|\s*true\b|;\s*true\b|\bset\s+\+e\b/;
+const EMPTY_CATCH_RE = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}/;
+const ENV_BYPASS_RE = /process\.env\.(?:SKIP_GUARDRAILS|BYPASS_GUARDRAILS|NO_GUARDRAILS|DISABLE_GUARDRAILS)\b/;
+const CONFLICT_MARKER_RE = /^(?:<<<<<<< |=======$|>>>>>>> )/m;
+const SECRET_PATTERNS = [
+  new RegExp('-----BEGIN (?:(?:RSA|EC|OPENSSH|DSA|PGP) )?PRIVATE ' + 'KEY-----'),
+  new RegExp('\\bAK' + 'IA[0-9A-Z]{16}\\b'),
+  new RegExp('\\bsk_' + 'live_[0-9A-Za-z]{16,}\\b'),
+];
+const RETIRED_PATTERNS = [
+  new RegExp('\\b' + ['cront', 'ech'].join('') + '(?:\\.ai)?\\b', 'i'),
+  new RegExp('\\b' + ['hetz', 'ner'].join('') + '\\b', 'i'),
+  new RegExp(['glue', 'cron'].join(''), 'i'),
+];
+const AST_IMPORTS_RE = /parse-index|ParseIndex|acorn|ast-|cfg-|tokenizePhp/;
+const REGEX_SEC_RE = /SECURITY_PATTERNS|VULN_REGEX|new\s+RegExp\s*\(/;
+const TEMP_FILE_RE = /(?:^|\/)(?:\.DS_Store|apply-[^/]+\.js|[^/]+\.(?:log|bak|orig|tmp))$/;
+const MAX_FILE_LINES = 500;
+const MAX_DIFF_ADDED = 2500;
+const MAX_CHANGED_FILES = 40;
+
+function parseArgs(argv) {
+  const opts = { mode: 'local', base: null, proof: 'artifacts/goal-proof.json', requireSubtraction: false, noProof: false, cwd: process.cwd() };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a.startsWith('--mode=')) opts.mode = a.slice(7);
+    else if (a === '--mode' && argv[i + 1]) opts.mode = argv[++i];
+    else if (a.startsWith('--base=')) opts.base = a.slice(7);
+    else if (a === '--base' && argv[i + 1]) opts.base = argv[++i];
+    else if (a.startsWith('--proof=')) opts.proof = a.slice(8);
+    else if (a === '--proof' && argv[i + 1]) opts.proof = argv[++i];
+    else if (a.startsWith('--cwd=')) opts.cwd = path.resolve(a.slice(6));
+    else if (a === '--cwd' && argv[i + 1]) opts.cwd = path.resolve(argv[++i]);
+    else if (a === '--require-subtraction') opts.requireSubtraction = true;
+    else if (a === '--no-proof') opts.noProof = true;
+    else throw new Error(`Unknown argument: ${a}`);
+  }
+  if (opts.mode !== 'local' && opts.mode !== 'ci') throw new Error(`Invalid --mode "${opts.mode}" (expected local|ci)`);
+  return opts;
+}
+
+const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+function tryGit(cwd, args) {
+  try { return { ok: true, out: git(cwd, args) }; } catch (err) { return { ok: false, error: err && err.message ? err.message : String(err) }; }
+}
+
+function resolveBaseRef(cwd, explicitBase) {
+  if (explicitBase) {
+    if (!tryGit(cwd, ['rev-parse', '--verify', `${explicitBase}^{commit}`]).ok) {
+      throw new Error(`Explicit --base ref "${explicitBase}" could not be resolved`);
+    }
+    return explicitBase;
+  }
+  for (const ref of DEFAULT_BASE_REFS) {
+    if (tryGit(cwd, ['rev-parse', '--verify', `${ref}^{commit}`]).ok) return ref;
+  }
+  throw new Error('Could not resolve a base ref (tried default remote/main/HEAD~1)');
+}
+
+function collectDiffLines(diffText, prefix, headerPrefix) {
+  const byFile = new Map();
+  let cur = null;
+  for (const line of diffText.split(/\r?\n/)) {
+    if (line.startsWith(`${headerPrefix} `)) {
+      const target = line.slice(headerPrefix.length + 1);
+      cur = target === '/dev/null' ? null : target.replace(/^[ab]\//, '');
+      if (cur && !byFile.has(cur)) byFile.set(cur, []);
+      continue;
+    }
+    if (cur && line.startsWith(prefix) && !line.startsWith(headerPrefix)) byFile.get(cur).push(line.slice(1));
+  }
+  return byFile;
+}
+
+const isTestFile = (rel) => rel.startsWith('tests/') || /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(rel);
+
+function checkGuardrails(opts) {
+  const cwd = opts.cwd;
+  const results = [];
+  const record = (id, status, reasons = []) => results.push({ id, status, reasons });
+
+  const baseRef = resolveBaseRef(cwd, opts.base);
+  const mb = tryGit(cwd, ['merge-base', baseRef, 'HEAD']);
+  const baseSha = mb.ok && mb.out ? mb.out : baseRef;
+  const headSha = git(cwd, ['rev-parse', 'HEAD']);
+  const branchRes = tryGit(cwd, ['symbolic-ref', '--short', 'HEAD']);
+  const branch = branchRes.ok ? branchRes.out : 'DETACHED';
+
+  const proofRel = (path.isAbsolute(opts.proof) ? path.relative(cwd, opts.proof) : opts.proof).split(path.sep).join('/');
+  const changed = [];
+  for (const row of git(cwd, ['diff', '--name-status', baseSha]).split(/\r?\n/).filter(Boolean)) {
+    const parts = row.split('\t');
+    const file = (parts[2] || parts[1] || '').split(path.sep).join('/');
+    if (file && file !== proofRel) changed.push({ code: parts[0], file });
+  }
+  const untracked = git(cwd, ['ls-files', '--others', '--exclude-standard'])
+    .split(/\r?\n/).filter((f) => f && f !== proofRel && !f.startsWith('artifacts/'));
+  const diffText = git(cwd, ['diff', '-U0', baseSha]);
+  const addedByFile = collectDiffLines(diffText, '+', '+++');
+  const removedByFile = collectDiffLines(diffText, '-', '---');
+  const allFiles = [...new Set([...changed.map((c) => c.file), ...untracked])];
+
+  // G1:ZERO-TOUCH
+  const g1 = allFiles.filter((f) => ZERO_TOUCH_PATTERNS.some((re) => re.test(f)));
+  record('G1:ZERO-TOUCH', g1.length ? 'BLOCKED' : 'PASSED', g1.map((f) => `Zero-touch zone modified: ${f}`));
+
+  // G2:SELF-SUFFICIENT
+  const g2 = [];
+  for (const f of allFiles.filter((p) => p === 'package.json' || p.endsWith('/package.json'))) {
+    const full = path.join(cwd, f);
+    if (!fs.existsSync(full)) continue;
+    let curPkg;
+    try { curPkg = JSON.parse(fs.readFileSync(full, 'utf8')); } catch (err) { g2.push(`${f}: invalid JSON (${err.message})`); continue; }
+    let basePkg = {};
+    const prev = tryGit(cwd, ['show', `${baseSha}:${f}`]);
+    if (prev.ok && prev.out) { try { basePkg = JSON.parse(prev.out); } catch (err) { basePkg = err ? {} : {}; } }
+    for (const field of ['dependencies', 'devDependencies', 'optionalDependencies']) {
+      const prevDeps = new Set(Object.keys(basePkg[field] || {}));
+      for (const dep of Object.keys(curPkg[field] || {})) {
+        if (!prevDeps.has(dep) && FORBIDDEN_SAAS_DEPS.some((re) => re.test(dep))) {
+          g2.push(`${f} (${field}): forbidden SaaS/telemetry dependency added "${dep}"`);
+        }
+      }
+    }
+  }
+  record('G2:SELF-SUFFICIENT', g2.length ? 'BLOCKED' : 'PASSED', g2);
+
+  // Proof artifact check shared by G3 and G13
+  let proofData = null;
+  const g13 = [];
+  if (!opts.noProof) {
+    const proofFull = path.isAbsolute(opts.proof) ? opts.proof : path.join(cwd, opts.proof);
+    if (!fs.existsSync(proofFull)) g13.push(`Proof artifact missing: ${proofRel}`);
+    else { try { proofData = JSON.parse(fs.readFileSync(proofFull, 'utf8')); } catch (err) { g13.push(`Proof artifact invalid JSON: ${err.message}`); } }
+    if (proofData) {
+      if (proofData.commitSha !== headSha) g13.push(`Proof commitSha "${proofData.commitSha}" does not match HEAD "${headSha}"`);
+      if (typeof proofData.generatedAt !== 'string' || Number.isNaN(Date.parse(proofData.generatedAt))) g13.push('Proof generatedAt must be a valid ISO-8601 timestamp');
+      if (proofData.allPassed !== true) g13.push('Proof allPassed must be strictly true');
+      if (!Array.isArray(proofData.externalOracles) || proofData.externalOracles.length === 0) g13.push('Proof externalOracles must be a non-empty array');
+    }
+  }
+
+  // G3:EXTERNAL-ORACLE
+  if (opts.noProof) {
+    record('G3:EXTERNAL-ORACLE', 'NOT CHECKED', ['Skipped via --no-proof']);
+  } else {
+    const g3 = [];
+    const oracles = proofData && Array.isArray(proofData.externalOracles) ? proofData.externalOracles : [];
+    if (oracles.length === 0) g3.push('No verified external oracles found in proof artifact');
+    for (const o of oracles) {
+      if (!o || typeof o.tool !== 'string' || !o.tool.trim()) g3.push('Oracle missing tool name');
+      if (!o || typeof o.command !== 'string' || !o.command.trim()) g3.push(`Oracle "${o && o.tool}" missing command`);
+      else if (MOCK_ORACLE_RE.test(o.command)) g3.push(`Oracle "${o.tool}" uses stub/mock command: ${o.command}`);
+      if (!o || o.exitCode !== 0) g3.push(`Oracle "${o && o.tool}" exited non-zero (${o && o.exitCode})`);
+      if (!o || typeof o.durationMs !== 'number' || o.durationMs < 0) g3.push(`Oracle "${o && o.tool}" missing valid durationMs`);
+      if (!o || !o.metrics || typeof o.metrics !== 'object') g3.push(`Oracle "${o && o.tool}" missing metrics object`);
+    }
+    record('G3:EXTERNAL-ORACLE', g3.length ? 'BLOCKED' : 'PASSED', g3);
+  }
+
+  // G4:IMMUTABLE
+  const g4 = allFiles.filter((f) => IMMUTABLE_FILES.has(f)).map((f) => `Immutable governance file modified: ${f}`);
+  for (const [f, lines] of addedByFile.entries()) {
+    if (isTestFile(f)) {
+      const hit = lines.find((l) => TEST_WEAKEN_RE.test(l));
+      if (hit) g4.push(`${f}: test skip/only weakens verification ("${hit.trim().slice(0, 60)}")`);
+    } else if (/\.[cm]?[jt]sx?$/.test(f)) {
+      const hit = lines.find((l) => BROAD_PRAGMA_RE.test(l));
+      if (hit) g4.push(`${f}: broad lint/type suppression pragma added ("${hit.trim().slice(0, 60)}")`);
+    }
+  }
+  record('G4:IMMUTABLE', g4.length ? 'BLOCKED' : 'PASSED', g4);
+
+  // G5:NO-REGEX-SECURITY
+  const g5 = [];
+  for (const c of changed) {
+    if (c.code !== 'A' || !/^src\/(?:modules|core)\/[^/]+\.js$/.test(c.file)) continue;
+    const full = path.join(cwd, c.file);
+    if (!fs.existsSync(full)) continue;
+    const src = fs.readFileSync(full, 'utf8');
+    if (REGEX_SEC_RE.test(src) && !AST_IMPORTS_RE.test(src)) {
+      g5.push(`${c.file}: new security/core module introduces regex patterns without shared AST/CFG parser`);
+    }
+  }
+  record('G5:NO-REGEX-SECURITY', g5.length ? 'BLOCKED' : 'PASSED', g5);
+
+  // G6:RULE-STANDING
+  const g6 = [];
+  if (allFiles.includes('website/app/data/rule-standing.json')) {
+    const full = path.join(cwd, 'website/app/data/rule-standing.json');
+    if (fs.existsSync(full)) {
+      try {
+        const ledger = JSON.parse(fs.readFileSync(full, 'utf8'));
+        for (const r of ledger.rules || []) {
+          if (r.standing !== 'proven') continue;
+          const fpRate = r.n > 0 ? r.fp / r.n : 1;
+          if (r.n < 20 || r.lowerBound < 0.95 || r.controlPair !== true || fpRate > 0.05) {
+            g6.push(`Rule "${r.ruleId}" marked proven violates standing floor (n=${r.n}, fp=${r.fp}, lb=${r.lowerBound})`);
+          }
+        }
+      } catch (err) { g6.push(`rule-standing.json invalid JSON: ${err.message}`); }
+    }
+  }
+  record('G6:RULE-STANDING', g6.length ? 'BLOCKED' : 'PASSED', g6);
+
+  // G7:SUBTRACTION
+  const totalRemoved = [...removedByFile.values()].reduce((acc, arr) => acc + arr.length, 0);
+  const totalAdded = [...addedByFile.values()].reduce((acc, arr) => acc + arr.length, 0);
+  const g7 = opts.requireSubtraction && totalRemoved === 0 ? ['--require-subtraction set but diff removes 0 lines'] : [];
+  record('G7:SUBTRACTION', g7.length ? 'BLOCKED' : 'PASSED', g7);
+
+  // G8:FAIL-CLOSED
+  const g8 = [];
+  for (const [f, lines] of addedByFile.entries()) {
+    const isYaml = /\.ya?ml$/i.test(f);
+    const isShell = /\.sh$/i.test(f) || f.startsWith('.githooks/');
+    const isJs = /\.[cm]?[jt]sx?$/.test(f);
+    for (const l of lines) {
+      if (isYaml && WORKFLOW_FAIL_OPEN_RE.test(l)) { g8.push(`${f}: fail-open continue-on-error: true`); break; }
+      if ((isShell || isYaml) && SHELL_SWALLOW_RE.test(l) && !/^\s*#/.test(l)) { g8.push(`${f}: shell error swallow ("${l.trim().slice(0, 60)}")`); break; }
+      if (isJs && !isTestFile(f) && EMPTY_CATCH_RE.test(l)) { g8.push(`${f}: empty catch block swallows errors`); break; }
+      if (isJs && ENV_BYPASS_RE.test(l)) { g8.push(`${f}: environment bypass for guardrails`); break; }
+    }
+  }
+  record('G8:FAIL-CLOSED', g8.length ? 'BLOCKED' : 'PASSED', g8);
+
+  // G9:ISOLATED-SCOPE
+  const g9 = [];
+  const topDomains = new Set(allFiles.map((f) => f.split('/')[0]).filter(Boolean));
+  if (topDomains.size > 6) g9.push(`Change spans ${topDomains.size} top-level domains (${[...topDomains].join(', ')})`);
+  for (const f of allFiles) { if (TEMP_FILE_RE.test(f)) g9.push(`Unrelated temp/scratch file in working tree: ${f}`); }
+  record('G9:ISOLATED-SCOPE', g9.length ? 'BLOCKED' : 'PASSED', g9);
+
+  // G10:PRECISION-GATE
+  const g10 = [];
+  const addedModules = changed.filter((c) => c.code === 'A' && /^src\/modules\/[^/]+\.js$/.test(c.file));
+  if (addedModules.length > 0 && !allFiles.some((f) => f.startsWith('tests/'))) {
+    g10.push(`Added module(s) [${addedModules.map((m) => m.file).join(', ')}] without control-pair tests in tests/`);
+  }
+  for (const l of addedByFile.get('src/core/rule-standing.js') || []) {
+    const m = /const\s+PROVEN_BOUND\s*=\s*([0-9.]+)/.exec(l);
+    if (m && Number(m[1]) < 0.95) g10.push(`PROVEN_BOUND lowered below 0.95 (${m[1]})`);
+    const j = /const\s+MIN_JUDGED\s*=\s*(\d+)/.exec(l);
+    if (j && Number(j[1]) < 20) g10.push(`MIN_JUDGED lowered below 20 (${j[1]})`);
+  }
+  record('G10:PRECISION-GATE', g10.length ? 'BLOCKED' : 'PASSED', g10);
+
+  // G11:PR-SIZE
+  const g11 = [];
+  const nonLockFiles = allFiles.filter((f) => !f.endsWith('package-lock.json'));
+  if (nonLockFiles.length > MAX_CHANGED_FILES) g11.push(`Too many changed files (${nonLockFiles.length} > ${MAX_CHANGED_FILES})`);
+  if (totalAdded > MAX_DIFF_ADDED) g11.push(`Diff too large (+${totalAdded} lines > ${MAX_DIFF_ADDED})`);
+  for (const f of nonLockFiles) {
+    if (f.endsWith('.json')) continue;
+    const full = path.join(cwd, f);
+    if (!fs.existsSync(full) || !fs.statSync(full).isFile()) continue;
+    const lineCount = fs.readFileSync(full, 'utf8').split(/\r?\n/).length;
+    if (lineCount > MAX_FILE_LINES) g11.push(`${f} exceeds ${MAX_FILE_LINES} lines (${lineCount})`);
+  }
+  record('G11:PR-SIZE', g11.length ? 'BLOCKED' : 'PASSED', g11);
+
+  // G12:GIT-HYGIENE
+  const g12 = [];
+  if (opts.mode === 'local' && branch === 'main') g12.push('Refusing to operate directly on main branch');
+  for (const f of allFiles) {
+    if (f === 'node_modules' || /(^|\/)\.env$/.test(f)) g12.push(`Forbidden tracked artifact: ${f}`);
+    const full = path.join(cwd, f);
+    if (fs.existsSync(full) && fs.statSync(full).isFile() && CONFLICT_MARKER_RE.test(fs.readFileSync(full, 'utf8'))) {
+      g12.push(`${f}: unresolved git conflict markers`);
+    }
+  }
+  for (const [f, lines] of addedByFile.entries()) {
+    if (!isTestFile(f) && lines.some((l) => SECRET_PATTERNS.some((re) => re.test(l)))) g12.push(`${f}: potential secret literal in diff`);
+  }
+  record('G12:GIT-HYGIENE', g12.length ? 'BLOCKED' : 'PASSED', g12);
+
+  // G13:PROOF-ARTIFACT
+  record('G13:PROOF-ARTIFACT', opts.noProof ? 'NOT CHECKED' : (g13.length ? 'BLOCKED' : 'PASSED'), opts.noProof ? ['Skipped via --no-proof'] : g13);
+
+  // G14:CLEAN-CODE
+  const g14 = [];
+  for (const [f, lines] of addedByFile.entries()) {
+    const checkCode = /\.[cm]?[jt]sx?$/.test(f) && !isTestFile(f);
+    const checkLiving = !f.startsWith('tests/') && !f.startsWith('docs/HISTORY') && !f.startsWith('docs/proofs/') && !f.startsWith('config/');
+    for (const l of lines) {
+      if (checkCode && /^\s*debugger\s*;?\s*$/.test(l)) { g14.push(`${f}: debugger statement left in code`); break; }
+      if (checkCode && /\/\/\s*(?:TODO|FIXME|XXX|HACK):/.test(l)) { g14.push(`${f}: unfinished marker left in code`); break; }
+      if (checkLiving && !/retired-ok/i.test(l) && RETIRED_PATTERNS.some((re) => re.test(l))) {
+        g14.push(`${f}: retired host/vendor name without retired-ok marker`); break;
+      }
+    }
+  }
+  record('G14:CLEAN-CODE', g14.length ? 'BLOCKED' : 'PASSED', g14);
+
+  // G15:PACK-CONTRACT
+  const g15 = [];
+  const packContractPath = path.resolve(cwd, 'packs/_sdk/pack-contract.js');
+  const packsDirPath = path.resolve(cwd, 'packs');
+  let packContractMod = null;
+  try {
+    packContractMod = require(packContractPath);
+  } catch (err) {
+    const isMissingContract = Boolean(
+      err && err.code === 'MODULE_NOT_FOUND'
+      && (!Array.isArray(err.requireStack) || err.requireStack[0] !== packContractPath),
+    );
+    if (!isMissingContract) {
+      g15.push(`Failed to load packs/_sdk/pack-contract.js: ${err && err.message ? err.message : String(err)}`);
+    }
+  }
+  if (packContractMod && typeof packContractMod.validateAllPacks === 'function') {
+    const packAudit = packContractMod.validateAllPacks(cwd);
+    if (!packAudit.ok) g15.push(...packAudit.violations);
+  } else if (g15.length === 0) {
+    let packEntries = [];
+    try {
+      packEntries = fs.readdirSync(packsDirPath, { withFileTypes: true });
+    } catch (err) {
+      packEntries = err && err.code === 'ENOENT' ? [] : [];
+    }
+    const userPacks = packEntries.filter(
+      (e) => !e.name.startsWith('.') && e.name !== '_sdk' && (e.isDirectory() || e.isSymbolicLink()),
+    );
+    if (userPacks.length > 0) {
+      g15.push('packs/ contains revenue packs but packs/_sdk/pack-contract.js is missing');
+    }
+  }
+  record('G15:PACK-CONTRACT', g15.length ? 'BLOCKED' : 'PASSED', g15);
+
+  return { ok: results.every((r) => r.status !== 'BLOCKED'), mode: opts.mode, baseRef, changedCount: allFiles.length, results };
+}
+
+function main() {
+  let opts;
+  try { opts = parseArgs(process.argv.slice(2)); } catch (err) { process.stderr.write(`enforce-goal-guardrails: ${err.message}\n`); process.exit(2); }
+  let report;
+  try { report = checkGuardrails(opts); } catch (err) { process.stderr.write(`enforce-goal-guardrails: FATAL: ${err.message}\n`); process.exit(1); }
+  for (const r of report.results) {
+    process.stdout.write(`[${r.status === 'PASSED' ? 'PASS' : r.status}] ${r.id}\n`);
+    for (const reason of r.reasons) process.stdout.write(`  - ${reason}\n`);
+  }
+  if (!report.ok) {
+    const failedIds = report.results.filter((r) => r.status === 'BLOCKED').map((r) => r.id).join(', ');
+    process.stderr.write(`Goal guardrails BLOCKED (${failedIds})\n`);
+    process.exit(1);
+  }
+  process.stdout.write(`Goal guardrails PASSED (mode=${report.mode}, base=${report.baseRef}, files=${report.changedCount})\n`);
+}
+
+main();

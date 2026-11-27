@@ -143,7 +143,12 @@ class DeployContractModule extends BaseModule {
     const port = m[1];
     const entries = (this._baseFiles && this._baseFiles.get(base)) || [];
     const routeFiles = (this._routeFiles && this._routeFiles.get(route)) || new Set();
-    const owners = new Set([...entries.map(e => e.file), ...routeFiles]);
+    // Owners are the files that MOUNT the route under this base, not every file that
+    // declares a same-named route: a second service's own `/health` (a Bun.serve
+    // handler on another port) is not the /api app, so its listen port must not
+    // make a probe of that port look like the app's.
+    const owners = new Set(entries.map(e => e.file));
+    for (const rf of routeFiles) if (this._baseMountsRouteFile(base, rf)) owners.add(rf);
     const appDirs = new Set([...owners].map(f => this._packageDir(root, f)));
     // The app's package owns every file whose nearest package.json is its own;
     // a listener in a DIFFERENT package is another service. Directories inside
@@ -216,14 +221,18 @@ class DeployContractModule extends BaseModule {
    */
   _baseMountsRoute(base, route) {
     const routeFiles = (this._routeFiles && this._routeFiles.get(route)) || new Set();
+    for (const rf of routeFiles) if (this._baseMountsRouteFile(base, rf)) return true;
+    return false;
+  }
+
+  /** Does `base` mount the router declared in `routeFile`? (see _baseMountsRoute) */
+  _baseMountsRouteFile(base, routeFile) {
     const baseEntries = (this._baseFiles && this._baseFiles.get(base)) || [];
     for (const { file, text, viaUse } of baseEntries) {
-      if (routeFiles.has(file)) return true;
+      if (file === routeFile) return true;
       if (!viaUse) continue;
-      for (const rf of routeFiles) {
-        const stem = rf.replace(/\\/g, '/').split('/').pop().replace(/\.[A-Za-z]+$/, '');
-        if (stem && new RegExp(`(?:from|require\\s*\\()\\s*['"\`][^'"\`]*[/.]${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"\`]`).test(text)) return true;
-      }
+      const stem = routeFile.replace(/\\/g, '/').split('/').pop().replace(/\.[A-Za-z]+$/, '');
+      if (stem && new RegExp(`(?:from|require\\s*\\()\\s*['"\`][^'"\`]*[/.]${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"\`]`).test(text)) return true;
     }
     return false;
   }

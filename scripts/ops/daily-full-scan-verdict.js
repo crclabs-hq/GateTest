@@ -50,7 +50,11 @@ function judge(f) {
   if (read === null) red.push('the scan banner (files read) is missing: files read is not checked');
   else if (tracked > 0 && read < Math.ceil(tracked * MIN_READ_SHARE)) red.push(`files read ${read} of ${tracked} tracked is under ${MIN_READ_SHARE * 100}%`);
   if (f.banner && f.banner.files !== f.banner.inScope) red.push(`files read ${f.banner.files} differs from files in scope ${f.banner.inScope}`);
-  const unread = rep && Array.isArray(rep.notChecked) ? rep.notChecked.length : 0;
+  // `report.notChecked` (src/core/json-output.js) holds both unread file entries (`{ path, bytes, ... }`)
+  // and not-checked module entries (`{ module, reason, kind }`); only file entries are unread files.
+  const unread = rep && Array.isArray(rep.notChecked)
+    ? rep.notChecked.filter((e) => e && typeof e.path === 'string').length
+    : 0;
   if (unread > 0) red.push(`${unread} file(s) were never read (over the per-file limit or binary)`);
   if (rep && rep.coverage && rep.coverage.truncated) red.push('the report says the tree was only partly read (coverage truncated)');
   const crashed = rep && Array.isArray(rep.notCheckedModules) ? rep.notCheckedModules.length : 0;

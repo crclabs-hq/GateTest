@@ -75,7 +75,7 @@ export const SECTIONS_2: LegalSection[] = [
           ["Account records, scan findings, scan-queue records", "Until you ask us to delete them"],
           ["Payment records", `Held by ${STRIPE.name} and in our database for as long as tax and accounting law requires`],
           ["Audit log", `${F.AUDIT_LOG_YEARS} years`],
-          ["Error reports and session replays", `Per ${SENTRY.name}'s retention; contain no code, bodies or secrets`],
+          ["Error reports", `Per ${SENTRY.name}'s retention; contain no code, bodies, secrets or IP address`],
           ["Transactional e-mail", `Delivery records held by ${RESEND.name}; we keep the address and the message we sent`],
           ["Telemetry", "Indefinitely — it is anonymous and cannot be linked back to you"],
           ["Adoption counts (installs, first scans and funnel steps per channel)", `${F.ADOPTION_RETENTION_MONTHS} months, then deleted automatically`],

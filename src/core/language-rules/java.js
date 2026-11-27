@@ -8,6 +8,7 @@
  */
 
 const { codeMatches, stringLiteralAt } = require('./shared');
+const { javaMultilineSqlFlow } = require('../multiline-sql-flow');
 
 const CATCH_RE = /\bcatch\s*\(([^)]*)\)\s*\{(.*)$/;
 
@@ -98,7 +99,7 @@ const JAVA_SPEC = {
     // OWASP SQL Injection Prevention Cheat Sheet: a query string built by
     // concatenation and handed to the driver.
     { name: 'sql-concat', severity: 'error',
-      detect: (ctx) => codeMatches(ctx, SQL_EXEC_RE).some(({ end }) => !onlyConstantsConcatenated(ctx, end)),
+      detect: (ctx) => codeMatches(ctx, SQL_EXEC_RE).some(({ end }) => !onlyConstantsConcatenated(ctx, end)) || javaMultilineSqlFlow(ctx),
       message: 'SQL built by string concatenation and passed to JDBC/JPA — SQL injection risk (CWE-89)',
       suggestion: 'Use a PreparedStatement with ? placeholders and setString/setInt.' },
     { name: 'object-input-stream', pattern: /\bnew\s+ObjectInputStream\s*\(/, severity: 'warning',
