@@ -26,12 +26,16 @@ const { findAstReconstructedSecrets } = require('./ast-secrets');
 const { analyzeJsCookieSecurity } = require('./ast-cookie-security');
 const { analyzePhpWordPress } = require('./ast-php');
 const { analyzePythonSecurity } = require('./ast-python');
+const { detectPolyglotLanguage, analyzePolyglotSource } = require('./sovereign-polyglot-dispatch');
 
 const PKG_VERSION = require('../../package.json').version;
 const JS_TS_RE = /\.(?:[cm]?[jt]sx?)$/i;
 const PHP_RE = /\.php$/i;
 const PYTHON_RE = /\.pyw?$/i;
 const JS_TS_LANGS = new Set(['javascript', 'typescript', 'javascriptreact', 'typescriptreact']);
+const POLYGLOT_LSP_LANGS = new Set([
+  'go', 'rust', 'java', 'csharp', 'terraform', 'k8s', 'dockerfile', 'sql',
+]);
 
 const LSP_SEVERITY = Object.freeze({
   error: 1,
@@ -79,7 +83,8 @@ const LSP_SECRET_PATTERNS = Object.freeze([
 
 /**
  * Run GateTest's in-process AST/CFG security provers on a single open document.
- * Supports JS/TS, PHP/WordPress, and Python with zero external processes or network egress.
+ * Supports JS/TS, PHP/WordPress, Python, and 10-language + IaC polyglot provers
+ * with zero external processes or network egress.
  * @param {string} uri Document URI or path
  * @param {string} text UTF-8 document contents
  * @param {string|ParseIndex|object} [languageIdOrIndex]
@@ -103,7 +108,11 @@ function analyzeDocument(uri, text, languageIdOrIndex, parseIndexArg) {
   const isPhp = languageId === 'php' || PHP_RE.test(filePath);
   const isPython = languageId === 'python' || PYTHON_RE.test(filePath);
   const isJsTs = JS_TS_LANGS.has(languageId) || JS_TS_RE.test(filePath);
-  if (!isPhp && !isPython && !isJsTs) return [];
+  const polyglotLang = (!isPhp && !isPython && !isJsTs)
+    ? detectPolyglotLanguage(filePath, languageId)
+    : null;
+  const isPolyglot = Boolean(polyglotLang && POLYGLOT_LSP_LANGS.has(polyglotLang));
+  if (!isPhp && !isPython && !isJsTs && !isPolyglot) return [];
 
   const diagnostics = [];
   const seen = new Set();
@@ -148,6 +157,21 @@ function analyzeDocument(uri, text, languageIdOrIndex, parseIndexArg) {
       }
     } catch (err) {
       void err;
+    }
+    return diagnostics;
+  }
+
+  if (isPolyglot) {
+    const polyRes = analyzePolyglotSource(text, filePath, { languageId });
+    for (const hit of (polyRes && polyRes.findings) || []) {
+      push({
+        line: hit.line || 1,
+        severity: hit.severity || 'error',
+        code: hit.ruleId || `${polyglotLang}:security`,
+        message: hit.message,
+        suggestion: hit.suggestion || null,
+        proofKind: hit.prover || polyglotLang,
+      });
     }
     return diagnostics;
   }
