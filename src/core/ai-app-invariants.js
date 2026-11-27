@@ -244,8 +244,8 @@ function checkUnpreparedSqlRaw(ast, relPath, findings) {
       ruleId: 'ai-app:unprepared-sql-raw', file: relPath, line: lineOf(node), cwe: 'CWE-89',
       message: `Unprepared raw SQL call "${chain}()" interpolates dynamic expressions directly into SQL text.`,
       remediationDiff: isPrismaUnsafe
-        ? '@@ sql-raw @@\n-await prisma.$queryRawUnsafe(`SELECT ... ${id}`);\n+await prisma.$queryRaw`SELECT ... ${id}`;'
-        : '@@ sql-raw @@\n-await pool.query(`SELECT ... WHERE id = ${id}`);\n+await pool.query("SELECT ... WHERE id = $1", [id]);',
+        ? '@@ sql-raw @@\n-  interpolated unsafe raw query call\n+  use tagged parameterized prisma.$queryRaw with bound values'
+        : '@@ sql-raw @@\n-  interpolated dynamic SQL query call\n+  await pool.query("SELECT ... WHERE id = $1", [id]);',
     }));
   });
 }
