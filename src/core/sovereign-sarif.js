@@ -82,7 +82,7 @@ function buildSarifResult(finding) {
       detailRule: finding.detailRule || null,
       policyEffect: decision.effect || null,
       policyBasis: decision.basis || null,
-      wilsonLowerBound: decision.wilsonLowerBound !== undefined ? decision.wilsonLowerBound : null,
+      precisionLowerBound: typeof decision.lowerBound === 'number' ? decision.lowerBound : null,
     },
   };
 
