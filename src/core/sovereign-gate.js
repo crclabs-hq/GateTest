@@ -27,9 +27,11 @@ const { verifyInvariantPack, evaluateInvariantPack } = require('./invariant-sdk'
 const { generateAibom, summarizeAibom } = require('./aibom-cyclonedx');
 const { buildMergeAttestation, signMergeAttestation } = require('./merge-attestation');
 const { buildSovereignSarif } = require('./sovereign-sarif');
+const { detectPolyglotLanguage, analyzePolyglotSource } = require('./sovereign-polyglot-dispatch');
 
 const JS_TS_EXTS = new Set(['.js', '.cjs', '.mjs', '.ts', '.tsx', '.jsx']);
 const BASH_EXTS = new Set(['.sh', '.bash']);
+const POLYGLOT_GATE_LANGS = new Set(['go', 'rust', 'java', 'csharp', 'terraform', 'dockerfile', 'k8s']);
 const DEFAULT_MAX_FILES = 2000;
 const DEFAULT_MAX_BYTES = 1024 * 1024;
 
@@ -71,6 +73,8 @@ function classifySupportedFile(relPosix, baseName, fullPath, migrationDirs) {
     && (relPosix.startsWith('.github/workflows/') || relPosix.startsWith('.forgejo/workflows/'))) {
     return 'ci-actions';
   }
+  const polyLang = detectPolyglotLanguage(relPosix);
+  if (polyLang && POLYGLOT_GATE_LANGS.has(polyLang)) return `polyglot:${polyLang}`;
   return null;
 }
 
@@ -218,6 +222,17 @@ function analyzeSingleFile(entry, source, notChecked) {
       ruleId: 'sovereign-ci:hardening-violation', detailRule: v.rule, prover: 'sovereign-ci-templates',
       file: rel, line: v.line || 1, message: v.message,
       suggestion: 'Use SHA-pinned actions, least-privilege permissions, and fail-closed airgap env guards.',
+    }));
+  }
+  if (kind.startsWith('polyglot:')) {
+    const res = analyzePolyglotSource(source, rel, { languageId: kind.slice(9) });
+    if (res.verdict === 'NOT CHECKED') {
+      notChecked.push({ path: rel, reason: res.reason || 'polyglot prover unavailable' });
+      return [];
+    }
+    return res.findings.map((f) => ({
+      ruleId: f.ruleId, prover: f.prover, file: rel, line: f.line || 1,
+      message: f.message, suggestion: f.suggestion || null,
     }));
   }
   return [];
