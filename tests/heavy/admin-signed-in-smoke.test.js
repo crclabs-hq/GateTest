@@ -65,7 +65,6 @@ const PAGES = [
   '/admin/integrations/tallrig',
   '/admin/secrets',
   '/admin/hn-launch',
-  '/admin/primitives',
   // Admin PR #3: the Overview's links — a secret by console id, a tab by query.
   '/admin/secrets/AI_API_KEY',
   '/admin/secrets/DATABASE_URL',
@@ -255,6 +254,10 @@ suite('admin signed-in smoke against a real PostgreSQL', () => {
         ...fixture.env,
         NEXT_PUBLIC_BASE_URL: baseUrl,
         PORT: String(port),
+        // `next start` is a production server, and a production box never sets
+        // this (website/app/admin/primitives/visible.js), so the fixture page's
+        // gate is asserted as production sees it whatever the runner exports.
+        GATETEST_E2E_FAKE_UPSTREAMS: '',
       },
       stdio: 'pipe',
     });
@@ -362,6 +365,21 @@ suite('admin signed-in smoke against a real PostgreSQL', () => {
         );
       });
     }
+  });
+
+  // 5f9caca7d: the primitives fixture page (a deliberately failed read) is a
+  // 404 on a production server, signed in or not. Development and the e2e run
+  // still serve it (tests/admin-walk-2026-11-21.test.js, website/e2e).
+  describe('fixture pages stay off a production server', () => {
+    it('GET /admin/primitives signed in → 404, not the fixtures', async () => {
+      const res = await fetchWithTimeout(`${baseUrl}/admin/primitives`, { headers: authedHeaders() });
+      assert.equal(res.status, 404, `/admin/primitives returned ${res.status}`);
+      const body = await res.text();
+      assert.ok(
+        !/Application error: a (server-side|client-side) exception has occurred/i.test(body),
+        '/admin/primitives rendered a Next.js error boundary',
+      );
+    });
   });
 
   describe('admin Overview (PR #3) answers in three states, never a blank', () => {

@@ -2,7 +2,7 @@
   "name": "ai.gatetest.www/gatetest",
   "version": "1.3.1",
   "description": "GateTest MCP server: scan code, check the live page, read production errors, verify fixes.",
-  "license": "MIT",
+  "license": "Proprietary",
   "homepage": "https://gatetest.io",
   "repository": "https://github.com/crclabs-hq/gatetest",
   "icon": "https://gatetest.io/icon.png",

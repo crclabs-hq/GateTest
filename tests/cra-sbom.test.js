@@ -44,13 +44,14 @@ function runReporter(dir, env) {
   } finally { if (prev === undefined) delete process.env.GATETEST_REPORT_SIGNING_KEY; else process.env.GATETEST_REPORT_SIGNING_KEY = prev; }
 }
 
-test('package-lock v3 yields a valid CycloneDX 1.5 document with purls and hashes', () => {
+test('package-lock v3 yields a valid CycloneDX 1.6 document with purls, hashes, and dependency graph', () => {
   const r = buildCycloneDx(fixture({ 'package-lock.json': lockV3 }));
   assert.equal(r.status, 'generated');
   assert.equal(r.bom.bomFormat, 'CycloneDX');
-  assert.equal(r.bom.specVersion, '1.5');
+  assert.equal(r.bom.specVersion, '1.6');
   assert.match(r.bom.serialNumber, /^urn:uuid:[0-9a-f-]{36}$/);
   assert.equal(r.bom.version, 1);
+  assert.ok(Array.isArray(r.bom.dependencies) && r.bom.dependencies.length >= 1);
   const purls = r.bom.components.map((c) => c.purl);
   assert.deepEqual(purls, ['pkg:npm/%40scope/pkg@2.0.0', 'pkg:npm/left-pad@1.3.0']); // deduped, root skipped
   const lp = r.bom.components.find((c) => c.name === 'left-pad');
@@ -96,12 +97,12 @@ test('control: an unsigned pack says so and does not verify', () => {
   assert.equal(verifyReport(pack, KEY).ok, false);
 });
 
-test('control: only Cargo.lock is NOT CHECKED, never an empty clean SBOM', () => {
-  const dir = fixture({ 'Cargo.lock': '[[package]]\nname = "x"\nversion = "1.0.0"\n' });
+test('control: only Pipfile.lock (unsupported) is NOT CHECKED, never an empty clean SBOM', () => {
+  const dir = fixture({ 'Pipfile.lock': '{"_meta":{},"default":{}}' });
   const r = buildCycloneDx(dir);
   assert.equal(r.status, 'not-checked');
   assert.equal(r.bom, null);
-  assert.deepEqual(r.notChecked.map((n) => n.file), ['Cargo.lock']);
+  assert.deepEqual(r.notChecked.map((n) => n.file), ['Pipfile.lock']);
   const pack = buildCraPack(dir);
   assert.equal(pack.sbom.status, 'not-checked');
   assert.equal(pack.sbom.document, null);
@@ -109,9 +110,9 @@ test('control: only Cargo.lock is NOT CHECKED, never an empty clean SBOM', () =>
 });
 
 test('a project with both names the unsupported lockfile and states what is not assessed', () => {
-  const pack = buildCraPack(fixture({ 'package-lock.json': lockV3, 'Cargo.lock': '' }));
+  const pack = buildCraPack(fixture({ 'package-lock.json': lockV3, 'Pipfile.lock': '{}' }));
   assert.equal(pack.sbom.status, 'generated');
-  assert.deepEqual(pack.notChecked.map((n) => n.file), ['Cargo.lock']);
+  assert.deepEqual(pack.notChecked.map((n) => n.file), ['Pipfile.lock']);
   const text = pack.notAssessed.join(' ');
   assert.match(text, /NOT certified/);
   assert.match(text, /Vulnerability-handling process/);

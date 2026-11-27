@@ -11,11 +11,13 @@ export const metadata: Metadata = withDefaultOgImage({
     "CI deploy live skew",
     "stuck deployment",
     "GitHub Actions trace",
-    "Vercel deploy lag",
+    "hosting deploy lag",
     "edge cache stale",
     "deploy divergence",
     "GateTest pipeline trace",
   ],
+  // A staff-run tool, linked from nowhere and not in the sitemap: reachable, not indexed.
+  robots: { index: false, follow: true },
   alternates: {
     canonical: "/pipeline-trace",
   },

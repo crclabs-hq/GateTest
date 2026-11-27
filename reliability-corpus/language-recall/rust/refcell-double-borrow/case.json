@@ -11,6 +11,5 @@
   "quiet": [
     "quiet.rs"
   ],
-  "quietIdiom": "the first borrow dropped in its own scope before the second",
-  "lineRuleLimit": "The panic needs both borrows alive at once; knowing the first guard is still in scope on the second line is ownership analysis, which a per-line rule cannot do."
+  "quietIdiom": "the first borrow dropped in its own scope before the second"
 }

@@ -100,7 +100,7 @@ describe('pages say "not on sale" instead of selling', () => {
     assert.ok(callers.length >= 4, `control: found ${callers.length} checkout callers`);
     for (const f of callers) {
       const s = fs.readFileSync(f, 'utf8');
-      assert.ok(/useSalesStatus\(|sales_paused/.test(s), `${path.relative(APP, f)} must say when sales are paused`);
+      assert.ok(/useSalesStatus\(|useSalesGate\(|sales_paused/.test(s), `${path.relative(APP, f)} must say when sales are paused`);
     }
   });
 
@@ -109,7 +109,7 @@ describe('pages say "not on sale" instead of selling', () => {
     assert.ok(linkers.length >= 1, 'control: the playground links to /checkout');
     for (const f of linkers) {
       // The /checkout page itself shows the server's sales_paused refusal.
-      assert.match(fs.readFileSync(f, 'utf8'), /useSalesStatus\(|useSalesGate\(|"sales_paused"/, `${path.relative(APP, f)} must read the sales status`);
+      assert.match(fs.readFileSync(f, 'utf8'), /useSalesStatus\(|useSalesGate\(|<SalesGate\b|PaidOnly|"sales_paused"/, `${path.relative(APP, f)} must read the sales status`);
     }
   });
 
@@ -213,7 +213,8 @@ describe('one sales gate for every paid prompt', () => {
     // so a loading or unreadable switch (state "loading" / "unknown") showed
     // $99 / $199 / $399. Every price on the page must sit inside <SalesGate>,
     // whose children render only for state "open".
-    const src = read('playground/page.tsx');
+    // The upgrade card moved to its own component (2026-11-22); the page and the card are one surface.
+    const src = read('playground/page.tsx') + '\n' + read('playground/_components/UpgradeCard.tsx');
     const prices = [...src.matchAll(/\$\d+/g)].map((m) => m.index);
     assert.ok(prices.length >= 3, `control: the playground still names its three prices (found ${prices.length})`);
     for (const at of prices) {
@@ -229,7 +230,7 @@ describe('one sales gate for every paid prompt', () => {
     const at = src.indexOf('href="/api/auth/github"');
     assert.ok(at !== -1, 'control: the playground still offers the sign-in prompt');
     const tag = src.slice(at, src.indexOf('>', at));
-    assert.match(tag, /className="[^"]*\bmin-h-6\b/, 'the sign-in prompt must be at least 24 px tall');
+    assert.match(tag, /className="[^"]*\bmin-h-(?:6|11)\b/, 'the sign-in prompt must be at least 24 px tall');
   });
 
   it('the dashboard never links a CTA to the price table except through the gate', () => {

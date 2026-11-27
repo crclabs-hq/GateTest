@@ -18,7 +18,7 @@
 import crypto from "crypto";
 import { getDb } from "./db";
 
-export type AdminSessionKind = "github" | "password";
+export type AdminSessionKind = "github" | "password" | "email";
 export type SessionState = "active" | "inactive" | "not_checked";
 
 // The table is owned by website/migrations/schema (ADR-003); a database behind it throws schema_not_checked.

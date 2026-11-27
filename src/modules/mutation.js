@@ -186,9 +186,12 @@ class MutationModule extends BaseModule {
       severity: 'info',
     });
 
-    // A mutant gets three times what the clean suite needed, floored at the
-    // old 30s and capped so one pathological run cannot eat the budget.
-    const mutantTimeout = Math.min(Math.max(baselineMs * 2, 30000), MUTANT_TIMEOUT_CAP_MS);
+    // A mutant gets twice what the clean suite needed, floored at the old 30s
+    // and capped so one pathological run cannot eat the budget. The cap is
+    // configurable for the same reason the baseline limit is: a suite slower
+    // than the cap makes every mutant time out, so nothing is measured.
+    const mutantCapMs = (mutationConfig && mutationConfig.mutantTimeoutCapMs) || MUTANT_TIMEOUT_CAP_MS;
+    const mutantTimeout = Math.min(Math.max(baselineMs * 2, 30000), mutantCapMs);
 
     // Wall-clock budget for the whole module. maxMutants alone bounds the
     // COUNT, not the TIME: 50 mutants against a 30s suite is 25 minutes, and
