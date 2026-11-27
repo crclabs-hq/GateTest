@@ -1,16 +1,16 @@
 'use strict';
 /**
  * The five raw-line languages must stay linear on a hostile file: 50,000
- * nested (unclosed) interpolation holes, and one 900 KB line. The per-hole
+ * nested (unclosed) interpolation holes, and one 200 KB line. The per-hole
  * scan to the end of the line made the first one quadratic (8,000 holes about
  * 1 s, 50,000 about 35 s). Each case is timed through the whole rule pass.
  */
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const { assertGrowsLinearly } = require('./helpers/growth-guard');
 const { run } = require('./rules-lang-helpers');
 const { maskLanguage } = require('../src/core/language-rules/literal-mask');
 
-const LIMIT_MS = 1000;
 const HOLES = {
   php: ['<?php $x = ', '"{$a '],
   ruby: ['x = ', '"#{'],
@@ -26,42 +26,31 @@ const BIG = {
   swift: 'let n = a!.b; try! f(); ',
 };
 
-function timed(fn) {
-  const t0 = process.hrtime.bigint();
-  fn();
-  return Number(process.hrtime.bigint() - t0) / 1e6;
-}
+// Growth at 8x the input plus a hang guard, never a millisecond ceiling (tests/helpers/growth-guard.js). targetMs 20 keeps the size climb short:
+// twelve cases times two passes each at the default 100 ms target ran 56 s against the runner's 60 s file limit.
+const grows = (label, build, run2, large) => assertGrowsLinearly(assert, label, (n) => { const src = build(n); return () => run2(src); }, { sizes: [Math.ceil(large / 8), large], targetMs: 20 });
 
 describe('literal masking and rules stay linear on hostile input', () => {
   for (const [lang, [head, unit]] of Object.entries(HOLES)) {
-    it(`${lang}: 50,000 nested interpolation holes in under ${LIMIT_MS} ms (mask and full rule pass)`, () => {
-      const src = `${head}${unit.repeat(50000)}\n`;
-      const mask = timed(() => maskLanguage(lang, src));
-      const full = timed(() => run(lang, src));
-      assert.ok(mask < LIMIT_MS, `${lang} mask took ${mask.toFixed(0)} ms`);
-      assert.ok(full < LIMIT_MS * 3, `${lang} rule pass took ${full.toFixed(0)} ms`);
+    it(`${lang}: 16,000 nested interpolation holes grow linearly (mask and full rule pass)`, async () => {
+      const build = (n) => `${head}${unit.repeat(n)}\n`;
+      await grows(`${lang} mask`, build, (src) => maskLanguage(lang, src), 16000);
+      await grows(`${lang} rule pass`, build, (src) => run(lang, src), 16000);
     });
-    it(`${lang}: a 900 KB single line in under ${LIMIT_MS} ms (mask) and a linear rule pass`, () => {
-      const src = `${BIG[lang].repeat(Math.ceil(900000 / BIG[lang].length))}\n`;
-      const mask = timed(() => maskLanguage(lang, src));
-      const full = timed(() => run(lang, src));
-      assert.ok(mask < LIMIT_MS, `${lang} mask took ${mask.toFixed(0)} ms`);
-      assert.ok(full < LIMIT_MS * 3, `${lang} rule pass took ${full.toFixed(0)} ms`);
+    it(`${lang}: a 200 KB single line grows linearly (mask and rule pass)`, async () => {
+      const build = (n) => `${BIG[lang].repeat(Math.ceil(n / BIG[lang].length))}\n`;
+      await grows(`${lang} mask`, build, (src) => maskLanguage(lang, src), 200000);
+      await grows(`${lang} rule pass`, build, (src) => run(lang, src), 200000);
     });
   }
-  it('php: a 900 KB file of repeated ternary echoes, one line and many lines, stays linear', () => {
+  it('php: a 200 KB file of repeated ternary echoes, one line and many lines, stays linear', async () => {
     const unit = "echo strpos($_GET['q'], ':') !== false ? 'y' : ($b ? $_GET['q'] : 'n'); ";
-    const oneLine = `<?php ${unit.repeat(Math.ceil(900000 / unit.length))}\n`;
-    const manyLines = `<?php\n${`${unit}\n`.repeat(Math.ceil(900000 / unit.length))}`;
-    const open = `<?php echo ${"$a ? ".repeat(30000)}1\n`;
-    assert.ok(timed(() => run('php', oneLine)) < LIMIT_MS * 3, 'one 900 KB line');
-    assert.ok(timed(() => run('php', manyLines)) < LIMIT_MS * 5, '900 KB in many lines');
-    assert.ok(timed(() => run('php', open)) < LIMIT_MS * 3, '30,000 unclosed ternaries');
+    await grows('one 200 KB line', (n) => `<?php ${unit.repeat(Math.ceil(n / unit.length))}\n`, (src) => run('php', src), 200000);
+    await grows('200 KB in many lines', (n) => `<?php\n${`${unit}\n`.repeat(Math.ceil(n / unit.length))}`, (src) => run('php', src), 200000);
+    await grows('unclosed ternaries', (n) => `<?php echo ${'$a ? '.repeat(n)}1\n`, (src) => run('php', src), 16000);
   });
-  it('php: 50,000 unclosed subscripts and 50,000 line comments without a close tag', () => {
-    const subs = `<?php echo ${'$a['.repeat(50000)}\n`;
-    const comments = `<?php\n${'// c\n'.repeat(50000)}`;
-    assert.ok(timed(() => maskLanguage('php', subs)) < LIMIT_MS);
-    assert.ok(timed(() => maskLanguage('php', comments)) < LIMIT_MS);
+  it('php: 16,000 unclosed subscripts and 16,000 line comments without a close tag', async () => {
+    await grows('unclosed subscripts', (n) => `<?php echo ${'$a['.repeat(n)}\n`, (src) => maskLanguage('php', src), 16000);
+    await grows('line comments', (n) => `<?php\n${'// c\n'.repeat(n)}`, (src) => maskLanguage('php', src), 16000);
   });
 });

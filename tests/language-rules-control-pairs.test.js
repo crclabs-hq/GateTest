@@ -56,6 +56,10 @@ const PAIRS = [
   { language: 'go', rule: 'defer-in-loop', from: 'go/defer-in-loop', severity: 'warning',
     fires: 'package c\nfunc f(ps []string) {\n\tfor _, p := range ps {\n\t\tif p != "" {\n\t\t\tdefer close(p)\n\t\t}\n\t}\n}\n',
     quiet: 'package c\nfunc f(ps []string) {\n\tfor _, p := range ps {\n\t\tfunc() {\n\t\t\tdefer close(p)\n\t\t}()\n\t}\n\tdefer done()\n}\n' }, // NEW
+  // flow-pair: go:nil-map-write
+  { language: 'go', rule: 'nil-map-write', from: 'go/nil-map-write', severity: 'error',
+    fires: 'package c\ntype Counter struct {\n\thits map[string]int\n}\nfunc (c *Counter) Hit(k string) {\n\tc.hits[k]++\n}\n',
+    quiet: 'package c\ntype Counter struct {\n\thits map[string]int\n}\nfunc (c *Counter) Hit(k string) {\n\tif c.hits == nil {\n\t\tc.hits = make(map[string]int)\n\t}\n\tc.hits[k]++\n}\n' }, // NEW
   // control-pair: python:eval
   { language: 'python', rule: 'eval', from: 'python/eval-of-input', severity: 'error',
     fires: 'def f(expr):\n    return eval(expr)\n',
@@ -132,6 +136,10 @@ const PAIRS = [
   { language: 'rust', rule: 'sql-format', from: 'rust/sql-format', severity: 'error',
     fires: 'pub fn f(n: &str) -> String { format!("SELECT id FROM users WHERE name = \'{n}\'") }\n',
     quiet: 'pub fn f(n: &str) -> String { sqlx::query("SELECT id FROM users WHERE name = $1"); format!("Select a plan, {n}") }\n' }, // NEW
+  // flow-pair: rust:refcell-double-borrow
+  { language: 'rust', rule: 'refcell-double-borrow', from: 'rust/refcell-double-borrow', severity: 'error',
+    fires: 'pub fn f(&self, k: &str) {\n    let mut a = self.entries.borrow_mut();\n    let mut b = self.entries.borrow_mut();\n    a.push(k.to_string());\n    b.push(k.to_string());\n}\n',
+    quiet: 'pub fn f(&self, k: &str) {\n    {\n        let mut a = self.entries.borrow_mut();\n        a.push(k.to_string());\n    }\n    let mut b = self.entries.borrow_mut();\n    b.push(k.to_string());\n}\n' }, // NEW
 ];
 
 describe('language rules — control pairs (Doctrine #3)', () => {

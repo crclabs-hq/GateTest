@@ -22,6 +22,7 @@ const routeDir = path.join(__dirname, '../website/app/api');
 const ROUTES = {
   'web/scan': fs.readFileSync(path.join(routeDir, 'web/scan/route.ts'), 'utf8'),
   'playground/scan': fs.readFileSync(path.join(routeDir, 'playground/scan/route.ts'), 'utf8'),
+  'scan/preview': fs.readFileSync(path.join(routeDir, 'scan/preview/route.ts'), 'utf8'),
   // The Merjax public gate's refusal body is built once in read-coverage.js and returned by the free routes through it.
   'lib/read-coverage': fs.readFileSync(path.join(lib, 'read-coverage.js'), 'utf8'),
   'scan/guidance': fs.readFileSync(path.join(routeDir, 'scan/guidance/route.ts'), 'utf8'),
@@ -30,7 +31,7 @@ const ROUTES = {
 
 // code -> the route that returns it. Every entry is checked in both directions below.
 const CODE_ROUTES = {
-  free_scan_limited: 'playground/scan', private_repo_sign_in: 'lib/read-coverage', url_not_public: 'web/scan',
+  free_scan_limited: 'playground/scan', private_repo_sign_in: 'lib/read-coverage', url_not_public: 'web/scan', not_checked: 'scan/preview',
   scan_auth_invalid: 'web/scan', ai_budget_paused: 'scan/guidance', payment_required: 'scan/fix',
   checkout_invalid: 'scan/fix', payment_not_completed: 'scan/fix', payment_not_checked: 'scan/fix',
   mcp_subscription_inactive: 'scan/fix', mcp_subscription_unverified: 'scan/fix', fix_input_too_large: 'scan/fix',

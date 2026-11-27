@@ -111,6 +111,16 @@ function buildSast(summary, opts = {}) {
         identifiers,
       };
     });
+  const scanIncomplete = Boolean(
+    summary && (
+      (Array.isArray(summary.notCheckedModules) && summary.notCheckedModules.length > 0) ||
+      summary.nothingChecked === true ||
+      summary.interrupted ||
+      summary.gateStatus === 'NOT_CHECKED' ||
+      summary.gateStatus === 'PARTIAL' ||
+      summary.budgetLimited === true
+    ),
+  );
   return {
     version: SAST_SCHEMA_VERSION,
     vulnerabilities,
@@ -120,7 +130,7 @@ function buildSast(summary, opts = {}) {
       type: 'sast',
       start_time: gitlabTime(end - dur),
       end_time: gitlabTime(end),
-      status: 'success',
+      status: scanIncomplete ? 'failure' : 'success',
     },
   };
 }

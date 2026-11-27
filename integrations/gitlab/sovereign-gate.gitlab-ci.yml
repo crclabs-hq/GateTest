@@ -1,0 +1,49 @@
+# ============================================================================
+# GATETEST SOVEREIGN VERIFICATION GATE — GITLAB CI TEMPLATE
+# ============================================================================
+# Drop into `.gitlab-ci.yml` via `include:` or copy directly into your repo.
+# Runs strictly offline on self-hosted or air-gapped GitLab Runners, enforces
+# proven rule standing, and archives signed Ed25519 attestations + CycloneDX 1.6.
+
+stages:
+  - verify
+
+gatetest_sovereign_gate:
+  stage: verify
+  image: node:22-bookworm-slim
+  allow_failure: false
+  variables:
+    GATETEST_AIRGAP: "1"
+    GATETEST_NO_TELEMETRY: "1"
+    GATETEST_ENFORCE_STANDING: "1"
+    GATETEST_FAIL_CLOSED: "1"
+    GIT_DEPTH: "0"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  script:
+    - mkdir -p .gatetest-artifacts
+    - npx --no-install gatetest --suite quick --parallel --format json --output .gatetest-artifacts/report.json
+    - |
+      node -e '
+        const fs = require("node:fs");
+        const { generateAibomCycloneDx } = require("gatetest/src/core/aibom-cyclonedx");
+        const { signMergeAttestation } = require("gatetest/src/core/merge-attestation");
+        const report = JSON.parse(fs.readFileSync(".gatetest-artifacts/report.json", "utf8"));
+        const aibom = generateAibomCycloneDx(process.cwd(), { commitSha: process.env.CI_COMMIT_SHA || "HEAD" });
+        fs.writeFileSync(".gatetest-artifacts/aibom.cdx.json", JSON.stringify(aibom, null, 2));
+        if (process.env.GATETEST_ATTESTATION_KEY_PEM) {
+          const att = signMergeAttestation({
+            commitSha: process.env.CI_COMMIT_SHA || "HEAD",
+            repo: process.env.CI_PROJECT_PATH || "repo",
+            report,
+            aibom,
+          }, process.env.GATETEST_ATTESTATION_KEY_PEM);
+          fs.writeFileSync(".gatetest-artifacts/attestation.ed25519.json", JSON.stringify(att, null, 2));
+        }
+      '
+  artifacts:
+    when: always
+    expire_in: 90 days
+    paths:
+      - .gatetest-artifacts/

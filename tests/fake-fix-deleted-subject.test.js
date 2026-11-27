@@ -8,6 +8,7 @@
 // fires otherwise (Doctrine #3). Rows run through a real repo (the tree is read) unless the label says hunk-only.
 // =============================================================================
 
+const { assertGrowsLinearly } = require('./helpers/growth-guard');
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { scan, scanThroughGit, of } = require('./helpers/test-integrity-scan');
@@ -104,19 +105,12 @@ describe('assertion-removed — the subject of the assertion was deleted with it
     assert.equal(await count(base2, { 'lib/twin.js': null, [T]: crlf(body([])) }), 1, 'control fires');
   });
 
-  it('stays linear: a 100 / 200 / 400 KB deleted file', async () => {
+  it('stays linear: a 25 / 200 KB deleted file', async () => {
     const big = (kb) => `${TWIN}${'const filler = 1; // padding line to make the file big\n'.repeat(Math.ceil((kb * 1024) / 52))}`;
-    const time = async (kb) => {
+    await assertGrowsLinearly(assert, 'deleted-subject on a big deleted file', (kb) => {
       const base = { 'lib/other.js': OTHER, 'lib/twin.js': big(kb), [T]: body([GONE]) };
-      const t0 = process.hrtime.bigint();
-      const n = await count(base, { 'lib/twin.js': null, [T]: body([]) });
-      assert.equal(n, 0);
-      return Number(process.hrtime.bigint() - t0) / 1e6;
-    };
-    await time(10);
-    const [a, , c] = [await time(100), await time(200), await time(400)];
-    console.log(`# deleted-subject timing ms: 100KB=${a.toFixed(0)} 400KB=${c.toFixed(0)} ratio=${(c / a).toFixed(2)}`);
-    assert.ok(c / a < 8, `ratio ${c / a}`);
+      return async () => { assert.equal(await count(base, { 'lib/twin.js': null, [T]: body([]) }), 0); };
+    }, { sizes: [25, 200] });
   });
 });
 
@@ -229,21 +223,20 @@ describe('assertion-removed — a deleted file with a runtime importer never set
     assert.equal(await count(base, { 'lib/guard.js': null, 'src/app.js': importer(''), [T]: body([]) }), 0);
   });
 
-  it('stays bounded: 50 deleted files x 200 symbols x 300 asserts over 300 source files', async () => {
-    const base = {}; const head = {}; const lines = [];
-    for (let f = 0; f < 50; f += 1) {
-      const names = Array.from({ length: 200 }, (_, k) => `sym${f}x${k}`);
-      base[`lib/g${f}.js`] = `${names.map((n) => `function ${n}(a) { return a; }\n`).join('')}module.exports = { ${names.join(', ')} };\n`;
-      head[`lib/g${f}.js`] = null;
-    }
-    for (let k = 0; k < 300; k += 1) base[`src/s${k}.js`] = `const a = ${k};\nmodule.exports = a;\n`;
-    for (let a = 0; a < 300; a += 1) lines.push(`assert.match(fs.readFileSync('lib/g${a % 50}.js', 'utf8'), /sym${a % 50}x${a % 200}\\(/, 'm${a}');`);
-    base[T] = body(lines); head[T] = body([]);
-    const t0 = Date.now();
-    await count(base, head);
-    const ms = Date.now() - t0;
-    console.log(`# deleted-subject 50x200x300 ms: ${ms}`);
-    assert.ok(ms < 15000, `took ${ms}ms`);
+  it('stays bounded: up to 50 deleted files x 200 symbols x 300 asserts over 300 source files', async () => {
+    // Growth in the number of deleted files (each carries 200 symbols) at a fixed 300 asserts and 300 source files.
+    await assertGrowsLinearly(assert, 'deleted-subject over many deleted files', (files) => {
+      const base = {}; const head = {}; const lines = [];
+      for (let f = 0; f < files; f += 1) {
+        const names = Array.from({ length: 200 }, (_, k) => `sym${f}x${k}`);
+        base[`lib/g${f}.js`] = `${names.map((n) => `function ${n}(a) { return a; }\n`).join('')}module.exports = { ${names.join(', ')} };\n`;
+        head[`lib/g${f}.js`] = null;
+      }
+      for (let k = 0; k < 300; k += 1) base[`src/s${k}.js`] = `const a = ${k};\nmodule.exports = a;\n`;
+      for (let a = 0; a < 300; a += 1) lines.push(`assert.match(fs.readFileSync('lib/g${a % files}.js', 'utf8'), /sym${a % files}x${a % 200}\\(/, 'm${a}');`);
+      base[T] = body(lines); head[T] = body([]);
+      return () => count(base, head);
+    }, { sizes: [6, 48] });
   });
   // Review round 3: alias roots that carry a word, and tsconfig / jsconfig `paths`.
   for (const spec of ['@lib/guard', '~lib/guard', '@core/guard']) {

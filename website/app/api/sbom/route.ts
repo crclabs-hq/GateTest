@@ -42,6 +42,7 @@ interface CdxComponent {
   version: string;
   purl: string;
   scope?: "required" | "optional" | "excluded";
+  hashes?: Array<{ alg: string; content: string }>;
   licenses?: Array<{ license: { id: string } | { name: string } }>;
 }
 
@@ -66,9 +67,50 @@ function readPkg(absPath: string): Record<string, unknown> | null {
   }
 }
 
-function collectDeps(pkg: Record<string, unknown> | null): Array<{ name: string; version: string; scope: "required" | "optional" }> {
+interface DepRecord {
+  name: string;
+  version: string;
+  scope: "required" | "optional";
+  hashes?: Array<{ alg: string; content: string }>;
+  license?: string;
+}
+
+function parseIntegrity(integrity: unknown): Array<{ alg: string; content: string }> | undefined {
+  if (typeof integrity !== "string") return undefined;
+  const m = /^(sha512|sha384|sha256|sha1)-([A-Za-z0-9+/=]+)$/.exec(integrity.trim());
+  if (!m) return undefined;
+  const algMap: Record<string, string> = {
+    sha512: "SHA-512",
+    sha384: "SHA-384",
+    sha256: "SHA-256",
+    sha1: "SHA-1",
+  };
+  return [{ alg: algMap[m[1]], content: Buffer.from(m[2], "base64").toString("hex") }];
+}
+
+function collectLockfileDeps(lock: Record<string, unknown> | null): DepRecord[] {
+  if (!lock || typeof lock.packages !== "object" || !lock.packages) return [];
+  const packages = lock.packages as Record<string, Record<string, unknown>>;
+  const out: DepRecord[] = [];
+  for (const [pkgPath, meta] of Object.entries(packages)) {
+    if (!pkgPath || !meta || typeof meta !== "object" || meta.link === true) continue;
+    const idx = pkgPath.lastIndexOf("node_modules/");
+    if (idx === -1) continue;
+    const inferredName = pkgPath.slice(idx + "node_modules/".length);
+    const name = typeof meta.name === "string" && meta.name ? meta.name : inferredName;
+    const version = typeof meta.version === "string" ? meta.version.replace(/^[\^~>=<]+/, "") : "";
+    if (!name || !version) continue;
+    const scope: "required" | "optional" = (meta.dev === true || meta.optional === true) ? "optional" : "required";
+    const hashes = parseIntegrity(meta.integrity);
+    const license = typeof meta.license === "string" && meta.license.trim() ? meta.license.trim() : undefined;
+    out.push({ name, version, scope, hashes, license });
+  }
+  return out;
+}
+
+function collectDeps(pkg: Record<string, unknown> | null): DepRecord[] {
   if (!pkg) return [];
-  const out: Array<{ name: string; version: string; scope: "required" | "optional" }> = [];
+  const out: DepRecord[] = [];
   const required = (pkg.dependencies || {}) as Record<string, string>;
   const dev = (pkg.devDependencies || {}) as Record<string, string>;
   for (const [name, version] of Object.entries(required)) {
@@ -80,7 +122,7 @@ function collectDeps(pkg: Record<string, unknown> | null): Array<{ name: string;
   return out;
 }
 
-function depToComponent(dep: { name: string; version: string; scope: "required" | "optional" }): CdxComponent {
+function depToComponent(dep: DepRecord): CdxComponent {
   // PURL spec: pkg:npm/<name>@<version>
   const ns = dep.name.startsWith("@") ? dep.name.split("/")[0] : "";
   const local = dep.name.startsWith("@") ? dep.name.split("/")[1] : dep.name;
@@ -93,6 +135,8 @@ function depToComponent(dep: { name: string; version: string; scope: "required" 
     version: dep.version,
     purl,
     scope: dep.scope,
+    ...(dep.hashes && dep.hashes.length > 0 ? { hashes: dep.hashes } : {}),
+    ...(dep.license ? { licenses: [{ license: { id: dep.license } }] } : {}),
   };
 }
 
@@ -103,6 +147,8 @@ export async function GET() {
 
   const rootPkg = readPkg(path.join(repoRoot, "package.json"));
   const websitePkg = readPkg(path.join(websiteDir, "package.json"));
+  const rootLock = readPkg(path.join(repoRoot, "package-lock.json"));
+  const websiteLock = readPkg(path.join(websiteDir, "package-lock.json"));
 
   if (!rootPkg && !websitePkg) {
     return NextResponse.json(
@@ -111,19 +157,26 @@ export async function GET() {
     );
   }
 
-  // Deduplicate by (name + version)
-  const allDeps = [...collectDeps(rootPkg), ...collectDeps(websitePkg)];
-  const seen = new Map<string, { name: string; version: string; scope: "required" | "optional" }>();
+  // Prefer resolved lockfile graphs (including all transitive dependencies,
+  // integrity hashes, and SPDX licenses); fall back to package.json only for a
+  // workspace whose lockfile is absent.
+  const rootDeps = rootLock ? collectLockfileDeps(rootLock) : collectDeps(rootPkg);
+  const websiteDeps = websiteLock ? collectLockfileDeps(websiteLock) : collectDeps(websitePkg);
+  const allDeps = [...rootDeps, ...websiteDeps];
+  const seen = new Map<string, DepRecord>();
   for (const d of allDeps) {
     const key = `${d.name}@${d.version}`;
     if (!seen.has(key)) {
       seen.set(key, d);
     } else {
-      // If we've seen this dep as 'optional' and now see 'required', upgrade.
       const existing = seen.get(key)!;
-      if (existing.scope === "optional" && d.scope === "required") {
-        seen.set(key, d);
-      }
+      const merged: DepRecord = {
+        ...existing,
+        scope: (existing.scope === "required" || d.scope === "required") ? "required" : "optional",
+        hashes: existing.hashes || d.hashes,
+        license: existing.license || d.license,
+      };
+      seen.set(key, merged);
     }
   }
   const components: CdxComponent[] = Array.from(seen.values()).map(depToComponent);

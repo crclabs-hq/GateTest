@@ -91,7 +91,7 @@ function exchangeOver(open, doc, limits) {
     });
     conn.onError((e) => finish({ error: `scan child unreachable: ${e.code || e.message}`, terminal: false }));
     conn.onEnd((info) => {
-      if (info && info.code) return finish({ error: `scan child exited ${info.signal || info.code}`, terminal: false });
+      if (info && (info.code || info.signal)) return finish({ error: `scan child exited ${info.signal || info.code}`, terminal: false });
       return finish({ text: Buffer.concat(chunks).toString('utf8') });
     });
     conn.send(JSON.stringify(doc));
@@ -215,6 +215,6 @@ async function runLoop({ stop, sleep = (ms) => new Promise((r) => setTimeout(r, 
 
 module.exports = {
   FLAG, MODES, ROLE_NAME, ALLOWED_ENV, ALLOWED_PREFIX, ALLOWED_CATALOGUE_NAMES, DEFAULT_LIMITS,
-  workerMode, envViolations, egressCanary, establishIsolation, loadCredential, socketTransport, localTransport,
+  workerMode, envViolations, egressCanary, establishIsolation, loadCredential, exchangeOver, socketTransport, localTransport,
   runJobInChild, processOneJob, runLoop, resolveChildEntry: () => path.resolve(__dirname, '..', '..', '..', 'scripts', 'scan-worker.js'),
 };

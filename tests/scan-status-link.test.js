@@ -33,7 +33,12 @@ describe('scan status link decision', () => {
     assert.equal(params.id, 'cs_test_abc');
     assert.equal(params.repo, 'https://github.com/acme/app');
     assert.equal(link.decideScanLink(EMPTY, false), 'waiting');
-    assert.equal(link.decideScanLink(params, true), 'start');
+    // A session is looked up first (the stored scan decides), even though the link carries the repo too.
+    assert.equal(link.decideScanLink(params, true), 'lookup');
+  });
+
+  it('CONTROL: a repo with no session id is started (the free path: one run, nothing stored to look up)', () => {
+    assert.equal(link.decideScanLink(link.paramsFromSearch('?repo=https%3A%2F%2Fgithub.com%2Facme%2Fapp'), true), 'start');
   });
 
   it('a session id alone is looked up, not declared missing', () => {
@@ -48,7 +53,7 @@ describe('scan status link decision', () => {
     let params;
     assert.doesNotThrow(() => { params = link.paramsFromSearch('?session_id=cs_test_abc&repo_url=https%3A%2F%2Fgithub.com%2Facme%2F%25zz'); });
     assert.equal(params.repo, 'https://github.com/acme/%zz');
-    assert.equal(link.decideScanLink(params, true), 'start');
+    assert.equal(link.decideScanLink(params, true), 'lookup');
   });
 
   it('CONTROL: a normally encoded and a double-encoded repo_url still decode as before', () => {

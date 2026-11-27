@@ -1,11 +1,11 @@
 // Control pairs (merjax issue gatetest#26391): `margin -= cost` where both are
 // machine-hour counts is not currency; the same line with money-derived operands is.
-const { describe, it } = require('node:test');
+const { describe, it, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { cpuClock } = require('./helpers/bounded-work');
+const { assertGrowsLinearly, HANG_GUARD_MS } = require('./helpers/growth-guard');
 
 const MoneyFloatModule = require('../src/modules/money-float');
 
@@ -19,17 +19,16 @@ async function fired(src) {
     return checks.filter((c) => c.p === false).map((c) => c.n.replace(/:\d+$/, '').replace('src/a.ts', 'a'));
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
-// CPU milliseconds of the module run alone (thread CPU time, tests/helpers/bounded-work.js): the scratch repo is written before the clock
-// starts, and a loaded machine or shared CI runner stretches wall time (took 1137 ms and 615 ms on a loaded runner) but not CPU time.
-async function cpuMsOf(src) {
+// The module run alone, as a thunk (growth is judged by tests/helpers/growth-guard.js, never an absolute CPU ceiling): the scratch repo is
+// written before the clock starts and removed when the file ends.
+const scratchRoots = [];
+after(() => { for (const r of scratchRoots) fs.rmSync(r, { recursive: true, force: true }); });
+function workOf(src) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-mf-hours-'));
-  try {
-    fs.mkdirSync(path.join(root, 'src'));
-    fs.writeFileSync(path.join(root, 'src/a.ts'), src);
-    const t0 = cpuClock();
-    await new MoneyFloatModule().run({ addCheck() {} }, { projectRoot: root });
-    return cpuClock() - t0;
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  scratchRoots.push(root);
+  fs.mkdirSync(path.join(root, 'src'));
+  fs.writeFileSync(path.join(root, 'src/a.ts'), src);
+  return () => new MoneyFloatModule().run({ addCheck() {} }, { projectRoot: root });
 }
 const ARITH = ['money-float:arithmetic:a'];
 
@@ -207,21 +206,25 @@ describe('money-float: hour and count quantities named cost/margin', () => {
   it('QUIET: neutral names multiplying are not money-named, so they are never judged', async () => {
     assert.deepStrictEqual(await fired(H + 'const durationMs = minutes * 60 * 1000;\nconst cost = durationMs / 3600000;\nmargin -= cost;\n'), []);
   });
-  it('PERF: one megabyte of assignment lines is scanned in linear time (under 500 ms)', async () => {
-    let src = H + 'let cost = hours;\n';
-    for (let i = 0; src.length < 1000000; i += 1) src += `const w${i} = x${i} + y; cost = hours + a${i};\n`;
-    const ms = await cpuMsOf(src + 'margin -= cost;\n');
-    assert.ok(ms < 500, `took ${ms.toFixed(0)} ms of CPU`);
+  it('PERF: assignment lines are scanned in linear time (growth, 60 KB to 480 KB)', async () => {
+    const grew1 = await assertGrowsLinearly(assert, 'assignment lines', (n) => {
+      let src = H + 'let cost = hours;\n';
+      for (let i = 0; src.length < n; i += 1) src += `const w${i} = x${i} + y; cost = hours + a${i};\n`;
+      return workOf(src + 'margin -= cost;\n');
+    }, { sizes: [60000, 480000] });
+    assert.ok(grew1.tLarge < HANG_GUARD_MS, `growth run ended in ${grew1.tLarge.toFixed(0)} ms of CPU (hang guard)`);
   });
-  it('PERF: one megabyte of long cast and wrapped-target lines stays linear', async () => {
+  it('PERF: long cast and wrapped-target lines stay linear', async () => {
     const big = Array.from({ length: 45 }, (_, i) => `a${i}: number`).join(', ');
-    let src = H + 'let cost = hours;\n';
-    for (let i = 0; src.length < 1000000; i += 1) src += `(cost as { ${big} }) = q${i}; ((((cost)))) ;\n`;
-    const ms = await cpuMsOf(src + 'margin -= cost;\n');
-    assert.ok(ms < 500, `took ${ms.toFixed(0)} ms of CPU`);
+    const grew2 = await assertGrowsLinearly(assert, 'cast and wrapped-target lines', (n) => {
+      let src = H + 'let cost = hours;\n';
+      for (let i = 0; src.length < n; i += 1) src += `(cost as { ${big} }) = q${i}; ((((cost)))) ;\n`;
+      return workOf(src + 'margin -= cost;\n');
+    }, { sizes: [60000, 480000] });
+    assert.ok(grew2.tLarge < HANG_GUARD_MS, `growth run ended in ${grew2.tLarge.toFixed(0)} ms of CPU (hang guard)`);
   });
-  it('PERF: a 200000-link assignment chain on one line is bounded', async () => {
-    const ms = await cpuMsOf(HC + 'a' + '= a'.repeat(200000) + ' = hours;\nmargin -= cost;\n');
-    assert.ok(ms < 500, `took ${ms.toFixed(0)} ms of CPU`);
+  it('PERF: a long assignment chain on one line is linear', async () => {
+    const grew3 = await assertGrowsLinearly(assert, 'assignment chain', (n) => workOf(HC + 'a' + '= a'.repeat(n) + ' = hours;\nmargin -= cost;\n'), { sizes: [12500, 100000] });
+    assert.ok(grew3.tLarge < HANG_GUARD_MS, `growth run ended in ${grew3.tLarge.toFixed(0)} ms of CPU (hang guard)`);
   });
 });

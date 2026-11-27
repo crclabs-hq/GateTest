@@ -807,6 +807,8 @@ const DEFAULT_CONFIG = {
       '.json', '.yaml', '.yml', '.toml', '.env', '.md', '.sh', '.bash',
       '.tf', '.hcl', '.dockerfile', 'dockerfile',
       '.sql', '.graphql',
+      '.html', '.htm', '.svg', '.xml', '.pem', '.key', '.conf', '.ini',
+      'makefile', 'go.mod', 'gemfile', '.htaccess',
       // The gate's own policy file: extensionless, so it is matched by name.
       // Without it a PR that only adds a suppression is "no source changed"
       // and the policy-change finding is scoped out (move 26).
@@ -1006,6 +1008,7 @@ class GateTestConfig {
   _loadConfig() {
     let fileConfig = {};
     let sourcePath = null;
+    this.parseError = null;
 
     // Priority 1: .gatetest.json at project root (user-facing config)
     const rootConfigPath = path.join(this.projectRoot, '.gatetest.json');
@@ -1015,6 +1018,7 @@ class GateTestConfig {
         fileConfig = JSON.parse(raw);
         sourcePath = rootConfigPath;
       } catch (err) { // error-ok — malformed config warns and falls back to defaults
+        this.parseError = { file: '.gatetest.json', path: rootConfigPath, message: err.message };
         console.error(`[GateTest] Warning: Failed to parse ${rootConfigPath}: ${err.message}`);
       }
     }
@@ -1025,6 +1029,7 @@ class GateTestConfig {
         fileConfig = JSON.parse(raw);
         sourcePath = this.configPath;
       } catch (err) { // error-ok — malformed config warns and falls back to defaults
+        this.parseError = { file: '.gatetest/config.json', path: this.configPath, message: err.message };
         console.error(`[GateTest] Warning: Failed to parse ${this.configPath}: ${err.message}`);
       }
     }
@@ -1093,23 +1098,26 @@ class GateTestConfig {
   getUnknownKeysCheck() {
     const unread = Array.isArray(this.unreadConfigFiles) ? this.unreadConfigFiles : [];
     const unknown = Array.isArray(this.unknownKeys) ? this.unknownKeys : [];
-    if (unknown.length === 0 && unread.length === 0) return null;
+    const parseError = this.parseError || null;
+    if (unknown.length === 0 && unread.length === 0 && !parseError) return null;
     const hints = this.unknownKeyHints || {};
     const entries = this.unknownKeyEntries || [];
     const parts = entries.map(describeUnknownKey);
     const n = unknown.length;
     const messages = [];
+    if (parseError) messages.push(`Failed to parse ${parseError.file}: ${parseError.message} (defaults were used).`);
     if (n > 0) messages.push(`.gatetest.json sets ${n} key(s) this version does not read: ${parts.join('; ')}. They have no effect on this scan.`);
     for (const u of unread) messages.push(`${u.message}.`);
     return {
-      name: 'config:unknown-keys',
+      name: parseError && n === 0 && unread.length === 0 ? 'config:parse-error' : 'config:unknown-keys',
       passed: false,
-      severity: 'info',
+      severity: parseError ? 'warning' : 'info',
       message: messages.join(' '),
       keys: [...unknown, ...unread.map((u) => u.file)],
       unreadFiles: unread.map((u) => ({ file: u.file, suggestion: u.suggestion })),
       hints: { ...hints },
       notes: entries.filter((e) => e.note).map((e) => ({ key: e.path, note: e.note })),
+      ...(parseError ? { parseError } : {}),
     };
   }
 
