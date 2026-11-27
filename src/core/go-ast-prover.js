@@ -9,6 +9,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDir } = require('./walk-excludes');
+const { isTestPath } = require('./test-paths');
 
 const THREE_OPS = new Set(['...', '<<=', '>>=', '&^=']);
 const TWO_OPS = new Set([':=', '==', '!=', '<=', '>=', '&&', '||', '<-', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<', '>>', '&^']);
@@ -384,7 +385,7 @@ function analyzeGoSource(source, filePath = 'main.go', _opts = {}) {
   const parseMs = Date.now() - t0;
   const pairs = buildPairMap(tokens);
   const imp = parseGoImports(tokens, pairs);
-  const isTestFile = path.basename(String(filePath || 'main.go')).endsWith('_test.go');
+  const isTestFile = isTestPath(String(filePath || 'main.go'));
   const findings = [];
   const reportedWeakPkgs = new Set();
   const seen = new Set();
