@@ -155,7 +155,7 @@ describe('ci.yml still runs every check', () => {
   it('every lane is declared in a run-lanes step; install, probe and build stay sequential', () => {
     const lanes = [];
     for (const r of runs) for (const m of r.matchAll(/--lane '([\w.-]+)(?:@\d+)?=/g)) lanes.push(m[1]);
-    for (const want of ['fast-suite', 'tsc', 'lint', 'modules-load', 'secrets', 'package-smoke', 'inert-sweep', 'pg-queue', 'pg-stores', 'ci-templates', 'self-scan', 'full-scan']) {
+    for (const want of ['fast-suite', 'tsc', 'lint', 'modules-load', 'secrets', 'sovereign-oracles', 'pg-stores', 'pg-queue', 'app-server-untrusted', 'ci-templates', 'package-smoke', 'inert-sweep', 'self-scan', 'full-scan']) {
       assert.ok(lanes.includes(want), `lane ${want} is missing`);
     }
     const names = steps.map((s) => s.name);
@@ -200,5 +200,34 @@ describe('ci.yml still runs every check', () => {
     assert.ok(heavyLanes.includes('fast-suite'), 'fast-suite stays in the heavy test step');
     const installer = fs.readFileSync(path.join(ROOT, 'scripts', 'install-workspaces.sh'), 'utf8');
     assert.match(installer, /npm install --no-audit --no-fund --no-package-lock/, 'lockfile-less installs must not dirty CI with untracked package-lock.json files');
+  });
+
+  it('heavy test step packs 8 cores cleanly (--max-parallel 2, fast-suite --concurrency 6 --timeout 60000, LPT lane order)', () => {
+    const EXPECTED_LANES = ['fast-suite', 'pg-stores', 'pg-queue', 'app-server-untrusted', 'ci-templates', 'package-smoke', 'inert-sweep'];
+    const checkHeavyPacking = (script) => {
+      const problems = [];
+      if (!/--max-parallel\s+2\b/.test(script)) problems.push('missing --max-parallel 2 on heavy test step');
+      if (!/node scripts\/run-tests\.js\s+--concurrency\s+6\s+--timeout\s+60000\b/.test(script)) {
+        problems.push('fast-suite must run with --concurrency 6 --timeout 60000');
+      }
+      if (!/--lane 'pg-stores=[^\n']*--concurrency\s+2\b/.test(script)) {
+        problems.push('pg-stores must stay capped at --concurrency 2 (6 + 2 = 8 workers peak)');
+      }
+      const lanes = [...script.matchAll(/--lane '([\w.-]+)(?:@\d+)?=/g)].map((m) => m[1]);
+      if (lanes.length !== EXPECTED_LANES.length || lanes.some((l, i) => l !== EXPECTED_LANES[i])) {
+        problems.push(`expected 7 lanes in LPT order [${EXPECTED_LANES.join(', ')}], got [${lanes.join(', ')}]`);
+      }
+      return problems;
+    };
+    const heavy = steps.find((s) => /concurrent lanes \(tests/.test(s.name || ''));
+    assert.ok(heavy, 'heavy test lane step must exist');
+    const script = String(heavy.run || '');
+    assert.deepEqual(checkHeavyPacking(script), []);
+    // Positive controls (Doctrine #3): each regression is caught.
+    assert.ok(checkHeavyPacking(script.replace('--max-parallel 2', '--max-parallel 3')).some((p) => /--max-parallel 2/.test(p)));
+    assert.ok(checkHeavyPacking(script.replace('--concurrency 6 ', '')).some((p) => /--concurrency 6/.test(p)));
+    assert.ok(checkHeavyPacking(script.replace('--timeout 60000', '--timeout 30000')).some((p) => /--timeout 60000/.test(p)));
+    assert.ok(checkHeavyPacking(script.replace(/--lane 'inert-sweep=[^\n]+'/, '')).some((p) => /7 lanes/.test(p)));
+    assert.ok(checkHeavyPacking(script.replace("pg-stores=", "x-stores=").replace("package-smoke=", "pg-stores=")).some((p) => /LPT order/.test(p)));
   });
 });
