@@ -40,22 +40,54 @@ const RESERVED_LIST = Object.freeze([
   { name: 'HOSTNAME', reason: 'bind address' },
   { name: 'LD_PRELOAD', reason: 'dynamic loader injection' },
   { name: 'LD_LIBRARY_PATH', reason: 'dynamic loader search path' },
+  { name: 'NODE_PATH', reason: 'module resolution hijack' },
+  { name: 'NODE_REDIRECT_WARNINGS', reason: 'arbitrary file write from Node warnings' },
+  { name: 'HTTP_PROXY', reason: 'could redirect outbound HTTP traffic and exfiltrate credentials' },
+  { name: 'HTTPS_PROXY', reason: 'could redirect outbound HTTPS traffic and exfiltrate credentials' },
+  { name: 'ALL_PROXY', reason: 'could redirect all outbound traffic and exfiltrate credentials' },
+  { name: 'NO_PROXY', reason: 'alters outbound proxy routing' },
+  { name: 'OPENSSL_CONF', reason: 'can load arbitrary OpenSSL engines / shared libraries' },
+  { name: 'OPENSSL_MODULES', reason: 'changes OpenSSL dynamic module search path' },
+  { name: 'SSL_CERT_FILE', reason: 'could add untrusted TLS certificate authorities' },
+  { name: 'SSL_CERT_DIR', reason: 'could add untrusted TLS certificate authorities' },
+  { name: 'GIT_SSH', reason: 'command execution during git operations' },
+  { name: 'GIT_SSH_COMMAND', reason: 'command execution during git operations' },
+  { name: 'GIT_ASKPASS', reason: 'command execution during git operations' },
+  { name: 'GIT_EXEC_PATH', reason: 'git binary search path hijack' },
+  { name: 'GIT_TEMPLATE_DIR', reason: 'git hook injection during git init' },
+  { name: 'GIT_CONFIG_COUNT', reason: 'injects git config directives (e.g. core.fsmonitor / core.sshCommand)' },
+  { name: 'GIT_CONFIG_PARAMETERS', reason: 'injects git config directives' },
+  { name: 'GIT_CONFIG_GLOBAL', reason: 'redirects global git configuration' },
+  { name: 'GIT_CONFIG_SYSTEM', reason: 'redirects system git configuration' },
 ]);
 const RESERVED = Object.freeze(Object.fromEntries(RESERVED_LIST.map((r) => [r.name, r.reason])));
+const RESERVED_PREFIX_RULES = Object.freeze([
+  { prefix: 'GIT_CONFIG_KEY_', reason: 'injects git config directives into child git processes' },
+  { prefix: 'GIT_CONFIG_VALUE_', reason: 'injects git config directives into child git processes' },
+]);
+
+function reservedReason(name) {
+  if (Object.prototype.hasOwnProperty.call(RESERVED, name)) return RESERVED[name];
+  for (const rule of RESERVED_PREFIX_RULES) {
+    if (name.startsWith(rule.prefix)) return rule.reason;
+  }
+  return null;
+}
 
 /** @returns {{ok:true} | {ok:false, error:'invalid_name'|'reserved_name', reason:string}} */
 function checkName(name) {
   if (typeof name !== 'string' || !NAME_RE.test(name)) {
     return { ok: false, error: 'invalid_name', reason: 'names match ^[A-Z][A-Z0-9_]{1,63}$' };
   }
-  if (Object.prototype.hasOwnProperty.call(RESERVED, name)) {
-    return { ok: false, error: 'reserved_name', reason: RESERVED[name] };
+  const reason = reservedReason(name);
+  if (reason) {
+    return { ok: false, error: 'reserved_name', reason };
   }
   return { ok: true };
 }
 
 function isReserved(name) {
-  return Object.prototype.hasOwnProperty.call(RESERVED, name);
+  return typeof name === 'string' && reservedReason(name) !== null;
 }
 
 /**

@@ -73,8 +73,9 @@ const { CONFIG_EXT_RE } = require('../core/pg-privileges');
 const { pgFindings, codeSqlOf } = require('../core/pg-checks');
 const PG_ABSENCE_RULES = new Set(['pg-open-connect', 'pg-rls-dump-role', 'pg-untrusted-extension']);
 const { isShellScript } = require('../core/shell-files');
-const { HistoryNote, analyzeFile, blankComments, notCheckedFile } = require('../core/migration-history');
+const { HistoryNote, analyzeFile, notCheckedFile } = require('../core/migration-history');
 const { migrationNewness } = require('../core/migration-git-proof');
+const { parseSqlDdlAst } = require('../core/ast-sql-ddl');
 // The rules that destroy data or reject rows: blocking on a NEW migration, advisory on applied history.
 const HISTORY_RULES = new Set(['drop-column', 'drop-table', 'add-notnull-no-default', 'set-notnull', 'truncate']);
 const RULE_DETAILS = {
@@ -206,109 +207,60 @@ class SqlMigrationsModule extends BaseModule {
 
     let issues = 0;
     const rel = repoRelative(projectRoot, file);
-    // Strip -- line comments (keep lines for line numbers) and /* */ block
-    // comments. Preserve line count.
-    // Comments blanked (line numbers kept) for the line-oriented rules; the destructive rules below read tokens.
-    const joined = this._blankComments(content);
-    const lines = joined.split(/\r?\n/);
-    const rebuiltTables = this._findRebuiltTables(lines);
+    const ddlAst = parseSqlDdlAst(content);
     const { an, fallback } = analyzeFile(content);
     // The token reader gave up on this file: it is reported NOT CHECKED, and the line-anchored fallback (main's own
     // detection) still blocks what it finds, so a crafted file cannot buy a quiet pass.
     if (fallback) notCheckedFile(result, `sql:not-checked:${rel}`, rel, fallback);
-    issues += this._destructiveRules(result, rel, content, an, rebuiltTables);
+    issues += this._destructiveRules(result, rel, content, an, ddlAst.rebuiltTables);
 
-    let inTransaction = false;
-    let transactionStart = 0;
-    for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
-      const t = line.trim();
-      if (!t) continue;
-      const upper = t.toUpperCase();
-
-      // Track explicit BEGIN / START TRANSACTION blocks to catch
-      // CONCURRENTLY-inside-transaction which Postgres rejects.
-      if (/^\s*(BEGIN|START\s+TRANSACTION)\b/i.test(t)) {
-        inTransaction = true;
-        transactionStart = i + 1;
-        continue;
-      }
-      if (/^\s*(COMMIT|ROLLBACK|END)\b/i.test(t)) {
-        inTransaction = false;
-        continue;
-      }
-
-      // 5. CREATE INDEX CONCURRENTLY inside a transaction
-      if (inTransaction && /CREATE\s+(UNIQUE\s+)?INDEX\s+CONCURRENTLY/i.test(upper)) {
-        issues += this._flag(result, `sql:concurrent-in-tx:${rel}:${i + 1}`, {
-          severity: 'error',
-          file: rel,
-          line: i + 1,
-          message: `\`CREATE INDEX CONCURRENTLY\` inside a transaction (opened at line ${transactionStart}) — Postgres will refuse to run this`,
-          suggestion: 'Run CONCURRENTLY statements outside any BEGIN/COMMIT. In Rails use `disable_ddl_transaction!`.',
-        });
-      }
-
-      // 6. CREATE INDEX without CONCURRENTLY (writes blocked while building)
-      if (/^\s*CREATE\s+(UNIQUE\s+)?INDEX\b/i.test(t) && !/CONCURRENTLY/i.test(upper)) {
-        // Skip CREATE INDEX IF NOT EXISTS if a fresh table — heuristic:
-        // if the file also CREATEs the same table fresh, the lock doesn't
-        // matter. We stay conservative and still warn; the suggestion
-        // covers the fresh-table case.
-        issues += this._flag(result, `sql:index-not-concurrent:${rel}:${i + 1}`, {
+    for (const node of ddlAst.nodes) {
+      if (node.type === 'CreateIndex') {
+        if (node.concurrently && node.inTransaction) {
+          issues += this._flag(result, `sql:concurrent-in-tx:${rel}:${node.line}`, {
+            severity: 'error',
+            file: rel,
+            line: node.line,
+            message: `\`CREATE INDEX CONCURRENTLY\` inside a transaction (opened at line ${node.transactionStartLine}) — Postgres will refuse to run this`,
+            suggestion: 'Run CONCURRENTLY statements outside any BEGIN/COMMIT. In Rails use `disable_ddl_transaction!`.',
+          });
+        } else if (!node.concurrently) {
+          issues += this._flag(result, `sql:index-not-concurrent:${rel}:${node.line}`, {
+            severity: 'warning',
+            file: rel,
+            line: node.line,
+            message: '`CREATE INDEX` without CONCURRENTLY — blocks writes to the table while the index builds',
+            suggestion: 'Use `CREATE INDEX CONCURRENTLY` (Postgres). OK to omit only when the table was created in the same migration.',
+          });
+        }
+      } else if (node.type === 'AlterRename') {
+        issues += this._flag(result, `sql:rename:${rel}:${node.line}`, {
           severity: 'warning',
           file: rel,
-          line: i + 1,
-          message: '`CREATE INDEX` without CONCURRENTLY — blocks writes to the table while the index builds',
-          suggestion: 'Use `CREATE INDEX CONCURRENTLY` (Postgres). OK to omit only when the table was created in the same migration.',
-        });
-      }
-
-      // 8. ALTER TABLE ... RENAME / RENAME COLUMN
-      if (/ALTER\s+TABLE\b.*\bRENAME\b/i.test(upper)) {
-        issues += this._flag(result, `sql:rename:${rel}:${i + 1}`, {
-          severity: 'warning',
-          file: rel,
-          line: i + 1,
+          line: node.line,
           message: '`RENAME` during a rolling deploy — old app pods still referencing the old name will error',
           suggestion: 'Add the new column/table, dual-write, cut over reads, drop the old — spread across multiple deploys.',
         });
-      }
-
-      // 9. ALTER COLUMN ... TYPE (non-trivial type changes rewrite the table)
-      if (/ALTER\s+COLUMN\s+\S+\s+(TYPE|SET\s+DATA\s+TYPE)\b/i.test(upper)) {
-        issues += this._flag(result, `sql:alter-type:${rel}:${i + 1}`, {
+      } else if (node.type === 'AlterColumnType') {
+        issues += this._flag(result, `sql:alter-type:${rel}:${node.line}`, {
           severity: 'warning',
           file: rel,
-          line: i + 1,
+          line: node.line,
           message: '`ALTER COLUMN ... TYPE` — on most type changes Postgres rewrites the whole table under an ACCESS EXCLUSIVE lock',
           suggestion: 'Add a new column with the target type, backfill in batches, swap reads/writes, drop the old column.',
         });
-      }
-
-      // 10. ALTER TABLE ... ADD CONSTRAINT without NOT VALID
-      if (/ALTER\s+TABLE\b[^;]*\bADD\s+CONSTRAINT\b/i.test(upper) && !/NOT\s+VALID/i.test(upper)) {
-        // Only CHECK and FOREIGN KEY constraints benefit from NOT VALID; UNIQUE
-        // must build an index, which is the same problem under a different
-        // name. Flag any ADD CONSTRAINT without NOT VALID as a warning.
-        if (/\b(CHECK|FOREIGN\s+KEY|UNIQUE)\b/i.test(upper)) {
-          issues += this._flag(result, `sql:add-constraint-validates:${rel}:${i + 1}`, {
-            severity: 'warning',
-            file: rel,
-            line: i + 1,
-            message: '`ADD CONSTRAINT` without `NOT VALID` — blocks the table while validating every existing row',
-            suggestion: 'Add with `NOT VALID`, then `ALTER TABLE ... VALIDATE CONSTRAINT` in a separate migration.',
-          });
-        }
+      } else if (node.type === 'AddConstraint' && node.validatesExistingRows) {
+        issues += this._flag(result, `sql:add-constraint-validates:${rel}:${node.line}`, {
+          severity: 'warning',
+          file: rel,
+          line: node.line,
+          message: '`ADD CONSTRAINT` without `NOT VALID` — blocks the table while validating every existing row',
+          suggestion: 'Add with `NOT VALID`, then `ALTER TABLE ... VALIDATE CONSTRAINT` in a separate migration.',
+        });
       }
     }
 
     return issues;
-  }
-
-  // Comments blanked, newlines kept, so line numbers hold (the line-oriented rules read this).
-  _blankComments(content) {
-    return blankComments(content);
   }
 
   // The destructive rules, read by TOKEN (src/core/migration-history.js `analyzeSql`): a keyword in a
@@ -375,53 +327,6 @@ class SqlMigrationsModule extends BaseModule {
     }
     if (this._newness.kind === 'unproven') this._history.enforced();
     return this._flag(result, `sql:${rule}:${rel}:${line}`, { ...details, file: rel, line });
-  }
-
-  // SQLite's documented table-rebuild idiom (lang_altertable.html §7): a
-  // migration that can't be done with a plain ALTER TABLE creates a
-  // `__new_<table>` (or `new_<table>`) shadow with the new schema, copies
-  // the data in, drops the old table, then renames the shadow back to the
-  // original name. Returns the set of (lowercased) real table names that
-  // this file rebuilds that way, so DROP TABLE on one of them isn't a data
-  // loss — the rows were copied into the replacement first.
-  _findRebuiltTables(lines) {
-    const text = lines.join('\n');
-    const rebuilt = new Set();
-
-    // The idiom by what it DOES, not what the shadow is called (#17805: Tallrig
-    // 0247 names it `dns_audit_log_new`): table A is renamed to B, the file
-    // copied ALL of B's rows into A (`INSERT ... INTO A ... FROM B`, no WHERE,
-    // LIMIT, JOIN, DISTINCT or GROUP BY), so a DROP of B lost nothing. The copy is the evidence; a rename with no copy is not it.
-    let m;
-    const anyRenameRe = /ALTER\s+TABLE\s+(?:`|"|\[)?([A-Za-z_][\w]*)(?:`|"|\])?\s+RENAME\s+TO\s+(?:`|"|\[)?([A-Za-z_][\w]*)/gi;
-    while ((m = anyRenameRe.exec(text)) !== null) {
-      const from = m[1];
-      const to = m[2];
-      if (from.toLowerCase() === to.toLowerCase()) continue;
-      const copyRe = new RegExp(`INSERT\\s+(?:OR\\s+\\w+\\s+)?INTO\\s+(?:\`|"|\\[)?${from}(?:\`|"|\\])?([^;]*?)\\bFROM\\s+(?:\`|"|\\[)?${to}(?:\`|"|\\])?(?![\\w])([^;]*)`, 'i');
-      // An unconditional copy only: a WHERE / LIMIT / JOIN / GROUP BY after the FROM, or a DISTINCT, drops rows, so
-      // the later DROP does lose data. (A WHERE inside a select-list subquery,
-      // before the FROM, is not a filter on the copy.)
-      const cm = copyRe.exec(text);
-      if (cm && !/\b(?:WHERE|LIMIT|JOIN|GROUP\s+BY|HAVING|UNION|EXCEPT|INTERSECT)\b/i.test(cm[2]) && !/\bDISTINCT\b/i.test(cm[1])) rebuilt.add(to.toLowerCase());
-    }
-
-    const createRe = /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:`|"|\[)?(?:__new_|new_)([A-Za-z_][\w]*)/gi;
-    const created = new Set();
-    while ((m = createRe.exec(text)) !== null) {
-      created.add(m[1].toLowerCase());
-    }
-    if (created.size === 0) return rebuilt;
-
-    const renameRe = /ALTER\s+TABLE\s+(?:`|"|\[)?(?:__new_|new_)([A-Za-z_][\w]*)(?:`|"|\])?\s+RENAME\s+TO\s+(?:`|"|\[)?([A-Za-z_][\w]*)/gi;
-    while ((m = renameRe.exec(text)) !== null) {
-      const suffix = m[1].toLowerCase();
-      const target = m[2].toLowerCase();
-      if (suffix === target && created.has(suffix)) {
-        rebuilt.add(target);
-      }
-    }
-    return rebuilt;
   }
 
   _flag(result, name, details) {

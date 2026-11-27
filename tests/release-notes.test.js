@@ -242,17 +242,9 @@ describe('the npm reading carries its age', () => {
 });
 
 const EXPECTED_PUBLISHED = [
-  'CI Security: cache and artifact poisoning, OIDC in untrusted context, known-compromised actions, any-repo OIDC trust',
-  'Flaky Tests: a test that collects evidence from a stub and never reads it',
-  'Forensic Stub: a stop or delete command whose result is discarded, and a success claim made before a deferred effect has run',
-  'Hosted: an "X is absent" check on a partial tree says NOT CHECKED when the tree lists X (cap, excluded lockfile, refused read)',
-  'Language rules: strings and comments masked for PHP, Ruby, C#, Kotlin, Swift; PHP output rule follows the value; info rules reported',
-  'Live and browser modules: no URL, no browser or a refused scanner is not checked; a site that is down stays a finding',
-  'MCP: a requested licensed module that did not run is never a PASSED',
-  'Scan: a read-partial scan because the git host timed out is retried once and reported as pending, not as a terminal error',
-  'Scan-status: a paid redirect no longer lands on "No scan found"',
-  'Web Headers: a single-value response header set twice is a finding',
-  'Webhook and retry rules: verification must gate the handler; retry storms caught, stream loops and collision retries left alone',
-  'WordPress modules: unverified vulnerability data removed, PHP support derived from dates, unknown means not checked',
-  'WordPress probes: exposure judged by content against a soft-404 baseline; blocked, redirected or absent means not checked',
+  'CLI: eight customer papercuts from running every documented command on 1.63.0',
+  'Scan-status: one definition of "clean"; a crashed module is shown as not checked with its reason, and its real findings are never dropped (3 of 3)',
+  'Scan: a scan that runs out of memory ends as "not checked" in its own process, never by aborting the web server',
+  'Scan: an oversized or delete-bearing PR stays diff-scoped — a whole-repo fallback that cannot finish no longer turns estate PRs into "could not judge"',
+  'Scan: the web process no longer holds a scanned repository\'s text in its heap',
 ];

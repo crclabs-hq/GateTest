@@ -111,6 +111,10 @@ function initCostLedger(scanId, tier) {
     downgraded: false,
     tier: tier || 'full',
   };
+  if (!costLedger.has(scanId) && costLedger.size >= 512) {
+    const oldest = costLedger.keys().next().value;
+    if (oldest !== undefined) costLedger.delete(oldest);
+  }
   costLedger.set(scanId, entry);
   return entry;
 }
@@ -444,7 +448,7 @@ const PATTERN_RULES = [
     // the directive must be a comment on its own line, not a trailing note.
     id: 'ts-ignore-added',
     direction: 'added',
-    pattern: /^\+\s*\/\/\s*@ts-(?:ignore|nocheck|expect-error)\b/,
+    pattern: /^\+\s*(?:\/\/|\/\*)\s*@ts-(?:ignore|nocheck|expect-error)\b/,
     severity: 'error',
     title: 'TypeScript error suppressed with @ts-ignore',
     explanation: 'Type errors are being suppressed rather than fixed. The underlying type issue remains.',
@@ -543,95 +547,100 @@ class FakeFixDetectorModule extends BaseModule {
     const aiEnabled = moduleConfig.aiEngine !== false;
 
     // Cost-cap setup. scanId is anything stable per invocation.
+    const explicitScanId = moduleConfig.scanId || runnerOptions.scanId || null;
     const scanId =
-      moduleConfig.scanId ||
-      runnerOptions.scanId ||
+      explicitScanId ||
       `scan-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     const tier = moduleConfig.tier || runnerOptions.tier || 'full';
     const ledger = initCostLedger(scanId, tier);
 
-    // Figure out what diff to analyse. A base ref that is not a plain revision
-    // (`--output=…`, a space, `$(`) is never handed to git: resolveDiffBase
-    // treats it as a ref that does not resolve, and it is said here.
-    const unsafeRefs = unsafeRevisions(moduleConfig.against, runnerOptions.against);
-    if (unsafeRefs.length) {
-      result.addCheck('fake-fix:unsafe-ref', true, {
-        severity: 'info',
-        message: `unsafe ref ignored (${unsafeRefs.map((r) => JSON.stringify(String(r).slice(0, 60))).join(', ')}) — a base ref must be a plain branch, tag or sha; the automatic base was used instead`,
-      });
-    }
-    const diff = this._getDiff(projectRoot, runnerOptions, moduleConfig);
-
-    if (!diff || !diff.trim()) {
-      result.addCheck('fake-fix:no-diff', true, {
-        severity: 'info',
-        message: 'No diff to analyse — skipping fake fix detection',
-      });
-      return;
-    }
-
-    result.addCheck('fake-fix:scanning', true, {
-      severity: 'info',
-      message: `Analysing ${this._countChangedFiles(diff)} changed file(s) for symptom patching`,
-    });
-
-    // 1. Pattern engine — always runs when enabled.
-    let patternFindings = [];
-    if (patternEnabled) {
-      patternFindings = this._judgeDisabledTests(projectRoot, this._runPatternEngine(diff));
-      this._recordFindings(result, patternFindings, 'pattern');
-    }
-
-    // 2. AI engine — runs if key is set and enabled. Uses the per-scan
-    //    cost ledger so we can never blow past a tier's AI budget.
-    if (aiEnabled && process.env.ANTHROPIC_API_KEY) {
-      try {
-        const aiFindings = await this._runAiEngine(
-          process.env.ANTHROPIC_API_KEY,
-          diff,
-          moduleConfig.context || runnerOptions.fixContext || null,
-          ledger
-        );
-        this._recordFindings(result, aiFindings, 'ai');
-      } catch (err) {
-        result.addCheck('fake-fix:ai-error', false, {
-          severity: 'warning',
-          ...failureDetails('AI fake-fix analysis could not run.', err),
-          suggestion: 'Check the AI API key is valid. Pattern engine results are still valid.',
+    try {
+      // Figure out what diff to analyse. A base ref that is not a plain revision
+      // (`--output=…`, a space, `$(`) is never handed to git: resolveDiffBase
+      // treats it as a ref that does not resolve, and it is said here.
+      const unsafeRefs = unsafeRevisions(moduleConfig.against, runnerOptions.against);
+      if (unsafeRefs.length) {
+        result.addCheck('fake-fix:unsafe-ref', true, {
+          severity: 'info',
+          message: `unsafe ref ignored (${unsafeRefs.map((r) => JSON.stringify(String(r).slice(0, 60))).join(', ')}) — a base ref must be a plain branch, tag or sha; the automatic base was used instead`,
         });
       }
-    } else if (aiEnabled && !process.env.ANTHROPIC_API_KEY) {
-      result.addCheck('fake-fix:ai-skipped', true, {
-        severity: 'info',
-        message: 'AI engine skipped — set ANTHROPIC_API_KEY for deeper analysis',
-      });
-    }
+      const diff = this._getDiff(projectRoot, runnerOptions, moduleConfig);
 
-    // Attach the cost report to the result metadata so the website/reporters
-    // can display it. Green ecosystem mandate: the report is always present,
-    // even when the cap was hit.
-    const costReport = getCostReport(scanId);
-    if (!result.metadata) result.metadata = {};
-    result.metadata.fakeFixCostReport = costReport;
-    result.addCheck('fake-fix:cost-report', true, {
-      severity: 'info',
-      message: `AI spend: $${costReport.spent.toFixed(4)} / $${costReport.ceiling.toFixed(2)} (${costReport.calls} calls, tier=${costReport.tier})`,
-      costReport,
-    });
-    if (costReport.hitCap) {
-      result.addCheck('fake-fix:cost-cap-reached', true, {
-        severity: 'warning',
-        message: `AI verification stopped early — cost cap of $${costReport.ceiling.toFixed(2)} reached. Remaining hunks marked unverified.`,
-      });
-    }
+      if (!diff || !diff.trim()) {
+        result.addCheck('fake-fix:no-diff', true, {
+          severity: 'info',
+          notApplicable: true,
+          message: 'No diff to analyse — skipping fake fix detection',
+        });
+        return;
+      }
 
-    // Summary check — passes if nothing suspicious found.
-    const total = patternFindings.length;
-    if (total === 0) {
-      result.addCheck('fake-fix:clean', true, {
+      result.addCheck('fake-fix:scanning', true, {
         severity: 'info',
-        message: 'No fake-fix patterns detected',
+        message: `Analysing ${this._countChangedFiles(diff)} changed file(s) for symptom patching`,
       });
+
+      // 1. Pattern engine — always runs when enabled.
+      let patternFindings = [];
+      if (patternEnabled) {
+        patternFindings = this._judgeDisabledTests(projectRoot, this._runPatternEngine(diff));
+        this._recordFindings(result, patternFindings, 'pattern');
+      }
+
+      // 2. AI engine — runs if key is set and enabled. Uses the per-scan
+      //    cost ledger so we can never blow past a tier's AI budget.
+      if (aiEnabled && process.env.ANTHROPIC_API_KEY) {
+        try {
+          const aiFindings = await this._runAiEngine(
+            process.env.ANTHROPIC_API_KEY,
+            diff,
+            moduleConfig.context || runnerOptions.fixContext || null,
+            ledger
+          );
+          this._recordFindings(result, aiFindings, 'ai');
+        } catch (err) {
+          result.addCheck('fake-fix:ai-error', false, {
+            severity: 'warning',
+            ...failureDetails('AI fake-fix analysis could not run.', err),
+            suggestion: 'Check the AI API key is valid. Pattern engine results are still valid.',
+          });
+        }
+      } else if (aiEnabled && !process.env.ANTHROPIC_API_KEY) {
+        result.addCheck('fake-fix:ai-skipped', true, {
+          severity: 'info',
+          message: 'AI engine skipped — set ANTHROPIC_API_KEY for deeper analysis',
+        });
+      }
+
+      // Attach the cost report to the result metadata so the website/reporters
+      // can display it. Green ecosystem mandate: the report is always present,
+      // even when the cap was hit.
+      const costReport = getCostReport(scanId);
+      if (!result.metadata) result.metadata = {};
+      result.metadata.fakeFixCostReport = costReport;
+      result.addCheck('fake-fix:cost-report', true, {
+        severity: 'info',
+        message: `AI spend: $${costReport.spent.toFixed(4)} / $${costReport.ceiling.toFixed(2)} (${costReport.calls} calls, tier=${costReport.tier})`,
+        costReport,
+      });
+      if (costReport.hitCap) {
+        result.addCheck('fake-fix:cost-cap-reached', true, {
+          severity: 'warning',
+          message: `AI verification stopped early — cost cap of $${costReport.ceiling.toFixed(2)} reached. Remaining hunks marked unverified.`,
+        });
+      }
+
+      // Summary check — passes if nothing suspicious found.
+      const total = patternFindings.length;
+      if (total === 0) {
+        result.addCheck('fake-fix:clean', true, {
+          severity: 'info',
+          message: 'No fake-fix patterns detected',
+        });
+      }
+    } finally {
+      if (!explicitScanId) resetCostReport(scanId);
     }
   }
 

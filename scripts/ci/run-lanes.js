@@ -15,7 +15,7 @@
  * group) and reported as a failure with exit code 124 (TIMEOUT).
  *
  * Usage:
- *   node scripts/ci/run-lanes.js [--timeout-ms N] [--log-dir D]
+ *   node scripts/ci/run-lanes.js [--timeout-ms N] [--max-parallel N] [--log-dir D]
  *        --lane NAME=COMMAND [--lane NAME@SECONDS=COMMAND ...]
  *
  * COMMAND runs under `bash -c`, so a lane carries its own `export`s: the
@@ -31,10 +31,16 @@ const KILL_GRACE_MS = 5000;
 const HEARTBEAT_MS = 30000; // the runner kills a step silent for 10 minutes
 
 function parseArgs(argv) {
-  const opts = { timeoutMs: DEFAULT_TIMEOUT_MS, logDir: null, lanes: [], heartbeatMs: HEARTBEAT_MS };
+  const opts = { timeoutMs: DEFAULT_TIMEOUT_MS, maxParallel: Infinity, logDir: null, lanes: [], heartbeatMs: HEARTBEAT_MS };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--timeout-ms') opts.timeoutMs = Number(argv[++i]);
+    else if (a === '--max-parallel') {
+      const raw = argv[++i];
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < 1) throw new Error(`--max-parallel must be a positive integer: ${raw}`);
+      opts.maxParallel = n;
+    }
     else if (a === '--heartbeat-ms') opts.heartbeatMs = Number(argv[++i]);
     else if (a === '--log-dir') opts.logDir = argv[++i];
     else if (a === '--lane') opts.lanes.push(parseLane(argv[++i], opts.timeoutMs));
@@ -96,7 +102,7 @@ function runLane(lane, logDir) {
   });
 }
 
-function printReport(results, out) {
+function printReport(results, out, wallMs) {
   for (const r of results) {
     const status = r.timedOut ? 'TIMEOUT' : r.exit === 0 ? 'ok' : `FAILED (exit ${r.exit})`;
     out(`\n===== lane: ${r.name} | ${status} | ${(r.ms / 1000).toFixed(1)} s =====`);
@@ -110,7 +116,7 @@ function printReport(results, out) {
     out(`${r.name.padEnd(w)}  ${String(r.exit).padStart(4)}  ${(r.ms / 1000).toFixed(1).padStart(7)}  ${r.exit === 0 ? 'pass' : r.timedOut ? 'FAIL (timeout)' : 'FAIL'}`);
   }
   const failed = results.filter((r) => r.exit !== 0);
-  const wall = Math.max(...results.map((r) => r.ms)) / 1000;
+  const wall = (Number.isFinite(wallMs) ? wallMs : Math.max(...results.map((r) => r.ms))) / 1000;
   const sum = results.reduce((a, r) => a + r.ms, 0) / 1000;
   out(`wall-clock ${wall.toFixed(1)} s (sequential total would be ${sum.toFixed(1)} s)`);
   if (failed.length) out(`LANES FAILED: ${failed.map((r) => r.name).join(', ')}`);
@@ -122,12 +128,33 @@ async function main(argv, out = (s) => process.stdout.write(`${s}\n`)) {
   const opts = parseArgs(argv);
   const logDir = opts.logDir || fs.mkdtempSync(path.join(os.tmpdir(), 'gt-lanes-'));
   fs.mkdirSync(logDir, { recursive: true });
-  out(`running ${opts.lanes.length} lanes concurrently (logs in ${logDir}): ${opts.lanes.map((l) => l.name).join(', ')}`);
-  const running = new Set(opts.lanes.map((l) => l.name));
-  const beat = setInterval(() => out(`# lanes: still running: ${[...running].join(', ')}`), opts.heartbeatMs);
-  const results = await Promise.all(opts.lanes.map((l) => runLane(l, logDir).then((r) => { running.delete(l.name); return r; })));
+  const limit = Math.min(opts.maxParallel, opts.lanes.length);
+  const modeDesc = Number.isFinite(opts.maxParallel) ? `max parallel ${limit}` : 'concurrently';
+  out(`running ${opts.lanes.length} lanes (${modeDesc}, logs in ${logDir}): ${opts.lanes.map((l) => l.name).join(', ')}`);
+  const running = new Set();
+  const results = new Array(opts.lanes.length);
+  let next = 0;
+  const startedAt = Date.now();
+  const beat = setInterval(() => {
+    const queued = Math.max(0, opts.lanes.length - next);
+    const tail = queued > 0 ? ` (+${queued} queued)` : '';
+    out(`# lanes: still running: ${[...running].join(', ')}${tail}`);
+  }, opts.heartbeatMs);
+  const worker = async () => {
+    while (next < opts.lanes.length) {
+      const idx = next++;
+      const lane = opts.lanes[idx];
+      running.add(lane.name);
+      try {
+        results[idx] = await runLane(lane, logDir);
+      } finally {
+        running.delete(lane.name);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: limit }, worker));
   clearInterval(beat);
-  return printReport(results, out);
+  return printReport(results, out, Date.now() - startedAt);
 }
 
 if (require.main === module) {

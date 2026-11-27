@@ -108,7 +108,7 @@
   },
   "package": {
     "version": "1.63.0",
-    "license": "MIT",
+    "license": "SEE LICENSE IN LICENSE",
     "node": ">=20.0.0",
     "runtimeDependencies": 4,
     "installScripts": false,

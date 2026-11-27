@@ -89,7 +89,7 @@ const REPORT_CONTRACT = {
   gatetest: ['version', 'timestamp', 'gateStatus'],
   summary: [
     'duration', 'modules', 'checks', 'modelVerdictsBlock', 'nothingChecked',
-    'deferred', 'budgetLimited', 'budget', 'rootCause', 'enforcing', 'reportOnlyUntil',
+    'deferred', 'budgetLimited', 'budget', 'interrupted', 'rootCause', 'enforcing', 'reportOnlyUntil',
     'flake',
   ],
   'summary.modules': ['total', 'passed', 'failed', 'skipped'],

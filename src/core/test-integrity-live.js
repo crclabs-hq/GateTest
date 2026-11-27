@@ -27,6 +27,12 @@ const PY_DEAD_RE = /^\s*(?:return\b|raise\b|pytest\.skip\s*\(|self\.skipTest\s*\
 const PY_SKIP_DECORATOR_RE = /^\s*@.*(?:skip|xfail)/i;
 
 /** Balanced `(...)` starting at `s[open]`; the index after it, or -1. */
+/** Text before the first `.`, without the blanks beside it (a split on blanks-dot-blanks rescans a blank run from every start). */
+function beforeDot(s) {
+  const i = s.indexOf('.');
+  return i < 0 ? s : s.slice(0, i).trimEnd();
+}
+
 function skipParens(s, open) {
   let d = 0;
   for (let k = open; k < s.length; k += 1) {
@@ -82,7 +88,7 @@ function constantCond(body, lines) {
   const ids = (body.replace(/(['"`]).*?\1/g, '0').match(/[A-Za-z_$][\w$]*/g) || []).filter((w) => !WRAPPER_FNS.has(w));
   if (ids.every((w) => CONST_WORDS_OK.has(w))) return true;
   if (/&&\s*(?:false|0|null|undefined|NaN)\s*$/.test(body)) return true;
-  return PLAIN_COND_RE.test(body) && literalBound(lines, body.split(/\s*\.\s*/)[0]);
+  return PLAIN_COND_RE.test(body) && literalBound(lines, beforeDot(body));
 }
 
 const FAKE_TIMERS_RE = /\buseFakeTimers\s*\(|\.\s*(?:runAllTimers|runOnlyPendingTimers|advanceTimersByTime|advanceTimersToNextTimer|runAllTicks)\s*\(/;
@@ -139,7 +145,7 @@ function classify(header, lines = []) {
     return dead ? { kind: 'unknown' } : { kind: 'loop' };
   }
   const cond = /^if\s*\(\s*([^()]*?)\s*\)$/.exec(h);
-  const root = cond && cond[1].split(/\s*\.\s*/)[0];
+  const root = cond && beforeDot(cond[1]);
   if (cond && PLAIN_COND_RE.test(cond[1]) && !CONSTANT_WORDS.has(root) && !literalBound(lines, root)) return { kind: 'if' };
   return { kind: 'unknown' };
 }
@@ -496,4 +502,4 @@ function createLive(prepared, readHead) {
   };
 }
 
-module.exports = { createLive, classify, scanFrames, bindsName };
+module.exports = { createLive, classify, scanFrames, bindsName, beforeDot, constantCond, deadByName };
