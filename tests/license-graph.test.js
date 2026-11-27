@@ -4,8 +4,8 @@ const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir, removeTempDir, tempDirEnv } = require('./helpers/tmp-dir');
 
 const {
   analyzeLicenseGraph,
@@ -86,8 +86,8 @@ describe('SPDX License Normalization & Compound Expression Classifier', () => {
 
 describe('Offline Transitive Lockfile License Graph & CycloneDX 1.6 Export', () => {
   let tmp;
-  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-lic-graph-')); });
-  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  beforeEach(() => { tmp = makeTempDir('gt-lic-graph-'); });
+  afterEach(() => { if (tmp) removeTempDir(tmp); tmp = null; });
 
   it('Positive control 1: detects 3-hop transitive AGPL-3.0-only in package-lock.json v3', () => {
     writeFixture(tmp, 'package.json', JSON.stringify({
@@ -214,7 +214,8 @@ describe('Offline Transitive Lockfile License Graph & CycloneDX 1.6 Export', () 
   });
 
   it('rejects symlinked and oversized lockfiles deterministically via notChecked', () => {
-    const outsideFile = path.join(os.tmpdir(), `gt-outside-${Date.now()}.json`);
+    const outsideDir = makeTempDir('gt-lic-outside-');
+    const outsideFile = path.join(outsideDir, 'outside.json');
     fs.writeFileSync(outsideFile, JSON.stringify({ name: 'outside', lockfileVersion: 3, packages: {} }));
     try {
       fs.symlinkSync(outsideFile, path.join(tmp, 'package-lock.json'));
@@ -224,11 +225,13 @@ describe('Offline Transitive Lockfile License Graph & CycloneDX 1.6 Export', () 
       assert.ok(res.notChecked.some((n) => n.file === 'composer.lock' && /exceeds 32 byte cap/.test(n.reason)));
       assert.strictEqual(res.status, 'NOT CHECKED');
     } finally {
-      fs.rmSync(outsideFile, { force: true });
+      removeTempDir(outsideDir);
     }
   });
 
   it('External zero-mock validation: exported CycloneDX 1.6 SBOM passes official cyclonedx validate v1_6', (t) => {
+    const dir = tmp;
+    t.after(() => removeTempDir(dir));
     const graphRes = analyzeLockfileContents({
       'package-lock.json': JSON.stringify({
         name: 'sovereign-demo',
@@ -261,9 +264,10 @@ describe('Offline Transitive Lockfile License Graph & CycloneDX 1.6 Export', () 
     fs.writeFileSync(bomPath, JSON.stringify(bom, null, 2), 'utf8');
 
     const cliBin = process.env.CYCLONEDX_BIN || '/opt/homebrew/bin/cyclonedx';
-    const check = spawnSync(cliBin, ['validate', '--input-version', 'v1_6', '--fail-on-errors', '--input-file', bomPath], { encoding: 'utf8' });
+    const spawnOpts = { encoding: 'utf8', env: { ...process.env, ...tempDirEnv(dir) } };
+    const check = spawnSync(cliBin, ['validate', '--input-version', 'v1_6', '--fail-on-errors', '--input-file', bomPath], spawnOpts);
     if (check.error && check.error.code === 'ENOENT') {
-      const fallback = spawnSync('cyclonedx', ['validate', '--input-version', 'v1_6', '--fail-on-errors', '--input-file', bomPath], { encoding: 'utf8' });
+      const fallback = spawnSync('cyclonedx', ['validate', '--input-version', 'v1_6', '--fail-on-errors', '--input-file', bomPath], spawnOpts);
       if (fallback.error && fallback.error.code === 'ENOENT') {
         t.skip('cyclonedx CLI binary not installed in this environment (NOT CHECKED)');
         return;
