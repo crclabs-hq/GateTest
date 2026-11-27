@@ -10,10 +10,17 @@
  * merge attestation verification, and sovereign air-gap posture reporting.
  */
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { generateAibom, summarizeAibom } = require('../src/core/aibom-cyclonedx');
-const { verifyMergeAttestation } = require('../src/core/merge-attestation');
+const { generateAttestationKeypair, verifyMergeAttestation } = require('../src/core/merge-attestation');
+const {
+  createTrustBundle,
+  rotateTrustBundle,
+  revokeTrustKey,
+  verifyWithTrustBundle,
+} = require('../src/core/trust-bundle');
 const { enforceAirgapPolicy } = require('../src/core/sovereign-appliance');
 const { auditIdeExtensionDir } = require('../src/core/ide-extension-audit');
 const { TEMPLATE_CATALOG, readSovereignTemplate } = require('../src/core/sovereign-ci-templates');
@@ -32,7 +39,10 @@ const USAGE = [
   '  gatetest-sovereign audit-ide --dir <extensions-dir>',
   '  gatetest-sovereign audit-php --dir <dir-or-file>',
   '  gatetest-sovereign init-ci --vcs <github-actions|gitlab|forgejo> [--dir <repo-dir>] [--dry-run]',
-  '  gatetest-sovereign verify-attestation --file <attestation.json> --pubkey <pub.pem> [--commit <sha>] [--verdict <PASSED|BLOCKED|NOT_CHECKED>]',
+  '  gatetest-sovereign keygen --out-dir <dir> [--label <name>]',
+  '  gatetest-sovereign rotate-key --bundle <trust-bundle.json> --out-dir <dir> [--revoke-previous] [--reason <text>] [--label <name>]',
+  '  gatetest-sovereign revoke-key --bundle <trust-bundle.json> --key-id <id> --reason <text>',
+  '  gatetest-sovereign verify-attestation --file <attestation.json> (--pubkey <pub.pem> | --trust-bundle <bundle.json>) [--commit <sha>] [--verdict <PASSED|BLOCKED|NOT_CHECKED>]',
   '  gatetest-sovereign status',
   '  gatetest-sovereign --help',
   '',
@@ -43,6 +53,7 @@ function parseFlags(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--dry-run') { flags.dryRun = true; continue; }
+    if (arg === '--revoke-previous') { flags['revoke-previous'] = true; continue; }
     if (arg === '--help' || arg === '-h') { flags.help = true; continue; }
     if (arg.startsWith('--')) {
       const eq = arg.indexOf('=');
@@ -61,6 +72,21 @@ function parseFlags(argv) {
 
 function writeJson(obj) {
   process.stdout.write(`${JSON.stringify(obj, null, 2)}\n`);
+}
+
+function writeFileAtomic(filePath, content, mode = 0o644) {
+  const abs = path.resolve(filePath);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  const tmp = `${abs}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmp, content, { encoding: 'utf8', mode });
+    fs.chmodSync(tmp, mode);
+    fs.renameSync(tmp, abs);
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+    throw err;
+  }
+  return abs;
 }
 
 function walkPhpFiles(rootDir, notChecked) {
@@ -187,24 +213,137 @@ function cmdInitCi(flags) {
   return 0;
 }
 
-function cmdVerifyAttestation(flags) {
-  if (typeof flags.file !== 'string' || !flags.file.trim() || typeof flags.pubkey !== 'string' || !flags.pubkey.trim()) {
-    process.stderr.write('Error: verify-attestation requires --file <attestation.json> --pubkey <pub.pem>\n');
+function cmdKeygen(flags) {
+  if (typeof flags['out-dir'] !== 'string' || !flags['out-dir'].trim()) {
+    process.stderr.write('Error: keygen requires --out-dir <dir>\n');
     return 1;
   }
-  let receipt;
-  let pubPem;
+  const outDir = path.resolve(flags['out-dir'].trim());
+  const label = typeof flags.label === 'string' && flags.label.trim() ? flags.label.trim() : undefined;
   try {
-    receipt = JSON.parse(fs.readFileSync(path.resolve(flags.file), 'utf8'));
-    pubPem = fs.readFileSync(path.resolve(flags.pubkey), 'utf8');
+    const kp = generateAttestationKeypair();
+    const bundle = createTrustBundle(kp, { label });
+    const privateKeyPath = writeFileAtomic(path.join(outDir, 'attestation_ed25519.pem'), kp.privateKeyPem, 0o600);
+    const publicKeyPath = writeFileAtomic(path.join(outDir, 'attestation_ed25519.pub.pem'), kp.publicKeyPem, 0o644);
+    const trustBundlePath = writeFileAtomic(
+      path.join(outDir, 'trust-bundle.json'),
+      `${JSON.stringify(bundle, null, 2)}\n`,
+      0o644,
+    );
+    writeJson({ ok: true, keyId: kp.keyId, privateKeyPath, publicKeyPath, trustBundlePath });
+    return 0;
   } catch (err) {
-    writeJson({ ok: false, status: 'invalid', reason: `Failed to read attestation or public key: ${err.message}` });
+    writeJson({ ok: false, error: `keygen failed: ${err.message}` });
+    return 1;
+  }
+}
+
+function cmdRotateKey(flags) {
+  if (typeof flags.bundle !== 'string' || !flags.bundle.trim() || typeof flags['out-dir'] !== 'string' || !flags['out-dir'].trim()) {
+    process.stderr.write('Error: rotate-key requires --bundle <trust-bundle.json> --out-dir <dir>\n');
+    return 1;
+  }
+  const bundlePath = path.resolve(flags.bundle.trim());
+  const outDir = path.resolve(flags['out-dir'].trim());
+  try {
+    const bundle = JSON.parse(fs.readFileSync(bundlePath, 'utf8'));
+    const previousKeys = Array.isArray(bundle.keys)
+      ? bundle.keys.filter((k) => k && k.status === 'active').map((k) => k.keyId)
+      : [];
+    const kp = generateAttestationKeypair();
+    const updated = rotateTrustBundle(bundle, kp, {
+      revokePrevious: flags['revoke-previous'] === true,
+      reason: typeof flags.reason === 'string' && flags.reason.trim() ? flags.reason.trim() : undefined,
+      label: typeof flags.label === 'string' && flags.label.trim() ? flags.label.trim() : undefined,
+    });
+    const shortId = kp.keyId.slice(0, 12);
+    const privateKeyPath = writeFileAtomic(path.join(outDir, `attestation_ed25519_${shortId}.pem`), kp.privateKeyPem, 0o600);
+    const publicKeyPath = writeFileAtomic(path.join(outDir, `attestation_ed25519_${shortId}.pub.pem`), kp.publicKeyPem, 0o644);
+    const trustBundlePath = writeFileAtomic(bundlePath, `${JSON.stringify(updated, null, 2)}\n`, 0o644);
+    writeJson({
+      ok: true,
+      newKeyId: kp.keyId,
+      previousKeys,
+      privateKeyPath,
+      publicKeyPath,
+      trustBundlePath,
+    });
+    return 0;
+  } catch (err) {
+    writeJson({ ok: false, error: `rotate-key failed: ${err.message}` });
+    return 1;
+  }
+}
+
+function cmdRevokeKey(flags) {
+  if (
+    typeof flags.bundle !== 'string' || !flags.bundle.trim()
+    || typeof flags['key-id'] !== 'string' || !flags['key-id'].trim()
+    || typeof flags.reason !== 'string' || !flags.reason.trim()
+  ) {
+    process.stderr.write('Error: revoke-key requires --bundle <trust-bundle.json> --key-id <id> --reason <text>\n');
+    return 1;
+  }
+  const bundlePath = path.resolve(flags.bundle.trim());
+  const keyId = flags['key-id'].trim();
+  const reason = flags.reason.trim();
+  try {
+    const bundle = JSON.parse(fs.readFileSync(bundlePath, 'utf8'));
+    const updated = revokeTrustKey(bundle, keyId, reason);
+    const trustBundlePath = writeFileAtomic(bundlePath, `${JSON.stringify(updated, null, 2)}\n`, 0o644);
+    writeJson({ ok: true, revokedKeyId: keyId, reason, trustBundlePath });
+    return 0;
+  } catch (err) {
+    writeJson({ ok: false, error: `revoke-key failed: ${err.message}` });
+    return 1;
+  }
+}
+
+function cmdVerifyAttestation(flags) {
+  const hasFile = typeof flags.file === 'string' && flags.file.trim().length > 0;
+  const hasPubkey = typeof flags.pubkey === 'string' && flags.pubkey.trim().length > 0;
+  const hasBundle = typeof flags['trust-bundle'] === 'string' && flags['trust-bundle'].trim().length > 0;
+  if (!hasFile || (!hasPubkey && !hasBundle)) {
+    process.stderr.write('Error: verify-attestation requires --file <attestation.json> and either --pubkey <pub.pem> or --trust-bundle <bundle.json>\n');
+    return 1;
+  }
+  if (hasPubkey && hasBundle) {
+    process.stderr.write('Error: specify either --pubkey or --trust-bundle, not both\n');
     return 1;
   }
   const expected = {};
   if (typeof flags.commit === 'string' && flags.commit.trim()) expected.commitSha = flags.commit.trim();
   if (typeof flags.verdict === 'string' && flags.verdict.trim()) expected.requireVerdict = flags.verdict.trim();
-  const result = verifyMergeAttestation(receipt, pubPem, expected);
+  if (typeof flags.repo === 'string' && flags.repo.trim()) expected.repo = flags.repo.trim();
+
+  let receipt;
+  try {
+    receipt = JSON.parse(fs.readFileSync(path.resolve(flags.file), 'utf8'));
+  } catch (err) {
+    writeJson({ ok: false, status: 'invalid', reason: `Failed to read attestation: ${err.message}` });
+    return 1;
+  }
+
+  let result;
+  if (hasBundle) {
+    let bundle;
+    try {
+      bundle = JSON.parse(fs.readFileSync(path.resolve(flags['trust-bundle']), 'utf8'));
+    } catch (err) {
+      writeJson({ ok: false, status: 'invalid', reason: `Failed to read trust bundle: ${err.message}` });
+      return 1;
+    }
+    result = verifyWithTrustBundle(receipt, bundle, expected);
+  } else {
+    let pubPem;
+    try {
+      pubPem = fs.readFileSync(path.resolve(flags.pubkey), 'utf8');
+    } catch (err) {
+      writeJson({ ok: false, status: 'invalid', reason: `Failed to read public key: ${err.message}` });
+      return 1;
+    }
+    result = verifyMergeAttestation(receipt, pubPem, expected);
+  }
   writeJson(result);
   return result.ok ? 0 : 1;
 }
@@ -237,6 +376,9 @@ function runSovereignCli(argv) {
     case 'audit-ide': return cmdAuditIde(flags);
     case 'audit-php': return cmdAuditPhp(flags);
     case 'init-ci': return cmdInitCi(flags);
+    case 'keygen': return cmdKeygen(flags);
+    case 'rotate-key': return cmdRotateKey(flags);
+    case 'revoke-key': return cmdRevokeKey(flags);
     case 'verify-attestation': return cmdVerifyAttestation(flags);
     case 'status': return cmdStatus();
     default:
