@@ -1,7 +1,7 @@
 {
   "name": "gatetest-ide",
   "displayName": "GateTest — Sovereign AST/CFG Security & Verification",
-  "description": "Real-time zero-egress AST/CFG security diagnostics (SQLi, SSRF, TLS bypass, secrets, cookies) with 1-click safe remediation powered by local gatetest-lsp and MCP.",
+  "description": "Real-time 10-language + IaC zero-egress AST/CFG security diagnostics with 1-click safe remediation powered by local gatetest-lsp and MCP.",
   "version": "1.0.0",
   "publisher": "gatetest",
   "license": "SEE LICENSE IN LICENSE",
@@ -17,7 +17,17 @@
     "onLanguage:javascript",
     "onLanguage:javascriptreact",
     "onLanguage:typescript",
-    "onLanguage:typescriptreact"
+    "onLanguage:typescriptreact",
+    "onLanguage:php",
+    "onLanguage:python",
+    "onLanguage:go",
+    "onLanguage:rust",
+    "onLanguage:java",
+    "onLanguage:csharp",
+    "onLanguage:terraform",
+    "onLanguage:yaml",
+    "onLanguage:dockerfile",
+    "onLanguage:sql"
   ],
   "main": "./extension.js",
   "contributes": {
