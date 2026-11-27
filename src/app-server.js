@@ -18,13 +18,42 @@
  *   GATETEST_PRIVATE_KEY     — Contents of the .pem file (or path)
  *   GATETEST_WEBHOOK_SECRET  — Webhook secret for signature verification
  *   PORT                     — Server port (default: 3333)
+ *
+ * Trust (every scan is UNTRUSTED by default):
+ *   The scanned tree is attacker-controlled (a pull request, or a push by an
+ *   outside collaborator), so the scan child runs with GATETEST_TRUST=untrusted,
+ *   the engine's one definition (core/trust-context.js): the tree's own
+ *   .gatetest.json softening (reportOnlyUntil, severity, gate, suites, paths ...),
+ *   .gatetestignore, baseline, accepted risks, noise memory and
+ *   .gatetest/modules/*.js (which would EXECUTE on this server) are NOT applied,
+ *   and the PR comment says so. The child never receives this server's own
+ *   secrets or GATETEST_ADMIN. The scan runs in HOSTED mode (core/hosted-mode.js,
+ *   like the hosted worker): modules that execute the tree's own tests, lint or
+ *   tooling are not run and are listed as not checked with the reason, and the
+ *   child's environment is an ALLOW-LIST (PATH, locale, a private HOME and TMPDIR,
+ *   the report dir, the trust switch), never the server's environment. The clone runs no hooks, filters or submodules,
+ *   writes no symlinks, and the installation token travels in the environment,
+ *   never in argv, a log line or the clone's .git/config.
+ *   GATETEST_APP_TRUST=trusted                 operator opt-in, every repository
+ *   GATETEST_APP_TRUSTED_REPOS=owner/a,owner/b operator opt-in, listed repositories
+ *   A TRUSTED scan runs the repository's own tests, lint and custom modules on this
+ *   server, with this server's environment minus the four App secrets (the private
+ *   key, webhook secret, App id and GATETEST_ADMIN). List only repositories whose
+ *   every contributor you would trust with everything else in that environment.
+ *   Server-side only: nothing in the webhook payload or the tree can raise trust.
+ *   A trusted repository's committed config applies (reportOnlyUntil gives
+ *   "Report only", exactly as the CLI does). The mode is printed at start-up.
  */
 
 const http = require('http');
 const crypto = require('crypto');
 const https = require('https');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const { TRUST, TRUST_ENV, disclosureSentence } = require('./core/trust-context');
+// One definition of the refused-module set and the allow-list child env: the hosted worker's.
+const { HOSTED_UNSAFE_MODULES, hostedScanEnv } = require('./core/hosted-mode');
 const { siteUrl } = require('./core/site-url');
 const { withRef } = require('./core/attribution');
 // execFileSync only — this file must never build a shell command string out
@@ -47,6 +76,93 @@ const PORT = process.env.PORT || 3333;
 const APP_ID = process.env.GATETEST_APP_ID;
 const WEBHOOK_SECRET = process.env.GATETEST_WEBHOOK_SECRET;
 const GATETEST_DIR = path.resolve(__dirname, '..');
+
+// ============================================================
+//  Trust: who decides how much the scanned tree is believed
+// ============================================================
+
+/** This server's own secrets and the admin switch: never handed to the scan child. */
+const CHILD_ENV_DENY = ['GATETEST_PRIVATE_KEY', 'GATETEST_WEBHOOK_SECRET', 'GATETEST_APP_ID', 'GATETEST_ADMIN'];
+
+/** `owner/name` listed in GATETEST_APP_TRUSTED_REPOS, or every repo when GATETEST_APP_TRUST=trusted. Operator env only. */
+function isTrustedRepo(owner, name, env = process.env) {
+  if (String(env.GATETEST_APP_TRUST || '').trim().toLowerCase() === TRUST.TRUSTED) return true;
+  const listed = String(env.GATETEST_APP_TRUSTED_REPOS || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+  return listed.includes(`${owner}/${name}`.toLowerCase());
+}
+
+/**
+ * The environment of the scan child. Untrusted (the default): an ALLOW-LIST (hosted-mode.js hostedScanEnv),
+ * with a private empty HOME/TMPDIR under `scratch` and GATETEST_NO_TELEMETRY if the server has it; GATETEST_API_KEY is
+ * deliberately NOT passed (no licensed module runs for an untrusted tree on this server). Operator-trusted
+ * repositories keep today's behaviour: this process's environment minus the server's own secrets.
+ */
+function scanEnv(owner, name, extra = {}, env = process.env, scratch = os.tmpdir()) {
+  if (isTrustedRepo(owner, name, env)) {
+    const out = { ...env, ...extra };
+    for (const k of CHILD_ENV_DENY) delete out[k];
+    delete out[TRUST_ENV];
+    return out;
+  }
+  const keep = env.GATETEST_NO_TELEMETRY ? { GATETEST_NO_TELEMETRY: env.GATETEST_NO_TELEMETRY } : {};
+  // No /etc/gitconfig and no global git config for module git calls (GIT_CONFIG_GLOBAL needs git >= 2.32; HOME is private and empty either way).
+  const git = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: os.devNull };
+  return hostedScanEnv(env, { home: path.join(scratch, 'home'), tmp: path.join(scratch, 'tmp'), extra: { ...keep, ...git, ...extra, [TRUST_ENV]: TRUST.UNTRUSTED } });
+}
+
+function trustModeLine(env = process.env) {
+  if (String(env.GATETEST_APP_TRUST || '').trim().toLowerCase() === TRUST.TRUSTED) return 'TRUSTED for every repository (GATETEST_APP_TRUST=trusted)';
+  const n = String(env.GATETEST_APP_TRUSTED_REPOS || '').split(',').filter((x) => x.trim()).length;
+  return n > 0 ? `UNTRUSTED, except ${n} operator-listed repositor${n === 1 ? 'y' : 'ies'} (GATETEST_APP_TRUSTED_REPOS)` : 'UNTRUSTED for every repository (default)';
+}
+
+// ============================================================
+//  Clone: no hooks, no filters, no submodules, no token in argv
+// ============================================================
+
+const GIT_HOST_BASE = () => process.env.GATETEST_APP_GIT_BASE || 'https://github.com';
+
+/** git -c flags and clone flags for content nobody here wrote. */
+const CLONE_ARGS = [
+  '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.symlinks=false',
+  '-c', 'filter.lfs.smudge=', '-c', 'filter.lfs.process=', '-c', 'filter.lfs.required=false',
+  'clone', '--depth', '1', '--single-branch', '--no-tags', '--no-recurse-submodules',
+];
+
+/** Remove every trace of the token from text (message, stderr, argv). */
+function scrub(text, token) {
+  let t = String(text == null ? '' : text);
+  if (token) {
+    for (const v of [token, Buffer.from(`x-access-token:${token}`).toString('base64')]) t = t.split(v).join('***');
+  }
+  return t.replace(/[^\s/:]*x-access-token[^@\s]*@/gi, '[credentials removed]@');
+}
+
+const CLONE_PASSTHROUGH = ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR'];
+
+/** The token as an http header through git's environment config: not in argv, not in .git/config. Allow-list env. */
+function cloneEnv(token, scratch) {
+  const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
+  const extra = { GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' };
+  if (GIT_HOST_BASE().startsWith('https://')) {
+    Object.assign(extra, { GIT_CONFIG_COUNT: '2', GIT_ALLOW_PROTOCOL: 'https',
+      GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
+      GIT_CONFIG_KEY_1: 'protocol.allow', GIT_CONFIG_VALUE_1: 'never' });
+  }
+  return hostedScanEnv(process.env, { home: path.join(scratch, 'home'), tmp: path.join(scratch, 'tmp'), extra, passthrough: CLONE_PASSTHROUGH });
+}
+
+function cloneRepo(owner, name, branch, token, dest, scratch = path.dirname(dest)) {
+  const url = `${GIT_HOST_BASE()}/${owner}/${name}.git`;
+  try {
+    // Array-args execFileSync, no shell, so a PR branch name can't be shell syntax.
+    execFileSync('git', [...CLONE_ARGS, '--branch', branch, '--', url, dest], { stdio: 'pipe', timeout: 60000, env: cloneEnv(token, scratch) });
+  } catch (err) { // error-ok — rethrown below with every token-bearing field scrubbed
+    const clean = new Error(`git clone of ${owner}/${name} failed: ${scrub(err && err.message, token).split('\n')[0]}`);
+    clean.code = err && err.code;
+    throw clean;
+  }
+}
 
 // ============================================================
 //  Node 24 crash-on-unhandled-rejection safety net
@@ -243,27 +359,45 @@ async function handlePullRequest(event, token) {
     throw err;
   }
 
-  // The ONE GateTest comment on this PR — updated in place on every push.
-  const upsert = await upsertPrComment({
-    port: githubCommentPort({
-      request: (method, apiPath, payload) => githubApiWithStatus(method, apiPath, token, payload),
-      owner,
-      repo: name,
-      prNumber: pr.number,
-    }),
-    body: formatPrComment(result),
-  });
-  const commentLine = `[GateTest] PR #${pr.number} comment: ${describeUpsert(upsert)}`;
-  if (upsert.ok) console.log(commentLine);
-  else console.error(commentLine);
+  // A comment that cannot be built or posted must not leave the commit pending: the final status is posted regardless.
+  try {
+    // The ONE GateTest comment on this PR — updated in place on every push.
+    const upsert = await upsertPrComment({
+      port: githubCommentPort({
+        request: (method, apiPath, payload) => githubApiWithStatus(method, apiPath, token, payload),
+        owner,
+        repo: name,
+        prNumber: pr.number,
+      }),
+      body: formatPrComment(result),
+    });
+    const commentLine = `[GateTest] PR #${pr.number} comment: ${describeUpsert(upsert)}`;
+    if (upsert.ok) console.log(commentLine);
+    else console.error(commentLine);
+  } catch (err) { // error-ok — logged; the verdict status below is the load-bearing output
+    console.error(`[GateTest] PR #${pr.number} comment failed:`, scrub(err && err.message, ''));
+  }
 
   // Set final status: the engine's verdict mapped by core/commit-status.js
   await postStatus(token, owner, name, sha, result.commit.state, result.commit.description);
 }
 
-/** One commit status on the `GateTest` context. */
-function postStatus(token, owner, name, sha, state, description) {
-  return githubApi('POST', `/repos/${owner}/${name}/statuses/${sha}`, token, { state, context: 'GateTest', description });
+/**
+ * One commit status on the `GateTest` context, with ONE bounded retry (a transient failure must not leave the
+ * commit pending) and a scrubbed log line when it still fails. Never throws: the verdict is the load-bearing output.
+ */
+async function postStatus(token, owner, name, sha, state, description, retryMs = 750) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const r = await githubApiWithStatus('POST', `/repos/${owner}/${name}/statuses/${sha}`, token, { state, context: 'GateTest', description });
+      if (r.status >= 200 && r.status < 300) return r.data;
+      console.error(`[GateTest] status ${state} on ${owner}/${name}@${String(sha).slice(0, 7)} not accepted (HTTP ${r.status}, attempt ${attempt})`);
+    } catch (err) { // error-ok — logged, retried once below
+      console.error(`[GateTest] status ${state} on ${owner}/${name}@${String(sha).slice(0, 7)} failed (attempt ${attempt}):`, scrub(err && err.message, token));
+    }
+    if (attempt === 1) await new Promise((res) => setTimeout(res, retryMs));
+  }
+  return null;
 }
 
 function gateLabel(result) {
@@ -272,35 +406,32 @@ function gateLabel(result) {
 }
 
 async function cloneAndScan(owner, name, branch, token) {
-  const tmpDir = path.join('/tmp', `gatetest-${owner}-${name}-${Date.now()}`);
+  // A private (0700), unique directory per run; the clone lives in a subdirectory.
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gatetest-app-'));
+  const tmpDir = path.join(tmpRoot, 'repo');
+  // A private empty HOME and TMPDIR for every child: no ~/.npmrc, ~/.gitconfig or ambient temp files.
+  for (const d of ['home', 'tmp']) fs.mkdirSync(path.join(tmpRoot, d), { mode: 0o700 });
   // This scan's own report dir, passed to the child as --report-dir: never
   // the ambient GATETEST_REPORT_DIR, which concurrent scans for different
   // customers would share (report-paths.js isolatedChildReport).
   const childReport = isolatedChildReport('webhook');
 
   try {
-    // Clone — array-args execFileSync, no shell, so an attacker-controlled
-    // PR branch name (git ref names allow $, (, ), ;, &, |, backticks —
-    // only whitespace and a handful of other chars are forbidden) can't be
-    // interpreted as shell syntax the way string-interpolated execSync would.
-    const cloneUrl = `https://x-access-token:${token}@github.com/${owner}/${name}.git`;
-    execFileSync('git', ['clone', '--depth', '1', '--branch', branch, cloneUrl, tmpDir], {
-      stdio: 'pipe',
-      timeout: 60000,
-    });
+    cloneRepo(owner, name, branch, token, tmpDir, tmpRoot);
 
     // Run GateTest
     let output = '';
     try {
-      // Array-args execFileSync, same reasoning as the clone above: `tmpDir`
-      // embeds the webhook-supplied owner and repo name, so the string form
-      // put attacker-influenced text through a shell. GATETEST_DIR is also
-      // deployment-controlled and may contain spaces.
-      output = execFileSync(
-        process.execPath,
-        [path.join(GATETEST_DIR, 'bin/gatetest.js'), '--suite', 'standard', '--project', tmpDir, ...childReport.args],
-        { stdio: 'pipe', timeout: 120000, encoding: 'utf-8', env: { ...process.env, ...childReport.env } }
-      );
+      // Array-args execFileSync, same reasoning as the clone above. The child
+      // is UNTRUSTED unless the operator listed this repository (scanEnv).
+      // Untrusted: the hosted-mode child (src/app-scan-child.js). Operator-trusted: the plain CLI, as before.
+      const trusted = isTrustedRepo(owner, name);
+      const argv = trusted
+        ? [path.join(GATETEST_DIR, 'bin/gatetest.js'), '--suite', 'standard', '--project', tmpDir, ...childReport.args]
+        : [path.join(GATETEST_DIR, 'src/app-scan-child.js'), tmpDir];
+      const extra = trusted ? childReport.env : { ...childReport.env, GATETEST_REPORT_DIR: childReport.dir };
+      output = execFileSync(process.execPath, argv,
+        { stdio: 'pipe', timeout: 120000, encoding: 'utf-8', env: scanEnv(owner, name, extra, process.env, tmpRoot) });
     } catch (e) {
       output = e.stdout || '';
     }
@@ -319,21 +450,28 @@ async function cloneAndScan(owner, name, branch, token) {
       // GitHub commit-status message a customer sees on their PR doesn't
       // read as "35 issues found" for housekeeping that isn't a real issue
       // (see console-reporter.js for the same fix on the CLI output).
-      const infoFindings = report.summary.checks.infoFindings || 0;
+      // Malformed fields never reach arithmetic or .map: commit-status.js has already said "not a pass".
+      const count = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+      const sum = report.summary && typeof report.summary === 'object' ? report.summary : {};
+      const checks = sum.checks && typeof sum.checks === 'object' ? sum.checks : {};
+      const mods = sum.modules && typeof sum.modules === 'object' ? sum.modules : {};
+      const infoFindings = count(checks.infoFindings);
       return {
         // The host status (state + description) for this report: one mapping,
         // core/commit-status.js. Never derived from the exit code, which is 0
         // for PARTIAL and REPORT_ONLY.
-        commit: commitStatusOf(report),
-        gateStatus: report.gatetest.gateStatus,
-        issuesFound: report.summary.checks.failed - infoFindings,
-        checksPassed: report.summary.checks.passed,
-        checksTotal: report.summary.checks.total - infoFindings,
-        modulesPassed: report.summary.modules.passed,
-        modulesTotal: report.summary.modules.total,
-        results: report.results || [],
-        failures: report.failures || [],
-        duration: report.summary.duration,
+        commit: withNotRun(commitStatusOf(report), notRunNames(sum.deferred)),
+        gateStatus: report.gatetest && report.gatetest.gateStatus,
+        issuesFound: count(checks.failed) - infoFindings,
+        checksPassed: count(checks.passed),
+        checksTotal: count(checks.total) - infoFindings,
+        modulesPassed: count(mods.passed),
+        modulesTotal: count(mods.total),
+        results: Array.isArray(report.results) ? report.results : [],
+        failures: Array.isArray(report.failures) ? report.failures.filter((f) => f && typeof f === 'object') : [],
+        duration: count(sum.duration),
+        trustNote: trustNoteOf(sum.trust, owner, name),
+        notRun: notRunOf(sum.deferred),
       };
     }
 
@@ -358,9 +496,49 @@ async function cloneAndScan(owner, name, branch, token) {
     // from the webhook's owner/repo names, and `rm -rf` is the worst possible
     // sink to interpolate untrusted text into. It is also no longer
     // POSIX-only, and no longer silently a no-op on Windows.
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {} // error-ok — cleanup in finally; failure is harmless
+    try {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    } catch (err) { // error-ok — logged; a leftover scratch dir must not mask the scan result
+      console.error('[GateTest] scratch cleanup failed:', scrub(err && err.message, ''));
+    }
     childReport.cleanup();
   }
+}
+
+/** What the engine's untrusted mode did not apply, plus how the operator opts this repository in. Null when nothing was withheld. */
+function trustNoteOf(trust, owner, name) {
+  const base = disclosureSentence(trust);
+  if (!base) return null;
+  return `${base} (Server operator: GATETEST_APP_TRUSTED_REPOS=${owner}/${name} or GATETEST_APP_TRUST=trusted opts this repository in.)`;
+}
+
+/** The modules this server refused to run (deferred in the report), as one sentence; null when none. */
+function notRunNames(deferred) {
+  return (Array.isArray(deferred) ? deferred : []).filter((d) => d && HOSTED_UNSAFE_MODULES.includes(String(d.module))).map((d) => String(d.module));
+}
+
+const NOT_RUN_LABEL = { lint: 'lint', unitTests: 'tests', integrationTests: 'tests', e2e: 'tests', mutation: 'mutation', chaos: 'chaos' };
+
+/**
+ * Doctrine 6 on the commit status, the only place a push event can say it: a clean or blocked untrusted run
+ * names what this server did not run. Wording from the actual list ("lint and tests", or "N checks" when long).
+ * The count and the verdict are never dropped for it; an error state already says "not a pass".
+ */
+function withNotRun(commit, names) {
+  if (!names || names.length === 0 || (commit.state !== 'success' && commit.state !== 'failure')) return commit;
+  const labels = [...new Set(names.map((n) => NOT_RUN_LABEL[n] || n))];
+  const phrase = labels.length <= 3 ? labels.join(labels.length === 3 ? ', ' : ' and ').replace(/, ([^,]*)$/, ' and $1') : `${names.length} checks`;
+  for (const tail of [` · ${phrase} not run on this server`, ` · ${names.length} checks not run on this server`, ` · ${names.length} not run here`]) {
+    if ((commit.description + tail).length <= 140) return { ...commit, description: commit.description + tail };
+  }
+  return commit;
+}
+
+function notRunOf(deferred) {
+  const list = notRunNames(deferred);
+  if (list.length === 0) return null;
+  const names = list.map((m) => `\`${m}\``).join(', ');
+  return `Not checked on this server: ${names} — they run the repository's own tests, lint or tooling, and this server never executes code from the scanned tree. Run them in your own CI.`;
 }
 
 function formatPrComment(result) {
@@ -411,7 +589,8 @@ function formatPrComment(result) {
     }
   }
 
-  return `${status}\n\n${summary}${failureList}${issueDetails}\n\n---\n*Scanned by [GateTest](${withRef(siteUrl(), 'pr-comment')}) — the QA gate for AI-generated code*\n\n${PR_COMMENT_MARKER}`;
+  const trustNote = [result.trustNote, result.notRun].filter(Boolean).map((t) => `\n\n> ${t}`).join('');
+  return `${status}${trustNote}\n\n${summary}${failureList}${issueDetails}\n\n---\n*Scanned by [GateTest](${withRef(siteUrl(), 'pr-comment')}) — the QA gate for AI-generated code*\n\n${PR_COMMENT_MARKER}`;
 }
 
 // ============================================================
@@ -485,7 +664,7 @@ const server = http.createServer(async (req, res) => {
           console.log(`[GateTest] Ignoring event: ${eventType}`);
         }
       } catch (err) { // error-ok — webhook handler must not crash the server process
-        console.error(`[GateTest] Error processing webhook:`, err.message);
+        console.error(`[GateTest] Error processing webhook:`, scrub(err && err.message, ''));
       }
     });
     return;
@@ -549,6 +728,7 @@ server.on('clientError', (err, socket) => {
 });
 
 server.listen(PORT, () => {
+  console.log(`[GateTest] Scan trust: ${trustModeLine()}`);
   console.log(`
 ╔══════════════════════════════════════════════════════════╗
 ║  GateTest GitHub App — Running                           ║
@@ -561,4 +741,4 @@ server.listen(PORT, () => {
   `);
 });
 
-module.exports = { server };
+module.exports = { server, isTrustedRepo, scanEnv, scrub, CLONE_ARGS, cloneRepo, formatPrComment };

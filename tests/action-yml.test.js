@@ -209,7 +209,8 @@ test('every composite step uses shell: bash (or a uses: action)', () => {
 
 test('action.yml invokes the GateTest CLI', () => {
   assert.match(RAW, /GATETEST_BIN/, 'action.yml must define a GATETEST_BIN env var');
-  assert.match(RAW, /--suite\s+["']?\$\{\{\s*inputs\.suite\s*\}\}/, 'action.yml must pass the suite input through to the gatetest CLI');
+  assert.match(RAW, /INPUT_SUITE:\s*\$\{\{\s*inputs\.suite\s*\}\}/, 'action.yml must pass inputs.suite through env to avoid shell interpolation');
+  assert.match(RAW, /--suite\s+"\$INPUT_SUITE"/, 'action.yml must pass the validated INPUT_SUITE env var to the gatetest CLI');
 });
 
 test('action.yml wires the AI auto-repair step behind both auto-fix and ANTHROPIC_API_KEY', () => {

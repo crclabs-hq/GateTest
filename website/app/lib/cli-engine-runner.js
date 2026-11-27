@@ -95,11 +95,15 @@ function hasGitSegment(relPath) {
   return String(relPath).split(/[\\/]+/).some((segment) => segment.toLowerCase() === '.git');
 }
 
-function writeFilesToWorkspace(workspaceRoot, fileContents) {
+function writeFilesToWorkspace(workspaceRoot, fileContents, maxBytes = MAX_WORKSPACE_BYTES) {
   let bytesWritten = 0;
   let filesWritten = 0;
   let filesSkipped = 0;
-  for (const { path: relPath, content } of fileContents) {
+  let workspaceTruncated = false;
+  let droppedByCap = 0;
+  const droppedPaths = [];
+  for (let idx = 0; idx < fileContents.length; idx += 1) {
+    const { path: relPath, content } = fileContents[idx];
     if (typeof relPath !== 'string' || typeof content !== 'string') {
       filesSkipped += 1;
       continue;
@@ -116,8 +120,19 @@ function writeFilesToWorkspace(workspaceRoot, fileContents) {
     }
     const fullPath = path.resolve(workspaceRoot, relPath);
     const bytes = Buffer.byteLength(content);
-    if (bytesWritten + bytes > MAX_WORKSPACE_BYTES) {
-      console.warn(`[cli-engine-runner] hit workspace size cap at ${filesWritten} files / ${bytesWritten} bytes`);
+    if (bytesWritten + bytes > maxBytes) {
+      if (!workspaceTruncated) {
+        console.warn(`[cli-engine-runner] hit workspace size cap at ${filesWritten} files / ${bytesWritten} bytes`);
+      }
+      workspaceTruncated = true;
+      for (let j = idx; j < fileContents.length; j += 1) {
+        const dropped = fileContents[j];
+        filesSkipped += 1;
+        droppedByCap += 1;
+        if (dropped && typeof dropped.path === 'string' && droppedPaths.length < 50) {
+          droppedPaths.push(dropped.path);
+        }
+      }
       break;
     }
     try {
@@ -130,7 +145,7 @@ function writeFilesToWorkspace(workspaceRoot, fileContents) {
       filesSkipped += 1;
     }
   }
-  return { filesWritten, filesSkipped, bytesWritten };
+  return { filesWritten, filesSkipped, bytesWritten, workspaceTruncated, droppedByCap, droppedPaths };
 }
 
 /**
@@ -538,13 +553,16 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     requested = checked.modules;
   }
   const started = Date.now();
-  const treeCoverage = normaliseCoverage(coverage);
+  let treeCoverage = normaliseCoverage(coverage);
   const parent = workspaceParent || os.tmpdir();
   const workspaceRoot = prepared ? prepared.root : fs.mkdtempSync(path.join(parent, 'gatetest-scan-'));
 
   try {
     // Materialise files.
     const writeStats = prepared ? prepared.writeStats : writeFilesToWorkspace(workspaceRoot, fileContents);
+    if (writeStats && writeStats.workspaceTruncated) {
+      treeCoverage = { ...(treeCoverage || {}), truncated: true, read: writeStats.filesWritten, total: fileContents.length };
+    }
     if (writeStats.filesWritten === 0) {
       return {
         modules: [],
@@ -708,6 +726,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         filesWritten: writeStats.filesWritten,
         filesSkipped: writeStats.filesSkipped,
         workspaceBytes: writeStats.bytesWritten,
+        ...(writeStats.workspaceTruncated ? { workspaceTruncated: true, droppedByCap: writeStats.droppedByCap, droppedPaths: writeStats.droppedPaths } : {}),
         gateStatus: summary.gateStatus,
         // ADR-020: non-null only for a diff-scoped run; every surface prints its sentence.
         ...(diffScopeMeta ? { diffScope: diffScopeMeta } : {}),
@@ -1078,7 +1097,7 @@ const RESULT_LIMITS = Object.freeze({ modules: 2000, findings: 5000, details: 10
 
 /** @returns {Record<string,string>} the explicit environment of one engine child */
 function engineChildEnv(env = process.env, allowAiKey = false) {
-  const out = { GATETEST_NO_TELEMETRY: '1' };
+  const out = { GATETEST_NO_TELEMETRY: '1', GATETEST_NO_ARTIFACTS: '1' };
   for (const name of [...ENGINE_CHILD_ENV_NAMES, ...(allowAiKey ? ENGINE_CHILD_AI_ENV_NAMES : [])]) {
     if (typeof env[name] === 'string') out[name] = env[name];
   }
@@ -1251,8 +1270,19 @@ function liveChildren() {
 function engineChildCount() { return liveChildren().size; }
 
 /** Resolves when a child ends, so a scan held back by the concurrency plan can plan again. */
-function waitForChildSlot() {
-  return new Promise((resolve) => { (globalThis[WAITERS_KEY] = globalThis[WAITERS_KEY] || []).push(resolve); });
+function waitForChildSlot(untilMs) {
+  const slot = new Promise((resolve) => { (globalThis[WAITERS_KEY] = globalThis[WAITERS_KEY] || []).push(resolve); });
+  if (!Number.isFinite(untilMs)) return slot;
+  // Bounded by the caller's deadline: 'busy' when it passes first, so a scan is never held past its own time budget.
+  let timer;
+  const expiry = new Promise((resolve) => { timer = setTimeout(() => resolve('busy'), Math.max(0, untilMs - Date.now())); });
+  return Promise.race([slot, expiry]).finally(() => clearTimeout(timer));
+}
+/** Children of one lane alive in this process ('interactive' = a visitor's free scan; anything else = queue/paid). */
+function laneChildCount(interactive) {
+  let n = 0;
+  for (const c of liveChildren()) if ((c.gtInteractive === true) === interactive) n += 1;
+  return n;
 }
 function releaseWaiters() {
   const w = globalThis[WAITERS_KEY] || [];
@@ -1316,21 +1346,31 @@ function makeLineReader(maxLine, onLine, onOverflow) {
  * @returns {ReturnType<typeof runFullEngine>}
  */
 async function runFullEngineInChildOnce(opts) {
-  const { onModuleEnd, trust, threadKillGraceMs, threadHeapMb, allowAiKey, resultMaxBytes, threadExecPath, threadPlan, oomKillReader, fileContents, ...rest } = opts || {};
+  const { onModuleEnd, trust, interactive: interactiveLane, threadKillGraceMs, threadHeapMb, allowAiKey, resultMaxBytes, threadExecPath, threadPlan, oomKillReader, fileContents, ...rest } = opts || {};
   if (!Array.isArray(fileContents)) throw new TypeError('fileContents must be an array of { path, content }');
   const live = require('./scan-memory-live.js'); // eslint-disable-line global-require
   // Plan now, at this scan's start: the web process's RSS and the cgroup's limits as they are, how many children may
   // run at once, and how large this one's heap may be. A scan the plan cannot place waits for a child to end (it does
   // not use an attempt); a plan with no room at all defers the scan (engine:memory-budget, retried by the queue).
+  // A spent budget never starts a child: the engine would defer every module and answer "0 modules" (doctrine 1).
+  const spent = () => Number.isFinite(rest.deadlineMs) && rest.deadlineMs - Date.now() <= 0;
+  if (spent()) throw engineError('engine:busy', 'no time left to start a scan: the deadline passed before an engine slot was free');
   let heapMb;
   if (threadHeapMb !== undefined && threadHeapMb !== null) {
     heapMb = engineWorkerHeapMb(threadHeapMb);
   } else {
+    const { laneChildLimit } = require('./scan-memory-budget.js'); // eslint-disable-line global-require
+    const interactive = interactiveLane === true;
     for (;;) {
+      if (spent()) throw engineError('engine:busy', 'no time left to start a scan: the deadline passed before an engine slot was free');
       const plan = typeof threadPlan === 'function' ? threadPlan() : live.liveMemoryBudget();
       if (plan.childHeapMb < 1) { threadCounts.workerCrashed += 1; throw engineError('engine:memory-budget', `no engine child can be given the minimum heap (web RSS ${plan.webRssMb} MB, cgroup high ${plan.cgroupHighMb} MB, max ${plan.cgroupMaxMb} MB)`); }
-      if (engineChildCount() < plan.concurrent) { heapMb = plan.childHeapMb; break; }
-      await waitForChildSlot();
+      // Interactive: any free slot. Queue: its own lane stops one short, so a visitor always has a slot.
+      const fits = interactive
+        ? engineChildCount() < plan.concurrent
+        : engineChildCount() < plan.concurrent && laneChildCount(false) < laneChildLimit(plan.concurrent, false);
+      if (fits) { heapMb = plan.childHeapMb; break; }
+      if (await waitForChildSlot(rest.deadlineMs) === 'busy') throw engineError('engine:busy', 'every engine slot was held until the scan deadline');
     }
   }
   const carry = carriesSuppressed();
@@ -1475,6 +1515,7 @@ async function runFullEngineInChildOnce(opts) {
       reject(annotate(engineError('engine:could-not-start', err && err.message ? err.message : String(err))));
       return;
     }
+    child.gtInteractive = interactiveLane === true;
     liveChildren().add(child);
     child.stderr.on('data', guard((d) => { stderrTail = (stderrTail + d.toString('utf8')).slice(-CHILD_STDERR_CAP_BYTES); }));
     child.stderr.on('error', guard(() => {}));
@@ -1569,6 +1610,7 @@ module.exports = {
   boundEngineResult,
   writeFilesToWorkspace,
   engineChildCount,
+  laneChildCount,
   ENGINE_CHILD_ENV_NAMES,
   ENGINE_CHILD_AI_ENV_NAMES,
   resolveEngineThreadScript,

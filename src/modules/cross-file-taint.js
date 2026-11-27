@@ -75,21 +75,22 @@
  *   - `// taint-ok` on the import line suppresses that import edge.
  *   - Test paths downgrade error → warning.
  *
- * Competitors:
- *   - Semgrep Pro has inter-procedural taint (enterprise, $20k+/yr).
- *     Misses cross-FILE propagation via module exports.
- *   - CodeQL does full data-flow (GitHub-only, complex query language,
- *     requires compiled artifact, 45-min CI jobs).
- *   - SonarQube has taint analysis for Java (not JS/TS cross-file).
- *   - Snyk Code does it in their cloud (not gate-native, SaaS).
- *   Nothing ships as a local, zero-dependency, gate-native
- *   cross-file taint scanner for JS/TS.
+ * Scope & engineering architecture:
+ *   - Combines AST-based intra/inter-procedural CFG dataflow analysis
+ *     (`src/core/cfg-taint.js`, using acorn for JS and TypeScript compiler API
+ *     for TS/TSX/JSX) with cross-file import/export and call-site propagation.
+ *   - Tracks multi-line assignments, nested/renamed destructuring, helper return
+ *     summaries, and control-flow early-exit sanitizer guards without requiring
+ *     an external build step or cloud upload.
+ *   - Limits: dynamic computed imports, reflection, and cross-file transitive
+ *     chains past direct module boundaries are not modeled.
  */
 
 'use strict';
 
 const BaseModule = require('./base-module');
 const { findDelimiterInjection } = require('../core/delimiter-injection');
+const { analyzeJsTaint } = require('../core/cfg-taint');
 const { marker } = require('../core/inline-markers');
 const fs = require('fs');
 const path = require('path');
@@ -206,7 +207,9 @@ const SANITISE_RES = [
   /allowedHosts\.includes|ALLOWLIST\.has|whitelist\.includes/i,
   /new URL\([^)]+\)\.hostname/,
   /parseInt\s*\(|parseFloat\s*\(|Number\s*\(|Boolean\s*\(/,
-  /\.trim\s*\(\s*\)|\.slice\s*\(|\.substring\s*\(/,
+  // Note: .trim() / .slice() / .substring() are NOT sanitisers for injection
+  // sinks (command, SQL, eval, XSS, path traversal, open redirect) and must
+  // never suppress tainted data reaching a sink.
   /validator\.|xss\(|DOMPurify\./,
   // Tagged-template SQL — Drizzle / Postgres.js / Prisma.sql / Kysely sql
   // — these auto-parameterise every interpolation. Treat as sanitiser when
@@ -570,6 +573,7 @@ class CrossFileTaintModule extends BaseModule {
     if (files.length === 0) {
       result.addCheck('cross-file-taint:no-files', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'No JS/TS source files to scan',
       });
       return;
@@ -578,10 +582,11 @@ class CrossFileTaintModule extends BaseModule {
     // Phase 1: build import graph and per-file analysis
     const fileData = new Map();  // absPath → { taintedExports, importedBindings, sinkHits }
     const importGraph = new Map(); // importer → Set<importee>
+    const parseIndex = config && config._parseIndex ? config._parseIndex : null;
 
     for (const abs of files) {
       if (pastAnalysis()) break;
-      const data = this._analyseFile(abs, projectRoot, this._runFiles);
+      const data = this._analyseFile(abs, projectRoot, this._runFiles, parseIndex);
       fileData.set(abs, data);
       importGraph.set(abs, data.importedFrom);
     }
@@ -638,6 +643,42 @@ class CrossFileTaintModule extends BaseModule {
           binding: triggerVar || '(tainted)',
           importeeRel: rel, // same file
           crossFile: false,
+        });
+      }
+
+      // Phase 2a-AST: merge AST CFG & inter-procedural helper findings that
+      // single-line matching cannot see (multi-line template/concat/+=, helper
+      // return summaries, nested destructuring). Deduplicated by (rel, line, sink)
+      // against Phase 2a hits above.
+      const CFG_SINK_MAP = {
+        'sql-query': 'sql-query',
+        'shell-exec': 'exec',
+        'code-eval': 'eval',
+        'path-traversal': 'file-read',
+        xss: 'dom-inject',
+        'open-redirect': 'redirect',
+      };
+      const lineHitKeys = new Set(data.sinkHits.map((h) => `${h.line}:${h.sink}`));
+      for (const cf of data.cfgFindings || []) {
+        const mappedSink = CFG_SINK_MAP[cf.sink] || cf.sink;
+        const rawLine = data.lines[cf.line - 1] || '';
+        if (SUPPRESS_TAINT_OK_RE.test(rawLine)) continue;
+        if (lineHitKeys.has(`${cf.line}:${mappedSink}`)) continue;
+        // For path-traversal, also avoid duplicating a line-level file-write or path-join hit
+        if (cf.sink === 'path-traversal' && (lineHitKeys.has(`${cf.line}:file-write`) || lineHitKeys.has(`${cf.line}:path-join`))) continue;
+        let severity = isTest ? 'warning' : 'error';
+        if (mappedSink === 'sql-query' && data.hasParameterisedOrm) {
+          severity = isTest ? 'info' : 'warning';
+        }
+        findings.push({
+          severity,
+          rel,
+          line: cf.line,
+          sink: mappedSink,
+          binding: cf.path && cf.path.length > 1 ? cf.path.join(' -> ') : cf.source,
+          importeeRel: rel,
+          crossFile: false,
+          astCfg: true,
         });
       }
 
@@ -781,6 +822,7 @@ class CrossFileTaintModule extends BaseModule {
       result.addCheck('cross-file-taint:not-checked', true, {
         severity: 'info',
         notChecked: true,
+        partial: true,
         message: `Taint analysis stopped at its time budget (${Math.round((config._moduleTimeoutMs * BUDGET_SHARE) / 1000)}s of the module's ${Math.round(config._moduleTimeoutMs / 1000)}s): ${notAnalysed} of ${files.length} file(s) not analysed and ${phase2Cut} analysed file(s) not traced across files. Findings below cover only the rest.`,
         notAnalysed,
         notTraced: phase2Cut,
@@ -816,7 +858,7 @@ class CrossFileTaintModule extends BaseModule {
   // Per-file analysis
   // ---------------------------------------------------------------------------
 
-  _analyseFile(abs, projectRoot, allFiles) {
+  _analyseFile(abs, projectRoot, allFiles, parseIndex = null) {
     const allFilesSet = allFiles instanceof Set ? allFiles : new Set(allFiles);
     const data = {
       localTaintedVars: new Set(),  // vars tainted in THIS file
@@ -824,6 +866,7 @@ class CrossFileTaintModule extends BaseModule {
       importedBindings: new Map(),  // importee absPath → Set<binding name>
       importedFrom: new Set(),      // which files this file imports
       sinkHits: [],                 // { line, rawLine, sink, contextLines }
+      cfgFindings: [],              // AST CFG / inter-procedural same-file findings
       hasParameterisedOrm: false,   // file imports drizzle / prisma / kysely / ...
       paramTaintFunctions: new Map(), // funcName → [{ paramIndex, paramName, sink, line, rawLine, contextLines }]
       lines: [],                    // raw source lines, kept for call-site correlation (phase 2c)
@@ -835,7 +878,10 @@ class CrossFileTaintModule extends BaseModule {
     } catch {
       return data;
     }
-    if (text.length > MAX_FILE_SIZE) return data;
+    const maxBytes = (this._scanLimits && typeof this._scanLimits.maxFileSize === 'number')
+      ? this._scanLimits.maxFileSize
+      : MAX_FILE_SIZE;
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) return data;
 
     // One-time scan for parameterised-ORM imports — when present, downgrade
     // any sql-query sink in this file from error to warning (Drizzle &c.
@@ -1011,7 +1057,9 @@ class CrossFileTaintModule extends BaseModule {
         const destruct = TAINT_DESTRUCT_RE.exec(sinkSafeLine);
         if (destruct && !this._isBoundQueryOutput(destruct[2])) {
           for (const part of destruct[1].split(',')) {
-            const t = part.trim().split(':')[0].trim(); // handle { id: userId }
+            const cleaned = part.trim().replace(/^\.{3}/, '');
+            const colonIdx = cleaned.indexOf(':');
+            const t = (colonIdx >= 0 ? cleaned.slice(colonIdx + 1) : cleaned).split('=')[0].trim(); // handle { id: userId = '0' }
             if (t && /^\w+$/.test(t)) markTainted(t, sinkSafeLine);
           }
         }
@@ -1116,6 +1164,14 @@ class CrossFileTaintModule extends BaseModule {
     data.localTaintedVars = tainted;
     data.lines = lines;
     data.paramTaintFunctions = this._analyseFunctionParamTaint(lines, masked, digestFns);
+    // Run AST CFG dataflow analysis only when the file references a request source
+    // (fast pre-filter avoids AST overhead on files with zero request inputs).
+    if (TAINT_SOURCE_RES.some((re) => re.test(text))) {
+      const cfg = analyzeJsTaint(text, abs, { parseIndex });
+      if (cfg.status === 'analyzed' && cfg.findings.length > 0) {
+        data.cfgFindings = cfg.findings;
+      }
+    }
     return data;
   }
 
@@ -1529,28 +1585,7 @@ class CrossFileTaintModule extends BaseModule {
   }
 
   _collectFiles(root) {
-    const out = [];
-    const walk = (dir) => {
-      let entries;
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const e of entries) {
-        if (EXCLUDE_DIRS.has(e.name)) continue;
-        if (e.name.startsWith('.') && e.name !== '.') continue;
-        const full = path.join(dir, e.name);
-        if (e.isDirectory()) {
-          walk(full);
-        } else if (e.isFile() && JS_EXTS.has(path.extname(e.name).toLowerCase())) {
-          out.push(full);
-        }
-      }
-    };
-    walk(root);
-    // Same size ceiling as BaseModule._collectFiles (one definition).
-    return this._sizeLimits(root).filter(out, root);
+    return super._collectFiles(root, Array.from(JS_EXTS), Array.from(EXCLUDE_DIRS));
   }
 
   _resolve(spec, fromDir, fileSet) {

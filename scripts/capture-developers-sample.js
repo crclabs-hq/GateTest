@@ -17,7 +17,7 @@ const { spawnSync } = require('child_process');
 const ROOT = path.join(__dirname, '..');
 const OUT = path.join(ROOT, 'website', 'app', 'data', 'developers-sample-run.json');
 // Assembled so this script itself never holds a complete credential-shaped literal.
-const FAKE_KEY = ['sk', 'live', '4eC39HqLyjWDarjtT1zdp7dc'].join('_');
+const FAKE_KEY = ['sk', 'live', '4eC39HqLyjWDarjtT1zdp7dc'].join('_'); // secrets-ok — synthetic demo key for /developers terminal capture
 
 function git(cwd, args) {
   return spawnSync('git', ['-c', 'user.email=sample@example.invalid', '-c', 'user.name=sample', ...args], { cwd, encoding: 'utf8' });

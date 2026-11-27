@@ -4,29 +4,46 @@ import { notFound } from "next/navigation";
 import { SITE_URL } from "@/app/lib/site-url";
 import {
   COUNTRIES,
+  COUNTRY_FACTS_REVIEWED,
   getAllCountrySlugs,
   getCountryBySlug,
-  type Country,
 } from "../countries";
-import PageHero from "../../components/site/PageHero";
-import Section from "../../components/site/Section";
+import { SceneBackdrop } from "../../components/visual/SceneBackdrop";
+import { Atmosphere } from "../../components/visual/Atmosphere";
+import "../../home.css";
+import "../../home-lower.css";
+import "../country.css"; import "../country-personal.css";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
-import { ScanCta, PaidOnly, SalesLine } from "@/app/components/ScanCta";
-import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
-import { QUICK_TIER_MODULES } from "@/app/lib/public-facts";
+import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { BuyLink } from "@/app/components/BuyLink";
+import { PaidPlans } from "../_parts/PaidPlans";
+import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { tierPrice } from "@/app/lib/format-price";
-import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
-import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { CLI_QUICK_COMMAND } from "@/app/lib/distribution";
 import { moduleLabel } from "@/app/lib/module-label";
+import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
+import { breadcrumbSchema, faqSchema, jsonLd } from "@/app/lib/seo/schema";
+import { proof, MEASURED_ON, ticked } from "@/app/components/home/home-data";
+import { HomeHeld } from "@/app/components/home/HomeHeld";
+import { HomeWhere } from "@/app/components/home/HomeWhere";
+import { Runs } from "@/app/preview/_components/Runs";
+import { countryFaq, countryMetadata } from "./seo";
+import { getProfile, formatDate } from "../profiles";
+import { Journey } from "../_parts/Journey";
+import { Stacks } from "../_parts/Stacks";
+import { BuiltWithYou } from "../_parts/BuiltWithYou";
+import { EnterpriseBand } from "../_parts/EnterpriseBand";
 
 interface PageParams {
   params: Promise<{ country: string }>;
 }
 
-// Total live module count — keep in sync with CLAUDE.md VERSION section.
-// tests/marketing-country-pages.test.js asserts this equals the measured
+// Total live module count, imported from the one definition. The test
+// tests/marketing-country-pages.test.js asserts it equals the measured
 // `gatetest --list` count, so it cannot quietly go stale.
 const MODULE_COUNT = TOTAL_MODULES;
+
+const MERJAX_URL = "https://merjax.com";
 
 export async function generateStaticParams(): Promise<{ country: string }[]> {
   return getAllCountrySlugs().map((country) => ({ country }));
@@ -38,103 +55,38 @@ export async function generateMetadata({ params }: PageParams): Promise<Metadata
   if (!data) {
     return { title: "Country not found — GateTest" };
   }
-  const title = `GateTest for ${data.name} — ${data.primaryRegulation} compliance`;
-  const description = truncate(
-    `${MODULE_COUNT} GateTest modules built for ${data.name} dev shops — catches the technical findings ${data.primaryRegulation} auditors look for.`,
-    160,
-  );
-  const canonical = `/for/${data.slug}`;
-  return withDefaultOgImage({
-    title,
-    description,
-    keywords: [
-      `${data.name.toLowerCase()} code scanner`,
-      `${data.primaryRegulation.toLowerCase()} scanner`,
-      `${data.name.toLowerCase()} security scanning`,
-      `${data.name.toLowerCase()} ci/cd gate`,
-    ],
-    alternates: { canonical },
-    openGraph: {
-      title,
-      description,
-      url: canonical,
-      siteName: "GateTest",
-      locale: data.ogLocale,
-      type: "website",
-    },
-    twitter: {
-      card: "summary_large_image",
-      title,
-      description,
-    },
-  });
+  return countryMetadata(data);
 }
 
-function truncate(s: string, max: number): string {
-  if (s.length <= max) return s;
-  return s.slice(0, max - 1).replace(/\s+\S*$/, "") + "…";
-}
-
-function moduleToSlug(name: string): string {
-  return name
-    .replace(/([a-z])([A-Z])/g, "$1-$2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2")
-    .toLowerCase()
-    .replace(/[^a-z0-9-]/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "");
-}
-
-// Hand-curated one-line descriptions for the topThreeModules cards.
-// Keeps the page server-renderable without re-importing the full modules
-// catalog. Source: website/app/components/howitworks/modules-data.ts.
-const MODULE_BLURBS: Record<string, string> = {
-  secrets:
-    "AWS keys, GitHub tokens, Stripe keys, passwords, private keys, DB strings — caught before commit.",
-  secretRotation:
-    "Long-lived credentials in git history, .env drift, placeholder values that match real shapes.",
-  logPii:
-    "Credentials, tokens, request bodies and sensitive identifiers logged in plaintext.",
-  dependencies:
-    "Supply-chain hygiene across npm, pip, Pipenv, Poetry, go.mod, Cargo, Bundler, Composer, Maven, Gradle.",
-  webHeaders:
-    "CSP / HSTS / XFO / CORS misconfig across Next.js, Netlify, Express, Fastify, nginx.",
-  tlsSecurity:
-    "rejectUnauthorized: false, verify=False, NODE_TLS_REJECT_UNAUTHORIZED=0 and other MITM-shipping shapes.",
-  cookieSecurity:
-    "httpOnly: false, weak session secrets, SESSION_COOKIE_* misconfigurations.",
-  envVars:
-    "Cross-references .env.example with process.env reads. Flags NEXT_PUBLIC_* / VITE_* client-bundled keys.",
-  ssrf:
-    "Taints req.* sources to fetch/axios/http.request sinks and flags hardcoded cloud-metadata endpoints.",
-  prSize:
-    "Per-PR file + line cap so no change lands unreviewably large — the reviewable-change evidence change-management audits ask for.",
-  errorSwallow:
-    "Empty catch blocks, .catch(() => {}) on Promise chains, Node-callback handlers that ignore err.",
-  kubernetes:
-    "Privileged containers, hostNetwork, runAsUser: 0, docker.sock mounts, dangerous capabilities.",
-  ciSecurity:
-    "Unpinned GitHub Actions, pwn-request shapes, shell injection via ${{ github.event.* }}, missing permissions.",
-};
-
-function getModuleBlurb(name: string): string {
-  return (
-    MODULE_BLURBS[name] ??
-    `${name} module — runs as part of the GateTest scan suite.`
-  );
-}
-
-const TAG_COLORS: Record<string, string> = {
-  Security: "text-danger bg-danger/10 border-danger/20",
-  Quality: "text-accent bg-accent/10 border-accent/20",
-  Reliability: "text-warning bg-warning/10 border-warning/20",
-};
+/**
+ * What the gate catches. Each line is the module's own description in
+ * website/app/components/howitworks/modules-data.ts (the one definition);
+ * each link is a route that exists.
+ */
+const CAPABILITIES = [
+  { title: "Secrets", line: "AWS keys, GitHub tokens, Stripe keys, passwords, private keys and database strings, caught before they are committed.", href: "/modules/secrets", tag: "secrets" },
+  { title: "Supply chain", line: "A live advisory lookup for every pinned dependency in your lockfiles, malicious-package reports included.", href: "/modules/cve-feed", tag: "cveFeed" },
+  { title: "Injection and taint", line: "User input followed to dangerous sinks, across files and module boundaries.", href: "/modules/cross-file-taint", tag: "crossFileTaint" },
+  { title: "Accessibility", line: "A WCAG 2.2 automated audit: missing alt text, ARIA labels, keyboard traps and heading hierarchy.", href: "/modules/accessibility", tag: "accessibility" },
+  { title: "Performance", line: "Dependency count, bundle size and image optimisation checks.", usLine: "Dependency count, bundle size and image optimization checks.", href: "/modules/performance", tag: "performance" },
+  { title: "AI-written code", line: "Unfinished work dressed as done: empty bodies, fake-success functions, filler copy and generated-UI tells.", href: "/no-slop", tag: "noSlop" },
+];
 
 
 export default async function CountryPage({ params }: PageParams) {
   const { country } = await params;
   const data = getCountryBySlug(country);
-  if (!data) notFound();
+  const profile = getProfile(country);
+  if (!data || !profile) notFound();
+
+  const faq = countryFaq(data);
+  const org = data.ogLocale === "en_US" || data.ogLocale === "en_CA" ? "organization" : "organisation";
+  const us = org === "organization";
+  const s = proof.scan;
+  const measuredOn = formatDate(MEASURED_ON, profile.dateLocale);
+  const tableRows = data.complianceBullets.slice(0, 3);
+  // off-by-default: 2026-11-19 launch badges are a public claim that is true only after a launch happens (class d); docs/ops/FEATURE-SWITCHES.md
+  const showLaunchBadges = process.env.NEXT_PUBLIC_LAUNCH_HN === "1";
 
   const softwareJsonLd = {
     "@context": "https://schema.org",
@@ -142,230 +94,194 @@ export default async function CountryPage({ params }: PageParams) {
     name: `GateTest for ${data.name}`,
     applicationCategory: "DeveloperApplication",
     operatingSystem: "Cross-platform",
-    description: `${MODULE_COUNT} GateTest modules tuned for ${data.name} compliance with ${data.primaryRegulation}.`,
+    description: data.metaDescription,
     offers: offersWhenOpen({
       "@type": "Offer",
       price: schemaPrice("quick"),
       priceCurrency: "USD",
       url: `${SITE_URL}/scan`,
     }),
-    publisher: {
-      "@type": "Organization",
-      name: "GateTest",
-      url: SITE_URL,
-    },
+    publisher: { "@type": "Organization", name: "GateTest", url: SITE_URL },
   };
 
-  const breadcrumbJsonLd = {
-    "@context": "https://schema.org",
-    "@type": "BreadcrumbList",
-    itemListElement: [
-      { "@type": "ListItem", position: 1, name: "GateTest", item: SITE_URL },
-      { "@type": "ListItem", position: 2, name: "For", item: `${SITE_URL}/for` },
-      { "@type": "ListItem", position: 3, name: "Countries", item: `${SITE_URL}/for` },
-      {
-        "@type": "ListItem",
-        position: 4,
-        name: data.name,
-        item: `${SITE_URL}/for/${data.slug}`,
-      },
-    ],
-  };
-
-  // off-by-default: 2026-11-19 launch badges are a public claim that is true only after a launch happens (class d); docs/ops/FEATURE-SWITCHES.md
-  const showLaunchBadges = process.env.NEXT_PUBLIC_LAUNCH_HN === "1";
+  const breadcrumbJsonLd = breadcrumbSchema([
+    { name: "GateTest", path: "/" },
+    { name: "By country and stack", path: "/for" },
+    { name: data.name },
+  ]);
 
   return (
-    <main>
-      <NonceScript
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(softwareJsonLd) }}
-      />
-      <NonceScript
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbJsonLd) }}
-      />
+    <main className="hm fc">
+      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(softwareJsonLd) }} /* gluecron:allow-static-scan — ld+json built from this page's constant data; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */ />
+      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(breadcrumbJsonLd) }} /* gluecron:allow-static-scan — ld+json built from this page's constant data; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */ />
+      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(faqSchema(faq)) }} /* gluecron:allow-static-scan — ld+json built from this page's constant data; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */ />
 
-      <div className="section-alt relative z-10 -mb-8">
-        <nav aria-label="Breadcrumb" className="mx-auto max-w-7xl px-6 pt-6 flex flex-wrap items-center gap-2 text-sm text-muted">
-          <Link href="/" className="hover:text-foreground transition-colors">GateTest</Link>
-          <span aria-hidden="true">/</span>
-          <Link href="/for" className="hover:text-foreground transition-colors">For</Link>
-          <span aria-hidden="true">/</span>
-          <Link href="/for" className="hover:text-foreground transition-colors">Countries</Link>
-          <span aria-hidden="true">/</span>
-          <span className="text-foreground-secondary">{data.name}</span>
-        </nav>
-      </div>
-
-      <PageHero
-        eyebrow={
-          <>
-            <span className="font-mono">{data.flag}</span>{" "}
-            <span>Country-specific compliance</span>
-          </>
-        }
-        title={
-          <>
-            GateTest for <span className="gradient-text">{data.name}</span>
-          </>
-        }
-        lede={data.whyGateTestFits}
-        actions={
-          <>
-            <ScanCta href="/scan" className="btn-cta px-6 py-3 text-sm" label="Run a scan" />
-            <Link href="/modules" className="btn-secondary px-6 py-3 text-sm">
-              See compliance modules
-            </Link>
-          </>
-        }
-      />
-
-      {/* Top 3 modules */}
-      <Section
-        alt
-        title={<>The 3 modules most relevant in {data.name}</>}
-        lede={<>A Full scan runs every one of the {MODULE_COUNT} modules that applies to your repository — these three are the highest-signal for {data.primaryRegulation}.</>}
-      >
-        <div className="grid sm:grid-cols-3 gap-4">
-          {data.topThreeModules.map((mod) => (
-            <Link key={mod} href={`/modules/${moduleToSlug(mod)}`} className="card block p-5">
-              <div className="flex items-start justify-between gap-2 mb-3">
-                <code className="text-accent text-xs font-mono">{mod}</code>
-                <span className={`text-xs font-medium px-2 py-0.5 rounded-full border shrink-0 ${TAG_COLORS.Security}`}>
-                  Security
-                </span>
-              </div>
-              <p className="text-foreground-secondary text-xs leading-relaxed">
-                {getModuleBlurb(mod)}
-              </p>
-            </Link>
-          ))}
-        </div>
-      </Section>
-
-      {/* Compliance lens */}
-      <Section
-        title={<>{data.primaryRegulation} — what GateTest catches</>}
-        lede={
-          <>
-            Each bullet ties a real GateTest module to a specific clause in the {data.name} compliance landscape.{" "}
-            {data.regulationInternalSlug ? (
-              <Link href={`/regulation/${data.regulationInternalSlug}`} className="text-accent hover:text-accent-hover">
-                Deep-dive on the regulation &rarr;
-              </Link>
-            ) : (
-              <a href={data.regulationLink} rel="noopener noreferrer nofollow" target="_blank" className="text-accent hover:text-accent-hover">
-                Official source &rarr;
-              </a>
-            )}
-          </>
-        }
-      >
-        <div className="space-y-3">
-          {data.complianceBullets.map((b) => (
-            <div key={b.clause} className="card p-5">
-              <div className="flex flex-col sm:flex-row items-start gap-3">
-                <code className="text-accent text-xs font-mono shrink-0 mt-0.5">
-                  {moduleLabel(b.module)}
-                </code>
-                <div>
-                  <div className="text-foreground font-semibold text-sm mb-2 leading-snug">
-                    {b.clause}
-                  </div>
-                  <p className="text-foreground-secondary text-xs leading-relaxed">{b.explanation}</p>
-                </div>
+      <section className="fc-prod">
+        <SceneBackdrop scene="country" priority side="veil" />
+        <div className="hm-in">
+          <nav aria-label="Breadcrumb">
+            <ol className="fc-crumbs">
+              <li><Link href="/">GateTest</Link></li>
+              <li><Link href="/for">By country and stack</Link></li>
+              <li aria-current="page">{data.name}</li>
+            </ol>
+          </nav>
+          <div className="fc-prod-grid">
+            <div className="fc-prod-copy">
+              <p className="fc-eyebrow">{profile.eyebrow}</p>
+              <h1 className="fc-h1">{profile.headline}</h1>
+              <p className="fc-lede">{profile.lede}</p>
+              <p className="fc-sub">{MODULE_COUNT} modules, one verdict, and a plain list of anything the scan could not check.</p>
+              <div className="fc-acts">
+                <ScanCta href="/scan" className="btn-cta hm-btn" label="Scan your repository free" />
+                <a href="#held" className="btn-secondary hm-btn">See a real report</a>
               </div>
             </div>
-          ))}
+            <div className="hm-plate fc-live">
+              <p className="fc-live-h">A real scan: OWASP NodeGoat, {s.checks} checks</p>
+              <dl className="hm-tally">
+                <div data-finding><dt>Blocking</dt><dd className="hm-hot">{s.blocking}</dd></div>
+                <div><dt>Passed</dt><dd>{s.passed}</dd></div>
+                <div><dt>Found</dt><dd>{s.found}</dd></div>
+                <div><dt>Not checked</dt><dd>{s.notChecked}</dd></div>
+              </dl>
+              <ul className="fc-live-list" aria-label="Three of the blocking findings">
+                {proof.findings.slice(0, 3).map((f) => (
+                  <li key={`${f.ruleId}:${f.file}:${f.line}`} data-finding>
+                    <i className="hm-found-mark" aria-hidden="true" />
+                    <span>
+                      <b>{ticked(f.title)}</b>
+                      <code>{f.file}:{f.line}</code>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <p className="fc-live-note">Measured {measuredOn} with GateTest {proof.engineVersion}.</p>
+            </div>
+          </div>
         </div>
+      </section>
 
-        {/* Honest limitations */}
-        <div className="mt-12 rounded-xl border border-warning/25 bg-warning/5 p-6">
-          <h3 className="text-sm uppercase tracking-wider text-warning font-semibold mb-3">
-            Honest limitations
-          </h3>
-          <p className="text-foreground-secondary leading-relaxed text-sm mb-3">
-            GateTest is a code-quality + security scanner — not a compliance auditor, and it offers no SOC 2 compliance scan and no penetration testing. It reports code-level findings; any SOC 2, HIPAA or ISO audit needs a qualified human assessor.
-          </p>
-          <ul className="space-y-2 text-foreground-secondary text-sm leading-relaxed">
-            {data.countryCaveats.map((c) => (
-              <li key={c} className="flex gap-2">
-                <span className="text-warning shrink-0" aria-hidden="true">&middot;</span>
-                <span>{c}</span>
+      <Journey org={org} />
+      <HomeHeld />
+      <Stacks modules={profile.stackModules} note={profile.stackNote} />
+
+      <section className="atm-host fc-sec" aria-labelledby="fc-catch">
+        <Atmosphere variant="grid" />
+        <div className="hm-in">
+          <h2 id="fc-catch" className="fc-h2 font-display">What it catches</h2>
+          <p className="fc-intro">Each check names the file, the line and the rule. Open one to see what it looks for.</p>
+          <ul className="fc-caps hm-plate">
+            {CAPABILITIES.map((c) => (
+              <li key={c.tag}>
+                <Link href={c.href}>
+                  <h3>{c.title}</h3>
+                  <p>{us && "usLine" in c ? c.usLine : c.line}</p>
+                  <code className="fc-mod">{moduleLabel(c.tag)}</code>
+                </Link>
               </li>
             ))}
           </ul>
         </div>
-      </Section>
+      </section>
 
-      {/* Use cases */}
-      <Section alt title={<>Who this is for in {data.name}</>}>
-        <div className="space-y-3">
-          {data.useCases.map((uc) => (
-            <div key={uc} className="card p-4 flex items-start gap-3">
-              <span className="text-accent shrink-0 mt-0.5" aria-hidden="true">&rarr;</span>
-              <span className="text-foreground-secondary text-sm leading-relaxed">{uc}</span>
+
+      <BuiltWithYou teamLine={profile.teamLine} zoneNote={profile.zoneNote} />
+
+      <HomeWhere>
+        <Runs />
+      </HomeWhere>
+      <div className="hm-in"><p className="hm-note">Using Merjax? Run the CLI in your repository&apos;s CI workflow today; the one-click connect is not open yet (<a href="/connect/merjax">status</a>). Host: <a href={MERJAX_URL} rel="noopener noreferrer">merjax.com</a>.</p></div>
+
+      <section className="atm-host fc-sec fc-obl" aria-labelledby="fc-built">
+        <Atmosphere variant="contour" />
+        <div className="hm-in">
+          <details className="fc-built hm-plate">
+            <summary id="fc-built">Your obligations, mapped<span className="fc-built-reg">{data.primaryRegulation}</span></summary>
+            <div className="fc-built-body">
+              <p>{data.whyGateTestFits}</p>
+              {profile.regulationPages.length > 0 && (
+                <p>Read more: {profile.regulationPages.map((r, i) => (<span key={r.slug}>{i > 0 ? ", " : ""}<Link href={`/regulation/${r.slug}`}>{r.label}</Link></span>))}.</p>
+              )}
+              <div className="fc-tablewrap">
+                <table className="fc-table">
+                  <caption className="sr-only">GateTest checks mapped to {data.name} rules</caption>
+                  <thead>
+                    <tr><th scope="col">Rule</th><th scope="col">GateTest check</th><th scope="col">Source</th></tr>
+                  </thead>
+                  <tbody>
+                    {tableRows.map((b) => (
+                      <tr key={b.clause}>
+                        <th scope="row">{b.clause}</th>
+                        <td><code className="fc-mod">{moduleLabel(b.module)}</code> {b.explanation}</td>
+                        <td><a href={b.source} rel="noopener noreferrer" target="_blank">Read<span className="sr-only"> the source for {b.clause} (opens in a new tab)</span></a></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <ul className="fc-notes-list">
+                <li>GateTest is a code-quality and security scanner, not a compliance auditor, and it offers no SOC 2 compliance scan and no penetration testing. Any audit needs a qualified human assessor.</li>
+                {data.countryCaveats.map((c) => (<li key={c}>{c}</li>))}
+              </ul>
+              <ul className="fc-sources">
+                {data.sources.map((src) => (
+                  <li key={src.url}>
+                    <a href={src.url} rel="noopener noreferrer" target="_blank">{src.label}<span className="sr-only"> (opens in a new tab)</span></a>
+                  </li>
+                ))}
+              </ul>
+              <p className="fc-checked">Sources last checked <time dateTime={COUNTRY_FACTS_REVIEWED}>{COUNTRY_FACTS_REVIEWED}</time>. Law changes: check the source before you rely on a clause.</p>
             </div>
-          ))}
+          </details>
         </div>
-      </Section>
+      </section>
 
-      {/* Pricing strip */}
-      <Section title="Pricing" lede={<PaidOnly>{`Starting at ${tierPrice("quick")} USD — one-time, charged via Stripe at checkout.`}</PaidOnly>}>
-        <SalesLine className="mb-4" />
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          {[
-            { tier: "Quick", price: tierPrice("quick"), modules: `${QUICK_TIER_MODULES} modules` },
-            { tier: "Full", price: tierPrice("full"), modules: `${HOSTED_FULL_SCAN_MODULES} of ${MODULE_COUNT} modules — scan only` },
-            { tier: "Scan + Fix", price: tierPrice("scan_fix"), modules: "+ AI auto-fix PR + pair review" },
-            { tier: "Forensic", price: tierPrice("nuclear"), modules: "+ per-finding diagnosis + CISO report" },
-          ].map((p) => (
-            <div key={p.tier} className="card p-5">
-              <div className="text-xs uppercase tracking-wider text-muted mb-2">{p.tier}</div>
-              <div className="font-display text-2xl font-bold text-foreground mb-1">{p.price}</div>
-              <div className="text-xs text-foreground-secondary">{p.modules}</div>
-            </div>
-          ))}
-        </div>
-
-        {/* Trust strip */}
-        <div className="mt-12 flex flex-wrap items-center justify-center gap-3 sm:gap-6 text-xs text-muted">
-          <span className="px-3 py-1.5 rounded-full border border-border">
-            CLI is MIT-licensed
-          </span>
-          <span className="px-3 py-1.5 rounded-full border border-border">
-            GitHub Action on the GitHub Marketplace
-          </span>
-          {showLaunchBadges && (
-            <span className="px-3 py-1.5 rounded-full border border-warning/30 text-warning">
-              As featured on Hacker News &amp; Product Hunt
-            </span>
-          )}
-        </div>
-
-        {/* CTA footer */}
-        <div className="mt-12 rounded-2xl border border-accent/20 bg-accent/5 p-8 sm:p-10 text-center">
-          <h2 className="font-display text-3xl font-bold text-foreground mb-4">
-            Try it on your own repo
-          </h2>
-          <p className="text-foreground-secondary mb-8 max-w-xl mx-auto">
-            <PaidOnly closed={<>Free preview scan, no signup.</>}>$29 Quick scan, no signup. One-time charge per scan — per-scan tiers need no subscription (Continuous, $49/mo, is optional if you want every push scanned).</PaidOnly>
-          </p>
-          <ScanCta href="/scan" className="btn-cta px-8 py-4" label={`Run a ${data.name} scan`} from={false} />
-        </div>
-
-        <p className="mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-sm text-muted">
-          <span>Also for:</span>
-          {COUNTRIES.filter((c) => c.slug !== data.slug)
-            .slice(0, 4)
-            .map((c: Country) => (
-              <Link key={c.slug} href={`/for/${c.slug}`} className="hover:text-accent transition-colors">
-                {c.name}
-              </Link>
+      <section className="atm-host fc-sec" aria-labelledby="fc-faq">
+        <Atmosphere variant="glow" />
+        <div className="hm-in">
+          <h2 id="fc-faq" className="fc-h2 font-display">Questions from {data.name} teams</h2>
+          <div className="fc-faq hm-plate">
+            {faq.map((f) => (
+              <details key={f.q}>
+                <summary>{f.q}</summary>
+                <p>{f.a}</p>
+              </details>
             ))}
-        </p>
-      </Section>
+          </div>
+        </div>
+      </section>
+
+      <PaidPlans team={`${data.name} team`} />
+
+      <EnterpriseBand line={profile.enterpriseLine} />
+
+      <section className="fc-close" aria-labelledby="fc-close">
+        <div className="hm-in">
+          <div className="hm-plate fc-close-plate">
+            <h2 id="fc-close" className="fc-h2 font-display">Put the gate in front of your next pull request</h2>
+            <p>
+              <PaidOnly closed={<>Free preview scan, no signup.</>}>{tierPrice("quick")} Quick scan, no signup. One-time charge per scan; per-scan tiers need no subscription.</PaidOnly>
+            </p>
+            <div className="fc-acts">
+              <ScanCta href="/scan" className="btn-cta hm-btn" label={`Run a ${data.name} scan`} from={false} />
+              <BuyLink tier="full" label="Buy a Full Scan" className="btn-secondary hm-btn" />
+              <Link href="/modules" className="btn-secondary hm-btn">See all {MODULE_COUNT} modules</Link>
+            </div>
+          </div>
+          {showLaunchBadges && (
+            <ul className="fc-badges"><li>As featured on Hacker News &amp; Product Hunt</li></ul>
+          )}
+          <aside aria-label="Other countries">
+            <ul className="fc-links">
+              <li>Also for:</li>
+              {COUNTRIES.filter((c) => c.slug !== data.slug).map((c) => (
+                <li key={c.slug}><Link href={`/for/${c.slug}`}>{c.name}</Link></li>
+              ))}
+            </ul>
+          </aside>
+        </div>
+      </section>
     </main>
   );
 }

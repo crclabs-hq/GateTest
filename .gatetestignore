@@ -101,3 +101,8 @@ dataIntegrity:pii@website/app/components/SaveScan.tsx
 # Both entries are removed when PR 10028 lands (measured 2026-11-23: until then the cwe-catalog line is removable on its own and the glossary line stays needed).
 noSlop:banned-line@website/app/find/cwe-catalog.ts
 noSlop:banned-line@website/app/glossary/glossary-catalog.ts
+
+# Intentionally vulnerable WordPress plugin fixture for the 10-minute CISO live demo
+# (demos/sovereign-100k/run-demo.js). Scoped solely to the php module on this one
+# deliberately vulnerable fixture; safe-plugin.php and every other PHP file stay enforced.
+php@demos/sovereign-100k/wordpress/acme-plugin.php
