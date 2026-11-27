@@ -24,9 +24,14 @@ const { analyzeSsrfAst } = require('./ast-ssrf');
 const { analyzeJsTlsBypasses } = require('./ast-tls-bypass');
 const { findAstReconstructedSecrets } = require('./ast-secrets');
 const { analyzeJsCookieSecurity } = require('./ast-cookie-security');
+const { analyzePhpWordPress } = require('./ast-php');
+const { analyzePythonSecurity } = require('./ast-python');
 
 const PKG_VERSION = require('../../package.json').version;
 const JS_TS_RE = /\.(?:[cm]?[jt]sx?)$/i;
+const PHP_RE = /\.php$/i;
+const PYTHON_RE = /\.pyw?$/i;
+const JS_TS_LANGS = new Set(['javascript', 'typescript', 'javascriptreact', 'typescriptreact']);
 
 const LSP_SEVERITY = Object.freeze({
   error: 1,
@@ -74,15 +79,31 @@ const LSP_SECRET_PATTERNS = Object.freeze([
 
 /**
  * Run GateTest's in-process AST/CFG security provers on a single open document.
- * Strictly offline, zero external processes, zero network egress.
+ * Supports JS/TS, PHP/WordPress, and Python with zero external processes or network egress.
  * @param {string} uri Document URI or path
  * @param {string} text UTF-8 document contents
- * @param {ParseIndex} [parseIndex]
+ * @param {string|ParseIndex|object} [languageIdOrIndex]
+ * @param {ParseIndex} [parseIndexArg]
  * @returns {Array<object>} LSP Diagnostic[]
  */
-function analyzeDocument(uri, text, parseIndex = new ParseIndex()) {
+function analyzeDocument(uri, text, languageIdOrIndex, parseIndexArg) {
+  let languageId = '';
+  let parseIndex = parseIndexArg;
+  if (typeof languageIdOrIndex === 'string') {
+    languageId = languageIdOrIndex.toLowerCase();
+  } else if (languageIdOrIndex && typeof languageIdOrIndex.parse === 'function') {
+    parseIndex = languageIdOrIndex;
+  } else if (languageIdOrIndex && typeof languageIdOrIndex === 'object') {
+    languageId = String(languageIdOrIndex.languageId || '').toLowerCase();
+    if (!parseIndex && languageIdOrIndex.parseIndex) parseIndex = languageIdOrIndex.parseIndex;
+  }
+  if (!parseIndex) parseIndex = new ParseIndex();
+
   const filePath = uriToFilePath(uri);
-  if (!JS_TS_RE.test(filePath)) return [];
+  const isPhp = languageId === 'php' || PHP_RE.test(filePath);
+  const isPython = languageId === 'python' || PYTHON_RE.test(filePath);
+  const isJsTs = JS_TS_LANGS.has(languageId) || JS_TS_RE.test(filePath);
+  if (!isPhp && !isPython && !isJsTs) return [];
 
   const diagnostics = [];
   const seen = new Set();
@@ -92,6 +113,44 @@ function analyzeDocument(uri, text, parseIndex = new ParseIndex()) {
     seen.add(key);
     diagnostics.push(toDiagnostic(d));
   };
+
+  if (isPhp) {
+    try {
+      const phpRes = analyzePhpWordPress(text, filePath);
+      for (const hit of (phpRes && phpRes.findings) || []) {
+        push({
+          line: hit.line || 1,
+          severity: hit.severity || 'error',
+          code: hit.rule || 'wp-php:security',
+          message: hit.message,
+          suggestion: hit.suggestion || null,
+          proofKind: 'ast-php',
+        });
+      }
+    } catch (err) {
+      void err;
+    }
+    return diagnostics;
+  }
+
+  if (isPython) {
+    try {
+      const pyRes = analyzePythonSecurity(text, filePath);
+      for (const hit of (pyRes && pyRes.findings) || []) {
+        push({
+          line: hit.line || 1,
+          severity: hit.severity || 'error',
+          code: hit.rule || 'python:security',
+          message: hit.message,
+          suggestion: hit.suggestion || null,
+          proofKind: 'ast-python',
+        });
+      }
+    } catch (err) {
+      void err;
+    }
+    return diagnostics;
+  }
 
   // 1. CFG Dataflow Taint (SQLi, Command Injection, XSS, Path Traversal)
   try {
@@ -202,6 +261,7 @@ class GateTestLspSession {
     this.send = send;
     this.parseIndex = new ParseIndex();
     this.documents = new Map();
+    this.languages = new Map();
     this.diagnosticsByUri = new Map();
     this.shutdownRequested = false;
   }
@@ -234,7 +294,8 @@ class GateTestLspSession {
       const doc = msg.params && msg.params.textDocument;
       if (doc && doc.uri && typeof doc.text === 'string') {
         this.documents.set(doc.uri, doc.text);
-        this._publish(doc.uri, doc.text);
+        if (doc.languageId) this.languages.set(doc.uri, doc.languageId);
+        this._publish(doc.uri, doc.text, doc.languageId || '');
       }
       return;
     }
@@ -246,7 +307,7 @@ class GateTestLspSession {
         const latest = changes[changes.length - 1];
         if (typeof latest.text === 'string') {
           this.documents.set(doc.uri, latest.text);
-          this._publish(doc.uri, latest.text);
+          this._publish(doc.uri, latest.text, this.languages.get(doc.uri) || '');
         }
       }
       return;
@@ -256,6 +317,7 @@ class GateTestLspSession {
       const doc = msg.params && msg.params.textDocument;
       if (doc && doc.uri) {
         this.documents.delete(doc.uri);
+        this.languages.delete(doc.uri);
         this.diagnosticsByUri.delete(doc.uri);
         this.send({
           jsonrpc: '2.0',
@@ -294,8 +356,8 @@ class GateTestLspSession {
     }
   }
 
-  _publish(uri, text) {
-    const diagnostics = analyzeDocument(uri, text, this.parseIndex);
+  _publish(uri, text, languageId = '') {
+    const diagnostics = analyzeDocument(uri, text, languageId, this.parseIndex);
     this.diagnosticsByUri.set(uri, diagnostics);
     this.send({
       jsonrpc: '2.0',
