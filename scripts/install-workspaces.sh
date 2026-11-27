@@ -44,7 +44,7 @@ npm_with_retry() {
   if [ "$mode" = "ci" ]; then
     cmd="npm ci"
   else
-    cmd="npm install --no-audit --no-fund"
+    cmd="npm install --no-audit --no-fund --no-package-lock"
   fi
 
   while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do

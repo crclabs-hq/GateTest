@@ -121,7 +121,7 @@ When in doubt, ask Craig: asking costs 30 seconds, acting wrong costs days. **Pr
 
 Every autonomous engineering run across GateTest and the estate operates **solely on the advanced Antigravity (`agy`) Gemini 4 Neon subscription setup** (`gemini-4-neon-high` primary / `gemini-4-neon-medium` fast tier), with **zero static third-party cloud LLM API keys during pre-revenue build-out** (customer BYOK paths in CLI/MCP remain configurable per `## VERSION`). See `AGENTS.md` for the concise cross-agent checklist.
 
-### 1. Long-Horizon Autonomous Multi-Wave `/goal` Runs & Aggressive Parallelism
+### Long-Horizon Autonomous Multi-Wave `/goal` Runs & Aggressive Parallelism
 
 1. **Plan multi-wave dependency DAGs up front (4 to 8 waves):** Rank waves strictly by enterprise impact (security/isolation → uptime/rollback/DR → core sovereign customer wedge → automated detectors/ratchets → UX craft). Never run stop-start micro-turns when safe, high-impact engineering remains queued.
 2. **No fixed cap on parallel subagents (Craig 2026-10-27):** *"we shouldnt have a two agent limit ive said many times if we need more agents then lets run them rather than starving production"*. Spawn parallel zero-overlap subagents in isolated git worktrees whenever independent slices exist, carrying every slice end to end (design → code → real verification → PR → CI green → auto-merge → worktree pruned).
@@ -130,13 +130,13 @@ Every autonomous engineering run across GateTest and the estate operates **solel
 5. **Claim before you change (Craig 2026-10-01):** Before editing shared files, acquire a work claim via `scripts/work-claims.js` per `docs/ops/WORK-CLAIMS.md` (`acquired` → go; `held` → yield; `not_checked` → note it and open a draft PR listing your files). Release leases on merge.
 6. **Zero waiting PRs mandate:** Process every ready-to-merge or waiting PR decisively — merge clean/green PRs, root-cause fix CI/GateTest blockers and arm auto-merge, or close superseded/stale PRs citing exact proof on `main` (respecting explicit owner holds and Boss Rule gates).
 
-### 2. Zero-Spend CI Hyper-Efficiency & Cohesive PR Sizing
+### Zero-Spend CI Hyper-Efficiency & Cohesive PR Sizing
 
 7. **Cohesive vertical-slice PRs (`150–600` LOC):** Scope each PR to one cohesive subsystem. Keep lockfile, schema, and shared-hub edits in dedicated PRs so affected-test selection stays `<25%`, and coalesce agent pushes to **1 verified push per slice**.
-8. **Merjax merge-gate hyper-efficiency:** Keep `CI — merge gate` pure (`reuse-results: true`), opted into `speculative: true` (CI starts on branch push before PR open), and free of any top-level `concurrency:` group so Merjax Parallel Prefix Speculation and Stacked Batches stay unlocked (`merge_train_batch_max = 6–8`). Keep the workspace-local `.cache/npm` cache and the dedicated fail-fast static gate (`tsc`, `lint`, `modules-load`, `secrets`) ahead of Chromium and heavy test/PostgreSQL lanes inside one single-seat job (`scripts/ci/run-lanes.js`).
+8. **Merjax merge-gate hyper-efficiency:** Keep `CI — merge gate` pure (`reuse-results: true`), opted into `speculative: true` (CI starts on branch push before PR open), and free of any top-level `concurrency:` group so Merjax Parallel Prefix Speculation and Stacked Batches stay unlocked (`merge_train_batch_max = 6–8`). Keep the workspace-local `.gatetest/npm-cache` cache and the dedicated fail-fast static gate (`tsc`, `lint`, `modules-load`, `secrets`, `sovereign-oracles`) ahead of Chromium and heavy test/PostgreSQL lanes inside one single-seat job (`scripts/ci/run-lanes.js`).
 9. **A red merge is the most expensive event in this repo:** Production pull-deploys Merjax `main` within minutes. Every PR lands through the merge contract with green `CI — merge gate`, zero `continue-on-error: true`, and zero shell `|| true` swallows.
 
-### 3. Hosted Platform Spend Guard (Meter 3 — gatetest.io runtime)
+### Hosted Platform Spend Guard (Meter 3 — gatetest.io runtime)
 
 10. **Every hosted server-key call site is metered and capped:** Per-request budgets exist in `/api/scan/fix`; automatic callers (`/api/heal/sentry-webhook`, `/api/watches/tick`, chat) sit under one daily ceiling from `GATETEST_DAILY_API_BUDGET_USD`, enforced from the usage ledger (`website/app/lib/server-spend-guard.js`) **only when that variable is set**: unset or empty means NO ceiling (open decision `decision-daily-ai-ceiling`, proposed $10/day). Set to a positive number, the guard reports **not checked** at the ceiling (or when the ledger is unreadable) instead of silently spending; a non-positive value (`0` included) fails closed. BYOK requests are never counted. Default to the cheapest tier (`CHEAP_MODEL`) that passes the control pair on server-key paths.
 

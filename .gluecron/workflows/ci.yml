@@ -171,14 +171,15 @@ jobs:
           echo "NPM_CACHE_HASH=$HASH" >> "$GITHUB_ENV"
           echo "npm cache key: npm-cache-linux-$HASH"
 
-      # Restore workspace-local npm cache (.cache/npm — ignored in .gitignore
-      # and excluded by src/core/walk-excludes.js so scanners never walk it).
-      # Prefix restore-keys keep hits warm across lockfile updates while npm ci
-      # verifies every tarball integrity hash against package-lock.json.
+      # Restore workspace-local npm cache (.gatetest/npm-cache — ignored in
+      # .gitignore and excluded by src/core/walk-excludes.js so scanners never
+      # walk it). Prefix restore-keys keep hits warm across lockfile updates
+      # while npm ci verifies every tarball integrity hash against
+      # package-lock.json.
       - name: Workspace npm cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: .cache/npm
+          path: .gatetest/npm-cache
           key: npm-cache-linux-${{ env.NPM_CACHE_HASH }}
           restore-keys: |
             npm-cache-linux-
@@ -188,23 +189,25 @@ jobs:
       # the workspace-local npm cache above (scoped to this step only).
       - name: Install all workspaces
         run: >-
-          NPM_CONFIG_CACHE="$PWD/.cache/npm"
+          NPM_CONFIG_CACHE="$PWD/.gatetest/npm-cache"
           NPM_CONFIG_PREFER_OFFLINE=true
           NPM_CONFIG_AUDIT=false
           NPM_CONFIG_FUND=false
           bash scripts/install-workspaces.sh
 
-      # FAST-FAIL STATIC GATE (~20-25 s across 4 concurrent lanes). Runs right
+      # FAST-FAIL STATIC GATE (~20-35 s across 4 concurrent lanes). Runs right
       # after install and BEFORE Chromium setup and the 10-minute test/PG lanes
-      # so a TypeScript, ESLint, module-load, or committed-secret failure aborts
-      # in under 30 seconds instead of burning a full runner seat.
-      - name: Fast-fail static gate as concurrent lanes (tsc, lint, modules-load, secrets)
+      # so a TypeScript, ESLint, module-load, committed-secret, or sovereign
+      # guardrail failure aborts in under 35 seconds instead of burning a full
+      # runner seat.
+      - name: Fast-fail static gate as concurrent lanes (tsc, lint, modules-load, secrets, sovereign-oracles)
         run: |
           node scripts/ci/run-lanes.js --timeout-ms 300000 --max-parallel 4 \
             --lane 'tsc=cd website && npx tsc --noEmit -p .' \
             --lane 'lint=npm run lint' \
             --lane 'modules-load=bash scripts/ci/check-modules-load.sh' \
-            --lane 'secrets=bash scripts/ci/check-key-shapes.sh'
+            --lane 'secrets=bash scripts/ci/check-key-shapes.sh' \
+            --lane 'sovereign-oracles=bash -n scripts/adversarial-verify.sh && bash -n .githooks/pre-push && bash -n infra/appliance/install.sh && node scripts/adversarial-probes.mjs --all --out /tmp/ci-sovereign-proof.json && node demos/sovereign-100k/run-demo.js --out /tmp/ci-sovereign-demo && LOC_JUST="$(git log -n 20 --format=%B origin/main..HEAD | sed -nE "s/^[[:space:]]*Loc-Justification:[[:space:]]*([^[:space:]].*)$/\1/p" | head -n 1)" && if [ -z "$LOC_JUST" ]; then LOC_JUST="$(git log -1 --format=%B HEAD | sed -nE "s/^[[:space:]]*Loc-Justification:[[:space:]]*([^[:space:]].*)$/\1/p" | head -n 1)"; fi && if [ -n "$LOC_JUST" ]; then node scripts/build-goal-proof.mjs --out /tmp/ci-goal-proof.json --loc-justification="$LOC_JUST"; else node scripts/build-goal-proof.mjs --out /tmp/ci-goal-proof.json; fi && node scripts/enforce-goal-guardrails.mjs --mode=ci --base=origin/main --proof=/tmp/ci-goal-proof.json'
 
       # Chromium for the suite's real-browser tests. The key is the
       # @playwright/test version + the Chromium revision it pins, written to
@@ -326,8 +329,7 @@ jobs:
             --lane 'pg-queue=GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 300000 tests/heavy/scan-queue-real-postgres.test.js' \
             --lane 'pg-stores=GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --concurrency 2 --timeout 120000 tests/heavy/admin-session-store-pg.test.js tests/heavy/support-inbound-pg.test.js tests/heavy/installation-store-pg.test.js tests/heavy/noise-dismissals-pg.test.js tests/heavy/control-core-pg.test.js tests/heavy/db-backup-pg.test.js tests/heavy/db-migrate-pg.test.js tests/heavy/console-migrate-pg.test.js tests/heavy/control-actions-rowcount-pg.test.js tests/heavy/control-jobs-pg.test.js tests/heavy/control-search-pg.test.js tests/heavy/control-rate-pg.test.js tests/heavy/queue-events-isolation-pg.test.js' \
             --lane 'ci-templates=node scripts/run-tests.js --timeout 900000 tests/heavy/ci-templates-execute.test.js' \
-            --lane 'app-server-untrusted=node scripts/run-tests.js --timeout 600000 tests/heavy/app-server-no-exec.test.js tests/heavy/app-server-untrusted.test.js' \
-            --lane 'sovereign-oracles=bash -n scripts/adversarial-verify.sh && bash -n .githooks/pre-push && bash -n infra/appliance/install.sh && node scripts/adversarial-probes.mjs --all --out /tmp/ci-sovereign-proof.json && node demos/sovereign-100k/run-demo.js --out /tmp/ci-sovereign-demo && LOC_JUST="$(git log -n 20 --format=%B origin/main..HEAD | sed -nE "s/^[[:space:]]*Loc-Justification:[[:space:]]*([^[:space:]].*)$/\1/p" | head -n 1)" && if [ -z "$LOC_JUST" ]; then LOC_JUST="$(git log -1 --format=%B HEAD | sed -nE "s/^[[:space:]]*Loc-Justification:[[:space:]]*([^[:space:]].*)$/\1/p" | head -n 1)"; fi && if [ -n "$LOC_JUST" ]; then node scripts/build-goal-proof.mjs --out /tmp/ci-goal-proof.json --loc-justification="$LOC_JUST"; else node scripts/build-goal-proof.mjs --out /tmp/ci-goal-proof.json; fi && node scripts/enforce-goal-guardrails.mjs --mode=ci --base=origin/main --proof=/tmp/ci-goal-proof.json'
+            --lane 'app-server-untrusted=node scripts/run-tests.js --timeout 600000 tests/heavy/app-server-no-exec.test.js tests/heavy/app-server-untrusted.test.js'
 
       # CLAUDE.md's "self-scan LAST" rule is about judging the tree as pushed:
       # these two scans judge the tree after every test lane has finished, and

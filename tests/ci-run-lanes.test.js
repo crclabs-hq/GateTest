@@ -186,17 +186,19 @@ describe('ci.yml still runs every check', () => {
     assert.ok(checkSpeculation({ ...wf, 'reuse-results': false }).some((p) => /reuse-results/.test(p)));
   });
 
-  it('fast-fail static gate owns tsc, lint, modules-load, secrets without duplicating them in the heavy test step', () => {
+  it('fast-fail static gate owns tsc, lint, modules-load, secrets, sovereign-oracles without duplicating them in the heavy test step', () => {
     const fastFail = steps.find((s) => /Fast-fail static gate/.test(s.name || ''));
     const heavy = steps.find((s) => /concurrent lanes \(tests/.test(s.name || ''));
     assert.ok(fastFail && heavy, 'both fast-fail and heavy lane steps must exist');
     const lanesOf = (step) => [...String(step.run || '').matchAll(/--lane '([\w.-]+)(?:@\d+)?=/g)].map((m) => m[1]);
     const fastLanes = lanesOf(fastFail);
     const heavyLanes = lanesOf(heavy);
-    for (const name of ['tsc', 'lint', 'modules-load', 'secrets']) {
+    for (const name of ['tsc', 'lint', 'modules-load', 'secrets', 'sovereign-oracles']) {
       assert.ok(fastLanes.includes(name), `${name} must run in the fast-fail static gate`);
       assert.ok(!heavyLanes.includes(name), `${name} must not be duplicated in the heavy test step`);
     }
     assert.ok(heavyLanes.includes('fast-suite'), 'fast-suite stays in the heavy test step');
+    const installer = fs.readFileSync(path.join(ROOT, 'scripts', 'install-workspaces.sh'), 'utf8');
+    assert.match(installer, /npm install --no-audit --no-fund --no-package-lock/, 'lockfile-less installs must not dirty CI with untracked package-lock.json files');
   });
 });
