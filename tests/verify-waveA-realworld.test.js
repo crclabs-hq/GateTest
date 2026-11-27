@@ -77,8 +77,27 @@ describe('scripts/verify-waveA-realworld.mjs — Wave A external verification ha
       installSdk(packsDir);
       writePack(packsDir, 'ai-app-rescue', [
         "'use strict';", "const path = require('node:path');", "const { definePack } = require('../_sdk/pack-contract');",
-        "module.exports = definePack({ id: 'ai-app-rescue', run(ctx) { return { verdict: 'PASSED', filesScanned: 1, findings: [], target: path.basename(ctx.target || '.') }; } });",
-      ].join('\n') + '\n');
+        "module.exports = definePack({ id: 'ai-app-rescue', run(ctx) {",
+        "  const files = ctx && typeof ctx.collectRepoFiles === 'function' ? ctx.collectRepoFiles(ctx.targetDir) : [];",
+        "  const findings = [];",
+        "  for (const f of files) {",
+        "    if (f.relPath.endsWith('.js') && ctx && typeof ctx.analyzeJsCfgTaint === 'function') {",
+        "      const res = ctx.analyzeJsCfgTaint(f.content, f.relPath);",
+        "      const hits = Array.isArray(res) ? res : (res && Array.isArray(res.findings) ? res.findings : []);",
+        "      if (hits.length > 0) {",
+        "        findings.push({",
+        "          ruleId: 'ai-app-rescue-rule', file: f.relPath, line: hits[0].line || 1,",
+        "          severity: 'error', standing: 'blocking', decision: { effect: 'block', basis: 'cfg-taint' },",
+        "          message: hits[0].message || 'tainted sink',",
+        "        });",
+        "      }",
+        "    }",
+        "  }",
+        "  return { verdict: findings.length > 0 ? 'BLOCKED' : 'PASSED', filesScanned: files.length || 1, findings, target: path.basename(ctx.targetDir || '.') };",
+        '} });',
+      ].join('\n') + '\n', {
+        rules: [{ id: 'ai-app-rescue-rule', defaultVerdict: 'BLOCKED', standing: 'proven' }],
+      });
       const { res, leaked } = runVerifier(['--json', '--packs-dir', packsDir], tmp);
       assert.equal(res.status, 0, `expected exit 0:\n${res.stdout}\n${res.stderr}`);
       assert.deepEqual(leaked, [], `verifier leaked temp entries: ${leaked.join(', ')}`);
