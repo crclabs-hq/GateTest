@@ -642,10 +642,10 @@
       "title": "Turn on branch protection for main on Gluecron: require CI — merge gate and one approval on the exact head",
       "since": "2026-10-31",
       "unblocks": "No red, unreviewed or direct-pushed change can reach production. Read 2026-10-31 with gluecron_get_branch_protection: protected false (merge train on, batch 4). Closes the two cases in investigate-unreviewed-merge-actor; GT-0.5 (D-D). The GitHub item branch-protection-no-red-merges was for the frozen mirror.",
-      "step": "Call gluecron_set_branch_protection {owner:\"ccantynz\", repo:\"gatetest\", branch:\"main\", required_checks:[\"CI — merge gate\"], require_pr_run:true} (needs admin), or set the same rule in Gluecron → ccantynz/gatetest → Settings → Branches. Re-read 2026-10-31 18:09Z: eleven PRs merged today under the contract only; the rule is still not set.",
+      "step": "Call gluecron_set_branch_protection {owner:\"ccantynz\", repo:\"gatetest\", branch:\"main\", required_checks:[\"CI — merge gate\"], require_pr_run:true} (needs admin), or set the same rule in Gluecron → ccantynz/gatetest → Settings → Branches. Re-read 2026-10-31 18:09Z: eleven PRs merged today under the contract only; the rule is still not set. DONE 2026-11-25: set by the Merjax lead at 06:38Z with Craig's approval; the \"CI — merge gate\" check is required and AI approval is required (AI approval fails open when no AI review exists). Re-read the rule before relying on it.",
       "where": "Gluecron settings for ccantynz/gatetest",
       "priority": 1,
-      "done": false
+      "done": true
     },
     {
       "id": "decision-daily-ai-ceiling",
@@ -2033,7 +2033,7 @@
       "title": "Replace the AI provider key on production: /api/health/deep reports the AI check down with \"AI provider rejected the key\"",
       "since": "2026-11-24",
       "unblocks": "Every server-key AI path is down: review, fix, chat and heal. Measured 2026-11-24 about 00:30Z: production /api/health/deep reports the AI check as down with \"AI provider rejected the key\" (HTTP 401/403 from GET /v1/models). BYOK requests are unaffected. Re-measured 2026-11-25 00:01Z: GET /api/platform-status reads healthy false, healthReasons [deep_ai_not_ok], commit b8e811248a75 (Merjax main was one merge ahead, bf1bbe2e).",
-      "step": "Preferred (no server key until go-live): remove ANTHROPIC_API_KEY in /admin/secrets and set GATETEST_AI_MODE=byok, then restart gatetest-web; health stops reporting deep_ai_not_ok within about 15 minutes (900 s cache). Alternative: paste a fresh key after checking it in the Anthropic console. Never paste a key into chat.",
+      "step": "Preferred (no server key until go-live): remove ANTHROPIC_API_KEY in /admin/secrets and set GATETEST_AI_MODE=byok, then restart gatetest-web; health stops reporting deep_ai_not_ok within about 15 minutes (900 s cache). Alternative: paste a fresh key after checking it in the Anthropic console. Never paste a key into chat. Re-measured 2026-11-25T07:31Z: /api/platform-status healthy false, healthReasons [deep_ai_not_ok]; still open.",
       "where": "gatetest.io/admin/secrets; the Anthropic console",
       "priority": 1,
       "done": false
@@ -2073,7 +2073,7 @@
       "title": "GitHub Marketplace: press 'Request publish' (needs GitHub's sudo passkey)",
       "since": "2026-11-24",
       "unblocks": "Listing the GitHub App on the Marketplace. The App passed an end-to-end scan of a private repo on 2026-11-24, everything else is ready, and the live listing copy was corrected 2026-11-24 (detailed description 1911 chars, under GitHub's 2000 limit). An agent cannot do the passkey step.",
-      "step": "At github.com/marketplace/gatetest-hq/edit confirm with the sudo passkey and press Request publish.",
+      "step": "At github.com/marketplace/gatetest-hq/edit confirm with the sudo passkey and press Request publish. Re-dated 2026-11-25: still open, not re-measured.",
       "where": "github.com/marketplace/gatetest-hq/edit",
       "priority": 1,
       "done": false
@@ -2103,7 +2103,7 @@
       "title": "Upload the WordPress plugin 0.1.1 zip to wordpress.org",
       "since": "2026-11-24",
       "unblocks": "GateTest in the wordpress.org plugin directory. Supersedes the 1.61.1 route in wordpress-org-submit: 0.1.1 is GPLv2-or-later with honest claims (plugin PR 10335, armed).",
-      "step": "After 10335 merges, upload gatetest-health-check-0.1.1.zip (sha256 e7ee1047...; the lead hands you the file, built by the plugin's versioned zip script) at wordpress.org/plugins/developers/add/ and submit for review.",
+      "step": "After 10335 merges, upload gatetest-health-check-0.1.1.zip (sha256 e7ee1047...; the lead hands you the file, built by the plugin's versioned zip script) at wordpress.org/plugins/developers/add/ and submit for review. Re-dated 2026-11-25: still open, not re-measured.",
       "where": "https://wordpress.org/plugins/developers/add/",
       "priority": 3,
       "done": false,
@@ -2141,6 +2141,36 @@
       "priority": 3,
       "done": false,
       "after": []
+    },
+    {
+      "id": "lawyer-licence-review-engines-2026-11-25",
+      "title": "Lawyer licence review: GPL/AGPL engines, Semgrep registry rules, GPL benchmark data",
+      "since": "2026-11-25",
+      "unblocks": "Absorbing external engines (ADR-034, PR 10460) and answer-key testing without a licence surprise. Covers ShellCheck, Hadolint and TruffleHog (GPL/AGPL), the Semgrep registry rules, and the GPL OWASP Benchmark datasets used as test data. The permissive engines (Gitleaks, OSV-Scanner, zizmor) are the lead's call and proceed.",
+      "step": "Have a lawyer read the licences of those engines and datasets and say which may be bundled, invoked as a separate process, or used only as test data. Until then none of the GPL/AGPL ones ships in a customer path.",
+      "where": "A lawyer; list in ADR-034 (PR 10460)",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "box-install-engine-binaries-2026-11-25",
+      "title": "Install the engine binaries on gatetest-1: gitleaks, osv-scanner, zizmor",
+      "since": "2026-11-25",
+      "unblocks": "The external-engines stage (branch feat/external-engines-stage2). Without the binaries on the box those engines report not checked, never a pass.",
+      "step": "On gatetest-1 (root, your hands): install pinned, checksum-verified releases of gitleaks, osv-scanner and zizmor, then confirm each runs with --version. The session writes the install script; you run it.",
+      "where": "gatetest-1",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "report-first-marketing-copy-2026-11-25",
+      "title": "Decide the copy that contradicts report-first (\"blocks every...\" claims)",
+      "since": "2026-11-25",
+      "unblocks": "The report-first launch default (branch feat/report-first-default) reports findings instead of blocking; public copy that says GateTest blocks every error contradicts it. Brand copy call (Boss Rule 8). The list of lines comes from the report-first PR.",
+      "step": "When the report-first PR lists the contradicting lines, rewrite or approve the proposed rewrites for each.",
+      "where": "Reply in the session",
+      "priority": 2,
+      "done": false
     }
   ]
 }
