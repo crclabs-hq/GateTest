@@ -1,0 +1,120 @@
+name: Answer keys — Nightly
+
+# ADR-034 stage 1: the labelled answer-key precision scorer, nightly and on
+# demand. It fetches pinned public datasets with KNOWN labels (OWASP Benchmark
+# for Java and Python, Juice Shop coding-challenge fixes; reliability-corpus/
+# answer-keys/datasets.json) into a scratch cache OUTSIDE the checkout, runs the
+# engine over them and scores every mapped rule: TP/FP/FN/TN, precision,
+# recall and the Wilson lower bound (scripts/answer-key-precision.js).
+# NON-BLOCKING, like precision.yml (docs/ops/precision-nightly.md): it is not
+# the merge gate and no PR waits on it.
+#
+# Structure copied from precision.yml: a runner-facts step that sets the run
+# deadline, `timeout` on every work step, three states (a dataset that could
+# not be fetched, verified or scanned is NOT CHECKED and the run is red on
+# purpose), a non-judging evidence upload, and a verdict step. Facts it relies
+# on (as precision.yml's header measured them): a step is capped at 30 minutes
+# on Merjax's shared pool, dispatch inputs arrive as INPUT_<NAME>, workflow
+# env is dropped (so GATETEST_NO_TELEMETRY is exported in the step), no secrets.
+# Measured locally 2026-11-25: the three datasets scan in under a minute each
+# once fetched; the fetch is ~80 MB (BenchmarkJava) and is cached per pinned
+# SHA in GATETEST_ANSWER_KEY_DIR.
+#
+# Registration: Merjax registers a cron by reading this file on a push that
+# touches it (docs/ops/off-github.md, the precision.yml re-sync note). Whether
+# the schedule registers is NOT verified until the first scheduled run exists.
+
+on:
+  schedule:
+    - cron: '30 5 * * *'   # 05:30 UTC, after the 05:00 precision corpus
+  workflow_dispatch:
+    inputs:
+      dataset:
+        description: 'One dataset id (owasp-benchmark-java, owasp-benchmark-python, juice-shop-codefixes) or "all"'
+        type: string
+        default: 'all'
+
+jobs:
+  answer-keys:
+    name: Answer keys
+    runs-on: self
+    timeout-minutes: 40
+    steps:
+      # Proves: what ran tonight, and the validated input; clears last night's state.
+      - name: Runner facts
+        run: |
+          set -o pipefail
+          echo "node=$(node --version 2>/dev/null || echo none) git=$(git --version)"
+          echo "head=$(git rev-parse HEAD 2>/dev/null || echo unknown) nproc=$(nproc)"
+          df -h . | tail -1
+          rm -rf .gatetest-answer-keys
+          mkdir -p .gatetest-answer-keys
+          DATASET="${INPUT_DATASET:-all}"
+          case "$DATASET" in
+            all|owasp-benchmark-java|owasp-benchmark-python|juice-shop-codefixes) ;;
+            *) echo "FAIL: unknown dataset '$DATASET'" >&2; exit 1 ;;
+          esac
+          echo "$DATASET" > .gatetest-answer-keys/dataset
+          echo $(( $(date +%s) + 30 * 60 )) > .gatetest-answer-keys/deadline
+          echo "inputs: dataset=$DATASET event=${GITHUB_EVENT_NAME:-unknown}"
+
+      - name: Install root dependencies
+        run: |
+          if [ ! -f .gatetest-answer-keys/dataset ]; then echo "skipped: Runner facts did not validate the inputs"; exit 1; fi
+          timeout -k 30 600 npm ci --ignore-scripts --no-audit --no-fund
+          touch .gatetest-answer-keys/installed
+
+      # Proves: every selected key was fetched at its pinned SHA with matching
+      # checksums and licence, scanned, and scored with its controls passing.
+      # Exit 1 = a dataset was NOT CHECKED or its controls failed (untrusted);
+      # the exit code is recorded and returned unmasked.
+      - name: Score the answer keys
+        if: always()
+        run: |
+          D=.gatetest-answer-keys
+          if [ ! -f "$D/installed" ]; then echo "NOT CHECKED: the install did not finish, so no key was scored" > "$D/not-checked.txt"; exit 1; fi
+          LEFT=$(( $(cat "$D/deadline") - $(date +%s) ))
+          if [ "$LEFT" -lt 60 ]; then echo "NOT CHECKED: no time left in the job budget" > "$D/not-checked.txt"; exit 1; fi
+          CAP=1500
+          if [ "$LEFT" -lt "$CAP" ]; then CAP="$LEFT"; fi
+          export GATETEST_NO_TELEMETRY=1
+          export GATETEST_ANSWER_KEY_DIR="$(mktemp -d)"
+          ARGS=(--out-dir "$D/out")
+          if [ "$(cat "$D/dataset")" != "all" ]; then ARGS+=(--dataset "$(cat "$D/dataset")"); fi
+          START=$(date +%s)
+          RC=0
+          timeout -k 30 "$CAP" node scripts/answer-key-precision.js "${ARGS[@]}" || RC=$?
+          echo "$RC" > "$D/score.exit"
+          echo "answer keys: exit $RC after $(( $(date +%s) - START )) s"
+          rm -rf "$GATETEST_ANSWER_KEY_DIR"
+          exit "$RC"
+
+      # Proves nothing about the code: keeps the results JSON for the reader of a red run.
+      - name: Upload evidence
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: answer-keys
+          path: .gatetest-answer-keys/out
+
+      # Proves: the three states. Red when the scorer failed, timed out or never
+      # finished (NOT CHECKED); green only when every selected key scored with
+      # its controls passing. Per-rule numbers are in the artifact, not judged
+      # here: the ratchet (precision may not drop run over run) is ADR-034 stage 2.
+      - name: Verdict — what was NOT checked
+        if: always()
+        run: |
+          D=.gatetest-answer-keys
+          if [ ! -f "$D/score.exit" ]; then
+            echo "NOT CHECKED: the scoring step never finished, so tonight's precision against the answer keys is unknown"
+            [ -f "$D/not-checked.txt" ] && cat "$D/not-checked.txt"
+            exit 1
+          fi
+          RC="$(cat "$D/score.exit")"
+          case "$RC" in
+            0) echo "every selected answer key was scored with its controls passing" ;;
+            124|137) echo "NOT CHECKED: stopped by its time limit (exit $RC)"; exit 1 ;;
+            *) echo "FAILED (exit $RC): a key was NOT CHECKED or untrusted; see the step output and the answer-keys artifact"; exit 1 ;;
+          esac
