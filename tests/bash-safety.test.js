@@ -455,10 +455,18 @@ describe('bash-safety — `VAR=$(cmd || true)` is the capture shape too (2026-09
     assert.match(c.message, /captured output is read below/);
   });
 
-  it('POSITIVE: nothing reads it — an error', async () => {
-    const found = await scan({ 'switch.sh': ['#!/bin/bash', CAPTURE, 'echo done', ''].join('\n') });
-    const c = pipeTrue(found);
-    assert.ok(c, names(found));
-    assert.strictEqual(c.severity, 'error');
+  it('POSITIVE: nothing reads it — an error for pipe-true, and an un-downgraded warning for non-build devnull-swallow', async () => {
+    const plainCapture = 'origin_url=$(git remote get-url "$ORIGIN_REMOTE" || true)';
+    const foundPlain = await scan({ 'switch.sh': ['#!/bin/bash', plainCapture, 'echo done', ''].join('\n') });
+    const cPlain = pipeTrue(foundPlain);
+    assert.ok(cPlain, names(foundPlain));
+    assert.strictEqual(cPlain.severity, 'error');
+    // GT-F.263 + AST bash parser: `2> /dev/null || true` is structurally `devnull-swallow`,
+    // which is warning-grade for non-build commands, and does NOT claim output was read below.
+    const foundDevnull = await scan({ 'switch.sh': ['#!/bin/bash', CAPTURE, 'echo done', ''].join('\n') });
+    const cDevnull = pipeTrue(foundDevnull);
+    assert.ok(cDevnull, names(foundDevnull));
+    assert.strictEqual(cDevnull.severity, 'warning');
+    assert.doesNotMatch(cDevnull.message, /captured output is read below/);
   });
 });

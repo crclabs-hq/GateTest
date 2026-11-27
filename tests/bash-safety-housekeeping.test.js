@@ -25,6 +25,19 @@ async function blockingOf(script, header = 'set -euo pipefail\n') {
   }
 }
 
+async function warningsOf(script, header = 'set -euo pipefail\n') {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-bash-house-w-'));
+  try {
+    fs.mkdirSync(path.join(root, 'scripts'));
+    fs.writeFileSync(path.join(root, 'scripts/x.sh'), `#!/usr/bin/env bash\n${header}${script}\n`);
+    const checks = [];
+    await new BashSafetyModule().run({ checks, addCheck(name, passed, meta) { checks.push({ name, passed, ...(meta || {}) }); } }, { projectRoot: root });
+    return checks.filter((c) => !c.passed && c.severity === 'warning').map((c) => c.name.split(':').slice(0, 2).join(':'));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 describe('bash-safety — housekeeping commands are not hidden failures', () => {
   for (const line of [
     '[ -n "${PID:-}" ] && kill "$PID" 2>/dev/null || true',
@@ -71,10 +84,13 @@ describe('bash-safety — housekeeping commands are not hidden failures', () => 
     assert.deepEqual(await blockingOf('grep -q x f | deploy_prod 2>/dev/null || true'), ['bash-safety:devnull-swallow']);
   });
   it('FIRES: a recursive remove of a computed path is not `rm -f` housekeeping', async () => {
-    assert.deepEqual(await blockingOf('rm -rf "$DIR" 2>/dev/null || true'), ['bash-safety:devnull-swallow']);
+    // GT-F.263: warning-grade (it is not build/test/deploy/copy work), but still reported.
+    assert.deepEqual(await blockingOf('rm -rf "$DIR" 2>/dev/null || true'), []);
+    assert.deepEqual(await warningsOf('rm -rf "$DIR" 2>/dev/null || true'), ['bash-safety:devnull-swallow']);
   });
   it('FIRES: curl whose output feeds a later variable, output not read as a result', async () => {
-    assert.deepEqual(await blockingOf('curl -fsS "$URL/status" 2>/dev/null || true'), ['bash-safety:devnull-swallow']);
+    assert.deepEqual(await blockingOf('curl -fsS "$URL/status" 2>/dev/null || true'), []);
+    assert.deepEqual(await warningsOf('curl -fsS "$URL/status" 2>/dev/null || true'), ['bash-safety:devnull-swallow']);
   });
   it('FIRES: a build piped to tee is not a grep filter', async () => {
     assert.deepEqual(await blockingOf('make build 2>&1 | tee build.log || true'), ['bash-safety:pipe-true']);
