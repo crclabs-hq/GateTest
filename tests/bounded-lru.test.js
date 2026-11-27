@@ -58,9 +58,14 @@ describe('the three engine caches are bounded', () => {
     const dir = makeTempDir('gt-lru-graph-');
     fs.writeFileSync(path.join(dir, 'a.js'), "const b = require('./b');\nmodule.exports = b;\n");
     fs.writeFileSync(path.join(dir, 'b.js'), "module.exports = 1;\n");
-    const first = JSON.stringify(ig.buildImportGraph(dir), (k, v) => (v instanceof Map ? [...v] : v instanceof Set ? [...v] : v));
-    const second = JSON.stringify(ig.buildImportGraph(dir), (k, v) => (v instanceof Map ? [...v] : v instanceof Set ? [...v] : v));
+    const graph = ig.buildImportGraph({ projectRoot: dir });
+    const aKey = [...graph.staticGraph.keys()].find((k) => path.basename(k) === 'a.js');
+    assert.ok(aKey, 'control: a.js is in the fixture graph');
+    assert.deepStrictEqual([...graph.staticGraph.get(aKey)].map((t) => path.basename(t)), ['b.js'], 'control: the a.js -> b.js edge is in the graph');
+    assert.ok(graph.staticEdgeCount >= 1 && graph.edges.length >= 1, 'control: the graph has at least one edge');
+    const first = JSON.stringify(ig.buildImportGraph({ projectRoot: dir }), (k, v) => (v instanceof Map ? [...v] : v instanceof Set ? [...v] : v));
+    const second = JSON.stringify(ig.buildImportGraph({ projectRoot: dir }), (k, v) => (v instanceof Map ? [...v] : v instanceof Set ? [...v] : v));
     assert.strictEqual(second, first, 'a cache hit gives the same graph as the parse');
-    assert.ok(first.includes('b.js'), 'control: the graph has the edge');
+    assert.ok(!first.includes('src/core'), 'the graph is of the fixture, never of the working directory');
   });
 });
