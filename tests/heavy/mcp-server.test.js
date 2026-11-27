@@ -114,11 +114,11 @@ function callMcp(method, params = {}, timeoutMs = 60000, envOverride = null) {
 // ---------------------------------------------------------------------------
 
 describeOrSkip('MCP server — tools/list', () => {
-  it('returns exactly 28 tools (drift tripwire — update when adding a tool)', async () => {
+  it('returns exactly 30 tools (drift tripwire — update when adding a tool)', async () => {
     const res = await callMcp('tools/list', {});
     assert.ok(res.result, `expected result, got: ${JSON.stringify(res).slice(0, 200)}`);
     assert.ok(Array.isArray(res.result.tools), 'tools should be an array');
-    assert.strictEqual(res.result.tools.length, 28);
+    assert.strictEqual(res.result.tools.length, 30);
   });
 
   it('includes every declared tool', async () => {
@@ -142,6 +142,7 @@ describeOrSkip('MCP server — tools/list', () => {
       'run_tests', 'stream_logs', 'query_db', 'http_request',
       // Sovereign offline enterprise tools
       'sovereign_aibom', 'sovereign_php_audit', 'sovereign_ide_audit', 'sovereign_ci_template',
+      'sovereign_trust_verify', 'sovereign_calibrate',
     ];
     for (const name of expected) {
       assert.ok(names.includes(name), `missing ${name}`);
