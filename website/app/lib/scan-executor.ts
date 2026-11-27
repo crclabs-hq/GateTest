@@ -778,7 +778,7 @@ export async function runScan(
   }
   // A capped tree whose digests could not answer: the host's own path list for the change can. Every listed path
   // that is in the head tree must have been read; one that was not is named and the plan falls back (never narrowed).
-  if (engineTier && changedAllRead === null && changedFiles && Array.isArray(opts.changedPaths) && opts.changedPaths.length > 0) {
+  if (engineTier && changedAllRead === null && !headEndMissing && changedFiles && Array.isArray(opts.changedPaths) && opts.changedPaths.length > 0) {
     const hostSet = changedSetFromHostList(opts.changedPaths, files, fileContents.map((f) => f.path));
     if (hostSet.unread.length > 0) {
       changedAllRead = false;

@@ -40,7 +40,7 @@ let runScan;
 before(() => {
   ({ runScan } = loadTsTree('app/lib/scan-executor.ts', {
     './db': { getDb: () => { throw new Error('no database in this test'); } },
-    './gluecron-client': {
+    './gluecron-client': { // retired-ok: compatibility module path
       loadRepoFiles: async (_o, _r, ref, _t, opts) => {
         state.loadOpts.push({ ref, deadlineMs: opts && opts.deadlineMs });
         if (ref !== BASE_SHA && state.clockJumpMs) { const real = Date.now; Date.now = () => real() + state.clockJumpMs; }
