@@ -166,6 +166,30 @@ describe('scripts/run-tests.js — a file that leaves temp entries behind fails,
     assert.strictEqual(line(out, 'files that left temp entries'), null);
     assert.ok(fs.readdirSync(tmp).includes('gt-stray.json'), 'the leak landed where the caller pointed TMPDIR');
   });
+
+  it('shares a runner-owned NODE_COMPILE_CACHE across files outside per-file TMPDIR and cleans it up', () => {
+    const record = write('t/cc-a.test.js', "const { test } = require('node:test'); const assert = require('node:assert'); const os = require('os'); const path = require('path');\n"
+      + "test('compile cache is outside per-file tmpdir', () => {\n"
+      + "  const cc = process.env.NODE_COMPILE_CACHE;\n"
+      + "  assert.ok(cc && cc.length > 0, 'NODE_COMPILE_CACHE must be set');\n"
+      + "  assert.notStrictEqual(path.resolve(cc), path.resolve(os.tmpdir()));\n"
+      + "  assert.ok(!path.resolve(cc).startsWith(path.resolve(os.tmpdir()) + path.sep), 'must not live inside per-file TMPDIR');\n"
+      + "});\n");
+    const tmp = fresh();
+    const cleanEnv = { ...envWithTmp(tmp) };
+    delete cleanEnv.NODE_COMPILE_CACHE;
+    const { code, out } = run([record], [], cleanEnv);
+    assert.strictEqual(code, 0, out);
+    assert.strictEqual(line(out, 'files that left temp entries'), 0, out);
+    assert.deepStrictEqual(fs.readdirSync(tmp), [], 'shared compile cache is cleaned up with tmpRoot');
+
+    // Control: an explicit caller NODE_COMPILE_CACHE is preserved
+    const customDir = fresh();
+    const customCheck = write('t/cc-custom.test.js', "const { test } = require('node:test'); const assert = require('node:assert');\n"
+      + `test('preserves caller cache', () => assert.strictEqual(process.env.NODE_COMPILE_CACHE, ${JSON.stringify(customDir)}));\n`);
+    const r2 = run([customCheck], [], { ...envWithTmp(tmp), NODE_COMPILE_CACHE: customDir });
+    assert.strictEqual(r2.code, 0, r2.out);
+  });
 });
 
 // A skip is never silent: every result with a SKIP directive is listed under

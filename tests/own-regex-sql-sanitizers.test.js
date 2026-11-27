@@ -11,6 +11,7 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
+const { assertGrowsLinearly } = require('./helpers/growth-guard');
 const S = require('../src/core/sql-sanitizers');
 const { stripStringsAndComments, splitTopLevel } = require('../src/core/source-strip');
 
@@ -193,24 +194,31 @@ test('holeIsSanitised / sanitisedRegions keep their verdicts on the documented s
 });
 
 // ------------------------------------------------------------ linear time
-const within = (ms, fn) => { const t0 = process.hrtime.bigint(); const r = fn(); const took = Number(process.hrtime.bigint() - t0) / 1e6; assert.ok(took < ms, `took ${took.toFixed(0)} ms, budget ${ms} ms`); return r; };
+// Growth, not milliseconds (tests/helpers/growth-guard.js): each shape is built inside the clock at MB/8 and at MB (`MB` is the parameter),
+// so 8x the input must cost about 8x. No size climb (maxEscalation: 1): 1 MB is the contract, and a regex overflows its stack past it. The label is the shape's own source.
 const MB = 1024 * 1024;
+const grows = (fn) => assertGrowsLinearly(assert, fn.toString().slice(0, 90), (n) => () => fn(n), { sizes: [MB / 8, MB], maxEscalation: 1 });
 
-test('sanitisedSpans: 1 MB receiver chains, nested calls and holes are linear', () => {
-  within(1000, () => S.sanitisedSpans('x.y.z.w.'.repeat(MB / 8)));
-  within(1000, () => S.sanitisedSpans('req.query.'.repeat(MB / 10)));
-  within(1000, () => S.sanitisedSpans(`${'escapeIdentifier('.repeat(MB / 34)}a${')'.repeat(MB / 34)}`));
-  within(1000, () => S.sanitisedSpans('escapeId('.repeat(MB / 9)));
-  within(1000, () => S.sanitisedSpans(`${'a.'.repeat(MB / 4)}escapeId(x)`));
+test('sanitisedSpans: 1 MB receiver chains, nested calls and holes are linear', async () => {
+  await grows((MB) => S.sanitisedSpans('x.y.z.w.'.repeat(MB / 8)));
+  await grows((MB) => S.sanitisedSpans('req.query.'.repeat(MB / 10)));
+  await grows((MB) => S.sanitisedSpans(`${'escapeIdentifier('.repeat(MB / 34)}a${')'.repeat(MB / 34)}`));
+  await grows((MB) => S.sanitisedSpans('escapeId('.repeat(MB / 9)));
+  await grows((MB) => S.sanitisedSpans(`${'a.'.repeat(MB / 4)}escapeId(x)`));
 });
 
-test('sqlStateBefore / holeIsSanitised / sanitisedRegions: 1 MB of holes is linear', () => {
-  const body = `\`select ${'${a}+'.repeat(MB / 5)}\``;
-  within(1000, () => S.sanitisedRegions(body));
-  within(1000, () => {
+test('sqlStateBefore / holeIsSanitised / sanitisedRegions: 1 MB of holes is linear', async () => {
+  // The body is built OUTSIDE the clock and handed to the work as one string object: sqlStateBefore keeps a one-entry scanner cache
+  // keyed on the line, so a body that is equal but a fresh object each call would be compared in full on every call.
+  const growsOn = (work) => assertGrowsLinearly(assert, work.toString().slice(0, 90), (n) => {
+    const body = `\`select ${'${a}+'.repeat(n / 5)}\``;
+    return () => work(body);
+  }, { sizes: [MB / 8, MB], maxEscalation: 1 });
+  await growsOn((body) => S.sanitisedRegions(body));
+  await growsOn((body) => {
     let count = 0;
     for (const m of body.matchAll(/\$\{a\}/g)) { S.holeIsSanitised(body, m.index, m.index + m[0].length, 'a'); count += 1; }
     return count;
   });
-  within(1000, () => { for (let i = 0; i < body.length; i += 7) S.sqlStateBefore(body, i); });
+  await growsOn((body) => { for (let i = 0; i < body.length; i += 7) S.sqlStateBefore(body, i); });
 });

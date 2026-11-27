@@ -464,10 +464,17 @@ describe('health-composite: consumers of the not-checked verdict', () => {
   const { MEDIC_CASES } = require('../website/app/lib/medic/cases.js');
   const readiness = MEDIC_CASES.find((c) => c.id === 'platform:readiness');
   const run = (body) => readiness.probe({ fetchJson: async () => body });
+  // Real bodies: what /api/health/deep returns is composeHealth's output, which always carries `checks`.
+  const real = (mut) => { const d = green(); if (mut) mut(d); return composeHealth(d); };
   it('medic: not-checked is not_checked (no page for an idle site), ok is pass, degraded and down are fail', async () => {
-    assert.strictEqual((await run({ status: 'not-checked', notChecked: ['ai'] })).status, 'not_checked');
-    assert.strictEqual((await run({ status: 'ok' })).status, 'pass');
-    assert.strictEqual((await run({ status: 'degraded', failing: ['queue'] })).status, 'fail');
-    assert.strictEqual((await run({ status: 'down', failing: ['db'] })).status, 'fail');
+    assert.strictEqual((await run(real((d) => { d.ai = { status: 'not-checked' }; }))).status, 'not_checked');
+    assert.strictEqual((await run(real())).status, 'pass');
+    assert.strictEqual((await run(real((d) => { d.queue = { status: 'degraded', reason: 'x' }; }))).status, 'fail');
+    assert.strictEqual((await run(real((d) => { d.db = { status: 'down', reason: 'x' }; }))).status, 'fail');
+  });
+  it('control: a body that is not a real verdict (no checks, or no status) is not_checked, never pass', async () => {
+    assert.strictEqual((await run({ status: 'ok' })).status, 'not_checked');
+    assert.strictEqual((await run({ garbage: true })).status, 'not_checked');
+    assert.strictEqual((await run(null)).status, 'not_checked');
   });
 });

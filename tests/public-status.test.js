@@ -258,11 +258,11 @@ describe('API — configuration readiness', () => {
     assert.strictEqual(byName(summarisePublicStatus(healthy()), 'API').state, 'operational');
   });
 
-  it('only important vars missing or placeholders present → degraded with a COUNT, no names', () => {
-    const r = healthy({ readiness: { ready: true, missing_required: [], missing_important: [{ name: 'TALLRIG_API_TOKEN' }, { name: 'CRON_SECRET' }], invalid_placeholders: [{ name: 'GATETEST_PRIVATE_KEY', reason: 'documentation example' }] } });
+  it('only important vars missing or placeholders present → degraded, naming each by plain function (never a variable name or vendor)', () => {
+    const r = healthy({ readiness: { ready: true, missing_required: [], missing_important: [{ name: 'TALLRIG_API_TOKEN', function: 'live-site scan worker' }, { name: 'CRON_SECRET', function: 'scheduled jobs' }], invalid_placeholders: [{ name: 'GATETEST_PRIVATE_KEY', reason: 'documentation example', function: 'GitHub App' }] } });
     const c = byName(summarisePublicStatus(r), 'API');
     assert.strictEqual(c.state, 'degraded');
-    assert.strictEqual(c.detail, 'Responding; 3 optional integrations are not fully configured.');
+    assert.strictEqual(c.detail, 'Responding; 3 integrations are not configured: live-site scan worker, scheduled jobs, GitHub App.');
   });
 
   it('readiness errored or malformed → unknown', () => {
@@ -511,7 +511,7 @@ describe('wiring', () => {
   });
 
   it('/status is in the footer, the Product nav (with the agreed desc) and the sitemap; metadata is "GateTest Status" on /status', () => {
-    assert.match(read('website/app/components/Footer.tsx'), /href="\/status"/);
+    assert.match(read('website/app/components/FooterStatus.tsx'), /href="\/status"/);
     assert.match(read('website/app/components/site-nav.ts'), /label:\s*"Status",\s*href:\s*"\/status",\s*desc:\s*"Live health of every surface\."/);
     assert.match(listedRoutes(), routeRe('/status'));
     const page = read('website/app/status/page.tsx');

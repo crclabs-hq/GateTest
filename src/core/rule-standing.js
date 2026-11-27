@@ -255,7 +255,7 @@ function hasEnoughEvidence(stamp) {
 function standingDecision(stamp, opts = {}) {
   if (!opts.enforce || !stamp) return { effect: 'unchanged', label: null };
   if (stamp.state === 'proven') return { effect: 'block', label: null };
-  if (!hasEnoughEvidence(stamp) && graceActive(opts.now)) {
+  if (!opts.noGrace && !hasEnoughEvidence(stamp) && graceActive(opts.now)) {
     const until = graceEnd();
     return { effect: 'block', grace: true, until, label: `unproven — blocking under grace until ${until}` };
   }
@@ -293,46 +293,148 @@ function enforcementOn({ explicit, hosted, env = process.env } = {}) {
 }
 
 /**
- * Fold one human-judged source (reliability-corpus/verdicts/*.json) into the
- * per-rule accumulator `get(rule, module)`. `acceptable` (a true finding the
- * owner lives with) counts as a true positive, `real` likewise, `false-positive`
- * as a false one. Evidence moves a rule's standing only when the rule is in the
- * source's `apply` AND has at least MIN_JUDGED judged findings (two findings
- * must not silence a rule, ADR-021), or is in a protected family (its floor
- * holds, so evidence cannot demote it). Every other judged rule is recorded
- * with its counts and `held`, its standing and effect untouched. Rows carry no
- * repository name, sha or path: the source is "one estate repository".
+ * The identities one judged row answers to: its fingerprint, and (repo, file, line, rule).
+ * A row may carry both, one or neither; two rows are the same finding when they share ANY
+ * key (applyJudgedSources unions them), so a fingerprint present in one file and missing in
+ * another still unifies through the location key. Neither key (the estate files carry only
+ * an opaque index) means the row is distinct.
  */
-function applyJudgedSource(src, get) {
-  const apply = new Set(src.apply || []);
+function verdictKeys(v, src) {
+  const keys = [];
+  if (v.fingerprint) keys.push(`fp:${v.rule}\u0000${v.fingerprint}`);
+  const repo = v.repo || (src.source || {}).repository;
+  if (repo && v.file && v.line !== undefined && v.line !== null) keys.push(`loc:${repo}\u0000${v.file}\u0000${v.line}\u0000${v.rule}`);
+  return keys;
+}
+
+const judgedOnOf = (src) => String((src.source || {}).judgedOn || '');
+/** Total order over sources (date, then id): the one place file order stops mattering. */
+const bySourceOrder = (a, b) => {
+  const da = judgedOnOf(a), db = judgedOnOf(b);
+  if (da !== db) return da < db ? -1 : 1;
+  return String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0;
+};
+/** real / acceptable are true positives, false-positive and unsure count against the rule; anything else is not rule evidence. */
+const VERDICT_CLASS = { real: 'real', acceptable: 'acceptable', 'false-positive': 'fp', unsure: 'unsure' };
+const CLASS_RANK = { fp: 3, unsure: 2, real: 1, acceptable: 1 };
+
+/** Union-find over rows: rows sharing any identity key land in one cluster (a finding). */
+function clusterRows(rows) {
+  const parent = rows.map((_, i) => i);
+  const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  const owner = new Map();
+  rows.forEach((r, i) => {
+    for (const k of r.keys) {
+      if (owner.has(k)) parent[find(i)] = find(owner.get(k)); else owner.set(k, i);
+    }
+  });
+  return (i) => find(i);
+}
+
+/**
+ * Resolve one finding judged by several rows, conservatively: any false positive makes it
+ * one; otherwise any unsure makes it unsure; a true positive stands only when every
+ * judgement is true. `acceptable` and `real` are both true; the finding keeps `real` if any row says so.
+ */
+function resolveFinding(members) {
+  const worst = members.reduce((w, m) => (CLASS_RANK[m.cls] > CLASS_RANK[w] ? m.cls : w), members[0].cls);
+  const cls = worst === 'real' || worst === 'acceptable' ? (members.some((m) => m.cls === 'real') ? 'real' : 'acceptable') : worst;
+  return { cls, conflict: members.some((m) => m.cls === 'fp') && members.some((m) => m.cls === 'real' || m.cls === 'acceptable') };
+}
+
+/**
+ * One finding per cluster among ALL of a rule's rows, resolved over every judgement in it
+ * (an FP or unsure from any file, opted in or not, drags the finding down). `counts(members)`
+ * says whether the cluster is evidence at all; `last` is the latest source that judged it
+ * among those `credit(members)` returns.
+ */
+function resolveRows(rows, rootOf, counts, credit) {
   const groups = new Map();
-  for (const v of src.verdicts || []) {
-    const g = groups.get(v.rule) || { module: v.module, real: 0, acceptable: 0, fp: 0 };
-    if (v.verdict === 'real') g.real += 1;
-    else if (v.verdict === 'acceptable') g.acceptable += 1;
-    else if (v.verdict === 'false-positive') g.fp += 1;
-    groups.set(v.rule, g);
+  for (const r of rows) {
+    const root = rootOf(r.index);
+    if (!groups.has(root)) groups.set(root, []);
+    groups.get(root).push(r);
   }
-  const s = src.source || {};
+  return [...groups.values()].filter(counts).map((members) => {
+    const credited = credit(members);
+    return { ...resolveFinding(members), last: credited[credited.length - 1].src, module: members.find((m) => m.module)?.module || null };
+  });
+}
+
+/**
+ * Fold every human-judged source (reliability-corpus/verdicts/*.json) into the
+ * per-rule accumulator `get(rule, module)`, ONCE, across all files (ADR-021
+ * "Accumulation"). `acceptable` (a true finding the owner lives with) counts as a
+ * true positive, `real` likewise, `false-positive` as a false one, `unsure` against the rule.
+ *  - Identity: a finding judged in several files counts once; rows unify on a shared
+ *    fingerprint OR a shared (repo, file, line, rule), so no finding gets two identities.
+ *  - Conflicts: conservative. Any false-positive judgement makes the finding one; else any
+ *    unsure makes it unsure; a true positive stands only when every judgement is true. A
+ *    real/false-positive disagreement is returned as a conflict.
+ *  - Opt-in: a finding counts toward a rule only if a source whose OWN `apply` lists the rule
+ *    judged it; its verdict is still resolved over every judgement of it, opted in or not, so a
+ *    false positive from any file drags it down. The rule's standing moves only when that
+ *    deduplicated total reaches MIN_JUDGED. A protected
+ *    family takes evidence from every source (its floor holds, so evidence cannot demote it).
+ *    Every other judged rule is recorded with its counts and `held`.
+ *  - Order: sources are processed in (judgedOn, id) order, so the result does not
+ *    depend on the order the files were read.
+ * Rows carry no repository name, sha or path: the source is "one estate repository".
+ * @returns {{skipped: string[], conflicts: Array<{rule:string, n:number}>}}
+ */
+function applyJudgedSources(sources, get) {
+  const srcs = [...sources].sort(bySourceOrder);
+  const rows = [];
+  for (const src of srcs) {
+    (src.verdicts || []).forEach((v) => {
+      const cls = VERDICT_CLASS[v.verdict];
+      if (cls) rows.push({ index: rows.length, rule: v.rule, module: v.module, cls, src, keys: verdictKeys(v, src) });
+    });
+  }
+  const rootOf = clusterRows(rows);
+  const byRule = new Map();
+  for (const r of rows) { if (!byRule.has(r.rule)) byRule.set(r.rule, []); byRule.get(r.rule).push(r); }
   const skipped = [];
-  for (const [rule, g] of groups) {
+  const conflicts = [];
+  for (const rule of [...byRule.keys()].sort()) {
+    const all = byRule.get(rule);
+    const appliers = new Set(srcs.filter((x) => (x.apply || []).includes(rule)));
     // A rule named by an explicit `apply` entry is always kept; any other id must be a stable
     // lower-case shape (no message text, no data names, no digit runs such as model ids).
-    if (!apply.has(rule) && (!STABLE_RULE_ID.test(rule) || /\d{4,}/.test(rule))) { skipped.push(rule); continue; }
-    const e = get(rule, g.module);
-    const n = g.real + g.acceptable + g.fp;
-    (e.judged = e.judged || []).push({ source: src.id, judgedOn: s.judgedOn, n, real: g.real, acceptable: g.acceptable, falsePositive: g.fp });
-    const protectedRule = protectedFamilyFor({ module: g.module, rule });
-    if ((apply.has(rule) && n >= MIN_JUDGED) || protectedRule) {
-      e.tp += g.real + g.acceptable;
-      e.fp += g.fp;
-      if (apply.has(rule)) e.evidenceNote = `judged on ${n} findings from one estate repository (${s.judgedOn}): ${g.real} real, ${g.acceptable} acceptable (counted true), ${g.fp} false positive`;
+    if (!appliers.size && (!STABLE_RULE_ID.test(rule) || /\d{4,}/.test(rule))) { skipped.push(rule); continue; }
+    const module = (all.find((r) => r.module) || {}).module || null;
+    const protectedRule = protectedFamilyFor({ module, rule });
+    // A finding is evidence for the rule only if an opted-in source judged it (or the rule is protected, or
+    // nobody opted in and the counts are informational); its verdict is resolved over EVERY judgement of it.
+    const mine = (members) => members.filter((m) => appliers.has(m.src));
+    const gated = appliers.size && !protectedRule;
+    const findings = resolveRows(all, rootOf, (members) => !gated || mine(members).length > 0, (members) => (gated ? mine(members) : members));
+    const tally = { real: 0, acceptable: 0, fp: 0, unsure: 0 };
+    for (const f of findings) tally[f.cls] += 1;
+    const nConflicts = findings.filter((f) => f.conflict).length;
+    if (nConflicts) conflicts.push({ rule, n: nConflicts });
+    const e = get(rule, module);
+    const n = findings.length;
+    const against = tally.fp + tally.unsure;
+    e.judged = e.judged || [];
+    for (const src of srcs) {
+      const mineF = findings.filter((f) => f.last === src);
+      if (mineF.length) e.judged.push({ source: src.id, judgedOn: (src.source || {}).judgedOn, n: mineF.length, real: mineF.filter((f) => f.cls === 'real').length, acceptable: mineF.filter((f) => f.cls === 'acceptable').length, falsePositive: mineF.filter((f) => f.cls === 'fp').length, ...(tally.unsure ? { unsure: mineF.filter((f) => f.cls === 'unsure').length } : {}) });
+    }
+    if ((appliers.size && n >= MIN_JUDGED) || protectedRule) {
+      e.tp += tally.real + tally.acceptable;
+      e.fp += against;
+      if (appliers.size) {
+        const from = e.judged.length === 1 ? 'one estate repository' : `${e.judged.length} judging runs`;
+        const last = e.judged[e.judged.length - 1];
+        e.evidenceNote = `judged on ${n} findings from ${from} (${last.judgedOn}): ${tally.real} real, ${tally.acceptable} acceptable (counted true), ${tally.fp} false positive${tally.unsure ? `, ${tally.unsure} unsure (counted against)` : ''}`;
+      }
     } else {
-      const why = apply.has(rule) ? `held: n=${n} of the ${MIN_JUDGED} needed` : 'held: not in the apply list';
-      e.held = { reason: why, evidence: { n, tp: g.real + g.acceptable, fp: g.fp, lowerBound: round4(wilsonLowerBound(g.real + g.acceptable, n)) } };
+      const why = appliers.size ? `held: n=${n} of the ${MIN_JUDGED} needed` : 'held: not in the apply list';
+      e.held = { reason: why, evidence: { n, tp: tally.real + tally.acceptable, fp: against, lowerBound: round4(wilsonLowerBound(tally.real + tally.acceptable, n)) } };
     }
   }
-  return skipped;
+  return { skipped, conflicts: conflicts.sort((x, y) => (x.rule < y.rule ? -1 : 1)) };
 }
 
 /**
@@ -361,8 +463,7 @@ function buildLedger(inputs) {
     else if (v.verdict === 'false-positive') get(v.rule, v.module).fp += 1;
   }
   for (const p of inputs.plantedHits || []) get(p.rule, p.module).tp += 1;
-  const judgedSkipped = [];
-  for (const src of inputs.judgedSources || []) judgedSkipped.push(...applyJudgedSource(src, get));
+  const { skipped: judgedSkipped, conflicts: judgedConflicts } = applyJudgedSources(inputs.judgedSources || [], get);
   for (const [rule, count] of inputs.controlPairs || []) if (count > 0 && PLAUSIBLE_RULE_ID.test(rule)) get(rule, null);
   const demotions = inputs.demotions || {};
   const rules = [...byRule.values()]
@@ -386,6 +487,7 @@ function buildLedger(inputs) {
     protectedFamilies: PROTECTED_FAMILIES,
     counts: countStandings(rules),
     ...(judgedSkipped.length ? { judgedRulesSkippedUnstableId: judgedSkipped.length } : {}),
+    ...(judgedConflicts.length ? { judgedConflicts } : {}),
     // Ids that embed message text: a rename of the message forks the rule's
     // evidence (ADR-021 2.2 "Unstable ids"; the stable-id map is a later stage).
     unstableIds: rules.filter((r) => /\s/.test(r.ruleId)).map((r) => r.ruleId),
@@ -398,6 +500,70 @@ function countStandings(rules) {
   const counts = { proven: 0, warning: 0, unproven: 0, total: 0 };
   for (const r of rules) { counts[r.standing] += 1; counts.total += 1; }
   return counts;
+}
+
+/**
+ * Separate genuinely actionable blocking true positives (`real`) from
+ * non-blocking `acceptable` findings and false positives (`falsePositive` + `unsure`)
+ * for a single ledger rule entry so `acceptable` verdicts never inflate
+ * blocking precision metrics.
+ */
+function actionableMetricsForRule(ruleEntry) {
+  const judged = Array.isArray(ruleEntry && ruleEntry.judged) ? ruleEntry.judged : [];
+  let real = 0;
+  let acceptable = 0;
+  let fp = 0;
+  for (const j of judged) {
+    real += Number(j.real) || 0;
+    acceptable += Number(j.acceptable) || 0;
+    fp += (Number(j.falsePositive) || 0) + (Number(j.unsure) || 0);
+  }
+  const n = real + acceptable + fp;
+  return {
+    ruleId: (ruleEntry && ruleEntry.ruleId) || null,
+    n,
+    real,
+    acceptable,
+    fp,
+    actionableRate: n > 0 ? round4(real / n) : null,
+    actionableLowerBound: round4(wilsonLowerBound(real, n)),
+    nonActionableRate: n > 0 ? round4((acceptable + fp) / n) : null,
+    inflatedByAcceptable: n > 0 && acceptable > 0,
+  };
+}
+
+/**
+ * Aggregate actionable vs acceptable vs false-positive precision across an entire
+ * rule-standing ledger. Never folds `acceptable` into actionable precision.
+ */
+function actionableSummary(ledger) {
+  const rules = (ledger && Array.isArray(ledger.rules)) ? ledger.rules : [];
+  let judgedRules = 0;
+  let real = 0;
+  let acceptable = 0;
+  let fp = 0;
+  let inflatedRules = 0;
+  for (const r of rules) {
+    const m = actionableMetricsForRule(r);
+    if (m.n === 0) continue;
+    judgedRules += 1;
+    real += m.real;
+    acceptable += m.acceptable;
+    fp += m.fp;
+    if (m.inflatedByAcceptable) inflatedRules += 1;
+  }
+  const n = real + acceptable + fp;
+  return {
+    judgedRules,
+    inflatedRules,
+    n,
+    real,
+    acceptable,
+    fp,
+    actionableRate: n > 0 ? round4(real / n) : null,
+    actionableLowerBound: round4(wilsonLowerBound(real, n)),
+    nonActionableRate: n > 0 ? round4((acceptable + fp) / n) : null,
+  };
 }
 
 let _cache = null;
@@ -484,6 +650,6 @@ function provenanceLine(opts = {}) {
 module.exports = {
   Z, MIN_JUDGED, PROVEN_BOUND, WARNING_BOUND, GRACE_START, GRACE_DAYS, STANDINGS,
   FAMILY_CLASSES, FAMILY_RULE_TOKENS, protectedFamilyFor, graceEnd, graceActive, hasEnoughEvidence, standingDecision, applyStanding, enforcementOn, PROTECTED_FAMILIES, DEFAULT_LEDGER_PATH,
-  wilsonLowerBound, computeStanding, buildLedger, countStandings, protectedFamily, explain,
+  wilsonLowerBound, computeStanding, buildLedger, countStandings, actionableMetricsForRule, actionableSummary, protectedFamily, explain,
   loadLedger, standingFor, provenanceLine, _resetCache, _useLedger,
 };

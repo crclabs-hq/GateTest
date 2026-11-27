@@ -52,9 +52,9 @@ describe('generated hosted counts', () => {
     assert.deepEqual(stats.hosted, measured);
   });
 
-  it('the free scan runs fewer modules than the $29 tier is sold as (a host-refused module is skipped, not claimed)', () => {
+  it('every Quick/Free Scan module runs hosted (no host-refused module is advertised)', () => {
     assert.equal(facts.FREE_SCAN_MODULES, stats.hosted.free);
-    assert.ok(facts.FREE_SCAN_MODULES < facts.QUICK_TIER_MODULES);
+    assert.equal(facts.FREE_SCAN_MODULES, facts.QUICK_TIER_MODULES);
     assert.equal(facts.QUICK_TIER_MODULES, TIERS.quick.modules.split(',').length);
     assert.notEqual(facts.CLI_QUICK_SUITE_MODULES, facts.QUICK_TIER_MODULES, '"quick" must stay two different named things');
   });
@@ -77,7 +77,6 @@ const LITERAL_TIERS = /\b(?:[1-9]|(?:two|three|four|five|six|seven|eight|nine|te
 const ALLOWED = [
   /The 3 modules most relevant/,            // /for/[country]: a list of exactly three cards, counted by the page's own array
   /Top 3 modules/,                           // the comment above it
-  /61 of 89 modules ran/,                    // /docs/api: a dated example payload, labelled as an example response
   /When three modules flag the same line/,   // /how-it-works: a worked example of de-duplication, not a product count
 ];
 const isComment = (l) => /^\s*(?:\/\/|\*|\/\*|\{\/\*)/.test(l);

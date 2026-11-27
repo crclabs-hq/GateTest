@@ -4,12 +4,13 @@
 // docs.sentry.io/platforms/javascript/guides/nextjs/). Loaded
 // automatically by Next.js when the app boots in the browser.
 //
-// PII contract: sendDefaultPii is ON because Sentry's distributed
-// tracing + user attribution depend on it. Privacy-policy-wise this
-// makes Sentry an explicit sub-processor of customer telemetry. The
-// data set is request URL/headers + IP — never request bodies, never
-// scan source code, never customer secrets. Bible Boss Rule #9
-// implicitly authorised by Craig running `npx @sentry/wizard` directly.
+// Privacy contract (ePrivacy / PECR / GDPR; no consent mechanism exists yet):
+// - sendDefaultPii is FALSE: no IP address, cookie or user identifier is
+//   attached to a browser event.
+// - Session Replay is OFF and its integration is not imported, so the replay
+//   bundle is not shipped. Re-enabling it needs a consent gate first (KI 225,
+//   tests/sentry-privacy.test.js fails until one exists).
+// Error monitoring stays on as essential, scrubbed error reporting.
 
 import * as Sentry from "@sentry/nextjs";
 // Shared scrubber — see sentry.server.config.ts for full contract.
@@ -20,22 +21,13 @@ import { scrubEvent, scrubBreadcrumb } from "./app/lib/sentry-scrubber";
 Sentry.init({
   dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
 
-  sendDefaultPii: true,
+  // off-by-default: 2026-11-24 no consent mechanism; ePrivacy/PECR (docs/ops/FEATURE-SWITCHES.md)
+  sendDefaultPii: false,
 
-  // 100% in dev, 10% in prod — Sentry's recommended baseline.
+  // 100% in dev, 10% in prod: Sentry's recommended baseline.
   tracesSampleRate: process.env.NODE_ENV === "development" ? 1.0 : 0.1,
 
-  // Session Replay: 10% of all sessions, 100% of sessions that hit an
-  // error. This is the most useful debugging signal we'll have when a
-  // customer reports "the scan UI looked weird" — we can replay it.
-  replaysSessionSampleRate: 0.1,
-  replaysOnErrorSampleRate: 1.0,
-
   enableLogs: true,
-
-  integrations: [
-    Sentry.replayIntegration(),
-  ],
 
   release: process.env.NEXT_PUBLIC_SENTRY_RELEASE,
 

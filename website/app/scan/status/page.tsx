@@ -11,53 +11,71 @@ import ForensicFindingsTable, { forensicRowsFromModules } from "@/app/components
 import { isForensicModule } from "@/app/lib/forensic-scan";
 import { ScanFeedback } from "@/app/components/ScanFeedback";
 import LiveScanTerminal from "@/app/components/LiveScanTerminal";
-import REGISTRY_MODULES from "@/app/lib/mcp-remote-modules.json";
 import { extractIssuesFromModules, type UnparseableIssue } from "@/app/lib/issue-extractor";
+import { tierPrice } from "@/app/lib/format-price";
 import { HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
-import { useSalesStatus } from "@/app/components/useSalesStatus";
+import { SalesGate } from "@/app/components/SalesGate";
+import { useSalesGate } from "@/app/components/useSalesStatus";
 import { refHeaders } from "@/app/lib/adoption-client";
 import { decideScanLink, paramsFromSearch } from "./scan-link";
-import { type FixResult, type ModuleResult, type ScanResult } from "./scan-state";
-import { ModuleRows, FixResultPanel, ScanNotFound, ScanHeader, EndStatePanels } from "./ScanStatusPanels";
+import { requestErrorMessage, timeoutSignal, TIMEOUT_MS } from "./fetch-timeout";
+import {
+  fixScopeSentence,
+  formatDuration,
+  isDelayed,
+  lookupFailureKind,
+  notAPassLine,
+  type FixResult,
+  type ModuleResult,
+  type ScanResult,
+  phaseOf,
+  POLL_MS,
+  isClean,
+  notRunNames,
+  toScanResult,
+  type ScanPhase,
+} from "./scan-state";
+import NewScanLink from "@/app/components/NewScanLink";
 import { FixAuthPanel } from "./FixAuthPanel";
 import { UpgradeCards } from "./UpgradeCards";
-import { ProgressBar, ResultSummary, StatsGrid } from "./ScanResultPanels";
+import { ReportNote } from "@/app/components/report/VerdictHero";
+import { PendingModules, ResultSummary } from "./ScanResultPanels";
+import { LookupFailed, ModuleRows, ScanHeader, ScanNotFound, WaitPanel } from "./ScanStatusPanels";
+import { EndStatePanels, FixResultPanel } from "./ScanStatusOutcomes";
+import "@/app/components/panel/panel.css";
+
+const EMPTY_RESULT = { modules: [] as ModuleResult[], totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0, duration: 0 };
 
 export default function ScanStatus() {
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
-  const [scanning, setScanning] = useState(true);
-  // The server cannot know the query string, so the first paint used to be
-  // "Scanning… Module 1 of 0 · 5%" for every visitor, including one with no
-  // scan at all (Forbidden #4). Until the client has read the URL and either
-  // found a repo or produced a result, show a neutral loading state instead.
+  // The server cannot know the query string, so the first paint must be a
+  // neutral loading state, never "Scanning…" for a visitor with no scan at all
+  // (Forbidden #4). Nothing below shows progress the server did not report.
   const [hydrated, setHydrated] = useState(false);
   // True when the link names no scan, or a scan id that does not exist.
   // Distinct from "failed": nothing ran, nothing was paid for.
   const [noScan, setNoScan] = useState(false);
+  // A status read that failed or timed out: shown with a retry, never as a failed scan.
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  // What the server said about a scan that has not finished (queued / running, how long it has waited).
+  const [wait, setWait] = useState<{ phase: ScanPhase; ageSeconds: number | null } | null>(null);
+  // True while this page is the one running the scan (one POST /api/scan/run, made by <LiveScanTerminal>).
+  const [startRun, setStartRun] = useState(false);
+  const [pollTick, setPollTick] = useState(0);
   useEffect(() => { setHydrated(true); }, []);
   const [elapsed, setElapsed] = useState(0);
-  const [animModules, setAnimModules] = useState<ModuleResult[]>([]);
-  const [animIndex, setAnimIndex] = useState(0);
   const [fixing, setFixing] = useState(false);
   const [fixResult, setFixResult] = useState<FixResult | null>(null);
   const [fixError, setFixError] = useState("");
-  // Customer-supplied GitHub PAT — used for THIS request only, never
-  // stored, never logged. When the customer doesn't have our GitHub
-  // App installed AND isn't logged in via OAuth, this is the no-friction
-  // path to get a fix PR opened on their repo: paste token → run fix → PR.
+  // Customer-supplied GitHub PAT — used for THIS request only, never stored, never logged.
   const [customerPat, setCustomerPat] = useState("");
   const [showPatInput, setShowPatInput] = useState(false);
-
-  // Logged-in customer (GitHub OAuth). When set, the fix flow uses the
-  // session's OAuth access token automatically — no PAT input needed.
-  // Probed via /api/auth/me on mount (which reads the encrypted session
-  // cookie and returns the GitHub login if valid).
+  // Probed via /api/auth/me on mount (reads the encrypted session cookie, returns the login if valid).
   const [signedInUser, setSignedInUser] = useState<{ login: string; email?: string } | null>(null);
   const [upgradingToFix, setUpgradingToFix] = useState(false);
   const [upgradeError, setUpgradeError] = useState<string | null>(null);
-  // Sales paused (lib/sales-pause.js): no upgrade offer for a plan we do not sell.
-  const salesStatus = useSalesStatus();
-  const salesPaused = Boolean(salesStatus && salesStatus.paused);
+  // Paid prompts are shown only while sales are known to be open (fail-closed).
+  const salesOpen = useSalesGate().state === "open";
   useEffect(() => {
     let cancelled = false;
     fetch("/api/auth/me?optional=1", { credentials: "same-origin" })
@@ -72,8 +90,9 @@ export default function ScanStatus() {
     return () => { cancelled = true; };
   }, []);
   const startTimeRef = useRef(Date.now());
-  const scanTriggered = useRef(false);
   const fixTriggered = useRef(false);
+  // Set only when THIS page ran the scan: a revisit shows the stored result and never auto-starts a fix.
+  const ranHere = useRef(false);
 
   const [params, setParams] = useState<{ id: string; repo: string; tier: string }>({ id: "", repo: "", tier: "quick" });
 
@@ -86,108 +105,75 @@ export default function ScanStatus() {
     setParamsRead(true);
   }, []);
 
-  // Timer
+  const busy = !scanResult && !noScan && !lookupError && (startRun || wait !== null);
+
+  // A clock while the scan is not finished: elapsed time, never a progress estimate.
   useEffect(() => {
-    if (!scanning) return;
-    const t = setInterval(() => setElapsed(Math.floor((Date.now() - startTimeRef.current) / 1000)), 500);
+    if (!busy) return;
+    const t = setInterval(() => setElapsed(Math.floor((Date.now() - startTimeRef.current) / 1000)), 1000);
     return () => clearInterval(t);
-  }, [scanning]);
+  }, [busy]);
 
-  // Setup the in-progress module grid from the REAL registry (the hosted
-  // MCP manifest is generated from src/core/registry.js). The previous list
-  // hand-typed 22 names, 7 of which are not GateTest modules at all, and
-  // showed "Module 3 of 22" for a full-engine scan (2026-08-18 audit).
+  // Read the scan's real state. A link that names a session is ALWAYS looked up
+  // first: a finished scan is shown from the stored result (GET /api/scan/status)
+  // and never re-run or re-charged; a queued or running one is polled; only a
+  // purchase with no scan begun is started (the run route claims it atomically).
   useEffect(() => {
-    if (!params.tier) return;
-    const names = params.tier === "quick"
-      ? ["syntax", "lint", "secrets", "codeQuality"]
-      : (REGISTRY_MODULES.modules as Array<{ name: string }>).map((m) => m.name);
-    setAnimModules(names.map((n) => ({ name: n, status: "pending" as const, checks: 0, issues: 0, duration: 0 })));
-  }, [params.tier]);
-
-  // Animate modules
-  useEffect(() => {
-    if (!scanning || animModules.length === 0 || scanResult) return;
-    const t = setInterval(() => {
-      setAnimIndex((prev) => {
-        const next = prev + 1;
-        if (next >= animModules.length) return prev;
-        // Progress only — checks/duration stay 0 until the real result
-        // arrives; a fabricated "17 checks · 320ms" is a lie the customer
-        // pays $99 to read.
-        setAnimModules((mods) =>
-          mods.map((m, i) => ({
-            ...m,
-            status: i < next ? "passed" : i === next ? "running" : "pending",
-          }))
-        );
-        return next;
-      });
-    }, 1200);
-    return () => clearInterval(t);
-  }, [scanning, animModules.length, scanResult]);
-
-  // Trigger scan
-  useEffect(() => {
-    if (scanTriggered.current) return;
-
     const decision = decideScanLink(params, paramsRead);
     if (decision === "waiting") return;
-
-    if (decision === "lookup") {
-      fetch(`/api/scan/status?id=${params.id}`)
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.repoUrl) {
-            setParams((p) => ({ ...p, repo: data.repoUrl, tier: data.tier || p.tier }));
-          } else if (typeof data.error === "string" && data.error.startsWith("Error:")) {
-            // A lookup that itself broke (not "this id does not exist") is a real failure.
-            setScanResult({ status: "failed", modules: [], totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0, duration: 0, error: "Could not load session" });
-            setScanning(false);
-          } else {
-            // Unknown id: there is no scan behind this link — not a failed, paid run.
-            setNoScan(true);
-            setScanning(false);
-          }
-        })
-        .catch(() => {
-          setScanResult({ status: "failed", modules: [], totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0, duration: 0, error: "Could not load session" });
-          setScanning(false);
-        });
-      return;
-    }
-
     if (decision === "none") {
-      // No session id and no repo: nothing can ever start, so never show a
-      // progress bar (Bible Forbidden #4 — the page must not sit at 5%).
+      // No session id and no repo: nothing can ever start, so never show a progress state (Forbidden #4).
       setNoScan(true);
-      setScanning(false);
       return;
     }
-    // The scan is started by <LiveScanTerminal> (mounted below whenever
-    // scanning && repo) — exactly ONE POST /api/scan/run. This page used to
-    // fire its own POST as well, so two paid runs raced each other and the
-    // second could re-charge on a session the first had not yet completed.
-    scanTriggered.current = true;
-  }, [params, paramsRead]);
+    if (decision === "start") {
+      setStartRun(true);
+      return;
+    }
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    setLookupError(null);
+    (async () => {
+      try {
+        const res = await fetch(`/api/scan/status?id=${encodeURIComponent(params.id)}`, { cache: "no-store", signal: timeoutSignal(TIMEOUT_MS.status) });
+        const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+        if (cancelled) return;
+        if (!res.ok) {
+          if (lookupFailureKind(res.status) === "no_scan") {
+            setNoScan(true);
+          } else {
+            setLookupError(customerApiError(data, `The status lookup answered HTTP ${res.status}.`));
+          }
+          return;
+        }
+        const phase = phaseOf(data?.status);
+        const repoUrl = typeof data?.repoUrl === "string" ? data.repoUrl : "";
+        if (repoUrl) setParams((p) => ({ ...p, repo: repoUrl, tier: typeof data?.tier === "string" && data.tier ? data.tier : p.tier }));
+        if (phase === "complete" || phase === "failed" || phase === "expired") {
+          setWait(null);
+          setScanResult(toScanResult<ModuleResult>(data as Record<string, unknown>, phase) as unknown as ScanResult);
+        } else if (phase === "queued" || phase === "running") {
+          setWait({ phase, ageSeconds: typeof data?.ageSeconds === "number" ? data.ageSeconds : null });
+          timer = setTimeout(() => setPollTick((t) => t + 1), POLL_MS);
+        } else if (phase === "awaiting_payment") {
+          setWait(null);
+          setScanResult({ ...EMPTY_RESULT, status: "expired", error: "Checkout was not completed for this link. No scan ran and nothing was charged." });
+        } else if (phase === "not_started" && (repoUrl || params.repo)) {
+          setWait(null);
+          setStartRun(true);
+        } else {
+          setLookupError("The status lookup answered with something this page does not recognise, so it cannot say what state the scan is in.");
+        }
+      } catch (err) {
+        if (!cancelled) setLookupError(requestErrorMessage(err, "The status lookup"));
+      }
+    })();
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
+  // params.repo is read once, at the moment the URL has been read; later repo updates come from this lookup itself.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paramsRead, params.id, pollTick]);
 
-  const formatTime = (s: number) => s >= 60 ? `${Math.floor(s / 60)}m ${(s % 60).toString().padStart(2, "0")}s` : `${s}s`;
-
-  // Parse failed-module details into the {file, issue, module} shape that
-  // /api/scan/fix expects. Delegates to the shared helper at
-  // `website/app/lib/issue-extractor.ts` so the customer page and the admin
-  // Command Center cannot drift apart again. The helper also returns a
-  // separate `unparseable` list so findings without a parseable file
-  // location are surfaced honestly to the customer instead of being
-  // silently filtered out.
-  function extractFixableIssues(modules: ModuleResult[]) {
-    return extractIssuesFromModules(modules).fixable;
-  }
-
-  function extractUnparseableIssues(modules: ModuleResult[]): UnparseableIssue[] {
-    return extractIssuesFromModules(modules).unparseable;
-  }
-
+  const formatTime = formatDuration;
   async function runFix() {
     if (!scanResult || !params.repo) return;
     const { fixable: issues } = extractIssuesFromModules(scanResult.modules);
@@ -200,6 +186,7 @@ export default function ScanStatus() {
     setFixError("");
     try {
       const res = await fetch("/api/scan/fix", {
+        signal: timeoutSignal(TIMEOUT_MS.longRun),
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -218,7 +205,7 @@ export default function ScanStatus() {
       const data = await res.json() as FixResult;
       setFixResult({ ...data, httpStatus: res.status });
     } catch (err) {
-      setFixError(customerApiError(null, "Fix failed. Please try again."));
+      setFixError(requestErrorMessage(err, "The fix run"));
     } finally {
       setFixing(false);
     }
@@ -227,8 +214,10 @@ export default function ScanStatus() {
   async function handleUpgradeToFix(upgradeTier: string) {
     if (upgradingToFix || !params.repo) return;
     setUpgradingToFix(true);
+    setUpgradeError(null);
     try {
       const res = await fetch("/api/checkout", {
+        signal: timeoutSignal(TIMEOUT_MS.checkout),
         method: "POST",
         headers: { "Content-Type": "application/json", ...refHeaders() },
         body: JSON.stringify({ tier: upgradeTier, repoUrl: params.repo }),
@@ -241,26 +230,64 @@ export default function ScanStatus() {
         setUpgradeError(customerApiError(data, "Could not start checkout. Please try again."));
         setUpgradingToFix(false);
       }
-    } catch {
+    } catch (err) {
+      setUpgradeError(requestErrorMessage(err, "Starting checkout"));
       setUpgradingToFix(false);
     }
   }
 
-  // Auto-trigger fix once the scan completes with fixable issues — ONLY
-  // for paid fix-tiers (scan_fix / nuclear). Quick ($29) and Full ($99)
-  // are scan-only tiers; their fix-phase is an upgrade, not an entitlement.
-  // Auto-triggering for them gave away $199 Scan+Fix work for $29.
+  // Auto-trigger the fix once a scan THIS PAGE RAN completes with fixable issues
+  // — only for paid fix tiers (scan_fix / nuclear). A reload shows the stored
+  // result and offers the button: a revisit never starts a fix by itself.
   useEffect(() => {
-    if (fixTriggered.current) return;
+    if (fixTriggered.current || !ranHere.current) return;
     if (scanResult?.status !== "complete") return;
     if ((scanResult.totalIssues || 0) === 0) return;
-    if (extractFixableIssues(scanResult.modules).length === 0) return;
-    // Gate: only Scan+Fix ($199) and Forensic ($399) get the auto-fix.
+    if (extractIssuesFromModules(scanResult.modules).fixable.length === 0) return;
     if (params.tier !== "scan_fix" && params.tier !== "nuclear") return;
     fixTriggered.current = true;
     runFix();
   }, [scanResult, params.tier]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  function rerunThisScan() {
+    setScanResult(null);
+    setWait(null);
+    setLookupError(null);
+    ranHere.current = true;
+    startTimeRef.current = Date.now();
+    setElapsed(0);
+    setStartRun(true);
+  }
+
+  /** The terminal finished the run this page started. */
+  function onRunComplete(raw: Record<string, unknown>) {
+    const data = raw as unknown as ScanResult & { cached?: boolean };
+    // The run route replays a finished purchase with no module rows (`cached`):
+    // that is "already done", not a result. Read the stored rows instead.
+    if (data && data.cached === true && (!data.modules || data.modules.length === 0) && params.id) {
+      ranHere.current = false;
+      setStartRun(false);
+      setPollTick((t) => t + 1);
+      return;
+    }
+    // A status the page cannot draw (pending, running, cancelled) is a failed result, never a bar stuck under "Scanning...".
+    const knownStates = new Set(["complete", "failed", "expired"]);
+    if (!data || !knownStates.has(data.status)) {
+      setScanResult({
+        status: "failed",
+        modules: data?.modules || [],
+        totalModules: data?.totalModules || 0,
+        completedModules: data?.completedModules || 0,
+        totalIssues: data?.totalIssues || 0,
+        totalFixed: data?.totalFixed || 0,
+        duration: data?.duration || 0,
+        error: data?.error ? customerReason(data.error, undefined, "failed") : `Scan returned unexpected state: ${data?.status || "none"}`,
+      });
+    } else {
+      setScanResult(data);
+    }
+    setStartRun(false);
+  }
 
   const isComplete = scanResult?.status === "complete";
   const isFailed = scanResult?.status === "failed";
@@ -268,83 +295,59 @@ export default function ScanStatus() {
   // it says what ran and what did not, and never reads as passed, whatever the count.
   const cut = isComplete ? cutOfResponse(scanResult) : null;
   const notRun = cut ? (scanResult?.engineMeta?.deferred ?? []).map((d) => d.module) : [];
+  // Every module that did not run, and the ONE definition of "clean" every surface below reads.
+  const notRunAll = isComplete ? notRunNames(scanResult) : [];
+  const clean = isComplete && isClean({ totalIssues: scanResult?.totalIssues, modules: scanResult?.modules, notRun: notRunAll, cut: cut ? cut.status : null, checked: scanResult?.checked, gateStatus: scanResult?.engineMeta?.gateStatus });
   const isExpired = scanResult?.status === "expired";
-  const isEndState = isComplete || isFailed || isExpired;
-  const loading = !hydrated || (!scanResult && !params.repo);
-  const displayModules = scanResult ? scanResult.modules : animModules;
-  const onRerun = () => {
-    setScanResult(null);
-    setScanning(true);
-    scanTriggered.current = false;
-    setAnimIndex(0);
-    startTimeRef.current = Date.now();
-  };
-  const displayProgress = scanResult ? 100 : Math.min(Math.round((animIndex / Math.max(animModules.length, 1)) * 95) + 5, 95);
-
+  const loading = !hydrated || (!scanResult && !noScan && !lookupError && !busy);
+  const fixableCount = scanResult ? extractIssuesFromModules(scanResult.modules).fixable.length : 0;
+  const unparseable = scanResult ? extractIssuesFromModules(scanResult.modules).unparseable : [];
+  const fixTier = params.tier === "scan_fix" || params.tier === "nuclear";
+  const totalIssues = scanResult?.totalIssues || 0;
+  const waitPhase = wait ? wait.phase : "starting";
+  const delayed = isDelayed(wait?.phase ?? null, wait?.ageSeconds);
   if (noScan && !scanResult) return <ScanNotFound />;
 
   return (
-    <main className="flex-1 bg-background px-6 py-12 sm:py-16">
-      <div className={`${isComplete && (scanResult?.totalIssues || 0) > 0 ? "max-w-4xl" : "max-w-3xl"} mx-auto transition-all duration-300`}>
-        <ScanHeader cut={cut} isComplete={isComplete} isExpired={isExpired} isFailed={isFailed} loading={loading} scanResult={scanResult} params={params} notRun={notRun} />
+    <main className="rp cp">
+      <div className="cp-wrap" data-width={isComplete && totalIssues > 0 ? undefined : "narrow"}>
+        <ScanHeader cut={cut} isComplete={isComplete} isExpired={isExpired} isFailed={isFailed} delayed={delayed} loading={loading} lookupError={lookupError} queued={wait?.phase === "queued"} repo={params.repo} tier={params.tier} notRun={notRun} notRunAll={notRunAll} clean={clean} scanResult={scanResult} />
 
-        <ProgressBar loading={loading} scanResult={scanResult} animIndex={animIndex} animModules={animModules} displayProgress={displayProgress} scanning={scanning} isComplete={isComplete} isFailed={isFailed} elapsed={elapsed} formatTime={formatTime} />
+        {lookupError && !scanResult && (
+          <LookupFailed message={lookupError} onRetry={() => { setLookupError(null); setPollTick((t) => t + 1); }} />
+        )}
 
-        {/* Live terminal — visible during scan */}
-        {scanning && params.repo && (
+        {/* Not finished — only what the server reported, never an invented percentage or module list */}
+        {busy && (
+          <>
+            <WaitPanel phase={waitPhase} ageSeconds={wait ? wait.ageSeconds : null} elapsed={elapsed} tier={params.tier} />
+            <PendingModules loading={loading} scanResult={scanResult} isComplete={isComplete} isFailed={isFailed} tier={params.tier} />
+          </>
+        )}
+
+        {/* The run this page started: one POST /api/scan/run, made by the terminal */}
+        {startRun && !scanResult && params.repo && (
           <div className="mb-8">
             <LiveScanTerminal
               repoUrl={params.repo}
               tier={params.tier}
               sessionId={params.id}
-              onComplete={(raw) => {
-                const data = raw as unknown as ScanResult;
-                // Normalise any status the UI doesn't render (pending,
-                // running, cancelled) into a failed result so the page never
-                // sits at 100% under a "Scanning..." header.
-                const knownStates = new Set(["complete", "failed", "expired"]);
-                if (!data || !knownStates.has(data.status)) {
-                  setScanResult({
-                    status: "failed",
-                    modules: data?.modules || [],
-                    totalModules: data?.totalModules || 0,
-                    completedModules: data?.completedModules || 0,
-                    totalIssues: data?.totalIssues || 0,
-                    totalFixed: data?.totalFixed || 0,
-                    duration: data?.duration || 0,
-                    error: data?.error ? customerReason(data.error, undefined, "failed") : `Scan returned unexpected state: ${data?.status || "none"}`,
-                  });
-                } else {
-                  setScanResult(data);
-                }
-                setScanning(false);
-              }}
+              onComplete={(raw) => { ranHere.current = true; onRunComplete(raw); }}
               onError={(err) => {
-                setScanResult({
-                  status: "failed",
-                  modules: [],
-                  totalModules: 0,
-                  completedModules: 0,
-                  totalIssues: 0,
-                  totalFixed: 0,
-                  duration: 0,
-                  error: err,
-                });
-                setScanning(false);
+                setScanResult({ ...EMPTY_RESULT, status: "failed", error: err });
+                setStartRun(false);
               }}
             />
           </div>
         )}
 
-        {/* Module list — clean cards, not terminal */}
-        <ModuleRows displayModules={displayModules} />
-
-        <StatsGrid scanResult={scanResult} animIndex={animIndex} elapsed={elapsed} formatTime={formatTime} />
+        {/* Module list — only rows the engine really reported */}
+        {scanResult && scanResult.modules.length > 0 && !isFailed && !isExpired && <ModuleRows modules={scanResult.modules} />}
 
         {/* Completion section */}
         {isComplete && (
-          <div className="space-y-4">
-            <ResultSummary scanResult={scanResult} cut={cut} params={params} fixResult={fixResult} fixing={fixing} runFix={runFix} />
+          <div className="rp-stack">
+            <ResultSummary scanResult={scanResult} cut={cut} notRunAll={notRunAll} clean={clean} totalIssues={totalIssues} fixTier={fixTier} fixableCount={fixableCount} fixResult={fixResult} fixing={fixing} runFix={runFix} />
 
             {/* Forensic modules (forensicStub, errorSwallow) get their own table */}
             {scanResult && scanResult.modules.some((m) => isForensicModule(m.name)) && (
@@ -361,142 +364,133 @@ export default function ScanStatus() {
                 modules={scanResult.modules}
                 repoUrl={params.repo}
                 tier={params.tier}
-                onUpgradeToFix={(_f: Finding) => handleUpgradeToFix("scan_fix")}
+                onUpgradeToFix={salesOpen ? (_f: Finding) => handleUpgradeToFix("scan_fix") : undefined}
                 scanId={params.id || undefined}
+                notChecked={notRunAll}
+                incomplete={totalIssues === 0 && !clean}
               />
             )}
 
             {/* One question, once per scan — a bad answer opens an issue on
                 our side before it lands on a review site. */}
-            {isComplete && (
-              <ScanFeedback surface="repo" scanId={params.id || null} tier={params.tier} contextKey={params.repo} />
-            )}
+            <ScanFeedback surface="repo" scanId={params.id || null} tier={params.tier} contextKey={params.repo} />
 
             {/* Manual-review surfacing — findings whose file location couldn't
-                be parsed go HERE rather than being silently dropped. The
-                customer sees the honest delivery scope: what we will auto-fix
-                vs. what they need to triage themselves. */}
-            {scanResult && extractUnparseableIssues(scanResult.modules).length > 0 && (
-              <div className="p-5 rounded-xl border border-slate-200 bg-slate-50">
-                <h2 className="font-bold text-foreground mb-1">
-                  {extractUnparseableIssues(scanResult.modules).length} issue
-                  {extractUnparseableIssues(scanResult.modules).length > 1 ? "s" : ""} need manual review
+                be parsed go HERE rather than being silently dropped. */}
+            {unparseable.length > 0 && (
+              <section className="glass-card rp-card rp-panel" data-state="manual-review">
+                <h2>
+                  {unparseable.length} issue{unparseable.length > 1 ? "s" : ""} need manual review
                 </h2>
-                <p className="text-xs text-muted mb-3">
+                <p>
                   No file location could be parsed from the finding text — these
                   won&apos;t be in the auto-fix PR. Triage manually:
                 </p>
-                <ul className="space-y-1 text-xs font-mono text-slate-700 max-h-48 overflow-auto">
-                  {extractUnparseableIssues(scanResult.modules).map((u, i) => (
-                    <li key={i} className="truncate">
-                      <span className="text-slate-500">[{moduleLabel(u.module)}]</span> {u.detail}
+                <ul className="rp-mods" style={{ maxHeight: 192, overflow: "auto" }}>
+                  {unparseable.map((u: UnparseableIssue, i: number) => (
+                    <li key={i} style={{ padding: "9px 0" }}>
+                      <span className="name"><span style={{ color: "var(--ink-2)" }}>[{moduleLabel(u.module)}]</span> {u.detail}</span>
                     </li>
                   ))}
                 </ul>
-              </div>
+              </section>
             )}
 
-            {/* What's next — AI fix CTA. Only paid fix-tiers (scan_fix /
-                nuclear) get the "Fix with AI" button. Quick / Full are
-                scan-only tiers; they see an upgrade card instead. */}
-            {(scanResult?.totalIssues || 0) > 0 && (params.tier === "scan_fix" || params.tier === "nuclear") && (
-              <div className="p-5 rounded-xl border border-border bg-[var(--surface-solid)]">
-                <h2 className="font-bold text-foreground mb-2">Or let GateTest fix it for you</h2>
-                <p className="text-sm text-muted mb-4">
+            {/* What's next — AI fix CTA. Only paid fix tiers (scan_fix / nuclear) get the fix button.
+                Quick / Full are scan-only tiers; they see the upgrade card instead (when sales are open). */}
+            {totalIssues > 0 && fixTier && (
+              <section className="glass-card rp-card rp-panel" data-state="fix-offer">
+                <h2>Or let GateTest fix it for you</h2>
+                <p>
                   Skip the copy-paste — the fix engine reads each finding, generates the fix, re-validates against the scanner, writes a regression test, and opens a pull request on your repo. Included with your {params.tier === "nuclear" ? "Forensic Scan" : "Scan + Fix"} tier.
                 </p>
 
                 {!fixResult && !fixing && (
                   <>
-                    <div className="flex flex-col sm:flex-row gap-3">
-                      <button
-                        onClick={runFix}
-                        className="btn-primary px-6 py-3 text-sm text-center"
-                        style={{ background: "#059669" }}
-                      >
-                        Fix {scanResult?.totalIssues} Issue{(scanResult?.totalIssues || 0) > 1 ? "s" : ""} with AI
-                      </button>
-                      <Link href="/#pricing" className="btn-secondary px-6 py-3 text-sm text-center">
-                        Scan Another Repo
-                      </Link>
+                    <p data-fix-scope>{fixScopeSentence(totalIssues, fixableCount)}</p>
+                    <div className="rp-acts-row">
+                      {fixableCount > 0 && (
+                        <button onClick={runFix} className="btn-primary rp-btn">
+                          Fix {fixableCount} Issue{fixableCount > 1 ? "s" : ""} with AI
+                        </button>
+                      )}
+                      <NewScanLink className="btn-secondary rp-btn">Scan Another Repo</NewScanLink>
                     </div>
-
-                    <FixAuthPanel signedInUser={signedInUser} showPatInput={showPatInput} setShowPatInput={setShowPatInput} customerPat={customerPat} setCustomerPat={setCustomerPat} />
+                    <FixAuthPanel
+                      repoUrl={params.repo}
+                      signedInUser={signedInUser}
+                      showPatInput={showPatInput}
+                      setShowPatInput={setShowPatInput}
+                      customerPat={customerPat}
+                      setCustomerPat={setCustomerPat}
+                    />
                   </>
                 )}
 
                 {fixing && (
-                  <div className="flex items-center gap-3 p-4 rounded-lg bg-amber-50 border border-amber-200">
-                    <span className="w-4 h-4 border-2 border-amber-600 border-t-transparent rounded-full animate-spin" />
+                  <div className="rp-note" style={{ marginTop: 0 }} role="status" aria-busy="true">
+                    <span className="rp-vb" data-mark="running" style={{ width: 18, height: 18 }} aria-hidden="true" />
                     <div>
-                      <p className="text-sm font-semibold text-amber-800">The fix engine is reading your code and generating fixes…</p>
-                      <p className="text-xs text-amber-700 mt-0.5">Typically 30&ndash;90 seconds. Each fix is re-scanned before commit.</p>
-
+                      <p><strong>The fix engine is reading your code and generating fixes…</strong></p>
+                      <p>Typically 30&ndash;90 seconds. Each fix is re-scanned before commit.</p>
                     </div>
                   </div>
                 )}
 
                 {fixError && (
-                  <p className="mt-3 text-sm text-amber-700">{fixError}</p>
+                  <p className="cp-msg mt-3" role="alert" data-tone="found"><span className="rp-ring" aria-hidden="true" /><span>{fixError}</span></p>
                 )}
 
-                <FixResultPanel fixResult={fixResult} fixing={fixing} runFix={runFix} />
-
-              </div>
+                <FixResultPanel fixResult={fixResult} runFix={runFix} fixing={fixing} />
+              </section>
             )}
 
-            {/* Upgrade carousel for Quick / Full customers (scan-only tiers).
-                Dynamic personalised copy — pulls the actual issue count from
-                this scan so the visitor sees "47 issues — Scan + Fix will
-                fix up to ~47 of them in a PR" not generic feature copy. */}
+            {/* Upgrade offer for Quick / Full (scan-only tiers) — a paid prompt, shown only while sales are open. */}
             {upgradeError && (
-              <p role="status" className="text-sm text-muted p-4 rounded-xl border border-border bg-[var(--surface-solid)]">{upgradeError}</p>
+              <ReportNote tone="found" role="alert">{upgradeError}</ReportNote>
             )}
-            {!salesPaused && (scanResult?.totalIssues || 0) > 0 && (params.tier === "quick" || params.tier === "full") && (
-              <UpgradeCards scanResult={scanResult} params={params} upgradingToFix={upgradingToFix} handleUpgradeToFix={handleUpgradeToFix} />
+            {totalIssues > 0 && (params.tier === "quick" || params.tier === "full") && (
+              <UpgradeCards tier={params.tier} totalIssues={totalIssues} upgrading={upgradingToFix} onUpgrade={handleUpgradeToFix} />
             )}
 
             {(scanResult?.totalIssues || 0) === 0 && !cut && (
-              <div className="p-5 rounded-xl border border-border bg-[var(--surface-solid)]text-center">
-                <p className="text-sm text-muted mb-4">
-                  {params.tier === "quick"
-                    ? `Passed the Quick Scan. Want to go deeper with the ${HOSTED_FULL_SCAN_MODULES}-module Full Scan?`
-                    : `Clean across the ${HOSTED_FULL_SCAN_MODULES}-module repository suite.`}
-
-                </p>
-                <div className="flex flex-col sm:flex-row gap-3 justify-center">
-                  {params.tier === "quick" && (
-                    <Link href="/#pricing" className="btn-primary px-6 py-3 text-sm text-center">
-                      Run Full Scan — $99
-                    </Link>
+              <section className="glass-card rp-card rp-panel" data-state="next-step">
+                <p>
+                  {!clean
+                    ? notAPassLine({ totalIssues: scanResult?.totalIssues, modules: scanResult?.modules ?? [], notRun: notRunAll })
+                    : params.tier === "quick" ? "Passed the Quick Scan." : `Clean across the ${HOSTED_FULL_SCAN_MODULES}-module repository suite.`}
+                  {clean && params.tier === "quick" && (
+                    <SalesGate closed={null}>
+                      {" "}Want to go deeper with the {HOSTED_FULL_SCAN_MODULES}-module Full Scan?
+                    </SalesGate>
                   )}
-                  <Link href="/#pricing" className="btn-secondary px-6 py-3 text-sm text-center">
-                    Scan Another Repo
-                  </Link>
+                </p>
+                <div className="rp-acts-row">
+                  {params.tier === "quick" && (
+                    <SalesGate closed={null}>
+                      <button type="button" onClick={() => handleUpgradeToFix("full")} disabled={upgradingToFix} className="btn-primary rp-btn disabled:opacity-60">
+                        Run Full Scan — {tierPrice("full")}
+                      </button>
+                    </SalesGate>
+                  )}
+                  <NewScanLink className="btn-secondary rp-btn">Scan Another Repo</NewScanLink>
                 </div>
-              </div>
+              </section>
             )}
 
             {/* Save & access later */}
-            <div className="p-4 rounded-xl border border-border bg-background-alt text-center">
-              <p className="text-sm text-muted">
-                Bookmark this page to revisit your results, or view all your scans at{" "}
-                <Link href="/dashboard" className="text-accent font-medium hover:underline">My Scans</Link>.
-              </p>
-            </div>
-
-            {/* Branding */}
-            <p className="text-center text-xs text-muted pt-2">
-              Scanned by GateTest &middot; gatetest.io
+            <p className="cp-foot !mt-2">
+              Bookmark this page to revisit your results, or view all your scans at{" "}
+              <Link href="/dashboard">My Scans</Link>. Scanned by GateTest &middot; gatetest.io
             </p>
           </div>
         )}
 
-        <EndStatePanels isExpired={isExpired} isFailed={isFailed} scanResult={scanResult} params={params} onRerun={onRerun} />
+        <EndStatePanels isExpired={isExpired} isFailed={isFailed} scanResult={scanResult} params={params} onRerun={rerunThisScan} />
 
         {/* Scanning notice */}
-        {scanning && !isEndState && (
-          <p className="text-center text-xs text-muted mt-4">
+        {busy && (
+          <p className="cp-foot !mt-4">
             One-time payment per scan via Stripe.
           </p>
         )}

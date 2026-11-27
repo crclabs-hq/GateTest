@@ -1,0 +1,35 @@
+[Unit]
+Description=GateTest Sovereign Verification Appliance (Air-Gapped)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gatetest
+Group=gatetest
+WorkingDirectory=/opt/gatetest
+EnvironmentFile=-/etc/gatetest/appliance.env
+Environment=NODE_ENV=production
+Environment=GATETEST_AIRGAP=1
+Environment=GATETEST_OFFLINE=1
+Environment=GATETEST_NO_TELEMETRY=1
+Environment=GATETEST_ENFORCE_STANDING=1
+ExecStart=/usr/bin/node /opt/gatetest/bin/gatetest-mcp.mjs
+Restart=on-failure
+RestartSec=5s
+
+# Hardened Linux sandbox
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/gatetest/receipts
+
+[Install]
+WantedBy=multi-user.target

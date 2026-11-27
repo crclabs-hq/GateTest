@@ -15,7 +15,8 @@ const { scrubEvent, scrubBreadcrumb } = require("@/app/lib/sentry-scrubber") as 
 Sentry.init({
   dsn: process.env.SENTRY_DSN,
 
-  sendDefaultPii: true,
+  // No IP address or cookie attached (ePrivacy/PECR; docs/ops/FEATURE-SWITCHES.md).
+  sendDefaultPii: false,
 
   tracesSampleRate: process.env.NODE_ENV === "development" ? 1.0 : 0.1,
 

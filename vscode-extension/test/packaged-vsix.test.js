@@ -156,8 +156,8 @@ describe('the packaged .vsix', () => {
 
     const packaged = JSON.parse(fs.readFileSync(ext('package.json'), 'utf8'));
     assert.strictEqual(packaged.version, manifest.version);
-    assert.strictEqual(packaged.license, 'MIT');
-    assert.match(fs.readFileSync(ext('LICENSE.txt'), 'utf8'), /^MIT License/, 'LICENSE text matches package.json "license"');
+    assert.strictEqual(packaged.license, 'SEE LICENSE IN LICENSE');
+    assert.match(fs.readFileSync(ext('LICENSE.txt'), 'utf8'), /^Proprietary License/, 'LICENSE text matches package.json "license"');
     const repoLicense = path.join(EXT_DIR, '..', 'LICENSE');
     if (fs.existsSync(repoLicense)) {
       const norm = (s) => s.replace(/\r\n/g, '\n');

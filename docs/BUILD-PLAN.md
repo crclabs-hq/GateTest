@@ -134,6 +134,8 @@ rungs and the precision ratchet) is recorded `done` with its commit and what was
 measured. Whatever is Craig's to decide is a decision, and its items are
 `blocked` on it.
 
+**Launch precision (F, GT-F.315 to GT-F.329, ADR-034).** Craig, 2026-11-25: a very high benchmark, because an unreliable product that pumps out false results puts people at risk. Measured the same day: 1.2% of 260 judged blocking findings on 19 unseen repos deserved to block, and recall is 0 of 1415 on the OWASP Benchmark. The programme is labelled answer keys by tier, a weekly unseen holdout, two judges per sample and a lower-bound bar to block. Third-party scanners are lab yardsticks only ("we were testing against them that's all"; "none of our products are open source"): never bundled, installed or run in the product, and every miss they show becomes a rule of our own with a control pair. Counsel review, any paid data licence and the packaging bundler are decisions D-BM1 to D-BM3.
+
 ## The estate and Gluecron alignment
 
 GateTest's phases follow Gluecron's order and cite its ids rather than rebuild

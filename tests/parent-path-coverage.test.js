@@ -32,7 +32,10 @@ const ALLOWED = {
 // adds the /legal and /score index pages). They are tolerated here and NEVER
 // fail as stale, so main stays green whichever PR merges first; a stale entry
 // only prints a note. Delete this set once #9769 is on main (added 2026-11-21).
-const FIXED_ELSEWHERE = new Set(['/legal', '/score']);
+// '/product': this branch (design/reports-security-pages, #10188) adds /product/signed-reports;
+// the /product index page is added by #10190 (design/product-tier-pages, website/app/product/page.tsx).
+// Delete '/product' here once #10190 is on main (added 2026-11-24).
+const FIXED_ELSEWHERE = new Set(['/legal', '/score', '/product']);
 
 function scratch(files) {
   const root = makeTempDir('parent-paths-');
@@ -92,7 +95,7 @@ describe('parent-path coverage', () => {
   it('control: /connect and /github (the 2026-11-21 gaps) resolve via config redirects', () => {
     const cfg = fs.readFileSync(path.join(__dirname, '..', 'website', 'next.config.ts'), 'utf8');
     assert.match(cfg, /source: "\/github", destination: "\/github\/setup"/);
-    assert.match(cfg, /source: "\/connect", destination: "\/connect\/gluecron"/);
+    assert.match(cfg, /source: "\/connect", destination: "\/connect\/merjax"/);
     assert.match(cfg, /source: "\/score\/:owner", destination: "\/score"/);
   });
 });

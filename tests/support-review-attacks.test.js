@@ -149,7 +149,7 @@ describe('must-not-display: every round-1 and round-2 invented answer, in every 
     const deps = armedDeps({ script: [choose(['refunds.free-cli-tool'])] });
     const r = await answerQuestion({ ...INPUT, message: 'Is the CLI free?' }, deps);
     const shown = compose(r, { ticket: 'none' });
-    assert.ok(shown.includes('The GateTest CLI tool is free and open source under the MIT License.'));
+    assert.ok(shown.includes('The GateTest CLI tool is free to run locally under our proprietary license (it is not open source).'));
     assert.ok(!/Full Scan is free/i.test(shown));
     assert.ok(assembledOnly(shown, factMap(runtimeFacts({ env: deps.env }))).ok);
     const borrowed = armedDeps({ script: [choose(['refunds.free-cli-tool'])] });

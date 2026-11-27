@@ -47,7 +47,14 @@ const DERIVE_RE = /\b(?:resolve|normalize|join|relative|realpath|realpathSync|ba
 const DECODE_RE = /\bdecodeURI(?:Component)?\b|\bunescape\b|\batob\b|\bBuffer\s*\.\s*from\b|\bJSON\s*\.\s*parse\b/;
 const REPLACE_CALL_RE = /\.\s*replace(?:All)?\s*\(/;
 const ASSIGN_RE = /(?:\b(?:const|let|var)\s+)?(?<![\w$])([A-Za-z_$][\w$]*)\s*=(?![=>])\s*(.*)$/;
-const DESTRUCTURE_RE = /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*([^;]*?)\s*;?\s*$/;
+const DESTRUCTURE_RE = /\b(?:const|let|var)\s*\{([^}]*)\}\s*=([^;]*)$/;
+
+/** A line without trailing whitespace and one statement-ending `;` (linear; a lazy-capture regex tail is not). */
+function stripStatementEnd(line) {
+  let s = String(line).trimEnd();
+  if (s.endsWith(';')) s = s.slice(0, -1).trimEnd();
+  return s;
+}
 
 /** Normalised request-data expressions found on a masked line. */
 function taintedExpressions(maskedLine, rootRe) {
@@ -110,9 +117,9 @@ function carriers(masked, lines, sinkIdx, exprs, isGuardOp) {
   for (let j = Math.max(0, sinkIdx - MAX_BACK); j < sinkIdx; j++) {
     const code = masked[j] || '';
     if (!code.includes('=')) continue;
-    const dm = DESTRUCTURE_RE.exec(code);
+    const dm = DESTRUCTURE_RE.exec(stripStatementEnd(code));
     if (dm) {
-      const parent = unwrapValue(dm[2]);
+      const parent = unwrapValue(dm[2].trim());
       for (const part of dm[1].split(',')) {
         const [key, alias] = part.split('=')[0].split(':').map((x) => x.trim());
         const name = alias || key;
@@ -302,10 +309,26 @@ function helperAssertCovers(ctx, g) {
   return assertingCall(ctx.masked[g] || '', refs, kindContext(ctx, refs)) && scopeStaysOpen(ctx.masked, g, ctx.sinkIdx, 0);
 }
 
+/**
+ * `A || name(args);` as [, indent, A, name, args] or null. Each `||` is tried
+ * left to right with linear string work: one regex with `(.+?)\\s*\\|\\|` and
+ * a `\\s*;?\\s*$` tail was cubic on a long whitespace run.
+ */
+function splitOrCall(code) {
+  const tail = /^\s*([A-Za-z_$][\w$]*)\s*\(([^()]*)\)$/;
+  for (let at = code.indexOf('||'); at >= 0; at = code.indexOf('||', at + 1)) {
+    const left = code.slice(0, at).trimEnd();
+    const indent = left.length - left.trimStart().length;
+    const right = tail.exec(stripStatementEnd(code.slice(at + 2)));
+    if (right && left.length > indent) return [code, code.slice(0, indent), left.slice(indent), right[1], right[2]];
+  }
+  return null;
+}
+
 /** `A || abort(res);` — continues only when A holds, if `abort` is a function in this file that throws or exits. */
 function orExitCovers(ctx, g) {
   const code = ctx.masked[g] || '';
-  const m = /^(\s*)(.+?)\s*\|\|\s*([A-Za-z_$][\w$]*)\s*\(([^()]*)\)\s*;?\s*$/.exec(code);
+  const m = splitOrCall(code);
   if (!m) return false;
   const def = functionDefs(ctx.masked, ctx.lines).get(m[3]);
   if (!def || !/\bthrow\b|\bprocess\s*\.\s*exit\b/.test(def.code)) return false;
@@ -366,5 +389,5 @@ function narrowedBySwitch(lines, masked, idx, names) {
 
 module.exports = {
   guardCoversSink, taintedExpressions, wrappedBy, references, carriers, unwrapValue, narrowedBySwitch,
-  functionDefs, unprovenHelpers, sanitisedBy, expandChecks,
+  functionDefs, unprovenHelpers, sanitisedBy, expandChecks, splitOrCall,
 };

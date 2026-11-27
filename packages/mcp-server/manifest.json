@@ -13,7 +13,7 @@
   "documentation": "https://gatetest.io/mcp",
   "support": "https://github.com/crclabs-hq/gatetest/issues",
   "icon": "icon.png",
-  "license": "MIT",
+  "license": "Proprietary",
   "keywords": ["mcp", "claude", "code-quality", "security", "auto-fix"],
   "server": {
     "type": "node",

@@ -40,7 +40,7 @@ describe('site shell', () => {
   it('the root layout renders the header and footer once', () => {
     const layout = read(path.join(APP, 'layout.tsx'));
     assert.match(layout, /<SiteHeader \/>/);
-    assert.match(layout, /<SiteFooter \/>/);
+    assert.match(layout, /<SiteFooter salesState=\{readSalesState\(\)\} \/>/);
   });
 
   it('no public page imports or renders its own Navbar / Footer', () => {

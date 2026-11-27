@@ -2,6 +2,11 @@
 
 import { useState, useEffect, useRef } from "react";
 import { TIERS } from "@/app/lib/checkout-tiers";
+import { StateGlyph, type GlyphState } from "@/app/components/StateGlyph";
+import "./report/report.css";
+import "./report/report-rows.css";
+import "./panel/panel.css";
+import { publicModuleName } from "@/app/lib/module-label";
 import {
   classifyScanResponse,
   readJsonBody,
@@ -10,6 +15,7 @@ import {
   tierScopeLine,
   type ScanOutcomeKind,
 } from "@/app/lib/scan-outcome";
+import { requestErrorMessage, timeoutSignal, TIMEOUT_MS } from "@/app/scan/status/fetch-timeout";
 
 interface LogEntry {
   time: number;
@@ -59,6 +65,8 @@ export default function LiveScanTerminal({ repoUrl, tier, sessionId, onComplete,
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ repoUrl, tier, ...(sessionId ? { sessionId } : {}) }),
+      // The route allows 300 s; past that the page says so instead of waiting for ever.
+      signal: timeoutSignal(TIMEOUT_MS.longRun),
     })
       .then(async (res) => {
         const body = await readJsonBody(res);
@@ -70,8 +78,8 @@ export default function LiveScanTerminal({ repoUrl, tier, sessionId, onComplete,
           const details = (mod.details as string[]) || [];
           const issues = (mod.issues as number) || 0;
           if (mod.status !== "failed" || issues === 0) continue;
-          addLog({ type: "module-fail", module: mod.name as string, message: `${mod.name} — ${issues} issue${issues > 1 ? "s" : ""} found` });
-          for (const d of details.slice(0, 5)) addLog({ type: "issue", module: mod.name as string, message: d });
+          addLog({ type: "module-fail", module: publicModuleName(mod.name as string), message: `${publicModuleName(mod.name as string)} — ${issues} issue${issues > 1 ? "s" : ""} found` });
+          for (const d of details.slice(0, 5)) addLog({ type: "issue", module: publicModuleName(mod.name as string), message: d });
           if (details.length > 5) addLog({ type: "info", message: `  ...${details.length - 5} more` });
         }
 
@@ -83,7 +91,8 @@ export default function LiveScanTerminal({ repoUrl, tier, sessionId, onComplete,
       })
       .catch((err) => {
         console.error("[live-scan-terminal] scan request failed:", err instanceof Error ? err.message : String(err));
-        addLog({ type: "error", message: "\nGATE: FAILED — the scan request failed" });
+        const msg = requestErrorMessage(err, "The scan request");
+        addLog({ type: "error", message: `\nGATE: FAILED — ${msg}` });
         setOutcome("failed");
         setRunning(false);
         onError("the scan request failed");
@@ -106,13 +115,14 @@ export default function LiveScanTerminal({ repoUrl, tier, sessionId, onComplete,
     }
   }, [logs]);
 
+  // Colour is a token, and amber only on a finding line (DESIGN.md section 2); the rest is ink.
   const getColor = (type: LogEntry["type"]) => {
     switch (type) {
-      case "module-fail": return "text-danger";
-      case "issue": return "text-white/70";
-      case "complete": return outcome === "issues" || outcome === "partial" ? "text-white font-bold" : "text-emerald-400 font-bold";
-      case "error": return "text-danger font-bold";
-      default: return "text-white/50";
+      case "module-fail": return "rp-t-found";
+      case "issue": return "rp-t-dim";
+      case "complete": return "rp-t-strong";
+      case "error": return "rp-t-strong";
+      default: return "rp-t-dim";
     }
   };
 
@@ -130,45 +140,34 @@ export default function LiveScanTerminal({ repoUrl, tier, sessionId, onComplete,
     : outcome === "issues" ? "ISSUES"
     : outcome === "partial" ? (notCheckedAll ? "NOT CHECKED" : "PARTIAL")
     : "PASSED";
-  const statusClass = running
-    ? "text-emerald-400 animate-pulse"
-    : outcome === "failed" ? "text-danger" : outcome === "issues" ? "text-white" : outcome === "partial" ? "text-white" : "text-emerald-400";
-  const barClass = running
-    ? "w-full bg-emerald-400/40 animate-pulse"
-    : outcome === "failed" ? "w-full bg-danger" : outcome === "partial" ? "w-full bg-white/60" : "w-full bg-emerald-400";
+  const glyph: GlyphState = running ? "running"
+    : outcome === "failed" ? "failed" : outcome === "issues" ? "blocking" : outcome === "partial" ? "notChecked" : "pass";
+  const barClass = running ? "rp-t-bar rp-t-wait" : "rp-t-bar";
 
   return (
-    <div className="rounded-xl border border-white/10 overflow-hidden bg-panel shadow-2xl">
+    <div className="rp-term" data-outcome={running ? "waiting" : outcome ?? "none"}>
       {/* Terminal header */}
-      <div className="px-4 py-3 flex items-center gap-2 border-b border-white/6 bg-white/[0.02]">
-        <div className="w-3 h-3 rounded-full bg-white/15" />
-        <div className="w-3 h-3 rounded-full bg-white/15" />
-        <div className="w-3 h-3 rounded-full bg-white/15" />
-        <span className="ml-3 text-xs text-white/30 font-mono">
-          gatetest --suite {tier} {repoUrl.replace("https://github.com/", "")}
+      <div className="rp-term-head">
+        <span className="grow">
+          gatetest --suite {tier} {repoUrl.replace(/^https?:\/\/[^/]+\//, "")}
         </span>
-        <span className={`ml-auto text-xs font-medium tracking-wider ${statusClass}`} role="status">
-          {statusWord}
-        </span>
+        <span role="status"><StateGlyph state={glyph} label={statusWord} /></span>
       </div>
 
-      {/* Activity bar — pulses while waiting (no progress estimate exists), solid when answered */}
-      <div className="h-0.5 bg-white/5">
-        <div className={`h-full transition-all duration-500 ${barClass}`} />
+      {/* Activity bar: pulses while waiting (no progress estimate exists), solid when answered */}
+      <div className="rp-t-track" aria-hidden="true">
+        <div className={barClass} />
       </div>
 
       {/* Terminal output */}
-      <div
-        ref={terminalRef}
-        className="p-5 font-mono text-xs leading-relaxed max-h-125 overflow-y-auto"
-      >
+      <div ref={terminalRef} className="rp-term-body" tabIndex={0} aria-label="Scan output">
         {logs.map((log, i) => (
           <div key={i} className={`${getColor(log.type)} whitespace-pre-wrap`}>
             {getPrefix(log.type)}{log.message}
           </div>
         ))}
         {running && (
-          <div className="text-white/30 mt-1">
+          <div className="rp-t-dim mt-1">
             {"  "}waiting for results · {elapsed}s <span className="animate-pulse">▍</span>
           </div>
         )}

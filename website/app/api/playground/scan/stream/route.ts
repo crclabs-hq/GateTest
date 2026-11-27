@@ -69,11 +69,12 @@ import { trackFunnel } from "@/app/lib/adoption-track";
 import { type ModuleResultEnvelope } from "@/app/lib/scan-modules";
 import { runEngineForTier, hostedModulesForTier } from "@/app/lib/scan-engine-dispatch";
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
-import { loadRepoFiles, resolveBaseBranchSha, withoutServerCredential, type ReadCoverage } from "@/app/lib/gluecron-client";
+import { loadRepoFiles, resolveBaseBranchSha, withoutServerCredential, gatePublicMerjaxRepo, type ReadCoverage } from "@/app/lib/gluecron-client";
 import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { resolveFreeScanViewer, type FreeScanViewer } from "@/app/lib/free-scan-viewer";
 import { CUSTOMER_COOKIE_NAME } from "@/app/lib/customer-session";
-import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
+import { createFreeSuiteGuard } from "@/app/lib/free-suite-limit";
+import { visitorLimitBody } from "../../limit-body";
 import { customerModules } from "@/app/lib/customer-scan-payload";
 import { customerReason } from "@/app/lib/not-checked-copy";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -81,9 +82,9 @@ const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
   parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { withReadCoverage, needsSignInNotice } = require("@/app/lib/read-coverage") as {
+const { withReadCoverage, merjaxGateRefusal } = require("@/app/lib/read-coverage") as {
   withReadCoverage: <T>(result: T, readCoverage: ReadCoverage | null) => T;
-  needsSignInNotice: (owner: string, repo: string) => { error: string; hint: string };
+  merjaxGateRefusal: (gate: { state: string }, owner: string, repo: string) => { status: number; code: string; error: string; hint: string; retryAfter?: number } | null;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shareToken = require("@/app/lib/share-token") as { signShare: (r: unknown) => string | null };
@@ -117,6 +118,7 @@ const freeSuite = require("@/app/lib/free-suite") as {
   FREE_SUITE_LABEL: string;
   FREE_SUITE_TIER: string;
   FREE_SUITE_MAX_FILES: number;
+  emptyRunReasonOf: (r: unknown) => "busy" | "budget" | null;
   isFreeSuiteSource: (path: string) => boolean;
   tallyBands: (findings: PreviewFinding[]) => BandCounts;
   describeFreeRun: (
@@ -181,7 +183,7 @@ export async function POST(req: NextRequest) {
   const limit = await freeSuiteGuard(req);
   if (!limit.allowed) {
     return new Response(
-      JSON.stringify({ error: `Too many free scans — wait and try again (${freeSuiteLimitWords()}).` }),
+      JSON.stringify(visitorLimitBody()),
       { status: 429, headers: { "Content-Type": "application/json", ...(limit.headers || {}) } }
     );
   }
@@ -198,10 +200,18 @@ export async function POST(req: NextRequest) {
   // The parsed hostname decides the platform (repo-url.js); this surface reads
   // public GitHub repositories only, so any other host is refused here.
   const parsed = parseHostedRepoUrl(repoUrl);
+  // Merjax: only a repository the host itself calls public is read (gatePublicMerjaxRepo); anything else is refused or said honestly.
+  let merjaxRef: string | null = null;
   if (parsed && parsed.host === "gluecron") {
-    return new Response(JSON.stringify(needsSignInNotice(parsed.owner, parsed.repo)), { status: 403, headers: { "Content-Type": "application/json" } });
+    const gate = await gatePublicMerjaxRepo(parsed.owner, parsed.repo);
+    const refusal = merjaxGateRefusal(gate, parsed.owner, parsed.repo);
+    if (refusal) {
+      const { status, retryAfter, ...refusalBody } = refusal;
+      return new Response(JSON.stringify(refusalBody), { status, headers: { "Content-Type": "application/json", ...(retryAfter ? { "Retry-After": String(retryAfter) } : {}) } });
+    }
+    merjaxRef = gate.state === "public" ? gate.ref : null;
   }
-  if (!parsed || parsed.host !== "github") {
+  if (!parsed || (parsed.host !== "github" && !merjaxRef)) {
     return new Response(
       JSON.stringify({ error: "repo_url must be a public github.com URL — e.g. https://github.com/owner/repo" }),
       { status: 400, headers: { "Content-Type": "application/json" } }
@@ -288,10 +298,11 @@ export async function POST(req: NextRequest) {
         let fetchMs = 0;
         try {
           const fetchStart = Date.now();
-          const loaded = await withoutServerCredential(host, token, () => loadRepoFiles(owner, repo, "HEAD", token, {
+          const loaded = await withoutServerCredential(host, token, () => loadRepoFiles(owner, repo, merjaxRef || "HEAD", token, {
             maxFiles: freeSuite.FREE_SUITE_MAX_FILES,
             filter: freeSuite.isFreeSuiteSource,
             host,
+            ...(merjaxRef ? { anonymousPublic: true } : {}),
           }));
           readCoverage = loaded.readCoverage ?? null;
           fetchMs = Date.now() - fetchStart;
@@ -331,6 +342,7 @@ export async function POST(req: NextRequest) {
           fileContents,
           token,
           deadlineMs: startedAt + ENGINE_BUDGET_MS,
+          interactive: true,
           onModuleEnd: (result: ModuleResultEnvelope) => {
             send("module:end", {
               name: result.name,
@@ -349,6 +361,12 @@ export async function POST(req: NextRequest) {
         });
         // A file the host refused is unread, never clean (read-coverage.js).
         const judged = withReadCoverage(engine, readCoverage);
+        // A run that scanned nothing is never a result: the visitor is told so, with a retry (scan-error.js `busy`).
+        if (freeSuite.emptyRunReasonOf(engine)) {
+          console.warn(`[playground/stream] ${owner}/${repo}: not checked, ${freeSuite.emptyRunReasonOf(engine)}: no module ran`);
+          send("error", scanError.scanErrorEvent("busy"));
+          return;
+        }
         const { modules, totalIssues } = engine;
 
         // What ran is read from the run: the locked list, the counts and the

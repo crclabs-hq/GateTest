@@ -26,6 +26,7 @@
 import { loggedFailure } from "@/app/lib/api-error";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
+import { captureWorkerError } from "@/app/lib/worker-capture";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { runScan } from "@/app/lib/scan-executor";
 import { sendGluecronCallback, retryTransient } from "@/app/lib/gluecron-callback";
@@ -68,6 +69,8 @@ interface CallbackArgs {
   host?: string;
   /** public | private | "not checked": what the signed webhook stated (GT-D.7). */
   repoVisibility?: string;
+  /** The GitHub App installation the signed webhook named for this job: its token writes the status and comment. */
+  installationId?: number;
   scanResult: unknown;
   /** The worker re-queued this job once for a deadline-partial read: post pending, not error. */
   readRetrying?: boolean;
@@ -92,15 +95,18 @@ async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
     // their own repo would see nothing post. resolveGithubToken returns the
     // env PAT if one is set (unchanged for the self-hosted path) or mints an
     // App token via the private key; null when neither is available, in
-    // which case sendGithubCallback logs and skips. (KI #29.)
+    // which case sendGithubCallback logs and skips. (KI #29.) The job's own
+    // installation token comes first: the box PAT is dead (KI 112), and a
+    // status written with it answered 401 on every private repo (2026-11-24).
     let appToken: string | undefined;
     const slashParts = args.repository.split("/");
     if (slashParts.length === 2) {
       try {
-        const { resolveGithubToken } = await import("@/app/lib/github-app");
-        const resolved = await resolveGithubToken(slashParts[0], slashParts[1]);
+        const { githubCallbackToken } = await import("@/app/lib/github-app");
+        const resolved = await githubCallbackToken(slashParts[0], slashParts[1], args.installationId ?? null);
         if (resolved.token) appToken = resolved.token;
       } catch (err) {
+        captureWorkerError(err, "scan-worker-tick:app-token");
         console.error("[worker-tick] App token resolution failed", {
           repository: args.repository,
           error: err instanceof Error ? err.message : String(err),
@@ -242,6 +248,7 @@ export async function POST(req: NextRequest) {
       }
       // error-ok — any other ensure failure must not stop a tick that might still drain older rows
       console.error("[scan-worker/tick] schema ensure failed (continuing):", err);
+      captureWorkerError(err, "scan-worker-tick:schema-ensure");
     }
 
     // Ticks do not migrate (ADR-015 A06). The console schema is asserted by one read-only,
@@ -292,6 +299,7 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     const msg = err instanceof Error ? err.message : "worker tick crashed";
     console.error("[scan-worker/tick] crashed:", msg);
+    captureWorkerError(err, "scan-worker-tick:crashed");
     return NextResponse.json({ ok: false, error: msg }, { status: 200 });
   }
 }

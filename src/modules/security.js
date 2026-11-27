@@ -36,7 +36,7 @@ const { holeIsSanitised, sanitisedSpans, sqlStateBefore, slotAllows } = require(
 const { everyEvalIsFixedLiteral } = require('../core/static-literal');
 const fs = require('fs');
 const path = require('path');
-const { findRepoRoot } = require('../core/repo-root');
+const { findRepoRoot, isOwnGateTestRepo } = require('../core/repo-root');
 const { repoRelative } = require('../core/repo-path');
 const { hostedNotCheckedReason } = require('../core/hosted-mode');
 const { literalKindAt } = require('../core/source-strip');
@@ -48,6 +48,9 @@ const { scanBodyIdentity } = require('../core/body-identity-rules');
 const { scanHardcodedHosts } = require('../core/hardcoded-host-rules');
 const { scanLifecycle } = require('../core/lifecycle-rules');
 const { isTestPath } = require('../core/test-paths');
+const {
+  valueIsErrorCodeOfSlot, isCountingDigits, innerHtmlIsQrSvg, isUrlParserVector, hasUnreadableSessionWrite, envFileHoldsRealValues, envUrlCarriesNoPassword, isSeedOrFixturePath, isDocExampleLine, sessionAssignments, redirectSource,
+} = require('../core/security-fp-evidence');
 const { findPasswordDefects, hashesPasswordOnModel } = require('../core/password-rules');
 const { findMarkedSanitize } = require('../core/marked-sanitize');
 const { isIllustrationPath } = require('../core/scan-scope');
@@ -66,10 +69,12 @@ const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
 const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
-const { valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert, isEnvNameTableEntry, secretShape } = require('../core/secret-value-shape');
+const { isCredentialShaped, valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert, isEnvNameTableEntry, secretShape } = require('../core/secret-value-shape');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
-const http = require('http');
-const https = require('https');
+const { guardedFetch } = require('../core/guarded-fetch');
+const { isOffline } = require('../core/offline');
+const { ParseIndex } = require('../core/parse-index');
+const { analyzeJsTaint } = require('../core/cfg-taint');
 
 // SQL injection via string concatenation or template-literal interpolation
 // of an identifier into a SQL string, built or used at a query-like sink
@@ -84,6 +89,7 @@ const SQL_KEYWORDS = 'SELECT|INSERT|UPDATE|DELETE|CREATE|DROP';
 const SQL_CONCAT_RE = new RegExp(`(['"])(?:${SQL_KEYWORDS})\\b(?:(?!\\1).)*\\1\\s*\\+\\s*[A-Za-z_$][\\w.$]*`, 'i');
 const SQL_TEMPLATE_RE = new RegExp('(?<![\\w$)\\]])`(?:' + SQL_KEYWORDS + ')\\b(?:(?!`).)*\\$\\{[^}]+\\}(?:(?!`).)*`', 'i');
 const SQL_SINK_RE = /\.\s*(?:query|execute|raw|run|all)\s*\(/;
+const SQL_TAINT_SOURCE_RE = /\b(?:req|request|ctx|c)\s*\.(?:body|query|params|headers|cookies)\b|\bsearchParams\.get\s*\(|\bformData\s*\(/;
 const SQL_ASSIGN_RE = /^\s*(?:const|let|var)\s+(\w+)\s*=/;
 const SQL_INJECTION_LOOKAHEAD = 15;
 
@@ -655,6 +661,7 @@ class SecurityModule extends BaseModule {
   async run(result, config) {
     this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
+    this._parseIndex = (config && (config._parseIndex || config.parseIndex)) || new ParseIndex(projectRoot);
     const budgetMs = config && config._moduleTimeoutMs;
     this._budgetAt = typeof budgetMs === 'number' && budgetMs > 0 ? Date.now() + budgetMs * MODULE_BUDGET_SHARE : null;
     this._notAnalysed = 0;
@@ -725,6 +732,7 @@ class SecurityModule extends BaseModule {
       result.addCheck('security:not-checked', true, {
         severity: 'info',
         notChecked: true,
+        partial: true,
         message: `Security scan stopped at its time budget (${Math.round((budgetMs * MODULE_BUDGET_SHARE) / 1000)}s of the module's ${Math.round(budgetMs / 1000)}s): ` +
           `${this._notAnalysed} file(s) not analysed by the scan that was cut` +
           `${budgetSkipped.length ? `; not run at all: ${budgetSkipped.join(', ')}` : ''}. Findings cover only the rest.`,
@@ -735,6 +743,8 @@ class SecurityModule extends BaseModule {
     if (skipped.length > 0) {
       result.addCheck('security:budget', true, {
         severity: 'info',
+        notChecked: true,
+        partial: true,
         details: skipped,
         message: `budget cut after ${fileScans.length - skipped.length}/${fileScans.length} checks — ` +
           `the ${Math.round(timeBudgetMs / 1000)}s security file-scan time budget was reached before: ` +
@@ -911,7 +921,7 @@ class SecurityModule extends BaseModule {
         regex: new RegExp(INNER_HTML_ASSIGN_RE.source, 'g'),
         name: 'innerHTML assignment',
         severity: 'high',
-        safeIf: (line, allLines, at) => this._innerHtmlAssignmentIsSafe(line, allLines, at),
+        safeIf: (line, allLines, at) => this._innerHtmlAssignmentIsSafe(line, allLines, at) || innerHtmlIsQrSvg(allLines, at),
       },
       { regex: /document\.write\s*\(/g, name: 'document.write()', severity: 'high' },
       { regex: /child_process.*exec\s*\(/g, name: 'shell exec without sanitization', severity: 'high' },
@@ -960,7 +970,21 @@ class SecurityModule extends BaseModule {
       // flagged got's RegExp because `[^)]*` ran through the regex body.
       { regex: /(?:\b(?:child_process|childProcess|cp)\.|(?<![\w$.]))(?:exec|execSync)\s*\(\s*(?!\[)[^)]*(?:\+|\$\{)/g, name: 'shell exec with interpolated input', severity: 'critical' },
       { regex: /\$\{.*req\.(params|query|body)/g, name: 'unsanitized user input in template', severity: 'critical' },
-      { regex: /res\.redirect\s*\(\s*req\./g, name: 'open redirect risk', severity: 'high' },
+      // Not a redirect to an attacker's choice when the target is the request's own
+      // path (`req.originalUrl`), or a session property
+      // that EVERY assignment in the project writes only a literal, the request
+      // path, or a value tested by a same-file sanitiser first (hackathon-starter
+      // app.js:183-187, 17 holdout findings). `req.query.next` still fires.
+      {
+        regex: /res\.redirect\s*\(\s*req\./g,
+        name: 'open redirect risk',
+        severity: 'high',
+        safeIf: (line, _lines, _i, ctx) => {
+          const src = redirectSource(line);
+          if (!src) return false;
+          return src.safe === true || ctx.sessionPropIsSameOrigin(src.sessionProp);
+        },
+      },
       { regex: /\.createReadStream\s*\(\s*req\./g, name: 'path traversal risk', severity: 'critical' },
       // Math.random() is a SECURITY finding only when the value is a
       // credential — see `mathRandomIsSecuritySensitive` at the top of this
@@ -1020,7 +1044,9 @@ class SecurityModule extends BaseModule {
     // website/app/api/scan/* — orchestrator code that talks ABOUT eval patterns
     //                          in PR/result text, not eval() calls
     // website/app/components/LiveScanTerminal — Math.random for animation timing
-    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|website\/app\/lib\/scan-modules|website\/app\/components\/howitworks|website\/app\/for|website\/app\/api\/admin\/auth|website\/app\/api\/scan|website\/app\/components\/LiveScanTerminal|tests|integrations\/infra)\//;
+    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
+      ? /(?:^|\/)(?:src\/modules|src\/core|website\/app\/lib\/scan-modules|website\/app\/components\/howitworks|website\/app\/for|website\/app\/api\/admin\/auth|website\/app\/api\/scan|website\/app\/components\/LiveScanTerminal|tests|integrations\/infra)\//
+      : /(?:^|\/)tests\//;
 
     // Project-level middleware posture (2026-08-18 audit advancement #6:
     // helmet + CSRF were recall misses). Signals are collected from
@@ -1028,6 +1054,24 @@ class SecurityModule extends BaseModule {
     // exactly `app.use(helmet…)` / `app.use(csrf())` sitting inside a
     // /* block comment */, which a naive grep counts as protection.
     const posture = { express: false, sessionMw: false, mutatingRoute: false, csrf: false, helmet: false };
+
+    // `req.session.<prop>`: is every write to it, anywhere in the scanned
+    // files, same-origin by construction? At least one write must exist.
+    const sessionMemo = new Map();
+    const sessionPropIsSameOrigin = (prop) => {
+      if (sessionMemo.has(prop)) return sessionMemo.get(prop);
+      const writes = [];
+      for (const f of files) {
+        let c;
+        try { c = this._read(f); } catch { continue; }
+        if (!c.includes('session') || this._isTestPath(repoRelative(projectRoot, f).replace(/\\/g, '/'))) continue;
+        if (hasUnreadableSessionWrite(c)) { sessionMemo.set(prop, false); return false; }
+        if (c.includes(prop)) writes.push(...sessionAssignments(c, prop));
+      }
+      const ok = writes.length > 0 && writes.every(Boolean);
+      sessionMemo.set(prop, ok);
+      return ok;
+    };
 
     for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file);
@@ -1106,7 +1150,7 @@ class SecurityModule extends BaseModule {
             // rule is looking for. Controls live in
             // tests/security-innerhtml-escaping.test.js — a suppression with
             // no positive control is indistinguishable from a broken rule.
-            if (pattern.safeIf && pattern.safeIf(line, lines, i)) continue;
+            if (pattern.safeIf && pattern.safeIf(line, lines, i, { sessionPropIsSameOrigin })) continue;
             result.addCheck(`security:${pattern.name}:${relPath}:${i + 1}`, false, asVendoredFinding({
               file: relPath,
               line: i + 1,
@@ -1157,7 +1201,9 @@ class SecurityModule extends BaseModule {
     // Same exclusion list as _checkSourcePatterns — this scanner's own
     // pattern definitions and marketing copy describing SQL injection
     // legitimately contain the shapes it's designed to detect.
-    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|website\/app\/lib\/scan-modules|website\/app\/components\/howitworks|website\/app\/for|website\/app\/api\/admin\/auth|website\/app\/api\/scan|website\/app\/components\/LiveScanTerminal|tests|integrations\/infra)\//;
+    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
+      ? /(?:^|\/)(?:src\/modules|src\/core|website\/app\/lib\/scan-modules|website\/app\/components\/howitworks|website\/app\/for|website\/app\/api\/admin\/auth|website\/app\/api\/scan|website\/app\/components\/LiveScanTerminal|tests|integrations\/infra)\//
+      : /(?:^|\/)tests\//;
 
     let totalFindings = 0;
     const importCache = new Map(); // one per run: a helper file is read once
@@ -1182,6 +1228,7 @@ class SecurityModule extends BaseModule {
       // lines.
       const masked = this._maskedLines(content);
       const resolveImport = makeImportResolver({ projectRoot, file, lines, cache: importCache });
+      const reportedLines = new Set();
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
@@ -1194,6 +1241,7 @@ class SecurityModule extends BaseModule {
 
         // Built and used at a sink on the same line — flag directly.
         if (SQL_SINK_RE.test(line)) {
+          reportedLines.add(i + 1);
           this._reportSqlInjection(result, relPath, i + 1);
           totalFindings++;
           continue;
@@ -1206,8 +1254,35 @@ class SecurityModule extends BaseModule {
         const varRe = new RegExp(`\\b${assignMatch[1]}\\b`);
         const lookahead = lines.slice(i + 1, i + 1 + SQL_INJECTION_LOOKAHEAD);
         if (lookahead.some((l) => SQL_SINK_RE.test(l) && varRe.test(l))) {
+          reportedLines.add(i + 1);
           this._reportSqlInjection(result, relPath, i + 1);
           totalFindings++;
+        }
+      }
+
+      // AST CFG intra/inter-procedural dataflow taint pass (src/core/cfg-taint.js):
+      // catches multi-line `+=` SQL accumulation, destructured request inputs,
+      // and helper-function SQL builders missed by the 15-line regex lookahead.
+      if (SQL_SINK_RE.test(content) && SQL_TAINT_SOURCE_RE.test(content)) {
+        const cfg = analyzeJsTaint(content, file, { parseIndex: this._parseIndex || null });
+        if (cfg.status === 'analyzed' && cfg.findings.length > 0) {
+          for (const f of cfg.findings) {
+            if (f.sink !== 'sql-query') continue;
+            if (reportedLines.has(f.line)) continue;
+            // Also avoid double-reporting when the regex pass already flagged the
+            // SQL string build line just above the sink in the same statement window.
+            let nearDuplicate = false;
+            for (const prev of reportedLines) {
+              if (prev <= f.line && f.line - prev <= SQL_INJECTION_LOOKAHEAD) {
+                nearDuplicate = true;
+                break;
+              }
+            }
+            if (nearDuplicate) continue;
+            reportedLines.add(f.line);
+            this._reportSqlInjection(result, relPath, f.line);
+            totalFindings++;
+          }
         }
       }
     }
@@ -1333,7 +1408,9 @@ class SecurityModule extends BaseModule {
    * nothing at all, while every competitor ships this check (KI #89).
    */
   _checkDisclosure(projectRoot, result) {
-    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
+      ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
+      : /(?:^|\/)tests\//;
     const configTexts = [];
     for (const file of this._within(this._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
       const relPath = repoRelative(projectRoot, file);
@@ -1390,7 +1467,9 @@ class SecurityModule extends BaseModule {
 
   _checkWeakPasswordHashing(projectRoot, result) {
     const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
-    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
+      ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
+      : /(?:^|\/)tests\//;
 
     // A weak, fast digest being constructed: the call shape is located on
     // the masked line, the algorithm name is string content read from the raw
@@ -1464,7 +1543,9 @@ class SecurityModule extends BaseModule {
    * severity: its precision is measured on its own id (Doctrine 16).
    */
   _checkWeakIntegrityHash(projectRoot, result) {
-    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
+      ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
+      : /(?:^|\/)tests\//;
     for (const file of this._within(this._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/')) || isTestPath(relPath)) continue;
@@ -1517,7 +1598,9 @@ class SecurityModule extends BaseModule {
    */
   _checkPasswordHandling(projectRoot, result) {
     const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
-    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
+      ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
+      : /(?:^|\/)tests\//;
     const sources = [];
     for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file).replace(/\\/g, '/');
@@ -1557,7 +1640,9 @@ class SecurityModule extends BaseModule {
    */
   _checkMarkedSanitize(projectRoot, result) {
     const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
-    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
+      ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
+      : /(?:^|\/)tests\//;
     for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file).replace(/\\/g, '/');
       if (SCANNER_PATH_RE.test(relPath) || isTestPath(relPath) || isIllustrationPath(relPath.toLowerCase())) continue;
@@ -1606,7 +1691,9 @@ class SecurityModule extends BaseModule {
   _checkPrototypePollution(projectRoot, result) {
     const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
     const importCache = new Map(); // one-hop imports, per run
-    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
+      ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
+      : /(?:^|\/)tests\//;
 
     // `something[req.body…] = ` / `[req.query…]` / `[req.params…]`, also
     // ctx/request/event for Koa/Lambda-style handlers.
@@ -1673,7 +1760,9 @@ class SecurityModule extends BaseModule {
   _checkPathTraversal(projectRoot, result) {
     const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
     const importCache = new Map(); // one-hop imports, per run
-    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
+      ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
+      : /(?:^|\/)tests\//;
 
     const FS_SINK_RE = new RegExp(String.raw`\b(?:fs|fsp|fsPromises)\s*\.\s*(?:promises\s*\.\s*)?(?:readFile|readFileSync|writeFile|writeFileSync|appendFile|appendFileSync|createReadStream|createWriteStream|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|open|openSync)\s*\([^)]*${REQUEST_DATA_RE.source}`);
     // sendFile/download take a path just as directly.
@@ -1826,7 +1915,9 @@ class SecurityModule extends BaseModule {
 
   /** Shared walk for the two rules above: one finding per file, test and scanner paths skipped. */
   _requestSinkRule(projectRoot, result, finder, spec) {
-    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
+      ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
+      : /(?:^|\/)tests\//;
     for (const file of this._within(this._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/')) || this._isTestPath(relPath)) continue;
@@ -1849,11 +1940,21 @@ class SecurityModule extends BaseModule {
     }
   }
 
+  _isGitTracked(projectRoot, rel) {
+    if (!fs.existsSync(path.join(projectRoot, '.git'))) return false;
+    return this._execFile('git', ['ls-files', '--error-unmatch', '--', rel], { cwd: projectRoot }).exitCode === 0;
+  }
+
   _checkFilePermissions(projectRoot, result) {
     const sensitiveFiles = ['.env', 'key.pem', 'cert.pem', 'id_rsa', 'credentials.json'];
     for (const filename of sensitiveFiles) {
       const filePath = path.join(projectRoot, filename);
       if (fs.existsSync(filePath)) {
+        // Git records the exec bit and nothing else: the mode of a TRACKED file
+        // is the clone's umask, not a fact about the repository (fastapi
+        // full-stack template `.env`, 644, 2026-11-24). Only an untracked
+        // sensitive file has a mode of its own to report.
+        if (this._isGitTracked(projectRoot, filename)) continue;
         try {
           const stats = fs.statSync(filePath);
           const mode = (stats.mode & 0o777).toString(8);
@@ -1880,13 +1981,23 @@ class SecurityModule extends BaseModule {
     try {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
       const scripts = pkg.scripts || {};
-      const suspicious = ['curl', 'wget', 'nc ', 'netcat', 'base64', '| sh', '| bash'];
+      const suspicious = [
+        { label: 'curl', re: /(?:^|[\s;&|`(])curl\b/ },
+        { label: 'wget', re: /(?:^|[\s;&|`(])wget\b/ },
+        { label: 'nc ', re: /(?:^|[\s;&|`(])nc\s+/ },
+        { label: 'netcat', re: /(?:^|[\s;&|`(])netcat\b/ },
+        { label: 'base64', re: /(?:^|[\s;&|`(])base64\b/ },
+        { label: '| sh', re: /\|\s*sh\b/ },
+        { label: '| bash', re: /\|\s*bash\b/ },
+      ];
 
       for (const [name, cmd] of Object.entries(scripts)) {
-        for (const pattern of suspicious) {
-          if (cmd.includes(pattern)) {
+        if (typeof cmd !== 'string') continue;
+        for (const { label, re } of suspicious) {
+          if (re.test(cmd)) {
             result.addCheck(`security:script:${name}`, false, {
-              message: `Suspicious pattern "${pattern}" in script "${name}"`,
+              file: 'package.json',
+              message: `Suspicious pattern "${label}" in script "${name}"`,
               suggestion: 'Review this script for supply chain attack vectors',
             });
           }
@@ -1927,21 +2038,21 @@ class SecurityModule extends BaseModule {
       // Slack tokens
       { regex: /(?<![a-zA-Z0-9_])(xoxb-[a-zA-Z0-9-]+|xoxp-[a-zA-Z0-9-]+|xoxs-[a-zA-Z0-9-]+)/g, name: 'Slack Token' },
       // Stripe keys
-      { regex: /(?<![a-zA-Z0-9_])(sk_live_[a-zA-Z0-9]{20,}|pk_live_[a-zA-Z0-9]{20,}|sk_test_[a-zA-Z0-9]{20,})/g, name: 'Stripe Key' },
+      { regex: /(?<![a-zA-Z0-9_])(sk_live_[a-zA-Z0-9]{20,}|sk_test_[a-zA-Z0-9]{20,})/g, name: 'Stripe Key' },
       // Private keys
       { regex: /-----BEGIN\s+(RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/g, name: 'Private Key' },
       // JWT tokens (eyJ followed by base64)
       { regex: /(?<![a-zA-Z0-9_/])(eyJ[a-zA-Z0-9_-]{30,}\.eyJ[a-zA-Z0-9_-]{30,}\.[a-zA-Z0-9_-]+)/g, name: 'JWT Token' },
       // Database connection strings with credentials
       { regex: /(mongodb(\+srv)?|postgres|postgresql|mysql|mariadb|redis|amqp):\/\/[^:\s]+:[^@\s]+@[^\s"'`]+/gi, name: 'Database Connection String with Credentials' },
-      // Generic API key assignments
-      { regex: /(?:api[_-]?key|apikey)\s*[:=]\s*['"][a-zA-Z0-9_\-/.]{10,}['"]/gi, name: 'API Key', identifierKeyed: true },
+      // Generic API key assignments (including env-fallback literals like `process.env.KEY || 'secret'`)
+      { regex: /(?:api[_-]?key|apikey)\s*[:=]\s*(?:0+\s*(?:\|\||\?\?)\s*)?['"][a-zA-Z0-9_\-/.]{10,}['"]/gi, name: 'API Key', identifierKeyed: true },
       // Generic secrets/passwords/tokens in assignments
-      { regex: /(?:secret|password|passwd|pwd|token|auth_token|access_token|refresh_token|client_secret)\s*[:=]\s*['"][a-zA-Z0-9_\-/.+]{8,}['"]/gi, name: 'Hardcoded Secret/Password/Token', identifierKeyed: true },
+      { regex: /(?:secret|password|passwd|pwd|token|auth_token|access_token|refresh_token|client_secret)\s*[:=]\s*(?:0+\s*(?:\|\||\?\?)\s*)?['"][a-zA-Z0-9_\-/.+]{8,}['"]/gi, name: 'Hardcoded Secret/Password/Token', identifierKeyed: true },
       // High-entropy hex strings assigned to suspicious variable names
-      { regex: /(?:secret|key|token|password|credential|auth)\s*[:=]\s*['"][0-9a-fA-F]{32,}['"]/gi, name: 'High-Entropy Hex String', identifierKeyed: true },
+      { regex: /(?:secret|key|token|password|credential|auth)\s*[:=]\s*(?:0+\s*(?:\|\||\?\?)\s*)?['"][0-9a-fA-F]{32,}['"]/gi, name: 'High-Entropy Hex String', identifierKeyed: true },
       // High-entropy base64 strings assigned to suspicious variable names
-      { regex: /(?:secret|key|token|password|credential|auth)\s*[:=]\s*['"][A-Za-z0-9+/]{32,}={0,2}['"]/gi, name: 'High-Entropy Base64 String', identifierKeyed: true },
+      { regex: /(?:secret|key|token|password|credential|auth)\s*[:=]\s*(?:0+\s*(?:\|\||\?\?)\s*)?['"][A-Za-z0-9+/]{32,}={0,2}['"]/gi, name: 'High-Entropy Base64 String', identifierKeyed: true },
     ];
 
     // Two kinds of pattern above, and they must be told apart (secrets.js
@@ -1964,8 +2075,14 @@ class SecurityModule extends BaseModule {
     // happen to contain the word, and they still fire — the first cut of
     // this rule skipped them, which is the recall hole this comment guards.
     const CREDENTIAL_WORD = 'password|passwd|secret|token|api[_-]?key|credential';
-    const LABEL_RE = new RegExp(
-      `^(?:${CREDENTIAL_WORD})$|^[a-z]*[_.-][a-z_.-]*(?:${CREDENTIAL_WORD})[a-z_.-]*$|^[a-z_.-]*(?:${CREDENTIAL_WORD})[a-z_.-]*[_.-][a-z_.-]*$`, 'i');
+    // Linear O(n) label matcher — avoids cubic ReDoS from overlapping `[a-z_.-]*` quantifiers.
+    const CREDENTIAL_WORD_EXACT_RE = new RegExp(`^(?:${CREDENTIAL_WORD})$`, 'i');
+    const CREDENTIAL_WORD_ANY_RE = new RegExp(`(?:${CREDENTIAL_WORD})`, 'i');
+    const isCredentialLabel = (v) => {
+      if (!v || !/^[a-z_.-]+$/i.test(v)) return false;
+      if (CREDENTIAL_WORD_EXACT_RE.test(v)) return true;
+      return /[_.-]/.test(v) && CREDENTIAL_WORD_ANY_RE.test(v);
+    };
     // A value that names a FILE (`token = "make.bat"`, django
     // docs/_ext/djangodocs.py:287 — the loop variable of a command-line
     // rewriter) or a credential slot is a name, not a credential. The one
@@ -1981,8 +2098,13 @@ class SecurityModule extends BaseModule {
     const labelValue = (matched, ctx) => {
       const q = matched.match(/['"]([^'"]*)['"]\s*$/);
       if (!q) return false;
-      if (LABEL_RE.test(q[1]) || valueNamesSomething(q[1])) return true;
-      return assignmentNamesSomething(((ctx && ctx.before) || '') + matched.match(/^[\w$]*/)[0], q[1], ctx);
+      if (isCredentialLabel(q[1]) || valueNamesSomething(q[1])) return true;
+      const slot = ((ctx && ctx.before) || '') + matched.match(/^[\w$]*/)[0];
+      // An error code or enum member of the slot's own name
+      // (`password: 'incorrectPassword'`, `RESET_PASSWORD: 'resetPassword'`) and a
+      // counting run (`'1234567890'`) are labels and filler, not credentials.
+      if (valueIsErrorCodeOfSlot(slot, q[1], ctx) || isCountingDigits(q[1], ctx)) return true;
+      return assignmentNamesSomething(slot, q[1], ctx);
     };
 
     let totalFindings = 0;
@@ -2060,56 +2182,82 @@ class SecurityModule extends BaseModule {
         // case it was written for. Expansions are now masked positionally by
         // `maskInterpolations` below, which handles both correctly.
         // Measured by tests/secrets-interpolated-credentials.test.js.
-        if (/CHANGE_?ME|YOUR[_-]?[A-Z_]*(KEY|SECRET|TOKEN)|<[^>]*(key|secret|token|password)[^>]*>|x{6,}|process\.env\.|os\.environ|getenv\(|placeholder|REPLACE_?ME|insert[_-]?(key|token)/i.test(line)) {
+        if (/CHANGE_?ME|YOUR[_-]?[A-Z_]*(KEY|SECRET|TOKEN)|<[^>]*(key|secret|token|password)[^>]*>|placeholder|REPLACE_?ME|insert[_-]?(key|token)/i.test(line)) {
           continue;
         }
 
-        // A credential built out of variable EXPANSIONS is a reference, not a
-        // committed secret. Matching runs against a length-preserving mask so
-        // an expansion cannot supply the characters a credential is made of,
-        // while `match.index` still points at the real line.
-        //
-        // Deliberately NOT a whole-line skip: masking removes only the
-        // expansion, so a literal secret sharing the line — or sitting in the
-        // password position beside an expanded username — still matches. See
-        // tests/secrets-interpolated-credentials.test.js.
-        const maskedLine = maskInterpolations(line);
+        // A credential built out of variable EXPANSIONS or env reads is a
+        // reference, not a committed secret. Matching runs against a
+        // length-preserving mask so an expansion or `process.env.*` read
+        // cannot supply the characters a credential is made of, while
+        // `match.index` still points at the real line and a fallback literal
+        // or sibling secret on the same line still matches.
+        const maskedLine = maskInterpolations(line).replace(
+          /process\.env(?:\.[A-Za-z_$][\w$]*|\[\s*(['"])[^'"]*\1\s*\])?|os\.environ(?:\.get\s*\([^)]*\)|\[\s*(['"])[^'"]*\2\s*\])?|(?<![.\w])getenv\s*\([^)]*\)/g,
+          (m) => '0'.repeat(m.length),
+        );
 
         let matchedThisLine = false;
         for (const pattern of secretPatterns) {
           if (matchedThisLine) break; // one line = one secret, not one per overlapping pattern
           pattern.regex.lastIndex = 0;
-          const match = pattern.regex.exec(maskedLine);
-          if (match) {
+          let match;
+          while ((match = pattern.regex.exec(maskedLine)) !== null) {
+            if (match[0].length === 0) {
+              if (!pattern.regex.global) break;
+              pattern.regex.lastIndex += 1;
+              continue;
+            }
+            if (/x{6,}/i.test(match[0])) {
+              if (!pattern.regex.global) break;
+              continue;
+            }
             // The permissive userinfo classes of the connection-string rule
             // are the one place a mask can still satisfy the pattern, so the
             // password position is checked explicitly.
-            if (credentialIsFullyExpanded(match[0])) continue;
-            if (connectionStringIsDevDefault(match[0], line)) continue;
-            if (pattern.identifierKeyed && labelValue(match[0], { before: (line.slice(0, match.index).match(/[\w$]*$/) || [''])[0], readNames })) continue;
+            if (credentialIsFullyExpanded(match[0])) { if (!pattern.regex.global) break; continue; }
+            if (connectionStringIsDevDefault(match[0], line)) { if (!pattern.regex.global) break; continue; }
+            if (pattern.identifierKeyed && labelValue(match[0], { before: (line.slice(0, match.index).match(/[\w$]*$/) || [''])[0], readNames, lines, i })) { if (!pattern.regex.global) break; continue; }
             // A table mapping slots to the env-var names they live under.
-            if (pattern.identifierKeyed && isEnvNameTableEntry(lines, i, readNames)) continue;
+            if (pattern.identifierKeyed && isEnvNameTableEntry(lines, i, readNames)) { if (!pattern.regex.global) break; continue; }
             // AWS documents `AKIAIOSFODNN7EXAMPLE` as THE key to write in
             // docs; it authenticates nothing anywhere. secrets.js already
             // knew that (PUBLISHED_EXAMPLE_CREDENTIALS) — this rule reported
             // that module's own copy of the list and blocked this repo's
             // full suite (src/modules/secrets.js:166, 2026-09-14).
-            if (PUBLISHED_EXAMPLE_CREDENTIALS.has(match[0])) continue;
+            if (PUBLISHED_EXAMPLE_CREDENTIALS.has(match[0])) { if (!pattern.regex.global) break; continue; }
             // The source of a regex literal describes a shape; it is not a
             // value. Same column on the raw line — the mask is length-
             // preserving.
-            if (masked && literalKindAt(lines, masked, i, match.index) === 'regex') continue;
+            if (masked && literalKindAt(lines, masked, i, match.index) === 'regex') { if (!pattern.regex.global) break; continue; }
+            // Prose inside a block comment whose lines carry no `*` leader
+            // (ky source/types/options.ts:409, `token: 'secret123'` in a doc example).
+            if (masked && literalKindAt(lines, masked, i, match.index) === 'comment') { if (!pattern.regex.global) break; continue; }
+            // A seed file's dev login (`const password = 'admin123'`): quiet unless
+            // the value is itself credential-shaped (long, high entropy).
+            if (pattern.identifierKeyed && isSeedOrFixturePath(relPath)
+              && !isCredentialShaped(((match[0].match(/['"]([^'"]*)['"]\s*$/) || [])[1] || ''))) { if (!pattern.regex.global) break; continue; }
+            // An example JWT under an OpenAPI `example:` block documents a response shape.
+            // A URL-parser test-vector table (WHATWG urltestdata.json): the URL is the input being parsed.
+            if (pattern.name === 'Database Connection String with Credentials' && /\.json$/i.test(basename) && isUrlParserVector(lines, i)) { if (!pattern.regex.global) break; continue; }
+            if (pattern.name === 'JWT Token' && /\.(?:ya?ml|json)$/i.test(basename) && isDocExampleLine(lines, i)) { if (!pattern.regex.global) break; continue; }
             // `'jwtSecret' in options` — the quoted text is a property NAME
             // being tested for, not a value being assigned (prisma
             // packages/3-extensions/supabase/src/runtime/supabase.ts:183).
-            if (pattern.identifierKeyed && /^\s+in\b/.test(maskedLine.slice(match.index + match[0].length))) continue;
+            if (pattern.identifierKeyed && /^\s+in\b/.test(maskedLine.slice(match.index + match[0].length))) { if (!pattern.regex.global) break; continue; }
             // Algolia DocSearch config — `algolia: { appId, apiKey, indexName }`
             // in a Docusaurus site. That apiKey is the SEARCH-ONLY key Algolia
             // tells you to commit; every DocSearch site ships it in the
-            // browser bundle (trpc www/docusaurus.config.ts:48). Only the
-            // `apiKey` inside a block that opens with `algolia:` is exempt.
-            if (pattern.identifierKeyed && /\bapi[_-]?key\s*[:=]/i.test(line)
-              && lines.slice(Math.max(0, i - 6), i + 1).some((l) => /\balgolia\s*[:=]\s*\{/.test(l))) continue;
+            // browser bundle (trpc www/docusaurus.config.ts:48). Only a bare
+            // `apiKey` (never `adminApiKey`) inside an open `algolia: {` block
+            // (no closing `}` in between) is exempt.
+            if (pattern.identifierKeyed) {
+              const slotName = ((line.slice(0, match.index).match(/[\w$]*$/) || [''])[0]) + (match[0].match(/^[\w$-]*/) || [''])[0];
+              if (/^api[_-]?key$/i.test(slotName) && this._inAlgoliaBlock(lines, i)) {
+                if (!pattern.regex.global) break;
+                continue;
+              }
+            }
             matchedThisLine = true;
             // Preview comes from the ORIGINAL line — the mask is
             // length-preserving, so the offsets carry over.
@@ -2126,7 +2274,9 @@ class SecurityModule extends BaseModule {
               suggestion: 'Move this value to environment variables or a secrets manager. Never commit secrets to source control.',
             });
             totalFindings++;
+            break;
           }
+          pattern.regex.lastIndex = 0;
         }
       }
     }
@@ -2157,6 +2307,20 @@ class SecurityModule extends BaseModule {
     }
   }
 
+  _inAlgoliaBlock(lines, lineIdx) {
+    const start = Math.max(0, lineIdx - 6);
+    for (let k = lineIdx; k >= start; k--) {
+      const l = lines[k];
+      const openMatch = /\balgolia\s*[:=]\s*\{/.exec(l);
+      if (openMatch) {
+        if (k === lineIdx) return true;
+        return !l.slice(openMatch.index + openMatch[0].length).includes('}');
+      }
+      if (k < lineIdx && l.includes('}')) return false;
+    }
+    return false;
+  }
+
   async _checkSecurityHeaders(config, result) {
     let url;
     try {
@@ -2168,6 +2332,26 @@ class SecurityModule extends BaseModule {
     if (!url) {
       result.addCheck('security:headers', true, {
         message: 'No live URL configured — skipping security headers check',
+      });
+      return;
+    }
+
+    // Hosted repository scans must never fetch a URL committed inside the
+    // scanned repository's .gatetest.json (SSRF / internal network probe).
+    if (this._isHosted(config)) {
+      result.addCheck('security:headers:not-checked', false, {
+        severity: 'info',
+        notChecked: true,
+        message: 'Live security headers check skipped on hosted repository scan (repo-configured URL refused)',
+      });
+      return;
+    }
+
+    if (isOffline()) {
+      result.addCheck('security:headers:not-checked', false, {
+        severity: 'info',
+        notChecked: true,
+        message: 'Live security headers check skipped in offline mode',
       });
       return;
     }
@@ -2433,7 +2617,10 @@ class SecurityModule extends BaseModule {
         cwd: projectRoot,
       });
 
-      if (exitCode === 0) {
+      // A tracked `.env` is a template, not a leak, when it holds only
+      // stand-ins and plain settings: say nothing then. One real-looking value
+      // and it fires as before.
+      if (exitCode === 0 && envFileHoldsRealValues(fs.readFileSync(envPath, 'utf-8'))) {
         result.addCheck(`security:env-tracked:${envFile}`, false, {
           file: envFile,
           severity: 'error',
@@ -2453,7 +2640,7 @@ class SecurityModule extends BaseModule {
         if (match) {
           const value = match[2].trim().replace(/^['"]|['"]$/g, '');
           // Flag values that look like real secrets (high entropy, not placeholders)
-          if (value.length > 20 && !/^(your_|changeme|placeholder|example|xxx|test|dummy)/i.test(value)) {
+          if (value.length > 20 && !envUrlCarriesNoPassword(value) && !/^(your_|changeme|placeholder|example|xxx|test|dummy)/i.test(value)) {
             if (/[A-Za-z]/.test(value) && /[0-9]/.test(value) && /[^A-Za-z0-9]/.test(value)) {
               result.addCheck(`security:env-secret:${envFile}:${match[1]}`, false, {
                 file: envFile,
@@ -2470,18 +2657,27 @@ class SecurityModule extends BaseModule {
     }
   }
 
-  _fetchHeaders(url, timeout) {
-    return new Promise((resolve, reject) => {
-      const parsedUrl = new (require('url').URL)(url);
-      const client = parsedUrl.protocol === 'https:' ? https : http;
-
-      const req = client.get(url, { timeout, headers: { 'User-Agent': 'GateTest/1.0' } }, (res) => {
-        resolve(res.headers);
-        res.resume();
-      });
-      req.on('error', reject);
-      req.on('timeout', () => { req.destroy(); reject(new Error('Timeout')); });
+  async _fetchHeaders(url, timeout) {
+    const { response } = await guardedFetch(
+      url,
+      {
+        method: 'GET',
+        headers: { 'User-Agent': 'GateTest/1.0' },
+        signal: AbortSignal.timeout(timeout),
+      },
+      this._egress()
+    );
+    const headers = {};
+    response.headers.forEach((value, key) => {
+      headers[key.toLowerCase()] = value;
     });
+    try {
+      if (response.body && typeof response.body.cancel === 'function') {
+        await response.body.cancel();
+      }
+    } catch { // error-ok — response body already closed or drained
+    }
+    return headers;
   }
 }
 
