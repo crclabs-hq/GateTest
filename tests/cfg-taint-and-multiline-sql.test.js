@@ -147,6 +147,31 @@ describe('AST CFG Dataflow Taint Engine (src/core/cfg-taint.js)', () => {
     assert.deepStrictEqual(analyzeJsTaint(safeObj, '/app/handlers-safe.js').findings, []);
   });
 
+  it('HTTP Location header open-redirect sink with parseurl/url.format and leading-slash sanitizer (control pair)', () => {
+    const vulnLoc = [
+      'function serveDir(req, res) {',
+      '  const parsed = parseurl.original(req);',
+      '  parsed.pathname += "/";',
+      '  const target = url.format(parsed);',
+      '  res.setHeader("Location", target);',
+      '}',
+    ].join('\n');
+    const rVuln = analyzeJsTaint(vulnLoc, '/app/serve-vuln.js');
+    assert.strictEqual(rVuln.findings.length, 1);
+    assert.strictEqual(rVuln.findings[0].sink, 'open-redirect');
+
+    const safeLoc = [
+      'function serveDirSafe(req, res) {',
+      '  const parsed = parseurl.original(req);',
+      '  parsed.pathname = collapseLeadingSlashes(parsed.pathname + "/");',
+      '  const target = url.format(parsed);',
+      '  res.setHeader("Location", target);',
+      '  res.setHeader("Content-Type", req.query.ct);',
+      '}',
+    ].join('\n');
+    assert.deepStrictEqual(analyzeJsTaint(safeLoc, '/app/serve-safe.js').findings, []);
+  });
+
   it('three-state honesty: syntax error reports parse_error and unsupported language reports unsupported_language', () => {
     const badSyntax = analyzeJsTaint('function broken( { return ;', '/app/broken.js');
     assert.strictEqual(badSyntax.status, 'parse_error');

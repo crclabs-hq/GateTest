@@ -77,7 +77,10 @@ const SQL_IDENT_SANITIZERS = new Set([
   'quoteLiteral', 'pgEscapeIdentifier', 'pgEscapeLiteral',
 ]);
 const XSS_SANITIZERS = new Set(['sanitize', 'sanitizeHtml', 'sanitiseHtml', 'escapeHtml', 'escapeHTML', 'xss']);
-const REDIRECT_SANITIZERS = new Set(['safeRedirect', 'safeReturnTo', 'safeNext', 'safeUrl', 'safePath']);
+const REDIRECT_SANITIZERS = new Set([
+  'safeRedirect', 'safeReturnTo', 'safeNext', 'safeUrl', 'safePath',
+  'collapseLeadingSlashes', 'stripLeadingSlashes', 'normalizeRedirectUrl', 'sanitizeRedirectUrl',
+]);
 
 const DB_RECEIVER_RE = /(?:^|\.)(?:[\w$]*(?:db|Db|DB|[Dd]atabase|[Cc]lient|[Pp]ool|[Cc]onn|[Cc]onnection|knex|[Ss]ql|SQL|prisma|tx|trx|[Ss]tmt|[Ss]tatement|sqlite|[Cc]ursor))$/;
 const HTTP_REQ_RECEIVER_RE = /(?:^|\.)(?:req|request|ctx|c)(?:\.req)?$/;
@@ -288,6 +291,12 @@ function classifyCallSink(callNode) {
   if (cp === 'document.write' || cp === 'document.writeln') return { sink: 'xss', argIndices: [0] };
   if (cp.endsWith('.insertAdjacentHTML')) return { sink: 'xss', argIndices: [1] };
   if (/^(?:res|ctx|c)\.redirect$/.test(cp)) return { sink: 'open-redirect', argIndices: [0] };
+  if (/^(?:res|response|ctx|c|reply|this)\.(?:setHeader|set|header)$/.test(cp)) {
+    const first = callNode.arguments && callNode.arguments[0];
+    if (first && first.type === 'Literal' && typeof first.value === 'string' && first.value.toLowerCase() === 'location') {
+      return { sink: 'open-redirect', argIndices: [1] };
+    }
+  }
   if (/^(?:fs\.|fs\.promises\.|fsp\.)?(?:readFile|readFileSync|createReadStream|writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rm|rmSync)$/.test(cp)) {
     return { sink: 'path-traversal', argIndices: [0] };
   }
@@ -331,6 +340,17 @@ function redirectArgIsSafeLiteralShape(arg) {
   return false;
 }
 
+function isRequestSourceCall(callNode) {
+  if (!callNode || callNode.type !== 'CallExpression') return false;
+  const cp = memberPath(callNode.callee) || '';
+  if (cp === 'parseurl' || cp === 'parseurl.original') {
+    const arg0 = callNode.arguments && callNode.arguments[0];
+    const argPath = memberPath(arg0) || '';
+    if (/^(?:this\.)?(?:req|request)$/.test(argPath)) return true;
+  }
+  return false;
+}
+
 module.exports = {
   ALL_SINKS,
   REQUEST_SOURCE_RE,
@@ -354,6 +374,7 @@ module.exports = {
   extractExitGuardSanitization,
   classifyCallSink,
   redirectArgIsSafeLiteralShape,
+  isRequestSourceCall,
   loadTypeScript,
   parseJsAst,
 };
