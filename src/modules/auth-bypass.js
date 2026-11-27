@@ -51,7 +51,7 @@ const { isPublicDiscoveryRoute } = require('../core/public-discovery-routes');
 const { isHttpClientCall } = require('../core/http-client-calls');
 const { isPythonRouteFile, findPythonRoutes, appLevelProtectedRouters } = require('../core/python-routes');
 const { maskSource } = require('../core/source-strip');
-const { reasonIsSubstantive, isSpaceCh, stripAsCast, unbrace, takesVerdictStatus, declaredNoteMeta, nextRoutePath, realPublicAnnotations, annotationBetween } = require('../core/auth-bypass-text');
+const { isSpaceCh, stripAsCast, unbrace, takesVerdictStatus, declaredNoteMeta, nextRoutePath, parseDeclaredGates, realPublicAnnotations, annotationBetween } = require('../core/auth-bypass-text');
 const { ParseIndex } = require('../core/parse-index');
 const { analyzeAuthBypassAst } = require('../core/ast-auth-bypass');
 const {
@@ -2043,16 +2043,10 @@ class AuthBypassDetector extends BaseModule {
    * calls a helper of this repo that does, is not reported. Suppress a reviewed line
    * with `// auth-public` / `// no-auth`.
    */
-  /**
-   * `modules.authBypass.gates` in `.gatetest.json`: the names of this repo's own gate functions.
-   * Only plain identifiers are accepted; anything else is reported (not silently dropped).
-   */
   _readDeclaredGates(config, result) {
     const cfg = typeof config.getModuleConfig === 'function' ? config.getModuleConfig('authBypass') : null;
-    const raw = cfg && cfg.gates !== undefined ? cfg.gates : [];
-    const names = new Set();
-    for (const g of Array.isArray(raw) ? raw : [raw]) {
-      if (typeof g === 'string' && /^[A-Za-z_$][\w$]*$/.test(g)) { names.add(g); continue; }
+    const { names, invalid } = parseDeclaredGates(cfg && cfg.gates !== undefined ? cfg.gates : []);
+    for (const g of invalid) {
       result.addCheck('auth-bypass:config:invalid-gate', false, {
         severity: 'warning',
         message: `modules.authBypass.gates entry ${JSON.stringify(g)} is not a function name: it declares no gate and was not applied`,
@@ -2241,6 +2235,23 @@ class AuthBypassDetector extends BaseModule {
     return issues;
   }
 
+  _nextHandlerProtected(body, kindOf, params, rel, method, routePath, lineNo, context, attached) {
+    const stripped = stripComments(body);
+    const judge = (declaredSet, onDeclared) => hasAuth(withoutInertGuards(withProvenGates(stripped, kindOf, params, declaredSet, onDeclared), unwrapGateKind(kindOf)));
+    if (judge(new Set())) return true;
+    let trustedBy = null;
+    if (judge(usableGates(this._declaredGates, kindOf), (n) => { trustedBy = n; })) {
+      if (trustedBy) this._notes.push({ kind: 'trusted', rel, method, route: routePath, line: lineNo, gate: trustedBy });
+      return true;
+    }
+    const declaredPublic = attached(lineNo, context, body);
+    if (declaredPublic) {
+      this._notes.push({ kind: 'public', rel, method, route: routePath, line: lineNo, reason: declaredPublic.reason });
+      return true;
+    }
+    return false;
+  }
+
   _findUnauthenticatedRoutes(file, rel, content, lines, astAnalysis = null) {
     const issues = [];
     const anns = realPublicAnnotations(content, lines, maskOf, literalKindAt);
@@ -2276,20 +2287,8 @@ class AuthBypassDetector extends BaseModule {
         const body = extractHandlerBody(content, matchIdx);
         const kindOf = this._guardClassifier(file, content);
         const routePath = nextRoutePath(rel);
-        const stripped = stripComments(body);
         const params = paramListAt(content, matchIdx);
-        const judge = (declaredSet, onDeclared) => hasAuth(withoutInertGuards(withProvenGates(stripped, kindOf, params, declaredSet, onDeclared), unwrapGateKind(kindOf)));
-        if (judge(new Set())) continue;
-        let trustedBy = null;
-        if (judge(usableGates(this._declaredGates, kindOf), (n) => { trustedBy = n; })) {
-          if (trustedBy) this._notes.push({ kind: 'trusted', rel, method, route: routePath, line: lineNo, gate: trustedBy });
-          continue;
-        }
-        const declaredPublic = attached(lineNo, context, body);
-        if (declaredPublic) {
-          this._notes.push({ kind: 'public', rel, method, route: routePath, line: lineNo, reason: declaredPublic.reason });
-          continue;
-        }
+        if (this._nextHandlerProtected(body, kindOf, params, rel, method, routePath, lineNo, context, attached)) continue;
         if (hasPublicByDesignReason(context + '\n' + lineText + '\n' + commentsIn(body), method)) continue;
 
         // A method stub that only 405s is not an endpoint.
@@ -2324,19 +2323,7 @@ class AuthBypassDetector extends BaseModule {
 
           const body = exp.handlerText;
           const kindOf = this._guardClassifier(file, content);
-          const stripped = stripComments(body);
-          const judge = (declaredSet, onDeclared) => hasAuth(withoutInertGuards(withProvenGates(stripped, kindOf, exp.paramList, declaredSet, onDeclared), unwrapGateKind(kindOf)));
-          if (judge(new Set())) continue;
-          let trustedBy = null;
-          if (judge(usableGates(this._declaredGates, kindOf), (n) => { trustedBy = n; })) {
-            if (trustedBy) this._notes.push({ kind: 'trusted', rel, method: exp.method, route: routePath, line: lineNo, gate: trustedBy });
-            continue;
-          }
-          const declaredPublic = attached(lineNo, context, body);
-          if (declaredPublic) {
-            this._notes.push({ kind: 'public', rel, method: exp.method, route: routePath, line: lineNo, reason: declaredPublic.reason });
-            continue;
-          }
+          if (this._nextHandlerProtected(body, kindOf, exp.paramList, rel, exp.method, routePath, lineNo, context, attached)) continue;
           if (hasPublicByDesignReason(context + '\n' + lineText + '\n' + commentsIn(body), exp.method)) continue;
           if (isMethodNotAllowedStub(body)) continue;
           if (fnBodies === null) fnBodies = sameFileFunctionBodies(content);

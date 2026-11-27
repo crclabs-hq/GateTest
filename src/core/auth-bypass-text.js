@@ -113,4 +113,15 @@ function realPublicAnnotations(content, lines, maskOf, literalKindAt) {
 /** The annotation attached to a handler spanning `from`..`to` (its preceding comment block, its own lines), or null. */
 const annotationBetween = (anns, from, to) => anns.find((a) => a.line >= from && a.line <= to) || null;
 
-module.exports = { declaredNoteMeta, nextRoutePath, realPublicAnnotations, annotationBetween, REASON_STOPWORDS, reasonIsSubstantive, isSpaceCh, stripAsCast, unbrace, isIdentCh, takesVerdictStatus };
+/** Parse `modules.authBypass.gates` config entries into valid plain identifier names and rejected entries. */
+function parseDeclaredGates(raw) {
+  const names = new Set();
+  const invalid = [];
+  for (const g of Array.isArray(raw) ? raw : [raw]) {
+    if (typeof g === 'string' && /^[A-Za-z_$][\w$]*$/.test(g)) names.add(g);
+    else invalid.push(g);
+  }
+  return { names, invalid };
+}
+
+module.exports = { declaredNoteMeta, nextRoutePath, parseDeclaredGates, realPublicAnnotations, annotationBetween, REASON_STOPWORDS, reasonIsSubstantive, isSpaceCh, stripAsCast, unbrace, isIdentCh, takesVerdictStatus };
