@@ -182,7 +182,7 @@ case "$1" in
     # night is stacked on the rolling tip instead: HEAD (the branch) is reset
     # to it, and `place` also checks main through refs/trainer/main. Where the
     # tip holds a different copy of a dated report main has, main's is taken.
-    WF="$(git diff --name-only HEAD "$REF" -- .github/workflows .gluecron/workflows)"
+    WF="$(git diff --name-only HEAD "$REF" -- .github/workflows .gluecron/workflows)" # retired-ok: literal workflow directory path
     if [ -n "$WF" ]; then
       MAIN="$(git rev-parse --verify HEAD)"
       git update-ref refs/trainer/main "$MAIN"
