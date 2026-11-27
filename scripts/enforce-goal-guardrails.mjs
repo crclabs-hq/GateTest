@@ -3,11 +3,13 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { evaluateProofGates, readFileSafe } from './goal-guardrails-proof.mjs';
 
 const require = createRequire(import.meta.url);
 const DEFAULT_BASE_REFS = ['gluecron/main', 'origin/main', 'main', 'HEAD~1']; // retired-ok: git remote compatibility name
 const IMMUTABLE_FILES = new Set([
   'CODEOWNERS', '.githooks/pre-push', 'scripts/enforce-goal-guardrails.mjs',
+  'scripts/build-goal-proof.mjs', 'scripts/goal-guardrails-proof.mjs',
   'scripts/adversarial-verify.sh', 'scripts/adversarial-probes.mjs',
   'docs/ops/goal-guardrails.md', 'eslint.config.mjs',
   'packs/_sdk/pack-contract.js', 'docs/MASTER_BUILD_PLAN.md',
@@ -29,7 +31,7 @@ const FORBIDDEN_SAAS_DEPS = [
   /^@bugsnag\//, /^bugsnag/, /^rollbar$/, /^@honeycombio\//, /^logrocket$/,
   /^launchdarkly-/, /^@launchdarkly\//, /^intercom-/, /^stripe$/,
 ];
-const MOCK_ORACLE_RE = /^\s*(?:echo|true|printf|:)\b|\bmock\b/i;
+const DETECTION_ENGINE_RE = /^(?:src\/(?:core|modules)\/|packs\/|scripts\/(?:cve-diff-|real-world-precision|calibrate-sovereign|run-unseen-repo|build-goal-proof|enforce-goal-guardrails|goal-guardrails-proof))/;
 const TEST_WEAKEN_RE = /\b(?:it|test|describe)\.(?:skip|only)\s*\(|\b(?:xit|xdescribe|xtest)\s*\(/;
 const BROAD_PRAGMA_RE = /\/\*\s*eslint-disable\s*\*\/|@ts-nocheck\b|@ts-ignore\b/;
 const WORKFLOW_FAIL_OPEN_RE = /\bcontinue-on-error\s*:\s*true\b/i;
@@ -110,6 +112,24 @@ function collectDiffLines(diffText, prefix, headerPrefix) {
 
 const isTestFile = (rel) => rel.startsWith('tests/') || /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(rel);
 
+function readTextSafe(filePath) {
+  const buf = readFileSafe(filePath);
+  return buf ? buf.toString('utf8') : null;
+}
+
+function listUserPackIds(cwd) {
+  const packsDirPath = path.resolve(cwd, 'packs');
+  let entries = [];
+  try {
+    entries = fs.readdirSync(packsDirPath, { withFileTypes: true });
+  } catch (err) {
+    entries = err && err.code === 'ENOENT' ? [] : [];
+  }
+  return entries
+    .filter((e) => !e.name.startsWith('.') && e.name !== '_sdk' && (e.isDirectory() || e.isSymbolicLink()))
+    .map((e) => e.name);
+}
+
 function checkGuardrails(opts) {
   const cwd = opts.cwd;
   const results = [];
@@ -122,6 +142,7 @@ function checkGuardrails(opts) {
   const branchRes = tryGit(cwd, ['symbolic-ref', '--short', 'HEAD']);
   const branch = branchRes.ok ? branchRes.out : 'DETACHED';
 
+  const proofFull = path.isAbsolute(opts.proof) ? opts.proof : path.join(cwd, opts.proof);
   const proofRel = (path.isAbsolute(opts.proof) ? path.relative(cwd, opts.proof) : opts.proof).split(path.sep).join('/');
   const changed = [];
   for (const row of git(cwd, ['diff', '--name-status', baseSha]).split(/\r?\n/).filter(Boolean)) {
@@ -135,6 +156,17 @@ function checkGuardrails(opts) {
   const addedByFile = collectDiffLines(diffText, '+', '+++');
   const removedByFile = collectDiffLines(diffText, '-', '---');
   const allFiles = [...new Set([...changed.map((c) => c.file), ...untracked])];
+  const totalRemoved = [...removedByFile.values()].reduce((acc, arr) => acc + arr.length, 0);
+  const totalAdded = [...addedByFile.values()].reduce((acc, arr) => acc + arr.length, 0);
+  const netLocDelta = totalAdded - totalRemoved;
+  const userPackIds = listUserPackIds(cwd);
+  const hasUserPacks = userPackIds.length > 0;
+  const touchedDetectionEngine = allFiles.some((f) => DETECTION_ENGINE_RE.test(f));
+
+  const proofEval = evaluateProofGates({
+    cwd, headSha, mode: opts.mode, noProof: opts.noProof, proofRel, proofPath: proofFull,
+    netLocDelta, touchedDetectionEngine, hasUserPacks, userPackIds,
+  });
 
   // G1:ZERO-TOUCH
   const g1 = allFiles.filter((f) => ZERO_TOUCH_PATTERNS.some((re) => re.test(f)));
@@ -143,10 +175,10 @@ function checkGuardrails(opts) {
   // G2:SELF-SUFFICIENT
   const g2 = [];
   for (const f of allFiles.filter((p) => p === 'package.json' || p.endsWith('/package.json'))) {
-    const full = path.join(cwd, f);
-    if (!fs.existsSync(full)) continue;
+    const raw = readTextSafe(path.join(cwd, f));
+    if (raw === null) continue;
     let curPkg;
-    try { curPkg = JSON.parse(fs.readFileSync(full, 'utf8')); } catch (err) { g2.push(`${f}: invalid JSON (${err.message})`); continue; }
+    try { curPkg = JSON.parse(raw); } catch (err) { g2.push(`${f}: invalid JSON (${err.message})`); continue; }
     let basePkg = {};
     const prev = tryGit(cwd, ['show', `${baseSha}:${f}`]);
     if (prev.ok && prev.out) { try { basePkg = JSON.parse(prev.out); } catch (err) { basePkg = err ? {} : {}; } }
@@ -161,38 +193,8 @@ function checkGuardrails(opts) {
   }
   record('G2:SELF-SUFFICIENT', g2.length ? 'BLOCKED' : 'PASSED', g2);
 
-  // Proof artifact check shared by G3 and G13
-  let proofData = null;
-  const g13 = [];
-  if (!opts.noProof) {
-    const proofFull = path.isAbsolute(opts.proof) ? opts.proof : path.join(cwd, opts.proof);
-    if (!fs.existsSync(proofFull)) g13.push(`Proof artifact missing: ${proofRel}`);
-    else { try { proofData = JSON.parse(fs.readFileSync(proofFull, 'utf8')); } catch (err) { g13.push(`Proof artifact invalid JSON: ${err.message}`); } }
-    if (proofData) {
-      if (proofData.commitSha !== headSha) g13.push(`Proof commitSha "${proofData.commitSha}" does not match HEAD "${headSha}"`);
-      if (typeof proofData.generatedAt !== 'string' || Number.isNaN(Date.parse(proofData.generatedAt))) g13.push('Proof generatedAt must be a valid ISO-8601 timestamp');
-      if (proofData.allPassed !== true) g13.push('Proof allPassed must be strictly true');
-      if (!Array.isArray(proofData.externalOracles) || proofData.externalOracles.length === 0) g13.push('Proof externalOracles must be a non-empty array');
-    }
-  }
-
   // G3:EXTERNAL-ORACLE
-  if (opts.noProof) {
-    record('G3:EXTERNAL-ORACLE', 'NOT CHECKED', ['Skipped via --no-proof']);
-  } else {
-    const g3 = [];
-    const oracles = proofData && Array.isArray(proofData.externalOracles) ? proofData.externalOracles : [];
-    if (oracles.length === 0) g3.push('No verified external oracles found in proof artifact');
-    for (const o of oracles) {
-      if (!o || typeof o.tool !== 'string' || !o.tool.trim()) g3.push('Oracle missing tool name');
-      if (!o || typeof o.command !== 'string' || !o.command.trim()) g3.push(`Oracle "${o && o.tool}" missing command`);
-      else if (MOCK_ORACLE_RE.test(o.command)) g3.push(`Oracle "${o.tool}" uses stub/mock command: ${o.command}`);
-      if (!o || o.exitCode !== 0) g3.push(`Oracle "${o && o.tool}" exited non-zero (${o && o.exitCode})`);
-      if (!o || typeof o.durationMs !== 'number' || o.durationMs < 0) g3.push(`Oracle "${o && o.tool}" missing valid durationMs`);
-      if (!o || !o.metrics || typeof o.metrics !== 'object') g3.push(`Oracle "${o && o.tool}" missing metrics object`);
-    }
-    record('G3:EXTERNAL-ORACLE', g3.length ? 'BLOCKED' : 'PASSED', g3);
-  }
+  record('G3:EXTERNAL-ORACLE', proofEval.g3.status, proofEval.g3.reasons);
 
   // G4:IMMUTABLE
   const g4 = allFiles.filter((f) => IMMUTABLE_FILES.has(f)).map((f) => `Immutable governance file modified: ${f}`);
@@ -211,9 +213,8 @@ function checkGuardrails(opts) {
   const g5 = [];
   for (const c of changed) {
     if (c.code !== 'A' || !/^src\/(?:modules|core)\/[^/]+\.js$/.test(c.file)) continue;
-    const full = path.join(cwd, c.file);
-    if (!fs.existsSync(full)) continue;
-    const src = fs.readFileSync(full, 'utf8');
+    const src = readTextSafe(path.join(cwd, c.file));
+    if (src === null) continue;
     if (REGEX_SEC_RE.test(src) && !AST_IMPORTS_RE.test(src)) {
       g5.push(`${c.file}: new security/core module introduces regex patterns without shared AST/CFG parser`);
     }
@@ -223,10 +224,10 @@ function checkGuardrails(opts) {
   // G6:RULE-STANDING
   const g6 = [];
   if (allFiles.includes('website/app/data/rule-standing.json')) {
-    const full = path.join(cwd, 'website/app/data/rule-standing.json');
-    if (fs.existsSync(full)) {
+    const raw = readTextSafe(path.join(cwd, 'website/app/data/rule-standing.json'));
+    if (raw !== null) {
       try {
-        const ledger = JSON.parse(fs.readFileSync(full, 'utf8'));
+        const ledger = JSON.parse(raw);
         for (const r of ledger.rules || []) {
           if (r.standing !== 'proven') continue;
           const fpRate = r.n > 0 ? r.fp / r.n : 1;
@@ -240,9 +241,8 @@ function checkGuardrails(opts) {
   record('G6:RULE-STANDING', g6.length ? 'BLOCKED' : 'PASSED', g6);
 
   // G7:SUBTRACTION
-  const totalRemoved = [...removedByFile.values()].reduce((acc, arr) => acc + arr.length, 0);
-  const totalAdded = [...addedByFile.values()].reduce((acc, arr) => acc + arr.length, 0);
   const g7 = opts.requireSubtraction && totalRemoved === 0 ? ['--require-subtraction set but diff removes 0 lines'] : [];
+  g7.push(...proofEval.g7Reasons);
   record('G7:SUBTRACTION', g7.length ? 'BLOCKED' : 'PASSED', g7);
 
   // G8:FAIL-CLOSED
@@ -267,8 +267,9 @@ function checkGuardrails(opts) {
   for (const f of allFiles) { if (TEMP_FILE_RE.test(f)) g9.push(`Unrelated temp/scratch file in working tree: ${f}`); }
   record('G9:ISOLATED-SCOPE', g9.length ? 'BLOCKED' : 'PASSED', g9);
 
-  // G10:PRECISION-GATE
-  const g10 = [];
+  // G10:DEAF-SCANNER, G10:PRECISION-GATE, G10:CVE-RECALL
+  record('G10:DEAF-SCANNER', proofEval.g10Deaf.status, proofEval.g10Deaf.reasons);
+  const g10 = [...proofEval.g10PrecisionReasons];
   const addedModules = changed.filter((c) => c.code === 'A' && /^src\/modules\/[^/]+\.js$/.test(c.file));
   if (addedModules.length > 0 && !allFiles.some((f) => f.startsWith('tests/'))) {
     g10.push(`Added module(s) [${addedModules.map((m) => m.file).join(', ')}] without control-pair tests in tests/`);
@@ -280,6 +281,7 @@ function checkGuardrails(opts) {
     if (j && Number(j[1]) < 20) g10.push(`MIN_JUDGED lowered below 20 (${j[1]})`);
   }
   record('G10:PRECISION-GATE', g10.length ? 'BLOCKED' : 'PASSED', g10);
+  record('G10:CVE-RECALL', proofEval.g10Cve.status, proofEval.g10Cve.reasons);
 
   // G11:PR-SIZE
   const g11 = [];
@@ -288,9 +290,9 @@ function checkGuardrails(opts) {
   if (totalAdded > MAX_DIFF_ADDED) g11.push(`Diff too large (+${totalAdded} lines > ${MAX_DIFF_ADDED})`);
   for (const f of nonLockFiles) {
     if (f.endsWith('.json')) continue;
-    const full = path.join(cwd, f);
-    if (!fs.existsSync(full) || !fs.statSync(full).isFile()) continue;
-    const lineCount = fs.readFileSync(full, 'utf8').split(/\r?\n/).length;
+    const text = readTextSafe(path.join(cwd, f));
+    if (text === null) continue;
+    const lineCount = text.split(/\r?\n/).length;
     if (lineCount > MAX_FILE_LINES) g11.push(`${f} exceeds ${MAX_FILE_LINES} lines (${lineCount})`);
   }
   record('G11:PR-SIZE', g11.length ? 'BLOCKED' : 'PASSED', g11);
@@ -300,10 +302,8 @@ function checkGuardrails(opts) {
   if (opts.mode === 'local' && branch === 'main') g12.push('Refusing to operate directly on main branch');
   for (const f of allFiles) {
     if (f === 'node_modules' || /(^|\/)\.env$/.test(f)) g12.push(`Forbidden tracked artifact: ${f}`);
-    const full = path.join(cwd, f);
-    if (fs.existsSync(full) && fs.statSync(full).isFile() && CONFLICT_MARKER_RE.test(fs.readFileSync(full, 'utf8'))) {
-      g12.push(`${f}: unresolved git conflict markers`);
-    }
+    const text = readTextSafe(path.join(cwd, f));
+    if (text !== null && CONFLICT_MARKER_RE.test(text)) g12.push(`${f}: unresolved git conflict markers`);
   }
   for (const [f, lines] of addedByFile.entries()) {
     if (!isTestFile(f) && lines.some((l) => SECRET_PATTERNS.some((re) => re.test(l)))) g12.push(`${f}: potential secret literal in diff`);
@@ -311,7 +311,7 @@ function checkGuardrails(opts) {
   record('G12:GIT-HYGIENE', g12.length ? 'BLOCKED' : 'PASSED', g12);
 
   // G13:PROOF-ARTIFACT
-  record('G13:PROOF-ARTIFACT', opts.noProof ? 'NOT CHECKED' : (g13.length ? 'BLOCKED' : 'PASSED'), opts.noProof ? ['Skipped via --no-proof'] : g13);
+  record('G13:PROOF-ARTIFACT', proofEval.g13.status, proofEval.g13.reasons);
 
   // G14:CLEAN-CODE
   const g14 = [];
@@ -331,7 +331,6 @@ function checkGuardrails(opts) {
   // G15:PACK-CONTRACT
   const g15 = [];
   const packContractPath = path.resolve(cwd, 'packs/_sdk/pack-contract.js');
-  const packsDirPath = path.resolve(cwd, 'packs');
   let packContractMod = null;
   try {
     packContractMod = require(packContractPath);
@@ -347,20 +346,10 @@ function checkGuardrails(opts) {
   if (packContractMod && typeof packContractMod.validateAllPacks === 'function') {
     const packAudit = packContractMod.validateAllPacks(cwd);
     if (!packAudit.ok) g15.push(...packAudit.violations);
-  } else if (g15.length === 0) {
-    let packEntries = [];
-    try {
-      packEntries = fs.readdirSync(packsDirPath, { withFileTypes: true });
-    } catch (err) {
-      packEntries = err && err.code === 'ENOENT' ? [] : [];
-    }
-    const userPacks = packEntries.filter(
-      (e) => !e.name.startsWith('.') && e.name !== '_sdk' && (e.isDirectory() || e.isSymbolicLink()),
-    );
-    if (userPacks.length > 0) {
-      g15.push('packs/ contains revenue packs but packs/_sdk/pack-contract.js is missing');
-    }
+  } else if (g15.length === 0 && hasUserPacks) {
+    g15.push('packs/ contains revenue packs but packs/_sdk/pack-contract.js is missing');
   }
+  g15.push(...proofEval.g15FreezeReasons);
   record('G15:PACK-CONTRACT', g15.length ? 'BLOCKED' : 'PASSED', g15);
 
   return { ok: results.every((r) => r.status !== 'BLOCKED'), mode: opts.mode, baseRef, changedCount: allFiles.length, results };

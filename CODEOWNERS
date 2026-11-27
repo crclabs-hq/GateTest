@@ -5,6 +5,8 @@
 /CODEOWNERS @ccantynz
 /.githooks/ @ccantynz
 /scripts/enforce-goal-guardrails.mjs @ccantynz
+/scripts/build-goal-proof.mjs @ccantynz
+/scripts/goal-guardrails-proof.mjs @ccantynz
 /scripts/adversarial-verify.sh @ccantynz
 /scripts/adversarial-probes.mjs @ccantynz
 /docs/ops/goal-guardrails.md @ccantynz

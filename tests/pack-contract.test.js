@@ -3,6 +3,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync, spawnSync } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -86,12 +87,40 @@ function installSdk(repoRoot) {
 }
 
 function writeProof(dir, commitSha) {
-  const proofPath = path.join(dir, 'artifacts', 'goal-proof.json');
-  fs.mkdirSync(path.dirname(proofPath), { recursive: true });
+  const artDir = path.join(dir, 'artifacts');
+  fs.mkdirSync(artDir, { recursive: true });
+  const sourceNames = [
+    'wave1-3-external-proof.json',
+    'precision-proof.json',
+    'sovereign-calibration-proof.json',
+    'unseen-repo-pilot-proof.json',
+    'cve-harvest-scorecard.json',
+  ];
+  const sourceArtifacts = sourceNames.map((name) => {
+    const full = path.join(artDir, name);
+    const body = JSON.stringify({ fixture: name }) + '\n';
+    fs.writeFileSync(full, body);
+    return { path: `artifacts/${name}`, sha256: crypto.createHash('sha256').update(body).digest('hex') };
+  });
+  const proofPath = path.join(artDir, 'goal-proof.json');
   fs.writeFileSync(proofPath, JSON.stringify({
+    schemaVersion: '2.0.0',
     commitSha,
     generatedAt: new Date().toISOString(),
-    externalOracles: [{ tool: 'pack-contract-test', command: 'node --test tests/pack-contract.test.js', exitCode: 0, durationMs: 5, metrics: { ok: true } }],
+    sourceArtifacts,
+    externalOracles: [{ tool: 'adversarial-probe:crypto', command: 'node scripts/adversarial-probes.mjs --probe=crypto', exitCode: 0, durationMs: 5, metrics: { ok: true } }],
+    precisionBenchmark: { blockingTotal: 10, truePositives: 10, falsePositives: 0, acceptable: 0, falsePositiveRate: 0, deafScannerDetected: false },
+    cveRecall: {
+      total: 20, trueCatch: 11, blindSpot: 9, staleFp: 0, regressionNoise: 0, skipped: 0, recall: 0.55,
+      train: { total: 15, trueCatch: 9, blindSpot: 6, staleFp: 0, regressionNoise: 0, skipped: 0, recall: 0.6 },
+      holdout: { total: 5, trueCatch: 2, blindSpot: 3, staleFp: 0, regressionNoise: 0, skipped: 0, recall: 0.4 },
+      ecosystems: {
+        wordpress: { total: 10, trueCatch: 6, blindSpot: 4, staleFp: 0, regressionNoise: 0, skipped: 0, recall: 0.6 },
+        npm: { total: 10, trueCatch: 5, blindSpot: 5, staleFp: 0, regressionNoise: 0, skipped: 0, recall: 0.5 },
+      },
+      crashes: 0, p95Ms: 1.5,
+    },
+    phase2Gates: { gapA_cveRecall: true, gapB_nonVacuousBlocking: true, gapC_canonicalGoalProof: true, waveAPacksVerified: false, allPassed: true },
     allPassed: true,
   }, null, 2) + '\n');
 }
