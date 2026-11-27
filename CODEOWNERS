@@ -1,0 +1,35 @@
+# GateTest Sovereign Governance & Security Boundary Code Owners
+# Human review required for governance, security provers, CI, and zero-touch zones.
+
+# Governance & Goal Guardrails (G4:IMMUTABLE)
+/CODEOWNERS @ccantynz
+/.githooks/ @ccantynz
+/scripts/enforce-goal-guardrails.mjs @ccantynz
+/scripts/adversarial-verify.sh @ccantynz
+/scripts/adversarial-probes.mjs @ccantynz
+/docs/ops/goal-guardrails.md @ccantynz
+/eslint.config.mjs @ccantynz
+/packs/_sdk/ @ccantynz
+/docs/MASTER_BUILD_PLAN.md @ccantynz
+
+# CI Workflows
+/.github/workflows/ @ccantynz
+**/workflows/ @ccantynz
+
+# Sovereign Security & Standing Boundaries
+/src/core/ssrf-guard.js @ccantynz
+/src/core/guarded-fetch.js @ccantynz
+/src/core/merge-attestation.js @ccantynz
+/src/core/rule-standing.js @ccantynz
+/website/app/data/rule-standing.json @ccantynz
+
+# Zero-Touch Billing, Legal, Visual CSS, and Production Infra (G1:ZERO-TOUCH)
+/website/app/legal/ @ccantynz
+/website/app/pricing/ @ccantynz
+/website/**/*.css @ccantynz
+/docs/legal/ @ccantynz
+/LICENSE @ccantynz
+/infra/ @ccantynz
+/scripts/deploy/ @ccantynz
+/**/*stripe* @ccantynz
+/**/*billing* @ccantynz

@@ -9,6 +9,7 @@
 
 const { SQL_SHAPE_RE, codeMatches, stringLiteralAt } = require('./shared');
 const { isInsideQuoteMacro } = require('../language-idioms');
+const { refcellDoubleBorrow } = require('../rust-borrow-scope');
 
 /**
  * `.unwrap()` on a lock guard is the documented idiom — the std::sync::Mutex
@@ -84,6 +85,9 @@ const RUST_SPEC = {
     { name: 'sql-format', detect: sqlFormat, severity: 'error',
       message: 'SQL built with format! — SQL injection risk (CWE-89)',
       suggestion: 'Bind values instead: sqlx::query("… WHERE id = $1").bind(id).' },
+    { name: 'refcell-double-borrow', detect: refcellDoubleBorrow, severity: 'error',
+      message: 'Overlapping mutable borrow on the same RefCell — panics at runtime (CWE-248)',
+      suggestion: 'Drop the first RefMut guard (end its block scope or call drop(guard)) before borrowing again, or use try_borrow_mut().' },
   ],
 };
 

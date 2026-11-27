@@ -14,6 +14,7 @@ const fs   = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const shellParamQuote = require('../core/shell-param-quote');
+const { parseBashScript, extractGuardedCommand, splitShellWords } = require('../core/ast-bash');
 
 const SWALLOW_OK = marker('gatetest:swallow-ok', /gatetest:swallow-ok/);
 /** `[ -d x ]`, `[[ ! -f x ]]`, `test -s x`, `if ! [ -e x ]`, `$?` — a decision on the artefact. */
@@ -263,7 +264,7 @@ function isTrivialShell(body, raw = body) {
   return /^[^\s)]+\)$/.test(body); // case pattern
 }
 
-const DEVNULL_SWALLOW_RE =/2>\/dev\/null\s*\|\|\s*true\b/;
+const DEVNULL_SWALLOW_RE = /2>\s*\/dev\/null\s*\|\|\s*true\b/;
 const DEVNULL_SWALLOW_RE_G = new RegExp(DEVNULL_SWALLOW_RE.source, 'g');
 
 /**
@@ -377,27 +378,8 @@ function substitutionSpans(masked) {
 const HARMLESS_OPERANDS = new Set(['cat', 'readlink', 'basename', 'dirname', 'id', 'wc', 'head', 'tail', 'echo',
   'pwd', 'whoami', 'nproc', 'uptime', 'uname', 'free', 'df', 'ls', 'stat', 'cut', 'tr', 'which']);
 
-/** Split on whitespace outside quotes; each token keeps its quotes. */
-function shellWords(text) {
-  const out = [];
-  let cur = '';
-  let q = '';
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (q) {
-      cur += ch;
-      if (ch === '\\' && q === '"' && i + 1 < text.length) { i += 1; cur += text[i]; } else if (ch === q) q = '';
-    } else if (/\s/.test(ch)) {
-      if (cur) out.push(cur);
-      cur = '';
-    } else {
-      cur += ch;
-      if (ch === '\\' && i + 1 < text.length) { i += 1; cur += text[i]; } else if (ch === '"' || ch === "'") q = ch;
-    }
-  }
-  if (cur) out.push(cur);
-  return out;
-}
+/** Split on whitespace outside quotes via the canonical shell AST lexer. */
+const shellWords = splitShellWords;
 
 /** What a word can become: { literal } when fully literal, else flags. */
 function wordShape(tok) {
@@ -680,44 +662,26 @@ const RULES = [
 
 /**
  * The head command of the pipeline that `|| true` actually guards — i.e. whose
- * exit status is being replaced. Returns null when it cannot be determined,
- * which is treated as "not tolerant" (fail closed: we would rather report a
- * questionable swallow than miss a real one).
+ * exit status is being replaced. Resolved structurally via `src/core/ast-bash.js`.
+ * Returns null when it cannot be determined, which is treated as "not tolerant"
+ * (fail closed: we would rather report a questionable swallow than miss a real one).
  */
-function guardedCommandHead(masked) {
-  const at = masked.search(/\|\|\s*true\b/);
-  if (at < 0) return null;
-  let seg = masked.slice(0, at)
-    .replace(/(^|\s)\d*(>>?|<)\s*\S+/g, ' ')  // drop redirections: > f, 2>/dev/null, 2>&1
-    .replace(/[)"']+\s*$/, '');               // drop a closing $( ) / quote
-  // A `$( )` that closed before the `|| true` is an ARGUMENT of the command the swallow guards
-  // (`kill $(cat pid) || true`), not the command it wraps: read the head with it blanked.
-  const argsBlanked = masked.slice(0, at).replace(/\$\([^()]*\)/g, ' ').replace(/(^|\s)\d*(>>?|<)\s*\S+/g, ' ');
-  if (argsBlanked.trim() !== seg.trim() && /^\s*(?:sudo\s+)?[A-Za-z][\w.-]*(?:\s|$)/.test(argsBlanked.split(/\|\||&&|[;&(`]/).pop())) seg = argsBlanked;
-  const parts = seg.split(/\|\||&&|\$\(|[|;&(`]/);
-  const stages = seg.split(/\|\||&&|\$\(|[;&(`]/).pop().split('|').map((t) => t.trim().replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, ''));
-  if (isGrepFilterPipeline(stages)) return 'grep';
-  let last = (parts[parts.length - 1] || '').trim();
-  last = last.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, '');  // FOO=bar cmd
-  last = last.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=)/, '');         // VAR=$(cmd
-  last = last.replace(/^(?:sudo|env|nice|time|exec|eval|builtin)\s+/, '');
-  if (!last) return null;
-  const words = last.split(/\s+/).filter(Boolean);
-  if (!words.length) return null;
-  const two = `${words[0]} ${words[1] || ''}`.trim();
-  if (TOLERANT_EXIT.has(two)) return two;
-  const three = `${two} ${words[2] || ''}`.trim();
-  if (TOLERANT_EXIT.has(three)) return three;
-  if (TEARDOWN_OR_READONLY.has(three)) return three;
-  if (TEARDOWN_OR_READONLY.has(two)) return two;
-  return words[0];
+function guardedCommandHead(commandText) {
+  const info = extractGuardedCommand(commandText);
+  if (!info) return null;
+  if (isGrepFilterPipeline(info.stages)) return 'grep';
+  if (info.twoWordHead && TOLERANT_EXIT.has(info.twoWordHead)) return info.twoWordHead;
+  if (info.threeWordHead && TOLERANT_EXIT.has(info.threeWordHead)) return info.threeWordHead;
+  if (info.threeWordHead && TEARDOWN_OR_READONLY.has(info.threeWordHead)) return info.threeWordHead;
+  if (info.twoWordHead && TEARDOWN_OR_READONLY.has(info.twoWordHead)) return info.twoWordHead;
+  return info.head;
 }
 
 function isTolerantSwallow(rawLine) {
   const masked = stripShellLiterals(rawLine);
   // `git diff --output=f` writes a file and `rg --pre cmd` runs one: a failure there is not the tolerated "no match".
   if (/(?:^|\s)--(?:output|pre)\b/.test(masked)) return false;
-  const head = guardedCommandHead(masked);
+  const head = guardedCommandHead(rawLine);
   return head !== null && TOLERANT_EXIT.has(head);
 }
 
@@ -833,6 +797,15 @@ class BashSafetyModule extends BaseModule {
 
     const lines = content.split(/\r?\n/);
     if (mode === 'shell') this._reportParamApostrophes(content, lines, rel, result);
+    const astRulesByLine = new Map();
+    if (mode === 'shell') {
+      const fileAst = parseBashScript(content);
+      for (const sw of fileAst.errorSwallows) {
+        if (sw.kind === 'or-colon' || sw.kind === 'devnull-or-colon') continue;
+        if (!astRulesByLine.has(sw.line)) astRulesByLine.set(sw.line, new Set());
+        astRulesByLine.get(sw.line).add(sw.ruleCode);
+      }
+    }
     const trapLines = mode === 'shell' ? this._trapHandlerLines(lines) : new Set();
     const cleanupLines = this._cleanupFunctionLines(lines);
     const tempVars = new Set();
@@ -853,9 +826,24 @@ class BashSafetyModule extends BaseModule {
       // Match against CODE only — a comment or a quoted string that happens to
       // contain "|| true" is documentation, not a swallowed error.
       const codeLine = stripShellLiterals(rawLine);
+      let lineRuleCodes;
+      if (mode === 'shell') {
+        lineRuleCodes = astRulesByLine.get(lineNum) || new Set();
+      } else {
+        const yamlShell = rawLine.replace(/^\s*(?:-\s+)?run:\s*[|>]?\s*/, '');
+        const lineAst = parseBashScript(yamlShell, { startLine: lineNum });
+        lineRuleCodes = new Set(
+          lineAst.errorSwallows
+            .filter((sw) => sw.kind !== 'or-colon' && sw.kind !== 'devnull-or-colon')
+            .map((sw) => sw.ruleCode),
+        );
+      }
 
       for (const rule of RULES) {
-        if (!rule.pattern.test(codeLine)) continue;
+        const matched = rule.code === 'ignore-exit'
+          ? rule.pattern.test(codeLine)
+          : lineRuleCodes.has(rule.code);
+        if (!matched) continue;
         const optionsUnsafe = rule.code === 'devnull-swallow' && substitutionOptionsUnsafe(codeLine, rawLine);
         if (rule.swallowGuard && !optionsUnsafe && (isTolerantSwallow(rawLine) || isTolerantSwallow(this._continuedCommand(lines, idx)))) continue;
         if (rule.swallowGuard && isOptionalEnvSeed(this._continuedCommand(lines, idx))) continue;
@@ -1109,8 +1097,17 @@ class BashSafetyModule extends BaseModule {
     const scripts = pkg.scripts || {};
     for (const [name, cmd] of Object.entries(scripts)) {
       if (typeof cmd !== 'string') continue;
+      const scriptAst = parseBashScript(cmd);
+      const scriptRuleCodes = new Set(
+        scriptAst.errorSwallows
+          .filter((sw) => sw.kind !== 'or-colon' && sw.kind !== 'devnull-or-colon')
+          .map((sw) => sw.ruleCode),
+      );
       for (const rule of RULES) {
-        if (rule.pattern.test(stripShellLiterals(cmd))) {
+        const matched = rule.code === 'ignore-exit'
+          ? rule.pattern.test(stripShellLiterals(cmd))
+          : scriptRuleCodes.has(rule.code);
+        if (matched) {
           if (rule.swallowGuard && isTolerantSwallow(cmd)) continue;
           if (rule.swallowGuard && isOptionalEnvSeed(stripShellLiterals(cmd))) continue;
           const coverage = rule.swallowGuard && isCoverageScript(name);
@@ -1178,7 +1175,7 @@ class BashSafetyModule extends BaseModule {
     const inStep = (n) => !(mode === 'yaml' && /^\s*-\s+(name|uses|run|id|if|with|env):/.test(lines[n]));
     for (let i = idx + 1; i < lines.length && inStep(i);) {
       const masked = stripShellLiterals(lines[i] || '');
-      if (/\bset\s+-[a-zA-Z]*e/.test(masked)) return true;
+      if (parseBashScript(lines[i] || '').setFlags.some((f) => f.enablesErrexit)) return true;
       const body = masked.trim();
       if (!body || body.startsWith('#') || isTrivialShell(body, lines[i])) { i += 1; continue; }
       let end = i;

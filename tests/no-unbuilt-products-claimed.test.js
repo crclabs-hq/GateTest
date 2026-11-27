@@ -92,6 +92,15 @@ const ALLOWLIST = {
   'website/app/modules/[slug]/page.tsx': [
     { includes: 'Want to hear if the penetration-testing product launches?', reason: 'only rendered for the NOT-available category; says the product has not launched' },
   ],
+  'website/app/components/home/HomeComing.tsx': [
+    { includes: 'status: "Planned, not scheduled", text: "Authorised, scoped attack testing of a live site, as its own product. Not part of any scan today."', reason: 'home "coming" card: labelled Planned, not scheduled, and says it is not part of any scan today' },
+  ],
+  'website/app/components/home/HomeFollow.tsx': [
+    { includes: 'Pen testing is its own product, with consent first. Leave one address and we send one email when it opens.', reason: 'follow-up block: notify-me for a product that has not opened, sells nothing' },
+    { includes: 'topic="pentest"', reason: 'notify-me topic id for the not-available pen testing list, not copy' },
+    { includes: 'label="Email me when pen testing opens"', reason: 'notify-me button label for a product that has not opened; says "when it opens"' },
+    { includes: 'recordedText="Recorded. You will get one email when pen testing opens."', reason: 'notify-me confirmation for a product that has not opened; says "when pen testing opens"' },
+  ],
   'website/app/coming/page.tsx': [
     { includes: 'a future separate pen-testing product that is in no current plan', reason: '/coming meta description: says pen testing is a future product in NO current plan' },
   ],

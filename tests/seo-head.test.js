@@ -62,7 +62,7 @@ describe('public pages carry the default share image', () => {
     'compare/snyk/page.tsx', 'compare/codeql/page.tsx', 'compare/deepsource/page.tsx', 'compare/eslint/page.tsx',
     'compare/github-code-scanning/page.tsx', 'compare/semgrep/page.tsx', 'compare/sonarqube/page.tsx',
     'find/page.tsx', 'find/[slug]/page.tsx', 'for/page.tsx', 'for/nextjs/page.tsx', 'for/nodejs/page.tsx',
-    'for/typescript/page.tsx', 'for/[country]/layout.tsx', 'mcp/page.tsx', 'developers/layout.tsx',
+    'for/typescript/page.tsx', 'for/[country]/seo.ts', 'mcp/page.tsx', 'developers/layout.tsx',
     'no-slop/page.tsx', 'scan/url/layout.tsx', 'regulation/page.tsx', 'modules/page.tsx', 'modules/[slug]/page.tsx',
   ];
   it('every listed page routes its metadata through the helper (or contentMetadata)', () => {
