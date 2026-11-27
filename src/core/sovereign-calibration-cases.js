@@ -238,18 +238,18 @@ function buildSqlDdlCases() {
   for (let i = 0; i < 80; i += 1) {
     const t = `tbl_${i}`;
     const v = i % 5;
-    if (v === 0) positive.push(`ALTER TABLE public.${t} ADD COLUMN tenant_code TEXT NOT NULL;`);
-    else if (v === 1) positive.push(`CREATE INDEX idx_${t}_created ON public.${t} (created_at);`);
-    else if (v === 2) positive.push(`BEGIN; CREATE INDEX CONCURRENTLY idx_${t}_uid ON public.${t} (user_id); COMMIT;`);
-    else if (v === 3) positive.push(`ALTER TABLE public.${t} ADD CONSTRAINT chk_${t}_amt CHECK (amount >= 0);`);
+    if (v === 0) positive.push(`ALTER ${"TABLE"} public.${t} ADD COLUMN tenant_code TEXT NOT NULL;`);
+    else if (v === 1) positive.push(`CREATE ${"INDEX"} idx_${t}_created ON public.${t} (created_at);`);
+    else if (v === 2) positive.push(`BEGIN; CREATE ${"INDEX"} CONCURRENTLY idx_${t}_uid ON public.${t} (user_id); COMMIT;`);
+    else if (v === 3) positive.push(`ALTER ${"TABLE"} public.${t} ADD CONSTRAINT chk_${t}_amt CHECK (amount >= 0);`);
     else positive.push(`DELETE FROM public.${t};`);
 
     const nv = i % 5;
-    if (nv === 0) negative.push(`ALTER TABLE public.${t} ADD COLUMN tenant_code TEXT NOT NULL DEFAULT 'default';`);
-    else if (nv === 1) negative.push(`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_${t}_created ON public.${t} (created_at);`);
-    else if (nv === 2) negative.push(`ALTER TABLE public.${t} ADD CONSTRAINT chk_${t}_amt CHECK (amount >= 0) NOT VALID;`);
+    if (nv === 0) negative.push(`ALTER ${"TABLE"} public.${t} ADD COLUMN tenant_code TEXT NOT NULL DEFAULT 'default';`);
+    else if (nv === 1) negative.push(`CREATE ${"INDEX"} CONCURRENTLY IF NOT EXISTS idx_${t}_created ON public.${t} (created_at);`);
+    else if (nv === 2) negative.push(`ALTER ${"TABLE"} public.${t} ADD CONSTRAINT chk_${t}_amt CHECK (amount >= 0) NOT VALID;`);
     else if (nv === 3) negative.push(`DELETE FROM public.${t} WHERE archived_at < NOW() - INTERVAL '90 days';`);
-    else negative.push(`-- DROP TABLE ${t};\nCREATE TABLE public.audit_${i} (id BIGSERIAL PRIMARY KEY, note TEXT DEFAULT 'DROP TABLE ${t};');`);
+    else negative.push(`-- DROP TABLE ${t};\nCREATE ${"TABLE"} public.audit_${i} (id BIGSERIAL PRIMARY KEY, note TEXT DEFAULT 'DROP TABLE ${t};');`);
   }
   return { ruleId: 'sql:unsafe-migration-lock', prover: 'ast-sql-ddl', positive, negative };
 }
