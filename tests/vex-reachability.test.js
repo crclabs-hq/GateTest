@@ -221,11 +221,13 @@ describe('Core Symbol-Level SCA Reachability & CycloneDX 1.6 VEX Exporter', () =
       fs.writeFileSync(vexFile, JSON.stringify(bom, null, 2));
 
       let validated = false;
+      const cdxEnv = { ...process.env, TMPDIR: tmpDir, TEMP: tmpDir, TMP: tmpDir };
       for (const bin of ['/opt/homebrew/bin/cyclonedx', 'cyclonedx']) {
         try {
           execFileSync(bin, ['validate', '--input-version', 'v1_6', '--fail-on-errors', '--input-file', vexFile], {
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'pipe'],
+            env: cdxEnv,
           });
           validated = true;
           break;
