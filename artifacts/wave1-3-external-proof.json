@@ -1,0 +1,109 @@
+{
+  "schemaVersion": 1,
+  "commitSha": "a11364788e6a0711150b1104e17fd6eca16bcc17",
+  "generatedAt": "2026-11-26T23:31:34.218Z",
+  "allPassed": true,
+  "externalOracles": [
+    {
+      "oracle": "1_standards_cyclonedx16_dsse_intoto",
+      "tool": "cyclonedx-cli 0.33.1 + node:crypto.verify",
+      "exitCode": 0,
+      "passed": true,
+      "durationMs": 338,
+      "metrics": {
+        "cyclonedxValidBoms": 2,
+        "aibomComponents": 4,
+        "dssePayloadType": "application/vnd.in-toto+json",
+        "inTotoType": "https://in-toto.io/Statement/v1",
+        "rawEd25519Verified": true,
+        "oneByteTamperRejected": true
+      }
+    },
+    {
+      "oracle": "2_wordpress_php_ast_real_corpus",
+      "tool": "wordpress.org real plugins + src/core/ast-php.js",
+      "exitCode": 0,
+      "passed": true,
+      "durationMs": 426,
+      "metrics": {
+        "totalFilesScanned": 3832,
+        "crashes": 0,
+        "totalFindings": 7,
+        "maxSingleFileMs": 4,
+        "perPlugin": {
+          "contact-form-7": {
+            "files": 171,
+            "crashes": 0,
+            "findings": 1,
+            "durationMs": 32
+          },
+          "classic-editor": {
+            "files": 1,
+            "crashes": 0,
+            "findings": 0,
+            "durationMs": 1
+          },
+          "woocommerce": {
+            "files": 3660,
+            "crashes": 0,
+            "findings": 6,
+            "durationMs": 356
+          }
+        },
+        "oneMbBytes": 1050090,
+        "oneMbMs": 14,
+        "php84NowdocClean": true,
+        "twoLineAjaxSqliCaught": true,
+        "safeHandlerFalsePositives": 0
+      }
+    },
+    {
+      "oracle": "3_ssrf_ownership_guard_dns_pinning",
+      "tool": "target-ownership-guard.js + ssrf-guard.js + live HTTP 302",
+      "exitCode": 0,
+      "passed": true,
+      "durationMs": 25,
+      "metrics": {
+        "processEnvReads": 0,
+        "disabledTlsCalls": 0,
+        "hostilePayloads": 18,
+        "targetOwnershipGuardBlocked": 18,
+        "ssrfGuardBlocked": 18,
+        "wellKnown302Blocked": true,
+        "guardedFetch302ImdsBlocked": true,
+        "dnsPinningSingleLookup": true
+      }
+    },
+    {
+      "oracle": "4_airgap_docker_and_sovereign_100k_demo",
+      "tool": "docker run --network=none --read-only + cyclonedx-cli",
+      "exitCode": 0,
+      "passed": true,
+      "durationMs": 626,
+      "metrics": {
+        "applianceVersion": "GateTest v1.64.1",
+        "demoVerdict": "BLOCKED",
+        "demoNegativeControlsClean": true,
+        "demoAibomCycloneDx16Valid": true,
+        "demoEd25519PublicKeyOnlyVerified": true,
+        "demoHeadline": "Blocked 4 verified security and tenant-isolation defects with 0 false positives on clean controls."
+      }
+    },
+    {
+      "oracle": "5_lsp_10k_and_ci_templates_actionlint",
+      "tool": "bin/gatetest-lsp.js + actionlint 1.7.12",
+      "exitCode": 0,
+      "passed": true,
+      "durationMs": 264,
+      "metrics": {
+        "lspLines": 10001,
+        "lspLatencyMs": 102,
+        "lspDiagnostics": 1,
+        "actionlintErrors": 0,
+        "templatesChecked": 3,
+        "failOpenDirectives": 0,
+        "unpinnedActionTags": 0
+      }
+    }
+  ]
+}

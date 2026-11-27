@@ -34,6 +34,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { timingSafeEqual } from "crypto";
 
 // The remote workflow spends GateTest's own key on a runner, so the dispatch is
 // the one place this route can meter it: under the same daily ceiling as every
@@ -116,7 +117,9 @@ export async function POST(req: NextRequest) {
   }
   const auth = req.headers.get("authorization") || "";
   const bearer = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-  if (bearer !== cronSecret) {
+  const a = Buffer.from(bearer, "utf-8");
+  const b = Buffer.from(cronSecret, "utf-8");
+  if (a.length !== b.length || !timingSafeEqual(a, b)) {
     return unauthorised("invalid token");
   }
 

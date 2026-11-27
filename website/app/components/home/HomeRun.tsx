@@ -16,7 +16,7 @@ export function HomeRun() {
         <div>
           <div className="hm-plate hm-term">
             <HomeCopy text={REPRODUCE_ONE_LINE} label="the three commands" />
-            <pre aria-label="Three commands to repeat the scan">
+            <pre tabIndex={0} aria-label="Three commands to repeat the scan">
               {REPRODUCE_LINES.map((l) => (
                 <span key={l} className="hm-l"><b aria-hidden="true">$</b> {l}</span>
               ))}

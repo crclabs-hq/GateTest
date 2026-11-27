@@ -123,6 +123,116 @@ function record(map, route, file) {
   map.get(route).add(file);
 }
 
+// A runtime-native server has no router object: the handler compares the request URL's pathname
+// itself. Evidence is a server entry point or fetch-style handler in the file (`Bun.serve`, `Deno.serve`, `createServer`)
+// AND the literal compared against a pathname (`url.pathname === "/status"`, a `switch` on it,
+// `pathname.startsWith("/x/")`). A path string merely present in the file (a log line) is not one.
+// Only a REAL server entry counts: `http`/`https`/`http2` `.createServer`, or a `createServer` imported from
+// `node:http(s)`/`http2` (a bare `createServer` is also vite's).
+const SERVER_ENTRY = /\b(?:Bun\.serve|Deno\.serve|(?:https?|http2)\.createServer)\s*\(|\bcreateServer\s*\(/g;
+const NODE_HTTP_IMPORT = /(?:from\s*|require\s*\(\s*)['"](?:node:)?(?:https?|http2)['"]/;
+// Text between matching brackets from `open` (linear; strings and regex literals are not parsed, so a
+// brace inside one can end a span early or late: the span is a bound on where to look, not a parse).
+function spanFrom(code, open, left = '{', right = '}') {
+  let depth = 0;
+  for (let i = open; i < code.length; i++) {
+    if (code[i] === left) depth++;
+    else if (code[i] === right && --depth === 0) return code.slice(open, i + 1);
+  }
+  return code.slice(open, open + 4000);
+}
+/** Each server entry: its call span (inline handlers live in it) and the handler names in its HANDLER SLOT. */
+function serverEntries(code) {
+  const out = [];
+  const nodeHttp = NODE_HTTP_IMPORT.test(code);
+  let m;
+  SERVER_ENTRY.lastIndex = 0;
+  while ((m = SERVER_ENTRY.exec(code)) !== null) {
+    if (m[0].startsWith('createServer') && !nodeHttp) continue;
+    const call = spanFrom(code, m.index + m[0].length - 1, '(', ')');
+    out.push({ call, names: handlerSlotNames(call) });
+  }
+  return out;
+}
+// The handler slot only: `fetch: X`, `fetch: (r) => X(r)`, `serve(X)`, `serve(opts, X)`, `serve(opts, (r) => X(r))`.
+// Never a word from elsewhere in the call (`fetch`, `Response`, `port`, a parameter name).
+const SLOT_ID = '([A-Za-z_$][\\w$]*)';
+const ARROW_CALL = `(?:async\\s*)?(?:\\([\\w$,\\s:]*\\)|[\\w$]+)\\s*=>\\s*(?:await\\s+)?${SLOT_ID}\\s*\\(`;
+const SLOT_PATTERNS = [
+  new RegExp(`\\bfetch\\s*:\\s*${ARROW_CALL}`, 'g'),
+  new RegExp(`\\bfetch\\s*:\\s*${SLOT_ID}\\s*[,}]`, 'g'),
+  new RegExp(`^\\(\\s*${SLOT_ID}\\s*[,)]`, 'g'),
+  new RegExp(`^\\([^(){}]*?,\\s*${SLOT_ID}\\s*\\)$`, 'g'),
+  new RegExp(`^\\([^(){}]*?,\\s*${ARROW_CALL}`, 'g'),
+  new RegExp(`^\\(\\s*${ARROW_CALL}`, 'g'),
+];
+const NEVER_A_HANDLER = new Set(['fetch', 'Response', 'Request', 'async', 'function', 'await', 'new']);
+function handlerSlotNames(call) {
+  const names = new Set();
+  for (const re of SLOT_PATTERNS) {
+    re.lastIndex = 0;
+    for (const m of call.matchAll(re)) if (!NEVER_A_HANDLER.has(m[1])) names.add(m[1]);
+  }
+  return names;
+}
+/** Body of `function NAME(...) {...}` or `NAME = (...) => {...}`, or '' when it is not declared here. */
+function functionBody(code, name) {
+  const decl = new RegExp(`(?:function\\s+${name}\\s*\\(|\\b(?:const|let|var)\\s+${name}\\s*(?::[^=\\n]+)?=\\s*(?:async\\s*)?(?:function\\s*\\w*\\s*)?\\()`).exec(code);
+  if (!decl) return '';
+  const params = spanFrom(code, decl.index + decl[0].length - 1, '(', ')');
+  const afterParams = decl.index + decl[0].length - 1 + params.length;
+  const gap = /^\s*(?::[^{=]*)?(?:=>)?\s*/.exec(code.slice(afterParams, afterParams + 300))[0];
+  const pos = afterParams + gap.length;
+  return code[pos] === '{' ? spanFrom(code, pos) : code.slice(pos, pos + 400); // block body, or an expression-bodied arrow
+}
+/**
+ * Pass 1b: which functions a scanned file's server entry serves. A same-file handler is read by name; a
+ * handler IMPORTED into the server file (named import, relative path, via the import graph's own resolver)
+ * qualifies in the file it is declared in. Re-exports are not followed: the handler stays unregistered.
+ */
+function noteServedHandlers(file, code, fileSet, qualified) {
+  const entries = serverEntries(code);
+  if (!entries.length) return;
+  const add = (f, n) => { if (!qualified.has(f)) qualified.set(f, new Set()); qualified.get(f).add(n); };
+  const imports = importBindings(code, path.dirname(file), fileSet);
+  for (const { names } of entries) for (const n of names) {
+    const edge = imports.get(n);
+    if (edge && edge.name !== 'default' && edge.name !== '*') add(edge.file, edge.name);
+    else if (!edge) add(file, n);
+  }
+}
+const PATHNAME_ALIAS = new RegExp(`(?:const|let|var)\\s+(${ID})\\s*=\\s*[^;\\n]*?\\.pathname\\b|\\{\\s*pathname\\s*\\}\\s*=`, 'g');
+/** Where a file's pathname comparisons count: its server-entry calls plus the bodies of the handlers served to one. */
+function servedRegions(code, handlers) {
+  const parts = serverEntries(code).map((e) => e.call);
+  for (const h of handlers || []) parts.push(functionBody(code, h));
+  return parts.join('\n');
+}
+function nativeServerRoutes(code, handlers) {
+  code = servedRegions(code, handlers);
+  if (!code) return [];
+  const names = new Set(['pathname']);
+  let m;
+  PATHNAME_ALIAS.lastIndex = 0;
+  while ((m = PATHNAME_ALIAS.exec(code)) !== null) if (m[1]) names.add(m[1]);
+  const subject = `(?<![\\w$.])(?:(?!(?:window\\s*\\.\\s*)?location\\b)[\\w$.?]*\\.\\s*pathname|${[...names].join('|')})`;
+  const lit = "(['\"`])(\\/[^'\"`\\s\\\\$]*)\\1";
+  const found = [];
+  for (const re of [new RegExp(`${subject}\\s*===?\\s*${lit}`, 'g'), new RegExp(`${lit}\\s*===?\\s*${subject}`, 'g')]) {
+    while ((m = re.exec(code)) !== null) found.push(m[2]);
+  }
+  const starts = new RegExp(`${subject}\\s*\\.\\s*startsWith\\s*\\(\\s*${lit}`, 'g');
+  while ((m = starts.exec(code)) !== null) found.push(`${m[2].replace(/\/+$/, '')}/*`);
+  const sw = new RegExp(`switch\\s*\\(\\s*${subject}\\s*\\)\\s*\\{`, 'g');
+  while ((m = sw.exec(code)) !== null) {
+    const body = code.slice(m.index + m[0].length, m.index + m[0].length + 4000);
+    const cs = /case\s+(['"`])(\/[^'"`\s\\$]*)\1\s*:/g;
+    let c;
+    while ((c = cs.exec(body)) !== null) found.push(c[2]);
+  }
+  return found;
+}
+
 function scanFile(content, file, out) {
   const code = stripComments(content);
   const routers = new Set();
@@ -163,6 +273,7 @@ function scanFile(content, file, out) {
   }
   ROUTE_OBJECT.lastIndex = 0;
   while ((m = ROUTE_OBJECT.exec(code)) !== null) record(out.routes, m[2], file);
+  for (const route of nativeServerRoutes(code, out.qualified.get(file))) record(out.routes, route, file);
 
   DYNAMIC_CALL.lastIndex = 0;
   while ((m = DYNAMIC_CALL.exec(code)) !== null) {
@@ -200,9 +311,10 @@ function scanBases(code, file, out) {
  */
 function discoverRoutes(mod, root) {
   VARIANTS.clear();
-  const out = { routes: new Map(), bases: new Set(), baseFiles: new Map(), mounts: new Set(), incomplete: new Set(), sourceFiles: 0, fsRoutes: 0, mounted: new Set(), factories: new Set(), routerIdents: new Set() };
+  const out = { routes: new Map(), bases: new Set(), baseFiles: new Map(), mounts: new Set(), incomplete: new Set(), sourceFiles: 0, fsRoutes: 0, mounted: new Set(), factories: new Set(), routerIdents: new Set(), qualified: new Map() };
   const files = mod._collectFiles(root, SOURCE_EXTS).filter((f) => !mod._isTestPath(repoRelative(root, f)));
   const read = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; /* error-ok — an unreadable file registers nothing */ } };
+  const fileSet = new Set(files);
   // Pass 1: which identifiers are mounted as routers anywhere in the repo.
   for (const file of files) {
     const code = stripComments(read(file));
@@ -210,6 +322,7 @@ function discoverRoutes(mod, root) {
     let m;
     // `app.use('/v1', auth, x)` mounts x (and auth); `app.use(auth, x)` mounts x at '/'
     while ((m = MOUNTED_IDENT.exec(code)) !== null) for (const id of m[2].split(/[\s,[\]]+/).filter(Boolean)) out.mounted.add(id);
+    noteServedHandlers(file, code, fileSet, out.qualified);
     for (const re of [LOCAL_FACTORY_FN, LOCAL_FACTORY_ARROW, LOCAL_FACTORY_EXPORT]) {
       re.lastIndex = 0;
       while ((m = re.exec(code)) !== null) out.factories.add(m[1]);

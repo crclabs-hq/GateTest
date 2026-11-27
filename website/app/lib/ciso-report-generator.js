@@ -51,6 +51,7 @@ const {
 } = require('./compliance-mappings');
 const { SITE_URL } = require('./site-url');
 const { withRef } = require('./attribution');
+const { wrapRepoText: wrapUntrusted, withPreamble, safePath } = require('./fix-path-screening');
 
 // Back-compat projections — keep the old shape that tests + external
 // callers may be importing. Each is a flat module → string[] view onto
@@ -132,16 +133,17 @@ function buildNarrativePrompt({ hostName, scanDate, findings, chains }) {
         .slice(0, 5).join('\n')
     : 'No attack chains identified.';
 
-  return `You are a CISO writing an executive security summary for a board presentation.
+  return withPreamble(`You are a CISO writing an executive security summary for a board presentation.
 
-TARGET: ${hostName}
+TARGET (data):
+${wrapUntrusted('target', safePath(hostName))}
 SCAN DATE: ${scanDate}
 
-TOP SECURITY FINDINGS:
-${topFindings}
+TOP SECURITY FINDINGS (data):
+${wrapUntrusted('findings', topFindings)}
 
-ATTACK CHAIN CORRELATIONS:
-${chainSummary}
+ATTACK CHAIN CORRELATIONS (data):
+${wrapUntrusted('chains', chainSummary)}
 
 Write EXACTLY three paragraphs for the board:
 
@@ -154,7 +156,7 @@ Name the top 2-3 concrete risks and their potential business impact (data breach
 PARAGRAPH 3 — BOARD ACTION (2-3 sentences):
 What does the board need to decide or authorize? Frame as business decisions, not engineering tasks. Include a timeline.
 
-Do not use bullet points. Write in professional executive prose. Do not mention GateTest by name. Do not include headers or labels.`;
+Do not use bullet points. Write in professional executive prose. Do not mention GateTest by name. Do not include headers or labels.`);
 }
 
 // ─── Remediation roadmap builder ─────────────────────────────────────────────

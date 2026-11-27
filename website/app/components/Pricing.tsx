@@ -20,10 +20,10 @@ export const pricingScans = [
     name: "Quick Scan",
     price: "$29",
     period: "per run",
-    description: `${QUICK_TIER_MODULES}-module rapid scan: syntax errors, lint violations, exposed secrets, and code quality. Results in seconds.`,
+    description: `${QUICK_TIER_MODULES}-module rapid scan: syntax errors, dependency risks, exposed secrets, and code quality. Results in seconds.`,
     features: [
       "Syntax Error Detection",
-      "Lint Violation Scanner",
+      "Dependency & Vulnerability Audit",
       "Secret & API Key Exposure",
       "Code Quality Baseline",
       "JSON / SARIF / JUnit / compliance evidence output via the CLI & GitHub Action",

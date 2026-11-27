@@ -17,9 +17,11 @@ spec:
       description: 'The pipeline stage the gate job runs in.'
     suite:
       default: quick
+      options: ['quick', 'standard', 'full', 'nuclear']
       description: 'GateTest suite: quick, standard, full or nuclear.'
     cli_version:
-      default: '1.64.0'
+      default: '1.64.1'
+      regex: '^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$'
       description: 'Pinned @gatetest/cli version (never latest). Tests tie it to the package version.'
     image:
       default: node:22
@@ -40,10 +42,10 @@ gatetest:
   script:
     # The gate. No allow_failure: a blocked gate fails the job (the exit code is the verdict).
     - git fetch --no-tags origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" || echo "not checked - could not fetch the target branch, scanning without a diff base"
-    - npx --yes -p @gatetest/cli@$[[ inputs.cli_version ]] gatetest --suite $[[ inputs.suite ]] --diff --gitlab
+    - npx --yes -p "@gatetest/cli@$[[ inputs.cli_version ]]" gatetest --suite "$[[ inputs.suite ]]" --strict --diff --gitlab
   after_script:
     # Informational only: after_script cannot change the job's result.
-    - if [ "$[[ inputs.post_note ]]" = "true" ]; then npx --yes -p @gatetest/cli@$[[ inputs.cli_version ]] gatetest gitlab-mr-note || echo "gitlab-mr-note: not posted (step failed)"; fi
+    - if [ "$[[ inputs.post_note ]]" = "true" ]; then npx --yes -p "@gatetest/cli@$[[ inputs.cli_version ]]" gatetest gitlab-mr-note || echo "gitlab-mr-note: not posted (step failed)"; fi
   artifacts:
     when: always
     paths:

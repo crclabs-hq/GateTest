@@ -208,7 +208,9 @@ function fetchWithTimeout(url: string, options?: RequestInit): Promise<Response>
  * The admin/operator path does not enter this scope and keeps today's behaviour. Scoped by
  * async context, not module state (Forbidden #2: nothing is shared between requests).
  */
-const readScope = new AsyncLocalStorage<{ host: "github" | "gluecron"; supplied: string }>();
+const readScope = (hostCredential as unknown as {
+  readScope: AsyncLocalStorage<{ host: "github" | "gluecron"; supplied: string }>;
+}).readScope;
 
 export function withoutServerCredential<T>(host: "github" | "gluecron", supplied: string, fn: () => Promise<T>): Promise<T> {
   return readScope.run({ host, supplied }, fn);
@@ -221,6 +223,8 @@ function getToken(): string {
 }
 
 export function getGithubToken(): string {
+  const scope = readScope.getStore();
+  if (scope) return scope.host === "github" ? scope.supplied : "";
   return process.env.GITHUB_TOKEN || process.env.GATETEST_GITHUB_TOKEN || "";
 }
 
@@ -519,6 +523,13 @@ export async function resolveRepoAuth(
 ): Promise<GluecronTokenResolution> {
   const host = hostOf({ host: opts && opts.host }, "resolveRepoAuth");
   if (host === "gluecron") return resolveGluecronJobAuth(owner, repo, opts.readDeps || {});
+  const scope = readScope.getStore();
+  if (scope) {
+    const supplied = scope.host === "github" ? scope.supplied : "";
+    return supplied
+      ? { token: supplied, source: "github-pat" }
+      : { token: null, source: "none", error: "Anonymous scope: server credentials withheld; only a public repository can be read." };
+  }
   // A GitHub-hosted job: the Gluecron host is never pinged (the customer's
   // owner/repo must not be sent to another platform, nor a same-named Gluecron
   // repo supply the content). The GitHub credential, or anonymous for a public repo.
@@ -581,6 +592,8 @@ interface GluecronTreeResponse {
 interface FetchTreeResult {
   paths: string[];
   truncated: boolean;
+  /** true when an archive stream stopped at an entry boundary with no end-of-archive zero blocks */
+  endMissing?: boolean;
   warning: string | null;
 }
 
@@ -1214,6 +1227,8 @@ interface RepoFilesResult {
   fileContents: Array<{ path: string; content: string }>;
   source: "archive" | "archive-anonymous" | "gluecron-archive" | "api" | "gitlab-archive";
   truncated: boolean;
+  /** true when an archive stream stopped at an entry boundary with no end-of-archive zero blocks */
+  endMissing?: boolean;
   warning: string | null;
   /** per-file read tally on the "api" source; null when an archive supplied every file at once */
   readCoverage?: ReadCoverage | null;
@@ -1538,11 +1553,14 @@ export function resultFromSnapshot(
     loadable++;
     if (fileContents.length < maxFiles) fileContents.push({ path: p, content: c });
   }
-  const truncated = snap.truncated || loadable > fileContents.length;
-  const warning = truncated
-    ? `Repository has more text files than the ${maxFiles}-file scan cap — analysed the first ${fileContents.length}; findings in the remainder are not reported.`
-    : snap.warning;
-  const base: RepoFilesResult = { paths: snap.paths, fileContents, source, truncated, warning, unreadFiles, ...(spooled && spooled.dispose ? { dispose: spooled.dispose } : {}) };
+  const endMissing = Boolean((snap as { endMissing?: boolean }).endMissing);
+  const truncated = snap.truncated || endMissing || loadable > fileContents.length;
+  const warning = endMissing
+    ? (snap.warning || "Archive stream ended without an end-of-archive marker — trailing files may be missing; not a complete read.")
+    : (truncated
+      ? `Repository has more text files than the ${maxFiles}-file scan cap — analysed the first ${fileContents.length}; findings in the remainder are not reported.`
+      : snap.warning);
+  const base: RepoFilesResult = { paths: snap.paths, fileContents, source, truncated, warning, unreadFiles, ...(endMissing ? { endMissing: true } : {}), ...(spooled && spooled.dispose ? { dispose: spooled.dispose } : {}) };
   if (!digests) return base;
   if (streamed) for (const p of ordered) { const d = streamed.get(p); if (d !== undefined) digests.set(p, d); }
   return { ...base, digests, digestsComplete: repoSnapshot.snapshotDigestsComplete(snap as { truncated: boolean; endMissing?: boolean }, !!streamed), contentOf: (p) => snap.contents.get(p), oversizeSizes: sizes };

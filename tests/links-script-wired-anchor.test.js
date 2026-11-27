@@ -73,4 +73,20 @@ describe('links — script-wired href="#" (Gluecron FP shape 8)', () => {
       'src/views/b.tsx': 'export const B = () => (<div>\n<a class="js-live-link" href="#">live</a>\n<a href="#">Docs</a>\n</div>);\n',
     }), ['src/views/b.tsx:3']);
   });
+
+  it('NEGATIVE: inline click handler on the same tag (JSX onClick, Angular (click), Vue @click, Svelte on:click)', async () => {
+    assert.deepStrictEqual(await deadLinks({
+      'src/NavMenu.jsx': 'export const N = ({ handleLogout }) => <a href="#" onClick={handleLogout}>Log out</a>;\n',
+      'src/nav-menu.component.html': '<a href="#" (click)="logout($event)">Log out</a>\n',
+      'src/Nav.vue': '<template><a href="#" @click.prevent="logout">Log out</a></template>\n',
+      'src/Nav.svelte': '<a href="#" on:click={logout}>Log out</a>\n',
+    }), []);
+  });
+
+  it('CONTROL: empty inline onclick="" or click handler on a sibling still fires', async () => {
+    assert.deepStrictEqual(await deadLinks({
+      'src/Empty.html': '<a href="#" onclick="">Dead</a>\n',
+      'src/Sibling.jsx': 'export const S = ({ f }) => <><a href="#" onClick={f}>ok</a>\n<a href="#">dead</a></>;\n',
+    }), ['src/Empty.html:1', 'src/Sibling.jsx:2']);
+  });
 });

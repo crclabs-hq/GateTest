@@ -19,6 +19,7 @@ const CLASSES = Object.freeze([
   { key: 'repository', test: /source code|reads? (the )?(source|files)|repository|project files|lockfile|package\.json|no files? (were|was)? ?(found|applicable)/i },
   { key: 'deployed-site', test: /deployed site|live site|needs? a (live|deployed)|wordpress|no live url/i },
   { key: 'account', test: /account|installation|api key|credential|entitle|licen[cs]e|sign(ed)? in/i },
+  { key: 'memory', test: /out of memory|\bheap\b|ENOMEM|allocation failed|memory (limit|budget)/i },
   { key: 'timeout', test: /timed? ?out|time limit|ran out of time|budget/i },
   { key: 'failed', test: /^crashed\b|crashed|threw|failed to run|did not complete|did not finish|did not report/i },
 ]);
@@ -31,6 +32,7 @@ const SENTENCES = Object.freeze({
   'deployed-site': (n) => `${n} check${n === 1 ? ' needs' : 's need'} a deployed site and did not run`,
   repository: (n) => `${n} check${n === 1 ? ' needs' : 's need'} a repository and ${n === 1 ? 'is' : 'are'} not part of a website scan`,
   account: (n) => `${n} check${n === 1 ? ' needs' : 's need'} an account scan and did not run`,
+  memory: (n) => `${n} check${n === 1 ? '' : 's'} ran out of memory`,
   timeout: (n) => `${n} check${n === 1 ? '' : 's'} timed out before finishing`,
   failed: (n) => `${n} check${n === 1 ? '' : 's'} could not complete on this scan`,
   [UNAVAILABLE]: (n) => `${n} check${n === 1 ? ' is' : 's are'} not available on this scan`,
@@ -42,6 +44,7 @@ const PHRASES = Object.freeze({
   'deployed-site': 'needs a deployed site',
   repository: 'needs a repository, so it is not part of a website scan',
   account: 'needs an account scan',
+  memory: 'ran out of memory',
   timeout: 'timed out before finishing',
   failed: 'could not complete on this scan',
   [UNAVAILABLE]: 'not available on this scan',
@@ -71,6 +74,8 @@ const ALLOWED = Object.freeze([
   { re: new RegExp(`^${WP_CATCH_ALL_REASON}$`), out: () => WP_CATCH_ALL_REASON },
   { re: /^every path answers with a redirect(?: \([^)\s]{1,200}\))? and redirects are not followed, so nothing was inspected(?:; scan \S{1,200} instead)?$/, out: () => WP_REDIRECT_ALL_REASON },
   { re: new RegExp(`^${WP_NOT_WORDPRESS_REASON}$`), out: () => WP_NOT_WORDPRESS_REASON },
+  // The crash-class sentence (customerCrash below): authored, so a renderer that passes it through customerReason keeps it.
+  { re: /^stopped with an internal error$/, out: () => 'stopped with an internal error' },
   { re: /^the site blocked the scanner$/, out: () => 'the site blocked the scanner' },
   { re: /^the site did not answer$/, out: () => 'the site did not answer' },
   { re: /^the page answered HTTP (\d{3}) \(blocked or an error page\), so it does not describe the site$/, out: (m) => `the page answered HTTP ${m[1]} (blocked or an error page), so it does not describe the site` },
@@ -221,8 +226,23 @@ function customerReason(reason, moduleName, fallbackKey) {
   if (own) return own;
   let key = classifyNotChecked(reason, moduleName);
   // A failure's class guess is limited to the classes that describe a failure; "needs a repository" over a raw error would mislead.
-  if (fallbackKey === 'failed' && !['timeout', 'failed', 'browser'].includes(key)) key = 'failed';
+  if (fallbackKey === 'failed' && !['timeout', 'memory', 'failed', 'browser'].includes(key)) key = 'failed';
   return PHRASES[key === UNAVAILABLE && fallbackKey && PHRASES[fallbackKey] ? fallbackKey : key];
+}
+
+/** The three authored sentences for a module that crashed, by class of its raw error (never the error itself). */
+const CRASH_SENTENCES = Object.freeze({ timeout: PHRASES.timeout, memory: PHRASES.memory, failed: 'stopped with an internal error' });
+
+/**
+ * The one class a crashed module's raw error text falls in, as a customer sentence: "timed out before finishing",
+ * "ran out of memory" or "stopped with an internal error". The raw text (a stack head, a message, a path) is classified
+ * here and never returned. `raw` may be a string, an Error or anything else (true, undefined): all give a class.
+ * @param {unknown} raw
+ */
+function customerCrash(raw) {
+  const text = typeof raw === 'string' ? raw : raw instanceof Error ? raw.message : '';
+  const key = classifyNotChecked(text);
+  return CRASH_SENTENCES[key] || CRASH_SENTENCES.failed;
 }
 
 /** Group the not-checked list into one line per class, largest first ("8 browser checks did not run on this scan"). @param {Array<{module?:string, reason?:string}>|null|undefined} list @returns {Array<{key:string, count:number, text:string}>} */
@@ -407,7 +427,7 @@ function customerDetail(line, workspaceRoot) {
   return leaksInternals(text) ? PHRASES.failed : text;
 }
 
-const FIX_ERROR_LINE = /^(Could not generate|Skipped|Rejected|Rolled back|Withheld|Failed to fix) (\S{1,200})/;
+const FIX_ERROR_LINE = /^(Could not generate|No regression test for|Skipped|Rejected|Rolled back|Withheld|Failed to fix) (\S{1,200})/;
 
 /** The reasons the fix route itself writes after a path (api/scan/fix/route.ts, lib/fix validators), rebuilt from digit slots. */
 const FIX_REASONS = [
@@ -417,6 +437,8 @@ const FIX_REASONS = [
   { re: /^model refused$/, out: () => 'the fix was refused' },
   { re: /^likely truncation(?: \((\d{1,9})\/(\d{1,9}) chars\))?$/, out: (m) => (m[1] ? `likely truncation (${m[1]}/${m[2]} chars)` : 'likely truncation') },
   { re: /^the step did not complete$/, out: (m) => m[0] },
+  // The fix-path screen's own sentence (lib/fix-path-screening.js NOT_APPLIED): authored, no variable slot.
+  { re: /^(?:(?:attempt \d{1,2}: )?validation failed \()?not applied: the generated change contained what looks like a credential\)?$/, out: () => 'not applied: the generated change contained what looks like a credential' },
   { re: /^introduced (\d{1,4}) new findings?(?: — .{0,300})?$/, out: (m) => `introduced ${m[1]} new finding${m[1] === '1' ? '' : 's'}` },
 ];
 
@@ -431,7 +453,8 @@ function customerFixError(line, opts) {
   const m = FIX_ERROR_LINE.exec(text);
   const filePath = m ? m[2].replace(/:$/, '') : '';
   if (!m || !isRepoRelativePath(filePath)) return customerReason(text, undefined, 'failed');
-  const rest = text.slice(m[0].length).replace(/^[^:]*:\s*/, '');
+  // "<verb> <path>: <reason>" has no qualifier to drop; "<verb> <path> (N attempts): <reason>" has one.
+  const rest = m[2].endsWith(':') ? text.slice(m[0].length).trim() : text.slice(m[0].length).replace(/^[^:]*:\s*/, '');
   const known = FIX_REASONS.map((r) => { const rm = r.re.exec(rest.trim()); return rm ? r.out(rm) : null; }).find(Boolean);
   // In a Markdown body the path goes in a code span, so a path shaped like an @mention or a link pings and links nothing.
   const shown = opts && opts.markdown ? `\`${filePath}\`` : filePath;
@@ -494,5 +517,5 @@ module.exports = {
   customerCoverageReason,
   customerScanError,
   customerDetail,
-  customerFixError, classifyNotChecked, describeNotChecked, customerReason, summarizeNotChecked, allowedSentence,
+  customerFixError, customerCrash, classifyNotChecked, describeNotChecked, customerReason, summarizeNotChecked, allowedSentence,
   WP_CATCH_ALL_REASON, WP_REDIRECT_ALL_REASON, WP_NOT_WORDPRESS_REASON };

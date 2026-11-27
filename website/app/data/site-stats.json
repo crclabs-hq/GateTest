@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-11-25T07:23:03.563Z",
+  "generatedAt": "2026-11-26T21:45:27.773Z",
   "source": "scripts/generate-site-stats.js",
   "note": "Measured on every run. Displayed counts are rounded DOWN so the public \"N+\" claim is always an under-statement. Do not hand-edit — run the script.",
-  "version": "1.64.0",
+  "version": "1.64.1",
   "tests": {
     "total": 35059,
     "passing": 34994,
@@ -29,14 +29,14 @@
     "web": 19
   },
   "hosted": {
-    "free": 3,
+    "free": 4,
     "quickTierSold": 4,
     "full": 88,
     "nuclear": 94,
     "note": "scan_fix runs the same suite as full (engineSuiteForTier); free = the quick tier key."
   },
   "mcpTools": {
-    "count": 24,
+    "count": 30,
     "names": [
       "audit_log",
       "blame_regression",
@@ -60,6 +60,12 @@
       "scan_local",
       "scan_repo",
       "scan_url",
+      "sovereign_aibom",
+      "sovereign_calibrate",
+      "sovereign_ci_template",
+      "sovereign_ide_audit",
+      "sovereign_php_audit",
+      "sovereign_trust_verify",
       "stream_logs",
       "verify_fix"
     ]
@@ -68,6 +74,6 @@
     "totalFixAttempts": 24,
     "claudeRatioPct": 50,
     "accuracyPct": 33.3,
-    "recent7dFixAttempts": 22
+    "recent7dFixAttempts": 20
   }
 }

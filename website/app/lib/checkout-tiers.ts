@@ -31,7 +31,7 @@ export const TIERS: Record<string, ScanTier> = {
   quick: {
     name: "Quick Scan",
     priceInCents: 2900,
-    modules: "syntax, lint, secrets, codeQuality",
+    modules: "syntax, dependencies, secrets, codeQuality",
     description: "", // set below from `modules`, the one definition of the Quick tier's count
   },
   full: {
@@ -66,7 +66,7 @@ export const TIERS: Record<string, ScanTier> = {
     priceInCents: 2900,
     modules: "web-suite",
     description:
-      "Unlocks every finding on the website scanner: full issue list, plain-English fix instructions, and the complete health-score breakdown for your site.",
+      "Unlocks every passive & checkable finding on the website scanner: full issue list, plain-English fix instructions, and the complete health-score breakdown for your site.",
     target: "url",
   },
   wp_health: {
@@ -74,7 +74,7 @@ export const TIERS: Record<string, ScanTier> = {
     priceInCents: 1900,
     modules: "wp-suite",
     description:
-      "Unlocks the full WordPress health report: every finding, plugin/theme risk detail, and plain-English fix instructions for your site.",
+      "Unlocks the full WordPress health report: every passive & checkable finding, plugin/theme risk detail, and plain-English fix instructions for your site.",
     target: "url",
   },
   // Continuous subscription — Craig green-light 2026-06-12. Unlimited
@@ -104,5 +104,5 @@ export const TIERS: Record<string, ScanTier> = {
 };
 
 // The Quick tier's count follows its `modules` list (site-stats `hosted.quickTierSold` is generated from the same list).
-TIERS.quick.description = `${TIERS.quick.modules.split(",").length} modules — syntax, linting, secrets, code quality`;
+TIERS.quick.description = `${TIERS.quick.modules.split(",").length} modules — syntax, dependencies, secrets, code quality`;
 

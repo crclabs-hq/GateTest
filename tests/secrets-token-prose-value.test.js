@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const { assertGrowsLinearly } = require('./helpers/growth-guard');
 const SecretsModule = require('../src/modules/secrets');
 
 async function fires(source) {
@@ -245,14 +246,9 @@ describe('Token pattern: prose only when every token is a known message word', (
     const v = 'The provider token you supplied is not valid.';
     assert.equal(await fires(`const o = {\n  InvalidProviderToken:\n    "${v}",\n};\n`), await slotFires('InvalidProviderToken', v));
   });
-  it('perf: 1 MB of vocabulary words judged in under 700 ms, in linear time', () => {
-    const big = 'the token is not valid, '.repeat(Math.ceil(1e6 / 24)).slice(0, 1e6);
-    const t0 = Date.now();
-    isMessageText(big);
-    assert.ok(Date.now() - t0 < 700, `took ${Date.now() - t0} ms`);
-    const t1 = Date.now();
-    isMessageText(`${'a'.repeat(1e6)} is not valid`);
-    assert.ok(Date.now() - t1 < 700, `long run took ${Date.now() - t1} ms`);
+  it('perf: vocabulary words and a long run are judged in linear time (growth at 8x, not a millisecond ceiling)', async () => {
+    await assertGrowsLinearly(assert, 'vocabulary words', (n) => { const big = 'the token is not valid, '.repeat(Math.ceil(n / 24)).slice(0, n); return () => isMessageText(big); }, { sizes: [125000, 1e6] });
+    await assertGrowsLinearly(assert, 'long run', (n) => { const v = `${'a'.repeat(n)} is not valid`; return () => isMessageText(v); }, { sizes: [125000, 1e6] });
   });
 });
 

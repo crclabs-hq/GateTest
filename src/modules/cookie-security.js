@@ -118,6 +118,8 @@ const { maskSource } = require('../core/source-strip');
 const { isIllustrationPath } = require('../core/scan-scope');
 const { unusedTlsCredentials } = require('../core/tls-credentials');
 const { isPartialTree } = require('../core/tree-coverage');
+const { ParseIndex } = require('../core/parse-index');
+const { analyzeJsCookieSecurity } = require('../core/ast-cookie-security');
 
 // Transport facts, read from LIVE code (a match must start where the masked
 // text shows code — a commented-out `https.createServer` is not TLS).
@@ -638,6 +640,7 @@ class CookieSecurityModule extends BaseModule {
     // Session configs without `secure`, and the app's transport, are judged
     // together once every file is read (_reportSessionTransport).
     const transport = { sessions: [], listeners: [], tls: false };
+    const parseIndex = (config && config.parseIndex) || new ParseIndex();
 
     for (const abs of files) {
       const rel = repoRelative(projectRoot, abs);
@@ -660,8 +663,9 @@ class CookieSecurityModule extends BaseModule {
 
       const ext = path.extname(abs).toLowerCase();
       if (JS_EXTS.has(ext)) {
-        issues += this._scanJs(rel, text, result);
-        const absent = this._checkSessionCookieConfig(rel, text);
+        const astRes = analyzeJsCookieSecurity(text, rel, { parseIndex });
+        issues += this._scanJs(rel, text, result, astRes);
+        const absent = this._checkSessionCookieConfig(rel, text, astRes);
         if (absent) transport.sessions.push(absent);
         this._readTransport(rel, text, transport);
       } else if (PY_EXTS.has(ext)) {
@@ -745,10 +749,14 @@ class CookieSecurityModule extends BaseModule {
    * Comments are blanked (newlines preserved, so line numbers hold) before
    * the check — a commented-out flag is an absent flag.
    */
-  _checkSessionCookieConfig(rel, text) {
+  _checkSessionCookieConfig(rel, text, astRes) {
     // Both module systems: the CommonJS-only test let every ESM
     // `import session from 'express-session'` skip this rule (2026-09-05).
     if (!SESSION_MIDDLEWARE_RE.test(text)) return null;
+    if (astRes && astRes.ok && astRes.sessionAbsentLines.length > 0) {
+      const isExample = /(^|\/)(examples?|samples?|demos?)\//.test(rel) || isIllustrationPath(rel.toLowerCase());
+      return { rel, line: astRes.sessionAbsentLines[0], appCode: !(this._isTestPath(rel) || isExample) };
+    }
     const live = text
       .replace(/\/\*[\s\S]*?\*\//g, (s) => s.replace(/[^\n]/g, ' '))
       .replace(/\/\/[^\n]*/g, ' ');
@@ -863,11 +871,60 @@ class CookieSecurityModule extends BaseModule {
     return n;
   }
 
-  _scanJs(rel, text, result) {
+  _scanJs(rel, text, result, astRes) {
     const isTest = this._isTestPath(rel);
     const errSev = isTest ? 'warning' : 'error';
     const warnSev = isTest ? 'info' : 'warning';
     const lines = text.split(/\r?\n/);
+
+    // Primary path: AST constant-propagation prover via ParseIndex. Falls back
+    // to masked-line regex only when the parser is unavailable or fails to parse.
+    if (astRes && astRes.ok) {
+      let issues = 0;
+      for (const hit of astRes.findings) {
+        const lineIdx = hit.line - 1;
+        if (this._suppressed(lines, lineIdx)) continue;
+        if (hit.id === 'js-httponly-false') {
+          const cookieName = hit.cookieName || cookieNameNear(lines, lineIdx, text);
+          if (cookieName && (isCsrfTokenCookieName(cookieName) || isNonCredentialCookieName(cookieName) || isPreferenceCookieName(cookieName))) continue;
+          result.addCheck(`cookie-sec:js-httponly-false:${rel}:${hit.line}`, false, {
+            severity: errSev,
+            message: '`httpOnly: false` on a session cookie — readable from JS. XSS becomes session takeover.',
+            file: rel,
+            line: hit.line,
+          });
+          issues += 1;
+        } else if (hit.id === 'js-secure-false') {
+          result.addCheck(`cookie-sec:js-secure-false:${rel}:${hit.line}`, false, {
+            severity: warnSev,
+            message: '`secure: false` allows the cookie over plain HTTP — a network attacker can read it.',
+            file: rel,
+            line: hit.line,
+          });
+          issues += 1;
+        } else if (hit.id === 'js-samesite-none-insecure') {
+          result.addCheck(`cookie-sec:js-samesite-none-insecure:${rel}:${hit.line}`, false, {
+            severity: warnSev,
+            message: '`sameSite: "none"` without `secure: true` — browsers reject or drop cross-site cookies sent over plain HTTP.',
+            file: rel,
+            line: hit.line,
+          });
+          issues += 1;
+        } else if (hit.id === 'js-weak-secret') {
+          if (isLabelMapEntry(hit.value, lines, lineIdx) || isGenerationOnlyScript(rel, text)) continue;
+          result.addCheck(`cookie-sec:js-weak-secret:${rel}:${hit.line}`, false, {
+            severity: errSev,
+            message: `Session secret is a known-weak placeholder ("${hit.value}") — replace before deploy.`,
+            file: rel,
+            line: hit.line,
+            value: hit.value,
+          });
+          issues += 1;
+        }
+      }
+      return issues;
+    }
+
     const masked = this._maskedLines(text);
     let issues = 0;
 

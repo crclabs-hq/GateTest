@@ -91,7 +91,7 @@ const responseExample = `{
       "checks": 0,
       "issues": 0,
       "duration": 2,
-      "skipped": "ANTHROPIC_API_KEY not set — AI review skipped"
+      "skipped": "AI provider key not set — AI review skipped"
     }
   ],
   "totalModules": 22,
@@ -105,8 +105,7 @@ const responseExample = `{
   "key": { "name": "Platform A prod", "prefix": "gt_live_abcd" }
 }`;
 
-const nodeExample = `import fetch from "node-fetch";
-
+const nodeExample = `// Requires Node 18+ (built-in fetch)
 const res = await fetch("${SITE_URL}/api/v1/scan", {
   method: "POST",
   headers: {
