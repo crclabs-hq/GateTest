@@ -392,7 +392,8 @@ Per-scan upfront payment (one-time tiers) plus subscriptions. **Paid plans are n
 1. Read this file end to end, then `docs/handoff/LEDGER.json` and act on its `nextAction`s (accounts are interchangeable; state lives in the repo, ENGINEERING_STANDARD §8)
 2. `git status && git log --oneline -10`; `git branch` (verify the branch)
 3. Check open Known Issues in `docs/ROADMAP.md` and the plan in `docs/plans/build-plan.json`
-4. Claim your files (Usage Doctrine 6a); if unclear, ask Craig
+4. Run `node scripts/ops/platform-feedback-inbox.js` to triage any cross-platform bug, miss, or false-positive reports labelled `platform-feedback` from Merjax or sibling platforms (zero-noise inbox; exits `3` `not_checked` if no forge token is set)
+5. Claim your files (Usage Doctrine 6a); if unclear, ask Craig
 
 ### At the END of every session
 1. Run ALL tests (the sweep above), build the website, verify all modules load
