@@ -160,9 +160,45 @@ describe('ci.yml still runs every check', () => {
     }
     const names = steps.map((s) => s.name);
     const idx = (re) => names.findIndex((n) => re.test(n));
+    assert.ok(idx(/Workspace npm cache$/) >= 0, 'workspace npm cache step missing');
+    assert.ok(idx(/Workspace npm cache$/) < idx(/Install all workspaces/), 'npm cache must restore before workspace install');
+    assert.ok(idx(/Install all workspaces/) < idx(/Fast-fail static gate/), 'fast-fail static gate runs after install');
+    assert.ok(idx(/Fast-fail static gate/) < idx(/Chromium install and launch probe/), 'fast-fail static gate must run before Chromium install/probe');
+    assert.ok(idx(/Fast-fail static gate/) < idx(/concurrent lanes \(tests/), 'fast-fail static gate must run before heavy test lanes');
     assert.ok(idx(/Install all workspaces/) < idx(/concurrent lanes \(tests/));
     assert.ok(idx(/Chromium install and launch probe/) < idx(/concurrent lanes \(tests/));
     assert.ok(idx(/Self-scan and full scan/) < idx(/Website builds clean/), 'the build writes tracked files, so it runs after the scans');
     assert.ok(idx(/concurrent lanes \(tests/) < idx(/Self-scan and full scan/), 'scans judge the tree after the test lanes');
+  });
+
+  it('unlocks Merjax Parallel Prefix Speculation and Speculative CI (no concurrency group, speculative: true, reuse-results: true)', () => {
+    const checkSpeculation = (doc) => {
+      const problems = [];
+      if (doc['reuse-results'] !== true) problems.push('missing reuse-results: true');
+      if (doc.speculative !== true) problems.push('missing speculative: true');
+      if ('concurrency' in doc) problems.push('top-level concurrency group disables Parallel Prefix Speculation and Stacked Batches');
+      return problems;
+    };
+    assert.deepEqual(checkSpeculation(wf), []);
+    // Positive controls: each regression is caught.
+    assert.ok(checkSpeculation({ ...wf, concurrency: { group: 'x' } }).some((p) => /concurrency/.test(p)));
+    assert.ok(checkSpeculation({ ...wf, speculative: false }).some((p) => /speculative/.test(p)));
+    assert.ok(checkSpeculation({ ...wf, 'reuse-results': false }).some((p) => /reuse-results/.test(p)));
+  });
+
+  it('fast-fail static gate owns tsc, lint, modules-load, secrets, sovereign-oracles without duplicating them in the heavy test step', () => {
+    const fastFail = steps.find((s) => /Fast-fail static gate/.test(s.name || ''));
+    const heavy = steps.find((s) => /concurrent lanes \(tests/.test(s.name || ''));
+    assert.ok(fastFail && heavy, 'both fast-fail and heavy lane steps must exist');
+    const lanesOf = (step) => [...String(step.run || '').matchAll(/--lane '([\w.-]+)(?:@\d+)?=/g)].map((m) => m[1]);
+    const fastLanes = lanesOf(fastFail);
+    const heavyLanes = lanesOf(heavy);
+    for (const name of ['tsc', 'lint', 'modules-load', 'secrets', 'sovereign-oracles']) {
+      assert.ok(fastLanes.includes(name), `${name} must run in the fast-fail static gate`);
+      assert.ok(!heavyLanes.includes(name), `${name} must not be duplicated in the heavy test step`);
+    }
+    assert.ok(heavyLanes.includes('fast-suite'), 'fast-suite stays in the heavy test step');
+    const installer = fs.readFileSync(path.join(ROOT, 'scripts', 'install-workspaces.sh'), 'utf8');
+    assert.match(installer, /npm install --no-audit --no-fund --no-package-lock/, 'lockfile-less installs must not dirty CI with untracked package-lock.json files');
   });
 });
