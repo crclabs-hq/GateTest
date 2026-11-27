@@ -18,101 +18,21 @@
  },
  "apply": [],
  "verdicts": [
-  {
-   "i": 1,
-   "module": "dockerfile",
-   "rule": "dockerfile:curl-pipe-sh",
-   "verdict": "real"
-  },
-  {
-   "i": 2,
-   "module": "accessibility",
-   "rule": "a11y:contrast-static",
-   "verdict": "real"
-  },
-  {
-   "i": 3,
-   "module": "accessibility",
-   "rule": "a11y:html-lang",
-   "verdict": "real"
-  },
-  {
-   "i": 4,
-   "module": "accessibility",
-   "rule": "a11y:html-lang",
-   "verdict": "real"
-  },
-  {
-   "i": 5,
-   "module": "accessibility",
-   "rule": "a11y:landmark-main",
-   "verdict": "real"
-  },
-  {
-   "i": 6,
-   "module": "accessibility",
-   "rule": "a11y:landmark-main",
-   "verdict": "real"
-  },
-  {
-   "i": 7,
-   "module": "importCycle",
-   "rule": "import-cycle:cycle",
-   "verdict": "real"
-  },
-  {
-   "i": 8,
-   "module": "codeQuality",
-   "rule": "quality:innerHTML assignment detected — use textContent or sanitize",
-   "verdict": "false-positive"
-  },
-  {
-   "i": 9,
-   "module": "hardcodedUrl",
-   "rule": "hardcoded-url:localhost",
-   "verdict": "false-positive"
-  },
-  {
-   "i": 10,
-   "module": "hardcodedUrl",
-   "rule": "hardcoded-url:localhost",
-   "verdict": "false-positive"
-  },
-  {
-   "i": 11,
-   "module": "hardcodedUrl",
-   "rule": "hardcoded-url:localhost",
-   "verdict": "false-positive"
-  },
-  {
-   "i": 12,
-   "module": "security",
-   "rule": "security:open redirect risk",
-   "verdict": "false-positive"
-  },
-  {
-   "i": 13,
-   "module": "hardcodedUrl",
-   "rule": "hardcoded-url:localhost",
-   "verdict": "false-positive"
-  },
-  {
-   "i": 14,
-   "module": "hardcodedUrl",
-   "rule": "hardcoded-url:localhost",
-   "verdict": "false-positive"
-  },
-  {
-   "i": 15,
-   "module": "hardcodedUrl",
-   "rule": "hardcoded-url:localhost",
-   "verdict": "false-positive"
-  },
-  {
-   "i": 16,
-   "module": "accessibility",
-   "rule": "a11y:input-label",
-   "verdict": "false-positive"
-  }
+  {"i":1,"module":"dockerfile","rule":"dockerfile:curl-pipe-sh","verdict":"real"},
+  {"i":2,"module":"accessibility","rule":"a11y:contrast-static","verdict":"real"},
+  {"i":3,"module":"accessibility","rule":"a11y:html-lang","verdict":"real"},
+  {"i":4,"module":"accessibility","rule":"a11y:html-lang","verdict":"real"},
+  {"i":5,"module":"accessibility","rule":"a11y:landmark-main","verdict":"real"},
+  {"i":6,"module":"accessibility","rule":"a11y:landmark-main","verdict":"real"},
+  {"i":7,"module":"importCycle","rule":"import-cycle:cycle","verdict":"real"},
+  {"i":8,"module":"codeQuality","rule":"quality:innerHTML assignment detected — use textContent or sanitize","verdict":"false-positive"},
+  {"i":9,"module":"hardcodedUrl","rule":"hardcoded-url:localhost","verdict":"false-positive"},
+  {"i":10,"module":"hardcodedUrl","rule":"hardcoded-url:localhost","verdict":"false-positive"},
+  {"i":11,"module":"hardcodedUrl","rule":"hardcoded-url:localhost","verdict":"false-positive"},
+  {"i":12,"module":"security","rule":"security:open redirect risk","verdict":"false-positive"},
+  {"i":13,"module":"hardcodedUrl","rule":"hardcoded-url:localhost","verdict":"false-positive"},
+  {"i":14,"module":"hardcodedUrl","rule":"hardcoded-url:localhost","verdict":"false-positive"},
+  {"i":15,"module":"hardcodedUrl","rule":"hardcoded-url:localhost","verdict":"false-positive"},
+  {"i":16,"module":"accessibility","rule":"a11y:input-label","verdict":"false-positive"}
  ]
 }
