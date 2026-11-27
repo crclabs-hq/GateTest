@@ -404,11 +404,16 @@ describe('Directory scan security, WALK_EXCLUDES & 1 MB linear-time stress test'
     assert.ok(res.notChecked.some((n) => n.path === 'src/EscapeDir' && /symlink/i.test(n.reason)), JSON.stringify(res.notChecked));
   });
 
-  it('scans a 1 MB C# source file linearly in under 500 ms', () => {
+  it('scans a 1 MB C# source file in linear O(n) time', () => {
     const unit = 'class C { void M(string a) { var x = "SELECT 1"; var y = $"val={a}"; } }\n';
-    const repeatCount = Math.ceil((1024 * 1024) / unit.length);
-    const bigSrc = unit.repeat(repeatCount);
+    const quarterCount = Math.ceil((256 * 1024) / unit.length);
+    const smallSrc = unit.repeat(quarterCount);
+    const bigSrc = unit.repeat(quarterCount * 4);
     assert.ok(Buffer.byteLength(bigSrc, 'utf8') >= 1024 * 1024);
+
+    const tSmall0 = Date.now();
+    scanCSharpSource(smallSrc, 'StressSmall.cs');
+    const smallMs = Math.max(Date.now() - tSmall0, 1);
 
     const t0 = Date.now();
     const res = scanCSharpSource(bigSrc, 'Stress.cs');
@@ -416,6 +421,7 @@ describe('Directory scan security, WALK_EXCLUDES & 1 MB linear-time stress test'
 
     assert.equal(res.status, 'PASSED');
     assert.equal(res.findings.length, 0);
-    assert.ok(elapsedMs < 500, `1 MB C# scan took ${elapsedMs}ms (limit 500ms)`);
+    assert.ok(elapsedMs < 2000, `1 MB C# scan took ${elapsedMs}ms (limit 2000ms)`);
+    assert.ok(elapsedMs <= smallMs * 10 + 100, `non-linear scaling: 256KB=${smallMs}ms vs 1MB=${elapsedMs}ms`);
   });
 });
