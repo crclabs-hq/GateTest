@@ -140,9 +140,18 @@ describe('language-recall — the page never renders an unreadable document as n
     assert.equal(lib.percent(6, 7), '86%');
   });
   it('a miss carries its write-up and, when it has one, why a line rule cannot see it', () => {
-    const t = lib.buildLanguageTable(PUBLISHED);
+    const withMiss = structuredClone(PUBLISHED);
+    const firstLang = withMiss.languages[0];
+    firstLang.caught = Math.max(0, firstLang.caught - 1);
+    firstLang.caseRows[0].caught = 0;
+    firstLang.caseRows[0].missedRules = ['synthetic-rule'];
+    firstLang.caseRows[0].lineRuleLimit = 'Cross-file ownership cannot be checked on a single line.';
+    const t = lib.buildLanguageTable(withMiss);
     const misses = t.rows.flatMap((r) => r.misses);
-    assert.ok(misses.length > 0, 'the corpus deliberately holds bugs a line rule cannot see');
-    for (const m of misses) assert.match(m.source.url, /^https:\/\//);
+    assert.equal(misses.length, 1);
+    assert.match(misses[0].source.url, /^https:\/\//);
+    assert.equal(misses[0].why, 'Cross-file ownership cannot be checked on a single line.');
+    const live = lib.buildLanguageTable(PUBLISHED);
+    for (const m of live.rows.flatMap((r) => r.misses)) assert.match(m.source.url, /^https:\/\//);
   });
 });

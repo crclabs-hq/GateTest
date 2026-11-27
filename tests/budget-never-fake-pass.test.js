@@ -61,8 +61,13 @@ function runCli(args, extraEnv = {}) {
   return { ...res, all: `${res.stdout}\n${res.stderr}`.replace(ANSI_RE, '') };
 }
 
+// The in-process runs register their own modules; the end-of-scan summary walks the project root, so it is an empty
+// temp dir, never the checkout (untracked worktrees beside it make that walk tens of GB).
+const RUN_ROOT = makeTempDir('gt-budget-run-');
+fixtures.push(RUN_ROOT);
+
 function makeRunner(options) {
-  return new GateTestRunner({ projectRoot: process.cwd() }, options);
+  return new GateTestRunner({ projectRoot: RUN_ROOT }, options);
 }
 const okModule = (delayMs = 0) => ({
   async run(result) {
@@ -488,7 +493,7 @@ describe('app-server: a budget-cut verdict never posts "All clear"', () => {
     const posts = src.match(/result\.commit\.state, result\.commit\.description/g) || [];
     assert.equal(posts.length, 2, 'push and pull_request final status both go through the mapping');
     assert.doesNotMatch(src, /result\.passed|gateExitCode/, 'never the exit code, which is 0 for PARTIAL');
-    assert.match(src, /gateStatus: report\.gatetest\.gateStatus,/, 'cloneAndScan carries the gate verdict');
+    assert.match(src, /gateStatus: report\.gatetest(?: && report\.gatetest)?\.gateStatus,/, 'cloneAndScan carries the gate verdict');
     assert.match(fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'commit-status.js'), 'utf8'), /require\('\.\/gate-status'\)/);
   });
 

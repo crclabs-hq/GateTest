@@ -106,7 +106,7 @@ export const DOC: LegalDoc = {
       id: "free-cli-tool",
       heading: "Free CLI Tool",
       body: [
-        { p: `The GateTest CLI tool is free and open source under the MIT License. No payments are involved and no refund policy applies. The CLI is provided "as is" without warranty.` },
+        { p: `The GateTest CLI tool is free to run locally under our proprietary license (it is not open source). No payments are involved and no refund policy applies. The CLI is provided "as is" without warranty.` },
       ],
     },
     {

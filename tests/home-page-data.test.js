@@ -173,10 +173,29 @@ describe('the page components import their facts; none types them', () => {
 
   it('the page keeps the sections in order and renders the corpus and FAQ after the numbers plate', () => {
     const page = read('website/app/page.tsx');
-    const order = ['HomeHero', 'HomeHeld', 'HomeMarquee', 'HomeProof', 'HomeRun', 'HomeAnswers', 'HomeNumbers', 'HomeWho', 'HomeWhere', 'HomeCorpus', 'HomePricing', 'HomeCloser'];
+    const order = ['HomeHero', 'HomeProofBar', 'HomeMarquee', 'HomeProducts', 'HomeHeld', 'HomeProof', 'HomeCatches', 'HomeHow', 'HomeReport', 'HomeAnswers', 'HomeRun', 'HomeWhere', 'HomeCompare', 'HomeNumbers', 'HomeCorpus', 'HomeComing', 'HomePricing', 'HomeCloser'];
     const at = order.map((n) => page.search(new RegExp(`<${n}[ >]`)));
     assert.ok(at.every((i) => i > 0), 'every section is rendered');
     assert.deepEqual([...at].sort((a, b) => a - b), at, 'in the draft order');
+  });
+
+  it('the agency sections read their facts from the catalogue and data files, link only real routes, and give every coming item an honest status and a /coming anchor', () => {
+    const catches = sources['HomeCatches.tsx'];
+    assert.match(catches, /getModulesByCategory\(\)/);
+    assert.doesNotMatch(literalText(catches), /\d/, 'no typed count in the catalogue grid');
+    const bar = sources['HomeProofBar.tsx'];
+    assert.match(bar, /precision\.repos\.filter/);
+    assert.match(bar, /proof\.scan\.blocking/);
+    const report = sources['HomeReport.tsx'];
+    assert.match(report, /proof\.findings\.map/);
+    const coming = sources['HomeComing.tsx'];
+    for (const id of ['pen-testing', 'exploit-proof', 'detonation', 'server-shield', 'threat-intel', 'assurance-modes']) {
+      assert.match(coming, new RegExp(`id: "${id}"`), `${id} is an item`);
+    }
+    assert.doesNotMatch(coming, /20\d\d/, 'no date is on record, so none is printed');
+    for (const slug of [...sources['HomeCompare.tsx'].matchAll(/slug: "([a-z-]+)"/g)].map((m) => m[1])) {
+      assert.ok(fs.existsSync(path.join(ROOT, 'website/app/compare', slug, 'page.tsx')), `/compare/${slug} exists`);
+    }
   });
 
   it('the hero has one h1, the poster-ready film container, and the still as the only high-priority image', () => {

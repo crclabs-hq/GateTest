@@ -93,6 +93,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { isShellScript } = require('../core/shell-files');
 const { stripLineLiterals } = require('../core/source-strip');
+const { analyzeJsTlsBypasses } = require('../core/ast-tls-bypass');
 
 const JS_EXTS = new Set([
   '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
@@ -386,6 +387,27 @@ class TlsSecurityModule extends BaseModule {
     const isTest = this._isTestPath(rel);
     const errSev = isTest ? 'warning' : 'error';
     const lines = text.split(/\r?\n/);
+
+    // Primary path: AST constant-propagation prover (catches shorthand/const
+    // indirection, member assignment, aliased process.env, Object.assign, and
+    // ignores TypeScript type/interface declarations). Falls back to masked-line
+    // scanning only when the parser is unavailable or the file cannot parse.
+    const astRes = analyzeJsTlsBypasses(text, rel);
+    if (astRes.ok) {
+      let issues = 0;
+      for (const hit of astRes.findings) {
+        if (this._suppressed(lines, hit.line - 1)) continue;
+        result.addCheck(`tls-security:${hit.id}:${rel}:${hit.line}`, false, {
+          severity: errSev,
+          message: hit.message,
+          file: rel,
+          line: hit.line,
+        });
+        issues += 1;
+      }
+      return issues;
+    }
+
     const masked = this._maskedLines(text);
     // Whole-file signal 2 of the tls-probe exemption (issue #657): computed
     // once per file, not per match — "inspected … in the same function or

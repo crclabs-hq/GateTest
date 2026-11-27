@@ -42,6 +42,15 @@ const MAX_ATTEMPTS = 5;
  */
 const HOSTED_SCAN_BUDGET_MS = 240_000;
 /**
+ * The archive and workspace load's OWN allowance, in ms, taken before the engine starts (head and base
+ * archive reads, the changed-file re-reads, the workspace write, the inventory). It is not part of
+ * HOSTED_SCAN_BUDGET_MS: measured on Tallrig PR 9741 (2026-11-24) the load took 27-42 s and the engine,
+ * whose clock started with the scan, got 198-213 s of its 240 s and cut 14-16 of 81 modules. The total a
+ * scan may take is therefore budget + allowance (hosted-budget.js `hostedEngineBudget`); with the worker
+ * thread's kill grace (150 s) that is 480 s, inside the stuck threshold below (10 min).
+ */
+const HOSTED_LOAD_ALLOWANCE_MS = 90_000;
+/**
  * Minutes a scan may run PAST its budget before its row is called orphaned.
  * Covers one module dispatched just before the deadline (the engine's default
  * per-module timeout is 120 s, src/core/runner.js DEFAULT_MODULE_TIMEOUT_MS —
@@ -1909,5 +1918,6 @@ module.exports = {
   countRunning,
   STUCK_MARGIN_MINUTES,
   HOSTED_SCAN_BUDGET_MS,
+  HOSTED_LOAD_ALLOWANCE_MS,
   RETRY_BACKOFF_SECONDS,
 };

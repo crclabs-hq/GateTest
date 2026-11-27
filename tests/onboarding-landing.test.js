@@ -203,3 +203,55 @@ describe('private-repository links read distribution.actionPublic', () => {
     assert.deepEqual(importers, []);
   });
 });
+
+// Merjax leads the hero's host chooser (Craig 2026-11-24). Only what works is
+// offered: a Merjax repository is looked up as a score (/score/...?host=merjax.com);
+// the hosted free scan still reads GitHub only, and the GitHub path is unchanged.
+describe('heroTargetFor: Merjax first, GitHub unchanged', () => {
+  const { heroTargetFor } = require('../website/app/lib/hero-target.js');
+
+  it('a Merjax address in any spelling reaches the score page of that repository', () => {
+    for (const input of ['merjax.com/ccantynz/gatetest', 'https://merjax.com/ccantynz/gatetest', 'https://www.merjax.com/ccantynz/gatetest.git',
+      'https://merjax.com/ccantynz/gatetest/pull/3', 'https://gluecron.com/ccantynz/gatetest']) { // retired-ok: legacy host URL still accepted
+      const t = heroTargetFor(input, 'github');
+      assert.equal(t.kind, 'merjax-score', input);
+      assert.equal(t.target, 'https://merjax.com/ccantynz/gatetest');
+      assert.equal(t.href, '/score/ccantynz/gatetest?host=merjax.com');
+    }
+  });
+
+  it('bare owner/repo follows the chosen host: Merjax -> score page, GitHub -> the free scan', () => {
+    assert.equal(heroTargetFor('acme/widgets', 'merjax').href, '/score/acme/widgets?host=merjax.com');
+    const gh = heroTargetFor('acme/widgets', 'github');
+    assert.equal(gh.kind, 'repo');
+    assert.equal(gh.href, `/playground?repo=${encodeURIComponent('https://github.com/acme/widgets')}`);
+    assert.deepEqual(heroTargetFor('acme/widgets'), gh, 'GitHub is the default host');
+  });
+
+  it('the GitHub and website paths are byte-for-byte heroTarget, whichever host is chosen', () => {
+    for (const input of ['github.com/expressjs/express', 'https://example.com', 'https://gitlab.com/a/b', '', 'localhost:3000']) {
+      for (const host of ['merjax', 'github']) assert.deepEqual(heroTargetFor(input, host), heroTarget(input), `${input} / ${host}`);
+    }
+  });
+
+  it('a malformed Merjax address starts nothing and says why', () => {
+    for (const input of ['merjax.com/a', 'merjax.com/ccantynz', 'merjax.com/a/b/c', 'https://merjax.com/a b/c']) {
+      const t = heroTargetFor(input, 'merjax');
+      assert.equal(t.kind, 'invalid', input);
+      assert.ok(t.reason.length > 0 && !('href' in t));
+    }
+  });
+
+  it('control: heroTarget still refuses Merjax, because /playground cannot scan it', () => {
+    assert.equal(heroTarget('https://merjax.com/a/b').code, 'other-host');
+  });
+
+  it('the hero form wires the chooser: Merjax listed first, Connect Merjax beside the GitHub App, no old host name', () => {
+    const src = read('website/app/components/HeroScan.tsx');
+    assert.ok(src.indexOf('id: "merjax"') < src.indexOf('id: "github"'), 'Merjax is first in the chooser');
+    assert.match(src, /heroTargetFor\(value, host\)/);
+    assert.ok(src.indexOf('>Connect Merjax<') < src.indexOf('>Install the GitHub App<'), 'Connect Merjax leads the install row');
+    assert.match(src, /GLUECRON_DOOR_PATH/); // retired-ok: compatibility constant name
+    assert.ok(!/gluecron\.com|Gluecron/.test(src.replace(/GLUECRON_DOOR\w*/g, '')), 'copy says Merjax'); // retired-ok: the old name is what this asserts absent
+  });
+});

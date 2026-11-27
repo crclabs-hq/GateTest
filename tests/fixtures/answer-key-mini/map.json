@@ -1,0 +1,5 @@
+{
+  "cweNames": { "89": "SQL injection", "328": "Weak hash" },
+  "cweParents": {},
+  "cweRules": { "89": ["java:sql-concat"] }
+}

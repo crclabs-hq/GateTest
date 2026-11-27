@@ -1,0 +1,64 @@
+{
+  "contract": "open-pr-heads.v1",
+  "owner": "merjax",
+  "source": "ccantynz/merjax.com docs/contracts/gatetest-open-pr-heads.md at 13d330c2a6205d644b4248b657154871184e4c85 (the code of record for this shape; this file mirrors it for GateTest's parser tests)",
+  "endpoint": "GET /api/hooks/gatetest/repos/:owner/:repo/open-pr-heads?per_page=1..50&before=<PR number>",
+  "auth": "Bearer only: Authorization: Bearer <callback secret>, or X-GateTest-Token. An HMAC-only call gets 401. GET /api/hooks/gatetest/recent is bearer-only too.",
+  "rate_limit": "30 a minute per address, its own bucket. The 31st call gets 429 with Retry-After and X-RateLimit-* headers. A 429 is not checked for that repository.",
+  "about": "The response GateTest needs from Merjax to find the open pull request heads whose verdict may need an engine-fix rescan (ADR-026 section 2.3). Only OPEN pull requests, number descending. next_cursor is the lowest PR number on the page, passed back as before; null means the list is complete. A request that fails (non-200, timeout, unparsable) is NOT CHECKED, never an empty list. gatetest is Merjax's newest stored verdict for head_sha, or null; gatetest_request is Merjax's newest scan request for head_sha, or null. rescan_reason is the first that applies of error, cut, diff_scope_fallback, else null. supersedes_event_id for a rescan is gatetest.event_id when present, else gatetest_request.event_id; when both are null the head is not eligible. GateTest cross-checks rescan_reason, scan_complete and diff_scope_fallback against its own stored row and skips and logs a head where they disagree. No file content, diff or finding text is carried.",
+  "errors": {
+    "400": { "ok": false, "error": "per_page must be between 1 and 50" },
+    "401": { "ok": false, "error": "Invalid or missing GateTest bearer credential" },
+    "429": { "error": "Rate limit exceeded", "retryAfter": 12 },
+    "404": { "ok": false, "error": "Not found" },
+    "500": { "ok": false, "error": "DB error" }
+  },
+  "example": {
+    "ok": true,
+    "repository": "acme/widgets",
+    "pull_requests": [
+      {
+        "number": 42,
+        "head_ref": "refs/heads/feature/checkout-retry",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "base_ref": "refs/heads/main",
+        "base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "head_pushed_at": "2026-11-20T02:51:12.000Z",
+        "draft": false,
+        "auto_merge_armed": false,
+        "gatetest": {
+          "event_id": "3f2b8c1e-0d4a-4b7e-9a51-6c2d8e4f1a07",
+          "status": "error",
+          "scan_status": "complete",
+          "scan_complete": false,
+          "checks_ran": 37,
+          "checks_intended": 82,
+          "diff_scope_fallback": null,
+          "engine_fix": null,
+          "rescan_reason": "error",
+          "recorded_at": "2026-11-20T02:56:40.000Z"
+        },
+        "gatetest_request": {
+          "event_id": "3f2b8c1e-0d4a-4b7e-9a51-6c2d8e4f1a07",
+          "requested_at": "2026-11-20T02:51:30.000Z",
+          "trigger": "merge_gate",
+          "attempt": 1,
+          "base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      {
+        "number": 41,
+        "head_ref": "refs/heads/fix/null-guard",
+        "head_sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "base_ref": "refs/heads/main",
+        "base_sha": null,
+        "head_pushed_at": null,
+        "draft": false,
+        "auto_merge_armed": false,
+        "gatetest": null,
+        "gatetest_request": null
+      }
+    ],
+    "next_cursor": null
+  }
+}

@@ -67,6 +67,11 @@ const SCAN_ERRORS = Object.freeze({
     sentence: 'You can run one free scan every {window}; {retry}.',
     glyph: 'notChecked', retry: true, local: true,
   },
+  busy: {
+    // The page adds the retry button and the local command (retry/local below); the sentence stays one sentence.
+    sentence: 'Not checked: nothing was scanned because our scanners are busy, so try again in a minute.',
+    glyph: 'notChecked', retry: true, local: true,
+  },
   timeout: {
     sentence: 'The scan ran out of time before it finished, so nothing was scored.',
     glyph: 'failed', retry: true, local: true,

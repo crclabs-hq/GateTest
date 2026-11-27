@@ -88,7 +88,7 @@ describe('POST /api/scan/preview dispatches through the one engine chooser', () 
     assert.match(dispatch, /tierModuleAllowList\("quick"\)/);
     assert.match(dispatch, /return suite\.filter\(\(m\) => !keep\.has\(m\)\);/);
     const tiers = read('website/app/lib/checkout-tiers.ts');
-    assert.match(tiers, /modules: "syntax, lint, secrets, codeQuality"/, 'the allow-list source the dispatcher reads');
+    assert.match(tiers, /modules: "syntax, dependencies, secrets, codeQuality"/, 'the allow-list source the dispatcher reads');
   });
 
   it('the page no longer hard-codes the four-module list or says "four modules"', () => {
@@ -122,7 +122,7 @@ function npmrcFindings(result) {
 const QUICK_TIER_MODULES = (() => {
   const tiers = read('website/app/lib/checkout-tiers.ts');
   const m = /quick: \{[\s\S]*?modules: "([^"]+)"/.exec(tiers);
-  return m ? m[1].split(',').map((s) => s.trim()) : ['syntax', 'lint', 'secrets', 'codeQuality'];
+  return m ? m[1].split(',').map((s) => s.trim()) : ['syntax', 'dependencies', 'secrets', 'codeQuality'];
 })();
 const { loadSuites } = require('../website/app/lib/module-suites');
 const QUICK_SUITE = (loadSuites() || {}).quick || [];
