@@ -91,4 +91,26 @@ function nextRoutePath(rel) {
     || '/';
 }
 
-module.exports = { declaredNoteMeta, nextRoutePath, REASON_STOPWORDS, reasonIsSubstantive, isSpaceCh, stripAsCast, unbrace, isIdentCh, takesVerdictStatus };
+// `// gatetest: public-by-design: <reason>`: the repo's own statement, on the handler, that it is open
+// on purpose. It is read only from a real comment token (never a string or template), and the reason is
+// REQUIRED: at least three DISTINCT words of three or more letters that are not stopwords or stand-ins.
+const PUBLIC_ANNOTATION_RE = /\bgatetest:\s*public-by-design\s*:\s*(\S[^\n]*)/i;
+
+/** Annotations with a substantive reason that sit in a real comment: [{ line, reason }] (1-based lines). */
+function realPublicAnnotations(content, lines, maskOf, literalKindAt) {
+  if (!/gatetest:\s*public-by-design/i.test(content)) return [];
+  const masked = maskOf(content).split(/\r?\n/);
+  const out = [];
+  lines.forEach((text, i) => {
+    const m = PUBLIC_ANNOTATION_RE.exec(text);
+    if (!m || literalKindAt(lines, masked, i, m.index) !== 'comment') return;
+    const reason = m[1].replace(/\*\/\s*$/, '').trim();
+    if (reasonIsSubstantive(reason)) out.push({ line: i + 1, reason });
+  });
+  return out;
+}
+
+/** The annotation attached to a handler spanning `from`..`to` (its preceding comment block, its own lines), or null. */
+const annotationBetween = (anns, from, to) => anns.find((a) => a.line >= from && a.line <= to) || null;
+
+module.exports = { declaredNoteMeta, nextRoutePath, realPublicAnnotations, annotationBetween, REASON_STOPWORDS, reasonIsSubstantive, isSpaceCh, stripAsCast, unbrace, isIdentCh, takesVerdictStatus };

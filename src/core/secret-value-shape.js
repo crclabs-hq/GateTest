@@ -623,8 +623,9 @@ function assignmentNamesSomething(identifier, value, ctx) {
  * @returns {boolean}
  */
 function valueLabelsSlot(identifier, value) {
+  if (typeof identifier !== 'string' || !ENV_SLOT_NAME_RE.test(identifier) || typeof value !== 'string') return false;
   const slot = slotWords(identifier);
-  if (slot.length < 2 || typeof value !== 'string') return false;
+  if (slot.length < 2 || slot.every((w) => w === 'api' || CREDENTIAL_KEY_WORDS.has(w))) return false;
   const words = value.trim().split(/\s+/);
   if (words.length < 3 || words.length > 6 || !/^[A-Z]/.test(words[0]) || !words.every((w) => /^[A-Za-z]+$/.test(w))) return false;
   const have = new Set(words.map((w) => w.toLowerCase()));

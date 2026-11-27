@@ -51,7 +51,7 @@ const { isPublicDiscoveryRoute } = require('../core/public-discovery-routes');
 const { isHttpClientCall } = require('../core/http-client-calls');
 const { isPythonRouteFile, findPythonRoutes, appLevelProtectedRouters } = require('../core/python-routes');
 const { maskSource } = require('../core/source-strip');
-const { reasonIsSubstantive, isSpaceCh, stripAsCast, unbrace, takesVerdictStatus, declaredNoteMeta, nextRoutePath } = require('../core/auth-bypass-text');
+const { reasonIsSubstantive, isSpaceCh, stripAsCast, unbrace, takesVerdictStatus, declaredNoteMeta, nextRoutePath, realPublicAnnotations, annotationBetween } = require('../core/auth-bypass-text');
 const { ParseIndex } = require('../core/parse-index');
 const { analyzeAuthBypassAst } = require('../core/ast-auth-bypass');
 const {
@@ -605,29 +605,6 @@ const PARAM_CHECK_FN_RE = /\b\w*(?:verify|compare|equal|match|valid|check|lookup
 // .gatetestignore, which is reviewed config rather than a free-text comment.
 const READ_ONLY_REASON_RE = /\b(?:public read(?:-only)?|static assets?|usernames? are public)\b/i;
 const ANY_METHOD_REASON_RE = /\b(?:health[- ]?check|webhook signature (?:is )?verified)\b/i;
-
-// `// gatetest: public-by-design: <reason>`: the repo's own statement, on the handler, that it is open
-// on purpose. It is read only from a real comment token (never a string or template), and the reason is
-// REQUIRED: at least three DISTINCT words of three or more letters that are not stopwords or stand-ins.
-const PUBLIC_ANNOTATION_RE = /\bgatetest:\s*public-by-design\s*:\s*(\S[^\n]*)/i;
-
-/** Annotations with a substantive reason that sit in a real comment: [{ line, reason }] (1-based lines). */
-function realPublicAnnotations(content, lines) {
-  if (!/gatetest:\s*public-by-design/i.test(content)) return [];
-  const masked = maskOf(content).split(/\r?\n/);
-  const out = [];
-  lines.forEach((text, i) => {
-    const m = PUBLIC_ANNOTATION_RE.exec(text);
-    if (!m || literalKindAt(lines, masked, i, m.index) !== 'comment') return;
-    const reason = m[1].replace(/\*\/\s*$/, '').trim();
-    if (reasonIsSubstantive(reason)) out.push({ line: i + 1, reason });
-  });
-  return out;
-}
-
-/** The annotation attached to a handler spanning `from`..`to` (its preceding comment block, its own lines), or null. */
-const annotationBetween = (anns, from, to) => anns.find((a) => a.line >= from && a.line <= to) || null;
-
 
 function isControlRoute(route) { return CONTROL_ROUTE_RE.test(route); }
 
@@ -2266,7 +2243,7 @@ class AuthBypassDetector extends BaseModule {
 
   _findUnauthenticatedRoutes(file, rel, content, lines, astAnalysis = null) {
     const issues = [];
-    const anns = realPublicAnnotations(content, lines);
+    const anns = realPublicAnnotations(content, lines, maskOf, literalKindAt);
     const attached = (lineNo, context, body) => annotationBetween(anns, lineNo - (context ? context.split(/\r?\n/).length : 0), lineNo + body.split(/\r?\n/).length - 1);
 
     // Check Next.js App Router exports first (method-level granularity)
@@ -2333,13 +2310,7 @@ class AuthBypassDetector extends BaseModule {
 
       // AST-resolved Next.js aliased/re-exported handlers (`export const POST = handlePost;` / `export { handleDelete as DELETE };`)
       if (astAnalysis && astAnalysis.ok && astAnalysis.supplementalNextExports.length > 0) {
-        const routePath = rel
-          .replace(/\\/g, '/')
-          .replace(/^(?:.*\/)?(?:app|pages)\//, '/')
-          .replace(/^app$/, '/')
-          .replace(/\/route\.(ts|js|tsx|jsx)$/, '')
-          .replace(/\/\(.*?\)/g, '')
-          || '/';
+        const routePath = nextRoutePath(rel);
 
         for (const exp of astAnalysis.supplementalNextExports) {
           if (seenNextMethods.has(exp.method)) continue;
