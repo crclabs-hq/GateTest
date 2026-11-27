@@ -305,14 +305,28 @@ function classifyCallSink(callNode) {
   return null;
 }
 
+function isSafeRedirectPrefix(head) {
+  return /^https?:\/\/[A-Za-z0-9.-]+(?::\d+)?(?:\/|$)/.test(head)
+    || /^\/[A-Za-z0-9_~.-]+/.test(head)
+    || head.includes('?');
+}
+
+function leftmostStringPrefix(arg) {
+  let cur = arg;
+  while (cur && cur.type === 'BinaryExpression' && cur.operator === '+') cur = cur.left;
+  if (cur && cur.type === 'Literal' && typeof cur.value === 'string') return cur.value;
+  if (cur && cur.type === 'TemplateLiteral' && cur.quasis && cur.quasis.length > 0) {
+    return (cur.quasis[0].value && (cur.quasis[0].value.cooked ?? cur.quasis[0].value.raw)) || '';
+  }
+  return null;
+}
+
 function redirectArgIsSafeLiteralShape(arg) {
   if (!arg) return false;
   if (arg.type === 'Literal' && typeof arg.value === 'string') return true;
-  if (arg.type === 'TemplateLiteral' && arg.quasis && arg.quasis.length > 0) {
-    const head = (arg.quasis[0].value && (arg.quasis[0].value.cooked ?? arg.quasis[0].value.raw)) || '';
-    if (/^https?:\/\/[A-Za-z0-9.-]+(?::\d+)?(?:\/|$)/.test(head)) return true;
-    if (/^\/[A-Za-z0-9_~.-]+/.test(head)) return true;
-    if (head.includes('?')) return true;
+  if (arg.type === 'TemplateLiteral' || (arg.type === 'BinaryExpression' && arg.operator === '+')) {
+    const head = leftmostStringPrefix(arg);
+    return head !== null && isSafeRedirectPrefix(head);
   }
   return false;
 }

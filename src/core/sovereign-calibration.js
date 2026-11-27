@@ -24,6 +24,7 @@ const {
 } = require('./rule-standing');
 const { analyzeJsTaint } = require('./cfg-taint');
 const { analyzePhpWordPress } = require('./ast-php');
+const { analyzePythonSecurity } = require('./ast-python');
 const { parseSqlDdlAst } = require('./ast-sql-ddl');
 const { parseBashScript } = require('./ast-bash');
 const { auditSovereignTemplateContent } = require('./sovereign-ci-templates');
@@ -35,6 +36,7 @@ const {
 } = require('./target-ownership-guard');
 const { WALK_EXCLUDES } = require('./walk-excludes');
 const { buildCalibrationSuites } = require('./sovereign-calibration-cases');
+const { buildPythonCalibrationSuites } = require('./sovereign-calibration-python');
 
 const MIN_CALIBRATED_TRIALS = 75;
 const MAX_SOVEREIGN_FP_RATE = 0.05;
@@ -115,6 +117,10 @@ function evaluateCase(suite, sample, tmpBase, idx, polarity) {
     const res = analyzePhpWordPress(sample, `case-${idx}.php`);
     return res.findings.some((f) => f.rule === ruleId);
   }
+  if (prover === 'ast-python') {
+    const res = analyzePythonSecurity(sample, `case-${idx}.py`);
+    return res.findings.some((f) => f.rule === ruleId);
+  }
   if (prover === 'ast-sql-ddl') {
     return detectUnsafeSqlDdl(sample).length > 0;
   }
@@ -174,7 +180,7 @@ function scanRealCorpusDirectory(corpusDir, options = {}) {
     };
   }
 
-  const byProver = { 'cfg-taint': 0, 'ast-php': 0, 'ast-sql-ddl': 0, 'ast-bash': 0, 'sovereign-ci-templates': 0 };
+  const byProver = { 'cfg-taint': 0, 'ast-php': 0, 'ast-python': 0, 'ast-sql-ddl': 0, 'ast-bash': 0, 'sovereign-ci-templates': 0 };
   const findingsSample = [];
   let filesScanned = 0;
   let crashes = 0;
@@ -202,7 +208,7 @@ function scanRealCorpusDirectory(corpusDir, options = {}) {
       const rel = path.relative(absDir, full).split(path.sep).join('/');
       const isCiYaml = (ext === '.yml' || ext === '.yaml')
         && (rel.includes('.github/workflows/') || rel.includes('.forgejo/workflows/') || ent.name === '.gitlab-ci.yml');
-      if (!['.js', '.mjs', '.cjs', '.ts', '.tsx', '.php', '.sql', '.sh', '.bash'].includes(ext) && !isCiYaml) continue;
+      if (!['.js', '.mjs', '.cjs', '.ts', '.tsx', '.php', '.py', '.sql', '.sh', '.bash'].includes(ext) && !isCiYaml) continue;
 
       let src;
       try {
@@ -222,6 +228,9 @@ function scanRealCorpusDirectory(corpusDir, options = {}) {
         } else if (ext === '.php') {
           prover = 'ast-php';
           count = analyzePhpWordPress(src, rel).findings.length;
+        } else if (ext === '.py') {
+          prover = 'ast-python';
+          count = analyzePythonSecurity(src, rel).findings.length;
         } else if (ext === '.sql') {
           prover = 'ast-sql-ddl';
           count = detectUnsafeSqlDdl(src).length;
@@ -261,7 +270,7 @@ function scanRealCorpusDirectory(corpusDir, options = {}) {
  * rule suites and return exact confusion matrices + Wilson 95% lower bounds.
  */
 function calibrateSovereignProvers(options = {}) {
-  const suites = options.suites || buildCalibrationSuites();
+  const suites = options.suites || [...buildCalibrationSuites(), ...buildPythonCalibrationSuites()];
   const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-sov-cal-'));
   const rules = [];
   let totalTp = 0;

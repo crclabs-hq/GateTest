@@ -158,7 +158,10 @@ function evalCallOrNew(expr, env, ctx, sinkRecorder) {
 
   for (const a of expr.arguments || []) {
     if (a && (a.type === 'ArrowFunctionExpression' || a.type === 'FunctionExpression')) {
-      analyzeFunctionBody(a, cloneEnv(env), ctx, sinkRecorder, null);
+      if (!ctx.analyzedFns || !ctx.analyzedFns.has(a)) {
+        if (ctx.analyzedFns) ctx.analyzedFns.add(a);
+        analyzeFunctionBody(a, cloneEnv(env), ctx, sinkRecorder, null);
+      }
     }
   }
   return null;
@@ -183,8 +186,13 @@ function evalExpr(expr, env, ctx, sinkRecorder) {
   switch (expr.type) {
     case 'Literal':
     case 'ThisExpression':
+      return null;
     case 'FunctionExpression':
     case 'ArrowFunctionExpression':
+      if (sinkRecorder && ctx.analyzedFns && !ctx.analyzedFns.has(expr)) {
+        ctx.analyzedFns.add(expr);
+        analyzeFunctionBody(expr, cloneEnv(env), ctx, sinkRecorder, null);
+      }
       return null;
     case 'Identifier':
       return env.get(expr.name) || null;
@@ -355,7 +363,10 @@ function analyzeStatement(stmt, env, ctx, sinkRecorder, returnCollector) {
     case 'ExportDefaultDeclaration':
       if (stmt.declaration) {
         if (stmt.declaration.type === 'FunctionDeclaration' || stmt.declaration.type === 'FunctionExpression' || stmt.declaration.type === 'ArrowFunctionExpression') {
-          analyzeFunctionBody(stmt.declaration, cloneEnv(env), ctx, sinkRecorder, null);
+          if (!ctx.analyzedFns || !ctx.analyzedFns.has(stmt.declaration)) {
+            if (ctx.analyzedFns) ctx.analyzedFns.add(stmt.declaration);
+            analyzeFunctionBody(stmt.declaration, cloneEnv(env), ctx, sinkRecorder, null);
+          }
         } else {
           evalExpr(stmt.declaration, env, ctx, sinkRecorder);
         }
@@ -366,7 +377,13 @@ function analyzeStatement(stmt, env, ctx, sinkRecorder, returnCollector) {
       const members = (stmt.body && stmt.body.body) || stmt.body || [];
       for (const m of members) {
         if (m && (m.type === 'MethodDefinition' || m.type === 'FunctionExpression')) {
-          analyzeFunctionBody(m.value || m, cloneEnv(env), ctx, sinkRecorder, null);
+          const fn = m.value || m;
+          if (!ctx.analyzedFns || !ctx.analyzedFns.has(fn)) {
+            if (ctx.analyzedFns) ctx.analyzedFns.add(fn);
+            analyzeFunctionBody(fn, cloneEnv(env), ctx, sinkRecorder, null);
+          }
+        } else if (m && m.type === 'PropertyDefinition' && m.value) {
+          evalExpr(m.value, env, ctx, sinkRecorder);
         }
       }
       return env;
@@ -434,8 +451,9 @@ function analyzeJsTaint(code, filePath, options = {}) {
   }
 
   const namedFns = collectNamedFunctions(program);
-  const ctx = { returnTaintParams: new Map(), sinkParams: new Map() };
+  const ctx = { returnTaintParams: new Map(), sinkParams: new Map(), analyzedFns: null };
   buildHelperSummaries(namedFns, ctx);
+  ctx.analyzedFns = new WeakSet();
 
   const findings = [];
   const seen = new Set();
@@ -449,7 +467,10 @@ function analyzeJsTaint(code, filePath, options = {}) {
 
   const topEnv = analyzeStatements(program.body || [], new Map(), ctx, recordFinding, null);
   for (const [, info] of namedFns) {
-    analyzeFunctionBody(info.node, cloneEnv(topEnv), ctx, recordFinding, null);
+    if (!ctx.analyzedFns.has(info.node)) {
+      ctx.analyzedFns.add(info.node);
+      analyzeFunctionBody(info.node, cloneEnv(topEnv), ctx, recordFinding, null);
+    }
   }
 
   return {
