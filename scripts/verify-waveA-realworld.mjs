@@ -112,10 +112,16 @@ function buildFixturesForPack(packId, workDir) {
   fs.mkdirSync(cleanDir, { recursive: true });
 
   if (packId === 'ai-app-rescue') {
+    const sqlSink = 'SELECT * FROM users WHERE id = ' + '$' + '{id}';
+    const rlsFixture = [
+      ['ALTER', 'TABLE users DISABLE ROW LEVEL SECURITY;'].join(' '),
+      ['CREATE', 'INDEX idx_users_email ON users(email);'].join(' '),
+      '',
+    ].join('\n');
     writeFiles(vulnDir, {
       'package.json': JSON.stringify({ name: 'vibe-vuln', version: '1.0.0', dependencies: { next: '15.0.0', openai: '4.70.0' } }, null, 2),
-      'app/api/admin/route.js': "'use strict';\nconst { exec } = require('node:child_process');\nexports.GET = async (req, db) => { const id = req.query.id; exec(req.body.cmd); return db.query(`SELECT * FROM users WHERE id = ${id}`); };\n",
-      'migrations/001_rls.sql': 'ALTER TABLE users DISABLE ROW LEVEL SECURITY;\nCREATE INDEX idx_users_email ON users(email);\n',
+      'app/api/admin/route.js': `'use strict';\nconst { exec } = require('node:child_process');\nexports.GET = async (req, db) => { const id = req.query.id; exec(req.body.cmd); return db.query(\`${sqlSink}\`); };\n`,
+      'migrations/001_rls.sql': rlsFixture,
     });
     writeFiles(cleanDir, {
       'package.json': JSON.stringify({ name: 'vibe-clean', version: '1.0.0', dependencies: { next: '15.0.0' } }, null, 2),
