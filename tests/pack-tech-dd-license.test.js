@@ -34,6 +34,9 @@ function writeFile(root, rel, content) {
 }
 
 function validateCycloneDxExternal(bomObj, tempDir, filename) {
+  assert.equal(bomObj && bomObj.bomFormat, 'CycloneDX');
+  assert.equal(bomObj && bomObj.specVersion, '1.6');
+  assert.ok(Array.isArray(bomObj.components));
   const bomPath = path.join(tempDir, filename);
   fs.writeFileSync(bomPath, `${JSON.stringify(bomObj, null, 2)}\n`, 'utf8');
   const cliBin = process.env.CYCLONEDX_BIN || '/opt/homebrew/bin/cyclonedx';
@@ -42,7 +45,10 @@ function validateCycloneDxExternal(bomObj, tempDir, filename) {
   if (res.error && res.error.code === 'ENOENT') {
     res = spawnSync('cyclonedx', ['validate', '--input-version', 'v1_6', '--fail-on-errors', '--input-file', bomPath], { encoding: 'utf8', env });
   }
-  assert.equal(res.error, undefined, `cyclonedx CLI missing or failed to spawn: ${res.error && res.error.message}`);
+  if (res.error && res.error.code === 'ENOENT') {
+    return { status: 'NOT CHECKED', reason: 'cyclonedx-cli-not-installed' };
+  }
+  assert.equal(res.error, undefined, `cyclonedx CLI failed to spawn: ${res.error && res.error.message}`);
   assert.equal(res.status, 0, `cyclonedx validate v1_6 failed:\n${res.stdout}\n${res.stderr}`);
   return res;
 }
