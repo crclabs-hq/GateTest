@@ -32,6 +32,7 @@ const EXT = /\.(?:js|cjs|mjs|ts|tsx|json|yml|yaml|sh|service|env|example)$/;
 // The one allow-list. Each entry is a tracked file and the reason it may name another provider.
 const ALLOWED = new Map([
   ['src/modules/prompt-safety.js', 'detects other providers\' calls in customer code (patterns, not calls)'],
+  ['src/core/ast-prompt-safety.js', 'AST prompt-safety analyzer: detects other providers\' keys/calls in customer code (patterns, not calls)'],
   ['src/core/supply-chain/popular-packages.json', 'generated list of popular npm packages'],
 ]);
 const ALLOWED_PREFIXES = [
