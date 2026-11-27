@@ -15,8 +15,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { isExcludedDir } = require('./walk-excludes');
+const { findMigrationDirs, isUnderMigrationDir } = require('./migration-dirs');
 const { analyzeJsTaint } = require('./cfg-taint');
 const { analyzePhpWordPress } = require('./ast-php');
+const { analyzePythonSecurity } = require('./ast-python');
 const { parseBashScript } = require('./ast-bash');
 const { auditSovereignTemplateContent } = require('./sovereign-ci-templates');
 const { calibrateSovereignProvers, detectUnsafeSqlDdl } = require('./sovereign-calibration');
@@ -57,11 +59,12 @@ function isContainedPath(rootReal, candidateReal) {
   return candidateReal.startsWith(prefix);
 }
 
-function classifySupportedFile(relPosix, baseName) {
+function classifySupportedFile(relPosix, baseName, fullPath, migrationDirs) {
   const ext = path.extname(baseName).toLowerCase();
   if (JS_TS_EXTS.has(ext)) return 'js';
   if (ext === '.php') return 'php';
-  if (ext === '.sql') return 'sql';
+  if (ext === '.py') return 'python';
+  if (ext === '.sql') return isUnderMigrationDir(fullPath, migrationDirs) ? 'sql' : null;
   if (BASH_EXTS.has(ext)) return 'bash';
   if (baseName === '.gitlab-ci.yml') return 'ci-gitlab';
   if ((ext === '.yml' || ext === '.yaml')
@@ -69,6 +72,12 @@ function classifySupportedFile(relPosix, baseName) {
     return 'ci-actions';
   }
   return null;
+}
+
+function isSovereignCiWorkflow(relPosix, source) {
+  const base = path.basename(relPosix).toLowerCase();
+  if (base.includes('gatetest') || base.includes('sovereign')) return true;
+  return /\b(?:gatetest-sovereign|GATETEST_AIRGAP|GATETEST_ENFORCE_STANDING|GATETEST_FAIL_CLOSED|gatetest\s+--sovereign)\b/.test(source);
 }
 
 function readBoundedFile(fullPath, relPosix, maxBytes, notChecked) {
@@ -96,13 +105,14 @@ function readBoundedFile(fullPath, relPosix, maxBytes, notChecked) {
 }
 
 function walkRepoFiles(rootReal, maxFiles, notChecked) {
+  const migrationDirs = findMigrationDirs(rootReal);
   const collected = [];
   const visitedDirs = new Set([rootReal]);
   const queue = [rootReal];
   let truncated = false;
 
   const pushFile = (full, rel, baseName) => {
-    const kind = classifySupportedFile(rel, baseName);
+    const kind = classifySupportedFile(rel, baseName, full, migrationDirs);
     if (!kind) return;
     if (collected.length >= maxFiles) { truncated = true; return; }
     collected.push({ full, rel, kind });
@@ -173,6 +183,12 @@ function analyzeSingleFile(entry, source, notChecked) {
       message: f.message, suggestion: f.suggestion || null,
     }));
   }
+  if (kind === 'python') {
+    return analyzePythonSecurity(source, rel).findings.map((f) => ({
+      ruleId: f.rule, prover: 'ast-python', file: rel, line: f.line || 1,
+      message: f.message, suggestion: f.suggestion || null,
+    }));
+  }
   if (kind === 'sql') {
     return detectUnsafeSqlDdl(source).map((h) => ({
       ruleId: 'sql:unsafe-migration-lock', detailRule: h.rule, prover: 'ast-sql-ddl', file: rel, line: h.line || 1,
@@ -196,6 +212,7 @@ function analyzeSingleFile(entry, source, notChecked) {
     ];
   }
   if (kind === 'ci-actions' || kind === 'ci-gitlab') {
+    if (!isSovereignCiWorkflow(rel, source)) return [];
     const dialect = kind === 'ci-gitlab' ? 'gitlab' : 'actions';
     return auditSovereignTemplateContent(source, dialect).violations.map((v) => ({
       ruleId: 'sovereign-ci:hardening-violation', detailRule: v.rule, prover: 'sovereign-ci-templates',

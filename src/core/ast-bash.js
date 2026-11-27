@@ -15,7 +15,11 @@ const DANGEROUS_EXP_CMDS = new Set([
   'rm', 'chmod', 'chown', 'chgrp', 'mv', 'cp', 'ln', 'dd', 'eval', 'sh', 'bash', 'zsh', 'dash',
   'ssh', 'scp', 'rsync', 'find', 'xargs', 'kill', 'pkill', 'umount', 'mount', 'tar', 'curl', 'wget', 'sudo', 'docker', 'kubectl', 'systemctl', 'git',
 ]);
-const SAFE_SPECIAL_VARS = new Set(['?', '$', '!', '#', '-', '0']);
+const SAFE_SPECIAL_VARS = new Set([
+  '?', '$', '!', '#', '-', '0',
+  'RANDOM', 'LINENO', 'SECONDS', 'SHLVL', 'PPID', 'UID', 'EUID', 'BASHPID', 'EPOCHSECONDS', 'EPOCHREALTIME',
+]);
+const SAFE_NUMERIC_RHS_RE = /^(?:\d+|\$(?:RANDOM|LINENO|SECONDS|SHLVL|PPID|UID|EUID|BASHPID|EPOCHSECONDS|EPOCHREALTIME|\?|\$|!|#)|\$\{(?:RANDOM|LINENO|SECONDS|SHLVL|PPID|UID|EUID|BASHPID|EPOCHSECONDS|EPOCHREALTIME)\})$/;
 const ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)=/;
 const MAX_SUB_DEPTH = 8;
 const baseCmd = (raw) => (!raw ? '' : raw.slice(raw.lastIndexOf('/') + 1));
@@ -299,6 +303,7 @@ function parseBashScript(source, options = {}) {
   const { lists, functions } = buildAstFromTokens(tokenizeShell(source, startLine), Boolean(inSubstitution));
   const commands = []; const pipelines = []; const setFlags = [];
   const pipeToShellSinks = []; const unquotedExpansions = []; const errorSwallows = [];
+  const safeNumericVars = new Set();
 
   const collectSub = (sub) => {
     if (depth >= MAX_SUB_DEPTH || !sub.text || !sub.text.trim()) return;
@@ -323,9 +328,19 @@ function parseBashScript(source, options = {}) {
           setFlags.push(setInfo);
           if (setInfo.disablesErrexit) errorSwallows.push({ kind: 'set-plus-e', ruleCode: 'set-e-disabled', line: cmd.line, endLine: cmd.endLine, guardedCommand: cmd, guardedPipeline: pipe, swallowMarker: '+e', inSubstitution: Boolean(inSubstitution) });
         }
+        for (const a of cmd.assignments) {
+          const rhs = String(a.value || '');
+          const varRef = /^\$(?:\{)?([A-Za-z_][A-Za-z0-9_]*)(?:\})?$/.exec(rhs);
+          if (SAFE_NUMERIC_RHS_RE.test(rhs) || (varRef && safeNumericVars.has(varRef[1]))) safeNumericVars.add(a.name);
+          else safeNumericVars.delete(a.name);
+        }
         const headName = baseCmd(cmd.head);
         if (DANGEROUS_EXP_CMDS.has(headName)) {
-          for (const wd of cmd.words.slice(1)) for (const exp of wd.unquotedExpansions) if (!exp.guarded) unquotedExpansions.push({ line: exp.line, command: headName, variable: exp.name, raw: exp.raw });
+          for (const wd of cmd.words.slice(1)) {
+            for (const exp of wd.unquotedExpansions) {
+              if (!exp.guarded && !safeNumericVars.has(exp.name)) unquotedExpansions.push({ line: exp.line, command: headName, variable: exp.name, raw: exp.raw });
+            }
+          }
         }
         if (cmd.hasDevNullStderr && !(ci === pipe.commands.length - 1 && entry.nextOp === '||')) {
           errorSwallows.push({ kind: 'devnull-only', ruleCode: 'devnull-only', line: cmd.endLine, endLine: cmd.endLine, guardedCommand: cmd, guardedPipeline: pipe, swallowMarker: '2>/dev/null', inSubstitution: Boolean(inSubstitution) });

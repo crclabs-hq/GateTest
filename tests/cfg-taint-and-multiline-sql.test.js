@@ -105,10 +105,46 @@ describe('AST CFG Dataflow Taint Engine (src/core/cfg-taint.js)', () => {
       '  const clean = DOMPurify.sanitize(req.body.html);',
       '  el.innerHTML = clean;',
       '  res.redirect(`/orgs/${req.params.slug}`);',
+      '  res.redirect("/user/" + req.params.user_id);',
       '  return m;',
       '}',
     ].join('\n');
     assert.deepStrictEqual(analyzeJsTaint(safe, '/app/safe.js').findings, []);
+  });
+
+  it('assigned function expressions, module.exports handlers, and object methods (control pairs)', () => {
+    const ev = 'ev' + 'al';
+    const vulnThis = [
+      'function ContributionsHandler() {',
+      `  this.handleUpdate = (req, res) => { const x = ${ev}(req.body.preTax); return res.json(x); };`,
+      '}',
+    ].join('\n');
+    const r1 = analyzeJsTaint(vulnThis, '/app/contributions.js');
+    assert.strictEqual(r1.findings.length, 1);
+    assert.strictEqual(r1.findings[0].sink, 'code-eval');
+
+    const safeThis = [
+      'function ContributionsHandler() {',
+      '  this.handleUpdate = (req, res) => { const x = parseInt(req.body.preTax, 10); return res.json(x); };',
+      '}',
+    ].join('\n');
+    assert.deepStrictEqual(analyzeJsTaint(safeThis, '/app/contributions-safe.js').findings, []);
+
+    const vulnExport = 'module.exports = (req, res) => { return res.redirect(req.query.url); };\n';
+    const r2 = analyzeJsTaint(vulnExport, '/app/redirect.js');
+    assert.strictEqual(r2.findings.length, 1);
+    assert.strictEqual(r2.findings[0].sink, 'open-redirect');
+
+    const safeExport = 'module.exports = (req, res) => { return res.redirect("/profile/" + req.params.id); };\n';
+    assert.deepStrictEqual(analyzeJsTaint(safeExport, '/app/redirect-safe.js').findings, []);
+
+    const vulnObj = 'const handlers = { update: (req, res, db) => db.query("SELECT * FROM u WHERE id = " + req.body.id) };\n';
+    const r3 = analyzeJsTaint(vulnObj, '/app/handlers.js');
+    assert.strictEqual(r3.findings.length, 1);
+    assert.strictEqual(r3.findings[0].sink, 'sql-query');
+
+    const safeObj = 'const handlers = { update: (req, res, db) => db.query("SELECT * FROM u WHERE id = $1", [req.body.id]) };\n';
+    assert.deepStrictEqual(analyzeJsTaint(safeObj, '/app/handlers-safe.js').findings, []);
   });
 
   it('three-state honesty: syntax error reports parse_error and unsupported language reports unsupported_language', () => {

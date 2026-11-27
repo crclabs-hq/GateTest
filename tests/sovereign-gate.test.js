@@ -224,7 +224,7 @@ describe('sovereign turnkey gate + SARIF 2.1.0 + calibrate CLI', () => {
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const out = JSON.parse(r.stdout);
     assert.equal(out.ok, true);
-    assert.ok(out.totalRulesCalibrated >= 10);
+    assert.ok(out.totalRulesCalibrated >= 20);
     assert.equal(out.provenReadyCount, out.totalRulesCalibrated);
     const saved = JSON.parse(fs.readFileSync(outPath, 'utf8'));
     assert.equal(saved.provenReadyCount, saved.totalRulesCalibrated);

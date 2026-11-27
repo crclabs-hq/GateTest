@@ -145,9 +145,11 @@ describe('ast-bash — unquoted dangerous variable expansions (control pairs)', 
     ]);
   });
 
-  it('negative: double-quoted, guarded ${VAR:?}, length ${#VAR}, and single-quoted stay clean', () => {
+  it('negative: double-quoted, guarded ${VAR:?}, length ${#VAR}, numeric-special assignments, and single-quoted stay clean', () => {
     const script = [
       '#!/usr/bin/env bash',
+      'NUMBER=$RANDOM',
+      'curl -s localhost:3000/post/$NUMBER',
       'rm -rf "$BUILD_DIR"',
       'rm -rf ${BUILD_DIR:?must be set}/tmp',
       'rm -rf ${#BUILD_DIR}',
@@ -155,6 +157,10 @@ describe('ast-bash — unquoted dangerous variable expansions (control pairs)', 
       'echo $UNQUOTED_HARMLESS_ECHO',
     ].join('\n');
     assert.deepEqual(findUnquotedExpansions(script), []);
+
+    // Reassigning a previously numeric var to arbitrary input must restore detection
+    const reassigned = '#!/usr/bin/env bash\nNUMBER=$RANDOM\nNUMBER=$USER_INPUT\ncurl -s localhost:3000/$NUMBER\n';
+    assert.equal(findUnquotedExpansions(reassigned).length, 1);
   });
 });
 

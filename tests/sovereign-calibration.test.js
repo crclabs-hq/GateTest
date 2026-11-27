@@ -17,7 +17,7 @@ const PROOF_PATH = path.join(ROOT, 'artifacts', 'sovereign-calibration-proof.jso
 afterEach(() => standing._resetCache());
 
 describe('Sovereign AST/CFG Prover Calibration Engine', () => {
-  it('calibrates >= 10 core AST/CFG prover rules deterministically in <2s with 0 FP and LB >= 0.95', () => {
+  it('calibrates 20 core AST/CFG prover rules deterministically in <2s with 0 FP and LB >= 0.95', () => {
     const start = Date.now();
     const first = calibrateSovereignProvers();
     const elapsedMs = Date.now() - start;
@@ -25,7 +25,8 @@ describe('Sovereign AST/CFG Prover Calibration Engine', () => {
 
     assert.ok(elapsedMs < 2000, `calibration took ${elapsedMs}ms (budget <2000ms)`);
     assert.deepEqual(first, second, 'calibration must be 100% deterministic');
-    assert.ok(first.provenReadyCount >= 10, `expected >= 10 proven-ready provers, got ${first.provenReadyCount}`);
+    assert.ok(first.provenReadyCount >= 20, `expected >= 20 proven-ready provers, got ${first.provenReadyCount}`);
+    assert.equal(first.provenReadyCount, first.totalRulesCalibrated);
     assert.equal(first.syntheticControlSuite.totals.fp, 0, 'zero false positives across all negative controls');
     assert.equal(first.syntheticControlSuite.totals.fn, 0, 'zero false negatives across all positive controls');
     assert.equal(first.syntheticControlSuite.overallPrecision, 1);
@@ -46,6 +47,7 @@ describe('Sovereign AST/CFG Prover Calibration Engine', () => {
     const tmp = makeTempDir('gt-real-corpus-');
     fs.writeFileSync(path.join(tmp, 'clean.js'), 'function ok(a, b) { return a + b; }\nmodule.exports = { ok };\n', 'utf8');
     fs.writeFileSync(path.join(tmp, 'vuln.php'), '<?php global $wpdb; $wpdb->query("SELECT * FROM t WHERE id = " . $_GET["id"]);\n', 'utf8');
+    fs.writeFileSync(path.join(tmp, 'vuln.py'), 'import yaml\ndef bad(raw):\n    return yaml.load(raw)\n', 'utf8');
     fs.writeFileSync(path.join(tmp, 'bad.sql'), 'ALTER TABLE users ADD COLUMN role TEXT NOT NULL;\n', 'utf8');
     fs.mkdirSync(path.join(tmp, 'node_modules', 'ignored-pkg'), { recursive: true });
     fs.writeFileSync(path.join(tmp, 'node_modules', 'ignored-pkg', 'skip.php'), '<?php global $wpdb; $wpdb->query($_GET["x"]);\n', 'utf8');
@@ -53,8 +55,9 @@ describe('Sovereign AST/CFG Prover Calibration Engine', () => {
     const rc = scanRealCorpusDirectory(tmp);
     assert.equal(rc.status, 'checked');
     assert.equal(rc.crashes, 0);
-    assert.equal(rc.filesScanned, 3, 'must skip node_modules via WALK_EXCLUDES');
+    assert.equal(rc.filesScanned, 4, 'must skip node_modules via WALK_EXCLUDES');
     assert.equal(rc.byProver['ast-php'], 1);
+    assert.equal(rc.byProver['ast-python'], 1);
     assert.equal(rc.byProver['ast-sql-ddl'], 1);
     assert.equal(rc.byProver['cfg-taint'], 0);
   });
@@ -65,7 +68,7 @@ describe('Sovereign AST/CFG Prover Calibration Engine', () => {
 
     assert.match(proof.commitSha, /^[0-9a-f]{7,40}$/);
     assert.ok(proof.generatedAt && !Number.isNaN(Date.parse(proof.generatedAt)));
-    assert.ok(proof.provenReadyCount >= 10);
+    assert.ok(proof.provenReadyCount >= 20);
     assert.equal(proof.provenReadyCount, live.provenReadyCount);
     assert.deepEqual(proof.thresholds, live.thresholds);
     assert.deepEqual(proof.syntheticControlSuite, live.syntheticControlSuite);
