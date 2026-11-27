@@ -25,20 +25,28 @@ const { tokenizePhp } = require('./ast-php-lexer');
 const {
   SUPERGLOBALS,
   findMatchingDelim,
+  findMatchingDelimExact,
   splitTopLevelArgs,
   analyzePhpTaintInSlice,
   collectTaintReturningFunctions,
 } = require('./ast-php-taint');
+const { analyzeWordPressExtendedRules } = require('./ast-php-wp-rules');
 
-const AUTH_GUARDS = new Set(['wp_verify_nonce', 'check_ajax_referer', 'check_admin_referer', 'current_user_can']);
+const AUTH_GUARDS = new Set([
+  'wp_verify_nonce', 'check_ajax_referer', 'check_admin_referer', 'current_user_can',
+  'wp_validate_auth_cookie', 'wp_authenticate', 'wp_check_password', 'hash_equals',
+  'is_user_logged_in',
+]);
 const STATE_MUTATORS = new Set([
   'update_option', 'delete_option', 'add_option', 'update_site_option',
   'wp_insert_post', 'wp_update_post', 'wp_delete_post',
   'wp_insert_user', 'wp_update_user', 'wp_create_user', 'wp_delete_user',
+  'wp_set_current_user', 'wp_set_auth_cookie', 'reset_password', 'wp_set_password',
   'update_user_meta', 'update_post_meta', 'file_put_contents', 'unlink',
 ]);
 const WPDB_MUTATORS = new Set(['query', 'insert', 'update', 'delete', 'replace']);
 const MUTATING_HTTP_RE = /\b(?:POST|PUT|PATCH|DELETE|CREATABLE|EDITABLE|DELETABLE|ALLMETHODS)\b/i;
+const SENSITIVE_REST_ROUTE_RE = /(?:^|[/._-])(?:users?|user[_-]?info|currentuser|profile|account|checkout|orders?|customers?|admin|settings?|config|auth|login|signin|sign[_-]?in|signup|sign[_-]?up|token|jwt|cookie|session|nonce|otp|password|reset|payment|export|backup|delete|update|create|register|cart|address|billing|shipping|wallet|points?|membership|subscription|invoice|download|upload|file|role|permission|secret|webhook|sync|import|migrate|logs?|private|internal|dashboard|report|email|mail|verify|confirm|activate|deactivate|revoke|refresh|impersonate|switch|vendor|seller|affiliate|payout|withdraw|refund|booking|ticket|message|chat|inbox|notification)(?:$|[/._-])/i;
 
 function collectNamedFunctions(tokens) {
   const fns = new Map();
@@ -48,6 +56,10 @@ function collectNamedFunctions(tokens) {
       const openParen = i + 2;
       if (!tokens[openParen] || tokens[openParen].value !== '(') continue;
       const closeParen = findMatchingDelim(tokens, openParen, '(', ')');
+      const params = [];
+      for (let p = openParen + 1; p < closeParen; p += 1) {
+        if (tokens[p].type === 'var') params.push(tokens[p].value);
+      }
       let braceIdx = closeParen + 1;
       while (braceIdx < tokens.length && tokens[braceIdx].value !== '{' && tokens[braceIdx].value !== ';') {
         braceIdx += 1;
@@ -57,12 +69,42 @@ function collectNamedFunctions(tokens) {
         fns.set(name, {
           name,
           line: tokens[i].line,
+          params,
           bodyTokens: tokens.slice(braceIdx + 1, closeBrace),
         });
       }
     }
   }
   return fns;
+}
+
+const PERM_AUTH_CALL_RE = /(?:current_user_can|user_can|is_super_admin|is_user_logged_in|wp_verify_nonce|check_ajax_referer|check_admin_referer|wp_validate_auth_cookie|wp_authenticate|wp_check_password|hash_equals|password_verify|openssl_verify|apply_filters|permission|auth|verify|validate|check_?)/i;
+
+function fnAlwaysReturnsTrue(bodyTokens) {
+  if (!bodyTokens || bodyTokens.length === 0) return false;
+  let hasReturnTrue = false;
+  let hasNonTrivialReturn = false;
+  for (let i = 0; i < bodyTokens.length; i += 1) {
+    const t = bodyTokens[i];
+    if (t.type === 'ident') {
+      const lower = t.value.toLowerCase();
+      if (lower === 'parent' || lower === 'self' || lower === 'static') return false;
+      if (PERM_AUTH_CALL_RE.test(lower) && bodyTokens[i + 1] && bodyTokens[i + 1].value === '(') return false;
+      if (lower === 'return') {
+        const next = bodyTokens[i + 1];
+        if (next && next.type === 'ident' && next.value.toLowerCase() === 'true') {
+          hasReturnTrue = true;
+        } else if (next && next.type === 'ident' && (next.value.toLowerCase() === 'false' || next.value.toLowerCase() === 'new')) {
+          continue;
+        } else if (next && (next.value === '!' || (next.type === 'ident' && (next.value.toLowerCase() === 'isset' || next.value.toLowerCase() === 'empty')))) {
+          hasReturnTrue = true;
+        } else {
+          hasNonTrivialReturn = true;
+        }
+      }
+    }
+  }
+  return hasReturnTrue && !hasNonTrivialReturn;
 }
 
 function bodyHasAuthGuard(bodyTokens) {
@@ -89,7 +131,58 @@ function findFirstStateMutation(bodyTokens) {
   return null;
 }
 
+const PERM_CHECK_METHOD_RE = /(?:permissions?_?(?:check|callback)|check_?(?:api_?|user_?|admin_?|rest_?)?permissions?|allow_?access|is_?allowed|can_?access)$/i;
+
+function extractRestRouteConfigs(configArg) {
+  if (!configArg || configArg.length === 0) return [];
+  // Detect outer wrapper array(...) or [...]
+  let inner = configArg;
+  let openIdx = -1;
+  let outerComplete = false;
+  if (configArg[0].type === 'ident' && configArg[0].value.toLowerCase() === 'array' && configArg[1] && configArg[1].value === '(') {
+    openIdx = 1;
+    const exactClose = findMatchingDelimExact(configArg, 1, '(', ')');
+    outerComplete = exactClose >= 0;
+    const closeIdx = exactClose >= 0 ? exactClose : configArg.length - 1;
+    inner = configArg.slice(2, closeIdx);
+  } else if (configArg[0].value === '[') {
+    openIdx = 0;
+    const exactClose = findMatchingDelimExact(configArg, 0, '[', ']');
+    outerComplete = exactClose >= 0;
+    const closeIdx = exactClose >= 0 ? exactClose : configArg.length - 1;
+    inner = configArg.slice(1, closeIdx);
+  }
+  if (openIdx < 0) return [{ tokens: configArg, complete: false }];
+  const entries = splitTopLevelArgs(inner, 0, inner.length);
+  const subConfigs = [];
+  for (const e of entries) {
+    if (e.length >= 3 && e[0].type === 'ident' && e[0].value.toLowerCase() === 'array' && e[1].value === '(') {
+      const exactC = findMatchingDelimExact(e, 1, '(', ')');
+      const c = exactC >= 0 ? exactC : e.length - 1;
+      subConfigs.push({ tokens: e.slice(2, c), complete: exactC >= 0 });
+    } else if (e.length >= 2 && e[0].value === '[') {
+      const exactC = findMatchingDelimExact(e, 0, '[', ']');
+      const c = exactC >= 0 ? exactC : e.length - 1;
+      subConfigs.push({ tokens: e.slice(1, c), complete: exactC >= 0 });
+    }
+  }
+  if (subConfigs.length > 0) return subConfigs;
+  return [{ tokens: inner, complete: outerComplete }];
+}
+
 function analyzeWordPressHooksAndRest(tokens, namedFns, findings) {
+  const ajaxFlaggedFns = new Set();
+  for (const fn of namedFns.values()) {
+    if (PERM_CHECK_METHOD_RE.test(fn.name) && fnAlwaysReturnsTrue(fn.bodyTokens)) {
+      findings.push({
+        rule: 'wp-php:rest-open-permission-callback',
+        severity: 'error',
+        line: fn.line,
+        message: `Permission callback method ${fn.name}() unconditionally returns true without capability or authentication checks`,
+        suggestion: 'Enforce current_user_can() or valid session/token verification inside permission callbacks.',
+      });
+    }
+  }
   for (let i = 0; i < tokens.length; i += 1) {
     const t = tokens[i];
     if (t.type !== 'ident' || !tokens[i + 1] || tokens[i + 1].value !== '(') continue;
@@ -100,7 +193,8 @@ function analyzeWordPressHooksAndRest(tokens, namedFns, findings) {
       const closeParen = findMatchingDelim(tokens, i + 1, '(', ')');
       const args = splitTopLevelArgs(tokens, i + 2, closeParen);
       const hookArg = args[0] && args[0][0];
-      if (!hookArg || hookArg.type !== 'string' || !hookArg.value.startsWith('wp_ajax_nopriv_')) continue;
+      if (!hookArg || hookArg.type !== 'string'
+          || (!hookArg.value.startsWith('wp_ajax_nopriv_') && !hookArg.value.startsWith('admin_post_nopriv_'))) continue;
 
       const handlerArg = args[1] || [];
       let handlerTokens = null;
@@ -110,16 +204,24 @@ function analyzeWordPressHooksAndRest(tokens, namedFns, findings) {
         handlerName = handlerArg[0].value;
         handlerTokens = namedFns.get(handlerName).bodyTokens;
       } else {
-        const braceIdx = handlerArg.findIndex((tok) => tok.value === '{');
-        if (braceIdx >= 0) {
-          const closeBrace = findMatchingDelim(handlerArg, braceIdx, '{', '}');
-          handlerTokens = handlerArg.slice(braceIdx + 1, closeBrace);
+        // Support array($this, 'method') and [$this, 'method'] class callbacks
+        const methodStr = handlerArg.find((tok, idx) => tok.type === 'string' && idx > 0 && handlerArg[idx - 1].value === ',' && namedFns.has(tok.value));
+        if (methodStr) {
+          handlerName = methodStr.value;
+          handlerTokens = namedFns.get(handlerName).bodyTokens;
+        } else {
+          const braceIdx = handlerArg.findIndex((tok) => tok.value === '{');
+          if (braceIdx >= 0) {
+            const closeBrace = findMatchingDelim(handlerArg, braceIdx, '{', '}');
+            handlerTokens = handlerArg.slice(braceIdx + 1, closeBrace);
+          }
         }
       }
 
       if (handlerTokens && !bodyHasAuthGuard(handlerTokens)) {
         const mutation = findFirstStateMutation(handlerTokens);
         if (mutation) {
+          if (handlerName !== 'anonymous_closure') ajaxFlaggedFns.add(handlerName);
           findings.push({
             rule: 'wp-php:unauth-ajax-mutation',
             severity: 'error',
@@ -134,39 +236,115 @@ function analyzeWordPressHooksAndRest(tokens, namedFns, findings) {
 
     // 2. REST API open permission_callback on mutating methods
     if (fnLower === 'register_rest_route') {
-      const closeParen = findMatchingDelim(tokens, i + 1, '(', ')');
+      const exactClose = findMatchingDelimExact(tokens, i + 1, '(', ')');
+      const isCompleteCall = exactClose >= 0;
+      const closeParen = exactClose >= 0 ? exactClose : tokens.length - 1;
       const args = splitTopLevelArgs(tokens, i + 2, closeParen);
+      const routeArg = args[1] || [];
+      const routeStr = routeArg.filter((x) => x.type === 'string').map((x) => x.value).join('');
+      const isSensitiveRoute = SENSITIVE_REST_ROUTE_RE.test(routeStr);
       const configArg = args[2] || [];
-      let hasReturnTrue = false;
-      let hasMutatingMethod = false;
+      const routeConfigs = extractRestRouteConfigs(configArg);
+      for (const rc of routeConfigs) {
+        const cfg = Array.isArray(rc) ? rc : rc.tokens;
+        const cfgComplete = Array.isArray(rc) ? isCompleteCall : (isCompleteCall || rc.complete);
+        let hasReturnTrue = false;
+        let hasPermissionCallback = false;
+        let hasCallback = false;
+        let hasMutatingMethod = false;
+        let callbackHasAuthOrStateMutation = false;
+        let callbackHasAuthGuard = false;
 
-      for (let k = 0; k < configArg.length - 2; k += 1) {
-        if (configArg[k].type === 'string' && configArg[k + 1].value === '=>') {
-          const key = configArg[k].value.toLowerCase();
-          const valTok = configArg[k + 2];
-          if (key === 'permission_callback' && valTok.type === 'string' && valTok.value === '__return_true') {
-            hasReturnTrue = true;
-          }
-          if (key === 'methods') {
-            let scanEnd = k + 2;
-            while (scanEnd < configArg.length && configArg[scanEnd].value !== ',') scanEnd += 1;
-            const joined = configArg.slice(k + 2, scanEnd).map((x) => x.value).join(' ');
-            if (MUTATING_HTTP_RE.test(joined)) hasMutatingMethod = true;
+        for (let k = 0; k < cfg.length - 2; k += 1) {
+          if (cfg[k].type === 'string' && cfg[k + 1].value === '=>') {
+            const key = cfg[k].value.toLowerCase();
+            const valTok = cfg[k + 2];
+            if (key === 'permission_callback') {
+              hasPermissionCallback = true;
+              const isStaticFn = valTok.type === 'ident' && valTok.value.toLowerCase() === 'static' && cfg[k + 3] && cfg[k + 3].type === 'ident';
+              const fnTok = isStaticFn ? cfg[k + 3] : valTok;
+              const fnStart = isStaticFn ? k + 3 : k + 2;
+              if (valTok.type === 'string' && (valTok.value === '__return_true' || valTok.value === '\\__return_true')) {
+                hasReturnTrue = true;
+              } else if (fnTok.type === 'ident' && fnTok.value.toLowerCase() === 'function') {
+                const braceIdx = cfg.slice(fnStart).findIndex((x) => x.value === '{');
+                if (braceIdx >= 0) {
+                  const absBrace = fnStart + braceIdx;
+                  const closeBrace = findMatchingDelim(cfg, absBrace, '{', '}');
+                  if (fnAlwaysReturnsTrue(cfg.slice(absBrace + 1, closeBrace))) hasReturnTrue = true;
+                }
+              } else if (fnTok.type === 'ident' && fnTok.value.toLowerCase() === 'fn') {
+                const arrowIdx = cfg.slice(fnStart).findIndex((x) => x.value === '=>');
+                if (arrowIdx >= 0 && cfg[fnStart + arrowIdx + 1] && cfg[fnStart + arrowIdx + 1].value.toLowerCase() === 'true') {
+                  hasReturnTrue = true;
+                }
+              } else {
+                let permEnd = k + 2;
+                let pd = 0;
+                while (permEnd < cfg.length && !(pd === 0 && cfg[permEnd].value === ',')) {
+                  if (cfg[permEnd].value === '(' || cfg[permEnd].value === '[') pd += 1;
+                  else if (cfg[permEnd].value === ')' || cfg[permEnd].value === ']') pd -= 1;
+                  permEnd += 1;
+                }
+                const permNameTok = cfg.slice(k + 2, permEnd).find((x) => x.type === 'string' && namedFns.has(x.value));
+                if (permNameTok && fnAlwaysReturnsTrue(namedFns.get(permNameTok.value).bodyTokens)) hasReturnTrue = true;
+              }
+            }
+            if (key === 'callback') {
+              hasCallback = true;
+              let cbEnd = k + 2;
+              let d = 0;
+              while (cbEnd < cfg.length && !(d === 0 && cfg[cbEnd].value === ',')) {
+                if (cfg[cbEnd].value === '(' || cfg[cbEnd].value === '[') d += 1;
+                else if (cfg[cbEnd].value === ')' || cfg[cbEnd].value === ']') d -= 1;
+                cbEnd += 1;
+              }
+              const cbSlice = cfg.slice(k + 2, cbEnd);
+              const cbNameTok = cbSlice.find((x) => x.type === 'string' && namedFns.has(x.value));
+              if (cbNameTok) {
+                const cbBody = namedFns.get(cbNameTok.value).bodyTokens;
+                if (bodyHasAuthGuard(cbBody)) callbackHasAuthGuard = true;
+                else if (findFirstStateMutation(cbBody)) callbackHasAuthOrStateMutation = true;
+              } else if (cbSlice[0] && cbSlice[0].type === 'ident' && cbSlice[0].value.toLowerCase() === 'function') {
+                const cbBrace = cbSlice.findIndex((x) => x.value === '{');
+                if (cbBrace >= 0) {
+                  const cbClose = findMatchingDelim(cbSlice, cbBrace, '{', '}');
+                  const cbBody = cbSlice.slice(cbBrace + 1, cbClose);
+                  if (bodyHasAuthGuard(cbBody)) callbackHasAuthGuard = true;
+                  else if (findFirstStateMutation(cbBody)) callbackHasAuthOrStateMutation = true;
+                }
+              }
+            }
+            if (key === 'methods') {
+              let scanEnd = k + 2;
+              let md = 0;
+              while (scanEnd < cfg.length && !(md === 0 && cfg[scanEnd].value === ',')) {
+                if (cfg[scanEnd].value === '(' || cfg[scanEnd].value === '[') md += 1;
+                else if (cfg[scanEnd].value === ')' || cfg[scanEnd].value === ']') md -= 1;
+                scanEnd += 1;
+              }
+              const joined = cfg.slice(k + 2, scanEnd).map((x) => x.value).join(' ');
+              if (MUTATING_HTTP_RE.test(joined)) hasMutatingMethod = true;
+            }
           }
         }
-      }
 
-      if (hasReturnTrue && hasMutatingMethod) {
-        findings.push({
-          rule: 'wp-php:rest-open-permission-callback',
-          severity: 'error',
-          line: t.line,
-          message: 'register_rest_route() exposes a mutating HTTP method with permission_callback => "__return_true"',
-          suggestion: 'Enforce a capability check such as current_user_can("edit_posts") in permission_callback.',
-        });
+        const missingPermOnRoute = cfgComplete && hasCallback && !hasPermissionCallback && !callbackHasAuthGuard
+          && (hasMutatingMethod || callbackHasAuthOrStateMutation || isSensitiveRoute);
+        if ((hasReturnTrue && (hasMutatingMethod || callbackHasAuthOrStateMutation || isSensitiveRoute)) || missingPermOnRoute) {
+          findings.push({
+            rule: 'wp-php:rest-open-permission-callback',
+            severity: 'error',
+            line: t.line,
+            message: 'register_rest_route() exposes a mutating HTTP method with permission_callback => "__return_true"',
+            suggestion: 'Enforce a capability check such as current_user_can("edit_posts") in permission_callback.',
+          });
+          break;
+        }
       }
     }
   }
+  return ajaxFlaggedFns;
 }
 
 function collectBackdoorIndicators(tokens) {
@@ -213,7 +391,8 @@ function analyzePhpWordPress(source, filePath = 'plugin.php') {
   for (const fn of namedFns.values()) {
     analyzePhpTaintInSlice(fn.bodyTokens, findings, taintReturningFns);
   }
-  analyzeWordPressHooksAndRest(tokens, namedFns, findings);
+  const ajaxFlaggedFns = analyzeWordPressHooksAndRest(tokens, namedFns, findings);
+  analyzeWordPressExtendedRules(tokens, namedFns, taintReturningFns, findings, ajaxFlaggedFns);
 
   // Deduplicate by rule + line
   const deduped = [];

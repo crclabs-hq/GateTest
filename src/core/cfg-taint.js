@@ -14,6 +14,12 @@
 
 const { tsToEstree } = require('./ts-estree-adapter');
 const {
+  isLeadingSlashReplaceExpr,
+  collectStructuralRedirectSanitizers,
+  analyzeJsStructuralPatterns,
+} = require('./cfg-taint-patterns');
+const { analyzeJsExtraPatterns } = require('./cfg-taint-extra');
+const {
   ALL_SINKS,
   REQUEST_SOURCE_RE,
   NUMERIC_SANITIZERS,
@@ -36,48 +42,13 @@ const {
   extractExitGuardSanitization,
   classifyCallSink,
   redirectArgIsSafeLiteralShape,
+  isRefererHeaderCall,
   isRequestSourceCall,
+  collectNamedFunctions,
+  isQuoteDoublingCall,
   loadTypeScript,
   parseJsAst,
 } = require('./cfg-taint-domain');
-
-function paramNamesOf(fnNode) {
-  return (fnNode.params || []).map((p) => {
-    if (!p) return null;
-    if (p.type === 'Identifier') return p.name;
-    if (p.type === 'AssignmentPattern' && p.left && p.left.type === 'Identifier') return p.left.name;
-    if (p.type === 'RestElement' && p.argument && p.argument.type === 'Identifier') return p.argument.name;
-    return null;
-  });
-}
-
-function collectNamedFunctions(program) {
-  const fns = new Map();
-  function visit(node) {
-    if (!node || typeof node !== 'object') return;
-    if (node.type === 'FunctionDeclaration' && node.id && node.id.name) {
-      fns.set(node.id.name, { name: node.id.name, node, params: paramNamesOf(node) });
-    } else if (node.type === 'VariableDeclaration') {
-      for (const decl of node.declarations || []) {
-        if (decl.id && decl.id.type === 'Identifier' && decl.init
-            && (decl.init.type === 'FunctionExpression' || decl.init.type === 'ArrowFunctionExpression')) {
-          fns.set(decl.id.name, { name: decl.id.name, node: decl.init, params: paramNamesOf(decl.init) });
-        }
-      }
-    } else if (node.type === 'ExportNamedDeclaration' && node.declaration) {
-      visit(node.declaration);
-      return;
-    }
-    for (const key of Object.keys(node)) {
-      if (key === 'loc' || key === 'range') continue;
-      const val = node[key];
-      if (Array.isArray(val)) for (const item of val) visit(item);
-      else if (val && typeof val === 'object' && val.type) visit(val);
-    }
-  }
-  visit(program);
-  return fns;
-}
 
 const PROPAGATING_METHODS = new Set([
   'trim', 'trimStart', 'trimEnd', 'toLowerCase', 'toUpperCase', 'slice',
@@ -90,7 +61,11 @@ function evalCallOrNew(expr, env, ctx, sinkRecorder) {
   const fnShort = cp.split('.').pop() || '';
   const argTaints = (expr.arguments || []).map((a) => evalExpr(a && a.type === 'SpreadElement' ? a.argument : a, env, ctx, sinkRecorder));
 
-  if (REQUEST_SOURCE_RE.test(cp) || isRequestSourceCall(expr)) return makeTaint(cp, nodeLine(expr));
+  if (REQUEST_SOURCE_RE.test(cp) || isRequestSourceCall(expr)) {
+    const t = makeTaint(cp, nodeLine(expr));
+    if (isRefererHeaderCall(expr)) t.isReferer = true;
+    return t;
+  }
   if (isConstantTableLookup(expr)) return null;
   if (NUMERIC_SANITIZERS.has(cp)) return null;
   if (SQL_IDENT_SANITIZERS.has(fnShort) || cp === 'sql.identifier' || cp === 'sql.literal') {
@@ -101,9 +76,13 @@ function evalCallOrNew(expr, env, ctx, sinkRecorder) {
     const t = argTaints.find(Boolean);
     return t ? cloneTaintWithSanitizers(t, ['xss']) : null;
   }
-  if (REDIRECT_SANITIZERS.has(fnShort)) {
+  if (REDIRECT_SANITIZERS.has(fnShort) || (ctx.structuralRedirectSanitizers && ctx.structuralRedirectSanitizers.has(fnShort))) {
     const t = argTaints.find(Boolean);
     return t ? cloneTaintWithSanitizers(t, ['open-redirect']) : null;
+  }
+  if (isLeadingSlashReplaceExpr(expr)) {
+    const recvT = evalExpr(expr.callee.object, env, ctx, sinkRecorder);
+    return recvT ? cloneTaintWithSanitizers(recvT, ['open-redirect']) : null;
   }
   if (cp === 'path.basename' || isCryptoDigestChain(expr)) {
     const t = argTaints.find(Boolean);
@@ -112,12 +91,15 @@ function evalCallOrNew(expr, env, ctx, sinkRecorder) {
 
   const sinkInfo = classifyCallSink(expr);
   if (sinkInfo && sinkRecorder) {
+    const isHighLevelRedirect = /^(?:res|ctx|c)\.redirect$/.test(cp);
     const indices = sinkInfo.argIndices || argTaints.map((_, idx) => idx);
     for (const idx of indices) {
       const argNode = expr.arguments && expr.arguments[idx];
       const t = argTaints[idx];
       if (!t || t.sanitizedFor.has(sinkInfo.sink)) continue;
       if (sinkInfo.sink === 'open-redirect' && redirectArgIsSafeLiteralShape(argNode)) continue;
+      if (sinkInfo.sink === 'open-redirect' && t.isReferer && isHighLevelRedirect) continue;
+      if (sinkInfo.sink === 'open-redirect' && t.isReferer && t.encodedUrl) continue;
       sinkRecorder(sinkInfo.sink, nodeLine(expr), t);
     }
     if (sinkInfo.sink === 'sql-query') return null;
@@ -154,6 +136,9 @@ function evalCallOrNew(expr, env, ctx, sinkRecorder) {
   if (cp === 'path.join' || cp === 'path.resolve' || cp === 'String' || cp === 'url.format' || cp === 'encodeUrl' || cp === 'encodeURI' || cp === 'decodeURI') {
     let acc = null;
     for (const t of argTaints) if (t) acc = acc ? mergeTaints(acc, t) : t;
+    if (acc && (cp === 'encodeUrl' || cp === 'encodeURI') && acc.isReferer) {
+      return { ...acc, sanitizedFor: new Set(acc.sanitizedFor), encodedUrl: true };
+    }
     return acc;
   }
 
@@ -166,20 +151,6 @@ function evalCallOrNew(expr, env, ctx, sinkRecorder) {
     }
   }
   return null;
-}
-
-function isQuoteDoublingCall(expr) {
-  if (!expr || expr.type !== 'CallExpression' || !expr.callee || expr.callee.type !== 'MemberExpression') return false;
-  const prop = expr.callee.property && expr.callee.property.name;
-  if (prop !== 'replace' && prop !== 'replaceAll') return false;
-  const args = expr.arguments || [];
-  if (args.length < 2) return false;
-  const a0 = args[0];
-  const a1 = args[1];
-  const targetsQuote = (a0 && a0.type === 'Literal' && a0.value === '"')
-    || (a0 && a0.type === 'Literal' && a0.regex && (a0.regex.pattern === '"' || a0.regex.pattern === '/"/g'));
-  const doublesQuote = a1 && a1.type === 'Literal' && a1.value === '""';
-  return Boolean(targetsQuote && doublesQuote);
 }
 
 function evalExpr(expr, env, ctx, sinkRecorder) {
@@ -272,7 +243,7 @@ function evalExpr(expr, env, ctx, sinkRecorder) {
         if (expr.operator === '=' && expr.left.object && expr.left.object.type === 'Identifier'
             && (propName === 'pathname' || propName === 'path' || propName === 'href')) {
           const existing = env.get(expr.left.object.name);
-          if (existing && rhsTaint && rhsTaint.sanitizedFor.has('open-redirect')) {
+          if (existing && (!rhsTaint || rhsTaint.sanitizedFor.has('open-redirect'))) {
             env.set(expr.left.object.name, cloneTaintWithSanitizers(existing, ['open-redirect']));
           }
         }
@@ -461,7 +432,13 @@ function analyzeJsTaint(code, filePath, options = {}) {
   }
 
   const namedFns = collectNamedFunctions(program);
-  const ctx = { returnTaintParams: new Map(), sinkParams: new Map(), analyzedFns: null };
+  const structuralRedirectSanitizers = collectStructuralRedirectSanitizers(namedFns);
+  const ctx = {
+    returnTaintParams: new Map(),
+    sinkParams: new Map(),
+    structuralRedirectSanitizers,
+    analyzedFns: null,
+  };
   buildHelperSummaries(namedFns, ctx);
   ctx.analyzedFns = new WeakSet();
 
@@ -481,6 +458,10 @@ function analyzeJsTaint(code, filePath, options = {}) {
       ctx.analyzedFns.add(info.node);
       analyzeFunctionBody(info.node, cloneEnv(topEnv), ctx, recordFinding, null);
     }
+  }
+  for (const pf of [...analyzeJsStructuralPatterns(program, namedFns), ...analyzeJsExtraPatterns(program)]) {
+    const key = `${pf.sink}:${pf.line}:${pf.source}`;
+    if (!seen.has(key)) { seen.add(key); findings.push(pf); }
   }
 
   return {
