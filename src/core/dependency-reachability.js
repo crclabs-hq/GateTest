@@ -37,6 +37,7 @@ const { repoRelative } = require('./repo-path');
 const { isTestPath } = require('./test-paths');
 const { buildImportGraph, collectSourceFiles } = require('./import-graph');
 const { workspacePackageNames } = require('./workspaces');
+const { buildSymbolReachabilityIndex, classifySymbolReachability } = require('./sca-reachability');
 
 // "Is this a test path" comes from the one definition (src/core/test-paths.js).
 // This walker asks a BROADER question — is the file SHIPPED production source?
@@ -200,4 +201,12 @@ function analyseProject(audit, projectRoot) {
   return { items, counts, imported, manifest };
 }
 
-module.exports = { classifyAdvisories, gateSeverity, analyseProject, collectImportedPackages, extractImports };
+module.exports = {
+  classifyAdvisories,
+  gateSeverity,
+  analyseProject,
+  collectImportedPackages,
+  extractImports,
+  buildSymbolReachabilityIndex,
+  classifySymbolReachability,
+};

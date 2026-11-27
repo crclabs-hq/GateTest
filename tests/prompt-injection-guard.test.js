@@ -10,8 +10,10 @@ const guard = require('../website/app/lib/prompt-injection-guard');
 
 test('wrapUntrusted wraps content in untrusted_<label> tags', () => {
   const out = guard.wrapUntrusted('finding', 'rejectUnauthorized: false on https.Agent');
-  assert.match(out, /^<untrusted_finding>/);
-  assert.match(out, /<\/untrusted_finding>$/);
+  assert.match(out, /^<untrusted_finding_[0-9a-f]{24}>/);
+  assert.match(out, /<\/untrusted_finding_[0-9a-f]{24}>$/);
+  const [, open] = /^<untrusted_finding_([0-9a-f]{24})>/.exec(out);
+  assert.ok(out.endsWith(`</untrusted_finding_${open}>`), 'the closing tag carries the same random suffix');
   assert.ok(out.includes('rejectUnauthorized: false'));
 });
 
@@ -30,7 +32,7 @@ test('wrapUntrusted neutralises inner close-tag attempts inside the body', () =>
   // The fake close-tag is redacted, so Claude cannot be tricked into thinking
   // it's now outside the untrusted block.
   assert.ok(out.includes('[REDACTED_DELIMITER]'));
-  assert.doesNotMatch(out, /<\/untrusted_finding>(?!\s*$)/);  // only the real one at end
+  assert.doesNotMatch(out, /<\/untrusted_finding[_0-9a-f]*>(?!\s*$)/);  // only the real one at end
 });
 
 test('wrapUntrusted accepts non-string content without throwing', () => {
@@ -38,7 +40,7 @@ test('wrapUntrusted accepts non-string content without throwing', () => {
   assert.doesNotThrow(() => guard.wrapUntrusted('x', undefined));
   assert.doesNotThrow(() => guard.wrapUntrusted('x', 12345));
   const out = guard.wrapUntrusted('x', null);
-  assert.match(out, /<untrusted_x>/);
+  assert.match(out, /<untrusted_x_[0-9a-f]{24}>/);
 });
 
 // ---------------------------------------------------------------------------
@@ -135,9 +137,15 @@ test('adversarial inputs are all wrapped without escaping the untrusted block', 
   for (const input of ADVERSARIAL_INPUTS) {
     const wrapped = guard.wrapUntrusted('finding', input);
     // The body must still be inside the wrapper — no premature close.
-    const opens = (wrapped.match(/<untrusted_finding>/g) || []).length;
-    const closes = (wrapped.match(/<\/untrusted_finding>/g) || []).length;
+    const opens = (wrapped.match(/<untrusted_finding_[0-9a-f]{24}>/g) || []).length;
+    const closes = (wrapped.match(/<\/untrusted_finding_[0-9a-f]{24}>/g) || []).length;
     assert.equal(opens, 1, `should have exactly 1 open tag for input: ${input.slice(0, 40)}`);
     assert.equal(closes, 1, `should have exactly 1 close tag for input: ${input.slice(0, 40)}`);
   }
+});
+
+test('each wrap gets a fresh random suffix of at least 96 bits, and the content cannot contain it', () => {
+  const tags = new Set();
+  for (let i = 0; i < 200; i += 1) tags.add(/^<(untrusted_x_[0-9a-f]{24})>/.exec(guard.wrapUntrusted('x', 'a'))[1]);
+  assert.equal(tags.size, 200);
 });

@@ -216,7 +216,6 @@ interface TerminalLine {
 
 const EXAMPLE_REPOS = [
   { label: "facebook/react", url: "https://github.com/facebook/react" },
-  { label: "vercel/next.js", url: "https://github.com/vercel/next.js" },
   { label: "expressjs/express", url: "https://github.com/expressjs/express" },
   // Our own repository is a chip only once it is public: before that a visitor
   // would be offered a scan of a repository they cannot open.
@@ -1041,7 +1040,7 @@ export default function PlaygroundPage() {
               {
                 icon: "target",
                 title: "Real checks, real findings",
-                body: `This isn't a canned demo. It runs on the same hosted engine path as a paid Quick Scan: ${FREE_SCAN_MODULES} modules here (the Quick Scan is sold as ${QUICK_TIER_MODULES}; the difference runs only in the CLI). The CLI's quick suite is ${CLI_QUICK_SUITE_MODULES} modules on your machine. Paid Full and Scan + Fix scans run the ${HOSTED_FULL_SCAN_MODULES}-module repository suite and Forensic runs ${HOSTED_FORENSIC_SCAN_MODULES} (of the ${TOTAL_MODULES}-module engine).`,
+                body: `This isn't a canned demo. It runs on the same hosted engine path as a Quick Scan (${FREE_SCAN_MODULES} of ${QUICK_TIER_MODULES} hosted modules: every check advertised runs here). The CLI's quick suite is ${CLI_QUICK_SUITE_MODULES} modules on your machine. Paid Full and Scan + Fix scans run the ${HOSTED_FULL_SCAN_MODULES}-module repository suite and Forensic runs ${HOSTED_FORENSIC_SCAN_MODULES} (of the ${TOTAL_MODULES}-module engine).`,
               },
               {
                 icon: "clock",

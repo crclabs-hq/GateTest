@@ -262,8 +262,8 @@ describe('tier labels — derived from checkout-tiers, never typed', ts, () => {
     const n = TIERS.quick.modules.split(',').length;
     assert.equal(n, 4, 'checkout-tiers quick tier is the 4-module tier this test was written against');
     assert.equal(outcome.scanTierLabel('quick', TIERS), `${TIERS.quick.name} — ${n} modules`);
-    assert.deepEqual(outcome.tierModuleNames(TIERS.quick), ['syntax', 'lint', 'secrets', 'codeQuality']);
-    assert.match(outcome.tierScopeLine('quick', TIERS), /4 modules — syntax, lint, secrets, codeQuality/);
+    assert.deepEqual(outcome.tierModuleNames(TIERS.quick), ['syntax', 'dependencies', 'secrets', 'codeQuality']);
+    assert.match(outcome.tierScopeLine('quick', TIERS), /4 modules — syntax, dependencies, secrets, codeQuality/);
   });
 
   it('the repo-scan options are the non-URL, non-subscription tiers', () => {

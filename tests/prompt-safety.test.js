@@ -225,7 +225,7 @@ describe('PromptSafetyModule — max_tokens', () => {
     const r = await run(tmp);
     const hit = r.checks.find((c) => c.name.startsWith('prompt-safety:no-max-tokens:'));
     assert.ok(hit, 'expected no-max-tokens finding');
-    assert.strictEqual(hit.severity, 'error');
+    assert.strictEqual(hit.severity, 'warning');
   });
 
   it('does NOT flag openai.chat.completions.create with max_tokens', async () => {
@@ -781,7 +781,7 @@ describe('PromptSafetyModule — no-max-tokens is wrapper-aware (#669)', () => {
     const r = await run(tmp);
     const hit = noMaxTokens(r);
     assert.ok(hit, 'expected a no-max-tokens failure');
-    assert.strictEqual(hit.severity, 'error', 'a direct vendor-SDK caller with no cap must stay an error');
+    assert.strictEqual(hit.severity, 'warning', 'a direct vendor-SDK caller with no cap is a warning (the model default bounds it)');
   });
 
   it('a wrapper that sets no default keeps the caller an error and names the wrapper', async () => {
@@ -803,7 +803,7 @@ describe('PromptSafetyModule — no-max-tokens is wrapper-aware (#669)', () => {
     const r = await run(tmp);
     const hit = noMaxTokens(r);
     assert.ok(hit, 'expected a no-max-tokens failure');
-    assert.strictEqual(hit.severity, 'error', 'a wrapper that sets no default must not downgrade the caller');
+    assert.strictEqual(hit.severity, 'warning', 'a wrapper that sets no default must not downgrade the caller');
     assert.match(hit.message, /lib[/\\]anthropic-client\.js/, 'message must name the wrapper');
   });
 });
@@ -899,7 +899,7 @@ describe('PromptSafetyModule — wrapper cap resolves through ?? and an imported
     const r = await run(tmp);
     const hit = noMaxTokens(r);
     assert.ok(hit, 'expected a no-max-tokens failure');
-    assert.strictEqual(hit.severity, 'error', 'an unresolvable fallback identifier must not downgrade the caller');
+    assert.strictEqual(hit.severity, 'warning', 'an unresolvable fallback identifier must not downgrade the caller');
     assert.match(hit.message, /lib[/\\]client-bad\.ts/, 'message must name the wrapper');
   });
 
@@ -917,7 +917,7 @@ describe('PromptSafetyModule — wrapper cap resolves through ?? and an imported
     const r = await run(tmp);
     const hit = noMaxTokens(r);
     assert.ok(hit, 'expected a no-max-tokens failure');
-    assert.strictEqual(hit.severity, 'error', 'a direct vendor-SDK caller with no wrapper must stay an error');
+    assert.strictEqual(hit.severity, 'warning', 'a direct vendor-SDK caller with no wrapper is a warning (the model default bounds it)');
   });
 });
 
@@ -1017,7 +1017,7 @@ describe('PromptSafetyModule — workspace subpath + generic-SDK wrapper resolut
     const r = await run(tmp);
     const hits = noMaxTokens(r);
     assert.strictEqual(hits.length, 1, hits.map((h) => h.name).join());
-    assert.strictEqual(hits[0].severity, 'error', 'a workspace wrapper that sets no default must not downgrade the caller');
+    assert.strictEqual(hits[0].severity, 'warning', 'a workspace wrapper that sets no default must not downgrade the caller');
     assert.match(hits[0].message, /services[/\\]gateway[/\\]src[/\\]nocap-client\.ts/, 'message must name the wrapper');
   });
 });

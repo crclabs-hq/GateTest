@@ -57,8 +57,7 @@ class WpThemeAbandonmentModule extends BaseModule {
   async run(result, config) {
     const moduleConfig = (config && config.wpThemeAbandonment) || {};
     const url = moduleConfig.url
-      || (config && config.targetUrl)
-      || (config && config.wpUrl);
+      || this._liveTargetUrl(config);
     if (!url) {
       result.addCheck('wp-theme:no-url', true, {
         severity: 'info',

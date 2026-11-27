@@ -1,5 +1,5 @@
 {
-  "updated": "2026-11-24",
+  "updated": "2026-11-25",
   "items": [
     {
       "id": "stripe-live-delayed-payment-events",
@@ -2032,8 +2032,8 @@
       "id": "prod-anthropic-key-rejected",
       "title": "Replace the AI provider key on production: /api/health/deep reports the AI check down with \"AI provider rejected the key\"",
       "since": "2026-11-24",
-      "unblocks": "Every server-key AI path is down: review, fix, chat and heal. Measured 2026-11-24 about 00:30Z: production /api/health/deep reports the AI check as down with \"AI provider rejected the key\" (HTTP 401/403 from GET /v1/models). BYOK requests are unaffected.",
-      "step": "Check the key in the Anthropic console, paste a fresh one into /admin/secrets as ANTHROPIC_API_KEY, then restart gatetest-web. Health recovers within about 15 minutes (900 s cache).",
+      "unblocks": "Every server-key AI path is down: review, fix, chat and heal. Measured 2026-11-24 about 00:30Z: production /api/health/deep reports the AI check as down with \"AI provider rejected the key\" (HTTP 401/403 from GET /v1/models). BYOK requests are unaffected. Re-measured 2026-11-25 00:01Z: GET /api/platform-status reads healthy false, healthReasons [deep_ai_not_ok], commit b8e811248a75 (Merjax main was one merge ahead, bf1bbe2e).",
+      "step": "Preferred (no server key until go-live): remove ANTHROPIC_API_KEY in /admin/secrets and set GATETEST_AI_MODE=byok, then restart gatetest-web; health stops reporting deep_ai_not_ok within about 15 minutes (900 s cache). Alternative: paste a fresh key after checking it in the Anthropic console. Never paste a key into chat.",
       "where": "gatetest.io/admin/secrets; the Anthropic console",
       "priority": 1,
       "done": false

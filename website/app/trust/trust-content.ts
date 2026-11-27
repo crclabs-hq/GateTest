@@ -55,7 +55,7 @@ const SECTIONS_1: LegalSection[] = [
           ["TLS", "Let's Encrypt", "—", "Certificates are issued by Let's Encrypt and terminated at our edge, renewed automatically."],
         ],
       } },
-      { p: "GateTest does not run on Vercel or any other serverless platform. The full list of third parties that touch customer data, with what each receives, is the [Sub-processors](/legal/sub-processors) page." },
+      { p: "GateTest runs on its own servers, not on a serverless platform. The full list of third parties that touch customer data, with what each receives, is the [Sub-processors](/legal/sub-processors) page." },
     ],
   },
   {
@@ -128,7 +128,7 @@ const SECTIONS_1: LegalSection[] = [
       { list: [
         "Git-host integration tokens you connect are encrypted with AES-256-GCM before they are written to the database, using a key that exists only in the server environment.",
         "The database is encrypted at rest by the managed database provider; every table inherits it.",
-        "Hosted MCP API keys are delivered by e-mail after checkout and stored in the database, where they rely on the provider's encryption at rest; they are not additionally hashed. Treat them as you would any bearer credential.",
+        "Hosted MCP API keys are delivered once by e-mail after checkout. Only a SHA-256 hash and a short prefix are persisted in PostgreSQL for lookup (`mcp_subscriptions`); treat the issued key as you would any bearer credential.",
       ] },
     ],
   },

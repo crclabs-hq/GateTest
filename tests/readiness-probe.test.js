@@ -458,16 +458,37 @@ describe('readiness probe — does the product actually work?', () => {
     assert.match(stepNamed(report, 'product/scan').detail, /scanned nothing/i);
   });
 
-  it('does NOT cry wolf when the probe merely rate-limited itself', async () => {
-    // Self-inflicted throttling is not a product defect. A monitor that
-    // reports its own impatience as an outage gets muted, and a muted
-    // monitor is worse than none.
+  it('does not cry wolf when the probe merely rate-limited itself, and does not call it a pass either', async () => {
+    // Self-inflicted throttling is not a product defect (it does not fail readiness), but a 429 means NO scan ran, so
+    // it is reported NOT CHECKED, never a green tick (doctrine 1).
     const report = await run({
       ...HEALTHY,
       'POST /api/scan/preview': { status: 429, body: JSON.stringify({ error: 'rate limit — wait 10 seconds between previews' }) },
     });
     assert.strictEqual(report.ready, true);
-    assert.strictEqual(stepNamed(report, 'product/scan').ok, true);
+    const step = stepNamed(report, 'product/scan');
+    assert.strictEqual(step.ok, false);
+    assert.strictEqual(step.notChecked, true);
+    assert.strictEqual(step.severity, 'warning');
+  });
+
+  it('a 503 not_checked busy (the visitor got nothing) is CRITICAL and names why, with a body excerpt', async () => {
+    const body = JSON.stringify({ ok: false, code: 'not_checked', reason: 'busy', message: 'Not checked: nothing was scanned because our scanners are busy.' });
+    const report = await run({ ...HEALTHY, 'POST /api/scan/preview': { status: 503, body } });
+    assert.strictEqual(report.ready, false);
+    const step = stepNamed(report, 'product/scan');
+    assert.strictEqual(step.ok, false);
+    assert.strictEqual(step.severity, 'critical');
+    assert.match(step.detail, /free scan not checked: scanners busy/);
+    assert.match(step.body, /not_checked/);
+  });
+
+  it('a 200 that says checked:not_checked is CRITICAL; a real 3-module result passes (control)', async () => {
+    const cut = await run({ ...HEALTHY, 'POST /api/scan/preview': { status: 200, body: JSON.stringify({ ok: true, checked: 'not_checked', moduleSummary: [{ module: 'a' }], findings: [], total: 0 }) } });
+    assert.strictEqual(stepNamed(cut, 'product/scan').severity, 'critical');
+    const good = await run({ ...HEALTHY, 'POST /api/scan/preview': { status: 200, body: JSON.stringify({ ok: true, checked: 'full', moduleSummary: [{ module: 'a' }, { module: 'b' }, { module: 'c' }], findings: [], total: 0 }) } });
+    assert.strictEqual(stepNamed(good, 'product/scan').ok, true);
+    assert.match(stepNamed(good, 'product/scan').detail, /3 module result/);
   });
 
   it('flags productBroken separately so a new break is legible inside a familiar red', async () => {

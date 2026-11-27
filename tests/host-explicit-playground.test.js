@@ -21,6 +21,12 @@ const engine = { engineUsed: 'cli', modules: [{ name: 'syntax', status: 'passed'
 const dispatch = { hostedModulesForTier: () => ['syntax'], runEngineForTier: async () => engine };
 const guard = { createFreeSuiteGuard: () => async () => ({ allowed: true }), freeSuiteLimitWords: () => '' };
 
+// The only request is the anonymous visibility check: no Authorization header, so the server's token never leaves.
+const anonymousOnly = (log) => {
+  assert.ok(log.gluecron.every((u) => /\/api\/v2\/repos\/o\/r$/.test(u)), `unexpected Merjax requests: ${log.gluecron}`);  // retired-ok: compatibility identifier
+  assert.ok(log.gluecronAuth.every((a) => a.auth === null), 'a Merjax request carried a credential');  // retired-ok: compatibility identifier
+};
+
 function streamPost(glcAnswer) {
   restoreEnv = setHostEnv({ pat: true });
   const { client, log } = loadRecordingClient({ glcAnswer });
@@ -38,14 +44,15 @@ function streamPost(glcAnswer) {
 }
 
 describe('POST /api/playground/scan/stream: the host is the URL\'s parsed host', () => {
-  it('a Gluecron URL is refused (403) before any request to either host, saying it needs sign-in and how to scan it', async () => {
+  it('a Merjax URL the host does not call public is refused (403) after one anonymous visibility check, saying it needs sign-in and how to scan it', async () => {
     const { post, log } = streamPost();
     const res = await post('https://gluecron.com/o/r');
     assert.equal(res.status, 403);
     const body = JSON.parse(await res.text());
     assert.match(body.error, /needs sign-in to read/);
     assert.match(body.hint, /integration installed on that repository/);
-    assert.deepEqual([log.gluecron, log.github], [[], []]);
+    anonymousOnly(log);
+    assert.deepEqual(log.github, []);
   });
 
   it('a GitHub URL with a Gluecron token configured: GitHub is read, Gluecron is never asked (no ping)', async () => {
@@ -105,11 +112,12 @@ describe('POST /api/playground/scan (non-stream): the sha lookup uses the URL\'s
     assert.ok(log.github.length >= 1, 'positive control: GitHub was asked');
   });
 
-  it('a Gluecron URL is refused (403) before any request, saying it needs sign-in', async () => {
+  it('a Merjax URL the host does not call public is refused (403) after one anonymous visibility check, saying it needs sign-in', async () => {
     const { post, log } = plainPost();
     const res = await post('https://gluecron.com/o/r');
     assert.equal(res.status, 403);
     assert.match((await res.json()).error, /needs sign-in to read/);
-    assert.deepEqual([log.gluecron, log.github], [[], []]);
+    anonymousOnly(log);
+    assert.deepEqual(log.github, []);
   });
 });

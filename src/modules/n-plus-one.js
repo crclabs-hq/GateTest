@@ -64,6 +64,8 @@ const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { reasonedMarkerAt } = require('../core/inline-markers');
 const { HARNESS_DIR_RE } = require('../core/scan-scope');
+const { buildFileIndex } = require('./n-plus-one/loop-state');
+const { analyseLoop, argsAreSafe, PAGE_MARK_RE, pageSizeExprs, literalAbove1, advances, endsOnBatch, resultVarOf, setBasedBatchArg, TAKES_ELEMENT_RE, loopVars, writesRowData } = require('./n-plus-one/loop-analysis');
 
 // Excludes beyond BaseModule._collectFiles' defaults (KI #104).
 const EXTRA_EXCLUDES = ['.terraform'];
@@ -213,6 +215,102 @@ function allLoopsBounded(ranges, lineIdx, masked, rel) {
   return loops.length > 0 && loops.every((r) => iterableEvidence(masked, r, rel) === 'bounded');
 }
 
+// ---- Holdout shapes (20 public repos never seen, 2026-11-23: 98 blocking, 0 judged true) ----
+// Every exemption below is PROVEN from the code around the query, never from a keyword alone,
+// and a shape that is per-item (the query reads a value taken from an element of a collection)
+// is never exempted: that is the N+1.
+
+const wordRe = (v) => new RegExp(`(?<![\\w$.])${v.replace(/[$.?]/g, '\\$&')}(?![\\w$])`);
+
+// ---- Offline files (seed, migration, one-shot script) -------------------------------------
+// Such a file runs once, in one process, against one database. It is offline only when NOTHING
+// says a request reaches it: (1) the offline directory (or a seed-named stem inside a
+// database-tooling directory) sits at a CONVENTIONAL root, i.e. the path before it is empty, a
+// workspace root + package (`apps/web`, `packages/billing/src`), or a database-tooling
+// directory (`db/migrate`, `prisma/migrations`); (2) no segment before it names a request path
+// (`api`, `app`, `pages`, `routes`, `controllers`, `handlers`, `server`, …); (3) the file exports no
+// HTTP handler shape. Whole path SEGMENTS, never substrings (`seeded-users`, `reseed`).
+const OFFLINE_SEGMENT_RE = /^(?:seeds?|seeders?|migrations?|migrate|scripts|[a-z0-9_]+[-_]migrations?|[a-z0-9_]+[-_]seeds?)$/i;
+const OFFLINE_STEM_RE = /^(?:seeds?|seeders?|migrate|[\w.-]*[-_.](?:seed|seeds|migrate))(?:[-_.][\w.-]*)?$/i;
+const DB_TOOLING_SEGMENT_RE = /^(?:prisma|db|database|databases|drizzle|knex|sequelize|typeorm|mongo|mongoose|sql)$/i;
+const REQUEST_SEGMENT_RE = /^(?:api|apis|app|pages|routes?|router|controllers?|handlers?|server|servers|actions|endpoints?|trpc|graphql|functions|lambda|views|middleware)$/i;
+const WORKSPACE_ROOT_RE = /^(?:apps|packages|services|libs|modules|projects)$/i;
+const HTTP_HANDLER_RE = new RegExp([
+  // Next / Remix / Nitro / Lambda entry points
+  String.raw`\bexport\s+(?:async\s+)?function\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|handler|loader|action)\b`,
+  String.raw`\bexport\s+(?:const|let)\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|handler|loader|action)\b`,
+  String.raw`\bexport\s+default\s+(?:async\s+)?(?:function\b[^(]*)?\(\s*(?:req|request|_req|event|ctx|c)\b`,
+  String.raw`\bexport\s+default\s+(?:defineEventHandler|eventHandler|defineHandler)\b`,
+  String.raw`\b(?:defineEventHandler|eventHandler)\s*\(`,
+  String.raw`\b(?:NextRequest|NextApiRequest|NextApiResponse)\b`,
+  String.raw`\b(?:module\.)?exports\.handler\b`,
+  String.raw`\bmodule\.exports\s*=\s*(?:async\s+)?(?:function\b[^(]*)?\(\s*(?:req|request|_req|event|ctx|c)\b`,
+  String.raw`\bmodule\.exports\s*=\s*(?:app|router|server|handler|api)\b`,
+  // Hono / Elysia / Workers apps: the app object is the export, `app.on(...)` / `app.fetch` its routes
+  String.raw`\bexport\s+default\s+(?:app|router|server|api|handler)\b`,
+  String.raw`\bexport\s+default\s*\{[^}]*\bfetch\b`,
+  String.raw`\b(?:app|router|server|fastify|api|hono)\s*\.\s*(?:on|fetch|request|mount|basePath)\s*\(`,
+  String.raw`\bnew\s+(?:Hono|Elysia|Koa)\s*\(|\bexpress\s*\(\s*\)`,
+  // express / fastify / hono / koa / elysia route calls: any receiver, a string path first
+  String.raw`\.\s*(?:get|post|put|patch|delete|all|route|use)\s*\(\s*['"\`/]`,
+  String.raw`\b(?:router|app|server|fastify|api)\s*\.\s*(?:get|post|put|patch|delete|use|all|route)\s*\(`,
+  // sockets and servers
+  String.raw`\bio\s*\.\s*on\s*\(\s*['"\`]connection['"\`]`,
+  String.raw`\bcreateServer\s*\(`,
+  String.raw`\.\s*listen\s*\(`,
+].join('|'));
+function conventionalPrefix(prefix) {
+  if (prefix.length === 0) return true;
+  if (prefix.some((seg) => REQUEST_SEGMENT_RE.test(seg))) return false;
+  if (prefix.length === 1 && DB_TOOLING_SEGMENT_RE.test(prefix[0])) return true;
+  if (WORKSPACE_ROOT_RE.test(prefix[0])) return prefix.slice(2).every((seg) => seg === 'src');
+  return false;
+}
+function isOfflinePath(rel, content) {
+  const parts = rel.replace(/\\/g, '/').split('/');
+  const dirs = parts.slice(0, -1);
+  const stem = parts[parts.length - 1].replace(/\.[^.]+$/, '');
+  let at = dirs.findIndex((seg) => OFFLINE_SEGMENT_RE.test(seg));
+  if (at < 0 && OFFLINE_STEM_RE.test(stem)) at = dirs.findIndex((seg) => DB_TOOLING_SEGMENT_RE.test(seg));
+  if (at < 0 && OFFLINE_STEM_RE.test(stem) && dirs.length === 0) at = 0;
+  if (at < 0) return false;
+  // A file named `route` / `page` / `handler` is a framework entry point, whatever its directory says.
+  if (/^(?:route|page|handler|handlers|controller)$/i.test(stem)) return false;
+  return conventionalPrefix(dirs.slice(0, at)) && !HTTP_HANDLER_RE.test(content || '');
+}
+
+// The text of the STATEMENT CHAIN the call whose `(` is at `open` belongs to: that call and every call chained
+// after it (`db.select().from(t).where(eq(t.id, j.id)).limit(5)`), balanced on the MASKED lines (so a paren in a
+// string cannot unbalance it) but read from the RAW ones (a `${x.id}` in a template, a SQL literal). The chain
+// ends at the first `;`, `,` or unmatched closer at depth 0, or at a line that does not continue with `.`.
+// At most 60 lines. Every exemption judges this text, never only the first call's parentheses.
+function callText(masked, lines, line, open) {
+  let depth = 0;
+  let out = '';
+  for (let i = line; i < masked.length && i < line + 60; i += 1) {
+    const text = masked[i];
+    const raw = lines[i] || '';
+    for (let j = i === line ? open : 0; j < text.length; j += 1) {
+      const ch = text[j];
+      if (depth === 0 && j > (i === line ? open : -1) && /[;,)}\]]/.test(ch)) return out;
+      out += raw[j] === undefined ? ch : raw[j];
+      if ('([{'.includes(ch)) depth += 1;
+      else if (')]}'.includes(ch)) depth -= 1;
+    }
+    out += '\n';
+    const next = masked.slice(i + 1, i + 4).find((l) => l.trim());
+    if (depth === 0 && !/^\s*(?:\?\.|\.(?!\.))/.test(next || '')) return out;
+  }
+  return out;
+}
+
+const SHAPE_NOTE = {
+  offline: ' (a seed, migration or one-shot script at a conventional root that exports no request handler: it runs once, offline — warning)',
+  parentWalk: ' (walks a parent chain, one query per level of the tree — warning; a recursive query would make it one)',
+  poll: ' (a timed polling loop: one query per cycle, paced by its delay — warning)',
+  rowWrite: ' (an update/upsert whose values come from the row: there is no single statement for N different values — warning)',
+};
+
 class NPlusOneModule extends BaseModule {
   constructor() {
     super(
@@ -258,6 +356,9 @@ class NPlusOneModule extends BaseModule {
     const lines = content.split(/\r?\n/);
     const masked = this._maskedLines(content);
     let issues = 0;
+    const loopInfos = new Map();
+    let fileIndex = null;
+    const fileCtx = { index: () => fileIndex || (fileIndex = buildFileIndex(masked)) }; // once per file, on first use
 
     // Build a depth-map: for each character index, how many braces
     // deep inside a loop we are. This lets us ask "is line N inside a
@@ -286,7 +387,7 @@ class NPlusOneModule extends BaseModule {
       // the `db.query` inside the callback (review of #6803).
       const found = this._firstJudgedQuery(code, line);
       if (!found) continue;
-      const { matched, argKind } = found;
+      const { matched, argKind, end } = found;
       const opaque = argKind === 'opaque';
 
       // Is this a batched fix shape? `await Promise.all(list.map(...))`
@@ -298,8 +399,15 @@ class NPlusOneModule extends BaseModule {
       // classify as batched-ok.
       const enclosingLoop = masked[loopStart] || '';
       const isMap = /\.map\s*\(/.test(enclosingLoop);
-      const precedingWindow = masked.slice(Math.max(0, loopStart - 2), loopStart + 1).join('\n');
-      const isBatched = isMap && /\bPromise\.all\s*\(/.test(precedingWindow);
+      // The statement the `.map(` opens: text since the last `;` in the few lines above (comment
+      // lines are blank once masked), so a comment between `Promise.all(` and `.map(` does not hide it.
+      const precedingWindow = masked.slice(Math.max(0, loopStart - 5), loopStart + 1).join('\n');
+      const sameStatement = precedingWindow.slice(precedingWindow.lastIndexOf(';') + 1);
+      // `const jobs = rows.map(async …);` then `await Promise.all(jobs)` after the loop is the same shape.
+      const mapVar = /\b(?:const|let|var)\s+([\w$]+)\s*=\s*[^;]*\.map\s*\(/.exec(sameStatement);
+      const awaitedAfter = mapVar && new RegExp(`\\bPromise\\.(?:all|allSettled)\\s*\\(\\s*${mapVar[1].replace(/\$/g, '\\$')}\\b`)
+        .test(masked.slice(loop.end, loop.end + 6).join('\n'));
+      const isBatched = isMap && (/\bPromise\.(?:all|allSettled)\s*\(/.test(sameStatement) || Boolean(awaitedAfter));
 
       if (isBatched) {
         result.addCheck(`n-plus-one:batched-ok:${rel}:${i + 1}`, true, {
@@ -324,14 +432,29 @@ class NPlusOneModule extends BaseModule {
         || (setBased && /\bfor\s*\(\s*(?:const|let|var)\s+[\w$]+\s+of\s+[\w$.]*(?:chunks|batches|slices|pages)\s*\)/i.test(header))
         || (setBased && /\b(?:while|do)\b/.test(header) && /\blimit\b/i.test(statementText(lines, i)))
         || /\bfor\s*\(\s*(?:const|let|var)\s+[\w$]+\s+of\s+(?:await\s+)?(?:[\w$.]+\.)?(?:chunk|chunks|chunked|batches|inChunks|chunkArray)\s*\(/.test(header);
-      const bounded = /\bfor\s*\(\s*let\s+([\w$]+)\s*=\s*\d+\s*;\s*\1\s*<=?\s*(?:\d{1,2}|[\w$.]*(?:RETR|ATTEMPT|TRIES)\w*)\s*;/i.test(header);
-      if (chunked || bounded) {
+      // Per-loop facts, computed once and reused by every query in the loop (Doctrine 14).
+      const info = this._loopInfo(loopInfos, loop, loopRanges, masked, lines, rel, fileCtx);
+      const { aloneInLoops, iterable, analysis } = info;
+      const ownCall = masked[i][end - 1] === '(' ? callText(masked, lines, i, end - 1) : this._templateText(lines, i);
+      const perItem = !argsAreSafe(analysis, ownCall);
+      const bounded = info.retry && aloneInLoops && argsAreSafe(analysis, ownCall, false);
+      // A paging loop, proven by structure (see the block above `advances`): the loop IS the batching.
+      let paged = false;
+      if (iterable == null && aloneInLoops && !perItem) {
+        const sizes = pageSizeExprs(ownCall);
+        const sizeProven = sizes.length > 0 && sizes.every((e) => literalAbove1(e, analysis, content));
+        const pageFetch = PAGE_MARK_RE.test(ownCall) && sizeProven
+          && (advances(ownCall, analysis) || endsOnBatch(resultVarOf(masked, i), masked, loop));
+        const setOfBatch = setBasedBatchArg(ownCall).some((n) => analysis.batch.has(n));
+        paged = pageFetch || setOfBatch;
+      }
+      if (chunked || bounded || paged) {
         result.addCheck(`n-plus-one:batched-ok:${rel}:${i + 1}`, true, {
           severity: 'info',
           file: rel,
           line: i + 1,
           loopStart: loop.headerStart + 1,
-          message: `${rel}:${i + 1} query inside a loop over ${chunked ? 'chunks — the batched fix shape' : 'a small literal bound (a retry)'}, not an N+1`,
+          message: `${rel}:${i + 1} query inside a loop over ${chunked ? 'chunks — the batched fix shape' : paged ? 'pages (a paging loop: one page and one set-based write per pass)' : 'a small literal bound (a retry)'}, not an N+1`,
         });
         continue;
       }
@@ -359,7 +482,16 @@ class NPlusOneModule extends BaseModule {
           suggestion: 'Write the reason after a colon, or batch the query',
         });
       }
-      const severity = isHarness || opaque || constantList || boundedSet ? 'warning' : 'error';
+      // Offline: a seed, migration or one-shot script that no request reaches (see isOfflinePath). Parent walk:
+      // `while (cur) { cur = (await find(cur)).parentId }` is a chain as deep as the tree, not as wide as the
+      // data. Row write: an update/upsert whose values come from the row. Poll: a timer-paced loop whose query
+      // reads no per-item value and which takes no element per pass.
+      const offline = isOfflinePath(rel, content) && !REQUEST_SCALED_RE.test(iterable || '');
+      const parentWalk = iterable == null && aloneInLoops && !perItem && info.chases.some((m) => wordRe(m[1]).test(ownCall));
+      const rowWrite = /\.(?:update|upsert|updateOne)\($/.test(matched) && writesRowData(ownCall, info.vars);
+      const poll = iterable == null && aloneInLoops && !perItem && !info.takesElement && info.timed;
+      const shape = offline ? 'offline' : parentWalk ? 'parentWalk' : poll ? 'poll' : rowWrite ? 'rowWrite' : null;
+      const severity = isHarness || opaque || constantList || boundedSet || shape ? 'warning' : 'error';
       const why = opaque
         ? `executes a pre-built statement per iteration (loop opens at line ${loop.headerStart + 1}) — a statement list being replayed is not an N+1, a per-row lookup is; the line cannot tell which, so verify`
         : `database query inside a loop body (loop opens at line ${loop.headerStart + 1}) — every iteration hits the database, producing an N+1 pattern that is fast in staging and slow in prod`;
@@ -373,7 +505,8 @@ class NPlusOneModule extends BaseModule {
         ...(opaque ? { opaque: true } : {}),
         ...(constantList ? { constantList: true } : {}),
         ...(boundedSet ? { boundedSet: true } : {}),
-        message: `${rel}:${i + 1} ${why}${isHarness ? ' (test/benchmark harness — warning, not a verdict)' : ''}${constantList ? ' (the loop is over a constant list fixed in source, so the count does not grow with data — warning)' : ''}${boundedSet ? ' (the loop iterable is bounded in source: a literal collection, a literal limit of at most 100, or an offline script — warning)' : ''}`,
+        ...(shape ? { shape } : {}),
+        message: `${rel}:${i + 1} ${why}${isHarness ? ' (test/benchmark harness — warning, not a verdict)' : ''}${constantList ? ' (the loop is over a constant list fixed in source, so the count does not grow with data — warning)' : ''}${boundedSet ? ' (the loop iterable is bounded in source: a literal collection, a literal limit of at most 100, or an offline script — warning)' : ''}${SHAPE_NOTE[shape] || ''}`,
         suggestion: 'Batch: collect the IDs first and issue one query (e.g. `prisma.user.findMany({ where: { id: { in: ids } } })`), or wrap with `await Promise.all(list.map(async (x) => ...))` to run queries in parallel. For write-heavy loops, use a bulk insert / `createMany`.',
       });
     }
@@ -398,7 +531,7 @@ class NPlusOneModule extends BaseModule {
       const matched = hit[0];
       const argStart = hit.index + matched.length;
       const argKind = this._rawDriverArgKind(line, probe, matched, argStart);
-      if (argKind !== 'not-n-plus-one') return { matched, argKind };
+      if (argKind !== 'not-n-plus-one') return { matched, argKind, end: argStart };
       probe = probe.slice(0, hit.index) + ' '.repeat(matched.length) + probe.slice(argStart);
     }
   }
@@ -541,6 +674,44 @@ class NPlusOneModule extends BaseModule {
       if (best == null || r.start > best.start) best = r;
     }
     return best;
+  }
+
+  // The raw text of a tagged-template statement (`prisma.$executeRaw\`…\``): from the opening line to the line that
+  // closes the template, at most 40 lines. The SQL is inside the quotes, so it is read raw.
+  _templateText(lines, i) {
+    const out = [lines[i]];
+    let ticks = (lines[i].match(/`/g) || []).length;
+    for (let k = i + 1; k < lines.length && k < i + 40 && ticks % 2 === 1; k += 1) {
+      out.push(lines[k]);
+      ticks += (lines[k].match(/`/g) || []).length;
+    }
+    return out.join('\n');
+  }
+
+  // Facts about one loop that every query inside it shares; computed on the first query and cached.
+  _loopInfo(cache, loop, ranges, masked, lines, rel, file) {
+    const hit = cache.get(loop);
+    if (hit) return hit;
+    // Ancestors: loops around this one. A retry, a poll, a parent walk or a paging loop is a constant or a
+    // per-pass cost ONLY when nothing around it multiplies it: inside a per-row loop it is N times that.
+    const ancestors = ranges.filter((r) => !r.barrier && r !== loop && r.headerStart <= loop.headerStart && r.end >= loop.end);
+    const header = masked.slice(Math.max(0, loop.headerStart - 1), loop.start + 1).join('\n');
+    const body = masked.slice(loop.start, loop.end + 1).join('\n');
+    const m = /\bfor\s*\(\s*let\s+([\w$]+)\s*=\s*\d+\s*;\s*\1\s*<=?\s*(?:\d{1,2}|[\w$.]*(?:RETR|ATTEMPT|TRIES)\w*)\s*(;|&&)/i.exec(header)
+      || /\bwhile\s*\(\s*([\w$]+)\s*<=?\s*[A-Z_$.]*(?:RETR|ATTEMPT|TRIES)\w*\s*(\)|&&)/i.exec(header);
+    const info = {
+      aloneInLoops: ancestors.every((r) => iterableEvidence(masked, r, rel) === 'bounded'),
+      iterable: loopIterable(masked, loop),
+      // `i < MAX_RETRIES && rows[i]` is indexed by the data, not a retry count.
+      retry: Boolean(m) && !(m[2] === '&&' && /\[|\.length/.test(header.slice(m.index + m[0].length).split(/[;)]/)[0])),
+      vars: loopVars(masked.slice(loop.headerStart, loop.start + 1).join('\n')),
+      chases: [...body.matchAll(/(?<![\w$.])([\w$]+(?:\??\.[\w$]+)*)\s*=\s*[\w$.?!]*\bparent\w*/g)],
+      takesElement: TAKES_ELEMENT_RE.test(body),
+      timed: /\bawait\s+(?:delay|sleep|wait|setTimeout)\w*\s*\(|\bnew\s+Promise\s*\([^)]*setTimeout/.test(body),
+      analysis: analyseLoop(masked, lines, loop, file, QUERY_METHOD_RES),
+    };
+    cache.set(loop, info);
+    return info;
   }
 
   _flag(result, name, details) {
