@@ -26,7 +26,7 @@ describe('eslint --cache without --cache-strategy content', () => {
   it('FIRES in package.json scripts, workflow run lines (with a continuation) and argv arrays', async () => {
     const hits = await scan({
       'package.json': JSON.stringify({ scripts: { lint: 'eslint . --cache' } }),
-      '.gluecron/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: |\n          npx eslint . \\\n            --cache\n',
+      '.merjax/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: |\n          npx eslint . \\\n            --cache\n',
       'src/run-lint.js': "const { execFile } = require('child_process');\nexecFile('eslint', ['.', '--cache', '--cache-location', loc]);\n",
     });
     assert.strictEqual(hits.length, 3, hits.map((h) => h.name).join(', '));
@@ -41,7 +41,7 @@ describe('eslint --cache without --cache-strategy content', () => {
         lint3: 'eslint . --cache-location x',
         other: 'prettier --cache .',
       } }),
-      '.gluecron/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: npx eslint . --cache --cache-strategy=content\n      - run: npx eslint .\n',
+      '.merjax/workflows/ci.yml': 'jobs:\n  a:\n    steps:\n      - run: npx eslint . --cache --cache-strategy=content\n      - run: npx eslint .\n',
       'src/run-lint.js': "execFile('eslint', ['.', '--cache', '--cache-strategy', 'content']);\nspawn('eslint', ['.']);\n",
       'tests/fixture.test.js': "const args = ['eslint', '--cache'];\n",
     });

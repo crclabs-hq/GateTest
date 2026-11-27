@@ -271,7 +271,7 @@ class CiParamValidator extends BaseModule {
   _scanEslintCache(result, projectRoot) {
     const files = this._collectFiles(projectRoot, ['.json', '.yml', '.yaml', '.js', '.mjs', '.cjs', '.ts'])
       .filter((f) => /(?:^|[\\/])package\.json$/.test(f)
-        || (/\.ya?ml$/.test(f) && /[\\/]\.(?:github|gluecron|merjax)[\\/]workflows[\\/]/.test(f))
+        || (/\.ya?ml$/.test(f) && /[\\/]\.(?:github|gluecron|merjax)[\\/]workflows[\\/]/.test(f)) // retired-ok: compatibility .gluecron/workflows directory
         || (/\.(?:m?js|cjs|ts)$/.test(f) && !this._isTestPath(repoRelative(projectRoot, f))))
       .slice(0, 5000);
     for (const f of files) {
