@@ -133,6 +133,7 @@ describe('ci-security holdout 3 — secret-echo and add-mask', () => {
     assert.strictEqual(await run('echo "${{ secrets.TOKEN }}"'), 1);
     // a quote that runs on to the next line can print the value after the mask
     assert.strictEqual(await run('echo "::add-mask::$API_TOKEN', '$API_TOKEN"'), 1);
-    assert.strictEqual(await run('echo "::add-mask::$API_TOKEN" | tee x', 'echo -e "::add-mask::$API_TOKEN\\n$API_TOKEN"'), 1);
+    assert.strictEqual(await run('echo "::add-mask::$API_TOKEN" | tee x'), 1);
+    assert.strictEqual(await run('echo -e "::add-mask::$API_TOKEN\\n$API_TOKEN"'), 1);
   });
 });
