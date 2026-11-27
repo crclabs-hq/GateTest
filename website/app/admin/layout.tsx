@@ -19,7 +19,8 @@
  */
 
 import localFont from "next/font/local";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
+import { redirect } from "next/navigation";
 import { getAdminLoginFromCookiesAsync } from "@/app/lib/admin-session";
 import { AdminShell } from "./AdminShell";
 import { MarkSprite } from "./_ui/Mark";
@@ -68,6 +69,21 @@ const SCOPE_CLASS = `gt-admin-scope ${schibsted.variable} ${geistMono.variable} 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   const cookieStore = await cookies();
   const adminLogin = await getAdminLoginFromCookiesAsync(cookieStore);
+  const reqHeaders = await headers();
+  const pathname = reqHeaders.get("x-pathname") || "";
+  // Server-side gate for /admin/* subpages: never stream admin client bundles
+  // or internal headings to unauthenticated visitors. /admin and /admin/legacy
+  // host the login form; /admin/overview and /admin/system enforce their own
+  // GATETEST_CONSOLE flag (404 when off, redirect when on) in ConsoleRoot.
+  const isPublicAdminEntry =
+    pathname === "" ||
+    pathname === "/admin" ||
+    pathname === "/admin/legacy" ||
+    pathname === "/admin/overview" ||
+    pathname === "/admin/system";
+  if (!adminLogin && !isPublicAdminEntry) {
+    redirect("/admin");
+  }
   // off-by-default: 2026-11-19 Mission Control is Stage 0 (class c); same switch as consoleEnabled() in (console)/_ui/flag.ts
   const consoleOwnsRoutes = process.env.GATETEST_CONSOLE === "1";
 

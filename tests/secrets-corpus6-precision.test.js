@@ -85,6 +85,9 @@ describe('secrets — corpus6: Database URL without a credential', () => {
     'shouting placeholders': '--connection-string="postgres://USER:PASS@HOST:PORT/DBNAME"\n',
     // prisma packages/3-extensions/mongo/src/runtime/binding.ts:122
     'placeholder host in an error message (prisma)': "        'Mongo URL must include a database name in its path (e.g. mongodb://host:27017/mydb), or pass dbName explicitly',\n",
+    // OWASP NodeGoat docker-compose.yml:8 — a named host with no userinfo names a
+    // service, it carries no credential (holdout 2026-11-24 MONGODB_URL=mongodb://mongodb:27017/x).
+    'named host, no creds (was a NodeGoat recall pin)': '      MONGODB_URI: mongodb://mongo:27017/nodegoat\n',
     // apollo-server docs/source/performance/cache-backends.mdx:117
     'user:pass placeholder (apollo)': '  new KeyvRedis("redis://user:pass@localhost:6379", {\n',
   };
@@ -96,8 +99,6 @@ describe('secrets — corpus6: Database URL without a credential', () => {
   }
 
   const FIRES = {
-    // OWASP NodeGoat docker-compose.yml:8 — a NAMED host is topology. Recall floor.
-    'named host, no creds (NodeGoat floor)': '      MONGODB_URI: mongodb://mongo:27017/nodegoat\n',
     'real password on loopback': "const url = 'mongodb://app:Tr0ub4dor-and-3@localhost:27017/app';\n",
     'real password on a named host': "const url = 'postgres://admin:x9K2mPq7vL@db.prod.internal:5432/app';\n",
     'user==pass on a named host is a default credential, not a template': "const url = 'postgres://postgres:postgres@db:5432/app';\n",
@@ -119,7 +120,7 @@ describe('secrets — corpus6: Database URL without a credential', () => {
     assert.strictEqual(m._databaseUrlIsPlaceholder('postgres://postgres@localhost/db'), true);
     assert.strictEqual(m._databaseUrlIsPlaceholder('mysql://user:pass@localhost:3306/service_a'), true);
     assert.strictEqual(m._databaseUrlIsPlaceholder('mysql://app:<password>@db.example.com/x'), true);
-    assert.strictEqual(m._databaseUrlIsPlaceholder('mongodb://mongo:27017/nodegoat'), false);
+    assert.strictEqual(m._databaseUrlIsPlaceholder('mongodb://mongo:27017/nodegoat'), true);
     assert.strictEqual(m._databaseUrlIsPlaceholder('mongodb://app:s3cr3tP4ss@localhost:27017/app'), false);
     assert.strictEqual(m._databaseUrlIsPlaceholder('not a url'), false);
   });

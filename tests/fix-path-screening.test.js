@@ -23,6 +23,8 @@ const https = require('node:https');
 const path = require('node:path');
 const Module = require('node:module');
 const { EventEmitter } = require('node:events');
+const { assertGrowsLinearly } = require('./helpers/growth-guard');
+const { measureGrowth } = require('./helpers/bounded-work');
 
 const { installTsRequire } = require('./helpers/route-harness');
 
@@ -276,6 +278,13 @@ describe('guidance route', () => {
       }
       if (/server-spend-guard$/.test(request)) return { checkServerSpend: async () => ({ allowed: true }), recordServerSpend: async () => ({ recorded: true }) };
       if (/db-rate-limit$/.test(request)) return { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) };
+      if (/admin-auth-origin$/.test(request)) return { isAdminRequestSameOriginAsync: async () => true };
+      if (/customer-session$/.test(request)) return { CUSTOMER_COOKIE_NAME: 'gatetest_customer' };
+      if (/verified-account$/.test(request)) return { accountFromToken: () => ({ state: 'signed_out' }) };
+      if (/password-auth-http$/.test(request)) return { csrfOk: () => true };
+      if (/\/db$/.test(request)) return { getDb: () => null };
+      if (/mcp-fix-entitlement$/.test(request)) return { verifyMcpFixEntitlement: async () => ({ state: 'none' }) };
+      if (/mcp-subscription-store$/.test(request)) return { findByApiKey: async () => null };
       return realLoad2.call(this, request, ...rest);
     };
     const file = path.join(ROOT, 'website/app/api/scan/guidance/route.ts');
@@ -571,41 +580,48 @@ describe('realistic fixes are not refused (the reviewer\'s 23 false-refusal case
 // ── cost on customer-controlled input ───────────────────────────────────────
 const CF = require('../website/app/lib/credential-formats.js');
 
+// Growth at 8x the input plus a hang guard, never a millisecond ceiling (tests/helpers/growth-guard.js): a fixed bound measures the runner.
+// targetMs 5 ends the size climb early across the many shapes and maxEscalation 4 bounds it (8 KB..64 KB climbs at most to 32 KB..256 KB).
+const GROW = { sizes: [8 * 1024, 64 * 1024], targetMs: 5, maxEscalation: 4, runs: 2, minRounds: 1, maxRounds: 3 };
+const grows = (label, makeWork) => assertGrowsLinearly(assert, label, makeWork, GROW);
+
 describe('every format is linear on 400 KB adversarial input', () => {
-  const SIZE = 400 * 1024;
+  const adversarial = (SIZE) => {
   const fill = (unit) => unit.repeat(Math.ceil(SIZE / unit.length)).slice(0, SIZE);
   const prefixes = ['sk-', 'sk-ant-', 'sk_live_', 'rk_test_', 'whsec_', 'ghp_', 'gho_', 'ghu_', 'github_pat_', 'npm_', 'AKIA', 'ASIA', 'AIza', 'xoxb-', 'SG.', 'eyJ', 'secret_access_key', 'Authorization: Basic ', '://', '-----BEGIN RSA '];
-  const adversarial = {
+  return {
     dashes: fill('a-'), dots: fill('a.'), as: fill('a'), spaces: fill(' '), newlines: fill('\n'), colons: fill('a:'), at: fill('a@'),
     slashes: fill('://'), userinfo: fill('x://a:bbb'), userinfo2: fill('x://a:bbb@'), jwt: fill('eyJaaaaaaaa.eyJbbbbbbbb.'), jwt2: fill('eyJaaaaaaaa.'),
     sg: fill('SG.aaaaaaaaaaaaaaaa.'), begin_ws: `${['-----BEGIN RSA ', 'PRIVATE KEY-----'].join('')}${' \n'.repeat(SIZE / 2)}`, begin_rep: fill(['-----BEGIN RSA ', 'PRIVATE KEY-----'].join('') + 'aaaa'),
     ...Object.fromEntries(prefixes.flatMap((p, i) => [[`p${i}_rep`, fill(p)], [`p${i}_dash`, fill(`${p}a-`)]])),
   };
-  // Best of up to three runs, rerun only when the first is over budget (keeps the file fast; a real slowdown stays slow).
-  // CPU time of this process, not the wall clock: a busy runner stretches the wall clock of a linear pattern, never its CPU time.
-  const time = (fn, input) => { let best = Infinity; for (let i = 0; i < 3 && best > 40; i += 1) { const c = process.cpuUsage(); fn(input); const d = process.cpuUsage(c); best = Math.min(best, (d.user + d.system) / 1e3); } return best; };
+  };
+  const inputsAt = (n) => Object.values(adversarial(n));
 
-  it('each pattern, the engine ones included, finishes every adversarial input inside 50 ms', () => {
+  it('each pattern, the engine ones included, grows linearly across every adversarial input', async () => {
     const probes = CF.formatProbes();
     assert.ok(probes.length >= 20, 'the probe list covers the extra and the imported formats');
     const slow = [];
-    for (const probe of probes) for (const [name, input] of Object.entries(adversarial)) {
-      const ms = time(probe.run, input);
-      if (ms > 50) slow.push(`${probe.id} on ${name}: ${ms.toFixed(0)} ms`);
+    for (const probe of probes) {
+      const m = await grows(`${probe.id}`, (n) => { const inputs = inputsAt(n); return () => { for (const input of inputs) probe.run(input); }; });
+      if (!(m.ratio < m.limit)) slow.push(`${probe.id}: x${m.ratio.toFixed(1)}`);
     }
     assert.deepEqual(slow, []);
   });
 
-  it('control: the harness can see slowness (a quadratic pattern fails the same budget)', () => {
+  it('control: the harness can see slowness (a quadratic pattern fails the same growth check)', async () => {
     const quadratic = (t) => t.match(/\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/'"`]{1,64}:[^\s@/'"`]{3,}@[^\s'"`]+/gi);
-    assert.ok(time(quadratic, fill('a-').slice(0, 20000)) > 50);
+    const m = await measureGrowth((n) => { const input = 'a-'.repeat(n / 2); return () => quadratic(input); }, { sizes: [2000, 16000], targetMs: 20, maxEscalation: 1, runs: 2, minRounds: 1, maxRounds: 3 });
+    assert.ok(m.superlinear, `a quadratic pattern reads x${m.ratio.toFixed(1)}, limit x${m.limit.toFixed(1)}`);
   });
 
-  it('the whole screen on a 400 KB file stays under 250 ms for every adversarial shape', () => {
+  it('the whole screen grows linearly across every adversarial shape', async () => {
+    const names = Object.keys(adversarial(8));
     const slow = [];
-    for (const [name, input] of Object.entries(adversarial)) {
-      const ms = time((t) => S.screenGeneratedArtifact(t, `${t}x`, {}), input);
-      if (ms > 250) slow.push(`${name}: ${ms.toFixed(0)} ms`);
+    for (let i = 0; i < names.length; i += 14) {
+      const group = names.slice(i, i + 14);
+      const m = await grows(`screen ${group[0]}..${group[group.length - 1]}`, (n) => { const all = adversarial(n); const texts = group.map((name) => all[name]); return () => { for (const t of texts) S.screenGeneratedArtifact(t, `${t}x`, {}); }; });
+      if (!(m.ratio < m.limit)) slow.push(`${group[0]}..${group[group.length - 1]}: x${m.ratio.toFixed(1)}`);
     }
     assert.deepEqual(slow, []);
   });
@@ -706,18 +722,16 @@ describe('delimiter forgery variants cannot close the block', () => {
     const body = 'if (a < b && c > d) { return "&lt;b&gt;"; } // untrusted input is validated';
     assert.equal(guard.wrapUntrusted('x', body).split('\n').slice(1, -1).join('\n'), body);
   });
-  it('the forgery pattern is linear on 400 KB of "<" and of "< " runs', () => {
+  it('the forgery pattern grows linearly on runs of "<" and of "< "', async () => {
     for (const unit of ['<', '< ', '</', '&lt;', '<\u200b']) {
-      const text = unit.repeat(Math.ceil(400 * 1024 / unit.length));
-      const t = process.hrtime.bigint();
-      guard.neutraliseInnerDelimiters(text);
-      assert.ok(Number(process.hrtime.bigint() - t) / 1e6 < 250, `unit ${JSON.stringify(unit)}`);
+      const m = await grows(`unit ${JSON.stringify(unit)}`, (n) => { const text = unit.repeat(Math.ceil(n / unit.length)); return () => guard.neutraliseInnerDelimiters(text); });
+      assert.ok(m.ratio < m.limit, `unit ${JSON.stringify(unit)}: x${m.ratio.toFixed(1)} against a limit of x${m.limit.toFixed(1)}`);
     }
   });
 });
 
 // ── cost on customer text: CPU time, doubling ratio primary, deterministic sampling ──
-describe('cost on customer text: doubling ratio over the union of every character class used', () => {
+describe('cost on customer text: growth ratio over the union of every character class used', () => {
   const guard = require('../website/app/lib/prompt-injection-guard.js');
   const Z = '​';
   // Always tested: the characters that overlap classes or start/continue a delimiter. The rest of the union is
@@ -726,8 +740,6 @@ describe('cost on customer text: doubling ratio over the union of every characte
   const REST = ['\t', '\r', ' ', '　', '‌', '‍', '‎', '⁠', '＞', '／', 'l', 't', 'g', 'n', 'r', 's', 'e', 'd', '.', ':', '@', 'a', 'A', 'x', '=', '+', '"', 'X', '\ud800', '\udc00'];
   const SEED = process.env.GATETEST_COST_SEED ? Number(process.env.GATETEST_COST_SEED) : Math.floor(Date.now() / 86400000);
   const sampled = (() => { let x = SEED; return REST.filter(() => { x = (x * 1103515245 + 12345) & 0x7fffffff; return x % 3 === 0; }); })();
-  const SMALL = 200 * 1024;
-  const BIG = 400 * 1024;
   const fillTo = (unit, n) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
   const mix = (n, seed) => { const set = [...ALWAYS, ...REST]; let x = seed; const out = []; for (let i = 0; i < n; i += 1) { x = (x * 1103515245 + 12345) & 0x7fffffff; out.push(set[x % set.length]); } return out.join(''); };
   const shapes = {};
@@ -749,9 +761,6 @@ describe('cost on customer text: doubling ratio over the union of every characte
     'entity opener repeated': (n) => fillTo('&#x3c;', n),
     'mix1': (n) => mix(n, 1), 'mix2': (n) => mix(n, 2), 'mix3': (n) => mix(n, 3),
   });
-  const FLOOR_MS = 8; // below this CPU time a ratio is noise and is not evaluated
-  const cpuMs = (fn, input) => { const t = process.cpuUsage(); fn(input); const d = process.cpuUsage(t); return (d.user + d.system) / 1000; };
-  const best = (fn, input) => { let b = cpuMs(fn, input); for (let i = 1; i < 5 && b > FLOOR_MS; i += 1) b = Math.min(b, cpuMs(fn, input)); return b; };
   const surgical = (t) => SURG.buildSurgicalPrompt({ filePath: t, slice: 'x', startLine: 1, endLine: 1, issues: ['i'] });
   const functions = {
     wrapUntrusted: (t) => guard.wrapUntrusted('file-content', t),
@@ -762,26 +771,25 @@ describe('cost on customer text: doubling ratio over the union of every characte
     screenGeneratedArtifact: (t) => S.screenGeneratedArtifact(t.slice(0, 1000), t, {}),
   };
 
+  // Shapes run in groups of GROUP_SIZE per measurement: one measurement per shape is far past the runner's 60 s file limit.
+  const GROUP_SIZE = 12;
+  const entries = Object.entries(shapes);
+  const groups = Array.from({ length: Math.ceil(entries.length / GROUP_SIZE) }, (_, i) => entries.slice(i * GROUP_SIZE, (i + 1) * GROUP_SIZE));
   for (const [name, fn] of Object.entries(functions)) {
-    it(`${name}: under 250 CPU ms at 400 KB for every shape, and doubling the size less than triples the CPU time`, () => {
+    it(`${name}: 8x the size costs under 8^1.5 x the CPU time, for every shape, with a hang guard`, async () => {
       const bad = [];
-      for (const [key, make] of Object.entries(shapes)) {
-        const big = best(fn, make(BIG));
-        if (big > 250) { bad.push(`${key}: ${big.toFixed(0)} cpu ms`); continue; }
-        if (big > FLOOR_MS) {
-          const ratio = big / Math.max(best(fn, make(SMALL)), 1);
-          if (ratio >= 3) bad.push(`${key}: ratio ${ratio.toFixed(1)} (${big.toFixed(0)} cpu ms)`);
-        }
+      for (let i = 0; i < groups.length; i += 1) {
+        const m = await grows(`${name} shapes group ${i + 1}/${groups.length} (seed ${SEED})`, (n) => { const inputs = groups[i].map(([, make]) => make(n)); return () => { for (const input of inputs) fn(input); }; });
+        if (!(m.ratio < m.limit)) bad.push(`group ${i + 1}: x${m.ratio.toFixed(1)}`);
       }
       assert.deepEqual(bad, [], `seed ${SEED}`);
     });
   }
 
-  it('control: the quadratic reproducer from the review fails the same harness', () => {
-    const quadratic = (t) => t.replace(/<\s*\/\s*[​-‏﻿]*x/g, '');
-    const slow = best(quadratic, '</' + '﻿'.repeat(12000));
-    const fast = best(quadratic, '</' + '﻿'.repeat(6000));
-    assert.ok(slow > FLOOR_MS && slow / Math.max(fast, 1) >= 3, `slow ${slow} fast ${fast}`);
+  it('control: the quadratic reproducer from the review fails the same harness', async () => {
+    const quadratic = (t) => t.replace(/<\s*\/\s*[\u200b-\u200f\ufeff]*x/g, '');
+    const m = await measureGrowth((n) => { const input = '</' + '\ufeff'.repeat(n); return () => quadratic(input); }, { sizes: [1500, 12000], targetMs: 20, maxEscalation: 2, runs: 2, minRounds: 1, maxRounds: 3 });
+    assert.ok(m.superlinear, `ratio x${m.ratio.toFixed(1)}, limit x${m.limit.toFixed(1)}`);
   });
 });
 

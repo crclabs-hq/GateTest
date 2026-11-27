@@ -93,6 +93,10 @@ const BUDGET_SKIP_REASON = 'scan time budget exceeded';
  * numbers falls back to its own PARTIAL / NOT_CHECKED verdict.
  */
 function cutFromNumbers(summary) {
+  const i = summary && summary.interrupted;
+  if (i && ((i.running || []).length + (i.notStarted || []).length) > 0) {
+    return (summary.modules && summary.modules.total) > 0 ? 'PARTIAL' : 'NOT_CHECKED';
+  }
   const b = (summary && summary.budget) || {};
   const deferred = typeof b.deferredCount === 'number' ? b.deferredCount : ((summary && summary.budgetDeferredCount) || 0);
   if (deferred > 0) {
@@ -149,6 +153,31 @@ function gradeWithheldReason(summary) {
   return summary.gateStatus === 'REPORT_ONLY' || summary.enforcing === false ? 'REPORT_ONLY' : null;
 }
 
+/** `3 interrupted, 12 never started` for a killed run, from `summary.interrupted` alone. */
+function interruptedCounts(i) {
+  const running = (i.running || []).length;
+  const notStarted = (i.notStarted || []).length;
+  return { running, notStarted, text: `${running} interrupted while running, ${notStarted} never started` };
+}
+
+/** The verdict sentence for a run a signal cut short (never a pass). */
+function interruptedSentence(summary, status) {
+  const i = summary.interrupted;
+  const c = interruptedCounts(i);
+  const ran = (summary.modules && summary.modules.total) || 0;
+  if (status === 'NOT_CHECKED') {
+    return `${GATE_SHAPES.NOT_CHECKED} Not checked: interrupted by ${i.signal} before any module finished (${c.text}) — nothing was inspected, this is not a pass.`;
+  }
+  const blocked = summary.gateStatus === 'BLOCKED';
+  return `${GATE_SHAPES.PARTIAL} Partial: interrupted by ${i.signal} after ${plural(ran, 'module')} ran${blocked ? ', and a finding in them blocks' : ' and none blocked'}; ${c.text} — this is not a pass.`;
+}
+
+/** The ` — interrupted by SIGTERM: ...` tail for one-line summaries, or ''. */
+function interruptedTail(summary) {
+  const i = summary && summary.interrupted;
+  return i ? ` — interrupted by ${i.signal}: ${interruptedCounts(i).text}` : '';
+}
+
 /**
  * One sentence for a budget-limited verdict, or null for any other verdict.
  * Reads only the summary the runner built (`budget`, `modules.total`), so
@@ -162,6 +191,7 @@ function budgetVerdictSentence(summary) {
   if (!summary) return null;
   const status = cutStatusOf(summary);
   if (!status) return null;
+  if (summary.interrupted) return interruptedSentence(summary, status);
   const b = summary.budget || {};
   const deferred = typeof b.deferredCount === 'number' ? b.deferredCount : (summary.budgetDeferredCount || 0);
   const ran = typeof b.ran === 'number' ? b.ran : ((summary.modules && summary.modules.total) || 0);
@@ -199,7 +229,7 @@ function modulesLine(summary) {
   const cut = b && b.deferredCount > 0
     ? ` — ${b.deferredCount} of ${b.intended} never started (budget ${b.seconds}s)`
     : '';
-  return `Modules:  ${m.passed}/${m.total} passed${cut}`;
+  return `Modules:  ${m.passed}/${m.total} passed${cut}${interruptedTail(summary)}`;
 }
 
 /**
@@ -290,5 +320,5 @@ module.exports = {
   licenseNotCheckedEntries,
   licensedNotRunSentence,
   resolveGateStatus, cutStatusOf, presentedGateStatus, gradeWithheldReason, BUDGET_SKIP_REASON,
-  budgetVerdictSentence, budgetBannerLines, modulesLine, emptyScanVerdictLine, GATE_LABELS, GATE_SHAPES,
+  budgetVerdictSentence, budgetBannerLines, modulesLine, interruptedTail, emptyScanVerdictLine, GATE_LABELS, GATE_SHAPES,
 };

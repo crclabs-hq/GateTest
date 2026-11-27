@@ -6,6 +6,7 @@ import Section from "../../components/site/Section";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { moduleLabel } from "@/app/lib/module-label";
 
 const DESCRIPTION = `Next.js-aware checks from GateTest's ${TOTAL_MODULES}-module engine: App Router conventions, import cycles, TypeScript strict mode, performance budgets, security headers, NEXT_PUBLIC_* exposure, accessibility. AI-powered fixes at the Scan + Fix tier and above.`;
 
@@ -50,7 +51,7 @@ const nextjsModules = [
   {
     name: "webHeaders",
     label: "Security Headers",
-    description: "Reads next.config.js headers() export and vercel.json. Flags CSP unsafe-eval/unsafe-inline, wildcard CORS with credentials, HSTS max-age below 180 days, missing X-Content-Type-Options.",
+    description: "Reads next.config.js headers() export and your hosting platform's JSON config. Flags CSP unsafe-eval/unsafe-inline, wildcard CORS with credentials, HSTS max-age below 180 days, missing X-Content-Type-Options.",
     tag: "Security",
   },
   {
@@ -104,30 +105,30 @@ const faqItems = [
   },
   {
     q: "Does GateTest check my next.config.js for security issues?",
-    a: "Yes. The webHeaders module reads next.config.js (including the headers() async function), vercel.json, and _headers files. It flags: CSP with unsafe-eval (blocks arbitrary JS execution) or unsafe-inline (XSS risk), wildcard Access-Control-Allow-Origin combined with credentials: true (CORS credential leakage), HSTS max-age below 180 days (HSTS preload ineligible), and missing X-Content-Type-Options (MIME-sniffing attacks).",
+    a: "Yes. The Web Headers module reads next.config.js (including the headers() async function), your hosting platform's JSON config, and _headers files. It flags: CSP with unsafe-eval (blocks arbitrary JS execution) or unsafe-inline (XSS risk), wildcard Access-Control-Allow-Origin combined with credentials: true (CORS credential leakage), HSTS max-age below 180 days (HSTS preload ineligible), and missing X-Content-Type-Options (MIME-sniffing attacks).",
   },
   {
     q: "Can GateTest detect environment variable issues in Next.js apps?",
-    a: "Yes. The envVars module cross-references your .env.example, vercel.json env declarations, and actual process.env.* reads in source code. For Next.js specifically, it flags NEXT_PUBLIC_* variables — these are bundled into client JavaScript and visible to all users. If you accidentally declare NEXT_PUBLIC_STRIPE_SECRET_KEY, GateTest catches it before it ships.",
+    a: "Yes. The Env Vars module cross-references your .env.example, hosting-config env declarations, and actual process.env.* reads in source code. For Next.js specifically, it flags NEXT_PUBLIC_* variables — these are bundled into client JavaScript and visible to all users. If you accidentally declare NEXT_PUBLIC_STRIPE_SECRET_KEY, GateTest catches it before it ships.",
   },
   {
     q: "Does GateTest validate TypeScript strictness for Next.js projects?",
-    a: "Yes. The typescriptStrictness module walks your tsconfig.json (including JSONC with comments), tsconfig.app.json, tsconfig.node.json, and any tsconfig.*.json files. It catches: strict: false (error), noImplicitAny: false (error), @ts-nocheck annotations (error), and unreasoned @ts-ignore without an explanation comment (warning). Test tsconfig files are allowed to relax strictness — production configs are not.",
+    a: "Yes. The TypeScript Strictness module walks your tsconfig.json (including JSONC with comments), tsconfig.app.json, tsconfig.node.json, and any tsconfig.*.json files. It catches: strict: false (error), noImplicitAny: false (error), @ts-nocheck annotations (error), and unreasoned @ts-ignore without an explanation comment (warning). Test tsconfig files are allowed to relax strictness — production configs are not.",
   },
   {
     q: "Does GateTest scan Next.js Server Actions?",
-    a: "Server Actions are TypeScript/JavaScript source files — all GateTest source-code modules apply: security patterns, N+1 query detection, SSRF checks, error-swallow detection, and AI code review. The agentic module investigates the most suspicious patterns in your action handlers with full AI context.",
+    a: "Server Actions are TypeScript/JavaScript source files — all GateTest source-code modules apply: security patterns, N+1 query detection, SSRF checks, error-swallow detection, and AI code review. The Agentic module investigates the most suspicious patterns in your action handlers with full AI context.",
   },
   {
-    q: "How does GateTest handle Vercel deployment checks?",
-    a: "GateTest reads vercel.json for security header configuration, env var declarations, and cron job expressions. The cronExpression module validates vercel.json crons[].schedule fields — catching impossible cron expressions like '0 0 31 2 *' (Feb 31 — never fires) before they reach production.",
+    q: "How does GateTest handle deployment checks?",
+    a: "GateTest reads your hosting platform's JSON config for security header configuration, env var declarations, and cron job expressions. The Cron Expression module validates crons[].schedule fields in that config — catching impossible cron expressions like '0 0 31 2 *' (Feb 31 — never fires) before they reach production.",
   },
 ];
 
 const realBugs = [
   {
     bug: "NEXT_PUBLIC_API_SECRET exposed in client bundle", // prompt-safety-ok — demo description
-    module: "envVars + promptSafety",
+    module: "Env Vars + Prompt Safety",
     severity: "error",
     detail: "Any NEXT_PUBLIC_* variable is bundled into JavaScript sent to every user's browser. GateTest flags this at the CI gate before it reaches production.",
   },
@@ -201,7 +202,7 @@ export default function NextJsPage() {
         }
         lede={
           <>
-            GateTest understands Next.js — App Router conventions, server actions, Vercel deployment config,
+            GateTest understands Next.js — App Router conventions, server actions, deployment config,
             next.config.js security headers, and NEXT_PUBLIC_* environment variable exposure. {TOTAL_MODULES} modules
             built for the way modern Next.js apps are actually structured.
           </>
@@ -225,7 +226,7 @@ export default function NextJsPage() {
             <div key={mod.name} className="card p-5">
               <div className="flex items-start justify-between gap-3 mb-2">
                 <div className="min-w-0">
-                  <code className="text-accent text-xs font-mono">{mod.name}</code>
+                  <code className="text-accent text-xs font-mono">{moduleLabel(mod.name)}</code>
                   <h3 className="text-foreground font-semibold text-sm mt-0.5">{mod.label}</h3>
                 </div>
                 <span className={`text-xs font-medium px-2 py-0.5 rounded-full border shrink-0 ${tagColors[mod.tag] ?? "text-muted bg-surface-solid border-border"}`}>
@@ -249,7 +250,7 @@ export default function NextJsPage() {
                 <div className="min-w-0">
                   <code className="text-foreground text-sm font-mono break-words">{item.bug}</code>
                   <div className="flex items-center gap-2 mt-1.5 mb-2">
-                    <code className="text-accent text-xs">{item.module}</code>
+                    <code className="text-accent text-xs">{moduleLabel(item.module)}</code>
                   </div>
                   <p className="text-foreground-secondary text-xs leading-relaxed">{item.detail}</p>
                 </div>

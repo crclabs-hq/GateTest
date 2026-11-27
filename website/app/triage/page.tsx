@@ -54,7 +54,7 @@ const CASCADE_RULES = [
   {
     n: 4,
     label: "Browser runtime + matching source family",
-    condition: "Browser errors line up with errorSwallow / nPlusOne / asyncIteration / raceCondition / resourceLeak findings in source",
+    condition: "Browser errors line up with Error Swallow / N+1 Queries / Async Iteration / Race Condition / Resource Leak findings in source",
     verdict: "SOURCE (high confidence)",
   },
   {

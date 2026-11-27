@@ -1,0 +1,262 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-11-27T05:08:32.499Z",
+  "durationMs": 2450,
+  "maxFilesCap": 10000,
+  "summary": {
+    "reposChecked": 8,
+    "reposTotal": 8,
+    "totalFilesScanned": 4544,
+    "totalCrashes": 0,
+    "artifactProofsPassed": 2,
+    "artifactProofsTotal": 2
+  },
+  "repos": [
+    {
+      "repo": "express",
+      "category": "clean-control",
+      "status": "checked",
+      "commitSha": "43fca52d28a422c8be48fd489cbd4f2d6152bab6",
+      "verdict": "PASSED",
+      "expectedVerdict": "PASSED",
+      "filesScanned": 147,
+      "totalFindings": 0,
+      "blockingCount": 0,
+      "advisoryCount": 0,
+      "notCheckedCount": 0,
+      "crashes": 0,
+      "durationMs": 164,
+      "findingsByRule": {},
+      "passed": true,
+      "failures": []
+    },
+    {
+      "repo": "fastify",
+      "category": "clean-control",
+      "status": "checked",
+      "commitSha": "a94dc370a08975eeb41597e4aa7f4202bcf8942c",
+      "verdict": "PASSED",
+      "expectedVerdict": "PASSED",
+      "filesScanned": 320,
+      "totalFindings": 0,
+      "blockingCount": 0,
+      "advisoryCount": 0,
+      "notCheckedCount": 33,
+      "crashes": 0,
+      "durationMs": 150,
+      "findingsByRule": {},
+      "passed": true,
+      "failures": []
+    },
+    {
+      "repo": "flask",
+      "category": "clean-control",
+      "status": "checked",
+      "commitSha": "49943b5a94413a530761350f04e896f76e8d620e",
+      "verdict": "PASSED",
+      "expectedVerdict": "PASSED",
+      "filesScanned": 89,
+      "totalFindings": 0,
+      "blockingCount": 0,
+      "advisoryCount": 0,
+      "notCheckedCount": 0,
+      "crashes": 0,
+      "durationMs": 28,
+      "findingsByRule": {},
+      "passed": true,
+      "failures": []
+    },
+    {
+      "repo": "classic-editor",
+      "category": "clean-control",
+      "status": "checked",
+      "commitSha": null,
+      "verdict": "PASSED",
+      "expectedVerdict": "PASSED",
+      "filesScanned": 4,
+      "totalFindings": 0,
+      "blockingCount": 0,
+      "advisoryCount": 0,
+      "notCheckedCount": 0,
+      "crashes": 0,
+      "durationMs": 7,
+      "findingsByRule": {},
+      "passed": true,
+      "failures": []
+    },
+    {
+      "repo": "nodegoat",
+      "category": "vulnerable-benchmark",
+      "status": "checked",
+      "commitSha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8",
+      "verdict": "BLOCKED",
+      "expectedVerdict": "BLOCKED",
+      "filesScanned": 46,
+      "totalFindings": 4,
+      "blockingCount": 4,
+      "advisoryCount": 0,
+      "notCheckedCount": 0,
+      "crashes": 0,
+      "durationMs": 9,
+      "findingsByRule": {
+        "taint:code-eval": 3,
+        "taint:open-redirect": 1
+      },
+      "passed": true,
+      "failures": []
+    },
+    {
+      "repo": "pygoat",
+      "category": "vulnerable-benchmark",
+      "status": "checked",
+      "commitSha": "2aa4cc14f251e4a780e94e200aed6b36a5b15c21",
+      "verdict": "BLOCKED",
+      "expectedVerdict": "BLOCKED",
+      "filesScanned": 124,
+      "totalFindings": 5,
+      "blockingCount": 5,
+      "advisoryCount": 0,
+      "notCheckedCount": 0,
+      "crashes": 0,
+      "durationMs": 22,
+      "findingsByRule": {
+        "python:unsafe-yaml": 1,
+        "python:taint-cmdi": 1,
+        "python:taint-eval-exec": 1,
+        "python:unsafe-pickle": 1,
+        "python:taint-sqli": 1
+      },
+      "passed": true,
+      "failures": []
+    },
+    {
+      "repo": "contact-form-7",
+      "category": "wordpress-megaplugin",
+      "status": "checked",
+      "commitSha": null,
+      "verdict": "BLOCKED",
+      "expectedVerdict": null,
+      "filesScanned": 96,
+      "totalFindings": 1,
+      "blockingCount": 1,
+      "advisoryCount": 0,
+      "notCheckedCount": 0,
+      "crashes": 0,
+      "durationMs": 36,
+      "findingsByRule": {
+        "wp-php:rest-open-permission-callback": 1
+      },
+      "recordedFindings": {
+        "wp-php:rest-open-permission-callback": {
+          "count": 1,
+          "locations": [
+            {
+              "file": "contact-form-7/includes/rest-api.php",
+              "line": 109
+            }
+          ]
+        }
+      },
+      "passed": true,
+      "failures": []
+    },
+    {
+      "repo": "woocommerce",
+      "category": "wordpress-megaplugin",
+      "status": "checked",
+      "commitSha": null,
+      "verdict": "BLOCKED",
+      "expectedVerdict": null,
+      "filesScanned": 3718,
+      "totalFindings": 3,
+      "blockingCount": 3,
+      "advisoryCount": 0,
+      "notCheckedCount": 3,
+      "crashes": 0,
+      "durationMs": 1580,
+      "findingsByRule": {
+        "wp-php:rest-open-permission-callback": 3
+      },
+      "recordedFindings": {
+        "wp-php:rest-open-permission-callback": {
+          "count": 3,
+          "locations": [
+            {
+              "file": "woocommerce/src/Admin/API/MobileAppQRLogin.php",
+              "line": 220
+            },
+            {
+              "file": "woocommerce/src/Admin/API/MobileAppQRLogin.php",
+              "line": 298
+            },
+            {
+              "file": "woocommerce/src/Internal/MCP/McpEndpointRemoval.php",
+              "line": 243
+            }
+          ]
+        }
+      },
+      "passed": true,
+      "failures": []
+    }
+  ],
+  "artifactProofs": [
+    {
+      "repo": "flask",
+      "expectedVerdict": "PASSED",
+      "actualVerdict": "PASSED",
+      "sarifValid": true,
+      "sarifResultCount": 0,
+      "aibomSummary": {
+        "aiPackages": 0,
+        "modelReferences": 0,
+        "mcpServers": 0,
+        "agentInstructions": 0,
+        "totalComponents": 0,
+        "notChecked": []
+      },
+      "cyclonedx": {
+        "status": "pass",
+        "tool": "cyclonedx",
+        "exitCode": 0,
+        "output": "Validating JSON BOM...\nBOM validated successfully."
+      },
+      "dsseOfflineVerify": {
+        "ok": true,
+        "verdict": "PASSED",
+        "keyId": "02a5329d61259068f30c9a7ff818dc14b8d16714f9029271262c963b45420857",
+        "reason": "DSSE v1 Ed25519 merge attestation verified (keyid=02a5329d61259068f30c9a7ff818dc14b8d16714f9029271262c963b45420857, verdict=PASSED)"
+      },
+      "passed": true
+    },
+    {
+      "repo": "pygoat",
+      "expectedVerdict": "BLOCKED",
+      "actualVerdict": "BLOCKED",
+      "sarifValid": true,
+      "sarifResultCount": 5,
+      "aibomSummary": {
+        "aiPackages": 0,
+        "modelReferences": 0,
+        "mcpServers": 0,
+        "agentInstructions": 0,
+        "totalComponents": 0,
+        "notChecked": []
+      },
+      "cyclonedx": {
+        "status": "pass",
+        "tool": "cyclonedx",
+        "exitCode": 0,
+        "output": "Validating JSON BOM...\nBOM validated successfully."
+      },
+      "dsseOfflineVerify": {
+        "ok": true,
+        "verdict": "BLOCKED",
+        "keyId": "f0de97e69c371aa0d4b747699297c331cc19d5fe5fd83c944013ce1d26c73487",
+        "reason": "DSSE v1 Ed25519 merge attestation verified (keyid=f0de97e69c371aa0d4b747699297c331cc19d5fe5fd83c944013ce1d26c73487, verdict=BLOCKED)"
+      },
+      "passed": true
+    }
+  ],
+  "passed": true
+}

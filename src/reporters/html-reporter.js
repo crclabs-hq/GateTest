@@ -115,16 +115,23 @@ class HtmlReporter {
       }
     }
 
+    const esc = (v) => String(v == null ? '' : v)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
     // Module summary
     const moduleRows = summary.results.map(r => {
       const icon = r.status === 'passed' ? '✓' : r.status === 'failed' ? '✗' : '—';
       const cls = r.status === 'passed' ? 'pass' : r.status === 'failed' ? 'fail' : 'skip';
       return `<tr class="${cls}">
         <td class="status-icon">${icon}</td>
-        <td>${r.module}</td>
-        <td>${r.passedChecks}/${r.totalChecks}</td>
-        <td>${r.failedChecks}</td>
-        <td>${r.duration}ms</td>
+        <td>${esc(r.module)}</td>
+        <td>${esc(r.passedChecks)}/${esc(r.totalChecks)}</td>
+        <td>${esc(r.failedChecks)}</td>
+        <td>${esc(r.duration)}ms</td>
       </tr>`;
     }).join('');
 
@@ -133,13 +140,13 @@ class HtmlReporter {
       .filter(([, cat]) => cat.items.length > 0)
       .map(([key, cat]) => {
         const items = cat.items.map((item, i) => {
-          const loc = item.file ? `<code>${item.file}${item.line ? ':' + item.line : ''}</code>` : '';
-          const fix = item.suggestion ? `<div class="fix">Fix: ${item.suggestion}</div>` : '';
-          return `<div class="issue" data-cat="${key}" data-idx="${i}">
+          const loc = item.file ? `<code>${esc(item.file)}${item.line ? ':' + esc(item.line) : ''}</code>` : '';
+          const fix = item.suggestion ? `<div class="fix">Fix: ${esc(item.suggestion)}</div>` : '';
+          return `<div class="issue" data-cat="${esc(key)}" data-idx="${i}">
             <label class="issue-row">
               <input type="checkbox" class="issue-check" />
               <div class="issue-text">
-                <div class="issue-name">${item.name}</div>
+                <div class="issue-name">${esc(item.name)}</div>
                 ${loc ? `<div class="issue-loc">${loc}</div>` : ''}
                 ${fix}
               </div>
@@ -148,9 +155,9 @@ class HtmlReporter {
         }).join('');
 
         return `<div class="category">
-          <div class="category-header" style="border-color:${cat.color}">
-            <span class="category-icon">${cat.icon}</span>
-            <span class="category-label">${cat.label}</span>
+          <div class="category-header" style="border-color:${esc(cat.color)}">
+            <span class="category-icon">${esc(cat.icon)}</span>
+            <span class="category-label">${esc(cat.label)}</span>
             <span class="category-count">${cat.items.length} issue${cat.items.length !== 1 ? 's' : ''}</span>
           </div>
           <div class="category-items">${items}</div>

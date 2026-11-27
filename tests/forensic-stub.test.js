@@ -265,6 +265,21 @@ describe('forensicStub - scope and marker', () => {
     const r = await run(tmp);
     const s = r.checks.find((c) => c.name === 'forensicStub:summary');
     assert.ok(/Not checked/.test(s.message));
+    assert.notStrictEqual(s.notApplicable, true);
+    assert.notStrictEqual(s.notChecked, true);
+  });
+  it('marks forensicStub:summary as notApplicable when zero applicable files exist', async () => {
+    write(tmp, 'README.md', '# Empty repo\n');
+    const r = await run(tmp);
+    const s = r.checks.find((c) => c.name === 'forensicStub:summary');
+    assert.strictEqual(s.notApplicable, true);
+  });
+  it('marks forensicStub:summary as notChecked + partial when outcome analysis could not read a file', async () => {
+    write(tmp, 'src/open.js', 'function stopUnit(u) {\n  run(["systemctl", "stop", u]);\n');
+    const r = await run(tmp);
+    const s = r.checks.find((c) => c.name === 'forensicStub:summary');
+    assert.strictEqual(s.notChecked, true);
+    assert.strictEqual(s.partial, true);
   });
 });
 

@@ -1,6 +1,6 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
-const path = require('path');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const { GateTestRunner } = require('../src/core/runner');
 const { GateTestConfig } = require('../src/core/config');
 const { hostedParallelOptions } = require('../website/app/lib/cli-engine-runner');
@@ -18,9 +18,13 @@ describe('hostedParallelOptions (opt-in, off by default)', () => {
   });
 });
 
+// An empty project root: the pool tests register their own modules, so the run's end-of-scan summary has no need to
+// walk the checkout (which, with untracked worktrees beside it, is tens of GB).
+const ROOT = makeTempDir('gt-hosted-par-');
+
 describe('runner bounded parallel pool', () => {
   const mk = (opts) => {
-    const runner = new GateTestRunner(new GateTestConfig(path.resolve(__dirname, '..')), { silent: true, ...opts });
+    const runner = new GateTestRunner(new GateTestConfig(ROOT), { silent: true, ...opts });
     return runner;
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -38,4 +38,29 @@ function findRepoRoot(scanPath, opts = {}) {
   }
 }
 
-module.exports = { findRepoRoot };
+const _ownRepoCache = new Map();
+
+/**
+ * True only when `scanPath` sits inside GateTest's own repository (package
+ * `@gatetest/cli` with `src/modules/fake-fix-detector.js`). Scopes self-scan
+ * pattern-file exclusions so customer repositories with `src/modules/` or
+ * `src/core/` (e.g. NestJS, Angular) are never silently skipped.
+ */
+function isOwnGateTestRepo(scanPath) {
+  const root = findRepoRoot(scanPath);
+  if (_ownRepoCache.has(root)) return _ownRepoCache.get(root);
+  let own = false;
+  try {
+    const pkgPath = path.join(root, 'package.json');
+    if (fs.existsSync(pkgPath) && fs.existsSync(path.join(root, 'src', 'modules', 'fake-fix-detector.js'))) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      own = Boolean(pkg && pkg.name === '@gatetest/cli');
+    }
+  } catch { // error-ok — unreadable package.json is not GateTest's own repo
+    own = false;
+  }
+  _ownRepoCache.set(root, own);
+  return own;
+}
+
+module.exports = { findRepoRoot, isOwnGateTestRepo };

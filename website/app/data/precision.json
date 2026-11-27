@@ -303,12 +303,12 @@
       "url": "https://github.com/OWASP/NodeGoat.git",
       "sha": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8",
       "why": "OWASP's deliberately vulnerable app — the recall floor",
-      "blocking": 42,
+      "blocking": 41,
       "liveAdvisories": 12,
       "environmentFindings": 0,
       "softLiveAdvisories": 0,
       "softEnvironmentFindings": 0,
-      "floor": 42,
+      "floor": 41,
       "ok": true,
       "folds": [
         {
@@ -1914,7 +1914,7 @@
       {
         "name": "NodeGoat",
         "blocking": 60,
-        "floor": 42,
+        "floor": 41,
         "held": true
       }
     ]

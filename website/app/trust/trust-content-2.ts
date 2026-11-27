@@ -83,9 +83,9 @@ export const SECTIONS_2: LegalSection[] = [
     heading: "Monitoring and logging",
     body: [
       { list: [
-        `**Error monitoring.** Application errors are reported to ${MON ? `${MON.name} (${MON.entity})` : "our error-monitoring provider"}. Reports include the request URL, request headers and client IP address. Request bodies, source code, prompts, API keys and cookies are scrubbed before sending.`,
-        "**Session replay.** The site records browser session replays for 10% of sessions and 100% of sessions in which an error occurs, so that we can reproduce faults. Replays are scrubbed by the same rules before they leave your browser.",
-        "**IP addresses.** Your IP address is used in memory on each server for rate limiting and appears in error reports as above. It is not written to a long-term store of its own.",
+        `**Error monitoring.** Application errors are reported to ${MON ? `${MON.name} (${MON.entity})` : "our error-monitoring provider"}. Reports include the request URL and error details; no IP address or cookie is attached. Request bodies, source code, prompts, API keys and cookies are scrubbed before sending.`,
+        "**Session replay.** The site does not record session replays. It stays off until a consent mechanism exists.",
+        "**IP addresses.** Your IP address is not attached to error reports. It is stored in PostgreSQL rate-limit windows (`rate_limit_windows`), abuse-prevention records (`feedback_events`, `finding_dismissals`), and operator sign-in audit logs (`admin_auth_attempts`, `admin_auth_audit`).",
         `**Audit log.** Security-relevant actions are hash-chained and retained for ${F.AUDIT_LOG_YEARS} years, as described under [Webhooks and integrity](#webhooks-and-integrity).`,
         `**Engine telemetry.** The CLI and engine send anonymous usage signals — module names and finding counts, never code, paths or finding text. Opt out with the environment variable \`${F.TELEMETRY_OPT_OUT_ENV}=1\` or with \`${F.TELEMETRY_OPT_OUT_CONFIG}\` in \`.gatetest.json\`.`,
       ] },
@@ -138,7 +138,7 @@ export const SECTIONS_2: LegalSection[] = [
       { p: "A security page that lists only strengths is marketing. These are the gaps we know about and have not yet closed:" },
       { list: [
         "**No execution isolation.** Customer code is never executed on our servers, but where a future feature required it there is no container or virtual-machine sandbox in place today. The refusal list above is the control.",
-        "**Rate limits are per server instance.** Limits are held in memory on each instance rather than in a shared store, so they apply per instance and reset on deploy.",
+        "**Rate-limit fail-open on select public routes.** API rate-limit windows are stored in PostgreSQL (`rate_limit_windows`); most public endpoints fail open if the database cannot be reached, while spend-bearing endpoints fail closed.",
         "**No self-serve deletion or export.** Deleting your account and findings, or exporting them, is done by e-mailing us; there is no button yet. We complete requests within 30 days.",
         "**Findings are retained until you ask.** Scan findings are kept until a deletion request; there is no automatic expiry. Source code is never retained regardless.",
         "**No third-party certification.** No SOC 2, ISO 27001 or independent penetration test, as stated above.",

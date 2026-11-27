@@ -64,7 +64,7 @@ export const PRODUCTS: ProductDef[] = [
     tier: "quick",
     name: "Quick Scan",
     h1: "Your repository, read in seconds.",
-    lede: `Point it at a repository and get a verdict: syntax errors, lint violations, exposed secrets and a code-quality baseline. ${HOSTED_QUICK_TIER_MODULES} focused checks, every finding with its file and line. Scan-only.`,
+    lede: `Point it at a repository and get a verdict: syntax errors, dependency risks, exposed secrets and a code-quality baseline. ${HOSTED_QUICK_TIER_MODULES} focused checks, every finding with its file and line. Scan-only.`,
     facts: [
       [String(HOSTED_QUICK_TIER_MODULES), "checks in the hosted Quick Scan"],
       ["File and line", "on every finding"],
@@ -72,11 +72,11 @@ export const PRODUCTS: ProductDef[] = [
     ],
     art: { src: "/images/home/scan-1600.webp", srcSet: "/images/home/scan-900.webp 900w, /images/home/scan-1600.webp 1600w", w: 1600, h: 895 },
     metaTitle: "Quick Scan: a fast read on any repository | GateTest",
-    metaDescription: `A ${HOSTED_QUICK_TIER_MODULES}-check scan of a repository for syntax errors, lint violations, exposed secrets and code quality. Every finding names its file and line. Scan-only, no changes to your code.`,
+    metaDescription: `A ${HOSTED_QUICK_TIER_MODULES}-check scan of a repository for syntax errors, dependency risks, exposed secrets and code quality. Every finding names its file and line. Scan-only, no changes to your code.`,
     includedHeading: "What the scan checks",
     included: [
       { h: "Syntax errors", p: "Files that do not parse, found before a build does it for you." },
-      { h: "Lint violations", p: "Rule breaks reported with the line that caused them." },
+      { h: "Dependency and supply-chain risks", p: "Known vulnerabilities, unpinned versions and missing lockfiles in your manifests." },
       { h: "Exposed secrets and API keys", p: "Credentials committed to the repository, by pattern and by file." },
       { h: "Code-quality baseline", p: "A first reading of how maintainable the code is." },
       { h: "Machine-readable output", p: "JSON, SARIF and JUnit through the CLI and the GitHub Action." },
@@ -95,7 +95,7 @@ export const PRODUCTS: ProductDef[] = [
     ],
     notIncluded: [
       { h: "Auto-fix", p: "Quick Scan reports; it does not change your code. Fixes start at Scan + Fix." },
-      { h: "Deep security and supply-chain checks", p: "Injection, authentication, dependency and CI-hardening modules run in Full Scan." },
+      { h: "Deep security and auth checks", p: "Injection, authentication, deep security and CI-hardening modules run in Full Scan." },
       { h: "Live-site checks", p: "Those need a deployed site. Use the website scanner for a live URL." },
       MUTATION_CHAOS,
     ],

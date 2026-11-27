@@ -107,7 +107,18 @@ function shapeProblems(text) {
   const cfg = String((byName['Configure the nightly budget'] || {}).run || '');
   if (!/timeBudgetMs/.test(cfg)) problems.push('timeBudgetMs is not written (the module stops at 120 s without it)');
   if (!/maxMutants/.test(cfg)) problems.push('maxMutants is not written');
-  if (/baselineTimeoutMs/.test(code(text))) problems.push('baselineTimeoutMs is written but nothing reads it');
+  // The old rule here said "baselineTimeoutMs is written but nothing reads
+  // it". src/modules/mutation.js reads it (and mutantTimeoutCapMs), and the
+  // suite outgrew their 600 s defaults (run 30, 2026-11-24: "the suite did
+  // not finish within 600s"), so writing them is the fix, not a dead claim.
+  // What stays forbidden is a value that does nothing: one at or under the
+  // 600 s default the module already applies.
+  for (const key of ['baselineTimeoutMs', 'mutantTimeoutCapMs']) {
+    const m = new RegExp(`${key}:\\s*([^,\\n]+)`).exec(code(text));
+    if (m && !(/^\d+$/.test(m[1].trim()) && Number(m[1]) > 600000)) {
+      problems.push(`${key} is written as ${m[1].trim()}, which does not raise the module's 600 s default`);
+    }
+  }
   const restore = String((byName['Restore tracked files (shared checkout)'] || {}).run || '');
   if (!/cp "\$D\/gatetest\.json\.orig" \.gatetest\.json/.test(restore)) problems.push('the tracked .gatetest.json is not put back');
 
@@ -132,7 +143,8 @@ describe('mutation nightly workflow shape', () => {
   const breaks = [
     ['no timeBudgetMs', (t) => t.replace('timeBudgetMs: Number(process.env.BUDGET) * 60000,', ''), /timeBudgetMs is not written/],
     ['no heavy-module timeout', (t) => t.replace('export GATETEST_HEAVY_MODULE_TIMEOUT_MS=', 'export NOPE='), /heavy-module timeout/],
-    ['dead baselineTimeoutMs', (t) => t.replace('maxMutants: Number(process.env.MAX),', 'maxMutants: Number(process.env.MAX), baselineTimeoutMs: 900000,'), /baselineTimeoutMs/],
+    ['baselineTimeoutMs that raises nothing', (t) => t.replace('maxMutants: Number(process.env.MAX),', 'maxMutants: Number(process.env.MAX), baselineTimeoutMs: 600000,'), /baselineTimeoutMs is written as 600000/],
+    ['mutantTimeoutCapMs that raises nothing', (t) => t.replace('maxMutants: Number(process.env.MAX),', 'maxMutants: Number(process.env.MAX), mutantTimeoutCapMs: 1000,'), /mutantTimeoutCapMs is written as 1000/],
     ['text output, not json', (t) => t.replace('--module mutation --format json', '--module mutation'), /--format json/],
     ['no timeout around the run', (t) => t.replace('timeout -k 60 "$CAP" node bin', 'node bin'), /not wrapped in a timeout/],
     ['on the hour', (t) => t.replace("'2 6 * * *'", "'0 6 * * *'"), /1-3 minutes off the hour/],
@@ -151,6 +163,14 @@ describe('mutation nightly workflow shape', () => {
       assert.ok(shapeProblems(broken).some((p) => expected.test(p)), `no problem matched ${expected} for "${label}"`);
     });
   }
+});
+
+describe('the timeouts the workflow writes are read by the module', () => {
+  it('src/modules/mutation.js reads baselineTimeoutMs and mutantTimeoutCapMs from its config', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'src/modules/mutation.js'), 'utf8');
+    assert.match(src, /mutationConfig\.baselineTimeoutMs\)\s*\|\|\s*BASELINE_TIMEOUT_MS/);
+    assert.match(src, /mutationConfig\.mutantTimeoutCapMs\)\s*\|\|\s*MUTANT_TIMEOUT_CAP_MS/);
+  });
 });
 
 describe('the files that name the nightly agree', () => {

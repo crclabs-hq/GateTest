@@ -38,7 +38,7 @@ Turn on `gatetest.autoScanOnSave` and every save runs a quick scan of that file.
 
 ## How it runs
 
-The engine is the open-source `@gatetest/cli` library, bundled with the extension and loaded in a worker thread inside the extension host. Nothing is spawned, nothing needs to be on your PATH, and a long scan never freezes the editor. Cancel is instant.
+The engine is the `@gatetest/cli` library, bundled with the extension and loaded in a worker thread inside the extension host. Nothing is spawned, nothing needs to be on your PATH, and a long scan never freezes the editor. Cancel is instant.
 
 The engine is resolved in this order, so a project can pin its own version:
 
