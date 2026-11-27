@@ -26,6 +26,8 @@ const { auditIdeExtensionDir } = require('../src/core/ide-extension-audit');
 const { TEMPLATE_CATALOG, readSovereignTemplate } = require('../src/core/sovereign-ci-templates');
 const { analyzePhpWordPress } = require('../src/core/ast-php');
 const { WALK_EXCLUDES } = require('../src/core/walk-excludes');
+const { runSovereignGate } = require('../src/core/sovereign-gate');
+const { calibrateSovereignProvers } = require('../src/core/sovereign-calibration');
 
 const SKIP_DIRS = new Set(WALK_EXCLUDES);
 const MAX_PHP_BYTES = 1024 * 1024;
@@ -35,6 +37,8 @@ const USAGE = [
   'GateTest Sovereign Enterprise CLI (offline, zero-egress)',
   '',
   'Usage:',
+  '  gatetest-sovereign gate --dir <path> [--invariants <pack.js>] [--aibom-out <file>] [--sarif-out <file>] [--attest-out <file>] [--key <priv.pem>] [--repo <name>] [--commit <sha>] [--branch <name>] [--strict-ledger-only]',
+  '  gatetest-sovereign calibrate [--real-corpus <dir>] [--out <file>]',
   '  gatetest-sovereign aibom [--dir <path>] [--out <file>]',
   '  gatetest-sovereign audit-ide --dir <extensions-dir>',
   '  gatetest-sovereign audit-php --dir <dir-or-file>',
@@ -54,6 +58,7 @@ function parseFlags(argv) {
     const arg = argv[i];
     if (arg === '--dry-run') { flags.dryRun = true; continue; }
     if (arg === '--revoke-previous') { flags['revoke-previous'] = true; continue; }
+    if (arg === '--strict-ledger-only') { flags['strict-ledger-only'] = true; continue; }
     if (arg === '--help' || arg === '-h') { flags.help = true; continue; }
     if (arg.startsWith('--')) {
       const eq = arg.indexOf('=');
@@ -364,6 +369,56 @@ function cmdStatus() {
   return policy.ok ? 0 : 1;
 }
 
+function strFlag(flags, key) {
+  return typeof flags[key] === 'string' && flags[key].trim() ? flags[key].trim() : undefined;
+}
+
+function cmdGate(flags) {
+  const dir = strFlag(flags, 'dir');
+  if (!dir) {
+    process.stderr.write('Error: gate requires --dir <path>\n');
+    return 2;
+  }
+  let keyPem;
+  const keyFile = strFlag(flags, 'key');
+  if (keyFile) {
+    try {
+      keyPem = fs.readFileSync(path.resolve(keyFile), 'utf8');
+    } catch (err) {
+      writeJson({ ok: false, verdict: 'NOT_CHECKED', error: `Failed to read --key "${keyFile}": ${err.message}` });
+      return 2;
+    }
+  }
+  const report = runSovereignGate({
+    dir,
+    invariantsPath: strFlag(flags, 'invariants'),
+    allowVerifiedProvers: flags['strict-ledger-only'] !== true,
+    keyPem,
+    repo: strFlag(flags, 'repo'),
+    commitSha: strFlag(flags, 'commit'),
+    branch: strFlag(flags, 'branch'),
+    aibomOut: strFlag(flags, 'aibom-out'),
+    sarifOut: strFlag(flags, 'sarif-out'),
+    attestOut: strFlag(flags, 'attest-out'),
+  });
+  writeJson({
+    ok: report.verdict === 'PASSED',
+    ...report,
+    attestation: report.attestation ? { signed: true, keyid: report.attestation.signatures[0].keyid } : null,
+  });
+  return report.exitCode;
+}
+
+function cmdCalibrate(flags) {
+  const report = calibrateSovereignProvers({ realCorpusDir: strFlag(flags, 'real-corpus') });
+  const outFile = strFlag(flags, 'out');
+  const allMet = report.totalRulesCalibrated > 0 && report.provenReadyCount === report.totalRulesCalibrated;
+  const output = { ok: allMet, ...report };
+  if (outFile) output.out = writeFileAtomic(outFile, `${JSON.stringify(report, null, 2)}\n`, 0o644);
+  writeJson(output);
+  return allMet ? 0 : 1;
+}
+
 function runSovereignCli(argv) {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') {
@@ -376,6 +431,8 @@ function runSovereignCli(argv) {
     return 0;
   }
   switch (cmd) {
+    case 'gate': return cmdGate(flags);
+    case 'calibrate': return cmdCalibrate(flags);
     case 'aibom': return cmdAibom(flags);
     case 'audit-ide': return cmdAuditIde(flags);
     case 'audit-php': return cmdAuditPhp(flags);
