@@ -71,16 +71,25 @@ name: CI — merge gate
 # `mergeContract`. (It replaces the process-level contract of GitHub PR
 # #994, under which merges executed on GitHub.)
 
-# Proven-tree reuse (Gluecron src/lib/proven-tree.ts `workflowIsPure`):
-# this gate reads nothing that differs between two commits with the same
-# tree, so a green result on an identical tree answers a later run in
-# seconds instead of re-running ~12 minutes. Above all, the push-to-main run
-# after a fast-forward merge reuses the PR run's green (one gate per merge,
-# not two; GT-0.3). The vouch is needed only because of the branch filter
-# below. Keep the job free of commit identity (`rev-parse HEAD`,
-# GITHUB_SHA/REF/RUN_ID, github.sha/ref/event), `secrets.`, `inputs`, and
-# network calls, or Gluecron silently stops reusing it.
+# Proven-tree reuse + speculative CI (Merjax src/lib/proven-tree.ts
+# `workflowIsPure`, src/lib/speculative-ci.ts): this gate reads nothing that
+# differs between two commits with the same tree, so a green result on an
+# identical tree answers a later run in seconds instead of re-running ~12
+# minutes. `speculative: true` starts the pull_request preview run on branch
+# push before the PR is even opened, and the PR adopts that run on open.
+# Above all, the push-to-main run after a fast-forward merge reuses the PR
+# run's green (one gate per merge, not two; GT-0.3). The vouch is needed only
+# because of the branch filter below. Keep the job free of commit identity
+# (`rev-parse HEAD`, GITHUB_SHA/REF/RUN_ID, github.sha/ref/event), `secrets.`,
+# `inputs`, and network calls, or Merjax silently stops reusing it.
+#
+# No top-level `concurrency:` group by design: Merjax natively auto-supersedes
+# stale queued PR runs (`supersede-stale-queued-runs.ts` /
+# `cancel-superseded-runs.ts`), whereas declaring a `concurrency:` group
+# silently disables merge-train Parallel Prefix Speculation (`planSpeculation`)
+# and Stacked Batches (`planStack`).
 reuse-results: true
+speculative: true
 
 on:
   push:
@@ -88,13 +97,6 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch: {}
-
-# One live run per workflow+ref: a new queued run retires older QUEUED runs
-# for the same ref. A run that has already started is not cancelled —
-# Gluecron's runner reads no cancel-in-progress key, so declaring one would
-# imply GitHub semantics it does not get (workflow-concurrency.ts).
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
   gate:
@@ -160,10 +162,49 @@ jobs:
       - name: Docs change with the code they describe (doc-impact)
         run: node scripts/ops/doc-impact.js --base origin/main
 
+      # Workspace npm cache key: deterministic SHA-256 of every workspace
+      # lockfile. Pure (reads only checked-out lockfiles, no commit SHA/ref).
+      - name: Workspace npm cache key
+        run: |
+          set -euo pipefail
+          HASH="$(node -e "const c=require('crypto'),f=require('fs'),h=c.createHash('sha256');for(const p of ['package-lock.json','website/package-lock.json','vscode-extension/package-lock.json'])h.update(f.readFileSync(p));process.stdout.write(h.digest('hex').slice(0,16))")"
+          echo "NPM_CACHE_HASH=$HASH" >> "$GITHUB_ENV"
+          echo "npm cache key: npm-cache-linux-$HASH"
+
+      # Restore workspace-local npm cache (.cache/npm — ignored in .gitignore
+      # and excluded by src/core/walk-excludes.js so scanners never walk it).
+      # Prefix restore-keys keep hits warm across lockfile updates while npm ci
+      # verifies every tarball integrity hash against package-lock.json.
+      - name: Workspace npm cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .cache/npm
+          key: npm-cache-linux-${{ env.NPM_CACHE_HASH }}
+          restore-keys: |
+            npm-cache-linux-
+
       # Same installer GitHub CI uses: npm ci in every package.json dir that
-      # has a lockfile (root, website/, integrations), with retries.
+      # has a lockfile (root, website/, integrations), with retries, backed by
+      # the workspace-local npm cache above (scoped to this step only).
       - name: Install all workspaces
-        run: bash scripts/install-workspaces.sh
+        run: >-
+          NPM_CONFIG_CACHE="$PWD/.cache/npm"
+          NPM_CONFIG_PREFER_OFFLINE=true
+          NPM_CONFIG_AUDIT=false
+          NPM_CONFIG_FUND=false
+          bash scripts/install-workspaces.sh
+
+      # FAST-FAIL STATIC GATE (~20-25 s across 4 concurrent lanes). Runs right
+      # after install and BEFORE Chromium setup and the 10-minute test/PG lanes
+      # so a TypeScript, ESLint, module-load, or committed-secret failure aborts
+      # in under 30 seconds instead of burning a full runner seat.
+      - name: Fast-fail static gate as concurrent lanes (tsc, lint, modules-load, secrets)
+        run: |
+          node scripts/ci/run-lanes.js --timeout-ms 300000 --max-parallel 4 \
+            --lane 'tsc=cd website && npx tsc --noEmit -p .' \
+            --lane 'lint=npm run lint' \
+            --lane 'modules-load=bash scripts/ci/check-modules-load.sh' \
+            --lane 'secrets=bash scripts/ci/check-key-shapes.sh'
 
       # Chromium for the suite's real-browser tests. The key is the
       # @playwright/test version + the Chromium revision it pins, written to
@@ -218,9 +259,11 @@ jobs:
       # Not merged into one process: the Self-scan and the Website build stay
       # AFTER this step (see below). Measured 2026-11-17 on the pool runner:
       # nproc=8, 15 GB.
-      # Lane -> the step it replaces: tsc = "TypeScript (website)", lint =
-      # "Lint", modules-load = "All modules load", secrets = "No committed
-      # secrets" (scripts/ci/check-key-shapes.sh), fast-suite = "All tests pass" (comment below),
+      # Static fast-fail lanes (tsc, lint, modules-load, secrets) already ran
+      # before Chromium above (`--max-parallel 4`). This step runs the heavy
+      # test/PostgreSQL/oracle lanes at `--max-parallel 3` to prevent CPU
+      # starvation timeouts on `fast-suite`'s 60 s per-file cap:
+      # fast-suite = "All tests pass" (comment below),
       # package-smoke / inert-sweep / pg-queue / pg-stores / ci-templates =
       # the five heavy-file steps (each starts its own throwaway PostgreSQL on
       # a private unix socket, so they cannot collide).
@@ -261,7 +304,7 @@ jobs:
       # (PR 8591). The exit status is still the test runner's: `set -o pipefail`
       # plus PIPESTATUS[0] below; the only reader of the tee file is the
       # `grep -A 14 "^✗ "` below.
-      - name: Independent checks as concurrent lanes (tests, types, lint, heavy files)
+      - name: Independent checks as concurrent lanes (tests, heavy files)
         run: |
           node scripts/ci/run-lanes.js --timeout-ms 1200000 --max-parallel 3 \
             --lane 'fast-suite@900=set -o pipefail
@@ -278,10 +321,6 @@ jobs:
             grep -A 14 "^✗ " /tmp/test-suite.tap || echo "(no failing file block found; failure may be a process-level error)"
             exit "$STATUS"
           fi' \
-            --lane 'tsc=cd website && npx tsc --noEmit -p .' \
-            --lane 'lint=npm run lint' \
-            --lane 'modules-load=bash scripts/ci/check-modules-load.sh' \
-            --lane 'secrets=bash scripts/ci/check-key-shapes.sh' \
             --lane 'package-smoke=node scripts/run-tests.js --timeout 300000 tests/heavy/package-smoke.test.js' \
             --lane 'inert-sweep=node scripts/run-tests.js --timeout 300000 tests/heavy/inert-fixture-sweep.test.js' \
             --lane 'pg-queue=GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 300000 tests/heavy/scan-queue-real-postgres.test.js' \

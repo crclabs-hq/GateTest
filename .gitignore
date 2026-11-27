@@ -3,6 +3,8 @@
 # and `git add -A` committed one into four commits on 2026-09-05.
 node_modules
 .gatetest/
+# Workspace-local CI npm cache restored/saved by actions/cache (also excluded from walks by src/core/walk-excludes.js).
+.cache/
 coverage/
 dist/
 .env
