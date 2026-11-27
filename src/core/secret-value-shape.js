@@ -516,6 +516,8 @@ function valueNamesSomething(value) {
 // key slot holding one still fires; the word is not a product name.
 const WEAK_WORD_RE = /^(?:password|passwd|passw0rd|secret|admin|administrator|changeme|letmein|welcome|qwerty|default|guest|hunter|master|monkey|dragon|sunshine|princess|football|iloveyou|trustno|abc)/i;
 
+const USER_AGENT_PRODUCT_RE = /^[A-Za-z][A-Za-z0-9.]{2,23}\/\d{1,3}(?:\.\d{1,3}){1,2}$/;
+
 /**
  * A short brand or product word in a TOKEN or KEY slot that names a product
  * or user-agent identity (`UA_TOKEN`, `USER_AGENT_TOKEN`, `PRODUCT_KEY`,
@@ -539,6 +541,9 @@ function isBrandWordInTokenSlot(identifier, value) {
   const identity = w.some((x, i) => x === 'ua' || x === 'agent' || x === 'useragent' || x === 'product' || x === 'brand'
     || named(i) || ((x === 'app' || x === 'client') && w[i + 1] === 'name'));
   if (!identity) return false;
+  // A user-agent product token (RFC 9110 `product/version`: `NyiloImport/1.0`): a name, a slash, a dotted
+  // version. Random key material is not shaped like that, and the slot says it is an identity.
+  if (USER_AGENT_PRODUCT_RE.test(value)) return true;
   if (!/^[A-Za-z]{4,11}$/.test(value) || WEAK_WORD_RE.test(value)) return false;
   return (value.match(/[A-Z]/g) || []).length <= 2;
 }
@@ -601,8 +606,30 @@ function assignmentNamesSomething(identifier, value, ctx) {
   if (PLACEHOLDER_VALUE_RE.test(value)) return true;
   if (proseIsExemptForSlot(identifier, value) || isFormatTemplate(value)) return true;
   if (isBrandWordInTokenSlot(identifier, value)) return true;
+  if (valueLabelsSlot(identifier, value)) return true;
   if (envNameIsReference(identifier, value, ctx && ctx.readNames)) return true;
   return isRoleMapping(identifier, value);
+}
+
+/**
+ * `WEBHOOK_SECRET: "Webhook signing secret"` (a name-to-label table, Tallrig legacy-names.ts):
+ * the value is a short phrase of plain words that restates EVERY word of a slot of two or
+ * more words. A name match alone is not evidence; the value must itself read as the slot's
+ * label. Three to six letters-only words, no digit or symbol, a capitalised first word.
+ * A one-word slot (`SECRET: "my secret garden"`) and a phrase that leaves a slot word out
+ * (`DB_PASSWORD: "my secret garden"`) are passphrases and still fire.
+ * @param {string} identifier
+ * @param {string} value
+ * @returns {boolean}
+ */
+function valueLabelsSlot(identifier, value) {
+  if (typeof identifier !== 'string' || !ENV_SLOT_NAME_RE.test(identifier) || typeof value !== 'string') return false;
+  const slot = slotWords(identifier);
+  if (slot.length < 2 || slot.every((w) => w === 'api' || CREDENTIAL_KEY_WORDS.has(w))) return false;
+  const words = value.trim().split(/\s+/);
+  if (words.length < 3 || words.length > 6 || !/^[A-Z]/.test(words[0]) || !words.every((w) => /^[A-Za-z]+$/.test(w))) return false;
+  const have = new Set(words.map((w) => w.toLowerCase()));
+  return slot.every((w) => have.has(w));
 }
 
 /**

@@ -1806,7 +1806,15 @@ class GateTestRunner extends EventEmitter {
     const skipped = this.results.filter(r => r.status === 'skipped');
     // Modules that could not look here (not_checked, not "nothing of this kind"): named beside the verdict so a
     // clean run that skipped one is never read as "everything passed" (Doctrine 1 and 6).
-    const skippedNotChecked = skipped.filter(r => r.skipKind === 'not_checked').map(r => ({ module: r.module, reason: String(r.error) }));
+    // A module that ran but could not look at part of its job says so with a passing info check marked
+    // `notChecked: true, partial: true` (src/core/not-checked.js). Skipped modules are listed above already; the rest
+    // are listed here too, so a green or warning-only module is never read as "everything checked" (Doctrine 1 and 6).
+    const partialNotChecked = this.results
+      .filter(r => r.status !== 'skipped' && r.crashed !== true)
+      .flatMap(r => (Array.isArray(r.checks) ? r.checks : [])
+        .filter(c => c && c.notChecked === true && c.partial === true && c.passed !== false)
+        .map(c => ({ module: r.module, reason: String(c.message || c.name), kind: 'partial' })));
+    const skippedNotChecked = skipped.filter(r => r.skipKind === 'not_checked').map(r => ({ module: r.module, reason: String(r.error) })).concat(partialNotChecked);
 
     const totalChecks = this.results.reduce((sum, r) => sum + r.checks.length, 0);
     const passedChecks = this.results.reduce((sum, r) => sum + r.passedChecks.length, 0);

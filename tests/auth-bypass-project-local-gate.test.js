@@ -412,3 +412,52 @@ describe('authBypass: tighter helper proofs (fifth review regressions)', () => {
     for (const lib of ok) assert.equal((await fire(lib, R)).length, 0, lib);
   });
 });
+
+// Nyilo 2026-11-22 (first daily full scan): the gate opens with a request precondition that can only
+// turn a caller away, its return type holds braces, and the handler calls it inside a try block.
+describe('authBypass: a gate behind a rejecting precondition, with a braced return type, called in try', () => {
+  const OWNER_SYNC = [
+    'export function requireOwner(req: Request): { keys: string[] } | Response {',
+    '  if (!req.headers.get("cookie")) return Response.json({ ok: false }, { status: 401 });',
+    '  return { keys: ["k"] };',
+    '}',
+  ].join('\n');
+  const gate = (pre, tail = '  const owner = requireOwner(req);\n  if (owner instanceof Response) return owner;\n') => [
+    'import { requireOwner } from "./owner";',
+    'export async function ownedThing(req: Request, id: string, write: boolean): Promise<{ keys: string[] } | Response> {',
+    pre,
+    tail + '  return owner_keys();',
+    '}',
+    'const owner_keys = () => ({ keys: [] as string[] });',
+  ].join('\n').replace('return owner_keys();', 'return owner;');
+  const REJECT_PRE = '  if (write && !sameOrigin(req)) return Response.json({ ok: false }, { status: 403 });';
+  const tryHandler = (call) => [
+    'import { ownedThing } from "@/lib/thing";',
+    'export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }): Promise<Response> {',
+    '  const { id } = await params;',
+    '  try {',
+    `    const owned = await ${call};`,
+    '    if (owned instanceof Response) return owned;',
+    '    return Response.json({ id });',
+    '  } catch { return new Response("x", { status: 503 }); }',
+    '}',
+  ].join('\n');
+  const run = (lib, route) => findings({ 'tsconfig.json': TSCONFIG, 'src/lib/owner.ts': OWNER_SYNC, 'src/lib/thing.ts': lib, [ROUTE]: route });
+
+  it('QUIET: rejecting precondition, sync requireOwner, braced return type, gate inside try', async () => {
+    const f = await run(gate(REJECT_PRE), tryHandler('ownedThing(req, id, true)'));
+    assert.equal(unprotected(f).length, 0, dump(f));
+  });
+  it('FIRES: the precondition returns a success value early (a bypass), same shape otherwise', async () => {
+    const f = await run(gate('  if (isPublic(req)) return { keys: [] };'), tryHandler('ownedThing(req, id, true)'));
+    assert.equal(unprotected(f).length, 1, dump(f));
+  });
+  it('FIRES: a rejecting precondition but no auth read after it', async () => {
+    const f = await run(gate(REJECT_PRE, '  const owner = { keys: [] as string[] };\n'), tryHandler('ownedThing(req, id, true)'));
+    assert.equal(unprotected(f).length, 1, dump(f));
+  });
+  it('FIRES: an unguarded handler in a try block', async () => {
+    const f = await findings({ [ROUTE]: 'export async function PATCH(req: Request) {\n  try {\n    await save(req);\n    return Response.json({ ok: true });\n  } catch { return new Response("x", { status: 503 }); }\n}\nasync function save(r: Request) { return r; }' });
+    assert.equal(unprotected(f).length, 1, dump(f));
+  });
+});
