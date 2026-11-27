@@ -59,7 +59,7 @@ const RULE_META = Object.freeze({
     category: 'sql-injection',
     priority: 'P0',
     businessImpact: 'An attacker can inject SQL syntax to dump tables, bypass login checks, or destroy production data.',
-    defaultDiff: '@@ sql-raw @@\n-await pool.query(`SELECT ... WHERE id = ${id}`);\n+await pool.query("SELECT ... WHERE id = $1", [id]);',
+    defaultDiff: '@@ sql-raw @@\n-// Remove interpolated SQL query string\n+await pool.query("SELECT ... WHERE id = $1", [id]);',
   }),
   'cfg-taint-injection': Object.freeze({
     title: 'Untrusted request data flows to a dangerous sink',
@@ -75,17 +75,17 @@ const TAINT_SINK_META = Object.freeze({
   'sql-query': {
     cwe: 'CWE-89',
     category: 'sql-injection',
-    diff: '@@ sql-taint @@\n-db.query(`SELECT ... ${userInput}`);\n+db.query("SELECT ... WHERE id = $1", [userInput]);',
+    diff: '@@ sql-taint @@\n-// Remove interpolated SQL string\n+db.query("SELECT ... WHERE id = $1", [userInput]);',
   },
   'shell-exec': {
     cwe: 'CWE-78',
     category: 'command-exec',
-    diff: '@@ cmd-taint @@\n-exec(`tool ${userInput}`);\n+execFile("tool", [validatedArg]);',
+    diff: '@@ cmd-taint @@\n-// Remove shell command interpolation\n+execFile("tool", [validatedArg]);',
   },
   'command-exec': {
     cwe: 'CWE-78',
     category: 'command-exec',
-    diff: '@@ cmd-taint @@\n-exec(`tool ${userInput}`);\n+execFile("tool", [validatedArg]);',
+    diff: '@@ cmd-taint @@\n-// Remove shell command interpolation\n+execFile("tool", [validatedArg]);',
   },
   'code-eval': {
     cwe: 'CWE-95',
