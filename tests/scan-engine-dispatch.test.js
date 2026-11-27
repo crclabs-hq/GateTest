@@ -63,9 +63,9 @@ describe('every hosted scan path dispatches through runEngineForTier', () => {
 
   it('runScan scans the pushed SHA, and the worker passes it', () => {
     const exec = read('website/app/lib/scan-executor.ts');
-    assert.match(exec, /opts: \{ ref\?: string; branchRef\?: string; baseRef\?: string; changedPaths\?: string\[\]; diffScope\?: \{ eligible: boolean; decidedBy\?: string \}; trust\?: \"trusted\" \| \"untrusted\"; modules\?: string\[\]; licensedModules\?: string\[\]; publicMerjax\?: boolean; credential\?: \{ token: string \| null; source: string; error\?: string \} \} = \{\}/);
+    assert.match(exec, /opts: \{ ref\?: string; branchRef\?: string; baseRef\?: string; changedPaths\?: string\[\]; diffScope\?: \{ eligible: boolean; decidedBy\?: string \}; rebase\?: \{ baseSource: string; defaultBranch: string \}; trust\?: \"trusted\" \| \"untrusted\"; modules\?: string\[\]; licensedModules\?: string\[\]; publicMerjax\?: boolean; credential\?: \{ token: string \| null; source: string; error\?: string \} \} = \{\}/);
     const worker = read('website/app/lib/scan-worker.js');
-    assert.match(worker, /const readOptions = \{ ref: job\.sha \|\| undefined, branchRef: job\.ref \|\| undefined, baseRef: job\.base_sha \|\| undefined, licensedModules, diffScope \};/);
+    assert.match(worker, /const readOptions = \{ ref: job\.sha \|\| undefined, branchRef: job\.ref \|\| undefined, baseRef: job\.base_sha \|\| undefined, licensedModules, diffScope, \.\.\.\(rebase \? \{ rebase \} : \{\}\) \};/);
     assert.match(worker, /runScan\(repoUrl, scanTier, readOptions\)/);
   });
 

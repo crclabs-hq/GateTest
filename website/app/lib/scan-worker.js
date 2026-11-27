@@ -39,7 +39,7 @@ const { recordCompletedScan, hostDomainOf, repoUrlFor } = require('./scan-histor
 const { isDeadlineReadPartial } = require('./gate-verdict');
 const { eventIdArgOf } = require('./gluecron-callback');
 const { withPaidRun } = require('./server-spend-guard');
-const { diffScopeRowDecision } = require('./diff-scope');
+const { diffScopeRowDecision, baseSourceName, defaultBranchName, BASE_SOURCES } = require('./diff-scope');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
 const { licensedModulesForRun } = require('./licensed-entitlement');
@@ -936,11 +936,19 @@ async function claimAndRunNextJob({
     // merge gate's body has no PR number: isDiffScopeRow). A Continuous subscriber's run (a paid tier:
     // what it delivers is Craig's decision), a push to a default-looking branch, a tag and an api or
     // checkout row never are.
-    const decision = diffScopeRowDecision({ pullRequestNumber: job.pull_request_number, ref: job.ref, defaultBranch: (parseJobMetadata(job) || {}).defaultBranch });
+    const rowMeta = parseJobMetadata(job) || {};
+    const decision = diffScopeRowDecision({ pullRequestNumber: job.pull_request_number, ref: job.ref, defaultBranch: rowMeta.defaultBranch });
     const diffScope = { eligible: decision.eligible && !subscriptionUnknown && !continuousSubscription && !paidRun && scanTier === 'deterministic', decidedBy: decision.decidedBy };
+    // What lets the executor prove a merge-of-the-target head may be narrowed (diff-scope.js
+    // baseForMergeHead): the base is the push's previous tip, and the default branch to prove the merged-in
+    // parent against. Passed only when both are known; a row without them (older rows, PR bases,
+    // merge-bases) is never narrowed.
+    const baseSource = baseSourceName(rowMeta.baseSource);
+    const targetBranch = defaultBranchName(rowMeta.defaultBranch);
+    const rebase = baseSource === BASE_SOURCES.PUSH_BEFORE && targetBranch ? { baseSource, defaultBranch: targetBranch } : null;
     const { credential, note: credentialNote } = await resolveJobCredential({ job, repository, githubApp });
     jobCredentialNote = credentialNote || null;
-    const readOptions = { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules, diffScope };
+    const readOptions = { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules, diffScope, ...(rebase ? { rebase } : {}) };
     if (credential) readOptions.credential = credential; // both runs read through the installation
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
