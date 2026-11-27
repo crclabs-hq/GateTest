@@ -154,7 +154,14 @@ function buildFixturesForPack(packId, workDir) {
   writeFiles(vulnDir, {
     'package.json': JSON.stringify({ name: 'dd-vuln', version: '1.0.0', license: 'MIT', dependencies: { 'dep-a': '1.0.0', openai: '4.70.0' } }, null, 2),
     'package-lock.json': JSON.stringify({ name: 'dd-vuln', version: '1.0.0', lockfileVersion: 3, packages: vulnPkgs }, null, 2),
-    'src/server.js': "'use strict';\nexports.find = (req, db) => db.query(`SELECT * FROM accounts WHERE id = ${req.query.id}`);\n",
+    'src/server.js': [
+      "'use strict';",
+      "exports.find = (req, db) => {",
+      "  const sql = 'SELECT * FROM accounts WHERE id = ' + req.query.id;",
+      "  return db.query(sql);",
+      "};",
+      "",
+    ].join('\n'),
   });
   writeFiles(cleanDir, {
     'package.json': JSON.stringify({ name: 'dd-clean', version: '1.0.0', license: 'MIT', dependencies: { 'mit-util': '1.0.0' } }, null, 2),
