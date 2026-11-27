@@ -1,11 +1,11 @@
 'use strict';
 
-const { describe, it, beforeEach, afterEach } = require('node:test');
+const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir');
 
 const {
   extractImportedSymbols,
@@ -170,73 +170,74 @@ describe('Core Symbol-Level SCA Reachability & CycloneDX 1.6 VEX Exporter', () =
   });
 
   describe('Directory scan & External Zero-Mock CycloneDX 1.6 VEX Validation', () => {
-    let tmpDir;
-    beforeEach(() => { tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-vex-cdx-')); });
-    afterEach(() => { fs.rmSync(tmpDir, { recursive: true, force: true }); });
-
     it('generates a strict CycloneDX 1.6 VEX BOM and passes official cyclonedx validate v1_6', (t) => {
-      fs.mkdirSync(path.join(tmpDir, 'src'), { recursive: true });
-      fs.mkdirSync(path.join(tmpDir, 'node_modules', 'demo-util'), { recursive: true });
-      fs.writeFileSync(path.join(tmpDir, 'src', 'app.js'), [
-        "import { merge } from 'demo-util';",
-        "import { pick } from 'safe-lib';",
-        'export const out = merge(pick({ a: 1 }, ["a"]), { b: 2 });',
-      ].join('\n'));
-      fs.writeFileSync(path.join(tmpDir, 'node_modules', 'demo-util', 'index.js'), 'export function untouched() {}\n');
+      const tmpDir = makeTempDir('gt-vex-cdx-');
+      try {
+        fs.mkdirSync(path.join(tmpDir, 'src'), { recursive: true });
+        fs.mkdirSync(path.join(tmpDir, 'node_modules', 'demo-util'), { recursive: true });
+        fs.writeFileSync(path.join(tmpDir, 'src', 'app.js'), [
+          "import { merge } from 'demo-util';",
+          "import { pick } from 'safe-lib';",
+          'export const out = merge(pick({ a: 1 }, ["a"]), { b: 2 });',
+        ].join('\n'));
+        fs.writeFileSync(path.join(tmpDir, 'node_modules', 'demo-util', 'index.js'), 'export function untouched() {}\n');
 
-      const advisories = [
-        { id: 'CVE-2026-9001', packageName: 'demo-util', version: '1.2.0', ecosystem: 'npm', affectedSymbols: ['merge'], severity: 'critical', description: 'Prototype pollution in merge()' },
-        { id: 'CVE-2026-9002', packageName: 'safe-lib', version: '3.0.0', ecosystem: 'npm', affectedSymbols: ['execUnsafe'], severity: 'high', description: 'Command injection in execUnsafe()' },
-        { id: 'CVE-2026-9003', packageName: 'unused-pkg', version: '0.1.0', ecosystem: 'npm', affectedSymbols: ['parse'], severity: 'medium' },
-      ];
+        const advisories = [
+          { id: 'CVE-2026-9001', packageName: 'demo-util', version: '1.2.0', ecosystem: 'npm', affectedSymbols: ['merge'], severity: 'critical', description: 'Prototype pollution in merge()' },
+          { id: 'CVE-2026-9002', packageName: 'safe-lib', version: '3.0.0', ecosystem: 'npm', affectedSymbols: ['execUnsafe'], severity: 'high', description: 'Command injection in execUnsafe()' },
+          { id: 'CVE-2026-9003', packageName: 'unused-pkg', version: '0.1.0', ecosystem: 'npm', affectedSymbols: ['parse'], severity: 'medium' },
+        ];
 
-      const result = analyzeDirectoryReachability(tmpDir, advisories, {
-        projectName: 'vex-fixture-app',
-        timestamp: '2026-11-27T10:00:00Z',
-      });
-      assert.strictEqual(result.verdict, 'BLOCKED');
-      assert.strictEqual(result.parsedFiles, 1);
+        const result = analyzeDirectoryReachability(tmpDir, advisories, {
+          projectName: 'vex-fixture-app',
+          timestamp: '2026-11-27T10:00:00Z',
+        });
+        assert.strictEqual(result.verdict, 'BLOCKED');
+        assert.strictEqual(result.parsedFiles, 1);
 
-      const bom = result.bom;
-      assert.strictEqual(bom.bomFormat, 'CycloneDX');
-      assert.strictEqual(bom.specVersion, '1.6');
-      assert.match(bom.serialNumber, /^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-      assert.strictEqual(bom.version, 1);
-      assert.strictEqual(bom.components.length, 3);
-      assert.strictEqual(bom.vulnerabilities.length, 3);
+        const bom = result.bom;
+        assert.strictEqual(bom.bomFormat, 'CycloneDX');
+        assert.strictEqual(bom.specVersion, '1.6');
+        assert.match(bom.serialNumber, /^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+        assert.strictEqual(bom.version, 1);
+        assert.strictEqual(bom.components.length, 3);
+        assert.strictEqual(bom.vulnerabilities.length, 3);
 
-      const vExploitable = bom.vulnerabilities.find((v) => v.id === 'CVE-2026-9001');
-      assert.strictEqual(vExploitable.analysis.state, 'exploitable');
-      assert.strictEqual('justification' in vExploitable.analysis, false);
-      assert.match(vExploitable.analysis.detail, /src\/app\.js:3 \(merge\)/);
+        const vExploitable = bom.vulnerabilities.find((v) => v.id === 'CVE-2026-9001');
+        assert.strictEqual(vExploitable.analysis.state, 'exploitable');
+        assert.strictEqual('justification' in vExploitable.analysis, false);
+        assert.match(vExploitable.analysis.detail, /src\/app\.js:3 \(merge\)/);
 
-      const vNotAffected = bom.vulnerabilities.find((v) => v.id === 'CVE-2026-9002');
-      assert.strictEqual(vNotAffected.analysis.state, 'not_affected');
-      assert.strictEqual(vNotAffected.analysis.justification, 'code_not_reachable');
+        const vNotAffected = bom.vulnerabilities.find((v) => v.id === 'CVE-2026-9002');
+        assert.strictEqual(vNotAffected.analysis.state, 'not_affected');
+        assert.strictEqual(vNotAffected.analysis.justification, 'code_not_reachable');
 
-      const directBom = buildCycloneDxVexBom(result, { projectName: 'vex-fixture-app', timestamp: '2026-11-27T10:00:00Z' });
-      assert.deepStrictEqual(directBom, bom);
+        const directBom = buildCycloneDxVexBom(result, { projectName: 'vex-fixture-app', timestamp: '2026-11-27T10:00:00Z' });
+        assert.deepStrictEqual(directBom, bom);
 
-      const vexFile = path.join(tmpDir, 'vex-bom.cdx.json');
-      fs.writeFileSync(vexFile, JSON.stringify(bom, null, 2));
+        const vexFile = path.join(tmpDir, 'vex-bom.cdx.json');
+        fs.writeFileSync(vexFile, JSON.stringify(bom, null, 2));
 
-      let validated = false;
-      const cdxEnv = { ...process.env, TMPDIR: tmpDir, TEMP: tmpDir, TMP: tmpDir };
-      for (const bin of ['/opt/homebrew/bin/cyclonedx', 'cyclonedx']) {
-        try {
-          execFileSync(bin, ['validate', '--input-version', 'v1_6', '--fail-on-errors', '--input-file', vexFile], {
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'pipe'],
-            env: cdxEnv,
-          });
-          validated = true;
-          break;
-        } catch (err) {
-          if (err && err.code === 'ENOENT') continue;
-          assert.fail(`cyclonedx v1_6 schema validation failed: ${err.stderr || err.stdout || err.message}`);
+        let validated = false;
+        const cdxEnv = { ...process.env, TMPDIR: tmpDir, TEMP: tmpDir, TMP: tmpDir };
+        for (const bin of ['/opt/homebrew/bin/cyclonedx', 'cyclonedx']) {
+          try {
+            execFileSync(bin, ['validate', '--input-version', 'v1_6', '--fail-on-errors', '--input-file', vexFile], {
+              encoding: 'utf8',
+              stdio: ['ignore', 'pipe', 'pipe'],
+              env: cdxEnv,
+            });
+            validated = true;
+            break;
+          } catch (err) {
+            if (err && err.code === 'ENOENT') continue;
+            assert.fail(`cyclonedx v1_6 schema validation failed: ${err.stderr || err.stdout || err.message}`);
+          }
         }
+        if (!validated) t.skip('cyclonedx CLI binary not installed');
+      } finally {
+        removeTempDir(tmpDir);
       }
-      if (!validated) t.skip('cyclonedx CLI binary not installed');
     });
   });
 });
