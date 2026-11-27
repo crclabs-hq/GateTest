@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const S = require('../scripts/lib/answer-key-scoring');
-const { findingsFromReport, scoreOne, parseArgs } = require('../scripts/answer-key-precision');
+const { findingsFromReport, scoreOne, parseArgs, formatResultsJson } = require('../scripts/answer-key-precision');
 const { wilsonLowerBound } = require('../src/core/rule-standing');
 
 const FIX = path.join(__dirname, 'fixtures', 'answer-key-mini');
@@ -142,6 +142,22 @@ describe('answer-key runner: three states', () => {
 
   it('--write-verdicts is refused, not silently ignored', () => {
     assert.throws(() => parseArgs(['--write-verdicts']), /reserved and not implemented/);
+  });
+
+  it('formatResultsJson round-trips identically and keeps one line per CWE/rule entry', () => {
+    const sample = {
+      schema: 1,
+      date: '2026-11-25',
+      datasets: [{
+        id: 'mini',
+        controls: [{ kind: 'reach', ok: true }],
+        cwes: [{ cwe: '89', tp: 3, fp: 1 }, { cwe: '79', tp: 0, fp: 0 }],
+        rules: [{ rule: 'java:sql-concat', tp: 3, fp: 1 }],
+      }],
+    };
+    const text = formatResultsJson(sample);
+    assert.deepEqual(JSON.parse(text), sample);
+    assert.ok(text.split('\n').length < 25);
   });
 });
 

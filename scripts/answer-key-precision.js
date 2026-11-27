@@ -143,6 +143,29 @@ function summarise(d) {
   return lines;
 }
 
+/** One compact JSON line per array entry (matching generate-rule-standing.js). */
+function formatResultsJson(doc) {
+  const onePerLineKeys = new Set(['controls', 'modulesRun', 'cwes', 'rules']);
+  const fmtDs = (ds) => {
+    const entries = Object.entries(ds).map(([k, v]) => {
+      if (onePerLineKeys.has(k) && Array.isArray(v)) {
+        if (!v.length) return `      ${JSON.stringify(k)}: []`;
+        return `      ${JSON.stringify(k)}: [\n${v.map((item) => `        ${JSON.stringify(item)}`).join(',\n')}\n      ]`;
+      }
+      return `      ${JSON.stringify(k)}: ${JSON.stringify(v)}`;
+    });
+    return `    {\n${entries.join(',\n')}\n    }`;
+  };
+  const top = Object.entries(doc).map(([k, v]) => {
+    if (k === 'datasets' && Array.isArray(v)) {
+      if (!v.length) return '  "datasets": []';
+      return `  "datasets": [\n${v.map(fmtDs).join(',\n')}\n  ]`;
+    }
+    return `  ${JSON.stringify(k)}: ${JSON.stringify(v)}`;
+  });
+  return `{\n${top.join(',\n')}\n}\n`;
+}
+
 function main(argv, deps = {}) {
   const opts = parseArgs(argv);
   const manifest = readJson(path.join(KEY_DIR, 'datasets.json'));
@@ -160,7 +183,7 @@ function main(argv, deps = {}) {
   };
   fs.mkdirSync(opts.outDir, { recursive: true });
   const out = path.join(opts.outDir, `results-${opts.date}.json`);
-  fs.writeFileSync(out, `${JSON.stringify(doc, null, 2)}\n`);
+  fs.writeFileSync(out, formatResultsJson(doc));
   for (const d of results) console.log(summarise(d).join('\n'));
   console.log(`\nWrote ${out}`);
   const bad = results.filter((d) => d.status !== 'scored');
@@ -175,4 +198,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { parseArgs, loadItems, findingsFromReport, scoreOne, rankings, main };
+module.exports = { parseArgs, loadItems, findingsFromReport, scoreOne, rankings, formatResultsJson, main };
