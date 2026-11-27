@@ -115,7 +115,9 @@ function compareStanding(base, head) {
   const baseBy = new Map(b0.rules.map((r) => [r.ruleId, r]));
   for (const h of h0.rules) {
     const b = baseBy.get(h.ruleId);
-    const bRank = b ? RANK[b.standing] : RANK.unproven;
+    // A rule absent at the base had no bar to loosen: a control pair alone earns it warning (earnedStanding in
+    // rule-standing.js), so that is its starting rank; proven still needs judged evidence.
+    const bRank = b ? RANK[b.standing] : (h.controlPair ? RANK.warning : RANK.unproven);
     if (RANK[h.standing] <= bRank) continue;
     const bN = b ? b.n || 0 : 0;
     if (!((h.n || 0) > bN)) out.push(`${h.ruleId}: standing ${b ? b.standing : 'new'} -> ${h.standing} with no new judged evidence (n ${bN} -> ${h.n || 0})`);
