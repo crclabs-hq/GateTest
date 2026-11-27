@@ -61,7 +61,11 @@
     "sync-lib": "node scripts/sync-lib.js",
     "prepublishOnly": "node scripts/sync-lib.js --check",
     "precommit": "node src/hooks/pre-commit.js",
-    "prepush": "node src/hooks/pre-push.js"
+    "prepush": "node src/hooks/pre-push.js",
+    "sovereign:verify": "bash scripts/adversarial-verify.sh",
+    "sovereign:demo": "node demos/sovereign-100k/run-demo.js",
+    "guardrails:local": "node scripts/enforce-goal-guardrails.mjs --mode=local",
+    "guardrails:ci": "node scripts/enforce-goal-guardrails.mjs --mode=ci"
   },
   "keywords": [
     "testing",
