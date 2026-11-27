@@ -83,7 +83,11 @@ function writeFileAtomic(filePath, content, mode = 0o644) {
     fs.chmodSync(tmp, mode);
     fs.renameSync(tmp, abs);
   } catch (err) {
-    try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch (cleanupErr) {
+      process.stderr.write(`Warning: failed to remove temp file "${tmp}": ${cleanupErr.message}\n`);
+    }
     throw err;
   }
   return abs;
