@@ -195,18 +195,18 @@ function summarizeHarvestScorecard(scorecard, mode) {
   }
   if (scorecard.status && FOUR_STATES.includes(scorecard.status) && !scorecard.totals) return { ...scorecard, mode };
   const t = scorecard.totals || {};
-  const total = Number(t.total) || 0;
+  const pairCount = Number.isInteger(t.total) && t.total >= 0 ? t.total : 0;
   const skipped = Number(t.SKIPPED_UNAVAILABLE) || 0;
   const crashes = Number(scorecard.crashCount) || 0;
   const noise = Number(t.REGRESSION_NOISE) || 0;
   const staleFp = Number(t.STALE_FP) || 0;
 
   let status = 'PASSED';
-  let reason = `Replayed ${total} pairs (TRUE_CATCH=${Number(t.TRUE_CATCH) || 0}, crashes=${crashes})`;
+  let reason = `Replayed ${pairCount} pairs (TRUE_CATCH=${Number(t.TRUE_CATCH) || 0}, crashes=${crashes})`;
   if (crashes > 0 || noise > 0) {
     status = 'BLOCKED';
     reason = `Harvest gate failed (crashes=${crashes}, REGRESSION_NOISE=${noise})`;
-  } else if (total === 0 || total === skipped) {
+  } else if (pairCount === 0 || pairCount === skipped) {
     status = 'NOT CHECKED';
     reason = 'No analyzable corpus pairs available';
   } else if (staleFp > 0) {
@@ -216,7 +216,7 @@ function summarizeHarvestScorecard(scorecard, mode) {
 
   return {
     status, executed: true, mode: scorecard.mode || mode, reason, crashCount: crashes, p95ParseMs: Number(scorecard.p95ParseMs) || 0,
-    totals: { total, TRUE_CATCH: Number(t.TRUE_CATCH) || 0, BLIND_SPOT: Number(t.BLIND_SPOT) || 0, STALE_FP: staleFp, REGRESSION_NOISE: noise, SKIPPED_UNAVAILABLE: skipped },
+    totals: { total: pairCount, TRUE_CATCH: Number(t.TRUE_CATCH) || 0, BLIND_SPOT: Number(t.BLIND_SPOT) || 0, STALE_FP: staleFp, REGRESSION_NOISE: noise, SKIPPED_UNAVAILABLE: skipped },
     train: scorecard.train || null,
     holdoutSummary: scorecard.holdout ? { total: Number(scorecard.holdout.total) || 0, TRUE_CATCH: Number(scorecard.holdout.TRUE_CATCH) || 0 } : null,
   };
