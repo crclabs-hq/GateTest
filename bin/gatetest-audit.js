@@ -27,6 +27,7 @@ const FORMAT_FILENAMES = Object.freeze({
 const USAGE = [
   'Usage: gatetest-audit <target-dir> --profile=<pack-id> [options]',
   '  --packs-dir=<dir>            Override packs root directory',
+  '  --prev-dir=<dir>             Optional previous-version directory for diff packs',
   '  --format=md,html,json,sarif  Output formats (default: json)',
   '  --out-dir=<dir>              Write rendered reports & attestation',
   '  --attest --key=<pem-file>    Sign DSSE v1 Ed25519 attestation',
@@ -36,8 +37,8 @@ const USAGE = [
 ].join('\n');
 
 const FLAG_MAP = Object.freeze({
-  profile: 'profile', 'packs-dir': 'packsDir', format: 'formats', 'out-dir': 'outDir',
-  key: 'key', audience: 'audience', repo: 'repo', commit: 'commitSha', branch: 'branch',
+  profile: 'profile', 'packs-dir': 'packsDir', 'prev-dir': 'prevDir', format: 'formats',
+  'out-dir': 'outDir', key: 'key', audience: 'audience', repo: 'repo', commit: 'commitSha', branch: 'branch',
 });
 
 function isContainedPath(rootReal, candidateReal) {
@@ -136,7 +137,7 @@ function normalizeCanonicalReport(rawResult, loadedPack, targetReal) {
   else if (rawVerdict === 'NOT CHECKED' || rawVerdict === 'NOT_CHECKED' || notChecked.length > 0) { verdict = 'NOT CHECKED'; exitCode = 2; }
   else if (advisoryFindings.length > 0 || rawVerdict === 'ADVISORY') { verdict = 'ADVISORY'; exitCode = 0; }
 
-  return {
+  const canonical = {
     packId,
     packVersion: loadedPack.manifest.version,
     verdict,
@@ -157,6 +158,10 @@ function normalizeCanonicalReport(rawResult, loadedPack, targetReal) {
     attestation: null,
     artifacts: {},
   };
+  if (raw.scorecard !== undefined) canonical.scorecard = raw.scorecard;
+  if (raw.fleetSummary !== undefined) canonical.fleetSummary = raw.fleetSummary;
+  if (raw.fleetTableMarkdown !== undefined) canonical.fleetTableMarkdown = raw.fleetTableMarkdown;
+  return canonical;
 }
 
 const failClosed = (error, packId = null) => ({
@@ -191,6 +196,7 @@ function runPackAudit(argsOrOptions) {
   let formats;
   let audience;
   let targetReal;
+  let prevDirReal;
   let packDir;
   let privateKeyPem = null;
   try {
@@ -198,6 +204,11 @@ function runPackAudit(argsOrOptions) {
     audience = normalizeAudience(opts.audience);
     targetReal = fs.realpathSync(path.resolve(opts.targetDir));
     if (!fs.statSync(targetReal).isDirectory()) return failClosed(`Target path is not a directory: ${opts.targetDir}`, opts.profile);
+    if (opts.prevDir !== undefined && opts.prevDir !== null && opts.prevDir !== '') {
+      if (typeof opts.prevDir !== 'string' || !opts.prevDir.trim()) return failClosed('--prev-dir must be a non-empty directory path', opts.profile);
+      prevDirReal = fs.realpathSync(path.resolve(opts.prevDir.trim()));
+      if (!fs.statSync(prevDirReal).isDirectory()) return failClosed(`--prev-dir is not a directory: ${opts.prevDir}`, opts.profile);
+    }
     packDir = resolvePackDirSafe(opts.packsDir, opts.profile);
     if (opts.attest) {
       if (typeof opts.keyPem === 'string' && opts.keyPem.includes('BEGIN')) privateKeyPem = opts.keyPem;
@@ -217,7 +228,7 @@ function runPackAudit(argsOrOptions) {
     rawResult = loadedPack.run({
       targetDir: targetReal,
       target: targetReal,
-      options: { audience, formats, repo: opts.repo, commitSha: opts.commitSha, branch: opts.branch },
+      options: { audience, formats, repo: opts.repo, commitSha: opts.commitSha, branch: opts.branch, prevDir: prevDirReal },
     });
   } catch (err) { return failClosed(err.message, loadedPack ? loadedPack.id : opts.profile); }
 
@@ -260,11 +271,15 @@ if (require.main === module) {
     process.exitCode = res.exitCode;
   } else {
     const keyid = res.attestation && res.attestation.signatures && res.attestation.signatures[0] ? res.attestation.signatures[0].keyid : null;
-    process.stdout.write(`${JSON.stringify({
+    const cliPayload = {
       ok: res.ok, verdict: res.verdict, exitCode: res.exitCode, packId: res.packId,
       summary: res.report.summary, formats: Object.keys(res.rendered), artifacts: res.artifacts,
       attestation: keyid ? { signed: true, keyid } : null,
-    }, null, 2)}\n`);
+    };
+    if (res.report.scorecard !== undefined) cliPayload.scorecard = res.report.scorecard;
+    if (res.report.fleetSummary !== undefined) cliPayload.fleetSummary = res.report.fleetSummary;
+    if (res.report.fleetTableMarkdown !== undefined) cliPayload.fleetTableMarkdown = res.report.fleetTableMarkdown;
+    process.stdout.write(`${JSON.stringify(cliPayload, null, 2)}\n`);
     process.exitCode = res.exitCode;
   }
 }

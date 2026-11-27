@@ -39,6 +39,10 @@ const OPTIONAL_CORE_MODULES = Object.freeze(new Set([
   'wp-diff-auditor',
   'license-graph',
   'ai-app-invariants',
+  'data-room-dossier',
+  'ai-inventory-ast',
+  'vex-reachability',
+  'mcp-schema-pin',
 ]));
 
 function isContainedPath(rootReal, candidateReal) {

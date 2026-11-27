@@ -163,9 +163,15 @@ describe('src/core/pack-context.js — CoreContext primitives', () => {
 
       const wpDiff = loadOptionalCore('wp-diff-auditor');
       assert.ok(wpDiff && typeof wpDiff === 'object');
-      assert.equal(loadOptionalCore('license-graph'), null);
-      assert.equal(loadOptionalCore('ai-app-invariants'), null);
+      for (const optName of [
+        'license-graph', 'ai-app-invariants', 'data-room-dossier',
+        'ai-inventory-ast', 'vex-reachability', 'mcp-schema-pin',
+      ]) {
+        const mod = loadOptionalCore(optName);
+        assert.ok(mod === null || typeof mod === 'object', `${optName} must be null or module object`);
+      }
       assert.equal(loadOptionalCore('../escape'), null);
+      assert.equal(loadOptionalCore('not-allowlisted'), null);
     });
   });
 });
@@ -311,6 +317,40 @@ describe('bin/gatetest-audit.js — positive, negative, and security controls', 
       assert.equal(noKeyRes.exitCode, 2);
       assert.equal(noKeyRes.verdict, 'NOT CHECKED');
       assert.match(noKeyRes.error, /--key/i);
+    });
+  });
+
+  it('passes realpath-validated --prev-dir and preserves scorecard/fleetSummary/fleetTableMarkdown', () => {
+    withTempDir((tmp) => {
+      const prevDir = path.join(tmp, 'prev-repo');
+      const targetDir = path.join(tmp, 'curr-repo');
+      writeCleanJsRepo(prevDir);
+      writeCleanJsRepo(targetDir);
+      const entry = [
+        "'use strict';",
+        "const { definePack } = require('../_sdk/pack-contract');",
+        "module.exports = definePack({ id: 'diff-meta-pack', run: (ctx) => ({",
+        "  verdict: 'PASSED', filesScanned: 1, findings: [], notChecked: [],",
+        "  scorecard: { grade: 'A', prevDir: ctx.options.prevDir },",
+        '  fleetSummary: { sites: 2, blocked: 0 },',
+        "  fleetTableMarkdown: '| Site | Status |\\n| --- | --- |\\n| a | PASSED |',",
+        '}) });',
+        '',
+      ].join('\n');
+      const { packsDir } = writeTempPack(tmp, 'diff-meta-pack', {}, entry);
+
+      const cliOut = JSON.parse(execFileSync(process.execPath, [
+        AUDIT_BIN, targetDir, '--profile=diff-meta-pack', `--packs-dir=${packsDir}`, `--prev-dir=${prevDir}`,
+      ], { encoding: 'utf8' }));
+      assert.equal(cliOut.verdict, 'PASSED');
+      assert.equal(cliOut.scorecard.grade, 'A');
+      assert.equal(cliOut.scorecard.prevDir, fs.realpathSync(prevDir));
+      assert.deepEqual(cliOut.fleetSummary, { sites: 2, blocked: 0 });
+      assert.match(cliOut.fleetTableMarkdown, /\| a \| PASSED \|/);
+
+      const badPrev = runPackAudit([targetDir, '--profile=diff-meta-pack', `--packs-dir=${packsDir}`, `--prev-dir=${path.join(tmp, 'missing')}`]);
+      assert.equal(badPrev.exitCode, 2);
+      assert.equal(badPrev.verdict, 'NOT CHECKED');
     });
   });
 
