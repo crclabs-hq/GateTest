@@ -9,6 +9,8 @@
 /scripts/adversarial-probes.mjs @ccantynz
 /docs/ops/goal-guardrails.md @ccantynz
 /eslint.config.mjs @ccantynz
+/packs/_sdk/ @ccantynz
+/docs/MASTER_BUILD_PLAN.md @ccantynz
 
 # CI Workflows
 /.github/workflows/ @ccantynz
