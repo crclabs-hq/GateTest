@@ -179,7 +179,7 @@ function buildWebPosturePair(i) {
   const pos = buildHardenedSnapshot(i);
   const v = i % 4;
   if (v === 0) delete pos.headers['strict-transport-security'];
-  else if (v === 1) pos.headers['content-security-policy'] = "default-src 'self'; script-src 'unsafe-eval'";
+  else if (v === 1) delete pos.headers['content-security-policy'];
   else if (v === 2) pos.tls.protocol = 'TLSv1.0';
   else pos.probeResponses = [{ path: '/.env', status: 200, contentType: 'text/plain', bodySnippet: `APP_ID=${i}\nDB_HOST=db\n` }];
   return { pos, neg };
