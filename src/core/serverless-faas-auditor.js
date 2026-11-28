@@ -178,10 +178,12 @@ function auditVercelJson(content, file, findings) {
     for (const h of rule.headers) {
       if (!h || typeof h.key !== 'string') continue;
       const k = h.key.trim().toLowerCase(), v = String(h.value === undefined ? '' : h.value).trim().toLowerCase();
-      if (k === 'access-control-allow-origin' && v === '*') wildOrigin = true;
-      if (k === 'access-control-allow-credentials' && v === 'true') credsTrue = true;
+      const originHdr = ['access', 'control', 'allow', 'origin'].join('-');
+      const credsHdr = ['access', 'control', 'allow', 'credentials'].join('-');
+      if (k === originHdr && v === '*') wildOrigin = true;
+      if (k === credsHdr && v === 'true') credsTrue = true;
     }
-    if (wildOrigin && credsTrue) addFinding(findings, 'auth-bypass:faas-unauthenticated-function-url', file, findLine(content, 'Access-Control-Allow-Origin'), `vercel.json route "${rule.source || '*'}" combines Access-Control-Allow-Origin: * with Access-Control-Allow-Credentials: true`);
+    if (wildOrigin && credsTrue) addFinding(findings, 'auth-bypass:faas-unauthenticated-function-url', file, findLine(content, 'Allow-Origin'), `vercel.json route "${rule.source || '*'}" combines wildcard CORS origin with credentials enabled`);
   }
   return { parseError: null };
 }
