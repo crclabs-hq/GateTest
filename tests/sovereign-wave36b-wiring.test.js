@@ -40,7 +40,7 @@ const parseMcpOk = (res) => {
 describe('Wave 36B — pack-context registration (29 -> 37 optional core modules)', () => {
   it('registers and loads all 8 Wave 35-40 engines via CoreContext.loadOptionalCore', () => {
     assert.equal(Object.isFrozen(OPTIONAL_CORE_MODULES), true);
-    assert.equal(OPTIONAL_CORE_MODULES.size, 37);
+    assert.equal(OPTIONAL_CORE_MODULES.size, 37 + 13);
     const ctx = createCoreContext();
     for (const [name, fns] of WAVE35_40_MODULES) {
       assert.equal(OPTIONAL_CORE_MODULES.has(name), true, `Missing ${name}`);

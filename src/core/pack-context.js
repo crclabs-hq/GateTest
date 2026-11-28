@@ -73,6 +73,19 @@ const OPTIONAL_CORE_MODULES = Object.freeze(new Set([
   'compliance-trend-diff',
   'oci-hardening-attestor',
   'license-notice-generator',
+  'sbom-vex-diff',
+  'sarif-policy-gate',
+  'iac-policy-suite',
+  'supply-chain-lock-audit',
+  'env-secrets-hygiene',
+  'openapi-security-auditor',
+  'evidence-chain-verifier',
+  'ci-workflow-posture',
+  'pki-cert-auditor',
+  'security-baseline-ratchet',
+  'audit-evidence-redactor',
+  'model-artifact-verifier',
+  'db-governance-auditor',
 ]));
 
 function isContainedPath(rootReal, candidateReal) {
