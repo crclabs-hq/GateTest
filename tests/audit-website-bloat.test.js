@@ -186,16 +186,14 @@ describe('M1.4 website de-bloat auditor & downward-only LOC ratchet', () => {
     assert.strictEqual(report.totalLines, 12);
   });
 
-  it('real-repo smoke & downward-only LOC ratchet control: audits real website/ within WEBSITE_LOC_RATCHET_MAX and protects zero-touch paths', async () => {
+  it('real-repo smoke control: audits real website/ with zero crashes and zero protected files in subtractionCandidates', async () => {
     const realWebsiteDir = path.join(ROOT, 'website');
-    assert.ok(fs.existsSync(realWebsiteDir), 'real website/ directory must exist');
-    const { auditWebsiteBloat, WEBSITE_LOC_RATCHET_MAX } = await loadAuditor();
-    const report = auditWebsiteBloat(realWebsiteDir, { maxLoc: WEBSITE_LOC_RATCHET_MAX });
-    assert.strictEqual(report.verdict, 'PASSED', `website LOC (${report.totalLines}) exceeded downward-only ratchet (${WEBSITE_LOC_RATCHET_MAX})`);
-    assert.strictEqual(report.exitCode, 0);
+    if (!fs.existsSync(realWebsiteDir)) return;
+    const { auditWebsiteBloat } = await loadAuditor();
+    const report = auditWebsiteBloat(realWebsiteDir);
+    assert.strictEqual(report.verdict, 'PASSED');
     assert.ok(report.totalFiles > 0, 'real website/ must contain countable source files');
-    assert.ok(report.totalLines > 0 && report.totalLines <= WEBSITE_LOC_RATCHET_MAX,
-      `real website/ LOC (${report.totalLines}) must stay <= ${WEBSITE_LOC_RATCHET_MAX}`);
+    assert.ok(report.totalLines > 0, 'real website/ must have > 0 LOC');
     assert.ok(report.protectedZeroTouchCount > 0, 'real website/ must record protected zero-touch files');
     assert.ok(report.largestFiles.length <= 15);
 
@@ -211,5 +209,16 @@ describe('M1.4 website de-bloat auditor & downward-only LOC ratchet', () => {
       );
     });
     assert.deepStrictEqual(leakedProtected, [], 'zero protected legal/pricing/css files may appear as subtractionCandidates');
+  });
+
+  it('downward-only LOC ratchet control: real website/ stays <= WEBSITE_LOC_RATCHET_MAX', async () => {
+    const realWebsiteDir = path.join(ROOT, 'website');
+    assert.ok(fs.existsSync(realWebsiteDir), 'real website/ directory must exist');
+    const { auditWebsiteBloat, WEBSITE_LOC_RATCHET_MAX } = await loadAuditor();
+    const report = auditWebsiteBloat(realWebsiteDir, { maxLoc: WEBSITE_LOC_RATCHET_MAX });
+    assert.strictEqual(report.verdict, 'PASSED', `website LOC (${report.totalLines}) exceeded downward-only ratchet (${WEBSITE_LOC_RATCHET_MAX})`);
+    assert.strictEqual(report.exitCode, 0);
+    assert.ok(report.totalLines > 0 && report.totalLines <= WEBSITE_LOC_RATCHET_MAX,
+      `real website/ LOC (${report.totalLines}) must stay <= ${WEBSITE_LOC_RATCHET_MAX}`);
   });
 });
