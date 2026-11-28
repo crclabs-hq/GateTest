@@ -212,35 +212,3 @@ export function errMessage(err: unknown): string {
 export function defineAction<I, B>(spec: ActionSpec<I, B>): ActionSpec<unknown, unknown> {
   return spec as unknown as ActionSpec<unknown, unknown>;
 }
-
-export interface Declaration {
-  name: string;
-  role: Role;
-  stepUp: boolean;
-  effects: ReadonlyArray<Effect>;
-  /** The blast radius sentence the real handler will compute; the package that implements the action replaces this entry. */
-  blast: string;
-}
-
-/**
- * An action whose ruling is registered now and whose handler lands in a later
- * package. It lists and renders its role, effects and step-up requirement
- * today; running it answers a typed not_implemented (the executor checks
- * `status` before it consumes a grant). It can never report success.
- */
-export function declareAction(d: Declaration): ActionSpec<unknown, unknown> {
-  return defineAction<unknown, unknown>({
-    name: d.name,
-    role: d.role,
-    stepUp: d.stepUp,
-    effects: d.effects,
-    status: "declared",
-    blastRadius: () => d.blast,
-    validate: (input) => (isRecord(input) ? { ok: true, value: input } : { ok: false, reason: "input must be an object" }),
-    load: async () => notChecked(`${d.name} is declared but its handler has not landed`),
-    apply() {
-      throw new Error(`${d.name} is declared; its handler has not landed`);
-    },
-    describe: () => d.name,
-  });
-}
