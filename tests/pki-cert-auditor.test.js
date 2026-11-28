@@ -85,12 +85,12 @@ describe('pki-cert-auditor: offline X.509 PKI & JWKS cryptographic posture audit
     fs.writeFileSync(futureFile, makeCertPem({ subjectCn: 'future.example.test', issuerCn: 'Sovereign Root CA', subjectPubKey: leafKeys.publicKey, issuerPrivKey: caKeys.privateKey, notBefore: '2027-01-01T00:00:00Z', notAfter: '2028-01-01T00:00:00Z', serial: 4 }));
     fs.writeFileSync(soonFile, makeCertPem({ subjectCn: 'soon.example.test', issuerCn: 'Sovereign Root CA', subjectPubKey: leafKeys.publicKey, issuerPrivKey: caKeys.privateKey, notBefore: '2026-01-01T00:00:00Z', notAfter: '2026-12-10T00:00:00Z', serial: 5 }));
 
-    assert.ok(auditPki({ files: [expiredFile], now: FIXED_NOW }).findings.some((f) => f.ruleId === 'pki:expired-certificate' && f.severity === 'BLOCKED'));
-    assert.ok(auditPki({ files: [futureFile], now: FIXED_NOW }).findings.some((f) => f.ruleId === 'pki:not-yet-valid-certificate' && f.severity === 'BLOCKED'));
+    assert.ok(auditPki({ files: [expiredFile], now: FIXED_NOW }).findings.some((f) => f.ruleId === 'tls-security:expired-certificate' && f.severity === 'BLOCKED'));
+    assert.ok(auditPki({ files: [futureFile], now: FIXED_NOW }).findings.some((f) => f.ruleId === 'tls-security:not-yet-valid-certificate' && f.severity === 'BLOCKED'));
     const advRes = auditPki({ files: [soonFile], now: FIXED_NOW, warnDays: 30 });
     assert.equal(advRes.verdict, 'ADVISORY');
     assert.equal(advRes.exitCode, 0);
-    assert.ok(advRes.findings.some((f) => f.ruleId === 'pki:expiring-soon-certificate' && f.severity === 'ADVISORY'));
+    assert.ok(advRes.findings.some((f) => f.ruleId === 'tls-security:expiring-soon-certificate' && f.severity === 'ADVISORY'));
     const strictRes = auditPki({ files: [soonFile], now: FIXED_NOW, warnDays: 30, failOnExpiringSoon: true });
     assert.equal(strictRes.verdict, 'BLOCKED');
     assert.equal(strictRes.exitCode, 1);
@@ -102,7 +102,7 @@ describe('pki-cert-auditor: offline X.509 PKI & JWKS cryptographic posture audit
     fs.writeFileSync(weakFile, makeCertPem({ subjectCn: 'weak.example.test', issuerCn: 'Sovereign Root CA', subjectPubKey: weakRsa.publicKey, issuerPrivKey: caKeys.privateKey, notBefore: '2026-01-01T00:00:00Z', notAfter: '2027-06-01T00:00:00Z', serial: 6 }));
     const weakRes = auditPki({ files: [weakFile], now: FIXED_NOW });
     assert.equal(weakRes.verdict, 'BLOCKED');
-    assert.ok(weakRes.findings.some((f) => f.ruleId === 'pki:weak-cryptographic-key'));
+    assert.ok(weakRes.findings.some((f) => f.ruleId === 'tls-security:weak-cryptographic-key'));
 
     const badChainFile = path.join(dir, 'bad-chain.pem');
     const nonCaIssuer = makeCertPem({ subjectCn: 'Not A CA', issuerCn: 'Not A CA', subjectPubKey: otherCa.publicKey, issuerPrivKey: otherCa.privateKey, notBefore: '2026-01-01T00:00:00Z', notAfter: '2028-01-01T00:00:00Z', isCa: false, serial: 7 });
@@ -110,7 +110,7 @@ describe('pki-cert-auditor: offline X.509 PKI & JWKS cryptographic posture audit
     fs.writeFileSync(badChainFile, `${leafPem}\n${nonCaIssuer}`);
     const chainRes = auditPki({ files: [badChainFile], host: 'wrong.example.test', now: FIXED_NOW });
     assert.equal(chainRes.verdict, 'BLOCKED');
-    assert.ok(chainRes.findings.filter((f) => f.ruleId === 'pki:broken-chain-or-host-mismatch').length >= 3);
+    assert.ok(chainRes.findings.filter((f) => f.ruleId === 'tls-security:broken-chain-or-host-mismatch').length >= 3);
   });
 
   it('JWKS control pair: clean public JWKS passes; leaked private JWK, alg:none, and kty:oct BLOCK', () => {
@@ -126,9 +126,9 @@ describe('pki-cert-auditor: offline X.509 PKI & JWKS cryptographic posture audit
     fs.writeFileSync(badFile, JSON.stringify({ keys: [leakedPriv, { kty: 'oct', kid: 'sym-1', k: 'c2VjcmV0' }] }));
     const badRes = auditPki({ files: [badFile], now: FIXED_NOW });
     assert.equal(badRes.verdict, 'BLOCKED');
-    assert.ok(badRes.findings.some((f) => f.ruleId === 'pki:private-key-material-in-jwks'));
-    assert.ok(badRes.findings.some((f) => f.ruleId === 'pki:weak-cryptographic-key' && f.message.includes('none')));
-    assert.ok(badRes.findings.some((f) => f.ruleId === 'pki:weak-cryptographic-key' && f.message.includes('oct')));
+    assert.ok(badRes.findings.some((f) => f.ruleId === 'tls-security:private-key-material-in-jwks'));
+    assert.ok(badRes.findings.some((f) => f.ruleId === 'tls-security:weak-cryptographic-key' && f.message.includes('none')));
+    assert.ok(badRes.findings.some((f) => f.ruleId === 'tls-security:weak-cryptographic-key' && f.message.includes('oct')));
   });
 
   it('four-state honesty: empty directory and symlink refusal return NOT CHECKED (never PASSED)', () => {

@@ -22,13 +22,13 @@ const ALLOWED_EC_CURVES = new Set(['prime256v1', 'secp256r1', 'P-256', 'secp384r
 const ALLOWED_OKP_CURVES = new Set(['Ed25519', 'Ed448', 'X25519', 'X448']);
 const PRIVATE_JWK_FIELDS = Object.freeze(['d', 'p', 'q', 'dp', 'dq', 'qi']);
 const PKI_RULES = Object.freeze({
-  'pki:expired-certificate': { id: 'pki:expired-certificate', defaultSeverity: 'BLOCKED', shortDescription: 'X.509 certificate has expired' },
-  'pki:not-yet-valid-certificate': { id: 'pki:not-yet-valid-certificate', defaultSeverity: 'BLOCKED', shortDescription: 'X.509 certificate validity window has not started yet' },
-  'pki:expiring-soon-certificate': { id: 'pki:expiring-soon-certificate', defaultSeverity: 'ADVISORY', shortDescription: 'X.509 certificate expires within the configured warning window' },
-  'pki:weak-cryptographic-key': { id: 'pki:weak-cryptographic-key', defaultSeverity: 'BLOCKED', shortDescription: 'Certificate or JWKS uses weak key size, disallowed curve, symmetric key, or alg:none' },
-  'pki:broken-chain-or-host-mismatch': { id: 'pki:broken-chain-or-host-mismatch', defaultSeverity: 'BLOCKED', shortDescription: 'X.509 chain signature/CA constraint failed or leaf host does not match' },
-  'pki:private-key-material-in-jwks': { id: 'pki:private-key-material-in-jwks', defaultSeverity: 'BLOCKED', shortDescription: 'Public JWKS contains private key parameters (d, p, q, dp, dq, qi)' },
-  'pki:malformed-input': { id: 'pki:malformed-input', defaultSeverity: 'BLOCKED', shortDescription: 'Malformed PEM certificate or JWKS JSON input' },
+  'tls-security:expired-certificate': { id: 'tls-security:expired-certificate', defaultSeverity: 'BLOCKED', shortDescription: 'X.509 certificate has expired' },
+  'tls-security:not-yet-valid-certificate': { id: 'tls-security:not-yet-valid-certificate', defaultSeverity: 'BLOCKED', shortDescription: 'X.509 certificate validity window has not started yet' },
+  'tls-security:expiring-soon-certificate': { id: 'tls-security:expiring-soon-certificate', defaultSeverity: 'ADVISORY', shortDescription: 'X.509 certificate expires within the configured warning window' },
+  'tls-security:weak-cryptographic-key': { id: 'tls-security:weak-cryptographic-key', defaultSeverity: 'BLOCKED', shortDescription: 'Certificate or JWKS uses weak key size, disallowed curve, symmetric key, or alg:none' },
+  'tls-security:broken-chain-or-host-mismatch': { id: 'tls-security:broken-chain-or-host-mismatch', defaultSeverity: 'BLOCKED', shortDescription: 'X.509 chain signature/CA constraint failed or leaf host does not match' },
+  'tls-security:private-key-material-in-jwks': { id: 'tls-security:private-key-material-in-jwks', defaultSeverity: 'BLOCKED', shortDescription: 'Public JWKS contains private key parameters (d, p, q, dp, dq, qi)' },
+  'tls-security:malformed-input': { id: 'tls-security:malformed-input', defaultSeverity: 'BLOCKED', shortDescription: 'Malformed PEM certificate or JWKS JSON input' },
 });
 const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
@@ -112,16 +112,16 @@ function auditCertKey(cert, file, subject, findings) {
   const details = pub.asymmetricKeyDetails || {};
   if (keyType === 'rsa' || keyType === 'rsa-pss') {
     const bits = details.modulusLength || 0;
-    if (bits < 2048) pushFinding(findings, 'pki:weak-cryptographic-key', 'BLOCKED', file, subject, `RSA key modulus ${bits} bits is below 2048-bit minimum`);
+    if (bits < 2048) pushFinding(findings, 'tls-security:weak-cryptographic-key', 'BLOCKED', file, subject, `RSA key modulus ${bits} bits is below 2048-bit minimum`);
     return { keyType, keyBits: bits, namedCurve: null };
   }
   if (keyType === 'ec') {
     const curve = details.namedCurve || 'unknown';
-    if (!ALLOWED_EC_CURVES.has(curve)) pushFinding(findings, 'pki:weak-cryptographic-key', 'BLOCKED', file, subject, `EC curve "${curve}" is not in allowed NIST curves (P-256/P-384/P-521)`);
+    if (!ALLOWED_EC_CURVES.has(curve)) pushFinding(findings, 'tls-security:weak-cryptographic-key', 'BLOCKED', file, subject, `EC curve "${curve}" is not in allowed NIST curves (P-256/P-384/P-521)`);
     return { keyType, keyBits: null, namedCurve: curve };
   }
   if (keyType === 'ed25519' || keyType === 'ed448') return { keyType, keyBits: null, namedCurve: keyType };
-  pushFinding(findings, 'pki:weak-cryptographic-key', 'BLOCKED', file, subject, `Unsupported or weak asymmetric key type "${keyType}"`);
+  pushFinding(findings, 'tls-security:weak-cryptographic-key', 'BLOCKED', file, subject, `Unsupported or weak asymmetric key type "${keyType}"`);
   return { keyType, keyBits: details.modulusLength || null, namedCurve: details.namedCurve || null };
 }
 
@@ -129,13 +129,13 @@ function auditPemText(pemText, fileLabel, opts, state) {
   const blocks = pemText.match(PEM_CERT_RE) || [];
   if (blocks.length === 0) {
     if (!pemText.trim()) state.notChecked.push({ file: fileLabel, reason: 'empty PEM file' });
-    else pushFinding(state.findings, 'pki:malformed-input', 'BLOCKED', fileLabel, fileLabel, 'No valid PEM CERTIFICATE blocks found');
+    else pushFinding(state.findings, 'tls-security:malformed-input', 'BLOCKED', fileLabel, fileLabel, 'No valid PEM CERTIFICATE blocks found');
     return;
   }
   const certs = [];
   for (let i = 0; i < blocks.length; i += 1) {
     try { certs.push(new crypto.X509Certificate(blocks[i])); } catch (err) {
-      pushFinding(state.findings, 'pki:malformed-input', 'BLOCKED', fileLabel, `cert[${i}]`, `Malformed X.509 PEM certificate: ${err.message}`);
+      pushFinding(state.findings, 'tls-security:malformed-input', 'BLOCKED', fileLabel, `cert[${i}]`, `Malformed X.509 PEM certificate: ${err.message}`);
     }
   }
   if (certs.length === 0) return;
@@ -148,9 +148,9 @@ function auditPemText(pemText, fileLabel, opts, state) {
     const remainingMs = validToMs - opts.nowMs;
     const daysRemaining = Math.floor(remainingMs / MS_PER_DAY);
     const keyInfo = auditCertKey(cert, fileLabel, subject, state.findings);
-    if (validToMs <= opts.nowMs) pushFinding(state.findings, 'pki:expired-certificate', 'BLOCKED', fileLabel, subject, `Certificate expired at ${new Date(validToMs).toISOString()}`);
-    else if (remainingMs < opts.warnDays * MS_PER_DAY) pushFinding(state.findings, 'pki:expiring-soon-certificate', opts.failOnExpiringSoon ? 'BLOCKED' : 'ADVISORY', fileLabel, subject, `Certificate expires in ${daysRemaining} day(s) (< ${opts.warnDays}-day threshold)`);
-    if (validFromMs > opts.nowMs) pushFinding(state.findings, 'pki:not-yet-valid-certificate', 'BLOCKED', fileLabel, subject, `Certificate is not valid until ${new Date(validFromMs).toISOString()}`);
+    if (validToMs <= opts.nowMs) pushFinding(state.findings, 'tls-security:expired-certificate', 'BLOCKED', fileLabel, subject, `Certificate expired at ${new Date(validToMs).toISOString()}`);
+    else if (remainingMs < opts.warnDays * MS_PER_DAY) pushFinding(state.findings, 'tls-security:expiring-soon-certificate', opts.failOnExpiringSoon ? 'BLOCKED' : 'ADVISORY', fileLabel, subject, `Certificate expires in ${daysRemaining} day(s) (< ${opts.warnDays}-day threshold)`);
+    if (validFromMs > opts.nowMs) pushFinding(state.findings, 'tls-security:not-yet-valid-certificate', 'BLOCKED', fileLabel, subject, `Certificate is not valid until ${new Date(validFromMs).toISOString()}`);
     state.certificates.push({
       file: fileLabel, index: i, subject, issuer: cert.issuer || '', serialNumber: cert.serialNumber || '', fingerprint256: sha256Hex(cert.raw),
       validFrom: new Date(validFromMs).toISOString(), validTo: new Date(validToMs).toISOString(), daysRemaining, keyType: keyInfo.keyType, keyBits: keyInfo.keyBits, namedCurve: keyInfo.namedCurve, ca: Boolean(cert.ca),
@@ -158,12 +158,12 @@ function auditPemText(pemText, fileLabel, opts, state) {
   }
   for (let i = 0; i < certs.length - 1; i += 1) {
     const child = certs[i]; const issuer = certs[i + 1]; const label = child.subject || `cert[${i}]`;
-    if (!issuer.ca) pushFinding(state.findings, 'pki:broken-chain-or-host-mismatch', 'BLOCKED', fileLabel, label, `Issuer cert[${i + 1}] lacks Basic Constraints CA=true`);
+    if (!issuer.ca) pushFinding(state.findings, 'tls-security:broken-chain-or-host-mismatch', 'BLOCKED', fileLabel, label, `Issuer cert[${i + 1}] lacks Basic Constraints CA=true`);
     let sigOk = false;
     try { sigOk = Boolean(child.verify(issuer.publicKey)); } catch (err) { void err; sigOk = false; }
-    if (!sigOk) pushFinding(state.findings, 'pki:broken-chain-or-host-mismatch', 'BLOCKED', fileLabel, label, `Certificate signature at index ${i} failed verification against issuer index ${i + 1}`);
+    if (!sigOk) pushFinding(state.findings, 'tls-security:broken-chain-or-host-mismatch', 'BLOCKED', fileLabel, label, `Certificate signature at index ${i} failed verification against issuer index ${i + 1}`);
   }
-  if (opts.host && !certs[0].checkHost(opts.host)) pushFinding(state.findings, 'pki:broken-chain-or-host-mismatch', 'BLOCKED', fileLabel, certs[0].subject || 'cert[0]', `Leaf certificate does not match host "${opts.host}"`);
+  if (opts.host && !certs[0].checkHost(opts.host)) pushFinding(state.findings, 'tls-security:broken-chain-or-host-mismatch', 'BLOCKED', fileLabel, certs[0].subject || 'cert[0]', `Leaf certificate does not match host "${opts.host}"`);
 }
 
 function publicJwkProjection(jwk) {
@@ -173,29 +173,29 @@ function publicJwkProjection(jwk) {
 }
 function auditJwksText(jsonText, fileLabel, explicit, state) {
   let parsed;
-  try { parsed = JSON.parse(jsonText); } catch (err) { pushFinding(state.findings, 'pki:malformed-input', 'BLOCKED', fileLabel, fileLabel, `Malformed JWKS JSON: ${err.message}`); return; }
+  try { parsed = JSON.parse(jsonText); } catch (err) { pushFinding(state.findings, 'tls-security:malformed-input', 'BLOCKED', fileLabel, fileLabel, `Malformed JWKS JSON: ${err.message}`); return; }
   if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.keys)) {
-    if (explicit || fileLabel.toLowerCase().endsWith('.jwks')) pushFinding(state.findings, 'pki:malformed-input', 'BLOCKED', fileLabel, fileLabel, 'JWKS JSON must be an object with a "keys" array');
+    if (explicit || fileLabel.toLowerCase().endsWith('.jwks')) pushFinding(state.findings, 'tls-security:malformed-input', 'BLOCKED', fileLabel, fileLabel, 'JWKS JSON must be an object with a "keys" array');
     return;
   }
   if (parsed.keys.length === 0) { state.notChecked.push({ file: fileLabel, reason: 'JWKS contains zero keys' }); return; }
   for (let i = 0; i < parsed.keys.length; i += 1) {
     const jwk = parsed.keys[i];
-    if (!jwk || typeof jwk !== 'object' || Array.isArray(jwk)) { pushFinding(state.findings, 'pki:malformed-input', 'BLOCKED', fileLabel, `jwk[${i}]`, 'JWKS entry must be an object'); continue; }
+    if (!jwk || typeof jwk !== 'object' || Array.isArray(jwk)) { pushFinding(state.findings, 'tls-security:malformed-input', 'BLOCKED', fileLabel, `jwk[${i}]`, 'JWKS entry must be an object'); continue; }
     const kid = typeof jwk.kid === 'string' && jwk.kid ? jwk.kid : `jwk[${i}]`;
     const leaked = PRIVATE_JWK_FIELDS.filter((f) => Object.prototype.hasOwnProperty.call(jwk, f) && jwk[f] !== undefined && jwk[f] !== null && jwk[f] !== '');
-    if (leaked.length > 0) pushFinding(state.findings, 'pki:private-key-material-in-jwks', 'BLOCKED', fileLabel, kid, `Public JWKS exposes private key field(s): ${leaked.join(', ')}`);
-    if (typeof jwk.alg === 'string' && jwk.alg.trim().toLowerCase() === 'none') pushFinding(state.findings, 'pki:weak-cryptographic-key', 'BLOCKED', fileLabel, kid, 'JWKS entry specifies disallowed algorithm "none"');
+    if (leaked.length > 0) pushFinding(state.findings, 'tls-security:private-key-material-in-jwks', 'BLOCKED', fileLabel, kid, `Public JWKS exposes private key field(s): ${leaked.join(', ')}`);
+    if (typeof jwk.alg === 'string' && jwk.alg.trim().toLowerCase() === 'none') pushFinding(state.findings, 'tls-security:weak-cryptographic-key', 'BLOCKED', fileLabel, kid, 'JWKS entry specifies disallowed algorithm "none"');
     let modulusLength = null;
-    if (jwk.kty === 'oct') pushFinding(state.findings, 'pki:weak-cryptographic-key', 'BLOCKED', fileLabel, kid, 'Symmetric key (kty="oct") is disallowed in a public JWKS');
+    if (jwk.kty === 'oct') pushFinding(state.findings, 'tls-security:weak-cryptographic-key', 'BLOCKED', fileLabel, kid, 'Symmetric key (kty="oct") is disallowed in a public JWKS');
     else if (jwk.kty === 'RSA') {
       try {
         modulusLength = (crypto.createPublicKey({ key: { kty: 'RSA', n: jwk.n, e: jwk.e }, format: 'jwk' }).asymmetricKeyDetails || {}).modulusLength || 0;
-        if (modulusLength < 2048) pushFinding(state.findings, 'pki:weak-cryptographic-key', 'BLOCKED', fileLabel, kid, `JWKS RSA modulus ${modulusLength} bits is below 2048-bit minimum`);
-      } catch (err) { pushFinding(state.findings, 'pki:weak-cryptographic-key', 'BLOCKED', fileLabel, kid, `Invalid RSA public JWK: ${err.message}`); }
-    } else if (jwk.kty === 'EC') { if (!jwk.crv || !ALLOWED_EC_CURVES.has(jwk.crv)) pushFinding(state.findings, 'pki:weak-cryptographic-key', 'BLOCKED', fileLabel, kid, `JWKS EC curve "${jwk.crv || 'missing'}" is disallowed`); }
-    else if (jwk.kty === 'OKP') { if (!jwk.crv || !ALLOWED_OKP_CURVES.has(jwk.crv)) pushFinding(state.findings, 'pki:weak-cryptographic-key', 'BLOCKED', fileLabel, kid, `JWKS OKP curve "${jwk.crv || 'missing'}" is disallowed`); }
-    else pushFinding(state.findings, 'pki:weak-cryptographic-key', 'BLOCKED', fileLabel, kid, `Unsupported JWKS key type "${jwk.kty || 'missing'}"`);
+        if (modulusLength < 2048) pushFinding(state.findings, 'tls-security:weak-cryptographic-key', 'BLOCKED', fileLabel, kid, `JWKS RSA modulus ${modulusLength} bits is below 2048-bit minimum`);
+      } catch (err) { pushFinding(state.findings, 'tls-security:weak-cryptographic-key', 'BLOCKED', fileLabel, kid, `Invalid RSA public JWK: ${err.message}`); }
+    } else if (jwk.kty === 'EC') { if (!jwk.crv || !ALLOWED_EC_CURVES.has(jwk.crv)) pushFinding(state.findings, 'tls-security:weak-cryptographic-key', 'BLOCKED', fileLabel, kid, `JWKS EC curve "${jwk.crv || 'missing'}" is disallowed`); }
+    else if (jwk.kty === 'OKP') { if (!jwk.crv || !ALLOWED_OKP_CURVES.has(jwk.crv)) pushFinding(state.findings, 'tls-security:weak-cryptographic-key', 'BLOCKED', fileLabel, kid, `JWKS OKP curve "${jwk.crv || 'missing'}" is disallowed`); }
+    else pushFinding(state.findings, 'tls-security:weak-cryptographic-key', 'BLOCKED', fileLabel, kid, `Unsupported JWKS key type "${jwk.kty || 'missing'}"`);
     state.jwksKeys.push({ file: fileLabel, index: i, kid, kty: String(jwk.kty || ''), alg: jwk.alg ? String(jwk.alg) : null, crv: jwk.crv ? String(jwk.crv) : null, modulusLength, fingerprint256: sha256Hex(canonicalJson(publicJwkProjection(jwk))) });
   }
 }
