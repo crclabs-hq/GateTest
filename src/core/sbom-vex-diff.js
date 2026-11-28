@@ -329,7 +329,7 @@ function diffCycloneDxFiles(basePath, headPath, opts = {}) {
   if (!baseRead.ok) notChecked.push({ file: 'base', path: String(basePath || ''), reason: baseRead.reason });
   if (!headRead.ok) notChecked.push({ file: 'head', path: String(headPath || ''), reason: headRead.reason });
   if (notChecked.length > 0) return makeNotChecked(notChecked, blockCopyleft);
-  return diffCycloneDxBundles(baseRead.data, headRead.data, { ...opts, subject: opts.subject || `${path.basename(basePath)}..${path.basename(headPath)}` });
+  return diffCycloneDxBundles(baseRead.data, headRead.data, { ...opts, subject: opts.subject || `${path.basename(basePath)} -> ${path.basename(headPath)}` });
 }
 
 module.exports = {
