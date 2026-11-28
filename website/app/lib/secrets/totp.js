@@ -88,9 +88,4 @@ function matchRecovery(listCsv, code) {
   return hit;
 }
 
-/** Is any second factor configured? (Never reveals which, or what.) */
-function secondFactorConfigured(env = process.env) {
-  return Boolean(base32Decode(env.GATETEST_ADMIN_TOTP_SECRET)) || /[0-9a-fA-F]{64}/.test(String(env.GATETEST_ADMIN_RECOVERY_CODES || ''));
-}
-
-module.exports = { base32Decode, hotp, verifyTotp, recoveryHash, matchRecovery, secondFactorConfigured, STEP_SECONDS };
+module.exports = { base32Decode, hotp, verifyTotp, recoveryHash, matchRecovery, STEP_SECONDS };

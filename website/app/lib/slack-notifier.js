@@ -272,24 +272,6 @@ async function notifyScanComplete(result, opts = {}) {
 }
 
 /**
- * Send a critical finding alert to Slack.
- *
- * @param {object} finding
- * @param {string} repoUrl
- * @param {object} [opts]
- * @param {string} [opts.webhookUrl]
- * @param {string} [opts.mention]
- * @returns {Promise<{ ok: boolean, error?: string }>}
- */
-async function notifyAlert(finding, repoUrl, opts = {}) {
-  const webhookUrl = opts.webhookUrl || process.env.SLACK_WEBHOOK_URL;
-  if (!webhookUrl) return { ok: false, error: 'SLACK_WEBHOOK_URL not set' };
-
-  const blocks = buildAlertBlocks(finding, repoUrl, opts.mention);
-  return postToWebhook(webhookUrl, blocks, `GateTest Alert: ${finding.module} — ${finding.message}`);
-}
-
-/**
  * Post a developer digest to Slack.
  *
  * @param {object} digest
@@ -368,7 +350,6 @@ module.exports = {
   buildDigestBlocks,
   postToWebhook,
   notifyScanComplete,
-  notifyAlert,
   notifyDigest,
   verifySlashSignature,
   parseSlashBody,

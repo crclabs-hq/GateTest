@@ -18,7 +18,6 @@ const claims = require("./paid-session-claims") as {
   complete: (sql: unknown, p: ClaimKey & { ref?: string | null }) => Promise<boolean>;
   markDelivering: (sql: unknown, p: ClaimKey) => Promise<boolean>;
   release: (sql: unknown, p: ClaimKey & { countAttempt?: boolean }) => Promise<boolean>;
-  stateOf: (sql: unknown, p: ClaimKey) => Promise<{ state: string }>;
 };
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -72,11 +71,6 @@ export async function markPaidDelivering(key: ClaimKey): Promise<boolean> {
   const sql = sqlOrNull();
   return sql ? claims.markDelivering(sql, key) : false;
 }
-
-export const paidClaimState = async (key: ClaimKey): Promise<{ state: string }> => {
-  const sql = sqlOrNull();
-  return sql ? claims.stateOf(sql, key) : { state: "not_checked" };
-};
 
 /**
  * How a finished fix run settles its claim. Only a created PR spends the purchase.

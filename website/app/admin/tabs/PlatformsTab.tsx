@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { httpFailure, readJsonRecord as readJsonBody } from "@/app/lib/admin-fetch";
 import PlatformSiblings from "./PlatformSiblings";
 import { useAdminStepUp } from "../useAdminStepUp";
 
@@ -12,23 +13,6 @@ interface PlatformRow {
   github_org: string;
   display_url: string | null;
   added_at: string;
-}
-
-// Parse a JSON body without losing the HTTP status when the body is not JSON
-// (an unhandled route error is a bare 500 with no JSON).
-async function readJsonBody(res: Response): Promise<Record<string, unknown>> {
-  try {
-    const d = await res.json();
-    return d && typeof d === "object" ? (d as Record<string, unknown>) : {};
-  } catch { /* error-ok — non-JSON body; the caller still reports res.status */
-    return {};
-  }
-}
-
-// "HTTP 500: Internal Server Error" — status plus the server's own reason.
-function httpFailure(res: Response, data: Record<string, unknown>): string {
-  const reason = data.error || data.message || res.statusText || "no reason given";
-  return `HTTP ${res.status}: ${String(reason)}`;
 }
 
 export function PlatformsTab() {
