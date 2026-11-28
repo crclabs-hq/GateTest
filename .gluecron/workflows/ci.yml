@@ -262,16 +262,23 @@ jobs:
       # Not merged into one process: the Self-scan and the Website build stay
       # AFTER this step (see below). Measured 2026-11-17 on the pool runner:
       # nproc=8, 15 GB.
-      # Static fast-fail lanes (tsc, lint, modules-load, secrets) already ran
-      # before Chromium above (`--max-parallel 4`). This step runs the heavy
-      # test/PostgreSQL/oracle lanes at `--max-parallel 3` to prevent CPU
-      # starvation timeouts on `fast-suite`'s 60 s per-file cap:
+      # Static fast-fail lanes (tsc, lint, modules-load, secrets,
+      # sovereign-oracles) already ran before Chromium above (`--max-parallel 4`).
+      # This step packs the 8-core / 15 GB runner at `--max-parallel 2`: Slot 1
+      # runs `fast-suite` at `--concurrency 6` (keeping its 60 s per-file cap)
+      # while Slot 2 drains the six sibling heavy lanes sequentially in LPT
+      # (longest-processing-time-first) order: `pg-stores`, `pg-queue`,
+      # `app-server-untrusted`, `ci-templates`, `package-smoke`, `inert-sweep`
+      # (measured merge_group run #4172: 220.3 s combined vs 667.1 s for
+      # `fast-suite` at 4 workers). Peak concurrency is strictly 6 + 2 = 8
+      # workers during `pg-stores` (`--concurrency 2`) and 6 + 1 = 7 during
+      # the other five sibling lanes — zero CPU oversubscription and zero
+      # idle-core tail while `fast-suite` finishes:
       # fast-suite = "All tests pass" (comment below),
-      # package-smoke / inert-sweep / pg-queue / pg-stores / ci-templates =
-      # the five heavy-file steps (each starts its own throwaway PostgreSQL on
-      # a private unix socket, so they cannot collide).
-      # sovereign-oracles = offline syntax checks + zero-mock adversarial
-      # probes (crypto/php/ssrf/lsp/standing) + turnkey 100k sovereign demo.
+      # pg-stores / pg-queue / app-server-untrusted / ci-templates /
+      # package-smoke / inert-sweep = the six heavy-file lanes (each PG lane
+      # starts its own throwaway PostgreSQL on a private unix socket, so they
+      # cannot collide).
       # pg-stores also carries the ADR-015 console core (since 2026-11-17): the
       # console migration runner, the action row-count guard, the job store,
       # console search, the fail-closed limiter store and the queue event feed's
@@ -309,13 +316,13 @@ jobs:
       # `grep -A 14 "^✗ "` below.
       - name: Independent checks as concurrent lanes (tests, heavy files)
         run: |
-          node scripts/ci/run-lanes.js --timeout-ms 1200000 --max-parallel 3 \
+          node scripts/ci/run-lanes.js --timeout-ms 1200000 --max-parallel 2 \
             --lane 'fast-suite@900=set -o pipefail
           export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest
           export GATETEST_REQUIRE_BABEL=1
           export GATETEST_REQUIRE_BROWSER=1
           echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"
-          node scripts/run-tests.js --timeout 60000 --timings /tmp/test-timings.json --slowest 15 tests/*.test.js 2>&1 | tee /tmp/test-suite.tap
+          node scripts/run-tests.js --concurrency 6 --timeout 60000 --timings /tmp/test-timings.json --slowest 15 tests/*.test.js 2>&1 | tee /tmp/test-suite.tap
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
             echo "=========================================================="
@@ -324,12 +331,12 @@ jobs:
             grep -A 14 "^✗ " /tmp/test-suite.tap || echo "(no failing file block found; failure may be a process-level error)"
             exit "$STATUS"
           fi' \
-            --lane 'package-smoke=node scripts/run-tests.js --timeout 300000 tests/heavy/package-smoke.test.js' \
-            --lane 'inert-sweep=node scripts/run-tests.js --timeout 300000 tests/heavy/inert-fixture-sweep.test.js' \
-            --lane 'pg-queue=GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 300000 tests/heavy/scan-queue-real-postgres.test.js' \
             --lane 'pg-stores=GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --concurrency 2 --timeout 120000 tests/heavy/admin-session-store-pg.test.js tests/heavy/support-inbound-pg.test.js tests/heavy/installation-store-pg.test.js tests/heavy/noise-dismissals-pg.test.js tests/heavy/control-core-pg.test.js tests/heavy/db-backup-pg.test.js tests/heavy/db-migrate-pg.test.js tests/heavy/console-migrate-pg.test.js tests/heavy/control-actions-rowcount-pg.test.js tests/heavy/control-jobs-pg.test.js tests/heavy/control-search-pg.test.js tests/heavy/control-rate-pg.test.js tests/heavy/queue-events-isolation-pg.test.js' \
+            --lane 'pg-queue=GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 300000 tests/heavy/scan-queue-real-postgres.test.js' \
+            --lane 'app-server-untrusted=node scripts/run-tests.js --timeout 600000 tests/heavy/app-server-no-exec.test.js tests/heavy/app-server-untrusted.test.js' \
             --lane 'ci-templates=node scripts/run-tests.js --timeout 900000 tests/heavy/ci-templates-execute.test.js' \
-            --lane 'app-server-untrusted=node scripts/run-tests.js --timeout 600000 tests/heavy/app-server-no-exec.test.js tests/heavy/app-server-untrusted.test.js'
+            --lane 'package-smoke=node scripts/run-tests.js --timeout 300000 tests/heavy/package-smoke.test.js' \
+            --lane 'inert-sweep=node scripts/run-tests.js --timeout 300000 tests/heavy/inert-fixture-sweep.test.js'
 
       # CLAUDE.md's "self-scan LAST" rule is about judging the tree as pushed:
       # these two scans judge the tree after every test lane has finished, and
