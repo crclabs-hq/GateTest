@@ -71,6 +71,15 @@ function exprTaintSource(exprTokens, taintedVars, taintReturningFns, opts = {}) 
       if (hasEntQuotesFlag(exprTokens, i + 1, closeIdx)) { i = closeIdx; continue; }
       if (opts.includeXssHelpers) return `${t.value}(missing ENT_QUOTES)`;
     }
+    if (t.type === 'ident' && t.value.toLowerCase() === 'array_map' && exprTokens[i + 1] && exprTokens[i + 1].value === '(') {
+      const closeIdx = findMatchingDelim(exprTokens, i + 1, '(', ')');
+      const mapArgs = splitTopLevelArgs(exprTokens, i + 2, closeIdx);
+      const cb = mapArgs[0] && mapArgs[0][0];
+      if (cb && cb.type === 'string' && sanitizers.has(cb.value.replace(/^\\+/, '').toLowerCase())) {
+        i = closeIdx;
+        continue;
+      }
+    }
     if (t.type === 'ident' && (sanitizers.has(t.value.toLowerCase()) || BOOL_PREDICATES.has(t.value.toLowerCase()))
         && exprTokens[i + 1] && exprTokens[i + 1].value === '(') {
       i = findMatchingDelim(exprTokens, i + 1, '(', ')');

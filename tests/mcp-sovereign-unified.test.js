@@ -12,6 +12,8 @@ const {
   SOVEREIGN_TOOL_NAMES,
   EXTENDED_SOVEREIGN_TOOL_NAMES,
   EXTENDED_SOVEREIGN_TOOL_DEFS,
+  POSTURE_MCP_TOOL_NAMES,
+  POSTURE_MCP_TOOLS,
   ALL_SOVEREIGN_TOOL_NAMES,
   dispatchSovereignTool,
 } = require('../src/core/mcp-sovereign-tools');
@@ -33,6 +35,13 @@ const EXPECTED_EXTENDED_TOOLS = [
   'sovereign_sql_migration',
   'sovereign_sarif_diff',
   'sovereign_executive_scorecard',
+];
+
+const EXPECTED_POSTURE_TOOLS = [
+  'sovereign_web_posture_audit',
+  'sovereign_staging_verify',
+  'sovereign_roe_verify',
+  'sovereign_correlate_findings',
 ];
 
 function withTmp(fn) {
@@ -58,23 +67,29 @@ function makeSarif(results) {
   };
 }
 
-describe('Unified Sovereign MCP tool registry (6 core + 7 extended = 13)', () => {
-  it('preserves frozen 6-tool SOVEREIGN_TOOL_NAMES and exposes 7 extended + 13 unified names', () => {
+describe('Unified Sovereign MCP tool registry (6 core + 7 extended + 4 posture = 17)', () => {
+  it('preserves frozen 6-tool SOVEREIGN_TOOL_NAMES and exposes 7 extended + 4 posture + 17 unified names', () => {
     assert.equal(Object.isFrozen(SOVEREIGN_TOOL_NAMES), true);
     assert.equal(Object.isFrozen(EXTENDED_SOVEREIGN_TOOL_NAMES), true);
     assert.equal(Object.isFrozen(EXTENDED_SOVEREIGN_TOOL_DEFS), true);
+    assert.equal(Object.isFrozen(POSTURE_MCP_TOOL_NAMES), true);
+    assert.equal(Object.isFrozen(POSTURE_MCP_TOOLS), true);
     assert.equal(Object.isFrozen(ALL_SOVEREIGN_TOOL_NAMES), true);
 
     assert.equal(SOVEREIGN_TOOL_NAMES.length, 6);
     assert.equal(EXTENDED_SOVEREIGN_TOOL_NAMES.length, 7);
     assert.equal(EXTENDED_SOVEREIGN_TOOL_DEFS.length, 7);
-    assert.equal(ALL_SOVEREIGN_TOOL_NAMES.length, 13);
+    assert.equal(POSTURE_MCP_TOOL_NAMES.length, 4);
+    assert.equal(POSTURE_MCP_TOOLS.length, 4);
+    assert.equal(ALL_SOVEREIGN_TOOL_NAMES.length, 17);
 
     assert.deepEqual([...SOVEREIGN_TOOL_NAMES], EXPECTED_CORE_TOOLS);
     assert.deepEqual([...EXTENDED_SOVEREIGN_TOOL_NAMES], EXPECTED_EXTENDED_TOOLS);
-    assert.deepEqual([...ALL_SOVEREIGN_TOOL_NAMES], [...EXPECTED_CORE_TOOLS, ...EXPECTED_EXTENDED_TOOLS]);
-    assert.equal(new Set(ALL_SOVEREIGN_TOOL_NAMES).size, 13);
+    assert.deepEqual([...POSTURE_MCP_TOOL_NAMES], EXPECTED_POSTURE_TOOLS);
+    assert.deepEqual([...ALL_SOVEREIGN_TOOL_NAMES], [...EXPECTED_CORE_TOOLS, ...EXPECTED_EXTENDED_TOOLS, ...EXPECTED_POSTURE_TOOLS]);
+    assert.equal(new Set(ALL_SOVEREIGN_TOOL_NAMES).size, 17);
     assert.deepEqual(EXTENDED_SOVEREIGN_TOOL_DEFS.map((d) => d.name), EXPECTED_EXTENDED_TOOLS);
+    assert.deepEqual(POSTURE_MCP_TOOLS.map((d) => d.name), EXPECTED_POSTURE_TOOLS);
   });
 
   it('keeps unified tool metadata and source strictly vendor-neutral', () => {
@@ -82,6 +97,7 @@ describe('Unified Sovereign MCP tool registry (6 core + 7 extended = 13)', () =>
     const vendorRe = new RegExp(`\\b(?:${blockedVendors.join('|')})\\b`, 'i');
     assert.doesNotMatch(JSON.stringify(ALL_SOVEREIGN_TOOL_NAMES), vendorRe);
     assert.doesNotMatch(JSON.stringify(EXTENDED_SOVEREIGN_TOOL_DEFS), vendorRe);
+    assert.doesNotMatch(JSON.stringify(POSTURE_MCP_TOOLS), vendorRe);
     const srcText = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'mcp-sovereign-tools.js'), 'utf8');
     assert.doesNotMatch(srcText, vendorRe);
   });

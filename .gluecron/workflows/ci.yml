@@ -207,7 +207,7 @@ jobs:
             --lane 'lint=npm run lint' \
             --lane 'modules-load=bash scripts/ci/check-modules-load.sh' \
             --lane 'secrets=bash scripts/ci/check-key-shapes.sh' \
-            --lane 'sovereign-oracles=bash -n scripts/adversarial-verify.sh && bash -n .githooks/pre-push && bash -n infra/appliance/install.sh && node scripts/adversarial-probes.mjs --all --out /tmp/ci-sovereign-proof.json && node demos/sovereign-100k/run-demo.js --out /tmp/ci-sovereign-demo && LOC_JUST="$(git log -n 20 --format=%B origin/main..HEAD | sed -nE "s/^[[:space:]]*Loc-Justification:[[:space:]]*([^[:space:]].*)$/\1/p" | head -n 1)" && if [ -z "$LOC_JUST" ]; then LOC_JUST="$(git log -1 --format=%B HEAD | sed -nE "s/^[[:space:]]*Loc-Justification:[[:space:]]*([^[:space:]].*)$/\1/p" | head -n 1)"; fi && if [ -n "$LOC_JUST" ]; then node scripts/build-goal-proof.mjs --out /tmp/ci-goal-proof.json --loc-justification="$LOC_JUST"; else node scripts/build-goal-proof.mjs --out /tmp/ci-goal-proof.json; fi && node scripts/enforce-goal-guardrails.mjs --mode=ci --base=origin/main --proof=/tmp/ci-goal-proof.json'
+            --lane 'sovereign-oracles=ORACLE_TMP="$(mktemp -d)" && trap "rm -rf \"$ORACLE_TMP\"" EXIT && bash -n scripts/adversarial-verify.sh && bash -n .githooks/pre-push && bash -n infra/appliance/install.sh && node scripts/adversarial-probes.mjs --all --out "$ORACLE_TMP/ci-sovereign-proof.json" && node demos/sovereign-100k/run-demo.js --out "$ORACLE_TMP/ci-sovereign-demo" && LOC_JUST="$(git log -n 20 --format=%B origin/main..HEAD | sed -nE "s/^[[:space:]]*Loc-Justification:[[:space:]]*([^[:space:]].*)$/\1/p" | head -n 1)" && if [ -z "$LOC_JUST" ]; then LOC_JUST="$(git log -1 --format=%B HEAD | sed -nE "s/^[[:space:]]*Loc-Justification:[[:space:]]*([^[:space:]].*)$/\1/p" | head -n 1)"; fi && if [ -n "$LOC_JUST" ]; then node scripts/build-goal-proof.mjs --out "$ORACLE_TMP/ci-goal-proof.json" --loc-justification="$LOC_JUST"; else node scripts/build-goal-proof.mjs --out "$ORACLE_TMP/ci-goal-proof.json"; fi && node scripts/enforce-goal-guardrails.mjs --mode=ci --base=origin/main --proof="$ORACLE_TMP/ci-goal-proof.json"'
 
       # Chromium for the suite's real-browser tests. The key is the
       # @playwright/test version + the Chromium revision it pins, written to
@@ -262,16 +262,24 @@ jobs:
       # Not merged into one process: the Self-scan and the Website build stay
       # AFTER this step (see below). Measured 2026-11-17 on the pool runner:
       # nproc=8, 15 GB.
-      # Static fast-fail lanes (tsc, lint, modules-load, secrets) already ran
-      # before Chromium above (`--max-parallel 4`). This step runs the heavy
-      # test/PostgreSQL/oracle lanes at `--max-parallel 3` to prevent CPU
-      # starvation timeouts on `fast-suite`'s 60 s per-file cap:
+      # Static fast-fail lanes (tsc, lint, modules-load, secrets,
+      # sovereign-oracles) already ran before Chromium above (`--max-parallel 4`).
+      # This step packs each 2-seat (`maxSteps: 2`) 8-core / 15 GB Merjax runner
+      # at `--max-parallel 2`: Slot 1 runs `fast-suite` at `--concurrency 4`
+      # (keeping its 60 s per-file cap) while Slot 2 drains the six sibling
+      # heavy lanes sequentially in LPT (longest-processing-time-first) order:
+      # `pg-stores`, `pg-queue`, `app-server-untrusted`, `ci-templates`,
+      # `package-smoke`, `inert-sweep`. Peak concurrency per job is strictly
+      # 4 + 2 = 6 workers during `pg-stores` (`--concurrency 2`) and 4 + 1 = 5
+      # during the other five sibling lanes, so 2 concurrent jobs on the same
+      # 8-core host fit without 2x CPU oversubscription (runs #4193/#4196/#4197
+      # hit 60 s timeout flakes when `--concurrency 6` spawned 2*(6+2)=16
+      # workers across 8 physical cores):
       # fast-suite = "All tests pass" (comment below),
-      # package-smoke / inert-sweep / pg-queue / pg-stores / ci-templates =
-      # the five heavy-file steps (each starts its own throwaway PostgreSQL on
-      # a private unix socket, so they cannot collide).
-      # sovereign-oracles = offline syntax checks + zero-mock adversarial
-      # probes (crypto/php/ssrf/lsp/standing) + turnkey 100k sovereign demo.
+      # pg-stores / pg-queue / app-server-untrusted / ci-templates /
+      # package-smoke / inert-sweep = the six heavy-file lanes (each PG lane
+      # starts its own throwaway PostgreSQL on a private unix socket, so they
+      # cannot collide).
       # pg-stores also carries the ADR-015 console core (since 2026-11-17): the
       # console migration runner, the action row-count guard, the job store,
       # console search, the fail-closed limiter store and the queue event feed's
@@ -309,27 +317,29 @@ jobs:
       # `grep -A 14 "^✗ "` below.
       - name: Independent checks as concurrent lanes (tests, heavy files)
         run: |
-          node scripts/ci/run-lanes.js --timeout-ms 1200000 --max-parallel 3 \
+          node scripts/ci/run-lanes.js --timeout-ms 1200000 --max-parallel 2 \
             --lane 'fast-suite@900=set -o pipefail
+          SUITE_TMP="$(mktemp -d)" || exit 1
+          trap "rm -rf \"$SUITE_TMP\"" EXIT
           export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest
           export GATETEST_REQUIRE_BABEL=1
           export GATETEST_REQUIRE_BROWSER=1
           echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"
-          node scripts/run-tests.js --timeout 60000 --timings /tmp/test-timings.json --slowest 15 tests/*.test.js 2>&1 | tee /tmp/test-suite.tap
+          node scripts/run-tests.js --concurrency 4 --timeout 60000 --timings "$SUITE_TMP/test-timings.json" --slowest 15 tests/*.test.js 2>&1 | tee "$SUITE_TMP/test-suite.tap"
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
             echo "=========================================================="
             echo "  TEST FAILURES (extracted for log-tail visibility):"
             echo "=========================================================="
-            grep -A 14 "^✗ " /tmp/test-suite.tap || echo "(no failing file block found; failure may be a process-level error)"
+            grep -A 14 "^✗ " "$SUITE_TMP/test-suite.tap" || echo "(no failing file block found; failure may be a process-level error)"
             exit "$STATUS"
           fi' \
-            --lane 'package-smoke=node scripts/run-tests.js --timeout 300000 tests/heavy/package-smoke.test.js' \
-            --lane 'inert-sweep=node scripts/run-tests.js --timeout 300000 tests/heavy/inert-fixture-sweep.test.js' \
-            --lane 'pg-queue=GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 300000 tests/heavy/scan-queue-real-postgres.test.js' \
             --lane 'pg-stores=GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --concurrency 2 --timeout 120000 tests/heavy/admin-session-store-pg.test.js tests/heavy/support-inbound-pg.test.js tests/heavy/installation-store-pg.test.js tests/heavy/noise-dismissals-pg.test.js tests/heavy/control-core-pg.test.js tests/heavy/db-backup-pg.test.js tests/heavy/db-migrate-pg.test.js tests/heavy/console-migrate-pg.test.js tests/heavy/control-actions-rowcount-pg.test.js tests/heavy/control-jobs-pg.test.js tests/heavy/control-search-pg.test.js tests/heavy/control-rate-pg.test.js tests/heavy/queue-events-isolation-pg.test.js' \
+            --lane 'pg-queue=GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 300000 tests/heavy/scan-queue-real-postgres.test.js' \
+            --lane 'app-server-untrusted=node scripts/run-tests.js --timeout 600000 tests/heavy/app-server-no-exec.test.js tests/heavy/app-server-untrusted.test.js' \
             --lane 'ci-templates=node scripts/run-tests.js --timeout 900000 tests/heavy/ci-templates-execute.test.js' \
-            --lane 'app-server-untrusted=node scripts/run-tests.js --timeout 600000 tests/heavy/app-server-no-exec.test.js tests/heavy/app-server-untrusted.test.js'
+            --lane 'package-smoke=node scripts/run-tests.js --timeout 300000 tests/heavy/package-smoke.test.js' \
+            --lane 'inert-sweep=node scripts/run-tests.js --timeout 300000 tests/heavy/inert-fixture-sweep.test.js'
 
       # CLAUDE.md's "self-scan LAST" rule is about judging the tree as pushed:
       # these two scans judge the tree after every test lane has finished, and
