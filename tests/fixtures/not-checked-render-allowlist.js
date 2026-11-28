@@ -202,7 +202,6 @@ module.exports = [
   { file: "app/lib/gluecron-callback.js", label: "resendRow()", why: "a helper that builds comment/report text from authored parts; its watched reads are checked at their own lines" }, // retired-ok: gluecron-* file names are compatibility names
   { file: "app/lib/release-notifier.js", label: "String(err)", why: "logged or returned to an operator job; not a visitor-facing field" },
   { file: "app/lib/slack-notifier.js", label: "postToWebhook()", why: "a helper that builds comment/report text from authored parts; its watched reads are checked at their own lines" },
-  { file: "app/lib/slack-notifier.js", label: "buildAlertBlocks()", why: "a helper that builds comment/report text from authored parts; its watched reads are checked at their own lines" },
   { file: "app/lib/support/admin-report.js", label: "String(err)", why: "logged or returned to an operator job; not a visitor-facing field" },
   { file: "app/lib/support/admin-report.js", label: "section()", why: "a helper that builds comment/report text from authored parts; its watched reads are checked at their own lines" },
   { file: "app/lib/support/admin-report.js", label: "escalationSection()", why: "a helper that builds comment/report text from authored parts; its watched reads are checked at their own lines" },
