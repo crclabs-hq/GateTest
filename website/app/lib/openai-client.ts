@@ -29,13 +29,60 @@ interface OpenAiResponse {
 const ENDPOINT = "https://api.openai.com/v1/chat/completions";
 const DEFAULT_TIMEOUT_MS = 45_000;
 
-export function isOpenAiConfigured(): boolean {
-  return Boolean(process.env.OPENAI_API_KEY);
+function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === "127.0.0.1" || h === "localhost" || h === "[::1]" || h === "::1";
+}
+
+/**
+ * Resolve the Chat Completions endpoint.
+ * When `AI_BASE_URL` is configured, allows `https:` gateways or loopback-only
+ * `http:` bridges and fails closed (`null`) on malformed or unsafe URLs.
+ */
+export function resolveChatCompletionsUrl(
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  const raw = typeof env.AI_BASE_URL === "string" ? env.AI_BASE_URL.trim() : "";
+  if (!raw) return ENDPOINT;
+  const cleaned = raw.replace(/\/+$/, "");
+  let u: URL;
+  try {
+    u = new URL(cleaned);
+  } catch {
+    return null;
+  }
+  if (u.username || u.password || u.search || u.hash) return null;
+  const schemeOk = u.protocol === "https:" || (u.protocol === "http:" && isLoopbackHost(u.hostname));
+  if (!schemeOk) return null;
+  const basePath = u.pathname.replace(/\/+$/, "");
+  u.pathname = /\/v1$/i.test(basePath) ? `${basePath}/chat/completions` : `${basePath}/v1/chat/completions`;
+  return u.toString();
+}
+
+export function isOpenAiConfigured(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const base = typeof env.AI_BASE_URL === "string" ? env.AI_BASE_URL.trim() : "";
+  if (base) return resolveChatCompletionsUrl(env) !== null;
+  return Boolean(typeof env.OPENAI_API_KEY === "string" && env.OPENAI_API_KEY.trim());
 }
 
 export async function openAiCall(opts: OpenAiCallOptions): Promise<OpenAiResponse> {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) {
+  const baseUrl = (process.env.AI_BASE_URL || "").trim();
+  const endpoint = resolveChatCompletionsUrl(process.env);
+  if (!endpoint) {
+    return {
+      ok: false,
+      status: 0,
+      text: "",
+      usage: { promptTokens: 0, completionTokens: 0 },
+      rawError: "AI_BASE_URL is invalid or uses a disallowed scheme",
+    };
+  }
+  const apiKey = baseUrl
+    ? (process.env.AI_API_KEY || process.env.OPENAI_API_KEY || "").trim()
+    : (process.env.OPENAI_API_KEY || "").trim();
+  if (!baseUrl && !apiKey) {
     return {
       ok: false,
       status: 0,
@@ -58,14 +105,16 @@ export async function openAiCall(opts: OpenAiCallOptions): Promise<OpenAiRespons
     temperature: 0.2,
   };
 
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    connection: "close",
+  };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
   try {
-    const res = await fetch(ENDPOINT, {
+    const res = await fetch(endpoint, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-        connection: "close",
-      },
+      headers,
       body: JSON.stringify(payload),
       signal: controller.signal,
       keepalive: false,
