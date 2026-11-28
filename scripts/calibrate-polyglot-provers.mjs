@@ -126,7 +126,7 @@ function buildK8sPair(i) {
 
 function buildSqlPair(i) {
   const v = i % 4;
-  if (v === 0) return { file: `migrations/rls_${i}.sql`, pos: `ALTER TABLE tenant_rec_${i} DISABLE ROW LEVEL SECURITY;\n`, neg: `ALTER TABLE tenant_rec_${i} ENABLE ROW LEVEL SECURITY;\n` };
+  if (v === 0) return { file: `migrations/rls_${i}.sql`, pos: `CREATE POLICY open_del_${i} ON tenant_rec_${i} FOR DELETE USING (true);\n`, neg: `CREATE POLICY scoped_del_${i} ON tenant_rec_${i} FOR DELETE USING (auth.uid() = owner_id);\n` };
   if (v === 1) return { file: `migrations/pol_${i}.sql`, pos: `CREATE POLICY open_${i} ON tenant_rec_${i} FOR UPDATE USING (true) WITH CHECK (true);\n`, neg: `CREATE POLICY scoped_${i} ON tenant_rec_${i} FOR UPDATE USING (auth.uid() = owner_id) WITH CHECK (auth.uid() = owner_id);\n` };
   if (v === 2) return { file: `migrations/fn_${i}.sql`, pos: `CREATE OR REPLACE FUNCTION sync_${i}() RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN PERFORM 1; END; $$;\n`, neg: `CREATE OR REPLACE FUNCTION sync_${i}() RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$ BEGIN PERFORM 1; END; $$;\n` };
   return { file: `migrations/grant_${i}.sql`, pos: `GRANT ALL PRIVILEGES ON tenant_rec_${i} TO anon;\n`, neg: `GRANT SELECT ON tenant_rec_${i} TO authenticated;\n` };
