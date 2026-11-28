@@ -1,0 +1,37 @@
+{
+  "id": "sovereign-ai-risk-dossier",
+  "version": "1.0.0",
+  "name": "Sovereign AI Risk, Agent-Policy & Conformity Dossier Pack",
+  "description": "Zero-egress AI model inventory, agent-policy least-privilege verification, offline regulatory conformity readiness, incident-readiness dossier, and executive board risk brief.",
+  "entry": "index.js",
+  "zeroEgress": true,
+  "standingThreshold": 0.95,
+  "requiredCoreParsers": ["js-ts"],
+  "reportTemplates": ["md", "html", "json", "sarif"],
+  "rules": [
+    {
+      "id": "airisk-agent-policy-blocker",
+      "defaultVerdict": "BLOCKED",
+      "standing": "proven",
+      "description": "Blocks unrestricted shell/write permissions, hardcoded secrets, unpinned runners, prompt overrides, or remote egress in agent manifests."
+    },
+    {
+      "id": "airisk-conformity-gap",
+      "defaultVerdict": "BLOCKED",
+      "standing": "proven",
+      "description": "Blocks failing regulatory conformity articles including broken agent boundaries, tampered attestations, or unpinned shadow AI components."
+    },
+    {
+      "id": "airisk-inventory-oversight-gap",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Flags inventoried AI packages, weights, prompts, or agent manifests lacking accountable human oversight sign-offs or verified merge attestations."
+    },
+    {
+      "id": "airisk-incident-readiness-gap",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Flags missing or incomplete statutory incident notification readiness fields or unattached cryptographic evidence artifacts."
+    }
+  ]
+}
