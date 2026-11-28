@@ -9,11 +9,12 @@ const path = require('node:path');
 const PKG_VERSION = require('../../package.json').version;
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { isExcludedDirAt } = require('./walk-excludes');
+const { stripPythonStringsAndComments } = require('./source-strip');
 
 const EDGE_PROXY_PREDICATE_TYPE = 'https://gatetest.io/schemas/edge-proxy-posture/v1';
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const MAX_CONFIG_BYTES = 1024 * 1024;
-const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', 'coverage', '.gatetest', '.claude']);
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const DEPRECATED_TLS_RE = /^\+?(?:sslv?[23]|tlsv?1(?:\.0|\.1)?)$/i;
@@ -84,14 +85,11 @@ function resolveKind(baseName, content) {
 }
 
 function stripComment(line) {
-  let quote = null;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (quote) { if (ch === '\\') i += 1; else if (ch === quote) quote = null; continue; }
-    if (ch === '"' || ch === '\'') { quote = ch; continue; }
-    if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i).trim();
-  }
-  return line.trim();
+  const masked = stripPythonStringsAndComments(line);
+  const trimmed = masked.trimEnd();
+  if (trimmed.length === line.trimEnd().length) return line.trim();
+  const hashIdx = line.indexOf('#', trimmed.length);
+  return (hashIdx >= 0 ? line.slice(0, hashIdx) : line).trim();
 }
 
 function parseHeaderDirective(clean, kind, inCaddyHeader) {
@@ -178,7 +176,7 @@ function walkProxyDir(rootDir, auditedFiles, findings, notChecked) {
       const full = path.join(dir, ent.name);
       const rel = toPosix(path.relative(realRoot, full));
       if (ent.isSymbolicLink()) { if (recognizeKindByName(ent.name)) notChecked.push({ path: rel, reason: 'symlink-refused' }); continue; }
-      if (ent.isDirectory()) { if (!SKIP_DIRS.has(ent.name)) visit(full); continue; }
+      if (ent.isDirectory()) { if (!isExcludedDirAt(full, ent.name)) visit(full); continue; }
       if (!ent.isFile() || !recognizeKindByName(ent.name)) continue;
       const read = readFileNoFollow(full);
       if (!read.ok) { notChecked.push({ path: rel, reason: read.reason }); continue; }
