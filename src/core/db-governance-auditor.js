@@ -11,11 +11,11 @@ const path = require('node:path');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const PKG_VERSION = require('../../package.json').version;
+const { isExcludedDirAt } = require('./walk-excludes');
 
 const DB_GOVERNANCE_PREDICATE_TYPE = 'https://gatetest.io/schemas/db-governance-audit/v1';
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const MAX_SCHEMA_BYTES = 4 * 1024 * 1024;
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', 'coverage', '.gatetest']);
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
@@ -173,7 +173,7 @@ function discoverSchemaFiles(rootDir) {
     for (const entry of entries) {
       const full = path.join(curDir, entry.name); const rel = toPosix(path.relative(realRoot, full));
       if (entry.isSymbolicLink()) { if (isSchemaFilename(entry.name)) notChecked.push({ path: rel, reason: 'symlink-refused' }); continue; }
-      if (entry.isDirectory()) { if (!SKIP_DIRS.has(entry.name)) walk(full, depth + 1); }
+      if (entry.isDirectory()) { if (!isExcludedDirAt(full, entry.name)) walk(full, depth + 1); }
       else if (entry.isFile() && isSchemaFilename(entry.name)) files.push({ full, rel });
     }
   };
