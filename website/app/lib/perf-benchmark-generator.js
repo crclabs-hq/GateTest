@@ -32,22 +32,10 @@
  * Pure / dependency-injected `askClaude` so tests run without network.
  */
 
+const { NON_TESTABLE_PATHS } = require('./property-test-generator');
+
 const DEFAULT_MAX_FIXES = 5;
 const TESTABLE_EXTS = new Set(['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'mts', 'cts']);
-const NON_TESTABLE_PATHS = [
-  /\.test\./,
-  /\.spec\./,
-  /\.snap$/,
-  /\.d\.ts$/,
-  /(?:^|\/)__tests__\//,
-  /(?:^|\/)tests?\//,
-  /\.config\./,
-  /\.json$/,
-  /\.md$/,
-  /\.gitignore$/,
-  /\.env/,
-  /^\./,
-];
 
 const HOT_PATH_PATTERNS = [
   /\bfor\s*\(/,           // for / for-of / for-in loops

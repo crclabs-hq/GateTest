@@ -47,26 +47,11 @@ const { resendUndeliveredVerdict, validEventId } = require('./gluecron-callback'
 const { duplicateAnswer } = require('./events-push-duplicate');
 const { findPullRequestForHead, isRerequest } = require('./scan-pr-lookup');
 const { SUPERSEDES_MAX_LEN, QUEUE_REASON_MAX_LEN, MERGE_GATE_REASON } = require('./scan-queue-store');
+const { safeEqual } = require('./github-signature');
 
 // Backpressure threshold. Above this queue depth we 429.
 const QUEUE_FULL_THRESHOLD = 500;
 const RETRY_AFTER_SECONDS = 30;
-
-/**
- * Timing-safe compare of two equal-length strings. Returns false on
- * length mismatch or missing inputs — never throws.
- */
-function safeEqual(a, b) {
-  if (!a || !b) return false;
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  try {
-    return crypto.timingSafeEqual(bufA, bufB);
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Verify the X-Signal-Signature header against the raw body using

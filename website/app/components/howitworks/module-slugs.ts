@@ -19,7 +19,7 @@ import { MODULE_CATEGORIES, type ModuleDef, type ModuleCategory } from "./module
  * re-implements this in plain JS to avoid pulling TypeScript into the
  * runtime; if the algorithm changes here, mirror the change there.
  */
-function moduleNameToSlug(name: string): string {
+export function moduleNameToSlug(name: string): string {
   return name
     .replace(/([a-z])([A-Z])/g, "$1-$2")
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2")

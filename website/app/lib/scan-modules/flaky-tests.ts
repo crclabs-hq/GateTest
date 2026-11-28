@@ -13,19 +13,13 @@
  *
  * Pure text scan of test files. Runs in milliseconds even on large repos.
  */
-import type { ModuleContext, ModuleOutput, ModuleRunner, RepoFile } from "./types";
+import { lineOf, type ModuleContext, type ModuleOutput, type ModuleRunner, type RepoFile } from "./types";
 
 const TEST_PATH_RE = /(^|\/)(test|tests|__tests__|spec|e2e)(\/|$)|\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$/i;
 const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/i;
 
 function isTestFile(f: RepoFile): boolean {
   return SOURCE_EXT.test(f.path) && TEST_PATH_RE.test(f.path);
-}
-
-function lineOf(content: string, idx: number): number {
-  let n = 1;
-  for (let i = 0; i < idx && i < content.length; i++) if (content[i] === "\n") n++;
-  return n;
 }
 
 interface Rule {

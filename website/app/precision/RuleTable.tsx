@@ -6,7 +6,7 @@ import { moduleLabel } from "../lib/module-label";
 
 type RuleSortKey = "findings" | "onZeroCeilingRepos" | "controlPairs";
 
-type PrecisionRule = {
+export type PrecisionRule = {
   rule: string;
   module: string | null;
   findings: number;

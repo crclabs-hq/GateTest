@@ -28,22 +28,10 @@
  * Pure / dependency-injected `askClaude`. Tests inject a fake-Claude.
  */
 
+const { NON_TESTABLE_PATHS } = require('./property-test-generator');
+
 const DEFAULT_MAX_FIXES = 4;
 const TESTABLE_EXTS = new Set(['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'mts', 'cts']);
-const NON_TESTABLE_PATHS = [
-  /\.test\./,
-  /\.spec\./,
-  /\.snap$/,
-  /\.d\.ts$/,
-  /(?:^|\/)__tests__\//,
-  /(?:^|\/)tests?\//,
-  /\.config\./,
-  /\.json$/,
-  /\.md$/,
-  /\.gitignore$/,
-  /\.env/,
-  /^\./,
-];
 
 /**
  * Resilience-relevant patterns. These are sources where the fix

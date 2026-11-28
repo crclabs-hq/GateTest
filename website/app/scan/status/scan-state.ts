@@ -102,11 +102,6 @@ export function phaseOf(status: unknown): ScanPhase | null {
   return typeof status === "string" && PHASES.has(status) ? (status as ScanPhase) : null;
 }
 
-/** True while the server is still working on (or has not yet started) the scan. */
-export function isWaiting(phase: ScanPhase | null): boolean {
-  return phase === "queued" || phase === "running";
-}
-
 export function isDelayed(phase: ScanPhase | null, ageSeconds: unknown): boolean {
   return phase === "queued" && typeof ageSeconds === "number" && ageSeconds >= DELAYED_AFTER_SECONDS;
 }

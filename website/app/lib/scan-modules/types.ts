@@ -102,3 +102,28 @@ export const TIERS: Record<string, string[]> = {
    *  list is only the in-memory fallback if the CLI engine cannot run. */
   deterministic: QUICK_SHADOW_MODULES,
 };
+
+/** 1-based line number for a character offset in source text. */
+export function lineOf(content: string, idx: number): number {
+  let n = 1;
+  for (let i = 0; i < idx && i < content.length; i++) if (content[i] === "\n") n++;
+  return n;
+}
+
+/** Run async work over `items` with bounded concurrency and a wall-clock deadline. */
+export async function mapLimit<T>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<void>,
+  deadlineAt: number
+): Promise<void> {
+  const queue = [...items];
+  const workers = Array.from({ length: Math.min(limit, queue.length) }, async () => {
+    while (queue.length) {
+      if (Date.now() > deadlineAt) return;
+      const item = queue.shift();
+      if (item !== undefined) await fn(item);
+    }
+  });
+  await Promise.all(workers);
+}
