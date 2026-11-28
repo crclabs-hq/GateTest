@@ -112,6 +112,35 @@ describe('M1.4 website de-bloat auditor & downward-only LOC ratchet', () => {
     assert.strictEqual(passedReport.totalLines, 50);
   });
 
+  it('symlinked CLI entrypoint control: runs cleanly when invoked via symlinked dir or symlinked script path', () => {
+    const webDir = path.join(tmp, 'website');
+    writeLines(webDir, 'app/lib/helper.ts', 25);
+
+    const linkedScript = path.join(tmp, 'audit-website-bloat-link.mjs');
+    fs.symlinkSync(SCRIPT, linkedScript);
+    const viaScriptLink = spawnSync(process.execPath, [linkedScript, '--dir', webDir, '--max-loc', '25', '--json'], {
+      cwd: tmp,
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+    assert.strictEqual(viaScriptLink.status, 0, `expected exit 0 via symlinked script, got ${viaScriptLink.status}: ${viaScriptLink.stderr}`);
+    const parsedScriptLink = JSON.parse(viaScriptLink.stdout);
+    assert.strictEqual(parsedScriptLink.verdict, 'PASSED');
+    assert.strictEqual(parsedScriptLink.totalLines, 25);
+
+    const dirLink = path.join(tmp, 'scripts-link');
+    fs.symlinkSync(path.dirname(SCRIPT), dirLink);
+    const viaDirLink = spawnSync(process.execPath, [path.join(dirLink, 'audit-website-bloat.mjs'), '--dir', webDir, '--max-loc', '24', '--json'], {
+      cwd: tmp,
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+    assert.strictEqual(viaDirLink.status, 1, `expected BLOCKED exit 1 via symlinked dir, got ${viaDirLink.status}: ${viaDirLink.stderr}`);
+    const parsedDirLink = JSON.parse(viaDirLink.stdout);
+    assert.strictEqual(parsedDirLink.verdict, 'BLOCKED');
+    assert.strictEqual(parsedDirLink.totalLines, 25);
+  });
+
   it('security & honesty controls: refuses external symlinks into notChecked and returns NOT CHECKED on missing/empty dirs', async () => {
     const { auditWebsiteBloat } = await loadAuditor();
     const webDir = path.join(tmp, 'website');
@@ -143,14 +172,16 @@ describe('M1.4 website de-bloat auditor & downward-only LOC ratchet', () => {
     assert.strictEqual(JSON.parse(emptyCli.stdout).verdict, 'NOT CHECKED');
   });
 
-  it('real-repo smoke control: audits real website/ with zero crashes and zero protected files in subtractionCandidates', async () => {
+  it('real-repo smoke & downward-only LOC ratchet control: audits real website/ within WEBSITE_LOC_RATCHET_MAX and protects zero-touch paths', async () => {
     const realWebsiteDir = path.join(ROOT, 'website');
     if (!fs.existsSync(realWebsiteDir)) return;
-    const { auditWebsiteBloat } = await loadAuditor();
-    const report = auditWebsiteBloat(realWebsiteDir);
-    assert.strictEqual(report.verdict, 'PASSED');
+    const { auditWebsiteBloat, WEBSITE_LOC_RATCHET_MAX } = await loadAuditor();
+    const report = auditWebsiteBloat(realWebsiteDir, { maxLoc: WEBSITE_LOC_RATCHET_MAX });
+    assert.strictEqual(report.verdict, 'PASSED', `website LOC (${report.totalLines}) exceeded downward-only ratchet (${WEBSITE_LOC_RATCHET_MAX})`);
+    assert.strictEqual(report.exitCode, 0);
     assert.ok(report.totalFiles > 0, 'real website/ must contain countable source files');
-    assert.ok(report.totalLines > 0, 'real website/ must have > 0 LOC');
+    assert.ok(report.totalLines > 0 && report.totalLines <= WEBSITE_LOC_RATCHET_MAX,
+      `real website/ LOC (${report.totalLines}) must stay <= ${WEBSITE_LOC_RATCHET_MAX}`);
     assert.ok(report.protectedZeroTouchCount > 0, 'real website/ must record protected zero-touch files');
     assert.ok(report.largestFiles.length <= 15);
 
