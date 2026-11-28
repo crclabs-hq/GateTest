@@ -13,6 +13,7 @@ const { runComplianceSubcommand, listComplianceSubcommands, formatComplianceHelp
 const EXPECTED_SUBCOMMANDS = [
   'cra-annex', 'ai-act', 'mcp-supply-chain', 'scorecard',
   'sarif-diff', 'siem-export', 'pr-comment', 'ledger', 'license',
+  'web-posture', 'staging-verify', 'roe', 'correlate',
 ];
 
 const writeJson = (dir, name, obj) => {
@@ -59,7 +60,7 @@ function makePassedAiActInputs(kp) {
 }
 
 describe('sovereign-compliance-cli — unified offline Wave 16-20 router', () => {
-  it('help and listComplianceSubcommands() expose all 9 subcommands with vendor-neutral copy', () => {
+  it('help and listComplianceSubcommands() expose all 13 subcommands with vendor-neutral copy', () => {
     const listed = listComplianceSubcommands();
     assert.deepEqual(listed.map((c) => c.name), EXPECTED_SUBCOMMANDS);
     const helpText = formatComplianceHelp();
