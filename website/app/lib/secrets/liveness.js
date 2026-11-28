@@ -14,7 +14,7 @@
  */
 
 const crypto = require('node:crypto');
-const { aiGatewayModelsUrl } = require('../ai-gateway-url');
+const { aiGatewayModelsUrl, probeAiGateway } = require('../../../../lib/ai-gateway-url');
 
 const DEFAULT_TIMEOUT_MS = 5000;
 
@@ -103,31 +103,14 @@ async function probeAiProvider(ctx) {
   return res ? verdict(res.status) : 'cannot-tell';
 }
 
-async function probeAiGateway(ctx) {
-  const base = ctx.get('AI_BASE_URL');
-  if (!base) return 'cannot-tell';
-  const url = aiGatewayModelsUrl(base);
-  if (!url) return 'dead';
-  const key = ctx.get('AI_API_KEY');
-  const headers = key
-    ? { Authorization: `Bearer ${key}`, Accept: 'application/json' }
-    : { Accept: 'application/json' };
-  const res = await ctx.fetch(url, { headers, redirect: 'error' });
-  return res ? verdict(res.status) : 'cannot-tell';
-}
-
-/**
- * name → probe. Anything absent is cannot-tell (CRON_SECRET and other shared
- * secrets have no vendor to ask; AI_API_KEY is optional and verified via
- * AI_BASE_URL since unauthenticated loopback bridges ignore bearer headers).
- */
+/** name → probe. Anything absent is cannot-tell (AI_API_KEY is optional and verified via AI_BASE_URL). */
 const CREDENTIAL_COVERAGE = Object.freeze({
   STRIPE_SECRET_KEY: probeStripe,
   RESEND_API_KEY: probeResend,
   GATETEST_APP_ID: probeGithubApp,
   GATETEST_PRIVATE_KEY: probeGithubApp,
   ANTHROPIC_API_KEY: probeAiProvider,
-  AI_BASE_URL: probeAiGateway,
+  AI_BASE_URL: (ctx) => probeAiGateway(ctx, verdict),
 });
 
 /**

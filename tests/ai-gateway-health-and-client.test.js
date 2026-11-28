@@ -1,7 +1,7 @@
 'use strict';
 /**
  * Vendor-neutral AI gateway / loopback bridge support across:
- *   - website/app/lib/ai-gateway-url.js (shared SSRF-safe URL builder)
+ *   - lib/ai-gateway-url.js (shared SSRF-safe URL builder)
  *   - website/app/lib/secrets/liveness.js (aiGatewayModelsUrl, probeLiveness('AI_BASE_URL'))
  *   - website/app/lib/health-deep.ts (probeAi via AI_BASE_URL when ANTHROPIC_API_KEY is unset)
  *   - website/app/lib/openai-client.ts (resolveChatCompletionsUrl, isOpenAiConfigured, openAiCall)
@@ -12,7 +12,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { loadTsRoute } = require('./helpers/load-ts-route');
 
-const gatewayUrl = require('../website/app/lib/ai-gateway-url.js');
+const gatewayUrl = require('../lib/ai-gateway-url.js');
 const liveness = require('../website/app/lib/secrets/liveness.js');
 const catalogue = require('../website/app/lib/env-catalogue.js');
 
