@@ -18,6 +18,11 @@ const { scanPackageManifest, scanPackageLock, scanSupplyChainDirectory } = requi
 const { scanSqlSource, scanSqlDirectory } = require('./sql-migration-prover');
 const { diffSarifReports, renderSarifDiffMarkdown } = require('./sarif-diff');
 const { buildFleetScorecard, renderScorecardMarkdown, renderScorecardHtml } = require('./executive-scorecard');
+const { certifyWordPressPlugin, verifyWordPressCertification } = require('./wp-release-certifier');
+const { auditAgentPolicyDir, verifyAgentPolicyAttestation } = require('./agent-policy-verifier');
+const { auditOciBuildDir, verifyOciAttestation } = require('./oci-hardening-attestor');
+const { generateThirdPartyNotices, generateNoticesFromSbomFile, verifyThirdPartyNoticesDsse } = require('./license-notice-generator');
+const { compareComplianceSnapshots, compareSnapshotFiles, verifyComplianceTrendDsse } = require('./compliance-trend-diff');
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -352,23 +357,124 @@ function handleSovereignExecutiveScorecard(args = {}) {
   return jsonResult(payload);
 }
 
+const ENTERPRISE_SOVEREIGN_TOOL_NAMES = Object.freeze([
+  'sovereign_wp_certify', 'sovereign_agent_policy', 'sovereign_oci_attest', 'sovereign_license_notices', 'sovereign_compliance_trend',
+]);
+const DSSE_VERIFY_PROPS = {
+  workspaceRoot: str('Optional allowed workspace root boundary'), envelope: obj('Signed DSSE envelope to verify'),
+  envelopePath: str('Local signed DSSE JSON path'), publicKeyPem: str('Trusted Ed25519 public key PEM'), publicKeyPath: str('Local Ed25519 public key PEM path'),
+};
+const ENTERPRISE_SOVEREIGN_TOOL_DEFS = Object.freeze([
+  defTool('sovereign_wp_certify', 'Certify a local WordPress plugin offline using AST/GPL/hygiene checks with four-state honesty, or verify a signed DSSE envelope.', {
+    dir: str('Local WordPress plugin directory'), previousDir: str('Optional previous release directory for N-1 diff'), issuedAt: str('Optional ISO-8601 timestamp'), ...DSSE_VERIFY_PROPS,
+  }),
+  defTool('sovereign_agent_policy', 'Audit local workspace coding-agent policy and MCP permissions offline for unsafe flags or secret leaks, or verify a signed DSSE envelope.', {
+    dir: str('Local repository directory'), files: arr({ type: 'string' }, 'Optional explicit policy files'), issuedAt: str('Optional ISO-8601 timestamp'), ...DSSE_VERIFY_PROPS,
+  }),
+  defTool('sovereign_oci_attest', 'Audit local Dockerfiles and Compose manifests offline for container hardening regressions, or verify a signed Ed25519 DSSE envelope.', {
+    dir: str('Local container build directory'), subjectName: str('Optional subject label'), issuedAt: str('Optional ISO-8601 timestamp'), ...DSSE_VERIFY_PROPS,
+  }),
+  defTool('sovereign_license_notices', 'Generate deterministic offline THIRD-PARTY-NOTICES Markdown and SPDX attribution registers from a CycloneDX 1.6 SBOM, or verify DSSE.', {
+    sbom: obj('Inline CycloneDX 1.6 SBOM JSON'), sbomPath: str('Local CycloneDX 1.6 SBOM path'), product: str('Product name'), release: str('Release version'), failOnStrongCopyleft: bool('Block on strong-copyleft licenses'), ...DSSE_VERIFY_PROPS,
+  }),
+  defTool('sovereign_compliance_trend', 'Compare two or more compliance snapshots offline to compute blocking/advisory/coverage deltas and regression verdicts, or verify DSSE.', {
+    snapshots: arr({ type: 'object' }, 'Ordered array of 2+ inline snapshot objects'), snapshotPaths: arr({ type: 'string' }, 'Ordered array of 2+ local snapshot JSON paths'),
+    subjectName: str('Optional subject label'), generatedAt: str('Optional ISO-8601 timestamp'), ...DSSE_VERIFY_PROPS,
+  }),
+]);
+
+const isContained = (root, target) => target === root || target.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);
+function openContainedPath(rawPath, label, rootReal, expectDir) {
+  const checked = validateRawPath(rawPath, label);
+  if (checked.error) return checked;
+  const abs = rootReal && !path.isAbsolute(checked.trimmed) ? path.resolve(rootReal, checked.trimmed) : checked.abs;
+  let fd;
+  try {
+    fd = fs.openSync(abs, fs.constants.O_RDONLY | O_NOFOLLOW);
+    const st = fs.fstatSync(fd);
+    if (expectDir ? !st.isDirectory() : !st.isFile()) return { error: `${label} "${abs}" is not a ${expectDir ? 'directory' : 'regular file'}` };
+    const real = fs.realpathSync(abs);
+    if (rootReal && !isContained(rootReal, real)) return { error: `${label} "${abs}" escapes allowed workspace root` };
+    if (expectDir) return { dir: real };
+    if (st.size > MAX_FILE_BYTES) return { error: `${label} "${abs}" exceeds ${MAX_FILE_BYTES} byte cap` };
+    return { path: real, text: fs.readFileSync(fd, 'utf8') };
+  } catch (err) { return { error: formatOpenError(err, label, abs, expectDir ? 'Cannot access' : 'Failed to read') }; }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
+}
+function runWithWorkspace(args, opts, verifyFn, handlerFn) {
+  const input = isPlainObject(args) ? args : {};
+  const rawWs = (opts && (opts.workspaceRoot || opts.allowedRoot)) || input.workspaceRoot;
+  const ws = isNonEmptyArg(rawWs) ? openContainedPath(rawWs, 'workspaceRoot', null, true) : { dir: null };
+  if (ws.error) return errorResult(ws.error);
+  if (input.envelope !== undefined || hasText(input.envelopePath)) {
+    const envRes = input.envelope !== undefined
+      ? (isPlainObject(input.envelope) ? { value: input.envelope } : { error: 'envelope must be a JSON object' })
+      : (() => {
+        const f = openContainedPath(input.envelopePath, 'envelopePath', ws.dir, false);
+        if (f.error) return f;
+        try { const p = JSON.parse(f.text); return isPlainObject(p) ? { value: p } : { error: 'envelopePath must contain a JSON object' }; }
+        catch (e) { return { error: `Invalid JSON in envelopePath: ${e.message}` }; }
+      })();
+    if (envRes.error) return errorResult(envRes.error);
+    const keyRes = hasText(input.publicKeyPem) ? { text: input.publicKeyPem } : openContainedPath(input.publicKeyPath, 'publicKeyPath', ws.dir, false);
+    return keyRes.error ? errorResult(keyRes.error) : jsonResult({ mode: 'verify', ...verifyFn(envRes.value, keyRes.text) });
+  }
+  return handlerFn(input, ws.dir);
+}
+
+const handleSovereignWpCertify = (args = {}, opts = {}) => runWithWorkspace(args, opts, verifyWordPressCertification, (input, root) => {
+  const d = openContainedPath(input.dir, 'dir', root, true);
+  if (d.error) return errorResult(d.error);
+  const p = isNonEmptyArg(input.previousDir) ? openContainedPath(input.previousDir, 'previousDir', root, true) : { dir: undefined };
+  return p.error ? errorResult(p.error) : jsonResult(certifyWordPressPlugin(d.dir, { previousDir: p.dir, issuedAt: hasText(input.issuedAt) ? input.issuedAt.trim() : undefined }));
+});
+const handleSovereignAgentPolicy = (args = {}, opts = {}) => runWithWorkspace(args, opts, verifyAgentPolicyAttestation, (input, root) => {
+  const d = openContainedPath(input.dir, 'dir', root, true);
+  return d.error ? errorResult(d.error) : jsonResult(auditAgentPolicyDir(d.dir, { files: Array.isArray(input.files) ? input.files : undefined, issuedAt: hasText(input.issuedAt) ? input.issuedAt.trim() : undefined }));
+});
+const handleSovereignOciAttest = (args = {}, opts = {}) => runWithWorkspace(args, opts, verifyOciAttestation, (input, root) => {
+  const d = openContainedPath(input.dir, 'dir', root, true);
+  return d.error ? errorResult(d.error) : jsonResult(auditOciBuildDir(d.dir, { subjectName: hasText(input.subjectName) ? input.subjectName.trim() : undefined, issuedAt: hasText(input.issuedAt) ? input.issuedAt.trim() : undefined }));
+});
+const handleSovereignLicenseNotices = (args = {}, opts = {}) => runWithWorkspace(args, opts, verifyThirdPartyNoticesDsse, (input, root) => {
+  const nOpts = { product: hasText(input.product) ? input.product.trim() : undefined, release: hasText(input.release) ? input.release.trim() : undefined, failOnStrongCopyleft: input.failOnStrongCopyleft === true };
+  if (input.sbom !== undefined) return isPlainObject(input.sbom) ? jsonResult(generateThirdPartyNotices(input.sbom, nOpts)) : errorResult('sbom must be a JSON object');
+  if (!hasText(input.sbomPath)) return errorResult('Provide either "sbom" or "sbomPath"');
+  const f = openContainedPath(input.sbomPath, 'sbomPath', root, false);
+  return f.error ? errorResult(f.error) : jsonResult(generateNoticesFromSbomFile(f.path, nOpts));
+});
+const handleSovereignComplianceTrend = (args = {}, opts = {}) => runWithWorkspace(args, opts, verifyComplianceTrendDsse, (input, root) => {
+  const tOpts = { subjectName: hasText(input.subjectName) ? input.subjectName.trim() : undefined, generatedAt: hasText(input.generatedAt) ? input.generatedAt.trim() : undefined };
+  if (Array.isArray(input.snapshots)) return jsonResult(compareComplianceSnapshots(input.snapshots, tOpts));
+  if (!Array.isArray(input.snapshotPaths) || !input.snapshotPaths.length) return errorResult('Provide either "snapshots" or "snapshotPaths"');
+  const paths = [];
+  for (const raw of input.snapshotPaths) { const f = openContainedPath(raw, 'snapshotPaths', root, false); if (f.error) return errorResult(f.error); paths.push(f.path); }
+  return jsonResult(compareSnapshotFiles(paths, tOpts));
+});
+
 const HANDLERS = {
-  sovereign_mcp_supply_chain: handleSovereignMcpSupplyChain,
-  sovereign_cra_annex: handleSovereignCraAnnex,
-  sovereign_eu_ai_act: handleSovereignEuAiAct,
-  sovereign_pkg_supply_chain: handleSovereignPkgSupplyChain,
-  sovereign_sql_migration: handleSovereignSqlMigration,
-  sovereign_sarif_diff: handleSovereignSarifDiff,
+  sovereign_mcp_supply_chain: handleSovereignMcpSupplyChain, sovereign_cra_annex: handleSovereignCraAnnex,
+  sovereign_eu_ai_act: handleSovereignEuAiAct, sovereign_pkg_supply_chain: handleSovereignPkgSupplyChain,
+  sovereign_sql_migration: handleSovereignSqlMigration, sovereign_sarif_diff: handleSovereignSarifDiff,
   sovereign_executive_scorecard: handleSovereignExecutiveScorecard,
 };
-
-function dispatchExtendedSovereignTool(toolName, args = {}) {
-  return Object.prototype.hasOwnProperty.call(HANDLERS, toolName) ? HANDLERS[toolName](args) : null;
-}
+const ENTERPRISE_HANDLERS = {
+  sovereign_wp_certify: handleSovereignWpCertify, sovereign_agent_policy: handleSovereignAgentPolicy,
+  sovereign_oci_attest: handleSovereignOciAttest, sovereign_license_notices: handleSovereignLicenseNotices,
+  sovereign_compliance_trend: handleSovereignComplianceTrend,
+};
+const dispatchEnterpriseSovereignTool = (toolName, args = {}, opts = {}) => (
+  Object.prototype.hasOwnProperty.call(ENTERPRISE_HANDLERS, toolName) ? ENTERPRISE_HANDLERS[toolName](args, opts) : null
+);
+const dispatchExtendedSovereignTool = (toolName, args = {}, opts = {}) => (
+  Object.prototype.hasOwnProperty.call(HANDLERS, toolName) ? HANDLERS[toolName](args, opts) : dispatchEnterpriseSovereignTool(toolName, args, opts)
+);
 
 module.exports = {
   EXTENDED_SOVEREIGN_TOOL_NAMES, EXTENDED_SOVEREIGN_TOOL_DEFS, dispatchExtendedSovereignTool,
+  ENTERPRISE_SOVEREIGN_TOOL_NAMES, ENTERPRISE_SOVEREIGN_TOOL_DEFS, dispatchEnterpriseSovereignTool,
   handleSovereignMcpSupplyChain, handleSovereignCraAnnex, handleSovereignEuAiAct,
   handleSovereignPkgSupplyChain, handleSovereignSqlMigration, handleSovereignSarifDiff,
-  handleSovereignExecutiveScorecard,
+  handleSovereignExecutiveScorecard, handleSovereignWpCertify, handleSovereignAgentPolicy,
+  handleSovereignOciAttest, handleSovereignLicenseNotices, handleSovereignComplianceTrend,
 };

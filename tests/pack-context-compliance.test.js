@@ -70,7 +70,7 @@ const WAVE25_ENGINES = Object.freeze([
 describe('Wave 27A — pack-context exposure for Wave 25 compliance engines', () => {
   it('registers all 4 Wave 25 compliance engines in OPTIONAL_CORE_MODULES (29 total)', () => {
     assert.equal(Object.isFrozen(OPTIONAL_CORE_MODULES), true);
-    assert.equal(OPTIONAL_CORE_MODULES.size, 29);
+    assert.equal(OPTIONAL_CORE_MODULES.size, 29 + 8);
     for (const engine of WAVE25_ENGINES) {
       assert.equal(
         OPTIONAL_CORE_MODULES.has(engine.name),

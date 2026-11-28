@@ -192,6 +192,14 @@ describe('src/core/pack-context.js — CoreContext primitives', () => {
         'staging-integrity-verifier',
         'compliance-engagement',
         'compliance-correlator',
+        'wp-release-certifier',
+        'dataroom-packager',
+        'board-audit-brief',
+        'cra-incident-dossier',
+        'agent-policy-verifier',
+        'compliance-trend-diff',
+        'oci-hardening-attestor',
+        'license-notice-generator',
       ];
       assert.equal(OPTIONAL_CORE_MODULES.size, expectedOptionalModules.length);
       for (const expectedName of expectedOptionalModules) {
