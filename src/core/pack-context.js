@@ -61,6 +61,10 @@ const OPTIONAL_CORE_MODULES = Object.freeze(new Set([
   'siem-exporter',
   'pr-comment-renderer',
   'appliance-license',
+  'web-posture-auditor',
+  'staging-integrity-verifier',
+  'compliance-engagement',
+  'compliance-correlator',
 ]));
 
 function isContainedPath(rootReal, candidateReal) {
