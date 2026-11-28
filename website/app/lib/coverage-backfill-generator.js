@@ -30,6 +30,8 @@
  *     skipped[] as (info), not as failures.
  */
 
+const { stripFences } = require('./property-test-generator');
+
 const MAX_FILES_PER_RUN = 5;
 const MAX_FILE_BYTES = 60 * 1024; // 60KB — skip huge generated files
 
@@ -188,16 +190,6 @@ function validateGeneratedTest(content, framework) {
     return { valid: false, reason: 'response has no assertions' };
   }
   return { valid: true, reason: null };
-}
-
-/**
- * Strip code fences if Claude wrapped the output.
- */
-function stripFences(text) {
-  return text
-    .replace(/^```[a-z]*\r?\n/, '')
-    .replace(/\r?\n```$/, '')
-    .trim();
 }
 
 /**

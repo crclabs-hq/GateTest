@@ -30,22 +30,15 @@
 'use strict';
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 
 const PatternMiner = require('./pattern-miner.js');
-const { notCheckedLines, carryForward } = require('./not-checked.js');
+const { notCheckedLines, carryForward, createWarnOnce, runTrainerCli } = require('./not-checked.js');
 
 const MIN_FIXES_FOR_DRAFT = 3;
 const MAX_DRAFTS = 20;
 
-let _warnedOnce = false;
-function warnOnce(msg) {
-  if (_warnedOnce) return;
-  _warnedOnce = true;
-  // eslint-disable-next-line no-console
-  console.warn(`[regression-test-generator] ${msg}`);
-}
+const warnOnce = createWarnOnce('regression-test-generator');
 
 // ---------------------------------------------------------------------------
 // Module-shape detection — does the module live in src/modules/ or
@@ -247,26 +240,8 @@ function renderMarkdown(report) {
   return lines.join('\n');
 }
 
-// ---------------------------------------------------------------------------
-// CLI
-// ---------------------------------------------------------------------------
-
-async function main() {
-  const report = await generate();
-  // eslint-disable-next-line no-console
-  console.log(renderMarkdown(report)); // code-quality-ok — CLI trainer prints markdown report to stdout
-  const outDir = path.join(os.homedir(), '.gatetest', 'trainers');
-  try {
-    fs.mkdirSync(outDir, { recursive: true });
-    fs.writeFileSync(path.join(outDir, 'regression-test-generator-latest.json'), JSON.stringify(report, null, 2));
-  } catch { /* error-ok — the latest-report file is a convenience copy; the report is already returned */ }
-}
-
 if (require.main === module) {
-  main().catch((err) => {
-    warnOnce(`fatal: ${err && err.message}`);
-    process.exit(0);
-  });
+  runTrainerCli({ run: generate, renderMarkdown, latestFilename: 'regression-test-generator-latest.json', warnOnce });
 }
 
 module.exports = {
