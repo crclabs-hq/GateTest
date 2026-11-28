@@ -17,7 +17,7 @@ import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
-import { moduleNameToSlug as moduleToSlug } from "@/app/components/howitworks/module-slugs";
+import { moduleNameToSlug as moduleToSlug } from "@/app/regulation/catalog";
 
 interface PageParams {
   params: Promise<{ slug: string }>;
