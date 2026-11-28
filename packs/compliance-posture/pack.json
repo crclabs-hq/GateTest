@@ -1,0 +1,58 @@
+{
+  "id": "compliance-posture",
+  "version": "1.0.0",
+  "name": "Universal Compliance & Security Posture Audit Pack",
+  "description": "Zero-egress compliance and security posture audit pack for WordPress and non-WordPress systems: passive HTTP/TLS/artifact posture, wp-config hardening, signed Rules-of-Engagement scope verification, external SARIF 2.1.0 correlation, and 6-framework readiness (SOC 2, ISO 27001, PCI DSS v4.0, HIPAA, EU CRA, EU AI Act).",
+  "entry": "index.js",
+  "zeroEgress": true,
+  "standingThreshold": 0.95,
+  "requiredCoreParsers": [
+    "js-ts",
+    "php",
+    "lockfile"
+  ],
+  "reportTemplates": [
+    "md",
+    "html",
+    "json",
+    "sarif"
+  ],
+  "rules": [
+    {
+      "id": "posture-missing-security-headers",
+      "defaultVerdict": "BLOCKED",
+      "standing": "proven",
+      "description": "Blocks missing or insecure HTTP transport, CSP, cookie, CORS, or TLS posture controls in passive posture snapshots."
+    },
+    {
+      "id": "posture-exposed-sensitive-artifact",
+      "defaultVerdict": "BLOCKED",
+      "standing": "proven",
+      "description": "Blocks publicly exposed environment files, repository metadata, debug logs, directory indexes, or config backups."
+    },
+    {
+      "id": "staging-wp-config-hardening-gap",
+      "defaultVerdict": "BLOCKED",
+      "standing": "proven",
+      "description": "Blocks insecure wp-config.php directives such as enabled debug display or weak/placeholder cryptographic keys and salts."
+    },
+    {
+      "id": "roe-scope-authorization-missing",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Flags missing, unsigned, or unverified Rules-of-Engagement scope authorization manifests required for formal compliance engagements."
+    },
+    {
+      "id": "external-sarif-critical-finding",
+      "defaultVerdict": "BLOCKED",
+      "standing": "proven",
+      "description": "Blocks high or critical findings ingested from external authorized OASIS SARIF 2.1.0 security reports."
+    },
+    {
+      "id": "compliance-framework-gap",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Maps active posture, staging, and SARIF control failures to impacted controls across SOC 2, ISO 27001, PCI DSS v4.0, HIPAA, EU CRA, and EU AI Act."
+    }
+  ]
+}
