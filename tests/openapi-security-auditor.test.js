@@ -63,9 +63,9 @@ describe('OpenAPI security posture auditor — negative & advisory controls', ()
     assert.equal(res.verdict, 'BLOCKED');
     assert.equal(res.exitCode, 1);
     const rules = new Set(res.findings.map((f) => f.ruleId));
-    assert.ok(rules.has('openapi:unauthenticated-mutating-operation'));
-    assert.ok(rules.has('openapi:cleartext-server-url'));
-    assert.ok(rules.has('openapi:secret-in-query-param'));
+    assert.ok(rules.has('openapi-drift:unauthenticated-mutating-operation'));
+    assert.ok(rules.has('openapi-drift:cleartext-server-url'));
+    assert.ok(rules.has('openapi-drift:secret-in-query-param'));
   });
 
   it('emits ADVISORY for missing 401/403 and solo basic auth; stays quiet when bearer exists', () => {
@@ -77,8 +77,8 @@ describe('OpenAPI security posture auditor — negative & advisory controls', ()
     assert.equal(advisory.verdict, 'ADVISORY');
     assert.equal(advisory.exitCode, 0);
     const rules = new Set(advisory.findings.map((f) => f.ruleId));
-    assert.ok(rules.has('openapi:missing-auth-error-responses'));
-    assert.ok(rules.has('openapi:weak-basic-auth-scheme'));
+    assert.ok(rules.has('openapi-drift:missing-auth-error-responses'));
+    assert.ok(rules.has('openapi-drift:weak-basic-auth-scheme'));
     const withBearer = auditOpenApiSpec({
       openapi: '3.1.0', servers: [{ url: 'https://api.example.invalid' }], security: [{ bearerAuth: [] }],
       components: { securitySchemes: { basicAuth: { type: 'http', scheme: 'basic' }, bearerAuth: { type: 'http', scheme: 'bearer' } } },

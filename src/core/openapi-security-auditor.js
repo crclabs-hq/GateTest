@@ -108,7 +108,7 @@ function collectSecuritySchemes(specDoc) {
 function checkServers(servers, scope, findings) {
   for (const srv of Array.isArray(servers) ? servers : []) {
     const url = isPlainObject(srv) && typeof srv.url === 'string' ? srv.url.trim() : '';
-    if (/^http:\/\//i.test(url)) findings.push({ ruleId: 'openapi:cleartext-server-url', severity: 'BLOCKED', cwe: 'CWE-319', location: `${scope} (${url})`, message: `Cleartext HTTP server URL "${url}" exposes credentials in transit; require HTTPS.` });
+    if (/^http:\/\//i.test(url)) findings.push({ ruleId: 'openapi-drift:cleartext-server-url', severity: 'BLOCKED', cwe: 'CWE-319', location: `${scope} (${url})`, message: `Cleartext HTTP server URL "${url}" exposes credentials in transit; require HTTPS.` });
   }
 }
 
@@ -116,7 +116,7 @@ function checkQueryParams(params, location, findings) {
   for (const p of Array.isArray(params) ? params : []) {
     if (!isPlainObject(p) || String(p.in || '').toLowerCase() !== 'query') continue;
     const name = String(p.name || '').trim();
-    if (SECRET_QUERY_PARAMS.has(name.toLowerCase())) findings.push({ ruleId: 'openapi:secret-in-query-param', severity: 'BLOCKED', cwe: 'CWE-598', location: `${location} (query:${name})`, message: `Sensitive parameter "${name}" passed in query string; move to Authorization header.` });
+    if (SECRET_QUERY_PARAMS.has(name.toLowerCase())) findings.push({ ruleId: 'openapi-drift:secret-in-query-param', severity: 'BLOCKED', cwe: 'CWE-598', location: `${location} (query:${name})`, message: `Sensitive parameter "${name}" passed in query string; move to Authorization header.` });
   }
 }
 
@@ -173,7 +173,7 @@ function auditOpenApiSpec(specDoc, opts = {}) {
   const findings = [];
   checkServers(specDoc.servers, 'servers', findings);
   if (Array.isArray(specDoc.schemes) && specDoc.schemes.some((s) => String(s).toLowerCase() === 'http')) {
-    findings.push({ ruleId: 'openapi:cleartext-server-url', severity: 'BLOCKED', cwe: 'CWE-319', location: 'schemes (http)', message: 'Cleartext "http" scheme declared in Swagger 2.0 specification; require HTTPS only.' });
+    findings.push({ ruleId: 'openapi-drift:cleartext-server-url', severity: 'BLOCKED', cwe: 'CWE-319', location: 'schemes (http)', message: 'Cleartext "http" scheme declared in Swagger 2.0 specification; require HTTPS only.' });
   }
 
   const schemes = collectSecuritySchemes(specDoc);
@@ -186,8 +186,8 @@ function auditOpenApiSpec(specDoc, opts = {}) {
     const type = String(def.type || '').toLowerCase();
     const loc = String(def.in || '').toLowerCase();
     const scheme = String(def.scheme || '').toLowerCase();
-    if (type === 'apikey' && loc === 'query') findings.push({ ruleId: 'openapi:secret-in-query-param', severity: 'BLOCKED', cwe: 'CWE-598', location: `securitySchemes.${name}`, message: `API key scheme "${name}" transmits credentials in URL query string; move to header.` });
-    if (!hasStrongAuth && ((type === 'http' && scheme === 'basic') || type === 'basic')) findings.push({ ruleId: 'openapi:weak-basic-auth-scheme', severity: 'ADVISORY', cwe: 'CWE-522', location: `securitySchemes.${name}`, message: `HTTP Basic authentication scheme "${name}" has no Bearer/OAuth2/OIDC alternative.` });
+    if (type === 'apikey' && loc === 'query') findings.push({ ruleId: 'openapi-drift:secret-in-query-param', severity: 'BLOCKED', cwe: 'CWE-598', location: `securitySchemes.${name}`, message: `API key scheme "${name}" transmits credentials in URL query string; move to header.` });
+    if (!hasStrongAuth && ((type === 'http' && scheme === 'basic') || type === 'basic')) findings.push({ ruleId: 'openapi-drift:weak-basic-auth-scheme', severity: 'ADVISORY', cwe: 'CWE-522', location: `securitySchemes.${name}`, message: `HTTP Basic authentication scheme "${name}" has no Bearer/OAuth2/OIDC alternative.` });
   }
 
   const rootAuth = isEnforcedSecurity(specDoc.security);
@@ -210,10 +210,10 @@ function auditOpenApiSpec(specDoc, opts = {}) {
       mutatingOperationCount += 1;
       const authenticated = Object.prototype.hasOwnProperty.call(op, 'security') ? isEnforcedSecurity(op.security) : rootAuth;
       if (!authenticated) {
-        if (!PUBLIC_MUTATING_PATH_RE.test(routePath)) findings.push({ ruleId: 'openapi:unauthenticated-mutating-operation', severity: 'BLOCKED', cwe: 'CWE-306', location: opLoc, message: `Mutating operation ${opLoc} lacks an enforced security requirement.` });
+        if (!PUBLIC_MUTATING_PATH_RE.test(routePath)) findings.push({ ruleId: 'openapi-drift:unauthenticated-mutating-operation', severity: 'BLOCKED', cwe: 'CWE-306', location: opLoc, message: `Mutating operation ${opLoc} lacks an enforced security requirement.` });
       } else {
         const resKeys = isPlainObject(op.responses) ? Object.keys(op.responses).map((k) => String(k).trim()) : [];
-        if (!resKeys.includes('401') && !resKeys.includes('403')) findings.push({ ruleId: 'openapi:missing-auth-error-responses', severity: 'ADVISORY', cwe: 'CWE-755', location: opLoc, message: `Authenticated mutating operation ${opLoc} documents neither 401 nor 403 error responses.` });
+        if (!resKeys.includes('401') && !resKeys.includes('403')) findings.push({ ruleId: 'openapi-drift:missing-auth-error-responses', severity: 'ADVISORY', cwe: 'CWE-755', location: opLoc, message: `Authenticated mutating operation ${opLoc} documents neither 401 nor 403 error responses.` });
       }
     }
   }
