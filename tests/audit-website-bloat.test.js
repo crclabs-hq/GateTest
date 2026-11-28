@@ -188,7 +188,7 @@ describe('M1.4 website de-bloat auditor & downward-only LOC ratchet', () => {
 
   it('real-repo smoke & downward-only LOC ratchet control: audits real website/ within WEBSITE_LOC_RATCHET_MAX and protects zero-touch paths', async () => {
     const realWebsiteDir = path.join(ROOT, 'website');
-    if (!fs.existsSync(realWebsiteDir)) return;
+    assert.ok(fs.existsSync(realWebsiteDir), 'real website/ directory must exist');
     const { auditWebsiteBloat, WEBSITE_LOC_RATCHET_MAX } = await loadAuditor();
     const report = auditWebsiteBloat(realWebsiteDir, { maxLoc: WEBSITE_LOC_RATCHET_MAX });
     assert.strictEqual(report.verdict, 'PASSED', `website LOC (${report.totalLines}) exceeded downward-only ratchet (${WEBSITE_LOC_RATCHET_MAX})`);
