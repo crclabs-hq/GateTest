@@ -19,6 +19,7 @@ const {
   analyzeJsStructuralPatterns,
 } = require('./cfg-taint-patterns');
 const { analyzeJsExtraPatterns } = require('./cfg-taint-extra');
+const { analyzeJsStructuralProvers } = require('./cfg-taint-structural');
 const {
   ALL_SINKS,
   REQUEST_SOURCE_RE,
@@ -459,7 +460,11 @@ function analyzeJsTaint(code, filePath, options = {}) {
       analyzeFunctionBody(info.node, cloneEnv(topEnv), ctx, recordFinding, null);
     }
   }
-  for (const pf of [...analyzeJsStructuralPatterns(program, namedFns), ...analyzeJsExtraPatterns(program)]) {
+  for (const pf of [
+    ...analyzeJsStructuralPatterns(program, namedFns),
+    ...analyzeJsExtraPatterns(program),
+    ...analyzeJsStructuralProvers(program),
+  ]) {
     const key = `${pf.sink}:${pf.line}:${pf.source}`;
     if (!seen.has(key)) { seen.add(key); findings.push(pf); }
   }
