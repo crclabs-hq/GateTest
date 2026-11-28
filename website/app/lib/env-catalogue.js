@@ -101,6 +101,7 @@ const OPTIONAL = [
   "MERJAX_PAT", "PULL_DEPLOY_GLUECRON_TOKEN_FILE", // retired-ok: compatibility env name
   "GATETEST_INTERNAL_TOKEN", "GATETEST_INTERNAL_API_KEY",
   "INTEGRATIONS_SECRET", "INDEXNOW_KEY", "OPENAI_API_KEY",
+  "AI_BASE_URL", "AI_API_KEY",
   "SENTRY_CLIENT_ID", "SENTRY_CLIENT_SECRET", "SENTRY_WEBHOOK_SECRET_HEAL",
   "SLACK_SIGNING_SECRET", "RESEND_FROM", "GATETEST_ADMIN_USERNAMES", "GATETEST_ADMIN_EMAILS",
   "GATETEST_ADMIN_TOTP_SECRET", "GATETEST_ADMIN_RECOVERY_CODES",
@@ -203,6 +204,8 @@ const OPTIONAL_WHY_LIST = [
   { name: "INTEGRATIONS_SECRET", why: "external integration credentials cannot be encrypted — the integrations store refuses to save" },
   { name: "INDEXNOW_KEY", why: "IndexNow search-engine submission disabled" },
   { name: "OPENAI_API_KEY", why: "Nuclear-tier opt-in consensus second opinion disabled" },
+  { name: "AI_BASE_URL", why: "operator AI gateway base URL (https or loopback http bridge); unset uses the default provider endpoint" },
+  { name: "AI_API_KEY", why: "optional bearer credential paired with AI_BASE_URL; omitted when talking to an unauthenticated loopback bridge" },
   { name: "SENTRY_CLIENT_ID", why: "Sentry integration OAuth connect disabled" },
   { name: "SENTRY_CLIENT_SECRET", why: "pairs with SENTRY_CLIENT_ID" },
   { name: "SENTRY_WEBHOOK_SECRET_HEAL", why: "Sentry self-heal webhook deliveries cannot be verified" },
@@ -386,6 +389,7 @@ function tierOf(name) {
 const CATALOGUE_ID_PAIRS = Object.freeze([
   ['ANTHROPIC_API_KEY', 'AI_API_KEY'],
   ['OPENAI_API_KEY', 'AI_SECOND_OPINION_API_KEY'],
+  ['AI_API_KEY', 'AI_GATEWAY_API_KEY'],
 ]);
 const CATALOGUE_IDS = Object.freeze(Object.fromEntries(CATALOGUE_ID_PAIRS));
 const NAMES_BY_ID = Object.freeze(Object.fromEntries(CATALOGUE_ID_PAIRS.map(([n, id]) => [id, n])));
