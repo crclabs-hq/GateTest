@@ -202,16 +202,16 @@ describe('ci.yml still runs every check', () => {
     assert.match(installer, /npm install --no-audit --no-fund --no-package-lock/, 'lockfile-less installs must not dirty CI with untracked package-lock.json files');
   });
 
-  it('heavy test step packs 8 cores cleanly (--max-parallel 2, fast-suite --concurrency 6 --timeout 60000, LPT lane order)', () => {
+  it('heavy test step packs 2-seat 8-core runner cleanly (--max-parallel 2, fast-suite --concurrency 4 --timeout 60000, LPT lane order)', () => {
     const EXPECTED_LANES = ['fast-suite', 'pg-stores', 'pg-queue', 'app-server-untrusted', 'ci-templates', 'package-smoke', 'inert-sweep'];
     const checkHeavyPacking = (script) => {
       const problems = [];
       if (!/--max-parallel\s+2\b/.test(script)) problems.push('missing --max-parallel 2 on heavy test step');
-      if (!/node scripts\/run-tests\.js\s+--concurrency\s+6\s+--timeout\s+60000\b/.test(script)) {
-        problems.push('fast-suite must run with --concurrency 6 --timeout 60000');
+      if (!/node scripts\/run-tests\.js\s+--concurrency\s+4\s+--timeout\s+60000\b/.test(script)) {
+        problems.push('fast-suite must run with --concurrency 4 --timeout 60000 (safe for 2 concurrent maxSteps:2 jobs on 8-core runners)');
       }
       if (!/--lane 'pg-stores=[^\n']*--concurrency\s+2\b/.test(script)) {
-        problems.push('pg-stores must stay capped at --concurrency 2 (6 + 2 = 8 workers peak)');
+        problems.push('pg-stores must stay capped at --concurrency 2 (4 + 2 = 6 workers peak per job)');
       }
       const lanes = [...script.matchAll(/--lane '([\w.-]+)(?:@\d+)?=/g)].map((m) => m[1]);
       if (lanes.length !== EXPECTED_LANES.length || lanes.some((l, i) => l !== EXPECTED_LANES[i])) {
@@ -223,10 +223,12 @@ describe('ci.yml still runs every check', () => {
     assert.ok(heavy, 'heavy test lane step must exist');
     const script = String(heavy.run || '');
     assert.deepEqual(checkHeavyPacking(script), []);
-    // Positive controls (Doctrine #3): each regression is caught.
+    // Positive controls (Doctrine #3): each regression is caught, including drift back to oversubscribed concurrency.
     assert.ok(checkHeavyPacking(script.replace('--max-parallel 2', '--max-parallel 3')).some((p) => /--max-parallel 2/.test(p)));
-    assert.ok(checkHeavyPacking(script.replace('--concurrency 6 ', '')).some((p) => /--concurrency 6/.test(p)));
+    assert.ok(checkHeavyPacking(script.replace('--concurrency 4 ', '')).some((p) => /--concurrency 4/.test(p)));
+    assert.ok(checkHeavyPacking(script.replace('--concurrency 4 ', '--concurrency 6 ')).some((p) => /--concurrency 4/.test(p)));
     assert.ok(checkHeavyPacking(script.replace('--timeout 60000', '--timeout 30000')).some((p) => /--timeout 60000/.test(p)));
+    assert.ok(checkHeavyPacking(script.replace(/--lane 'pg-stores=([^\n']*?)--concurrency 2/, "--lane 'pg-stores=$1--concurrency 4")).some((p) => /pg-stores/.test(p)));
     assert.ok(checkHeavyPacking(script.replace(/--lane 'inert-sweep=[^\n]+'/, '')).some((p) => /7 lanes/.test(p)));
     assert.ok(checkHeavyPacking(script.replace("pg-stores=", "x-stores=").replace("package-smoke=", "pg-stores=")).some((p) => /LPT order/.test(p)));
   });
