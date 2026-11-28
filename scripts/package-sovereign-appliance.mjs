@@ -20,33 +20,18 @@ const { canonicalJson } = require('../src/core/report-provenance');
 const { isExcludedDir } = require('../src/core/walk-excludes');
 
 export const SCHEMA_VERSION = '1.0.0';
+export const APPLIANCE_VERSION = '3.0.0';
 export const APPLIANCE_PREDICATE_TYPE = 'https://gatetest.io/attestations/airgap-appliance-release/v1';
 
-const STATIC_FILES = Object.freeze([
-  'package.json',
-  'bin/gatetest-sovereign.js',
-  'bin/gatetest-audit.js',
-  'bin/gatetest-lsp.js',
-  'bin/gatetest-console.js',
-  'bin/gatetest-portal.js',
-  'bin/gatetest-dataroom.js',
-  'bin/gatetest-wp-certify.js',
-  'bin/gatetest-board-brief.js',
-  'bin/gatetest-cra-notify.js',
-  'bin/gatetest-agent-policy.js',
-  'bin/gatetest-trend.js',
-  'bin/gatetest-oci-attest.js',
-  'bin/gatetest-notices.js',
-  'benchmarks/sovereign-suite-benchmark.mjs',
-]);
+const STATIC_FILES = Object.freeze(['package.json', 'bin/gatetest-sovereign.js', 'benchmarks/sovereign-suite-benchmark.mjs']);
+const CLI_FILE_RE = /^gatetest-.+\.js$/;
+const EXCLUDED_NON_AIRGAP_CLIS = new Set(['bin/gatetest-baseline.js', 'bin/gatetest-overview.js', 'bin/gatetest-promote.js', 'bin/gatetest-replay.js', 'bin/gatetest-sweep.js']);
+const UNBUNDLED_DEP_RE = /(?:require\(\s*['"]\.\.\/(?:lib\/|src\/(?!core\/))|path\.(?:join|resolve)\([^)]*['"](?:lib|scripts)['"])/;
 const OPTIONAL_STATIC_FILES = Object.freeze([
   'docs/ops/sovereign-portal.md',
-  'integrations/forgejo/sovereign-gate.yml',
-  'integrations/forgejo/sovereign-portal.yml',
-  'integrations/github-actions/sovereign-gate.yml',
-  'integrations/github-actions/sovereign-portal.yml',
-  'integrations/gitlab/sovereign-gate.gitlab-ci.yml',
-  'integrations/gitlab/sovereign-portal.gitlab-ci.yml',
+  'integrations/forgejo/sovereign-gate.yml', 'integrations/forgejo/sovereign-portal.yml',
+  'integrations/github-actions/sovereign-gate.yml', 'integrations/github-actions/sovereign-portal.yml',
+  'integrations/gitlab/sovereign-gate.gitlab-ci.yml', 'integrations/gitlab/sovereign-portal.gitlab-ci.yml',
 ]);
 const CODE_EXTS = new Set(['.js', '.json']);
 const CONTROL_FILES = new Set(['SHA256SUMS', 'release-manifest.json', 'release-manifest.dsse.json']);
@@ -62,9 +47,9 @@ const isContained = (rootReal, targetReal) => targetReal === rootReal || targetR
 const isSafeRelPosix = (rel) => Boolean(rel) && !rel.startsWith('/') && !rel.includes('\\') && !rel.includes('\0') && !CONTROL_FILES.has(rel) && !rel.split('/').some((seg) => !seg || seg === '.' || seg === '..');
 
 export function summarizeApplianceCapabilities(files) {
-  const paths = (Array.isArray(files) ? files : []).map((f) => (typeof f === 'string' ? f : f && f.path)).filter(Boolean);
-  const sorted = [...new Set(paths)].sort(cmpCodepoints);
+  const sorted = [...new Set((Array.isArray(files) ? files : []).map((f) => (typeof f === 'string' ? f : f && f.path)).filter(Boolean))].sort(cmpCodepoints);
   const includedBinaries = sorted.filter((p) => p.startsWith('bin/'));
+  const cliInventory = includedBinaries.map((p) => path.posix.basename(p, '.js'));
   const packSet = new Set();
   for (const p of sorted) {
     if (p.startsWith('packs/') && p.endsWith('/pack.json')) {
@@ -73,17 +58,13 @@ export function summarizeApplianceCapabilities(files) {
     }
   }
   const includedPacks = [...packSet].sort(cmpCodepoints);
-  const includedBenchmarks = sorted.filter((p) => p.startsWith('benchmarks/'));
-  const includedTemplates = sorted.filter((p) => p.startsWith('integrations/'));
-  const includedDocs = sorted.filter((p) => p.startsWith('docs/'));
   return {
-    includedBinaries,
-    includedPacks,
-    includedBenchmarks,
-    includedTemplates,
-    includedDocs,
-    binaryCount: includedBinaries.length,
-    packCount: includedPacks.length,
+    applianceVersion: APPLIANCE_VERSION, includedBinaries, includedPacks,
+    includedBenchmarks: sorted.filter((p) => p.startsWith('benchmarks/')),
+    includedTemplates: sorted.filter((p) => p.startsWith('integrations/')),
+    includedDocs: sorted.filter((p) => p.startsWith('docs/')),
+    binaryCount: includedBinaries.length, cliCount: cliInventory.length, packCount: includedPacks.length,
+    cliInventory, packInventory: [...includedPacks],
   };
 }
 
@@ -112,16 +93,22 @@ function readFileNoFollow(filePath, rootReal) {
   }
 }
 
-function collectTreeFiles(rootReal, relDir, allowedExts, required) {
+function resolveSourceDir(rootReal, relDir, required) {
   const startAbs = path.join(rootReal, ...relDir.split('/'));
   let startStat;
   try { startStat = fs.lstatSync(startAbs); } catch (err) {
-    if (!required && err && err.code === 'ENOENT') return [];
+    if (!required && err && err.code === 'ENOENT') return null;
     throw taggedError(`Required source directory missing: ${relDir}`, { code: 'ENOENT' });
   }
   if (startStat.isSymbolicLink() || !startStat.isDirectory()) throw taggedError(`Invalid source directory: ${relDir}`, { code: 'ELOOP' });
   const startReal = fs.realpathSync(startAbs);
   if (!isContained(rootReal, startReal)) throw taggedError(`Source directory escapes root: ${relDir}`, { code: 'EESCAPE' });
+  return startReal;
+}
+
+function collectTreeFiles(rootReal, relDir, allowedExts, required) {
+  const startReal = resolveSourceDir(rootReal, relDir, required);
+  if (!startReal) return [];
   const collected = [];
   const walk = (curDir) => {
     for (const ent of fs.readdirSync(curDir, { withFileTypes: true }).sort((a, b) => cmpCodepoints(a.name, b.name))) {
@@ -146,21 +133,53 @@ function collectOptionalFiles(rootReal, relPaths) {
   for (const rel of relPaths) {
     const abs = path.join(rootReal, ...rel.split('/'));
     let fd;
-    try {
-      fd = fs.openSync(abs, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-    } catch (err) {
+    try { fd = fs.openSync(abs, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)); } catch (err) {
       if (err && err.code === 'ENOENT') continue;
       if (err && err.code === 'ELOOP') throw taggedError(`Symlink not permitted in source tree: ${rel}`, { code: 'ELOOP' });
       throw taggedError(`Optional source file unreadable: ${rel} (${err.code || err.message})`, { code: err && err.code ? err.code : 'EIO' });
     }
     try {
-      const st = fs.fstatSync(fd);
-      if (!st.isFile()) throw taggedError(`Optional source path is not a regular file: ${rel}`, { code: 'ENOTREG' });
+      if (!fs.fstatSync(fd).isFile()) throw taggedError(`Optional source path is not a regular file: ${rel}`, { code: 'ENOTREG' });
       if (!isContained(rootReal, fs.realpathSync(abs))) throw taggedError(`Optional source file escapes root: ${rel}`, { code: 'EESCAPE' });
       collected.push(rel);
-    } finally {
-      fs.closeSync(fd);
+    } finally { fs.closeSync(fd); }
+  }
+  return collected;
+}
+
+function collectOfflineClis(rootReal) {
+  const binReal = resolveSourceDir(rootReal, 'bin', true);
+  const collected = [];
+  for (const ent of fs.readdirSync(binReal, { withFileTypes: true }).sort((a, b) => cmpCodepoints(a.name, b.name))) {
+    const full = path.join(binReal, ent.name);
+    if (ent.isSymbolicLink()) throw taggedError(`Symlink not permitted in source tree: ${full}`, { code: 'ELOOP' });
+    const rel = `bin/${ent.name}`;
+    if (!ent.isFile() || !CLI_FILE_RE.test(ent.name) || EXCLUDED_NON_AIRGAP_CLIS.has(rel)) continue;
+    const { buf, mode } = readFileNoFollow(full, rootReal);
+    if ((mode & 0o111) !== 0 && !UNBUNDLED_DEP_RE.test(buf.toString('utf8'))) collected.push(rel);
+  }
+  return collected;
+}
+
+function collectCommercialPacks(rootReal) {
+  const packsReal = resolveSourceDir(rootReal, 'packs', false);
+  if (!packsReal) return [];
+  const collected = [...collectTreeFiles(rootReal, 'packs/_sdk', CODE_EXTS, false)];
+  for (const ent of fs.readdirSync(packsReal, { withFileTypes: true }).sort((a, b) => cmpCodepoints(a.name, b.name))) {
+    const full = path.join(packsReal, ent.name);
+    if (ent.isSymbolicLink()) throw taggedError(`Symlink not permitted in source tree: ${full}`, { code: 'ELOOP' });
+    if (!ent.isDirectory() || ent.name === '_sdk' || isExcludedDir(ent.name)) continue;
+    const packReal = fs.realpathSync(full);
+    if (!isContained(rootReal, packReal)) throw taggedError(`Directory escapes source root: ${full}`, { code: 'EESCAPE' });
+    let manifestRead;
+    try { manifestRead = readFileNoFollow(path.join(packReal, 'pack.json'), rootReal); readFileNoFollow(path.join(packReal, 'index.js'), rootReal); } catch (err) {
+      if (err && err.code === 'ENOENT') continue;
+      throw err;
     }
+    let meta;
+    try { meta = JSON.parse(manifestRead.buf.toString('utf8')); } catch (err) { throw taggedError(`Invalid JSON in packs/${ent.name}/pack.json: ${err.message}`, { code: 'EINVALIDPACK', exitCode: 1 }); }
+    if (!meta || typeof meta !== 'object' || meta.id !== ent.name) throw taggedError(`Pack manifest id mismatch in packs/${ent.name}/pack.json`, { code: 'EINVALIDPACK', exitCode: 1 });
+    collected.push(...collectTreeFiles(rootReal, `packs/${ent.name}`, CODE_EXTS, true));
   }
   return collected;
 }
@@ -233,9 +252,10 @@ export function packageSovereignAppliance(options = {}) {
 
   const relSet = new Set([
     ...STATIC_FILES,
+    ...collectOfflineClis(sourceReal),
     ...collectOptionalFiles(sourceReal, OPTIONAL_STATIC_FILES),
     ...collectTreeFiles(sourceReal, 'src/core', CODE_EXTS, true),
-    ...collectTreeFiles(sourceReal, 'packs', CODE_EXTS, false),
+    ...collectCommercialPacks(sourceReal),
     ...collectTreeFiles(sourceReal, 'integrations/ci', null, false),
   ]);
   const outAbs = path.resolve(options.outDir);
@@ -416,25 +436,23 @@ export function inspectSovereignApplianceBundle(options = {}) {
   }
   for (const packId of caps.includedPacks) {
     for (const reqFile of [`packs/${packId}/pack.json`, `packs/${packId}/index.js`]) {
-      try { readFileNoFollow(path.join(bundleRoot, ...reqFile.split('/')), bundleRoot); } catch (err) {
+      let packRead;
+      try { packRead = readFileNoFollow(path.join(bundleRoot, ...reqFile.split('/')), bundleRoot); } catch (err) {
         return { ok: false, status: 'BLOCKED', exitCode: 1, reason: `Bundled pack incomplete (${reqFile}): ${err.message}` };
+      }
+      if (reqFile.endsWith('/pack.json')) {
+        let meta;
+        try { meta = JSON.parse(packRead.buf.toString('utf8')); } catch (err) { return { ok: false, status: 'BLOCKED', exitCode: 1, reason: `Bundled pack manifest invalid (${reqFile}): ${err.message}` }; }
+        if (!meta || typeof meta !== 'object' || meta.id !== packId) return { ok: false, status: 'BLOCKED', exitCode: 1, reason: `Bundled pack manifest id mismatch (${reqFile})` };
       }
     }
   }
-  return {
-    ...verified,
-    smokeChecks: {
-      executablesVerified: true,
-      packsVerified: true,
-      verifiedBinaryCount: caps.includedBinaries.length,
-      verifiedPackCount: caps.includedPacks.length,
-    },
-  };
+  return { ...verified, smokeChecks: { executablesVerified: true, packsVerified: true, verifiedBinaryCount: caps.includedBinaries.length, verifiedCliCount: caps.cliCount, verifiedPackCount: caps.packCount } };
 }
 
 function parseCliArgs(argv) {
   const opts = { outDir: null, sourceDir: null, keyPath: null, verifyDir: null, inspectDir: null, pubkeyPath: null, requireSignature: false, json: false, help: false };
-  const valMap = { '--out-dir': 'outDir', '--source-dir': 'sourceDir', '--key': 'keyPath', '--verify': 'verifyDir', '--inspect': 'inspectDir', '--pubkey': 'pubkeyPath' };
+  const valMap = { '--out': 'outDir', '--out-dir': 'outDir', '--source-dir': 'sourceDir', '--key': 'keyPath', '--verify': 'verifyDir', '--inspect': 'inspectDir', '--pubkey': 'pubkeyPath' };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--require-signature') opts.requireSignature = true;
@@ -448,13 +466,18 @@ function parseCliArgs(argv) {
   return opts;
 }
 
-const emitResult = (res, asJson) => (res.ok ? process.stdout : process.stderr).write(
-  `${asJson ? JSON.stringify(res, null, 2) : (res.ok ? `${res.status}: ${res.fileCount} files (${res.sha256sumsDigest.slice(0, 16)}...)` : `${res.status}: ${res.reason}`)}\n`,
-);
+function formatTextResult(res) {
+  if (!res.ok) return `${res.status}: ${res.reason}`;
+  const caps = res.applianceCapabilities || {};
+  const sigText = res.signature ? `DSSE ${res.signature.status}${res.signature.keyId ? ` (${res.signature.keyId.slice(0, 12)})` : ''}` : (res.signed ? `DSSE signed (${String(res.keyId || '').slice(0, 12)})` : 'unsigned');
+  return `${res.status}: ${res.fileCount} files, ${caps.cliCount || 0} CLIs, ${caps.packCount || 0} packs, ${res.totalBytes} bytes, ${sigText} (${res.sha256sumsDigest.slice(0, 16)}...)`;
+}
+
+const emitResult = (res, asJson) => (res.ok ? process.stdout : process.stderr).write(`${asJson ? JSON.stringify(res, null, 2) : formatTextResult(res)}\n`);
 
 function runCli(argv) {
   const opts = parseCliArgs(argv);
-  if (opts.help) { process.stdout.write('Usage:\n  package-sovereign-appliance.mjs --out-dir <dir> [--source-dir <repo>] [--key <ed25519-priv.pem>] [--json]\n  package-sovereign-appliance.mjs --verify <bundle-dir> [--pubkey <ed25519-pub.pem>] [--require-signature] [--json]\n  package-sovereign-appliance.mjs --inspect <bundle-dir> [--pubkey <ed25519-pub.pem>] [--require-signature] [--json]\n'); return 0; }
+  if (opts.help) { process.stdout.write('Usage:\n  package-sovereign-appliance.mjs (--out <dir> | --out-dir <dir>) [--source-dir <repo>] [--key <ed25519-priv.pem>] [--json]\n  package-sovereign-appliance.mjs --verify <bundle-dir> [--pubkey <ed25519-pub.pem>] [--require-signature] [--json]\n  package-sovereign-appliance.mjs --inspect <bundle-dir> [--pubkey <ed25519-pub.pem>] [--require-signature] [--json]\n'); return 0; }
   const modeCount = [opts.outDir, opts.verifyDir, opts.inspectDir].filter(Boolean).length;
   if (opts.error || modeCount !== 1) { emitResult({ ok: false, status: 'NOT CHECKED', exitCode: 2, reason: opts.error || 'Specify exactly one of --out-dir <dir>, --verify <bundle-dir>, or --inspect <bundle-dir>' }, Boolean(opts.json)); return 2; }
   if (opts.inspectDir) { const res = inspectSovereignApplianceBundle({ bundleDir: opts.inspectDir, pubkeyPath: opts.pubkeyPath, requireSignature: opts.requireSignature }); emitResult(res, opts.json); return res.exitCode; }
