@@ -32,6 +32,7 @@ const {
 } = require('./ast-php-taint');
 const { analyzeWordPressExtendedRules } = require('./ast-php-wp-rules');
 const { analyzePhpAuthAndSqli } = require('./ast-php-auth-sqli');
+const { analyzePhpWpSurfaces } = require('./ast-php-wp-surfaces');
 
 const AUTH_GUARDS = new Set([
   'wp_verify_nonce', 'check_ajax_referer', 'check_admin_referer', 'current_user_can',
@@ -395,6 +396,7 @@ function analyzePhpWordPress(source, filePath = 'plugin.php') {
   const ajaxFlaggedFns = analyzeWordPressHooksAndRest(tokens, namedFns, findings);
   analyzeWordPressExtendedRules(tokens, namedFns, taintReturningFns, findings, ajaxFlaggedFns);
   analyzePhpAuthAndSqli(tokens, namedFns, taintReturningFns, findings);
+  analyzePhpWpSurfaces(tokens, namedFns, findings);
 
   // Deduplicate by rule + line
   const deduped = [];
