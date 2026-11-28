@@ -1,0 +1,77 @@
+# ============================================================================
+# GATETEST SOVEREIGN COMPLIANCE PORTAL — GITLAB CI PAGES TEMPLATE
+# ============================================================================
+# Include in `.gitlab-ci.yml` via `include:` or copy directly into your repo.
+# Runs offline on self-hosted or air-gapped GitLab Runners, builds a zero-JS
+# static HTTPS compliance portal into `public/` for GitLab Pages (e.g.
+# https://portal.example.invalid), and fails closed on missing manifests or
+# script injection.
+
+stages:
+  - deploy
+
+pages:
+  stage: deploy
+  image: node:22-bookworm-slim
+  allow_failure: false
+  variables:
+    GATETEST_AIRGAP: "1"
+    GATETEST_NO_TELEMETRY: "1"
+    GATETEST_ENFORCE_STANDING: "1"
+    GATETEST_FAIL_CLOSED: "1"
+    GIT_DEPTH: "0"
+    GATETEST_PORTAL_REPOS_DIR: "evidence-fleet"
+    GATETEST_PORTAL_PUBKEY: "keys/sovereign-ed25519.pub.pem"
+    GATETEST_PORTAL_TITLE: "Enterprise Sovereign Compliance Portal"
+    GATETEST_CONSOLE_EVIDENCE_DIR: ".gatetest-artifacts"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+  script:
+    - set -eu
+    - node bin/gatetest-sovereign.js status
+    - |
+      node bin/gatetest-portal.js \
+        --repos-dir "$GATETEST_PORTAL_REPOS_DIR" \
+        --out public \
+        --pubkey "$GATETEST_PORTAL_PUBKEY" \
+        --title "$GATETEST_PORTAL_TITLE" \
+        --json
+    - |
+      if [ -d "$GATETEST_CONSOLE_EVIDENCE_DIR" ]; then
+        node bin/gatetest-console.js \
+          --dir "$GATETEST_CONSOLE_EVIDENCE_DIR" \
+          --pubkey "$GATETEST_PORTAL_PUBKEY" \
+          --export-html public/console-snapshot.html
+      fi
+    - |
+      node -e '
+        const fs = require("node:fs");
+        const path = require("node:path");
+        const root = path.resolve("public");
+        const manifest = JSON.parse(fs.readFileSync(path.join(root, "portal-manifest.json"), "utf8"));
+        if (manifest.schemaVersion !== 1 || !/^[0-9a-f]{64}$/.test(manifest.portalDigestSha256 || "")) {
+          throw new Error("Invalid portal-manifest.json schema or digest");
+        }
+        const stack = [root];
+        let htmlCount = 0;
+        while (stack.length > 0) {
+          const dir = stack.pop();
+          for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) stack.push(full);
+            else if (entry.name.endsWith(".html")) {
+              htmlCount += 1;
+              if (/<script\b/i.test(fs.readFileSync(full, "utf8"))) {
+                throw new Error(`Forbidden <script tag found in ${full}`);
+              }
+            }
+          }
+        }
+        if (htmlCount === 0) throw new Error("No HTML pages generated in public/");
+      '
+  artifacts:
+    expire_in: 90 days
+    paths:
+      - public
