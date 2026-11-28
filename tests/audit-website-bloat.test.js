@@ -172,6 +172,20 @@ describe('M1.4 website de-bloat auditor & downward-only LOC ratchet', () => {
     assert.strictEqual(JSON.parse(emptyCli.stdout).verdict, 'NOT CHECKED');
   });
 
+  it('ephemeral CI artifact control: excludes .pw, playwright-report, test-results, and next-env.d.ts', async () => {
+    const { auditWebsiteBloat } = await loadAuditor();
+    const webDir = path.join(tmp, 'website-ci-artifacts');
+    writeLines(webDir, 'app/page.tsx', 12);
+    writeLines(webDir, 'next-env.d.ts', 7);
+    writeLines(webDir, '.pw/chromium-1223/devtools.html', 41);
+    writeLines(webDir, 'playwright-report/index.html', 30);
+    writeLines(webDir, 'test-results/summary.md', 15);
+    const report = auditWebsiteBloat(webDir, { maxLoc: 12 });
+    assert.strictEqual(report.verdict, 'PASSED');
+    assert.strictEqual(report.totalFiles, 1);
+    assert.strictEqual(report.totalLines, 12);
+  });
+
   it('real-repo smoke & downward-only LOC ratchet control: audits real website/ within WEBSITE_LOC_RATCHET_MAX and protects zero-touch paths', async () => {
     const realWebsiteDir = path.join(ROOT, 'website');
     if (!fs.existsSync(realWebsiteDir)) return;
