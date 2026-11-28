@@ -60,6 +60,7 @@ describe('Wilson lower bound: the one definition, pinned at the ADR-021 values',
       'src/core/sovereign-calibration.js',
       'src/core/sovereign-policy.js',
       'scripts/calibrate-sovereign-provers.mjs',
+      'scripts/calibrate-polyglot-provers.mjs',
       'scripts/cve-polyglot-replay.mjs',
     ]);
     assert.deepEqual(hits.filter((h) => !allowed.has(h.split(path.sep).join('/'))), []);
