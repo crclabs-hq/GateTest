@@ -1,0 +1,116 @@
+'use strict';
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { RULES, auditCbomPqc, formatMarkdown, formatSarif, signDsse, verifyDsse } = require('../src/core/cbom-pqc-auditor');
+
+const CLI = path.join(__dirname, '..', 'bin', 'gatetest-cbom-audit.js');
+
+function withTempDir(files, fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-cbom-'));
+  try {
+    for (const [rel, body] of Object.entries(files)) {
+      const full = path.join(dir, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, body, 'utf8');
+    }
+    return fn(dir);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+describe('cbom-pqc-auditor control pairs', () => {
+  it('flags broken MD5, ECB, weak PBKDF2, static IV, and RSA-1024 as BLOCKED with CycloneDX 1.6 CBOM', () => {
+    withTempDir({
+      'legacy.js': [
+        "const h = crypto.createHash('md5').update('x').digest('hex');",
+        "const c = crypto.createCipheriv('aes-128-ecb', key, Buffer.alloc(16, 0));",
+        "const dk = crypto.pbkdf2Sync(pw, salt, 1000, 32, 'sha256');",
+        "const pair = crypto.generateKeyPairSync('rsa', { modulusLength: 1024 });",
+      ].join('\n'),
+      'legacy.py': "import hashlib\nd = hashlib.sha1(b'abc').hexdigest()\n",
+    }, (dir) => {
+      const r = auditCbomPqc(dir);
+      assert.equal(r.status, 'BLOCKED');
+      assert.ok(r.summary.blocking >= 5 && r.summary.brokenAssets >= 5);
+      const rules = new Set(r.findings.map((f) => f.rule));
+      assert.ok(rules.has(RULES.BROKEN) && rules.has(RULES.WEAK_KDF_IV));
+      assert.equal(r.cbom.bomFormat, 'CycloneDX');
+      assert.equal(r.cbom.specVersion, '1.6');
+      assert.ok(r.cbom.components.every((c) => c.type === 'cryptographic-asset' && c.cryptoProperties.algorithmProperties.primitive));
+    });
+  });
+
+  it('flags quantum-vulnerable RSA-2048, ECDSA P-256, and X25519 as ADVISORY with CNSA 2.0 targets', () => {
+    withTempDir({ 'tls.ts': "crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });\nconst c = 'P-256'; const k = 'X25519';\n" }, (dir) => {
+      const r = auditCbomPqc(dir);
+      assert.equal(r.status, 'ADVISORY');
+      assert.equal(r.summary.blocking, 0);
+      assert.equal(r.summary.advisory, 3);
+      assert.equal(r.summary.quantumVulnerableAssets, 3);
+      assert.ok(r.findings.every((f) => f.rule === RULES.QUANTUM && /ML-KEM-1024|ML-DSA-87|SLH-DSA/.test(f.guidance)));
+    });
+  });
+
+  it('passes clean AES-256-GCM + SHA-384 + ML-KEM-1024 + ML-DSA-87 and ignores commented-out MD5', () => {
+    withTempDir({
+      'pqc.js': [
+        "// old: crypto.createHash('md5')",
+        "const enc = crypto.createCipheriv('aes-256-gcm', key, crypto.randomBytes(12));",
+        "const digest = crypto.createHash('sha384').update(data).digest('hex');",
+        "const kem = 'ML-KEM-1024'; const sig = 'ML-DSA-87';",
+        "const dk = crypto.pbkdf2Sync(pw, salt, 600000, 32, 'sha384');",
+      ].join('\n'),
+    }, (dir) => {
+      const r = auditCbomPqc(dir);
+      assert.equal(r.status, 'PASSED');
+      assert.equal(r.findings.length, 0);
+      assert.equal(r.summary.brokenAssets, 0);
+      assert.equal(r.summary.quantumVulnerableAssets, 0);
+      assert.ok(r.summary.pqcReadyAssets >= 4);
+      const names = new Set(r.cbom.components.map((c) => c.name));
+      assert.ok(names.has('AES-256-GCM') && names.has('SHA-384') && names.has('ML-KEM-1024') && names.has('ML-DSA-87') && !names.has('MD5'));
+      assert.equal(formatSarif(r).version, '2.1.0');
+      assert.match(formatMarkdown(r), /PASSED/);
+    });
+  });
+
+  it('returns NOT CHECKED for empty directory or files with no crypto signals', () => {
+    withTempDir({}, (dir) => {
+      const r = auditCbomPqc(dir);
+      assert.equal(r.status, 'NOT CHECKED');
+      assert.equal(r.summary.cryptoAssets, 0);
+    });
+    withTempDir({ 'plain.js': 'export const sum = (a, b) => a + b;\n' }, (dir) => {
+      const r = auditCbomPqc(dir);
+      assert.equal(r.status, 'NOT CHECKED');
+      assert.equal(r.summary.filesAudited, 1);
+      assert.equal(r.summary.cryptoAssets, 0);
+    });
+  });
+
+  it('CLI supports json/cbom/md/sarif, --strict, --out, and Ed25519 DSSE signing + tamper rejection', () => {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519', {
+      publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    withTempDir({ 'app.js': "const kp = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });\n", 'key.pem': privateKey }, (dir) => {
+      const outPath = path.join(dir, 'report.json');
+      const target = path.join(dir, 'app.js');
+      const run = (args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' });
+      assert.equal(run(['--target', target, '--format', 'json', '--sign-key', path.join(dir, 'key.pem'), '--out', outPath]).status, 0);
+      const report = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+      assert.equal(report.status, 'ADVISORY');
+      assert.equal(verifyDsse(report.dsse, publicKey).verified, true);
+      assert.equal(verifyDsse({ ...report.dsse, payload: Buffer.from('{"tampered":true}').toString('base64') }, publicKey).verified, false);
+      assert.equal(verifyDsse(signDsse(report, privateKey), publicKey).ok, true);
+      assert.equal(run(['--target', target, '--strict']).status, 1);
+      assert.equal(JSON.parse(run(['--target', target, '--format', 'cbom']).stdout).specVersion, '1.6');
+      assert.equal(JSON.parse(run(['--target', target, '--format', 'sarif']).stdout).version, '2.1.0');
+      assert.match(run(['--target', target, '--format', 'md']).stdout, /ADVISORY/);
+    });
+  });
+});
