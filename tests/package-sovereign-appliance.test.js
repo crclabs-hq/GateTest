@@ -247,4 +247,154 @@ describe('Sovereign air-gap appliance packager & offline verifier', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('v2 Sovereign packager control: bundles all v2 Sovereign CLIs, benchmark, compliance-posture pack, portal docs, and CI templates with Ed25519-signed applianceCapabilities', () => {
+    const tmp = makeTempDir('gt-w37d-v2-pos-');
+    try {
+      const kp = generateAttestationKeypair();
+      const privPath = path.join(tmp, 'v2.priv.pem');
+      const pubPath = path.join(tmp, 'v2.pub.pem');
+      const bundleDir = path.join(tmp, 'v2-bundle');
+      fs.writeFileSync(privPath, kp.privateKeyPem, 'utf8');
+      fs.writeFileSync(pubPath, kp.publicKeyPem, 'utf8');
+
+      const pkgRes = runPackager(['--out-dir', bundleDir, '--source-dir', ROOT, '--key', privPath, '--json']);
+      assert.strictEqual(pkgRes.status, 0, `v2 package failed:\n${pkgRes.stderr}\n${pkgRes.stdout}`);
+      const pkgJson = JSON.parse(pkgRes.stdout);
+      assert.strictEqual(pkgJson.ok, true);
+      assert.strictEqual(pkgJson.signed, true);
+      assert.ok(pkgJson.applianceCapabilities, 'expected applianceCapabilities on package output');
+
+      const manifest = JSON.parse(fs.readFileSync(path.join(bundleDir, 'release-manifest.json'), 'utf8'));
+      const bundledPaths = new Set(manifest.files.map((f) => f.path));
+      assert.strictEqual(bundledPaths.size, manifest.files.length, 'manifest.files must contain no duplicate paths');
+
+      const expectedV2Binaries = [
+        'bin/gatetest-agent-policy.js',
+        'bin/gatetest-audit.js',
+        'bin/gatetest-board-brief.js',
+        'bin/gatetest-console.js',
+        'bin/gatetest-cra-notify.js',
+        'bin/gatetest-dataroom.js',
+        'bin/gatetest-lsp.js',
+        'bin/gatetest-notices.js',
+        'bin/gatetest-oci-attest.js',
+        'bin/gatetest-portal.js',
+        'bin/gatetest-sovereign.js',
+        'bin/gatetest-trend.js',
+        'bin/gatetest-wp-certify.js',
+      ];
+      for (const binRel of expectedV2Binaries) {
+        assert.ok(bundledPaths.has(binRel), `missing v2 CLI binary in bundle: ${binRel}`);
+      }
+      assert.deepStrictEqual(manifest.applianceCapabilities.includedBinaries, expectedV2Binaries);
+      assert.strictEqual(manifest.applianceCapabilities.binaryCount, expectedV2Binaries.length);
+
+      for (const reqExtra of [
+        'benchmarks/sovereign-suite-benchmark.mjs',
+        'packs/compliance-posture/index.js',
+        'packs/compliance-posture/pack.json',
+        'docs/ops/sovereign-portal.md',
+        'integrations/forgejo/sovereign-portal.yml',
+        'integrations/github-actions/sovereign-portal.yml',
+        'integrations/gitlab/sovereign-portal.gitlab-ci.yml',
+      ]) {
+        assert.ok(bundledPaths.has(reqExtra), `missing v2 asset in bundle: ${reqExtra}`);
+      }
+      for (const packId of ['ai-app-rescue', 'compliance-posture', 'tech-dd-license', 'wordpress-agency']) {
+        assert.ok(manifest.applianceCapabilities.includedPacks.includes(packId), `missing pack in applianceCapabilities: ${packId}`);
+      }
+      assert.strictEqual(manifest.applianceCapabilities.packCount, manifest.applianceCapabilities.includedPacks.length);
+
+      // Verify DSSE envelope binds applianceCapabilities under Ed25519 signature
+      const dsse = JSON.parse(fs.readFileSync(path.join(bundleDir, 'release-manifest.dsse.json'), 'utf8'));
+      const dsseStmt = JSON.parse(Buffer.from(dsse.payload, 'base64').toString('utf8'));
+      assert.deepStrictEqual(dsseStmt.predicate.applianceCapabilities, manifest.applianceCapabilities);
+
+      // Verify CLI --inspect enforces Ed25519 signature and offline smoke checks
+      const inspRes = runPackager(['--inspect', bundleDir, '--pubkey', pubPath, '--require-signature', '--json']);
+      assert.strictEqual(inspRes.status, 0, `inspect failed:\n${inspRes.stderr}\n${inspRes.stdout}`);
+      const inspJson = JSON.parse(inspRes.stdout);
+      assert.strictEqual(inspJson.ok, true);
+      assert.strictEqual(inspJson.status, 'PASSED');
+      assert.strictEqual(inspJson.signature.verified, true);
+      assert.strictEqual(inspJson.smokeChecks.executablesVerified, true);
+      assert.strictEqual(inspJson.smokeChecks.packsVerified, true);
+      assert.deepStrictEqual(inspJson.applianceCapabilities, manifest.applianceCapabilities);
+
+      // Execute newly bundled Sovereign CLI binaries offline from inside the extracted bundle
+      for (const cliRel of ['bin/gatetest-portal.js', 'bin/gatetest-dataroom.js', 'bin/gatetest-notices.js', 'bin/gatetest-oci-attest.js']) {
+        const helpRes = spawnSync(process.execPath, [path.join(bundleDir, ...cliRel.split('/')), '--help'], {
+          cwd: bundleDir,
+          encoding: 'utf8',
+          timeout: 15000,
+          env: {
+            PATH: process.env.PATH || '',
+            GATETEST_AIRGAP: '1',
+            GATETEST_OFFLINE: '1',
+            GATETEST_NO_TELEMETRY: '1',
+          },
+        });
+        assert.strictEqual(helpRes.status, 0, `bundled ${cliRel} --help failed:\n${helpRes.stderr}\n${helpRes.stdout}`);
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('v2 tamper control: forging applianceCapabilities in release-manifest.json fails closed (exit 1 BLOCKED)', () => {
+    const tmp = makeTempDir('gt-w37d-v2-tamper-');
+    try {
+      const bundleDir = path.join(tmp, 'bundle');
+      const pkgRes = runPackager(['--out-dir', bundleDir, '--source-dir', ROOT, '--json']);
+      assert.strictEqual(pkgRes.status, 0, pkgRes.stderr);
+
+      const manifestPath = path.join(bundleDir, 'release-manifest.json');
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      manifest.applianceCapabilities.includedPacks.push('forged-unbundled-pack');
+      manifest.applianceCapabilities.packCount = manifest.applianceCapabilities.includedPacks.length;
+      fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+
+      const verRes = runPackager(['--verify', bundleDir, '--json']);
+      assert.strictEqual(verRes.status, 1, `expected exit 1 BLOCKED for forged applianceCapabilities, got ${verRes.status}`);
+      const verJson = JSON.parse(verRes.stderr);
+      assert.strictEqual(verJson.ok, false);
+      assert.strictEqual(verJson.status, 'BLOCKED');
+      assert.match(verJson.reason, /applianceCapabilities mismatch/i);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('v2 API smoke helper control: inspectSovereignApplianceBundle verifies signed bundle and blocks missing signature fail-closed', async () => {
+    const tmp = makeTempDir('gt-w37d-v2-api-');
+    try {
+      const { pathToFileURL } = require('node:url');
+      const mod = await import(pathToFileURL(PACKAGER_SCRIPT).href);
+      const kp = generateAttestationKeypair();
+      const signedDir = path.join(tmp, 'signed-bundle');
+      const unsignedDir = path.join(tmp, 'unsigned-bundle');
+
+      const pkg = mod.packageSovereignAppliance({ outDir: signedDir, sourceDir: ROOT, privateKeyPem: kp.privateKeyPem });
+      assert.strictEqual(pkg.ok, true);
+      assert.ok(pkg.applianceCapabilities.includedPacks.includes('compliance-posture'));
+      assert.ok(pkg.applianceCapabilities.includedBinaries.includes('bin/gatetest-portal.js'));
+
+      const insp = mod.inspectSovereignApplianceBundle({ bundleDir: signedDir, publicKeyPem: kp.publicKeyPem, requireSignature: true });
+      assert.strictEqual(insp.ok, true);
+      assert.strictEqual(insp.status, 'PASSED');
+      assert.strictEqual(insp.signature.verified, true);
+      assert.strictEqual(insp.smokeChecks.executablesVerified, true);
+      assert.strictEqual(insp.smokeChecks.packsVerified, true);
+
+      // Negative control: unsigned bundle with requireSignature fails closed
+      mod.packageSovereignAppliance({ outDir: unsignedDir, sourceDir: ROOT });
+      const blockedRes = mod.inspectSovereignApplianceBundle({ bundleDir: unsignedDir, publicKeyPem: kp.publicKeyPem, requireSignature: true });
+      assert.strictEqual(blockedRes.ok, false);
+      assert.strictEqual(blockedRes.status, 'BLOCKED');
+      assert.strictEqual(blockedRes.exitCode, 1);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

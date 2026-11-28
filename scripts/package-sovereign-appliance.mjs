@@ -22,7 +22,32 @@ const { isExcludedDir } = require('../src/core/walk-excludes');
 export const SCHEMA_VERSION = '1.0.0';
 export const APPLIANCE_PREDICATE_TYPE = 'https://gatetest.io/attestations/airgap-appliance-release/v1';
 
-const STATIC_FILES = Object.freeze(['package.json', 'bin/gatetest-sovereign.js', 'bin/gatetest-audit.js', 'bin/gatetest-lsp.js', 'bin/gatetest-console.js']);
+const STATIC_FILES = Object.freeze([
+  'package.json',
+  'bin/gatetest-sovereign.js',
+  'bin/gatetest-audit.js',
+  'bin/gatetest-lsp.js',
+  'bin/gatetest-console.js',
+  'bin/gatetest-portal.js',
+  'bin/gatetest-dataroom.js',
+  'bin/gatetest-wp-certify.js',
+  'bin/gatetest-board-brief.js',
+  'bin/gatetest-cra-notify.js',
+  'bin/gatetest-agent-policy.js',
+  'bin/gatetest-trend.js',
+  'bin/gatetest-oci-attest.js',
+  'bin/gatetest-notices.js',
+  'benchmarks/sovereign-suite-benchmark.mjs',
+]);
+const OPTIONAL_STATIC_FILES = Object.freeze([
+  'docs/ops/sovereign-portal.md',
+  'integrations/forgejo/sovereign-gate.yml',
+  'integrations/forgejo/sovereign-portal.yml',
+  'integrations/github-actions/sovereign-gate.yml',
+  'integrations/github-actions/sovereign-portal.yml',
+  'integrations/gitlab/sovereign-gate.gitlab-ci.yml',
+  'integrations/gitlab/sovereign-portal.gitlab-ci.yml',
+]);
 const CODE_EXTS = new Set(['.js', '.json']);
 const CONTROL_FILES = new Set(['SHA256SUMS', 'release-manifest.json', 'release-manifest.dsse.json']);
 const SUM_LINE_RE = /^([0-9a-f]{64})  (.+)$/;
@@ -30,10 +55,37 @@ const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 const cmpCodepoints = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const sha256Hex = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+const capabilitiesDigest = (caps) => sha256Hex(Buffer.from(canonicalJson(caps || {}), 'utf8'));
 const taggedError = (msg, props) => Object.assign(new Error(msg), props);
 const toPosix = (root, full) => path.relative(root, full).split(path.sep).join('/');
 const isContained = (rootReal, targetReal) => targetReal === rootReal || targetReal.startsWith(rootReal.endsWith(path.sep) ? rootReal : `${rootReal}${path.sep}`);
 const isSafeRelPosix = (rel) => Boolean(rel) && !rel.startsWith('/') && !rel.includes('\\') && !rel.includes('\0') && !CONTROL_FILES.has(rel) && !rel.split('/').some((seg) => !seg || seg === '.' || seg === '..');
+
+export function summarizeApplianceCapabilities(files) {
+  const paths = (Array.isArray(files) ? files : []).map((f) => (typeof f === 'string' ? f : f && f.path)).filter(Boolean);
+  const sorted = [...new Set(paths)].sort(cmpCodepoints);
+  const includedBinaries = sorted.filter((p) => p.startsWith('bin/'));
+  const packSet = new Set();
+  for (const p of sorted) {
+    if (p.startsWith('packs/') && p.endsWith('/pack.json')) {
+      const segs = p.split('/');
+      if (segs.length === 3 && segs[1] !== '_sdk') packSet.add(segs[1]);
+    }
+  }
+  const includedPacks = [...packSet].sort(cmpCodepoints);
+  const includedBenchmarks = sorted.filter((p) => p.startsWith('benchmarks/'));
+  const includedTemplates = sorted.filter((p) => p.startsWith('integrations/'));
+  const includedDocs = sorted.filter((p) => p.startsWith('docs/'));
+  return {
+    includedBinaries,
+    includedPacks,
+    includedBenchmarks,
+    includedTemplates,
+    includedDocs,
+    binaryCount: includedBinaries.length,
+    packCount: includedPacks.length,
+  };
+}
 
 function safeHexEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
@@ -89,6 +141,30 @@ function collectTreeFiles(rootReal, relDir, allowedExts, required) {
   return collected;
 }
 
+function collectOptionalFiles(rootReal, relPaths) {
+  const collected = [];
+  for (const rel of relPaths) {
+    const abs = path.join(rootReal, ...rel.split('/'));
+    let fd;
+    try {
+      fd = fs.openSync(abs, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    } catch (err) {
+      if (err && err.code === 'ENOENT') continue;
+      if (err && err.code === 'ELOOP') throw taggedError(`Symlink not permitted in source tree: ${rel}`, { code: 'ELOOP' });
+      throw taggedError(`Optional source file unreadable: ${rel} (${err.code || err.message})`, { code: err && err.code ? err.code : 'EIO' });
+    }
+    try {
+      const st = fs.fstatSync(fd);
+      if (!st.isFile()) throw taggedError(`Optional source path is not a regular file: ${rel}`, { code: 'ENOTREG' });
+      if (!isContained(rootReal, fs.realpathSync(abs))) throw taggedError(`Optional source file escapes root: ${rel}`, { code: 'EESCAPE' });
+      collected.push(rel);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  return collected;
+}
+
 function signManifestEnvelope(manifest, manifestSha256, sha256sumsDigest, privateKeyPem) {
   const privKey = crypto.createPrivateKey(privateKeyPem);
   if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 key, got "${privKey.asymmetricKeyType}"`);
@@ -96,7 +172,15 @@ function signManifestEnvelope(manifest, manifestSha256, sha256sumsDigest, privat
     _type: IN_TOTO_STATEMENT_TYPE,
     subject: [{ name: 'release-manifest.json', digest: { sha256: manifestSha256 } }, { name: 'SHA256SUMS', digest: { sha256: sha256sumsDigest } }],
     predicateType: APPLIANCE_PREDICATE_TYPE,
-    predicate: { schemaVersion: manifest.schemaVersion, version: manifest.version, fileCount: manifest.fileCount, totalBytes: manifest.totalBytes, sha256sumsDigest, manifestSha256 },
+    predicate: {
+      schemaVersion: manifest.schemaVersion,
+      version: manifest.version,
+      fileCount: manifest.fileCount,
+      totalBytes: manifest.totalBytes,
+      sha256sumsDigest,
+      manifestSha256,
+      applianceCapabilities: manifest.applianceCapabilities,
+    },
   };
   const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
   const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
@@ -133,6 +217,9 @@ function verifyManifestEnvelope(envelope, publicKeyPem, expected) {
     || !pred || !safeHexEqual(pred.manifestSha256, expected.manifestSha256)
     || !safeHexEqual(pred.sha256sumsDigest, expected.sha256sumsDigest)
     || pred.fileCount !== expected.fileCount || pred.version !== expected.version) return { ok: false, reason: 'DSSE statement digests or metadata mismatch' };
+  if (pred.applianceCapabilities !== undefined && !safeHexEqual(capabilitiesDigest(pred.applianceCapabilities), capabilitiesDigest(expected.applianceCapabilities))) {
+    return { ok: false, reason: 'DSSE statement applianceCapabilities mismatch' };
+  }
   return { ok: true, keyId: expectedKeyId, predicateType: stmt.predicateType };
 }
 
@@ -146,6 +233,7 @@ export function packageSovereignAppliance(options = {}) {
 
   const relSet = new Set([
     ...STATIC_FILES,
+    ...collectOptionalFiles(sourceReal, OPTIONAL_STATIC_FILES),
     ...collectTreeFiles(sourceReal, 'src/core', CODE_EXTS, true),
     ...collectTreeFiles(sourceReal, 'packs', CODE_EXTS, false),
     ...collectTreeFiles(sourceReal, 'integrations/ci', null, false),
@@ -173,7 +261,16 @@ export function packageSovereignAppliance(options = {}) {
   const sumsPath = path.join(outReal, 'SHA256SUMS');
   fs.writeFileSync(sumsPath, sumsBuf, { mode: 0o644 });
   const sha256sumsDigest = sha256Hex(sumsBuf);
-  const manifest = { schemaVersion: SCHEMA_VERSION, version: pkgVersion, fileCount: files.length, totalBytes: byteSum, sha256sumsDigest, files };
+  const applianceCapabilities = summarizeApplianceCapabilities(files);
+  const manifest = {
+    schemaVersion: SCHEMA_VERSION,
+    version: pkgVersion,
+    fileCount: files.length,
+    totalBytes: byteSum,
+    sha256sumsDigest,
+    applianceCapabilities,
+    files,
+  };
   const manifestBuf = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
   const manifestPath = path.join(outReal, 'release-manifest.json');
   fs.writeFileSync(manifestPath, manifestBuf, { mode: 0o644 });
@@ -192,7 +289,7 @@ export function packageSovereignAppliance(options = {}) {
   }
   return {
     ok: true, status: 'PASSED', exitCode: 0, outDir: outReal, version: pkgVersion, fileCount: files.length,
-    totalBytes: byteSum, sha256sumsDigest, manifestSha256, signed, keyId, manifestPath, sumsPath, dssePath,
+    totalBytes: byteSum, sha256sumsDigest, manifestSha256, signed, keyId, manifestPath, sumsPath, dssePath, applianceCapabilities,
   };
 }
 
@@ -274,20 +371,70 @@ export function verifySovereignApplianceBundle(options = {}) {
   const walkErr = walkBundle(bundleRoot);
   if (walkErr) return walkErr;
 
+  const computedCapabilities = summarizeApplianceCapabilities(manifest.files);
+  if (manifest.applianceCapabilities !== undefined) {
+    if (!manifest.applianceCapabilities || typeof manifest.applianceCapabilities !== 'object' || Array.isArray(manifest.applianceCapabilities)
+      || !safeHexEqual(capabilitiesDigest(manifest.applianceCapabilities), capabilitiesDigest(computedCapabilities))) {
+      return blocked('release-manifest.json applianceCapabilities mismatch with bundled files');
+    }
+  }
+
   let signature = { checked: false, verified: false, status: 'NOT CHECKED', keyId: null, predicateType: null };
   if (pubPem || requireSig) {
     let envelope;
     try { envelope = JSON.parse(readFileNoFollow(path.join(bundleRoot, 'release-manifest.dsse.json'), bundleRoot).buf.toString('utf8')); } catch (err) { return blocked(`Missing or malformed release-manifest.dsse.json: ${err.message}`); }
-    const sigRes = verifyManifestEnvelope(envelope, pubPem, { manifestSha256: actualManifestSha256, sha256sumsDigest: actualSumsDigest, fileCount: manifest.fileCount, version: manifest.version });
+    const sigRes = verifyManifestEnvelope(envelope, pubPem, {
+      manifestSha256: actualManifestSha256,
+      sha256sumsDigest: actualSumsDigest,
+      fileCount: manifest.fileCount,
+      version: manifest.version,
+      applianceCapabilities: computedCapabilities,
+    });
     if (!sigRes.ok) return blocked(sigRes.reason);
     signature = { checked: true, verified: true, status: 'PASSED', keyId: sigRes.keyId, predicateType: sigRes.predicateType };
   }
-  return { ok: true, status: 'PASSED', exitCode: 0, bundleDir: bundleRoot, version: manifest.version, fileCount: manifest.fileCount, totalBytes: verifiedBytes, sha256sumsDigest: actualSumsDigest, manifestSha256: actualManifestSha256, signature };
+  return {
+    ok: true, status: 'PASSED', exitCode: 0, bundleDir: bundleRoot, version: manifest.version, fileCount: manifest.fileCount,
+    totalBytes: verifiedBytes, sha256sumsDigest: actualSumsDigest, manifestSha256: actualManifestSha256, signature,
+    applianceCapabilities: computedCapabilities,
+  };
+}
+
+export function inspectSovereignApplianceBundle(options = {}) {
+  const verified = verifySovereignApplianceBundle(options);
+  if (!verified.ok) return verified;
+  const caps = verified.applianceCapabilities;
+  const bundleRoot = verified.bundleDir;
+  for (const binRel of caps.includedBinaries) {
+    let binRead;
+    try { binRead = readFileNoFollow(path.join(bundleRoot, ...binRel.split('/')), bundleRoot); } catch (err) {
+      return { ok: false, status: 'BLOCKED', exitCode: 1, reason: `Bundled binary unreadable: ${binRel} (${err.message})` };
+    }
+    if ((binRead.mode & 0o111) === 0) {
+      return { ok: false, status: 'BLOCKED', exitCode: 1, reason: `Bundled binary missing executable permission: ${binRel}` };
+    }
+  }
+  for (const packId of caps.includedPacks) {
+    for (const reqFile of [`packs/${packId}/pack.json`, `packs/${packId}/index.js`]) {
+      try { readFileNoFollow(path.join(bundleRoot, ...reqFile.split('/')), bundleRoot); } catch (err) {
+        return { ok: false, status: 'BLOCKED', exitCode: 1, reason: `Bundled pack incomplete (${reqFile}): ${err.message}` };
+      }
+    }
+  }
+  return {
+    ...verified,
+    smokeChecks: {
+      executablesVerified: true,
+      packsVerified: true,
+      verifiedBinaryCount: caps.includedBinaries.length,
+      verifiedPackCount: caps.includedPacks.length,
+    },
+  };
 }
 
 function parseCliArgs(argv) {
-  const opts = { outDir: null, sourceDir: null, keyPath: null, verifyDir: null, pubkeyPath: null, requireSignature: false, json: false, help: false };
-  const valMap = { '--out-dir': 'outDir', '--source-dir': 'sourceDir', '--key': 'keyPath', '--verify': 'verifyDir', '--pubkey': 'pubkeyPath' };
+  const opts = { outDir: null, sourceDir: null, keyPath: null, verifyDir: null, inspectDir: null, pubkeyPath: null, requireSignature: false, json: false, help: false };
+  const valMap = { '--out-dir': 'outDir', '--source-dir': 'sourceDir', '--key': 'keyPath', '--verify': 'verifyDir', '--inspect': 'inspectDir', '--pubkey': 'pubkeyPath' };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--require-signature') opts.requireSignature = true;
@@ -307,8 +454,10 @@ const emitResult = (res, asJson) => (res.ok ? process.stdout : process.stderr).w
 
 function runCli(argv) {
   const opts = parseCliArgs(argv);
-  if (opts.help) { process.stdout.write('Usage:\n  package-sovereign-appliance.mjs --out-dir <dir> [--source-dir <repo>] [--key <ed25519-priv.pem>] [--json]\n  package-sovereign-appliance.mjs --verify <bundle-dir> [--pubkey <ed25519-pub.pem>] [--require-signature] [--json]\n'); return 0; }
-  if (opts.error || (!opts.outDir && !opts.verifyDir) || (opts.outDir && opts.verifyDir)) { emitResult({ ok: false, status: 'NOT CHECKED', exitCode: 2, reason: opts.error || 'Specify exactly one of --out-dir <dir> or --verify <bundle-dir>' }, Boolean(opts.json)); return 2; }
+  if (opts.help) { process.stdout.write('Usage:\n  package-sovereign-appliance.mjs --out-dir <dir> [--source-dir <repo>] [--key <ed25519-priv.pem>] [--json]\n  package-sovereign-appliance.mjs --verify <bundle-dir> [--pubkey <ed25519-pub.pem>] [--require-signature] [--json]\n  package-sovereign-appliance.mjs --inspect <bundle-dir> [--pubkey <ed25519-pub.pem>] [--require-signature] [--json]\n'); return 0; }
+  const modeCount = [opts.outDir, opts.verifyDir, opts.inspectDir].filter(Boolean).length;
+  if (opts.error || modeCount !== 1) { emitResult({ ok: false, status: 'NOT CHECKED', exitCode: 2, reason: opts.error || 'Specify exactly one of --out-dir <dir>, --verify <bundle-dir>, or --inspect <bundle-dir>' }, Boolean(opts.json)); return 2; }
+  if (opts.inspectDir) { const res = inspectSovereignApplianceBundle({ bundleDir: opts.inspectDir, pubkeyPath: opts.pubkeyPath, requireSignature: opts.requireSignature }); emitResult(res, opts.json); return res.exitCode; }
   if (opts.verifyDir) { const res = verifySovereignApplianceBundle({ bundleDir: opts.verifyDir, pubkeyPath: opts.pubkeyPath, requireSignature: opts.requireSignature }); emitResult(res, opts.json); return res.exitCode; }
   try { emitResult(packageSovereignAppliance({ outDir: opts.outDir, sourceDir: opts.sourceDir || REPO_ROOT, keyPath: opts.keyPath }), opts.json); return 0; } catch (err) {
     const exitCode = err && err.exitCode ? err.exitCode : (err && (err.code === 'ELOOP' || err.code === 'EESCAPE') ? 1 : 2);
