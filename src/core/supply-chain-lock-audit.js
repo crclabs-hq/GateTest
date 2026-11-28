@@ -65,7 +65,7 @@ function scanJsonWildcards(content, rel, sections, ecosystem, findings) {
       const trimmed = spec.trim();
       if (trimmed !== '*' && trimmed.toLowerCase() !== 'latest') continue;
       findings.push({
-        ruleId: 'supply-chain:wildcard-dependency', rule: 'supply-chain:wildcard-dependency', cwe: 'CWE-829',
+        ruleId: 'dependencies:wildcard-dependency', rule: 'dependencies:wildcard-dependency', cwe: 'CWE-829',
         verdict: 'ADVISORY', severity: 'warning', ecosystem, file: rel, line: findLine(content, JSON.stringify(pkg)),
         package: pkg, evidence: { package: pkg, section: sec, spec: trimmed },
         message: `Dependency "${pkg}" in ${rel} uses unpinned wildcard version "${trimmed}"`,
@@ -87,20 +87,20 @@ function scanPolyglotManifest(kind, content, rel, findings) {
     if (!clean) continue;
     if (kind === 'Cargo.toml') {
       const httpM = /\b(?:git|registry)\s*=\s*["'](http:\/\/[^"']+)["']/i.exec(clean);
-      if (httpM) push('supply-chain:cleartext-registry-url', 'BLOCKED', 'cargo', lineNo, `Cargo dependency in ${rel} uses cleartext URL ${httpM[1]}`, 'Switch dependency source to HTTPS.', { url: httpM[1] });
-      else if (/\bgit\s*=\s*["']([^"']+)["']/i.test(clean) && !/\brev\s*=\s*["'][0-9a-f]{40}["']/i.test(clean)) push('supply-chain:unpinned-vcs-dep', 'BLOCKED', 'cargo', lineNo, `Cargo git dependency in ${rel} lacks a 40-char commit rev`, 'Pin Cargo git dependencies with rev = "<40-char-sha>".', { line: clean });
-      if (/^[A-Za-z0-9_-]+\s*=\s*(?:["']\*["']|\{[^}]*\bversion\s*=\s*["']\*["'])/.test(clean)) push('supply-chain:wildcard-dependency', 'ADVISORY', 'cargo', lineNo, `Cargo dependency in ${rel} uses wildcard "*" version`, 'Pin crate versions explicitly in Cargo.toml.', { line: clean });
+      if (httpM) push('dependencies:cleartext-registry-url', 'BLOCKED', 'cargo', lineNo, `Cargo dependency in ${rel} uses cleartext URL ${httpM[1]}`, 'Switch dependency source to HTTPS.', { url: httpM[1] });
+      else if (/\bgit\s*=\s*["']([^"']+)["']/i.test(clean) && !/\brev\s*=\s*["'][0-9a-f]{40}["']/i.test(clean)) push('dependencies:unpinned-vcs-dep', 'BLOCKED', 'cargo', lineNo, `Cargo git dependency in ${rel} lacks a 40-char commit rev`, 'Pin Cargo git dependencies with rev = "<40-char-sha>".', { line: clean });
+      if (/^[A-Za-z0-9_-]+\s*=\s*(?:["']\*["']|\{[^}]*\bversion\s*=\s*["']\*["'])/.test(clean)) push('dependencies:wildcard-dependency', 'ADVISORY', 'cargo', lineNo, `Cargo dependency in ${rel} uses wildcard "*" version`, 'Pin crate versions explicitly in Cargo.toml.', { line: clean });
     } else if (kind === 'go.mod') {
       const httpM = /(http:\/\/\S+)/i.exec(clean);
-      if (httpM) push('supply-chain:cleartext-registry-url', 'BLOCKED', 'go', lineNo, `Go module directive in ${rel} references cleartext URL ${httpM[1]}`, 'Use HTTPS module paths and checksums.', { url: httpM[1] });
+      if (httpM) push('dependencies:cleartext-registry-url', 'BLOCKED', 'go', lineNo, `Go module directive in ${rel} references cleartext URL ${httpM[1]}`, 'Use HTTPS module paths and checksums.', { url: httpM[1] });
     } else if (kind === 'Gemfile') {
       const httpM = /['"](http:\/\/[^'"]+)['"]/i.exec(clean);
-      if (httpM) push('supply-chain:cleartext-registry-url', 'BLOCKED', 'rubygems', lineNo, `Gemfile in ${rel} uses cleartext source ${httpM[1]}`, 'Use https:// gem sources.', { url: httpM[1] });
-      else if (/\bgit\s*:\s*['"][^'"]+['"]/.test(clean) && !/(?:\bref|\bcommit)\s*:\s*['"][0-9a-f]{40}['"]/i.test(clean)) push('supply-chain:unpinned-vcs-dep', 'BLOCKED', 'rubygems', lineNo, `Gemfile git dependency in ${rel} lacks a 40-char commit ref`, 'Pin git gems using ref: "<40-char-sha>".', { line: clean });
+      if (httpM) push('dependencies:cleartext-registry-url', 'BLOCKED', 'rubygems', lineNo, `Gemfile in ${rel} uses cleartext source ${httpM[1]}`, 'Use https:// gem sources.', { url: httpM[1] });
+      else if (/\bgit\s*:\s*['"][^'"]+['"]/.test(clean) && !/(?:\bref|\bcommit)\s*:\s*['"][0-9a-f]{40}['"]/i.test(clean)) push('dependencies:unpinned-vcs-dep', 'BLOCKED', 'rubygems', lineNo, `Gemfile git dependency in ${rel} lacks a 40-char commit ref`, 'Pin git gems using ref: "<40-char-sha>".', { line: clean });
     } else if (kind === 'pom.xml') {
       const httpM = /<url>\s*(http:\/\/[^<\s]+)\s*<\/url>/i.exec(clean);
-      if (httpM) push('supply-chain:cleartext-registry-url', 'BLOCKED', 'maven', lineNo, `Maven repository in ${rel} uses cleartext URL ${httpM[1]}`, 'Use HTTPS Maven repositories.', { url: httpM[1] });
-      if (/<version>\s*(?:LATEST|RELEASE)\s*<\/version>/i.test(clean)) push('supply-chain:wildcard-dependency', 'ADVISORY', 'maven', lineNo, `Maven dependency in ${rel} uses floating LATEST/RELEASE version`, 'Pin explicit Maven artifact versions.', { line: clean });
+      if (httpM) push('dependencies:cleartext-registry-url', 'BLOCKED', 'maven', lineNo, `Maven repository in ${rel} uses cleartext URL ${httpM[1]}`, 'Use HTTPS Maven repositories.', { url: httpM[1] });
+      if (/<version>\s*(?:LATEST|RELEASE)\s*<\/version>/i.test(clean)) push('dependencies:wildcard-dependency', 'ADVISORY', 'maven', lineNo, `Maven dependency in ${rel} uses floating LATEST/RELEASE version`, 'Pin explicit Maven artifact versions.', { line: clean });
     }
   }
 }
@@ -108,10 +108,10 @@ function scanPolyglotManifest(kind, content, rel, findings) {
 function mapLockfileFindings(lockReport, strictIntegrity) {
   return (lockReport.findings || []).map((f) => {
     if (f.evidence && f.evidence.issue === 'cleartext-http-resolved') {
-      return { ...f, ruleId: 'supply-chain:cleartext-registry-url', rule: 'supply-chain:cleartext-registry-url', verdict: 'BLOCKED', severity: 'error' };
+      return { ...f, ruleId: 'dependencies:cleartext-registry-url', rule: 'dependencies:cleartext-registry-url', verdict: 'BLOCKED', severity: 'error' };
     }
     const verdict = strictIntegrity ? 'BLOCKED' : 'ADVISORY';
-    return { ...f, ruleId: 'supply-chain:missing-lockfile-integrity', rule: 'supply-chain:missing-lockfile-integrity', verdict, severity: strictIntegrity ? 'error' : 'warning' };
+    return { ...f, ruleId: 'dependencies:missing-lockfile-integrity', rule: 'dependencies:missing-lockfile-integrity', verdict, severity: strictIntegrity ? 'error' : 'warning' };
   });
 }
 

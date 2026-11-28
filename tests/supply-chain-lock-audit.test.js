@@ -73,8 +73,8 @@ describe('supply-chain-lock-audit: positive, negative, adversarial, and CLI cont
     assert.equal(res.exitCode, 1);
     const rules = new Set(res.findings.map((f) => f.ruleId));
     assert.ok(rules.has('pkg-suspicious-install-script') && rules.has('pkg-unpinned-vcs-or-http-dep'));
-    assert.ok(rules.has('supply-chain:cleartext-registry-url') && rules.has('supply-chain:wildcard-dependency'));
-    assert.ok(rules.has('supply-chain:unpinned-vcs-dep'));
+    assert.ok(rules.has('dependencies:cleartext-registry-url') && rules.has('dependencies:wildcard-dependency'));
+    assert.ok(rules.has('dependencies:unpinned-vcs-dep'));
     assert.equal(res.licenseSummary.strongCopyleft, 1);
   });
 
@@ -88,7 +88,7 @@ describe('supply-chain-lock-audit: positive, negative, adversarial, and CLI cont
     assert.equal(adv.verdict, 'ADVISORY');
     assert.equal(adv.exitCode, 0);
     assert.equal(adv.findings.length, 1);
-    assert.equal(adv.findings[0].ruleId, 'supply-chain:missing-lockfile-integrity');
+    assert.equal(adv.findings[0].ruleId, 'dependencies:missing-lockfile-integrity');
 
     const strict = auditSupplyChainDir(dir, { strictIntegrity: true });
     assert.equal(strict.verdict, 'BLOCKED');
