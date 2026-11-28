@@ -1,0 +1,86 @@
+# ============================================================================
+# GATETEST SOVEREIGN COMPLIANCE PORTAL — FORGEJO / MERJAX WORKFLOW TEMPLATE
+# ============================================================================
+# Install location: `.forgejo/workflows/sovereign-portal.yml` or your
+# self-hosted Merjax workflows directory.
+# Zero-egress static HTTPS compliance portal builder (no external network
+# calls; sync `dist/sovereign-portal/` to your internal HTTPS host such as
+# https://portal.example.invalid).
+
+name: GateTest Sovereign Compliance Portal
+
+on:
+  push:
+    branches: [main, master]
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sovereign-portal:
+    name: Build & Verify Static HTTPS Compliance Portal
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GATETEST_AIRGAP: "1"
+      GATETEST_NO_TELEMETRY: "1"
+      GATETEST_ENFORCE_STANDING: "1"
+      GATETEST_FAIL_CLOSED: "1"
+      GATETEST_PORTAL_REPOS_DIR: "evidence-fleet"
+      GATETEST_PORTAL_PUBKEY: "keys/sovereign-ed25519.pub.pem"
+      GATETEST_PORTAL_TITLE: "Enterprise Sovereign Compliance Portal"
+      GATETEST_CONSOLE_EVIDENCE_DIR: ".gatetest-artifacts"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Build Multi-Repo Portal & Static Console Snapshot
+        run: |
+          set -euo pipefail
+          node bin/gatetest-sovereign.js status
+          node bin/gatetest-portal.js \
+            --repos-dir "$GATETEST_PORTAL_REPOS_DIR" \
+            --out dist/sovereign-portal \
+            --pubkey "$GATETEST_PORTAL_PUBKEY" \
+            --title "$GATETEST_PORTAL_TITLE" \
+            --json
+          if [ -d "$GATETEST_CONSOLE_EVIDENCE_DIR" ]; then
+            node bin/gatetest-console.js \
+              --dir "$GATETEST_CONSOLE_EVIDENCE_DIR" \
+              --pubkey "$GATETEST_PORTAL_PUBKEY" \
+              --export-html dist/sovereign-portal/console-snapshot.html
+          fi
+
+      - name: Verify Portal Manifest & Zero-JS Security Invariant
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const root = path.resolve("dist/sovereign-portal");
+            const manifest = JSON.parse(fs.readFileSync(path.join(root, "portal-manifest.json"), "utf8"));
+            if (manifest.schemaVersion !== 1 || !/^[0-9a-f]{64}$/.test(manifest.portalDigestSha256 || "")) {
+              throw new Error("Invalid portal-manifest.json schema or digest");
+            }
+            const stack = [root];
+            let htmlCount = 0;
+            while (stack.length > 0) {
+              const dir = stack.pop();
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) stack.push(full);
+                else if (entry.name.endsWith(".html")) {
+                  htmlCount += 1;
+                  if (/<script\b/i.test(fs.readFileSync(full, "utf8"))) {
+                    throw new Error(`Forbidden <script tag found in ${full}`);
+                  }
+                }
+              }
+            }
+            if (htmlCount === 0) throw new Error("No HTML pages generated in dist/sovereign-portal");
+          '
