@@ -1,0 +1,38 @@
+{
+  "id": "sovereign-oci-agent-zero-trust",
+  "version": "1.0.0",
+  "name": "Sovereign OCI Container, AI Agent Zero-Egress & EU CRA Incident-Readiness Pack",
+  "description": "Offline zero-egress governance pack verifying OCI Dockerfile and Compose hardening provenance, AI agent and MCP zero-egress policies, EU CRA Article 14 incident-readiness dossiers, and six-framework compliance correlation.",
+  "entry": "index.js",
+  "zeroEgress": true,
+  "standingThreshold": 0.95,
+  "requiredCoreParsers": [
+    "js-ts"
+  ],
+  "reportTemplates": [
+    "md",
+    "html",
+    "json",
+    "sarif"
+  ],
+  "rules": [
+    {
+      "id": "sovereign-oci-hardening",
+      "defaultVerdict": "BLOCKED",
+      "standing": "proven",
+      "description": "Blocks unpinned container base images, root runtime users, remote pipe-to-shell commands, privileged Compose services, and flags missing .dockerignore advisories."
+    },
+    {
+      "id": "sovereign-agent-zero-egress",
+      "defaultVerdict": "BLOCKED",
+      "standing": "proven",
+      "description": "Blocks unbounded wildcard permissions, shell auto-approve bypasses, cleartext HTTP or unpinned MCP servers, hardcoded MCP secrets, and hidden BiDi or prompt-override directives."
+    },
+    {
+      "id": "sovereign-compliance-gap",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Maps active OCI, AI agent zero-egress, and EU CRA Article 14 readiness findings to impacted controls across SOC 2, ISO 27001, PCI DSS v4.0, HIPAA, EU CRA, and EU AI Act."
+    }
+  ]
+}
