@@ -8,6 +8,14 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const {
+  POSTURE_CLI_COMMANDS,
+  POSTURE_SUBCOMMAND_DEFS,
+  formatPostureHelp,
+  runPostureCliCommand,
+} = require('./sovereign-posture-cli');
+
+const POSTURE_CMD_SET = new Set(POSTURE_CLI_COMMANDS);
 
 const MAX_INPUT_BYTES = 16 * 1024 * 1024;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -63,10 +71,11 @@ const must = (res) => { if (!res.ok) throw new CliFail(res.error); return res; }
 const failIf = (cond, msg) => { if (cond) throw new CliFail(msg); };
 
 function listComplianceSubcommands() {
-  return SUBCOMMAND_DEFS.map(({ name, module, summary, usage }) => ({ name, module, summary, usage }));
+  return [...SUBCOMMAND_DEFS, ...POSTURE_SUBCOMMAND_DEFS].map(({ name, module, summary, usage }) => ({ name, module, summary, usage }));
 }
 
 function formatComplianceHelp(target) {
+  if (target && POSTURE_CMD_SET.has(target)) return formatPostureHelp(target);
   if (target && SUBCOMMAND_MAP.has(target)) {
     const def = SUBCOMMAND_MAP.get(target);
     return `GateTest Sovereign Compliance Subcommand: ${def.name}\n\nSummary:\n  ${def.summary}\n\nUsage:\n  gatetest ${def.usage}\n`;
@@ -75,7 +84,9 @@ function formatComplianceHelp(target) {
     'GateTest Sovereign Compliance & SecOps CLI — Zero-Egress Offline Subcommands', '',
     'Usage:', '  gatetest <subcommand> [options]', '', 'Subcommands:',
   ];
-  for (const d of SUBCOMMAND_DEFS) lines.push(`  ${d.name.padEnd(18)} ${d.summary}`, `                     Usage: ${d.usage}`);
+  for (const d of [...SUBCOMMAND_DEFS, ...POSTURE_SUBCOMMAND_DEFS]) {
+    lines.push(`  ${d.name.padEnd(18)} ${d.summary}`, `                     Usage: ${d.usage}`);
+  }
   lines.push('', 'Exit codes:',
     '  0  PASSED / Verified / Clean (or ADVISORY unless --strict)',
     '  1  BLOCKED / Tampered / Regression / Policy failure',
@@ -398,9 +409,12 @@ function runComplianceSubcommand(argv, opts = {}) {
   const sub = args[0];
   if (sub === 'help' || sub === '--help' || sub === '-h') {
     const target = typeof args[1] === 'string' && !args[1].startsWith('-') ? args[1] : null;
-    if (target && !SUBCOMMAND_MAP.has(target)) return makeFail('help', `Unknown compliance subcommand: ${target}`, wantsJson);
+    if (target && !SUBCOMMAND_MAP.has(target) && !POSTURE_CMD_SET.has(target)) {
+      return makeFail('help', `Unknown compliance subcommand: ${target}`, wantsJson);
+    }
     return { ok: true, subcommand: 'help', verdict: 'PASSED', exitCode: 0, result: null, stdout: formatComplianceHelp(target), stderr: '' };
   }
+  if (POSTURE_CMD_SET.has(sub)) return runPostureCliCommand(sub, args.slice(1), opts);
   const def = SUBCOMMAND_MAP.get(sub);
   if (!def) return makeFail(String(sub), `Unknown compliance subcommand: ${sub}`, wantsJson);
   const rest = args.slice(1);
