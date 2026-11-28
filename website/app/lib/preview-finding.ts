@@ -60,43 +60,12 @@ export interface PreviewFinding {
 // type-stripping loader (tests/preview-finding.test.js) runs it as ESM,
 // where `require` does not exist. The `.js` extension is for that loader.
 const freeSuite = freeSuiteModule as unknown as {
-  shapeFinding: (f: RankedFindingLike) => PreviewFinding;
   freeSuiteFindings: (findings: unknown[]) => PreviewFinding[];
   sortShaped: (findings: PreviewFinding[]) => PreviewFinding[];
 };
 const severityMap = severityMapModule as unknown as {
   bandOf: (f: { severity?: string; blocking?: boolean }) => SeverityBand;
 };
-
-/**
- * The subset of the engine's ranked finding (`src/core/finding-registry.js`,
- * surfaced as `RankedFinding` by scan-engine-dispatch) the preview needs.
- */
-interface RankedFindingLike {
-  module: string;
-  rule?: string;
-  severity: "error" | "warning" | "info";
-  confidence?: number;
-  blocking?: boolean;
-  file?: string | null;
-  line?: number | null;
-  message: string;
-  duplicateOf?: string | null;
-}
-
-/**
- * Shape one ranked engine finding for the preview — through the free-suite
- * shaper, so /playground and the preview cannot disagree on a finding.
- *
- * The engine's findings carry severity AND the gate's `blocking` decision.
- * The severity map (src/core/severity-map.js) turns those two facts into
- * one band; a held-back error stays visibly apart from a warning (its band
- * is `held`, its `severity` projection `warning`), the same answer the CLI
- * and the PR comment give for it.
- */
-export function fromRankedFinding(f: RankedFindingLike): PreviewFinding {
-  return freeSuite.shapeFinding(f);
-}
 
 /**
  * Modules whose every finding is an error by construction. Verified against

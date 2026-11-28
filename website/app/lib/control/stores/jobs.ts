@@ -142,18 +142,6 @@ export async function claimJob(
   }
 }
 
-/** Refresh the lease of a job this attempt still holds. False when it was taken over. */
-export async function extendLease(sql: JobSql, id: number, attempt: number, leaseSeconds = DEFAULT_LEASE_SECONDS): Promise<boolean> {
-  try {
-    const rows = await sql`UPDATE control_jobs SET lease_until = NOW() + make_interval(secs => ${leaseSeconds}::int)
-      WHERE id = ${id} AND state = 'running' AND attempts = ${attempt}::int RETURNING id`;
-    return rows.length > 0;
-  } catch (err) {
-    logFailure("job_lease_not_extended", err);
-    return false;
-  }
-}
-
 const bounded = (v: unknown): string => {
   const s = JSON.stringify(v ?? null);
   return s.length > RESULT_MAX_CHARS ? JSON.stringify({ truncated: true, chars: s.length }) : s;
@@ -198,18 +186,6 @@ export async function getJob(sql: JobSql, id: number): Promise<ReadResult<JobVie
     return rows[0] ? ok(view(rows[0])) : empty("no such job");
   } catch (err) {
     return notChecked(logFailure("job_unreadable", err));
-  }
-}
-
-/** Newest jobs first, bounded; `empty` is a checked "none". */
-export async function listJobs(sql: JobSql, limit = 50): Promise<ReadResult<JobView[]>> {
-  const n = Math.min(Math.max(Math.trunc(limit) || 50, 1), 200);
-  try {
-    const rows = await sql`SELECT id, kind, state, attempts, max_attempts, actor, input, result, last_error, created_at, started_at, finished_at, lease_until
-      FROM control_jobs ORDER BY id DESC LIMIT ${n}`;
-    return rows.length === 0 ? empty("no jobs") : ok(rows.map(view));
-  } catch (err) {
-    return notChecked(logFailure("jobs_unreadable", err));
   }
 }
 
