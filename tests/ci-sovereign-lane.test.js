@@ -67,10 +67,10 @@ describe('Merjax merge-gate workflow sovereign-oracles lane', () => {
     const missingLane = loadYaml(raw.replace('--lane \'sovereign-oracles=', '--lane \'other-lane='));
     assert.ok(validateSovereignLane(missingLane).some((m) => m.includes('missing sovereign-oracles lane')));
 
-    const failOpen = loadYaml(raw.replace('run-demo.js --out /tmp/ci-sovereign-demo', 'run-demo.js --out /tmp/ci-sovereign-demo || true'));
+    const failOpen = loadYaml(raw.replace('run-demo.js --out "$ORACLE_TMP/ci-sovereign-demo"', 'run-demo.js --out "$ORACLE_TMP/ci-sovereign-demo" || true'));
     assert.ok(validateSovereignLane(failOpen).some((m) => m.includes('fail-open || true')));
 
-    const noProofBypass = loadYaml(raw.replace('--proof=/tmp/ci-goal-proof.json', '--no-proof'));
+    const noProofBypass = loadYaml(raw.replace('--proof="$ORACLE_TMP/ci-goal-proof.json"', '--no-proof'));
     assert.ok(validateSovereignLane(noProofBypass).some((m) => m.includes('--no-proof bypass')));
 
     const missingProbe = loadYaml(raw.replace('scripts/adversarial-probes.mjs', 'scripts/noop.mjs'));

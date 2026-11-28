@@ -232,4 +232,40 @@ describe('ci.yml still runs every check', () => {
     assert.ok(checkHeavyPacking(script.replace(/--lane 'inert-sweep=[^\n]+'/, '')).some((p) => /7 lanes/.test(p)));
     assert.ok(checkHeavyPacking(script.replace("pg-stores=", "x-stores=").replace("package-smoke=", "pg-stores=")).some((p) => /LPT order/.test(p)));
   });
+
+  it('sovereign-oracles and fast-suite isolate temp files via mktemp -d (no shared /tmp clobbering across concurrent 2-seat jobs)', () => {
+    const SHARED_TMP_PATHS = [
+      '/tmp/ci-sovereign-proof.json',
+      '/tmp/ci-sovereign-demo',
+      '/tmp/ci-goal-proof.json',
+      '/tmp/test-timings.json',
+      '/tmp/test-suite.tap',
+    ];
+    const checkTempIsolation = (oracleCmd, suiteCmd) => {
+      const problems = [];
+      for (const shared of SHARED_TMP_PATHS) {
+        if (oracleCmd.includes(shared)) problems.push(`sovereign-oracles writes to shared path ${shared}`);
+        if (suiteCmd.includes(shared)) problems.push(`fast-suite writes to shared path ${shared}`);
+      }
+      if (!/mktemp\s+-d/.test(oracleCmd)) problems.push('sovereign-oracles must allocate a per-invocation mktemp -d directory');
+      if (!/mktemp\s+-d/.test(suiteCmd)) problems.push('fast-suite must allocate a per-invocation mktemp -d directory');
+      if (!/trap\b[^\n]*\bEXIT\b/.test(oracleCmd)) problems.push('sovereign-oracles must clean up its temp dir on EXIT');
+      if (!/trap\b[^\n]*\bEXIT\b/.test(suiteCmd)) problems.push('fast-suite must clean up its temp dir on EXIT');
+      return problems;
+    };
+    const fastFail = steps.find((s) => /Fast-fail static gate/.test(s.name || ''));
+    const heavy = steps.find((s) => /concurrent lanes \(tests/.test(s.name || ''));
+    const oracleMatch = String(fastFail.run || '').match(/--lane 'sovereign-oracles(?:@\d+)?=([^']*)'/);
+    const suiteMatch = String(heavy.run || '').match(/--lane 'fast-suite(?:@\d+)?=([^']*)'/);
+    assert.ok(oracleMatch && suiteMatch, 'both sovereign-oracles and fast-suite lane commands must parse cleanly');
+    const oracleCmd = oracleMatch[1];
+    const suiteCmd = suiteMatch[1];
+    assert.deepEqual(checkTempIsolation(oracleCmd, suiteCmd), []);
+    // Positive controls (Doctrine #3): catch any regression back to shared /tmp paths or dropped mktemp/trap.
+    assert.ok(checkTempIsolation(oracleCmd.replace('"$ORACLE_TMP/ci-goal-proof.json"', '/tmp/ci-goal-proof.json'), suiteCmd).some((p) => /\/tmp\/ci-goal-proof\.json/.test(p)));
+    assert.ok(checkTempIsolation(oracleCmd, suiteCmd.replace('"$SUITE_TMP/test-suite.tap"', '/tmp/test-suite.tap')).some((p) => /\/tmp\/test-suite\.tap/.test(p)));
+    assert.ok(checkTempIsolation(oracleCmd, suiteCmd.replace('"$SUITE_TMP/test-timings.json"', '/tmp/test-timings.json')).some((p) => /\/tmp\/test-timings\.json/.test(p)));
+    assert.ok(checkTempIsolation(oracleCmd.replace('mktemp -d', 'echo /tmp'), suiteCmd).some((p) => /mktemp -d/.test(p)));
+    assert.ok(checkTempIsolation(oracleCmd, suiteCmd.replace(/trap[^\n]+/, '')).some((p) => /EXIT/.test(p)));
+  });
 });
