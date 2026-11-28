@@ -188,6 +188,10 @@ describe('src/core/pack-context.js — CoreContext primitives', () => {
         'siem-exporter',
         'pr-comment-renderer',
         'appliance-license',
+        'web-posture-auditor',
+        'staging-integrity-verifier',
+        'compliance-engagement',
+        'compliance-correlator',
       ];
       assert.equal(OPTIONAL_CORE_MODULES.size, expectedOptionalModules.length);
       for (const expectedName of expectedOptionalModules) {
