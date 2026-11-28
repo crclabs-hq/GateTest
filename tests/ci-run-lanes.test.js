@@ -202,16 +202,16 @@ describe('ci.yml still runs every check', () => {
     assert.match(installer, /npm install --no-audit --no-fund --no-package-lock/, 'lockfile-less installs must not dirty CI with untracked package-lock.json files');
   });
 
-  it('heavy test step packs 8 cores cleanly (--max-parallel 2, fast-suite --concurrency 6 --timeout 60000, LPT lane order)', () => {
+  it('heavy test step packs 2-seat 8-core runner cleanly (--max-parallel 2, fast-suite --concurrency 4 --timeout 60000, LPT lane order)', () => {
     const EXPECTED_LANES = ['fast-suite', 'pg-stores', 'pg-queue', 'app-server-untrusted', 'ci-templates', 'package-smoke', 'inert-sweep'];
     const checkHeavyPacking = (script) => {
       const problems = [];
       if (!/--max-parallel\s+2\b/.test(script)) problems.push('missing --max-parallel 2 on heavy test step');
-      if (!/node scripts\/run-tests\.js\s+--concurrency\s+6\s+--timeout\s+60000\b/.test(script)) {
-        problems.push('fast-suite must run with --concurrency 6 --timeout 60000');
+      if (!/node scripts\/run-tests\.js\s+--concurrency\s+4\s+--timeout\s+60000\b/.test(script)) {
+        problems.push('fast-suite must run with --concurrency 4 --timeout 60000 (safe for 2 concurrent maxSteps:2 jobs on 8-core runners)');
       }
       if (!/--lane 'pg-stores=[^\n']*--concurrency\s+2\b/.test(script)) {
-        problems.push('pg-stores must stay capped at --concurrency 2 (6 + 2 = 8 workers peak)');
+        problems.push('pg-stores must stay capped at --concurrency 2 (4 + 2 = 6 workers peak per job)');
       }
       const lanes = [...script.matchAll(/--lane '([\w.-]+)(?:@\d+)?=/g)].map((m) => m[1]);
       if (lanes.length !== EXPECTED_LANES.length || lanes.some((l, i) => l !== EXPECTED_LANES[i])) {
@@ -223,11 +223,49 @@ describe('ci.yml still runs every check', () => {
     assert.ok(heavy, 'heavy test lane step must exist');
     const script = String(heavy.run || '');
     assert.deepEqual(checkHeavyPacking(script), []);
-    // Positive controls (Doctrine #3): each regression is caught.
+    // Positive controls (Doctrine #3): each regression is caught, including drift back to oversubscribed concurrency.
     assert.ok(checkHeavyPacking(script.replace('--max-parallel 2', '--max-parallel 3')).some((p) => /--max-parallel 2/.test(p)));
-    assert.ok(checkHeavyPacking(script.replace('--concurrency 6 ', '')).some((p) => /--concurrency 6/.test(p)));
+    assert.ok(checkHeavyPacking(script.replace('--concurrency 4 ', '')).some((p) => /--concurrency 4/.test(p)));
+    assert.ok(checkHeavyPacking(script.replace('--concurrency 4 ', '--concurrency 6 ')).some((p) => /--concurrency 4/.test(p)));
     assert.ok(checkHeavyPacking(script.replace('--timeout 60000', '--timeout 30000')).some((p) => /--timeout 60000/.test(p)));
+    assert.ok(checkHeavyPacking(script.replace(/--lane 'pg-stores=([^\n']*?)--concurrency 2/, "--lane 'pg-stores=$1--concurrency 4")).some((p) => /pg-stores/.test(p)));
     assert.ok(checkHeavyPacking(script.replace(/--lane 'inert-sweep=[^\n]+'/, '')).some((p) => /7 lanes/.test(p)));
     assert.ok(checkHeavyPacking(script.replace("pg-stores=", "x-stores=").replace("package-smoke=", "pg-stores=")).some((p) => /LPT order/.test(p)));
+  });
+
+  it('sovereign-oracles and fast-suite isolate temp files via mktemp -d (no shared /tmp clobbering across concurrent 2-seat jobs)', () => {
+    const SHARED_TMP_PATHS = [
+      '/tmp/ci-sovereign-proof.json',
+      '/tmp/ci-sovereign-demo',
+      '/tmp/ci-goal-proof.json',
+      '/tmp/test-timings.json',
+      '/tmp/test-suite.tap',
+    ];
+    const checkTempIsolation = (oracleCmd, suiteCmd) => {
+      const problems = [];
+      for (const shared of SHARED_TMP_PATHS) {
+        if (oracleCmd.includes(shared)) problems.push(`sovereign-oracles writes to shared path ${shared}`);
+        if (suiteCmd.includes(shared)) problems.push(`fast-suite writes to shared path ${shared}`);
+      }
+      if (!/mktemp\s+-d/.test(oracleCmd)) problems.push('sovereign-oracles must allocate a per-invocation mktemp -d directory');
+      if (!/mktemp\s+-d/.test(suiteCmd)) problems.push('fast-suite must allocate a per-invocation mktemp -d directory');
+      if (!/trap\b[^\n]*\bEXIT\b/.test(oracleCmd)) problems.push('sovereign-oracles must clean up its temp dir on EXIT');
+      if (!/trap\b[^\n]*\bEXIT\b/.test(suiteCmd)) problems.push('fast-suite must clean up its temp dir on EXIT');
+      return problems;
+    };
+    const fastFail = steps.find((s) => /Fast-fail static gate/.test(s.name || ''));
+    const heavy = steps.find((s) => /concurrent lanes \(tests/.test(s.name || ''));
+    const oracleMatch = String(fastFail.run || '').match(/--lane 'sovereign-oracles(?:@\d+)?=([^']*)'/);
+    const suiteMatch = String(heavy.run || '').match(/--lane 'fast-suite(?:@\d+)?=([^']*)'/);
+    assert.ok(oracleMatch && suiteMatch, 'both sovereign-oracles and fast-suite lane commands must parse cleanly');
+    const oracleCmd = oracleMatch[1];
+    const suiteCmd = suiteMatch[1];
+    assert.deepEqual(checkTempIsolation(oracleCmd, suiteCmd), []);
+    // Positive controls (Doctrine #3): catch any regression back to shared /tmp paths or dropped mktemp/trap.
+    assert.ok(checkTempIsolation(oracleCmd.replace('"$ORACLE_TMP/ci-goal-proof.json"', '/tmp/ci-goal-proof.json'), suiteCmd).some((p) => /\/tmp\/ci-goal-proof\.json/.test(p)));
+    assert.ok(checkTempIsolation(oracleCmd, suiteCmd.replace('"$SUITE_TMP/test-suite.tap"', '/tmp/test-suite.tap')).some((p) => /\/tmp\/test-suite\.tap/.test(p)));
+    assert.ok(checkTempIsolation(oracleCmd, suiteCmd.replace('"$SUITE_TMP/test-timings.json"', '/tmp/test-timings.json')).some((p) => /\/tmp\/test-timings\.json/.test(p)));
+    assert.ok(checkTempIsolation(oracleCmd.replace('mktemp -d', 'echo /tmp'), suiteCmd).some((p) => /mktemp -d/.test(p)));
+    assert.ok(checkTempIsolation(oracleCmd, suiteCmd.replace(/trap[^\n]+/, '')).some((p) => /EXIT/.test(p)));
   });
 });

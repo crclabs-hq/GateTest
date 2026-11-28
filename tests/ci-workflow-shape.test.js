@@ -80,7 +80,7 @@ test('the Gluecron gate\'s fast-suite lane (inside the concurrent-lanes step) me
   const src = fs.readFileSync(path.join(ROOT, '.gluecron', 'workflows', 'ci.yml'), 'utf8');
   const step = src.slice(src.indexOf('- name: Independent checks as concurrent lanes'));
   const block = step.slice(0, step.indexOf('\n      - name:', 10));
-  assert.match(block, /node scripts\/run-tests\.js [^\n]*tests\/\*\.test\.js 2>&1 \| tee \/tmp\/test-suite\.tap/, 'stderr (the heartbeat) must be in the piped stream');
+  assert.match(block, /node scripts\/run-tests\.js [^\n]*tests\/\*\.test\.js 2>&1 \| tee "\$SUITE_TMP\/test-suite\.tap"/, 'stderr (the heartbeat) must be in the piped stream');
   assert.match(block, /set -o pipefail/);
   assert.match(block, /STATUS=\$\{PIPESTATUS\[0\]\}/, 'the step must fail with the runner\'s own exit status');
   // CONTROL: the check is not vacuous. The old line (stdout only) must not satisfy it.
