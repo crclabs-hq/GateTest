@@ -18,10 +18,13 @@ const COUNTED_EXTS = new Set([
   '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs',
   '.css', '.scss', '.sass', '.less', '.sql', '.md', '.mdx', '.html',
 ]);
+const EPHEMERAL_WEBSITE_DIRS = new Set(['.pw', 'playwright-report', 'test-results', '.next-staging', '.next-prev']);
+const GENERATED_SHIM_FILES = new Set(['next-env.d.ts']);
 const STYLE_EXTS = new Set(['.css', '.scss', '.sass', '.less']);
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_LARGE_FILE_LINES = 500;
 const TOP_LARGEST_LIMIT = 15;
+export const WEBSITE_LOC_RATCHET_MAX = 198898;
 const cmpCodepoints = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 
 function countLines(text) {
@@ -164,7 +167,7 @@ export function auditWebsiteBloat(websiteDir, opts = {}) {
         continue;
       }
       if (ent.isDirectory()) {
-        if (isExcludedDirAt(ancestors, ent.name)) continue;
+        if (isExcludedDirAt(ancestors, ent.name) || EPHEMERAL_WEBSITE_DIRS.has(ent.name)) continue;
         const dirReal = resolveContainedRealpath(fullPath, rootReal, relPath, notChecked);
         if (dirReal) walk(dirReal, segs);
         continue;
@@ -173,7 +176,7 @@ export function auditWebsiteBloat(websiteDir, opts = {}) {
         notChecked.push({ path: relPath, reason: 'non-regular entry skipped' });
         continue;
       }
-      if (!COUNTED_EXTS.has(path.extname(ent.name).toLowerCase())) continue;
+      if (GENERATED_SHIM_FILES.has(ent.name) || !COUNTED_EXTS.has(path.extname(ent.name).toLowerCase())) continue;
       const text = readContainedFile(fullPath, rootReal, relPath, notChecked);
       if (text === null) continue;
       const lines = countLines(text);
@@ -265,8 +268,18 @@ function parseCliArgs(argv) {
   return opts;
 }
 
-const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : null;
-if (invokedPath && invokedPath === fileURLToPath(import.meta.url)) {
+function resolveRealOrAbs(filePath) {
+  const abs = path.resolve(filePath);
+  try {
+    return fs.realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
+const invokedPath = process.argv[1] ? resolveRealOrAbs(process.argv[1]) : null;
+const selfPath = resolveRealOrAbs(fileURLToPath(import.meta.url));
+if (invokedPath && invokedPath === selfPath) {
   try {
     const cliOpts = parseCliArgs(process.argv.slice(2));
     const report = auditWebsiteBloat(cliOpts.dir, { maxLoc: cliOpts.maxLoc });
