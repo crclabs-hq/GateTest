@@ -1,0 +1,43 @@
+{
+  "id": "sovereign-release-attestation",
+  "version": "1.0.0",
+  "name": "Sovereign Release Attestation & SIEM Export Pack",
+  "description": "Zero-egress release-gate pack combining JS/TS CFG taint, offline symbol-level VEX reachability, SARIF 2.1.0 regression diffing, Ed25519 DSSE attestation/ledger checks, compliance trend diffing, executive scorecarding, PR comments, and SIEM exports.",
+  "entry": "index.js",
+  "zeroEgress": true,
+  "standingThreshold": 0.95,
+  "requiredCoreParsers": ["js-ts"],
+  "reportTemplates": ["md", "html", "json", "sarif"],
+  "rules": [
+    {
+      "id": "rel-vex-reachable-blocker",
+      "defaultVerdict": "BLOCKED",
+      "standing": "proven",
+      "description": "Blocks releases when an offline advisory's vulnerable dependency symbol is invoked in non-test source."
+    },
+    {
+      "id": "rel-sarif-new-regression",
+      "defaultVerdict": "BLOCKED",
+      "standing": "proven",
+      "description": "Blocks releases introducing new error-level SARIF 2.1.0 regressions against an approved baseline."
+    },
+    {
+      "id": "rel-taint-release-blocker",
+      "defaultVerdict": "BLOCKED",
+      "standing": "proven",
+      "description": "Blocks releases when deterministic JS/TS CFG taint reaches an unsafe SQL, command, XSS, SSRF, or path sink."
+    },
+    {
+      "id": "rel-ledger-attestation-gap",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Flags missing Ed25519 DSSE release attestations or failed transparency ledger integrity verification."
+    },
+    {
+      "id": "rel-trend-degradation",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Flags regressing compliance posture or coverage drops across chronological release snapshots."
+    }
+  ]
+}
