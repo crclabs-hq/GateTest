@@ -14,6 +14,7 @@
  */
 
 const crypto = require('node:crypto');
+const { aiGatewayModelsUrl } = require('../ai-gateway-url');
 
 const DEFAULT_TIMEOUT_MS = 5000;
 
@@ -102,34 +103,6 @@ async function probeAiProvider(ctx) {
   return res ? verdict(res.status) : 'cannot-tell';
 }
 
-function isLoopbackHost(hostname) {
-  const h = String(hostname || '').toLowerCase();
-  return h === '127.0.0.1' || h === 'localhost' || h === '[::1]' || h === '::1';
-}
-
-/**
- * Build the free read-only `/models` URL for an operator AI gateway.
- * Fails closed (returns null) on malformed URLs, embedded credentials,
- * query/hash strings, or any non-https scheme outside loopback.
- */
-function aiGatewayModelsUrl(rawBaseUrl) {
-  if (typeof rawBaseUrl !== 'string') return null;
-  const trimmed = rawBaseUrl.trim().replace(/\/+$/, '');
-  if (!trimmed) return null;
-  let u;
-  try {
-    u = new URL(trimmed);
-  } catch {
-    return null;
-  }
-  if (u.username || u.password || u.search || u.hash) return null;
-  const schemeOk = u.protocol === 'https:' || (u.protocol === 'http:' && isLoopbackHost(u.hostname));
-  if (!schemeOk) return null;
-  const basePath = u.pathname.replace(/\/+$/, '');
-  u.pathname = /\/v1$/i.test(basePath) ? `${basePath}/models` : `${basePath}/v1/models`;
-  return u.toString();
-}
-
 async function probeAiGateway(ctx) {
   const base = ctx.get('AI_BASE_URL');
   if (!base) return 'cannot-tell';
@@ -139,11 +112,15 @@ async function probeAiGateway(ctx) {
   const headers = key
     ? { Authorization: `Bearer ${key}`, Accept: 'application/json' }
     : { Accept: 'application/json' };
-  const res = await ctx.fetch(url, { headers });
+  const res = await ctx.fetch(url, { headers, redirect: 'error' });
   return res ? verdict(res.status) : 'cannot-tell';
 }
 
-/** name → probe. Anything absent is cannot-tell (CRON_SECRET and other shared secrets have no vendor to ask). */
+/**
+ * name → probe. Anything absent is cannot-tell (CRON_SECRET and other shared
+ * secrets have no vendor to ask; AI_API_KEY is optional and verified via
+ * AI_BASE_URL since unauthenticated loopback bridges ignore bearer headers).
+ */
 const CREDENTIAL_COVERAGE = Object.freeze({
   STRIPE_SECRET_KEY: probeStripe,
   RESEND_API_KEY: probeResend,

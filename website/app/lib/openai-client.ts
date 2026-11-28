@@ -9,6 +9,7 @@
  * opt-in via `consensus: true`). Quick / Full / Scan+Fix never call OpenAI.
  */
 import { loggedFailure } from "./api-error";
+import { aiGatewayChatCompletionsUrl } from "./ai-gateway-url";
 
 interface OpenAiCallOptions {
   model: string;
@@ -29,34 +30,17 @@ interface OpenAiResponse {
 const ENDPOINT = "https://api.openai.com/v1/chat/completions";
 const DEFAULT_TIMEOUT_MS = 45_000;
 
-function isLoopbackHost(hostname: string): boolean {
-  const h = hostname.toLowerCase();
-  return h === "127.0.0.1" || h === "localhost" || h === "[::1]" || h === "::1";
-}
-
 /**
  * Resolve the Chat Completions endpoint.
- * When `AI_BASE_URL` is configured, allows `https:` gateways or loopback-only
- * `http:` bridges and fails closed (`null`) on malformed or unsafe URLs.
+ * When `AI_BASE_URL` is configured, validates via the shared SSRF-safe gateway
+ * URL helper (`./ai-gateway-url`) and fails closed (`null`) on unsafe URLs.
  */
 export function resolveChatCompletionsUrl(
   env: Record<string, string | undefined> = process.env,
 ): string | null {
   const raw = typeof env.AI_BASE_URL === "string" ? env.AI_BASE_URL.trim() : "";
   if (!raw) return ENDPOINT;
-  const cleaned = raw.replace(/\/+$/, "");
-  let u: URL;
-  try {
-    u = new URL(cleaned);
-  } catch {
-    return null;
-  }
-  if (u.username || u.password || u.search || u.hash) return null;
-  const schemeOk = u.protocol === "https:" || (u.protocol === "http:" && isLoopbackHost(u.hostname));
-  if (!schemeOk) return null;
-  const basePath = u.pathname.replace(/\/+$/, "");
-  u.pathname = /\/v1$/i.test(basePath) ? `${basePath}/chat/completions` : `${basePath}/v1/chat/completions`;
-  return u.toString();
+  return aiGatewayChatCompletionsUrl(raw);
 }
 
 export function isOpenAiConfigured(
@@ -79,8 +63,10 @@ export async function openAiCall(opts: OpenAiCallOptions): Promise<OpenAiRespons
       rawError: "AI_BASE_URL is invalid or uses a disallowed scheme",
     };
   }
+  // Never forward OPENAI_API_KEY to a different operator gateway host: when
+  // AI_BASE_URL is configured, authenticate exclusively with optional AI_API_KEY.
   const apiKey = baseUrl
-    ? (process.env.AI_API_KEY || process.env.OPENAI_API_KEY || "").trim()
+    ? (process.env.AI_API_KEY || "").trim()
     : (process.env.OPENAI_API_KEY || "").trim();
   if (!baseUrl && !apiKey) {
     return {
@@ -118,6 +104,7 @@ export async function openAiCall(opts: OpenAiCallOptions): Promise<OpenAiRespons
       body: JSON.stringify(payload),
       signal: controller.signal,
       keepalive: false,
+      redirect: "error",
     });
 
     const text = await res.text();
