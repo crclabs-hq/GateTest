@@ -286,10 +286,11 @@ describe('Sovereign air-gap appliance packager & offline verifier', () => {
       ];
       for (const binRel of expectedV2Binaries) {
         assert.ok(bundledPaths.has(binRel), `missing v2 CLI binary in bundle: ${binRel}`);
-        assert.ok(manifest.applianceCapabilities.includedBinaries.includes(binRel), `missing v2 CLI in applianceCapabilities: ${binRel}`);
       }
+      const bundledV2Binaries = manifest.applianceCapabilities.includedBinaries.filter((b) => expectedV2Binaries.includes(b));
+      assert.deepStrictEqual(bundledV2Binaries, expectedV2Binaries);
+      assert.strictEqual(bundledV2Binaries.length, expectedV2Binaries.length);
       assert.strictEqual(manifest.applianceCapabilities.binaryCount, manifest.applianceCapabilities.includedBinaries.length);
-      assert.ok(manifest.applianceCapabilities.binaryCount >= expectedV2Binaries.length);
 
       for (const reqExtra of [
         'benchmarks/sovereign-suite-benchmark.mjs',
