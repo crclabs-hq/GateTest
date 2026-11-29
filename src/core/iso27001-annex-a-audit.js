@@ -6,9 +6,13 @@ const path = require('node:path');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { isExcludedDirAt } = require('./walk-excludes');
+const { standingFor } = require('./rule-standing');
 const PKG_VERSION = require('../../package.json').version;
 
-const ISO27001_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/schemas/iso27001-annex-a-audit/v1';
+const ISO27001_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/technical-evidence/iso27001-annex-a-audit/v1';
+const DISCLAIMER = 'Technical evidence only. This is not an attestation, certification or assessment of legal or regulatory compliance.';
+const NO_EVIDENCE_REASON = 'no evidence for this control found in the files read';
+const MODULE_NAME = 'iso27001AnnexA';
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -44,6 +48,15 @@ const ENV_KV_HOST_RE = /^\s*["']?(prod(?:uction)?|dev(?:elopment)?|staging)[_-]?
 const CHANGE_BYPASS_RE = /(?:["']?(?:skip[_-]?checks|bypass[_-]?review|skip[_-]?approval|bypass[_-]?branch[_-]?protection|allow[_-]?force[_-]?push)["']?\s*[:=]\s*["']?true["']?|["']?(?:require[_-]?code[_-]?owner[_-]?reviews|enforce[_-]?admins)["']?\s*[:=]\s*["']?false["']?|["']?required[_-]?approving[_-]?review[_-]?count["']?\s*[:=]\s*0\b)/i;
 const DEPLOY_STEP_RE = /\b(?:deploy|kubectl\s+apply|terraform\s+apply|helm\s+upgrade)\b/i;
 const APPROVAL_GATE_RE = /(?:\benvironment\s*:|\b(?:required_reviewers|manual_approval|codeowners|approval_required|require_approval)\b)/i;
+
+const RBAC_SCOPED_RE = /["']?(?:verbs|Action|actions|permissions)["']?\s*[:=]\s*\[?\s*["'][A-Za-z0-9:_.-]+["']/;
+const AUDIT_LOG_ON_RE = /(?:["']?(?:audit[_-]?log(?:ging|s)?|enable[_-]?audit[_-]?log(?:ging|s)?|auditLog(?:ging)?|auditEnabled|security[_-]?log(?:ging)?|cloudtrail[_-]?enabled)["']?\s*[:=]\s*["']?(?:true|on|enabled)["']?|\baccess_log\s+\/\S+)/i;
+const STRONG_TLS_RE = /(?:ssl_protocols|(?:min|minimum)[_-]?tls[_-]?version|tls[_-]?min[_-]?version|ssl[_-]?min[_-]?protocol[_-]?version)["']?\s*[:=\s]\s*["']?(?:TLSv?1[._]?[23]|TLS_1_[23])/i;
+const STRONG_HASH_RE = /(?:password|passwd|pwd|token|secret|credential|auth)(?:[_-]?(?:hash|digest|algo|algorithm))+\s*[:=(]\s*["']?(?:argon2(?:id|i|d)?|bcrypt|scrypt|pbkdf2|sha-?(?:256|384|512))["']?/i;
+const STRONG_CIPHER_RE = /\b(?:HIGH|AES(?:128|256)?|GCM|CHACHA20)\b/i;
+const DEV_BYPASS_OFF_RE = /["']?(?:ALLOW_DEV_BYPASS|DEV_AUTH_BYPASS|DISABLE_AUTH_IN_PROD|BYPASS_PROD_AUTH)["']?\s*[:=]\s*["']?(?:false|0|no)["']?/i;
+const CHANGE_GOV_ON_RE = /(?:["']?(?:require[_-]?code[_-]?owner[_-]?reviews|enforce[_-]?admins)["']?\s*[:=]\s*["']?true["']?|["']?required[_-]?approving[_-]?review[_-]?count["']?\s*[:=]\s*["']?[1-9]\d*|\brequired_reviewers\b|\bmanual_approval\b)/i;
+const WORKFLOW_ENV_RE = /^\s*environment\s*:\s*\S+/i;
 
 const sha256Hex = (d) => crypto.createHash('sha256').update(d).digest('hex');
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
@@ -106,7 +119,6 @@ function atomicWriteNoFollow(targetPath, content) {
 function discoverAuditFiles(rootDir) {
   const files = []; const notChecked = []; const resolved = path.resolve(rootDir); let fd = null;
   try {
-    if (fs.lstatSync(resolved).isSymbolicLink()) return { ok: false, files, notChecked: [{ path: resolved, reason: 'symlink-refused' }] };
     fd = fs.openSync(resolved, RDONLY_NF);
     if (!fs.fstatSync(fd).isDirectory()) return { ok: false, files, notChecked: [{ path: resolved, reason: 'not-a-directory' }] };
   } catch (err) {
@@ -130,11 +142,20 @@ function discoverAuditFiles(rootDir) {
   return { ok: true, realRoot, rootPrefix, files, notChecked };
 }
 
-function evaluateFileControls(relPath, content, findings) {
+/** BLOCKED only for a rule with proven standing in the rule-standing ledger (none today); otherwise ADVISORY. */
+function severityFor(ruleId, ledger) {
+  const stamp = standingFor(ruleId, MODULE_NAME, ledger ? { ledger } : {});
+  return stamp && stamp.state === 'proven' ? 'BLOCKED' : 'ADVISORY';
+}
+
+function evaluateFileControls(relPath, content, findings, evidence, ledger) {
   const active = content.split(/\r?\n/).map((raw, idx) => ({ line: idx + 1, raw, t: raw.trim() }))
     .filter((l) => l.t && !l.t.startsWith('#') && !l.t.startsWith('//') && !l.t.startsWith('/*') && !l.t.startsWith('*'));
   const activeText = active.map((l) => l.raw).join('\n');
-  const add = (i, severity, line, message) => { const c = ANNEX_A_CONTROLS[i]; findings.push({ ruleId: c.ruleId, controlId: c.controlId, severity, cwe: c.cwe, file: relPath, line, message }); };
+  const add = (i, severity, line, message) => { const c = ANNEX_A_CONTROLS[i]; findings.push({ ruleId: c.ruleId, controlId: c.controlId, severity: severity === 'BLOCKED' ? severityFor(c.ruleId, ledger) : severity, cwe: c.cwe, file: relPath, line, message }); };
+  const ev = (i, line, signal) => { const c = ANNEX_A_CONTROLS[i]; evidence.push({ controlId: c.controlId, file: relPath, line, signal }); };
+  const isCodeowners = path.basename(relPath).toLowerCase() === 'codeowners';
+  const isYaml = /\.ya?ml$/i.test(relPath);
   const isProdCtx = /\bprod(?:uction)?\b/i.test(relPath) || PROD_CTX_RE.test(activeText);
   let clusterAdminLine = 0; let broadSubjLine = 0; let changeBypassFound = false;
   const prodVals = new Map(); const nonProdVals = new Map();
@@ -149,29 +170,39 @@ function evaluateFileControls(relPath, content, findings) {
     if ((isProdCtx && DEV_BYPASS_RE.test(raw)) || SHARED_ENV_HOST_RE.test(raw) || (isProdCtx && NONPROD_IN_PROD_RE.test(raw))) add(3, 'BLOCKED', line, 'Production configuration mixes non-production database/secret targets or enables dev bypass (Annex A.8.31).');
     const kv = ENV_KV_HOST_RE.exec(raw);
     if (kv && kv[2]) (/^prod/i.test(kv[1]) ? prodVals : nonProdVals).set(kv[2].trim().toLowerCase(), line);
+    if (RBAC_SCOPED_RE.test(raw)) ev(0, line, 'explicitly scoped (non-wildcard) permission list');
+    if (AUDIT_LOG_ON_RE.test(raw)) ev(1, line, 'audit/access logging enabled');
+    if ((STRONG_TLS_RE.test(raw) && !WEAK_TLS_RE.test(raw)) || STRONG_HASH_RE.test(raw) || (CIPHER_KEY_RE.test(raw) && STRONG_CIPHER_RE.test(raw) && !WEAK_CIPHER_VAL_RE.test(raw))) ev(2, line, 'modern TLS floor, strong cipher list or strong password-hash algorithm configured');
+    if (isProdCtx && DEV_BYPASS_OFF_RE.test(raw)) ev(3, line, 'dev bypass explicitly off in production context');
+    if (CHANGE_GOV_ON_RE.test(raw) || (isYaml && WORKFLOW_ENV_RE.test(raw)) || (isCodeowners && /^\S+\s+@?\S+/.test(raw.trim()))) ev(4, line, 'review/approval gate configured');
     if (CHANGE_BYPASS_RE.test(raw)) { changeBypassFound = true; add(4, 'BLOCKED', line, 'Change-governance configuration explicitly disables review, CODEOWNERS, or CI checks (Annex A.8.32).'); }
   }
   if (clusterAdminLine && broadSubjLine) add(0, 'BLOCKED', broadSubjLine, 'Kubernetes cluster-admin role bound to broad subject (system:authenticated / default) (Annex A.8.2).');
+  if (prodVals.size > 0 && nonProdVals.size > 0 && ![...prodVals.keys()].some((v) => nonProdVals.has(v))) ev(3, [...prodVals.values()][0], 'distinct production and non-production targets');
   for (const [val, line] of prodVals.entries()) { if (nonProdVals.has(val)) add(3, 'BLOCKED', line, `Production and non-production entries share identical target "${val}" (Annex A.8.31).`); }
   if (!changeBypassFound && /\bpush\b/i.test(activeText) && /\b(?:main|master)\b/.test(activeText) && DEPLOY_STEP_RE.test(activeText) && !APPROVAL_GATE_RE.test(activeText)) {
     add(4, 'ADVISORY', (active.find((l) => DEPLOY_STEP_RE.test(l.raw)) || active[0]).line, 'Auto-deployment on push to main lacks explicit approval, environment protection, or CODEOWNERS gate (Annex A.8.32).');
   }
 }
 
-function buildSoaControls(findings, inspectedCount, notCheckedCount) {
+function buildSoaControls(findings, evidence) {
   return ANNEX_A_CONTROLS.map((c) => {
     const matched = findings.filter((f) => f.controlId === c.controlId);
-    const status = matched.some((f) => f.severity === 'BLOCKED') ? 'BLOCKED' : (matched.some((f) => f.severity === 'ADVISORY') ? 'ADVISORY' : (inspectedCount === 0 || notCheckedCount > 0 ? 'NOT CHECKED' : 'PASSED'));
-    return { controlId: c.controlId, ruleId: c.ruleId, title: c.title, status, evidenceCount: inspectedCount, findingCount: matched.length };
+    const ev = evidence.filter((e) => e.controlId === c.controlId);
+    const status = matched.some((f) => f.severity === 'BLOCKED') ? 'BLOCKED' : (matched.some((f) => f.severity === 'ADVISORY') ? 'ADVISORY' : (ev.length > 0 ? 'PASSED' : 'NOT CHECKED'));
+    const first = ev[0];
+    return { controlId: c.controlId, ruleId: c.ruleId, title: c.title, status, evidenceCount: ev.length, findingCount: matched.length, ...(status === 'NOT CHECKED' ? { reason: NO_EVIDENCE_REASON } : {}), ...(first && status === 'PASSED' ? { evidenceAt: `${first.file}:${first.line}` } : {}) };
   });
 }
 
 function renderMarkdown(report) {
   const lines = [
-    `# ISO/IEC 27001:2022 Annex A Technical Evidence Audit: ${report.verdict}`,
+    `# ISO/IEC 27001:2022 Annex A Technical Evidence Report: ${report.verdict}`,
+    `> ${DISCLAIMER}`,
+    ...(report.partial ? [`> PARTIAL: ${report.partial}`] : []),
     `- Files audited: ${report.inspectedFiles.length} | Blocking: ${report.counts.blocking} | Advisory: ${report.counts.advisory} | Not checked: ${report.notChecked.length}`,
-    `- Evidence SHA-256: \`${report.evidenceDigestSha256}\``, '', '## Statement of Applicability (SoA)',
-    ...report.soaControls.map((c) => `- **${c.controlId}** (${c.title}): \`${c.status}\` (evidence: ${c.evidenceCount}, findings: ${c.findingCount})`),
+    `- Evidence SHA-256: \`${report.evidenceDigestSha256}\``, '', '## Annex A control evidence',
+    ...report.soaControls.map((c) => `- **${c.controlId}** (${c.title}): \`${c.status}\` (evidence items: ${c.evidenceCount}, findings: ${c.findingCount})${c.evidenceAt ? ` evidence at \`${c.evidenceAt}\`` : ''}${c.reason ? ` - ${c.reason}` : ''}`),
   ];
   if (report.findings.length > 0) lines.push('', '## Findings', ...report.findings.map((f) => `- **[${f.severity}]** \`${f.ruleId}\` (${f.controlId}/${f.cwe}) — \`${f.file}:${f.line}\`: ${f.message}`));
   if (report.notChecked.length > 0) lines.push('', '## Not Checked', ...report.notChecked.map((nc) => `- \`${nc.path}\` (${nc.reason})`));
@@ -185,14 +216,14 @@ function toSarif(report) {
     if (!rulesById.has(f.ruleId)) rulesById.set(f.ruleId, { id: f.ruleId, shortDescription: { text: `ISO 27001 ${f.controlId} rule ${f.ruleId}` }, defaultConfiguration: { level }, properties: { controlId: f.controlId, cwe: f.cwe } });
     return { ruleId: f.ruleId, level, message: { text: f.message }, locations: [{ physicalLocation: { artifactLocation: { uri: toPosix(f.file) }, region: { startLine: f.line > 0 ? f.line : 1 } } }], properties: { severity: f.severity, controlId: f.controlId, cwe: f.cwe } };
   });
-  return { $schema: SARIF_SCHEMA, version: '2.1.0', runs: [{ tool: { driver: { name: 'GateTest ISO 27001 Annex A Auditor', version: PKG_VERSION, informationUri: 'https://gatetest.io', rules: [...rulesById.entries()].sort((a, b) => cmpStr(a[0], b[0])).map(([, d]) => d) } }, results, properties: { verdict: report.verdict, evidenceDigestSha256: report.evidenceDigestSha256, soaControls: report.soaControls, notCheckedCount: (report.notChecked || []).length } }] };
+  return { $schema: SARIF_SCHEMA, version: '2.1.0', runs: [{ tool: { driver: { name: 'GateTest ISO 27001 Annex A Auditor', version: PKG_VERSION, informationUri: 'https://gatetest.io', rules: [...rulesById.entries()].sort((a, b) => cmpStr(a[0], b[0])).map(([, d]) => d) } }, results, properties: { disclaimer: DISCLAIMER, verdict: report.verdict, evidenceDigestSha256: report.evidenceDigestSha256, soaControls: report.soaControls, notCheckedCount: (report.notChecked || []).length } }] };
 }
 
 function signIso27001Report(report, privateKeyPem, keyId) {
   const privKey = crypto.createPrivateKey(privateKeyPem);
   if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
   const derivedKeyId = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: report.subjectName || 'iso27001-annex-a-audit', digest: { sha256: report.evidenceDigestSha256 } }], predicateType: ISO27001_AUDIT_PREDICATE_TYPE, predicate: { verdict: report.verdict, exitCode: report.exitCode, evidenceDigestSha256: report.evidenceDigestSha256, reportDigestSha256: report.reportDigestSha256, soaControls: report.soaControls, inspectedFiles: report.inspectedFiles, findings: report.findings, notChecked: report.notChecked } }), 'utf8');
+  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: report.subjectName || 'iso27001-annex-a-audit', digest: { sha256: report.evidenceDigestSha256 } }], predicateType: ISO27001_AUDIT_PREDICATE_TYPE, predicate: { disclaimer: DISCLAIMER, verdict: report.verdict, exitCode: report.exitCode, evidenceDigestSha256: report.evidenceDigestSha256, reportDigestSha256: report.reportDigestSha256, soaControls: report.soaControls, inspectedFiles: report.inspectedFiles, findings: report.findings, notChecked: report.notChecked } }), 'utf8');
   return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyId || derivedKeyId, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
 }
 
@@ -222,12 +253,14 @@ function verifyIso27001Envelope(envelope, publicKeyPem, opts = {}) {
   if (!pred || !VALID_VERDICTS.has(pred.verdict) || !SHA256_HEX_RE.test(String(pred.evidenceDigestSha256 || '')) || !Array.isArray(pred.soaControls)) return fail('Invalid ISO 27001 audit predicate');
   if (!safeEqualText(pred.reportDigestSha256, sha256Hex(canonicalJson({ verdict: pred.verdict, evidenceDigestSha256: pred.evidenceDigestSha256, soaControls: pred.soaControls, findings: pred.findings, notChecked: pred.notChecked })))) return fail('Predicate reportDigestSha256 mismatch');
   const hasBlocking = Array.isArray(pred.findings) && pred.findings.some((f) => f && f.severity === 'BLOCKED');
+  if (pred.disclaimer !== DISCLAIMER) return fail('Predicate is missing the technical-evidence disclaimer');
+  if (pred.verdict === 'BLOCKED' && !hasBlocking) return fail('Predicate verdict contradicts findings/coverage');
   if (pred.verdict === 'PASSED' && (hasBlocking || !Array.isArray(pred.inspectedFiles) || pred.inspectedFiles.length === 0 || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0) || pred.soaControls.some((c) => c.status !== 'PASSED'))) return fail('Predicate verdict contradicts findings/coverage');
   return { verified: true, ok: true, status: 'verified', keyId: matchedKeyId, verdict: pred.verdict, soaControls: pred.soaControls, statement, reason: `Verified Ed25519 DSSE ISO 27001 Annex A audit (keyid=${matchedKeyId}, verdict=${pred.verdict})` };
 }
 
 function auditIso27001AnnexA(opts = {}) {
-  const inspectedFiles = []; const findings = []; const notChecked = []; const targets = [];
+  const inspectedFiles = []; const findings = []; const evidence = []; const notChecked = []; const targets = [];
   let subjectName = 'iso27001-annex-a-audit';
   if (opts.dir) { subjectName = path.basename(path.resolve(opts.dir)) || subjectName; const disc = discoverAuditFiles(opts.dir); notChecked.push(...disc.notChecked); for (const f of disc.files) targets.push({ full: f.full, rel: f.rel, rootPrefix: disc.rootPrefix }); }
   for (const fp of Array.isArray(opts.files) ? opts.files : []) { const resolved = path.resolve(fp); targets.push({ full: resolved, rel: toPosix(path.basename(resolved)), rootPrefix: null }); }
@@ -238,7 +271,7 @@ function auditIso27001AnnexA(opts = {}) {
     seen.add(t.full);
     const r = readRegularFileNoFollow(t.full, MAX_FILE_BYTES, t.rootPrefix);
     if (!r.ok) { notChecked.push({ path: t.rel, reason: r.reason }); continue; }
-    evaluateFileControls(t.rel, r.content, findings);
+    evaluateFileControls(t.rel, r.content, findings, evidence, opts.ledger);
     inspectedFiles.push({ path: t.rel, bytes: r.bytes, sha256: r.sha256 });
   }
   if (inspectedFiles.length === 0 && notChecked.length === 0) notChecked.push({ path: '.', reason: 'no-auditable-files-found' });
@@ -246,15 +279,18 @@ function auditIso27001AnnexA(opts = {}) {
   notChecked.sort((a, b) => cmpStr(a.path, b.path) || cmpStr(a.reason, b.reason));
   findings.sort((a, b) => cmpStr(a.file, b.file) || (a.line - b.line) || cmpStr(a.ruleId, b.ruleId));
   const blocking = findings.filter((f) => f.severity === 'BLOCKED').length; const advisory = findings.filter((f) => f.severity === 'ADVISORY').length;
-  const verdict = blocking > 0 ? 'BLOCKED' : (inspectedFiles.length === 0 || notChecked.length > 0 ? 'NOT CHECKED' : (advisory > 0 ? 'ADVISORY' : 'PASSED'));
+  const soaControls = buildSoaControls(findings, evidence);
+  const uncovered = soaControls.filter((c) => c.status === 'NOT CHECKED').length;
+  const hasEvidence = evidence.length > 0 || findings.length > 0;
+  const partialReason = uncovered > 0 || notChecked.length > 0 ? `${uncovered} of ${soaControls.length} controls NOT CHECKED, ${notChecked.length} file(s) not read` : null;
+  const verdict = blocking > 0 ? 'BLOCKED' : (!hasEvidence ? 'NOT CHECKED' : (advisory > 0 || partialReason ? 'ADVISORY' : 'PASSED'));
   const exitCode = verdict === 'BLOCKED' ? 1 : (verdict === 'NOT CHECKED' ? 2 : 0);
-  const soaControls = buildSoaControls(findings, inspectedFiles.length, notChecked.length);
   const evidenceDigestSha256 = sha256Hex(canonicalJson({ files: inspectedFiles.map((f) => ({ path: f.path, sha256: f.sha256 })), notChecked }));
   const reportDigestSha256 = sha256Hex(canonicalJson({ verdict, evidenceDigestSha256, soaControls, findings, notChecked }));
-  const report = { schemaVersion: 1, standard: 'ISO/IEC 27001:2022 Annex A', subjectName, verdict, exitCode, evidenceDigestSha256, reportDigestSha256, counts: { blocking, advisory, notChecked: notChecked.length }, soaControls, inspectedFiles, findings, notChecked };
+  const report = { schemaVersion: 1, disclaimer: DISCLAIMER, standard: 'ISO/IEC 27001:2022 Annex A', subjectName, verdict, exitCode, ...(partialReason && verdict !== 'NOT CHECKED' ? { partial: partialReason } : {}), evidence, evidenceDigestSha256, reportDigestSha256, counts: { blocking, advisory, notChecked: notChecked.length }, soaControls, inspectedFiles, findings, notChecked };
   report.markdown = renderMarkdown(report);
   report.dsse = opts.privateKeyPem ? signIso27001Report(report, opts.privateKeyPem, opts.keyId) : null;
   return report;
 }
 
-module.exports = { ISO27001_AUDIT_PREDICATE_TYPE, ANNEX_A_CONTROLS, auditIso27001AnnexA, toSarif, renderMarkdown, signIso27001Report, verifyIso27001Envelope, readRegularFileNoFollow, atomicWriteNoFollow };
+module.exports = { DISCLAIMER, ISO27001_AUDIT_PREDICATE_TYPE, ANNEX_A_CONTROLS, auditIso27001AnnexA, toSarif, renderMarkdown, signIso27001Report, verifyIso27001Envelope, readRegularFileNoFollow, atomicWriteNoFollow };

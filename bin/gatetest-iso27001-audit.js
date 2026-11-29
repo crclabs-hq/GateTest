@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 'use strict';
 /** Offline ISO/IEC 27001:2022 Annex A Technical-Control Evidence Auditor CLI (`gatetest-iso27001-audit`). */
-const { auditIso27001AnnexA, toSarif, verifyIso27001Envelope, readRegularFileNoFollow, atomicWriteNoFollow } = require('../src/core/iso27001-annex-a-audit');
-const USAGE = 'Usage: gatetest-iso27001-audit [--dir <path>] [--file <path>...] [--sign-key <priv.pem>] [--out <path>] [--sarif <path>] [--verify <dsse.json> --pubkey <pub.pem>] [--json] [--help]';
+const { auditIso27001AnnexA, toSarif, verifyIso27001Envelope, readRegularFileNoFollow, atomicWriteNoFollow, DISCLAIMER } = require('../src/core/iso27001-annex-a-audit');
+const USAGE = [
+  'Usage: gatetest-iso27001-audit [--dir <path>] [--file <path>...] [--sign-key <priv.pem>] [--out <path>] [--sarif <path>] [--verify <dsse.json> --pubkey <pub.pem>] [--json] [--help]',
+  `${DISCLAIMER}`,
+  'A control reads PASSED only when a positive signal for it was found (file:line shown); otherwise NOT CHECKED. Findings are ADVISORY unless the rule has proven standing in website/app/data/rule-standing.json.',
+].join('\n');
 const VALUE_FLAGS = new Map([['--dir', 'dir'], ['--sign-key', 'signKey'], ['--out', 'out'], ['--sarif', 'sarif'], ['--verify', 'verify'], ['--pubkey', 'pubkey']]);
 
 function parseArgs(argv) {
