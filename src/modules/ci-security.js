@@ -80,6 +80,7 @@ const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { discoverCi, KNOWN_HOSTS } = require('../core/ci-hosts');
 const { scanWorkflowAttacks } = require('../core/ci-attacks');
+const { isAttackerControlledEventLeaf } = require('../core/ci-attacker-contexts');
 const { compromisedAction } = require('../core/ci-compromised');
 const { parseWorkflowAst, parseBoundedInputs } = require('../core/ast-ci-yaml');
 
@@ -149,8 +150,6 @@ function boundedInputNames(lines) {
 // these is whether anything outsider-controlled reaches the input.
 const OUTSIDER_EVENTS = new Set(['pull_request_target', 'issue_comment', 'issues', 'pull_request_review',
   'pull_request_review_comment', 'discussion', 'discussion_comment', 'workflow_run']);
-// Owner-controlled leaves of `github.event.*`: the repository's own name.
-const OWNER_EVENT_LEAF_RE = /^repository\.(?:name|full_name|owner\.login|default_branch|html_url|clone_url)$/;
 // An expression in a caller's `with:` value that an outsider cannot shape.
 const TRUSTED_EXPR_RE = /^(?:github\.(?:repository|repository_owner|sha|run_id|run_number|run_attempt|event_name|workflow|server_url|event\.repository\.(?:name|full_name|owner\.login|default_branch))|runner\.\w+|vars\.[\w-]+|secrets\.[\w-]+)$/;
 const WORKFLOW_DIRS = ['.github', '.gluecron', '.merjax']; // retired-ok: the compatibility workflow directory names
@@ -794,11 +793,14 @@ class CiSecurityModule extends BaseModule {
         for (const m of expr.matchAll(/\b(?:github\.event\.|(?=inputs\.))([\w.]+)/g)) {
           const leaf = m[1];
           if (leaf.startsWith('inputs.') && (bounded.has(leaf.slice(7)) || trustedInputs.has('*') || trustedInputs.has(leaf.slice(7).split('.')[0]))) continue;
-          if (OWNER_EVENT_LEAF_RE.test(leaf)) continue;
           leaves.push(leaf);
         }
       }
-      const unsafe = leaves.some((leaf) => !/(?:^|\.)(?:sha|number|id|node_id|run_number|run_id)$/.test(leaf));
+      // `inputs.*` keeps its own trust rules above; every other `github.event.*` leaf is judged by the one
+      // allow-list of attacker-controlled contexts (src/core/ci-attacker-contexts.js), never by "not a SHA".
+      const unsafe = leaves.some((leaf) => (leaf.startsWith('inputs.')
+        ? !/(?:^|\.)(?:sha|number|id|node_id|run_number|run_id)$/.test(leaf)
+        : isAttackerControlledEventLeaf(leaf)));
       if (unsafe || hasHeadRef) {
         return { how: 'interpolated into a shell script', fix: 'Assign to an env var via `env:` with ${{ github.event.* }} and reference it as $VAR in the shell. GitHub Actions expansion into a shell is unsafe.' };
       }
