@@ -36,8 +36,13 @@ function parseJsonSafe(content, relPath, domain, notChecked) {
   }
   return null;
 }
+// A rule blocks only with measured standing in website/app/data/rule-standing.json. None of this pack's rule ids has any,
+// so every finding is advisory; add an id here only in the PR that adds its proven entry (pinned by the pack test).
+const PROVEN_RULES = new Set();
+// A header absent from repo config may still be set at the edge (CDN, proxy), so its absence is never proof.
+const MISSING_HEADER_RE = /^security:posture-(?:hsts-missing|csp-missing|x-content-type-options-missing|clickjacking-protection-missing|referrer-policy-weak|permissions-policy-missing|auth-cache-control-missing-no-store)$/;
 function makeFinding(ruleId, prover, file, line, blocking, basis, message, suggestion, extra) {
-  const isBlock = blocking === true;
+  const isBlock = blocking === true && PROVEN_RULES.has(ruleId);
   return {
     ruleId, prover: prover || PACK_ID, file: file || 'enterprise-posture.json',
     line: Number.isInteger(line) && line >= 1 ? line : 1, message, suggestion: suggestion || null,
@@ -51,8 +56,10 @@ function createCollector(ruleId, prover) {
   return {
     tick: () => { evaluated += 1; },
     add(file, line, blocking, basis, message, suggestion, corrInfo, extra) {
-      findings.push(makeFinding(ruleId, prover, file, line, blocking, basis, message, suggestion, extra));
-      if (corrInfo) corr.push({ file, line: Number.isInteger(line) && line >= 1 ? line : 1, message, tool: prover, ...corrInfo });
+      const f = makeFinding(ruleId, prover, file, line, blocking, basis, message, suggestion, extra);
+      findings.push(f);
+      const demoted = corrInfo && f.decision.effect !== 'block';
+      if (corrInfo) corr.push({ file, line: Number.isInteger(line) && line >= 1 ? line : 1, message, tool: prover, ...corrInfo, ...(demoted ? { severity: 'low', standing: 'ADVISORY' } : {}) });
     },
     finish() {
       const hasBlock = findings.some((f) => f.decision.effect === 'block');
@@ -127,8 +134,10 @@ function evaluateWebPosture(ctx, buckets, repoName, timestamp, notChecked) {
     if (res.verdict === 'NOT CHECKED') { notChecked.push({ path: relPath, domain: 'webPosture', reason: res.reason || 'uncheckable' }); return; }
     col.tick();
     for (const h of res.findings || []) {
-      const blk = h.severity === 'BLOCKED';
-      col.add(relPath, 1, blk, blk ? 'web-posture-proven' : 'web-posture-advisory', `${h.title}: ${h.detail}`, h.remediation,
+      const missing = MISSING_HEADER_RE.test(h.ruleId);
+      const blk = h.severity === 'BLOCKED' && !missing;
+      const note = missing ? ' (may be set at the edge, outside this repository)' : '';
+      col.add(relPath, 1, blk, blk ? 'web-posture-proven' : 'web-posture-advisory', `${h.title}: ${h.detail}${note}`, h.remediation,
         { ruleId: h.ruleId, severity: blk ? 'high' : 'low', standing: h.severity }, { originalRuleId: h.ruleId, controls: h.controls });
     }
   };
@@ -185,7 +194,15 @@ function evaluateSupplyChain(ctx, buckets, notChecked) {
     const res = isLock ? mod.scanPackageLock(f.content, { filePath: f.relPath }) : mod.scanPackageManifest(f.content, { filePath: f.relPath });
     if (res.verdict === 'NOT CHECKED') { notChecked.push({ path: f.relPath, domain: 'supplyChain', reason: res.reason || 'parse failed' }); return; }
     col.tick();
-    for (const h of res.findings || []) {
+    const isWeakHash = (h) => h.ruleId === 'pkg-lockfile-integrity-tamper' && /weak or malformed/.test(String(h.message));
+    const weak = (res.findings || []).filter(isWeakHash);
+    if (weak.length > 0) {
+      col.add(f.relPath, weak[0].line || 1, false, 'supply-chain-advisory',
+        `${weak.length} lockfile entr${weak.length === 1 ? 'y uses' : 'ies use'} a weak or malformed integrity hash such as sha1 (expected sha256/sha384/sha512); first: ${String(weak[0].message).split('"')[1] || 'unknown'}`,
+        'Regenerate the lockfile with a current package manager so every entry carries a sha512 integrity hash.',
+        { ruleId: 'pkg-lockfile-integrity-tamper', cwe: 'CWE-354', severity: 'low', standing: 'ADVISORY' }, { originalRuleId: 'pkg-lockfile-integrity-tamper', cwe: 'CWE-354', count: weak.length });
+    }
+    for (const h of (res.findings || []).filter((x) => !isWeakHash(x))) {
       const blk = h.verdict === 'BLOCKED';
       col.add(h.file || f.relPath, h.line || 1, blk, blk ? 'supply-chain-proven' : 'supply-chain-advisory', h.message,
         h.remediation || 'Pin dependencies to HTTPS versions with valid SRI hashes and clean install hooks.',

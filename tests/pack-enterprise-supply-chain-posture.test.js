@@ -44,7 +44,7 @@ describe('packs/enterprise-supply-chain-posture — G15:PACK-CONTRACT', () => {
 });
 
 describe('packs/enterprise-supply-chain-posture — vulnerable, hardened, and honesty controls', () => {
-  it('negative vulnerable control: insecure headers/CORS, weak wp-config, malicious postinstall, risky .vscode/tasks.json -> BLOCKED', () => {
+  it('negative vulnerable control: insecure headers/CORS, weak wp-config, malicious postinstall, risky .vscode/tasks.json -> ADVISORY (reported, never self-blocking)', () => {
     withTempDir((dir) => {
       writeFile(dir, 'nginx.conf', 'server {\n  add_header Access-Control-Allow-Origin "*" always;\n  add_header Access-Control-Allow-Credentials "true" always;\n}\n');
       writeFile(dir, 'wp-config.php', "<?php\ndefine('WP_DEBUG_DISPLAY', true);\ndefine('AUTH_KEY', 'changeme');\n");
@@ -59,18 +59,18 @@ describe('packs/enterprise-supply-chain-posture — vulnerable, hardened, and ho
       }));
       const loaded = loadValidatedPack(PACK_DIR, createCoreContext({ projectRoot: dir, repo: 'acme/vulnerable-app' }));
       const res = loaded.run({ targetDir: dir, repo: 'acme/vulnerable-app', timestamp: FIXED_NOW });
-      assert.equal(res.verdict, 'BLOCKED');
-      assert.deepEqual(res.domains, { webPosture: 'BLOCKED', stagingIntegrity: 'BLOCKED', supplyChain: 'BLOCKED', ideExtension: 'ADVISORY' });
-      assert.ok(res.summary.blockingCount >= 3);
+      assert.equal(res.verdict, 'ADVISORY');
+      assert.deepEqual(res.domains, { webPosture: 'ADVISORY', stagingIntegrity: 'ADVISORY', supplyChain: 'ADVISORY', ideExtension: 'ADVISORY' });
+      assert.equal(res.summary.blockingCount, 0, 'no rule has measured standing, so nothing blocks');
+      assert.ok(res.summary.advisoryCount >= 3);
       const ruleIds = new Set(res.findings.map((f) => f.ruleId));
       for (const expected of RULES) assert.ok(ruleIds.has(expected), `expected rule ${expected}`);
-      assert.equal(res.executiveScorecard.fleetVerdict, 'BLOCKED');
-      assert.ok(['D', 'F'].includes(res.executiveScorecard.grade));
+      assert.equal(res.executiveScorecard.fleetVerdict, 'ADVISORY');
       assert.match(res.executiveScorecard.digest, /^[0-9a-f]{64}$/);
       assert.match(res.executiveScorecard.markdown, /Executive Fleet Risk Scorecard/);
       assert.match(res.executiveScorecard.html, /<!DOCTYPE html>/);
       assert.deepEqual(res.complianceFrameworks.map((fw) => fw.id), FRAMEWORKS);
-      assert.ok(res.complianceFrameworks.every((fw) => fw.blockedControls.length > 0));
+      assert.ok(res.complianceFrameworks.every((fw) => fw.blockedControls.length === 0));
       assert.ok(res.correlated && res.correlated.findingsDigest);
       for (const fmt of ['md', 'html', 'json', 'sarif']) assert.ok(typeof res.reports[fmt] === 'string' && res.reports[fmt].length > 0);
       const sarifCheck = validateSarifReport(JSON.parse(res.reports.sarif));
@@ -113,6 +113,56 @@ describe('packs/enterprise-supply-chain-posture — vulnerable, hardened, and ho
       assert.deepEqual(res.domains, { webPosture: 'NOT CHECKED', stagingIntegrity: 'NOT CHECKED', supplyChain: 'NOT CHECKED', ideExtension: 'NOT CHECKED' });
       assert.equal(res.executiveScorecard.fleetVerdict, 'NOT CHECKED');
       assert.equal(res.executiveScorecard.grade, 'N/A');
+    });
+  });
+});
+
+describe('packs/enterprise-supply-chain-posture — review repairs (read-only review 2026-11-29)', () => {
+  const run = (dir) => loadValidatedPack(PACK_DIR, createCoreContext({ projectRoot: dir, repo: 'acme/x' })).run({ targetDir: dir, repo: 'acme/x', timestamp: FIXED_NOW });
+  const lock = (n, integrity) => {
+    const packages = { '': { name: 'a', version: '1.0.0' } };
+    for (let i = 0; i < n; i += 1) packages[`node_modules/dep${i}`] = { version: '1.0.0', resolved: `https://registry.npmjs.org/dep${i}/-/dep${i}-1.0.0.tgz`, integrity };
+    return JSON.stringify({ name: 'a', version: '1.0.0', lockfileVersion: 3, packages });
+  };
+  const SHA512 = `sha512-${'A'.repeat(86)}==`;
+
+  it('no rule self-declares proven standing, and none is proven in rule-standing.json', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(PACK_DIR, 'pack.json'), 'utf8'));
+    for (const rule of manifest.rules) assert.notEqual(rule.standing, 'proven', rule.id);
+    const doc = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'website', 'app', 'data', 'rule-standing.json'), 'utf8'));
+    const ids = new Set(manifest.rules.map((r) => r.id));
+    assert.deepEqual(doc.rules.filter((r) => ids.has(r.ruleId) && r.standing === 'proven'), []);
+  });
+
+  it('many sha1 lockfile entries collapse to one finding per lockfile with a count; sha512 stays quiet', () => {
+    withTempDir((dir) => {
+      writeFile(dir, 'package.json', JSON.stringify({ name: 'a', version: '1.0.0', dependencies: {} }));
+      writeFile(dir, 'package-lock.json', lock(40, 'sha1-AAAAAAAAAAAAAAAAAAAAAAAAAAA='));
+      const res = run(dir);
+      const hits = res.findings.filter((f) => f.originalRuleId === 'pkg-lockfile-integrity-tamper');
+      assert.equal(hits.length, 1);
+      assert.equal(hits[0].count, 40);
+      assert.match(hits[0].message, /^40 lockfile entries use a weak or malformed integrity hash/);
+      assert.equal(res.summary.blockingCount, 0);
+    });
+    withTempDir((dir) => {
+      writeFile(dir, 'package.json', JSON.stringify({ name: 'a', version: '1.0.0', dependencies: {} }));
+      writeFile(dir, 'package-lock.json', lock(40, SHA512));
+      assert.equal(run(dir).findings.filter((f) => f.originalRuleId === 'pkg-lockfile-integrity-tamper').length, 0);
+    });
+  });
+
+  it('a missing security header is advisory with an edge-header note; complete headers stay quiet', () => {
+    withTempDir((dir) => {
+      writeFile(dir, 'nginx.conf', 'server {\n  add_header X-Frame-Options "DENY" always;\n}\n');
+      const res = run(dir);
+      const miss = res.findings.filter((f) => /csp-missing|hsts-missing/.test(f.originalRuleId || ''));
+      assert.ok(miss.length >= 1);
+      for (const f of miss) {
+        assert.equal(f.decision.effect, 'warn');
+        assert.match(f.message, /may be set at the edge/);
+      }
+      assert.equal(res.summary.blockingCount, 0);
     });
   });
 });
