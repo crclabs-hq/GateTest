@@ -222,6 +222,23 @@ describe('G1:ZERO-TOUCH owner sign-off trailer and rename dodge', () => {
     });
   });
 
+  it('G11 does not let a NUL byte hide a source file from the line limit', () => {
+    const nulLong = Buffer.concat([Buffer.from([0]), Buffer.from('const a = 1;\n'.repeat(600))]);
+    scenario({ 'src/core/evil.js': nulLong }, 'add evil', (res, out) => {
+      assert.notEqual(res.status, 0, out);
+      assert.match(out, /\[BLOCKED\] G11:PR-SIZE[\s\S]*evil\.js: NUL byte in a text\/source file/);
+    });
+    scenario({ 'src/core/short.ts': Buffer.concat([Buffer.from('let a = 1;\n'), Buffer.from([0]), Buffer.from('let b = 2;\n')]) }, 'add short', (res, out) => {
+      assert.notEqual(res.status, 0, out);
+      assert.match(out, /short\.ts: NUL byte/);
+    });
+    const webp = Buffer.concat([Buffer.from([0, 0, 0]), Buffer.from('\n'.repeat(600)), Buffer.from([0, 0])]);
+    scenario({ 'website/public/a.webp': webp }, 'add webp', (res, out) => {
+      assert.equal(res.status, 0, out);
+      assert.match(out, /\[PASS\] G11:PR-SIZE/);
+    });
+  });
+
   it('stays quiet for a property access on another object', () => {
     scenario({ 'src/core/e.js': "'use strict';\nmodule.exports = (o) => o.stripe.foo.bar(1);\n" }, 'add', (res, out) => {
       assert.equal(res.status, 0, out);

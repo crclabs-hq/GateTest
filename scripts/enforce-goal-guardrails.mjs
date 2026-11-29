@@ -77,6 +77,7 @@ const MAX_DIFF_ADDED = 2500;
 const MAX_BINARY_BYTES = 1536 * 1024;
 const MAX_BINARY_TOTAL_BYTES = 6 * 1024 * 1024;
 const BINARY_SNIFF_BYTES = 8192;
+const TEXT_EXT_RE = /(?:^|\/)[^./]+$|\.(?:js|mjs|cjs|jsx|ts|tsx|mts|cts|json|md|mdx|yml|yaml|toml|sh|bash|zsh|ps1|py|rb|go|java|kt|rs|php|c|h|cpp|cs|swift|sql|css|scss|html|svg|xml|txt)$/i;
 const MAX_CHANGED_FILES = 40;
 
 function parseArgs(argv) {
@@ -381,8 +382,11 @@ function checkGuardrails(opts) {
   for (const f of nonLockFiles) {
     const buf = readFileSafe(path.join(cwd, f));
     if (buf === null) continue;
-    // Binary is judged by git's numstat marker or a NUL byte in the first 8 KB, never by extension.
-    if (numstatBinary.has(f) || buf.subarray(0, BINARY_SNIFF_BYTES).includes(0)) {
+    // A known text/source extension (or none) is never binary: a NUL byte there is itself a defect, so a
+    // leading NUL cannot hide a long file from the line limit. Anything else is binary on numstat "-" or a NUL in the first 8 KB.
+    if (TEXT_EXT_RE.test(f)) {
+      if (buf.includes(0)) { g11.push(`${f}: NUL byte in a text/source file`); continue; }
+    } else if (numstatBinary.has(f) || buf.subarray(0, BINARY_SNIFF_BYTES).includes(0)) {
       binaryTotal += buf.length;
       if (buf.length > MAX_BINARY_BYTES) g11.push(`${f}: binary file is ${kb(buf.length)} (limit ${kb(MAX_BINARY_BYTES)})`);
       continue;
