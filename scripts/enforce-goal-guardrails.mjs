@@ -63,24 +63,17 @@ const SHELL_SWALLOW_RE = /\|\|\s*true\b|;\s*true\b|\bset\s+\+e\b/;
 const EMPTY_CATCH_RE = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}/;
 const ENV_BYPASS_RE = /process\.env\.(?:SKIP_GUARDRAILS|BYPASS_GUARDRAILS|NO_GUARDRAILS|DISABLE_GUARDRAILS)\b/;
 const CONFLICT_MARKER_RE = /^(?:<<<<<<< |=======$|>>>>>>> )/m;
-const SECRET_PATTERNS = [
-  new RegExp('-----BEGIN (?:(?:RSA|EC|OPENSSH|DSA|PGP) )?PRIVATE ' + 'KEY-----'),
+const SECRET_PATTERNS = [new RegExp('-----BEGIN (?:(?:RSA|EC|OPENSSH|DSA|PGP) )?PRIVATE ' + 'KEY-----'),
   new RegExp('\\bAK' + 'IA[0-9A-Z]{16}\\b'),
-  new RegExp('\\bsk_' + 'live_[0-9A-Za-z]{16,}\\b'),
-];
-const RETIRED_PATTERNS = [
-  new RegExp('\\b' + ['cront', 'ech'].join('') + '(?:\\.ai)?\\b', 'i'),
+  new RegExp('\\bsk_' + 'live_[0-9A-Za-z]{16,}\\b')];
+const RETIRED_PATTERNS = [new RegExp('\\b' + ['cront', 'ech'].join('') + '(?:\\.ai)?\\b', 'i'),
   new RegExp('\\b' + ['hetz', 'ner'].join('') + '\\b', 'i'),
-  new RegExp(['glue', 'cron'].join(''), 'i'),
-];
+  new RegExp(['glue', 'cron'].join(''), 'i')];
 const AST_IMPORTS_RE = /parse-index|ParseIndex|acorn|ast-|cfg-|tokenizePhp/;
 const REGEX_SEC_RE = /SECURITY_PATTERNS|VULN_REGEX|new\s+RegExp\s*\(/;
 const TEMP_FILE_RE = /(?:^|\/)(?:\.DS_Store|apply-[^/]+\.js|[^/]+\.(?:log|bak|orig|tmp))$/;
-const MAX_FILE_LINES = 500;
-const MAX_DIFF_ADDED = 2500;
-const MAX_BINARY_BYTES = 1536 * 1024;
-const MAX_BINARY_TOTAL_BYTES = 6 * 1024 * 1024;
-const BINARY_SNIFF_BYTES = 8192;
+const MAX_FILE_LINES = 500; const MAX_DIFF_ADDED = 2500;
+const MAX_BINARY_BYTES = 1536 * 1024; const MAX_BINARY_TOTAL_BYTES = 6 * 1024 * 1024; const BINARY_SNIFF_BYTES = 8192;
 const TEXT_EXT_RE = /(?:^|\/)[^./]+$|\.(?:js|mjs|cjs|jsx|ts|tsx|mts|cts|json|md|mdx|yml|yaml|toml|sh|bash|zsh|ps1|py|rb|go|java|kt|rs|php|c|h|cpp|cs|swift|sql|css|scss|html|svg|xml|txt)$/i;
 const MAX_CHANGED_FILES = 40;
 
@@ -147,20 +140,15 @@ function readTextSafe(filePath) {
 
 const countLines = (text) => text.split(/\r?\n/).length;
 
-/** Line count of a file at the base commit: { state: 'new' } when the path is not in base, { state: 'read', lines },
- *  or { state: 'unreadable' } (NOT CHECKED, which the caller treats as BLOCKED). A NUL in the first 8000 bytes is binary. */
+/** Base line count: { lines }, { isNew } (absent or binary in base), or { unreadable } (NOT CHECKED, which blocks). */
 function baseLineCount(cwd, baseSha, rel) {
-  const exists = tryGit(cwd, ['cat-file', '-e', `${baseSha}:${rel}`]);
-  if (!exists.ok) {
-    const tree = tryGit(cwd, ['ls-tree', baseSha, '--', rel]);
-    return tree.ok && !tree.out ? { state: 'new' } : { state: 'unreadable' };
-  }
   try {
-    const buf = execFileSync('git', ['show', `${baseSha}:${rel}`], { cwd, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 });
-    // A base that was binary has no line count: the text file at head is judged as new.
-    if (buf.subarray(0, 8000).includes(0)) return { state: 'new' };
-    return { state: 'read', lines: countLines(buf.toString('utf8')) };
-  } catch (err) { return { state: 'unreadable', error: err.message }; }
+    const buf = execFileSync('git', ['show', `${baseSha}:${rel}`], { cwd, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28 });
+    return buf.subarray(0, 8000).includes(0) ? { isNew: true } : { lines: countLines(buf.toString('utf8')) };
+  } catch {
+    const tree = tryGit(cwd, ['ls-tree', baseSha, '--', rel]);
+    return tree.ok && !tree.out ? { isNew: true } : { unreadable: true };
+  }
 }
 
 function callsStripe(src) {
@@ -233,8 +221,7 @@ function checkGuardrails(opts) {
   const mb = tryGit(cwd, ['merge-base', baseRef, 'HEAD']);
   const baseSha = mb.ok && mb.out ? mb.out : baseRef;
   const headSha = git(cwd, ['rev-parse', 'HEAD']);
-  const branchRes = tryGit(cwd, ['symbolic-ref', '--short', 'HEAD']);
-  const branch = branchRes.ok ? branchRes.out : 'DETACHED';
+  const branchRes = tryGit(cwd, ['symbolic-ref', '--short', 'HEAD']); const branch = branchRes.ok ? branchRes.out : 'DETACHED';
 
   const proofFull = path.isAbsolute(opts.proof) ? opts.proof : path.join(cwd, opts.proof);
   const proofRel = (path.isAbsolute(opts.proof) ? path.relative(cwd, opts.proof) : opts.proof).split(path.sep).join('/');
@@ -401,7 +388,7 @@ function checkGuardrails(opts) {
 
   // G11:PR-SIZE
   const g11 = [];
-  const g11Advisory = [];
+  const advisory = [];
   const changedBaseOf = new Map(changed.filter((c) => c.code !== 'A').map((c) => [c.file, c.baseFile]));
   const nonLockFiles = allFiles.filter((f) => !f.endsWith('package-lock.json'));
   if (nonLockFiles.length > MAX_CHANGED_FILES) g11.push(`Too many changed files (${nonLockFiles.length} > ${MAX_CHANGED_FILES})`);
@@ -412,8 +399,7 @@ function checkGuardrails(opts) {
     const [add, del, ...rest] = row.split('\t');
     if (add === '-' && del === '-') numstatBinary.add(rest.join('\t').split(' => ').pop().replace(/[{}]/g, ''));
   }
-  const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
-  let binaryTotal = 0;
+  const kb = (n) => `${(n / 1024).toFixed(1)} KB`; let binaryTotal = 0;
   for (const f of nonLockFiles) {
     const buf = readFileSafe(path.join(cwd, f));
     if (buf === null) continue;
@@ -429,16 +415,16 @@ function checkGuardrails(opts) {
     if (f.endsWith('.json')) continue;
     const lineCount = countLines(buf.toString('utf8'));
     if (lineCount <= MAX_FILE_LINES) continue;
-    // Ratchet: a file over the limit blocks when new, grown, or newly over; a legacy file touched without growth is advisory.
-    const base = changedBaseOf.has(f) ? baseLineCount(cwd, baseSha, changedBaseOf.get(f)) : { state: 'new' };
-    if (base.state === 'new') g11.push(`${f} exceeds ${MAX_FILE_LINES} lines (${lineCount}): new file`);
-    else if (base.state === 'unreadable') g11.push(`${f}: NOT CHECKED, base size unreadable (head ${lineCount} lines); failing closed`);
-    else if (base.lines <= MAX_FILE_LINES) g11.push(`${f} crosses ${MAX_FILE_LINES} lines (base ${base.lines} -> head ${lineCount})`);
-    else if (lineCount > base.lines) g11.push(`${f} is a legacy >${MAX_FILE_LINES}L file that grew (base ${base.lines} -> head ${lineCount})`);
-    else g11Advisory.push(`legacy >${MAX_FILE_LINES}L file touched without growth: ${f} (base ${base.lines} -> head ${lineCount})`);
+    const base = changedBaseOf.has(f) ? baseLineCount(cwd, baseSha, changedBaseOf.get(f)) : { isNew: true };
+    const at = `(base ${base.lines} -> head ${lineCount})`;
+    if (base.isNew) g11.push(`${f} exceeds ${MAX_FILE_LINES} lines (${lineCount}): new file`);
+    else if (base.unreadable) g11.push(`${f}: NOT CHECKED, base size unreadable (head ${lineCount} lines); failing closed`);
+    else if (base.lines <= MAX_FILE_LINES) g11.push(`${f} crosses ${MAX_FILE_LINES} lines ${at}`);
+    else if (lineCount > base.lines) g11.push(`${f} is a legacy >${MAX_FILE_LINES}L file that grew ${at}`);
+    else advisory.push(`advisory: legacy >${MAX_FILE_LINES}L file touched without growth: ${f} ${at}`);
   }
   if (binaryTotal > MAX_BINARY_TOTAL_BYTES) g11.push(`Binary files total ${kb(binaryTotal)} (limit ${kb(MAX_BINARY_TOTAL_BYTES)})`);
-  record('G11:PR-SIZE', g11.length ? 'BLOCKED' : 'PASSED', [...g11, ...g11Advisory.map((a) => `advisory: ${a}`)]);
+  record('G11:PR-SIZE', g11.length ? 'BLOCKED' : 'PASSED', [...g11, ...advisory]);
 
   // G12:GIT-HYGIENE
   const g12 = [];
@@ -482,9 +468,7 @@ function checkGuardrails(opts) {
       err && err.code === 'MODULE_NOT_FOUND'
       && (!Array.isArray(err.requireStack) || err.requireStack[0] !== packContractPath),
     );
-    if (!isMissingContract) {
-      g15.push(`Failed to load packs/_sdk/pack-contract.js: ${err && err.message ? err.message : String(err)}`);
-    }
+    if (!isMissingContract) g15.push(`Failed to load packs/_sdk/pack-contract.js: ${err && err.message ? err.message : String(err)}`);
   }
   if (packContractMod && typeof packContractMod.validateAllPacks === 'function') {
     const packAudit = packContractMod.validateAllPacks(cwd);
@@ -499,17 +483,14 @@ function checkGuardrails(opts) {
 }
 
 function main() {
-  let opts;
-  try { opts = parseArgs(process.argv.slice(2)); } catch (err) { process.stderr.write(`enforce-goal-guardrails: ${err.message}\n`); process.exit(2); }
-  let report;
-  try { report = checkGuardrails(opts); } catch (err) { process.stderr.write(`enforce-goal-guardrails: FATAL: ${err.message}\n`); process.exit(1); }
+  let opts; try { opts = parseArgs(process.argv.slice(2)); } catch (err) { process.stderr.write(`enforce-goal-guardrails: ${err.message}\n`); process.exit(2); }
+  let report; try { report = checkGuardrails(opts); } catch (err) { process.stderr.write(`enforce-goal-guardrails: FATAL: ${err.message}\n`); process.exit(1); }
   for (const r of report.results) {
     process.stdout.write(`[${r.status === 'PASSED' ? 'PASS' : r.status}] ${r.id}\n`);
     for (const reason of r.reasons) process.stdout.write(`  - ${reason}\n`);
   }
   if (!report.ok) {
-    const failedIds = report.results.filter((r) => r.status === 'BLOCKED').map((r) => r.id).join(', ');
-    process.stderr.write(`Goal guardrails BLOCKED (${failedIds})\n`);
+    process.stderr.write(`Goal guardrails BLOCKED (${report.results.filter((r) => r.status === 'BLOCKED').map((r) => r.id).join(', ')})\n`);
     process.exit(1);
   }
   process.stdout.write(`Goal guardrails PASSED (mode=${report.mode}, base=${report.baseRef}, files=${report.changedCount})\n`);
