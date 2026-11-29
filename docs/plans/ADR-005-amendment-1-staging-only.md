@@ -49,7 +49,24 @@ Control pairs to add (Doctrine 3), landing with stage 1b: a target equal to a de
 
 ### 2.3 Dogfood (replaces ADR-005 3.8 targets)
 
-The first engagements are on **staging copies** of GateTest, Gluecron and Tallrig (Mode S from their own repos first, then Mode H if staging hosts exist). After those, P1 production-safe runs (section 2.3) on gatetest.io, gluecron.com and tallrig.com under a production addendum signed by Craig, in a window he picks, with low rates because they share a host (ADR-005 3.8). P2 on our own estate only after stage 3 and the P1 runs. The signed scope in Craig's name stands.
+The first engagements are on **staging copies** of GateTest, Gluecron and Tallrig (Mode S from their own repos first, then Mode H if staging hosts exist). After those, P1 production-safe runs (section 2.4) on gatetest.io, gluecron.com and tallrig.com under a production addendum signed by Craig, in a window he picks, with low rates because they share a host (ADR-005 3.8). P2 on our own estate only after stage 3 and the P1 runs. The signed scope in Craig's name stands.
+
+### 2.4 Mode P: live production, opt-in only
+
+Off unless the customer signs a **production addendum** to the RoE. The addendum needs two signatures: a technical owner and a business owner of the service. Ownership is proven on the production origin itself (DNS TXT plus the well-known file, ADR-005 3.1), re-checked every run. Hosts named in the addendum become allowed for Mode P only; Mode H's production deny list still refuses them for staging-mode checks.
+
+| Tier | What runs | Rules |
+|---|---|---|
+| **P1 production-safe** (default once opted in) | Read-only checks: TLS and certificates, security headers, cookie flags, CORS and CSP responses, DNS and email posture, version and error disclosure, a fixed list of known exposed paths and files, directory listing, subdomain-takeover candidates and public cloud storage on declared zones and buckets | `GET` and `HEAD` only; no payload classes; no authentication; no form submission; low default rate (1 request per second per host, customer may lower); any distress signal stops the run |
+| **P2 deep production** (separate signed sign-off, usually for compliance) | A named subset of the Mode S non-destructive probe classes, chosen per engagement | Only inside an agreed window, with the on-call contact acknowledging at start; test accounts only, never real users' accounts; no mutating request except on objects the test accounts own; lower rate caps than Mode S; no login-attempt testing that could lock accounts; stop on first distress signal |
+
+Not in Mode P at any tier: anything ADR-005 lists as never automated, repairs that change a running system (repairs are code changes only, section 8), and continuous high-frequency runs (P1 may be scheduled, at most daily by default).
+
+**Drift report.** Where an engagement has both Mode P1 and Mode S or H results, the engine compares the same checks and flags each difference as "staging does not match production" (for example a header present on staging and missing live). The report lists drift as its own section, because it says how far staging results can be trusted.
+
+Every finding is labelled with the mode and tier that produced it.
+
+Control pairs (Doctrine 3), landing with stage 2: a P1 engagement refuses any method other than `GET`/`HEAD` and any payload class, while a P1 read-only check is accepted; a P2 probe class is refused without the P2 signature and accepted with it; a production host without the addendum is refused in every mode.
 
 ## 3. The engagement procedure (agency-grade)
 
