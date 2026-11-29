@@ -140,6 +140,23 @@ jobs:
             exit 1
           fi
 
+      # Guardrail G7 (net LOC over +500 needs a Loc-Justification trailer)
+      # reads trailers with `git log origin/main..HEAD`, which only sees the
+      # commits the checkout holds. Measured 2026-11-29 on runs 4520 and 4522:
+      # a trailer on a non-tip commit was invisible and G7 blocked. Deepen the
+      # history when the checkout is shallow, and print the range the guardrail
+      # step will read so a miss is explainable. A failed deepen is reported,
+      # never swallowed; G7 itself stays the gate.
+      - name: Full PR commit range for trailer guardrails (G7)
+        run: |
+          echo "shallow=$(git rev-parse --is-shallow-repository) range-before=$(git rev-list --count origin/main..HEAD 2>/dev/null || echo unresolved)"
+          if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+            if ! git fetch origin main --unshallow 2>/dev/null; then
+              echo "deepen from origin failed; trailers on commits outside the checkout stay invisible to G7" >&2
+            fi
+          fi
+          echo "shallow=$(git rev-parse --is-shallow-repository) range-after=$(git rev-list --count origin/main..HEAD 2>/dev/null || echo unresolved) trailers=$(git log -n 20 --format=%B origin/main..HEAD | awk '/^[[:space:]]*Loc-Justification:/{n++} END{print n+0}')"
+
       # Craig 2026-11-04, mandatory for every platform that runs CI: an ADDED
       # line may not carry an unfinished-work marker, a type or lint escape
       # hatch, an empty catch or console output (docs/NO-SLOP-RULES.md section
