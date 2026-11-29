@@ -40,8 +40,36 @@
     "scene:country": [
       "website/app/for/[country]/page.tsx",
       "website/app/for/page.tsx"
+    ],
+    "scene:start": [
+      "website/app/for/page.tsx",
+      "website/app/product/ProductPage.tsx",
+      "website/app/product/page.tsx"
+    ],
+    "scene:security": [
+      "website/app/modules/[slug]/page.tsx",
+      "website/app/page.tsx",
+      "website/app/product/ProductPage.tsx"
+    ],
+    "scene:platform": [
+      "website/app/modules/page.tsx",
+      "website/app/page.tsx",
+      "website/app/product/ProductPage.tsx"
+    ],
+    "scene:product": [
+      "website/app/product/ProductPage.tsx",
+      "website/app/product/page.tsx"
     ]
   },
+  "retiredSourceRule": "DESIGN.md section 0 rule 3: scene keys still rendered from the retired matte-era sources on 2026-11-29. The list only shrinks; a scene moves off it when it gets a new glossy Higgsfield render.",
+  "retiredSourceDebt": [
+    "country",
+    "enterprise",
+    "platform",
+    "product",
+    "security",
+    "start"
+  ],
   "pages": {
     "/": {"status":"pre-standard"},
     "/account": {"status":"pre-standard"},

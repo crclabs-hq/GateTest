@@ -12,7 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
-const { imageUses, reusedImages } = require('../scripts/lib/image-reuse');
+const { imageUses, reusedImages, retiredSceneSources, scenesIn } = require('../scripts/lib/image-reuse');
 const read = (rel) => JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
 
 const STATUSES = new Set(['approved', 'pre-standard']);
@@ -93,8 +93,8 @@ describe('no picture twice (DESIGN.md section 0, rule 3)', () => {
     assert.deepEqual(reuseProblems(reusedImages(imageUses(ROOT)), debt), []);
   });
 
-  it('the reuse debt never grows past the 7 pictures reused on 2026-11-29', () => {
-    assert.ok(Object.keys(debt).length <= 7, `debt has ${Object.keys(debt).length} pictures`);
+  it('the reuse debt never grows past the 11 pictures reused on 2026-11-29', () => {
+    assert.ok(Object.keys(debt).length <= 11, `debt has ${Object.keys(debt).length} pictures`);
   });
 
   it('control: a picture on two files is refused; a template under [slug] counts as reuse', () => {
@@ -107,5 +107,28 @@ describe('no picture twice (DESIGN.md section 0, rule 3)', () => {
 
   it('control: a debt entry that gains a file is refused', () => {
     assert.ok(reuseProblems({ 'image:x/a': ['a.tsx', 'c.tsx'] }, { 'image:x/a': ['a.tsx', 'b.tsx'] }).some((m) => m.includes('gained')));
+  });
+});
+
+describe('scene detection and retired sources', () => {
+  const keys = new Set(['platform', 'security', 'product']);
+
+  it('a scene is found as a JSX prop, an object property, a fallback and a SCENE_ lookup map', () => {
+    assert.deepEqual([...scenesIn('<SceneHero scene="platform" />', keys)], ['platform']);
+    assert.deepEqual([...scenesIn('  hero: { scene: "security" },', keys)], ['security']);
+    assert.deepEqual([...scenesIn('<X scene={MAP[k] ?? "product"} />', keys)], ['product']);
+    const map = 'const SCENE_BY_PRODUCT = {\n  forensic: "security",\n  continuous: "platform",\n};\nconst label = "product";';
+    assert.deepEqual([...scenesIn(map, keys)].sort(), ['platform', 'security']);
+  });
+
+  it('control: a scene-key word in ordinary copy is not a picture', () => {
+    assert.deepEqual([...scenesIn('const title = "product";', keys)], []);
+  });
+
+  it('no scene moves onto a retired matte-era source; the list only shrinks', () => {
+    const debt = read('website/app/data/design-register.json').retiredSourceDebt || [];
+    const now = retiredSceneSources(ROOT);
+    assert.deepEqual(now.filter((k) => !debt.includes(k)), []);
+    assert.ok(debt.length <= 6, `retired-source debt has ${debt.length} scenes`);
   });
 });

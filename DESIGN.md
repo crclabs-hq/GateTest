@@ -21,7 +21,7 @@ Every visitor, from a consumer who knows nothing to a staff engineer or an enter
 - Every page in `site-inventory.json` has a register entry.
 - An `approved` entry carries `approvedBy: "Craig"`, a date, a Figma URL, at least one Higgsfield image and the 1440 and 390 shots.
 - The `pre-standard` set (pages live before this rule) never grows. Its ceiling only moves down, as pages are redesigned under this section.
-- No picture is used by more than one file or by a dynamic-route template (`scripts/lib/image-reuse.js`). The reuse live on 2026-11-29 is listed as `imageReuseDebt`. It only shrinks.
+- No picture is used by more than one file or by a dynamic-route template (`scripts/lib/image-reuse.js`). The reuse live on 2026-11-29 (11 pictures) is listed as `imageReuseDebt`, and the six scenes still rendered from retired matte-era sources are listed as `retiredSourceDebt`. Both lists only shrink.
 
 ## 1. Principles
 
