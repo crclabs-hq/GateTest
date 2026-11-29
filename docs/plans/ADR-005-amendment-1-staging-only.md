@@ -1,0 +1,126 @@
+# ADR-005 Amendment 1: never production, agency-grade procedure, full-pass reporting
+
+**Status:** PROPOSED, 2026-11-29. Design only: changes no code, arms no probe, runs no scan, contacts no host.
+**Amends:** `docs/plans/ADR-005-pentest-edition.md`. Where the two differ, this amendment wins. Everything in ADR-005 not changed here stands, including stage 0 as the first build step and every "never automated" item.
+
+**Owner's directives (Craig, 2026-11-29, verbatim):**
+- "I want to make sure that we can actually build the testing tool or the pen testing tool from start to finish. As a normal human agency Would."
+- "there would have to be some very serious procedures involved before releasing this product to people, as there needs to be proof of ownership of platform. Never on a live site. It would have to be a stage copy."
+- "the whole point of a report is to report on everything that's failing, not just one thing. This could one report could take 3 months, and that's not acceptable."
+
+**Decisions:**
+1. **Never production (D-PT1).** The edition never sends a probe to a production system. Targets are either a GateTest-built sandbox (default) or a customer staging host that passes the staging checks in section 2. This replaces ADR-005's "a stage that touches a live host waits for a signed scope": no stage touches a production host, signed scope or not.
+2. **The engagement follows a human agency's procedure (D-PT2),** section 3, with each step enforced by the engine where it can be and recorded where it cannot.
+3. **One full pass, reported as it runs (D-PT3).** "Proof of exposure" (ADR-005 3.5) limits depth **per finding**, never breadth: the engine records the smallest proof for a weakness and moves on to the next check. A finding never pauses the engagement. Only the auto-stop triggers of ADR-005 3.3 and the customer's own pause or stop do.
+4. **Fix and retest per finding, not per engagement (D-PT4),** section 4. No "fix everything, then book a retest" cycle.
+
+---
+
+## 1. Why
+
+A human engagement commonly runs as: scoping, a test window, a report weeks later, the customer fixes, a retest is booked, another report. Measured end to end that can be months (Craig's "3 months" is the owner's experience, not a measured number here). The engine's advantages in ADR-005 3.10.1 (continuity, coverage, deterministic replay) only pay off if the report is live and retest is per finding. Testing a staging copy instead of production removes the largest operational risk (harming a customer's live users or data) and makes continuous testing on every change practical.
+
+## 2. Target modes
+
+### 2.1 Mode S: GateTest-built sandbox (default, offered first)
+
+- The engine builds the customer's application from a pinned commit of their repository into a per-engagement isolated microVM on the compute tier (ADR-001 stage 2 / GT-3.2), seeds it with **synthetic data only**, tests it and destroys it.
+- **No customer host is contacted at all.** Ownership is proven by repository access through the installed GateTest app / Gluecron read access plus the signed Rules of Engagement (section 3). DNS proof is not required because nothing is sent to a customer host; it is still collected if the customer adds Mode H later.
+- The customer supplies a sandbox environment file of **test-only values**. Production secrets are refused: the intake rejects values matching known live-key formats (the secret patterns the scanner already ships), and the RoE states production secrets must not be supplied.
+- **Egress from the sandbox:** none, except the per-engagement canary receiver (ADR-005 3.2). Third-party services the app calls (payments, email, external APIs) are replaced by stubs; checks that need the real service are NOT TESTED with the reason "external dependency stubbed".
+- If the app cannot be built or started, the engagement reports exactly what failed and offers Mode H. A partial build is never reported as a clean result.
+- Mode S is also what makes continuous testing cheap: a fresh sandbox per merge or per pull request (section 4.4).
+
+### 2.2 Mode H: customer staging host
+
+Allowed only when all of these hold, checked at engagement start and at the start of every run:
+
+| Check | Rule |
+|---|---|
+| Ownership of the parent domain | DNS TXT proof as in ADR-005 3.1, bound to the signed token |
+| Staging marker | `/.well-known/gatetest-staging.txt` over HTTPS on the exact staging origin, carrying a value derived from the engagement. Missing or wrong value: refused |
+| Production deny list | The customer declares their production hostnames in the scope. A target equal to a declared production host, the apex, or `www.` of the verified domain is refused |
+| Separation heuristics | A target resolving to the same address set or presenting the same TLS certificate as a declared production host is flagged, and the engagement holds until a human operator reviews it. Heuristics only ever add a hold, never clear one |
+| Data attestation | The signatory attests in the RoE that the staging environment holds no real personal or customer data. The engine cannot verify this, and the report says so |
+| Hosting provider | Where the staging host runs on a third-party platform, the provider's testing policy is recorded in the engagement. Whether notification is needed is per provider, NOT CHECKED here |
+
+Control pairs to add (Doctrine 3), landing with stage 1b: a target equal to a declared production host is refused while a distinct staging host with a valid marker is accepted; a staging host whose marker is missing or holds another engagement's value is refused; the apex and `www.` are refused even when not declared.
+
+### 2.3 Dogfood (replaces ADR-005 3.8 targets)
+
+The first engagements are on **staging copies** of GateTest, Gluecron and Tallrig (Mode S from their own repos first, then Mode H if staging hosts exist), never on gatetest.io, gluecron.com or tallrig.com. The signed scope in Craig's name stands.
+
+## 3. The engagement procedure (agency-grade)
+
+Each step lists what the engine enforces and what is recorded. An engagement cannot advance past a step whose required record is missing.
+
+| # | Step | What a human agency does | Engine enforces | Recorded |
+|---|---|---|---|---|
+| 1 | Intake and scoping | Scoping call, questionnaire | Scope form: mode, repo and commit or staging hosts, declared production hosts (deny), paths, window, rate limits, check classes, exclusions, test accounts, emergency contacts (two, one 24/7) | Scope JSON and `scope_digest` |
+| 2 | Authority check | Confirms the signer can authorise testing | Signatory email must be on the verified domain (Mode H) or a repo admin (Mode S). A third-party (consultant) signer needs a second signature from the asset owner | Signatory identity, role, method |
+| 3 | Rules of Engagement and contract | Signed authorisation letter, contract, insurance certificates | E-signature of the RoE version; the engagement stays `draft` without it | Signed RoE version, time, IP, digest |
+| 4 | Ownership verification | Confirms asset ownership | Mode S: repo access. Mode H: DNS TXT plus staging marker plus production deny checks (2.2). Re-checked every run and on an interval | Proof results per run |
+| 5 | Pre-flight | Kick-off call, comms check | Dry run sending no payloads: reachability, marker, a latency baseline for the distress detector, emergency contact acknowledges a test notice | Pre-flight report |
+| 6 | Window notice | Emails the client before testing | Notices 24 h before, at start, and at finish (ADR-005 stage 6) | Notification log |
+| 7 | Execution | Testers work through the methodology | Full pass across every in-scope check (ADR-005 3.5), through the one chokepoint and egress proxy, with auto-stop triggers | Hash-chained audit log |
+| 8 | Critical-finding escalation | Phones the client about a critical finding | A critical or high finding alerts the emergency contacts immediately, out of band. **Testing continues** unless the customer presses pause | Alert time and acknowledgement |
+| 9 | Live triage | Testers validate findings | Each finding is replayed once to confirm before it shows as confirmed. Unconfirmed findings are labelled so | Replay record |
+| 10 | Report | Report delivered weeks later | Live dashboard throughout; signed `pentest-evidence` report version 1 when the pass ends (ADR-005 3.7) | Report version and signature |
+| 11 | Fix and retest | Retest booked weeks later | Per-finding retest by replay at any time (section 4) | Retest results, report versions |
+| 12 | Close-out | Destroys test data, confirms completion | Token revoked, sandbox destroyed, canary retired, retention policy applied, close-out notice | Close-out record |
+| 13 | Quality review (optional tier) | Senior tester reviews the report | Optional human review of findings and wording before version 1 is issued. Accredited sign-off (CREST or similar) is a Craig decision, section 6 | Reviewer identity and changes |
+
+## 4. Speed: full pass, live findings, per-finding retest
+
+### 4.1 Full pass
+
+Every in-scope check runs in one pass. The engagement's end state is a complete three-state picture (TESTED / FOUND / NOT TESTED, ADR-005 3.7), never "stopped at the first finding". Time per pass is measured per engagement and published in the report. A duration target is set only after the lab benchmark (ADR-005 stage 1a) gives real numbers; none is claimed here.
+
+### 4.2 Live findings
+
+Findings appear on the customer dashboard as they are confirmed, each with severity, reproduction, evidence (redacted), fix guidance and, where the fix path supports it, a fix pull request (ADR-005 3.7, Boss Rules unchanged). The customer can start fixing during the pass.
+
+### 4.3 Per-finding retest
+
+- Each confirmed finding stores its exact request sequence and observable (ADR-005 3.10.1). The customer presses **Retest** on one finding; the engine replays it against the current target (in Mode S, a fresh sandbox at the new commit) and records fixed / still present / not retestable.
+- A retest runs under the same engagement token, scope and window. A retest after the window ends needs the window extended by the signatory.
+- Each retest result produces a new signed report version. The report keeps history: when found, when fixed, which commit fixed it. Versions are diffable.
+
+### 4.4 Continuous mode (Mode S)
+
+With continuous mode on, every merge to the customer's chosen branch (and optionally every pull request) rebuilds a sandbox and reruns the pass, or a chosen subset, inside the signed scope. New findings alert; fixed findings close themselves with evidence. A finding that reappears is flagged as a regression. This is the ADR-005 3.10.1 "continuity" advantage made concrete. Pricing for continuous versus one-off is Craig's (Boss Rule 3).
+
+### 4.5 Chains
+
+Chains of findings (ADR-005 3.10.2) are reported as hypotheses unless every link has a replayed observable. The engine never executes a chain beyond the individual proofs.
+
+## 5. Changes to the ADR-005 stage table
+
+| Stage | Change |
+|---|---|
+| 0 | Unchanged, still first |
+| 1a | Unchanged. The lab is itself a Mode S style isolated network |
+| 1b | Adds Mode H staging checks (2.2) and their control pairs; adds the procedure records of section 3, steps 1 to 6 and 12 |
+| **1c (new)** | **Sandbox builder (Mode S):** build from a pinned commit into an isolated microVM, synthetic data seeding, test-only environment intake with live-key rejection, stubs for external services, destroy on close. Needs ADR-001 stage 2 / GT-3.2. Whether Merjax's existing PR-sandbox provisioning can be reused is NOT CHECKED |
+| 2 | "Touches a live site" becomes "touches a sandbox or verified staging host only". The first armed run is a Mode S run on GateTest's own repo |
+| 3 | Authz matrix runs on sandbox or staging test accounts only |
+| 4 | Unchanged (repo only) |
+| 5 | Adds the live dashboard, critical-finding alerts, per-finding retest, versioned signed reports with history |
+| 6 | Adds continuous mode as a product option, and the optional human quality-review tier |
+
+## 6. Steps that need Craig
+
+1. Approve D-PT1 to D-PT4 (merging this amendment).
+2. Lawyer: the RoE must include the staging-only clause, the synthetic-data attestation, the no-production-secrets clause, and the consultant-signer rule (section 3, step 2). Adds to ADR-005 section 7 item 2.
+3. Whether to offer the human quality-review tier, and whether to pursue an accredited sign-off (CREST or similar; requirements and cost to be researched, NOT CHECKED here).
+4. Pricing shape: one-off engagement versus continuous mode, retest included or metered (Boss Rule 3).
+5. Schedule the edition (GT-F.76 is still parked; unchanged from ADR-005).
+
+## 7. NOT CHECKED in this amendment
+
+- Build success rate of Mode S on real customer repositories, and how many apps can run with stubbed external services.
+- Whether Merjax PR-sandbox tooling fits Mode S.
+- Pass duration for any application: no number exists until stage 1a.
+- Hosting-provider testing policies for Mode H.
+- Accreditation schemes' requirements for automated tooling.
+- Any legal conclusion; nothing here is legal advice.
