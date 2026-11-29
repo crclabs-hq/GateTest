@@ -205,7 +205,7 @@ describe('no grace (ended 2026-11-29, Craig): only a proven rule blocks', () => 
     const { check, blocking, finding } = scan({ rule: 'lint:proven', rules: [proven] });
     assert.equal(blocking, 1);
     assert.equal(check.severity, 'error');
-    assert.ok(!finding.standingEffect);
+    assert.equal(finding.standingEffect, null);
   });
 
   it('control: a rule with enough judged findings below the bar is decided as before', () => {
