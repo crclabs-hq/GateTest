@@ -23,6 +23,7 @@ const RULES = Object.freeze({
   'appliance-file-hash-mismatch': { cwe: 'CWE-354', text: 'Manifest-listed file is missing, symlinked, escapes bundle root, or fails SHA-256 verification.' },
   'appliance-smuggled-unlisted-file': { cwe: 'CWE-494', text: 'Unlisted or non-regular file exists inside the air-gap bundle outside manifest inventory.' },
   'appliance-dsse-signature-invalid': { cwe: 'CWE-347', text: 'Ed25519 DSSE envelope signature or manifest SHA-256 binding verification failed.' },
+  'appliance-signature-unverified': { cwe: 'CWE-347', text: 'Bundle signature was not verified (no public key, or no signature present); integrity is hash-only.' },
   'appliance-zero-egress-violation': { cwe: 'CWE-913', text: 'Bundle manifest or bundled pack fails to declare zeroEgress: true.' },
 });
 
@@ -252,6 +253,12 @@ function verifyApplianceBundle(bundleDir, options = {}) {
   walk(bundleRoot);
 
   base.signature = verifyBundleDsse(bundleRoot, dsseName, manifestName, manifest, base.manifestSha256, base.sha256sumsDigest, options, base.findings, base.notChecked);
+  // Rule: an unverified signature is never PASSED (signed bundle with no key, or signature stripped with no key).
+  if (!base.signature.verified && base.signature.status !== 'BLOCKED') {
+    const why = base.signature.present ? 'DSSE envelope present but no public key given to verify it' : `no ${dsseName} signature present`;
+    if (options.allowUnsigned) addFinding(base.findings, 'appliance-signature-unverified', 'ADVISORY', dsseName, `Signature not verified (${why}); accepted by --allow-unsigned`);
+    else if (!base.notChecked.some((n) => n.path === dsseName)) base.notChecked.push({ path: dsseName, reason: `signature not verified: ${why}` });
+  }
   if ((Object.prototype.hasOwnProperty.call(manifest, 'zeroEgress') || manifestName === 'appliance-manifest.json') && manifest.zeroEgress !== true) addFinding(base.findings, 'appliance-zero-egress-violation', 'BLOCKED', manifestName, `${manifestName} must declare zeroEgress: true`);
   for (const { rel, buf } of packBuffers) {
     let packMeta;

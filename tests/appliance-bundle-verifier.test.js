@@ -135,4 +135,20 @@ describe('appliance-bundle-verifier (Wave 72A)', () => {
     const badCli = spawnSync(process.execPath, [CLI, '--verify-envelope', outFile, '--verify-pub', encPub, '--json'], { encoding: 'utf8' });
     assert.equal(badCli.status, 1); assert.equal(JSON.parse(badCli.stdout).verified, false);
   });
+
+  it('unverified signature is never PASSED: signed bundle with no key and stripped signature are NOT CHECKED; --allow-unsigned is ADVISORY; keyed control PASSES', (t) => {
+    const keys = genKeys(); const dir = buildSyntheticBundle(t, { privateKeyPem: keys.privateKey });
+    assert.equal(verifyApplianceBundle(dir, { publicKeyPem: keys.publicKey }).verdict, 'PASSED');
+    const noKey = verifyApplianceBundle(dir);
+    assert.equal(noKey.verdict, 'NOT CHECKED'); assert.equal(noKey.exitCode, 2);
+    const adv = verifyApplianceBundle(dir, { allowUnsigned: true });
+    assert.equal(adv.verdict, 'ADVISORY'); assert.equal(adv.exitCode, 0);
+    fs.rmSync(path.join(dir, 'release-manifest.dsse.json'));
+    const stripped = verifyApplianceBundle(dir);
+    assert.equal(stripped.verdict, 'NOT CHECKED'); assert.equal(stripped.exitCode, 2);
+    assert.equal(verifyApplianceBundle(dir, { allowUnsigned: true }).verdict, 'ADVISORY');
+    assert.equal(verifyApplianceBundle(dir, { publicKeyPem: keys.publicKey }).verdict, 'BLOCKED');
+    assert.equal(spawnSync(process.execPath, [CLI, '--bundle', dir, '--json'], { encoding: 'utf8' }).status, 2);
+    assert.equal(spawnSync(process.execPath, [CLI, '--bundle', dir, '--allow-unsigned', '--json'], { encoding: 'utf8' }).status, 0);
+  });
 });
