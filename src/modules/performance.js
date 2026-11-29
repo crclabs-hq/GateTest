@@ -10,10 +10,12 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { maskSource } = require('../core/source-strip');
-const { createLifetimeOracle, createReceiverResolver, kindOfExpr: kindOfExprPublic } = require('../core/listener-lifetime');
-const { matchForward, matchBackward, insideLoop, rawArg } = require('../core/js-functions');
+const { createLifetimeOracle, createReceiverResolver } = require('../core/listener-lifetime');
+const { createLeakEvidence } = require('../core/listener-leak-evidence');
+const { createCallerArgIndex, createCallerRepeatIndex } = require('../core/caller-evidence-index');
+const { matchForward, matchBackward, insideLoop } = require('../core/js-functions');
 const { writesRootAtEvaluation } = require('../core/pre-paint-guard');
-const { createCallerIndex, readProjectTexts } = require('../core/caller-index');
+const { createCallerIndex } = require('../core/caller-index');
 const { isPartialTree } = require('../core/tree-coverage');
 const zlib = require('zlib');
 const { nextFirstLoad, notCheckedReason } = require('../core/next-build');
@@ -430,6 +432,7 @@ class PerformanceModule extends BaseModule {
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|website\/app\/lib\/scan-modules|website\/app\/lib\/multi-file-refactor(?:\.[a-z]+)?|website\/app\/for|tests|integrations\/infra)(?:\/|$)/;
     const isExternallyReferenced = this._externalReferenceIndex(projectRoot);
     const callerPassesGlobal = this._callerArgIndex(projectRoot);
+    const callerRepeats = this._callerRepeatIndex(projectRoot);
     for (const file of this._within(jsFiles)) {
       const relPath = repoRelative(projectRoot, file);
       const normalised = relPath.replace(/\\/g, '/');
@@ -453,6 +456,7 @@ class PerformanceModule extends BaseModule {
         raw,
         isExternallyReferenced: (name) => isExternallyReferenced(name, file),
         callerPassesGlobal: (fn, n) => callerPassesGlobal(fn, n, file),
+        callerRepeats: (fn) => callerRepeats(fn, file),
       });
       const removeCount = (content.match(/removeEventListener\s*\(/g) || []).length;
 
@@ -712,6 +716,7 @@ class PerformanceModule extends BaseModule {
       return new RegExp(`(?:\\b(?:const|let|var)\\s+|(?<![\\w$.]))${n}\\s*(?::[^=;]+)?=\\s*document\\s*\\.\\s*createElement(?:NS)?\\s*\\(`).test(scope);
     };
 
+    const leak = createLeakEvidence(content, raw, lifetime, ctx.callerRepeats);
     const receivers = createReceiverResolver(content, raw, lifetime, { callerPassesGlobal: ctx.callerPassesGlobal });
     // A Worker built at module level exists once for the page; one built inside
     // a function that can re-run is a new worker (and new listeners) per call.
@@ -746,6 +751,9 @@ class PerformanceModule extends BaseModule {
       if (!isUndisposedResource(m[1]) && lifetime.runsBoundedly(m.index)) continue;
       if (isFreshNode(m[1], m.index)) continue;
       if (isPerOperation(m[1], m.index)) continue;
+      // The default above is "may run again"; a rule that blocks needs the file to SHOW it (lifecycle or
+      // effect callback, repeating-event handler, a function called repeatedly). Page-init is not a leak.
+      if (!isUndisposedResource(m[1]) && !leak.hasEvidence(m.index, m[1])) continue;
       // A TypeScript method signature (`addEventListener(type: "open",
       // listener: () => void): void;` in an interface) declares, not calls.
       if (!m[1] && /^\s*$/.test(head)) {
@@ -758,37 +766,14 @@ class PerformanceModule extends BaseModule {
     return count > 0 ? count + elementCount : 0;
   }
 
-  /**
-   * Does any non-test file call this function with a page-lifetime target
-   * (`init(document.body)`, `init(window)`) as the argument that becomes its
-   * parameter? Then a listener on that parameter is a listener on the page.
-   * Reads the same project texts as the caller index; blind or unreadable
-   * means it cannot be ruled out, so the answer is yes.
-   */
+  /** See src/core/caller-evidence-index.js. */
   _callerArgIndex(projectRoot) {
-    let texts = null;
-    const answers = new Map();
-    return (fn, argIndex, fromFile) => {
-      const names = [fn.name, fn.declName, fn.methodName].filter(Boolean);
-      if (!names.length) return false;
-      const key = `${names[0]}\0${argIndex}\0${fromFile}`;
-      if (answers.has(key)) return answers.get(key);
-      if (!texts) texts = readProjectTexts(projectRoot, (rel) => this._isTestPath(rel), { incomplete: isPartialTree(this._cfg) });
-      let hit = texts.blind;
-      for (const src of texts.sources) {
-        if (hit) break;
-        const text = JS_SOURCE_EXTS.includes(path.extname(src.file)) ? maskSource(src.text, src.rel) : src.text;
-        for (const name of names) {
-          const re = new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}\\s*\\(`, 'g');
-          for (let m = re.exec(text); m && !hit; m = re.exec(text)) {
-            const arg = rawArg(text, src.text.length === text.length ? src.text : text, m.index + m[0].length - 1, argIndex);
-            if (arg && kindOfExprPublic(arg) === 'global') hit = true;
-          }
-        }
-      }
-      answers.set(key, hit);
-      return hit;
-    };
+    return createCallerArgIndex({ projectRoot, isTestPath: (rel) => this._isTestPath(rel), incomplete: isPartialTree(this._cfg) });
+  }
+
+  /** See src/core/caller-evidence-index.js. */
+  _callerRepeatIndex(projectRoot) {
+    return createCallerRepeatIndex({ projectRoot, isTestPath: (rel) => this._isTestPath(rel), incomplete: isPartialTree(this._cfg) });
   }
 
   /** See src/core/caller-index.js. */
