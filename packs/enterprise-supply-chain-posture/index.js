@@ -1,6 +1,7 @@
 'use strict';
 const path = require('node:path');
 const { definePack } = require('../_sdk/pack-contract');
+const { buildRollup, excludeSoc2 } = require('../../src/core/report-renderer');
 const PACK_ID = 'enterprise-supply-chain-posture';
 const PACK_VERSION = '1.0.0';
 const WEB_CONFIGS = new Set('next.config.js next.config.mjs next.config.cjs next.config.ts vercel.json nginx.conf caddyfile .htaccess apache.conf httpd.conf web-headers.json'.split(' '));
@@ -274,17 +275,19 @@ function aggregateAndRender(ctx, p) {
       staticAudit: p.domains.ideExtension !== 'NOT CHECKED' ? ev(p.domains.ideExtension) : ev(p.domains.supplyChain),
     }, { generatedAt: p.timestamp || undefined }) : null;
   const gaps = []; const frameworks = [];
-  for (const fw of (dossier && dossier.frameworks) || []) {
+  for (const fw of excludeSoc2(dossier && dossier.frameworks)) {
     const blockedControls = fw.controls.filter((c) => c.status === 'BLOCKED').map((c) => c.controlId);
     const advisoryControls = fw.controls.filter((c) => c.status === 'ADVISORY').map((c) => c.controlId);
     frameworks.push({ id: fw.id, name: fw.name, status: fw.status, blockedControls, advisoryControls, summary: fw.summary });
-    if (blockedControls.length + advisoryControls.length > 0) {
-      gaps.push(makeFinding('esp-compliance-posture-gap', 'compliance-correlator', 'compliance-posture.json', 1, false,
-        'compliance-control-mapping', `${fw.id} (${fw.name}) impacted controls: ${[...blockedControls, ...advisoryControls].join(', ')}`,
-        `Remediate underlying findings mapped to ${fw.id}.`, { frameworkId: fw.id, blockedControls, advisoryControls }));
-    }
+    const impacted = [...blockedControls, ...advisoryControls];
+    const rollup = impacted.length > 0 ? buildRollup({
+      ruleId: 'esp-compliance-posture-gap', prover: 'compliance-correlator', basis: 'compliance-control-mapping',
+      message: `${fw.id} (${fw.name}) impacted controls: ${impacted.join(', ')}`,
+      suggestion: `Remediate underlying findings mapped to ${fw.id}.`, extra: { frameworkId: fw.id, blockedControls, advisoryControls },
+    }, p.baseFindings) : null;
+    if (rollup) gaps.push(rollup);
   }
-  const findings = [...p.baseFindings, ...gaps].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.ruleId.localeCompare(b.ruleId));
+  const findings = [...p.baseFindings].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.ruleId.localeCompare(b.ruleId));
   const blockingCount = findings.filter((f) => f.decision.effect === 'block').length;
   const advisoryCount = findings.length - blockingCount;
   const verdict = blockingCount > 0 ? 'BLOCKED' : (p.evaluatedDomains === 0 || p.notChecked.length > 0 ? 'NOT CHECKED' : (advisoryCount > 0 ? 'ADVISORY' : 'PASSED'));
@@ -305,7 +308,7 @@ function aggregateAndRender(ctx, p) {
   const canonical = {
     packId: PACK_ID, packVersion: PACK_VERSION, verdict,
     summary: { dir: p.targetDir, filesScanned: p.filesScanned, artifactsEvaluated: p.artifactsEvaluated, totalFindings: findings.length, blockingCount, advisoryCount, notCheckedCount: p.notChecked.length },
-    findings, notChecked: p.notChecked, domains: p.domains, executiveScorecard, complianceFrameworks: frameworks,
+    findings, rollups: gaps, notChecked: p.notChecked, domains: p.domains, executiveScorecard, complianceFrameworks: frameworks,
   };
   const reports = typeof ctx.renderReport === 'function' ? ctx.renderReport(canonical, ['md', 'html', 'json', 'sarif'], { audience: p.audience || 'dual' }) : {};
   return { ...canonical, filesScanned: p.filesScanned, correlated, complianceDossier: dossier, reports };

@@ -8,6 +8,7 @@
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { definePack } = require('../_sdk/pack-contract');
+const { buildRollup } = require('../../src/core/report-renderer');
 
 const PACK_ID = 'mergers-dataroom';
 const PACK_VERSION = '1.0.0';
@@ -230,11 +231,12 @@ function buildBoardBrief(ctx, repoName, generatedAt, verdict, counts, licGraph, 
   const portfolio = (boardMod && opts.portfolioDir && typeof boardMod.buildBoardAuditBrief === 'function')
     ? boardMod.buildBoardAuditBrief(opts.portfolioDir, { org: repoName, generatedAt, title: opts.title }) : null;
   if (portfolio && portfolio.gaps && portfolio.gaps.length > 0) {
-    findings.push(makeFinding({
-      ruleId: 'dd-board-risk-advisory', prover: 'board-audit-brief', file: 'board-brief.json', blocking: false,
-      basis: 'portfolio-gaps-detected', message: `Board portfolio brief reported ${portfolio.gaps.length} gap(s) (grade ${portfolio.grade}).`,
+    // The brief is built from a portfolio directory, not from a file in this repository: it is a roll-up with no location.
+    findings.push(buildRollup({
+      ruleId: 'dd-board-risk-advisory', prover: 'board-audit-brief', basis: 'portfolio-gaps-detected',
+      message: `Board portfolio brief reported ${portfolio.gaps.length} gap(s) (grade ${portfolio.grade}).`,
       suggestion: 'Close reported portfolio attestation and compliance gaps before board sign-off.',
-    }));
+    }, portfolio.gaps.map(() => ({ decision: { effect: 'warn' } }))));
   }
   const gradeInput = {
     totalRepos: verdict === 'NOT CHECKED' && counts.recognizable === 0 ? 0 : 1,
@@ -305,10 +307,10 @@ module.exports = definePack({
     const pVerdict = pBlock > 0 ? 'BLOCKED' : (notChecked.length > 0 ? 'NOT CHECKED' : (prelim.length - pBlock > 0 ? 'ADVISORY' : 'PASSED'));
     const board = buildBoardBrief(ctx, repoName, generatedAt, pVerdict, { blocking: pBlock, advisory: prelim.length - pBlock, recognizable: buckets.recognizable }, lic.graph, opts);
 
-    const findings = [...prelim, ...board.findings].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.ruleId.localeCompare(b.ruleId));
+    const findings = [...prelim].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.ruleId.localeCompare(b.ruleId));
     const blockingCount = findings.filter((f) => f.decision.effect === 'block').length;
     const advisoryCount = findings.length - blockingCount;
-    const verdict = blockingCount > 0 ? 'BLOCKED' : (notChecked.length > 0 ? 'NOT CHECKED' : (advisoryCount > 0 ? 'ADVISORY' : 'PASSED'));
+    const verdict = blockingCount > 0 ? 'BLOCKED' : (notChecked.length > 0 ? 'NOT CHECKED' : ((advisoryCount > 0 || board.findings.length > 0) ? 'ADVISORY' : 'PASSED'));
     const canonical = {
       packId: PACK_ID, packVersion: PACK_VERSION, verdict,
       summary: {
@@ -317,7 +319,7 @@ module.exports = definePack({
         weakCopyleft: lic.graph ? lic.graph.summary.weakCopyleft : 0, totalFindings: findings.length,
         blockingCount, advisoryCount, notCheckedCount: notChecked.length, boardBrief: board.brief, dataroomManifest: dr.manifest,
       },
-      findings, notChecked,
+      findings, rollups: board.findings, notChecked,
     };
     const reports = typeof ctx.renderReport === 'function' ? ctx.renderReport(canonical, ['md', 'html', 'json', 'sarif'], { audience: opts.audience || 'dual' }) : {};
     const artifacts = {

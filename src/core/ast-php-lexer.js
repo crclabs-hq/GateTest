@@ -258,7 +258,8 @@ function tokenizePhp(source) {
     const next = i + 1 < len ? src[i + 1] : '';
 
     if (ch === '?' && next === '>') {
-      tokens.push({ type: 'close_tag', value: '?>', line });
+      // `end` is the source offset just past the tag, so a caller can read the markup that follows it.
+      tokens.push({ type: 'close_tag', value: '?>', line, end: i + 2 });
       advance(2);
       mode = 'html';
       continue;
