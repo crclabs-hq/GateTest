@@ -178,7 +178,7 @@ function evaluateConformity(ctx, params, notChecked) {
 }
 
 function evaluateIncidentReadiness(ctx, targetDir, repoName, incidentInput, timestamp, notChecked, hasAiScope) {
-  // Without an incident file the check compares a placeholder to the statute, which fails identically on every repo;
+  // Without an incident file the check compares an empty stand-in record to the statute, which fails identically on every repo;
   // it applies only where AI assets or agent manifests exist, so a repo with neither is simply out of scope.
   if (!incidentInput && !hasAiScope) return { status: 'NOT CHECKED', findings: [], result: null };
   const mod = loadCore(ctx, 'cra-incident-dossier');
