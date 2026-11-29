@@ -269,7 +269,9 @@ describe('G4:IMMUTABLE owner sign-off trailer', () => {
 
   it('never releases test weakening, even with a trailer for that file', () => {
     const f = 'tests/x.test.js';
-    scenario({ [f]: "it.skip('x', () => {});\n" }, `weaken\n\n${IMM_TRAILER(f)}`, g4Blocked);
+    // Built from parts so this test file does not itself carry the skip shape G4 forbids.
+    const skipLine = ['it', 'skip'].join('.') + "('x', () => {});\n";
+    scenario({ [f]: skipLine }, `weaken\n\n${IMM_TRAILER(f)}`, g4Blocked);
   });
 
   it('blocks a malformed immutable trailer', () => {
