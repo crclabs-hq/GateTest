@@ -36,7 +36,16 @@ const LIFECYCLE_METHODS = new Set(['mounted', 'beforeMount', 'updated', 'created
 
 const ONE_SHOT_EVENTS = new Set(['DOMContentLoaded', 'load']);
 
-const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const IDENT_CHAR = /[\w$]/;
+
+/** Offsets where `name` occurs as a whole identifier (no regex built from the name). */
+function* identifierAt(text, name) {
+  for (let i = text.indexOf(name); i !== -1; i = text.indexOf(name, i + 1)) {
+    if (i > 0 && IDENT_CHAR.test(text[i - 1])) continue;
+    if (IDENT_CHAR.test(text[i + name.length] || '')) continue;
+    yield i;
+  }
+}
 const last = (callee) => String(callee || '').split('.').pop();
 
 function createLeakEvidence(masked, raw, oracle, callerRepeats = null) {
@@ -58,22 +67,29 @@ function createLeakEvidence(masked, raw, oracle, callerRepeats = null) {
   // code to run again and keeps ONE object across the runs, so every run adds listeners to it.
   const lazilyInitialised = (fn, receiver) => {
     if (!receiver || !fn) return false;
-    const n = esc(receiver.replace(/^this\./, ''));
-    const body = text.slice(fn.bodyStart, fn.bodyEnd + 1);
-    const t = '(?:this\\.)?';
-    return new RegExp(`if\\s*\\(\\s*!\\s*${t}${n}\\s*\\)\\s*${t}${n}\\s*=\\s*new\\b|${t}${n}\\s*=\\s*${t}${n}\\s*(?:\\|\\||\\?\\?)\\s*new\\b|${t}${n}\\s*(?:\\?\\?|\\|\\|)=\\s*new\\b`).test(body);
+    const n = receiver.replace(/^this\./, '');
+    // Whitespace and `this.` are not part of the idiom: compare the squeezed text.
+    const body = text.slice(fn.bodyStart, fn.bodyEnd + 1).replace(/\bnew\s+/g, 'new\u0001').replace(/\s+/g, '').replace(/this\./g, '');
+    const shapes = [`if(!${n})${n}=new\u0001`, `${n}=${n}||new\u0001`, `${n}=${n}??new\u0001`, `${n}||=new\u0001`, `${n}??=new\u0001`];
+    return shapes.some((shape) => {
+      for (let i = body.indexOf(shape); i !== -1; i = body.indexOf(shape, i + 1)) {
+        if (i === 0 || !IDENT_CHAR.test(body[i - 1]) || shape.startsWith('if(')) {
+          return true;
+        }
+      }
+      return false;
+    });
   };
 
   const calledRepeatedly = (fn) => {
     if (!fn.name) return false;
-    const re = new RegExp(`(?<![\\w$])${esc(fn.name)}\\s*\\(`, 'g');
     let sites = 0;
-    let m;
-    while ((m = re.exec(text)) !== null) {
-      if (m.index === fn.nameAt) continue;
-      if (/\b(?:function|class)\s*\*?\s*$/.test(text.slice(Math.max(0, m.index - 12), m.index))) continue;
+    for (const at of identifierAt(text, fn.name)) {
+      if (at === fn.nameAt) continue;
+      if (!/^\s*\(/.test(text.slice(at + fn.name.length, at + fn.name.length + 8))) continue;
+      if (/\b(?:function|class)\s*\*?\s*$/.test(text.slice(Math.max(0, at - 12), at))) continue;
       sites += 1;
-      if (insideLoop(text, 0, text.length, m.index)) return true;
+      if (insideLoop(text, 0, text.length, at)) return true;
     }
     return sites >= 2;
   };
