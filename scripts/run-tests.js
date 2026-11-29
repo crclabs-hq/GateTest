@@ -233,6 +233,8 @@ function spawnTestFile(file, opts, tmpDir, telemetryDir, compileCacheDir) {
   // beside per-file tmpDir under tmpRoot so per-file leak checks stay strict
   // and the runner removes it cleanly on exit.
   if (compileCacheDir && !env.NODE_COMPILE_CACHE) env.NODE_COMPILE_CACHE = compileCacheDir;
+  // ADR-034: fixtures pin "this finding BLOCKS", which is `strict` mode; the default (report-first) is pinned by tests/report-first-standing.test.js, which clears this.
+  if (!env.GATETEST_STANDING_MODE) env.GATETEST_STANDING_MODE = 'strict';
   return spawn(process.execPath, ['--test', `--test-timeout=${opts.timeout}`, '--test-reporter=tap', file], {
     stdio: ['ignore', 'pipe', 'pipe'], env, detached: !WIN,
   });

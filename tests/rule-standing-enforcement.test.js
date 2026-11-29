@@ -226,14 +226,15 @@ describe('grace: under-evidenced rules keep blocking, labelled, until the end da
   });
 });
 
-describe('enforcement switch', () => {
-  it('hosted defaults on, the CLI off, the env and an explicit false win', () => {
-    assert.equal(standing.enforcementOn({ hosted: true, env: {} }), true);
-    assert.equal(standing.enforcementOn({ hosted: false, env: {} }), false);
-    assert.equal(standing.enforcementOn({ explicit: true, env: {} }), true);
-    assert.equal(standing.enforcementOn({ hosted: true, explicit: false, env: {} }), false);
-    assert.equal(standing.enforcementOn({ hosted: true, env: { GATETEST_ENFORCE_STANDING: '0' } }), false);
-    assert.equal(standing.enforcementOn({ env: { GATETEST_ENFORCE_STANDING: '1' } }), true);
+describe('enforcement switch (ADR-034: resolveStandingMode replaced enforcementOn)', () => {
+  it('the old env and boolean switches still map: 1 and true are grace, 0 and false are strict; the default is report-first', () => {
+    assert.equal(standing.resolveStandingMode({ env: {} }).mode, 'report-first');
+    assert.equal(standing.resolveStandingMode({ enforceBoolean: true, env: {} }).mode, 'grace');
+    assert.equal(standing.resolveStandingMode({ enforceBoolean: false, env: {} }).mode, 'strict');
+    assert.equal(standing.resolveStandingMode({ env: { GATETEST_ENFORCE_STANDING: '0' } }).mode, 'strict');
+    assert.equal(standing.resolveStandingMode({ env: { GATETEST_ENFORCE_STANDING: '1' } }).mode, 'grace');
+    assert.equal(standing.resolveStandingMode({ enforceBoolean: false, env: { GATETEST_ENFORCE_STANDING: '1' } }).mode, 'grace', 'the env wins over an explicit false');
+    assert.equal(standing.resolveStandingMode({ enforceBoolean: true, env: { GATETEST_ENFORCE_STANDING: '0' } }).mode, 'strict', 'and over an explicit true');
   });
 });
 

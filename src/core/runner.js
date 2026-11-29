@@ -7,7 +7,6 @@
 const { EventEmitter } = require('events');
 const fs = require('fs');
 const path = require('path');
-const { BoundedLru } = require('./bounded-lru');
 const { ParseIndex } = require('./parse-index');
 const { repoRelative, toPosix } = require('./repo-path');
 const { historyGate } = require('./git-history');
@@ -170,39 +169,7 @@ const DEFAULT_MODULE_TIMEOUT_MS = 120_000; // 2 minutes
 const HEAVY_MODULE_TIMEOUT_MS = 600_000;   // 10 minutes
 const HEAVY_MODULES = new Set(['mutation', 'e2e', 'visual', 'visualRegression', 'chaos']);
 
-/**
- * Source cache — lazily reads file contents the first time confidence
- * scoring asks for it, then reuses for subsequent lookups. Shared
- * across all TestResult instances in a single run via the runner.
- */
-const SOURCE_CACHE_MAX_ENTRIES = 20000;
-const SOURCE_CACHE_MAX_CHARS = 32 * 1024 * 1024; // characters of file text kept (one-byte strings: about this many bytes)
-
-class SourceCache {
-  constructor(projectRoot) {
-    this.projectRoot = projectRoot || process.cwd();
-    // Bounded: the hosted engine child has a 512 MB heap. A re-read after eviction returns the same text.
-    this.cache = new BoundedLru({ maxEntries: SOURCE_CACHE_MAX_ENTRIES, maxWeight: SOURCE_CACHE_MAX_CHARS, weigh: (v) => (typeof v === 'string' ? v.length : 1) });
-  }
-
-  read(filePath) {
-    if (!filePath) return null;
-    const abs = path.isAbsolute(filePath) ? filePath : path.join(this.projectRoot, filePath);
-    if (this.cache.has(abs)) return this.cache.get(abs);
-    let content = null;
-    try {
-      // Bound by stat — don't load huge minified bundles
-      const st = fs.statSync(abs);
-      if (st.isFile() && st.size <= 2 * 1024 * 1024) {
-        content = fs.readFileSync(abs, 'utf-8');
-      }
-    } catch {
-      content = null;
-    }
-    this.cache.set(abs, content);
-    return content;
-  }
-}
+const { SourceCache } = require('./source-cache');
 
 /** `{ module: impact }` for every module that narrowed its tests, or null. */
 function _testImpactOf(resultsJson) {
@@ -268,6 +235,9 @@ class TestResult {
     this._sovereignInvariants = options.sovereignInvariants;
     this._enforceStanding = options.enforceStanding === true || this._sovereign;
     this._standingNoGrace = this._sovereign || options.noGrace === true;
+    // ADR-034: the standing mode (report-first | grace | strict). A TestResult
+    // built directly keeps today's behaviour (strict) unless it is told otherwise.
+    this._standingMode = options.standingMode || (this._enforceStanding ? 'grace' : 'strict');
     this._standingNow = options.now;
   }
 
@@ -418,7 +388,7 @@ class TestResult {
         });
       } else if (stamp) {
         _ruleStanding.applyStanding(check, {
-          enforce: this._enforceStanding,
+          mode: this._standingMode,
           now: this._standingNow,
           noGrace: this._standingNoGrace,
         });
@@ -573,8 +543,19 @@ class TestResult {
     const t = this._blockThreshold;
     return this.checks.filter(c =>
       !c.passed && !c.suppressed && c.severity === Severity.ERROR
-        && c.verdictSource !== 'model' && !wouldBlockFinding(c, t),
+        && c.verdictSource !== 'model' && !wouldBlockFinding(c, t)
+        && !(c.standingEffect && c.standingEffect.effect === 'report'),
     );
+  }
+
+  /**
+   * Errors a rule that has not earned blocking reported without blocking
+   * (ADR-034 report-first). Their own bucket: they are neither low-confidence
+   * ("soft") nor blocking, and a report that hid them in either would lie.
+   */
+  get standingReportedChecks() {
+    return this.checks.filter(c => !c.passed && !c.suppressed && c.severity === Severity.ERROR
+      && c.standingEffect && c.standingEffect.effect === 'report');
   }
 
   /**
@@ -686,6 +667,7 @@ class TestResult {
       errors: this.errorChecks.length,
       blockingErrors: this.blockingErrorChecks.length,
       softErrors: this.softErrorChecks.length,
+      reportedErrors: this.standingReportedChecks.length,
       warnings: this.warningChecks.length,
       softWarnings: this.softWarningChecks.length,
       flywheelSoftened: this.flywheelSoftenedChecks.length,
@@ -715,19 +697,7 @@ class TestResult {
   }
 }
 
-/** `summary.trust.counts` entries for the config keys an untrusted scan did not apply (one per key). */
-function configPending(runner) {
-  return runner.config && Array.isArray(runner.config.trustPending) ? runner.config.trustPending : [];
-}
-
-function configCounts(withheld) {
-  const counts = {};
-  for (const w of withheld || []) counts[w.id] = (counts[w.id] || 0) + 1;
-  return counts;
-}
-
-/** What a summary says in place of a number when the run had no repository file set to count. */
-const NOT_COUNTED_NO_REPO_SCAN = 'not counted (no repository scan)';
+const { configPending, configCounts, NOT_COUNTED_NO_REPO_SCAN } = require('./runner-config-helpers');
 
 class GateTestRunner extends EventEmitter {
   constructor(config, options = {}) {
@@ -810,17 +780,21 @@ class GateTestRunner extends EventEmitter {
       || (config && typeof config.get === 'function' && config.get('gate.modelVerdictsBlock') === true)
       // off-by-default: 2026-11-19 policy (class b): a model-judged finding has no measured precision standing (Doctrine 16), so it never blocks alone unless asked
       || process.env.GATETEST_MODEL_VERDICTS_BLOCK === '1';
-    // ADR-021 Stage 1: rule standing gates blocking. Explicit option > config
-    // `gate.enforceStanding` > hosted default on; GATETEST_ENFORCE_STANDING
-    // 1/0 beats all (src/core/rule-standing.js `enforcementOn`, the one rule).
-    // Sovereign mode (--sovereign) enforces strict standing with zero grace.
+    // ADR-021 Stage 1 / ADR-034: rule standing gates blocking. The mode is
+    // `resolveStandingMode`'s answer (src/core/rule-standing.js, the one
+    // switch): env GATETEST_STANDING_MODE > GATETEST_ENFORCE_STANDING 1/0 >
+    // option / `.gatetest.json` "standing" > `gate.enforceStanding` > the
+    // default, `report-first`, on every surface. Sovereign mode (--sovereign)
+    // enforces strict standing with zero grace: `grace` mode with no grace left.
     this._sovereign = options.sovereign === true;
-    this._enforceStanding = this._sovereign ? true : (_ruleStanding ? _ruleStanding.enforcementOn({
-      explicit: options.enforceStanding === true ? true
+    this._standingResolved = this._sovereign ? { mode: 'grace', source: '--sovereign' } : (_ruleStanding ? _ruleStanding.resolveStandingMode({
+      explicit: options.standingMode || (config && typeof config.get === 'function' ? config.get('standing') : null),
+      enforceBoolean: options.enforceStanding === true ? true
         : (config && typeof config.get === 'function' && typeof config.get('gate.enforceStanding') === 'boolean'
-          ? config.get('gate.enforceStanding') : options.enforceStanding),
-      hosted: require('./hosted-mode').isHosted(this.options),
-    }) : false);
+          ? config.get('gate.enforceStanding') : (typeof options.enforceStanding === 'boolean' ? options.enforceStanding : null)),
+    }) : { mode: 'strict', source: 'rule-standing unavailable' });
+    this._standingMode = this._standingResolved.mode;
+    this._enforceStanding = this._standingMode !== 'strict';
     // Shared source cache and single-pass AST parse index across all modules
     const projectRoot = (config && config.projectRoot) || process.cwd();
     this._sourceCache = new SourceCache(projectRoot);
@@ -933,12 +907,30 @@ class GateTestRunner extends EventEmitter {
   _standingSummary() {
     const live = this.results.flatMap(r => r.checks).filter(c => c.standingEffect && !c.suppressed);
     const by = (pred) => live.filter(pred).length;
+    const resolved = this._standingResolved || { mode: this._standingMode || 'strict', source: 'unknown' };
+    const counts = _ruleStanding && _ruleStanding.loadLedger().status === 'ok' ? _ruleStanding.loadLedger().ledger.counts : null;
+    const proven = counts ? counts.proven : null;
+    // Every error-severity finding standing kept from blocking: reported at its own severity, lowered to a
+    // warning (a protected family's floor, a warning standing), or lowered to info. A green is never silent about any of them.
+    const reported = by(c => ['report', 'warn', 'not-checked'].includes(c.standingEffect.effect));
     return {
+      mode: resolved.mode,
+      modeSource: resolved.source,
+      ...(resolved.ignored ? { ignoredMode: resolved.ignored } : {}),
       enforced: this._enforceStanding === true,
       graceUntil: _ruleStanding ? _ruleStanding.graceEnd() : null,
       blockingUnderGrace: by(c => c.standingEffect.grace === true),
       notBlockingWarning: by(c => c.standingEffect.effect === 'warn'),
       notChecked: by(c => c.standingEffect.effect === 'not-checked'),
+      reportedNotBlocking: reported,
+      // Findings that block under report-first although their rule is not proven: a live-format credential always blocks.
+      alwaysEnforced: by(c => c.standingEffect.enforced === true),
+      ...(resolved.mode === 'report-first' && _ruleStanding ? {
+        provenRules: proven,
+        blockingLine: _ruleStanding.blockingLine(proven),
+        // Error-severity findings that did not block: a green is never silent about them.
+        ...(reported > 0 ? { passedLine: _ruleStanding.passedLine(reported) } : {}),
+      } : {}),
     };
   }
 
@@ -1310,6 +1302,7 @@ class GateTestRunner extends EventEmitter {
       modelVerdictsBlock: this._modelVerdictsBlock,
       enforceStanding: this._enforceStanding,
       sovereign: this._sovereign,
+      standingMode: this._standingMode,
       now: this.options.now,
       severityOverride: this.config && typeof this.config.getModuleConfig === 'function'
         ? (this.config.getModuleConfig(name) || {}).severity
@@ -1850,6 +1843,9 @@ class GateTestRunner extends EventEmitter {
     const totalSoftErrors = this.results.reduce(
       (sum, r) => sum + r.softErrorChecks.length, 0,
     );
+    const totalReportedErrors = this.results.reduce(
+      (sum, r) => sum + r.standingReportedChecks.length, 0,
+    );
     const totalModelJudged = this.results.reduce(
       (sum, r) => sum + r.modelJudgedChecks.length, 0,
     );
@@ -2338,6 +2334,8 @@ class GateTestRunner extends EventEmitter {
         blockingErrorsDeterministic: totalDeterministicBlocking,
         blockingErrorsModelJudged: totalModelJudgedBlocking,
         softErrors: totalSoftErrors,
+        // ADR-034: errors of rules that have not earned blocking (report-first).
+        reportedErrors: totalReportedErrors,
         // Model-judged findings that failed — never blocking by default
         // (verdictSource === 'model'); `modelJudgedWouldBlock` is the subset
         // that would block under `gate.modelVerdictsBlock`.

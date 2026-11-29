@@ -1,5 +1,7 @@
 'use strict';
 
+require('./helpers/standing-strict'); // ADR-034: this file pins blocking, which is strict mode's behaviour
+
 // =============================================================================
 // ONE RULE, ONE SEVERITY — the CLI, /playground, the preview and the PR comment
 // (onboarding audit 2026-10-08, docs/onboarding-audit/05-synthesis.md §7 PR 12)
@@ -103,9 +105,9 @@ before(async () => {
   // 1. The CLI: the free suite's modules, nothing else, on the same files.
   const engineSuite = require('../website/app/lib/module-suites').loadSuites().quick;
   const skip = engineSuite.filter((m) => !FREE_SUITE_MODULES.includes(m));
-  const summary = await // Standing is enforced on the hosted legs (ADR-021 Stage 1 default), so the CLI leg enforces it too: the
-  // test compares one severity map, not a local run with standing off against a hosted run with it on.
-  new GateTest(repoDir, { silent: true, enforceStanding: true }).init().runSuite('quick', { skipModules: skip });
+  const summary = await // Every leg resolves the standing mode the same way (ADR-034 `resolveStandingMode`: the default,
+  // or the harness env), so the CLI leg takes no override: the test compares one severity map, not two modes.
+  new GateTest(repoDir, { silent: true }).init().runSuite('quick', { skipModules: skip });
   process.exitCode = prevExit;
   surfaces.cli = buildJsonOutput(summary, { projectRoot: repoDir, suite: 'quick', exitCode: 0 }).issues;
 

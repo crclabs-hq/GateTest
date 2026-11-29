@@ -122,9 +122,8 @@ const FLAG_SPEC = [
   // `gate.modelVerdictsBlock` in `.gatetest.json` and env
   // `GATETEST_MODEL_VERDICTS_BLOCK=1` for the other two ways to set it.
   { flags: ['--model-verdicts-block'], key: 'modelVerdictsBlock', type: 'boolean' },
-  // ADR-021 Stage 1: let a rule's measured standing decide whether it blocks
-  // (hosted scans do by default; `gate.enforceStanding`, env
-  // GATETEST_ENFORCE_STANDING=1|0). The CLI default flips at Stage 2.
+  // ADR-021 Stage 1: the grace mode of rule standing. The default is
+  // `report-first` (ADR-034): `resolveStandingMode` in rule-standing.js is the one switch.
   { flags: ['--enforce-standing'], key: 'enforceStanding', type: 'boolean' },
   // Sovereign appliance posture: strict standing enforcement (zero unproven
   // blocking), air-gapped offline mode, and telemetry suppression in one flag.

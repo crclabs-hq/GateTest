@@ -131,10 +131,13 @@ const CONFIG_SOFTENING = Object.freeze([
     find: (cfg, defaults) => (isObj(cfg.ci) && cfg.ci.host !== undefined && !same(cfg.ci.host, isObj(defaults.ci) ? defaults.ci.host : undefined) ? [['ci', 'host']] : []),
   },
   {
-    id: 'configGate', roots: ['gate'], source: '`gate.blockOnFailure: false` and `gate.enforceStanding` (either value) in .gatetest.json', effect: 'stops a blocked gate failing the process, or turns rule-standing enforcement on or off (ADR-021; an off-switch would let an unproven rule block, a hosted scan must not be switched)',
-    find: (cfg) => (isObj(cfg.gate)
-      ? [...(cfg.gate.blockOnFailure === false ? [['gate', 'blockOnFailure']] : []), ...(typeof cfg.gate.enforceStanding === 'boolean' ? [['gate', 'enforceStanding']] : [])]
-      : []),
+    id: 'configGate', roots: ['gate', 'standing'], source: '`gate.blockOnFailure: false`, `gate.enforceStanding` (either value) and `standing` (any value) in .gatetest.json', effect: 'stops a blocked gate failing the process, or switches the rule-standing mode (ADR-021, ADR-034): a repository that sets "strict" today could set "report-first" in a pull request and soften its own gate, so an untrusted scan keeps the shipped default and names the key',
+    find: (cfg) => [
+      ...(isObj(cfg.gate)
+        ? [...(cfg.gate.blockOnFailure === false ? [['gate', 'blockOnFailure']] : []), ...(typeof cfg.gate.enforceStanding === 'boolean' ? [['gate', 'enforceStanding']] : [])]
+        : []),
+      ...(typeof cfg.standing === 'string' ? [['standing']] : []),
+    ],
   },
   {
     id: 'configPolicy', roots: ['dependencyPolicy'], source: '`dependencyPolicy.exempt` in .gatetest.json', effect: 'exempts a denied dependency',
@@ -148,20 +151,7 @@ const CONFIG_SOFTENING = Object.freeze([
  * reported, lower a severity, or change a verdict. One line each; tests/audit-gate-config-class.test.js fails when a key is
  * read in src/ or lib/ and is in neither this list nor CONFIG_SOFTENING.
  */
-const NOT_SOFTENING_CONFIG = Object.freeze({
-  ignore: 'read through the ignore matcher, which an untrusted scan does not load (COMMITTED_SOFTENING.ignore); dead-code.js reads a plain-object alias that GateTestConfig does not carry',
-  moduleTimeouts: 'a shorter timeout makes a module time out, which crashes it and closes the gate (fails closed)',
-  reporting: 'where reports are written and which formats; changes no finding, severity or verdict',
-  scanning: 'schema only: no engine code reads it',
-  flaky: 'tuning of the flaky-test ledger, which an untrusted scan does not read at all (mod.untrusted)',
-  retiredHosts: 'adds hosts the hardcoded-url module flags; can only add findings',
-  owner: 'grants the licensed-module entitlement (more checks run); tracked as its own audit finding, never lowers a result',
-  explorer: 'names a probe URL for the live modules; adds checks, lowers nothing',
-  liveCrawler: 'names a probe URL for the live modules; adds checks, lowers nothing',
-  targetUrl: 'names a probe URL for the live modules; adds checks, lowers nothing',
-  webUrl: 'names a probe URL for the live modules; adds checks, lowers nothing',
-  wpUrl: 'names a probe URL for the WordPress modules; adds checks, lowers nothing',
-});
+const { NOT_SOFTENING_CONFIG } = require('./trust-not-softening');
 
 const COMMITTED_SOFTENING = Object.freeze([
   ...FILE_SOFTENING,

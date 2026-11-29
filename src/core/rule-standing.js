@@ -11,10 +11,11 @@
  * grace period. `standingDecision` is the ONE function that turns a stamp
  * into an effect (block / warn / not checked); the runner applies it once in
  * `addCheck`, so every reporter and the hosted verdict read the finding's
- * severity and need no second rule. Enforcement is on for a hosted scan, or
- * with `gate.enforceStanding`, `--enforce-standing` or
- * GATETEST_ENFORCE_STANDING=1 (`=0` forces it off); the CLI default flips at
- * Stage 2.
+ * severity and need no second rule. ADR-034 section 4 (Craig 2026-11-25:
+ * "execute it"): the DEFAULT mode on every surface is `report-first`, which
+ * ends grace early: only a proven rule blocks. `resolveStandingMode` is the
+ * ONE switch (GATETEST_STANDING_MODE, `.gatetest.json` "standing"); `strict`
+ * keeps every error blocking, `grace` is the ADR-021 Stage 1 behaviour.
  *
  * Three standings (ADR-021's `provisional` / `not_checked` read as
  * `warning` / `unproven` here; the same conditions):
@@ -44,6 +45,11 @@ const GRACE_START = '2026-11-18';
 const GRACE_DAYS = 60;
 
 const STANDINGS = Object.freeze(['proven', 'warning', 'unproven']);
+
+// A finding the module marks `liveFormatCredential: true` blocks under report-first whatever its rule's standing (lead
+// decision 2026-11-26, revised same day, reversible by Craig; docs/ROADMAP.md KI 242): a provider-format credential
+// (secrets.js LIVE_FORMAT_TYPES, the one list) that could be live and sits outside a test tree. NOT a module name or a
+// message class: `security:plaintext-password-compare` or `hardcoded-url:localhost` are not leaked credentials.
 
 // Protected families, as module names (ADR-021 2.2). A test pins every name
 // against src/core/registry.js. The floor is `warning`.
@@ -242,124 +248,103 @@ function hasEnoughEvidence(stamp) {
 }
 
 /**
- * THE decision (ADR-021 Stage 1): what a finding's standing does to the gate.
- *   unchanged    not enforcing, or no stamp (ledger not checked): today's rule
- *   block        proven (bound >= 0.95), or unproven-for-lack-of-evidence under grace (`grace: true`, labelled)
- *   warn         0.80 <= bound < 0.95: a warning, never blocks
- *   not-checked  bound < 0.80, or no control pair: reported as not checked with the reason
+ * THE decision (ADR-021 Stage 1; ADR-034 section 4 adds the default mode). What a
+ * finding's standing does to the gate, by mode (`resolveStandingMode`):
+ *   strict       standing never changes blocking: every error blocks (`unchanged`)
+ *   grace        proven blocks; an unproven rule with too little evidence keeps
+ *                blocking until the grace end, labelled (the ADR-021 behaviour)
+ *   report-first the default: ONLY a proven rule blocks, plus every error whose module marked it a live-format credential (`liveFormatCredential`). `warning` standing
+ *                is a warning; an unproven rule with too little evidence is
+ *                `report` (keeps its own severity, never blocks); a rule
+ *                measured below the warning bar is `not-checked` (info)
+ * `legacy` is `strict` (accepted for GATETEST_STANDING_MODE only).
  * A protected family never reaches `not-checked`: computeStanding floors it at `warning`.
  * @param {object|null} stamp check.standing
- * @param {{enforce?:boolean, now?:Date|number}} [opts] `now` is injected so grace is testable
+ * @param {{mode?:string, enforce?:boolean, now?:Date|number}} [opts] `enforce: true` without a mode is `grace` (the pre-ADR-034 call); `now` is injected so grace is testable
  * @returns {{effect:string, grace?:boolean, until?:string, label:string|null}}
  */
 function standingDecision(stamp, opts = {}) {
-  if (!opts.enforce || !stamp) return { effect: 'unchanged', label: null };
+  const mode = opts.mode || (opts.enforce ? 'grace' : 'strict');
+  if (mode === 'strict' || mode === 'legacy' || !stamp) return { effect: 'unchanged', label: null };
+  if (mode === 'report-first' && opts.liveFormat === true) return { effect: 'block', enforced: true, label: ALWAYS_ENFORCED_LABEL };
   if (stamp.state === 'proven') return { effect: 'block', label: null };
-  if (!opts.noGrace && !hasEnoughEvidence(stamp) && graceActive(opts.now)) {
+  if (mode === 'grace' && !opts.noGrace && !hasEnoughEvidence(stamp) && graceActive(opts.now)) {
     const until = graceEnd();
     return { effect: 'block', grace: true, until, label: `unproven — blocking under grace until ${until}` };
   }
   const detail = String(stamp.reason || '').replace(/^not yet proven: /, '');
   if (stamp.state === 'warning') return { effect: 'warn', label: `not blocking: unproven rule (${detail})` };
+  if (mode === 'report-first' && !hasEnoughEvidence(stamp)) {
+    return { effect: 'report', label: `reported, not blocking: rule not yet proven (${detail})` };
+  }
   return { effect: 'not-checked', label: `not checked: unproven rule (${detail})` };
 }
 
 /**
  * Apply the decision to one failing error check, once. A warn lowers severity
  * to warning, not-checked to info (never `notChecked: true`, which closes the
- * gate on a module); `wouldBlock` is left as the confidence rule set it.
+ * gate on a module); `report` keeps the severity and only stamps `standingEffect`
+ * (confidence.js `wouldBlockFinding` reads it, the one place blocking is decided);
+ * `wouldBlock` is left as the confidence rule set it.
  * @returns {string} the effect applied
  */
 function applyStanding(check, opts = {}) {
   if (!check || check.passed === true || check.severity !== 'error') return 'unchanged';
-  const d = standingDecision(check.standing, opts);
+  const d = standingDecision(check.standing, { ...opts, liveFormat: check.liveFormatCredential === true });
   if (d.effect === 'warn') check.severity = 'warning';
   else if (d.effect === 'not-checked') check.severity = 'info';
-  if (d.label) check.standingEffect = { effect: d.effect, label: d.label, ...(d.grace ? { grace: true, until: d.until } : {}) };
+  if (d.label) check.standingEffect = { effect: d.effect, label: d.label, ...(d.grace ? { grace: true, until: d.until } : {}), ...(d.enforced ? { enforced: true } : {}) };
   return d.effect;
 }
 
-/**
- * Is standing enforced? `explicit` is the option / config value; the env
- * switch beats it both ways; hosted scans default on (Stage 1).
- */
-function enforcementOn({ explicit, hosted, env = process.env } = {}) {
-  if (env.GATETEST_ENFORCE_STANDING === '0') return false;
-  // off-by-default: 2026-11-19 force-on for local runs (class b): hosted scans already default on (Stage 1); a local run opts in; docs/ops/FEATURE-SWITCHES.md
-  if (env.GATETEST_ENFORCE_STANDING === '1') return true;
-  if (explicit === true) return true;
-  if (explicit === false) return false;
-  return hosted === true;
+/** The standing modes (ADR-034 section 4). `legacy` is an accepted alias of `strict`. */
+const STANDING_MODES = Object.freeze(['report-first', 'grace', 'strict']);
+const DEFAULT_STANDING_MODE = 'report-first';
+
+function normalizeMode(v) {
+  const m = String(v == null ? '' : v).trim().toLowerCase();
+  if (m === 'legacy') return 'strict';
+  return STANDING_MODES.includes(m) ? m : null;
 }
 
 /**
- * The identities one judged row answers to: its fingerprint, and (repo, file, line, rule).
- * A row may carry both, one or neither; two rows are the same finding when they share ANY
- * key (applyJudgedSources unions them), so a fingerprint present in one file and missing in
- * another still unifies through the location key. Neither key (the estate files carry only
- * an opaque index) means the row is distinct.
+ * THE one switch: which standing mode does this run use? (ADR-034 section 4.)
+ * Precedence, first that names a mode wins:
+ *   1. env GATETEST_STANDING_MODE = report-first | grace | strict | legacy
+ *   2. env GATETEST_ENFORCE_STANDING (the ADR-021 switch): `1` is grace, `0` is strict
+ *   3. `explicit`: the `standingMode` option, then `.gatetest.json` `"standing"`
+ *   4. the legacy boolean `gate.enforceStanding` / `--enforce-standing`: true is grace, false is strict
+ *   5. the default, `report-first`, on every surface (hosted, Action, webhook, CLI)
+ * An unrecognised value is ignored and the next source decides (the runner
+ * says so in `summary.standing.ignoredMode`).
+ * @param {{explicit?:string|null, enforceBoolean?:boolean|null, env?:object}} [p]
+ * @returns {{mode:string, source:string, ignored?:string}}
  */
-function verdictKeys(v, src) {
-  const keys = [];
-  if (v.fingerprint) keys.push(`fp:${v.rule}\u0000${v.fingerprint}`);
-  const repo = v.repo || (src.source || {}).repository;
-  if (repo && v.file && v.line !== undefined && v.line !== null) keys.push(`loc:${repo}\u0000${v.file}\u0000${v.line}\u0000${v.rule}`);
-  return keys;
+function resolveStandingMode({ explicit, enforceBoolean, env = process.env } = {}) {
+  let ignored;
+  const tryMode = (raw, source) => {
+    if (raw === undefined || raw === null || raw === '') return null;
+    const m = normalizeMode(raw);
+    if (m) return { mode: m, source };
+    ignored = String(raw);
+    return null;
+  };
+  // off-by-default: 2026-11-25 the ADR-021 switch kept for compatibility (class b): `=1` is the stricter `grace` mode, `=0` is `strict`; the default is report-first (docs/ops/FEATURE-SWITCHES.md)
+  const legacyEnforce = env.GATETEST_ENFORCE_STANDING === '1' ? { mode: 'grace', source: 'env GATETEST_ENFORCE_STANDING=1' } : null;
+  const hit = tryMode(env.GATETEST_STANDING_MODE, 'env GATETEST_STANDING_MODE')
+    || legacyEnforce
+    || (env.GATETEST_ENFORCE_STANDING === '0' ? { mode: 'strict', source: 'env GATETEST_ENFORCE_STANDING=0' } : null)
+    || tryMode(explicit, 'option or .gatetest.json "standing"')
+    || (enforceBoolean === true ? { mode: 'grace', source: 'enforceStanding: true' } : null)
+    || (enforceBoolean === false ? { mode: 'strict', source: 'enforceStanding: false' } : null)
+    || { mode: DEFAULT_STANDING_MODE, source: 'default' };
+  return ignored ? { ...hit, ignored } : hit;
 }
 
-const judgedOnOf = (src) => String((src.source || {}).judgedOn || '');
-/** Total order over sources (date, then id): the one place file order stops mattering. */
-const bySourceOrder = (a, b) => {
-  const da = judgedOnOf(a), db = judgedOnOf(b);
-  if (da !== db) return da < db ? -1 : 1;
-  return String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0;
-};
-/** real / acceptable are true positives, false-positive and unsure count against the rule; anything else is not rule evidence. */
-const VERDICT_CLASS = { real: 'real', acceptable: 'acceptable', 'false-positive': 'fp', unsure: 'unsure' };
-const CLASS_RANK = { fp: 3, unsure: 2, real: 1, acceptable: 1 };
+const { blockingLine, passedLine, reportFirstReported, ALWAYS_ENFORCED_LABEL } = require('./standing-wording');
 
-/** Union-find over rows: rows sharing any identity key land in one cluster (a finding). */
-function clusterRows(rows) {
-  const parent = rows.map((_, i) => i);
-  const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
-  const owner = new Map();
-  rows.forEach((r, i) => {
-    for (const k of r.keys) {
-      if (owner.has(k)) parent[find(i)] = find(owner.get(k)); else owner.set(k, i);
-    }
-  });
-  return (i) => find(i);
-}
+const { verdictKeys, bySourceOrder, VERDICT_CLASS, clusterRows, resolveRows } = require('./rule-standing-verdict-rows');
 
-/**
- * Resolve one finding judged by several rows, conservatively: any false positive makes it
- * one; otherwise any unsure makes it unsure; a true positive stands only when every
- * judgement is true. `acceptable` and `real` are both true; the finding keeps `real` if any row says so.
- */
-function resolveFinding(members) {
-  const worst = members.reduce((w, m) => (CLASS_RANK[m.cls] > CLASS_RANK[w] ? m.cls : w), members[0].cls);
-  const cls = worst === 'real' || worst === 'acceptable' ? (members.some((m) => m.cls === 'real') ? 'real' : 'acceptable') : worst;
-  return { cls, conflict: members.some((m) => m.cls === 'fp') && members.some((m) => m.cls === 'real' || m.cls === 'acceptable') };
-}
-
-/**
- * One finding per cluster among ALL of a rule's rows, resolved over every judgement in it
- * (an FP or unsure from any file, opted in or not, drags the finding down). `counts(members)`
- * says whether the cluster is evidence at all; `last` is the latest source that judged it
- * among those `credit(members)` returns.
- */
-function resolveRows(rows, rootOf, counts, credit) {
-  const groups = new Map();
-  for (const r of rows) {
-    const root = rootOf(r.index);
-    if (!groups.has(root)) groups.set(root, []);
-    groups.get(root).push(r);
-  }
-  return [...groups.values()].filter(counts).map((members) => {
-    const credited = credit(members);
-    return { ...resolveFinding(members), last: credited[credited.length - 1].src, module: members.find((m) => m.module)?.module || null };
-  });
-}
 
 /**
  * Fold every human-judged source (reliability-corpus/verdicts/*.json) into the
@@ -632,9 +617,10 @@ function standingFor(ruleId, module, opts = {}) {
  * `enforcement` is 'shadow' or 'enforced'; under grace it names the end date.
  */
 function provenanceLine(opts = {}) {
-  const enforcement = opts.enforce ? 'enforced' : 'shadow';
+  const mode = opts.mode || (opts.enforce ? 'grace' : 'strict');
+  const enforcement = mode === 'strict' ? 'shadow' : 'enforced';
   const loaded = loadLedger(opts.ledgerPath);
-  if (loaded.status !== 'ok') return { status: 'not checked', reason: loaded.reason, enforcement };
+  if (loaded.status !== 'ok') return { status: 'not checked', reason: loaded.reason, enforcement, mode };
   const l = loaded.ledger;
   return {
     status: 'ok',
@@ -643,13 +629,14 @@ function provenanceLine(opts = {}) {
     sha256: loaded.sha256,
     counts: l.counts,
     enforcement,
-    ...(opts.enforce ? { grace: { start: GRACE_START, until: graceEnd(), active: graceActive(opts.now) } } : {}),
+    mode,
+    ...(mode === 'grace' ? { grace: { start: GRACE_START, until: graceEnd(), active: graceActive(opts.now) } } : {}),
   };
 }
 
 module.exports = {
   Z, MIN_JUDGED, PROVEN_BOUND, WARNING_BOUND, GRACE_START, GRACE_DAYS, STANDINGS,
-  FAMILY_CLASSES, FAMILY_RULE_TOKENS, protectedFamilyFor, graceEnd, graceActive, hasEnoughEvidence, standingDecision, applyStanding, enforcementOn, PROTECTED_FAMILIES, DEFAULT_LEDGER_PATH,
+  FAMILY_CLASSES, FAMILY_RULE_TOKENS, STANDING_MODES, DEFAULT_STANDING_MODE, ALWAYS_ENFORCED_LABEL, resolveStandingMode, blockingLine, passedLine, reportFirstReported, protectedFamilyFor, graceEnd, graceActive, hasEnoughEvidence, standingDecision, applyStanding, PROTECTED_FAMILIES, DEFAULT_LEDGER_PATH,
   wilsonLowerBound, computeStanding, buildLedger, countStandings, actionableMetricsForRule, actionableSummary, protectedFamily, explain,
   loadLedger, standingFor, provenanceLine, _resetCache, _useLedger,
 };

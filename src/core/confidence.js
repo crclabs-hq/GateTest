@@ -467,6 +467,9 @@ function wouldBlockFinding(check, threshold) {
   if (!check) return false;
   if (check.passed === true) return false;
   if (check.severity !== 'error') return false;
+  // ADR-034 report-first: a rule that has not earned blocking keeps its own
+  // severity but never blocks (src/core/rule-standing.js `standingDecision`).
+  if (check.standingEffect && check.standingEffect.effect === 'report') return false;
   const c = typeof check.confidence === 'number' ? check.confidence : DEFAULT_CONFIDENCE;
   const t = typeof threshold === 'number' ? threshold : BLOCK_THRESHOLD;
   return c >= t;
@@ -555,17 +558,7 @@ function isBlockingCheck(check, threshold, modelVerdictsBlock = false) {
 // (a blocking finding is folded ONLY by this definition), and by the
 // real-world corpus (`findingsFromReport`), so the three cannot disagree.
 
-/** The secret's type as the secrets module states it: exactly one instance, on the check's own line. */
-function secretsModuleKind(check) {
-  const d = check.details;
-  if (!Array.isArray(d) || d.length !== 1 || !d[0] || d[0].line !== check.line) return null;
-  return typeof d[0].type === 'string' && d[0].type.trim() ? d[0].type.trim().toLowerCase() : null;
-}
-
-/** The secret's type as the security module's secret pattern states it. */
-function securityPatternKind(check) {
-  return typeof check.patternType === 'string' && check.patternType.trim() ? check.patternType.trim().toLowerCase() : null;
-}
+const { secretsModuleKind, securityPatternKind } = require('./finding-kind');
 
 /**
  * The families of (module, rule identity) pairs that report ONE defect. The
