@@ -40,7 +40,7 @@ function pemKeyMaterialFollows(lines, i, header) {
 
 /**
  * Vendor-shaped and in the provider's live format with its checksum where it has one
- * (live-credential-format.js); a PEM header counts. Never a placeholder or a test key
+ * (live-credential-format.js); a PEM header counts. Never a stand-in value or a test key
  * (`sk_test_` is not a live format). Callers have already asked "could it be live".
  */
 function matchIsLiveCredential(type, value, lines, i) {
