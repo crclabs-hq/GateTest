@@ -32,7 +32,13 @@ function parseJsonSafe(content, relPath, domain, notChecked) {
   }
 }
 
-function makeFinding({ ruleId, prover, file, line, blocking, basis, message, suggestion, extra }) {
+// A rule blocks only with measured standing in website/app/data/rule-standing.json. None of this pack's rule ids has any,
+// so every finding is advisory; add an id here only in the PR that adds its proven entry (pinned by the pack test).
+const PROVEN_RULES = new Set();
+const demoteStatus = (status, findings) => (status === 'BLOCKED' && !findings.some((f) => f.decision.effect === 'block') ? 'ADVISORY' : status);
+
+function makeFinding({ ruleId, prover, file, line, blocking: wantsBlock, basis, message, suggestion, extra }) {
+  const blocking = wantsBlock === true && PROVEN_RULES.has(ruleId);
   return {
     ruleId, prover: prover || PACK_ID, file: file || 'sovereign-ai-risk-dossier.json',
     line: Number.isInteger(line) && line >= 1 ? line : 1, message, suggestion: suggestion || null,
@@ -96,7 +102,7 @@ function evaluateAgentPolicy(ctx, targetDir, mcpFiles, timestamp, notChecked) {
     if (parsed) scanZeroEgressUrls(parsed, file.relPath, '', findings);
   }
   for (const nc of raw.notChecked || []) notChecked.push({ path: nc.path || '.mcp.json', domain: 'agentPolicy', reason: nc.reason });
-  const status = findings.length > 0 ? 'BLOCKED' : (raw.verdict === 'PASSED' ? 'PASSED' : 'NOT CHECKED');
+  const status = findings.length > 0 ? demoteStatus('BLOCKED', findings) : (raw.verdict === 'PASSED' ? 'PASSED' : 'NOT CHECKED');
   return { status, findings, raw };
 }
 
@@ -168,10 +174,13 @@ function evaluateConformity(ctx, params, notChecked) {
     })),
   ];
   const markdown = typeof mod.renderAiActMarkdown === 'function' ? mod.renderAiActMarkdown(dossier) : '';
-  return { status: dossier.verdict, findings, dossier, markdown };
+  return { status: demoteStatus(dossier.verdict, findings), findings, dossier, markdown };
 }
 
-function evaluateIncidentReadiness(ctx, targetDir, repoName, incidentInput, timestamp, notChecked) {
+function evaluateIncidentReadiness(ctx, targetDir, repoName, incidentInput, timestamp, notChecked, hasAiScope) {
+  // Without an incident file the check compares a placeholder to the statute, which fails identically on every repo;
+  // it applies only where AI assets or agent manifests exist, so a repo with neither is simply out of scope.
+  if (!incidentInput && !hasAiScope) return { status: 'NOT CHECKED', findings: [], result: null };
   const mod = loadCore(ctx, 'cra-incident-dossier');
   if (!mod || typeof mod.buildCraIncidentDossier !== 'function') {
     notChecked.push({ path: 'incident-readiness.json', domain: 'incidentReadiness', reason: 'cra-incident-dossier core module unavailable' });
@@ -258,7 +267,8 @@ module.exports = definePack({
       repoName, opts, governance, timestamp, attestations, publicKeyPem,
       aibom: inv.aibom, extendedAibom: inv.extendedAibom, agentStatus: agent.status, agentFindings: agent.findings,
     }, notChecked);
-    const inc = evaluateIncidentReadiness(ctx, targetDir, repoName, incidentInput, timestamp, notChecked);
+    const hasAiScope = inv.status !== 'NOT CHECKED' || buckets.mcpFiles.length > 0 || Boolean(governance);
+    const inc = evaluateIncidentReadiness(ctx, targetDir, repoName, incidentInput, timestamp, notChecked, hasAiScope);
     const findings = [...agent.findings, ...inv.findings, ...conf.findings, ...inc.findings]
       .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.ruleId.localeCompare(b.ruleId));
     const blockingCount = findings.filter((f) => f.decision.effect === 'block').length;

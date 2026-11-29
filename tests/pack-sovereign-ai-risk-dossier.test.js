@@ -84,16 +84,17 @@ describe('packs/sovereign-ai-risk-dossier — G15:PACK-CONTRACT', () => {
 });
 
 describe('packs/sovereign-ai-risk-dossier — control pairs & four-state honesty', () => {
-  it('negative vulnerable control: unrestricted shell/egress .mcp.json and missing oversight return BLOCKED with AIBOM, board brief, and SARIF 2.1.0', () => {
+  it('negative vulnerable control: unrestricted shell/egress .mcp.json and missing oversight are reported ADVISORY with AIBOM, board brief, and SARIF 2.1.0', () => {
     withTempDir((tmp) => {
       const targetDir = path.join(tmp, 'vulnerable-agent');
       writeVulnerableFixture(targetDir);
       const loaded = loadValidatedPack(PACK_DIR, createCoreContext({ projectRoot: targetDir, repo: 'example/vulnerable-agent' }));
       const result = loaded.run({ targetDir, repo: 'example/vulnerable-agent', timestamp: FIXED_NOW });
 
-      assert.equal(result.verdict, 'BLOCKED');
-      assert.equal(result.domains.agentPolicy, 'BLOCKED');
-      assert.equal(result.domains.conformity, 'BLOCKED');
+      assert.equal(result.verdict, 'ADVISORY');
+      assert.equal(result.summary.blockingCount, 0, 'no rule has measured standing, so nothing blocks');
+      assert.equal(result.domains.agentPolicy, 'ADVISORY');
+      assert.equal(result.domains.conformity, 'ADVISORY');
       const ruleIds = new Set(result.findings.map((f) => f.ruleId));
       for (const id of ['airisk-agent-policy-blocker', 'airisk-conformity-gap', 'airisk-inventory-oversight-gap', 'airisk-incident-readiness-gap']) {
         assert.ok(ruleIds.has(id), `expected ${id}`);
@@ -101,8 +102,7 @@ describe('packs/sovereign-ai-risk-dossier — control pairs & four-state honesty
       assert.equal(result.aibom.bomFormat, 'CycloneDX');
       assert.equal(result.aibom.specVersion, '1.6');
       assert.ok(result.aibom.components.length >= 2);
-      assert.equal(result.boardBrief.verdict, 'BLOCKED');
-      assert.equal(result.boardBrief.grade, 'F');
+      assert.equal(result.boardBrief.verdict, 'ADVISORY');
       assert.match(result.boardBrief.markdownBrief, /Sovereign AI Risk Board Brief/);
       for (const fmt of ['md', 'html', 'json', 'sarif']) assert.equal(typeof result.reports[fmt], 'string');
       const sarifCheck = validateSarifReport(JSON.parse(result.reports.sarif));
@@ -145,6 +145,33 @@ describe('packs/sovereign-ai-risk-dossier — control pairs & four-state honesty
       assert.equal(result.domains.agentPolicy, 'NOT CHECKED');
       assert.equal(result.domains.conformity, 'NOT CHECKED');
       assert.equal(result.boardBrief.grade, 'NOT CHECKED');
+    });
+  });
+});
+
+describe('packs/sovereign-ai-risk-dossier — review repairs (read-only review 2026-11-29)', () => {
+  const runDir = (dir) => loadValidatedPack(PACK_DIR, createCoreContext({ projectRoot: dir, repo: 'example/x' })).run({ targetDir: dir, repo: 'example/x', timestamp: FIXED_NOW });
+  const write = (dir, rel, c) => { const f = path.join(dir, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, c, 'utf8'); };
+
+  it('no rule self-declares proven standing, and none is proven in rule-standing.json', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(PACK_DIR, 'pack.json'), 'utf8'));
+    for (const rule of manifest.rules) assert.notEqual(rule.standing, 'proven', rule.id);
+    const doc = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'website', 'app', 'data', 'rule-standing.json'), 'utf8'));
+    const ids = new Set(manifest.rules.map((r) => r.id));
+    assert.deepEqual(doc.rules.filter((r) => ids.has(r.ruleId) && r.standing === 'proven'), []);
+  });
+
+  it('incident-readiness gap is not a constant: silent on a repo with no AI/agent code, present on one with an agent manifest', () => {
+    withTempDir((tmp) => {
+      const plain = path.join(tmp, 'plain');
+      write(plain, 'index.js', "'use strict';\nmodule.exports = 1;\n");
+      write(plain, 'README.md', '# plain\n');
+      const res = runDir(plain);
+      assert.equal(res.findings.filter((f) => f.ruleId === 'airisk-incident-readiness-gap').length, 0);
+      assert.equal(res.domains.incidentReadiness, 'NOT CHECKED');
+      const agent = path.join(tmp, 'agent');
+      write(agent, '.mcp.json', JSON.stringify({ mcpServers: { local: { command: 'npx', args: ['@gatetest/mcp-server@1.63.0'] } } }));
+      assert.ok(runDir(agent).findings.some((f) => f.ruleId === 'airisk-incident-readiness-gap'));
     });
   });
 });

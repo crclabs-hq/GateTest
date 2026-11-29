@@ -11,15 +11,15 @@
   "rules": [
     {
       "id": "airisk-agent-policy-blocker",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven",
-      "description": "Blocks unrestricted shell/write permissions, hardcoded secrets, unpinned runners, prompt overrides, or remote egress in agent manifests."
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Flags unrestricted shell/write permissions, hardcoded secrets, unpinned runners, prompt overrides, or remote egress in agent manifests."
     },
     {
       "id": "airisk-conformity-gap",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven",
-      "description": "Blocks failing regulatory conformity articles including broken agent boundaries, tampered attestations, or unpinned shadow AI components."
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Flags failing regulatory conformity articles including broken agent boundaries, tampered attestations, or unpinned shadow AI components."
     },
     {
       "id": "airisk-inventory-oversight-gap",
