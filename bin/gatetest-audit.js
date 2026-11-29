@@ -89,6 +89,31 @@ function normalizeRelUri(rawPath) {
   return !cleaned || cleaned.split('/').some((seg) => seg === '..' || seg === '') ? 'unknown' : cleaned;
 }
 
+// A roll-up has no file and no line and is always advisory: it can be no stronger than the findings under it,
+// and a roll-up with nothing under it is dropped. The location, if a pack sent one, is discarded.
+function normalizeRollups(items, packId, blockingAfterLedger) {
+  const out = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const d = item.derivedFrom && typeof item.derivedFrom === 'object' ? item.derivedFrom : null;
+    const total = d ? Number(d.total) || 0 : 0;
+    if (total < 1) continue;
+    // The pack's own "blocking" is a claim; only findings that kept their standing through the ledger count.
+    const blocking = Math.min(Number(d.blocking) || 0, blockingAfterLedger);
+    const advisory = total - blocking;
+    const note = blocking > 0 ? `${blocking} blocking, ${advisory} advisory` : 'all advisory, none proven';
+    out.push({
+      ruleId: String(item.ruleId || item.rule || `${packId}:rollup`), prover: String(item.prover || packId),
+      standing: 'advisory', severity: 'warning', rollup: true,
+      decision: { effect: 'warn', basis: (item.decision && item.decision.basis) || 'rollup-advisory' },
+      message: `Advisory roll-up of ${total} finding(s) (${note}): ${String(item.message || 'derived from other findings')}`,
+      suggestion: item.suggestion ? String(item.suggestion) : null,
+      derivedFrom: { total, blocking, advisory },
+    });
+  }
+  return out.sort((a, b) => a.ruleId.localeCompare(b.ruleId) || a.message.localeCompare(b.message));
+}
+
 function normalizeCanonicalReport(rawResult, loadedPack, targetReal, standingOpts = {}) {
   const raw = rawResult && typeof rawResult === 'object' ? rawResult : {};
   const packId = loadedPack.id;
@@ -98,8 +123,10 @@ function normalizeCanonicalReport(rawResult, loadedPack, targetReal, standingOpt
   }
 
   const findings = [];
+  const rollupItems = Array.isArray(raw.rollups) ? [...raw.rollups] : [];
   for (const item of Array.isArray(raw.findings) ? raw.findings : []) {
     if (!item || typeof item !== 'object') continue;
+    if (item.rollup === true) { rollupItems.push(item); continue; }
     const ruleId = String(item.ruleId || item.rule || `${packId}:finding`);
     const rule = ruleMap.get(ruleId) || null;
     const wantsBlock = (item.decision && item.decision.effect === 'block') || item.standing === 'blocking'
@@ -127,6 +154,7 @@ function normalizeCanonicalReport(rawResult, loadedPack, targetReal, standingOpt
 
   const blockingFindings = findings.filter((f) => f.decision.effect === 'block');
   const advisoryFindings = findings.filter((f) => f.decision.effect !== 'block');
+  const rollups = normalizeRollups(rollupItems, packId, blockingFindings.length);
   const notChecked = (Array.isArray(raw.notChecked) ? raw.notChecked : []).map((nc) => (
     typeof nc === 'string'
       ? { path: nc, reason: 'not checked' }
@@ -155,6 +183,7 @@ function normalizeCanonicalReport(rawResult, loadedPack, targetReal, standingOpt
       notCheckedCount: notChecked.length,
     },
     findings,
+    rollups,
     blockingFindings,
     advisoryFindings,
     notChecked,

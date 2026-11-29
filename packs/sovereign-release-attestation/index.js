@@ -7,6 +7,7 @@
 
 const path = require('node:path');
 const { definePack } = require('../_sdk/pack-contract');
+const { buildRollup } = require('../../src/core/report-renderer');
 
 const PACK_ID = 'sovereign-release-attestation';
 const PACK_VERSION = '1.0.0';
@@ -153,6 +154,7 @@ function runSarifDiffDomain(ctx, primaryFindings, filesScanned, opts, notChecked
 
 function runLedgerAndTrendDomains(ctx, opts, baseFindings, timestamp, notChecked) {
   const findings = [];
+  const rollups = [];
   let attestationVerified = opts.attestationVerified === true || Boolean(opts.attestation);
   let ledgerStatus = attestationVerified ? 'PASSED' : 'NOT CHECKED';
   const hasKey = Boolean(opts.attestationPrivateKeyPem || ctx.attestationPrivateKeyPem);
@@ -163,21 +165,19 @@ function runLedgerAndTrendDomains(ctx, opts, baseFindings, timestamp, notChecked
     if (vr && vr.ok) { attestationVerified = true; ledgerStatus = 'PASSED'; }
     else if (ledgerMod) {
       ledgerStatus = 'ADVISORY';
-      findings.push(makeFinding({
-        ruleId: 'rel-ledger-attestation-gap', prover: 'attestation-ledger', file: 'attestation-ledger.ndjson',
-        blocking: false, basis: 'ledger-verification-gap',
+      rollups.push(buildRollup({
+        ruleId: 'rel-ledger-attestation-gap', prover: 'attestation-ledger', basis: 'ledger-verification-gap',
         message: `Transparency ledger verification failed: ${(vr && vr.errors && vr.errors.join('; ')) || 'invalid ledger'}`,
         suggestion: 'Re-verify operator keys and append-only hash chain integrity before release.',
-      }));
+      }, [{ decision: { effect: 'warn' } }]));
     }
   } else if (opts.requireAttestation === true && !hasKey && !attestationVerified) {
     ledgerStatus = 'ADVISORY';
-    findings.push(makeFinding({
-      ruleId: 'rel-ledger-attestation-gap', prover: 'attestation-ledger', file: 'release-attestation.dsse.json',
-      blocking: false, basis: 'attestation-missing',
+    rollups.push(buildRollup({
+      ruleId: 'rel-ledger-attestation-gap', prover: 'attestation-ledger', basis: 'attestation-missing',
       message: 'No signed Ed25519 DSSE release attestation or verified ledger entry was attached.',
       suggestion: 'Sign the release verdict with an Ed25519 key and record it in the transparency ledger.',
-    }));
+    }, [{ decision: { effect: 'warn' } }]));
   }
   let trend = null;
   let trendStatus = 'NOT CHECKED';
@@ -193,14 +193,13 @@ function runLedgerAndTrendDomains(ctx, opts, baseFindings, timestamp, notChecked
     trendStatus = trend.verdict;
     if (trend.verdict === 'NOT CHECKED') notChecked.push({ path: 'trend-snapshots.json', domain: 'trend', reason: trend.reason });
     else if (trend.direction === 'REGRESSING' || trend.verdict === 'BLOCKED' || trend.verdict === 'ADVISORY') {
-      findings.push(makeFinding({
-        ruleId: 'rel-trend-degradation', prover: 'compliance-trend-diff', file: 'compliance-trend.json',
-        blocking: false, basis: 'compliance-trend-regression', message: trend.reason,
+      rollups.push(buildRollup({
+        ruleId: 'rel-trend-degradation', prover: 'compliance-trend-diff', basis: 'compliance-trend-regression', message: trend.reason,
         suggestion: 'Resolve newly introduced findings or coverage gaps to restore a non-regressing trend.',
-      }));
+      }, [{ decision: { effect: 'warn' } }]));
     }
   }
-  return { findings, attestationVerified, ledgerStatus, trend, trendStatus };
+  return { findings, rollups, attestationVerified, ledgerStatus, trend, trendStatus };
 }
 
 function buildEnterpriseOutputs(ctx, canonical, opts, repoName, commitSha, timestamp, attestation, attestationVerified) {
@@ -267,11 +266,11 @@ module.exports = definePack({
       .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.ruleId.localeCompare(b.ruleId));
     const blockingCount = findings.filter((f) => f.decision.effect === 'block').length;
     const advisoryCount = findings.length - blockingCount;
-    const verdict = blockingCount > 0 ? 'BLOCKED' : (notChecked.length > 0 ? 'NOT CHECKED' : (advisoryCount > 0 ? 'ADVISORY' : 'PASSED'));
+    const verdict = blockingCount > 0 ? 'BLOCKED' : (notChecked.length > 0 ? 'NOT CHECKED' : ((advisoryCount > 0 || gov.rollups.length > 0) ? 'ADVISORY' : 'PASSED'));
     const canonical = {
       packId: PACK_ID, packVersion: PACK_VERSION, verdict, repo: repoName, commitSha,
       summary: { dir: targetDir, filesScanned: files.length, totalFindings: findings.length, blockingCount, advisoryCount, notCheckedCount: notChecked.length },
-      findings, notChecked,
+      findings, rollups: gov.rollups, notChecked,
       domains: { taint: taint.status, vex: vex.status, sarifDiff: sarifDiff.status, ledger: gov.ledgerStatus, trend: gov.trendStatus },
     };
     const signKey = opts.attestationPrivateKeyPem || ctx.attestationPrivateKeyPem || null;

@@ -12,6 +12,12 @@ const { indentOf, isCodeAt } = require('./shared');
 const { isPythonStartupFileExec, isInteractivePromptEval } = require('../language-idioms');
 const { pythonSqlIsBoundOrQuoted } = require('../python-sql-safety');
 const { pythonMultilineSqlFlow } = require('../multiline-sql-flow');
+const { constantSinkProof } = require('../python-const-sink');
+const { isConfigFileExec } = require('../python-config-file-exec');
+
+// The sink's first argument is a constant at that line (constant flow, src/core/const-flow-python.js).
+const constantArg = constantSinkProof({ allowGuard: false });
+const constantOrQuotedLiteralArg = constantSinkProof({ allowGuard: true });
 
 /**
  * A string literal argument that is FORMATTED: a literal followed by `%`,
@@ -104,13 +110,13 @@ const PYTHON_SPEC = {
     // line they typed at an `input()` prompt (django questioner.py:168).
     // Each is a per-variable proof; eval of anything else still fires.
     { name: 'eval', pattern: /(?<![.\w])(?<!def\s)eval\s*\(/, severity: 'error',
-      exempt: (...args) => isPythonStartupFileExec(...args) || isInteractivePromptEval(...args),
+      exempt: (...args) => isPythonStartupFileExec(...args) || isInteractivePromptEval(...args) || constantOrQuotedLiteralArg(...args) || isConfigFileExec(...args),
       message: 'eval() — arbitrary code execution risk',
       suggestion: 'Use ast.literal_eval for literals, or refactor to avoid eval entirely.' },
     // `(?<![.\w])` — `session.exec(select(...))` (SQLModel) is a method.
     // `exempt` — running the PYTHONSTARTUP file (django shell.py:89); see eval.
     { name: 'exec', pattern: /(?<![.\w])(?<!def\s)exec\s*\(/, severity: 'error',
-      exempt: isPythonStartupFileExec,
+      exempt: (...args) => isPythonStartupFileExec(...args) || constantOrQuotedLiteralArg(...args) || isConfigFileExec(...args),
       message: 'exec() — arbitrary code execution risk',
       suggestion: 'Refactor to call the target function directly. Exec is rarely needed.' },
     { name: 'bare-except', pattern: /^\s*except\s*:/, severity: 'warning',
@@ -143,12 +149,12 @@ const PYTHON_SPEC = {
       exempt: (line, lines, i, m, content, relPath, repo) => pythonSqlIsBoundOrQuoted(lines, i, repo),
       message: 'Likely SQL string concatenation — SQL injection risk',
       suggestion: 'Use parameterised queries: cursor.execute(sql, params).' },
-    { name: 'pickle-load', pattern: /\bpickle\.loads?\s*\(/, severity: 'warning',
+    { name: 'pickle-load', pattern: /\bpickle\.loads?\s*\(/, severity: 'warning', exempt: constantArg,
       message: 'pickle.load on untrusted input = RCE',
       suggestion: 'Use json, or validate the pickle source cryptographically.' },
     // PyYAML's full loader constructs arbitrary Python objects
     // (CVE-2017-18342); safe_load / Loader=SafeLoader do not.
-    { name: 'yaml-unsafe-load', pattern: /\byaml\.(?:load|load_all|unsafe_load|full_load)\s*\(/, severity: 'warning',
+    { name: 'yaml-unsafe-load', pattern: /\byaml\.(?:load|load_all|unsafe_load|full_load)\s*\(/, severity: 'warning', exempt: constantArg,
       message: 'yaml.load without SafeLoader can construct arbitrary objects (CVE-2017-18342)',
       suggestion: 'Use yaml.safe_load(data), or pass Loader=yaml.SafeLoader.',
       quietIf: (ctx) => {

@@ -11,7 +11,7 @@ const PACK_DIR = path.join(REPO_ROOT, 'packs', 'enterprise-supply-chain-posture'
 const { validatePackDirectory, validateAllPacks, loadValidatedPack } = require('../packs/_sdk/pack-contract');
 const { createCoreContext, validateSarifReport } = require('../src/core/pack-context');
 
-const FRAMEWORKS = ['SOC2', 'ISO27001', 'PCI-DSS-4.0', 'HIPAA', 'EU-CRA', 'EU-AI-ACT'];
+const FRAMEWORKS = ['ISO27001', 'PCI-DSS-4.0', 'HIPAA', 'EU-CRA', 'EU-AI-ACT'];
 const RULES = ['esp-web-posture-blocker', 'esp-staging-integrity-blocker', 'esp-supply-chain-blocker', 'esp-ide-extension-risk', 'esp-compliance-posture-gap'];
 const FIXED_NOW = '2026-11-28T12:00:00.000Z';
 
@@ -24,6 +24,17 @@ function writeFile(root, rel, content) {
   const full = path.join(root, rel);
   fs.mkdirSync(path.dirname(full), { recursive: true });
   fs.writeFileSync(full, content, 'utf8');
+}
+
+// A roll-up has no file and no line, is advisory, never blocks, and never mentions SOC 2 (no SOC 2 mapping in any tier).
+function assertRollupsHonest(result) {
+  for (const r of result.rollups || []) {
+    assert.equal('file' in r, false, 'roll-up must not carry a file');
+    assert.equal('line' in r, false, 'roll-up must not carry a line');
+    assert.equal(r.decision.effect, 'warn');
+    assert.ok(r.derivedFrom && r.derivedFrom.total >= 1, 'a roll-up of nothing is not a finding');
+    assert.doesNotMatch(JSON.stringify(r), /SOC ?2/i);
+  }
 }
 
 describe('packs/enterprise-supply-chain-posture — G15:PACK-CONTRACT', () => {
@@ -64,7 +75,10 @@ describe('packs/enterprise-supply-chain-posture — vulnerable, hardened, and ho
       assert.equal(res.summary.blockingCount, 0, 'no rule has measured standing, so nothing blocks');
       assert.ok(res.summary.advisoryCount >= 3);
       const ruleIds = new Set(res.findings.map((f) => f.ruleId));
-      for (const expected of RULES) assert.ok(ruleIds.has(expected), `expected rule ${expected}`);
+      const rollupIds = new Set(res.rollups.map((r) => r.ruleId));
+      for (const expected of RULES) assert.ok(ruleIds.has(expected) || rollupIds.has(expected), `expected rule ${expected}`);
+      assert.ok(!ruleIds.has('esp-compliance-posture-gap'), 'the framework roll-up is run-level, never a located finding');
+      assertRollupsHonest(res);
       assert.equal(res.executiveScorecard.fleetVerdict, 'ADVISORY');
       assert.match(res.executiveScorecard.digest, /^[0-9a-f]{64}$/);
       assert.match(res.executiveScorecard.markdown, /Executive Fleet Risk Scorecard/);
