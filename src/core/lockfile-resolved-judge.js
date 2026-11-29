@@ -129,10 +129,11 @@ function createHostJudge(parsed, config) {
   const counts = new Map();
   for (const resolved of collectResolved(parsed)) { const h = hostOf(resolved); if (h) counts.set(h, (counts.get(h) || 0) + 1); }
   const publicCount = PUBLIC_HOSTS.reduce((n, h) => n + (counts.get(h) || 0), 0);
-  const unjudged = []; const unresolved = [];
+  const unjudged = []; const unresolved = []; const bare = [];
   return {
     unjudged,
     unresolved,
+    bare,
     judge(name, resolved) {
       const host = /^https:\/\//i.test(resolved) ? hostOf(resolved) : null;
       if (!host || CODE_HOSTS.has(host) || PUBLIC_HOSTS.includes(host)) return null;

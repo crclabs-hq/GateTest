@@ -112,21 +112,33 @@ describe('lockfile resolved host and git transport', () => {
       assert.match(r.reason, /not judged/);
     }
   });
-  it('missing integrity: FIRES on a registry-resolved entry; QUIET on link, inBundle, workspace, file: and no-evidence entries', () => {
+  it('missing integrity: FIRES on a registry-resolved entry', () => {
     const fires = scan({ 'node_modules/n': { version: '1.0.0', resolved: 'https://registry.npmjs.org/n/-/n-1.0.0.tgz' } });
     assert.equal(fires.verdict, 'BLOCKED');
     assert.deepEqual(issues(fires), ['missing-integrity-hash']);
+  });
+  it('FIRES advisory: a bare entry with resolved and integrity stripped is reported, capped, never blocks', () => {
+    const r = scan({ 'node_modules/evil': { version: '1.0.0' } });
+    assert.equal(r.verdict, 'ADVISORY');
+    assert.equal(r.findings[0].rule, 'pkg-lockfile-unresolved-entry');
+    assert.deepEqual(r.findings[0].evidence.sample, ['node_modules/evil']);
+    const many = {};
+    for (let i = 0; i < 9; i += 1) many[`node_modules/bare${i}`] = { version: '1.0.0' };
+    const capped = scan(many).findings[0].evidence;
+    assert.equal(capped.count, 9);
+    assert.equal(capped.sample.length, 5);
+  });
+  it('QUIET: link, inBundle, workspace, file: and dev entries are classified legitimate', () => {
     const quiet = scan({
       'node_modules/lnk': { resolved: 'packages/lnk', link: true },
       'node_modules/bundled': { version: '1.0.0', inBundle: true },
       'node_modules/ws': { resolved: 'workspaces/ws', link: true },
       'workspaces/ws': { name: 'ws', version: '1.0.0' },
       'node_modules/loc': { version: '1.0.0', resolved: 'file:../loc' },
-      'node_modules/bare': { version: '2.0.0' },
-      'node_modules/nested/node_modules/bare2': { version: '2.0.0', dev: true },
+      'node_modules/devdep': { version: '2.0.0', dev: true },
     });
     assert.equal(quiet.verdict, 'PASSED');
-    assert.equal(quiet.summary.unresolvedEntries, 2, 'entries with no resolved URL are counted, not silently dropped');
+    assert.equal(quiet.summary.unresolvedEntries, 1, 'dev entry with no resolved URL is still counted');
   });
   it('missing integrity: an unsafe-pin ref still FIRES; a malformed integrity still FIRES', () => {
     const ref = scan({ 'node_modules/u': { version: '1.0.0', resolved: 'git+https://github.com/o/r.git#main' } });
