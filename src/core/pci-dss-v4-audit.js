@@ -32,7 +32,7 @@ const WR_EXCL_NF = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O
 
 const PCI_REQUIREMENTS = Object.freeze([
   Object.freeze({ requirement: 'Req.3', title: 'Protect Stored Account Data (No Post-Auth SAD Storage)', ruleId: 'pci-req-3-sad-stored-post-auth' }),
-  Object.freeze({ requirement: 'Req.4', title: 'Protect Cardholder Data with Strong Cryptography During Transmission', ruleId: 'pci-req-4-weak-cde-transport' }),
+  Object.freeze({ requirement: 'Req.4', title: 'Protect Cardholder Data with Strong Cryptography During Transmission Over Open, Public Networks', ruleId: 'pci-req-4-weak-cde-transport' }),
   Object.freeze({ requirement: 'Req.6.4.3', title: 'Manage and Authorize All Payment Page Scripts', ruleId: 'pci-req-6-4-3-unverified-payment-script' }),
   Object.freeze({ requirement: 'Req.8', title: 'Identify Users and Authenticate Access to System Components', ruleId: 'pci-req-8-cde-mfa-disabled' }),
   Object.freeze({ requirement: 'Req.10', title: 'Log and Monitor All Access to System Components and Cardholder Data', ruleId: 'pci-req-10-audit-log-tamper-unprotected' }),
@@ -130,15 +130,15 @@ function evaluateKeyValue(relPath, rawKey, value, line, findings, evidence, ledg
   const good = evidenceForKeyValue(nk, value, b);
   if (good) evidence.push({ requirement: good[0], file: relPath, line: line > 0 ? line : 1, key: rawKey, signal: good[1] });
   const push = (requirement, ruleId, cwe, message) => findings.push({ ruleId, requirement, severity: severityFor(ruleId, ledger), cwe, file: relPath, line: line > 0 ? line : 1, key: rawKey, message });
-  if (SAD_STORE_KEYS.has(nk) && b === true) push('Req.3', 'pci-req-3-sad-stored-post-auth', 'CWE-312', `PCI DSS Req.3 violation: "${rawKey}" enables post-authorization storage of sensitive authentication data (SAD).`);
-  else if (MIN_TLS_KEYS.has(nk) && WEAK_TLS_VALUES.has(String(value ?? '').trim().toLowerCase().replace(/^v/, ''))) push('Req.4', 'pci-req-4-weak-cde-transport', 'CWE-319', `PCI DSS Req.4 violation: "${rawKey}" permits weak transport protocol "${value}" (minimum TLS 1.2 required).`);
-  else if (CLEARTEXT_PAN_KEYS.has(nk) && b === true) push('Req.4', 'pci-req-4-weak-cde-transport', 'CWE-319', `PCI DSS Req.4 violation: "${rawKey}" permits cleartext PAN transmission.`);
-  else if (CDE_TLS_ENABLED_KEYS.has(nk) && b === false) push('Req.4', 'pci-req-4-weak-cde-transport', 'CWE-319', `PCI DSS Req.4 violation: "${rawKey}" disables TLS protection for CDE payment traffic.`);
-  else if (SCRIPT_INTEGRITY_KEYS.has(nk) && b === false) push('Req.6.4.3', 'pci-req-6-4-3-unverified-payment-script', 'CWE-353', `PCI DSS Req.6.4.3 violation: "${rawKey}" disables client-side payment script integrity, CSP enforcement, or script inventory.`);
-  else if (CDE_MFA_KEYS.has(nk) && b === false) push('Req.8', 'pci-req-8-cde-mfa-disabled', 'CWE-308', `PCI DSS Req.8 violation: "${rawKey}" disables multi-factor authentication for CDE access.`);
-  else if (WEAK_CRED_KEYS.has(nk) && b === true) push('Req.8', 'pci-req-8-cde-mfa-disabled', 'CWE-308', `PCI DSS Req.8 violation: "${rawKey}" permits shared or vendor-default credentials in the CDE.`);
-  else if (AUDIT_PROTECT_KEYS.has(nk) && b === false) push('Req.10', 'pci-req-10-audit-log-tamper-unprotected', 'CWE-778', `PCI DSS Req.10 violation: "${rawKey}" disables immutable append-only audit logging or tamper detection.`);
-  else if (AUDIT_RETENTION_KEYS.has(nk)) { const days = asNum(value); if (days !== null && days < 365) push('Req.10', 'pci-req-10-audit-log-tamper-unprotected', 'CWE-778', `PCI DSS Req.10 violation: "${rawKey}" sets audit log retention to ${days} days (minimum 365 days required).`); }
+  if (SAD_STORE_KEYS.has(nk) && b === true) push('Req.3', 'pci-req-3-sad-stored-post-auth', 'CWE-312', `PCI DSS v4.0.1 Req.3 violation: "${rawKey}" enables post-authorization storage of sensitive authentication data (SAD).`);
+  else if (MIN_TLS_KEYS.has(nk) && WEAK_TLS_VALUES.has(String(value ?? '').trim().toLowerCase().replace(/^v/, ''))) push('Req.4', 'pci-req-4-weak-cde-transport', 'CWE-319', `PCI DSS v4.0.1 Req.4 violation: "${rawKey}" permits weak transport protocol "${value}" (minimum TLS 1.2 required).`);
+  else if (CLEARTEXT_PAN_KEYS.has(nk) && b === true) push('Req.4', 'pci-req-4-weak-cde-transport', 'CWE-319', `PCI DSS v4.0.1 Req.4 violation: "${rawKey}" permits cleartext PAN transmission.`);
+  else if (CDE_TLS_ENABLED_KEYS.has(nk) && b === false) push('Req.4', 'pci-req-4-weak-cde-transport', 'CWE-319', `PCI DSS v4.0.1 Req.4 violation: "${rawKey}" disables TLS protection for CDE payment traffic.`);
+  else if (SCRIPT_INTEGRITY_KEYS.has(nk) && b === false) push('Req.6.4.3', 'pci-req-6-4-3-unverified-payment-script', 'CWE-353', `PCI DSS v4.0.1 Req.6.4.3 violation: "${rawKey}" disables client-side payment script integrity, CSP enforcement, or script inventory.`);
+  else if (CDE_MFA_KEYS.has(nk) && b === false) push('Req.8', 'pci-req-8-cde-mfa-disabled', 'CWE-308', `PCI DSS v4.0.1 Req.8 violation: "${rawKey}" disables multi-factor authentication for CDE access.`);
+  else if (WEAK_CRED_KEYS.has(nk) && b === true) push('Req.8', 'pci-req-8-cde-mfa-disabled', 'CWE-308', `PCI DSS v4.0.1 Req.8 violation: "${rawKey}" permits shared or vendor-default credentials in the CDE.`);
+  else if (AUDIT_PROTECT_KEYS.has(nk) && b === false) push('Req.10', 'pci-req-10-audit-log-tamper-unprotected', 'CWE-778', `PCI DSS v4.0.1 Req.10 violation: "${rawKey}" disables immutable append-only audit logging or tamper detection.`);
+  else if (AUDIT_RETENTION_KEYS.has(nk)) { const days = asNum(value); if (days !== null && days < 365) push('Req.10', 'pci-req-10-audit-log-tamper-unprotected', 'CWE-778', `PCI DSS v4.0.1 Req.10 violation: "${rawKey}" sets audit log retention to ${days} days (minimum 365 days required).`); }
 }
 
 function inspectJsonContent(relPath, content, findings, evidence, ledger) {

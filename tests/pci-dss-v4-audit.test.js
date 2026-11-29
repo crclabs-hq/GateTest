@@ -155,4 +155,10 @@ describe('pci-dss-v4-audit control pairs, pciRequirements[], honesty & DSSE v1',
     assert.ok(runCli(['--help']).stdout.includes(DISCLAIMER));
     assert.ok(!/attest|Type II|conformity/i.test(rep.markdown.replace(DISCLAIMER, '')));
   });
+
+  it('Req.4 carries the full v4.0.1 title and every message names v4.0.1', () => {
+    const rep = auditPciDssV4({ dir: plant({ 'a.yaml': 'min_tls: "1.0"\nstore_cvv: true\ncde_mfa_required: false\n' }) });
+    assert.equal(rep.pciRequirements.find((r) => r.requirement === 'Req.4').title, 'Protect Cardholder Data with Strong Cryptography During Transmission Over Open, Public Networks');
+    assert.ok(rep.findings.length >= 3 && rep.findings.every((f) => f.message.includes('PCI DSS v4.0.1 Req.')));
+  });
 });
