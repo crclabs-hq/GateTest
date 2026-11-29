@@ -107,7 +107,7 @@ describe('every other judged rule is held, and nothing is promoted', () => {
     });
   }
 
-  it('no rule stands higher than it did without the verdicts, and exactly one effect changes', () => {
+  it('no rule stands higher than it did without the verdicts, and exactly the judged-to-failure effects change', () => {
     const rank = { unproven: 0, warning: 1, proven: 2 };
     const changed = [];
     for (const r of withFile.rules) {
@@ -115,7 +115,8 @@ describe('every other judged rule is held, and nothing is promoted', () => {
       assert.ok(rank[r.standing] <= rank[was.state], `${r.ruleId} was promoted`);
       if (effectOf(withFile, r.ruleId, r.module, DURING_GRACE) !== effectOf(without, r.ruleId, r.module, DURING_GRACE)) changed.push(r.ruleId);
     }
-    assert.deepEqual(changed, [QUALITY]);
+    // the estate file moves QUALITY; the holdout file (2026-11-30, 499, 76 and 25 judged, none true) moves these three
+    assert.deepEqual(changed, ['links:javascript-href', 'perf:render-blocking', QUALITY, 'wp-php:xss-echo']);
   });
 });
 
