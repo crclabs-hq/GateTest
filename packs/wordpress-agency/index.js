@@ -276,9 +276,10 @@ function auditSinglePlugin(context, spec, prefix, options) {
     if (phpFiles.length === 0 && notChecked.length === 0) {
       notChecked.push({ path: prefix || '.', reason: 'no .php files found in plugin directory' });
     }
+    const astFor = typeof context.phpAstContext === 'function' ? context.phpAstContext(pluginDir, phpFiles) : () => ({});
     for (const file of phpFiles) {
       try {
-        const res = context.analyzePhpSource(file.content, file.relPath);
+        const res = context.analyzePhpSource(file.content, file.relPath, astFor(file.relPath));
         for (const hit of (res && res.findings) || []) {
           findings.push(mapAstFinding(hit, file.relPath, prefix));
         }

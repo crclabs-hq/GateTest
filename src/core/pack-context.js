@@ -15,6 +15,8 @@ const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { runSovereignGate: executeSovereignGate } = require('./sovereign-gate');
 const { analyzePhpWordPress } = require('./ast-php');
+const { collectPluginAuthContext } = require('./ast-php-wp-authz');
+const { createShipScopeForDir } = require('./wp-ship-scope');
 const { analyzePythonSecurity } = require('./ast-python');
 const { analyzeJsTaint } = require('./cfg-taint');
 const { generateAibom: buildAibom } = require('./aibom-cyclonedx');
@@ -343,7 +345,15 @@ function createCoreContext(options = {}) {
     runSovereignGate: (targetDir, opts = {}) => (targetDir && typeof targetDir === 'object'
       ? executeSovereignGate(targetDir)
       : executeSovereignGate({ ...opts, dir: targetDir })),
-    analyzePhpSource: (source, filePath = 'input.php') => analyzePhpWordPress(source, filePath),
+    analyzePhpSource: (source, filePath = 'input.php', astCtx = {}) => analyzePhpWordPress(source, filePath, astCtx),
+    // Plugin-wide authorization facts for the PHP prover: nonce flags set in one file and read via `global` in
+    // another, capability-checking permission callbacks defined in a base class, and per-file ship scope.
+    // Returns (relPath) => options for analyzePhpSource.
+    phpAstContext: (dir, files) => {
+      const auth = collectPluginAuthContext(files.map((f) => f.content));
+      const scope = typeof dir === 'string' && dir ? createShipScopeForDir(dir) : null;
+      return (relPath) => ({ ...auth, notShipped: Boolean(scope && scope.isNotShipped(relPath)) });
+    },
     analyzePythonSource: (source, filePath = 'input.py') => analyzePythonSecurity(source, filePath),
     analyzeJsCfgTaint: (source, filePath = 'input.js') => analyzeJsTaint(source, filePath),
     generateAibom: (targetDir, opts = {}) => buildAibom(targetDir, opts),

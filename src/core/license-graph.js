@@ -12,6 +12,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { isExcludedDir } = require('./walk-excludes');
 const { purlFor } = require('./sbom-cyclonedx');
+const { spdxCanonical, spdxException, normalizeLooseLicense, RESTRICTED_RE, STRONG_RE, WEAK_RE, isCompatibleWithRoot } = require('./license-spdx');
+const { createOfflineLicenseResolver, detectRootLicense, licenseFieldToString, readRegularFileNoFollow } = require('./license-offline-resolve');
 
 const PKG_VERSION = require('../../package.json').version;
 const MAX_LOCKFILE_BYTES = 16 * 1024 * 1024;
@@ -35,14 +37,15 @@ function classifySingleLicense(token) {
   const raw = String(token || '').trim();
   const low = raw.toLowerCase();
   const canonical = CANONICAL_BY_LOWER.get(low) || (Object.prototype.hasOwnProperty.call(LEGACY_ALIASES, low) ? LEGACY_ALIASES[low] : null);
-  const id = canonical || raw;
-  if (canonical) {
-    const category = STRONG_COPYLEFT.has(canonical) ? 'strong-copyleft' : (WEAK_COPYLEFT.has(canonical) ? 'weak-copyleft' : 'permissive');
-    return { category, normalized: canonical, isSpdxId: true, identifiers: [canonical] };
-  }
-  if (/^(?:A?GPL)-\d/i.test(id)) return { category: 'strong-copyleft', normalized: id, isSpdxId: false, identifiers: [id] };
-  if (/^(?:LGPL|EPL|CDDL|MPL)-\d/i.test(id)) return { category: 'weak-copyleft', normalized: id, isSpdxId: false, identifiers: [id] };
-  return { category: 'missing-or-unknown', normalized: id || 'UNKNOWN', isSpdxId: false, identifiers: id ? [id] : [] };
+  const listed = spdxCanonical(raw);
+  const id = canonical || listed || raw;
+  const make = (category, isSpdxId) => ({ category, normalized: id || 'UNKNOWN', isSpdxId, identifiers: id ? [id] : [] });
+  if (canonical) return make(STRONG_COPYLEFT.has(canonical) ? 'strong-copyleft' : (WEAK_COPYLEFT.has(canonical) ? 'weak-copyleft' : 'permissive'), true);
+  if (STRONG_RE.test(id)) return make('strong-copyleft', Boolean(listed));
+  if (WEAK_RE.test(id)) return make('weak-copyleft', Boolean(listed));
+  // A valid SPDX id outside the copyleft families (FSL-1.1-MIT, W3C, ...) is neither missing nor unverified.
+  if (listed) return make(RESTRICTED_RE.test(listed) ? 'missing-or-unknown' : 'permissive', true);
+  return make('missing-or-unknown', false);
 }
 
 function parseSpdxExpression(expr) {
@@ -77,7 +80,7 @@ function parseSpdxExpression(expr) {
     if (peek() === 'WITH') {
       take(); const exc = peek();
       if (!exc || /^(\(|\)|AND|OR|WITH)$/.test(exc)) return null;
-      take(); return { category: base.category, normalized: `${base.normalized} WITH ${exc}`, isCompound: true, allSpdx: base.isSpdxId && /^[A-Za-z0-9.-]+$/.test(exc), identifiers: base.identifiers };
+      take(); return { category: base.category, normalized: `${base.normalized} WITH ${exc}`, isCompound: true, allSpdx: base.isSpdxId && Boolean(spdxException(exc)), identifiers: base.identifiers };
     }
     return { category: base.category, normalized: base.normalized, isCompound: false, allSpdx: base.isSpdxId, identifiers: base.identifiers };
   };
@@ -111,18 +114,6 @@ const isContainedInRoot = (root, target) => {
   const rel = path.relative(root, target);
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 };
-
-function readRegularFileNoFollow(filePath, maxBytes) {
-  let fd = null;
-  try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) return { ok: false, reason: 'not-regular-file' };
-    if (st.size > maxBytes) return { ok: false, reason: `exceeds ${maxBytes} byte cap (${st.size} bytes)` };
-    return { ok: true, content: fs.readFileSync(fd, 'utf8') };
-  } catch (err) { return { ok: false, reason: (err && err.code) || 'read-error' }; }
-  finally { if (fd !== null) { try { fs.closeSync(fd); } catch { /* error-ok: fd close cleanup */ } } }
-}
 
 function collectLockfilesFromDir(targetDir, opts = {}) {
   const maxBytes = typeof opts.maxBytes === 'number' ? opts.maxBytes : MAX_LOCKFILE_BYTES;
@@ -159,11 +150,12 @@ function collectLockfilesFromDir(targetDir, opts = {}) {
 
 function makeGraphBuilder() {
   const nodes = new Map(); const edges = new Map();
-  const addPkg = (ecosystem, name, version, lockfile, licenseRaw = '', dev = false) => {
+  const addPkg = (ecosystem, name, version, lockfile, licenseRaw = '', dev = false, installRel = null) => {
     const purl = purlFor(name, version, ECOSYSTEM_PURL[ecosystem] || ecosystem);
     const existing = nodes.get(purl);
+    if (existing && existing.dev && !dev) existing.dev = false; // shipped if any instance of this package ships
     if (!existing || (existing.licenseRaw === '' && licenseRaw !== '')) {
-      nodes.set(purl, { name, version, ecosystem, bomRef: purl, purl, lockfile, dev: Boolean(dev), licenseRaw });
+      nodes.set(purl, { name, version, ecosystem, bomRef: purl, purl, lockfile, dev: Boolean(dev) && (!existing || existing.dev), licenseRaw, ...(installRel ? { installRel } : {}) });
     }
     return purl;
   };
@@ -198,7 +190,7 @@ function parseNpmLock(lockText, pkgText, lockRel, graph, opts) {
       const idx = key.lastIndexOf('node_modules/');
       if (!key || !p || p.link || typeof p.version !== 'string' || idx < 0) continue;
       const name = p.name || key.slice(idx + 13);
-      keyToRef.set(key, graph.addPkg('npm', name, p.version, lockRel, p.license || '', p.dev));
+      keyToRef.set(key, graph.addPkg('npm', name, p.version, lockRel, p.license || '', p.dev, key));
       if (!firstByName.has(name)) firstByName.set(name, key);
     }
     const depNames = (o, isRoot) => Object.keys({ ...(o.dependencies || {}), ...(o.optionalDependencies || {}), ...(o.peerDependencies || {}), ...(isRoot && includeDev ? (o.devDependencies || {}) : {}) });
@@ -339,6 +331,20 @@ function computeShortestPaths(nodes, edges) {
   return paths;
 }
 
+/** Each lock directory's own licence from its manifest, else the project-wide `fallback`. */
+function rootLicenseByDir(byDir, fallback) {
+  const out = new Map();
+  for (const [dir, files] of byDir) {
+    let raw = null;
+    for (const f of ['package.json', 'composer.json']) {
+      try { const j = files[f] ? JSON.parse(files[f].content) : null; raw = raw || licenseFieldToString(j); } catch { /* error-ok: an unparseable manifest names no licence */ }
+    }
+    raw = raw || (dir === '.' ? fallback : null) || null;
+    if (raw) out.set(dir, classifySpdxLicense(normalizeLooseLicense(raw)));
+  }
+  return out;
+}
+
 /** Analyze an in-memory map of `{ relativePath: fileContent }` lockfiles offline. */
 function analyzeLockfileContents(filesMap, opts = {}) {
   const graph = makeGraphBuilder();
@@ -366,15 +372,34 @@ function analyzeLockfileContents(filesMap, opts = {}) {
     if (b['requirements.txt']) run(b['requirements.txt'], () => parseRequirementsTxt(b['requirements.txt'].content, b['requirements.txt'].rel, graph));
   }
   const paths = computeShortestPaths(graph.nodes, graph.edges);
+  const rootByDir = rootLicenseByDir(byDir, opts.rootLicense);
+  const shippedOnly = opts.includeDevLicenses !== true;
+  const unresolved = new Map();
   const packages = [...graph.nodes.values()].sort((a, b) => (a.bomRef < b.bomRef ? -1 : 1)).map((n) => {
     const hopPath = paths.get(n.bomRef) || [];
     const hops = hopPath.length > 0 ? hopPath.length - 1 : null;
-    return { ...n, direct: hops === 1, hops, hopPath, license: classifySpdxLicense(n.licenseRaw) };
+    const devOnly = shippedOnly && n.dev;
+    const res = n.licenseRaw === '' && !devOnly && typeof opts.resolveLicense === 'function' ? opts.resolveLicense(n) : null;
+    const licenseRaw = res ? res.license : n.licenseRaw;
+    const license = classifySpdxLicense(licenseRaw);
+    const rootLic = rootByDir.get(path.posix.dirname(n.lockfile || '.')) || null;
+    let exempt = null;
+    if (devOnly) exempt = 'dev-only';
+    else if ((license.category === 'strong-copyleft' || license.category === 'weak-copyleft') && rootLic && isCompatibleWithRoot(license, rootLic)) exempt = 'root-compatible';
+    const notChecked = !devOnly && license.status === 'NOT CHECKED';
+    if (notChecked) { if (!unresolved.has(n.lockfile)) unresolved.set(n.lockfile, []); unresolved.get(n.lockfile).push(`${n.name}@${n.version}`); }
+    return { ...n, licenseRaw, ...(res ? { licenseSource: res.source } : {}), direct: hops === 1, hops, hopPath, license, exempt, notChecked, ...(exempt === 'root-compatible' ? { rootLicense: rootLic.normalized } : {}) };
   });
+  for (const [file, names] of [...unresolved.entries()].sort((a, z) => a[0].localeCompare(z[0]))) {
+    notChecked.push({ file, reason: `licence not resolvable offline for ${names.length} package(s) (no licence in the lockfile; no node_modules/vendor manifest or LICENSE text on disk): ${names.slice(0, 5).join(', ')}${names.length > 5 ? ', ...' : ''}` });
+  }
   const findings = [];
-  const c = { strongCopyleft: 0, weakCopyleft: 0, permissive: 0, missingOrUnknown: 0, blocked: 0, advisory: 0 };
+  const c = { strongCopyleft: 0, weakCopyleft: 0, permissive: 0, missingOrUnknown: 0, blocked: 0, advisory: 0, notCheckedPackages: 0, devOnly: 0, rootCompatible: 0 };
   for (const p of packages) {
     const cat = p.license.category;
+    if (p.exempt === 'dev-only') { c.devOnly += 1; continue; }
+    if (p.exempt === 'root-compatible') { c.rootCompatible += 1; continue; }
+    if (p.notChecked) { c.notCheckedPackages += 1; continue; }
     if (cat === 'strong-copyleft') { c.strongCopyleft += 1; c.blocked += 1; }
     else if (cat === 'weak-copyleft') { c.weakCopyleft += 1; c.advisory += 1; }
     else if (cat === 'permissive') c.permissive += 1;
@@ -390,12 +415,13 @@ function analyzeLockfileContents(filesMap, opts = {}) {
       });
     }
   }
+  const reportable = packages.filter((p) => !p.exempt && !p.notChecked && p.license.category !== 'permissive');
   const status = packages.length === 0 ? 'NOT CHECKED' : (c.strongCopyleft > 0 ? 'BLOCKED'
-    : (c.weakCopyleft > 0 || c.advisory > 0 ? 'ADVISORY' : (c.permissive === 0 ? 'NOT CHECKED' : (c.missingOrUnknown > 0 ? 'ADVISORY' : 'PASSED'))));
+    : (c.weakCopyleft > 0 || c.advisory > 0 ? 'ADVISORY' : (c.permissive === 0 && c.missingOrUnknown === 0 ? 'NOT CHECKED' : (c.missingOrUnknown > 0 ? 'ADVISORY' : 'PASSED'))));
   const edges = ['root', ...packages.map((p) => p.bomRef)].map((ref) => ({ ref, dependsOn: graph.edges.has(ref) ? [...graph.edges.get(ref)].sort() : [] }));
   return {
     status, appName, parsedFiles: parsedFiles.sort(), ecosystems: [...new Set(packages.map((p) => p.ecosystem))].sort(),
-    packages, edges, findings, summary: { totalPackages: packages.length, ...c, notCheckedFiles: notChecked.length }, notChecked,
+    packages, reportable, edges, findings, summary: { totalPackages: packages.length, ...c, notCheckedFiles: notChecked.length }, notChecked,
   };
 }
 
@@ -403,7 +429,11 @@ function analyzeLockfileContents(filesMap, opts = {}) {
 function analyzeLicenseGraph(targetDir, opts = {}) {
   const collected = collectLockfilesFromDir(targetDir, opts);
   const fallbackName = typeof targetDir === 'string' && targetDir.trim() ? path.basename(path.resolve(targetDir)) : 'project';
-  return analyzeLockfileContents(collected.filesMap, { ...opts, appName: opts.appName || fallbackName, initialNotChecked: collected.notChecked });
+  return analyzeLockfileContents(collected.filesMap, {
+    ...opts, appName: opts.appName || fallbackName, initialNotChecked: collected.notChecked,
+    resolveLicense: opts.resolveLicense || createOfflineLicenseResolver(targetDir),
+    rootLicense: opts.rootLicense === undefined ? detectRootLicense(targetDir) : opts.rootLicense,
+  });
 }
 
 function deterministicUrnUuid(seed) {

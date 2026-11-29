@@ -13,7 +13,7 @@ const { validatePackDirectory, validateAllPacks, loadValidatedPack } = require('
 const { createCoreContext, validateSarifReport } = require('../src/core/pack-context');
 
 const FIXED_TS = '2026-11-28T12:00:00.000Z';
-const EXPECTED_FRAMEWORKS = ['SOC2', 'ISO27001', 'PCI-DSS-4.0', 'HIPAA', 'EU-CRA', 'EU-AI-ACT'];
+const EXPECTED_FRAMEWORKS = ['ISO27001', 'PCI-DSS-4.0', 'HIPAA', 'EU-CRA', 'EU-AI-ACT'];
 const PINNED_IMAGE = 'node:22-alpine@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
 function withTempDir(fn) {
@@ -47,7 +47,7 @@ function writeVulnerableFixture(dir) {
 }
 
 function writeHardenedFixture(dir, includeDockerignore = true) {
-  writeFile(dir, 'Dockerfile', `FROM ${PINNED_IMAGE}\nWORKDIR /app\nCOPY package.json ./\nUSER 10001\nCMD ["node", "server.js"]\n`);
+  writeFile(dir, 'Dockerfile', `FROM ${PINNED_IMAGE}\nWORKDIR /app\n${includeDockerignore ? 'COPY package.json ./' : 'COPY . ./'}\nUSER 10001\nCMD ["node", "server.js"]\n`);
   if (includeDockerignore) writeFile(dir, '.dockerignore', 'node_modules\n.git\n');
   writeFile(dir, 'docker-compose.yml', `services:\n  agent:\n    image: ${PINNED_IMAGE}\n    privileged: false\n    read_only: true\n    user: "10001:10001"\n`);
   writeFile(dir, '.mcp.json', JSON.stringify({
@@ -58,6 +58,17 @@ function writeHardenedFixture(dir, includeDockerignore = true) {
       },
     },
   }, null, 2));
+}
+
+// A roll-up has no file and no line, is advisory, never blocks, and never mentions SOC 2 (no SOC 2 mapping in any tier).
+function assertRollupsHonest(result) {
+  for (const r of result.rollups || []) {
+    assert.equal('file' in r, false, 'roll-up must not carry a file');
+    assert.equal('line' in r, false, 'roll-up must not carry a line');
+    assert.equal(r.decision.effect, 'warn');
+    assert.ok(r.derivedFrom && r.derivedFrom.total >= 1, 'a roll-up of nothing is not a finding');
+    assert.doesNotMatch(JSON.stringify(r), /SOC ?2/i);
+  }
 }
 
 describe('packs/sovereign-oci-agent-zero-trust — contract & four-state controls', () => {
@@ -86,7 +97,9 @@ describe('packs/sovereign-oci-agent-zero-trust — contract & four-state control
       const ruleIds = new Set(res.findings.map((f) => f.ruleId));
       assert.ok(ruleIds.has('sovereign-oci-hardening'));
       assert.ok(ruleIds.has('sovereign-agent-zero-egress'));
-      assert.ok(ruleIds.has('sovereign-compliance-gap'));
+      assert.ok(((res.rollups) || []).some((r) => r.ruleId === 'sovereign-compliance-gap'), 'expected a run-level roll-up');
+      assert.ok(!res.findings.some((f) => f.ruleId === 'sovereign-compliance-gap'), 'a roll-up is never a located finding');
+      assertRollupsHonest(res);
       assert.deepEqual(res.artifacts.frameworks.map((fw) => fw.id), EXPECTED_FRAMEWORKS);
       assert.ok(res.artifacts.correlatedDossier && res.artifacts.correlatedDossier.summary.blockingCount === 0);
       assert.equal(validateSarifReport(JSON.parse(res.reports.sarif)).valid, true);
