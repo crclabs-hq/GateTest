@@ -1247,6 +1247,18 @@ class SecretsModule extends BaseModule {
     return value;
   }
 
+  /**
+   * Does `text` hold a live-format provider credential (any VENDOR_SHAPED pattern of this module),
+   * also when regex syntax or sentence words are wrapped around it? A live key always blocks (Craig
+   * 2026-11-30), so no value-shape exemption (regex fragment, validator sentence) may apply to it.
+   * Lookaround and group syntax is dropped before the check so `sk_live_(?=4eC3...)` is still seen.
+   */
+  _carriesLiveCredential(text) {
+    const flat = String(text).replace(/\(\?[=!:]|\(\?<[=!]|[()]/g, '');
+    return this.patterns.some((p) => VENDOR_SHAPED_TYPES.has(p.type)
+      && [text, flat].some((t) => new RegExp(p.regex.source, p.regex.flags.replace('g', '')).test(t)));
+  }
+
   /** The assigned name and the whole quoted value of a name-keyed match, through the closing quote; null when the literal is not the whole right-hand side. */
   _wholeQuotedSlotValue(scanLine, m, lines, i) {
     const quote = (m[0].match(/(['"])[^'"]*$/) || [])[1];
@@ -1568,7 +1580,8 @@ class SecretsModule extends BaseModule {
             continue;
           }
           if (TEMPLATE_SLOT_VALUE_RE.test(m[0]) || BCRYPT_HASH_VALUE_RE.test(m[0])
-            || (IDENTIFIER_KEYED_TYPES.has(pattern.type) && holdsNonCredentialText(m[0], scanLine.slice(0, m.index).replace(/[\w$]*$/, '')))) {
+            || (IDENTIFIER_KEYED_TYPES.has(pattern.type) && !this._carriesLiveCredential(m[0])
+              && holdsNonCredentialText(m[0], scanLine.slice(0, m.index).replace(/[\w$]*$/, '')))) {
             if (!pattern.regex.global) break;
             continue;
           }

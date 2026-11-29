@@ -66,6 +66,12 @@ describe('secrets: values that are not credentials (RealVuln holdout)', () => {
   it('FIRES: an env fallback URL carrying a real password on a named host', async () => {
     assert.ok((await secrets({ 'db.ts': `export const u = process.env.DATABASE_URL || "postgres://app:${KEY}@db.internal:5432/app";\n` })).length > 0);
   });
+  it('FIRES: a live key inside lookaround syntax is not a regex fragment', async () => {
+    assert.ok((await secrets({ 'k.ts': 'const token = "sk_live_(?=Zq8vN3xRt7Lp2KdWm5Yb9HcF)(.*)";\n' })).length > 0); // merjax:allow-secret
+  });
+  it('FIRES: a live key inside a validator-shaped sentence under errors.<slot>', async () => {
+    assert.ok((await secrets({ 'k.ts': 'errors.password = "Password sk_live_Zq8vN3xRt7Lp2KdWm5Yb9HcF is required.";\n' })).length > 0); // merjax:allow-secret
+  });
   it('FIRES: a live-format provider key is never quieted', async () => {
     assert.ok((await secrets({ 'k.ts': `const message = "Token is required."; const t = "ghp_${'a1B2c3D4e5'.repeat(4).slice(0, 36)}";\n` })).length > 0);
   });
