@@ -27,7 +27,6 @@ const NPM_INSTALL_HOOKS = new Set(['preinstall', 'install', 'postinstall', 'prep
 const COMPOSER_INSTALL_HOOKS = new Set(['pre-install-cmd', 'post-install-cmd', 'pre-update-cmd', 'post-update-cmd']);
 const NPM_DEP_SECTIONS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
 const HEX40_RE = /^[0-9a-f]{40}$/i;
-const VALID_SRI_RE = /^(?:sha512|sha384|sha256)-[A-Za-z0-9+/]{32,}={0,2}(?:\s+(?:sha512|sha384|sha256)-[A-Za-z0-9+/]{32,}={0,2})*$/;
 const SHA1_SRI_RE = /^sha1-[A-Za-z0-9+/]{27}=$/;
 const STRONG_SRI_TOKEN_RE = /^(?:sha512|sha384|sha256)-[A-Za-z0-9+/]{32,}={0,2}$/;
 const GIT_PINNED_RE = /^git\+[a-z]+:\/\/\S+#[0-9a-f]{40}$/i;
