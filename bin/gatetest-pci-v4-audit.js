@@ -3,9 +3,13 @@
 
 /** Offline PCI DSS v4.0.1 Payment-Security Technical Evidence Auditor CLI (`gatetest-pci-v4-audit`). */
 
-const { auditPciDssV4, toSarif, verifyPciDssV4Envelope, readRegularFileNoFollow, atomicWriteNoFollow } = require('../src/core/pci-dss-v4-audit');
+const { auditPciDssV4, toSarif, verifyPciDssV4Envelope, readRegularFileNoFollow, atomicWriteNoFollow, DISCLAIMER } = require('../src/core/pci-dss-v4-audit');
 
-const USAGE = 'Usage: gatetest-pci-v4-audit [--dir <path>] [--file <path>...] [--sign-key <priv.pem>] [--out <path>] [--sarif <path>] [--verify <dsse.json> --pubkey <pub.pem>] [--json] [--help]';
+const USAGE = [
+  'Usage: gatetest-pci-v4-audit [--dir <path>] [--file <path>...] [--sign-key <priv.pem>] [--out <path>] [--sarif <path>] [--verify <dsse.json> --pubkey <pub.pem>] [--json] [--help]',
+  DISCLAIMER,
+  'A requirement reads PASSED only when a positive signal for it was found (file:line shown); otherwise NOT CHECKED. Findings are ADVISORY unless the rule has proven standing in website/app/data/rule-standing.json. tsconfig.json and .vscode/*.json are read as JSONC.',
+].join('\n');
 const VALUE_FLAGS = new Map([['--dir', 'dir'], ['--sign-key', 'signKey'], ['--out', 'out'], ['--sarif', 'sarif'], ['--verify', 'verify'], ['--pubkey', 'pubkey']]);
 
 function parseArgs(argv) {

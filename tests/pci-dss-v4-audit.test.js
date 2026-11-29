@@ -7,8 +7,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { makeTempDir } = require('./helpers/tmp-dir');
-const { PCI_DSS_V4_PREDICATE_TYPE, auditPciDssV4, toSarif, renderMarkdown, signPciDssV4Report, verifyPciDssV4Envelope } = require('../src/core/pci-dss-v4-audit');
+const { DISCLAIMER, PCI_DSS_V4_PREDICATE_TYPE, auditPciDssV4, toSarif, renderMarkdown, signPciDssV4Report, verifyPciDssV4Envelope } = require('../src/core/pci-dss-v4-audit');
 
+const proven = (ruleId) => ({ rules: [{ ruleId, module: 'pciDssV4', tp: 100, fp: 0, controlPairs: 1 }] });
 const CLI = path.join(__dirname, '..', 'bin', 'gatetest-pci-v4-audit.js');
 const roots = [];
 function plant(files) {
@@ -59,7 +60,7 @@ describe('pci-dss-v4-audit control pairs, pciRequirements[], honesty & DSSE v1',
     ]);
   });
 
-  it('control pair per rule: fires BLOCKED on each of the 5 PCI DSS v4.0.1 violations and stays quiet on hardened controls', () => {
+  it('control pair per rule: each violation is ADVISORY without proven standing (BLOCKED with it) and the hardened control reads PASSED for that requirement only', () => {
     const cases = [
       { req: 'Req.3', rule: 'pci-req-3-sad-stored-post-auth', bad: 'const cfg = { saveCvv: true, persist_track_data: true, retain_pin_block: true };', good: 'const cfg = { saveCvv: false, persist_track_data: false, retain_pin_block: false };', file: 'checkout.js' },
       { req: 'Req.4', rule: 'pci-req-4-weak-cde-transport', bad: 'min_tls: "1.1"\npan_cleartext_transit: true\ncde_tls_enabled: false\n', good: 'min_tls: "1.2"\npan_cleartext_transit: false\ncde_tls_enabled: true\n', file: 'tls.yaml' },
@@ -69,12 +70,14 @@ describe('pci-dss-v4-audit control pairs, pciRequirements[], honesty & DSSE v1',
     ];
     for (const c of cases) {
       const badRes = auditPciDssV4({ dir: plant({ [c.file]: c.bad }) });
-      assert.equal(badRes.verdict, 'BLOCKED', c.rule); assert.equal(badRes.exitCode, 1, c.rule);
-      assert.ok(badRes.findings.some((f) => f.ruleId === c.rule && f.requirement === c.req), c.rule);
+      assert.equal(badRes.verdict, 'ADVISORY', c.rule); assert.equal(badRes.exitCode, 0, c.rule);
+      assert.ok(badRes.findings.some((f) => f.ruleId === c.rule && f.requirement === c.req && f.severity === 'ADVISORY'), c.rule);
       const reqRow = badRes.pciRequirements.find((r) => r.requirement === c.req);
-      assert.equal(reqRow.status, 'BLOCKED', c.req); assert.equal(reqRow.findingCount, 3, c.req);
+      assert.equal(reqRow.status, 'ADVISORY', c.req); assert.equal(reqRow.findingCount, 3, c.req);
+      const blocked = auditPciDssV4({ dir: plant({ [c.file]: c.bad }), ledger: proven(c.rule) });
+      assert.equal(blocked.verdict, 'BLOCKED', c.rule); assert.equal(blocked.exitCode, 1, c.rule);
       const goodRes = auditPciDssV4({ dir: plant({ [c.file]: c.good }) });
-      assert.equal(goodRes.verdict, 'PASSED', `control ${c.rule}`); assert.equal(goodRes.exitCode, 0, `control ${c.rule}`);
+      assert.equal(goodRes.verdict, 'ADVISORY', `partial control ${c.rule}`); assert.ok(goodRes.partial); assert.equal(goodRes.exitCode, 0, `control ${c.rule}`); assert.deepEqual(goodRes.findings, []);
       assert.equal(goodRes.pciRequirements.find((r) => r.requirement === c.req).status, 'PASSED', `control ${c.req}`);
     }
   });
@@ -92,21 +95,23 @@ describe('pci-dss-v4-audit control pairs, pciRequirements[], honesty & DSSE v1',
     const symRoot = path.join(symParent, 'linked-cde'); fs.symlinkSync(realDir, symRoot);
     assert.equal(auditPciDssV4({ dir: symRoot }).verdict, 'NOT CHECKED');
     assert.equal(auditPciDssV4({ dir: plant({ 'bad.json': '{not-json' }) }).verdict, 'NOT CHECKED');
+    const mixed = auditPciDssV4({ dir: plant({ 'cde.json': HARDENED_JSON, 'bad.json': '{not-json' }) });
+    assert.equal(mixed.verdict, 'ADVISORY'); assert.deepEqual(mixed.notChecked.map((n) => n.path), ['bad.json']);
   });
 
   it('emits SARIF 2.1.0, Markdown, and Ed25519 DSSE v1 with tamper & wrong-key rejection', () => {
     const kp = genKeypair(); const other = genKeypair();
     const report = auditPciDssV4({ dir: plant({ 'cde.json': VULNERABLE_ALL }) });
-    assert.equal(report.verdict, 'BLOCKED');
-    assert.ok(report.pciRequirements.every((r) => r.status === 'BLOCKED' && r.findingCount > 0));
+    assert.equal(report.verdict, 'ADVISORY');
+    assert.ok(report.pciRequirements.every((r) => r.status === 'ADVISORY' && r.findingCount > 0));
     const sarif = toSarif(report);
     assert.equal(sarif.version, '2.1.0'); assert.equal(sarif.runs[0].results.length, report.findings.length);
-    assert.match(renderMarkdown(report), /# PCI DSS v4\.0\.1 Technical Evidence Audit: BLOCKED/);
+    assert.match(renderMarkdown(report), /# PCI DSS v4\.0\.1 Technical Evidence Report: ADVISORY/);
     const env = signPciDssV4Report(report, kp.privateKey);
     const ok = verifyPciDssV4Envelope(env, kp.publicKey);
     assert.equal(ok.verified, true); assert.equal(ok.statement.predicateType, PCI_DSS_V4_PREDICATE_TYPE); assert.equal(ok.pciRequirements.length, 5);
     assert.equal(verifyPciDssV4Envelope(env, other.publicKey).verified, false);
-    const tampered = { ...env, payload: Buffer.from(Buffer.from(env.payload, 'base64').toString('utf8').replace('BLOCKED', 'PASSED')).toString('base64') };
+    const tampered = { ...env, payload: Buffer.from(Buffer.from(env.payload, 'base64').toString('utf8').replace('ADVISORY', 'PASSED')).toString('base64') };
     assert.equal(verifyPciDssV4Envelope(tampered, kp.publicKey).verified, false);
   });
 
@@ -121,7 +126,33 @@ describe('pci-dss-v4-audit control pairs, pciRequirements[], honesty & DSSE v1',
     const tamperedPath = path.join(dir, 'tampered.json');
     fs.writeFileSync(tamperedPath, fs.readFileSync(outPath, 'utf8').replace('"sig": "', '"sig": "AA'), 'utf8');
     assert.equal(runCli(['--verify', tamperedPath, '--pubkey', path.join(dir, 'pub.pem')]).status, 1);
-    assert.equal(runCli(['--file', path.join(dir, 'bad.json')]).status, 1);
+    assert.equal(runCli(['--file', path.join(dir, 'bad.json')]).status, 0);
     assert.equal(runCli(['--dir', plant({})]).status, 2);
+  });
+
+  it('evidence gate: a repo with no PCI keys (allbad shape) is NOT CHECKED, never PASSED; evidence counts items not files', () => {
+    const none = auditPciDssV4({ dir: plant({ 'app.js': 'const a = 1;\n', 'config.yaml': 'name: demo\nport: 80\n', 'readme.json': '{"a":1}' }) });
+    assert.equal(none.verdict, 'NOT CHECKED'); assert.equal(none.exitCode, 2); assert.equal(none.inspectedFiles.length, 3);
+    assert.ok(none.pciRequirements.every((r) => r.status === 'NOT CHECKED' && r.evidenceCount === 0 && /no evidence for this control found in the files read/.test(r.reason)));
+    const one = auditPciDssV4({ dir: plant({ 'a.yaml': 'cde_mfa_required: true\n', 'b.yaml': 'x: 1\n', 'c.yaml': 'y: 2\n' }) });
+    const r8 = one.pciRequirements.find((r) => r.requirement === 'Req.8');
+    assert.equal(r8.evidenceCount, 1); assert.equal(r8.evidenceAt, 'a.yaml:1'); assert.equal(one.verdict, 'ADVISORY'); assert.match(one.markdown, /evidence at `a\.yaml:1`/);
+  });
+
+  it('JSONC: a commented tsconfig.json is read, not rejected; a genuinely broken file is NOT CHECKED for that file only', () => {
+    const rep = auditPciDssV4({ dir: plant({ 'tsconfig.json': '/* eslint-disable */\n{\n  // strict\n  "compilerOptions": { "strict": true, },\n}\n', 'cde.json': HARDENED_JSON, 'broken.json': '{ nope' }) });
+    assert.deepEqual(rep.notChecked.map((n) => n.path), ['broken.json']);
+    assert.ok(rep.inspectedFiles.some((f) => f.path === 'tsconfig.json')); assert.equal(rep.verdict, 'ADVISORY');
+  });
+
+  it('is technical evidence, not an attestation: disclaimer in markdown, JSON, SARIF, DSSE and --help; predicate type is technical-evidence', () => {
+    const kp = genKeypair();
+    const rep = auditPciDssV4({ dir: plant({ 'cde.json': HARDENED_JSON }), privateKeyPem: kp.privateKey });
+    assert.ok(PCI_DSS_V4_PREDICATE_TYPE.includes('/technical-evidence/') && !/attest/i.test(PCI_DSS_V4_PREDICATE_TYPE));
+    assert.equal(rep.disclaimer, DISCLAIMER); assert.ok(rep.markdown.includes(DISCLAIMER));
+    assert.equal(toSarif(rep).runs[0].properties.disclaimer, DISCLAIMER);
+    assert.equal(JSON.parse(Buffer.from(rep.dsse.payload, 'base64').toString('utf8')).predicate.disclaimer, DISCLAIMER);
+    assert.ok(runCli(['--help']).stdout.includes(DISCLAIMER));
+    assert.ok(!/attest|Type II|conformity/i.test(rep.markdown.replace(DISCLAIMER, '')));
   });
 });

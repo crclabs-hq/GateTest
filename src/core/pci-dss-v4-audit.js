@@ -2,7 +2,7 @@
 
 /**
  * Offline Zero-Egress PCI DSS v4.0.1 Payment-Security Technical Evidence Auditor.
- * Deterministic SHA-256 digests, O_NOFOLLOW/lstatSync symlink containment, four-state honesty,
+ * Deterministic SHA-256 digests, O_NOFOLLOW symlink containment (no lstat-then-open race), four-state honesty,
  * pciRequirements[] mapping, SARIF 2.1.0, Markdown, Ed25519 DSSE v1 / in-toto Statement v1.
  */
 
@@ -12,9 +12,14 @@ const path = require('node:path');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { isExcludedDirAt } = require('./walk-excludes');
+const { standingFor } = require('./rule-standing');
+const { stripJsonc } = require('./jsonc');
 const PKG_VERSION = require('../../package.json').version;
 
-const PCI_DSS_V4_PREDICATE_TYPE = 'https://gatetest.io/schemas/pci-dss-v4-audit/v1';
+const PCI_DSS_V4_PREDICATE_TYPE = 'https://gatetest.io/technical-evidence/pci-dss-v4-audit/v1';
+const DISCLAIMER = 'Technical evidence only. This is not an attestation, certification or assessment of legal or regulatory compliance.';
+const NO_EVIDENCE_REASON = 'no evidence for this control found in the files read';
+const MODULE_NAME = 'pciDssV4';
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -29,7 +34,7 @@ const PCI_REQUIREMENTS = Object.freeze([
   Object.freeze({ requirement: 'Req.3', title: 'Protect Stored Account Data (No Post-Auth SAD Storage)', ruleId: 'pci-req-3-sad-stored-post-auth' }),
   Object.freeze({ requirement: 'Req.4', title: 'Protect Cardholder Data with Strong Cryptography During Transmission', ruleId: 'pci-req-4-weak-cde-transport' }),
   Object.freeze({ requirement: 'Req.6.4.3', title: 'Manage and Authorize All Payment Page Scripts', ruleId: 'pci-req-6-4-3-unverified-payment-script' }),
-  Object.freeze({ requirement: 'Req.8', title: 'Identify Users and Authenticate Access to CDE Components', ruleId: 'pci-req-8-cde-mfa-disabled' }),
+  Object.freeze({ requirement: 'Req.8', title: 'Identify Users and Authenticate Access to System Components', ruleId: 'pci-req-8-cde-mfa-disabled' }),
   Object.freeze({ requirement: 'Req.10', title: 'Log and Monitor All Access to System Components and Cardholder Data', ruleId: 'pci-req-10-audit-log-tamper-unprotected' }),
 ]);
 
@@ -43,6 +48,8 @@ const CDE_MFA_KEYS = new Set(['cdemfarequired', 'cdemfaenabled', 'admincdemfareq
 const WEAK_CRED_KEYS = new Set(['allowdefaultpasswords', 'allowvendordefaultpasswords', 'sharedcdecredentials', 'allowsharedcdeaccounts']);
 const AUDIT_PROTECT_KEYS = new Set(['auditlogimmutable', 'logtamperdetection', 'auditlogappendonly', 'auditlogintegrity']);
 const AUDIT_RETENTION_KEYS = new Set(['auditretentiondays', 'auditlogretentiondays', 'cdeauditretentiondays']);
+
+const MODERN_TLS_RE = /^(?:tlsv?|v)?1[._][23]$/i;
 
 const sha256Hex = (d) => crypto.createHash('sha256').update(d).digest('hex');
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
@@ -58,12 +65,11 @@ const safeEqualText = (a, b) => typeof a === 'string' && typeof b === 'string' &
 const asBool = (v) => (typeof v === 'boolean' ? v : (typeof v === 'string' ? (v.trim().toLowerCase() === 'true' ? true : (v.trim().toLowerCase() === 'false' ? false : null)) : null));
 const asNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : (typeof v === 'string' && /^-?\d+(?:\.\d+)?$/.test(v.trim()) ? Number(v.trim()) : null));
 
-/** Atomically read a regular file with O_RDONLY | O_NOFOLLOW + lstatSync/fstatSync containment. */
+/** Atomically read a regular file with O_RDONLY | O_NOFOLLOW + fstatSync containment (a symlink fails the open with ELOOP; no check-then-act). */
 function readRegularFileNoFollow(filePath, maxBytes = MAX_FILE_BYTES, rootPrefix = null) {
   if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return { ok: false, code: 'EINVAL', reason: 'invalid-path' };
   const resolved = path.resolve(filePath); let fd = null;
   try {
-    if (fs.lstatSync(resolved).isSymbolicLink()) return { ok: false, code: 'ELOOP', reason: 'symlink-refused' };
     fd = fs.openSync(resolved, RDONLY_NF);
     const st = fs.fstatSync(fd);
     if (!st.isFile()) return { ok: false, code: 'NOTFILE', reason: 'not-regular-file' };
@@ -75,7 +81,7 @@ function readRegularFileNoFollow(filePath, maxBytes = MAX_FILE_BYTES, rootPrefix
     }
     const buf = fs.readFileSync(fd);
     return { ok: true, content: buf.toString('utf8'), bytes: buf.length, sha256: sha256Hex(buf) };
-  } catch (err) { const code = (err && err.code) || 'EIO'; return { ok: false, code, reason: code === 'ELOOP' ? 'symlink-refused' : `read-error:${code}` }; }
+  } catch (err) { const code = (err && err.code) || 'EIO'; return { ok: false, code, reason: (code === 'ELOOP' || code === 'EMLINK') ? 'symlink-refused' : `read-error:${code}` }; }
   finally { closeQuiet(fd); }
 }
 
@@ -99,9 +105,31 @@ function atomicWriteNoFollow(targetPath, content) {
   } catch (err) { closeQuiet(fd); try { fs.unlinkSync(tmpPath); } catch (e) { void e; /* error-ok: temp cleanup */ } return { ok: false, reason: `Atomic write failed: ${err.message}` }; }
 }
 
-function evaluateKeyValue(relPath, rawKey, value, line, findings) {
+/** BLOCKED only for a rule with proven standing in the rule-standing ledger (none today); otherwise ADVISORY. */
+function severityFor(ruleId, ledger) {
+  const stamp = standingFor(ruleId, MODULE_NAME, ledger ? { ledger } : {});
+  return stamp && stamp.state === 'proven' ? 'BLOCKED' : 'ADVISORY';
+}
+
+/** A positive signal: the key is present with the compliant value. */
+function evidenceForKeyValue(nk, value, b) {
+  if (SAD_STORE_KEYS.has(nk)) return b === false ? ['Req.3', 'post-authorization SAD storage disabled'] : null;
+  if (MIN_TLS_KEYS.has(nk)) return MODERN_TLS_RE.test(String(value ?? '').trim()) ? ['Req.4', 'minimum TLS 1.2 or higher'] : null;
+  if (CLEARTEXT_PAN_KEYS.has(nk)) return b === false ? ['Req.4', 'cleartext PAN transmission disabled'] : null;
+  if (CDE_TLS_ENABLED_KEYS.has(nk)) return b === true ? ['Req.4', 'TLS enabled for CDE payment traffic'] : null;
+  if (SCRIPT_INTEGRITY_KEYS.has(nk)) return b === true ? ['Req.6.4.3', 'payment-script integrity/CSP/inventory enabled'] : null;
+  if (CDE_MFA_KEYS.has(nk)) return b === true ? ['Req.8', 'MFA required for CDE access'] : null;
+  if (WEAK_CRED_KEYS.has(nk)) return b === false ? ['Req.8', 'default/shared CDE credentials disallowed'] : null;
+  if (AUDIT_PROTECT_KEYS.has(nk)) return b === true ? ['Req.10', 'audit-log immutability/tamper detection enabled'] : null;
+  if (AUDIT_RETENTION_KEYS.has(nk)) { const days = asNum(value); return days !== null && days >= 365 ? ['Req.10', 'audit-log retention at least 365 days'] : null; }
+  return null;
+}
+
+function evaluateKeyValue(relPath, rawKey, value, line, findings, evidence, ledger) {
   const nk = normKey(rawKey); const b = asBool(value);
-  const push = (requirement, ruleId, cwe, message) => findings.push({ ruleId, requirement, severity: 'BLOCKED', cwe, file: relPath, line: line > 0 ? line : 1, key: rawKey, message });
+  const good = evidenceForKeyValue(nk, value, b);
+  if (good) evidence.push({ requirement: good[0], file: relPath, line: line > 0 ? line : 1, key: rawKey, signal: good[1] });
+  const push = (requirement, ruleId, cwe, message) => findings.push({ ruleId, requirement, severity: severityFor(ruleId, ledger), cwe, file: relPath, line: line > 0 ? line : 1, key: rawKey, message });
   if (SAD_STORE_KEYS.has(nk) && b === true) push('Req.3', 'pci-req-3-sad-stored-post-auth', 'CWE-312', `PCI DSS Req.3 violation: "${rawKey}" enables post-authorization storage of sensitive authentication data (SAD).`);
   else if (MIN_TLS_KEYS.has(nk) && WEAK_TLS_VALUES.has(String(value ?? '').trim().toLowerCase().replace(/^v/, ''))) push('Req.4', 'pci-req-4-weak-cde-transport', 'CWE-319', `PCI DSS Req.4 violation: "${rawKey}" permits weak transport protocol "${value}" (minimum TLS 1.2 required).`);
   else if (CLEARTEXT_PAN_KEYS.has(nk) && b === true) push('Req.4', 'pci-req-4-weak-cde-transport', 'CWE-319', `PCI DSS Req.4 violation: "${rawKey}" permits cleartext PAN transmission.`);
@@ -113,9 +141,12 @@ function evaluateKeyValue(relPath, rawKey, value, line, findings) {
   else if (AUDIT_RETENTION_KEYS.has(nk)) { const days = asNum(value); if (days !== null && days < 365) push('Req.10', 'pci-req-10-audit-log-tamper-unprotected', 'CWE-778', `PCI DSS Req.10 violation: "${rawKey}" sets audit log retention to ${days} days (minimum 365 days required).`); }
 }
 
-function inspectJsonContent(relPath, content, findings) {
+function inspectJsonContent(relPath, content, findings, evidence, ledger) {
   let doc;
-  try { doc = JSON.parse(content); } catch (err) { return { error: `invalid-json:${err.message}` }; }
+  try { doc = JSON.parse(content); } catch (err) {
+    void err; /* error-ok: retried below as JSONC (tsconfig.json, .vscode/*.json) */
+    try { doc = JSON.parse(stripJsonc(content)); } catch (err2) { return { error: `invalid-json:${err2.message}` }; }
+  }
   if (!doc || typeof doc !== 'object') return { error: 'json-root-not-object' };
   const lines = content.split(/\r?\n/);
   const findKeyLine = (k) => { const idx = lines.findIndex((l) => l.includes(`"${k}"`)); return idx === -1 ? 1 : idx + 1; };
@@ -125,14 +156,14 @@ function inspectJsonContent(relPath, content, findings) {
     for (const key of Object.keys(node).sort()) {
       const val = node[key];
       if (val && typeof val === 'object') visit(val);
-      else evaluateKeyValue(relPath, key, val, findKeyLine(key), findings);
+      else evaluateKeyValue(relPath, key, val, findKeyLine(key), findings, evidence, ledger);
     }
   };
   visit(doc);
   return { format: 'json' };
 }
 
-function inspectTextContent(relPath, content, findings) {
+function inspectTextContent(relPath, content, findings, evidence, ledger) {
   const lines = content.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
     const trimmed = lines[i].trim();
@@ -141,7 +172,7 @@ function inspectTextContent(relPath, content, findings) {
     for (const m of code.matchAll(KV_PAIR_RE)) {
       let rawVal = m[2].trim();
       if ((rawVal.startsWith('"') && rawVal.endsWith('"')) || (rawVal.startsWith("'") && rawVal.endsWith("'"))) rawVal = rawVal.slice(1, -1);
-      evaluateKeyValue(relPath, m[1], rawVal, i + 1, findings);
+      evaluateKeyValue(relPath, m[1], rawVal, i + 1, findings, evidence, ledger);
     }
   }
   return { format: 'text' };
@@ -150,7 +181,6 @@ function inspectTextContent(relPath, content, findings) {
 function discoverTargetFiles(rootDir) {
   const files = []; const notChecked = []; const resolved = path.resolve(rootDir); let fd = null;
   try {
-    if (fs.lstatSync(resolved).isSymbolicLink()) return { ok: false, files, notChecked: [{ path: resolved, reason: 'symlink-refused' }] };
     fd = fs.openSync(resolved, RDONLY_NF);
     if (!fs.fstatSync(fd).isDirectory()) return { ok: false, files, notChecked: [{ path: resolved, reason: 'not-a-directory' }] };
   } catch (err) { return { ok: false, files, notChecked: [{ path: resolved, reason: err && err.code === 'ELOOP' ? 'symlink-refused' : `dir-error:${(err && err.code) || 'EIO'}` }] }; }
@@ -173,18 +203,20 @@ function discoverTargetFiles(rootDir) {
   return { ok: true, realRoot, rootPrefix, files, notChecked };
 }
 
-function buildPciRequirements(findings, inspectedCount, notCheckedCount) {
+function buildPciRequirements(findings, evidence) {
   return PCI_REQUIREMENTS.map((req) => {
     const matched = findings.filter((f) => f.requirement === req.requirement);
+    const ev = evidence.filter((e) => e.requirement === req.requirement);
     const blockingCount = matched.filter((f) => f.severity === 'BLOCKED').length;
     const advisoryCount = matched.filter((f) => f.severity === 'ADVISORY').length;
-    const status = blockingCount > 0 ? 'BLOCKED' : (inspectedCount === 0 || notCheckedCount > 0 ? 'NOT CHECKED' : (advisoryCount > 0 ? 'ADVISORY' : 'PASSED'));
-    return { requirement: req.requirement, title: req.title, ruleId: req.ruleId, status, findingCount: matched.length, blockingCount, advisoryCount };
+    const status = blockingCount > 0 ? 'BLOCKED' : (advisoryCount > 0 ? 'ADVISORY' : (ev.length > 0 ? 'PASSED' : 'NOT CHECKED'));
+    const first = ev[0];
+    return { requirement: req.requirement, title: req.title, ruleId: req.ruleId, status, evidenceCount: ev.length, findingCount: matched.length, blockingCount, advisoryCount, ...(status === 'NOT CHECKED' ? { reason: NO_EVIDENCE_REASON } : {}), ...(first && status === 'PASSED' ? { evidenceAt: `${first.file}:${first.line}` } : {}) };
   });
 }
 
 function renderMarkdown(report) {
-  const lines = [`# PCI DSS v4.0.1 Technical Evidence Audit: ${report.verdict}`, `- Files audited: ${report.inspectedFiles.length} | Blocking: ${report.counts.blocking} | Advisory: ${report.counts.advisory} | Not checked: ${report.notChecked.length}`, `- Evidence SHA-256: \`${report.evidenceDigestSha256}\``, '', '## PCI Requirements', ...report.pciRequirements.map((r) => `- **${r.requirement}** (${r.status}, findings: ${r.findingCount}) — ${r.title}`)];
+  const lines = [`# PCI DSS v4.0.1 Technical Evidence Report: ${report.verdict}`, `> ${DISCLAIMER}`, ...(report.partial ? [`> PARTIAL: ${report.partial}`] : []), `- Files audited: ${report.inspectedFiles.length} | Blocking: ${report.counts.blocking} | Advisory: ${report.counts.advisory} | Not checked: ${report.notChecked.length}`, `- Evidence SHA-256: \`${report.evidenceDigestSha256}\``, '', '## PCI DSS v4.0.1 requirement evidence', ...report.pciRequirements.map((r) => `- **${r.requirement}** (${r.status}, evidence items: ${r.evidenceCount}, findings: ${r.findingCount}) — ${r.title}${r.evidenceAt ? ` — evidence at \`${r.evidenceAt}\`` : ''}${r.reason ? ` — ${r.reason}` : ''}`)];
   if (report.findings.length > 0) lines.push('', '## Findings', ...report.findings.map((f) => `- **[${f.severity}]** \`${f.ruleId}\` (${f.requirement}, ${f.cwe}) — \`${f.file}:${f.line}\`: ${f.message}`));
   if (report.notChecked.length > 0) lines.push('', '## Not Checked', ...report.notChecked.map((nc) => `- \`${nc.path}\` (${nc.reason})`));
   return `${lines.join('\n')}\n`;
@@ -197,14 +229,14 @@ function toSarif(report) {
     if (!rulesById.has(f.ruleId)) rulesById.set(f.ruleId, { id: f.ruleId, shortDescription: { text: `PCI DSS v4.0.1 rule ${f.ruleId}` }, defaultConfiguration: { level }, properties: { requirement: f.requirement, cwe: f.cwe } });
     return { ruleId: f.ruleId, level, message: { text: f.message }, locations: [{ physicalLocation: { artifactLocation: { uri: toPosix(f.file) }, region: { startLine: f.line > 0 ? f.line : 1 } } }], properties: { severity: f.severity, requirement: f.requirement, cwe: f.cwe, key: f.key || null } };
   });
-  return { $schema: SARIF_SCHEMA, version: '2.1.0', runs: [{ tool: { driver: { name: 'GateTest PCI DSS v4.0.1 Auditor', version: PKG_VERSION, informationUri: 'https://gatetest.io', rules: [...rulesById.entries()].sort((a, b) => cmpStr(a[0], b[0])).map(([, d]) => d) } }, results, properties: { verdict: report.verdict, evidenceDigestSha256: report.evidenceDigestSha256, pciRequirements: report.pciRequirements, notCheckedCount: (report.notChecked || []).length } }] };
+  return { $schema: SARIF_SCHEMA, version: '2.1.0', runs: [{ tool: { driver: { name: 'GateTest PCI DSS v4.0.1 Auditor', version: PKG_VERSION, informationUri: 'https://gatetest.io', rules: [...rulesById.entries()].sort((a, b) => cmpStr(a[0], b[0])).map(([, d]) => d) } }, results, properties: { disclaimer: DISCLAIMER, verdict: report.verdict, evidenceDigestSha256: report.evidenceDigestSha256, pciRequirements: report.pciRequirements, notCheckedCount: (report.notChecked || []).length } }] };
 }
 
 function signPciDssV4Report(report, privateKeyPem, keyId) {
   const privKey = crypto.createPrivateKey(privateKeyPem);
   if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
   const derivedKeyId = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: report.subjectName || 'pci-dss-v4-audit', digest: { sha256: report.evidenceDigestSha256 } }], predicateType: PCI_DSS_V4_PREDICATE_TYPE, predicate: { framework: 'PCI DSS v4.0.1', verdict: report.verdict, exitCode: report.exitCode, evidenceDigestSha256: report.evidenceDigestSha256, reportDigestSha256: report.reportDigestSha256, pciRequirements: report.pciRequirements, filesAudited: report.inspectedFiles, findings: report.findings, notChecked: report.notChecked } }), 'utf8');
+  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: report.subjectName || 'pci-dss-v4-audit', digest: { sha256: report.evidenceDigestSha256 } }], predicateType: PCI_DSS_V4_PREDICATE_TYPE, predicate: { disclaimer: DISCLAIMER, framework: 'PCI DSS v4.0.1', verdict: report.verdict, exitCode: report.exitCode, evidenceDigestSha256: report.evidenceDigestSha256, reportDigestSha256: report.reportDigestSha256, pciRequirements: report.pciRequirements, filesAudited: report.inspectedFiles, findings: report.findings, notChecked: report.notChecked } }), 'utf8');
   return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyId || derivedKeyId, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
 }
 
@@ -234,12 +266,14 @@ function verifyPciDssV4Envelope(envelope, publicKeyPem, opts = {}) {
   if (!pred || !VALID_VERDICTS.has(pred.verdict) || !SHA256_HEX_RE.test(String(pred.evidenceDigestSha256 || '')) || !Array.isArray(pred.pciRequirements)) return fail('Invalid PCI DSS v4.0.1 predicate');
   if (!safeEqualText(pred.reportDigestSha256, sha256Hex(canonicalJson({ verdict: pred.verdict, evidenceDigestSha256: pred.evidenceDigestSha256, pciRequirements: pred.pciRequirements, findings: pred.findings, notChecked: pred.notChecked })))) return fail('Predicate reportDigestSha256 mismatch');
   const hasBlocking = Array.isArray(pred.findings) && pred.findings.some((f) => f && f.severity === 'BLOCKED');
-  if (pred.verdict === 'PASSED' && (hasBlocking || !Array.isArray(pred.filesAudited) || pred.filesAudited.length === 0 || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0))) return fail('Predicate verdict contradicts findings/coverage');
+  if (pred.disclaimer !== DISCLAIMER) return fail('Predicate is missing the technical-evidence disclaimer');
+  if (pred.verdict === 'BLOCKED' && !hasBlocking) return fail('Predicate verdict contradicts findings/coverage');
+  if (pred.verdict === 'PASSED' && (hasBlocking || !Array.isArray(pred.filesAudited) || pred.filesAudited.length === 0 || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0) || pred.pciRequirements.some((r) => r.status !== 'PASSED'))) return fail('Predicate verdict contradicts findings/coverage');
   return { verified: true, ok: true, status: 'verified', keyId: matchedKeyId, verdict: pred.verdict, pciRequirements: pred.pciRequirements, statement, reason: `Verified Ed25519 DSSE PCI DSS v4.0.1 audit (keyid=${matchedKeyId}, verdict=${pred.verdict})` };
 }
 
 function auditPciDssV4(opts = {}) {
-  const inspectedFiles = []; const findings = []; const notChecked = []; const targets = [];
+  const inspectedFiles = []; const findings = []; const evidence = []; const notChecked = []; const targets = [];
   let subjectName = opts.subjectName || 'pci-dss-v4-audit';
   if (opts.dir) { if (!opts.subjectName) subjectName = path.basename(path.resolve(opts.dir)) || subjectName; const disc = discoverTargetFiles(opts.dir); notChecked.push(...disc.notChecked); for (const f of disc.files) targets.push({ full: f.full, rel: f.rel, rootPrefix: disc.rootPrefix }); }
   for (const fp of Array.isArray(opts.files) ? opts.files : []) { const resolved = path.resolve(fp); targets.push({ full: resolved, rel: toPosix(path.basename(resolved)), rootPrefix: null }); }
@@ -250,7 +284,7 @@ function auditPciDssV4(opts = {}) {
     seen.add(t.full);
     const r = readRegularFileNoFollow(t.full, MAX_FILE_BYTES, t.rootPrefix);
     if (!r.ok) { notChecked.push({ path: t.rel, reason: r.reason }); continue; }
-    const res = t.rel.toLowerCase().endsWith('.json') ? inspectJsonContent(t.rel, r.content, findings) : inspectTextContent(t.rel, r.content, findings);
+    const res = t.rel.toLowerCase().endsWith('.json') ? inspectJsonContent(t.rel, r.content, findings, evidence, opts.ledger) : inspectTextContent(t.rel, r.content, findings, evidence, opts.ledger);
     if (res.error) { notChecked.push({ path: t.rel, reason: res.error }); continue; }
     inspectedFiles.push({ path: t.rel, format: res.format, bytes: r.bytes, sha256: r.sha256 });
   }
@@ -258,15 +292,17 @@ function auditPciDssV4(opts = {}) {
   notChecked.sort((a, b) => cmpStr(a.path, b.path) || cmpStr(a.reason, b.reason));
   findings.sort((a, b) => cmpStr(a.file, b.file) || (a.line - b.line) || cmpStr(a.ruleId, b.ruleId) || cmpStr(a.key || '', b.key || ''));
   const blocking = findings.filter((f) => f.severity === 'BLOCKED').length; const advisory = findings.filter((f) => f.severity === 'ADVISORY').length;
-  const verdict = blocking > 0 ? 'BLOCKED' : (inspectedFiles.length === 0 || notChecked.length > 0 ? 'NOT CHECKED' : (advisory > 0 ? 'ADVISORY' : 'PASSED'));
+  const pciRequirements = buildPciRequirements(findings, evidence);
+  const uncovered = pciRequirements.filter((r) => r.status === 'NOT CHECKED').length;
+  const partialReason = uncovered > 0 || notChecked.length > 0 ? `${uncovered} of ${pciRequirements.length} requirements NOT CHECKED, ${notChecked.length} file(s) not read` : null;
+  const verdict = blocking > 0 ? 'BLOCKED' : (evidence.length === 0 && findings.length === 0 ? 'NOT CHECKED' : (advisory > 0 || partialReason ? 'ADVISORY' : 'PASSED'));
   const exitCode = verdict === 'BLOCKED' ? 1 : (verdict === 'NOT CHECKED' ? 2 : 0);
-  const pciRequirements = buildPciRequirements(findings, inspectedFiles.length, notChecked.length);
   const evidenceDigestSha256 = sha256Hex(canonicalJson({ files: inspectedFiles.map((f) => ({ path: f.path, sha256: f.sha256 })), notChecked }));
   const reportDigestSha256 = sha256Hex(canonicalJson({ verdict, evidenceDigestSha256, pciRequirements, findings, notChecked }));
-  const report = { schemaVersion: 1, framework: 'PCI DSS v4.0.1', subjectName, verdict, exitCode, evidenceDigestSha256, reportDigestSha256, counts: { blocking, advisory, notChecked: notChecked.length }, pciRequirements, inspectedFiles, findings, notChecked };
+  const report = { schemaVersion: 1, disclaimer: DISCLAIMER, framework: 'PCI DSS v4.0.1', subjectName, verdict, exitCode, ...(partialReason && verdict !== 'NOT CHECKED' ? { partial: partialReason } : {}), evidence, evidenceDigestSha256, reportDigestSha256, counts: { blocking, advisory, notChecked: notChecked.length }, pciRequirements, inspectedFiles, findings, notChecked };
   report.markdown = renderMarkdown(report);
   report.dsse = opts.privateKeyPem ? signPciDssV4Report(report, opts.privateKeyPem, opts.keyId) : null;
   return report;
 }
 
-module.exports = { PCI_DSS_V4_PREDICATE_TYPE, PCI_REQUIREMENTS, auditPciDssV4, toSarif, renderMarkdown, signPciDssV4Report, verifyPciDssV4Envelope, readRegularFileNoFollow, atomicWriteNoFollow };
+module.exports = { DISCLAIMER, PCI_DSS_V4_PREDICATE_TYPE, PCI_REQUIREMENTS, auditPciDssV4, toSarif, renderMarkdown, signPciDssV4Report, verifyPciDssV4Envelope, readRegularFileNoFollow, atomicWriteNoFollow };
