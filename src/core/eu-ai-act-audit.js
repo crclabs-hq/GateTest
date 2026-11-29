@@ -2,7 +2,7 @@
 
 /**
  * Offline Zero-Egress EU AI Act (Regulation 2024/1689) Art. 9-15 High-Risk AI Auditor.
- * Deterministic SHA-256 digests, O_NOFOLLOW/lstat containment, four-state honesty,
+ * Deterministic SHA-256 digests, O_NOFOLLOW containment (no lstat-then-open race), four-state honesty,
  * structured articlesMatrix[], SARIF 2.1.0, Markdown, and Ed25519 DSSE v1 / in-toto v1.
  */
 
@@ -12,9 +12,14 @@ const path = require('node:path');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { isExcludedDir } = require('./walk-excludes');
+const { standingFor } = require('./rule-standing');
+const { stripJsonc } = require('./jsonc');
 const PKG_VERSION = require('../../package.json').version;
 
-const EU_AI_ACT_PREDICATE_TYPE = 'https://gatetest.io/schemas/eu-ai-act-audit/v1';
+const EU_AI_ACT_PREDICATE_TYPE = 'https://gatetest.io/technical-evidence/eu-ai-act-audit/v1';
+const DISCLAIMER = 'Technical evidence only. This is not an attestation, certification or assessment of legal or regulatory compliance.';
+const NO_EVIDENCE_REASON = 'no evidence for this control found in the files read';
+const MODULE_NAME = 'euAiAct';
 const EU_AI_ACT_REGULATION = 'EU 2024/1689';
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
@@ -22,7 +27,18 @@ const MIN_LOG_RETENTION_DAYS = 180;
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
-const MANIFEST_NAMES = new Set(['ai-system.json', 'model-card.json', 'ai-governance.json']);
+const MANIFEST_NAME_LIST = Object.freeze(['ai-system.json', 'model-card.json', 'ai-governance.json']);
+const MANIFEST_NAMES = new Set(MANIFEST_NAME_LIST);
+const MANIFEST_SCHEMA_HELP = [
+  `Manifest files looked for (JSON, comments allowed): ${MANIFEST_NAME_LIST.join(', ')}`,
+  'Manifest schema (flat keys; a control with no matching key is NOT CHECKED):',
+  '  risk_tier: "high"|"high-risk"|other   (Arts. 9-15 are obligations for high-risk systems)',
+  '  risk_management_enabled: bool, risk_register_ref: string        (Art. 9)',
+  '  dataset_provenance: bool, bias_evaluation_completed: bool       (Art. 10)',
+  '  automatic_logging: bool, log_retention_days: number             (Art. 12; Art. 19 and 26(6) require logs kept at least six months, 180 days here)',
+  '  human_oversight_enabled: bool, stop_button_supported: bool      (Art. 14)',
+  '  robustness_evaluated: bool, cybersecurity_hardened: bool        (Art. 15)',
+].join('\n');
 const HIGH_RISK_TIERS = new Set(['high', 'high-risk', 'high_risk']);
 const RDONLY_NF = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
 const WR_EXCL_NF = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0);
@@ -46,12 +62,11 @@ const decodeStrictBase64 = (b64) => {
 };
 const safeEqualText = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
-/** Read a regular file atomically with lstatSync + O_RDONLY|O_NOFOLLOW + realpath containment. */
+/** Read a regular file atomically with O_RDONLY|O_NOFOLLOW + realpath containment (a symlink fails the open with ELOOP). */
 function readRegularFileNoFollow(filePath, maxBytes = MAX_MANIFEST_BYTES, rootPrefix = null) {
   if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return { ok: false, code: 'EINVAL', reason: 'invalid-path' };
   const resolved = path.resolve(filePath); let fd = null;
   try {
-    if (fs.lstatSync(resolved).isSymbolicLink()) return { ok: false, code: 'ELOOP', reason: 'symlink-refused' };
     fd = fs.openSync(resolved, RDONLY_NF);
     const st = fs.fstatSync(fd);
     if (!st.isFile()) return { ok: false, code: 'NOTFILE', reason: 'not-regular-file' };
@@ -74,7 +89,7 @@ function atomicWriteNoFollow(targetPath, content) {
   let dirFd = null; let probeFd = null; let fd = null;
   try {
     fs.mkdirSync(parentDir, { recursive: true, mode: 0o755 });
-    if (fs.lstatSync(parentDir).isSymbolicLink()) return { ok: false, reason: `Refused symlinked parent dir: ${parentDir}` };
+   
     dirFd = fs.openSync(parentDir, RDONLY_NF);
     if (!fs.fstatSync(dirFd).isDirectory()) return { ok: false, reason: `Parent path is not a directory: ${parentDir}` };
   } catch (err) { return { ok: false, reason: err && err.code === 'ELOOP' ? `Refused symlinked parent dir: ${parentDir}` : `Cannot access parent dir: ${err.message}` }; }
@@ -94,7 +109,6 @@ function atomicWriteNoFollow(targetPath, content) {
 function discoverManifests(rootDir) {
   const files = []; const notChecked = []; const resolved = path.resolve(rootDir); let fd = null;
   try {
-    if (fs.lstatSync(resolved).isSymbolicLink()) return { ok: false, files, notChecked: [{ path: resolved, reason: 'symlink-refused' }] };
     fd = fs.openSync(resolved, RDONLY_NF);
     if (!fs.fstatSync(fd).isDirectory()) return { ok: false, files, notChecked: [{ path: resolved, reason: 'not-a-directory' }] };
   } catch (err) { return { ok: false, files, notChecked: [{ path: resolved, reason: err && err.code === 'ELOOP' ? 'symlink-refused' : `dir-error:${(err && err.code) || 'EIO'}` }] }; }
@@ -116,49 +130,59 @@ function discoverManifests(rootDir) {
   return { ok: true, realRoot, rootPrefix, files, notChecked };
 }
 
-function evaluateManifest(relPath, doc, findings) {
+/** BLOCKED only for a rule with proven standing in the rule-standing ledger (none today); otherwise ADVISORY. */
+function severityFor(ruleId, ledger) {
+  const stamp = standingFor(ruleId, MODULE_NAME, ledger ? { ledger } : {});
+  return stamp && stamp.state === 'proven' ? 'BLOCKED' : 'ADVISORY';
+}
+
+function evaluateManifest(relPath, doc, findings, evidence, ctx = {}) {
   const systemId = nonEmptyStr(doc.system_id) ? doc.system_id.trim() : (nonEmptyStr(doc.name) ? doc.name.trim() : path.basename(relPath, '.json'));
   const rawTier = typeof doc.risk_tier === 'string' ? doc.risk_tier.trim().toLowerCase() : '';
   const isHighRisk = HIGH_RISK_TIERS.has(rawTier);
-  const push = (article, ruleId, severity, message) => findings.push({ article, ruleId, severity, file: relPath, systemId, message });
+  const lineOf = ctx.lineOf || (() => 1);
+  const push = (article, ruleId, severity, message) => findings.push({ article, ruleId, severity: severity === 'BLOCKED' ? severityFor(ruleId, ctx.ledger) : severity, file: relPath, systemId, message });
+  const ok = (article, ruleId, key, signal) => evidence.push({ article, ruleId, file: relPath, line: lineOf(key), systemId, signal });
 
   if (isHighRisk && (doc.risk_management_enabled !== true || !nonEmptyStr(doc.risk_register_ref))) {
     push('Art.9', 'ai-act-art9-risk-management-missing', 'BLOCKED', `High-risk AI system "${systemId}" lacks an active Art. 9 risk-management plan (risk_management_enabled=true and risk_register_ref required).`);
-  }
+  } else if (doc.risk_management_enabled === true && nonEmptyStr(doc.risk_register_ref)) ok('Art.9', 'ai-act-art9-risk-management-missing', 'risk_management_enabled', 'risk management enabled with a register reference');
   if (doc.dataset_provenance === false || doc.bias_evaluation_completed === false || (isHighRisk && (doc.dataset_provenance !== true || doc.bias_evaluation_completed !== true))) {
     push('Art.10', 'ai-act-art10-dataset-lineage-missing', 'BLOCKED', `AI system "${systemId}" fails Art. 10 data governance (dataset_provenance and bias_evaluation_completed must both be true).`);
-  }
+  } else if (doc.dataset_provenance === true && doc.bias_evaluation_completed === true) ok('Art.10', 'ai-act-art10-dataset-lineage-missing', 'dataset_provenance', 'dataset provenance and bias evaluation declared');
   const retention = typeof doc.log_retention_days === 'number' && Number.isFinite(doc.log_retention_days) ? doc.log_retention_days : null;
   if (doc.automatic_logging === false || (retention !== null && retention < MIN_LOG_RETENTION_DAYS) || (isHighRisk && (doc.automatic_logging !== true || retention === null))) {
-    push('Art.12', 'ai-act-art12-decision-logging-disabled', 'BLOCKED', `AI system "${systemId}" fails Art. 12 traceability (automatic_logging=true and log_retention_days >= ${MIN_LOG_RETENTION_DAYS} required).`);
-  }
+    push('Art.12', 'ai-act-art12-decision-logging-disabled', 'BLOCKED', `AI system "${systemId}" fails Art. 12 traceability (automatic_logging=true and log_retention_days >= ${MIN_LOG_RETENTION_DAYS} required; Art. 19 and 26(6) require logs kept at least six months).`);
+  } else if (doc.automatic_logging === true && retention !== null) ok('Art.12', 'ai-act-art12-decision-logging-disabled', 'automatic_logging', `automatic logging with ${retention}-day retention`);
   if (isHighRisk && (doc.human_oversight_enabled !== true || doc.stop_button_supported !== true)) {
     push('Art.14', 'ai-act-art14-human-oversight-absent', 'BLOCKED', `High-risk AI system "${systemId}" lacks Art. 14 human oversight controls (human_oversight_enabled=true and stop_button_supported=true required).`);
-  }
+  } else if (doc.human_oversight_enabled === true && doc.stop_button_supported === true) ok('Art.14', 'ai-act-art14-human-oversight-absent', 'human_oversight_enabled', 'human oversight and stop control declared');
   const missingRobustness = doc.robustness_evaluated === false || (isHighRisk && doc.robustness_evaluated !== true);
   const missingCyber = doc.cybersecurity_hardened === false || (isHighRisk && doc.cybersecurity_hardened !== true);
   if (missingRobustness || missingCyber) {
-    push('Art.15', 'ai-act-art15-robustness-eval-missing', isHighRisk && missingRobustness ? 'BLOCKED' : 'ADVISORY', `AI system "${systemId}" lacks Art. 15 robustness/cybersecurity attestation (robustness_evaluated and cybersecurity_hardened required).`);
-  }
+    push('Art.15', 'ai-act-art15-robustness-eval-missing', isHighRisk && missingRobustness ? 'BLOCKED' : 'ADVISORY', `AI system "${systemId}" lacks Art. 15 robustness/cybersecurity declarations (robustness_evaluated and cybersecurity_hardened required).`);
+  } else if (doc.robustness_evaluated === true && doc.cybersecurity_hardened === true) ok('Art.15', 'ai-act-art15-robustness-eval-missing', 'robustness_evaluated', 'robustness evaluation and cybersecurity hardening declared');
   return { systemId, riskTier: rawTier || 'unspecified' };
 }
 
-function buildArticlesMatrix(findings, inspectedCount, notCheckedCount) {
+function buildArticlesMatrix(findings, evidence) {
   return ARTICLES.map((meta) => {
-    const hits = findings.filter((f) => f.article === meta.article);
-    const status = hits.some((f) => f.severity === 'BLOCKED') ? 'BLOCKED'
-      : (inspectedCount === 0 || notCheckedCount > 0 ? 'NOT CHECKED' : (hits.some((f) => f.severity === 'ADVISORY') ? 'ADVISORY' : 'PASSED'));
-    return { article: meta.article, title: meta.title, ruleId: meta.ruleId, status, findings: hits.length };
+    const hits = findings.filter((f) => f.article === meta.article); const ev = evidence.filter((e) => e.article === meta.article);
+    const status = hits.some((f) => f.severity === 'BLOCKED') ? 'BLOCKED' : (hits.length > 0 ? 'ADVISORY' : (ev.length > 0 ? 'PASSED' : 'NOT CHECKED'));
+    const first = ev[0];
+    return { article: meta.article, title: meta.title, ruleId: meta.ruleId, status, evidenceCount: ev.length, findings: hits.length, ...(status === 'NOT CHECKED' ? { reason: NO_EVIDENCE_REASON } : {}), ...(first && status === 'PASSED' ? { evidenceAt: `${first.file}:${first.line}` } : {}) };
   });
 }
 
 function renderMarkdown(report) {
   const lines = [
-    `# EU AI Act (${EU_AI_ACT_REGULATION}) Technical Governance Audit: ${report.verdict}`,
+    `# EU AI Act (${EU_AI_ACT_REGULATION}) Technical Evidence Report: ${report.verdict}`,
+    `> ${DISCLAIMER}`,
+    ...(report.partial ? [`> PARTIAL: ${report.partial}`] : []),
     `- Manifests audited: ${report.inspectedFiles.length} | Blocking: ${report.counts.blocking} | Advisory: ${report.counts.advisory} | Not checked: ${report.notChecked.length}`,
     `- Evidence SHA-256: \`${report.evidenceDigestSha256}\``,
-    '', '## Articles Matrix', '| Article | Requirement | Status | Findings |', '| --- | --- | --- | ---: |',
-    ...report.articlesMatrix.map((a) => `| ${a.article} | ${a.title} | ${a.status} | ${a.findings} |`),
+    '', '## Articles Matrix', '| Article | Requirement | Status | Evidence items | Findings | Evidence at / reason |', '| --- | --- | --- | ---: | ---: | --- |',
+    ...report.articlesMatrix.map((a) => `| ${a.article} | ${a.title} | ${a.status} | ${a.evidenceCount} | ${a.findings} | ${a.evidenceAt ? `\`${a.evidenceAt}\`` : (a.reason || '')} |`),
   ];
   if (report.findings.length > 0) lines.push('', '## Findings', ...report.findings.map((f) => `- **[${f.severity}]** \`${f.ruleId}\` (${f.article}) — \`${f.file}\`: ${f.message}`));
   if (report.notChecked.length > 0) lines.push('', '## Not Checked', ...report.notChecked.map((n) => `- \`${n.path}\` (${n.reason})`));
@@ -172,14 +196,14 @@ function toSarif(report) {
     if (!rulesById.has(f.ruleId)) rulesById.set(f.ruleId, { id: f.ruleId, shortDescription: { text: `EU AI Act ${f.article} rule ${f.ruleId}` }, defaultConfiguration: { level }, properties: { article: f.article, regulation: EU_AI_ACT_REGULATION } });
     return { ruleId: f.ruleId, level, message: { text: f.message }, locations: [{ physicalLocation: { artifactLocation: { uri: toPosix(f.file) }, region: { startLine: 1 } } }], properties: { severity: f.severity, article: f.article, systemId: f.systemId } };
   });
-  return { $schema: SARIF_SCHEMA, version: '2.1.0', runs: [{ tool: { driver: { name: 'GateTest EU AI Act Auditor', version: PKG_VERSION, informationUri: 'https://gatetest.io', rules: [...rulesById.entries()].sort((a, b) => cmpStr(a[0], b[0])).map(([, d]) => d) } }, results, properties: { verdict: report.verdict, regulation: EU_AI_ACT_REGULATION, evidenceDigestSha256: report.evidenceDigestSha256, articlesMatrix: report.articlesMatrix } }] };
+  return { $schema: SARIF_SCHEMA, version: '2.1.0', runs: [{ tool: { driver: { name: 'GateTest EU AI Act Auditor', version: PKG_VERSION, informationUri: 'https://gatetest.io', rules: [...rulesById.entries()].sort((a, b) => cmpStr(a[0], b[0])).map(([, d]) => d) } }, results, properties: { disclaimer: DISCLAIMER, verdict: report.verdict, regulation: EU_AI_ACT_REGULATION, evidenceDigestSha256: report.evidenceDigestSha256, articlesMatrix: report.articlesMatrix } }] };
 }
 
 function signEuAiActReport(report, privateKeyPem, keyId) {
   const privKey = crypto.createPrivateKey(privateKeyPem);
   if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
   const derivedKeyId = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: report.subjectName || 'eu-ai-act-audit', digest: { sha256: report.evidenceDigestSha256 } }], predicateType: EU_AI_ACT_PREDICATE_TYPE, predicate: { regulation: EU_AI_ACT_REGULATION, verdict: report.verdict, exitCode: report.exitCode, evidenceDigestSha256: report.evidenceDigestSha256, reportDigestSha256: report.reportDigestSha256, articlesMatrix: report.articlesMatrix, inspectedFiles: report.inspectedFiles, findings: report.findings, notChecked: report.notChecked } }), 'utf8');
+  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: report.subjectName || 'eu-ai-act-audit', digest: { sha256: report.evidenceDigestSha256 } }], predicateType: EU_AI_ACT_PREDICATE_TYPE, predicate: { disclaimer: DISCLAIMER, regulation: EU_AI_ACT_REGULATION, verdict: report.verdict, exitCode: report.exitCode, evidenceDigestSha256: report.evidenceDigestSha256, reportDigestSha256: report.reportDigestSha256, articlesMatrix: report.articlesMatrix, inspectedFiles: report.inspectedFiles, findings: report.findings, notChecked: report.notChecked } }), 'utf8');
   return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyId || derivedKeyId, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
 }
 
@@ -209,12 +233,14 @@ function verifyEuAiActEnvelope(envelope, publicKeyPem, opts = {}) {
   if (!pred || !VALID_VERDICTS.has(pred.verdict) || !SHA256_HEX_RE.test(String(pred.evidenceDigestSha256 || '')) || !Array.isArray(pred.articlesMatrix)) return fail('Invalid EU AI Act audit predicate');
   if (!safeEqualText(pred.reportDigestSha256, sha256Hex(canonicalJson({ verdict: pred.verdict, evidenceDigestSha256: pred.evidenceDigestSha256, articlesMatrix: pred.articlesMatrix, findings: pred.findings, notChecked: pred.notChecked })))) return fail('Predicate reportDigestSha256 mismatch');
   const hasBlocking = Array.isArray(pred.findings) && pred.findings.some((f) => f && f.severity === 'BLOCKED');
-  if (pred.verdict === 'PASSED' && (hasBlocking || !Array.isArray(pred.inspectedFiles) || pred.inspectedFiles.length === 0 || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0))) return fail('Predicate verdict contradicts findings/coverage');
+  if (pred.disclaimer !== DISCLAIMER) return fail('Predicate is missing the technical-evidence disclaimer');
+  if (pred.verdict === 'BLOCKED' && !hasBlocking) return fail('Predicate verdict contradicts findings/coverage');
+  if (pred.verdict === 'PASSED' && (hasBlocking || !Array.isArray(pred.inspectedFiles) || pred.inspectedFiles.length === 0 || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0) || pred.articlesMatrix.some((a) => a.status !== 'PASSED'))) return fail('Predicate verdict contradicts findings/coverage');
   return { verified: true, ok: true, status: 'verified', keyId: matchedKeyId, verdict: pred.verdict, statement, reason: `Verified Ed25519 DSSE EU AI Act audit (keyid=${matchedKeyId}, verdict=${pred.verdict})` };
 }
 
 function auditEuAiAct(opts = {}) {
-  const inspectedFiles = []; const findings = []; const notChecked = []; const targets = [];
+  const inspectedFiles = []; const findings = []; const evidence = []; const notChecked = []; const targets = [];
   let subjectName = 'eu-ai-act-audit';
   if (opts.dir) { subjectName = path.basename(path.resolve(opts.dir)) || subjectName; const disc = discoverManifests(opts.dir); notChecked.push(...disc.notChecked); for (const f of disc.files) targets.push({ full: f.full, rel: f.rel, rootPrefix: disc.rootPrefix }); }
   for (const fp of Array.isArray(opts.files) ? opts.files : []) { const resolved = path.resolve(fp); targets.push({ full: resolved, rel: toPosix(path.basename(resolved)), rootPrefix: null }); }
@@ -226,24 +252,33 @@ function auditEuAiAct(opts = {}) {
     const r = readRegularFileNoFollow(t.full, MAX_MANIFEST_BYTES, t.rootPrefix);
     if (!r.ok) { notChecked.push({ path: t.rel, reason: r.reason }); continue; }
     let doc;
-    try { doc = JSON.parse(r.content); } catch (err) { notChecked.push({ path: t.rel, reason: `invalid-json:${err.message}` }); continue; }
+    try { doc = JSON.parse(r.content); } catch (err) {
+      void err; /* error-ok: retried as JSONC */
+      try { doc = JSON.parse(stripJsonc(r.content)); } catch (err2) { notChecked.push({ path: t.rel, reason: `invalid-json:${err2.message}` }); continue; }
+    }
     if (!doc || typeof doc !== 'object' || Array.isArray(doc)) { notChecked.push({ path: t.rel, reason: 'manifest-not-object' }); continue; }
-    const meta = evaluateManifest(t.rel, doc, findings);
+    const rawLines = r.content.split(/\r?\n/);
+    const lineOf = (key) => { const idx = rawLines.findIndex((l) => l.includes(`"${key}"`)); return idx === -1 ? 1 : idx + 1; };
+    const meta = evaluateManifest(t.rel, doc, findings, evidence, { ledger: opts.ledger, lineOf });
     inspectedFiles.push({ path: t.rel, bytes: r.bytes, sha256: r.sha256, systemId: meta.systemId, riskTier: meta.riskTier });
   }
+  if (opts.dir && targets.length === 0 && notChecked.length === 0) notChecked.push({ path: '.', reason: `no AI-system manifest found; looked for: ${MANIFEST_NAME_LIST.join(', ')}` });
   inspectedFiles.sort((a, b) => cmpStr(a.path, b.path));
   notChecked.sort((a, b) => cmpStr(a.path, b.path) || cmpStr(a.reason, b.reason));
   findings.sort((a, b) => cmpStr(a.file, b.file) || cmpStr(a.article, b.article) || cmpStr(a.ruleId, b.ruleId));
   const blocking = findings.filter((f) => f.severity === 'BLOCKED').length; const advisory = findings.filter((f) => f.severity === 'ADVISORY').length;
-  const verdict = blocking > 0 ? 'BLOCKED' : (inspectedFiles.length === 0 || notChecked.length > 0 ? 'NOT CHECKED' : (advisory > 0 ? 'ADVISORY' : 'PASSED'));
+  const articlesMatrix = buildArticlesMatrix(findings, evidence);
+  const uncovered = articlesMatrix.filter((a) => a.status === 'NOT CHECKED').length;
+  const partialReason = uncovered > 0 || notChecked.length > 0 ? `${uncovered} of ${articlesMatrix.length} articles NOT CHECKED, ${notChecked.length} file(s) not read` : null;
+  const verdict = blocking > 0 ? 'BLOCKED' : (evidence.length === 0 && findings.length === 0 ? 'NOT CHECKED' : (advisory > 0 || partialReason ? 'ADVISORY' : 'PASSED'));
+  if (verdict === 'NOT CHECKED' && notChecked.length === 0) notChecked.push({ path: '.', reason: `no evidence for any article found in the manifests read; looked for: ${MANIFEST_NAME_LIST.join(', ')}` });
   const exitCode = verdict === 'BLOCKED' ? 1 : (verdict === 'NOT CHECKED' ? 2 : 0);
-  const articlesMatrix = buildArticlesMatrix(findings, inspectedFiles.length, notChecked.length);
   const evidenceDigestSha256 = sha256Hex(canonicalJson({ files: inspectedFiles.map((f) => ({ path: f.path, sha256: f.sha256 })), notChecked }));
   const reportDigestSha256 = sha256Hex(canonicalJson({ verdict, evidenceDigestSha256, articlesMatrix, findings, notChecked }));
-  const report = { schemaVersion: 1, regulation: EU_AI_ACT_REGULATION, subjectName, verdict, exitCode, evidenceDigestSha256, reportDigestSha256, counts: { blocking, advisory, notChecked: notChecked.length }, articlesMatrix, inspectedFiles, findings, notChecked };
+  const report = { schemaVersion: 1, disclaimer: DISCLAIMER, regulation: EU_AI_ACT_REGULATION, subjectName, verdict, exitCode, ...(partialReason && verdict !== 'NOT CHECKED' ? { partial: partialReason } : {}), evidence, evidenceDigestSha256, reportDigestSha256, counts: { blocking, advisory, notChecked: notChecked.length }, articlesMatrix, inspectedFiles, findings, notChecked };
   report.markdown = renderMarkdown(report);
   report.dsse = opts.privateKeyPem ? signEuAiActReport(report, opts.privateKeyPem, opts.keyId) : null;
   return report;
 }
 
-module.exports = { EU_AI_ACT_PREDICATE_TYPE, EU_AI_ACT_REGULATION, ARTICLES, auditEuAiAct, toSarif, renderMarkdown, signEuAiActReport, verifyEuAiActEnvelope, readRegularFileNoFollow, atomicWriteNoFollow };
+module.exports = { DISCLAIMER, MANIFEST_SCHEMA_HELP, MANIFEST_NAME_LIST, EU_AI_ACT_PREDICATE_TYPE, EU_AI_ACT_REGULATION, ARTICLES, auditEuAiAct, toSarif, renderMarkdown, signEuAiActReport, verifyEuAiActEnvelope, readRegularFileNoFollow, atomicWriteNoFollow };

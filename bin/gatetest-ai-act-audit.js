@@ -3,9 +3,14 @@
 
 /** Offline EU AI Act (Regulation 2024/1689) Art. 9-15 Governance Auditor CLI (`gatetest-ai-act-audit`). */
 
-const { auditEuAiAct, toSarif, verifyEuAiActEnvelope, readRegularFileNoFollow, atomicWriteNoFollow } = require('../src/core/eu-ai-act-audit');
+const { auditEuAiAct, toSarif, verifyEuAiActEnvelope, readRegularFileNoFollow, atomicWriteNoFollow, DISCLAIMER, MANIFEST_SCHEMA_HELP } = require('../src/core/eu-ai-act-audit');
 
-const USAGE = 'Usage: gatetest-ai-act-audit [--dir <path>] [--file <path>...] [--sign-key <priv.pem>] [--out <path>] [--sarif <path>] [--verify <dsse.json> --pubkey <pub.pem>] [--json] [--help]';
+const USAGE = [
+  'Usage: gatetest-ai-act-audit [--dir <path>] [--file <path>...] [--sign-key <priv.pem>] [--out <path>] [--sarif <path>] [--verify <dsse.json> --pubkey <pub.pem>] [--json] [--help]',
+  DISCLAIMER,
+  'An article reads PASSED only when a manifest key proves it (file:line shown); otherwise NOT CHECKED. Findings are ADVISORY unless the rule has proven standing in website/app/data/rule-standing.json.',
+  MANIFEST_SCHEMA_HELP,
+].join('\n');
 const VALUE_FLAGS = new Map([['--dir', 'dir'], ['--sign-key', 'signKey'], ['--out', 'out'], ['--sarif', 'sarif'], ['--verify', 'verify'], ['--pubkey', 'pubkey']]);
 
 function parseArgs(argv) {

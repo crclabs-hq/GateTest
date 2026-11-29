@@ -7,9 +7,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { makeTempDir } = require('./helpers/tmp-dir');
-const { EU_AI_ACT_PREDICATE_TYPE, auditEuAiAct, toSarif, renderMarkdown, signEuAiActReport, verifyEuAiActEnvelope } = require('../src/core/eu-ai-act-audit');
+const { DISCLAIMER, MANIFEST_NAME_LIST, EU_AI_ACT_PREDICATE_TYPE, auditEuAiAct, toSarif, renderMarkdown, signEuAiActReport, verifyEuAiActEnvelope } = require('../src/core/eu-ai-act-audit');
 
 const CLI = path.join(__dirname, '..', 'bin', 'gatetest-ai-act-audit.js');
+const proven = (ruleId) => ({ rules: [{ ruleId, module: 'euAiAct', tp: 100, fp: 0, controlPairs: 1 }] });
 const roots = [];
 function plant(files) {
   const dir = makeTempDir('gt-ai-act-');
@@ -51,7 +52,7 @@ describe('eu-ai-act-audit control pairs (Art. 9-15)', () => {
     ]);
   });
 
-  it('control pairs for Art. 9, 10, 12, 14 fire BLOCKED on violations and stay quiet on compliant controls', () => {
+  it('control pairs for Art. 9, 10, 12, 14 fire as ADVISORY (BLOCKED only with proven standing) and stay quiet on compliant controls', () => {
     const cases = [
       ['ai-act-art9-risk-management-missing', 'Art.9', { ...COMPLIANT, risk_management_enabled: false }],
       ['ai-act-art9-risk-management-missing', 'Art.9', { ...COMPLIANT, risk_tier: 'high-risk', risk_register_ref: '' }],
@@ -64,19 +65,21 @@ describe('eu-ai-act-audit control pairs (Art. 9-15)', () => {
     ];
     for (const [ruleId, article, manifest] of cases) {
       const r = auditEuAiAct({ dir: plant({ 'ai-governance.json': manifest }) });
-      assert.equal(r.verdict, 'BLOCKED', ruleId);
-      assert.equal(r.exitCode, 1, ruleId);
-      assert.ok(r.findings.some((f) => f.ruleId === ruleId && f.severity === 'BLOCKED'), ruleId);
-      assert.equal(r.articlesMatrix.find((m) => m.article === article).status, 'BLOCKED', article);
+      assert.equal(r.verdict, 'ADVISORY', ruleId);
+      assert.equal(r.exitCode, 0, ruleId);
+      assert.ok(r.findings.some((f) => f.ruleId === ruleId && f.severity === 'ADVISORY'), ruleId);
+      assert.equal(r.articlesMatrix.find((m) => m.article === article).status, 'ADVISORY', article);
+      const b = auditEuAiAct({ dir: plant({ 'ai-governance.json': manifest }), ledger: proven(ruleId) });
+      assert.equal(b.verdict, 'BLOCKED', ruleId); assert.equal(b.exitCode, 1, ruleId);
     }
   });
 
-  it('control pair for Art. 15 fires BLOCKED on high-risk missing robustness and ADVISORY on cybersecurity/non-high-risk', () => {
+  it('control pair for Art. 15 fires ADVISORY on high-risk missing robustness and ADVISORY on cybersecurity/non-high-risk', () => {
     const blk = auditEuAiAct({ dir: plant({ 'model-card.json': { ...COMPLIANT, robustness_evaluated: false } }) });
-    assert.equal(blk.verdict, 'BLOCKED');
-    assert.equal(blk.exitCode, 1);
+    assert.equal(blk.verdict, 'ADVISORY');
+    assert.equal(blk.exitCode, 0);
     assert.equal(blk.findings[0].ruleId, 'ai-act-art15-robustness-eval-missing');
-    assert.equal(blk.articlesMatrix.find((m) => m.article === 'Art.15').status, 'BLOCKED');
+    assert.equal(blk.articlesMatrix.find((m) => m.article === 'Art.15').status, 'ADVISORY');
 
     const advHigh = auditEuAiAct({ dir: plant({ 'ai-system.json': { ...COMPLIANT, cybersecurity_hardened: false } }) });
     assert.equal(advHigh.verdict, 'ADVISORY');
@@ -113,14 +116,14 @@ describe('eu-ai-act-audit control pairs (Art. 9-15)', () => {
     const sarif = toSarif(report);
     assert.equal(sarif.version, '2.1.0');
     assert.equal(sarif.runs[0].results.length, 2);
-    assert.match(renderMarkdown(report), /EU AI Act \(EU 2024\/1689\) Technical Governance Audit: BLOCKED/);
+    assert.match(renderMarkdown(report), /EU AI Act \(EU 2024\/1689\) Technical Evidence Report: ADVISORY/);
     assert.match(renderMarkdown(report), /\| Art\.9 \|/);
     const env = signEuAiActReport(report, kp.privateKey);
     const ok = verifyEuAiActEnvelope(env, kp.publicKey);
     assert.equal(ok.verified, true);
     assert.equal(ok.statement.predicateType, EU_AI_ACT_PREDICATE_TYPE);
     assert.equal(verifyEuAiActEnvelope(env, other.publicKey).verified, false);
-    const tampered = { ...env, payload: Buffer.from(Buffer.from(env.payload, 'base64').toString('utf8').replace('BLOCKED', 'PASSED')).toString('base64') };
+    const tampered = { ...env, payload: Buffer.from(Buffer.from(env.payload, 'base64').toString('utf8').replace('ADVISORY', 'PASSED')).toString('base64') };
     assert.equal(verifyEuAiActEnvelope(tampered, kp.publicKey).verified, false);
   });
 
@@ -137,7 +140,40 @@ describe('eu-ai-act-audit control pairs (Art. 9-15)', () => {
     const tamperedPath = path.join(dir, 'tampered.json');
     fs.writeFileSync(tamperedPath, fs.readFileSync(outPath, 'utf8').replace('"sig": "', '"sig": "AA'), 'utf8');
     assert.equal(runCli(['--verify', tamperedPath, '--pubkey', path.join(dir, 'pub.pem')]).status, 1);
-    assert.equal(runCli(['--file', path.join(dir, 'bad.json')]).status, 1);
+    assert.equal(runCli(['--file', path.join(dir, 'bad.json')]).status, 0);
     assert.equal(runCli(['--dir', plant({})]).status, 2);
+  });
+
+  it('evidence gate: PASSED only with file:line evidence per article; a non-high-risk manifest with no keys never PASSES', () => {
+    const full = auditEuAiAct({ dir: plant({ 'ai-system.json': COMPLIANT }) });
+    assert.equal(full.verdict, 'PASSED');
+    assert.ok(full.articlesMatrix.every((a) => a.status === 'PASSED' && a.evidenceCount >= 1 && /^ai-system\.json:\d+$/.test(a.evidenceAt)));
+    const part = auditEuAiAct({ dir: plant({ 'ai-system.json': { system_id: 'x', risk_tier: 'minimal', automatic_logging: true, log_retention_days: 365 } }) });
+    assert.equal(part.verdict, 'ADVISORY'); assert.ok(part.partial);
+    assert.equal(part.articlesMatrix.find((a) => a.article === 'Art.12').status, 'PASSED');
+    assert.equal(part.articlesMatrix.find((a) => a.article === 'Art.9').status, 'NOT CHECKED');
+    const bare = auditEuAiAct({ dir: plant({ 'ai-system.json': { system_id: 'x', risk_tier: 'minimal' } }) });
+    assert.equal(bare.verdict, 'NOT CHECKED'); assert.equal(bare.exitCode, 2); assert.ok(bare.notChecked.length > 0);
+  });
+
+  it('no manifest: NOT CHECKED naming the files looked for; JSONC read; broken JSON NOT CHECKED for that file only; --help documents the schema', () => {
+    const none = auditEuAiAct({ dir: plant({}) });
+    assert.equal(none.verdict, 'NOT CHECKED'); assert.ok(none.notChecked.length > 0);
+    for (const n of MANIFEST_NAME_LIST) assert.ok(none.notChecked[0].reason.includes(n));
+    const rep = auditEuAiAct({ dir: plant({ 'ai-system.json': '// c\n{ "automatic_logging": true, "log_retention_days": 365, }\n', 'model-card.json': '{ nope' }) });
+    assert.deepEqual(rep.notChecked.map((n) => n.path), ['model-card.json']);
+    assert.equal(rep.articlesMatrix.find((a) => a.article === 'Art.12').status, 'PASSED');
+    assert.match(runCli(['--help']).stdout, /Manifest schema/);
+  });
+
+  it('not an attestation: disclaimer in markdown, JSON, SARIF, DSSE and --help; predicate type is technical-evidence', () => {
+    const kp = crypto.generateKeyPairSync('ed25519', { publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+    const rep = auditEuAiAct({ dir: plant({ 'ai-system.json': COMPLIANT }), privateKeyPem: kp.privateKey });
+    assert.ok(EU_AI_ACT_PREDICATE_TYPE.includes('/technical-evidence/') && !/attest/i.test(EU_AI_ACT_PREDICATE_TYPE));
+    assert.equal(rep.disclaimer, DISCLAIMER); assert.ok(rep.markdown.includes(DISCLAIMER));
+    assert.equal(toSarif(rep).runs[0].properties.disclaimer, DISCLAIMER);
+    assert.equal(JSON.parse(Buffer.from(rep.dsse.payload, 'base64').toString('utf8')).predicate.disclaimer, DISCLAIMER);
+    assert.ok(runCli(['--help']).stdout.includes(DISCLAIMER));
+    assert.ok(!/attest|Type II|conformity/i.test(rep.markdown.replace(DISCLAIMER, '')));
   });
 });
