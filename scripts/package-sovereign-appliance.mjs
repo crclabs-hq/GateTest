@@ -33,6 +33,14 @@ const OPTIONAL_STATIC_FILES = Object.freeze([
   'integrations/github-actions/sovereign-gate.yml', 'integrations/github-actions/sovereign-portal.yml',
   'integrations/gitlab/sovereign-gate.gitlab-ci.yml', 'integrations/gitlab/sovereign-portal.gitlab-ci.yml',
 ]);
+// Parser packages src/core/parse-index.js (and the ast-* modules) require at runtime. The bundle ships no
+// node_modules, so these are vendored with their licences; a bundle without acorn reports
+// parser_unavailable on every JS/TS file. typescript is only an optional peer dependency of the
+// product: when it is absent from the source tree the manifest records it as not bundled.
+const VENDORED_PARSERS = Object.freeze([
+  { name: 'acorn', required: true, files: ['package.json', 'LICENSE', 'dist/acorn.js', 'dist/acorn.mjs'] },
+  { name: 'typescript', required: false, files: ['package.json', 'LICENSE.txt', 'ThirdPartyNoticeText.txt', 'lib/typescript.js'] },
+]);
 const CODE_EXTS = new Set(['.js', '.json']);
 const CONTROL_FILES = new Set(['SHA256SUMS', 'release-manifest.json', 'release-manifest.dsse.json']);
 const SUM_LINE_RE = /^([0-9a-f]{64})  (.+)$/;
@@ -184,6 +192,27 @@ function collectCommercialPacks(rootReal) {
   return collected;
 }
 
+function collectVendoredParsers(sourceReal, engineBundled) {
+  const entries = new Map();
+  const packages = [];
+  for (const spec of VENDORED_PARSERS) {
+    if (!engineBundled) { packages.push({ name: spec.name, vendored: false, reason: 'src/core/parse-index.js is not part of this bundle' }); continue; }
+    const found = [path.join(sourceReal, 'node_modules', spec.name), path.join(sourceReal, 'website', 'node_modules', spec.name)]
+      .find((dir) => fs.existsSync(path.join(dir, 'package.json')));
+    if (!found) {
+      if (spec.required) throw taggedError(`Required parser package "${spec.name}" is not installed in ${sourceReal} (run npm ci)`, { exitCode: 2 });
+      packages.push({ name: spec.name, vendored: false, reason: 'not installed in the source tree (optional peer dependency)' });
+      continue;
+    }
+    const pkgReal = fs.realpathSync(found);
+    const meta = JSON.parse(readFileNoFollow(path.join(pkgReal, 'package.json'), pkgReal).buf.toString('utf8'));
+    const files = spec.files.map((f) => `node_modules/${spec.name}/${f}`);
+    spec.files.forEach((f, i) => entries.set(files[i], { abs: path.join(pkgReal, ...f.split('/')), root: pkgReal }));
+    packages.push({ name: spec.name, version: String(meta.version || ''), license: String(meta.license || ''), vendored: true, files });
+  }
+  return { entries, packages };
+}
+
 function signManifestEnvelope(manifest, manifestSha256, sha256sumsDigest, privateKeyPem) {
   const privKey = crypto.createPrivateKey(privateKeyPem);
   if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 key, got "${privKey.asymmetricKeyType}"`);
@@ -258,6 +287,8 @@ export function packageSovereignAppliance(options = {}) {
     ...collectCommercialPacks(sourceReal),
     ...collectTreeFiles(sourceReal, 'integrations/ci', null, false),
   ]);
+  const vendored = collectVendoredParsers(sourceReal, relSet.has('src/core/parse-index.js'));
+  for (const rel of vendored.entries.keys()) relSet.add(rel);
   const outAbs = path.resolve(options.outDir);
   fs.mkdirSync(outAbs, { recursive: true });
   if (fs.lstatSync(outAbs).isSymbolicLink()) throw taggedError(`Output directory cannot be a symlink: ${outAbs}`, { exitCode: 1 });
@@ -267,7 +298,8 @@ export function packageSovereignAppliance(options = {}) {
   let byteSum = 0;
   let pkgVersion = '0.0.0';
   for (const rel of [...relSet].sort(cmpCodepoints)) {
-    const { buf, mode } = readFileNoFollow(path.join(sourceReal, ...rel.split('/')), sourceReal);
+    const origin = vendored.entries.get(rel);
+    const { buf, mode } = origin ? readFileNoFollow(origin.abs, origin.root) : readFileNoFollow(path.join(sourceReal, ...rel.split('/')), sourceReal);
     const destFull = path.join(outReal, ...rel.split('/'));
     fs.mkdirSync(path.dirname(destFull), { recursive: true });
     if (!isContained(outReal, fs.realpathSync(path.dirname(destFull)))) throw taggedError(`Destination escapes output dir: ${rel}`, { exitCode: 1 });
@@ -289,6 +321,7 @@ export function packageSovereignAppliance(options = {}) {
     totalBytes: byteSum,
     sha256sumsDigest,
     applianceCapabilities,
+    vendoredPackages: vendored.packages,
     files,
   };
   const manifestBuf = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
@@ -310,6 +343,7 @@ export function packageSovereignAppliance(options = {}) {
   return {
     ok: true, status: 'PASSED', exitCode: 0, outDir: outReal, version: pkgVersion, fileCount: files.length,
     totalBytes: byteSum, sha256sumsDigest, manifestSha256, signed, keyId, manifestPath, sumsPath, dssePath, applianceCapabilities,
+    vendoredPackages: vendored.packages,
   };
 }
 
