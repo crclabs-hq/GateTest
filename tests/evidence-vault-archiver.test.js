@@ -89,7 +89,9 @@ describe('evidence-vault-archiver: 7-year regulatory archiver & Merkle verifier'
     const keys = generateAttestationKeypair(); const other = generateAttestationKeypair();
     const { outDir } = mkSealed('gt-va-sig', { signKeyPem: keys.privateKeyPem });
     const adv = verifyEvidenceVault({ vaultDir: outDir });
-    assert.equal(adv.verdict, 'ADVISORY'); assert.equal(adv.exitCode, 0);
+    assert.equal(adv.verdict, 'NOT CHECKED'); assert.equal(adv.exitCode, 2);
+    const advOk = verifyEvidenceVault({ vaultDir: outDir, allowUnsigned: true });
+    assert.equal(advOk.verdict, 'ADVISORY'); assert.equal(advOk.exitCode, 0);
     const wrong = verifyEvidenceVault({ vaultDir: outDir, verifyPubPem: other.publicKeyPem, requireSignature: true });
     assert.equal(wrong.verdict, 'BLOCKED'); assert.ok(wrong.findings.some((f) => f.code === 'vault-signature-invalid'));
     fs.rmSync(path.join(outDir, DSSE_FILE));
@@ -128,5 +130,21 @@ describe('evidence-vault-archiver: 7-year regulatory archiver & Merkle verifier'
     const tampProc = runCli(['--verify-vault', outDir, '--verify-pub', pubPath, '--require-signature', '--json']);
     assert.equal(tampProc.status, 1); assert.equal(JSON.parse(tampProc.stdout).verdict, 'BLOCKED');
     assert.equal(runCli(['--unknown-flag']).status, 2);
+  });
+  it('11. unverified-signature controls: unsigned, deleted DSSE, signed-but-no-key are NOT CHECKED; allowUnsigned is ADVISORY; verified stays PASSED', () => {
+    const unsigned = mkSealed('gt-va-uns');
+    const u = verifyEvidenceVault({ vaultDir: unsigned.outDir });
+    assert.equal(u.verdict, 'NOT CHECKED'); assert.equal(u.exitCode, 2);
+    assert.equal(verifyEvidenceVault({ vaultDir: unsigned.outDir, allowUnsigned: true }).verdict, 'ADVISORY');
+    const keys = generateAttestationKeypair();
+    const signed = mkSealed('gt-va-sgn', { signKeyPem: keys.privateKeyPem });
+    assert.equal(verifyEvidenceVault({ vaultDir: signed.outDir }).verdict, 'NOT CHECKED');
+    assert.equal(verifyEvidenceVault({ vaultDir: signed.outDir, verifyPubPem: keys.publicKeyPem }).verdict, 'PASSED');
+    fs.rmSync(path.join(signed.outDir, DSSE_FILE));
+    const del = verifyEvidenceVault({ vaultDir: signed.outDir });
+    assert.equal(del.verdict, 'NOT CHECKED'); assert.equal(del.exitCode, 2);
+    const runCli = (args) => spawnSync(process.execPath, [CLI_BIN, ...args], { encoding: 'utf8', timeout: 15000 });
+    assert.equal(runCli(['verify', '--verify-vault', unsigned.outDir]).status, 2);
+    assert.equal(runCli(['verify', '--verify-vault', unsigned.outDir, '--allow-unsigned']).status, 0);
   });
 });

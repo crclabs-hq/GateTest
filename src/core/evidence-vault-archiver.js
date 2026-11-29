@@ -213,7 +213,7 @@ function sealEvidenceVault({ inDir, outDir, retentionYears = DEFAULT_RETENTION_Y
 }
 
 /** Verify every file SHA-256, Merkle root, unexpected files, and Ed25519 DSSE signature offline. */
-function verifyEvidenceVault({ vaultDir, verifyPubPem, requireSignature = false } = {}) {
+function verifyEvidenceVault({ vaultDir, verifyPubPem, requireSignature = false, allowUnsigned = false } = {}) {
   const findings = []; const verifiedFiles = [];
   const noSig = (status, reason, present = false) => ({ verified: false, present, status, keyId: null, reason });
   const makeRes = (verdict, reason, signature, extra = {}) => ({
@@ -276,7 +276,11 @@ function verifyEvidenceVault({ vaultDir, verifyPubPem, requireSignature = false 
   }
   const meta = { fileCount: expectedMap.size, merkleRootSha256: actualRoot, expectedMerkleRootSha256: indexObj.merkleRootSha256, org: indexObj.org, retainUntil: indexObj.retainUntil };
   if (findings.length) return makeRes('BLOCKED', `Vault verification failed (${findings.map((f) => f.code).join(', ')})`, signature, meta);
-  return makeRes(signature.status === 'NOT CHECKED' ? 'ADVISORY' : 'PASSED', `Verified ${verifiedFiles.length} file(s) and Merkle root (${signature.status})`, signature, meta);
+  const okReason = `Verified ${verifiedFiles.length} file(s) and Merkle root (${signature.status})`;
+  if (signature.verified) return makeRes('PASSED', okReason, signature, meta);
+  // Rule: an unverified signature is never PASSED. Hashes match, but nothing proves who sealed the vault.
+  if (allowUnsigned) return makeRes('ADVISORY', `${okReason}; signature NOT verified (--allow-unsigned)`, signature, meta);
+  return makeRes('NOT CHECKED', `Hashes match but the vault signature was not verified (${signature.reason}); pass a public key, or --allow-unsigned to accept an unsigned vault as ADVISORY`, signature, meta);
 }
 
 module.exports = {
