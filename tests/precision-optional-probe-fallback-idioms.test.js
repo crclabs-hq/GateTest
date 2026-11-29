@@ -47,19 +47,18 @@ describe('bash-safety:pipe-true, idempotent cleanup heads (go-gitea, wp-graphql 
   });
 });
 
-describe('bash-safety:pipe-true, the author says the step is optional', () => {
-  it('QUIET: a comment on the line, or the comment block right above', async () => {
-    assert.deepEqual(await bash('helper_thing --x || true # optional'), []);
-    assert.deepEqual(await bash('# best-effort: ignore the failure\nsetfacl -m u:www:rx /srv || true'), []);
-  });
-  it('FIRES: the same comment over a build, test, curl, push or migration', async () => {
-    for (const cmd of ['make build || true', 'npm test || true', 'curl -fsS https://x.test/hook || true', 'git push origin main || true', './migrate.sh || true']) {
-      assert.deepEqual(await bash(`# optional\n${cmd}`), ['bash-safety:pipe-true/error'], cmd);
+describe('bash-safety:pipe-true, a comment is never evidence (review of #10853)', () => {
+  it('FIRES: an "optional" comment over a destructive or unlisted command changes nothing', async () => {
+    for (const cmd of ['rm -rf "$DIR" || true', 'chmod 777 /etc || true', 'helper_thing --x || true', 'make build || true', 'git push origin main || true']) {
+      assert.ok((await bash(`# optional\n${cmd}`)).length > 0, cmd);
+      assert.ok((await bash(`${cmd} # best-effort`)).length > 0, cmd);
     }
   });
-  it('FIRES: an unrelated comment, or one separated from the command by code', async () => {
-    assert.deepEqual(await bash('# set up the helper\nhelper_thing --x || true'), ['bash-safety:pipe-true/error']);
-    assert.deepEqual(await bash('# optional\necho hi\nhelper_thing --x || true'), ['bash-safety:pipe-true/error']);
+  it('FIRES: umount with a command substitution or a chained command', async () => {
+    assert.deepEqual(await bash('umount /m $(rm -rf /d) || true'), ['bash-safety:pipe-true/error']);
+    assert.deepEqual(await bash('umount /m `rm -rf /d` || true'), ['bash-safety:pipe-true/error']);
+    assert.ok((await bash('umount /m && rm -rf /d || true')).length > 0);
+    assert.ok((await bash('mkdir -p "$(rm -rf /d)" || true')).length > 0);
   });
 });
 
@@ -77,20 +76,14 @@ describe('bash-safety:devnull-swallow, probes stay quiet and real work keeps fir
   });
 });
 
-describe('error-swallow:catch-noop, a documented best-effort call', () => {
-  it('QUIET (warning, not blocking): the comment on the call or right above says optional', async () => {
-    assert.deepEqual(await swallow("export async function a() {\n  cache.set('k', 'v').catch(() => {}); // best-effort, optional\n  return 1;\n}\n"), ['error-swallow:catch-noop/warning']);
-    assert.deepEqual(await swallow("export async function a() {\n  // Best-effort: the cache write is optional, ignore failure\n  cache.set('k', 'v').catch(() => {});\n  return 1;\n}\n"), ['error-swallow:catch-noop/warning']);
-  });
-  it('FIRES: no comment, a mutating call, an unrelated or detached comment', async () => {
+describe('error-swallow:catch-noop, a comment is never evidence (review of #10853)', () => {
+  it('FIRES at error: an optional/best-effort comment on or above the call changes nothing', async () => {
     const e = ['error-swallow:catch-noop/error'];
-    assert.deepEqual(await swallow("export async function a() {\n  setPreference('k', 'v').catch(() => {});\n  return 1;\n}\n"), e);
-    assert.deepEqual(await swallow('export async function a(db) {\n  // best-effort\n  await db.commit().catch(() => {});\n  return 1;\n}\n'), e);
-    assert.deepEqual(await swallow('export async function a() {\n  await charge(card).catch(() => {}); // optional\n  return 1;\n}\n'), e);
-    assert.deepEqual(await swallow("export async function a() {\n  // refresh the widget\n  cache.set('k', 'v').catch(() => {});\n  return 1;\n}\n"), e);
-    assert.deepEqual(await swallow("export async function a() {\n  // optional\n  const x = 1;\n  cache.set('k', x).catch(() => {});\n  return 1;\n}\n"), e);
+    assert.deepEqual(await swallow("export async function a() {\n  cache.set('k', 'v').catch(() => {}); // best-effort, optional\n  return 1;\n}\n"), e);
+    assert.deepEqual(await swallow("export async function a() {\n  // Best-effort: optional, ignore failure\n  cache.set('k', 'v').catch(() => {});\n  return 1;\n}\n"), e);
   });
 });
+
 
 describe('hardcoded-url:localhost, ternary chains and dummy bases (axios http.js:825, create-t3-turbo server.ts:16)', () => {
   it('QUIET: a dummy base for a Unix-socket request, with the condition on the line above', async () => {
@@ -111,17 +104,13 @@ describe('hardcoded-url:localhost, ternary chains and dummy bases (axios http.js
   });
 });
 
-describe('hardcoded-url:localhost, a declaration the file says is not for runtime (create-t3-turbo auth-cli.ts:22)', () => {
-  const doc = (line) => `/**\n * CLI-only configuration for schema generation.\n * ${line}\n */\nexport const auth = initAuth({\n  baseUrl: "http://localhost:3000",\n  secret: "x",\n});\n`;
-  it('QUIET: the comment block above the declaration says NOT intended for runtime use', async () => {
-    assert.deepEqual(await url(doc('@warning This configuration is NOT intended for runtime use.')), []);
-  });
-  it('FIRES: the same declaration with an ordinary comment, or with the warning on a different declaration', async () => {
-    assert.deepEqual(await url(doc('Builds the auth object.')), ['hardcoded-url:localhost/error']);
-    const other = '/** NOT intended for runtime use. */\nexport const a = 1;\n\nexport const auth = initAuth({\n  baseUrl: "http://localhost:3000",\n});\n';
-    assert.deepEqual(await url(other), ['hardcoded-url:localhost/error']);
+describe('hardcoded-url:localhost, a not-for-runtime comment is never evidence (review of #10853)', () => {
+  it('FIRES: a declaration under a "NOT intended for runtime use" comment', async () => {
+    const src = '/**\n * @warning This configuration is NOT intended for runtime use.\n */\nexport const auth = initAuth({\n  baseUrl: "http://localhost:3000",\n});\n';
+    assert.deepEqual(await url(src), ['hardcoded-url:localhost/error']);
   });
 });
+
 
 describe('hardcoded-url:localhost, a value only handed to a .env writer (next-saas-starter lib/db/setup.ts:202)', () => {
   const writer = "async function writeEnvFile(vars) {\n  await fs.writeFile(path.join(process.cwd(), '.env'), render(vars));\n}\n";

@@ -620,20 +620,9 @@ const DIAGNOSTIC_DUMP_RE = /^\s*(?:-\s+)?(?:run:\s*)?(?:(?:cat|tail|head|journal
  * Judged on the command head alone, never on a path or a file name.
  */
 const IDEMPOTENT_CLEANUP_HEADS = new Set(['umount', 'restorecon', 'chcon']);
+/** One simple command: no substitution, backtick, chaining, pipe or second statement before the guard. */
+const STANDS_ALONE_RE = /^[^$`;&|()<>]*\|\|\s*true\s*$/;
 const MKDIR_PARENTS_RE = /(?:^|[\s;&|(])mkdir\s+(?:-[A-Za-z]*p[A-Za-z]*|--parents)(?=\s)/;
-/** The author's own comment, on this line or in the comment block right above, says this command is optional. */
-const OPTIONAL_NOTE_RE = /\b(?:best[- ]effort|optional(?:ly)?|non-?fatal|not (?:critical|fatal|important)|ignore[sd]?\s+(?:the\s+)?(?:failure|errors?)|(?:failure|errors?)\s+(?:is|are)\s+(?:ok|fine|ignored|harmless|expected|tolerated)|safe to ignore|doesn'?t matter)\b/i;
-/** Work whose failure matters whatever a comment says: network calls, pushes, infrastructure tools. */
-const NEVER_OPTIONAL_RE = /(?<![A-Za-z])(?:curl|wget|git\s+push|docker\s+push|terraform|kubectl|helm|ansible-playbook|npm\s+(?:run|test|publish)|yarn|pnpm|pytest|migrations?)(?![A-Za-z])/;
-function hasOptionalNote(lines, idx) {
-  const own = /\|\|\s*true\b[^#]*#(.*)$/.exec(lines[idx] || '');
-  if (own && OPTIONAL_NOTE_RE.test(own[1])) return true;
-  for (let k = idx - 1; k >= Math.max(0, idx - 3); k -= 1) {
-    if (!/^\s*(?:-\s+)?#/.test(lines[k] || '')) return false;
-    if (OPTIONAL_NOTE_RE.test(lines[k])) return true;
-  }
-  return false;
-}
 /** Functions whose whole job is teardown: their body is cleanup scope. */
 const CLEANUP_FUNCTION_RE = /^(?:cleanup|clean_up|teardown|tear_down|shutdown|on_exit|atexit|_?cleanup_\w+|\w+_cleanup|\w+_teardown|stop_\w+|kill_\w+)$/i;
 
@@ -1058,8 +1047,7 @@ class BashSafetyModule extends BaseModule {
     if (TEARDOWN_VERB_RE.test(cont) && !STATE_CREATING_RE.test(workWords(cont))) return true;
     const work = workWords(cont);
     const ownHead = guardedCommandHead(cont);
-    if ((IDEMPOTENT_CLEANUP_HEADS.has(ownHead) || (ownHead === 'mkdir' && MKDIR_PARENTS_RE.test(cont))) && !STATE_CREATING_RE.test(work)) return true;
-    if (hasOptionalNote(lines, idx) && !STATE_CREATING_RE.test(work) && !BLOCKING_WORK_RE.test(work) && !NEVER_OPTIONAL_RE.test(work)) return true;
+    if ((IDEMPOTENT_CLEANUP_HEADS.has(ownHead) || (ownHead === 'mkdir' && MKDIR_PARENTS_RE.test(cont))) && STANDS_ALONE_RE.test(cont) && !STATE_CREATING_RE.test(work)) return true;
     if (cleanupLines.has(idx) && !STATE_CREATING_RE.test(workWords(cont))) return true;
     if (DIAGNOSTIC_DUMP_RE.test(cont) && />&2\b/.test(cont) && this._failsNext(lines, idx)) return true;
     const head = guardedCommandHead(cont);

@@ -167,18 +167,6 @@ function isNonProdChainElse(window) {
   for (let m = CHAIN_NEXT_ARM_RE.exec(rest); m; m = CHAIN_NEXT_ARM_RE.exec(rest)) rest = rest.slice(m[0].length);
   return !/[;?]/.test(rest) && /['"`]$/.test(rest);
 }
-// The comment block directly above the top-level declaration that holds the loopback says it is not for
-// runtime ("This configuration is NOT intended for runtime use": a CLI-only schema-generation config).
-const NOT_FOR_RUNTIME_RE = /\b(?:not|never)\s+(?:be\s+)?(?:intended\s+)?(?:for|at)\s+(?:runtime|production)\b|\bnot\s+(?:to\s+be\s+)?used\s+(?:at|in)\s+(?:runtime|production)\b/i;
-function isInNotForRuntimeDecl(lines, i) {
-  let k = i;
-  while (k > 0 && (lines[k].trim() === '' || /^[\s)}\]]/.test(lines[k]))) k -= 1; // up to the declaration's first line
-  const isComment = (t) => /^\s*(?:\/\/|\/?\*)/.test(t);
-  for (let c = k - 1; c >= Math.max(0, k - 12) && isComment(lines[c]); c -= 1) {
-    if (NOT_FOR_RUNTIME_RE.test(lines[c])) return true;
-  }
-  return false;
-}
 /** `const BASE_URL = 'http://localhost:3000'` whose every other use is a value in the object passed to a function that writes a `.env` file. */
 function isDeclaredForEnvWriter(before, source) {
   const d = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*string\s*)?=\s*['"`]$/.exec(before);
@@ -842,7 +830,6 @@ class HardcodedUrlModule extends BaseModule {
         const chainWindow = `${lines.slice(Math.max(0, i - 6), i).join('\n')}\n${line.slice(0, m.index)}`;
         if (loopbackHost && !billingFallback && (isNonProdTernaryArm(rawWindowBefore) || SOCKET_BASE_RE.test(windowBefore) || isNonProdChainElse(chainWindow))) continue;
         if (loopbackHost && !billingFallback && !offRecord && (isInsideEnvFileWrite(lines, masked, i, m.index) || isLetOverriddenFromEnv(before, maskedAll) || isDeclaredForEnvWriter(before, content))) continue;
-        if (loopbackHost && !billingFallback && isInNotForRuntimeDecl(lines, i)) continue;
         if (SCHEMA_DEFAULT_RE.test(before)) continue;
         if (LISTEN_RE.test(windowBefore)) continue;
         if (BARE_LOCALHOST_RE.test(line.slice(m.index)) && isUrlParseBase(line, before, masked.join('\n'))) continue;
