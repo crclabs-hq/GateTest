@@ -251,30 +251,63 @@ function inspectBodyProtoPollution(bodyNode, fnName, namedFns, findings) {
   }
 }
 
+const HREF_OPEN_RE = /<a\s+[^>]*href\s*=\s*["'][^"']*$/i;
+const CONSTANT_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
+
+/** The text just before a value slot ends an open `<a href="`, with no safe scheme/path prefix yet. */
+function opensUnsafeHref(text) {
+  if (!HREF_OPEN_RE.test(text)) return false;
+  const m = /href\s*=\s*["']([^"']*)$/i.exec(text);
+  return !(m && SAFE_PATH_PREFIX_RE.test(m[1]));
+}
+
+/**
+ * A URL built only from literals, SCREAMING_CASE constants and `process.env` config is
+ * chosen by the server, never by a request: the scheme cannot be attacker-controlled.
+ * A call counts only when it has arguments and every one is itself constant.
+ */
+function isServerConstantUrl(n) {
+  if (!n) return false;
+  switch (n.type) {
+    case 'Literal': return true;
+    case 'Identifier': return CONSTANT_NAME_RE.test(n.name);
+    case 'MemberExpression': return !n.computed && (isServerConstantUrl(n.object) || /^process\.env\./.test(memberPath(n) || ''));
+    case 'TemplateLiteral': return (n.expressions || []).every(isServerConstantUrl);
+    case 'BinaryExpression': return n.operator === '+' && isServerConstantUrl(n.left) && isServerConstantUrl(n.right);
+    case 'CallExpression': return (n.arguments || []).length > 0 && (n.arguments || []).every(isServerConstantUrl);
+    default: return false;
+  }
+}
+
+function plusEdge(n, side) {
+  let cur = n;
+  while (cur && cur.type === 'BinaryExpression' && cur.operator === '+') cur = cur[side];
+  return cur;
+}
+
+function trailingText(n) {
+  if (!n) return null;
+  if (n.type === 'Literal' && typeof n.value === 'string') return n.value;
+  if (n.type === 'TemplateLiteral' && !(n.expressions || []).length && n.quasis[0]) return n.quasis[0].value.cooked ?? n.quasis[0].value.raw ?? '';
+  return null;
+}
+
+/** True when the value slot right after an open `<a href="` holds something the server did not fix. */
 function exprContainsUnsafeHrefTemplate(expr) {
-  let hasHrefOpen = false;
-  let hasDynamicPart = false;
-  let hasSafeSchemePrefix = false;
+  let unsafe = false;
   walkAst(expr, (n) => {
-    if (n.type === 'Literal' && typeof n.value === 'string') {
-      if (/<a\s+[^>]*href\s*=\s*["'][^"']*$/i.test(n.value)) {
-        hasHrefOpen = true;
-        const m = /href\s*=\s*["']([^"']*)$/i.exec(n.value);
-        if (m && SAFE_PATH_PREFIX_RE.test(m[1])) hasSafeSchemePrefix = true;
-      }
-    } else if (n.type === 'TemplateElement' && n.value) {
-      const raw = n.value.cooked ?? n.value.raw ?? '';
-      if (/<a\s+[^>]*href\s*=\s*["'][^"']*$/i.test(raw)) {
-        hasHrefOpen = true;
-        const m = /href\s*=\s*["']([^"']*)$/i.exec(raw);
-        if (m && SAFE_PATH_PREFIX_RE.test(m[1])) hasSafeSchemePrefix = true;
-      }
-    } else if (n.type === 'Identifier' || n.type === 'CallExpression' || n.type === 'MemberExpression') {
-      hasDynamicPart = true;
+    if (n.type === 'TemplateLiteral') {
+      (n.expressions || []).forEach((e, i) => {
+        const q = n.quasis[i] && n.quasis[i].value;
+        if (q && opensUnsafeHref(q.cooked ?? q.raw ?? '') && !isServerConstantUrl(e)) unsafe = true;
+      });
+    } else if (n.type === 'BinaryExpression' && n.operator === '+') {
+      const text = trailingText(plusEdge(n.left, 'right'));
+      if (text !== null && opensUnsafeHref(text) && !isServerConstantUrl(plusEdge(n.right, 'left'))) unsafe = true;
     }
-    return true;
+    return !unsafe;
   }, true);
-  return hasHrefOpen && hasDynamicPart && !hasSafeSchemePrefix;
+  return unsafe;
 }
 
 function fnValidatesUrlScheme(fnNode) {
