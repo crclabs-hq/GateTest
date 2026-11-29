@@ -80,7 +80,7 @@ const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { discoverCi, KNOWN_HOSTS } = require('../core/ci-hosts');
 const { scanWorkflowAttacks } = require('../core/ci-attacks');
-const { isAttackerControlledEventLeaf } = require('../core/ci-attacker-contexts');
+const { isAttackerControlledEventLeaf, normaliseContextExpr } = require('../core/ci-attacker-contexts');
 const { compromisedAction } = require('../core/ci-compromised');
 const { parseWorkflowAst, parseBoundedInputs } = require('../core/ast-ci-yaml');
 
@@ -785,7 +785,7 @@ class CiSecurityModule extends BaseModule {
       // `github.event.inputs.*`; it is reduced to the leaf name the same way.
       // Inspect inside EVERY `${{ ... }}` expression on the line (including function
       // wrappers like `${{ format('{0}', github.event.issue.title) }}` or `toJSON(...)`).
-      const exprs = [...l.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].map((m) => m[1]);
+      const exprs = [...l.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].map((m) => normaliseContextExpr(m[1]));
       const leaves = [];
       let hasHeadRef = false;
       for (const expr of exprs) {

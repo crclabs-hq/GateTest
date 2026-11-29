@@ -62,6 +62,29 @@ describe('perf:event-cleanup needs evidence of a leak', () => {
     const src = `window.addEventListener('load', () => {\n${THREE('window')}});\n`;
     assert.deepEqual(fired({ 'src/d.js': src }), []);
   });
+  it('FIRES: a React function component registering window listeners in its render body', () => {
+    const src = `import React from 'react';\nexport function Panel() {\n${THREE('window')}  return <div />;\n}\n`;
+    assert.deepEqual(fired({ 'src/Panel.tsx': src }), HIT('src/Panel.tsx'));
+  });
+  it('FIRES: a custom hook registering outside an effect; QUIET: the same body in a non-React helper', () => {
+    const hook = `import { useState } from 'react';\nexport function useKeys() {\n  const [k] = useState(0);\n${THREE('document')}  return k;\n}\n`;
+    assert.deepEqual(fired({ 'src/useKeys.ts': hook }), HIT('src/useKeys.ts'));
+    assert.deepEqual(fired({ 'src/Keys.js': `export function Keys() {\n${THREE('document')}}\n` }), []);
+  });
+  it('FIRES: listeners registered inside a request handler (once per request)', () => {
+    const src = `app.get('/x', (req, res) => {\n${THREE('process')}  res.end();\n});\n`;
+    assert.deepEqual(fired({ 'src/server.js': src }), HIT('src/server.js'));
+    assert.deepEqual(fired({ 'src/server2.js': `router.post('/y', auth, function (req, res) {\n${THREE('process')}  res.end();\n});\n` }), HIT('src/server2.js'));
+  });
+  it('QUIET: route registration at startup that registers its listeners outside the handler', () => {
+    const src = `${THREE('process').replace(/^ {2}/gm, '')}app.get('/x', (req, res) => res.end());\n`;
+    assert.deepEqual(fired({ 'src/server3.js': src }), []);
+  });
+  it('FIRES: an exported setup called from a window resize handler elsewhere', () => {
+    const t = `export function init(el) {\n${THREE('el')}}\n`;
+    const c = "import { init } from './t.js'; window.addEventListener('resize', () => init(window));";
+    assert.deepEqual(fired({ 'src/t.js': t, 'src/caller.js': c }), HIT('src/t.js'));
+  });
   it('FIRES: lazily initialised long-lived object listened on again by every call', () => {
     const src = 'let xhr;\nexport function poll() {\n  xhr = xhr || new XMLHttpRequest();\n  xhr.addEventListener("load", a); xhr.addEventListener("error", b); xhr.addEventListener("timeout", c);\n}\n';
     assert.deepEqual(fired({ 'src/e.js': src }), HIT('src/e.js'));

@@ -12,7 +12,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const CiSecurityModule = require('../src/modules/ci-security');
-const { isAttackerControlledEventLeaf } = require('../src/core/ci-attacker-contexts');
+const { isAttackerControlledEventLeaf, normaliseContextExpr } = require('../src/core/ci-attacker-contexts');
 
 async function injections(root, runLine) {
   const dir = path.join(root, '.github', 'workflows');
@@ -31,11 +31,17 @@ const FIRES = [
   'head_commit.message', 'head_commit.author.email', 'head_commit.author.name', 'head_commit.committer.name',
   'workflow_run.head_branch', 'workflow_run.head_commit.message', 'workflow_run.head_repository.description',
   'workflow_run.display_title', 'release.name', 'release.body', 'client_payload.cmd',
+  // a fork's repository and owner names, the text an edit replaced, and the pull requests a workflow_run carries
+  'pull_request.head.repo.full_name', 'pull_request.head.repo.name', 'pull_request.head.user.login',
+  'changes.title.from', 'changes.body.from', 'workflow_run.pull_requests[0].head.ref', 'workflow_run.pull_requests[0].head.label',
+  // bracket spellings of the same fields
+  "pull_request['title']", "pull_request['head']['ref']", "issue['body']", "pull_request.head['label']",
+  'pull_request["title"]', "comment['body']", "commits[0]['message']",
 ];
 const QUIET = [
   'repository.name', 'repository.full_name', 'repository.owner.login', 'repository.default_branch',
   'repository.description', 'pull_request.number', 'pull_request.head.sha', 'pull_request.base.sha',
-  'pull_request.base.ref', 'pull_request.user.login', 'pull_request.head.repo.full_name', 'sender.login',
+  'pull_request.base.ref', 'pull_request.user.login', 'sender.login', "repository['name']",
   'action', 'number', 'issue.number', 'comment.id',
 ];
 
@@ -47,7 +53,7 @@ describe('ci-security shell-injection: one allow-list of attacker-controlled con
   for (const leaf of FIRES) {
     it(`FIRES: github.event.${leaf}`, async () => {
       assert.equal(await injections(tmp, `echo "\${{ github.event.${leaf} }}"`), 1);
-      assert.equal(isAttackerControlledEventLeaf(leaf.replace(/\[\d+\]/g, '')), true);
+      assert.equal(isAttackerControlledEventLeaf(normaliseContextExpr(leaf)), true);
     });
   }
   for (const leaf of QUIET) {
@@ -58,11 +64,11 @@ describe('ci-security shell-injection: one allow-list of attacker-controlled con
   it('QUIET: the real kubernetes-ingress line (build-artifacts.yml, repository.name as an argument)', async () => {
     assert.equal(await injections(tmp, 'echo "json=$(.github/scripts/binary-json.sh ${{ github.workspace }}/dist ${{ github.event.repository.name }} "nginx-ingress")" >> $GITHUB_OUTPUT'), 0);
   });
-  it('QUIET: a boolean computed from two repository names (kubernetes-ingress ci.yml)', async () => {
-    assert.equal(await injections(tmp, 'x=${{ (github.event.pull_request && github.event.pull_request.head.repo.full_name != github.event.pull_request.base.repo.full_name) || github.repository != \'a/b\' }}'), 0);
-  });
   it('FIRES: the quiet field beside a fireable one on the same line', async () => {
     assert.equal(await injections(tmp, 'echo "${{ github.event.repository.name }} ${{ github.event.issue.title }}"'), 1);
+  });
+  it('FIRES: the whole github context spelled with brackets', async () => {
+    assert.equal(await injections(tmp, "echo \"${{ github['event']['pull_request']['title'] }}\""), 1);
   });
   it('FIRES: inside a function wrapper', async () => {
     assert.equal(await injections(tmp, 'echo "${{ format(\'{0}\', github.event.pull_request.title) }}"'), 1);

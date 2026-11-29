@@ -355,7 +355,7 @@ describe('perf:event-cleanup — review 913ef1e3 positive controls', () => {
   });
 
   it('finding 4: a long-lived `this.xhr` built elsewhere and listened on from a method', () => {
-    const src = 'export class Feed {\n  constructor(){ this.xhr = openStream("/events"); }\n  subscribe(){ this.xhr.addEventListener("message", a); this.xhr.addEventListener("error", b); this.xhr.addEventListener("open", c); }\n}\nconst feed = new Feed();\nsetInterval(() => feed.subscribe(), 1000);\n';
+    const src = 'export class Feed {\n  constructor(){ this.xhr = openStream("/events"); }\n  subscribe(){ this.xhr.addEventListener("message", a); this.xhr.addEventListener("error", b); this.xhr.addEventListener("open", c); }\n}\nconst feed = new Feed();\nbutton.addEventListener("click", () => feed.subscribe());\n';
     assert.deepStrictEqual(run({ 'src/a.js': src }), ['perf:event-cleanup:src/a.js']);
   });
 
@@ -600,7 +600,7 @@ describe('perf:event-cleanup — GT-F.263 review: an alias of a page-lifetime ta
     'const b = document.body': inInit('  const b = document.body;', 'b'),
     'documentElement': inInit('  const b = document.documentElement;', 'b'),
     'default parameter init(w = window)': inInit('', 'w', 'w = window'),
-    'this.w = window': `export class K { constructor() { this.w = window; } m() {\n${three('this.w')}\n} }\nconst k = new K();\nsetInterval(() => k.m(), 1000);`,
+    'this.w = window': `export class K { constructor() { this.w = window; } m() {\n${three('this.w')}\n} }\nconst k = new K();\nbutton.addEventListener("click", () => k.m());`,
     'el.ownerDocument': inInit('  const d = el.ownerDocument;', 'd', 'el'),
     'document.defaultView': inInit('  const w = document.defaultView;', 'w'),
     '(window as any)': `export function init() {\n${three('(window as any)')}\n}`,

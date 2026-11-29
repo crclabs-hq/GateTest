@@ -37,6 +37,11 @@ const LIFECYCLE_METHODS = new Set(['mounted', 'beforeMount', 'updated', 'created
 const ONE_SHOT_EVENTS = new Set(['DOMContentLoaded', 'load']);
 
 const IDENT_CHAR = /[\w$]/;
+// A route handler runs once per request: `app.get('/x', (req, res) => { ... })`, `router.post(path, mw, handler)`.
+const ROUTE_CALL_RE = /^(?:app|router|server|api|routes?|fastify|hono)\.(?:get|post|put|patch|delete|all|use|head|options)$/;
+// A React file: imports react, or has JSX. A component or hook body runs on every render.
+const REACT_FILE_RE = /(?:from\s+|require\(\s*)['"]react(?:\/[^'"]*)?['"]|<[A-Za-z][\w.]*(?:\s[^<>]*)?\/?>/;
+const COMPONENT_NAME_RE = /^(?:[A-Z]\w*|use[A-Z]\w*)$/;
 
 /** Offsets where `name` occurs as a whole identifier (no regex built from the name). */
 function* identifierAt(text, name) {
@@ -57,6 +62,8 @@ function createLeakEvidence(masked, raw, oracle, callerRepeats = null) {
   const repeatingCallback = (call) => {
     if (!call) return false;
     const fnName = last(call.callee);
+    if (ROUTE_CALL_RE.test(call.callee || '') && call.argIndex >= 1) return true;
+    if (fnName === 'createServer' && call.argIndex === 0) return true;
     if (LIFECYCLE_CALLS.has(fnName) || fnName === 'setInterval' || /(?:^|\.)(?:forEach|each)$/.test(call.callee || '')) return true;
     if (fnName !== 'addEventListener' || call.argIndex !== 1) return false;
     const event = String(rawArg(text, rawText, call.callOpen, 0) || '').replace(/^\s*['"`]|['"`]\s*$/g, '');
@@ -105,6 +112,8 @@ function createLeakEvidence(masked, raw, oracle, callerRepeats = null) {
       const own = oracle.enclosingFunction(idx);
       // Registered inside a loop on one target: every iteration adds another.
       if (insideLoop(text, own ? own.bodyStart : 0, own ? own.bodyEnd : text.length, idx)) return true;
+      // A function component (or hook) registering in its own body, outside any effect, does it on every render.
+      if (own && own.name && COMPONENT_NAME_RE.test(own.name) && REACT_FILE_RE.test(rawText)) return true;
       for (let fn = own; fn; fn = oracle.enclosingFunction(fn.head)) {
         if (fn.name && LIFECYCLE_METHODS.has(fn.name)) return true;
         const call = enclosingCall(text, fn.head);

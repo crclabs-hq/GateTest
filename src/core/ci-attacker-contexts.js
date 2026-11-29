@@ -38,7 +38,23 @@ const ATTACKER_CONTROLLED = [
   /^client_payload(?:\.|$)/,
   // A release's name and tag.
   /^release\.(?:name|tag_name)$/,
+  // A fork's repository and owner names are the fork owner's choice (a `${{ }}` in a shell is theirs).
+  /(?:^|\.)head\.repo\.(?:full_name|name)$/,
+  /(?:^|\.)head\.user\.login$/,
+  // An edited issue or PR carries the text it replaced: `changes.title.from`, `changes.body.from`.
+  /^changes\.(?:[\w-]+\.)*from$/,
 ];
+
+/**
+ * `github['event']['pull_request']['title']` and `pull_request.head['ref']` read the same field as the dotted
+ * form; `commits[0].message` and `pull_requests[*].head.ref` read an element of an array. Written the dotted way
+ * so one allow-list judges every spelling.
+ */
+function normaliseContextExpr(expr) {
+  return String(expr)
+    .replace(/\[\s*(['"])([\w-]+)\1\s*\]/g, '.$2')
+    .replace(/\[\s*(?:\d+|\*)\s*\]/g, '');
+}
 
 /** Is `github.event.<leaf>` a value an outsider controls? */
 function isAttackerControlledEventLeaf(leaf) {
@@ -47,4 +63,4 @@ function isAttackerControlledEventLeaf(leaf) {
   return ATTACKER_CONTROLLED.some((re) => re.test(leaf));
 }
 
-module.exports = { isAttackerControlledEventLeaf, ATTACKER_CONTROLLED };
+module.exports = { isAttackerControlledEventLeaf, normaliseContextExpr, ATTACKER_CONTROLLED };
