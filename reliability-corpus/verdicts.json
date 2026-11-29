@@ -66,16 +66,15 @@
       "checkedOn": "2026-10-30"
     },
     {
-      "repo": "cleanarchitecture",
-      "module": "links",
-      "rule": "links:dead-links",
-      "file": null,
-      "line": null,
-      "fingerprint": "links::links:dead-links::",
-      "verdict": "false-positive",
-      "reason": "The two hits are nav-menu.component.html:14 `<a href=\"#\" (click)=\"logout($event)\">` and NavMenu.jsx:16 `<a href=\"#\" onClick={handleLogout}>`: each link is wired to a handler that performs logout, so it is not a placeholder link going nowhere (a button would be better markup, but that is an a11y/semantics point, not a dead link).",
-      "fixRef": "src/modules/links.js: links:dead-links reports href=\"#\" even when the same tag carries a click handler (Angular (click)=, JSX onClick=); it should stay quiet there.",
-      "checkedOn": "2026-10-30"
+      "repo": "ktor",
+      "module": "dockerfile",
+      "rule": "dockerfile:curl-pipe-sh",
+      "file": ".devcontainer/Dockerfile",
+      "line": 65,
+      "fingerprint": "dockerfile::dockerfile:curl-pipe-sh::.devcontainer/dockerfile",
+      "verdict": "real",
+      "reason": "`RUN <<EOT` heredoc runs `curl -o- \"https://raw.githubusercontent.com/nvm-sh/nvm/v${nvm_version}/install.sh\" | bash`: a remote script is executed at image build time with no checksum or signature check. The URL is tag-pinned (`v0.40.4`), which narrows the window but does not verify the bytes, so this is the shape the rule exists for. It was not reported before because the Dockerfile parser did not read heredoc RUN bodies; that is a recall gain, not a new false positive.",
+      "checkedOn": "2026-11-29"
     }
   ]
 }
