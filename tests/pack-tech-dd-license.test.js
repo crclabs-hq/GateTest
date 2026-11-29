@@ -293,3 +293,27 @@ describe('packs/tech-dd-license — M4.3 Exit Gate (positive & negative controls
     });
   });
 });
+
+describe('critical-ast-deal-blocker: sample code is advisory, shipped code blocks (control pair)', () => {
+  const VULN = "function page(req) { const next = req.query.next; return '<a href=\"' + next + '\">go</a>'; }\n";
+  const QUIET = "import fs from 'fs';\nconst dirs = fs.readdirSync(__dirname);\nfunction t() { return dirs.map(function (d) { return '<a href=\"/' + d + '\">x</a>'; }).join(''); }\n";
+  const run = (rel, src) => withTempDir((dir) => {
+    writeFile(dir, rel, src);
+    return loadValidatedPack(PACK_DIR).run({ ...createCoreContext(), targetDir: dir });
+  });
+  const rule = (r) => r.findings.filter((f) => f.ruleId === 'critical-ast-deal-blocker');
+
+  it('req.query into an href blocks in src/ and is advisory under examples/', () => {
+    const shipped = rule(run('src/page.js', VULN));
+    assert.equal(shipped.length, 1);
+    assert.equal(shipped[0].decision.effect, 'block');
+    const sample = rule(run('examples/page.js', VULN));
+    assert.equal(sample.length, 1, 'still reported');
+    assert.equal(sample[0].decision.effect, 'warn');
+  });
+
+  it('a readdirSync-derived href is quiet in both places', () => {
+    assert.equal(rule(run('src/t.js', QUIET)).length, 0);
+    assert.equal(rule(run('examples/t.js', QUIET)).length, 0);
+  });
+});
