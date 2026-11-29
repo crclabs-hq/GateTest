@@ -3,19 +3,7 @@
 import { useLiveRefresh } from "./useLiveRefresh";
 import { formatRelative } from "../lib/relative-time";
 import { Mark, isMarkKind, type MarkKind } from "./_ui";
-
-interface BuildStatus {
-  deployedShortCommit: string;
-  buildAgeSeconds: number | null;
-  buildStale: boolean | null;
-  /** lib/admin-build-status.ts deployRelation() — the readiness line's mark and words. */
-  relation?: { mark: string; text: string };
-  main: {
-    status: "ahead" | "behind" | "identical" | "diverged" | "unknown";
-    behindBy: number | null;
-    checked: boolean;
-  };
-}
+import type { BuildStatus } from "../lib/admin-build-status";
 
 /** A build age in seconds, as of `now`, in the console's one relative-time form. */
 function formatAge(seconds: number | null, now: number): string {

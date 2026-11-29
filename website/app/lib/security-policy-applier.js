@@ -32,6 +32,8 @@
 
 'use strict';
 
+const { stripFences } = require('./property-test-generator');
+
 const MAX_FILES_PER_RUN = 3;
 const MAX_FILE_BYTES = 80 * 1024; // 80KB
 
@@ -198,16 +200,6 @@ function validatePatch(content, missingPolicies) {
     return { valid: false, reason: 'patch does not reference any requested security policy' };
   }
   return { valid: true, reason: null };
-}
-
-/**
- * Strip code fences if Claude wrapped the output.
- */
-function stripFences(text) {
-  return text
-    .replace(/^```[a-z]*\r?\n/, '')
-    .replace(/\r?\n```$/, '')
-    .trim();
 }
 
 /**
