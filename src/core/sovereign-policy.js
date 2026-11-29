@@ -6,9 +6,14 @@
  * Fail-closed blocking gate for Sovereign Enterprise Mode. A finding may block
  * ONLY when backed by:
  *   (a) `standing === 'proven'` in the rule-standing ledger (`rule-standing.json`),
- *   (b) a custom client AST/CFG invariant verified via `verifyInvariantPack()`, OR
- *   (c) an opted-in AST/CFG prover rule whose calibration passes:
- *       n >= 75 && fp / n < 0.05 && wilsonLowerBound(tp, n) >= 0.95 && controlPair === true.
+ *   (b) a custom client AST/CFG invariant verified via `verifyInvariantPack()`.
+ * Synthetic calibration (sovereign-calibration.js) never blocks: our own control
+ * suite is not judged evidence (Doctrine 16), so a calibrated prover is advisory
+ * until the ledger judges it.
+ *
+ * (b) is the CUSTOMER's own policy: an invariant pack the customer passes in
+ * (--invariants / invariantsPack) for their own repo may block with no ledger
+ * entry. No pack of ours is loaded implicitly, so that path is never ours.
  */
 
 const {
@@ -97,14 +102,6 @@ function resolveCustomInvariantStatus(customInvariants, ruleId) {
   return sawUnproven ? { status: 'unproven', reason: sawUnproven } : null;
 }
 
-function isProverOptedIn(ruleId, options) {
-  const policy = options.sovereignPolicy || {};
-  const allowlist = policy.verifiedProvers;
-  if (allowlist instanceof Set) return allowlist.has(ruleId);
-  if (Array.isArray(allowlist)) return allowlist.includes(ruleId);
-  return options.allowVerifiedProvers === true || policy.allowVerifiedProvers === true;
-}
-
 /**
  * Evaluate the Sovereign blocking policy decision for a single finding.
  * @returns {{ effect: 'block'|'warn'|'not-checked', basis: 'ledger-proven'|'calibration-verified-prover'|'custom-invariant-verified'|'unproven-downgraded', wilsonLowerBound: number|null, reason: string }}
@@ -135,14 +132,6 @@ function evaluateSovereignPolicyDecision(finding, options = {}) {
   const calRecord = findCalibrationRecord(options.calibration, ruleId);
   if (calRecord) {
     const check = evaluateCalibrationRecord(calRecord);
-    if (check.valid && isProverOptedIn(ruleId, options)) {
-      return {
-        effect: 'block',
-        basis: 'calibration-verified-prover',
-        wilsonLowerBound: check.lb,
-        reason: `AST/CFG prover "${ruleId}" verified by calibration (tp=${check.tp}/${check.n}, fp=${check.fp}, bound=${check.lb} >= ${PROVEN_BOUND})`,
-      };
-    }
     if (!check.valid) {
       const denom = Number(calRecord.tp) + Number(calRecord.fp);
       const warnOk = calRecord.controlPair === true && check.lb !== null && check.lb >= WARNING_BOUND && denom > 0 && (Number(calRecord.fp) / denom) < MAX_SOVEREIGN_FP_RATE;
@@ -154,10 +143,10 @@ function evaluateSovereignPolicyDecision(finding, options = {}) {
       };
     }
     return {
-      effect: stamp && stamp.state === 'warning' ? 'warn' : 'not-checked',
+      effect: 'warn',
       basis: 'unproven-downgraded',
       wilsonLowerBound: check.lb,
-      reason: `AST/CFG prover "${ruleId}" is calibration-ready (bound=${check.lb}) but allowVerifiedProvers is disabled`,
+      reason: `AST/CFG prover "${ruleId}" passed synthetic calibration (bound=${check.lb}) but synthetic calibration is not judged evidence: advisory until the ledger judges it`,
     };
   }
 

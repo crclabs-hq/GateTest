@@ -16,7 +16,7 @@ const DSSE_PAYLOAD_TYPE = 'application/vnd.in-toto+json';
 const IN_TOTO_STATEMENT_TYPE = 'https://in-toto.io/Statement/v1';
 const PREDICATE_TYPE = 'https://gatetest.io/attestation/merge-verdict/v1';
 const ATTESTATION_SCHEMA = PREDICATE_TYPE;
-const VALID_VERDICTS = new Set(['PASSED', 'BLOCKED', 'NOT_CHECKED']);
+const VALID_VERDICTS = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT_CHECKED']);
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 function sha256(data) {
@@ -81,7 +81,7 @@ function generateAttestationKeypair() {
 }
 
 /**
- * Derive strict three-state merge verdict from a runner summary.
+ * Derive the strict four-state merge verdict from a runner summary.
  * Never upgrades reportOnly, budgetLimited, interrupted, or nothingChecked to PASSED.
  */
 function deriveAttestationVerdict(summary) {
@@ -92,6 +92,8 @@ function deriveAttestationVerdict(summary) {
   const raw = String(summary.gateStatus || '').toUpperCase();
   if (raw === 'NOT_CHECKED' || raw === 'NOT CHECKED' || raw === 'INCOMPLETE') return 'NOT_CHECKED';
   if (raw === 'BLOCKED' || raw === 'FAILED' || raw === 'FAIL') return 'BLOCKED';
+  // Findings that do not block: never BLOCKED (passed:false is not a blocking failure here) and never PASSED.
+  if (raw === 'ADVISORY' && !(typeof summary.blockingFailures === 'number' && summary.blockingFailures > 0)) return 'ADVISORY';
   if (summary.passed === false || (typeof summary.blockingFailures === 'number' && summary.blockingFailures > 0)) {
     return 'BLOCKED';
   }

@@ -50,19 +50,13 @@ const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 
 const RecipePromoter = require('./recipe-promoter.js');
-const { notCheckedLines, carryForward } = require('./not-checked.js');
+const { notCheckedLines, carryForward, createWarnOnce, runTrainerCli } = require('./not-checked.js');
 
 const DEFAULT_CORPUS_DIR = path.join(os.homedir(), '.gatetest', 'cross-repo-corpus');
 const MAX_VECTORS_PER_RUN = 50;
 const MIN_PLAUSIBILITY_FOR_PROMOTION = 0.5;
 
-let _warnedOnce = false;
-function warnOnce(msg) {
-  if (_warnedOnce) return;
-  _warnedOnce = true;
-  // eslint-disable-next-line no-console
-  console.warn(`[cross-repo-promoter] ${msg}`);
-}
+const warnOnce = createWarnOnce('cross-repo-promoter');
 
 // ---------------------------------------------------------------------------
 // One-way hashing — repo URL → opaque sourceRepoHash
@@ -364,26 +358,8 @@ function renderMarkdown(report) {
   return lines.join('\n');
 }
 
-// ---------------------------------------------------------------------------
-// CLI
-// ---------------------------------------------------------------------------
-
-async function main() {
-  const report = await promote();
-  // eslint-disable-next-line no-console
-  console.log(renderMarkdown(report)); // code-quality-ok — CLI trainer prints markdown report to stdout
-  const outDir = path.join(os.homedir(), '.gatetest', 'trainers');
-  try {
-    fs.mkdirSync(outDir, { recursive: true });
-    fs.writeFileSync(path.join(outDir, 'cross-repo-promoter-latest.json'), JSON.stringify(report, null, 2));
-  } catch { /* error-ok — the latest-report file is a convenience copy; the report is already returned */ }
-}
-
 if (require.main === module) {
-  main().catch((err) => {
-    warnOnce(`fatal: ${err && err.message}`);
-    process.exit(0);
-  });
+  runTrainerCli({ run: promote, renderMarkdown, latestFilename: 'cross-repo-promoter-latest.json', warnOnce });
 }
 
 module.exports = {

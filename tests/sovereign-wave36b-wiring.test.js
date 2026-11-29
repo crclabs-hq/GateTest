@@ -40,7 +40,7 @@ const parseMcpOk = (res) => {
 describe('Wave 36B — pack-context registration (29 -> 37 optional core modules)', () => {
   it('registers and loads all 8 Wave 35-40 engines via CoreContext.loadOptionalCore', () => {
     assert.equal(Object.isFrozen(OPTIONAL_CORE_MODULES), true);
-    assert.equal(OPTIONAL_CORE_MODULES.size, 37);
+    assert.equal(OPTIONAL_CORE_MODULES.size, 37 + 13);
     const ctx = createCoreContext();
     for (const [name, fns] of WAVE35_40_MODULES) {
       assert.equal(OPTIONAL_CORE_MODULES.has(name), true, `Missing ${name}`);
@@ -139,7 +139,8 @@ describe('Wave 36B — read-only zero-egress MCP enterprise tools', () => {
     fs.mkdirSync(wpDir);
     fs.writeFileSync(path.join(wpDir, 'bad.php'), '<?php echo $_GET["x"]; ?>');
     const wpRes = parseMcpOk(dispatchEnterpriseSovereignTool('sovereign_wp_certify', { dir: wpDir, workspaceRoot: ws }));
-    assert.equal(wpRes.verdict, 'BLOCKED');
+    // Phase 1: an unledgered AST hit is reported but advisory, never BLOCKED.
+    assert.equal(wpRes.verdict, 'ADVISORY');
 
     const agentDir = path.join(ws, 'agent-ok');
     fs.mkdirSync(agentDir);

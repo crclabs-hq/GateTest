@@ -85,9 +85,11 @@ while IFS= read -r PKG_JSON; do
   PKG_DIR="$(dirname "$PKG_JSON")"
 
   # Skip nested checkouts and static benchmark/scaffold fixtures that are
-  # never executed as runtime workspaces in CI.
+  # never executed as runtime workspaces in CI. A package.json under
+  # tests/fixtures/ is scan input (a manifest the engine reads), not a
+  # workspace: installing it ran npm ci on a deliberately mismatched lockfile.
   case "$PKG_DIR" in
-    *"/.claude/"*|*"/arena-scaffold"|*"/benchmarks/bench-target")
+    *"/.claude/"*|*"/arena-scaffold"|*"/benchmarks/bench-target"|*"/tests/fixtures/"*)
       continue
       ;;
   esac

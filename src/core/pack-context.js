@@ -73,6 +73,19 @@ const OPTIONAL_CORE_MODULES = Object.freeze(new Set([
   'compliance-trend-diff',
   'oci-hardening-attestor',
   'license-notice-generator',
+  'sbom-vex-diff',
+  'sarif-policy-gate',
+  'iac-policy-suite',
+  'supply-chain-lock-audit',
+  'env-secrets-hygiene',
+  'openapi-security-auditor',
+  'evidence-chain-verifier',
+  'ci-workflow-posture',
+  'pki-cert-auditor',
+  'security-baseline-ratchet',
+  'audit-evidence-redactor',
+  'model-artifact-verifier',
+  'db-governance-auditor',
 ]));
 
 function isContainedPath(rootReal, candidateReal) {
@@ -238,7 +251,9 @@ function toAttestationSummary(payload) {
 
   const rawVerdict = String(payload.verdict || 'NOT CHECKED').toUpperCase().trim();
   const findings = Array.isArray(payload.findings) ? payload.findings : [];
-  const isBlock = (f) => Boolean(f && ((f.decision && f.decision.effect === 'block') || f.standing === 'blocking' || f.severity === 'error'));
+  // Canonical reports carry the ledger-decided effect (bin/gatetest-audit.js, sovereign gate); a bare
+  // severity or standing label on a raw payload is not a blocking decision.
+  const isBlock = (f) => Boolean(f && f.decision && f.decision.effect === 'block');
   const blockingCount = findings.filter(isBlock).length;
   const normalizedVerdict = rawVerdict === 'BLOCKED' || blockingCount > 0
     ? 'BLOCKED'
@@ -286,16 +301,37 @@ function createAttestation(payload, privateKeyPem, opts = {}) {
   return createMergeAttestation(statement, privateKeyPem);
 }
 
-function loadOptionalCore(name) {
-  if (typeof name !== 'string' || !OPTIONAL_CORE_MODULES.has(name)) return null;
+function loadOptionalCoreDetailed(name) {
+  const engine = typeof name === 'string' ? name : String(name);
+  if (typeof name !== 'string' || !OPTIONAL_CORE_MODULES.has(name)) {
+    return { status: 'REFUSED', module: null, engine, reason: 'engine is not in the optional-core allow-list' };
+  }
   let resolved;
   try {
     resolved = require.resolve(path.join(__dirname, `${name}.js`));
   } catch (err) {
-    if (err && err.code === 'MODULE_NOT_FOUND') return null;
-    throw err;
+    const reason = err && err.code === 'MODULE_NOT_FOUND'
+      ? 'engine file is missing from this build'
+      : `engine could not be resolved: ${err && err.message ? err.message : String(err)}`;
+    return { status: 'NOT CHECKED', module: null, engine, reason };
   }
-  return require(resolved);
+  try {
+    return { status: 'LOADED', module: require(resolved), engine, reason: null };
+  } catch (err) {
+    return {
+      status: 'NOT CHECKED',
+      module: null,
+      engine,
+      reason: `engine failed to load: ${err && err.message ? err.message : String(err)}`,
+    };
+  }
+}
+
+// Every caller (packs, sovereign-extended-cli) treats null as "engine unavailable" and reports
+// NOT CHECKED; a throwing engine therefore degrades to the same result instead of crashing the
+// pack run. Callers wanting the reason use loadOptionalCoreDetailed.
+function loadOptionalCore(name) {
+  return loadOptionalCoreDetailed(name).module;
 }
 
 function createCoreContext(options = {}) {
@@ -319,6 +355,7 @@ function createCoreContext(options = {}) {
     }),
     verifyAttestation: (envelope, publicKeyPem, expected = {}) => verifyMergeAttestation(envelope, publicKeyPem, expected),
     loadOptionalCore,
+    loadOptionalCoreDetailed,
   });
 }
 
@@ -331,4 +368,5 @@ module.exports = {
   normalizeAudience,
   normalizeFormatList,
   loadOptionalCore,
+  loadOptionalCoreDetailed,
 };

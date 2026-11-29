@@ -140,6 +140,23 @@ jobs:
             exit 1
           fi
 
+      # Guardrail G7 (net LOC over +500 needs a Loc-Justification trailer)
+      # reads trailers with `git log origin/main..HEAD`, which only sees the
+      # commits the checkout holds. Measured 2026-11-29 on runs 4520 and 4522:
+      # a trailer on a non-tip commit was invisible and G7 blocked. Deepen the
+      # history when the checkout is shallow, and print the range the guardrail
+      # step will read so a miss is explainable. A failed deepen is reported,
+      # never swallowed; G7 itself stays the gate.
+      - name: Full PR commit range for trailer guardrails (G7)
+        run: |
+          echo "shallow=$(git rev-parse --is-shallow-repository) range-before=$(git rev-list --count origin/main..HEAD 2>/dev/null || echo unresolved)"
+          if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+            if ! git fetch origin main --unshallow 2>/dev/null; then
+              echo "deepen from origin failed; trailers on commits outside the checkout stay invisible to G7" >&2
+            fi
+          fi
+          echo "shallow=$(git rev-parse --is-shallow-repository) range-after=$(git rev-list --count origin/main..HEAD 2>/dev/null || echo unresolved) trailers=$(git log -n 20 --format=%B origin/main..HEAD | awk '/^[[:space:]]*Loc-Justification:/{n++} END{print n+0}')"
+
       # Craig 2026-11-04, mandatory for every platform that runs CI: an ADDED
       # line may not carry an unfinished-work marker, a type or lint escape
       # hatch, an empty catch or console output (docs/NO-SLOP-RULES.md section
@@ -150,7 +167,7 @@ jobs:
       # merge-base the step above proved resolves; with no base the rule
       # prints "not checked" instead of passing quietly.
       - name: No-Slop banned lines (Craig 2026-11-04, added lines only)
-        run: GATETEST_NO_TELEMETRY=1 node bin/gatetest.js --module noSlop --since origin/main
+        run: GATETEST_NO_TELEMETRY=1 node scripts/lib/first-party-cli.js --module noSlop --since origin/main
 
       # GT-P.2 (decision D-7): a living doc changes with the code it covers.
       # docs/LIVING-DOCS.json lists each doc and its globs; a change to covered
@@ -356,8 +373,8 @@ jobs:
       - name: Self-scan and full scan as concurrent lanes
         run: >-
           node scripts/ci/run-lanes.js --timeout-ms 1200000
-          --lane 'self-scan=export GATETEST_NO_TELEMETRY=1 GATETEST_REPORT_DIR="$(mktemp -d)" && node bin/gatetest.js --suite quick --parallel'
-          --lane 'full-scan=export GATETEST_NO_TELEMETRY=1 GATETEST_REPORT_DIR="$(mktemp -d)" && node bin/gatetest.js --suite full --confidence-threshold 0.95 --parallel --skip-module mutation --skip-module e2e --skip-module unitTests --skip-module dataIntegrity --skip-module cveFeed'
+          --lane 'self-scan=export GATETEST_NO_TELEMETRY=1 GATETEST_REPORT_DIR="$(mktemp -d)" && node scripts/lib/first-party-cli.js --suite quick --parallel'
+          --lane 'full-scan=export GATETEST_NO_TELEMETRY=1 GATETEST_REPORT_DIR="$(mktemp -d)" && node scripts/lib/first-party-cli.js --suite full --confidence-threshold 0.95 --parallel --skip-module mutation --skip-module e2e --skip-module unitTests --skip-module dataIntegrity --skip-module cveFeed'
 
       # Last, because it is the heaviest step and the likeliest to hit the
       # runner's memory ceiling; everything cheaper has already reported.

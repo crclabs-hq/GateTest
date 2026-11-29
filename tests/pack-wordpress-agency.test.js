@@ -18,7 +18,7 @@ const {
   loadValidatedPack,
 } = require('../packs/_sdk/pack-contract');
 const { createCoreContext, validateSarifReport } = require('../src/core/pack-context');
-const { runPackAudit } = require(AUDIT_BIN);
+const { runPackAudit, parseCliArgs } = require(AUDIT_BIN);
 
 function withTempDir(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-wp-agency-'));
@@ -167,14 +167,25 @@ describe('packs/wordpress-agency — N-1 vs N update-diff positive, advisory, an
         ].join('\n'),
       });
 
-      const res = runPackAudit([
+      const auditArgs = [
         nextDir,
         '--profile=wordpress-agency',
         `--prev-dir=${prevDir}`,
         '--format=md,html,json,sarif',
         `--out-dir=${outDir}`,
         '--audience=both',
-      ]);
+      ];
+      // Control pair, part 1 (the change): the pack's own "proven" grants nothing, so with no
+      // ledger standing the backdoor-diff findings are reported but advisory (exit 0).
+      const unjudged = runPackAudit(auditArgs);
+      assert.equal(unjudged.verdict, 'ADVISORY');
+      assert.equal(unjudged.exitCode, 0);
+      assert.equal(unjudged.report.summary.blockingCount, 0);
+      assert.ok(unjudged.report.findings.some((f) => f.ruleId === 'wp-diff:added-obfuscated-exec'));
+
+      // Part 2 (must stay): ledger-proven rules still block the identical findings.
+      const ledger = { rules: ['wp-diff:added-obfuscated-exec', 'wp-diff:removed-security-guard'].map((ruleId) => ({ ruleId, module: 'wordpress-agency', tp: 200, fp: 0, controlPairs: 1 })) };
+      const res = runPackAudit({ ...parseCliArgs(auditArgs), ledger });
 
       assert.equal(res.verdict, 'BLOCKED');
       assert.equal(res.exitCode, 1);
@@ -198,9 +209,9 @@ describe('packs/wordpress-agency — N-1 vs N update-diff positive, advisory, an
       const cli = spawnSync(process.execPath, [
         AUDIT_BIN, nextDir, '--profile=wordpress-agency', `--prev-dir=${prevDir}`, '--format=json,sarif',
       ], { encoding: 'utf8' });
-      assert.equal(cli.status, 1);
+      assert.equal(cli.status, 0);
       const cliJson = JSON.parse(cli.stdout);
-      assert.equal(cliJson.verdict, 'BLOCKED');
+      assert.equal(cliJson.verdict, 'ADVISORY');
       assert.equal(cliJson.packId, 'wordpress-agency');
     });
   });

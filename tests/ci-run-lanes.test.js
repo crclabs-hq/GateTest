@@ -202,6 +202,27 @@ describe('ci.yml still runs every check', () => {
     assert.match(installer, /npm install --no-audit --no-fund --no-package-lock/, 'lockfile-less installs must not dirty CI with untracked package-lock.json files');
   });
 
+  it('installer skips package.json files under tests/fixtures/ (scan input, not workspaces) and still installs real packages', () => {
+    const { spawnSync } = require('node:child_process');
+    const os = require('node:os');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-iw-'));
+    try {
+      for (const d of ['pkg-a', path.join('tests', 'fixtures', 'real', 'mismatched')]) {
+        fs.mkdirSync(path.join(root, d), { recursive: true });
+        fs.writeFileSync(path.join(root, d, 'package.json'), '{"name":"probe","version":"0.0.0","private":true}');
+      }
+      // The fixture carries a lockfile npm ci would reject; it must never be installed.
+      fs.writeFileSync(path.join(root, 'tests', 'fixtures', 'real', 'mismatched', 'package-lock.json'), '{"lockfileVersion":3,"packages":{"":{"dependencies":{"absent":"1.0.0"}}}}');
+      const r = spawnSync('bash', [path.join(ROOT, 'scripts', 'install-workspaces.sh'), root], { encoding: 'utf8', timeout: 120000 });
+      const out = `${r.stdout}${r.stderr}`;
+      assert.strictEqual(r.status, 0, out);
+      assert.match(out, /installed=1 failed=0/, 'the real package is installed');
+      assert.doesNotMatch(out, /tests\/fixtures/, 'no fixture directory is installed');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('heavy test step packs 2-seat 8-core runner cleanly (--max-parallel 2, fast-suite --concurrency 4 --timeout 60000, LPT lane order)', () => {
     const EXPECTED_LANES = ['fast-suite', 'pg-stores', 'pg-queue', 'app-server-untrusted', 'ci-templates', 'package-smoke', 'inert-sweep'];
     const checkHeavyPacking = (script) => {
