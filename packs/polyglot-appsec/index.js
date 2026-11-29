@@ -11,6 +11,7 @@
 
 const path = require('node:path');
 const { definePack } = require('../_sdk/pack-contract');
+const { buildRollup, excludeSoc2 } = require('../../src/core/report-renderer');
 
 const PACK_ID = 'polyglot-appsec';
 const PACK_VERSION = '1.0.0';
@@ -218,7 +219,7 @@ function buildComplianceMapping(ctx, params) {
 
   const frameworkFindings = [];
   const frameworkMatrix = [];
-  for (const fw of (dossier && dossier.frameworks) || []) {
+  for (const fw of excludeSoc2(dossier && dossier.frameworks)) {
     const blockedControls = fw.controls.filter((c) => c.status === 'BLOCKED').map((c) => c.controlId);
     const advisoryControls = fw.controls
       .filter((c) => c.status === 'ADVISORY' || (params.staticStatus === 'ADVISORY' && c.evidenceKeys.includes('staticAudit')))
@@ -226,19 +227,17 @@ function buildComplianceMapping(ctx, params) {
     frameworkMatrix.push({
       id: fw.id, name: fw.name, status: fw.status, blockedControls, advisoryControls, summary: fw.summary, controls: fw.controls,
     });
-    if (blockedControls.length > 0 || advisoryControls.length > 0) {
-      const impacted = [...blockedControls, ...advisoryControls];
-      frameworkFindings.push(makeFinding({
-        ruleId: 'compliance-framework-gap', prover: 'compliance-correlator', file: 'compliance-readiness.json',
-        blocking: false, basis: 'compliance-control-mapping',
-        message: `${fw.id} (${fw.name}) has active application security control gap(s): ${impacted.join(', ')}`,
-        suggestion: `Remediate underlying polyglot AST/CFG findings mapped to ${fw.id} controls (${impacted.join(', ')}).`,
-        extra: { frameworkId: fw.id, blockedControls, advisoryControls },
-      }));
-    }
+    const impacted = [...blockedControls, ...advisoryControls];
+    const rollup = impacted.length > 0 ? buildRollup({
+      ruleId: 'compliance-framework-gap', prover: 'compliance-correlator', basis: 'compliance-control-mapping',
+      message: `${fw.id} (${fw.name}) has application security control gap(s): ${impacted.join(', ')}`,
+      suggestion: `Remediate underlying polyglot AST/CFG findings mapped to ${fw.id} controls (${impacted.join(', ')}).`,
+      extra: { frameworkId: fw.id, blockedControls, advisoryControls },
+    }, params.findings) : null;
+    if (rollup) frameworkFindings.push(rollup);
   }
   const readinessMd = dossier && engagementMod && typeof engagementMod.renderComplianceReadinessMarkdown === 'function'
-    ? engagementMod.renderComplianceReadinessMarkdown(dossier) : '';
+    ? engagementMod.renderComplianceReadinessMarkdown({ ...dossier, frameworks: excludeSoc2(dossier.frameworks) }) : '';
   const correlatedMd = correlated && correlatorMod && typeof correlatorMod.renderCorrelatedMarkdown === 'function'
     ? correlatorMod.renderCorrelatedMarkdown(correlated) : '';
   return { correlated, dossier, frameworkFindings, frameworkMatrix, readinessMd, correlatedMd };
@@ -308,9 +307,10 @@ module.exports = definePack({
     const staticStatus = domainStatusFrom(codeFindings, evaluatedFiles);
 
     const compliance = buildComplianceMapping(ctx, {
-      correlatorInput, repoName, timestamp, staticStatus, evaluatedFiles, evaluatedDomains,
+      correlatorInput, repoName, timestamp, staticStatus, evaluatedFiles, evaluatedDomains, findings: codeFindings,
     });
-    const findings = [...codeFindings, ...compliance.frameworkFindings]
+    const rollups = compliance.frameworkFindings;
+    const findings = [...codeFindings]
       .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.ruleId.localeCompare(b.ruleId));
     const blockingCount = findings.filter((f) => f.decision.effect === 'block').length;
     const advisoryCount = findings.length - blockingCount;
@@ -347,7 +347,7 @@ module.exports = definePack({
         dir: targetDir, filesScanned: files.length, filesEvaluated: evaluatedFiles,
         totalFindings: findings.length, blockingCount, advisoryCount, notCheckedCount: notChecked.length,
       },
-      findings, notChecked, domains, scorecard,
+      findings, rollups, notChecked, domains, scorecard,
     };
     const reports = typeof ctx.renderReport === 'function'
       ? ctx.renderReport(canonical, ['md', 'html', 'json', 'sarif'], { audience: opts.audience || 'dual' })

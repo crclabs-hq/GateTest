@@ -14,7 +14,7 @@ const { validatePackDirectory, validateAllPacks, loadValidatedPack } = require('
 const { createCoreContext, validateSarifReport } = require('../src/core/pack-context');
 const { generateAttestationKeypair, verifyMergeAttestation } = require('../src/core/merge-attestation');
 
-const EXPECTED_FRAMEWORKS = ['SOC2', 'ISO27001', 'PCI-DSS-4.0', 'HIPAA', 'EU-CRA', 'EU-AI-ACT'];
+const EXPECTED_FRAMEWORKS = ['ISO27001', 'PCI-DSS-4.0', 'HIPAA', 'EU-CRA', 'EU-AI-ACT'];
 const FIXED_NOW = '2026-11-28T00:00:00.000Z';
 
 function withTempDir(fn) {
@@ -66,6 +66,17 @@ function writeHardenedFixture(dir) {
   writeFile(dir, 'Cargo.toml', '[package]\nname = "hardened-worker"\nversion = "0.1.0"\n\n[dependencies]\nserde = "1.0.210"\n');
 }
 
+// A roll-up has no file and no line, is advisory, never blocks, and never mentions SOC 2 (no SOC 2 mapping in any tier).
+function assertRollupsHonest(result) {
+  for (const r of result.rollups || []) {
+    assert.equal('file' in r, false, 'roll-up must not carry a file');
+    assert.equal('line' in r, false, 'roll-up must not carry a line');
+    assert.equal(r.decision.effect, 'warn');
+    assert.ok(r.derivedFrom && r.derivedFrom.total >= 1, 'a roll-up of nothing is not a finding');
+    assert.doesNotMatch(JSON.stringify(r), /SOC ?2/i);
+  }
+}
+
 describe('packs/cloud-iac-supply-chain — contract compliance', () => {
   it('passes validatePackDirectory (<= 450 LOC, zero violations) and validateAllPacks', () => {
     const dirAudit = validatePackDirectory(PACK_DIR);
@@ -96,7 +107,9 @@ describe('packs/cloud-iac-supply-chain — positive, negative, and honesty contr
       for (const id of ['iac-terraform-security-misconfig', 'iac-kubernetes-workload-risk', 'iac-sql-rls-migration-gap', 'supply-chain-manifest-risk']) {
         assert.ok(ruleIds.has(id) && blockingRules.has(id), `expected blocking rule ${id}`);
       }
-      assert.ok(ruleIds.has('compliance-framework-gap') && !blockingRules.has('compliance-framework-gap'));
+      assert.ok(((result.rollups) || []).some((r) => r.ruleId === 'compliance-framework-gap'), 'expected a run-level roll-up');
+      assert.ok(!result.findings.some((f) => f.ruleId === 'compliance-framework-gap'), 'a roll-up is never a located finding');
+      assertRollupsHonest(result);
       assert.deepEqual(result.scorecard.frameworks.map((fw) => fw.id), EXPECTED_FRAMEWORKS);
       assert.ok(result.scorecard.frameworks.every((fw) => fw.blockedControls.length > 0));
       assert.ok(result.correlated && result.correlated.summary.blockingCount >= 6);

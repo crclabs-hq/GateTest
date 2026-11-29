@@ -7,6 +7,7 @@
 
 const path = require('node:path');
 const { definePack } = require('../_sdk/pack-contract');
+const { buildRollup, excludeSoc2 } = require('../../src/core/report-renderer');
 
 const PACK_ID = 'sovereign-oci-agent-zero-trust';
 const PACK_VERSION = '1.0.0';
@@ -47,7 +48,7 @@ function resolveTargetDir(ctx, targetDirArg) {
 function emptyNotCheckedResult(targetDir, domains, notChecked) {
   return {
     packId: PACK_ID, packVersion: PACK_VERSION, verdict: 'NOT CHECKED', filesScanned: 0,
-    findings: [], notChecked,
+    findings: [], rollups: [], notChecked,
     summary: { dir: targetDir, filesScanned: 0, ociFiles: 0, agentPolicyFiles: 0, totalFindings: 0, blockingCount: 0, advisoryCount: 0, notCheckedCount: notChecked.length },
     domains, artifacts: {}, reports: {},
   };
@@ -138,25 +139,12 @@ function auditCraIncidentDomain(ctx, targetDir, opts, notChecked) {
   const res = craMod.buildCraIncidentDossier(opts.craIncident, {
     baseDir: targetDir, generatedAt: opts.timestamp || undefined, privateKeyPem: opts.privateKeyPem || undefined,
   });
-  const findings = [];
+  // The CRA dossier is built from options, not from a repository file: it has no location to point at. An incomplete one is
+  // a NOT CHECKED entry (below); advisory notes ride on `raw` and the domain status, and are never a finding at a made-up path.
   if (res.verdict === 'NOT CHECKED') {
-    notChecked.push({ path: 'cra-article14-dossier.json', domain: 'craIncidentReadiness', reason: `Missing required EU CRA Article 14 fields: ${res.missingFields.join(', ')}` });
-    findings.push(makeFinding({
-      ruleId: 'sovereign-compliance-gap', prover: 'cra-incident-dossier', file: 'cra-article14-dossier.json',
-      blocking: false, basis: 'cra-article14-incomplete',
-      message: `EU CRA Article 14 dossier incomplete; missing: ${res.missingFields.join(', ')}`,
-      suggestion: 'Populate all statutory EU CRA Article 14 product, timeline, and mitigation fields before notification.',
-      extra: { missingFields: res.missingFields, deadlines: res.deadlines },
-    }));
-  } else if (res.verdict === 'ADVISORY') {
-    findings.push(makeFinding({
-      ruleId: 'sovereign-compliance-gap', prover: 'cra-incident-dossier', file: 'cra-article14-dossier.json',
-      blocking: false, basis: 'cra-article14-advisory',
-      message: `EU CRA Article 14 readiness advisory: ${res.advisoryNotes.join(' ')}`,
-      suggestion: 'Attach SBOM/VEX/SARIF evidence artifacts and cross-border impact notes for CSIRT/ENISA coordination.',
-      extra: { advisoryNotes: res.advisoryNotes, deadlines: res.deadlines },
-    }));
+    notChecked.push({ path: '.', domain: 'craIncidentReadiness', reason: `Missing required EU CRA Article 14 fields: ${res.missingFields.join(', ')}` });
   }
+  const findings = [];
   return { status: res.verdict, evaluated: 1, findings, raw: res };
 }
 
@@ -187,24 +175,22 @@ function correlateAndMapFrameworks(ctx, params, notChecked) {
   const readinessDossier = engagementMod && typeof engagementMod.buildComplianceReadinessDossier === 'function'
     ? engagementMod.buildComplianceReadinessDossier(evidence, { generatedAt: params.timestamp || undefined }) : null;
   const readinessMarkdown = readinessDossier && typeof engagementMod.renderComplianceReadinessMarkdown === 'function'
-    ? engagementMod.renderComplianceReadinessMarkdown(readinessDossier) : '';
+    ? engagementMod.renderComplianceReadinessMarkdown({ ...readinessDossier, frameworks: excludeSoc2(readinessDossier.frameworks) }) : '';
 
   const frameworkFindings = [];
   const frameworks = [];
-  for (const fw of (readinessDossier && readinessDossier.frameworks) || []) {
+  for (const fw of excludeSoc2(readinessDossier && readinessDossier.frameworks)) {
     const blockedControls = fw.controls.filter((c) => c.status === 'BLOCKED').map((c) => c.controlId);
     const advisoryControls = fw.controls.filter((c) => c.status === 'ADVISORY').map((c) => c.controlId);
     frameworks.push({ id: fw.id, name: fw.name, status: fw.status, blockedControls, advisoryControls, summary: fw.summary });
-    if (blockedControls.length > 0 || advisoryControls.length > 0) {
-      const impacted = [...blockedControls, ...advisoryControls];
-      frameworkFindings.push(makeFinding({
-        ruleId: 'sovereign-compliance-gap', prover: 'compliance-correlator', file: 'compliance-readiness.json',
-        blocking: false, basis: 'framework-control-mapping',
-        message: `${fw.id} (${fw.name}) impacted control(s): ${impacted.join(', ')}`,
-        suggestion: `Remediate underlying OCI hardening or AI agent zero-egress findings mapped to ${fw.id} (${impacted.join(', ')}).`,
-        extra: { frameworkId: fw.id, blockedControls, advisoryControls },
-      }));
-    }
+    const impacted = [...blockedControls, ...advisoryControls];
+    const rollup = impacted.length > 0 ? buildRollup({
+      ruleId: 'sovereign-compliance-gap', prover: 'compliance-correlator', basis: 'framework-control-mapping',
+      message: `${fw.id} (${fw.name}) impacted control(s): ${impacted.join(', ')}`,
+      suggestion: `Remediate underlying OCI hardening or AI agent zero-egress findings mapped to ${fw.id} (${impacted.join(', ')}).`,
+      extra: { frameworkId: fw.id, blockedControls, advisoryControls },
+    }, params.findings) : null;
+    if (rollup) frameworkFindings.push(rollup);
   }
   return { correlated, correlatedMarkdown, readinessDossier, readinessMarkdown, frameworks, frameworkFindings };
 }
@@ -239,12 +225,13 @@ module.exports = definePack({
       return emptyNotCheckedResult(targetDir, domains, notChecked);
     }
 
-    const corr = correlateAndMapFrameworks(ctx, { oci, agent, repoName, timestamp: opts.timestamp }, notChecked);
-    const findings = [...oci.findings, ...agent.findings, ...cra.findings, ...corr.frameworkFindings]
+    const corr = correlateAndMapFrameworks(ctx, { oci, agent, repoName, timestamp: opts.timestamp, findings: [...oci.findings, ...agent.findings] }, notChecked);
+    const rollups = corr.frameworkFindings;
+    const findings = [...oci.findings, ...agent.findings, ...cra.findings]
       .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.ruleId.localeCompare(b.ruleId));
     const blockingCount = findings.filter((f) => f.decision.effect === 'block').length;
     const advisoryCount = findings.length - blockingCount;
-    const verdict = blockingCount > 0 ? 'BLOCKED' : (notChecked.length > 0 ? 'NOT CHECKED' : (advisoryCount > 0 ? 'ADVISORY' : 'PASSED'));
+    const verdict = blockingCount > 0 ? 'BLOCKED' : (notChecked.length > 0 ? 'NOT CHECKED' : ((advisoryCount > 0 || cra.status === 'ADVISORY') ? 'ADVISORY' : 'PASSED'));
     const filesScanned = oci.filesInspected + agent.filesInspected;
     const summary = {
       dir: targetDir, filesScanned, ociFiles: oci.filesInspected, agentPolicyFiles: agent.filesInspected,
@@ -260,7 +247,7 @@ module.exports = definePack({
       readinessMarkdown: corr.readinessMarkdown,
       frameworks: corr.frameworks,
     };
-    const canonical = { packId: PACK_ID, packVersion: PACK_VERSION, verdict, filesScanned, summary, domains, findings, notChecked, artifacts };
+    const canonical = { packId: PACK_ID, packVersion: PACK_VERSION, verdict, filesScanned, summary, domains, findings, rollups, notChecked, artifacts };
     const reports = typeof ctx.renderReport === 'function'
       ? ctx.renderReport(canonical, REPORT_FORMATS, { audience: opts.audience || 'dual' }) : {};
     return { ...canonical, reports };

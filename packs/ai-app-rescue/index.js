@@ -319,7 +319,6 @@ module.exports = definePack({
     const findings = [];
     const sqlFindingLines = new Set();
     const parseFailedFiles = new Set();
-    const aiVerifiedFiles = new Set();
 
     if (aiAppMod && typeof aiAppMod.analyzeAiAppFiles === 'function') {
       const aiRes = aiAppMod.analyzeAiAppFiles(files);
@@ -327,10 +326,6 @@ module.exports = definePack({
         const p = nc.file || nc.path || '.';
         parseFailedFiles.add(p);
         addNotCheckedUnique(notChecked, seenNc, p, nc.reason || 'parse_failed');
-      }
-      for (const f of files) {
-        const ext = f.ext || path.extname(f.relPath).toLowerCase();
-        if (JS_TS_EXTS.has(ext) && !parseFailedFiles.has(f.relPath)) aiVerifiedFiles.add(f.relPath);
       }
       for (const f of aiRes.findings || []) {
         const mapped = mapAiAppFinding(f);
@@ -341,13 +336,15 @@ module.exports = definePack({
       addNotCheckedUnique(notChecked, seenNc, '.', 'Core prover ai-app-invariants is unavailable');
     }
 
+    const taintParserMissing = [];
     if (typeof ctx.analyzeJsCfgTaint === 'function') {
       for (const f of files) {
         const ext = f.ext || path.extname(f.relPath).toLowerCase();
         if (!JS_TS_EXTS.has(ext) || parseFailedFiles.has(f.relPath)) continue;
         const taint = ctx.analyzeJsCfgTaint(f.content, f.relPath);
         if (!taint || taint.status !== 'analyzed') {
-          if (taint && taint.status === 'parser_unavailable' && aiVerifiedFiles.has(f.relPath)) continue;
+          // The AI-app prover read this file, but the taint check did not run on it: say so (a skipped check is not a pass).
+          if (taint && taint.status === 'parser_unavailable') { taintParserMissing.push(f.relPath); continue; }
           addNotCheckedUnique(notChecked, seenNc, f.relPath, (taint && (taint.error || taint.status)) || 'cfg_taint_unavailable');
           continue;
         }
@@ -357,6 +354,11 @@ module.exports = definePack({
           findings.push(mapTaintFinding(hit, f.relPath));
         }
       }
+    }
+
+    if (taintParserMissing.length > 0) {
+      const sample = taintParserMissing.slice(0, 3).join(', ');
+      addNotCheckedUnique(notChecked, seenNc, '.', `CFG taint check did not run on ${taintParserMissing.length} JS/TS file(s): parser_unavailable (e.g. ${sample})`);
     }
 
     findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.ruleId.localeCompare(b.ruleId));
