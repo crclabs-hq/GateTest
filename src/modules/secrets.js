@@ -1913,7 +1913,7 @@ class SecretsModule extends BaseModule {
         const why = probe.timedOut ? 'git timed out' : probe.spawnError ? `git could not run (${probe.spawnError})` : `git exit ${probe.exitCode}`;
         result.addCheck(`secrets:tracked-${filename}`, false, {
           file: filename,
-          severity: verdict.severity,
+          severity: verdict.severity, ...(verdict.liveFormat ? { liveFormatCredential: true } : {}),
           message: unconfirmed
             ? `${verdict.message} — git could not confirm whether it is tracked (${why}); reported so a committed credential cannot hide behind a git failure`
             : verdict.message,
@@ -1943,8 +1943,7 @@ class SecretsModule extends BaseModule {
     } catch (err) {
       return { severity: 'warning', message: `${filename} is tracked by git but could not be read (${err.message}) — verify it holds no credential` };
     }
-    const lines = content.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#') && !l.startsWith(';'));
-    const tracked = `${filename} is tracked by git`;
+    const lines = content.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#') && !l.startsWith(';')); const tracked = `${filename} is tracked by git`;
 
     if (/^(?:key\.pem|id_rsa)$/.test(filename)) {
       return { severity: 'error', message: `${tracked} — private key material must never be committed` };
@@ -1964,9 +1963,10 @@ class SecretsModule extends BaseModule {
         if (/^\$\{?[A-Za-z_]/.test(v)) return false;           // ${VAR} / $VAR reference
         return !isFillerValue(v);
       });
+      const liveFormat = !this._isTestPath(filename) && lines.some((l) => this.patterns.some((p) => [...l.matchAll(p.regex)].some((m) => this._couldBeLive(p, m[0], [l], 0))));
       return live
-        ? { severity: 'error', message: `${tracked} and holds at least one real-looking value` }
-        : { severity: 'warning', message: `${tracked} — it holds only blanks or placeholders today; a real value will be committed the first time someone fills it in` };
+        ? { severity: 'error', liveFormat, message: `${tracked} and holds at least one real-looking value` }
+        : { severity: 'warning', liveFormat, message: `${tracked} — it holds only blanks or placeholders today; a real value will be committed the first time someone fills it in` };
     }
     if (/"(?:private_key|client_secret|secret|token|password|api_key)"\s*:\s*"[^"]{8,}"/i.test(content)) {
       return { severity: 'error', message: `${tracked} and contains a credential-shaped value` };

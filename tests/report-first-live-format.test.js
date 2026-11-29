@@ -8,6 +8,7 @@
 const { describe, it, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { execFileSync } = require('node:child_process');
 const path = require('node:path');
 const { makeTempDir } = require('./helpers/tmp-dir');
 
@@ -59,5 +60,33 @@ describe('report-first: live-format credentials block (invariant 1)', () => {
     const r = await scan('const password = "hunter2hunter2xyz";\n');
     assert.equal(r.checks.some((x) => x.liveFormatCredential === true), false);
     assert.equal(r.blockingErrorChecks.length, 0);
+  });
+
+  // A tracked root dotenv is skipped by the content walk; its own verdict reads the values.
+  async function scanTrackedEnv(name, body) {
+    const dir = makeTempDir('gt-livefmt-env-');
+    fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"x","version":"1.0.0"}');
+    fs.writeFileSync(path.join(dir, name), body);
+    const git = (...a) => execFileSync('git', a, { cwd: dir, stdio: 'ignore' });
+    git('init', '-q');
+    git('add', '-f', '.');
+    const r = new TestResult('secrets', { blockThreshold: 0.7, standingMode: 'report-first' });
+    await new SecretsModule().run(r, { projectRoot: dir });
+    return r;
+  }
+
+  for (const name of ['.env', '.env.production']) {
+    it(`FIRE: a tracked ${name} holding a live-format key blocks under report-first`, async () => {
+      const r = await scanTrackedEnv(name, `STRIPE_KEY=${STRIPE_LIVE}\nAWS_ID=${AWS_LIVE}\n`);
+      const c = r.checks.find((x) => x.name === `secrets:tracked-${name}`);
+      assert.equal(c.liveFormatCredential, true);
+      assert.ok(r.blockingErrorChecks.some((x) => x.name === `secrets:tracked-${name}`));
+    });
+  }
+
+  it('QUIET: a tracked .env with only a test key and the docs example is not stamped and does not block', async () => {
+    const r = await scanTrackedEnv('.env', `STRIPE_KEY=${STRIPE_TEST}\nAWS_ID=${AWS_DOCS}\n`);
+    assert.equal(r.checks.some((x) => x.liveFormatCredential === true), false);
+    assert.equal(r.blockingErrorChecks.some((x) => x.name === 'secrets:tracked-.env'), false);
   });
 });
