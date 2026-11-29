@@ -6,7 +6,9 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { scan, of } = require('./helpers/test-integrity-scan');
+const fs = require('node:fs');
+const path = require('node:path');
+const { scan, scanThroughGit, of } = require('./helpers/test-integrity-scan');
 
 const REQ = "const assert = require('node:assert');\nconst { run } = require('../src/run');\n";
 // A test with a local binding the assertions read (the shape that made a moved block look "rebound by this change"), and a loop one-liner.
@@ -76,5 +78,42 @@ describe('assertion-removed: an assertion this diff moves is not removed', () =>
       { 'tests/a.test.js': file(HOLLOW_A, TEST_B), 'src/notes.js': `${REQ}\n${TEST_A}\n` },
     );
     assert.ok(removed(checks).length >= 1);
+  });
+
+  it('POSITIVE: a rebinding line excused only by an identical line removed from a NON-test file fires', async () => {
+    const real = "it('n', () => {\n  const gh = realThing();\n  assert.strictEqual(gh.n, 1);\n});";
+    const stubbed = "it('n', () => {\n  const gh = stub();\n  assert.strictEqual(gh.n, 1);\n});";
+    const checks = await scan(
+      { 'tests/a.test.js': file(real), 'tests/b.test.js': null, 'src/x.js': 'const gh = stub();\nmodule.exports = gh;\n' },
+      { 'tests/a.test.js': file("it('n', () => {\n});"), 'tests/b.test.js': file(stubbed), 'src/x.js': 'module.exports = {};\n' },
+    );
+    assert.ok(removed(checks).length >= 1);
+  });
+});
+
+// The real file (the 118-line header and three describes of it, 235 lines, a table-driven `for (...) { it(...) }` block) split three ways, as the PR that found this defect did.
+describe('assertion-removed: the real free-public-pr-comments excerpt split into three files', () => {
+  const ORIG = fs.readFileSync(path.join(__dirname, 'fixtures', 'moved-assertions', 'free-public-pr-comments.txt'), 'utf8').split('\n');
+  const T = 'tests/free-public-pr-comments';
+  const slice = (a, b) => ORIG.slice(a, b).join('\n');
+  // 118 header lines (requires, fakeGitHub, scan, run) are copied into each new file; the cuts fall between describes (the real PR split 791 lines).
+  const split = (c1, c2) => ({
+    [`${T}.test.js`]: `${slice(0, c1)}\n`,
+    [`${T}-b.test.js`]: `${slice(0, 118)}\n${slice(c1, c2)}\n`,
+    [`${T}-c.test.js`]: `${slice(0, 118)}\n${slice(c2, ORIG.length)}\n`,
+  });
+  const base = { [`${T}.test.js`]: ORIG.join('\n') };
+
+  it('NEGATIVE: every assertion moved verbatim: 0 findings (cuts that move the table-driven block and the private-repo tests)', async () => {
+    for (const [c1, c2] of [[153, 190], [118, 153], [118, 190]]) {
+      const checks = await scanThroughGit(base, split(c1, c2));
+      assert.equal(removed(checks).length, 0, `cuts ${c1}/${c2}`);
+    }
+  });
+
+  it('POSITIVE: the same split with the assertions of one table-driven test dropped fires', async () => {
+    const files = split(153, 190);
+    files[`${T}-c.test.js`] = files[`${T}-c.test.js`].split('\n').filter((l) => !/doesNotMatch\(gh\.comments\[0\]\.body, \/no new findings/.test(l)).join('\n');
+    assert.ok(removed(await scanThroughGit(base, files)).length >= 1);
   });
 });
