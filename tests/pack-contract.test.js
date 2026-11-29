@@ -217,11 +217,9 @@ describe('packs/_sdk/pack-contract.js — manifest validation rejections', () =>
           { id: 'dup-id', defaultVerdict: 'NOT CHECKED' },
         ],
       }), 'demo-pack', packDir).ok, false);
-      // Phase 1: manifest standing is documentation only; it neither grants nor is required for BLOCKED
-      // (the audit gate blocks only on the measured ledger), so this declaration is valid but grants nothing.
       assert.equal(validateManifest(makeManifest({
         rules: [{ id: 'unproven-block', defaultVerdict: 'BLOCKED', standing: 'advisory' }],
-      }), 'demo-pack', packDir).ok, true);
+      }), 'demo-pack', packDir).ok, false);
       assert.equal(validateManifest(makeManifest({
         rules: [{ id: 'bad-verdict', defaultVerdict: 'FAIL' }],
       }), 'demo-pack', packDir).ok, false);

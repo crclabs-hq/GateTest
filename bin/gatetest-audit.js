@@ -17,7 +17,7 @@ const path = require('node:path');
 const { loadValidatedPack } = require('../packs/_sdk/pack-contract');
 const { createCoreContext, normalizeAudience, normalizeFormatList } = require('../src/core/pack-context');
 const { writeFileAtomic } = require('../src/core/sovereign-gate');
-const { hasBlockingStanding } = require('../src/core/rule-standing');
+const { hasBlockingStanding } = require('../src/core/rule-standing-gate');
 
 const KEBAB_PACK_ID_RE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const DEFAULT_PACKS_DIR = path.resolve(__dirname, '..', 'packs');
@@ -160,10 +160,29 @@ function normalizeCanonicalReport(rawResult, loadedPack, targetReal, standingOpt
     attestation: null,
     artifacts: {},
   };
-  if (raw.scorecard !== undefined) canonical.scorecard = raw.scorecard;
+  if (raw.scorecard !== undefined) canonical.scorecard = alignScorecard(raw.scorecard, rawVerdict, verdict);
   if (raw.fleetSummary !== undefined) canonical.fleetSummary = raw.fleetSummary;
   if (raw.fleetTableMarkdown !== undefined) canonical.fleetTableMarkdown = raw.fleetTableMarkdown;
   return canonical;
+}
+
+// A pack builds its scorecard before the audit gate applies the ledger, so the scorecard can still
+// carry the pack's own verdict (BLOCKED) after the gate has downgraded the run to ADVISORY. One
+// report, one verdict: the scorecard is restated with the final verdict and keeps the pack's as packVerdict.
+function alignScorecard(scorecard, rawVerdict, verdict) {
+  if (!scorecard || typeof scorecard !== 'object') return scorecard;
+  const packVerdict = String(scorecard.verdict || rawVerdict || '').toUpperCase().trim().replace('_', ' ');
+  if (!packVerdict || packVerdict === verdict) return scorecard;
+  const restate = (s) => (typeof s === 'string' ? s.split(`— ${scorecard.verdict}`).join(`— ${verdict}`) : s);
+  const audiences = {};
+  for (const [k, a] of Object.entries(scorecard.audiences || {})) {
+    audiences[k] = a && typeof a === 'object' ? { ...a, headline: restate(a.headline), markdown: restate(a.markdown) } : a;
+  }
+  return {
+    ...scorecard, verdict, packVerdict: scorecard.verdict,
+    overallReadiness: scorecard.overallReadiness === scorecard.verdict ? verdict : scorecard.overallReadiness,
+    audiences,
+  };
 }
 
 const failClosed = (error, packId = null) => ({

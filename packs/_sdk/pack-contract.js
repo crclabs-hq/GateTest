@@ -230,10 +230,9 @@ function validateManifest(manifest, expectedPackId, packDir) {
       } else seen.add(rule.id);
       if (typeof rule.defaultVerdict !== 'string' || !ALLOWED_DEFAULT_VERDICTS.has(rule.defaultVerdict)) {
         violations.push(`manifest.rules[${idx}].defaultVerdict must be ADVISORY, NOT CHECKED, or BLOCKED`);
+      } else if (rule.defaultVerdict === 'BLOCKED' && rule.standing !== 'proven') {
+        violations.push(`manifest.rules[${idx}] ("${rule.id}") cannot set defaultVerdict=BLOCKED unless standing==="proven"`);
       }
-      // rule.standing is documentation only. defaultVerdict BLOCKED is a request: the audit gate
-      // (bin/gatetest-audit.js) blocks only when the measured rule-standing ledger agrees, so a
-      // manifest can neither grant nor be required to declare blocking standing.
     });
   }
   for (const field of MANIFEST_DEP_FIELDS) {

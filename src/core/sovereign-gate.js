@@ -369,9 +369,10 @@ function runSovereignGate(options = {}) {
   sortFindings(blockingFindings);
   sortFindings(advisoryFindings);
 
+  // Four states: findings that do not block are ADVISORY, never PASSED (Doctrine 1, 16).
   const verdict = blockingFindings.length > 0
     ? 'BLOCKED'
-    : (notChecked.length > 0 ? 'NOT_CHECKED' : 'PASSED');
+    : (notChecked.length > 0 ? 'NOT_CHECKED' : (advisoryFindings.length > 0 ? 'ADVISORY' : 'PASSED'));
   const exitCode = verdict === 'BLOCKED' ? 1 : (verdict === 'NOT_CHECKED' ? 2 : 0);
 
   const aibom = generateAibom(rootReal);

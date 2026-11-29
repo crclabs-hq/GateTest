@@ -240,7 +240,7 @@ describe('sovereign-gate 10-language + IaC polyglot wiring', () => {
       assert.equal(f.decision.basis, 'unproven-downgraded');
       assert.notEqual(f.decision.effect, 'block');
     }
-    assert.equal(advisoryReport.verdict, 'PASSED');
+    assert.equal(advisoryReport.verdict, 'ADVISORY');
     assert.equal(advisoryReport.summary.blockingCount, 0);
     assert.equal(advisoryReport.summary.advisoryCount, advisoryReport.findings.length);
 
@@ -290,7 +290,7 @@ describe('sovereign-gate 10-language + IaC polyglot wiring', () => {
     // 3. Without ledger standing (calibration alone, opted in or not) nothing blocks.
     const calibration = { rules: ruleIds.map((ruleId) => ({ ruleId, tp: 80, fp: 0, n: 80, controlPair: true, wilsonLowerBound: 0.9542 })) };
     const downgraded = runSovereignGate({ dir: repoDir, calibration, allowVerifiedProvers: true });
-    assert.equal(downgraded.verdict, 'PASSED');
+    assert.equal(downgraded.verdict, 'ADVISORY');
     assert.equal(downgraded.summary.blockingCount, 0);
     assert.equal(downgraded.advisoryFindings.length, advisoryReport.findings.length);
   }));

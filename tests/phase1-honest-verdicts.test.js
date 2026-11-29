@@ -15,8 +15,8 @@ const path = require('node:path');
 const { makeTempDir } = require('./helpers/tmp-dir');
 
 const { runSovereignGate } = require('../src/core/sovereign-gate');
-const { generateAttestationKeypair } = require('../src/core/merge-attestation');
-const { hasBlockingStanding } = require('../src/core/rule-standing');
+const { generateAttestationKeypair, verifyMergeAttestation } = require('../src/core/merge-attestation');
+const { hasBlockingStanding } = require('../src/core/rule-standing-gate');
 const { evaluateSovereignPolicyDecision } = require('../src/core/sovereign-policy');
 const { calibrateSovereignProvers } = require('../src/core/sovereign-calibration');
 const licensed = require('../src/core/licensed-modules');
@@ -100,8 +100,41 @@ describe('3. synthetic calibration never blocks; the customer\'s own invariant m
     assert.equal(custom.basis, 'custom-invariant-verified');
   });
 
+  it('a real finding with no standing makes the gate ADVISORY (exit 0), never PASSED', () => {
+    const r = runSovereignGate({ dir: repo({ 'bad.js': SQLI_JS }) });
+    assert.ok(r.advisoryFindings.length > 0, 'the SQL injection is reported');
+    assert.equal(r.blockingFindings.length, 0);
+    assert.equal(r.verdict, 'ADVISORY');
+    assert.equal(r.exitCode, 0);
+  });
+
+  it('the signed attestation of an ADVISORY run says ADVISORY, never BLOCKED or PASSED', () => {
+    const kp = generateAttestationKeypair();
+    const r = runSovereignGate({ dir: repo({ 'bad.js': SQLI_JS }), keyPem: kp.privateKeyPem });
+    const payload = JSON.parse(Buffer.from(r.attestation.payload, 'base64').toString('utf8'));
+    assert.equal(payload.predicate.verdict, 'ADVISORY');
+    assert.equal(verifyMergeAttestation(r.attestation, kp.publicKeyPem, { requireVerdict: 'ADVISORY' }).ok, true);
+    assert.equal(verifyMergeAttestation(r.attestation, kp.publicKeyPem, { requireVerdict: 'PASSED' }).ok, false);
+  });
+
   it('allowVerifiedProvers defaults to false in the gate report', () => {
     assert.equal(runSovereignGate({ dir: repo({ 'a.js': CLEAN_JS }) }).summary.allowVerifiedProvers, false);
+  });
+});
+
+describe('5. one report, one verdict', () => {
+  it('a pack scorecard that said BLOCKED is restated as the audit gate final ADVISORY, keeping packVerdict', () => {
+    const { spawnSync } = require('node:child_process');
+    const dir = repo({ 'bad.js': SQLI_JS, 'eval.js': 'module.exports = (req) => eval(req.query.code);\n' });
+    const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'gatetest-audit.js'), dir, '--profile=polyglot-appsec', '--format=json'],
+      { encoding: 'utf8', timeout: 60000, env: { ...process.env, GATETEST_NO_TELEMETRY: '1' } });
+    const j = JSON.parse(r.stdout);
+    assert.notEqual(j.verdict, 'BLOCKED');
+    if (j.scorecard) {
+      assert.equal(j.scorecard.verdict, j.verdict, 'scorecard verdict matches the report verdict');
+      const md = ((j.scorecard.audiences || {})['plain-english'] || {}).markdown || '';
+      assert.doesNotMatch(md, /— BLOCKED/, 'no stale BLOCKED headline');
+    }
   });
 });
 
@@ -125,11 +158,11 @@ describe('4. a config owner marker is not a licence', () => {
 
   it('control: every merge-gate and daily-scan command runs the engine through the first-party CLI', () => {
     const root = path.resolve(__dirname, '..');
-    const ci = fs.readFileSync(path.join(root, '.gluecron', 'workflows', 'ci.yml'), 'utf8');
+    const ci = fs.readFileSync(path.join(root, '.gluecron', 'workflows', 'ci.yml'), 'utf8'); // retired-ok: host-dictated workflow directory
     assert.match(ci, /first-party-cli\.js --module noSlop/);
     assert.match(ci, /first-party-cli\.js --suite quick --parallel/);
     assert.match(ci, /first-party-cli\.js --suite full/);
-    const daily = fs.readFileSync(path.join(root, '.gluecron', 'workflows', 'daily-full-scan.yml'), 'utf8');
+    const daily = fs.readFileSync(path.join(root, '.gluecron', 'workflows', 'daily-full-scan.yml'), 'utf8'); // retired-ok: host-dictated workflow directory
     assert.match(daily, /first-party-cli\.js --suite full/);
   });
 });

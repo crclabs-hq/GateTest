@@ -195,7 +195,7 @@ describe('sovereign turnkey gate + SARIF 2.1.0 + calibrate CLI', () => {
     const r = runCli(['gate', '--dir', repoDir, '--strict-ledger-only']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const out = JSON.parse(r.stdout);
-    assert.equal(out.verdict, 'PASSED');
+    assert.equal(out.verdict, 'ADVISORY');
     assert.equal(out.summary.blockingCount, 0);
     assert.ok(out.advisoryFindings.some((f) => f.ruleId === 'bash-safety:pipe-to-shell' && f.decision.basis === 'unproven-downgraded'));
 

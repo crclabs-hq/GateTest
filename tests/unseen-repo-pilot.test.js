@@ -55,7 +55,7 @@ describe('Gate 3 Polyglot Sovereign Gate (Python + JS + PHP) & Unseen-Repo Pilot
     ].join('\n'));
     const vulnRep = runSovereignGate({ dir: vulnDir });
     // Phase 1: no python rule has ledger standing, so each is reported but advisory (never BLOCKED).
-    assert.equal(vulnRep.verdict, 'PASSED');
+    assert.equal(vulnRep.verdict, 'ADVISORY');
     assert.equal(vulnRep.summary.blockingCount, 0);
     const blocked = new Set(vulnRep.advisoryFindings.map((f) => f.ruleId));
     for (const rule of [
@@ -104,8 +104,8 @@ describe('Gate 3 Polyglot Sovereign Gate (Python + JS + PHP) & Unseen-Repo Pilot
           {
             name: 'pygoat',
             category: 'vulnerable-benchmark',
-            expectedVerdict: 'PASSED', // no ledger standing yet: findings are advisory, nothing blocks
-            requiredRules: [],
+            expectedVerdict: 'ADVISORY', // no ledger standing yet: every rule is reported, none blocks
+            requiredRules: ['python:taint-sqli', 'python:taint-cmdi', 'python:taint-eval-exec', 'python:unsafe-pickle', 'python:unsafe-yaml'],
             forbiddenRules: [],
           },
           {
@@ -119,7 +119,7 @@ describe('Gate 3 Polyglot Sovereign Gate (Python + JS + PHP) & Unseen-Repo Pilot
         ],
         artifactTargets: [
           { name: 'flask', expectedVerdict: 'PASSED' },
-          { name: 'pygoat', expectedVerdict: 'PASSED' },
+          { name: 'pygoat', expectedVerdict: 'ADVISORY' },
         ],
       });
 
