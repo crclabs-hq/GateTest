@@ -28,26 +28,21 @@ function readRegularFileAtomic(filePath, opts = {}) {
   const rootDir = typeof opts === 'object' && opts ? opts.rootDir : null;
   if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return failRes('invalid-path', 'Empty or invalid file path');
   const abs = path.resolve(filePath);
-  let lst;
-  try { lst = fs.lstatSync(abs); } catch (err) {
-    if (err && err.code === 'ENOENT') return failRes('file-not-found', `File not found: ${filePath}`);
-    return failRes('file-unreadable', `Cannot stat ${filePath}: ${err.code || err.message}`);
-  }
-  if (lst.isSymbolicLink()) return failRes('symlink-refused', `Symlink refused: ${filePath}`);
-  if (!lst.isFile()) return failRes('not-regular-file', `Not a regular file: ${filePath}`);
   try {
     const parentReal = fs.realpathSync(path.dirname(abs));
     if (rootDir && !isWithinRoot(fs.realpathSync(path.resolve(rootDir)), parentReal)) return failRes('symlink-refused', `Path escapes allowed root: ${filePath}`);
     if (fs.realpathSync(abs) !== path.join(parentReal, path.basename(abs))) return failRes('symlink-refused', `Symlink path mismatch refused: ${filePath}`);
-  } catch (err) { return failRes('file-unreadable', `Cannot resolve realpath for ${filePath}: ${err.code || err.message}`); }
+  } catch (err) { return failRes(err && err.code === 'ENOENT' ? 'file-not-found' : 'file-unreadable', err && err.code === 'ENOENT' ? `File not found: ${filePath}` : `Cannot resolve realpath for ${filePath}: ${err.code || err.message}`); }
+  // Open once with O_NOFOLLOW (a final-component symlink fails ELOOP), then judge the same descriptor with fstat: no check-then-use window.
   let fd;
   try { fd = fs.openSync(abs, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)); } catch (err) {
     if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return failRes('symlink-refused', `Symlink refused: ${filePath}`);
+    if (err && err.code === 'ENOENT') return failRes('file-not-found', `File not found: ${filePath}`);
     return failRes('file-unreadable', `Cannot open ${filePath}: ${err.code || err.message}`);
   }
   try {
     const fst = fs.fstatSync(fd);
-    if (!fst.isFile() || fst.ino !== lst.ino || fst.dev !== lst.dev) return failRes('symlink-refused', `File changed or not regular during open: ${filePath}`);
+    if (!fst.isFile()) return failRes('not-regular-file', `Not a regular file: ${filePath}`);
     if (fst.size > maxBytes) return failRes('file-too-large', `File exceeds ${maxBytes} bytes: ${filePath}`);
     return { ok: true, buffer: fs.readFileSync(fd), bytes: fst.size, path: abs };
   } catch (err) { return failRes('file-unreadable', `Cannot read ${filePath}: ${err.code || err.message}`); }
