@@ -22,6 +22,7 @@ const safeHexEqual = (a, b) => typeof a === 'string' && typeof b === 'string' &&
   && crypto.timingSafeEqual(Buffer.from(a.toLowerCase(), 'utf8'), Buffer.from(b.toLowerCase(), 'utf8'));
 const decodeStrictBase64 = (v) => (typeof v === 'string' && v.length > 0 && v.length % 4 === 0 && STRICT_B64_RE.test(v)
   ? (() => { const b = Buffer.from(v, 'base64'); return b.toString('base64') === v ? b : null; })() : null);
+const escapeMd = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const escapeHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 function readRegularFileAtomic(filePath, maxBytes = MAX_REPORT_BYTES, rootReal = null) {
@@ -110,7 +111,7 @@ function deriveReportVerdict(doc, findings) {
   if (raw === 'NOT CHECKED' || raw === 'NOT_CHECKED' || raw === 'INCOMPLETE') return 'NOT CHECKED';
   if (raw === 'BLOCKED' || raw === 'FAILED' || raw === 'FAIL' || doc.passed === false || (typeof doc.blockingFailures === 'number' && doc.blockingFailures > 0)) return 'BLOCKED';
   if (raw === 'ADVISORY' || raw === 'WARN' || raw === 'WARNING' || findings.some((f) => f.severity === 'ADVISORY')) return 'ADVISORY';
-  if (raw === 'PASSED' || raw === 'PASS' || doc.passed === true || Array.isArray(doc.findings) || Array.isArray(doc.results)) return 'PASSED';
+  if (raw === 'PASSED' || raw === 'PASS' || doc.passed === true || Array.isArray(doc.findings) || (Array.isArray(doc.results) && doc.results.length > 0)) return 'PASSED';
   return 'NOT CHECKED';
 }
 
@@ -146,17 +147,18 @@ function computePosture(verdict, reports, findings) {
 }
 
 function renderMarkdown(s) {
+  const e = escapeMd; // every untrusted string is HTML-neutralised: board-brief.md may be rendered by a Markdown viewer
   const lines = [
-    `# Executive Board Audit Briefing — ${s.organization}`, '',
+    `# Executive Board Audit Briefing — ${e(s.organization)}`, '',
     `- **Verdict:** ${s.verdict} | **Posture Score:** ${s.postureScore === null ? 'N/A' : `${s.postureScore}/100`} | **Grade:** ${s.grade}`,
     `- **Generated:** ${s.generatedAt} | **Summary SHA-256:** \`${s.summaryDigestSha256}\``,
     `- **Coverage:** ${s.counts.reports} reports (${s.counts.verifiedEnvelopes}/${s.counts.envelopes} DSSE verified, ${s.counts.invalidEnvelopes} invalid) | **Findings:** ${s.counts.blockingFindings} Blocking, ${s.counts.advisoryFindings} Advisory`, '',
     '## Ingested Audit Reports', '', '| Source | Kind | Subject | Verdict | Signature | Blocking | Advisory |', '| --- | --- | --- | --- | --- | ---: | ---: |',
-    ...(s.reports.length ? s.reports.map((r) => `| ${r.source} | ${r.kind} | ${r.subject} | ${r.verdict} | ${r.signatureStatus} | ${r.blockingCount} | ${r.advisoryCount} |`) : ['| *(none)* | — | — | NOT CHECKED | — | 0 | 0 |']),
+    ...(s.reports.length ? s.reports.map((r) => `| ${e(r.source)} | ${e(r.kind)} | ${e(r.subject)} | ${e(r.verdict)} | ${e(r.signatureStatus)} | ${r.blockingCount} | ${r.advisoryCount} |`) : ['| *(none)* | — | — | NOT CHECKED | — | 0 | 0 |']),
     '', '## Key Findings', '',
-    ...(s.findings.length ? s.findings.map((f) => `- **[${f.severity}] \`${f.ruleId}\`** — ${f.title}${f.path ? ` (${f.path}${f.line ? `:${f.line}` : ''})` : ''}: ${f.message || 'See source report.'}`) : ['No blocking or advisory findings recorded.']),
+    ...(s.findings.length ? s.findings.map((f) => `- **[${e(f.severity)}] \`${e(f.ruleId)}\`** — ${e(f.title)}${f.path ? ` (${e(f.path)}${f.line ? `:${f.line}` : ''})` : ''}: ${e(f.message) || 'See source report.'}`) : ['No blocking or advisory findings recorded.']),
   ];
-  if (s.notChecked.length) lines.push('', '## Not Checked / Scope Gaps', '', ...s.notChecked.map((n) => `- **${n.source}** (\`${n.code}\`): ${n.reason}`));
+  if (s.notChecked.length) lines.push('', '## Not Checked / Scope Gaps', '', ...s.notChecked.map((n) => `- **${e(n.source)}** (\`${e(n.code)}\`): ${e(n.reason)}`));
   return `${lines.join('\n')}\n`;
 }
 

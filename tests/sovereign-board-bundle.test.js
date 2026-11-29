@@ -107,4 +107,22 @@ describe('sovereign-board-bundle', () => {
     fs.writeFileSync(path.join(inDir, 'fail.json'), JSON.stringify({ verdict: 'BLOCKED', findings: [{ ruleId: 'sec:sql', severity: 'BLOCKED', title: 'SQLi', message: 'Untrusted input' }] }));
     assert.throws(() => execFileSync(process.execPath, [CLI_BIN, '--in-dir', inDir, '--out-dir', path.join(work, 'out-fail'), '--verify-pub', pubPath], { encoding: 'utf8', stdio: 'pipe' }), (e) => e.status === 1);
   });
+
+  it('junk input is never a clean report; board-brief.md neutralises HTML in the org name and every untrusted string', () => {
+    const junkDir = mkTmp('gt-board-junk-');
+    fs.writeFileSync(path.join(junkDir, 'empty-results.json'), JSON.stringify({ results: [] }));
+    fs.writeFileSync(path.join(junkDir, 'pkg.json'), JSON.stringify({ name: 'x', version: '1.0.0' }));
+    const junk = buildBoardReportBundle(junkDir, { org: 'Acme' });
+    assert.equal(junk.summary.verdict, 'NOT CHECKED'); assert.equal(junk.summary.grade, 'N/A');
+    assert.equal(junk.summary.counts.passedReports, 0);
+    const okDir = mkTmp('gt-board-ok-');
+    fs.writeFileSync(path.join(okDir, 'ok.json'), JSON.stringify({ verdict: 'PASSED', findings: [] }));
+    assert.equal(buildBoardReportBundle(okDir, { org: 'Acme' }).summary.verdict, 'PASSED');
+    const xss = '<img src=x onerror=alert(1)>';
+    const evilDir = mkTmp('gt-board-md-');
+    fs.writeFileSync(path.join(evilDir, `${'a'}.json`), JSON.stringify({ subject: xss, verdict: 'BLOCKED', findings: [{ ruleId: `r<${xss}`, severity: 'BLOCKED', title: xss, message: `a & b ${xss}`, path: xss, line: 1 }] }));
+    const md = buildBoardReportBundle(evilDir, { org: `<script>alert(1)</script>${xss}` }).markdown;
+    assert.doesNotMatch(md, /<script|<img|<\/script/i);
+    assert.ok(md.includes('&lt;script&gt;alert(1)&lt;/script&gt;')); assert.ok(md.includes('a &amp; b'));
+  });
 });
