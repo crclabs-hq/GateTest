@@ -4,6 +4,24 @@
 
 Every page on gatetest.io, customer or admin, follows these rules. A page that breaks one is a defect, not a style choice. **This file is changed first; code follows it.** Until the implementation pull requests land, the website still carries older values, and this file is the target rather than a description of the shipped site. After that, where code and this file disagree, the code is wrong. The reference drafts (home page, scan report, twelve admin screens) are working files, not shipped code, and are not in the repository: each implementation pull request carries the page it builds. Token values below are taken from the gloss layer of those drafts (`home.css`, `admin.css`, `report.css`, `admin_build.py`, read 2026-11-16).
 
+## 0. The first-impression standard (Craig 2026-11-29, mandatory)
+
+*"This is a world-class enterprise stage. … If they don't like what they see on the site, first impressions, they won't go any further. They need to feel confident … see that we know what we're doing instead of just an average SaaS built LLM website."* And: *"We can't just keep using the same design over and over … we made a point of making everything shine and glossy and bright."*
+
+Every visitor, from a consumer who knows nothing to a staff engineer or an enterprise buyer, decides in the first screen whether to go further. A page that looks like a template, repeats another page, or shows a dull picture loses them. These rules come before every other section in this file:
+
+1. **Glossy, bright, shining.** Lit glass and chrome, light that catches edges, a mirror floor, depth. Nothing flat, dim or washed out. A picture placed under scrims until it reads as grey is a defect.
+2. **Every page has its own composition.** No page copies another page's hero, section order or layout. The shared parts are the header, the footer and the tokens in sections 2 to 4. Everything between them is designed for that page and what its reader needs to do there.
+3. **Every page has its own imagery, made with Higgsfield.** New renders use the approved glossy set as the style reference (section 5), not stand-ins. The 2026-11-16 matte-era sources (`t1` to `t4`, `m1`, `q1`) are retired. No render is reused as filler on a page it was not made for. If Higgsfield is not signed in, the work stops and the sign-in is asked for. A page is never built or shown with stand-in pictures.
+4. **Figma first.** A new page, or a redesign, starts as Figma frames at 1440 and 390, built on these tokens. Code follows the approved frames. If Figma is not signed in, the work stops and the sign-in is asked for.
+5. **Not an average SaaS page.** None of: a centred headline over a gradient with three feature cards; an icon grid; a stock "trusted by" strip; generic illustrations; emoji; filler copy. A page earns attention with the real product (a real report, a real run, real numbers) set inside a composition made for it.
+6. **Craig signs off before merge.** He sees the finished page in Chrome on the Mac at 1440 and 390, with every state (empty, loading, error, not checked). He never sees a half-finished page or one with stand-in imagery. His sign-off is recorded in `website/app/data/design-register.json` with the Figma link, the Higgsfield images and the screenshot paths.
+
+**Enforced by `tests/design-register.test.js`:**
+- Every page in `site-inventory.json` has a register entry.
+- An `approved` entry carries `approvedBy: "Craig"`, a date, a Figma URL, at least one Higgsfield image and the 1440 and 390 shots.
+- The `pre-standard` set (pages live before this rule) never grows. Its ceiling only moves down, as pages are redesigned under this section.
+
 ## 1. Principles
 
 - **Polished, not loud.** Deep navy ground, glass surfaces that catch light, lit edges, a mirror floor under the hero. Gloss comes from one material applied the same way everywhere. No neon, no rainbow, no lens flare, no saturated colour bands, no green.

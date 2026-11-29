@@ -1,0 +1,75 @@
+'use strict';
+
+/**
+ * DESIGN.md section 0 (Craig 2026-11-29): every page has a design-register entry;
+ * a new page enters only as approved (Craig sign-off, Figma frames, Higgsfield
+ * images, 1440 and 390 shots); the pre-standard set never grows.
+ */
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ROOT = path.resolve(__dirname, '..');
+const read = (rel) => JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
+
+const STATUSES = new Set(['approved', 'pre-standard']);
+const FIGMA = /^https:\/\/www\.figma\.com\/(design|file|proto)\/[A-Za-z0-9]+/;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+function entryProblems(page, e) {
+  if (!e || !STATUSES.has(e.status)) return [`${page}: status must be approved or pre-standard`];
+  if (e.status !== 'approved') return [];
+  const out = [];
+  if (e.approvedBy !== 'Craig') out.push(`${page}: approvedBy must be Craig`);
+  if (!DATE.test(e.approvedAt || '')) out.push(`${page}: approvedAt must be YYYY-MM-DD`);
+  if (!FIGMA.test(e.figma || '')) out.push(`${page}: figma must be a Figma frame URL`);
+  if (!Array.isArray(e.higgsfield) || e.higgsfield.length === 0) out.push(`${page}: higgsfield images missing`);
+  if (!e.shots || !e.shots['1440'] || !e.shots['390']) out.push(`${page}: 1440 and 390 shots missing`);
+  return out;
+}
+
+function registerProblems(register, pagePaths) {
+  const out = [];
+  const pages = register.pages || {};
+  for (const p of pagePaths) if (!pages[p]) out.push(`${p}: no design-register entry`);
+  for (const p of Object.keys(pages)) if (!pagePaths.includes(p)) out.push(`${p}: in the register but not a page in site-inventory.json`);
+  for (const [p, e] of Object.entries(pages)) out.push(...entryProblems(p, e));
+  const pre = Object.values(pages).filter((e) => e && e.status === 'pre-standard').length;
+  if (pre > register.preStandardCeiling) out.push(`pre-standard pages ${pre} exceed the ceiling ${register.preStandardCeiling}`);
+  return out;
+}
+
+describe('design register (DESIGN.md section 0)', () => {
+  const register = read('website/app/data/design-register.json');
+  const pagePaths = read('website/app/data/site-inventory.json').entries.filter((e) => e.kind === 'page').map((e) => e.path);
+
+  it('every page has an entry, every approved entry carries its evidence, pre-standard stays under its ceiling', () => {
+    assert.deepEqual(registerProblems(register, pagePaths), []);
+  });
+
+  it('the pre-standard ceiling is no higher than the 113 pages live when the rule began', () => {
+    assert.ok(register.preStandardCeiling <= 113, `ceiling ${register.preStandardCeiling} rose above 113`);
+  });
+
+  it('control: a new page entered as pre-standard breaks the ceiling', () => {
+    const r = { ...register, pages: { ...register.pages, '/new-page': { status: 'pre-standard' } } };
+    const problems = registerProblems(r, [...pagePaths, '/new-page']);
+    assert.ok(problems.some((m) => m.includes('exceed the ceiling')), problems.join('\n'));
+  });
+
+  it('control: an approved entry without Figma, Higgsfield or shots is refused; a complete one passes', () => {
+    assert.ok(entryProblems('/x', { status: 'approved', approvedBy: 'Craig', approvedAt: '2026-11-29' }).length >= 3);
+    assert.deepEqual(entryProblems('/x', {
+      status: 'approved', approvedBy: 'Craig', approvedAt: '2026-11-29',
+      figma: 'https://www.figma.com/design/AbC123/packs',
+      higgsfield: ['website/public/images/packs/plate-ai.webp'],
+      shots: { 1440: 'docs/design/shots/packs-1440.png', 390: 'docs/design/shots/packs-390.png' },
+    }), []);
+  });
+
+  it('control: a page missing from the register is reported', () => {
+    assert.ok(registerProblems(register, [...pagePaths, '/unregistered']).some((m) => m.startsWith('/unregistered')));
+  });
+});

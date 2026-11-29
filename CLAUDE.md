@@ -352,7 +352,7 @@ The first protected platform was renamed twice (2026-06-12, 2026-09-14): its ori
 16. **Never silently fail.** Errors are visible.
 17. **Never ship a tier name change, module count change, or pricing change without updating the `## VERSION` section of this file.** Bug fixes and feature work do NOT require a Bible update; the Bible is for source-of-truth facts, not changelogs.
 18. **Never approve something you didn't test end to end.**
-19. **Never build an 80s website.** We are AI builders. The output must be stunning.
+19. **Never ship an average-looking page.** World-class enterprise first impression, glossy and bright, every page its own composition and its own Higgsfield imagery, Figma first, and Craig signs off before merge: `DESIGN.md` section 0, enforced by `tests/design-register.test.js`.
 20. **Never ask Craig "do you want me to fix this?"** If it's broken, FIX IT. (Boss Rule items still require his explicit go.)
 21. **Never delete, rename, or weaken `integrations/`**: that directory protects the protected platforms. See PROTECTED PLATFORMS.
 22. **Never delete or weaken `tests/integrations.test.js`**: it is the tripwire that keeps protection intact across sessions.
