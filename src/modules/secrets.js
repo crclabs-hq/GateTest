@@ -436,7 +436,7 @@ const OAUTH_FIELD_RE = /\b(?:grant_type|token_type|response_type)\s*[:=]/i;
 // src/core/secret-value-shape.js (shared with security.js's security:secret).
 const {
   FILENAME_VALUE_RE, CREDENTIAL_SHAPE_MIN_LENGTH, isCredentialShaped, assignmentNamesSomething,
-  connectionStringIsInert, isPlaceholderValue, resolveExpansions, secretShape, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, isEnvNameTableEntry, envNamesReadIn, quoteInsideProseString, jsonKeyIsCredential,
+  connectionStringIsInert, holdsNonCredentialText, isPlaceholderValue, resolveExpansions, secretShape, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, isEnvNameTableEntry, envNamesReadIn, quoteInsideProseString, jsonKeyIsCredential,
 } = require('../core/secret-value-shape');
 const { isMessageText } = require('../core/message-vocabulary');
 
@@ -797,6 +797,9 @@ class SecretsModule extends BaseModule {
     const loopback = LOOPBACK_HOST_RE.test(host);
     // No userinfo at all (`mongodb://mongodb:27017/x`): nothing in it can authenticate.
     if (/^[a-z][a-z0-9+.-]*:\/\/[^@:/?#\s]+(?::\d+)?(?:[/?#]|$)/i.test(url)) return true;
+    // The same with every `${HOST}:${PORT}` expansion resolved (a port expansion read as a number).
+    if (url.includes('${') && !url.includes('@')
+      && /^[a-z][a-z0-9+.-]*:\/\/[^@:/?#\s]+(?::\d+)?(?:[/?#]|$)/i.test(resolveExpansions(url).replace(/:\$\{X\}/g, ':0').replace(/\$\{X\}/g, 'x'))) return true;
     if (!password) {
       // `user@host` with no password is still no credential.
       return loopback || PLACEHOLDER_HOST_RE.test(host);
@@ -1564,7 +1567,8 @@ class SecretsModule extends BaseModule {
             if (!pattern.regex.global) break;
             continue;
           }
-          if (TEMPLATE_SLOT_VALUE_RE.test(m[0]) || BCRYPT_HASH_VALUE_RE.test(m[0])) {
+          if (TEMPLATE_SLOT_VALUE_RE.test(m[0]) || BCRYPT_HASH_VALUE_RE.test(m[0])
+            || (IDENTIFIER_KEYED_TYPES.has(pattern.type) && holdsNonCredentialText(m[0], scanLine.slice(0, m.index).replace(/[\w$]*$/, '')))) {
             if (!pattern.regex.global) break;
             continue;
           }

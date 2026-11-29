@@ -2257,6 +2257,9 @@ class SecurityModule extends BaseModule {
       const q = matched.match(/['"]([^'"]*)['"]\s*$/);
       if (!q) return false;
       if (isCredentialLabel(q[1]) || valueNamesSomething(q[1])) return true;
+      // `password: "+temporary+"`: the two quotes belong to neighbouring literals of a
+      // concatenation, so the "value" is the operand between them, never a literal credential.
+      if (/^\+[A-Za-z_$][\w$.]*\+$/.test(q[1])) return true;
       const slot = ((ctx && ctx.before) || '') + matched.match(/^[\w$]*/)[0];
       // An error code or enum member of the slot's own name
       // (`password: 'incorrectPassword'`, `RESET_PASSWORD: 'resetPassword'`) and a
