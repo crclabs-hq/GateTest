@@ -22,8 +22,12 @@ const sha256Text = (text) => crypto.createHash('sha256').update(String(text || '
 const baseLower = (rel) => path.basename(String(rel || '')).toLowerCase();
 const artifactEntry = (file, text, digest) => ({ file, bytes: Buffer.byteLength(text, 'utf8'), sha256: digest || sha256Text(text) });
 
+// A rule blocks only with measured standing in website/app/data/rule-standing.json. None of this pack's rule ids has any,
+// so every finding is advisory; add an id here only in the PR that adds its proven entry (pinned by the pack test).
+const PROVEN_RULES = new Set();
+
 function makeFinding(f) {
-  const blocking = f.blocking === true;
+  const blocking = f.blocking === true && PROVEN_RULES.has(f.ruleId);
   return {
     ruleId: f.ruleId, prover: f.prover || PACK_ID, file: f.file || 'unknown',
     line: Number.isInteger(f.line) && f.line >= 1 ? f.line : 1,
@@ -137,6 +141,13 @@ function evaluateLicenseAndNotices(ctx, targetDir, repoName, buckets, opts, notC
   return { findings, graph, sbom, sbomJson, notices };
 }
 
+function describeSecurityHit(hit, file) {
+  if (hit.sink !== 'redos') return `Untrusted input (${hit.source}) flows to ${hit.sink} sink`;
+  const line = String(file.content || '').split(/\r?\n/)[(hit.line || 1) - 1] || '';
+  const shape = Array.isArray(hit.path) && hit.path[1] ? hit.path[1] : 'exponential';
+  return `Regular expression with ${shape} backtracking (ReDoS) at ${file.relPath}:${hit.line || 1}: ${line.trim().slice(0, 120)}`;
+}
+
 function evaluateJsSecurity(ctx, jsFiles, notChecked) {
   const findings = [];
   if (typeof ctx.analyzeJsCfgTaint !== 'function') return findings;
@@ -146,8 +157,9 @@ function evaluateJsSecurity(ctx, jsFiles, notChecked) {
     for (const hit of taint.findings || []) {
       findings.push(makeFinding({
         ruleId: 'dd-security-deal-blocker', prover: 'cfg-taint', file: file.relPath, line: hit.line || 1, blocking: true,
-        basis: 'cfg-taint-proven', message: `Untrusted input (${hit.source}) flows to ${hit.sink} sink`,
-        suggestion: `Sanitize or parameterize untrusted input before reaching ${hit.sink} in ${file.relPath}.`, extra: { sink: hit.sink, source: hit.source },
+        basis: 'cfg-taint-proven', message: describeSecurityHit(hit, file),
+        suggestion: hit.sink === 'redos' ? `Rewrite the regular expression in ${file.relPath} without nested or overlapping quantifiers, or bound the input length.`
+          : `Sanitize or parameterize untrusted input before reaching ${hit.sink} in ${file.relPath}.`, extra: { sink: hit.sink, source: hit.source },
       }));
     }
   }

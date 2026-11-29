@@ -10,12 +10,12 @@
   "reportTemplates": ["md", "html", "json", "sarif"],
   "rules": [
     {
-      "id": "dd-license-copyleft-blocker", "defaultVerdict": "BLOCKED", "standing": "proven",
-      "description": "Blocks strong copyleft licenses (AGPL/GPL/SSPL/EUPL/OSL/CPAL) in manifests or transitive lockfile paths."
+      "id": "dd-license-copyleft-blocker", "defaultVerdict": "ADVISORY", "standing": "advisory",
+      "description": "Flags strong copyleft licenses (AGPL/GPL/SSPL/EUPL/OSL/CPAL) in manifests or transitive lockfile paths."
     },
     {
-      "id": "dd-security-deal-blocker", "defaultVerdict": "BLOCKED", "standing": "proven",
-      "description": "Blocks proven JS/TS AST/CFG security vulnerabilities or high-severity external SARIF security findings."
+      "id": "dd-security-deal-blocker", "defaultVerdict": "ADVISORY", "standing": "advisory",
+      "description": "Flags JS/TS AST/CFG security vulnerabilities or high-severity external SARIF security findings."
     },
     {
       "id": "dd-attribution-notices-gap", "defaultVerdict": "ADVISORY", "standing": "advisory",

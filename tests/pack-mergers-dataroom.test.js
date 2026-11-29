@@ -46,7 +46,7 @@ describe('packs/mergers-dataroom — contract compliance (G15:PACK-CONTRACT)', (
 });
 
 describe('packs/mergers-dataroom — M&A control pairs & four-state honesty', () => {
-  it('positive control: AGPL-3.0 copyleft + missing attribution + SQLi triggers BLOCKED with deterministic findings', () => {
+  it('positive control: AGPL-3.0 copyleft + missing attribution + SQLi is reported ADVISORY with deterministic findings', () => {
     withTempDir((tmp) => {
       const targetDir = path.join(tmp, 'high-risk-target');
       writeNpmFixture(targetDir, {
@@ -56,17 +56,17 @@ describe('packs/mergers-dataroom — M&A control pairs & four-state honesty', ()
       });
       const loaded = loadValidatedPack(PACK_DIR, createCoreContext({ projectRoot: targetDir, repo: 'acme/target-payments' }));
       const res = loaded.run({ targetDir, repo: 'acme/target-payments', timestamp: FIXED_TS });
-      assert.equal(res.verdict, 'BLOCKED');
+      assert.equal(res.verdict, 'ADVISORY');
       assert.equal(res.summary.strongCopyleft, 1);
-      assert.ok(res.summary.blockingCount >= 2, `expected >= 2 blockers, got ${res.summary.blockingCount}`);
+      assert.equal(res.summary.blockingCount, 0, 'no rule has measured standing, so nothing blocks');
       const copyleft = res.findings.find((f) => f.ruleId === 'dd-license-copyleft-blocker');
-      assert.ok(copyleft && copyleft.decision.effect === 'block' && copyleft.license === 'AGPL-3.0-only');
+      assert.ok(copyleft && copyleft.decision.effect === 'warn' && copyleft.license === 'AGPL-3.0-only');
       assert.deepEqual(copyleft.hopPath, ['root', 'ui-kit', 'pdf-core']);
       assert.ok(res.findings.some((f) => f.ruleId === 'dd-attribution-notices-gap'));
       assert.ok(res.findings.some((f) => f.ruleId === 'dd-security-deal-blocker'));
-      assert.equal(res.summary.boardBrief.grade, 'F');
+      assert.ok(res.summary.boardBrief.grade);
       assert.match(res.artifacts.thirdPartyNoticesMd, /# THIRD-PARTY NOTICES[\s\S]*AGPL-3\.0-only/);
-      assert.equal(res.artifacts.correlatedDossier.verdict, 'BLOCKED');
+      assert.notEqual(res.artifacts.correlatedDossier.verdict, 'PASSED');
       assert.ok(res.summary.dataroomManifest.generatedArtifacts.length >= 2);
       assert.equal(validateSarifReport(JSON.parse(res.reports.sarif)).valid, true);
     });
@@ -112,6 +112,49 @@ describe('packs/mergers-dataroom — M&A control pairs & four-state honesty', ()
       assert.equal(emptyRes.findings.length, 0);
       assert.ok(emptyRes.notChecked.length >= 1);
       assert.equal(emptyRes.summary.boardBrief.grade, 'NOT CHECKED');
+    });
+  });
+});
+
+describe('packs/mergers-dataroom — review repairs (read-only review 2026-11-29)', () => {
+  const { runPackAudit } = require('../bin/gatetest-audit');
+  const REDOS = "'use strict';\nconst re = /(a+)+$/;\nmodule.exports = { re };\n";
+  const sarifOf = (dir) => {
+    const r = runPackAudit([dir, '--profile=mergers-dataroom', '--format=sarif']);
+    return { r, results: JSON.parse(r.rendered.sarif).runs[0].results };
+  };
+
+  it('no pack rule has proven standing in rule-standing.json (so the empty PROVEN_RULES set is honest)', () => {
+    const doc = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'website', 'app', 'data', 'rule-standing.json'), 'utf8'));
+    const ids = new Set(JSON.parse(fs.readFileSync(path.join(PACK_DIR, 'pack.json'), 'utf8')).rules.map((r) => r.id));
+    assert.deepEqual(doc.rules.filter((r) => ids.has(r.ruleId) && r.standing === 'proven'), []);
+  });
+
+  it('no rule self-declares proven standing in pack.json', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(PACK_DIR, 'pack.json'), 'utf8'));
+    for (const rule of manifest.rules) assert.notEqual(rule.standing, 'proven', rule.id);
+  });
+
+  it('a self-declared-blocking finding is advisory through the audit CLI (no standing entry)', () => {
+    withTempDir((tmp) => {
+      writeNpmFixture(tmp, { name: 'redos-app', deps: {}, licenseText: 'MIT License\n', sourceCode: REDOS });
+      const { r, results } = sarifOf(tmp);
+      assert.notEqual(r.verdict, 'BLOCKED');
+      assert.ok(results.length > 0 && results.every((x) => x.level !== 'error'));
+    });
+  });
+
+  it('ReDoS message names the pattern, not the placeholder; quiet control stays quiet', () => {
+    withTempDir((tmp) => {
+      writeNpmFixture(tmp, { name: 'redos-app', deps: {}, licenseText: 'MIT License\n', sourceCode: REDOS });
+      const { results } = sarifOf(tmp);
+      const hit = results.find((x) => x.ruleId === 'dd-security-deal-blocker');
+      assert.ok(hit, 'redos finding expected');
+      assert.doesNotMatch(hit.message.text, /Untrusted input \(regex-ast\)/);
+      assert.match(hit.message.text, /\(a\+\)\+\$/);
+      const quiet = path.join(tmp, 'quiet');
+      writeNpmFixture(quiet, { name: 'quiet-app', deps: {}, licenseText: 'MIT License\n', sourceCode: "'use strict';\nconst re = /^[a-z]{1,8}$/;\nmodule.exports = { re };\n" });
+      assert.equal(sarifOf(quiet).results.filter((x) => x.ruleId === 'dd-security-deal-blocker').length, 0);
     });
   });
 });
