@@ -6,8 +6,10 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { makeTempDir } = require('./helpers/tmp-dir');
-const { generateAttestationKeypair } = require('../src/core/merge-attestation');
-const { DISCLAIMER, DORA_PREDICATE_TYPE, DORA_MANIFEST_NAMES, auditDoraResilience, signDoraEnvelope, verifyDoraEnvelope } = require('../src/core/dora-ict-audit');
+const crypto = require('node:crypto');
+const { generateAttestationKeypair, DSSE_PAYLOAD_TYPE, dssePae } = require('../src/core/merge-attestation');
+const { canonicalJson } = require('../src/core/report-provenance');
+const { SELF_DECLARED_NOTE, MANIFEST_SCHEMA_HELP, DISCLAIMER, DORA_PREDICATE_TYPE, DORA_MANIFEST_NAMES, auditDoraResilience, signDoraEnvelope, verifyDoraEnvelope } = require('../src/core/dora-ict-audit');
 
 const BIN = path.join(__dirname, '..', 'bin', 'gatetest-dora-audit.js');
 const NOW = '2026-11-28T12:00:00Z';
@@ -64,11 +66,11 @@ describe('dora-ict-audit control pairs', () => {
     writeJson(d2, 'resilience.json', compliantManifest({ services: [{ name: 'ledger', criticality: 'critical', rtoMinutes: 60, rpoMinutes: 90 }, { name: 'batch', criticality: 'important', rtoMinutes: 1500 }, { name: 'missing-sla', criticality: 'critical' }] }));
     const r2 = auditDoraResilience(d2, { now: NOW });
     assert.equal(r2.verdict, 'ADVISORY');
-    assert.equal(r2.findings.filter((f) => f.ruleId === 'dora-rto-rpo-sla-breach').length, 3);
+    assert.equal(r2.findings.filter((f) => f.ruleId === 'dora-rto-rpo-sla-breach').length, 2);
   });
 
   it('blocks overdue, missing, or unparseable resilience tests (DORA Art. 24-26)', () => {
-    for (const badDate of [undefined, 'not-a-date', '2025-01-01T00:00:00Z']) {
+    for (const badDate of ['not-a-date', '2025-01-01T00:00:00Z']) {
       const dir = tmpDir();
       writeJson(dir, 'dora-policy.json', compliantManifest({ lastResilienceTestAt: badDate }));
       const r = auditDoraResilience(dir, { now: NOW });
@@ -81,7 +83,7 @@ describe('dora-ict-audit control pairs', () => {
   });
 
   it('blocks noncompliant incident SLAs (Art. 19) and missing critical third-party exit plans (Art. 28)', () => {
-    for (const badInc of [undefined, { initialNotificationHours: 6, intermediateReportHours: 72, finalReportDays: 30 }, { initialNotificationHours: 4, intermediateReportHours: 96, finalReportDays: 30 }, { initialNotificationHours: 4, intermediateReportHours: 72, finalReportDays: 45 }]) {
+    for (const badInc of [{ initialNotificationHours: 6, intermediateReportHours: 72, finalReportDays: 30 }, { initialNotificationHours: 4, intermediateReportHours: 96, finalReportDays: 30 }, { initialNotificationHours: 4, intermediateReportHours: 72, finalReportDays: 45 }]) {
       const dir = tmpDir();
       writeJson(dir, 'dora.json', compliantManifest({ incidentReporting: badInc }));
       const r = auditDoraResilience(dir, { now: NOW });
@@ -92,7 +94,7 @@ describe('dora-ict-audit control pairs', () => {
     writeJson(provDir, 'ict-providers.json', { thirdPartyProviders: [{ name: 'core-idp', criticality: 'critical', exitStrategyDocumented: false, contractualAuditRights: true }, { name: 'core-db', criticality: 'critical', exitStrategyDocumented: true }] });
     const pr = auditDoraResilience(provDir, { now: NOW });
     assert.equal(pr.verdict, 'ADVISORY');
-    assert.equal(pr.findings.filter((f) => f.ruleId === 'dora-thirdparty-no-exit-plan').length, 2);
+    assert.equal(pr.findings.filter((f) => f.ruleId === 'dora-thirdparty-no-exit-plan').length, 1);
   });
 
   it('emits ADVISORY on short audit-log retention (Art. 10/17) and NOT CHECKED on empty dir or symlink', () => {
@@ -134,7 +136,7 @@ describe('dora-ict-audit control pairs', () => {
     assert.equal(runCli(['--unknown-flag']).status, 2);
   });
 
-  it('evidence gate: PASSED only with evidence per control (file:line); partial manifests are ADVISORY; a manifest missing every section never PASSES', () => {
+  it('evidence gate: PASSED only with evidence per control (file:line); partial manifests are ADVISORY; a manifest with no recognised key is NOT CHECKED', () => {
     const full = tmpDir(); writeJson(full, 'dora.json', compliantManifest());
     const rep = auditDoraResilience(full, { now: NOW });
     assert.equal(rep.verdict, 'PASSED');
@@ -143,10 +145,10 @@ describe('dora-ict-audit control pairs', () => {
     const pr = auditDoraResilience(part, { now: NOW });
     assert.equal(pr.verdict, 'ADVISORY'); assert.ok(pr.partial);
     assert.equal(pr.controls.find((c) => c.ruleId === 'dora-resilience-test-overdue').status, 'PASSED');
-    assert.notEqual(pr.controls.find((c) => c.ruleId === 'dora-rto-rpo-sla-breach').status, 'PASSED');
+    assert.equal(pr.controls.find((c) => c.ruleId === 'dora-rto-rpo-sla-breach').status, 'NOT CHECKED');
     const none = tmpDir(); writeJson(none, 'dora.json', { name: 'nothing relevant' });
     const nr = auditDoraResilience(none, { now: NOW });
-    assert.equal(nr.verdict, 'ADVISORY'); assert.ok(nr.controls.every((c) => c.status !== 'PASSED'));
+    assert.equal(nr.verdict, 'NOT CHECKED'); assert.ok(nr.controls.every((c) => c.status === 'NOT CHECKED')); assert.ok(nr.notChecked.length > 0);
   });
 
   it('no manifest: NOT CHECKED with a reason naming the files looked for (notChecked never empty); JSONC manifest is read', () => {
@@ -170,5 +172,42 @@ describe('dora-ict-audit control pairs', () => {
     assert.ok(runCli(['--help']).stdout.includes(DISCLAIMER));
     assert.ok(rep.findings.every((f) => !/exceeds DORA Art\. 11 bounds/.test(f.message)));
     assert.ok(!/attest|Type II|conformity/i.test(rep.markdown.replace(DISCLAIMER, '')));
+  });
+
+  it('an absent key is NOT CHECKED, not ADVISORY (reviewer case: only lastResilienceTestAt, dated 2020)', () => {
+    const dir = tmpDir(); writeJson(dir, 'dora.json', { lastResilienceTestAt: '2020-01-01' });
+    const rep = auditDoraResilience(dir, { now: NOW });
+    const by = (id) => rep.controls.find((c) => c.ruleId === id).status;
+    assert.equal(by('dora-resilience-test-overdue'), 'ADVISORY');
+    for (const id of ['dora-rto-rpo-sla-breach', 'dora-incident-sla-noncompliant', 'dora-thirdparty-no-exit-plan', 'dora-audit-log-retention-short']) assert.equal(by(id), 'NOT CHECKED', id);
+    assert.equal(rep.findings.length, 1);
+  });
+
+  it('self-declared note appears in help, markdown, JSON and DSSE when a manifest was read; policy defaults are not attributed to Art. 19(4) or Art. 11', () => {
+    const dir = tmpDir(); writeJson(dir, 'dora.json', compliantManifest());
+    const kp = generateAttestationKeypair();
+    const rep = auditDoraResilience(dir, { now: NOW, privateKeyPem: kp.privateKeyPem });
+    assert.equal(rep.selfDeclaredNote, SELF_DECLARED_NOTE); assert.ok(rep.markdown.includes(SELF_DECLARED_NOTE));
+    assert.ok(MANIFEST_SCHEMA_HELP.includes(SELF_DECLARED_NOTE) && !/proves/.test(MANIFEST_SCHEMA_HELP));
+    assert.equal(JSON.parse(Buffer.from(rep.dsse.payload, 'base64').toString('utf8')).predicate.selfDeclaredNote, SELF_DECLARED_NOTE);
+    assert.match(MANIFEST_SCHEMA_HELP, /policy defaults, not DORA figures/);
+    assert.match(MANIFEST_SCHEMA_HELP, /Art\. 19\(4\) defers incident-report time limits to the technical standards under Art\. 20/);
+    const bad = tmpDir(); writeJson(bad, 'dora.json', { incidentReporting: { initialNotificationHours: 9 }, services: [{ name: 's', criticality: 'critical', rtoMinutes: 999, rpoMinutes: 1 }] });
+    const msgs = auditDoraResilience(bad, { now: NOW }).findings.map((f) => f.message).join('\n');
+    assert.match(msgs, /policy defaults/); assert.ok(!/DORA Art\. 19\(4\) (sets|requires)|exceeds DORA/.test(msgs));
+    assert.ok(!auditDoraResilience(tmpDir(), { now: NOW }).markdown.includes(SELF_DECLARED_NOTE));
+  });
+
+  it('the verifier rejects a correctly signed predicate that lacks the disclaimer', () => {
+    const dir = tmpDir(); writeJson(dir, 'dora.json', compliantManifest());
+    const kp = generateAttestationKeypair();
+    const env = signDoraEnvelope(auditDoraResilience(dir, { now: NOW }), kp.privateKeyPem);
+    assert.equal(verifyDoraEnvelope(env, kp.publicKeyPem).verified, true);
+    const stmt = JSON.parse(Buffer.from(env.payload, 'base64').toString('utf8')); delete stmt.predicate.disclaimer;
+    const payload = Buffer.from(canonicalJson(stmt), 'utf8');
+    const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payload), crypto.createPrivateKey(kp.privateKeyPem)).toString('base64');
+    const stripped = { payloadType: DSSE_PAYLOAD_TYPE, payload: payload.toString('base64'), signatures: [{ keyid: env.signatures[0].keyid, sig }] };
+    const res = verifyDoraEnvelope(stripped, kp.publicKeyPem);
+    assert.equal(res.verified, false); assert.match(res.reason, /disclaimer/);
   });
 });

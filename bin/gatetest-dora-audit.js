@@ -45,7 +45,7 @@ function runVerify(opts) {
 function main(argv = process.argv.slice(2)) {
   const opts = parseArgs(argv);
   if (opts.error) { process.stderr.write(`[gatetest-dora-audit] ${opts.error}\n${USAGE}\n`); return 2; }
-  if (opts.help) { process.stdout.write(`${USAGE}\n${DISCLAIMER}\nA control reads PASSED only when a manifest key proves it (file:line shown); otherwise NOT CHECKED. Findings are ADVISORY unless the rule has proven standing in website/app/data/rule-standing.json.\n${MANIFEST_SCHEMA_HELP}\n`); return 0; }
+  if (opts.help) { process.stdout.write(`${USAGE}\n${DISCLAIMER}\nA control reads PASSED only when a manifest key declares a compliant value (file:line shown); otherwise NOT CHECKED. Findings are ADVISORY unless the rule has proven standing in website/app/data/rule-standing.json.\n${MANIFEST_SCHEMA_HELP}\n`); return 0; }
   if (opts.verifyEnvelope) return runVerify(opts);
   if (!opts.dir) { process.stderr.write(`[gatetest-dora-audit] Provide --dir <path> or --verify-envelope <json>\n${USAGE}\n`); return 2; }
   let privateKeyPem = null;
