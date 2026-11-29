@@ -3,9 +3,13 @@
 
 /** Offline HIPAA Security Rule (45 CFR §164.312) Technical-Safeguards Evidence Auditor CLI (`gatetest-hipaa-audit`). */
 
-const { auditHipaaSafeguards, toSarif, verifyHipaaAuditEnvelope, readRegularFileNoFollow, atomicWriteNoFollow } = require('../src/core/hipaa-safeguards-audit');
+const { auditHipaaSafeguards, toSarif, verifyHipaaAuditEnvelope, readRegularFileNoFollow, atomicWriteNoFollow, DISCLAIMER } = require('../src/core/hipaa-safeguards-audit');
 
-const USAGE = 'Usage: gatetest-hipaa-audit [--dir <path>] [--file <path>...] [--sign-key <priv.pem>] [--out <path>] [--sarif <path>] [--verify <dsse.json> --pubkey <pub.pem>] [--json] [--help]';
+const USAGE = [
+  'Usage: gatetest-hipaa-audit [--dir <path>] [--file <path>...] [--sign-key <priv.pem>] [--out <path>] [--sarif <path>] [--verify <dsse.json> --pubkey <pub.pem>] [--json] [--help]',
+  DISCLAIMER,
+  'A safeguard reads PASSED only when a positive signal for it was found (file:line shown); otherwise NOT CHECKED. Findings are ADVISORY unless the rule has proven standing in website/app/data/rule-standing.json. JSON files with comments (JSONC) are read.',
+].join('\n');
 const VALUE_FLAGS = new Map([['--dir', 'dir'], ['--sign-key', 'signKey'], ['--out', 'out'], ['--sarif', 'sarif'], ['--verify', 'verify'], ['--pubkey', 'pubkey']]);
 
 function parseArgs(argv) {

@@ -11,9 +11,14 @@ const path = require('node:path');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { isExcludedDirAt } = require('./walk-excludes');
+const { standingFor } = require('./rule-standing');
+const { stripJsonc } = require('./jsonc');
 const PKG_VERSION = require('../../package.json').version;
 
-const HIPAA_SAFEGUARDS_PREDICATE_TYPE = 'https://gatetest.io/schemas/hipaa-safeguards-audit/v1';
+const HIPAA_SAFEGUARDS_PREDICATE_TYPE = 'https://gatetest.io/technical-evidence/hipaa-safeguards-audit/v1';
+const DISCLAIMER = 'Technical evidence only. This is not an attestation, certification or assessment of legal or regulatory compliance.';
+const NO_EVIDENCE_REASON = 'no evidence for this control found in the files read';
+const MODULE_NAME = 'hipaaSafeguards';
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const MAX_EVIDENCE_BYTES = 4 * 1024 * 1024;
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -27,11 +32,15 @@ const NUM_LITERAL_RE = /^-?\d+(?:\.\d+)?$/;
 const RDONLY_NF = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
 const WR_EXCL_NF = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0);
 
+// Citations per 45 CFR 164.312: (a)(2)(i) unique user identification, (ii) emergency access procedure,
+// (iii) automatic logoff, (iv) encryption and decryption; (b) audit controls; (c)(1) integrity; (e)(1) transmission security.
 const SAFEGUARD_DEFS = Object.freeze([
-  Object.freeze({ citation: '164.312(a)(2)(i)', ruleId: 'hipaa-164-312-a-shared-clinical-account', cwe: 'CWE-287', safeguard: 'Unique User Identification & Emergency Access' }),
+  Object.freeze({ citation: '164.312(a)(2)(i)', ruleId: 'hipaa-164-312-a-shared-clinical-account', cwe: 'CWE-287', safeguard: 'Unique User Identification' }),
+  Object.freeze({ citation: '164.312(a)(2)(ii)', ruleId: 'hipaa-164-312-a-2-ii-emergency-access-unlogged', cwe: 'CWE-778', safeguard: 'Emergency Access Procedure' }),
   Object.freeze({ citation: '164.312(a)(2)(iii)', ruleId: 'hipaa-164-312-a-auto-logoff-disabled', cwe: 'CWE-613', safeguard: 'Automatic Logoff' }),
+  Object.freeze({ citation: '164.312(a)(2)(iv)', ruleId: 'hipaa-164-312-a-2-iv-ephi-encryption-off', cwe: 'CWE-311', safeguard: 'Encryption and Decryption of ePHI (at rest)' }),
   Object.freeze({ citation: '164.312(b)', ruleId: 'hipaa-164-312-b-phi-audit-controls-off', cwe: 'CWE-778', safeguard: 'Audit Controls' }),
-  Object.freeze({ citation: '164.312(c)(1)', ruleId: 'hipaa-164-312-c-phi-integrity-unverified', cwe: 'CWE-311', safeguard: 'Integrity & ePHI Encryption at Rest' }),
+  Object.freeze({ citation: '164.312(c)(1)', ruleId: 'hipaa-164-312-c-phi-integrity-unverified', cwe: 'CWE-354', safeguard: 'Integrity' }),
   Object.freeze({ citation: '164.312(e)(1)', ruleId: 'hipaa-164-312-e-ephi-cleartext-transmission', cwe: 'CWE-319', safeguard: 'Transmission Security' }),
 ]);
 const SAFEGUARD_BY_CITATION = new Map(SAFEGUARD_DEFS.map((d) => [d.citation, d]));
@@ -39,7 +48,8 @@ const SHARED_KEYS = new Set(['sharedaccount', 'allowsharedlogin', 'sharedclinica
 const TIMEOUT_KEYS = new Set(['idletimeoutminutes', 'sessiontimeoutminutes']);
 const AUDIT_KEYS = new Set(['phiauditlog', 'ephiauditlog', 'auditaccess']);
 const PLAINTEXT_KEYS = new Set(['logephiplaintext', 'logphiplaintext']);
-const INTEGRITY_KEYS = new Set(['ephiencrypted', 'phiencrypted', 'integritychecksums', 'phiintegritycheck', 'backupencrypted']);
+const ENCRYPTION_KEYS = new Set(['ephiencrypted', 'phiencrypted', 'backupencrypted']);
+const INTEGRITY_KEYS = new Set(['integritychecksums', 'phiintegritycheck']);
 const TLS_KEYS = new Set(['tlsverify', 'verifytls', 'rejectunauthorized']);
 
 const sha256Hex = (d) => crypto.createHash('sha256').update(d).digest('hex');
@@ -95,7 +105,10 @@ function atomicWriteNoFollow(targetPath, content) {
 
 function parseJsonEvidence(content) {
   let doc;
-  try { doc = JSON.parse(content); } catch (err) { return { error: `invalid-json:${err.message}` }; }
+  try { doc = JSON.parse(content); } catch (err) {
+    void err; /* error-ok: retried below as JSONC (tsconfig.json, .vscode/*.json) */
+    try { doc = JSON.parse(stripJsonc(content)); } catch (err2) { return { error: `invalid-json:${err2.message}` }; }
+  }
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return { error: 'json-not-object' };
   const lines = content.split(/\r?\n/); const entries = [];
   const lineOf = (key) => { const idx = lines.findIndex((l) => l.includes(`"${key}"`)); return idx === -1 ? 1 : idx + 1; };
@@ -137,32 +150,45 @@ function parseConfigEvidence(content) {
   return { format: 'config', entries };
 }
 
-function evaluateEntries(relPath, entries, findings) {
-  const push = (citation, severity, e, message) => { const d = SAFEGUARD_BY_CITATION.get(citation); findings.push({ ruleId: d.ruleId, citation, severity, cwe: d.cwe, file: relPath, line: e.line || 1, setting: e.keyPath, message }); };
+/** BLOCKED only for a rule with proven standing in the rule-standing ledger (none today); otherwise ADVISORY. */
+function severityFor(ruleId, ledger) {
+  const stamp = standingFor(ruleId, MODULE_NAME, ledger ? { ledger } : {});
+  return stamp && stamp.state === 'proven' ? 'BLOCKED' : 'ADVISORY';
+}
+
+function evaluateEntries(relPath, entries, findings, evidence, ledger) {
+  const push = (citation, e, message) => { const d = SAFEGUARD_BY_CITATION.get(citation); findings.push({ ruleId: d.ruleId, citation, severity: severityFor(d.ruleId, ledger), cwe: d.cwe, file: relPath, line: e.line || 1, setting: e.keyPath, message }); };
+  const ok = (citation, e, signal) => evidence.push({ citation, file: relPath, line: e.line || 1, setting: e.keyPath, signal });
   for (const e of entries) {
     const b = asBool(e.value); const n = asNum(e.value); const str = typeof e.value === 'string' ? e.value.trim() : '';
-    if (SHARED_KEYS.has(e.norm) && b === true) push('164.312(a)(2)(i)', 'BLOCKED', e, `Shared clinical account login enabled via "${e.keyPath}".`);
-    if (e.norm === 'uniqueuserid' && b === false) push('164.312(a)(2)(i)', 'BLOCKED', e, `Unique user identification disabled via "${e.keyPath}".`);
-    if (e.norm === 'breakglassaudit' && b === false) push('164.312(a)(2)(i)', 'BLOCKED', e, `Unlogged emergency break-glass access permitted via "${e.keyPath}".`);
-    if ((e.norm === 'autologoff' || e.norm === 'automaticlogoff') && b === false) push('164.312(a)(2)(iii)', 'BLOCKED', e, `Automatic session logoff disabled via "${e.keyPath}".`);
-    if (TIMEOUT_KEYS.has(e.norm) && n !== null && n <= 0) push('164.312(a)(2)(iii)', 'BLOCKED', e, `Automatic logoff idle timeout disabled (${e.keyPath}=${n}).`);
-    if (e.norm === 'sessionttlhours' && n !== null && n > 24) push('164.312(a)(2)(iii)', 'BLOCKED', e, `Session TTL exceeds 24-hour HIPAA ceiling (${e.keyPath}=${n}h).`);
-    if (AUDIT_KEYS.has(e.norm) && b === false) push('164.312(b)', 'BLOCKED', e, `PHI access audit controls disabled via "${e.keyPath}".`);
-    if (PLAINTEXT_KEYS.has(e.norm) && b === true) push('164.312(b)', 'BLOCKED', e, `Plaintext ePHI logging enabled via "${e.keyPath}".`);
-    if (e.norm === 'auditretentiondays' && n !== null && n >= 0 && n < 2190) push('164.312(b)', 'ADVISORY', e, `Audit log retention (${n}d) is below 6-year HIPAA baseline (2190d).`);
-    if (INTEGRITY_KEYS.has(e.norm) && b === false) push('164.312(c)(1)', 'BLOCKED', e, `ePHI encryption at rest or integrity verification disabled via "${e.keyPath}".`);
-    if (TLS_KEYS.has(e.norm) && b === false) push('164.312(e)(1)', 'BLOCKED', e, `TLS certificate verification disabled via "${e.keyPath}".`);
-    if (str && CLEARTEXT_SCHEME_RE.test(str) && (CLINICAL_HINT_RE.test(e.keyPath) || CLINICAL_HINT_RE.test(str))) push('164.312(e)(1)', 'BLOCKED', e, `Cleartext transport scheme configured for ePHI/FHIR/HL7 endpoint "${e.keyPath}".`);
+    if (SHARED_KEYS.has(e.norm)) { if (b === true) push('164.312(a)(2)(i)', e, `Shared clinical account login enabled via "${e.keyPath}".`); else if (b === false) ok('164.312(a)(2)(i)', e, 'shared logins disabled'); }
+    if (e.norm === 'uniqueuserid') { if (b === false) push('164.312(a)(2)(i)', e, `Unique user identification disabled via "${e.keyPath}".`); else if (b === true) ok('164.312(a)(2)(i)', e, 'unique user identification enabled'); }
+    if (e.norm === 'breakglassaudit') { if (b === false) push('164.312(a)(2)(ii)', e, `Unlogged emergency break-glass access permitted via "${e.keyPath}".`); else if (b === true) ok('164.312(a)(2)(ii)', e, 'emergency access is audited'); }
+    if (e.norm === 'autologoff' || e.norm === 'automaticlogoff') { if (b === false) push('164.312(a)(2)(iii)', e, `Automatic session logoff disabled via "${e.keyPath}".`); else if (b === true) ok('164.312(a)(2)(iii)', e, 'automatic logoff enabled'); }
+    if (TIMEOUT_KEYS.has(e.norm) && n !== null) { if (n <= 0) push('164.312(a)(2)(iii)', e, `Automatic logoff idle timeout disabled (${e.keyPath}=${n}).`); else ok('164.312(a)(2)(iii)', e, `idle timeout ${n} minutes`); }
+    if (e.norm === 'sessionttlhours' && n !== null) { if (n > 24) push('164.312(a)(2)(iii)', e, `Session TTL is ${n}h (${e.keyPath}); GateTest flags more than 24h as a heuristic, 45 CFR 164.312(a)(2)(iii) sets no numeric limit.`); else if (n > 0) ok('164.312(a)(2)(iii)', e, `session TTL ${n}h`); }
+    if (AUDIT_KEYS.has(e.norm)) { if (b === false) push('164.312(b)', e, `PHI access audit controls disabled via "${e.keyPath}".`); else if (b === true) ok('164.312(b)', e, 'PHI access auditing enabled'); }
+    if (PLAINTEXT_KEYS.has(e.norm)) { if (b === true) push('164.312(b)', e, `Plaintext ePHI logging enabled via "${e.keyPath}".`); else if (b === false) ok('164.312(b)', e, 'plaintext ePHI logging disabled'); }
+    if (e.norm === 'auditretentiondays' && n !== null && n >= 0) { if (n < 2190) push('164.312(b)', e, `Audit log retention is ${n}d, below 6 years (2190d), the 45 CFR 164.316(b)(2)(i) documentation-retention period (GateTest heuristic; audit-log retention has no numeric rule).`); else ok('164.312(b)', e, `audit retention ${n} days`); }
+    if (ENCRYPTION_KEYS.has(e.norm)) { if (b === false) push('164.312(a)(2)(iv)', e, `ePHI encryption at rest disabled via "${e.keyPath}".`); else if (b === true) ok('164.312(a)(2)(iv)', e, 'ePHI encryption at rest enabled'); }
+    if (INTEGRITY_KEYS.has(e.norm)) { if (b === false) push('164.312(c)(1)', e, `ePHI integrity verification disabled via "${e.keyPath}".`); else if (b === true) ok('164.312(c)(1)', e, 'ePHI integrity verification enabled'); }
+    if (TLS_KEYS.has(e.norm)) { if (b === false) push('164.312(e)(1)', e, `TLS certificate verification disabled via "${e.keyPath}".`); else if (b === true) ok('164.312(e)(1)', e, 'TLS certificate verification enabled'); }
+    if (str && (CLINICAL_HINT_RE.test(e.keyPath) || CLINICAL_HINT_RE.test(str))) {
+      if (CLEARTEXT_SCHEME_RE.test(str)) push('164.312(e)(1)', e, `Cleartext transport scheme configured for ePHI/FHIR/HL7 endpoint "${e.keyPath}".`);
+      else if (/^https:\/\//i.test(str)) ok('164.312(e)(1)', e, 'https endpoint for clinical data');
+    }
   }
 }
 
-function buildSafeguardsMatrix(findings, inspectedCount, notCheckedCount) {
+function buildSafeguardsMatrix(findings, evidence) {
   return SAFEGUARD_DEFS.map((def) => {
     const matched = findings.filter((f) => f.citation === def.citation);
+    const ev = evidence.filter((e) => e.citation === def.citation);
     const blockingCount = matched.filter((f) => f.severity === 'BLOCKED').length;
     const advisoryCount = matched.filter((f) => f.severity === 'ADVISORY').length;
-    const status = blockingCount > 0 ? 'BLOCKED' : (advisoryCount > 0 ? 'ADVISORY' : (inspectedCount === 0 || notCheckedCount > 0 ? 'NOT CHECKED' : 'PASSED'));
-    return { citation: def.citation, ruleId: def.ruleId, safeguard: def.safeguard, status, findingCount: matched.length, blockingCount, advisoryCount };
+    const status = blockingCount > 0 ? 'BLOCKED' : (advisoryCount > 0 ? 'ADVISORY' : (ev.length > 0 ? 'PASSED' : 'NOT CHECKED'));
+    const first = ev[0];
+    return { citation: def.citation, ruleId: def.ruleId, safeguard: def.safeguard, status, evidenceCount: ev.length, findingCount: matched.length, blockingCount, advisoryCount, ...(status === 'NOT CHECKED' ? { reason: NO_EVIDENCE_REASON } : {}), ...(first && status === 'PASSED' ? { evidenceAt: `${first.file}:${first.line}` } : {}) };
   });
 }
 
@@ -190,10 +216,12 @@ function discoverEvidenceFiles(rootDir) {
 
 function renderMarkdown(report) {
   const lines = [
-    `# HIPAA Technical Safeguards Audit (45 CFR §164.312): ${report.verdict}`,
+    `# HIPAA Technical Safeguards Evidence Report (45 CFR §164.312): ${report.verdict}`,
+    `> ${DISCLAIMER}`,
+    ...(report.partial ? [`> PARTIAL: ${report.partial}`] : []),
     `- Files audited: ${report.inspectedFiles.length} | Blocking: ${report.counts.blocking} | Advisory: ${report.counts.advisory} | Not checked: ${report.notChecked.length} | Evidence SHA-256: \`${report.evidenceDigestSha256}\``,
-    '', '## Safeguards Matrix', '| Citation | Safeguard | Status | Findings |', '| --- | --- | --- | ---: |',
-    ...report.safeguardsMatrix.map((m) => `| ${m.citation} | ${m.safeguard} | ${m.status} | ${m.findingCount} |`),
+    '', '## Safeguards Matrix', '| Citation | Safeguard | Status | Evidence items | Findings | Evidence at / reason |', '| --- | --- | --- | ---: | ---: | --- |',
+    ...report.safeguardsMatrix.map((m) => `| ${m.citation} | ${m.safeguard} | ${m.status} | ${m.evidenceCount} | ${m.findingCount} | ${m.evidenceAt ? `\`${m.evidenceAt}\`` : (m.reason || '')} |`),
   ];
   if (report.findings.length > 0) lines.push('', '## Findings', ...report.findings.map((f) => `- **[${f.severity}]** \`${f.ruleId}\` (${f.citation}, ${f.cwe}) — \`${f.file}:${f.line}\`: ${f.message}`));
   if (report.notChecked.length > 0) lines.push('', '## Not Checked', ...report.notChecked.map((nc) => `- \`${nc.path}\` (${nc.reason})`));
@@ -207,13 +235,13 @@ function toSarif(report) {
     if (!rulesById.has(f.ruleId)) rulesById.set(f.ruleId, { id: f.ruleId, shortDescription: { text: `HIPAA ${f.citation} rule ${f.ruleId}` }, defaultConfiguration: { level }, properties: { citation: f.citation, cwe: f.cwe } });
     return { ruleId: f.ruleId, level, message: { text: f.message }, locations: [{ physicalLocation: { artifactLocation: { uri: toPosix(f.file) }, region: { startLine: f.line > 0 ? f.line : 1 } } }], properties: { severity: f.severity, citation: f.citation, cwe: f.cwe, setting: f.setting || null } };
   });
-  return { $schema: SARIF_SCHEMA, version: '2.1.0', runs: [{ tool: { driver: { name: 'GateTest HIPAA Safeguards Auditor', version: PKG_VERSION, informationUri: 'https://gatetest.io', rules: [...rulesById.entries()].sort((a, b) => cmpStr(a[0], b[0])).map(([, d]) => d) } }, results, properties: { verdict: report.verdict, evidenceDigestSha256: report.evidenceDigestSha256, safeguardsMatrix: report.safeguardsMatrix, notCheckedCount: (report.notChecked || []).length } }] };
+  return { $schema: SARIF_SCHEMA, version: '2.1.0', runs: [{ tool: { driver: { name: 'GateTest HIPAA Safeguards Auditor', version: PKG_VERSION, informationUri: 'https://gatetest.io', rules: [...rulesById.entries()].sort((a, b) => cmpStr(a[0], b[0])).map(([, d]) => d) } }, results, properties: { disclaimer: DISCLAIMER, verdict: report.verdict, evidenceDigestSha256: report.evidenceDigestSha256, safeguardsMatrix: report.safeguardsMatrix, notCheckedCount: (report.notChecked || []).length } }] };
 }
 
 function signHipaaAuditReport(report, privateKeyPem, keyId) {
   const privKey = crypto.createPrivateKey(privateKeyPem);
   if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: report.subjectName || 'hipaa-safeguards-audit', digest: { sha256: report.evidenceDigestSha256 } }], predicateType: HIPAA_SAFEGUARDS_PREDICATE_TYPE, predicate: { verdict: report.verdict, exitCode: report.exitCode, evidenceDigestSha256: report.evidenceDigestSha256, reportDigestSha256: report.reportDigestSha256, safeguardsMatrix: report.safeguardsMatrix, filesAudited: report.inspectedFiles, findings: report.findings, notChecked: report.notChecked } }), 'utf8');
+  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: report.subjectName || 'hipaa-safeguards-audit', digest: { sha256: report.evidenceDigestSha256 } }], predicateType: HIPAA_SAFEGUARDS_PREDICATE_TYPE, predicate: { disclaimer: DISCLAIMER, verdict: report.verdict, exitCode: report.exitCode, evidenceDigestSha256: report.evidenceDigestSha256, reportDigestSha256: report.reportDigestSha256, safeguardsMatrix: report.safeguardsMatrix, filesAudited: report.inspectedFiles, findings: report.findings, notChecked: report.notChecked } }), 'utf8');
   return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid: keyId || keyIdForPublicKey(crypto.createPublicKey(privKey)), sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
 }
 
@@ -243,12 +271,14 @@ function verifyHipaaAuditEnvelope(envelope, publicKeyPem, opts = {}) {
   if (!pred || !VALID_VERDICTS.has(pred.verdict) || !SHA256_HEX_RE.test(String(pred.evidenceDigestSha256 || '')) || !Array.isArray(pred.safeguardsMatrix)) return fail('Invalid HIPAA safeguards predicate');
   if (!safeEqualText(pred.reportDigestSha256, sha256Hex(canonicalJson({ verdict: pred.verdict, evidenceDigestSha256: pred.evidenceDigestSha256, safeguardsMatrix: pred.safeguardsMatrix, findings: pred.findings, notChecked: pred.notChecked })))) return fail('Predicate reportDigestSha256 mismatch');
   const hasBlocking = Array.isArray(pred.findings) && pred.findings.some((f) => f && f.severity === 'BLOCKED');
+  if (pred.disclaimer !== DISCLAIMER) return fail('Predicate is missing the technical-evidence disclaimer');
+  if (pred.verdict === 'BLOCKED' && !hasBlocking) return fail('Predicate verdict contradicts findings/coverage');
   if (pred.verdict === 'PASSED' && (hasBlocking || !Array.isArray(pred.filesAudited) || pred.filesAudited.length === 0 || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0) || pred.safeguardsMatrix.some((m) => m.status !== 'PASSED'))) return fail('Predicate verdict contradicts findings/coverage');
   return { verified: true, ok: true, status: 'verified', keyId: matchedKeyId, verdict: pred.verdict, safeguardsMatrix: pred.safeguardsMatrix, statement, reason: `Verified Ed25519 DSSE HIPAA safeguards audit (keyid=${matchedKeyId}, verdict=${pred.verdict})` };
 }
 
 function auditHipaaSafeguards(opts = {}) {
-  const inspectedFiles = []; const findings = []; const notChecked = []; const targets = [];
+  const inspectedFiles = []; const findings = []; const evidence = []; const notChecked = []; const targets = [];
   let subjectName = 'hipaa-safeguards-audit';
   if (opts.dir) { subjectName = path.basename(path.resolve(opts.dir)) || subjectName; const disc = discoverEvidenceFiles(opts.dir); notChecked.push(...disc.notChecked); for (const f of disc.files) targets.push({ full: f.full, rel: f.rel, rootPrefix: disc.rootPrefix }); }
   for (const fp of Array.isArray(opts.files) ? opts.files : []) { const resolved = path.resolve(fp); targets.push({ full: resolved, rel: toPosix(path.basename(resolved)), rootPrefix: null }); }
@@ -261,22 +291,24 @@ function auditHipaaSafeguards(opts = {}) {
     if (!r.ok) { notChecked.push({ path: t.rel, reason: r.reason }); continue; }
     const parsed = t.rel.toLowerCase().endsWith('.json') ? parseJsonEvidence(r.content) : parseConfigEvidence(r.content);
     if (parsed.error || parsed.entries.length === 0) { notChecked.push({ path: t.rel, reason: parsed.error || 'no-config-entries' }); continue; }
-    evaluateEntries(t.rel, parsed.entries, findings);
+    evaluateEntries(t.rel, parsed.entries, findings, evidence, opts.ledger);
     inspectedFiles.push({ path: t.rel, format: parsed.format, bytes: r.bytes, sha256: r.sha256, settings: parsed.entries.length });
   }
   inspectedFiles.sort((a, b) => cmpStr(a.path, b.path));
   notChecked.sort((a, b) => cmpStr(a.path, b.path) || cmpStr(a.reason, b.reason));
   findings.sort((a, b) => cmpStr(a.file, b.file) || (a.line - b.line) || cmpStr(a.ruleId, b.ruleId) || cmpStr(a.setting || '', b.setting || ''));
   const blocking = findings.filter((f) => f.severity === 'BLOCKED').length; const advisory = findings.filter((f) => f.severity === 'ADVISORY').length;
-  const safeguardsMatrix = buildSafeguardsMatrix(findings, inspectedFiles.length, notChecked.length);
-  const verdict = blocking > 0 ? 'BLOCKED' : (inspectedFiles.length === 0 || notChecked.length > 0 ? 'NOT CHECKED' : (advisory > 0 ? 'ADVISORY' : 'PASSED'));
+  const safeguardsMatrix = buildSafeguardsMatrix(findings, evidence);
+  const uncovered = safeguardsMatrix.filter((m) => m.status === 'NOT CHECKED').length;
+  const partialReason = uncovered > 0 || notChecked.length > 0 ? `${uncovered} of ${safeguardsMatrix.length} safeguards NOT CHECKED, ${notChecked.length} file(s) not read` : null;
+  const verdict = blocking > 0 ? 'BLOCKED' : (evidence.length === 0 && findings.length === 0 ? 'NOT CHECKED' : (advisory > 0 || partialReason ? 'ADVISORY' : 'PASSED'));
   const exitCode = verdict === 'BLOCKED' ? 1 : (verdict === 'NOT CHECKED' ? 2 : 0);
   const evidenceDigestSha256 = sha256Hex(canonicalJson({ files: inspectedFiles.map((f) => ({ path: f.path, sha256: f.sha256 })), notChecked }));
   const reportDigestSha256 = sha256Hex(canonicalJson({ verdict, evidenceDigestSha256, safeguardsMatrix, findings, notChecked }));
-  const report = { schemaVersion: 1, standard: '45 CFR 164.312', subjectName, verdict, exitCode, evidenceDigestSha256, reportDigestSha256, counts: { blocking, advisory, notChecked: notChecked.length }, safeguardsMatrix, inspectedFiles, findings, notChecked };
+  const report = { schemaVersion: 1, disclaimer: DISCLAIMER, standard: '45 CFR 164.312', subjectName, verdict, exitCode, ...(partialReason && verdict !== 'NOT CHECKED' ? { partial: partialReason } : {}), evidence, evidenceDigestSha256, reportDigestSha256, counts: { blocking, advisory, notChecked: notChecked.length }, safeguardsMatrix, inspectedFiles, findings, notChecked };
   report.markdown = renderMarkdown(report);
   report.dsse = opts.privateKeyPem ? signHipaaAuditReport(report, opts.privateKeyPem, opts.keyId) : null;
   return report;
 }
 
-module.exports = { HIPAA_SAFEGUARDS_PREDICATE_TYPE, SAFEGUARD_DEFS, auditHipaaSafeguards, toSarif, renderMarkdown, signHipaaAuditReport, verifyHipaaAuditEnvelope, readRegularFileNoFollow, atomicWriteNoFollow };
+module.exports = { DISCLAIMER, HIPAA_SAFEGUARDS_PREDICATE_TYPE, SAFEGUARD_DEFS, auditHipaaSafeguards, toSarif, renderMarkdown, signHipaaAuditReport, verifyHipaaAuditEnvelope, readRegularFileNoFollow, atomicWriteNoFollow };
