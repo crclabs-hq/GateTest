@@ -6,6 +6,15 @@
 
 ---
 
+## AGENT ROLES (Craig 2026-11-29)
+
+- **Claude Code reviews.** Claude reviews every PR, read-only, on its exact head SHA, and says honestly whether it is ready: it runs the change on real third-party code it did not write, checks that nothing unparsed reads as `PASSED`, checks Doctrine 16 standing, and cites `file:line` and raw command output. A review never edits the PR.
+- **A separate builder builds and repairs.** When a PR fails review, or new work is assigned, a separate builder agent does the code (one bounded PR, raw evidence, the exact head SHA handed back for review). The reviewer and the builder of a PR are never the same agent.
+- **Gemini Neon / Antigravity** is bound by `AGENTS.md` (via `GEMINI.md`): builder only, never merges or arms, never edits the governance files.
+- **Nothing merges without a recorded review on the exact head.** The restored Usage Doctrine below applies ("lower usage outranks never idle"); Boss Rule items still go to Craig.
+
+---
+
 ## THE PRIME DIRECTIVE
 
 **GateTest is a $100k Agency Sovereign Enterprise Verification Appliance.** GateTest kills SonarQube. GateTest kills Snyk. GateTest kills every noisy, fragmented AppSec tool. Teams duct-tape ten cloud scanners together, suffer 95% alert fatigue, and leak source code to third-party proxies; GateTest delivers deployed, zero-egress mathematical verification directly inside the client's own infrastructure. The standard is 80-90% ahead of every competitor at all times. If a competitor closes the gap we accelerate; if new technology threatens our lead we absorb it.
@@ -24,7 +33,6 @@ No work happens outside this framework: no scatter-gun, no drift, no "just this 
 
 | File | Read it when... |
 |---|---|
-| `AGENTS.md` | Non-negotiable `$100k` Sovereign Enterprise Verification Appliance invariants, Sole Advanced Gemini 4 Neon execution rules, zero-spend CI hyper-efficiency, and required foreground gates |
 | `docs/plans/build-plan.json` | **The live build plan** (2026-10-26): the machine-checked ledger of every open item, phase and decision. Pick work from it, flip your item's status in the same PR, title the PR `[GT-x.y]`. Where it disagrees with any other doc on status, the ledger wins. Reasons in `docs/BUILD-PLAN.md`; checked by `tests/build-plan.test.js` |
 | `docs/handoff/LEDGER.json` | The register of in-flight work and the merge contract (`mergeContract`, its one statement); act on its `nextAction`s before starting anything new |
 | `docs/ARCHITECTURE.md` | The stack, module system, stateless control-plane rules, key files, env vars |
@@ -117,28 +125,29 @@ When in doubt, ask Craig: asking costs 30 seconds, acting wrong costs days. **Pr
 
 ---
 
-## EXECUTION ARCHITECTURE — SOLE ADVANCED GEMINI 4 NEON & ZERO-SPEND CI HYPER-EFFICIENCY
+## USAGE DOCTRINE — THREE METERS (Craig 2026-09-16; rule 2 replaced 2026-10-27)
 
-Every autonomous engineering run across GateTest and the estate operates **solely on the advanced Antigravity (`agy`) Gemini 4 Neon subscription setup** (`gemini-4-neon-high` primary / `gemini-4-neon-medium` fast tier), with **zero static third-party cloud LLM API keys during pre-revenue build-out** (customer BYOK paths in CLI/MCP remain configurable per `## VERSION`). See `AGENTS.md` for the concise cross-agent checklist.
+Craig hit the plan's usage limit mid-launch on 16 Sep 2026. Three meters spend Claude on this project, each capped by a rule below. **Lower usage outranks "never idle": a green, quiet session is the correct end state.**
 
-### Long-Horizon Autonomous Multi-Wave `/goal` Runs & Aggressive Parallelism
+### Meter 1 — how we build (Claude Code sessions and their agents)
 
-1. **Plan multi-wave dependency DAGs up front (4 to 8 waves):** Rank waves strictly by enterprise impact (security/isolation → uptime/rollback/DR → core sovereign customer wedge → automated detectors/ratchets → UX craft). Never run stop-start micro-turns when safe, high-impact engineering remains queued.
-2. **No fixed cap on parallel subagents (Craig 2026-10-27):** *"we shouldnt have a two agent limit ive said many times if we need more agents then lets run them rather than starving production"*. Spawn parallel zero-overlap subagents in isolated git worktrees whenever independent slices exist, carrying every slice end to end (design → code → real verification → PR → CI green → auto-merge → worktree pruned).
-3. **A brief is a contract:** Every subagent gets an explicit disjoint file set, exact tests/oracles to run, the control pair to show, and a structured report contract. Verify with external zero-mock oracles and machine-readable proof artifacts (`scripts/build-goal-proof.mjs`, `scripts/enforce-goal-guardrails.mjs`).
-4. **No polling & ask the tree first:** Check open PRs (`merjax_list_prs` for `ccantynz/gatetest`), fetch the Merjax remote, and inspect `git diff --stat` before spawning work. Run tests, builds, and scans in the foreground with explicit timeouts; never poll CI in a turn loop.
-5. **Claim before you change (Craig 2026-10-01):** Before editing shared files, acquire a work claim via `scripts/work-claims.js` per `docs/ops/WORK-CLAIMS.md` (`acquired` → go; `held` → yield; `not_checked` → note it and open a draft PR listing your files). Release leases on merge.
-6. **Zero waiting PRs mandate:** Process every ready-to-merge or waiting PR decisively — merge clean/green PRs, root-cause fix CI/GateTest blockers and arm auto-merge, or close superseded/stale PRs citing exact proof on `main` (respecting explicit owner holds and Boss Rule gates).
+1. **The orchestrator plans, delegates, verifies. It does not read the codebase.** Bulk reading, call-site hunts and log triage go to the `scout` agent (cheapest model, read-only). Implementation goes to `builder`, merge proof to `reviewer`, copy proposals to `marketer`. Definitions live in `.claude/agents/`; use them by name and never override their `model` upward.
+2. **No fixed cap on agents.** Craig 2026-10-27: "we shouldnt have a two agent limit ive said many times if we need more agents then lets run them rather than starving production". Run as many agents as the work needs. Each agent gets a disjoint file set (never two agents on the same file); the cheapest model that passes the control pair still applies; no polling still applies. (The former two-agent cap came from the 16 Sep limit; it starved production and is withdrawn.)
+3. **A brief is a contract**: the exact files it may touch (disjoint from every other running agent), the tests to run, the control to show, the report shape. "Audit everything" is refused and split.
+4. **No polling.** Waiting on CI, a build or a registry is one background command with a long sleep, never a loop of turns. Test runs, builds and scans are the opposite: always foreground with an explicit timeout.
+5. **Ask the tree, not the model.** Before spawning anything: open PRs on Merjax (`merjax_list_prs` for `ccantynz/gatetest`), `git fetch` of the Merjax remote, `git diff --stat <merjax-remote>/main`. Half of one night's re-work was fixing what a concurrent PR had already changed.
+6. **Say what was checked, then stop.** The report is the deliverable; no re-verifying a green result.
+6a. **Claim before you change (Craig 2026-10-01).** The site medic and sessions both write here. Before editing run `node scripts/work-claims.js acquire --host gluecron --repo ccantynz/gatetest --files <every file you will edit>` (add `--main-red` when fixing red main): `acquired` → go; `held` → that work is someone else's, do not start; `not_checked` → say so and do the hand check in `docs/ops/WORK-CLAIMS.md` (draft PR listing your files before any edit; the earlier PR wins). Never start blind, never stop all work because the lease store is missing. Release leases when the PR merges. The medic uses `medic/` branches only and yields to sessions. <!-- retired-ok: `--host gluecron` is the work-claims CLI compatibility flag -->
 
-### Zero-Spend CI Hyper-Efficiency & Cohesive PR Sizing
+### Meter 2 — the API key in the Anthropic console (CI and ops automation)
 
-7. **Cohesive vertical-slice PRs (`150–600` LOC):** Scope each PR to one cohesive subsystem. Keep lockfile, schema, and shared-hub edits in dedicated PRs so affected-test selection stays `<25%`, and coalesce agent pushes to **1 verified push per slice**.
-8. **Merjax merge-gate hyper-efficiency:** Keep `CI — merge gate` pure (`reuse-results: true`), opted into `speculative: true` (CI starts on branch push before PR open), and free of any top-level `concurrency:` group so Merjax Parallel Prefix Speculation and Stacked Batches stay unlocked (`merge_train_batch_max = 6–8`). Keep the workspace-local `.gatetest/npm-cache` cache and the dedicated fail-fast static gate (`tsc`, `lint`, `modules-load`, `secrets`, `sovereign-oracles`) ahead of Chromium and heavy test/PostgreSQL lanes inside one single-seat job (`scripts/ci/run-lanes.js`).
-9. **A red merge is the most expensive event in this repo:** Production pull-deploys Merjax `main` within minutes. Every PR lands through the merge contract with green `CI — merge gate`, zero `continue-on-error: true`, and zero shell `|| true` swallows.
+7. **The AI CI Fixer runs for the default branch only, once per 30 minutes, two attempts** (`.github/workflows/ai-ci-fixer.yml` gates it; one red merge once fired it eleven times). As of 2026-10-25 it runs nowhere (its Merjax port waits on `on: workflow_run`, `docs/ops/off-github.md`); the cap binds whichever host runs it next.
+8. **A red merge is the most expensive event in this repo**: a production deploy within minutes plus a human session. On Merjax, requiring "CI — merge gate" on `main` is Craig's step (`docs/ops/off-github.md`; not set as read 2026-10-25), so the merge contract is the protection until it is.
 
-### Hosted Platform Spend Guard (Meter 3 — gatetest.io runtime)
+### Meter 3 — the platform (gatetest.io calling the API with our key)
 
-10. **Every hosted server-key call site is metered and capped:** Per-request budgets exist in `/api/scan/fix`; automatic callers (`/api/heal/sentry-webhook`, `/api/watches/tick`, chat) sit under one daily ceiling from `GATETEST_DAILY_API_BUDGET_USD`, enforced from the usage ledger (`website/app/lib/server-spend-guard.js`) **only when that variable is set**: unset or empty means NO ceiling (open decision `decision-daily-ai-ceiling`, proposed $10/day). Set to a positive number, the guard reports **not checked** at the ceiling (or when the ledger is unreadable) instead of silently spending; a non-positive value (`0` included) fails closed. BYOK requests are never counted. Default to the cheapest tier (`CHEAP_MODEL`) that passes the control pair on server-key paths.
+9. **Every server-key call site is metered and capped.** Per-request budgets exist in `/api/scan/fix`; the automatic callers (`/api/heal/sentry-webhook`, `/api/watches/tick`, chat) sit under one daily ceiling from `GATETEST_DAILY_API_BUDGET_USD`, enforced from the usage ledger (`website/app/lib/server-spend-guard.js`) **only when that variable is set**: unset or empty means NO ceiling (open decision `decision-daily-ai-ceiling`, proposed $10/day), so until it is set the cap does not exist. Set to a positive number, the guard says **not checked** at the ceiling (or when the ledger is unreadable) instead of silently spending; a non-positive value, `0` included, fails closed. BYOK requests are never counted.
+10. **Cheapest model that passes the control pair.** `CHEAP_MODEL` is the default everywhere; the deep tier is the customer's choice, never ours on our key.
 
 ---
 
@@ -393,7 +402,7 @@ Per-scan upfront payment (one-time tiers) plus subscriptions. **Paid plans are n
 2. `git status && git log --oneline -10`; `git branch` (verify the branch)
 3. Check open Known Issues in `docs/ROADMAP.md` and the plan in `docs/plans/build-plan.json`
 4. Run `node scripts/ops/platform-feedback-inbox.js` to triage any cross-platform bug, miss, or false-positive reports labelled `platform-feedback` from Merjax or sibling platforms (zero-noise inbox; exits `3` `not_checked` if no forge token is set)
-5. Claim your files (Execution Architecture rule 5); if unclear, ask Craig
+5. Claim your files (Usage Doctrine 6a); if unclear, ask Craig
 
 ### At the END of every session
 1. Run ALL tests (the sweep above), build the website, verify all modules load
