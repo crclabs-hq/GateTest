@@ -18,7 +18,8 @@ const LOOP_TYPES = new Set([
 ]);
 const FN_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
 const GUARD_HELPER_RE = /(?:proto|constructor|safekey|validkey|allowedkey|forbidden|disallow|unsafe|blockkey|denykey|sanitizekey|cleanprop|isbadkey)/i;
-const SAFE_PATH_PREFIX_RE = /^(?:https?:\/\/|\/[^/\\])/;
+// A value that opens with `#` is a same-page fragment: whatever follows cannot name a scheme or a host.
+const SAFE_PATH_PREFIX_RE = /^(?:https?:\/\/|\/[^/\\]|#)/;
 
 function walkAst(node, visitor, skipNestedFns = false, isRoot = true) {
   if (!node || typeof node !== 'object') return;

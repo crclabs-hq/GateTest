@@ -59,6 +59,17 @@ function sample_vuln_handler() {
 add_action( 'wp_ajax_nopriv_sample_vuln_handler', 'sample_vuln_handler' );
 `;
 
+// A roll-up has no file and no line, is advisory, never blocks, and never mentions SOC 2 (no SOC 2 mapping in any tier).
+function assertRollupsHonest(result) {
+  for (const r of result.rollups || []) {
+    assert.equal('file' in r, false, 'roll-up must not carry a file');
+    assert.equal('line' in r, false, 'roll-up must not carry a line');
+    assert.equal(r.decision.effect, 'warn');
+    assert.ok(r.derivedFrom && r.derivedFrom.total >= 1, 'a roll-up of nothing is not a finding');
+    assert.doesNotMatch(JSON.stringify(r), /SOC ?2/i);
+  }
+}
+
 describe('packs/wordpress-plugin-cert — G15 pack contract & manifest validation', () => {
   it('passes validatePackDirectory and validateAllPacks with zero egress and canonical rules', () => {
     const audit = validatePackDirectory(PACK_DIR);
@@ -89,8 +100,10 @@ describe('packs/wordpress-plugin-cert — control pairs & four-state honesty', (
       assert.ok(res.findings.some((f) => f.ruleId === 'wp-cert-php-security' && f.originalRuleId === 'wp-php:unauth-ajax-mutation'));
       assert.ok(res.findings.some((f) => f.ruleId === 'wp-cert-license-gpl'));
       assert.ok(res.findings.some((f) => f.ruleId === 'wp-cert-release-readiness' && f.file === 'readme.txt'));
-      assert.ok(res.findings.some((f) => f.ruleId === 'wp-cert-compliance-gap'));
-      assert.equal(res.compliance.frameworks.length, 6);
+      assert.ok(((res.rollups) || []).some((r) => r.ruleId === 'wp-cert-compliance-gap'), 'expected a run-level roll-up');
+      assert.deepEqual(res.findings.filter((f) => f.ruleId === 'wp-cert-compliance-gap'), [], 'a roll-up is never a located finding');
+      assertRollupsHonest(res);
+      assert.equal(res.compliance.frameworks.length, 5);
       assert.match(res.compliance.findingsDigest, /^[a-f0-9]{64}$/);
       assert.ok(res.artifacts.reports.md && res.artifacts.reports.html && res.artifacts.reports.json);
       assert.equal(validateSarifReport(res.artifacts.reports.sarif).valid, true);
@@ -107,7 +120,7 @@ describe('packs/wordpress-plugin-cert — control pairs & four-state honesty', (
       assert.equal(res.summary.advisoryCount, 0);
       assert.equal(res.notChecked.length, 0);
       assert.equal(res.certification.licenseCheck.compatible, true);
-      assert.equal(res.compliance.frameworks.length, 6);
+      assert.equal(res.compliance.frameworks.length, 5);
       assert.match(res.artifacts.inventoryDigest, /^[a-f0-9]{64}$/);
       assert.equal(validateSarifReport(res.artifacts.reports.sarif).valid, true);
     });
