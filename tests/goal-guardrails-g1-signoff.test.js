@@ -74,7 +74,8 @@ function writeProof(dir, commitSha) {
 
 const runEnforcer = (dir) => spawnSync(process.execPath, [ENFORCER, '--mode=local', '--base=main', `--cwd=${dir}`], { encoding: 'utf8' });
 
-const TRAILER = (files, quote = 'yes, billing PRs may pass') => `Zero-Touch-Authorized: Craig 2026-11-29 "${quote}" files=${files}`;
+const TODAY = new Date().toISOString().slice(0, 10);
+const TRAILER = (files, quote = 'yes, billing PRs may pass', date = TODAY) => `Zero-Touch-Authorized: Craig ${date} "${quote}" files=${files}`;
 
 function scenario(files, message, check) {
   withRepo((d) => {
@@ -103,7 +104,7 @@ describe('G1:ZERO-TOUCH owner sign-off trailer and rename dodge', () => {
     scenario({ [BILLING]: 'x\n' }, `edit billing\n\n${TRAILER(BILLING)}`, (res, out) => {
       assert.equal(res.status, 0, out);
       assert.match(out, /PASSED \(owner-authorized\)\] G1:ZERO-TOUCH/);
-      assert.match(out, /Craig 2026-11-29\) website\/app\/lib\/billing-helper\.js: "yes, billing PRs may pass"/);
+      assert.match(out, /Craig \d{4}-\d{2}-\d{2}\) website\/app\/lib\/billing-helper\.js: "yes, billing PRs may pass"/);
     });
   });
 
@@ -135,7 +136,7 @@ describe('G1:ZERO-TOUCH owner sign-off trailer and rename dodge', () => {
   it('blocks a renamed Stripe-calling file, and passes it only when a trailer lists it', () => {
     const f = 'website/app/lib/webhook-subscription-events.js';
     for (const code of ['await stripe.subscriptions.retrieve(id);\n', "fetch('https://api.stripe.com/v1/x');\n", "post('/v1/checkout/sessions');\n", 'const k = process.env.STRIPE_SECRET_KEY;\n']) {
-      scenario({ 'src/core/pay-sync.js': code }, 'add', (res, out) => { blocked(res, out); assert.match(out, /calls the Stripe API/); });
+      scenario({ 'src/core/pay-sync.js': code }, 'add', (res, out) => { blocked(res, out); assert.match(out, /call the Stripe API/); });
     }
     scenario({ [f]: 'await stripe.subscriptions.retrieve(id);\n' }, 'add', blocked);
     scenario({ [f]: 'await stripe.subscriptions.retrieve(id);\n' }, `add\n\n${TRAILER(f)}`, (res, out) => {
@@ -146,6 +147,56 @@ describe('G1:ZERO-TOUCH owner sign-off trailer and rename dodge', () => {
 
   it('does not block a comment-only mention of stripe', () => {
     scenario({ 'src/core/notes-helper.js': "'use strict';\n// stripe.subscriptions.retrieve is handled by the billing team; see api.stripe.com docs\n/* checkout/sessions */\nmodule.exports = 1;\n" }, 'add', (res, out) => {
+      assert.equal(res.status, 0, out);
+      assert.doesNotMatch(out, /BLOCKED\] G1/);
+    });
+  });
+
+  it('ignores a trailer line in mid-prose: it does not grant', () => {
+    scenario({ [BILLING]: 'x\n' }, `edit billing\n\n${TRAILER(BILLING)}\n\nMore prose after the trailer line.`, blocked);
+  });
+
+  it('blocks a future date and a one-word quote', () => {
+    const future = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10);
+    scenario({ [BILLING]: 'x\n' }, `edit billing\n\n${TRAILER(BILLING, 'yes, billing PRs may pass', future)}`, (res, out) => { blocked(res, out); assert.match(out, /after the commit date/); });
+    scenario({ [BILLING]: 'x\n' }, `edit billing\n\n${TRAILER(BILLING, 'yes')}`, (res, out) => { blocked(res, out); assert.match(out, /at least 3 words/); });
+  });
+
+  it('blocks new Stripe-calling files under lib/, scripts/, bin/ and packages/', () => {
+    for (const rel of ['lib/pay-sync.js', 'scripts/pay-sync.js', 'bin/pay-sync.js', 'packages/x/pay-sync.js']) {
+      scenario({ [rel]: 'await stripe.subscriptions.retrieve(id);\n' }, 'add', blocked);
+    }
+  });
+
+  it('blocks Stripe lines added to an existing modified file, and stays quiet when the edit adds none', () => {
+    const rel = 'src/core/existing-helper.js';
+    const run = (added, check) => withRepo((d) => {
+      fs.mkdirSync(path.join(d, 'src/core'), { recursive: true });
+      fs.writeFileSync(path.join(d, rel), "'use strict';\nmodule.exports = 1;\n");
+      git(d, ['add', '.']);
+      git(d, ['commit', '-q', '-m', 'base file']);
+      git(d, ['branch', '-f', 'main', 'HEAD']);
+      fs.appendFileSync(path.join(d, rel), added);
+      git(d, ['add', '.']);
+      git(d, ['commit', '-q', '-m', 'edit']);
+    }, (d) => {
+      writeProof(d, git(d, ['rev-parse', 'HEAD']));
+      const res = runEnforcer(d);
+      check(res, res.stdout + res.stderr);
+    });
+    run('const s = await stripe.charges.create({});\n', blocked);
+    run('const n = 2;\n', (res, out) => { assert.equal(res.status, 0, out); });
+  });
+
+  it('blocks require and import forms of the stripe package', () => {
+    scenario({ 'src/core/a.js': "const s = require('stripe')(k);\n" }, 'add', blocked);
+    scenario({ 'src/core/b.js': "import Stripe from 'stripe';\n" }, 'add', blocked);
+    scenario({ 'src/core/c.js': 'const m = await import("stripe");\n' }, 'add', blocked);
+    scenario({ 'src/core/d.js': 'const k = Stripe.webhooks.constructEvent(b, h, s);\n' }, 'add', blocked);
+  });
+
+  it('stays quiet for a property access on another object', () => {
+    scenario({ 'src/core/e.js': "'use strict';\nmodule.exports = (o) => o.stripe.foo.bar(1);\n" }, 'add', (res, out) => {
       assert.equal(res.status, 0, out);
       assert.doesNotMatch(out, /BLOCKED\] G1/);
     });
