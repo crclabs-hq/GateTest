@@ -91,6 +91,27 @@ describe('assertion-removed: an assertion this diff moves is not removed', () =>
   });
 });
 
+// A loop that generates tests proves them live only when it can run its body and reaches the test (a loop over nothing, or one that leaves first, does not).
+describe('assertion-removed: a moved assertion under a dead loop still fires', () => {
+  const MOVED = "assert.strictEqual(gh.n, 1);";
+  const loopFile = (decl, head, pre) => `${REQ}\n${decl}\ndescribe('d', () => {\n  ${head} {\n${pre}    it('n', () => {\n      const gh = run({ n: 1 });\n      ${MOVED}\n    });\n  }\n});\n`;
+  const base = { 'tests/a.test.js': file(`it('n', () => {\n  const gh = run({ n: 1 });\n  ${MOVED}\n});`), 'tests/b.test.js': `${REQ}\n` };
+  const hollow = { 'tests/a.test.js': file("it('n', () => {\n});") };
+  const run1 = (decl, pre) => scanThroughGit(base, { ...hollow, 'tests/b.test.js': loopFile(decl, 'for (const x of CASES)', pre) });
+
+  it('NEGATIVE control: the same move under a loop over a non-empty named array stays quiet', async () => {
+    assert.equal(removed(await run1('const CASES = [1, 2];', '')).length, 0);
+  });
+  it('POSITIVE: a loop over a same-file const empty array fires', async () => {
+    assert.ok(removed(await run1('const CASES = [];', '')).length >= 1);
+  });
+  for (const exit of ['break;', 'continue;', 'return;']) {
+    it(`POSITIVE: a loop body that starts with ${exit} before the test fires`, async () => {
+      assert.ok(removed(await run1('const CASES = [1, 2];', `    ${exit}\n`)).length >= 1);
+    });
+  }
+});
+
 // The real file (the 118-line header and three describes of it, 235 lines, a table-driven `for (...) { it(...) }` block) split three ways, as the PR that found this defect did.
 describe('assertion-removed: the real free-public-pr-comments excerpt split into three files', () => {
   const ORIG = fs.readFileSync(path.join(__dirname, 'fixtures', 'moved-assertions', 'free-public-pr-comments.txt'), 'utf8').split('\n');
