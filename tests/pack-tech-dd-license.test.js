@@ -238,9 +238,11 @@ describe('packs/tech-dd-license — M4.3 Exit Gate (positive & negative controls
         `--packs-dir=${path.join(REPO_ROOT, 'packs')}`,
         '--format=md,html,json,sarif',
       ]);
-      assert.equal(cliRes.verdict, 'BLOCKED');
-      assert.equal(cliRes.exitCode, 1);
-      assert.ok(cliRes.report.summary.blockingCount >= 2);
+      // Phase 1: the audit gate blocks only on ledger standing; the pack's own "block" is advisory here.
+      assert.equal(cliRes.verdict, 'ADVISORY');
+      assert.equal(cliRes.exitCode, 0);
+      assert.equal(cliRes.report.summary.blockingCount, 0);
+      assert.ok(cliRes.report.summary.advisoryCount >= 2);
     });
   });
 

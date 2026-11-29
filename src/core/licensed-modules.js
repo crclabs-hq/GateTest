@@ -12,7 +12,6 @@
  * environment key and never the owner key of a customer's own config.
  */
 
-const { FIRST_PARTY_OWNER } = require('./admin-override');
 const licenseClient = require('./license-client');
 const { siteUrl } = require('./site-url');
 const { allPackEntitlements } = require('./paid-packs');
@@ -76,23 +75,28 @@ function isFirstPartyGranted() {
   return firstPartyGranted;
 }
 
+/** Test-only: drop the in-process first-party grant. */
+function _revokeFirstParty() {
+  firstPartyGranted = false;
+}
+
 function none(notChecked, keyReason = null) {
   return { entitlements: new Set(), source: 'none', notChecked, keyReason };
 }
 
 /**
  * Resolve this run's entitlements once.
- * Precedence: hosted dispatcher, first-party script grant, first-party owner, GATETEST_API_KEY, none.
+ * Precedence: hosted dispatcher, first-party script grant, GATETEST_API_KEY, none.
  *
  * @param {object} args
  * @param {Record<string,string|undefined>} [args.env]
- * @param {{ get?: Function }} [args.config] the run's config (owner is read, never a key)
+ * (a `config` argument is accepted and ignored: a config owner marker grants nothing)
  * @param {{ hosted?: boolean, licensedModules?: string[] }} [args.hosted] the runner options
  * @param {Function} [args.fetch] test seam for the verifier call
  * @param {string} [args.baseUrl]
- * @returns {Promise<{ entitlements: Set<string>, source: 'hosted'|'key'|'owner'|'first-party'|'none', notChecked: string|null }>}
+ * @returns {Promise<{ entitlements: Set<string>, source: 'hosted'|'key'|'first-party'|'none', notChecked: string|null }>}
  */
-async function resolveEntitlements({ env = process.env, config, hosted, fetch, baseUrl } = {}) {
+async function resolveEntitlements({ env = process.env, hosted, fetch, baseUrl } = {}) {
   const opts = hosted || {};
   if (Array.isArray(opts.licensedModules)) {
     const entitlements = new Set(opts.licensedModules.filter(isLicensed).map(entitlementFor));
@@ -104,10 +108,8 @@ async function resolveEntitlements({ env = process.env, config, hosted, fetch, b
 
   if (firstPartyGranted) return { entitlements: allEntitlements(), source: 'first-party', notChecked: null };
 
-  const owner = config && typeof config.get === 'function' ? config.get('owner') : null;
-  if (typeof owner === 'string' && owner === FIRST_PARTY_OWNER) {
-    return { entitlements: allEntitlements(), source: 'owner', notChecked: null };
-  }
+  // A `.gatetest.json` owner marker is customer-writable text and grants nothing.
+  // Our own CI and scripts take the first-party grant in-process (scripts/lib/first-party-cli.js).
   const key = env && typeof env[KEY_ENV_VAR] === 'string' ? env[KEY_ENV_VAR].trim() : '';
   if (key) {
     const verdict = await licenseClient.verify(key, { fetch, baseUrl });
@@ -117,4 +119,4 @@ async function resolveEntitlements({ env = process.env, config, hosted, fetch, b
   return none(NOT_CHECKED_NO_KEY);
 }
 
-module.exports = { grantFirstParty, isFirstPartyGranted, allEntitlements, LICENSED_MODULES, KEY_ENV_VAR, NOT_CHECKED_NO_KEY, isLicensed, entitlementFor, requiredLicensedModules, resolveEntitlements };
+module.exports = { grantFirstParty, isFirstPartyGranted, _revokeFirstParty, allEntitlements, LICENSED_MODULES, KEY_ENV_VAR, NOT_CHECKED_NO_KEY, isLicensed, entitlementFor, requiredLicensedModules, resolveEntitlements };

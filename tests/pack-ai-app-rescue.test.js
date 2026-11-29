@@ -187,19 +187,22 @@ describe('packs/ai-app-rescue — Pack Contract & M4.1 Exit Gate', () => {
         `--out-dir=${outDir}`, '--attest', `--key=${keyPath}`, '--repo=client/vibe-app', '--commit=abcdef1234567890',
       ], { encoding: 'utf8' });
 
-      assert.equal(cli.status, 1, `Expected exit 1 (BLOCKED), got ${cli.status}\nstdout: ${cli.stdout}\nstderr: ${cli.stderr}`);
+      // Phase 1: the pack's own "proven" declaration grants nothing; with no ledger standing
+      // every one of the 10 catches is reported as advisory (exit 0), never BLOCKED.
+      assert.equal(cli.status, 0, `Expected exit 0 (ADVISORY), got ${cli.status}\nstdout: ${cli.stdout}\nstderr: ${cli.stderr}`);
       const cliJson = JSON.parse(cli.stdout);
-      assert.equal(cliJson.verdict, 'BLOCKED');
+      assert.equal(cliJson.verdict, 'ADVISORY');
+      assert.equal(cliJson.summary.blockingCount, 0);
       assert.equal(cliJson.packId, 'ai-app-rescue');
       assert.equal(cliJson.summary.filesScanned, 10);
-      assert.equal(cliJson.scorecard.grade, 'F');
-      assert.equal(cliJson.scorecard.readyToLaunch, false);
-      assert.ok(cliJson.scorecard.dealBlockersCount >= 10);
+      assert.notEqual(cliJson.scorecard.grade, 'A', 'ten advisory catches are not an A');
+      assert.equal(cliJson.scorecard.dealBlockersCount, 0, 'nothing is a deal blocker without ledger standing');
+      assert.ok(cliJson.scorecard.rankedFindings.length >= 10);
       assert.ok(cliJson.scorecard.remediationHours.min > 0);
       assert.ok(cliJson.scorecard.rankedFindings.every((rf) => typeof rf.patchDiff === 'string' && rf.patchDiff.includes('@@')));
 
       const reportJson = JSON.parse(fs.readFileSync(path.join(outDir, 'report.json'), 'utf8'));
-      assert.equal(reportJson.verdict, 'BLOCKED');
+      assert.equal(reportJson.verdict, 'ADVISORY');
       let caught = 0;
       for (const tc of VULNERABLE_FIXTURES) {
         const hit = reportJson.findings.find((f) => f.file === tc.relPath && f.ruleId === tc.expectedRule);
@@ -208,7 +211,7 @@ describe('packs/ai-app-rescue — Pack Contract & M4.1 Exit Gate', () => {
       }
       assert.equal(caught, 10);
 
-      assert.match(fs.readFileSync(path.join(outDir, 'report.md'), 'utf8'), /BLOCKED/);
+      assert.doesNotMatch(fs.readFileSync(path.join(outDir, 'report.md'), 'utf8'), /BLOCKED/);
       const html = fs.readFileSync(path.join(outDir, 'report.html'), 'utf8');
       assert.match(html, /<!DOCTYPE html>/i);
       assert.match(html, /Content-Security-Policy/);
@@ -220,7 +223,7 @@ describe('packs/ai-app-rescue — Pack Contract & M4.1 Exit Gate', () => {
 
       const att = JSON.parse(fs.readFileSync(path.join(outDir, 'attestation.dsse.json'), 'utf8'));
       const verified = verifyMergeAttestation(att, kp.publicKeyPem, {
-        repo: 'client/vibe-app', commitSha: 'abcdef1234567890', requireVerdict: 'BLOCKED',
+        repo: 'client/vibe-app', commitSha: 'abcdef1234567890', requireVerdict: 'PASSED',
       });
       assert.equal(verified.ok, true, verified.reason);
       assert.equal(verified.keyId, kp.keyId);
@@ -261,9 +264,9 @@ describe('packs/ai-app-rescue — Pack Contract & M4.1 Exit Gate', () => {
         content: "const { exec } = require('child_process');\nfunction runDiag(req, res) { exec('ping -c 1 ' + req.query.host); res.end('ok'); }\nmodule.exports = { runDiag };",
       }]);
       const taintCli = spawnSync(process.execPath, [AUDIT_BIN, taintDir, '--profile=ai-app-rescue'], { encoding: 'utf8' });
-      assert.equal(taintCli.status, 1);
+      assert.equal(taintCli.status, 0);
       const taintOut = JSON.parse(taintCli.stdout);
-      assert.equal(taintOut.verdict, 'BLOCKED');
+      assert.equal(taintOut.verdict, 'ADVISORY');
       assert.ok(taintOut.scorecard.byRule['cfg-taint-injection'] >= 1);
 
       const brokenDir = path.join(tmp, 'broken-app');

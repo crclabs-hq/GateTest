@@ -33,6 +33,8 @@
  * a fake-Claude.
  */
 
+const { callModelForArtifact } = require('./property-test-generator');
+
 const DEFAULT_MAX_MUTATIONS_PER_FILE = 8;
 const DEFAULT_MAX_FIXES = 5;
 const TESTABLE_EXTS = new Set(['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'mts', 'cts']);
@@ -181,49 +183,15 @@ async function strengthenRegressionTest(opts) {
     mutations,
   });
 
-  let raw;
-  try {
-    raw = await askClaudeForStrengthen(prompt);
-  } catch (err) {
-    return {
-      ok: false,
-      skipped: true,
-      reason: `Claude error: ${err && err.message ? err.message : String(err)}`,
-      sourceFile: fix.file,
-      testPath: regressionTest.path,
-      mutationsChecked: mutations.length,
-    };
-  }
-
-  if (typeof raw !== 'string' || raw.trim().length === 0) {
-    return {
-      ok: false,
-      skipped: true,
-      reason: 'empty Claude output',
-      sourceFile: fix.file,
-      testPath: regressionTest.path,
-      mutationsChecked: mutations.length,
-    };
-  }
-
-  const trimmed = raw.trim();
-  if (/^SKIP\b/i.test(trimmed)) {
-    const reason = trimmed.replace(/^SKIP:?\s*/i, '').split('\n', 1)[0].trim();
-    return {
-      ok: false,
-      skipped: true,
-      reason: `model declined: ${reason || 'no reason given'}`,
-      sourceFile: fix.file,
-      testPath: regressionTest.path,
-      mutationsChecked: mutations.length,
-    };
-  }
-
-  // Strip Claude-added markdown fences.
-  const content = trimmed
-    .replace(/^```[\w]*\n?/, '')
-    .replace(/\n?```$/, '')
-    .trim();
+  const called = await callModelForArtifact({
+    askModel: askClaudeForStrengthen,
+    prompt,
+    sourceFile: fix.file,
+    includeOk: true,
+    extra: { testPath: regressionTest.path, mutationsChecked: mutations.length },
+  });
+  if (!called.ok) return called;
+  const { content } = called;
 
   // Sanity: strengthened content must NOT be byte-identical to input
   // (otherwise no strengthening happened) AND must include at least

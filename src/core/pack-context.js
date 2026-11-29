@@ -238,7 +238,9 @@ function toAttestationSummary(payload) {
 
   const rawVerdict = String(payload.verdict || 'NOT CHECKED').toUpperCase().trim();
   const findings = Array.isArray(payload.findings) ? payload.findings : [];
-  const isBlock = (f) => Boolean(f && ((f.decision && f.decision.effect === 'block') || f.standing === 'blocking' || f.severity === 'error'));
+  // Canonical reports carry the ledger-decided effect (bin/gatetest-audit.js, sovereign gate); a bare
+  // severity or standing label on a raw payload is not a blocking decision.
+  const isBlock = (f) => Boolean(f && f.decision && f.decision.effect === 'block');
   const blockingCount = findings.filter(isBlock).length;
   const normalizedVerdict = rawVerdict === 'BLOCKED' || blockingCount > 0
     ? 'BLOCKED'

@@ -353,11 +353,14 @@ describe('packs/polyglot-appsec — CLI end-to-end with SARIF 2.1.0 + Ed25519 DS
       );
 
       assert.equal(blockProc.error, undefined, blockProc.error && blockProc.error.message);
-      assert.equal(blockProc.status, 1, `expected exit 1, got ${blockProc.status}\nSTDOUT:\n${blockProc.stdout}\nSTDERR:\n${blockProc.stderr}`);
+      // Phase 1: the pack's own findings carry no ledger standing, so the audit reports them
+      // as advisory (exit 0) instead of BLOCKED.
+      assert.equal(blockProc.status, 0, `expected exit 0, got ${blockProc.status}\nSTDOUT:\n${blockProc.stdout}\nSTDERR:\n${blockProc.stderr}`);
 
       const blockOut = JSON.parse(blockProc.stdout);
-      assert.equal(blockOut.ok, false);
-      assert.equal(blockOut.verdict, 'BLOCKED');
+      assert.equal(blockOut.ok, true);
+      assert.equal(blockOut.verdict, 'ADVISORY');
+      assert.equal(blockOut.summary.blockingCount, 0);
       assert.equal(blockOut.packId, 'polyglot-appsec');
       assert.equal(blockOut.attestation.signed, true);
 
@@ -367,7 +370,7 @@ describe('packs/polyglot-appsec — CLI end-to-end with SARIF 2.1.0 + Ed25519 DS
       assert.ok(blockSarif.runs[0].results.length >= 6);
 
       const blockDsse = JSON.parse(fs.readFileSync(path.join(vulnOut, 'attestation.dsse.json'), 'utf8'));
-      const blockVerify = verifyMergeAttestation(blockDsse, attestKeys.publicKeyPem, { requireVerdict: 'BLOCKED' });
+      const blockVerify = verifyMergeAttestation(blockDsse, attestKeys.publicKeyPem, { requireVerdict: 'PASSED' });
       assert.equal(blockVerify.ok, true, blockVerify.reason);
       assert.equal(blockVerify.status, 'verified');
     });

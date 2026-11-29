@@ -59,7 +59,9 @@ describe('report-renderer — real BLOCKED multi-language report on demos/sovere
       repo: 'acme/sovereign-100k', commitSha: sha, branch: 'main',
     });
     assert.equal(report.verdict, 'BLOCKED');
-    assert.ok(report.blockingFindings.length >= 3);
+    // Only the customer's own invariants block; built-in provers are advisory without ledger standing.
+    assert.ok(report.blockingFindings.length >= 1);
+    assert.ok(report.blockingFindings.every((f) => f.decision.basis === 'custom-invariant-verified'));
 
     const plainMd = renderReport(report, { format: 'md', audience: 'plain-english' });
     assert.match(plainMd, /# Verification Summary — BLOCKED/);
@@ -73,7 +75,7 @@ describe('report-renderer — real BLOCKED multi-language report on demos/sovere
     assert.match(auditorMd, /taint:sql-query/);
     assert.match(auditorMd, /wp-php:wpdb-sqli/);
     assert.match(auditorMd, /tenant:require-tenant-id-filter/);
-    assert.match(auditorMd, /calibration-verified-prover/);
+    assert.match(auditorMd, /unproven-downgraded/);
     assert.match(auditorMd, /custom-invariant-verified/);
     assert.match(auditorMd, /CycloneDX 1\.6 BOM Components:/);
     assert.match(auditorMd, /CycloneDX 1\.6 BOM SHA-256:\*\* `[a-f0-9]{64}`/);
