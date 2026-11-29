@@ -79,7 +79,7 @@ function evaluateLicenseAndNotices(ctx, targetDir, repoName, buckets, opts, notC
     notChecked.push({ path: 'lockfiles', domain: 'licenseCompliance', reason: 'license-graph core module unavailable' });
     return { findings: [], graph: null, sbom: null, sbomJson: null, notices: null };
   }
-  const graph = licenseMod.analyzeLicenseGraph(targetDir, { appName: repoName, includeDev: opts.includeDev !== false });
+  const graph = licenseMod.analyzeLicenseGraph(targetDir, { appName: repoName, includeDev: opts.includeDev !== false, includeDevLicenses: opts.includeDevLicenses === true });
   for (const nc of graph.notChecked || []) notChecked.push({ path: nc.file || 'lockfiles', domain: 'licenseCompliance', reason: nc.reason || 'not checked' });
 
   const findings = [];
@@ -98,18 +98,19 @@ function evaluateLicenseAndNotices(ctx, targetDir, repoName, buckets, opts, notC
     }
   }
 
-  for (const pkg of graph.packages || []) {
-    const lic = pkg.license || { category: 'missing-or-unknown', normalized: 'UNKNOWN' };
-    if (lic.category === 'permissive') continue;
+  // Shipped, resolved, not root-compatible packages only (see graph.reportable in license-graph).
+  for (const pkg of graph.reportable || []) {
+    const lic = pkg.license;
     const hopPath = Array.isArray(pkg.hopPath) && pkg.hopPath.length > 0 ? pkg.hopPath : ['root', pkg.name];
     const hops = typeof pkg.hops === 'number' ? pkg.hops : Math.max(1, hopPath.length - 1);
     const trail = hopPath.join(' -> ');
     const strong = lic.category === 'strong-copyleft';
+    const kindLabel = lic.isSpdxId && lic.category === 'missing-or-unknown' ? 'Source-available (non-open-source) SPDX license' : 'Non-permissive/unverified';
     findings.push(makeFinding({
       ruleId: strong ? 'dd-license-copyleft-blocker' : 'dd-attribution-notices-gap',
       prover: 'license-graph', file: pkg.lockfile || 'package-lock.json', blocking: strong,
       basis: strong ? 'lockfile-graph-proven' : 'lockfile-graph-advisory',
-      message: strong ? `Strong copyleft ${lic.normalized} on ${pkg.name}@${pkg.version} (${hops}-hop path: ${trail})` : `Non-permissive/unverified ${lic.normalized} on ${pkg.name}@${pkg.version} (${trail})`,
+      message: strong ? `Strong copyleft ${lic.normalized} on ${pkg.name}@${pkg.version} (${hops}-hop path: ${trail})` : `${kindLabel} ${lic.normalized} on ${pkg.name}@${pkg.version} (${trail})`,
       suggestion: strong ? `Replace or isolate ${pkg.name}@${pkg.version} along ${trail}.` : `Verify SPDX terms and document ${pkg.name}@${pkg.version} in THIRD-PARTY-NOTICES.md.`,
       extra: { package: pkg.name, version: pkg.version, license: lic.normalized, hops, hopPath, ecosystem: pkg.ecosystem },
     }));

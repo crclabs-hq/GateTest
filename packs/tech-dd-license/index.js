@@ -47,7 +47,7 @@ function evaluateLicenseDomain(ctx, targetDir, repoName, opts, notChecked) {
     return { status: 'NOT CHECKED', findings: [], licenseRisks: { status: 'NOT CHECKED', reason }, sbom: null, sbomJson: null, sbomSha256: null, graph: null };
   }
 
-  const graph = licenseMod.analyzeLicenseGraph(targetDir, { appName: repoName, includeDev: opts.includeDev !== false });
+  const graph = licenseMod.analyzeLicenseGraph(targetDir, { appName: repoName, includeDev: opts.includeDev !== false, includeDevLicenses: opts.includeDevLicenses === true });
   for (const nc of graph.notChecked || []) {
     notChecked.push({ path: nc.file || 'lockfiles', domain: 'licenseCompliance', reason: nc.reason || 'not checked' });
   }
@@ -65,9 +65,10 @@ function evaluateLicenseDomain(ctx, targetDir, repoName, opts, notChecked) {
 
   const findings = [];
   const licenseRisks = [];
-  for (const pkg of graph.packages || []) {
-    const lic = pkg.license || { category: 'missing-or-unknown', normalized: 'UNKNOWN' };
-    if (lic.category === 'permissive') continue;
+  // Shipped, resolved, not root-compatible packages only: dev-only, unresolved (NOT CHECKED) and
+  // root-compatible ones are accounted for in graph.notChecked / graph.summary, never as findings.
+  for (const pkg of graph.reportable || []) {
+    const lic = pkg.license;
     const hopPath = Array.isArray(pkg.hopPath) && pkg.hopPath.length > 0 ? pkg.hopPath : ['root', pkg.name];
     const hops = typeof pkg.hops === 'number' ? pkg.hops : Math.max(1, hopPath.length - 1);
     const trail = hopPath.join(' -> ');
@@ -75,7 +76,7 @@ function evaluateLicenseDomain(ctx, targetDir, repoName, opts, notChecked) {
     const isWeak = lic.category === 'weak-copyleft';
 
     findings.push(makeFinding({
-      ruleId: isStrong ? 'transitive-strong-copyleft' : (isWeak ? 'incompatible-spdx-license' : 'missing-package-license'),
+      ruleId: isStrong ? 'transitive-strong-copyleft' : (isWeak ? 'incompatible-spdx-license' : (lic.isSpdxId ? 'source-available-license' : 'missing-package-license')),
       prover: 'license-graph',
       file: pkg.lockfile || 'package-lock.json',
       line: 1,
@@ -85,7 +86,9 @@ function evaluateLicenseDomain(ctx, targetDir, repoName, opts, notChecked) {
         ? `Strong copyleft license ${lic.normalized} on ${pkg.name}@${pkg.version} (${hops}-hop path: ${trail})`
         : (isWeak
           ? `Weak copyleft license ${lic.normalized} on ${pkg.name}@${pkg.version} (${hops}-hop path: ${trail})`
-          : `Missing or unverified SPDX license (${lic.normalized}) on ${pkg.name}@${pkg.version} (${trail})`),
+          : (lic.isSpdxId
+            ? `Source-available SPDX license ${lic.normalized} (not an open-source grant) on ${pkg.name}@${pkg.version} (${trail})`
+            : `Missing or unverified SPDX license (${lic.normalized}) on ${pkg.name}@${pkg.version} (${trail})`)),
       suggestion: isStrong
         ? `Replace or isolate ${pkg.name}@${pkg.version} along dependency path ${trail} with a permissive alternative.`
         : (isWeak
