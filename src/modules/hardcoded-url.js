@@ -149,6 +149,62 @@ function isNonProdTernaryArm(rawWindow) {
   if (DEV_VALUES.has(value)) return holds;
   return false;
 }
+// A CHAIN of ternaries ending in the loopback: `env.VERCEL_ENV === "production" ? A : env.VERCEL_ENV === "preview" ? B : "http://localhost:3000"`.
+// The last arm runs only when EVERY compare failed, so one `=== 'production'` compare in the chain
+// makes it the non-production arm (t3-oss/create-t3-turbo apps/nextjs/src/auth/server.ts). The chain must
+// be unbroken (`?`/`:` alternating, no `;`); a `!==` compare or any other value does not qualify.
+const CHAIN_PROD_COMPARE_RE = /\b(?:process\.)?env\.[A-Z_][A-Z0-9_]*\s*(?:===|==)\s*['"`](?:production|prod)['"`]\s*\?/;
+const CHAIN_FIRST_ARM_RE = /^[^;?]*?:\s*/;
+const CHAIN_NEXT_ARM_RE = /^[^;?]*?\?[^;?]*?:\s*/;
+/** Does `window` end in the loopback arm of a ternary chain that opened on `env.X === 'production' ?` (one compare per arm, no `;`)? */
+function isNonProdChainElse(window) {
+  const hit = CHAIN_PROD_COMPARE_RE.exec(window);
+  if (!hit) return false;
+  let rest = window.slice(hit.index + hit[0].length);
+  const first = CHAIN_FIRST_ARM_RE.exec(rest);
+  if (!first) return false;
+  rest = rest.slice(first[0].length);
+  for (let m = CHAIN_NEXT_ARM_RE.exec(rest); m; m = CHAIN_NEXT_ARM_RE.exec(rest)) rest = rest.slice(m[0].length);
+  return !/[;?]/.test(rest) && /['"`]$/.test(rest);
+}
+// The comment block directly above the top-level declaration that holds the loopback says it is not for
+// runtime ("This configuration is NOT intended for runtime use": a CLI-only schema-generation config).
+const NOT_FOR_RUNTIME_RE = /\b(?:not|never)\s+(?:be\s+)?(?:intended\s+)?(?:for|at)\s+(?:runtime|production)\b|\bnot\s+(?:to\s+be\s+)?used\s+(?:at|in)\s+(?:runtime|production)\b/i;
+function isInNotForRuntimeDecl(lines, i) {
+  let k = i;
+  while (k > 0 && (lines[k].trim() === '' || /^[\s)}\]]/.test(lines[k]))) k -= 1; // up to the declaration's first line
+  const isComment = (t) => /^\s*(?:\/\/|\/?\*)/.test(t);
+  for (let c = k - 1; c >= Math.max(0, k - 12) && isComment(lines[c]); c -= 1) {
+    if (NOT_FOR_RUNTIME_RE.test(lines[c])) return true;
+  }
+  return false;
+}
+/** `const BASE_URL = 'http://localhost:3000'` whose every other use is a value in the object passed to a function that writes a `.env` file. */
+function isDeclaredForEnvWriter(before, source) {
+  const d = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*string\s*)?=\s*['"`]$/.exec(before);
+  if (!d) return false;
+  const n = d[1].replace(/\$/g, '\\$');
+  const stripped = stripComments(source);
+  const use = new RegExp(String.raw`(?<![\w$.])${n}(?![\w$])`, 'g');
+  let m;
+  let fed = 0;
+  while ((m = use.exec(stripped)) !== null) {
+    const head = stripped.slice(Math.max(0, m.index - 300), m.index);
+    if (/\b(?:const|let|var)\s+$/.test(head)) continue; // the declaration
+    const call = /([A-Za-z_$][\w$]*)\s*\(\s*\{[^{}()]*$/.exec(head);
+    if (!call || !writesEnvFile(call[1], stripped)) return false;
+    fed += 1;
+  }
+  return fed > 0;
+}
+// A write call whose arguments name a `.env*` file as a string (`fs.writeFile(path.join(cwd, '.env'), …)`):
+// ENV_WRITE_CALL_RE stops at the first `,` or `)`, which a `path.join(…)` first argument contains.
+const ENV_WRITE_BODY_RE = /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|outputFile|outputFileSync)\s*\([^;]*?['"`][^'"`\n]*\.env[\w.]*['"`]/;
+function writesEnvFile(name, source) {
+  const n = name.replace(/\$/g, '\\$');
+  const decl = new RegExp(String.raw`(?:function\s+${n}\b|(?:const|let|var)\s+${n}\s*=)`).exec(source);
+  return !!decl && ENV_WRITE_BODY_RE.test(functionBody(source, decl.index + decl[0].length));
+}
 // `socketPath ? 'http://localhost' : …` — the host is a dummy base for a Unix-socket request (axios lib/adapters/http.js).
 const SOCKET_BASE_RE = /\bsocket(?:Path)?\s*\?\s*['"`]$/;
 // Writing the address into a `.env` file: `fs.writeFileSync('.env', `URL=http://localhost:3000`)` is a setup script producing dev config.
@@ -782,8 +838,11 @@ class HardcodedUrlModule extends BaseModule {
         // `fetch("http://localhost/…", { unix: SOCKET })` never dials that host.
         if (isUnixSocketCall(before, masked, i, m.index)) continue;
         if (ENV_TERNARY_RE.test(windowBefore)) continue;
-        if (loopbackHost && !billingFallback && (isNonProdTernaryArm(rawWindowBefore) || SOCKET_BASE_RE.test(before))) continue;
-        if (loopbackHost && !billingFallback && !offRecord && (isInsideEnvFileWrite(lines, masked, i, m.index) || isLetOverriddenFromEnv(before, maskedAll))) continue;
+        // The ternary condition may sit lines above the arm (`socketPath\n  ? 'http://localhost'`), so the masked window is read too.
+        const chainWindow = `${lines.slice(Math.max(0, i - 6), i).join('\n')}\n${line.slice(0, m.index)}`;
+        if (loopbackHost && !billingFallback && (isNonProdTernaryArm(rawWindowBefore) || SOCKET_BASE_RE.test(windowBefore) || isNonProdChainElse(chainWindow))) continue;
+        if (loopbackHost && !billingFallback && !offRecord && (isInsideEnvFileWrite(lines, masked, i, m.index) || isLetOverriddenFromEnv(before, maskedAll) || isDeclaredForEnvWriter(before, content))) continue;
+        if (loopbackHost && !billingFallback && isInNotForRuntimeDecl(lines, i)) continue;
         if (SCHEMA_DEFAULT_RE.test(before)) continue;
         if (LISTEN_RE.test(windowBefore)) continue;
         if (BARE_LOCALHOST_RE.test(line.slice(m.index)) && isUrlParseBase(line, before, masked.join('\n'))) continue;

@@ -232,6 +232,23 @@ function eslintWaivesNoEmpty(lines) {
 // only where undefined is tolerated (`...x`, `x?.`, `x ??`, `x ||`, `if (x)`).
 const MUTATING_CALL_RE = /\b(?:create|update|upsert|delete|remove|destroy|save|write|post|put|patch|charge|pay\w*|refund|capture|transfer|login|logout|sign\w*|auth\w*|verify\w*|insert|commit|send|publish|grant|revoke|set(?:Password|Token|Session|Cookie)\w*)[A-Z_(\s]/;
 
+// The author says, in a comment ON the call line or in the comment block directly above it,
+// that the call is optional: "best-effort", "optional", "non-fatal", "ignore the failure".
+// A comment is the author's own evidence for THIS statement, never a file-wide signal; a
+// MUTATING call (MUTATING_CALL_RE) keeps blocking whatever the comment says.
+const BEST_EFFORT_NOTE_RE = /\b(?:best[- ]effort|optional(?:ly)?|non-?fatal|not (?:critical|fatal|important)|fire[- ]and[- ]forget|ignore[sd]?\s+(?:the\s+)?(?:failure|errors?|rejection)|(?:failure|errors?)\s+(?:is|are)\s+(?:ok|fine|ignored|harmless|expected|tolerated)|safe to ignore|doesn'?t matter|don'?t care)\b/i;
+/** The best-effort comment attached to line `i` of `rawLines` (same line, or the comment block right above), or null. */
+function bestEffortNote(rawLines, i) {
+  const own = /(?:\/\/|\/\*)(.*)$/.exec(rawLines[i] || '');
+  if (own && BEST_EFFORT_NOTE_RE.test(own[1])) return own[1].trim();
+  for (let k = i - 1; k >= Math.max(0, i - 3); k -= 1) {
+    const t = rawLines[k] || '';
+    if (!/^\s*(?:\/\/|\/?\*)/.test(t)) return null;
+    if (BEST_EFFORT_NOTE_RE.test(t)) return t.replace(/^\s*(?:\/\/|\/?\*+)\s*/, '').trim();
+  }
+  return null;
+}
+
 function noopCatchAt(code, line, re) {
   const m = code.match(re);
   if (!m) return null;
@@ -1298,6 +1315,12 @@ class ErrorSwallowModule extends BaseModule {
         return { guarded: true, shape: 'callee-never-rejects', context: called };
       }
     }
+    // documented best-effort: the author's comment on this very call says it is optional,
+    // and the call mutates nothing (a commit, a charge, a write keeps blocking).
+    if (stmt && !MUTATING_CALL_RE.test(`${stmt.masked} `)) {
+      const note = bestEffortNote(stmt.rawLines, lineIdx);
+      if (note) return { guarded: true, shape: 'documented', context: note.slice(0, 80) };
+    }
     return { guarded: false };
   }
 
@@ -1323,7 +1346,7 @@ class ErrorSwallowModule extends BaseModule {
       start = k;
     }
     const cut = (arr) => [...arr.slice(start, lineIdx), (arr[lineIdx] || '').slice(0, col)].join('\n');
-    return { raw: cut(raw), masked: cut(masked) };
+    return { raw: cut(raw), masked: cut(masked), rawLines: raw };
   }
 
   /** `await mkdir(dir, { recursive: true }).catch(...)` whose next statement writes under the same path. */
@@ -1417,6 +1440,7 @@ class ErrorSwallowModule extends BaseModule {
         'callee-never-rejects': `\`${guard.context}()\` catches its own errors and cannot reject, so this handler never runs — it is redundant, not a swallow`,
         cleanup: `this is teardown (${guard.context}) — the resource is being discarded and a failure to discard it has no consumer`,
         'argv-cleanup': `this is teardown by argv (${guard.context}) - an abort / worktree removal after the outcome is already decided, with no consumer for a failure to clean up`,
+        documented: `the author's own comment on this call says it is optional ("${guard.context}") and the call mutates nothing`,
         'mkdir-before-write': `\`${guard.context}\` is followed by the write into the same path - a real failure to create the directory surfaces there`,
         'consumed-sentinel': guard.consumerLine
           ? `the returned sentinel is read at line ${guard.consumerLine} (\`${guard.context}\`) — the checked-return idiom, not a swallow`
