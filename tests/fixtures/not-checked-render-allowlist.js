@@ -125,7 +125,6 @@ module.exports = [
   { file: 'app/api/scan/fix/route.ts', label: '{local:pairReviewSummary}', why: CAT.SUMMARY },
   { file: 'app/api/scan/fix/route.ts', label: '{local:architectureSummary}', why: CAT.SUMMARY },
   { file: 'app/api/scan/fix/route.ts', label: '{local:forensicSummary}', why: CAT.SUMMARY },
-  { file: 'app/api/scan/fix/route.ts', label: '{consensusSkipReason}', why: CAT.SUMMARY },
   { file: 'app/api/scan/fix/route.ts', label: 'summary402.retry.message', why: CAT.SUMMARY },
   { file: 'app/api/scan/guidance/route.ts', label: 'spendCheck.reason', why: CAT.SPEND },
   { file: 'app/api/scan/nuclear/route.ts', label: 'read.error', why: CAT.AUTH },
