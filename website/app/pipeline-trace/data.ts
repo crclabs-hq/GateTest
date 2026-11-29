@@ -1,8 +1,4 @@
-/**
- * Static content for the page next to it. Moved out of page.tsx unchanged so the
- * page stays under the 500-line file limit.
- */
-
+// Static content for page.tsx, split out for the 500-line file limit.
 export const CASCADE_RULES = [
   {
     n: 1,
