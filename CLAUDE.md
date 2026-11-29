@@ -11,7 +11,7 @@
 - **Claude Code reviews.** Claude reviews every PR, read-only, on its exact head SHA, and says honestly whether it is ready: it runs the change on real third-party code it did not write, checks that nothing unparsed reads as `PASSED`, checks Doctrine 16 standing, and cites `file:line` and raw command output. A review never edits the PR.
 - **A separate builder builds and repairs.** When a PR fails review, or new work is assigned, a separate builder agent does the code (one bounded PR, raw evidence, the exact head SHA handed back for review). The reviewer and the builder of a PR are never the same agent.
 - **Gemini Neon / Antigravity** is bound by `AGENTS.md` (via `GEMINI.md`): builder only, never merges or arms, never edits the governance files.
-- **Nothing merges without a recorded review on the exact head.** The restored Usage Doctrine below applies ("lower usage outranks never idle"); Boss Rule items still go to Craig.
+- **Nothing merges without a recorded review on the exact head.** The Usage Doctrine below applies for efficiency (Craig 2026-11-30: waiting PRs never stop the build); Boss Rule items still go to Craig.
 
 ---
 
@@ -127,7 +127,7 @@ When in doubt, ask Craig: asking costs 30 seconds, acting wrong costs days. **Pr
 
 ## USAGE DOCTRINE — THREE METERS (Craig 2026-09-16; rule 2 replaced 2026-10-27)
 
-Craig hit the plan's usage limit mid-launch on 16 Sep 2026. Three meters spend Claude on this project, each capped by a rule below. **Lower usage outranks "never idle": a green, quiet session is the correct end state.**
+Craig hit the plan's usage limit mid-launch on 16 Sep 2026. Three meters spend Claude on this project, each capped by a rule below. **Efficient usage serves the build and never replaces it (Craig 2026-11-30, "Never stop the build" under ALWAYS-ON supersedes the old "lower usage outranks never idle" ordering): no wasteful reruns, no duplicate agents, one verified push per slice, and a green sweep with no customer-ready work left is the only quiet end state.**
 
 ### Meter 1 — how we build (Claude Code sessions and their agents)
 
