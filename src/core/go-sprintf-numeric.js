@@ -33,7 +33,12 @@ function formatVerbs(format) {
   return verbs;
 }
 
-/** Was `name` declared as an integer in the function around token `at`? */
+/**
+ * Was `name` declared as an integer in the function around token `at`? The
+ * NEAREST declaration decides and the scan never continues past it: an inner
+ * `n := s` shadows an outer `var n int`. Plain assignments keep the declared
+ * type, so they are skipped; a name in a declaration list is not provable.
+ */
 function declaredInt(tokens, at, name) {
   const lo = Math.max(0, at - SCAN_BACK);
   for (let k = at - 1; k >= lo; k -= 1) {
@@ -42,8 +47,9 @@ function declaredInt(tokens, at, name) {
     if (t.type !== 'ident' || t.value !== name) continue;
     const prev = tokens[k - 1];
     const next = tokens[k + 1];
-    if (prev && prev.type === 'ident' && prev.value === 'var' && next && next.type === 'ident' && INT_TYPES.has(next.value)) return true;
-    if (next && next.value === ':=' && tokens[k + 2] && tokens[k + 2].type === 'number' && !/[.eEpP]/.test(tokens[k + 2].value.replace(/^0[xX]/, ''))) return true;
+    if (prev && prev.type === 'ident' && prev.value === 'var') return Boolean(next && next.type === 'ident' && INT_TYPES.has(next.value));
+    if (next && next.value === ':=') return Boolean(tokens[k + 2] && tokens[k + 2].type === 'number' && !/[.eEpP]/.test(tokens[k + 2].value.replace(/^0[xX]/, '')));
+    if (next && next.value === ',') return false;
   }
   return false;
 }

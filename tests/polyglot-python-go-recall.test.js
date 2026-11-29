@@ -152,6 +152,10 @@ describe('go param-format: numeric verbs with provably numeric arguments', () =>
     assert.deepEqual(rules(q('"SELECT a FROM t LIMIT %d", in + "x"')), ['security:go-sql-param-format']);
     assert.deepEqual(rules('  var n string\n  q := fmt.Sprintf("SELECT %d, %s", len(in), n+in)\n  _, _ = db.Query(q)'), ['security:go-sql-param-format']);
   });
+  it('FIRES: the nearest declaration decides, so a shadowing string n is not the outer int n', () => {
+    assert.deepEqual(rules('  var n int\n  if in != "" {\n    n := in\n    _, _ = db.Query(fmt.Sprintf("SELECT %d", n))\n  }'), ['security:go-sql-param-format']);
+    assert.deepEqual(rules('  n := in\n  _, _ = db.Query(fmt.Sprintf("SELECT %d", n))'), ['security:go-sql-param-format']);
+  });
   it('FIRES (blocking): %d beside a request value is still go-sql-concat', () => {
     const f = analyzeGoSource(
       'package x\nimport ("database/sql"; "fmt"; "net/http")\nfunc h(db *sql.DB, r *http.Request, in []string) {\n  _, _ = db.Query(fmt.Sprintf("SELECT %d WHERE x = \'%s\'", len(in), r.FormValue("x")))\n}\n', 'x.go',
