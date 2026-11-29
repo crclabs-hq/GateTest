@@ -7,21 +7,24 @@
  * verifies bundles offline (exit 0=PASSED, 1=BLOCKED, 2=NOT CHECKED).
  */
 
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  cmpCodepoints, collectOptionalFiles, collectTreeFiles, isContained, readFileNoFollow, resolveSourceDir, taggedError, toPosix,
+} from './lib/appliance-source-fs.mjs';
+import {
+  APPLIANCE_PREDICATE_TYPE, capabilitiesDigest, safeHexEqual, sha256Hex, signManifestEnvelope, verifyManifestEnvelope,
+} from './lib/appliance-attestation.mjs';
 
 const require = createRequire(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('../src/core/merge-attestation');
-const { canonicalJson } = require('../src/core/report-provenance');
 const { isExcludedDir } = require('../src/core/walk-excludes');
 
 export const SCHEMA_VERSION = '1.0.0';
 export const APPLIANCE_VERSION = '3.0.0';
-export const APPLIANCE_PREDICATE_TYPE = 'https://gatetest.io/attestations/airgap-appliance-release/v1';
+export { APPLIANCE_PREDICATE_TYPE };
 
 const STATIC_FILES = Object.freeze(['package.json', 'bin/gatetest-sovereign.js', 'benchmarks/sovereign-suite-benchmark.mjs']);
 const CLI_FILE_RE = /^gatetest-.+\.js$/;
@@ -44,14 +47,7 @@ const VENDORED_PARSERS = Object.freeze([
 const CODE_EXTS = new Set(['.js', '.json']);
 const CONTROL_FILES = new Set(['SHA256SUMS', 'release-manifest.json', 'release-manifest.dsse.json']);
 const SUM_LINE_RE = /^([0-9a-f]{64})  (.+)$/;
-const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
-const cmpCodepoints = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
-const sha256Hex = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
-const capabilitiesDigest = (caps) => sha256Hex(Buffer.from(canonicalJson(caps || {}), 'utf8'));
-const taggedError = (msg, props) => Object.assign(new Error(msg), props);
-const toPosix = (root, full) => path.relative(root, full).split(path.sep).join('/');
-const isContained = (rootReal, targetReal) => targetReal === rootReal || targetReal.startsWith(rootReal.endsWith(path.sep) ? rootReal : `${rootReal}${path.sep}`);
 const isSafeRelPosix = (rel) => Boolean(rel) && !rel.startsWith('/') && !rel.includes('\\') && !rel.includes('\0') && !CONTROL_FILES.has(rel) && !rel.split('/').some((seg) => !seg || seg === '.' || seg === '..');
 
 export function summarizeApplianceCapabilities(files) {
@@ -74,85 +70,6 @@ export function summarizeApplianceCapabilities(files) {
     binaryCount: includedBinaries.length, cliCount: cliInventory.length, packCount: includedPacks.length,
     cliInventory, packInventory: [...includedPacks],
   };
-}
-
-function safeHexEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
-}
-
-function decodeStrictBase64(b64) {
-  if (typeof b64 !== 'string' || !b64.length || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
-  const buf = Buffer.from(b64, 'base64');
-  return buf.toString('base64') === b64 ? buf : null;
-}
-
-function readFileNoFollow(filePath, rootReal) {
-  const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) throw taggedError(`Not a regular file: ${filePath}`, { code: 'ENOTREG' });
-    if (rootReal && !isContained(rootReal, fs.realpathSync(filePath))) throw taggedError(`Path escapes root: ${filePath}`, { code: 'EESCAPE' });
-    return { buf: fs.readFileSync(fd), mode: st.mode };
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-function resolveSourceDir(rootReal, relDir, required) {
-  const startAbs = path.join(rootReal, ...relDir.split('/'));
-  let startStat;
-  try { startStat = fs.lstatSync(startAbs); } catch (err) {
-    if (!required && err && err.code === 'ENOENT') return null;
-    throw taggedError(`Required source directory missing: ${relDir}`, { code: 'ENOENT' });
-  }
-  if (startStat.isSymbolicLink() || !startStat.isDirectory()) throw taggedError(`Invalid source directory: ${relDir}`, { code: 'ELOOP' });
-  const startReal = fs.realpathSync(startAbs);
-  if (!isContained(rootReal, startReal)) throw taggedError(`Source directory escapes root: ${relDir}`, { code: 'EESCAPE' });
-  return startReal;
-}
-
-function collectTreeFiles(rootReal, relDir, allowedExts, required) {
-  const startReal = resolveSourceDir(rootReal, relDir, required);
-  if (!startReal) return [];
-  const collected = [];
-  const walk = (curDir) => {
-    for (const ent of fs.readdirSync(curDir, { withFileTypes: true }).sort((a, b) => cmpCodepoints(a.name, b.name))) {
-      const full = path.join(curDir, ent.name);
-      if (ent.isSymbolicLink()) throw taggedError(`Symlink not permitted in source tree: ${full}`, { code: 'ELOOP' });
-      if (ent.isDirectory()) {
-        if (isExcludedDir(ent.name)) continue;
-        const dirReal = fs.realpathSync(full);
-        if (!isContained(rootReal, dirReal)) throw taggedError(`Directory escapes source root: ${full}`, { code: 'EESCAPE' });
-        walk(dirReal);
-      } else if (ent.isFile() && (!allowedExts || allowedExts.has(path.extname(ent.name).toLowerCase()))) {
-        collected.push(toPosix(rootReal, full));
-      }
-    }
-  };
-  walk(startReal);
-  return collected;
-}
-
-function collectOptionalFiles(rootReal, relPaths) {
-  const collected = [];
-  for (const rel of relPaths) {
-    const abs = path.join(rootReal, ...rel.split('/'));
-    let fd;
-    try { fd = fs.openSync(abs, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)); } catch (err) {
-      if (err && err.code === 'ENOENT') continue;
-      if (err && err.code === 'ELOOP') throw taggedError(`Symlink not permitted in source tree: ${rel}`, { code: 'ELOOP' });
-      throw taggedError(`Optional source file unreadable: ${rel} (${err.code || err.message})`, { code: err && err.code ? err.code : 'EIO' });
-    }
-    try {
-      if (!fs.fstatSync(fd).isFile()) throw taggedError(`Optional source path is not a regular file: ${rel}`, { code: 'ENOTREG' });
-      if (!isContained(rootReal, fs.realpathSync(abs))) throw taggedError(`Optional source file escapes root: ${rel}`, { code: 'EESCAPE' });
-      collected.push(rel);
-    } finally { fs.closeSync(fd); }
-  }
-  return collected;
 }
 
 function collectOfflineClis(rootReal) {
@@ -212,64 +129,6 @@ function collectVendoredParsers(sourceReal, engineBundled) {
   }
   packages.push({ name: 'typescript', vendored: false, reason: 'optional peer dependency, deliberately not bundled (.ts/.tsx files report NOT CHECKED)' });
   return { entries, packages };
-}
-
-function signManifestEnvelope(manifest, manifestSha256, sha256sumsDigest, privateKeyPem) {
-  const privKey = crypto.createPrivateKey(privateKeyPem);
-  if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Expected ed25519 key, got "${privKey.asymmetricKeyType}"`);
-  const statement = {
-    _type: IN_TOTO_STATEMENT_TYPE,
-    subject: [{ name: 'release-manifest.json', digest: { sha256: manifestSha256 } }, { name: 'SHA256SUMS', digest: { sha256: sha256sumsDigest } }],
-    predicateType: APPLIANCE_PREDICATE_TYPE,
-    predicate: {
-      schemaVersion: manifest.schemaVersion,
-      version: manifest.version,
-      fileCount: manifest.fileCount,
-      totalBytes: manifest.totalBytes,
-      sha256sumsDigest,
-      manifestSha256,
-      applianceCapabilities: manifest.applianceCapabilities,
-    },
-  };
-  const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson(statement), 'utf8');
-  const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64');
-  return { keyId: keyid, envelope: { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig }] } };
-}
-
-function verifyManifestEnvelope(envelope, publicKeyPem, expected) {
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return { ok: false, reason: 'DSSE envelope is not a JSON object' };
-  if (envelope.payloadType !== DSSE_PAYLOAD_TYPE) return { ok: false, reason: `Unsupported DSSE payloadType "${envelope.payloadType}"` };
-  const payloadBuf = decodeStrictBase64(envelope.payload);
-  if (!payloadBuf) return { ok: false, reason: 'DSSE envelope payload is not valid canonical base64' };
-  if (!Array.isArray(envelope.signatures) || !envelope.signatures.length) return { ok: false, reason: 'DSSE envelope has no signatures' };
-  let pubKey;
-  let expectedKeyId;
-  try {
-    pubKey = crypto.createPublicKey(publicKeyPem);
-    if (pubKey.asymmetricKeyType !== 'ed25519') return { ok: false, reason: `Trusted key must be ed25519, got "${pubKey.asymmetricKeyType}"` };
-    expectedKeyId = keyIdForPublicKey(pubKey);
-  } catch (err) { return { ok: false, reason: `Invalid Ed25519 public key: ${err.message}` }; }
-  const matching = envelope.signatures.filter((s) => s && typeof s === 'object' && safeHexEqual(s.keyid, expectedKeyId));
-  if (!matching.length) return { ok: false, reason: `DSSE signature keyid mismatch for trusted key "${expectedKeyId}"` };
-  const pae = dssePae(envelope.payloadType, payloadBuf);
-  if (!matching.some((e) => { const b = decodeStrictBase64(e.sig); return Boolean(b && b.length === 64 && crypto.verify(null, pae, pubKey, b)); })) return { ok: false, reason: 'DSSE Ed25519 signature invalid' };
-  let stmt;
-  try { stmt = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { return { ok: false, reason: `Invalid DSSE payload JSON: ${err.message}` }; }
-  if (!stmt || stmt._type !== IN_TOTO_STATEMENT_TYPE || stmt.predicateType !== APPLIANCE_PREDICATE_TYPE) return { ok: false, reason: 'DSSE statement _type or predicateType mismatch' };
-  const subjects = Array.isArray(stmt.subject) ? stmt.subject : [];
-  const mSub = subjects.find((s) => s && s.name === 'release-manifest.json');
-  const sSub = subjects.find((s) => s && s.name === 'SHA256SUMS');
-  const pred = stmt.predicate;
-  if (!mSub || !safeHexEqual(mSub.digest && mSub.digest.sha256, expected.manifestSha256)
-    || !sSub || !safeHexEqual(sSub.digest && sSub.digest.sha256, expected.sha256sumsDigest)
-    || !pred || !safeHexEqual(pred.manifestSha256, expected.manifestSha256)
-    || !safeHexEqual(pred.sha256sumsDigest, expected.sha256sumsDigest)
-    || pred.fileCount !== expected.fileCount || pred.version !== expected.version) return { ok: false, reason: 'DSSE statement digests or metadata mismatch' };
-  if (pred.applianceCapabilities !== undefined && !safeHexEqual(capabilitiesDigest(pred.applianceCapabilities), capabilitiesDigest(expected.applianceCapabilities))) {
-    return { ok: false, reason: 'DSSE statement applianceCapabilities mismatch' };
-  }
-  return { ok: true, keyId: expectedKeyId, predicateType: stmt.predicateType };
 }
 
 export function packageSovereignAppliance(options = {}) {
