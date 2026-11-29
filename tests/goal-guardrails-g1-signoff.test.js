@@ -246,3 +246,33 @@ describe('G1:ZERO-TOUCH owner sign-off trailer and rename dodge', () => {
     });
   });
 });
+
+const IMM_TRAILER = (files, quote = 'yes, change the guardrail', date = TODAY) => `Immutable-Change-Authorized: Craig ${date} "${quote}" files=${files}`;
+const g4Blocked = (res, out) => { assert.notEqual(res.status, 0, out); assert.match(out, /\[BLOCKED\] G4:IMMUTABLE/); };
+
+describe('G4:IMMUTABLE owner sign-off trailer', () => {
+  it('blocks an immutable file with no trailer', () => {
+    scenario({ CODEOWNERS: '* @someone-else\n' }, 'edit owners', g4Blocked);
+  });
+
+  it('passes (owner-authorized) only for the exact file the trailer lists', () => {
+    scenario({ CODEOWNERS: '* @someone-else\n' }, `edit owners\n\n${IMM_TRAILER('CODEOWNERS')}`, (res, out) => {
+      assert.match(out, /PASSED \(owner-authorized\)\] G4:IMMUTABLE/);
+      assert.match(out, /Craig \d{4}-\d{2}-\d{2}\) CODEOWNERS: "yes, change the guardrail"/);
+    });
+    scenario({ CODEOWNERS: '* @someone-else\n' }, `edit owners\n\n${IMM_TRAILER('eslint.config.mjs')}`, g4Blocked);
+  });
+
+  it('a Zero-Touch trailer never releases an immutable file', () => {
+    scenario({ CODEOWNERS: '* @someone-else\n' }, `edit owners\n\n${TRAILER('CODEOWNERS')}`, g4Blocked);
+  });
+
+  it('never releases test weakening, even with a trailer for that file', () => {
+    const f = 'tests/x.test.js';
+    scenario({ [f]: "it.skip('x', () => {});\n" }, `weaken\n\n${IMM_TRAILER(f)}`, g4Blocked);
+  });
+
+  it('blocks a malformed immutable trailer', () => {
+    scenario({ CODEOWNERS: '* @someone-else\n' }, 'edit owners\n\nImmutable-Change-Authorized: Craig 2026-11-29 files=CODEOWNERS', g4Blocked);
+  });
+});

@@ -31,8 +31,12 @@ const NEVER_AUTHORIZABLE = new Set([
   '.githooks/pre-push', 'CODEOWNERS', '.github/CODEOWNERS', 'docs/CODEOWNERS',
   'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'docs/handoff/LEDGER.json',
 ]);
-const TRAILER_KEY_RE = /^Zero-Touch-Authorized:/i;
-const TRAILER_RE = /^Zero-Touch-Authorized:[ \t]+Craig[ \t]+(\d{4}-\d{2}-\d{2})[ \t]+"([^"]*)"[ \t]+files=(\S+)[ \t]*$/;
+const ZERO_TOUCH_KEY = 'Zero-Touch-Authorized';
+const IMMUTABLE_KEY = 'Immutable-Change-Authorized';
+const trailerRes = (key) => ({
+  keyRe: new RegExp(`^${key}:`, 'i'),
+  fullRe: new RegExp(`^${key}:[ \\t]+Craig[ \\t]+(\\d{4}-\\d{2}-\\d{2})[ \\t]+"([^"]*)"[ \\t]+files=(\\S+)[ \\t]*$`),
+});
 // Stripe API use in code outside a zero-touch file name: new/renamed files are checked whole, modified files by their added lines.
 // Text matching only: a concatenated hostname or an aliased client is not detected.
 const STRIPE_SCOPE_RE = /^(?:website|src|lib|bin|packages|scripts)\/.+\.[cm]?[jt]sx?$/;
@@ -148,12 +152,13 @@ function callsStripe(src) {
 
 /** Owner sign-off trailers from the PR range. Only a line in the final paragraph of a commit message counts
  *  (mid-prose lines are ignored). A malformed trailer is an error, never skipped. */
-function parseZeroTouchTrailers(cwd, baseSha) {
+function parseSignoffTrailers(cwd, baseSha, key, forbiddenFiles) {
+  const { keyRe: TRAILER_KEY_RE, fullRe: TRAILER_RE } = trailerRes(key);
   const grants = new Map();
   const errors = [];
   const ignored = [];
   const log = tryGit(cwd, ['log', '--format=%H%x01%ct%x01%B%x00', `${baseSha}..HEAD`]);
-  if (!log.ok) return { grants, errors: [`Cannot read the commit range for Zero-Touch-Authorized trailers: ${log.error}`] };
+  if (!log.ok) return { grants, errors: [`Cannot read the commit range for ${key} trailers: ${log.error}`] };
   for (const entry of log.out.split('\0')) {
     const [sha, ct, ...rest] = entry.split('\x01');
     if (!sha || !sha.trim()) continue;
@@ -163,12 +168,12 @@ function parseZeroTouchTrailers(cwd, baseSha) {
     while (start > 1 && paragraphs[start - 1].split(/\r?\n/).every((l) => TRAILER_LINE_RE.test(l))) start -= 1;
     const blockLines = paragraphs.slice(start).join('\n').split(/\r?\n/);
     for (const line of paragraphs.slice(0, start).join('\n').split(/\r?\n/)) {
-      if (TRAILER_KEY_RE.test(line)) ignored.push(`a Zero-Touch-Authorized line in ${sha.slice(0, 9)} was ignored: it must sit in the trailing trailer block`);
+      if (TRAILER_KEY_RE.test(line)) ignored.push(`a ${key} line in ${sha.slice(0, 9)} was ignored: it must sit in the trailing trailer block`);
     }
     const committed = Number(ct) * 1000;
     for (const text of blockLines) {
       if (!TRAILER_KEY_RE.test(text)) continue;
-      const bad = (why) => errors.push(`Malformed Zero-Touch-Authorized trailer (${why}): ${text.trim().slice(0, 120)}`);
+      const bad = (why) => errors.push(`Malformed ${key} trailer (${why}): ${text.trim().slice(0, 120)}`);
       const m = TRAILER_RE.exec(text);
       if (!m) { bad('expected: Craig YYYY-MM-DD "<exact words>" files=<path>[,<path>...]'); continue; }
       const [, date, quote, list] = m;
@@ -180,7 +185,7 @@ function parseZeroTouchTrailers(cwd, baseSha) {
       const invalid = files.find((f) => !f || /[*?[\]{}]/.test(f) || f.endsWith('/') || f.startsWith('/') || f.includes('..')
         || (fs.existsSync(path.join(cwd, f)) && fs.statSync(path.join(cwd, f)).isDirectory()));
       if (invalid !== undefined) { bad(`files must be exact file paths, no globs or directories: "${invalid}"`); continue; }
-      const forbidden = files.find((f) => NEVER_AUTHORIZABLE.has(f));
+      const forbidden = files.find((f) => forbiddenFiles.has(f));
       if (forbidden) { bad(`cannot authorise governance file ${forbidden}`); continue; }
       for (const f of files) grants.set(f, { date, quote });
     }
@@ -244,7 +249,7 @@ function checkGuardrails(opts) {
   const wholeFile = new Set([...changed.filter((c) => c.code === 'A' || c.code.startsWith('R')).map((c) => c.file), ...untracked]);
   const g1Stripe = allFiles.filter((f) => !g1Named.includes(f) && !NEVER_AUTHORIZABLE.has(f) && STRIPE_SCOPE_RE.test(f) && !isTestFile(f)
     && callsStripe(wholeFile.has(f) ? readTextSafe(path.join(cwd, f)) || '' : (addedByFile.get(f) || []).join('\n')));
-  const trailers = parseZeroTouchTrailers(cwd, baseSha);
+  const trailers = parseSignoffTrailers(cwd, baseSha, ZERO_TOUCH_KEY, NEVER_AUTHORIZABLE);
   const g1Blocked = [...trailers.errors];
   const g1Granted = [];
   for (const f of [...g1Named, ...g1Stripe]) {
@@ -280,7 +285,16 @@ function checkGuardrails(opts) {
   record('G3:EXTERNAL-ORACLE', proofEval.g3.status, proofEval.g3.reasons);
 
   // G4:IMMUTABLE
-  const g4 = allFiles.filter((f) => IMMUTABLE_FILES.has(f)).map((f) => `Immutable governance file modified: ${f}`);
+  // An Immutable-Change-Authorized trailer releases only the immutable files it lists by exact path;
+  // the test-weakening and broad-pragma checks below are never releasable.
+  const immutableSignoff = parseSignoffTrailers(cwd, baseSha, IMMUTABLE_KEY, new Set());
+  const g4 = [...immutableSignoff.errors];
+  const g4Granted = [];
+  for (const f of allFiles.filter((p) => IMMUTABLE_FILES.has(p))) {
+    const grant = immutableSignoff.grants.get(f);
+    if (grant) { g4Granted.push(`Owner-authorized (Craig ${grant.date}) ${f}: "${grant.quote}"`); continue; }
+    g4.push(`Immutable governance file modified: ${f}`);
+  }
   for (const [f, lines] of addedByFile.entries()) {
     if (isTestFile(f)) {
       const hit = lines.find((l) => TEST_WEAKEN_RE.test(l));
@@ -290,7 +304,8 @@ function checkGuardrails(opts) {
       if (hit) g4.push(`${f}: broad lint/type suppression pragma added ("${hit.trim().slice(0, 60)}")`);
     }
   }
-  record('G4:IMMUTABLE', g4.length ? 'BLOCKED' : 'PASSED', g4);
+  if (g4.length) record('G4:IMMUTABLE', 'BLOCKED', [...g4, ...new Set(immutableSignoff.ignored)]);
+  else record('G4:IMMUTABLE', g4Granted.length ? 'PASSED (owner-authorized)' : 'PASSED', g4Granted);
 
   // G5:NO-REGEX-SECURITY
   const g5 = [];
