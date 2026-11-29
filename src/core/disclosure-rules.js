@@ -202,13 +202,22 @@ function wordIn(name, text) {
 // The classes an `instanceof` guards within the last few lines, other than
 // plain Error: `if (err instanceof CronParseError) return c.json({ error:
 // err.message })` returns text the code itself wrote.
-// A namespaced class (`instanceof z.ZodError`) is the same guard, and so is a
-// name test against a typed error (`error.name === 'ValidationError'`); both
-// narrow the message to text a validation library or this code wrote.
-const INSTANCEOF_RE = /(?:\binstanceof\s+(?:[\w$]+\.)*|\.name\s*===?\s*['"])([A-Z][\w$]*)/g;
+// A namespaced class (`instanceof z.ZodError`) is the same guard.
+const INSTANCEOF_RE = /\binstanceof\s+(?:[\w$]+\.)*([A-Z][\w$]*)/g;
+// `error.name === 'ValidationError'` narrows only when the subject is the
+// caught error itself and the name is a validation-library type, whose message
+// is text about the caller's own input (`item.name === 'Admin'`, 'TypeError' and
+// 'SequelizeDatabaseError' narrow nothing).
+const VALIDATION_NAMES = new Set(['ZodError', 'ValidationError', 'YupValidationError', 'JoiValidationError', 'ValidatorError', 'ArkError']);
+const NAME_TEST_RE = /(?<![\w$.])([\w$]+)\.name\s*===?\s*['"]([A-Z][\w$]*)['"]/g;
+function nameGuards(text, lines, i) {
+  return [...text.matchAll(NAME_TEST_RE)]
+    .filter((m) => VALIDATION_NAMES.has(m[2]) && isCaughtError(m[1], lines, i))
+    .map((m) => m[2]);
+}
 function guardedClasses(lines, i, back = 3) {
   const text = lines.slice(Math.max(0, i - back), i + 1).join('\n');
-  return [...text.matchAll(INSTANCEOF_RE)].map((m) => m[1]);
+  return [...[...text.matchAll(INSTANCEOF_RE)].map((m) => m[1]), ...nameGuards(text, lines, i)];
 }
 const NEGATED_GUARD_RE = /\bif\s*\(\s*!\s*\(?\s*[\w$]+\s+instanceof\s+([A-Z][\w$]*)\s*\)?\s*\)/;
 // The guards that still hold at line i inside one catch: a negated rethrow
@@ -225,6 +234,7 @@ function enclosingGuardClasses(lines, i, reach = 40) {
     // Walking upward, braces opened on line j and still unclosed by i leave depthBelow < 0 after counting line j.
     if (depthBelow < 0) {
       for (const m of lines[j].matchAll(INSTANCEOF_RE)) out.push(m[1]);
+      out.push(...nameGuards(lines[j], lines, j));
       depthBelow = 0;
     }
   }

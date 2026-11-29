@@ -92,6 +92,11 @@ describe('error-detail-leak: a message narrowed to a validation error type', () 
   it('FIRE: an unguarded caught message returned in the body', () => {
     assert.strictEqual(leak("app.get('/x', async (req, res) => {\n  try { await db.q(); } catch (err) {\n    res.status(500).json({ error: err.message });\n  }\n});"), 1);
   });
+  for (const [what, guard] of [["a non-error subject (item.name === 'Admin')", "item.name === 'Admin'"], ["err.name === 'TypeError'", "err.name === 'TypeError'"], ["err.name === 'SequelizeDatabaseError' (message carries SQL)", "err.name === 'SequelizeDatabaseError'"]]) {
+    it(`FIRE: ${what} is no narrowing`, () => {
+      assert.strictEqual(leak(`catch (err) {\n  if (${guard}) {\n    return res.status(500).json({ error: err.message });\n  }\n}`), 1);
+    });
+  }
   it("FIRE: a name test against plain 'Error' is no narrowing", () => {
     assert.strictEqual(leak("catch (error) {\n  if (error.name === 'Error') {\n    return res.status(500).json({ message: error.message });\n  }\n}"), 1);
   });
