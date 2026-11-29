@@ -181,7 +181,7 @@ describe('answer-key manifests (the one definition)', () => {
   it('the mapping is well formed: numeric CWEs, rule ids shaped module:rule, parents resolve', () => {
     for (const [cwe, rules] of Object.entries(real.cweRules)) {
       assert.match(cwe, /^\d+$/);
-      for (const r of rules) assert.match(r, /^[A-Za-z-]+:\S/, r);
+      for (const r of rules) assert.match(r, /^[A-Za-z-]+(?::\S|$)/, r); // a bare id is a module whose one rule carries its name (`secrets`)
     }
     for (const [child, parent] of Object.entries(real.cweParents)) assert.ok(real.cweNames[child] && real.cweNames[parent], `${child}->${parent}`);
     for (const cwe of Object.values(real.juiceShopChallengeCwe).filter((v) => /^\d+$/.test(v))) assert.ok(real.cweNames[cwe], `CWE-${cwe} has a name`);

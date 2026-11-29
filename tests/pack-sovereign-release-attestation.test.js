@@ -80,8 +80,9 @@ describe('packs/sovereign-release-attestation — control pairs & four-state hon
       assert.equal(res.verdict, 'BLOCKED');
       const ruleIds = new Set(res.findings.map((f) => f.ruleId));
       for (const id of ['rel-taint-release-blocker', 'rel-vex-reachable-blocker', 'rel-sarif-new-regression', 'rel-ledger-attestation-gap', 'rel-trend-degradation']) {
-        assert.ok(ruleIds.has(id), `expected rule ${id}`);
+        assert.ok(ruleIds.has(id) || res.rollups.some((r) => r.ruleId === id), `expected rule ${id}`);
       }
+      assert.ok(res.rollups.every((r) => !('file' in r) && !('line' in r)), 'ledger and trend roll-ups carry no synthetic file');
       assert.equal(validateSarifReport(res.reports.sarif).valid, true);
       assert.ok(res.reports.md.includes('BLOCKED') && res.reports.html.includes('Content-Security-Policy'));
       assert.equal(JSON.parse(res.reports.json).verdict, 'BLOCKED');

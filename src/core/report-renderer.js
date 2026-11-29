@@ -10,6 +10,7 @@
 
 const { buildSovereignSarif } = require('./sovereign-sarif');
 const { validateSarif210 } = require('./sarif-validator');
+const { isSoc2Framework, excludeSoc2, buildRollup, splitRollups } = require('./pack-rollup');
 
 const SUPPORTED_FORMATS = new Set(['md', 'html', 'json', 'sarif']);
 const SUPPORTED_AUDIENCES = new Set(['plain-english', 'auditor', 'dual']);
@@ -148,6 +149,7 @@ function normalizeGateReport(gateReport) {
   const summary = raw.summary && typeof raw.summary === 'object' ? raw.summary : {};
   const findings = Array.isArray(raw.findings) ? raw.findings.filter((f) => f && typeof f === 'object') : [];
   const notChecked = Array.isArray(raw.notChecked) ? raw.notChecked.map(normalizeNotCheckedEntry) : [];
+  const rollups = Array.isArray(raw.rollups) ? raw.rollups.filter((r) => r && typeof r === 'object') : [];
   const blockingFindings = findings.filter(isBlockingFinding);
   const advisoryFindings = findings.filter((f) => !isBlockingFinding(f));
   const blockingCount = Math.max(blockingFindings.length, Number(summary.blockingCount) || 0);
@@ -186,7 +188,7 @@ function normalizeGateReport(gateReport) {
     badge, canonicalVerdict, filesScanned,
     totalFindings: Math.max(findings.length, Number(summary.totalFindings) || 0),
     blockingCount, advisoryCount, notCheckedCount,
-    findings, notChecked, aibomSummary, bomComponents, bomSha256, artifacts,
+    findings, rollups, notChecked, aibomSummary, bomComponents, bomSha256, artifacts,
     attestation: {
       present: Boolean(attestation), keyId,
       payloadType: (attestation && attestation.payloadType) || 'application/vnd.in-toto+json',
@@ -301,6 +303,11 @@ function renderAuditorMarkdown(gateReport) {
   if (m.attestation.repo) lines.push(`- **Attested Repository:** \`${m.attestation.repo}\``);
   if (m.attestation.commitSha) lines.push(`- **Attested Commit:** \`${m.attestation.commitSha}\``);
   lines.push('', '### Offline Verification Command', '', '```bash', m.attestation.verifyCommand, '```', '');
+  if (m.rollups.length > 0) {
+    lines.push('## Run-level Roll-ups (advisory, no file location)', '');
+    for (const r of m.rollups) lines.push(`- \`${r.ruleId}\`: ${r.message}`);
+    lines.push('');
+  }
   if (m.notChecked.length > 0) {
     lines.push('## Unchecked Paths (`NOT CHECKED`)', '');
     for (const nc of m.notChecked) lines.push(`- \`${nc.path}\`: ${nc.reason}`);
@@ -344,11 +351,13 @@ function renderHtmlReport(gateReport, options = {}) {
         + `<td><code>${escapeHtml(effect)}</code></td><td>${escapeHtml(f.message || '')}</td></tr>`;
     }).join('\n');
 
+  const rollupHtml = m.rollups.length === 0 ? ''
+    : `<h3>Run-level roll-ups (advisory, no file location)</h3><ul>${m.rollups.map((r) => `<li><code>${escapeHtml(r.ruleId)}</code> &mdash; ${escapeHtml(r.message || '')}</li>`).join('')}</ul>`;
   const plainSection = audience === 'auditor' ? ''
     : `<section aria-label="Plain-English Summary"><h2>Plain-English Summary</h2>${plainCards}<h2>Coverage Honesty</h2>${coverageHtml}</section>`;
   const auditorSection = audience === 'plain-english' ? ''
     : `<details${audience === 'auditor' ? ' open' : ''}><summary>Engineer &amp; Auditor Technical Evidence</summary>`
-      + `<table><thead><tr><th>Location</th><th>Rule ID</th><th>Prover</th><th>Standing Basis</th><th>Effect</th><th>Message</th></tr></thead><tbody>${rows}</tbody></table>`
+      + `<table><thead><tr><th>Location</th><th>Rule ID</th><th>Prover</th><th>Standing Basis</th><th>Effect</th><th>Message</th></tr></thead><tbody>${rows}</tbody></table>${rollupHtml}`
       + `<dl class="meta"><dt>Canonical Verdict</dt><dd><code>${escapeHtml(m.canonicalVerdict)}</code></dd>`
       + `<dt>CycloneDX 1.6 BOM Components</dt><dd><code>${escapeHtml(m.bomComponents !== null ? String(m.bomComponents) : 'not-recorded')}</code></dd>`
       + `<dt>CycloneDX 1.6 BOM SHA-256</dt><dd><code>${escapeHtml(m.bomSha256 || 'not-recorded')}</code></dd>`
@@ -401,7 +410,7 @@ function renderReport(gateReport, options = {}) {
       filesScanned: m.filesScanned, totalFindings: m.totalFindings,
       blockingCount: m.blockingCount, advisoryCount: m.advisoryCount, notCheckedCount: m.notCheckedCount,
     },
-    findings: m.findings, notChecked: m.notChecked,
+    findings: m.findings, rollups: m.rollups, notChecked: m.notChecked,
     aibom: { components: m.bomComponents, sha256: m.bomSha256, summary: m.aibomSummary },
     attestation: m.attestation, artifacts: m.artifacts,
   }, null, 2)}\n`;
@@ -410,4 +419,6 @@ function renderReport(gateReport, options = {}) {
 module.exports = {
   renderReport, renderPlainEnglishMarkdown, renderAuditorMarkdown,
   renderHtmlReport, renderSarifReport, validateSarif210, escapeHtml,
+  // Run-level roll-ups: one definition (pack-rollup.js), reached by packs through this allow-listed import.
+  isSoc2Framework, excludeSoc2, buildRollup, splitRollups,
 };

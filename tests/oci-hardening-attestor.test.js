@@ -43,7 +43,7 @@ describe('OCI Hardening & Provenance Attestor — positive hardened & advisory c
   it('returns ADVISORY (exitCode 0) when hardened Dockerfile lacks a sibling .dockerignore', (t) => {
     const dir = makeTempDir('gt-oci-adv-');
     t.after(() => removeTempDir(dir));
-    writeTree(dir, { Dockerfile: `FROM alpine:3.20@sha256:${PINNED_DIGEST}\nUSER 10001:10001\nCMD ["/bin/true"]\n` });
+    writeTree(dir, { Dockerfile: `FROM alpine:3.20@sha256:${PINNED_DIGEST}\nCOPY . /app\nUSER 10001:10001\nCMD ["/bin/true"]\n` });
     const res = auditOciBuildDir(dir);
     assert.deepEqual([res.verdict, res.exitCode], ['ADVISORY', 0]);
     assert.deepEqual(res.findings.map((f) => [f.ruleId, f.standing]), [['oci:missing-dockerignore', 'ADVISORY']]);

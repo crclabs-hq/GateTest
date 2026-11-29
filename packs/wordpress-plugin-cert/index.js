@@ -7,6 +7,7 @@
 
 const path = require('node:path');
 const { definePack } = require('../_sdk/pack-contract');
+const { buildRollup, excludeSoc2 } = require('../../src/core/report-renderer');
 
 const PACK_ID = 'wordpress-plugin-cert';
 const PACK_VERSION = '1.0.0';
@@ -35,7 +36,7 @@ function pushNotChecked(list, pathStr, domain, reason) {
   if (!list.some((x) => x.path === rec.path && x.reason === rec.reason)) list.push(rec);
 }
 
-function runPhpAstChecks(ctx, phpFiles, findings, seenAst, notChecked) {
+function runPhpAstChecks(ctx, phpFiles, findings, seenAst, notChecked, targetDir) {
   const analyzePhp = typeof ctx.analyzePhpSource === 'function'
     ? ctx.analyzePhpSource
     : (typeof ctx.analyzePhpWordPress === 'function' ? ctx.analyzePhpWordPress : null);
@@ -44,9 +45,10 @@ function runPhpAstChecks(ctx, phpFiles, findings, seenAst, notChecked) {
     return { status: 'NOT CHECKED', blocking: 0 };
   }
   let blocking = 0;
+  const astFor = typeof ctx.phpAstContext === 'function' ? ctx.phpAstContext(targetDir, phpFiles) : () => ({});
   for (const file of phpFiles) {
     try {
-      const res = analyzePhp(file.content, file.relPath);
+      const res = analyzePhp(file.content, file.relPath, astFor(file.relPath));
       for (const hit of (res && res.findings) || []) {
         const line = normLine(hit.line);
         const origRule = String(hit.rule || 'wp-php:security');
@@ -186,20 +188,18 @@ function runComplianceCorrelation(ctx, pluginName, findings, states, timestamp, 
       sbomVex: { status: states.licenseStatus, detail: 'WordPress plugin GPL and Composer license graph checks' },
       attestationsVerified: states.hasDsse ? { status: 'PASSED', detail: 'Ed25519 DSSE certification signed' } : undefined,
     }, { generatedAt: timestamp || undefined });
-    for (const fw of dossier.frameworks || []) {
+    for (const fw of excludeSoc2(dossier.frameworks)) {
       const blockedControls = fw.controls.filter((c) => c.status === 'BLOCKED').map((c) => c.controlId);
       const advisoryControls = fw.controls.filter((c) => c.status === 'ADVISORY').map((c) => c.controlId);
       frameworks.push({ id: fw.id, name: fw.name, status: fw.status, blockedControls, advisoryControls, summary: fw.summary });
       const impacted = [...blockedControls, ...advisoryControls];
-      if (impacted.length > 0) {
-        frameworkFindings.push(makeFinding({
-          ruleId: 'wp-cert-compliance-gap', prover: 'compliance-correlator', file: 'compliance-correlation.json', line: 1,
-          blocking: false, basis: 'compliance-framework-mapping',
-          message: `${fw.id} (${fw.name}) impacted controls: ${impacted.join(', ')}`,
-          suggestion: `Resolve underlying PHP security, release readiness, or license findings mapped to ${fw.id}.`,
-          extra: { frameworkId: fw.id, blockedControls, advisoryControls },
-        }));
-      }
+      const rollup = impacted.length > 0 ? buildRollup({
+        ruleId: 'wp-cert-compliance-gap', prover: 'compliance-correlator', basis: 'compliance-framework-mapping',
+        message: `${fw.id} (${fw.name}) impacted controls: ${impacted.join(', ')}`,
+        suggestion: `Resolve underlying PHP security, release readiness, or license findings mapped to ${fw.id}.`,
+        extra: { frameworkId: fw.id, blockedControls, advisoryControls },
+      }, findings) : null;
+      if (rollup) frameworkFindings.push(rollup);
     }
   }
   return { correlated, correlatedMarkdown, frameworks, frameworkFindings };
@@ -246,7 +246,7 @@ module.exports = definePack({
 
     const findings = [];
     const seenAst = new Set();
-    const phpAst = runPhpAstChecks(ctx, phpFiles, findings, seenAst, notChecked);
+    const phpAst = runPhpAstChecks(ctx, phpFiles, findings, seenAst, notChecked, targetDir);
     const cert = runReleaseCertifier(ctx, targetDir, txtFiles, opts, findings, seenAst, notChecked);
     const license = runLicenseGraphCheck(ctx, targetDir, opts, findings, notChecked);
 
@@ -260,7 +260,6 @@ module.exports = definePack({
     const compliance = runComplianceCorrelation(ctx, pluginName, findings, {
       staticStatus, licenseStatus, hasDsse: Boolean(cert.certRes && cert.certRes.dsse),
     }, opts.timestamp || ctx.timestamp || null, notChecked);
-    findings.push(...compliance.frameworkFindings);
     findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.ruleId.localeCompare(b.ruleId));
 
     const blockingCount = findings.filter((f) => f.decision.effect === 'block').length;
@@ -274,7 +273,7 @@ module.exports = definePack({
       findingsDigest: compliance.correlated ? compliance.correlated.findingsDigest : null,
       inventoryDigest: cert.certRes ? cert.certRes.inventoryDigest : null,
     };
-    const canonical = { packId: PACK_ID, packVersion: PACK_VERSION, verdict, summary, findings, notChecked };
+    const canonical = { packId: PACK_ID, packVersion: PACK_VERSION, verdict, summary, findings, rollups: compliance.frameworkFindings, notChecked };
     const rendered = renderArtifacts(ctx, canonical, opts.audience, {
       remediationMarkdown: cert.certRes ? cert.certRes.remediationMarkdown : '',
       correlatedMarkdown: compliance.correlatedMarkdown,
