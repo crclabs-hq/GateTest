@@ -167,3 +167,43 @@ Repair lands in **stage 5** after per-finding retest (it depends on replay and M
 
 - Repair success rate on real findings: no number exists.
 - How the existing fix path handles multi-file or framework-specific fixes.
+
+## 9. D-PT6: local and self-hosted runs
+
+**Owner's directive (Craig, 2026-11-29, verbatim):** "This is why it's important that dev teams and enterprise can run this tool locally, because that way, if they do, they have access to their repo and everything else they need."
+
+**Decision:** the edition runs in three places, with the same engine, checks, procedure and report format:
+
+| Deployment | Where the engine runs | Who it suits |
+|---|---|---|
+| Hosted | GateTest's compute tier (ADR-005 3.4) | Small teams, no infrastructure to run |
+| Self-hosted runner | A signed GateTest container on the customer's own machines, cloud account or CI runners | Dev teams that want their code, data and repairs to stay inside their network |
+| Air-gapped | The same container with an offline licence and offline token bundle | Regulated enterprise with no outbound internet from the test environment |
+
+### 9.1 Why it matters
+
+- Source code, the sandbox, test data and findings never leave the customer's network. This is the main enterprise objection to hosted testing.
+- The engine uses the customer's own repo access, build tools, CI and package mirrors, so Mode S builds are more likely to succeed (section 2.1) and repairs (section 8) go through their own git and review rules.
+- Mode S becomes a local sandbox: the app is built and tested on the customer's own infrastructure, so no traffic leaves their network at all.
+
+### 9.2 What changes for safety, stated honestly
+
+Code that runs on a customer's machine can be modified by that customer. The controls therefore shift:
+
+- **Authorization stays ours.** The container refuses to run probes without a valid `gt1` token issued by GateTest for a signed engagement (ADR-005 stage 0). Air-gapped customers receive a token bundle signed for a fixed engagement and window.
+- **Validity is in the report, not the binary.** A report is only valid if `gatetest verify-report` verifies its signature, its engagement and its audit-chain head against our records (or the offline bundle). A run on a modified engine, or outside the signed scope, cannot produce a valid report.
+- **The same checks and nothing more.** The container holds only the non-destructive payload classes; destructive and post-exploitation code does not exist in any build (ADR-005 3.2). Local mode adds no capability beyond what openly available scanners already offer, so a tampered copy gains an attacker nothing new.
+- **Scope rails still run inside the container** (chokepoint, egress proxy, production deny list, kill switch), and the audit log is hash-chained locally and synced to GateTest when online.
+- **Contract and licence** carry the rest: the RoE and the self-hosted licence terms bind the customer to the signed scope (lawyer, Boss Rule 9).
+
+### 9.3 Stage table
+
+Self-hosted is **stage 6b**, after the hosted path is proven (stages 0 to 5 and the dogfood estate), because it reuses every piece. The existing `bin/gatetest.js` CLI is the starting point for the runner. Air-gapped follows self-hosted.
+
+### 9.4 Needs Craig
+
+- Licence model and pricing for self-hosted and air-gapped (Boss Rule 3).
+- Lawyer wording for the self-hosted licence and liability.
+
+### 9.5 NOT CHECKED
+
