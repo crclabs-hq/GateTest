@@ -10,7 +10,7 @@
 - "Or am I totally misreading the market and companies actually want us to test their live site as opposed to staging?" Followed by approval of the split model: "yes lets update".
 
 **Decisions:**
-1. **Staging first; production only by opt-in, and only production-safe (D-PT1, revised 2026-11-29).** Full testing, repairs and continuous mode run on a GateTest-built sandbox (Mode S, default) or a verified staging host (Mode H). A production host is tested only if the customer opts in to Mode P (section 2.3): read-only production-safe checks (P1) by default, deeper non-destructive checks (P2) only with a separate signed sign-off. Without the opt-in a production host is refused. This tightens ADR-005's "a stage that touches a live host waits for a signed scope". Reason for the revision: compliance regimes and auditors often expect the real environment to be tested, and live-only misconfigurations (CDN, WAF, DNS, certificates, cloud permissions) are invisible on staging.
+1. **Staging first; production only by opt-in, and only production-safe (D-PT1, revised 2026-11-29).** Full testing, repairs and continuous mode run on a GateTest-built sandbox (Mode S, default) or a verified staging host (Mode H). A production host is tested only if the customer opts in to Mode P (section 2.4): read-only production-safe checks (P1) by default, deeper non-destructive checks (P2) only with a separate signed sign-off. Without the opt-in a production host is refused. This tightens ADR-005's "a stage that touches a live host waits for a signed scope". Reason for the revision: compliance regimes and auditors often expect the real environment to be tested, and live-only misconfigurations (CDN, WAF, DNS, certificates, cloud permissions) are invisible on staging.
 2. **The engagement follows a human agency's procedure (D-PT2),** section 3, with each step enforced by the engine where it can be and recorded where it cannot.
 3. **One full pass, reported as it runs (D-PT3).** "Proof of exposure" (ADR-005 3.5) limits depth **per finding**, never breadth: the engine records the smallest proof for a weakness and moves on to the next check. A finding never pauses the engagement. Only the auto-stop triggers of ADR-005 3.3 and the customer's own pause or stop do.
 4. **Fix and retest per finding, not per engagement (D-PT4),** section 4. No "fix everything, then book a retest" cycle.
@@ -120,7 +120,8 @@ Chains of findings (ADR-005 3.10.2) are reported as hypotheses unless every link
 | 1a | Unchanged. The lab is itself a Mode S style isolated network |
 | 1b | Adds Mode H staging checks (2.2) and their control pairs; adds the procedure records of section 3, steps 1 to 6 and 12 |
 | **1c (new)** | **Sandbox builder (Mode S):** build from a pinned commit into an isolated microVM, synthetic data seeding, test-only environment intake with live-key rejection, stubs for external services, destroy on close. Needs ADR-001 stage 2 / GT-3.2. Whether Merjax's existing PR-sandbox provisioning can be reused is NOT CHECKED |
-| 2 | "Touches a live site" becomes "touches a sandbox or verified staging host only". The first armed run is a Mode S run on GateTest's own repo |
+| 2 | Full checks on a sandbox or verified staging host. The first armed run is a Mode S run on GateTest's own repo. Mode P1 (production-safe, read-only) lands here too, with its control pairs, after that first Mode S run; the first P1 run is on our own estate (2.3) |
+| **3b (new)** | Mode P2 (deep production, separate sign-off), after stage 3 and the dogfood P1 runs. The drift report (2.4) lands with the first engagement that has both P1 and staging results |
 | 3 | Authz matrix runs on sandbox or staging test accounts only |
 | 4 | Unchanged (repo only) |
 | 5 | Adds the live dashboard, critical-finding alerts, per-finding retest, versioned signed reports with history |
@@ -129,7 +130,8 @@ Chains of findings (ADR-005 3.10.2) are reported as hypotheses unless every link
 ## 6. Steps that need Craig
 
 1. Approve D-PT1 to D-PT4 (merging this amendment).
-2. Lawyer: the RoE must include the staging-only clause, the synthetic-data attestation, the no-production-secrets clause, and the consultant-signer rule (section 3, step 2). Adds to ADR-005 section 7 item 2.
+2. Lawyer: the RoE must include the staging clause, the synthetic-data attestation, the no-production-secrets clause, and the consultant-signer rule (section 3, step 2), plus a separate **production addendum** (two signatures) covering P1 and, as its own sign-off, P2. Adds to ADR-005 section 7 item 2.
+2a. Which compliance standards to target first for Mode P (for example PCI DSS or SOC 2 auditors' expectations); confirm with a compliance adviser what each accepts from staging versus production testing.
 3. Whether to offer the human quality-review tier, and whether to pursue an accredited sign-off (CREST or similar; requirements and cost to be researched, NOT CHECKED here).
 4. Pricing shape: one-off engagement versus continuous mode, retest included or metered (Boss Rule 3).
 5. Schedule the edition (GT-F.76 is still parked; unchanged from ADR-005).
