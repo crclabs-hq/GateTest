@@ -69,7 +69,7 @@ const { findReflectedXss, findHardcodedJwtSecret, REQUEST_DATA_RE } = require('.
 const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules');
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
-const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
+const { PUBLISHED_EXAMPLE_CREDENTIALS, isLiveCredentialValue, pemKeyMaterialFollows } = require('./secrets');
 const { isCredentialShaped, valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert, isEnvNameTableEntry, secretShape } = require('../core/secret-value-shape');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const { guardedFetch } = require('../core/guarded-fetch');
@@ -2427,6 +2427,8 @@ class SecurityModule extends BaseModule {
               line: i + 1,
               patternType: pattern.name,
               ...(pattern.identifierKeyed && isTestFile ? { severity: 'warning' } : {}),
+              // Craig 2026-11-30: a provider-shaped live credential outside a test tree always blocks (standingDecision).
+              ...(!isTestFile && (pattern.name === 'Private Key' ? pemKeyMaterialFollows(lines, i, matchedText) : isLiveCredentialValue(matchedText, lines, i)) ? { liveCredential: true } : {}),
               message: `Potential ${pattern.name} found in ${relPath}:${i + 1}`,
               preview: redacted,
               suggestion: 'Move this value to environment variables or a secrets manager. Never commit secrets to source control.',

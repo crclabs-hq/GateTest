@@ -45,6 +45,7 @@ const WARNING_BOUND = 0.8;
 // 81/163 = 0.497, and no rule cleared a 0.95 lower bound at n >= 59. A rule
 // with too little evidence is now advisory, never blocking.
 
+const LIVE_CREDENTIAL_LABEL = 'live credential — always blocks';
 const STANDINGS = Object.freeze(['proven', 'warning', 'unproven']);
 
 // Protected families, as module names (ADR-021 2.2). A test pins every name
@@ -233,7 +234,7 @@ function hasEnoughEvidence(stamp) {
 /**
  * THE decision (ADR-021 Stage 1): what a finding's standing does to the gate.
  *   unchanged    not enforcing, or no stamp (ledger not checked): today's rule
- *   block        proven (bound >= 0.95), and nothing else
+ *   block        proven (bound >= 0.95), or a provider-shaped live credential outside a test tree (`opts.liveCredential`)
  *   warn         0.80 <= bound < 0.95, or too little evidence to decide ("unproven — advisory until measured"): a warning, never blocks
  *   not-checked  bound < 0.80, or no control pair: reported as not checked with the reason
  * A protected family never reaches `not-checked`: computeStanding floors it at `warning`.
@@ -243,6 +244,9 @@ function hasEnoughEvidence(stamp) {
  */
 function standingDecision(stamp, opts = {}) {
   if (!opts.enforce || !stamp) return { effect: 'unchanged', label: null };
+  // Craig 2026-11-30 ("keep the live key exception", PR 10843): a provider-shaped LIVE credential outside a test
+  // tree blocks whatever its rule's standing. The caller decides liveness (src/core/live-credential-format.js).
+  if (opts.liveCredential === true) return { effect: 'block', label: LIVE_CREDENTIAL_LABEL };
   if (stamp.state === 'proven') return { effect: 'block', label: null };
   const detail = String(stamp.reason || '').replace(/^not yet proven: /, '');
   if (!hasEnoughEvidence(stamp)) {
@@ -635,7 +639,7 @@ function provenanceLine(opts = {}) {
 }
 
 module.exports = {
-  Z, MIN_JUDGED, PROVEN_BOUND, WARNING_BOUND, STANDINGS,
+  Z, MIN_JUDGED, PROVEN_BOUND, WARNING_BOUND, STANDINGS, LIVE_CREDENTIAL_LABEL,
   FAMILY_CLASSES, FAMILY_RULE_TOKENS, protectedFamilyFor, hasEnoughEvidence, standingDecision, applyStanding, enforcementOn, PROTECTED_FAMILIES, DEFAULT_LEDGER_PATH,
   wilsonLowerBound, computeStanding, buildLedger, countStandings, actionableMetricsForRule, actionableSummary, protectedFamily, explain,
   loadLedger, standingFor, provenanceLine, _resetCache, _useLedger,

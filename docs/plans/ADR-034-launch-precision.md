@@ -80,6 +80,8 @@ Source research: the session scratchpad file `benchmark-research.md` (2026-11-25
 
 ## 4. The bar to block, and the report-first default
 
+**Decision 2026-11-30 (Craig, "keep the live key exception", PR 10843): a provider-shaped LIVE credential always blocks, whatever its rule's standing.** The value must be in the provider's live format, with its checksum where the provider publishes one (GitHub's classic token CRC32; an AWS key id only with its 40-character secret beside it), must not be a published example or a visibly synthetic value, and must not sit in a test, fixture or example path (the one `isTestPath`). `sk_test_`, placeholders, a random 40-character hex string and a GitHub token with a bad checksum do not count. The decision lives in `standingDecision` (`opts.liveCredential`), the format in `src/core/live-credential-format.js`, and the label printed is "live credential — always blocks". `PROVEN_BOUND` and `MIN_JUDGED` are unchanged.
+
 **Bar (Doctrine 16).** A rule blocks only while its judged lower bound on **unseen** data is at least 0.95; below 0.80 it reports NOT CHECKED. Telemetry can demote, never promote, and never below `warning` for `secrets`, supply chain and injection.
 
 **Launch targets.** Blocking precision at least 0.99, and judged false positives on blocking findings at most 1% on a fresh holdout. Today: 1.2% of judged blocking findings deserved to block and 47% were false positives, so the gap is the whole programme.

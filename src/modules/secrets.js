@@ -14,6 +14,7 @@ const { WALK_EXCLUDES, isSecretScanPath } = require('../core/walk-excludes');
 const { literalKindAt } = require('../core/source-strip');
 const { checkHistory } = require('../core/secret-history');
 const { ParseIndex } = require('../core/parse-index');
+const { liveCredentialKind } = require('../core/live-credential-format');
 const { findAstReconstructedSecrets } = require('../core/ast-secrets');
 
 /**
@@ -540,6 +541,19 @@ function hasSequentialRun(value, n = SEQUENTIAL_RUN) {
   return false;
 }
 
+/** Not a published example and not visibly synthetic (a run of one character, a repeated unit, digits in order). */
+function isRealLookingValue(value) {
+  if (PUBLISHED_EXAMPLE_CREDENTIALS.has(value)) return false;
+  return !SYNTHETIC_RUN_RE.test(value) && !hasSequentialRun(value);
+}
+
+/** Key material on the header's own line (after the header) or the next line, whose tail is not a typed run. */
+function pemKeyMaterialFollows(lines, i, header) {
+  const after = lines[i].slice(lines[i].indexOf(header) + header.length);
+  const window = `${after}\n${lines[i + 1] || ''}`;
+  return (window.match(KEY_MATERIAL_RE) || []).some((run) => !SYNTHETIC_RUN_RE.test(run.slice(-32)));
+}
+
 // Does this env file carry at least one `KEY=value` / `KEY: value` line (optionally
 // `export KEY=value`)? Comments and blank lines are not assignments. A file we
 // cannot read answers yes — an unreadable `.env` is not evidence of safety, the
@@ -1027,15 +1041,23 @@ class SecretsModule extends BaseModule {
    */
   _couldBeLive(pattern, value, lines, i) {
     if (!VENDOR_SHAPED_TYPES.has(pattern.type)) return false;
-    if (pattern.type === 'Private Key') {
-      // Key material on the header's own line (after the header) or the
-      // next line, whose tail is not a typed run.
-      const after = lines[i].slice(lines[i].indexOf(value) + value.length);
-      const window = `${after}\n${lines[i + 1] || ''}`;
-      return (window.match(KEY_MATERIAL_RE) || []).some((run) => !SYNTHETIC_RUN_RE.test(run.slice(-32)));
-    }
-    if (PUBLISHED_EXAMPLE_CREDENTIALS.has(value)) return false;
-    return !SYNTHETIC_RUN_RE.test(value) && !hasSequentialRun(value);
+    if (pattern.type === 'Private Key') return pemKeyMaterialFollows(lines, i, value);
+    return isRealLookingValue(value);
+  }
+
+  /**
+   * Is this match a provider-shaped LIVE credential — the one question behind
+   * "a live credential always blocks" (rule-standing.js `standingDecision`)?
+   * Vendor-shaped, could be live (not a published example, not visibly
+   * synthetic, a PEM with key material behind it), and in the provider's live
+   * format with its checksum where it has one (src/core/live-credential-format.js).
+   * The caller adds the file condition (not a test tree). Never a placeholder
+   * or a test key: `sk_test_` is not a live format.
+   */
+  _isLiveCredential(pattern, value, lines, i) {
+    if (!this._couldBeLive(pattern, value, lines, i)) return false;
+    if (pattern.type === 'Private Key') return true;
+    return liveCredentialKind(value, { lines, i }) !== null;
   }
 
   /**
@@ -1660,6 +1682,7 @@ class SecretsModule extends BaseModule {
             shape: secretShape(m[0]),
             // Decides the tier in a test tree or prose; irrelevant in src/.
             live: this._couldBeLive(pattern, m[0], lines, i),
+            liveCredential: this._isLiveCredential(pattern, m[0], lines, i),
           });
           break;
         }
@@ -1695,6 +1718,7 @@ class SecretsModule extends BaseModule {
           preview: safePreview(lineText, hit.match, hit.type),
           shape: secretShape(hit.match),
           live: this._couldBeLive(pat, hit.match, lines, hit.line - 1),
+          liveCredential: this._isLiveCredential(pat, hit.match, lines, hit.line - 1),
         });
       }
     }
@@ -1743,6 +1767,7 @@ class SecretsModule extends BaseModule {
           file: relPath,
           line: 1,
           message: 'Private key material is committed in this file',
+          ...(this._isTestPath(relUnix) ? {} : { liveCredential: true }),
           details: [{ type: 'Private Key', line: 1, preview: path.basename(file) }],
           suggestion: 'Remove the key from the repository, rotate it, and add the file pattern to .gitignore',
         });
@@ -1808,7 +1833,9 @@ class SecretsModule extends BaseModule {
         //   prose, could be live       error at confidence 1 (lifted out of the doc discount)
         //   prose, illustration        info
         const live = found.some((f) => f.live);
-        const details = found.map(({ live: _live, shape: _shape, ...f }) => f);
+        const details = found.map(({ live: _live, liveCredential: _lc, shape: _shape, ...f }) => f);
+        // Craig 2026-11-30: a provider-shaped live credential outside a test tree always blocks (standingDecision).
+        const liveCredential = !isTest && found.some((f) => f.liveCredential);
         // Pattern name, line, first four characters and length of each match,
         // never a value: what the owner needs to triage (stored as `evidence`).
         const evidence = found.slice(0, 5)
@@ -1842,6 +1869,7 @@ class SecretsModule extends BaseModule {
           // An explicit confidence wins over the signal-based score, so this
           // lifts a vendor-shaped credential back out of the doc discount.
           ...(isProse && live ? { confidence: 1 } : {}),
+          ...(liveCredential ? { liveCredential: true } : {}),
           suggestion,
         });
       }
@@ -2115,5 +2143,8 @@ module.exports = SecretsModule;
 // which blocked the full suite on this repository (2026-09-14).
 module.exports.PUBLISHED_EXAMPLE_CREDENTIALS = PUBLISHED_EXAMPLE_CREDENTIALS;
 module.exports.VENDOR_SHAPED_TYPES = VENDOR_SHAPED_TYPES;
+// One answer to "is this value live-looking" for security.js's `security:secret` too (same list, two rules).
+module.exports.isLiveCredentialValue = (value, lines, i) => isRealLookingValue(value) && liveCredentialKind(value, { lines, i }) !== null;
+module.exports.pemKeyMaterialFollows = pemKeyMaterialFollows;
 module.exports.buildSecretPatterns = buildSecretPatterns;
 module.exports.redactSecrets = redactSecrets;

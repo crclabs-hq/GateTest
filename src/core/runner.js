@@ -419,6 +419,7 @@ class TestResult {
         _ruleStanding.applyStanding(check, {
           enforce: this._enforceStanding,
           now: this._standingNow,
+          liveCredential: details.liveCredential === true,
         });
       }
     }
