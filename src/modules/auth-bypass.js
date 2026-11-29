@@ -54,6 +54,7 @@ const { maskSource } = require('../core/source-strip');
 const { isSpaceCh, stripAsCast, unbrace, takesVerdictStatus, declaredNoteMeta, nextRoutePath, parseDeclaredGates, realPublicAnnotations, annotationBetween } = require('../core/auth-bypass-text');
 const { ParseIndex } = require('../core/parse-index');
 const { analyzeAuthBypassAst } = require('../core/ast-auth-bypass');
+const { collectSessionKeys, normaliseKey } = require('../core/ast-param-identity');
 const {
   findSessionIdentityWrites, regeneratingFunctions, adminDestinations, adminGates, gateAliases, ungatedAdminRoutes,
 } = require('../core/session-auth-rules');
@@ -1907,6 +1908,11 @@ class AuthBypassDetector extends BaseModule {
     this._guardClassifier = makeGuardClassifier(projectRoot, files);
     this._declaredGates = this._readDeclaredGates(config, result);
     const parseIndex = config.parseIndex || new ParseIndex(projectRoot);
+    let sessionKeys = null;
+    this._appSessionKeys = () => {
+      if (sessionKeys === null) sessionKeys = collectSessionKeys(files.filter((f) => JS_EXT_RE.test(f) && !this._isTestPath(repoRelative(projectRoot, f))));
+      return sessionKeys;
+    };
 
     for (const file of files) {
       // Forward slashes always — findings must not differ by host OS.
@@ -2155,6 +2161,19 @@ class AuthBypassDetector extends BaseModule {
           file: rel,
           line: hit.overrideLine,
           fix: `Use the session-derived \`${hit.name}\` for authorization; if the client may pass one, verify it matches the session identity (or the caller's permissions) before use. Mark a reviewed exception with \`// idor-ok\`.`,
+        });
+        flagged += 1;
+      }
+      for (const hit of astAnalysis.paramIdentity || []) {
+        const lineIdx = hit.line - 1;
+        if (!this._appSessionKeys().has(normaliseKey(hit.key))) continue;
+        if (honoured('idor-ok', /\bidor-ok\b/.test(lines[lineIdx] || '') || (lineIdx > 0 && /\bidor-ok\b/.test(lines[lineIdx - 1])))) continue;
+        result.addCheck(`auth-bypass:idor-shadow:${rel}:${hit.line}`, false, {
+          severity: 'error',
+          message: `\`${hit.key}\` is taken from \`req.params\` and passed to \`${hit.callee}\`, and this handler never reads the session or \`req.user\` although the app keeps \`${hit.key}\` in its session — any caller can request any ${hit.key} (IDOR)`,
+          file: rel,
+          line: hit.line,
+          fix: `Take \`${hit.key}\` from the session (\`req.session.${hit.key}\`), or verify the URL value equals the session identity (or the caller's permissions) before the lookup. Mark a reviewed exception with \`// idor-ok\`.`,
         });
         flagged += 1;
       }
