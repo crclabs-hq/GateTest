@@ -109,6 +109,7 @@ function isSafeGitPin(ref) {
   if (transport !== 'https' && transport !== 'ssh') return false;
   try { return HEX40_RE.test(new URL(ref.replace(/^git\+/i, '')).hash.slice(1)); } catch { return false; }
 }
+const isGitRef = (ref) => gitTransport(ref) !== null;
 const isCleartextGit = (ref) => { const t = gitTransport(ref); return t === 'http' || t === 'git'; };
 
 function collectResolved(parsed) {
@@ -128,9 +129,10 @@ function createHostJudge(parsed, config) {
   const counts = new Map();
   for (const resolved of collectResolved(parsed)) { const h = hostOf(resolved); if (h) counts.set(h, (counts.get(h) || 0) + 1); }
   const publicCount = PUBLIC_HOSTS.reduce((n, h) => n + (counts.get(h) || 0), 0);
-  const unjudged = [];
+  const unjudged = []; const unresolved = [];
   return {
     unjudged,
+    unresolved,
     judge(name, resolved) {
       const host = /^https:\/\//i.test(resolved) ? hostOf(resolved) : null;
       if (!host || CODE_HOSTS.has(host) || PUBLIC_HOSTS.includes(host)) return null;
@@ -155,4 +157,4 @@ function withHostNotChecked(report, notChecked) {
   return { ...out, verdict: 'NOT CHECKED', status: 'NOT CHECKED', ok: false, reason };
 }
 
-module.exports = { isUnjudgedLockfile, withHostNotChecked, PUBLIC_HOSTS, readRegistryConfig, createHostJudge, isSafeGitPin, isCleartextGit, hostOf };
+module.exports = { isGitRef, isUnjudgedLockfile, withHostNotChecked, PUBLIC_HOSTS, readRegistryConfig, createHostJudge, isSafeGitPin, isCleartextGit, hostOf };

@@ -11,7 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { stripPythonStringsAndComments } = require('./source-strip');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { readRegistryConfig, createHostJudge, isSafeGitPin, isCleartextGit, isUnjudgedLockfile, withHostNotChecked } = require('./lockfile-resolved-judge');
+const { readRegistryConfig, createHostJudge, isSafeGitPin, isCleartextGit, isGitRef, hostOf, isUnjudgedLockfile, withHostNotChecked } = require('./lockfile-resolved-judge');
 
 const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024;
 const DEFAULT_MAX_DEPTH = 12;
@@ -368,6 +368,8 @@ function auditLockEntry(pkgKey, entry, rawText, filePath, findings, weakEntries,
   const kind = classifyIntegrity(integrity);
   if (kind === 'sha1-only') { weakEntries.push({ pkgKey, line }); return true; }
   if (kind === 'ok' || (!integrity && isSafeGitPin(gitRef))) return true;
+  // Only a registry tarball (http/https resolved) or a git ref should carry integrity; no resolved URL means the lockfile has no evidence either way.
+  if (!integrity && !hostOf(resolved) && !isGitRef(gitRef)) { hostJudge.unresolved.push(pkgKey); return false; }
   findings.push(makeFinding('pkg-lockfile-integrity-tamper', {
     ecosystem: 'npm', file: filePath, line, package: pkgKey, evidence: { entry: pkgKey, issue: integrity ? 'invalid-integrity-hash' : 'missing-integrity-hash', integrity: integrity || null },
     message: `Lockfile entry "${pkgKey}" is ${integrity ? 'using a malformed' : 'missing an'} integrity hash (expected sha256/sha384/sha512)`,
@@ -402,6 +404,7 @@ function scanPackageLock(input, opts = {}) {
   }
   if (weakEntries.length > 0) findings.push(weakHashFinding(weakEntries, filePath));
   const report = summarizeReport(findings, { filePath, checkedEntries });
+  report.summary.unresolvedEntries = hostJudge.unresolved.length;
   if (hostJudge.unjudged.length === 0) return report;
   const hostNotChecked = { check: 'lockfile-resolved-host', reason: (options.registryConfig && options.registryConfig.reason) || 'no registry config supplied', unjudged: hostJudge.unjudged.length };
   if (report.verdict !== 'PASSED') return { ...report, hostNotChecked };
@@ -438,7 +441,7 @@ function scanSupplyChainDirectory(rootDir, opts = {}) {
   const maxDepth = typeof opts.maxDepth === 'number' ? opts.maxDepth : DEFAULT_MAX_DEPTH;
   const maxFiles = typeof opts.maxFiles === 'number' ? opts.maxFiles : DEFAULT_MAX_FILES;
   const scannedFiles = []; const skippedFiles = []; const findings = [];
-  let manifestsScanned = 0; let lockfilesScanned = 0; const hostNotChecked = [];
+  let manifestsScanned = 0; let lockfilesScanned = 0; const hostNotChecked = []; let unresolvedEntries = 0;
   const visitedDirs = new Set([realRoot]);
   const queue = [{ dir: realRoot, ancestors: [], depth: 0 }];
   while (queue.length > 0 && scannedFiles.length < maxFiles) {
@@ -471,12 +474,12 @@ function scanSupplyChainDirectory(rootDir, opts = {}) {
       if (report.verdict === 'NOT CHECKED') { skippedFiles.push({ file: rel, reason: report.reason || 'unparseable' }); continue; }
       scannedFiles.push(rel);
       if (kind === 'lockfile') lockfilesScanned += 1; else manifestsScanned += 1;
-      findings.push(...report.findings);
+      findings.push(...report.findings); unresolvedEntries += report.summary.unresolvedEntries || 0;
     }
   }
   if (manifestsScanned === 0 && lockfilesScanned === 0) {
     return notCheckedReport('No supported package manifests or lockfiles found', { scannedFiles, skippedFiles, summaryExtra: { manifestsScanned: 0, lockfilesScanned: 0, skipped: skippedFiles.length } });
   }
-  return withHostNotChecked(summarizeReport(findings, { scannedFiles, skippedFiles, summaryExtra: { manifestsScanned, lockfilesScanned, skipped: skippedFiles.length } }), hostNotChecked);
+  return withHostNotChecked(summarizeReport(findings, { scannedFiles, skippedFiles, summaryExtra: { manifestsScanned, lockfilesScanned, unresolvedEntries, skipped: skippedFiles.length } }), hostNotChecked);
 }
 module.exports = { PKG_SUPPLY_CHAIN_RULES, damerauLevenshtein, scanPackageManifest, scanPackageLock, scanSupplyChainDirectory };
