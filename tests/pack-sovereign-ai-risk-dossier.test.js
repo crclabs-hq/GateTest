@@ -169,6 +169,8 @@ describe('packs/sovereign-ai-risk-dossier — review repairs (read-only review 2
       const res = runDir(plain);
       assert.equal(res.findings.filter((f) => f.ruleId === 'airisk-incident-readiness-gap').length, 0);
       assert.equal(res.domains.incidentReadiness, 'NOT CHECKED');
+      assert.equal(res.verdict, 'NOT CHECKED', 'a non-empty repo with no AI evidence must never read PASSED');
+      assert.ok(res.notChecked.some((n) => n.reason === 'no AI/agent evidence in scope'));
       const agent = path.join(tmp, 'agent');
       write(agent, '.mcp.json', JSON.stringify({ mcpServers: { local: { command: 'npx', args: ['@gatetest/mcp-server@1.63.0'] } } }));
       assert.ok(runDir(agent).findings.some((f) => f.ruleId === 'airisk-incident-readiness-gap'));

@@ -269,6 +269,7 @@ module.exports = definePack({
     }, notChecked);
     const hasAiScope = inv.status !== 'NOT CHECKED' || buckets.mcpFiles.length > 0 || Boolean(governance);
     const inc = evaluateIncidentReadiness(ctx, targetDir, repoName, incidentInput, timestamp, notChecked, hasAiScope);
+    if (!hasAiScope && !incidentInput) notChecked.push({ path: '.', domain: 'sovereignAiRisk', reason: 'no AI/agent evidence in scope' });
     const findings = [...agent.findings, ...inv.findings, ...conf.findings, ...inc.findings]
       .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.ruleId.localeCompare(b.ruleId));
     const blockingCount = findings.filter((f) => f.decision.effect === 'block').length;
