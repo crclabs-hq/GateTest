@@ -49,6 +49,15 @@ describe('go prover walks every block shape', () => {
   it('QUIET: a taint reassigned to a constant in a bare block does not reach the sink', () => {
     assert.deepEqual(run('q := r.FormValue("x")\n{\nq = "const"\ndb.Query("select " + q)\n}'), []);
   });
+  it('FIRES: := in a bare block shadows, so the outer taint still reaches the sink', () => {
+    assert.deepEqual(run('q := r.FormValue("x")\n{\nq := "c"\n_ = q\n}\ndb.Query("select " + q)'), ['security:go-sql-concat']);
+  });
+  it('QUIET: the shadowing := inside the block is constant at its own sink', () => {
+    assert.deepEqual(run('q := r.FormValue("x")\n{\nq := "c"\ndb.Query("select " + q)\n}'), []);
+  });
+  it('QUIET: plain reassignment of the outer variable clears its taint', () => {
+    assert.deepEqual(run('q := r.FormValue("x")\nq = "c"\ndb.Query("select " + q)'), []);
+  });
   it('QUIET: a composite literal is not mistaken for a block', () => {
     assert.deepEqual(run('m := map[string]string{"a": "b"}\ndb.Query("select 1")\n_ = m'), []);
   });

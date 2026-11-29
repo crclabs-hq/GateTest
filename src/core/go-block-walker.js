@@ -91,4 +91,24 @@ function nestedBodies(tokens, start, end, pairs) {
   return bodies.sort((a, b) => a[0] - b[0]);
 }
 
-module.exports = { BLOCK_KW, findAssign, opensHeader, nestedBodies };
+const SCOPE_MAPS = ['tainted', 'ptainted', 'bools', 'weakHashes'];
+
+/**
+ * Run `walk` as a nested block scope: a name declared with `:=` inside it shadows the
+ * outer variable, so its state is discarded at the closing brace. Plain assignment
+ * (`=`, `+=`) to an outer name is not a declaration and keeps its effect.
+ */
+function withBlockScope(scope, walk) {
+  const outerDeclared = scope.declared;
+  const mine = new Set();
+  scope.declared = mine;
+  const snap = SCOPE_MAPS.map((k) => new Map(scope[k]));
+  try { walk(); } finally {
+    SCOPE_MAPS.forEach((k, n) => {
+      for (const name of mine) { if (snap[n].has(name)) scope[k].set(name, snap[n].get(name)); else scope[k].delete(name); }
+    });
+    scope.declared = outerDeclared;
+  }
+}
+
+module.exports = { BLOCK_KW, findAssign, opensHeader, nestedBodies, withBlockScope };
