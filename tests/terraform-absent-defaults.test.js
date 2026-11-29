@@ -1,0 +1,73 @@
+const { describe, it } = require('node:test');
+const assert = require('node:assert');
+const { parseTerraformAst } = require('../src/core/ast-hcl');
+const { scanMultiCloud } = require('../src/core/terraform-multicloud-rules');
+const { directoryContext } = require('../src/core/terraform-absent-defaults');
+const { resolveMajor } = require('../src/core/terraform-provider-version');
+
+const provider = (version) => `terraform {\n required_providers {\n azurerm = {\n source = "hashicorp/azurerm"\n version = "${version}"\n }\n }\n}\n`;
+const account = (body) => `resource "azurerm_storage_account" "s" {\n name = "x"\n${body}\n}`;
+
+/** Hits as `id` or `id!` (advisory) for every resource in a directory made of `files`. */
+function scan(...files) {
+  const asts = files.map((f) => parseTerraformAst(f));
+  const ctx = directoryContext(asts);
+  return asts.flatMap((a) => a.resources.flatMap((r) => scanMultiCloud(r, a.env, ctx).map((h) => (h.advisory ? `${h.id}!` : h.id))));
+}
+
+const SECURE = ' min_tls_version = "TLS1_2"\n allow_nested_items_to_be_public = false\n public_network_access_enabled = false';
+
+describe('terraform insecure provider defaults fire on an absent argument', () => {
+  it('azure-storage-public-blob: absent on azurerm 3.x fires; explicit false, a variable, a dynamic block and 4.x stay quiet', () => {
+    assert.ok(scan(provider('~> 3.0'), account('')).includes('azure-storage-public-blob'));
+    assert.ok(!scan(provider('~> 3.0'), account(SECURE)).includes('azure-storage-public-blob'));
+    assert.ok(!scan(provider('~> 3.0'), account(' allow_nested_items_to_be_public = var.pub')).includes('azure-storage-public-blob'));
+    assert.ok(!scan(provider('~> 3.0'), account(' dynamic "network_rules" {\n for_each = []\n content {}\n }')).includes('azure-storage-public-blob'));
+    assert.ok(!scan(provider('~> 4.0'), account('')).includes('azure-storage-public-blob'));
+  });
+
+  it('azure-storage-weak-tls: absent on azurerm 2.x fires; TLS1_2, a variable and 4.x stay quiet; 3.x is advisory', () => {
+    assert.ok(scan(provider('~> 2.99'), account('')).includes('azure-storage-weak-tls'));
+    assert.ok(!scan(provider('~> 2.99'), account(SECURE)).includes('azure-storage-weak-tls'));
+    assert.ok(!scan(provider('~> 2.99'), account(' min_tls_version = var.tls')).includes('azure-storage-weak-tls'));
+    assert.ok(!scan(provider('~> 4.0'), account('')).includes('azure-storage-weak-tls'));
+    assert.ok(scan(provider('~> 3.0'), account('')).includes('azure-storage-weak-tls!'));
+  });
+
+  it('azure-storage-public-network: absent fires; explicit false, a variable, network_rules and a network-rules resource stay quiet', () => {
+    assert.ok(scan(provider('~> 4.0'), account('')).includes('azure-storage-public-network'));
+    assert.ok(!scan(provider('~> 4.0'), account(SECURE)).includes('azure-storage-public-network'));
+    assert.ok(!scan(provider('~> 4.0'), account(' public_network_access_enabled = var.pna')).includes('azure-storage-public-network'));
+    assert.ok(!scan(provider('~> 4.0'), account(' network_rules {\n default_action = "Deny"\n }')).includes('azure-storage-public-network'));
+    const rules = 'resource "azurerm_storage_account_network_rules" "r" {\n default_action = "Deny"\n}';
+    assert.ok(!scan(provider('~> 4.0'), account(''), rules).includes('azure-storage-public-network'));
+  });
+
+  it('an unresolvable provider version is advisory, never a verdict', () => {
+    const none = scan(account(''));
+    assert.ok(none.includes('azure-storage-public-blob!') && none.includes('azure-storage-weak-tls!'));
+    assert.ok(!none.includes('azure-storage-public-blob'));
+    assert.ok(scan(provider('>= 3.0'), account('')).includes('azure-storage-public-blob!'));
+  });
+
+  it('a module call does not make a sibling resource absent-insecure', () => {
+    const call = 'module "m" {\n source = "./m"\n allow_nested_items_to_be_public = false\n}';
+    assert.deepStrictEqual(scan(provider('~> 4.0'), call, account(SECURE)), []);
+  });
+
+  it('no context (a caller without directory scope) never reports an absence', () => {
+    const ast = parseTerraformAst(account(''));
+    assert.deepStrictEqual(scanMultiCloud(ast.resources[0], ast.env), []);
+  });
+
+  it('resolveMajor reads constraint sets', () => {
+    assert.strictEqual(resolveMajor(['~> 3.0']), 3);
+    assert.strictEqual(resolveMajor(['>= 3.0, < 4.0']), 3);
+    assert.strictEqual(resolveMajor(['>= 3.0']), null);
+    assert.strictEqual(resolveMajor([]), null);
+  });
+});
+
+// control-pair: terraform:azure-storage-public-blob
+// control-pair: terraform:azure-storage-weak-tls
+// control-pair: terraform:azure-storage-public-network
