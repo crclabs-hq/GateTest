@@ -7,7 +7,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { makeTempDir } = require('./helpers/tmp-dir');
-const { DISCLAIMER, MANIFEST_NAME_LIST, EU_AI_ACT_PREDICATE_TYPE, auditEuAiAct, toSarif, renderMarkdown, signEuAiActReport, verifyEuAiActEnvelope } = require('../src/core/eu-ai-act-audit');
+const { DSSE_PAYLOAD_TYPE, dssePae } = require('../src/core/merge-attestation');
+const { canonicalJson } = require('../src/core/report-provenance');
+const { SELF_DECLARED_NOTE, MANIFEST_SCHEMA_HELP, DISCLAIMER, MANIFEST_NAME_LIST, EU_AI_ACT_PREDICATE_TYPE, auditEuAiAct, toSarif, renderMarkdown, signEuAiActReport, verifyEuAiActEnvelope } = require('../src/core/eu-ai-act-audit');
 
 const CLI = path.join(__dirname, '..', 'bin', 'gatetest-ai-act-audit.js');
 const proven = (ruleId) => ({ rules: [{ ruleId, module: 'euAiAct', tp: 100, fp: 0, controlPairs: 1 }] });
@@ -175,5 +177,38 @@ describe('eu-ai-act-audit control pairs (Art. 9-15)', () => {
     assert.equal(JSON.parse(Buffer.from(rep.dsse.payload, 'base64').toString('utf8')).predicate.disclaimer, DISCLAIMER);
     assert.ok(runCli(['--help']).stdout.includes(DISCLAIMER));
     assert.ok(!/attest|Type II|conformity/i.test(rep.markdown.replace(DISCLAIMER, '')));
+  });
+
+  it('an absent key is NOT CHECKED, not ADVISORY (reviewer case: high-risk with 30-day logs and oversight false)', () => {
+    const rep = auditEuAiAct({ dir: plant({ 'ai-system.json': { risk_tier: 'high', automatic_logging: true, log_retention_days: 30, human_oversight_enabled: false } }) });
+    const by = (a) => rep.articlesMatrix.find((m) => m.article === a).status;
+    assert.equal(by('Art.12'), 'ADVISORY'); assert.equal(by('Art.14'), 'ADVISORY');
+    for (const a of ['Art.9', 'Art.10', 'Art.15']) assert.equal(by(a), 'NOT CHECKED', a);
+    assert.equal(rep.findings.length, 2);
+    const bare = auditEuAiAct({ dir: plant({ 'ai-system.json': { system_id: 'x', risk_tier: 'high' } }) });
+    assert.equal(bare.verdict, 'NOT CHECKED'); assert.equal(bare.findings.length, 0);
+  });
+
+  it('self-declared note is in help, markdown, JSON and DSSE when a manifest was read; the six-month rule carries its qualifier', () => {
+    const kp = crypto.generateKeyPairSync('ed25519', { publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+    const rep = auditEuAiAct({ dir: plant({ 'ai-system.json': COMPLIANT }), privateKeyPem: kp.privateKey });
+    assert.equal(rep.selfDeclaredNote, SELF_DECLARED_NOTE); assert.ok(rep.markdown.includes(SELF_DECLARED_NOTE));
+    assert.ok(MANIFEST_SCHEMA_HELP.includes(SELF_DECLARED_NOTE) && !/proves/.test(MANIFEST_SCHEMA_HELP));
+    assert.match(MANIFEST_SCHEMA_HELP, /unless Union or national law provides otherwise/);
+    assert.equal(JSON.parse(Buffer.from(rep.dsse.payload, 'base64').toString('utf8')).predicate.selfDeclaredNote, SELF_DECLARED_NOTE);
+    const low = auditEuAiAct({ dir: plant({ 'ai-system.json': { log_retention_days: 30 } }) });
+    assert.match(low.findings[0].message, /unless Union or national law provides otherwise/);
+    assert.ok(!auditEuAiAct({ dir: plant({}) }).markdown.includes(SELF_DECLARED_NOTE));
+  });
+
+  it('the verifier rejects a correctly signed predicate that lacks the disclaimer', () => {
+    const kp = crypto.generateKeyPairSync('ed25519', { publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+    const env = auditEuAiAct({ dir: plant({ 'ai-system.json': COMPLIANT }), privateKeyPem: kp.privateKey }).dsse;
+    assert.equal(verifyEuAiActEnvelope(env, kp.publicKey).verified, true);
+    const stmt = JSON.parse(Buffer.from(env.payload, 'base64').toString('utf8')); delete stmt.predicate.disclaimer;
+    const payload = Buffer.from(canonicalJson(stmt), 'utf8');
+    const sig = crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payload), crypto.createPrivateKey(kp.privateKey)).toString('base64');
+    const res = verifyEuAiActEnvelope({ payloadType: DSSE_PAYLOAD_TYPE, payload: payload.toString('base64'), signatures: [{ keyid: env.signatures[0].keyid, sig }] }, kp.publicKey);
+    assert.equal(res.verified, false); assert.match(res.reason, /disclaimer/);
   });
 });
