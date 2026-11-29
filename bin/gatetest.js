@@ -268,9 +268,10 @@ const HELP = `
     --enforce-standing Let each rule's measured precision decide whether it
                        blocks (ADR-021): a proven rule (Wilson lower bound
                        >= 0.95) blocks, 0.80 to 0.95 is a warning, below
-                       that is reported as not checked. Rules that block
-                       today without enough judged findings keep blocking,
-                       labelled, until the grace date. Hosted scans enforce
+                       that is reported as not checked. A rule without
+                       enough judged findings is advisory ("unproven —
+                       advisory until measured"), never blocking; there is
+                       no grace period (ended 2026-11-29). Hosted scans enforce
                        by default; or set gate.enforceStanding, or
                        GATETEST_ENFORCE_STANDING=1 (=0 forces it off).
     --sovereign        Sovereign appliance mode: activates strict rule-standing

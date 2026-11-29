@@ -1,6 +1,8 @@
 # ADR-034: Launch precision: a benchmark programme, labelled answer keys, engines as lab yardsticks only, AI referee, report-first default
 
 **Status:** PROPOSED, 2026-11-25; revised the same day after Craig's direction on the benchmark programme and on third-party engines. Design only; nothing in this PR changes code. Stages 0 to 7 below are routine work inside the approved architecture; the stages that change what blocks at launch, buy data or choose a packaging tool wait for Craig (section 10 and 14).
+**Stage 7 launch default decided 2026-11-29 (Craig, owner), ADR-034 section 10:** "End grace now (Recommended)". The grace in `rule-standing.js` was removed rather than waited out (constants and helpers deleted); only a proven rule blocks, on hosted scans, the App and the CLI alike. The grace rows below (the 2027-01-17 end date, `GRACE_DAYS`) are history. Measured then: answer keys 98/171 = 0.573, unseen holdouts 81/163 = 0.497.
+
 **Plan items:** `GT-F.315` (umbrella) and `GT-F.316` to `GT-F.329` in `docs/plans/build-plan.json`, decisions `D-BM1` to `D-BM3` (the plan has no "proposed" status; items are `open`).
 **Number:** 034. Highest file on `merjax/main` was 032 when this was written; 033 is taken by the flywheel recipe-lookup ADR of PR 10095.
 **Builds on:** ADR-021 (rule standing gates blocking), ADR-030 (model gateway and redactor; PROPOSED, not built), ADR-029 (amber state), DOCTRINE 2, 3, 16.
