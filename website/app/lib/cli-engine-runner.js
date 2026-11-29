@@ -42,7 +42,7 @@ const { expandOneHop, repoWideModules, diffScopeSentence, diffScopeLimit } = req
 const { bandCountsOfResult } = require('./severity-map');
 const { scopedTrust, carriesSuppressed, carryAsFindings } = require('../../../src/core/trust-context.js');
 const { loggedFailure } = require('./api-error');
-const { stripWorkRoot } = require('./not-checked-copy');
+const { stripWorkRoot } = require('./not-checked-copy'); const { skipFieldsOf } = require('./skip-reason');
 
 /**
  * @typedef {{ path: string; content: string }} RepoFile
@@ -380,7 +380,7 @@ function translateResult(r) {
     details,
     ...(findings.length > 0 ? { findings } : {}),
     bands: bandCountsOfResult(r),
-    ...(r.skipped ? { skipped: r.skipped } : {}),
+    ...skipFieldsOf(r, totalChecksForModule === 0 && !crashed, status),
     // A module that could not look here (runner skipKind 'not_checked', e.g. cveFeed with undetailed advisories): the
     // reason rides the envelope so the hosted verdict names it beside a clean result (gate-verdict.js notCheckedModulesOf).
     ...(r.skipKind === 'not_checked' && !crashed ? { notChecked: capText(r.skipped || r.error || 'not checked', 300) } : {}),

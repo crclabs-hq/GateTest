@@ -53,7 +53,7 @@
 // own gate-status.js (the console banner and the CLI summary use the same).
 const { unreadCauseText } = require('./oversize-read');
 const { moduleLabel } = require('./module-label');
-const { customerReason, customerCoverageReason, customerRuleId } = require('./not-checked-copy');
+const { customerReason, customerCoverageReason, customerRuleId } = require('./not-checked-copy'); const { customerCoverageCause } = require('./coverage-reason');
 const { ruleIdentity } = require('../../../src/core/rule-identity.js');
 const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES, BUDGET_SKIP_REASON } = require('../../../src/core/gate-status.js');
 
@@ -120,7 +120,7 @@ function notCheckedModulesOf(scanResult) {
   const modules = Array.isArray(scanResult && scanResult.modules) ? scanResult.modules : [];
   return modules
     .filter((m) => m && m.notChecked && !m.crashed && !LICENSED_MODULE_IDS.includes(m.name))
-    .map((m) => ({ name: String(m.name), reason: neutralReason(String(m.notChecked)) }));
+    .map((m) => ({ name: String(m.name), reason: neutralReason(String(m.notChecked))}));
 }
 
 /** The longest a not-checked reason runs in a status line or comment before it is cut. */
@@ -1106,9 +1106,9 @@ function treeCoverageOf(scanResult) {
   const read = typeof scanResult.filesAnalysed === 'number' ? scanResult.filesAnalysed : null;
   const total = typeof scanResult.filesInRepo === 'number' ? scanResult.filesInRepo : null;
   const counts = (read !== null && total !== null ? `${read} of ${total} files read` : 'only part of the repository was read') + (changedRead ? `, ${changedRead}` : '');
-  const reason = typeof scanResult.coverageReason === 'string' && scanResult.coverageReason ? customerCoverageReason(scanResult.coverageReason) : null;
-  const why = reason ? ` (the whole-repository archive was not used: ${reason.slice(0, 200)})` : '';
-  return { truncated: true, filesAnalysed: read, filesInRepo: total, reason, sentence: `${counts}${why} — a verdict on those files; checks that a file, entry or route is missing were not made`, changedRead };
+  const cc = customerCoverageCause(scanResult);
+  const why = cc ? ` (${cc.cause})` : '';
+  return { truncated: true, filesAnalysed: read, filesInRepo: total, reason: cc ? customerCoverageReason(cc.text) : null, cause: cc ? cc.cause : null, sentence: `${counts}${why} — a verdict on those files; checks that a file, entry or route is missing were not made`, changedRead };
 }
 
 /**

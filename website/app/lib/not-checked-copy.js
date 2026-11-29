@@ -232,6 +232,8 @@ function summarizeNotChecked(list) {
  */
 function customerCoverageReason(reason) {
   const text = typeof reason === 'string' ? reason : '';
+  // The sentences coverage-reason.js authors (counts and a cap name, no host text): already customer copy.
+  if (/^(?:\d{1,7} of \d{1,7} files read|only part of the repository was read) \([^()]{1,200}\)$/.test(text)) return text;
   const m = /(?:\bHTTP\s+|\banswered\s+|\bstatus\s+|\()([45]\d\d)\b/i.exec(text);
   return m ? `the git host answered HTTP ${m[1]}` : customerReason(text, undefined, 'failed');
 }

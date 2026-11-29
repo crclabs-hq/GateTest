@@ -25,6 +25,7 @@ import { HOSTED_SCAN_BUDGET_MS, HOSTED_LOAD_ALLOWANCE_MS } from "./scan-queue-st
 import { hostedEngineBudget } from "./hosted-budget";
 import { readBlob } from "./gluecron-client";
 import { customerFailure, customerReason } from "./not-checked-copy";
+import { coverageFieldsOf } from "./coverage-reason";
 import { loggedFailure } from "./api-error";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("./repo-url") as {
@@ -197,8 +198,8 @@ export interface ScanResult {
   filesAnalysed?: number;
   filesInRepo?: number;
   coverageTruncated?: boolean;
-  /** why the host archive was not used and the read fell back to a capped per-file sample (gate-verdict.js prints it) */
-  coverageReason?: string | null;
+  /** why the read was partial (coverage-reason.js: always set with coverageTruncated); kind is the machine-readable cause */
+  coverageReason?: string | null; coverageReasonKind?: string | null;
   /** files the host refused or failed to serve (429 / 5xx / network): unread, not absent. gate-verdict.js reads it so the scan is partial / not checked, never passed. */
   readCoverage?: { intended: number; unread: number; statuses: Record<string, number>; unreadPaths: string[] } | null;
   engine?: "cli" | "runTier";
@@ -452,6 +453,7 @@ async function runGitlabScan(
     filesAnalysed: fileContents.length,
     filesInRepo: files.length,
     coverageTruncated: loaded.truncated,
+    ...coverageFieldsOf({ truncated: loaded.truncated === true, filesAnalysed: fileContents.length, filesInRepo: files.length, cap: null }),
     engine: engineUsed,
     findings,
     findingSummary,
@@ -903,11 +905,8 @@ export async function runScan(
     filesInRepo: files.length,
     // A result the child had to trim to the server's cap says so here (engineMeta.resultTruncated), never silently.
     coverageTruncated: loaded.truncated || workspaceTruncated || Boolean(engineMeta && engineMeta.resultTruncated),
-    coverageReason: loaded.archiveFallback
-      ? loaded.archiveFallback.reason
-      : (workspaceTruncated
-        ? `Workspace size cap exceeded: ${workspaceDroppedCount} file(s) were not written to the scan workspace`
-        : (engineMeta && engineMeta.resultTruncated ? String((engineMeta.resultTruncated as { reason?: unknown }).reason) : null)),
+    ...coverageFieldsOf({ truncated: loaded.truncated === true, archiveFallbackReason: loaded.archiveFallback ? loaded.archiveFallback.reason : null, workspaceTruncated, workspaceDroppedCount,
+      resultTruncated: engineMeta?.resultTruncated as { reason?: unknown } | undefined, filesAnalysed: filesAnalysedCount, filesInRepo: files.length, cap: engineTier ? ENGINE_MAX_FILES : null }),
     readCoverage: loaded.readCoverage && loaded.readCoverage.unread > 0 ? loaded.readCoverage : null,
     unreadFiles: loaded.unreadFiles && loaded.unreadFiles.binary + loaded.unreadFiles.oversize + loaded.unreadFiles.unspecified > 0 ? loaded.unreadFiles : null,
     engine: engineUsed,

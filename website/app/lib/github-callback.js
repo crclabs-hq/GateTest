@@ -30,6 +30,7 @@ const { isTierExclusionDeferral } = require('./tier-exclusions');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { GATE_SHAPES } = require('../../../src/core/gate-status.js');
+const { skipLabelOf } = require('./skip-reason');
 const { computeGateVerdict, commitStateOf, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, notCheckedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, baseUnreadOf, unreadChangedLines, unreadChangedStatusText, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
@@ -362,8 +363,7 @@ function notCheckedLines(scanResult, modules) {
   }
   if (scanResult.coverageTruncated === true && typeof scanResult.filesAnalysed === 'number' && typeof scanResult.filesInRepo === 'number') {
     const covered = treeCoverageOf(scanResult);
-    const why = covered.reason ? customerCoverageReason(covered.reason) : null;
-    const cause = why ? `the whole-repository archive was not used (${why.slice(0, 200)})` : 'the repository is over the per-scan file cap';
+    const cause = covered.cause || 'the repository is over the per-scan file cap';
     out.push(`> **Coverage:** ${scanResult.filesAnalysed} of ${scanResult.filesInRepo} files analysed${covered.changedRead ? `, ${covered.changedRead}` : ''} — ${cause}, so ${scanResult.filesInRepo - scanResult.filesAnalysed} file${scanResult.filesInRepo - scanResult.filesAnalysed === 1 ? ' was' : 's were'} not read.`);
   }
   // Files no scan can read (binary, over the per-file limit): said whenever there are any (KI 182).
@@ -408,7 +408,7 @@ function notCheckedLines(scanResult, modules) {
   const notRun = [
     ...couldNotLook.map((m) => `\`${m.name}\` (${customerReason(m.reason, m.name)})`),
     ...deferred.map((d) => `\`${d && d.module ? d.module : d}\`${d && d.runsIn ? ` (runs in ${d.runsIn})` : ''}`),
-    ...skipped.filter((n) => !deferred.some((d) => (d && d.module) === n)).map((n) => `\`${n}\``),
+    ...skipped.filter((n) => !deferred.some((d) => (d && d.module) === n)).map((n) => skipLabelOf(modules.find((m) => m && m.name === n))),
   ];
   if (notRun.length) out.push(`> **Not checked:** ${notRun.join(', ')}`);
   for (const l of licensedNotCheckedLines(scanResult.engineMeta)) out.push(`> **Not checked:** ${l}`);
@@ -802,7 +802,7 @@ function publicCoverageComplete(scanResult) {
     const noFinding = !(m.issues > 0);
     if (m.error || m.timedOut === true || ((m.status === 'failed' || m.status === 'error' || m.status === 'timeout') && noFinding)) return false;
     if (m.status === 'skipped' || m.status === 'deferred') {
-      const byDesign = standing.has(m.name) || (m.status === 'skipped' && m.checks === 0 && !m.skipped);
+      const byDesign = standing.has(m.name) || (m.status === 'skipped' && m.checks === 0 && (!m.skipped || m.skipReason === 'no-checks'));
       if (!byDesign) return false;
     }
   }
