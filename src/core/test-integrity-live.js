@@ -239,12 +239,13 @@ function closeLine(lines, from) {
 /** Build the prover for one diff: `prove(p, at, assertion)` is true only for an added line proven to run. */
 function createLive(prepared, readHead) {
   const adds = new Map();
-  const removed = new Map();
+  // Every line any file of this diff removes: a line the diff moves to another file is carried, not new (a split test file).
+  const removedAnywhere = new Set();
   for (const p of prepared) {
-    if (!adds.has(p.file)) { adds.set(p.file, new Map()); removed.set(p.file, new Set()); }
+    if (!adds.has(p.file)) { adds.set(p.file, new Map()); }
     p.sign.forEach((sg, i) => {
       if (sg === '+') adds.get(p.file).set(p.line(i), squash(p.code[i]));
-      else if (sg === '-') removed.get(p.file).add(squash(p.code[i]));
+      else if (sg === '-') removedAnywhere.add(squash(p.code[i]));
     });
   }
   const views = new Map();
@@ -281,7 +282,7 @@ function createLive(prepared, readHead) {
   const carried = (p, v, k) => {
     const line = v.lineNo(k);
     const mine = adds.get(p.file);
-    return !mine.has(line) || removed.get(p.file).has(mine.get(line));
+    return !mine.has(line) || removedAnywhere.has(mine.get(line));
   };
   // The frames around line `idx` and whether they prove it runs (helper calls resolved up to `depth` levels).
   const frameProof = (p, v, idx, depth) => {

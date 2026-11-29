@@ -94,10 +94,15 @@ function standsAsAssertion(p, i, live, replacing = false) {
 /** Every added assertion in the diff, per file, as a pool a removed one can have MOVED into. */
 function addedAssertionPools(prepared, live) {
   const pools = new Map();
+  // Statements this diff removes, whitespace collapsed: an added line that is one of them verbatim is a move even in a form callShape
+  // does not read (`for (...) assert.ok(...)`), provided it is proven to run where it stands.
+  const removedText = new Set();
+  for (const p of prepared) p.sign.forEach((sg, i) => { if (sg === '-' && isAssertion(p, i)) removedText.add(squash(p.raw[i])); });
   for (const p of prepared) {
     if (!pools.has(p.file)) pools.set(p.file, []);
     p.sign.forEach((sg, i) => {
-      if (sg === '+' && isAssertion(p, i) && !NEUTERED_RE.test(p.code[i]) && standsAsAssertion(p, i, live)) {
+      const stands = () => standsAsAssertion(p, i, live) || (p.lang === 'js' && !callShape(p, i) && removedText.has(squash(p.raw[i])) && standsAsAssertion(p, i, live, true));
+      if (sg === '+' && isAssertion(p, i) && !NEUTERED_RE.test(p.code[i]) && stands()) {
         // The tokens of the live code only: a trailing comment holds none of what the line asserts.
         const live = p.code[i].length === p.raw[i].length ? p.raw[i].slice(0, p.code[i].trimEnd().length) : p.raw[i];
         const tokens = new Set(tokensOf(live));
