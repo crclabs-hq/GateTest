@@ -125,15 +125,15 @@ function evaluateAstDomain(ctx, targetDir, notChecked) {
       for (const hit of taint.findings || []) {
         findings.push(makeFinding({
           ruleId: 'critical-ast-deal-blocker', prover: 'cfg-taint', file: file.relPath, line: hit.line || 1,
-          blocking: true, basis: 'cfg-taint-proven',
-          message: `Untrusted input (${hit.source}) flows to ${hit.sink} sink`,
+          blocking: !file.illustration, basis: file.illustration ? 'cfg-taint-illustration-advisory' : 'cfg-taint-proven',
+          message: `Untrusted input (${hit.source}) flows to ${hit.sink} sink${file.illustration ? ' (sample code, not the shipped application: advisory)' : ''}`,
           suggestion: `Sanitize or parameterize untrusted input before reaching ${hit.sink} in ${file.relPath}.`,
           extra: { astRule: `taint:${hit.sink}`, sink: hit.sink, source: hit.source },
         }));
       }
     } else if (PHP_EXTS.has(file.ext) && typeof ctx.analyzePhpSource === 'function') {
       for (const hit of ctx.analyzePhpSource(file.content, file.relPath, phpFor(file.relPath)).findings || []) {
-        const isBlock = String(hit.severity || 'error').toLowerCase() !== 'warning';
+        const isBlock = String(hit.severity || 'error').toLowerCase() !== 'warning' && !file.illustration;
         findings.push(makeFinding({
           ruleId: 'critical-ast-deal-blocker', prover: 'ast-php', file: file.relPath, line: hit.line || 1,
           blocking: isBlock, basis: isBlock ? 'ast-php-proven' : 'ast-php-advisory',
@@ -146,7 +146,7 @@ function evaluateAstDomain(ctx, targetDir, notChecked) {
       for (const hit of ctx.analyzePythonSource(file.content, file.relPath).findings || []) {
         findings.push(makeFinding({
           ruleId: 'critical-ast-deal-blocker', prover: 'ast-python', file: file.relPath, line: hit.line || 1,
-          blocking: true, basis: 'ast-python-proven',
+          blocking: !file.illustration, basis: file.illustration ? 'ast-python-illustration-advisory' : 'ast-python-proven',
           message: hit.message || `Python AST vulnerability (${hit.rule || 'python'})`,
           suggestion: hit.suggestion || 'Eliminate untrusted taint flow into dynamic execution or SQL sinks.',
           extra: { astRule: hit.rule || 'python' },

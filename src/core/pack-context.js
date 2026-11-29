@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { isExcludedDirAt } = require('./walk-excludes');
+const { isIllustrationPath } = require('./scan-scope');
 const { runSovereignGate: executeSovereignGate } = require('./sovereign-gate');
 const { analyzePhpWordPress } = require('./ast-php');
 const { collectPluginAuthContext } = require('./ast-php-wp-authz');
@@ -215,7 +216,7 @@ function collectRepoFiles(targetDir, opts = {}) {
       if (extFilter && !extFilter.has(ext)) continue;
       if (files.length >= maxFiles) { truncated = true; break; }
       const content = readRegularFileBounded(full, relPath, rootReal, maxBytes, notChecked);
-      if (content !== null) files.push({ relPath, content, ext });
+      if (content !== null) files.push({ relPath, content, ext, illustration: isIllustrationPath(relPath) });
     }
   }
 

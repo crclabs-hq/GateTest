@@ -180,4 +180,44 @@ describe('JS/TS Generalizable AST/CFG Security Pattern Provers', () => {
     const safeRegex = 'const OK_RE = /^[a-z0-9_-]+$/;\nconst OK_BACKREF = s => s.replace(/(foo)/g, "$1bar");\n';
     assert.deepStrictEqual(analyzeJsTaint(safeRegex, '/app/re-safe.js').findings, []);
   });
+
+  it('<a href> prover: a filesystem listing is not request taint (axios examples/server.js), a request value is', () => {
+    const listing = [
+      "import fs from 'fs';",
+      'const dirs = listDirs(__dirname);',
+      'function listDirs(root) {',
+      '  const out = [];',
+      '  for (const f of fs.readdirSync(root)) out.push(f);',
+      '  return out;',
+      '}',
+      'function tpl() {',
+      '  const links = dirs.map(function (dir) {',
+      "    const url = '/' + dir;",
+      "    return '<li><a href=\"' + url + '\">' + url + '</a></li>';",
+      '  });',
+      "  return '<ul>' + links.join('') + '</ul>';",
+      '}',
+    ].join('\n');
+    assert.deepStrictEqual(analyzeJsTaint(listing, '/app/server.js').findings, [], 'readdirSync-derived url must stay quiet');
+
+    const request = [
+      'function page(req) {',
+      '  const url = req.query.next;',
+      "  return '<li><a href=\"' + url + '\">go</a></li>';",
+      '}',
+    ].join('\n');
+    assert.ok(analyzeJsTaint(request, '/app/page.js').findings.some((f) => f.sink === 'xss'), 'req.query into href must fire');
+
+    const unknownParam = "function page(next) { return '<a href=\"' + next + '\">go</a>'; }";
+    assert.ok(analyzeJsTaint(unknownParam, '/app/p2.js').findings.some((f) => f.sink === 'xss'), 'unknown parameter still fires');
+
+    const helperFedByRequest = [
+      'function listDirs(root) { return fs.readdirSync(root); }',
+      'function page(req) {',
+      '  const dirs = listDirs(req.query.dir);',
+      "  return dirs.map(function (d) { return '<a href=\"' + d + '\">x</a>'; }).join('');",
+      '}',
+    ].join('\n');
+    assert.ok(analyzeJsTaint(helperFedByRequest, '/app/p3.js').findings.some((f) => f.sink === 'xss'), 'listing keyed by request input still fires');
+  });
 });

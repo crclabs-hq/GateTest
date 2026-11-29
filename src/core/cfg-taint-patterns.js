@@ -12,6 +12,7 @@
  */
 
 const { nodeLine, memberPath } = require('./cfg-taint-domain');
+const { allOperandsInternal } = require('./cfg-taint-internal-origin');
 
 const LOOP_TYPES = new Set([
   'ForStatement', 'WhileStatement', 'DoWhileStatement', 'ForInStatement', 'ForOfStatement',
@@ -251,7 +252,7 @@ function inspectBodyProtoPollution(bodyNode, fnName, namedFns, findings) {
   }
 }
 
-function exprContainsUnsafeHrefTemplate(expr) {
+function exprContainsUnsafeHrefTemplate(expr, program) {
   let hasHrefOpen = false;
   let hasDynamicPart = false;
   let hasSafeSchemePrefix = false;
@@ -274,6 +275,7 @@ function exprContainsUnsafeHrefTemplate(expr) {
     }
     return true;
   }, true);
+  if (hasDynamicPart && allOperandsInternal(expr, program)) hasDynamicPart = false;
   return hasHrefOpen && hasDynamicPart && !hasSafeSchemePrefix;
 }
 
@@ -293,17 +295,17 @@ function fnValidatesUrlScheme(fnNode) {
   return validated || (hasUrlFormat && hasPathnameAssign);
 }
 
-function findUnsafeHrefLine(rootNode) {
+function findUnsafeHrefLine(rootNode, program) {
   let hrefLine = null;
   walkAst(rootNode, (n) => {
     if (hrefLine) return false;
-    if (n.type === 'AssignmentExpression' && exprContainsUnsafeHrefTemplate(n.right)) hrefLine = nodeLine(n);
-    else if (n.type === 'ReturnStatement' && exprContainsUnsafeHrefTemplate(n.argument)) hrefLine = nodeLine(n);
-    else if (n.type === 'VariableDeclarator' && exprContainsUnsafeHrefTemplate(n.init)) hrefLine = nodeLine(n);
-    else if (n.type === 'ExpressionStatement' && exprContainsUnsafeHrefTemplate(n.expression)) hrefLine = nodeLine(n);
+    if (n.type === 'AssignmentExpression' && exprContainsUnsafeHrefTemplate(n.right, program)) hrefLine = nodeLine(n);
+    else if (n.type === 'ReturnStatement' && exprContainsUnsafeHrefTemplate(n.argument, program)) hrefLine = nodeLine(n);
+    else if (n.type === 'VariableDeclarator' && exprContainsUnsafeHrefTemplate(n.init, program)) hrefLine = nodeLine(n);
+    else if (n.type === 'ExpressionStatement' && exprContainsUnsafeHrefTemplate(n.expression, program)) hrefLine = nodeLine(n);
     else if (n.type === 'CallExpression') {
       const cp = memberPath(n.callee) || '';
-      if (/(?:^|\.)(?:send|end|write|html)$/.test(cp) && (n.arguments || []).some((a) => exprContainsUnsafeHrefTemplate(a))) {
+      if (/(?:^|\.)(?:send|end|write|html)$/.test(cp) && (n.arguments || []).some((a) => exprContainsUnsafeHrefTemplate(a, program))) {
         hrefLine = nodeLine(n);
       }
     }
@@ -317,7 +319,7 @@ function analyzeServerHrefXss(program, findings) {
   walkAst(program, (fnNode) => {
     if (!FN_TYPES.has(fnNode.type) || !fnNode.body) return true;
     hasAnyFn = true;
-    const hrefExprLine = findUnsafeHrefLine(fnNode.body);
+    const hrefExprLine = findUnsafeHrefLine(fnNode.body, program);
     if (hrefExprLine && !fnValidatesUrlScheme(fnNode)) {
       findings.push({
         sink: 'xss',
@@ -331,7 +333,7 @@ function analyzeServerHrefXss(program, findings) {
   }, false);
 
   if (!hasAnyFn) {
-    const hrefLine = findUnsafeHrefLine(program);
+    const hrefLine = findUnsafeHrefLine(program, program);
     if (hrefLine && !fnValidatesUrlScheme({ body: program })) {
       findings.push({
         sink: 'xss',
