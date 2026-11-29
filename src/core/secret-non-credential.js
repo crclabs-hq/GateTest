@@ -55,8 +55,8 @@ function holdsNonCredentialText(matchText, before = '') {
  */
 function carriesLiveCredential(patterns, vendorTypes, text) {
   const flat = String(text).replace(/\(\?[=!:]|\(\?<[=!]|[()]/g, '');
-  return patterns.some((p) => vendorTypes.has(p.type)
-    && [text, flat].some((t) => new RegExp(p.regex.source, p.regex.flags.replace('g', '')).test(t)));
+  const hits = (re, t) => { re.lastIndex = 0; const hit = re.test(t); re.lastIndex = 0; return hit; };
+  return patterns.some((p) => vendorTypes.has(p.type) && [text, flat].some((t) => hits(p.regex, t)));
 }
 
 module.exports = { holdsNonCredentialText, isValidationMessage, carriesLiveCredential };
