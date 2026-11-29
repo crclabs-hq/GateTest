@@ -438,7 +438,7 @@ const {
   FILENAME_VALUE_RE, CREDENTIAL_SHAPE_MIN_LENGTH, isCredentialShaped, assignmentNamesSomething,
   connectionStringIsInert, isPlaceholderValue, resolveExpansions, secretShape, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, isEnvNameTableEntry, envNamesReadIn, quoteInsideProseString, jsonKeyIsCredential,
 } = require('../core/secret-value-shape');
-const { isMessageText } = require('../core/message-vocabulary');
+const { isMessageText } = require('../core/message-vocabulary'); const { checkEnvTemplates } = require('./secrets-env-template');
 
 /**
  * Words that mark an env-var NAME as secret-bearing for the Fallback Secret
@@ -1847,9 +1847,9 @@ class SecretsModule extends BaseModule {
       }
     }
 
-    // Check for .env files committed to git
+    // Check for .env files committed to git, and live-format keys in dotenv templates
     this._checkEnvFiles(projectRoot, result);
-
+    totalSecrets += checkEnvTemplates(this, projectRoot, result, { vendorTypes: VENDOR_SHAPED_TYPES, isFiller: isFillerValue, documentedExamplesIn, inFixtureDir: (d) => FIXTURE_PATH_RE.test(d), repoRelative });
     // Check .gitignore for secret file patterns
     this._checkGitignore(projectRoot, result, vouched);
 
