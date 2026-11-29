@@ -150,3 +150,39 @@ describe('subset selection and the pinned ground-truth hash', () => {
     }
   });
 });
+
+// CWE-321 / CWE-259 are answered only by the kind of finding that IS that class (map.json cweKinds);
+// a generic token or API-key finding answers CWE-798 only. Control pair: the same line, a different kind.
+describe('the narrowed hard-coded key and password mapping', () => {
+  const MAP = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'reliability-corpus', 'answer-keys', 'map.json'), 'utf8'));
+  const label = (id, cwe, line) => ({ id, is_vulnerable: true, primary_cwe: `CWE-${cwe}`, acceptable_cwes: [`CWE-${cwe}`], file: 'app/crypto.js', location: { start_line: line, end_line: line } });
+  const key = { repo_id: 'r', language: 'javascript', findings: [label('k', 321, 10), label('p', 259, 100), label('c', 798, 200)] };
+  const found = (rule, kind, line) => R.scoreRepos([{ gt: key, findings: [{ file: 'app/crypto.js', line, rule, kind }] }], MAP, () => null).cwes
+    .filter((c) => c.tp > 0).map((c) => c.cwe).sort();
+
+  it('a generic token or API-key finding counts for CWE-798 only, never 321 or 259', () => {
+    for (const kind of ['Token', 'API Key', 'Hardcoded Secret/Token', null]) {
+      assert.deepEqual(found('secrets', kind, 10), [], `${kind} near a 321 label`);
+      assert.deepEqual(found('secrets', kind, 100), [], `${kind} near a 259 label`);
+      assert.deepEqual(found('secrets', kind, 200), ['798'], `${kind} near a 798 label`);
+    }
+  });
+
+  it('committed private-key material counts for CWE-321, and a password-shaped credential for CWE-259', () => {
+    assert.deepEqual(found('secrets', 'Private Key', 10), ['321']);
+    assert.deepEqual(found('security:secret', 'Private Key', 10), ['321']);
+    assert.deepEqual(found('secrets', 'Password/Secret', 100), ['259']);
+    assert.deepEqual(found('security:secret', 'Hardcoded Secret/Password/Token', 100), ['259']);
+  });
+
+  it('a literal passed as a JWT signing secret (the key in a crypto call) counts for CWE-321, whatever its kind', () => {
+    assert.deepEqual(found('security:jwt-hardcoded-secret', null, 10), ['321']);
+    assert.deepEqual(found('security:jwt-hardcoded-secret', null, 200), []);
+  });
+
+  it('findingCwes narrows per finding and leaves an unlisted CWE answering every finding', () => {
+    const scope = new Set(['321', '259', '798']);
+    assert.deepEqual([...R.findingCwes(MAP, 'secrets', scope, 'Token')], ['798']);
+    assert.deepEqual([...R.findingCwes(MAP, 'secrets', scope, 'Private Key')].sort(), ['321', '798']);
+  });
+});

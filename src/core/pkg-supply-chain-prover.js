@@ -21,13 +21,16 @@ const PKG_SUPPLY_CHAIN_RULES = Object.freeze([
   Object.freeze({ id: 'pkg-typosquat-candidate', cwe: 'CWE-829', verdict: 'ADVISORY', severity: 'warning', title: 'Potential dependency typosquatting candidate', description: 'Dependency name is edit-distance 1 or a delimiter-swap variant of a high-popularity registry package.' }),
   Object.freeze({ id: 'pkg-unpinned-vcs-or-http-dep', cwe: 'CWE-829', verdict: 'BLOCKED', severity: 'error', title: 'Unpinned VCS or cleartext HTTP dependency', description: 'Dependency uses cleartext http:// transport or references a VCS repository without a 40-hex commit SHA pin.' }),
   Object.freeze({ id: 'pkg-lockfile-integrity-tamper', cwe: 'CWE-354', verdict: 'BLOCKED', severity: 'error', title: 'Lockfile cleartext URL or missing/invalid integrity digest', description: 'Third-party lockfile entry resolves over cleartext http:// or lacks a valid sha256/sha384/sha512 integrity hash.' }),
+  Object.freeze({ id: 'pkg-lockfile-weak-integrity-hash', cwe: 'CWE-328', verdict: 'ADVISORY', severity: 'warning', title: 'Lockfile entries carry only a sha1 integrity digest', description: 'npm wrote sha1 integrity for packages published before sha512; it is legitimate and not tampering, so it is reported once per lockfile as a weak-hash note and never blocks.' }),
 ]);
 const RULE_BY_ID = Object.freeze(Object.fromEntries(PKG_SUPPLY_CHAIN_RULES.map((r) => [r.id, r])));
 const NPM_INSTALL_HOOKS = new Set(['preinstall', 'install', 'postinstall', 'prepare']);
 const COMPOSER_INSTALL_HOOKS = new Set(['pre-install-cmd', 'post-install-cmd', 'pre-update-cmd', 'post-update-cmd']);
 const NPM_DEP_SECTIONS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
 const HEX40_RE = /^[0-9a-f]{40}$/i;
-const VALID_SRI_RE = /^(?:sha512|sha384|sha256)-[A-Za-z0-9+/]{32,}={0,2}(?:\s+(?:sha512|sha384|sha256)-[A-Za-z0-9+/]{32,}={0,2})*$/;
+const SHA1_SRI_RE = /^sha1-[A-Za-z0-9+/]{27}=$/;
+const STRONG_SRI_TOKEN_RE = /^(?:sha512|sha384|sha256)-[A-Za-z0-9+/]{32,}={0,2}$/;
+const GIT_PINNED_RE = /^git\+[a-z]+:\/\/\S+#[0-9a-f]{40}$/i;
 
 const SUSPICIOUS_SCRIPT_PATTERNS = [
   { signal: 'remote-pipe-to-shell', re: /\b(?:curl|wget)\b[^|;&\n]*\|\s*(?:env\s+)?(?:\/(?:usr\/)?bin\/)?(?:sh|bash|zsh|dash|ksh|node|python3?|perl|php)\b/i },
@@ -318,7 +321,22 @@ function scanPackageManifest(input, opts = {}) {
   return summarizeReport(findings, { filePath, kind });
 }
 
-function auditLockEntry(pkgKey, entry, rawText, filePath, findings) {
+function classifyIntegrity(integrity) {
+  const tokens = integrity.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0 || !tokens.every((t) => STRONG_SRI_TOKEN_RE.test(t) || SHA1_SRI_RE.test(t))) return 'invalid';
+  return tokens.some((t) => STRONG_SRI_TOKEN_RE.test(t)) ? 'ok' : 'sha1-only';
+}
+
+function weakHashFinding(weakEntries, filePath) {
+  const sample = weakEntries.slice(0, 5).map((e) => e.pkgKey);
+  return makeFinding('pkg-lockfile-weak-integrity-hash', {
+    ecosystem: 'npm', file: filePath, line: weakEntries[0].line, evidence: { count: weakEntries.length, sample },
+    message: `${weakEntries.length} lockfile entries carry only a sha1 integrity digest (published before sha512; not tampering): ${sample.join(', ')}${weakEntries.length > sample.length ? ', ...' : ''}`,
+    remediation: 'Optional: refresh the lockfile where a newer release of those packages carries sha512.',
+  });
+}
+
+function auditLockEntry(pkgKey, entry, rawText, filePath, findings, weakEntries) {
   if (!isPlainObject(entry) || entry.link === true || entry.inBundle === true || entry.bundled === true) return false;
   const resolved = typeof entry.resolved === 'string' ? entry.resolved.trim() : '';
   if (resolved.startsWith('file:')) return false;
@@ -330,13 +348,15 @@ function auditLockEntry(pkgKey, entry, rawText, filePath, findings) {
     }));
   }
   const integrity = typeof entry.integrity === 'string' ? entry.integrity.trim() : '';
-  if (!integrity || !VALID_SRI_RE.test(integrity)) {
-    findings.push(makeFinding('pkg-lockfile-integrity-tamper', {
-      ecosystem: 'npm', file: filePath, line, package: pkgKey, evidence: { entry: pkgKey, issue: integrity ? 'invalid-integrity-hash' : 'missing-integrity-hash', integrity: integrity || null },
-      message: `Lockfile entry "${pkgKey}" is ${integrity ? 'using a weak or malformed' : 'missing an'} integrity hash (expected sha256/sha384/sha512)`,
-      remediation: 'Regenerate package-lock.json so every third-party package carries a sha512 integrity digest.',
-    }));
-  }
+  const kind = classifyIntegrity(integrity);
+  if (kind === 'sha1-only') { weakEntries.push({ pkgKey, line }); return true; }
+  const gitRef = resolved || (typeof entry.version === 'string' ? entry.version.trim() : '');
+  if (kind === 'ok' || (!integrity && GIT_PINNED_RE.test(gitRef))) return true;
+  findings.push(makeFinding('pkg-lockfile-integrity-tamper', {
+    ecosystem: 'npm', file: filePath, line, package: pkgKey, evidence: { entry: pkgKey, issue: integrity ? 'invalid-integrity-hash' : 'missing-integrity-hash', integrity: integrity || null },
+    message: `Lockfile entry "${pkgKey}" is ${integrity ? 'using a malformed' : 'missing an'} integrity hash (expected sha256/sha384/sha512)`,
+    remediation: 'Regenerate package-lock.json so every third-party package carries a sha512 integrity digest.',
+  }));
   return true;
 }
 
@@ -346,16 +366,16 @@ function scanPackageLock(input, opts = {}) {
   const res = parseJsonInput(input, filePath);
   if (res.error) return notCheckedReport(res.error, { filePath, checkedEntries: 0 });
   const { parsed, rawText } = res;
-  const findings = []; let checkedEntries = 0;
+  const findings = []; const weakEntries = []; let checkedEntries = 0;
   if (isPlainObject(parsed.packages)) {
     for (const [key, entry] of Object.entries(parsed.packages)) {
-      if (/(?:^|\/)node_modules\//.test(key) && auditLockEntry(key, entry, rawText, filePath, findings)) checkedEntries += 1;
+      if (/(?:^|\/)node_modules\//.test(key) && auditLockEntry(key, entry, rawText, filePath, findings, weakEntries)) checkedEntries += 1;
     }
   } else if (isPlainObject(parsed.dependencies)) {
     const walkV1 = (deps) => {
       for (const [name, entry] of Object.entries(deps)) {
         if (!isPlainObject(entry) || (typeof entry.version === 'string' && entry.version.startsWith('file:'))) continue;
-        if (auditLockEntry(`node_modules/${name}`, entry, rawText, filePath, findings)) checkedEntries += 1;
+        if (auditLockEntry(`node_modules/${name}`, entry, rawText, filePath, findings, weakEntries)) checkedEntries += 1;
         if (isPlainObject(entry.dependencies)) walkV1(entry.dependencies);
       }
     };
@@ -363,6 +383,7 @@ function scanPackageLock(input, opts = {}) {
   } else {
     return notCheckedReport(`Lockfile ${filePath} has neither "packages" nor "dependencies"`, { filePath, checkedEntries: 0 });
   }
+  if (weakEntries.length > 0) findings.push(weakHashFinding(weakEntries, filePath));
   return summarizeReport(findings, { filePath, checkedEntries });
 }
 

@@ -15,6 +15,7 @@ const { definePack } = require('../_sdk/pack-contract');
 
 const PACK_ID = 'tech-dd-license';
 const PACK_VERSION = '1.0.0';
+const TOP_UNRESOLVED = 10;
 const JS_TS_EXTS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx']);
 const PHP_EXTS = new Set(['.php']);
 const PY_EXTS = new Set(['.py']);
@@ -48,8 +49,23 @@ function evaluateLicenseDomain(ctx, targetDir, repoName, opts, notChecked) {
   }
 
   const graph = licenseMod.analyzeLicenseGraph(targetDir, { appName: repoName, includeDev: opts.includeDev !== false, includeDevLicenses: opts.includeDevLicenses === true });
+  const unresolved = [];
   for (const nc of graph.notChecked || []) {
+    if (nc.kind === 'licence-unresolved') { unresolved.push(nc); continue; }
     notChecked.push({ path: nc.file || 'lockfiles', domain: 'licenseCompliance', reason: nc.reason || 'not checked' });
+  }
+  // One note for the whole repo, not one per package or lockfile: the count, then the largest offenders by lockfile.
+  const unresolvedTotal = unresolved.reduce((n, u) => n + u.count, 0);
+  if (unresolvedTotal > 0) {
+    const names = unresolved.flatMap((u) => u.names);
+    const top = names.slice(0, TOP_UNRESOLVED).join(', ');
+    const lockfiles = unresolved.length === 1 ? unresolved[0].file : unresolved.map((u) => `${u.file} (${u.count})`).join(', ');
+    notChecked.push({
+      path: unresolved.length === 1 ? unresolved[0].file : 'lockfiles', domain: 'licenseCompliance', unresolvedPackages: unresolvedTotal,
+      reason: `licence not resolvable offline for ${unresolvedTotal} package(s) in ${lockfiles}: no licence in the lockfile and `
+        + 'no node_modules/vendor manifest or LICENSE text on disk (install dependencies to resolve). '
+        + `First ${Math.min(TOP_UNRESOLVED, names.length)}: ${top}${names.length > TOP_UNRESOLVED ? ', ...' : ''}`,
+    });
   }
 
   const sbomOpts = opts.timestamp ? { appName: repoName, timestamp: opts.timestamp } : { appName: repoName };
@@ -58,8 +74,9 @@ function evaluateLicenseDomain(ctx, targetDir, repoName, opts, notChecked) {
   const sbomSha256 = sbomJson ? sha256Text(sbomJson) : null;
 
   if (graph.status === 'NOT CHECKED') {
-    const reason = 'no supported lockfiles discovered under target directory';
-    notChecked.push({ path: 'lockfiles', domain: 'licenseCompliance', reason });
+    const parsed = graph.parsedFiles.length > 0;
+    const reason = parsed ? `${unresolvedTotal} of ${graph.summary.totalPackages} package(s) have no licence resolvable offline` : 'no supported lockfiles discovered under target directory';
+    if (!parsed) notChecked.push({ path: 'lockfiles', domain: 'licenseCompliance', reason });
     return { status: 'NOT CHECKED', findings: [], licenseRisks: { status: 'NOT CHECKED', reason }, sbom, sbomJson, sbomSha256, graph };
   }
 
