@@ -147,4 +147,36 @@ describe('supply-chain-lock-audit: positive, negative, adversarial, and CLI cont
     fs.symlinkSync(path.join(emptyDir, 'target.json'), symOut);
     assert.equal(runCli(['--dir', dir, '--out', symOut]).status, 2);
   });
+
+  it('zero lockfiles read is NOT CHECKED with the reason, never PASSED (pnpm repo control pair)', (t) => {
+    const dir = makeTempDir('gt-scla-pnpm-'); t.after(() => removeTempDir(dir));
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'pnpm-app', version: '1.0.0', dependencies: { express: '4.19.2' } }));
+    fs.writeFileSync(path.join(dir, 'bun.lockb'), 'binary');
+    const r = auditSupplyChainDir(dir);
+    assert.equal(r.verdict, 'NOT CHECKED');
+    assert.equal(r.exitCode, 2);
+    assert.match(r.reason, /0 lockfiles read: bun\.lockb not read by this auditor/);
+    assert.ok(r.notChecked.some((n) => n.file === 'bun.lockb' && /bun\.lockb is not read/.test(n.reason)));
+    assert.equal(r.summary.lockfilesScanned, 0);
+
+    const bare = makeTempDir('gt-scla-nolock-'); t.after(() => removeTempDir(bare));
+    fs.writeFileSync(path.join(bare, 'package.json'), JSON.stringify({ name: 'bare', version: '1.0.0', dependencies: { express: '4.19.2' } }));
+    const rb = auditSupplyChainDir(bare);
+    assert.equal(rb.verdict, 'NOT CHECKED');
+    assert.match(rb.reason, /0 lockfiles read: no lockfile found/);
+
+    const pnpm = makeTempDir('gt-scla-pnpmok-'); t.after(() => removeTempDir(pnpm));
+    fs.writeFileSync(path.join(pnpm, 'package.json'), JSON.stringify({ name: 'pnpm-app', version: '1.0.0', dependencies: { express: '4.19.2' } }));
+    fs.writeFileSync(path.join(pnpm, 'pnpm-lock.yaml'), [
+      "lockfileVersion: '9.0'", 'importers:', '  .:', '    dependencies:', '      express:', '        specifier: 4.19.2', '        version: 4.19.2',
+      'packages:', '  express@4.19.2:', '    resolution: {integrity: sha512-abc}', 'snapshots:', '  express@4.19.2: {}', '',
+    ].join('\n'));
+    const rp = auditSupplyChainDir(pnpm);
+    assert.equal(rp.summary.lockfilesScanned, 1, JSON.stringify(rp.notChecked));
+    assert.notEqual(rp.verdict, 'NOT CHECKED', 'a readable pnpm-lock.yaml is read via the shared reader');
+
+    const clean = makeTempDir('gt-scla-npm-'); t.after(() => removeTempDir(clean));
+    writeCleanFixture(clean);
+    assert.equal(auditSupplyChainDir(clean).verdict, 'PASSED', 'a read package-lock.json keeps the clean pass');
+  });
 });
