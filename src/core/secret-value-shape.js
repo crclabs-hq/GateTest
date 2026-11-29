@@ -737,45 +737,7 @@ function secretShape(matchText) {
   return value ? `${value.slice(0, 4)}\u2026 (${value.length} chars)` : 'value not captured';
 }
 
-// A sentence a validator shows a person (`Password is required.`), not a credential: three to ten plain
-// words, capitalised, ended by sentence punctuation, with a message verb. A passphrase has no full stop,
-// and a key-shaped run (letters mixed with digits or base64) or a hyphenated word-run vetoes it.
-const MESSAGE_VERB_RE = /\b(?:is|are|must|cannot|can't|does|do|not|required|invalid|incorrect|expired|at least|at most|match|matches)\b/i;
-// The container a validator writes into (`errors.password =`, `errors['password'] =`, `errors: { password:`).
-const ERROR_CONTAINER_RE = /(?:^|[^\w$])[A-Za-z_$]*[Ee]rrors?\s*(?:\.\s*|\[\s*['"`]?|[:=]\s*\{[^{}]*)$/;
-function isValidationMessage(value) {
-  const v = String(value).trim().replace(/["'`]+$/, '');
-  const words = v.split(/\s+/).filter(Boolean);
-  if (words.length < 3 || words.length > 10 || !/^[A-Z]/.test(v) || !/[.!?]$/.test(v)) return false;
-  if (!words.every((w) => /^[A-Za-z0-9,.;:!?()']+$/.test(w))) return false;
-  if ((v.match(/[A-Za-z0-9+/=_-]{12,}/g) || []).some((r) => /[A-Za-z]/.test(r) && /[0-9+/=]/.test(r))) return false;
-  return MESSAGE_VERB_RE.test(v);
-}
-
-// A regular-expression fragment captured as a value (`(?<=token:")(.*)(?=")`): a lookaround, a
-// capture of `.*`, or a class escape with a quantifier. Real credentials carry none of these.
-const REGEX_FRAGMENT_RE = /\(\?(?:<?[=!]|:)|\(\.\*\??\)|\\[dwsbDWSB](?:[*+?]|\{\d)|\[\^?[^\]\s]+\][*+?{]/;
-const isRegexFragment = (value) => REGEX_FRAGMENT_RE.test(String(value));
-
-/**
- * Does an identifier-keyed match (`password = "..."`, `token:"..."`) hold a value that is
- * demonstrably not a credential: a regex fragment, or a validator's sentence written into an
- * error container (`errors.password = "Password is required."`)? Judged on the value and the
- * text before the match. A sentence alone in a credential slot stays judged (it may be a passphrase).
- * @param {string} matchText the regex match, identifier through value
- * @param {string} [before] the line text before the match
- * @returns {boolean}
- */
-function holdsNonCredentialText(matchText, before = '') {
-  const q = /['"`]([\s\S]*)$/.exec(String(matchText));
-  if (!q) return false;
-  if (isRegexFragment(q[1])) return true;
-  return isValidationMessage(q[1]) && ERROR_CONTAINER_RE.test(String(before));
-}
-
 module.exports = {
-  holdsNonCredentialText,
-  isValidationMessage,
   secretShape,
   namesACredentialKind,
   FILENAME_VALUE_RE,

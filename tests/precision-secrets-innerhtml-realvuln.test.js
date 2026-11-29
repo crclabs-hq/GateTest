@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { makeTempDir } = require('./helpers/tmp-dir');
 const SecretsModule = require('../src/modules/secrets');
+const { VENDOR_SHAPED_TYPES } = SecretsModule;
 const SecurityModule = require('../src/modules/security');
 const { vendoredBundle } = require('../src/core/vendored');
 
@@ -25,10 +26,12 @@ function put(files) {
     fs.writeFileSync(path.join(tmp, f), body);
   }
 }
-async function findings(Mod, files, prefix) {
+async function findings(Mod, files, prefix, tweak) {
   put(files);
   const checks = [];
-  await new Mod().run({ addCheck(name, passed, d = {}) { checks.push({ name, passed, ...d }); }, addInfo() {} }, { projectRoot: tmp });
+  const mod = new Mod();
+  if (tweak) tweak(mod);
+  await mod.run({ addCheck(name, passed, d = {}) { checks.push({ name, passed, ...d }); }, addInfo() {} }, { projectRoot: tmp });
   return checks.filter((c) => !c.passed && c.name.startsWith(prefix) && !/gitignore/.test(c.name));
 }
 const secrets = (files) => findings(SecretsModule, files, 'secrets:');
@@ -74,9 +77,9 @@ describe('secrets: values that are not credentials (RealVuln holdout)', () => {
     assert.ok((await secrets({ 'k.ts': LOOKAROUND_SRC })).length > 0);
   });
   it('MUTATION: with the live-credential guard disabled the lookaround line is quieted (the control is real)', async () => {
-    const real = SecretsModule.prototype._carriesLiveCredential;
-    SecretsModule.prototype._carriesLiveCredential = () => false;
-    try { assert.deepStrictEqual(await secrets({ 'k.ts': LOOKAROUND_SRC }), []); } finally { SecretsModule.prototype._carriesLiveCredential = real; }
+    // The guard reads the module's vendor-shaped patterns; with only the identifier-keyed ones left it sees no live key.
+    const identifierKeyedOnly = (mod) => { mod.patterns = mod.patterns.filter((p) => !VENDOR_SHAPED_TYPES.has(p.type)); };
+    assert.deepStrictEqual(await findings(SecretsModule, { 'k.ts': LOOKAROUND_SRC }, 'secrets:', identifierKeyedOnly), []);
   });
   it('FIRES: a live key inside a validator-shaped sentence under errors.<slot>', async () => {
     assert.ok((await secrets({ 'k.ts': `errors.password = "Password ${LIVE_KEY} is required.";\n` })).length > 0);
