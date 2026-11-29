@@ -11,6 +11,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { maskSource } = require('../core/source-strip');
 const { createLifetimeOracle, createReceiverResolver, kindOfExpr: kindOfExprPublic } = require('../core/listener-lifetime');
+const { createLeakEvidence } = require('../core/listener-leak-evidence');
 const { matchForward, matchBackward, insideLoop, rawArg } = require('../core/js-functions');
 const { writesRootAtEvaluation } = require('../core/pre-paint-guard');
 const { createCallerIndex, readProjectTexts } = require('../core/caller-index');
@@ -430,6 +431,7 @@ class PerformanceModule extends BaseModule {
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|website\/app\/lib\/scan-modules|website\/app\/lib\/multi-file-refactor(?:\.[a-z]+)?|website\/app\/for|tests|integrations\/infra)(?:\/|$)/;
     const isExternallyReferenced = this._externalReferenceIndex(projectRoot);
     const callerPassesGlobal = this._callerArgIndex(projectRoot);
+    const callerRepeats = this._callerRepeatIndex(projectRoot);
     for (const file of this._within(jsFiles)) {
       const relPath = repoRelative(projectRoot, file);
       const normalised = relPath.replace(/\\/g, '/');
@@ -453,6 +455,7 @@ class PerformanceModule extends BaseModule {
         raw,
         isExternallyReferenced: (name) => isExternallyReferenced(name, file),
         callerPassesGlobal: (fn, n) => callerPassesGlobal(fn, n, file),
+        callerRepeats: (fn) => callerRepeats(fn, file),
       });
       const removeCount = (content.match(/removeEventListener\s*\(/g) || []).length;
 
@@ -712,6 +715,7 @@ class PerformanceModule extends BaseModule {
       return new RegExp(`(?:\\b(?:const|let|var)\\s+|(?<![\\w$.]))${n}\\s*(?::[^=;]+)?=\\s*document\\s*\\.\\s*createElement(?:NS)?\\s*\\(`).test(scope);
     };
 
+    const leak = createLeakEvidence(content, raw, lifetime, ctx.callerRepeats);
     const receivers = createReceiverResolver(content, raw, lifetime, { callerPassesGlobal: ctx.callerPassesGlobal });
     // A Worker built at module level exists once for the page; one built inside
     // a function that can re-run is a new worker (and new listeners) per call.
@@ -746,6 +750,9 @@ class PerformanceModule extends BaseModule {
       if (!isUndisposedResource(m[1]) && lifetime.runsBoundedly(m.index)) continue;
       if (isFreshNode(m[1], m.index)) continue;
       if (isPerOperation(m[1], m.index)) continue;
+      // The default above is "may run again"; a rule that blocks needs the file to SHOW it (lifecycle or
+      // effect callback, repeating-event handler, a function called repeatedly). Page-init is not a leak.
+      if (!isUndisposedResource(m[1]) && !leak.hasEvidence(m.index, m[1])) continue;
       // A TypeScript method signature (`addEventListener(type: "open",
       // listener: () => void): void;` in an interface) declares, not calls.
       if (!m[1] && /^\s*$/.test(head)) {
@@ -783,6 +790,42 @@ class PerformanceModule extends BaseModule {
           for (let m = re.exec(text); m && !hit; m = re.exec(text)) {
             const arg = rawArg(text, src.text.length === text.length ? src.text : text, m.index + m[0].length - 1, argIndex);
             if (arg && kindOfExprPublic(arg) === 'global') hit = true;
+          }
+        }
+      }
+      answers.set(key, hit);
+      return hit;
+    };
+  }
+
+  /**
+   * Does any non-test file call this function from code that itself shows
+   * repeating (a turbo:load handler, a Vue `mounted`, a click handler)? Then an
+   * exported setup function re-runs and its listeners pile up (django
+   * inlines.js, rails ERB layouts). A caller we cannot read is NOT evidence:
+   * the oracle default is "may run again", this index only answers "shown to".
+   */
+  _callerRepeatIndex(projectRoot) {
+    let texts = null;
+    const answers = new Map();
+    return (fn, fromFile) => {
+      const names = [fn.name, fn.exportName, fn.declName, fn.methodName].filter(Boolean);
+      if (!names.length) return false;
+      const key = `${names.join('|')}\0${fromFile}`;
+      if (answers.has(key)) return answers.get(key);
+      if (!texts) texts = readProjectTexts(projectRoot, (rel) => this._isTestPath(rel), { incomplete: isPartialTree(this._cfg) });
+      let hit = false;
+      for (const src of texts.sources) {
+        if (hit) break;
+        if (src.file === fromFile) continue;
+        const text = JS_SOURCE_EXTS.includes(path.extname(src.file)) ? maskSource(src.text, src.rel) : src.text;
+        const raw = src.text.length === text.length ? src.text : text;
+        let evidence = null;
+        for (const name of names) {
+          const re = new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}(?![\\w$])(\\s*\\()?`, 'g');
+          for (let m = re.exec(text); m && !hit; m = re.exec(text)) {
+            evidence = evidence || createLeakEvidence(text, raw, createLifetimeOracle(text, raw, { isExternallyReferenced: () => false }));
+            hit = m[1] ? evidence.hasEvidence(m.index) : evidence.referenceRepeats(m.index);
           }
         }
       }
