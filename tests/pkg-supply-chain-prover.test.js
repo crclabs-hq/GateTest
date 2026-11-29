@@ -18,9 +18,9 @@ const VALID_SHA512 = 'sha512-v2kDEe57lecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFT
 const VALID_COMMIT_SHA = '0123456789abcdef0123456789abcdef01234567';
 
 describe('PKG_SUPPLY_CHAIN_RULES metadata & damerauLevenshtein', () => {
-  it('exposes all 4 frozen rules with expected CWE and verdict metadata', () => {
+  it('exposes all 5 frozen rules with expected CWE and verdict metadata', () => {
     assert.ok(Object.isFrozen(PKG_SUPPLY_CHAIN_RULES));
-    assert.equal(PKG_SUPPLY_CHAIN_RULES.length, 4);
+    assert.equal(PKG_SUPPLY_CHAIN_RULES.length, 5);
     const byId = Object.fromEntries(PKG_SUPPLY_CHAIN_RULES.map((r) => [r.id, r]));
     assert.equal(byId['pkg-suspicious-install-script'].cwe, 'CWE-829');
     assert.equal(byId['pkg-suspicious-install-script'].verdict, 'BLOCKED');
@@ -30,6 +30,7 @@ describe('PKG_SUPPLY_CHAIN_RULES metadata & damerauLevenshtein', () => {
     assert.equal(byId['pkg-unpinned-vcs-or-http-dep'].verdict, 'BLOCKED');
     assert.equal(byId['pkg-lockfile-integrity-tamper'].cwe, 'CWE-354');
     assert.equal(byId['pkg-lockfile-integrity-tamper'].verdict, 'BLOCKED');
+    assert.equal(byId['pkg-lockfile-weak-integrity-hash'].verdict, 'ADVISORY');
   });
 
   it('computes exact Damerau-Levenshtein distances including adjacent transpositions', () => {
@@ -385,5 +386,43 @@ describe('scanSupplyChainDirectory: four-state honesty, WALK_EXCLUDES, and O_NOF
     assert.equal(res.summary.blocked, 1);
     assert.equal(res.summary.advisory, 1);
     assert.deepEqual(res.scannedFiles, ['package-lock.json', 'package.json']);
+  });
+});
+
+describe('Rule 4 control pair: sha1 integrity is a weak-hash note, tampering still blocks', () => {
+  const SHA1 = 'sha1-' + 'A'.repeat(27) + '=';
+  const lock = (packages) => JSON.stringify({ name: 'l', lockfileVersion: 3, packages: { '': { name: 'l' }, ...packages } });
+  const reg = (n) => `https://registry.npmjs.org/${n}/-/${n}-1.0.0.tgz`;
+
+  it('QUIET: sha1-only entries never block; one advisory per lockfile', () => {
+    const res = scanPackageLock(lock({
+      'node_modules/a': { version: '1.0.0', resolved: reg('a'), integrity: SHA1 },
+      'node_modules/b': { version: '1.0.0', resolved: reg('b'), integrity: SHA1 },
+      'node_modules/c': { version: '1.0.0', resolved: reg('c'), integrity: `${VALID_SHA512} ${SHA1}` },
+    }), { filePath: 'package-lock.json' });
+    assert.equal(res.verdict, 'ADVISORY');
+    assert.equal(res.summary.blocked, 0);
+    assert.equal(res.findings.length, 1);
+    assert.equal(res.findings[0].ruleId, 'pkg-lockfile-weak-integrity-hash');
+    assert.equal(res.findings[0].evidence.count, 2);
+  });
+
+  it('QUIET: git dependency pinned to a full commit needs no integrity', () => {
+    const res = scanPackageLock(lock({
+      'node_modules/g': { version: '1.0.0', resolved: `git+https://github.com/o/r.git#${'e'.repeat(40)}` },
+    }), { filePath: 'package-lock.json' });
+    assert.equal(res.verdict, 'PASSED');
+  });
+
+  it('FIRES: malformed integrity, missing integrity on a registry package, unpinned git, cleartext resolved', () => {
+    const res = scanPackageLock(lock({
+      'node_modules/m': { version: '1.0.0', resolved: reg('m'), integrity: 'sha1-deadbeef' },
+      'node_modules/n': { version: '1.0.0', resolved: reg('n') },
+      'node_modules/u': { version: '1.0.0', resolved: 'git+https://github.com/o/r.git#main' },
+      'node_modules/h': { version: '1.0.0', resolved: 'http://registry.example.org/h.tgz', integrity: SHA1 },
+    }), { filePath: 'package-lock.json' });
+    assert.equal(res.verdict, 'BLOCKED');
+    const blocked = res.findings.filter((f) => f.verdict === 'BLOCKED').map((f) => f.package).sort();
+    assert.deepEqual(blocked, ['node_modules/h', 'node_modules/m', 'node_modules/n', 'node_modules/u']);
   });
 });
