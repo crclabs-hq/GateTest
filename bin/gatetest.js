@@ -147,6 +147,10 @@ const HELP = `
                                      GATETEST_API_KEY (a gt_live_ REST key);
                                      --json for the raw report. See
                                      'gatetest usage --help'.
+    gatetest audit <kind> [path]     Offline auditors and audit packs through
+                                     one door: --format json|sarif|
+                                     cyclonedx|md, --out <file>; 'gatetest
+                                     audit --list' names every kind.
     gatetest report-fp <id> --reason "<text>"
                                      Print a prefilled GitHub issue URL
                                      reporting a false positive. Sends
@@ -604,7 +608,7 @@ async function main() {
   const rawArgs = process.argv.slice(2);
   const first = rawArgs[0];
   const { ACTION_STEPS, isActionStep, runActionStep } = require('../src/core/action-steps');
-  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'usage', 'report-fp', 'baseline', 'gitlab-mr-note', ...Object.keys(ACTION_STEPS)]);
+  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', ...Object.keys(ACTION_STEPS)]);
   if (isActionStep(first)) {
     // gatetest grade | comment-summary | ci-fix | suggestions | track-non-fixable
     // — the Action's helper steps, defined once in src/core/action-steps.js
@@ -648,49 +652,13 @@ async function main() {
     const code = await runSweep(rawArgs.slice(1));
     process.exit(code);
   }
-  if (first === 'replay') {
-    const replay = require('./gatetest-replay');
-    const code = await replay.main(rawArgs.slice(1));
-    process.exit(code || 0);
+  // Subcommands that are one module's `main(args)`: report-fp = a prefilled
+  // false-positive issue URL, baseline = the onboarding wizard, audit = the front door over every auditor and pack.
+  const DELEGATED = { replay: './gatetest-replay', train: './gatetest-train', trace: './gatetest-trace', blame: './gatetest-blame', 'report-fp': './gatetest-report-fp', baseline: './gatetest-baseline', audit: '../src/core/audit-front-door' };
+  if (first === 'usage') { // the customer usage meter (GET /api/v1/usage); no key: one line, exit 2
+    process.exit((await require('./gatetest-usage').main(rawArgs.slice(1))) || 0);
   }
-  if (first === 'train') {
-    const train = require('./gatetest-train');
-    const code = await train.main(rawArgs.slice(1));
-    process.exit(code || 0);
-  }
-  if (first === 'trace') {
-    const trace = require('./gatetest-trace');
-    const code = await trace.main(rawArgs.slice(1));
-    process.exit(code || 0);
-  }
-  if (first === 'blame') {
-    const blame = require('./gatetest-blame');
-    const code = await blame.main(rawArgs.slice(1));
-    process.exit(code || 0);
-  }
-  if (first === 'usage') {
-    // gatetest usage — the customer usage meter (GET /api/v1/usage) rendered
-    // as a table or --json. Reads GATETEST_API_KEY; no key → one line, exit 2.
-    const usage = require('./gatetest-usage');
-    const code = await usage.main(rawArgs.slice(1));
-    process.exit(code || 0);
-  }
-  if (first === 'report-fp') {
-    // gatetest report-fp <module:rule> --reason "<text>" — prints a
-    // prefilled GitHub issue URL for a false positive; sends nothing itself
-    // (the Fifty, move 20 — false-positive SLA, entrance 1 of 2).
-    const reportFp = require('./gatetest-report-fp');
-    const code = await reportFp.main(rawArgs.slice(1));
-    process.exit(code || 0);
-  }
-  if (first === 'baseline') {
-    // gatetest baseline --init — the onboarding wizard (LAUNCH_BOARD row 15
-    // / the Fifty, move 15): scans, captures .gatetest/baseline.json, and
-    // prints the per-module recap + the --report-only-until snippet.
-    const baselineCmd = require('./gatetest-baseline');
-    const code = await baselineCmd.main(rawArgs.slice(1));
-    process.exit(code || 0);
-  }
+  if (Object.hasOwn(DELEGATED, first)) process.exit((await require(DELEGATED[first]).main(rawArgs.slice(1))) || 0);
   if (first === 'fix') {
     if (require('../src/core/offline').isOffline() || rawArgs.includes('--offline')) {
       console.error('[GateTest] offline mode: `gatetest fix` needs the AI provider API. Unset GATETEST_OFFLINE to use it.');
