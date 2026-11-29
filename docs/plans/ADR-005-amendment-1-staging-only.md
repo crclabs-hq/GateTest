@@ -124,3 +124,46 @@ Chains of findings (ADR-005 3.10.2) are reported as hypotheses unless every link
 - Hosting-provider testing policies for Mode H.
 - Accreditation schemes' requirements for automated tooling.
 - Any legal conclusion; nothing here is legal advice.
+
+## 8. D-PT5: opt-in repair on the spot
+
+**Owner's directive (Craig, 2026-11-29, verbatim):** "this is not for every customer. This would be only if the customer selects it. But one thing that would set this tool apart is if the customer is able to ask the tool to do the repair, as opposed to sending it back to the DevOps team. It could do the repair on the spot if they allow that in their paperwork or online application for pen test."
+
+**Decision:** a customer may opt in, in the signed RoE or the online application, to let GateTest repair confirmed findings during the engagement. Off by default. It builds on the existing fix path (ADR-005 3.7); Boss Rules on fixes are unchanged.
+
+### 8.1 What "repair" means
+
+- **A repair is a code change, never a change to a running system.** The engine never edits files, config or data on a staging host, and never touches production. Every repair is a commit on a branch in the customer's repository, so it is reviewable, attributable and revertible.
+- **Verify before offering.** For each repair the engine (1) builds a fresh Mode S sandbox at the repair commit, (2) replays the finding and requires "fixed", (3) runs the customer's own test suite and requires no new failures, (4) reruns the rest of the pass, or the checks touching the changed files, and requires no new findings. A repair that fails any step is not offered; the finding stays open with the attempt recorded.
+- **On the spot:** a verified repair is ready on the finding in the dashboard while the pass is still running. The customer chooses **Apply** (opens the pull request) or ignores it.
+
+### 8.2 Permission levels (chosen in the RoE, changeable only by the signatory)
+
+| Level | Behaviour |
+|---|---|
+| 0. Off (default) | Findings and fix guidance only |
+| 1. Suggest | Verified repair attached to the finding as a patch; nothing is pushed |
+| 2. Pull request | Verified repair opened as a pull request; the customer's reviewers merge |
+| 3. Auto-merge | Verified repair merged automatically, **only** where the customer's own branch protection and required checks pass, and only for severities and paths the customer selected. Never bypasses their protection rules |
+
+Limits at every level: the customer can exclude paths (for example infrastructure, migrations, auth, billing); changes to infrastructure-as-code, database migrations, dependency major versions and secrets handling are never auto-merged (level 3 drops to level 2 for them); production secrets are never read or written; the engine only uses the repo access the customer granted.
+
+### 8.3 Accountability
+
+- Each repair records the finding, the commit, the four verification results and who applied or merged it, in the hash-chained audit log, and appears in the signed report ("fixed by GateTest repair, commit X, merged by Y").
+- Revert is one click (a revert pull request), and a reverted repair reopens its finding.
+- Liability for repairs is a lawyer question: the RoE and Terms must state the customer remains responsible for merging and deploying, and what GateTest warrants (Craig, with the lawyer; Boss Rule 9).
+
+### 8.4 Stage table
+
+Repair lands in **stage 5** after per-finding retest (it depends on replay and Mode S), levels 1 and 2 first; level 3 only after the repair success and revert rates are measured on the lab (stage 1a) and the dogfood estate. Those numbers are printed before level 3 is offered.
+
+### 8.5 Needs Craig
+
+- Whether repair is included or priced separately, and per level (Boss Rule 3).
+- Lawyer wording for repair permission and liability.
+
+### 8.6 NOT CHECKED
+
+- Repair success rate on real findings: no number exists.
+- How the existing fix path handles multi-file or framework-specific fixes.
