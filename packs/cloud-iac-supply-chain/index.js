@@ -9,6 +9,7 @@
 
 const path = require('node:path');
 const { definePack } = require('../_sdk/pack-contract');
+const { buildRollup, excludeSoc2 } = require('../../src/core/report-renderer');
 
 const PACK_ID = 'cloud-iac-supply-chain';
 const PACK_VERSION = '1.0.0';
@@ -51,7 +52,7 @@ const FRAMEWORK_DEFS = Object.freeze([
     ['Art-9', 'Infrastructure & Data Governance Risk Controls', ['terraform', 'sqlRls']],
     ['Art-15', 'Workload Robustness & Supply-Chain Security', ['kubernetes', 'supplyChain']],
   ]],
-]);
+].filter(([id, name]) => excludeSoc2([{ id, name }]).length > 0));
 
 const DOMAIN_SPECS = {
   terraform: {
@@ -190,7 +191,7 @@ function evaluateSupplyChainDomain(ctx, manifestFiles, notChecked) {
   return { status: summarizeDomainStatus(findings, evaluated), findings, correlatorInput, evaluated };
 }
 
-function buildComplianceCorrelation(ctx, domains, correlatorInput, repoName, timestamp) {
+function buildComplianceCorrelation(ctx, domains, correlatorInput, repoName, timestamp, findings) {
   const correlatorMod = loadCore(ctx, 'compliance-correlator');
   const correlated = correlatorMod && typeof correlatorMod.correlateComplianceFindings === 'function'
     ? correlatorMod.correlateComplianceFindings({ gatetestFindings: correlatorInput }, { subject: repoName, generatedAt: timestamp || undefined }) : null;
@@ -207,14 +208,13 @@ function buildComplianceCorrelation(ctx, domains, correlatorInput, repoName, tim
       id, name, status: rollupStatuses(controls.map((c) => c.status)), blockedControls, advisoryControls, controls,
       summary: { passed: controls.filter((c) => c.status === 'PASSED').length, blocked: blockedControls.length, advisory: advisoryControls.length, notChecked: controls.filter((c) => c.status === 'NOT CHECKED').length },
     });
-    if (blockedControls.length > 0 || advisoryControls.length > 0) {
-      const impacted = [...blockedControls, ...advisoryControls];
-      frameworkFindings.push(makeFinding({
-        ruleId: 'compliance-framework-gap', prover: 'compliance-correlator', file: 'compliance-framework-matrix.json', blocking: false,
-        basis: 'compliance-control-mapping', message: `${id} (${name}) has active Cloud IaC / RLS / supply-chain control gap(s): ${impacted.join(', ')}`,
-        suggestion: `Remediate findings mapped to ${id} controls (${impacted.join(', ')}).`, extra: { frameworkId: id, blockedControls, advisoryControls },
-      }));
-    }
+    const impacted = [...blockedControls, ...advisoryControls];
+    const rollup = impacted.length > 0 ? buildRollup({
+      ruleId: 'compliance-framework-gap', prover: 'compliance-correlator', basis: 'compliance-control-mapping',
+      message: `${id} (${name}) has Cloud IaC / RLS / supply-chain control gap(s): ${impacted.join(', ')}`,
+      suggestion: `Remediate findings mapped to ${id} controls (${impacted.join(', ')}).`, extra: { frameworkId: id, blockedControls, advisoryControls },
+    }, findings) : null;
+    if (rollup) frameworkFindings.push(rollup);
   }
   const matrixMd = [
     '## Compliance Framework Control Matrix', '', '| Framework | Status | Blocked Controls | Advisory Controls |', '| --- | --- | --- | --- |',
@@ -273,8 +273,10 @@ module.exports = definePack({
     const sc = evaluateSupplyChainDomain(ctx, buckets.supplyChain, notChecked);
     const domains = { terraform: tf.status, kubernetes: k8s.status, sqlRls: sql.status, supplyChain: sc.status };
     const evaluatedFiles = tf.evaluated + k8s.evaluated + sql.evaluated + sc.evaluated;
-    const compliance = buildComplianceCorrelation(ctx, domains, [...tf.correlatorInput, ...k8s.correlatorInput, ...sql.correlatorInput, ...sc.correlatorInput], repoName, timestamp);
-    const findings = [...tf.findings, ...k8s.findings, ...sql.findings, ...sc.findings, ...compliance.frameworkFindings]
+    const corrInput = [...tf.correlatorInput, ...k8s.correlatorInput, ...sql.correlatorInput, ...sc.correlatorInput];
+    const codeFindings = [...tf.findings, ...k8s.findings, ...sql.findings, ...sc.findings];
+    const compliance = buildComplianceCorrelation(ctx, domains, corrInput, repoName, timestamp, codeFindings);
+    const findings = [...codeFindings]
       .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.ruleId.localeCompare(b.ruleId));
     const blockingCount = findings.filter((f) => f.decision.effect === 'block').length;
     const advisoryCount = findings.length - blockingCount;
@@ -301,7 +303,7 @@ module.exports = definePack({
       },
     };
     const canonical = {
-      packId: PACK_ID, packVersion: PACK_VERSION, verdict, findings, notChecked, domains, scorecard,
+      packId: PACK_ID, packVersion: PACK_VERSION, verdict, findings, rollups: compliance.frameworkFindings, notChecked, domains, scorecard,
       summary: { dir: targetDir, filesScanned: files.length, artifactsEvaluated: evaluatedFiles, findingCount: findings.length, blockingCount, advisoryCount, notCheckedCount: notChecked.length },
     };
     const reports = typeof ctx.renderReport === 'function' ? ctx.renderReport(canonical, ['md', 'html', 'json', 'sarif'], { audience: opts.audience || 'dual' }) : {};

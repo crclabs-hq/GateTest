@@ -30,7 +30,7 @@ on:
   workflow_dispatch:
     inputs:
       dataset:
-        description: 'One dataset id (owasp-benchmark-java, owasp-benchmark-python, juice-shop-codefixes) or "all"'
+        description: 'One dataset id (owasp-benchmark-java, owasp-benchmark-python, juice-shop-codefixes, realvuln-v3) or "all" (all excludes the opt-in realvuln-v3)'
         type: string
         default: 'all'
 
@@ -51,7 +51,7 @@ jobs:
           mkdir -p .gatetest-answer-keys
           DATASET="${INPUT_DATASET:-all}"
           case "$DATASET" in
-            all|owasp-benchmark-java|owasp-benchmark-python|juice-shop-codefixes) ;;
+            all|owasp-benchmark-java|owasp-benchmark-python|juice-shop-codefixes|realvuln-v3) ;;
             *) echo "FAIL: unknown dataset '$DATASET'" >&2; exit 1 ;;
           esac
           echo "$DATASET" > .gatetest-answer-keys/dataset

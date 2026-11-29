@@ -21,18 +21,6 @@
   },
   "verdicts": [
     {
-      "repo": "flask",
-      "module": "python",
-      "rule": "python:exec",
-      "file": "src/flask/config.py",
-      "line": 209,
-      "fingerprint": "python::python:exec::src/flask/config.py",
-      "verdict": "false-positive",
-      "reason": "Config.from_pyfile runs `exec(compile(config_file.read(), filename, \"exec\"), d.__dict__)` on a developer-named config file under root_path (the documented purpose of the API), not on request or user-supplied data; no tainted input reaches exec.",
-      "fixRef": "src/modules/python.js: python:exec flags every exec() call; it should stay quiet when the code string is the compiled contents of a file opened from a path joined to a trusted root, and fire only when the source is request/env/user-tainted.",
-      "checkedOn": "2026-10-30"
-    },
-    {
       "repo": "ktor",
       "module": "ciSecurity",
       "rule": "ci-security:branch-pin",
