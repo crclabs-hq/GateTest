@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { stripPythonStringsAndComments } = require('./source-strip');
 const { isExcludedDirAt } = require('./walk-excludes');
+const { parseJsonText } = require('./json-text');
 
 const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024;
 const DEFAULT_MAX_DEPTH = 12;
@@ -291,7 +292,7 @@ function inferManifestKind(filePath, input) {
 function parseJsonInput(input, filePath) {
   if (typeof input !== 'string') return isPlainObject(input) ? { parsed: input, rawText: '' } : { error: `Expected JSON object in ${filePath}` };
   try {
-    const parsed = JSON.parse(input);
+    const parsed = parseJsonText(input);
     return isPlainObject(parsed) ? { parsed, rawText: input } : { error: `Expected JSON object in ${filePath}` };
   } catch (err) {
     return { error: `Invalid JSON in ${filePath}: ${err.message}` };

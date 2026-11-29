@@ -19,6 +19,7 @@
 'use strict';
 
 const { parseBunLock } = require('../lockfiles/bun-lock');
+const { parseJsonText } = require('../json-text');
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -188,7 +189,7 @@ function lockfilePackages(file, text) {
 /* ---------------------------------------------------------------- manifest name extraction */
 
 function npmManifest(content) {
-  const pkg = JSON.parse(content);
+  const pkg = parseJsonText(content);
   const found = [];
   for (const b of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
     for (const [n, spec] of Object.entries(pkg[b] || {})) found.push({ ...out('npm', n, String(spec)), block: b });
@@ -197,7 +198,7 @@ function npmManifest(content) {
 }
 
 function composerManifest(content) {
-  const pkg = JSON.parse(content);
+  const pkg = parseJsonText(content);
   const found = [];
   for (const b of ['require', 'require-dev']) {
     for (const [n, spec] of Object.entries(pkg[b] || {})) if (n.includes('/')) found.push({ ...out('packagist', n, String(spec)), block: b });
