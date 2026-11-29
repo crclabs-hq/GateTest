@@ -14,6 +14,7 @@
  */
 
 const { parseProgram } = require('./ast-ssrf-parse');
+const { createControlFlow, CONTROL_FLOW_TYPES } = require('./ast-ssrf-loops');
 
 const REQUEST_SOURCE_RE = /^(?:req|request)\.(?:body|query|params|headers|rawBody)(?:\.|\[|$)|^ctx\.request\.(?:body|query|params|headers)(?:\.|\[|$)|^(?:event|evt)\.(?:body|queryStringParameters|pathParameters|headers)(?:\.|\[|$)|^c\.req\.(?:body|query|param)(?:\(\)|\.|\[|$)/;
 
@@ -112,7 +113,7 @@ function branchStmts(node) {
 
 function stmtExits(stmt) {
   if (!stmt) return false;
-  if (stmt.type === 'ReturnStatement' || stmt.type === 'ThrowStatement') return true;
+  if (stmt.type === 'ReturnStatement' || stmt.type === 'ThrowStatement' || stmt.type === 'BreakStatement' || stmt.type === 'ContinueStatement') return true;
   if (stmt.type === 'ExpressionStatement' && stmt.expression && stmt.expression.type === 'CallExpression') {
     const p = memberPath(stmt.expression.callee) || '';
     if (/\.(?:end|send|sendStatus|json|redirect)$|^next$|^process\.exit$/.test(p)) return true;
@@ -315,6 +316,8 @@ function analyzeSsrfAst(code, filePath, options = {}) {
     }
   }
 
+  const controlFlow = createControlFlow({ runStmts, evalExpr, bindPatternNames, branchStmts });
+
   function runStmts(stmts, env, derived, onSink, onReturn) {
     for (const s of stmts || []) {
       if (!s) continue;
@@ -380,6 +383,8 @@ function analyzeSsrfAst(code, filePath, options = {}) {
         if (s.block) runStmts(s.block.body, env, derived, onSink, onReturn);
         if (s.handler && s.handler.body) runStmts(s.handler.body.body, new Map(env), new Map(derived), onSink, onReturn);
         if (s.finalizer) runStmts(s.finalizer.body, env, derived, onSink, onReturn);
+      } else if (CONTROL_FLOW_TYPES.has(s.type)) {
+        controlFlow.run(s, env, derived, onSink, onReturn);
       } else if (s.type === 'ExportNamedDeclaration' && s.declaration) {
         runStmts([s.declaration], env, derived, onSink, onReturn);
       }

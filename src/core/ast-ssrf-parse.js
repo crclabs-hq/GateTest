@@ -8,6 +8,7 @@
  */
 
 const path = require('path');
+const { normalizeTsControlFlow } = require('./ast-ssrf-ts-loops');
 
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.jsx']);
@@ -123,7 +124,7 @@ function normalizeTs(node, sf, ts) {
   if (ts.isTryStatement(node)) {
     return { type: 'TryStatement', block: normalizeTs(node.tryBlock, sf, ts), handler: node.catchClause ? { body: normalizeTs(node.catchClause.block, sf, ts) } : null, finalizer: normalizeTs(node.finallyBlock, sf, ts), loc };
   }
-  return null;
+  return normalizeTsControlFlow(node, sf, ts, normalizeTs, loc);
 }
 
 function parseProgram(code, filePath, options = {}) {
