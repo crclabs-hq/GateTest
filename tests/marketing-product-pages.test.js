@@ -25,8 +25,13 @@ const TRIAGE_LAYOUT = path.join(ROOT, "website/app/triage/layout.tsx");
 const PIPELINE_PAGE = path.join(ROOT, "website/app/pipeline-trace/page.tsx");
 const PIPELINE_LAYOUT = path.join(ROOT, "website/app/pipeline-trace/layout.tsx");
 
+// A page's static content (rules, steps, stages) lives in the sibling data.ts
+// so page.tsx stays under the 500-line file limit; the page and its data are
+// one unit for these checks.
 function readSrc(p) {
-  return fs.readFileSync(p, "utf8");
+  const src = fs.readFileSync(p, "utf8");
+  const data = path.join(path.dirname(p), "data.ts");
+  return p.endsWith("page.tsx") && fs.existsSync(data) ? src + "\n" + fs.readFileSync(data, "utf8") : src;
 }
 
 // =============================================================================
