@@ -75,6 +75,8 @@ const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const { guardedFetch } = require('../core/guarded-fetch');
 const { isOffline } = require('../core/offline');
 const { ParseIndex } = require('../core/parse-index');
+const { scanHardcodedCryptoKeys } = require('../core/crypto-key-scan');
+const { requestSinkRule } = require('../core/request-sink-scan');
 const { analyzeJsTaint } = require('../core/cfg-taint');
 
 // SQL injection via string concatenation or template-literal interpolation
@@ -725,7 +727,8 @@ class SecurityModule extends BaseModule {
       ['path traversal', () => this._checkPathTraversal(projectRoot, result)],
       // Request data reflected into an HTML response; a literal JWT secret
       ['reflected XSS', () => this._checkReflectedXss(projectRoot, result)],
-      ['hardcoded JWT secret', () => this._checkHardcodedJwtSecret(projectRoot, result)],
+      // + CWE-321: a literal key reaching createCipheriv / HMAC / jwt / importKey / AES.new (AST, src/core/ast-crypto-keys*.js); one budgeted step, after the JWT rule so it never double-reports a secret
+      ['hardcoded JWT secret', () => { this._checkHardcodedJwtSecret(projectRoot, result); scanHardcodedCryptoKeys(this, projectRoot, result); }],
       // Scan for hardcoded secrets, API keys, tokens, and passwords
       ['secret scan', () => this._scanForSecrets(projectRoot, result)],
       // Session tokens in URLs, configuration facts in responses, keys made
@@ -1985,31 +1988,9 @@ class SecurityModule extends BaseModule {
     });
   }
 
-  /** Shared walk for the two rules above: one finding per file, test and scanner paths skipped. */
+  /** Shared walk for the two rules above (src/core/request-sink-scan.js). */
   _requestSinkRule(projectRoot, result, finder, spec) {
-    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
-      ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
-      : /(?:^|\/)tests\//;
-    for (const file of this._within(this._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
-      const relPath = repoRelative(projectRoot, file);
-      if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/')) || this._isTestPath(relPath)) continue;
-      let content;
-      try { content = this._read(file); } catch { continue; }
-      // Cheap text test first: masking is the expensive part, and most files
-      // never mention the sink at all.
-      if (!spec.prefilter.test(content)) continue;
-      const lines = content.split(/\r?\n/);
-      const hit = finder(lines, this._maskedLines(content))[0];
-      if (!hit) continue;
-      result.addCheck(`security:${spec.id}:${relPath}:${hit.line}`, false, {
-        file: relPath,
-        impact: 'high',
-        line: hit.line,
-        severity: 'error',
-        message: spec.message(`${relPath}:${hit.line}`, hit),
-        suggestion: spec.suggestion,
-      });
-    }
+    requestSinkRule(this, projectRoot, result, finder, spec);
   }
 
   _isGitTracked(projectRoot, rel) {

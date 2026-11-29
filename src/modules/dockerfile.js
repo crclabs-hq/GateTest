@@ -29,6 +29,7 @@ const {
   detectEnvArgSecrets,
   detectRunSecrets,
 } = require('../core/ast-dockerfile');
+const { isReleasePinned, declaredVars } = require('../core/dockerfile-release-pin');
 
 const DOCKERFILE_PATTERN = /^(Dockerfile(\..+)?|.*\.[Dd]ockerfile)$/;
 
@@ -83,6 +84,7 @@ class DockerfileModule extends BaseModule {
 
     const rel = repoRelative(projectRoot, file);
     const ast = parseDockerfileAst(content);
+    const vars = declaredVars(content);
     let issues = 0;
     const aptUpdates = [];
 
@@ -102,7 +104,7 @@ class DockerfileModule extends BaseModule {
 
       for (const inst of stage.instructions) {
         if (inst.type === 'RUN') {
-          issues += this._checkRun(runCommandText(inst), rel, inst.startLine, aptUpdates, result);
+          issues += this._checkRun(runCommandText(inst), rel, inst.startLine, aptUpdates, result, vars);
         } else if (inst.type === 'ADD') {
           issues += this._checkAdd(inst, rel, inst.startLine, result);
         } else if (inst.type === 'ENV' || inst.type === 'ARG') {
@@ -175,16 +177,22 @@ class DockerfileModule extends BaseModule {
     return issues;
   }
 
-  _checkRun(line, rel, startLine, aptUpdates, result) {
+  _checkRun(line, rel, startLine, aptUpdates, result, vars = {}) {
     let issues = 0;
 
     // curl | sh / wget | sh / download-pipe-shell
     if (/\b(curl|wget)\b[^|]*\|\s*(ba)?sh\b/i.test(line)) {
+      // The fetched URL is pinned to a release (src/core/dockerfile-release-pin.js): the script cannot move
+      // under a branch, but its bytes are unverified, so it is reported and does not block (ktor
+      // .devcontainer/Dockerfile:65, nvm). A branch, `latest`, an unversioned or unresolved URL blocks.
+      const pinned = isReleasePinned(line, vars);
       result.addCheck(`dockerfile:curl-pipe-sh:${rel}:${startLine}`, false, {
-        severity: 'error',
+        severity: pinned ? 'warning' : 'error',
         file: rel,
         line: startLine,
-        message: `RUN pipes curl/wget directly into sh — arbitrary remote code execution at build time`,
+        message: pinned
+          ? `RUN pipes a version-pinned curl/wget download into sh — the release cannot move, but its bytes are not verified`
+          : `RUN pipes curl/wget directly into sh — arbitrary remote code execution at build time`,
         suggestion: 'Download to a file, verify a checksum or signature, then execute.',
       });
       issues += 1;
