@@ -1,4 +1,4 @@
-# ADR-005 Amendment 1: never production, agency-grade procedure, full-pass reporting
+# ADR-005 Amendment 1: staging first, opt-in production-safe checks, agency-grade procedure, full-pass reporting
 
 **Status:** PROPOSED, 2026-11-29. Design only: changes no code, arms no probe, runs no scan, contacts no host.
 **Amends:** `docs/plans/ADR-005-pentest-edition.md`. Where the two differ, this amendment wins. Everything in ADR-005 not changed here stands, including stage 0 as the first build step and every "never automated" item.
@@ -7,9 +7,10 @@
 - "I want to make sure that we can actually build the testing tool or the pen testing tool from start to finish. As a normal human agency Would."
 - "there would have to be some very serious procedures involved before releasing this product to people, as there needs to be proof of ownership of platform. Never on a live site. It would have to be a stage copy."
 - "the whole point of a report is to report on everything that's failing, not just one thing. This could one report could take 3 months, and that's not acceptable."
+- "Or am I totally misreading the market and companies actually want us to test their live site as opposed to staging?" Followed by approval of the split model: "yes lets update".
 
 **Decisions:**
-1. **Never production (D-PT1).** The edition never sends a probe to a production system. Targets are either a GateTest-built sandbox (default) or a customer staging host that passes the staging checks in section 2. This replaces ADR-005's "a stage that touches a live host waits for a signed scope": no stage touches a production host, signed scope or not.
+1. **Staging first; production only by opt-in, and only production-safe (D-PT1, revised 2026-11-29).** Full testing, repairs and continuous mode run on a GateTest-built sandbox (Mode S, default) or a verified staging host (Mode H). A production host is tested only if the customer opts in to Mode P (section 2.3): read-only production-safe checks (P1) by default, deeper non-destructive checks (P2) only with a separate signed sign-off. Without the opt-in a production host is refused. This tightens ADR-005's "a stage that touches a live host waits for a signed scope". Reason for the revision: compliance regimes and auditors often expect the real environment to be tested, and live-only misconfigurations (CDN, WAF, DNS, certificates, cloud permissions) are invisible on staging.
 2. **The engagement follows a human agency's procedure (D-PT2),** section 3, with each step enforced by the engine where it can be and recorded where it cannot.
 3. **One full pass, reported as it runs (D-PT3).** "Proof of exposure" (ADR-005 3.5) limits depth **per finding**, never breadth: the engine records the smallest proof for a weakness and moves on to the next check. A finding never pauses the engagement. Only the auto-stop triggers of ADR-005 3.3 and the customer's own pause or stop do.
 4. **Fix and retest per finding, not per engagement (D-PT4),** section 4. No "fix everything, then book a retest" cycle.
