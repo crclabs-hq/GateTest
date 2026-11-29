@@ -39,7 +39,7 @@ Every agent MUST stop and obtain explicit Owner approval before taking any actio
 2. **Adding new runtime or build dependencies** (including `typescript` or external packages).
 3. **External API integrations, third-party SaaS, proxies, or telemetry** (GateTest is strictly self-sufficient and zero-egress).
 4. **Users' data, authentication, session handling, license checks, or privacy boundaries.**
-5. **Zero-Touch Zones:** Stripe, billing, pricing, `website/app/legal/`, `website/**/*.css`, DNS, live production deploys, live secrets, or npm/VS Code/WordPress.org/GHCR publishing.
+5. **Zero-Touch Zones:** Stripe, billing, pricing, `website/app/legal/`, `website/**/*.css`, DNS, live production deploys, live secrets, or npm/VS Code/WordPress.org/GHCR publishing. Guardrail G1 blocks these files unless a commit in the PR carries a recorded owner sign-off, one trailer per approval: `Zero-Touch-Authorized: Craig YYYY-MM-DD "<Craig's exact words>" files=<path>[,<path>...]` (exact file paths only; no globs or directories; a malformed trailer blocks). G1 then reports `PASSED (owner-authorized)` and prints each file with its date and quote. A trailer never covers the files in item 6. G1 also blocks a new file under `website/app/` or `src/` that calls the Stripe API, whatever its name. The reviewer must check the quote against Craig's actual message: the trailer records an honest approval, it cannot prove one.
 6. **Governance & Guardrails:** Any edit to `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `CODEOWNERS`, `docs/handoff/LEDGER.json`, `.githooks/pre-push`, `packs/_sdk/pack-contract.js`, `scripts/enforce-goal-guardrails.mjs`, or `scripts/build-goal-proof.mjs`.
 
 ---

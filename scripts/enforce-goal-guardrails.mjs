@@ -25,6 +25,20 @@ const ZERO_TOUCH_PATTERNS = [
   /^scripts\/deploy\//,
   /(^|\/)\.env\.production(?:\.|$)/,
 ];
+// Files a Zero-Touch-Authorized trailer can never cover: they stay governed by G4 and the owner (AGENTS.md section 3).
+const NEVER_AUTHORIZABLE = new Set([
+  'scripts/enforce-goal-guardrails.mjs', 'scripts/build-goal-proof.mjs', 'packs/_sdk/pack-contract.js',
+  '.githooks/pre-push', 'CODEOWNERS', '.github/CODEOWNERS', 'docs/CODEOWNERS',
+  'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'docs/handoff/LEDGER.json',
+]);
+const TRAILER_KEY_RE = /^Zero-Touch-Authorized:/i;
+const TRAILER_RE = /^Zero-Touch-Authorized:[ \t]+Craig[ \t]+(\d{4}-\d{2}-\d{2})[ \t]+"([^"]*)"[ \t]+files=(\S+)[ \t]*$/;
+// A new file under website/app/ or src/ that calls the Stripe API is a billing file whatever it is named.
+const STRIPE_SCOPE_RE = /^(?:website\/app|src)\/.+\.[cm]?[jt]sx?$/;
+const STRIPE_CALL_RES = [
+  /\bstripe\.[A-Za-z]+\.[A-Za-z]+/, /\bstripe\.[A-Za-z]+\s*\(/, /\bnew\s+Stripe\s*\(/,
+  /api\.stripe\.com/, /checkout\/sessions/, /\bSTRIPE_SECRET_KEY\b/,
+];
 const FORBIDDEN_SAAS_DEPS = [
   /^@sentry\//, /^sentry$/, /^dd-trace$/, /^datadog-/, /^newrelic$/,
   /^@segment\//, /^posthog-/, /^mixpanel$/, /^@amplitude\//, /^amplitude/,
@@ -117,6 +131,38 @@ function readTextSafe(filePath) {
   return buf ? buf.toString('utf8') : null;
 }
 
+function callsStripe(src) {
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, '').split(/\r?\n/).filter((l) => !/^\s*(?:\/\/|\*)/.test(l)).join('\n');
+  return STRIPE_CALL_RES.some((re) => re.test(code));
+}
+
+/** Owner sign-off trailers from the PR range. A malformed one is an error, never skipped. */
+function parseZeroTouchTrailers(cwd, baseSha) {
+  const grants = new Map();
+  const errors = [];
+  const log = tryGit(cwd, ['log', '--format=%B%x00', `${baseSha}..HEAD`]);
+  if (!log.ok) return { grants, errors: [`Cannot read the commit range for Zero-Touch-Authorized trailers: ${log.error}`] };
+  for (const line of log.out.split(/\r?\n/)) {
+    const text = line.replace(/\0/g, '');
+    if (!TRAILER_KEY_RE.test(text)) continue;
+    const bad = (why) => errors.push(`Malformed Zero-Touch-Authorized trailer (${why}): ${text.trim().slice(0, 120)}`);
+    const m = TRAILER_RE.exec(text);
+    if (!m) { bad('expected: Craig YYYY-MM-DD "<exact words>" files=<path>[,<path>...]'); continue; }
+    const [, date, quote, list] = m;
+    const parsed = new Date(`${date}T00:00:00Z`);
+    if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) { bad('invalid date'); continue; }
+    if (!quote.trim()) { bad('empty quote'); continue; }
+    const files = list.split(',');
+    const invalid = files.find((f) => !f || /[*?[\]{}]/.test(f) || f.endsWith('/') || f.startsWith('/') || f.includes('..')
+      || (fs.existsSync(path.join(cwd, f)) && fs.statSync(path.join(cwd, f)).isDirectory()));
+    if (invalid !== undefined) { bad(`files must be exact file paths, no globs or directories: "${invalid}"`); continue; }
+    const forbidden = files.find((f) => NEVER_AUTHORIZABLE.has(f));
+    if (forbidden) { bad(`cannot authorise governance file ${forbidden}`); continue; }
+    for (const f of files) grants.set(f, { date, quote });
+  }
+  return { grants, errors };
+}
+
 function listUserPackIds(cwd) {
   const packsDirPath = path.resolve(cwd, 'packs');
   let entries = [];
@@ -168,9 +214,21 @@ function checkGuardrails(opts) {
     netLocDelta, touchedDetectionEngine, hasUserPacks, userPackIds,
   });
 
-  // G1:ZERO-TOUCH
-  const g1 = allFiles.filter((f) => ZERO_TOUCH_PATTERNS.some((re) => re.test(f)));
-  record('G1:ZERO-TOUCH', g1.length ? 'BLOCKED' : 'PASSED', g1.map((f) => `Zero-touch zone modified: ${f}`));
+  // G1:ZERO-TOUCH (a recorded owner sign-off trailer may authorise exact files; AGENTS.md section 3)
+  const g1Named = allFiles.filter((f) => ZERO_TOUCH_PATTERNS.some((re) => re.test(f)));
+  const newOrRenamed = new Set([...changed.filter((c) => c.code === 'A' || c.code.startsWith('R')).map((c) => c.file), ...untracked]);
+  const g1Stripe = [...newOrRenamed].filter((f) => !g1Named.includes(f) && STRIPE_SCOPE_RE.test(f) && !isTestFile(f)
+    && callsStripe(readTextSafe(path.join(cwd, f)) || ''));
+  const trailers = parseZeroTouchTrailers(cwd, baseSha);
+  const g1Blocked = [...trailers.errors];
+  const g1Granted = [];
+  for (const f of [...g1Named, ...g1Stripe]) {
+    const grant = trailers.grants.get(f);
+    if (grant) { g1Granted.push(`Owner-authorized (Craig ${grant.date}) ${f}: "${grant.quote}"`); continue; }
+    g1Blocked.push(g1Stripe.includes(f) ? `New file calls the Stripe API (zero-touch billing code): ${f}` : `Zero-touch zone modified: ${f}`);
+  }
+  if (g1Blocked.length) record('G1:ZERO-TOUCH', 'BLOCKED', g1Blocked);
+  else record('G1:ZERO-TOUCH', g1Granted.length ? 'PASSED (owner-authorized)' : 'PASSED', g1Granted);
 
   // G2:SELF-SUFFICIENT
   const g2 = [];
