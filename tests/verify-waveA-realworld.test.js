@@ -101,11 +101,14 @@ describe('scripts/verify-waveA-realworld.mjs — Wave A external verification ha
         rules: [{ id: 'ai-app-rescue-rule', defaultVerdict: 'BLOCKED', standing: 'proven' }],
       });
       const { res, leaked } = runVerifier(['--json', '--packs-dir', packsDir], tmp);
-      assert.equal(res.status, 0, `expected exit 0:\n${res.stdout}\n${res.stderr}`);
+      // Phase 1: the pack declares standing "proven" itself, but no ledger judged the rule, so the
+      // audit reports the positive control as advisory. The harness must say so (non-zero), not pass.
+      assert.notEqual(res.status, 0, `a self-declared pack must not verify:\n${res.stdout}\n${res.stderr}`);
       assert.deepEqual(leaked, [], `verifier leaked temp entries: ${leaked.join(', ')}`);
       const report = JSON.parse(res.stdout);
-      assert.equal(report.ok, true);
+      assert.equal(report.ok, false);
       assert.equal(report.waveAPacksVerified, false);
+      assert.match(report.packs[0].reason, /positive-verdict=ADVISORY/);
       assert.equal(report.contractAudit.ok, true);
       assert.equal(report.contractAudit.packs.length, 1);
       assert.equal(report.contractAudit.packs[0].ok, true);

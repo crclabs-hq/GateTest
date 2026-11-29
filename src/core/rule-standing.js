@@ -628,6 +628,18 @@ function standingFor(ruleId, module, opts = {}) {
 }
 
 /**
+ * True only when the measured ledger gives this rule blocking standing
+ * (proven, control pair, lower bound >= PROVEN_BOUND). The one answer for
+ * "may this finding block": a pack or certifier's own declaration never counts
+ * (Doctrine 16). A missing ledger is not a grant.
+ */
+function hasBlockingStanding(ruleId, module, opts = {}) {
+  const stamp = standingFor(ruleId, module, opts);
+  return Boolean(stamp && stamp.state === 'proven' && stamp.controlPair === true
+    && stamp.bound !== null && stamp.bound >= PROVEN_BOUND);
+}
+
+/**
  * The one provenance line (ADR-021 2.4): which ledger stamped this report.
  * `enforcement` is 'shadow' or 'enforced'; under grace it names the end date.
  */
@@ -651,5 +663,5 @@ module.exports = {
   Z, MIN_JUDGED, PROVEN_BOUND, WARNING_BOUND, GRACE_START, GRACE_DAYS, STANDINGS,
   FAMILY_CLASSES, FAMILY_RULE_TOKENS, protectedFamilyFor, graceEnd, graceActive, hasEnoughEvidence, standingDecision, applyStanding, enforcementOn, PROTECTED_FAMILIES, DEFAULT_LEDGER_PATH,
   wilsonLowerBound, computeStanding, buildLedger, countStandings, actionableMetricsForRule, actionableSummary, protectedFamily, explain,
-  loadLedger, standingFor, provenanceLine, _resetCache, _useLedger,
+  loadLedger, standingFor, hasBlockingStanding, provenanceLine, _resetCache, _useLedger,
 };

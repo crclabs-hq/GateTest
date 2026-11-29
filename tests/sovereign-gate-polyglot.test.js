@@ -246,11 +246,8 @@ describe('sovereign-gate 10-language + IaC polyglot wiring', () => {
 
     // 2. Proven calibration records promote findings to BLOCKED with SARIF 2.1.0 + Ed25519 DSSE attestation.
     const ruleIds = [...new Set(advisoryReport.findings.map((f) => f.ruleId))];
-    const calibration = {
-      rules: ruleIds.map((ruleId) => ({
-        ruleId, tp: 80, fp: 0, n: 80, controlPair: true, wilsonLowerBound: 0.9542,
-      })),
-    };
+    // Phase 1: only measured ledger standing blocks (calibration never does).
+    const ledger = { rules: ruleIds.map((ruleId) => ({ ruleId, tp: 200, fp: 0, controlPairs: 1 })) };
     const kp = generateAttestationKeypair();
     const bundle = createTrustBundle(kp, { label: 'polyglot-ci' });
     const sarifOut = path.join(tmp, 'out', 'polyglot.sarif.json');
@@ -258,7 +255,7 @@ describe('sovereign-gate 10-language + IaC polyglot wiring', () => {
     const commitSha = '3333333333333333333333333333333333333333';
 
     const blockedReport = runSovereignGate({
-      dir: repoDir, calibration, allowVerifiedProvers: true,
+      dir: repoDir, ledger,
       keyPem: kp.privateKeyPem, repo: 'acme/polyglot-10lang', commitSha, branch: 'feat/polyglot',
       sarifOut, attestOut,
     });
@@ -267,7 +264,7 @@ describe('sovereign-gate 10-language + IaC polyglot wiring', () => {
     assert.equal(blockedReport.blockingFindings.length, advisoryReport.findings.length);
     for (const f of blockedReport.blockingFindings) {
       assert.equal(f.decision.effect, 'block');
-      assert.equal(f.decision.basis, 'calibration-verified-prover');
+      assert.equal(f.decision.basis, 'ledger-proven');
       assert.equal(f.standing, 'blocking');
       assert.equal(f.severity, 'error');
     }
@@ -290,8 +287,9 @@ describe('sovereign-gate 10-language + IaC polyglot wiring', () => {
     });
     assert.equal(v2.ok, true, v2.reason);
 
-    // 3. Disabling allowVerifiedProvers downgrades calibration-only rules cleanly.
-    const downgraded = runSovereignGate({ dir: repoDir, calibration, allowVerifiedProvers: false });
+    // 3. Without ledger standing (calibration alone, opted in or not) nothing blocks.
+    const calibration = { rules: ruleIds.map((ruleId) => ({ ruleId, tp: 80, fp: 0, n: 80, controlPair: true, wilsonLowerBound: 0.9542 })) };
+    const downgraded = runSovereignGate({ dir: repoDir, calibration, allowVerifiedProvers: true });
     assert.equal(downgraded.verdict, 'PASSED');
     assert.equal(downgraded.summary.blockingCount, 0);
     assert.equal(downgraded.advisoryFindings.length, advisoryReport.findings.length);

@@ -284,7 +284,7 @@ function buildNotCheckedReport(dir, reason) {
     exitCode: 2,
     summary: {
       dir: dir ? path.resolve(dir) : null, filesScanned: 0, totalFindings: 0,
-      blockingCount: 0, advisoryCount: 0, notCheckedCount: 1, allowVerifiedProvers: true,
+      blockingCount: 0, advisoryCount: 0, notCheckedCount: 1, allowVerifiedProvers: false,
     },
     findings: [], blockingFindings: [], advisoryFindings: [],
     notChecked, aibomSummary: null, attestation: null, artifacts: {},
@@ -298,9 +298,9 @@ function buildNotCheckedReport(dir, reason) {
  */
 function runSovereignGate(options = {}) {
   const {
-    dir, invariantsPath, invariantsPack, allowVerifiedProvers = true, keyPem,
+    dir, invariantsPath, invariantsPack, allowVerifiedProvers = false, keyPem,
     repo, commitSha, branch, aibomOut, attestOut, sarifOut,
-    maxFiles = DEFAULT_MAX_FILES, maxBytes = DEFAULT_MAX_BYTES, calibration: customCalibration,
+    maxFiles = DEFAULT_MAX_FILES, maxBytes = DEFAULT_MAX_BYTES, calibration: customCalibration, ledger,
   } = options;
 
   if (!dir || typeof dir !== 'string') return buildNotCheckedReport(dir, 'target --dir is required');
@@ -321,10 +321,13 @@ function runSovereignGate(options = {}) {
   for (const entry of entries) {
     const source = readBoundedFile(entry.full, entry.rel, maxBytes, notChecked);
     if (source === null) continue;
-    filesScanned += 1;
+    // A file counts as scanned only if its prover actually ran on it: an
+    // unparsed file adds a notChecked entry and is not "scanned" (Doctrine 1).
+    const before = notChecked.length;
     try { rawFindings.push(...analyzeSingleFile(entry, source, notChecked)); } catch (err) {
       notChecked.push({ path: entry.rel, reason: `prover error: ${err.message}` });
     }
+    if (notChecked.length === before) filesScanned += 1;
   }
 
   let customVerification = null;
@@ -349,7 +352,7 @@ function runSovereignGate(options = {}) {
   for (const raw of rawFindings) {
     const decision = evaluateSovereignPolicyDecision(
       { ruleId: raw.ruleId, module: raw.prover },
-      { allowVerifiedProvers, calibration, customInvariants: customVerification },
+      { allowVerifiedProvers, calibration, ledger, customInvariants: customVerification },
     );
     const enriched = {
       ...raw,
@@ -368,7 +371,7 @@ function runSovereignGate(options = {}) {
 
   const verdict = blockingFindings.length > 0
     ? 'BLOCKED'
-    : (filesScanned === 0 && notChecked.length > 0 ? 'NOT_CHECKED' : 'PASSED');
+    : (notChecked.length > 0 ? 'NOT_CHECKED' : 'PASSED');
   const exitCode = verdict === 'BLOCKED' ? 1 : (verdict === 'NOT_CHECKED' ? 2 : 0);
 
   const aibom = generateAibom(rootReal);

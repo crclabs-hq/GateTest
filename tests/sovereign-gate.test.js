@@ -154,12 +154,15 @@ describe('sovereign turnkey gate + SARIF 2.1.0 + calibrate CLI', () => {
     const out = JSON.parse(r.stdout);
     assert.equal(out.verdict, 'BLOCKED');
 
+    // Phase 1 honest verdicts: only the customer's own invariant blocks; every built-in
+    // prover finding is still reported but advisory until the measured ledger judges it.
     const blockingIds = new Set(out.blockingFindings.map((f) => f.ruleId));
-    assert.ok(blockingIds.has('taint:sql-query'), 'expected JS taint:sql-query');
-    assert.ok(blockingIds.has('wp-php:wpdb-sqli'), 'expected PHP wp-php:wpdb-sqli');
-    assert.ok(blockingIds.has('sql:unsafe-migration-lock'), 'expected SQL sql:unsafe-migration-lock');
-    assert.ok(blockingIds.has('bash-safety:pipe-to-shell'), 'expected Bash bash-safety:pipe-to-shell');
-    assert.ok(blockingIds.has('tenant:require-tenant-filter'), 'expected custom invariant');
+    const advisoryIds = new Set(out.advisoryFindings.map((f) => f.ruleId));
+    assert.deepEqual([...blockingIds], ['tenant:require-tenant-filter'], 'expected only the custom invariant to block');
+    assert.ok(advisoryIds.has('taint:sql-query'), 'expected JS taint:sql-query');
+    assert.ok(advisoryIds.has('wp-php:wpdb-sqli'), 'expected PHP wp-php:wpdb-sqli');
+    assert.ok(advisoryIds.has('sql:unsafe-migration-lock'), 'expected SQL sql:unsafe-migration-lock');
+    assert.ok(advisoryIds.has('bash-safety:pipe-to-shell'), 'expected Bash bash-safety:pipe-to-shell');
 
     // Zero FPs on safe controls and excluded vendor/
     for (const f of out.findings) {
@@ -169,8 +172,9 @@ describe('sovereign turnkey gate + SARIF 2.1.0 + calibrate CLI', () => {
     const sarif = JSON.parse(fs.readFileSync(sarifOut, 'utf8'));
     assert.equal(sarif.version, '2.1.0');
     assert.ok(sarif.runs[0].results.length >= 5);
+    assert.equal(sarif.runs[0].results.filter((res) => res.level === 'error').length, 1);
     for (const res of sarif.runs[0].results) {
-      assert.equal(res.level, 'error');
+      assert.equal(res.level, res.ruleId === 'tenant:require-tenant-filter' ? 'error' : 'warning');
       assert.ok(res.locations[0].physicalLocation.region.startLine >= 1);
       assert.ok(res.locations[0].physicalLocation.artifactLocation.uri.length > 0);
     }

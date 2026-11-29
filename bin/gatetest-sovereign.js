@@ -412,7 +412,7 @@ function cmdGate(flags) {
   const report = runSovereignGate({
     dir,
     invariantsPath: strFlag(flags, 'invariants'),
-    allowVerifiedProvers: flags['strict-ledger-only'] !== true,
+    allowVerifiedProvers: false, // calibration never blocks; ledger standing only
     keyPem,
     repo: strFlag(flags, 'repo'),
     commitSha: strFlag(flags, 'commit'),

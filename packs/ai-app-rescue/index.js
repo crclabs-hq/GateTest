@@ -16,6 +16,12 @@
 const path = require('node:path');
 const { definePack } = require('../_sdk/pack-contract');
 
+// A pack never grants itself blocking: its findings are emitted advisory, and the
+// audit gate (bin/gatetest-audit.js) lets the measured rule-standing ledger promote them.
+function standingFields(provenBasis) {
+  return { standing: 'advisory', severity: 'warning', decision: { effect: 'warn', basis: `${provenBasis}-unjudged` } };
+}
+
 const PACK_ID = 'ai-app-rescue';
 const JS_TS_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
 const SCAN_EXTENSIONS = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts', '.sql'];
@@ -146,9 +152,7 @@ function mapAiAppFinding(raw) {
     message: String(raw.message || meta.title),
     suggestion: `${meta.businessImpact}\n${patchDiff}`,
     patchDiff,
-    standing: 'blocking',
-    severity: 'error',
-    decision: { effect: 'block', basis: 'ai-app-ast-proven' },
+    ...standingFields('ai-app-ast-proven'),
   };
 }
 
@@ -173,9 +177,7 @@ function mapTaintFinding(hit, relPath) {
     message: `Untrusted input (${source}) flows to "${sink}" sink without sanitization.`,
     suggestion: `${meta.businessImpact}\n${sinkMeta.diff}`,
     patchDiff: sinkMeta.diff,
-    standing: 'blocking',
-    severity: 'error',
-    decision: { effect: 'block', basis: 'cfg-taint-proven' },
+    ...standingFields('cfg-taint-proven'),
   };
 }
 

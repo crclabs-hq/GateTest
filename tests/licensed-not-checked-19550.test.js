@@ -16,6 +16,7 @@ const { GateTest } = require('../src/index');
 const { scanExitCode } = require('../src/core/json-output');
 const { NOT_CHECKED_EXIT_CODE } = require('../src/core/report-schema');
 const { FIRST_PARTY_OWNER } = require('../src/core/admin-override');
+const FP = require('../src/core/licensed-modules');
 const lm = require('../src/core/licensed-modules');
 
 const SLOPPY = [
@@ -50,8 +51,15 @@ describe('engine: --module noSlop with no key', () => {
     assert.strictEqual(scanExitCode(s, { strict: true }), 2, '--strict keeps its usage-failure code');
   });
 
-  it('control: with the entitlement the same fixture is checked and finds the slop', async () => {
-    const root = project(SLOPPY, 'App.jsx', { owner: FIRST_PARTY_OWNER });
+  it('Phase 1: a config naming the first-party owner is not an entitlement', async () => {
+    const s = await new GateTest(project(SLOPPY, 'App.jsx', { owner: FIRST_PARTY_OWNER }), quiet).init().runModule('noSlop');
+    assert.strictEqual(s.gateStatus, 'NOT_CHECKED');
+  });
+
+  it('control: with the entitlement (our first-party grant) the same fixture is checked and finds the slop', async (t) => {
+    FP.grantFirstParty();
+    t.after(() => FP._revokeFirstParty());
+    const root = project(SLOPPY, 'App.jsx');
     const s = await new GateTest(root, quiet).init().runModule('noSlop');
     assert.notStrictEqual(s.gateStatus, 'NOT_CHECKED');
     assert.strictEqual(s.licenseNotChecked, undefined);
@@ -94,9 +102,11 @@ describe('MCP run_module noSlop with no key', () => {
     assert.doesNotMatch(text, /✅|PASSED|Passed \(/);
   });
 
-  it('control: entitled, the same fixture returns findings and no error flag', async () => {
+  it('control: entitled, the same fixture returns findings and no error flag', async (t) => {
+    FP.grantFirstParty();
+    t.after(() => FP._revokeFirstParty());
     const { handleRunModule } = await import('../bin/gatetest-mcp.mjs');
-    const r = await handleRunModule({ module: 'noSlop', path: project(SLOPPY, 'App.jsx', { owner: FIRST_PARTY_OWNER }) });
+    const r = await handleRunModule({ module: 'noSlop', path: project(SLOPPY, 'App.jsx') });
     assert.notStrictEqual(r.isError, true);
     assert.strictEqual(r.status, undefined);
     assert.doesNotMatch(r.content[0].text, /NOT CHECKED/);
