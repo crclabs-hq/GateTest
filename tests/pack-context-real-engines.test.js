@@ -36,7 +36,8 @@ const keyPair = () => {
     priv: privateKey.export({ type: 'pkcs8', format: 'pem' }),
   };
 };
-const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'gt-real-engines-'));
+const { makeTempDir } = require('./helpers/tmp-dir');
+const tempDir = () => makeTempDir('gt-real-engines-');
 const rmrf = (d) => fs.rmSync(d, { recursive: true, force: true });
 
 function withPatchedModuleSystem(engineFile, mode, fn) {
@@ -210,7 +211,21 @@ describe('supply-chain-lock-audit on the real NodeGoat manifest and (trimmed) lo
 describe('env-secrets-hygiene on real .env files (SaaS-Boilerplate, next-learn)', () => {
   const eng = engine('env-secrets-hygiene');
   it('BLOCKED on a committed .env.production that is not git-ignored', () => {
-    const r = eng.auditEnvSecretsHygiene(path.join(FX, 'env'), { nowIso: NOW });
+    // .gitignore line `.env*` keeps the real file out of git, so the test writes the same
+    // non-secret content (every sensitive variable commented out, as upstream ships it) at run time.
+    const d = tempDir();
+    fs.copyFileSync(path.join(FX, 'env', 'next-learn.env.example'), path.join(d, '.env.example'));
+    fs.writeFileSync(path.join(d, '.env.production'), [
+      '# FIXME: Configure environment variables for production',
+      'NEXT_PUBLIC_APP_URL=https://react-saas.com',
+      'CHECKLY_EMAIL_ADDRESS=contact@nextjs-boilerplate.com',
+      'CHECKLY_PROJECT_NAME=SaaS Boilerplate',
+      'NEXT_PUBLIC_LOGGING_LEVEL=info',
+      '# DATABASE_URL=postgresql://postgres@localhost:5432/postgres',
+      '# SENTRY_AUTH_TOKEN=',
+      '',
+    ].join('\n'));
+    const r = eng.auditEnvSecretsHygiene(d, { nowIso: NOW });
     assert.equal(r.verdict, 'BLOCKED');
     assert.ok(r.findings.some((f) => f.ruleId === 'env-hygiene:unignored-dotenv'));
   });
@@ -319,8 +334,14 @@ describe('model-artifact-verifier on a real safetensors file and real Python pic
     assert.equal(r.verdict, 'BLOCKED');
     assert.ok(r.findings.some((f) => f.ruleId === 'ai:unsafe-pickle-opcode'));
   });
-  it('quiet control: a real third-party safetensors file has no finding', () => {
-    const r = eng.verifyModelArtifacts({ files: [path.join(FX, 'model', 'hf-tiny-random-vit.safetensors')] });
+  it('quiet control: a well-formed safetensors file has no finding', () => {
+    // Written at run time (format: u64-LE header length, JSON header, raw tensor bytes).
+    const header = Buffer.from(JSON.stringify({ w: { dtype: 'F32', shape: [2], data_offsets: [0, 8] } }));
+    const len = Buffer.alloc(8);
+    len.writeBigUInt64LE(BigInt(header.length));
+    const st = path.join(tempDir(), 'tiny.safetensors');
+    fs.writeFileSync(st, Buffer.concat([len, header, Buffer.alloc(8)]));
+    const r = eng.verifyModelArtifacts({ files: [st] });
     assert.equal(r.verdict, 'PASSED');
     assert.equal(r.findings.length, 0);
   });
