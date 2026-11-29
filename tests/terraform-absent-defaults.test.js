@@ -43,6 +43,18 @@ describe('terraform insecure provider defaults fire on an absent argument', () =
     assert.ok(!scan(provider('~> 4.0'), account(''), rules).includes('azure-storage-public-network'));
   });
 
+  it('azure-storage-public-network: rules bound to account a do not silence unbound account b', () => {
+    const acct = (n) => `resource "azurerm_storage_account" "${n}" {\n name = "${n}x"\n}\n`;
+    const rulesFor = (ref) => `resource "azurerm_storage_account_network_rules" "r" {\n storage_account_id = ${ref}\n default_action = "Deny"\n}`;
+    const hits = (ref) => scan(provider('~> 4.0'), acct('a') + acct('b') + rulesFor(ref)).filter((h) => h === 'azure-storage-public-network').length;
+    assert.strictEqual(hits('azurerm_storage_account.a.id'), 1); // FIRE: b stays unbound
+    assert.strictEqual(hits('azurerm_storage_account.b.id'), 1); // QUIET for b, FIRE for a
+    assert.strictEqual(scan(provider('~> 4.0'), acct('b') + rulesFor('azurerm_storage_account.b.id')).length, 0); // QUIET
+    assert.strictEqual(hits('var.account_id'), 0); // dynamic reference: conservative
+    const legacy = 'resource "azurerm_storage_account_network_rules" "r" {\n storage_account_name = azurerm_storage_account.a.name\n}';
+    assert.strictEqual(scan(provider('~> 4.0'), acct('a') + acct('b') + legacy).length, 1);
+  });
+
   it('an unresolvable provider version is advisory, never a verdict', () => {
     const none = scan(account(''));
     assert.ok(none.includes('azure-storage-public-blob!') && none.includes('azure-storage-weak-tls!'));

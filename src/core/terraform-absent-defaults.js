@@ -25,6 +25,28 @@ const { resolveMajor } = require('./terraform-provider-version');
 const VERDICT = 'verdict';
 const ADVISORY = 'advisory';
 
+const ACCOUNT_REF = /\bazurerm_storage_account\.([A-Za-z_][\w-]*)/;
+const QUOTED = /^"([^"$%{}]*)"$/;
+const rawOf = (node, key) => (node.attrs.has(key) ? node.attrs.get(key).raw : null);
+
+/**
+ * True when one `azurerm_storage_account_network_rules` resource covers the account `res`.
+ * It covers it only when `storage_account_id` (or the legacy `storage_account_name`) names that
+ * account: `azurerm_storage_account.<name>.id` / `.name`, or the account's literal name. A
+ * reference that cannot be resolved statically (a variable, a local, a module output, a missing
+ * argument, or an account whose own name is not a literal) conservatively covers the account:
+ * silence is the old behaviour, kept only for that one resource.
+ */
+function rulesCover(rules, res) {
+  const ref = rawOf(rules, 'storage_account_id') ?? rawOf(rules, 'storage_account_name');
+  if (ref === null) return true;
+  const named = ACCOUNT_REF.exec(ref);
+  if (named) return named[1] === res.name;
+  const literal = QUOTED.exec(ref);
+  const own = QUOTED.exec(rawOf(res, 'name') || '');
+  return literal && own ? literal[1] === own[1] : true;
+}
+
 const unset = (res, keys) => keys.every((k) => !res.attrs.has(k) && !(res.blocks || []).some((b) => b.kind === k));
 
 /** `verdict`, `advisory` or null (the default is secure) for a provider major (null = unresolved). */
@@ -62,7 +84,7 @@ function storageAbsent(res, ctx) {
       'Set `allow_nested_items_to_be_public = false`.'));
   }
   const network = unset(res, ['public_network_access_enabled', 'public_network_access', 'network_rules'])
-    && !ctx.hasNetworkRules && standingFor(major, { insecure: [3, 4] });
+    && !ctx.networkRules.some((r) => rulesCover(r, res)) && standingFor(major, { insecure: [3, 4] });
   if (network) {
     out.push(absentHit('azure-storage-public-network', res, network,
       `Storage account leaves public network access at its default (enabled) with no \`network_rules\` — the endpoint is reachable from the internet${note(network)}`,
@@ -71,17 +93,17 @@ function storageAbsent(res, ctx) {
   return out;
 }
 
-/** Per-directory context: provider constraints and whether any network-rules resource exists. */
+/** Per-directory context: provider constraints and every network-rules resource. */
 function directoryContext(asts) {
   const providerConstraints = new Map();
-  let hasNetworkRules = false;
+  const networkRules = [];
   for (const ast of asts) {
     for (const [name, versions] of ast.requiredProviders || []) {
       providerConstraints.set(name, (providerConstraints.get(name) || []).concat(versions));
     }
-    if (ast.resources.some((r) => r.type === 'azurerm_storage_account_network_rules')) hasNetworkRules = true;
+    networkRules.push(...ast.resources.filter((r) => r.type === 'azurerm_storage_account_network_rules'));
   }
-  return { providerConstraints, hasNetworkRules };
+  return { providerConstraints, networkRules };
 }
 
 module.exports = { storageAbsent, directoryContext };
