@@ -21,9 +21,9 @@ const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 const VALID_DECISIONS = new Set(['GO', 'NO-GO', 'CONDITIONAL', 'NOT CHECKED']);
 const DEFAULT_POLICY = Object.freeze({
-  maxBlockingFindings: 0, requireSarif: false, requireSbom: false,
+  maxBlockingFindings: 0, requireSarif: true, requireSbom: true,
   forbiddenLicenses: Object.freeze(['AGPL-3.0-only', 'AGPL-3.0-or-later', 'SSPL-1.0']),
-  minVerifiedAttestations: 1, requireAttestation: false, requireTestProof: false,
+  minVerifiedAttestations: 1, requireAttestation: true, requireTestProof: true,
   minTestsPassed: 1, maxArtifactAgeHours: 72, enforceFreshness: false,
 });
 const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
@@ -158,7 +158,7 @@ function mergePolicy(custom) {
 }
 function evalSarifGate(files, policy) {
   const id = 'gate:sarif-blocking-findings';
-  if (!files.length) return gateRes(id, policy.requireSarif ? 'BLOCKED' : 'NOT CHECKED', 'blocking', policy.requireSarif ? 'Required SARIF scan report missing' : 'No SARIF scan report present', { files: 0, errorFindings: 0 });
+  if (!files.length) return gateRes(id, 'NOT CHECKED', 'blocking', policy.requireSarif ? 'Required SARIF scan report missing (not checked)' : 'No SARIF scan report present', { files: 0, errorFindings: 0 });
   let errorFindings = 0; const malformed = [];
   for (const f of files) {
     if (f.parseError || !f.parsed || !Array.isArray(f.parsed.runs)) { malformed.push(f.relPath); continue; }
@@ -173,7 +173,7 @@ function evalSarifGate(files, policy) {
 }
 function evalSbomGate(files, policy) {
   const id = 'gate:sbom-present-and-clean';
-  if (!files.length) return gateRes(id, policy.requireSbom ? 'BLOCKED' : 'NOT CHECKED', 'blocking', policy.requireSbom ? 'Required CycloneDX SBOM missing' : 'No CycloneDX SBOM present', { files: 0, components: 0, violations: [] });
+  if (!files.length) return gateRes(id, 'NOT CHECKED', 'blocking', policy.requireSbom ? 'Required CycloneDX SBOM missing (not checked)' : 'No CycloneDX SBOM present', { files: 0, components: 0, violations: [] });
   const forbidden = new Set(policy.forbiddenLicenses.map((x) => x.toLowerCase()));
   const malformed = []; const violations = []; let componentCount = 0;
   for (const f of files) {
@@ -194,9 +194,9 @@ function evalSbomGate(files, policy) {
 }
 function evalDsseGate(files, policy, trustedPems) {
   const id = 'gate:dsse-attestation-verified';
-  if (!trustedPems.length) return gateRes(id, policy.requireAttestation ? 'BLOCKED' : 'NOT CHECKED', 'blocking', policy.requireAttestation ? 'Attestation verification required but no trusted public key supplied' : 'No trusted Ed25519 public keys supplied; DSSE attestations not verified', { files: files.length, verified: 0 });
+  if (!trustedPems.length) return gateRes(id, 'NOT CHECKED', 'blocking', policy.requireAttestation ? 'Attestation verification required but no trusted public key supplied (not checked)' : 'No trusted Ed25519 public keys supplied; DSSE attestations not verified', { files: files.length, verified: 0 });
   let trustedKeys; try { trustedKeys = trustedPems.map(parseEd25519Pub); } catch (err) { return gateRes(id, 'BLOCKED', 'blocking', `Invalid trusted public key PEM: ${err.message}`, { verified: 0, invalid: [] }); }
-  if (!files.length) return gateRes(id, 'BLOCKED', 'blocking', `No DSSE attestation files found (required >= ${policy.minVerifiedAttestations})`, { verified: 0, invalid: [] });
+  if (!files.length) return gateRes(id, 'NOT CHECKED', 'blocking', `No DSSE attestation files found (required >= ${policy.minVerifiedAttestations}; not checked)`, { verified: 0, invalid: [] });
   let verifiedCount = 0; const invalid = [];
   for (const f of files) {
     const env = f.parsed;
@@ -210,7 +210,7 @@ function evalDsseGate(files, policy, trustedPems) {
 }
 function evalTestProofGate(files, policy) {
   const id = 'gate:test-proof-passing';
-  if (!files.length) return gateRes(id, policy.requireTestProof ? 'BLOCKED' : 'NOT CHECKED', 'blocking', policy.requireTestProof ? 'Required test/proof summary missing' : 'No test/proof summary present', { passed: 0, failed: 0 });
+  if (!files.length) return gateRes(id, 'NOT CHECKED', 'blocking', policy.requireTestProof ? 'Required test/proof summary missing (not checked)' : 'No test/proof summary present', { passed: 0, failed: 0 });
   let passedCount = 0; let failedCount = 0; const failures = [];
   for (const f of files) {
     const d = f.parsed;
@@ -267,13 +267,16 @@ function evaluateReleaseReadiness(releaseDir, options = {}) {
   const digest = sha256Hex(canonicalJson(artifacts.map((a) => [a.relPath, a.sha256])));
   const trustedPems = Array.isArray(options.trustedPublicKeysPem) ? options.trustedPublicKeysPem.filter((x) => typeof x === 'string' && x.trim()) : (typeof options.trustedPublicKeysPem === 'string' && options.trustedPublicKeysPem.trim() ? [options.trustedPublicKeysPem] : []);
   const gates = [evalSarifGate(artifacts.filter((a) => a.kind === 'sarif'), policy), evalSbomGate(artifacts.filter((a) => a.kind === 'sbom'), policy), evalDsseGate(artifacts.filter((a) => a.kind === 'dsse'), policy, trustedPems), evalTestProofGate(artifacts.filter((a) => a.kind === 'test-proof'), policy), evalFreshnessGate(artifacts, policy, nowMs)];
+  const requiredIds = new Set([policy.requireSarif && 'gate:sarif-blocking-findings', policy.requireSbom && 'gate:sbom-present-and-clean', policy.requireAttestation && 'gate:dsse-attestation-verified', policy.requireTestProof && 'gate:test-proof-passing'].filter(Boolean));
   const blocked = gates.filter((g) => g.status === 'BLOCKED');
   const advisory = gates.filter((g) => g.status === 'ADVISORY');
   const passed = gates.filter((g) => g.status === 'PASSED');
+  const unchecked = gates.filter((g) => requiredIds.has(g.id) && g.status !== 'PASSED');
   if (blocked.length) return mk('BLOCKED', 'NO-GO', 1, `${blocked.length} blocking release gate(s) failed`, gates, artifacts, refused, digest);
-  if (advisory.length) return mk('ADVISORY', 'CONDITIONAL', 0, `${advisory.length} advisory release gate(s) warned`, gates, artifacts, refused, digest);
+  if (unchecked.length) return mk('NOT CHECKED', 'NOT CHECKED', 2, `${unchecked.length} required release gate(s) not checked: ${unchecked.map((g) => g.id).join(', ')}`, gates, artifacts, refused, digest);
   if (!passed.length) return mk('NOT CHECKED', 'NOT CHECKED', 2, 'No release gates could be evaluated from provided inputs', gates, artifacts, refused, digest);
-  return mk('PASSED', 'GO', 0, `All ${passed.length} applicable release gate(s) passed across ${artifacts.length} artifact(s)`, gates, artifacts, refused, digest);
+  if (advisory.length) return mk('ADVISORY', 'CONDITIONAL', 0, `${advisory.length} advisory release gate(s) warned`, gates, artifacts, refused, digest);
+  return mk('PASSED', 'GO', 0, `All ${requiredIds.size} required release gate(s) passed across ${artifacts.length} artifact(s)`, gates, artifacts, refused, digest);
 }
 function renderMarkdown(report) {
   const lines = [

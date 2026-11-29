@@ -195,4 +195,27 @@ describe('sovereign release-readiness gate', () => {
       assert.equal(runCli(['--unknown-flag']).status, 2);
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   });
+
+  it('regression: a release is GO only when every default-required gate passes (partial bundles are NOT CHECKED, opt-out is explicit)', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rg-partial-'));
+    try {
+      const kp = genKeypair();
+      const only = (name, file, body) => { const d = path.join(tmp, name); fs.mkdirSync(d); fs.writeFileSync(path.join(d, file), JSON.stringify(body)); return d; };
+      const onlyTests = only('tests-only', 'test-summary.json', { passed: 42, failed: 0, allPassed: true, timestamp: FRESH_ISO });
+      const rTests = evaluateReleaseReadiness(onlyTests, { nowIso: NOW_ISO });
+      assert.notEqual(rTests.decision, 'GO');
+      assert.equal(rTests.verdict, 'NOT CHECKED');
+      assert.equal(rTests.exitCode, 2);
+      const onlyBom = only('bom-only', 'bom.json', { bomFormat: 'CycloneDX', specVersion: '1.6', components: [] });
+      const rBom = evaluateReleaseReadiness(onlyBom, { nowIso: NOW_ISO, trustedPublicKeysPem: [kp.publicKey] });
+      assert.notEqual(rBom.decision, 'GO');
+      assert.equal(rBom.exitCode, 2);
+      const optOut = { requireSarif: false, requireSbom: false, requireAttestation: false, requireTestProof: true };
+      const rOpt = evaluateReleaseReadiness(onlyTests, { nowIso: NOW_ISO, policy: optOut });
+      assert.equal(rOpt.decision, 'GO');
+      const full = path.join(tmp, 'full'); fs.mkdirSync(full); buildCleanBundle(full, kp.privateKey);
+      assert.equal(evaluateReleaseReadiness(full, { nowIso: NOW_ISO, trustedPublicKeysPem: [kp.publicKey] }).decision, 'GO');
+      assert.equal(evaluateReleaseReadiness(full, { nowIso: NOW_ISO }).decision, 'NOT CHECKED');
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  });
 });
