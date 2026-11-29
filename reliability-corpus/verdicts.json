@@ -64,17 +64,6 @@
       "verdict": "real",
       "reason": "`<input type=\"checkbox\" disabled />` in the new-item row has no accessible name; it is a disabled placeholder control but is still exposed to assistive technology unlabeled (low severity, genuine).",
       "checkedOn": "2026-10-30"
-    },
-    {
-      "repo": "ktor",
-      "module": "dockerfile",
-      "rule": "dockerfile:curl-pipe-sh",
-      "file": ".devcontainer/Dockerfile",
-      "line": 65,
-      "fingerprint": "dockerfile::dockerfile:curl-pipe-sh::.devcontainer/dockerfile",
-      "verdict": "real",
-      "reason": "`RUN <<EOT` heredoc runs `curl -o- \"https://raw.githubusercontent.com/nvm-sh/nvm/v${nvm_version}/install.sh\" | bash`: a remote script is executed at image build time with no checksum or signature check. The URL is tag-pinned (`v0.40.4`), which narrows the window but does not verify the bytes, so this is the shape the rule exists for. It was not reported before because the Dockerfile parser did not read heredoc RUN bodies; that is a recall gain, not a new false positive.",
-      "checkedOn": "2026-11-29"
     }
   ]
 }

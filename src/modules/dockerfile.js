@@ -180,11 +180,17 @@ class DockerfileModule extends BaseModule {
 
     // curl | sh / wget | sh / download-pipe-shell
     if (/\b(curl|wget)\b[^|]*\|\s*(ba)?sh\b/i.test(line)) {
+      // The fetched URL names a release (`/v0.40.4/install.sh`): the script cannot change under a
+      // moving branch, but its bytes are still unverified, so it is reported and does not block
+      // (ktor .devcontainer/Dockerfile:65, nvm). A branch, `latest` or an unversioned URL blocks.
+      const pinned = /\bhttps?:\/\/[^\s"'|]*\/v?\d+\.\d+(?:\.\d+)?(?:[-+][\w.]+)?\/[^\s"'|]*/i.test(line.replace(/\$\{?\w+\}?/g, '1.2.3'));
       result.addCheck(`dockerfile:curl-pipe-sh:${rel}:${startLine}`, false, {
-        severity: 'error',
+        severity: pinned ? 'warning' : 'error',
         file: rel,
         line: startLine,
-        message: `RUN pipes curl/wget directly into sh — arbitrary remote code execution at build time`,
+        message: pinned
+          ? `RUN pipes a version-pinned curl/wget download into sh — the release cannot move, but its bytes are not verified`
+          : `RUN pipes curl/wget directly into sh — arbitrary remote code execution at build time`,
         suggestion: 'Download to a file, verify a checksum or signature, then execute.',
       });
       issues += 1;

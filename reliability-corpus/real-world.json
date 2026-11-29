@@ -129,8 +129,8 @@
       "url": "https://github.com/ktorio/ktor.git",
       "sha": "f92fad04353817c7eacf8599c8d69d517ba4882c",
       "why": "Kotlin — first contact 21 blocking, 14 of them a test.html under test-resources/ scored as a public page, plus a Gradle compile failure in our environment reported as failing tests; what remains is six real TODO() stubs and one third-party workflow on @main",
-      "maxBlocking": 2,
-      "ceilingReason": "2026-11-29: raised 1 -> 2 on a judged true positive, not to make a run pass: dockerfile:curl-pipe-sh at .devcontainer/Dockerfile:65 (`curl ... nvm install.sh | bash` inside a `RUN <<EOT` heredoc, no checksum) is recorded `real` in verdicts.json. The Dockerfile parser now reads heredoc RUN bodies, so the finding is new recall. The other blocking finding is the third-party workflow on @main (verdict `real`)."
+      "maxBlocking": 1,
+      "ceilingReason": "2026-10-25: ratcheted 7 -> 1, the measured blocking count (ceiling = count: neither the manifest nor docs/ops/precision-nightly.md documents headroom, and ratchetManifest sets ceiling = count); measured three ways on main 2a05929e (PR 7010 duplicate fold merged): Gluecron \"Precision corpus — Nightly\" run #6 (594aa7f0, job=real-world, 3 shards, GREEN 20/20), a local per-repo --repo run, and the whole-corpus --ratchet run that wrote this value, all 1."
     },
     {
       "name": "vapor",
