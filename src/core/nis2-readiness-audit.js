@@ -25,11 +25,14 @@ const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const TLS_VER_RE = /(?:tls\s*v?)?(\d+)\.(\d+)/i;
 const MANIFEST_NAME_LIST = Object.freeze(['nis2.json', 'nis2-policy.json', 'security-governance.json']);
 const MANIFEST_BASENAMES = new Set(MANIFEST_NAME_LIST);
+const SELF_DECLARED_NOTE = 'Manifest values are self-declared by the manifest author and were not verified against any system.';
 const MANIFEST_SCHEMA_HELP = [
   `Manifest files looked for (JSON, comments allowed): ${MANIFEST_NAME_LIST.join(', ')}`,
-  'Manifest schema (a control with no matching key is NOT CHECKED or, when its section is present but incomplete, reported as a finding):',
+  SELF_DECLARED_NOTE,
+  'Manifest schema (an absent key leaves its control NOT CHECKED; a present key with a violating value is an ADVISORY finding):',
   '  entityType: "essential"|"important"',
-  '  incidentReporting|csirtReporting|csirt: { earlyWarningHours, incidentNotificationHours, finalReportDays }   (Art. 23(4): 24h / 72h / one month)',
+  '  incidentReporting|csirtReporting|csirt: { earlyWarningHours, incidentNotificationHours, finalReportDays }',
+  '    Art. 23(4): early warning within 24h of awareness, incident notification within 72h of awareness, final report within one month of the submission of the incident notification (not of awareness)',
   '  accessControl|access: { mfaRequired: bool, phishingResistantAdminMfa: bool }',
   '  supplyChain|supplyChainSecurity: { sbomRequired: bool, supplierAssessmentIntervalDays }',
   '  cryptography|crypto|cryptoPolicy: { minTlsVersion, encryptionAtRest: bool, keyRotationDays }',
@@ -82,10 +85,15 @@ function atomicWriteNoFollow(targetPath, content) {
   const resolved = path.resolve(targetPath.trim());
   const parentDir = path.dirname(resolved);
   fs.mkdirSync(parentDir, { recursive: true });
+  let probeFd = null; let refuse = null;
   try {
-    const st = fs.lstatSync(resolved);
-    if (st.isSymbolicLink() || !st.isFile()) throw new Error(`Refusing symlink or non-regular output target: ${resolved}`);
-  } catch (err) { if (!err || err.code !== 'ENOENT') throw err; }
+    probeFd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW);
+    if (!fs.fstatSync(probeFd).isFile()) refuse = `Refusing non-regular output target: ${resolved}`;
+  } catch (err) {
+    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) refuse = `Refusing symlink output target: ${resolved}`;
+    else if (!err || err.code !== 'ENOENT') throw err;
+  } finally { if (probeFd !== null) { try { fs.closeSync(probeFd); } catch (closeErr) { void closeErr; /* error-ok: probe close */ } } }
+  if (refuse) throw new Error(refuse);
   const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
   const tmpPath = path.join(parentDir, `.gt-nis2-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`);
   let fd = null;
@@ -103,9 +111,15 @@ function atomicWriteNoFollow(targetPath, content) {
 function discoverManifests(targetDir, notChecked) {
   if (typeof targetDir !== 'string' || !targetDir.trim() || targetDir.includes('\0')) { notChecked.push({ file: String(targetDir || ''), reason: 'invalid target directory path' }); return []; }
   const resolved = path.resolve(targetDir.trim());
-  let rootSt;
-  try { rootSt = fs.lstatSync(resolved); } catch (err) { notChecked.push({ file: resolved, reason: `directory unavailable: ${(err && (err.code || err.message)) || 'unknown'}` }); return []; }
-  if (rootSt.isSymbolicLink() || !rootSt.isDirectory()) { notChecked.push({ file: resolved, reason: rootSt.isSymbolicLink() ? 'symlink directory refused' : 'path is not a directory' }); return []; }
+  let rootFd = null;
+  try {
+    rootFd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW);
+    if (!fs.fstatSync(rootFd).isDirectory()) { notChecked.push({ file: resolved, reason: 'path is not a directory' }); return []; }
+  } catch (err) {
+    const code = (err && err.code) || 'unknown';
+    notChecked.push({ file: resolved, reason: code === 'ELOOP' || code === 'EMLINK' ? 'symlink directory refused' : `directory unavailable: ${code}` });
+    return [];
+  } finally { if (rootFd !== null) { try { fs.closeSync(rootFd); } catch (closeErr) { void closeErr; /* error-ok: descriptor cleanup */ } } }
   const rootReal = fs.realpathSync(resolved);
   const files = [];
   const walk = (curDir, depth) => {
@@ -151,46 +165,51 @@ function severityFor(ruleId, ledger) {
 function evaluateManifest(doc, relPath, opts, findings, evidence) {
   const push = (ruleId, message) => { const m = NIS2_RULES[ruleId]; findings.push({ ruleId, article: m.article, severity: m.defaultSeverity === 'BLOCKED' ? severityFor(ruleId, opts.ledger) : m.defaultSeverity, file: relPath, message }); };
   const ok = (ruleId, key, signal) => evidence.push({ ruleId, article: NIS2_RULES[ruleId].article, file: relPath, line: opts.lineOf(key), signal });
+  const has = (o, k) => o[k] !== undefined;
+  // An absent key is never a finding and never evidence: that control stays NOT CHECKED.
 
   const inc = section(doc, ['incidentReporting', 'csirtReporting', 'csirt']);
-  const sla = [];
-  if (!isPosNum(inc.earlyWarningHours) || inc.earlyWarningHours > 24) sla.push(`earlyWarningHours=${inc.earlyWarningHours ?? 'missing'} (>24h)`);
-  if (!isPosNum(inc.incidentNotificationHours) || inc.incidentNotificationHours > 72) sla.push(`incidentNotificationHours=${inc.incidentNotificationHours ?? 'missing'} (>72h)`);
-  if (!isPosNum(inc.finalReportDays) || inc.finalReportDays > 30) sla.push(`finalReportDays=${inc.finalReportDays ?? 'missing'} (>30d)`);
+  const sla = []; let slaPresent = 0;
+  for (const [k, max, label] of [['earlyWarningHours', 24, '24h'], ['incidentNotificationHours', 72, '72h'], ['finalReportDays', 30, '30d']]) {
+    if (!has(inc, k)) continue;
+    slaPresent += 1;
+    if (!isPosNum(inc[k]) || inc[k] > max) sla.push(`${k}=${String(inc[k])} (>${label})`);
+  }
   if (sla.length) push('nis2-incident-24h-72h-sla-breach', `CSIRT reporting targets do not meet the Art. 23(4) timelines: ${sla.join('; ')}`);
-  else ok('nis2-incident-24h-72h-sla-breach', 'earlyWarningHours', 'reporting targets within 24h / 72h / 30d');
+  else if (slaPresent === 3) ok('nis2-incident-24h-72h-sla-breach', 'earlyWarningHours', 'reporting targets within 24h / 72h / 30d');
 
   const ac = section(doc, ['accessControl', 'access']);
   const isEssential = String(doc.entityType || 'essential').trim().toLowerCase() !== 'important';
   const mfa = [];
-  if (ac.mfaRequired !== true) mfa.push('mfaRequired !== true');
-  if (isEssential && ac.phishingResistantAdminMfa !== true) mfa.push('phishingResistantAdminMfa !== true (essential entity; GateTest policy default)');
+  if (has(ac, 'mfaRequired') && ac.mfaRequired !== true) mfa.push('mfaRequired !== true');
+  if (isEssential && has(ac, 'phishingResistantAdminMfa') && ac.phishingResistantAdminMfa !== true) mfa.push('phishingResistantAdminMfa !== true (essential entity; GateTest policy default)');
   if (mfa.length) push('nis2-mfa-not-enforced', `Access-control MFA incomplete: ${mfa.join('; ')}`);
-  else ok('nis2-mfa-not-enforced', 'mfaRequired', 'MFA required');
+  else if (ac.mfaRequired === true && (!isEssential || ac.phishingResistantAdminMfa === true)) ok('nis2-mfa-not-enforced', 'mfaRequired', 'MFA required');
 
   const sc = section(doc, ['supplyChain', 'supplyChainSecurity']);
   const scErr = [];
-  if (sc.sbomRequired !== true) scErr.push('sbomRequired !== true');
-  if (!isPosNum(sc.supplierAssessmentIntervalDays) || sc.supplierAssessmentIntervalDays > 365) scErr.push(`supplierAssessmentIntervalDays=${sc.supplierAssessmentIntervalDays ?? 'missing'} (>365d)`);
+  if (has(sc, 'sbomRequired') && sc.sbomRequired !== true) scErr.push('sbomRequired !== true');
+  if (has(sc, 'supplierAssessmentIntervalDays') && (!isPosNum(sc.supplierAssessmentIntervalDays) || sc.supplierAssessmentIntervalDays > 365)) scErr.push(`supplierAssessmentIntervalDays=${String(sc.supplierAssessmentIntervalDays)} (>365d)`);
   if (scErr.length) push('nis2-supply-chain-vetting-missing', `Supply-chain vetting incomplete: ${scErr.join('; ')}`);
-  else ok('nis2-supply-chain-vetting-missing', 'sbomRequired', 'SBOM required and supplier assessment within 365 days');
+  else if (sc.sbomRequired === true && has(sc, 'supplierAssessmentIntervalDays')) ok('nis2-supply-chain-vetting-missing', 'sbomRequired', 'SBOM required and supplier assessment within 365 days');
 
   const cr = section(doc, ['cryptography', 'crypto', 'cryptoPolicy']);
   const crErr = [];
-  const tlsVer = parseTlsVersion(cr.minTlsVersion);
-  if (tlsVer === null || tlsVer < 1.2) crErr.push(`minTlsVersion=${cr.minTlsVersion ?? 'missing'} (<1.2)`);
-  if (cr.encryptionAtRest !== true) crErr.push('encryptionAtRest !== true');
-  if (!isPosNum(cr.keyRotationDays) || cr.keyRotationDays > 365) crErr.push(`keyRotationDays=${cr.keyRotationDays ?? 'missing'} (>365d)`);
+  if (has(cr, 'minTlsVersion')) { const tlsVer = parseTlsVersion(cr.minTlsVersion); if (tlsVer === null || tlsVer < 1.2) crErr.push(`minTlsVersion=${String(cr.minTlsVersion)} (<1.2)`); }
+  if (has(cr, 'encryptionAtRest') && cr.encryptionAtRest !== true) crErr.push('encryptionAtRest !== true');
+  if (has(cr, 'keyRotationDays') && (!isPosNum(cr.keyRotationDays) || cr.keyRotationDays > 365)) crErr.push(`keyRotationDays=${String(cr.keyRotationDays)} (>365d)`);
   if (crErr.length) push('nis2-crypto-policy-incomplete', `Cryptography policy incomplete: ${crErr.join('; ')}`);
-  else ok('nis2-crypto-policy-incomplete', 'minTlsVersion', 'TLS 1.2+, encryption at rest and key rotation within 365 days');
+  else if (has(cr, 'minTlsVersion') && cr.encryptionAtRest === true && has(cr, 'keyRotationDays')) ok('nis2-crypto-policy-incomplete', 'minTlsVersion', 'TLS 1.2+, encryption at rest and key rotation within 365 days');
 
   const gov = section(doc, ['governance', 'management', 'boardGovernance']);
-  const trainingMs = typeof gov.lastManagementTrainingAt === 'string' && gov.lastManagementTrainingAt.trim() ? Date.parse(gov.lastManagementTrainingAt) : NaN;
-  if (!Number.isFinite(trainingMs)) push('nis2-board-training-overdue', 'Management-body cybersecurity training date (lastManagementTrainingAt) missing or invalid');
-  else {
-    const ageDays = Math.floor((opts.nowMs - trainingMs) / MS_PER_DAY);
-    if (ageDays > opts.maxTrainingAgeDays) push('nis2-board-training-overdue', `Management-body training is ${ageDays} day(s) old (exceeds the ${opts.maxTrainingAgeDays}-day policy default; Art. 20(2) says regular training)`);
-    else ok('nis2-board-training-overdue', 'lastManagementTrainingAt', `management training ${ageDays} day(s) old`);
+  if (has(gov, 'lastManagementTrainingAt')) {
+    const trainingMs = typeof gov.lastManagementTrainingAt === 'string' && gov.lastManagementTrainingAt.trim() ? Date.parse(gov.lastManagementTrainingAt) : NaN;
+    if (!Number.isFinite(trainingMs)) push('nis2-board-training-overdue', 'Management-body cybersecurity training date (lastManagementTrainingAt) is invalid');
+    else {
+      const ageDays = Math.floor((opts.nowMs - trainingMs) / MS_PER_DAY);
+      if (ageDays > opts.maxTrainingAgeDays) push('nis2-board-training-overdue', `Management-body training is ${ageDays} day(s) old (exceeds the ${opts.maxTrainingAgeDays}-day policy default; Art. 20(2) says regular training)`);
+      else ok('nis2-board-training-overdue', 'lastManagementTrainingAt', `management training ${ageDays} day(s) old`);
+    }
   }
 }
 
@@ -233,7 +252,7 @@ function auditNis2Readiness(targetDir, options = {}) {
   const verdict = blockingCount > 0 ? 'BLOCKED' : (evidence.length === 0 && findings.length === 0 ? 'NOT CHECKED' : (advisoryCount > 0 || partialReason ? 'ADVISORY' : 'PASSED'));
   if (verdict === 'NOT CHECKED' && notChecked.length === 0) notChecked.push({ file: '.', reason: `no evidence for any control found in the manifests read; looked for: ${MANIFEST_NAME_LIST.join(', ')}` });
   const report = {
-    schemaVersion: SCHEMA_VERSION, disclaimer: DISCLAIMER, directive: 'EU 2022/2555 (NIS2)', verdict, exitCode: exitCodeForVerdict(verdict), ...(partialReason && verdict !== 'NOT CHECKED' ? { partial: partialReason } : {}),
+    schemaVersion: SCHEMA_VERSION, disclaimer: DISCLAIMER, ...(manifests.length > 0 ? { selfDeclaredNote: SELF_DECLARED_NOTE } : {}), directive: 'EU 2022/2555 (NIS2)', verdict, exitCode: exitCodeForVerdict(verdict), ...(partialReason && verdict !== 'NOT CHECKED' ? { partial: partialReason } : {}),
     evaluatedAt: new Date(nowMs).toISOString(), maxTrainingAgeDays,
     summary: { manifestsAudited: manifests.length, blockingCount, advisoryCount, notCheckedCount: notChecked.length },
     controls, evidence, manifests, findings, notChecked,
@@ -293,7 +312,7 @@ function verifyNis2Envelope(envelope, publicKeyPem, opts = {}) {
 function renderMarkdown(report) {
   const s = report.summary || {};
   const lines = [
-    '# GateTest EU NIS2 Directive Technical Evidence Report', '', `> ${DISCLAIMER}`, ...(report.partial ? [`> PARTIAL: ${report.partial}`] : []), '',
+    '# GateTest EU NIS2 Directive Technical Evidence Report', '', `> ${DISCLAIMER}`, ...(report.selfDeclaredNote ? [`> ${report.selfDeclaredNote}`] : []), ...(report.partial ? [`> PARTIAL: ${report.partial}`] : []), '',
     `- **Verdict:** \`${report.verdict}\` | **Evaluated (UTC):** ${report.evaluatedAt} | **SHA-256:** \`${report.reportSha256 || 'none'}\``,
     `- **Audited:** ${s.manifestsAudited || 0} manifest(s) | **Findings:** ${s.blockingCount || 0} BLOCKED, ${s.advisoryCount || 0} ADVISORY, ${s.notCheckedCount || 0} NOT CHECKED`, '',
   ];
@@ -304,4 +323,4 @@ function renderMarkdown(report) {
   return `${lines.join('\n')}\n`;
 }
 
-module.exports = { DISCLAIMER, MANIFEST_SCHEMA_HELP, MANIFEST_NAME_LIST, NIS2_PREDICATE_TYPE, SCHEMA_VERSION, DEFAULT_MAX_TRAINING_AGE_DAYS, NIS2_RULES, auditNis2Readiness, signNis2Envelope, verifyNis2Envelope, renderMarkdown, readFileNoFollow, atomicWriteNoFollow, exitCodeForVerdict };
+module.exports = { SELF_DECLARED_NOTE, DISCLAIMER, MANIFEST_SCHEMA_HELP, MANIFEST_NAME_LIST, NIS2_PREDICATE_TYPE, SCHEMA_VERSION, DEFAULT_MAX_TRAINING_AGE_DAYS, NIS2_RULES, auditNis2Readiness, signNis2Envelope, verifyNis2Envelope, renderMarkdown, readFileNoFollow, atomicWriteNoFollow, exitCodeForVerdict };

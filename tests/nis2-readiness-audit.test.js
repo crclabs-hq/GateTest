@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFileSync, spawnSync } = require('node:child_process');
-const { DISCLAIMER, NIS2_PREDICATE_TYPE, MANIFEST_NAME_LIST, auditNis2Readiness, signNis2Envelope, verifyNis2Envelope } = require('../src/core/nis2-readiness-audit');
+const { SELF_DECLARED_NOTE, MANIFEST_SCHEMA_HELP, atomicWriteNoFollow, DISCLAIMER, NIS2_PREDICATE_TYPE, MANIFEST_NAME_LIST, auditNis2Readiness, signNis2Envelope, verifyNis2Envelope } = require('../src/core/nis2-readiness-audit');
 
 const CLI = path.join(__dirname, '..', 'bin', 'gatetest-nis2-audit.js');
 const NOW = '2026-11-28T12:00:00.000Z';
@@ -177,5 +177,53 @@ describe('evidence gate, JSONC, disclaimer', () => {
     assert.equal(JSON.parse(Buffer.from(env.payload, 'base64').toString('utf8')).predicate.disclaimer, DISCLAIMER);
     assert.equal(verifyNis2Envelope(env, publicKey).ok, true);
     assert.ok(spawnSync(process.execPath, [CLI, '--help'], { encoding: 'utf8' }).stdout.includes(DISCLAIMER));
+  });
+});
+
+describe('absent keys, self-declared note, verifier and symlink targets', () => {
+  it('an absent key is NOT CHECKED, not ADVISORY (only a stale training date present)', () => {
+    const rep = auditNis2Readiness(makeDir({ 'nis2.json': { lastManagementTrainingAt: '2020-01-01T00:00:00Z' } }), { now: NOW });
+    const by = (id) => rep.controls.find((c) => c.ruleId === id).status;
+    assert.equal(by('nis2-board-training-overdue'), 'ADVISORY');
+    for (const id of ['nis2-incident-24h-72h-sla-breach', 'nis2-mfa-not-enforced', 'nis2-supply-chain-vetting-missing', 'nis2-crypto-policy-incomplete']) assert.equal(by(id), 'NOT CHECKED', id);
+    assert.equal(rep.findings.length, 1);
+    const none = auditNis2Readiness(makeDir({ 'nis2.json': { entityType: 'essential' } }), { now: NOW });
+    assert.equal(none.verdict, 'NOT CHECKED'); assert.ok(none.notChecked.length > 0);
+  });
+
+  it('self-declared note is in the help, markdown, JSON and DSSE when a manifest was read; final report runs from the 72h notification', () => {
+    const { renderMarkdown } = require('../src/core/nis2-readiness-audit');
+    const { privateKey } = crypto.generateKeyPairSync('ed25519', { publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+    const rep = auditNis2Readiness(makeDir({ 'nis2.json': compliant() }), { now: NOW });
+    assert.equal(rep.selfDeclaredNote, SELF_DECLARED_NOTE); assert.ok(renderMarkdown(rep).includes(SELF_DECLARED_NOTE));
+    assert.ok(MANIFEST_SCHEMA_HELP.includes(SELF_DECLARED_NOTE) && !/proves/.test(MANIFEST_SCHEMA_HELP));
+    assert.match(MANIFEST_SCHEMA_HELP, /final report within one month of the submission of the incident notification \(not of awareness\)/);
+    assert.equal(JSON.parse(Buffer.from(signNis2Envelope(rep, privateKey).payload, 'base64').toString('utf8')).predicate.selfDeclaredNote, SELF_DECLARED_NOTE);
+    assert.ok(!renderMarkdown(auditNis2Readiness(makeDir({}), { now: NOW })).includes(SELF_DECLARED_NOTE));
+  });
+
+  it('the verifier rejects a correctly signed predicate that lacks the disclaimer', () => {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519', { publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+    const rep = auditNis2Readiness(makeDir({ 'nis2.json': compliant() }), { now: NOW });
+    assert.equal(verifyNis2Envelope(signNis2Envelope(rep, privateKey), publicKey).ok, true);
+    const stripped = { ...rep }; delete stripped.disclaimer;
+    const res = verifyNis2Envelope(signNis2Envelope(stripped, privateKey), publicKey);
+    assert.equal(res.ok, false); assert.match(res.reason, /disclaimer/);
+  });
+
+  it('symlink targets are refused without lstat: symlinked root dir, symlinked manifest, symlinked output file', () => {
+    const real = makeDir({ 'nis2.json': compliant() });
+    const parent = makeDir({});
+    const linkRoot = path.join(parent, 'link-root'); fs.symlinkSync(real, linkRoot);
+    const rootRes = auditNis2Readiness(linkRoot, { now: NOW });
+    assert.equal(rootRes.verdict, 'NOT CHECKED'); assert.match(rootRes.notChecked[0].reason, /symlink directory refused/);
+    const victim = path.join(parent, 'victim.json'); fs.writeFileSync(victim, 'keep');
+    const linkOut = path.join(parent, 'out.json'); fs.symlinkSync(victim, linkOut);
+    assert.throws(() => atomicWriteNoFollow(linkOut, 'x'), /symlink output target/);
+    assert.equal(fs.readFileSync(victim, 'utf8'), 'keep');
+    const okPath = path.join(parent, 'fresh.json');
+    assert.equal(atomicWriteNoFollow(okPath, 'hello').bytes, 5); assert.equal(fs.readFileSync(okPath, 'utf8'), 'hello');
+    const file = path.join(parent, 'afile'); fs.writeFileSync(file, 'x');
+    assert.equal(auditNis2Readiness(file, { now: NOW }).notChecked[0].reason, 'path is not a directory');
   });
 });
