@@ -100,7 +100,7 @@ const OPTIONAL = [
   "MERJAX_CALLBACK_SECRET", "MERJAX_CALLBACK_URL",
   "MERJAX_PAT", "PULL_DEPLOY_GLUECRON_TOKEN_FILE", // retired-ok: compatibility env name
   "GATETEST_INTERNAL_TOKEN", "GATETEST_INTERNAL_API_KEY",
-  "INTEGRATIONS_SECRET", "INDEXNOW_KEY", "OPENAI_API_KEY",
+  "INTEGRATIONS_SECRET", "INDEXNOW_KEY",
   "AI_BASE_URL", "AI_API_KEY",
   "SENTRY_CLIENT_ID", "SENTRY_CLIENT_SECRET", "SENTRY_WEBHOOK_SECRET_HEAL",
   "SLACK_SIGNING_SECRET", "RESEND_FROM", "GATETEST_ADMIN_USERNAMES", "GATETEST_ADMIN_EMAILS",
@@ -203,7 +203,6 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_INTERNAL_API_KEY", why: "Slack events route calls the scan API without an Authorization bearer" },
   { name: "INTEGRATIONS_SECRET", why: "external integration credentials cannot be encrypted — the integrations store refuses to save" },
   { name: "INDEXNOW_KEY", why: "IndexNow search-engine submission disabled" },
-  { name: "OPENAI_API_KEY", why: "Nuclear-tier opt-in consensus second opinion disabled" },
   { name: "AI_BASE_URL", why: "operator AI gateway base URL (https or loopback http bridge); unset uses the default provider endpoint" },
   { name: "AI_API_KEY", why: "optional bearer credential paired with AI_BASE_URL; omitted when talking to an unauthenticated loopback bridge" },
   { name: "SENTRY_CLIENT_ID", why: "Sentry integration OAuth connect disabled" },
@@ -283,7 +282,7 @@ const IGNORED = [
       'GATETEST_RESTART_HOOK', 'GATETEST_SANDBOX_TASK', 'GATETEST_SANDBOX_WORKER', 'GATETEST_VISUAL_URL',
       'GATETEST_MODEL_VERDICTS_BLOCK', 'GATETEST_ENFORCE_STANDING', 'GATETEST_NO_UPSELL', 'GATETEST_WEBHOOK_SECRET', 'GATETEST_API_KEY',
       'GATETEST_NO_QUARANTINE', 'GATETEST_OFFLINE', 'GATETEST_NO_TELEMETRY', 'GATETEST_TELEMETRY', 'GATETEST_TELEMETRY_URL',
-      'GATETEST_TELEMETRY_ALLOW_HOST', 'GATETEST_REPORT_SIGNING_KEY', 'GATETEST_SURFACE'],
+      'GATETEST_TELEMETRY_ALLOW_HOST', 'GATETEST_REPORT_SIGNING_KEY', 'GATETEST_SURFACE', 'GOMODCACHE', 'GOPATH'],
   },
   {
     reason: "read only by the isolated scan worker (ADR-010) from ITS OWN unit's environment, which holds no website secret; not configuration of this website",
@@ -388,7 +387,6 @@ function tierOf(name) {
 // identifiers, never secrets; the rule gap is logged for a corpus-checked fix.
 const CATALOGUE_ID_PAIRS = Object.freeze([
   ['ANTHROPIC_API_KEY', 'AI_API_KEY'],
-  ['OPENAI_API_KEY', 'AI_SECOND_OPINION_API_KEY'],
   ['AI_API_KEY', 'AI_GATEWAY_API_KEY'],
 ]);
 const CATALOGUE_IDS = Object.freeze(Object.fromEntries(CATALOGUE_ID_PAIRS));

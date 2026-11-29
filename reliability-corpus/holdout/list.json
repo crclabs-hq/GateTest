@@ -1,0 +1,224 @@
+{
+  "_comment": [
+    "The weekly UNSEEN holdout (ADR-034 section 2, tier 7; section 7 never tuned against). Thirty maintained, widely used repositories across JS/TS, Python, Go, Java, PHP/WordPress plugins and Terraform that are in none of reliability-corpus/real-world.json, docs/precision/holdout-a-* and holdout-b-*.",
+    "Every repository is pinned by a full 40-hex commit id, read with `git ls-remote <url> HEAD` on 2026-11-29. scripts/holdout-scan.js clones each at its pin into the lab cache and runs the full suite and every audit pack; nothing here is a runtime dependency.",
+    "Once judged, a list joins the retired pool and is never tuned on: the next week replaces `repos` with a fresh list and appends this one to `retired` (ids only). A repository is never both in `repos` and in `retired`.",
+    "Each repository keeps its own licence; none is copied into this repository."
+  ],
+  "schema": 1,
+  "week": "2026-W49",
+  "pinnedOn": "2026-11-29",
+  "retired": [],
+  "repos": [
+    {
+      "id": "prettier_prettier",
+      "url": "https://github.com/prettier/prettier",
+      "sha": "ecd7fc5529548a6f9df4f82dce9c023d8b696fd0",
+      "language": "js-ts",
+      "why": "the most-installed JavaScript formatter; large TypeScript/JS parser code"
+    },
+    {
+      "id": "lodash_lodash",
+      "url": "https://github.com/lodash/lodash",
+      "sha": "2b5e6f7399a7b48005140b5d5c6bc6c0e62919a8",
+      "language": "js-ts",
+      "why": "among the most-depended-on npm packages; a long CVE history in its own tests"
+    },
+    {
+      "id": "yargs_yargs",
+      "url": "https://github.com/yargs/yargs",
+      "sha": "9588a764365c0fd9a6b5dd2f76f2e1be805c5426",
+      "language": "js-ts",
+      "why": "top CLI argument parser; maintained"
+    },
+    {
+      "id": "chalk_chalk",
+      "url": "https://github.com/chalk/chalk",
+      "sha": "72110019e147683f60e13fa0ff5c14a0c27cd9fe",
+      "language": "js-ts",
+      "why": "top npm package; tiny and clean, a false-positive trap"
+    },
+    {
+      "id": "socketio_socket.io",
+      "url": "https://github.com/socketio/socket.io",
+      "sha": "c04ce00d380af51cec92d136cd6fb6631d8d8c41",
+      "language": "js-ts",
+      "why": "a network server with real request handling in TypeScript"
+    },
+    {
+      "id": "psf_requests",
+      "url": "https://github.com/psf/requests",
+      "sha": "3c7baaa05ab4aa49cc819ce3a819d260de19c157",
+      "language": "python",
+      "why": "the most-downloaded PyPI HTTP client; TLS and redirect code"
+    },
+    {
+      "id": "pallets_jinja",
+      "url": "https://github.com/pallets/jinja",
+      "sha": "5ef70112a1ff19c05324ff889dd30405b1002044",
+      "language": "python",
+      "why": "template engine; sandbox and escaping code"
+    },
+    {
+      "id": "encode_starlette",
+      "url": "https://github.com/encode/starlette",
+      "sha": "c150aac30f5933b51147745f7810363676076db8",
+      "language": "python",
+      "why": "ASGI toolkit; routing, static files, cookies, sessions"
+    },
+    {
+      "id": "pallets_click",
+      "url": "https://github.com/pallets/click",
+      "sha": "08b803cf32ceb2ae6a772c62d5da42757a897d44",
+      "language": "python",
+      "why": "top PyPI CLI library; clean control"
+    },
+    {
+      "id": "encode_httpx",
+      "url": "https://github.com/encode/httpx",
+      "sha": "e347fb5e93b91f7cf63a575f595f33db8d90fe20",
+      "language": "python",
+      "why": "HTTP client; TLS, proxies and redirects"
+    },
+    {
+      "id": "spf13_cobra",
+      "url": "https://github.com/spf13/cobra",
+      "sha": "adbc8813901bba65827259daa8e22ff94ec1f30e",
+      "language": "go",
+      "why": "the most-used Go CLI framework"
+    },
+    {
+      "id": "gorilla_mux",
+      "url": "https://github.com/gorilla/mux",
+      "sha": "db9d1d0073d27a0a2d9a8c1bc52aa0af4374d265",
+      "language": "go",
+      "why": "widely used Go HTTP router"
+    },
+    {
+      "id": "labstack_echo",
+      "url": "https://github.com/labstack/echo",
+      "sha": "59aacddc4a13904b8a80a76f1ec838c495b5feca",
+      "language": "go",
+      "why": "Go web framework; middleware, static files, cookies"
+    },
+    {
+      "id": "stretchr_testify",
+      "url": "https://github.com/stretchr/testify",
+      "sha": "87a7b9d57689f6579db2da795ab8deeab29cb724",
+      "language": "go",
+      "why": "top Go test library; clean control"
+    },
+    {
+      "id": "prometheus_client_golang",
+      "url": "https://github.com/prometheus/client_golang",
+      "sha": "fa68a132eaca7d23e73f271c7d40feef145c9d70",
+      "language": "go",
+      "why": "metrics client with an HTTP handler surface"
+    },
+    {
+      "id": "apache_commons-lang",
+      "url": "https://github.com/apache/commons-lang",
+      "sha": "ecddae8e7e1b862d604dc624cfbd48e8cb149f79",
+      "language": "java",
+      "why": "most-depended-on Java utility library; clean control"
+    },
+    {
+      "id": "square_retrofit",
+      "url": "https://github.com/square/retrofit",
+      "sha": "6efc1df84565b7e2f9fcf65c5b186137d7a44a65",
+      "language": "java",
+      "why": "top Android and JVM HTTP client"
+    },
+    {
+      "id": "square_okhttp",
+      "url": "https://github.com/square/okhttp",
+      "sha": "a8497496e4660e67212971ff6903ce9fa9cdfbe7",
+      "language": "java",
+      "why": "HTTP and TLS client; certificate pinning code"
+    },
+    {
+      "id": "FasterXML_jackson-core",
+      "url": "https://github.com/FasterXML/jackson-core",
+      "sha": "61fe015fcaf7cf842a976d37dbb39b2f1db295f3",
+      "language": "java",
+      "why": "the JSON core with a deserialization CVE history"
+    },
+    {
+      "id": "mybatis_mybatis-3",
+      "url": "https://github.com/mybatis/mybatis-3",
+      "sha": "6738ef988052233d57ca78532a1dbc14d459ca5d",
+      "language": "java",
+      "why": "SQL mapper; SQL construction is its job"
+    },
+    {
+      "id": "WordPress_classic-editor",
+      "url": "https://github.com/WordPress/classic-editor",
+      "sha": "bb8d0cc7bfafa7458d90503c44e3c7723cb7324c",
+      "language": "php-wordpress",
+      "why": "first-party plugin with millions of installs"
+    },
+    {
+      "id": "WordPress_wordpress-importer",
+      "url": "https://github.com/WordPress/wordpress-importer",
+      "sha": "2fd6589b4db2e1551ea7826f1ebe2dcc3db9f362",
+      "language": "php-wordpress",
+      "why": "first-party plugin; file upload and parsing"
+    },
+    {
+      "id": "Yoast_wordpress-seo",
+      "url": "https://github.com/Yoast/wordpress-seo",
+      "sha": "495e35ac44e4fe74bc3891f6821cfc7d7fa738db",
+      "language": "php-wordpress",
+      "why": "one of the most-installed WordPress plugins"
+    },
+    {
+      "id": "easydigitaldownloads_easy-digital-downloads",
+      "url": "https://github.com/easydigitaldownloads/easy-digital-downloads",
+      "sha": "7fb4ce3a47757101e8d49c8533e1be0330d66e37",
+      "language": "php-wordpress",
+      "why": "e-commerce plugin; payments, downloads, nonces"
+    },
+    {
+      "id": "woocommerce_woocommerce-gateway-stripe",
+      "url": "https://github.com/woocommerce/woocommerce-gateway-stripe",
+      "sha": "656821850ebff71af8db66f0412cf0111ebde098",
+      "language": "php-wordpress",
+      "why": "payment gateway plugin; webhooks and secrets handling"
+    },
+    {
+      "id": "terraform-aws-modules_terraform-aws-vpc",
+      "url": "https://github.com/terraform-aws-modules/terraform-aws-vpc",
+      "sha": "de96717ffa9ef9315ea14687055c0d53f85db5c6",
+      "language": "terraform",
+      "why": "the most-used community Terraform module"
+    },
+    {
+      "id": "terraform-aws-modules_terraform-aws-eks",
+      "url": "https://github.com/terraform-aws-modules/terraform-aws-eks",
+      "sha": "25c846a384bc66d16cc801d2f851431deb38de5d",
+      "language": "terraform",
+      "why": "cluster module with IAM and encryption settings"
+    },
+    {
+      "id": "terraform-aws-modules_terraform-aws-security-group",
+      "url": "https://github.com/terraform-aws-modules/terraform-aws-security-group",
+      "sha": "b3c1b2e8beff9671960f874f5569d77c803b0127",
+      "language": "terraform",
+      "why": "security group rules; open-CIDR defaults to judge"
+    },
+    {
+      "id": "terraform-aws-modules_terraform-aws-s3-bucket",
+      "url": "https://github.com/terraform-aws-modules/terraform-aws-s3-bucket",
+      "sha": "65413ddedcd584e8e7601bc72792a827ec773c23",
+      "language": "terraform",
+      "why": "bucket policy and encryption module"
+    },
+    {
+      "id": "terraform-aws-modules_terraform-aws-rds",
+      "url": "https://github.com/terraform-aws-modules/terraform-aws-rds",
+      "sha": "175da043429cbbe41c512f976105719f6d0e538c",
+      "language": "terraform",
+      "why": "database module; encryption and public-access flags"
+    }
+  ]
+}

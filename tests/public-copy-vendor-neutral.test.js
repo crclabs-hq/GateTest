@@ -381,7 +381,7 @@ describe('customer-facing API messages are vendor-neutral', () => {
 
   it('every vendor-named catalogue variable has a vendor-neutral console id that /admin/secrets/<id> resolves', () => {
     const catalogue = require(path.join(ROOT, 'website', 'app', 'lib', 'env-catalogue.js'));
-    const names = [...catalogue.catalogueEntries().map((e) => e.name), 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY'];
+    const names = [...catalogue.catalogueEntries().map((e) => e.name), 'ANTHROPIC_API_KEY'];
     for (const n of names) {
       const id = catalogue.catalogueId(n);
       assert.doesNotMatch(id, /ANTHROPIC|OPENAI|CLAUDE/i, `${n} → ${id}`);

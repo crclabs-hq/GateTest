@@ -15,7 +15,7 @@ const { validatePackDirectory, validateAllPacks, loadValidatedPack } = require('
 const { createCoreContext, validateSarifReport } = require('../src/core/pack-context');
 const { generateAttestationKeypair, verifyMergeAttestation } = require('../src/core/merge-attestation');
 
-const EXPECTED_FRAMEWORKS = ['SOC2', 'ISO27001', 'PCI-DSS-4.0', 'HIPAA', 'EU-CRA', 'EU-AI-ACT'];
+const EXPECTED_FRAMEWORKS = ['ISO27001', 'PCI-DSS-4.0', 'HIPAA', 'EU-CRA', 'EU-AI-ACT'];
 const FIXED_NOW = '2026-11-28T00:00:00.000Z';
 
 function withTempDir(fn) {
@@ -178,6 +178,17 @@ function writeHardenedPolyglotFixture(dir) {
   ].join('\n'));
 }
 
+// A roll-up has no file and no line, is advisory, never blocks, and never mentions SOC 2 (no SOC 2 mapping in any tier).
+function assertRollupsHonest(result) {
+  for (const r of result.rollups || []) {
+    assert.equal('file' in r, false, 'roll-up must not carry a file');
+    assert.equal('line' in r, false, 'roll-up must not carry a line');
+    assert.equal(r.decision.effect, 'warn');
+    assert.ok(r.derivedFrom && r.derivedFrom.total >= 1, 'a roll-up of nothing is not a finding');
+    assert.doesNotMatch(JSON.stringify(r), /SOC ?2/i);
+  }
+}
+
 describe('packs/polyglot-appsec — contract compliance', () => {
   it('passes validatePackDirectory (<= 450 LOC, zero violations) and validateAllPacks', () => {
     const dirAudit = validatePackDirectory(PACK_DIR);
@@ -220,7 +231,9 @@ describe('packs/polyglot-appsec — positive, negative, and honesty controls', (
       assert.ok(ruleIds.has('polyglot-csharp-ast-security'), 'expected C# AST finding');
       assert.ok(ruleIds.has('polyglot-python-ast-security'), 'expected Python AST finding');
       assert.ok(ruleIds.has('polyglot-jsts-cfg-taint'), 'expected JS/TS CFG taint finding');
-      assert.ok(ruleIds.has('compliance-framework-gap'), 'expected compliance framework gap advisories');
+      assert.ok(((result.rollups) || []).some((r) => r.ruleId === 'compliance-framework-gap'), 'expected a run-level roll-up');
+      assert.ok(!result.findings.some((f) => f.ruleId === 'compliance-framework-gap'), 'a roll-up is never a located finding');
+      assertRollupsHonest(result);
 
       assert.equal(
         result.findings.some((f) => f.file.endsWith('_test.go')),
