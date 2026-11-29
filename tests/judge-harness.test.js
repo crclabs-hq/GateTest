@@ -102,8 +102,14 @@ describe('judge harness: calibration refusal', () => {
   });
   const calibrate = (rows) => computeCalibration({ rows, models: MODELS, truthById: new Map(rows.map((r) => [r.id, { truth: r.truth, ruleId: r.ruleId }])) });
   it('passes a family at 100% and refuses one below 0.95 or too thin', () => {
-    const cal = calibrate([...mkRows('good', 40, 0), ...mkRows('weak', 40, 6), ...mkRows('thin', 5, 0)]);
+    const cal = calibrate([...mkRows('good', 80, 0), ...mkRows('weak', 80, 12), ...mkRows('thin', 5, 0), ...mkRows('twenty', 20, 0)]);
     assert.equal(familyGate(cal, 'good', MODELS).ok, true);
+    assert.equal(cal.families.twenty.agreedAccuracy, 1);
+    assert.ok(cal.families.twenty.wilsonLowerBound < 0.95 && cal.families.twenty.wilsonLowerBound > 0.8, '20 of 20 has lower bound about 0.84');
+    assert.equal(cal.families.twenty.pass, false, '20 of 20 correct must FAIL the gate');
+    assert.equal(familyGate(cal, 'twenty', MODELS).ok, false);
+    assert.equal(cal.families.good.pass, true, '80 of 80 passes');
+    assert.ok(familyGate(calibrate(mkRows('f73', 73, 0)), 'f73', MODELS).ok, '73 of 73 passes');
     const weak = familyGate(cal, 'weak', MODELS);
     assert.equal(weak.ok, false); assert.match(weak.reason, new RegExp(`below-${THRESHOLD}`));
     assert.match(familyGate(cal, 'thin', MODELS).reason, /too-thin/);
@@ -112,7 +118,7 @@ describe('judge harness: calibration refusal', () => {
     assert.equal(familyGate(cal, 'good', { 'ai-a': 'claude-opus-5', 'ai-b': 'claude-opus-5' }).ok, false, 'calibrated on other models');
   });
   it('emits ai-agreed verdicts only for calibrated families and routes the rest', () => {
-    const cal = calibrate([...mkRows('good', 40, 0), ...mkRows('weak', 40, 6)]);
+    const cal = calibrate([...mkRows('good', 80, 0), ...mkRows('weak', 80, 12)]);
     const row = (id, family, a, b) => ({ id, packet: { ruleId: `${family}:r`, file: 'f.js', line: 1 }, a: { valid: true, label: a, evidence: 'e', reason: 'r' }, b: { valid: true, label: b, evidence: 'e', reason: 'r' } });
     const rows = [...Array(25).fill(0).map((_, i) => row(`g${i}`, 'good', 'TP', 'TP')), row('w1', 'weak', 'TP', 'TP'), row('d1', 'good', 'TP', 'FP')];
     const out = buildOutputs({ rows, models: MODELS, calibration: cal, kappa: 0.5, repoLabel: 'Demo repo', judgedOn: '2026-11-29' });
@@ -170,10 +176,10 @@ describe('judge harness: caps, cache, key', () => {
     const cal = path.join(out, 'cal.json');
     const base = { schemaVersion: 1, promptVersion: 'judge-v1', models: MODELS, threshold: 0.95, minAgreed: 20 };
     const judge = async ({ packet }) => answer('TP', packet);
-    fs.writeFileSync(cal, JSON.stringify({ ...base, families: { inj: { agreed: 30, agreedCorrect: 30, agreedAccuracy: 1 } } }));
+    fs.writeFileSync(cal, JSON.stringify({ ...base, families: { inj: { agreed: 80, agreedCorrect: 80, agreedAccuracy: 1 } } }));
     const ok = await run(['--report', rep, '--root', root, '--calibration', cal, '--out-dir', path.join(out, 'o1'), '--date', '2026-11-29'], { env: {}, judge, log: () => {} });
     assert.equal(ok.exitCode, 0); assert.equal(ok.summary.emitted, 1);
-    fs.writeFileSync(cal, JSON.stringify({ ...base, families: { inj: { agreed: 30, agreedCorrect: 20, agreedAccuracy: 0.667 } } }));
+    fs.writeFileSync(cal, JSON.stringify({ ...base, families: { inj: { agreed: 80, agreedCorrect: 55, agreedAccuracy: 0.6875 } } }));
     const bad = await run(['--report', rep, '--root', root, '--calibration', cal, '--out-dir', path.join(out, 'o2'), '--date', '2026-11-29'], { env: {}, judge, log: () => {} });
     assert.equal(bad.exitCode, 3); assert.equal(bad.summary.emitted, 0);
   });

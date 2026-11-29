@@ -107,7 +107,7 @@ function computeCalibration({ rows, models, truthById, sources = [] }) {
   for (const f of Object.values(families)) {
     f.agreedAccuracy = acc(f.agreedCorrect, f.agreed);
     f.wilsonLowerBound = round4(wilsonLowerBound(f.agreedCorrect, f.agreed));
-    f.pass = f.agreed >= MIN_AGREED && f.agreedAccuracy !== null && f.agreedAccuracy >= THRESHOLD;
+    f.pass = f.agreed >= MIN_AGREED && f.wilsonLowerBound >= THRESHOLD;
   }
   return {
     schemaVersion: 1, promptVersion: PROMPT_VERSION, models, threshold: THRESHOLD, minAgreed: MIN_AGREED, sources,
@@ -129,7 +129,8 @@ function familyGate(calibration, family, models) {
   const f = (calibration.families || {})[family];
   if (!f) return { ok: false, reason: 'family-not-calibrated' };
   if (f.agreed < (calibration.minAgreed || MIN_AGREED)) return { ok: false, reason: `calibration-too-thin (${f.agreed} agreed)` };
-  if (!(f.agreedAccuracy >= (calibration.threshold || THRESHOLD))) return { ok: false, reason: `calibrated-accuracy-below-${THRESHOLD} (${f.agreedAccuracy})` };
+  const lower = wilsonLowerBound(f.agreedCorrect, f.agreed);
+  if (!(lower >= (calibration.threshold || THRESHOLD))) return { ok: false, reason: `calibrated-accuracy-below-${THRESHOLD} (wilson lower bound ${round4(lower)}, accuracy ${f.agreedAccuracy})` };
   return { ok: true, reason: 'calibrated' };
 }
 
