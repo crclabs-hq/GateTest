@@ -16,7 +16,7 @@ const { createCoreContext, validateSarifReport } = require('../src/core/pack-con
 const { signEngagementScope } = require('../src/core/compliance-engagement');
 const { generateAttestationKeypair, verifyMergeAttestation } = require('../src/core/merge-attestation');
 
-const EXPECTED_FRAMEWORKS = ['SOC2', 'ISO27001', 'PCI-DSS-4.0', 'HIPAA', 'EU-CRA', 'EU-AI-ACT'];
+const EXPECTED_FRAMEWORKS = ['ISO27001', 'PCI-DSS-4.0', 'HIPAA', 'EU-CRA', 'EU-AI-ACT'];
 const FIXED_NOW = '2026-11-28T00:00:00.000Z';
 
 function withTempDir(fn) {
@@ -181,6 +181,17 @@ function writeHardenedFixture(dir, roeKeypair, nowIso = FIXED_NOW) {
   writeFile(dir, 'roe-public.pem', roeKeypair.publicKeyPem);
 }
 
+// A roll-up has no file and no line, is advisory, never blocks, and never mentions SOC 2 (no SOC 2 mapping in any tier).
+function assertRollupsHonest(result) {
+  for (const r of result.rollups || []) {
+    assert.equal('file' in r, false, 'roll-up must not carry a file');
+    assert.equal('line' in r, false, 'roll-up must not carry a line');
+    assert.equal(r.decision.effect, 'warn');
+    assert.ok(r.derivedFrom && r.derivedFrom.total >= 1, 'a roll-up of nothing is not a finding');
+    assert.doesNotMatch(JSON.stringify(r), /SOC ?2/i);
+  }
+}
+
 describe('packs/compliance-posture — contract compliance', () => {
   it('passes validatePackDirectory (<= 1,200 LOC, zero violations) and validateAllPacks', () => {
     const dirAudit = validatePackDirectory(PACK_DIR);
@@ -219,7 +230,9 @@ describe('packs/compliance-posture — positive, negative, and honesty controls'
       assert.ok(ruleIds.has('staging-wp-config-hardening-gap'), 'expected wp-config hardening finding');
       assert.ok(ruleIds.has('external-sarif-critical-finding'), 'expected external SARIF critical finding');
       assert.ok(ruleIds.has('roe-scope-authorization-missing'), 'expected missing RoE advisory');
-      assert.ok(ruleIds.has('compliance-framework-gap'), 'expected compliance framework gap advisories');
+      assert.ok(((result.rollups) || []).some((r) => r.ruleId === 'compliance-framework-gap'), 'expected a run-level roll-up');
+      assert.ok(!result.findings.some((f) => f.ruleId === 'compliance-framework-gap'), 'a roll-up is never a located finding');
+      assertRollupsHonest(result);
 
       const blockingRules = new Set(result.findings.filter((f) => f.decision.effect === 'block').map((f) => f.ruleId));
       assert.ok(blockingRules.has('posture-missing-security-headers'));
