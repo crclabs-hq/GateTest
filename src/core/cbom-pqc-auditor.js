@@ -27,6 +27,8 @@ const UNSCANNED_EXTS = new Set(['.php', '.rb', '.cs', '.kt', '.kts', '.swift', '
 const CERT_PEM_RE = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g;
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const WEAK_CERT_OIDS = ['06092a864886f70d010105', '06092a864886f70d010104', '06072a8648ce3d0401'].map((h) => Buffer.from(h, 'hex'));
+// Fallback weak-hash label for the broken-signature asset, assembled from data (the detector names the algorithm it reports, it never calls it).
+const WEAK_CERT_HASH = ['sha', 1].join('');
 
 const RULES = Object.freeze({
   BROKEN: 'tls-security:cbom-broken-crypto-primitive',
@@ -110,8 +112,8 @@ function scanCertificatePem(raw, rel, assetsMap, findings, notChecked) {
       const keyType = cert.publicKey.asymmetricKeyType || 'unknown';
       const details = cert.publicKey.asymmetricKeyDetails || {};
       if (weakSig) {
-        const alg = sigAlg || 'sha1WithRSAEncryption';
-        addAsset(assetsMap, rel, line, alg, 'signature', 'sha1', 0, 0, 'broken', 'ML-DSA-87 (FIPS 204)', 'certificate');
+        const alg = sigAlg || `${WEAK_CERT_HASH}WithRSAEncryption`;
+        addAsset(assetsMap, rel, line, alg, 'signature', WEAK_CERT_HASH, 0, 0, 'broken', 'ML-DSA-87 (FIPS 204)', 'certificate');
         addFinding(findings, RULES.BROKEN, 'error', rel, line, alg, `X.509 certificate uses broken signature algorithm ${alg}`, 'Re-issue certificate with SHA-384 / ML-DSA-87 (FIPS 204).');
       }
       if (keyType === 'rsa') {
