@@ -18,7 +18,7 @@ const withDir = (files, fn) => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 };
 const genKeys = () => crypto.generateKeyPairSync('ed25519', { publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
-const control = (rep, id) => rep.soaControls.find((c) => c.controlId === id);
+const control = (rep, id) => rep.annexAControls.find((c) => c.controlId === id);
 const PROVEN = (ruleId) => ({ rules: [{ ruleId, module: 'iso27001AnnexA', tp: 100, fp: 0, controlPairs: 1 }] });
 const ALL_OK = {
   'k8s/scoped.yaml': 'kind: Role\nrules:\n  - verbs: ["get", "list"]\n    resources: ["pods"]\n',
@@ -69,7 +69,7 @@ test('PASSED overall only when every control has positive evidence (control pair
   withDir(ALL_OK, (dir) => {
     const rep = auditIso27001AnnexA({ dir });
     assert.equal(rep.verdict, 'PASSED'); assert.equal(rep.findings.length, 0);
-    assert.ok(rep.soaControls.every((c) => c.status === 'PASSED' && c.evidenceCount >= 1));
+    assert.ok(rep.annexAControls.every((c) => c.status === 'PASSED' && c.evidenceCount >= 1));
   });
   withDir({ ...ALL_OK, 'nginx.conf': 'ssl_protocols TLSv1.0;\n' }, (dir) => assert.notEqual(auditIso27001AnnexA({ dir }).verdict, 'PASSED'));
 });
@@ -108,7 +108,7 @@ test('Four-state honesty, symlink containment, deterministic digests, SARIF & Ed
   try {
     const emptyRep = auditIso27001AnnexA({ dir: emptyDir });
     assert.equal(emptyRep.verdict, 'NOT CHECKED'); assert.equal(emptyRep.exitCode, 2);
-    assert.ok(emptyRep.soaControls.every((c) => c.status === 'NOT CHECKED' && c.evidenceCount === 0));
+    assert.ok(emptyRep.annexAControls.every((c) => c.status === 'NOT CHECKED' && c.evidenceCount === 0));
     assert.equal(auditIso27001AnnexA({ dir: path.join(emptyDir, 'missing') }).exitCode, 2);
     withDir(ALL_OK, (dir) => {
       const symDir = path.join(symParent, 'link-root'); fs.symlinkSync(dir, symDir);
@@ -134,3 +134,19 @@ test('Four-state honesty, symlink containment, deterministic digests, SARIF & Ed
     });
   } finally { fs.rmSync(emptyDir, { recursive: true, force: true }); fs.rmSync(symParent, { recursive: true, force: true }); }
 });
+
+test('A.8.2 is not evidenced by a non-wildcard action list beside resources = ["*"] (terraform-aws-vpc shape); a real RBAC Role is', () => {
+  withDir({ 'main.tf': 'data "aws_iam_policy_document" "x" {\n  statement {\n    actions = ["logs:CreateLogStream"]\n    resources = ["*"]\n  }\n}\n' }, (dir) => {
+    assert.equal(control(auditIso27001AnnexA({ dir }), 'A.8.2').status, 'NOT CHECKED');
+  });
+  withDir({ 'role.yaml': 'kind: Role\nrules:\n  - verbs: ["get"]\n    resources: ["pods"]\n' }, (dir) => {
+    const c = control(auditIso27001AnnexA({ dir }), 'A.8.2');
+    assert.equal(c.status, 'PASSED'); assert.equal(c.evidenceAt, 'role.yaml:1');
+  });
+});
+
+test('report and markdown carry no Statement-of-Applicability wording', () => withDir(ALL_OK, (dir) => {
+  const rep = auditIso27001AnnexA({ dir });
+  assert.ok(Array.isArray(rep.annexAControls) && rep.soaControls === undefined);
+  assert.ok(!/\bSoA\b|Statement of Applicability/i.test(rep.markdown));
+}));
