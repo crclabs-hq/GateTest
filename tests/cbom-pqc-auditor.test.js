@@ -158,4 +158,32 @@ describe('cbom-pqc-auditor control pairs', () => {
       assert.equal(r.notChecked.length, 0);
     });
   });
+
+  it('regression: an indirect cipher algorithm resolves only against a literal in the same file (or a config file for config.x)', () => {
+    withTempDir({
+      'a/enc.js': "const c = crypto.createCipheriv(opts.algorithm, key, iv);\n",
+      'a/jwt.js': "module.exports = { algorithm: 'RS256' };\n",
+      'b/enc.js': "const c = crypto.createCipheriv(algo, key, iv);\n",
+      'b/other.js': "const x = { algo: 'des-ecb' };\n",
+    }, (dir) => {
+      const r = auditCbomPqc(dir);
+      assert.equal(r.findings.filter((f) => f.rule === RULES.INDIRECT).length, 0);
+      assert.equal(r.notChecked.filter((n) => /passed as/.test(n.reason)).length, 2);
+    });
+    withTempDir({ 'own.js': "const algo = 'aes-256-ecb';\ncrypto.createCipheriv(algo, key, iv);\n" }, (dir) => {
+      const f = auditCbomPqc(dir).findings.find((x) => x.rule === RULES.INDIRECT);
+      assert.ok(f && /ECB|broken/i.test(f.message));
+    });
+  });
+
+  it('regression: an unresolved indirect cipher never yields PASSED', () => {
+    withTempDir({
+      'cfg.js': "const a = { alg: 'aes-256-gcm' }; const b = { alg: 'aes-128-gcm' };\n",
+      'use.js': "crypto.createCipheriv(cfg.alg, k, iv);\nconst h = crypto.createHash('sha384');\n",
+    }, (dir) => {
+      const r = auditCbomPqc(dir);
+      assert.equal(r.status, 'NOT CHECKED');
+      assert.ok(r.notChecked.some((n) => /multiple literal values|no literal/.test(n.reason)));
+    });
+  });
 });

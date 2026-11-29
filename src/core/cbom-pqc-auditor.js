@@ -206,16 +206,33 @@ function collectCipherIndirection(raw, rel, ctx) {
     while ((m = INDIRECT_CIPHER_RE.exec(lines[i])) !== null) ctx.pending.push({ rel, line: i + 1, expr: m[1].replace(/\s+/g, ''), name: lastSegment(m[1]) });
     LITERAL_PROP_RE.lastIndex = 0;
     while ((m = LITERAL_PROP_RE.exec(lines[i])) !== null) {
-      if (!ctx.literals.has(m[1])) ctx.literals.set(m[1], new Set());
-      ctx.literals.get(m[1]).add(m[2]);
+      if (!ctx.literals.has(rel)) ctx.literals.set(rel, new Map());
+      const byProp = ctx.literals.get(rel);
+      if (!byProp.has(m[1])) byProp.set(m[1], new Set());
+      byProp.get(m[1]).add(m[2]);
     }
   }
 }
 
+// A name resolves only against a literal in the same file. The one cross-file
+// case is a `config.<prop>` expression, which may resolve against a literal in a
+// config/settings file; any other cross-file match is a different binding.
+const CONFIG_FILE_RE = /(?:^|\/)(?:config|settings)(?:[^/]*|\/.*)$/i;
+function literalValuesFor(p, ctx) {
+  const same = ctx.literals.get(p.rel);
+  const own = same && same.get(p.name);
+  if (own && own.size) return [...own];
+  if (!/^config\./.test(p.expr)) return [];
+  const found = new Set();
+  for (const [file, byProp] of ctx.literals) if (CONFIG_FILE_RE.test(file) && byProp.has(p.name)) byProp.get(p.name).forEach((v) => found.add(v));
+  return [...found];
+}
+
 function resolveCipherIndirection(ctx, assetsMap, findings, notChecked) {
+  let unresolved = 0;
   for (const p of ctx.pending) {
-    const values = [...(ctx.literals.get(p.name) || [])];
-    if (values.length !== 1) { notChecked.push({ path: `${p.rel}:${p.line}`, reason: `cipher algorithm passed as \`${p.expr}\`; ${values.length ? 'multiple literal values found' : 'no literal value found in scanned files'}, so the algorithm is not checked` }); continue; }
+    const values = literalValuesFor(p, ctx);
+    if (values.length !== 1) { notChecked.push({ path: `${p.rel}:${p.line}`, reason: `cipher algorithm passed as \`${p.expr}\`; ${values.length ? 'multiple literal values found' : 'no literal value found in scanned files'}, so the algorithm is not checked` }); unresolved += 1; continue; }
     const algo = values[0];
     const broken = /\b(des|rc4|ecb)\b|^aes-?\d+-ecb$/i.test(algo);
     const cbcAlias = /^aes-?(128|192|256)(-cbc)?$/i.test(algo);
@@ -224,6 +241,7 @@ function resolveCipherIndirection(ctx, assetsMap, findings, notChecked) {
     const why = broken ? 'broken cipher or ECB mode' : (cbcAlias ? 'unauthenticated CBC mode (OpenSSL alias)' : 'cipher not verified to be an authenticated mode');
     addFinding(findings, RULES.INDIRECT, 'warning', p.rel, p.line, name, `Cipher algorithm "${algo}" resolved from \`${p.expr}\`: ${why}`, 'Use AES-256-GCM with a fresh random nonce per message and keep the algorithm in one reviewed constant.');
   }
+  return unresolved;
 }
 
 function scanTextFile(raw, rel, ext, assetsMap, findings) {
@@ -278,7 +296,7 @@ function auditCbomPqc(targetPath) {
       if (JS_FAMILY_EXTS.has(f.ext) || f.ext === '.json') collectCipherIndirection(raw, f.rel, indirect);
     }
   }
-  resolveCipherIndirection(indirect, assetsMap, findings, notChecked);
+  const unresolvedCiphers = resolveCipherIndirection(indirect, assetsMap, findings, notChecked);
   for (const [ext, n] of [...skippedExts].sort((a, b) => a[0].localeCompare(b[0]))) notChecked.push({ path: `*${ext}`, reason: `${n} file(s) of a type the CBOM auditor does not read` });
   const assets = [...assetsMap.values()].sort((a, b) => a.name.localeCompare(b.name) || a.parameterSetIdentifier.localeCompare(b.parameterSetIdentifier));
   findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.rule.localeCompare(b.rule));
@@ -291,7 +309,7 @@ function auditCbomPqc(targetPath) {
     brokenAssets: assets.filter((a) => a.pqcStatus === 'broken').length,
     blocking, advisory,
   };
-  const status = summary.cryptoAssets === 0 ? 'NOT CHECKED' : (blocking > 0 ? 'BLOCKED' : (advisory > 0 ? 'ADVISORY' : 'PASSED'));
+  const status = summary.cryptoAssets === 0 ? 'NOT CHECKED' : (blocking > 0 ? 'BLOCKED' : (advisory > 0 ? 'ADVISORY' : (unresolvedCiphers > 0 ? 'NOT CHECKED' : 'PASSED')));
   return { schemaVersion: '1.0', status, target: path.basename(root), summary, cbom: buildCbom(path.basename(root), assets), findings, notChecked };
 }
 
