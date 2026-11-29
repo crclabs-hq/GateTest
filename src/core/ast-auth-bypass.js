@@ -29,6 +29,7 @@ const {
   collectSupplementalNextExportsFromAcorn,
   collectSupplementalNextExportsFromTs,
 } = require('./ast-auth-exports');
+const { findParamIdentityHandlers } = require('./ast-param-identity');
 
 const ROUTE_RECEIVERS = new Set(['app', 'router', 'hono', 'fastify', 'server', 'api', 'route', 'routes', 'routers']);
 const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'all']);
@@ -219,6 +220,7 @@ function analyzeAuthBypassAst(filePath, content, options = {}) {
   const empty = {
     ok: false,
     shadowing: [],
+    paramIdentity: [],
     supplementalExpressRoutes: [],
     supplementalNextExports: [],
   };
@@ -303,6 +305,7 @@ function analyzeAuthBypassAst(filePath, content, options = {}) {
   return {
     ok: true,
     shadowing,
+    paramIdentity: findParamIdentityHandlers(ast),
     supplementalExpressRoutes,
     supplementalNextExports,
   };
