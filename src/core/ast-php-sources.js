@@ -240,7 +240,19 @@ function isUnescapedStoredOption(exprTokens, idx) {
   return null;
 }
 
+/**
+ * The tokens outside every named function body. Each named function is analysed with its own taint
+ * state, so the whole-file pass reads only this remainder: otherwise one method's `$query = ...`
+ * taints a different method's parameter of the same name.
+ */
+function tokensOutsideFunctions(tokens, namedFns) {
+  const inside = new Uint8Array(tokens.length);
+  for (const fn of namedFns.values()) inside.fill(1, fn.bodyStart, fn.bodyEnd);
+  return tokens.filter((_, i) => !inside[i]);
+}
+
 module.exports = {
+  tokensOutsideFunctions,
   SUPERGLOBALS,
   HTTP_HEADER_SOURCE_FNS,
   FILTER_INPUT_SOURCES,

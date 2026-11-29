@@ -8,6 +8,7 @@
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { definePack } = require('../_sdk/pack-contract');
+const { buildRollup } = require('../../src/core/report-renderer');
 
 const PACK_ID = 'mergers-dataroom';
 const PACK_VERSION = '1.0.0';
@@ -79,7 +80,7 @@ function evaluateLicenseAndNotices(ctx, targetDir, repoName, buckets, opts, notC
     notChecked.push({ path: 'lockfiles', domain: 'licenseCompliance', reason: 'license-graph core module unavailable' });
     return { findings: [], graph: null, sbom: null, sbomJson: null, notices: null };
   }
-  const graph = licenseMod.analyzeLicenseGraph(targetDir, { appName: repoName, includeDev: opts.includeDev !== false });
+  const graph = licenseMod.analyzeLicenseGraph(targetDir, { appName: repoName, includeDev: opts.includeDev !== false, includeDevLicenses: opts.includeDevLicenses === true });
   for (const nc of graph.notChecked || []) notChecked.push({ path: nc.file || 'lockfiles', domain: 'licenseCompliance', reason: nc.reason || 'not checked' });
 
   const findings = [];
@@ -98,18 +99,19 @@ function evaluateLicenseAndNotices(ctx, targetDir, repoName, buckets, opts, notC
     }
   }
 
-  for (const pkg of graph.packages || []) {
-    const lic = pkg.license || { category: 'missing-or-unknown', normalized: 'UNKNOWN' };
-    if (lic.category === 'permissive') continue;
+  // Shipped, resolved, not root-compatible packages only (see graph.reportable in license-graph).
+  for (const pkg of graph.reportable || []) {
+    const lic = pkg.license;
     const hopPath = Array.isArray(pkg.hopPath) && pkg.hopPath.length > 0 ? pkg.hopPath : ['root', pkg.name];
     const hops = typeof pkg.hops === 'number' ? pkg.hops : Math.max(1, hopPath.length - 1);
     const trail = hopPath.join(' -> ');
     const strong = lic.category === 'strong-copyleft';
+    const kindLabel = lic.isSpdxId && lic.category === 'missing-or-unknown' ? 'Source-available (non-open-source) SPDX license' : 'Non-permissive/unverified';
     findings.push(makeFinding({
       ruleId: strong ? 'dd-license-copyleft-blocker' : 'dd-attribution-notices-gap',
       prover: 'license-graph', file: pkg.lockfile || 'package-lock.json', blocking: strong,
       basis: strong ? 'lockfile-graph-proven' : 'lockfile-graph-advisory',
-      message: strong ? `Strong copyleft ${lic.normalized} on ${pkg.name}@${pkg.version} (${hops}-hop path: ${trail})` : `Non-permissive/unverified ${lic.normalized} on ${pkg.name}@${pkg.version} (${trail})`,
+      message: strong ? `Strong copyleft ${lic.normalized} on ${pkg.name}@${pkg.version} (${hops}-hop path: ${trail})` : `${kindLabel} ${lic.normalized} on ${pkg.name}@${pkg.version} (${trail})`,
       suggestion: strong ? `Replace or isolate ${pkg.name}@${pkg.version} along ${trail}.` : `Verify SPDX terms and document ${pkg.name}@${pkg.version} in THIRD-PARTY-NOTICES.md.`,
       extra: { package: pkg.name, version: pkg.version, license: lic.normalized, hops, hopPath, ecosystem: pkg.ecosystem },
     }));
@@ -229,11 +231,12 @@ function buildBoardBrief(ctx, repoName, generatedAt, verdict, counts, licGraph, 
   const portfolio = (boardMod && opts.portfolioDir && typeof boardMod.buildBoardAuditBrief === 'function')
     ? boardMod.buildBoardAuditBrief(opts.portfolioDir, { org: repoName, generatedAt, title: opts.title }) : null;
   if (portfolio && portfolio.gaps && portfolio.gaps.length > 0) {
-    findings.push(makeFinding({
-      ruleId: 'dd-board-risk-advisory', prover: 'board-audit-brief', file: 'board-brief.json', blocking: false,
-      basis: 'portfolio-gaps-detected', message: `Board portfolio brief reported ${portfolio.gaps.length} gap(s) (grade ${portfolio.grade}).`,
+    // The brief is built from a portfolio directory, not from a file in this repository: it is a roll-up with no location.
+    findings.push(buildRollup({
+      ruleId: 'dd-board-risk-advisory', prover: 'board-audit-brief', basis: 'portfolio-gaps-detected',
+      message: `Board portfolio brief reported ${portfolio.gaps.length} gap(s) (grade ${portfolio.grade}).`,
       suggestion: 'Close reported portfolio attestation and compliance gaps before board sign-off.',
-    }));
+    }, portfolio.gaps.map(() => ({ decision: { effect: 'warn' } }))));
   }
   const gradeInput = {
     totalRepos: verdict === 'NOT CHECKED' && counts.recognizable === 0 ? 0 : 1,
@@ -304,10 +307,10 @@ module.exports = definePack({
     const pVerdict = pBlock > 0 ? 'BLOCKED' : (notChecked.length > 0 ? 'NOT CHECKED' : (prelim.length - pBlock > 0 ? 'ADVISORY' : 'PASSED'));
     const board = buildBoardBrief(ctx, repoName, generatedAt, pVerdict, { blocking: pBlock, advisory: prelim.length - pBlock, recognizable: buckets.recognizable }, lic.graph, opts);
 
-    const findings = [...prelim, ...board.findings].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.ruleId.localeCompare(b.ruleId));
+    const findings = [...prelim].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.ruleId.localeCompare(b.ruleId));
     const blockingCount = findings.filter((f) => f.decision.effect === 'block').length;
     const advisoryCount = findings.length - blockingCount;
-    const verdict = blockingCount > 0 ? 'BLOCKED' : (notChecked.length > 0 ? 'NOT CHECKED' : (advisoryCount > 0 ? 'ADVISORY' : 'PASSED'));
+    const verdict = blockingCount > 0 ? 'BLOCKED' : (notChecked.length > 0 ? 'NOT CHECKED' : ((advisoryCount > 0 || board.findings.length > 0) ? 'ADVISORY' : 'PASSED'));
     const canonical = {
       packId: PACK_ID, packVersion: PACK_VERSION, verdict,
       summary: {
@@ -316,7 +319,7 @@ module.exports = definePack({
         weakCopyleft: lic.graph ? lic.graph.summary.weakCopyleft : 0, totalFindings: findings.length,
         blockingCount, advisoryCount, notCheckedCount: notChecked.length, boardBrief: board.brief, dataroomManifest: dr.manifest,
       },
-      findings, notChecked,
+      findings, rollups: board.findings, notChecked,
     };
     const reports = typeof ctx.renderReport === 'function' ? ctx.renderReport(canonical, ['md', 'html', 'json', 'sarif'], { audience: opts.audience || 'dual' }) : {};
     const artifacts = {

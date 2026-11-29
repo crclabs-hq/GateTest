@@ -18,6 +18,8 @@
  */
 
 const { SQL_SHAPE_RE } = require('./language-rules/shared');
+const F = require('./const-flow');
+const javaFlow = require('./const-flow-java');
 
 const PYTHON_ASSIGN_RE = /^(\s*)([A-Za-z_]\w*)\s*(\+?=)(?!=)\s*(.+)$/;
 const PYTHON_FSTRING_SQL_RE = /^[fF][rR]?(?:"""|'''|["'])/;
@@ -207,6 +209,22 @@ function javaVarHoldsSqlAbove(maskedLines, rawLines, index, varName) {
   return holds;
 }
 
+/**
+ * The statement on this line builds its string from constants only: every
+ * name in the concatenation is bound to a constant at that point (a map's
+ * safe key, a decidable `if`, a `switch` on a constant, the safe element of a
+ * list). Intra-procedural constant flow, src/core/const-flow-java.js; what it
+ * cannot read is not proven, and the rule fires.
+ */
+function javaStatementIsConstant(ctx) {
+  try {
+    const rhs = javaFlow.statementRhs(ctx.rawLines, ctx.maskedLines, ctx.index);
+    const state = rhs ? javaFlow.stateBefore(ctx.rawLines, ctx.maskedLines, ctx.index) : null;
+    const v = state ? F.scalar(F.evalNode(rhs, state)) : null;
+    return Boolean(v) && v.k === 'c';
+  } catch { return false; } // error-ok: a proof that cannot run proves nothing, so the finding stays
+}
+
 function javaMultilineSqlFlow(ctx) {
   // Case 1: sb.append(dynamic)
   const sb = JAVA_SB_APPEND_RE.exec(ctx.masked);
@@ -244,7 +262,7 @@ function javaMultilineSqlFlow(ctx) {
     dynamicSql = Boolean(lead !== null && SQL_SHAPE_RE.test(lead) && javaOperandsHaveDynamic(maskedRhs));
   }
 
-  return dynamicSql && javaVarFlowsToSink(ctx.maskedLines, ctx.index, varName);
+  return dynamicSql && !javaStatementIsConstant(ctx) && javaVarFlowsToSink(ctx.maskedLines, ctx.index, varName);
 }
 
 // ---------------------------------------------------------------------------
