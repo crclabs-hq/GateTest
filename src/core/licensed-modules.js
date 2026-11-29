@@ -15,6 +15,7 @@
 const { FIRST_PARTY_OWNER } = require('./admin-override');
 const licenseClient = require('./license-client');
 const { siteUrl } = require('./site-url');
+const { allPackEntitlements } = require('./paid-packs');
 
 /** module id -> entitlement. Add a licensed module here and nowhere else. */
 const LICENSED_MODULES = Object.freeze({ noSlop: 'no-slop' });
@@ -53,7 +54,8 @@ function requiredLicensedModules({ suite, moduleName, requestedModules } = {}) {
 }
 
 function allEntitlements() {
-  return new Set(Object.values(LICENSED_MODULES));
+  // Module entitlements plus every paid pack's (`pack:<id>`, ./paid-packs.js).
+  return new Set([...Object.values(LICENSED_MODULES), ...allPackEntitlements()]);
 }
 
 /**
@@ -69,8 +71,13 @@ function grantFirstParty() {
   firstPartyGranted = true;
 }
 
-function none(notChecked) {
-  return { entitlements: new Set(), source: 'none', notChecked };
+/** Read-only view for in-process gates that cannot await a resolver (the pack runner). */
+function isFirstPartyGranted() {
+  return firstPartyGranted;
+}
+
+function none(notChecked, keyReason = null) {
+  return { entitlements: new Set(), source: 'none', notChecked, keyReason };
 }
 
 /**
@@ -105,9 +112,9 @@ async function resolveEntitlements({ env = process.env, config, hosted, fetch, b
   if (key) {
     const verdict = await licenseClient.verify(key, { fetch, baseUrl });
     if (verdict.ok) return { entitlements: new Set(verdict.entitlements), source: 'key', notChecked: null };
-    return none(`No-Slop Gate: ${verdict.reason.replace(/^not checked: /, '')}`);
+    return none(`No-Slop Gate: ${verdict.reason.replace(/^not checked: /, '')}`, verdict.reason);
   }
   return none(NOT_CHECKED_NO_KEY);
 }
 
-module.exports = { grantFirstParty, LICENSED_MODULES, KEY_ENV_VAR, NOT_CHECKED_NO_KEY, isLicensed, entitlementFor, requiredLicensedModules, resolveEntitlements };
+module.exports = { grantFirstParty, isFirstPartyGranted, allEntitlements, LICENSED_MODULES, KEY_ENV_VAR, NOT_CHECKED_NO_KEY, isLicensed, entitlementFor, requiredLicensedModules, resolveEntitlements };

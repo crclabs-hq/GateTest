@@ -17,6 +17,8 @@ const path = require('node:path');
 const { loadValidatedPack } = require('../packs/_sdk/pack-contract');
 const { createCoreContext, normalizeAudience, normalizeFormatList } = require('../src/core/pack-context');
 const { writeFileAtomic } = require('../src/core/sovereign-gate');
+const { PAID_PACKS, isPaidPack, packEntitlement, packNotCheckedLine } = require('../src/core/paid-packs');
+const licensed = require('../src/core/licensed-modules');
 
 const KEBAB_PACK_ID_RE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const DEFAULT_PACKS_DIR = path.resolve(__dirname, '..', 'packs');
@@ -185,6 +187,22 @@ function resolvePackDirSafe(packsDir, packId) {
   return packReal;
 }
 
+/**
+ * The paid-pack gate (ADR-035 stage 4). A free pack passes untouched. A paid pack
+ * needs `pack:<id>` in the run's entitlements: `opts.entitlements` (a Set, which
+ * main() resolves once), else the in-process first-party grant that our own
+ * scripts take. `opts.paidPacks` is a test seam for the registry.
+ * @returns {{ ok: true } | { ok: false, line: string }}
+ */
+function checkPackEntitlement(opts) {
+  const registry = opts.paidPacks || PAID_PACKS;
+  if (!isPaidPack(opts.profile, registry)) return { ok: true };
+  if (opts.entitlements instanceof Set) {
+    if (opts.entitlements.has(packEntitlement(opts.profile, registry))) return { ok: true };
+  } else if (licensed.isFirstPartyGranted()) return { ok: true };
+  return { ok: false, line: packNotCheckedLine(opts.profile, opts.keyReason) };
+}
+
 function runPackAudit(argsOrOptions) {
   let opts;
   try { opts = Array.isArray(argsOrOptions) ? parseCliArgs(argsOrOptions) : { ...(argsOrOptions || {}) }; }
@@ -192,6 +210,9 @@ function runPackAudit(argsOrOptions) {
   if (opts.help) return { ok: true, help: true, verdict: 'PASSED', exitCode: 0, usage: USAGE };
   if (typeof opts.targetDir !== 'string' || !opts.targetDir.trim()) return failClosed('Missing required <target-dir> positional argument');
   if (typeof opts.profile !== 'string' || !opts.profile.trim()) return failClosed('Missing required --profile=<pack-id> option');
+
+  const gate = checkPackEntitlement(opts);
+  if (!gate.ok) return { ...failClosed(gate.line, opts.profile), needsKey: true };
 
   let formats;
   let audience;
@@ -263,25 +284,44 @@ function runPackAudit(argsOrOptions) {
   };
 }
 
-if (require.main === module) {
-  const res = runPackAudit(process.argv.slice(2));
-  if (res.help) { process.stdout.write(res.usage); process.exitCode = 0; }
-  else if (res.error) {
-    process.stdout.write(`${JSON.stringify({ ok: false, verdict: res.verdict, exitCode: res.exitCode, packId: res.packId, error: res.error }, null, 2)}\n`);
-    process.exitCode = res.exitCode;
-  } else {
-    const keyid = res.attestation && res.attestation.signatures && res.attestation.signatures[0] ? res.attestation.signatures[0].keyid : null;
-    const cliPayload = {
-      ok: res.ok, verdict: res.verdict, exitCode: res.exitCode, packId: res.packId,
-      summary: res.report.summary, formats: Object.keys(res.rendered), artifacts: res.artifacts,
-      attestation: keyid ? { signed: true, keyid } : null,
-    };
-    if (res.report.scorecard !== undefined) cliPayload.scorecard = res.report.scorecard;
-    if (res.report.fleetSummary !== undefined) cliPayload.fleetSummary = res.report.fleetSummary;
-    if (res.report.fleetTableMarkdown !== undefined) cliPayload.fleetTableMarkdown = res.report.fleetTableMarkdown;
-    process.stdout.write(`${JSON.stringify(cliPayload, null, 2)}\n`);
-    process.exitCode = res.exitCode;
-  }
+/** Resolve a paid pack's entitlements once (same resolver as No-Slop); a free pack makes no call. */
+async function resolvePackOptions(args, env, fetchFn) {
+  let opts;
+  try { opts = parseCliArgs(args); } catch { return args; } // error-ok: runPackAudit reports the bad flag
+  if (!isPaidPack(opts.profile)) return args;
+  const res = await licensed.resolveEntitlements({ env, fetch: fetchFn });
+  return { ...opts, entitlements: res.entitlements, keyReason: res.keyReason };
 }
 
-module.exports = { runPackAudit, parseCliArgs, KEBAB_PACK_ID_RE };
+function printResult(res) {
+  if (res.help) { process.stdout.write(res.usage); process.exitCode = 0; return; }
+  if (res.error) {
+    // A paid pack without its entitlement gets one plain line, then the usual JSON verdict.
+    if (res.needsKey) process.stderr.write(`${res.error}\n`);
+    process.stdout.write(`${JSON.stringify({ ok: false, verdict: res.verdict, exitCode: res.exitCode, packId: res.packId, error: res.error }, null, 2)}\n`);
+    process.exitCode = res.exitCode;
+    return;
+  }
+  const keyid = res.attestation && res.attestation.signatures && res.attestation.signatures[0] ? res.attestation.signatures[0].keyid : null;
+  const cliPayload = {
+    ok: res.ok, verdict: res.verdict, exitCode: res.exitCode, packId: res.packId,
+    summary: res.report.summary, formats: Object.keys(res.rendered), artifacts: res.artifacts,
+    attestation: keyid ? { signed: true, keyid } : null,
+  };
+  if (res.report.scorecard !== undefined) cliPayload.scorecard = res.report.scorecard;
+  if (res.report.fleetSummary !== undefined) cliPayload.fleetSummary = res.report.fleetSummary;
+  if (res.report.fleetTableMarkdown !== undefined) cliPayload.fleetTableMarkdown = res.report.fleetTableMarkdown;
+  process.stdout.write(`${JSON.stringify(cliPayload, null, 2)}\n`);
+  process.exitCode = res.exitCode;
+}
+
+/** The CLI entry. Exported so scripts/lib/first-party-audit-cli.js can take the grant first. */
+async function main(argv, { env = process.env, fetch: fetchFn } = {}) {
+  printResult(runPackAudit(await resolvePackOptions(argv, env, fetchFn)));
+}
+
+if (require.main === module) {
+  main(process.argv.slice(2));
+}
+
+module.exports = { runPackAudit, main, resolvePackOptions, parseCliArgs, KEBAB_PACK_ID_RE };
