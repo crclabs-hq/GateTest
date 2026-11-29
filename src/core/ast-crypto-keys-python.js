@@ -18,6 +18,8 @@ const CANDIDATE_RE = /AES\s*\.\s*new|hmac\s*\.\s*new|jwt\s*\.\s*(?:encode|decode
 const DECODERS = new Set(['fromhex', 'b64decode', 'urlsafe_b64decode', 'unhexlify', 'a2b_hex', 'a2b_base64', 'bytes', 'bytearray']);
 const TEXT_METHODS = new Set(['encode', 'decode', 'strip']);
 
+// Public verification material (PEM public key or certificate, OpenSSH public key) is not a secret.
+const PUBLIC_MATERIAL_RE = /^\s*(?:-----BEGIN (?:RSA |EC )?(?:PUBLIC KEY|CERTIFICATE)-----|(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d+)\s)/;
 const isP = (t, v) => t && t.type !== 'string' && t.value === v;
 const isStr = (t) => t && t.type === 'string' && !String(t.prefix || '').includes('f') && t.value.length > 0;
 
@@ -67,7 +69,7 @@ function lookup(scopes, name) {
 function isLiteral(tokens, scopes) {
   if (tokens.length === 0) return false;
   if (tokens.every(isStr)) return true; // adjacent literals concatenate
-  if (tokens.length === 1) return tokens[0].type === 'ident' && lookup(scopes, tokens[0].value) === 'lit';
+  if (tokens.length === 1) return tokens[0].type === 'ident' && ['lit', 'pub'].includes(lookup(scopes, tokens[0].value));
   if (isStr(tokens[0]) && isP(tokens[1], '.') && tokens[2] && TEXT_METHODS.has(tokens[2].value) && isP(tokens[3], '(')) {
     return matching(tokens, 3) === tokens.length - 1;
   }
@@ -78,6 +80,13 @@ function isLiteral(tokens, scopes) {
     return isLiteral(first, scopes);
   }
   return false;
+}
+
+/** Is this token run public verification material, resolved through a binding? */
+function isPublic(tokens, scopes) {
+  if (tokens.length === 0) return false;
+  if (tokens.length === 1 && tokens[0].type === 'ident') return lookup(scopes, tokens[0].value) === 'pub';
+  return isStr(tokens[0]) && PUBLIC_MATERIAL_RE.test(tokens[0].value);
 }
 
 function sinkAt(tokens, i) {
@@ -91,7 +100,7 @@ function sinkAt(tokens, i) {
   const m = tokens[i + 2].value;
   if (t.value === 'AES' && m === 'new') return { label: 'AES.new', open: i + 3, index: 0, kw: 'key' };
   if (t.value === 'hmac' && m === 'new') return { label: 'hmac.new', open: i + 3, index: 0, kw: 'key' };
-  if (t.value === 'jwt' && (m === 'encode' || m === 'decode')) return { label: `jwt.${m}`, open: i + 3, index: 1, kw: 'key', jwt: true };
+  if (t.value === 'jwt' && (m === 'encode' || m === 'decode')) return { label: `jwt.${m}`, open: i + 3, index: 1, kw: 'key', jwt: true, verify: m === 'decode' };
   return null;
 }
 
@@ -104,7 +113,7 @@ function bind(stmt, scopes) {
     const names = t.slice(0, eq).filter((x) => x.type === 'ident').map((x) => x.value);
     const single = names.length === 1 || (isP(t[1], ':') && t[0].type === 'ident');
     const lit = single && !t.slice(0, eq).some((x) => isP(x, ',')) && isLiteral(t.slice(eq + 1), scopes);
-    scope.vars.set(t[0].value, lit ? 'lit' : 'other');
+    scope.vars.set(t[0].value, lit ? (isPublic(t.slice(eq + 1), scopes) ? 'pub' : 'lit') : 'other');
     if (!single) for (const n of names) scope.vars.set(n, 'other');
     return;
   }
@@ -151,7 +160,7 @@ function analyzePythonCryptoKeys(source) {
       if (!sink) continue;
       const close = matching(tk, sink.open);
       const key = argAt(splitArgs(tk, sink.open + 1, close > 0 ? close : tk.length), sink.index, sink.kw);
-      if (isLiteral(key, scopes)) findings.push({ id: 'hardcoded-crypto-key', sink: sink.label, jwt: Boolean(sink.jwt), line: tk[i].line });
+      if (isLiteral(key, scopes) && !(sink.verify && isPublic(key, scopes))) findings.push({ id: 'hardcoded-crypto-key', sink: sink.label, jwt: Boolean(sink.jwt), line: tk[i].line });
     }
   }
   return { ok: true, findings };

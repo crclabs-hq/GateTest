@@ -13,8 +13,11 @@ const { analyzePythonCryptoKeys } = require('./ast-crypto-keys-python');
 const { repoRelative } = require('./repo-path');
 const { isOwnGateTestRepo } = require('./repo-root');
 const { honoured } = require('./inline-markers');
+const { isIllustrationPath } = require('./scan-scope');
 
 const EXTS = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.py'];
+// A file that is itself an example (`config.example.js`, `settings.sample.py`) carries placeholders such as `changeme` by design.
+const EXAMPLE_BASENAME_RE = /(?:^|[._-])(?:example|examples|sample|samples)(?:[._-]|$)/;
 const SUGGESTION = 'Load the key from an environment variable or a secrets manager (KMS, vault), generate it with crypto.randomBytes / secrets.token_bytes, and rotate the one that was committed: it is in git history.';
 
 /** Files where the existing `security:jwt-hardcoded-secret` rule already fired, so one defect is one finding. */
@@ -38,7 +41,7 @@ function scanHardcodedCryptoKeys(mod, projectRoot, result) {
   const unparsed = [];
   for (const file of mod._within(mod._collectFiles(projectRoot, EXTS))) {
     const rel = repoRelative(projectRoot, file).replace(/\\/g, '/');
-    if (scannerPath.test(rel) || mod._isTestPath(rel)) continue;
+    if (scannerPath.test(rel) || mod._isTestPath(rel) || isIllustrationPath(rel.toLowerCase()) || EXAMPLE_BASENAME_RE.test(rel.slice(rel.lastIndexOf('/') + 1).toLowerCase())) continue;
     let text;
     try { text = mod._read(file); } catch { continue; } // error-ok: an unreadable file is not a finding
     const res = rel.endsWith('.py') ? analyzePythonCryptoKeys(text) : analyzeJsCryptoKeys(text, rel);

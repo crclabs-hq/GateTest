@@ -151,3 +151,65 @@ describe('hardcoded-crypto-key through the security module', () => {
     assert.deepStrictEqual(hits, []);
   });
 });
+
+describe('hardcoded-crypto-key: public verification material is never a secret (resolved through a const)', () => {
+  const PEM = "const PUB = '-----BEGIN PUBLIC KEY-----\\nMIIBIjANBgkq\\n-----END PUBLIC KEY-----';\n";
+  const HEAD = "const jwt = require('jsonwebtoken');\n";
+  it('QUIET on jwt.verify with a const PEM public key, a certificate, and ssh-rsa / ssh-ed25519 keys', () => {
+    assert.deepStrictEqual(js(`${HEAD}${PEM}jwt.verify(t, PUB);`).findings, []);
+    assert.deepStrictEqual(js(`${HEAD}const C = '-----BEGIN CERTIFICATE-----\\nMIIC\\n-----END CERTIFICATE-----';\njwt.verify(t, C);`).findings, []);
+    assert.deepStrictEqual(js(`${HEAD}const K = 'ssh-rsa AAAAB3NzaC1yc2E user@host';\njwt.verify(t, K);`).findings, []);
+    assert.deepStrictEqual(js(`${HEAD}const K = \`ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 user@host\`;\njwt.verify(t, K);`).findings, []);
+    assert.deepStrictEqual(js(`${HEAD}const K = Buffer.from('-----BEGIN PUBLIC KEY-----\\nMIIB\\n-----END PUBLIC KEY-----');\njwt.verify(t, K);`).findings, []);
+  });
+  it('QUIET on crypto.verify, createVerify().verify and subtle.importKey spki with public material', () => {
+    assert.deepStrictEqual(js(`${PEM}crypto.verify(null, data, PUB, sig);`).findings, []);
+    assert.deepStrictEqual(js(`${PEM}crypto.createVerify('SHA256').update(d).verify(PUB, sig);`).findings, []);
+    assert.deepStrictEqual(js("await crypto.subtle.importKey('spki', new TextEncoder().encode('MIIBIjANBgkq'), { name: 'RSA-PSS', hash: 'SHA-256' }, false, ['verify']);").findings, []);
+  });
+  it('FIRES on the nearest real shapes: a literal HS secret to verify, a private PEM to verify, public material on the sign side', () => {
+    assert.deepStrictEqual(sinks(js(`${HEAD}const S = 'shhhh';\njwt.verify(t, S);`)), ['jwt.verify']);
+    assert.deepStrictEqual(sinks(js(`${HEAD}const P = '-----BEGIN RSA PRIVATE KEY-----\\nMIIC\\n-----END RSA PRIVATE KEY-----';\njwt.verify(t, P);`)), ['jwt.verify']);
+    assert.deepStrictEqual(sinks(js(`${HEAD}${PEM}jwt.sign({ a: 1 }, PUB);`)), ['jwt.sign']);
+  });
+  it('Python: QUIET on jwt.decode with a const public key, FIRES on a literal HS secret', () => {
+    assert.deepStrictEqual(py("PUB = '''-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----'''\ndata = jwt.decode(tok, PUB, algorithms=['RS256'])").findings, []);
+    assert.deepStrictEqual(py("K = 'ssh-rsa AAAAB3NzaC1yc2E user@host'\ndata = jwt.decode(tok, K, algorithms=['RS256'])").findings, []);
+    assert.deepStrictEqual(sinks(py("S = 'shhhh'\ndata = jwt.decode(tok, S, algorithms=['HS256'])")), ['jwt.decode']);
+  });
+});
+
+describe('hardcoded-crypto-key: example files carry placeholders, application code does not', () => {
+  async function runFiles(files) {
+    const root = makeTempDir('gt-crypto-key-ex-');
+    for (const [rel, content] of Object.entries(files)) {
+      const full = path.join(root, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, content);
+    }
+    const checks = [];
+    const result = { checks, addCheck: (name, passed, d = {}) => checks.push({ name, passed, ...d }) };
+    await new SecurityModule().run(result, { projectRoot: root });
+    return checks.filter((c) => c.name.startsWith('security:hardcoded-crypto-key:') && c.passed === false).map((c) => c.file).sort();
+  }
+  it('QUIET on the changeme placeholder in example files and example directories, FIRES in application code', async () => {
+    const code = "const crypto = require('crypto');\nexports.h = (m) => crypto.createHmac('sha256', 'changeme').update(m).digest('hex');\n";
+    const hits = await runFiles({
+      'config.example.js': code, 'settings.sample.js': code, 'examples/server.js': code, 'src/app.js': code,
+    });
+    assert.deepStrictEqual(hits, ['src/app.js']);
+  });
+  it('QUIET on key material from a vault call, randomBytes and a file read (module level)', async () => {
+    const hits = await runFiles({
+      'src/ok.js': [
+        "const crypto = require('crypto');",
+        "const fs = require('fs');",
+        "const a = crypto.createHmac('sha256', await kms.getSecret('hmac'));",
+        "const b = crypto.createCipheriv('aes-256-gcm', crypto.randomBytes(32), iv);",
+        "const c = crypto.createHmac('sha256', fs.readFileSync('/run/secrets/hmac'));",
+        '',
+      ].join('\n'),
+    });
+    assert.deepStrictEqual(hits, []);
+  });
+});

@@ -27,7 +27,8 @@ const TS_EXTS = new Set(['.ts', '.mts', '.cts']);
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs', '']);
 const CIPHER_OBJECTS = new Set(['AES', 'DES', 'TripleDES', 'Rabbit', 'RC4', 'RC4Drop']);
 const HMAC_RE = /^Hmac(?:MD5|SHA(?:1|3|224|256|384|512)|RIPEMD160)$/;
-const PUBLIC_PEM_RE = /^\s*-----BEGIN (?:RSA |EC )?(?:PUBLIC KEY|CERTIFICATE)-----/;
+// Public verification material: a PEM public key or certificate, or an OpenSSH public key. Never a secret.
+const PUBLIC_MATERIAL_RE = /^\s*(?:-----BEGIN (?:RSA |EC )?(?:PUBLIC KEY|CERTIFICATE)-----|(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d+)\s)/;
 const FUNCTION_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
 const BLOCK_TYPES = new Set(['BlockStatement', 'ForStatement', 'ForInStatement', 'ForOfStatement', 'CatchClause', 'SwitchStatement', 'StaticBlock']);
 
@@ -123,7 +124,7 @@ function isLiteralKey(n, scope) {
     case 'Literal': return typeof n.value === 'string' && n.value.length > 0;
     case 'TemplateLiteral': return n.expressions.length === 0 && n.quasis[0].value.cooked.length > 0;
     case 'BinaryExpression': return n.operator === '+' && isLiteralKey(n.left, scope) && isLiteralKey(n.right, scope);
-    case 'Identifier': return scope.find(n.name) === 'lit';
+    case 'Identifier': return ['lit', 'pub'].includes(scope.find(n.name));
     case 'ArrayExpression': return n.elements.length > 0 && n.elements.every(isNumberLit);
     case 'NewExpression': return n.callee.type === 'Identifier' && /^(?:Uint8Array|Buffer)$/.test(n.callee.name) && n.arguments.length > 0 && isLiteralKey(n.arguments[0], scope);
     case 'CallExpression': {
@@ -138,6 +139,17 @@ function isLiteralKey(n, scope) {
   }
 }
 
+/** Is this expression public verification material, resolved through a const binding? */
+function isPublicValue(n, scope) {
+  if (!n) return false;
+  if (n.type === 'Literal') return typeof n.value === 'string' && PUBLIC_MATERIAL_RE.test(n.value);
+  if (n.type === 'TemplateLiteral') return n.expressions.length === 0 && PUBLIC_MATERIAL_RE.test(n.quasis[0].value.cooked);
+  if (n.type === 'Identifier') return scope.find(n.name) === 'pub';
+  if (n.type === 'BinaryExpression') return n.operator === '+' && isPublicValue(n.left, scope);
+  if (n.type === 'CallExpression' && propName(n.callee) === 'from') return isPublicValue(n.arguments[0], scope);
+  return false;
+}
+
 /** The key argument and a label when `call` is a crypto sink, else null. */
 function sinkOf(call, imp) {
   const c = call.callee;
@@ -146,13 +158,13 @@ function sinkOf(call, imp) {
     const imported = imp.bare.get(c.name) || c.name;
     if (/^(?:createCipheriv|createDecipheriv|createHmac)$/.test(imported)) return { label: imported, key: args[1] };
     const j = imp.jwtBare.get(c.name);
-    if (j) return { label: `jwt.${j}`, key: args[1], jwt: true };
+    if (j) return { label: `jwt.${j}`, key: args[1], jwt: true, verify: j === 'verify' };
     return null;
   }
   const p = propName(c);
   if (!p) return null;
   if (/^(?:createCipheriv|createDecipheriv|createHmac)$/.test(p)) return { label: p, key: args[1] };
-  if ((p === 'sign' || p === 'verify') && c.object.type === 'Identifier' && imp.jwt.has(c.object.name)) return { label: `jwt.${p}`, key: args[1], jwt: true };
+  if ((p === 'sign' || p === 'verify') && c.object.type === 'Identifier' && imp.jwt.has(c.object.name)) return { label: `jwt.${p}`, key: args[1], jwt: true, verify: p === 'verify' };
   const fmt = args[0];
   if (p === 'importKey' && (propName(c.object) === 'subtle' || (c.object.type === 'Identifier' && c.object.name === 'subtle'))
     && isStringLit(fmt) && fmt.value === 'raw') return { label: 'subtle.importKey', key: args[1] };
@@ -208,14 +220,14 @@ function analyzeJsCryptoKeys(code, filePath) {
       for (const d of n.declarations) {
         walk(d.init, scope);
         const names = patternNames(d.id);
-        if (n.kind === 'const' && d.id.type === 'Identifier' && isLiteralKey(d.init, scope)) scope.vars.set(d.id.name, 'lit');
+        if (n.kind === 'const' && d.id.type === 'Identifier' && isLiteralKey(d.init, scope)) scope.vars.set(d.id.name, isPublicValue(d.init, scope) ? 'pub' : 'lit');
         else declare(scope, names);
       }
       return;
     }
     if (n.type === 'CallExpression') {
       const sink = sinkOf(n, imp);
-      if (sink && sink.key && isLiteralKey(sink.key, scope) && !(sink.jwt && isStringLit(sink.key) && PUBLIC_PEM_RE.test(sink.key.value))) {
+      if (sink && sink.key && isLiteralKey(sink.key, scope) && !(sink.verify && isPublicValue(sink.key, scope))) {
         findings.push({ id: 'hardcoded-crypto-key', sink: sink.label, jwt: Boolean(sink.jwt), line: n.loc.start.line });
       }
     }
