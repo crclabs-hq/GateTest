@@ -327,7 +327,7 @@ describe('audit-evidence-redactor on the real express package.json (contributor 
   });
 });
 
-describe('model-artifact-verifier on a real safetensors file and real Python pickles', () => {
+describe('model-artifact-verifier on a generated safetensors file and real Python pickles', () => {
   const eng = engine('model-artifact-verifier');
   it('BLOCKED on a pickle whose __reduce__ calls os.system', () => {
     const r = eng.verifyModelArtifacts({ files: [path.join(FX, 'model', 'malicious.pkl')] });
