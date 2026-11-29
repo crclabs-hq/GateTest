@@ -52,9 +52,11 @@ ATTEMPTS="${GATETEST_TICK_ATTEMPTS:-5}"
 DELAY="${GATETEST_TICK_BACKOFF:-2}"
 TRY=1
 while :; do
-  CODE="$(printf 'header = "Authorization: Bearer %s"\n' "$SECRET" | \
+  # curl exits non-zero when it cannot connect (7) and prints 000: that is the restart signal,
+  # judged below, not an error to swallow here.
+  if CODE="$(printf 'header = "Authorization: Bearer %s"\n' "$SECRET" | \
     curl -s -K - -o /tmp/gatetest-tick-body -w '%{http_code}' -m 120 \
-    -X POST "$BASE$ENDPOINT" || true)"
+    -X POST "$BASE$ENDPOINT")"; then :; else CODE="${CODE:-000}"; fi
   case "$CODE" in 000|502|503|504|'') RESTARTING=1 ;; *) RESTARTING=0 ;; esac
   if [ "$RESTARTING" = 0 ]; then break; fi
   if [ "$TRY" -ge "$ATTEMPTS" ]; then
