@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const standing = require('../src/core/rule-standing');
 const { auditSamlScimSso, formatMarkdown, formatSarif, signDsse, verifyDsse } = require('../src/core/saml-scim-sso-auditor');
 
 const CLI = path.join(__dirname, '..', 'bin', 'gatetest-sso-audit.js');
@@ -44,7 +45,7 @@ const EXPIRED_CERT = makeCertB64({ keyType: 'ed25519', notBefore: '2020010100000
 const WEAK_RSA_CERT = makeCertB64({ keyType: 'rsa', rsaBits: 1024 });
 
 describe('SAML 2.0 XML & SCIM SSO Auditor', () => {
-  it('control pair (vulnerable): fires all 4 rules, returns BLOCKED, never leaks raw SCIM token', () => {
+  it('control pair (vulnerable): fires every rule as ADVISORY (no rule has standing), never leaks raw SCIM token', () => {
     const rawWeakTok = 'weak-scim-tok-999';
     const dir = makeTempWorkspace({
       'idp-saml-metadata.xml': [
@@ -61,10 +62,11 @@ describe('SAML 2.0 XML & SCIM SSO Auditor', () => {
     });
     try {
       const report = auditSamlScimSso(dir);
-      assert.equal(report.status, 'BLOCKED');
+      assert.equal(report.status, 'ADVISORY');
+      assert.equal(report.summary.blocking, 0);
       assert.deepEqual({ filesAudited: report.summary.filesAudited, samlMetadataFiles: report.summary.samlMetadataFiles, ssoConfigs: report.summary.ssoConfigs, scimConfigs: report.summary.scimConfigs }, { filesAudited: 3, samlMetadataFiles: 1, ssoConfigs: 1, scimConfigs: 1 });
       const rules = new Set(report.findings.map((f) => f.rule));
-      for (const expected of ['auth-bypass:saml-unsigned-assertions', 'tls-security:saml-weak-signature-or-http-acs', 'security:saml-cert-expired-or-missing', 'auth-bypass:scim-weak-bearer-or-unrestricted']) assert.ok(rules.has(expected), `missing ${expected}`);
+      for (const expected of ['auth-bypass:saml-unsigned-assertions', 'tls-security:saml-weak-signature-or-http-acs', 'security:saml-cert-expired-or-missing', 'security:saml-signing-key-missing', 'auth-bypass:scim-weak-bearer-or-unrestricted']) assert.ok(rules.has(expected), `missing ${expected}`);
       assert.ok(!(JSON.stringify(report) + formatMarkdown(report) + JSON.stringify(formatSarif(report))).includes(rawWeakTok));
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
@@ -119,6 +121,49 @@ describe('SAML 2.0 XML & SCIM SSO Auditor', () => {
       assert.equal(sarifOut.runs[0].results.length, 1);
       assert.throws(() => execFileSync(process.execPath, [CLI, '--target', dir, '--strict'], { encoding: 'utf8' }), (err) => err.status === 1);
       assert.equal(verifyDsse(signDsse(parsed, privateKey), publicKey).ok, true);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('regression: blocking only for a rule with proven standing in the ledger', () => {
+    const dir = makeTempWorkspace({ 'sp-metadata.xml': '<EntityDescriptor entityID="x"><SPSSODescriptor><AssertionConsumerService Location="http://sp.example.com/acs" /></SPSSODescriptor></EntityDescriptor>' });
+    const ledgerDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-sso-ledger-'));
+    try {
+      assert.equal(auditSamlScimSso(dir).summary.blocking, 0);
+      const ledgerPath = path.join(ledgerDir, 'ledger.json');
+      fs.writeFileSync(ledgerPath, JSON.stringify({ rules: [{ ruleId: 'tls-security:saml-weak-signature-or-http-acs', module: 'tlsSecurity', tp: 200, fp: 0, controlPairs: 1 }] }));
+      standing._useLedger(ledgerPath);
+      const r = auditSamlScimSso(dir);
+      assert.equal(r.status, 'BLOCKED');
+      assert.deepEqual(r.findings.filter((f) => f.level === 'BLOCKING').map((f) => f.rule), ['tls-security:saml-weak-signature-or-http-acs']);
+    } finally { standing._resetCache(); fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(ledgerDir, { recursive: true, force: true }); }
+  });
+
+  it('regression: DOCTYPE/ENTITY metadata is NOT CHECKED with a reason, not audited as text', () => {
+    const dir = makeTempWorkspace({
+      'idp-metadata.xml': '<?xml version="1.0"?><!DOCTYPE EntityDescriptor [<!ENTITY ws "false">]><EntityDescriptor entityID="x"><SPSSODescriptor WantAssertionsSigned="&ws;"/></EntityDescriptor>',
+    });
+    try {
+      const r = auditSamlScimSso(dir);
+      assert.equal(r.status, 'NOT CHECKED');
+      assert.equal(r.findings.length, 0);
+      assert.match(r.notChecked[0].reason, /DOCTYPE|ENTITY/);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('regression: entity-encoded attribute values are decoded; omitted optional attributes and a missing signing key use their own advisory rules', () => {
+    const enc = (v) => v.split('').map((c) => `&#x${c.charCodeAt(0).toString(16)};`).join('');
+    const dir = makeTempWorkspace({
+      'sp-metadata.xml': `<EntityDescriptor entityID="x"><SPSSODescriptor WantAssertionsSigned="${enc('true')}" AuthnRequestsSigned="&#116;rue"><KeyDescriptor use="encryption"><KeyInfo /></KeyDescriptor><AssertionConsumerService Location="${enc('https://sp.example.com/acs')}" /></SPSSODescriptor></EntityDescriptor>`,
+      'idp-metadata.xml': `<EntityDescriptor entityID="y"><SPSSODescriptor><KeyDescriptor use="signing"><ds:KeyInfo/></KeyDescriptor></SPSSODescriptor></EntityDescriptor>`,
+    });
+    try {
+      const r = auditSamlScimSso(dir);
+      const sp = r.findings.filter((f) => f.file === 'sp-metadata.xml');
+      assert.deepEqual(sp.map((f) => f.rule), ['security:saml-signing-key-missing']);
+      const idp = r.findings.filter((f) => f.file === 'idp-metadata.xml');
+      assert.ok(idp.some((f) => f.rule === 'auth-bypass:saml-unsigned-assertions' && f.level === 'ADVISORY'));
+      assert.ok(idp.some((f) => f.rule === 'security:saml-signing-key-missing'));
+      assert.ok(r.findings.every((f) => f.level === 'ADVISORY'));
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });

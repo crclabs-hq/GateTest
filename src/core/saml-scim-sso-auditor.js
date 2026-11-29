@@ -9,6 +9,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { canonicalJson } = require('./report-provenance');
+const { standingFor } = require('./rule-standing');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 
 const SSO_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/attestation/saml-scim-sso-audit/v1';
@@ -20,6 +21,7 @@ const VALID_STATUSES = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED'])
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SAML_XML_NAME_RE = /(?:saml|idp|sp|metadata).*\.xml$/i;
 const SSO_JSON_NAME_RE = /(?:saml|scim|sso).*\.json$/i;
+const DTD_RE = /<!\s*(?:DOCTYPE|ENTITY)\b/i;
 const ENTITY_DESC_RE = /<\s*(?:[A-Za-z_][\w.-]*:)?EntityDescriptor\b/i;
 const SHA1_XMLDSIG_RE = /xmldsig#(?:rsa-sha1|dsa-sha1|ecdsa-sha1|sha1)\b/i;
 const SHA1_ALG_RE = /(?:^|#|[-_])sha-?1\b/i;
@@ -76,10 +78,18 @@ function isCleartextNonLocalHttp(rawUrl) {
   if (typeof rawUrl !== 'string' || !/^http:\/\//i.test(rawUrl.trim())) return false;
   try { return !LOCAL_HOSTS.has(new URL(rawUrl.trim()).hostname.toLowerCase()); } catch { return true; }
 }
+const XML_NAMED_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+function decodeXmlEntities(value) {
+  return String(value).replace(/&(?:#x([0-9a-fA-F]+)|#([0-9]+)|(amp|lt|gt|quot|apos));/g, (all, hex, dec, name) => {
+    if (name) return XML_NAMED_ENTITIES[name];
+    const cp = hex ? parseInt(hex, 16) : parseInt(dec, 10);
+    return Number.isInteger(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : all;
+  });
+}
 function xmlAttr(tagAttrs, attrName) {
   const target = attrName.toLowerCase();
   for (const m of String(tagAttrs || '').matchAll(/\b([A-Za-z_][\w.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
-    if (m[1].toLowerCase() === target) return m[2] !== undefined ? m[2] : m[3];
+    if (m[1].toLowerCase() === target) return decodeXmlEntities(m[2] !== undefined ? m[2] : m[3]);
   }
   return null;
 }
@@ -88,7 +98,11 @@ function lineAt(text, idx) {
   for (let i = 0; i < idx && i < text.length; i += 1) if (text.charCodeAt(i) === 10) line += 1;
   return line;
 }
-const pushFinding = (findings, rule, blocking, file, line, message, remediation) => {
+// A finding blocks only when its rule has proven standing in the ledger
+// (website/app/data/rule-standing.json via rule-standing.js); otherwise advisory.
+const ruleBlocks = (rule) => { const st = standingFor(rule, null); return Boolean(st && st.state === 'proven'); };
+const pushFinding = (findings, rule, wantsBlock, file, line, message, remediation) => {
+  const blocking = Boolean(wantsBlock) && ruleBlocks(rule);
   findings.push({ rule, severity: blocking ? 'error' : 'warning', level: blocking ? 'BLOCKING' : 'ADVISORY', file, line: line || 1, message, remediation });
 };
 
@@ -114,8 +128,8 @@ function auditSamlXml(rel, rawText, nowMs, findings) {
     const ln = lineAt(stripped, m.index);
     const wantSigned = xmlAttr(m[1], 'WantAssertionsSigned');
     const authnSigned = xmlAttr(m[1], 'AuthnRequestsSigned');
-    if (!wantSigned || wantSigned.toLowerCase() !== 'true') pushFinding(findings, 'auth-bypass:saml-unsigned-assertions', true, rel, ln, `SPSSODescriptor has WantAssertionsSigned="${wantSigned === null ? 'omitted' : wantSigned}" (must be "true").`, 'Set WantAssertionsSigned="true" on SPSSODescriptor.');
-    if (!authnSigned || authnSigned.toLowerCase() !== 'true') pushFinding(findings, 'auth-bypass:saml-unsigned-assertions', true, rel, ln, `SPSSODescriptor has AuthnRequestsSigned="${authnSigned === null ? 'omitted' : authnSigned}" (must be "true").`, 'Set AuthnRequestsSigned="true" on SPSSODescriptor.');
+    if (!wantSigned || wantSigned.toLowerCase() !== 'true') pushFinding(findings, 'auth-bypass:saml-unsigned-assertions', false, rel, ln, `SPSSODescriptor has WantAssertionsSigned="${wantSigned === null ? 'omitted' : wantSigned}" (must be "true").`, 'Set WantAssertionsSigned="true" on SPSSODescriptor.');
+    if (!authnSigned || authnSigned.toLowerCase() !== 'true') pushFinding(findings, 'auth-bypass:saml-unsigned-assertions', false, rel, ln, `SPSSODescriptor has AuthnRequestsSigned="${authnSigned === null ? 'omitted' : authnSigned}" (must be "true").`, 'Set AuthnRequestsSigned="true" on SPSSODescriptor.');
   }
   const epRe = /<\s*(?:[A-Za-z_][\w.-]*:)?(AssertionConsumerService|SingleSignOnService|SingleLogoutService)\b([^>]*)>/gi;
   while ((m = epRe.exec(stripped)) !== null) {
@@ -132,11 +146,11 @@ function auditSamlXml(rel, rawText, nowMs, findings) {
     signingDescriptors += 1;
     const ln = lineAt(stripped, m.index);
     const certs = [...(m[2] || '').matchAll(/<\s*(?:[A-Za-z_][\w.-]*:)?X509Certificate\b[^>]*>([\s\S]*?)<\/\s*(?:[A-Za-z_][\w.-]*:)?X509Certificate>/gi)];
-    if (!certs.length) pushFinding(findings, 'security:saml-cert-expired-or-missing', true, rel, ln, 'KeyDescriptor use="signing" is missing an embedded <X509Certificate>.', 'Embed a valid non-expired <X509Certificate> inside KeyDescriptor use="signing".');
+    if (!certs.length) pushFinding(findings, 'security:saml-signing-key-missing', true, rel, ln, 'KeyDescriptor use="signing" is missing an embedded <X509Certificate>.', 'Embed a valid non-expired <X509Certificate> inside KeyDescriptor use="signing".');
     else for (const c of certs) auditX509Material(c[1], rel, ln, nowMs, findings);
   }
   if (signingDescriptors === 0 && /<\s*(?:[A-Za-z_][\w.-]*:)?(?:IDPSSODescriptor|SPSSODescriptor)\b/i.test(stripped)) {
-    pushFinding(findings, 'security:saml-cert-expired-or-missing', true, rel, 1, 'SAML metadata descriptor has no KeyDescriptor use="signing" with an X.509 certificate.', 'Add a KeyDescriptor use="signing" containing a valid X.509 certificate.');
+    pushFinding(findings, 'security:saml-signing-key-missing', true, rel, 1, 'SAML metadata descriptor has no KeyDescriptor use="signing" with an X.509 certificate.', 'Add a KeyDescriptor use="signing" containing a valid X.509 certificate.');
   }
 }
 
@@ -172,6 +186,7 @@ function processFile(abs, rel, nowMs, state) {
   if (readRes.buf.subarray(0, 512).includes(0)) return;
   const text = readRes.buf.toString('utf8');
   if (isXml) {
+    if (DTD_RE.test(text)) { state.notChecked.push({ file: rel, reason: 'XML contains a DOCTYPE/ENTITY declaration; entity expansion is not performed and the file is not audited as text (no XML parser dependency)' }); return; }
     if (!ENTITY_DESC_RE.test(text)) return;
     state.filesAudited += 1; state.samlMetadataFiles += 1;
     auditSamlXml(rel, text, nowMs, state.findings);
