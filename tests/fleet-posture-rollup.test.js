@@ -108,4 +108,29 @@ describe('fleet-posture-rollup control pairs', () => {
     assert.equal(runCli(['--fleet-dir', path.join(outDir, 'missing-dir')]).status, 2);
     assert.equal(runCli(['--unknown']).status, 2);
   });
+
+  it('unrecognised JSON is NOT CHECKED (never clean); unsigned DSSE without a key is unverified; recognised controls still PASS', () => {
+    const root = tmpDir(); const kp = generateAttestationKeypair();
+    writeJson(path.join(root, 'junk-pkg', 'package.json'), { name: 'x', version: '1.0.0' });
+    writeJson(path.join(root, 'junk-empty', 'report.json'), {});
+    writeJson(path.join(root, 'junk-status', 'report.json'), { status: 'weird', results: [] });
+    const r = rollupFleetPosture(root);
+    for (const id of ['junk-pkg', 'junk-empty', 'junk-status']) {
+      const u = r.units.find((x) => x.id === id);
+      assert.deepEqual([u.status, u.score, u.grade], ['NOT CHECKED', null, 'N/A'], id);
+    }
+    assert.deepEqual([r.status, r.exitCode], ['NOT CHECKED', 2]);
+    const ok = tmpDir();
+    writeJson(path.join(ok, 'a', 'report.json'), { gateStatus: 'PASSED', findings: [] });
+    writeJson(path.join(ok, 'b', 'report.json'), { runs: [{ results: [{ ruleId: 'r', level: 'warning' }] }] });
+    const okRes = rollupFleetPosture(ok);
+    assert.equal(okRes.units.find((x) => x.id === 'a').status, 'PASSED');
+    assert.equal(okRes.units.find((x) => x.id === 'b').status, 'ADVISORY');
+    const env = tmpDir();
+    writeJson(path.join(env, 'u', 'merge.dsse.json'), signUnitDsse({ verdict: 'PASSED', findings: [] }, kp));
+    const noKey = rollupFleetPosture(env);
+    const u = noKey.units[0];
+    assert.equal(u.status, 'NOT CHECKED'); assert.equal(u.unverifiedEnvelopes, 1); assert.equal(u.verifiedEnvelopes, 0);
+    assert.equal(rollupFleetPosture(env, { publicKeyPem: kp.publicKeyPem }).status, 'PASSED');
+  });
 });

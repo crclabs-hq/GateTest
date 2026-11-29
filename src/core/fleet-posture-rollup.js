@@ -97,6 +97,10 @@ function extractReportData(doc, relPath) {
   const h = t.honesty;
   if (h && (h.nothingChecked === true || h.reportOnly === true || h.budgetLimited === true || h.interrupted)) declaredStatus = 'NOT CHECKED';
   const exp = normalizeStatus(t.verdict || t.gateStatus || t.status || (t.gatetest && t.gatetest.gateStatus));
+  // Rule: unrecognised JSON never counts as clean. Require a known verdict, a findings list/summary, or non-empty runs/results.
+  const recognised = Boolean(exp) || Array.isArray(t.findings) || (t.findings && typeof t.findings === 'object')
+    || (Array.isArray(t.runs) && t.runs.length > 0) || (Array.isArray(t.results) && t.results.length > 0);
+  if (!recognised) return { valid: false, reason: 'unrecognised-report-shape: no verdict, findings, runs or results' };
   if (exp === 'NOT CHECKED') declaredStatus = 'NOT CHECKED';
   else if (!declaredStatus && exp) declaredStatus = exp;
   if (Array.isArray(t.notChecked) && t.notChecked.length > 0) notCheckedCount += t.notChecked.length;
@@ -143,7 +147,7 @@ function collectUnitFiles(dirPath, rootReal, depth, files, refusals) {
 }
 
 function evaluateUnit(unitId, files, refusals, parsedKey) {
-  let reportsCount = 0; let envelopesCount = 0; let verifiedEnvelopes = 0; let invalidEnvelopes = 0;
+  let reportsCount = 0; let envelopesCount = 0; let verifiedEnvelopes = 0; let invalidEnvelopes = 0; let unverifiedEnvelopes = 0;
   let blockers = 0; let advisories = 0; let notCheckedCount = refusals.length;
   let sawBlocked = false; let sawAdvisory = false; let sawNotChecked = false;
   const findings = []; const ruleSet = new Set();
@@ -168,6 +172,7 @@ function evaluateUnit(unitId, files, refusals, parsedKey) {
       } else {
         payloadBuf = decodeStrictBase64(doc.payload);
         if (!payloadBuf) { failFile(rel, 'invalid-dsse-payload-base64'); continue; }
+        unverifiedEnvelopes += 1; failFile(rel, 'dsse-envelope-unverified: no public key given, signature not checked');
       }
       try { doc = JSON.parse(payloadBuf.toString('utf8')); } catch (err) { failFile(rel, `invalid-dsse-json:${err.message}`); continue; }
     }
@@ -183,7 +188,7 @@ function evaluateUnit(unitId, files, refusals, parsedKey) {
     : (blockers > 0 || invalidEnvelopes > 0 || sawBlocked ? 'BLOCKED' : (notCheckedCount > 0 || sawNotChecked ? 'NOT CHECKED' : (advisories > 0 || sawAdvisory ? 'ADVISORY' : 'PASSED')));
   const rawScore = Math.max(0, Math.min(100, 100 - (blockers * 35) - (advisories * 5)));
   const score = status === 'NOT CHECKED' ? null : (status === 'BLOCKED' ? Math.min(rawScore, 69) : rawScore);
-  return { id: unitId, status, score, grade: scoreToGrade(score), reportsCount, envelopesCount, verifiedEnvelopes, invalidEnvelopes, blockers, advisories, notCheckedCount, ruleIds: [...ruleSet].sort(), findings };
+  return { id: unitId, status, score, grade: scoreToGrade(score), reportsCount, envelopesCount, verifiedEnvelopes, unverifiedEnvelopes, invalidEnvelopes, blockers, advisories, notCheckedCount, ruleIds: [...ruleSet].sort(), findings };
 }
 
 function computeSystemicRules(units) {
