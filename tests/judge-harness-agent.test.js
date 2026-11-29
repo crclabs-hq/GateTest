@@ -27,13 +27,14 @@ function setup() {
   return { root, work, dir, rep };
 }
 const exportRun = (s) => run(['--report', s.rep, '--root', s.root, '--export-packets', s.dir, '--date', '2026-11-30'], { env: {}, log: () => {} });
-const readIds = (f) => fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-const writeOut = (dir, name, lines) => fs.writeFileSync(path.join(dir, name), lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n') + '\n');
+const readIds = (f) => fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((o) => o.id);
+const HEADER = (name) => ({ judge: name.includes('judge-a') ? 'a' : 'b', promptVersion: 'judge-v1' });
+const writeOut = (dir, name, lines, header = HEADER(name)) => fs.writeFileSync(path.join(dir, name), [header, ...lines].map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n') + '\n');
 const good = (id, label = 'TP') => ({ id, label, evidence: label === 'UNSURE' ? '' : EVAL_LINE, reason: 'eval of request input' });
 function calFile(work, accuracy, models = AGENTS) {
   const f = path.join(work, 'cal.json');
-  const agreedCorrect = Math.round(30 * accuracy);
-  fs.writeFileSync(f, JSON.stringify({ schemaVersion: 1, promptVersion: 'judge-v1', models, threshold: 0.95, minAgreed: 20, families: { inj: { agreed: 30, agreedCorrect, agreedAccuracy: accuracy } } }));
+  const agreedCorrect = Math.round(80 * accuracy);
+  fs.writeFileSync(f, JSON.stringify({ schemaVersion: 1, promptVersion: 'judge-v1', models, threshold: 0.95, minAgreed: 20, families: { inj: { agreed: 80, agreedCorrect, agreedAccuracy: accuracy } } }));
   return f;
 }
 const importRun = (s, cal, extra = []) => {
@@ -63,7 +64,7 @@ describe('judge harness: agent mode export', () => {
     const dir = makeTempDir('gt-agent-red-out-');
     exportPackets({ dir, packets: [p], mode: 'judge', extra: {}, date: '2026-11-30' });
     assert.ok(!fs.readFileSync(path.join(dir, 'judge-a.jsonl'), 'utf8').includes(secret));
-    assert.ok(!fs.readFileSync(path.join(dir, 'state.json'), 'utf8').includes(secret));
+    assert.ok(!fs.readFileSync(path.join(dir, '.private', 'state.json'), 'utf8').includes(secret));
   });
 });
 
@@ -118,6 +119,55 @@ describe('judge harness: agent mode import', () => {
   it('refuses a model name that is not an agent, so a record never claims an API model', async () => {
     const s = setup(); await exportRun(s);
     await assert.rejects(run(['--import-judgements', s.dir, '--model', 'claude-sonnet-5', '--model-b', 'agent:x'], { env: {}, log: () => {} }), /agent:<model>/);
+  });
+});
+
+describe('judge harness: judge isolation', () => {
+  it('a judge file carries no repo path and no real line number, only a language tag', async () => {
+    const s = setup(); await exportRun(s);
+    for (const f of ['judge-a.jsonl', 'judge-b.jsonl']) {
+      const text = fs.readFileSync(path.join(s.dir, f), 'utf8');
+      assert.ok(!text.includes('secretname') && !text.includes('src/') && !/File:|Line:/.test(text), f);
+      assert.match(text, /Language: javascript/);
+      assert.match(text, />    2\| /, 'the finding line is numbered inside the window, not by its file line');
+    }
+    assert.ok(fs.existsSync(path.join(s.dir, '.private', 'state.json')) && !fs.existsSync(path.join(s.dir, 'state.json')), 'truth labels never sit beside the judge files');
+  });
+  it('refuses with exit 3 when a state.json sits beside the judge files (control: without it the import runs)', async () => {
+    const s = setup(); await exportRun(s);
+    const [{ id }] = readIds(path.join(s.dir, 'judge-a.jsonl'));
+    writeOut(s.dir, 'judge-a.out.jsonl', [good(id)]); writeOut(s.dir, 'judge-b.out.jsonl', [good(id)]);
+    const cal = calFile(s.work, 1);
+    assert.equal((await importRun(s, cal)).exitCode, 0);
+    fs.copyFileSync(path.join(s.dir, '.private', 'state.json'), path.join(s.dir, 'state.json'));
+    const r = await importRun(s, cal);
+    assert.equal(r.exitCode, 3); assert.equal(r.summary.emitted === undefined, true); assert.match(r.lines.join('\n'), /sits beside the judge files/);
+  });
+  it('swapped, edited or headerless answer files are NOT CHECKED with exit 3', async () => {
+    const s = setup(); await exportRun(s);
+    const [{ id }] = readIds(path.join(s.dir, 'judge-a.jsonl'));
+    const cal = calFile(s.work, 1);
+    writeOut(s.dir, 'judge-a.out.jsonl', [good(id)]); writeOut(s.dir, 'judge-b.out.jsonl', [good(id)]);
+    assert.equal((await importRun(s, cal)).exitCode, 0, 'control: correct headers import');
+    const aOut = fs.readFileSync(path.join(s.dir, 'judge-a.out.jsonl'), 'utf8'); const bOut = fs.readFileSync(path.join(s.dir, 'judge-b.out.jsonl'), 'utf8');
+    fs.writeFileSync(path.join(s.dir, 'judge-a.out.jsonl'), bOut); fs.writeFileSync(path.join(s.dir, 'judge-b.out.jsonl'), aOut);
+    assert.equal((await importRun(s, cal)).exitCode, 3, 'swapped files');
+    writeOut(s.dir, 'judge-a.out.jsonl', [good(id)]); writeOut(s.dir, 'judge-b.out.jsonl', [good(id)], { judge: 'b', promptVersion: 'judge-v0' });
+    assert.equal((await importRun(s, cal)).exitCode, 3, 'wrong prompt version');
+    fs.writeFileSync(path.join(s.dir, 'judge-b.out.jsonl'), `${JSON.stringify(good(id))}\n`);
+    assert.equal((await importRun(s, cal)).exitCode, 3, 'no header echoed');
+  });
+  it('a TP or an FP whose quote is not in its packet is NOT CHECKED on the import path (control: an UNSURE and a found quote are not)', async () => {
+    const s = setup(); await exportRun(s);
+    const [{ id }] = readIds(path.join(s.dir, 'judge-a.jsonl'));
+    const cal = calFile(s.work, 1);
+    for (const label of ['TP', 'FP']) {
+      writeOut(s.dir, 'judge-a.out.jsonl', [{ id, label, evidence: 'exec(notInThePacket)', reason: 'x' }]); writeOut(s.dir, 'judge-b.out.jsonl', [good(id)]);
+      const r = await importRun(s, cal);
+      assert.equal(r.exitCode, 3, label); assert.equal(r.summary.emitted, 0, label); assert.equal(r.summary.invalid, 1, label);
+    }
+    writeOut(s.dir, 'judge-a.out.jsonl', [good(id)]); writeOut(s.dir, 'judge-b.out.jsonl', [good(id)]);
+    assert.equal((await importRun(s, cal)).exitCode, 0, 'control: a quote found in the packet');
   });
 });
 

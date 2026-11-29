@@ -13,13 +13,17 @@
  *
  * Subscription-agent mode (admin and internal judging, no API key; customers keep BYOK):
  *   1. node scripts/judge-findings.js --export-packets DIR <the same args as above, --report/--root or --calibrate ...>
- *      writes DIR/judge-a.jsonl and DIR/judge-b.jsonl ({id, prompt, schema} per line), manifest.json, state.json
- *   2. One Claude Code agent per judge file. Each reads ONLY its own file and writes DIR/judge-a.out.jsonl or
- *      judge-b.out.jsonl: one line per input {"id","label":"TP|FP|UNSURE","evidence":"<line copied from the code>","reason"}.
- *      Never share an agent between the two judges (independence), never let one read the other's file or state.json.
- *   3. node scripts/judge-findings.js --import-judgements DIR --model agent:<model-a> --model-b agent:<model-b> [same mode flags]
- *      with --calibrate to write reliability-corpus/judge-calibration.json. Same gates as the API path: a malformed line,
- *      duplicate, missing answer or unknown id is NOT CHECKED (exit 3); TP/FP without a quote found in the packet is INVALID.
+ *      writes DIR/judge-a.jsonl and DIR/judge-b.jsonl (a {"judge","promptVersion"} header line, then {id, prompt, schema}
+ *      per line) and manifest.json; the packets and truth labels go to DIR/.private/state.json, never beside the judge files.
+ *      A judge sees a language tag and a code window numbered from 1: no repo path, no real line number.
+ *   2. Two judges, Opus and Fable, each a SEPARATE Claude Code agent that reads ONLY its own file, in full. Each writes
+ *      DIR/judge-a.out.jsonl or judge-b.out.jsonl: the header line echoed unchanged, then one line per input
+ *      {"id","label":"TP|FP|UNSURE","evidence":"<line copied from the code>","reason"}. Never share an agent between the
+ *      judges, never let either read the other's file, the manifest or .private/.
+ *   3. node scripts/judge-findings.js --import-judgements DIR --model agent:<opus-model> --model-b agent:<fable-model> [same mode flags]
+ *      with --calibrate to write reliability-corpus/judge-calibration.json. Same gates as the API path. NOT CHECKED (exit 3):
+ *      a malformed line, duplicate, missing answer or unknown id; an answer file whose header is missing or not its own
+ *      (swapped files); a state.json found beside the judge files. TP/FP without a quote found in the packet is INVALID.
  * Needs ANTHROPIC_API_KEY (API path only) (BYOK: the caller's key, never a server key). Without
  * it every judgement is NOT CHECKED and the exit code is 3.
  * Exit: 0 every finding judged; 3 NOT CHECKED (no key, cap reached, or a family
@@ -193,7 +197,9 @@ async function judgeReports(o, judge, log) {
   const nc = out.counts.notChecked + Object.values(notChecked).reduce((s, n) => s + n, 0);
   log(`judged ${out.counts.findings}: agreed ${out.counts.agreed}, emitted ${out.counts.emitted}, disputed ${out.counts.disputed}, invalid ${out.counts.invalid}, not checked ${nc}, kappa ${out.doc.source.kappa}, spend $${caps.usd.toFixed(4)} in ${caps.calls} calls`);
   if (src.rejected && (src.rejected.unknownIds.length || src.rejected.unattributedLines)) return { exitCode: 3, summary: { ...out.counts, notCheckedTotal: nc, rejected: src.rejected } };
-  return { exitCode: nc ? 3 : 0, summary: { ...out.counts, notCheckedTotal: nc, unbuildable: notChecked, gated: out.gated.length } };
+  // An imported answer whose quote is not in its packet cannot be told from a guess: it reads NOT CHECKED too.
+  const unchecked = nc + (src.rejected ? out.counts.invalid : 0);
+  return { exitCode: unchecked ? 3 : 0, summary: { ...out.counts, notCheckedTotal: nc, unbuildable: notChecked, gated: out.gated.length } };
 }
 
 /** Entry point; `deps.judge` and `deps.env` are injectable so tests never touch the network. */
@@ -210,7 +216,13 @@ async function run(argv, deps = {}) {
     }
     judge = anthropicJudge({ apiKey });
   }
-  return o.calibrate ? calibrate(o, judge, log) : judgeReports(o, judge, log);
+  try {
+    return await (o.calibrate ? calibrate(o, judge, log) : judgeReports(o, judge, log));
+  } catch (err) {
+    if (!err.notChecked) throw err;
+    log(`NOT CHECKED: ${err.message}`);
+    return { exitCode: 3, summary: { notChecked: err.message } };
+  }
 }
 
 if (require.main === module) {
