@@ -88,4 +88,28 @@ describe('lockfile resolved host and git transport', () => {
     fs.writeFileSync(path.join(dir, '.npmrc'), 'registry=https://priv.example/\n');
     assert.equal(scanSupplyChainDirectory(dir).verdict, 'PASSED');
   });
+  it('FIRES: a non-default port on a public registry host is another service; QUIET: the default https port', () => {
+    const r = scan({ 'node_modules/p': entry('https://registry.npmjs.org:4873/p/-/p-1.0.0.tgz') });
+    assert.equal(r.verdict, 'BLOCKED');
+    assert.equal(scan({ 'node_modules/q': entry('https://registry.npmjs.org:443/q/-/q-1.0.0.tgz') }).verdict, 'PASSED');
+  });
+  it('a declared registry with a port is judged by host and port', (t) => {
+    const dir = makeTempDir('gt-lrh4-'); t.after(() => removeTempDir(dir));
+    fs.writeFileSync(path.join(dir, '.npmrc'), 'registry=https://priv.example:4873/\n');
+    const cfg = readRegistryConfig(dir, dir);
+    assert.equal(scan({ 'node_modules/p': entry('https://priv.example:4873/p.tgz') }, cfg).verdict, 'PASSED');
+    assert.notEqual(scan({ 'node_modules/p': entry('https://priv.example/p.tgz') }, cfg).verdict, 'PASSED');
+  });
+  it('FIRES NOT CHECKED: yarn.lock or pnpm-lock.yaml present; QUIET: package-lock alone', (t) => {
+    for (const name of ['yarn.lock', 'pnpm-lock.yaml']) {
+      const dir = makeTempDir('gt-lrh5-'); t.after(() => removeTempDir(dir));
+      fs.writeFileSync(path.join(dir, 'package-lock.json'), lock({}));
+      assert.equal(scanSupplyChainDirectory(dir).verdict, 'PASSED');
+      fs.writeFileSync(path.join(dir, name), '# lock\n');
+      const r = scanSupplyChainDirectory(dir);
+      assert.equal(r.verdict, 'NOT CHECKED', name);
+      assert.equal(r.hostNotChecked[0].file, name);
+      assert.match(r.reason, /not judged/);
+    }
+  });
 });

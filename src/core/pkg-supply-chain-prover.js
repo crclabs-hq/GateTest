@@ -11,7 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { stripPythonStringsAndComments } = require('./source-strip');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { readRegistryConfig, createHostJudge, isSafeGitPin, isCleartextGit } = require('./lockfile-resolved-judge');
+const { readRegistryConfig, createHostJudge, isSafeGitPin, isCleartextGit, isUnjudgedLockfile, withHostNotChecked } = require('./lockfile-resolved-judge');
 
 const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024;
 const DEFAULT_MAX_DEPTH = 12;
@@ -426,6 +426,7 @@ function readFileNoFollowContained(filePath, realRoot, maxBytes) {
 }
 const classifyTargetFile = (name) => {
   const low = name.toLowerCase();
+  if (isUnjudgedLockfile(low)) return 'unjudged-lock';
   if (low === 'package-lock.json') return 'lockfile';
   return (low === 'package.json' || low === 'composer.json' || low === 'pyproject.toml' || /^requirements(?:[-_].+)?\.txt$/.test(low)) ? 'manifest' : null;
 };
@@ -437,7 +438,7 @@ function scanSupplyChainDirectory(rootDir, opts = {}) {
   const maxDepth = typeof opts.maxDepth === 'number' ? opts.maxDepth : DEFAULT_MAX_DEPTH;
   const maxFiles = typeof opts.maxFiles === 'number' ? opts.maxFiles : DEFAULT_MAX_FILES;
   const scannedFiles = []; const skippedFiles = []; const findings = [];
-  let manifestsScanned = 0; let lockfilesScanned = 0;
+  let manifestsScanned = 0; let lockfilesScanned = 0; const hostNotChecked = [];
   const visitedDirs = new Set([realRoot]);
   const queue = [{ dir: realRoot, ancestors: [], depth: 0 }];
   while (queue.length > 0 && scannedFiles.length < maxFiles) {
@@ -463,6 +464,7 @@ function scanSupplyChainDirectory(rootDir, opts = {}) {
       }
       const kind = entry.isFile() ? classifyTargetFile(entry.name) : null;
       if (!kind) continue;
+      if (kind === 'unjudged-lock') { hostNotChecked.push({ check: 'lockfile-resolved-host', file: rel, reason: `${entry.name} resolved hosts are not parsed by this prover` }); continue; }
       const readRes = readFileNoFollowContained(full, realRoot, maxBytes);
       if (readRes.error) { skippedFiles.push({ file: rel, reason: readRes.error }); continue; }
       const report = kind === 'lockfile' ? scanPackageLock(readRes.content, { filePath: rel, registryConfig: readRegistryConfig(path.dirname(full), realRoot) }) : scanPackageManifest(readRes.content, { filePath: rel });
@@ -475,6 +477,6 @@ function scanSupplyChainDirectory(rootDir, opts = {}) {
   if (manifestsScanned === 0 && lockfilesScanned === 0) {
     return notCheckedReport('No supported package manifests or lockfiles found', { scannedFiles, skippedFiles, summaryExtra: { manifestsScanned: 0, lockfilesScanned: 0, skipped: skippedFiles.length } });
   }
-  return summarizeReport(findings, { scannedFiles, skippedFiles, summaryExtra: { manifestsScanned, lockfilesScanned, skipped: skippedFiles.length } });
+  return withHostNotChecked(summarizeReport(findings, { scannedFiles, skippedFiles, summaryExtra: { manifestsScanned, lockfilesScanned, skipped: skippedFiles.length } }), hostNotChecked);
 }
 module.exports = { PKG_SUPPLY_CHAIN_RULES, damerauLevenshtein, scanPackageManifest, scanPackageLock, scanSupplyChainDirectory };

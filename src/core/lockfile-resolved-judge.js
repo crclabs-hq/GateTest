@@ -12,8 +12,9 @@
  *    confusion / lockfile injection, which keeps a valid integrity for the attacker tarball).
  *  - ADVISORY otherwise (a lockfile wholly on one mirror whose config lives outside the repo).
  * Local `file:` paths and workspace links are a separate category and never host-judged.
- * Only package-lock.json is read by the prover today; yarn.lock and pnpm-lock are not parsed,
- * so their resolved URLs are not judged (the config files are read for both tools).
+ * A registry host is host plus port: registry.npmjs.org:4873 is another service, so off-registry.
+ * Only package-lock.json is parsed today; a yarn.lock or pnpm-lock.yaml beside the scan reports
+ * NOT CHECKED (resolved host) via withHostNotChecked, never a pass.
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -27,7 +28,7 @@ const MAX_CONFIG_BYTES = 256 * 1024;
 const hostOf = (value) => {
   try {
     const u = new URL(value);
-    return u.protocol === 'https:' || u.protocol === 'http:' ? u.hostname.toLowerCase() : null;
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.host.toLowerCase() : null;
   } catch { return null; }
 };
 const unquote = (s) => s.trim().replace(/^["']|["']$/g, '');
@@ -143,4 +144,15 @@ function createHostJudge(parsed, config) {
   };
 }
 
-module.exports = { PUBLIC_HOSTS, readRegistryConfig, createHostJudge, isSafeGitPin, isCleartextGit, hostOf };
+const UNJUDGED_LOCKFILES = new Set(['yarn.lock', 'pnpm-lock.yaml']);
+const isUnjudgedLockfile = (lowerName) => UNJUDGED_LOCKFILES.has(lowerName);
+/** A yarn/pnpm lockfile beside the scan cannot be host-judged here: say so, and never let a clean report wear the green tick. */
+function withHostNotChecked(report, notChecked) {
+  if (notChecked.length === 0) return report;
+  const out = { ...report, hostNotChecked: notChecked };
+  if (report.verdict !== 'PASSED') return out;
+  const reason = `Resolved host not judged for ${notChecked.map((n) => n.file).join(', ')}`;
+  return { ...out, verdict: 'NOT CHECKED', status: 'NOT CHECKED', ok: false, reason };
+}
+
+module.exports = { isUnjudgedLockfile, withHostNotChecked, PUBLIC_HOSTS, readRegistryConfig, createHostJudge, isSafeGitPin, isCleartextGit, hostOf };
