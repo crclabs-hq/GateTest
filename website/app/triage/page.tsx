@@ -264,7 +264,7 @@ export default function TriagePage() {
                 See it in action
               </a>
               <p className="basis-full mt-3 text-xs text-muted leading-relaxed">
-                MIT-licensed CLI · Deterministic 9-rule cascade — no model
+                Free local CLI · Deterministic 9-rule cascade — no model
                 call in the verdict
               </p>
             </>
@@ -484,7 +484,7 @@ export default function TriagePage() {
               href={distribution.actionPublic ? SOURCE_REPO_URL : NPM_CLI_URL}
               className="rounded-lg border border-border bg-[var(--surface-solid)] px-4 py-2 text-xs text-muted hover:text-foreground hover:border-accent/50 transition-colors"
             >
-              {distribution.actionPublic ? "CLI is MIT-licensed — github.com/crclabs-hq/gatetest" : "CLI is MIT-licensed — @gatetest/cli on npm"}
+              {distribution.actionPublic ? "Free local CLI — github.com/crclabs-hq/gatetest" : "Free local CLI — @gatetest/cli on npm"}
             </a>
             {showLaunchBadges ? (
               <div className="rounded-lg border border-border bg-[var(--surface-solid)] px-4 py-2 text-xs text-muted">

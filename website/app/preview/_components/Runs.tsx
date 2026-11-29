@@ -23,7 +23,7 @@ const VSCODE_EXTENSION_ID = new URL(VSCODE_MARKETPLACE_URL).searchParams.get("it
 const ALL_ROWS = [
   { where: "GitHub App", id: `github.com/apps/${APP_SLUG}`, price: "free gate on every push", out: "commit status, PR comment", href: appInstallUrl() },
   { where: "GitHub Action", id: ACTION_USES, price: "free, public and private", out: "gate, SARIF, JUnit, baseline", href: GITHUB_ACTION_MARKETPLACE_URL },
-  { where: "Terminal", id: CLI_QUICK_COMMAND, price: "free, runs on your machine, MIT", out: "verdict, exit code, JSON", href: NPM_CLI_URL },
+  { where: "Terminal", id: CLI_QUICK_COMMAND, price: "free, runs on your machine", out: "verdict, exit code, JSON", href: NPM_CLI_URL },
   // "Nothing leaves the machine" is not said: the engine sends anonymous
   // module counts unless GATETEST_NO_TELEMETRY=1 (onboarding audit copy rule 9).
   { where: "VS Code / Open VSX", id: VSCODE_EXTENSION_ID, price: "free, runs on your machine", out: "findings in the Problems panel", href: VSCODE_MARKETPLACE_URL },
