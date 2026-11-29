@@ -186,4 +186,24 @@ describe('cbom-pqc-auditor control pairs', () => {
       assert.ok(r.notChecked.some((n) => /multiple literal values|no literal/.test(n.reason)));
     });
   });
+
+  it('regression: cross-file config resolution needs a cipher-specific key and ignores token/signing literals', () => {
+    withTempDir({
+      'config.js': "module.exports = { jwt: { algorithm: 'RS256' }, cryptoAlgo: 'aes-256-gcm' };\n",
+      'use.js': "crypto.createCipheriv(config.algorithm, k, iv);\n",
+    }, (dir) => {
+      const r = auditCbomPqc(dir);
+      assert.equal(r.findings.filter((f) => f.rule === RULES.INDIRECT).length, 0);
+      assert.ok(r.notChecked.some((n) => /config\.algorithm/.test(n.reason)));
+      assert.notEqual(r.status, 'PASSED');
+    });
+    withTempDir({
+      'config.js': "module.exports = { token: { cryptoAlgo: 'des-ecb' } };\n",
+      'use.js': "crypto.createCipheriv(config.cryptoAlgo, k, iv);\n",
+    }, (dir) => {
+      const r = auditCbomPqc(dir);
+      assert.equal(r.findings.filter((f) => f.rule === RULES.INDIRECT).length, 0);
+      assert.ok(r.notChecked.some((n) => /config\.cryptoAlgo/.test(n.reason)));
+    });
+  });
 });

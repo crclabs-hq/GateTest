@@ -198,33 +198,48 @@ const INDIRECT_CIPHER_RE = /\bcreate(?:Cipheriv|Decipheriv|Cipher|Decipher)\s*\(
 const LITERAL_PROP_RE = /\b([A-Za-z_$][\w$]*)['"]?\s*[:=]\s*['"]([^'"\n]{1,64})['"]/g;
 const lastSegment = (expr) => expr.split('.').pop().trim();
 
+const TOKEN_PARENT_RE = /^(?:jwt|jws|jwe|jose|jwk|token|tokens|sign|signing|signature|signer|oauth|oidc|saml)/i;
+const CIPHER_KEY_RE = /cipher|crypto(?:Algo|Algorithm)?$|encryption(?:Algo|Algorithm)?$/i;
+const SCOPE_TOKEN_RE = /([A-Za-z_$][\w$]*)['"]?\s*:\s*\{|\{|\}|\b([A-Za-z_$][\w$]*)['"]?\s*[:=]\s*['"]([^'"\n]{1,64})['"]/g;
+
 function collectCipherIndirection(raw, rel, ctx) {
   const lines = raw.split(/\r?\n/);
+  const stack = [];
   for (let i = 0; i < lines.length; i += 1) {
     INDIRECT_CIPHER_RE.lastIndex = 0;
     let m;
     while ((m = INDIRECT_CIPHER_RE.exec(lines[i])) !== null) ctx.pending.push({ rel, line: i + 1, expr: m[1].replace(/\s+/g, ''), name: lastSegment(m[1]) });
-    LITERAL_PROP_RE.lastIndex = 0;
-    while ((m = LITERAL_PROP_RE.exec(lines[i])) !== null) {
+    SCOPE_TOKEN_RE.lastIndex = 0;
+    while ((m = SCOPE_TOKEN_RE.exec(lines[i])) !== null) {
+      if (m[2] === undefined) {
+        if (m[0] === '}') stack.pop(); else stack.push(m[1] || null);
+        continue;
+      }
       if (!ctx.literals.has(rel)) ctx.literals.set(rel, new Map());
       const byProp = ctx.literals.get(rel);
-      if (!byProp.has(m[1])) byProp.set(m[1], new Set());
-      byProp.get(m[1]).add(m[2]);
+      if (!byProp.has(m[2])) byProp.set(m[2], new Set());
+      byProp.get(m[2]).add(m[3]);
+      if (stack.some((k) => k && TOKEN_PARENT_RE.test(k))) ctx.tokenScoped.add(`${rel}\0${m[2]}\0${m[3]}`);
     }
   }
 }
 
 // A name resolves only against a literal in the same file. The one cross-file
-// case is a `config.<prop>` expression, which may resolve against a literal in a
-// config/settings file; any other cross-file match is a different binding.
+// case is a `config.<prop>` expression whose prop names a cipher setting
+// (cipher / crypto / cryptoAlgo / encryptionAlgorithm ...), resolved against a
+// literal in a config/settings file that is not nested under a token/signing
+// key; bare `algorithm`/`alg`/`algo` never cross files.
 const CONFIG_FILE_RE = /(?:^|\/)(?:config|settings)(?:[^/]*|\/.*)$/i;
 function literalValuesFor(p, ctx) {
   const same = ctx.literals.get(p.rel);
   const own = same && same.get(p.name);
   if (own && own.size) return [...own];
-  if (!/^config\./.test(p.expr)) return [];
+  if (!/^config\./.test(p.expr) || !CIPHER_KEY_RE.test(p.name)) return [];
   const found = new Set();
-  for (const [file, byProp] of ctx.literals) if (CONFIG_FILE_RE.test(file) && byProp.has(p.name)) byProp.get(p.name).forEach((v) => found.add(v));
+  for (const [file, byProp] of ctx.literals) {
+    if (!CONFIG_FILE_RE.test(file) || !byProp.has(p.name)) continue;
+    for (const v of byProp.get(p.name)) if (!ctx.tokenScoped.has(`${file}\0${p.name}\0${v}`)) found.add(v);
+  }
   return [...found];
 }
 
@@ -282,7 +297,7 @@ function auditCbomPqc(targetPath) {
   const notChecked = [];
   const skippedExts = new Map();
   const { root, files } = collectFiles(targetPath, notChecked, skippedExts);
-  const indirect = { pending: [], literals: new Map() };
+  const indirect = { pending: [], literals: new Map(), tokenScoped: new Set() };
   const assetsMap = new Map();
   const findings = [];
   let filesAudited = 0;
