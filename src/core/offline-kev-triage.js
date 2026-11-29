@@ -49,10 +49,7 @@ function readRegularFileSafe(filePath, opts = {}) {
     try { if (!isWithinRoot(baseReal, fs.realpathSync(path.dirname(absPath)))) return failRes('symlink-refused', `Symlink escape refused: ${filePath}`); }
     catch (err) { return failRes(err.code === 'ENOENT' ? 'file-not-found' : 'file-unreadable', `Parent unavailable: ${filePath}`); }
   }
-  let lst;
-  try { lst = fs.lstatSync(absPath); } catch (err) { return failRes(err.code === 'ENOENT' ? 'file-not-found' : 'file-unreadable', `Cannot stat ${filePath}: ${err.code || err.message}`); }
-  if (lst.isSymbolicLink()) return failRes('symlink-refused', `Symlink refused: ${filePath}`);
-  if (!lst.isFile()) return failRes('not-regular-file', `Not a regular file: ${filePath}`);
+  // Open once with O_NOFOLLOW (a final-component symlink fails ELOOP), then judge the same descriptor with fstat: no check-then-use window.
   let fd;
   try { fd = fs.openSync(absPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)); } catch (err) {
     return failRes(err && (err.code === 'ELOOP' || err.code === 'EMLINK') ? 'symlink-refused' : (err && err.code === 'ENOENT' ? 'file-not-found' : 'file-unreadable'), `Cannot open ${filePath}: ${err.code || err.message}`);
