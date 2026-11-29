@@ -108,6 +108,14 @@ describe('G1:ZERO-TOUCH owner sign-off trailer and rename dodge', () => {
     });
   });
 
+  it('honours a trailer followed by a separate Co-Authored-By paragraph', () => {
+    const msg = `edit billing\n\nbody paragraph\n\n${TRAILER(BILLING)}\n\nCo-Authored-By: Someone <a@example.invalid>`;
+    scenario({ [BILLING]: 'x\n' }, msg, (res, out) => {
+      assert.equal(res.status, 0, out);
+      assert.match(out, /PASSED \(owner-authorized\)\] G1:ZERO-TOUCH/);
+    });
+  });
+
   it('blocks when the trailer lists a different file', () => {
     scenario({ [BILLING]: 'x\n' }, `edit billing\n\n${TRAILER('website/app/lib/other-billing.js')}`, blocked);
   });
@@ -153,7 +161,10 @@ describe('G1:ZERO-TOUCH owner sign-off trailer and rename dodge', () => {
   });
 
   it('ignores a trailer line in mid-prose: it does not grant', () => {
-    scenario({ [BILLING]: 'x\n' }, `edit billing\n\n${TRAILER(BILLING)}\n\nMore prose after the trailer line.`, blocked);
+    scenario({ [BILLING]: 'x\n' }, `edit billing\n\n${TRAILER(BILLING)}\n\nMore prose after the trailer line.`, (res, out) => {
+      blocked(res, out);
+      assert.match(out, /a Zero-Touch-Authorized line in [0-9a-f]{9} was ignored: it must sit in the trailing trailer block/);
+    });
   });
 
   it('blocks a future date and a one-word quote', () => {

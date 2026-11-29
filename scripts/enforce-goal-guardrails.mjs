@@ -42,6 +42,7 @@ const STRIPE_CALL_RES = [
   /\brequire\(\s*['"]stripe['"]\s*\)/, /\bfrom\s+['"]stripe['"]/, /\bimport\(\s*['"]stripe['"]\s*\)/,
   /api\.stripe\.com/, /checkout\/sessions/, /\bSTRIPE_API_KEY\b/, /\bSTRIPE_[A-Z_]*SECRET/,
 ];
+const TRAILER_LINE_RE = /^[A-Za-z][A-Za-z0-9-]*:[ \t]*\S/;
 const MIN_QUOTE_WORDS = 3;
 const DAY_MS = 86400000;
 const FORBIDDEN_SAAS_DEPS = [
@@ -149,15 +150,22 @@ function callsStripe(src) {
 function parseZeroTouchTrailers(cwd, baseSha) {
   const grants = new Map();
   const errors = [];
+  const ignored = [];
   const log = tryGit(cwd, ['log', '--format=%H%x01%ct%x01%B%x00', `${baseSha}..HEAD`]);
   if (!log.ok) return { grants, errors: [`Cannot read the commit range for Zero-Touch-Authorized trailers: ${log.error}`] };
   for (const entry of log.out.split('\0')) {
     const [sha, ct, ...rest] = entry.split('\x01');
     if (!sha || !sha.trim()) continue;
     const paragraphs = rest.join('\x01').trim().split(/\r?\n[ \t]*\r?\n/);
-    if (paragraphs.length < 2) continue;
+    // The trailer block is the run of trailer-only paragraphs at the end (never the subject); prose ends it.
+    let start = paragraphs.length;
+    while (start > 1 && paragraphs[start - 1].split(/\r?\n/).every((l) => TRAILER_LINE_RE.test(l))) start -= 1;
+    const blockLines = paragraphs.slice(start).join('\n').split(/\r?\n/);
+    for (const line of paragraphs.slice(0, start).join('\n').split(/\r?\n/)) {
+      if (TRAILER_KEY_RE.test(line)) ignored.push(`a Zero-Touch-Authorized line in ${sha.slice(0, 9)} was ignored: it must sit in the trailing trailer block`);
+    }
     const committed = Number(ct) * 1000;
-    for (const text of paragraphs[paragraphs.length - 1].split(/\r?\n/)) {
+    for (const text of blockLines) {
       if (!TRAILER_KEY_RE.test(text)) continue;
       const bad = (why) => errors.push(`Malformed Zero-Touch-Authorized trailer (${why}): ${text.trim().slice(0, 120)}`);
       const m = TRAILER_RE.exec(text);
@@ -176,7 +184,7 @@ function parseZeroTouchTrailers(cwd, baseSha) {
       for (const f of files) grants.set(f, { date, quote });
     }
   }
-  return { grants, errors };
+  return { grants, errors, ignored };
 }
 
 function listUserPackIds(cwd) {
@@ -243,7 +251,7 @@ function checkGuardrails(opts) {
     if (grant) { g1Granted.push(`Owner-authorized (Craig ${grant.date}) ${f}: "${grant.quote}"`); continue; }
     g1Blocked.push(g1Stripe.includes(f) ? `New file or added lines call the Stripe API (zero-touch billing code): ${f}` : `Zero-touch zone modified: ${f}`);
   }
-  if (g1Blocked.length) record('G1:ZERO-TOUCH', 'BLOCKED', g1Blocked);
+  if (g1Blocked.length) record('G1:ZERO-TOUCH', 'BLOCKED', [...g1Blocked, ...new Set(trailers.ignored)]);
   else record('G1:ZERO-TOUCH', g1Granted.length ? 'PASSED (owner-authorized)' : 'PASSED', g1Granted);
 
   // G2:SELF-SUFFICIENT
