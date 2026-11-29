@@ -17,7 +17,7 @@ const { connectionStringIsInert } = require('./secret-value-shape');
 // component is a `${VAR:-default}` expansion. Commit ac138e92 had already
 // tried to fix this by switching to that very syntax ("breaks the
 // credential-URL regex", it said) — it did not, because the existing
-// placeholder allow-list only recognises the bare `${VAR}` form. A mitigation
+// stand-in allow-list only recognises the bare `${VAR}` form. A mitigation
 // that was never measured.
 //
 // The masks are LENGTH-PRESERVING so `match.index` still addresses the real
