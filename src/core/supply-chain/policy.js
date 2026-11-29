@@ -124,7 +124,10 @@ function pnpmLock(text) {
     if (top) { section = top[1]; continue; }
     if (section !== 'packages' && section !== 'snapshots') continue;
     const m = /^ {2}'?\/?((?:@[^/@\s']+\/)?[^/@\s':]+)[@/]([^:'\s(]+)/.exec(line);
-    if (m) found.push(out('npm', m[1], m[2]));
+    if (m) { found.push(out('npm', m[1], m[2])); continue; }
+    // `resolution: {integrity: sha512-...}` belongs to the package key above it: carried into SBOM hashes.
+    const r = /^ {4}resolution:\s*\{[^}]*\bintegrity:\s*['"]?([^,}'"\s]+)/.exec(line);
+    if (r && found.length > 0 && !found[found.length - 1].integrity) found[found.length - 1].integrity = r[1];
   }
   return found;
 }

@@ -32,7 +32,7 @@ function emit(graph, nodes, roots, lockRel, includeDev) {
   const toolOnly = roots.tooling.length > 0 ? reach(roots.tooling, adj) : new Set();
   const used = reach(roots.dev, adj);
   for (const n of nodes) {
-    ref.set(n.key, graph.addPkg('npm', n.name, n.version, lockRel, '', !shipped.has(n.key), n.installRel));
+    ref.set(n.key, graph.addPkg('npm', n.name, n.version, lockRel, '', !shipped.has(n.key), n.installRel, n.integrity));
     if (toolOnly.has(n.key) && !shipped.has(n.key) && !used.has(n.key)) graph.nodes.get(ref.get(n.key)).tooling = true;
   }
   for (const n of nodes) for (const d of n.deps) graph.addEdge(ref.get(n.key), ref.get(d));
@@ -44,7 +44,7 @@ function parsePnpm(text, lockRel, graph, opts) {
   const lock = parsePnpmLock(text);
   if (!lock.ok) throw new Error(lock.reason);
   const nodes = lock.packages.map((p) => ({
-    key: p.key, name: p.name, version: p.version, deps: p.deps,
+    key: p.key, name: p.name, version: p.version, deps: p.deps, integrity: p.integrity,
     installRel: `node_modules/.pnpm/${p.name.replace('/', '+')}@${p.version}/node_modules/${p.name}`,
   }));
   const roots = { prod: lock.importers.flatMap((i) => i.prod), dev: lock.importers.flatMap((i) => i.dev), tooling: lock.importers.flatMap((i) => i.tooling) };
