@@ -16,17 +16,12 @@
 // injected fetch.
 // =============================================================================
 
-// This file plants a real blocking finding from a rule that has no judged evidence yet. Since the
-// grace ended (2026-11-29) a hosted run reports such a rule as advisory, so the fixture pins standing
-// OFF (=0, every error blocks) to keep exercising the blocking path it is about.
-process.env.GATETEST_ENFORCE_STANDING = '0';
-
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { makeTempDir } = require('./helpers/tmp-dir');
+const { makeTempDir } = require('./helpers/tmp-dir-standing-off'); // pins standing OFF, see the helper
 
 const ROOT = path.resolve(__dirname, '..');
 const callback = require(path.join(ROOT, 'website', 'app', 'lib', 'github-callback.js'));

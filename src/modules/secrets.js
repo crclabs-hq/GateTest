@@ -14,7 +14,7 @@ const { WALK_EXCLUDES, isSecretScanPath } = require('../core/walk-excludes');
 const { literalKindAt } = require('../core/source-strip');
 const { checkHistory } = require('../core/secret-history');
 const { ParseIndex } = require('../core/parse-index');
-const { liveCredentialKind } = require('../core/live-credential-format');
+const { isRealLookingValue, pemKeyMaterialFollows, matchIsLiveCredential } = require('../core/synthetic-value');
 const { findAstReconstructedSecrets } = require('../core/ast-secrets');
 
 /**
@@ -374,9 +374,6 @@ function literalIsWholeValue(after, lines, i) {
   }
   return false;
 }
-const SYNTHETIC_RUN_RE = /(.)\1{5,}|(.{2,4})\2{3,}/;
-const KEY_MATERIAL_RE = /[A-Za-z0-9+/=]{48,}/g;
-const SEQUENTIAL_RUN = 8;
 
 /**
  * The identifier-keyed patterns: matched on the NAME (`token = "…"`), any
@@ -527,32 +524,6 @@ const DOCTEST_LINE_RE = /^\s*(?:>>>|\.\.\.)\s/;
  * and guessing would fail toward silence.
  */
 const DOC_CONTEXT_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.py', '.go', '.rs', '.java']);
-
-/** Eight or more characters each one code point after (or before) the last. */
-function hasSequentialRun(value, n = SEQUENTIAL_RUN) {
-  let up = 1;
-  let down = 1;
-  for (let i = 1; i < value.length; i += 1) {
-    const d = value.charCodeAt(i) - value.charCodeAt(i - 1);
-    up = d === 1 ? up + 1 : 1;
-    down = d === -1 ? down + 1 : 1;
-    if (up >= n || down >= n) return true;
-  }
-  return false;
-}
-
-/** Not a published example and not visibly synthetic (a run of one character, a repeated unit, digits in order). */
-function isRealLookingValue(value) {
-  if (PUBLISHED_EXAMPLE_CREDENTIALS.has(value)) return false;
-  return !SYNTHETIC_RUN_RE.test(value) && !hasSequentialRun(value);
-}
-
-/** Key material on the header's own line (after the header) or the next line, whose tail is not a typed run. */
-function pemKeyMaterialFollows(lines, i, header) {
-  const after = lines[i].slice(lines[i].indexOf(header) + header.length);
-  const window = `${after}\n${lines[i + 1] || ''}`;
-  return (window.match(KEY_MATERIAL_RE) || []).some((run) => !SYNTHETIC_RUN_RE.test(run.slice(-32)));
-}
 
 // Does this env file carry at least one `KEY=value` / `KEY: value` line (optionally
 // `export KEY=value`)? Comments and blank lines are not assignments. A file we
@@ -1042,22 +1013,12 @@ class SecretsModule extends BaseModule {
   _couldBeLive(pattern, value, lines, i) {
     if (!VENDOR_SHAPED_TYPES.has(pattern.type)) return false;
     if (pattern.type === 'Private Key') return pemKeyMaterialFollows(lines, i, value);
-    return isRealLookingValue(value);
+    return isRealLookingValue(value, PUBLISHED_EXAMPLE_CREDENTIALS);
   }
 
-  /**
-   * Is this match a provider-shaped LIVE credential — the one question behind
-   * "a live credential always blocks" (rule-standing.js `standingDecision`)?
-   * Vendor-shaped, could be live (not a published example, not visibly
-   * synthetic, a PEM with key material behind it), and in the provider's live
-   * format with its checksum where it has one (src/core/live-credential-format.js).
-   * The caller adds the file condition (not a test tree). Never a placeholder
-   * or a test key: `sk_test_` is not a live format.
-   */
+  /** A provider-shaped LIVE credential (src/core/synthetic-value.js `matchIsLiveCredential`); the caller adds the file condition. */
   _isLiveCredential(pattern, value, lines, i) {
-    if (!this._couldBeLive(pattern, value, lines, i)) return false;
-    if (pattern.type === 'Private Key') return true;
-    return liveCredentialKind(value, { lines, i }) !== null;
+    return this._couldBeLive(pattern, value, lines, i) && matchIsLiveCredential(pattern.type, value, lines, i);
   }
 
   /**
@@ -2143,8 +2104,5 @@ module.exports = SecretsModule;
 // which blocked the full suite on this repository (2026-09-14).
 module.exports.PUBLISHED_EXAMPLE_CREDENTIALS = PUBLISHED_EXAMPLE_CREDENTIALS;
 module.exports.VENDOR_SHAPED_TYPES = VENDOR_SHAPED_TYPES;
-// One answer to "is this value live-looking" for security.js's `security:secret` too (same list, two rules).
-module.exports.isLiveCredentialValue = (value, lines, i) => isRealLookingValue(value) && liveCredentialKind(value, { lines, i }) !== null;
-module.exports.pemKeyMaterialFollows = pemKeyMaterialFollows;
 module.exports.buildSecretPatterns = buildSecretPatterns;
 module.exports.redactSecrets = redactSecrets;

@@ -1,8 +1,6 @@
 # ADR-034: Launch precision: a benchmark programme, labelled answer keys, engines as lab yardsticks only, AI referee, report-first default
 
 **Status:** PROPOSED, 2026-11-25; revised the same day after Craig's direction on the benchmark programme and on third-party engines. Design only; nothing in this PR changes code. Stages 0 to 7 below are routine work inside the approved architecture; the stages that change what blocks at launch, buy data or choose a packaging tool wait for Craig (section 10 and 14).
-**Stage 7 launch default decided 2026-11-29 (Craig, owner), ADR-034 section 10:** "End grace now (Recommended)". The grace in `rule-standing.js` was removed rather than waited out (constants and helpers deleted); only a proven rule blocks, on hosted scans, the App and the CLI alike. The grace rows below (the 2027-01-17 end date, `GRACE_DAYS`) are history. Measured then: answer keys 98/171 = 0.573, unseen holdouts 81/163 = 0.497.
-
 **Plan items:** `GT-F.315` (umbrella) and `GT-F.316` to `GT-F.329` in `docs/plans/build-plan.json`, decisions `D-BM1` to `D-BM3` (the plan has no "proposed" status; items are `open`).
 **Number:** 034. Highest file on `merjax/main` was 032 when this was written; 033 is taken by the flywheel recipe-lookup ADR of PR 10095.
 **Builds on:** ADR-021 (rule standing gates blocking), ADR-030 (model gateway and redactor; PROPOSED, not built), ADR-029 (amber state), DOCTRINE 2, 3, 16.
@@ -79,8 +77,6 @@ Source research: the session scratchpad file `benchmark-research.md` (2026-11-25
 **Judges.** Two independent judges per sampled finding; disagreement goes to a third (adjudication rule in the judging workflow item). `unsure` counts against the rule when computing the bound. Agreement is reported as Cohen's kappa on the overlap.
 
 ## 4. The bar to block, and the report-first default
-
-**Decision 2026-11-30 (Craig, "keep the live key exception", PR 10843): a provider-shaped LIVE credential always blocks, whatever its rule's standing.** The value must be in the provider's live format, with its checksum where the provider publishes one (GitHub's classic token CRC32; an AWS key id only with its 40-character secret beside it), must not be a published example or a visibly synthetic value, and must not sit in a test, fixture or example path (the one `isTestPath`). `sk_test_`, placeholders, a random 40-character hex string and a GitHub token with a bad checksum do not count. The decision lives in `standingDecision` (`opts.liveCredential`), the format in `src/core/live-credential-format.js`, and the label printed is "live credential — always blocks". `PROVEN_BOUND` and `MIN_JUDGED` are unchanged.
 
 **Bar (Doctrine 16).** A rule blocks only while its judged lower bound on **unseen** data is at least 0.95; below 0.80 it reports NOT CHECKED. Telemetry can demote, never promote, and never below `warning` for `secrets`, supply chain and injection.
 

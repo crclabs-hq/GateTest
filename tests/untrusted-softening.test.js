@@ -1,7 +1,4 @@
 'use strict';
-// The fixture's positive control is a real blocking finding from a rule with no judged evidence yet. Since the
-// grace ended (2026-11-29) such a rule is advisory, so this file pins standing OFF (=0) to keep the blocking path.
-process.env.GATETEST_ENFORCE_STANDING = '0';
 
 /**
  * GT-F.93: committed softening is not evidence for a stranger.
@@ -28,7 +25,7 @@ const path = require('node:path');
 
 process.env.GATETEST_NO_TELEMETRY = '1';
 
-const { makeTempDir } = require('./helpers/tmp-dir');
+const { makeTempDir } = require('./helpers/tmp-dir-standing-off'); // pins standing OFF, see the helper
 const { GateTest } = require('../src/index.js');
 const trust = require('../src/core/trust-context');
 const flaky = require('../src/core/flaky-ledger');
