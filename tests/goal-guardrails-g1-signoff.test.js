@@ -195,6 +195,22 @@ describe('G1:ZERO-TOUCH owner sign-off trailer and rename dodge', () => {
     scenario({ 'src/core/d.js': 'const k = Stripe.webhooks.constructEvent(b, h, s);\n' }, 'add', blocked);
   });
 
+  it('G11 judges a binary by size, not by newline "lines"', () => {
+    const noisy = Buffer.concat([Buffer.from([0, 1, 2]), Buffer.from('\n'.repeat(600))]);
+    scenario({ 'website/public/shot-1440.webp': noisy, 'src/core/small-helper.js': 'module.exports = 1;\n' }, 'add shot', (res, out) => {
+      assert.equal(res.status, 0, out);
+      assert.match(out, /\[PASS\] G11:PR-SIZE/);
+    });
+    scenario({ 'src/core/long-helper.js': 'const a = 1;\n'.repeat(600) }, 'add long', (res, out) => {
+      assert.notEqual(res.status, 0, out);
+      assert.match(out, /\[BLOCKED\] G11:PR-SIZE[\s\S]*long-helper\.js exceeds 500 lines/);
+    });
+    scenario({ 'website/public/big.png': Buffer.alloc(2 * 1024 * 1024, 1).fill(0, 0, 16) }, 'add big', (res, out) => {
+      assert.notEqual(res.status, 0, out);
+      assert.match(out, /\[BLOCKED\] G11:PR-SIZE[\s\S]*big\.png: binary file is 2048\.0 KB \(limit 1536\.0 KB\)/);
+    });
+  });
+
   it('stays quiet for a property access on another object', () => {
     scenario({ 'src/core/e.js': "'use strict';\nmodule.exports = (o) => o.stripe.foo.bar(1);\n" }, 'add', (res, out) => {
       assert.equal(res.status, 0, out);

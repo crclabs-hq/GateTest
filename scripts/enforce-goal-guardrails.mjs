@@ -73,6 +73,9 @@ const REGEX_SEC_RE = /SECURITY_PATTERNS|VULN_REGEX|new\s+RegExp\s*\(/;
 const TEMP_FILE_RE = /(?:^|\/)(?:\.DS_Store|apply-[^/]+\.js|[^/]+\.(?:log|bak|orig|tmp))$/;
 const MAX_FILE_LINES = 500;
 const MAX_DIFF_ADDED = 2500;
+const MAX_BINARY_BYTES = 1536 * 1024;
+const MAX_BINARY_TOTAL_BYTES = 6 * 1024 * 1024;
+const BINARY_SNIFF_BYTES = 8192;
 const MAX_CHANGED_FILES = 40;
 
 function parseArgs(argv) {
@@ -359,13 +362,28 @@ function checkGuardrails(opts) {
   const nonLockFiles = allFiles.filter((f) => !f.endsWith('package-lock.json'));
   if (nonLockFiles.length > MAX_CHANGED_FILES) g11.push(`Too many changed files (${nonLockFiles.length} > ${MAX_CHANGED_FILES})`);
   if (totalAdded > MAX_DIFF_ADDED) g11.push(`Diff too large (+${totalAdded} lines > ${MAX_DIFF_ADDED})`);
+  const numstatBinary = new Set();
+  const numstat = tryGit(cwd, ['diff', '--numstat', baseSha]);
+  for (const row of numstat.ok ? numstat.out.split(/\r?\n/) : []) {
+    const [add, del, ...rest] = row.split('\t');
+    if (add === '-' && del === '-') numstatBinary.add(rest.join('\t').split(' => ').pop().replace(/[{}]/g, ''));
+  }
+  const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
+  let binaryTotal = 0;
   for (const f of nonLockFiles) {
+    const buf = readFileSafe(path.join(cwd, f));
+    if (buf === null) continue;
+    // Binary is judged by git's numstat marker or a NUL byte in the first 8 KB, never by extension.
+    if (numstatBinary.has(f) || buf.subarray(0, BINARY_SNIFF_BYTES).includes(0)) {
+      binaryTotal += buf.length;
+      if (buf.length > MAX_BINARY_BYTES) g11.push(`${f}: binary file is ${kb(buf.length)} (limit ${kb(MAX_BINARY_BYTES)})`);
+      continue;
+    }
     if (f.endsWith('.json')) continue;
-    const text = readTextSafe(path.join(cwd, f));
-    if (text === null) continue;
-    const lineCount = text.split(/\r?\n/).length;
+    const lineCount = buf.toString('utf8').split(/\r?\n/).length;
     if (lineCount > MAX_FILE_LINES) g11.push(`${f} exceeds ${MAX_FILE_LINES} lines (${lineCount})`);
   }
+  if (binaryTotal > MAX_BINARY_TOTAL_BYTES) g11.push(`Binary files total ${kb(binaryTotal)} (limit ${kb(MAX_BINARY_TOTAL_BYTES)})`);
   record('G11:PR-SIZE', g11.length ? 'BLOCKED' : 'PASSED', g11);
 
   // G12:GIT-HYGIENE
