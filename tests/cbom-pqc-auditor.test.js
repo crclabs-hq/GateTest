@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const standing = require('../src/core/rule-standing');
 const { RULES, auditCbomPqc, formatMarkdown, formatSarif, signDsse, verifyDsse } = require('../src/core/cbom-pqc-auditor');
 
 const CLI = path.join(__dirname, '..', 'bin', 'gatetest-cbom-audit.js');
@@ -24,7 +25,7 @@ function withTempDir(files, fn) {
 }
 
 describe('cbom-pqc-auditor control pairs', () => {
-  it('flags broken MD5, ECB, weak PBKDF2, static IV, and RSA-1024 as BLOCKED with CycloneDX 1.6 CBOM', () => {
+  it('flags broken MD5, ECB, weak PBKDF2, static IV, and RSA-1024 as ADVISORY (no rule has standing) with CycloneDX 1.6 CBOM', () => {
     withTempDir({
       'legacy.js': [
         "const h = crypto.createHash('md5').update('x').digest('hex');",
@@ -35,8 +36,9 @@ describe('cbom-pqc-auditor control pairs', () => {
       'legacy.py': "import hashlib\nd = hashlib.sha1(b'abc').hexdigest()\n",
     }, (dir) => {
       const r = auditCbomPqc(dir);
-      assert.equal(r.status, 'BLOCKED');
-      assert.ok(r.summary.blocking >= 5 && r.summary.brokenAssets >= 5);
+      assert.equal(r.status, 'ADVISORY');
+      assert.equal(r.summary.blocking, 0);
+      assert.ok(r.summary.advisory >= 5 && r.summary.brokenAssets >= 5);
       const rules = new Set(r.findings.map((f) => f.rule));
       assert.ok(rules.has(RULES.BROKEN) && rules.has(RULES.WEAK_KDF_IV));
       assert.equal(r.cbom.bomFormat, 'CycloneDX');
@@ -111,6 +113,49 @@ describe('cbom-pqc-auditor control pairs', () => {
       assert.equal(JSON.parse(run(['--target', target, '--format', 'cbom']).stdout).specVersion, '1.6');
       assert.equal(JSON.parse(run(['--target', target, '--format', 'sarif']).stdout).version, '2.1.0');
       assert.match(run(['--target', target, '--format', 'md']).stdout, /ADVISORY/);
+    });
+  });
+
+  it('regression: blocking only for a rule with proven standing in the ledger', () => {
+    withTempDir({ 'legacy.js': "crypto.createHash('md5');\n" }, (dir) => {
+      const ledgerPath = path.join(dir, 'ledger.json');
+      fs.writeFileSync(ledgerPath, JSON.stringify({ rules: [{ ruleId: RULES.BROKEN, module: 'tlsSecurity', tp: 200, fp: 0, controlPairs: 1 }] }));
+      standing._useLedger(ledgerPath);
+      try {
+        const r = auditCbomPqc(dir);
+        assert.equal(r.status, 'BLOCKED');
+        assert.equal(r.summary.blocking, 1);
+      } finally { standing._resetCache(); }
+    });
+  });
+
+  it('regression: scans .tsx .jsx .mjs .cjs and lists unread file types under notChecked', () => {
+    withTempDir({
+      'a.tsx': "crypto.createHash('md5');\n", 'b.jsx': "crypto.createHash('md5');\n", 'c.mjs': "crypto.createHash('md5');\n", 'd.cjs': "crypto.createHash('md5');\n",
+      'x.php': "<?php md5($a);\n", 'y.rb': "Digest::MD5\n",
+    }, (dir) => {
+      const r = auditCbomPqc(dir);
+      assert.equal(r.summary.filesAudited, 4);
+      assert.equal(r.findings.filter((f) => f.rule === RULES.BROKEN).length, 4);
+      assert.deepEqual(r.notChecked.map((n) => n.path), ['*.php', '*.rb']);
+    });
+  });
+
+  it('regression: algorithm passed via a config variable is resolved (advisory) or reported not checked, never silent', () => {
+    withTempDir({
+      'config/all.js': "module.exports = { cryptoAlgo: \"aes256\", cryptoKey: 'k' };\n",
+      'dao.js': "const cipher = crypto.createCipheriv(config.cryptoAlgo, config.cryptoKey, config.iv);\nconst d = crypto.createDecipheriv(config.unknownAlgo, k, iv);\n",
+    }, (dir) => {
+      const r = auditCbomPqc(dir);
+      const f = r.findings.find((x) => x.rule === RULES.INDIRECT);
+      assert.ok(f && f.blocking === false && f.file === 'dao.js' && /aes256/.test(f.message) && /CBC/.test(f.message));
+      assert.ok(r.cbom.components.some((c) => c.name === 'AES256'));
+      assert.ok(r.notChecked.some((n) => /config\.unknownAlgo/.test(n.reason) && /not checked/.test(n.reason)));
+    });
+    withTempDir({ 'ok.js': "crypto.createCipheriv('aes-256-gcm', key, crypto.randomBytes(12));\n" }, (dir) => {
+      const r = auditCbomPqc(dir);
+      assert.equal(r.findings.length, 0);
+      assert.equal(r.notChecked.length, 0);
     });
   });
 });

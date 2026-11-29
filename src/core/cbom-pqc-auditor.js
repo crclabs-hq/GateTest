@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { maskSource, literalKindAt } = require('./source-strip');
+const { standingFor } = require('./rule-standing');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 
@@ -18,8 +19,11 @@ const PKG_VERSION = require('../../package.json').version;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MAX_FILE_BYTES = 512 * 1024;
 const PREDICATE_TYPE = 'https://gatetest.io/attestation/cbom-pqc-audit/v1';
-const SCAN_EXTS = new Set(['.js', '.ts', '.py', '.go', '.java', '.rs', '.pem', '.crt', '.json', '.yaml', '.yml']);
-const CODE_MASK_EXTS = new Set(['.js', '.ts', '.py', '.go', '.java', '.rs']);
+const SCAN_EXTS = new Set(['.js', '.ts', '.tsx', '.jsx', '.mjs', '.cjs', '.py', '.go', '.java', '.rs', '.pem', '.crt', '.json', '.yaml', '.yml']);
+const CODE_MASK_EXTS = new Set(['.js', '.ts', '.tsx', '.jsx', '.mjs', '.cjs', '.py', '.go', '.java', '.rs']);
+const JS_FAMILY_EXTS = new Set(['.js', '.ts', '.tsx', '.jsx', '.mjs', '.cjs']);
+// Source and config types the auditor does not read; each is listed under notChecked, never silently skipped.
+const UNSCANNED_EXTS = new Set(['.php', '.rb', '.cs', '.kt', '.kts', '.swift', '.c', '.h', '.cc', '.cpp', '.hpp', '.m', '.scala', '.dart', '.ex', '.exs', '.lua', '.pl', '.sh', '.toml', '.xml', '.properties', '.ini', '.conf', '.cfg', '.env', '.html', '.vue', '.svelte']);
 const CERT_PEM_RE = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g;
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const WEAK_CERT_OIDS = ['06092a864886f70d010105', '06092a864886f70d010104', '06072a8648ce3d0401'].map((h) => Buffer.from(h, 'hex'));
@@ -28,6 +32,7 @@ const RULES = Object.freeze({
   BROKEN: 'tls-security:cbom-broken-crypto-primitive',
   WEAK_KDF_IV: 'security:cbom-weak-kdf-or-static-iv',
   QUANTUM: 'tls-security:cbom-quantum-vulnerable-asymmetric',
+  INDIRECT: 'security:cbom-indirect-cipher-algorithm',
 });
 
 const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
@@ -52,7 +57,7 @@ function readRegularBounded(filePath, relPath, notChecked) {
   } finally { if (fd !== null) { try { fs.closeSync(fd); } catch (closeErr) { void closeErr; } } }
 }
 
-function collectFiles(targetPath, notChecked) {
+function collectFiles(targetPath, notChecked, skippedExts = new Map()) {
   const abs = path.resolve(targetPath);
   const st = fs.lstatSync(abs);
   if (st.isSymbolicLink()) { notChecked.push({ path: path.basename(abs), reason: 'symlink refused (O_NOFOLLOW)' }); return { root: path.dirname(abs), files: [] }; }
@@ -70,6 +75,7 @@ function collectFiles(targetPath, notChecked) {
       if (e.isDirectory()) { if (!isExcludedDirAt(ancestors, e.name)) walk(full, [...ancestors, e.name]); continue; }
       const ext = path.extname(e.name).toLowerCase();
       if (e.isFile() && SCAN_EXTS.has(ext)) files.push({ abs: full, rel, ext });
+      else if (e.isFile() && UNSCANNED_EXTS.has(ext)) skippedExts.set(ext, (skippedExts.get(ext) || 0) + 1);
     }
   };
   walk(abs, []);
@@ -86,8 +92,12 @@ function addAsset(assetsMap, rel, line, name, primitive, parameterSetIdentifier,
   if (!item.occurrences.some((o) => o.location === rel && o.line === line)) item.occurrences.push({ location: rel, line });
 }
 
+// Advisory unless the rule has proven standing in the ledger (rule-standing.js,
+// website/app/data/rule-standing.json); no rule here has earned it yet.
+const ruleBlocks = (rule) => { const st = standingFor(rule, null); return Boolean(st && st.state === 'proven'); };
 function addFinding(findings, rule, severity, file, line, algorithm, message, guidance) {
-  findings.push({ rule, severity, blocking: severity === 'error', file, line, algorithm, message, guidance });
+  const blocking = severity === 'error' && ruleBlocks(rule);
+  findings.push({ rule, severity: blocking ? 'error' : 'warning', blocking, file, line, algorithm, message, guidance });
 }
 
 function scanCertificatePem(raw, rel, assetsMap, findings, notChecked) {
@@ -184,6 +194,38 @@ function handleMatch(kind, token, rel, lineNo, assetsMap, findings) {
   }
 }
 
+const INDIRECT_CIPHER_RE = /\bcreate(?:Cipheriv|Decipheriv|Cipher|Decipher)\s*\(\s*([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*[,)]/g;
+const LITERAL_PROP_RE = /\b([A-Za-z_$][\w$]*)['"]?\s*[:=]\s*['"]([^'"\n]{1,64})['"]/g;
+const lastSegment = (expr) => expr.split('.').pop().trim();
+
+function collectCipherIndirection(raw, rel, ctx) {
+  const lines = raw.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    INDIRECT_CIPHER_RE.lastIndex = 0;
+    let m;
+    while ((m = INDIRECT_CIPHER_RE.exec(lines[i])) !== null) ctx.pending.push({ rel, line: i + 1, expr: m[1].replace(/\s+/g, ''), name: lastSegment(m[1]) });
+    LITERAL_PROP_RE.lastIndex = 0;
+    while ((m = LITERAL_PROP_RE.exec(lines[i])) !== null) {
+      if (!ctx.literals.has(m[1])) ctx.literals.set(m[1], new Set());
+      ctx.literals.get(m[1]).add(m[2]);
+    }
+  }
+}
+
+function resolveCipherIndirection(ctx, assetsMap, findings, notChecked) {
+  for (const p of ctx.pending) {
+    const values = [...(ctx.literals.get(p.name) || [])];
+    if (values.length !== 1) { notChecked.push({ path: `${p.rel}:${p.line}`, reason: `cipher algorithm passed as \`${p.expr}\`; ${values.length ? 'multiple literal values found' : 'no literal value found in scanned files'}, so the algorithm is not checked` }); continue; }
+    const algo = values[0];
+    const broken = /\b(des|rc4|ecb)\b|^aes-?\d+-ecb$/i.test(algo);
+    const cbcAlias = /^aes-?(128|192|256)(-cbc)?$/i.test(algo);
+    const name = algo.toUpperCase();
+    addAsset(assetsMap, p.rel, p.line, name, 'block-cipher', algo, broken ? 0 : 128, 0, broken ? 'broken' : 'quantum-vulnerable', 'AES-256-GCM');
+    const why = broken ? 'broken cipher or ECB mode' : (cbcAlias ? 'unauthenticated CBC mode (OpenSSL alias)' : 'cipher not verified to be an authenticated mode');
+    addFinding(findings, RULES.INDIRECT, 'warning', p.rel, p.line, name, `Cipher algorithm "${algo}" resolved from \`${p.expr}\`: ${why}`, 'Use AES-256-GCM with a fresh random nonce per message and keep the algorithm in one reviewed constant.');
+  }
+}
+
 function scanTextFile(raw, rel, ext, assetsMap, findings) {
   const rawLines = raw.split(/\r?\n/);
   const maskedLines = ext === '.json' ? rawLines : maskSource(raw, rel).split(/\r?\n/);
@@ -220,7 +262,9 @@ function buildCbom(targetLabel, assets) {
 
 function auditCbomPqc(targetPath) {
   const notChecked = [];
-  const { root, files } = collectFiles(targetPath, notChecked);
+  const skippedExts = new Map();
+  const { root, files } = collectFiles(targetPath, notChecked, skippedExts);
+  const indirect = { pending: [], literals: new Map() };
   const assetsMap = new Map();
   const findings = [];
   let filesAudited = 0;
@@ -229,8 +273,13 @@ function auditCbomPqc(targetPath) {
     if (raw === null) continue;
     filesAudited += 1;
     if (f.ext === '.pem' || f.ext === '.crt') scanCertificatePem(raw, f.rel, assetsMap, findings, notChecked);
-    else scanTextFile(raw, f.rel, f.ext, assetsMap, findings);
+    else {
+      scanTextFile(raw, f.rel, f.ext, assetsMap, findings);
+      if (JS_FAMILY_EXTS.has(f.ext) || f.ext === '.json') collectCipherIndirection(raw, f.rel, indirect);
+    }
   }
+  resolveCipherIndirection(indirect, assetsMap, findings, notChecked);
+  for (const [ext, n] of [...skippedExts].sort((a, b) => a[0].localeCompare(b[0]))) notChecked.push({ path: `*${ext}`, reason: `${n} file(s) of a type the CBOM auditor does not read` });
   const assets = [...assetsMap.values()].sort((a, b) => a.name.localeCompare(b.name) || a.parameterSetIdentifier.localeCompare(b.parameterSetIdentifier));
   findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.rule.localeCompare(b.rule));
   const blocking = findings.filter((f) => f.blocking).length;
