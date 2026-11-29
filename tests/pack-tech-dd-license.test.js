@@ -312,6 +312,41 @@ describe('critical-ast-deal-blocker: sample code is advisory, shipped code block
     assert.equal(sample[0].decision.effect, 'warn');
   });
 
+  it('vite shapes: an escaped, base-prefixed href and a build-time-defines key walk are reported but never BLOCK; the real tainted shape still blocks', () => {
+    const baseTs = [
+      'function mw(rawBase) {',
+      '  return function (req, res, next) {',
+      '    const url = req.url;',
+      '    const base = rawBase;',
+      '    const redirectPath = joinUrlSegments(base, url);',
+      '    res.end(`did you mean <a href="${escapeHTML(redirectPath)}">x</a>`);',
+      '  };',
+      '}',
+    ].join('\n');
+    const rb = rule(run('src/base.js', baseTs));
+    assert.ok(rb.length >= 1, 'still reported');
+    assert.ok(rb.every((f) => f.decision.effect === 'warn'), 'escaped, base-prefixed href is unproven: advisory');
+
+    const envTs = [
+      'const defines = __DEFINES__;',
+      'const context = {};',
+      'Object.keys(defines).forEach((key) => {',
+      "  const segments = key.split('.');",
+      '  let target = context;',
+      '  for (let i = 0; i < segments.length; i++) {',
+      '    const segment = segments[i];',
+      '    if (i === segments.length - 1) { target[segment] = defines[key]; }',
+      '    else { target = target[segment] || (target[segment] = {}); }',
+      '  }',
+      '});',
+    ].join('\n');
+    const re = rule(run('src/env.js', envTs));
+    assert.ok(re.length >= 1 && re.every((f) => f.decision.effect === 'warn'), 'unproven pollution is advisory');
+
+    const tainted = 'function p(req) { return `<a href="${req.query.next}">x</a>`; }';
+    assert.equal(rule(run('src/tainted.js', tainted))[0].decision.effect, 'block', 'req.query into href blocks');
+  });
+
   it('a readdirSync-derived href is quiet in both places', () => {
     assert.equal(rule(run('src/t.js', QUIET)).length, 0);
     assert.equal(rule(run('examples/t.js', QUIET)).length, 0);

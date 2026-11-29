@@ -198,4 +198,31 @@ function allOperandsInternal(expr, program) {
   return operandsOf(expr).every((operand) => isInternalOrigin(operand, program));
 }
 
-module.exports = { isInternalOrigin, allOperandsInternal };
+/** True when `expr` traces, through locals and value methods, to a request source (`req.query.x`, `req.body`...). */
+function isRequestOrigin(expr, program, depth = 0) {
+  if (!expr || depth > MAX_DEPTH) return false;
+  switch (expr.type) {
+    case 'MemberExpression':
+      return REQUEST_SOURCE_RE.test(memberPath(expr) || '') || isRequestOrigin(expr.object, program, depth + 1);
+    case 'Identifier': {
+      const decl = resolveDeclaration(expr, program);
+      return Boolean(decl) && decl.inits.some((init) => isRequestOrigin(init, program, depth + 1));
+    }
+    case 'TemplateLiteral': return (expr.expressions || []).some((e) => isRequestOrigin(e, program, depth + 1));
+    case 'BinaryExpression': case 'LogicalExpression': return isRequestOrigin(expr.left, program, depth + 1) || isRequestOrigin(expr.right, program, depth + 1);
+    case 'ConditionalExpression': return isRequestOrigin(expr.consequent, program, depth + 1) || isRequestOrigin(expr.alternate, program, depth + 1);
+    case 'CallExpression': {
+      const c = expr.callee;
+      const prop = c && c.type === 'MemberExpression' && c.property && c.property.name;
+      if (prop && PURE_VALUE_METHODS.has(prop) && isRequestOrigin(c.object, program, depth + 1)) return true;
+      return (expr.arguments || []).some((a) => isRequestOrigin(a, program, depth + 1));
+    }
+    default: return false;
+  }
+}
+
+function anyOperandFromRequest(expr, program) {
+  return Boolean(program) && operandsOf(expr).some((operand) => isRequestOrigin(operand, program));
+}
+
+module.exports = { isInternalOrigin, allOperandsInternal, anyOperandFromRequest };

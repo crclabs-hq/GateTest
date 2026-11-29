@@ -12,7 +12,7 @@
  */
 
 const { nodeLine, memberPath } = require('./cfg-taint-domain');
-const { allOperandsInternal } = require('./cfg-taint-internal-origin');
+const { allOperandsInternal, anyOperandFromRequest } = require('./cfg-taint-internal-origin');
 
 const LOOP_TYPES = new Set([
   'ForStatement', 'WhileStatement', 'DoWhileStatement', 'ForInStatement', 'ForOfStatement',
@@ -248,6 +248,8 @@ function inspectBodyProtoPollution(bodyNode, fnName, namedFns, findings) {
       source: 'dynamic-property-path',
       sourceLine: suspect.stepLine,
       path: [suspect.keyName, `${suspect.objName}[${suspect.keyName}]`],
+      structural: true,
+      proven: false, // the walk shows an unguarded dynamic write, not that the keys are attacker-controlled
     });
   }
 }
@@ -295,23 +297,31 @@ function fnValidatesUrlScheme(fnNode) {
   return validated || (hasUrlFormat && hasPathnameAssign);
 }
 
-function findUnsafeHrefLine(rootNode, program) {
-  let hrefLine = null;
+function findUnsafeHref(rootNode, program) {
+  let hit = null;
+  const take = (n, expr) => { hit = { line: nodeLine(n), expr }; };
   walkAst(rootNode, (n) => {
-    if (hrefLine) return false;
-    if (n.type === 'AssignmentExpression' && exprContainsUnsafeHrefTemplate(n.right, program)) hrefLine = nodeLine(n);
-    else if (n.type === 'ReturnStatement' && exprContainsUnsafeHrefTemplate(n.argument, program)) hrefLine = nodeLine(n);
-    else if (n.type === 'VariableDeclarator' && exprContainsUnsafeHrefTemplate(n.init, program)) hrefLine = nodeLine(n);
-    else if (n.type === 'ExpressionStatement' && exprContainsUnsafeHrefTemplate(n.expression, program)) hrefLine = nodeLine(n);
+    if (hit) return false;
+    if (n.type === 'AssignmentExpression' && exprContainsUnsafeHrefTemplate(n.right, program)) take(n, n.right);
+    else if (n.type === 'ReturnStatement' && exprContainsUnsafeHrefTemplate(n.argument, program)) take(n, n.argument);
+    else if (n.type === 'VariableDeclarator' && exprContainsUnsafeHrefTemplate(n.init, program)) take(n, n.init);
+    else if (n.type === 'ExpressionStatement' && exprContainsUnsafeHrefTemplate(n.expression, program)) take(n, n.expression);
     else if (n.type === 'CallExpression') {
       const cp = memberPath(n.callee) || '';
-      if (/(?:^|\.)(?:send|end|write|html)$/.test(cp) && (n.arguments || []).some((a) => exprContainsUnsafeHrefTemplate(a, program))) {
-        hrefLine = nodeLine(n);
-      }
+      const arg = /(?:^|\.)(?:send|end|write|html)$/.test(cp) ? (n.arguments || []).find((a) => exprContainsUnsafeHrefTemplate(a, program)) : null;
+      if (arg) take(n, arg);
     }
-    return !hrefLine;
+    return !hit;
   }, true);
-  return hrefLine;
+  return hit;
+}
+
+// The href prover matches a shape; it is a proven XSS only when a value spliced into the markup traces to a request source.
+function hrefFinding(found, sourceLine, pathTrail, program) {
+  return {
+    sink: 'xss', line: found.line, source: 'unvalidated-href-url', sourceLine, path: pathTrail,
+    structural: true, proven: anyOperandFromRequest(found.expr, program),
+  };
 }
 
 function analyzeServerHrefXss(program, findings) {
@@ -319,30 +329,14 @@ function analyzeServerHrefXss(program, findings) {
   walkAst(program, (fnNode) => {
     if (!FN_TYPES.has(fnNode.type) || !fnNode.body) return true;
     hasAnyFn = true;
-    const hrefExprLine = findUnsafeHrefLine(fnNode.body, program);
-    if (hrefExprLine && !fnValidatesUrlScheme(fnNode)) {
-      findings.push({
-        sink: 'xss',
-        line: hrefExprLine,
-        source: 'unvalidated-href-url',
-        sourceLine: nodeLine(fnNode),
-        path: ['html-response', '<a href>'],
-      });
-    }
+    const found = findUnsafeHref(fnNode.body, program);
+    if (found && !fnValidatesUrlScheme(fnNode)) findings.push(hrefFinding(found, nodeLine(fnNode), ['html-response', '<a href>'], program));
     return true;
   }, false);
 
   if (!hasAnyFn) {
-    const hrefLine = findUnsafeHrefLine(program, program);
-    if (hrefLine && !fnValidatesUrlScheme({ body: program })) {
-      findings.push({
-        sink: 'xss',
-        line: hrefLine,
-        source: 'unvalidated-href-url',
-        sourceLine: hrefLine,
-        path: ['html-body', '<a href>'],
-      });
-    }
+    const found = findUnsafeHref(program, program);
+    if (found && !fnValidatesUrlScheme({ body: program })) findings.push(hrefFinding(found, found.line, ['html-body', '<a href>'], program));
   }
 }
 

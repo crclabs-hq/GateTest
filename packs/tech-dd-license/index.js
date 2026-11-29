@@ -123,6 +123,9 @@ function evaluateLicenseDomain(ctx, targetDir, repoName, opts, notChecked) {
   return { status: graph.status, findings, licenseRisks, sbom, sbomJson, sbomSha256, graph };
 }
 
+// A shape match with no traced request source (dynamic-property write, href template) is reported, never blocking.
+const unprovenStructural = (hit) => hit.structural === true && hit.proven !== true;
+
 function evaluateAstDomain(ctx, targetDir, notChecked) {
   if (typeof ctx.collectRepoFiles !== 'function') {
     notChecked.push({ path: '.', domain: 'astSecurity', reason: 'collectRepoFiles core primitive unavailable' });
@@ -142,8 +145,8 @@ function evaluateAstDomain(ctx, targetDir, notChecked) {
       for (const hit of taint.findings || []) {
         findings.push(makeFinding({
           ruleId: 'critical-ast-deal-blocker', prover: 'cfg-taint', file: file.relPath, line: hit.line || 1,
-          blocking: !file.illustration, basis: file.illustration ? 'cfg-taint-illustration-advisory' : 'cfg-taint-proven',
-          message: `Untrusted input (${hit.source}) flows to ${hit.sink} sink${file.illustration ? ' (sample code, not the shipped application: advisory)' : ''}`,
+          blocking: !file.illustration && !unprovenStructural(hit), basis: file.illustration ? 'cfg-taint-illustration-advisory' : (unprovenStructural(hit) ? 'cfg-taint-structural-unproven' : 'cfg-taint-proven'),
+          message: `${unprovenStructural(hit) ? 'Unproven pattern' : 'Untrusted input'} (${hit.source}) flows to ${hit.sink} sink${file.illustration ? ' (sample code, not the shipped application: advisory)' : ''}`,
           suggestion: `Sanitize or parameterize untrusted input before reaching ${hit.sink} in ${file.relPath}.`,
           extra: { astRule: `taint:${hit.sink}`, sink: hit.sink, source: hit.source },
         }));
