@@ -15,6 +15,7 @@ const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { runSovereignGate: executeSovereignGate } = require('./sovereign-gate');
 const { analyzePhpWordPress } = require('./ast-php');
+const { collectNonceFlagVarsFromSources } = require('./ast-php-wp-authz');
 const { analyzePythonSecurity } = require('./ast-python');
 const { analyzeJsTaint } = require('./cfg-taint');
 const { generateAibom: buildAibom } = require('./aibom-cyclonedx');
@@ -343,7 +344,9 @@ function createCoreContext(options = {}) {
     runSovereignGate: (targetDir, opts = {}) => (targetDir && typeof targetDir === 'object'
       ? executeSovereignGate(targetDir)
       : executeSovereignGate({ ...opts, dir: targetDir })),
-    analyzePhpSource: (source, filePath = 'input.php') => analyzePhpWordPress(source, filePath),
+    analyzePhpSource: (source, filePath = 'input.php', astCtx = {}) => analyzePhpWordPress(source, filePath, astCtx),
+    // Flag variables (`$valid_nonce = wp_verify_nonce(...)`) set in one plugin file and read via `global` in another.
+    phpNonceFlagVars: (sources) => collectNonceFlagVarsFromSources(sources),
     analyzePythonSource: (source, filePath = 'input.py') => analyzePythonSecurity(source, filePath),
     analyzeJsCfgTaint: (source, filePath = 'input.js') => analyzeJsTaint(source, filePath),
     generateAibom: (targetDir, opts = {}) => buildAibom(targetDir, opts),

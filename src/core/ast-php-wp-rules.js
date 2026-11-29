@@ -18,6 +18,7 @@
  *      early-return allowlist guards (missing `true` 3rd arg) before `$wpdb` ops.
  */
 
+const { flagsForFunction, flagGuardCover, allowlistCover } = require('./ast-php-wp-authz');
 const {
   SUPERGLOBALS,
   findMatchingDelim,
@@ -51,6 +52,8 @@ const XSS_SANITIZERS = new Set([
   'number_format', 'number_format_i18n', 'json_encode', 'md5', 'sha1', 'hash',
   'base64_encode', 'checked', 'selected', 'disabled', 'readonly',
   'wp_nonce_field', 'wp_referer_field', 'date_i18n', 'get_permalink',
+  // wp_nonce_url() returns esc_html( add_query_arg(...) ); wp_create_nonce() returns a short alphanumeric token.
+  'wp_nonce_url', 'wp_create_nonce', 'sanitize_hex_color', 'sanitize_hex_color_no_hash',
 ]);
 
 const PATH_SANITIZERS = new Set(['basename', 'sanitize_file_name', 'sanitize_key', 'intval', 'absint']);
@@ -65,6 +68,8 @@ const CMD_SINKS = new Set(['exec', 'shell_exec', 'system', 'passthru', 'proc_ope
 const SHELL_SANITIZERS = new Set(['escapeshellarg', 'escapeshellcmd', 'intval', 'absint', 'sanitize_key']);
 const WPDB_OPS = new Set(['query', 'get_results', 'get_var', 'get_row', 'get_col', 'insert', 'update', 'delete', 'replace']);
 const EXIT_KEYWORDS = new Set(['return', 'die', 'exit', 'wp_die', 'throw']);
+const LITERAL_WORDS = new Set(['true', 'false', 'null']);
+const LITERAL_PUNCT = new Set(['.', '(', ')', '[', ']', ',', '-']);
 
 function isAuthGuardCall(tokens, idx) {
   const t = tokens[idx];
@@ -122,7 +127,7 @@ function scanEchoEnd(tokens, startIdx) {
   return end;
 }
 
-function analyzePhpUnauthMutationsInFn(fn, taintReturningFns, findings, fileHasPermissionsCheck) {
+function analyzePhpUnauthMutationsInFn(fn, taintReturningFns, findings, fileHasPermissionsCheck, authz) {
   const tokens = fn.bodyTokens;
   const rawTainted = new Map();
   const restTainted = new Map();
@@ -134,12 +139,23 @@ function analyzePhpUnauthMutationsInFn(fn, taintReturningFns, findings, fileHasP
   const pathOpts = { sanitizers: PATH_SANITIZERS, allowNumericCast: true };
   const cmdOpts = { sanitizers: SHELL_SANITIZERS, allowNumericCast: true };
   const cmdTainted = new Map();
-  let hasAuthGuard = false;
+  // A REST handler registered only with a real permission_callback runs after WordPress authorized it.
+  let hasAuthGuard = Boolean(authz && authz.guardedCallbacks.has(fn.name));
+  const flagCover = flagGuardCover(tokens, flagsForFunction(tokens, authz ? authz.flagVars : new Set()));
+  const allow = allowlistCover(tokens, (expr) => Boolean(exprTaintSource(expr, rawTainted, taintReturningFns, rawOpts)));
+  const pathMapAt = (idx) => {
+    const vars = allow.varsAt(idx);
+    if (vars.size === 0) return pathTainted;
+    const m = new Map(pathTainted);
+    for (const v of vars) m.delete(v);
+    return m;
+  };
   let hasSessionSafeCtx = false;
   let sawIsAdmin = false;
 
   for (let i = 0; i < tokens.length; i += 1) {
     const t = tokens[i];
+    const guarded = hasAuthGuard || flagCover.covers(i);
     if (isAuthGuardCall(tokens, i)) { hasAuthGuard = true; continue; }
     if (t.type === 'ident' && SESSION_SAFE_CTX_FNS.has(t.value.toLowerCase()) && tokens[i + 1] && tokens[i + 1].value === '(') {
       hasSessionSafeCtx = true;
@@ -164,6 +180,7 @@ function analyzePhpUnauthMutationsInFn(fn, taintReturningFns, findings, fileHasP
             if (sRaw) rawTainted.set(tokens[k].value, sRaw);
             if (sRest) restTainted.set(tokens[k].value, sRest);
             if (sPath) pathTainted.set(tokens[k].value, sPath);
+            if (flagCover.covers(i)) for (const m of [rawTainted, restTainted, paramTainted, pathTainted, cmdTainted]) m.delete(tokens[k].value);
           }
         }
       }
@@ -175,12 +192,14 @@ function analyzePhpUnauthMutationsInFn(fn, taintReturningFns, findings, fileHasP
       trackAssignment(tokens, i, paramTainted, taintReturningFns, restOpts);
       trackAssignment(tokens, i, pathTainted, taintReturningFns, pathOpts);
       trackAssignment(tokens, i, cmdTainted, taintReturningFns, cmdOpts);
+      // A value assigned on a path a verifier already authorized is not attacker-chosen here.
+      if (flagCover.covers(i)) for (const m of [rawTainted, restTainted, paramTainted, pathTainted, cmdTainted]) m.delete(t.value);
       continue;
     }
 
     if (t.type === 'ident' && INCLUDE_SINKS.has(t.value.toLowerCase())) {
       const end = scanExprEnd(tokens, i + 1);
-      const incSrc = exprTaintSource(tokens.slice(i + 1, end), pathTainted, taintReturningFns, pathOpts);
+      const incSrc = exprTaintSource(tokens.slice(i + 1, end), pathMapAt(i), taintReturningFns, pathOpts);
       if (incSrc) {
         findings.push({
           rule: 'wp-php:unauth-state-mutation',
@@ -193,7 +212,7 @@ function analyzePhpUnauthMutationsInFn(fn, taintReturningFns, findings, fileHasP
       continue;
     }
 
-    if (!hasAuthGuard && t.type === 'var' && tokens[i + 1] && tokens[i + 1].value === '->'
+    if (!guarded && t.type === 'var' && tokens[i + 1] && tokens[i + 1].value === '->'
         && tokens[i + 2] && tokens[i + 2].type === 'ident' && ROLE_CAP_MUTATORS.has(tokens[i + 2].value.toLowerCase())
         && tokens[i + 3] && tokens[i + 3].value === '(') {
       const closeM = findMatchingDelim(tokens, i + 3, '(', ')');
@@ -212,7 +231,7 @@ function analyzePhpUnauthMutationsInFn(fn, taintReturningFns, findings, fileHasP
       continue;
     }
 
-    if (hasAuthGuard || t.type !== 'ident' || !tokens[i + 1] || tokens[i + 1].value !== '(') continue;
+    if (guarded || hasAuthGuard || t.type !== 'ident' || !tokens[i + 1] || tokens[i + 1].value !== '(') continue;
     const lower = t.value.toLowerCase();
     const closeParen = findMatchingDelim(tokens, i + 1, '(', ')');
     const args = splitTopLevelArgs(tokens, i + 2, closeParen);
@@ -324,7 +343,7 @@ function analyzePhpUnauthMutationsInFn(fn, taintReturningFns, findings, fileHasP
 
     // (c) Unauthenticated / is_admin()-only file deletion/write/read from request input
     if (((lower === 'unlink' || lower === 'file_put_contents') && !fileHasPermissionsCheck || (sawIsAdmin && FILE_SINKS.has(lower))) && args[0]) {
-      const pathSrc = exprTaintSource(args[0], pathTainted, taintReturningFns, pathOpts);
+      const pathSrc = exprTaintSource(args[0], pathMapAt(i), taintReturningFns, pathOpts);
       if (pathSrc) {
         findings.push({
           rule: 'wp-php:unauth-state-mutation',
@@ -338,14 +357,26 @@ function analyzePhpUnauthMutationsInFn(fn, taintReturningFns, findings, fileHasP
   }
 }
 
+function isLiteralExpr(expr) {
+  return expr.length > 0 && expr.every((x, k) => (
+    (x.type === 'string' && !(x.interpolatedVars && x.interpolatedVars.length))
+    || x.type === 'number'
+    || (x.type === 'ident' && (LITERAL_WORDS.has(x.value.toLowerCase()) || (x.value.toLowerCase() === 'array' && expr[k + 1] && expr[k + 1].value === '(')))
+    || (x.type === 'punct' && LITERAL_PUNCT.has(x.value)) || x.value === '=>'
+  ));
+}
+
 function analyzePhpXssInSlice(tokens, taintReturningFns, findings) {
   const tainted = new Map();
-  const assignOpts = { sanitizers: XSS_SANITIZERS, allowNumericCast: true, includeXssHelpers: true };
+  // Variables whose latest assignment is a bare literal (`$id = 'jetpack-section';`) carry no request data.
+  const literalVars = new Set();
+  const assignOpts = { sanitizers: XSS_SANITIZERS, allowNumericCast: true, includeXssHelpers: true, literalVars };
   const echoOpts = {
     sanitizers: XSS_SANITIZERS,
     allowNumericCast: true,
     includeXssHelpers: true,
     includeStoredOptionXss: true,
+    literalVars,
   };
 
   let inHtmlCtx = false;
@@ -353,6 +384,12 @@ function analyzePhpXssInSlice(tokens, taintReturningFns, findings) {
     const t = tokens[i];
     if (t.type === 'html_ctx') { inHtmlCtx = true; continue; }
     if (t.type === 'close_tag') { inHtmlCtx = false; continue; }
+    if (t.type === 'ident' && t.value.toLowerCase() === 'function') literalVars.clear();
+    if (t.type === 'var' && tokens[i + 1] && (tokens[i + 1].value === '=' || tokens[i + 1].value === '.=')) {
+      const rhs = tokens.slice(i + 2, scanExprEnd(tokens, i + 2));
+      if (isLiteralExpr(rhs) && (tokens[i + 1].value === '=' || literalVars.has(t.value))) literalVars.add(t.value);
+      else literalVars.delete(t.value);
+    }
     if (t.type === 'ident' && t.value.toLowerCase() === 'foreach' && tokens[i + 1] && tokens[i + 1].value === '(') {
       const closeParen = findMatchingDelim(tokens, i + 1, '(', ')');
       let asIdx = -1;
@@ -363,6 +400,7 @@ function analyzePhpXssInSlice(tokens, taintReturningFns, findings) {
         const iterSrc = exprTaintSource(tokens.slice(i + 2, asIdx), tainted, taintReturningFns, assignOpts);
         for (let k = asIdx + 1; k < closeParen; k += 1) {
           if (tokens[k].type === 'var' && !SUPERGLOBALS.has(tokens[k].value)) {
+            literalVars.delete(tokens[k].value);
             if (iterSrc) tainted.set(tokens[k].value, iterSrc);
             else tainted.delete(tokens[k].value);
           }
@@ -480,19 +518,21 @@ function collectTopLevelLeadingTokens(tokens) {
   return tokens;
 }
 
-function analyzeWordPressExtendedRules(tokens, namedFns, taintReturningFns, findings, ajaxFlaggedFns = new Set()) {
+function analyzeWordPressExtendedRules(tokens, namedFns, taintReturningFns, findings, ajaxFlaggedFns = new Set(), authz = null, topLevelTokens = tokens) {
   const fileHasPermissionsCheck = [...namedFns.keys()].some((k) => /permissions?_check/i.test(k));
   for (const fn of namedFns.values()) {
     if (!ajaxFlaggedFns.has(fn.name)) {
-      analyzePhpUnauthMutationsInFn(fn, taintReturningFns, findings, fileHasPermissionsCheck);
+      analyzePhpUnauthMutationsInFn(fn, taintReturningFns, findings, fileHasPermissionsCheck, authz);
     }
     analyzePhpXssInSlice(fn.bodyTokens, taintReturningFns, findings);
   }
   const leading = collectTopLevelLeadingTokens(tokens);
   if (leading.length > 0) {
-    analyzePhpUnauthMutationsInFn({ name: '<top-level>', params: [], bodyTokens: leading }, taintReturningFns, findings, false);
+    analyzePhpUnauthMutationsInFn({ name: '<top-level>', params: [], bodyTokens: leading }, taintReturningFns, findings, false, authz);
   }
-  analyzePhpXssInSlice(tokens, taintReturningFns, findings);
+  // Named function bodies were each analysed above with their own state; running them again inside the
+  // whole-file pass lets one method's `$query = ...` taint a different method's parameter of the same name.
+  analyzePhpXssInSlice(topLevelTokens, taintReturningFns, findings);
   analyzePhpLooseAllowlistGuards(namedFns, findings);
 }
 

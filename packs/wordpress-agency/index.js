@@ -276,9 +276,10 @@ function auditSinglePlugin(context, spec, prefix, options) {
     if (phpFiles.length === 0 && notChecked.length === 0) {
       notChecked.push({ path: prefix || '.', reason: 'no .php files found in plugin directory' });
     }
+    const astCtx = typeof context.phpNonceFlagVars === 'function' ? { nonceFlagVars: context.phpNonceFlagVars(phpFiles.map((f) => f.content)) } : {};
     for (const file of phpFiles) {
       try {
-        const res = context.analyzePhpSource(file.content, file.relPath);
+        const res = context.analyzePhpSource(file.content, file.relPath, astCtx);
         for (const hit of (res && res.findings) || []) {
           findings.push(mapAstFinding(hit, file.relPath, prefix));
         }

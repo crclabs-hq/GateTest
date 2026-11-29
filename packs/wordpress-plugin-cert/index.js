@@ -44,9 +44,10 @@ function runPhpAstChecks(ctx, phpFiles, findings, seenAst, notChecked) {
     return { status: 'NOT CHECKED', blocking: 0 };
   }
   let blocking = 0;
+  const astCtx = typeof ctx.phpNonceFlagVars === 'function' ? { nonceFlagVars: ctx.phpNonceFlagVars(phpFiles.map((f) => f.content)) } : {};
   for (const file of phpFiles) {
     try {
-      const res = analyzePhp(file.content, file.relPath);
+      const res = analyzePhp(file.content, file.relPath, astCtx);
       for (const hit of (res && res.findings) || []) {
         const line = normLine(hit.line);
         const origRule = String(hit.rule || 'wp-php:security');

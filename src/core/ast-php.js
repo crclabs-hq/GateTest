@@ -27,12 +27,14 @@ const {
   findMatchingDelim,
   findMatchingDelimExact,
   splitTopLevelArgs,
+  tokensOutsideFunctions,
   analyzePhpTaintInSlice,
   collectTaintReturningFunctions,
 } = require('./ast-php-taint');
 const { analyzeWordPressExtendedRules } = require('./ast-php-wp-rules');
 const { analyzePhpAuthAndSqli } = require('./ast-php-auth-sqli');
 const { analyzePhpWpSurfaces } = require('./ast-php-wp-surfaces');
+const { collectNonceFlagVars, collectRestGuardedCallbacks, isPhpTestCode } = require('./ast-php-wp-authz');
 
 const AUTH_GUARDS = new Set([
   'wp_verify_nonce', 'check_ajax_referer', 'check_admin_referer', 'current_user_can',
@@ -72,6 +74,8 @@ function collectNamedFunctions(tokens) {
           name,
           line: tokens[i].line,
           params,
+          bodyStart: braceIdx + 1,
+          bodyEnd: closeBrace,
           bodyTokens: tokens.slice(braceIdx + 1, closeBrace),
         });
       }
@@ -383,18 +387,25 @@ function collectBackdoorIndicators(tokens) {
  * @param {string} [filePath]
  * @returns {{ ok: boolean, filePath: string, findings: Array<object> }}
  */
-function analyzePhpWordPress(source, filePath = 'plugin.php') {
+function analyzePhpWordPress(source, filePath = 'plugin.php', ctx = {}) {
   const tokens = tokenizePhp(source);
+  // PHPUnit / test-suite code is never shipped or served; say so instead of reporting a clean pass.
+  if (isPhpTestCode(filePath, tokens)) return { ok: true, filePath, findings: [], skipped: 'test-code' };
   const namedFns = collectNamedFunctions(tokens);
   const taintReturningFns = collectTaintReturningFunctions(namedFns);
   const findings = [];
+  const outside = tokensOutsideFunctions(tokens, namedFns);
 
-  analyzePhpTaintInSlice(tokens, findings, taintReturningFns);
+  analyzePhpTaintInSlice(outside, findings, taintReturningFns);
   for (const fn of namedFns.values()) {
     analyzePhpTaintInSlice(fn.bodyTokens, findings, taintReturningFns);
   }
   const ajaxFlaggedFns = analyzeWordPressHooksAndRest(tokens, namedFns, findings);
-  analyzeWordPressExtendedRules(tokens, namedFns, taintReturningFns, findings, ajaxFlaggedFns);
+  const authz = {
+    guardedCallbacks: collectRestGuardedCallbacks(tokens, namedFns, fnAlwaysReturnsTrue),
+    flagVars: new Set([...collectNonceFlagVars(tokens), ...((ctx && ctx.nonceFlagVars) || [])]),
+  };
+  analyzeWordPressExtendedRules(tokens, namedFns, taintReturningFns, findings, ajaxFlaggedFns, authz, outside);
   analyzePhpAuthAndSqli(tokens, namedFns, taintReturningFns, findings);
   analyzePhpWpSurfaces(tokens, namedFns, findings);
 
