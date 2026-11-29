@@ -14,6 +14,14 @@ function loadTs() {
 const wrap = (body) => `export async function h(req, res) {\n${body}\n}`;
 const lines = (code, file, options) => analyzeSsrfAst(code, file, options).findings.map((f) => f.line);
 
+function longChain(n, tainted) {
+  const names = Array.from({ length: n }, (_, i) => `v${i}`);
+  const decl = `let ${names.map((x) => `${x} = null`).join(', ')};`;
+  const moves = names.slice(0, -1).map((x, i) => `${x} = ${names[i + 1]};`).join(' ');
+  const last = `${names[n - 1]} = ${tainted ? 'req.query.u' : '"https://api.example.com"'};`;
+  return `${decl}\nwhile (go()) {\n await fetch(v0);\n ${moves} ${last}\n}`;
+}
+
 const FIRE = {
   'for-of': 'for (const u of urls) await fetch(req.query.u);',
   'for-of over tainted list': 'const urls = req.body.urls;\nfor (const u of urls) { await fetch(u); }',
@@ -26,6 +34,9 @@ const FIRE = {
   labeled: 'outer: for (const x of xs) { await fetch(req.query.u); continue outer; }',
   'iteration-2 use': 'let u = null;\nfor (let i = 0; i < 2; i++) {\n await fetch(u);\n u = req.query.u;\n}',
   'three-step chain': 'let a = null, b = null, c = null;\nwhile (go()) {\n await fetch(a);\n a = b; b = c; c = req.query.u;\n}',
+  'four-step reverse chain': 'let a = null, b = null, c = null, d = null;\nwhile (go()) {\n await fetch(a);\n a = b; b = c; c = d; d = req.query.u;\n}',
+  'six-step reverse chain': 'let a = null, b = null, c = null, d = null, e = null, f = null, g = null;\nwhile (go()) {\n await fetch(a);\n a = b; b = c; c = d; d = e; e = f; f = g; g = req.query.u;\n}',
+  'long reverse chain (30)': longChain(30, true),
   'switch fallthrough': 'let u = null;\nswitch (m) {\n case 1: u = req.query.u;\n case 2: await fetch(u); break;\n}',
 };
 
@@ -35,6 +46,8 @@ const QUIET = {
   'allow-list guard + continue': 'for (const u of req.body.urls) {\n if (!isAllowedUrl(u)) continue;\n await fetch(u);\n}',
   'allow-list guard + break': 'for (const u of req.body.urls) {\n if (!isAllowedUrl(u)) break;\n await fetch(u);\n}',
   'allow-list guard + return': 'for (const u of req.body.urls) {\n if (!ALLOW.includes(new URL(u).hostname)) { return res.end(); }\n await fetch(u);\n}',
+  'chain ending in a constant': 'let a = null, b = null, c = null, d = null;\nwhile (go()) {\n await fetch(a);\n a = b; b = c; c = d; d = "https://api.example.com";\n}',
+  'long chain ending in a constant (30)': longChain(30, false),
   'tainted var shadowed by constant element': 'for (const u of ["https://a.example.com"]) { await fetch(u); }',
 };
 
@@ -59,7 +72,11 @@ describe('AST SSRF prover — loops and switch bodies are analysed (acorn)', () 
 
 describe('AST SSRF prover — loops and switch bodies are analysed (TypeScript)', () => {
   const ts = loadTs();
-  const skip = ts ? false : 'typescript not resolvable';
+  const skip = ts ? false : 'typescript not resolvable (TS cases NOT RUN)';
+  it('typescript is resolvable (CI installs it; locally a miss reports NOT CHECKED)', (t) => {
+    if (!ts) t.diagnostic('NOT CHECKED: typescript is not resolvable, the .ts cases below are skipped');
+    if (process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true') assert.ok(ts, 'typescript must be installed in CI');
+  });
   for (const [name, body] of Object.entries(FIRE)) {
     it(`FIRE: ${name}`, { skip }, () => {
       const res = analyzeSsrfAst(wrap(body), 'src/h.ts', { ts });
@@ -72,4 +89,23 @@ describe('AST SSRF prover — loops and switch bodies are analysed (TypeScript)'
       assert.deepEqual(lines(wrap(body), 'src/h.ts', { ts }), []);
     });
   }
+});
+
+describe('AST SSRF prover — loop fixpoint stays fast on pathological input', () => {
+  it('60 nested loops with a sink finish quickly and fire once', () => {
+    let body = 'await fetch(req.query.u);';
+    for (let i = 0; i < 60; i += 1) body = `while (go${i}()) { ${body} }`;
+    const t0 = Date.now();
+    const res = analyzeSsrfAst(wrap(body), 'src/h.js');
+    assert.equal(res.findings.length, 1);
+    assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0}ms`);
+  });
+  it('a 3000-case switch finishes quickly and fires once', () => {
+    const cases = Array.from({ length: 3000 }, (_, i) => `case ${i}: x = ${i}; break;`).join('\n');
+    const body = `let x = 0;\nswitch (m) {\n${cases}\n default: await fetch(req.query.u);\n}`;
+    const t0 = Date.now();
+    const res = analyzeSsrfAst(wrap(body), 'src/h.js');
+    assert.equal(res.findings.length, 1);
+    assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0}ms`);
+  });
 });

@@ -6,14 +6,18 @@
  * Taint state is a map of tainted names, so the join of two states is the union
  * of their keys. A loop body may run zero or many times: it is walked on a copy
  * of the incoming state, re-walked with whatever it added (taint assigned in
- * iteration 1 is live in iteration 2) until no name is added or MAX_PASSES is
- * reached, then joined back. A validation inside the body only clears the copy,
+ * iteration 1 is live in iteration 2) until
+ * the state stops growing, then joined back. The state only grows and the names
+ * are finite, so it terminates: the pass bound is the number of distinct names in
+ * the loop plus one. If a hard cap is hit while the state still changes (never
+ * expected), every name the loop assigns becomes tainted, the conservative
+ * answer, never a silent pass. A validation inside the body only clears the copy,
  * so a guard inside the loop quietens the sink after it and nothing else.
  * Each `switch` case is a branch; a case that falls through inherits the
  * previous case's state; all case states are joined back.
  */
 
-const MAX_PASSES = 4;
+const HARD_CAP = 256;
 const CONTROL_FLOW_TYPES = new Set([
   'ForStatement', 'ForOfStatement', 'ForInStatement', 'WhileStatement',
   'DoWhileStatement', 'SwitchStatement', 'LabeledStatement',
@@ -26,6 +30,23 @@ function union(into, from) {
     if (!into.has(k)) { into.set(k, v); grew = true; }
   }
   return grew;
+}
+
+/** Distinct identifier names in a loop and the subset it assigns to. */
+function loopNames(root) {
+  const all = new Set();
+  const assigned = new Set();
+  const stack = [root];
+  while (stack.length) {
+    const n = stack.pop();
+    if (!n || typeof n !== 'object') continue;
+    if (Array.isArray(n)) { for (const c of n) stack.push(c); continue; }
+    if (n.type === 'Identifier' && n.name) all.add(n.name);
+    if (n.type === 'AssignmentExpression' && n.left && n.left.type === 'Identifier') assigned.add(n.left.name);
+    if (n.type === 'VariableDeclarator' && n.id && n.id.type === 'Identifier') assigned.add(n.id.name);
+    for (const k of Object.keys(n)) if (k !== 'loc') stack.push(n[k]);
+  }
+  return { count: all.size, assigned };
 }
 
 function createControlFlow({ runStmts, evalExpr, bindPatternNames, branchStmts }) {
@@ -46,13 +67,22 @@ function createControlFlow({ runStmts, evalExpr, bindPatternNames, branchStmts }
     }
   }
 
+  function taintAssigned(state, assigned) {
+    const first = [...state.values()][0];
+    if (!first) return;
+    for (const name of assigned) if (!state.has(name)) state.set(name, first);
+  }
+
   function runLoop(s, env, derived, onSink, onReturn) {
     const each = s.type === 'ForOfStatement' || s.type === 'ForInStatement';
     let elementTaint = null;
     if (each) elementTaint = evalExpr(s.right, env, derived, onSink);
     else if (s.type === 'ForStatement') runHead(s.init, env, derived, onSink, onReturn);
     const state = new Map(env);
-    for (let pass = 0; pass < MAX_PASSES; pass += 1) {
+    const names = loopNames(s);
+    const cap = Math.min(HARD_CAP, names.count + 1);
+    let settled = false;
+    for (let pass = 0; pass < cap; pass += 1) {
       const passEnv = new Map(state);
       const passDerived = new Map(derived);
       if (each) bindElement(s.left, elementTaint, passEnv);
@@ -60,8 +90,9 @@ function createControlFlow({ runStmts, evalExpr, bindPatternNames, branchStmts }
       runStmts(branchStmts(s.body), passEnv, passDerived, onSink, onReturn);
       if (s.type === 'DoWhileStatement' && s.test) evalExpr(s.test, passEnv, passDerived, onSink);
       if (s.type === 'ForStatement') runHead(s.update, passEnv, passDerived, onSink, onReturn);
-      if (!union(state, passEnv)) break;
+      if (!union(state, passEnv)) { settled = true; break; }
     }
+    if (!settled) taintAssigned(state, names.assigned);
     union(env, state);
   }
 
