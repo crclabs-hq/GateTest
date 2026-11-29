@@ -35,6 +35,10 @@ const secrets = (files) => findings(SecretsModule, files, 'secrets:');
 const secuSecret = (files) => findings(SecurityModule, files, 'security:secret');
 const innerHtml = (files) => findings(SecurityModule, files, 'security:innerHTML');
 const KEY = 'Zq8vN3xRt7Lp2KdW';
+// A live-format key, assembled at run time so no fixture line carries a scannable literal.
+const LIVE_BODY = ['Zq8vN3xRt7Lp', '2KdWm5Yb9HcF'].join('');
+const LIVE_KEY = ['sk', 'live', LIVE_BODY].join('_');
+const LOOKAROUND_SRC = `const token = "${['sk', 'live'].join('_')}_(?=${LIVE_BODY})(.*)";\n`;
 
 describe('secrets: values that are not credentials (RealVuln holdout)', () => {
   it('QUIET: a validator message in a password slot', async () => {
@@ -67,10 +71,15 @@ describe('secrets: values that are not credentials (RealVuln holdout)', () => {
     assert.ok((await secrets({ 'db.ts': `export const u = process.env.DATABASE_URL || "postgres://app:${KEY}@db.internal:5432/app";\n` })).length > 0);
   });
   it('FIRES: a live key inside lookaround syntax is not a regex fragment', async () => {
-    assert.ok((await secrets({ 'k.ts': 'const token = "sk_live_(?=Zq8vN3xRt7Lp2KdWm5Yb9HcF)(.*)";\n' })).length > 0); // merjax:allow-secret
+    assert.ok((await secrets({ 'k.ts': LOOKAROUND_SRC })).length > 0);
+  });
+  it('MUTATION: with the live-credential guard disabled the lookaround line is quieted (the control is real)', async () => {
+    const real = SecretsModule.prototype._carriesLiveCredential;
+    SecretsModule.prototype._carriesLiveCredential = () => false;
+    try { assert.deepStrictEqual(await secrets({ 'k.ts': LOOKAROUND_SRC }), []); } finally { SecretsModule.prototype._carriesLiveCredential = real; }
   });
   it('FIRES: a live key inside a validator-shaped sentence under errors.<slot>', async () => {
-    assert.ok((await secrets({ 'k.ts': 'errors.password = "Password sk_live_Zq8vN3xRt7Lp2KdWm5Yb9HcF is required.";\n' })).length > 0); // merjax:allow-secret
+    assert.ok((await secrets({ 'k.ts': `errors.password = "Password ${LIVE_KEY} is required.";\n` })).length > 0);
   });
   it('FIRES: a live-format provider key is never quieted', async () => {
     assert.ok((await secrets({ 'k.ts': `const message = "Token is required."; const t = "ghp_${'a1B2c3D4e5'.repeat(4).slice(0, 36)}";\n` })).length > 0);
