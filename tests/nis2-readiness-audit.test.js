@@ -7,10 +7,11 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFileSync, spawnSync } = require('node:child_process');
-const { auditNis2Readiness, signNis2Envelope, verifyNis2Envelope } = require('../src/core/nis2-readiness-audit');
+const { DISCLAIMER, NIS2_PREDICATE_TYPE, MANIFEST_NAME_LIST, auditNis2Readiness, signNis2Envelope, verifyNis2Envelope } = require('../src/core/nis2-readiness-audit');
 
 const CLI = path.join(__dirname, '..', 'bin', 'gatetest-nis2-audit.js');
 const NOW = '2026-11-28T12:00:00.000Z';
+const proven = (ruleId) => ({ rules: [{ ruleId, module: 'nis2Readiness', tp: 100, fp: 0, controlPairs: 1 }] });
 const tmpDirs = [];
 
 function makeDir(files = {}) {
@@ -63,29 +64,32 @@ describe('EU NIS2 readiness auditor — control pairs for all 5 rules', () => {
 
   it('Art. 23 control pair: fires nis2-incident-24h-72h-sla-breach on >24h/>72h/>30d, quiet on 24/72/30', () => {
     const bad = auditNis2Readiness(makeDir({ 'nis2-policy.json': compliant({ earlyWarningHours: 36, incidentNotificationHours: 96, finalReportDays: 45 }) }), { now: NOW });
-    assert.equal(bad.verdict, 'BLOCKED');
-    assert.equal(bad.exitCode, 1);
+    assert.equal(bad.verdict, 'ADVISORY');
+    assert.equal(bad.exitCode, 0);
+    assert.ok(bad.findings.every((f) => f.severity === 'ADVISORY'));
+    const blocked = auditNis2Readiness(makeDir({ 'nis2-policy.json': compliant({ earlyWarningHours: 36 }) }), { now: NOW, ledger: proven('nis2-incident-24h-72h-sla-breach') });
+    assert.equal(blocked.verdict, 'BLOCKED'); assert.equal(blocked.exitCode, 1);
     assert.deepEqual(bad.findings.map((f) => f.ruleId), ['nis2-incident-24h-72h-sla-breach']);
     assert.equal(auditNis2Readiness(makeDir({ 'nis2-policy.json': compliant() }), { now: NOW }).verdict, 'PASSED');
   });
 
   it('Art. 21(2)(j) control pair: fires nis2-mfa-not-enforced when MFA or essential admin MFA missing', () => {
     const bad = auditNis2Readiness(makeDir({ 'nis2.json': compliant({ phishingResistantAdminMfa: false }) }), { now: NOW });
-    assert.equal(bad.verdict, 'BLOCKED');
+    assert.equal(bad.verdict, 'ADVISORY');
     assert.deepEqual(bad.findings.map((f) => f.ruleId), ['nis2-mfa-not-enforced']);
     assert.equal(auditNis2Readiness(makeDir({ 'nis2.json': compliant({ entityType: 'important', phishingResistantAdminMfa: false }) }), { now: NOW }).verdict, 'PASSED');
   });
 
   it('Art. 21(2)(d) control pair: fires nis2-supply-chain-vetting-missing when SBOM false or interval > 365', () => {
     const bad = auditNis2Readiness(makeDir({ 'security-governance.json': compliant({ sbomRequired: false, supplierAssessmentIntervalDays: 400 }) }), { now: NOW });
-    assert.equal(bad.verdict, 'BLOCKED');
+    assert.equal(bad.verdict, 'ADVISORY');
     assert.deepEqual(bad.findings.map((f) => f.ruleId), ['nis2-supply-chain-vetting-missing']);
     assert.equal(auditNis2Readiness(makeDir({ 'security-governance.json': compliant({ sbomRequired: true, supplierAssessmentIntervalDays: 365 }) }), { now: NOW }).verdict, 'PASSED');
   });
 
   it('Art. 21(2)(h) control pair: fires nis2-crypto-policy-incomplete on TLS 1.1 / unencrypted / rotation > 365', () => {
     const bad = auditNis2Readiness(makeDir({ 'nis2.json': compliant({ minTlsVersion: '1.1', encryptionAtRest: false, keyRotationDays: 730 }) }), { now: NOW });
-    assert.equal(bad.verdict, 'BLOCKED');
+    assert.equal(bad.verdict, 'ADVISORY');
     assert.deepEqual(bad.findings.map((f) => f.ruleId), ['nis2-crypto-policy-incomplete']);
     assert.equal(auditNis2Readiness(makeDir({ 'nis2.json': compliant({ minTlsVersion: '1.2', encryptionAtRest: true, keyRotationDays: 365 }) }), { now: NOW }).verdict, 'PASSED');
   });
@@ -122,7 +126,7 @@ describe('NOT CHECKED honesty, symlink defense, Ed25519 DSSE & CLI', () => {
     assert.equal(bad.ok, false); assert.equal(bad.status, 'INVALID');
   });
 
-  it('CLI end-to-end: audit, sign, verify, BLOCKED exit 1, usage exit 2', () => {
+  it('CLI end-to-end: audit, sign, verify, ADVISORY exit 0, usage exit 2', () => {
     const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519', { publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
     const work = makeDir({ 'repo/nis2.json': compliant(), 'priv.pem': privateKey, 'pub.pem': publicKey });
     const outPath = path.join(work, 'envelope.dsse.json');
@@ -133,9 +137,45 @@ describe('NOT CHECKED honesty, symlink defense, Ed25519 DSSE & CLI', () => {
     assert.equal(JSON.parse(verifyOut).ok, true);
 
     const blocked = spawnSync(process.execPath, [CLI, '--dir', makeDir({ 'nis2.json': compliant({ mfaRequired: false }) }), '--now', NOW, '--json'], { encoding: 'utf8' });
-    assert.equal(blocked.status, 1);
-    assert.equal(JSON.parse(blocked.stdout).verdict, 'BLOCKED');
+    assert.equal(blocked.status, 0);
+    assert.equal(JSON.parse(blocked.stdout).verdict, 'ADVISORY');
 
     assert.equal(spawnSync(process.execPath, [CLI, '--unknown-flag'], { encoding: 'utf8' }).status, 2);
+  });
+});
+
+describe('evidence gate, JSONC, disclaimer', () => {
+  it('PASSED requires file:line evidence per control; a partial manifest never reads PASSED', () => {
+    const full = auditNis2Readiness(makeDir({ 'nis2.json': compliant() }), { now: NOW });
+    assert.ok(full.controls.every((c) => c.status === 'PASSED' && c.evidenceCount >= 1 && /^nis2\.json:\d+$/.test(c.evidenceAt)));
+    const part = auditNis2Readiness(makeDir({ 'nis2.json': { lastManagementTrainingAt: '2026-10-01T00:00:00Z' } }), { now: NOW });
+    assert.notEqual(part.verdict, 'PASSED');
+    assert.equal(part.controls.find((c) => c.ruleId === 'nis2-board-training-overdue').status, 'PASSED');
+    assert.ok(part.controls.filter((c) => c.status !== 'PASSED').length >= 4);
+  });
+
+  it('no manifest: NOT CHECKED with a reason naming the files looked for; JSONC is read, broken JSON is NOT CHECKED for that file only', () => {
+    const none = auditNis2Readiness(makeDir({}), { now: NOW });
+    assert.equal(none.verdict, 'NOT CHECKED'); assert.ok(none.notChecked.length > 0);
+    for (const name of MANIFEST_NAME_LIST) assert.ok(none.notChecked[0].reason.includes(name));
+    const dir = makeDir({ 'nis2.json': '// c\n{ "lastManagementTrainingAt": "2026-10-01T00:00:00Z", /* x */ }\n', 'docs/nis2-policy.json': '{ nope' });
+    const rep = auditNis2Readiness(dir, { now: NOW });
+    assert.deepEqual(rep.notChecked.map((n) => n.file), ['docs/nis2-policy.json']);
+    assert.equal(rep.controls.find((c) => c.ruleId === 'nis2-board-training-overdue').status, 'PASSED');
+    assert.match(spawnSync(process.execPath, [CLI, '--help'], { encoding: 'utf8' }).stdout, /Manifest schema/);
+  });
+
+  it('not an attestation: disclaimer in markdown, JSON, DSSE and --help; predicate type is technical-evidence', () => {
+    const { renderMarkdown } = require('../src/core/nis2-readiness-audit');
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519', { publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+    const rep = auditNis2Readiness(makeDir({ 'nis2.json': compliant() }), { now: NOW });
+    const md = renderMarkdown(rep);
+    assert.ok(NIS2_PREDICATE_TYPE.includes('/technical-evidence/') && !/attest/i.test(NIS2_PREDICATE_TYPE));
+    assert.equal(rep.disclaimer, DISCLAIMER); assert.ok(md.includes(DISCLAIMER));
+    assert.ok(!/attest|Type II|conformity/i.test(md.replace(DISCLAIMER, '')));
+    const env = signNis2Envelope(rep, privateKey);
+    assert.equal(JSON.parse(Buffer.from(env.payload, 'base64').toString('utf8')).predicate.disclaimer, DISCLAIMER);
+    assert.equal(verifyNis2Envelope(env, publicKey).ok, true);
+    assert.ok(spawnSync(process.execPath, [CLI, '--help'], { encoding: 'utf8' }).stdout.includes(DISCLAIMER));
   });
 });

@@ -5,7 +5,7 @@
 
 const {
   auditNis2Readiness, signNis2Envelope, verifyNis2Envelope,
-  renderMarkdown, readFileNoFollow, atomicWriteNoFollow,
+  renderMarkdown, readFileNoFollow, atomicWriteNoFollow, DISCLAIMER, MANIFEST_SCHEMA_HELP,
 } = require('../src/core/nis2-readiness-audit');
 
 const VALUE_FLAGS = new Map([
@@ -43,7 +43,7 @@ const die = (msg, code = 2) => { process.stderr.write(`[gatetest-nis2-audit] ${m
 function run() {
   let args;
   try { args = parseArgs(process.argv.slice(2)); } catch (err) { die(`${err.message}\n${USAGE.trimEnd()}`, 2); }
-  if (args.help) { process.stdout.write(USAGE); process.exit(0); }
+  if (args.help) { process.stdout.write(`${USAGE}\n${DISCLAIMER}\nA control reads PASSED only when a manifest key proves it (file:line shown); otherwise NOT CHECKED. Findings are ADVISORY unless the rule has proven standing in website/app/data/rule-standing.json.\n${MANIFEST_SCHEMA_HELP}\n`); process.exit(0); }
 
   if (args.verifyEnvelope) {
     const envRead = readFileNoFollow(args.verifyEnvelope);

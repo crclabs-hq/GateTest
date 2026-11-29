@@ -8,8 +8,13 @@ const crypto = require('node:crypto');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDir } = require('./walk-excludes');
+const { standingFor } = require('./rule-standing');
+const { stripJsonc } = require('./jsonc');
 
-const NIS2_PREDICATE_TYPE = 'https://gatetest.io/schemas/nis2-readiness-audit/v1';
+const NIS2_PREDICATE_TYPE = 'https://gatetest.io/technical-evidence/nis2-readiness-audit/v1';
+const DISCLAIMER = 'Technical evidence only. This is not an attestation, certification or assessment of legal or regulatory compliance.';
+const NO_EVIDENCE_REASON = 'no evidence for this control found in the files read';
+const MODULE_NAME = 'nis2Readiness';
 const SCHEMA_VERSION = 'gatetest.nis2-readiness-audit.v1';
 const DEFAULT_MAX_TRAINING_AGE_DAYS = 365;
 const MS_PER_DAY = 86400000;
@@ -18,14 +23,26 @@ const MAX_WALK_DEPTH = 6;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const TLS_VER_RE = /(?:tls\s*v?)?(\d+)\.(\d+)/i;
-const MANIFEST_BASENAMES = new Set(['nis2.json', 'nis2-policy.json', 'security-governance.json']);
+const MANIFEST_NAME_LIST = Object.freeze(['nis2.json', 'nis2-policy.json', 'security-governance.json']);
+const MANIFEST_BASENAMES = new Set(MANIFEST_NAME_LIST);
+const MANIFEST_SCHEMA_HELP = [
+  `Manifest files looked for (JSON, comments allowed): ${MANIFEST_NAME_LIST.join(', ')}`,
+  'Manifest schema (a control with no matching key is NOT CHECKED or, when its section is present but incomplete, reported as a finding):',
+  '  entityType: "essential"|"important"',
+  '  incidentReporting|csirtReporting|csirt: { earlyWarningHours, incidentNotificationHours, finalReportDays }   (Art. 23(4): 24h / 72h / one month)',
+  '  accessControl|access: { mfaRequired: bool, phishingResistantAdminMfa: bool }',
+  '  supplyChain|supplyChainSecurity: { sbomRequired: bool, supplierAssessmentIntervalDays }',
+  '  cryptography|crypto|cryptoPolicy: { minTlsVersion, encryptionAtRest: bool, keyRotationDays }',
+  '  governance|management|boardGovernance: { lastManagementTrainingAt: ISO-8601 date }',
+  'Limits other than the Art. 23(4) timelines (TLS 1.2, 365 days for supplier assessment, key rotation and training, phishing-resistant admin MFA) are this auditor\'s policy defaults, not numbers fixed by NIS2.',
+].join('\n');
 
 const NIS2_RULES = Object.freeze({
   'nis2-incident-24h-72h-sla-breach': Object.freeze({ id: 'nis2-incident-24h-72h-sla-breach', article: 'NIS2 Art. 23', defaultSeverity: 'BLOCKED', shortDescription: 'CSIRT incident reporting SLA missing or exceeds 24h/72h/30d limits' }),
-  'nis2-mfa-not-enforced': Object.freeze({ id: 'nis2-mfa-not-enforced', article: 'NIS2 Art. 21(2)(j)', defaultSeverity: 'BLOCKED', shortDescription: 'Access-control policy fails to enforce MFA or phishing-resistant admin MFA' }),
+  'nis2-mfa-not-enforced': Object.freeze({ id: 'nis2-mfa-not-enforced', article: 'NIS2 Art. 21(2)(j)', defaultSeverity: 'BLOCKED', shortDescription: 'Access-control policy fails to enforce MFA, or phishing-resistant admin MFA (a GateTest policy default)' }),
   'nis2-supply-chain-vetting-missing': Object.freeze({ id: 'nis2-supply-chain-vetting-missing', article: 'NIS2 Art. 21(2)(d)', defaultSeverity: 'BLOCKED', shortDescription: 'Supply-chain policy missing SBOM requirement or <=365d supplier risk assessment' }),
-  'nis2-crypto-policy-incomplete': Object.freeze({ id: 'nis2-crypto-policy-incomplete', article: 'NIS2 Art. 21(2)(h)', defaultSeverity: 'BLOCKED', shortDescription: 'Cryptography policy missing TLS >= 1.2, encryption at rest, or <=365d key rotation' }),
-  'nis2-board-training-overdue': Object.freeze({ id: 'nis2-board-training-overdue', article: 'NIS2 Art. 20', defaultSeverity: 'ADVISORY', shortDescription: 'Management-body cybersecurity governance training date is missing or overdue' }),
+  'nis2-crypto-policy-incomplete': Object.freeze({ id: 'nis2-crypto-policy-incomplete', article: 'NIS2 Art. 21(2)(h)', defaultSeverity: 'BLOCKED', shortDescription: 'Cryptography policy missing TLS >= 1.2, encryption at rest, or <=365d key rotation (GateTest policy defaults)' }),
+  'nis2-board-training-overdue': Object.freeze({ id: 'nis2-board-training-overdue', article: 'NIS2 Art. 20', defaultSeverity: 'ADVISORY', shortDescription: 'Management-body cybersecurity training date is missing or older than the 365-day policy default (Art. 20(2) says regular training)' }),
 });
 
 const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
@@ -125,28 +142,38 @@ function parseTlsVersion(val) {
   return m ? Number(`${m[1]}.${m[2]}`) : null;
 }
 
-function evaluateManifest(doc, relPath, opts, findings) {
-  const push = (ruleId, message) => { const m = NIS2_RULES[ruleId]; findings.push({ ruleId, article: m.article, severity: m.defaultSeverity, file: relPath, message }); };
+/** BLOCKED only for a rule with proven standing in the rule-standing ledger (none today); otherwise ADVISORY. */
+function severityFor(ruleId, ledger) {
+  const stamp = standingFor(ruleId, MODULE_NAME, ledger ? { ledger } : {});
+  return stamp && stamp.state === 'proven' ? 'BLOCKED' : 'ADVISORY';
+}
+
+function evaluateManifest(doc, relPath, opts, findings, evidence) {
+  const push = (ruleId, message) => { const m = NIS2_RULES[ruleId]; findings.push({ ruleId, article: m.article, severity: m.defaultSeverity === 'BLOCKED' ? severityFor(ruleId, opts.ledger) : m.defaultSeverity, file: relPath, message }); };
+  const ok = (ruleId, key, signal) => evidence.push({ ruleId, article: NIS2_RULES[ruleId].article, file: relPath, line: opts.lineOf(key), signal });
 
   const inc = section(doc, ['incidentReporting', 'csirtReporting', 'csirt']);
   const sla = [];
   if (!isPosNum(inc.earlyWarningHours) || inc.earlyWarningHours > 24) sla.push(`earlyWarningHours=${inc.earlyWarningHours ?? 'missing'} (>24h)`);
   if (!isPosNum(inc.incidentNotificationHours) || inc.incidentNotificationHours > 72) sla.push(`incidentNotificationHours=${inc.incidentNotificationHours ?? 'missing'} (>72h)`);
   if (!isPosNum(inc.finalReportDays) || inc.finalReportDays > 30) sla.push(`finalReportDays=${inc.finalReportDays ?? 'missing'} (>30d)`);
-  if (sla.length) push('nis2-incident-24h-72h-sla-breach', `CSIRT reporting SLA non-compliant: ${sla.join('; ')}`);
+  if (sla.length) push('nis2-incident-24h-72h-sla-breach', `CSIRT reporting targets do not meet the Art. 23(4) timelines: ${sla.join('; ')}`);
+  else ok('nis2-incident-24h-72h-sla-breach', 'earlyWarningHours', 'reporting targets within 24h / 72h / 30d');
 
   const ac = section(doc, ['accessControl', 'access']);
   const isEssential = String(doc.entityType || 'essential').trim().toLowerCase() !== 'important';
   const mfa = [];
   if (ac.mfaRequired !== true) mfa.push('mfaRequired !== true');
-  if (isEssential && ac.phishingResistantAdminMfa !== true) mfa.push('phishingResistantAdminMfa !== true (essential entity)');
+  if (isEssential && ac.phishingResistantAdminMfa !== true) mfa.push('phishingResistantAdminMfa !== true (essential entity; GateTest policy default)');
   if (mfa.length) push('nis2-mfa-not-enforced', `Access-control MFA incomplete: ${mfa.join('; ')}`);
+  else ok('nis2-mfa-not-enforced', 'mfaRequired', 'MFA required');
 
   const sc = section(doc, ['supplyChain', 'supplyChainSecurity']);
   const scErr = [];
   if (sc.sbomRequired !== true) scErr.push('sbomRequired !== true');
   if (!isPosNum(sc.supplierAssessmentIntervalDays) || sc.supplierAssessmentIntervalDays > 365) scErr.push(`supplierAssessmentIntervalDays=${sc.supplierAssessmentIntervalDays ?? 'missing'} (>365d)`);
   if (scErr.length) push('nis2-supply-chain-vetting-missing', `Supply-chain vetting incomplete: ${scErr.join('; ')}`);
+  else ok('nis2-supply-chain-vetting-missing', 'sbomRequired', 'SBOM required and supplier assessment within 365 days');
 
   const cr = section(doc, ['cryptography', 'crypto', 'cryptoPolicy']);
   const crErr = [];
@@ -155,13 +182,15 @@ function evaluateManifest(doc, relPath, opts, findings) {
   if (cr.encryptionAtRest !== true) crErr.push('encryptionAtRest !== true');
   if (!isPosNum(cr.keyRotationDays) || cr.keyRotationDays > 365) crErr.push(`keyRotationDays=${cr.keyRotationDays ?? 'missing'} (>365d)`);
   if (crErr.length) push('nis2-crypto-policy-incomplete', `Cryptography policy incomplete: ${crErr.join('; ')}`);
+  else ok('nis2-crypto-policy-incomplete', 'minTlsVersion', 'TLS 1.2+, encryption at rest and key rotation within 365 days');
 
   const gov = section(doc, ['governance', 'management', 'boardGovernance']);
   const trainingMs = typeof gov.lastManagementTrainingAt === 'string' && gov.lastManagementTrainingAt.trim() ? Date.parse(gov.lastManagementTrainingAt) : NaN;
   if (!Number.isFinite(trainingMs)) push('nis2-board-training-overdue', 'Management-body cybersecurity training date (lastManagementTrainingAt) missing or invalid');
   else {
     const ageDays = Math.floor((opts.nowMs - trainingMs) / MS_PER_DAY);
-    if (ageDays > opts.maxTrainingAgeDays) push('nis2-board-training-overdue', `Management-body training is ${ageDays} day(s) old (exceeds ${opts.maxTrainingAgeDays}-day limit)`);
+    if (ageDays > opts.maxTrainingAgeDays) push('nis2-board-training-overdue', `Management-body training is ${ageDays} day(s) old (exceeds the ${opts.maxTrainingAgeDays}-day policy default; Art. 20(2) says regular training)`);
+    else ok('nis2-board-training-overdue', 'lastManagementTrainingAt', `management training ${ageDays} day(s) old`);
   }
 }
 
@@ -171,26 +200,43 @@ function auditNis2Readiness(targetDir, options = {}) {
   const maxTrainingAgeDays = options.maxTrainingAgeDays != null ? Number(options.maxTrainingAgeDays) : DEFAULT_MAX_TRAINING_AGE_DAYS;
   if (!isPosNum(maxTrainingAgeDays)) throw new Error(`Invalid maxTrainingAgeDays: ${options.maxTrainingAgeDays}`);
 
-  const findings = []; const notChecked = []; const manifests = [];
-  for (const item of discoverManifests(targetDir, notChecked)) {
+  const findings = []; const evidence = []; const notChecked = []; const manifests = [];
+  const found = discoverManifests(targetDir, notChecked);
+  if (found.length === 0 && notChecked.length === 0) notChecked.push({ file: '.', reason: `no NIS2 manifest found; looked for: ${MANIFEST_NAME_LIST.join(', ')}` });
+  for (const item of found) {
     const read = readFileNoFollow(item.full, MAX_FILE_BYTES);
     if (!read.ok) { notChecked.push({ file: item.rel, reason: read.reason }); continue; }
     let parsed;
-    try { parsed = JSON.parse(read.buf.toString('utf8')); } catch (err) { notChecked.push({ file: item.rel, reason: `invalid JSON: ${err.message}` }); continue; }
+    const text = read.buf.toString('utf8');
+    try { parsed = JSON.parse(text); } catch (err) {
+      void err; /* error-ok: retried as JSONC */
+      try { parsed = JSON.parse(stripJsonc(text)); } catch (err2) { notChecked.push({ file: item.rel, reason: `invalid JSON: ${err2.message}` }); continue; }
+    }
     if (!isPlainObj(parsed)) { notChecked.push({ file: item.rel, reason: 'manifest root must be a JSON object' }); continue; }
     manifests.push({ file: item.rel, sha256: sha256Hex(read.buf), entityType: String(parsed.entityType || 'essential') });
-    evaluateManifest(parsed, item.rel, { nowMs, maxTrainingAgeDays }, findings);
+    const rawLines = text.split(/\r?\n/);
+    const lineOf = (key) => { const idx = rawLines.findIndex((l) => l.includes(`"${key}"`)); return idx === -1 ? 1 : idx + 1; };
+    evaluateManifest(parsed, item.rel, { nowMs, maxTrainingAgeDays, ledger: options.ledger, lineOf }, findings, evidence);
   }
   findings.sort((a, b) => (a.severity === b.severity ? 0 : (a.severity === 'BLOCKED' ? -1 : 1)) || cmpStr(a.ruleId, b.ruleId) || cmpStr(a.file, b.file) || cmpStr(a.message, b.message));
   notChecked.sort((a, b) => cmpStr(a.file, b.file) || cmpStr(a.reason, b.reason));
   const blockingCount = findings.filter((f) => f.severity === 'BLOCKED').length;
   const advisoryCount = findings.filter((f) => f.severity === 'ADVISORY').length;
-  const verdict = blockingCount > 0 ? 'BLOCKED' : (manifests.length === 0 ? 'NOT CHECKED' : (advisoryCount > 0 ? 'ADVISORY' : 'PASSED'));
+  const controls = Object.values(NIS2_RULES).map((r) => {
+    const matched = findings.filter((f) => f.ruleId === r.id); const ev = evidence.filter((e) => e.ruleId === r.id);
+    const status = matched.some((f) => f.severity === 'BLOCKED') ? 'BLOCKED' : (matched.length > 0 ? 'ADVISORY' : (ev.length > 0 ? 'PASSED' : 'NOT CHECKED'));
+    const first = ev[0];
+    return { ruleId: r.id, article: r.article, status, evidenceCount: ev.length, findingCount: matched.length, ...(status === 'NOT CHECKED' ? { reason: NO_EVIDENCE_REASON } : {}), ...(first && status === 'PASSED' ? { evidenceAt: `${first.file}:${first.line}` } : {}) };
+  });
+  const uncovered = controls.filter((c) => c.status === 'NOT CHECKED').length;
+  const partialReason = uncovered > 0 || notChecked.length > 0 ? `${uncovered} of ${controls.length} controls NOT CHECKED, ${notChecked.length} file(s) not read` : null;
+  const verdict = blockingCount > 0 ? 'BLOCKED' : (evidence.length === 0 && findings.length === 0 ? 'NOT CHECKED' : (advisoryCount > 0 || partialReason ? 'ADVISORY' : 'PASSED'));
+  if (verdict === 'NOT CHECKED' && notChecked.length === 0) notChecked.push({ file: '.', reason: `no evidence for any control found in the manifests read; looked for: ${MANIFEST_NAME_LIST.join(', ')}` });
   const report = {
-    schemaVersion: SCHEMA_VERSION, directive: 'EU 2022/2555 (NIS2)', verdict, exitCode: exitCodeForVerdict(verdict),
+    schemaVersion: SCHEMA_VERSION, disclaimer: DISCLAIMER, directive: 'EU 2022/2555 (NIS2)', verdict, exitCode: exitCodeForVerdict(verdict), ...(partialReason && verdict !== 'NOT CHECKED' ? { partial: partialReason } : {}),
     evaluatedAt: new Date(nowMs).toISOString(), maxTrainingAgeDays,
     summary: { manifestsAudited: manifests.length, blockingCount, advisoryCount, notCheckedCount: notChecked.length },
-    manifests, findings, notChecked,
+    controls, evidence, manifests, findings, notChecked,
   };
   report.reportSha256 = sha256Hex(canonicalJson(report));
   return report;
@@ -237,20 +283,25 @@ function verifyNis2Envelope(envelope, publicKeyPem, opts = {}) {
   const subDigest = statement.subject && statement.subject[0] && statement.subject[0].digest && statement.subject[0].digest.sha256;
   if (!safeEqualText(subDigest, sha256Hex(canonicalJson(statement.predicate)))) return fail('Subject SHA-256 digest does not match predicate');
   const report = statement.predicate;
+  if (!isPlainObj(report) || report.disclaimer !== DISCLAIMER) return fail('Predicate is missing the technical-evidence disclaimer');
+  const hasBlocking = Array.isArray(report.findings) && report.findings.some((f) => f && f.severity === 'BLOCKED');
+  if (report.verdict === 'BLOCKED' && !hasBlocking) return fail('Predicate verdict contradicts findings/coverage');
+  if (report.verdict === 'PASSED' && (hasBlocking || !Array.isArray(report.controls) || report.controls.some((c) => c.status !== 'PASSED') || (Array.isArray(report.notChecked) && report.notChecked.length > 0))) return fail('Predicate verdict contradicts findings/coverage');
   return { ok: true, status: 'VERIFIED', verdict: report.verdict, exitCode: 0, keyId: matchedKeyId, statement, report, reason: `Verified Ed25519 DSSE envelope (keyid=${matchedKeyId}, verdict=${report.verdict})` };
 }
 
 function renderMarkdown(report) {
   const s = report.summary || {};
   const lines = [
-    '# GateTest EU NIS2 Directive Readiness Audit', '',
+    '# GateTest EU NIS2 Directive Technical Evidence Report', '', `> ${DISCLAIMER}`, ...(report.partial ? [`> PARTIAL: ${report.partial}`] : []), '',
     `- **Verdict:** \`${report.verdict}\` | **Evaluated (UTC):** ${report.evaluatedAt} | **SHA-256:** \`${report.reportSha256 || 'none'}\``,
     `- **Audited:** ${s.manifestsAudited || 0} manifest(s) | **Findings:** ${s.blockingCount || 0} BLOCKED, ${s.advisoryCount || 0} ADVISORY, ${s.notCheckedCount || 0} NOT CHECKED`, '',
   ];
-  if (!report.findings || !report.findings.length) lines.push('_No NIS2 readiness findings._');
+  lines.push('## Control evidence', ...(report.controls || []).map((c) => `- **${c.article}** (\`${c.ruleId}\`): \`${c.status}\` (evidence items: ${c.evidenceCount}, findings: ${c.findingCount})${c.evidenceAt ? ` evidence at \`${c.evidenceAt}\`` : ''}${c.reason ? ` - ${c.reason}` : ''}`), '');
+  if (!report.findings || !report.findings.length) lines.push('_No NIS2 findings._');
   else lines.push('| Severity | Rule | Article | File | Detail |', '| --- | --- | --- | --- | --- |', ...report.findings.map((f) => `| \`${f.severity}\` | \`${f.ruleId}\` | ${f.article} | \`${f.file}\` | ${f.message} |`));
   if (report.notChecked && report.notChecked.length) lines.push('', '## Not Checked', '', ...report.notChecked.map((nc) => `- \`${nc.file}\`: ${nc.reason}`));
   return `${lines.join('\n')}\n`;
 }
 
-module.exports = { NIS2_PREDICATE_TYPE, SCHEMA_VERSION, DEFAULT_MAX_TRAINING_AGE_DAYS, NIS2_RULES, auditNis2Readiness, signNis2Envelope, verifyNis2Envelope, renderMarkdown, readFileNoFollow, atomicWriteNoFollow, exitCodeForVerdict };
+module.exports = { DISCLAIMER, MANIFEST_SCHEMA_HELP, MANIFEST_NAME_LIST, NIS2_PREDICATE_TYPE, SCHEMA_VERSION, DEFAULT_MAX_TRAINING_AGE_DAYS, NIS2_RULES, auditNis2Readiness, signNis2Envelope, verifyNis2Envelope, renderMarkdown, readFileNoFollow, atomicWriteNoFollow, exitCodeForVerdict };
