@@ -150,7 +150,7 @@ jobs:
       # merge-base the step above proved resolves; with no base the rule
       # prints "not checked" instead of passing quietly.
       - name: No-Slop banned lines (Craig 2026-11-04, added lines only)
-        run: GATETEST_NO_TELEMETRY=1 node bin/gatetest.js --module noSlop --since origin/main
+        run: GATETEST_NO_TELEMETRY=1 node scripts/lib/first-party-cli.js --module noSlop --since origin/main
 
       # GT-P.2 (decision D-7): a living doc changes with the code it covers.
       # docs/LIVING-DOCS.json lists each doc and its globs; a change to covered
@@ -356,8 +356,8 @@ jobs:
       - name: Self-scan and full scan as concurrent lanes
         run: >-
           node scripts/ci/run-lanes.js --timeout-ms 1200000
-          --lane 'self-scan=export GATETEST_NO_TELEMETRY=1 GATETEST_REPORT_DIR="$(mktemp -d)" && node bin/gatetest.js --suite quick --parallel'
-          --lane 'full-scan=export GATETEST_NO_TELEMETRY=1 GATETEST_REPORT_DIR="$(mktemp -d)" && node bin/gatetest.js --suite full --confidence-threshold 0.95 --parallel --skip-module mutation --skip-module e2e --skip-module unitTests --skip-module dataIntegrity --skip-module cveFeed'
+          --lane 'self-scan=export GATETEST_NO_TELEMETRY=1 GATETEST_REPORT_DIR="$(mktemp -d)" && node scripts/lib/first-party-cli.js --suite quick --parallel'
+          --lane 'full-scan=export GATETEST_NO_TELEMETRY=1 GATETEST_REPORT_DIR="$(mktemp -d)" && node scripts/lib/first-party-cli.js --suite full --confidence-threshold 0.95 --parallel --skip-module mutation --skip-module e2e --skip-module unitTests --skip-module dataIntegrity --skip-module cveFeed'
 
       # Last, because it is the heaviest step and the likeliest to hit the
       # runner's memory ceiling; everything cheaper has already reported.

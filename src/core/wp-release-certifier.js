@@ -16,6 +16,7 @@ const { classifySpdxLicense } = require('./license-graph');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDirAt } = require('./walk-excludes');
+const { hasBlockingStanding } = require('./rule-standing-gate');
 
 const CERTIFICATION_PREDICATE_TYPE = 'https://gatetest.io/attestations/wp-release-certification/v1';
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
@@ -296,7 +297,9 @@ function certifyWordPressPlugin(pluginDir, opts = {}) {
 
   for (const fileRec of collected.phpFiles) {
     for (const f of analyzePhpWordPress(fileRec.content, fileRec.path).findings) {
-      blockingFindings.push({ file: fileRec.path, line: f.line || 1, ruleId: f.rule, severity: f.severity || 'error', blocking: true, source: 'php-ast', message: f.message, remediation: f.suggestion || 'Sanitize, escape, or authorize this operation before release.' });
+      // An AST hit blocks only with measured ledger standing; otherwise it is advisory (Doctrine 16).
+      const blocks = hasBlockingStanding(f.rule, 'wp-release-certifier', { ledger: opts.ledger });
+      (blocks ? blockingFindings : advisoryFindings).push({ file: fileRec.path, line: f.line || 1, ruleId: f.rule, severity: blocks ? (f.severity || 'error') : 'warning', blocking: blocks, source: 'php-ast', message: f.message, remediation: f.suggestion || 'Sanitize, escape, or authorize this operation before release.' });
     }
     analyzePhpHygiene(fileRec, advisoryFindings);
   }

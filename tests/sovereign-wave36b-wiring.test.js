@@ -139,7 +139,8 @@ describe('Wave 36B — read-only zero-egress MCP enterprise tools', () => {
     fs.mkdirSync(wpDir);
     fs.writeFileSync(path.join(wpDir, 'bad.php'), '<?php echo $_GET["x"]; ?>');
     const wpRes = parseMcpOk(dispatchEnterpriseSovereignTool('sovereign_wp_certify', { dir: wpDir, workspaceRoot: ws }));
-    assert.equal(wpRes.verdict, 'BLOCKED');
+    // Phase 1: an unledgered AST hit is reported but advisory, never BLOCKED.
+    assert.equal(wpRes.verdict, 'ADVISORY');
 
     const agentDir = path.join(ws, 'agent-ok');
     fs.mkdirSync(agentDir);

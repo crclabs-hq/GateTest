@@ -13,7 +13,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { makeTempDir } = require('./helpers/tmp-dir');
-const { FIRST_PARTY_OWNER } = require('../src/core/admin-override');
+const FP = require('../src/core/licensed-modules');
 
 const SLOPPY = [
   '// TODO: fix',
@@ -99,9 +99,11 @@ describe('MCP: (c)/(d) scan_local with a mix', () => {
     assert.match(r.content[0].text, /✅ PASSED/);
   });
 
-  it('control: entitled, the explicit list runs noSlop and finds the slop', async () => {
+  it('control: entitled, the explicit list runs noSlop and finds the slop', async (t) => {
+    FP.grantFirstParty();
+    t.after(() => FP._revokeFirstParty());
     const { handleScanLocal } = await load();
-    const r = await handleScanLocal({ path: project(SLOPPY, 'App.jsx', { owner: FIRST_PARTY_OWNER }), modules: ['noSlop', 'syntax'], format: 'full' });
+    const r = await handleScanLocal({ path: project(SLOPPY, 'App.jsx'), modules: ['noSlop', 'syntax'], format: 'full' });
     assert.notStrictEqual(r.isError, true);
     assert.doesNotMatch(r.content[0].text, /NOT CHECKED/);
     assert.match(r.content[0].text, /noSlop:/);
