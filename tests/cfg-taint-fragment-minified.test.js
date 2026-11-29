@@ -11,7 +11,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const { analyzeJsTaint } = require('../src/core/cfg-taint');
-const { minifiedReason } = require('../src/core/minified-source');
+const { splitMinified } = require('../src/core/minified-source');
 
 const hrefTemplate = (value) => [
   'function show(li, id, message) {',
@@ -49,11 +49,43 @@ describe('cfg-taint: minified bundles are NOT CHECKED', () => {
   it('judged by content, not name: a hand-written file called bundle.min.js is analysed', () => {
     assert.strictEqual(analyzeJsTaint(body, '/app/bundle.min.js').status, 'analyzed');
   });
-  it('minifiedReason: short, wrapped source is not minified; a long first line, a single dense line and a very long line are', () => {
-    assert.strictEqual(minifiedReason('const a = 1;\n'.repeat(400)), null);
-    assert.match(minifiedReason(`${'x'.repeat(1200)}\nfoo();\n`), /first line/);
-    assert.match(minifiedReason('a=1;b=2;'.repeat(100)), /one dense line/);
-    assert.match(minifiedReason(`// banner\n${'y'.repeat(6000)}\n`), /a line is/);
-    assert.strictEqual(minifiedReason('short'), null);
+  it('NOT CHECKED: a bundle that is only long lines, however many', () => {
+    const bundle = `/*! banner */\n${`var a=1;${'b=c(d);'.repeat(300)}\n`.repeat(4)}`;
+    assert.match(analyzeJsTaint(bundle, '/app/chunk.js').error, /^minified:/);
+  });
+  it('splitMinified: wrapped source untouched; one dense line is whole-file minified', () => {
+    assert.strictEqual(splitMinified('const a = 1;\n'.repeat(400)).reason, null);
+    assert.strictEqual(splitMinified('short').reason, null);
+    assert.match(splitMinified('a=1;b=2;'.repeat(100)).reason, /one dense line/);
+  });
+});
+
+// A long DATA or literal line is skipped, never a reason to silence the code beside it
+// (review of #10844: each repro below reported 1 finding on main).
+describe('cfg-taint: a long data line does not silence real taint', () => {
+  const route = "app.get('/x',(req,res)=>{eval(req.query.c)})";
+  const fires = (src) => {
+    const r = analyzeJsTaint(src, '/app/server.js');
+    assert.strictEqual(r.status, 'analyzed');
+    assert.deepStrictEqual(r.findings.map((f) => f.sink), ['code-eval']);
+    return r;
+  };
+  it('FIRES: a ~1.2k `const DATA=[...]` first line, then a route that evals request input', () => {
+    const r = fires(`const DATA=[${'1,'.repeat(600)}1];\n${route}\n`);
+    assert.deepStrictEqual(r.summary.skippedLongLines, [1]);
+    assert.strictEqual(r.findings[0].line, 2);
+  });
+  it('FIRES: a single 5200-character base64 line beside the route', () => {
+    fires(`const B64="${'QUJD'.repeat(1300)}";\n${route}\n`);
+  });
+  it('FIRES: twenty data lines of 300+ characters average beside the route', () => {
+    const data = Array.from({ length: 20 }, (_, i) => `const d${i}="${'z'.repeat(320)}";`).join('\n');
+    fires(`${data}\n${route}\n`);
+  });
+  it('NOT CHECKED: the same route inside the long line of a real bundle', () => {
+    const bundle = `/*! v1 */\n${'var a=1;'.repeat(150)}${route}\n`;
+    const r = analyzeJsTaint(bundle, '/app/server.js');
+    assert.strictEqual(r.status, 'not_checked_minified');
+    assert.deepStrictEqual(r.findings, []);
   });
 });

@@ -62,6 +62,14 @@ describe('python constant flow: decidable branch', () => {
   it('FIRES: a loop may rebind the name, so the earlier constant is not proven', () => {
     assert.deepStrictEqual(py("bar = 'k'\nfor x in param:\n\tbar = x\neval(bar)"), ['eval']);
   });
+  it('FIRES: a walrus in an if test rebinds the name (QUIET without it)', () => {
+    assert.deepStrictEqual(py("bar = 'k'\nif (bar := param):\n\tpass\neval(bar)"), ['eval']);
+    assert.deepStrictEqual(py("bar = 'k'\nif param == 'a':\n\tpass\neval(bar)"), []);
+  });
+  it('FIRES: a walrus in an elif or while test rebinds the name', () => {
+    assert.deepStrictEqual(py("bar = 'k'\nif param == 'a':\n\tpass\nelif (bar := param):\n\tpass\neval(bar)"), ['eval']);
+    assert.deepStrictEqual(py("bar = 'k'\nwhile (bar := param):\n\tbreak\neval(bar)"), ['eval']);
+  });
   it('FIRES: a global declaration lets another function rebind the name', () => {
     assert.deepStrictEqual(scan('python', 'g.py', "bar = 'k'\ndef set_it(v):\n\tglobal bar\n\tbar = v\ndef view():\n\teval(bar)\n"), ['eval']);
   });

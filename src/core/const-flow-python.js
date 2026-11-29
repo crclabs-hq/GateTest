@@ -62,9 +62,9 @@ function effectsOf(nodes) {
       const ch = n.m[i];
       if ('([{'.includes(ch)) depth += 1; else if (')]}'.includes(ch)) depth -= 1;
       else if (ch === '=' && depth === 0 && !'=!<>'.includes(n.m[i - 1] || ' ') && n.m[i + 1] !== '=') last = i;
-      else if (ch === ':' && n.m[i + 1] === '=') add(assigned, n.m.slice(0, i).split(/[(,\s]/).pop());
     }
     if (last >= 0) add(assigned, n.m.slice(0, last));
+    for (const w of n.m.matchAll(/([A-Za-z_]\w*)\s*:=/g)) assigned.add(w[1]);
     const aug = /^(.*?)(?:\+|-|\*|\/|%|\|)=/.exec(n.m);
     if (aug) add(assigned, aug[1]);
     const f = /\bfor\s+(.+?)\s+in\b/.exec(n.m);
@@ -172,11 +172,21 @@ function guardedName(cond) {
 
 // --- blocks -----------------------------------------------------------------
 
+/** `(name := value)` in a test rebinds `name`: whatever it held before is UNKNOWN (and a container it held is poisoned). */
+function killWalrusTargets(text, S) {
+  for (const m of text.matchAll(/([A-Za-z_]\w*)\s*:=/g)) {
+    F.poison(S.vars.get(m[1]));
+    S.vars.delete(m[1]);
+    S.vars.delete(plainKey(m[1]));
+  }
+}
+
 function runIf(node, S, target, forced) {
   const base = S;
   const live = [];
   let reach = true;
   for (const br of node.branches) {
+    if (br.cond !== null) killWalrusTargets(br.cond, base);
     const t = br.cond === null ? true : F.truth(parseExpr(br.cond, 'py') || { t: 'unk' }, base);
     if (reach && t !== false) {
       const sub = F.cloneState(base);

@@ -19,7 +19,7 @@ const {
   analyzeJsStructuralPatterns,
 } = require('./cfg-taint-patterns');
 const { analyzeJsExtraPatterns } = require('./cfg-taint-extra');
-const { minifiedReason } = require('./minified-source');
+const { splitMinified } = require('./minified-source');
 const { analyzeJsStructuralProvers } = require('./cfg-taint-structural');
 const {
   ALL_SINKS,
@@ -422,8 +422,9 @@ function buildHelperSummaries(namedFns, ctx) {
 
 function analyzeJsTaint(code, filePath, options = {}) {
   // A minified or generated bundle is NOT CHECKED, never a finding at "line 1" (src/core/minified-source.js).
-  const minified = minifiedReason(code);
-  if (minified) return { status: 'not_checked_minified', findings: [], summary: { functionsAnalyzed: 0, helperSummaries: 0 }, error: minified };
+  const split = splitMinified(code);
+  if (split.reason) return { status: 'not_checked_minified', findings: [], summary: { functionsAnalyzed: 0, helperSummaries: 0 }, error: split.reason };
+  code = split.code; // over-long lines are blanked, the rest is analysed
   const ts = options.ts || loadTypeScript();
   const parsed = parseJsAst(code, filePath, options.parseIndex, ts);
   if (parsed.status !== 'ok') {
@@ -476,7 +477,7 @@ function analyzeJsTaint(code, filePath, options = {}) {
   return {
     status: 'analyzed',
     findings,
-    summary: { functionsAnalyzed: namedFns.size, helperSummaries: ctx.returnTaintParams.size + ctx.sinkParams.size },
+    summary: { functionsAnalyzed: namedFns.size, helperSummaries: ctx.returnTaintParams.size + ctx.sinkParams.size, skippedLongLines: split.skippedLines },
   };
 }
 
