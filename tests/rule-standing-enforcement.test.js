@@ -260,7 +260,7 @@ describe('surfaces', () => {
     assert.equal(buildProvenance({}).ruleStanding.enforcement, 'shadow');
   });
 
-  it('the PR comment names grace, warnings and not checked; says nothing when not enforced or nothing changed', () => {
+  it('the PR comment names advisory and not-checked counts, never a grace; says nothing when not enforced or nothing changed', () => {
     const body = renderStandingLines({ enforced: true, graceUntil: '2027-01-17', blockingUnderGrace: 2, notBlockingWarning: 1, notChecked: 1 }).join('\n');
     assert.doesNotMatch(body, /under grace/);
     assert.match(body, /reported as warnings, not blocking/);
