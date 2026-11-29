@@ -1,7 +1,7 @@
 'use strict';
 /**
  * Source-reading helpers hardcoded-url judges a loopback literal by: comment stripping, a function's own
- * body, the ternary-chain else arm, and a constant that only feeds a `.env` writer.
+ * body, and the ternary-chain else arm.
  */
 
 /** Source with // and /* *\/ comments blanked (strings respected), so a comment never declares a fallback. */
@@ -62,31 +62,4 @@ function isNonProdChainElse(window) {
   for (let m = CHAIN_NEXT_ARM_RE.exec(rest); m; m = CHAIN_NEXT_ARM_RE.exec(rest)) rest = rest.slice(m[0].length);
   return !/[;?]/.test(rest) && /['"`]$/.test(rest);
 }
-/** `const BASE_URL = 'http://localhost:3000'` whose every other use is a value in the object passed to a function that writes a `.env` file. */
-function isDeclaredForEnvWriter(before, source) {
-  const d = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*string\s*)?=\s*['"`]$/.exec(before);
-  if (!d) return false;
-  const n = d[1].replace(/\$/g, '\\$');
-  const stripped = stripComments(source);
-  const use = new RegExp(String.raw`(?<![\w$.])${n}(?![\w$])`, 'g');
-  let m;
-  let fed = 0;
-  while ((m = use.exec(stripped)) !== null) {
-    const head = stripped.slice(Math.max(0, m.index - 300), m.index);
-    if (/\b(?:const|let|var)\s+$/.test(head)) continue; // the declaration
-    const call = /([A-Za-z_$][\w$]*)\s*\(\s*\{[^{}()]*$/.exec(head);
-    if (!call || !writesEnvFile(call[1], stripped)) return false;
-    fed += 1;
-  }
-  return fed > 0;
-}
-// A write call whose arguments name a `.env*` file as a string (`fs.writeFile(path.join(cwd, '.env'), …)`):
-// ENV_WRITE_CALL_RE stops at the first `,` or `)`, which a `path.join(…)` first argument contains.
-const ENV_WRITE_BODY_RE = /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|outputFile|outputFileSync)\s*\([^;]*?['"`][^'"`\n]*\.env[\w.]*['"`]/;
-function writesEnvFile(name, source) {
-  const n = name.replace(/\$/g, '\\$');
-  const decl = new RegExp(String.raw`(?:function\s+${n}\b|(?:const|let|var)\s+${n}\s*=)`).exec(source);
-  return !!decl && ENV_WRITE_BODY_RE.test(functionBody(source, decl.index + decl[0].length));
-}
-
-module.exports = { stripComments, functionBody, isNonProdChainElse, isDeclaredForEnvWriter };
+module.exports = { stripComments, functionBody, isNonProdChainElse };
