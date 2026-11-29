@@ -237,8 +237,13 @@ function analyzePython(code, relFile, pkgMap) {
   }
 }
 
-function analyzePhp(code, relFile, pkgMap) {
+class PhpBudgetExceeded extends Error {}
+
+function analyzePhp(code, relFile, pkgMap, opts = {}) {
   const tokens = tokenizePhp(code);
+  let steps = 0;
+  const maxSteps = Number.isFinite(opts.phpStepBudget) ? opts.phpStepBudget : Math.max(100000, tokens.length * 64);
+  const tick = () => { steps += 1; if (steps > maxSteps) throw new PhpBudgetExceeded(`PHP walk exceeded its ${maxSteps}-step budget`); };
   const bindings = new Map(); const instances = new Map();
   const readSegs = (idx) => {
     let i = idx < tokens.length && tokens[idx].value === '\\' ? idx + 1 : idx;
@@ -258,11 +263,23 @@ function analyzePhp(code, relFile, pkgMap) {
     let j = i + 1;
     if (j < tokens.length && tokens[j].type === 'ident' && /^(?:function|const)$/i.test(tokens[j].value)) j += 1;
     while (j < tokens.length && tokens[j].value !== ';') {
+      tick();
       const base = readSegs(j); j = base.next;
       if (base.parts.length === 0) { j += 1; continue; }
+      if (j < tokens.length && tokens[j].value === '{' && tokens[j - 1].value !== '\\') {
+        // Trait-adaptation block (`use T { a as b; X::y insteadof Z; }`): not an import, skip it balanced.
+        for (let depth = 0; j < tokens.length; j += 1) {
+          tick();
+          if (tokens[j].value === '{') depth += 1;
+          else if (tokens[j].value === '}' && (depth -= 1) === 0) { j += 1; break; }
+        }
+        break;
+      }
       if (j < tokens.length && tokens[j].value === '{') {
         for (j += 1; j < tokens.length && tokens[j].value !== '}';) {
+          tick();
           const sub = readSegs(j); j = sub.next;
+          if (sub.parts.length === 0) { j += 1; continue; }
           if (sub.parts.length > 0) j = reg([...base.parts, ...sub.parts], j, tokens[i].line);
           if (j < tokens.length && tokens[j].value === ',') j += 1;
         }
@@ -319,7 +336,10 @@ function extractImportedSymbols(files, opts = {}) {
       } else analyzeEstree(parsed.ast, rel, pkgMap);
       parsedFiles += 1;
     } else if (PY_EXTS.has(ext)) { analyzePython(content, rel, pkgMap); parsedFiles += 1; }
-    else if (PHP_EXTS.has(ext)) { analyzePhp(content, rel, pkgMap); parsedFiles += 1; }
+    else if (PHP_EXTS.has(ext)) {
+      try { analyzePhp(content, rel, pkgMap, opts); parsedFiles += 1; }
+      catch (err) { if (!(err instanceof PhpBudgetExceeded)) throw err; notChecked.push({ file: rel, reason: err.message }); }
+    }
   }
   return { status: parsedFiles === 0 ? 'not_checked' : 'checked', parsedFiles, skippedTestFiles, notChecked, packages: pkgMap };
 }
