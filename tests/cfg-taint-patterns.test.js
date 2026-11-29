@@ -200,6 +200,21 @@ describe('JS/TS Generalizable AST/CFG Security Pattern Provers', () => {
     ].join('\n');
     assert.deepStrictEqual(analyzeJsTaint(listing, '/app/server.js').findings, [], 'readdirSync-derived url must stay quiet');
 
+    const axiosShape = [
+      "import path from 'path'; import url from 'url';",
+      'let dirs;',
+      'const __filename = url.fileURLToPath(import.meta.url);',
+      'const __dirname = path.dirname(__filename);',
+      'function listDirs(root) { const files = fs.readdirSync(root); const dirs = []; for (const f of files) dirs.push(f); return dirs; }',
+      'function tpl() {',
+      "  const links = dirs.map(function (dir) { const url = '/' + dir; return '<li><a href=\"' + url + '\">' + url + '</a></li>'; });",
+      "  return '<ul>' + links.join('') + '</ul>';",
+      '}',
+      'dirs = listDirs(__dirname);',
+      'http.createServer(function (req, res) { let url = req.url; res.end(tpl()); });',
+    ].join('\n');
+    assert.deepStrictEqual(analyzeJsTaint(axiosShape, '/app/axios-server.js').findings, [], 'a handler-local `url` must not poison the template scope');
+
     const request = [
       'function page(req) {',
       '  const url = req.query.next;',

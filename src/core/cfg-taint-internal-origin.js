@@ -27,6 +27,7 @@ const PURE_VALUE_METHODS = new Set([
   'map', 'filter', 'flatMap', 'slice', 'sort', 'reverse', 'concat', 'join', 'toString', 'trim',
   'toLowerCase', 'toUpperCase', 'replace', 'replaceAll', 'split', 'at', 'find', 'flat',
 ]);
+const PATH_CALLS = new Set(['path.dirname', 'path.basename', 'path.join', 'path.resolve', 'path.normalize', 'path.relative', 'path.extname', 'url.fileURLToPath', 'process.cwd']);
 const MAX_DEPTH = 12;
 
 function walk(node, visit) {
@@ -40,13 +41,63 @@ function walk(node, visit) {
   }
 }
 
-function declarationsOf(program, name) {
-  const inits = [];
-  walk(program, (n) => {
-    if (n.type === 'VariableDeclarator' && n.id && n.id.type === 'Identifier' && n.id.name === name) inits.push(n.init);
-    return true;
-  });
-  return inits;
+const parentCache = new WeakMap();
+
+/** node -> parent for one program, built once. */
+function parentsOf(program) {
+  let map = parentCache.get(program);
+  if (map) return map;
+  map = new WeakMap();
+  const link = (node) => {
+    for (const key of Object.keys(node)) {
+      if (key === 'loc' || key === 'range') continue;
+      const val = node[key];
+      for (const child of Array.isArray(val) ? val : [val]) {
+        if (child && typeof child === 'object' && child.type) { map.set(child, node); link(child); }
+      }
+    }
+  };
+  link(program);
+  parentCache.set(program, map);
+  return map;
+}
+
+/** Walk `scope` without entering nested functions, calling visit(node). */
+function walkScope(scope, visit) {
+  const go = (node, isRoot) => {
+    if (!node || typeof node !== 'object') return;
+    if (!isRoot && FN_TYPES.has(node.type)) { visit(node); return; }
+    visit(node);
+    for (const key of Object.keys(node)) {
+      if (key === 'loc' || key === 'range') continue;
+      const val = node[key];
+      if (Array.isArray(val)) val.forEach((c) => go(c, false));
+      else if (val && typeof val === 'object' && val.type) go(val, false);
+    }
+  };
+  go(scope.type === 'Program' ? scope : scope.body, true);
+}
+
+/** Nearest enclosing function-or-program scope that declares `name`: { scope, param, inits }. */
+function resolveDeclaration(identNode, program) {
+  const parents = parentsOf(program);
+  for (let scope = parents.get(identNode); scope; scope = parents.get(scope)) {
+    if (!FN_TYPES.has(scope.type) && scope.type !== 'Program') continue;
+    const name = identNode.name;
+    const isParam = (scope.params || []).some((p) => p.type === 'Identifier' && p.name === name);
+    const inits = []; let declared = false;
+    walkScope(scope, (n) => {
+      if (n.type === 'VariableDeclarator' && n.id && n.id.type === 'Identifier' && n.id.name === name) { declared = true; if (n.init) inits.push(n.init); }
+      if (n.type === 'FunctionDeclaration' && n.id && n.id.name === name && n !== scope) declared = true;
+    });
+    if (!isParam && !declared) continue;
+    walk(program, (n) => { // reassignments anywhere: `dirs = listDirs(...)`
+      if (n.type === 'AssignmentExpression' && n.operator === '=' && n.left.type === 'Identifier' && n.left.name === name) inits.push(n.right);
+      return true;
+    });
+    return { scope, isParam, declared, inits };
+  }
+  return null;
 }
 
 function findFunction(program, name) {
@@ -74,26 +125,22 @@ function bodyEvidence(fnNode) {
   return ev;
 }
 
-/** The callback parameter `name` of `recv.map(function (name) {...})` is internal when `recv` is. */
-function iterationParamIsInternal(program, name, depth) {
-  let result = false;
-  walk(program, (n) => {
-    if (result) return false;
-    if (n.type !== 'CallExpression' || !n.callee || n.callee.type !== 'MemberExpression') return true;
-    if (!ITERATION_METHODS.has(n.callee.property && n.callee.property.name)) return true;
-    const cb = (n.arguments || []).find((a) => FN_TYPES.has(a.type)
-      && (a.params || []).some((p) => p.type === 'Identifier' && p.name === name));
-    if (cb && isInternalOrigin(n.callee.object, program, depth + 1)) result = true;
-    return !result;
-  });
-  return result;
+/** The callback parameter of `recv.map(function (name) {...})` is internal when `recv` is. */
+function iterationParamIsInternal(fnScope, program, depth) {
+  const call = parentsOf(program).get(fnScope);
+  if (!call || call.type !== 'CallExpression' || !(call.arguments || []).includes(fnScope)) return false;
+  if (!call.callee || call.callee.type !== 'MemberExpression') return false;
+  if (!ITERATION_METHODS.has(call.callee.property && call.callee.property.name)) return false;
+  return isInternalOrigin(call.callee.object, program, depth + 1);
 }
 
 function callIsInternal(expr, program, depth) {
   const callee = expr.callee;
+  if (!callee) return false; // a non-ESTree call node (TypeScript adapter): not provable, stays untrusted
   if (callee.type === 'MemberExpression') {
     const prop = callee.property && callee.property.name;
     if (FS_LISTING_CALLS.has(prop)) return true;
+    if (PATH_CALLS.has(memberPath(callee))) return (expr.arguments || []).every((a) => isInternalOrigin(a, program, depth + 1));
     if (!PURE_VALUE_METHODS.has(prop) || !isInternalOrigin(callee.object, program, depth + 1)) return false;
     return (expr.arguments || []).every((a) => FN_TYPES.has(a.type) || isInternalOrigin(a, program, depth + 1));
   }
@@ -105,11 +152,11 @@ function callIsInternal(expr, program, depth) {
   return ev.listsFs && !ev.request;
 }
 
-function identifierIsInternal(name, program, depth) {
-  if (BUILD_CONSTANTS.has(name)) return true;
-  const inits = declarationsOf(program, name);
-  if (inits.length > 0) return inits.every((init) => init && isInternalOrigin(init, program, depth + 1));
-  return iterationParamIsInternal(program, name, depth);
+function identifierIsInternal(node, program, depth) {
+  const decl = resolveDeclaration(node, program);
+  if (!decl) return BUILD_CONSTANTS.has(node.name);
+  if (decl.isParam) return iterationParamIsInternal(decl.scope, program, depth);
+  return decl.inits.length > 0 && decl.inits.every((init) => isInternalOrigin(init, program, depth + 1));
 }
 
 function isInternalOrigin(expr, program, depth = 0) {
@@ -121,7 +168,8 @@ function isInternalOrigin(expr, program, depth = 0) {
     case 'LogicalExpression': return isInternalOrigin(expr.left, program, depth + 1) && isInternalOrigin(expr.right, program, depth + 1);
     case 'ConditionalExpression':
       return isInternalOrigin(expr.consequent, program, depth + 1) && isInternalOrigin(expr.alternate, program, depth + 1);
-    case 'Identifier': return identifierIsInternal(expr.name, program, depth);
+    case 'Identifier': return identifierIsInternal(expr, program, depth);
+    case 'MetaProperty': return true; // import.meta
     case 'MemberExpression':
       if (REQUEST_SOURCE_RE.test(memberPath(expr) || '')) return false;
       return isInternalOrigin(expr.object, program, depth + 1);
