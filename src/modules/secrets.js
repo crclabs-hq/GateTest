@@ -1740,8 +1740,7 @@ class SecretsModule extends BaseModule {
         totalSecrets += 1;
         result.addCheck(`secrets:${relPath}`, false, {
           severity: this._isTestPath(relUnix) ? 'warning' : 'error',
-          file: relPath,
-          line: 1,
+          file: relPath, line: 1, ...(this._isTestPath(relUnix) ? {} : { liveFormatCredential: true }),
           message: 'Private key material is committed in this file',
           details: [{ type: 'Private Key', line: 1, preview: path.basename(file) }],
           suggestion: 'Remove the key from the repository, rotate it, and add the file pattern to .gitignore',
@@ -1807,7 +1806,8 @@ class SecretsModule extends BaseModule {
         //   test tree, fixture         info
         //   prose, could be live       error at confidence 1 (lifted out of the doc discount)
         //   prose, illustration        info
-        const live = found.some((f) => f.live);
+        const live = found.some((f) => f.live); // Stamped from the matched values themselves (never a rule name): a vendor-shaped, non-example, non-synthetic key outside a test tree.
+        const liveFormat = !isTest && found.some((f) => f.live && VENDOR_SHAPED_TYPES.has(f.type.replace(/ \(.*\)$/, '')));
         const details = found.map(({ live: _live, shape: _shape, ...f }) => f);
         // Pattern name, line, first four characters and length of each match,
         // never a value: what the owner needs to triage (stored as `evidence`).
@@ -1841,7 +1841,7 @@ class SecretsModule extends BaseModule {
           details,
           // An explicit confidence wins over the signal-based score, so this
           // lifts a vendor-shaped credential back out of the doc discount.
-          ...(isProse && live ? { confidence: 1 } : {}),
+          ...(isProse && live ? { confidence: 1 } : {}), ...(liveFormat ? { liveFormatCredential: true } : {}),
           suggestion,
         });
       }
