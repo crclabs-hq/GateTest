@@ -49,7 +49,7 @@ Control pairs to add (Doctrine 3), landing with stage 1b: a target equal to a de
 
 ### 2.3 Dogfood (replaces ADR-005 3.8 targets)
 
-The first engagements are on **staging copies** of GateTest, Gluecron and Tallrig (Mode S from their own repos first, then Mode H if staging hosts exist), never on gatetest.io, gluecron.com or tallrig.com. The signed scope in Craig's name stands.
+The first engagements are on **staging copies** of GateTest, Gluecron and Tallrig (Mode S from their own repos first, then Mode H if staging hosts exist). After those, P1 production-safe runs (section 2.3) on gatetest.io, gluecron.com and tallrig.com under a production addendum signed by Craig, in a window he picks, with low rates because they share a host (ADR-005 3.8). P2 on our own estate only after stage 3 and the P1 runs. The signed scope in Craig's name stands.
 
 ## 3. The engagement procedure (agency-grade)
 
