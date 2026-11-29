@@ -2,8 +2,8 @@
 
 **Status:** PROPOSED, 2026-11-29. This is a design only. The PR that adds this file changes no code, package manifest, price or public copy. Stage 1 needs a new dev dependency (Boss Rule 2) and waits for Craig. Stage 4 decides which packs are paid and where they are sold (Boss Rules 3 and 8) and also waits for Craig.
 **Mandate (owner Craig, 2026-11-29):** "Whatever we do, we must make sure that we are not Open source … It is not. It never was meant to be. And we need to try and fix what we can there." The same day: "ship it so it works, and put it on the website, update our npm package."
-**Plan items:** none yet. The proposed items are in section 9.
-**Builds on, and does not redesign:** ADR-011 (licensed modules and the `GATETEST_API_KEY` licence check), the sovereign appliance packager (`scripts/package-sovereign-appliance.mjs`, PR 10792), and the 1.64.1 proprietary `LICENSE` (#10479).
+**Plan items:** `GT-F.327` (compiled, proprietary npm packaging; open since 2026-11-25) and decision `D-BM3` (the bundler, Craig), both from ADR-034 section 10 stage 8. This ADR is the detailed design for GT-F.327 and does not open a parallel item. Only the pack entitlement work (stage 4) is new, proposed in section 9. `GT-F.328` (the WordPress plugin as a thin GPL connector that calls the API) depends on GT-F.327 and is unchanged here.
+**Builds on, and does not redesign:** ADR-034 stage 8 (which named the goal and the decision, but no design), ADR-011 (licensed modules and the `GATETEST_API_KEY` licence check), the sovereign appliance packager (`scripts/package-sovereign-appliance.mjs`, PR 10792), and the 1.64.1 proprietary `LICENSE` (#10479).
 **Numbering:** 035 is the next free number. `merjax/main` b895d78a3 holds up to 034, and no remote branch carries an ADR-035 (checked with `git ls-tree` over `git branch -r`, 2026-11-29).
 
 ## 1. What is true today (measured 2026-11-29 on `merjax/main` b895d78a3)
@@ -34,7 +34,7 @@ What this is not: compilation is a deterrent, not cryptographic protection. A de
 | Stage | Change | Retires | Needs |
 |---|---|---|---|
 | 0 | `npm deprecate '@gatetest/cli@<=1.63.0'` and `'@gatetest/mcp-server@<=1.3.0'`, with a message pointing to the proprietary release | new installs of MIT versions | Craig (npm owner account, 2FA) |
-| 1 | Add the bundler as a dev dependency. Generate a static module map (`scripts/generate-module-manifest.js` already exists; extend it to emit `require('./modules/x')` literals) so `registry.js` resolves from the map when bundled. | the computed-path `require` in the shipped artifact | Craig: Boss Rule 2 (dependency) |
+| 1 | Add the bundler chosen in D-BM3 as a dev dependency. Generate a static module map (`scripts/generate-module-manifest.js` already exists; extend it to emit `require('./modules/x')` literals) so `registry.js` resolves from the map when bundled. | the computed-path `require` in the shipped artifact | Craig: D-BM3, Boss Rule 2 (dependency) |
 | 2 | `npm run build:dist` writes `dist/` (bundled, minified, with no source maps in the tarball). `files` becomes `dist/`, `LICENSE`, `README.md` and the runtime data. `bin` points into `dist/`. Repoint the MCP server's `import.meta.resolve` target. Move the VS Code extension to the bundled worker entry: `vscode-extension/.vscodeignore` whitelists `dist/**` instead of `src/**` and `lib/**`, and `vscode-extension/test/packaged-vsix.test.js` asserts that the engine loads from the packaged `.vsix`. Give every `bin/*.js` script its disposition (row 10). | readable `src/` on npm | the stage-1 dependency |
 | 3 | Parity gate in CI: run the source CLI and the `dist/` CLI on the determinism corpus and require identical JSON (ignoring timestamps). The publish workflow refuses to publish when parity fails. | the chance of shipping a bundle that silently drops a module (Doctrine 1) | none |
 | 4 | Packs: add a `pack:<id>` entitlement to `licensed-modules.js`, have `gatetest-audit` check it, add `gatetest-audit` to `bin`, and add the packs to the bundle. Until Craig names which packs are paid, every pack keeps its current state: not on npm, shipped in the appliance. | the gap where the website lists a pack the CLI cannot run | Craig: Boss Rules 3 and 8 (which packs, price, where sold) |
@@ -68,16 +68,14 @@ Each stage is one PR. A bad bundle is caught by the stage-3 parity gate before p
 
 ## 8. Steps that need Craig's hands
 
-1. **Approve the bundler** (esbuild recommended) as a dev dependency. Recorded in `docs/ops/blocking-on-craig.json` `npm-compiled-distribution-bundler`.
+1. **Answer D-BM3, the bundler** (esbuild recommended), as a dev dependency. D-BM3 asks for the packed-artifact facts first; section 1 rows 2, 4, 7 and 10 are those facts. Also recorded in `docs/ops/blocking-on-craig.json` `npm-compiled-distribution-bundler`.
 2. **Run the deprecation** (stage 0). Recorded as `npm-deprecate-mit-versions`.
 3. **Decide pack commercial terms.** Which of the eight packs are paid, the price, and where each is sold (npm with a key, the appliance only, or hosted). Until then, packs stay appliance-only and the website lists them without prices. This is written to `docs/ops/blocking-on-craig.json` in the next owner-docs edit, as the file is in an armed PR now.
 
-## 9. Proposed plan items
+## 9. Plan items
 
-- `GT-F.npm-1`: static module map plus registry map resolution (stage 1).
-- `GT-F.npm-2`: the `dist/` build and the `files`/`bin` switch (stage 2).
-- `GT-F.npm-3`: the parity gate in the publish workflow (stage 3).
-- `GT-F.npm-4`: pack entitlements, plus `gatetest-audit` as a bin (stage 4).
+- Stages 1 to 3 are `GT-F.327`. Its proof stays as written: a package inspection test finds no readable engine source, and the CLI passes its own tests from the packed artifact. This ADR adds the source-vs-dist parity gate (stage 3) and the VS Code packaged test to that proof.
+- Proposed, new: `GT-F.npm-packs`, pack entitlements plus `gatetest-audit` as a bin (stage 4). It depends on GT-F.327 and on Craig's pack terms (section 8, item 3). The orchestrator adds it when `docs/plans/build-plan.json` is next edited.
 
 ## 10. Rules rewritten
 
