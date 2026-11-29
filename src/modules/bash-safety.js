@@ -802,6 +802,8 @@ class BashSafetyModule extends BaseModule {
       const fileAst = parseBashScript(content);
       for (const sw of fileAst.errorSwallows) {
         if (sw.kind === 'or-colon' || sw.kind === 'devnull-or-colon') continue;
+        // `set +e` inside `$( … )` changes the substitution's own subshell, never the script's errexit (spring-petclinic mvnw:64, 69).
+        if (sw.ruleCode === 'set-e-disabled' && sw.inSubstitution) continue;
         if (!astRulesByLine.has(sw.line)) astRulesByLine.set(sw.line, new Set());
         astRulesByLine.get(sw.line).add(sw.ruleCode);
       }
@@ -834,7 +836,7 @@ class BashSafetyModule extends BaseModule {
         const lineAst = parseBashScript(yamlShell, { startLine: lineNum });
         lineRuleCodes = new Set(
           lineAst.errorSwallows
-            .filter((sw) => sw.kind !== 'or-colon' && sw.kind !== 'devnull-or-colon')
+            .filter((sw) => sw.kind !== 'or-colon' && sw.kind !== 'devnull-or-colon' && !(sw.ruleCode === 'set-e-disabled' && sw.inSubstitution))
             .map((sw) => sw.ruleCode),
         );
       }
