@@ -148,6 +148,45 @@ function severityFor(ruleId, ledger) {
   return stamp && stamp.state === 'proven' ? 'BLOCKED' : 'ADVISORY';
 }
 
+const unquote = (v) => String(v).trim().replace(/^["']|["']$/g, '').trim();
+const RBAC_RULE_KEY_RE = /^\s*-?\s*(verbs|resources|apiGroups)\s*:\s*(.*)$/;
+
+/**
+ * Parse one YAML document's RBAC rule lists (verbs, resources, apiGroups) in inline, multi-line flow and block form.
+ * Returns the wildcard line (0 when none) and how many verb entries were read.
+ */
+function parseRoleRules(active, kindIdx) {
+  let start = kindIdx; while (start > 0 && !/^\s*---\s*$/.test(active[start - 1].raw)) start -= 1;
+  let end = kindIdx; while (end < active.length - 1 && !/^\s*---\s*$/.test(active[end + 1].raw)) end += 1;
+  let wildcardLine = 0; let verbCount = 0;
+  const take = (key, items, line) => {
+    for (const it of items) {
+      const v = unquote(it);
+      if (v === '') continue;
+      if (key === 'verbs') verbCount += 1;
+      if (v === '*' && !wildcardLine) wildcardLine = line;
+    }
+  };
+  for (let i = start; i <= end; i += 1) {
+    const m = RBAC_RULE_KEY_RE.exec(active[i].raw);
+    if (!m) continue;
+    const key = m[1]; let rest = m[2].replace(/\s+#.*$/, '').trim();
+    if (rest.startsWith('[')) {
+      let j = i; while (!rest.includes(']') && j < end) { j += 1; rest += ` ${active[j].raw.trim()}`; }
+      take(key, rest.slice(1, rest.indexOf(']') === -1 ? rest.length : rest.indexOf(']')).split(','), active[i].line);
+    } else if (rest !== '') take(key, rest.split(','), active[i].line);
+    else {
+      const baseIndent = active[i].raw.search(/\S/);
+      for (let j = i + 1; j <= end; j += 1) {
+        const im = /^(\s*)-\s*(.*)$/.exec(active[j].raw);
+        if (!im || im[1].length < baseIndent || /^[A-Za-z]+\s*:/.test(im[2])) break;
+        take(key, [im[2].replace(/\s+#.*$/, '')], active[j].line);
+      }
+    }
+  }
+  return { wildcardLine, verbCount };
+}
+
 function evaluateFileControls(relPath, content, findings, evidence, ledger) {
   const active = content.split(/\r?\n/).map((raw, idx) => ({ line: idx + 1, raw, t: raw.trim() }))
     .filter((l) => l.t && !l.t.startsWith('#') && !l.t.startsWith('//') && !l.t.startsWith('/*') && !l.t.startsWith('*'));
@@ -157,7 +196,7 @@ function evaluateFileControls(relPath, content, findings, evidence, ledger) {
   const isCodeowners = path.basename(relPath).toLowerCase() === 'codeowners';
   const isYaml = /\.ya?ml$/i.test(relPath);
   const isProdCtx = /\bprod(?:uction)?\b/i.test(relPath) || PROD_CTX_RE.test(activeText);
-  let roleKindLine = 0; let clusterAdminLine = 0; let broadSubjLine = 0; let changeBypassFound = false;
+  const roleIdxs = []; let clusterAdminLine = 0; let broadSubjLine = 0; let changeBypassFound = false;
   const prodVals = new Map(); const nonProdVals = new Map();
   for (let i = 0; i < active.length; i += 1) {
     const { line, raw } = active[i];
@@ -170,14 +209,20 @@ function evaluateFileControls(relPath, content, findings, evidence, ledger) {
     if ((isProdCtx && DEV_BYPASS_RE.test(raw)) || SHARED_ENV_HOST_RE.test(raw) || (isProdCtx && NONPROD_IN_PROD_RE.test(raw))) add(3, 'BLOCKED', line, 'Production configuration mixes non-production database/secret targets or enables dev bypass (Annex A.8.31).');
     const kv = ENV_KV_HOST_RE.exec(raw);
     if (kv && kv[2]) (/^prod/i.test(kv[1]) ? prodVals : nonProdVals).set(kv[2].trim().toLowerCase(), line);
-    if (!roleKindLine && RBAC_ROLE_KIND_RE.test(raw)) roleKindLine = line;
+    if (RBAC_ROLE_KIND_RE.test(raw)) roleIdxs.push(i);
     if (AUDIT_LOG_ON_RE.test(raw)) ev(1, line, 'audit/access logging enabled');
     if ((STRONG_TLS_RE.test(raw) && !WEAK_TLS_RE.test(raw)) || STRONG_HASH_RE.test(raw) || (CIPHER_KEY_RE.test(raw) && STRONG_CIPHER_RE.test(raw) && !WEAK_CIPHER_VAL_RE.test(raw))) ev(2, line, 'modern TLS floor, strong cipher list or strong password-hash algorithm configured');
     if (isProdCtx && DEV_BYPASS_OFF_RE.test(raw)) ev(3, line, 'dev bypass explicitly off in production context');
     if (CHANGE_GOV_ON_RE.test(raw) || (isYaml && WORKFLOW_ENV_RE.test(raw)) || (isCodeowners && /^\S+\s+@?\S+/.test(raw.trim()))) ev(4, line, 'review/approval gate configured');
     if (CHANGE_BYPASS_RE.test(raw)) { changeBypassFound = true; add(4, 'BLOCKED', line, 'Change-governance configuration explicitly disables review, CODEOWNERS, or CI checks (Annex A.8.32).'); }
   }
-  if (roleKindLine && !clusterAdminLine && !findings.some((f) => f.file === relPath && f.controlId === 'A.8.2')) ev(0, roleKindLine, 'Kubernetes RBAC Role/ClusterRole defined with no wildcard permission');
+  let cleanRoleLine = 0; let wildcardRole = false;
+  for (const idx of roleIdxs) {
+    const info = parseRoleRules(active, idx);
+    if (info.wildcardLine) { wildcardRole = true; add(0, 'BLOCKED', info.wildcardLine, 'Kubernetes Role/ClusterRole grants a wildcard ("*") in verbs, resources or apiGroups (Annex A.8.2).'); }
+    else if (info.verbCount > 0 && !cleanRoleLine) cleanRoleLine = active[idx].line;
+  }
+  if (cleanRoleLine && !wildcardRole && !clusterAdminLine && !findings.some((f) => f.file === relPath && f.controlId === 'A.8.2')) ev(0, cleanRoleLine, 'Kubernetes RBAC Role/ClusterRole with explicit verbs and no wildcard in verbs, resources or apiGroups');
   if (clusterAdminLine && broadSubjLine) add(0, 'BLOCKED', broadSubjLine, 'Kubernetes cluster-admin role bound to broad subject (system:authenticated / default) (Annex A.8.2).');
   if (prodVals.size > 0 && nonProdVals.size > 0 && ![...prodVals.keys()].some((v) => nonProdVals.has(v))) ev(3, [...prodVals.values()][0], 'distinct production and non-production targets');
   for (const [val, line] of prodVals.entries()) { if (nonProdVals.has(val)) add(3, 'BLOCKED', line, `Production and non-production entries share identical target "${val}" (Annex A.8.31).`); }

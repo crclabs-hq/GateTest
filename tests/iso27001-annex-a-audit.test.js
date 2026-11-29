@@ -145,6 +145,26 @@ test('A.8.2 is not evidenced by a non-wildcard action list beside resources = ["
   });
 });
 
+test('A.8.2: a Role with a wildcard in verbs, resources or apiGroups is never evidence, in inline or block form and any position', () => {
+  const roles = {
+    'verbs-inline-later': 'kind: Role\nrules:\n  - apiGroups: [""]\n    resources: ["pods"]\n    verbs: ["get", "*"]\n',
+    'verbs-block': 'kind: Role\nrules:\n  - apiGroups: [""]\n    resources: ["pods"]\n    verbs:\n      - "get"\n      - "*"\n',
+    'resources-inline': 'kind: ClusterRole\nrules:\n  - apiGroups: [""]\n    resources: ["*"]\n    verbs: ["get"]\n',
+    'resources-block': 'kind: ClusterRole\nrules:\n  - apiGroups: [""]\n    resources:\n      - pods\n      - "*"\n    verbs: ["get"]\n',
+    'apigroups-bare': 'kind: Role\nrules:\n  - apiGroups: [*]\n    resources: ["pods"]\n    verbs: ["get"]\n',
+    'verbs-multiline-flow': 'kind: Role\nrules:\n  - resources: ["pods"]\n    verbs: [\n      "get",\n      "*"\n    ]\n',
+  };
+  for (const [name, body] of Object.entries(roles)) {
+    withDir({ 'role.yaml': body }, (dir) => {
+      const c = control(auditIso27001AnnexA({ dir }), 'A.8.2');
+      assert.notEqual(c.status, 'PASSED', name); assert.equal(c.status, 'ADVISORY', name);
+    });
+  }
+  const good = 'kind: ClusterRole\nrules:\n  - apiGroups: [""]\n    resources:\n      - pods\n      - services\n    verbs:\n      - get\n      - list\n---\nkind: Role\nrules:\n  - resources: ["configmaps"]\n    verbs: ["get"]\n';
+  withDir({ 'role.yaml': good }, (dir) => assert.equal(control(auditIso27001AnnexA({ dir }), 'A.8.2').status, 'PASSED'));
+  withDir({ 'role.yaml': `${good}---\nkind: Role\nrules:\n  - resources: ["*"]\n    verbs: ["get"]\n` }, (dir) => assert.equal(control(auditIso27001AnnexA({ dir }), 'A.8.2').status, 'ADVISORY'));
+});
+
 test('report and markdown carry no Statement-of-Applicability wording', () => withDir(ALL_OK, (dir) => {
   const rep = auditIso27001AnnexA({ dir });
   assert.ok(Array.isArray(rep.annexAControls) && rep.soaControls === undefined);
