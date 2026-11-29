@@ -3,6 +3,7 @@
     "The ONE definition of which GateTest rule answers which CWE (Doctrine 4); ADR-034 section 2. Read by scripts/answer-key-precision.js and nothing else.",
     "cweRules: CWE id -> the rule entries that count as 'GateTest flagged this class'. An entry is an exact rule id (`module:rule`, the ruleIdentity of a finding) or a prefix ending in `*`. A rule is scored over every labelled item whose CWE is its CWE or a descendant of it (cweParents).",
     "A finding of a rule that is NOT mapped to the item's CWE on a labelled file is neither a TP nor an FP: it is counted as `unlabelled` so no rule is flattered or blamed for a label that was never about it.",
+    "RealVuln additions (2026-11-29): each rule below was seen firing within 10 lines of a labelled entry of that CWE in the 40-repo RealVuln subset or is the rule whose definition IS that CWE (weak-kdf, nested-quantifier). Seen: secrets near 321 x21, 798 x20, 259 x7; security:secret near 798 x6; tls-security:py-unverified-context near 295 x8; ssrf rules near 918 x6; security:error-detail-leak near 209 x3. Mapping a rule makes it scored, not trusted: its precision on the key is what the scorer then reports. A scan finding of a single file is named `taint:sink:*`, of a cross-file flow `cross-file-taint:sink:*`; both are mapped.",
     "A CWE with items but no mapped rule is reported `not checked: no rule maps`, never silent and never a zero-recall pass."
   ],
   "cweNames": {
@@ -11,22 +12,33 @@
     "327": "Weak cipher", "328": "Weak hash", "330": "Weak randomness", "501": "Trust boundary violation",
     "502": "Unsafe deserialization", "521": "Weak password requirements", "548": "Directory listing exposure",
     "601": "Open redirect", "611": "XXE", "614": "Cookie without Secure", "639": "Insecure direct object reference",
-    "640": "Weak password recovery", "643": "XPath injection", "915": "Mass assignment", "943": "NoSQL injection"
+    "640": "Weak password recovery", "643": "XPath injection", "915": "Mass assignment", "943": "NoSQL injection",
+    "209": "Error message exposes information", "259": "Hard-coded password", "295": "Improper certificate validation",
+    "321": "Hard-coded cryptographic key", "798": "Hard-coded credentials", "916": "Password hash with insufficient effort",
+    "918": "Server-side request forgery", "1333": "Regular expression denial of service"
   },
   "cweParents": { "78": "74", "79": "74", "89": "74", "90": "74", "94": "74", "643": "74", "943": "74" },
   "cweRules": {
-    "22": ["security:path traversal risk", "cross-file-taint:sink:file-read", "cross-file-taint:sink:file-write", "cross-file-taint:sink:path-join"],
+    "22": ["security:path traversal risk", "cross-file-taint:sink:file-read", "cross-file-taint:sink:file-write", "cross-file-taint:sink:path-join", "taint:sink:file-read", "taint:sink:file-write", "taint:sink:path-join"],
     "74": ["security:unsanitized user input in template"],
-    "78": ["security:shell exec without sanitization", "security:shell exec with interpolated input", "python:shell-injection", "cross-file-taint:sink:exec", "cross-file-taint:sink:spawn", "cross-file-taint:sink:child-process"],
-    "79": ["security:innerHTML assignment", "security:document.write()", "security:template auto-escaping disabled (XSS)", "cross-file-taint:sink:dom-inject"],
-    "89": ["security:sql-injection", "java:sql-concat", "python:sql-concat", "cross-file-taint:sink:sql-query"],
-    "94": ["security:eval()", "security:Function constructor", "python:eval", "python:exec", "cross-file-taint:sink:eval", "cross-file-taint:sink:new-function", "cross-file-taint:sink:vm-run"],
+    "78": ["security:shell exec without sanitization", "security:shell exec with interpolated input", "python:shell-injection", "cross-file-taint:sink:exec", "cross-file-taint:sink:spawn", "cross-file-taint:sink:child-process", "taint:sink:exec", "taint:sink:spawn", "taint:sink:child-process"],
+    "79": ["security:innerHTML assignment", "security:document.write()", "security:template auto-escaping disabled (XSS)", "cross-file-taint:sink:dom-inject", "taint:sink:dom-inject"],
+    "89": ["security:sql-injection", "java:sql-concat", "python:sql-concat", "cross-file-taint:sink:sql-query", "taint:sink:sql-query"],
+    "94": ["security:eval()", "security:Function constructor", "python:eval", "python:exec", "cross-file-taint:sink:eval", "cross-file-taint:sink:new-function", "cross-file-taint:sink:vm-run", "taint:sink:eval", "taint:sink:new-function", "taint:sink:vm-run"],
     "327": ["java:cipher-ecb"],
     "330": ["security:Math.random() for a security-sensitive value (use crypto.randomBytes / randomUUID)"],
     "502": ["java:object-input-stream", "python:pickle-load", "python:yaml-unsafe-load"],
-    "601": ["security:open redirect risk", "cross-file-taint:sink:redirect"],
+    "601": ["security:open redirect risk", "cross-file-taint:sink:redirect", "taint:sink:redirect"],
     "614": ["cookie-sec:*"],
-    "943": ["security:NoSQL injection ($where with interpolated input)", "security:NoSQL injection ($where with concatenated input)"]
+    "943": ["security:NoSQL injection ($where with interpolated input)", "security:NoSQL injection ($where with concatenated input)"],
+    "209": ["security:error-detail-leak"],
+    "259": ["secrets", "security:secret"],
+    "295": ["tls-security:py-unverified-context"],
+    "321": ["secrets"],
+    "798": ["secrets", "security:secret"],
+    "916": ["security:weak-kdf"],
+    "918": ["ssrf:tainted-url", "ssrf:unvalidated-url-var"],
+    "1333": ["redos:nested-quantifier"]
   },
   "benchmarkCategoryCwe": {
     "_comment": "Not needed for scoring: the OWASP Benchmark CSV carries the CWE in its own fourth column, which is used. Kept as the human legend for the summary table.",
