@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDir } = require('./walk-excludes');
 const { isTestPath } = require('./test-paths');
+const { sprintfNumericOnly } = require('./go-sprintf-numeric');
 
 const THREE_OPS = new Set(['...', '<<=', '>>=', '&^=']);
 const TWO_OPS = new Set([':=', '==', '!=', '<=', '>=', '&&', '||', '<-', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<', '>>', '&^']);
@@ -214,7 +215,7 @@ function hasDynamicConcat(tokens, start, end, pairs, imp) {
     const t = tokens[i];
     if (t.value === '+') plus = true;
     if (t.type === 'ident') {
-      if (isPkg(t.value, imp, 'fmt', 'fmt') && i + 3 < end && tokens[i + 1].value === '.' && tokens[i + 2].value === 'Sprintf' && tokens[i + 3].value === '(' && pairs[i + 3] > i + 3 && splitTopLevel(tokens, i + 4, pairs[i + 3], pairs, ',').length >= 2) return true;
+      if (isPkg(t.value, imp, 'fmt', 'fmt') && i + 3 < end && tokens[i + 1].value === '.' && tokens[i + 2].value === 'Sprintf' && tokens[i + 3].value === '(' && pairs[i + 3] > i + 3 && splitTopLevel(tokens, i + 4, pairs[i + 3], pairs, ',').length >= 2 && !sprintfNumericOnly(tokens, pairs, i + 3, (a, b) => splitTopLevel(tokens, a, b, pairs, ','))) return true;
       ident = true;
     }
   }

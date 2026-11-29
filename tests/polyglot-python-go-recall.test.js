@@ -130,3 +130,32 @@ describe('polyglot-appsec pack verdicts', () => {
     assert.equal(r.verdict, 'PASSED');
   });
 });
+
+describe('go param-format: numeric verbs with provably numeric arguments', () => {
+  const rules = (body, params) => go(body, params).map((x) => x.rule);
+  const q = (fmtArgs) => `  q := fmt.Sprintf(${fmtArgs})\n  _, _ = db.Query(q)`;
+  it('QUIET: %d with len(), cap(), an int literal, or a locally declared int', () => {
+    assert.deepEqual(rules(q('"SELECT a FROM t LIMIT %d", len(in)')), []);
+    assert.deepEqual(rules(q('"SELECT a FROM t LIMIT %d", cap(in)')), []);
+    assert.deepEqual(rules(q('"SELECT a FROM t LIMIT %d", 10')), []);
+    assert.deepEqual(rules('  var n int\n  _, _ = db.Query(fmt.Sprintf("SELECT a FROM t LIMIT %d", n))'), []);
+    assert.deepEqual(rules('  n := 5\n  _, _ = db.Query(fmt.Sprintf("SELECT a FROM t LIMIT %5d OFFSET %x", n, 3))'), []);
+  });
+  it('FIRES: a string verb or %v with a string parameter, mixed verbs where one argument is the parameter', () => {
+    assert.deepEqual(rules(q('"SELECT a FROM t WHERE x = \'%s\'", in')), ['security:go-sql-param-format']);
+    assert.deepEqual(rules(q('"SELECT a FROM t WHERE x = %v", in')), ['security:go-sql-param-format']);
+    assert.deepEqual(rules(q('"SELECT a FROM t WHERE x = %q", in')), ['security:go-sql-param-format']);
+    assert.deepEqual(rules(q('"SELECT a FROM t WHERE x = \'%s\' LIMIT %d", in, len(in)')), ['security:go-sql-param-format']);
+  });
+  it('FIRES: %d with an argument whose type is not proven numeric (a string parameter, a name never declared int)', () => {
+    assert.deepEqual(rules(q('"SELECT a FROM t LIMIT %d", in')), ['security:go-sql-param-format']);
+    assert.deepEqual(rules(q('"SELECT a FROM t LIMIT %d", in + "x"')), ['security:go-sql-param-format']);
+    assert.deepEqual(rules('  var n string\n  q := fmt.Sprintf("SELECT %d, %s", len(in), n+in)\n  _, _ = db.Query(q)'), ['security:go-sql-param-format']);
+  });
+  it('FIRES (blocking): %d beside a request value is still go-sql-concat', () => {
+    const f = analyzeGoSource(
+      'package x\nimport ("database/sql"; "fmt"; "net/http")\nfunc h(db *sql.DB, r *http.Request, in []string) {\n  _, _ = db.Query(fmt.Sprintf("SELECT %d WHERE x = \'%s\'", len(in), r.FormValue("x")))\n}\n', 'x.go',
+    ).findings;
+    assert.deepEqual(f.map((x) => x.rule), ['security:go-sql-concat']);
+  });
+});
