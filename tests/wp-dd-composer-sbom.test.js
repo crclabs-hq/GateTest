@@ -234,3 +234,26 @@ describe('lazy collectRepoFiles holds one file at a time', () => {
     assert.match(again[0].reason, /exceeds 100 byte cap/);
   });
 });
+
+describe('test and fixture manifests are not SBOM components', () => {
+  const pkg = (n) => `{"name":"${n}","version":"1.0.0","license":"MIT"}`;
+  const names = (root) => Object.values(collectVendorManifests(root).files).join('');
+
+  it('a node_modules under a test/fixture path is skipped; a shipped one is kept', () => {
+    const r = makeTempDir('gt-wpdd-');
+    write(r, 'src/__tests__/fixtures/x/node_modules/fixture-pkg/package.json', pkg('fixture-pkg'));
+    write(r, 'plug/node_modules/shipped-pkg/package.json', pkg('shipped-pkg'));
+    assert.ok(!names(r).includes('fixture-pkg'));
+    assert.ok(names(r).includes('shipped-pkg'));
+  });
+
+  it('a playground proven a harness by its own test files is skipped; one holding no tests is kept', () => {
+    const r = makeTempDir('gt-wpdd-');
+    write(r, 'playground/app/node_modules/play-pkg/package.json', pkg('play-pkg'));
+    write(r, 'playground/app/app.spec.ts', 'it("x", () => {});');
+    assert.ok(!names(r).includes('play-pkg'));
+    const k = makeTempDir('gt-wpdd-');
+    write(k, 'playground/app/node_modules/play-pkg/package.json', pkg('play-pkg'));
+    assert.ok(names(k).includes('play-pkg'), 'control: with no test evidence it is application code');
+  });
+});

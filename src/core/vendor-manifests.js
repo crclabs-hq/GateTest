@@ -13,6 +13,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { isTestPath, harnessRootDirs } = require('./test-paths');
 
 const MAX_BYTES = 32 * 1024 * 1024;
 const MAX_MANIFESTS = 20000;
@@ -118,6 +119,7 @@ function collectVendorManifests(targetDir, opts = {}) {
   let manifestsRead = 0;
   let root;
   try { root = fs.realpathSync(targetDir); } catch (err) { return { files, sources, notChecked: [{ file: '.', reason: (err && err.code) || 'unreadable-directory' }], manifestsRead }; }
+  const harness = harnessRootDirs(root);
   const queue = [{ dir: root, rel: '', depth: 0 }];
   while (queue.length > 0) {
     if (deadline !== null && Date.now() > deadline) { notChecked.push({ file: '.', reason: 'vendor manifest walk stopped at the time budget; later vendor manifests not read' }); break; }
@@ -127,6 +129,8 @@ function collectVendorManifests(targetDir, opts = {}) {
     for (const ent of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       if (ent.isSymbolicLink() || ent.name === '.git') continue;
       const childRel = rel ? `${rel}/${ent.name}` : ent.name;
+      // Test and fixture trees are not shipped product: their manifests are not SBOM components (the one test-path definition).
+      if (ent.isDirectory() && isTestPath(childRel, harness)) continue;
       if (ent.isDirectory() && /^vendor[_-]prefixed$/.test(ent.name)) notChecked.push({ file: childRel, reason: 'prefixed bundled libraries carry no package manifest; their components are not listed in the SBOM' });
       if (ent.isDirectory()) { if (depth < maxDepth) queue.push({ dir: path.join(dir, ent.name), rel: childRel, depth: depth + 1 }); continue; }
       if (!ent.isFile() || manifestsRead >= MAX_MANIFESTS) continue;
