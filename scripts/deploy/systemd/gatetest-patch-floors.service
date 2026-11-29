@@ -1,0 +1,51 @@
+[Unit]
+Description=Regenerate the patch-SLA floors (newest Node and Postgres releases), Doctrine 15
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Writes /var/lib/gatetest/patch-floors.json (the web unit reads it through
+# GATETEST_PATCH_FLOORS, infra/systemd/gatetest-web.service), never the git tree a deploy
+# resets. A fetch or parse failure writes nothing, prints "not checked" and exits 1, so a dead
+# source fails this unit visibly and the old file goes stale on its own 48 h clock.
+# Invoked through env/node, not an executable bit that `git reset --hard` could drop.
+WorkingDirectory=/opt/gatetest
+ExecStart=/usr/bin/env node /opt/gatetest/scripts/generate-patch-floors.js --out /var/lib/gatetest/patch-floors.json
+TimeoutStartSec=120
+Nice=15
+# Sandbox, same set as the other box units: the only write is the state directory and the
+# only network is the two public version indexes.
+User=gatetest
+Group=gatetest
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/gatetest
+InaccessiblePaths=-/var/lib/gatetest/unit-env
+InaccessiblePaths=-/etc/gatetest
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+MemoryMax=256M
+TasksMax=64
+StandardOutput=journal
+StandardError=journal

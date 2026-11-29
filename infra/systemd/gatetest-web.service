@@ -23,6 +23,9 @@ Environment=NODE_OPTIONS=--max-old-space-size=640
 # (website/app/lib/health-composite.js). A key that is present and failing still reads down.
 # A vault value (platform.env, loaded after this line) overrides it at go-live.
 Environment=GATETEST_AI_MODE=byok
+# The patch-floors timer (gatetest-patch-floors.timer) writes here, outside the git tree that
+# every deploy resets; src/core/patch-sla.js reads this path first and falls back to data/.
+Environment=GATETEST_PATCH_FLOORS=/var/lib/gatetest/patch-floors.json
 ExecStart=/usr/local/bin/npm run start -- -p 3000 -H 127.0.0.1
 Restart=on-failure
 RestartSec=2
