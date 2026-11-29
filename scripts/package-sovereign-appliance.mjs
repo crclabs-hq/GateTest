@@ -36,10 +36,10 @@ const OPTIONAL_STATIC_FILES = Object.freeze([
 // Parser packages src/core/parse-index.js (and the ast-* modules) require at runtime. The bundle ships no
 // node_modules, so these are vendored with their licences; a bundle without acorn reports
 // parser_unavailable on every JS/TS file. typescript is only an optional peer dependency of the
-// product: when it is absent from the source tree the manifest records it as not bundled.
+// product and is deliberately NOT bundled (shipping it to customers is a new-dependency decision for
+// the owner): the manifest always records it as not bundled and .ts/.tsx files report NOT CHECKED.
 const VENDORED_PARSERS = Object.freeze([
   { name: 'acorn', required: true, files: ['package.json', 'LICENSE', 'dist/acorn.js', 'dist/acorn.mjs'] },
-  { name: 'typescript', required: false, files: ['package.json', 'LICENSE.txt', 'ThirdPartyNoticeText.txt', 'lib/typescript.js'] },
 ]);
 const CODE_EXTS = new Set(['.js', '.json']);
 const CONTROL_FILES = new Set(['SHA256SUMS', 'release-manifest.json', 'release-manifest.dsse.json']);
@@ -210,6 +210,7 @@ function collectVendoredParsers(sourceReal, engineBundled) {
     spec.files.forEach((f, i) => entries.set(files[i], { abs: path.join(pkgReal, ...f.split('/')), root: pkgReal }));
     packages.push({ name: spec.name, version: String(meta.version || ''), license: String(meta.license || ''), vendored: true, files });
   }
+  packages.push({ name: 'typescript', vendored: false, reason: 'optional peer dependency, deliberately not bundled (.ts/.tsx files report NOT CHECKED)' });
   return { entries, packages };
 }
 

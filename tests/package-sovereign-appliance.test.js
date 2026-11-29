@@ -522,7 +522,11 @@ describe('Sovereign appliance bundle vendors the parsers the engine needs at run
           if (hit) walk(hit); else unresolved.push(`${rel} -> ${spec}`);
         } else {
           const pkg = spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0];
-          if (!bundled.has(`node_modules/${pkg}/package.json`)) unresolved.push(`${rel} -> ${spec}`);
+          if (bundled.has(`node_modules/${pkg}/package.json`)) continue;
+          // typescript is an allowed unresolved optional peer ONLY while the manifest records it as not bundled
+          const rec = (manifest.vendoredPackages || []).find((p) => p.name === pkg);
+          if (pkg === 'typescript' && rec && rec.vendored === false) continue;
+          unresolved.push(`${rel} -> ${spec}`);
         }
       }
     };
@@ -542,8 +546,9 @@ describe('Sovereign appliance bundle vendors the parsers the engine needs at run
       }
       const ts = manifest.vendoredPackages.find((p) => p.name === 'typescript');
       assert.ok(ts, 'typescript is always recorded');
-      if (ts.vendored) assert.ok(fs.existsSync(path.join(out, 'node_modules', 'typescript', 'lib', 'typescript.js')));
-      else assert.match(ts.reason, /not installed/, 'an unbundled typescript states why');
+      assert.strictEqual(ts.vendored, false, 'typescript is never bundled');
+      assert.match(ts.reason, /not bundled/, 'an unbundled typescript states why');
+      assert.ok(!fs.existsSync(path.join(out, 'node_modules', 'typescript')), 'no typescript in the bundle');
       assert.strictEqual(spawnSync(process.execPath, [PACKAGER_SCRIPT, '--verify', out, '--json'], { encoding: 'utf8', timeout: 45000 }).status, 0, 'vendored bundle still verifies');
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   });
@@ -580,6 +585,33 @@ describe('Sovereign appliance bundle vendors the parsers the engine needs at run
       fs.rmSync(path.join(out, 'node_modules', 'acorn'), { recursive: true });
       const broken = audit();
       assert.ok(JSON.stringify(broken.notChecked).includes('parser_unavailable'), 'control: removing acorn reproduces the defect');
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  });
+
+  it('without typescript in the bundle a .ts/.tsx file is NOT CHECKED with a parser reason, never PASSED or a crash', () => {
+    const tmp = makeTempDir('gt-vendor-ts-');
+    try {
+      const { out, manifest } = buildBundle(tmp);
+      assert.ok(!fs.existsSync(path.join(out, 'node_modules', 'typescript')));
+      const target = path.join(tmp, 'repo');
+      fs.mkdirSync(target);
+      fs.writeFileSync(path.join(target, 'a.ts'), 'export const a: number = 1;\n');
+      fs.writeFileSync(path.join(target, 'b.tsx'), 'export const B = () => <div />;\n');
+      const env = { ...process.env, GATETEST_NO_TELEMETRY: '1' };
+      const dir = path.join(tmp, 'report-ts');
+      const r = spawnSync(process.execPath, [path.join(out, 'bin', 'gatetest-audit.js'), target, '--profile=tech-dd-license', '--format=json', `--out-dir=${dir}`], { env, encoding: 'utf8', timeout: 60000 });
+      assert.ok(!/TypeError|ReferenceError|Cannot find module|at .*\.js:\d+/.test(r.stderr), `no crash: ${r.stderr}`);
+      const report = JSON.parse(fs.readFileSync(path.join(dir, 'report.json'), 'utf8'));
+      const nc = JSON.stringify(report.notChecked);
+      assert.ok(/a\.ts/.test(nc) && /b\.tsx/.test(nc), `both TS files are NOT CHECKED: ${nc}`);
+      assert.ok(/parser_unavailable|typescript/.test(nc), 'with a parser reason');
+      assert.strictEqual(report.verdict, 'NOT_CHECKED');
+      // quiet control: the same bundle still parses plain JS
+      fs.writeFileSync(path.join(target, 'ok.js'), "'use strict';\nmodule.exports = 1;\n");
+      const ok = path.join(tmp, 'report-js');
+      spawnSync(process.execPath, [path.join(out, 'bin', 'gatetest-audit.js'), path.join(tmp, 'repo'), '--profile=tech-dd-license', '--format=json', `--out-dir=${ok}`], { env, encoding: 'utf8', timeout: 60000 });
+      assert.ok(!/ok\.js/.test(JSON.stringify(JSON.parse(fs.readFileSync(path.join(ok, 'report.json'), 'utf8')).notChecked)), 'ok.js is parsed');
+      assert.ok(manifest.vendoredPackages.some((p) => p.name === 'typescript' && p.vendored === false));
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   });
 
