@@ -195,7 +195,6 @@ function handleMatch(kind, token, rel, lineNo, assetsMap, findings) {
 }
 
 const INDIRECT_CIPHER_RE = /\bcreate(?:Cipheriv|Decipheriv|Cipher|Decipher)\s*\(\s*([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*[,)]/g;
-const LITERAL_PROP_RE = /\b([A-Za-z_$][\w$]*)['"]?\s*[:=]\s*['"]([^'"\n]{1,64})['"]/g;
 const lastSegment = (expr) => expr.split('.').pop().trim();
 
 const TOKEN_PARENT_RE = /^(?:jwt|jws|jwe|jose|jwk|token|tokens|sign|signing|signature|signer|oauth|oidc|saml)/i;
