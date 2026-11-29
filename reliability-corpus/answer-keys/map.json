@@ -17,6 +17,11 @@
     "321": "Hard-coded cryptographic key", "798": "Hard-coded credentials", "916": "Password hash with insufficient effort",
     "918": "Server-side request forgery", "1333": "Regular expression denial of service"
   },
+  "cweKinds": {
+    "_comment": "Narrows a mapped rule to the kind of finding that IS the CWE (2026-11-30). A finding counts for a CWE listed here only when its kind (its pattern type, or the types of its details) matches the pattern; a CWE not listed answers every finding of its rules. 321 (hard-coded cryptographic key): committed private-key material, or a string literal passed as a JWT signing secret (security:jwt-hardcoded-secret). 259 (hard-coded password): a password-shaped credential. A generic API-key or token finding answers CWE-798 only. No rule exists yet for a literal key passed to createCipheriv or an HMAC call: that gap stays a miss, it is not papered over by a broader pattern.",
+    "321": { "secrets": "private key", "security:secret": "private key" },
+    "259": { "secrets": "password", "security:secret": "password" }
+  },
   "cweParents": { "78": "74", "79": "74", "89": "74", "90": "74", "94": "74", "643": "74", "943": "74" },
   "cweRules": {
     "22": ["security:path traversal risk", "cross-file-taint:sink:file-read", "cross-file-taint:sink:file-write", "cross-file-taint:sink:path-join", "taint:sink:file-read", "taint:sink:file-write", "taint:sink:path-join"],
@@ -34,7 +39,7 @@
     "209": ["security:error-detail-leak"],
     "259": ["secrets", "security:secret"],
     "295": ["tls-security:py-unverified-context"],
-    "321": ["secrets"],
+    "321": ["secrets", "security:secret", "security:jwt-hardcoded-secret"],
     "798": ["secrets", "security:secret"],
     "916": ["security:weak-kdf"],
     "918": ["ssrf:tainted-url", "ssrf:unvalidated-url-var"],

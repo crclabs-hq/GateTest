@@ -25,10 +25,11 @@ No agent, model, or CLI session may ever act as both **Builder** and **Auditor**
 
 ## 2. Usage Doctrine & Execution Pace (Restored)
 
-1. **Lower usage outranks never idle.** Idle agent capacity is never a valid reason to launch speculative features, parallel wave DAGs, or unrequested PRs.
+1. **Efficient usage serves the build, it never replaces it (Craig 2026-11-30 supersedes "lower usage outranks never idle").** No wasteful reruns, no duplicate agents, one verified push per slice; but waiting PRs, CI or running agents never stop customer-ready work.
 2. **One bounded PR at a time per active milestone.** Do not chain autonomous multi-wave PRs ahead of reviewed proof.
 3. **AI CI Fixer cap:** Maximum **1 automated CI fix attempt per 30 minutes** per PR. If CI fails twice for the same root cause, stop and report the exact failure to the Owner.
 4. **Zero auto-merge mandate:** Builders NEVER arm auto-merge, NEVER use Owner credentials to bypass review, and NEVER merge PRs. Every merge to `main` requires a recorded independent review on the **exact head commit SHA** (matching `docs/handoff/LEDGER.json`).
+5. **Never stop the build (Craig 2026-11-30, mandatory):** waiting PRs, CI and running reviews never end a turn while customer-ready work remains; spawn builders on the next `docs/plans/build-plan.json` items, reviews stay read-only, the merge contract still gates every merge.
 
 ---
 
