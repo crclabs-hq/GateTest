@@ -1,0 +1,83 @@
+# ADR-035: npm ships compiled code, not readable source; packs reach customers through one licensed path
+
+**Status:** PROPOSED, 2026-11-29. This is a design only. The PR that adds this file changes no code, package manifest, price or public copy. Stage 1 needs a new dev dependency (Boss Rule 2) and waits for Craig. Stage 4 decides which packs are paid and where they are sold (Boss Rules 3 and 8) and also waits for Craig.
+**Mandate (owner Craig, 2026-11-29):** "Whatever we do, we must make sure that we are not Open source … It is not. It never was meant to be. And we need to try and fix what we can there." The same day: "ship it so it works, and put it on the website, update our npm package."
+**Plan items:** none yet. The proposed items are in section 9.
+**Builds on, and does not redesign:** ADR-011 (licensed modules and the `GATETEST_API_KEY` licence check), the sovereign appliance packager (`scripts/package-sovereign-appliance.mjs`, PR 10792), and the 1.64.1 proprietary `LICENSE` (#10479).
+**Numbering:** 035 is the next free number. `merjax/main` b895d78a3 holds up to 034, and no remote branch carries an ADR-035 (checked with `git ls-tree` over `git branch -r`, 2026-11-29).
+
+## 1. What is true today (measured 2026-11-29 on `merjax/main` b895d78a3)
+
+| # | Fact | Evidence |
+|---|---|---|
+| 1 | `@gatetest/cli` 1.64.1 is the latest on npm and carries `"license": "SEE LICENSE IN LICENSE"`. Versions up to 1.63.0 were published under MIT. | `npm view @gatetest/cli version` (1.64.1); `npm view @gatetest/cli@1.63.0 license` (MIT) |
+| 2 | **The tarball is readable source.** It has 655 files and 8.7 MB unpacked, including 550 plain `.js` files under `src/`. Every rule, prover and licence check can be read and copied. | `npm pack @gatetest/cli@1.64.1`, then `tar tzf` (561 entries under `src/`); `npm view … dist.fileCount dist.unpackedSize` |
+| 3 | A published version cannot be withdrawn. An MIT grant on ≤ 1.63.0 stands for those versions; a deprecation only redirects new installs. | npm policy (unpublish is limited to 72 h); not re-measured here |
+| 4 | **Packs do not ship on npm.** `files` includes `packs/_sdk/` but no pack, and `bin/gatetest-audit.js` (the pack runner), `bin/gatetest-wp-certify.js` and `bin/gatetest-wp-hardening.js` are files in the tarball with no `bin` entry. A customer on npm cannot run `--profile=<pack>`. | `package.json` `files` and `bin` (7 entries: gatetest, cli, gatetest-mcp, gatetest-lsp, gatetest-sovereign, gatetest-reliability, gatetest-agent-hooks) |
+| 5 | Eight packs exist on main: ai-app-rescue, cloud-iac-supply-chain, compliance-posture, polyglot-appsec, sovereign-release-attestation, tech-dd-license, wordpress-agency, wordpress-plugin-cert. None is licence-gated; ADR-011's resolver gates only the `noSlop` module. | `git ls-tree gluecron/main packs/`; `src/core/licensed-modules.js` |
+| 6 | The engine loads modules by computed path: `registry.js:218` does `path.resolve(__dirname, relativePath)` over `BUILT_IN_MODULES`, then `require`s it on the first `get()`. Any bundler must see a static map of those requires, or the bundle loses every module. | `src/core/registry.js:212-230` |
+| 7 | Two consumers depend on the package layout. `@gatetest/mcp-server` resolves `@gatetest/cli/bin/gatetest-mcp.mjs` with `import.meta.resolve`. The VS Code extension bundles `@gatetest/cli` and loads it file by file in a worker thread. | `packages/mcp-server/bin/server.mjs:73`; `vscode-extension/.vscodeignore:7-33` |
+| 8 | Runtime dependencies are `@modelcontextprotocol/sdk`, `acorn`, `pixelmatch` and `pngjs`. The peer dependencies `typescript` and `playwright` are optional. Root dev dependencies hold no bundler or minifier. | `package.json` |
+| 9 | The pack measurement across 9 third-party repos (8 packs × 9 repos, on main before Phase 1) ran without crashes or timeouts. `compliance-posture` reads NOT CHECKED on every source repo because it consumes evidence artifacts (posture snapshots, `wp-config.php`, RoE manifests, SARIF), not source. | the scratchpad run `pack-matrix.jsonl`, 2026-11-29; `packs/compliance-posture/index.js:56-63` |
+
+## 2. Target state
+
+1. **What npm ships is compiled.** `@gatetest/cli` publishes one minified bundle per entry point (`gatetest`, `gatetest-mcp`, `gatetest-lsp`, `gatetest-sovereign`, `gatetest-audit`, and the WordPress tools). There is no `src/` tree in the tarball. It also ships `LICENSE`, `README.md`, `package.json`, the JSON data files the engine reads at runtime, and the `.d.ts`-free MCP and LSP entry points that dependents resolve by path.
+2. **Packs reach customers through one licensed path.** A pack is a licensed capability in ADR-011's sense. It runs where a valid entitlement exists: a GateTest key, the hosted tier that includes it, or the sovereign appliance's licence. Without an entitlement it reports **not checked**, never a pass. The appliance (PR 10792) ships every pack. Which packs are paid, and at what price, is Craig's decision (section 8).
+3. **Behaviour is identical.** The bundled CLI produces byte-identical JSON reports to the source CLI on the determinism corpus.
+
+What this is not: compilation is a deterrent, not cryptographic protection. A determined reader can still reverse a minified bundle. The binding protections are the proprietary `LICENSE` and the hosted and appliance licence check. Public copy must not claim the code is unreadable.
+
+## 3. Staged execution (each stage its own PR)
+
+| Stage | Change | Retires | Needs |
+|---|---|---|---|
+| 0 | `npm deprecate '@gatetest/cli@<=1.63.0'` and `'@gatetest/mcp-server@<=1.3.0'`, with a message pointing to the proprietary release | new installs of MIT versions | Craig (npm owner account, 2FA) |
+| 1 | Add the bundler as a dev dependency. Generate a static module map (`scripts/generate-module-manifest.js` already exists; extend it to emit `require('./modules/x')` literals) so `registry.js` resolves from the map when bundled. | the computed-path `require` in the shipped artifact | Craig: Boss Rule 2 (dependency) |
+| 2 | `npm run build:dist` writes `dist/` (bundled, minified, with no source maps in the tarball). `files` becomes `dist/`, `LICENSE`, `README.md` and the runtime data. `bin` points into `dist/`. Repoint the MCP server's `import.meta.resolve` target and the VS Code worker. | readable `src/` on npm | the stage-1 dependency |
+| 3 | Parity gate in CI: run the source CLI and the `dist/` CLI on the determinism corpus and require identical JSON (ignoring timestamps). The publish workflow refuses to publish when parity fails. | the chance of shipping a bundle that silently drops a module (Doctrine 1) | none |
+| 4 | Packs: add a `pack:<id>` entitlement to `licensed-modules.js`, have `gatetest-audit` check it, add `gatetest-audit` to `bin`, and add the packs to the bundle. Until Craig names which packs are paid, every pack keeps its current state: not on npm, shipped in the appliance. | the gap where the website lists a pack the CLI cannot run | Craig: Boss Rules 3 and 8 (which packs, price, where sold) |
+
+## 4. Testing
+
+- Stage 1: a unit test that the module map lists every `BUILT_IN_MODULES` entry. Control: a temporary map missing one module makes the test fail.
+- Stage 2: `tests/heavy/dist-smoke.test.js` runs `npm pack`, installs the tarball into a temp prefix, and runs `gatetest --list` (it must show 125 modules), `gatetest --suite quick` on a fixture, and the MCP server's `check_health`. It also asserts that no `.js` file in the tarball is over N KB unminified, and that no `src/` path is present.
+- Stage 3: the parity gate itself, run on every PR that touches `package.json`, `scripts/build-dist*` or `src/core/registry.js`.
+- Stage 4: a pack without an entitlement gives NOT CHECKED, and one with an entitlement runs. Both are pinned by a control pair.
+
+## 5. Rollback
+
+Each stage is one PR. A bad bundle is caught by the stage-3 parity gate before publish. If one ships anyway, `npm dist-tag add @gatetest/cli@<previous> latest` restores the previous version within minutes, and the next release reverts the `files` and `bin` change. Deprecation (stage 0) is reversible with `npm deprecate <range> ""`.
+
+## 6. Cost (estimate)
+
+- Build time: under 10 s per bundle set on the CI runner (an estimate based on esbuild's typical speed; to be measured in stage 2).
+- Tarball: expected to shrink from 8.7 MB, unmeasured.
+- Engineering: stages 1–3 are about three PRs, each 150–400 lines.
+- No running cost.
+
+## 7. Alternatives rejected
+
+- **Leave the source readable, rely on LICENSE only.** That contradicts Craig's 2026-11-29 directive. The licence stays; it is not enough alone.
+- **Unpublish old versions.** npm forbids unpublishing after 72 h for packages with dependents, so it is not possible.
+- **Obfuscators (javascript-obfuscator class).** They are slower at runtime, easy to break, larger, and add another heavy dependency. Minification plus licensing gives most of the deterrent at a fraction of the cost.
+- **A native binary (pkg, nexe, Node SEA).** It loses `npx` installs, the MCP server's module resolution and the VS Code worker. It needs per-platform builds. This could be reconsidered for the appliance only.
+- **Hosted-only engine (stop shipping a CLI).** It breaks the zero-egress sovereign promise and the free local MCP (Craig 2026-07-23).
+- **terser alone.** It minifies but does not bundle, so the `src/` tree and its file names would still ship. esbuild does both, with no runtime dependency.
+
+## 8. Steps that need Craig's hands
+
+1. **Approve the bundler** (esbuild recommended) as a dev dependency. Recorded in `docs/ops/blocking-on-craig.json` `npm-compiled-distribution-bundler`.
+2. **Run the deprecation** (stage 0). Recorded as `npm-deprecate-mit-versions`.
+3. **Decide pack commercial terms.** Which of the eight packs are paid, the price, and where each is sold (npm with a key, the appliance only, or hosted). Until then, packs stay appliance-only and the website lists them without prices. This is written to `docs/ops/blocking-on-craig.json` in the next owner-docs edit, as the file is in an armed PR now.
+
+## 9. Proposed plan items
+
+- `GT-F.npm-1`: static module map plus registry map resolution (stage 1).
+- `GT-F.npm-2`: the `dist/` build and the `files`/`bin` switch (stage 2).
+- `GT-F.npm-3`: the parity gate in the publish workflow (stage 3).
+- `GT-F.npm-4`: pack entitlements, plus `gatetest-audit` as a bin (stage 4).
+
+## 10. Rules rewritten
+
+None. CLAUDE.md "No open-source products" (memory, Craig 2026-11-25) already states the intent. When stage 2 lands, the `## VERSION` section records the first compiled release.
