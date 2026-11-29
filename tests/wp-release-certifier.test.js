@@ -220,3 +220,27 @@ function diff_save_opt() {
     assert.equal(runCli('--plugin-dir', '/nonexistent-wp-cli-dir').status, 2);
   });
 });
+
+describe('GPL licence header spellings real plugins use', () => {
+  const { checkLicenseCompatibility } = require('../src/core/wp-release-certifier');
+  // contact-form-7 declares "License: GPL v2 or later"; the certifier used to call that not GPL-compatible.
+  it('accepts the common GPL spellings, each normalised to its SPDX id', () => {
+    const cases = {
+      'GPL v2 or later': 'GPL-2.0-or-later', 'GPLv2 or later': 'GPL-2.0-or-later', 'GPL-2.0+': 'GPL-2.0-or-later',
+      'GPL-2.0-or-later': 'GPL-2.0-or-later', GPLv2: 'GPL-2.0-only', GPL2: 'GPL-2.0-only', 'GPL v3': 'GPL-3.0-only',
+      'GNU General Public License v2 or later': 'GPL-2.0-or-later', 'GPL version 3 or any later version': 'GPL-3.0-or-later',
+      'GPLv3+': 'GPL-3.0-or-later', 'LGPL-2.1-or-later': 'LGPL-2.1-or-later',
+    };
+    for (const [raw, spdx] of Object.entries(cases)) {
+      const r = checkLicenseCompatibility(raw);
+      assert.equal(r.compatible, true, raw);
+      assert.equal(r.normalized, spdx, raw);
+    }
+  });
+  it('control: proprietary, commercial and missing licences are still not GPL-compatible', () => {
+    for (const raw of ['Proprietary', 'All rights reserved', 'Commercial', 'GPL-2.0-or-later AND Proprietary']) {
+      assert.equal(checkLicenseCompatibility(raw).compatible, false, raw);
+    }
+    assert.equal(checkLicenseCompatibility(null).compatible, false);
+  });
+});
