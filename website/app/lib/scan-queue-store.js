@@ -533,7 +533,7 @@ async function enqueueScan({
       SET status = 'not_checked',
           result_json = ${supersededJson}::jsonb,
           completed_at = NOW(),
-          last_error = NULL,
+          last_error = 'superseded by ' || ${sha}::text,
           metadata = COALESCE(q.metadata, '{}'::jsonb) || jsonb_build_object('supersededBy', ${sha}::text)
       WHERE ${supersede}::boolean
         AND EXISTS (SELECT 1 FROM ins)
@@ -1333,7 +1333,7 @@ async function markNotChecked(id, reason, sql, opts = {}) {
       SET status = 'not_checked',
           result_json = ${json}::jsonb,
           completed_at = NOW(),
-          last_error = NULL
+          last_error = ${reasonText}
       WHERE (${attempts}::int IS NULL OR (status = 'running' AND attempts = ${attempts}::int))
         AND id = ${id}
       RETURNING id, attempts
