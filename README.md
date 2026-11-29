@@ -403,7 +403,7 @@ already carry this command with the run's URL filled in.
 
 ### Self-hosted and air-gapped
 
-The engine is an npm package with five runtime dependencies that reads your tree and
+The engine is an npm package with four runtime dependencies that reads your tree and
 writes to `.gatetest/`. The only thing that can leave the machine is the
 anonymized telemetry flush, which is **on by default**: module and rule ids with
 integer counts and one anonymous install id, never code, file paths, findings or
