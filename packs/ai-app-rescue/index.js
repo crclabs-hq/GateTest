@@ -348,6 +348,7 @@ module.exports = definePack({
           addNotCheckedUnique(notChecked, seenNc, f.relPath, (taint && (taint.error || taint.status)) || 'cfg_taint_unavailable');
           continue;
         }
+        for (const reason of taint.notChecked || []) addNotCheckedUnique(notChecked, seenNc, f.relPath, reason);
         for (const hit of taint.findings || []) {
           const line = Number.isFinite(Number(hit.line)) && Number(hit.line) >= 1 ? Math.floor(Number(hit.line)) : 1;
           if (hit.sink === 'sql-query' && sqlFindingLines.has(`${f.relPath}:${line}`)) continue;
