@@ -22,7 +22,9 @@ const safeHexEqual = (a, b) => typeof a === 'string' && typeof b === 'string' &&
   && crypto.timingSafeEqual(Buffer.from(a.toLowerCase(), 'utf8'), Buffer.from(b.toLowerCase(), 'utf8'));
 const decodeStrictBase64 = (v) => (typeof v === 'string' && v.length > 0 && v.length % 4 === 0 && STRICT_B64_RE.test(v)
   ? (() => { const b = Buffer.from(v, 'base64'); return b.toString('base64') === v ? b : null; })() : null);
-const escapeMd = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+// One Markdown escape for every untrusted string: CR/LF collapse to a space (no injected blocks),
+// & < > become entities, and every Markdown metacharacter is backslash-escaped (no live links, images, headings or table breaks).
+const escapeMd = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/[\\`*_{}[\]()#+\-.!|]/g, '\\$&');
 const escapeHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 function readRegularFileAtomic(filePath, maxBytes = MAX_REPORT_BYTES, rootReal = null) {

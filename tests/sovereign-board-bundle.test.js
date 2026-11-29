@@ -123,6 +123,17 @@ describe('sovereign-board-bundle', () => {
     fs.writeFileSync(path.join(evilDir, `${'a'}.json`), JSON.stringify({ subject: xss, verdict: 'BLOCKED', findings: [{ ruleId: `r<${xss}`, severity: 'BLOCKED', title: xss, message: `a & b ${xss}`, path: xss, line: 1 }] }));
     const md = buildBoardReportBundle(evilDir, { org: `<script>alert(1)</script>${xss}` }).markdown;
     assert.doesNotMatch(md, /<script|<img|<\/script/i);
-    assert.ok(md.includes('&lt;script&gt;alert(1)&lt;/script&gt;')); assert.ok(md.includes('a &amp; b'));
+    assert.ok(md.includes('&lt;script&gt;alert\\(1\\)&lt;/script&gt;')); assert.ok(md.includes('a &amp; b'));
+  });
+
+  it('board-brief.md renders no live link, heading or image from a hostile title; a normal title stays readable', () => {
+    const dir = mkTmp('gt-board-mdinj-');
+    const titles = ['[click](javascript:alert(1))', 'Totally fine\n# H ![i](http://evil/x.png)', 'Hardcoded secret in config'];
+    fs.writeFileSync(path.join(dir, 'a.json'), JSON.stringify({ verdict: 'BLOCKED', findings: titles.map((title, i) => ({ ruleId: `r${i}`, severity: 'BLOCKED', title, message: 'm' })) }));
+    const md = buildBoardReportBundle(dir, { org: 'Acme' }).markdown;
+    assert.doesNotMatch(md, /(?<!\\)\]\(/, 'no unescaped link/image opener');
+    assert.doesNotMatch(md, /^# H/m, 'no injected heading');
+    assert.equal(md.split('\n').filter((l) => /^# /.test(l)).length, 1, 'only the report title is an H1');
+    assert.ok(md.includes('Hardcoded secret in config'), 'normal title renders readably');
   });
 });
