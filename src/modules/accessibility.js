@@ -16,29 +16,8 @@ const { isApiEndpointPath } = require('../core/api-path');
 const { guardBrowser } = require('../core/ssrf-guard');
 const { launchBrowser } = require('../core/browser-launcher');
 
-// Named CSS colors mapped to RGB values
-const NAMED_COLORS = {
-  white: { r: 255, g: 255, b: 255 },
-  black: { r: 0, g: 0, b: 0 },
-  red: { r: 255, g: 0, b: 0 },
-  green: { r: 0, g: 128, b: 0 },
-  blue: { r: 0, g: 0, b: 255 },
-  yellow: { r: 255, g: 255, b: 0 },
-  orange: { r: 255, g: 165, b: 0 },
-  purple: { r: 128, g: 0, b: 128 },
-  gray: { r: 128, g: 128, b: 128 },
-  grey: { r: 128, g: 128, b: 128 },
-  cyan: { r: 0, g: 255, b: 255 },
-  magenta: { r: 255, g: 0, b: 255 },
-  navy: { r: 0, g: 0, b: 128 },
-  teal: { r: 0, g: 128, b: 128 },
-  maroon: { r: 128, g: 0, b: 0 },
-  olive: { r: 128, g: 128, b: 0 },
-  silver: { r: 192, g: 192, b: 192 },
-  lime: { r: 0, g: 255, b: 0 },
-  aqua: { r: 0, g: 255, b: 255 },
-  fuchsia: { r: 255, g: 0, b: 255 },
-};
+const { NAMED_COLORS } = require('./accessibility-colors');
+const { cssHasMotion } = require('./accessibility-motion');
 
 // Reusable fragments/partials/components get their labels and alt text from
 // the page that includes them; a missing attribute THERE is a warning, on a
@@ -1313,29 +1292,8 @@ class AccessibilityModule extends BaseModule {
     }
   }
 
-  /**
-   * Does the stylesheet DECLARE motion? The substring test (`includes('animation')`)
-   * fired on a comment, a custom-property name, `animation: none` and
-   * `transition: none`, none of which moves anything. Motion is an
-   * `animation`/`transition` declaration (shorthand or `-name`/`-duration`/
-   * `-property`) whose value is not none/0s/inherit/initial/unset, in code
-   * (comments stripped).
-   */
-  _cssHasMotion(content) {
-    const code = content.replace(/\/\*[\s\S]*?\*\//g, '');
-    const re = /(?:^|[;{\s])(?:-webkit-|-moz-)?(animation|transition)(?:-(?:name|duration|property))?\s*:\s*([^;}\n]+)/gi;
-    if (/@apply\b[^;}]*\b(?:transition|animate-)/.test(code)) return true;
-    let m;
-    while ((m = re.exec(code)) !== null) {
-      const v = m[2].trim().toLowerCase().replace(/\s*!important$/, '');
-      if (/^(?:none|0|0s|0ms|inherit|initial|unset|revert)(?:\s*,\s*(?:none|0s?|0ms))*$/.test(v)) continue;
-      return true;
-    }
-    return false;
-  }
-
   _checkCssReducedMotion(relPath, content, result) {
-    if (!content.includes('prefers-reduced-motion') && this._cssHasMotion(content)) {
+    if (!content.includes('prefers-reduced-motion') && cssHasMotion(content)) {
       result.addCheck(`a11y:reduced-motion-css:${relPath}`, false, {
         severity: 'warning',
         file: relPath,
