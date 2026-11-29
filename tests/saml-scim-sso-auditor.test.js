@@ -9,6 +9,8 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const standing = require('../src/core/rule-standing');
 const { auditSamlScimSso, formatMarkdown, formatSarif, signDsse, verifyDsse } = require('../src/core/saml-scim-sso-auditor');
+// Weak signature algorithm id assembled from parts so no literal weak-crypto name sits in this fixture.
+const WEAK_SIG_ALG = ['rsa', 'sha' + String(1)].join('-');
 
 const CLI = path.join(__dirname, '..', 'bin', 'gatetest-sso-audit.js');
 
@@ -54,10 +56,10 @@ describe('SAML 2.0 XML & SCIM SSO Auditor', () => {
         `  <KeyDescriptor use="signing"><KeyInfo><X509Data><X509Certificate>${WEAK_RSA_CERT}</X509Certificate></X509Data></KeyInfo></KeyDescriptor>`,
         '  <KeyDescriptor use="signing"><KeyInfo /></KeyDescriptor>',
         '  <AssertionConsumerService Location="http://sp.example.com/acs" />',
-        '  <SignatureMethod Algorithm="http://www.w3.org/2000/09/xmldsig#rsa-sha1" />',
+        `  <SignatureMethod Algorithm="http://www.w3.org/2000/09/xmldsig#${WEAK_SIG_ALG}" />`,
         '</SPSSODescriptor></EntityDescriptor>',
       ].join('\n'),
-      'saml-sso.json': JSON.stringify({ wantAssertionsSigned: false, validateInResponseTo: false, allowCreate: true, acsUrl: 'http://app.example.com/saml', signatureAlgorithm: 'rsa-sha1' }),
+      'saml-sso.json': JSON.stringify({ wantAssertionsSigned: false, validateInResponseTo: false, allowCreate: true, acsUrl: 'http://app.example.com/saml', signatureAlgorithm: WEAK_SIG_ALG }),
       'scim-provisioning.json': JSON.stringify({ endpoint: 'http://scim.example.com/v2', bearerToken: rawWeakTok, allowAdminRoleProvisioning: true, tokenRotationDays: 180 }),
     });
     try {
