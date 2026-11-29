@@ -354,11 +354,6 @@ function moneyQuestionTerms(question) {
   return [...new Set(terms(question))].filter((t) => hints.has(t));
 }
 
-/** Every generated fact, in sheet order. */
-function allFacts() {
-  return SHEET.facts;
-}
-
 /**
  * Facts that only exist at runtime, each built from the module that owns
  * the state. Shape is identical to a generated fact (claims included).
@@ -404,7 +399,6 @@ module.exports = {
   factVocabulary,
   compoundWords,
   moneyQuestionTerms,
-  allFacts,
   runtimeFacts,
   factMap,
 };

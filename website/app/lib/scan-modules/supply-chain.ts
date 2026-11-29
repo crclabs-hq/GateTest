@@ -13,7 +13,7 @@
  *
  * Runtime-agnostic: fetch + JSON only. No shell, no package-manager binaries.
  */
-import type { ModuleContext, ModuleOutput, ModuleRunner } from "./types";
+import { mapLimit, type ModuleContext, type ModuleOutput, type ModuleRunner } from "./types";
 
 const NPM_REGISTRY = "https://registry.npmjs.org";
 const HTTP_TIMEOUT_MS = 6000;
@@ -229,23 +229,6 @@ async function fetchLicense(name: string, version: string): Promise<string | nul
   } catch {
     return null;
   }
-}
-
-async function mapLimit<T>(
-  items: T[],
-  limit: number,
-  fn: (item: T) => Promise<void>,
-  deadlineAt: number
-): Promise<void> {
-  const queue = [...items];
-  const workers = Array.from({ length: Math.min(limit, queue.length) }, async () => {
-    while (queue.length) {
-      if (Date.now() > deadlineAt) return;
-      const item = queue.shift();
-      if (item !== undefined) await fn(item);
-    }
-  });
-  await Promise.all(workers);
 }
 
 export const licenses: ModuleRunner = async (

@@ -3,24 +3,25 @@
 const { describe, it, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
+const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir.js');
 
 const ROOT = path.resolve(__dirname, '..');
 const RUNNER_URL = pathToFileURL(path.join(ROOT, 'benchmarks', 'bakeoff-runner.mjs')).href;
+const GO_TRACK_URL = pathToFileURL(path.join(ROOT, 'benchmarks', 'bakeoff-go-track.mjs')).href;
 const SCOREBOARD_PATH = path.join(ROOT, 'artifacts', 'bakeoff-scoreboard.json');
 
 const tempDirs = [];
 function makeFixtureDir(prefix) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = makeTempDir(prefix);
   tempDirs.push(dir);
   return dir;
 }
 
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeTempDir(dir);
   }
 });
 
@@ -96,8 +97,13 @@ describe('blinded competitor bake-off harness (benchmarks/bakeoff-runner.mjs)', 
     assert.equal(gt.cleanControlFpCount, 0);
     assert.equal(gt.cleanControlFindings, 0);
     assert.equal(gt.blockingFalsePositiveRate, 0);
-    assert.ok(gt.vulnerableRepoCatches >= 1, `expected >= 1 vulnerable catch, got ${gt.vulnerableRepoCatches}`);
-    assert.equal(gt.vulnerableReposBlocked, 1);
+    // Phase 1 honest verdicts: the sovereign gate blocks only on measured ledger standing and the
+    // shipped ledger has no proven rule, so the planted vulnerability is a reported ADVISORY finding,
+    // not a block. The bake-off must not count an advisory finding as a blocking catch.
+    assert.equal(gt.vulnerableRepoCatches, 0);
+    assert.equal(gt.vulnerableReposBlocked, 0);
+    const vulnRepo = gt.perRepo.find((r) => r.repo === 'vuln-js');
+    assert.ok(vulnRepo.advisoryFindings >= 1, `expected the planted vulnerability reported as advisory, got ${vulnRepo.advisoryFindings}`);
     assert.equal(gt.zeroEgressEnforced, true);
     assert.equal(gt.explicitNotCheckedHonesty, true);
     assert.equal(gt.totalCrashes, 0);
@@ -185,5 +191,144 @@ describe('blinded competitor bake-off harness (benchmarks/bakeoff-runner.mjs)', 
         assert.ok(typeof tool.reason === 'string' && tool.reason.length > 0);
       }
     }
+  });
+});
+
+describe('Go & gosec competitor bake-off track (benchmarks/bakeoff-go-track.mjs)', () => {
+  it('buildGoControlCorpus creates 5 vulnerable and 5 hardened negative control Go files', async () => {
+    const goTrack = await import(GO_TRACK_URL);
+    const root = makeFixtureDir('gt-go-corpus-');
+    const corpus = goTrack.buildGoControlCorpus(root);
+
+    assert.equal(corpus.vulnerableFiles.length, 5);
+    assert.equal(corpus.cleanFiles.length, 5);
+    assert.equal(corpus.totalFiles, 10);
+
+    const goMod = fs.readFileSync(path.join(root, 'go.mod'), 'utf8');
+    assert.match(goMod, /module example\.com\/gatetest-go-bakeoff/);
+
+    const vulnSources = corpus.vulnerableFiles.map((f) => fs.readFileSync(path.join(root, f), 'utf8')).join('\n');
+    assert.match(vulnSources, /SELECT id, email FROM users WHERE id = "\s*\+/);
+    assert.match(vulnSources, /exec\.Command\("sh",\s*"-c"/);
+    assert.match(vulnSources, /InsecureSkipVerify:\s*true/);
+    assert.match(vulnSources, /filepath\.Join\("\/srv\/uploads",\s*name\)/);
+    assert.match(vulnSources, /"crypto\/des"/);
+
+    const cleanSources = corpus.cleanFiles.map((f) => fs.readFileSync(path.join(root, f), 'utf8')).join('\n');
+    assert.match(cleanSources, /WHERE id = \$1/);
+    assert.match(cleanSources, /exec\.Command\("git",\s*"status"\)/);
+    assert.match(cleanSources, /InsecureSkipVerify:\s*false/);
+    assert.match(cleanSources, /filepath\.Clean\(/);
+    assert.match(cleanSources, /strings\.HasPrefix\(/);
+    assert.match(cleanSources, /"crypto\/sha256"/);
+    assert.ok(corpus.cleanFiles.some((f) => f.endsWith('_test.go')), 'expected a *_test.go negative control');
+  });
+
+  it('runGosecTrack reports honest NOT CHECKED when gosec binary is unavailable and parses real JSON when present', async () => {
+    const goTrack = await import(GO_TRACK_URL);
+    const root = makeFixtureDir('gt-go-gosec-');
+    goTrack.buildGoControlCorpus(root);
+
+    const missing = goTrack.runGosecTrack(root, { gosecBin: '/nonexistent/gosec' });
+    assert.equal(missing.tool, 'gosec');
+    assert.equal(missing.status, 'NOT CHECKED');
+    assert.equal(missing.reason, 'gosec binary not installed in offline environment');
+    assert.equal(missing.reasonCode, 'binary-not-installed');
+    assert.equal(missing.findings, 0);
+    assert.equal(missing.durationMs, 0);
+
+    const simulated = goTrack.runGosecTrack(root, {
+      execFileSyncImpl: () => {
+        const err = new Error('gosec found issues');
+        err.status = 1;
+        err.stdout = JSON.stringify({
+          Issues: [
+            { rule_id: 'G201', severity: 'MEDIUM', file: path.join(root, 'vuln/sql_concat.go'), line: '10' },
+            { rule_id: 'G204', severity: 'MEDIUM', file: path.join(root, 'vuln/cmd_exec.go'), line: '10' },
+            { rule_id: 'G402', severity: 'HIGH', file: path.join(root, 'vuln/tls_insecure.go'), line: '10' },
+            { rule_id: 'G304', severity: 'MEDIUM', file: path.join(root, 'vuln/path_traversal.go'), line: '12' },
+          ],
+        });
+        throw err;
+      },
+    });
+    assert.equal(simulated.status, 'EXECUTED');
+    assert.equal(simulated.findings, 4);
+    assert.equal(simulated.truePositives, 4);
+    assert.equal(simulated.falsePositives, 0);
+    assert.equal(simulated.vulnerableTotal, 5);
+    assert.equal(simulated.cleanTotal, 5);
+    assert.ok(simulated.durationMs >= 0);
+  });
+
+  it('runGateTestGoTrack scores 5/5 TP and 0/5 FP with injected analyzer and reports honest NOT CHECKED when prover absent', async () => {
+    const goTrack = await import(GO_TRACK_URL);
+    const root = makeFixtureDir('gt-go-prover-');
+    const corpus = goTrack.buildGoControlCorpus(root);
+
+    const injected = goTrack.runGateTestGoTrack(root, {
+      analyzeGoDirectory: (dir) => ({
+        findings: corpus.vulnerableFiles.map((rel, idx) => ({
+          ruleId: `go-sec-${idx + 1}`,
+          severity: 'HIGH',
+          file: path.join(dir, rel),
+        })),
+      }),
+    });
+    assert.equal(injected.tool, 'gatetest-go');
+    assert.equal(injected.status, 'EXECUTED');
+    assert.equal(injected.findings, 5);
+    assert.equal(injected.truePositives, 5);
+    assert.equal(injected.falsePositives, 0);
+    assert.equal(injected.vulnerableTotal, 5);
+    assert.equal(injected.cleanTotal, 5);
+    assert.equal(injected.recall, 1);
+    assert.equal(injected.falsePositiveRate, 0);
+    assert.ok(injected.durationMs >= 0);
+
+    const absent = goTrack.runGateTestGoTrack(root, { proverPath: '/nonexistent/src/core/go-ast-prover.js' });
+    assert.equal(absent.tool, 'gatetest-go');
+    assert.equal(absent.status, 'NOT CHECKED');
+    assert.equal(absent.reasonCode, 'prover-not-present');
+    assert.equal(absent.findings, 0);
+    assert.equal(absent.durationMs, 0);
+  });
+
+  it('runBakeoff wires includeGo into scoreboard and markdown with zero host path leaks or temp leaks', async () => {
+    const mod = await import(RUNNER_URL);
+    const root = makeFixtureDir('gt-bakeoff-go-wire-');
+    fs.mkdirSync(path.join(root, 'clean-js'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'clean-js', 'index.js'), 'module.exports = 42;\n');
+
+    const board = mod.runBakeoff({
+      reposDir: root,
+      repos: [{ name: 'clean-js', category: 'clean-control', language: 'js' }],
+      tools: ['gatetest'],
+      includeGo: true,
+      goTrackOpts: {
+        gosecBin: '/nonexistent/gosec',
+        analyzeGoDirectory: (dir) => ([
+          { file: path.join(dir, 'vuln/sql_concat.go') },
+          { file: path.join(dir, 'vuln/cmd_exec.go') },
+          { file: path.join(dir, 'vuln/tls_insecure.go') },
+          { file: path.join(dir, 'vuln/path_traversal.go') },
+          { file: path.join(dir, 'vuln/weak_crypto_des.go') },
+        ]),
+      },
+    });
+
+    assert.equal(mod.assertNoHostPathLeaks(board), true);
+    assert.ok(board.goTrack, 'goTrack must be attached when includeGo is true');
+    assert.equal(board.goTrack.track, 'go-vs-gosec');
+    assert.equal(board.goTrack.gatetest.status, 'EXECUTED');
+    assert.equal(board.goTrack.gatetest.truePositives, 5);
+    assert.equal(board.goTrack.gatetest.falsePositives, 0);
+    assert.equal(board.goTrack.gosec.status, 'NOT CHECKED');
+    assert.equal(board.goTrack.gosec.reasonCode, 'binary-not-installed');
+
+    const md = mod.formatMarkdownScoreboard(board);
+    assert.match(md, /### Go & gosec Control Track/);
+    assert.match(md, /\| gatetest-go \| EXECUTED \| 5\/5 \| 0\/5 \|/);
+    assert.match(md, /\| gosec \| NOT CHECKED \(/);
   });
 });

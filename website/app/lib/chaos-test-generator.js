@@ -28,22 +28,15 @@
  * Pure / dependency-injected `askClaude`. Tests inject a fake-Claude.
  */
 
+const {
+  isJsTestableSource,
+  buildAutoGenPath,
+  callModelForArtifact,
+  runFixGeneratorBatch,
+} = require('./property-test-generator');
+
 const DEFAULT_MAX_FIXES = 4;
 const TESTABLE_EXTS = new Set(['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'mts', 'cts']);
-const NON_TESTABLE_PATHS = [
-  /\.test\./,
-  /\.spec\./,
-  /\.snap$/,
-  /\.d\.ts$/,
-  /(?:^|\/)__tests__\//,
-  /(?:^|\/)tests?\//,
-  /\.config\./,
-  /\.json$/,
-  /\.md$/,
-  /\.gitignore$/,
-  /\.env/,
-  /^\./,
-];
 
 /**
  * Resilience-relevant patterns. These are sources where the fix
@@ -82,24 +75,11 @@ function looksResilienceRelevant(fixedContent) {
 }
 
 function isChaosTestableFix(fix) {
-  if (!fix || typeof fix.file !== 'string') return false;
-  if (!fix.fixed || typeof fix.fixed !== 'string') return false;
-  if (!fix.original || fix.original === '') return false;
-  const lower = fix.file.toLowerCase();
-  for (const pattern of NON_TESTABLE_PATHS) {
-    if (pattern.test(lower)) return false;
-  }
-  const dotIdx = lower.lastIndexOf('.');
-  if (dotIdx < 0) return false;
-  const ext = lower.slice(dotIdx + 1);
-  if (!TESTABLE_EXTS.has(ext)) return false;
-  return looksResilienceRelevant(fix.fixed);
+  return isJsTestableSource(fix, { exts: TESTABLE_EXTS }) && looksResilienceRelevant(fix.fixed);
 }
 
 function buildChaosTestPath(sourcePath) {
-  const ext = sourcePath.match(/\.(tsx?|mts|cts)$/i) ? 'ts' : 'js';
-  const flat = sourcePath.replace(/^\/+/, '').replace(/\//g, '__').replace(/\.[^.]+$/, '');
-  return `tests/auto-generated/chaos/${flat}.chaos.${ext}`;
+  return buildAutoGenPath(sourcePath, { subdir: 'chaos', suffix: 'chaos' });
 }
 
 function buildChaosTestPrompt({ filePath, fixedContent, issues }) {
@@ -160,34 +140,14 @@ async function generateChaosTestForFix(opts) {
     issues: fix.issues || [],
   });
 
-  let raw;
-  try {
-    raw = await askClaudeForChaos(prompt);
-  } catch (err) {
-    return {
-      ok: false,
-      skipped: true,
-      reason: `Claude error: ${err && err.message ? err.message : String(err)}`,
-      sourceFile: fix.file,
-    };
-  }
-
-  if (typeof raw !== 'string' || raw.trim().length === 0) {
-    return { ok: false, skipped: true, reason: 'empty Claude output', sourceFile: fix.file };
-  }
-
-  const trimmed = raw.trim();
-  if (/^SKIP\b/i.test(trimmed)) {
-    const reason = trimmed.replace(/^SKIP:?\s*/i, '').split('\n', 1)[0].trim();
-    return {
-      ok: false,
-      skipped: true,
-      reason: `model declined: ${reason || 'no reason given'}`,
-      sourceFile: fix.file,
-    };
-  }
-
-  const content = trimmed.replace(/^```[\w]*\n?/, '').replace(/\n?```$/, '').trim();
+  const called = await callModelForArtifact({
+    askModel: askClaudeForChaos,
+    prompt,
+    sourceFile: fix.file,
+    includeOk: true,
+  });
+  if (!called.ok) return called;
+  const { content } = called;
 
   // Sanity: must reference node:test AND must demonstrate a mock
   // (any of: globalThis.fetch override, setTimeout override, sinon,
@@ -220,32 +180,14 @@ async function generateChaosTestForFix(opts) {
 
 async function generateChaosTestsForFixes(opts) {
   const { fixes, askClaudeForChaos, maxFixes = DEFAULT_MAX_FIXES } = opts || {};
-  if (!Array.isArray(fixes)) return { tests: [], skipped: [], summary: 'no fixes provided' };
-  if (typeof askClaudeForChaos !== 'function') {
-    return {
-      tests: [],
-      skipped: fixes.map((f) => ({ sourceFile: f?.file || null, reason: 'no Claude wrapper' })),
-      summary: 'no Claude wrapper provided',
-    };
-  }
-
-  const tests = [];
-  const skipped = [];
-  const sliced = fixes.slice(0, maxFixes);
-  for (const fix of sliced) {
-    const result = await generateChaosTestForFix({ fix, askClaudeForChaos });
-    if (result.ok) {
-      tests.push({ path: result.path, content: result.content, sourceFile: result.sourceFile });
-    } else {
-      skipped.push({ sourceFile: result.sourceFile, reason: result.reason });
-    }
-  }
-
-  const overflow = fixes.length - sliced.length;
-  const summary = overflow > 0
-    ? `Chaos tests: ${tests.length} generated, ${skipped.length} skipped, ${overflow} additional fixes deferred (over ${maxFixes}-fix cap)`
-    : `Chaos tests: ${tests.length} generated, ${skipped.length} skipped`;
-  return { tests, skipped, summary };
+  return runFixGeneratorBatch({
+    fixes,
+    askModel: askClaudeForChaos,
+    maxFixes,
+    generateOne: (fix) => generateChaosTestForFix({ fix, askClaudeForChaos }),
+    label: 'Chaos tests',
+    resultKey: 'tests',
+  });
 }
 
 module.exports = {

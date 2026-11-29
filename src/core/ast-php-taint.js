@@ -29,6 +29,7 @@ const {
   isClientHeaderGetterCall,
   isImplicitRequestUriHelper,
   isUnescapedStoredOption,
+  tokensOutsideFunctions,
 } = require('./ast-php-sources');
 
 const WPDB_SINKS = new Set(['query', 'get_results', 'get_var', 'get_row', 'get_col']);
@@ -37,6 +38,9 @@ function hasEntQuotesFlag(exprTokens, openParenIdx, closeIdx) {
   const hArgs = splitTopLevelArgs(exprTokens, openParenIdx + 1, closeIdx);
   return hArgs.length >= 2 && hArgs[1].some((tok) => tok.type === 'ident' && tok.value.toUpperCase() === 'ENT_QUOTES');
 }
+
+// A variable the caller proved holds only a literal is not an attacker-chosen value, tainted or not.
+const isLiteralVar = (opts, taintedVars, name) => Boolean(opts.literalVars && opts.literalVars.has(name) && !taintedVars.has(name));
 
 function exprTaintSource(exprTokens, taintedVars, taintReturningFns, opts = {}) {
   if (!exprTokens || exprTokens.length === 0) return null;
@@ -70,6 +74,15 @@ function exprTaintSource(exprTokens, taintedVars, taintReturningFns, opts = {}) 
       const closeIdx = findMatchingDelim(exprTokens, i + 1, '(', ')');
       if (hasEntQuotesFlag(exprTokens, i + 1, closeIdx)) { i = closeIdx; continue; }
       if (opts.includeXssHelpers) return `${t.value}(missing ENT_QUOTES)`;
+    }
+    if (t.type === 'ident' && t.value.toLowerCase() === 'array_map' && exprTokens[i + 1] && exprTokens[i + 1].value === '(') {
+      const closeIdx = findMatchingDelim(exprTokens, i + 1, '(', ')');
+      const mapArgs = splitTopLevelArgs(exprTokens, i + 2, closeIdx);
+      const cb = mapArgs[0] && mapArgs[0][0];
+      if (cb && cb.type === 'string' && sanitizers.has(cb.value.replace(/^\\+/, '').toLowerCase())) {
+        i = closeIdx;
+        continue;
+      }
     }
     if (t.type === 'ident' && (sanitizers.has(t.value.toLowerCase()) || BOOL_PREDICATES.has(t.value.toLowerCase()))
         && exprTokens[i + 1] && exprTokens[i + 1].value === '(') {
@@ -177,9 +190,10 @@ function exprTaintSource(exprTokens, taintedVars, taintReturningFns, opts = {}) 
         i = findMatchingDelim(exprTokens, i + 1, '(', ')');
         continue;
       }
-      if (t.type === 'var') return t.value;
-      if (t.type === 'string' && Array.isArray(t.interpolatedVars) && t.interpolatedVars.length > 0) {
-        return t.interpolatedVars[0].raw;
+      if (t.type === 'var' && !isLiteralVar(opts, taintedVars, t.value)) return t.value;
+      if (t.type === 'string' && Array.isArray(t.interpolatedVars)) {
+        const live = t.interpolatedVars.find((iv) => !isLiteralVar(opts, taintedVars, iv.name));
+        if (live) return live.raw;
       }
       if (t.type === 'ident' && exprTokens[i + 1] && exprTokens[i + 1].value === '(') {
         const lw = t.value.toLowerCase();
@@ -194,8 +208,8 @@ function exprTaintSource(exprTokens, taintedVars, taintReturningFns, opts = {}) 
   return null;
 }
 
-function analyzePhpTaintInSlice(tokens, findings, taintReturningFns, onReturn) {
-  const tainted = new Map();
+function analyzePhpTaintInSlice(tokens, findings, taintReturningFns, onReturn, initialTaint = null) {
+  const tainted = new Map(initialTaint || []);
   for (let i = 0; i < tokens.length; i += 1) {
     const t = tokens[i];
     if (t.type === 'ident' && t.value.toLowerCase() === 'foreach' && tokens[i + 1] && tokens[i + 1].value === '(') {
@@ -293,6 +307,7 @@ function analyzePhpTaintInSlice(tokens, findings, taintReturningFns, onReturn) {
       }
     }
   }
+  return tainted;
 }
 
 function collectTaintReturningFunctions(namedFns) {
@@ -310,6 +325,7 @@ function collectTaintReturningFunctions(namedFns) {
 }
 
 module.exports = {
+  tokensOutsideFunctions,
   SUPERGLOBALS,
   SQL_SANITIZERS,
   findMatchingDelim,

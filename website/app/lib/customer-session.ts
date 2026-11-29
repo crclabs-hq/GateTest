@@ -90,7 +90,7 @@ export function getOAuthConfig(): OAuthConfigStatus {
   };
 }
 
-function b64urlEncode(buf: Buffer | string): string {
+export function b64urlEncode(buf: Buffer | string): string {
   const b = typeof buf === "string" ? Buffer.from(buf) : buf;
   return b
     .toString("base64")
@@ -99,7 +99,7 @@ function b64urlEncode(buf: Buffer | string): string {
     .replace(/\//g, "_");
 }
 
-function b64urlDecode(str: string): Buffer {
+export function b64urlDecode(str: string): Buffer {
   const pad = "=".repeat((4 - (str.length % 4)) % 4);
   return Buffer.from(str.replace(/-/g, "+").replace(/_/g, "/") + pad, "base64");
 }
@@ -151,10 +151,21 @@ function decryptPayload(ciphertext: string, secret: string): string | null {
   }
 }
 
-function sign(payload: string, secret: string): string {
+export function hmacSign(payload: string, secret: string): string {
   return b64urlEncode(
     crypto.createHmac("sha256", secret).update(payload).digest()
   );
+}
+
+export function verifyHmacSignature(payload: string, sig: string, secret: string): boolean {
+  const expectedSig = hmacSign(payload, secret);
+  try {
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expectedSig);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
 }
 
 export function signCustomerSession(
@@ -176,7 +187,7 @@ export function signCustomerSession(
   // is then HMAC-signed for tamper-detection.
   const encrypted = encryptPayload(JSON.stringify(payload), secret); // pii-ok — AES-encrypting session payload; secret is the encryption key, not user PII being logged
   const blob = `v2.${encrypted}`;
-  const sig = sign(blob, secret);
+  const sig = hmacSign(blob, secret);
   return `${blob}.${sig}`;
 }
 
@@ -190,16 +201,7 @@ export function verifyCustomerSession(
   // ─── v2 (encrypted) — preferred format ───
   // Shape: "v2." || iv "." || tag "." || ciphertext "." || sig  → 5 parts
   if (parts.length === 5 && parts[0] === "v2") {
-    const blob = parts.slice(0, 4).join(".");
-    const sig = parts[4];
-    const expectedSig = sign(blob, secret);
-    try {
-      const a = Buffer.from(sig);
-      const b = Buffer.from(expectedSig);
-      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-    } catch {
-      return null;
-    }
+    if (!verifyHmacSignature(parts.slice(0, 4).join("."), parts[4], secret)) return null;
     const decrypted = decryptPayload(parts.slice(1, 4).join("."), secret);
     if (!decrypted) return null;
     let payload: CustomerPayload;
@@ -220,15 +222,7 @@ export function verifyCustomerSession(
   // v1 sessions remain.
   if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
-
-  const expectedSig = sign(encoded, secret);
-  try {
-    const a = Buffer.from(sig);
-    const b = Buffer.from(expectedSig);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-  } catch {
-    return null;
-  }
+  if (!verifyHmacSignature(encoded, sig, secret)) return null;
 
   let payload: CustomerPayload;
   try {

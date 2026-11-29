@@ -41,7 +41,7 @@ describe('unified Sovereign standing bridge (runner.js <-> sovereign-policy.js)'
     assert.equal(normalizeSovereignRuleId('sql:unsafe-migration-lock'), 'sql:unsafe-migration-lock');
   });
 
-  it('positive control: sovereign TestResult blocks calibrated AST/CFG provers without ledger entries', () => {
+  it('Phase 1: sovereign TestResult no longer blocks calibration-only AST/CFG provers (advisory until the ledger judges them)', () => {
     const r = new TestResult('php', { blockThreshold: 0.7, sovereign: true });
     r.addCheck('wp-php:wpdb-sqli', false, {
       severity: 'error',
@@ -65,13 +65,13 @@ describe('unified Sovereign standing bridge (runner.js <-> sovereign-policy.js)'
       confidence: 0.95,
     });
 
-    assert.equal(r.blockingErrorChecks.length, 3);
+    assert.equal(r.blockingErrorChecks.length, 0);
     for (const c of r.checks) {
-      assert.equal(c.severity, 'error');
-      assert.equal(c.standing.state, 'proven');
-      assert.equal(c.standing.basis, 'calibration-verified-prover');
+      assert.equal(c.severity, 'warning');
+      assert.equal(c.standing.state, 'warning');
+      assert.equal(c.standing.basis, 'unproven-downgraded');
       assert.equal(c.standing.enforced, true);
-      assert.equal(c.standing.effect, 'block');
+      assert.equal(c.standing.effect, 'warn');
     }
   });
 
@@ -131,23 +131,25 @@ describe('unified Sovereign standing bridge (runner.js <-> sovereign-policy.js)'
 });
 
 describe('live CLI bin/gatetest.js --sovereign unified parity', () => {
-  it('blocks wp-php:wpdb-sqli and wp-php:unauth-ajax-mutation on demos/sovereign-100k', () => {
+  it('Phase 1: reports wp-php:wpdb-sqli and wp-php:unauth-ajax-mutation on demos/sovereign-100k as advisory, never blocking, without ledger standing', () => {
     const res = spawnSync(
       process.execPath,
       [CLI, '--sovereign', '--module', 'php', '--project', DEMO_DIR, '--format', 'json', '--no-artifacts'],
       { cwd: ROOT, encoding: 'utf8', timeout: 30000 },
     );
-    assert.equal(res.status, 1, `expected exit 1 (BLOCKED), got ${res.status}:\n${res.stdout}\n${res.stderr}`);
+    assert.equal(res.status, 0, `expected exit 0 (advisory only), got ${res.status}:\n${res.stdout}\n${res.stderr}`);
     const out = JSON.parse(res.stdout.slice(res.stdout.indexOf('{')));
-    assert.equal(out.gateStatus, 'BLOCKED');
-    const blockingRules = out.issues
-      .filter((i) => i.severity === 'error' && i.blocking !== false)
+    assert.equal(out.gateStatus, 'PASSED');
+    assert.equal(out.counts.errors, 0);
+    const advisoryRules = out.issues
+      .filter((i) => i.severity !== 'error')
       .map((i) => i.ruleId || i.id);
-    assert.ok(blockingRules.length >= 2, `expected >=2 blocking PHP AST findings, got ${JSON.stringify(blockingRules)}`);
-    assert.ok(blockingRules.includes('wp-php:wpdb-sqli'), `missing wp-php:wpdb-sqli in ${JSON.stringify(blockingRules)}`);
-    assert.ok(blockingRules.includes('wp-php:unauth-ajax-mutation'), `missing wp-php:unauth-ajax-mutation in ${JSON.stringify(blockingRules)}`);
-    const failedChecks = out.failedModules[0].failedChecks;
-    assert.ok(failedChecks.every((c) => c.standing && c.standing.basis === 'calibration-verified-prover'));
+    assert.ok(advisoryRules.length >= 2, `expected >=2 advisory PHP AST findings, got ${JSON.stringify(advisoryRules)}`);
+    assert.ok(advisoryRules.includes('wp-php:wpdb-sqli'), `missing wp-php:wpdb-sqli in ${JSON.stringify(advisoryRules)}`);
+    assert.ok(advisoryRules.includes('wp-php:unauth-ajax-mutation'), `missing wp-php:unauth-ajax-mutation in ${JSON.stringify(advisoryRules)}`);
+    const reported = JSON.stringify(out);
+    assert.ok(reported.includes('wp-php:wpdb-sqli'), 'the finding is still reported');
+    assert.ok(reported.includes('wp-php:unauth-ajax-mutation'), 'the finding is still reported');
   });
 
   it('passes cleanly (0 blocking errors) on a safe WordPress plugin directory', () => withTmp((dir) => {

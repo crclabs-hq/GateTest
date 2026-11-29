@@ -116,6 +116,7 @@ function diffScopeEnabled(env = process.env) {
  * @param {string[]} [input.deleted]     repo-relative paths present at base and absent at head
  * @param {number} input.filesInRepo
  * @param {boolean} [input.truncated]    the head read was capped
+ * @param {boolean} [input.parentsUnknown] the head's parents could not be read (names itself in an over-limit fallback)
  * @param {boolean} [input.changedSetComplete] the changed list is exact and every changed text file was read
  *   (digests on both sides), whatever the cap cut. A capped repository is exactly the one a whole-tree run cannot
  *   finish inside the hosted time budget (Tallrig, 8336 files, 2026-11-22: inventory modules never started), so
@@ -123,7 +124,7 @@ function diffScopeEnabled(env = process.env) {
  * @param {object} [input.env]
  * @returns {{scope:'diff', base:string, changed:string[], oversized?:true, deleted?:string[], deletedNotLookedFor?:string[], treeCapped?:true} | {scope:'full', reason:string}}
  */
-function planDiffScope({ eligible, base, changed, deleted = [], filesInRepo, truncated = false, changedSetComplete = false, env = process.env }) {
+function planDiffScope({ eligible, base, changed, deleted = [], filesInRepo, truncated = false, changedSetComplete = false, parentsUnknown = false, env = process.env }) {
   if (!diffScopeEnabled(env)) return { scope: 'full', reason: `switched off (${DIFF_SCOPE_ENV}=0)` };
   if (!eligible) return { scope: 'full', reason: 'this scan is not a free pull-request or branch scan' };
   if (!base) return { scope: 'full', reason: 'no base commit' };
@@ -134,7 +135,12 @@ function planDiffScope({ eligible, base, changed, deleted = [], filesInRepo, tru
   if (unlooked.length > 0 && filesInRepo < FULL_SCAN_MAX_FILES) return { scope: 'full', reason: `the change deletes or renames ${unlooked.length} file${unlooked.length === 1 ? '' : 's'} the import graph cannot follow (${unlooked.slice(0, 3).join(', ')}), so their importers can only be found by a full scan, and the whole repository (${filesInRepo} files) is small enough to scan in full` };
   const limit = diffScopeLimit(filesInRepo);
   const oversized = changed.length > limit;
-  if (oversized && filesInRepo < FULL_SCAN_MAX_FILES) return { scope: 'full', reason: `${changed.length} changed files is over the diff-scope limit of ${limit}, and the whole repository (${filesInRepo} files) is small enough to scan in full` };
+  if (oversized && filesInRepo < FULL_SCAN_MAX_FILES) {
+    // An over-limit change is the signature of a merge of the target branch into the PR branch whose
+    // parents were not read: say so, so the full scan is not mistaken for a big PR.
+    const why = parentsUnknown ? ` (the head commit's parents could not be read, so a merge of the target branch into this branch could not be ruled out)` : '';
+    return { scope: 'full', reason: `${changed.length} changed files is over the diff-scope limit of ${limit}, and the whole repository (${filesInRepo} files) is small enough to scan in full${why}` };
+  }
   return {
     scope: 'diff', base, changed: [...changed],
     ...(oversized ? { oversized: true } : {}),
@@ -142,6 +148,64 @@ function planDiffScope({ eligible, base, changed, deleted = [], filesInRepo, tru
     ...(unlooked.length > 0 ? { deletedNotLookedFor: unlooked } : {}),
     ...(truncated ? { treeCapped: true } : {}),
   };
+}
+
+/**
+ * Where a scan's `baseSha` came from. Only the first may ever be rebased (baseForMergeHead); the others
+ * are named so the executor and the tests say what they mean. An absent or unrecognised value is
+ * `unknown`, which is never rebased.
+ */
+const BASE_SOURCES = Object.freeze({ PUSH_BEFORE: 'push-before', PR_BASE: 'pr-base', MERGE_BASE: 'merge-base', UNKNOWN: 'unknown' });
+
+/** @param {unknown} v @returns {string} one of BASE_SOURCES, `unknown` for anything else */
+function baseSourceName(v) {
+  return Object.values(BASE_SOURCES).includes(/** @type {string} */ (v)) ? /** @type {string} */ (v) : BASE_SOURCES.UNKNOWN;
+}
+
+/**
+ * The parent a merge head merged IN, when the base is the OTHER parent and the base is known to be the
+ * branch's previous tip: the CANDIDATE for baseForMergeHead, still unproven. Null in every other case
+ * (no base, not a push-before base, not exactly two parents, the base is not one of them).
+ *
+ * @param {{ base: string|null, baseSource?: string|null, parents: string[]|null }} input
+ * @returns {string|null} the other parent's sha, lower-cased
+ */
+function mergedInParent({ base, baseSource, parents }) {
+  if (!base || baseSource !== BASE_SOURCES.PUSH_BEFORE) return null;
+  if (!Array.isArray(parents) || parents.length !== 2) return null;
+  const lower = parents.map((p) => String(p).toLowerCase());
+  const b = String(base).toLowerCase();
+  if (!lower.includes(b)) return null;
+  const other = lower.find((p) => p !== b);
+  return other || null;
+}
+
+/**
+ * The base a pull-request scan compares its head against, when the head is a MERGE commit.
+ *
+ * Narrowing the scope must be PROVEN correct; whenever anything is unknown the base is returned as is
+ * (a wider diff, or the whole tree: slower, never a false green). A push's `baseSha` is the branch's
+ * previous tip (post-receive's oldSha; GitHub `push.before`). When the new head merges the target branch
+ * into the PR branch, the head's tree holds every file the target branch moved, so `previous tip ->
+ * head` is the target branch's work plus the PR's: hundreds of files, over the diff-scope limit, a
+ * whole-tree scan (Merjax PR 9810 head abf0d11b49: 67 of 83 modules, 5,600+ issues). The PR's own
+ * change is the head against the side merged IN. Two guards, both required:
+ *
+ *   1. the base is the push's previous tip (`baseSource === 'push-before'`), never a PR base sha or a
+ *      merge-base: for M = merge(prTip, mainTip) both of those ARE mainTip, and swapping it for prTip
+ *      would diff main's new work and leave the PR's own files unread (the false green);
+ *   2. the merged-in parent is PROVEN to be on the target branch (`otherParentOnTarget === true`, from
+ *      the host: it is the target tip or an ancestor of it). A topic branch merged into the PR is not
+ *      on the target, and its changes still need reading.
+ *
+ * @param {{ base: string|null, baseSource?: string|null, parents: string[]|null, otherParentOnTarget?: boolean|null }} input
+ * @returns {{ base: string|null, mergedIn: string|null, replaced: string|null }}
+ */
+function baseForMergeHead({ base, baseSource, parents, otherParentOnTarget }) {
+  const none = { base, mergedIn: null, replaced: null };
+  const other = mergedInParent({ base, baseSource, parents });
+  if (!other || otherParentOnTarget !== true) return none;
+  return { base: other, mergedIn: other, replaced: String(base).toLowerCase() };
 }
 
 /**
@@ -240,4 +304,4 @@ function diffScopeSentence(d) {
   return `diff-scoped: ${n} changed file${n === 1 ? '' : 's'}${near} checked${over}${del}${nl}${bound}${cap}; ${wide}; the other ${d.filesNotChecked} file${d.filesNotChecked === 1 ? ' was' : 's were'} outside this scan`;
 }
 
-module.exports = { DEFAULT_BRANCH_NAMES, defaultBranchName, diffScopeRowDecision, diffScopeLimit, isDiffScopeRow, DIFF_SCOPE_ENV, MAX_CHANGED_FILES, MAX_CHANGED_FRACTION, FULL_SCAN_MAX_FILES, deletedNotResolvable, diffScopeEnabled, planDiffScope, expandOneHop, repoWideModules, diffScopeSentence };
+module.exports = { DEFAULT_BRANCH_NAMES, defaultBranchName, diffScopeRowDecision, diffScopeLimit, isDiffScopeRow, DIFF_SCOPE_ENV, MAX_CHANGED_FILES, MAX_CHANGED_FRACTION, FULL_SCAN_MAX_FILES, deletedNotResolvable, diffScopeEnabled, planDiffScope, baseForMergeHead, mergedInParent, BASE_SOURCES, baseSourceName, expandOneHop, repoWideModules, diffScopeSentence };

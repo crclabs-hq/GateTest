@@ -6,6 +6,15 @@
 
 ---
 
+## AGENT ROLES (Craig 2026-11-29)
+
+- **Claude Code reviews.** Claude reviews every PR, read-only, on its exact head SHA, and says honestly whether it is ready: it runs the change on real third-party code it did not write, checks that nothing unparsed reads as `PASSED`, checks Doctrine 16 standing, and cites `file:line` and raw command output. A review never edits the PR.
+- **A separate builder builds and repairs.** When a PR fails review, or new work is assigned, a separate builder agent does the code (one bounded PR, raw evidence, the exact head SHA handed back for review). The reviewer and the builder of a PR are never the same agent.
+- **Gemini Neon / Antigravity** is bound by `AGENTS.md` (via `GEMINI.md`): builder only, never merges or arms, never edits the governance files.
+- **Nothing merges without a recorded review on the exact head.** The restored Usage Doctrine below applies ("lower usage outranks never idle"); Boss Rule items still go to Craig.
+
+---
+
 ## THE PRIME DIRECTIVE
 
 **GateTest is a $100k Agency Sovereign Enterprise Verification Appliance.** GateTest kills SonarQube. GateTest kills Snyk. GateTest kills every noisy, fragmented AppSec tool. Teams duct-tape ten cloud scanners together, suffer 95% alert fatigue, and leak source code to third-party proxies; GateTest delivers deployed, zero-egress mathematical verification directly inside the client's own infrastructure. The standard is 80-90% ahead of every competitor at all times. If a competitor closes the gap we accelerate; if new technology threatens our lead we absorb it.
@@ -128,7 +137,7 @@ Craig hit the plan's usage limit mid-launch on 16 Sep 2026. Three meters spend C
 4. **No polling.** Waiting on CI, a build or a registry is one background command with a long sleep, never a loop of turns. Test runs, builds and scans are the opposite: always foreground with an explicit timeout.
 5. **Ask the tree, not the model.** Before spawning anything: open PRs on Merjax (`merjax_list_prs` for `ccantynz/gatetest`), `git fetch` of the Merjax remote, `git diff --stat <merjax-remote>/main`. Half of one night's re-work was fixing what a concurrent PR had already changed.
 6. **Say what was checked, then stop.** The report is the deliverable; no re-verifying a green result.
-6a. **Claim before you change (Craig 2026-10-01).** The site medic and sessions both write here. Before editing run `node scripts/work-claims.js acquire --host gluecron --repo ccantynz/gatetest --files <every file you will edit>` (add `--main-red` when fixing red main): `acquired` → go; `held` → that work is someone else's, do not start; `not_checked` → say so and do the hand check in `docs/ops/WORK-CLAIMS.md` (draft PR listing your files before any edit; the earlier PR wins). Never start blind, never stop all work because the lease store is missing. Release leases when the PR merges. The medic uses `medic/` branches only and yields to sessions.
+6a. **Claim before you change (Craig 2026-10-01).** The site medic and sessions both write here. Before editing run `node scripts/work-claims.js acquire --host gluecron --repo ccantynz/gatetest --files <every file you will edit>` (add `--main-red` when fixing red main): `acquired` → go; `held` → that work is someone else's, do not start; `not_checked` → say so and do the hand check in `docs/ops/WORK-CLAIMS.md` (draft PR listing your files before any edit; the earlier PR wins). Never start blind, never stop all work because the lease store is missing. Release leases when the PR merges. The medic uses `medic/` branches only and yields to sessions. <!-- retired-ok: `--host gluecron` is the work-claims CLI compatibility flag -->
 
 ### Meter 2 — the API key in the Anthropic console (CI and ops automation)
 
@@ -343,7 +352,7 @@ The first protected platform was renamed twice (2026-06-12, 2026-09-14): its ori
 16. **Never silently fail.** Errors are visible.
 17. **Never ship a tier name change, module count change, or pricing change without updating the `## VERSION` section of this file.** Bug fixes and feature work do NOT require a Bible update; the Bible is for source-of-truth facts, not changelogs.
 18. **Never approve something you didn't test end to end.**
-19. **Never build an 80s website.** We are AI builders. The output must be stunning.
+19. **Never ship an average-looking page.** World-class enterprise first impression, glossy and bright, every page its own composition and its own Higgsfield imagery, approved design frames first, and Craig signs off before merge: `DESIGN.md` section 0, enforced by `tests/design-register.test.js`.
 20. **Never ask Craig "do you want me to fix this?"** If it's broken, FIX IT. (Boss Rule items still require his explicit go.)
 21. **Never delete, rename, or weaken `integrations/`**: that directory protects the protected platforms. See PROTECTED PLATFORMS.
 22. **Never delete or weaken `tests/integrations.test.js`**: it is the tripwire that keeps protection intact across sessions.
@@ -392,7 +401,8 @@ Per-scan upfront payment (one-time tiers) plus subscriptions. **Paid plans are n
 1. Read this file end to end, then `docs/handoff/LEDGER.json` and act on its `nextAction`s (accounts are interchangeable; state lives in the repo, ENGINEERING_STANDARD §8)
 2. `git status && git log --oneline -10`; `git branch` (verify the branch)
 3. Check open Known Issues in `docs/ROADMAP.md` and the plan in `docs/plans/build-plan.json`
-4. Claim your files (Usage Doctrine 6a); if unclear, ask Craig
+4. Run `node scripts/ops/platform-feedback-inbox.js` to triage any cross-platform bug, miss, or false-positive reports labelled `platform-feedback` from Merjax or sibling platforms (zero-noise inbox; exits `3` `not_checked` if no forge token is set)
+5. Claim your files (Usage Doctrine 6a); if unclear, ask Craig
 
 ### At the END of every session
 1. Run ALL tests (the sweep above), build the website, verify all modules load

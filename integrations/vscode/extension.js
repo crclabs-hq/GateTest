@@ -4,13 +4,31 @@
  * GateTest Sovereign IDE Extension Connector (VS Code / Cursor / Windsurf).
  *
  * Thin zero-egress client that spawns the local `gatetest-lsp` stdio server
- * with `GATETEST_NO_TELEMETRY=1` and `GATETEST_AIRGAP=1`, forwards open/change
- * document events, and publishes real-time AST/CFG security diagnostics into
- * the editor Problems pane without sending any source code off-machine.
+ * with `GATETEST_NO_TELEMETRY=1` and `GATETEST_AIRGAP=1`, forwards open,
+ * change, and close document events across 10 languages + IaC, and publishes
+ * real-time AST/CFG security diagnostics into the editor Problems pane
+ * without sending any source code off-machine.
  */
 
 const { spawn } = require('node:child_process');
 const path = require('node:path');
+
+const SUPPORTED_LANGUAGES = Object.freeze([
+  'javascript',
+  'javascriptreact',
+  'typescript',
+  'typescriptreact',
+  'php',
+  'python',
+  'go',
+  'rust',
+  'java',
+  'csharp',
+  'terraform',
+  'yaml',
+  'dockerfile',
+  'sql',
+]);
 
 let _child = null;
 
@@ -35,11 +53,13 @@ function createResponseParser(onMessage) {
       if (buf.length < sep + 4 + len) break;
       const raw = buf.slice(sep + 4, sep + 4 + len).toString('utf8');
       buf = buf.slice(sep + 4 + len);
+      let parsed = null;
       try {
-        onMessage(JSON.parse(raw));
+        parsed = JSON.parse(raw);
       } catch (err) {
-        void err;
+        parsed = err ? null : null;
       }
+      if (parsed !== null) onMessage(parsed);
     }
   };
 }
@@ -62,6 +82,7 @@ function activate(context, injectedApi) {
   const lspCommand = cfg.get('lspCommand') || path.resolve(__dirname, '..', '..', 'bin', 'gatetest-lsp.js');
   const airgap = cfg.get('airgap') !== false;
   const collection = vscode.languages.createDiagnosticCollection('gatetest');
+  const openUris = new Set();
 
   const env = {
     ...process.env,
@@ -96,16 +117,22 @@ function activate(context, injectedApi) {
       diag.code = d.code;
       return diag;
     });
+    if (items.length === 0 && !openUris.has(msg.params.uri) && typeof collection.delete === 'function') {
+      collection.delete(uri);
+      return;
+    }
     collection.set(uri, items);
   }));
 
   send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
 
   const openSub = vscode.workspace.onDidOpenTextDocument((doc) => {
+    const uriStr = doc.uri.toString();
+    openUris.add(uriStr);
     send({
       jsonrpc: '2.0',
       method: 'textDocument/didOpen',
-      params: { textDocument: { uri: doc.uri.toString(), languageId: doc.languageId, version: doc.version, text: doc.getText() } },
+      params: { textDocument: { uri: uriStr, languageId: doc.languageId, version: doc.version, text: doc.getText() } },
     });
   });
 
@@ -118,6 +145,22 @@ function activate(context, injectedApi) {
     });
   });
 
+  const closeSub = typeof vscode.workspace.onDidCloseTextDocument === 'function'
+    ? vscode.workspace.onDidCloseTextDocument((doc) => {
+      if (!doc || !doc.uri) return;
+      const uriStr = doc.uri.toString();
+      openUris.delete(uriStr);
+      send({
+        jsonrpc: '2.0',
+        method: 'textDocument/didClose',
+        params: { textDocument: { uri: uriStr } },
+      });
+      if (typeof collection.delete === 'function') {
+        collection.delete(doc.uri);
+      }
+    })
+    : null;
+
   const verifyCmd = vscode.commands.registerCommand('gatetest.verifyFix', () => {
     vscode.window.showInformationMessage('GateTest: Run local AST/CFG verification via gatetest-lsp or MCP before commit.');
   });
@@ -128,19 +171,27 @@ function activate(context, injectedApi) {
 
   if (context && Array.isArray(context.subscriptions)) {
     context.subscriptions.push(collection, openSub, changeSub, verifyCmd, auditCmd);
+    if (closeSub) context.subscriptions.push(closeSub);
   }
   return { active: true, airgap, lspCommand };
 }
 
 function deactivate() {
-  if (_child) {
-    try {
-      _child.kill();
-    } catch (err) {
-      void err;
-    }
-    _child = null;
+  const child = _child;
+  _child = null;
+  if (!child) return;
+  if (child.stdin && !child.stdin.destroyed) {
+    child.stdin.end();
+  }
+  if (!child.killed && child.exitCode === null) {
+    child.kill();
   }
 }
 
-module.exports = { activate, deactivate, encodeFrame, createResponseParser };
+module.exports = {
+  activate,
+  deactivate,
+  encodeFrame,
+  createResponseParser,
+  SUPPORTED_LANGUAGES,
+};

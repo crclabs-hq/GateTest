@@ -197,7 +197,6 @@ const EXEMPT_SITES = [
   ["website/app/lib/vercel-analytics-client.js", "fetch(", "`${VERCEL_API_BASE}/v6/deployments?${params}`", VENDOR, 1],
   ["website/app/lib/vercel-analytics-client.js", "fetch(", "`${VERCEL_API_BASE}/v1/deployments/${dep.uid}/events?${event", VENDOR, 1],
   ["website/app/lib/vercel-analytics-client.js", "fetch(", "`${VERCEL_API}/v1/web-analytics/vitals?${params}`", VENDOR, 1],
-  ["website/app/lib/vercel-analytics-client.js", "fetch(", "`${VERCEL_API}/v6/deployments?${params}`", VENDOR, 1],
 
 ];
 

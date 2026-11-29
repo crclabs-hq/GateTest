@@ -33,12 +33,11 @@
 'use strict';
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
 const RecipePromoter = require('./recipe-promoter.js');
-const { notCheckedLines, carryForward } = require('./not-checked.js');
+const { notCheckedLines, carryForward, createWarnOnce, runTrainerCli } = require('./not-checked.js');
 
 const MIN_SWAP_LENGTH = 5;        // skip swaps shorter than this (too generic)
 const MIN_SAMPLES_AGREEING = 2;   // need ≥ N commits sharing same swap
@@ -63,13 +62,7 @@ const FORBIDDEN_REMOVED_TOKENS = new Set([
   '"', "'", '`', ';', ':', ',',
 ]);
 
-let _warnedOnce = false;
-function warnOnce(msg) {
-  if (_warnedOnce) return;
-  _warnedOnce = true;
-  // eslint-disable-next-line no-console
-  console.warn(`[recipe-auto-promoter] ${msg}`);
-}
+const warnOnce = createWarnOnce('recipe-auto-promoter');
 
 // ---------------------------------------------------------------------------
 // Diff parsing — extract paired removed/added lines from `git show`
@@ -425,26 +418,8 @@ function renderMarkdown(report) {
   return lines.join('\n');
 }
 
-// ---------------------------------------------------------------------------
-// CLI
-// ---------------------------------------------------------------------------
-
-async function main() {
-  const result = await autoPromote();
-  // eslint-disable-next-line no-console
-  console.log(renderMarkdown(result)); // code-quality-ok — CLI trainer prints markdown report to stdout
-  const outDir = path.join(os.homedir(), '.gatetest', 'trainers');
-  try {
-    fs.mkdirSync(outDir, { recursive: true });
-    fs.writeFileSync(path.join(outDir, 'recipe-auto-promoter-latest.json'), JSON.stringify(result, null, 2));
-  } catch { /* error-ok — the latest-report file is a convenience copy; the report is already returned */ }
-}
-
 if (require.main === module) {
-  main().catch((err) => {
-    warnOnce(`fatal: ${err && err.message}`);
-    process.exit(0);
-  });
+  runTrainerCli({ run: autoPromote, renderMarkdown, latestFilename: 'recipe-auto-promoter-latest.json', warnOnce });
 }
 
 module.exports = {

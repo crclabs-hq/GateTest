@@ -46,6 +46,9 @@ function validateSovereignLane(wf) {
   const cmd = match[1];
   if (!cmd.includes('scripts/adversarial-probes.mjs')) issues.push('sovereign-oracles lane missing scripts/adversarial-probes.mjs');
   if (!cmd.includes('demos/sovereign-100k/run-demo.js')) issues.push('sovereign-oracles lane missing demos/sovereign-100k/run-demo.js');
+  if (!cmd.includes('scripts/build-goal-proof.mjs')) issues.push('sovereign-oracles lane missing scripts/build-goal-proof.mjs');
+  if (!cmd.includes('scripts/enforce-goal-guardrails.mjs')) issues.push('sovereign-oracles lane missing scripts/enforce-goal-guardrails.mjs');
+  if (/--no-proof\b/.test(cmd)) issues.push('sovereign-oracles lane contains --no-proof bypass');
   if (/\|\|\s*true\b/.test(cmd)) issues.push('sovereign-oracles lane contains fail-open || true');
   if (/\|\|\s*true\b/.test(laneStep.run)) issues.push('run-lanes step contains fail-open || true');
   return issues;
@@ -60,12 +63,15 @@ describe('Merjax merge-gate workflow sovereign-oracles lane', () => {
     assert.equal(wf['reuse-results'], true);
   });
 
-  it('control pair: catches missing lane, missing oracle, || true bypass, and continue-on-error', () => {
+  it('control pair: catches missing lane, missing oracle, --no-proof, || true bypass, and continue-on-error', () => {
     const missingLane = loadYaml(raw.replace('--lane \'sovereign-oracles=', '--lane \'other-lane='));
     assert.ok(validateSovereignLane(missingLane).some((m) => m.includes('missing sovereign-oracles lane')));
 
-    const failOpen = loadYaml(raw.replace('run-demo.js --out /tmp/ci-sovereign-demo\'', 'run-demo.js --out /tmp/ci-sovereign-demo || true\''));
+    const failOpen = loadYaml(raw.replace('run-demo.js --out "$ORACLE_TMP/ci-sovereign-demo"', 'run-demo.js --out "$ORACLE_TMP/ci-sovereign-demo" || true'));
     assert.ok(validateSovereignLane(failOpen).some((m) => m.includes('fail-open || true')));
+
+    const noProofBypass = loadYaml(raw.replace('--proof="$ORACLE_TMP/ci-goal-proof.json"', '--no-proof'));
+    assert.ok(validateSovereignLane(noProofBypass).some((m) => m.includes('--no-proof bypass')));
 
     const missingProbe = loadYaml(raw.replace('scripts/adversarial-probes.mjs', 'scripts/noop.mjs'));
     assert.ok(validateSovereignLane(missingProbe).some((m) => m.includes('missing scripts/adversarial-probes.mjs')));

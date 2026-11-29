@@ -61,7 +61,7 @@ jobs:
           echo "$sha" > "$D/sha.txt"
           start=$(date +%s)
           rc=0
-          timeout 1500 node bin/gatetest.js --suite full --json > "$D/report.json" 2> "$D/scan.err" || rc=$?
+          timeout 1500 node scripts/lib/first-party-cli.js --suite full --json > "$D/report.json" 2> "$D/scan.err" || rc=$?
           echo "$rc" > "$D/scan-exit.txt"
           echo "scan exit $rc after $(( $(date +%s) - start )) s at $sha"
           if [ ! -s "$D/report.json" ]; then echo "RED: no report was written (exit $rc)"; tail -20 "$D/scan.err"; exit 1; fi

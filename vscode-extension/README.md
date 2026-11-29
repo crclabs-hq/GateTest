@@ -80,7 +80,7 @@ Honest limits:
 
 ## Also available
 
-- **Terminal:** `npx -p @gatetest/cli gatetest --suite quick` — the same engine, MIT licensed.
+- **Terminal:** `npx -p @gatetest/cli gatetest --suite quick`: the same engine, under the GateTest proprietary licence.
 - **CI:** `uses: crclabs-hq/GateTest@v1` — a gate on every pull request, on the GitHub Marketplace.
 - **AI agents:** `@gatetest/mcp-server` on npm — scan, explain, fix, run tests and verify as tools.
 - **Any website or WordPress site:** paste a URL at gatetest.io and a real browser reports what your visitors actually hit.

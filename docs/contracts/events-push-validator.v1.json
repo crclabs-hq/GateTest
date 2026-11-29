@@ -5,7 +5,7 @@
   "note": "Measured by running the real validator on each probe; do not edit by hand. Refused bodies are HTTP 400 with error \"malformed: <error>\".",
   "provenance": {
     "sourceFile": "website/app/lib/events-push.js",
-    "sourceBlobSha": "f3786bef6b98a4a9c0aa7c2e6dc09eb6e42b1bfd"
+    "sourceBlobSha": "25224f6b82c3f2283aaa149075a3a7e4853742fe"
   },
   "limits": {
     "supersedesMaxLen": 200,
@@ -50,7 +50,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -116,7 +117,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -140,7 +142,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -165,7 +168,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -218,7 +222,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -244,7 +249,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -311,7 +317,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -337,7 +344,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -446,7 +454,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -473,7 +482,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -500,7 +510,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -527,7 +538,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -554,7 +566,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -626,7 +639,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -652,7 +666,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -679,7 +694,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -706,7 +722,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -733,7 +750,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -844,7 +862,8 @@
         "supersedes": null,
         "emittedAt": "<receive time, ISO-8601>",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -870,7 +889,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -897,7 +917,8 @@
         "supersedes": "evt-1",
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -924,7 +945,8 @@
         "supersedes": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -995,7 +1017,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -1022,7 +1045,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": "merge_gate"
+        "reason": "merge_gate",
+        "baseSource": "unknown"
       }
     },
     {
@@ -1049,7 +1073,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": "rerequest"
+        "reason": "rerequest",
+        "baseSource": "unknown"
       }
     },
     {
@@ -1076,7 +1101,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+        "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+        "baseSource": "unknown"
       }
     },
     {
@@ -1176,7 +1202,8 @@
         "supersedes": null,
         "emittedAt": "<receive time, ISO-8601>",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -1203,7 +1230,8 @@
         "supersedes": null,
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": null,
-        "reason": null
+        "reason": null,
+        "baseSource": "unknown"
       }
     },
     {
@@ -1232,7 +1260,8 @@
         "supersedes": "evt-1",
         "emittedAt": "2026-01-01T00:00:00.000Z",
         "defaultBranch": "main",
-        "reason": "merge_gate"
+        "reason": "merge_gate",
+        "baseSource": "unknown"
       }
     },
     {

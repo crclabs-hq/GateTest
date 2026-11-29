@@ -23,6 +23,7 @@ const { GateTestConfig } = require('../src/core/config');
 const { scanExitCode } = require('../src/core/json-output');
 const { licensedNotRunSentence, presentedGateStatus } = require('../src/core/gate-status');
 const { FIRST_PARTY_OWNER } = require('../src/core/admin-override');
+const FP = require('../src/core/licensed-modules');
 const { notCheckedVerdict, noChecksVerdict } = require('../src/core/not-checked');
 
 function repo(config) {
@@ -108,7 +109,15 @@ describe('AUDIT-1 C: a licensed module that did not run is not a bare PASSED', (
     assert.equal(presentedGateStatus(summary), 'PASSED');
   });
 
-  it('control: with the entitlement (the repository owner) the module runs and the gate is PASSED', async () => {
+  it('control: a customer config naming the first-party owner is NOT an entitlement (Phase 1)', async () => {
+    const { summary, byName } = await run(repo({ owner: FIRST_PARTY_OWNER }), { worker, noSlop }, { suite: 'full' });
+    assert.notEqual(byName.noSlop.status, 'passed');
+    assert.ok(summary.licensedNotRun, 'the licensed module is reported as not run');
+  });
+
+  it('control: with the entitlement (our own first-party grant) the module runs and the gate is PASSED', async (t) => {
+    FP.grantFirstParty();
+    t.after(() => FP._revokeFirstParty());
     const root = repo({ owner: FIRST_PARTY_OWNER });
     const { summary, byName } = await run(root, { worker, noSlop }, { suite: 'full' });
     assert.equal(byName.noSlop.status, 'passed');

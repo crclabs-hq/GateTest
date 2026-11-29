@@ -14,13 +14,13 @@
 
 import https from "https";
 import { getDb } from "./db";
-import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound, isGitHostReadError, withoutServerCredential } from "./gluecron-client";
+import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound, isGitHostReadError, withoutServerCredential, fetchCommitParents, fetchCommitOnBranch } from "./gluecron-client";
 import { type RepoFile, TIERS } from "./scan-modules";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { ENGINE_REASONS } = require("./scan-memory-budget") as { ENGINE_REASONS: Record<string, { terminal: boolean; text: string }> };
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
 import { changedLines, lineInChange, renameSources } from "./changed-lines";
-import { planDiffScope } from "./diff-scope";
+import { planDiffScope, baseForMergeHead, mergedInParent, BASE_SOURCES } from "./diff-scope";
 import { HOSTED_SCAN_BUDGET_MS, HOSTED_LOAD_ALLOWANCE_MS } from "./scan-queue-store";
 import { hostedEngineBudget } from "./hosted-budget";
 import { readBlob } from "./gluecron-client";
@@ -469,13 +469,13 @@ async function runGitlabScan(
 export async function runScan(
   repoUrl: string,
   tier: string,
-  opts: { ref?: string; branchRef?: string; baseRef?: string; changedPaths?: string[]; diffScope?: { eligible: boolean; decidedBy?: string }; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; publicMerjax?: boolean; credential?: { token: string | null; source: string; error?: string } } = {}
+  opts: { ref?: string; branchRef?: string; baseRef?: string; changedPaths?: string[]; diffScope?: { eligible: boolean; decidedBy?: string }; rebase?: { baseSource: string; defaultBranch: string }; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; publicMerjax?: boolean; credential?: { token: string | null; source: string; error?: string } } = {}
 ): Promise<ScanResult> {
   const startTime = Date.now();
   // Scan the commit that was pushed, not whatever HEAD is by the time the
   // worker gets to the job — a status posted on SHA X must describe SHA X.
   const ref = opts.ref && /^[A-Za-z0-9._\/-]+$/.test(opts.ref) ? opts.ref : "HEAD";
-  const baseRef = opts.baseRef && /^[0-9a-f]{40}$/i.test(opts.baseRef) && opts.baseRef !== ref ? opts.baseRef : null;
+  let baseRef = opts.baseRef && /^[0-9a-f]{40}$/i.test(opts.baseRef) && opts.baseRef !== ref ? opts.baseRef : null;
 
   // gitlab.com is checked BEFORE the github/gluecron regexes below: those
   // only capture two path segments (owner/repo) and would silently
@@ -517,6 +517,24 @@ export async function runScan(
   const engineTier = CLI_ENGINE_TIERS.has(normalisedTier);
   // The archive and workspace load has its own allowance; the engine budget starts when the engine starts (hosted-budget.js).
   const loadDeadlineMs = startTime + HOSTED_LOAD_ALLOWANCE_MS;
+
+  // A head that merges the target branch into the PR branch is compared against the side merged IN,
+  // not the branch's previous tip (diff-scope.js baseForMergeHead). Narrowing must be PROVEN: the base
+  // must be the push's previous tip (baseSource), the head must have exactly the two parents, and the
+  // merged-in parent must be on the default branch (tip or ancestor). Anything unknown keeps the base.
+  let parentsUnknown = false;
+  const ds = opts.diffScope;
+  const rb = opts.rebase;
+  if (baseRef && /^[0-9a-f]{40}$/i.test(ref) && ds?.eligible === true && rb?.baseSource === BASE_SOURCES.PUSH_BEFORE && engineTier && !opts.modules && !opts.credential) {
+    const read = await fetchCommitParents(owner, repo, ref, token, host);
+    if (!("parents" in read)) parentsUnknown = true;
+    else {
+      const other = mergedInParent({ base: baseRef, baseSource: rb.baseSource, parents: read.parents });
+      const target = rb.defaultBranch;
+      const proof = other && target ? await fetchCommitOnBranch(owner, repo, other, target, token, host) : null;
+      baseRef = baseForMergeHead({ base: baseRef, baseSource: rb.baseSource, parents: read.parents, otherParentOnTarget: proof !== null && "onTarget" in proof && proof.onTarget === true }).base;
+    }
+  }
 
   // Whole repo in one archive read (credentialed → anonymous → per-blob API).
   // The 50-file sample this used to take meant a paid Full scan of a
@@ -807,6 +825,7 @@ export async function runScan(
     deleted: deletedFiles,
     filesInRepo: files.length,
     truncated: loaded.truncated === true || headUnread > 0,
+    parentsUnknown,
     // A capped tree is diff-scoped only when the changed set is exact and every changed file was read.
     changedSetComplete: headUnread === 0 && changedAllRead === true,
   });

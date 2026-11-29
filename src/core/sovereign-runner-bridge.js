@@ -95,7 +95,7 @@ function applyUnifiedSovereignStanding(check, options = {}) {
       ledgerPath: options.ledgerPath,
       calibration,
       customInvariants: options.customInvariants,
-      allowVerifiedProvers: options.allowVerifiedProvers !== false,
+      allowVerifiedProvers: options.allowVerifiedProvers === true,
     },
   );
 
