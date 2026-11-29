@@ -97,12 +97,16 @@ function extractFindings(doc) {
     const item = { fingerprint: fp, ruleId: rid, file: normFile, line: normLine, severity: normSev(severity), message: String(message || '').trim(), firstSeenAt: parseIsoMs(firstSeenAt) !== null ? firstSeenAt : null };
     const prev = byFp.get(fp); if (!prev || (prev.severity !== 'BLOCKED' && item.severity === 'BLOCKED')) byFp.set(fp, item);
   };
-  if (Array.isArray(doc.findings)) for (const f of doc.findings) if (f && typeof f === 'object') push(f.ruleId || f.id || f.name, f.file || f.path, f.line || f.startLine, f.severity || f.level, f.message || f.title, f.firstSeenAt || f.openedAt || f.detectedAt);
-  else if (Array.isArray(doc.results)) for (const mod of doc.results) for (const c of (mod && mod.checks) || []) if (c && !c.passed && !c.suppressed) push(c.ruleId || `${mod.module || 'module'}:${c.name || 'check'}`, c.file, c.line, c.severity, c.message, c.firstSeenAt);
-  else if (Array.isArray(doc.runs)) for (const run of doc.runs) for (const r of (run && run.results) || []) {
-    if (!r || typeof r !== 'object') continue;
-    const loc = Array.isArray(r.locations) && r.locations[0] && r.locations[0].physicalLocation;
-    push(r.ruleId, loc && loc.artifactLocation && loc.artifactLocation.uri, loc && loc.region && loc.region.startLine, r.level, r.message && r.message.text, r.properties && r.properties.firstSeenAt);
+  if (Array.isArray(doc.findings)) {
+    for (const f of doc.findings) if (f && typeof f === 'object') push(f.ruleId || f.id || f.name, f.file || f.path, f.line || f.startLine, f.severity || f.level, f.message || f.title, f.firstSeenAt || f.openedAt || f.detectedAt);
+  } else if (Array.isArray(doc.results)) {
+    for (const mod of doc.results) for (const c of (mod && mod.checks) || []) if (c && !c.passed && !c.suppressed) push(c.ruleId || `${mod.module || 'module'}:${c.name || 'check'}`, c.file, c.line, c.severity, c.message, c.firstSeenAt);
+  } else if (Array.isArray(doc.runs)) {
+    for (const run of doc.runs) for (const r of (run && run.results) || []) {
+      if (!r || typeof r !== 'object') continue;
+      const loc = Array.isArray(r.locations) && r.locations[0] && r.locations[0].physicalLocation;
+      push(r.ruleId, loc && loc.artifactLocation && loc.artifactLocation.uri, loc && loc.region && loc.region.startLine, r.level, r.message && r.message.text, r.properties && r.properties.firstSeenAt);
+    }
   }
   return byFp;
 }
@@ -131,6 +135,9 @@ function loadSnapshot(input, label, parsedPub, rootReal = null) {
     doc = (dec && dec._type === IN_TOTO_STATEMENT_TYPE && dec.predicate && typeof dec.predicate === 'object') ? dec.predicate : dec;
   }
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return { ok: false, path: label, reason: 'invalid-snapshot: payload is not a JSON object' };
+  // Rule: unrecognised JSON never counts as a clean snapshot. An explicit findings list (even empty) or non-empty results/runs is required.
+  const recognised = Array.isArray(doc.findings) || (Array.isArray(doc.results) && doc.results.length > 0) || (Array.isArray(doc.runs) && doc.runs.length > 0);
+  if (!recognised) return { ok: false, path: label, reason: 'unrecognised-snapshot-shape: expected findings, results or runs' };
   const generatedAtMs = parseIsoMs(doc.generatedAt || doc.timestamp || doc.verifiedAt || (doc.provenance && doc.provenance.timestamp) || null);
   return { ok: true, label, name: path.basename(label), isDsse, signatureStatus, signatureError, signerKeyId, generatedAt: generatedAtMs !== null ? new Date(generatedAtMs).toISOString() : null, generatedAtMs, findingsMap: extractFindings(doc) };
 }

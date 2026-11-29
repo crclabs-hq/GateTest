@@ -123,4 +123,19 @@ describe('posture-drift-tracker 10 invariant tests', () => {
     assert.equal(runCli(['--unknown-flag']).status, 2);
     assert.equal(verifyDriftEnvelope(signDriftReport(trackPostureDrift({ baseline: bP, current: cP, publicKeyPem: kp.publicKeyPem, now: '2026-11-03T00:00:00Z' }), kp.privateKeyPem), kp.publicKeyPem).ok, true);
   });
+
+  it('11. unrecognised snapshot shape is NOT CHECKED (never PASSED); results/runs shapes are really read; quiet control passes', () => {
+    const good = snap('2026-11-01T00:00:00Z', []);
+    for (const junk of [{ x: 1 }, {}, { generatedAt: '2026-11-05T00:00:00Z' }, { runs: [] }]) {
+      const r = trackPostureDrift({ baseline: good, current: junk, now: '2026-11-05T00:00:00Z' });
+      assert.equal(r.verdict, 'NOT CHECKED'); assert.equal(r.exitCode, 2);
+      const r2 = trackPostureDrift({ baseline: junk, current: good, now: '2026-11-05T00:00:00Z' });
+      assert.equal(r2.verdict, 'NOT CHECKED');
+    }
+    assert.equal(trackPostureDrift({ baseline: good, current: snap('2026-11-05T00:00:00Z', []), now: '2026-11-05T00:00:00Z' }).verdict, 'PASSED');
+    const sarif = { generatedAt: '2026-11-05T00:00:00Z', runs: [{ results: [{ ruleId: 'r1', level: 'error', message: { text: 'm' }, locations: [{ physicalLocation: { artifactLocation: { uri: 'a.js' }, region: { startLine: 3 } } }] }] }] };
+    const withRun = trackPostureDrift({ baseline: good, current: sarif, now: '2026-11-05T00:00:00Z' });
+    assert.equal(withRun.verdict, 'BLOCKED');
+    assert.equal(runCli(['--baseline', '/nonexistent-x.json', '--current', '/nonexistent-y.json']).status, 2);
+  });
 });
