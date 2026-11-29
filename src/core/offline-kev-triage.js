@@ -190,6 +190,24 @@ function triageOfflineKev(opts = {}) {
   if (!Number.isFinite(genMs)) return abort(catRes.source, 'invalid-catalog:Catalog missing valid generated_at ISO timestamp');
   if (!Array.isArray(catRes.data.advisories) || catRes.data.advisories.length === 0) return abort(catRes.source, 'empty-catalog:Catalog contains no advisories');
 
+  // Rule: a malformed advisory is never silently skipped to a clean verdict; the run is NOT CHECKED and names it.
+  const malformed = [];
+  catRes.data.advisories.forEach((adv, i) => {
+    const name = adv && typeof adv === 'object' && typeof adv.id === 'string' && adv.id.trim() ? adv.id.trim() : `advisories[${i}]`;
+    const problems = [];
+    if (!adv || typeof adv !== 'object' || Array.isArray(adv)) problems.push('advisory is not an object');
+    else {
+      if (typeof adv.id !== 'string' || !adv.id.trim()) problems.push('id must be a non-empty string');
+      if (typeof adv.package !== 'string' || !adv.package.trim()) problems.push('package must be a non-empty string');
+      if (!Array.isArray(adv.affected_versions) || adv.affected_versions.length === 0 || adv.affected_versions.some((x) => typeof x !== 'string' || !x.trim())) problems.push('affected_versions must be a non-empty array of version-range strings');
+    }
+    if (problems.length) malformed.push({ target: name, reason: `malformed-advisory:${problems.join('; ')}` });
+  });
+  if (malformed.length) {
+    notChecked.push(...malformed);
+    return buildReport({ notChecked, maxCatalogAgeDays, evaluatedAt: new Date(nowMs).toISOString() });
+  }
+
   let vexSha256 = null; const validExemptions = new Map();
   if (opts.vex !== undefined && opts.vex !== null && opts.vex !== '') {
     const vexRes = loadJsonSource(opts.vex, 'vex', readOpts);

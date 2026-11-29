@@ -10,6 +10,10 @@ const USAGE = [
   'Usage: gatetest-kev-triage --sbom <path> --catalog <path> [--vex <path>] [--now <iso>] [--max-catalog-age-days <n>]',
   '       [--sign-key <pem>] [--out <path>] [--envelope-out <path>] [--json] [--markdown]',
   '       gatetest-kev-triage --verify-envelope <path> --verify-pub <pem> [--json] [--help]',
+  'Catalog schema (--catalog JSON): { "generated_at": "<ISO timestamp>", "advisories": [ { "id": "<string>", "package": "<name>",',
+  '  "affected_versions": ["<range>", ...] (array of strings, e.g. ">=1.0.0 <1.4.0", "<2.1.0", "1.2.0", "*"),',
+  '  "severity": "critical|high|medium|low", "kev": <bool>, "epss": <0..1>, "fix_version": "<string>" } ] }.',
+  'A malformed advisory (missing id/package, or affected_versions not a non-empty array of strings) makes the run NOT CHECKED, naming it.',
   'Exit codes: 0=PASSED/ADVISORY/verified, 1=BLOCKED/invalid-signature, 2=NOT CHECKED/usage/IO/symlink', '',
 ].join('\n');
 

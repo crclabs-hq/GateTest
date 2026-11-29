@@ -106,4 +106,18 @@ describe('offline-kev-triage control pairs', () => {
     assert.equal(runCli(['--sbom', path.join(dir, 'nope.json'), '--catalog', catPath, '--now', NOW]).status, 2);
     assert.equal(runCli(['--unknown-flag']).status, 2);
   });
+
+  it('malformed advisory (affected_versions not an array, missing package) is NOT CHECKED naming it; well-formed control still triages', () => {
+    const base = { generated_at: '2026-11-01T00:00:00Z' };
+    const good = { id: 'ADV-OK-1', package: 'alpha-http', affected_versions: ['>=1.0.0 <1.4.0'], severity: 'medium', kev: false };
+    const sbom = { bomFormat: 'CycloneDX', specVersion: '1.6', components: [{ type: 'library', name: 'alpha-http', version: '1.2.0', purl: 'pkg:npm/alpha-http@1.2.0' }] };
+    const run = (advisories) => triageOfflineKev({ sbom, catalog: { ...base, advisories }, now: '2026-11-02T00:00:00Z' });
+    assert.equal(run([good]).verdict, 'ADVISORY');
+    const bad = run([good, { id: 'ADV-BAD-STR', package: 'alpha-http', affected_versions: '>=1.0.0', severity: 'critical', kev: true }]);
+    assert.equal(bad.verdict, 'NOT CHECKED'); assert.equal(bad.exitCode, 2);
+    assert.ok(bad.notChecked.some((n) => n.target === 'ADV-BAD-STR' && /affected_versions/.test(n.reason)));
+    const noPkg = run([good, { id: 'ADV-NOPKG', affected_versions: ['1.0.0'] }]);
+    assert.equal(noPkg.verdict, 'NOT CHECKED'); assert.ok(noPkg.notChecked.some((n) => n.target === 'ADV-NOPKG'));
+    assert.equal(run([good, null]).verdict, 'NOT CHECKED');
+  });
 });
