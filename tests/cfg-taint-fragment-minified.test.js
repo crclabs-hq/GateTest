@@ -1,0 +1,59 @@
+'use strict';
+/**
+ * cfg-taint false positives measured per pack on 2026-11-29 (contact-form-7,
+ * wordpress-seo; judgements: 5 findings, all FP):
+ *   1. `<a href="#${id}">` is a same-page fragment, not a redirect or XSS URL.
+ *   2. A hit at line 1 of a minified bundle: a bundle is NOT CHECKED, never a
+ *      finding (src/core/minified-source.js judges by content, not by name).
+ * Each has its FIRES twin: a real unvalidated href, and the same code
+ * unminified.
+ */
+const { describe, it } = require('node:test');
+const assert = require('node:assert');
+const { analyzeJsTaint } = require('../src/core/cfg-taint');
+const { minifiedReason } = require('../src/core/minified-source');
+
+const hrefTemplate = (value) => [
+  'function show(li, id, message) {',
+  `  li.insertAdjacentHTML("beforeend", \`<a href="${value}">\${message}</a>\`);`,
+  '}',
+].join('\n');
+
+describe('cfg-taint: same-page fragment href', () => {
+  it('QUIET: href="#${id}" is a fragment', () => {
+    assert.deepStrictEqual(analyzeJsTaint(hrefTemplate('#${id}'), '/app/validate.js').findings, []);
+  });
+  it('FIRES: href="${id}" can carry any scheme', () => {
+    const r = analyzeJsTaint(hrefTemplate('${id}'), '/app/validate.js');
+    assert.strictEqual(r.status, 'analyzed');
+    assert.deepStrictEqual(r.findings.map((f) => f.source), ['unvalidated-href-url']);
+  });
+  it('FIRES: a `#` that is not the first character is not a fragment', () => {
+    assert.strictEqual(analyzeJsTaint(hrefTemplate('${id}#top'), '/app/validate.js').findings.length, 1);
+  });
+});
+
+describe('cfg-taint: minified bundles are NOT CHECKED', () => {
+  const body = hrefTemplate('${id}');
+  const minified = body.replace(/\s*\n\s*/g, ' ');
+  it('FIRES: the same unvalidated href, as readable source', () => {
+    assert.strictEqual(analyzeJsTaint(body, '/app/index.js').findings.length, 1);
+  });
+  it('NOT CHECKED: the same code squeezed into one line of a bundle', () => {
+    const bundle = `${'var a=1;'.repeat(200)}${minified.replace(/ /g, '')}`;
+    const r = analyzeJsTaint(bundle, '/app/index.js');
+    assert.strictEqual(r.status, 'not_checked_minified');
+    assert.deepStrictEqual(r.findings, []);
+    assert.match(r.error, /^minified:/);
+  });
+  it('judged by content, not name: a hand-written file called bundle.min.js is analysed', () => {
+    assert.strictEqual(analyzeJsTaint(body, '/app/bundle.min.js').status, 'analyzed');
+  });
+  it('minifiedReason: short, wrapped source is not minified; a long first line, a single dense line and a very long line are', () => {
+    assert.strictEqual(minifiedReason('const a = 1;\n'.repeat(400)), null);
+    assert.match(minifiedReason(`${'x'.repeat(1200)}\nfoo();\n`), /first line/);
+    assert.match(minifiedReason('a=1;b=2;'.repeat(100)), /one dense line/);
+    assert.match(minifiedReason(`// banner\n${'y'.repeat(6000)}\n`), /a line is/);
+    assert.strictEqual(minifiedReason('short'), null);
+  });
+});
