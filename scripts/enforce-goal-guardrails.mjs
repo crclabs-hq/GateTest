@@ -145,6 +145,24 @@ function readTextSafe(filePath) {
   return buf ? buf.toString('utf8') : null;
 }
 
+const countLines = (text) => text.split(/\r?\n/).length;
+
+/** Line count of a file at the base commit: { state: 'new' } when the path is not in base, { state: 'read', lines },
+ *  or { state: 'unreadable' } (NOT CHECKED, which the caller treats as BLOCKED). A NUL in the first 8000 bytes is binary. */
+function baseLineCount(cwd, baseSha, rel) {
+  const exists = tryGit(cwd, ['cat-file', '-e', `${baseSha}:${rel}`]);
+  if (!exists.ok) {
+    const tree = tryGit(cwd, ['ls-tree', baseSha, '--', rel]);
+    return tree.ok && !tree.out ? { state: 'new' } : { state: 'unreadable' };
+  }
+  try {
+    const buf = execFileSync('git', ['show', `${baseSha}:${rel}`], { cwd, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 });
+    // A base that was binary has no line count: the text file at head is judged as new.
+    if (buf.subarray(0, 8000).includes(0)) return { state: 'new' };
+    return { state: 'read', lines: countLines(buf.toString('utf8')) };
+  } catch (err) { return { state: 'unreadable', error: err.message }; }
+}
+
 function callsStripe(src) {
   const code = src.replace(/\/\*[\s\S]*?\*\//g, '').split(/\r?\n/).filter((l) => !/^\s*(?:\/\/|\*)/.test(l)).join('\n');
   return STRIPE_CALL_RES.some((re) => re.test(code));
@@ -224,7 +242,7 @@ function checkGuardrails(opts) {
   for (const row of git(cwd, ['diff', '--name-status', baseSha]).split(/\r?\n/).filter(Boolean)) {
     const parts = row.split('\t');
     const file = (parts[2] || parts[1] || '').split(path.sep).join('/');
-    if (file && file !== proofRel) changed.push({ code: parts[0], file });
+    if (file && file !== proofRel) changed.push({ code: parts[0], file, baseFile: parts[0].startsWith('R') || parts[0].startsWith('C') ? parts[1] : file });
   }
   const untracked = git(cwd, ['ls-files', '--others', '--exclude-standard'])
     .split(/\r?\n/).filter((f) => f && f !== proofRel && !f.startsWith('artifacts/'));
@@ -383,6 +401,8 @@ function checkGuardrails(opts) {
 
   // G11:PR-SIZE
   const g11 = [];
+  const g11Advisory = [];
+  const changedBaseOf = new Map(changed.filter((c) => c.code !== 'A').map((c) => [c.file, c.baseFile]));
   const nonLockFiles = allFiles.filter((f) => !f.endsWith('package-lock.json'));
   if (nonLockFiles.length > MAX_CHANGED_FILES) g11.push(`Too many changed files (${nonLockFiles.length} > ${MAX_CHANGED_FILES})`);
   if (totalAdded > MAX_DIFF_ADDED) g11.push(`Diff too large (+${totalAdded} lines > ${MAX_DIFF_ADDED})`);
@@ -407,11 +427,18 @@ function checkGuardrails(opts) {
       continue;
     }
     if (f.endsWith('.json')) continue;
-    const lineCount = buf.toString('utf8').split(/\r?\n/).length;
-    if (lineCount > MAX_FILE_LINES) g11.push(`${f} exceeds ${MAX_FILE_LINES} lines (${lineCount})`);
+    const lineCount = countLines(buf.toString('utf8'));
+    if (lineCount <= MAX_FILE_LINES) continue;
+    // Ratchet: a file over the limit blocks when new, grown, or newly over; a legacy file touched without growth is advisory.
+    const base = changedBaseOf.has(f) ? baseLineCount(cwd, baseSha, changedBaseOf.get(f)) : { state: 'new' };
+    if (base.state === 'new') g11.push(`${f} exceeds ${MAX_FILE_LINES} lines (${lineCount}): new file`);
+    else if (base.state === 'unreadable') g11.push(`${f}: NOT CHECKED, base size unreadable (head ${lineCount} lines); failing closed`);
+    else if (base.lines <= MAX_FILE_LINES) g11.push(`${f} crosses ${MAX_FILE_LINES} lines (base ${base.lines} -> head ${lineCount})`);
+    else if (lineCount > base.lines) g11.push(`${f} is a legacy >${MAX_FILE_LINES}L file that grew (base ${base.lines} -> head ${lineCount})`);
+    else g11Advisory.push(`legacy >${MAX_FILE_LINES}L file touched without growth: ${f} (base ${base.lines} -> head ${lineCount})`);
   }
   if (binaryTotal > MAX_BINARY_TOTAL_BYTES) g11.push(`Binary files total ${kb(binaryTotal)} (limit ${kb(MAX_BINARY_TOTAL_BYTES)})`);
-  record('G11:PR-SIZE', g11.length ? 'BLOCKED' : 'PASSED', g11);
+  record('G11:PR-SIZE', g11.length ? 'BLOCKED' : 'PASSED', [...g11, ...g11Advisory.map((a) => `advisory: ${a}`)]);
 
   // G12:GIT-HYGIENE
   const g12 = [];
