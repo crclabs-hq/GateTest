@@ -11,6 +11,7 @@ const path = require('node:path');
 const { isExcludedDir } = require('./walk-excludes');
 const { isTestPath } = require('./test-paths');
 const { sprintfNumericOnly } = require('./go-sprintf-numeric');
+const { sprintfNamesOnly, queryNamesOnly } = require('./go-sql-name-position');
 
 const THREE_OPS = new Set(['...', '<<=', '>>=', '&^=']);
 const TWO_OPS = new Set([':=', '==', '!=', '<=', '>=', '&&', '||', '<-', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<', '>>', '&^']);
@@ -181,7 +182,8 @@ function goStringParams(tokens, pairs, open) {
     const [ta, tb] = trimRange(tokens, a, b);
     if (tb - ta >= 1 && tokens[ta].type === 'ident') pending.push(tokens[ta].value);
     if (tb - ta === 1) continue;
-    if (tb - ta === 2 && tokens[ta + 1].value === 'string') names.push(...pending.filter((n) => n !== '_'));
+    const openTyped = (tb - ta === 2 && (tokens[ta + 1].value === 'string' || tokens[ta + 1].value === 'any')) || (tb - ta === 4 && tokens[ta + 1].value === 'interface' && tokens[ta + 3].value === '}');
+    if (openTyped) names.push(...pending.filter((n) => n !== '_'));
     pending = [];
   }
   return names;
@@ -215,7 +217,7 @@ function hasDynamicConcat(tokens, start, end, pairs, imp) {
     const t = tokens[i];
     if (t.value === '+') plus = true;
     if (t.type === 'ident') {
-      if (isPkg(t.value, imp, 'fmt', 'fmt') && i + 3 < end && tokens[i + 1].value === '.' && tokens[i + 2].value === 'Sprintf' && tokens[i + 3].value === '(' && pairs[i + 3] > i + 3 && splitTopLevel(tokens, i + 4, pairs[i + 3], pairs, ',').length >= 2 && !sprintfNumericOnly(tokens, pairs, i + 3, (a, b) => splitTopLevel(tokens, a, b, pairs, ','))) return true;
+      if (isPkg(t.value, imp, 'fmt', 'fmt') && i + 3 < end && tokens[i + 1].value === '.' && tokens[i + 2].value === 'Sprintf' && tokens[i + 3].value === '(' && pairs[i + 3] > i + 3 && splitTopLevel(tokens, i + 4, pairs[i + 3], pairs, ',').length >= 2 && !sprintfNumericOnly(tokens, pairs, i + 3, (a, b) => splitTopLevel(tokens, a, b, pairs, ',')) && !sprintfNamesOnly(tokens, pairs, i + 3, (a, b) => splitTopLevel(tokens, a, b, pairs, ','))) return true;
       ident = true;
     }
   }
@@ -296,7 +298,7 @@ function scanStatement(tokens, start, end, pairs, imp, ctx, findings, lhsSens, l
         else if (!ctx.isTestFile) {
           const pname = exprTaintSource(tokens, q[0], q[1], pairs, ctx.scope, imp, true);
           const entry = pname && ctx.scope.ptainted.get(pname);
-          if (entry && (entry.built || hasDynamicConcat(tokens, q[0], q[1], pairs, imp))) emitFinding(ctx, findings, 'security:go-sql-param-format', tokens[i + 2].line, `param:${entry.param}`, sink, `String parameter "${entry.param}" is formatted into the SQL passed to ${sink}() (source not proven: advisory)`, 'Use parameterized placeholders ($1 / ?) and pass the parameter as a separate argument.', 'ADVISORY');
+          if (entry && (entry.built || hasDynamicConcat(tokens, q[0], q[1], pairs, imp)) && !queryNamesOnly(tokens, pairs, q[0], q[1], (x, y) => splitTopLevel(tokens, x, y, pairs, ','))) emitFinding(ctx, findings, 'security:go-sql-param-format', tokens[i + 2].line, `param:${entry.param}`, sink, `String parameter "${entry.param}" is formatted into the SQL passed to ${sink}() (source not proven: advisory)`, 'Use parameterized placeholders ($1 / ?) and pass the parameter as a separate argument.', 'ADVISORY');
         }
       }
     }
