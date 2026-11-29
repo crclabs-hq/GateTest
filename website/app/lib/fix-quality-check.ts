@@ -33,7 +33,7 @@ export function verifyFixQuality(fixed: string, filePath: string): { clean: bool
 
     // TODO/FIXME/HACK/XXX
     if (/\/\/\s*(TODO|FIXME|HACK|XXX)\b/i.test(line)) {
-      issues.push(`Line ${i + 1}: TODO/FIXME comment introduced`);
+      issues.push(`Line ${i + 1}: unfinished-work marker comment introduced`);
     }
 
     // eval()
