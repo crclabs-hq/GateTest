@@ -25,7 +25,7 @@ const { testSubjectStem } = require('./test-paths');
 const { wallClockEvidence } = require('./wall-clock-ceiling');
 const { createLive } = require('./test-integrity-live');
 const { subjectDeleted } = require('./test-integrity-deleted-subject');
-const { keepsLead, callCarriesOn, removedAssertionTexts } = require('./test-integrity/carry');
+const { keepsLead, callCarriesOn, removedAssertionTexts } = require('./test-integrity-carry');
 
 const { prepareHunk, changeRun, tokensOf, groupByFile, removedLineBag, consumeFromBag, focusKind, skipKind } = lang;
 

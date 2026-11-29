@@ -9,8 +9,8 @@
  */
 const { maskSource } = require('./source-strip');
 const { changeRun } = require('./test-integrity-lang');
-const { JS_DEAD_RE, PY_DEAD_RE, PY_SKIP_DECORATOR_RE, DEFERRED_RE, DEAD_STATEMENT_RE, FAKE_TIMERS_RE, COMPLETES_RE } = require('./test-integrity/dead-patterns');
-const { LOOP_EXIT_RE, createRemovedLedger, skipWrapperFrames } = require('./test-integrity/loops');
+const { JS_DEAD_RE, PY_DEAD_RE, PY_SKIP_DECORATOR_RE, DEFERRED_RE, DEAD_STATEMENT_RE, FAKE_TIMERS_RE, COMPLETES_RE } = require('./test-integrity-patterns');
+const { LOOP_EXIT_RE, createRemovedLedger, skipWrapperFrames } = require('./test-integrity-loops');
 
 const squash = (s) => s.replace(/\s+/g, '');
 const PLAIN_COND_RE = /^[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*$/;
@@ -198,6 +198,12 @@ function scanFrames(lines, upTo, partial = false) {
   return { stack, underflow, tail: top().buf };
 }
 
+/** A `for (... of NAME)` / `NAME.forEach(` header whose NAME is a same-file `const` bound to an empty array literal: the body never runs. */
+function emptyNamedLoop(header, lines) {
+  const m = /\bof\s+([A-Za-z_$][\w$]*)\s*\)$/.exec(header) || /^([A-Za-z_$][\w$]*)\s*\.\s*forEach\s*\(/.exec(header);
+  return Boolean(m) && new RegExp(`\\bconst\\s+${m[1].replace(/\$/g, '\\$')}\\s*=\\s*\\[\\s*\\]\\s*;?\\s*$`, 'm').test(lines.join('\n'));
+}
+
 /** Does `name` get bound (declared, assigned, destructured into, taken as a parameter) on this masked line? */
 function bindsName(line, name) {
   const n = name.replace(/\$/g, '\\$');
@@ -283,7 +289,7 @@ function createLive(prepared, readHead) {
     // From the hunk alone, the outermost block opener must stand at column 0: anything indented may sit under a skipped describe above.
     if (!v.full && !v.top && (stack.length < 2 || !/^\S/.test(v.raw[stack[1].line] || ' '))) return null;
     let s = 1;
-    s = skipWrapperFrames(stack, s, (h) => classify(h, v.masked).kind, v.masked, (st) => JS_DEAD_RE.test(st));
+    s = skipWrapperFrames(stack, s, (h) => classify(h, v.masked).kind, v.masked, (st) => JS_DEAD_RE.test(st), emptyNamedLoop);
     if (s < 0) return null;
     if (s >= stack.length) return null;
     const first = classify(stack[s].header, v.masked);
