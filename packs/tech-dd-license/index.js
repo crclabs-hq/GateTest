@@ -110,8 +110,7 @@ function evaluateAstDomain(ctx, targetDir, notChecked) {
   }
   const files = ctx.collectRepoFiles(targetDir, { extensions: ALL_CODE_EXTS, notChecked });
   const findings = [];
-  const phpSources = files.filter((f) => PHP_EXTS.has(f.ext)).map((f) => f.content);
-  const phpCtx = typeof ctx.phpNonceFlagVars === 'function' && phpSources.length ? { nonceFlagVars: ctx.phpNonceFlagVars(phpSources) } : {};
+  const phpFor = typeof ctx.phpAstContext === 'function' ? ctx.phpAstContext(targetDir, files.filter((f) => PHP_EXTS.has(f.ext))) : () => ({});
 
   for (const file of files) {
     if (JS_TS_EXTS.has(file.ext) && typeof ctx.analyzeJsCfgTaint === 'function') {
@@ -130,7 +129,7 @@ function evaluateAstDomain(ctx, targetDir, notChecked) {
         }));
       }
     } else if (PHP_EXTS.has(file.ext) && typeof ctx.analyzePhpSource === 'function') {
-      for (const hit of ctx.analyzePhpSource(file.content, file.relPath, phpCtx).findings || []) {
+      for (const hit of ctx.analyzePhpSource(file.content, file.relPath, phpFor(file.relPath)).findings || []) {
         const isBlock = String(hit.severity || 'error').toLowerCase() !== 'warning';
         findings.push(makeFinding({
           ruleId: 'critical-ast-deal-blocker', prover: 'ast-php', file: file.relPath, line: hit.line || 1,

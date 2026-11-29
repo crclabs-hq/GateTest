@@ -6,7 +6,7 @@
  * a direct request to a shipped file from running plugin code. Two facts decide whether
  * that can happen, and both are read from the files themselves:
  *
- *   1. `isNotShipped(path)`: the path is under a test directory, or the plugin's own
+ *   1. `isNotShipped(path)`: the path is under the plugin's own top-level `tests/` directory, or its own
  *      `.distignore` / `.gitattributes` (`export-ignore`) removes it from the release.
  *   2. `isSideEffectFreeAtLoad(source)`: the file only declares (class, interface, trait,
  *      enum, function, const, namespace, use, declare) or returns a literal array
@@ -18,8 +18,12 @@
 
 const { tokenizePhp } = require('./ast-php-lexer');
 const { findMatchingDelim } = require('./ast-php-sources');
-const { isTestPath } = require('./test-paths');
+const fs = require('node:fs');
+const nodePath = require('node:path');
 
+// Only the plugin's own top-level test directory. `includes/fixtures/` or `includes/Test/` ship unless the
+// plugin's ignore files say otherwise, so they are not matched here.
+const ROOT_TEST_DIRS = new Set(['tests', 'test', '__tests__']);
 const DECLARATION_KEYWORDS = new Set(['class', 'interface', 'trait', 'enum']);
 const LOAD_PROBES = new Set(['defined', 'function_exists', 'class_exists', 'interface_exists', 'trait_exists']);
 const EXIT_WORDS = new Set(['exit', 'die', 'wp_die', 'return']);
@@ -224,9 +228,24 @@ function createShipScope({ distignore = '', gitattributes = '' } = {}) {
   return {
     isNotShipped(relPath) {
       const rel = String(relPath).replace(/\\/g, '/');
-      return isTestPath(rel) || lastMatchWins(distRules, rel) || lastMatchWins(attrRules, rel);
+      const parts = rel.split('/');
+      const inRootTests = parts.length > 1 && ROOT_TEST_DIRS.has(parts[0].toLowerCase());
+      return inRootTests || lastMatchWins(distRules, rel) || lastMatchWins(attrRules, rel);
     },
   };
 }
 
-module.exports = { isSideEffectFreeAtLoad, hasHostLoadGuard, createShipScope };
+function readIgnoreFile(dir, name) {
+  try {
+    const full = nodePath.join(dir, name);
+    const st = fs.lstatSync(full);
+    return st.isFile() && st.size <= 256 * 1024 ? fs.readFileSync(full, 'utf8') : '';
+  } catch { return ''; /* error-ok: a plugin without the file ships everything it lists */ }
+}
+
+/** The ship scope of the plugin rooted at `dir`, from its own `.distignore` and `.gitattributes`. */
+function createShipScopeForDir(dir) {
+  return createShipScope({ distignore: readIgnoreFile(dir, '.distignore'), gitattributes: readIgnoreFile(dir, '.gitattributes') });
+}
+
+module.exports = { isSideEffectFreeAtLoad, hasHostLoadGuard, createShipScope, createShipScopeForDir };

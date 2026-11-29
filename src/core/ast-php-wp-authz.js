@@ -26,15 +26,16 @@ const {
   scanExprEnd,
 } = require('./ast-php-sources');
 const { tokenizePhp } = require('./ast-php-lexer');
-const { isTestPath } = require('./test-paths');
+const { analyzePhpTaintInSlice } = require('./ast-php-taint');
 
+const CAP_FNS = new Set(['current_user_can', 'user_can', 'is_super_admin', 'current_user_can_for_blog', 'current_user_can_for_site']);
 const VERIFIER_FNS = new Set([
   'wp_verify_nonce', 'check_admin_referer', 'check_ajax_referer',
   'current_user_can', 'user_can', 'is_super_admin',
 ]);
 const EXIT_WORDS = new Set(['return', 'die', 'exit', 'wp_die', 'throw']);
 const GUARD_KEYWORDS = new Set(['if', 'elseif', 'while']);
-const TEST_CASE_BASE_RE = /(?:^|\\)(?:[A-Za-z0-9_]*TestCase|WP_UnitTestCase[A-Za-z0-9_]*|WP_Ajax_UnitTestCase|Yoast_TestCase)$/;
+const TEST_CASE_BASE_RE = /(?:^|\\)(?:[A-Za-z0-9_]*Test_?Case|WP_Unit_?Test[A-Za-z0-9_]*)$/i;
 
 const lowerIdent = (t) => (t && t.type === 'ident' ? t.value.toLowerCase() : '');
 const isCall = (tokens, i) => tokens[i] && tokens[i].type === 'ident' && tokens[i + 1] && tokens[i + 1].value === '(';
@@ -55,12 +56,35 @@ function collectNonceFlagVars(tokens) {
 
 /** Flag variables from raw PHP sources (a plugin's whole file set); feeds `ctx.nonceFlagVars`. */
 function collectNonceFlagVarsFromSources(sources) {
-  const all = new Set();
+  return collectPluginAuthContext(sources).nonceFlagVars;
+}
+
+const hasCapCall = (toks) => toks.some((t, i) => isCall(toks, i) && CAP_FNS.has(t.value.toLowerCase()));
+
+/**
+ * Plugin-wide authorization facts from every PHP source: flag variables assigned from a verifier,
+ * and the names of functions or methods whose body checks a capability (`current_user_can( <cap> )`).
+ * A name counts only when EVERY definition of it in the plugin checks a capability.
+ */
+function collectPluginAuthContext(sources) {
+  const nonceFlagVars = new Set();
+  const byName = new Map();
   for (const src of sources) {
-    if (typeof src !== 'string' || !src.includes('wp_verify_nonce') && !src.includes('referer') && !src.includes('current_user_can')) continue;
-    for (const v of collectNonceFlagVars(tokenizePhp(src))) all.add(v);
+    if (typeof src !== 'string') continue;
+    const toks = tokenizePhp(src);
+    for (const v of collectNonceFlagVars(toks)) nonceFlagVars.add(v);
+    for (let i = 0; i < toks.length - 2; i += 1) {
+      if (lowerIdent(toks[i]) !== 'function' || toks[i + 1].type !== 'ident' || toks[i + 2].value !== '(') continue;
+      let b = findMatchingDelim(toks, i + 2, '(', ')') + 1;
+      while (toks[b] && toks[b].value !== '{' && toks[b].value !== ';') b += 1;
+      if (!toks[b] || toks[b].value !== '{') continue;
+      const cap = hasCapCall(toks.slice(b + 1, findMatchingDelim(toks, b, '{', '}')));
+      const name = toks[i + 1].value.toLowerCase();
+      byName.set(name, byName.has(name) ? byName.get(name) && cap : cap);
+    }
   }
-  return all;
+  const capabilityFns = new Set([...byName].filter(([, ok]) => ok).map(([n]) => n));
+  return { nonceFlagVars, capabilityFns };
 }
 
 function globalsDeclared(tokens) {
@@ -72,6 +96,23 @@ function globalsDeclared(tokens) {
     }
   }
   return names;
+}
+
+/** A return / die / exit / wp_die / throw that runs whenever the block runs: statement start, brace depth 0. */
+function hasUnconditionalExit(tokens, bs, be) {
+  const braced = tokens[bs] && tokens[bs].value === '{';
+  let depth = 0;
+  for (let i = bs; i <= be && i < tokens.length; i += 1) {
+    const t = tokens[i];
+    if (t.type !== 'string') {
+      if (t.value === '{') { depth += 1; continue; }
+      if (t.value === '}') { depth -= 1; continue; }
+    }
+    const prev = tokens[i - 1];
+    const stmtStart = i === bs || (braced && i === bs + 1) || (prev && (prev.value === ';' || prev.value === '}' || prev.value === '{'));
+    if (depth === (braced ? 1 : 0) && stmtStart && EXIT_WORDS.has(lowerIdent(t))) return true;
+  }
+  return false;
 }
 
 function bodyRange(tokens, closeCond) {
@@ -129,7 +170,7 @@ function flagGuardCover(tokens, flags) {
     if (disjuncts.length === 1 && splitDepth0(cond, '&&').some((seg) => termIsFlag(seg, flags))) {
       regions.push([bs, be]);
     } else if (disjuncts.some((seg) => termIsNegatedFlag(seg, flags))
-      && tokens.slice(bs, be + 1).some((x) => EXIT_WORDS.has(lowerIdent(x)))) {
+      && hasUnconditionalExit(tokens, bs, be)) {
       afterIdx = Math.min(afterIdx, be + 1);
     }
   }
@@ -160,9 +201,20 @@ function allowlistCover(tokens, isRequestExpr) {
       const strict = args[2] && args[2].length === 1 && lowerIdent(args[2][0]) === 'true';
       if (args.length === 3 && strict && args[0].length === 1 && args[0][0].type === 'var' && !isRequestExpr(args[1])) vars.add(args[0][0].value);
     }
-    if (vars.size > 0) { const [bs, be] = bodyRange(tokens, close); regions.push({ s: bs, e: be, vars }); }
+    if (vars.size > 0) {
+      const [bs, be] = bodyRange(tokens, close);
+      // The allowlist holds only until the variable is assigned again inside the block.
+      const killAt = new Map();
+      for (const v of vars) {
+        const k = tokens.findIndex((x, j) => j >= bs && j <= be && x.type === 'var' && x.value === v && tokens[j + 1] && /^(?:[.+\-*/?]{0,2}=)$/.test(tokens[j + 1].value) && tokens[j + 1].value !== '==' && tokens[j + 1].value !== '===');
+        killAt.set(v, k < 0 ? Infinity : k);
+      }
+      regions.push({ s: bs, e: be, vars, killAt });
+    }
   }
-  return { varsAt: (idx) => new Set(regions.filter((r) => idx >= r.s && idx <= r.e).flatMap((r) => [...r.vars])) };
+  return {
+    varsAt: (idx) => new Set(regions.filter((r) => idx >= r.s && idx <= r.e).flatMap((r) => [...r.vars].filter((v) => idx < r.killAt.get(v)))),
+  };
 }
 
 function pairRouteKeys(cfg) {
@@ -200,7 +252,7 @@ function valueEnd(cfg, from) {
  * Handler method names registered through `register_rest_route` only ever with a real
  * `permission_callback` (present, and neither `__return_true`, `true`, nor an always-true body).
  */
-function collectRestGuardedCallbacks(tokens, namedFns, alwaysTrue) {
+function collectRestGuardedCallbacks(tokens, namedFns, capFns = new Set()) {
   const guarded = new Set();
   const open = new Set();
   for (let i = 0; i < tokens.length - 1; i += 1) {
@@ -211,7 +263,7 @@ function collectRestGuardedCallbacks(tokens, namedFns, alwaysTrue) {
       if (g.callback === undefined) continue;
       const names = cfg.slice(g.callback, valueEnd(cfg, g.callback)).filter((x) => x.type === 'string' && namedFns.has(x.value)).map((x) => x.value);
       if (names.length === 0) continue;
-      const isGuarded = g.permission_callback !== undefined && permissionIsReal(cfg, g.permission_callback, namedFns, alwaysTrue);
+      const isGuarded = g.permission_callback !== undefined && permissionIsReal(cfg, g.permission_callback, namedFns, capFns);
       for (const n of names) (isGuarded ? guarded : open).add(n);
     }
   }
@@ -219,23 +271,23 @@ function collectRestGuardedCallbacks(tokens, namedFns, alwaysTrue) {
   return guarded;
 }
 
-function permissionIsReal(cfg, from, namedFns, alwaysTrue) {
-  const v = cfg[from];
-  if (!v) return false;
-  if (v.type === 'string' && /^\\?__return_(?:true|false)$/.test(v.value)) return false;
-  if (v.type === 'ident' && ['true', 'false', 'null'].includes(v.value.toLowerCase())) return false;
+/**
+ * Only a capability check authorizes an admin-state write: the callback is a closure / arrow function
+ * that calls current_user_can(), or names a function whose body does (in this file, or in the plugin via
+ * `capFns`). Logged-in-only checks, literal returns and callbacks that cannot be resolved do not count.
+ */
+function permissionIsReal(cfg, from, namedFns, capFns) {
   const slice = cfg.slice(from, valueEnd(cfg, from));
-  if (slice[0] && lowerIdent(slice[0]) === 'function') {
-    const b = slice.findIndex((x) => x.value === '{');
-    return b >= 0 && !alwaysTrue(slice.slice(b + 1, findMatchingDelim(slice, b, '{', '}')));
-  }
-  const named = slice.find((x) => x.type === 'string' && namedFns.has(x.value));
-  return !(named && alwaysTrue(namedFns.get(named.value).bodyTokens));
+  if (hasCapCall(slice)) return true;
+  return slice.some((x) => {
+    if (x.type !== 'string') return false;
+    if (namedFns.has(x.value)) return hasCapCall(namedFns.get(x.value).bodyTokens);
+    return capFns.has(x.value.toLowerCase());
+  });
 }
 
-/** PHPUnit / WP test-suite code: a test path, or a class extending a `*TestCase`. Never shipped, never served. */
-function isPhpTestCode(filePath, tokens) {
-  if (typeof filePath === 'string' && isTestPath(filePath.replace(/\\/g, '/'))) return true;
+/** Content of a PHPUnit / WP test-suite file: a class extending a `*TestCase`. Says nothing about whether it ships. */
+function isPhpTestContent(tokens) {
   for (let i = 0; i < tokens.length - 3; i += 1) {
     if (lowerIdent(tokens[i]) !== 'class') continue;
     for (let j = i + 2; j < tokens.length && tokens[j].value !== '{' && j < i + 12; j += 1) {
@@ -248,6 +300,26 @@ function isPhpTestCode(filePath, tokens) {
   return false;
 }
 
+/**
+ * Taint that flows between functions through `global $x;`: a function that leaves a declared global
+ * tainted seeds the SQL-sink analyses of every function that declares the same global (also from top-level
+ * code). The unauth and echo provers stay function-local. Sets `fn.seedTaint`.
+ */
+function seedGlobalTaint(namedFns, taintReturningFns, topLevelTainted) {
+  const globalTaint = new Map();
+  for (const [name, src] of topLevelTainted || []) globalTaint.set(name, src);
+  const declared = new Map([...namedFns.values()].map((fn) => [fn, globalsDeclared(fn.bodyTokens)]));
+  for (let pass = 0; pass < 2; pass += 1) {
+    for (const fn of namedFns.values()) {
+      if (declared.get(fn).size === 0) continue;
+      const seed = new Map([...globalTaint].filter(([n]) => declared.get(fn).has(n)));
+      const end = analyzePhpTaintInSlice(fn.bodyTokens, null, taintReturningFns, null, seed);
+      for (const g of declared.get(fn)) if (end.has(g)) globalTaint.set(g, end.get(g));
+    }
+  }
+  for (const fn of namedFns.values()) fn.seedTaint = new Map([...globalTaint].filter(([n]) => declared.get(fn).has(n)));
+}
+
 module.exports = {
   collectNonceFlagVars,
   collectNonceFlagVarsFromSources,
@@ -255,5 +327,7 @@ module.exports = {
   flagGuardCover,
   allowlistCover,
   collectRestGuardedCallbacks,
-  isPhpTestCode,
+  collectPluginAuthContext,
+  isPhpTestContent,
+  seedGlobalTaint,
 };

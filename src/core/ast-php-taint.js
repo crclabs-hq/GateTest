@@ -208,8 +208,8 @@ function exprTaintSource(exprTokens, taintedVars, taintReturningFns, opts = {}) 
   return null;
 }
 
-function analyzePhpTaintInSlice(tokens, findings, taintReturningFns, onReturn) {
-  const tainted = new Map();
+function analyzePhpTaintInSlice(tokens, findings, taintReturningFns, onReturn, initialTaint = null) {
+  const tainted = new Map(initialTaint || []);
   for (let i = 0; i < tokens.length; i += 1) {
     const t = tokens[i];
     if (t.type === 'ident' && t.value.toLowerCase() === 'foreach' && tokens[i + 1] && tokens[i + 1].value === '(') {
@@ -307,6 +307,7 @@ function analyzePhpTaintInSlice(tokens, findings, taintReturningFns, onReturn) {
       }
     }
   }
+  return tainted;
 }
 
 function collectTaintReturningFunctions(namedFns) {

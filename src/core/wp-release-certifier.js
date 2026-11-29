@@ -18,7 +18,7 @@ const { canonicalJson } = require('./report-provenance');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { hasBlockingStanding } = require('./rule-standing-gate');
 const { createShipScope, isSideEffectFreeAtLoad, hasHostLoadGuard } = require('./wp-ship-scope');
-const { collectNonceFlagVarsFromSources } = require('./ast-php-wp-authz');
+const { collectPluginAuthContext } = require('./ast-php-wp-authz');
 
 const CERTIFICATION_PREDICATE_TYPE = 'https://gatetest.io/attestations/wp-release-certification/v1';
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
@@ -308,9 +308,9 @@ function certifyWordPressPlugin(pluginDir, opts = {}) {
     distignore: readRootText(collected.realRoot, '.distignore'),
     gitattributes: readRootText(collected.realRoot, '.gitattributes'),
   });
-  const astCtx = { nonceFlagVars: collectNonceFlagVarsFromSources(collected.phpFiles.map((f) => f.content)) };
+  const authCtx = collectPluginAuthContext(collected.phpFiles.map((f) => f.content));
   for (const fileRec of collected.phpFiles) {
-    for (const f of analyzePhpWordPress(fileRec.content, fileRec.path, astCtx).findings) {
+    for (const f of analyzePhpWordPress(fileRec.content, fileRec.path, { ...authCtx, notShipped: shipScope.isNotShipped(fileRec.path) }).findings) {
       // An AST hit blocks only with measured ledger standing; otherwise it is advisory (Doctrine 16).
       const blocks = hasBlockingStanding(f.rule, 'wp-release-certifier', { ledger: opts.ledger });
       (blocks ? blockingFindings : advisoryFindings).push({ file: fileRec.path, line: f.line || 1, ruleId: f.rule, severity: blocks ? (f.severity || 'error') : 'warning', blocking: blocks, source: 'php-ast', message: f.message, remediation: f.suggestion || 'Sanitize, escape, or authorize this operation before release.' });

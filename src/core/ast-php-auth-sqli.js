@@ -266,13 +266,13 @@ function analyzePhpAuthAndSqli(tokens, namedFns, taintReturningFns, findings) {
   }
   const callEdges = [];
   analyzeSqlSlice(tokensOutsideFunctions(tokList, namedFns), allSqlTaintFns, findings, null, callEdges);
-  for (const fn of namedFns.values()) analyzeSqlSlice(fn.bodyTokens, allSqlTaintFns, findings, null, callEdges);
+  for (const fn of namedFns.values()) analyzeSqlSlice(fn.bodyTokens, allSqlTaintFns, findings, fn.seedTaint || null, callEdges);
   const fnByLower = new Map([...namedFns.values()].map((fn) => [fn.name.toLowerCase(), fn]));
   const paramSeeds = new Map();
   for (const edge of callEdges) {
     const callee = fnByLower.get(edge.callee);
     if (!callee || edge.argIdx >= callee.params.length) continue;
-    if (!paramSeeds.has(callee.name)) paramSeeds.set(callee.name, new Map());
+    if (!paramSeeds.has(callee.name)) paramSeeds.set(callee.name, new Map(callee.seedTaint || []));
     paramSeeds.get(callee.name).set(callee.params[edge.argIdx], edge.src);
   }
   for (const [fnName, seedMap] of paramSeeds.entries()) {

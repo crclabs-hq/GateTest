@@ -14,7 +14,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { analyzePhpWordPress } = require('../src/core/ast-php');
-const { collectNonceFlagVarsFromSources } = require('../src/core/ast-php-wp-authz');
+const { collectNonceFlagVarsFromSources, collectPluginAuthContext } = require('../src/core/ast-php-wp-authz');
 const { certifyWordPressPlugin } = require('../src/core/wp-release-certifier');
 const { isSideEffectFreeAtLoad, createShipScope } = require('../src/core/wp-ship-scope');
 const { makeTempDir } = require('./helpers/tmp-dir');
@@ -181,6 +181,71 @@ if ( in_array( $tool_page, $pages, true ) ) { require_once PLUGIN_PATH . 'views/
     assert.equal(hits(guarded.replace('$pages, true )', "$_GET['allowed'], true )"), UNAUTH).length, 1, 'request-built list');
     assert.equal(hits(guarded.replace(/if \(.*?\) \{ (require_once.*?) \}/, '$1'), UNAUTH).length, 1, 'no check at all');
   });
+
+  it('FIRES: logged-in-only, closure returning 1, and a named callback returning a truthy string are not authorization', () => {
+    const base = (perm, extraFn = '') => `<?php
+class Ctl {
+  public function register() {
+    register_rest_route( 'x/v1', '/s', array( 'methods' => 'POST', 'callback' => array( $this, 'upd' ), ${perm} ) );
+  }
+  ${extraFn}
+  public function upd( $request ) { update_option( 'x', $request->get_param( 'v' ) ); }
+}`;
+    assert.equal(hits(base("'permission_callback' => 'is_user_logged_in'"), UNAUTH).length, 1, 'is_user_logged_in');
+    assert.equal(hits(base("'permission_callback' => function () { return is_user_logged_in(); }"), UNAUTH).length, 1, 'closure logged-in');
+    assert.equal(hits(base("'permission_callback' => function () { return 1; }"), UNAUTH).length, 1, 'closure 1');
+    assert.equal(hits(base("'permission_callback' => array( $this, 'perm' )", "public function perm() { return 'yes'; }"), UNAUTH).length, 1, "'yes'");
+    assert.equal(hits(base("'permission_callback' => array( $this, 'perm' )", 'public function perm() { return is_user_logged_in(); }'), UNAUTH).length, 1, 'named logged-in');
+    assert.equal(hits(base("'permission_callback' => array( $this, 'missing_everywhere' )"), UNAUTH).length, 1, 'unresolvable');
+  });
+
+  it('QUIET: closure or arrow function that checks a capability, and a callback whose base-class definition checks one', () => {
+    const base = (perm) => `<?php
+class Ctl {
+  public function register() {
+    register_rest_route( 'x/v1', '/s', array( 'methods' => 'POST', 'callback' => array( $this, 'upd' ), ${perm} ) );
+  }
+  public function upd( $request ) { update_option( 'x', $request->get_param( 'v' ) ); }
+}`;
+    assert.deepEqual(hits(base("'permission_callback' => function () { return current_user_can( 'manage_options' ); }"), UNAUTH), []);
+    assert.deepEqual(hits(base("'permission_callback' => fn() => current_user_can( 'manage_options' )"), UNAUTH), []);
+    const ctx = collectPluginAuthContext(['<?php class Base { public function check_permission() { return current_user_can( "manage_woocommerce" ); } }']);
+    assert.deepEqual(hits(base("'permission_callback' => array( $this, 'check_permission' )"), UNAUTH, 'c.php', ctx), []);
+    const weak = collectPluginAuthContext([
+      '<?php class A { public function check_permission() { return current_user_can( "x" ); } }',
+      '<?php class B { public function check_permission() { return is_user_logged_in(); } }',
+    ]);
+    assert.equal(hits(base("'permission_callback' => array( $this, 'check_permission' )"), UNAUTH, 'c.php', weak).length, 1, 'one weak definition voids the name');
+  });
+
+  const gsrc = (guardBody) => `<?php
+function save() {
+  global $valid_nonce;
+  if ( ! $valid_nonce ) ${guardBody}
+  update_option( 'x', $_POST['v'] );
+}`;
+
+  it('FIRES: a conditional or nested return inside the failed-nonce block does not cover what follows', () => {
+    assert.equal(flagged(gsrc('{ if ( isset( $_GET["quiet"] ) ) return; }')).length, 1);
+    assert.equal(flagged(gsrc('{ foreach ( $a as $b ) { return; } }')).length, 1);
+    assert.equal(flagged(gsrc('{ error_log( "x" ); }')).length, 1);
+  });
+
+  it('QUIET: an unconditional return / die / wp_die at the top of the failed-nonce block', () => {
+    assert.deepEqual(flagged(gsrc('{ error_log( "x" ); return; }')), []);
+    assert.deepEqual(flagged(gsrc('{ wp_die( "no" ); }')), []);
+    assert.deepEqual(flagged(gsrc('return;')), []);
+  });
+
+  it('FIRES: an allowlisted variable reassigned from request data inside the block is no longer covered', () => {
+    const src = (inner) => `<?php
+$g = isset( $_GET['tool'] ) ? $_GET['tool'] : '';
+if ( in_array( $g, array( 'a', 'b' ), true ) ) { ${inner} require_once PLUGIN_PATH . 'v/' . $g . '.php'; }`;
+    assert.deepEqual(hits(src(''), UNAUTH), []);
+    assert.equal(hits(src("$g = $_GET['other'];"), UNAUTH).length, 1);
+    assert.equal(hits(src("$g .= $_GET['more'];"), UNAUTH).length, 1);
+    assert.deepEqual(hits(src("$other = $_GET['other'];"), UNAUTH), [], 'assigning a different variable keeps the cover');
+  });
 });
 
 describe('wp-php:xss-echo: escaped, literal and non-request values', () => {
@@ -269,26 +334,65 @@ class T {
 }`;
     assert.deepEqual(hits(src, SQLI), []);
   });
+
+  const globals = (setter) => `<?php
+function set_it() { global $q; ${setter} }
+function read_it() { global $q; global $wpdb; return $wpdb->get_results( "SELECT * FROM t WHERE a = '{$q}'" ); }`;
+
+  it('FIRES: request data stored through `global $q` in one function and queried via `global $q` in another', () => {
+    assert.equal(hits(globals("$q = $_GET['q'];"), SQLI).length, 1);
+    assert.equal(hits(`<?php $q = $_GET['q']; function read_it() { global $q, $wpdb; return $wpdb->get_results( "SELECT 1 WHERE a = '$q'" ); }`, SQLI).length, 1, 'top-level assignment');
+  });
+
+  it('QUIET: the global is sanitized where it is set, or the reader takes a plain parameter instead', () => {
+    assert.deepEqual(hits(globals("$q = esc_sql( $_GET['q'] );"), SQLI), []);
+    const param = `<?php
+function set_it() { global $q; $q = $_GET['q']; }
+function read_it( $q ) { global $wpdb; return $wpdb->get_results( "SELECT * FROM t WHERE a = '{$q}'" ); }`;
+    assert.deepEqual(hits(param, SQLI), []);
+  });
 });
 
-describe('PHPUnit and test-suite code is not analysed as shipped code', () => {
+describe('PHPUnit code is quieted only when it is both unshipped and a test case', () => {
   const TEST_BODY = `<?php
 class Notices_Test extends WP_UnitTestCase {
   public function test_role( $role ) { wp_set_current_user( $role ); update_option( 'k', $_POST['v'] ); }
 }`;
+  const ONE_LINER = '<?php class Z extends \\PHPUnit\\Framework\\TestCase {}\nfunction pwn() { update_option( "k", $_POST["v"] ); echo $_GET["x"]; }';
 
-  it('QUIET and reports why: a class extending a *TestCase, and any file under tests/', () => {
-    const viaClass = analyzePhpWordPress(TEST_BODY, 'includes/notices.php');
-    assert.deepEqual(viaClass.findings, []);
-    assert.equal(viaClass.skipped, 'test-code');
-    const viaPath = analyzePhpWordPress("<?php function t() { update_option( 'k', $_POST['v'] ); }", 'tests/phpunit/class-a-test.php');
-    assert.deepEqual(viaPath.findings, []);
-    assert.equal(viaPath.skipped, 'test-code');
+  it('QUIET and says why: unshipped (caller-proven) AND a *TestCase class', () => {
+    const r = analyzePhpWordPress(TEST_BODY, 'tests/phpunit/notices-test.php', { notShipped: true });
+    assert.deepEqual(r.findings, []);
+    assert.equal(r.skipped, 'test-code');
+    assert.ok(r.quieted >= 1);
   });
 
-  it('FIRES: the same mutation in shipped code, and in a class that does not extend a TestCase', () => {
-    assert.equal(hits("<?php function t() { update_option( 'k', $_POST['v'] ); }", UNAUTH, 'includes/a.php').length, 1);
-    assert.equal(hits("<?php class Helper extends Base { function t() { update_option( 'k', $_POST['v'] ); } }", UNAUTH, 'includes/b.php').length, 1);
+  it('FIRES: the same test class when nothing proves it is unshipped (default, or a test-looking path alone)', () => {
+    assert.ok(hits(TEST_BODY, UNAUTH, 'includes/notices.php').length >= 1);
+    assert.ok(hits(TEST_BODY, UNAUTH, 'tests/phpunit/notices-test.php').length >= 1);
+  });
+
+  it('FIRES: a one-line PHPUnit TestCase stub cannot hide a payload in a shipped file', () => {
+    const r = analyzePhpWordPress(ONE_LINER, 'includes/z.php');
+    assert.ok(r.findings.some((f) => f.rule === UNAUTH) && r.findings.some((f) => f.rule === XSS));
+    assert.equal(r.skipped, undefined);
+  });
+
+  it('FIRES: paths under includes/fixtures/, includes/benchmarks/, includes/Test/ ship; only the top-level tests/ does not', () => {
+    const scope = createShipScope({});
+    for (const p of ['includes/fixtures/a.php', 'includes/benchmarks/a.php', 'includes/Test/a.php', 'src/tests/a.php']) assert.equal(scope.isNotShipped(p), false, p);
+    for (const p of ['tests/a.php', 'tests/unit/a.php']) assert.equal(scope.isNotShipped(p), true, p);
+  });
+
+  it('FIRES: an unshipped test-case file still reports define and unauthenticated-hook indicators', () => {
+    const src = '<?php class Z extends WP_UnitTestCase {}\ndefine( "WP_X", $_GET["a"] );\nadd_action( "wp_ajax_nopriv_x", "h" );\nfunction h() { update_option( "a", $_POST["b"] ); }';
+    const rules = analyzePhpWordPress(src, 'tests/z.php', { notShipped: true }).findings.map((f) => f.rule);
+    assert.ok(rules.includes('wp-php:untrusted-define') && rules.includes('wp-php:unauth-ajax-mutation'), rules.join());
+    assert.ok(!rules.includes(UNAUTH));
+  });
+
+  it('FIRES: unshipped but not a test case (no TestCase base class)', () => {
+    assert.ok(hits("<?php class Helper extends Base { function t() { update_option( 'k', $_POST['v'] ); } }", UNAUTH, 'tests/h.php', { notShipped: true }).length >= 1);
   });
 });
 

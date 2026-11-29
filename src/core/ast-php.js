@@ -34,7 +34,10 @@ const {
 const { analyzeWordPressExtendedRules } = require('./ast-php-wp-rules');
 const { analyzePhpAuthAndSqli } = require('./ast-php-auth-sqli');
 const { analyzePhpWpSurfaces } = require('./ast-php-wp-surfaces');
-const { collectNonceFlagVars, collectRestGuardedCallbacks, isPhpTestCode } = require('./ast-php-wp-authz');
+const { collectNonceFlagVars, collectRestGuardedCallbacks, isPhpTestContent, seedGlobalTaint } = require('./ast-php-wp-authz');
+
+// Rules whose false positives test code produces; every other rule (backdoor and malware indicators included) always runs.
+const TEST_CODE_QUIET_RULES = new Set(['wp-php:unauth-state-mutation', 'wp-php:xss-echo', 'wp-php:wpdb-sqli']);
 
 const AUTH_GUARDS = new Set([
   'wp_verify_nonce', 'check_ajax_referer', 'check_admin_referer', 'current_user_can',
@@ -389,20 +392,19 @@ function collectBackdoorIndicators(tokens) {
  */
 function analyzePhpWordPress(source, filePath = 'plugin.php', ctx = {}) {
   const tokens = tokenizePhp(source);
-  // PHPUnit / test-suite code is never shipped or served; say so instead of reporting a clean pass.
-  if (isPhpTestCode(filePath, tokens)) return { ok: true, filePath, findings: [], skipped: 'test-code' };
   const namedFns = collectNamedFunctions(tokens);
   const taintReturningFns = collectTaintReturningFunctions(namedFns);
   const findings = [];
   const outside = tokensOutsideFunctions(tokens, namedFns);
 
-  analyzePhpTaintInSlice(outside, findings, taintReturningFns);
+  const topLevelTainted = analyzePhpTaintInSlice(outside, findings, taintReturningFns);
+  seedGlobalTaint(namedFns, taintReturningFns, topLevelTainted);
   for (const fn of namedFns.values()) {
-    analyzePhpTaintInSlice(fn.bodyTokens, findings, taintReturningFns);
+    analyzePhpTaintInSlice(fn.bodyTokens, findings, taintReturningFns, null, fn.seedTaint);
   }
   const ajaxFlaggedFns = analyzeWordPressHooksAndRest(tokens, namedFns, findings);
   const authz = {
-    guardedCallbacks: collectRestGuardedCallbacks(tokens, namedFns, fnAlwaysReturnsTrue),
+    guardedCallbacks: collectRestGuardedCallbacks(tokens, namedFns, (ctx && ctx.capabilityFns) || new Set()),
     flagVars: new Set([...collectNonceFlagVars(tokens), ...((ctx && ctx.nonceFlagVars) || [])]),
   };
   analyzeWordPressExtendedRules(tokens, namedFns, taintReturningFns, findings, ajaxFlaggedFns, authz, outside);
@@ -419,6 +421,12 @@ function analyzePhpWordPress(source, filePath = 'plugin.php', ctx = {}) {
     deduped.push(f);
   }
 
+  // A file the caller proved is not shipped (ctx.notShipped) AND that is a test case: quiet the three rules
+  // test fixtures trip, keep everything else, and say so.
+  if (ctx && ctx.notShipped === true && isPhpTestContent(tokens)) {
+    const kept = deduped.filter((f) => !TEST_CODE_QUIET_RULES.has(f.rule));
+    return { ok: kept.length === 0, filePath, findings: kept, skipped: 'test-code', quieted: deduped.length - kept.length };
+  }
   return { ok: deduped.length === 0, filePath, findings: deduped };
 }
 
