@@ -368,7 +368,7 @@ class ConsoleReporter {
     const st = summary.standing;
     if (st && st.enforced) {
       if (st.notBlockingWarning > 0) {
-        console.log(`${COLORS.dim}  ${st.notBlockingWarning} finding(s) from unproven rules: unproven — advisory until measured, not blocking${COLORS.reset}`);
+        console.log(`${COLORS.dim}  ${st.notBlockingWarning} finding(s) from unproven rules reported as warnings, not blocking (unproven — advisory until measured)${COLORS.reset}`);
       }
       if (st.notChecked > 0) {
         console.log(`${COLORS.dim}  ${st.notChecked} finding(s) from rules below the precision bar: not checked, not blocking${COLORS.reset}`);
