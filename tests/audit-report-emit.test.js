@@ -245,10 +245,25 @@ describe('the units', () => {
     assert.ok(!/--emit-issues/.test(u), 'stage 1 does not open issues');
     assert.match(u, /^User=gatetest$/m);
     assert.match(u, /SuccessExitStatus=1 3/);
-    assert.match(u, /ReadWritePaths=\/var\/lib\/gatetest\/audit/);
+    assert.match(u, /^StateDirectory=gatetest\/audit$/m);
     assert.match(u, /NoNewPrivileges=yes/);
     assert.match(u, /ProtectSystem=strict/);
     assert.match(u, /Environment=PGOPTIONS=-c default_transaction_read_only=on/);
+  });
+  it('the unit, the code default and the runbook name one report directory, and the unit never writes elsewhere', () => {
+    const u = read('scripts/audit/systemd/gatetest-audit.service');
+    const state = u.match(/^StateDirectory=(\S+)$/m);
+    assert.ok(state, 'StateDirectory is set');
+    const dir = '/var/lib/' + state[1];
+    assert.match(read('scripts/audit/report.js'), new RegExp("DEFAULT_DIR = '" + dir + "'"));
+    assert.ok(read('docs/ops/estate-audit.md').includes(dir + '/'));
+    assert.ok(read('docs/plans/ADR-037-autonomous-audit-loop.md').includes(dir));
+    assert.ok(read('scripts/new-box/bootstrap.sh').includes(dir));
+    const rw = (u.match(/^ReadWritePaths=(.*)$/gm) || []).join(' ');
+    assert.ok(!/\/var\/lib\/gatetest-audit/.test(u + rw), 'no second state path');
+    assert.ok(!/^ReadWritePaths=.*\/var\/lib\/gatetest(\s|$)/m.test(u), 'the whole app state dir is never writable');
+    // control: the old drift (StateDirectory=gatetest-audit with a different RW path) would not match
+    assert.notEqual('/var/lib/gatetest-audit', dir);
   });
   it('the timer fires every 15 minutes', () => {
     const t = read('scripts/audit/systemd/gatetest-audit.timer');

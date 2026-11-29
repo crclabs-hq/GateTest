@@ -178,6 +178,9 @@ create_scan_accounts
 install -d -m 0755 -o "$APP_USER" -g "$APP_USER" "$APP_DIR"
 install -d -m 0750 -o root -g "$APP_USER" /etc/gatetest
 install -d -m 0700 -o "$APP_USER" -g "$APP_USER" /var/lib/gatetest /var/lib/gatetest/unit-env
+# The estate auditor's report directory (ADR-037). The unit's StateDirectory=gatetest/audit
+# creates it too; this makes it exist with the same owner and mode before the first run.
+install -d -m 0750 -o "$APP_USER" -g "$APP_USER" /var/lib/gatetest/audit
 install -d -m 0751 -o postgres -g postgres /var/backups/gatetest
 install -d -m 0700 -o postgres -g postgres /var/lib/gatetest-backup /var/lib/gatetest-backup/.ssh /var/lib/gatetest-backup/.gnupg
 if [ ! -s /var/lib/gatetest-backup/.ssh/id_ed25519 ]; then

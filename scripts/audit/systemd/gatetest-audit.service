@@ -29,13 +29,17 @@ Nice=10
 # Reads the journal and systemd state (the journal group, no privilege), the
 # loopback web unit and the database socket; writes only its own report directory.
 SupplementaryGroups=systemd-journal
-StateDirectory=gatetest-audit
+# One directory, three names for it: this line, the code default (scripts/audit/report.js
+# DEFAULT_DIR) and the runbook. systemd creates /var/lib/gatetest/audit owned by
+# User=gatetest and, under ProtectSystem=strict, makes it writable, so there is no
+# separate ReadWritePaths entry to drift from it (tests/audit-report-emit.test.js).
+StateDirectory=gatetest/audit
+StateDirectoryMode=0750
 UMask=0027
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
 ProtectSystem=strict
-ReadWritePaths=/var/lib/gatetest/audit
 ReadOnlyPaths=/var/backups/gatetest /etc/gatetest
 InaccessiblePaths=-/var/lib/gatetest/unit-env
 ProtectHome=yes

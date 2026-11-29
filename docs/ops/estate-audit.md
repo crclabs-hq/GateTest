@@ -26,6 +26,7 @@ Exit 0 all ok, 1 a breach, 3 nothing breached but something could not be checked
 ```bash
 cd /opt/gatetest
 install -m 0644 scripts/audit/systemd/gatetest-audit.service scripts/audit/systemd/gatetest-audit.timer /etc/systemd/system/
+# the unit's StateDirectory=gatetest/audit also creates this; one directory, one name
 install -d -m 0750 -o gatetest -g gatetest /var/lib/gatetest/audit
 systemctl daemon-reload && systemctl enable --now gatetest-audit.timer
 systemctl list-timers gatetest-audit.timer --no-pager
