@@ -94,7 +94,8 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "acorn": "^8.17.0",
     "pixelmatch": "^7.2.0",
-    "pngjs": "^7.0.0"
+    "pngjs": "^7.0.0",
+    "typescript": "^5.9.3"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
@@ -102,14 +103,10 @@
     "js-yaml": "^4.3.2"
   },
   "peerDependencies": {
-    "playwright": ">=1.40.0",
-    "typescript": ">=4.7.0"
+    "playwright": ">=1.40.0"
   },
   "peerDependenciesMeta": {
     "playwright": {
-      "optional": true
-    },
-    "typescript": {
       "optional": true
     }
   }

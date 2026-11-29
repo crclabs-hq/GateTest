@@ -143,11 +143,12 @@ describe('declared-deps: the published package', () => {
     assert.deepEqual(shippedProblems("import yaml from 'js-yaml';"), ['js-yaml: not in dependencies or optional peers']);
   });
   it('control: a dependency, a guarded optional peer and quoted text pass', () => {
-    const quiet = "const a = require('acorn');\nlet ts; try { ts = require('typescript'); } catch { ts = null; }\nconst msg = \"use require('left-pad') instead\";\n// require('left-pad')\n";
+    const quiet = "const a = require('acorn');\nlet pw; try { pw = require('playwright'); } catch { pw = null; }\nconst msg = \"use require('left-pad') instead\";\n// require('left-pad')\n";
     assert.deepEqual(shippedProblems(quiet), []);
   });
-  it('playwright and typescript are optional peers, never installed for the customer', () => {
-    assert.deepEqual([...OPTIONAL].sort(), ['playwright', 'typescript']);
+  it('playwright is the one optional peer; typescript is a runtime dependency (the AST provers need its parser)', () => {
+    assert.deepEqual([...OPTIONAL].sort(), ['playwright']);
+    assert.ok(RUNTIME.has('typescript'), 'typescript must ship with the CLI');
     for (const n of OPTIONAL) {
       // A floor, never a wildcard (our own dependencies:wildcard rule) and never an upper bound a customer's newer install would trip.
       assert.match(pkg.peerDependencies[n], /^>=\d+\.\d+\.\d+$/);
