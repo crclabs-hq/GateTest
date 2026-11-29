@@ -35,7 +35,7 @@ function pushNotChecked(list, pathStr, domain, reason) {
   if (!list.some((x) => x.path === rec.path && x.reason === rec.reason)) list.push(rec);
 }
 
-function runPhpAstChecks(ctx, phpFiles, findings, seenAst, notChecked) {
+function runPhpAstChecks(ctx, phpFiles, findings, seenAst, notChecked, targetDir) {
   const analyzePhp = typeof ctx.analyzePhpSource === 'function'
     ? ctx.analyzePhpSource
     : (typeof ctx.analyzePhpWordPress === 'function' ? ctx.analyzePhpWordPress : null);
@@ -44,9 +44,10 @@ function runPhpAstChecks(ctx, phpFiles, findings, seenAst, notChecked) {
     return { status: 'NOT CHECKED', blocking: 0 };
   }
   let blocking = 0;
+  const astFor = typeof ctx.phpAstContext === 'function' ? ctx.phpAstContext(targetDir, phpFiles) : () => ({});
   for (const file of phpFiles) {
     try {
-      const res = analyzePhp(file.content, file.relPath);
+      const res = analyzePhp(file.content, file.relPath, astFor(file.relPath));
       for (const hit of (res && res.findings) || []) {
         const line = normLine(hit.line);
         const origRule = String(hit.rule || 'wp-php:security');
@@ -246,7 +247,7 @@ module.exports = definePack({
 
     const findings = [];
     const seenAst = new Set();
-    const phpAst = runPhpAstChecks(ctx, phpFiles, findings, seenAst, notChecked);
+    const phpAst = runPhpAstChecks(ctx, phpFiles, findings, seenAst, notChecked, targetDir);
     const cert = runReleaseCertifier(ctx, targetDir, txtFiles, opts, findings, seenAst, notChecked);
     const license = runLicenseGraphCheck(ctx, targetDir, opts, findings, notChecked);
 
