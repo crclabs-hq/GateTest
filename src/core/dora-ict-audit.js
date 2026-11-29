@@ -7,8 +7,30 @@ const path = require('node:path');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDir } = require('./walk-excludes');
+const { standingFor } = require('./rule-standing');
+const { stripJsonc } = require('./jsonc');
 
-const DORA_PREDICATE_TYPE = 'https://gatetest.io/schemas/dora-ict-audit/v1';
+const DORA_PREDICATE_TYPE = 'https://gatetest.io/technical-evidence/dora-ict-audit/v1';
+const DISCLAIMER = 'Technical evidence only. This is not an attestation, certification or assessment of legal or regulatory compliance.';
+const NO_EVIDENCE_REASON = 'no evidence for this control found in the files read';
+const MODULE_NAME = 'doraIct';
+const DORA_CONTROLS = Object.freeze([
+  Object.freeze({ ruleId: 'dora-rto-rpo-sla-breach', article: 'DORA Art. 11', title: 'Response and recovery: RTO/RPO targets' }),
+  Object.freeze({ ruleId: 'dora-resilience-test-overdue', article: 'DORA Art. 24-26', title: 'Digital operational resilience testing (at least yearly, Art. 24(6))' }),
+  Object.freeze({ ruleId: 'dora-incident-sla-noncompliant', article: 'DORA Art. 19', title: 'Reporting of major ICT-related incidents' }),
+  Object.freeze({ ruleId: 'dora-thirdparty-no-exit-plan', article: 'DORA Art. 28(8)/30', title: 'ICT third-party risk: exit strategies and audit rights' }),
+  Object.freeze({ ruleId: 'dora-audit-log-retention-short', article: 'DORA Art. 10/17', title: 'Detection and incident logging: log retention (heuristic)' }),
+]);
+const MANIFEST_SCHEMA_HELP = [
+  'Manifest files looked for (JSON, comments allowed): ' + 'dora.json, dora-policy.json, resilience.json, ict-providers.json',
+  'Manifest schema (all keys optional; a control with no matching key is NOT CHECKED):',
+  '  services[]: { name, criticality: "critical"|"important"|other, rtoMinutes, rpoMinutes }   (or top-level rtoMinutes/rpoMinutes)',
+  '  lastResilienceTestAt: ISO-8601 date   (or resilienceTesting.lastResilienceTestAt)',
+  '  incidentReporting: { initialNotificationHours, intermediateReportHours, finalReportDays }',
+  '  thirdPartyProviders[]: { name, criticality, exitStrategyDocumented: bool, contractualAuditRights: bool }',
+  '  auditLog: { retentionDays }',
+  'Numeric limits (RTO 240/RPO 60 min critical, 1440 min important, incident 4h/72h/30d, 365 d retention) are this auditor\'s policy defaults, not numbers fixed by the regulation.',
+].join('\n');
 const DORA_MANIFEST_NAMES = Object.freeze(['dora.json', 'dora-policy.json', 'resilience.json', 'ict-providers.json']);
 const DORA_MANIFEST_SET = new Set(DORA_MANIFEST_NAMES);
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
@@ -111,8 +133,15 @@ function parseNow(nowInput) {
   return Number.isNaN(d.getTime()) ? { ok: false, reason: `invalid-now:${String(nowInput)}` } : { ok: true, ms: d.getTime(), iso: d.toISOString() };
 }
 
-function evaluateManifest(rel, basename, data, ctx, findings) {
-  const push = (ruleId, severity, article, subject, message) => findings.push({ ruleId, severity, article, file: rel, subject, message });
+/** BLOCKED only for a rule with proven standing in the rule-standing ledger (none today); otherwise ADVISORY. */
+function severityFor(ruleId, ledger) {
+  const stamp = standingFor(ruleId, MODULE_NAME, ledger ? { ledger } : {});
+  return stamp && stamp.state === 'proven' ? 'BLOCKED' : 'ADVISORY';
+}
+
+function evaluateManifest(rel, basename, data, ctx, findings, evidence) {
+  const push = (ruleId, severity, article, subject, message) => findings.push({ ruleId, severity: severity === 'BLOCKED' ? severityFor(ruleId, ctx.ledger) : severity, article, file: rel, subject, message });
+  const ok = (ruleId, article, subject, key, signal) => evidence.push({ ruleId, article, file: rel, line: ctx.lineOf(key), subject, signal });
   const providersRaw = data.thirdPartyProviders || data.ictProviders || data.providers;
   const servicesRaw = data.services || data.ictServices;
   const hasTopRtoRpo = data.rtoMinutes !== undefined || data.rpoMinutes !== undefined;
@@ -133,10 +162,12 @@ function evaluateManifest(rel, basename, data, ctx, findings) {
       const rtoOk = isNonNegNum(svc.rtoMinutes); const rpoOk = isNonNegNum(svc.rpoMinutes);
       if (tier === 'critical') {
         if (!rtoOk || !rpoOk) push('dora-rto-rpo-sla-breach', 'BLOCKED', 'DORA Art. 11', name, `Critical ICT service "${name}" missing valid rtoMinutes/rpoMinutes`);
-        else if (svc.rtoMinutes > 240 || svc.rpoMinutes > 60) push('dora-rto-rpo-sla-breach', 'BLOCKED', 'DORA Art. 11', name, `Critical ICT service "${name}" exceeds DORA Art. 11 bounds (rtoMinutes=${svc.rtoMinutes}, rpoMinutes=${svc.rpoMinutes}; max 240/60)`);
+        else if (svc.rtoMinutes > 240 || svc.rpoMinutes > 60) push('dora-rto-rpo-sla-breach', 'BLOCKED', 'DORA Art. 11', name, `Critical ICT service "${name}" exceeds this auditor's policy limit (rtoMinutes=${svc.rtoMinutes}, rpoMinutes=${svc.rpoMinutes}; limit 240/60; DORA Art. 11 sets no numeric RTO/RPO)`);
+        else ok('dora-rto-rpo-sla-breach', 'DORA Art. 11', name, 'rtoMinutes', `critical service "${name}" declares RTO/RPO within the policy limit`);
       } else if (tier === 'important') {
         if (!rtoOk) push('dora-rto-rpo-sla-breach', 'BLOCKED', 'DORA Art. 11', name, `Important ICT service "${name}" missing valid rtoMinutes`);
-        else if (svc.rtoMinutes > 1440) push('dora-rto-rpo-sla-breach', 'BLOCKED', 'DORA Art. 11', name, `Important ICT service "${name}" exceeds DORA Art. 11 bound (rtoMinutes=${svc.rtoMinutes}; max 1440)`);
+        else if (svc.rtoMinutes > 1440) push('dora-rto-rpo-sla-breach', 'BLOCKED', 'DORA Art. 11', name, `Important ICT service "${name}" exceeds this auditor's policy limit (rtoMinutes=${svc.rtoMinutes}; limit 1440; DORA Art. 11 sets no numeric RTO)`);
+        else ok('dora-rto-rpo-sla-breach', 'DORA Art. 11', name, 'rtoMinutes', `important service "${name}" declares an RTO within the policy limit`);
       }
     }
   }
@@ -146,7 +177,8 @@ function evaluateManifest(rel, basename, data, ctx, findings) {
       const trimmed = testDateRaw.trim();
       const parsedMs = ISO_DATE_RE.test(trimmed) ? Date.parse(trimmed) : Number.NaN;
       if (Number.isNaN(parsedMs)) push('dora-resilience-test-overdue', 'BLOCKED', 'DORA Art. 24-26', rel, `Unparseable lastResilienceTestAt value "${trimmed}"`);
-      else if ((ctx.nowMs - parsedMs) / MS_PER_DAY > ctx.maxTestAgeDays) push('dora-resilience-test-overdue', 'BLOCKED', 'DORA Art. 24-26', rel, `Last resilience test "${trimmed}" is ${Math.floor((ctx.nowMs - parsedMs) / MS_PER_DAY)} days old (max ${ctx.maxTestAgeDays} days)`);
+      else if ((ctx.nowMs - parsedMs) / MS_PER_DAY > ctx.maxTestAgeDays) push('dora-resilience-test-overdue', 'BLOCKED', 'DORA Art. 24-26', rel, `Last resilience test "${trimmed}" is ${Math.floor((ctx.nowMs - parsedMs) / MS_PER_DAY)} days old (max ${ctx.maxTestAgeDays} days; Art. 24(6) expects testing at least yearly)`);
+      else ok('dora-resilience-test-overdue', 'DORA Art. 24-26', rel, 'lastResilienceTestAt', `last resilience test ${trimmed} is within ${ctx.maxTestAgeDays} days`);
     }
   }
   if (!providersOnly || incSection) {
@@ -156,7 +188,8 @@ function evaluateManifest(rel, basename, data, ctx, findings) {
       if (!isNonNegNum(incSection.initialNotificationHours) || incSection.initialNotificationHours > 4) breaches.push(`initialNotificationHours=${String(incSection.initialNotificationHours)} (max 4)`);
       if (!isNonNegNum(incSection.intermediateReportHours) || incSection.intermediateReportHours > 72) breaches.push(`intermediateReportHours=${String(incSection.intermediateReportHours)} (max 72)`);
       if (!isNonNegNum(incSection.finalReportDays) || incSection.finalReportDays > 30) breaches.push(`finalReportDays=${String(incSection.finalReportDays)} (max 30)`);
-      if (breaches.length > 0) push('dora-incident-sla-noncompliant', 'BLOCKED', 'DORA Art. 19', rel, `Incident reporting SLA breaches DORA Art. 19: ${breaches.join(', ')}`);
+      if (breaches.length > 0) push('dora-incident-sla-noncompliant', 'BLOCKED', 'DORA Art. 19', rel, `Incident reporting targets exceed this auditor's policy limits (Art. 19(4) and its technical standards set the timelines): ${breaches.join(', ')}`);
+      else ok('dora-incident-sla-noncompliant', 'DORA Art. 19', rel, 'initialNotificationHours', 'incident reporting targets within 4h/72h/30d');
     }
   }
   if (Array.isArray(providersRaw)) {
@@ -165,16 +198,18 @@ function evaluateManifest(rel, basename, data, ctx, findings) {
       const name = String(p.name || p.id || 'unnamed-provider'); const missing = [];
       if (p.exitStrategyDocumented !== true) missing.push('exitStrategyDocumented: true');
       if (p.contractualAuditRights !== true) missing.push('contractualAuditRights: true');
-      if (missing.length > 0) push('dora-thirdparty-no-exit-plan', 'BLOCKED', 'DORA Art. 28', name, `Critical third-party ICT provider "${name}" missing ${missing.join(' and ')}`);
+      if (missing.length > 0) push('dora-thirdparty-no-exit-plan', 'BLOCKED', 'DORA Art. 28(8)/30', name, `Critical third-party ICT provider "${name}" missing ${missing.join(' and ')}`);
+      else ok('dora-thirdparty-no-exit-plan', 'DORA Art. 28(8)/30', name, 'exitStrategyDocumented', `critical provider "${name}" documents an exit strategy and audit rights`);
     }
   }
   if ((!providersOnly || retentionRaw !== undefined || isPlainObj(data.auditLog) || isPlainObj(data.auditLogging)) && (!isNonNegNum(retentionRaw) || retentionRaw < 365)) {
-    push('dora-audit-log-retention-short', 'ADVISORY', 'DORA Art. 10/17', rel, `Audit-log retentionDays is ${retentionRaw === undefined ? 'missing' : String(retentionRaw)} (minimum 365 days recommended)`);
-  }
+    push('dora-audit-log-retention-short', 'ADVISORY', 'DORA Art. 10/17', rel, `Audit-log retentionDays is ${retentionRaw === undefined ? 'missing' : String(retentionRaw)} (365 days is a GateTest heuristic; DORA sets no log-retention number)`);
+  } else if (isNonNegNum(retentionRaw)) ok('dora-audit-log-retention-short', 'DORA Art. 10/17', rel, 'retentionDays', `audit-log retention ${retentionRaw} days`);
 }
 
 function renderMarkdown(report) {
-  const lines = [`# EU DORA ICT Operational-Resilience Audit: ${report.verdict}`, `- **Evaluated At:** \`${report.evaluatedAt}\` | **Max Test Age:** \`${report.maxTestAgeDays}d\` | **Manifests:** \`${report.manifests.length}\``, `- **Report SHA-256:** \`${report.reportDigestSha256}\``];
+  const lines = [`# EU DORA ICT Operational-Resilience Technical Evidence Report: ${report.verdict}`, `> ${DISCLAIMER}`, ...(report.partial ? [`> PARTIAL: ${report.partial}`] : []), `- **Evaluated At:** \`${report.evaluatedAt}\` | **Max Test Age:** \`${report.maxTestAgeDays}d\` | **Manifests:** \`${report.manifests.length}\``, `- **Report SHA-256:** \`${report.reportDigestSha256}\``];
+  lines.push('', '## Control evidence', ...report.controls.map((c) => `- **${c.article}** (${c.title}): \`${c.status}\` (evidence items: ${c.evidenceCount}, findings: ${c.findingCount})${c.evidenceAt ? ` evidence at \`${c.evidenceAt}\`` : ''}${c.reason ? ` - ${c.reason}` : ''}`));
   if (report.findings.length > 0) lines.push('', '## Findings', ...report.findings.map((f) => `- **[${f.severity}]** \`${f.ruleId}\` (${f.article}) \`${f.file}\`: ${f.message}`));
   if (report.notChecked.length > 0) lines.push('', '## Not Checked', ...report.notChecked.map((n) => `- \`${n.path}\` (${n.reason})`));
   return `${lines.join('\n')}\n`;
@@ -185,7 +220,7 @@ function signDoraEnvelope(report, privateKeyPem) {
   const privKey = crypto.createPrivateKey(privateKeyPem);
   if (privKey.asymmetricKeyType !== 'ed25519') throw new Error(`Unsupported signing key type "${privKey.asymmetricKeyType}"; expected ed25519`);
   const keyid = keyIdForPublicKey(crypto.createPublicKey(privKey));
-  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: report.subjectName || 'dora-ict-audit', digest: { sha256: report.manifestDigestSha256 } }], predicateType: DORA_PREDICATE_TYPE, predicate: { verdict: report.verdict, exitCode: report.exitCode, evaluatedAt: report.evaluatedAt, maxTestAgeDays: report.maxTestAgeDays, manifestDigestSha256: report.manifestDigestSha256, reportDigestSha256: report.reportDigestSha256, manifests: report.manifests, findings: report.findings, notChecked: report.notChecked } }), 'utf8');
+  const payloadBuf = Buffer.from(canonicalJson({ _type: IN_TOTO_STATEMENT_TYPE, subject: [{ name: report.subjectName || 'dora-ict-audit', digest: { sha256: report.manifestDigestSha256 } }], predicateType: DORA_PREDICATE_TYPE, predicate: { disclaimer: DISCLAIMER, verdict: report.verdict, exitCode: report.exitCode, evaluatedAt: report.evaluatedAt, maxTestAgeDays: report.maxTestAgeDays, manifestDigestSha256: report.manifestDigestSha256, reportDigestSha256: report.reportDigestSha256, manifests: report.manifests, controls: report.controls, findings: report.findings, notChecked: report.notChecked } }), 'utf8');
   return { payloadType: DSSE_PAYLOAD_TYPE, payload: payloadBuf.toString('base64'), signatures: [{ keyid, sig: crypto.sign(null, dssePae(DSSE_PAYLOAD_TYPE, payloadBuf), privKey).toString('base64') }] };
 }
 
@@ -213,6 +248,10 @@ function verifyDoraEnvelope(envelope, publicKeyPem) {
   const pred = statement.predicate;
   if (!isPlainObj(pred) || !VALID_VERDICTS.has(pred.verdict) || !SHA256_HEX_RE.test(String(pred.manifestDigestSha256 || ''))) return fail('Invalid DORA predicate');
   if (!safeEqualText(pred.reportDigestSha256, sha256Hex(canonicalJson({ verdict: pred.verdict, manifestDigestSha256: pred.manifestDigestSha256, findings: pred.findings, notChecked: pred.notChecked })))) return fail('Predicate reportDigestSha256 mismatch');
+  const hasBlockingFinding = Array.isArray(pred.findings) && pred.findings.some((f) => f && f.severity === 'BLOCKED');
+  if (pred.disclaimer !== DISCLAIMER) return fail('Predicate is missing the technical-evidence disclaimer');
+  if (pred.verdict === 'BLOCKED' && !hasBlockingFinding) return fail('Predicate verdict contradicts findings/coverage');
+  if (pred.verdict === 'PASSED' && (!Array.isArray(pred.controls) || pred.controls.some((c) => c.status !== 'PASSED'))) return fail('Predicate verdict contradicts findings/coverage');
   if (pred.verdict === 'PASSED' && ((Array.isArray(pred.findings) && pred.findings.some((f) => f && f.severity === 'BLOCKED')) || !Array.isArray(pred.manifests) || pred.manifests.length === 0 || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0))) return fail('Predicate verdict contradicts findings/coverage');
   return { ok: true, verified: true, status: 'verified', keyId: matchedKeyId, verdict: pred.verdict, statement, reason: `Verified Ed25519 DSSE DORA audit (keyid=${matchedKeyId}, verdict=${pred.verdict})` };
 }
@@ -221,7 +260,7 @@ function auditDoraResilience(targetDir, options = {}) {
   const opts = isPlainObj(options) ? options : {};
   const maxTestAgeDays = opts.maxTestAgeDays === undefined ? DEFAULT_MAX_TEST_AGE_DAYS : Number(opts.maxTestAgeDays);
   const nowRes = parseNow(opts.now);
-  const manifests = []; const findings = []; const notChecked = [];
+  const manifests = []; const findings = []; const evidence = []; const notChecked = [];
   const subjectName = typeof targetDir === 'string' && targetDir.trim() ? (path.basename(path.resolve(targetDir)) || 'dora-ict-audit') : 'dora-ict-audit';
   if (!nowRes.ok) notChecked.push({ path: '.', reason: nowRes.reason });
   if (!Number.isFinite(maxTestAgeDays) || maxTestAgeDays <= 0) notChecked.push({ path: '.', reason: `invalid-max-test-age-days:${String(opts.maxTestAgeDays)}` });
@@ -231,25 +270,39 @@ function auditDoraResilience(targetDir, options = {}) {
       const r = readRegularFileNoFollow(f.full, opts.maxBytes || MAX_MANIFEST_BYTES, disc.rootPrefix);
       if (!r.ok) { notChecked.push({ path: f.rel, reason: r.reason }); continue; }
       let parsed;
-      try { parsed = JSON.parse(r.content); } catch (err) { notChecked.push({ path: f.rel, reason: `invalid-json:${err.message}` }); continue; }
+      try { parsed = JSON.parse(r.content); } catch (err) {
+        void err; /* error-ok: retried as JSONC */
+        try { parsed = JSON.parse(stripJsonc(r.content)); } catch (err2) { notChecked.push({ path: f.rel, reason: `invalid-json:${err2.message}` }); continue; }
+      }
       if (!isPlainObj(parsed)) { notChecked.push({ path: f.rel, reason: 'invalid-manifest-root' }); continue; }
-      evaluateManifest(f.rel, f.basename, parsed, { nowMs: nowRes.ms, maxTestAgeDays }, findings);
+      const rawLines = r.content.split(/\r?\n/);
+      const lineOf = (key) => { const idx = rawLines.findIndex((l) => l.includes(`"${key}"`)); return idx === -1 ? 1 : idx + 1; };
+      evaluateManifest(f.rel, f.basename, parsed, { nowMs: nowRes.ms, maxTestAgeDays, ledger: opts.ledger, lineOf }, findings, evidence);
       manifests.push({ path: f.rel, bytes: r.bytes, sha256: r.sha256 });
     }
-    if (disc.ok && manifests.length === 0 && notChecked.length === 0) notChecked.push({ path: '.', reason: 'no-dora-manifests-found' });
+    if (disc.ok && manifests.length === 0 && notChecked.length === 0) notChecked.push({ path: '.', reason: `no DORA manifest found; looked for: ${DORA_MANIFEST_NAMES.join(', ')}` });
   }
   manifests.sort((a, b) => cmpStr(a.path, b.path));
   notChecked.sort((a, b) => cmpStr(a.path, b.path) || cmpStr(a.reason, b.reason));
   findings.sort((a, b) => cmpStr(a.file, b.file) || cmpStr(a.ruleId, b.ruleId) || cmpStr(a.subject, b.subject) || cmpStr(a.message, b.message));
   const blocking = findings.filter((f) => f.severity === 'BLOCKED').length; const advisory = findings.filter((f) => f.severity === 'ADVISORY').length;
-  const verdict = blocking > 0 ? 'BLOCKED' : (manifests.length === 0 || notChecked.length > 0 ? 'NOT CHECKED' : (advisory > 0 ? 'ADVISORY' : 'PASSED'));
+  const controls = DORA_CONTROLS.map((c) => {
+    const matched = findings.filter((f) => f.ruleId === c.ruleId); const ev = evidence.filter((e) => e.ruleId === c.ruleId);
+    const status = matched.some((f) => f.severity === 'BLOCKED') ? 'BLOCKED' : (matched.length > 0 ? 'ADVISORY' : (ev.length > 0 ? 'PASSED' : 'NOT CHECKED'));
+    const first = ev[0];
+    return { ruleId: c.ruleId, article: c.article, title: c.title, status, evidenceCount: ev.length, findingCount: matched.length, ...(status === 'NOT CHECKED' ? { reason: NO_EVIDENCE_REASON } : {}), ...(first && status === 'PASSED' ? { evidenceAt: `${first.file}:${first.line}` } : {}) };
+  });
+  const uncovered = controls.filter((c) => c.status === 'NOT CHECKED').length;
+  const partialReason = uncovered > 0 || notChecked.length > 0 ? `${uncovered} of ${controls.length} controls NOT CHECKED, ${notChecked.length} file(s) not read` : null;
+  const verdict = blocking > 0 ? 'BLOCKED' : (evidence.length === 0 && findings.length === 0 ? 'NOT CHECKED' : (advisory > 0 || partialReason ? 'ADVISORY' : 'PASSED'));
+  if (verdict === 'NOT CHECKED' && notChecked.length === 0) notChecked.push({ path: '.', reason: `no evidence for any control found in the manifests read; looked for: ${DORA_MANIFEST_NAMES.join(', ')}` });
   const exitCode = verdict === 'BLOCKED' ? 1 : (verdict === 'NOT CHECKED' ? 2 : 0);
   const manifestDigestSha256 = sha256Hex(canonicalJson({ manifests: manifests.map((m) => ({ path: m.path, sha256: m.sha256 })), notChecked }));
   const reportDigestSha256 = sha256Hex(canonicalJson({ verdict, manifestDigestSha256, findings, notChecked }));
-  const report = { schema: DORA_PREDICATE_TYPE, schemaVersion: 1, subjectName, verdict, exitCode, evaluatedAt: nowRes.ok ? nowRes.iso : null, maxTestAgeDays: Number.isFinite(maxTestAgeDays) ? maxTestAgeDays : DEFAULT_MAX_TEST_AGE_DAYS, manifestDigestSha256, reportDigestSha256, counts: { blocking, advisory, notChecked: notChecked.length }, manifests, findings, notChecked };
+  const report = { schema: DORA_PREDICATE_TYPE, schemaVersion: 1, disclaimer: DISCLAIMER, subjectName, verdict, exitCode, ...(partialReason && verdict !== 'NOT CHECKED' ? { partial: partialReason } : {}), controls, evidence, evaluatedAt: nowRes.ok ? nowRes.iso : null, maxTestAgeDays: Number.isFinite(maxTestAgeDays) ? maxTestAgeDays : DEFAULT_MAX_TEST_AGE_DAYS, manifestDigestSha256, reportDigestSha256, counts: { blocking, advisory, notChecked: notChecked.length }, manifests, findings, notChecked };
   report.markdown = renderMarkdown(report);
   report.dsse = opts.privateKeyPem ? signDoraEnvelope(report, opts.privateKeyPem) : null;
   return report;
 }
 
-module.exports = { DORA_PREDICATE_TYPE, DORA_MANIFEST_NAMES, auditDoraResilience, signDoraEnvelope, verifyDoraEnvelope, renderMarkdown, readRegularFileNoFollow, atomicWriteNoFollow };
+module.exports = { DISCLAIMER, MANIFEST_SCHEMA_HELP, DORA_CONTROLS, DORA_PREDICATE_TYPE, DORA_MANIFEST_NAMES, auditDoraResilience, signDoraEnvelope, verifyDoraEnvelope, renderMarkdown, readRegularFileNoFollow, atomicWriteNoFollow };

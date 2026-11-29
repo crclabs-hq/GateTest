@@ -2,7 +2,7 @@
 'use strict';
 
 /** Offline EU DORA ICT Operational-Resilience & Exit-Strategy Auditor CLI (`gatetest-dora-audit`). */
-const { auditDoraResilience, signDoraEnvelope, verifyDoraEnvelope, readRegularFileNoFollow, atomicWriteNoFollow } = require('../src/core/dora-ict-audit');
+const { auditDoraResilience, signDoraEnvelope, verifyDoraEnvelope, readRegularFileNoFollow, atomicWriteNoFollow, DISCLAIMER, MANIFEST_SCHEMA_HELP } = require('../src/core/dora-ict-audit');
 
 const USAGE = 'Usage: gatetest-dora-audit --dir <path> [--now <iso>] [--max-test-age-days <n>] [--sign-key <pem>] [--out <file>] [--json] | --verify-envelope <json> --verify-pub <pem> [--json]';
 const VALUE_FLAGS = new Map([['--dir', 'dir'], ['--now', 'now'], ['--max-test-age-days', 'maxTestAgeDays'], ['--sign-key', 'signKey'], ['--verify-envelope', 'verifyEnvelope'], ['--verify-pub', 'verifyPub'], ['--out', 'out']]);
@@ -45,7 +45,7 @@ function runVerify(opts) {
 function main(argv = process.argv.slice(2)) {
   const opts = parseArgs(argv);
   if (opts.error) { process.stderr.write(`[gatetest-dora-audit] ${opts.error}\n${USAGE}\n`); return 2; }
-  if (opts.help) { process.stdout.write(`${USAGE}\n`); return 0; }
+  if (opts.help) { process.stdout.write(`${USAGE}\n${DISCLAIMER}\nA control reads PASSED only when a manifest key proves it (file:line shown); otherwise NOT CHECKED. Findings are ADVISORY unless the rule has proven standing in website/app/data/rule-standing.json.\n${MANIFEST_SCHEMA_HELP}\n`); return 0; }
   if (opts.verifyEnvelope) return runVerify(opts);
   if (!opts.dir) { process.stderr.write(`[gatetest-dora-audit] Provide --dir <path> or --verify-envelope <json>\n${USAGE}\n`); return 2; }
   let privateKeyPem = null;

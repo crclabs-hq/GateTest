@@ -7,10 +7,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { makeTempDir } = require('./helpers/tmp-dir');
 const { generateAttestationKeypair } = require('../src/core/merge-attestation');
-const { auditDoraResilience, signDoraEnvelope, verifyDoraEnvelope } = require('../src/core/dora-ict-audit');
+const { DISCLAIMER, DORA_PREDICATE_TYPE, DORA_MANIFEST_NAMES, auditDoraResilience, signDoraEnvelope, verifyDoraEnvelope } = require('../src/core/dora-ict-audit');
 
 const BIN = path.join(__dirname, '..', 'bin', 'gatetest-dora-audit.js');
 const NOW = '2026-11-28T12:00:00Z';
+const proven = (ruleId) => ({ rules: [{ ruleId, module: 'doraIct', tp: 100, fp: 0, controlPairs: 1 }] });
 const temps = [];
 afterEach(() => { for (const d of temps.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
 const tmpDir = () => { const d = makeTempDir('gt-dora-'); temps.push(d); return d; };
@@ -56,11 +57,13 @@ describe('dora-ict-audit control pairs', () => {
     const d1 = tmpDir(); const d2 = tmpDir();
     writeJson(d1, 'dora.json', compliantManifest({ services: [{ name: 'payments', criticality: 'critical', rtoMinutes: 300, rpoMinutes: 15 }] }));
     const r1 = auditDoraResilience(d1, { now: NOW });
-    assert.equal(r1.verdict, 'BLOCKED');
-    assert.ok(r1.findings.some((f) => f.ruleId === 'dora-rto-rpo-sla-breach' && f.severity === 'BLOCKED'));
+    assert.equal(r1.verdict, 'ADVISORY'); assert.equal(r1.exitCode, 0);
+    assert.ok(r1.findings.some((f) => f.ruleId === 'dora-rto-rpo-sla-breach' && f.severity === 'ADVISORY'));
+    const r1b = auditDoraResilience(d1, { now: NOW, ledger: proven('dora-rto-rpo-sla-breach') });
+    assert.equal(r1b.verdict, 'BLOCKED'); assert.equal(r1b.exitCode, 1);
     writeJson(d2, 'resilience.json', compliantManifest({ services: [{ name: 'ledger', criticality: 'critical', rtoMinutes: 60, rpoMinutes: 90 }, { name: 'batch', criticality: 'important', rtoMinutes: 1500 }, { name: 'missing-sla', criticality: 'critical' }] }));
     const r2 = auditDoraResilience(d2, { now: NOW });
-    assert.equal(r2.verdict, 'BLOCKED');
+    assert.equal(r2.verdict, 'ADVISORY');
     assert.equal(r2.findings.filter((f) => f.ruleId === 'dora-rto-rpo-sla-breach').length, 3);
   });
 
@@ -69,12 +72,12 @@ describe('dora-ict-audit control pairs', () => {
       const dir = tmpDir();
       writeJson(dir, 'dora-policy.json', compliantManifest({ lastResilienceTestAt: badDate }));
       const r = auditDoraResilience(dir, { now: NOW });
-      assert.equal(r.verdict, 'BLOCKED');
+      assert.equal(r.verdict, 'ADVISORY');
       assert.ok(r.findings.some((f) => f.ruleId === 'dora-resilience-test-overdue'));
     }
     const tightDir = tmpDir();
     writeJson(tightDir, 'dora.json', compliantManifest({ lastResilienceTestAt: '2026-09-15T08:00:00Z' }));
-    assert.equal(auditDoraResilience(tightDir, { now: NOW, maxTestAgeDays: 30 }).verdict, 'BLOCKED');
+    assert.equal(auditDoraResilience(tightDir, { now: NOW, maxTestAgeDays: 30 }).verdict, 'ADVISORY');
   });
 
   it('blocks noncompliant incident SLAs (Art. 19) and missing critical third-party exit plans (Art. 28)', () => {
@@ -82,13 +85,13 @@ describe('dora-ict-audit control pairs', () => {
       const dir = tmpDir();
       writeJson(dir, 'dora.json', compliantManifest({ incidentReporting: badInc }));
       const r = auditDoraResilience(dir, { now: NOW });
-      assert.equal(r.verdict, 'BLOCKED');
+      assert.equal(r.verdict, 'ADVISORY');
       assert.ok(r.findings.some((f) => f.ruleId === 'dora-incident-sla-noncompliant'));
     }
     const provDir = tmpDir();
     writeJson(provDir, 'ict-providers.json', { thirdPartyProviders: [{ name: 'core-idp', criticality: 'critical', exitStrategyDocumented: false, contractualAuditRights: true }, { name: 'core-db', criticality: 'critical', exitStrategyDocumented: true }] });
     const pr = auditDoraResilience(provDir, { now: NOW });
-    assert.equal(pr.verdict, 'BLOCKED');
+    assert.equal(pr.verdict, 'ADVISORY');
     assert.equal(pr.findings.filter((f) => f.ruleId === 'dora-thirdparty-no-exit-plan').length, 2);
   });
 
@@ -127,7 +130,45 @@ describe('dora-ict-audit control pairs', () => {
     assert.equal(verCli.status, 0, verCli.stderr);
     assert.equal(JSON.parse(verCli.stdout).verified, true);
     writeJson(badDir, 'dora.json', compliantManifest({ lastResilienceTestAt: '2024-01-01T00:00:00Z' }));
-    assert.equal(runCli(['--dir', badDir, '--now', NOW, '--max-test-age-days', '365', '--json']).status, 1);
+    assert.equal(runCli(['--dir', badDir, '--now', NOW, '--max-test-age-days', '365', '--json']).status, 0);
     assert.equal(runCli(['--unknown-flag']).status, 2);
+  });
+
+  it('evidence gate: PASSED only with evidence per control (file:line); partial manifests are ADVISORY; a manifest missing every section never PASSES', () => {
+    const full = tmpDir(); writeJson(full, 'dora.json', compliantManifest());
+    const rep = auditDoraResilience(full, { now: NOW });
+    assert.equal(rep.verdict, 'PASSED');
+    assert.ok(rep.controls.every((c) => c.status === 'PASSED' && c.evidenceCount >= 1 && /^dora\.json:\d+$/.test(c.evidenceAt)));
+    const part = tmpDir(); writeJson(part, 'dora.json', { lastResilienceTestAt: '2026-09-15T08:00:00Z' });
+    const pr = auditDoraResilience(part, { now: NOW });
+    assert.equal(pr.verdict, 'ADVISORY'); assert.ok(pr.partial);
+    assert.equal(pr.controls.find((c) => c.ruleId === 'dora-resilience-test-overdue').status, 'PASSED');
+    assert.notEqual(pr.controls.find((c) => c.ruleId === 'dora-rto-rpo-sla-breach').status, 'PASSED');
+    const none = tmpDir(); writeJson(none, 'dora.json', { name: 'nothing relevant' });
+    const nr = auditDoraResilience(none, { now: NOW });
+    assert.equal(nr.verdict, 'ADVISORY'); assert.ok(nr.controls.every((c) => c.status !== 'PASSED'));
+  });
+
+  it('no manifest: NOT CHECKED with a reason naming the files looked for (notChecked never empty); JSONC manifest is read', () => {
+    const rep = auditDoraResilience(tmpDir(), { now: NOW });
+    assert.equal(rep.verdict, 'NOT CHECKED'); assert.equal(rep.exitCode, 2); assert.ok(rep.notChecked.length > 0);
+    for (const name of DORA_MANIFEST_NAMES) assert.ok(rep.notChecked[0].reason.includes(name), name);
+    const dir = tmpDir(); fs.writeFileSync(path.join(dir, 'dora.json'), '// policy\n{ /* c */ "lastResilienceTestAt": "2026-09-15T08:00:00Z", }\n');
+    assert.equal(auditDoraResilience(dir, { now: NOW }).controls.find((c) => c.ruleId === 'dora-resilience-test-overdue').status, 'PASSED');
+    const broken = tmpDir(); fs.writeFileSync(path.join(broken, 'dora.json'), '{ nope');
+    const br = auditDoraResilience(broken, { now: NOW }); assert.equal(br.verdict, 'NOT CHECKED'); assert.match(br.notChecked[0].reason, /invalid-json/);
+    assert.match(runCli(['--help']).stdout, /Manifest schema/);
+  });
+
+  it('not an attestation: disclaimer in markdown, JSON, DSSE and --help; predicate type is technical-evidence; no invented numeric DORA limits', () => {
+    const dir = tmpDir(); writeJson(dir, 'dora.json', compliantManifest({ services: [{ name: 'p', criticality: 'critical', rtoMinutes: 300, rpoMinutes: 15 }] }));
+    const kp = generateAttestationKeypair();
+    const rep = auditDoraResilience(dir, { now: NOW, privateKeyPem: kp.privateKeyPem });
+    assert.ok(DORA_PREDICATE_TYPE.includes('/technical-evidence/') && !/attest/i.test(DORA_PREDICATE_TYPE));
+    assert.equal(rep.disclaimer, DISCLAIMER); assert.ok(rep.markdown.includes(DISCLAIMER));
+    assert.equal(JSON.parse(Buffer.from(rep.dsse.payload, 'base64').toString('utf8')).predicate.disclaimer, DISCLAIMER);
+    assert.ok(runCli(['--help']).stdout.includes(DISCLAIMER));
+    assert.ok(rep.findings.every((f) => !/exceeds DORA Art\. 11 bounds/.test(f.message)));
+    assert.ok(!/attest|Type II|conformity/i.test(rep.markdown.replace(DISCLAIMER, '')));
   });
 });
