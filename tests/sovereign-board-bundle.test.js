@@ -136,4 +136,18 @@ describe('sovereign-board-bundle', () => {
     assert.equal(md.split('\n').filter((l) => /^# /.test(l)).length, 1, 'only the report title is an H1');
     assert.ok(md.includes('Hardcoded secret in config'), 'normal title renders readably');
   });
+
+  it('code-span text is not backslash-escaped, and a hostile rule id cannot break out of its span', () => {
+    const dir = mkTmp('gt-board-span-');
+    const evil = 'a`b](javascript:x)';
+    fs.writeFileSync(path.join(dir, 'a.json'), JSON.stringify({ verdict: 'BLOCKED', findings: [{ ruleId: 'safe-rule', severity: 'BLOCKED', title: 't1', message: 'm' }, { ruleId: evil, severity: 'BLOCKED', title: 't2', message: 'm' }] }));
+    const md = buildBoardReportBundle(dir, { org: 'Acme' }).markdown;
+    assert.ok(md.includes('`safe-rule`'), 'plain rule id renders as a clean code span');
+    assert.ok(!md.includes('safe\\-rule'), 'no literal backslash inside the span');
+    const line = md.split('\n').find((l) => l.includes('t2'));
+    const span = /\*\*\[[^\]]*\] `([^`]*)`\*\*/.exec(line);
+    assert.ok(span, 'the span is closed exactly once, after the whole id');
+    assert.ok(!/<[a-z]/i.test(md), 'no raw HTML');
+    assert.doesNotMatch(line.replace(/`[^`]*`/g, ''), /\]\(/, 'no live link outside the span');
+  });
 });

@@ -25,6 +25,9 @@ const decodeStrictBase64 = (v) => (typeof v === 'string' && v.length > 0 && v.le
 // One Markdown escape for every untrusted string: CR/LF collapse to a space (no injected blocks),
 // & < > become entities, and every Markdown metacharacter is backslash-escaped (no live links, images, headings or table breaks).
 const escapeMd = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/[\\`*_{}[\]()#+\-.!|]/g, '\\$&');
+// Text inside a code span: backslash escapes do not apply there, so no backslashes are added. Backticks are dropped,
+// newlines flattened, and angle brackets swapped for look-alikes so a viewer that renders HTML in spans sees none.
+const codeSpan = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ').replace(/`/g, '').replace(/</g, '\u2039').replace(/>/g, '\u203a');
 const escapeHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 function readRegularFileAtomic(filePath, maxBytes = MAX_REPORT_BYTES, rootReal = null) {
@@ -158,9 +161,9 @@ function renderMarkdown(s) {
     '## Ingested Audit Reports', '', '| Source | Kind | Subject | Verdict | Signature | Blocking | Advisory |', '| --- | --- | --- | --- | --- | ---: | ---: |',
     ...(s.reports.length ? s.reports.map((r) => `| ${e(r.source)} | ${e(r.kind)} | ${e(r.subject)} | ${e(r.verdict)} | ${e(r.signatureStatus)} | ${r.blockingCount} | ${r.advisoryCount} |`) : ['| *(none)* | — | — | NOT CHECKED | — | 0 | 0 |']),
     '', '## Key Findings', '',
-    ...(s.findings.length ? s.findings.map((f) => `- **[${e(f.severity)}] \`${e(f.ruleId)}\`** — ${e(f.title)}${f.path ? ` (${e(f.path)}${f.line ? `:${f.line}` : ''})` : ''}: ${e(f.message) || 'See source report.'}`) : ['No blocking or advisory findings recorded.']),
+    ...(s.findings.length ? s.findings.map((f) => `- **[${e(f.severity)}] \`${codeSpan(f.ruleId)}\`** — ${e(f.title)}${f.path ? ` (${e(f.path)}${f.line ? `:${f.line}` : ''})` : ''}: ${e(f.message) || 'See source report.'}`) : ['No blocking or advisory findings recorded.']),
   ];
-  if (s.notChecked.length) lines.push('', '## Not Checked / Scope Gaps', '', ...s.notChecked.map((n) => `- **${e(n.source)}** (\`${e(n.code)}\`): ${e(n.reason)}`));
+  if (s.notChecked.length) lines.push('', '## Not Checked / Scope Gaps', '', ...s.notChecked.map((n) => `- **${e(n.source)}** (\`${codeSpan(n.code)}\`): ${e(n.reason)}`));
   return `${lines.join('\n')}\n`;
 }
 
