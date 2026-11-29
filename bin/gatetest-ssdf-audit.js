@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 'use strict';
 
-/** Offline NIST SP 800-218 SSDF & OMB M-22-18 Supply-Chain Self-Attestation Auditor CLI (`gatetest-ssdf-audit`). */
+/** Offline NIST SP 800-218 SSDF Technical Evidence Auditor CLI (`gatetest-ssdf-audit`). Not an attestation. */
 
-const { auditNistSsdf, toSarif, verifyNistSsdfEnvelope, readRegularFileNoFollow, atomicWriteNoFollow } = require('../src/core/nist-ssdf-audit');
+const { auditNistSsdf, toSarif, verifyNistSsdfEnvelope, readRegularFileNoFollow, atomicWriteNoFollow, DISCLAIMER } = require('../src/core/nist-ssdf-audit');
 
-const USAGE = 'Usage: gatetest-ssdf-audit [--dir <path>] [--file <path>...] [--sign-key <priv.pem>] [--out <path>] [--sarif <path>] [--verify <dsse.json> --pubkey <pub.pem>] [--json] [--help]';
+const USAGE = [
+  'Usage: gatetest-ssdf-audit [--dir <path>] [--file <path>...] [--sign-key <priv.pem>] [--out <path>] [--sarif <path>] [--verify <dsse.json> --pubkey <pub.pem>] [--json] [--help]',
+  DISCLAIMER,
+  'A practice reads PASSED only when a positive signal for it was found (file:line shown); otherwise NOT CHECKED. Findings are ADVISORY unless the rule has proven standing in website/app/data/rule-standing.json. Files are read line by line, so JSONC needs no special handling.',
+].join('\n');
 const VALUE_FLAGS = new Map([['--dir', 'dir'], ['--sign-key', 'signKey'], ['--out', 'out'], ['--sarif', 'sarif'], ['--verify', 'verify'], ['--pubkey', 'pubkey']]);
 
 function parseArgs(argv) {
