@@ -74,7 +74,7 @@ const { isNonUserFacingPage } = require('../core/scan-scope');
 const { isOperatorCliFile } = require('../core/operator-cli');
 const BaseModule = require('./base-module');
 const { compileRetiredHosts, findRetiredHostHits } = require('../core/retired-hosts');
-const { stripComments, functionBody, isNonProdChainElse, isDeclaredForEnvWriter } = require('./hardcoded-url-env-source');
+const { stripComments, functionBody, isNonProdChainElse, isDeclaredForEnvWriter } = require('./hardcoded-url/env-source');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
