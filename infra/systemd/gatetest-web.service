@@ -46,10 +46,13 @@ NoNewPrivileges=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
 # The whole file tree is read-only except the vault/status directory and the
-# Next.js on-disk cache (the leading "-" skips a missing path).
+# Next.js on-disk caches: the fetch cache, and the prerender (ISR) output next-server rewrites
+# at runtime (a read-only mount logged 95 "Failed to update prerender cache ... EROFS" in 7 days,
+# audit 2026-11-30). The leading "-" skips a missing path.
 ProtectSystem=strict
 ReadWritePaths=/var/lib/gatetest
 ReadWritePaths=-/opt/gatetest/website/.next/cache
+ReadWritePaths=-/opt/gatetest/website/.next/server/app
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
