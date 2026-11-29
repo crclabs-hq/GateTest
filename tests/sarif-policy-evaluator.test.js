@@ -122,4 +122,22 @@ describe('sarif-policy-evaluator control pairs', () => {
     assert.equal(runCli(['--in-dir', tmpDir()]).status, 2);
     assert.equal(runCli(['--unknown-flag']).status, 2);
   });
+
+  it('zero ingested runs is NOT CHECKED, not PASSED; merged output keeps one run per source tool', () => {
+    const empty = tmpDir();
+    fs.writeFileSync(path.join(empty, 'e.sarif'), JSON.stringify({ version: '2.1.0', runs: [] }));
+    const r = evaluateSarifPolicy(empty);
+    assert.equal(r.verdict, 'NOT CHECKED'); assert.equal(r.exitCode, 2);
+    assert.equal(runCli(['--in-dir', empty]).status, 2);
+    const dir = tmpDir();
+    fs.writeFileSync(path.join(dir, 'a.sarif'), JSON.stringify(makeSarif('ToolA', [makeFinding('A1', 'src/a.js', 3), makeFinding('SHARED', 'src/s.js', 9)], [{ id: 'A1' }, { id: 'SHARED' }])));
+    fs.writeFileSync(path.join(dir, 'b.sarif'), JSON.stringify(makeSarif('ToolB', [makeFinding('B1', 'src/b.js', 5), makeFinding('SHARED', 'src/s.js', 9)], [{ id: 'B1' }, { id: 'SHARED' }])));
+    const ok = evaluateSarifPolicy(dir);
+    assert.notEqual(ok.verdict, 'NOT CHECKED');
+    const runs = ok.mergedSarif.runs;
+    assert.deepEqual(runs.map((x) => x.tool.driver.name), ['ToolA', 'ToolB']);
+    assert.deepEqual(runs[0].results.map((x) => x.ruleId).sort(), ['A1', 'SHARED']);
+    assert.deepEqual(runs[1].results.map((x) => x.ruleId).sort(), ['B1', 'SHARED']);
+    assert.equal(ok.counts.deduplicatedResults, 3);
+  });
 });

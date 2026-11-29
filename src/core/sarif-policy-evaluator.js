@@ -135,14 +135,25 @@ function extractLocation(res) {
 }
 
 function buildMergedSarif(entries, ruleMap, meta) {
-  const results = entries.map((e) => {
+  const toSarifResult = (e) => {
     const item = { ruleId: e.ruleId, level: e.level, message: { text: e.message || e.ruleId }, properties: { dedupKey: e.dedupKey, tools: e.tools } };
     if (e.uri || e.startLine > 0) item.locations = [{ physicalLocation: { artifactLocation: { uri: e.uri || 'unknown' }, ...(e.startLine > 0 ? { region: { startLine: e.startLine } } : {}) } }];
     if (e.suppressions.length > 0) item.suppressions = e.suppressions;
     return item;
+  };
+  const tools = Array.isArray(meta.toolsIngested) ? meta.toolsIngested : [];
+  if (tools.length === 0) {
+    const rules = [...ruleMap.values()].sort((a, b) => a.id.localeCompare(b.id));
+    return { $schema: SARIF_SCHEMA, version: SARIF_VERSION, runs: [{ tool: { driver: { name: TOOL_NAME, version: PKG_VERSION, informationUri: TOOL_INFO_URI, rules } }, results: entries.map(toSarifResult), properties: meta }], properties: meta };
+  }
+  // One run per source tool so attribution survives the merge; a result several tools reported appears in each of their runs.
+  const runs = tools.map((tool) => {
+    const mine = entries.filter((e) => e.tools.some((t) => t.toLowerCase() === tool.toLowerCase()));
+    const ids = new Set(mine.map((e) => e.ruleId));
+    const rules = [...ruleMap.values()].filter((r) => ids.has(r.id)).sort((a, b) => a.id.localeCompare(b.id));
+    return { tool: { driver: { name: tool, rules } }, results: mine.map(toSarifResult), properties: { mergedBy: `${TOOL_NAME} ${PKG_VERSION}`, sourceTool: tool } };
   });
-  const rules = [...ruleMap.values()].sort((a, b) => a.id.localeCompare(b.id));
-  return { $schema: SARIF_SCHEMA, version: SARIF_VERSION, runs: [{ tool: { driver: { name: TOOL_NAME, version: PKG_VERSION, informationUri: TOOL_INFO_URI, rules } }, results, properties: meta }] };
+  return { $schema: SARIF_SCHEMA, version: SARIF_VERSION, runs, properties: { ...meta, mergedBy: `${TOOL_NAME} ${PKG_VERSION}`, informationUri: TOOL_INFO_URI } };
 }
 
 function buildReport(b) {
@@ -211,6 +222,8 @@ function evaluateSarifPolicy(inDir, opts = {}) {
     }
   }
 
+  // Rule: nothing ingested is not a pass. SARIF with runs: [] carries no scanner evidence.
+  if (toolsMap.size === 0) return abort(String(inDir), 'no-sarif-runs:SARIF files contained zero runs, so no scanner evidence was ingested');
   const entries = [...dedup.values()].map((e) => ({ ...e, tools: [...e.tools].sort() })).sort((a, b) => a.dedupKey.localeCompare(b.dedupKey));
   const toolsIngested = [...toolsMap.values()].sort((a, b) => a.localeCompare(b));
   const violations = []; const bannedSet = new Set(basePolicy.bannedRuleIds);
