@@ -142,7 +142,7 @@ function loadRouteInternals() {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
     fileName: file,
   }).outputText;
-  code += '\nmodule.exports.__fx = { askClaude, askClaudeConsensus, askClaudeForTest, askClaudeCreate, validateFix };';
+  code += '\nmodule.exports.__fx = { askClaude, askClaudeForTest, askClaudeCreate, validateFix };';
   const mod = new Module(file, module);
   mod.filename = file;
   mod.paths = Module._nodeModulePaths(path.dirname(file));
@@ -155,7 +155,6 @@ beforeEach(() => {
   reply = () => modelReply('const a = 1;\nconst b = 3;\n');
   process.env.ANTHROPIC_API_KEY = 'sk-ant-fake-never-sent-0123456789abcdef';
   process.env.DATABASE_URL = 'postgres://stub.invalid/none';
-  delete process.env.OPENAI_API_KEY;
   const realFetch = global.fetch;
   global.fetch = async (url, o = {}) => {
     sent.push({ url: String(url), headers: o.headers || {}, body: String(o.body || '') });
@@ -189,12 +188,6 @@ describe('fix route call sites: input wrapped (outbound request body of the stub
     assertGuarded(promptOf(), 'askClaude');
     assert.ok(!sent[0].body.includes(process.env.ANTHROPIC_API_KEY), 'the server key is a header, never in the body');
     assert.ok(!/cs_1|ghp_|DATABASE_URL|postgres:/.test(sent[0].body));
-  });
-
-  it('consensus fix: same wrapper in the prompt both models receive', async () => {
-    const fx = loadRouteInternals();
-    await fx.askClaudeConsensus(FILE, 'src/x.js', ['x'], '', () => {});
-    assertGuarded(promptOf(), 'askClaudeConsensus');
   });
 
   it('created file, and the generic generator call (surgical, test, review prompts): preamble present; create wraps the context', async () => {
@@ -241,15 +234,6 @@ describe('fix route call sites: output screened before it can be committed', () 
     assert.ok(warnings.some((w) => w.includes('server-secret') && !w.includes(key)));
     assert.equal(fx.validateFix(`k = "${key}"\n`, `k = "${key}"\nb = 1\n`).ok, true, 'kept occurrence');
     assert.equal(fx.validateFix(`k = "${key}"\n`, `k = "${key}"\nj = "${key}"\n`).ok, false, 'a new copy');
-  });
-
-  it('consensus: the merged fix is screened by the same gate, and the customer-facing report never carries a credential', async () => {
-    const fx = loadRouteInternals();
-    reply = () => modelReply(`\`\`\`\nconst a = 1;\nconst k = "${AWS}";\n\`\`\``);
-    let report;
-    const merged = await fx.askClaudeConsensus('const a = 1;\n', 'a.js', ['x'], '', (r) => { report = r; });
-    assert.equal(fx.validateFix('const a = 1;\n', merged).ok, false);
-    assert.ok(!JSON.stringify(report.differences).includes(AWS), 'the divergence lines are redacted');
   });
 
   it('created file: a credential-bearing file is not produced; a clean one is returned (control)', async () => {
