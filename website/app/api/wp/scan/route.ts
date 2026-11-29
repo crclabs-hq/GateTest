@@ -14,8 +14,12 @@
  *   5. Return JSON suitable for the /wp landing page to render
  *
  * Free preview behaviour: by default returns only the top 3 highest-severity
- * findings, plus a `paywall: { remainingCount }` field. The full report
- * lands once payment is captured (Stripe wire-up follows).
+ * findings, plus a `paywall: { remainingCount }` field. The full report is
+ * returned only when checkFullReportAccessState (full-report-auth.ts) grants
+ * it: an admin request, or a Stripe Checkout Session that Stripe itself reports
+ * as paid (the WordPress Health Check, `wp_health` in checkout-tiers.ts). An
+ * unpaid session or an unreadable Stripe answer is denied or not checked, never
+ * granted. Checkout answers 503 while GATETEST_SALES_PAUSED is not "0".
  *
  * No account needed. No git access. Just a URL → report. An optional
  * per-request `auth: { headers, cookie }` (GT-F.43, validated by
