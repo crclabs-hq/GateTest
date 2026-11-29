@@ -667,6 +667,11 @@ class AccessibilityModule extends BaseModule {
       // overrun as a defect in the customer's page is the bug e530232d fixed
       // for the live-browser checks; this is the static-parse version of it.
       if (attrs.includes('<')) continue;
+      // The template engine splices this tag's attribute set in (`<img src=…
+      // {{ rendition.attrs }}>`, wagtail: the rendition's attrs carry alt):
+      // alt is written where the template renders it, so its absence here is
+      // unobserved. One definition: the form-label check's _splicesAttributes.
+      if (this._splicesAttributes(attrs)) continue;
       if (!/\balt\s*=/i.test(attrs)) {
         result.addCheck(`a11y:img-alt:${relPath}`, false, {
           ...(FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/')) ? { severity: 'warning' } : {}),
@@ -1308,9 +1313,29 @@ class AccessibilityModule extends BaseModule {
     }
   }
 
+  /**
+   * Does the stylesheet DECLARE motion? The substring test (`includes('animation')`)
+   * fired on a comment, a custom-property name, `animation: none` and
+   * `transition: none`, none of which moves anything. Motion is an
+   * `animation`/`transition` declaration (shorthand or `-name`/`-duration`/
+   * `-property`) whose value is not none/0s/inherit/initial/unset, in code
+   * (comments stripped).
+   */
+  _cssHasMotion(content) {
+    const code = content.replace(/\/\*[\s\S]*?\*\//g, '');
+    const re = /(?:^|[;{\s])(?:-webkit-|-moz-)?(animation|transition)(?:-(?:name|duration|property))?\s*:\s*([^;}\n]+)/gi;
+    if (/@apply\b[^;}]*\b(?:transition|animate-)/.test(code)) return true;
+    let m;
+    while ((m = re.exec(code)) !== null) {
+      const v = m[2].trim().toLowerCase().replace(/\s*!important$/, '');
+      if (/^(?:none|0|0s|0ms|inherit|initial|unset|revert)(?:\s*,\s*(?:none|0s?|0ms))*$/.test(v)) continue;
+      return true;
+    }
+    return false;
+  }
+
   _checkCssReducedMotion(relPath, content, result) {
-    if ((content.includes('animation') || content.includes('transition')) &&
-        !content.includes('prefers-reduced-motion')) {
+    if (!content.includes('prefers-reduced-motion') && this._cssHasMotion(content)) {
       result.addCheck(`a11y:reduced-motion-css:${relPath}`, false, {
         severity: 'warning',
         file: relPath,

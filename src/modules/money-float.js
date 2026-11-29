@@ -910,8 +910,16 @@ function isLoggedInTemplate(line) {
 
 function isMinorUnitsDisplay(line, mArith, opIdx) {
   if (mArith[2] !== '/') return false;
+  const rhs0 = line.slice(opIdx + 1).trimStart();
+  // The division by 100 is closed and handed to a string formatter in the same
+  // expression, `(price.unitAmount / 100).toFixed(2)`: the only thing that
+  // survives is text, so no float is stored or summed, whatever the operand is
+  // called (leerob/next-saas-starter pricing page, medusa line-item price).
+  // The divisor must be exactly 100 and the formatter must follow: `price / 2`
+  // and an unformatted `price / 100` assignment still fire.
+  if (/^100\s*\)+\s*\.(?:toFixed\s*\(\s*2\s*\)|toLocaleString\s*\()/.test(rhs0)) return true;
   if (!MINOR_UNITS_NAME_RE.test(mArith[1])) return false;
-  const rhs = line.slice(opIdx + 1).trimStart();
+  const rhs = rhs0;
   if (!/^(?:100|1000|10000|1e2|1e3|1e4)\b/.test(rhs)) return false;
   // `(cents / 100).toFixed(2)` — the formatter FOLLOWS the division.
   if (/^(?:100|1000|10000|1e2|1e3|1e4)\s*\)+\s*\.(?:toFixed|toLocaleString)\s*\(/.test(rhs)) return true;

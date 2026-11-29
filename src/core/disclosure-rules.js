@@ -202,7 +202,10 @@ function wordIn(name, text) {
 // The classes an `instanceof` guards within the last few lines, other than
 // plain Error: `if (err instanceof CronParseError) return c.json({ error:
 // err.message })` returns text the code itself wrote.
-const INSTANCEOF_RE = /\binstanceof\s+([A-Z][\w$]*)/g;
+// A namespaced class (`instanceof z.ZodError`) is the same guard, and so is a
+// name test against a typed error (`error.name === 'ValidationError'`); both
+// narrow the message to text a validation library or this code wrote.
+const INSTANCEOF_RE = /(?:\binstanceof\s+(?:[\w$]+\.)*|\.name\s*===?\s*['"])([A-Z][\w$]*)/g;
 function guardedClasses(lines, i, back = 3) {
   const text = lines.slice(Math.max(0, i - back), i + 1).join('\n');
   return [...text.matchAll(INSTANCEOF_RE)].map((m) => m[1]);
