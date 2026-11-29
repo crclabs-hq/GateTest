@@ -344,7 +344,7 @@ async function verifyOne(d) {
     storedNames = new Set();
   }
   const resolve = resolver(d.store, d.runtimeEnv, storedNames);
-  const pairs = ['STRIPE_SECRET_KEY', 'RESEND_API_KEY', 'GATETEST_APP_ID', 'GATETEST_PRIVATE_KEY', 'ANTHROPIC_API_KEY'];
+  const pairs = ['STRIPE_SECRET_KEY', 'RESEND_API_KEY', 'GATETEST_APP_ID', 'GATETEST_PRIVATE_KEY', 'ANTHROPIC_API_KEY', 'AI_BASE_URL', 'AI_API_KEY'];
   const values = new Map();
   for (const n of new Set([d.name, ...pairs])) values.set(n, await resolve(n));
   const liveness = await probeLiveness(d.name, {
