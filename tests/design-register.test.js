@@ -2,7 +2,7 @@
 
 /**
  * DESIGN.md section 0 (Craig 2026-11-29): every page has a design-register entry;
- * a new page enters only as approved (Craig sign-off, Figma frames, Higgsfield
+ * a new page enters only as approved (Craig sign-off, design frames, Higgsfield
  * images, 1440 and 390 shots); the pre-standard set never grows.
  */
 
@@ -16,7 +16,7 @@ const { imageUses, reusedImages, retiredSceneSources, scenesIn } = require('../s
 const read = (rel) => JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
 
 const STATUSES = new Set(['approved', 'pre-standard']);
-const FIGMA = /^https:\/\/www\.figma\.com\/(design|file|proto)\/[A-Za-z0-9]+/;
+const FRAMES = /^(https:\/\/www\.figma\.com\/(design|file|proto)\/[A-Za-z0-9]+|docs\/design\/frames\/[a-z0-9-]+\/)/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 function entryProblems(page, e) {
@@ -25,7 +25,7 @@ function entryProblems(page, e) {
   const out = [];
   if (e.approvedBy !== 'Craig') out.push(`${page}: approvedBy must be Craig`);
   if (!DATE.test(e.approvedAt || '')) out.push(`${page}: approvedAt must be YYYY-MM-DD`);
-  if (!FIGMA.test(e.figma || '')) out.push(`${page}: figma must be a Figma frame URL`);
+  if (!FRAMES.test(e.frames || '')) out.push(`${page}: frames must be a Figma URL or a docs/design/frames/<page>/ path`);
   if (!Array.isArray(e.higgsfield) || e.higgsfield.length === 0) out.push(`${page}: higgsfield images missing`);
   if (!e.shots || !e.shots['1440'] || !e.shots['390']) out.push(`${page}: 1440 and 390 shots missing`);
   return out;
@@ -60,14 +60,19 @@ describe('design register (DESIGN.md section 0)', () => {
     assert.ok(problems.some((m) => m.includes('exceed the ceiling')), problems.join('\n'));
   });
 
-  it('control: an approved entry without Figma, Higgsfield or shots is refused; a complete one passes', () => {
+  it('control: an approved entry without frames, Higgsfield or shots is refused; Figma or repo frames both pass', () => {
     assert.ok(entryProblems('/x', { status: 'approved', approvedBy: 'Craig', approvedAt: '2026-11-29' }).length >= 3);
     assert.deepEqual(entryProblems('/x', {
       status: 'approved', approvedBy: 'Craig', approvedAt: '2026-11-29',
-      figma: 'https://www.figma.com/design/AbC123/packs',
+      frames: 'https://www.figma.com/design/AbC123/packs',
       higgsfield: ['website/public/images/packs/plate-ai.webp'],
       shots: { 1440: 'docs/design/shots/packs-1440.png', 390: 'docs/design/shots/packs-390.png' },
     }), []);
+    assert.deepEqual(entryProblems('/x', {
+      status: 'approved', approvedBy: 'Craig', approvedAt: '2026-11-29', frames: 'docs/design/frames/packs/',
+      higgsfield: ['website/public/images/packs/plate.webp'], shots: { 1440: 'a.png', 390: 'b.png' },
+    }), []);
+    assert.ok(entryProblems('/x', { status: 'approved', approvedBy: 'Craig', approvedAt: '2026-11-29', frames: 'wireframe.png', higgsfield: ['a'], shots: { 1440: 'a', 390: 'b' } }).some((m) => m.includes('frames')));
   });
 
   it('control: a page missing from the register is reported', () => {
