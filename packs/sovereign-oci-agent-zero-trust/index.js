@@ -15,8 +15,14 @@ const REPORT_FORMATS = ['md', 'html', 'json', 'sarif'];
 const loadCore = (ctx, name) => (typeof ctx.loadOptionalCore === 'function' ? ctx.loadOptionalCore(name) : null);
 const isPlainObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
 
+// A rule blocks only with measured standing in website/app/data/rule-standing.json. None of this pack's rule ids has any,
+// so every finding is advisory; add an id here only in the PR that adds its proven entry (pinned by the pack test).
+const PROVEN_RULES = new Set();
+// A core module's own BLOCKED verdict is not carried through unless one of this pack's findings actually blocks.
+const demoteStatus = (status, findings) => (status === 'BLOCKED' && !findings.some((f) => f.decision.effect === 'block') ? 'ADVISORY' : status);
+
 function makeFinding(fields) {
-  const blocking = fields.blocking === true;
+  const blocking = fields.blocking === true && PROVEN_RULES.has(fields.ruleId);
   return {
     ruleId: fields.ruleId,
     prover: fields.prover || PACK_ID,
@@ -66,21 +72,23 @@ function auditOciDomain(ctx, targetDir, repoName, opts, notChecked) {
   const findings = [];
   const correlatorInput = [];
   for (const hit of res.findings || []) {
-    const blocking = hit.standing === 'BLOCKED';
+    const blocking = hit.standing === 'BLOCKED' && PROVEN_RULES.has('sovereign-oci-hardening');
+    const unpinned = hit.ruleId === 'oci:unpinned-base-image';
     findings.push(makeFinding({
       ruleId: 'sovereign-oci-hardening', prover: 'oci-hardening-attestor',
       file: hit.file || 'Dockerfile', line: hit.line || 1, blocking,
       basis: blocking ? 'oci-ast-proven' : 'oci-ast-advisory', message: hit.message,
-      suggestion: hit.suggestion || 'Pin base images to @sha256 digests, run as a non-root USER, add .dockerignore, and disable privileged Compose flags.',
+      suggestion: unpinned ? 'Give the base image an explicit version tag instead of no tag or :latest (an @sha256 digest is stronger).'
+        : (hit.suggestion || 'Run as a non-root USER, add .dockerignore, and disable privileged Compose flags.'),
       extra: { originalRuleId: hit.ruleId, cwe: hit.cwe || null, cis: hit.cis || null },
     }));
     correlatorInput.push({
       ruleId: hit.ruleId, file: hit.file || 'Dockerfile', line: hit.line || 1,
-      severity: blocking ? 'high' : 'medium', standing: hit.standing, cwe: hit.cwe || null,
+      severity: blocking ? 'high' : 'medium', standing: blocking ? hit.standing : 'ADVISORY', cwe: hit.cwe || null,
       message: hit.message, tool: 'oci-hardening-attestor',
     });
   }
-  return { status: res.verdict, evaluated: 1, filesInspected, findings, correlatorInput, raw: res };
+  return { status: demoteStatus(res.verdict, findings), evaluated: 1, filesInspected, findings, correlatorInput, raw: res };
 }
 
 function auditAgentDomain(ctx, targetDir, opts, notChecked) {
@@ -103,7 +111,7 @@ function auditAgentDomain(ctx, targetDir, opts, notChecked) {
   const findings = [];
   const correlatorInput = [];
   for (const hit of res.findings || []) {
-    const blocking = hit.severity === 'BLOCKED';
+    const blocking = hit.severity === 'BLOCKED' && PROVEN_RULES.has('sovereign-agent-zero-egress');
     findings.push(makeFinding({
       ruleId: 'sovereign-agent-zero-egress', prover: 'agent-policy-verifier',
       file: hit.file || '.mcp.json', line: hit.line || 1, blocking,
@@ -117,7 +125,7 @@ function auditAgentDomain(ctx, targetDir, opts, notChecked) {
       message: hit.message, tool: 'agent-policy-verifier',
     });
   }
-  return { status: res.verdict, evaluated: 1, filesInspected, findings, correlatorInput, raw: res };
+  return { status: demoteStatus(res.verdict, findings), evaluated: 1, filesInspected, findings, correlatorInput, raw: res };
 }
 
 function auditCraIncidentDomain(ctx, targetDir, opts, notChecked) {

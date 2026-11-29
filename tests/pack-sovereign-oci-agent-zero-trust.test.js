@@ -71,23 +71,24 @@ describe('packs/sovereign-oci-agent-zero-trust — contract & four-state control
     assert.equal(validateAllPacks(REPO_ROOT).ok, true);
   });
 
-  it('positive control: root unpinned Dockerfile, privileged Compose, and egress/shell agent policy return BLOCKED', () => {
+  it('positive control: root unpinned Dockerfile, privileged Compose, and egress/shell agent policy are reported ADVISORY', () => {
     withTempDir((tmp) => {
       const fixtureDir = path.join(tmp, 'vulnerable');
       writeVulnerableFixture(fixtureDir);
       const res = runPack(fixtureDir, 'example/vulnerable');
 
-      assert.equal(res.verdict, 'BLOCKED');
-      assert.equal(res.domains.ociHardening, 'BLOCKED');
-      assert.equal(res.domains.agentZeroEgress, 'BLOCKED');
-      assert.ok(res.summary.blockingCount >= 5, `expected >= 5 blocking findings, got ${res.summary.blockingCount}`);
+      assert.equal(res.verdict, 'ADVISORY');
+      assert.equal(res.domains.ociHardening, 'ADVISORY');
+      assert.equal(res.domains.agentZeroEgress, 'ADVISORY');
+      assert.equal(res.summary.blockingCount, 0, 'no rule has measured standing, so nothing blocks');
+      assert.ok(res.summary.advisoryCount >= 5, `expected >= 5 findings, got ${res.summary.advisoryCount}`);
 
       const ruleIds = new Set(res.findings.map((f) => f.ruleId));
       assert.ok(ruleIds.has('sovereign-oci-hardening'));
       assert.ok(ruleIds.has('sovereign-agent-zero-egress'));
       assert.ok(ruleIds.has('sovereign-compliance-gap'));
       assert.deepEqual(res.artifacts.frameworks.map((fw) => fw.id), EXPECTED_FRAMEWORKS);
-      assert.ok(res.artifacts.correlatedDossier && res.artifacts.correlatedDossier.summary.blockingCount >= 5);
+      assert.ok(res.artifacts.correlatedDossier && res.artifacts.correlatedDossier.summary.blockingCount === 0);
       assert.equal(validateSarifReport(JSON.parse(res.reports.sarif)).valid, true);
     });
   });
@@ -134,6 +135,41 @@ describe('packs/sovereign-oci-agent-zero-trust — contract & four-state control
       assert.ok(res.notChecked.length >= 1);
       assert.equal(res.domains.ociHardening, 'NOT CHECKED');
       assert.equal(res.domains.agentZeroEgress, 'NOT CHECKED');
+    });
+  });
+});
+
+describe('packs/sovereign-oci-agent-zero-trust — review repairs (read-only review 2026-11-29)', () => {
+  it('no rule self-declares proven standing, and none is proven in rule-standing.json', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(PACK_DIR, 'pack.json'), 'utf8'));
+    for (const rule of manifest.rules) assert.notEqual(rule.standing, 'proven', rule.id);
+    const doc = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'website', 'app', 'data', 'rule-standing.json'), 'utf8'));
+    const ids = new Set(manifest.rules.map((r) => r.id));
+    assert.deepEqual(doc.rules.filter((r) => ids.has(r.ruleId) && r.standing === 'proven'), []);
+  });
+
+  it('description and suggestion match what the attestor flags (no tag or :latest), not "pin to @sha256"', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(PACK_DIR, 'pack.json'), 'utf8'));
+    const oci = manifest.rules.find((r) => r.id === 'sovereign-oci-hardening');
+    assert.match(oci.description, /no tag or the mutable :latest tag/);
+    assert.doesNotMatch(oci.description, /unpinned container base images/);
+    withTempDir((tmp) => {
+      writeFile(tmp, 'Dockerfile', 'FROM node:latest\nUSER 10001\n');
+      writeFile(tmp, '.dockerignore', 'node_modules\n');
+      const res = runPack(tmp, 'example/latest');
+      const f = res.findings.find((x) => x.originalRuleId === 'oci:unpinned-base-image');
+      assert.ok(f, 'node:latest must be flagged');
+      assert.match(f.suggestion, /explicit version tag/);
+      assert.doesNotMatch(f.suggestion, /^Pin base images to @sha256/);
+    });
+  });
+
+  it('quiet control: a versioned tag is not flagged as unpinned', () => {
+    withTempDir((tmp) => {
+      writeFile(tmp, 'Dockerfile', 'FROM node:22-alpine\nUSER 10001\n');
+      writeFile(tmp, '.dockerignore', 'node_modules\n');
+      const res = runPack(tmp, 'example/tagged');
+      assert.equal(res.findings.filter((x) => x.originalRuleId === 'oci:unpinned-base-image').length, 0);
     });
   });
 });

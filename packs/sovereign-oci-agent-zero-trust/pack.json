@@ -18,15 +18,15 @@
   "rules": [
     {
       "id": "sovereign-oci-hardening",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven",
-      "description": "Blocks unpinned container base images, root runtime users, remote pipe-to-shell commands, privileged Compose services, and flags missing .dockerignore advisories."
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Flags container base images with no tag or the mutable :latest tag, root runtime users, remote pipe-to-shell commands, privileged Compose services, and missing .dockerignore advisories."
     },
     {
       "id": "sovereign-agent-zero-egress",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven",
-      "description": "Blocks unbounded wildcard permissions, shell auto-approve bypasses, cleartext HTTP or unpinned MCP servers, hardcoded MCP secrets, and hidden BiDi or prompt-override directives."
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Flags unbounded wildcard permissions, shell auto-approve bypasses, cleartext HTTP or unpinned MCP servers, hardcoded MCP secrets, and hidden BiDi or prompt-override directives."
     },
     {
       "id": "sovereign-compliance-gap",
