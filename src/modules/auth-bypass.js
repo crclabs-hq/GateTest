@@ -54,7 +54,8 @@ const { maskSource } = require('../core/source-strip');
 const { isSpaceCh, stripAsCast, unbrace, takesVerdictStatus, declaredNoteMeta, nextRoutePath, parseDeclaredGates, realPublicAnnotations, annotationBetween } = require('../core/auth-bypass-text');
 const { ParseIndex } = require('../core/parse-index');
 const { analyzeAuthBypassAst } = require('../core/ast-auth-bypass');
-const { collectSessionKeys, normaliseKey } = require('../core/ast-param-identity');
+const { lazySessionKeys, paramIdentityFindings } = require('../core/auth-bypass-idor-params');
+const { braceKind } = require('../core/js-brace-kind');
 const {
   findSessionIdentityWrites, regeneratingFunctions, adminDestinations, adminGates, gateAliases, ungatedAdminRoutes,
 } = require('../core/session-auth-rules');
@@ -393,28 +394,6 @@ function sameFileFunctionBodies(content) {
     });
   }
   return bodies;
-}
-
-/** What kind of scope the `{` at `pos` opens: a function or class body, a catch block (with its parameter), or a plain block. */
-function braceKind(src, pos) {
-  const before = src.slice(0, pos).replace(/\s+$/, '');
-  if (before.endsWith('=>')) return { kind: 'fn' };
-  if (/\bclass\b[^{;()]*$/.test(before)) return { kind: 'fn' };
-  if (/\bcatch$/.test(before)) return { kind: 'catch', param: null };
-  if (!before.endsWith(')')) return { kind: 'block' };
-  let depth = 0;
-  let i = before.length - 1;
-  for (; i >= 0; i--) {
-    if (before[i] === ')') depth++;
-    else if (before[i] === '(' && --depth === 0) break;
-  }
-  const head = before.slice(0, Math.max(i, 0)).replace(/\s+$/, '');
-  if (/\bcatch$/.test(head)) {
-    const p = /^\(\s*([A-Za-z_$][\w$]*)\s*\)$/.exec(before.slice(i));
-    return { kind: 'catch', param: p ? p[1] : null };
-  }
-  if (/\b(?:if|for|while|switch|with)$/.test(head)) return { kind: 'block' };
-  return { kind: 'fn' };
 }
 
 /**
@@ -1908,11 +1887,7 @@ class AuthBypassDetector extends BaseModule {
     this._guardClassifier = makeGuardClassifier(projectRoot, files);
     this._declaredGates = this._readDeclaredGates(config, result);
     const parseIndex = config.parseIndex || new ParseIndex(projectRoot);
-    let sessionKeys = null;
-    this._appSessionKeys = () => {
-      if (sessionKeys === null) sessionKeys = collectSessionKeys(files.filter((f) => JS_EXT_RE.test(f) && !this._isTestPath(repoRelative(projectRoot, f))));
-      return sessionKeys;
-    };
+    this._appSessionKeys = lazySessionKeys(() => files.filter((f) => JS_EXT_RE.test(f) && !this._isTestPath(repoRelative(projectRoot, f))));
 
     for (const file of files) {
       // Forward slashes always — findings must not differ by host OS.
@@ -2164,17 +2139,8 @@ class AuthBypassDetector extends BaseModule {
         });
         flagged += 1;
       }
-      for (const hit of astAnalysis.paramIdentity || []) {
-        const lineIdx = hit.line - 1;
-        if (!this._appSessionKeys().has(normaliseKey(hit.key))) continue;
-        if (honoured('idor-ok', /\bidor-ok\b/.test(lines[lineIdx] || '') || (lineIdx > 0 && /\bidor-ok\b/.test(lines[lineIdx - 1])))) continue;
-        result.addCheck(`auth-bypass:idor-shadow:${rel}:${hit.line}`, false, {
-          severity: 'error',
-          message: `\`${hit.key}\` is taken from \`req.params\` and passed to \`${hit.callee}\`, and this handler never reads the session or \`req.user\` although the app keeps \`${hit.key}\` in its session — any caller can request any ${hit.key} (IDOR)`,
-          file: rel,
-          line: hit.line,
-          fix: `Take \`${hit.key}\` from the session (\`req.session.${hit.key}\`), or verify the URL value equals the session identity (or the caller's permissions) before the lookup. Mark a reviewed exception with \`// idor-ok\`.`,
-        });
+      for (const f of paramIdentityFindings(astAnalysis.paramIdentity, this._appSessionKeys, { lines, rel, honoured })) {
+        result.addCheck(f.id, false, f.detail);
         flagged += 1;
       }
       return flagged;

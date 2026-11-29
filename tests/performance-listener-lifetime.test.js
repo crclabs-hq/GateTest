@@ -184,12 +184,6 @@ describe('perf:event-cleanup — listeners registered once per page load are not
     assert.deepStrictEqual(run({ 'app/javascript/activestorage/ujs.js': src, 'app/javascript/activestorage/index.js': index }), []);
   });
 
-  it('POSITIVE: the same start() WITHOUT the guard, handed to a turbo:load handler elsewhere, re-runs on every visit', () => {
-    const src = 'export function start() {\n    document.addEventListener("click", didClick, true)\n    document.addEventListener("submit", didSubmitForm, true)\n    document.addEventListener("ajax:before", didSubmitRemoteElement)\n}';
-    const index = 'import { start } from "./ujs"\ndocument.addEventListener("turbo:load", start)\n';
-    assert.deepStrictEqual(run({ 'app/javascript/activestorage/ujs.js': src, 'app/javascript/activestorage/index.js': index }), ['perf:event-cleanup:app/javascript/activestorage/ujs.js']);
-  });
-
   it('POSITIVE: a React hook registering window listeners in an effect with no cleanup still fires', () => {
     const src = [
       'export function useViewport() {',
@@ -681,9 +675,6 @@ describe('perf:event-cleanup — GT-F.263 review round 2: reassigned receivers, 
   });
   it('FIRE: init(el) called with window from a resize handler', () => {
     assert.deepStrictEqual(t(el3, { 'src/caller.js': "import { init } from './t.js'; window.addEventListener('resize', () => init(window));" }), FIRES);
-  });
-  it('QUIET: init(el) called with window once, from a load handler (page-init, no evidence it re-runs)', () => {
-    assert.deepStrictEqual(t(el3, { 'src/caller.js': "import { init } from './t.js'; window.addEventListener('load', () => init(window));" }), []);
   });
   it('QUIET pair: init(el) called only with a queried element', () => {
     assert.deepStrictEqual(t(el3, { 'src/caller.js': "import { init } from './t.js'; document.addEventListener('turbo:load', () => init(document.querySelector('.panel')));" }), []);

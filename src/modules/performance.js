@@ -10,11 +10,12 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { maskSource } = require('../core/source-strip');
-const { createLifetimeOracle, createReceiverResolver, kindOfExpr: kindOfExprPublic } = require('../core/listener-lifetime');
+const { createLifetimeOracle, createReceiverResolver } = require('../core/listener-lifetime');
 const { createLeakEvidence } = require('../core/listener-leak-evidence');
-const { matchForward, matchBackward, insideLoop, rawArg } = require('../core/js-functions');
+const { createCallerArgIndex, createCallerRepeatIndex } = require('../core/caller-evidence-index');
+const { matchForward, matchBackward, insideLoop } = require('../core/js-functions');
 const { writesRootAtEvaluation } = require('../core/pre-paint-guard');
-const { createCallerIndex, readProjectTexts } = require('../core/caller-index');
+const { createCallerIndex } = require('../core/caller-index');
 const { isPartialTree } = require('../core/tree-coverage');
 const zlib = require('zlib');
 const { nextFirstLoad, notCheckedReason } = require('../core/next-build');
@@ -765,73 +766,14 @@ class PerformanceModule extends BaseModule {
     return count > 0 ? count + elementCount : 0;
   }
 
-  /**
-   * Does any non-test file call this function with a page-lifetime target
-   * (`init(document.body)`, `init(window)`) as the argument that becomes its
-   * parameter? Then a listener on that parameter is a listener on the page.
-   * Reads the same project texts as the caller index; blind or unreadable
-   * means it cannot be ruled out, so the answer is yes.
-   */
+  /** See src/core/caller-evidence-index.js. */
   _callerArgIndex(projectRoot) {
-    let texts = null;
-    const answers = new Map();
-    return (fn, argIndex, fromFile) => {
-      const names = [fn.name, fn.declName, fn.methodName].filter(Boolean);
-      if (!names.length) return false;
-      const key = `${names[0]}\0${argIndex}\0${fromFile}`;
-      if (answers.has(key)) return answers.get(key);
-      if (!texts) texts = readProjectTexts(projectRoot, (rel) => this._isTestPath(rel), { incomplete: isPartialTree(this._cfg) });
-      let hit = texts.blind;
-      for (const src of texts.sources) {
-        if (hit) break;
-        const text = JS_SOURCE_EXTS.includes(path.extname(src.file)) ? maskSource(src.text, src.rel) : src.text;
-        for (const name of names) {
-          const re = new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}\\s*\\(`, 'g');
-          for (let m = re.exec(text); m && !hit; m = re.exec(text)) {
-            const arg = rawArg(text, src.text.length === text.length ? src.text : text, m.index + m[0].length - 1, argIndex);
-            if (arg && kindOfExprPublic(arg) === 'global') hit = true;
-          }
-        }
-      }
-      answers.set(key, hit);
-      return hit;
-    };
+    return createCallerArgIndex({ projectRoot, isTestPath: (rel) => this._isTestPath(rel), incomplete: isPartialTree(this._cfg) });
   }
 
-  /**
-   * Does any non-test file call this function from code that itself shows
-   * repeating (a turbo:load handler, a Vue `mounted`, a click handler)? Then an
-   * exported setup function re-runs and its listeners pile up (django
-   * inlines.js, rails ERB layouts). A caller we cannot read is NOT evidence:
-   * the oracle default is "may run again", this index only answers "shown to".
-   */
+  /** See src/core/caller-evidence-index.js. */
   _callerRepeatIndex(projectRoot) {
-    let texts = null;
-    const answers = new Map();
-    return (fn, fromFile) => {
-      const names = [fn.name, fn.exportName, fn.declName, fn.methodName].filter(Boolean);
-      if (!names.length) return false;
-      const key = `${names.join('|')}\0${fromFile}`;
-      if (answers.has(key)) return answers.get(key);
-      if (!texts) texts = readProjectTexts(projectRoot, (rel) => this._isTestPath(rel), { incomplete: isPartialTree(this._cfg) });
-      let hit = false;
-      for (const src of texts.sources) {
-        if (hit) break;
-        if (src.file === fromFile) continue;
-        const text = JS_SOURCE_EXTS.includes(path.extname(src.file)) ? maskSource(src.text, src.rel) : src.text;
-        const raw = src.text.length === text.length ? src.text : text;
-        let evidence = null;
-        for (const name of names) {
-          const re = new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}(?![\\w$])(\\s*\\()?`, 'g');
-          for (let m = re.exec(text); m && !hit; m = re.exec(text)) {
-            evidence = evidence || createLeakEvidence(text, raw, createLifetimeOracle(text, raw, { isExternallyReferenced: () => false }));
-            hit = m[1] ? evidence.hasEvidence(m.index) : evidence.referenceRepeats(m.index);
-          }
-        }
-      }
-      answers.set(key, hit);
-      return hit;
-    };
+    return createCallerRepeatIndex({ projectRoot, isTestPath: (rel) => this._isTestPath(rel), incomplete: isPartialTree(this._cfg) });
   }
 
   /** See src/core/caller-index.js. */
