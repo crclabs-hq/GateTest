@@ -171,7 +171,22 @@ function isSanitizerCall(tokens, i, end, imp) {
   return -1;
 }
 
-function exprTaintSource(tokens, start, end, pairs, scope, imp) {
+// `string` params of the enclosing func: not proof of a request source, so they seed only the advisory SQL rule.
+function goStringParams(tokens, pairs, open) {
+  const names = [];
+  if (!tokens[open] || tokens[open].value !== '(' || pairs[open] <= open) return names;
+  let pending = [];
+  for (const [a, b] of splitTopLevel(tokens, open + 1, pairs[open], pairs, ',')) {
+    const [ta, tb] = trimRange(tokens, a, b);
+    if (tb - ta >= 1 && tokens[ta].type === 'ident') pending.push(tokens[ta].value);
+    if (tb - ta === 1) continue;
+    if (tb - ta === 2 && tokens[ta + 1].value === 'string') names.push(...pending.filter((n) => n !== '_'));
+    pending = [];
+  }
+  return names;
+}
+
+function exprTaintSource(tokens, start, end, pairs, scope, imp, withParams = false) {
   for (let i = start; i < end; i += 1) {
     const t = tokens[i];
     if (t.type === 'newline') continue;
@@ -188,6 +203,7 @@ function exprTaintSource(tokens, start, end, pairs, scope, imp) {
       if (REQ_METHODS.has(m) || (t.value === 'mux' && m === 'Vars') || (t.value === 'chi' && m === 'URLParam')) return `${t.value}.${m}`;
     }
     if (t.type === 'ident' && (!prev || prev.value !== '.') && (!next || next.value !== ':') && scope.tainted.has(t.value)) return scope.tainted.get(t.value);
+    if (withParams && t.type === 'ident' && (!prev || prev.value !== '.') && (!next || next.value !== ':') && scope.ptainted.has(t.value)) return t.value;
   }
   return null;
 }
@@ -240,11 +256,11 @@ function findAssign(tokens, start, end, pairs) {
   return null;
 }
 
-function emitFinding(ctx, findings, rule, line, source, sink, message, suggestion) {
+function emitFinding(ctx, findings, rule, line, source, sink, message, suggestion, standing) {
   const key = `${rule}|${line}|${sink}`;
   if (ctx.seen.has(key)) return;
   ctx.seen.add(key);
-  findings.push({ rule, severity: 'error', file: ctx.filePath, line, source, sink, message, suggestion });
+  findings.push({ rule, severity: standing === 'ADVISORY' ? 'warning' : 'error', ...(standing ? { standing } : {}), file: ctx.filePath, line, source, sink, message, suggestion });
 }
 
 function scanStatement(tokens, start, end, pairs, imp, ctx, findings, lhsSens, lhsTargets) {
@@ -276,6 +292,11 @@ function scanStatement(tokens, start, end, pairs, imp, ctx, findings, lhsSens, l
       if (q && !isPureStr(tokens, q[0], q[1])) {
         const src = exprTaintSource(tokens, q[0], q[1], pairs, ctx.scope, imp);
         if (src) emitFinding(ctx, findings, 'security:go-sql-concat', tokens[i + 2].line, src, sink, `Untrusted input (${src}) reaches ${sink}() via dynamic SQL construction`, 'Use parameterized placeholders ($1 / ?) and pass values as separate arguments.');
+        else if (!ctx.isTestFile) {
+          const pname = exprTaintSource(tokens, q[0], q[1], pairs, ctx.scope, imp, true);
+          const entry = pname && ctx.scope.ptainted.get(pname);
+          if (entry && (entry.built || hasDynamicConcat(tokens, q[0], q[1], pairs, imp))) emitFinding(ctx, findings, 'security:go-sql-param-format', tokens[i + 2].line, `param:${entry.param}`, sink, `String parameter "${entry.param}" is formatted into the SQL passed to ${sink}() (source not proven: advisory)`, 'Use parameterized placeholders ($1 / ?) and pass the parameter as a separate argument.', 'ADVISORY');
+        }
       }
     }
     if (isPkg(recv, imp, 'os/exec', 'exec') && (fn === 'Command' || fn === 'CommandContext')) {
@@ -329,8 +350,17 @@ function scanStatement(tokens, start, end, pairs, imp, ctx, findings, lhsSens, l
   }
 }
 
+// `case x:` shares a statement with its body's first line (':' continues a line): skip the label.
+function skipCaseLabel(tokens, s, e, pairs) {
+  if (tokens[s].type !== 'ident' || (tokens[s].value !== 'case' && tokens[s].value !== 'default')) return s;
+  const colon = splitTopLevel(tokens, s + 1, e, pairs, ':')[0];
+  return colon && colon[1] < e ? colon[1] + 1 : s;
+}
+
 function analyzeBlock(tokens, start, end, pairs, imp, ctx, findings) {
-  for (const [sStart, sEnd] of splitStatements(tokens, start, end, pairs)) {
+  for (const [rawStart, sEnd] of splitStatements(tokens, start, end, pairs)) {
+    const sStart = skipCaseLabel(tokens, rawStart, sEnd, pairs);
+    if (sStart >= sEnd) continue;
     const assign = findAssign(tokens, sStart, sEnd, pairs);
     let lhsSens = false;
     let lhsTargets = [];
@@ -349,6 +379,10 @@ function analyzeBlock(tokens, start, end, pairs, imp, ctx, findings) {
           const src = exprTaintSource(tokens, tra, trb, pairs, ctx.scope, imp);
           if (src) ctx.scope.tainted.set(name, src);
           else if (assign.op !== '+=') ctx.scope.tainted.delete(name);
+          const pSrc = exprTaintSource(tokens, tra, trb, pairs, ctx.scope, imp, true);
+          const pPrev = pSrc && ctx.scope.ptainted.get(pSrc);
+          if (pSrc && !src) ctx.scope.ptainted.set(name, { param: pPrev ? pPrev.param : pSrc, built: Boolean(pPrev && pPrev.built) || hasDynamicConcat(tokens, tra, trb, pairs, imp) });
+          else if (assign.op !== '+=') ctx.scope.ptainted.delete(name);
           if (trb - tra === 1 && (tokens[tra].value === 'true' || tokens[tra].value === 'false')) ctx.scope.bools.set(name, tokens[tra].value === 'true');
           else ctx.scope.bools.delete(name);
           if (trb - tra >= 4 && tokens[tra].type === 'ident' && tokens[tra + 1].value === '.' && tokens[tra + 2].value === 'New' && tokens[tra + 3].value === '(') {
@@ -389,16 +423,17 @@ function analyzeGoSource(source, filePath = 'main.go', _opts = {}) {
   const findings = [];
   const reportedWeakPkgs = new Set();
   const seen = new Set();
-  const mkCtx = (fnStart, fnSensitive) => ({ filePath, isTestFile, fnStart, fnSensitive, reportedWeakPkgs, seen, scope: { tainted: new Map(), bools: new Map(), weakHashes: new Map() } });
+  const mkCtx = (fnStart, fnSensitive, params = []) => ({ filePath, isTestFile, fnStart, fnSensitive, reportedWeakPkgs, seen, scope: { tainted: new Map(), ptainted: new Map(params.map((n) => [n, { built: false, param: n }])), bools: new Map(), weakHashes: new Map() } });
   const pkgCtx = mkCtx(0, false);
   let fnCount = 0;
   for (let i = 0; i < tokens.length;) {
     if (tokens[i].type === 'ident' && tokens[i].value === 'func') {
       let j = i + 1;
       if (j < tokens.length && tokens[j].value === '(' && pairs[j] > j) j = pairs[j] + 1;
+      const paramOpen = j;
       const fnName = j < tokens.length && tokens[j].type === 'ident' ? tokens[j].value : '';
       while (j < tokens.length && tokens[j].value !== '{' && tokens[j].type !== 'newline' && tokens[j].value !== ';') { if (tokens[j].value === '(' && pairs[j] > j) j = pairs[j]; j += 1; }
-      if (j < tokens.length && tokens[j].value === '{' && pairs[j] > j) { fnCount += 1; analyzeBlock(tokens, j + 1, pairs[j], pairs, imp, mkCtx(j + 1, isSensitiveName(fnName)), findings); i = pairs[j] + 1; continue; }
+      if (j < tokens.length && tokens[j].value === '{' && pairs[j] > j) { fnCount += 1; analyzeBlock(tokens, j + 1, pairs[j], pairs, imp, mkCtx(j + 1, isSensitiveName(fnName), goStringParams(tokens, pairs, fnName ? paramOpen + 1 : paramOpen)), findings); i = pairs[j] + 1; continue; }
     }
     let stmtEnd = i;
     while (stmtEnd < tokens.length) {
