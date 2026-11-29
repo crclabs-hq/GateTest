@@ -23,7 +23,8 @@ suite('dead_repo_guard on a real PostgreSQL', () => {
   after(() => pg.stop());
   before(async () => { assert.equal((await runMigrations(fromUrl(pg.url), MIGRATIONS)).status, 'applied'); });
 
-  const fail = (repo, installationId = 5) => g.recordScanOutcome({ sql, host: 'github', repository: repo, installationId, gone: true, error: 'Cannot access repository: not found' });
+  let nextJob = 1000;
+  const fail = (repo, installationId = 5, jobId = nextJob++) => g.recordScanOutcome({ sql, host: 'github', repository: repo, installationId, jobId, gone: true, error: 'Cannot access repository: not found' });
   const check = (repo, installationId = 5) => g.checkWebhook({ sql, host: 'github', repository: repo, installationId });
 
   it('fires: the threshold-th consecutive not-found suppresses, case-insensitively, and says why', async () => {
@@ -61,6 +62,14 @@ suite('dead_repo_guard on a real PostgreSQL', () => {
     assert.equal((await check('moved/repo', 12)).skip, false);
     const row = (await g.listDeadRepos(sql)).find((r) => r.repository === 'moved/repo');
     assert.equal(row.cleared_reason, 'reinstalled');
+  });
+
+  it('control pair: one job failing three times is one count; three separate jobs suppress', async () => {
+    for (let i = 0; i < 3; i += 1) await fail('retry/storm', 5, 77);
+    assert.equal((await check('retry/storm')).skip, false, 'one job, three attempts: still not dead');
+    assert.equal((await fail('retry/storm', 5, 78)).state, 'counted');
+    assert.equal((await fail('retry/storm', 5, 79)).state, 'suppressed');
+    assert.equal((await check('retry/storm')).skip, true);
   });
 
   it('the admin override clears one entry and reports a missing one', async () => {

@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS dead_repo_guard (
   first_failure_at  TIMESTAMPTZ,
   last_failure_at   TIMESTAMPTZ,
   suppressed_at     TIMESTAMPTZ,
+  last_job_id       BIGINT,
   suppressed_events INTEGER     NOT NULL DEFAULT 0,
   cleared_at        TIMESTAMPTZ,
   cleared_reason    TEXT,

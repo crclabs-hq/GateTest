@@ -42,7 +42,7 @@ const posInt = (v) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) 
  * Anything else (a transient failure) changes nothing. Never throws.
  * @returns {Promise<{state: 'counted'|'suppressed'|'cleared'|'unchanged'|'not_checked', consecutive?: number}>}
  */
-async function recordScanOutcome({ sql, host, repository, installationId, gone, ok, error, threshold = DEAD_REPO_THRESHOLD }) {
+async function recordScanOutcome({ sql, host, repository, installationId, jobId, gone, ok, error, threshold = DEAD_REPO_THRESHOLD }) {
   if (typeof sql !== 'function' || !repository || (!gone && !ok)) return { state: 'unchanged' };
   const h = String(host || DEFAULT_HOST);
   const k = keyOf(repository);
@@ -55,16 +55,17 @@ async function recordScanOutcome({ sql, host, repository, installationId, gone, 
       return { state: Array.isArray(rows) && rows.length > 0 ? 'cleared' : 'unchanged' };
     }
     const rows = await sql`
-      INSERT INTO dead_repo_guard AS d (host, repo_lower, repository, consecutive, last_error, installation_id, first_failure_at, last_failure_at)
-      VALUES (${h}, ${k}, ${String(repository)}, 1, ${String(error || '').slice(0, 500)}, ${posInt(installationId)}, NOW(), NOW())
+      INSERT INTO dead_repo_guard AS d (host, repo_lower, repository, consecutive, last_error, installation_id, last_job_id, first_failure_at, last_failure_at)
+      VALUES (${h}, ${k}, ${String(repository)}, 1, ${String(error || '').slice(0, 500)}, ${posInt(installationId)}, ${posInt(jobId)}, NOW(), NOW())
       ON CONFLICT (host, repo_lower) DO UPDATE SET
-        consecutive = d.consecutive + 1,
+        consecutive = CASE WHEN d.last_job_id IS NOT NULL AND d.last_job_id = EXCLUDED.last_job_id THEN d.consecutive ELSE d.consecutive + 1 END,
+        last_job_id = EXCLUDED.last_job_id,
         first_failure_at = CASE WHEN d.consecutive = 0 THEN NOW() ELSE d.first_failure_at END,
         last_failure_at = NOW(),
         last_error = EXCLUDED.last_error,
         installation_id = EXCLUDED.installation_id,
         cleared_at = NULL, cleared_reason = NULL,
-        suppressed_at = CASE WHEN d.suppressed_at IS NULL AND d.consecutive + 1 >= ${threshold}::int THEN NOW() ELSE d.suppressed_at END
+        suppressed_at = CASE WHEN d.suppressed_at IS NULL AND (CASE WHEN d.last_job_id IS NOT NULL AND d.last_job_id = EXCLUDED.last_job_id THEN d.consecutive ELSE d.consecutive + 1 END) >= ${threshold}::int THEN NOW() ELSE d.suppressed_at END
       RETURNING consecutive, suppressed_at IS NOT NULL AS suppressed`;
     const r = rows && rows[0];
     return { state: r && r.suppressed ? 'suppressed' : 'counted', consecutive: r ? Number(r.consecutive) : undefined };
@@ -109,12 +110,16 @@ function installationOfJob(job) {
   return md && typeof md === 'object' ? posInt(md.installationId) : null;
 }
 
-/** The worker's one call: a scan finished (`ok`) or failed with `scanResult` / `message`. Never throws. */
-function recordJobOutcome({ sql, job, ok, scanResult, message }) {
+/**
+ * The worker's one call: a scan finished (`ok`) or failed with `scanResult` / `message`. A failure counts only when
+ * it is the job's FINAL one (`final`, not a retry attempt), and once per job id: a job's retries are one push.
+ * Never throws.
+ */
+function recordJobOutcome({ sql, job, ok, scanResult, message, final = true }) {
   if (!job) return Promise.resolve({ state: 'unchanged' });
-  const gone = !ok && isRepoGoneResult(scanResult, message);
+  const gone = !ok && final !== false && isRepoGoneResult(scanResult, message);
   return recordScanOutcome({
-    sql, host: job.host, repository: job.repository, installationId: installationOfJob(job), gone, ok: Boolean(ok), error: message,
+    sql, host: job.host, repository: job.repository, installationId: installationOfJob(job), jobId: job.id, gone, ok: Boolean(ok), error: message,
   });
 }
 

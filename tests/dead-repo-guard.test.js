@@ -47,6 +47,14 @@ describe('the guard never drops or breaks a working path', () => {
     assert.equal(calls, 0);
   });
 
+  it('a retry attempt (final:false) never counts', async () => {
+    let calls = 0;
+    const sql = async () => { calls += 1; return []; };
+    const job = { id: 1, repository: 'o/r', host: 'github' };
+    await g.recordJobOutcome({ sql, job, ok: false, scanResult: {}, message: 'Cannot access repository o/r: not found', final: false });
+    assert.equal(calls, 0);
+  });
+
   it('reads the installation off a queue row, object or JSON text', () => {
     const seen = [];
     const sql = async (s, ...v) => { seen.push(v); return [{ consecutive: 1, suppressed: false }]; };
@@ -64,7 +72,7 @@ describe('wiring', () => {
   it('the worker records both outcomes, and both webhooks check before queueing', () => {
     const w = lib('scan-worker.js');
     assert.match(w, /recordJobOutcome\(\{ sql, job, ok: true \}\)/);
-    assert.match(w, /recordJobOutcome\(\{ sql, job, ok: false, scanResult, message: rawErrMsg \}\)/);
+    assert.match(w, /recordJobOutcome\(\{ sql, job, ok: false, scanResult, message: rawErrMsg, final: !willRetry \}\)/);
     assert.match(lib('github-events.js'), /checkWebhook\(\{ sql, host: 'github'/);
     assert.match(lib('events-push.js'), /isRerequest\(parsed, payload\) \? \{ skip: false \} : await checkWebhook/);
   });
