@@ -390,7 +390,7 @@ function analyzeGoSource(source, filePath = 'main.go', _opts = {}) {
   if (typeof source !== 'string' || source.trim().length === 0) {
     return { ok: true, status: 'NOT CHECKED', reason: 'Empty Go source', file: filePath, findings: [], stats: { tokens: 0, functions: 0, parseMs: 0 } };
   }
-  const tokens = tokenizeGo(source);
+  const tokens = _opts.tokens || tokenizeGo(source); // analyzeGoDirectory tokenizes each file once and passes it here
   const parseMs = Date.now() - t0;
   const pairs = buildPairMap(tokens);
   const imp = parseGoImports(tokens, pairs);
@@ -434,12 +434,12 @@ function analyzeGoSource(source, filePath = 'main.go', _opts = {}) {
 // One summary set per directory (a Go package), built from its non-test files; too large a package is analysed per file.
 function packageSummaries(texts) {
   const byDir = new Map();
-  for (const { rel, buf } of texts) if (!isTestPath(rel)) byDir.set(path.posix.dirname(rel), [...(byDir.get(path.posix.dirname(rel)) || []), buf]);
+  for (const { rel, tokens } of texts) if (!isTestPath(rel)) byDir.set(path.posix.dirname(rel), [...(byDir.get(path.posix.dirname(rel)) || []), tokens]);
   const out = new Map();
-  for (const [dir, bufs] of byDir) {
-    const src = bufs.join('\n');
-    if (bufs.length < 2 || src.length > 1500000) continue;
-    const t = tokenizeGo(src); const pr = buildPairMap(t);
+  for (const [dir, toks] of byDir) {
+    const t = toks.flat();
+    if (toks.length < 2 || t.length > 400000) continue;
+    const pr = buildPairMap(t);
     out.set(dir, buildInterproc(t, pr, parseGoImports(t, pr), HELPERS));
   }
   return out;
@@ -474,12 +474,12 @@ function analyzeGoDirectory(targetDir, opts = {}) {
     const rel = path.relative(targetDir, absPath).split(path.sep).join('/');
     try {
       if (fs.statSync(absPath).size > maxFileBytes) { skippedFiles.push({ file: rel, reason: 'exceeds maxFileBytes' }); continue; }
-      texts.push({ rel, buf: fs.readFileSync(absPath, 'utf8') });
+      { const buf = fs.readFileSync(absPath, 'utf8'); texts.push({ rel, buf, tokens: tokenizeGo(buf) }); }
     } catch (err) { skippedFiles.push({ file: rel, reason: err.code || err.message }); }
   }
   const pkgIps = packageSummaries(texts);
-  for (const { rel, buf } of texts) {
-    const res = analyzeGoSource(buf, rel, { ...opts, ip: pkgIps.get(path.posix.dirname(rel)) });
+  for (const { rel, buf, tokens } of texts) {
+    const res = analyzeGoSource(buf, rel, { ...opts, tokens, ip: pkgIps.get(path.posix.dirname(rel)) });
     files.push(res);
     findings.push(...res.findings);
   }

@@ -19,17 +19,23 @@ const MAX_FN_TOKENS = 4000;
 const MAX_ROUNDS = 8;
 const SINK_RULES = new Set(['security:go-exec-command', 'security:go-sql-concat', 'security:go-path-traversal']);
 const CALLBACK_RULE = 'security:go-exec-command';
+// A parameter of one of these types IS the request (net/http, gin, echo, fiber): untrusted by construction.
+const REQUEST_TYPE = /^\*?(http\.Request|gin\.Context|echo\.Context|fiber\.Ctx)$/;
+// A struct field named like this registers a request handler (go-test-bench `Handler: execHandler`).
+const HANDLER_FIELD = /^Handler(Func)?$/;
 
 function paramNames(tokens, open, close, pairs, h) {
   const parts = h.splitTopLevel(tokens, open + 1, close, pairs, ',').map(([a, b]) => h.trimRange(tokens, a, b));
   const names = new Array(parts.length).fill(null);
+  const types = new Array(parts.length).fill('');
   let typed = false;
+  let lastType = '';
   for (let k = parts.length - 1; k >= 0; k -= 1) {
     const [a, b] = parts[k];
-    if (b - a >= 2 && tokens[a].type === 'ident') { names[k] = tokens[a].value; typed = true; }
-    else if (b - a === 1 && typed && tokens[a].type === 'ident') names[k] = tokens[a].value;
+    if (b - a >= 2 && tokens[a].type === 'ident') { names[k] = tokens[a].value; typed = true; lastType = tokens.slice(a + 1, b).map((x) => x.value).join(''); types[k] = lastType; }
+    else if (b - a === 1 && typed && tokens[a].type === 'ident') { names[k] = tokens[a].value; types[k] = lastType; }
   }
-  return names;
+  return { names, types };
 }
 
 function findFunctions(tokens, pairs, h) {
@@ -44,7 +50,8 @@ function findFunctions(tokens, pairs, h) {
       j = pairs[i + 2] + 1;
       while (j < tokens.length && tokens[j].value !== '{' && tokens[j].type !== 'newline' && tokens[j].value !== ';') { if (tokens[j].value === '(' && pairs[j] > j) j = pairs[j]; j += 1; }
       if (j < tokens.length && tokens[j].value === '{' && pairs[j] > j) {
-        fns.push({ name: name.value, params: paramNames(tokens, i + 2, pairs[i + 2], pairs, h), start: j + 1, end: pairs[j], nameIdx: i + 1 });
+        const pn = paramNames(tokens, i + 2, pairs[i + 2], pairs, h);
+        fns.push({ name: name.value, params: pn.names, types: pn.types, start: j + 1, end: pairs[j], nameIdx: i + 1 });
         i = pairs[j] + 1; continue;
       }
     } else if (tokens[i + 1] && tokens[i + 1].value === '(' && pairs[i + 1] > i + 1) {
@@ -107,6 +114,7 @@ function wrapperSinks(tokens, i, end, pairs, imp, ctx, h) {
   const t = tokens[i];
   if (!ip || t.type !== 'ident' || (i > 0 && tokens[i - 1].value === '.') || i + 3 > end || tokens[i + 1].value !== '(' || pairs[i + 1] <= i + 1) return [];
   const sum = ip.fns.get(t.value);
+  if (sum ? sum.sinkParams.size === 0 : !ip.unsummarised.has(t.value)) return []; // the common case: no helper sink here, no argument parsing
   const args = h.splitTopLevel(tokens, i + 2, pairs[i + 1], pairs, ',');
   if (!sum && ip.unsummarised.has(t.value) && args.some(([a, b]) => h.exprTaintSource(tokens, a, b, pairs, ctx.scope, imp))) noteUnchecked(ip, t);
   if (!sum || sum.sinkParams.size === 0) return [];
@@ -120,33 +128,41 @@ function wrapperSinks(tokens, i, end, pairs, imp, ctx, h) {
   return [...new Map(out.sort((x, y) => x.sink.length - y.sink.length).reverse().map((o) => [o.rule, o])).values()];
 }
 
+const sig = (sum) => JSON.stringify([[...sum.retParams], [...sum.sinkParams].map(([k, v]) => [k, v.length])]);
+
+function summariseParam(tokens, pairs, imp, fn, idx, h, ip, sum) {
+  const pname = fn.params[idx];
+  const ctx = h.mkCtx(fn.start, h.isSensitiveName(fn.name));
+  ctx.scope.ip = ip;
+  ctx.collect = { ret: false };
+  const marker = `param:${fn.name}.${pname}`;
+  ctx.scope.tainted.set(pname, marker);
+  const found = [];
+  h.analyzeBlock(tokens, fn.start, fn.end, pairs, imp, ctx, found);
+  if (ctx.collect.ret) sum.retParams.add(idx);
+  const hit = found.filter((f) => f.source === marker && SINK_RULES.has(f.rule));
+  if (!hit.length) return;
+  const cur = sum.sinkParams.get(idx) || [];
+  for (const f of hit) if (!cur.some((c) => c.rule === f.rule && c.sink === f.sink)) cur.push({ rule: f.rule, sink: f.sink });
+  sum.sinkParams.set(idx, cur);
+}
+
+// Round 1 visits every function; later rounds only the functions that mention a function whose summary just changed.
 function summarise(tokens, pairs, imp, fns, h, ip) {
+  for (const fn of fns) fn.idents = new Set(tokens.slice(fn.start, fn.end).filter((t) => t.type === 'ident').map((t) => t.value));
+  let dirty = null;
   let stable = false;
   for (let round = 0; round < MAX_ROUNDS && !stable; round += 1) {
-    const before = JSON.stringify([...ip.fns].map(([n, s]) => [n, [...s.retParams], [...s.sinkParams].map(([k, v]) => [k, v.length])]));
+    const changed = new Set();
     for (const fn of fns) {
-      if (ip.unsummarised.has(fn.name)) continue;
+      if (ip.unsummarised.has(fn.name) || (dirty && ![...dirty].some((n) => fn.idents.has(n)))) continue;
       const sum = ip.fns.get(fn.name);
-      fn.params.forEach((pname, idx) => {
-        if (!pname || pname === '_') return;
-        const ctx = h.mkCtx(fn.start, h.isSensitiveName(fn.name));
-        ctx.scope.ip = ip;
-        ctx.collect = { ret: false };
-        const marker = `param:${fn.name}.${pname}`;
-        ctx.scope.tainted.set(pname, marker);
-        const found = [];
-        h.analyzeBlock(tokens, fn.start, fn.end, pairs, imp, ctx, found);
-        if (ctx.collect.ret) sum.retParams.add(idx);
-        const hit = found.filter((f) => f.source === marker && SINK_RULES.has(f.rule));
-        if (hit.length) {
-          const cur = sum.sinkParams.get(idx) || [];
-          for (const f of hit) if (!cur.some((c) => c.rule === f.rule && c.sink === f.sink)) cur.push({ rule: f.rule, sink: f.sink });
-          sum.sinkParams.set(idx, cur);
-        }
-      });
+      const before = sig(sum);
+      fn.params.forEach((pname, idx) => { if (pname && pname !== '_' && fn.idents.has(pname)) summariseParam(tokens, pairs, imp, fn, idx, h, ip, sum); });
+      if (sig(sum) !== before) changed.add(fn.name);
     }
-    const after = JSON.stringify([...ip.fns].map(([n, s]) => [n, [...s.retParams], [...s.sinkParams].map(([k, v]) => [k, v.length])]));
-    stable = before === after;
+    stable = changed.size === 0;
+    dirty = changed;
   }
   if (!stable) ip.notes.push(`interprocedural depth bound (${MAX_ROUNDS} rounds) reached: deeper helper chains were not followed`);
 }
@@ -155,18 +171,18 @@ function summarise(tokens, pairs, imp, fns, h, ip) {
 function valueRefs(tokens, fns) {
   const names = new Set(fns.map((f) => f.name));
   const decl = new Set(fns.map((f) => f.nameIdx));
-  const refs = new Set();
+  const refs = new Map(); // name -> true when registered through a Handler field
   tokens.forEach((t, i) => {
     if (t.type !== 'ident' || !names.has(t.value) || decl.has(i)) return;
     const prev = i > 0 ? tokens[i - 1].value : '';
     const next = tokens[i + 1] ? tokens[i + 1].value : '';
-    if (prev !== '.' && prev !== 'func' && next !== '(' && next !== ':=' && next !== '=') refs.add(t.value);
+    if (prev !== '.' && prev !== 'func' && next !== '(' && next !== ':=' && next !== '=') refs.set(t.value, (refs.get(t.value) || (prev === ':' && i > 1 && HANDLER_FIELD.test(tokens[i - 2].value))) === true);
   });
   return refs;
 }
 
 function buildInterproc(tokens, pairs, imp, h) {
-  const ip = { fns: new Map(), unsummarised: new Map(), notChecked: [], notes: [], refs: new Set(), seeds: new Map() };
+  const ip = { fns: new Map(), unsummarised: new Map(), notChecked: [], notes: [], refs: new Map(), seeds: new Map() };
   const all = findFunctions(tokens, pairs, h);
   const counts = new Map();
   for (const f of all) counts.set(f.name, (counts.get(f.name) || 0) + 1);
@@ -183,7 +199,9 @@ function buildInterproc(tokens, pairs, imp, h) {
   for (const f of fns) {
     const sum = ip.fns.get(f.name);
     if (!ip.refs.has(f.name)) continue;
-    const seeded = f.params.filter((p, idx) => p && (sum.sinkParams.get(idx) || []).some((s) => s.rule === CALLBACK_RULE));
+    // Only a known request-handler shape has callers we know to be untrusted; any other value-referenced function keeps clean params.
+    const viaField = ip.refs.get(f.name);
+    const seeded = f.params.filter((p, idx) => p && (viaField || REQUEST_TYPE.test(f.types[idx])) && (sum.sinkParams.get(idx) || []).some((s) => s.rule === CALLBACK_RULE));
     if (seeded.length) ip.seeds.set(f.name, seeded);
   }
   return ip;

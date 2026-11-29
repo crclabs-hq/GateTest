@@ -68,16 +68,37 @@ describe('Go bounded interprocedural flow: controls (FIRE)', () => {
     assert.match(f[0].sink, /^outer\(\) -> inner\(\) -> exec\.Command$/);
   });
 
-  it('a registered callback whose parameter reaches a shell or tainted program is a finding', () => {
+  it('a function registered through a Handler field, whose parameter reaches a tainted program, is a finding', () => {
     const f = exec([
-      'var routes = map[string]func(string){"run": runIt}',
-      'func runIt(in string) {',
+      'var sinks = []route{{Name: "x", Handler: runIt}}',
+      'func runIt(mode int, in string) {',
       '\targs := strings.Fields(in)',
       '\texec.Command(args[0], args[1:]...).Run()',
       '}',
     ].join('\n'));
     assert.equal(f.length, 1);
     assert.match(f[0].source, /^callback-param:runIt\.in$/);
+  });
+
+  it('a request-typed parameter of a registered handler is a source', () => {
+    const f = exec([
+      'func main() { http.HandleFunc("/x", h) }',
+      'func h(w http.ResponseWriter, r *http.Request) {',
+      '\tcmd := r.URL.Query().Get("c")',
+      '\texec.Command(cmd).Run()',
+      '}',
+    ].join('\n'));
+    assert.equal(f.length, 1);
+  });
+
+  it('a plain function stored in a map of funcs and only called with constants stays quiet', () => {
+    assert.deepEqual(exec([
+      'var cmds = map[string]func(string){"a": run}',
+      'func run(arg string) {',
+      '\texec.Command(arg).Run()',
+      '}',
+      'func main() { run("uptime") }',
+    ].join('\n')), []);
   });
 
   it('works across files of one package through analyzeGoDirectory', () => {
