@@ -72,7 +72,7 @@ describe('cfg-taint: a long data line does not silence real taint', () => {
   };
   it('FIRES: a ~1.2k `const DATA=[...]` first line, then a route that evals request input', () => {
     const r = fires(`const DATA=[${'1,'.repeat(600)}1];\n${route}\n`);
-    assert.deepStrictEqual(r.summary.skippedLongLines, [1]);
+    assert.deepStrictEqual(r.summary.skippedLongLines, []);
     assert.strictEqual(r.findings[0].line, 2);
   });
   it('FIRES: a single 5200-character base64 line beside the route', () => {
@@ -81,6 +81,19 @@ describe('cfg-taint: a long data line does not silence real taint', () => {
   it('FIRES: twenty data lines of 300+ characters average beside the route', () => {
     const data = Array.from({ length: 20 }, (_, i) => `const d${i}="${'z'.repeat(320)}";`).join('\n');
     fires(`${data}\n${route}\n`);
+  });
+  it('FIRES: a sink with a 1200-character literal on the SAME line (long line is never a silent pass)', () => {
+    const r = fires(`eval(req.query.x + "${'a'.repeat(1200)}");\n`);
+    assert.deepStrictEqual(r.notChecked, []);
+  });
+  it('FIRES: a 1100-character string then the sink on one line', () => {
+    fires(`var q='${'b'.repeat(1100)}'; eval(req.query.x);\n`);
+  });
+  it('REPORTED: a long code line that stays long is named file:line as not checked, beside findings on the rest', () => {
+    const r = analyzeJsTaint(`${'var a=1;'.repeat(200)}\n${route}\n`, '/app/server.js');
+    assert.strictEqual(r.status, 'analyzed');
+    assert.deepStrictEqual(r.findings.map((f) => f.line), [2]);
+    assert.deepStrictEqual(r.notChecked, ['/app/server.js:1 code line over 1000 characters (minified) was not analysed']);
   });
   it('NOT CHECKED: the same route inside the long line of a real bundle', () => {
     const bundle = `/*! v1 */\n${'var a=1;'.repeat(150)}${route}\n`;

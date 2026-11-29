@@ -478,6 +478,8 @@ function analyzeJsTaint(code, filePath, options = {}) {
     status: 'analyzed',
     findings,
     summary: { functionsAnalyzed: namedFns.size, helperSummaries: ctx.returnTaintParams.size + ctx.sinkParams.size, skippedLongLines: split.skippedLines },
+    // Doctrine 6: a line this run did not read is said so, file:line, wherever the report is read.
+    notChecked: split.skippedLines.map((n) => `${filePath}:${n} code line over 1000 characters (minified) was not analysed`),
   };
 }
 

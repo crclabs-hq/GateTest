@@ -98,6 +98,7 @@ function runLanguageDomain(files, notChecked, cfg) {
       continue;
     }
     evaluated += 1;
+    for (const reason of (res && res.notChecked) || []) notChecked.push({ path: file.relPath, domain: cfg.domain, reason });
     for (const hit of (res && res.findings) || []) {
       const norm = cfg.mapHit(hit, file);
       const cwe = norm.cwe || inferCwe(norm.originalRuleId);
