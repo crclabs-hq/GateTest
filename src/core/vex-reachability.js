@@ -237,8 +237,13 @@ function analyzePython(code, relFile, pkgMap) {
   }
 }
 
-function analyzePhp(code, relFile, pkgMap) {
+class PhpBudgetExceeded extends Error {}
+
+function analyzePhp(code, relFile, pkgMap, opts = {}) {
   const tokens = tokenizePhp(code);
+  let steps = 0;
+  const maxSteps = Number.isFinite(opts.phpStepBudget) ? opts.phpStepBudget : Math.max(100000, tokens.length * 64);
+  const tick = () => { steps += 1; if (steps > maxSteps) throw new PhpBudgetExceeded(`PHP walk exceeded its ${maxSteps}-step budget`); };
   const bindings = new Map(); const instances = new Map();
   const readSegs = (idx) => {
     let i = idx < tokens.length && tokens[idx].value === '\\' ? idx + 1 : idx;
@@ -257,12 +262,28 @@ function analyzePhp(code, relFile, pkgMap) {
     if (tokens[i].type !== 'ident' || tokens[i].value.toLowerCase() !== 'use' || (tokens[i + 1] && tokens[i + 1].value === '(')) continue;
     let j = i + 1;
     if (j < tokens.length && tokens[j].type === 'ident' && /^(?:function|const)$/i.test(tokens[j].value)) j += 1;
+    // Class-body trait use with an adaptation block (`use T { a as b; }`, `use A, B { ... }`): its `{`
+    // is not preceded by a namespace `\`. It imports nothing; skip the whole statement, balanced.
+    let k = j;
+    while (k < tokens.length && tokens[k].value !== ';' && tokens[k].value !== '{') { tick(); k += 1; }
+    if (k < tokens.length && tokens[k].value === '{' && tokens[k - 1].value !== '\\') {
+      for (let depth = 0; k < tokens.length; k += 1) {
+        tick();
+        if (tokens[k].value === '{') depth += 1;
+        else if (tokens[k].value === '}' && (depth -= 1) === 0) { k += 1; break; }
+      }
+      i = k - 1;
+      continue;
+    }
     while (j < tokens.length && tokens[j].value !== ';') {
+      tick();
       const base = readSegs(j); j = base.next;
       if (base.parts.length === 0) { j += 1; continue; }
       if (j < tokens.length && tokens[j].value === '{') {
         for (j += 1; j < tokens.length && tokens[j].value !== '}';) {
+          tick();
           const sub = readSegs(j); j = sub.next;
+          if (sub.parts.length === 0) { j += 1; continue; }
           if (sub.parts.length > 0) j = reg([...base.parts, ...sub.parts], j, tokens[i].line);
           if (j < tokens.length && tokens[j].value === ',') j += 1;
         }
@@ -319,7 +340,10 @@ function extractImportedSymbols(files, opts = {}) {
       } else analyzeEstree(parsed.ast, rel, pkgMap);
       parsedFiles += 1;
     } else if (PY_EXTS.has(ext)) { analyzePython(content, rel, pkgMap); parsedFiles += 1; }
-    else if (PHP_EXTS.has(ext)) { analyzePhp(content, rel, pkgMap); parsedFiles += 1; }
+    else if (PHP_EXTS.has(ext)) {
+      try { analyzePhp(content, rel, pkgMap, opts); parsedFiles += 1; }
+      catch (err) { if (!(err instanceof PhpBudgetExceeded)) throw err; notChecked.push({ file: rel, reason: err.message }); }
+    }
   }
   return { status: parsedFiles === 0 ? 'not_checked' : 'checked', parsedFiles, skippedTestFiles, notChecked, packages: pkgMap };
 }

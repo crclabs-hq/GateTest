@@ -17,15 +17,25 @@ const SYSTEM = Object.freeze({
   'ai-b': `You are an adversarial reviewer whose job is to argue a static-analysis finding is a FALSE POSITIVE. Look for the reason it is wrong: test or example code, unreachable code, a safe API, existing sanitisation or validation, a misread rule, a documentation or lockfile artefact. Label it TP only if you cannot find any such reason and the defect is plainly present. Label UNSURE if the packet is insufficient. ${INJECTION_NOTE} ${OUTPUT_SPEC}`,
 });
 
-/** The user turn: the finding and its bounded context packet. */
+const LANGUAGES = Object.freeze({ js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript', ts: 'typescript', tsx: 'typescript', py: 'python', rb: 'ruby', php: 'php', go: 'go', java: 'java', kt: 'kotlin', cs: 'csharp', rs: 'rust', c: 'c', h: 'c', cc: 'cpp', cpp: 'cpp', sh: 'shell', yml: 'yaml', yaml: 'yaml', json: 'json', html: 'html', sql: 'sql' });
+/** A neutral language tag from the extension: the judge never receives a repo path. */
+const languageOf = (file) => LANGUAGES[(String(file || '').split('.').pop() || '').toLowerCase()] || 'unknown';
+
+/**
+ * The user turn: the finding and its bounded context packet. No repo path and no
+ * real line number reach a judge: the window is renumbered from 1 and only a
+ * language tag is given.
+ */
 function userMessage(p) {
-  const encl = p.enclosing ? `\nEnclosing function (${p.enclosing.name || 'anonymous'}, lines ${p.enclosing.startLine}-${p.enclosing.endLine}):\n${p.enclosing.text}\n` : '';
+  const first = p.code.length ? p.code[0].n : 1;
+  const codeText = p.code.map((c) => `${c.n === p.line ? '>' : ' '}${String(c.n - first + 1).padStart(5)}| ${c.text}`).join('\n');
+  const encl = p.enclosing ? `\nEnclosing function (${p.enclosing.name || 'anonymous'}):\n${p.enclosing.text}\n` : '';
   return [
     `Rule: ${p.ruleId}${p.title ? ` (${p.title})` : ''}`,
     `Finding message: ${p.message || '(none)'}`,
-    `File: ${p.file}  Line: ${p.line}`,
-    '<<<UNTRUSTED_CODE (line-numbered, finding line marked with >)',
-    p.codeText,
+    `Language: ${languageOf(p.file)}`,
+    '<<<UNTRUSTED_CODE (line-numbered from 1, finding line marked with >)',
+    codeText,
     `UNTRUSTED_CODE>>>${encl}`,
     'Judge this finding now.',
   ].join('\n');
