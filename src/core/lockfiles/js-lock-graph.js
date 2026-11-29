@@ -27,11 +27,16 @@ function reach(starts, adj) {
  */
 function emit(graph, nodes, roots, lockRel, includeDev) {
   const adj = new Map(nodes.map((n) => [n.key, n.deps]));
-  const shipped = roots.prod.length + roots.dev.length > 0 ? reach(roots.prod, adj) : new Set(adj.keys());
+  const shipped = roots.prod.length + roots.dev.length + roots.tooling.length > 0 ? reach(roots.prod, adj) : new Set(adj.keys());
   const ref = new Map();
-  for (const n of nodes) ref.set(n.key, graph.addPkg('npm', n.name, n.version, lockRel, '', !shipped.has(n.key), n.installRel));
+  const toolOnly = roots.tooling.length > 0 ? reach(roots.tooling, adj) : new Set();
+  const used = reach(roots.dev, adj);
+  for (const n of nodes) {
+    ref.set(n.key, graph.addPkg('npm', n.name, n.version, lockRel, '', !shipped.has(n.key), n.installRel));
+    if (toolOnly.has(n.key) && !shipped.has(n.key) && !used.has(n.key)) graph.nodes.get(ref.get(n.key)).tooling = true;
+  }
   for (const n of nodes) for (const d of n.deps) graph.addEdge(ref.get(n.key), ref.get(d));
-  for (const k of [...roots.prod, ...(includeDev ? roots.dev : [])]) graph.addEdge('root', ref.get(k));
+  for (const k of [...roots.prod, ...(includeDev ? [...roots.dev, ...roots.tooling] : [])]) graph.addEdge('root', ref.get(k));
   return nodes.length;
 }
 
@@ -42,7 +47,7 @@ function parsePnpm(text, lockRel, graph, opts) {
     key: p.key, name: p.name, version: p.version, deps: p.deps,
     installRel: `node_modules/.pnpm/${p.name.replace('/', '+')}@${p.version}/node_modules/${p.name}`,
   }));
-  const roots = { prod: lock.importers.flatMap((i) => i.prod), dev: lock.importers.flatMap((i) => i.dev) };
+  const roots = { prod: lock.importers.flatMap((i) => i.prod), dev: lock.importers.flatMap((i) => i.dev), tooling: lock.importers.flatMap((i) => i.tooling) };
   return { appName: null, count: emit(graph, nodes, roots, lockRel, opts.includeDev !== false) };
 }
 
@@ -71,7 +76,7 @@ function parseYarn(text, lockRel, graph, opts, manifests) {
   const pairs = (obj) => Object.entries(obj && typeof obj === 'object' ? obj : {}).map(([name, range]) => ({ name, range: String(range) }));
   const prodPairs = [...manifests.flatMap((m) => [...pairs(m.dependencies), ...pairs(m.optionalDependencies)]), ...lock.workspaces.flatMap((w) => w.deps)];
   const devPairs = manifests.flatMap((m) => pairs(m.devDependencies));
-  const roots = { prod: prodPairs.map(resolve).filter(Boolean), dev: devPairs.map(resolve).filter(Boolean) };
+  const roots = { prod: prodPairs.map(resolve).filter(Boolean), dev: devPairs.map(resolve).filter(Boolean), tooling: [] };
   if (roots.prod.length + roots.dev.length === 0) { // no manifest to say what is a root: every unreferenced package is one
     const incoming = new Set(nodes.flatMap((n) => n.deps));
     roots.prod = nodes.filter((n) => !incoming.has(n.key)).map((n) => n.key);

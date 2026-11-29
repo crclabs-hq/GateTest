@@ -7,7 +7,7 @@
  * is a purpose-built reader for that subset, not a general YAML parser. Anything outside
  * the subset throws, and the caller reports "not checked" (never an empty graph).
  *
- *   parsePnpmLock(text) -> { ok: true, version, importers: [{ path, prod, dev }],
+ *   parsePnpmLock(text) -> { ok: true, documents, importers: [{ path, prod, dev, tooling }],
  *                            packages: [{ name, version, key, deps }] }
  *                       or { ok: false, reason }
  *
@@ -116,40 +116,53 @@ const depKey = (name, ver) => {
 
 const depList = (map) => Object.entries(map && typeof map === 'object' ? map : {}).map(([n, v]) => depKey(n, v)).filter(Boolean);
 
-function parsePnpmLock(text) {
-  let doc;
-  try { doc = parseYamlSubset(text); } catch (err) { return { ok: false, reason: `pnpm-lock.yaml outside the supported YAML subset: ${err.message}` }; }
+/** One YAML document -> { merged: Map key -> Set deps, importers } or { reason }. */
+function readDocument(doc, index) {
   const version = String(doc && doc.lockfileVersion !== undefined ? doc.lockfileVersion : '');
   const major = Number.parseInt(version, 10);
-  if (!(major >= 6 && major <= 9)) return { ok: false, reason: `pnpm lockfileVersion "${version || 'missing'}" is not supported (6 to 9)` };
-  if (!doc.packages || typeof doc.packages !== 'object') return { ok: false, reason: 'pnpm-lock.yaml has no packages map' };
-  const snapshots = doc.snapshots && typeof doc.snapshots === 'object' ? doc.snapshots : {};
+  if (!(major >= 6 && major <= 9)) return { reason: `pnpm lockfileVersion "${version || 'missing'}" is not supported (6 to 9) in document ${index + 1}` };
   const merged = new Map(); // name@version -> Set of dependency keys (peer variants merged)
-  const note = (key, deps) => {
-    const set = merged.get(key) || new Set();
-    for (const d of deps) set.add(d);
-    merged.set(key, set);
-  };
-  const groupsOf = (e) => [e.dependencies, e.optionalDependencies];
-  for (const [rawKey, e] of Object.entries(doc.packages)) {
-    const id = splitPnpmKey(rawKey);
-    if (id) note(`${id.name}@${id.version}`, (e ? groupsOf(e) : []).flatMap(depList));
+  for (const section of [doc.packages, doc.snapshots]) {
+    for (const [rawKey, e] of Object.entries(section && typeof section === 'object' ? section : {})) {
+      const id = splitPnpmKey(rawKey);
+      if (!id) continue;
+      const key = `${id.name}@${id.version}`;
+      const set = merged.get(key) || new Set();
+      for (const d of [e && e.dependencies, e && e.optionalDependencies].flatMap(depList)) set.add(d);
+      merged.set(key, set);
+    }
   }
-  for (const [rawKey, e] of Object.entries(snapshots)) {
-    const id = splitPnpmKey(rawKey);
-    if (id) note(`${id.name}@${id.version}`, (e ? groupsOf(e) : []).flatMap(depList));
-  }
-  const packages = [...merged.entries()].map(([key, set]) => {
-    const at = key.indexOf('@', 1);
-    return { key, name: key.slice(0, at), version: key.slice(at + 1), deps: [...set].filter((d) => d !== key) };
-  });
   const roots = doc.importers && typeof doc.importers === 'object' ? doc.importers : { '.': doc };
   const importers = Object.entries(roots).map(([p, imp]) => ({
     path: p,
     prod: [imp.dependencies, imp.optionalDependencies].flatMap(depList),
     dev: depList(imp.devDependencies),
+    // pnpm's own env document (packageManagerDependencies, configDependencies): tooling, not part of the shipped graph
+    tooling: [imp.packageManagerDependencies, imp.configDependencies].flatMap(depList),
   }));
-  return { ok: true, version, importers, packages };
+  return { merged, importers };
+}
+
+/** Every `---` separated document is read and merged; one that cannot be read makes the whole file not-ok, never a silent drop. */
+function parsePnpmLock(text) {
+  const chunks = String(text).replace(/^\uFEFF/, '').split(/^---[ \t]*$/m).filter((c) => c.trim() !== '');
+  if (chunks.length === 0) return { ok: false, reason: 'pnpm-lock.yaml is empty' };
+  const docs = [];
+  for (let i = 0; i < chunks.length; i += 1) {
+    let doc;
+    try { doc = parseYamlSubset(chunks[i]); } catch (err) { return { ok: false, reason: `pnpm-lock.yaml document ${i + 1} of ${chunks.length} outside the supported YAML subset: ${err.message}` }; }
+    const read = readDocument(doc, i);
+    if (read.reason) return { ok: false, reason: read.reason };
+    docs.push(read);
+  }
+  const merged = new Map();
+  for (const d of docs) for (const [key, set] of d.merged) merged.set(key, new Set([...(merged.get(key) || []), ...set]));
+  if (merged.size === 0) return { ok: false, reason: 'pnpm-lock.yaml has no packages map' };
+  const packages = [...merged.entries()].map(([key, set]) => {
+    const at = key.indexOf('@', 1);
+    return { key, name: key.slice(0, at), version: key.slice(at + 1), deps: [...set].filter((d) => d !== key) };
+  });
+  return { ok: true, documents: docs.length, importers: docs.flatMap((d) => d.importers), packages };
 }
 
 module.exports = { parsePnpmLock, parseYamlSubset, splitPnpmKey };

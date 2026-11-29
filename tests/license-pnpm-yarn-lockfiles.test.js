@@ -117,6 +117,49 @@ __metadata:
   linkType: soft
 `;
 
+// pnpm 10+ writes its own env document (the package manager itself) before the project's document.
+const PNPM_TWO_DOCS = `---
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    configDependencies: {}
+    packageManagerDependencies:
+      pnpm:
+        specifier: 12.23.0
+        version: 12.23.0
+
+packages:
+
+  pnpm@12.23.0:
+    resolution: {integrity: sha512-env}
+
+snapshots:
+
+  pnpm@12.23.0: {}
+
+---
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      express:
+        specifier: ^4.0.0
+        version: 4.18.2
+
+packages:
+
+  express@4.18.2:
+    resolution: {integrity: sha512-aaa}
+
+snapshots:
+
+  express@4.18.2: {}
+`;
+
 const has = (g, name, version) => g.packages.find((p) => p.name === name && p.version === version);
 
 describe('pnpm-lock.yaml reader (lockfileVersion 6 to 9)', () => {
@@ -140,6 +183,31 @@ describe('pnpm-lock.yaml reader (lockfileVersion 6 to 9)', () => {
     assert.equal(parsePnpmLock("lockfileVersion: '5.4'\npackages: {}\n").ok, false);
     assert.equal(parsePnpmLock('lockfileVersion: 9.0\npackages:\n  a: b\n  - c\n    bad indent: x\n').ok, false);
     assert.equal(parsePnpmLock('not yaml at all').ok, false);
+  });
+
+  it('reads every --- document: the env document is kept as tooling, not overwritten by the project document', () => {
+    const r = parsePnpmLock(PNPM_TWO_DOCS);
+    assert.equal(r.ok, true);
+    assert.equal(r.documents, 2);
+    assert.deepEqual(r.packages.map((p) => p.key).sort(), ['express@4.18.2', 'pnpm@12.23.0']);
+    assert.deepEqual(r.importers.map((i) => i.tooling), [['pnpm@12.23.0'], []]);
+    const g = analyzeLockfileContents({ 'pnpm-lock.yaml': PNPM_TWO_DOCS });
+    assert.equal(g.summary.totalPackages, 2);
+    assert.equal(has(g, 'pnpm', '12.23.0').tooling, true);
+    assert.equal(has(g, 'pnpm', '12.23.0').exempt, 'dev-only', 'tooling is not shipped');
+    assert.equal(has(g, 'express', '4.18.2').tooling, undefined, 'control: a project dependency is not tooling');
+    const comps = JSON.parse(JSON.stringify(require('../src/core/license-graph').buildLicenseCycloneDxBom(g))).components;
+    assert.equal(comps.find((c) => c.name === 'pnpm').scope, 'excluded');
+    assert.equal(comps.find((c) => c.name === 'express').scope, undefined);
+  });
+
+  it('control: a document that cannot be read is not-ok and names the document, never dropped', () => {
+    const r = parsePnpmLock(`${PNPM_TWO_DOCS}\n---\nlockfileVersion: '9.0'\npackages:\n  a: b\n  - c\n    bad indent: x\n`);
+    assert.equal(r.ok, false);
+    assert.match(r.reason, /document 3 of 3/);
+    const g = analyzeLockfileContents({ 'pnpm-lock.yaml': `${PNPM_TWO_DOCS}\n---\nnot: [valid\n  yaml` });
+    assert.equal(g.status, 'NOT CHECKED');
+    assert.match(g.notChecked[0].reason, /document 3 of 3/);
   });
 
   it('parses flow maps and sequences and quoted keys', () => {

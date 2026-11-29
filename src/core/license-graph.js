@@ -458,10 +458,11 @@ function buildLicenseCycloneDxBom(graphResult, opts = {}) {
         { name: 'gatetest:license:category', value: lic.category },
         { name: 'gatetest:license:status', value: lic.status },
         { name: 'gatetest:license:ecosystem', value: pkg.ecosystem },
+        ...(pkg.tooling ? [{ name: 'gatetest:license:tooling', value: 'package-manager' }] : []),
         ...(typeof pkg.hops === 'number' ? [{ name: 'gatetest:license:hops', value: String(pkg.hops) }] : []),
         ...(Array.isArray(pkg.hopPath) && pkg.hopPath.length > 0 ? [{ name: 'gatetest:license:hop-path', value: pkg.hopPath.join(' -> ') }] : []),
       ],
-      ...(pkg.dev ? { scope: 'optional' } : {}),
+      ...(pkg.tooling ? { scope: 'excluded' } : (pkg.dev ? { scope: 'optional' } : {})),
     };
   });
   const validRefs = new Set(['root', ...components.map((c) => c['bom-ref'])]);
