@@ -51,6 +51,19 @@ describe('PHP walk: trait-adaptation blocks terminate (WooCommerce/Yoast hang)',
     assert.equal(r.parsedFiles, 1);
   });
 
+  it('FIRE: `use Foo\\Bar;` immediately after a trait block is registered (no skipped token)', () => {
+    const r = extractImportedSymbols([{ path: 'a.php', content: '<?php\nclass A { use T { a as b; }\nuse Foo\\Bar; }\n' }]);
+    assert.ok(r.packages.has('foo/bar'));
+    const r2 = extractImportedSymbols([{ path: 'b.php', content: '<?php\nclass A { use T { a as b; } use Foo\\Bar; }\n' }]);
+    assert.ok(r2.packages.has('foo/bar'));
+  });
+
+  it('QUIET: a bare trait list with an adaptation block registers no package', () => {
+    const r = extractImportedSymbols([{ path: 'a.php', content: '<?php\nclass X { use A, B { A::x insteadof B; B::x as y; } }\n' }]);
+    assert.equal(r.packages.size, 0);
+    assert.equal(r.parsedFiles, 1);
+  });
+
   it('NOT CHECKED: a file exceeding the step budget reports a reason, never parsed, never hangs', () => {
     const r = extractImportedSymbols(
       [{ path: 'big.php', content: '<?php\nuse Acme\\Mail\\Transport;\nclass A { use T { a as b; } }\n' }],

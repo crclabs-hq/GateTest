@@ -262,19 +262,23 @@ function analyzePhp(code, relFile, pkgMap, opts = {}) {
     if (tokens[i].type !== 'ident' || tokens[i].value.toLowerCase() !== 'use' || (tokens[i + 1] && tokens[i + 1].value === '(')) continue;
     let j = i + 1;
     if (j < tokens.length && tokens[j].type === 'ident' && /^(?:function|const)$/i.test(tokens[j].value)) j += 1;
+    // Class-body trait use with an adaptation block (`use T { a as b; }`, `use A, B { ... }`): its `{`
+    // is not preceded by a namespace `\`. It imports nothing; skip the whole statement, balanced.
+    let k = j;
+    while (k < tokens.length && tokens[k].value !== ';' && tokens[k].value !== '{') { tick(); k += 1; }
+    if (k < tokens.length && tokens[k].value === '{' && tokens[k - 1].value !== '\\') {
+      for (let depth = 0; k < tokens.length; k += 1) {
+        tick();
+        if (tokens[k].value === '{') depth += 1;
+        else if (tokens[k].value === '}' && (depth -= 1) === 0) { k += 1; break; }
+      }
+      i = k - 1;
+      continue;
+    }
     while (j < tokens.length && tokens[j].value !== ';') {
       tick();
       const base = readSegs(j); j = base.next;
       if (base.parts.length === 0) { j += 1; continue; }
-      if (j < tokens.length && tokens[j].value === '{' && tokens[j - 1].value !== '\\') {
-        // Trait-adaptation block (`use T { a as b; X::y insteadof Z; }`): not an import, skip it balanced.
-        for (let depth = 0; j < tokens.length; j += 1) {
-          tick();
-          if (tokens[j].value === '{') depth += 1;
-          else if (tokens[j].value === '}' && (depth -= 1) === 0) { j += 1; break; }
-        }
-        break;
-      }
       if (j < tokens.length && tokens[j].value === '{') {
         for (j += 1; j < tokens.length && tokens[j].value !== '}';) {
           tick();
