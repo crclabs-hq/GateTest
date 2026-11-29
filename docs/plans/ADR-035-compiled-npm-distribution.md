@@ -68,8 +68,8 @@ Each stage is one PR. A bad bundle is caught by the stage-3 parity gate before p
 
 ## 8. Steps that need Craig's hands
 
-1. **Answer D-BM3, the bundler** (esbuild recommended), as a dev dependency. D-BM3 asks for the packed-artifact facts first; section 1 rows 2, 4, 7 and 10 are those facts. Also recorded in `docs/ops/blocking-on-craig.json` `npm-compiled-distribution-bundler`.
-2. **Run the deprecation** (stage 0). Recorded as `npm-deprecate-mit-versions`.
+1. **Answer D-BM3, the bundler** (esbuild recommended), as a dev dependency. D-BM3 asks for the packed-artifact facts first; section 1 rows 2, 4, 7 and 10 are those facts. Also recorded as `npm-compiled-distribution-bundler` in `docs/ops/blocking-on-craig.json` by PR 10825 (armed, not yet on main when this was written).
+2. **Run the deprecation** (stage 0). Recorded as `npm-deprecate-mit-versions` by the same PR 10825.
 3. **Decide pack commercial terms.** Which of the eight packs are paid, the price, and where each is sold (npm with a key, the appliance only, or hosted). Until then, packs stay appliance-only and the website lists them without prices. This is written to `docs/ops/blocking-on-craig.json` in the next owner-docs edit, as the file is in an armed PR now.
 
 ## 9. Plan items
