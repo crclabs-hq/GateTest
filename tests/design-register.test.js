@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
+const { imageUses, reusedImages } = require('../scripts/lib/image-reuse');
 const read = (rel) => JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
 
 const STATUSES = new Set(['approved', 'pre-standard']);
@@ -71,5 +72,40 @@ describe('design register (DESIGN.md section 0)', () => {
 
   it('control: a page missing from the register is reported', () => {
     assert.ok(registerProblems(register, [...pagePaths, '/unregistered']).some((m) => m.startsWith('/unregistered')));
+  });
+});
+
+function reuseProblems(reused, debt) {
+  const out = [];
+  for (const [id, files] of Object.entries(reused)) {
+    const allowed = debt[id];
+    if (!allowed) { out.push(`${id} is used twice (${files.join(', ')}): each picture belongs to one page`); continue; }
+    for (const f of files) if (!allowed.includes(f)) out.push(`${id} gained a new use in ${f}: reuse debt only shrinks`);
+  }
+  return out;
+}
+
+describe('no picture twice (DESIGN.md section 0, rule 3)', () => {
+  const register = read('website/app/data/design-register.json');
+  const debt = register.imageReuseDebt || {};
+
+  it('no new picture is reused, and no reused picture gains a use', () => {
+    assert.deepEqual(reuseProblems(reusedImages(imageUses(ROOT)), debt), []);
+  });
+
+  it('the reuse debt never grows past the 7 pictures reused on 2026-11-29', () => {
+    assert.ok(Object.keys(debt).length <= 7, `debt has ${Object.keys(debt).length} pictures`);
+  });
+
+  it('control: a picture on two files is refused; a template under [slug] counts as reuse', () => {
+    assert.ok(reuseProblems({ 'image:x/a': ['a/page.tsx', 'b/page.tsx'] }, {}).length === 1);
+    const one = new Map([['scene:t', ['website/app/for/[country]/page.tsx']]]);
+    assert.ok('scene:t' in reusedImages(one));
+    const single = new Map([['image:x/b', ['website/app/x/page.tsx']]]);
+    assert.deepEqual(reusedImages(single), {});
+  });
+
+  it('control: a debt entry that gains a file is refused', () => {
+    assert.ok(reuseProblems({ 'image:x/a': ['a.tsx', 'c.tsx'] }, { 'image:x/a': ['a.tsx', 'b.tsx'] }).some((m) => m.includes('gained')));
   });
 });

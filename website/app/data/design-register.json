@@ -2,345 +2,159 @@
   "version": 1,
   "rule": "DESIGN.md section 0. Every page in site-inventory.json has one entry. A new page enters as approved (Craig sign-off with its Figma frames, Higgsfield images and 1440/390 shots). pre-standard pages were live before 2026-11-29; that set only shrinks.",
   "preStandardCeiling": 113,
+  "imageReuseRule": "DESIGN.md section 0 rule 3: no picture on more than one page or template. imageReuseDebt is the reuse live on 2026-11-29; an entry may only lose files or disappear, never gain one, and no new picture may be reused.",
+  "imageReuseDebt": {
+    "image:home/hero": [
+      "website/app/components/NavComing.tsx",
+      "website/app/components/home/HomeHero.tsx",
+      "website/app/components/site-nav.ts",
+      "website/app/product/product-data.ts",
+      "website/app/product/signed-reports/page.tsx"
+    ],
+    "image:home/passed": [
+      "website/app/components/home/HomeCloser.tsx",
+      "website/app/components/site-nav.ts",
+      "website/app/product/product-data.ts",
+      "website/app/product/signed-reports/page.tsx",
+      "website/app/security/page.tsx"
+    ],
+    "image:home/scan": [
+      "website/app/components/home/HomeHeld.tsx",
+      "website/app/components/site-nav.ts",
+      "website/app/product/product-data.ts",
+      "website/app/security/page.tsx"
+    ],
+    "image:home/merge": [
+      "website/app/components/site-nav.ts",
+      "website/app/integrations/page.tsx",
+      "website/app/product/product-data.ts"
+    ],
+    "image:home/ent": [
+      "website/app/components/site-nav.ts",
+      "website/app/product/product-data.ts"
+    ],
+    "image:home/eng": [
+      "website/app/components/site-nav.ts",
+      "website/app/docs/page.tsx"
+    ],
+    "scene:country": [
+      "website/app/for/[country]/page.tsx",
+      "website/app/for/page.tsx"
+    ]
+  },
   "pages": {
-    "/": {
-      "status": "pre-standard"
-    },
-    "/account": {
-      "status": "pre-standard"
-    },
-    "/account/notifications": {
-      "status": "pre-standard"
-    },
-    "/account/password": {
-      "status": "pre-standard"
-    },
-    "/admin": {
-      "status": "pre-standard"
-    },
-    "/admin/compliance": {
-      "status": "pre-standard"
-    },
-    "/admin/devices": {
-      "status": "pre-standard"
-    },
-    "/admin/feedback": {
-      "status": "pre-standard"
-    },
-    "/admin/health": {
-      "status": "pre-standard"
-    },
-    "/admin/hn-launch": {
-      "status": "pre-standard"
-    },
-    "/admin/integrations/tallrig": {
-      "status": "pre-standard"
-    },
-    "/admin/learning": {
-      "status": "pre-standard"
-    },
-    "/admin/legacy": {
-      "status": "pre-standard"
-    },
-    "/admin/medic": {
-      "status": "pre-standard"
-    },
-    "/admin/overview": {
-      "status": "pre-standard"
-    },
-    "/admin/pipeline-trace": {
-      "status": "pre-standard"
-    },
-    "/admin/primitives": {
-      "status": "pre-standard"
-    },
-    "/admin/secrets": {
-      "status": "pre-standard"
-    },
-    "/admin/secrets/[id]": {
-      "status": "pre-standard"
-    },
-    "/admin/support": {
-      "status": "pre-standard"
-    },
-    "/admin/system": {
-      "status": "pre-standard"
-    },
-    "/admin/triage": {
-      "status": "pre-standard"
-    },
-    "/badge": {
-      "status": "pre-standard"
-    },
-    "/billing": {
-      "status": "pre-standard"
-    },
-    "/blog": {
-      "status": "pre-standard"
-    },
-    "/blog/[slug]": {
-      "status": "pre-standard"
-    },
-    "/changelog": {
-      "status": "pre-standard"
-    },
-    "/checkout": {
-      "status": "pre-standard"
-    },
-    "/checkout/cancel": {
-      "status": "pre-standard"
-    },
-    "/checkout/success": {
-      "status": "pre-standard"
-    },
-    "/coming": {
-      "status": "pre-standard"
-    },
-    "/compare": {
-      "status": "pre-standard"
-    },
-    "/compare/codeql": {
-      "status": "pre-standard"
-    },
-    "/compare/deepsource": {
-      "status": "pre-standard"
-    },
-    "/compare/eslint": {
-      "status": "pre-standard"
-    },
-    "/compare/github-code-scanning": {
-      "status": "pre-standard"
-    },
-    "/compare/semgrep": {
-      "status": "pre-standard"
-    },
-    "/compare/snyk": {
-      "status": "pre-standard"
-    },
-    "/compare/sonarqube": {
-      "status": "pre-standard"
-    },
-    "/connect/gluecron": {
-      "status": "pre-standard"
-    },
-    "/connect/merjax": {
-      "status": "pre-standard"
-    },
-    "/dashboard": {
-      "status": "pre-standard"
-    },
-    "/dashboard/intelligence": {
-      "status": "pre-standard"
-    },
-    "/dashboard/usage": {
-      "status": "pre-standard"
-    },
-    "/developers": {
-      "status": "pre-standard"
-    },
-    "/docs": {
-      "status": "pre-standard"
-    },
-    "/docs/api": {
-      "status": "pre-standard"
-    },
-    "/docs/baseline": {
-      "status": "pre-standard"
-    },
-    "/docs/configuration": {
-      "status": "pre-standard"
-    },
-    "/enterprise": {
-      "status": "pre-standard"
-    },
-    "/find": {
-      "status": "pre-standard"
-    },
-    "/find/[slug]": {
-      "status": "pre-standard"
-    },
-    "/fixes": {
-      "status": "pre-standard"
-    },
-    "/for": {
-      "status": "pre-standard"
-    },
-    "/for/[country]": {
-      "status": "pre-standard"
-    },
-    "/for/nextjs": {
-      "status": "pre-standard"
-    },
-    "/for/nodejs": {
-      "status": "pre-standard"
-    },
-    "/for/typescript": {
-      "status": "pre-standard"
-    },
-    "/github/installed": {
-      "status": "pre-standard"
-    },
-    "/github/setup": {
-      "status": "pre-standard"
-    },
-    "/glossary": {
-      "status": "pre-standard"
-    },
-    "/glossary/[slug]": {
-      "status": "pre-standard"
-    },
-    "/how-it-works": {
-      "status": "pre-standard"
-    },
-    "/integrations": {
-      "status": "pre-standard"
-    },
-    "/legal": {
-      "status": "pre-standard"
-    },
-    "/legal/acceptable-use": {
-      "status": "pre-standard"
-    },
-    "/legal/cookies": {
-      "status": "pre-standard"
-    },
-    "/legal/dpa": {
-      "status": "pre-standard"
-    },
-    "/legal/privacy": {
-      "status": "pre-standard"
-    },
-    "/legal/refunds": {
-      "status": "pre-standard"
-    },
-    "/legal/sub-processors": {
-      "status": "pre-standard"
-    },
-    "/legal/terms": {
-      "status": "pre-standard"
-    },
-    "/login": {
-      "status": "pre-standard"
-    },
-    "/login/password": {
-      "status": "pre-standard"
-    },
-    "/login/password/forgot": {
-      "status": "pre-standard"
-    },
-    "/login/password/register": {
-      "status": "pre-standard"
-    },
-    "/login/password/reset": {
-      "status": "pre-standard"
-    },
-    "/mcp": {
-      "status": "pre-standard"
-    },
-    "/modules": {
-      "status": "pre-standard"
-    },
-    "/modules/[slug]": {
-      "status": "pre-standard"
-    },
-    "/no-slop": {
-      "status": "pre-standard"
-    },
-    "/noise": {
-      "status": "pre-standard"
-    },
-    "/pipeline-trace": {
-      "status": "pre-standard"
-    },
-    "/playground": {
-      "status": "pre-standard"
-    },
-    "/precision": {
-      "status": "pre-standard"
-    },
-    "/pricing": {
-      "status": "pre-standard"
-    },
-    "/product": {
-      "status": "pre-standard"
-    },
-    "/product/continuous": {
-      "status": "pre-standard"
-    },
-    "/product/forensic": {
-      "status": "pre-standard"
-    },
-    "/product/full-scan": {
-      "status": "pre-standard"
-    },
-    "/product/quick-scan": {
-      "status": "pre-standard"
-    },
-    "/product/scan-and-fix": {
-      "status": "pre-standard"
-    },
-    "/product/signed-reports": {
-      "status": "pre-standard"
-    },
-    "/quickstart": {
-      "status": "pre-standard"
-    },
-    "/r/[owner]/[repo]": {
-      "status": "pre-standard"
-    },
-    "/regulation": {
-      "status": "pre-standard"
-    },
-    "/regulation/[slug]": {
-      "status": "pre-standard"
-    },
-    "/scan/preview": {
-      "status": "pre-standard"
-    },
-    "/scan/status": {
-      "status": "pre-standard"
-    },
-    "/scan/url": {
-      "status": "pre-standard"
-    },
-    "/score": {
-      "status": "pre-standard"
-    },
-    "/score/[owner]/[repo]": {
-      "status": "pre-standard"
-    },
-    "/security": {
-      "status": "pre-standard"
-    },
-    "/stack": {
-      "status": "pre-standard"
-    },
-    "/status": {
-      "status": "pre-standard"
-    },
-    "/support": {
-      "status": "pre-standard"
-    },
-    "/testing": {
-      "status": "pre-standard"
-    },
-    "/triage": {
-      "status": "pre-standard"
-    },
-    "/trust": {
-      "status": "pre-standard"
-    },
-    "/use-cases": {
-      "status": "pre-standard"
-    },
-    "/use-cases/[slug]": {
-      "status": "pre-standard"
-    },
-    "/web": {
-      "status": "pre-standard"
-    },
-    "/wp": {
-      "status": "pre-standard"
-    }
+    "/": {"status":"pre-standard"},
+    "/account": {"status":"pre-standard"},
+    "/account/notifications": {"status":"pre-standard"},
+    "/account/password": {"status":"pre-standard"},
+    "/admin": {"status":"pre-standard"},
+    "/admin/compliance": {"status":"pre-standard"},
+    "/admin/devices": {"status":"pre-standard"},
+    "/admin/feedback": {"status":"pre-standard"},
+    "/admin/health": {"status":"pre-standard"},
+    "/admin/hn-launch": {"status":"pre-standard"},
+    "/admin/integrations/tallrig": {"status":"pre-standard"},
+    "/admin/learning": {"status":"pre-standard"},
+    "/admin/legacy": {"status":"pre-standard"},
+    "/admin/medic": {"status":"pre-standard"},
+    "/admin/overview": {"status":"pre-standard"},
+    "/admin/pipeline-trace": {"status":"pre-standard"},
+    "/admin/primitives": {"status":"pre-standard"},
+    "/admin/secrets": {"status":"pre-standard"},
+    "/admin/secrets/[id]": {"status":"pre-standard"},
+    "/admin/support": {"status":"pre-standard"},
+    "/admin/system": {"status":"pre-standard"},
+    "/admin/triage": {"status":"pre-standard"},
+    "/badge": {"status":"pre-standard"},
+    "/billing": {"status":"pre-standard"},
+    "/blog": {"status":"pre-standard"},
+    "/blog/[slug]": {"status":"pre-standard"},
+    "/changelog": {"status":"pre-standard"},
+    "/checkout": {"status":"pre-standard"},
+    "/checkout/cancel": {"status":"pre-standard"},
+    "/checkout/success": {"status":"pre-standard"},
+    "/coming": {"status":"pre-standard"},
+    "/compare": {"status":"pre-standard"},
+    "/compare/codeql": {"status":"pre-standard"},
+    "/compare/deepsource": {"status":"pre-standard"},
+    "/compare/eslint": {"status":"pre-standard"},
+    "/compare/github-code-scanning": {"status":"pre-standard"},
+    "/compare/semgrep": {"status":"pre-standard"},
+    "/compare/snyk": {"status":"pre-standard"},
+    "/compare/sonarqube": {"status":"pre-standard"},
+    "/connect/gluecron": {"status":"pre-standard","note":"retired-ok: real route path"},
+    "/connect/merjax": {"status":"pre-standard"},
+    "/dashboard": {"status":"pre-standard"},
+    "/dashboard/intelligence": {"status":"pre-standard"},
+    "/dashboard/usage": {"status":"pre-standard"},
+    "/developers": {"status":"pre-standard"},
+    "/docs": {"status":"pre-standard"},
+    "/docs/api": {"status":"pre-standard"},
+    "/docs/baseline": {"status":"pre-standard"},
+    "/docs/configuration": {"status":"pre-standard"},
+    "/enterprise": {"status":"pre-standard"},
+    "/find": {"status":"pre-standard"},
+    "/find/[slug]": {"status":"pre-standard"},
+    "/fixes": {"status":"pre-standard"},
+    "/for": {"status":"pre-standard"},
+    "/for/[country]": {"status":"pre-standard"},
+    "/for/nextjs": {"status":"pre-standard"},
+    "/for/nodejs": {"status":"pre-standard"},
+    "/for/typescript": {"status":"pre-standard"},
+    "/github/installed": {"status":"pre-standard"},
+    "/github/setup": {"status":"pre-standard"},
+    "/glossary": {"status":"pre-standard"},
+    "/glossary/[slug]": {"status":"pre-standard"},
+    "/how-it-works": {"status":"pre-standard"},
+    "/integrations": {"status":"pre-standard"},
+    "/legal": {"status":"pre-standard"},
+    "/legal/acceptable-use": {"status":"pre-standard"},
+    "/legal/cookies": {"status":"pre-standard"},
+    "/legal/dpa": {"status":"pre-standard"},
+    "/legal/privacy": {"status":"pre-standard"},
+    "/legal/refunds": {"status":"pre-standard"},
+    "/legal/sub-processors": {"status":"pre-standard"},
+    "/legal/terms": {"status":"pre-standard"},
+    "/login": {"status":"pre-standard"},
+    "/login/password": {"status":"pre-standard"},
+    "/login/password/forgot": {"status":"pre-standard"},
+    "/login/password/register": {"status":"pre-standard"},
+    "/login/password/reset": {"status":"pre-standard"},
+    "/mcp": {"status":"pre-standard"},
+    "/modules": {"status":"pre-standard"},
+    "/modules/[slug]": {"status":"pre-standard"},
+    "/no-slop": {"status":"pre-standard"},
+    "/noise": {"status":"pre-standard"},
+    "/pipeline-trace": {"status":"pre-standard"},
+    "/playground": {"status":"pre-standard"},
+    "/precision": {"status":"pre-standard"},
+    "/pricing": {"status":"pre-standard"},
+    "/product": {"status":"pre-standard"},
+    "/product/continuous": {"status":"pre-standard"},
+    "/product/forensic": {"status":"pre-standard"},
+    "/product/full-scan": {"status":"pre-standard"},
+    "/product/quick-scan": {"status":"pre-standard"},
+    "/product/scan-and-fix": {"status":"pre-standard"},
+    "/product/signed-reports": {"status":"pre-standard"},
+    "/quickstart": {"status":"pre-standard"},
+    "/r/[owner]/[repo]": {"status":"pre-standard"},
+    "/regulation": {"status":"pre-standard"},
+    "/regulation/[slug]": {"status":"pre-standard"},
+    "/scan/preview": {"status":"pre-standard"},
+    "/scan/status": {"status":"pre-standard"},
+    "/scan/url": {"status":"pre-standard"},
+    "/score": {"status":"pre-standard"},
+    "/score/[owner]/[repo]": {"status":"pre-standard"},
+    "/security": {"status":"pre-standard"},
+    "/stack": {"status":"pre-standard"},
+    "/status": {"status":"pre-standard"},
+    "/support": {"status":"pre-standard"},
+    "/testing": {"status":"pre-standard"},
+    "/triage": {"status":"pre-standard"},
+    "/trust": {"status":"pre-standard"},
+    "/use-cases": {"status":"pre-standard"},
+    "/use-cases/[slug]": {"status":"pre-standard"},
+    "/web": {"status":"pre-standard"},
+    "/wp": {"status":"pre-standard"}
   }
 }

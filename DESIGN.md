@@ -12,7 +12,7 @@ Every visitor, from a consumer who knows nothing to a staff engineer or an enter
 
 1. **Glossy, bright, shining.** Lit glass and chrome, light that catches edges, a mirror floor, depth. Nothing flat, dim or washed out. A picture placed under scrims until it reads as grey is a defect.
 2. **Every page has its own composition.** No page copies another page's hero, section order or layout. The shared parts are the header, the footer and the tokens in sections 2 to 4. Everything between them is designed for that page and what its reader needs to do there.
-3. **Every page has its own imagery, made with Higgsfield.** New renders use the approved glossy set as the style reference (section 5), not stand-ins. The 2026-11-16 matte-era sources (`t1` to `t4`, `m1`, `q1`) are retired. No render is reused as filler on a page it was not made for. If Higgsfield is not signed in, the work stops and the sign-in is asked for. A page is never built or shown with stand-in pictures.
+3. **Every page has its own imagery, made with Higgsfield.** New renders use the approved glossy set as the style reference (section 5), not stand-ins. The 2026-11-16 matte-era sources (`t1` to `t4`, `m1`, `q1`) are retired. **No picture appears twice**: not on two pages, not in the nav and on a page, and not on a template that renders many pages (each country page gets its own). A reused picture makes us look like amateurs (Craig 2026-11-29). If Higgsfield is not signed in, the work stops and the sign-in is asked for. A page is never built or shown with stand-in pictures.
 4. **Figma first.** A new page, or a redesign, starts as Figma frames at 1440 and 390, built on these tokens. Code follows the approved frames. If Figma is not signed in, the work stops and the sign-in is asked for.
 5. **Not an average SaaS page.** None of: a centred headline over a gradient with three feature cards; an icon grid; a stock "trusted by" strip; generic illustrations; emoji; filler copy. A page earns attention with the real product (a real report, a real run, real numbers) set inside a composition made for it.
 6. **Craig signs off before merge.** He sees the finished page in Chrome on the Mac at 1440 and 390, with every state (empty, loading, error, not checked). He never sees a half-finished page or one with stand-in imagery. His sign-off is recorded in `website/app/data/design-register.json` with the Figma link, the Higgsfield images and the screenshot paths.
@@ -21,6 +21,7 @@ Every visitor, from a consumer who knows nothing to a staff engineer or an enter
 - Every page in `site-inventory.json` has a register entry.
 - An `approved` entry carries `approvedBy: "Craig"`, a date, a Figma URL, at least one Higgsfield image and the 1440 and 390 shots.
 - The `pre-standard` set (pages live before this rule) never grows. Its ceiling only moves down, as pages are redesigned under this section.
+- No picture is used by more than one file or by a dynamic-route template (`scripts/lib/image-reuse.js`). The reuse live on 2026-11-29 is listed as `imageReuseDebt`. It only shrinks.
 
 ## 1. Principles
 
