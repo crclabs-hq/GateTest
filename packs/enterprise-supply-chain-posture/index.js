@@ -195,13 +195,14 @@ function evaluateSupplyChain(ctx, buckets, notChecked) {
     const res = isLock ? mod.scanPackageLock(f.content, { filePath: f.relPath }) : mod.scanPackageManifest(f.content, { filePath: f.relPath });
     if (res.verdict === 'NOT CHECKED') { notChecked.push({ path: f.relPath, domain: 'supplyChain', reason: res.reason || 'parse failed' }); return; }
     col.tick();
-    const isWeakHash = (h) => h.ruleId === 'pkg-lockfile-integrity-tamper' && /weak or malformed/.test(String(h.message));
+    const isWeakHash = (h) => h.ruleId === 'pkg-lockfile-weak-integrity-hash';
     const weak = (res.findings || []).filter(isWeakHash);
-    if (weak.length > 0) {
-      col.add(f.relPath, weak[0].line || 1, false, 'supply-chain-advisory',
-        `${weak.length} lockfile entr${weak.length === 1 ? 'y uses' : 'ies use'} a weak or malformed integrity hash such as sha1 (expected sha256/sha384/sha512); first: ${String(weak[0].message).split('"')[1] || 'unknown'}`,
-        'Regenerate the lockfile with a current package manager so every entry carries a sha512 integrity hash.',
-        { ruleId: 'pkg-lockfile-integrity-tamper', cwe: 'CWE-354', severity: 'low', standing: 'ADVISORY' }, { originalRuleId: 'pkg-lockfile-integrity-tamper', cwe: 'CWE-354', count: weak.length });
+    for (const w of weak) {
+      const count = (w.evidence && w.evidence.count) || 1;
+      col.add(f.relPath, w.line || 1, false, 'supply-chain-advisory',
+        `${count} lockfile entr${count === 1 ? 'y carries' : 'ies carry'} only a sha1 integrity hash (published before sha512; not tampering); first: ${(w.evidence && w.evidence.sample && w.evidence.sample[0]) || 'unknown'}`,
+        'Optional: refresh the lockfile where a newer release of those packages carries sha512.',
+        { ruleId: w.ruleId, cwe: w.cwe, severity: 'low', standing: 'ADVISORY' }, { originalRuleId: w.ruleId, cwe: w.cwe, count });
     }
     for (const h of (res.findings || []).filter((x) => !isWeakHash(x))) {
       const blk = h.verdict === 'BLOCKED';

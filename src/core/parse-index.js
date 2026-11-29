@@ -25,7 +25,13 @@ const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
 const TS_OR_JSX_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.jsx']);
 const MAX_PARSE_BYTES = 1024 * 1024; // 1 MB guard against minified bundles
 const DEFAULT_MAX_ENTRIES = 2000;
-const DEFAULT_MAX_WEIGHT = 64 * 1024 * 1024; // ~64 MB char-weighted budget
+const DEFAULT_MAX_WEIGHT = 64 * 1024 * 1024; // bytes of AST heap the cache may hold (weights are estimated heap bytes, below)
+// Heap bytes one source character costs once parsed. Measured 2026-11-30 (acorn, 150 files of src/core, 2.06 M chars,
+// heap after GC): 44.9 B/char. The weight was text.length * 4, so a "64 MB" cache held about 720 MB of AST and the
+// hosted engine child (512 MB heap) died in `secrets` and `ssrf` on this repo (154 V8 aborts in 24 h). The TypeScript
+// tree keeps parent pointers and is larger; its figure is a conservative estimate (typescript is not installed here).
+const AST_BYTES_PER_CHAR = 48;
+const TS_AST_BYTES_PER_CHAR = 100;
 
 let _acornCached;
 function loadAcorn() {
@@ -187,7 +193,7 @@ class ParseIndex {
             dialect: 'estree',
             hash,
             ast,
-            size: text.length * 4,
+            size: text.length * AST_BYTES_PER_CHAR,
             _facts: null,
             get facts() {
               if (!this._facts) this._facts = extractEstreeFacts(this.ast);
@@ -223,7 +229,7 @@ class ParseIndex {
             dialect: 'typescript',
             hash,
             ast: res.ast,
-            size: text.length * 4,
+            size: text.length * TS_AST_BYTES_PER_CHAR,
             _facts: null,
             get facts() {
               if (!this._facts) this._facts = extractTypeScriptFacts(this.ast, ts);

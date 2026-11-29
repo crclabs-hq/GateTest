@@ -188,6 +188,7 @@ function runComposerVexCheck(context, phpFiles, prefix, advisories, findings, no
     const idx = typeof vexMod.extractImportedSymbols === 'function' && vexFiles.length > 0
       ? vexMod.extractImportedSymbols(vexFiles)
       : { packages: new Map() };
+    for (const nc of idx.notChecked || []) notChecked.push({ path: prefixRelPath(prefix, nc.file), reason: nc.reason });
     return {
       status: 'NO_ADVISORIES',
       importedPackages: idx.packages ? idx.packages.size : 0,
@@ -199,6 +200,7 @@ function runComposerVexCheck(context, phpFiles, prefix, advisories, findings, no
   }
 
   const res = vexMod.evaluateAdvisoryReachability(vexFiles, list);
+  for (const nc of res.notChecked || []) notChecked.push({ path: prefixRelPath(prefix, nc.file), reason: nc.reason });
   if (res.status === 'not_checked') {
     notChecked.push({ path: prefix || '.', reason: 'VEX reachability could not parse PHP sources' });
     return { status: 'NOT CHECKED', advisoriesEvaluated: list.length, exploitable: 0, inTriage: 0, notAffected: 0 };

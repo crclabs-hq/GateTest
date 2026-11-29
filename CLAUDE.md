@@ -11,7 +11,7 @@
 - **Claude Code reviews.** Claude reviews every PR, read-only, on its exact head SHA, and says honestly whether it is ready: it runs the change on real third-party code it did not write, checks that nothing unparsed reads as `PASSED`, checks Doctrine 16 standing, and cites `file:line` and raw command output. A review never edits the PR.
 - **A separate builder builds and repairs.** When a PR fails review, or new work is assigned, a separate builder agent does the code (one bounded PR, raw evidence, the exact head SHA handed back for review). The reviewer and the builder of a PR are never the same agent.
 - **Gemini Neon / Antigravity** is bound by `AGENTS.md` (via `GEMINI.md`): builder only, never merges or arms, never edits the governance files.
-- **Nothing merges without a recorded review on the exact head.** The restored Usage Doctrine below applies ("lower usage outranks never idle"); Boss Rule items still go to Craig.
+- **Nothing merges without a recorded review on the exact head.** The Usage Doctrine below applies for efficiency (Craig 2026-11-30: waiting PRs never stop the build); Boss Rule items still go to Craig.
 
 ---
 
@@ -127,7 +127,7 @@ When in doubt, ask Craig: asking costs 30 seconds, acting wrong costs days. **Pr
 
 ## USAGE DOCTRINE — THREE METERS (Craig 2026-09-16; rule 2 replaced 2026-10-27)
 
-Craig hit the plan's usage limit mid-launch on 16 Sep 2026. Three meters spend Claude on this project, each capped by a rule below. **Lower usage outranks "never idle": a green, quiet session is the correct end state.**
+Craig hit the plan's usage limit mid-launch on 16 Sep 2026. Three meters spend Claude on this project, each capped by a rule below. **Efficient usage serves the build and never replaces it (Craig 2026-11-30, "Never stop the build" under ALWAYS-ON supersedes the old "lower usage outranks never idle" ordering): no wasteful reruns, no duplicate agents, one verified push per slice, and a green sweep with no customer-ready work left is the only quiet end state.**
 
 ### Meter 1 — how we build (Claude Code sessions and their agents)
 
@@ -162,6 +162,8 @@ While working, if you see broken state (failing test or build, dead link, runtim
 **Built means on (Craig 2026-11-15).** *"new rule across the platfroms we must tuen on all that is built at all times we come across so much which has never been tuurned on unless it brings great harm to us but that would be fixed with testing"*. Capability that is built but not switched on (an unregistered module, a flag defaulting off, a generator never run, a dormant probe) is a defect. The fix is to turn it on in a PR, with tests proving it safe: a control pair, the corpus on rule changes, the determinism check on module changes, and the self-scan. It stays off only when testing shows real harm, and that evidence is recorded as a Known Issue. Box switches and Boss Rule items still go to Craig, with the case for turning them on written down.
 
 **Full power, every platform, every day (Craig 2026-11-21).** *"you must report what your scanner found you must report everything … run full scans not just the 4000 the full power of gatetest"* and *"one scan per day to gatetest from every platform mandatory regardless of what the sessions are doing"*. Target (ADR-027): every platform's own scheduled job runs the full suite uncapped once a day and delivers the signed report to GateTest with no session involved; GateTest's backstop runner (ADR-013) scans any platform whose job did not report; a platform with no accepted report in 26 h reads red. Until then the interim in CURRENT FACTS holds. Every finding a platform reports (a miss, a false positive, a skipped file) is product input: it becomes a recall test or a quiet control under the control-pair rule. No platform holds a credential for GateTest's repository, and the daily run never spends our server key (Meters 2 and 3).
+
+**Never stop the build (Craig 2026-11-30, MANDATORY).** *"just because we have PRs waiting and we have a few agents running, it doesn't mean that we stop. We can always spawn more agents and continue on our build. It's really important that we push forward. This product needs to be customer ready."* followed by *"Please make that mandatory."* Waiting PRs, CI and running reviews never end a turn while customer-ready work remains. The lead spawns builders on the next items from `docs/plans/build-plan.json` and the ship-readiness audit. Reviews stay read-only, and the merge contract still gates every merge.
 
 ### The sweep (every turn ends with it; self-scan and corpus go LAST because they judge the tree as it will be pushed)
 
@@ -442,7 +444,7 @@ GateTest v1.64.1 — **prepared 2026-11-26, not yet on npm** (Craig approved the
 
 The canonical domain is `gatetest.io` (Craig kept the name and moved the TLD; do not re-open `baretest.ai`). **Never write a `gatetest.io` literal in runtime code.** The domain is ONE environment variable resolved in two places: `website/app/lib/site-url.js` (the Next app, reads `NEXT_PUBLIC_BASE_URL` as a static member expression) and `src/core/site-url.js` (engine, CLI, MCP, reporters; standalone because the npm package ships `src/` and `bin/` without `website/`). Precedence: `NEXT_PUBLIC_BASE_URL` → `GATETEST_PUBLIC_BASE_URL` → default. Import `siteUrl()` / `badgeUrl()` / `botUserAgent()` / `apiBaseUrl()` / `FIXTURE_EMAIL`; `tests/site-url.test.js` fails if the two copies drift or a literal reappears.
 
-E-mail is on `gatetest.io` since 2026-09-11: mailboxes `admin@`, `support@` (the site contact, `SUPPORT_EMAIL`), `billing@`; Resend sends from `watchdog@gatetest.io` (`DEFAULT_FROM` in `digest-mailer.js`; `RESEND_FROM` overrides). `gatetest.ai` is NXDOMAIN: never reintroduce an address there. Historical records (`docs/HISTORY.md`, `docs/proofs/`, `docs/benchmarks/`, captured reports) still say `gatetest.ai` on purpose: editing them falsifies evidence. **The old domain must keep serving or 301'ing indefinitely**: badge markdown in customers' READMEs is a URL we can never edit, and if it lapsed to pendingDelete someone else could serve images inside our customers' repos.
+E-mail is on `gatetest.io` since 2026-09-11: mailboxes `admin@`, `support@` (the site contact, `SUPPORT_EMAIL`), `billing@`; Resend sends from `watchdog@gatetest.io` (`DEFAULT_FROM` in `digest-mailer.js`; `RESEND_FROM` overrides). `gatetest.ai` and `www.gatetest.ai` resolve and 308-redirect page-for-page to gatetest.io (measured 2026-11-30; it was NXDOMAIN before): there is still no mailbox there, never reintroduce an address there. Historical records (`docs/HISTORY.md`, `docs/proofs/`, `docs/benchmarks/`, captured reports) still say `gatetest.ai` on purpose: editing them falsifies evidence. **The old domain must keep serving or 301'ing indefinitely**: badge markdown in customers' READMEs is a URL we can never edit, and if it lapsed to pendingDelete someone else could serve images inside our customers' repos.
 
 ---
 
