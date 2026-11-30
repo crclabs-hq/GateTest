@@ -29,7 +29,7 @@ function run(codes, body = '{"ok":true}', extraEnv = {}) {
     `code=$(sed -n "\${n}p" "${dir}/codes"); [ -z "$code" ] && code=$(tail -n1 "${dir}/codes")`,
     `printf '%s' '${body}' > "$out"`,
     'printf "%s" "$code"',
-    '[ "$code" = 000 ] && exit 7',
+    '[ "$code" = 000 ] && exit ${STUB_CURL_EXIT:-7}',
     'exit 0',
   ].join('\n') + '\n', { mode: 0o755 });
   const r = spawnSync('bash', [SCRIPT, '/api/scan/worker/tick'], {
@@ -58,6 +58,14 @@ describe('tick.sh retries across a web restart', () => {
     assert.strictEqual(calls, 4);
     assert.match(r.stderr, /web not reachable after 4 attempts/);
   });
+  for (const [exit, what] of [['28', 'timeout: the scan may still be running'], ['52', 'empty reply: the request was accepted']]) {
+    it(`CONTROL: curl exit ${exit} (${what}) is final, one call`, () => {
+      const { r, calls } = run(['000', '200'], '{"ok":true}', { STUB_CURL_EXIT: exit });
+      assert.strictEqual(r.status, 1);
+      assert.strictEqual(calls, 1);
+      assert.match(r.stderr, new RegExp(`curl exit ${exit}`));
+    });
+  }
   it('CONTROL: a 401 is final, one call, no retry', () => {
     const { r, calls } = run(['401']);
     assert.strictEqual(r.status, 1);
