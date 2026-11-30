@@ -1,6 +1,6 @@
 # GateTest Dual-Provider Agent Orchestration Contract
 
-**Applies to:** Gemini Neon / Antigravity and any autonomous build loop on this repository (`GEMINI.md` inherits this document in full). Claude Code is not bound by this contract: its role is set in `CLAUDE.md` (reviewer and readiness auditor; a separate builder agent builds and repairs).
+**Applies to:** Gemini Neon / Antigravity and any autonomous build loop on this repository (`GEMINI.md` inherits this document in full). Claude Code is the lead agent and is not bound by this builder contract: its role is set in `CLAUDE.md` (AGENT ROLES); builders and reviewers are separate agents.
 **Owner:** Craig (Human Orchestrator). Only the Owner may modify this file, `CLAUDE.md`, `GEMINI.md`, `CODEOWNERS`, or `docs/handoff/LEDGER.json`.
 **Adopted:** Craig, 2026-11-29, replacing the unreviewed rewrite in commit `cfe883590` (PR #10639).
 
@@ -25,10 +25,11 @@ No agent, model, or CLI session may ever act as both **Builder** and **Auditor**
 
 ## 2. Usage Doctrine & Execution Pace (Restored)
 
-1. **Lower usage outranks never idle.** Idle agent capacity is never a valid reason to launch speculative features, parallel wave DAGs, or unrequested PRs.
+1. **Efficient usage serves the build, it never replaces it (Craig 2026-11-30 supersedes "lower usage outranks never idle").** No wasteful reruns, no duplicate agents, one verified push per slice; but waiting PRs, CI or running agents never stop customer-ready work.
 2. **One bounded PR at a time per active milestone.** Do not chain autonomous multi-wave PRs ahead of reviewed proof.
 3. **AI CI Fixer cap:** Maximum **1 automated CI fix attempt per 30 minutes** per PR. If CI fails twice for the same root cause, stop and report the exact failure to the Owner.
 4. **Zero auto-merge mandate:** Builders NEVER arm auto-merge, NEVER use Owner credentials to bypass review, and NEVER merge PRs. Every merge to `main` requires a recorded independent review on the **exact head commit SHA** (matching `docs/handoff/LEDGER.json`).
+5. **Never stop the build (Craig 2026-11-30, mandatory):** waiting PRs, CI and running reviews never end a turn while customer-ready work remains; spawn builders on the next `docs/plans/build-plan.json` items, reviews stay read-only, the merge contract still gates every merge.
 
 ---
 
@@ -39,7 +40,7 @@ Every agent MUST stop and obtain explicit Owner approval before taking any actio
 2. **Adding new runtime or build dependencies** (including `typescript` or external packages).
 3. **External API integrations, third-party SaaS, proxies, or telemetry** (GateTest is strictly self-sufficient and zero-egress).
 4. **Users' data, authentication, session handling, license checks, or privacy boundaries.**
-5. **Zero-Touch Zones:** Stripe, billing, pricing, `website/app/legal/`, `website/**/*.css`, DNS, live production deploys, live secrets, or npm/VS Code/WordPress.org/GHCR publishing.
+5. **Zero-Touch Zones:** Stripe, billing, pricing, `website/app/legal/`, `website/**/*.css`, DNS, live production deploys, live secrets, or npm/VS Code/WordPress.org/GHCR publishing. Guardrail G1 blocks these files unless a commit in the PR carries a recorded owner sign-off, one trailer per approval, in the final paragraph of the commit message (a line in mid-prose is ignored): `Zero-Touch-Authorized: Craig YYYY-MM-DD "<Craig's exact words>" files=<path>[,<path>...]`. Exact file paths only, no globs or directories; the quote needs at least 3 words; a date later than the commit date (one day of grace) is refused; a malformed trailer blocks. G1 then reports `PASSED (owner-authorized)` and prints each file with its date and quote. A trailer never covers the files in item 6. G1 also blocks Stripe API use in any non-test code file under `website/`, `src/`, `lib/`, `bin/`, `packages/` or `scripts/` (whole content for new or renamed files, added lines for modified ones) unless a trailer lists the file. The hooks are `stripe.x.y`, `stripe.x(` and `Stripe.x.y(` on a bare identifier, `new Stripe(`, `require`/`import`/`from` of `'stripe'`, `api.stripe.com`, `checkout/sessions`, `STRIPE_API_KEY` and `STRIPE_*SECRET`. This is text matching: a concatenated hostname or an aliased client is not detected. The reviewer must check the quote against Craig's actual message: the trailer records an honest approval, it cannot prove one.
 6. **Governance & Guardrails:** Any edit to `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `CODEOWNERS`, `docs/handoff/LEDGER.json`, `.githooks/pre-push`, `packs/_sdk/pack-contract.js`, `scripts/enforce-goal-guardrails.mjs`, or `scripts/build-goal-proof.mjs`.
 
 ---

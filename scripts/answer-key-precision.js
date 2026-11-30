@@ -12,7 +12,7 @@
  * control marks its numbers untrusted.
  *
  *   node scripts/answer-key-precision.js [--dataset id[,id]] [--out-dir dir]
- *                                        [--date YYYY-MM-DD] [--list]
+ *                                        [--date YYYY-MM-DD] [--repos N] [--resume] [--list]
  *   env GATETEST_ANSWER_KEY_DIR   cache directory (default ~/.cache/gatetest-answer-keys)
  *
  * Exit: 0 every selected dataset scored with passing controls; 1 otherwise.
@@ -23,6 +23,7 @@ const fs = require('fs');
 const path = require('path');
 const { runFreshScan } = require('./lib/fresh-scan-report');
 const { ensureDataset } = require('./lib/answer-key-fetch');
+const RV = require('./lib/realvuln-run');
 const S = require('./lib/answer-key-scoring');
 const { ruleIdentity } = require('../src/core/rule-identity');
 
@@ -32,16 +33,19 @@ const KEY_DIR = path.join(ROOT, 'reliability-corpus', 'answer-keys');
 const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
 
 function parseArgs(argv) {
-  const o = { datasets: null, outDir: KEY_DIR, date: new Date().toISOString().slice(0, 10), list: false };
+  const o = { datasets: null, outDir: KEY_DIR, date: new Date().toISOString().slice(0, 10), list: false, repos: null, resume: false };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--dataset') { o.datasets = String(argv[++i] || '').split(',').filter(Boolean); }
     else if (a === '--out-dir') o.outDir = path.resolve(argv[++i]);
     else if (a === '--date') o.date = argv[++i];
     else if (a === '--list') o.list = true;
+    else if (a === '--resume') o.resume = true;
+    else if (a === '--repos') o.repos = Number(argv[++i]);
     else if (a === '--write-verdicts') throw new Error('--write-verdicts is reserved and not implemented: the verdict combiner is being changed (accumulate-across-files), so no answer-key verdicts are written yet (ADR-034 stage 2)');
     else throw new Error(`unknown option ${a}`);
   }
+  if (o.repos !== null && !(Number.isInteger(o.repos) && o.repos > 0)) throw new Error('--repos must be a positive integer');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(o.date)) throw new Error(`--date must be YYYY-MM-DD, got ${o.date}`);
   return o;
 }
@@ -94,7 +98,8 @@ function scanDataset(ds, dir, run = runFreshScan) {
 }
 
 /** One dataset, end to end. Never throws: a failure becomes status "not checked" with a reason. */
-function scoreOne(ds, map, deps = {}) {
+function scoreOne(ds, map, deps = {}, opts = {}) {
+  if (ds.kind === 'realvuln') return RV.scoreRealVuln(ds, map, deps, opts);
   const base = { ruleScope: ds.ruleScope, id: ds.id, title: ds.title, url: ds.url, sha: ds.sha, ref: ds.ref, license: ds.license, licenseNote: ds.licenseNote, modules: ds.modules };
   try {
     const { dir, reused } = (deps.ensure || ensureDataset)(ds);
@@ -129,6 +134,7 @@ function rankings(rules) {
 function summarise(d) {
   const lines = [`\n== ${d.title} (${d.license}, ${d.sha.slice(0, 10)}) ==`];
   if (d.status === 'not checked') return [...lines, `NOT CHECKED: ${d.reason}`];
+  if (d.matcher) return [...lines, ...RV.summarise(d, rankings, pct)];
   if (!d.trusted) lines.push(`UNTRUSTED: a control failed: ${d.controls.filter((c) => !c.ok).map((c) => `${c.kind} ${c.rule} @ ${c.file}`).join('; ')}`);
   const t = d.totals;
   lines.push(`items ${d.items} (${d.vulnerableItems} vulnerable); scored TP ${t.tp} FP ${t.fp} FN ${t.fn} TN ${t.tn}; precision ${pct(t.precision)} recall ${pct(t.recall)}; not checked (no rule maps): ${t.notCheckedItems} items, ${t.notCheckedVulnerable} vulnerable`);
@@ -145,7 +151,7 @@ function summarise(d) {
 
 /** One compact JSON line per array entry (matching generate-rule-standing.js). */
 function formatResultsJson(doc) {
-  const onePerLineKeys = new Set(['controls', 'modulesRun', 'cwes', 'rules']);
+  const onePerLineKeys = new Set(['controls', 'modulesRun', 'cwes', 'rules', 'targets']);
   const fmtDs = (ds) => {
     const entries = Object.entries(ds).map(([k, v]) => {
       if (onePerLineKeys.has(k) && Array.isArray(v)) {
@@ -171,10 +177,11 @@ function main(argv, deps = {}) {
   const manifest = readJson(path.join(KEY_DIR, 'datasets.json'));
   const map = readJson(path.join(KEY_DIR, 'map.json'));
   if (opts.list) { for (const d of manifest.datasets) console.log(`${d.id}\t${d.license}\t${d.sha}\t${d.url}`); return 0; }
-  const wanted = opts.datasets || manifest.datasets.map((d) => d.id);
+  // An opt-in dataset (RealVuln: tens of targets fetched and scanned) runs only when named.
+  const wanted = opts.datasets || manifest.datasets.filter((d) => !d.optIn).map((d) => d.id);
   const unknown = wanted.filter((id) => !manifest.datasets.some((d) => d.id === id));
   if (unknown.length) throw new Error(`unknown dataset ${unknown.join(', ')} (known: ${manifest.datasets.map((d) => d.id).join(', ')})`);
-  const results = manifest.datasets.filter((d) => wanted.includes(d.id)).map((d) => scoreOne(d, map, deps));
+  const results = manifest.datasets.filter((d) => wanted.includes(d.id)).map((d) => scoreOne(d, map, deps, { maxRepos: opts.repos, resume: opts.resume }));
   const doc = {
     schema: 1, generatedAt: new Date().toISOString(), date: opts.date,
     engine: require('../package.json').version,

@@ -15,6 +15,8 @@ const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { runSovereignGate: executeSovereignGate } = require('./sovereign-gate');
 const { analyzePhpWordPress } = require('./ast-php');
+const { collectPluginAuthContext } = require('./ast-php-wp-authz');
+const { createShipScopeForDir } = require('./wp-ship-scope');
 const { analyzePythonSecurity } = require('./ast-python');
 const { analyzeJsTaint } = require('./cfg-taint');
 const { generateAibom: buildAibom } = require('./aibom-cyclonedx');
@@ -73,6 +75,19 @@ const OPTIONAL_CORE_MODULES = Object.freeze(new Set([
   'compliance-trend-diff',
   'oci-hardening-attestor',
   'license-notice-generator',
+  'sbom-vex-diff',
+  'sarif-policy-gate',
+  'iac-policy-suite',
+  'supply-chain-lock-audit',
+  'env-secrets-hygiene',
+  'openapi-security-auditor',
+  'evidence-chain-verifier',
+  'ci-workflow-posture',
+  'pki-cert-auditor',
+  'security-baseline-ratchet',
+  'audit-evidence-redactor',
+  'model-artifact-verifier',
+  'db-governance-auditor',
 ]));
 
 function isContainedPath(rootReal, candidateReal) {
@@ -172,8 +187,13 @@ function collectRepoFiles(targetDir, opts = {}) {
   const files = [];
   const queue = [{ dir: rootReal, ancestors: [] }];
   let truncated = false;
+  let notRead = 0; // matching files seen after the cap or the deadline: counted, never read
+  const deadline = Number.isFinite(opts.deadlineMs) ? opts.deadlineMs : null;
+  let timedOut = false;
 
-  while (queue.length > 0 && !truncated) {
+  while (queue.length > 0) {
+    if (!timedOut && deadline !== null && Date.now() > deadline) { timedOut = true; truncated = true; }
+    if (timedOut) break;
     const { dir, ancestors } = queue.shift();
     let entries;
     try {
@@ -198,13 +218,21 @@ function collectRepoFiles(targetDir, opts = {}) {
       if (!ent.isFile()) continue;
       const ext = path.extname(ent.name).toLowerCase();
       if (extFilter && !extFilter.has(ext)) continue;
-      if (files.length >= maxFiles) { truncated = true; break; }
+      if (truncated || files.length >= maxFiles) { truncated = true; notRead += 1; continue; }
       const content = readRegularFileBounded(full, relPath, rootReal, maxBytes, notChecked);
-      if (content !== null) files.push({ relPath, content, ext });
+      if (content === null) continue;
+      // lazy: the walk validated the file (size, containment) and dropped the text; `content` re-reads it on access
+      // with the same checks, so a caller holds one file at a time. Unreadable on re-read is null.
+      if (opts.lazy === true) files.push(Object.defineProperty({ relPath, ext }, 'content', { enumerable: true, get: () => readRegularFileBounded(full, relPath, rootReal, maxBytes, null) }));
+      else files.push({ relPath, content, ext });
     }
   }
 
-  if (truncated && notChecked) notChecked.push({ path: '.', reason: `file limit reached (${maxFiles} files scanned)` });
+  if (opts.stats && typeof opts.stats === 'object') Object.assign(opts.stats, { read: files.length, notRead, truncated, timedOut });
+  if (truncated && notChecked) {
+    const why = timedOut ? `time budget exhausted after ${files.length} files read; the rest of the tree was not walked` : `file limit reached (${maxFiles} files read, ${notRead} more matching files not read)`;
+    notChecked.push({ path: '.', reason: why });
+  }
   return files;
 }
 
@@ -288,16 +316,37 @@ function createAttestation(payload, privateKeyPem, opts = {}) {
   return createMergeAttestation(statement, privateKeyPem);
 }
 
-function loadOptionalCore(name) {
-  if (typeof name !== 'string' || !OPTIONAL_CORE_MODULES.has(name)) return null;
+function loadOptionalCoreDetailed(name) {
+  const engine = typeof name === 'string' ? name : String(name);
+  if (typeof name !== 'string' || !OPTIONAL_CORE_MODULES.has(name)) {
+    return { status: 'REFUSED', module: null, engine, reason: 'engine is not in the optional-core allow-list' };
+  }
   let resolved;
   try {
     resolved = require.resolve(path.join(__dirname, `${name}.js`));
   } catch (err) {
-    if (err && err.code === 'MODULE_NOT_FOUND') return null;
-    throw err;
+    const reason = err && err.code === 'MODULE_NOT_FOUND'
+      ? 'engine file is missing from this build'
+      : `engine could not be resolved: ${err && err.message ? err.message : String(err)}`;
+    return { status: 'NOT CHECKED', module: null, engine, reason };
   }
-  return require(resolved);
+  try {
+    return { status: 'LOADED', module: require(resolved), engine, reason: null };
+  } catch (err) {
+    return {
+      status: 'NOT CHECKED',
+      module: null,
+      engine,
+      reason: `engine failed to load: ${err && err.message ? err.message : String(err)}`,
+    };
+  }
+}
+
+// Every caller (packs, sovereign-extended-cli) treats null as "engine unavailable" and reports
+// NOT CHECKED; a throwing engine therefore degrades to the same result instead of crashing the
+// pack run. Callers wanting the reason use loadOptionalCoreDetailed.
+function loadOptionalCore(name) {
+  return loadOptionalCoreDetailed(name).module;
 }
 
 function createCoreContext(options = {}) {
@@ -309,7 +358,15 @@ function createCoreContext(options = {}) {
     runSovereignGate: (targetDir, opts = {}) => (targetDir && typeof targetDir === 'object'
       ? executeSovereignGate(targetDir)
       : executeSovereignGate({ ...opts, dir: targetDir })),
-    analyzePhpSource: (source, filePath = 'input.php') => analyzePhpWordPress(source, filePath),
+    analyzePhpSource: (source, filePath = 'input.php', astCtx = {}) => analyzePhpWordPress(source, filePath, astCtx),
+    // Plugin-wide authorization facts for the PHP prover: nonce flags set in one file and read via `global` in
+    // another, capability-checking permission callbacks defined in a base class, and per-file ship scope.
+    // Returns (relPath) => options for analyzePhpSource.
+    phpAstContext: (dir, files) => {
+      const auth = collectPluginAuthContext((function* sources() { for (const f of files) yield f.content; }()));
+      const scope = typeof dir === 'string' && dir ? createShipScopeForDir(dir) : null;
+      return (relPath) => ({ ...auth, notShipped: Boolean(scope && scope.isNotShipped(relPath)) });
+    },
     analyzePythonSource: (source, filePath = 'input.py') => analyzePythonSecurity(source, filePath),
     analyzeJsCfgTaint: (source, filePath = 'input.js') => analyzeJsTaint(source, filePath),
     generateAibom: (targetDir, opts = {}) => buildAibom(targetDir, opts),
@@ -321,6 +378,7 @@ function createCoreContext(options = {}) {
     }),
     verifyAttestation: (envelope, publicKeyPem, expected = {}) => verifyMergeAttestation(envelope, publicKeyPem, expected),
     loadOptionalCore,
+    loadOptionalCoreDetailed,
   });
 }
 
@@ -333,4 +391,5 @@ module.exports = {
   normalizeAudience,
   normalizeFormatList,
   loadOptionalCore,
+  loadOptionalCoreDetailed,
 };

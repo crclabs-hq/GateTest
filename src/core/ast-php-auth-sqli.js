@@ -15,7 +15,7 @@
 const { tokenizePhp } = require('./ast-php-lexer');
 const {
   SUPERGLOBALS, SQL_SANITIZERS, findMatchingDelim, splitTopLevelArgs,
-  scanExprEnd, exprTaintSource, isBooleanComparisonExpr,
+  scanExprEnd, exprTaintSource, isBooleanComparisonExpr, tokensOutsideFunctions,
 } = require('./ast-php-taint');
 
 const WPDB_SINKS = new Set(['query', 'get_results', 'get_var', 'get_row', 'get_col']);
@@ -85,9 +85,11 @@ function exprTaintWithMethods(exprTokens, taintedVars, taintFns, opts = {}) {
   return null;
 }
 
-function collectStrictAuthTaintMethods(namedFns) {
+const AUTH_TAINT_OPTS = { sanitizers: COOKIE_VALIDATORS, allowNumericCast: false, includeRestRequest: true };
+const SQL_TAINT_OPTS = { sanitizers: SQL_SANITIZERS, allowNumericCast: true, includeRestRequest: true };
+
+function collectStrictAuthTaintMethods(namedFns, opts = AUTH_TAINT_OPTS) {
   const returning = new Set();
-  const opts = { sanitizers: COOKIE_VALIDATORS, allowNumericCast: false, includeRestRequest: true };
   for (let pass = 0; pass < 2; pass += 1) {
     for (const fn of namedFns.values()) {
       const lower = fn.name.toLowerCase();
@@ -241,7 +243,10 @@ function analyzeSqlSlice(tokens, taintFns, findings, initialTaint = null, callAr
 function analyzePhpAuthAndSqli(tokens, namedFns, taintReturningFns, findings) {
   const tokList = Array.isArray(tokens) ? tokens : tokenizePhp(String(tokens || ''));
   const authTaintFns = collectStrictAuthTaintMethods(namedFns);
-  const allSqlTaintFns = new Set([...taintReturningFns, ...authTaintFns]);
+  // SQL sinks read helpers that return request data under the SQL sanitizers (esc_sql, absint, ...).
+  // The identity prover's set above treats none of them as clean, so a method that esc_sql()s its
+  // input read as tainted and every `$wpdb->get_results( $wpdb->prepare( $query ) )` beside it fired.
+  const allSqlTaintFns = new Set([...taintReturningFns, ...collectStrictAuthTaintMethods(namedFns, SQL_TAINT_OPTS)]);
   const identityFilterFns = new Set();
   for (let i = 0; i < tokList.length; i += 1) {
     const t = tokList[i];
@@ -260,14 +265,14 @@ function analyzePhpAuthAndSqli(tokens, namedFns, taintReturningFns, findings) {
     }
   }
   const callEdges = [];
-  analyzeSqlSlice(tokList, allSqlTaintFns, findings, null, callEdges);
-  for (const fn of namedFns.values()) analyzeSqlSlice(fn.bodyTokens, allSqlTaintFns, findings, null, callEdges);
+  analyzeSqlSlice(tokensOutsideFunctions(tokList, namedFns), allSqlTaintFns, findings, null, callEdges);
+  for (const fn of namedFns.values()) analyzeSqlSlice(fn.bodyTokens, allSqlTaintFns, findings, fn.seedTaint || null, callEdges);
   const fnByLower = new Map([...namedFns.values()].map((fn) => [fn.name.toLowerCase(), fn]));
   const paramSeeds = new Map();
   for (const edge of callEdges) {
     const callee = fnByLower.get(edge.callee);
     if (!callee || edge.argIdx >= callee.params.length) continue;
-    if (!paramSeeds.has(callee.name)) paramSeeds.set(callee.name, new Map());
+    if (!paramSeeds.has(callee.name)) paramSeeds.set(callee.name, new Map(callee.seedTaint || []));
     paramSeeds.get(callee.name).set(callee.params[edge.argIdx], edge.src);
   }
   for (const [fnName, seedMap] of paramSeeds.entries()) {

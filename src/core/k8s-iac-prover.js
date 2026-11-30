@@ -12,6 +12,7 @@ const path = require('node:path');
 const { isExcludedDir } = require('./walk-excludes');
 const { parseDockerfileAst, isRootUser, runCommandText } = require('./ast-dockerfile');
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
+const { isDockerfileName, nonProductionReason } = require('./oci-image-role');
 
 const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_FILES = 5000;
@@ -35,7 +36,6 @@ const SECRET_ENV_NAME_RE = /(?:^|_)(?:SECRET|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY)
 const INTERPOLATION_RE = /\$\{[^}]+\}|\$\([^)]+\)/;
 const PLACEHOLDER_SECRET_RE = /^(?:changeme|change[_-]?me|replace[_-]?me|your[_-].*|example(?:[_-].*)?|dummy|test|fake|placeholder|redacted|todo|none|null|xxx+|\*+|<[^>]+>)$/i;
 const CURL_PIPE_SHELL_RE = /\b(?:curl|wget)\b[^|;\n]*\|\s*(?:sudo\s+)?(?:env\s+)?(?:\/(?:usr\/)?bin\/)?(?:ba|da|a|z)?sh\b/i;
-const DOCKERFILE_NAME_RE = /^(?:dockerfile(?:\.[^/]+)?|[^/]+\.dockerfile)$/i;
 
 /* ============================ AST Helpers ============================ */
 
@@ -254,12 +254,13 @@ function isUnpinnedBaseImage(image) {
   return !tag || tag === 'latest' ? 'uses mutable :latest tag' : false;
 }
 
-function scanDockerfile(source, filePath = 'Dockerfile') {
+function scanDockerfile(source, filePath = 'Dockerfile', opts = {}) {
   if (typeof source !== 'string') {
     return { file: filePath, kind: 'dockerfile', stages: 0, findings: [], verdict: 'NOT CHECKED', reason: 'invalid-source' };
   }
   const ast = parseDockerfileAst(source);
   const findings = [];
+  let nonProduction = null;
   for (const stage of ast.stages) {
     for (const inst of stage.instructions) {
       if (inst.type === 'RUN' && CURL_PIPE_SHELL_RE.test(runCommandText(inst))) {
@@ -281,7 +282,9 @@ function scanDockerfile(source, filePath = 'Dockerfile') {
         `Final Dockerfile stage base image "${rootStage.resolvedImage}" ${unpinned}`,
         'Pin FROM to a specific version tag and/or immutable @sha256 digest.', { cwe: 'CWE-829', cis: 'CIS-DOCKER-4.1' }));
     }
-    if (!finalStage.hasNonRootBase) {
+    // Only the final stage is judged, and only when it ships: a dev/test image is not a runtime image (see oci-image-role.js).
+    nonProduction = nonProductionReason(filePath, finalStage.alias, opts.composeTestOnly);
+    if (!finalStage.hasNonRootBase && !nonProduction) {
       if (!finalStage.effectiveUser) {
         findings.push(makeFinding('iac-dockerfile-insecure-supply-chain', filePath, finalStage.fromLine,
           'Final Dockerfile stage does not specify a non-root USER instruction',
@@ -294,7 +297,7 @@ function scanDockerfile(source, filePath = 'Dockerfile') {
       }
     }
   }
-  return { file: filePath, kind: 'dockerfile', stages: ast.stages.length, findings, verdict: computeVerdict(findings) };
+  return { file: filePath, kind: 'dockerfile', stages: ast.stages.length, findings, nonProduction, verdict: computeVerdict(findings) };
 }
 
 /* ============================ Directory Scanner ============================ */
@@ -319,7 +322,7 @@ function readRegularFileNoFollow(filePath, maxBytes) {
   }
 }
 
-const classifyIacFile = (name) => (DOCKERFILE_NAME_RE.test(name) ? 'dockerfile' : (/\.(?:ya?ml)$/i.test(name) ? 'yaml' : null));
+const classifyIacFile = (name) => (isDockerfileName(name) ? 'dockerfile' : (/\.(?:ya?ml)$/i.test(name) ? 'yaml' : null));
 
 function scanIacDirectory(rootDir, opts = {}) {
   const maxFileBytes = typeof opts.maxFileBytes === 'number' ? opts.maxFileBytes : DEFAULT_MAX_FILE_BYTES;

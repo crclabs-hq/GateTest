@@ -238,7 +238,7 @@ export default async function RegulationPage({ params }: PageParams) {
         <div className="flex flex-wrap gap-3">
           <span className={PILL}>
             <span className="text-accent" aria-hidden="true">&#9679;</span>
-            CLI is MIT-licensed
+            The CLI is free to run locally
           </span>
           <span className={PILL}>
             <span className="text-accent" aria-hidden="true">&#9679;</span>
