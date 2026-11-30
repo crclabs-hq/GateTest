@@ -548,8 +548,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
           )}
 
           {(() => {
-            // When no check ran, zero would read as clean: show a dash instead.
-            const none = completeness === "none";
+            const none = completeness === "none"; // zero would read as clean: show a dash instead
             const n = (v: number) => (none && v === 0 ? "\u2014" : v);
             return (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -610,7 +609,6 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
               <p className="text-sm text-foreground-secondary mt-1">Run the scan again, or see the list above for why the checks did not run.</p>
             </div>
           ) : (
-            // Green only when every check ran: over checks that did not run it reads as clean.
             <div className={`rounded-2xl border p-6 text-center ${completeness === "partial" ? "border-border bg-[var(--surface-solid)] text-foreground" : "border-emerald-400/40 bg-emerald-500/10 text-emerald-100"}`}>
               <p className="font-semibold">No issues in the modules we ran</p>
               <p className="text-sm opacity-90 mt-1">

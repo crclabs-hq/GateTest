@@ -1607,9 +1607,8 @@ async function handleScanUrl(args) {
     lastScanResult = { source: 'scan_url', url, data, at: new Date().toISOString() };
     const uninspected = data.contentCoverage && data.contentCoverage.inspected === false;
     const healthLine = `**Health score:** ${data.healthScore?.grade ? `${data.healthScore.score}/100 (${data.healthScore.grade})` : 'not checked'}`;
-    const scoreLine = uninspected && data.healthScore?.grade
-      ? `${healthLine} — CAPPED: page content was NOT inspected, so this is not a verdict on the page itself`
-      : `${healthLine}`;
+    const capped = uninspected && data.healthScore?.grade;
+    const scoreLine = healthLine + (capped ? ' — CAPPED: page content was NOT inspected, so this is not a verdict on the page itself' : '');
     const gradeLine = data.siteGrade
       ? `\n**Website grade:** ${data.siteGrade.grade ?? 'not graded'} — ${data.siteGrade.summary || ''}`
       : '';
