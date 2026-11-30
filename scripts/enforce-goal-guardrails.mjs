@@ -312,14 +312,14 @@ function checkGuardrails(opts) {
   if (g4.length) record('G4:IMMUTABLE', 'BLOCKED', [...g4, ...new Set(immutableSignoff.ignored)]);
   else record('G4:IMMUTABLE', g4Granted.length ? 'PASSED (owner-authorized)' : 'PASSED', g4Granted);
 
-  // G5:NO-REGEX-SECURITY
+  // G5: every depth under src/modules and src/core (path segments); only added, renamed, copied or untracked files are judged.
   const g5 = [];
-  for (const c of changed) {
-    if (c.code !== 'A' || !/^src\/(?:modules|core)\/[^/]+\.js$/.test(c.file)) continue;
-    const src = readTextSafe(path.join(cwd, c.file));
-    if (src === null) continue;
-    if (REGEX_SEC_RE.test(src) && !AST_IMPORTS_RE.test(src)) {
-      g5.push(`${c.file}: new security/core module introduces regex patterns without shared AST/CFG parser`);
+  const inG5Tree = (f) => { const s = f.split('/'); return s[0] === 'src' && (s[1] === 'modules' || s[1] === 'core') && s.length > 2 && f.endsWith('.js'); };
+  const g5New = [...changed.filter((c) => /^[ARC]/.test(c.code)).map((c) => c.file), ...untracked].filter(inG5Tree);
+  for (const file of new Set(g5New)) {
+    const src = readTextSafe(path.join(cwd, file));
+    if (src !== null && REGEX_SEC_RE.test(src) && !AST_IMPORTS_RE.test(src)) {
+      g5.push(`${file}: new security/core module introduces regex patterns without shared AST/CFG parser`);
     }
   }
   record('G5:NO-REGEX-SECURITY', g5.length ? 'BLOCKED' : 'PASSED', g5);
