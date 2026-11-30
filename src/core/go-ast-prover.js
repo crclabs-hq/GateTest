@@ -352,6 +352,7 @@ function scanStatement(tokens, start, end, pairs, imp, ctx, findings, lhsSens, l
 }
 
 function analyzeBlock(tokens, start, end, pairs, imp, ctx, findings) {
+  ctx.work.blocks += 1;
   for (const [sStart, sEnd] of splitStatements(tokens, start, end, pairs)) {
     noteStatement(tokens, sStart, sEnd, pairs, imp, ctx, HELPERS);
     const assign = findAssign(tokens, sStart, sEnd, pairs);
@@ -405,7 +406,7 @@ function analyzeBlock(tokens, start, end, pairs, imp, ctx, findings) {
   }
 }
 
-const makeCtx = (filePath, fnStart, fnSensitive, extra) => ({ filePath, isTestFile: isTestPath(String(filePath || 'main.go')), fnStart, fnSensitive, reportedWeakPkgs: new Set(), seen: new Set(), scope: { tainted: new Map(), ptainted: new Map(), bools: new Map(), weakHashes: new Map(), ip: null }, ...extra });
+const makeCtx = (filePath, fnStart, fnSensitive, extra) => ({ filePath, isTestFile: isTestPath(String(filePath || 'main.go')), fnStart, fnSensitive, reportedWeakPkgs: new Set(), seen: new Set(), work: { blocks: 0 }, scope: { tainted: new Map(), ptainted: new Map(), bools: new Map(), weakHashes: new Map(), ip: null }, ...extra });
 const HELPERS = { splitTopLevel, trimRange, isPureStr, exprTaintSource, analyzeBlock, isSensitiveName, tokenizeGo, buildPairMap, parseGoImports, mkCtx: (fnStart, sens) => makeCtx('package.go', fnStart, sens) };
 
 function analyzeGoSource(source, filePath = 'main.go', _opts = {}) {
@@ -419,10 +420,10 @@ function analyzeGoSource(source, filePath = 'main.go', _opts = {}) {
   const imp = parseGoImports(tokens, pairs);
   const isTestFile = isTestPath(String(filePath || 'main.go'));
   const findings = [];
-  const reportedWeakPkgs = new Set();
-  const seen = new Set();
+  const reportedWeakPkgs = new Set(); const seen = new Set();
+  const work = { blocks: 0 }; // statement lists walked: each body once, so linear in the source
   const ip = _opts.ip || buildInterproc(tokens, pairs, imp, { ...HELPERS, mkCtx: (fnStart, sens) => makeCtx(filePath, fnStart, sens) });
-  const mkCtx = (fnStart, fnSensitive, params = []) => { const c = makeCtx(filePath, fnStart, fnSensitive, { reportedWeakPkgs, seen }); c.scope.ip = ip; for (const n of params) c.scope.ptainted.set(n, { built: false, param: n }); return c; };
+  const mkCtx = (fnStart, fnSensitive, params = []) => { const c = makeCtx(filePath, fnStart, fnSensitive, { reportedWeakPkgs, seen, work }); c.scope.ip = ip; for (const n of params) c.scope.ptainted.set(n, { built: false, param: n }); return c; };
   const nc0 = ip.notChecked.length;
   const pkgCtx = mkCtx(0, false);
   let fnCount = 0;
@@ -452,7 +453,7 @@ function analyzeGoSource(source, filePath = 'main.go', _opts = {}) {
       }
     }
   }
-  return { ok: findings.length === 0, status: findings.length > 0 ? 'BLOCKED' : 'PASSED', file: filePath, findings, stats: { tokens: tokens.length, functions: fnCount, parseMs }, interprocedural: { summarised: ip.fns.size, notChecked: ip.notChecked.slice(nc0), notes: ip.notes } };
+  return { ok: findings.length === 0, status: findings.length > 0 ? 'BLOCKED' : 'PASSED', file: filePath, findings, stats: { tokens: tokens.length, functions: fnCount, parseMs, blocks: work.blocks }, interprocedural: { summarised: ip.fns.size, notChecked: ip.notChecked.slice(nc0), notes: ip.notes } };
 }
 
 function analyzeGoDirectory(targetDir, opts = {}) {

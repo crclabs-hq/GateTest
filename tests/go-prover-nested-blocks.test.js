@@ -62,3 +62,44 @@ describe('go prover walks every block shape', () => {
     assert.deepEqual(run('m := map[string]string{"a": "b"}\ndb.Query("select 1")\n_ = m'), []);
   });
 });
+
+// Each shape holds one more body per level. The walk must visit every body once: `stats.blocks`
+// (a count, not a clock) grows by the same constant per level instead of doubling.
+const NESTS = {
+  'if init literal': (s) => `if err := tx(func() error {\n${s}\nreturn nil\n}); err != nil {\n_ = err\n}`,
+  'if body call literal': (s) => `if ok {\nrun(func() {\n${s}\n})\n}`,
+  'for header literal': (s) => `for run(func() bool {\n${s}\nreturn true\n}) {\n_ = 1\n}`,
+  'for body call literal': (s) => `for i := 0; i < 2; i++ {\nrun(func() {\n${s}\n})\n}`,
+  'switch tag literal': (s) => `switch run(func() int {\n${s}\nreturn 1\n}) {\ncase 1:\n_ = 1\n}`,
+  'switch case body': (s) => `switch n {\ncase 1:\nrun(func() {\n${s}\n})\n}`,
+  'select case body': (s) => `select {\ncase <-c:\nrun(func() {\n${s}\n})\n}`,
+  'go call literal': (s) => `go run(func() {\n${s}\n})`,
+  'go closure': (s) => `go func() {\n${s}\n}()`,
+  'defer call literal': (s) => `defer run(func() {\n${s}\n})`,
+  'labeled for': (s) => `L:\nfor {\nrun(func() {\n${s}\n})\n}`,
+  'bare block': (s) => `{\nrun(func() {\n${s}\n})\n}`,
+  'assigned closure': (s) => `f := func() {\n${s}\n}\nf()`,
+};
+
+describe('go prover walks each nested body exactly once', () => {
+  const at = (wrap, depth, body) => {
+    let s = body;
+    for (let d = 0; d < depth; d += 1) s = wrap(s);
+    return analyzeGoSource(`${HEAD}func h(w http.ResponseWriter, r *http.Request) {\n${s}\n}\n`, 'a.go');
+  };
+  for (const [name, wrap] of Object.entries(NESTS)) {
+    it(`${name}: block visits stay linear to depth 30`, () => {
+      const step = at(wrap, 1, '_ = 1').stats.blocks - at(wrap, 0, '_ = 1').stats.blocks;
+      let prev = at(wrap, 0, '_ = 1').stats.blocks;
+      for (let d = 1; d <= 30; d += 1) { // ascending, so an exponential walk fails at a small depth
+        const blocks = at(wrap, d, '_ = 1').stats.blocks;
+        assert.ok(blocks - prev <= step, `depth ${d}: ${blocks - prev} new visits, ${step} expected`);
+        prev = blocks;
+      }
+    });
+    it(`FIRES at depth 30 and QUIET on a constant: ${name}`, () => {
+      assert.deepEqual(at(wrap, 30, FIRE).findings.map((f) => f.rule), ['security:go-sql-concat']);
+      assert.deepEqual(at(wrap, 30, QUIET).findings, []);
+    });
+  }
+});
