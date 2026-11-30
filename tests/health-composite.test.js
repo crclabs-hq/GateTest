@@ -315,7 +315,7 @@ describe('health-composite: wiring', () => {
 
   it('the route gathers exactly the five sub-checks, each under its own ceiling', () => {
     assert.match(route, /\{ db: probeDb, queue: probeQueue, ai: probeAi, mail: probeMail, runtime: probeRuntime \}/);
-    assert.match(route, /timeouts: \{ db: DB_TIMEOUT_MS, queue: DB_TIMEOUT_MS, ai: DB_TIMEOUT_MS, mail: HTTP_TIMEOUT_MS, runtime: HTTP_TIMEOUT_MS \}/);
+    assert.match(route, /const TIMEOUTS[^=]*= \{ db: DB_TIMEOUT_MS, queue: DB_TIMEOUT_MS, ai: DB_TIMEOUT_MS, mail: HTTP_TIMEOUT_MS, runtime: HTTP_TIMEOUT_MS \}/);
     for (const c of [/const DB_TIMEOUT_MS = (\d+);/, /const HTTP_TIMEOUT_MS = (\d+);/]) {
       const m = route.match(c);
       assert.ok(m && Number(m[1]) <= 2500, `${c} must keep the route under a 5 s monitor budget`);
