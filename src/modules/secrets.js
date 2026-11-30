@@ -102,54 +102,6 @@ const isFillerValue = (v) => PLACEHOLDER_VALUE_RE.test(v) || EXTRA_FILLER_RE.tes
 
 const PLACEHOLDER_HOST_RE = /^(?:host|hostname|server|db[-_]?host|your[-_]?host|my[-_]?host|(?:[a-z0-9-]+\.)*example\.(?:com|org|net))$/i;
 const COMPOSE_SAME_DEFAULT_RE = /^[a-z][a-z0-9+.-]*:\/\/\$\{[A-Za-z_]\w*:?-([A-Za-z0-9_]+)\}:\$\{[A-Za-z_]\w*:?-\1\}@[a-z0-9_-]+(?::\d+)?(?:[/?#]|$)/i;
-const QUERY_PASSWORD_PARAM_RE = /(?:password|passwd|pwd|pass)$/i;
-
-function safeDecode(text) {
-  try { return decodeURIComponent(String(text).replace(/\+/g, ' ')); } catch { return String(text); }
-}
-
-/**
- * True when the URL's query string carries a password parameter whose value
- * is a real literal: not empty, not a reference, not wholly a stand-in. A
- * `?password=...` credential is a credential whatever the userinfo says.
- * Parameter names are URL-decoded first (`pass%77ord`) and any name ENDING in
- * password / passwd / pwd / pass counts (`sslpassword`).
- * @param {string} url
- * @returns {boolean}
- */
-function queryCarriesPassword(url) {
-  const q = String(url).split('?')[1];
-  if (!q) return false;
-  for (const pair of q.split(/[&;#]/)) {
-    const eq = pair.indexOf('=');
-    if (eq < 0 || !QUERY_PASSWORD_PARAM_RE.test(safeDecode(pair.slice(0, eq)))) continue;
-    const v = pair.slice(eq + 1);
-    if (/^%s$/.test(v) || isPlaceholderValue(safeDecode(v))) continue;
-    return true;
-  }
-  return false;
-}
-
-/**
- * A Database URL with its credential VALUES taken out (expansions resolved,
- * the userinfo password and every password-named query value removed), so the
- * generic "this match contains a stand-in word" gate judges the host and
- * path only. The credential itself is judged whole by
- * `_databaseUrlIsPlaceholder`: `changeme2024!` contains a stand-in word and
- * is still a password.
- * @param {string} url
- * @returns {string}
- */
-function urlWithoutCredentialValues(url) {
-  const [head, query = ''] = resolveExpansions(url).split('?');
-  const bare = head.replace(/(\/\/[^:@/\s]*):[^@/\s]*@/, '$1@');
-  const kept = query.split(/[&;#]/).filter((pair) => {
-    const eq = pair.indexOf('=');
-    return eq < 0 || !QUERY_PASSWORD_PARAM_RE.test(safeDecode(pair.slice(0, eq)));
-  });
-  return kept.length ? `${bare}?${kept.join('&')}` : bare;
-}
-
 /**
  * Is column `col` of `line` JSX DISPLAY TEXT — plain text rendered between a
  * tag's `>` and the next `{` expression hole, not a JS string or comment?
@@ -437,6 +389,8 @@ const {
   connectionStringIsInert, isPlaceholderValue, resolveExpansions, secretShape, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, isEnvNameTableEntry, envNamesReadIn, quoteInsideProseString, jsonKeyIsCredential,
 } = require('../core/secret-value-shape');
 const { isMessageText } = require('../core/message-vocabulary');
+const { queryCarriesPassword, urlWithoutCredentialValues, urlNamesOnlyExpansions } = require('../core/db-url-credentials');
+const { holdsNonCredentialText, carriesLiveCredential } = require('../core/secret-non-credential');
 
 /**
  * Words that mark an env-var NAME as secret-bearing for the Fallback Secret
@@ -782,6 +736,7 @@ class SecretsModule extends BaseModule {
     const loopback = LOOPBACK_HOST_RE.test(host);
     // No userinfo at all (`mongodb://mongodb:27017/x`): nothing in it can authenticate.
     if (/^[a-z][a-z0-9+.-]*:\/\/[^@:/?#\s]+(?::\d+)?(?:[/?#]|$)/i.test(url)) return true;
+    if (urlNamesOnlyExpansions(url)) return true; // no `@`, host and port all expansions
     if (!password) {
       // `user@host` with no password is still no credential.
       return loopback || PLACEHOLDER_HOST_RE.test(host);
@@ -1547,7 +1502,9 @@ class SecretsModule extends BaseModule {
             if (!pattern.regex.global) break;
             continue;
           }
-          if (TEMPLATE_SLOT_VALUE_RE.test(m[0]) || BCRYPT_HASH_VALUE_RE.test(m[0])) {
+          if (TEMPLATE_SLOT_VALUE_RE.test(m[0]) || BCRYPT_HASH_VALUE_RE.test(m[0])
+            || (IDENTIFIER_KEYED_TYPES.has(pattern.type) && !carriesLiveCredential(this.patterns, VENDOR_SHAPED_TYPES, m[0])
+              && holdsNonCredentialText(m[0], scanLine.slice(0, m.index).replace(/[\w$]*$/, '')))) {
             if (!pattern.regex.global) break;
             continue;
           }

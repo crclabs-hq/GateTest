@@ -1,8 +1,6 @@
 'use strict';
-/**
- * `Math.random()` as a SECURITY finding only when the value is a credential. Moved out of
- * src/modules/security.js unchanged (G11: a file over 500 lines must not grow).
- */
+// Extracted verbatim from src/modules/security.js (no-growth rebuild of PR 10089):
+// the Math.random() credential-target rule. One definition, imported.
 
 // ---------------------------------------------------------------------------
 // Math.random() is a SECURITY finding only when the value is a credential.

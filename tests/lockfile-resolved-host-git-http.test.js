@@ -112,4 +112,46 @@ describe('lockfile resolved host and git transport', () => {
       assert.match(r.reason, /not judged/);
     }
   });
+  it('missing integrity: FIRES on a registry-resolved entry', () => {
+    const fires = scan({ 'node_modules/n': { version: '1.0.0', resolved: 'https://registry.npmjs.org/n/-/n-1.0.0.tgz' } });
+    assert.equal(fires.verdict, 'BLOCKED');
+    assert.deepEqual(issues(fires), ['missing-integrity-hash']);
+  });
+  it('FIRES advisory: a bare entry with resolved and integrity stripped is reported, capped, never blocks', () => {
+    const r = scan({ 'node_modules/evil': { version: '1.0.0' } });
+    assert.equal(r.verdict, 'ADVISORY');
+    assert.equal(r.findings[0].rule, 'pkg-lockfile-unresolved-entry');
+    assert.deepEqual(r.findings[0].evidence.sample, ['node_modules/evil']);
+    const many = {};
+    for (let i = 0; i < 9; i += 1) many[`node_modules/bare${i}`] = { version: '1.0.0' };
+    const capped = scan(many).findings[0].evidence;
+    assert.equal(capped.count, 9);
+    assert.equal(capped.sample.length, 5);
+  });
+  it('FIRES advisory: a stripped dev:true entry is reported and the count names it as dev, runtime keys first', () => {
+    const r = scan({ 'node_modules/d': { version: '1.0.0', dev: true }, 'node_modules/evil': { version: '1.0.0' } });
+    assert.equal(r.verdict, 'ADVISORY');
+    const ev = r.findings[0].evidence;
+    assert.deepEqual([ev.count, ev.runtime, ev.dev], [2, 1, 1]);
+    assert.deepEqual(ev.sample, ['node_modules/evil', 'node_modules/d']);
+    assert.match(r.findings[0].message, /1 runtime, 1 dev-only/);
+    assert.equal(scan({ 'node_modules/d': { version: '1.0.0', dev: true } }).verdict, 'ADVISORY');
+  });
+  it('QUIET: link, inBundle, workspace and file: entries are classified legitimate', () => {
+    const quiet = scan({
+      'node_modules/lnk': { resolved: 'packages/lnk', link: true },
+      'node_modules/bundled': { version: '1.0.0', inBundle: true },
+      'node_modules/ws': { resolved: 'workspaces/ws', link: true },
+      'workspaces/ws': { name: 'ws', version: '1.0.0' },
+      'node_modules/loc': { version: '1.0.0', resolved: 'file:../loc' },
+    });
+    assert.equal(quiet.verdict, 'PASSED');
+    assert.equal(quiet.summary.unresolvedEntries, 0);
+  });
+  it('missing integrity: an unsafe-pin ref still FIRES; a malformed integrity still FIRES', () => {
+    const ref = scan({ 'node_modules/u': { version: '1.0.0', resolved: 'git+https://github.com/o/r.git#main' } });
+    assert.equal(ref.verdict, 'BLOCKED');
+    const bad = scan({ 'node_modules/m': { version: '1.0.0', integrity: 'sha1-deadbeef' } });
+    assert.deepEqual(issues(bad), ['invalid-integrity-hash']);
+  });
 });

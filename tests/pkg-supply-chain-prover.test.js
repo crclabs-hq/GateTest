@@ -18,9 +18,9 @@ const VALID_SHA512 = 'sha512-v2kDEe57lecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFT
 const VALID_COMMIT_SHA = '0123456789abcdef0123456789abcdef01234567';
 
 describe('PKG_SUPPLY_CHAIN_RULES metadata & damerauLevenshtein', () => {
-  it('exposes all 6 frozen rules with expected CWE and verdict metadata', () => {
+  it('exposes all 7 frozen rules with expected CWE and verdict metadata', () => {
     assert.ok(Object.isFrozen(PKG_SUPPLY_CHAIN_RULES));
-    assert.equal(PKG_SUPPLY_CHAIN_RULES.length, 6);
+    assert.equal(PKG_SUPPLY_CHAIN_RULES.length, 7);
     const byId = Object.fromEntries(PKG_SUPPLY_CHAIN_RULES.map((r) => [r.id, r]));
     assert.equal(byId['pkg-suspicious-install-script'].cwe, 'CWE-829');
     assert.equal(byId['pkg-suspicious-install-script'].verdict, 'BLOCKED');
