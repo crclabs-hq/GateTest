@@ -13,11 +13,13 @@ const crypto = require('node:crypto');
 const { isExcludedDir } = require('./walk-excludes');
 const { purlFor } = require('./sbom-cyclonedx');
 const { spdxCanonical, spdxException, normalizeLooseLicense, RESTRICTED_RE, STRONG_RE, WEAK_RE, isCompatibleWithRoot } = require('./license-spdx');
+const { collectVendorManifests, composerSubstitutionNotes, relabelGraph } = require('./vendor-manifests');
 const { createOfflineLicenseResolver, detectRootLicense, licenseFieldToString, readRegularFileNoFollow } = require('./license-offline-resolve');
 
+const { parsePnpm, parseYarn, manifestsUnder } = require('./lockfiles/js-lock-graph');
 const PKG_VERSION = require('../../package.json').version;
 const MAX_LOCKFILE_BYTES = 16 * 1024 * 1024;
-const LOCKFILE_NAMES = new Set('package-lock.json package.json composer.lock composer.json Cargo.lock Cargo.toml go.mod go.sum poetry.lock requirements.txt'.split(' '));
+const LOCKFILE_NAMES = new Set('package-lock.json pnpm-lock.yaml yarn.lock package.json composer.lock composer.json Cargo.lock Cargo.toml go.mod go.sum poetry.lock requirements.txt'.split(' '));
 const STRONG_COPYLEFT = new Set('AGPL-1.0-only AGPL-1.0-or-later AGPL-3.0-only AGPL-3.0-or-later GPL-1.0-only GPL-1.0-or-later GPL-2.0-only GPL-2.0-or-later GPL-3.0-only GPL-3.0-or-later SSPL-1.0 EUPL-1.1 EUPL-1.2 CPAL-1.0 OSL-1.0 OSL-2.0 OSL-2.1 OSL-3.0'.split(' '));
 const WEAK_COPYLEFT = new Set('LGPL-2.0-only LGPL-2.0-or-later LGPL-2.1-only LGPL-2.1-or-later LGPL-3.0-only LGPL-3.0-or-later MPL-1.1 MPL-2.0 EPL-1.0 EPL-2.0 CDDL-1.0 CDDL-1.1 CPL-1.0 SPL-1.0'.split(' '));
 const PERMISSIVE = new Set('MIT MIT-0 ISC BSD-1-Clause BSD-2-Clause BSD-3-Clause BSD-4-Clause Apache-2.0 0BSD Unlicense CC0-1.0 Zlib BlueOak-1.0.0 Python-2.0 WTFPL Artistic-2.0 BSL-1.0 CC-BY-3.0 CC-BY-4.0 PSF-2.0 PostgreSQL NCSA JSON UPL-1.0'.split(' '));
@@ -363,8 +365,10 @@ function analyzeLockfileContents(filesMap, opts = {}) {
     try { const r = fn(); if (r.appName && appName === 'project') appName = r.appName; if (r.count > 0) parsedFiles.push(f.rel); }
     catch (err) { notChecked.push({ file: f.rel, reason: `parse failed: ${err.message}` }); }
   };
-  for (const [, b] of [...byDir.entries()].sort((a, z) => a[0].localeCompare(z[0]))) {
+  for (const [dir, b] of [...byDir.entries()].sort((a, z) => a[0].localeCompare(z[0]))) {
     if (b['package-lock.json']) run(b['package-lock.json'], () => parseNpmLock(b['package-lock.json'].content, b['package.json']?.content, b['package-lock.json'].rel, graph, opts));
+    if (b['pnpm-lock.yaml']) run(b['pnpm-lock.yaml'], () => parsePnpm(b['pnpm-lock.yaml'].content, b['pnpm-lock.yaml'].rel, graph, opts));
+    if (b['yarn.lock']) run(b['yarn.lock'], () => parseYarn(b['yarn.lock'].content, b['yarn.lock'].rel, graph, opts, manifestsUnder(byDir, dir)));
     if (b['composer.lock']) run(b['composer.lock'], () => parseComposerLock(b['composer.lock'].content, b['composer.json']?.content, b['composer.lock'].rel, graph, opts));
     if (b['Cargo.lock']) run(b['Cargo.lock'], () => parseCargoLock(b['Cargo.lock'].content, b['Cargo.toml']?.content, b['Cargo.lock'].rel, graph));
     if (b['go.mod'] || b['go.sum']) { const f = b['go.mod'] || b['go.sum']; run(f, () => parseGoFiles(b['go.mod']?.content, b['go.sum']?.content, f.rel, graph)); }
@@ -391,7 +395,7 @@ function analyzeLockfileContents(filesMap, opts = {}) {
     return { ...n, licenseRaw, ...(res ? { licenseSource: res.source } : {}), direct: hops === 1, hops, hopPath, license, exempt, notChecked, ...(exempt === 'root-compatible' ? { rootLicense: rootLic.normalized } : {}) };
   });
   for (const [file, names] of [...unresolved.entries()].sort((a, z) => a[0].localeCompare(z[0]))) {
-    notChecked.push({ file, reason: `licence not resolvable offline for ${names.length} package(s) (no licence in the lockfile; no node_modules/vendor manifest or LICENSE text on disk): ${names.slice(0, 5).join(', ')}${names.length > 5 ? ', ...' : ''}` });
+    notChecked.push({ file, kind: 'licence-unresolved', count: names.length, names, reason: `licence not resolvable offline for ${names.length} package(s) (no licence in the lockfile; no node_modules/vendor manifest or LICENSE text on disk): ${names.slice(0, 5).join(', ')}${names.length > 5 ? ', ...' : ''}` });
   }
   const findings = [];
   const c = { strongCopyleft: 0, weakCopyleft: 0, permissive: 0, missingOrUnknown: 0, blocked: 0, advisory: 0, notCheckedPackages: 0, devOnly: 0, rootCompatible: 0 };
@@ -429,11 +433,15 @@ function analyzeLockfileContents(filesMap, opts = {}) {
 function analyzeLicenseGraph(targetDir, opts = {}) {
   const collected = collectLockfilesFromDir(targetDir, opts);
   const fallbackName = typeof targetDir === 'string' && targetDir.trim() ? path.basename(path.resolve(targetDir)) : 'project';
-  return analyzeLockfileContents(collected.filesMap, {
-    ...opts, appName: opts.appName || fallbackName, initialNotChecked: collected.notChecked,
+  // Shipped-dependency manifests under vendor/ and node_modules/ (a plugin zip has these, not a lockfile).
+  const vendor = collectVendorManifests(targetDir, { deadlineMs: opts.deadlineMs });
+  const allLocks = { ...vendor.files, ...collected.filesMap };
+  const graph = analyzeLockfileContents(allLocks, {
+    ...opts, appName: opts.appName || fallbackName, initialNotChecked: [...collected.notChecked, ...vendor.notChecked, ...composerSubstitutionNotes(allLocks)],
     resolveLicense: opts.resolveLicense || createOfflineLicenseResolver(targetDir),
     rootLicense: opts.rootLicense === undefined ? detectRootLicense(targetDir) : opts.rootLicense,
   });
+  return relabelGraph(graph, vendor.sources);
 }
 
 function deterministicUrnUuid(seed) {
@@ -455,10 +463,11 @@ function buildLicenseCycloneDxBom(graphResult, opts = {}) {
         { name: 'gatetest:license:category', value: lic.category },
         { name: 'gatetest:license:status', value: lic.status },
         { name: 'gatetest:license:ecosystem', value: pkg.ecosystem },
+        ...(pkg.tooling ? [{ name: 'gatetest:license:tooling', value: 'package-manager' }] : []),
         ...(typeof pkg.hops === 'number' ? [{ name: 'gatetest:license:hops', value: String(pkg.hops) }] : []),
         ...(Array.isArray(pkg.hopPath) && pkg.hopPath.length > 0 ? [{ name: 'gatetest:license:hop-path', value: pkg.hopPath.join(' -> ') }] : []),
       ],
-      ...(pkg.dev ? { scope: 'optional' } : {}),
+      ...(pkg.tooling ? { scope: 'excluded' } : (pkg.dev ? { scope: 'optional' } : {})),
     };
   });
   const validRefs = new Set(['root', ...components.map((c) => c['bom-ref'])]);

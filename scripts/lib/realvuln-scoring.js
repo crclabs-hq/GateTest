@@ -62,6 +62,21 @@ function matches(finding, entry) {
 }
 
 /**
+ * The CWEs ONE finding answers: the rule's scope narrowed by map.cweKinds, the one definition of which kind of a
+ * rule's finding answers a CWE (`cweKinds[cwe][entry]` is a case-insensitive pattern over the finding's kind, its
+ * own pattern type or message). A CWE with no pattern for the entry is answered by every finding of the rule. A
+ * finding with no kind answers no narrowed CWE: it is not read as the specific class.
+ */
+function findingCwes(map, entry, scope, kind) {
+  const out = new Set();
+  for (const c of scope) {
+    const pattern = ((map.cweKinds || {})[c] || {})[entry];
+    if (pattern === undefined || (kind && new RegExp(pattern, 'i').test(kind))) out.add(c);
+  }
+  return out;
+}
+
+/**
  * One rule's findings against one repository's entries. Findings are taken in
  * (file, line) order so the assignment is deterministic.
  * @returns {{tp:Set<string>, trap:Set<string>, fp:object[], withheld:number}}
@@ -73,7 +88,7 @@ function matchRule(findings, entries, cwes) {
   const taken = new Set();
   const ordered = [...findings].sort((a, b) => a.file.localeCompare(b.file) || (a.line || 0) - (b.line || 0));
   for (const f of ordered) {
-    const probe = { file: S.normPath(f.file), line: f.line, cwes };
+    const probe = { file: S.normPath(f.file), line: f.line, cwes: f.cwes || cwes };
     const open = scored.filter((e) => !taken.has(e.id) && matches(probe, e));
     const best = open.find((e) => e.vulnerable) || open[0];
     if (best) {
@@ -106,7 +121,7 @@ function scoreRepos(repos, map, prefixesFor) {
       const key = [...entries.keys()].find((e) => S.entryMatches(e, f.rule));
       if (key === undefined) continue; // a rule this key does not score
       if (!byRule.has(key)) byRule.set(key, []);
-      byRule.get(key).push(f);
+      byRule.get(key).push({ ...f, cwes: findingCwes(map, key, entries.get(key), f.kind) });
     }
     const found = new Set();
     for (const [rule, scope] of entries) {
@@ -152,4 +167,4 @@ function finishAll(rules, cweRows, map) {
   };
 }
 
-module.exports = { LINE_TOLERANCE, lineWithin, parseGroundTruth, matches, matchRule, scoreRepos };
+module.exports = { findingCwes, LINE_TOLERANCE, lineWithin, parseGroundTruth, matches, matchRule, scoreRepos };
