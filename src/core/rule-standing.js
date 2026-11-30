@@ -48,7 +48,7 @@ const STANDINGS = Object.freeze(['proven', 'warning', 'unproven']);
 
 // A finding the module marks `liveFormatCredential: true` blocks under report-first whatever its rule's standing (lead
 // decision 2026-11-26, revised same day, reversible by Craig; docs/ROADMAP.md KI 242): a provider-format credential
-// (secrets.js VENDOR_SHAPED_TYPES, the one list) that could be live and sits outside a test tree. NOT a module name or a
+// (live-format-line.js, which reads every format list) that could be live and sits outside a test tree. NOT a module name or a
 // message class: `security:plaintext-password-compare` or `hardcoded-url:localhost` are not leaked credentials.
 
 // Protected families, as module names (ADR-021 2.2). A test pins every name
