@@ -1,6 +1,9 @@
 'use strict';
 const { marker } = require('./inline-markers');
 const { execIdentBefore } = require('./ident-before');
+const { isComment } = require('./disclosure-line-utils');
+const { weakKdf } = require('./disclosure-weak-kdf');
+const { nameGuards: nameGuardsOf } = require('./disclosure-name-guards');
 
 /**
  * Credential-exposure and disclosure rules — built against Tallrig's bug
@@ -52,10 +55,6 @@ const LOG_LINE_RE = /\b(?:console\.\w+|logger\.\w+|log\.\w+|warn|debug)\s*\(/;
 const THROW_ENV_RE = /\bthrow\s+new\s+\w*Error\s*\(/;
 const RESPONSE_SINK_RE = /\.(?:json|send|redirect)\s*\(|\bnew\s+TRPCError\s*\(/;
 
-const CREATE_HASH_RE = /createHash\(\s*['"`](?:sha1|sha-1|sha256|sha-256|sha384|sha512|md5)['"`]\s*\)/i;
-const SHARED_SECRET_NAME_RE = /SESSION_SECRET|JWT_SECRET|COOKIE_SECRET|AUTH_SECRET|SIGNING_(?:KEY|SECRET)|sessionSecret|jwtSecret/;
-const SECRETISH_RE = /secret|SECRET|passphrase|masterKey|MASTER_KEY|process\.env\./;
-const KEY_CONTEXT_RE = /\bfunction\s+\w*[Kk]ey\w*\s*\(|\b\w*[Kk]ey\w*\s*=\s*(?:\(|function|async)|createCipheriv|createDecipheriv/;
 
 // The right-hand side of the last `name = …` in `text`, found without
 // building a RegExp from scanned source.
@@ -71,11 +70,6 @@ function assignmentOf(name, text) {
     if (m) found = [m[0], m[1]];
   }
   return found;
-}
-
-function isComment(line) {
-  const t = line.trim();
-  return t.startsWith('//') || t.startsWith('*') || t.startsWith('/*');
 }
 
 // A token in the query string of a SERVER-SIDE outbound call is the documented
@@ -202,10 +196,11 @@ function wordIn(name, text) {
 // The classes an `instanceof` guards within the last few lines, other than
 // plain Error: `if (err instanceof CronParseError) return c.json({ error:
 // err.message })` returns text the code itself wrote.
-const INSTANCEOF_RE = /\binstanceof\s+([A-Z][\w$]*)/g;
+// A namespaced class (`instanceof z.ZodError`) is the same guard.
+const INSTANCEOF_RE = /\binstanceof\s+(?:[\w$]+\.)*([A-Z][\w$]*)/g;
 function guardedClasses(lines, i, back = 3) {
   const text = lines.slice(Math.max(0, i - back), i + 1).join('\n');
-  return [...text.matchAll(INSTANCEOF_RE)].map((m) => m[1]);
+  return [...[...text.matchAll(INSTANCEOF_RE)].map((m) => m[1]), ...nameGuardsOf(text, lines, i, isCaughtError)];
 }
 const NEGATED_GUARD_RE = /\bif\s*\(\s*!\s*\(?\s*[\w$]+\s+instanceof\s+([A-Z][\w$]*)\s*\)?\s*\)/;
 // The guards that still hold at line i inside one catch: a negated rethrow
@@ -222,6 +217,7 @@ function enclosingGuardClasses(lines, i, reach = 40) {
     // Walking upward, braces opened on line j and still unclosed by i leave depthBelow < 0 after counting line j.
     if (depthBelow < 0) {
       for (const m of lines[j].matchAll(INSTANCEOF_RE)) out.push(m[1]);
+      out.push(...nameGuardsOf(lines[j], lines, j, isCaughtError));
       depthBelow = 0;
     }
   }
@@ -407,38 +403,6 @@ function errorDetailLeak(relPath, lines) {
         suggestion: 'Log the error server-side and answer with a fixed sentence plus a request id; keep curated messages only for error types this code writes itself.',
       });
     }
-  }
-  return out;
-}
-
-function weakKdf(relPath, lines) {
-  const out = [];
-  const fileUsesCipher = lines.some((l) => /createCipheriv|createDecipheriv/.test(l));
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (isComment(line) || !CREATE_HASH_RE.test(line)) continue;
-    const chain = lines.slice(i, i + 4).join(' ');
-    const upd = /\.update\(\s*([^)]+)\)/.exec(chain);
-    if (!upd || !/\.digest\(\s*\)/.test(chain)) continue; // a Buffer digest is a key; a hex/base64 digest is an id
-    const context = lines.slice(Math.max(0, i - 10), i + 1).join('\n');
-    const keyish = fileUsesCipher || KEY_CONTEXT_RE.test(context);
-    if (!keyish || !(SECRETISH_RE.test(upd[1]) || SECRETISH_RE.test(context))) continue;
-    // ERROR when the secret demonstrably does a second job (it also signs,
-    // or it is the session/JWT secret) — key separation is broken, which is
-    // the defect Tallrig shipped. A dedicated secret hashed once is weaker
-    // practice but not that bug: warning.
-    const arg = upd[1].replace(/\s+as\s+\w+/, '').trim();
-    const shared = SHARED_SECRET_NAME_RE.test(context + upd[1])
-      || lines.some((l) => /createHmac\(/.test(l) && arg && l.includes(arg));
-    out.push({
-      rule: 'weak-kdf',
-      line: i + 1,
-      severity: shared ? 'error' : 'warning',
-      message: shared
-        ? `${relPath}:${i + 1} encryption key derived by hashing a secret that also signs/authenticates — no key separation, no salt, no work factor`
-        : `${relPath}:${i + 1} encryption key derived by hashing a secret once — prefer HKDF with a salt and a purpose label`,
-      suggestion: 'Derive with HKDF (crypto.hkdfSync, a salt and a purpose label such as "at-rest-v1") or scrypt; keep the at-rest key separate from the session-signing secret.',
-    });
   }
   return out;
 }
