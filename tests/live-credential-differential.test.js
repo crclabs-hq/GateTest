@@ -61,7 +61,7 @@ const SHAPE = {
 };
 
 const CONTAINER_MODULES = ['secrets', 'security', 'dockerfile', 'terraform', 'kubernetes', 'shell', 'secretRotation', 'ciSecurity'];
-const STRICT_BLOCKS = { quick: 111, standard: 115, containers: 128, operands: 70 };
+const STRICT_BLOCKS = { quick: 111, standard: 115, containers: 128, operands: 70, divisions: 78 };
 const SUITES = { quick: ['secrets'], standard: ['secrets', 'security'] };
 const FRAME = { 'package.json': '{"name":"x","version":"1.0.0"}', '.gitignore': '.env\n*.pem\n*.key\n' };
 /** One scan of `files` under one standing mode: which of them hold a blocking finding. */
@@ -138,6 +138,31 @@ const OPERANDS = {
   'python split literal': (v) => ['src/%.py', `token = "${cut(v)[0]}" + "${cut(v)[1]}"\n`],
   'long line': (v) => ['src/%.js', `const a = "${'ab '.repeat(6000)}"; const token = "${v}";\n${tail}`],
 };
+// A `/` that divides is not the start of a regex: the key before the next `/` on the line is judged.
+const DIVISIONS = {
+  'i++ /': (v) => ['src/%.js', `let i = 1; i++ / 2; const token = "${v}"; const q = i / 3;\n${tail}`],
+  'i-- /': (v) => ['src/%.js', `let i = 1; i-- / 2; const token = "${v}"; const q = i / 3;\n${tail}`],
+  '{} /': (v) => ['src/%.js', `const o = {} / 2; const token = "${v}"; const q = o / 3;\n${tail}`],
+  ') /': (v) => ['src/%.js', `const o = (1 + 2) / 2; const token = "${v}"; const q = o / 3;\n${tail}`],
+  'ts n! /': (v) => ['src/%.ts', `export const a = n! / 2; export const token = "${v}"; export const b = n! / 3;\n`],
+  'a file that does not parse': (v) => ['src/%.js', `const = ; i++ / 2; const token = "${v}"; const q = i / 3;\n${tail}`],
+};
+const DB = (rest, scheme = 'mongodb') => `const u = "${scheme}${'://'}${rest}";\n${tail}`;
+const DB_LIVE = {
+  'second host': DB(`app:${DB_PASSWORD}@localhost:27017,db2.acme.net:27017/app`),
+  'last of three hosts': DB(`app:${DB_PASSWORD}@127.0.0.1,[::1]:27017,db3.acme.net/app?replicaSet=a`),
+  'first host': DB(`app:${DB_PASSWORD}@db2.acme.net:27017,localhost/app`),
+  'host.docker.internal': DB(`app:${DB_PASSWORD}@host.docker.internal:5432/app`, 'postgres'),
+  'the query names the host': DB(`app:${DB_PASSWORD}@localhost/app?host=db2.acme.net`, 'postgres'),
+  'no host before the query': DB(`app:${DB_PASSWORD}@/app?host=db2.acme.net`, 'postgres'),
+  'a slash in the password': DB(`app:${DB_PASSWORD}/x@db2.acme.net/app`, 'postgres'),
+};
+const DB_QUIET = {
+  'every host is this machine': DB(`app:${DB_PASSWORD}@localhost:27017,127.0.0.1:27018,[::1]:27019/app`),
+  'one host, this machine': DB(`app:${DB_PASSWORD}@localhost:27017/app`),
+  'a host list with a stand-in password': DB('app:changeme@localhost:27017,db2.acme.net:27017/app'),
+  'a host list and no password': DB('localhost:27017,db2.acme.net:27017/app'),
+};
 const table = (writers, kinds = Object.keys(KIND)) => Object.fromEntries(Object.entries(writers).flatMap(([shape, write]) => kinds.map((kind) => {
   const [rel, body] = write(KIND[kind].v);
   return [`${kind}/${shape}`, { rel, body }];
@@ -151,6 +176,16 @@ describe('a live credential strict blocks is never PASSED under report-first', (
   it('standard: every kind, every shape', () => assertNotWeaker(shapes, SUITES.standard, STRICT_BLOCKS.standard));
   it('containers: the finding on one line, the credential on another', () => assertNotWeaker(table(CONTAINERS), CONTAINER_MODULES, STRICT_BLOCKS.containers));
   it('comparison operands and long lines', () => assertNotWeaker(table(OPERANDS), SUITES.standard, STRICT_BLOCKS.operands));
+
+  it('a division is not a regex: every kind after one', () => assertNotWeaker(table(DIVISIONS), SUITES.standard, STRICT_BLOCKS.divisions));
+  it('every host of a database URL is judged, and a list of this machine only stays quiet', async () => {
+    const cells = (set) => Object.fromEntries(Object.entries(set).map(([name, body]) => [name, { rel: 'src/%.js', body }]));
+    for (const suite of Object.values(SUITES)) {
+      const live = await compare(cells(DB_LIVE), suite);
+      assert.deepEqual([live.strict, live.first], [Object.keys(DB_LIVE), Object.keys(DB_LIVE)]);
+      assert.deepEqual((await compare(cells(DB_QUIET), suite)).first, []);
+    }
+  });
 
   it('every vendor-format kind in a dotenv template, plain, commented, exported, after a synthetic one', async () => {
     const vendor = Object.entries(KIND).filter(([kind]) => !['dburl', 'jwt', 'glpat', 'aiza', 'slackhook'].includes(kind)); // a template's own rule covers the vendor-shaped types

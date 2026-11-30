@@ -20,7 +20,7 @@ const fs = require('fs');
 const path = require('path');
 const { CREDENTIAL_PATTERNS, EXTRA_PROVIDER_FORMATS, NAME_KEYED_KINDS } = require('./credential-formats');
 const { logicalSpans } = require('./logical-spans');
-const { literalKindAt } = require('./source-strip');
+const { ParseIndex } = require('./parse-index');
 const { resolveExpansions } = require('./secret-value-shape');
 const { PLACEHOLDER_VALUE_RE } = require('./env-placeholder');
 const { connectionStringIsDevDefault } = require('./connection-string-mask');
@@ -31,13 +31,15 @@ const PEM_WINDOW_LINES = 200;
 const PEM_MARK_RE = /-----(BEGIN|END) [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g;
 const KEY_MATERIAL_RE = /[A-Za-z0-9+/=]{48,}/g;
 const SYNTHETIC_RUN_RE = /(.)\1{5,}|(.{2,4})\2{3,}/;
-const LOCAL_HOST_RE = /^(?:host\.docker\.internal|localhost\.localdomain)$/i;
+const LOCAL_HOST_RE = /^localhost\.localdomain$/i; // `host.docker.internal` is another machine's name for this one: judged live
+const ODD_USERINFO_RE = /^[a-z][a-z0-9+.-]{0,20}:\/\/[^:@/?#]*:(?!\d{1,5}(?:[/?#,]|$))([^@]*)@/i; // a raw `/`, `?` or `#` in the password, or no host after it
+const QUERY_HOST_RE = /[?&]host(?:addr)?=/i; // replaces the host written before it
+const URL_HOSTS_MAX = 16; // past this the URL counts as live: never a silent pass
 const JWT_RUN_RE = /(?<![\w-])[\w-]+(?:\.[\w-]+){2,}/g;
 const JOINED_LITERALS_RE = /(["'`])\s*\+\s*\1/g;
 const JS_FILE_RE = /\.(?:[cm]?jsx?|tsx?)$/i;
 const URL_CONTEXT = 200; // characters of the line around a URL a stand-in test may read
 const URL_MAX = 4096;
-const REGEX_ASKS_PER_LINE = 64; // past this a candidate counts as live: never a silent pass
 const SHORTEST_FORMAT = 16; // characters; no format is shorter
 const DIRECT_READ_MAX = 64 * 1024 * 1024;
 
@@ -102,21 +104,43 @@ function* jwts(text) {
   }
 }
 
+/** `[userinfo prefix, password, hosts, rest]` of a resolved database URL. */
+function urlParts(resolved) {
+  const plain = resolved.match(DB_URL_PARTS_RE);
+  const odd = plain && plain[2] ? null : resolved.match(ODD_USERINFO_RE);
+  const password = odd ? odd[1] : (plain && plain[2]) || '';
+  const start = odd ? odd[0].length : plain ? plain[0].length - plain[3].length : 0;
+  const end = resolved.slice(start).search(/[/?#]/);
+  const authority = end === -1 ? resolved.slice(start) : resolved.slice(start, start + end);
+  return [resolved.slice(0, start), password, authority.split(',').filter(Boolean), resolved.slice(start + authority.length)];
+}
+
+/** One URL with at most one host: a real password on a host that is not this machine? */
+function hostUrlIsLive(url, before, follows) {
+  const context = before + url + follows;
+  work.chars += url.length + context.length + follows.length;
+  if (shared._databaseUrlIsPlaceholder(url, false, context) || connectionStringIsDevDefault(url, context)) return false;
+  const [, password, [host = '']] = urlParts(resolveExpansions(url));
+  if (!password && !queryCarriesPassword(url)) return false;
+  const name = host.startsWith('[') ? host.replace(/\].*$/, ']') : host.split(':')[0];
+  return QUERY_HOST_RE.test(url) || !(LOOPBACK_HOST_RE.test(name) || LOCAL_HOST_RE.test(name));
+}
+
 /**
  * A database URL with a real password on a host that is not this machine
- * (lead decision 2026-11-30: it keeps blocking). A URL spelled as adjacent
- * string literals is re-joined; several in one unquoted run are judged each.
+ * (lead decision 2026-11-30: it keeps blocking). Every host of a host list is
+ * judged. A URL spelled as adjacent string literals is re-joined; several in
+ * one unquoted run are judged each.
  */
 function databaseUrlIsLive(match, line, at) {
   const follows = line.slice(at + match.length, at + match.length + 16);
   const spelled = /^(["'`])\s*\+\s*\1/.test(follows) ? line.slice(at, at + URL_MAX).replace(JOINED_LITERALS_RE, '').split(/['"`\s]/)[0] : match;
+  const before = line.slice(Math.max(0, at - URL_CONTEXT), at);
   return spelled.split(/[,;|](?=[a-z][a-z0-9+.-]{0,20}:\/\/)/i).some((piece) => {
     const url = piece.slice(0, URL_MAX);
-    const context = line.slice(Math.max(0, at - URL_CONTEXT), at) + url + follows;
-    work.chars += url.length + context.length + follows.length;
-    if (shared._databaseUrlIsPlaceholder(url, false, context) || connectionStringIsDevDefault(url, context)) return false;
-    const [, , password = '', host = ''] = resolveExpansions(url).match(DB_URL_PARTS_RE) || [];
-    return Boolean(password || queryCarriesPassword(url)) && !LOOPBACK_HOST_RE.test(host) && !LOCAL_HOST_RE.test(host);
+    const [prefix, , hosts, rest] = urlParts(resolveExpansions(url));
+    if (hosts.length < 2) return hostUrlIsLive(url, before, follows);
+    return hosts.length > URL_HOSTS_MAX || hosts.some((host) => hostUrlIsLive(prefix + host + rest, before, follows));
   });
 }
 
@@ -155,17 +179,34 @@ function pemHeaders(lines) {
   return live;
 }
 
-/** Is column `col` of line `i` inside a regex literal? Blank-masked prefixes share one answer, so no walk repeats. */
-function regexReader(lines, masked) {
-  const memo = new Map();
-  let above = -1;
-  const lastText = masked.map((l, i) => { const at = above; if (l.trim()) above = i; return at; });
+/**
+ * Is column `col` of line `i` inside a regex literal, PROVEN by a parse of the
+ * whole file? No parse (another dialect, a syntax error, no parser) proves
+ * nothing, and the answer is no: the value is judged, never skipped.
+ */
+function regexReader(content, rel, parseIndex) {
+  let ranges = null;
+  const starts = [0]; // offset of each line
+  for (const m of content.matchAll(/\r?\n/g)) starts.push(m.index + m[0].length);
+  const read = () => {
+    const parsed = (parseIndex || new ParseIndex()).parse(rel, content);
+    ranges = [];
+    if (!parsed.ok || parsed.dialect !== 'estree') return;
+    const open = [parsed.ast]; // a stack of our own: a long `+` chain nests deeper than the call stack
+    while (open.length > 0) {
+      const node = open.pop();
+      if (node.type === 'Literal' && node.regex) ranges.push([node.start, node.end]);
+      else for (const child of Object.values(node)) if (child && typeof child === 'object') open.push(child);
+    }
+    ranges.sort((a, b) => a[0] - b[0]);
+  };
   return (i, col) => {
-    if (col < 0 || (masked[i] || '')[col] === lines[i][col]) return false;
-    const key = (masked[i] || '').search(/\S/);
-    if (key !== -1 && key < col) { work.chars += col; return literalKindAt(lines, masked, i, col) === 'regex'; }
-    if (!memo.has(lastText[i])) memo.set(lastText[i], literalKindAt(lines, masked, i, col) === 'regex');
-    return memo.get(lastText[i]);
+    if (ranges === null) read();
+    const offset = starts[i] + col;
+    let lo = 0;
+    let hi = ranges.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (ranges[mid][0] <= offset) lo = mid + 1; else hi = mid; }
+    return lo > 0 && offset < ranges[lo - 1][1];
   };
 }
 
@@ -184,14 +225,12 @@ function* candidates(line, only) {
   }
 }
 
-/** The first live value of `line`, or null. `skip` holds values already judged; `inRegex` is asked a bounded number of times. */
+/** The first live value of `line`, or null. `skip` holds values already judged. */
 function liveIn(line, only, inRegex, skip) {
-  let asked = 0;
   for (const c of candidates(line, only)) {
     if (skip && skip.has(c.value)) continue;
     if (!c.live()) continue;
-    if (inRegex && asked < REGEX_ASKS_PER_LINE) { asked += 1; if (inRegex(c.index)) continue; }
-    return c;
+    if (!(inRegex && inRegex(c.index))) return c;
   }
   return null;
 }
@@ -208,7 +247,7 @@ function liveFormatHits(content, rel, options = {}) {
   const lines = content.split(/\r?\n/);
   const hits = new Map();
   const js = JS_FILE_RE.test(rel);
-  const inRegex = js ? regexReader(lines, shared._maskedLines(content, rel)) : null;
+  const inRegex = js ? regexReader(content, rel, options.parseIndex) : null;
   lines.forEach((line, i) => {
     if (line.length < SHORTEST_FORMAT) return;
     let hit = liveIn(line, only, inRegex && ((col) => inRegex(i, col)), null);
