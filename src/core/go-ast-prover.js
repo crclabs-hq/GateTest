@@ -13,7 +13,7 @@ const { isTestPath } = require('./test-paths');
 const { sprintfNumericOnly } = require('./go-sprintf-numeric');
 const { sprintfNamesOnly, queryNamesOnly } = require('./go-sql-name-position');
 const { BLOCK_KW, findAssign, opensHeader, nestedBodies, withBlockScope } = require('./go-block-walker');
-const { buildInterproc, noteStatement, callTaint, wrapperSinks, seedCallbackParams, packageSummaries } = require('./go-interproc');
+const { buildInterproc, shadowedNames, callTaint, wrapperSinks, seedCallbackParams, packageSummaries } = require('./go-interproc');
 
 const THREE_OPS = new Set(['...', '<<=', '>>=', '&^=']);
 const TWO_OPS = new Set([':=', '==', '!=', '<=', '>=', '&&', '||', '<-', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<', '>>', '&^']);
@@ -22,6 +22,7 @@ const CONT_OPS = new Set(['+', '-', '*', '/', '%', '&', '|', '^', '&&', '||', '=
 const REQ_METHODS = new Set(['FormValue', 'PostFormValue', 'PathValue', 'Cookie', 'Param', 'Query', 'DefaultQuery', 'PostForm', 'GetHeader']);
 const SQL_METHODS = new Set(['Query', 'QueryContext', 'Exec', 'ExecContext', 'QueryRow', 'QueryRowContext']);
 const SQL_CTX = new Set(['QueryContext', 'ExecContext', 'QueryRowContext']);
+const EXEC_FNS = new Set(['Command', 'CommandContext']); const FILE_FNS = new Set(['ReadFile', 'Open', 'OpenFile']);
 const SHELL_BINS = new Set(['sh', '/bin/sh', 'bash', '/bin/bash', 'zsh', '/bin/zsh', 'dash', '/bin/dash', 'ash', '/bin/ash', 'cmd', 'cmd.exe', 'powershell', 'powershell.exe', 'pwsh']);
 const SHELL_FLAGS = new Set(['-c', '-lc', '/c', '/C', '-Command', '-command']);
 const NUM_CASTS = new Set(['int', 'int8', 'int16', 'int32', 'int64', 'uint', 'uint8', 'uint16', 'uint32', 'uint64', 'float32', 'float64', 'bool', 'uintptr']);
@@ -300,7 +301,7 @@ function scanStatement(tokens, start, end, pairs, imp, ctx, findings, lhsSens, l
         }
       }
     }
-    if (isPkg(recv, imp, 'os/exec', 'exec') && (fn === 'Command' || fn === 'CommandContext')) {
+    if (isPkg(recv, imp, 'os/exec', 'exec') && EXEC_FNS.has(fn)) {
       const ci = fn === 'CommandContext' ? 1 : 0;
       if (args[ci]) {
         const [ca, cb] = trimRange(tokens, args[ci][0], args[ci][1]);
@@ -321,7 +322,7 @@ function scanStatement(tokens, start, end, pairs, imp, ctx, findings, lhsSens, l
       }
     }
     const isServe = isPkg(recv, imp, 'net/http', 'http') && fn === 'ServeFile';
-    if (isServe || (isPkg(recv, imp, 'os', 'os') && (fn === 'ReadFile' || fn === 'Open' || fn === 'OpenFile')) || (isPkg(recv, imp, 'io/ioutil', 'ioutil') && fn === 'ReadFile')) {
+    if (isServe || (isPkg(recv, imp, 'os', 'os') && FILE_FNS.has(fn)) || (isPkg(recv, imp, 'io/ioutil', 'ioutil') && fn === 'ReadFile')) {
       const pa = args[isServe ? 2 : 0];
       if (pa) {
         const src = exprTaintSource(tokens, pa[0], pa[1], pairs, ctx.scope, imp);
@@ -354,7 +355,6 @@ function scanStatement(tokens, start, end, pairs, imp, ctx, findings, lhsSens, l
 function analyzeBlock(tokens, start, end, pairs, imp, ctx, findings) {
   ctx.work.blocks += 1;
   for (const [sStart, sEnd] of splitStatements(tokens, start, end, pairs)) {
-    noteStatement(tokens, sStart, sEnd, pairs, imp, ctx, HELPERS);
     const assign = findAssign(tokens, sStart, sEnd, pairs);
     let lhsSens = false;
     let lhsTargets = [];
@@ -407,7 +407,7 @@ function analyzeBlock(tokens, start, end, pairs, imp, ctx, findings) {
 }
 
 const makeCtx = (filePath, fnStart, fnSensitive, extra) => ({ filePath, isTestFile: isTestPath(String(filePath || 'main.go')), fnStart, fnSensitive, reportedWeakPkgs: new Set(), seen: new Set(), work: { blocks: 0 }, scope: { tainted: new Map(), ptainted: new Map(), bools: new Map(), weakHashes: new Map(), ip: null }, ...extra });
-const HELPERS = { splitTopLevel, trimRange, isPureStr, exprTaintSource, analyzeBlock, isSensitiveName, tokenizeGo, buildPairMap, parseGoImports, mkCtx: (fnStart, sens) => makeCtx('package.go', fnStart, sens) };
+const HELPERS = { sinkNames: new Set([...SQL_METHODS, ...EXEC_FNS, ...FILE_FNS, 'ServeFile']), splitTopLevel, trimRange, isPureStr, exprTaintSource, analyzeBlock, isSensitiveName, tokenizeGo, buildPairMap, parseGoImports, mkCtx: (fnStart, sens) => makeCtx('package.go', fnStart, sens) };
 
 function analyzeGoSource(source, filePath = 'main.go', _opts = {}) {
   const t0 = Date.now();
@@ -423,8 +423,8 @@ function analyzeGoSource(source, filePath = 'main.go', _opts = {}) {
   const reportedWeakPkgs = new Set(); const seen = new Set();
   const work = { blocks: 0 }; // statement lists walked: each body once, so linear in the source
   const ip = _opts.ip || buildInterproc(tokens, pairs, imp, { ...HELPERS, mkCtx: (fnStart, sens) => makeCtx(filePath, fnStart, sens) });
-  const mkCtx = (fnStart, fnSensitive, params = []) => { const c = makeCtx(filePath, fnStart, fnSensitive, { reportedWeakPkgs, seen, work }); c.scope.ip = ip; for (const n of params) c.scope.ptainted.set(n, { built: false, param: n }); return c; };
-  const nc0 = ip.notChecked.length;
+  const mkCtx = (fnStart, fnSensitive, params = []) => { const c = makeCtx(filePath, fnStart, fnSensitive, { reportedWeakPkgs, seen, work }); c.scope.ip = ip; c.scope.shadow = shadow; c.scope.noProofs = isTestFile; for (const n of params) c.scope.ptainted.set(n, { built: false, param: n }); return c; };
+  const shadow = shadowedNames(tokens, pairs, ip); const nc0 = ip.notChecked.length;
   const pkgCtx = mkCtx(0, false);
   let fnCount = 0;
   for (let i = 0; i < tokens.length;) {
@@ -453,7 +453,7 @@ function analyzeGoSource(source, filePath = 'main.go', _opts = {}) {
       }
     }
   }
-  return { ok: findings.length === 0, status: findings.length > 0 ? 'BLOCKED' : 'PASSED', file: filePath, findings, stats: { tokens: tokens.length, functions: fnCount, parseMs, blocks: work.blocks }, interprocedural: { summarised: ip.fns.size, notChecked: ip.notChecked.slice(nc0), notes: ip.notes } };
+  return { ok: findings.length === 0, status: findings.length > 0 ? 'BLOCKED' : 'PASSED', file: filePath, findings, stats: { tokens: tokens.length, functions: fnCount, parseMs, blocks: work.blocks }, interprocedural: { summarised: ip.fns.size, proven: ip.clean.size, analyses: ip.analyses, notChecked: ip.notChecked.slice(nc0), notes: ip.notes } };
 }
 
 function analyzeGoDirectory(targetDir, opts = {}) {

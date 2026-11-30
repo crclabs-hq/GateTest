@@ -227,7 +227,7 @@ describe('Go bounded interprocedural flow: bounds report NOT CHECKED', () => {
   });
 
   it('a helper chain deeper than the round bound says so', () => {
-    const fns = Array.from({ length: 14 }, (_, i) => `func h${i}(a string) string {\n\treturn ${i === 13 ? 'a' : `h${i + 1}(a)`}\n}`).join('\n');
+    const fns = Array.from({ length: 14 }, (_, i) => `func h${i}(a string) {\n\t${i === 13 ? 'exec.Command("sh", "-c", a).Run()' : `h${i + 1}(a)`}\n}`).join('\n');
     const res = analyzeGoSource(`${HEAD}${fns}\n`, 'main.go');
     assert.equal(res.interprocedural.notes.length, 1);
     assert.match(res.interprocedural.notes[0], /depth bound/);
@@ -256,9 +256,9 @@ describe('Go interprocedural flow with block scopes and advisory SQL parameters'
   const sqlParam = (helper) => analyzeGoSource(`package p\nimport "database/sql"\n${helper}\nfunc g(db *sql.DB, name string) {\n\tdb.Query("SELECT a FROM t WHERE a=" + q(name))\n}\n`, 'main.go')
     .findings.filter((f) => f.rule === 'security:go-sql-param-format').length;
 
-  it('a return inside a func literal is not the function return; its own return is', () => {
+  it('a helper holding a func literal is not modelled, so the argument taint passes through', () => {
     const lit = (ret) => `\tapply(func() string {\n\t\treturn ${ret}\n\t})\n`;
-    assert.equal(viaPick(`${lit('x')}\treturn "ls"`), 0);
+    assert.equal(viaPick(`${lit('x')}\treturn "ls"`), 1);
     assert.equal(viaPick(`${lit('"ls"')}\treturn x`), 1);
   });
 

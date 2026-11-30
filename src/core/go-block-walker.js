@@ -115,4 +115,4 @@ function withBlockScope(scope, walk) {
   }
 }
 
-module.exports = { BLOCK_KW, findAssign, opensHeader, nestedBodies, funcLiteralBody, withBlockScope };
+module.exports = { BLOCK_KW, findAssign, opensHeader, nestedBodies, withBlockScope };
