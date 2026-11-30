@@ -44,7 +44,7 @@ describe('BoundedLru', () => {
 
 describe('the three engine caches are bounded', () => {
   it('SourceCache stays within its character budget and a re-read after eviction returns the same text', () => {
-    const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'runner.js'), 'utf8');
+    const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'source-cache.js'), 'utf8');
     assert.match(src, /new BoundedLru\(\{ maxEntries: SOURCE_CACHE_MAX_ENTRIES, maxWeight: SOURCE_CACHE_MAX_CHARS/);
     assert.doesNotMatch(src, /this\.cache = new Map\(\)/);
   });

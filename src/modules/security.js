@@ -68,13 +68,16 @@ const { gitignoreCovers } = require('../core/gitignore-covers');
 const { findReflectedXss, findHardcodedJwtSecret, REQUEST_DATA_RE } = require('../core/request-sink-rules');
 const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules');
 // The published-example list lives with the module that owns the doctrine
-// (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
-const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
-const { isCredentialShaped, valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert, isEnvNameTableEntry, secretShape } = require('../core/secret-value-shape');
+// (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules; the live-format stamp likewise.
+const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets'); const { liveFormatStamp } = require('../core/live-format-line');
+const { isCredentialShaped, valueNamesSomething, assignmentNamesSomething, envNamesReadIn, isEnvNameTableEntry, secretShape } = require('../core/secret-value-shape');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
+const { maskInterpolations, credentialIsFullyExpanded, connectionStringIsDevDefault } = require('../core/connection-string-mask');
 const { guardedFetch } = require('../core/guarded-fetch');
 const { isOffline } = require('../core/offline');
 const { ParseIndex } = require('../core/parse-index');
+const { scanHardcodedCryptoKeys } = require('../core/crypto-key-scan');
+const { requestSinkRule } = require('../core/request-sink-scan');
 const { analyzeJsTaint } = require('../core/cfg-taint');
 
 // SQL injection via string concatenation or template-literal interpolation
@@ -94,39 +97,6 @@ const SQL_TAINT_SOURCE_RE = /\b(?:req|request|ctx|c)\s*\.(?:body|query|params|he
 const SQL_ASSIGN_RE = /^\s*(?:const|let|var)\s+(\w+)\s*=/;
 const SQL_INJECTION_LOOKAHEAD = 15;
 
-// ---------------------------------------------------------------------------
-// Variable expansions are references, not committed credentials.
-//
-// docker-compose.yml carried
-//     DATABASE_URL: postgresql://${POSTGRES_USER:-gatetest}:${POSTGRES_PASSWORD:-gatetest}@postgres:5432/…
-// and the connection-string rule reported it as a hardcoded credential —
-// twice, blocking the gate. There is no secret on that line: every credential
-// component is a `${VAR:-default}` expansion. Commit ac138e92 had already
-// tried to fix this by switching to that very syntax ("breaks the
-// credential-URL regex", it said) — it did not, because the existing
-// placeholder allow-list only recognises the bare `${VAR}` form. A mitigation
-// that was never measured.
-//
-// The masks are LENGTH-PRESERVING so `match.index` still addresses the real
-// line, and masking is applied to the line rather than skipping it, so a
-// literal secret that merely shares a line with an expansion still fires.
-// The final `\$NAME` alternative carries `\b(?!\s*=)` so it masks a bare
-// expansion USED as a value (`DB_URL=$SECRET`, `redis://$USER:$PASS@h`) but
-// not an identifier being ASSIGNED to (`$apiKey = "…"` — a `$`-prefixed
-// variable name is a JS/Svelte convention, and masking it would hide the
-// keyword the generic key/password rules match on).
-//
-// The `\b` is load-bearing, not decoration. With `(?!\s*=)` alone the engine
-// simply backtracks: `$apiKey` fails the lookahead, so it retries `$apiKe`,
-// which is followed by `y` and passes — masking six of the seven characters
-// and hiding the keyword anyway. `\b` forces a whole identifier, so the
-// alternative either matches all of it or none of it.
-const INTERPOLATION_RE = /\$\{[^}\n]*\}|\{\{[^}\n]*\}\}|\$\([^)\n]*\)|%[A-Za-z_][A-Za-z0-9_]*%|\$[A-Za-z_][A-Za-z0-9_]*\b(?!\s*=)/g;
-// U+0001 is not in any secret pattern's value character class, so a masked
-// expansion cannot itself look like a key, token or quoted password. Only the
-// connection-string rule's `[^:\s]+`/`[^@\s]+` userinfo classes admit it, and
-// `credentialIsFullyExpanded` handles that case.
-const INTERPOLATION_MASK = '\u0001';
 
 /**
  * A source an attacker controls, written where it can be read: the page address (any
@@ -233,161 +203,8 @@ function innerHtmlRhsTainted(lines, i) {
   return taintedText(rhs, i, 0);
 }
 
-function maskInterpolations(line) {
-  return line.replace(INTERPOLATION_RE, (m) => INTERPOLATION_MASK.repeat(m.length));
-}
 
-/**
- * True when a matched `scheme://user:pass@host` has NOTHING literal in the
- * password position — i.e. the password is entirely a masked expansion.
- *
- * `postgresql://${U}:${P}@host`  → expanded, not a secret.
- * `postgresql://${U}:hunter2@host` → password is literal, still a secret.
- */
-function credentialIsFullyExpanded(matchedText) {
-  const schemeEnd = matchedText.indexOf('://');
-  if (schemeEnd === -1) return false;
-  // Userinfo cannot contain `@` (the pattern's own class forbids it), so the
-  // FIRST `@` is the boundary — `lastIndexOf` would over-reach into a path.
-  const at = matchedText.indexOf('@', schemeEnd + 3);
-  if (at === -1) return false;
-  const userinfo = matchedText.slice(schemeEnd + 3, at);
-  const colon = userinfo.lastIndexOf(':');
-  if (colon === -1) return false;
-  const password = userinfo.slice(colon + 1);
-  return password.length > 0 && !password.split('').some((c) => c !== INTERPOLATION_MASK);
-}
-
-/**
- * A connection string whose credential is a DEVELOPMENT DEFAULT, not a leak.
- *
- * prisma/prisma @ HEAD (2026-09-05) produced 12 `security:secret` findings,
- * every one of them this shape:
- *   postgres://postgres:postgres@127.0.0.1:5433/prisma        (CI service)
- *   postgresql://diamond:diamond@localhost:5432/diamond       (7 fixtures)
- *   DATABASE_URL="postgresql://user:password@localhost/mydb"  (init template)
- * Two shapes, both precise:
- *   1. The password IS a credential word — `password`, `secret`, `changeme`.
- *      Nobody's secret is the word "password" (the same principle the
- *      identifier-keyed label rule already applies). Host does not matter.
- *   2. Username and password are IDENTICAL and the host is not routable —
- *      loopback, `localhost`, or a single-label name (`db`, `postgres`: a
- *      docker-compose / k8s service). That is the default credential of a
- *      local container. `postgres:postgres@db.example.com` STILL fires:
- *      a default credential on a reachable host is worse, not better.
- * A distinct password on localhost (`admin:hunter2@localhost`) still fires —
- * it may be the same password the author uses everywhere.
- */
-const PLACEHOLDER_PASSWORD_RE = /^(?:password|passwd|passwort|pwd|pass|secret|changeme|change_me|example|placeholder|x{3,})$/i;
-const LOCAL_HOST_RE = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[?::1\]?|host\.docker\.internal|[a-z0-9_-]+)$/i;
-
-function connectionStringIsDevDefault(matchedText, line) {
-  const schemeEnd = matchedText.indexOf('://');
-  if (schemeEnd === -1) return false;
-  const at = matchedText.indexOf('@', schemeEnd + 3);
-  if (at === -1) return false;
-  const userinfo = matchedText.slice(schemeEnd + 3, at);
-  const colon = userinfo.lastIndexOf(':');
-  if (colon === -1) return false;
-  const user = userinfo.slice(0, colon);
-  const password = userinfo.slice(colon + 1);
-  if (!password) return false;
-  if (PLACEHOLDER_PASSWORD_RE.test(password)) return true;
-  // `.invalid` host / HTML-escaped `&lt;password&gt;`: src/core/secret-value-shape.js.
-  if (connectionStringIsInert(matchedText, line)) return true;
-  const host = matchedText.slice(at + 1).split(/[/:?#]/)[0];
-  return user === password && LOCAL_HOST_RE.test(host);
-}
-
-// ---------------------------------------------------------------------------
-// Math.random() is a SECURITY finding only when the value is a credential.
-//
-// The previous rule keyed on `id`, `code`, `key`, `reset`, `invite` as bare
-// SUBSTRINGS of the assignment target. nestjs/nest @ HEAD (2026-09-05): five
-// blocking findings, all `id = Math.random()` — a request-context id
-// (`packages/core/helpers/context-id-factory.ts:14`), two Kafka fixture
-// entity ids, a request-logger id. trpc: ten, all `id:` / `nonce` in tests
-// and examples. None was a secret. `id` also matched INSIDE `valid`, `grid`,
-// `paid`; `key` matched React's `key: Math.random()` list anti-pattern;
-// `code` matched `statusCode`, `zipCode`.
-//
-// Identifiers are split into WORDS (camelCase, snake_case, kebab, dotted
-// member chains) and judged as words, Doctrine §5: tokens, not substrings.
-//   sensitive on their own:  token secret nonce otp password passcode pin
-//                            session salt csrf xsrf apikey totp
-//   sensitive when qualified: `key` after api/secret/private/signing/…
-//                             `code` after verification/confirm/activation/…
-//   never, whatever else is on the identifier: timeout delay interval ttl
-//                             jitter backoff expiry — those are the words
-//                             that make `sessionTimeout = base * Math.random()`
-//                             a retry, not a credential.
-// One extra shape: the SMS-OTP snippet `Math.floor(100000 + Math.random() *
-// 900000)` assigned to a bare `code`/`digits` — the digit range is the tell.
-// ---------------------------------------------------------------------------
-const RANDOM_SENSITIVE_WORDS = new Set([
-  'token', 'secret', 'nonce', 'otp', 'password', 'passwd', 'passcode', 'pin',
-  'session', 'sessionid', 'salt', 'csrf', 'xsrf', 'apikey', 'totp', 'mfa', '2fa',
-]);
-const RANDOM_KEY_QUALIFIERS = new Set([
-  'api', 'secret', 'private', 'signing', 'sign', 'encryption', 'encrypt',
-  'session', 'access', 'auth', 'license', 'licence', 'recovery', 'master',
-  'hmac', 'jwt', 'shared', 'client', 'consumer', 'app',
-]);
-const RANDOM_CODE_QUALIFIERS = new Set([
-  'verification', 'verify', 'confirmation', 'confirm', 'activation', 'activate',
-  'reset', 'auth', 'authorization', 'authorisation', 'otp', 'security', 'access',
-  'recovery', 'invite', 'invitation', 'sms', 'login', 'signin', 'backup',
-  'onetime', 'one', 'totp', 'mfa', '2fa', 'pin', 'referral', 'promo', 'coupon',
-]);
-const RANDOM_VOID_WORDS = new Set([
-  'timeout', 'delay', 'interval', 'ttl', 'duration', 'expiry', 'expires',
-  'expiration', 'jitter', 'backoff', 'index', 'offset', 'count', 'length',
-  'size', 'width', 'height', 'color', 'colour', 'seed', 'sample', 'ratio',
-  'chance', 'probability', 'weight', 'ms', 'seconds', 'millis',
-]);
-const OTP_RANGE_RE = /Math\.floor\s*\([^)]*Math\.random\s*\(\s*\)\s*\*\s*\d{4,}|\d{4,}\s*\+\s*Math\.random\s*\(/;
-
-function identifierWords(ident) {
-  return String(ident)
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean);
-}
-
-function wordsNameACredential(words, line) {
-  if (words.some((w) => RANDOM_VOID_WORDS.has(w))) return false;
-  if (words.some((w) => RANDOM_SENSITIVE_WORDS.has(w))) return true;
-  for (let i = 1; i < words.length; i++) {
-    if (words[i] === 'key' && RANDOM_KEY_QUALIFIERS.has(words[i - 1])) return true;
-    if (words[i] === 'code' && RANDOM_CODE_QUALIFIERS.has(words[i - 1])) return true;
-  }
-  const last = words[words.length - 1];
-  return (last === 'code' || last === 'digits') && OTP_RANGE_RE.test(line);
-}
-
-/**
- * True when the `Math.random()` on `line` feeds a credential-shaped value:
- * the assignment / property target's words name a credential, or — for the
- * `toString(36|16)` "make me a string" idiom — any identifier on the line
- * does (`res.cookie('sessionId', Math.random().toString(36))`).
- */
-function mathRandomIsSecuritySensitive(line) {
-  const at = line.search(/Math\.random\s*\(/);
-  if (at === -1) return false;
-  // Quoted prose cannot supply the target (`"token = Math.random()"`); the
-  // quoted NAMES are still consulted by the toString fallback below.
-  const lhs = line.slice(0, at).replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/g, (q) => ' '.repeat(q.length));
-  const targetRe = /([\w$.]+)\s*[:=](?!=)/g;
-  let target = null;
-  let m;
-  while ((m = targetRe.exec(lhs)) !== null) target = m[1];
-  if (target && wordsNameACredential(identifierWords(target), line)) return true;
-  if (!/\.toString\s*\(\s*(?:36|16|32)\s*\)/.test(line)) return false;
-  const idents = line.match(/[A-Za-z_$][\w$]*/g) || [];
-  return idents.some((id) => id !== 'Math' && wordsNameACredential(identifierWords(id), line));
-}
+const { mathRandomIsSecuritySensitive } = require('../core/security-random-sensitivity');
 
 // ---------------------------------------------------------------------------
 // A SQL splice made only of CONSTANTS is not an injection.
@@ -813,7 +630,8 @@ class SecurityModule extends BaseModule {
       ['path traversal', () => this._checkPathTraversal(projectRoot, result)],
       // Request data reflected into an HTML response; a literal JWT secret
       ['reflected XSS', () => this._checkReflectedXss(projectRoot, result)],
-      ['hardcoded JWT secret', () => this._checkHardcodedJwtSecret(projectRoot, result)],
+      // + CWE-321: a literal key reaching createCipheriv / HMAC / jwt / importKey / AES.new (AST, src/core/ast-crypto-keys*.js); one budgeted step, after the JWT rule so it never double-reports a secret
+      ['hardcoded JWT secret', () => { this._checkHardcodedJwtSecret(projectRoot, result); scanHardcodedCryptoKeys(this, projectRoot, result); }],
       // Scan for hardcoded secrets, API keys, tokens, and passwords
       ['secret scan', () => this._scanForSecrets(projectRoot, result)],
       // Session tokens in URLs, configuration facts in responses, keys made
@@ -1080,7 +898,9 @@ class SecurityModule extends BaseModule {
       // moved onto the masked line: the raw form had skipped prisma only
       // because `[^)]*` stopped at a `)` inside the SQL string, and had
       // flagged got's RegExp because `[^)]*` ran through the regex body.
-      { regex: /(?:\b(?:child_process|childProcess|cp)\.|(?<![\w$.]))(?:exec|execSync)\s*\(\s*(?!\[)[^)]*(?:\+|\$\{)/g, name: 'shell exec with interpolated input', severity: 'critical' },
+      { regex: /(?:\b(?:child_process|childProcess|cp)\.|(?<![\w$.]))(?:exec|execSync)\s*\(\s*(?!\[)(?:[^)]*(?:\+|\$\{)|(?:req|request)\.(?:query|body|params)\b)/g, name: 'shell exec with interpolated input', severity: 'critical' },
+      // PR 10089: a bare request value as the command, and the call chained off the require (the mask blanks the module name).
+      { regex: /require\s*\(\s*['"](?:node:)?child_process['"]\s*\)\s*\.\s*(?:exec|execSync)\s*\(\s*(?!\[)(?:[^)]*(?:\+|\$\{)|(?:req|request)\.(?:query|body|params)\b)/g, name: 'shell exec with interpolated input', severity: 'critical', readsStrings: true },
       { regex: /\$\{.*req\.(params|query|body)/g, name: 'unsanitized user input in template', severity: 'critical' },
       // Not a redirect to an attacker's choice when the target is the request's own
       // path (`req.originalUrl`), or a session property
@@ -2071,31 +1891,9 @@ class SecurityModule extends BaseModule {
     });
   }
 
-  /** Shared walk for the two rules above: one finding per file, test and scanner paths skipped. */
+  /** Shared walk for the two rules above (src/core/request-sink-scan.js). */
   _requestSinkRule(projectRoot, result, finder, spec) {
-    const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
-      ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
-      : /(?:^|\/)tests\//;
-    for (const file of this._within(this._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
-      const relPath = repoRelative(projectRoot, file);
-      if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/')) || this._isTestPath(relPath)) continue;
-      let content;
-      try { content = this._read(file); } catch { continue; }
-      // Cheap text test first: masking is the expensive part, and most files
-      // never mention the sink at all.
-      if (!spec.prefilter.test(content)) continue;
-      const lines = content.split(/\r?\n/);
-      const hit = finder(lines, this._maskedLines(content))[0];
-      if (!hit) continue;
-      result.addCheck(`security:${spec.id}:${relPath}:${hit.line}`, false, {
-        file: relPath,
-        impact: 'high',
-        line: hit.line,
-        severity: 'error',
-        message: spec.message(`${relPath}:${hit.line}`, hit),
-        suggestion: spec.suggestion,
-      });
-    }
+    requestSinkRule(this, projectRoot, result, finder, spec);
   }
 
   _isGitTracked(projectRoot, rel) {
@@ -2257,6 +2055,9 @@ class SecurityModule extends BaseModule {
       const q = matched.match(/['"]([^'"]*)['"]\s*$/);
       if (!q) return false;
       if (isCredentialLabel(q[1]) || valueNamesSomething(q[1])) return true;
+      // `password: "+temporary+"`: the two quotes belong to neighbouring literals of a
+      // concatenation, so the "value" is the operand between them, never a literal credential.
+      if (/^\+[A-Za-z_$][\w$.]*\+$/.test(q[1])) return true;
       const slot = ((ctx && ctx.before) || '') + matched.match(/^[\w$]*/)[0];
       // An error code or enum member of the slot's own name
       // (`password: 'incorrectPassword'`, `RESET_PASSWORD: 'resetPassword'`) and a
@@ -2426,7 +2227,7 @@ class SecurityModule extends BaseModule {
               file: relPath,
               line: i + 1,
               patternType: pattern.name,
-              ...(pattern.identifierKeyed && isTestFile ? { severity: 'warning' } : {}),
+              ...(pattern.identifierKeyed && isTestFile ? { severity: 'warning' } : {}), ...liveFormatStamp(isTestFile, lines, i, { from: match.index, to: match.index + match[0].length }),
               message: `Potential ${pattern.name} found in ${relPath}:${i + 1}`,
               preview: redacted,
               suggestion: 'Move this value to environment variables or a secrets manager. Never commit secrets to source control.',

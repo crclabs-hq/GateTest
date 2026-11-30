@@ -8,6 +8,7 @@
 const BaseModule = require('./base-module');
 const { failureDetails } = require('../core/diagnostic');
 const { marker } = require('../core/inline-markers');
+const { isOptionalEnvSeed } = require('../core/bash-env-seed');
 const { stripShellLiterals } = require('../core/source-strip');
 const { collectShellScripts } = require('../core/shell-files');
 const fs   = require('fs');
@@ -57,30 +58,6 @@ const TOLERANT_EXIT = new Set([
   // so `git remote set-url` / `git push` keep blocking.
   'git remote add',
 ]);
-
-/**
- * An optional seed of a local env file from its checked-in template:
- * `cp .env.example .env || true`. The template is absent in some checkouts by
- * design (trpc main.yml:154 runs the `cp` over a 19-directory matrix of which
- * only one carries a `.env.example`), so a missing source is the answer, not a
- * failure. Judged on BASENAMES — the source must BE a template name and the
- * destination `.env` / `.env.local` — so `not.env.example`, `.env.production`
- * and a build artefact copied into place all keep blocking.
- */
-const ENV_TEMPLATE_BASENAMES = new Set(['.env.example', '.env.sample', '.env.template', '.env.dist']);
-const ENV_SEED_TARGETS = new Set(['.env', '.env.local']);
-function isOptionalEnvSeed(command) {
-  // `${{ matrix.dir }}` holds spaces and would split a path into words.
-  const cmd = String(command).replace(/\$\{\{[^}]*\}\}/g, 'X');
-  const at = cmd.search(/\|\|\s*true\b/);
-  if (at < 0) return false;
-  const words = cmd.slice(0, at).trim().split(/\s+/);
-  if (words[0] !== 'cp') return false;
-  const args = words.slice(1).filter((w) => !w.startsWith('-'));
-  if (args.length !== 2) return false;
-  const base = (p) => p.replace(/^["']|["']$/g, '').split('/').pop();
-  return ENV_TEMPLATE_BASENAMES.has(base(args[0])) && ENV_SEED_TARGETS.has(base(args[1]));
-}
 
 /**
  * Teardown of something that may already be gone, and read-only diagnostics
@@ -590,14 +567,7 @@ function isLiteralFileRm(codeLine) {
   return !/\.\./.test(m[2]);
 }
 
-/**
- * Teardown by NAME: `wp plugin deactivate x`, `wp plugin uninstall x`, `wp post delete 1`.
- * Removing what may already be gone fails exactly as often as the thing is absent, so the
- * `|| true` hides nothing the script goes on to use (wp-graphql bin/setup-wp-env.sh,
- * install-acf.sh, 2026-11-25). Read on the command words, quoted text blanked. `install`,
- * `activate`, `migrate` and `deploy` are NOT here: they bring state into being.
- */
-const TEARDOWN_VERB_RE = /(?:^|[\s;&|(])(?:wp(?:\s+\S+)*?\s+(?:deactivate|uninstall|delete)|(?:[\w.-]+\s+)?(?:deactivate|uninstall))(?=\s|$)/;
+const { TEARDOWN_VERB_RE, OPTIONAL_TOOL_RE, DIAGNOSTIC_DUMP_RE, CLEANUP_FUNCTION_RE, isIdempotentCleanup } = require('./bash-safety-idioms');
 /** Work that brings state into being: a swallow after one keeps its severity wherever the line sits. */
 const STATE_CREATING_RE = /(?<![A-Za-z])(?:build|tests?|deploy|install|migrate|publish|release|provision|apply|push|compile|bundle|activate|restart|start|make|cargo|pytest|jest|vitest|mvn|gradle|pg_dump|mysqldump|rsync|scp|cp|mv|tar|dd|npm\s+ci|psql|mysql|dropdb|helm\s+(?:upgrade|install)|ansible-playbook|aws\s+s3\s+sync|git\s+(?:merge|rebase|commit)|docker\s+run|curl\b[^|;&\n]*-X\s*(?:POST|PUT|DELETE))(?![A-Za-z])/;
 /**
@@ -609,12 +579,6 @@ const STATE_CREATING_RE = /(?<![A-Za-z])(?:build|tests?|deploy|install|migrate|p
 const BLOCKING_WORK_RE = /(?<![A-Za-z])(?:build|tests?|deploy|install|migrate|publish|release|apply|push|compile|bundle|make|cargo|pytest|jest|vitest|mvn|gradle|pg_dump|mysqldump|rsync|scp|cp|mv|tar|dd|exec|npm\s+ci|psql|mysql|dropdb|helm\s+(?:upgrade|install)|ansible-playbook|aws\s+s3\s+sync|git\s+(?:merge|rebase|commit)|docker\s+run|curl\b[^|;&\n]*-X\s*(?:POST|PUT|DELETE))(?![A-Za-z])|git\s+(?:clone|pull|fetch|checkout|reset)\b|systemctl\s+(?:re)?start\b/;
 /** The command without wp-env container names (`tests-cli`, `tests-wordpress`): they are not test runs. */
 const workWords = (cmd) => cmd.replace(/\btests?-(?:cli|wordpress|mysql|db)\b/g, ' ');
-/** `command -v tool >/dev/null && tool args || true`: use the tool when it is installed. */
-const OPTIONAL_TOOL_RE = /^\s*(?:-\s+)?(?:run:\s*)?(?:command\s+-v|which|type(?:\s+-[Pp])?)\s+(["']?)([\w./-]+)\1\s*(?:&>\s*\/dev\/null|>\s*\/dev\/null(?:\s+2>&1)?|2>\s*\/dev\/null)?\s*&&\s*["']?\$?\{?\2\b[^&;|]*(?:&>[^&;|]*)?(?:\|\|\s*true\s*)?$/;
-/** A read-only dump of a log or file: the thing a failure path prints before it exits. */
-const DIAGNOSTIC_DUMP_RE = /^\s*(?:-\s+)?(?:run:\s*)?(?:(?:cat|tail|head|journalctl|dmesg)\b|(?:"[^"]*"|\S+)\s+(?:container\s+|compose\s+)?logs\b)/;
-/** Functions whose whole job is teardown: their body is cleanup scope. */
-const CLEANUP_FUNCTION_RE = /^(?:cleanup|clean_up|teardown|tear_down|shutdown|on_exit|atexit|_?cleanup_\w+|\w+_cleanup|\w+_teardown|stop_\w+|kill_\w+)$/i;
 
 const RULES = [
   {
@@ -802,6 +766,8 @@ class BashSafetyModule extends BaseModule {
       const fileAst = parseBashScript(content);
       for (const sw of fileAst.errorSwallows) {
         if (sw.kind === 'or-colon' || sw.kind === 'devnull-or-colon') continue;
+        // `set +e` inside `$( … )` changes the substitution's own subshell, never the script's errexit (spring-petclinic mvnw:64, 69).
+        if (sw.ruleCode === 'set-e-disabled' && sw.inSubstitution) continue;
         if (!astRulesByLine.has(sw.line)) astRulesByLine.set(sw.line, new Set());
         astRulesByLine.get(sw.line).add(sw.ruleCode);
       }
@@ -834,7 +800,7 @@ class BashSafetyModule extends BaseModule {
         const lineAst = parseBashScript(yamlShell, { startLine: lineNum });
         lineRuleCodes = new Set(
           lineAst.errorSwallows
-            .filter((sw) => sw.kind !== 'or-colon' && sw.kind !== 'devnull-or-colon')
+            .filter((sw) => sw.kind !== 'or-colon' && sw.kind !== 'devnull-or-colon' && !(sw.ruleCode === 'set-e-disabled' && sw.inSubstitution))
             .map((sw) => sw.ruleCode),
         );
       }
@@ -1035,6 +1001,7 @@ class BashSafetyModule extends BaseModule {
     // One optional tool, one command: no second `&&`/`;` step, and not build/test/deploy/state work.
     if (OPTIONAL_TOOL_RE.test(cont) && !STATE_CREATING_RE.test(workWords(cont)) && !BLOCKING_WORK_RE.test(workWords(cont))) return true;
     if (TEARDOWN_VERB_RE.test(cont) && !STATE_CREATING_RE.test(workWords(cont))) return true;
+    if (isIdempotentCleanup(cont, guardedCommandHead(cont), STATE_CREATING_RE.test(workWords(cont)))) return true;
     if (cleanupLines.has(idx) && !STATE_CREATING_RE.test(workWords(cont))) return true;
     if (DIAGNOSTIC_DUMP_RE.test(cont) && />&2\b/.test(cont) && this._failsNext(lines, idx)) return true;
     const head = guardedCommandHead(cont);

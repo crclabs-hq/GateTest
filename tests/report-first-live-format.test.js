@@ -15,6 +15,7 @@ const { makeTempDir } = require('./helpers/tmp-dir');
 const ROOT = path.join(__dirname, '..');
 const standing = require(path.join(ROOT, 'src', 'core', 'rule-standing.js'));
 const { TestResult } = require(path.join(ROOT, 'src', 'core', 'runner.js'));
+const { GateTest } = require(path.join(ROOT, 'src', 'index.js'));
 const SecretsModule = require(path.join(ROOT, 'src', 'modules', 'secrets.js'));
 
 afterEach(() => standing._resetCache());
@@ -88,5 +89,44 @@ describe('report-first: live-format credentials block (invariant 1)', () => {
     const r = await scanTrackedEnv('.env', `STRIPE_KEY=${STRIPE_TEST}\nAWS_ID=${AWS_DOCS}\n`);
     assert.equal(r.checks.some((x) => x.liveFormatCredential === true), false);
     assert.equal(r.blockingErrorChecks.some((x) => x.name === 'secrets:tracked-.env'), false);
+  });
+
+  // A suite that holds `security` and `secrets` reports a credential-named line once, as `security:secret`
+  // (secrets.js `_linesSecurityReports`). The stamp must be on the finding that is reported.
+  async function scanSuite(files) {
+    const dir = makeTempDir('gt-livefmt-suite-');
+    for (const [rel, body] of Object.entries({ 'package.json': '{"name":"x","version":"1.0.0"}', '.gitignore': '.env\n*.pem\n*.key\n', ...files })) {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), body);
+    }
+    const saved = process.env.GATETEST_STANDING_MODE;
+    const prev = process.exitCode;
+    delete process.env.GATETEST_STANDING_MODE;
+    try {
+      const gt = new GateTest(dir, { hosted: true, trust: 'untrusted', silent: true }).init();
+      const r = await gt.runModules(['secrets', 'security'], { suite: 'standard', deferred: [] });
+      return { status: r.gateStatus, checks: r.results.flatMap((m) => m.checks || []) };
+    } finally {
+      process.exitCode = prev; // a BLOCKED in-process scan sets it; the assertions below are the verdict
+      if (saved === undefined) delete process.env.GATETEST_STANDING_MODE; else process.env.GATETEST_STANDING_MODE = saved;
+    }
+  }
+
+  it('FIRE: a live-format key in a credential-named slot blocks when security owns the line', async () => {
+    const { status, checks } = await scanSuite({ 'src/a.js': `const stripeKey = '${STRIPE_LIVE}';\nmodule.exports = { stripeKey };\n` });
+    const c = checks.find((x) => x.name === 'security:secret:src/a.js:1');
+    assert.equal(c.liveFormatCredential, true);
+    assert.equal(c.severity, 'error');
+    assert.equal(status, 'BLOCKED');
+  });
+
+  it('QUIET: a test-format key, a plain password, or the same live key in a test tree does not block', async () => {
+    const { status, checks } = await scanSuite({
+      'src/a.js': `const stripeKey = '${STRIPE_TEST}';\nconst password = 'hunter2hunter2xyz';\nmodule.exports = { stripeKey, password };\n`,
+      'tests/a.test.js': `const stripeKey = '${STRIPE_LIVE}';\nmodule.exports = { stripeKey };\n`,
+    });
+    assert.equal(checks.some((x) => x.name.startsWith('security:secret:src/a.js')), true, 'control: security does report the line');
+    assert.equal(checks.some((x) => x.liveFormatCredential === true), false);
+    assert.notEqual(status, 'BLOCKED');
   });
 });
