@@ -68,8 +68,8 @@ const { gitignoreCovers } = require('../core/gitignore-covers');
 const { findReflectedXss, findHardcodedJwtSecret, REQUEST_DATA_RE } = require('../core/request-sink-rules');
 const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules');
 // The published-example list lives with the module that owns the doctrine
-// (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
-const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
+// (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules; the live-format stamp likewise.
+const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets'); const { liveFormatStamp } = require('../core/live-format-line');
 const { isCredentialShaped, valueNamesSomething, assignmentNamesSomething, envNamesReadIn, isEnvNameTableEntry, secretShape } = require('../core/secret-value-shape');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const { maskInterpolations, credentialIsFullyExpanded, connectionStringIsDevDefault } = require('../core/connection-string-mask');
@@ -2227,7 +2227,7 @@ class SecurityModule extends BaseModule {
               file: relPath,
               line: i + 1,
               patternType: pattern.name,
-              ...(pattern.identifierKeyed && isTestFile ? { severity: 'warning' } : {}),
+              ...(pattern.identifierKeyed && isTestFile ? { severity: 'warning' } : {}), ...liveFormatStamp(isTestFile, lines, i, { from: match.index, to: match.index + match[0].length }),
               message: `Potential ${pattern.name} found in ${relPath}:${i + 1}`,
               preview: redacted,
               suggestion: 'Move this value to environment variables or a secrets manager. Never commit secrets to source control.',

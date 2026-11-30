@@ -14,7 +14,7 @@ const { WALK_EXCLUDES, isSecretScanPath } = require('../core/walk-excludes');
 const { literalKindAt } = require('../core/source-strip');
 const { checkHistory } = require('../core/secret-history');
 const { ParseIndex } = require('../core/parse-index');
-const { findAstReconstructedSecrets } = require('../core/ast-secrets');
+const { findAstReconstructedSecrets } = require('../core/ast-secrets'); const { lineHoldsLiveFormat } = require('../core/live-format-line');
 
 /**
  * Values that ANNOUNCE they are not credentials.
@@ -1920,7 +1920,7 @@ class SecretsModule extends BaseModule {
         if (/^\$\{?[A-Za-z_]/.test(v)) return false;           // ${VAR} / $VAR reference
         return !isFillerValue(v);
       });
-      const liveFormat = !this._isTestPath(filename) && lines.some((l) => this.patterns.some((p) => [...l.matchAll(p.regex)].some((m) => this._couldBeLive(p, m[0], [l], 0))));
+      const liveFormat = !this._isTestPath(filename) && lines.some((_l, i) => lineHoldsLiveFormat(lines, i));
       return live
         ? { severity: 'error', liveFormat, message: `${tracked} and holds at least one real-looking value` }
         : { severity: 'warning', liveFormat, message: `${tracked} — it holds only blanks or placeholders today; a real value will be committed the first time someone fills it in` };
