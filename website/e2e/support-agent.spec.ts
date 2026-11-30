@@ -44,7 +44,7 @@ import { createHash } from "node:crypto";
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import { CUSTOMER_COOKIE_NAME, signCustomerSession } from "../app/lib/customer-session";
 import supportClient from "../app/lib/support/client.js";
-import { openWidget } from "./helpers/support-launcher";
+import { scrollToLauncher } from "./helpers/support-launcher";
 
 const { stateLabel, serialiseCopy, STORAGE_KEY, PERSON_REQUEST_MESSAGE, LABELS, PAGE_SCOPE, announcement, ownerFromMe } = supportClient;
 
@@ -103,6 +103,18 @@ async function stubMe(page: Page, who: () => { login: string; email: string } | 
     const w = who();
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(w ? { ...w, admin: false } : { authenticated: false }) });
   });
+}
+
+async function openWidget(page: Page, path = "/", seed: string | null = null, { phone = false } = {}) {
+  await page.goto(path);
+  await page.evaluate(([key, value]) => (value === null ? localStorage.removeItem(key as string) : localStorage.setItem(key as string, value)), [STORAGE_KEY, seed]);
+  await page.reload();
+  const launcher = phone ? await scrollToLauncher(page) : page.getByRole("button", { name: "Open support chat" });
+  await expect(launcher).toBeVisible();
+  await launcher.click();
+  const dialog = page.getByRole("dialog", { name: "GateTest support chat" });
+  await expect(dialog).toBeVisible();
+  return dialog;
 }
 
 async function ask(scope: Locator, text: string) {

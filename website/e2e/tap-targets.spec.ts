@@ -45,6 +45,9 @@ test.describe("GT-07 tap targets @ 390x844", () => {
     await footer.scrollIntoViewIfNeeded();
     const links = await linkBoxes(footer);
     expect(links.length).toBeGreaterThan(0);
-    expect(links.filter((b) => !b.shown || b.height < 24), "footer links not shown, or under 24px").toEqual([]);
+    for (const link of links) {
+      expect(link.shown, `${link.text} is drawn`).toBe(true);
+      expect(link.height, `${link.text} height`).toBeGreaterThanOrEqual(24);
+    }
   });
 });
