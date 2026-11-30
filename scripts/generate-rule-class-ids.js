@@ -10,11 +10,9 @@
  *
  * The list is read off our own source: every string or template literal under
  * src/ shaped like an id (`module:rule:${expr}:...`) whose root a module emits.
- * literal segments are listed with every prefix, and the id stops at the first
- * `${...}` segment, which may be a path, a package, a host or a variable name.
- * A head in ENUM_HEADS is expanded to the string literals OUR source gives it;
- * a value our source does not spell can never be listed, so neither a new
- * constructor nor a wrong ENUM_HEADS entry can leak.
+ * literal segments are listed with every prefix, and the id stops at the first `${...}` segment.
+ * A head in ENUM_HEADS is expanded to the string literals OUR source gives it: a value our source
+ * does not spell is never listed, so neither a new constructor nor a wrong entry can leak.
  * tests/rule-class-id.test.js regenerates the list and compares.
  *
  * Usage: node scripts/generate-rule-class-ids.js [--write|--check]
