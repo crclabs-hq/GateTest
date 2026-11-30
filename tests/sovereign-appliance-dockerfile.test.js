@@ -62,6 +62,13 @@ describe('Sovereign Appliance Dockerfile Hardening', () => {
     assert.deepStrictEqual(entrypoint && entrypoint.execForm, ['node', '/app/bin/gatetest.js']);
   });
 
+  it('the image copies packs/ (the bundled commercial packs); a Dockerfile without it is detected', () => {
+    const copies = (text) => text.split('\n').filter((l) => /^COPY\s+(?!--from)/.test(l)).map((l) => l.split(/\s+/)[1]);
+    assert.ok(copies(fs.readFileSync(DOCKERFILE_PATH, 'utf8')).includes('packs'), 'Dockerfile must COPY packs');
+    assert.ok(fs.existsSync(path.join(__dirname, '..', 'packs')), 'packs/ exists in the repo');
+    assert.ok(!copies('FROM node:22\nCOPY src ./src\n').includes('packs'), 'control: missing COPY packs is detected');
+  });
+
   it('passes GateTest DockerfileModule with zero findings and catches an unhardened control Dockerfile', async () => {
     const checks = await scanDir(APPLIANCE_DIR);
     const failed = checks.filter((c) => !c.passed);

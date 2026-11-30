@@ -30,6 +30,7 @@ Until a box timer or a commit-back flow exists, refresh it by hand and merge the
 1. `node scripts/generate-patch-floors.js`
 2. Commit `data/patch-floors.json` on a branch, open the PR on Merjax.
 
-The box can also point `GATETEST_PATCH_FLOORS` at a file outside the git tree (for example
-`/var/lib/gatetest/patch-floors.json`) written by a timer running the generator with `--out`; the
-reader takes that path first. That timer needs the box (Craig's hands) and is not in this PR.
+The box runs `gatetest-patch-floors.timer` (`scripts/deploy/systemd/`, daily 03:17) for this: the
+timer writes `/var/lib/gatetest/patch-floors.json`, outside the git tree, and the web unit sets
+`GATETEST_PATCH_FLOORS` to that path (the reader takes it first; install steps in
+`scripts/deploy/systemd/README.md`). Installing the pair on the box needs root and is a post-merge step.
