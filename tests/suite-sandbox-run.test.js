@@ -119,7 +119,7 @@ describe('the suite in flight ends with the scan', { skip: process.platform === 
     write('real/src/m.js', 'module.exports = (a, b) => a + b;\n');
     write('real/node_modules/x.txt', '');
     // The suite and a child of its own: both pids must be gone.
-    write('real/t.js', "const fs = require('fs'); const c = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' }); fs.appendFileSync(process.env.PIDS, process.pid + '\\n' + c.pid + '\\n'); setTimeout(() => {}, 60000);");
+    write('real/t.js', "const fs = require('fs'); const c = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' }); fs.appendFileSync(process.env.PIDS, process.pid + '\\n' + c.pid + '\\n'); setInterval(() => fs.mkdirSync(__dirname + '/again', { recursive: true }), 1); setTimeout(() => {}, 60000);"); // a suite still alive puts its removed sandbox back
     write('drive.js', `
 const M = require(${JSON.stringify(path.join(ROOT, 'src/modules/mutation.js'))});
 const fs = require('fs'); const how = process.argv[2];
@@ -191,6 +191,6 @@ const t = setInterval(() => { if (!ready()) return; clearInterval(t); if (how ==
     const M = require('../src/modules/mutation');
     const checks = [];
     await new M().run({ checks, addCheck: (name, passed, m) => checks.push(m.message) }, { projectRoot: root, getModuleConfig: () => ({}) });
-    assert.ok(checks.some((m) => /does not pass in the sandbox copy/.test(m) && /reads files from the real HOME fails in the copy/.test(m)), checks.join('\n'));
+    assert.ok(checks.some((m) => /does not pass in the sandbox copy/.test(m) && /with a HOME and temp directory of its own: one that reads files from the real HOME fails in the copy/.test(m)), checks.join('\n'));
   });
 });

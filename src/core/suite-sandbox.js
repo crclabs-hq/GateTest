@@ -213,7 +213,7 @@ const LIVE = new Set();
 
 /** SIGKILL a contained run. Only while its leader is unreaped: the id is then still ours, never a reused one. */
 function killGroup(child) {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  if (!child.pid || !LIVE.has(child)) return; // it leaves LIVE in the 'exit' event, when libuv has just reaped it
   try {
     if (WIN) spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
     else process.kill(-child.pid, 'SIGKILL');
