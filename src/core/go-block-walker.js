@@ -81,11 +81,15 @@ function nestedBodies(tokens, start, end, pairs) {
   // Bare block, or a labeled keyword statement whose own recursion the label hid.
   if (tokens[head] && tokens[head].value === '{' && pairs[head] > head) bodies.push([head, pairs[head]]);
   else if (kwStmt && first > start) for (const b of top) bodies.push([b, pairs[b]]);
+  // The caller's keyword recursion walks every outermost brace of a keyword statement, parenthesised
+  // func literals included; naming one here too would walk it twice per level (2^depth).
+  if (kwStmt && first === start) return bodies;
+  const listed = new Set(bodies.map(([o]) => o));
   for (let i = start; i < end; i += 1) {
+    if (listed.has(i)) { i = pairs[i]; continue; } // its own walk reaches what it holds
     const b = funcLiteralBody(tokens, i, end, pairs);
-    if (b < 0) continue;
-    // Top-level braces of a keyword statement are analysed by the caller already.
-    if (!(kwStmt && first === start && top.has(b)) && !bodies.some(([o]) => o === b)) bodies.push([b, pairs[b]]);
+    if (b < 0 || listed.has(b)) continue;
+    bodies.push([b, pairs[b]]);
     i = pairs[b];
   }
   return bodies.sort((a, b) => a[0] - b[0]);
