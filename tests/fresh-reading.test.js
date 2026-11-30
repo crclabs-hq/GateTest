@@ -172,6 +172,28 @@ describe('the surfaces', () => {
     assert.equal(v.checkedAt, new Date(at).toISOString());
     assert.equal(v.ok, false);
   });
+  it('the AI provider answer: past 15 min it is asked again; CONTROL inside, the check carries the time it was asked', async () => {
+    const saved = { ...process.env };
+    const realFetch = global.fetch;
+    delete process.env.ANTHROPIC_API_KEY;
+    Object.assign(process.env, { AI_BASE_URL: 'http://127.0.0.1:4141/v1', DATABASE_URL: 'postgres://u:p@127.0.0.1:5432/x_test' });
+    global.fetch = async () => ({ status: 200, text: async () => '{}' });
+    try {
+      const ai = async (age) => {
+        const at = Date.now() - age;
+        const unstable_cache = (fn, keys) => (keys[0].startsWith('health-ai') ? async () => ({ at, value: 'dead' }) : fn);
+        return { at, r: (await load('app/lib/health-deep.ts', { 'next/cache': { unstable_cache } }).getRequiredCheckResults()).ai };
+      };
+      const kept = await ai(600_000);
+      assert.deepEqual([kept.r.status, kept.r.checkedAt], ['down', new Date(kept.at).toISOString()]);
+      const asked = await ai(1_000_000);
+      assert.equal(asked.r.status, 'ok');
+      assert.ok(Date.now() - Date.parse(asked.r.checkedAt) < 60_000);
+    } finally {
+      global.fetch = realFetch;
+      for (const k of ['ANTHROPIC_API_KEY', 'AI_BASE_URL', 'DATABASE_URL']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+    }
+  });
   const loadPublic = (entry, mapper) => load('app/lib/public-status-collect.ts', {
     'next/cache': { unstable_cache: heldCache(entry) },
     'next/server': { NextRequest: class {} },
