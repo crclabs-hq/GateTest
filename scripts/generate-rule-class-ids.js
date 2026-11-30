@@ -43,10 +43,10 @@ const HEADS_BY_NAMES = {
   feature: ['compat:css:${feature}', 'compat:css:vendor-only:${feature}'],
   hit: ['terraform:${h.id}'],
   id: ['cookie-sec:${f.id}', 'cookie-sec:${rule.id}', 'security:${spec.id}', 'sql:${f.id}', 'tls-security:${hit.id}',
-    'tls-security:${rule.id}', 'web-headers:${f.id}'],
-  'id,ruleId,TEST_INTEGRITY_RULE_IDS': ['fake-fix:${engine}:${f.ruleId}'],
-  kind: ['resource-leak:${pattern.kind}'],
-  name: ['security:${pattern.name}', 'wp-malware:${pattern.name}'],
+    'terraform:open-port:${id}', 'tls-security:${rule.id}', 'web-headers:${f.id}'],
+  '=ai:error,=ai:info,=ai:warning,id,ruleId,TEST_INTEGRITY_RULE_IDS': ['fake-fix:${engine}:${f.ruleId}'],
+  kind: ['dependencies:lockfile-drift:${f.kind}', 'resource-leak:${pattern.kind}'],
+  name: ['security:${pattern.name}', 'security:header:${req.name}', 'wp-malware:${pattern.name}'],
   'ogTags,twitterTags': ['seo:${tag}'],
   rule: ['ci-security:${f.rule}', 'estate:${t.rule}', 'forensicStub:${h.rule}', 'noSlop:${h.rule}', 'security:${f.rule}', 'sql:${rule}'],
   shape: ['redos:${legacy}', 'redos:${shape}'],
@@ -59,7 +59,7 @@ const ENUM_HEADS = Object.fromEntries(Object.entries(HEADS_BY_NAMES).flatMap(([n
 const STATIC_OK = /^[A-Za-z0-9_.@*-]*$/;
 const ROOT_OK = /^[A-Za-z][A-Za-z0-9-]{1,39}$/;
 // An enum value: a kebab rule token, two of them (`og:title`), or a JS API (`Object.hasOwn`).
-const VALUE_OK = /^(?:[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?::[a-z0-9-]+)?|[A-Z][a-z]+\.[a-z][A-Za-z]+|structuredClone)$/;
+const VALUE_OK = /^(?:[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?::[a-z0-9-]+)?|[A-Z][A-Za-z]+\.[a-z][A-Za-z]+|structuredClone)$/;
 
 const isDynamic = (seg) => seg.includes('${');
 const isNode = (n) => n && typeof n.type === 'string';
@@ -175,12 +175,25 @@ function buildIds(constructors, values) {
   return [...ids].sort();
 }
 
-/** The ids our source emits exactly; a root also needs no `root:${...}`, which would pool into it. */
-function wholeIds(constructors) {
-  const isParent = new Set(constructors.flatMap(({ segs }) => segs.slice(1).map((_, i) => segs.slice(0, i + 1).join(':'))));
+/** Where a constructor's id ends: its last segment, or a next one no head lists that is all `${...}` (a location, a customer's name). */
+function endsOf({ segs }, values) {
+  let ends = [''];
+  for (const [i, seg] of segs.entries()) {
+    const listed = isDynamic(seg) ? values.get(segs.slice(0, i + 1).join(':')) : [seg];
+    if (!listed) return /^\$\{[^}]*\}$/.test(seg) ? ends : [];
+    // `ai` beside `ai:error` is the head of a template, not a value.
+    ends = ends.flatMap((p) => listed.filter((o) => !listed.some((v) => v.startsWith(`${o}:`))).map((o) => (p ? `${p}:${o}` : o)));
+  }
+  return ends;
+}
+
+/** The parents our source emits as a rule of their own; a root must be emitted exactly, with no `root:${...}` to pool into it. */
+function wholeIds(constructors, values) {
+  const parents = new Set(buildIds(constructors, values).map((id) => id.slice(0, id.lastIndexOf(':'))));
   const pooledRoots = new Set(constructors.filter(({ segs }) => segs.length > 1 && isDynamic(segs[1])).map(({ segs }) => segs[0]));
-  return constructors.filter(({ segs }) => !segs.some(isDynamic) && (segs.length === 1 ? !pooledRoots.has(segs[0]) : isParent.has(segs.join(':'))))
-    .map(({ segs }) => segs.join(':')).sort();
+  const roots = constructors.filter(({ segs }) => segs.length === 1 && !pooledRoots.has(segs[0])).map(({ segs }) => segs[0]);
+  const rules = constructors.flatMap((c) => endsOf(c, values)).filter((id) => id.includes(':') && parents.has(id));
+  return [...new Set([...roots, ...rules])].sort();
 }
 
 function generate(enumHeads = ENUM_HEADS) {
@@ -189,7 +202,7 @@ function generate(enumHeads = ENUM_HEADS) {
   const { values, stale } = enumValues(constructors, sources, enumHeads);
   // 'smart' is computed (config.js suiteNames); 'module' is what the CLI and MCP record for a --module run.
   const suites = [...Object.keys(DEFAULT_CONFIG.suites), 'module', 'smart'].sort();
-  const data = { modules: Object.keys(BUILT_IN_MODULES).sort(), suites, whole: wholeIds(constructors), ids: buildIds(constructors, values) };
+  const data = { modules: Object.keys(BUILT_IN_MODULES).sort(), suites, whole: wholeIds(constructors, values), ids: buildIds(constructors, values) };
   // One line per first letter: a rule change touches one line.
   const rows = [...new Set(data.ids.map((id) => id[0]))].map((c) => data.ids.filter((id) => id[0] === c)).map((ids) => `  ${JSON.stringify(ids).slice(1, -1)}`).join(',\n');
   const text = `{\n"modules": ${JSON.stringify(data.modules)},\n"suites": ${JSON.stringify(suites)},\n"whole": ${JSON.stringify(data.whole)},\n"ids": [\n${rows}\n]}\n`;
