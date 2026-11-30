@@ -429,7 +429,8 @@ function analyzeSsrfAst(code, filePath, options = {}) {
         (callee, line, t) => {
           if (t.source === `param:${p}`) {
             const list = sinkHelpers.get(name) || [];
-            list.push({ paramIndex: pi, callee, line });
+            // One entry per sink: a recursive helper reports while this list is being read.
+            if (!list.some((x) => x.paramIndex === pi && x.callee === callee)) list.push({ paramIndex: pi, callee, line });
             sinkHelpers.set(name, list);
           }
         },

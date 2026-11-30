@@ -96,6 +96,10 @@ describe('AST SSRF prover: total work budget', () => {
     assert.deepEqual(res.findings.map((f) => f.line), [5]);
     assert.deepEqual(res.notChecked.lines, [3, 4]);
   });
+  it('a recursive helper that reaches a sink terminates and its caller is reported', () => {
+    const code = 'function f(p, n) {\n fetch(p);\n if (n) f(p, n - 1);\n}\nfunction h(req) {\n f(req.query.u, 3);\n}';
+    assert.deepEqual(analyzeSsrfAst(code, 'src/h.js').findings.map((f) => f.line), [6]);
+  });
   it('a 3000-case switch over 3000 names is bounded', () => {
     const names = Array.from({ length: 3000 }, (_, i) => `let n${i} = req.query.u;`).join('\n');
     const cases = Array.from({ length: 3000 }, (_, i) => `case ${i}: x = ${i}; break;`).join('\n');
