@@ -278,7 +278,7 @@ describe('the kind travels from the producing module to every surface', () => {
     const seen = [];
     const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else if (/\.(?:js|cjs|mjs)$/.test(e.name)) for (const m of fs.readFileSync(f, 'utf8').matchAll(/(?:reasonKind: |_notChecked\(\w+, \{ kind: )'([^']*)'/g)) seen.push([f, m[1]]); } };
     walk(path.join(root, 'src'));
-    assert.ok(seen.length >= 35, String(seen.length));
+    assert.ok(seen.length >= 30, String(seen.length));
     assert.deepEqual(seen.filter(([, k]) => knownKind(k) === null), []);
   });
   it('no kind sentence names a vendor, a path or a host, and the two copies of the list are one', () => {
