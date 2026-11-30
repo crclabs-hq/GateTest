@@ -53,7 +53,8 @@ name: Mutation testing — Nightly
 #     first step defaults them, validates them once and writes them down.
 #   - Workflow-level `env:` is dropped, so settings are exported per step.
 #   - The evidence (run.log, exit file, mutant journal) lives OUTSIDE the
-#     checkout, in $E: runs 34 and 35 lost the checkout and every record with it.
+#     checkout, in a fresh $E per run (two runs can share a host): runs 34 and
+#     35 lost the checkout and every record with it. $E older than 14 days goes.
 #   - No secrets are referenced. No GitHub issue is opened (the GitHub file
 #     used `gh`, which is not on the runner): the red run is the signal.
 #   - TIME CAPS ARE NOT VERIFIED FOR THIS RUN. precision.yml and
@@ -102,9 +103,12 @@ jobs:
           echo "nproc=$(nproc)"; df -h . | tail -1
           echo "head=$(git rev-parse HEAD 2>/dev/null || echo unknown) user=$(id -un)"
           D=.gatetest/mutation-nightly
-          E="${MUTATION_EVIDENCE_DIR:-/var/tmp/gatetest-mutation-nightly}"
-          rm -rf "$D" "$E"
-          mkdir -p "$D/reports" "$D/artifact" "$E"
+          BASE="${MUTATION_EVIDENCE_DIR:-/var/tmp}"
+          rm -rf "$D"
+          mkdir -p "$D/reports" "$D/artifact"
+          find "$BASE" -maxdepth 1 -type d -user "$(id -un)" -name 'gatetest-mutation-nightly.*' -mtime +14 -exec rm -rf {} +
+          E="$(mktemp -d "$BASE/gatetest-mutation-nightly.XXXXXX")"
+          echo "$E" > "$D/evidence-dir"
           echo "checkout=$PWD evidence=$E"
           : > "$D/not-checked.txt"
           MAX="${INPUT_MAX_MUTANTS:-200}"
@@ -173,9 +177,9 @@ jobs:
         if: always()
         run: |
           D=.gatetest/mutation-nightly
-          E="${MUTATION_EVIDENCE_DIR:-/var/tmp/gatetest-mutation-nightly}"
           CHECKOUT="$PWD"
           if [ ! -f "$D/configured" ]; then echo "skipped: the budget was not configured (NOT CHECKED by the verdict)"; exit 0; fi
+          E="$(cat "$D/evidence-dir")"
           BUDGET="$(cat "$D/budget-minutes")"
           LEFT=$(( $(cat "$D/deadline") - $(date +%s) ))
           CAP=$(( (BUDGET + 30) * 60 ))
@@ -205,7 +209,6 @@ jobs:
             tail -n 1 "$E/journal.jsonl"
             exit 1
           fi
-          cp "$E/run.json" "$E/run.log" "$E/journal.jsonl" "$E/mutation.exit" "$D/"
 
       # Proves nothing about the code: gathers the evidence for the human
       # reading a red run.
@@ -213,6 +216,11 @@ jobs:
         if: always()
         run: |
           D=.gatetest/mutation-nightly
+          # From $E here, not in the run step: a run step that was stopped never got there.
+          E="$(cat "$D/evidence-dir")"
+          for f in run.json run.log journal.jsonl mutation.exit; do
+            if [ -f "$E/$f" ]; then cp "$E/$f" "$D/"; fi
+          done
           for f in run.json run.log journal.jsonl not-checked.txt mutation.exit; do
             if [ -f "$D/$f" ]; then cp "$D/$f" "$D/artifact/"; fi
           done

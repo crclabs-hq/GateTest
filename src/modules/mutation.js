@@ -12,6 +12,7 @@ const BaseModule = require('./base-module');
 const { splitLines, joinLines } = require('../core/text-lines');
 const { JS_SOURCE_EXTS_NO_JSX } = require('../core/source-extensions');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { writableReportDir } = require('../core/report-paths');
@@ -55,6 +56,7 @@ const SANDBOXES = new Set();
 let cleanupInstalled = false;
 let interrupted = false;
 function removeAllSandboxes() {
+  killContained(); // first: a suite must not outlive the tree it runs in
   for (const d of SANDBOXES) removeTree(d);
   SANDBOXES.clear();
 }
@@ -72,7 +74,7 @@ function installSandboxCleanup() {
       process.on(sig, () => {
         interrupted = true;
         killContained();
-        if (process.listenerCount(sig) === 1) process.exit(sig === 'SIGINT' ? 130 : 143);
+        if (process.listenerCount(sig) === 1) process.exit(128 + (os.constants.signals[sig] || 15));
       });
     } catch { /* error-ok: platform does not have this signal */ }
   }
@@ -159,14 +161,21 @@ class MutationModule extends BaseModule {
     SANDBOXES.add(sandbox.dir);
     const runtime = createSuiteRuntime();
     SANDBOXES.add(runtime.dir);
+    // The runner abandons a module past its limit without stopping it: stop here too.
+    const run = { expired: false };
+    const limit = setTimeout(() => { run.expired = true; killContained(); }, config._moduleTimeoutMs || 2 ** 31 - 1);
+    limit.unref();
+    const stopped = () => interrupted || run.expired;
     try {
-      const deps = await copyDependencies(projectRoot, sandbox.dir, sandbox.dependencies, { stopped: () => interrupted });
+      const deps = await copyDependencies(projectRoot, sandbox.dir, sandbox.dependencies, { stopped });
       if (deps.error) {
         this._notChecked(result, `Not run — could not copy the installed dependencies into the sandbox (${deps.error}). Your working tree was not touched`);
         return;
       }
-      await this._runInSandbox(result, { projectRoot, sandbox, deps, runtime, testCmd, sourceFiles, mutationConfig, threshold, maxMutants });
+      await this._runInSandbox(result, { projectRoot, sandbox, deps, runtime, testCmd, sourceFiles, mutationConfig, threshold, maxMutants, stopped });
     } finally {
+      clearTimeout(limit);
+      killContained();
       // Interrupted: the exit handler removes them, after the partial report.
       if (!interrupted) {
         for (const d of [sandbox.dir, runtime.dir]) {
@@ -183,7 +192,7 @@ class MutationModule extends BaseModule {
     return runContained(command, options);
   }
 
-  async _runInSandbox(result, { projectRoot, sandbox, deps, runtime, testCmd, sourceFiles, mutationConfig, threshold, maxMutants }) {
+  async _runInSandbox(result, { projectRoot, sandbox, deps, runtime, testCmd, sourceFiles, mutationConfig, threshold, maxMutants, stopped }) {
     const cwd = sandbox.dir;
     const env = containedSuiteEnv({ root: projectRoot, dir: cwd, runtime });
     const realTreeLost = () => !fs.existsSync(path.join(projectRoot, 'package.json'));
@@ -211,12 +220,12 @@ class MutationModule extends BaseModule {
     const baselineMs = Date.now() - baselineStart;
     journal({ event: realTreeLost() ? 'checkout-lost' : 'baseline-end', mutant: 'baseline', exitCode: baseline.exitCode, ms: baselineMs });
     if (realTreeLost()) return this._notChecked(result, 'Stopped — the real checkout disappeared while the unmutated baseline was running, so no score is reported');
-    if (interrupted) return this._notChecked(result, 'Interrupted during the baseline run — nothing was mutated');
+    if (stopped()) return this._notChecked(result, 'Interrupted during the baseline run — nothing was mutated');
     if (baseline.exitCode !== 0) {
       const why = baseline.timedOut
         ? `the suite did not finish within ${Math.round(baselineTimeoutMs / 1000)}s (raise modules.mutation.baselineTimeoutMs)`
         : `the suite exited ${baseline.exitCode}; ${failedLines(baseline)}`;
-      this._notChecked(result, `Skipped — the suite does not pass in the sandbox copy, so mutants cannot be measured (${why}). Fix failing tests first, then re-run mutation testing`);
+      this._notChecked(result, `Skipped — the suite does not pass in the sandbox copy, so mutants cannot be measured (${why}). The suite ran there with a HOME and temp directory of its own: one that reads files from the real HOME fails in the copy although it passes in the checkout. Fix failing tests first, then re-run mutation testing`);
       return;
     }
 
@@ -296,7 +305,7 @@ class MutationModule extends BaseModule {
             journal({ event: lost ? 'checkout-lost' : 'mutant-end', n: totalMutants, mutant: mutantId, exitCode: testResult.exitCode, timedOut: testResult.timedOut });
             if (lost) return this._notChecked(result, `Stopped — the real checkout disappeared while mutant ${mutantId} was running, so no score is reported`);
             if (!fs.existsSync(path.dirname(target))) return this._notChecked(result, `Stopped — mutant ${mutantId} made the suite delete its own sandbox copy, so the mutants after it could not run and no score is reported. Your working tree was not touched`);
-            if (interrupted) return this._notChecked(result, `Interrupted while mutant ${mutantId} was running — no score is reported`);
+            if (stopped()) return this._notChecked(result, `Interrupted while mutant ${mutantId} was running — no score is reported`);
 
             if (testResult.timedOut) {
               // We learned nothing. The suite did not finish, so it neither

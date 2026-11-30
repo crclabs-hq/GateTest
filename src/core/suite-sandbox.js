@@ -6,13 +6,14 @@
  * names the copy and sandbox-owned HOME / temp directories, and the suite runs
  * in its own process group so a signal or timeout takes its descendants too.
  * Not covered: a mutant that computes an absolute path outside the copy without
- * being told one. That needs an OS sandbox.
+ * being told one, or a process that starts its own session. Those need an OS
+ * sandbox.
  */
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const { scrubbedSuiteEnv } = require('./suite-env');
 
 const MAX_DEP_FILES = 400000;
@@ -141,26 +142,56 @@ const TOOL_HOMES = Object.freeze({
   COREPACK_HOME: ['.cache/node/corepack'], VOLTA_HOME: ['.volta'], NVM_DIR: ['.nvm'], ASDF_DATA_DIR: ['.asdf'],
 });
 
-/** Replace every occurrence of the path `from` (whole segments only) in `value`. */
-function rewritePath(value, from, to) {
+// What may stand before the tree's path: nothing, a quote, a separator, or the
+// file: scheme. A URL's own path, `--prefix/app` and `/opt/app` are not the tree.
+const FILE_SCHEME = /(?:^|[\s"'=,;])file:(?:\/\/(?:localhost)?\/?)?$/i;
+
+/** Is `value` a `:`-separated list of paths (PATH), not a URL or a `name:/path` pair? */
+function isPathList(value, win) {
+  return !win && !value.includes('://') && value.split(':').every((e) => e === '' || e === '.' || e.includes('/'));
+}
+
+/**
+ * Replace the directory `from` by `to` where `value` really names it: the whole
+ * value, a path under it, a PATH-style list entry, a quoted or `--opt=` path, or
+ * a file: URL. `filesOnly` (the variable is a URL by name) keeps the last alone.
+ */
+function rewritePath(value, from, to, { win = WIN, filesOnly = false } = {}) {
+  if (from === path.parse(from).root) return value;
+  const fold = (s) => (win ? s.toLowerCase() : s);
+  const hay = fold(value);
+  const needle = fold(from);
+  const list = isPathList(value, win);
   let out = '';
   let i = 0;
-  for (let at = value.indexOf(from); at !== -1; at = value.indexOf(from, i)) {
-    const next = value[at + from.length];
-    const whole = next === undefined || !/[\w.-]/.test(next);
-    out += value.slice(i, at) + (whole ? to : from);
+  for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + 1)) {
+    if (at < i) continue;
+    const before = value.slice(0, at);
+    const prev = before.slice(-1);
+    const next = value.slice(at + from.length, at + from.length + 1);
+    const file = FILE_SCHEME.test(before);
+    const inUrl = /:\/\/[^\s"']*$/.test(before);
+    const spaced = /[\s=,"']/.test(prev);
+    const left = file || (!filesOnly && !inUrl && (prev === '' || spaced || prev === ';' || (prev === ':' && list)));
+    const right = next === '' || next === '/' || (win && next === '\\') || /["',;]/.test(next)
+      || (next === ':' && list) || (spaced && /\s/.test(next)) || (file && /[?#\s]/.test(next));
+    if (!left || !right) continue;
+    out += value.slice(i, at) + to;
     i = at + from.length;
   }
   return out + value.slice(i);
 }
 
+// Named as a URL: `/app` in it is a route, unless the value says file:.
+const URL_NAMED = /(?:^|_)(?:URLS?|URIS?|ROUTES?|ENDPOINTS?)$/i;
+
 /** The scrubbed environment, with HOME and temp in `runtime`, no launcher variables, and the copy named wherever the real tree was. */
 function containedSuiteEnv({ root, dir, runtime, base = process.env }) {
   const env = scrubbedSuiteEnv(base);
-  const spellings = [...new Set([path.resolve(root), realpathOr(root)])].sort((a, b) => b.length - a.length);
+  const spellings = [...new Set([path.resolve(root), realpathOr(root)].flatMap((p) => (WIN ? [p, p.replace(/\\/g, '/')] : [p])))].sort((a, b) => b.length - a.length);
   for (const k of Object.keys(env)) {
     if (LAUNCHER_VARS.test(k)) { delete env[k]; continue; }
-    for (const s of spellings) if (env[k]) env[k] = rewritePath(env[k], s, dir);
+    for (const s of spellings) if (env[k]) env[k] = rewritePath(env[k], s, dir, { filesOnly: URL_NAMED.test(k) });
   }
   const realHome = base.HOME || base.USERPROFILE;
   for (const [k, places] of Object.entries(TOOL_HOMES)) {
@@ -174,12 +205,17 @@ function containedSuiteEnv({ root, dir, runtime, base = process.env }) {
   return env;
 }
 
+const GUARD = path.join(__dirname, 'suite-guard.js');
+// How long a killed or finished run may keep its pipes: a process that left the
+// group (its own session) can hold them open for as long as it lives.
+const DRAIN_MS = 1000;
 const LIVE = new Set();
 
-/** SIGKILL a contained run and everything it started. */
+/** SIGKILL a contained run. Only while its leader is unreaped: the id is then still ours, never a reused one. */
 function killGroup(child) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   try {
-    if (WIN) child.kill('SIGKILL');
+    if (WIN) spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
     else process.kill(-child.pid, 'SIGKILL');
   } catch { /* error-ok — the group is already gone */ }
 }
@@ -188,28 +224,50 @@ function killContained() {
   for (const child of LIVE) killGroup(child);
 }
 
-/** Run the project's own test command; resolves to the shape BaseModule `_exec` returns. Output past the limit keeps its tail. */
+/** What the guard itself needs: no NODE_OPTIONS, which may name a mutated file. */
+function guardEnv(env) {
+  const { NODE_OPTIONS: _o, NODE_PATH: _p, ...rest } = env;
+  return rest;
+}
+
+/**
+ * Run the project's own test command under suite-guard.js; resolves to the shape
+ * BaseModule `_exec` returns, at most DRAIN_MS after the suite ended or was
+ * killed. Only a result the guard reported can be exit 0. Output past the limit
+ * keeps its tail.
+ */
 function runContained(command, { cwd, env, timeout }) {
   return new Promise((resolve) => {
     const out = { stdout: '', stderr: '' };
+    let reported = null;
     let timedOut = false;
     let spawnError = null;
-    const child = spawn(command, { cwd, env, shell: true, detached: !WIN, stdio: ['ignore', 'pipe', 'pipe'] });
+    let drain = null;
+    const child = spawn(process.execPath, [GUARD], { cwd: os.tmpdir(), env: guardEnv(env), detached: !WIN, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
     LIVE.add(child);
-    const timer = setTimeout(() => { timedOut = true; killGroup(child); }, timeout);
+    const finish = () => {
+      clearTimeout(timer);
+      clearTimeout(drain);
+      for (const name of ['stdout', 'stderr']) child[name].destroy();
+      if (child.connected) child.disconnect();
+      const code = reported && !timedOut ? reported.code : null;
+      resolve({
+        ...out, exitCode: code === 0 ? 0 : code || 1, signal: reported ? reported.signal : child.signalCode, timedOut,
+        spawnError: spawnError || (reported && reported.spawnError) || null,
+      });
+    };
+    const drainSoon = () => { drain = drain || setTimeout(finish, DRAIN_MS); };
+    const timer = setTimeout(() => { timedOut = true; killGroup(child); drainSoon(); }, timeout);
     for (const name of ['stdout', 'stderr']) {
       child[name].setEncoding('utf8');
       child[name].on('data', (d) => { out[name] = (out[name] + d).slice(-MAX_OUTPUT_CHARS); });
     }
-    child.on('error', (err) => { spawnError = err.code || 'ESPAWN'; });
-    // A straggler would hold the pipes open and write into the next mutant's copy.
-    child.on('exit', () => killGroup(child));
-    child.on('close', (code, signal) => {
-      clearTimeout(timer);
-      LIVE.delete(child);
-      resolve({ ...out, exitCode: code === 0 ? 0 : code || 1, signal: signal || null, timedOut, spawnError });
-    });
+    child.on('message', (m) => { if (!timedOut) { reported = m; clearTimeout(timer); drainSoon(); } });
+    child.on('error', (err) => { spawnError = err.code || 'ESPAWN'; drainSoon(); });
+    child.on('exit', () => { LIVE.delete(child); clearTimeout(timer); drainSoon(); });
+    child.on('close', finish);
+    child.send({ command, cwd, env }, (err) => { if (err) { spawnError = err.code || 'ESEND'; killGroup(child); drainSoon(); } });
   });
 }
 
-module.exports = { copyDependencies, createSuiteRuntime, containedSuiteEnv, runContained, killContained };
+module.exports = { copyDependencies, createSuiteRuntime, containedSuiteEnv, rewritePath, runContained, killContained };
