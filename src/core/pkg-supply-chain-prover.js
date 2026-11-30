@@ -2,9 +2,8 @@
 
 /**
  * Deterministic Offline Package Supply-Chain, Install-Hook & Typosquat Prover.
- * Audits npm (`package.json`, `package-lock.json`), Python (`requirements.txt`,
- * `pyproject.toml`), and PHP (`composer.json`) with zero network calls and zero
- * external dependencies. Verdicts: PASSED | BLOCKED | ADVISORY | NOT CHECKED.
+ * Audits npm (`package.json`, `package-lock.json`), Python (`requirements.txt`, `pyproject.toml`), and PHP
+ * (`composer.json`) with zero network calls and zero external dependencies. Verdicts: PASSED | BLOCKED | ADVISORY | NOT CHECKED.
  */
 
 const fs = require('node:fs');
