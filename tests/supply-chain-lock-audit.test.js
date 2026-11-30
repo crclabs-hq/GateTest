@@ -23,7 +23,7 @@ function writeCleanFixture(dir, extraLock = {}) {
       '': { name: 'clean-svc', version: '1.0.0', dependencies: { express: '4.19.2' } },
       'node_modules/express': {
         version: '4.19.2', license: 'MIT',
-        resolved: 'https://registry.example.invalid/express/-/express-4.19.2.tgz', integrity: VALID_SHA512,
+        resolved: 'https://registry.npmjs.org/express/-/express-4.19.2.tgz', integrity: VALID_SHA512,
       },
       ...extraLock,
     },
