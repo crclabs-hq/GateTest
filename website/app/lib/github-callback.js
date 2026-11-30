@@ -30,7 +30,7 @@ const { isTierExclusionDeferral } = require('./tier-exclusions');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { GATE_SHAPES } = require('../../../src/core/gate-status.js');
-const { skipLabelOf, skipSentenceOf, reasonLabelOf } = require('./skip-reason');
+const { skipLabelOf, skipTextOf, notCheckedStatus, partialReadStatus } = require('./skip-reason');
 const { computeGateVerdict, commitStateOf, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, notCheckedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, baseUnreadOf, unreadChangedLines, unreadChangedStatusText, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
@@ -213,11 +213,9 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
   const cov = verdict.state !== 'failure' ? treeCoverageOf(scanResult) : null;
   if (cov) {
     const lead = diffScope ? 'Diff-scoped · ' : '';
-    const head = `${lead}${GATE_SHAPES.PARTIAL} Partial: ${cov.filesAnalysed !== null && cov.filesInRepo !== null ? `${cov.filesAnalysed} of ${cov.filesInRepo} files read` : 'part of the repository read'}${cov.changedRead ? `, ${cov.changedRead}` : ''}`;
-    const tail = `${cov.changedRead ? ';' : ','} rest not checked${suffix}`;
-    const room = 140 - head.length - tail.length - 4;
-    const why = cov.short && room > 12 ? ` (${cov.short.slice(0, room)})` : '';
-    return `${head}${why}${tail}`.slice(0, 140);
+    const head = `${lead}${GATE_SHAPES.PARTIAL} Partial: ${cov.filesAnalysed !== null && cov.filesInRepo !== null ? `${cov.filesAnalysed} of ${cov.filesInRepo} files read` : 'part of the repository read'}`;
+    const found = `, ${totalIssues} issue${totalIssues === 1 ? '' : 's'} found`;
+    return partialReadStatus({ head, found, changedRead: cov.changedRead, short: cov.short, suffix });
   }
   if (diffScope && verdict.state !== 'failure') {
     const found = totalIssues === 0 ? 'clean' : `${totalIssues} issue${totalIssues === 1 ? '' : 's'}`;
@@ -227,7 +225,7 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
   // never "All N modules passed" (Doctrine 1, 6): the count of not-checked ones is in the 140 characters.
   const notChecked = notCheckedModulesOf(scanResult);
   if (notChecked.length > 0 && totalIssues === 0) {
-    return `${GATE_SHAPES.PARTIAL} ${moduleCount - notChecked.length} of ${moduleCount} modules passed, ${notChecked.length} not checked (${notChecked.map((m) => (m.skipReason ? `${m.name}: ${skipSentenceOf(m.skipReason)}` : m.name)).join(', ')}) — 0 issues found${suffix}`.slice(0, 140);
+    return notCheckedStatus(`${GATE_SHAPES.PARTIAL} ${moduleCount - notChecked.length} of ${moduleCount} modules passed, ${notChecked.length} not checked`, notChecked, ' — 0 issues found', suffix);
   }
   if (totalIssues === 0) {
     return `All ${moduleCount} module${moduleCount === 1 ? '' : 's'} passed — 0 issues found${suffix}`.slice(0, 140);
@@ -406,7 +404,7 @@ function notCheckedLines(scanResult, modules) {
   }
   const skipped = modules.filter((m) => m && !m.crashed && (m.status === 'skipped' || m.status === 'deferred') && !couldNotLook.some((c) => c.name === m.name)).map((m) => m.name);
   const notRun = [
-    ...couldNotLook.map((m) => `\`${m.name}\` (${reasonLabelOf(customerReason(m.reason, m.name), m.skipReason)})`),
+    ...couldNotLook.map((m) => `\`${m.name}\` (${skipTextOf(customerReason(m.reason, m.name), m.name, m.skipReason)})`),
     ...deferred.map((d) => `\`${d && d.module ? d.module : d}\`${d && d.runsIn ? ` (runs in ${d.runsIn})` : ''}`),
     ...skipped.filter((n) => !deferred.some((d) => (d && d.module) === n)).map((n) => skipLabelOf(modules.find((m) => m && m.name === n))),
   ];

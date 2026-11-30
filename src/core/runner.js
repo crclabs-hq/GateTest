@@ -710,7 +710,7 @@ class TestResult {
       checks: this.checks,
       appliedFixes: this.fixes,
       error: this.error ? String(this.error) : null,
-      ...(this.skipKind ? { skipKind: this.skipKind } : {}),
+      ...(this.skipKind ? { skipKind: this.skipKind } : {}), ...(this.licenseNotChecked ? { licenseNotChecked: this.licenseNotChecked } : {}),
     };
   }
 }

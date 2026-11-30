@@ -18,7 +18,7 @@ const CLASSES = Object.freeze([
   { key: 'browser', test: /browser|chromium|chrome-headless|playwright|webkit|firefox|headless|runtime checks/i },
   { key: 'repository', test: /source code|reads? (the )?(source|files)|repository|project files|lockfile|package\.json|no files? (were|was)? ?(found|applicable)/i },
   { key: 'deployed-site', test: /deployed site|live site|needs? a (live|deployed)|wordpress|no live url/i },
-  { key: 'account', test: /account|installation|api key|credential|entitle|licen[cs]e|sign(ed)? in/i },
+  { key: 'account', test: /account|installation|api key|credential|entitle|licen[cs]e key|sign(ed)? in/i },
   { key: 'memory', test: /out of memory|\bheap\b|ENOMEM|allocation failed|memory (limit|budget)/i },
   { key: 'timeout', test: /timed? ?out|time limit|ran out of time|budget/i },
   { key: 'failed', test: /^crashed\b|crashed|threw|failed to run|did not complete|did not finish|did not report/i },
@@ -54,8 +54,16 @@ const PHRASES = Object.freeze({
  * THE ALLOWLIST: the only reason texts that reach a page as themselves, each a sentence we author, matched whole and rebuilt
  * from validated slots. Anything else becomes its class sentence (a denylist of internals cannot be complete; a closed list can).
  */
+const SKIP_SENTENCES = Object.freeze({ // one per skip code (skip-reason.js); a code with the module's own words in it has none
+  budget: 'the scan ran out of time before this check could start', 'stopped-at-budget': 'stopped at its time budget before it finished',
+  licensed: 'needs a licence key', incremental: 'skipped in incremental mode', 'no-target': 'nothing of this kind in the repository',
+  'not-applicable': 'does not apply to this repository', 'no-checks': 'ran, produced no checks', unspecified: 'skipped, no reason was recorded',
+});
+/** The whole head of the engine's mid-run budget cut (security, performance, crossFileTaint); the counts that follow are not shown. */
+const STOPPED_AT_BUDGET = /^(?:NOT CHECKED: )?(?:Security scan|Performance scan|Taint analysis) stopped at its time budget \(\d/;
 const GRADE_CHECKS = 'security headers|cookie|accessibility';
 const ALLOWED = Object.freeze([
+  { re: STOPPED_AT_BUDGET, out: () => SKIP_SENTENCES['stopped-at-budget'] }, { re: /^(?:NOT CHECKED: )?produced no checks$/, out: () => SKIP_SENTENCES['no-checks'] },
   // The crash-class sentence (customerCrash below): authored, so a renderer that passes it through customerReason keeps it.
   { re: /^stopped with an internal error$/, out: () => 'stopped with an internal error' },
   { re: /^the site blocked the scanner$/, out: () => 'the site blocked the scanner' },
@@ -119,7 +127,7 @@ const ALLOWED_SKIPS = new Map([
     'AI review is not configured for this scan',
   ].map((t) => [t.toLowerCase(), t]),
   // The time budget cut the module (BUDGET_SKIP_REASON in src/core/gate-status.js).
-  ['scan time budget exceeded', 'the scan ran out of time before this check could start'],
+  ['scan time budget exceeded', SKIP_SENTENCES.budget],
   // scan-modules/ai.ts names a variable and a vendor; the page says neither.
   ['anthropic_api_key not set — ai review skipped', 'AI review was not available on this scan'],
 ]);
@@ -150,7 +158,7 @@ function allowedSentence(reason) {
   const t = reason.trim();
   if (t.length === 0 || t.length > 700) return null;
   // Idempotent: a class phrase this module already produced (stored in a row, or routed twice) is itself.
-  if (Object.values(PHRASES).includes(t)) return t;
+  if (Object.values(PHRASES).includes(t) || Object.values(SKIP_SENTENCES).includes(t)) return t;
   if (ENGINE_SENTENCES.has(t)) return t;
   const canonical = ALLOWED_SKIPS.get(t.toLowerCase());
   if (canonical) return canonical;
@@ -226,14 +234,15 @@ function summarizeNotChecked(list) {
     .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
 }
 
+/** The sentences coverage-reason.js authors, matched whole (counts and one of its causes, no host text). */
+const COVERAGE_SENTENCE = /^(?:\d{1,7} of \d{1,7} files read|only part of the repository was read) \((?:per-scan file cap of \d{1,7}|scan workspace size cap: \d{1,7} files were not written to the workspace|the result was over the size limit, so some details are not shown|the repository archive ended early, so files after that point were not read|the archive size limit was reached|the archive reader reached its file limit|the whole-repository archive could not be read, and one-by-one reads are limited|the git host listed only part of the repository|the git host read was cut short or some files could not be read)\)$/;
 /**
  * Why a hosted read covered only part of the repository (the archive fallback's cause). The cause is a
  * fetch error's own text; the page gets the HTTP status when one is named, else the class sentence.
  */
 function customerCoverageReason(reason) {
   const text = typeof reason === 'string' ? reason : '';
-  // The sentences coverage-reason.js authors (counts and a cap name, no host text): already customer copy.
-  if (/^(?:\d{1,7} of \d{1,7} files read|only part of the repository was read) \([^()]{1,200}\)$/.test(text)) return text;
+  if (COVERAGE_SENTENCE.test(text)) return text;
   const m = /(?:\bHTTP\s+|\banswered\s+|\bstatus\s+|\()([45]\d\d)\b/i.exec(text);
   return m ? `the git host answered HTTP ${m[1]}` : customerReason(text, undefined, 'failed');
 }
@@ -470,8 +479,7 @@ function customerSummary(summary, notCheckedCount, totalModules) {
 }
 
 module.exports = {
-  UNAVAILABLE_PHRASE: PHRASES[UNAVAILABLE],
-  relativiseWorkPaths,
+  SKIP_SENTENCES, STOPPED_AT_BUDGET, relativiseWorkPaths,
   stripWorkRoot,
   leaksInternals,
   isRuleId,

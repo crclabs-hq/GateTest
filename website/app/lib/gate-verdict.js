@@ -53,7 +53,7 @@
 // own gate-status.js (the console banner and the CLI summary use the same).
 const { unreadCauseText } = require('./oversize-read');
 const { moduleLabel } = require('./module-label');
-const { customerReason, customerCoverageReason, customerRuleId } = require('./not-checked-copy'); const { customerCoverageCause } = require('./coverage-reason'); const { reasonLabelOf } = require('./skip-reason');
+const { customerReason, customerCoverageReason, customerRuleId } = require('./not-checked-copy'); const { customerCoverageCause } = require('./coverage-reason'); const { skipTextOf } = require('./skip-reason');
 const { ruleIdentity } = require('../../../src/core/rule-identity.js');
 const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES, BUDGET_SKIP_REASON } = require('../../../src/core/gate-status.js');
 
@@ -146,7 +146,7 @@ function neutralReason(raw) {
 function notCheckedSentence(scanResult) {
   const list = notCheckedModulesOf(scanResult);
   if (list.length === 0) return null;
-  const shown = list.slice(0, 3).map((m) => `\`${m.name}\` (${reasonLabelOf(customerReason(m.reason, m.name), m.skipReason)})`).join(', ') + (list.length > 3 ? `, +${list.length - 3} more` : '');
+  const shown = list.slice(0, 3).map((m) => `\`${m.name}\` (${skipTextOf(customerReason(m.reason, m.name), m.name, m.skipReason)})`).join(', ') + (list.length > 3 ? `, +${list.length - 3} more` : '');
   return `Not checked: ${shown} — the rest ran; this is not a full pass`;
 }
 

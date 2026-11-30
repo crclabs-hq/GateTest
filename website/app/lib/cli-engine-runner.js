@@ -380,7 +380,7 @@ function translateResult(r) {
     details,
     ...(findings.length > 0 ? { findings } : {}),
     bands: bandCountsOfResult(r),
-    ...skipFieldsOf(r, totalChecksForModule === 0 && !crashed, status),
+    ...skipFieldsOf(r, totalChecksForModule === 0 && !crashed, status, capText),
     // A module that could not look here (runner skipKind 'not_checked', e.g. cveFeed with undetailed advisories): the
     // reason rides the envelope so the hosted verdict names it beside a clean result (gate-verdict.js notCheckedModulesOf).
     ...(r.skipKind === 'not_checked' && !crashed ? { notChecked: capText(r.skipped || r.error || 'not checked', 300) } : {}),
