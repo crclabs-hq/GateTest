@@ -30,7 +30,7 @@
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shutdown = require('./scan-shutdown');
-const drain = require('./scan-drain');
+const drain = require('./scan-drain'); const { withStopDetail } = require('./scan-stop-detail');
 const { recordJobOutcome } = require('./dead-repo-guard');
 const { MAX_ATTEMPTS, isTerminalScanResult, finalAttemptText, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -455,7 +455,7 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   const willRetry = !terminal && job.attempts < MAX_ATTEMPTS;
   // The last attempt must not promise a retry (the customer's callback carries scanResult.error too).
   if (!willRetry && scanResult && scanResult.error) scanResult = { ...scanResult, error: finalAttemptText(scanResult.error) };
-  const errMsg = terminal ? `[terminal] ${rawErrMsg}` : finalAttemptText(rawErrMsg, willRetry);
+  const errMsg = withStopDetail(terminal ? `[terminal] ${rawErrMsg}` : finalAttemptText(rawErrMsg, willRetry), scanResult);
   try {
     if (isStale(await queueStore.markFailed(job.id, errMsg, willRetry, sql, { claim: claimOf(job) }))) {
       return staleTickResult(job, reclaimed);
@@ -1157,7 +1157,7 @@ async function claimAndRunNextJob({
   const willRetry = !terminal && job.attempts < MAX_ATTEMPTS;
   // The last attempt must not promise a retry (the customer's callback carries scanResult.error too).
   if (!willRetry && scanResult && scanResult.error) scanResult = { ...scanResult, error: finalAttemptText(scanResult.error) };
-  const errMsg = terminal ? `[terminal] ${rawErrMsg}` : finalAttemptText(rawErrMsg, willRetry);
+  const errMsg = withStopDetail(terminal ? `[terminal] ${rawErrMsg}` : finalAttemptText(rawErrMsg, willRetry), scanResult);
   await recordJobOutcome({ sql, job, ok: false, scanResult, message: rawErrMsg, final: !willRetry }); // final failure of a job, not-found / no-access only
   try {
     // Stale: the newer run owns this row. Do not requeue it, and do not send the dead-letter notice for a run that is not current.
