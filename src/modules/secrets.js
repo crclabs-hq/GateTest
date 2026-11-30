@@ -1801,7 +1801,7 @@ class SecretsModule extends BaseModule {
 
     // Check for .env files committed to git, and live-format keys in dotenv templates
     this._checkEnvFiles(projectRoot, result);
-    totalSecrets += checkEnvTemplates(this, projectRoot, result, { vendorTypes: VENDOR_SHAPED_TYPES, isFiller: isFillerValue, documentedExamplesIn, inFixtureDir: (d) => FIXTURE_PATH_RE.test(d), repoRelative });
+    totalSecrets += checkEnvTemplates(this, projectRoot, result, { vendorTypes: VENDOR_SHAPED_TYPES, isFiller: isFillerValue, inFixtureDir: (d) => FIXTURE_PATH_RE.test(d), repoRelative });
     // Check .gitignore for secret file patterns
     this._checkGitignore(projectRoot, result, vouched);
 

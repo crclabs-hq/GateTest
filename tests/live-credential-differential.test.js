@@ -123,6 +123,17 @@ describe('a live credential strict blocks is never PASSED under report-first', (
     });
   }
 
+  for (const suite of Object.keys(SUITES)) {
+    it(`${suite}: every vendor-format kind in a dotenv template, plain, commented, after a synthetic one`, async () => {
+      for (const [kind, k] of Object.entries(KIND)) {
+        if (kind === 'dburl') continue; // a template holds URLs by design; only vendor-format values block there
+        for (const body of [`K="${k.v}"`, `# K=${k.v}`, `A=${k.fake} K=${k.v}`]) {
+          assert.equal((await verdict({ '.env.example': `${body}\n` }, suite, 'report-first')).status, 'BLOCKED', `${kind}: ${body.slice(0, 3)}`);
+        }
+      }
+    });
+  }
+
   it('a tracked id_rsa, .npmrc or .env with a live value blocks', async () => {
     const { execFileSync } = require('node:child_process');
     for (const [name, body] of [
