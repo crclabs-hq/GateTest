@@ -175,12 +175,10 @@ function _int(n) {
   return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
 }
 
-/** A suite name may be the customer's own (`.gatetest.json` suites): those are sent as 'custom'. */
-function _suiteName(suite) {
-  return !suite || suite === 'unknown' ? 'unknown' : isBuiltInSuiteName(suite) ? suite : 'custom';
-}
+/** A suite may be named in the customer's `.gatetest.json`: that one is sent as 'custom'. */
+const _suiteName = (s) => (!s || s === 'unknown' ? 'unknown' : isBuiltInSuiteName(s) ? s : 'custom');
 
-/** Per-module counts off summary.results, custom modules included: the local memory reads all of them. */
+/** Per-module counts, custom modules included: the local memory reads all of them. */
 function _moduleRows(summary) {
   const results = Array.isArray(summary && summary.results) ? summary.results : [];
   const modules = [];
@@ -227,10 +225,7 @@ function _buildRecord(summary, { source, suite, surface }, env = process.env) {
   };
 }
 
-/**
- * A buffered record made safe to send. The buffer can hold lines an older
- * version wrote with full rule identities and custom module names in them.
- */
+/** A buffered record made safe to send: an older version wrote full identities and custom names. */
 function narrowRecord(record) {
   const modules = Array.isArray(record.modules) ? record.modules : [];
   return {

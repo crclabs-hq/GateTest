@@ -63,16 +63,13 @@ function aggregateRuleNoiseByOrg(rows, opts = {}) {
     const rules = classRuleCounts(row.rules);
     if (rules.length === 0) continue;
     scans++;
-    for (const r of rules) {
-      if (!r || typeof r.id !== 'string') continue;
-      const fired = Math.max(0, Number(r.fired) || 0);
-      const silenced = Math.max(0, Number(r.silenced) || 0);
+    for (const { id, fired, silenced } of rules) {
       if (fired + silenced === 0) continue;
-      const e = byRule.get(r.id) || { id: r.id, module: r.id.split(':')[0], scans: 0, fired: 0, byOrg: new Map() };
+      const e = byRule.get(id) || { id, module: id.split(':')[0], scans: 0, fired: 0, byOrg: new Map() };
       e.scans++;
       e.fired += fired;
       e.byOrg.set(row.org, (e.byOrg.get(row.org) || 0) + silenced);
-      byRule.set(r.id, e);
+      byRule.set(id, e);
     }
   }
   const out = [...byRule.values()].map((e) => {
@@ -102,17 +99,14 @@ function aggregateRuleNoise(rows, opts = {}) {
     const rules = classRuleCounts(row && row.rules);
     if (rules.length === 0) continue;
     scans++;
-    for (const r of rules) {
-      if (!r || typeof r.id !== 'string') continue;
-      const fired = Math.max(0, Number(r.fired) || 0);
-      const silenced = Math.max(0, Number(r.silenced) || 0);
+    for (const { id, fired, silenced } of rules) {
       if (fired + silenced === 0) continue;
-      const e = byRule.get(r.id) || { id: r.id, module: r.id.split(':')[0], scans: 0, scansSilenced: 0, fired: 0, silenced: 0 };
+      const e = byRule.get(id) || { id, module: id.split(':')[0], scans: 0, scansSilenced: 0, fired: 0, silenced: 0 };
       e.scans++;
       if (silenced > 0) e.scansSilenced++;
       e.fired += fired;
       e.silenced += silenced;
-      byRule.set(r.id, e);
+      byRule.set(id, e);
     }
   }
   const rules = [...byRule.values()].map((e) => ({

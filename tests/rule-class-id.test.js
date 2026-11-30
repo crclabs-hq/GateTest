@@ -1,12 +1,10 @@
 'use strict';
 
-// =============================================================================
 // Telemetry sends and /noise publishes rule CLASS ids: `dependencies:wildcard:bundler`,
 // never `dependencies:wildcard:bundler:solid_queue` (a dependency name from the scanned
 // repository). Control pairs at every exit (recorder, local buffer, uploader, server,
 // estate feed, /noise), plus an enumeration of every id constructor in src/ and of
 // every registered module, so a new customer-derived segment cannot leak.
-// =============================================================================
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
@@ -27,26 +25,18 @@ const { makeTempDir } = require('./helpers/tmp-dir');
 
 const SENTINEL = 'CUSTOMERSEG';
 
-// [full identity, the class that may leave, the customer text that may not]. Each is a
-// name a module on main emits today.
+// [the class that may leave, the customer text that may not]: each `class:text` is an
+// identity a module on main emits today.
 const LEAKY = [
-  ['dependencies:wildcard:bundler:solid_queue', 'dependencies:wildcard:bundler', 'solid_queue'],
-  ['dependencies:wildcard:npm:acme-billing', 'dependencies:wildcard:npm', 'acme-billing'],
-  ['dependencies:wildcard:npm:@acme/billing', 'dependencies:wildcard:npm', 'acme'],
-  ['dependencies:wildcard:gradle:com.acme:billing', 'dependencies:wildcard:gradle', 'acme'],
-  ['security:license:acme-billing', 'security:license', 'acme'],
-  ['native-bundler-guard:acme-native', 'native-bundler-guard', 'acme'],
-  ['env-vars:missing-from-example:ACME_DB_URL', 'env-vars:missing-from-example', 'ACME'],
-  ['secret-rotation:env-drift:missing-from-env:ACME_KEY', 'secret-rotation:env-drift:missing-from-env', 'ACME'],
-  ['dockerfile:secret-in-env:ACME_KEY', 'dockerfile:secret-in-env', 'ACME'],
-  ['runtime-errors:network:api.acme.internal', 'runtime-errors:network', 'acme'],
-  ['estate:dead:admin.acme.example', 'estate:dead', 'acme'],
-  ['hardcoded-url:retired-host-invalid:acme.example', 'hardcoded-url:retired-host-invalid', 'acme'],
-  ['undefined-ref:acmeHelper', 'undefined-ref', 'acme'],
-  ['explorer:acme-ipad:js-errors', 'explorer', 'acme'],
-  ['cookie-sec:live-httponly-missing:acme_session', 'cookie-sec:live-httponly-missing', 'acme'],
-  ['openapi-drift:undocumented-route:GET:/acme/ledger', 'openapi-drift:undocumented-route', 'acme'],
-];
+  ['dependencies:wildcard:bundler', 'solid_queue'], ['dependencies:wildcard:npm', 'acme-billing'],
+  ['dependencies:wildcard:npm', '@acme/billing'], ['dependencies:wildcard:gradle', 'com.acme:billing'],
+  ['security:license', 'acme-billing'], ['native-bundler-guard', 'acme-native'],
+  ['env-vars:missing-from-example', 'ACME_DB_URL'], ['secret-rotation:env-drift:missing-from-env', 'ACME_KEY'],
+  ['dockerfile:secret-in-env', 'ACME_KEY'], ['runtime-errors:network', 'api.acme.internal'],
+  ['estate:dead', 'admin.acme.example'], ['hardcoded-url:retired-host-invalid', 'acme.example'],
+  ['undefined-ref', 'acmeHelper'], ['explorer', 'acme-ipad:js-errors'],
+  ['cookie-sec:live-httponly-missing', 'acme_session'], ['openapi-drift:undocumented-route', 'GET:/acme/ledger'],
+].map(([cls, text]) => [`${cls}:${text}`, cls, text]);
 
 // A real rule id still counts, whole.
 const CONTROLS = ['dependencies:wildcard:bundler', 'hardcoded-url:localhost', 'security:docker-root',
@@ -59,26 +49,28 @@ function summaryWith(checks, module = 'dependencies') {
 }
 const base = { source: 'cli', suite: 'quick', gateStatus: 'PASSED', durationMs: 1, totalErrors: 0, totalWarnings: 0, modules: [] };
 
-describe('classRuleId: control pairs', () => {
-  for (const [id, cls, text] of LEAKY) {
-    it(`${id} -> ${cls}`, () => {
-      assert.equal(classRuleId(id), cls);
-      assert.ok(!cls.includes(text));
-      assert.equal(isClassRuleId(id), false);
-    });
+async function withTelemetryOn(fn) {
+  const saved = { ...process.env };
+  for (const k of ['GATETEST_NO_TELEMETRY', 'GATETEST_OFFLINE']) delete process.env[k];
+  process.env.GATETEST_TELEMETRY = '1';
+  try { return await fn(); } finally {
+    delete process.env.GATETEST_TELEMETRY;
+    Object.assign(process.env, saved);
   }
+}
 
-  it('a normal rule id is its own class, and classing is idempotent', () => {
-    for (const id of CONTROLS) {
-      assert.equal(classRuleId(id), id);
-      assert.ok(isClassRuleId(id));
-    }
+describe('classRuleId: control pairs', () => {
+  it('an identity that embeds customer text is reduced to its class', () => {
+    for (const [id, cls] of LEAKY) assert.deepEqual([classRuleId(id), isClassRuleId(id)], [cls, false], id);
+  });
+
+  it('a normal rule id is its own class', () => {
+    for (const id of CONTROLS) assert.deepEqual([classRuleId(id), isClassRuleId(id)], [id, true], id);
   });
 
   it('fails closed: an unknown root is null, an unknown segment is cut, a known word behind it goes too', () => {
-    for (const id of ['acme-pkg:x', 'some-new-module:acme', 'toString:x', '__proto__', SENTINEL, 'weird rule:x', 'src/win/path.js:7', '', null, undefined, 7, {}]) {
-      assert.equal(classRuleId(id), null, String(id));
-    }
+    const unknown = ['acme-pkg:x', 'some-new-module:acme', 'toString:x', '__proto__', SENTINEL, 'weird rule:x', 'src/win/path.js:7', '', null, undefined, 7, {}];
+    for (const id of unknown) assert.equal(classRuleId(id), null, String(id));
     assert.equal(classRuleId('dependencies:acme-pkg'), 'dependencies');
     assert.equal(classRuleId('dependencies:acme-pkg:bundler'), 'dependencies');
     assert.equal(classRuleId('dependencies:wildcardacme'), 'dependencies', 'a segment, not a substring');
@@ -115,21 +107,11 @@ describe('what leaves the machine', () => {
     const line = { ...base, suite: 'acme-nightly', modules: [{ name: 'acme-ledger-check', errors: 1 }, { name: 'secrets', errors: 0 }],
       rules: [...LEAKY.map(([id]) => ({ id, fired: 1, silenced: 0 })), { id: 'acme:x', fired: 1, silenced: 0 }, { id: 'hardcoded-url:localhost', fired: 4, silenced: 1 }] };
     fs.writeFileSync(file, `${JSON.stringify(line)}\n`);
-    let sent = null;
-    const keys = ['GATETEST_NO_TELEMETRY', 'GATETEST_TELEMETRY', 'GATETEST_OFFLINE'];
-    const saved = keys.map((k) => process.env[k]);
-    delete process.env.GATETEST_NO_TELEMETRY;
-    delete process.env.GATETEST_OFFLINE;
-    process.env.GATETEST_TELEMETRY = '1';
-    try {
-      const out = await uploader.flush({ filePath: file, url: uploader.DEFAULT_URL, installIdFile: path.join(path.dirname(file), 'id'),
-        _fetch: async (u, o) => { sent = o.body; return { status: 200 }; } });
-      assert.equal(out.uploaded, 1, JSON.stringify(out));
-    } finally {
-      keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
-    }
-    for (const [, , text] of LEAKY) assert.ok(!sent.includes(text), text);
-    assert.ok(!sent.includes('acme'));
+    let sent = '';
+    const out = await withTelemetryOn(() => uploader.flush({ filePath: file, url: uploader.DEFAULT_URL, installIdFile: path.join(path.dirname(file), 'id'),
+      _fetch: async (u, o) => { sent = o.body; return { status: 200 }; } }));
+    assert.equal(out.uploaded, 1, JSON.stringify(out));
+    for (const text of [...LEAKY.map((l) => l[2]), 'acme']) assert.ok(!sent.includes(text), text);
     const rec = JSON.parse(sent).records[0];
     assert.deepEqual(rec.rules.find((r) => r.id === 'hardcoded-url:localhost'), { id: 'hardcoded-url:localhost', fired: 4, silenced: 1 });
     assert.deepEqual(rec.modules.map((m) => m.name), ['secrets']);
@@ -171,14 +153,12 @@ describe('the server and /noise', () => {
 describe('field demotions are keyed by class id', () => {
   const entry = { from: 'error', to: 'warning', silencedRate: 0.4, sampleSize: 90 };
   const sev = (id, demotions, severity = 'error') => demotion.applyDemotion(id, severity, { demotions }).severity;
-  it('a class entry matches a full identity; an exact entry still matches; a neighbour does not', () => {
+  it('a class entry matches a full identity, an exact entry still matches; a neighbour and a bare root do not', () => {
     const d = { 'env-vars:missing-from-example': entry };
     assert.equal(sev('env-vars:missing-from-example:DB_URL', d), 'warning');
     assert.equal(sev('env-vars:missing-from-example-x:DB_URL', d), 'error');
     assert.equal(sev('env-vars:unused-in-code:DB_URL', d), 'error');
     assert.equal(sev('a:b:c', { 'a:b:c': entry }), 'warning');
-  });
-  it('a bare root entry never demotes the rules under it', () => {
     assert.equal(sev('security:brand-new-rule', { security: entry }), 'error');
   });
 });
@@ -193,38 +173,26 @@ describe('every id constructor and every registered module', () => {
   });
 
   it('a customer value in any dynamic segment of any constructor never survives', () => {
-    let checked = 0;
-    for (const { segs } of constructors) {
-      const dynamic = segs.map((s, i) => (gen.isDynamic(s) ? i : -1)).filter((i) => i >= 0);
-      if (dynamic.length === 0) continue;
-      const id = segs.map((s) => (gen.isDynamic(s) ? `${SENTINEL}_x.y` : s)).join(':');
-      const cls = classRuleId(id);
+    const dynamic = constructors.map((c) => c.segs).filter((segs) => segs.some(gen.isDynamic));
+    assert.ok(dynamic.length > 300, `expected the full constructor list, got ${dynamic.length}`);
+    for (const segs of dynamic) {
+      const cls = classRuleId(segs.map((s) => (gen.isDynamic(s) ? `${SENTINEL}_x.y` : s)).join(':'));
       assert.ok(cls !== null && !cls.includes(SENTINEL), `${segs.join(':')} -> ${cls}`);
-      checked++;
     }
-    assert.ok(checked > 300, `expected the full constructor list, got ${checked}`);
   });
 
   it('every registered module: its own ids are kept, a value after any of them never passes', () => {
     const names = Object.keys(BUILT_IN_MODULES);
     assert.ok(names.length >= 125);
-    for (const name of names) {
-      assert.ok(isBuiltInModuleName(name), name);
-      assert.equal(classRuleId(`${name}:not-checked`), `${name}:not-checked`);
-    }
-    for (const id of data.ids) {
-      assert.equal(classRuleId(id), id);
-      assert.equal(classRuleId(`${id}:${SENTINEL}`), id);
-    }
+    for (const name of names) assert.ok(isBuiltInModuleName(name) && isClassRuleId(`${name}:not-checked`), name);
+    for (const id of data.ids) assert.deepEqual([classRuleId(id), classRuleId(`${id}:${SENTINEL}`)], [id, id]);
     assert.equal(isBuiltInModuleName('acme-ledger-check'), false);
   });
 
   it('every per-language rule is a class id', () => {
-    let n = 0;
-    for (const [lang, spec] of Object.entries(LANGUAGE_SPECS)) {
-      for (const p of spec.patterns) { n++; assert.ok(isClassRuleId(`${lang}:${p.name}`), `${lang}:${p.name}`); }
-    }
-    assert.ok(n > 20);
+    const ids = Object.entries(LANGUAGE_SPECS).flatMap(([lang, spec]) => spec.patterns.map((p) => `${lang}:${p.name}`));
+    assert.ok(ids.length > 20);
+    for (const id of ids) assert.ok(isClassRuleId(id), id);
   });
 
   it('a new constructor contributes its literal prefix only, until its head is listed', () => {

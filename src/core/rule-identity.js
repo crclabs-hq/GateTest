@@ -24,9 +24,8 @@ function ruleIdentity(check) {
  * (`dependencies:wildcard:bundler:solid_queue`); the class is its longest
  * prefix in src/core/rule-class-ids.json, the list
  * scripts/generate-rule-class-ids.js reads off our own source. Fails closed:
- * an id with no listed prefix is null (never sent raw), and no character the
- * list does not spell can come back. The local report and `.gatetestignore`
- * keep the full identity. The engine and the website import this one function.
+ * an id with no listed prefix is null, never sent raw. The local report and
+ * `.gatetestignore` keep the full identity. Engine and website import this.
  */
 let _known = null;
 function known() {
@@ -40,29 +39,16 @@ function known() {
 function classRuleId(id) {
   if (typeof id !== 'string') return null;
   const { ids } = known();
-  let end = id.length;
-  while (end > 0) {
-    const prefix = id.slice(0, end);
-    if (ids.has(prefix)) return prefix;
-    end = prefix.lastIndexOf(':');
-  }
-  return null;
+  let prefix = id;
+  while (prefix && !ids.has(prefix)) prefix = prefix.slice(0, Math.max(0, prefix.lastIndexOf(':')));
+  return prefix || null;
 }
 
-/** True when `id` is a known class id, whole: the only id the server stores. */
-function isClassRuleId(id) {
-  return typeof id === 'string' && known().ids.has(id);
-}
-
-/** A built-in module's name. A custom module is named after the customer's own file. */
-function isBuiltInModuleName(name) {
-  return typeof name === 'string' && known().modules.has(name);
-}
-
-/** One of our suite names. A suite in `.gatetest.json` is named by the customer. */
-function isBuiltInSuiteName(name) {
-  return typeof name === 'string' && known().suites.has(name);
-}
+// Whole-value membership. The server stores only a listed class id; a custom module or
+// suite is named by the customer (its file, its `.gatetest.json`) and is in neither list.
+const isClassRuleId = (id) => known().ids.has(id);
+const isBuiltInModuleName = (name) => known().modules.has(name);
+const isBuiltInSuiteName = (name) => known().suites.has(name);
 
 /** `[{ id, fired, silenced }]` with every id reduced to its class, counts of the same class summed. */
 function classRuleCounts(rules) {

@@ -336,8 +336,7 @@ complete; `error` stays for a changed set that is truly unknown.
 One record per scan (`src/core/scan-telemetry.js`, ingest `POST /api/telemetry/scan`): built-in module and suite names, integer counts, gate status, duration, source and surface, a random per-scan id, and per-rule `{ id, fired, silenced }`. Never code, paths, finding text, repository names or anything else read from the scanned tree.
 
 - **Rule ids are CLASS ids.** A finding's identity can embed the scanned repository (`dependencies:wildcard:bundler:solid_queue`); the record carries its class (`dependencies:wildcard:bundler`). One definition: `classRuleId` in `src/core/rule-identity.js`, the longest prefix listed in `src/core/rule-class-ids.json`. `scripts/generate-rule-class-ids.js` reads that list off the id literals in `src/`; an id with no listed prefix is dropped. After adding or renaming a rule id run `node scripts/generate-rule-class-ids.js --write` (`tests/rule-class-id.test.js` fails on a stale list).
-- **Custom names stay home.** A custom module (`.gatetest/modules/*.js`) is left out and a custom suite is sent as `custom`.
-- **Every exit applies it:** the recorder (so the local buffer), the uploader (lines an older version buffered), the server (`scan-telemetry-sanitize.js` refuses an id that is not a class id, `rulesRefused`), and the `/noise` aggregates (rows an older client stored).
+- **Every exit applies it** (and leaves out custom modules, and sends a custom suite as `custom`): the recorder (so the local buffer), the uploader (lines an older version buffered), the server (`scan-telemetry-sanitize.js` refuses an id that is not a class id, `rulesRefused`), and the `/noise` aggregates (rows an older client stored).
 
 ## USAGE LEDGER (2026-09-16 — the customer's usage meter; the Fifty, move 51)
 
