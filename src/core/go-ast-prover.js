@@ -425,8 +425,7 @@ function analyzeGoSource(source, filePath = 'main.go', _opts = {}) {
   const ip = _opts.ip || buildInterproc(tokens, pairs, imp, { ...HELPERS, mkCtx: (fnStart, sens) => makeCtx(filePath, fnStart, sens) });
   const mkCtx = (fnStart, fnSensitive, params = []) => { const c = makeCtx(filePath, fnStart, fnSensitive, { reportedWeakPkgs, seen, work }); c.scope.ip = ip; c.scope.shadow = shadow; c.scope.noProofs = isTestFile; for (const n of params) c.scope.ptainted.set(n, { built: false, param: n }); return c; };
   const shadow = shadowedNames(tokens, pairs, ip); const nc0 = ip.notChecked.length;
-  const pkgCtx = mkCtx(0, false);
-  let fnCount = 0;
+  const pkgCtx = mkCtx(0, false); let fnCount = 0;
   for (let i = 0; i < tokens.length;) {
     if (tokens[i].type === 'ident' && tokens[i].value === 'func') {
       let j = i + 1;
@@ -479,8 +478,7 @@ function analyzeGoDirectory(targetDir, opts = {}) {
 
   const findings = [];
   const files = [];
-  const skippedFiles = [];
-  const texts = [];
+  const skippedFiles = []; const texts = [];
   for (const absPath of goFiles) {
     const rel = path.relative(targetDir, absPath).split(path.sep).join('/');
     try {
