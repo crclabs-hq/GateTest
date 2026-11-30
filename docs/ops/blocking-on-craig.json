@@ -2,6 +2,16 @@
   "updated": "2026-11-30",
   "items": [
     {
+      "id": "sign-off-10903-10883-10892",
+      "title": "One sentence to sign off PRs 10903, 10883 and 10892",
+      "since": "2026-11-30",
+      "unblocks": "Craig answered yes on 2026-11-30, but a guardrail trailer must quote at least three of the owner's words and that answer has two. 10903 fixes the health page's AI reason and the patch floors timer (infra/, scripts/deploy/); 10883 ships packs/ in the appliance image (infra/appliance/Dockerfile); 10892 closes the G5 subfolder gap (scripts/enforce-goal-guardrails.mjs).",
+      "step": "Reply in the session: I authorise #10903, #10883 and #10892",
+      "where": "the lead's Claude session",
+      "priority": 1,
+      "done": false
+    },
+    {
       "id": "npm-compiled-distribution-bundler",
       "title": "Approve a bundler dev dependency (esbuild or terser) so npm ships compiled code, not readable source",
       "since": "2026-11-29",
@@ -2207,7 +2217,7 @@
       "title": "Install the estate auditor's credentials on gatetest-1 (root, three small steps)",
       "since": "2026-11-30",
       "unblocks": "ADR-037 stage 1 ships the auditor, its timer and its signed reports. Three root steps give it a database account that cannot write, a signing key, and an issue-scoped forge token so it can open auto-audit issues (stage 2). Until then its database probes run on the app's own session forced read-only, its reports read UNSIGNED, and it opens no issues.",
-      "step": "1) create the read-only role gatetest_audit and /etc/gatetest/audit.env (0640 root:gatetest, DATABASE_URL only); 2) add GATETEST_REPORT_SIGNING_KEY to that file; 3) create a Merjax repo token with issue scope only on ccantynz/gatetest and write it to /etc/gatetest/audit-forge.token (0640 root:gatetest). Exact commands: docs/ops/estate-audit.md.",
+      "step": "Run `bash /Users/tallrig/gatetest-backup/setup-box-auditor.sh` in a Terminal window on the Mac. The role gatetest_audit and /etc/gatetest/audit.env (database URL and signing key) exist since 2026-11-30; the script adds the missing GRANT CONNECT and then asks, hidden, for a Merjax repo token with issue scope only on ccantynz/gatetest. Exact commands: docs/ops/estate-audit.md.",
       "where": "gatetest-1 (root), Merjax token settings",
       "priority": 2,
       "done": false
