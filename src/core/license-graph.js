@@ -13,6 +13,7 @@ const crypto = require('node:crypto');
 const { isExcludedDir } = require('./walk-excludes');
 const { purlFor } = require('./sbom-cyclonedx');
 const { spdxCanonical, spdxException, normalizeLooseLicense, RESTRICTED_RE, STRONG_RE, WEAK_RE, isCompatibleWithRoot } = require('./license-spdx');
+const { collectVendorManifests, composerSubstitutionNotes, relabelGraph } = require('./vendor-manifests');
 const { createOfflineLicenseResolver, detectRootLicense, licenseFieldToString, readRegularFileNoFollow } = require('./license-offline-resolve');
 
 const { parsePnpm, parseYarn, manifestsUnder } = require('./lockfiles/js-lock-graph');
@@ -432,11 +433,15 @@ function analyzeLockfileContents(filesMap, opts = {}) {
 function analyzeLicenseGraph(targetDir, opts = {}) {
   const collected = collectLockfilesFromDir(targetDir, opts);
   const fallbackName = typeof targetDir === 'string' && targetDir.trim() ? path.basename(path.resolve(targetDir)) : 'project';
-  return analyzeLockfileContents(collected.filesMap, {
-    ...opts, appName: opts.appName || fallbackName, initialNotChecked: collected.notChecked,
+  // Shipped-dependency manifests under vendor/ and node_modules/ (a plugin zip has these, not a lockfile).
+  const vendor = collectVendorManifests(targetDir, { deadlineMs: opts.deadlineMs });
+  const allLocks = { ...vendor.files, ...collected.filesMap };
+  const graph = analyzeLockfileContents(allLocks, {
+    ...opts, appName: opts.appName || fallbackName, initialNotChecked: [...collected.notChecked, ...vendor.notChecked, ...composerSubstitutionNotes(allLocks)],
     resolveLicense: opts.resolveLicense || createOfflineLicenseResolver(targetDir),
     rootLicense: opts.rootLicense === undefined ? detectRootLicense(targetDir) : opts.rootLicense,
   });
+  return relabelGraph(graph, vendor.sources);
 }
 
 function deterministicUrnUuid(seed) {
