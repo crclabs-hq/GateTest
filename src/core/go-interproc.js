@@ -154,13 +154,13 @@ function summariseFn(tokens, pairs, imp, fn, h, ip, sum) {
 // A bound was hit: every function still queued, and everything that calls one, has an unfinished summary.
 function leaveOpen(ip, queue, callers, reason) {
   ip.notes.push(reason);
-  const todo = [...queue];
-  while (todo.length) {
-    const fn = todo.pop();
+  const pending = [...queue];
+  while (pending.length) {
+    const fn = pending.pop();
     const sum = ip.fns.get(fn.name);
     if (sum.partial) continue;
     sum.partial = reason;
-    todo.push(...(callers.get(fn.name) || []));
+    pending.push(...(callers.get(fn.name) || []));
   }
 }
 
