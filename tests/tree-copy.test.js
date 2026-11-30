@@ -36,9 +36,10 @@ describe('copyTreeForSandbox', () => {
     made.push(r.dir);
     assert.equal(fs.readFileSync(path.join(r.dir, 'src/a.js'), 'utf8'), 'a');
     assert.equal(fs.readFileSync(path.join(r.dir, 'packages/api/src/b.js'), 'utf8'), 'b');
-    for (const rel of ['node_modules', 'packages/api/node_modules']) {
-      assert.equal(fs.lstatSync(path.join(r.dir, rel), { throwIfNoEntry: false }), undefined, `${rel} is a road back to the real tree`);
-    }
+    const entry = (rel) => fs.lstatSync(path.join(r.dir, rel), { throwIfNoEntry: false });
+    assert.equal(entry('node_modules'), undefined, 'a link is a road back to the real tree');
+    assert.equal(entry('packages/api/node_modules'), undefined, 'at any depth');
+    assert.equal(fs.readFileSync(path.join(root, 'node_modules/dep/index.js'), 'utf8'), 'dep', 'the real install is untouched');
     assert.equal(fs.existsSync(path.join(r.dir, '.git')), false);
     assert.equal(fs.existsSync(path.join(r.dir, 'dist')), false);
     assert.equal(fs.existsSync(path.join(r.dir, '.gatetest')), false);
