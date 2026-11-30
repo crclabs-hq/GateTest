@@ -53,7 +53,7 @@
 // own gate-status.js (the console banner and the CLI summary use the same).
 const { unreadCauseText } = require('./oversize-read');
 const { moduleLabel } = require('./module-label');
-const { customerReason, customerCoverageReason, customerRuleId } = require('./not-checked-copy'); const { customerCoverageCause } = require('./coverage-reason');
+const { customerReason, customerCoverageReason, customerRuleId } = require('./not-checked-copy'); const { customerCoverageCause } = require('./coverage-reason'); const { reasonLabelOf } = require('./skip-reason');
 const { ruleIdentity } = require('../../../src/core/rule-identity.js');
 const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES, BUDGET_SKIP_REASON } = require('../../../src/core/gate-status.js');
 
@@ -120,7 +120,7 @@ function notCheckedModulesOf(scanResult) {
   const modules = Array.isArray(scanResult && scanResult.modules) ? scanResult.modules : [];
   return modules
     .filter((m) => m && m.notChecked && !m.crashed && !LICENSED_MODULE_IDS.includes(m.name))
-    .map((m) => ({ name: String(m.name), reason: neutralReason(String(m.notChecked))}));
+    .map((m) => ({ name: String(m.name), reason: neutralReason(String(m.notChecked)), skipReason: m.skipReason }));
 }
 
 /** The longest a not-checked reason runs in a status line or comment before it is cut. */
@@ -146,7 +146,7 @@ function neutralReason(raw) {
 function notCheckedSentence(scanResult) {
   const list = notCheckedModulesOf(scanResult);
   if (list.length === 0) return null;
-  const shown = list.slice(0, 3).map((m) => `\`${m.name}\` (${customerReason(m.reason, m.name)})`).join(', ') + (list.length > 3 ? `, +${list.length - 3} more` : '');
+  const shown = list.slice(0, 3).map((m) => `\`${m.name}\` (${reasonLabelOf(customerReason(m.reason, m.name), m.skipReason)})`).join(', ') + (list.length > 3 ? `, +${list.length - 3} more` : '');
   return `Not checked: ${shown} — the rest ran; this is not a full pass`;
 }
 
@@ -1108,7 +1108,7 @@ function treeCoverageOf(scanResult) {
   const counts = (read !== null && total !== null ? `${read} of ${total} files read` : 'only part of the repository was read') + (changedRead ? `, ${changedRead}` : '');
   const cc = customerCoverageCause(scanResult);
   const why = cc ? ` (${cc.cause})` : '';
-  return { truncated: true, filesAnalysed: read, filesInRepo: total, reason: cc ? customerCoverageReason(cc.text) : null, cause: cc ? cc.cause : null, sentence: `${counts}${why} — a verdict on those files; checks that a file, entry or route is missing were not made`, changedRead };
+  return { truncated: true, filesAnalysed: read, filesInRepo: total, reason: cc ? customerCoverageReason(cc.text) : null, short: cc ? cc.short : null, cause: cc ? cc.cause : null, sentence: `${counts}${why} — a verdict on those files; checks that a file, entry or route is missing were not made`, changedRead };
 }
 
 /**

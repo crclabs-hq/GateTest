@@ -453,7 +453,7 @@ async function runGitlabScan(
     filesAnalysed: fileContents.length,
     filesInRepo: files.length,
     coverageTruncated: loaded.truncated,
-    ...coverageFieldsOf({ truncated: loaded.truncated === true, filesAnalysed: fileContents.length, filesInRepo: files.length, cap: null }),
+    ...coverageFieldsOf({ truncated: loaded.truncated === true, filesAnalysed: fileContents.length, filesInRepo: files.length, cap: engineTier ? ENGINE_MAX_FILES : QUICK_MAX_FILES }),
     engine: engineUsed,
     findings,
     findingSummary,
@@ -906,7 +906,7 @@ export async function runScan(
     // A result the child had to trim to the server's cap says so here (engineMeta.resultTruncated), never silently.
     coverageTruncated: loaded.truncated || workspaceTruncated || Boolean(engineMeta && engineMeta.resultTruncated),
     ...coverageFieldsOf({ truncated: loaded.truncated === true, archiveFallbackReason: loaded.archiveFallback ? loaded.archiveFallback.reason : null, workspaceTruncated, workspaceDroppedCount,
-      resultTruncated: engineMeta?.resultTruncated as { reason?: unknown } | undefined, filesAnalysed: filesAnalysedCount, filesInRepo: files.length, cap: engineTier ? ENGINE_MAX_FILES : null }),
+      resultTruncated: engineMeta?.resultTruncated as { reason?: unknown } | undefined, filesAnalysed: filesAnalysedCount, filesInRepo: files.length, cap: engineTier ? ENGINE_MAX_FILES : QUICK_MAX_FILES }),
     readCoverage: loaded.readCoverage && loaded.readCoverage.unread > 0 ? loaded.readCoverage : null,
     unreadFiles: loaded.unreadFiles && loaded.unreadFiles.binary + loaded.unreadFiles.oversize + loaded.unreadFiles.unspecified > 0 ? loaded.unreadFiles : null,
     engine: engineUsed,

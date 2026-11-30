@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const { coverageReasonOf, coverageFieldsOf, customerCoverageCause } = require('../website/app/lib/coverage-reason');
 const { skipReasonOf, skipFieldsOf, skipSummaryOf, skipLabelOf } = require('../website/app/lib/skip-reason');
 const { translateSummary } = require('../website/app/lib/cli-engine-runner');
-const { treeCoverageOf } = require('../website/app/lib/gate-verdict');
+const { treeCoverageOf, notCheckedSentence } = require('../website/app/lib/gate-verdict');
 const { notCheckedLines } = require('../website/app/lib/github-callback');
 const { validateScanResult } = require('../website/app/lib/scan-result-schema');
 
@@ -108,14 +108,33 @@ describe('translateSummary stamps the reason on the envelope', () => {
   });
   it('summary and label surface the code', () => {
     assert.deepEqual(skipSummaryOf(out.modules).map((s) => s.code).sort(), ['no-checks', 'no-target']);
-    assert.equal(skipLabelOf(by.envIntegrity), '`envIntegrity` (no-checks)');
+    assert.equal(skipLabelOf(by.envIntegrity), '`envIntegrity` (ran, produced no checks)');
   });
   it('the PR comment names the module with its reason', () => {
     const text = notCheckedLines({ modules: out.modules }, out.modules).join('\n');
-    assert.match(text, /`envIntegrity` \(no-checks\)/);
+    assert.match(text, /`envIntegrity` \(ran, produced no checks\)/);
+    assert.doesNotMatch(text, /not available on this scan/);
   });
   it('the result schema accepts the new fields', () => {
     const v = validateScanResult({ status: 'complete', modules: out.modules.map(({ name, status, skipped, skipReason }) => ({ name, status, ...(skipped ? { skipped } : {}), ...(skipReason ? { skipReason } : {}) })), coverageTruncated: true, coverageReason: 'x', coverageReasonKind: 'file-cap' });
     assert.equal(v.ok, true, JSON.stringify(v.problems));
+  });
+});
+
+describe('a not-checked module with only the class fallback reads its skip reason', () => {
+  const mk = (extra) => ({ module: 'envIntegrity', passedChecks: 0, errors: 0, warnings: 0, infoFindings: 0, checks: [], duration: 3, status: 'skipped', skipKind: 'not_checked', error: 'NOT CHECKED: produced no checks', ...extra });
+  const out = translateSummary({ results: [mk()] });
+  it('the comment and the verdict sentence say "ran, produced no checks"', () => {
+    const text = notCheckedLines({ modules: out.modules }, out.modules).join('\n');
+    assert.match(text, /`envIntegrity` \(ran, produced no checks\)/);
+    assert.match(notCheckedSentence({ modules: out.modules }), /`envIntegrity` \(ran, produced no checks\)/);
+  });
+  it('control: a module with no skip reason keeps the class fallback', () => {
+    const bare = [{ name: 'x', status: 'passed', notChecked: 'NOT CHECKED: whatever' }];
+    assert.match(notCheckedSentence({ modules: bare }), /not available on this scan/);
+  });
+  it('control: a specific reason is kept, not replaced by the code sentence', () => {
+    const m = translateSummary({ results: [mk({ module: 'cveFeed', error: 'NOT CHECKED: 2 advisories without detail' })] });
+    assert.match(notCheckedLines({ modules: m.modules }, m.modules).join('\n'), /2 advisories without detail/);
   });
 });

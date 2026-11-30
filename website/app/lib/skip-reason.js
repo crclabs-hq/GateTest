@@ -57,9 +57,37 @@ function skipFieldsOf(r, zeroChecks, status) {
   return skip ? { skipReason: skip.code, ...(status === 'skipped' ? { skipped: skip.text } : {}) } : {};
 }
 
-/** One skipped module as a report names it: its id and, in brackets, the machine-readable reason. */
+const FIXED_SENTENCES = Object.freeze({
+  budget: 'the scan ran out of time before it started',
+  licensed: 'needs a licence key',
+  incremental: 'skipped in incremental mode',
+  'no-target': 'nothing of this kind in the repository',
+  'no-checks': 'ran, produced no checks',
+  unspecified: 'skipped, no reason was recorded',
+});
+
+/** A skip code in words: the sentence a report prints beside a module (never the code itself). */
+function skipSentenceOf(code) {
+  const c = String(code || '');
+  if (FIXED_SENTENCES[c]) return FIXED_SENTENCES[c];
+  const m = /^(not-applicable|not-checked):(.+)$/.exec(c);
+  return m ? `${m[1] === 'not-applicable' ? 'not applicable' : 'could not check'}: ${m[2].replace(/-/g, ' ')}` : FIXED_SENTENCES.unspecified;
+}
+
+/**
+ * The reason a report prints for a module that could not look: the customer reason when it said something
+ * specific, the skip code's sentence when it only fell to the class fallback ("not available on this scan"),
+ * and the fallback itself only when the module recorded no reason at all.
+ */
+function reasonLabelOf(rendered, skipReason) {
+  // eslint-disable-next-line global-require
+  const { UNAVAILABLE_PHRASE } = require('./not-checked-copy');
+  return skipReason && rendered === UNAVAILABLE_PHRASE ? skipSentenceOf(skipReason) : rendered;
+}
+
+/** One skipped module as a report names it: its id and, in brackets, why. */
 function skipLabelOf(m) {
-  return m ? `\`${m.name}\`${m.skipReason ? ` (${m.skipReason})` : ''}` : '';
+  return m ? `\`${m.name}\`${m.skipReason ? ` (${skipSentenceOf(m.skipReason)})` : ''}` : '';
 }
 
 /** `[{code, count, modules}]`, most common first: the summary line a report prints. */
@@ -75,4 +103,4 @@ function skipSummaryOf(modules) {
   return [...by.values()].sort((a, b) => b.count - a.count || a.code.localeCompare(b.code));
 }
 
-module.exports = { skipFieldsOf, skipLabelOf, skipReasonOf, skipSummaryOf };
+module.exports = { reasonLabelOf, skipSentenceOf, skipFieldsOf, skipLabelOf, skipReasonOf, skipSummaryOf };

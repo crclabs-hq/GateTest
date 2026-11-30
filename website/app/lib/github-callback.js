@@ -22,7 +22,7 @@
  */
 
 const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
-const { customerReason, customerCoverageReason, customerRootCause, customerRuleId } = require('./not-checked-copy');
+const { customerReason, customerRootCause, customerRuleId } = require('./not-checked-copy');
 const { moduleLabel } = require('./module-label');
 const { isLicensedFinding, licensedNotCheckedLines } = require('./licensed-entitlement');
 const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
@@ -30,7 +30,7 @@ const { isTierExclusionDeferral } = require('./tier-exclusions');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { GATE_SHAPES } = require('../../../src/core/gate-status.js');
-const { skipLabelOf } = require('./skip-reason');
+const { skipLabelOf, skipSentenceOf, reasonLabelOf } = require('./skip-reason');
 const { computeGateVerdict, commitStateOf, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, notCheckedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, baseUnreadOf, unreadChangedLines, unreadChangedStatusText, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
@@ -216,7 +216,7 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
     const head = `${lead}${GATE_SHAPES.PARTIAL} Partial: ${cov.filesAnalysed !== null && cov.filesInRepo !== null ? `${cov.filesAnalysed} of ${cov.filesInRepo} files read` : 'part of the repository read'}${cov.changedRead ? `, ${cov.changedRead}` : ''}`;
     const tail = `${cov.changedRead ? ';' : ','} rest not checked${suffix}`;
     const room = 140 - head.length - tail.length - 4;
-    const why = cov.reason && room > 12 ? ` (${customerCoverageReason(cov.reason).slice(0, room)})` : '';
+    const why = cov.short && room > 12 ? ` (${cov.short.slice(0, room)})` : '';
     return `${head}${why}${tail}`.slice(0, 140);
   }
   if (diffScope && verdict.state !== 'failure') {
@@ -227,7 +227,7 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
   // never "All N modules passed" (Doctrine 1, 6): the count of not-checked ones is in the 140 characters.
   const notChecked = notCheckedModulesOf(scanResult);
   if (notChecked.length > 0 && totalIssues === 0) {
-    return `${GATE_SHAPES.PARTIAL} ${moduleCount - notChecked.length} of ${moduleCount} modules passed, ${notChecked.length} not checked (${notChecked.map((m) => m.name).join(', ')}) — 0 issues found${suffix}`.slice(0, 140);
+    return `${GATE_SHAPES.PARTIAL} ${moduleCount - notChecked.length} of ${moduleCount} modules passed, ${notChecked.length} not checked (${notChecked.map((m) => (m.skipReason ? `${m.name}: ${skipSentenceOf(m.skipReason)}` : m.name)).join(', ')}) — 0 issues found${suffix}`.slice(0, 140);
   }
   if (totalIssues === 0) {
     return `All ${moduleCount} module${moduleCount === 1 ? '' : 's'} passed — 0 issues found${suffix}`.slice(0, 140);
@@ -406,7 +406,7 @@ function notCheckedLines(scanResult, modules) {
   }
   const skipped = modules.filter((m) => m && !m.crashed && (m.status === 'skipped' || m.status === 'deferred') && !couldNotLook.some((c) => c.name === m.name)).map((m) => m.name);
   const notRun = [
-    ...couldNotLook.map((m) => `\`${m.name}\` (${customerReason(m.reason, m.name)})`),
+    ...couldNotLook.map((m) => `\`${m.name}\` (${reasonLabelOf(customerReason(m.reason, m.name), m.skipReason)})`),
     ...deferred.map((d) => `\`${d && d.module ? d.module : d}\`${d && d.runsIn ? ` (runs in ${d.runsIn})` : ''}`),
     ...skipped.filter((n) => !deferred.some((d) => (d && d.module) === n)).map((n) => skipLabelOf(modules.find((m) => m && m.name === n))),
   ];

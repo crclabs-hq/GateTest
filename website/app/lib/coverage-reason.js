@@ -51,7 +51,7 @@ function coverageReasonOf(f) {
  * The customer wording of a stored result's coverage cause. Only an archive-fallback reason is raw host
  * error text (and goes through customerCoverageReason); the others are authored here. A row stored before
  * `coverageReasonKind` existed has a reason and no kind: it was always the archive fallback.
- * @returns {{text:string, cause:string}|null}
+ * @returns {{text:string, short:string, cause:string}|null}
  */
 function customerCoverageCause(scanResult) {
   const raw = scanResult && typeof scanResult.coverageReason === 'string' ? scanResult.coverageReason : '';
@@ -60,7 +60,10 @@ function customerCoverageCause(scanResult) {
   const { customerCoverageReason } = require('./not-checked-copy');
   const text = customerCoverageReason(raw);
   const kind = scanResult.coverageReasonKind;
-  return { text, cause: !kind || kind === 'archive-fallback' ? `the whole-repository archive was not used: ${text.slice(0, 200)}` : text.slice(0, 240) };
+  const archive = !kind || kind === 'archive-fallback';
+  // The report already prints "N of M files read" beside the cause, so an authored sentence gives only its parenthetical.
+  const short = (!archive && /^[^()]*\(([^()]{1,200})\)$/.exec(text)) ? /^[^()]*\(([^()]{1,200})\)$/.exec(text)[1] : text.slice(0, 240);
+  return { text, short, cause: archive ? `the whole-repository archive was not used: ${text.slice(0, 200)}` : short };
 }
 
 /** The two result fields, as one spread: `{coverageReason, coverageReasonKind}` (both null when nothing was truncated). */
