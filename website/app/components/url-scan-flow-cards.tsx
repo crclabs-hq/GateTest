@@ -58,7 +58,7 @@ export function NotCheckedLines({ notCheckedModules, notCheckedReasons, totalMod
   const lines = summarizeNotChecked(reasons);
   return (
     <div className="text-sm text-foreground-secondary mt-4 pt-4 border-t border-border">
-      <p className="font-medium text-foreground">{names.length} of {totalModules ?? names.length} checks did not run on this scan</p>
+      <p className="font-medium text-foreground">{names.length} of {Math.max(totalModules ?? 0, names.length)} checks did not run on this scan</p>
       <ul className="list-disc pl-5 mt-2 space-y-1.5 leading-relaxed">
         {lines.map((l) => <li key={l.key}>{l.text}</li>)}
       </ul>

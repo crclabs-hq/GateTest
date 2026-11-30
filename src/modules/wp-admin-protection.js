@@ -151,12 +151,12 @@ class WpAdminProtectionModule extends BaseModule {
       });
     }
 
-    // On a site that redirects or answers 200 to every address a 2xx login page proves nothing without WordPress's own form;
+    // On a site that redirects or answers 200 to every address a 2xx login page proves nothing without WordPress's own form or cookie;
     // on one that refuses every address, a login page that did not answer proves nothing either.
     const baseline = loginProbeFailed ? {} : await learnBaseline((u, o) => fetchFn(u, { method: 'GET', redirect: 'manual', ...o }), normalised, timeoutMs);
     const unjudgeable = unjudgeableReason(baseline);
     const loginAnswered = loginStatus >= 200 && loginStatus < 300;
-    if (unjudgeable && (baseline.notChecked ? !loginAnswered : loginAnswered && !LOGIN_FORM.test(loginBody))) {
+    if (unjudgeable && (baseline.notChecked ? !loginAnswered : loginAnswered && !LOGIN_FORM.test(loginBody) && !/\bwordpress_/i.test(String(loginCookies)))) {
       addNotChecked(result, 'wp-admin-protection:summary', `wpAdminProtection: NOT CHECKED — ${unjudgeable}. This is not a clean result.`, baseline.diagnostic);
       return;
     }

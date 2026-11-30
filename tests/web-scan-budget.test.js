@@ -231,7 +231,8 @@ describe('POST /api/web/scan — wall-clock budget (issue #768 item 1)', () => {
       assert.equal(entry.reason, b.runtime.explanation);
       assert.match(entry.reason, /not switched on for this deployment/);
       assert.ok(b.notCheckedModules.includes('runtimeErrors'));
-      assert.equal(b.checkedModules, b.totalModules - b.notCheckedModules.length);
+      // `page-content` (the page itself was not read in this fixture) is listed but is not a suite module.
+      assert.equal(b.checkedModules, b.totalModules - b.notCheckedModules.filter((m) => m !== 'page-content').length);
     });
 
     it('the /web page prints the same sentence (imports the shared definition, keeps no copy)', () => {

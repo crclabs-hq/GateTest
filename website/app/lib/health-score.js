@@ -122,6 +122,7 @@ function computeHealthScore(clusters, moduleCoverage, contentCoverage) {
  *   unknown   the caller carries no per-module coverage; renders as before
  *
  * @param {{totalModules:number, checkedModules:number, notChecked?:Array}|null|undefined} moduleCoverage
+ * @param {{inspected?:boolean, kind?:string|null, reason?:string|null}|null} [contentCoverage]
  * @returns {{state:'complete'|'partial'|'none'|'unknown', notCheckedCount:number, checkedCount:number, totalCount:number, label:string|null}}
  */
 function completenessOf(moduleCoverage, contentCoverage) {
