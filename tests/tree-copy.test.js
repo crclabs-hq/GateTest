@@ -30,19 +30,19 @@ describe('copyTreeForSandbox', () => {
   });
   afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); for (const d of made) removeTree(d); });
 
-  it('copies files, symlinks node_modules at any depth, leaves .git / dist / .gatetest out', () => {
+  it('copies files, lists node_modules at any depth without linking it, leaves .git / dist / .gatetest out', () => {
     const r = copyTreeForSandbox(root);
     assert.ok(!r.error, r.error);
     made.push(r.dir);
     assert.equal(fs.readFileSync(path.join(r.dir, 'src/a.js'), 'utf8'), 'a');
     assert.equal(fs.readFileSync(path.join(r.dir, 'packages/api/src/b.js'), 'utf8'), 'b');
-    assert.ok(fs.lstatSync(path.join(r.dir, 'node_modules')).isSymbolicLink());
-    assert.ok(fs.lstatSync(path.join(r.dir, 'packages/api/node_modules')).isSymbolicLink());
-    assert.equal(fs.readFileSync(path.join(r.dir, 'node_modules/dep/index.js'), 'utf8'), 'dep', 'the link resolves to the real install');
+    for (const rel of ['node_modules', 'packages/api/node_modules']) {
+      assert.equal(fs.lstatSync(path.join(r.dir, rel), { throwIfNoEntry: false }), undefined, `${rel} is a road back to the real tree`);
+    }
     assert.equal(fs.existsSync(path.join(r.dir, '.git')), false);
     assert.equal(fs.existsSync(path.join(r.dir, 'dist')), false);
     assert.equal(fs.existsSync(path.join(r.dir, '.gatetest')), false);
-    assert.deepEqual(r.symlinked.sort(), ['node_modules', 'packages/api/node_modules']);
+    assert.deepEqual(r.dependencies.sort(), ['node_modules', 'packages/api/node_modules']);
     assert.equal(r.files, 3);
   });
 

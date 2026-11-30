@@ -6,9 +6,9 @@
  * working tree (the Fifty, move 20: never write to the user's tree).
  *
  * The copy carries the tracked shape of the tree: every file except the
- * walk-excluded directories, with `node_modules` (at any depth) SYMLINKED
- * to the original so installed dependencies resolve without a second
- * install. Bounded: past MAX_FILES or MAX_BYTES the copy is refused and the
+ * walk-excluded directories. `node_modules` (at any depth) is listed, not
+ * linked: a link is a road back to the real tree, so a caller that needs the
+ * dependencies copies them (src/core/suite-sandbox.js copyDependencies). Bounded: past MAX_FILES or MAX_BYTES the copy is refused and the
  * caller reports "not run" instead of mutating in place — a refusal is
  * honest, a silent fallback is the defect this file exists to remove.
  */
@@ -38,7 +38,7 @@ const SKIP = new Set(WALK_EXCLUDES.filter((n) => n !== 'node_modules'));
 /**
  * @param {string} projectRoot
  * @param {{prefix?:string, maxFiles?:number, maxBytes?:number}} [opts]
- * @returns {{dir:string, files:number, bytes:number, symlinked:string[]}|{error:string}}
+ * @returns {{dir:string, files:number, bytes:number, dependencies:string[]}|{error:string}}
  */
 function copyTreeForSandbox(projectRoot, opts = {}) {
   const maxFiles = opts.maxFiles || MAX_FILES;
@@ -46,7 +46,7 @@ function copyTreeForSandbox(projectRoot, opts = {}) {
   const root = path.resolve(projectRoot);
   let dir;
   try { dir = fs.mkdtempSync(path.join(os.tmpdir(), opts.prefix || 'gt-sandbox-')); } catch (err) { return { error: `cannot create a sandbox: ${err.message}` }; }
-  const stat = { files: 0, bytes: 0, symlinked: [] };
+  const stat = { files: 0, bytes: 0, dependencies: [] };
 
   const walk = (src, dst) => {
     let entries;
@@ -56,8 +56,7 @@ function copyTreeForSandbox(projectRoot, opts = {}) {
       const from = path.join(src, e.name);
       const to = path.join(dst, e.name);
       if (e.name === 'node_modules' && (e.isDirectory() || e.isSymbolicLink())) {
-        fs.symlinkSync(from, to, 'junction');
-        stat.symlinked.push(repoRelative(root, from));
+        stat.dependencies.push(repoRelative(root, from));
         continue;
       }
       if (SKIP.has(e.name)) continue;
