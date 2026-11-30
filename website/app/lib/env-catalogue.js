@@ -270,7 +270,9 @@ const IGNORED = [
       'NODE_EXTRA_CA_CERTS',
       // Set only by the e2e run's own server (website/e2e/fixtures/e2e-env.ts); read by
       // website/app/admin/primitives/visible.js so the fixture page is served there and 404s in production.
-      'GATETEST_E2E_FAKE_UPSTREAMS'],
+      'GATETEST_E2E_FAKE_UPSTREAMS',
+      // The CI runner's temp dir (src/core/suite-sandbox.js repoints it per run) and the nightly mutation workflow's journal file (src/modules/mutation.js).
+      'RUNNER_TEMP', 'GATETEST_MUTATION_JOURNAL'],
   },
   {
     reason: "read by the scan engine (src/) from the CUSTOMER's environment when they run the CLI — not configuration of this website",
