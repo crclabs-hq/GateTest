@@ -1,24 +1,12 @@
 'use strict';
 /**
- * Running a suite that is under mutation, contained (GT-F.2 follow-up).
- *
- * A mutant is a broken program with the scanner's full filesystem rights, and
- * the mutation nightly lost its whole checkout mid-run (Merjax run af944630,
- * 2026-11-29). Three roads led from the sandbox copy back to the real tree:
- * a symlinked node_modules, environment values that name it, and the shared
- * HOME / temp directory. Each is closed here:
- *
- *   copyDependencies   node_modules is COPIED (copy-on-write where the disk
- *                      supports it); no link in the copy points at the real
- *                      tree, so nothing can be written or deleted through one.
- *   containedSuiteEnv  scrubbed, HOME and the temp dir sandbox-owned, every
- *                      value naming the real tree rewritten to the copy.
- *   runContained       asynchronous, in its own process group, so a signal to
- *                      the scan is handled at once and a timed-out mutant
- *                      takes its descendants with it.
- *
- * Not covered: a mutant that computes an absolute path outside the copy
- * without being told one. That needs an OS sandbox.
+ * Running a suite under mutation, contained: a mutant is a broken program with
+ * the scanner's full filesystem rights (Merjax run af944630 lost its checkout).
+ * Dependencies are COPIED with no link back to the real tree, the environment
+ * names the copy and sandbox-owned HOME / temp directories, and the suite runs
+ * in its own process group so a signal or timeout takes its descendants too.
+ * Not covered: a mutant that computes an absolute path outside the copy without
+ * being told one. That needs an OS sandbox.
  */
 
 const fs = require('fs');
@@ -146,15 +134,11 @@ function createSuiteRuntime() {
 // values to later CI steps. npm sets its own again inside the copy.
 const LAUNCHER_VARS = /^(?:npm_|INIT_CWD$|PWD$|OLDPWD$|GITHUB_(?:ENV|OUTPUT|PATH|STATE|STEP_SUMMARY)$)/i;
 
-// Tools that keep their own binaries under HOME: without these a suite that
-// passes in the checkout cannot start in the copy.
+// Tools that keep their own binaries under HOME: without these the copy's suite cannot start.
 const TOOL_HOMES = Object.freeze({
   PLAYWRIGHT_BROWSERS_PATH: ['.cache/ms-playwright', 'Library/Caches/ms-playwright', 'AppData/Local/ms-playwright'],
   CYPRESS_CACHE_FOLDER: ['.cache/Cypress', 'Library/Caches/Cypress', 'AppData/Local/Cypress/Cache'],
-  COREPACK_HOME: ['.cache/node/corepack'],
-  VOLTA_HOME: ['.volta'],
-  NVM_DIR: ['.nvm'],
-  ASDF_DATA_DIR: ['.asdf'],
+  COREPACK_HOME: ['.cache/node/corepack'], VOLTA_HOME: ['.volta'], NVM_DIR: ['.nvm'], ASDF_DATA_DIR: ['.asdf'],
 });
 
 /** Replace every occurrence of the path `from` (whole segments only) in `value`. */
@@ -170,12 +154,7 @@ function rewritePath(value, from, to) {
   return out + value.slice(i);
 }
 
-/**
- * The environment of a suite under mutation: scrubbed (src/core/suite-env.js),
- * then HOME, the cache/config homes and the temp dir point at `runtime`, the
- * launcher's variables go, and a value naming the real tree names the copy.
- * @param {{root:string, dir:string, runtime:{home:string, tmp:string}, base?:NodeJS.ProcessEnv}} opts
- */
+/** The scrubbed environment, with HOME and temp in `runtime`, no launcher variables, and the copy named wherever the real tree was. */
 function containedSuiteEnv({ root, dir, runtime, base = process.env }) {
   const env = scrubbedSuiteEnv(base);
   const spellings = [...new Set([path.resolve(root), realpathOr(root)])].sort((a, b) => b.length - a.length);
@@ -209,11 +188,7 @@ function killContained() {
   for (const child of LIVE) killGroup(child);
 }
 
-/**
- * Run the project's own test command (a fixed literal or a package.json
- * script, never a value from the scanned repository) and resolve to the shape
- * BaseModule `_exec` returns. Output past the limit keeps its tail.
- */
+/** Run the project's own test command; resolves to the shape BaseModule `_exec` returns. Output past the limit keeps its tail. */
 function runContained(command, { cwd, env, timeout }) {
   return new Promise((resolve) => {
     const out = { stdout: '', stderr: '' };
@@ -227,8 +202,7 @@ function runContained(command, { cwd, env, timeout }) {
       child[name].on('data', (d) => { out[name] = (out[name] + d).slice(-MAX_OUTPUT_CHARS); });
     }
     child.on('error', (err) => { spawnError = err.code || 'ESPAWN'; });
-    // A straggler the suite left behind would hold the pipes open and keep
-    // writing into the copy the next mutant runs in.
+    // A straggler would hold the pipes open and write into the next mutant's copy.
     child.on('exit', () => killGroup(child));
     child.on('close', (code, signal) => {
       clearTimeout(timer);

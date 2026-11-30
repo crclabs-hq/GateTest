@@ -1,11 +1,9 @@
 'use strict';
 
-// A suite under mutation must not reach the real tree (Merjax run af944630,
-// 2026-11-29: the mutation nightly lost its whole checkout mid-run). The
-// attack below is the same script in both halves of the control pair: run
-// uncontained it destroys a disposable fixture, run through the module it
-// changes nothing. It refuses to touch anything outside the fixture's own
-// temp directory, so a broken containment costs the fixture and no more.
+// A suite under mutation must not reach the real tree (Merjax run af944630).
+// One attack, both halves of the control pair: uncontained it destroys a
+// disposable fixture, through the module it changes nothing. It refuses to
+// touch anything outside the fixture's own temp directory.
 
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
@@ -81,6 +79,12 @@ describe('a suite under mutation is contained', () => {
     fs.rmSync(base, { recursive: true, force: true });
   });
 
+  const mutate = async (maxMutants) => {
+    const checks = [];
+    await new MutationModule().run({ checks, addCheck: (name, passed, meta) => checks.push({ name, passed, ...(meta || {}) }) }, { projectRoot: root, getModuleConfig: () => ({ maxMutants, timeBudgetMs: 60000 }) });
+    return checks;
+  };
+
   it('control: the same attack with a linked node_modules and the caller environment destroys the real tree', () => {
     const copy = path.join(base, 'copy');
     fs.cpSync(root, copy, { recursive: true, filter: (f) => path.basename(f) !== 'node_modules' });
@@ -94,9 +98,7 @@ describe('a suite under mutation is contained', () => {
 
   it('through the module the real tree, its .git, HOME and the temp dir are unchanged, and the attack did run', async () => {
     const before = snapshot(root);
-    const checks = [];
-    const result = { checks, addCheck(name, passed, meta) { checks.push({ name, passed, ...(meta || {}) }); } };
-    await new MutationModule().run(result, { projectRoot: root, getModuleConfig() { return { maxMutants: 2, timeBudgetMs: 60000 }; } });
+    const checks = await mutate(2);
     assert.ok(checks.some((c) => c.name === 'mutation:score' && /100% \(/.test(c.message)), JSON.stringify(checks.map((c) => c.message)));
     const tried = fs.readFileSync(process.env.GT_TRIED, 'utf8');
     assert.match(tried, /write-dep:done rm-dep:done workspace:done/, 'the copied dependencies resolve and are writable in the copy');
@@ -107,8 +109,7 @@ describe('a suite under mutation is contained', () => {
   });
 
   it('the journal outside the checkout names each mutant before it runs', async () => {
-    const result = { checks: [], addCheck() {} };
-    await new MutationModule().run(result, { projectRoot: root, getModuleConfig() { return { maxMutants: 1, timeBudgetMs: 60000 }; } });
+    await mutate(1);
     const lines = fs.readFileSync(process.env.GATETEST_MUTATION_JOURNAL, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.deepEqual(lines.map((l) => l.event), ['baseline-start', 'baseline-end', 'mutant-start', 'mutant-end']);
     assert.equal(lines[2].mutant, lines[3].mutant);
@@ -117,9 +118,7 @@ describe('a suite under mutation is contained', () => {
 
   it('a run that loses the checkout stops, names the mutant, and reports no score', async () => {
     write('real/tests/t.js', `const m = require('../src/math'); if (m.add(1, 2) !== 3) require('fs').rmSync(Buffer.from('${Buffer.from(path.join(root, 'package.json')).toString('hex')}', 'hex').toString());`);
-    const checks = [];
-    const result = { checks, addCheck(name, passed, meta) { checks.push({ name, passed, ...(meta || {}) }); } };
-    await new MutationModule().run(result, { projectRoot: root, getModuleConfig() { return { maxMutants: 20, timeBudgetMs: 60000 }; } });
+    const checks = await mutate(20);
     assert.equal(checks.some((c) => c.name === 'mutation:score'), false);
     const last = JSON.parse(fs.readFileSync(process.env.GATETEST_MUTATION_JOURNAL, 'utf8').trim().split('\n').pop());
     assert.equal(last.event, 'checkout-lost');
@@ -128,10 +127,8 @@ describe('a suite under mutation is contained', () => {
 
   it('a mutant that deletes its own sandbox copy ends the run as not checked, never as a crash', async () => {
     write('real/tests/t.js', "if (require('../src/math').add(1, 2) !== 3) { require('fs').rmSync(process.cwd(), { recursive: true, force: true }); process.exit(1); }");
-    const checks = [];
-    const result = { checks, addCheck(name, passed, meta) { checks.push({ name, passed, ...(meta || {}) }); } };
     const before = snapshot(root);
-    await new MutationModule().run(result, { projectRoot: root, getModuleConfig() { return { maxMutants: 20, timeBudgetMs: 60000 }; } });
+    const checks = await mutate(20);
     assert.ok(checks.some((c) => /delete its own sandbox copy/.test(c.message)), JSON.stringify(checks.map((c) => c.message)));
     assert.deepEqual(snapshot(root), before);
   });

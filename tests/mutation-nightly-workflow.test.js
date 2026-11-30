@@ -106,8 +106,7 @@ function shapeProblems(text) {
   if (/\|\|\s*true\s*$/m.test(run.split('\n').filter((l) => /gatetest\.js --module mutation|--report-dir/.test(l)).join('\n'))) {
     problems.push('the mutation command\'s exit is swallowed');
   }
-  // Runs 34 and 35 lost the whole checkout, and every record of which mutant
-  // was running was inside it. Evidence under $D is inside the checkout.
+  // Runs 34 and 35 lost the checkout and the records in it; $D is inside it.
   if (!/E="\$\{MUTATION_EVIDENCE_DIR:-\/var\/tmp\//.test(run)) problems.push('the evidence directory is not outside the checkout');
   for (const [what, re] of [['run.log', /2> "\$E\/run\.log"/], ['the exit file', /echo "\$RC" > "\$E\/mutation\.exit"/], ['the mutant journal', /export GATETEST_MUTATION_JOURNAL="\$E\/journal\.jsonl"/]]) {
     if (!re.test(run)) problems.push(`${what} is not written outside the checkout`);

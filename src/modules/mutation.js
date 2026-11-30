@@ -78,11 +78,7 @@ function installSandboxCleanup() {
   }
 }
 
-/**
- * One JSON line per event, appended BEFORE each mutant runs, to the file the
- * caller names: a mutant that destroys the checkout is then still named by a
- * file outside it. The variable is scrubbed from the suite's environment.
- */
+/** One JSON line per event, written BEFORE each mutant runs: a mutant that destroys the checkout is still named outside it. */
 function journal(event) {
   const file = process.env.GATETEST_MUTATION_JOURNAL;
   if (!file) return;

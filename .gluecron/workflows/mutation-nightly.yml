@@ -52,11 +52,8 @@ name: Mutation testing — Nightly
 #   - Dispatch inputs arrive as INPUT_<NAME>; a schedule run has none, so the
 #     first step defaults them, validates them once and writes them down.
 #   - Workflow-level `env:` is dropped, so settings are exported per step.
-#   - The evidence lives OUTSIDE the checkout: run.log, the exit file and the
-#     journal naming the mutant in flight go to $E (/var/tmp), and the journal
-#     is followed into the step log. Runs 34 and 35 (2026-11-28/29) lost the
-#     whole checkout after ~9490 s, every later step failed "checkout is not
-#     visible to the runner container", and nothing named the cause.
+#   - The evidence (run.log, exit file, mutant journal) lives OUTSIDE the
+#     checkout, in $E: runs 34 and 35 lost the checkout and every record with it.
 #   - No secrets are referenced. No GitHub issue is opened (the GitHub file
 #     used `gh`, which is not on the runner): the red run is the signal.
 #   - TIME CAPS ARE NOT VERIFIED FOR THIS RUN. precision.yml and
