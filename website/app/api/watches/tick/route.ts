@@ -60,13 +60,11 @@ type ScanOutcome = ScanResult | null | { notChecked: string; notAttempted?: bool
 // Resolved through engine-models so GATETEST_CHEAP_MODEL reaches this
 // route — it was an inline literal, invisible to the override (KI #78).
 const { CHEAP_MODEL } = require("@/app/lib/engine-models") as { CHEAP_MODEL: string };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { apiUrl: (r?: string) => string; apiVersion: () => string };
 
 // Usage Doctrine Meter 3 (CLAUDE.md, Craig 2026-09-16) — this tick fires
 // automatically on a schedule, on OUR Anthropic key. One daily ceiling
 // shared by every automatic caller; see website/app/lib/server-spend-guard.js.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { checkServerSpend, recordServerSpend, describeNotChecked, AUTOMATIC_CALLER_HEADER, WATCH_AUTO_FIX_CALLER } = require("@/app/lib/server-spend-guard") as {
   AUTOMATIC_CALLER_HEADER: string;
   WATCH_AUTO_FIX_CALLER: string;
