@@ -1,6 +1,6 @@
 # GateTest Dual-Provider Agent Orchestration Contract
 
-**Applies to:** Gemini Neon / Antigravity and any autonomous build loop on this repository (`GEMINI.md` inherits this document in full). Claude Code is not bound by this contract: its role is set in `CLAUDE.md` (reviewer and readiness auditor; a separate builder agent builds and repairs).
+**Applies to:** Gemini Neon / Antigravity and any autonomous build loop on this repository (`GEMINI.md` inherits this document in full). Claude Code is the lead agent and is not bound by this builder contract: its role is set in `CLAUDE.md` (AGENT ROLES); builders and reviewers are separate agents.
 **Owner:** Craig (Human Orchestrator). Only the Owner may modify this file, `CLAUDE.md`, `GEMINI.md`, `CODEOWNERS`, or `docs/handoff/LEDGER.json`.
 **Adopted:** Craig, 2026-11-29, replacing the unreviewed rewrite in commit `cfe883590` (PR #10639).
 

@@ -1,22 +1,26 @@
 # GATETEST — THE RULEBOOK
 
 > **The single source of truth for GateTest's rules and current facts. Read it FIRST, every session. Violate it NEVER.**
-> It holds rules and current truth only. Changelogs and dated narrative live in `docs/HISTORY.md` (the section "Moved from CLAUDE.md on 2026-10-27" holds what this file used to carry).
+> It holds rules and current truth only. Changelogs and dated narrative live in `docs/HISTORY.md` (section "Moved from CLAUDE.md on 2026-10-27") and `docs/HISTORY-2026-11-30-rulebook-trim.md`.
 > **Rules are rewritten when they stop serving the outcome.** Craig 2026-10-25: "boos rules and doctrine rules can be overwritten as they where set months ago … any folder that halts production because of old rules must be updated for the good of our future". A rule that contradicts the system as built is a defect: fix the rule in the same PR as the decision (see "Rules serve the outcome").
 
----
+## LOCKDOWN (Craig 2026-11-30, in force until every exit gate below is met)
+*"nothing else gets added now. Everything that you've got gets finished... make this thing 110% solid, bulletproof. Everything under 5%."* The live plan is the Claude artifact https://claude.ai/artifact/8h6ub2kydqPfiEu9wa3c4J; it is not in this repo, so the lead keeps it current and `docs/plans/build-plan.json` stays the in-repo ledger.
 
-## AGENT ROLES (Craig 2026-11-29)
+- **The freeze:** no new features, packs, pages, ADRs or rules. The only new work allowed is a defect the gate itself finds. Finish what is open.
+- **Exit gates (all measured, none claimed):**
+  - 0 hosted out-of-memory deaths in 7 days, and 0 web restarts caused by the engine
+  - under 5% false positives per blocking rule on 20 unseen holdout repos, hand-judged; the corpus floors met (`reliability-corpus/real-world.json`)
+  - 0 NOT CHECKED results with an empty reason; the sample due-diligence reports carry 0 blocking false positives
+  - "CI — merge gate" over 90% green; under 10 open PRs; the box auditor live
+- **Every PR maps to one plan row.** Title it `[GT-x.y]` (the `build-plan.json` item id) and put `Plan-Row: GT-x.y` in the body; a PR with no row is not opened.
+- **A builder pushes once**, after running the merge gate's checks locally (the sweep below); the lead keeps the live plan current.
 
-- **Claude Code reviews.** Claude reviews every PR, read-only, on its exact head SHA, and says honestly whether it is ready: it runs the change on real third-party code it did not write, checks that nothing unparsed reads as `PASSED`, checks Doctrine 16 standing, and cites `file:line` and raw command output. A review never edits the PR.
-- **A separate builder builds and repairs.** When a PR fails review, or new work is assigned, a separate builder agent does the code (one bounded PR, raw evidence, the exact head SHA handed back for review). The reviewer and the builder of a PR are never the same agent.
-- **Gemini Neon / Antigravity** is bound by `AGENTS.md` (via `GEMINI.md`): builder only, never merges or arms, never edits the governance files.
-- **Nothing merges without a recorded review on the exact head.** The Usage Doctrine below applies for efficiency (Craig 2026-11-30: waiting PRs never stop the build); Boss Rule items still go to Craig.
-
----
+## AGENT ROLES (Craig 2026-11-29, corrected 2026-11-30)
+- **Claude Code is the lead agent.** It plans, delegates and verifies; builders and reviewers are separate agents (`.claude/agents/`), and the builder and the reviewer of a PR are never the same agent. A review is read-only, on the exact head, with `file:line` and raw command output.
+- **The merge contract applies to everyone** (see STRATEGIC DIRECTION): nothing merges without a green "CI — merge gate" and a recorded independent review on the exact head. Builders and reviewers never merge, approve or arm auto-merge; Boss Rule items go to Craig. Any other agent named in `AGENTS.md` is bound by that contract and never edits governance files.
 
 ## THE PRIME DIRECTIVE
-
 **GateTest is a $100k Agency Sovereign Enterprise Verification Appliance.** GateTest kills SonarQube. GateTest kills Snyk. GateTest kills every noisy, fragmented AppSec tool. Teams duct-tape ten cloud scanners together, suffer 95% alert fatigue, and leak source code to third-party proxies; GateTest delivers deployed, zero-egress mathematical verification directly inside the client's own infrastructure. The standard is 80-90% ahead of every competitor at all times. If a competitor closes the gap we accelerate; if new technology threatens our lead we absorb it.
 
 **The mission & non-negotiable $100k enterprise standard:**
@@ -25,10 +29,7 @@
 - **Strict four-state honesty & <5% false-positive ceiling:** Every verdict is strictly `PASSED`, `BLOCKED` (proven standing or runtime-confirmed only), `ADVISORY` (unproven warnings never block merges), or `NOT CHECKED` (missing tool, unverified ownership, air-gap refusal, or zero checks run).
 - **Ruthless subtraction & enterprise craft:** Never bolt on noisy SaaS sprawl, empty catches, weakened tests, or unverified claims. Every feature, check, and report must impress staff security engineers and enterprise compliance auditors on first inspection.
 
----
-
 ## THE BIBLE RULE — READ BEFORE ANY BUILD, REFACTOR OR SIGNIFICANT CHANGE
-
 No work happens outside this framework: no scatter-gun, no drift, no "just this once". Deep reference lives in `docs/`; read the one that matches your task BEFORE building:
 
 | File | Read it when... |
@@ -46,19 +47,14 @@ No work happens outside this framework: no scatter-gun, no drift, no "just this 
 Session-start order: this file, then `docs/handoff/LEDGER.json`, `docs/DOCTRINE.md`, `docs/ENGINEERING_STANDARD.md`, then the plan and the Known Issues. Never re-implement something without checking `docs/HISTORY.md` first.
 
 ## CURRENT FACTS (re-measure before relying on any; dates say when each was last true)
-
-- **Merjax (formerly Gluecron) `ccantynz/gatetest` is the code of record. GitHub `crclabs-hq/GateTest` is frozen** at `9b42cb60` since 2026-10-12 and is no longer synced. Repo work (PRs, merges, CI) happens on Merjax; GitHub is only the customer distribution surface (App, Marketplace, webhooks).
+- **Merjax (formerly Gluecron) `ccantynz/gatetest` is the code of record. GitHub `crclabs-hq/GateTest` is frozen** at `9b42cb60` since 2026-10-12. Repo work (PRs, merges, CI) happens on Merjax; GitHub is only the customer distribution surface (App, Marketplace, webhooks). <!-- retired-ok: compatibility names (Merjax rename) -->
 - **Paid plans are not in play during the build-out.** The PRICING table below is the plan structure on record; changing it is Craig's (Boss Rule 3).
 - **Production pull-deploys Merjax main** within about 2 minutes of every merge (measured 2026-10-23), so every merge to main is a production deploy.
-- **Craig 2026-10-27 (standing rule, no agent cap):** "we shouldnt have a two agent limit ive said many times if we need more agents then lets run them rather than starving production".
-- **Gluecron was renamed Merjax (merjax.com) by Craig on 2026-11-10** ("full sweep gluecron.com rename to merjax.com all platforms need to follow the full sweep rename"). The same host answers on merjax.com and gluecron.com; the repo of record is `ccantynz/merjax.com`, its MCP tools are `merjax_*`, and it reads `.merjax/workflows/` first and still `.gluecron/workflows/`. The `GLUECRON_*` env names, `.gluecron/workflows`, `--host gluecron`, the `gluecron` git remote and `gluecron-*` file names in this repo are compatibility names, not retired ones; code and workflows move in their own PRs.
-- **Full-power mandate (Craig 2026-11-21; the standing rule is under ALWAYS-ON "Full power, every platform, every day"). Measured 2026-11-21:** GateTest has no intake that accepts a platform's report and no CLI flag that sends one; the design is ADR-027 (PR 9677). Each platform's interim daily job (Tallrig, Merjax, Sazvy, Nyilo, being built on their own repos) runs `@gatetest/cli@1.63.0 --suite full --json` on that platform's CI, never our server key, and opens one issue a day on its own repository labelled `gatetest-daily-scan`. Hosted per-PR scans stay capped at 4000 files and 240 s on the 2 vCPU / 3 GB box (load 2.5); an uncapped Tallrig run took 515 s locally and 727 s with 1.9 GB peak in Tallrig's CI, and Merjax's shared CI pool is already saturated, so an uncapped GateTest-side run needs the ADR-013 runner or a larger box (Craig, `docs/ops/blocking-on-craig.json` `estate-uncapped-scan-capacity`).
-- **No own CI runner (measured 2026-11-06):** the `ccantynz` Gluecron account has no runner of its own; the merge gate and publish run on Gluecron's shared pool (7 slots, 16 runs queued at 14:35Z), which has also killed runs by thread exhaustion. Design: PR 8231 / `docs/plans/ADR-013-own-ci-runner.md` (`gatetest-ci-1`, plan item GT-F.149); the box and its token need Craig's hands (`docs/ops/blocking-on-craig.json`).
-
----
+- **Gluecron is Merjax (merjax.com, Craig 2026-11-10).** The same host answers on both names; the repo of record is `ccantynz/merjax.com`, its MCP tools are `merjax_*`, and it reads `.merjax/workflows/` first and still `.gluecron/workflows/`. The `GLUECRON_*` env names, `.gluecron/workflows`, `--host gluecron`, the `gluecron` git remote and `gluecron-*` file names here are compatibility names, not retired ones; they move in their own PRs. <!-- retired-ok: compatibility names (Merjax rename) -->
+- **Full-power mandate (Craig 2026-11-21; standing rule under ALWAYS-ON).** Each platform runs `@gatetest/cli --suite full --json` on its own CI daily and opens one `gatetest-daily-scan` issue; GateTest has no intake for that report yet (ADR-027). Hosted per-PR scans stay capped at 4000 files and 240 s; an uncapped run needs the ADR-013 runner or a larger box (`docs/ops/blocking-on-craig.json` `estate-uncapped-scan-capacity`).
+- **No own CI runner (measured 2026-11-06):** the merge gate runs on Merjax's shared pool, which has killed runs by thread exhaustion (design: `docs/plans/ADR-013-own-ci-runner.md`; the box and token need Craig).
 
 ## THE SYNC RULE (Craig 2026-07-30, extended 2026-08-05, STRICT)
-
 *"All changes must reflect on the website at the same time."* (2026-07-30) *"Whatever we do we have to be in sync with the website and our GitHub Marketplace listing and Marketplace app."* (2026-08-05)
 
 Four surfaces describe this product and they move together in the SAME commit:
@@ -76,10 +72,7 @@ Four surfaces describe this product and they move together in the SAME commit:
 - **Never rewrite dated evidence.** A record of a scan that really ran on 120 modules stays labelled 120 modules: it is a measurement, not a claim, and updating it falsifies it.
 - Two tests make this mechanical: `tests/module-count-sync.test.js` (any three-digit "N modules" claim in shipped copy equals the live count) and `tests/marketplace-sync.test.js` (listing, install page and preflight agree with `github-app-permissions.js`, **and that file covers every GitHub endpoint the bridge calls**: copy going stale is the symptom, an undisclosed API call is the cause).
 
----
-
 ## THE BOSS RULE — CRAIG MUST AUTHORIZE
-
 These actions are **executed** only on Craig's explicit authorization:
 
 1. **Major architectural changes.** Designing one in full as an ADR under `docs/plans/` needs no authorization; EXECUTING one (host orders, cutovers, stack swaps) needs Craig's go, per the ADR's listed steps
@@ -96,16 +89,9 @@ When in doubt, ask Craig: asking costs 30 seconds, acting wrong costs days. **Pr
 
 ### Rules serve the outcome (Craig 2026-10-23)
 
-*"We need to always assume that we are not building and preparing for our own PRs — we could be talking millions in time as well as enterprise. When we are thinking of the future build-outs no boss rule or doctrine should determine the outcome, as those rules might very well be outdated. If that is the case, the conflicting files must be updated upon decisions being made. Without question we need the smartest, most intelligent, no-shortcuts engineering and the cleanest hygiene possible."*
-
-- Design decisions are made on engineering merit at enterprise scale (millions of scans, multi-tenant, sold to security teams), never bent to fit a rule written for an earlier, smaller system.
-- A decision that outgrows a rule rewrites the rule in the same PR: this file, `docs/DOCTRINE.md`, `docs/ARCHITECTURE.md` and the deploy doctrine are living documents.
-- The Boss Rule is the list of actions Craig EXECUTES (it records who holds the accounts), not a veto on what gets designed. The design is written first, in full, as an ADR (measured facts, target state, staged execution, what each stage retires, cost, alternatives rejected), with the steps that need his hands listed in it. First instance: `docs/plans/ADR-001-production-architecture.md`.
-
----
+- Design decisions are made on engineering merit at enterprise scale, never bent to fit a rule written for an earlier, smaller system; a decision that outgrows a rule rewrites the rule in the same PR (this file, `docs/DOCTRINE.md`, `docs/ARCHITECTURE.md`, the deploy doctrine). The Boss Rule lists what Craig EXECUTES, not a veto on what gets designed: design it in full first as an ADR (first instance: `docs/plans/ADR-001-production-architecture.md`), with the steps needing his hands listed.
 
 ## ENGINEERING DOCTRINE (sixteen principles; method and the defect behind each in `docs/DOCTRINE.md`)
-
 1. **The bug that matters most is "reports success while doing nothing."** Prefer three-state answers: clean, found, **not checked**, and print the third.
 2. **Precision is measured on code we did not write.** `scripts/real-world-precision.js` over `reliability-corpus/real-world.json`; ceilings only ratchet down; NodeGoat is a floor. A rule change is unvalidated until the corpus says otherwise.
 3. **No rule ships without a control pair**: the real line that fires it, and the idiom beside it that must stay quiet. A probe that reports silence needs its own positive control first.
@@ -123,16 +109,12 @@ When in doubt, ask Craig: asking costs 30 seconds, acting wrong costs days. **Pr
 15. **Security posture is measured, and patches have a clock.** Every credential is inventoried (scope, TTL, owner, IP restriction); critical patches within 24 h, Postgres minors 72 h, Node security 7 days; `/api/platform-status` `patch` reports days behind.
 16. **Every rule has a measured precision and a standing.** A rule blocks only while its judged precision lower bound is at least 0.95; below 0.80 it reports *not checked*; telemetry can demote but never promote, and never below warning for `secrets`, `supply-chain`, `injection`.
 
----
-
 ## USAGE DOCTRINE — THREE METERS (Craig 2026-09-16; rule 2 replaced 2026-10-27)
-
 Craig hit the plan's usage limit mid-launch on 16 Sep 2026. Three meters spend Claude on this project, each capped by a rule below. **Efficient usage serves the build and never replaces it (Craig 2026-11-30, "Never stop the build" under ALWAYS-ON supersedes the old "lower usage outranks never idle" ordering): no wasteful reruns, no duplicate agents, one verified push per slice, and a green sweep with no customer-ready work left is the only quiet end state.**
 
 ### Meter 1 — how we build (Claude Code sessions and their agents)
-
 1. **The orchestrator plans, delegates, verifies. It does not read the codebase.** Bulk reading, call-site hunts and log triage go to the `scout` agent (cheapest model, read-only). Implementation goes to `builder`, merge proof to `reviewer`, copy proposals to `marketer`. Definitions live in `.claude/agents/`; use them by name and never override their `model` upward.
-2. **No fixed cap on agents.** Craig 2026-10-27: "we shouldnt have a two agent limit ive said many times if we need more agents then lets run them rather than starving production". Run as many agents as the work needs. Each agent gets a disjoint file set (never two agents on the same file); the cheapest model that passes the control pair still applies; no polling still applies. (The former two-agent cap came from the 16 Sep limit; it starved production and is withdrawn.)
+2. **No fixed cap on agents** (Craig 2026-10-27: "we shouldnt have a two agent limit ... if we need more agents then lets run them rather than starving production"). Each agent gets a disjoint file set (never two on the same file); the cheapest model that passes the control pair applies; no polling applies.
 3. **A brief is a contract**: the exact files it may touch (disjoint from every other running agent), the tests to run, the control to show, the report shape. "Audit everything" is refused and split.
 4. **No polling.** Waiting on CI, a build or a registry is one background command with a long sleep, never a loop of turns. Test runs, builds and scans are the opposite: always foreground with an explicit timeout.
 5. **Ask the tree, not the model.** Before spawning anything: open PRs on Merjax (`merjax_list_prs` for `ccantynz/gatetest`), `git fetch` of the Merjax remote, `git diff --stat <merjax-remote>/main`. Half of one night's re-work was fixing what a concurrent PR had already changed.
@@ -140,19 +122,11 @@ Craig hit the plan's usage limit mid-launch on 16 Sep 2026. Three meters spend C
 6a. **Claim before you change (Craig 2026-10-01).** The site medic and sessions both write here. Before editing run `node scripts/work-claims.js acquire --host gluecron --repo ccantynz/gatetest --files <every file you will edit>` (add `--main-red` when fixing red main): `acquired` → go; `held` → that work is someone else's, do not start; `not_checked` → say so and do the hand check in `docs/ops/WORK-CLAIMS.md` (draft PR listing your files before any edit; the earlier PR wins). Never start blind, never stop all work because the lease store is missing. Release leases when the PR merges. The medic uses `medic/` branches only and yields to sessions. <!-- retired-ok: `--host gluecron` is the work-claims CLI compatibility flag -->
 
 ### Meter 2 — the API key in the Anthropic console (CI and ops automation)
-
-7. **The AI CI Fixer runs for the default branch only, once per 30 minutes, two attempts** (`.github/workflows/ai-ci-fixer.yml` gates it; one red merge once fired it eleven times). As of 2026-10-25 it runs nowhere (its Merjax port waits on `on: workflow_run`, `docs/ops/off-github.md`); the cap binds whichever host runs it next.
-8. **A red merge is the most expensive event in this repo**: a production deploy within minutes plus a human session. On Merjax, requiring "CI — merge gate" on `main` is Craig's step (`docs/ops/off-github.md`; not set as read 2026-10-25), so the merge contract is the protection until it is.
+7. **The AI CI Fixer runs for the default branch only, once per 30 minutes, two attempts** (`.github/workflows/ai-ci-fixer.yml` gates it). It runs nowhere today (its Merjax port waits on `on: workflow_run`, `docs/ops/off-github.md`); the cap binds whichever host runs it next. **A red merge is the most expensive event in this repo**: a production deploy within minutes plus a human session. On Merjax, requiring "CI — merge gate" on `main` is Craig's step (`docs/ops/off-github.md`; not set as read 2026-10-25), so the merge contract is the protection until it is.
 
 ### Meter 3 — the platform (gatetest.io calling the API with our key)
-
-9. **Every server-key call site is metered and capped.** Per-request budgets exist in `/api/scan/fix`; the automatic callers (`/api/heal/sentry-webhook`, `/api/watches/tick`, chat) sit under one daily ceiling from `GATETEST_DAILY_API_BUDGET_USD`, enforced from the usage ledger (`website/app/lib/server-spend-guard.js`) **only when that variable is set**: unset or empty means NO ceiling (open decision `decision-daily-ai-ceiling`, proposed $10/day), so until it is set the cap does not exist. Set to a positive number, the guard says **not checked** at the ceiling (or when the ledger is unreadable) instead of silently spending; a non-positive value, `0` included, fails closed. BYOK requests are never counted.
-10. **Cheapest model that passes the control pair.** `CHEAP_MODEL` is the default everywhere; the deep tier is the customer's choice, never ours on our key.
-
----
-
+9. **Every server-key call site is metered and capped.** Per-request budgets exist in `/api/scan/fix`; the automatic callers (`/api/heal/sentry-webhook`, `/api/watches/tick`, chat) sit under one daily ceiling from `GATETEST_DAILY_API_BUDGET_USD`, enforced from the usage ledger (`website/app/lib/server-spend-guard.js`) **only when that variable is set**: unset or empty means NO ceiling (open decision `decision-daily-ai-ceiling`, proposed $10/day), so until it is set the cap does not exist. Set to a positive number, the guard says **not checked** at the ceiling (or when the ledger is unreadable) instead of silently spending; a non-positive value, `0` included, fails closed. BYOK requests are never counted. **Cheapest model that passes the control pair.** `CHEAP_MODEL` is the default everywhere; the deep tier is the customer's choice, never ours on our key.
 ## ALWAYS-ON MODE — NEVER IDLE
-
 Craig: *"if you're coding and you see something that's broken you fix it, if you think you have an advanced feature that needs adding just add it. We can't have you sitting idle — that's loss of revenue, downtime, loss of coding time."*
 
 **Before you build:** read the relevant doctrine and this file; confirm the task is in the build plan; confirm it does not need Craig (Boss Rule); copy the patterns of similar files; confirm any dependency is already approved; name the tests you will add; plan the commit message. **Commit as you go:** a broken-then-fixed state is captured in a commit, never left in the working tree. Every new route or page is actually clicked; every flow is tested end to end, not just compiled.
@@ -168,37 +142,27 @@ While working, if you see broken state (failing test or build, dead link, runtim
 **Never stop the build (Craig 2026-11-30, MANDATORY).** *"just because we have PRs waiting and we have a few agents running, it doesn't mean that we stop. We can always spawn more agents and continue on our build. It's really important that we push forward. This product needs to be customer ready."* followed by *"Please make that mandatory."* Waiting PRs, CI and running reviews never end a turn while customer-ready work remains. The lead spawns builders on the next items from `docs/plans/build-plan.json` and the ship-readiness audit. Reviews stay read-only, and the merge contract still gates every merge.
 
 ### The sweep (every turn ends with it; self-scan and corpus go LAST because they judge the tree as it will be pushed)
-
 1. `node scripts/run-tests.js --timeout 60000 tests/*.test.js` → `SUITE: PASSED`, every file reported its summary. (Never the bare `node --test` form: it hangs on a leaked handle or exits before every file reported.)
 2. **The merge gate runs the suite once, under the Actions environment** (GT-1.2): `GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest node scripts/run-tests.js …`. Run it this way before you push when you touched a reporter, `src/index.js` or anything reading those variables.
 3. `node scripts/run-tests.js --timeout 120000 tests/heavy/*.test.js` → heavy suite green (the merge gate blocks on three heavy files; the rest only run here).
-4. `npx eslint .` → exit 0 (`cd website && npx eslint` covers the site).
-5. `cd website && npx tsc --noEmit && npx next build` → zero errors.
-6. `node bin/gatetest.js --list` → 125 modules, matching `src/core/registry.js`.
-7. `grep -rn "TODO\|FIXME" src/ website/app/ --include="*.js" --include="*.ts" --include="*.tsx"` → none in code you touched; no `console.log` in library code.
-8. **A rule's recall or scope changed:** the real-world corpus, every repo at or under its ceiling and NodeGoat at or over its floor (numbers in `reliability-corpus/real-world.json`, their one home): `node scripts/real-world-precision.js`, or dispatch "Precision corpus — Nightly" (`.gluecron/workflows/precision.yml`, `docs/ops/precision-nightly.md`) on the branch and cite the run. **A module's file set or the runner changed:** `node scripts/determinism-check.js`.
-9. **Last:** `GATETEST_NO_TELEMETRY=1 node bin/gatetest.js --suite quick --parallel` → `GATE: PASSED`, 0 blocking, run AFTER the final edit.
-10. **Live parity:** `node scripts/ops/deploy-lag.js` → `ok` (exit 0). `behind` (exit 1) means main has been green 30+ minutes and production differs: find the cause (`/api/platform-status` `lastPullDeploy`, `deploy`), do not wait. `not_checked` (exit 3) names the unreadable source.
-11. Known Issues (`docs/ROADMAP.md`) and `docs/THE-FIFTY.md` reviewed; a move that landed gets its status and evidence; CLAUDE.md updated if a rule or current fact changed; a customer-facing feature with a prerequisite has its check in `src/core/doctor.js`.
+4. `npx eslint .` → exit 0 (`cd website && npx eslint` covers the site). `cd website && npx tsc --noEmit && npx next build` → zero errors.
+5. `node bin/gatetest.js --list` → 125 modules, matching `src/core/registry.js`. `grep -rn "TODO\|FIXME" src/ website/app/ --include="*.js" --include="*.ts" --include="*.tsx"` → none in code you touched; no `console.log` in library code.
+6. **A rule's recall or scope changed:** the real-world corpus, every repo at or under its ceiling and NodeGoat at or over its floor (numbers in `reliability-corpus/real-world.json`, their one home): `node scripts/real-world-precision.js`, or dispatch "Precision corpus — Nightly" (`.gluecron/workflows/precision.yml`, `docs/ops/precision-nightly.md`) on the branch and cite the run. **A module's file set or the runner changed:** `node scripts/determinism-check.js`. <!-- retired-ok: compatibility names (Merjax rename) -->
+7. **Last:** `GATETEST_NO_TELEMETRY=1 node bin/gatetest.js --suite quick --parallel` → `GATE: PASSED`, 0 blocking, run AFTER the final edit.
+8. **Live parity:** `node scripts/ops/deploy-lag.js` → `ok` (exit 0). `behind` (exit 1) means main has been green 30+ minutes and production differs: find the cause (`/api/platform-status` `lastPullDeploy`, `deploy`), do not wait. `not_checked` (exit 3) names the unreadable source.
+9. Known Issues (`docs/ROADMAP.md`) and `docs/THE-FIFTY.md` reviewed; a move that landed gets its status and evidence; CLAUDE.md updated if a rule or current fact changed; a customer-facing feature with a prerequisite has its check in `src/core/doctor.js`.
 
 **Failure response:** STOP, identify the file, line and state, find the ROOT CAUSE (never the symptom), fix it, verify end to end, run all tests, build the site, load the modules, commit. Never ask Craig "should I fix this?": yes, always.
-
----
-
 ## STRATEGIC DIRECTION AND THE MERGE CONTRACT (dual-host, Merjax-first)
-
 Merjax is the future git host for Craig's stack; GitHub stays the customer distribution channel (App, Marketplace) until Merjax has paying customers. GateTest is dual-host: push and PR events arrive from GitHub App webhooks (`/api/webhook`) or Merjax's Signal Bus (`/api/events/push`) and land in one `scan_queue`. Craig, 2026-10-11: "we should be running gatetest on gluecron i don't want to pay github anymore … github is our competition". Craig, 15 Oct: "we run on Gluecron for repo and Tallrig for anything else".
 
 - **Repo work is Merjax-only.** Never `gh`, GitHub PRs, GitHub Actions or the GitHub API for repo work; GitHub Actions' billing state is irrelevant to merges. The merge gate is `.gluecron/workflows/ci.yml`, workflow name exactly "CI — merge gate". The checks that judge what the gate does not are "Precision corpus" (`.gluecron/workflows/precision.yml`, 05:00Z and on dispatch; `docs/ops/precision-nightly.md`) and "Website E2E" (`.gluecron/workflows/e2e.yml`; `docs/ops/e2e-nightly.md`). Where each workflow runs: `docs/ops/off-github.md`.
 - **The merge contract (one statement: `docs/handoff/LEDGER.json` `mergeContract`):** the PR is opened on Merjax; "CI — merge gate" is GREEN on the PR's exact head; an independent review by an agent that did not write the change is recorded on that head; then `merge_pr`, or auto-merge armed by the orchestrator on the reviewed head. Builders and reviewers never merge, approve or arm auto-merge. Nobody pushes to an armed PR's head: disarm first, push, re-review, re-arm. `main` on Merjax is not branch-protected (read 2026-10-25: `protected: false`), so the contract is what stops a red or unreviewed merge.
 - **Agents act as the owner.** The network proxy injects the owner's Merjax token into every request to `*.merjax.com` and `*.gluecron.com`, so a subagent's probe of a merge endpoint is a real merge attempt. Every brief forbids Merjax and GitHub write and merge calls unless it names the one allowed.
-- **Authorization on record:** Craig, originally: *"we need to integrate with Gluecron rather than putting all our time and effort into GitHub. GitHub is going to be obsolete."* Dual-host revival, 2026-04-22: *"how do we get the product in front of people how do they even know it's there"* (GitHub Marketplace is the distribution channel, so the webhook stays live). The `HostBridge` refactor and both bridges are pre-authorized as first-class.
+- **Host strategy is authorized** (quotes in `docs/HISTORY.md`): integrate with Merjax first; GitHub Marketplace stays the distribution channel, so the webhook stays live. The `HostBridge` refactor and both bridges are pre-authorized as first-class.
 - Cross-host logic belongs behind the **`HostBridge`** abstraction; `github-bridge.js` and `gluecron-bridge.js` are both concrete implementations. Say "git host" in copy and docs where possible. A host-specific feature ships with its twin for the other host or a `TODO(host-parity)` note. Every architecture decision must pass: does this make the eventual GitHub-to-Merjax migration easier or harder? Host-specific billing integrations still need Craig (Boss Rule).
 
----
-
 ## DEPLOYMENT DOCTRINE — GATETEST.IO RUNS ON TALLRIG (Craig 2026-09-11; read before any infra work)
-
 **The platform is Tallrig (tallrig.com / api.tallrig.com; entity not yet registered, Craig 2026-10-16), named Vapron until 2026-09-14** (Craig: "vapron is no longer, we've had a name change to Tallrig.com"). Hostnames and the product name come from ONE place, `website/app/lib/platform-config.js`. The `VAPRON_*` env names and `vapron-*` identifiers still in code are compatibility aliases for a box that has not renamed its variables: never write a new one. Box-side flip: `docs/ops/tallrig-cutover.md`. The previous hosts (Vercel/Render/Cloudflare-class) are CUT OFF or being cut off: do not configure, repair or re-deploy to them, and do not re-add their SDKs or env vars.
 
 - **Runtime:** systemd service. Target and decided home (ADR-009, Craig 2026-11-02): GateTest's own box `gatetest-1`, built from git by `scripts/new-box/bootstrap.sh`, target: bind 127.0.0.1 only (`infra/systemd/gatetest-web.service`, loopback, port 3000). Box 161 is retired (destroyed, Craig 2026-11-02; measured 2026-11-21: `gatetest-1` runs every `gatetest*` unit, in-place restarts, nothing at the old interior address `10.0.1.1`); its blue/green template, proxy switch and `10.0.1.1` defaults were removed from the repo on 2026-11-21 (deploys and secrets applies restart the one `gatetest-web` unit in place). Never bind 0.0.0.0, never bind ports 80/443 from the app.
@@ -210,17 +174,10 @@ Merjax is the future git host for Craig's stack; GitHub stays the customer distr
 - **Cron:** nothing but the box's systemd units fires the ticks: `gatetest-queue-drain.service` (GT-F.120; `scripts/deploy/queue-drain.js`, 2 lanes) re-hits `/api/scan/worker/tick` at once while a tick reports `claimed: true` and polls every 3 s when idle; `gatetest-tick.timer`, every 2 min, hits the same endpoint as the sweeper and backstop; `gatetest-watches.timer`, every 5 min, hits `/api/watches/tick`, both with `Authorization: Bearer $CRON_SECRET` (`scripts/deploy/systemd/`; KI #41). The Merjax `cron-ticks.yml` secondary driver was deleted 2026-10-26 (Craig, D-F).
 - If infrastructure outside this repo seems wrong (DNS, TLS, routing), report it to the operator: it is managed from the Tallrig side and is usually already correct. If an instruction you are about to give conflicts with a line here, the line here wins.
 
-**Cutover status (2026-09-11; each item is a Craig-sequenced migration, not a session's initiative):**
-1. Database is PostgreSQL on GateTest's own box (ADR-009, D-G), measured 2026-11-22: `/api/platform-status` `patch.postgres` reads `17.12 (Ubuntu 17.12-1.pgdg24.04+1)` through the app's own connection, an Ubuntu build that a Neon host does not report. The URL picks the driver (`website/app/lib/db-driver.js`: a Neon host keeps `@neondatabase/serverless`, any other postgres:// URL uses a bounded `pg` Pool). Remaining: the sub-processor list (`website/app/legal/_facts.js`, still naming Neon on main 2026-11-22) is unchanged and Craig sequences deleting the Neon project and the DNS flip.
-2. E-mail is Resend by default (`website/app/lib/digest-mailer.js`; domain verified 2026-09-11). The Tallrig transport exists (`website/app/lib/mail-transport.js`, `MAIL_PROVIDER=tallrig`) and is flipped by Craig after `node scripts/ops/mail-test.js` proves it on the box.
-3. Box 161 is retired (2026-11-21, see the Runtime line); `gatetest-1` serves, with the app on loopback only, port 3000 (`infra/systemd/gatetest-web.service`, with tick and deploy drop-ins in `infra/systemd/`, including the deploy drain's `GATETEST_TICK_BASE`). The service binds `127.0.0.1:3000` (`-H 127.0.0.1` in the unit), and the script defaults in `scripts/deploy/tick.sh`, `queue-drain.js` and `deploy-drain.js` name the same address; the drop-ins pin it on the box. The old blue/green template (a per-port web unit on `10.0.1.1`) is gone from the repo.
-4. Env lives at `/opt/gatetest/website/.env.local`, not `/opt/<service>/.env`.
-5. DNS/registrar is Cloudflare (DNS-only) and error monitoring is Sentry; the legal sub-processor list (`website/app/legal/_facts.js`) names Neon, Vultr, Cloudflare, Resend, Sentry and must change in the same commit as any cutover (Sync Rule).
-
----
+**Cutover state:** the database is box-local PostgreSQL 17 (ADR-009); e-mail is Resend by default and Craig flips `MAIL_PROVIDER=tallrig` after `node scripts/ops/mail-test.js` passes on the box; env lives at `/opt/gatetest/website/.env.local`. The legal sub-processor list (`website/app/legal/_facts.js`) must change in the same commit as any cutover (Sync Rule); Craig sequences the Neon project deletion and the DNS flip.
+`gatetest-1` serves with the app on loopback only: the service binds `127.0.0.1:3000` (`-H 127.0.0.1` in the unit).
 
 ## PROTECTED PLATFORMS — PERMANENT INTEGRATIONS (READ THIS EVERY SESSION)
-
 **GateTest protects the following Craig-owned platforms. These integrations are PERMANENT: they must survive every future session and cannot be removed, weakened or "simplified" without Craig's explicit authorization.**
 
 | Platform | Repository | Status |
@@ -242,7 +199,6 @@ The first protected platform was renamed twice (2026-06-12, 2026-09-14): its ori
 3. If `tests/integrations.test.js` fails, a previous session broke protection: **restore it, do not delete the test.**
 4. Adding a protected platform: update the table above **and** the installer docs.
 
----
 
 ## THE QUALITY BAR — ZERO TOLERANCE
 
@@ -330,12 +286,8 @@ The first protected platform was renamed twice (2026-06-12, 2026-09-14): its ori
 - [ ] Fresh checkout → scan → result works end to end
 - [ ] GitHub App installed and posting commit statuses
 - [ ] Stripe webhook endpoint configured
-- [ ] Mailboxes live on gatetest.io: `support@` (site contact), `admin@`, `billing@`; there is no `hello@`, and the old `.ai` domain is NXDOMAIN
-
----
 
 ## THE FORBIDDEN LIST
-
 **NEVER do these things. Ever. Without exception:**
 
 1. **Never ship code that "compiles but doesn't work."** "It compiles" is not testing.
@@ -364,10 +316,7 @@ The first protected platform was renamed twice (2026-06-12, 2026-09-14): its ori
 24. **Never soft-fail the gate** with `continue-on-error: true` on the GateTest step **in CI workflows.** Local pre-push hooks may be advisory; the CI gate is the enforcement layer.
 25. **Never let GateTest block its own author or admin operators on admin-owned projects.** We are the painkiller, not the bottleneck. Admin paths (env `GATETEST_ADMIN=1`, or `.gatetest.json` with `"owner": "crclabs-hq"` or `"admin": true`) auto-fix and pass. Customer paths surface findings and let CI's auto-fix PR flow do the heavy lifting. The hard "blocked because broken" experience only ships when payment is owed and unpaid.
 
----
-
 ## GATE RULES — NON-NEGOTIABLE
-
 1. **ZERO TOLERANCE**: Any error-severity check failure blocks the pipeline. No exceptions.
 2. **NO MANUAL OVERRIDES**: Checks pass or the build is rejected. Craig only.
 3. **NO PARTIAL DEPLOYS**: Everything passes or nothing ships.
@@ -377,10 +326,7 @@ The first protected platform was renamed twice (2026-06-12, 2026-09-14): its ori
 7. **ROOT CAUSE ONLY**: Never patch symptoms. Find and fix the real problem.
 8. **END-TO-END VERIFICATION**: "It compiles" is not testing. Click every button.
 
----
-
 ## PRICING — REVENUE MODEL
-
 Per-scan upfront payment (one-time tiers) plus subscriptions. **Paid plans are not in play during the build-out; this table is the structure on record and any change is Boss Rule 3.**
 
 | Tier | Price | Deliverable |
@@ -397,72 +343,41 @@ Per-scan upfront payment (one-time tiers) plus subscriptions. **Paid plans are n
 
 **Honesty note (Forbidden #1, Boss Rule 8):** the website-only Forensic path cannot run mutation or chaos testing: the hosted scan runs inside a web request on the Tallrig box and cannot safely run a customer's test suite or hold a headless browser. Both are first-class in the engine and run via the GitHub Action. Marketing copy must say this on every public surface; never regress it to "every Forensic scan includes mutation + chaos". The 2026-10-27 growth plan (D-AL: public repos free on every PR) is recorded in `docs/plans/build-plan.json` and enters this table only when GT-D.7 ships it on every surface at once.
 
----
-
 ## SESSION PROTOCOL
-
 ### At the START of every session
 1. Read this file end to end, then `docs/handoff/LEDGER.json` and act on its `nextAction`s (accounts are interchangeable; state lives in the repo, ENGINEERING_STANDARD §8)
-2. `git status && git log --oneline -10`; `git branch` (verify the branch)
-3. Check open Known Issues in `docs/ROADMAP.md` and the plan in `docs/plans/build-plan.json`
+2. `git status && git log --oneline -10`; `git branch` (verify the branch); Check open Known Issues in `docs/ROADMAP.md` and the plan in `docs/plans/build-plan.json`
 4. Run `node scripts/ops/platform-feedback-inbox.js` to triage any cross-platform bug, miss, or false-positive reports labelled `platform-feedback` from Merjax or sibling platforms (zero-noise inbox; exits `3` `not_checked` if no forge token is set)
 5. Claim your files (Usage Doctrine 6a); if unclear, ask Craig
 
 ### At the END of every session
-1. Run ALL tests (the sweep above), build the website, verify all modules load
-2. Update Known Issues in `docs/ROADMAP.md` (resolved ones move to `docs/HISTORY.md`); update `docs/THE-FIFTY.md` status for any move that landed
-3. **Owner docs, every session, including one that changed no code (Craig 2026-10-21: "we can never rely on docs if you dont update them every session").** Re-measure what you can (`/api/platform-status`, `npm view`, git against Merjax main, the code of record, never the frozen GitHub mirror), write what you measured and anything Craig told you into `docs/handoff/LEDGER.json` and `docs/ops/blocking-on-craig.json`, and set their `asOf` / `updated` to today: the date means "checked", not "edited". Never report a status from either file as current without re-measuring it or saying its date. The Stop hook enforces this (`scripts/ops/owner-docs-fresh.js`).
-4. Commit and push everything; open the PR on Merjax as a draft, drive the gate green on the exact head, get the independent review recorded, merge under the contract, restart the branch from `main`: a branch left unmerged is work the customer cannot use. Leave the codebase WORKING.
-5. If a principle in `docs/DOCTRINE.md` was proven or disproven, change it there and say why. Handing off to another account: `npm run chatlog -- --account <name>` into `docs/handoff/`, read it, commit it with the handoff note (`docs/handoff/ACCOUNT_HANDOFF.md`).
+1. Run ALL tests (the sweep above), build the website, verify all modules load; Update Known Issues in `docs/ROADMAP.md` (resolved ones move to `docs/HISTORY.md`); update `docs/THE-FIFTY.md` status for any move that landed
+2. **Owner docs, every session, including one that changed no code (Craig 2026-10-21: "we can never rely on docs if you dont update them every session").** Re-measure what you can (`/api/platform-status`, `npm view`, git against Merjax main, the code of record, never the frozen GitHub mirror), write what you measured and anything Craig told you into `docs/handoff/LEDGER.json` and `docs/ops/blocking-on-craig.json`, and set their `asOf` / `updated` to today: the date means "checked", not "edited". Never report a status from either file as current without re-measuring it or saying its date. The Stop hook enforces this (`scripts/ops/owner-docs-fresh.js`).
+3. Commit and push everything; open the PR on Merjax as a draft, drive the gate green on the exact head, get the independent review recorded, merge under the contract, restart the branch from `main`: a branch left unmerged is work the customer cannot use. Leave the codebase WORKING. If a principle in `docs/DOCTRINE.md` was proven or disproven, change it there and say why. Handing off to another account: `npm run chatlog -- --account <name>` into `docs/handoff/`, read it, commit it with the handoff note (`docs/handoff/ACCOUNT_HANDOFF.md`).
 
-### MCP Debug Protocol (mandatory, in this repo or any customer repo via GateTest MCP)
-`scan_local` FIRST, never manual inspection; `run_tests` after every edit; `get_production_errors` before deciding what to fix on a live customer issue. The loop: `scan_local` → `explain_finding` → `fix_issue` → `run_tests` → `verify_fix`. Never bypass GateTest to "just look at the code."
-
----
+**MCP Debug Protocol (mandatory, in this repo or any customer repo via GateTest MCP):** `scan_local` FIRST, never manual inspection; `run_tests` after every edit; `get_production_errors` before deciding what to fix on a live customer issue. The loop: `scan_local` → `explain_finding` → `fix_issue` → `run_tests` → `verify_fix`. Never bypass GateTest to "just look at the code."
 
 ## VERSION
-
-**2026-11-19 — cveFeed (module 125), "Built means on":** the OSV.dev live vulnerability check (pinned lockfile dependencies, `MAL-` malicious-package advisories, companion-package advisory floors) is registered and runs in `standard` (now 49), `full` (now 92) and `nuclear` (now 100), not in `quick` (Craig decides that, Boss Rule 3). Offline, `--offline` or an unreachable API reports NOT CHECKED, never a pass. Every other off-by-default switch is classified in `docs/ops/FEATURE-SWITCHES.md`, and `tests/feature-switch-guard.test.js` fails a new unannotated one.
-
-**2026-11-04 — noSlop left `standard` (48) for licensing, ADR-011:** the No-Slop Gate is a paid, key-gated licensed module ($49/mo per org, Craig 2026-11-04); `full` (91), `nuclear` (99) and the `no-slop` suite (13) keep it, and a run without the `no-slop` entitlement reports it as not checked. The entry below stays as written the day the module entered.
-
-**2026-11-04 — noSlop (module 124):** ten rules from Craig's "No-Slop Rules" (finish or flag, never fake): `empty-body` and `fake-success` are errors; `todo-marker`, `arbitrary-value`, `slop-gradient`, `emoji-icon`, `filler-copy`, `multiple-h1`, `missing-state` and `dep-unexplained` are warnings (diff mode for the last), promotable via `modules.noSlop.severity`; `// no-slop-ok` suppresses. Runs in `standard` (now 49), `full` (now 91) and `nuclear` (now 99), not in `quick` (Craig decides that, Boss Rule 3). New suite `no-slop` (13 modules): `gatetest --suite no-slop --diff` is the pre-merge banned-pattern gate.
-
-**2026-11-04 — forensicStub (module 123):** four whole-repo honesty rules (`mock-fallback`, `hollow-route`, `dead-ui-wire`, `drift-bypass`); runs in `standard` (now 48), `full` (now 90) and `nuclear` (now 98), not in `quick` (Craig decides that, Boss Rule 3).
-
-**2026-09-29 — estate module (module 122):** sibling-host discovery with a per-host outside-in verdict; runs in `full` (now 89), `nuclear` (97) and `wp` (31), not in `quick` or `standard`.
-
-GateTest v1.64.1 — **prepared 2026-11-26, not yet on npm** (Craig approved the release; the branch `release/v1.64.1` bumps `@gatetest/cli` to 1.64.1 alongside `@gatetest/mcp-server` 1.3.1, still requiring cli `^1.62.0`); it supersedes the unpublished `v1.64.0` tag so npm ships the proprietary `LICENSE` and cleaned package metadata (#10479) plus the aligned hosted Free/Quick Scan checks (#10480). The tag `v1.64.1` runs `.gluecron/workflows/publish.yml` after merge. Before it: v1.64.0 (prepared 2026-11-17, never published to npm; shipped #8905); v1.63.0 — **`@gatetest/cli` 1.63.0 is on npm since 2026-11-06** (measured 2026-11-06 with `npm view @gatetest/cli version`; published by Gluecron run 5c879209, "Publish to npm" #6, after Craig replaced the Gluecron secret `NPM_TOKEN` at ~14:00Z with a token that bypasses 2FA). **`@gatetest/mcp-server` 1.3.0 is on npm since 2026-11-06** (Gluecron run 554367ef, "Publish to npm" #7, success 16:22Z; measured with `npm view @gatetest/mcp-server version`), so v1.63.0 is fully released. Earlier tag runs #4 (ff033325) and #5 (4ec88985) died on shared-runner thread exhaustion (`pthread_create` EAGAIN); run #6's post-publish verify gave up after 113 s and skipped the mcp publish (fix: PR 8240). `@gatetest/mcp-server` requires `@gatetest/cli` `^1.62.0`, never the version being released: CI and the publish workflow run `npm install` in `packages/mcp-server` (no lockfile) before the new CLI is on npm, and `^1.63.0` failed it with ETARGET (CI run #1369); the caret still resolves fresh installs to the newest CLI. The tag runs `.gluecron/workflows/publish.yml`. v1.62.0 was released 2026-10-03 (Craig: "publish npm") from GitHub Actions. **125 modules.**
+GateTest v1.64.1 — **prepared 2026-11-26, not yet on npm** (branch `release/v1.64.1`; its tag runs `.gluecron/workflows/publish.yml`). **125 modules.** `@gatetest/cli` 1.63.0 and `@gatetest/mcp-server` 1.3.0 are on npm (measured 2026-11-06); v1.64.1 is prepared on `release/v1.64.1`, not on npm, and its tag runs `.gluecron/workflows/publish.yml`. `@gatetest/mcp-server` requires `@gatetest/cli` `^1.62.0`, never the version being released (CI installs it before the new CLI is on npm; `^1.63.0` failed with ETARGET). Module-by-module and release history: `docs/HISTORY.md`. Licensed module 124 `noSlop` runs only with the `no-slop` entitlement (ADR-011); cveFeed (125) runs in `standard`, `full` and `nuclear` and reports NOT CHECKED offline; `tests/feature-switch-guard.test.js` fails a new unannotated off-by-default switch (`docs/ops/FEATURE-SWITCHES.md`). <!-- retired-ok: compatibility names (Merjax rename) -->
 
 **Hybrid AI layer** (Craig 2026-07-07; user-selectable model and BYOK 2026-07-10): **Fable 5** (`claude-fable-5`) on the paid fix tiers (Scan+Fix, Forensic), **Sonnet 5** (`claude-sonnet-5`) on free/cheap/high-volume paths, **Opus 4.8** (`claude-opus-4-8`) as the Fable refusal fallback. Model selection lives in `website/app/lib/engine-models.js` + `src/core/engine-models.js` (`modelForTier`, the `ALLOWED_FIX_MODELS` allow-list); paid-tier budget caps are Scan+Fix $30 and Forensic $60, priced per model by `budget-tracker.js`. Precedence: explicit choice (CLI `--model`, MCP `model` arg, website `model` field) > `GATETEST_FIX_MODEL` env (flip Fable off with it if data retention drops below 30 days; Fable is unavailable under ZDR) > per-tier default. **BYOK:** CLI and MCP always run on the user's own `ANTHROPIC_API_KEY`; the website fix route accepts a per-request `anthropicApiKey` (never stored, logged or echoed), which lifts the USD cap and keeps the tier token cap. **Public copy is vendor-neutral:** never name an AI vendor or model in anything a customer can read (`tests/public-copy-vendor-neutral.test.js`); this file is internal and exempt.
-
-**Six tiers live:** Quick / Full / Scan+Fix / Forensic (one-time) + Continuous $49/mo + MCP $29/mo. MCP server `bin/gatetest-mcp.mjs`, 24 tools; CLI and MCP fix paths default to Sonnet.
 
 **Flywheel:** every scan feeds anonymized module counts and per-rule `fired` / `silenced` counts (rule IDS only, `src/core/rule-identity.js`) to `~/.gatetest/telemetry/scan-findings.jsonl` and, best effort, `POST /api/telemetry/scan`. Switches: `GATETEST_TELEMETRY=1|0`, `.gatetest.json` `telemetry:true|false`, `GATETEST_NO_TELEMETRY=1`; the default is `TELEMETRY_DEFAULT` in `scan-telemetry.js`; uploads only to gatetest.io unless `GATETEST_TELEMETRY_ALLOW_HOST=1`; NEVER code, paths, findings or repo names. **False-positive control:** repo-root `.gatetestignore` (`module:rule` | `module` | `*:rule` | `module:rule@glob` | `path/**`); `gatetest --noise`; the silenced rate is published at `/noise`.
 
 **Verification surfaces:** precision on twenty third-party repos (`reliability-corpus/real-world.json`, the ceilings' one home); every JSON report carries provenance and a signature (`gatetest verify-report`); `gatetest --compliance` writes the signed compliance evidence pack; the test suite is run by `scripts/run-tests.js` with a private TMPDIR per file that must be left empty (`tests/helpers/tmp-dir.js` `makeTempDir`); `tests/retired-names.test.js` keeps retired names out of the living docs.
 
 ### THE DOMAIN — gatetest.io (moved from gatetest.ai on 2026-07-30)
-
 The canonical domain is `gatetest.io` (Craig kept the name and moved the TLD; do not re-open `baretest.ai`). **Never write a `gatetest.io` literal in runtime code.** The domain is ONE environment variable resolved in two places: `website/app/lib/site-url.js` (the Next app, reads `NEXT_PUBLIC_BASE_URL` as a static member expression) and `src/core/site-url.js` (engine, CLI, MCP, reporters; standalone because the npm package ships `src/` and `bin/` without `website/`). Precedence: `NEXT_PUBLIC_BASE_URL` → `GATETEST_PUBLIC_BASE_URL` → default. Import `siteUrl()` / `badgeUrl()` / `botUserAgent()` / `apiBaseUrl()` / `FIXTURE_EMAIL`; `tests/site-url.test.js` fails if the two copies drift or a literal reappears.
 
 E-mail is on `gatetest.io` since 2026-09-11: mailboxes `admin@`, `support@` (the site contact, `SUPPORT_EMAIL`), `billing@`; Resend sends from `watchdog@gatetest.io` (`DEFAULT_FROM` in `digest-mailer.js`; `RESEND_FROM` overrides). `gatetest.ai` and `www.gatetest.ai` resolve and 308-redirect page-for-page to gatetest.io (measured 2026-11-30; it was NXDOMAIN before): there is still no mailbox there, never reintroduce an address there. Historical records (`docs/HISTORY.md`, `docs/proofs/`, `docs/benchmarks/`, captured reports) still say `gatetest.ai` on purpose: editing them falsifies evidence. **The old domain must keep serving or 301'ing indefinitely**: badge markdown in customers' READMEs is a URL we can never edit, and if it lapsed to pendingDelete someone else could serve images inside our customers' repos.
 
----
-
 ## ZERO-TRUST SECURITY INVARIANTS (Craig 2026-11-02)
-
 These hold on every change. A violation found in existing code is a defect to fix, not a style note. The visual and IA rules live in `DESIGN.md`.
 
 - **Live commit parity first.** Before any task, check that production runs current Merjax `main`: `/api/platform-status` `commit` against `git rev-parse origin/main`. Never call work done until it is merged, built, deployed and verified on the live URL.
-- **Session and auth hardening.**
-  - Web sessions use `httpOnly; Secure; SameSite=Lax` cookies, never `localStorage`.
-  - Every state-changing request is checked for CSRF and `Origin`.
-  - Destructive admin, secret and removal actions require step-up auth (`website/app/lib/secrets/step-up.js`).
+- **Session and auth hardening.** Web sessions use `httpOnly; Secure; SameSite=Lax` cookies, never `localStorage`; every state-changing request is checked for CSRF and `Origin`; destructive admin, secret and removal actions require step-up auth (`website/app/lib/secrets/step-up.js`).
 - **Untrusted content isolation.** Untrusted HTML, e-mail and previews render only inside an opaque-origin `<iframe sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" srcdoc="...">`. Never use `allow-same-origin`. The content is sanitised with DOMPurify and served under a `default-src 'none'` CSP. Adding DOMPurify, if it is not already a dependency, is Boss Rule 2.
-- **SSRF and tenant scoping.**
-  - Every outbound webhook and probe blocks RFC 1918, loopback, link-local and the internal mesh range `10.77.0.0/24`.
-  - Every SQL query (Postgres, and SQLite wherever it is used) is scoped to its tenant, across the API, webhooks, crons and workers.
+- **SSRF and tenant scoping.** Every outbound webhook and probe blocks RFC 1918, loopback, link-local and the internal mesh range `10.77.0.0/24`; every SQL query (Postgres, and SQLite wherever it is used) is scoped to its tenant, across the API, webhooks, crons and workers.
 - **AI-agent artifacts are secret-bearing files.** `.claude/settings.local.json`, `.mcp.json`, agent transcripts and tool traces are scanned as credentials, ignored by the repository's own `.gitignore` (never only a personal global ignore), and pass the one redactor (planned as `GT-S.17`) before they are written anywhere, committed transcripts included.
 - **No secret reaches a log, trace, telemetry record or model prompt.** Every model call goes through the one gateway and the one redactor; a direct provider call is a test failure.
 - **Releases are verifiable.** Every published artifact carries signed checksums and our own SBOM; publish credentials are granular, expiring and network-restricted.
