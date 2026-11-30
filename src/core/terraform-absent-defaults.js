@@ -30,21 +30,31 @@ const QUOTED = /^"([^"$%{}]*)"$/;
 const rawOf = (node, key) => (node.attrs.has(key) ? node.attrs.get(key).raw : null);
 
 /**
- * True when one `azurerm_storage_account_network_rules` resource covers the account `res`.
- * It covers it only when `storage_account_id` (or the legacy `storage_account_name`) names that
- * account: `azurerm_storage_account.<name>.id` / `.name`, or the account's literal name. A
- * reference that cannot be resolved statically (a variable, a local, a module output, a missing
- * argument, or an account whose own name is not a literal) conservatively covers the account:
- * silence is the old behaviour, kept only for that one resource.
+ * How one `azurerm_storage_account_network_rules` resource relates to the account `res`:
+ * 'bound' (its `storage_account_id` / legacy `storage_account_name` names that account:
+ * `azurerm_storage_account.<name>.id` / `.name`, or the account's literal name), 'other' (it
+ * names a different account), or 'unresolved' (a variable, a module output, no reference, or an
+ * account whose own name is not a literal). Unresolved is exempt only in a directory with a
+ * single storage account (the module pattern); with two or more it reports at advisory.
  */
-function rulesCover(rules, res) {
+function rulesBinding(rules, res) {
   const ref = rawOf(rules, 'storage_account_id') ?? rawOf(rules, 'storage_account_name');
-  if (ref === null) return true;
+  if (ref === null) return { kind: 'unresolved', ref: '(no storage_account_id)' };
   const named = ACCOUNT_REF.exec(ref);
-  if (named) return named[1] === res.name;
+  if (named) return { kind: named[1] === res.name ? 'bound' : 'other' };
   const literal = QUOTED.exec(ref);
   const own = QUOTED.exec(rawOf(res, 'name') || '');
-  return literal && own ? literal[1] === own[1] : true;
+  if (!literal || !own) return { kind: 'unresolved', ref };
+  return { kind: literal[1] === own[1] ? 'bound' : 'other' };
+}
+
+/** `quiet`, `advisory` (with the unresolved reference) or `normal` for one account. */
+function networkCoverage(res, ctx) {
+  const bindings = ctx.networkRules.map((r) => rulesBinding(r, res));
+  if (bindings.some((x) => x.kind === 'bound')) return { how: 'quiet' };
+  const unresolved = bindings.find((x) => x.kind === 'unresolved');
+  if (!unresolved) return { how: 'normal' };
+  return ctx.storageAccountCount <= 1 ? { how: 'quiet' } : { how: 'advisory', ref: unresolved.ref };
 }
 
 const unset = (res, keys) => keys.every((k) => !res.attrs.has(k) && !(res.blocks || []).some((b) => b.kind === k));
@@ -83,11 +93,15 @@ function storageAbsent(res, ctx) {
       `Storage account leaves \`allow_nested_items_to_be_public\` unset — the azurerm 3.x default is true, so containers can be made anonymously readable${note(nested)}`,
       'Set `allow_nested_items_to_be_public = false`.'));
   }
-  const network = unset(res, ['public_network_access_enabled', 'public_network_access', 'network_rules'])
-    && !ctx.networkRules.some((r) => rulesCover(r, res)) && standingFor(major, { insecure: [3, 4] });
+  const cover = networkCoverage(res, ctx);
+  let network = unset(res, ['public_network_access_enabled', 'public_network_access', 'network_rules'])
+    && cover.how !== 'quiet' && standingFor(major, { insecure: [3, 4] });
+  if (network && cover.how === 'advisory') network = ADVISORY;
   if (network) {
+    const unresolved = cover.how === 'advisory'
+      ? ` (advisory: a network-rules resource references \`${cover.ref}\`, which cannot be tied to this account)` : '';
     out.push(absentHit('azure-storage-public-network', res, network,
-      `Storage account leaves public network access at its default (enabled) with no \`network_rules\` — the endpoint is reachable from the internet${note(network)}`,
+      `Storage account leaves public network access at its default (enabled) with no \`network_rules\` — the endpoint is reachable from the internet${unresolved}${note(network)}`,
       'Set `public_network_access_enabled = false`, or add `network_rules { default_action = "Deny" }`.'));
   }
   return out;
@@ -97,13 +111,15 @@ function storageAbsent(res, ctx) {
 function directoryContext(asts) {
   const providerConstraints = new Map();
   const networkRules = [];
+  let storageAccountCount = 0;
   for (const ast of asts) {
     for (const [name, versions] of ast.requiredProviders || []) {
       providerConstraints.set(name, (providerConstraints.get(name) || []).concat(versions));
     }
+    storageAccountCount += ast.resources.filter((r) => r.type === 'azurerm_storage_account').length;
     networkRules.push(...ast.resources.filter((r) => r.type === 'azurerm_storage_account_network_rules'));
   }
-  return { providerConstraints, networkRules };
+  return { providerConstraints, networkRules, storageAccountCount };
 }
 
 module.exports = { storageAbsent, directoryContext };

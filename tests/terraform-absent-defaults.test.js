@@ -50,7 +50,10 @@ describe('terraform insecure provider defaults fire on an absent argument', () =
     assert.strictEqual(hits('azurerm_storage_account.a.id'), 1); // FIRE: b stays unbound
     assert.strictEqual(hits('azurerm_storage_account.b.id'), 1); // QUIET for b, FIRE for a
     assert.strictEqual(scan(provider('~> 4.0'), acct('b') + rulesFor('azurerm_storage_account.b.id')).length, 0); // QUIET
-    assert.strictEqual(hits('var.account_id'), 0); // dynamic reference: conservative
+    assert.deepStrictEqual(scan(provider('~> 4.0'), acct('a') + acct('b') + rulesFor('var.x')), ['azure-storage-public-network!', 'azure-storage-public-network!']); // ADVISORY on both
+    assert.deepStrictEqual(scan(provider('~> 4.0'), acct('a') + rulesFor('var.id')), []); // QUIET: single account, module pattern
+    assert.ok(scan(provider('~> 4.0'), acct('a') + acct('b') + rulesFor('azurerm_storage_account.a.id')).includes('azure-storage-public-network')); // b normal standing
+    assert.ok(!scan(provider('~> 4.0'), acct('a') + acct('b') + rulesFor('azurerm_storage_account.a.id')).includes('azure-storage-public-network!'));
     const legacy = 'resource "azurerm_storage_account_network_rules" "r" {\n storage_account_name = azurerm_storage_account.a.name\n}';
     assert.strictEqual(scan(provider('~> 4.0'), acct('a') + acct('b') + legacy).length, 1);
   });
