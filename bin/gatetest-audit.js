@@ -27,6 +27,9 @@ const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const FORMAT_FILENAMES = Object.freeze({
   md: 'report.md', html: 'report.html', json: 'report.json', sarif: 'report.sarif.json',
 });
+const SBOM_FORMAT = 'cyclonedx';
+// The SBOM and dossier are pack-built artifacts, not renderings of the canonical report, so they are written as the pack made them.
+const SBOM_ARTIFACTS = Object.freeze({ cyclonedx: 'sbom.cdx.json', dossierJson: 'dossier.json', dossierMd: 'dossier.md', dossierHtml: 'dossier.html' });
 const USAGE = [
   'Usage: gatetest-audit <target-dir> --profile=<pack-id> [options]',
   '  --packs-dir=<dir>            Override packs root directory',
@@ -41,7 +44,7 @@ const USAGE = [
 
 const FLAG_MAP = Object.freeze({
   profile: 'profile', 'packs-dir': 'packsDir', 'prev-dir': 'prevDir', format: 'formats',
-  'out-dir': 'outDir', key: 'key', audience: 'audience', repo: 'repo', commit: 'commitSha', branch: 'branch',
+  'out-dir': 'outDir', out: 'outDir', key: 'key', audience: 'audience', repo: 'repo', commit: 'commitSha', branch: 'branch',
 });
 
 function isContainedPath(rootReal, candidateReal) {
@@ -82,6 +85,14 @@ function parseCliArgs(argv) {
     else throw new RangeError(`Unexpected positional argument "${arg}"`);
   }
   return opts;
+}
+
+/** The pack's own CycloneDX SBOM and dossier as text, or null when it built either one empty. */
+function collectSbomArtifacts(raw) {
+  const r = raw && raw.reports && typeof raw.reports === 'object' ? raw.reports : {};
+  const dossierJson = raw && raw.dossier ? `${JSON.stringify(raw.dossier, null, 2)}\n` : null;
+  const out = { cyclonedx: r.cyclonedx, dossierJson, dossierMd: r.md, dossierHtml: r.html };
+  return Object.values(out).every((v) => typeof v === 'string' && v !== '') ? out : null;
 }
 
 function normalizeRelUri(rawPath) {
@@ -265,13 +276,20 @@ function runPackAudit(argsOrOptions) {
   if (!gate.ok) return { ...failClosed(gate.line, opts.profile), needsKey: true };
 
   let formats;
+  let wantsSbom = false;
+  let writeFormats = [];
   let audience;
   let targetReal;
   let prevDirReal;
   let packDir;
   let privateKeyPem = null;
   try {
-    formats = normalizeFormatList(opts.formats !== undefined ? opts.formats : ['json']);
+    const asked = opts.formats !== undefined ? opts.formats : ['json'];
+    const list = (Array.isArray(asked) ? asked : String(asked).split(',')).map((f) => String(f || '').trim().toLowerCase());
+    wantsSbom = list.includes(SBOM_FORMAT);
+    const rest = list.filter((f) => f !== SBOM_FORMAT);
+    formats = normalizeFormatList(rest.length > 0 || !wantsSbom ? rest : ['json']);
+    writeFormats = rest.length > 0 || !wantsSbom ? formats : [];
     audience = normalizeAudience(opts.audience);
     targetReal = fs.realpathSync(path.resolve(opts.targetDir));
     if (!fs.statSync(targetReal).isDirectory()) return failClosed(`Target path is not a directory: ${opts.targetDir}`, opts.profile);
@@ -323,9 +341,19 @@ function runPackAudit(argsOrOptions) {
   try {
     rendered = coreContext.renderReport(report, formats, { audience });
     if (outDir) {
-      for (const fmt of formats) artifacts[fmt] = writeFileAtomic(path.join(outDir, FORMAT_FILENAMES[fmt]), rendered[fmt], 0o644);
+      for (const fmt of writeFormats) artifacts[fmt] = writeFileAtomic(path.join(outDir, FORMAT_FILENAMES[fmt]), rendered[fmt], 0o644);
     }
   } catch (err) { return failClosed(`Report rendering failed: ${err.message}`, loadedPack.id); }
+
+  if (wantsSbom) {
+    const sbom = collectSbomArtifacts(rawResult);
+    if (!sbom) return failClosed(`Pack "${loadedPack.id}" built no CycloneDX SBOM and dossier, so --format=cyclonedx has nothing to write (NOT CHECKED)`, loadedPack.id);
+    rendered.cyclonedx = sbom.cyclonedx;
+    if (outDir) {
+      try { for (const [key, name] of Object.entries(SBOM_ARTIFACTS)) artifacts[key] = writeFileAtomic(path.join(outDir, name), sbom[key], 0o644); }
+      catch (err) { return failClosed(`Writing the SBOM and dossier failed: ${err.message}`, loadedPack.id); }
+    }
+  }
 
   return {
     ok: report.verdict === 'PASSED' || report.verdict === 'ADVISORY',
