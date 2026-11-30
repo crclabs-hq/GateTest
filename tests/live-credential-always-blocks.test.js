@@ -117,4 +117,12 @@ describe('the security:secret rule (it owns a vendor-shaped line in a suite) car
     const test = await scan({ 'src/pay.js': `const key = '${STRIPE_TEST}';\nmodule.exports = { key };\n` }, 'security');
     assert.equal(test.blocking.length, 0);
   });
+  it('a live key in a credential-named slot blocks (only the name-keyed pattern matches); sk_test_ there does not', async () => {
+    const restricted = ['rk', 'live', RAND(32, 7)].join('_'); // no vendor pattern in security.js: only the name finds it
+    const live = await scan({ 'src/pay.js': `const apiKey = '${restricted}';\nmodule.exports = { apiKey };\n` }, 'security');
+    assert.equal(live.blocking.length, 1, JSON.stringify(live.checks.map((c) => [c.name, c.severity])));
+    const test = await scan({ 'src/pay.js': `const apiKey = '${STRIPE_TEST}';\nmodule.exports = { apiKey };\n` }, 'security');
+    assert.equal(test.checks.length, 1, 'control: the line is still reported');
+    assert.equal(test.blocking.length, 0);
+  });
 });

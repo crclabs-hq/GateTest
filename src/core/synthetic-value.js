@@ -53,9 +53,10 @@ function matchIsLiveCredential(type, value, lines, i) {
  */
 function liveCredentialFlag(isTestFile, patternName, matchedText, published, lines, i) {
   if (isTestFile) return {};
-  const live = patternName === 'Private Key'
-    ? pemKeyMaterialFollows(lines, i, matchedText)
-    : isRealLookingValue(matchedText, published) && liveCredentialKind(matchedText, { lines, i }) !== null;
+  if (patternName === 'Private Key') return pemKeyMaterialFollows(lines, i, matchedText) ? { liveCredential: true } : {};
+  // A name-keyed pattern matches `apiKey = '<value>'`: the format question is about the value alone.
+  const value = (/['"]([^'"]+)['"]\s*$/.exec(matchedText) || [null, matchedText])[1];
+  const live = isRealLookingValue(value, published) && liveCredentialKind(value, { lines, i }) !== null;
   return live ? { liveCredential: true } : {};
 }
 
