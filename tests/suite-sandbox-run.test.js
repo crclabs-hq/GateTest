@@ -85,6 +85,8 @@ describe('runContained is bounded and never turns a lost run into a pass', { ski
   it('a suite whose leader is killed is not a pass, whatever it would have exited', async () => {
     const r = await run('kill -9 $PPID; exit 0');
     assert.notEqual(r.exitCode, 0);
+    assert.equal(r.spawnError, 'ENOREPORT', 'nor a result: the mutation module counts it as inconclusive, not as a kill');
+    assert.equal((await run('exit 7')).spawnError, null, 'control: a suite that failed is a result');
   });
   it('a command that cannot start is not a pass', async () => {
     const r = await runContained('true', { cwd: path.join(dir, 'gone'), env: process.env, timeout: 5000 });

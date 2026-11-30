@@ -18,7 +18,7 @@ const { repoRelative } = require('../core/repo-path');
 const { writableReportDir } = require('../core/report-paths');
 // Mutation operators extracted to a testable engine module so they can
 // be unit-tested independently of the test-runner orchestration.
-const { MUTATIONS, shouldSkipLine, classifyScore, applyMutation } = require('../core/mutation-engine');
+const { MUTATIONS, shouldSkipLine, classifyScore, mutantOutcome, applyMutation } = require('../core/mutation-engine');
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Never write to the user's tree (the Fifty, move 20).
@@ -307,12 +307,10 @@ class MutationModule extends BaseModule {
             if (!fs.existsSync(path.dirname(target))) return this._notChecked(result, `Stopped — mutant ${mutantId} made the suite delete its own sandbox copy, so the mutants after it could not run and no score is reported. Your working tree was not touched`);
             if (stopped()) return this._notChecked(result, `Interrupted while mutant ${mutantId} was running — no score is reported`);
 
-            if (testResult.timedOut) {
-              // We learned nothing. The suite did not finish, so it neither
-              // caught the mutant nor missed it. Counting this as a kill is
-              // how a 100% score gets manufactured out of slow tests.
+            const outcome = mutantOutcome(testResult);
+            if (outcome === 'inconclusive') {
               inconclusive++;
-            } else if (testResult.exitCode !== 0) {
+            } else if (outcome === 'killed') {
               killed++;
             } else {
               survived++;
@@ -348,8 +346,8 @@ class MutationModule extends BaseModule {
 
     if (conclusive === 0) {
       this._notChecked(result,
-        `Mutation score: not measured — all ${totalMutants} mutant run(s) exceeded ` +
-        `${Math.round(mutantTimeout / 1000)}s and were inconclusive. The suite takes ` +
+        `Mutation score: not measured — all ${totalMutants} mutant run(s) were inconclusive (over ` +
+        `${Math.round(mutantTimeout / 1000)}s, or the suite could not run). The suite takes ` +
         `~${Math.round(baselineMs / 1000)}s clean; raise modules.mutation.timeBudgetMs ` +
         'or speed the suite up.');
       return;
@@ -357,7 +355,7 @@ class MutationModule extends BaseModule {
 
     const score = Math.round((killed / conclusive) * 100);
     const caveats = [];
-    if (inconclusive > 0) caveats.push(`${inconclusive} inconclusive (timed out, not counted)`);
+    if (inconclusive > 0) caveats.push(`${inconclusive} inconclusive (timed out or could not run, not counted)`);
     if (budgetExhausted) caveats.push(`stopped at the ${Math.round(timeBudgetMs / 1000)}s budget`);
     const caveat = caveats.length ? ` — ${caveats.join('; ')}` : '';
 

@@ -144,6 +144,7 @@ const TOOL_HOMES = Object.freeze({
 
 // What may stand before the tree's path: nothing, a quote, a separator, or the
 // file: scheme. A URL's own path, `--prefix/app` and `/opt/app` are not the tree.
+// Known limit: `bin:/app/bin`, `sqlite:////app/db` and `jdbc:h2:/app/db` keep the real path.
 const FILE_SCHEME = /(?:^|[\s"'=,;])file:(?:\/\/(?:localhost)?\/?)?$/i;
 
 /** Is `value` a `:`-separated list of paths (PATH), not a URL or a `name:/path` pair? */
@@ -253,7 +254,7 @@ function runContained(command, { cwd, env, timeout }) {
       const code = reported && !timedOut ? reported.code : null;
       resolve({
         ...out, exitCode: code === 0 ? 0 : code || 1, signal: reported ? reported.signal : child.signalCode, timedOut,
-        spawnError: spawnError || (reported && reported.spawnError) || null,
+        spawnError: spawnError || (reported ? reported.spawnError : !timedOut && 'ENOREPORT') || null,
       });
     };
     const drainSoon = () => { drain = drain || setTimeout(finish, DRAIN_MS); };
