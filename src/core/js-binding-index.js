@@ -33,7 +33,6 @@ class Binding {
     this.writes = []; // { expr, path, each } | { param: { fn, index, rest }, path } | { opaque: true }
     this.refs = [];
     this.fn = null;
-    this.from = null; // module specifier of an import / require
   }
 }
 
@@ -76,8 +75,8 @@ class Builder {
     this.fns = new Map();
     this.calls = [];
     this.assignments = []; // { binding | member, value }: alias and mutation facts
-    this.leaks = []; // values handed to code this walk does not follow
-    this.dynamic = false; // eval / with / arguments: writes cannot be enumerated
+    this.thrown = []; // what a catch parameter may hold
+    this.argumentsUses = []; // [identifier, enclosing function]
     this.globals = new Scope(null, true);
     this.root.parent = this.globals;
     this.declareLexical(program.body || [], this.root);
@@ -95,10 +94,7 @@ class Builder {
       else if (s.type === 'ClassDeclaration' && s.id) scope.declare(s.id.name, 'class').writes.push({ opaque: true });
       else if (s.type === 'ImportDeclaration') {
         for (const sp of s.specifiers || []) {
-          const b = scope.declare(sp.local.name, 'import');
-          b.from = s.source && s.source.value;
-          b.imported = sp.imported ? sp.imported.name : null;
-          b.writes.push({ opaque: true });
+          scope.declare(sp.local.name, 'import').writes.push({ opaque: true });
         }
       }
     }
@@ -117,11 +113,11 @@ class Builder {
 
   resolve(name, scope) { return scope.find(name) || this.globals.declare(name, 'global'); }
 
-  reference(node, scope) {
+  reference(node, scope, fn) {
     const b = this.resolve(node.name, scope);
     this.refOf.set(node, b);
     b.refs.push(node);
-    if (node.name === 'arguments' || node.name === 'eval') this.dynamic = true;
+    if (node.name === 'arguments' && fn) this.argumentsUses.push([node, fn]);
   }
 
   /** Record what each name (or member) of a pattern receives. */
@@ -228,9 +224,8 @@ class Builder {
     }
     if (SCOPED.has(node.type)) { this.visitScoped(node, scope, fn); return; }
     switch (node.type) {
-      case 'Identifier': this.reference(node, scope); return;
+      case 'Identifier': this.reference(node, scope, fn); return;
       case 'ImportDeclaration': return;
-      case 'WithStatement': this.dynamic = true; break;
       case 'VariableDeclarator':
         this.visitPattern(node.id, node, scope, fn);
         this.visit(node.init, node, scope, fn);
@@ -249,14 +244,15 @@ class Builder {
       case 'Property': case 'MethodDefinition': case 'PropertyDefinition':
         if (node.computed) this.visit(node.key, node, scope, fn);
         this.visit(node.value, node, scope, fn);
-        if (node.type === 'PropertyDefinition' && node.value) this.leaks.push(node.value);
+        if (node.type === 'PropertyDefinition' && node.value && node.key) this.assignments.push({ member: { type: 'MemberExpression', object: { type: 'ThisExpression' }, property: node.key, computed: node.computed }, value: node.value });
         return;
+      case 'ObjectExpression': for (const m of node.tsMethods || []) this.visit(m, node, scope, fn); break;
       case 'ReturnStatement':
         if (fn && node.argument) this.fns.get(fn).returns.push(node.argument);
         break;
       case 'CallExpression': case 'NewExpression': this.calls.push(node); break;
-      case 'ThrowStatement': case 'YieldExpression': if (node.argument) this.leaks.push(node.argument); break;
-      case 'TaggedTemplateExpression': this.leaks.push(...((node.quasi && node.quasi.expressions) || [])); break;
+      case 'ThrowStatement': if (node.argument) this.thrown.push(node.argument); break;
+      case 'YieldExpression': if (fn && node.argument) this.fns.get(fn).returns.push(node.argument); break;
       case 'LabeledStatement': this.visit(node.body, node, scope, fn); return;
       case 'BreakStatement': case 'ContinueStatement': return;
       case 'ExportSpecifier': this.visit(node.local, node, scope, fn); return;

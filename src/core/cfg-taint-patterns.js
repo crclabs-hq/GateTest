@@ -12,7 +12,7 @@
  */
 
 const { nodeLine, memberPath } = require('./cfg-taint-domain');
-const { allOperandsInternal, anyOperandFromRequest, fromRequest } = require('./cfg-taint-internal-origin');
+const { anyOperandFromRequest, fromRequest } = require('./cfg-taint-request-origin');
 
 const LOOP_TYPES = new Set([
   'ForStatement', 'WhileStatement', 'DoWhileStatement', 'ForInStatement', 'ForOfStatement',
@@ -302,9 +302,9 @@ function trailingText(n) {
 }
 
 /** The value slots right after an open `<a href="` that hold something the server did not fix. */
-function unsafeHrefSlots(expr, program) {
+function unsafeHrefSlots(expr) {
   const slots = [];
-  const take = (slot) => { if (!isServerConstantUrl(slot) && !allOperandsInternal(slot, program)) slots.push(slot); };
+  const take = (slot) => { if (!isServerConstantUrl(slot)) slots.push(slot); };
   walkAst(expr, (n) => {
     if (n.type === 'TemplateLiteral') {
       (n.expressions || []).forEach((e, i) => {
@@ -342,7 +342,7 @@ function findUnsafeHrefs(rootNode, program) {
   const done = () => hits.some((h) => h.proven);
   const take = (n, expr) => {
     if (done()) return;
-    const slots = unsafeHrefSlots(expr, program);
+    const slots = unsafeHrefSlots(expr);
     if (slots.length === 0) return;
     const proven = [expr, ...slots].some((e) => anyOperandFromRequest(e, program));
     if (hits.length === 0) hits.push({ line: nodeLine(n), proven });

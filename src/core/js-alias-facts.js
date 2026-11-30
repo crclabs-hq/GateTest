@@ -1,44 +1,49 @@
 'use strict';
 
 /**
- * Who else can change a value? Bindings that may hold the same object (aliases,
- * arguments, returned containers) are one class; a class records every value put
- * into it after the fact (`dirs.push(x)`, `dirs[0] = x`) and whether it escapes to
- * code this file does not show. Flow-insensitive: one pass over the calls and
- * writes `js-binding-index.js` collected.
+ * Which bindings may hold the same object, and every value put into it after the
+ * fact (`l.push(x)`, `o[key] = x`, an unknown call that sees both). Flow-insensitive,
+ * one pass over the calls and writes `js-binding-index.js` collected.
+ *
+ * It errs towards MORE flow: a call nothing here explains joins its receiver and its
+ * arguments and may move any of them into any other. Only calls known not to store
+ * anything are left out.
  */
 
-const { memberPath } = require('./cfg-taint-domain');
+const { memberPath, REQUEST_SOURCE_RE } = require('./cfg-taint-domain');
 const { childrenOf, FN_TYPES } = require('./js-binding-index');
-const {
-  ITERATION_METHODS, PURE_VALUE_METHODS, READ_METHODS, isListingCall, moduleRootIs, methodName, calleesOf,
-} = require('./js-call-facts');
 
-const RESPONSE_WRITERS_RE = /\.(?:send|end|write|html)$/;
-const HARMLESS_GLOBALS = new Set([
-  'String', 'Number', 'Boolean', 'parseInt', 'parseFloat', 'encodeURIComponent', 'encodeURI', 'require', 'isNaN',
-  'JSON.stringify', 'Array.isArray', 'Object.keys', 'Object.values', 'Object.entries', 'URL', 'Set', 'Map', 'Date', 'RegExp', 'Error',
+const READ_ONLY_METHODS = new Set([
+  'map', 'forEach', 'filter', 'flatMap', 'find', 'some', 'every', 'reduce', 'slice', 'sort', 'reverse', 'concat', 'join', 'toString',
+  'trim', 'toLowerCase', 'toUpperCase', 'replace', 'replaceAll', 'split', 'at', 'flat', 'includes', 'indexOf', 'startsWith', 'endsWith',
+  'has', 'keys', 'values', 'entries', 'charAt', 'charCodeAt', 'substring', 'match', 'test', 'padStart', 'padEnd',
 ]);
-const CONTAINER_WRITES = new Set(['push', 'unshift', 'splice', 'fill', 'add', 'set']);
-const GENERIC_METHODS = new Set(['get', 'set', 'then', 'catch', 'on', 'use', 'post', 'put', 'push', 'add', 'call', 'apply', 'bind', 'run']);
+const PURE_CALLS_RE = /^(?:String|Number|Boolean|parseInt|parseFloat|encodeURIComponent|encodeURI|require|JSON\.stringify|Array\.isArray|console\.\w+|path\.\w+|url\.\w+|process\.cwd)$/;
+const RESPONSE_CALLS_RE = /^(?:this\.)?(?:res|response|reply)\.\w+$/;
+// A runtime object stores nothing for the program; any other undeclared name is an import the TypeScript adapter drops.
+const RUNTIME_GLOBAL_RE = /^(?:[A-Z]\w*|console|process|window|document|globalThis|undefined|require|module|exports|__dirname|__filename)$/;
+const MAX_HIGHER_ORDER = 6;
+const MAX_METHOD_PAIRS = 4096; // definitions x calls of one property name followed pair by pair
+
+const isFn = (n) => Boolean(n) && FN_TYPES.has(n.type);
+const methodName = (callee) => (callee && callee.type === 'MemberExpression' && !callee.computed && callee.property ? callee.property.name : null);
 
 class AliasFacts {
-  constructor(program, index) {
+  constructor(index) {
     this.index = index;
     this.up = new Map();
-    this.info = new Map();
+    this.values = new Map();
     this.tokens = new Map();
     this.methodFns = new Map();
     this.methodCalls = new Map();
-    this.markExports(program);
+    this.hubs = new Map();
+    this.thisObject = { name: 'this', writes: [], refs: [] };
     this.collectMethods();
     for (const a of index.assignments) this.assignment(a);
-    for (const [fn, info] of index.fns) this.join([this.token(fn)], info.returns.flatMap((r) => this.roots(r)));
+    for (const [fn, info] of index.fns) this.join([this.token(fn), ...info.returns.flatMap((r) => this.roots(r))]);
     for (const call of index.calls) this.call(call);
-    for (const leak of index.leaks) this.escape(this.roots(leak));
+    for (const [ref, fn] of index.argumentsUses) this.argumentsOf(ref, fn);
   }
-
-  // ---- classes ----
 
   find(b) {
     let r = b;
@@ -47,253 +52,219 @@ class AliasFacts {
     return r;
   }
 
-  facts(b) {
-    const r = this.find(b);
-    if (!this.info.has(r)) this.info.set(r, { opaque: false, values: [] });
-    return this.info.get(r);
-  }
-
-  join(...groups) {
-    const all = groups.flat();
+  join(all) {
     for (let i = 1; i < all.length; i += 1) {
       const a = this.find(all[0]);
       const b = this.find(all[i]);
-      if (a === b) continue;
-      const into = this.facts(a);
-      const from = this.facts(b);
-      into.opaque = into.opaque || from.opaque;
-      for (const v of from.values) into.values.push(v);
-      this.info.delete(b);
-      this.up.set(b, a);
+      if (a !== b) this.up.set(b, a);
     }
   }
 
-  escape(bindings) { for (const b of bindings) this.facts(b).opaque = true; }
+  put(bindings, values) {
+    const b = bindings[0];
+    if (!b) return;
+    if (!this.values.has(b)) this.values.set(b, []);
+    this.values.get(b).push(...values.filter(Boolean));
+  }
 
-  put(bindings, values) { for (const b of bindings.slice(0, 1)) this.facts(b).values.push(...values); }
+  /** Every value put into anything `b` may be. Grouped by class once, after all joins. */
+  own(b) {
+    if (!this.byClass) {
+      this.byClass = new Map();
+      for (const [holder, list] of this.values) {
+        const root = this.find(holder);
+        if (!this.byClass.has(root)) this.byClass.set(root, { type: '#class', values: [] });
+        for (const v of list) this.byClass.get(root).values.push(v);
+      }
+    }
+    return this.byClass.get(this.find(b)) || null;
+  }
 
   token(fn) {
-    if (!this.tokens.has(fn)) this.tokens.set(fn, { token: fn });
+    if (!this.tokens.has(fn)) this.tokens.set(fn, { token: fn, writes: [], refs: [] });
     return this.tokens.get(fn);
   }
 
-  /** The bindings whose object `expr` may be (or may be part of). */
+  /** The bindings whose object `expr` may be, or may be part of. */
   roots(expr) {
-    if (!expr) return [];
-    switch (expr.type) {
-      case 'Identifier': return this.index.refOf.has(expr) ? [this.index.refOf.get(expr)] : [];
-      case 'MemberExpression': return this.roots(expr.object);
-      case 'ConditionalExpression': return [...this.roots(expr.consequent), ...this.roots(expr.alternate)];
-      case 'LogicalExpression': return [...this.roots(expr.left), ...this.roots(expr.right)];
-      case 'AssignmentExpression': return [...this.roots(expr.left), ...this.roots(expr.right)];
-      case 'SequenceExpression': return this.roots(expr.expressions[expr.expressions.length - 1]);
-      case 'AwaitExpression': case 'SpreadElement': return this.roots(expr.argument);
-      case 'ChainExpression': return this.roots(expr.expression);
-      case 'ArrayExpression': return (expr.elements || []).flatMap((e) => this.roots(e));
-      case 'ObjectExpression': return (expr.properties || []).flatMap((p) => this.roots(p.type === 'Property' ? p.value : p.argument));
-      case 'CallExpression': case 'NewExpression': return this.callRoots(expr);
-      default: return [];
-    }
+    if (!expr || isFn(expr)) return [];
+    if (expr.type === 'ThisExpression') return [this.thisObject];
+    if (expr.type === 'Identifier') return [this.index.refOf.get(expr)].filter((b) => b && !(b.kind === 'global' && b.writes.length === 0 && RUNTIME_GLOBAL_RE.test(b.name)));
+    if (expr.type === 'MemberExpression') return REQUEST_SOURCE_RE.test(memberPath(expr) || '') ? [] : this.roots(expr.object);
+    if (expr.type === 'CallExpression' || expr.type === 'NewExpression') return this.callRoots(expr);
+    if (/^(?:BinaryExpression|TemplateLiteral|UnaryExpression|Literal)$/.test(expr.type)) return [];
+    return childrenOf(expr).flatMap((c) => this.roots(c));
+  }
+
+  isPure(call) {
+    const p = memberPath(call.callee) || '';
+    return PURE_CALLS_RE.test(p) || RESPONSE_CALLS_RE.test(p);
   }
 
   callRoots(call) {
-    const { callee } = call;
-    if (!callee) return [];
-    if (FN_TYPES.has(callee.type)) return [this.token(callee)];
-    const fns = callee.type === 'Identifier' && calleesOf(callee, this.index);
-    if (fns) return fns.map((f) => this.token(f));
-    const args = () => (call.arguments || []).flatMap((a) => this.roots(a));
-    if (callee.type === 'MemberExpression') return [...this.roots(callee.object), ...args()];
-    return args();
-  }
-
-  // ---- facts ----
-
-  markExports(program) {
-    for (const s of program.body || []) {
-      if (!/^Export/.test(s.type)) continue;
-      const d = s.declaration;
-      const names = d ? (d.declarations || [d]).map((x) => x.id) : (s.specifiers || []).map((x) => x.local);
-      for (const id of names) for (const name of this.namesIn(id)) {
-        const b = this.index.root.find(name);
-        if (b) b.exported = true;
-      }
-      if (s.type === 'ExportDefaultDeclaration' && d) this.escapeLater = d;
-    }
-    if (this.escapeLater) this.index.leaks.push(this.escapeLater);
-  }
-
-  namesIn(node) {
-    if (!node) return [];
-    if (node.type === 'Identifier') return [node.name];
-    return childrenOf(node).flatMap((c) => this.namesIn(c));
+    if (!call.callee || this.isPure(call)) return [];
+    const recv = call.callee.type === 'MemberExpression' ? this.roots(call.callee.object) : [];
+    return [...recv, ...(call.arguments || []).flatMap((a) => this.roots(a)), ...this.mayCall(call).map((f) => this.token(f)), ...this.hubOf(call.callee)];
   }
 
   collectMethods() {
     const add = (map, key, value) => { if (!map.has(key)) map.set(key, []); map.get(key).push(value); };
     for (const fn of this.index.fns.keys()) {
       const p = this.index.parents.get(fn);
-      if (!p) continue;
       let name = null;
-      if ((p.type === 'Property' || p.type === 'MethodDefinition') && p.value === fn && p.key && !p.computed) name = p.key.name;
-      else if (p.type === 'AssignmentExpression' && p.right === fn) name = methodName(p.left);
-      else if (p.type === 'ClassBodyContainer' && fn.id) name = fn.id.name;
-      if (name && !GENERIC_METHODS.has(name) && !PURE_VALUE_METHODS.has(name) && !ITERATION_METHODS.has(name) && !READ_METHODS.has(name)) add(this.methodFns, name, fn);
+      if (p && (p.type === 'Property' || p.type === 'MethodDefinition' || p.type === 'PropertyDefinition') && p.value === fn && p.key && !p.computed) name = p.key.name;
+      else if (p && p.type === 'AssignmentExpression' && p.right === fn) name = methodName(p.left);
+      else if (p && p.type === 'ClassBodyContainer' && fn.id) name = fn.id.name;
+      if (name) add(this.methodFns, name, fn);
     }
     for (const c of this.index.calls) {
-      const name = c.type === 'CallExpression' && methodName(c.callee);
+      const name = methodName(c.callee);
       if (name && this.methodFns.has(name)) add(this.methodCalls, name, c);
     }
+    for (const [name, calls] of this.methodCalls) if (calls.length * this.methodFns.get(name).length > MAX_METHOD_PAIRS) this.collapse(name);
   }
+
+  /** A name with too many definitions and calls to pair up: one object every argument and result passes through. */
+  collapse(name) {
+    const hub = { hub: name, writes: [], refs: [] };
+    const fns = this.methodFns.get(name);
+    this.join([hub, ...fns.flatMap((f) => [this.token(f), ...this.paramsOf(f)])]);
+    this.put([hub], fns.flatMap((f) => this.index.fns.get(f).returns));
+    this.methodFns.delete(name);
+    this.methodCalls.delete(name);
+    this.hubs.set(name, hub);
+  }
+
+  hubOf(callee) { const hub = this.hubs.get(methodName(callee)); return hub ? [hub] : []; }
 
   assignment({ binding, member, value }) {
     const from = this.roots(value);
-    if (binding) { this.join([binding], from); return; }
-    const into = this.roots(member.object);
-    if (into.length === 0 || into.some((b) => b.kind === 'global')) this.escape(from);
-    this.join(into, from);
-    if (value) this.put(into, [value]);
-    if (member.object && member.object.type !== 'Identifier' && into.length === 0) this.escape(from);
+    if (binding) { this.join([binding, ...from]); return; }
+    const into = this.roots(member);
+    this.join([...into, ...from]);
+    const keys = [];
+    for (let m = member; m && m.type === 'MemberExpression'; m = m.object) if (m.computed) keys.push(m.property);
+    this.put(into, [value, ...keys]);
   }
 
   call(call) {
     const { callee } = call;
     const args = call.arguments || [];
-    if (!callee) { this.escape(args.flatMap((a) => this.roots(a))); return; }
-    const fns = FN_TYPES.has(callee.type) ? [callee] : (callee.type === 'Identifier' && calleesOf(callee, this.index));
-    if (fns) { for (const f of fns) this.pass(f, args); return; }
-    if (this.isHarmless(call)) return;
+    if (!callee || this.isPure(call)) return;
+    const fns = this.mayCall(call);
+    for (const f of fns) this.pass(f, args);
     const name = methodName(callee);
-    const recv = callee.type === 'MemberExpression' ? this.roots(callee.object) : [];
-    if (name && (PURE_VALUE_METHODS.has(name) || ITERATION_METHODS.has(name) || READ_METHODS.has(name))) { this.iteration(recv, args); return; }
-    const values = args.filter((a) => a && !FN_TYPES.has(a.type));
-    const from = values.flatMap((a) => this.roots(a));
-    if (name && CONTAINER_WRITES.has(name) && recv.length > 0 && recv.every((b) => this.isOwnContainer(b))) {
-      this.join(recv, from);
-      this.put(recv, values);
+    const recv = callee.type === 'MemberExpression' ? this.roots(callee.object) : this.boundTo(callee, fns);
+    const thisFns = callee.type === 'MemberExpression' && callee.object.type === 'Identifier' ? this.functionsIn(callee.object) : [];
+    if (/^(?:call|apply|bind)$/.test(name || '')) for (const f of thisFns) this.pass(f, name === 'apply' ? [{ type: 'SpreadElement', argument: args[1] || { type: 'Literal' } }] : args.slice(1));
+    const params = args.flatMap((a) => (isFn(a) ? [a] : a && a.type === 'Identifier' ? this.functionsIn(a) : [])).flatMap((f) => this.paramsOf(f));
+    if (name && READ_ONLY_METHODS.has(name) && fns.length === 0 && !this.hubs.has(name)) {
+      this.join([...recv, ...params]);
+      if (args.length > 1 && args[0] && (isFn(args[0]) || args[0].type === 'Identifier')) this.join([this.thisObject, ...this.roots(args[1])]);
       return;
     }
-    this.put(recv, values);
-    this.escape([...recv, ...from]);
+    if (fns.length > 0 && callee.type !== 'MemberExpression') return; // followed into the function itself
+    const data = args.filter((a) => a && !isFn(a));
+    const group = [...recv, ...this.hubOf(callee), ...data.flatMap((a) => this.roots(a))];
+    this.join([...params, ...group.slice(recv.length)]);
+    this.join(group);
+    this.put(group, data);
   }
 
-  pass(fn, args) {
-    const list = args.some((a) => a && a.type === 'SpreadElement') ? (fn.params || []).map(() => ({ type: 'ArrayExpression', elements: args })) : args;
-    (fn.params || []).forEach((p, i) => {
-      const given = p.type === 'RestElement' ? list.slice(i) : [list[i]];
-      this.join(given.flatMap((a) => this.roots(a)), this.namesIn(p).map((n) => this.paramBinding(fn, n)).filter(Boolean));
-    });
+  /** `const add = l.push.bind(l); add(x)`: a call through a value some other call or member made. */
+  boundTo(callee, fns) {
+    const b = fns.length === 0 && callee.type === 'Identifier' ? this.index.refOf.get(callee) : null;
+    return b && b.writes.some((w) => w.expr && /^(?:Call|Member)Expression$/.test(w.expr.type)) ? [b] : [];
   }
 
-  iteration(recv, args) {
-    for (const a of args) {
-      if (!a) continue;
-      if (FN_TYPES.has(a.type)) this.join(recv, (a.params || []).flatMap((p) => this.namesIn(p)).map((n) => this.paramBinding(a, n)).filter(Boolean));
-      else if (a.type === 'Identifier') {
-        const fns = calleesOf(a, this.index);
-        if (fns) for (const f of fns) this.join(recv, (f.params || []).flatMap((p) => this.namesIn(p)).map((n) => this.paramBinding(f, n)).filter(Boolean));
-        else if (this.mayBeFunction(a)) this.escape(recv);
-      } else if (a.type === 'MemberExpression' || a.type === 'CallExpression') this.escape(recv);
-    }
+  argumentsOf(ref, fn) {
+    const b = this.index.refOf.get(ref);
+    this.join([b, ...this.paramsOf(fn)]);
+    for (const c of this.mayCallers(fn)) { this.put([b], c.arguments || []); this.join([b, ...(c.arguments || []).flatMap((a) => this.roots(a))]); }
   }
 
-  /** An identifier handed to an iteration method that this file cannot show is plain data. */
-  mayBeFunction(ident) {
-    const b = this.index.refOf.get(ident);
-    if (!b || b.kind === 'global') return true;
-    return b.writes.some((w) => !w.expr || !/^(?:Literal|TemplateLiteral|BinaryExpression|ArrayExpression)$/.test(w.expr.type));
+  paramsOf(fn) {
+    const info = this.index.fns.get(fn);
+    return info ? [...info.scope.names.values()].filter((b) => b.kind === 'param') : [];
   }
-
-  isOwnContainer(b) {
-    const writes = b.writes || [];
-    return writes.length > 0 && writes.every((w) => w.expr && !w.each && (w.expr.type === 'ArrayExpression'
-      || (w.expr.type === 'NewExpression' && /^(?:Set|Map|Array)$/.test(memberPath(w.expr.callee) || ''))));
-  }
-
-  isHarmless(call) {
-    const path = memberPath(call.callee) || '';
-    const root = call.callee.type === 'Identifier' || call.callee.type === 'MemberExpression' ? this.roots(call.callee)[0] : null;
-    if (HARMLESS_GLOBALS.has(path) && root && root.kind === 'global' && root.writes.length === 0) return true;
-    if (path.startsWith('console.') && root && root.kind === 'global') return true;
-    if (RESPONSE_WRITERS_RE.test(path)) return true;
-    if (call.callee.type === 'MemberExpression' && moduleRootIs(call.callee, this.index, ['path', 'url', 'process', 'fs', 'fs/promises'])) return true;
-    return isListingCall(call, this.index);
-  }
-
-  // ---- questions ----
-
-  of(b) { return this.facts(b); }
-
-  own(b) { return this.facts(b).values; }
 
   paramBinding(fn, name) {
     const info = this.index.fns.get(fn);
-    return (info && info.scope && info.scope.names.get(name)) || null;
+    return (info && info.scope.names.get(name)) || null;
   }
 
-  /** Every call of `fn`, or null when some use of it is not a plain call in this file. */
-  callsOf(fn) {
-    const parent = this.index.parents.get(fn);
-    if (parent && parent.type === 'CallExpression' && parent.callee === fn) return [parent];
-    const owners = (this.index.fns.get(fn) || {}).owners || [];
-    if (owners.length === 0 || !this.isOnlyNamed(fn, parent)) return null;
+  pass(fn, args) {
+    const spread = args.some((a) => a && a.type === 'SpreadElement');
+    (fn.params || []).forEach((p, i) => {
+      const given = spread ? args : (p.type === 'RestElement' ? args.slice(i) : args.slice(i, i + 1));
+      const names = this.paramsOf(fn).filter((b) => b.writes.some((w) => w.param && w.param.index === i));
+      this.join([...given.flatMap((a) => this.roots(a)), ...names]);
+    });
+  }
+
+  ownerRefs(fn) { return ((this.index.fns.get(fn) || {}).owners || []).flatMap((b) => b.refs); }
+
+  /** Calls that may enter `fn`: by name, by property name, immediately, or through a parameter it was passed as. */
+  mayCallers(fn, depth = 0) {
     const out = [];
-    for (const b of owners) {
-      if (b.exported) return null;
-      for (const ref of b.refs) {
-        const p = this.index.parents.get(ref);
-        if (p && (p.type === 'CallExpression' || p.type === 'NewExpression') && p.callee === ref) out.push(p);
-        else if (!(p && p.type === 'AssignmentExpression' && p.left === ref)) return null;
+    const uses = [...this.ownerRefs(fn), fn];
+    for (const ref of uses) {
+      const p = this.index.parents.get(ref);
+      if (!p || (p.type !== 'CallExpression' && p.type !== 'NewExpression')) continue;
+      if (p.callee === ref) out.push(p);
+      else if (depth < MAX_HIGHER_ORDER) out.push(...this.callsOfParam(p, (p.arguments || []).indexOf(ref), depth));
+    }
+    for (const [name, fns] of this.methodFns) if (fns.includes(fn)) out.push(...(this.methodCalls.get(name) || []));
+    return out;
+  }
+
+  /** `load((u) => ...)`: the calls `load` makes of the parameter that receives the callback. */
+  callsOfParam(call, index, depth) {
+    const out = [];
+    for (const f of this.mayCall(call, depth + 1)) {
+      const p = (f.params || [])[index];
+      const b = p && p.type === 'Identifier' ? this.paramBinding(f, p.name) : null;
+      for (const ref of b ? b.refs : []) {
+        const parent = this.index.parents.get(ref);
+        if (parent && parent.type === 'CallExpression' && parent.callee === ref) out.push(parent);
       }
     }
     return out;
   }
 
-  /** The function value goes to its own name and nowhere else. */
-  isOnlyNamed(fn, parent) {
-    if (fn.type === 'FunctionDeclaration') return true;
-    if (!parent) return false;
-    if (parent.type === 'VariableDeclarator') return parent.init === fn;
-    const grand = this.index.parents.get(parent);
-    return parent.type === 'AssignmentExpression' && parent.left.type === 'Identifier' && Boolean(grand) && grand.type === 'ExpressionStatement';
-  }
-
-  ownerRefs(fn) { return ((this.index.fns.get(fn) || {}).owners || []).flatMap((b) => b.refs); }
-
-  /** Calls that may reach `fn`: by name, by its own property name, or immediately. */
-  mayCallers(fn) {
-    const out = [];
-    for (const ref of this.ownerRefs(fn)) {
-      const p = this.index.parents.get(ref);
-      if (p && (p.type === 'CallExpression' || p.type === 'NewExpression') && p.callee === ref) out.push(p);
-    }
-    const parent = this.index.parents.get(fn);
-    if (parent && parent.type === 'CallExpression' && parent.callee === fn) out.push(parent);
-    for (const [name, fns] of this.methodFns) if (fns.length === 1 && fns[0] === fn) out.push(...(this.methodCalls.get(name) || []));
-    return out;
-  }
-
-  /** Calls `fn` is handed to by name (`items.map(render)`). */
+  /** Calls `fn` is handed to, by value or by name (`items.map(render)`). */
   mayReceivers(fn) {
-    return this.ownerRefs(fn).map((ref) => [ref, this.index.parents.get(ref)])
-      .filter(([ref, p]) => p && p.type === 'CallExpression' && (p.arguments || []).includes(ref)).map(([, p]) => p);
+    return [...this.ownerRefs(fn), fn].map((ref) => [ref, this.index.parents.get(ref)])
+      .filter(([ref, p]) => p && (p.type === 'CallExpression' || p.type === 'NewExpression') && (p.arguments || []).includes(ref)).map(([, p]) => p);
   }
 
-  /** Local functions a call may enter. */
-  mayCall(call) {
+  mayCall(call, depth = 0) {
     const { callee } = call;
-    if (FN_TYPES.has(callee.type)) return [callee];
-    if (callee.type === 'Identifier') return this.functionsIn(callee);
-    const fns = this.methodFns.get(methodName(callee));
-    return fns && fns.length === 1 ? fns : [];
+    if (!callee) return [];
+    if (isFn(callee)) return [callee];
+    if (callee.type === 'Identifier') return this.functionsIn(callee, depth);
+    return this.methodFns.get(methodName(callee)) || [];
   }
 
-  functionsIn(ident) {
+  /** Local functions an identifier may be, including ones passed in as a parameter. */
+  functionsIn(ident, depth = 0) {
     const b = this.index.refOf.get(ident);
-    return (b && b.writes ? b.writes : []).map((w) => w.expr).filter((e) => e && this.index.fns.has(e));
+    const out = [];
+    for (const w of (b && b.writes) || []) {
+      if (w.expr && this.index.fns.has(w.expr)) out.push(w.expr);
+      else if (w.param && depth < MAX_HIGHER_ORDER) {
+        for (const ref of this.ownerRefs(w.param.fn)) {
+          const p = this.index.parents.get(ref);
+          const arg = p && p.callee === ref ? (p.arguments || [])[w.param.index] : null;
+          if (isFn(arg)) out.push(arg);
+          else if (arg && arg.type === 'Identifier' && arg !== ident) out.push(...this.functionsIn(arg, depth + 2));
+        }
+      }
+    }
+    return [...new Set(out)];
   }
 }
 
-function aliasFacts(program, index) { return new AliasFacts(program, index); }
+function aliasFacts(index) { return new AliasFacts(index); }
 
 module.exports = { aliasFacts };

@@ -296,7 +296,7 @@ describe('packs/tech-dd-license — M4.3 Exit Gate (positive & negative controls
 
 describe('critical-ast-deal-blocker: sample code is advisory, shipped code blocks (control pair)', () => {
   const VULN = "function page(req) { const next = req.query.next; return '<a href=\"' + next + '\">go</a>'; }\n";
-  const QUIET = "import fs from 'fs';\nconst dirs = fs.readdirSync(__dirname);\nfunction t() { return dirs.map(function (d) { return '<a href=\"/' + d + '\">x</a>'; }).join(''); }\n";
+  const LISTING = "import fs from 'fs';\nconst dirs = fs.readdirSync(__dirname);\nfunction t() { return dirs.map(function (d) { return '<a href=\"/' + d + '\">x</a>'; }).join(''); }\n";
   const run = (rel, src) => withTempDir((dir) => {
     writeFile(dir, rel, src);
     return loadValidatedPack(PACK_DIR).run({ ...createCoreContext(), targetDir: dir });
@@ -355,6 +355,9 @@ describe('critical-ast-deal-blocker: sample code is advisory, shipped code block
     'prototype pollution': `app.post('/', (req, res) => { const parts = req.body.path.split('.');\n ${WALK} });\n`,
     'prototype pollution through a merge helper': "function merge(dst, src) {\n for (const k in src) {\n  if (typeof src[k] === 'object') dst[k] = merge(dst[k] || {}, src[k]);\n  else dst[k] = src[k];\n }\n return dst;\n}\napp.post('/', (req, res) => { merge({}, req.body); });\n",
     'body stream': `http.createServer((req, res) => { let body = ''; req.on('data', (c) => { body += c; }); req.on('end', () => { res.end(${HREF('body')}); }); });\n`,
+    'a key written from the request': `const visits = {};\nfunction page(req, res) { visits[req.query.url] = 1; let html = ''; for (const u in visits) html += ${HREF('u')}; res.send(html); }\n`,
+    'pushed into what a method returns': `const links = [];\nconst store = { all() { return links; } };\napp.post('/', (req, res) => { store.all().push(req.body.url); res.send(links.map((u) => { return ${HREF('u')}; }).join('')); });\n`,
+    'a named fill under forEach(fn, l)': `function fill(q) { this.push(q); }\nfunction page(req, res) { const l = []; [req.query.u].forEach(fill, l); res.send(${HREF('l[0]')}); }\n`,
     'an unproven href above a proven one': `function page(req, res, p) { const a = ${HREF('p')};\n res.send(${HREF('req.query.u')}); }\n`,
   };
   for (const [name, src] of Object.entries(BLOCKS)) {
@@ -369,8 +372,7 @@ describe('critical-ast-deal-blocker: sample code is advisory, shipped code block
     assert.deepEqual(found.map((f) => f.decision.effect), ['warn']);
   });
 
-  it('a readdirSync-derived href is quiet in both places', () => {
-    assert.equal(rule(run('src/t.js', QUIET)).length, 0);
-    assert.equal(rule(run('examples/t.js', QUIET)).length, 0);
+  it('a readdirSync-derived href is reported in both places and blocks in neither', () => {
+    for (const rel of ['src/t.js', 'examples/t.js']) assert.deepEqual(rule(run(rel, LISTING)).map((f) => f.decision.effect), ['warn']);
   });
 });

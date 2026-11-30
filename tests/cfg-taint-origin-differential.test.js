@@ -1,16 +1,16 @@
 'use strict';
 
 /**
- * The `<a href>` and prototype-pollution provers against what main reported before
- * the internal-origin exemption (measured on merjax/main 2fa5d1528): every FIRES
- * shape fires there and must fire here; `proven` is what makes the tech-dd pack block.
+ * The `<a href>` and prototype-pollution provers against what main reports (measured
+ * on merjax/main 1bc0987fc): every shape fires there and must fire here. Nothing is
+ * exempt; `proven` (the value traces to a request) is what makes the tech-dd pack block.
  */
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
 const { analyzeJsTaint, parseJsAst } = require('../src/core/cfg-taint');
-const { allOperandsInternal, originVisits } = require('../src/core/cfg-taint-internal-origin');
+const { anyOperandFromRequest, originVisits } = require('../src/core/cfg-taint-request-origin');
 
 function loadTs() {
   try { return require('typescript'); } catch {
@@ -87,18 +87,40 @@ const FIRES = {
   'path.join with the request': [page('const u = path.join(__dirname, req.query.u);', 'u'), true],
   'exported let': [`${IMPORTS}export let u = __dirname;\nfunction page() { return ${href('u')}; }`, false],
   'conditional': [page("const u = x ? '/' : req.query.u;", 'u'), true],
-  'a generator yields something else': [`function* g(req) { yield req.query.u; }\nfunction page(req) { const u = g(req)[0]; return ${href('u')}; }`, false],
+  'a generator yields something else': [`function* g(req) { yield req.query.u; }\nfunction page(req) { const u = g(req)[0]; return ${href('u')}; }`, true],
   'arguments rewrites a parameter': [`function link(u) { arguments[0] = cookieJar.u; return ${href('u')}; }\nconst a = link('/x');`, false],
   'eval may rewrite anything': [`${IMPORTS}function page(code) { let u = __dirname; eval(code); return ${href('u')}; }`, false],
-  'spread arguments': [`function link(a, u) { return ${href('u')}; }\nfunction page(req) { return link(...req.body.urls); }`, false],
+  'spread arguments': [`function link(a, u) { return ${href('u')}; }\nfunction page(req) { return link(...req.body.urls); }`, true],
   'a function also handed elsewhere': [`function link(u) { return ${href('u')}; }\nconst a = link('/x');\nroutes.render = link;`, false],
   'a default that reads the request': [page('const { u = req.query.u } = [__dirname];', 'u'), true],
   'a readdirSync of a local module': [`const store = require('./store');\nconst dirs = store.readdirSync('x');\nfunction tpl() { return dirs.map((d) => { return ${href('d')}; }); }`, false],
   'two functions on one line, the second proven': [`const a = (p) => { return ${href('p')}; }, b = (req) => { return ${href('req.query.u')}; };`, true],
   'second href is the proven one': [`function page(req, p) { const a = ${href('p')};\n return ${href('req.query.u')}; }`, true],
+  'key written from the request': [`const visits = {};\nfunction page(req) { visits[req.query.url] = 1; let html = ''; for (const u in visits) { html += ${href('u')}; } return html; }`, true],
+  'key only, on a nested member': [`const s = { v: {} };\nfunction page(req) { s.v[req.query.url] = 1; for (const u in s.v) { return ${href('u')}; } }`, true],
+  'pushed into what a method returns': [`const links = [];\nconst store = { all() { return links; } };\nfunction add(req) { store.all().push(req.body.url); }\nfunction page() { return links.map((u) => { return ${href('u')}; }); }`, true],
+  'pushed into what a class method returns': [`const links = [];\nclass S { all() { return links; } }\nconst s = new S();\nfunction add(req) { s.all().push(req.body.url); }\nfunction page() { return links.map((u) => { return ${href('u')}; }); }`, true],
+  'pushed into a class field': [`class S { constructor() { this.l = []; } all() { return this.l; } page() { return this.l.map((u) => { return ${href('u')}; }); } }\nconst s = new S();\nfunction add(req) { s.all().push(req.body.url); }`, true],
+  'pushed into what a function returns': [page('const l = []; const get = () => l; get().push(req.query.u);', 'l[0]'), true],
+  'this.push under forEach(fn, l)': [page('const l = []; [req.query.u].forEach(function (q) { this.push(q); }, l);', 'l[0]'), true],
+  'this.push in a named callback': [page('const l = []; [req.query.u].forEach(fill, l);', 'l[0]', 'function fill(q) { this.push(q); }'), true],
+  'a buffer filled from a request path': [page('const b = Buffer.alloc(9); fs.readSync(fs.openSync(req.query.p), b);', 'b'), true],
+  'handed to a .write that also sees the request': [`import store from './s';\nconst l = [];\nstore.write(l);\nfunction a(req) { store.add(req.query.u); }\nfunction page() { return ${href('l[0]')}; }`, true],
+  'a bound push': [page('const l = []; const add = l.push.bind(l); add(req.query.u);', 'l[0]'), true],
+  'push.apply': [page('const l = []; l.push.apply(l, req.body.urls);', 'l[0]'), true],
+  'a Map key': [page("const m = new Map(); m.set(req.query.u, 1); let u = ''; for (const [k] of m) { u = k; }", 'u'), true],
+  'a closure returns it': [page('const f = hold(req.query.u); const u = f();', 'u', 'function hold(v) { return () => v; }'), true],
+  'toString of an object literal': [page('const u = { toString: () => { return req.query.u; } };', 'u'), true],
+  'toString method of an object literal': [page('const u = { toString() { return req.query.u; } };', 'u'), true],
+  'arguments of an immediate call': [page("let u = '/'; (function () { u = arguments[0]; })(req.query.u);", 'u'), true],
+  'a thrown value': [page("let u = '/'; try { throw req.query.u; } catch (e) { u = e; }", 'u'), true],
+  'control: an internal key beside a request value that goes elsewhere': [`const visits = {};\nfunction page(req) { log(req.query.u); visits['home'] = 1; for (const u in visits) { return ${href('u')}; } }`, false],
+  'control: a request value in another array': [page('const l = [__dirname]; const other = []; other.push(req.query.u);', 'l[0]'), false],
+  'a listing of an uploads directory': [list("const DIR = './uploads';\nconst dirs = fs.readdirSync(DIR);"), false],
 };
 
-const QUIET = {
+/** Main's finding stays, and nothing here traces to a request: reported, never proven. */
+const UNPROVEN = {
   'a listing of the repository': list('const dirs = fs.readdirSync(__dirname);'),
   'a listing helper': list('function ls(root) { const out = []; for (const f of fs.readdirSync(root)) out.push(f); return out; }\nconst dirs = ls(__dirname);'),
   'an index loop listing helper': list("function ls(root) { const files = fs.readdirSync(root); const out = []; for (let i = 0; i < files.length; i += 1) { const file = files[i]; if (file[0] === '.') continue; const stat = fs.statSync(path.join(root, file)); if (stat.isDirectory()) out.push(file); } return out; }\nconst dirs = ls(__dirname);"),
@@ -119,21 +141,24 @@ describe('<a href> origin: what main reports is still reported, and a traced req
       assert.equal(found.some((f) => f.proven === true), proven, JSON.stringify(found));
     });
   }
-  for (const [name, code] of Object.entries(QUIET)) it(`QUIET: ${name}`, () => assert.deepEqual(hits(code), []));
+  for (const [name, code] of Object.entries(UNPROVEN)) it(`UNPROVEN: ${name}`, () => assert.deepEqual([...new Set(hits(code).map((f) => f.proven))], [false]));
   it('an unproven first href and a proven later one are both reported', () => {
     assert.deepEqual(hits(FIRES['second href is the proven one'][0]).map((f) => [f.line, f.proven]), [[1, false], [2, true]]);
   });
 });
+
+// The adapter has no yield and no labelled statement, so a flow through one is reported there but not traced.
+const TS_UNPROVEN = new Set(['a generator yields something else']);
 
 describe('<a href> origin on TypeScript', { skip: ts ? false : 'typescript not resolvable (TS cases NOT RUN)' }, () => {
   for (const [name, [code, proven]] of Object.entries(FIRES)) {
     it(`FIRE: ${name}`, () => {
       const found = hits(code, '/app/x.ts');
       assert.ok(found.length > 0, 'fires');
-      if (proven) assert.ok(found.some((f) => f.proven === true), JSON.stringify(found));
+      if (proven && !TS_UNPROVEN.has(name)) assert.ok(found.some((f) => f.proven === true), JSON.stringify(found));
     });
   }
-  it('nothing is proven internal where the adapter drops nodes', () => assert.ok(hits(QUIET['a listing of the repository'], '/app/x.ts').length > 0));
+  for (const [name, code] of Object.entries(UNPROVEN)) it(`UNPROVEN: ${name}`, () => assert.ok(hits(code, '/app/x.ts').every((f) => f.proven === false) && hits(code, '/app/x.ts').length > 0));
 });
 
 const MERGE = 'function merge(dst, src) {\n for (const k in src) {\n  if (typeof src[k] === "object") dst[k] = merge(dst[k] || {}, src[k]);\n  else dst[k] = src[k];\n }\n return dst;\n}\n';
@@ -179,26 +204,33 @@ describe('origin graph: each node is expanded once', () => {
       if (n.type === 'ReturnStatement') slot = n.argument.left.right;
       for (const v of Object.values(n)) if (v && typeof v === 'object') find(v);
     })(program);
-    const first = allOperandsInternal(slot, program);
+    const first = anyOperandFromRequest(slot, program);
     const cost = originVisits(program);
-    assert.equal(allOperandsInternal(slot, program), first);
+    assert.equal(anyOperandFromRequest(slot, program), first);
     assert.equal(originVisits(program), cost, 'asking again costs nothing');
-    return { internal: first, cost };
+    return { request: first, cost };
   };
-  it('a value appended to itself 200 times is proven internal in linear work', () => {
+  it('a value appended to itself 200 times is answered in linear work', () => {
     const a = visits(growing(100));
     const b = visits(growing(200));
-    assert.equal(a.internal && b.internal, true);
+    assert.equal(a.request || b.request, false);
     assert.ok(b.cost < 2000, `${b.cost} visits`);
     assert.ok(b.cost < 2.2 * a.cost, `${a.cost} -> ${b.cost}`);
   });
-  it('the same cycle with one request write is not internal', () => {
+  it('the same cycle with one request write is proven', () => {
     const r = visits(growing(200, 'function set(req) { html = html + req.query.u; }'));
-    assert.equal(r.internal, false);
+    assert.equal(r.request, true);
     assert.ok(r.cost < 2000, `${r.cost} visits`);
+  });
+  it('many classes sharing a method name are linear, and the one request call is still proven', () => {
+    const many = (n, arg) => Array.from({ length: n }, (_, i) => `class K${i} { get(u) { return ${href('u')}; } }\nk${i}.get(${i === n - 1 ? arg : `x${i}`});`).join('\n');
+    const cost = (n) => { const t = process.hrtime.bigint(); hits(many(n, 'x')); return Number(process.hrtime.bigint() - t) / 1e6; };
+    assert.ok(cost(2000) < 1000, 'pairing 2000 definitions with 2000 calls took 1467 ms');
+    assert.ok(hits(many(100, 'req.query.u')).some((f) => f.proven));
+    assert.ok(hits(many(100, 'x')).every((f) => !f.proven));
   });
   it('mutually recursive helpers terminate', () => {
     const code = `${IMPORTS}function a(u) { return b(u); }\nfunction b(u) { return a(u); }\nconst x = a(__dirname);\nfunction tpl() { return ${href('x')}; }`;
-    assert.deepEqual(hits(code), []);
+    assert.deepEqual(hits(code).map((f) => f.proven), [false]);
   });
 });

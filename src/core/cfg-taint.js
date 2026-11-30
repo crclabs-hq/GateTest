@@ -436,7 +436,6 @@ function analyzeJsTaint(code, filePath, options = {}) {
   if (parsed.dialect === 'typescript') {
     if (!ts) return { status: 'parser_unavailable', findings: [], summary: { functionsAnalyzed: 0, helperSummaries: 0 }, error: TYPESCRIPT_MISSING_REASON };
     program = tsToEstree(parsed.ast, parsed.ast, ts);
-    program.tsDialect = true; // the adapter drops some nodes: nothing in it can be proven internal
   }
 
   const namedFns = collectNamedFunctions(program);

@@ -181,7 +181,7 @@ describe('JS/TS Generalizable AST/CFG Security Pattern Provers', () => {
     assert.deepStrictEqual(analyzeJsTaint(safeRegex, '/app/re-safe.js').findings, []);
   });
 
-  it('<a href> prover: a filesystem listing is not request taint (axios examples/server.js), a request value is', () => {
+  it('<a href> prover: a filesystem listing (axios examples/server.js) is reported unproven, a request value proven', () => {
     const listing = [
       "import fs from 'fs';",
       'const dirs = listDirs(__dirname);',
@@ -198,7 +198,8 @@ describe('JS/TS Generalizable AST/CFG Security Pattern Provers', () => {
       "  return '<ul>' + links.join('') + '</ul>';",
       '}',
     ].join('\n');
-    assert.deepStrictEqual(analyzeJsTaint(listing, '/app/server.js').findings, [], 'readdirSync-derived url must stay quiet');
+    const reported = (code) => analyzeJsTaint(code, '/app/server.js').findings.map((f) => [f.sink, f.proven]);
+    assert.deepStrictEqual(reported(listing), [['xss', false]], 'file names may be user-written: reported, unproven');
 
     const axiosShape = [
       "import path from 'path'; import url from 'url';",
@@ -213,7 +214,7 @@ describe('JS/TS Generalizable AST/CFG Security Pattern Provers', () => {
       'dirs = listDirs(__dirname);',
       'http.createServer(function (req, res) { let url = req.url; res.end(tpl()); });',
     ].join('\n');
-    assert.deepStrictEqual(analyzeJsTaint(axiosShape, '/app/axios-server.js').findings, [], 'a handler-local `url` must not poison the template scope');
+    assert.deepStrictEqual(reported(axiosShape), [['xss', false]], 'a handler-local `url` must not poison the template scope');
 
     const request = [
       'function page(req) {',

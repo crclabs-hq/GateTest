@@ -30,6 +30,12 @@ function withLoopHead(loop, node, sf, ts) {
   return loop;
 }
 
+/** The catch parameter, for the binding index only, as the loop head is. */
+function withCatchParam(clause, node, sf, ts) {
+  const name = node.variableDeclaration && node.variableDeclaration.name;
+  return Object.defineProperty(clause, 'param', { value: name ? tsToEstree(name, sf, ts) : null });
+}
+
 function tsToEstree(node, sf, ts) {
   if (!node) return null;
   const line = tsLine(sf, node.getStart(sf));
@@ -111,7 +117,7 @@ function tsToEstree(node, sf, ts) {
       type: 'TryStatement',
       loc,
       block: tsToEstree(node.tryBlock, sf, ts),
-      handler: node.catchClause ? { type: 'CatchClause', body: tsToEstree(node.catchClause.block, sf, ts), loc } : null,
+      handler: node.catchClause ? withCatchParam({ type: 'CatchClause', body: tsToEstree(node.catchClause.block, sf, ts), loc }, node.catchClause, sf, ts) : null,
       finalizer: node.finallyBlock ? tsToEstree(node.finallyBlock, sf, ts) : null,
     };
   }
@@ -190,7 +196,7 @@ function tsToEstree(node, sf, ts) {
     return tsToEstree(node.expression, sf, ts);
   }
   if (ts.isObjectLiteralExpression(node)) {
-    return {
+    const object = {
       type: 'ObjectExpression',
       loc,
       properties: node.properties.map((p) => {
@@ -203,6 +209,10 @@ function tsToEstree(node, sf, ts) {
         return null;
       }).filter(Boolean),
     };
+    // For the binding index only, like the loop head: the walkers keep the shape they always had.
+    const methods = node.properties.filter((p) => p.body && ts.isMethodDeclaration(p)).map((p) => ({ type: 'Property', key: tsToEstree(p.name, sf, ts), value: tsToEstree(p, sf, ts), loc }));
+    Object.defineProperty(object, 'tsMethods', { value: methods });
+    return object;
   }
   if (ts.isArrayLiteralExpression(node)) {
     return {
