@@ -52,6 +52,12 @@ describe('go prover walks every block shape', () => {
   it('FIRES: := in a bare block shadows, so the outer taint still reaches the sink', () => {
     assert.deepEqual(run('q := r.FormValue("x")\n{\nq := "c"\n_ = q\n}\ndb.Query("select " + q)'), ['security:go-sql-concat']);
   });
+  it('FIRES: an outer assignment before the shadowing := in the same block is kept', () => {
+    assert.deepEqual(run('q := "c"\nif ok {\nq = r.FormValue("x")\nq := "d"\n_ = q\n}\ndb.Query("select " + q)'), ['security:go-sql-concat']);
+  });
+  it('QUIET: an outer constant assignment before the shadowing := is kept', () => {
+    assert.deepEqual(run('q := r.FormValue("x")\n{\nq = "c"\nq := r.FormValue("y")\n_ = q\n}\ndb.Query("select " + q)'), []);
+  });
   it('QUIET: the shadowing := inside the block is constant at its own sink', () => {
     assert.deepEqual(run('q := r.FormValue("x")\n{\nq := "c"\ndb.Query("select " + q)\n}'), []);
   });
