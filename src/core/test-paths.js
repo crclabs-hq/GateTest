@@ -91,7 +91,7 @@ const JAVA_TEST_CLASS_RE = /(?:^|\/)[^/]*Tests?\.java$/;
 // or runner config, or when a test script in the root package.json runs
 // something under it. `src/integration/` and every other depth never count.
 // ---------------------------------------------------------------------------
-const HARNESS_CANDIDATES = ['integration'];
+const HARNESS_CANDIDATES = ['integration', 'playground'];
 const RUNNER_FILE_RE = /^(?:(?:test|tests|run[-_]?tests?|e2e)\.(?:sh|bash|js|mjs|cjs|ts|py|ps1)|[^/]*\.(?:test|spec|e2e-spec)\.[a-z]+|test_[^/]*\.py|[^/]*_test\.(?:py|go)|(?:jest|vitest|karma|playwright|cypress)[^/]*\.(?:config\.)?(?:js|cjs|mjs|ts|json)|jest-e2e\.json|\.mocharc[^/]*|docker-compose\.test\.ya?ml)$/i;
 const HARNESS_WALK_DEPTH = 3;
 const HARNESS_WALK_ENTRIES = 400;

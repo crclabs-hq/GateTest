@@ -358,7 +358,7 @@ describe('getScanByEventId', () => {
     };
     const sql = makeFakeSql([[row]]);
     const got = await getScanByEventId('scn_abc', sql);
-    assert.deepStrictEqual(got, row);
+    assert.deepStrictEqual(got, { ...row, run_ms: null }); // a queued row has not run
     const call = sql.calls[0];
     assert.match(call.text, /SELECT[\s\S]*\bhost\b[\s\S]*\btriggered_by\b[\s\S]*\bmetadata\b[\s\S]*FROM scan_queue/i);
     assert.match(call.text, /WHERE event_id = \?/);
