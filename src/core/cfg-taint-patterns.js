@@ -254,31 +254,64 @@ function inspectBodyProtoPollution(bodyNode, fnName, namedFns, findings) {
   }
 }
 
-function exprContainsUnsafeHrefTemplate(expr, program) {
-  let hasHrefOpen = false;
-  let hasDynamicPart = false;
-  let hasSafeSchemePrefix = false;
+const HREF_OPEN_RE = /<a\s+[^>]*href\s*=\s*["'][^"']*$/i;
+const CONSTANT_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
+
+/** The text just before a value slot ends an open `<a href="`, with no safe scheme/path prefix yet. */
+function opensUnsafeHref(text) {
+  if (!HREF_OPEN_RE.test(text)) return false;
+  const m = /href\s*=\s*["']([^"']*)$/i.exec(text);
+  return !(m && SAFE_PATH_PREFIX_RE.test(m[1]));
+}
+
+/**
+ * A URL built only from literals, SCREAMING_CASE constants and `process.env` config is
+ * chosen by the server, never by a request: the scheme cannot be attacker-controlled.
+ * A call counts only when it has arguments and every one is itself constant.
+ */
+function isServerConstantUrl(n) {
+  if (!n) return false;
+  switch (n.type) {
+    case 'Literal': return true;
+    case 'Identifier': return CONSTANT_NAME_RE.test(n.name);
+    case 'MemberExpression': return !n.computed && (isServerConstantUrl(n.object) || /^process\.env\./.test(memberPath(n) || ''));
+    case 'TemplateLiteral': return (n.expressions || []).every(isServerConstantUrl);
+    case 'BinaryExpression': return n.operator === '+' && isServerConstantUrl(n.left) && isServerConstantUrl(n.right);
+    case 'CallExpression': return (n.arguments || []).length > 0 && (n.arguments || []).every(isServerConstantUrl);
+    default: return false;
+  }
+}
+
+function plusEdge(n, side) {
+  let cur = n;
+  while (cur && cur.type === 'BinaryExpression' && cur.operator === '+') cur = cur[side];
+  return cur;
+}
+
+function trailingText(n) {
+  if (!n) return null;
+  if (n.type === 'Literal' && typeof n.value === 'string') return n.value;
+  if (n.type === 'TemplateLiteral' && !(n.expressions || []).length && n.quasis[0]) return n.quasis[0].value.cooked ?? n.quasis[0].value.raw ?? '';
+  return null;
+}
+
+/** The value slots right after an open `<a href="` that hold something the server did not fix. */
+function unsafeHrefSlots(expr, program) {
+  const slots = [];
+  const take = (slot) => { if (!isServerConstantUrl(slot) && !allOperandsInternal(slot, program)) slots.push(slot); };
   walkAst(expr, (n) => {
-    if (n.type === 'Literal' && typeof n.value === 'string') {
-      if (/<a\s+[^>]*href\s*=\s*["'][^"']*$/i.test(n.value)) {
-        hasHrefOpen = true;
-        const m = /href\s*=\s*["']([^"']*)$/i.exec(n.value);
-        if (m && SAFE_PATH_PREFIX_RE.test(m[1])) hasSafeSchemePrefix = true;
-      }
-    } else if (n.type === 'TemplateElement' && n.value) {
-      const raw = n.value.cooked ?? n.value.raw ?? '';
-      if (/<a\s+[^>]*href\s*=\s*["'][^"']*$/i.test(raw)) {
-        hasHrefOpen = true;
-        const m = /href\s*=\s*["']([^"']*)$/i.exec(raw);
-        if (m && SAFE_PATH_PREFIX_RE.test(m[1])) hasSafeSchemePrefix = true;
-      }
-    } else if (n.type === 'Identifier' || n.type === 'CallExpression' || n.type === 'MemberExpression') {
-      hasDynamicPart = true;
+    if (n.type === 'TemplateLiteral') {
+      (n.expressions || []).forEach((e, i) => {
+        const q = n.quasis[i] && n.quasis[i].value;
+        if (q && opensUnsafeHref(q.cooked ?? q.raw ?? '')) take(e);
+      });
+    } else if (n.type === 'BinaryExpression' && n.operator === '+') {
+      const text = trailingText(plusEdge(n.left, 'right'));
+      if (text !== null && opensUnsafeHref(text)) take(plusEdge(n.right, 'left'));
     }
     return true;
   }, true);
-  if (hasDynamicPart && allOperandsInternal(expr, program)) hasDynamicPart = false;
-  return hasHrefOpen && hasDynamicPart && !hasSafeSchemePrefix;
+  return slots;
 }
 
 function fnValidatesUrlScheme(fnNode) {
@@ -297,30 +330,34 @@ function fnValidatesUrlScheme(fnNode) {
   return validated || (hasUrlFormat && hasPathnameAssign);
 }
 
+/** The first unsafe href; a later one whose value traces to a request source wins over an unproven one. */
 function findUnsafeHref(rootNode, program) {
   let hit = null;
-  const take = (n, expr) => { hit = { line: nodeLine(n), expr }; };
+  const take = (n, expr) => {
+    const slots = unsafeHrefSlots(expr, program);
+    if (slots.length === 0) return;
+    const proven = [expr, ...slots].some((e) => anyOperandFromRequest(e, program));
+    if (!hit || proven) hit = { line: nodeLine(n), proven };
+  };
   walkAst(rootNode, (n) => {
-    if (hit) return false;
-    if (n.type === 'AssignmentExpression' && exprContainsUnsafeHrefTemplate(n.right, program)) take(n, n.right);
-    else if (n.type === 'ReturnStatement' && exprContainsUnsafeHrefTemplate(n.argument, program)) take(n, n.argument);
-    else if (n.type === 'VariableDeclarator' && exprContainsUnsafeHrefTemplate(n.init, program)) take(n, n.init);
-    else if (n.type === 'ExpressionStatement' && exprContainsUnsafeHrefTemplate(n.expression, program)) take(n, n.expression);
-    else if (n.type === 'CallExpression') {
-      const cp = memberPath(n.callee) || '';
-      const arg = /(?:^|\.)(?:send|end|write|html)$/.test(cp) ? (n.arguments || []).find((a) => exprContainsUnsafeHrefTemplate(a, program)) : null;
-      if (arg) take(n, arg);
+    if (hit && hit.proven) return false;
+    if (n.type === 'AssignmentExpression') take(n, n.right);
+    else if (n.type === 'ReturnStatement') take(n, n.argument);
+    else if (n.type === 'VariableDeclarator') take(n, n.init);
+    else if (n.type === 'ExpressionStatement') take(n, n.expression);
+    else if (n.type === 'CallExpression' && /(?:^|\.)(?:send|end|write|html)$/.test(memberPath(n.callee) || '')) {
+      for (const a of n.arguments || []) take(n, a);
     }
-    return !hit;
+    return !(hit && hit.proven);
   }, true);
   return hit;
 }
 
 // The href prover matches a shape; it is a proven XSS only when a value spliced into the markup traces to a request source.
-function hrefFinding(found, sourceLine, pathTrail, program) {
+function hrefFinding(found, sourceLine, pathTrail) {
   return {
     sink: 'xss', line: found.line, source: 'unvalidated-href-url', sourceLine, path: pathTrail,
-    structural: true, proven: anyOperandFromRequest(found.expr, program),
+    structural: true, proven: found.proven,
   };
 }
 
@@ -330,13 +367,13 @@ function analyzeServerHrefXss(program, findings) {
     if (!FN_TYPES.has(fnNode.type) || !fnNode.body) return true;
     hasAnyFn = true;
     const found = findUnsafeHref(fnNode.body, program);
-    if (found && !fnValidatesUrlScheme(fnNode)) findings.push(hrefFinding(found, nodeLine(fnNode), ['html-response', '<a href>'], program));
+    if (found && !fnValidatesUrlScheme(fnNode)) findings.push(hrefFinding(found, nodeLine(fnNode), ['html-response', '<a href>']));
     return true;
   }, false);
 
   if (!hasAnyFn) {
     const found = findUnsafeHref(program, program);
-    if (found && !fnValidatesUrlScheme({ body: program })) findings.push(hrefFinding(found, found.line, ['html-body', '<a href>'], program));
+    if (found && !fnValidatesUrlScheme({ body: program })) findings.push(hrefFinding(found, found.line, ['html-body', '<a href>']));
   }
 }
 

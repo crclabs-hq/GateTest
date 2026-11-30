@@ -223,6 +223,12 @@ describe('JS/TS Generalizable AST/CFG Security Pattern Provers', () => {
     ].join('\n');
     assert.ok(analyzeJsTaint(request, '/app/page.js').findings.some((f) => f.sink === 'xss'), 'req.query into href must fire');
 
+    const proven = (code) => analyzeJsTaint(code, '/app/pr.js').findings.filter((f) => f.source === 'unvalidated-href-url').map((f) => f.proven);
+    assert.deepStrictEqual(proven(request), [true], 'a traced request value is proven');
+    assert.deepStrictEqual(proven("function page(next) { return `<a href=\"${next}\">go</a>`; }"), [false], 'an untraced parameter is a shape match only');
+    assert.deepStrictEqual(proven('function page(req, next) { let a = `<a href="${next}">x</a>`; a += `<a href="${req.query.u}">y</a>`; return a; }'), [true], 'a later proven href is not hidden by an unproven one');
+    assert.deepStrictEqual(proven('function page(req) { return { body: `<a href="${req.query.u}">y</a>` }; }'), [true], 'the slot itself is traced, whatever wraps the markup');
+
     const unknownParam = "function page(next) { return '<a href=\"' + next + '\">go</a>'; }";
     assert.ok(analyzeJsTaint(unknownParam, '/app/p2.js').findings.some((f) => f.sink === 'xss'), 'unknown parameter still fires');
 

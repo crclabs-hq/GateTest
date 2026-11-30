@@ -97,9 +97,9 @@ const HOLDER_STOPWORDS = new Set([
 
 const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
 
-/** Significant words of a holder string. */
+/** Significant words of a holder string (two letters count: `JS Foundation` names a holder, `Acme` and `JS` both do). */
 function holderWords(text) {
-  return new Set((String(text).toLowerCase().match(/[a-z0-9]{3,}/g) || []).filter((w) => !HOLDER_STOPWORDS.has(w) && !/^\d+$/.test(w)));
+  return new Set((String(text).toLowerCase().match(/[a-z0-9]{2,}/g) || []).filter((w) => !HOLDER_STOPWORDS.has(w) && !/^\d+$/.test(w)));
 }
 
 // A copyright STATEMENT, not prose about copyright: "Copyright" followed by
@@ -109,6 +109,8 @@ function holderWords(text) {
 // may open the statement too (`(c) OpenJS Foundation`).
 const STATEMENT_RE = /^\s*copyright\s*(?:\(c\)|©|(?=\d{4}))\s*(?:\(c\)|©)?\s*/i;
 const BANNER_MARK_RE = /^\s*(?:\(c\)|©)\s*/i;
+// jQuery's own banner states `Copyright JS Foundation and other contributors` with no mark or year.
+const BANNER_BARE_RE = /^\s*copyright\s+(?=[A-Za-z])/i;
 const YEARS_RE = /^(?:\d{4}\s*(?:[-–,]\s*(?:\d{4}|present)\s*)*,?\s*)?(?:by\s+)?/i;
 
 /**
@@ -124,7 +126,7 @@ function holderOf(line, { inBanner = false } = {}) {
   const flat = String(line).replace(/\s+/g, ' ');
   const pieces = inBanner ? flat.split('|') : [flat];
   for (const piece of pieces) {
-    const m = STATEMENT_RE.exec(piece) || (inBanner ? BANNER_MARK_RE.exec(piece) : null);
+    const m = STATEMENT_RE.exec(piece) || (inBanner ? BANNER_MARK_RE.exec(piece) || BANNER_BARE_RE.exec(piece) : null);
     if (!m) continue;
     const rest = piece.slice(m[0].length);
     const holder = rest.slice(YEARS_RE.exec(rest)[0].length).replace(/<[^>]*>/g, ' ').replace(/\(c\)|©/gi, ' ').trim();
@@ -286,7 +288,7 @@ function readManifest(file) {
 /** The basename a vendored copy carries: extension, `.min`/`.umd`/`.esm`/… and a trailing version removed. */
 function bareName(relPath) {
   let b = path.posix.basename(relPath).toLowerCase().replace(/\.(?:[cm]?js|css|ts)$/, '');
-  for (let k = 0; k < 4; k++) b = b.replace(/[.-](?:min|umd|esm|cjs|prod|production|dev|development|bundle|dist)$/, '');
+  for (let k = 0; k < 4; k++) b = b.replace(/[.-](?:min|umd|esm|cjs|prod|production|dev|development|bundle|dist|slim|lite)$/, '');
   return b.replace(/[-_.@]v?\d+(?:\.\d+)*(?:-[a-z0-9.]+)?$/, '');
 }
 

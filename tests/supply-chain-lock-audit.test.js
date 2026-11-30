@@ -173,7 +173,10 @@ describe('supply-chain-lock-audit: positive, negative, adversarial, and CLI cont
     ].join('\n'));
     const rp = auditSupplyChainDir(pnpm);
     assert.equal(rp.summary.lockfilesScanned, 1, JSON.stringify(rp.notChecked));
-    assert.notEqual(rp.verdict, 'NOT CHECKED', 'a readable pnpm-lock.yaml is read via the shared reader');
+    assert.equal(rp.verdict, 'NOT CHECKED', 'a pnpm lockfile is read, but its hosts and integrity are not judged: never PASSED');
+    assert.equal(rp.reason, 'Resolved host not judged for pnpm-lock.yaml');
+    assert.ok(rp.notChecked.some((n) => n.file === 'pnpm-lock.yaml' && /not judged/.test(n.reason)));
+    assert.equal(rp.licenseSummary.totalPackages, 1, 'the packages are read through the shared reader');
 
     const clean = makeTempDir('gt-scla-npm-'); t.after(() => removeTempDir(clean));
     writeCleanFixture(clean);

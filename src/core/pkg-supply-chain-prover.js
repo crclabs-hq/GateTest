@@ -12,7 +12,7 @@ const path = require('node:path');
 const { stripPythonStringsAndComments } = require('./source-strip');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { parseJsonText } = require('./json-text');
-const { readRegistryConfig, createHostJudge, isSafeGitPin, isCleartextGit, isUnjudgedLockfile, withHostNotChecked } = require('./lockfile-resolved-judge');
+const { readRegistryConfig, createHostJudge, isSafeGitPin, isCleartextGit, isGitRef, hostOf, isUnjudgedLockfile, withHostNotChecked } = require('./lockfile-resolved-judge');
 
 const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024;
 const DEFAULT_MAX_DEPTH = 12;
@@ -24,6 +24,7 @@ const PKG_SUPPLY_CHAIN_RULES = Object.freeze([
   Object.freeze({ id: 'pkg-lockfile-integrity-tamper', cwe: 'CWE-354', verdict: 'BLOCKED', severity: 'error', title: 'Lockfile cleartext URL or missing/invalid integrity digest', description: 'Third-party lockfile entry resolves over cleartext http:// or lacks a valid sha256/sha384/sha512 integrity hash.' }),
   Object.freeze({ id: 'pkg-lockfile-weak-integrity-hash', cwe: 'CWE-328', verdict: 'ADVISORY', severity: 'warning', title: 'Lockfile entries carry only a sha1 integrity digest', description: 'npm wrote sha1 integrity for packages published before sha512; it is legitimate and not tampering, so it is reported once per lockfile as a weak-hash note and never blocks.' }),
   Object.freeze({ id: 'pkg-lockfile-offregistry-host', cwe: 'CWE-427', verdict: 'ADVISORY', severity: 'warning', title: 'Lockfile entry resolves from a host outside the declared registries', description: 'A resolved https host is not registry.npmjs.org, registry.yarnpkg.com or a registry declared in .npmrc/.yarnrc.yml, and the lockfile is not wholly on that host; confirm the mirror.' }),
+  Object.freeze({ id: 'pkg-lockfile-unresolved-entry', cwe: 'CWE-354', verdict: 'ADVISORY', severity: 'warning', title: 'Lockfile entries carry neither a resolved URL nor an integrity digest', description: 'npm installs such an entry from the registry with no integrity check. Marked entries (link, inBundle, workspace, file:) are classified legitimate; dev-flagged entries are reported, since npm install and npm ci fetch them in CI; the residual is reported once per lockfile and never blocks.' }),
 ]);
 const RULE_BY_ID = Object.freeze(Object.fromEntries(PKG_SUPPLY_CHAIN_RULES.map((r) => [r.id, r])));
 const NPM_INSTALL_HOOKS = new Set(['preinstall', 'install', 'postinstall', 'prepare']);
@@ -337,6 +338,18 @@ function weakHashFinding(weakEntries, filePath) {
   });
 }
 
+function bareEntryFinding(bare, filePath) {
+  const ordered = [...bare.filter((e) => !e.dev), ...bare.filter((e) => e.dev)];
+  const sample = ordered.slice(0, 5).map((e) => e.pkgKey);
+  const dev = bare.filter((e) => e.dev).length;
+  const split = `${bare.length - dev} runtime, ${dev} dev-only`;
+  return makeFinding('pkg-lockfile-unresolved-entry', {
+    ecosystem: 'npm', file: filePath, line: ordered[0].line, evidence: { count: bare.length, runtime: bare.length - dev, dev, sample },
+    message: `${bare.length} lockfile entries (${split}) have no resolved URL and no integrity digest (not link, bundled, workspace or file:); npm install and npm ci fetch dev entries in CI too: ${sample.join(', ')}${bare.length > sample.length ? ', ...' : ''}`,
+    remediation: 'Regenerate package-lock.json so each registry package carries resolved and a sha512 integrity.',
+  });
+}
+
 function auditLockEntry(pkgKey, entry, rawText, filePath, findings, weakEntries, hostJudge) {
   if (!isPlainObject(entry) || entry.link === true || entry.inBundle === true || entry.bundled === true) return false;
   const resolved = typeof entry.resolved === 'string' ? entry.resolved.trim() : '';
@@ -369,6 +382,8 @@ function auditLockEntry(pkgKey, entry, rawText, filePath, findings, weakEntries,
   const kind = classifyIntegrity(integrity);
   if (kind === 'sha1-only') { weakEntries.push({ pkgKey, line }); return true; }
   if (kind === 'ok' || (!integrity && isSafeGitPin(gitRef))) return true;
+  // Only a registry tarball (http/https resolved) or a git ref should carry integrity; no resolved URL means the lockfile has no evidence either way.
+  if (!integrity && !hostOf(resolved) && !isGitRef(gitRef)) { hostJudge.unresolved.push(pkgKey); hostJudge.bare.push({ pkgKey, line, dev: entry.dev === true }); return false; }
   findings.push(makeFinding('pkg-lockfile-integrity-tamper', {
     ecosystem: 'npm', file: filePath, line, package: pkgKey, evidence: { entry: pkgKey, issue: integrity ? 'invalid-integrity-hash' : 'missing-integrity-hash', integrity: integrity || null },
     message: `Lockfile entry "${pkgKey}" is ${integrity ? 'using a malformed' : 'missing an'} integrity hash (expected sha256/sha384/sha512)`,
@@ -402,7 +417,9 @@ function scanPackageLock(input, opts = {}) {
     return notCheckedReport(`Lockfile ${filePath} has neither "packages" nor "dependencies"`, { filePath, checkedEntries: 0 });
   }
   if (weakEntries.length > 0) findings.push(weakHashFinding(weakEntries, filePath));
+  if (hostJudge.bare.length > 0) findings.push(bareEntryFinding(hostJudge.bare, filePath));
   const report = summarizeReport(findings, { filePath, checkedEntries });
+  report.summary.unresolvedEntries = hostJudge.unresolved.length;
   if (hostJudge.unjudged.length === 0) return report;
   const hostNotChecked = { check: 'lockfile-resolved-host', reason: (options.registryConfig && options.registryConfig.reason) || 'no registry config supplied', unjudged: hostJudge.unjudged.length };
   if (report.verdict !== 'PASSED') return { ...report, hostNotChecked };
@@ -439,7 +456,7 @@ function scanSupplyChainDirectory(rootDir, opts = {}) {
   const maxDepth = typeof opts.maxDepth === 'number' ? opts.maxDepth : DEFAULT_MAX_DEPTH;
   const maxFiles = typeof opts.maxFiles === 'number' ? opts.maxFiles : DEFAULT_MAX_FILES;
   const scannedFiles = []; const skippedFiles = []; const findings = [];
-  let manifestsScanned = 0; let lockfilesScanned = 0; const hostNotChecked = [];
+  let manifestsScanned = 0; let lockfilesScanned = 0; const hostNotChecked = []; let unresolvedEntries = 0;
   const visitedDirs = new Set([realRoot]);
   const queue = [{ dir: realRoot, ancestors: [], depth: 0 }];
   while (queue.length > 0 && scannedFiles.length < maxFiles) {
@@ -472,12 +489,12 @@ function scanSupplyChainDirectory(rootDir, opts = {}) {
       if (report.verdict === 'NOT CHECKED') { skippedFiles.push({ file: rel, reason: report.reason || 'unparseable' }); continue; }
       scannedFiles.push(rel);
       if (kind === 'lockfile') lockfilesScanned += 1; else manifestsScanned += 1;
-      findings.push(...report.findings);
+      findings.push(...report.findings); unresolvedEntries += report.summary.unresolvedEntries || 0;
     }
   }
   if (manifestsScanned === 0 && lockfilesScanned === 0) {
     return notCheckedReport('No supported package manifests or lockfiles found', { scannedFiles, skippedFiles, summaryExtra: { manifestsScanned: 0, lockfilesScanned: 0, skipped: skippedFiles.length } });
   }
-  return withHostNotChecked(summarizeReport(findings, { scannedFiles, skippedFiles, summaryExtra: { manifestsScanned, lockfilesScanned, skipped: skippedFiles.length } }), hostNotChecked);
+  return withHostNotChecked(summarizeReport(findings, { scannedFiles, skippedFiles, summaryExtra: { manifestsScanned, lockfilesScanned, unresolvedEntries, skipped: skippedFiles.length } }), hostNotChecked);
 }
 module.exports = { PKG_SUPPLY_CHAIN_RULES, damerauLevenshtein, scanPackageManifest, scanPackageLock, scanSupplyChainDirectory };

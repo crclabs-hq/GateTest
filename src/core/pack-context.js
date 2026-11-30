@@ -188,8 +188,13 @@ function collectRepoFiles(targetDir, opts = {}) {
   const files = [];
   const queue = [{ dir: rootReal, ancestors: [] }];
   let truncated = false;
+  let notRead = 0; // matching files seen after the cap or the deadline: counted, never read
+  const deadline = Number.isFinite(opts.deadlineMs) ? opts.deadlineMs : null;
+  let timedOut = false;
 
-  while (queue.length > 0 && !truncated) {
+  while (queue.length > 0) {
+    if (!timedOut && deadline !== null && Date.now() > deadline) { timedOut = true; truncated = true; }
+    if (timedOut) break;
     const { dir, ancestors } = queue.shift();
     let entries;
     try {
@@ -214,13 +219,22 @@ function collectRepoFiles(targetDir, opts = {}) {
       if (!ent.isFile()) continue;
       const ext = path.extname(ent.name).toLowerCase();
       if (extFilter && !extFilter.has(ext)) continue;
-      if (files.length >= maxFiles) { truncated = true; break; }
+      if (truncated || files.length >= maxFiles) { truncated = true; notRead += 1; continue; }
       const content = readRegularFileBounded(full, relPath, rootReal, maxBytes, notChecked);
-      if (content !== null) files.push({ relPath, content, ext, illustration: isIllustrationPath(relPath) });
+      if (content === null) continue;
+      const entry = { relPath, ext, illustration: isIllustrationPath(relPath) };
+      // lazy: the walk validated the file (size, containment) and dropped the text; `content` re-reads it on access
+      // with the same checks, so a caller holds one file at a time. Unreadable on re-read is null.
+      if (opts.lazy === true) files.push(Object.defineProperty(entry, 'content', { enumerable: true, get: () => readRegularFileBounded(full, relPath, rootReal, maxBytes, null) }));
+      else files.push({ ...entry, content });
     }
   }
 
-  if (truncated && notChecked) notChecked.push({ path: '.', reason: `file limit reached (${maxFiles} files scanned)` });
+  if (opts.stats && typeof opts.stats === 'object') Object.assign(opts.stats, { read: files.length, notRead, truncated, timedOut });
+  if (truncated && notChecked) {
+    const why = timedOut ? `time budget exhausted after ${files.length} files read; the rest of the tree was not walked` : `file limit reached (${maxFiles} files read, ${notRead} more matching files not read)`;
+    notChecked.push({ path: '.', reason: why });
+  }
   return files;
 }
 
@@ -351,7 +365,7 @@ function createCoreContext(options = {}) {
     // another, capability-checking permission callbacks defined in a base class, and per-file ship scope.
     // Returns (relPath) => options for analyzePhpSource.
     phpAstContext: (dir, files) => {
-      const auth = collectPluginAuthContext(files.map((f) => f.content));
+      const auth = collectPluginAuthContext((function* sources() { for (const f of files) yield f.content; }()));
       const scope = typeof dir === 'string' && dir ? createShipScopeForDir(dir) : null;
       return (relPath) => ({ ...auth, notShipped: Boolean(scope && scope.isNotShipped(relPath)) });
     },
