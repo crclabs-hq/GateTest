@@ -209,4 +209,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { ENUM_HEADS, generate, buildIds, trackedSources, isDynamic, LIST_PATH };
+module.exports = { ENUM_HEADS, generate, buildIds, wholeIds, trackedSources, isDynamic, LIST_PATH };

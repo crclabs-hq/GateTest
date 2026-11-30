@@ -192,6 +192,8 @@ describe('a pooled class is no rule: never demoted, never published', () => {
       for (const asked of [id, `${id}:brand-new`]) assert.equal(demotion.applyDemotion(asked, 'error', { demotions: { [id]: entry } }).severity, 'error', asked);
       const agg = aggregateRuleNoise(rowsFor(id));
       assert.deepEqual([agg.rules, agg.pooled, agg.scans], [[], 1, 36], 'left out, and counted as left out');
+      const byOrg = aggregateRuleNoiseByOrg(rowsFor(id));
+      assert.deepEqual([byOrg.rules, byOrg.pooled], [[], 1]);
     }
     for (const id of NAMED) {
       assert.equal(isPooledClass(id), false, id);
@@ -337,6 +339,11 @@ describe('every id constructor and every registered module', () => {
     for (const f of ['tracked.js', 'stray.js']) fs.writeFileSync(path.join(dir, f), "r.addCheck('sample:rule', false);\n");
     for (const args of [['init', '-q'], ['add', 'tracked.js']]) execFileSync('git', args, { cwd: dir });
     assert.deepEqual(gen.trackedSources(dir).map((f) => path.basename(f)), ['tracked.js']);
+  });
+
+  it('a root emitted whole is a rule of its own, until a `root:${...}` would pool into it', () => {
+    const whole = [{ segs: ['lone'] }, { segs: ['mixed'] }, { segs: ['mixed', '${x}'] }, { segs: ['leaf', 'a'] }];
+    assert.deepEqual(gen.wholeIds(whole), ['lone']);
   });
 
   it('a new constructor contributes its literal prefix only, until its head is listed', () => {
