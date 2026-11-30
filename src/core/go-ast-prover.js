@@ -352,6 +352,7 @@ function skipCaseLabel(tokens, s, e, pairs) {
 }
 
 function analyzeBlock(tokens, start, end, pairs, imp, ctx, findings) {
+  ctx.work.blocks += 1;
   for (const [rawStart, sEnd] of splitStatements(tokens, start, end, pairs)) {
     const sStart = skipCaseLabel(tokens, rawStart, sEnd, pairs);
     if (sStart >= sEnd) continue;
@@ -419,7 +420,8 @@ function analyzeGoSource(source, filePath = 'main.go', _opts = {}) {
   const findings = [];
   const reportedWeakPkgs = new Set();
   const seen = new Set();
-  const mkCtx = (fnStart, fnSensitive, params = []) => ({ filePath, isTestFile, fnStart, fnSensitive, reportedWeakPkgs, seen, scope: { tainted: new Map(), ptainted: new Map(params.map((n) => [n, { built: false, param: n }])), bools: new Map(), weakHashes: new Map() } });
+  const work = { blocks: 0 }; // statement lists walked: each body once, so linear in the source
+  const mkCtx = (fnStart, fnSensitive, params = []) => ({ work, filePath, isTestFile, fnStart, fnSensitive, reportedWeakPkgs, seen, scope: { tainted: new Map(), ptainted: new Map(params.map((n) => [n, { built: false, param: n }])), bools: new Map(), weakHashes: new Map() } });
   const pkgCtx = mkCtx(0, false);
   let fnCount = 0;
   for (let i = 0; i < tokens.length;) {
@@ -448,7 +450,7 @@ function analyzeGoSource(source, filePath = 'main.go', _opts = {}) {
       }
     }
   }
-  return { ok: findings.length === 0, status: findings.length > 0 ? 'BLOCKED' : 'PASSED', file: filePath, findings, stats: { tokens: tokens.length, functions: fnCount, parseMs } };
+  return { ok: findings.length === 0, status: findings.length > 0 ? 'BLOCKED' : 'PASSED', file: filePath, findings, stats: { tokens: tokens.length, functions: fnCount, parseMs, blocks: work.blocks } };
 }
 
 function analyzeGoDirectory(targetDir, opts = {}) {
