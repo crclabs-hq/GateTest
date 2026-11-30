@@ -82,6 +82,7 @@ function noteStatement(tokens, s, e, pairs, imp, ctx, h) {
   if (v === 'switch') {
     const tag = tokens[s + 1];
     ctx.switchTag = tag && tag.type === 'ident' && tokens[s + 2] && tokens[s + 2].value === '{' ? tag.value : null;
+    ctx.switchEnd = ctx.switchTag ? pairs[s + 2] : -1; // an allow-list case proves nothing after its switch closes
   } else if (v === 'case' || v === 'default') {
     let colon = s + 1;
     while (colon < e && tokens[colon].value !== ':') { if ('([{'.includes(tokens[colon].value) && pairs[colon] > colon) colon = pairs[colon]; colon += 1; }
@@ -91,7 +92,7 @@ function noteStatement(tokens, s, e, pairs, imp, ctx, h) {
   } else if (v === 'return' && !ctx.collect.literals.some(([o, c]) => s > o && s < c)) {
     for (const [a, b] of h.splitTopLevel(tokens, s + 1, e, pairs, ',')) {
       const [ra, rb] = h.trimRange(tokens, a, b);
-      if (ctx.allowCase && rb - ra === 1 && tokens[ra].value === ctx.switchTag) continue;
+      if (ctx.allowCase && s < ctx.switchEnd && rb - ra === 1 && tokens[ra].value === ctx.switchTag) continue;
       if (h.exprTaintSource(tokens, ra, rb, pairs, ctx.scope, imp)) ctx.collect.ret = true;
     }
   }

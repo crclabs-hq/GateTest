@@ -250,3 +250,26 @@ describe('Go bounded interprocedural flow: bounds report NOT CHECKED', () => {
     assert.deepEqual(res.interprocedural.notChecked, []);
   });
 });
+
+describe('Go interprocedural flow with block scopes and advisory SQL parameters', () => {
+  const viaPick = (body) => exec(`func pick(x string) string {\n${body}\n}\nfunc h(w http.ResponseWriter, r *http.Request) {\n\texec.Command(pick(r.FormValue("c"))).Run()\n}\n`).length;
+  const sqlParam = (helper) => analyzeGoSource(`package p\nimport "database/sql"\n${helper}\nfunc g(db *sql.DB, name string) {\n\tdb.Query("SELECT a FROM t WHERE a=" + q(name))\n}\n`, 'main.go')
+    .findings.filter((f) => f.rule === 'security:go-sql-param-format').length;
+
+  it('a return inside a func literal is not the function return; its own return is', () => {
+    const lit = (ret) => `\tapply(func() string {\n\t\treturn ${ret}\n\t})\n`;
+    assert.equal(viaPick(`${lit('x')}\treturn "ls"`), 0);
+    assert.equal(viaPick(`${lit('"ls"')}\treturn x`), 1);
+  });
+
+  it('an allow-list switch proves its own cases, not a return after it', () => {
+    const sw = '\tswitch x {\n\tcase "a", "b":\n\t\treturn x\n\t}\n';
+    assert.equal(viaPick(`${sw}\treturn "ls"`), 0);
+    assert.equal(viaPick(`${sw}\treturn x`), 1);
+  });
+
+  it('a helper passes on the advisory SQL parameter only when it returns it', () => {
+    assert.equal(sqlParam('func q(s string) string { return "`" + s + "`" }'), 1);
+    assert.equal(sqlParam('func q(s string) string { return "x" }'), 0);
+  });
+});
