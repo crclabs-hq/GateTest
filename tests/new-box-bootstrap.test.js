@@ -320,10 +320,10 @@ describe('systemd sandboxing: every GateTest unit', () => {
     assert.match(t, /^OOMScoreAdjust=500$/m);
     assert.match(read('scripts/new-box/bootstrap.sh'), /fallocate -l 4G \/swapfile/);
   });
-  it('the web unit may write only its state directory and the Next cache', () => {
+  it('the web unit may write only its state directory and the Next caches (fetch and prerender)', () => {
     const t = read('infra/systemd/gatetest-web.service');
     const rw = [...t.matchAll(/^ReadWritePaths=(.*)$/gm)].map((m) => m[1]);
-    assert.deepEqual(rw, ['/var/lib/gatetest', '-/opt/gatetest/website/.next/cache']);
+    assert.deepEqual(rw, ['/var/lib/gatetest', '-/opt/gatetest/website/.next/cache', '-/opt/gatetest/website/.next/server/app']);
     assert.match(t, /^InaccessiblePaths=\/etc\/gatetest$/m);
   });
   it('ticks reach loopback only', () => {
