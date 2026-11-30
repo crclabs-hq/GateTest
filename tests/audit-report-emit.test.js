@@ -248,7 +248,15 @@ describe('the units', () => {
     assert.match(u, /^StateDirectory=gatetest\/audit$/m);
     assert.match(u, /NoNewPrivileges=yes/);
     assert.match(u, /ProtectSystem=strict/);
-    assert.match(u, /Environment=PGOPTIONS=-c default_transaction_read_only=on/);
+  });
+  it('PGOPTIONS reaches the process whole: systemd splits an unquoted Environment= value at spaces', () => {
+    const pgOptions = (unit) => {
+      const items = [...unit.matchAll(/^Environment=(.*)$/gm)].flatMap((m) => m[1].match(/"[^"]*"|\S+/g) || []);
+      const item = items.map((i) => i.replace(/^"|"$/g, '')).find((i) => i.startsWith('PGOPTIONS='));
+      return item && item.slice('PGOPTIONS='.length);
+    };
+    assert.equal(pgOptions('Environment=PGOPTIONS=-c default_transaction_read_only=on'), '-c', 'control: the unquoted line is cut');
+    assert.equal(pgOptions(read('scripts/audit/systemd/gatetest-audit.service')), '-c default_transaction_read_only=on');
   });
   it('the unit, the code default and the runbook name one report directory, and the unit never writes elsewhere', () => {
     const u = read('scripts/audit/systemd/gatetest-audit.service');
