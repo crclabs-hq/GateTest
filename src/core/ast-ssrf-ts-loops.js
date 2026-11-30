@@ -6,9 +6,18 @@
  * ones acorn emits, so `ast-ssrf-loops.js` has one definition to walk.
  */
 
+/** The declaration keyword in acorn's spelling: only `var` outlives its block. */
+function declKind(list, ts) {
+  if (list.flags & ts.NodeFlags.Let) return 'let';
+  return list.flags & ts.NodeFlags.Const ? 'const' : 'var';
+}
+
+const JUMP = new Set(['BreakStatement', 'ContinueStatement']);
+
 function declList(list, sf, ts, norm, loc) {
   return {
     type: 'VariableDeclaration',
+    kind: declKind(list, ts),
     declarations: list.declarations.map((d) => ({ type: 'VariableDeclarator', id: norm(d.name, sf, ts), init: norm(d.initializer, sf, ts), loc })),
     loc,
   };
@@ -20,7 +29,7 @@ function head(node, sf, ts, norm, loc) {
   return norm(node, sf, ts);
 }
 
-function normalizeTsControlFlow(node, sf, ts, norm, loc) {
+function normalizeShape(node, sf, ts, norm, loc) {
   const body = (n) => norm(n, sf, ts);
   if (ts.isForStatement(node)) {
     return { type: 'ForStatement', init: head(node.initializer, sf, ts, norm, loc), test: body(node.condition), update: body(node.incrementor), body: body(node.statement), loc };
@@ -44,4 +53,10 @@ function normalizeTsControlFlow(node, sf, ts, norm, loc) {
   return null;
 }
 
-module.exports = { normalizeTsControlFlow };
+/** `tsControlFlow` marks statements this file models, so a walker can tell their bodies apart. */
+function normalizeTsControlFlow(node, sf, ts, norm, loc) {
+  const shape = normalizeShape(node, sf, ts, norm, loc);
+  return shape && !JUMP.has(shape.type) ? { ...shape, tsControlFlow: true } : shape;
+}
+
+module.exports = { normalizeTsControlFlow, declKind };

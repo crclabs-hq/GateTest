@@ -82,6 +82,7 @@ const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { splitLines } = require('../core/text-lines');
 const { analyzeSsrfAst } = require('../core/ast-ssrf');
+const { astSsrfChecks } = require('../core/ast-ssrf-checks');
 
 const SOURCE_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
 
@@ -509,19 +510,9 @@ class SSRFModule extends BaseModule {
     // (`axios({ url })`), template-host URLs, object-property taint, and
     // inter-procedural helper flows without duplicating line findings.
     const astRes = analyzeSsrfAst(content, file, { parseIndex });
-    if (astRes.status === 'analyzed') {
-      for (const f of astRes.findings) {
-        if (flaggedLines.has(f.line)) continue;
-        flaggedLines.add(f.line);
-        issues += this._flag(result, `ssrf:tainted-url:${rel}:${f.line}`, {
-          severity: isTestFile ? 'info' : 'error',
-          file: rel,
-          line: f.line,
-          kind: 'tainted-url',
-          message: `${rel}:${f.line} HTTP call \`${f.callee}\` receives tainted URL from \`${f.source}\` (line ${f.sourceLine}) with no AST-verified allowlist/validator guard — SSRF (OWASP A10)`,
-          suggestion: 'Parse the URL with `new URL(input)`, enforce a hostname allowlist and `https:` protocol, and reject private/link-local IP ranges before making the request.',
-        });
-      }
+    for (const c of astSsrfChecks(astRes, { rel, isTestFile, flaggedLines })) {
+      result.addCheck(c.name, c.passed, c.details);
+      if (!c.passed) issues += 1;
     }
 
     return issues;
