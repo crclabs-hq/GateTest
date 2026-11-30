@@ -137,7 +137,7 @@ function buildDomainConfigs(ctx) {
       resolveAnalyzer: () => { const m = loadCore(ctx, 'go-ast-prover'); return m && m.analyzeGoSource; },
       checkResult: (r) => (!r || r.status === 'NOT CHECKED' ? ((r && r.reason) || 'Go source could not be analyzed') : null),
       mapHit: (h) => ({
-        originalRuleId: h.rule || 'go-ast-finding', line: h.line, blocking: true,
+        originalRuleId: h.rule || 'go-ast-finding', line: h.line, blocking: h.standing !== 'ADVISORY',
         message: h.message, suggestion: h.suggestion, extra: { source: h.source || null, sink: h.sink || null },
       }),
     },
