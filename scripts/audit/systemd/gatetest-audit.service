@@ -19,7 +19,8 @@ SuccessExitStatus=1 3
 # probes read not_checked.
 EnvironmentFile=-/etc/gatetest/audit.env
 # Belt to the auditor's own SELECT-only guard: every database session is read-only.
-Environment=PGOPTIONS=-c default_transaction_read_only=on
+# Quoted: systemd splits an unquoted value at the space, which left PGOPTIONS as a bare "-c".
+Environment="PGOPTIONS=-c default_transaction_read_only=on"
 Environment=GATETEST_AUDIT_BASE=http://127.0.0.1:3000
 ExecStart=/usr/local/bin/node /opt/gatetest/scripts/audit/estate-audit.js --write
 TimeoutStartSec=3min
