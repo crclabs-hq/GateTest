@@ -39,6 +39,7 @@ systemctl list-timers gatetest-audit.timer --no-pager
 ```bash
 sudo -u postgres psql -d gatetest -v ON_ERROR_STOP=1 <<'SQL'
 CREATE ROLE gatetest_audit LOGIN;
+GRANT CONNECT ON DATABASE gatetest TO gatetest_audit;
 GRANT pg_read_all_data TO gatetest_audit;
 ALTER ROLE gatetest_audit SET default_transaction_read_only = on;
 SQL
