@@ -71,10 +71,8 @@ function _resetCache() {
  * severities are ever touched — the mechanism can soften, never sharpen,
  * and a rule already reported as 'warning' or 'info' is left alone.
  *
- * The field data is keyed by rule CLASS id, so `env-vars:missing-from-example:DB_URL`
- * is looked up as itself, then as `env-vars:missing-from-example`. A bare root
- * (`env-vars`) stands for every rule of the module we could not name, so it is
- * never a fallback.
+ * Field data is keyed by rule CLASS id: a full identity is looked up as itself, then as its
+ * class. A bare root stands for rules we could not name, so it is never a fallback.
  *
  * @param {string} ruleId - rule identity (src/core/rule-identity.js)
  * @param {string} severity - the severity `addCheck` computed

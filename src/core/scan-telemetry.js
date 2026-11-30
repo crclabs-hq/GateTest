@@ -199,9 +199,8 @@ function _moduleRows(summary) {
 }
 
 /**
- * Reduce a runner summary to the anonymized signal. Reads only counts, built-in
- * module names and rule class ids: never a check's message, file, or line, and
- * never a custom module's name (the customer's file name).
+ * Reduce a runner summary to the anonymized signal: counts, built-in module names and rule
+ * class ids; never a check's message, file or line, or a custom module's (file) name.
  */
 function _buildRecord(summary, { source, suite, surface }, env = process.env) {
   const results = Array.isArray(summary && summary.results) ? summary.results : [];

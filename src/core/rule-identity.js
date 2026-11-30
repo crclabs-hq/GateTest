@@ -19,13 +19,11 @@ function ruleIdentity(check) {
 }
 
 /**
- * The CLASS of a rule id: what telemetry sends and /noise publishes. An
- * identity can embed the scanned repository
- * (`dependencies:wildcard:bundler:solid_queue`); the class is its longest
- * prefix in src/core/rule-class-ids.json, the list
- * scripts/generate-rule-class-ids.js reads off our own source. Fails closed:
- * an id with no listed prefix is null, never sent raw. The local report and
- * `.gatetestignore` keep the full identity. Engine and website import this.
+ * The CLASS of a rule id: what telemetry sends and /noise publishes. An identity can embed
+ * the scanned repository (`dependencies:wildcard:bundler:solid_queue`); the class is its
+ * longest prefix in rule-class-ids.json (scripts/generate-rule-class-ids.js reads that list
+ * off our own source). Fails closed: no listed prefix is null, never sent raw. The local
+ * report and `.gatetestignore` keep the full identity.
  */
 let _known = null;
 function known() {

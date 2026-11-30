@@ -60,7 +60,6 @@ const ENUM_HEADS = Object.fromEntries(Object.entries(HEADS_BY_NAMES).flatMap(([n
 const STATIC_OK = /^[A-Za-z0-9_.@*-]*$/;
 const ROOT_OK = /^[A-Za-z][A-Za-z0-9-]{1,39}$/;
 // An enum value: a kebab rule token, two of them (`og:title`), or a JS API (`Object.hasOwn`).
-// Never an UPPER_SNAKE name, a file name or a bare camelCase key.
 const VALUE_OK = /^(?:[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?::[a-z0-9-]+)?|[A-Z][a-z]+\.[a-z][A-Za-z]+|structuredClone)$/;
 
 const isDynamic = (seg) => seg.includes('${');
@@ -94,8 +93,7 @@ function stringsIn(node) {
   if (node.type === 'Literal') return [node.value];
   if (node.type === 'TemplateLiteral') return [node.quasis[0].value.cooked.replace(/:$/, '')];
   if (node.type === 'ArrayExpression') return node.elements.flatMap(stringsIn);
-  if (node.type === 'ConditionalExpression') return [node.consequent, node.alternate].flatMap(stringsIn);
-  if (node.type === 'LogicalExpression') return [node.left, node.right].flatMap(stringsIn);
+  if (/^(?:Conditional|Logical)Expression$/.test(node.type)) return [node.consequent, node.alternate, node.left, node.right].flatMap(stringsIn);
   if (node.type === 'CallExpression' && node.callee.property && node.callee.property.name === 'freeze') return node.arguments.flatMap(stringsIn);
   return [];
 }
@@ -103,8 +101,7 @@ function stringsIn(node) {
 /** One source file: the id-shaped literals, the names its strings are given to, the files it requires. */
 function readSource(file) {
   const text = fs.readFileSync(file, 'utf8');
-  const opts = { ecmaVersion: 'latest', allowHashBang: true, allowReturnOutsideFunction: true };
-  const ast = acorn.parse(text, { ...opts, sourceType: file.endsWith('.mjs') ? 'module' : 'script' });
+  const ast = acorn.parse(text, { ecmaVersion: 'latest', sourceType: file.endsWith('.mjs') ? 'module' : 'commonjs' });
   const out = { ids: [], named: new Map(), requires: [] };
   const name = (key, value) => {
     const k = key && (key.name || key.value || (key.property && key.property.name));

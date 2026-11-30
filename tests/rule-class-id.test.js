@@ -11,7 +11,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
-const { ruleIdentity, classRuleId, isClassRuleId, isBuiltInModuleName, isBuiltInSuiteName } = require('../src/core/rule-identity');
+const { ruleIdentity, classRuleId, isClassRuleId, isBuiltInModuleName } = require('../src/core/rule-identity');
 const scanTelemetry = require('../src/core/scan-telemetry');
 const uploader = require('../src/core/telemetry-uploader');
 const demotion = require('../src/core/rule-demotion');
@@ -43,20 +43,13 @@ const CONTROLS = ['dependencies:wildcard:bundler', 'hardcoded-url:localhost', 's
   'fake-fix:pattern:test-skipped', 'taint:sink:eval', 'rust:unwrap', 'api-routes-no-cache', 'sql:drop-table'];
 
 const failing = (name, extra = {}) => ({ name, passed: false, severity: 'error', ...extra });
-function summaryWith(checks, module = 'dependencies') {
-  return { gateStatus: 'BLOCKED', duration: 1, suite: 'quick', checks: { errors: 1, warnings: 0 },
-    results: [{ module, status: 'failed', errors: 1, warnings: 0, softErrors: 0, checks }] };
-}
+const summaryWith = (checks, module = 'dependencies') => ({ suite: 'quick', results: [{ module, status: 'failed', errors: 1, checks }] });
 const base = { source: 'cli', suite: 'quick', gateStatus: 'PASSED', durationMs: 1, totalErrors: 0, totalWarnings: 0, modules: [] };
 
 async function withTelemetryOn(fn) {
   const saved = { ...process.env };
-  for (const k of ['GATETEST_NO_TELEMETRY', 'GATETEST_OFFLINE']) delete process.env[k];
-  process.env.GATETEST_TELEMETRY = '1';
-  try { return await fn(); } finally {
-    delete process.env.GATETEST_TELEMETRY;
-    Object.assign(process.env, saved);
-  }
+  Object.assign(process.env, { GATETEST_NO_TELEMETRY: '', GATETEST_OFFLINE: '', GATETEST_TELEMETRY: '1' });
+  try { return await fn(); } finally { process.env = saved; }
 }
 
 describe('classRuleId: control pairs', () => {
@@ -92,14 +85,12 @@ describe('what leaves the machine', () => {
 
   it("a custom module's name (the customer's file name) and suite name are not sent; built-ins are", () => {
     const summary = summaryWith([failing('acme-ledger-check:row')], 'acme-ledger-check');
-    summary.results.push({ module: 'secrets', status: 'passed', errors: 0, warnings: 0, softErrors: 0, checks: [] });
+    summary.results.push({ module: 'secrets', status: 'passed', checks: [] });
     const rec = scanTelemetry._buildRecord(summary, { source: 'cli', suite: 'acme-nightly' });
     assert.deepEqual(rec.modules.map((m) => m.name), ['secrets']);
     assert.equal(rec.suite, 'custom');
     assert.deepEqual(rec.rules, []);
-    assert.equal(scanTelemetry._buildRecord(summary, { source: 'cli', suite: 'full' }).suite, 'full');
-    assert.equal(scanTelemetry._buildRecord(summary, { source: 'cli', suite: 'module' }).suite, 'module');
-    assert.ok(isBuiltInSuiteName('smart') && !isBuiltInSuiteName('acme-nightly'));
+    for (const suite of ['full', 'module', 'smart']) assert.equal(scanTelemetry._buildRecord(summary, { source: 'cli', suite }).suite, suite);
   });
 
   it('a line an older version buffered with a full id is narrowed before it is uploaded', async () => {
@@ -186,13 +177,10 @@ describe('every id constructor and every registered module', () => {
     assert.ok(names.length >= 125);
     for (const name of names) assert.ok(isBuiltInModuleName(name) && isClassRuleId(`${name}:not-checked`), name);
     for (const id of data.ids) assert.deepEqual([classRuleId(id), classRuleId(`${id}:${SENTINEL}`)], [id, id]);
+    const perLanguage = Object.entries(LANGUAGE_SPECS).flatMap(([lang, spec]) => spec.patterns.map((p) => `${lang}:${p.name}`));
+    assert.ok(perLanguage.length > 20);
+    for (const id of perLanguage) assert.ok(isClassRuleId(id), id);
     assert.equal(isBuiltInModuleName('acme-ledger-check'), false);
-  });
-
-  it('every per-language rule is a class id', () => {
-    const ids = Object.entries(LANGUAGE_SPECS).flatMap(([lang, spec]) => spec.patterns.map((p) => `${lang}:${p.name}`));
-    assert.ok(ids.length > 20);
-    for (const id of ids) assert.ok(isClassRuleId(id), id);
   });
 
   it('a new constructor contributes its literal prefix only, until its head is listed', () => {
