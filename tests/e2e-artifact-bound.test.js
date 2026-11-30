@@ -45,7 +45,7 @@ describe('scripts/ops/e2e-artifact-bound.js', () => {
     assert.equal(main([], quiet()), 2);
   });
   it('the workflow bounds the artifact in Summarise, after test-results is copied and before the upload', () => {
-    const wf = fs.readFileSync(path.join(__dirname, '..', '.gluecron/workflows/e2e.yml'), 'utf8');
+    const wf = fs.readFileSync(path.join(__dirname, '..', '.gluecron/workflows/e2e.yml'), 'utf8'); // retired-ok: the workflow directory keeps its name
     const order = (text) => {
       const at = ['cp -R website/test-results "$D/artifact/test-results"', 'node scripts/ops/e2e-artifact-bound.js "$D/artifact" 80', 'uses: actions/upload-artifact@'].map((s) => text.indexOf(s));
       return at[0] > 0 && at[0] < at[1] && at[1] < at[2];
