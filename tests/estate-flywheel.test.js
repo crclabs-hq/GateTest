@@ -32,7 +32,7 @@ describe('estate flywheel feed', () => {
     assert.equal(out.state, 'recorded');
     assert.equal(seen.length, 1);
     assert.equal(seen[0].source, 'estate');
-    assert.deepEqual(seen[0].rules.map((r) => [r.id, r.fired, r.silenced]), [['secrets', 2, 0]]);
+    assert.deepEqual(seen[0].rules.map((r) => [r.id, r.fired, r.silenced]), [['no-var', 1, 0], ['secrets:aws-key', 2, 0]]);
   });
   it('NEGATIVE: a repository outside the registry records nothing', async () => {
     let called = 0;

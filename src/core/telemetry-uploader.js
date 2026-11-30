@@ -27,7 +27,7 @@
 const fs   = require('fs');
 const path = require('path');
 
-const { SCAN_FINDINGS_FILE, telemetryEnabled } = require('./scan-telemetry');
+const { SCAN_FINDINGS_FILE, telemetryEnabled, narrowRecord } = require('./scan-telemetry');
 const { DEFAULT_SITE_URL, resolveSiteUrl } = require('./site-url');
 const { isOffline } = require('./offline');
 const { resolveInstallId } = require('./install-id');
@@ -144,7 +144,7 @@ async function flush(opts = {}) {
     const batch = lines.slice(0, batchSize);
     const records = [];
     for (const l of batch) {
-      try { records.push(JSON.parse(l)); } catch { /* skip malformed line */ } // error-ok
+      try { records.push(narrowRecord(JSON.parse(l))); } catch { /* skip malformed line */ } // error-ok
     }
     if (records.length === 0) {
       // All parsed lines were malformed — drop them so they don't wedge the buffer.

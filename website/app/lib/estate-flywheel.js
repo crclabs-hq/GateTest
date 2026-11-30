@@ -14,22 +14,21 @@
  * Source is `estate`, which is outside PUBLIC_FIGURE_SOURCES, so these rows
  * teach the flywheel but never move the published /noise figures.
  */
-const { ruleIdentity } = require('../../../src/core/rule-identity');
-const { classRuleId, isClassRuleId } = require('../../../src/core/rule-class-id');
+const { ruleIdentity, classRuleId } = require('../../../src/core/rule-identity');
 const { findEstateRepo } = require('./estate-repos');
 
 const ESTATE_SOURCE = 'estate';
 
 /** Per-rule counts from a hosted result's ranked findings (suppressed ones are not in it). */
-function rulesOf(base, findings) {
+function rulesOf(findings) {
   const byRule = new Map();
   for (const f of Array.isArray(findings) ? findings : []) {
     if (!f || typeof f.id !== 'string') continue;
     const mod = typeof f.module === 'string' ? f.module : '';
     const name = mod && f.id.startsWith(`${mod}:`) ? f.id.slice(mod.length + 1) : f.id;
-    // The class id, never the full identity (rule-class-id.js): the same one definition the sanitizer enforces.
+    // The class id, never the full identity: the one id the sanitizer stores.
     const id = classRuleId(ruleIdentity({ name, file: f.file || '' }));
-    if (!id || !isClassRuleId(id)) continue;
+    if (!id) continue;
     const entry = byRule.get(id) || { id, fired: 0, silenced: 0 };
     entry.fired += 1;
     byRule.set(id, entry);
@@ -46,7 +45,7 @@ function buildEstateRecord({ scanResult, suite }) {
     soft: 0,
     status: m.status === 'failed' || m.status === 'skipped' ? m.status : 'ok',
   }));
-  const base = {
+  return {
     source: ESTATE_SOURCE,
     suite: String(suite || 'unknown'),
     gateStatus: (scanResult && scanResult.engineMeta && scanResult.engineMeta.gateStatus) || 'NOT_CHECKED',
@@ -54,8 +53,8 @@ function buildEstateRecord({ scanResult, suite }) {
     totalErrors: Number(scanResult && scanResult.totalIssues) || 0,
     totalWarnings: 0,
     modules,
+    rules: rulesOf(scanResult && scanResult.findings),
   };
-  return { ...base, rules: rulesOf(base, scanResult && scanResult.findings) };
 }
 
 /**

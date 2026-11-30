@@ -87,7 +87,6 @@ function _loadBaselineMatcher(projectRoot) {
 const { readPathFilter: _readPathFilter, pathInScope: _pathInScope } = require('./scan-paths');
 const { ScanLimits } = require('./scan-limits');
 const { ruleIdentity: _ruleIdentity } = require('./rule-identity');
-const { classRuleId: _classRuleId } = require('./rule-class-id');
 const _foreignMarkers = require('./foreign-markers');
 const { isOffline: _isOffline } = require('./offline');
 const { resolveGateStatus } = require('./gate-status');
@@ -318,7 +317,7 @@ class TestResult {
     if (!passed && severity === Severity.ERROR && _ruleDemotion) {
       const filePath = details.file || details.filePath;
       const ruleId = _ruleIdentity({ name, file: filePath });
-      const applied = _applyFieldDemotion(_ruleDemotion, ruleId, severity);
+      const applied = _ruleDemotion.applyDemotion(ruleId, severity);
       severity = applied.severity;
       demotedBy = applied.demotion;
     }
@@ -2401,24 +2400,8 @@ function topSlowestModules(results, cap = 5) {
     .map((r) => ({ module: r.module, durationMs: r.duration }));
 }
 
-/**
- * Demotions are generated from /noise data, which is keyed by rule CLASS id
- * (`env-vars:missing-from-example`), while a finding's identity can carry more
- * (`env-vars:missing-from-example:DB_URL`). Look up the class first, then the
- * exact identity (a table keyed by full ids still matches).
- */
-function _applyFieldDemotion(demotion, ruleId, severity, opts) {
-  const cls = _classRuleId(ruleId);
-  if (cls && cls !== ruleId) {
-    const byClass = demotion.applyDemotion(cls, severity, opts);
-    if (byClass.demotion) return byClass;
-  }
-  return demotion.applyDemotion(ruleId, severity, opts);
-}
-
 module.exports = {
   GateTestRunner,
-  _applyFieldDemotion,
   topSlowestModules,
   TestResult,
   Severity,

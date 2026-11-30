@@ -16,8 +16,6 @@
     "config/retired-names.json",
     "config/merjax-rename.json",
     "website/app/data/site-inventory.json",
-    "src/core/rule-class-table.json",
-    "website/migrations/schema/0012_telemetry_rule_class_ids.sql",
     "**/package-lock.json"
   ]
 }

@@ -9,9 +9,10 @@
  *
  * CONTRACTS (identical privacy bar to flywheel-playback-engine.js):
  *   - NEVER throws. A failure here must never block or slow a scan.
- *   - No PII, ever: no file paths, no code, no repo name, no finding text,
- *     no dependency, host or variable name from the scanned tree. Only our own
- *     module names and rule CLASS ids (rule-class-id.js) + integer counts.
+ *   - No PII, ever: no file paths, no code, no repo name, no finding text, no
+ *     dependency, host or variable name from the scanned tree. Only built-in
+ *     module and suite names and rule CLASS ids (rule-identity.js) + integer
+ *     counts. Anything else is dropped, never sent raw.
  *   - Opt-out honored: GATETEST_NO_TELEMETRY=1 (env) or .gatetest.json
  *     { "telemetry": false } silences ALL writes and the persistent-memory
  *     update in one place, so every entry point inherits the same guard.
@@ -31,25 +32,8 @@ const SCAN_FINDINGS_FILE = path.join(os.homedir(), '.gatetest', 'telemetry', 'sc
 const MAX_MODULE_LEN = 100;
 const MAX_MODULES_PER_RECORD = 200; // sanity cap — the engine has 120
 const MAX_RULES_PER_RECORD = 400;
-const MAX_RULE_LEN = 120;
-const { ruleIdentity } = require('./rule-identity');
-const { classRuleId } = require('./rule-class-id');
+const { ruleIdentity, classRuleId, isBuiltInModuleName, isBuiltInSuiteName, classRuleCounts } = require('./rule-identity');
 const { GATE_STATUSES } = require('./report-schema');
-
-/**
- * What a scan uploads for a finding: the rule's CLASS id (rule-class-id.js),
- * never the full identity. `dependencies:wildcard:bundler:solid_queue` embeds a
- * dependency name; the upload carries `dependencies:wildcard:bundler`. The
- * local report and .gatetestignore keep the full id; only this record narrows.
- * ruleIdentity strips the embedded file:line; an id that still carries a
- * separator or a space is dropped rather than shipped.
- */
-function _ruleId(check) {
-  const id = ruleIdentity(check);
-  if (!id || id.length > MAX_RULE_LEN) return null;
-  if (/[\s/\\]/.test(id)) return null;
-  return classRuleId(id);
-}
 
 /**
  * Per-rule signal for the flywheel leaderboard (the Fifty, move 07): how
@@ -62,7 +46,7 @@ function _buildRules(results) {
   for (const r of results) {
     for (const c of (r && r.checks) || []) {
       if (!c || c.passed) continue;
-      const id = _ruleId(c);
+      const id = classRuleId(ruleIdentity(c));
       if (!id) continue;
       const entry = byRule.get(id) || { id, fired: 0, silenced: 0 };
       if (c.suppressed) {
@@ -191,12 +175,13 @@ function _int(n) {
   return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
 }
 
-/**
- * Reduce a runner summary to the anonymized per-module signal. Reads only
- * counts + our module names off summary.results — never a check's message,
- * file, or line.
- */
-function _buildRecord(summary, { source, suite, surface }, env = process.env) {
+/** A suite name may be the customer's own (`.gatetest.json` suites): those are sent as 'custom'. */
+function _suiteName(suite) {
+  return !suite || suite === 'unknown' ? 'unknown' : isBuiltInSuiteName(suite) ? suite : 'custom';
+}
+
+/** Per-module counts off summary.results, custom modules included: the local memory reads all of them. */
+function _moduleRows(summary) {
   const results = Array.isArray(summary && summary.results) ? summary.results : [];
   const modules = [];
   for (const r of results.slice(0, MAX_MODULES_PER_RECORD)) {
@@ -212,6 +197,16 @@ function _buildRecord(summary, { source, suite, surface }, env = process.env) {
       status:   r.status === 'failed' || r.status === 'skipped' ? r.status : 'ok',
     });
   }
+  return modules;
+}
+
+/**
+ * Reduce a runner summary to the anonymized signal. Reads only counts, built-in
+ * module names and rule class ids: never a check's message, file, or line, and
+ * never a custom module's name (the customer's file name).
+ */
+function _buildRecord(summary, { source, suite, surface }, env = process.env) {
+  const results = Array.isArray(summary && summary.results) ? summary.results : [];
   return {
     // A random UUID minted per scan. It carries nothing about the scan or the
     // machine; it exists so the server can recognise a batch that was re-sent
@@ -221,14 +216,28 @@ function _buildRecord(summary, { source, suite, surface }, env = process.env) {
     ts:         new Date().toISOString(),
     source:     _sanitiseModuleName(source) || 'unknown', // cli | website | mcp | action
     surface:    detectSurface({ surface, source }, env),  // cli | mcp | action | vscode
-    suite:      _sanitiseModuleName(suite) || _sanitiseModuleName(summary && summary.suite) || 'unknown',
+    suite:      _suiteName(suite || (summary && summary.suite)),
     // A GATE_STATUSES value (src/core/report-schema.js); anything else is BLOCKED, never a fake pass.
     gateStatus: summary && GATE_STATUSES.includes(summary.gateStatus) ? summary.gateStatus : 'BLOCKED',
     durationMs: _int(summary && summary.duration),
     totalErrors:   _int(summary && summary.checks && summary.checks.errors),
     totalWarnings: _int(summary && summary.checks && summary.checks.warnings),
-    modules,
+    modules: _moduleRows(summary).filter((m) => isBuiltInModuleName(m.name)),
     rules: _buildRules(results),
+  };
+}
+
+/**
+ * A buffered record made safe to send. The buffer can hold lines an older
+ * version wrote with full rule identities and custom module names in them.
+ */
+function narrowRecord(record) {
+  const modules = Array.isArray(record.modules) ? record.modules : [];
+  return {
+    ...record,
+    suite: _suiteName(record.suite),
+    modules: modules.filter((m) => m && isBuiltInModuleName(m.name)),
+    rules: classRuleCounts(record.rules).slice(0, MAX_RULES_PER_RECORD),
   };
 }
 
@@ -241,7 +250,7 @@ function _buildRecord(summary, { source, suite, surface }, env = process.env) {
  */
 function recordFieldNames() {
   const sample = _buildRecord({
-    results: [{ module: 'sample', errors: 1, checks: [{ name: 'sample:rule', passed: false, severity: 'error' }] }],
+    results: [{ module: 'secrets', errors: 1, checks: [{ name: 'secrets:not-checked', passed: false, severity: 'error' }] }],
   }, { source: 'cli', suite: 'quick' });
   return {
     record: Object.keys(sample),
@@ -284,7 +293,7 @@ function recordScanFindings(summary, opts = {}) {
     if (persistentMemory && projectRoot) {
       try {
         persistentMemory.recordScan(projectRoot, {
-          modules:     record.modules,
+          modules:     _moduleRows(summary),
           totalIssues: record.totalErrors + record.totalWarnings,
           duration:    record.durationMs,
           suite:       record.suite,
@@ -322,6 +331,7 @@ module.exports = {
   SURFACES,
   detectSurface,
   recordFieldNames,
+  narrowRecord,
   SCAN_FINDINGS_FILE,
   // Exposed for tests.
   _buildRecord,

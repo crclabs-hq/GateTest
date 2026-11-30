@@ -19,6 +19,66 @@ function ruleIdentity(check) {
 }
 
 /**
+ * The CLASS of a rule id: what telemetry sends and /noise publishes. An
+ * identity can embed the scanned repository
+ * (`dependencies:wildcard:bundler:solid_queue`); the class is its longest
+ * prefix in src/core/rule-class-ids.json, the list
+ * scripts/generate-rule-class-ids.js reads off our own source. Fails closed:
+ * an id with no listed prefix is null (never sent raw), and no character the
+ * list does not spell can come back. The local report and `.gatetestignore`
+ * keep the full identity. The engine and the website import this one function.
+ */
+let _known = null;
+function known() {
+  if (!_known) {
+    const list = require('./rule-class-ids.json');
+    _known = { ids: new Set(list.ids), modules: new Set(list.modules), suites: new Set(list.suites) };
+  }
+  return _known;
+}
+
+function classRuleId(id) {
+  if (typeof id !== 'string') return null;
+  const { ids } = known();
+  let end = id.length;
+  while (end > 0) {
+    const prefix = id.slice(0, end);
+    if (ids.has(prefix)) return prefix;
+    end = prefix.lastIndexOf(':');
+  }
+  return null;
+}
+
+/** True when `id` is a known class id, whole: the only id the server stores. */
+function isClassRuleId(id) {
+  return typeof id === 'string' && known().ids.has(id);
+}
+
+/** A built-in module's name. A custom module is named after the customer's own file. */
+function isBuiltInModuleName(name) {
+  return typeof name === 'string' && known().modules.has(name);
+}
+
+/** One of our suite names. A suite in `.gatetest.json` is named by the customer. */
+function isBuiltInSuiteName(name) {
+  return typeof name === 'string' && known().suites.has(name);
+}
+
+/** `[{ id, fired, silenced }]` with every id reduced to its class, counts of the same class summed. */
+function classRuleCounts(rules) {
+  const byId = new Map();
+  for (const r of Array.isArray(rules) ? rules : []) {
+    const id = r ? classRuleId(r.id) : null;
+    if (!id) continue;
+    const e = byId.get(id) || { id, fired: 0, silenced: 0 };
+    e.fired += Math.max(0, Number(r.fired) || 0);
+    e.silenced += Math.max(0, Number(r.silenced) || 0);
+    byId.set(id, e);
+  }
+  return [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
+}
+
+/**
  * The test-integrity ("reward-hacking") rules of fakeFixDetector (GT-D.4):
  * the rule ids the detector emits, in one place. A finding's check name is
  * `fake-fix:pattern:<id>:<file>:<line>`, so `ruleIdentity` of it is
@@ -38,4 +98,4 @@ const TEST_INTEGRITY_RULE_IDS = Object.freeze([
 
 const testIntegrityIdentity = (id) => `fake-fix:pattern:${id}`;
 
-module.exports = { ruleIdentity, TEST_INTEGRITY_RULE_IDS, testIntegrityIdentity };
+module.exports = { ruleIdentity, classRuleId, isClassRuleId, isBuiltInModuleName, isBuiltInSuiteName, classRuleCounts, TEST_INTEGRITY_RULE_IDS, testIntegrityIdentity };

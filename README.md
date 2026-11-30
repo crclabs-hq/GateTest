@@ -405,7 +405,7 @@ already carry this command with the run's URL filled in.
 
 The engine is an npm package with four runtime dependencies that reads your tree and
 writes to `.gatetest/`. The only thing that can leave the machine is the
-anonymized telemetry flush, which is **on by default**: module names and rule class ids (the rule's name, never a dependency, file or host name from your repository) with
+anonymized telemetry flush, which is **on by default**: module and rule ids with
 integer counts and one anonymous install id, never code, file paths, findings or
 repo names. Three ways to turn it off: the environment variable `GATETEST_TELEMETRY=0`
 (or `GATETEST_NO_TELEMETRY=1`), `"telemetry": false` in `.gatetest.json`, or `--offline`.
