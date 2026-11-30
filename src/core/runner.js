@@ -33,7 +33,7 @@ const {
   wouldBlockFinding,
   foldBlockingChecks,
 } = require('./confidence');
-const { notCheckedVerdict, noChecksVerdict } = require('./not-checked');
+const { notCheckedVerdict, noChecksVerdict, partialMarkers } = require('./not-checked');
 const _inlineMarkers = require('./inline-markers');
 const licensed = require('./licensed-modules');
 
@@ -1810,8 +1810,7 @@ class GateTestRunner extends EventEmitter {
     // are listed here too, so a green or warning-only module is never read as "everything checked" (Doctrine 1 and 6).
     const partialNotChecked = this.results
       .filter(r => r.status !== 'skipped' && r.crashed !== true)
-      .flatMap(r => (Array.isArray(r.checks) ? r.checks : [])
-        .filter(c => c && c.notChecked === true && c.partial === true && c.passed !== false)
+      .flatMap(r => partialMarkers(r.checks)
         .map(c => ({ module: r.module, reason: String(c.message || c.name), kind: 'partial' })));
     const skippedNotChecked = skipped.filter(r => r.skipKind === 'not_checked').map(r => ({ module: r.module, reason: String(r.error) })).concat(partialNotChecked);
 
