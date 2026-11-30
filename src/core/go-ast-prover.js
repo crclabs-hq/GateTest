@@ -11,7 +11,7 @@ const path = require('node:path');
 const { isExcludedDir } = require('./walk-excludes');
 const { isTestPath } = require('./test-paths');
 const { sprintfNumericOnly } = require('./go-sprintf-numeric');
-const { BLOCK_KW, findAssign, opensHeader, nestedBodies, withBlockScope } = require('./go-block-walker');
+const { BLOCK_KW, findAssign, opensHeader, nestedBodies, declareName, withBlockScope } = require('./go-block-walker');
 
 const THREE_OPS = new Set(['...', '<<=', '>>=', '&^=']);
 const TWO_OPS = new Set([':=', '==', '!=', '<=', '>=', '&&', '||', '<-', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<', '>>', '&^']);
@@ -369,7 +369,7 @@ function analyzeBlock(tokens, start, end, pairs, imp, ctx, findings) {
         for (let k = 0; k < lhsTargets.length; k += 1) {
           const name = lhsTargets[k];
           if (name === '_') continue;
-          if (assign.op === ':=' && ctx.scope.declared) ctx.scope.declared.add(name);
+          if (assign.op === ':=') declareName(ctx.scope, name);
           const [ra, rb] = rhsParts.length === lhsTargets.length ? rhsParts[k] : [rhsStart, sEnd];
           const [tra, trb] = trimRange(tokens, ra, rb);
           const src = exprTaintSource(tokens, tra, trb, pairs, ctx.scope, imp);
