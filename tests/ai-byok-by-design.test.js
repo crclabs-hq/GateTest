@@ -57,3 +57,17 @@ describe('public status', () => {
     assert.equal(mapAi({ healthReasons: ['deep_ai_not_ok'], healthNotes: [] }).state, 'degraded');
   });
 });
+
+describe('the production web unit declares the build-out AI mode (audit A6, 2026-11-30)', () => {
+  const unit = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'infra', 'systemd', 'gatetest-web.service'), 'utf8');
+  it('sets GATETEST_AI_MODE=byok, which the health judgement reads as declared-off', () => {
+    const m = unit.match(/^Environment=GATETEST_AI_MODE=(.*)$/m);
+    assert.ok(m, 'the unit must declare GATETEST_AI_MODE');
+    assert.equal(aiModeByok({ GATETEST_AI_MODE: m[1] }), true);
+    assert.deepEqual(judgeAi({ keyConfigured: false, byok: true, provider: 'cannot-tell' }), { status: 'not-checked', reason: AI_BYOK_REASON });
+  });
+  it('CONTROL: the declared mode never hides a present, failing key', () => {
+    assert.equal(judgeAi({ keyConfigured: true, byok: true, provider: 'dead' }).status, 'down');
+    assert.deepEqual(health({ status: 'down' }).healthReasons, ['deep_ai_not_ok']);
+  });
+});

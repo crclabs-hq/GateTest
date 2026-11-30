@@ -2,6 +2,7 @@
 
 /** Azure Terraform rules: storage exposure and TLS, SQL firewall, NSG admin ports, Key Vault, AKS RBAC. */
 
+const { storageAbsent } = require('./terraform-absent-defaults');
 const { attr, blocksOf, firstBlock, toList, exposedAdminPort, hit } = require('./terraform-rule-helpers');
 
 const WEAK_TLS = new Set(['TLS1_0', 'TLS1_1']);
@@ -9,8 +10,8 @@ const ANY_SOURCE = new Set(['*', '0.0.0.0/0', 'internet', 'any']);
 const FIREWALL_TYPES = ['azurerm_sql_firewall_rule', 'azurerm_mssql_firewall_rule', 'azurerm_mariadb_firewall_rule',
   'azurerm_mysql_firewall_rule', 'azurerm_postgresql_firewall_rule'];
 
-function storageAccount(res, env) {
-  const out = [];
+function storageAccount(res, env, ctx) {
+  const out = storageAbsent(res, ctx);
   for (const key of ['allow_blob_public_access', 'allow_nested_items_to_be_public']) {
     const a = attr(res, key, env);
     if (a.value === true) {

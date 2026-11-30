@@ -41,6 +41,7 @@ const {
 } = require('../core/ast-hcl');
 
 const { scanMultiCloud } = require('../core/terraform-multicloud-rules');
+const { directoryContext } = require('../core/terraform-absent-defaults');
 
 // Excludes beyond BaseModule._collectFiles' defaults (KI #104).
 const EXTRA_EXCLUDES = ['.terraform'];
@@ -93,8 +94,15 @@ class TerraformModule extends BaseModule {
     });
 
     let totalIssues = 0;
+    const parsed = this._parseAll(files);
+    const dirs = new Map();
+    for (const [file, entry] of parsed) {
+      const dir = path.dirname(file);
+      dirs.set(dir, (dirs.get(dir) || []).concat(entry.ast));
+    }
+    const contexts = new Map([...dirs].map(([dir, asts]) => [dir, directoryContext(asts)]));
     for (const file of files) {
-      totalIssues += this._scanFile(file, projectRoot, result);
+      totalIssues += this._scanFile(file, projectRoot, result, parsed.get(file), contexts.get(path.dirname(file)));
     }
 
     result.addCheck('terraform:summary', true, {
@@ -111,20 +119,30 @@ class TerraformModule extends BaseModule {
     });
   }
 
-  _scanFile(file, projectRoot, result) {
-    let content;
-    try {
-      content = fs.readFileSync(file, 'utf-8');
-    } catch (err) {
-      return err ? 0 : 0;
+  /** Read and parse every file once; the directory context needs all of a directory's files. */
+  _parseAll(files) {
+    const parsed = new Map();
+    for (const file of files) {
+      let content;
+      try {
+        content = fs.readFileSync(file, 'utf-8');
+      } catch (err) {
+        if (err) continue;
+      }
+      parsed.set(file, { content, ast: parseTerraformAst(content, /\.tf\.json$/i.test(file)) });
     }
+    return parsed;
+  }
+
+  _scanFile(file, projectRoot, result, entry, ctx) {
+    if (!entry) return 0;
+    const { content } = entry;
 
     const rel = repoRelative(projectRoot, file);
     const lines = content.split(/\r?\n/);
     let issues = 0;
 
-    const isJson = /\.tf\.json$/i.test(rel);
-    const ast = parseTerraformAst(content, isJson);
+    const ast = entry.ast;
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
@@ -159,14 +177,14 @@ class TerraformModule extends BaseModule {
 
     // Analyse each AST resource node with resolved locals & variable defaults.
     for (const res of ast.resources) {
-      issues += this._scanResource(res, ast.env, rel, result);
+      issues += this._scanResource(res, ast.env, rel, result, ctx);
     }
     issues += this._scanOidcTrust(content, ast, rel, result);
 
     return issues;
   }
 
-  _scanResource(res, env, rel, result) {
+  _scanResource(res, env, rel, result, ctx) {
     let issues = 0;
 
     // S3 public ACL
@@ -280,9 +298,9 @@ class TerraformModule extends BaseModule {
       });
     }
 
-    for (const h of scanMultiCloud(res, env)) {
+    for (const h of scanMultiCloud(res, env, ctx)) {
       issues += this._flag(result, `terraform:${h.id}:${rel}:${h.line}`, {
-        severity: 'warning',
+        severity: h.advisory ? 'info' : 'warning',
         file: rel,
         line: h.line,
         resource: `${res.type}.${res.name}`,
