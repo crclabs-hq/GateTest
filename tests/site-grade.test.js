@@ -248,7 +248,7 @@ describe('gradeScan: what each category reads out of a real URL scan', () => {
     const shell = '<!doctype html><html lang="en"><head><title>App</title></head><body><div id="root"></div><script src="/app.js"></script></body></html>';
     const g = await scan(page(HARDENED, shell));
     assert.equal(g.categories.a11y.checked, false);
-    assert.match(g.categories.a11y.reason, /built in the browser/);
+    assert.match(g.categories.a11y.reason, /SPA shell/);
     assert.notEqual(g.grade, 'A', 'an unmeasured category can never ride to an A');
     assert.equal(g.grade, 'B');
   });
@@ -308,7 +308,7 @@ describe('gradeScan: a module that failed to run is not checked (Doctrine #1)', 
   it('a crashed webHeaders module: headers not checked, grade withheld (not an A on a page with no headers)', async () => {
     const g = await gradeWith({ webHeaders: crashed('webHeaders') });
     assert.equal(g.categories.headers.checked, false);
-    assert.match(g.categories.headers.reason, /security headers check failed to run \(timed out before finishing/);
+    assert.match(g.categories.headers.reason, /security headers check failed to run \(Error: Module timed out/);
     assert.equal(g.grade, null);
     assert.match(g.withheldReason, /Security headers must be checked/);
   });

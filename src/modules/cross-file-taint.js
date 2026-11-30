@@ -45,7 +45,9 @@
  *   File access:      readFile(, readFileSync(, createReadStream(,
  *                     writeFile(, writeFileSync(, unlink(, rm(
  *   DOM injection:    dangerouslySetInnerHTML, innerHTML =,
- *                     document.write(, insertAdjacentHTML(
+ *                     document.write(, insertAdjacentHTML(, setHTMLUnsafe(,
+ *                     parseHTMLUnsafe(, createContextualFragment(, srcdoc,
+ *                     parseFromString(.., "text/html"), jQuery .html(/.append(
  *   Path traversal:   path.join(, path.resolve( with tainted args
  *   Redirect:         res.redirect(, ctx.redirect(
  *
@@ -191,6 +193,201 @@ const SINKS = [
   { name: 'redirect',          re: /\bres\.redirect\s*\(|\bctx\.redirect\s*\(|\bc\.redirect\s*\(/ },
   { name: 'child-process',     re: /\bexecFile(?:Sync)?\s*\(|\bfork\s*\(/ },
 ];
+
+// More HTML-injection sinks for dom-inject (the five above are in its `re`).
+// The sink-line scan runs on the MASKED line (string and comment bodies
+// blanked, offsets kept). A sink named by a string (`setAttribute("srcdoc", x)`,
+// the mime type of `parseFromString`, `el["innerHTML"]`) is judged on the RAW
+// text of that call's own argument region (or the bracket span) only, so a
+// comment or a later string on the line cannot vouch for it.
+// jQuery (`.html .append .prepend .before .after .replaceWith`) shares its
+// method names with FormData, Headers, DOM nodes and date libraries, so it
+// fires only when the RECEIVER is directly `$(...)` / `jQuery(...)` (possibly
+// chained) or a variable assigned from one in the same file, in a file that is
+// not cheerio, and the argument is call-free (a bare name, a string or a
+// template holding it): `$(..).text(v)`, `createTextNode(v)`, `escapeHtml(v)`
+// wrap it and stay quiet. Ambiguity stays quiet. Not covered: a receiver on an
+// earlier line, a mime type or attribute name held in a variable, a computed
+// member built any other way than the two literal shapes, React's `srcDoc`.
+const DOM_EXTRA_SINKS = [
+  { re: /\.setHTMLUnsafe\s*\(/ },
+  { re: /\bparseHTMLUnsafe\s*\(/ },
+  { re: /\.createContextualFragment\s*\(/ },
+  { re: /\bdocument\s*\.\s*writeln\s*\(/ },
+  { re: /\.srcdoc\s*=(?!=)/ },
+  { re: /\.parseFromString\s*\(/g, call: true, args: /^[^]*,\s*(["'`])text\/html\1\s*\)?$/i },
+  { re: /\.setAttribute\s*\(/g, call: true, args: /^\s*(["'`])srcdoc\1\s*,/i },
+  {
+    re: /\[\s*["'`][^"'`]*["'`]\s*(?:\+\s*["'`][^"'`]*["'`]\s*)?\]\s*=(?!=)/g,
+    span: true,
+    args: /^\[\s*(?:(["'`])(?:inner|outer)HTML\1|(["'`])(?:inner|outer)\2\s*\+\s*(["'`])HTML\3)\s*\]/i,
+  },
+];
+const JQUERY_METHOD_RE = /\.(?:html|append|prepend|before|after|replaceWith)\s*\(/g;
+const JQUERY_CALL_RE = /(?<![\w$.])(?:\$|jQuery)\s*\(/;
+const JQUERY_IMPORT_RE = /(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*)(["'])jquery(?:\/[\w./-]*)?\1/;
+const CHEERIO_RE = /(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*)(["'])cheerio(?:\/[\w./-]*)?\1|=\s*cheerio\s*\.\s*load\b/;
+// A chain stays a jQuery object only through these. attr, prop and css return
+// jQuery only as a setter (two arguments; css also one object literal); get,
+// data, val, text, html, a getter, an index end it.
+const JQUERY_CHAIN_METHODS = new Set(['find', 'children', 'parent', 'parents', 'closest', 'siblings', 'next', 'prev', 'filter', 'not', 'eq', 'first', 'last', 'add', 'addClass', 'removeClass', 'toggleClass', 'css', 'attr', 'prop', 'show', 'hide', 'empty', 'on', 'off', 'each', 'map', 'clone', 'appendTo', 'prependTo']);
+const CHAIN_HEAD_RE = /\s*(?:\$|jQuery)\s*\(/y;
+const CHAIN_LINK_RE = /\s*\.\s*([\w$]+)\s*\(/y;
+const STATEMENT_END_RE = /\s*(?:[;,]|$)/y;
+const ASSIGN_RE = /(?<![\w$.])(?:(?:const|let|var)\s+)?([\w$]+)\s*=(?![=>])\s*/g;
+// Paren matching on one long line is bounded: a call whose parens do not
+// balance within this many characters is not judged (it stays quiet), so the
+// scan for every sink on a line is linear in the line (doctrine 14).
+const PAREN_SCAN_LIMIT = 4096;
+
+function matchingClose(line, open) {
+  let depth = 0;
+  const stop = Math.min(line.length, open + PAREN_SCAN_LIMIT);
+  for (let k = open; k < stop; k += 1) {
+    if (line[k] === '(') depth += 1;
+    else if (line[k] === ')') { depth -= 1; if (depth === 0) return k; }
+  }
+  return -1;
+}
+
+function matchingOpen(line, close) {
+  let depth = 0;
+  const stop = Math.max(0, close - PAREN_SCAN_LIMIT);
+  for (let k = close; k >= stop; k -= 1) {
+    if (line[k] === ')') depth += 1;
+    else if (line[k] === '(') { depth -= 1; if (depth === 0) return k; }
+  }
+  return -1;
+}
+
+function topLevelArgCount(argsText) {
+  if (argsText.trim() === '') return 0;
+  let depth = 0;
+  let count = 1;
+  for (const ch of argsText) {
+    if (ch === '(' || ch === '[' || ch === '{') depth += 1;
+    else if (ch === ')' || ch === ']' || ch === '}') depth -= 1;
+    else if (ch === ',' && depth === 0) count += 1;
+  }
+  return count;
+}
+
+// attr / prop / css return jQuery only as a setter.
+function chainLinkKeepsJquery(method, argsText) {
+  if (!JQUERY_CHAIN_METHODS.has(method)) return false;
+  if (method === 'css') return topLevelArgCount(argsText) === 2 || /^\s*\{/.test(argsText);
+  return method === 'attr' || method === 'prop' ? topLevelArgCount(argsText) === 2 : true;
+}
+
+// Index just past a jQuery expression starting at `from` (`$(..)` / `jQuery(..)`
+// then allowlisted chain links), or -1.
+function jqueryExpressionEnd(text, from) {
+  CHAIN_HEAD_RE.lastIndex = from;
+  const head = CHAIN_HEAD_RE.exec(text);
+  if (!head) return -1;
+  let open = from + head[0].length - 1;
+  for (let hops = 0; ; hops += 1) {
+    const close = matchingClose(text, open);
+    if (close === -1) return -1;
+    const after = close + 1;
+    CHAIN_LINK_RE.lastIndex = after;
+    const link = CHAIN_LINK_RE.exec(text);
+    if (!link || hops >= 12) return after;
+    const next = after + link[0].length - 1;
+    const nextClose = matchingClose(text, next);
+    if (nextClose === -1 || !chainLinkKeepsJquery(link[1], text.slice(next + 1, nextClose))) return after;
+    open = next;
+  }
+}
+
+// Names bound to a jQuery object: `x = $(..)` / `jQuery(..)` plus allowlisted
+// links, ending the statement. A name also assigned anything else is dropped.
+function jqueryVariables(maskedText) {
+  const good = new Set();
+  const bad = new Set();
+  for (const line of maskedText.split(/\r?\n/)) {
+    for (const m of line.matchAll(ASSIGN_RE)) {
+      const end = jqueryExpressionEnd(line, m.index + m[0].length);
+      STATEMENT_END_RE.lastIndex = end;
+      if (end !== -1 && STATEMENT_END_RE.test(line)) good.add(m[1]); else bad.add(m[1]);
+    }
+  }
+  return new Set([...good].filter((n) => !bad.has(n)));
+}
+
+// null when the file is not a jQuery file, else the set of names bound to a jQuery object.
+function hasJqueryEvidence(rawText, maskedText) {
+  if (CHEERIO_RE.test(rawText)) return null;
+  if (!JQUERY_CALL_RE.test(maskedText) && !JQUERY_IMPORT_RE.test(rawText)) return null;
+  return jqueryVariables(maskedText);
+}
+
+const IDENT_CHAR_RE = /[\w$]/;
+
+// [start, end) of the identifier ending at index `last` (inclusive), scanning
+// backward without slicing the line.
+function identifierBefore(line, last) {
+  let k = last;
+  while (k >= 0 && IDENT_CHAR_RE.test(line[k])) k -= 1;
+  return [k + 1, last + 1];
+}
+
+function skipSpacesBack(line, k) {
+  let j = k;
+  while (j >= 0 && (line[j] === ' ' || line[j] === '\t')) j -= 1;
+  return j;
+}
+
+// Is the expression ending just before `dot` a jQuery object: `$(..)`, `jQuery(..)`,
+// allowlisted calls on one, or a variable bound to one? Scans backward from the
+// dot, a bounded number of hops, with no line slicing.
+function jqueryReceiver(line, dot, vars, hops = 0) {
+  const k = skipSpacesBack(line, dot - 1);
+  if (k < 0) return false;
+  if (line[k] === ')') {
+    const open = matchingOpen(line, k);
+    if (open < 1) return false;
+    const [from, to] = identifierBefore(line, skipSpacesBack(line, open - 1));
+    const name = line.slice(from, to);
+    const before = skipSpacesBack(line, from - 1);
+    if (before >= 0 && line[before] === '.') {
+      return hops < 6 && chainLinkKeepsJquery(name, line.slice(open + 1, k)) && jqueryReceiver(line, before, vars, hops + 1);
+    }
+    return name === '$' || name === 'jQuery';
+  }
+  const [from, to] = identifierBefore(line, k);
+  return from < to && (from === 0 || line[from - 1] !== '.') && vars.has(line.slice(from, to));
+}
+
+function jqueryHtmlSinkOnLine(maskedLine, vars) {
+  for (const m of maskedLine.matchAll(JQUERY_METHOD_RE)) {
+    const open = m.index + m[0].length - 1;
+    const close = matchingClose(maskedLine, open);
+    if (close === -1) continue;
+    const arg = maskedLine.slice(open + 1, close).trim();
+    if (arg === '' || /[(]|=>|\bfunction\b/.test(arg)) continue;
+    if (jqueryReceiver(maskedLine, m.index, vars)) return true;
+  }
+  return false;
+}
+
+function domExtraSinkOnLine(maskedLine, rawLine, jquery) {
+  if (jquery && jqueryHtmlSinkOnLine(maskedLine, jquery)) return true;
+  return DOM_EXTRA_SINKS.some((s) => {
+    if (!s.args) return s.re.test(maskedLine);
+    s.re.lastIndex = 0;
+    for (const m of maskedLine.matchAll(s.re)) {
+      let end = m.index + m[0].length;
+      if (s.call) {
+        const close = matchingClose(maskedLine, end - 1);
+        if (close === -1) continue;
+        end = close + 1;
+        if (s.args.test(rawLine.slice(m.index + m[0].length, end))) return true;
+      } else if (s.args.test(rawLine.slice(m.index, end))) return true;
+    }
+    return false;
+  });
+}
 
 // Sanitisation / validation patterns — if present on the same or prev 3 lines,
 // suppress the cross-file finding
@@ -438,10 +635,10 @@ function domAttributeValue(maskedLine, sink) {
 // dom-inject: judge the `__html` value alone (blankToHtmlValue, which fails closed
 // and keeps the whole line); when the line carries no `__html` key and no other
 // DOM sink (`dangerouslySetInnerHTML={expr}`), judge the attribute value.
-function narrowDomInject(maskedLine, sink, rawLine) {
-  const narrowed = blankToHtmlValue(maskedLine, sink, rawLine);
+function narrowDomInject(maskedLine, sink, rawLine, jquery) {
+  const narrowed = blankToHtmlValue(maskedLine, sink, rawLine, jquery);
   if (narrowed !== maskedLine || sink.name !== 'dom-inject') return narrowed;
-  if (/__html/.test(rawLine) || OTHER_DOM_SINK_RE.test(maskedLine) || OTHER_DOM_SINK_RE.test(rawLine)) return maskedLine;
+  if (/__html/.test(rawLine) || OTHER_DOM_SINK_RE.test(maskedLine) || OTHER_DOM_SINK_RE.test(rawLine) || domExtraSinkOnLine(maskedLine, rawLine, jquery)) return maskedLine;
   return domAttributeValue(maskedLine, sink);
 }
 
@@ -496,9 +693,11 @@ function htmlValueSpans(maskedLine, starts) {
   return open.length === 0 ? spans : null;
 }
 
-function blankToHtmlValue(maskedLine, sink, rawLine) {
+function blankToHtmlValue(maskedLine, sink, rawLine, jquery) {
   if (sink.name !== 'dom-inject' || !/dangerouslySetInnerHTML/.test(maskedLine)) return maskedLine;
   if (OTHER_DOM_SINK_RE.test(maskedLine) || OTHER_DOM_SINK_RE.test(rawLine)) return maskedLine;
+  // Any of the further sinks keeps the whole line (jQuery methods only in a jQuery file).
+  if (domExtraSinkOnLine(maskedLine, rawLine, jquery)) return maskedLine;
   const bare = [...maskedLine.matchAll(HTML_PROP_RE)];
   const keys = String(rawLine).split('__html').length - 1;
   if (bare.length === 0 || bare.length > MAX_HTML_PROPS || keys !== bare.length) return maskedLine;
@@ -898,6 +1097,7 @@ class CrossFileTaintModule extends BaseModule {
     // multiple lines (e.g. `run({ 'index.js': \`...eval(code)...\` })` in a
     // test file) reads as blank on every line inside it.
     const masked = this._maskedLines(text);
+    const jquery = hasJqueryEvidence(text, masked.join('\n'));
     const dir = path.dirname(abs);
 
     // Track tainted vars (grows as we parse)
@@ -1118,13 +1318,13 @@ class CrossFileTaintModule extends BaseModule {
       if (SUPPRESS_TAINT_OK_RE.test(raw)) continue;
 
       for (const sink of SINKS) {
-        if (!sink.re.test(sinkSafeLine)) continue;
+        if (!sink.re.test(sinkSafeLine) && !(sink.name === 'dom-inject' && domExtraSinkOnLine(sinkSafeLine, raw, jquery))) continue;
         if (sink.not && sink.not.test(sinkSafeLine)) continue;
         // GT-03 (#771): a redirect whose tainted value can only land in the
         // query string, or whose target was verified by a negated guard
         // earlier in the same handler, is not an open redirect.
         let paramOnlyRedirect = false;
-        const useLine = narrowDomInject(blankGuardHead(sinkSafeLine, sink), sink, raw);
+        const useLine = narrowDomInject(blankGuardHead(sinkSafeLine, sink), sink, raw, jquery);
         if (sink.name === 'redirect') {
           const allRefs = Array.from(tainted).filter((v) => this._lineReferencesVar(useLine, v));
           const refs = allRefs.filter((v) => !redirectSafe.has(v));
@@ -1186,6 +1386,7 @@ class CrossFileTaintModule extends BaseModule {
   _analyseFunctionParamTaint(lines, masked, digestFns) {
     const funcs = new Map();
     const joined = masked.join('\n');
+    const jquery = hasJqueryEvidence(lines.join('\n'), joined);
     const scopes = memoScopes(bindingScopes(joined));
     const lineStart = lineOffsets(masked);
 
@@ -1247,7 +1448,7 @@ class CrossFileTaintModule extends BaseModule {
       // shape (`conn.query(\`...${orderId}\`)`) is seen.
       if (!SUPPRESS_TAINT_OK_RE.test(raw)) {
         for (const sink of SINKS) {
-          if (!sink.re.test(codeLine)) continue;
+          if (!sink.re.test(codeLine) && !(sink.name === 'dom-inject' && domExtraSinkOnLine(codeLine, raw, jquery))) continue;
           if (sink.not && sink.not.test(codeLine)) continue;
           if (sink.name === 'sql-query') {
             const refs = Array.from(activeFn.origin.keys()).filter((v) => this._lineReferencesVar(codeLine, v));
@@ -1517,6 +1718,16 @@ class CrossFileTaintModule extends BaseModule {
     return this._escapeMemo.get(abs);
   }
 
+  // Is `name` declared (const/let/var/function) in the file's masked text? Memoised
+  // per file and name: a line of n calls asks n times, and each scan reads the file.
+  _declaredLocally(info, name) {
+    if (!info.declared) info.declared = new Map();
+    if (!info.declared.has(name)) {
+      info.declared.set(name, info.sk.includes(name) && new RegExp(String.raw`(?:const|let|var|function)\s+${name.replace(/\$/g, '\\$')}\b`).test(info.sk));
+    }
+    return info.declared.get(name);
+  }
+
   // { inRepo, kinds }: the contexts the callable `name`, as seen from file
   // `abs`, escapes for. inRepo is false for a package import or an unknown name.
   _escapeKinds(abs, name, fileData, seen = new Set()) {
@@ -1529,7 +1740,7 @@ class CrossFileTaintModule extends BaseModule {
     const local = info.defs.get(name);
     if (local) return { inRepo: true, judged: local.judged, kinds: functionKinds(local, (n) => this._escapeKinds(abs, n, fileData, seen).kinds) };
     const imp = info.imports.get(name);
-    if (!imp) return info.sk.includes(name) && new RegExp(String.raw`(?:const|let|var|function)\s+${name.replace(/\$/g, '\\$')}\b`).test(info.sk) ? unjudged : none;
+    if (!imp) return this._declaredLocally(info, name) ? unjudged : none;
     if (!imp.spec.startsWith('.') || !this._runFiles) return none;
     const target = this._resolve(imp.spec, path.dirname(abs), this._runFiles);
     if (!target) return none;
@@ -1551,7 +1762,10 @@ class CrossFileTaintModule extends BaseModule {
     const head = above.endsWith(hit.rawLine) ? above.slice(0, above.length - hit.rawLine.length) : '';
     const blanked = blankCalls(hit.rawLine, (name, before) => {
       const text = head.slice(-1600) + before;
-      return kindFits(kindsOf(name), sinkContext(text, hit.rawLine), text);
+      const kinds = kindsOf(name);
+      // A function that escapes for no context never clears the hit (kindFits is false
+      // for an empty set in every context): skip the per-call context scan of a long line.
+      return kinds.size > 0 && kindFits(kinds, sinkContext(text, hit.rawLine), text);
     });
     const list = Array.from(vars);
     // Every tainted operand is judged: a request source left on the line (a

@@ -25,11 +25,10 @@ const { customerReason } = require('./not-checked-copy');
  * reads off `summary.results`.
  *
  * @param {{ toJSON?: () => object } | object} payload
- * @param {{ coveredByGrade?: string[] }} [opts]
  * @returns {{ module: string, status: 'checked', errors?: number, warnings?: number, info?: number, duration?: number }
  *   | { module: string, status: 'not-checked', reason: string, duration?: number }}
  */
-function buildModuleEndEvent(payload, opts = {}) {
+function buildModuleEndEvent(payload) {
   const raw = payload && typeof payload === 'object' ? payload : {};
   const p = typeof raw.toJSON === 'function' ? raw.toJSON() : raw;
   const moduleName = p.module || p.name || 'unknown';
@@ -47,9 +46,6 @@ function buildModuleEndEvent(payload, opts = {}) {
       // on this scan.
       reason: customerReason(notCheckedCheck.message || 'not checked', moduleName),
       duration: p.duration,
-      // The website grade measures this module's subject itself (site-grade-coverage.js): the ticker says so
-      // instead of "not checked", which the final grade would then contradict.
-      ...(Array.isArray(opts.coveredByGrade) && opts.coveredByGrade.includes(moduleName) ? { coveredByGrade: true } : {}),
     };
   }
   return {

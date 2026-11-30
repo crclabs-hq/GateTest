@@ -1,149 +1,154 @@
 'use strict';
 
 /**
- * Intra- & Inter-Procedural PHP AST Dataflow Taint Helper (`ast-php-taint.js`).
+ * Intra- & Inter-Procedural PHP AST Dataflow Taint Engine (`ast-php-taint.js`).
  *
- * Shared by `src/core/ast-php.js` to track untrusted PHP superglobals
- * (`$_GET`, `$_POST`, `$_REQUEST`, `$_COOKIE`), HTTP header sources
- * (`getallheaders()`, `apache_request_headers()`, `$_SERVER['HTTP_*']`),
- * `foreach` loop bindings, array-element writes, and intra-file helper returns
- * into `$wpdb` SQL sinks (`wp-php:wpdb-sqli`) and `define()` constant sinks
- * (`wp-php:untrusted-define`). Zero regex heuristics.
+ * Shared by `src/core/ast-php.js` and `src/core/ast-php-wp-rules.js` to track
+ * untrusted PHP superglobals, HTTP header sources, `foreach` loop bindings,
+ * array-element writes, and intra-file helper returns into `$wpdb` SQL sinks
+ * (`wp-php:wpdb-sqli`) and `define()` constant sinks (`wp-php:untrusted-define`).
  */
 
-const SUPERGLOBALS = new Set(['$_GET', '$_POST', '$_REQUEST', '$_COOKIE']);
-const HTTP_HEADER_SOURCE_FNS = new Set(['getallheaders', 'apache_request_headers']);
-const TAINTED_SERVER_KEYS = new Set(['request_uri', 'query_string', 'path_info']);
+const {
+  SUPERGLOBALS,
+  HTTP_HEADER_SOURCE_FNS,
+  FILTER_INPUT_SOURCES,
+  FILTER_SAFE_TYPES,
+  SQL_SANITIZERS,
+  BOOL_PREDICATES,
+  UNESCAPE_FNS,
+  findMatchingDelim,
+  findMatchingDelimExact,
+  splitTopLevelArgs,
+  splitTopLevelTernary,
+  isSanitizedExpr,
+  isRestRequestCall,
+  isTaintedServerAccess,
+  isBooleanComparisonExpr,
+  scanExprEnd,
+  isClientHeaderGetterCall,
+  isImplicitRequestUriHelper,
+  isUnescapedStoredOption,
+  tokensOutsideFunctions,
+} = require('./ast-php-sources');
+
 const WPDB_SINKS = new Set(['query', 'get_results', 'get_var', 'get_row', 'get_col']);
-const SQL_SANITIZERS = new Set(['intval', 'absint', 'floatval', 'boolval', 'esc_sql', 'sanitize_key']);
-const BOOL_PREDICATES = new Set(['isset', 'empty', 'in_array', 'defined', 'is_array', 'is_string', 'is_numeric', 'is_bool', 'boolval']);
-const COMPARISON_OPS = new Set(['===', '!==', '==', '!=', '<', '>', '<=', '>=']);
 
-function findMatchingDelim(tokens, openIdx, openChar, closeChar) {
-  let depth = 0;
-  for (let i = openIdx; i < tokens.length; i += 1) {
-    const v = tokens[i].value;
-    if (v === openChar) depth += 1;
-    else if (v === closeChar) {
-      depth -= 1;
-      if (depth === 0) return i;
-    }
-  }
-  return tokens.length - 1;
+function hasEntQuotesFlag(exprTokens, openParenIdx, closeIdx) {
+  const hArgs = splitTopLevelArgs(exprTokens, openParenIdx + 1, closeIdx);
+  return hArgs.length >= 2 && hArgs[1].some((tok) => tok.type === 'ident' && tok.value.toUpperCase() === 'ENT_QUOTES');
 }
 
-function splitTopLevelArgs(tokens, startIdx, endIdx) {
-  const args = [];
-  let cur = [];
-  let paren = 0;
-  let bracket = 0;
-  let brace = 0;
-  for (let i = startIdx; i < endIdx; i += 1) {
-    const t = tokens[i];
-    if (t.value === '(') paren += 1;
-    else if (t.value === ')') paren -= 1;
-    else if (t.value === '[') bracket += 1;
-    else if (t.value === ']') bracket -= 1;
-    else if (t.value === '{') brace += 1;
-    else if (t.value === '}') brace -= 1;
-    if (t.value === ',' && paren === 0 && bracket === 0 && brace === 0) {
-      args.push(cur);
-      cur = [];
-      continue;
-    }
-    cur.push(t);
-  }
-  if (cur.length > 0) args.push(cur);
-  return args;
-}
+// A variable the caller proved holds only a literal is not an attacker-chosen value, tainted or not.
+const isLiteralVar = (opts, taintedVars, name) => Boolean(opts.literalVars && opts.literalVars.has(name) && !taintedVars.has(name));
 
-function isSanitizedExpr(exprTokens) {
-  if (!exprTokens || exprTokens.length === 0) return false;
-  if (exprTokens.length >= 3 && exprTokens[0].value === '(' && exprTokens[2].value === ')') {
-    const castType = String(exprTokens[1].value || '').toLowerCase();
-    if (castType === 'int' || castType === 'integer' || castType === 'float' || castType === 'bool' || castType === 'boolean') return true;
-  }
-  if (exprTokens[0].type === 'ident' && SQL_SANITIZERS.has(exprTokens[0].value.toLowerCase()) && exprTokens[1] && exprTokens[1].value === '(') {
-    const closeIdx = findMatchingDelim(exprTokens, 1, '(', ')');
-    if (closeIdx === exprTokens.length - 1) return true;
-  }
-  if (
-    exprTokens.length >= 4
-    && exprTokens[0].type === 'var' && exprTokens[0].value === '$wpdb'
-    && exprTokens[1].value === '->'
-    && exprTokens[2].type === 'ident' && exprTokens[2].value.toLowerCase() === 'prepare'
-    && exprTokens[3].value === '('
-  ) {
-    return true;
-  }
-  return false;
-}
-
-function isTaintedServerAccess(tokens, idx) {
-  const t = tokens[idx];
-  if (!t || t.type !== 'var' || t.value !== '$_SERVER') return false;
-  if (!tokens[idx + 1] || tokens[idx + 1].value !== '[') return false;
-  const keyTok = tokens[idx + 2];
-  if (!keyTok || keyTok.type !== 'string') return false;
-  const key = keyTok.value.toLowerCase();
-  return key.startsWith('http_') || TAINTED_SERVER_KEYS.has(key);
-}
-
-function isBooleanComparisonExpr(exprTokens) {
-  if (!exprTokens || exprTokens.length === 0) return false;
-  if (exprTokens[0].type === 'ident' && BOOL_PREDICATES.has(exprTokens[0].value.toLowerCase()) && exprTokens[1] && exprTokens[1].value === '(') {
-    if (findMatchingDelim(exprTokens, 1, '(', ')') === exprTokens.length - 1) return true;
-  }
-  let paren = 0;
-  let bracket = 0;
-  for (let i = 0; i < exprTokens.length; i += 1) {
-    const v = exprTokens[i].value;
-    if (v === '(') paren += 1;
-    else if (v === ')') paren -= 1;
-    else if (v === '[') bracket += 1;
-    else if (v === ']') bracket -= 1;
-    else if (paren === 0 && bracket === 0 && COMPARISON_OPS.has(v)) return true;
-  }
-  return false;
-}
-
-function scanExprEnd(tokens, startIdx) {
-  let end = startIdx;
-  let paren = 0;
-  let bracket = 0;
-  let brace = 0;
-  while (end < tokens.length) {
-    const v = tokens[end].value;
-    if (v === '(') paren += 1;
-    else if (v === ')') { if (paren === 0) break; paren -= 1; }
-    else if (v === '[') bracket += 1;
-    else if (v === ']') { if (bracket === 0) break; bracket -= 1; }
-    else if (v === '{') brace += 1;
-    else if (v === '}') { if (brace === 0) break; brace -= 1; }
-    else if ((v === ';' || v === ',') && paren === 0 && bracket === 0 && brace === 0) break;
-    end += 1;
-  }
-  return end;
-}
-
-function exprTaintSource(exprTokens, taintedVars, taintReturningFns) {
+function exprTaintSource(exprTokens, taintedVars, taintReturningFns, opts = {}) {
   if (!exprTokens || exprTokens.length === 0) return null;
-  if (isSanitizedExpr(exprTokens)) return null;
+  const sanitizers = opts.sanitizers || SQL_SANITIZERS;
+  const allowNumericCast = opts.allowNumericCast !== false;
+  const ternary = splitTopLevelTernary(exprTokens);
+  if (ternary) {
+    const thenSrc = ternary.thenExpr.length > 0
+      ? exprTaintSource(ternary.thenExpr, taintedVars, taintReturningFns, opts)
+      : exprTaintSource(ternary.cond, taintedVars, taintReturningFns, opts);
+    if (thenSrc) return thenSrc;
+    return exprTaintSource(ternary.elseExpr, taintedVars, taintReturningFns, opts);
+  }
+  if (isSanitizedExpr(exprTokens, sanitizers, allowNumericCast)) return null;
 
   for (let i = 0; i < exprTokens.length; i += 1) {
     const t = exprTokens[i];
-    if (t.type === 'ident' && SQL_SANITIZERS.has(t.value.toLowerCase()) && exprTokens[i + 1] && exprTokens[i + 1].value === '(') {
+    if (allowNumericCast && t.value === '(' && exprTokens[i + 2] && exprTokens[i + 2].value === ')') {
+      const castType = String(exprTokens[i + 1].value || '').toLowerCase();
+      if (castType === 'int' || castType === 'integer' || castType === 'float' || castType === 'double' || castType === 'bool' || castType === 'boolean') {
+        const nextTok = exprTokens[i + 3];
+        if (nextTok && nextTok.type === 'var') {
+          i += 3;
+          if (exprTokens[i + 1] && exprTokens[i + 1].value === '[') i = findMatchingDelim(exprTokens, i + 1, '[', ']');
+          continue;
+        }
+      }
+    }
+    if (t.type === 'ident' && (t.value.toLowerCase() === 'htmlentities' || t.value.toLowerCase() === 'htmlspecialchars')
+        && exprTokens[i + 1] && exprTokens[i + 1].value === '(') {
+      const closeIdx = findMatchingDelim(exprTokens, i + 1, '(', ')');
+      if (hasEntQuotesFlag(exprTokens, i + 1, closeIdx)) { i = closeIdx; continue; }
+      if (opts.includeXssHelpers) return `${t.value}(missing ENT_QUOTES)`;
+    }
+    if (t.type === 'ident' && t.value.toLowerCase() === 'array_map' && exprTokens[i + 1] && exprTokens[i + 1].value === '(') {
+      const closeIdx = findMatchingDelim(exprTokens, i + 1, '(', ')');
+      const mapArgs = splitTopLevelArgs(exprTokens, i + 2, closeIdx);
+      const cb = mapArgs[0] && mapArgs[0][0];
+      if (cb && cb.type === 'string' && sanitizers.has(cb.value.replace(/^\\+/, '').toLowerCase())) {
+        i = closeIdx;
+        continue;
+      }
+    }
+    if (t.type === 'ident' && (sanitizers.has(t.value.toLowerCase()) || BOOL_PREDICATES.has(t.value.toLowerCase()))
+        && exprTokens[i + 1] && exprTokens[i + 1].value === '(') {
       i = findMatchingDelim(exprTokens, i + 1, '(', ')');
       continue;
     }
-    if (
-      t.type === 'var' && t.value === '$wpdb'
-      && exprTokens[i + 1] && exprTokens[i + 1].value === '->'
-      && exprTokens[i + 2] && exprTokens[i + 2].value.toLowerCase() === 'prepare'
-      && exprTokens[i + 3] && exprTokens[i + 3].value === '('
-    ) {
-      i = findMatchingDelim(exprTokens, i + 3, '(', ')');
+    if (t.type === 'var' && t.value === '$wpdb' && exprTokens[i + 1] && exprTokens[i + 1].value === '->'
+        && exprTokens[i + 2] && exprTokens[i + 2].value.toLowerCase() === 'prepare'
+        && exprTokens[i + 3] && exprTokens[i + 3].value === '(') {
+      const closeIdx = findMatchingDelim(exprTokens, i + 3, '(', ')');
+      const prepArgs = splitTopLevelArgs(exprTokens, i + 4, closeIdx);
+      const fmtSrc = exprTaintSource(prepArgs[0] || [], taintedVars, taintReturningFns, opts);
+      if (fmtSrc) return fmtSrc;
+      i = closeIdx;
       continue;
+    }
+    if (t.type === 'ident' && t.value.toLowerCase() === 'apply_filters' && exprTokens[i + 1] && exprTokens[i + 1].value === '(') {
+      const closeIdx = findMatchingDelim(exprTokens, i + 1, '(', ')');
+      const filterArgs = splitTopLevelArgs(exprTokens, i + 2, closeIdx);
+      const valSrc = filterArgs[1] ? exprTaintSource(filterArgs[1], taintedVars, taintReturningFns, opts) : null;
+      if (valSrc) return valSrc;
+      i = closeIdx;
+      continue;
+    }
+    if (t.type === 'ident' && t.value.toLowerCase() === 'file_get_contents' && exprTokens[i + 1] && exprTokens[i + 1].value === '(') {
+      const closeIdx = findMatchingDelim(exprTokens, i + 1, '(', ')');
+      const fgArgs = splitTopLevelArgs(exprTokens, i + 2, closeIdx);
+      if (fgArgs[0] && fgArgs[0].length === 1 && fgArgs[0][0].type === 'string' && fgArgs[0][0].value.toLowerCase() === 'php://input') {
+        return 'php://input';
+      }
+    }
+    if (t.type === 'ident' && t.value.toLowerCase() === 'filter_input' && exprTokens[i + 1] && exprTokens[i + 1].value === '(') {
+      const closeIdx = findMatchingDelim(exprTokens, i + 1, '(', ')');
+      const fiArgs = splitTopLevelArgs(exprTokens, i + 2, closeIdx);
+      const srcConst = fiArgs[0] && fiArgs[0][0] && fiArgs[0][0].type === 'ident' ? fiArgs[0][0].value.toLowerCase() : '';
+      const filterConst = fiArgs[2] && fiArgs[2][0] && fiArgs[2][0].type === 'ident' ? fiArgs[2][0].value.toLowerCase() : '';
+      if (FILTER_INPUT_SOURCES.has(srcConst) && !(allowNumericCast && FILTER_SAFE_TYPES.has(filterConst))) {
+        return `filter_input(${fiArgs[0][0].value})`;
+      }
+      i = closeIdx;
+      continue;
+    }
+    if (t.type === 'ident' && /^(?:request|httprequest|input)$/i.test(t.value)
+        && exprTokens[i + 1] && exprTokens[i + 1].value === '::'
+        && exprTokens[i + 2] && exprTokens[i + 2].type === 'ident'
+        && /^(?:get|getparam|getvar|param|post|query|input)$/i.test(exprTokens[i + 2].value)
+        && exprTokens[i + 3] && exprTokens[i + 3].value === '(') {
+      return `${t.value}::${exprTokens[i + 2].value}()`;
+    }
+    if (opts.includeXssHelpers) {
+      if (isImplicitRequestUriHelper(exprTokens, i)) return `${t.value}(REQUEST_URI)`;
+      const hdrGetter = isClientHeaderGetterCall(exprTokens, i);
+      if (hdrGetter) return hdrGetter;
+      if (t.type === 'ident' && UNESCAPE_FNS.has(t.value.toLowerCase()) && exprTokens[i + 1] && exprTokens[i + 1].value === '(') {
+        return `${t.value}()`;
+      }
+    }
+    if (opts.includeStoredOptionXss) {
+      const optSrc = isUnescapedStoredOption(exprTokens, i);
+      if (optSrc) return optSrc;
+    }
+    if (isRestRequestCall(exprTokens, i)) {
+      if (opts.includeRestRequest) return `${t.value}->${exprTokens[i + 2].value}()`;
+    }
+    if (opts.includeRestRequest && t.type === 'var' && (t.value === '$request' || t.value === '$req') && exprTokens[i + 1] && exprTokens[i + 1].value === '[') {
+      return `${t.value}[]`;
     }
     if (t.type === 'ident' && exprTokens[i + 1] && exprTokens[i + 1].value === '(') {
       const lower = t.value.toLowerCase();
@@ -163,15 +168,50 @@ function exprTaintSource(exprTokens, taintedVars, taintReturningFns) {
       }
     }
   }
+
+  if (opts.requireHtmlEscape) {
+    for (let i = 0; i < exprTokens.length; i += 1) {
+      const t = exprTokens[i];
+      if (allowNumericCast && t.value === '(' && exprTokens[i + 2] && exprTokens[i + 2].value === ')') {
+        const castType = String(exprTokens[i + 1].value || '').toLowerCase();
+        if (castType === 'int' || castType === 'integer' || castType === 'float' || castType === 'double' || castType === 'bool' || castType === 'boolean') {
+          i += 3;
+          continue;
+        }
+      }
+      if (t.type === 'ident' && (t.value.toLowerCase() === 'htmlentities' || t.value.toLowerCase() === 'htmlspecialchars')
+          && exprTokens[i + 1] && exprTokens[i + 1].value === '(') {
+        const closeIdx = findMatchingDelim(exprTokens, i + 1, '(', ')');
+        if (hasEntQuotesFlag(exprTokens, i + 1, closeIdx)) { i = closeIdx; continue; }
+      }
+      if (t.type === 'ident' && (sanitizers.has(t.value.toLowerCase()) || BOOL_PREDICATES.has(t.value.toLowerCase())
+          || t.value.toLowerCase() === '__' || t.value.toLowerCase() === '_x' || t.value.toLowerCase() === '_n')
+          && exprTokens[i + 1] && exprTokens[i + 1].value === '(') {
+        i = findMatchingDelim(exprTokens, i + 1, '(', ')');
+        continue;
+      }
+      if (t.type === 'var' && !isLiteralVar(opts, taintedVars, t.value)) return t.value;
+      if (t.type === 'string' && Array.isArray(t.interpolatedVars)) {
+        const live = t.interpolatedVars.find((iv) => !isLiteralVar(opts, taintedVars, iv.name));
+        if (live) return live.raw;
+      }
+      if (t.type === 'ident' && exprTokens[i + 1] && exprTokens[i + 1].value === '(') {
+        const lw = t.value.toLowerCase();
+        if (lw !== 'array' && lw !== 'trim' && lw !== 'strtolower' && lw !== 'strtoupper') return `${t.value}()`;
+      }
+      if (t.type === 'ident' && exprTokens[i + 1] && exprTokens[i + 1].value === '::'
+          && exprTokens[i + 2] && exprTokens[i + 2].type === 'ident' && exprTokens[i + 3] && exprTokens[i + 3].value === '(') {
+        return `${t.value}::${exprTokens[i + 2].value}()`;
+      }
+    }
+  }
   return null;
 }
 
-function analyzePhpTaintInSlice(tokens, findings, taintReturningFns, onReturn) {
-  const tainted = new Map();
+function analyzePhpTaintInSlice(tokens, findings, taintReturningFns, onReturn, initialTaint = null) {
+  const tainted = new Map(initialTaint || []);
   for (let i = 0; i < tokens.length; i += 1) {
     const t = tokens[i];
-
-    // foreach (<iterable> as [$key =>] [&]$val): propagate iterable taint into loop bindings
     if (t.type === 'ident' && t.value.toLowerCase() === 'foreach' && tokens[i + 1] && tokens[i + 1].value === '(') {
       const closeParen = findMatchingDelim(tokens, i + 1, '(', ')');
       let asIdx = -1;
@@ -196,7 +236,6 @@ function analyzePhpTaintInSlice(tokens, findings, taintReturningFns, onReturn) {
       continue;
     }
 
-    // Array-element assignment: $arr[...] = <expr>;
     if (t.type === 'var' && !SUPERGLOBALS.has(t.value) && tokens[i + 1] && tokens[i + 1].value === '[') {
       const closeBr = findMatchingDelim(tokens, i + 1, '[', ']');
       const op = tokens[closeBr + 1] && tokens[closeBr + 1].value;
@@ -208,7 +247,6 @@ function analyzePhpTaintInSlice(tokens, findings, taintReturningFns, onReturn) {
       continue;
     }
 
-    // Variable assignment: $x = <expr>; or $x .= <expr>; or $x ??= <expr>;
     if (
       t.type === 'var' && !SUPERGLOBALS.has(t.value)
       && tokens[i + 1]
@@ -230,7 +268,6 @@ function analyzePhpTaintInSlice(tokens, findings, taintReturningFns, onReturn) {
 
     if (!findings) continue;
 
-    // Sink 1: $wpdb->query(...) / get_results / get_var / get_row / get_col
     if (
       t.type === 'var' && t.value === '$wpdb'
       && tokens[i + 1] && tokens[i + 1].value === '->'
@@ -253,7 +290,6 @@ function analyzePhpTaintInSlice(tokens, findings, taintReturningFns, onReturn) {
       continue;
     }
 
-    // Sink 2: define('CONST', $untrusted) — untrusted constant injection
     if (t.type === 'ident' && t.value.toLowerCase() === 'define' && tokens[i + 1] && tokens[i + 1].value === '(') {
       const closeParen = findMatchingDelim(tokens, i + 1, '(', ')');
       const args = splitTopLevelArgs(tokens, i + 2, closeParen);
@@ -271,6 +307,7 @@ function analyzePhpTaintInSlice(tokens, findings, taintReturningFns, onReturn) {
       }
     }
   }
+  return tainted;
 }
 
 function collectTaintReturningFunctions(namedFns) {
@@ -288,9 +325,15 @@ function collectTaintReturningFunctions(namedFns) {
 }
 
 module.exports = {
+  tokensOutsideFunctions,
   SUPERGLOBALS,
+  SQL_SANITIZERS,
   findMatchingDelim,
+  findMatchingDelimExact,
   splitTopLevelArgs,
+  scanExprEnd,
+  exprTaintSource,
+  isBooleanComparisonExpr,
   analyzePhpTaintInSlice,
   collectTaintReturningFunctions,
 };

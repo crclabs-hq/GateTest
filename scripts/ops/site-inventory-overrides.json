@@ -188,7 +188,6 @@
   "/api/playground/scan": {"probe":"mount","expect":[405]},
   "/api/playground/scan/stream": {"probe":"mount","expect":[405]},
   "/api/playground/share": {"probe":"mount","expect":[405]},
-  "/api/web/share": {"probe":"mount","expect":[405]},
   "/api/recipes": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
   "/api/releases/notify": {"probe":"mount","expect":[405]},
   "/api": {"probe":"read","expect":[200]},

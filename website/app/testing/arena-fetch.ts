@@ -44,11 +44,6 @@ export function getLastGoodSnapshot(): { prs: PullRequest[]; fetchedAt: number }
   return lastGoodSnapshot;
 }
 
-/** Test-only: clear the module-level cache between test cases. */
-export function _resetArenaSnapshotForTest(): void {
-  lastGoodSnapshot = null;
-}
-
 export async function fetchArenaPRs(repo: string = ARENA_REPO): Promise<ArenaFetchResult> {
   const token = getGithubToken();
   const path = `/repos/${repo}/pulls?state=all&per_page=100&sort=created&direction=desc`;

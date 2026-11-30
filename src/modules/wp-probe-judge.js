@@ -82,7 +82,7 @@ function viewOf(res) {
  * An error status (>= 400) carrying a block-page signature, a 429, or a short
  * 2xx interstitial page. A full page that merely contains a captcha widget is
  * not a challenge. `strict` (the baseline request) also treats a bare
- * 401/403/503/5xx as blocked: every unknown path being refused leaves nothing
+ * 401/403/405/5xx as blocked: every unknown path being refused leaves nothing
  * to compare against.
  */
 function blockedReason(res, strict) {
@@ -95,20 +95,15 @@ function blockedReason(res, strict) {
     && ((INTERSTITIAL_TITLE_RE.test(head) && INTERSTITIAL_MARKER_RE.test(head)) || isChallengeHeader(res))) {
     return `a bot-protection interstitial page answered (HTTP ${status})`;
   }
-  if (strict && (status === 401 || status === 403 || status === 405 || status === 503 || status >= 500)) {
+  if (strict && (status === 401 || status === 403 || status === 405 || status >= 500)) {
     return `unknown paths answer HTTP ${status}, so the site blocks or fails the scanner`;
   }
   return null;
 }
 
-/**
- * One control request to an address that cannot exist. `kind` 'file' asks for a random .php file, 'dir' for a random
- * directory: a site that treats the two differently (a framework that 404s files and catches routes) is judged on both.
- */
-async function baselineProbe(probe, base, timeoutMs, kind = 'file') {
+async function baselineProbe(probe, base, timeoutMs) {
   const token = crypto.randomBytes(8).toString('hex');
-  const target = kind === 'dir' ? `${base}/gt-baseline-${token}/` : `${base}/gt-baseline-${token}.php`;
-  try { return { res: await probe(target, { timeoutMs }) }; } catch (err) {
+  try { return { res: await probe(`${base}/gt-baseline-${token}`, { timeoutMs }) }; } catch (err) {
     return { err: diagnosticText(err) || 'request failed' };
   }
 }
@@ -119,7 +114,7 @@ async function baselineProbe(probe, base, timeoutMs, kind = 'file') {
  * shape). Returns { soft, fps, redirect } or { notChecked: reason }.
  */
 async function learnBaseline(probe, base, timeoutMs) {
-  const tries = [await baselineProbe(probe, base, timeoutMs, 'file'), await baselineProbe(probe, base, timeoutMs, 'dir')];
+  const tries = [await baselineProbe(probe, base, timeoutMs), await baselineProbe(probe, base, timeoutMs)];
   for (const t of tries) {
     if (t.err) return { notChecked: 'the baseline request failed, so no probe could be judged', diagnostic: t.err };
     const reason = blockedReason(t.res, true);
@@ -127,7 +122,23 @@ async function learnBaseline(probe, base, timeoutMs) {
   }
   const soft = tries.filter((t) => t.res.status >= 200 && t.res.status < 300);
   const redirect = tries.every((t) => t.res.status >= 300 && t.res.status < 400);
-  return { statuses: tries.map((t) => t.res.status), soft: soft.length > 0, fps: soft.map((t) => viewOf(t.res)), redirect, target: redirect ? redirectTarget(tries[0].res, base) : '' };
+  return { soft: soft.length > 0, fps: soft.map((t) => viewOf(t.res)), redirect, target: redirect ? redirectTarget(tries[0].res, base) : '' };
+}
+
+/**
+ * Does the site refuse an address that cannot exist? Then "this path did not answer" proves nothing about
+ * the path, and an absence verdict is NOT CHECKED. Returns the reason, or null when absence means absence.
+ */
+async function refusalReason(probe, base, timeoutMs) {
+  const { res } = await baselineProbe(probe, base, timeoutMs);
+  return res ? blockedReason(res, true) : null;
+}
+
+/** Why a 2xx or an absence on this site proves nothing: it refuses, redirects or answers 200 to everything. Null when it can be judged. */
+function unjudgeableReason(baseline) {
+  if (baseline.notChecked) return baseline.notChecked;
+  if (baseline.redirect) return redirectReason(baseline);
+  return baseline.soft ? 'this site answers every address the same way, so the address test cannot tell whether this path exists' : null;
 }
 
 /** origin + path of a redirect's Location (no query string, no fragment), or ''. */
@@ -174,26 +185,6 @@ function classifyProbe(kind, res, baseline) {
   return 'unclassified';
 }
 
-/** Why a site cannot be judged by what its addresses answer, or null when it can: refuses everything, redirects everything, or answers 200 to everything. */
-const CATCH_ALL_REASON = 'this site answers every address the same way, so the address test cannot tell whether this path exists';
-function untestableReason(baseline) {
-  if (!baseline) return null;
-  if (baseline.notChecked) return baseline.notChecked;
-  if (baseline.redirect) return redirectReason(baseline);
-  if (baseline.soft) return CATCH_ALL_REASON;
-  return null;
-}
-
-/**
- * Positive evidence that the site is WordPress, recorded by a module that verified it from CONTENT (a login form in the
- * body, the xmlrpc.php fingerprint text, the readme's WordPress heading, a users API in WordPress's own shape). The
- * scan result reads these, never a bare status. One definition: the state builder looks for exactly this prefix.
- */
-const WP_EVIDENCE_PREFIX = 'wp-evidence:';
-function addWpEvidence(result, signal) {
-  result.addCheck(`${WP_EVIDENCE_PREFIX}${signal}`, true, { severity: 'info', message: `WordPress confirmed from content: ${signal}` });
-}
-
 /** A passing info check the verdict (src/core/not-checked.js) files as NOT CHECKED. */
 function addNotChecked(result, name, message, err) {
   result.addCheck(name, true, failureDetails(message, err, { severity: 'info', notChecked: true }));
@@ -235,4 +226,4 @@ function isWebRoot(dir) {
   return has('wp-load.php') && has('wp-includes');
 }
 
-module.exports = { CATCH_ALL_REASON, WP_EVIDENCE_PREFIX, untestableReason, addWpEvidence, redirectReason, learnBaseline, classifyProbe, blockedReason, viewOf, addNotChecked, fetchPrefix, isWebRoot };
+module.exports = { redirectReason, refusalReason, unjudgeableReason, learnBaseline, classifyProbe, blockedReason, viewOf, addNotChecked, fetchPrefix, isWebRoot };

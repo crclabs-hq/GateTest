@@ -14,8 +14,12 @@
  *   5. Return JSON suitable for the /wp landing page to render
  *
  * Free preview behaviour: by default returns only the top 3 highest-severity
- * findings, plus a `paywall: { remainingCount }` field. The full report
- * lands once payment is captured (Stripe wire-up follows).
+ * findings, plus a `paywall: { remainingCount }` field. The full report is
+ * returned only when checkFullReportAccessState (full-report-auth.ts) grants
+ * it: an admin request, or a Stripe Checkout Session that Stripe itself reports
+ * as paid (the WordPress Health Check, `wp_health` in checkout-tiers.ts). An
+ * unpaid session or an unreadable Stripe answer is denied or not checked, never
+ * granted. Checkout answers 503 while GATETEST_SALES_PAUSED is not "0".
  *
  * No account needed. No git access. Just a URL → report. An optional
  * per-request `auth: { headers, cookie }` (GT-F.43, validated by
@@ -218,24 +222,16 @@ export async function POST(req: NextRequest) {
   // paywall state (open or paused). Passing checks are no longer discarded
   // blindly: a "not checked" result arrives as a passing info check.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { buildWpScanResult, looksLikeWordPress } = require("@/app/wp/wp-scan-state") as {
-    buildWpScanResult: (args: { summary: unknown; fullReport: boolean; authenticatedScan: boolean; siteIsWordPress?: boolean | null }) => Record<string, unknown>;
-    looksLikeWordPress: (livePage: unknown) => boolean | null;
+  const { buildWpScanResult } = require("@/app/wp/wp-scan-state") as {
+    buildWpScanResult: (args: { summary: unknown; fullReport: boolean; authenticatedScan: boolean; livePage: unknown }) => Record<string, unknown>;
   };
 
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { withShareLink } = require("@/app/lib/web-scan-share") as {
-    withShareLink: (result: Record<string, unknown>, origin: string, surface?: string) => Record<string, unknown>;
-  };
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { siteUrl } = require("@/app/lib/site-url") as { siteUrl: (path?: string) => string };
-  const scanned = Object.freeze({
+  return NextResponse.json({
     targetUrl,
     scannedAt: new Date().toISOString(),
     duration: Date.now() - startTime,
-    ...buildWpScanResult({ summary, fullReport, authenticatedScan: Boolean(sanitizedAuth), siteIsWordPress: looksLikeWordPress(livePage) }),
+    ...buildWpScanResult({ summary, fullReport, authenticatedScan: Boolean(sanitizedAuth), livePage }),
   });
-  return NextResponse.json(withShareLink(scanned, siteUrl(), "wp"));
 }
 
 export async function GET() {

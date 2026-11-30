@@ -30,7 +30,7 @@ export interface PlatformHealthReading {
   healthNotes: string[];
 }
 
-export async function readPlatformHealth(input: { sql: unknown; commit: string; builtAt: string | null; browser?: { state?: string } | null }): Promise<PlatformHealthReading> {
+export async function readPlatformHealth(input: { sql: unknown; commit: string; builtAt: string | null }): Promise<PlatformHealthReading> {
   let verdict: Verdict | null = null;
   try {
     verdict = composeHealth(await getRequiredCheckResults());
@@ -50,6 +50,6 @@ export async function readPlatformHealth(input: { sql: unknown; commit: string; 
   } catch {
     selfScan = { status: "not_checked", reason: "not checked: the self-scan read failed" };
   }
-  const { healthy, healthReasons, healthNotes } = platformHealth.computePlatformHealth({ verdict, backups, selfScan, builtAt: input.builtAt, browser: input.browser });
+  const { healthy, healthReasons, healthNotes } = platformHealth.computePlatformHealth({ verdict, backups, selfScan, builtAt: input.builtAt });
   return { verdict, backups, selfScan, healthy, healthReasons, healthNotes };
 }

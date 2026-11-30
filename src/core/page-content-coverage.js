@@ -20,22 +20,11 @@
  */
 
 const { guardedFetch } = require('./guarded-fetch');
-const { assessPageContent, bodyOf, DOMINANT_TEXT_MAX } = require('./page-content-assess');
+const { assessPageContent, bodyOf, DOMINANT_TEXT_MAX, unreachableCoverage } = require('./page-content-assess');
 
 const MAX_IFRAMES = 3;
 const IFRAME_FETCH_TIMEOUT_MS = 5000;
 const IFRAME_BODY_CAP = 1024 * 1024;
-
-/**
- * Why an iframe fetch failed, from a closed set. The guard's own `reason` can carry the address a
- * name resolved to; a hosted scan must not repeat it. Protocol and redirect refusals say so, any other
- * refusal is "blocked", and anything that is not a guard refusal is "error".
- */
-function closedFetchReason(err) {
-  const r = err && typeof err.reason === 'string' ? err.reason : '';
-  if (r === 'unsupported-protocol' || r === 'too-many-redirects') return r;
-  return r ? 'blocked' : 'error';
-}
 
 function notInspected(kind, reason) {
   return { inspected: false, kind, reason };
@@ -113,7 +102,7 @@ async function fetchIframeHtml(src, pageUrl, opts) {
     }
     return await readCapped(got.response, abs.pathname);
   } catch (err) {
-    return notInspected('iframe-unreachable', `iframe ${abs.pathname} could not be fetched (${closedFetchReason(err)})`);
+    return notInspected('iframe-unreachable', `iframe ${abs.pathname} could not be fetched (${err && err.reason ? err.reason : 'error'})`);
   } finally {
     clearTimeout(timer);
   }
@@ -135,11 +124,13 @@ async function loadFrame(frame, pageUrl, opts) {
  * most MAX_IFRAMES, depth 1) are inlined into the HTML the modules read.
  * Anything else makes the coverage not-inspected, with the reason.
  *
- * @param {{ url: string, html: string }} livePage
+ * @param {{ url: string, html: string, status?: number }|null} livePage  null when the page could not be fetched
  * @param {{ timeoutMs?: number, fetchImpl?: Function, allowPrivateNetwork?: boolean }} [opts]
  * @returns {Promise<{ livePage: object, coverage: { inspected: boolean, kind: string|null, reason: string|null, inlinedIframes: number } }>}
  */
 async function resolvePageContent(livePage, opts = {}) {
+  const unreachable = unreachableCoverage(livePage);
+  if (unreachable) return { livePage, coverage: unreachable };
   const a = assessPageContent(livePage.html);
   if (!a.dominantIframe) {
     return { livePage, coverage: { inspected: a.inspected, kind: a.kind, reason: a.reason, inlinedIframes: 0 } };

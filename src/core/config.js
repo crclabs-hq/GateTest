@@ -421,6 +421,7 @@ const DEFAULT_CONFIG = {
     // accessibility, seo, links, performance) plus the new WP-specific
     // modules that only make sense when scanning a real WP site.
     wp: [
+      'memory',
       'wpExposedFiles',
       'wpVersionLeak',
       'wpXmlrpcExposed',
@@ -503,6 +504,7 @@ const DEFAULT_CONFIG = {
     // hydration mismatches, and broken assets — the failures static
     // probing alone can't see.
     web: [
+      'memory',
       'webHeaders',
       'tlsSecurity',
       'cookieSecurity',
@@ -973,23 +975,6 @@ class GateTestConfig {
     this.config = this._loadConfig();
     this._applyArtifactEnvOverrides();
   }
-
-  /**
-   * The scan target, as DIRECT properties of the config a module receives.
-   *
-   * `set('targetUrl', url)` stores under `this.config` (the data), but the runner hands a module
-   * `Object.create(configInstance)` and the WordPress modules read `config.targetUrl || config.wpUrl`
-   * as plain properties (src/modules/wp-*.js, written 2026-05-13 against a contract that never
-   * existed). The two never met: every hosted /wp scan reported eleven modules "NOT CHECKED, no site
-   * URL was provided" even with the URL set (measured 2026-11-22). One accessor pair here closes it for
-   * every reader, direct or via get(); no module changed. Setters keep `config.targetUrl = url` working.
-   */
-  get targetUrl() { return this.config && this.config.targetUrl; }
-  set targetUrl(v) { this.set('targetUrl', v); }
-  get webUrl() { return this.config && this.config.webUrl; }
-  set webUrl(v) { this.set('webUrl', v); }
-  get wpUrl() { return this.config && this.config.wpUrl; }
-  set wpUrl(v) { this.set('wpUrl', v); }
 
   /**
    * `--report-dir` / `--no-artifacts` (bin/gatetest.js, complaint C22)

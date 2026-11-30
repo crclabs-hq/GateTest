@@ -208,8 +208,6 @@ describe('wpUserEnumerate — a catch-all page is not a confirmed username', () 
 describe('wpAdminProtection — absence of a visible marker is not a defect; core cookies are not judged', () => {
   const servers = {};
   const loginHandler = (cookies) => (req, res) => {
-    // The control probe's address does not exist: 404, as on a real WordPress site (a login redirect for every path is a catch-all).
-    if (/gt-baseline-/.test(req.url)) return send(res, 404, 'nf', 'text/plain');
     if (req.url === '/wp-login.php') {
       return send(res, 200, '<form id="loginform">Lost your password</form>', 'text/html', { 'Set-Cookie': cookies });
     }

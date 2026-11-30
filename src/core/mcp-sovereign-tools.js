@@ -4,9 +4,10 @@
  * Offline, zero-egress Sovereign Enterprise MCP tool handlers.
  *
  * Delegated from `bin/gatetest-mcp.mjs` so the MCP server stays modular while
- * exposing CycloneDX 1.6 AIBOM generation, PHP/WordPress AST security auditing,
- * IDE extension provenance/malware auditing, and SHA-pinned cross-VCS CI
- * attestation templates with zero network egress and zero checkout mutations.
+ * exposing all 17 zero-egress Sovereign Enterprise tools (6 core tools,
+ * 7 extended verification & compliance tools from `mcp-sovereign-extended.js`,
+ * and 4 compliance & posture tools from `mcp-sovereign-posture.js`) with zero
+ * network egress and zero checkout mutations.
  */
 
 const fs = require('node:fs');
@@ -18,11 +19,26 @@ const { TEMPLATE_CATALOG, readSovereignTemplate } = require('./sovereign-ci-temp
 const { verifyMergeAttestation } = require('./merge-attestation');
 const { verifyWithTrustBundle } = require('./trust-bundle');
 const { calibrateSovereignProvers } = require('./sovereign-calibration');
+const {
+  EXTENDED_SOVEREIGN_TOOL_NAMES,
+  EXTENDED_SOVEREIGN_TOOL_DEFS,
+  dispatchExtendedSovereignTool,
+} = require('./mcp-sovereign-extended');
+const {
+  POSTURE_MCP_TOOL_NAMES,
+  POSTURE_MCP_TOOLS,
+  dispatchPostureMcpTool,
+} = require('./mcp-sovereign-posture');
 
 const MAX_FILE_BYTES = 1024 * 1024;
 const SOVEREIGN_TOOL_NAMES = Object.freeze([
   'sovereign_aibom', 'sovereign_php_audit', 'sovereign_ide_audit',
   'sovereign_ci_template', 'sovereign_trust_verify', 'sovereign_calibrate',
+]);
+const ALL_SOVEREIGN_TOOL_NAMES = Object.freeze([
+  ...SOVEREIGN_TOOL_NAMES,
+  ...EXTENDED_SOVEREIGN_TOOL_NAMES,
+  ...POSTURE_MCP_TOOL_NAMES,
 ]);
 
 function jsonResult(payload) {
@@ -180,7 +196,7 @@ function handleSovereignCalibrate(args = {}) {
   });
 }
 
-function dispatchSovereignTool(name, args = {}) {
+function dispatchSovereignTool(name, args = {}, opts = {}) {
   switch (name) {
     case 'sovereign_aibom': return handleSovereignAibom(args);
     case 'sovereign_php_audit': return handleSovereignPhpAudit(args);
@@ -188,12 +204,20 @@ function dispatchSovereignTool(name, args = {}) {
     case 'sovereign_ci_template': return handleSovereignCiTemplate(args);
     case 'sovereign_trust_verify': return handleSovereignTrustVerify(args);
     case 'sovereign_calibrate': return handleSovereignCalibrate(args);
-    default: return null;
+    default: {
+      const ext = dispatchExtendedSovereignTool(name, args);
+      return ext !== null ? ext : dispatchPostureMcpTool(name, args, opts);
+    }
   }
 }
 
 module.exports = {
   SOVEREIGN_TOOL_NAMES,
+  EXTENDED_SOVEREIGN_TOOL_NAMES,
+  EXTENDED_SOVEREIGN_TOOL_DEFS,
+  POSTURE_MCP_TOOL_NAMES,
+  POSTURE_MCP_TOOLS,
+  ALL_SOVEREIGN_TOOL_NAMES,
   handleSovereignAibom,
   handleSovereignPhpAudit,
   handleSovereignIdeAudit,

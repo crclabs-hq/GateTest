@@ -60,7 +60,6 @@ const STEPS = Object.freeze([
   'build-lock',
   'npm-install-root',
   'npm-install-website',
-  'browser',
   'prebuild',
   'build',
   'migrate',

@@ -6,8 +6,12 @@
  */
 
 const path = require('path');
+const { neutralizeJsx } = require('./jsx-neutralize');
 
-const ALL_SINKS = new Set(['sql-query', 'shell-exec', 'code-eval', 'path-traversal', 'xss', 'open-redirect']);
+const ALL_SINKS = new Set([
+  'sql-query', 'shell-exec', 'code-eval', 'path-traversal', 'xss', 'open-redirect',
+  'prototype-pollution', 'redos',
+]);
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.jsx']);
 
@@ -41,18 +45,21 @@ function parseJsAst(code, filePath, parseIndex, tsOverride = null) {
       allowHashBang: true, allowReturnOutsideFunction: true,
       allowAwaitOutsideFunction: true, allowImportExportEverywhere: true,
     };
-    try {
-      const ast = ext === '.cjs'
-        ? acorn.parse(code, { ...opts, sourceType: 'script' })
-        : acorn.parse(code, { ...opts, sourceType: 'module' });
-      return { status: 'ok', ast, dialect: 'estree' };
-    } catch {
-      try {
-        return { status: 'ok', ast: acorn.parse(code, { ...opts, sourceType: 'script' }), dialect: 'estree' };
-      } catch (err) {
-        return { status: 'parse_error', ast: null, dialect: null, error: err.message };
+    const goals = ext === '.cjs' ? ['script'] : ['module', 'script'];
+    const attempt = (src) => {
+      let lastErr = null;
+      for (const sourceType of goals) {
+        try { return { ast: acorn.parse(src, { ...opts, sourceType }) }; } catch (err) { lastErr = err; }
       }
-    }
+      return { err: lastErr };
+    };
+    const plain = attempt(code);
+    if (plain.ast) return { status: 'ok', ast: plain.ast, dialect: 'estree' };
+    // JSX is legal in plain .js (CRA, Next.js, Vite). Read it with each JSX element
+    // reduced to its expressions; a file that still fails stays a parse_error (NOT CHECKED).
+    const jsx = attempt(neutralizeJsx(code));
+    if (jsx.ast) return { status: 'ok', ast: jsx.ast, dialect: 'estree' };
+    return { status: 'parse_error', ast: null, dialect: null, error: plain.err.message };
   }
 
   if (TS_EXTS.has(ext)) {
@@ -69,7 +76,7 @@ function parseJsAst(code, filePath, parseIndex, tsOverride = null) {
   return { status: 'unsupported_language', ast: null, dialect: null };
 }
 
-const REQUEST_SOURCE_RE = /^(?:req|request)\.(?:body|query|params|headers)(?:\.|\[|$)|^ctx\.request\.(?:body|query|params)(?:\.|\[|$)|^(?:event|evt|e)\.body(?:\.|\[|$)|^c\.req\.(?:body|query|param)(?:\(\)|\.|\[|$)|^context\.request\.body(?:\.|\[|$)/;
+const REQUEST_SOURCE_RE = /^(?:this\.)?(?:req|request)\.(?:body|query|params|headers)(?:\.|\[|$)|^ctx\.request\.(?:body|query|params)(?:\.|\[|$)|^(?:event|evt|e)\.body(?:\.|\[|$)|^c\.req\.(?:body|query|param)(?:\(\)|\.|\[|$)|^context\.request\.body(?:\.|\[|$)/;
 
 const NUMERIC_SANITIZERS = new Set(['Number', 'parseInt', 'parseFloat', 'Boolean', 'BigInt']);
 const SQL_IDENT_SANITIZERS = new Set([
@@ -79,7 +86,7 @@ const SQL_IDENT_SANITIZERS = new Set([
 const XSS_SANITIZERS = new Set(['sanitize', 'sanitizeHtml', 'sanitiseHtml', 'escapeHtml', 'escapeHTML', 'xss']);
 const REDIRECT_SANITIZERS = new Set([
   'safeRedirect', 'safeReturnTo', 'safeNext', 'safeUrl', 'safePath',
-  'collapseLeadingSlashes', 'stripLeadingSlashes', 'normalizeRedirectUrl', 'sanitizeRedirectUrl',
+  'stripLeadingSlashes', 'normalizeRedirectUrl', 'sanitizeRedirectUrl',
 ]);
 
 const DB_RECEIVER_RE = /(?:^|\.)(?:[\w$]*(?:db|Db|DB|[Dd]atabase|[Cc]lient|[Pp]ool|[Cc]onn|[Cc]onnection|knex|[Ss]ql|SQL|prisma|tx|trx|[Ss]tmt|[Ss]tatement|sqlite|[Cc]ursor))$/;
@@ -96,12 +103,15 @@ function cloneTaintWithSanitizers(taint, extraSanitizers) {
 }
 
 function extendTaint(taint, hop) {
-  return {
+  const out = {
     source: taint.source,
     line: taint.line,
     path: taint.path[taint.path.length - 1] === hop ? [...taint.path] : [...taint.path, hop],
     sanitizedFor: new Set(taint.sanitizedFor),
   };
+  if (taint.isReferer) out.isReferer = true;
+  if (taint.encodedUrl) out.encodedUrl = true;
+  return out;
 }
 
 function mergeTaints(a, b) {
@@ -111,13 +121,20 @@ function mergeTaints(a, b) {
   for (const s of a.sanitizedFor) {
     if (b.sanitizedFor.has(s)) bothSanitized.add(s);
   }
-  return { source: a.source, line: a.line, path: [...a.path], sanitizedFor: bothSanitized };
+  const out = { source: a.source, line: a.line, path: [...a.path], sanitizedFor: bothSanitized };
+  if (a.isReferer && b.isReferer) out.isReferer = true;
+  if (a.encodedUrl && b.encodedUrl) out.encodedUrl = true;
+  return out;
 }
 
 function cloneEnv(env) {
   const out = new Map();
   for (const [k, v] of env) {
-    out.set(k, v ? { source: v.source, line: v.line, path: [...v.path], sanitizedFor: new Set(v.sanitizedFor) } : null);
+    if (!v) { out.set(k, null); continue; }
+    const copy = { source: v.source, line: v.line, path: [...v.path], sanitizedFor: new Set(v.sanitizedFor) };
+    if (v.isReferer) copy.isReferer = true;
+    if (v.encodedUrl) copy.encodedUrl = true;
+    out.set(k, copy);
   }
   return out;
 }
@@ -340,6 +357,14 @@ function redirectArgIsSafeLiteralShape(arg) {
   return false;
 }
 
+function isRefererHeaderCall(callNode) {
+  if (!callNode || callNode.type !== 'CallExpression') return false;
+  const cp = memberPath(callNode.callee) || '';
+  if (!/^(?:this\.)?(?:req|request)\.(?:get|header)$/.test(cp) && cp !== 'ctx.get' && cp !== 'c.req.header') return false;
+  const a0 = callNode.arguments && callNode.arguments[0];
+  return Boolean(a0 && a0.type === 'Literal' && typeof a0.value === 'string' && /^referr?er$/i.test(a0.value));
+}
+
 function isRequestSourceCall(callNode) {
   if (!callNode || callNode.type !== 'CallExpression') return false;
   const cp = memberPath(callNode.callee) || '';
@@ -348,7 +373,62 @@ function isRequestSourceCall(callNode) {
     const argPath = memberPath(arg0) || '';
     if (/^(?:this\.)?(?:req|request)$/.test(argPath)) return true;
   }
+  if (/^(?:this\.)?(?:req|request)\.(?:get|header)$/.test(cp) || cp === 'ctx.get' || cp === 'c.req.header') {
+    return true;
+  }
   return false;
+}
+
+function paramNamesOf(fnNode) {
+  return (fnNode.params || []).map((p) => {
+    if (!p) return null;
+    if (p.type === 'Identifier') return p.name;
+    if (p.type === 'AssignmentPattern' && p.left && p.left.type === 'Identifier') return p.left.name;
+    if (p.type === 'RestElement' && p.argument && p.argument.type === 'Identifier') return p.argument.name;
+    return null;
+  });
+}
+
+function collectNamedFunctions(program) {
+  const fns = new Map();
+  function visit(node) {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'FunctionDeclaration' && node.id && node.id.name) {
+      fns.set(node.id.name, { name: node.id.name, node, params: paramNamesOf(node) });
+    } else if (node.type === 'VariableDeclaration') {
+      for (const decl of node.declarations || []) {
+        if (decl.id && decl.id.type === 'Identifier' && decl.init
+            && (decl.init.type === 'FunctionExpression' || decl.init.type === 'ArrowFunctionExpression')) {
+          fns.set(decl.id.name, { name: decl.id.name, node: decl.init, params: paramNamesOf(decl.init) });
+        }
+      }
+    } else if (node.type === 'ExportNamedDeclaration' && node.declaration) {
+      visit(node.declaration);
+      return;
+    }
+    for (const key of Object.keys(node)) {
+      if (key === 'loc' || key === 'range') continue;
+      const val = node[key];
+      if (Array.isArray(val)) for (const item of val) visit(item);
+      else if (val && typeof val === 'object' && val.type) visit(val);
+    }
+  }
+  visit(program);
+  return fns;
+}
+
+function isQuoteDoublingCall(expr) {
+  if (!expr || expr.type !== 'CallExpression' || !expr.callee || expr.callee.type !== 'MemberExpression') return false;
+  const prop = expr.callee.property && expr.callee.property.name;
+  if (prop !== 'replace' && prop !== 'replaceAll') return false;
+  const args = expr.arguments || [];
+  if (args.length < 2) return false;
+  const a0 = args[0];
+  const a1 = args[1];
+  const targetsQuote = (a0 && a0.type === 'Literal' && a0.value === '"')
+    || (a0 && a0.type === 'Literal' && a0.regex && (a0.regex.pattern === '"' || a0.regex.pattern === '/"/g'));
+  const doublesQuote = a1 && a1.type === 'Literal' && a1.value === '""';
+  return Boolean(targetsQuote && doublesQuote);
 }
 
 module.exports = {
@@ -374,7 +454,10 @@ module.exports = {
   extractExitGuardSanitization,
   classifyCallSink,
   redirectArgIsSafeLiteralShape,
+  isRefererHeaderCall,
   isRequestSourceCall,
+  collectNamedFunctions,
+  isQuoteDoublingCall,
   loadTypeScript,
   parseJsAst,
 };

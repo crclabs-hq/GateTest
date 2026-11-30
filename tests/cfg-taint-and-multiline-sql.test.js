@@ -161,9 +161,12 @@ describe('AST CFG Dataflow Taint Engine (src/core/cfg-taint.js)', () => {
     assert.strictEqual(rVuln.findings[0].sink, 'open-redirect');
 
     const safeLoc = [
+      'function normalizeLeadingSlashes(str) {',
+      '  return str.replace(/^\\/+/, "/");',
+      '}',
       'function serveDirSafe(req, res) {',
       '  const parsed = parseurl.original(req);',
-      '  parsed.pathname = collapseLeadingSlashes(parsed.pathname + "/");',
+      '  parsed.pathname = normalizeLeadingSlashes(parsed.pathname + "/");',
       '  const target = url.format(parsed);',
       '  res.setHeader("Location", target);',
       '  res.setHeader("Content-Type", req.query.ct);',

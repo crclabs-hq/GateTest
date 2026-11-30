@@ -39,7 +39,6 @@ if (!fs.existsSync(TS_COMPILER_PATH)) {
 const ts = require(TS_COMPILER_PATH);
 
 const budget = require('../website/app/lib/web-scan-budget');
-process.env.GATETEST_SHARE_SIGNING_KEY = process.env.GATETEST_SHARE_SIGNING_KEY || 'test-share-key';
 const share = require('../website/app/lib/web-scan-share');
 const reasons = require('../website/app/lib/web-runtime-reasons');
 
@@ -211,7 +210,7 @@ describe('POST /api/web/scan — wall-clock budget (issue #768 item 1)', () => {
     for (const [label, get] of [['slow', () => slow], ['fast', () => fast]]) {
       it(`${label}: present, absolute, and it restores this exact result`, () => {
         const { body } = get().res;
-        assert.match(body.reportUrl, /^https?:\/\/[^/]+\/web\?s=[A-Za-z0-9_.-]+&ref=share$/);
+        assert.match(body.reportUrl, /^https?:\/\/[^/]+\/web\?s=[A-Za-z0-9_-]+&ref=share$/);
         const restored = share.decodeShareData(body.reportUrl.split('?s=')[1].split('&')[0]);
         assert.ok(restored, 'the link must decode (and not be expired)');
         assert.equal(restored.scanId, body.scanId);
@@ -309,31 +308,13 @@ describe('web-scan-share.js — reportUrl', () => {
     const url = share.buildReportUrl({ scanId: 'scn_1', findings: [] }, 'https://gatetest.example');
     assert.match(url, /^https:\/\/gatetest\.example\/web\?s=/);
     assert.equal(share.decodeShareData(url.split('?s=')[1].split('&')[0]).scanId, 'scn_1');
-    const old = share.encodeShareData({ scanId: 'scn_old', scannedAt: new Date().toISOString() });
+    const old = share.encodeShareData({ scanId: 'scn_old' });
     const realNow = Date.now;
     Date.now = () => realNow() + share.SHARE_EXPIRY_MS + 1000;
     try { assert.equal(share.decodeShareData(old), null); } finally { Date.now = realNow; }
   });
 
-  // web-scan-share.js compacts a result whose signed token is too long for our own server. The signer main ships now trims
-  // to its own 1800-character budget first (the real-signer test below), so the module's own fallback is exercised with a
-  // plain signer here: the same payload and the same assertions as before the signer changed.
-  function shareWithPlainSigner() {
-    const wp = require.resolve('../website/app/lib/web-scan-share');
-    const tp = require.resolve('../website/app/lib/share-token');
-    const savedShare = require.cache[wp];
-    const real = require.cache[tp].exports;
-    require.cache[tp].exports = {
-      ...real,
-      signShare: (r) => Buffer.from(JSON.stringify(r)).toString('base64url'),
-      verifyShare: (t) => { try { return { result: JSON.parse(Buffer.from(t, 'base64url').toString('utf8')) }; } catch { return { error: 'invalid' }; } },
-    };
-    delete require.cache[wp];
-    try { return require(wp); } finally { require.cache[tp].exports = real; delete require.cache[wp]; if (savedShare) require.cache[wp] = savedShare; }
-  }
-
   it('a full report too long for our own server is compacted, not handed out unusable', () => {
-    const share = shareWithPlainSigner(); // shadows the real-signer module for this test
     const big = {
       scanId: 'scn_big',
       healthScore: { score: 40, grade: 'F', summary: 's' },
@@ -346,23 +327,5 @@ describe('web-scan-share.js — reportUrl', () => {
     assert.equal(restored.findings.length, 40, 'every finding title survives');
     assert.equal(restored.findings[0].body, '');
     assert.equal(restored.healthScore.grade, 'F');
-  });
-
-  it('with the real signer a large result is trimmed to its token budget: the link still verifies on its own surface and says it was cut', () => {
-    const big = {
-      scanId: 'scn_big',
-      healthScore: { score: 40, grade: 'F', summary: 's' },
-      // Incompressible bodies: the signer deflates the result, so a repeated character would fit without reaching the cut.
-      findings: Array.from({ length: 40 }, (_, i) => ({ title: `finding ${i}`, module: 'seo', body: require('node:crypto').randomBytes(300).toString('hex') })),
-      moduleChecks: [{ module: 'seo', checks: Array.from({ length: 200 }, (_, i) => ({ name: `c${i}` })) }],
-    };
-    const url = share.buildReportUrl(big, 'https://gatetest.example');
-    assert.ok(url.length <= share.MAX_REPORT_URL_LENGTH, `${url.length} chars`);
-    const restored = share.decodeShareData(url.split('?s=')[1].split('&')[0]);
-    assert.ok(restored, 'a compacted link still verifies on its own surface (the surface stamp survives the headline-only form)');
-    assert.equal(restored.shareSurface, 'web');
-    assert.equal(restored.healthScore.grade, 'F');
-    assert.ok(restored.shareTrim, 'the cut is recorded, never silent');
-    assert.ok((restored.topFindings || []).length <= 8, 'a shared view keeps at most 8 findings');
   });
 });

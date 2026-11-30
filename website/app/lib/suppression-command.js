@@ -67,12 +67,13 @@ function isAuthorizedCommenter({ authorAssociation, userType }) {
   return ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(String(authorAssociation || '').toUpperCase());
 }
 
-function ghHeaders(token) {
+function ghHeaders(token, { json = false } = {}) {
   return {
     Authorization: `Bearer ${token}`,
     Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
     'User-Agent': USER_AGENT,
+    ...(json ? { 'Content-Type': 'application/json' } : {}),
   };
 }
 
@@ -199,4 +200,6 @@ module.exports = {
   isAuthorizedCommenter,
   applySuppression,
   recordSuppression,
+  fetchTimeoutSignal,
+  ghHeaders,
 };

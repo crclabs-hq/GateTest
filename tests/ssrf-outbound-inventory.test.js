@@ -188,7 +188,6 @@ const EXEMPT_SITES = [
   ["website/app/lib/github-app.ts", "https.request(", "options", VENDOR, 1],
   ["website/app/lib/gluecron-client.ts", "fetch(", "url", OPERATOR, 1],
   ["website/app/lib/mail-transport.js", "https.request(", "{ hostname: target.hostname, port: target.port || 443, path:", OPERATOR, 1],
-  ["website/app/lib/openai-client.ts", "fetch(", "ENDPOINT", VENDOR, 1],
   ["website/app/lib/ops-app/http.ts", "fetch(", "resolveSiblingUrl(sibling)", 'sibling registry constants (platform-siblings.js)', 1],
   ["website/app/lib/public-status-collect.ts", "fetch(", "siteUrl(\"/api/mcp\")", OWN, 1],
   ["website/app/lib/scan-executor.ts", "https.request(", "options", VENDOR, 1],
@@ -198,7 +197,6 @@ const EXEMPT_SITES = [
   ["website/app/lib/vercel-analytics-client.js", "fetch(", "`${VERCEL_API_BASE}/v6/deployments?${params}`", VENDOR, 1],
   ["website/app/lib/vercel-analytics-client.js", "fetch(", "`${VERCEL_API_BASE}/v1/deployments/${dep.uid}/events?${event", VENDOR, 1],
   ["website/app/lib/vercel-analytics-client.js", "fetch(", "`${VERCEL_API}/v1/web-analytics/vitals?${params}`", VENDOR, 1],
-  ["website/app/lib/vercel-analytics-client.js", "fetch(", "`${VERCEL_API}/v6/deployments?${params}`", VENDOR, 1],
 
 ];
 

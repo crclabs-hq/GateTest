@@ -153,7 +153,7 @@ function collectSourceFiles(root) {
   const walk = (dir) => {
     let entries;
     try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
+      entries = fs.readdirSync(dir, { withFileTypes: true }).sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0)); // codepoint order, not readdir order
     } catch {
       return; // error-ok — unreadable dir is skipped, never fatal
     }

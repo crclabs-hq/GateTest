@@ -234,13 +234,25 @@ function createLifetimeOracle(masked, raw = masked, opts = {}) {
     return !isPageGlobal(decl.kind, decl.at) || !externallyReferenced(flag);
   }
 
-  function positionBounded(idx, depth) {
-    if (depth > 12) return false;
+  // Three answers, ordered by how much they prove: B_ the code runs a bounded
+  // number of times, U_ nothing shows it (the caller is unknown: an export
+  // another file mentions, a function nobody here calls, a callback handed to
+  // a call this file cannot read), R_ the file shows it running again (a handler
+  // of a repeating event, a timer callback, a callback invoked from one, a loop).
+  // `runsBoundedly` is B_; `provenRepeating` is R_ - U_ is "can run again" for the
+  // quiet rules and "no evidence" for the blocking ones.
+  const B_ = 0;
+  const U_ = 1;
+  const R_ = 2;
+  const worse = (a, b) => (b > a ? b : a);
+
+  function positionStatus(idx, depth) {
+    if (depth > 12) return U_;
     const fn = innermost(idx);
-    if (!fn) return true;
+    if (!fn) return B_;
     const flag = onceGuardCovers(text, fn, idx);
-    if (flag && flagIsPrivate(flag)) return true;
-    return fnBounded(fn, depth + 1);
+    if (flag && flagIsPrivate(flag)) return B_;
+    return fnStatus(fn, depth + 1);
   }
 
   // Does every use of parameter `p` inside `g` invoke it at most once per
@@ -267,36 +279,58 @@ function createLifetimeOracle(masked, raw = masked, opts = {}) {
     return uses > 0;
   }
 
-  function argumentBounded(call, depth) {
+  // A use of `p` in `g` that runs again: inside a loop of `g`, or inside a
+  // function nested in `g` that itself repeats (a turbo:load arrow, a
+  // setInterval callback).
+  function paramRepeats(g, p, depth) {
+    if (!p) return false;
+    const body = text.slice(g.bodyStart, g.bodyEnd + 1);
+    const re = new RegExp(`(?<![\\w$.])${esc(p)}(?![\\w$])`, 'g');
+    let m;
+    while ((m = re.exec(body)) !== null) {
+      const at = g.bodyStart + m.index;
+      if (innermost(at) === g) { if (insideLoop(text, g.bodyStart, g.bodyEnd, at)) return true; continue; }
+      if (positionStatus(at, depth) === R_) return true;
+    }
+    return false;
+  }
+
+  function argumentStatus(call, depth) {
     const callee = call.callee || '';
     const last = callee.split('.').pop();
     if (last === 'addEventListener') {
-      if (call.argIndex !== 1) return false;
+      if (call.argIndex !== 1) return U_;
       const receiver = callee.split('.').slice(0, -1).join('.');
-      return isOneShotRegistration(text, rawText, call.callOpen, receiver);
+      return isOneShotRegistration(text, rawText, call.callOpen, receiver) ? B_ : R_;
     }
     // jQuery's DOM-ready: `$(fn)`, `jQuery(fn)`, `$(document).ready(fn)`.
-    if ((callee === '$' || callee === 'jQuery') && call.argIndex === 0) return true;
+    if ((callee === '$' || callee === 'jQuery') && call.argIndex === 0) return B_;
     if (callee === 'ready' && call.argIndex === 0) {
       const recv = text.slice(Math.max(0, call.calleeEnd - 5 - 40), call.calleeEnd - 4);
-      if (/(?:\$|jQuery)\s*\(\s*document\s*\)\s*\.\s*$/.test(recv)) return true;
+      if (/(?:\$|jQuery)\s*\(\s*document\s*\)\s*\.\s*$/.test(recv)) return B_;
     }
     // `a.b.forEach(` or `$(sel).each(` / `fetch(u).then(`: a method call.
     const calleeStart = call.calleeEnd - callee.length + 1;
     const isMethod = callee.includes('.') || /[)\]]\s*\.\s*$/.test(text.slice(Math.max(0, calleeStart - 40), calleeStart));
     const globalCall = !callee.includes('.') || /^(?:window|globalThis|self)\.[\w$]+$/.test(callee);
-    if (isMethod && (SYNC_ITERATOR_METHODS.has(last) || ONCE_PER_CALL_METHODS.has(last))) return positionBounded(call.callOpen, depth);
-    if (globalCall && ONCE_PER_CALL_GLOBALS.has(last)) return positionBounded(call.callOpen, depth);
+    if (isMethod && (SYNC_ITERATOR_METHODS.has(last) || ONCE_PER_CALL_METHODS.has(last))) return positionStatus(call.callOpen, depth);
+    if (globalCall && ONCE_PER_CALL_GLOBALS.has(last)) return positionStatus(call.callOpen, depth);
+    // A timer that repeats calls its callback on every tick.
+    if (globalCall && (last === 'setInterval' || last === 'requestAnimationFrame')) return R_;
     // A same-file helper that calls its callback at most once per call
     // (actions.js `ready(fn)`): bounded when this call is.
     if (callee && !callee.includes('.')) {
       const defs = byName.get(callee) || [];
-      if (defs.length === 1 && paramInvokedOnce(defs[0], defs[0].params[call.argIndex])) return positionBounded(call.callOpen, depth);
+      if (defs.length === 1) {
+        const p = defs[0].params[call.argIndex];
+        if (paramInvokedOnce(defs[0], p)) return positionStatus(call.callOpen, depth);
+        if (paramRepeats(defs[0], p, depth)) return R_;
+      }
     }
-    return false;
+    return U_;
   }
 
-  function referencesBounded(fn, depth) {
+  function referencesStatus(fn, depth) {
     const owner = fn.owner;
     const isCtor = owner && owner.isClass && fn.name === 'constructor';
     const refName = isCtor ? owner.name : fn.name;
@@ -307,15 +341,16 @@ function createLifetimeOracle(masked, raw = masked, opts = {}) {
       const decl = fn.declKind === 'assign' ? declarationOf(fn.name) : { kind: fn.declKind, at: fn.declAt };
       if (isPageGlobal(decl.kind, decl.at)) exportName = fn.name;
     }
-    if (exportName && externallyReferenced(exportName)) return false;
+    if (exportName && externallyReferenced(exportName)) return U_;
     // A method of a container exported to the page under a name another file uses.
     if (owner && !owner.isClass && owner.exportName == null) {
       const winExport = new RegExp(`\\b(?:window|globalThis|self)\\s*\\.\\s*(${IDENT})\\s*=\\s*${esc(owner.name)}\\b`).exec(text);
-      if (winExport && externallyReferenced(winExport[1])) return false;
+      if (winExport && externallyReferenced(winExport[1])) return U_;
     }
     const re = new RegExp(`(?<![\\w$])${esc(refName)}(?![\\w$])`, 'g');
     let m;
     let refs = 0;
+    let status = B_;
     while ((m = re.exec(text)) !== null) {
       const at = m.index;
       if (at === fn.nameAt) continue;
@@ -325,12 +360,12 @@ function createLifetimeOracle(masked, raw = masked, opts = {}) {
       const line = text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd);
       // `window.X = X;` / `export { X }` — the export itself, judged above.
       if (new RegExp(`^\\s*(?:window|globalThis|self|exports|module\\.exports)\\s*\\.\\s*${IDENT}\\s*=\\s*${esc(refName)}\\s*;?\\s*$`).test(line)) continue;
-      if (/^\s*export\s*\{[^}]*\}\s*;?\s*$/.test(line)) { if (externallyReferenced(refName)) return false; continue; }
+      if (/^\s*export\s*\{[^}]*\}\s*;?\s*$/.test(line)) { if (externallyReferenced(refName)) return U_; continue; }
       refs++;
       const after = text.slice(at + refName.length, at + refName.length + 4);
       if (/^\s*\(/.test(after)) {
-        if (isCtor && !/\bnew\s+$/.test(text.slice(Math.max(0, at - 10), at))) return false;
-        if (!positionBounded(at, depth)) return false;
+        if (isCtor && !/\bnew\s+$/.test(text.slice(Math.max(0, at - 10), at))) return U_;
+        status = worse(status, positionStatus(at, depth));
         continue;
       }
       // Passed as a value: bounded only as the handler of a one-shot event or
@@ -339,21 +374,21 @@ function createLifetimeOracle(masked, raw = masked, opts = {}) {
       const qual = new RegExp(`(${IDENT}\\s*\\.\\s*)+$`).exec(text.slice(Math.max(0, at - 120), at));
       if (qual) start = at - qual[0].length;
       const call = enclosingCall(text, start);
-      if (!call) return false;
-      if (!argumentBounded(call, depth)) return false;
+      if (!call) { status = worse(status, U_); continue; }
+      status = worse(status, argumentStatus(call, depth));
     }
-    return refs > 0;
+    return refs > 0 ? status : U_;
   }
 
-  function fnBounded(fn, depth) {
+  function fnStatus(fn, depth) {
     if (memo.has(fn)) return memo.get(fn);
-    memo.set(fn, false); // a cycle is "unbounded" until proven otherwise
-    let verdict = false;
-    if (isIife(text, fn)) verdict = positionBounded(fn.head, depth);
+    memo.set(fn, U_); // a cycle is "unproven" until proven otherwise
+    let verdict = U_;
+    if (isIife(text, fn)) verdict = positionStatus(fn.head, depth);
     else {
       const call = enclosingCall(text, fn.head);
-      if (call) verdict = argumentBounded(call, depth);
-      else if (fn.name) verdict = referencesBounded(fn, depth);
+      if (call) verdict = argumentStatus(call, depth);
+      else if (fn.name) verdict = referencesStatus(fn, depth);
     }
     memo.set(fn, verdict);
     return verdict;
@@ -361,7 +396,13 @@ function createLifetimeOracle(masked, raw = masked, opts = {}) {
 
   return {
     /** True when the code at `idx` runs a bounded number of times per page load. */
-    runsBoundedly(idx) { return positionBounded(idx, 0); },
+    runsBoundedly(idx) { return positionStatus(idx, 0) === B_; },
+    /**
+     * True when the file itself shows the code at `idx` running again: a handler
+     * of a repeating event, a timer callback, a callback a helper invokes from
+     * one, or a call inside a loop. Unknown callers are NOT evidence.
+     */
+    provenRepeating(idx) { return positionStatus(idx, 0) === R_; },
     /**
      * True when the code at `idx` runs while the script itself is being
      * evaluated: top level, or only inside immediately-invoked functions —
@@ -381,59 +422,7 @@ function createLifetimeOracle(masked, raw = masked, opts = {}) {
 }
 
 
-// ---------------------------------------------------------------------------
-// What does `X.addEventListener` listen ON? (GT-F.263)
-//
-// A listener only piles up on a target that OUTLIVES the registering code. The
-// answer is read from the receiver expression and the binding it names:
-//   'global'  window / document / globalThis / self, `document.body`,
-//             `documentElement`, `defaultView`, `ownerDocument`, `matchMedia()`,
-//             `querySelector('body' | 'html' | '#app')`, and any alias of one
-//             (`const w = window`, `init(w = window)`, `this.w = window`);
-//   'element' a node this run was handed or looked up: a parameter without a
-//             default, a `for (const el of …)` variable, a binding from
-//             `querySelector` / `getElementById` / `closest`, a ref's `.current`;
-//   'new'     an object built with `new` (judged by the resource rules);
-//   null      cannot be resolved (`getDoc()`, an import, a module binding).
-// Only 'element' is quiet. null NEVER defaults to quiet.
-// ---------------------------------------------------------------------------
-const GLOBAL_EXPR_RE = /^(?:window|document|globalThis|self|top|parent|opener|frames)(?:\.(?:document|body|documentElement|defaultView|top|parent|opener|visualViewport|screen|fonts|navigator|scrollingElement|head))*$/;
-const GLOBAL_API_RE = /^(?:(?:window|globalThis|self)\.)?(?:screen|navigator|visualViewport|performance|history|location)(?:\.[\w$]+)*$/;
-const MEDIA_RE = /^(?:(?:window|globalThis|self)\.)?matchMedia\s*\(/;
-const OWNER_RE = /(?:^|\.)(?:ownerDocument|defaultView)$/;
-const GLOBAL_LOOKUP_RE = /(?:querySelector|getElementById|getElementsByTagName|getElementsByClassName)\s*(?:<[^>]*>)?\s*\(\s*(['"`])(?:body|html|head|#?app|#?root|#__next)\1/;
-const ELEMENT_CALL_RE = /(?:querySelector(?:All)?|getElementById|getElementsBy\w+|closest|createElement(?:NS)?|cloneNode|\$|jQuery|find|item|parentElement|parentNode|firstElementChild|lastElementChild|nextElementSibling|previousElementSibling)\s*(?:<[^>]*>)?\s*\(/;
-
-/** Strip optional-chain / non-null marks, a trailing index, and outer `( … as T)` parens. */
-function normaliseExpr(expr) {
-  let e = String(expr).replace(/\s+/g, ' ').trim();
-  for (let guard = 0; guard < 4 && e.startsWith('(') && matchForward(e, 0) === e.length - 1; guard++) {
-    e = e.slice(1, -1).trim().replace(/\s+as\s+[\w$.<>[\]| ]+$/, '').replace(/^<[^>]*>\s*/, '').trim();
-  }
-  return e.replace(/\?\./g, '.').replace(/!(?=\.|\[|$)/g, '').replace(/\[\s*\d+\s*\]$/, '');
-}
-
-function kindOfExpr(expr) {
-  const e = normaliseExpr(expr);
-  if (GLOBAL_EXPR_RE.test(e) || GLOBAL_API_RE.test(e) || MEDIA_RE.test(e) || OWNER_RE.test(e) || GLOBAL_LOOKUP_RE.test(e)) return 'global';
-  if (/^(?:await\s+)?new\b/.test(e)) return 'new';
-  if (ELEMENT_CALL_RE.test(e)) return 'element';
-  return null;
-}
-
-/** Top-level comma split of a short expression list. */
-function splitTop(src) {
-  const out = [];
-  let depth = 0;
-  let cur = '';
-  for (const ch of src) {
-    if ('([{'.includes(ch)) depth++;
-    else if (')]}'.includes(ch)) depth--;
-    if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; } else cur += ch;
-  }
-  if (cur.trim()) out.push(cur.trim());
-  return out;
-}
+const { normaliseExpr, kindOfExpr, splitTop } = require('./listener-receiver-kind');
 
 /**
  * @param {string} masked source with strings/comments blanked (offsets kept)

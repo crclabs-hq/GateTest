@@ -114,12 +114,6 @@ harden_all 22/tcp 80/tcp 443/tcp
 step "app: packages (apt)"
 apt-get install -y -q git postgresql postgresql-client curl gnupg debian-keyring debian-archive-keyring \
   apt-transport-https jq xz-utils build-essential python3 polkitd nftables
-# The shared libraries the website scan's headless browser loads (the browser itself is fetched
-# per deploy, as the service user, by scripts/ops/ensure-browser.sh; the same list is printed by
-# `ensure-browser.sh deps`). Without them every browser check reports NOT CHECKED.
-apt-get install -y -q libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libdrm2 \
-  libgbm1 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 \
-  libxkbcommon0 libxrandr2 fonts-liberation
 # A dbus daemon that was already running does not know polkitd's bus policy until
 # it is reloaded; without this polkitd cannot own its name and every restart the
 # deploy asks for is refused.
@@ -184,6 +178,9 @@ create_scan_accounts
 install -d -m 0755 -o "$APP_USER" -g "$APP_USER" "$APP_DIR"
 install -d -m 0750 -o root -g "$APP_USER" /etc/gatetest
 install -d -m 0700 -o "$APP_USER" -g "$APP_USER" /var/lib/gatetest /var/lib/gatetest/unit-env
+# The estate auditor's report directory (ADR-037). The unit's StateDirectory=gatetest/audit
+# creates it too; this makes it exist with the same owner and mode before the first run.
+install -d -m 0750 -o "$APP_USER" -g "$APP_USER" /var/lib/gatetest/audit
 install -d -m 0751 -o postgres -g postgres /var/backups/gatetest
 install -d -m 0700 -o postgres -g postgres /var/lib/gatetest-backup /var/lib/gatetest-backup/.ssh /var/lib/gatetest-backup/.gnupg
 if [ ! -s /var/lib/gatetest-backup/.ssh/id_ed25519 ]; then
@@ -271,6 +268,9 @@ done
 for f in "$REPO_ROOT"/infra/systemd/gatetest-*.service "$REPO_ROOT"/infra/systemd/gatetest-*.timer; do
   put "infra/systemd/$(basename "$f")" "$SD/$(basename "$f")" 0644
 done
+# The estate auditor (ADR-037): its units live beside its code, scripts/audit/systemd/.
+put scripts/audit/systemd/gatetest-audit.service "$SD/gatetest-audit.service" 0644
+put scripts/audit/systemd/gatetest-audit.timer "$SD/gatetest-audit.timer" 0644
 # Firewall rules (scanner isolation, ADR-010): each infra/nftables/*.nft keeps its
 # OWN table (never ufw's chains), is validated, then loaded now and at every boot
 # by gatetest-nftables.service. The accounts they name were created above.
@@ -322,7 +322,7 @@ if [ "$nft_files" -gt 0 ]; then
   systemctl enable gatetest-nftables.service >/dev/null
   systemctl restart gatetest-nftables.service
 fi
-systemctl enable --now gatetest-db-backup.timer gatetest-db-verify.timer >/dev/null
+systemctl enable --now gatetest-db-backup.timer gatetest-db-verify.timer gatetest-audit.timer >/dev/null
 # The tick timers and the pull-deploy timer start only after the app is
 # serving (ADR-009 stage 3); install-pull-deploy.sh enabled the deploy timer, so
 # put it back to what it was before this run (off on a first install, on if it was).

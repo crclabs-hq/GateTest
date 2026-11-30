@@ -18,24 +18,13 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { timingSafeEqual } from "crypto";
 import { getDb } from "@/app/lib/db";
+import { safeEqual } from "@/app/lib/github-signature";
 
 const {
   releaseNotifyEnabled,
   notifyRelease,
 } = require("@/app/lib/release-notifier");
-
-// Same pattern as every other secret check in this codebase (admin-auth.ts,
-// github-events.js, stripe-webhook/route.ts, events-push.js,
-// self-scan-status.js, api/fixes/route.ts).
-function safeEqual(a: string, b: string): boolean {
-  if (!a || !b) return false;
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return timingSafeEqual(bufA, bufB);
-}
 
 // Same fallback as /api/fixes — falls back to GATETEST_ADMIN_PASSWORD so
 // existing infra doesn't need a new secret.

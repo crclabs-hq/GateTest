@@ -11,14 +11,13 @@ import { TOTAL_MODULES } from "@/app/lib/module-count";
 import siteStats from "../data/site-stats.json";
 import { Hero, Section, Card } from "../components/v2";
 import { siteUrl } from "@/app/lib/site-url";
-import { FocusScanLink } from "@/app/components/FocusScanLink";
 import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
 
 export const metadata = {
   alternates: { canonical: siteUrl("/web") },
   title: "GateTest — Live Website Health Check, Security + Runtime Audit",
   description:
-    "Paste any URL. We run live HTTPS, security-header, TLS, cookie, accessibility, SEO, broken-link and page-weight probes against your site. Plain-English report with an A-F website grade. The real-browser runtime pass (JavaScript errors, hydration mismatches, CSP violations) is rolling out and is reported separately when it runs.",
+    "Paste any URL. We run live HTTPS, security-header, TLS, cookie, accessibility, SEO, broken-link and page-weight probes against your site. Plain-English report with a 0-100 health score. The real-browser runtime pass (JavaScript errors, hydration mismatches, CSP violations) is rolling out and is reported separately when it runs.",
 };
 
 export default function WebLanding() {
@@ -37,7 +36,7 @@ export default function WebLanding() {
               Most scanners only check what your server <em>says</em> it does.
               We probe your live site — security headers, TLS, cookies,
               accessibility, SEO, broken links, page weight — and tell you what
-              is actually wrong. One A-F website grade. Plain-English fixes. The
+              is actually wrong. One 0-100 score. Plain-English fixes. The
               real-browser pass (JavaScript errors, broken hydration, CSP
               violations) is rolling out: when it can&apos;t run, the report says
               so instead of pretending.
@@ -88,8 +87,8 @@ export default function WebLanding() {
         <p className="text-base sm:text-lg text-[var(--v2-muted)] leading-relaxed max-w-3xl">
           A typical site scan returns 800-1000 raw findings — mostly the
           same root cause repeated across pages. We collapse them into
-          ~20 root-cause clusters ranked highest-signal first, grade the
-          site A-F, and tell you the three things that move the needle
+          ~20 root-cause clusters ranked highest-signal first, score the
+          site 0-100, and tell you the three things that move the needle
           most. The other 977 findings are the same fix repeated — you
           shouldn&apos;t pay (in attention or money) for noise.
         </p>
@@ -102,7 +101,7 @@ export default function WebLanding() {
           <Section tight>
             <h2 className="v2-h2 mb-4">What the free preview gives you</h2>
             <p className="text-base text-[var(--v2-muted)] mb-4 max-w-2xl">
-              The top three highest-signal issues, your A-F website grade and a plain-English summary. No signup.
+              The top three highest-signal issues, your 0-100 Health Score and a plain-English summary. No signup.
             </p>
             <SalesClosedNote />
           </Section>
@@ -136,7 +135,7 @@ export default function WebLanding() {
       <Section tight>
         <div className="text-center">
           <h2 className="v2-h2 mb-6">Ready when you are.</h2>
-          <FocusScanLink className="v2-btn v2-btn-primary">Scan my site</FocusScanLink>
+          <Link href="#top" className="v2-btn v2-btn-primary">Scan my site</Link>
           <p className="text-xs text-[var(--v2-muted)] mt-6">
             Same engine as the developer <Link href="/" className="text-[var(--v2-accent)] hover:underline">GateTest</Link> CLI —
             this scan runs its {siteStats.suites.web}-module live-site suite (header, TLS, cookie, accessibility,
@@ -203,7 +202,7 @@ const TIERS = [
     cadence: "no signup",
     includes: [
       "Top 3 highest-signal issues",
-      "Website grade (A-F) in four categories",
+      "Health Score (0-100) + letter grade",
       "Plain-English summary",
       "Best for: deciding whether to dig deeper",
     ],
@@ -217,7 +216,7 @@ const TIERS = [
       "Every clustered issue on your site",
       "Per-cluster fix instructions",
       "Browser runtime capture when the browser pass runs — the report tells you if it didn't",
-      "Per-category deductions",
+      "Health Score + per-rule deductions",
       "Best for: post-deploy, post-redesign, quarterly audits",
     ],
   },

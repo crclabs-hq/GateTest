@@ -101,54 +101,6 @@ const isFillerValue = (v) => PLACEHOLDER_VALUE_RE.test(v) || EXTRA_FILLER_RE.tes
 
 const PLACEHOLDER_HOST_RE = /^(?:host|hostname|server|db[-_]?host|your[-_]?host|my[-_]?host|(?:[a-z0-9-]+\.)*example\.(?:com|org|net))$/i;
 const COMPOSE_SAME_DEFAULT_RE = /^[a-z][a-z0-9+.-]*:\/\/\$\{[A-Za-z_]\w*:?-([A-Za-z0-9_]+)\}:\$\{[A-Za-z_]\w*:?-\1\}@[a-z0-9_-]+(?::\d+)?(?:[/?#]|$)/i;
-const QUERY_PASSWORD_PARAM_RE = /(?:password|passwd|pwd|pass)$/i;
-
-function safeDecode(text) {
-  try { return decodeURIComponent(String(text).replace(/\+/g, ' ')); } catch { return String(text); }
-}
-
-/**
- * True when the URL's query string carries a password parameter whose value
- * is a real literal: not empty, not a reference, not wholly a stand-in. A
- * `?password=...` credential is a credential whatever the userinfo says.
- * Parameter names are URL-decoded first (`pass%77ord`) and any name ENDING in
- * password / passwd / pwd / pass counts (`sslpassword`).
- * @param {string} url
- * @returns {boolean}
- */
-function queryCarriesPassword(url) {
-  const q = String(url).split('?')[1];
-  if (!q) return false;
-  for (const pair of q.split(/[&;#]/)) {
-    const eq = pair.indexOf('=');
-    if (eq < 0 || !QUERY_PASSWORD_PARAM_RE.test(safeDecode(pair.slice(0, eq)))) continue;
-    const v = pair.slice(eq + 1);
-    if (/^%s$/.test(v) || isPlaceholderValue(safeDecode(v))) continue;
-    return true;
-  }
-  return false;
-}
-
-/**
- * A Database URL with its credential VALUES taken out (expansions resolved,
- * the userinfo password and every password-named query value removed), so the
- * generic "this match contains a stand-in word" gate judges the host and
- * path only. The credential itself is judged whole by
- * `_databaseUrlIsPlaceholder`: `changeme2024!` contains a stand-in word and
- * is still a password.
- * @param {string} url
- * @returns {string}
- */
-function urlWithoutCredentialValues(url) {
-  const [head, query = ''] = resolveExpansions(url).split('?');
-  const bare = head.replace(/(\/\/[^:@/\s]*):[^@/\s]*@/, '$1@');
-  const kept = query.split(/[&;#]/).filter((pair) => {
-    const eq = pair.indexOf('=');
-    return eq < 0 || !QUERY_PASSWORD_PARAM_RE.test(safeDecode(pair.slice(0, eq)));
-  });
-  return kept.length ? `${bare}?${kept.join('&')}` : bare;
-}
-
 /**
  * Is column `col` of `line` JSX DISPLAY TEXT — plain text rendered between a
  * tag's `>` and the next `{` expression hole, not a JS string or comment?
@@ -308,6 +260,18 @@ function withoutDocumentedExamples(text, examples) {
 // (a mnemonic, a diceware phrase) is a credential there.
 const PASSPHRASE_SLOT_WORDS = new Set(['password', 'passwd', 'pwd', 'pw', 'pass', 'passcode', 'passphrase', 'phrase', 'secret', 'secrets',
   'credential', 'credentials', 'cred', 'creds', 'seed', 'mnemonic', 'recovery', 'wallet']);
+// A UI-copy slot (`create_api_key`, `api_key_label`) or the copy map holding it (`FOO_COPY`): the slot, never the value alone.
+const COPY_SLOT_LEAD_WORDS = new Set(['create', 'new', 'add', 'get', 'generate', 'copy', 'show', 'your', 'enter', 'revoke', 'rotate', 'delete', 'remove', 'view', 'manage', 'edit', 'update', 'regenerate', 'reveal', 'paste']);
+const COPY_SLOT_TRAIL_WORDS = new Set(['label', 'hint', 'title', 'copy', 'text', 'message', 'placeholder', 'description', 'help', 'cta']);
+// Stated limit: a passphrase made only of ordinary message words under a verb-led slot
+// (`your_api_key`, `new_api_key`) is accepted; a bare `apiKey` slot never is.
+const COPY_MAP_LAST_WORDS = new Set(['copy', 'labels', 'messages', 'strings', 'text', 'i18n']);
+/** Is the LAST WORD of the object name (split on `_`, `$`, camelCase) a copy-map word? `CONTEXT` and `pretext` are not. */
+const isCopyMapName = (name) => {
+  const w = String(name).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).filter(Boolean);
+  return w.length > 0 && COPY_MAP_LAST_WORDS.has(w[w.length - 1].toLowerCase());
+};
+const MAP_OPEN_RE = /(?:^|[\s,(])([A-Za-z_$][\w$]*)\s*(?::[^=]*)?=\s*\{\s*$/;
 // A slot that names a MESSAGE for a person (`InvalidProviderToken`), not a credential slot.
 const MESSAGE_LEAD_WORDS = new Set(['invalid', 'expired', 'missing', 'bad', 'unknown', 'unexpected', 'wrong', 'failed', 'rejected', 'denied']);
 const MESSAGE_ANY_WORDS = new Set(['error', 'errors', 'message', 'msg', 'description', 'desc', 'label', 'title', 'hint', 'reason', 'text', 'help', 'tooltip', 'placeholder', 'caption']);
@@ -427,6 +391,8 @@ const {
   connectionStringIsInert, isPlaceholderValue, resolveExpansions, secretShape, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, isEnvNameTableEntry, envNamesReadIn, quoteInsideProseString, jsonKeyIsCredential,
 } = require('../core/secret-value-shape');
 const { isMessageText } = require('../core/message-vocabulary');
+const { queryCarriesPassword, urlWithoutCredentialValues, urlNamesOnlyExpansions } = require('../core/db-url-credentials');
+const { holdsNonCredentialText, carriesLiveCredential } = require('../core/secret-non-credential');
 
 /**
  * Words that mark an env-var NAME as secret-bearing for the Fallback Secret
@@ -785,6 +751,7 @@ class SecretsModule extends BaseModule {
     const loopback = LOOPBACK_HOST_RE.test(host);
     // No userinfo at all (`mongodb://mongodb:27017/x`): nothing in it can authenticate.
     if (/^[a-z][a-z0-9+.-]*:\/\/[^@:/?#\s]+(?::\d+)?(?:[/?#]|$)/i.test(url)) return true;
+    if (urlNamesOnlyExpansions(url)) return true; // no `@`, host and port all expansions
     if (!password) {
       // `user@host` with no password is still no credential.
       return loopback || PLACEHOLDER_HOST_RE.test(host);
@@ -1232,19 +1199,66 @@ class SecretsModule extends BaseModule {
     return value;
   }
 
-  /** The assigned name and the whole quoted value of a Token match, through the closing quote. */
-  _tokenSlotHoldsProse(scanLine, m, lines, i) {
+  /** The assigned name and the whole quoted value of a name-keyed match, through the closing quote; null when the literal is not the whole right-hand side. */
+  _wholeQuotedSlotValue(scanLine, m, lines, i) {
     const quote = (m[0].match(/(['"])[^'"]*$/) || [])[1];
-    if (!quote) return false;
+    if (!quote) return null;
     const rest = scanLine.slice(m.index + m[0].length);
     const end = rest.indexOf(quote);
     // No closing quote on the line, or the literal is not the whole right-hand side (`'a' + 'b'`,
     // `.concat(`, `% x`, `.format(`, `'a' 'b'`, a `\` continuation, `|| 'b'`, an operand on a later line):
     // the first literal is then not the whole value.
-    if (end < 0 || !literalIsWholeValue(rest.slice(end + 1), lines || [], i)) return false;
+    if (end < 0 || !literalIsWholeValue(rest.slice(end + 1), lines || [], i)) return null;
     const value = m[0].slice(m[0].lastIndexOf(quote) + 1) + rest.slice(0, end);
     const before = (scanLine.slice(0, m.index).match(/[\w$]*$/) || [''])[0];
-    return this._isProseTokenValue(before + m[0].match(/^[\w$]*/)[0], value);
+    return { identifier: before + m[0].match(/^[\w$]*/)[0], value };
+  }
+
+  _tokenSlotHoldsProse(scanLine, m, lines, i) {
+    const slot = this._wholeQuotedSlotValue(scanLine, m, lines, i);
+    return slot !== null && this._isProseTokenValue(slot.identifier, slot.value);
+  }
+
+  /**
+   * `create_api_key: "create an API key"` (Sazvy, apps/api verified-email.ts): a UI-copy map whose
+   * KEY names an API key and whose value is an English sentence. The evidence is the value's own
+   * shape, never the slot's name: the whole quoted value is a sentence of ordinary message words
+   * (src/core/message-vocabulary.js: every token positively known, function words in a quarter), so
+   * any digit, symbol, unlisted word or interior capital keeps it a candidate key. A slot that
+   * names a passphrase (password, secret, seed...) never takes it.
+   */
+  _apiKeySlotHoldsProse(scanLine, m, lines, i) {
+    const slot = this._wholeQuotedSlotValue(scanLine, m, lines, i);
+    if (slot === null) return false;
+    const words = String(slot.identifier).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w.toLowerCase());
+    if (words.some((w) => PASSPHRASE_SLOT_WORDS.has(w))) return false;
+    if (!this._isCopySlot(words, lines, i, scanLine.slice(0, m.index))) return false;
+    return isMessageText(slot.value, this._readNames);
+  }
+
+  /**
+   * Is the slot shaped like UI copy: its key leads with an action verb or ends with a copy
+   * suffix, or the object holding it is named like a copy map? A bare `apiKey` / `api_key` /
+   * `x_api_key` slot never is, whatever its value (`apiKey = "let me in"` is a passphrase).
+   */
+  _isCopySlot(words, lines, i, sameLinePrefix) {
+    if (words.length > 1 && (COPY_SLOT_LEAD_WORDS.has(words[0]) || COPY_SLOT_TRAIL_WORDS.has(words[words.length - 1]))) return true;
+    // `const API_KEY_COPY = { apiKey: "..." }`: the map opens earlier on this very line.
+    const inline = MAP_OPEN_RE.exec(String(sameLinePrefix).replace(/\{[^{}]*$/, '{'));
+    if (inline !== null && isCopyMapName(inline[1]) && /\{[^{}]*$/.test(sameLinePrefix)) return true;
+    let depth = 0;
+    for (let k = i - 1; k >= 0 && k >= i - 200; k--) {
+      const line = lines[k];
+      for (let c = line.length - 1; c >= 0; c--) {
+        if (line[c] === '}') depth += 1;
+        else if (line[c] === '{') depth -= 1;
+      }
+      if (depth < 0) {
+        const open = MAP_OPEN_RE.exec(line);
+        return open !== null && isCopyMapName(open[1]);
+      }
+    }
+    return false;
   }
 
   /**
@@ -1505,7 +1519,9 @@ class SecretsModule extends BaseModule {
             if (!pattern.regex.global) break;
             continue;
           }
-          if (TEMPLATE_SLOT_VALUE_RE.test(m[0]) || BCRYPT_HASH_VALUE_RE.test(m[0])) {
+          if (TEMPLATE_SLOT_VALUE_RE.test(m[0]) || BCRYPT_HASH_VALUE_RE.test(m[0])
+            || (IDENTIFIER_KEYED_TYPES.has(pattern.type) && !carriesLiveCredential(this.patterns, VENDOR_SHAPED_TYPES, m[0])
+              && holdsNonCredentialText(m[0], scanLine.slice(0, m.index).replace(/[\w$]*$/, '')))) {
             if (!pattern.regex.global) break;
             continue;
           }
@@ -1574,6 +1590,7 @@ class SecretsModule extends BaseModule {
             // a key.
             if (this._isLabelValue(m[0], scanLine, m)) { if (!pattern.regex.global) break; continue; }
             if (pattern.type === 'Token' && this._tokenSlotHoldsProse(scanLine, m, lines, i)) { if (!pattern.regex.global) break; continue; }
+            if (pattern.type === 'API Key' && this._apiKeySlotHoldsProse(scanLine, m, lines, i)) { if (!pattern.regex.global) break; continue; }
             // A table mapping slots to the env-var names they live under.
             if (isEnvNameTableEntry(lines, i, this._readNames)) { if (!pattern.regex.global) break; continue; }
             if (this._valueQuoteClosesString(scanLine, m)) { if (!pattern.regex.global) break; continue; }

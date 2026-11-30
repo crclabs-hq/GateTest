@@ -40,10 +40,10 @@ const BaseModule = require('./base-module');
 const { failureDetails } = require('../core/diagnostic');
 const { guardedFetch } = require('../core/guarded-fetch');
 const { readBoundedText } = require('../core/bounded-body');
-const { blockedReason, addNotChecked, learnBaseline, untestableReason, addWpEvidence, CATCH_ALL_REASON } = require('./wp-probe-judge');
+const { blockedReason, addNotChecked, learnBaseline, unjudgeableReason } = require('./wp-probe-judge');
 
-/** A real WordPress login form in the body: the only thing that proves /wp-login.php is WordPress's and not a catch-all page. */
-const LOGIN_FORM = /id=["']loginform["']|name=["']log["'][^>]*>[\s\S]*name=["']pwd["']/i;
+/** WordPress's own login form: what proves /wp-login.php is the login page on a site that answers every address. */
+const LOGIN_FORM = /id=["']loginform["']|name=["']log["'][\s\S]{0,4000}name=["']pwd["']/i;
 
 // Cookies that carry authentication or session state. wordpress_test_cookie is
 // set by WordPress core on every login page, without HttpOnly, by design (it
@@ -125,19 +125,6 @@ class WpAdminProtectionModule extends BaseModule {
     const fetchFn = moduleConfig.fetchFn || this._defaultFetch.bind(this);
     const timeoutMs = Math.max(1000, Math.min(moduleConfig.timeoutMs || 8000, 30000));
 
-    // Control probe: what does this site answer for an address that cannot exist? A site that refuses, redirects or
-    // answers 200 to EVERYTHING cannot be judged by what /wp-login.php and /wp-admin/ answer (found 2026-11-22: an
-    // SPA that returns 200 for every path read as "/wp-admin/ returned 200 without authentication").
-    const baseline = await learnBaseline(
-      (u, o) => fetchFn(u, { method: 'GET', timeoutMs: o.timeoutMs, redirect: 'manual' }),
-      normalised, timeoutMs,
-    );
-    const untestable = untestableReason(baseline);
-    if (untestable && !baseline.soft) {
-      addNotChecked(result, 'wp-admin-protection:summary', `wpAdminProtection: NOT CHECKED — ${untestable}. This is not a clean result.`, baseline.diagnostic);
-      return;
-    }
-
     // 1. /wp-login.php reachability
     // A probe that never completed leaves loginStatus/adminStatus at 0, which
     // reads exactly like "nothing to report" downstream. Tracked so the
@@ -164,11 +151,13 @@ class WpAdminProtectionModule extends BaseModule {
       });
     }
 
-    const loginIsWordPress = loginStatus >= 200 && loginStatus < 300 && LOGIN_FORM.test(loginBody);
-    if (loginIsWordPress) addWpEvidence(result, 'login-form');
-    // A catch-all (200 everywhere) answers /wp-login.php too: only a real login form in the body makes it WordPress's.
-    if (baseline.soft && !loginIsWordPress) {
-      addNotChecked(result, 'wp-admin-protection:summary', `wpAdminProtection: NOT CHECKED — ${CATCH_ALL_REASON}. This is not a clean result.`);
+    // On a site that redirects or answers 200 to every address a 2xx login page proves nothing without WordPress's own form;
+    // on one that refuses every address, a login page that did not answer proves nothing either.
+    const baseline = loginProbeFailed ? {} : await learnBaseline((u, o) => fetchFn(u, { method: 'GET', redirect: 'manual', ...o }), normalised, timeoutMs);
+    const unjudgeable = unjudgeableReason(baseline);
+    const loginAnswered = loginStatus >= 200 && loginStatus < 300;
+    if (unjudgeable && (baseline.notChecked ? !loginAnswered : loginAnswered && !LOGIN_FORM.test(loginBody))) {
+      addNotChecked(result, 'wp-admin-protection:summary', `wpAdminProtection: NOT CHECKED — ${unjudgeable}. This is not a clean result.`, baseline.diagnostic);
       return;
     }
 
@@ -220,8 +209,7 @@ class WpAdminProtectionModule extends BaseModule {
             `Fix: install Really Simple SSL or set FORCE_SSL_ADMIN = true in wp-config.php.`,
         });
       }
-    } else if (loginStatus >= 400 && loginStatus < 500 && !baseline.statuses.includes(loginStatus)) {
-      // Only when the login page answers differently from an address that does not exist: the same 404 or 405 is just "absent".
+    } else if (loginStatus >= 400 && loginStatus < 500) {
       result.addCheck('wp-admin-protection:login-blocked', true, {
         severity: 'info',
         message:

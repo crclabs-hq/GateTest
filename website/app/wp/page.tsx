@@ -10,7 +10,6 @@ import { TOTAL_MODULES } from "@/app/lib/module-count";
 import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
 import { siteUrl } from "@/app/lib/site-url";
-import { FocusScanLink } from "@/app/components/FocusScanLink";
 import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
 import siteStats from "../data/site-stats.json";
 
@@ -142,9 +141,9 @@ export default function WordPressLanding() {
       <Section alt narrow>
         <div className="text-center">
           <h2 className="font-display text-3xl font-bold text-foreground mb-6">Ready when you are.</h2>
-          <FocusScanLink className="btn-cta inline-block px-8 py-4 text-lg font-semibold rounded-xl">
+          <Link href="#top" className="btn-cta inline-block px-8 py-4 text-lg font-semibold rounded-xl">
             Scan my WordPress site
-          </FocusScanLink>
+          </Link>
           <p className="text-xs text-muted mt-6">
             Built on the <Link href="/" className="text-accent hover:underline">GateTest</Link> engine
             — the same {TOTAL_MODULES}-module QA gate developers use on their codebases.

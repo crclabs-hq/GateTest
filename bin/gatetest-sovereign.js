@@ -28,10 +28,22 @@ const { analyzePhpWordPress } = require('../src/core/ast-php');
 const { WALK_EXCLUDES } = require('../src/core/walk-excludes');
 const { runSovereignGate } = require('../src/core/sovereign-gate');
 const { calibrateSovereignProvers } = require('../src/core/sovereign-calibration');
+const {
+  runSovereignSubcommand,
+  listSovereignSubcommands,
+} = require('../src/core/sovereign-cli-commands');
+const {
+  runComplianceSubcommand,
+  listComplianceSubcommands,
+} = require('../src/core/sovereign-compliance-cli');
 
 const SKIP_DIRS = new Set(WALK_EXCLUDES);
 const MAX_PHP_BYTES = 1024 * 1024;
 const MAX_PHP_FILES = 2000;
+const EXTENDED_CMDS = listSovereignSubcommands();
+const COMPLIANCE_CMDS = listComplianceSubcommands();
+const EXTENDED_SET = new Set(EXTENDED_CMDS.map((c) => c.name));
+const COMPLIANCE_SET = new Set(COMPLIANCE_CMDS.map((c) => c.name));
 
 const USAGE = [
   'GateTest Sovereign Enterprise CLI (offline, zero-egress)',
@@ -49,6 +61,14 @@ const USAGE = [
   '  gatetest-sovereign verify-attestation --file <attestation.json> (--pubkey <pub.pem> | --trust-bundle <bundle.json>) [--commit <sha>] [--verdict <PASSED|BLOCKED|NOT_CHECKED>]',
   '  gatetest-sovereign status',
   '  gatetest-sovereign --help',
+  '',
+  `Extended Sovereign Subcommands (${EXTENDED_CMDS.length}):`,
+  ...EXTENDED_CMDS.map((c) => `  gatetest-sovereign ${c.name.padEnd(16)} ${c.summary}`),
+  '',
+  `Compliance & SecOps Subcommands (${COMPLIANCE_CMDS.length}):`,
+  ...COMPLIANCE_CMDS.map((c) => `  gatetest-sovereign ${c.name.padEnd(16)} ${c.summary}`),
+  '',
+  'Run "gatetest-sovereign <subcommand> --help" for subcommand-specific options.',
   '',
 ].join('\n');
 
@@ -392,7 +412,7 @@ function cmdGate(flags) {
   const report = runSovereignGate({
     dir,
     invariantsPath: strFlag(flags, 'invariants'),
-    allowVerifiedProvers: flags['strict-ledger-only'] !== true,
+    allowVerifiedProvers: false, // calibration never blocks; ledger standing only
     keyPem,
     repo: strFlag(flags, 'repo'),
     commitSha: strFlag(flags, 'commit'),
@@ -419,11 +439,23 @@ function cmdCalibrate(flags) {
   return allMet ? 0 : 1;
 }
 
+function emitDelegated(res) {
+  if (res && res.stdout) process.stdout.write(res.stdout);
+  if (res && res.stderr) process.stderr.write(res.stderr);
+  return res && typeof res.exitCode === 'number' ? res.exitCode : 2;
+}
+
 function runSovereignCli(argv) {
-  const [cmd, ...rest] = argv;
+  const [cmd, ...rest] = Array.isArray(argv) ? argv : [];
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') {
     process.stdout.write(USAGE);
     return 0;
+  }
+  if (EXTENDED_SET.has(cmd)) {
+    return emitDelegated(runSovereignSubcommand([cmd, ...rest]));
+  }
+  if (COMPLIANCE_SET.has(cmd)) {
+    return emitDelegated(runComplianceSubcommand([cmd, ...rest]));
   }
   const flags = parseFlags(rest);
   if (flags.help) {

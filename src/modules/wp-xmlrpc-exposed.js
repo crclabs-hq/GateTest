@@ -32,7 +32,7 @@ const { guardedFetch } = require('../core/guarded-fetch');
 const { failureDetails } = require('../core/diagnostic');
 const { readBoundedText } = require('../core/bounded-body');
 const BaseModule = require('./base-module');
-const { blockedReason, addNotChecked, addWpEvidence } = require('./wp-probe-judge');
+const { blockedReason, addNotChecked, refusalReason } = require('./wp-probe-judge');
 
 const GET_FINGERPRINT = /XML-RPC server accepts POST requests only/i;
 const POST_FINGERPRINT = /<methodResponse>|<methodCall>|<param>/i;
@@ -89,7 +89,6 @@ class WpXmlrpcExposedModule extends BaseModule {
       getStatus = res.status;
       if (res.status >= 200 && res.status < 300 && typeof res.body === 'string') {
         getSignal = GET_FINGERPRINT.test(res.body);
-        if (getSignal) addWpEvidence(result, 'xmlrpc-fingerprint');
       }
     } catch (err) {
       getFailed = true;
@@ -144,6 +143,11 @@ class WpXmlrpcExposedModule extends BaseModule {
             + `(${xmlrpcUrl} could not be reached). This is not a clean result; xmlrpc.php may `
             + 'still be exposed.',
         });
+        return;
+      }
+      const refused = await refusalReason(fetchFn, normalised, timeoutMs);
+      if (refused) {
+        addNotChecked(result, 'wp-xmlrpc:not-checked', `wpXmlrpcExposed: NOT CHECKED — ${refused}. This is not a clean result.`);
         return;
       }
       const partial = getFailed || postFailed

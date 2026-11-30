@@ -101,6 +101,10 @@ try { _ruleDemotion = require('./rule-demotion'); } catch { _ruleDemotion = null
 // check. It never touches severity or `blocking`; see src/core/rule-standing.js.
 let _ruleStanding = null;
 try { _ruleStanding = require('./rule-standing'); } catch { _ruleStanding = null; }
+// Unified Sovereign policy bridge: connects `--sovereign` to `sovereign-policy.js`
+// and calibrated AST/CFG provers without altering non-sovereign behavior.
+let _sovereignBridge = null;
+try { _sovereignBridge = require('./sovereign-runner-bridge'); } catch { _sovereignBridge = null; }
 
 /**
  * `.gatetest.json`'s `ignore` key (KI #112 G4, widened issue #657) feeds the
@@ -259,8 +263,11 @@ class TestResult {
     // ADR-021 Stage 1: rule standing gates blocking (src/core/rule-standing.js
     // `standingDecision`, the one decision). Off when absent, so a TestResult
     // built directly keeps today's behaviour.
-    this._enforceStanding = options.enforceStanding === true || options.sovereign === true;
-    this._standingNoGrace = options.sovereign === true || options.noGrace === true;
+    this._sovereign = options.sovereign === true;
+    this._sovereignCalibration = options.sovereignCalibration;
+    this._sovereignInvariants = options.sovereignInvariants;
+    this._enforceStanding = options.enforceStanding === true || this._sovereign;
+    this._standingNoGrace = this._sovereign || options.noGrace === true;
     this._standingNow = options.now;
   }
 
@@ -398,10 +405,18 @@ class TestResult {
     if (!passed && _ruleStanding) {
       // The defect class (finding-registry's taxonomy, same input as `finding.class`) lets a
       // protected family's floor follow what the finding IS, whichever module emitted it.
+      const ruleId = _ruleIdentity({ name, file: details.file || details.filePath });
       const cls = require('./finding-registry').classify(`${typeof details.classMessage === 'string' ? details.classMessage : (details.message || '')} ${name || ''}`);
-      const stamp = _ruleStanding.standingFor(_ruleIdentity({ name, file: details.file || details.filePath }), this.module, { cls });
-      if (stamp) {
-        check.standing = stamp;
+      const stamp = _ruleStanding.standingFor(ruleId, this.module, { cls });
+      if (stamp) check.standing = stamp;
+      if (this._sovereign && _sovereignBridge) {
+        _sovereignBridge.applyUnifiedSovereignStanding(check, {
+          moduleName: this.module,
+          ruleId,
+          calibration: this._sovereignCalibration,
+          customInvariants: this._sovereignInvariants,
+        });
+      } else if (stamp) {
         _ruleStanding.applyStanding(check, {
           enforce: this._enforceStanding,
           now: this._standingNow,
@@ -1790,7 +1805,15 @@ class GateTestRunner extends EventEmitter {
     const skipped = this.results.filter(r => r.status === 'skipped');
     // Modules that could not look here (not_checked, not "nothing of this kind"): named beside the verdict so a
     // clean run that skipped one is never read as "everything passed" (Doctrine 1 and 6).
-    const skippedNotChecked = skipped.filter(r => r.skipKind === 'not_checked').map(r => ({ module: r.module, reason: String(r.error) }));
+    // A module that ran but could not look at part of its job says so with a passing info check marked
+    // `notChecked: true, partial: true` (src/core/not-checked.js). Skipped modules are listed above already; the rest
+    // are listed here too, so a green or warning-only module is never read as "everything checked" (Doctrine 1 and 6).
+    const partialNotChecked = this.results
+      .filter(r => r.status !== 'skipped' && r.crashed !== true)
+      .flatMap(r => (Array.isArray(r.checks) ? r.checks : [])
+        .filter(c => c && c.notChecked === true && c.partial === true && c.passed !== false)
+        .map(c => ({ module: r.module, reason: String(c.message || c.name), kind: 'partial' })));
+    const skippedNotChecked = skipped.filter(r => r.skipKind === 'not_checked').map(r => ({ module: r.module, reason: String(r.error) })).concat(partialNotChecked);
 
     const totalChecks = this.results.reduce((sum, r) => sum + r.checks.length, 0);
     const passedChecks = this.results.reduce((sum, r) => sum + r.passedChecks.length, 0);

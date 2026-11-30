@@ -16,7 +16,6 @@ import { moduleLabel } from "../lib/module-label";
 import { customerReason, customerSummary, summarizeNotChecked } from "../lib/not-checked-copy";
 import { FindingWrong } from "./FindingWrong";
 import { SalesClosedNote, SalesGate } from "./SalesGate";
-import { FreePreviewEnds } from "./url-scan-flow-paused";
 
 function IconMark() {
   return (
@@ -78,7 +77,7 @@ export function HealthScoreCard({ score, grade, summary, completeness: serverCom
 
   useEffect(() => {
     let current = 0;
-    const target = score;
+    const target = score ?? 0;
     const stepMs = 18;
     const steps = 40;
     const inc = target / steps;
@@ -364,12 +363,14 @@ export function ModuleChecksCard({ moduleChecks, titles }: { moduleChecks?: Modu
  * about the scan — but offers nothing to buy.
  */
 export function PaywallCard({ paywall, targetUrl }: { paywall: NonNullable<ScanResult["paywall"]>; targetUrl: string }) {
+  const hidden = `${paywall.remainingCount} more issue${paywall.remainingCount === 1 ? "" : "s"} not shown in the free preview`;
   return (
     <SalesGate
       closed={
-        <FreePreviewEnds remaining={paywall.remainingCount} targetUrl={targetUrl}>
+        <section aria-label="Free preview ends here" className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6 sm:p-8">
+          <h3 className="text-xl font-semibold text-foreground mb-3">{hidden}</h3>
           <SalesClosedNote />
-        </FreePreviewEnds>
+        </section>
       }
     >
       <PaywallOffer paywall={paywall} targetUrl={targetUrl} />

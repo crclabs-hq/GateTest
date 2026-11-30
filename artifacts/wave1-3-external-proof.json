@@ -1,109 +1,72 @@
 {
-  "schemaVersion": 1,
-  "commitSha": "a11364788e6a0711150b1104e17fd6eca16bcc17",
-  "generatedAt": "2026-11-26T23:31:34.218Z",
-  "allPassed": true,
+  "commitSha": "8dc66e17de971f35aedfdf035c8d4a8089bef26f",
+  "generatedAt": "2026-11-27T10:08:50.416Z",
   "externalOracles": [
     {
-      "oracle": "1_standards_cyclonedx16_dsse_intoto",
-      "tool": "cyclonedx-cli 0.33.1 + node:crypto.verify",
+      "tool": "adversarial-probe:crypto",
+      "command": "node scripts/adversarial-probes.mjs --probe=crypto",
       "exitCode": 0,
-      "passed": true,
-      "durationMs": 338,
+      "durationMs": 10,
       "metrics": {
-        "cyclonedxValidBoms": 2,
-        "aibomComponents": 4,
-        "dssePayloadType": "application/vnd.in-toto+json",
-        "inTotoType": "https://in-toto.io/Statement/v1",
-        "rawEd25519Verified": true,
-        "oneByteTamperRejected": true
+        "keyId": "4e7a6b4f4f66f699fcc3e788e55b13f245c519bf1576f020bf80eb31c667f740",
+        "dsseVerified": true,
+        "inTotoStatementV1": true,
+        "rawCryptoVerified": true,
+        "tamperRejected": true
       }
     },
     {
-      "oracle": "2_wordpress_php_ast_real_corpus",
-      "tool": "wordpress.org real plugins + src/core/ast-php.js",
+      "tool": "adversarial-probe:php",
+      "command": "node scripts/adversarial-probes.mjs --probe=php",
       "exitCode": 0,
-      "passed": true,
-      "durationMs": 426,
+      "durationMs": 41,
       "metrics": {
-        "totalFilesScanned": 3832,
-        "crashes": 0,
-        "totalFindings": 7,
-        "maxSingleFileMs": 4,
-        "perPlugin": {
-          "contact-form-7": {
-            "files": 171,
-            "crashes": 0,
-            "findings": 1,
-            "durationMs": 32
-          },
-          "classic-editor": {
-            "files": 1,
-            "crashes": 0,
-            "findings": 0,
-            "durationMs": 1
-          },
-          "woocommerce": {
-            "files": 3660,
-            "crashes": 0,
-            "findings": 6,
-            "durationMs": 356
-          }
-        },
-        "oneMbBytes": 1050090,
-        "oneMbMs": 14,
+        "oneMbBytes": 1048615,
+        "oneMbMs": 34,
+        "controlPairsPassed": 3,
         "php84NowdocClean": true,
-        "twoLineAjaxSqliCaught": true,
-        "safeHandlerFalsePositives": 0
+        "corpusFilesScanned": 5,
+        "corpusBytesScanned": 25060,
+        "externalCorpusScanned": false,
+        "crashes": 0
       }
     },
     {
-      "oracle": "3_ssrf_ownership_guard_dns_pinning",
-      "tool": "target-ownership-guard.js + ssrf-guard.js + live HTTP 302",
+      "tool": "adversarial-probe:ssrf",
+      "command": "node scripts/adversarial-probes.mjs --probe=ssrf",
       "exitCode": 0,
-      "passed": true,
-      "durationMs": 25,
+      "durationMs": 13,
       "metrics": {
-        "processEnvReads": 0,
-        "disabledTlsCalls": 0,
-        "hostilePayloads": 18,
-        "targetOwnershipGuardBlocked": 18,
-        "ssrfGuardBlocked": 18,
-        "wellKnown302Blocked": true,
-        "guardedFetch302ImdsBlocked": true,
-        "dnsPinningSingleLookup": true
+        "hostilePayloadsTested": 18,
+        "hostilePayloadsBlocked": 18,
+        "live302ImdsRedirectBlocked": true
       }
     },
     {
-      "oracle": "4_airgap_docker_and_sovereign_100k_demo",
-      "tool": "docker run --network=none --read-only + cyclonedx-cli",
+      "tool": "adversarial-probe:lsp",
+      "command": "node scripts/adversarial-probes.mjs --probe=lsp",
       "exitCode": 0,
-      "passed": true,
-      "durationMs": 626,
+      "durationMs": 222,
       "metrics": {
-        "applianceVersion": "GateTest v1.64.1",
-        "demoVerdict": "BLOCKED",
-        "demoNegativeControlsClean": true,
-        "demoAibomCycloneDx16Valid": true,
-        "demoEd25519PublicKeyOnlyVerified": true,
-        "demoHeadline": "Blocked 4 verified security and tenant-isolation defects with 0 false positives on clean controls."
+        "linesSent": 10000,
+        "diagnosticsReported": 1,
+        "latencyMs": 130,
+        "under2000ms": true
       }
     },
     {
-      "oracle": "5_lsp_10k_and_ci_templates_actionlint",
-      "tool": "bin/gatetest-lsp.js + actionlint 1.7.12",
+      "tool": "adversarial-probe:standing",
+      "command": "node scripts/adversarial-probes.mjs --probe=standing",
       "exitCode": 0,
-      "passed": true,
-      "durationMs": 264,
+      "durationMs": 0,
       "metrics": {
-        "lspLines": 10001,
-        "lspLatencyMs": 102,
-        "lspDiagnostics": 1,
-        "actionlintErrors": 0,
-        "templatesChecked": 3,
-        "failOpenDirectives": 0,
-        "unpinnedActionTags": 0
+        "totalRules": 141,
+        "proven": 0,
+        "warning": 55,
+        "unproven": 86,
+        "provenViolations": 0
       }
     }
-  ]
+  ],
+  "allPassed": true
 }

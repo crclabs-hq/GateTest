@@ -527,15 +527,6 @@ if [ "$IMPORT_RC" -eq 0 ]; then
 elif [ "$IMPORT_RC" -ne 0 ]; then
   echo "[deploy] WARNING: secrets import NOT CHECKED (exit $IMPORT_RC) - tallrig.env stays in place and keeps loading; fix the reason printed above" >&2
 fi
-# The headless browser the website scan launches (twelve of its twenty modules).
-# Idempotent: when the revision this Playwright expects is already in the service
-# user's cache nothing is downloaded. NOT fatal: a missing browser makes those checks
-# report NOT CHECKED (never a pass) and shows in /api/platform-status `browser`, but it
-# must never stop a deploy. The system libraries need root, so they are bootstrap.sh's.
-step browser
-if ! bash scripts/ops/ensure-browser.sh install; then
-  echo "[deploy] WARNING: the headless browser is NOT installed - the website scan's browser checks will report NOT CHECKED; see /api/platform-status browser" >&2
-fi
 step prebuild
 (cd website && npm run prebuild)
 step build

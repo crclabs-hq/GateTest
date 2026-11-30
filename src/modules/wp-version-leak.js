@@ -23,7 +23,7 @@ const BaseModule = require('./base-module');
 const { failureDetails } = require('../core/diagnostic');
 const { guardedFetch } = require('../core/guarded-fetch');
 const { readBoundedText } = require('../core/bounded-body');
-const { blockedReason, addNotChecked, addWpEvidence } = require('./wp-probe-judge');
+const { blockedReason, addNotChecked, refusalReason } = require('./wp-probe-judge');
 
 const VERSION_LEAK_VECTORS = [
   {
@@ -34,7 +34,7 @@ const VERSION_LEAK_VECTORS = [
   },
   {
     path: 'license.txt',
-    match: null, // mere accessibility is the signal
+    match: null, // accessibility is the signal, once the body is WordPress's licence text (a catch-all page is not)
     severity: 'info',
     reason: 'WordPress license.txt is accessible — weak version-leak signal, can be blocked via .htaccess',
   },
@@ -144,7 +144,6 @@ class WpVersionLeakModule extends BaseModule {
         if (m) {
           leakCount += 1;
           if (!detectedVersion) detectedVersion = m[1];
-          addWpEvidence(result, `version-leak:${vector.path}`);
           result.addCheck(`wp-version-leak:found:${vector.path}`, false, {
             severity: vector.severity,
             message: `${url} leaks WordPress ${m[1]}. ${vector.reason}`,
@@ -153,6 +152,7 @@ class WpVersionLeakModule extends BaseModule {
         continue;
       }
       // Accessibility-only signal (license.txt)
+      if (!/WordPress/i.test(res.body || '') || /<html|<!doctype html/i.test(res.body || '')) continue;
       leakCount += 1;
       result.addCheck(`wp-version-leak:accessible:${vector.path}`, false, {
         severity: vector.severity,
@@ -174,12 +174,16 @@ class WpVersionLeakModule extends BaseModule {
     const totalVectors = VERSION_LEAK_VECTORS.length + 1;
     const probed = totalVectors - probeErrors;
     let summary;
+    let refused;
     if (detectedVersion) {
       summary = `wpVersionLeak: detected WordPress ${detectedVersion} across ${leakCount} leak vector(s). `
         + "Lock these down so a CVE attacker can't match versions to exploits.";
     } else if (probeErrors >= totalVectors) {
       addNotChecked(result, 'wp-version-leak:summary', `wpVersionLeak: NOT CHECKED — all ${totalVectors} probes failed to complete. `
         + 'This is not a clean result; the site could not be reached or blocked the scanner.');
+      return;
+    } else if (leakCount === 0 && (refused = await refusalReason(fetchFn, normalised, timeoutMs))) {
+      addNotChecked(result, 'wp-version-leak:summary', `wpVersionLeak: NOT CHECKED — ${refused}. This is not a clean result.`);
       return;
     } else if (probeErrors > 0) {
       summary = `wpVersionLeak: no leaks found in the ${probed} of ${totalVectors} vectors that could be `

@@ -55,8 +55,6 @@ function loadCards() {
   Module._load = function (req, parent, isMain) {
     if (/FindingWrong$/.test(req)) return stub('FindingWrong');
     if (/SalesGate$/.test(req)) return { ...stub('SalesGate'), ...stub('SalesClosedNote') };
-    // The site's "@/" import alias (tsconfig paths) is Next's to resolve; this loader maps it to website/.
-    if (req.startsWith('@/')) return origLoad.call(this, path.join(wsite, req.slice(2)), parent, isMain);
     if (req === 'react' || req.startsWith('react/')) return origLoad.call(this, path.join(wsite, 'node_modules', req), parent, isMain);
     return origLoad.apply(this, arguments);
   };

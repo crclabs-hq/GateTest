@@ -117,6 +117,17 @@ describe('bashSafety — tolerant exits vs. real swallows', () => {
     return r.checks.filter(c => !c.passed && c.severity === 'error');
   }
 
+  async function scanAll(body, rel = 'deploy.sh') {
+    const tmp = makeTmp();
+    const file = path.join(tmp, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, body);
+    const r = makeResult();
+    await new BashSafety().run(r, { projectRoot: tmp });
+    fs.rmSync(tmp, { recursive: true, force: true });
+    return r.checks;
+  }
+
   async function scanYaml(body, rel = '.github/workflows/w.yml') {
     return scanShell(body, rel);
   }
@@ -198,13 +209,9 @@ describe('bashSafety — tolerant exits vs. real swallows', () => {
   const SWALLOWS = [
     ['a program in the deploy path', 'scripts/deploy/deploy-on-box.sh',
       '#!/bin/bash\nset -e\nnode scripts/migrate.js || true\n'],
-    ['systemctl probe hiding stderr and exit code', 'scripts/deploy/deploy-on-box.sh',
-      '#!/bin/bash\nset -e\nU="$(systemctl list-unit-files --no-legend 2>/dev/null || true)"\n'],
     ['npm ci', 'ci.sh', '#!/bin/bash\nset -e\nnpm ci --ignore-scripts || true\n'],
     ['git push', 'release.sh', '#!/bin/bash\nset -e\ngit push origin main || true\n'],
     ['a build step', 'build.sh', '#!/bin/bash\nset -e\ntar -czf app.tar.gz dist/ || true\n'],
-    ['rm hiding both stderr and status', 'clean.sh',
-      '#!/bin/bash\nset -e\nrm -rf /tmp/old 2>/dev/null || true\n'],
   ];
   for (const [label, rel, body] of SWALLOWS) {
     test(`positive control: ${label} still fires`, async () => {
@@ -212,6 +219,20 @@ describe('bashSafety — tolerant exits vs. real swallows', () => {
       assert.ok(errors.length >= 1, `${label} must still be reported as a swallowed error`);
       assert.ok(errors.every(e => typeof e.message === 'string' && e.message.length > 0),
         'every finding must carry a message');
+    });
+  }
+
+  // GT-F.263: `2>/dev/null || true` is warning-grade unless it follows build/test/deploy/install/copy work.
+  for (const [label, rel, body] of [
+    ['systemctl probe hiding stderr and exit code', 'scripts/deploy/deploy-on-box.sh',
+      '#!/bin/bash\nset -e\nU="$(systemctl list-unit-files --no-legend 2>/dev/null || true)"\n'],
+    ['rm hiding both stderr and status', 'clean.sh', '#!/bin/bash\nset -e\nrm -rf /tmp/old 2>/dev/null || true\n'],
+  ]) {
+    test(`devnull-swallow: ${label} is still reported, as a warning`, async () => {
+      const checks = await scanAll(body, rel);
+      const hit = checks.filter((c) => !c.passed && c.name.includes('devnull-swallow'));
+      assert.ok(hit.length >= 1, 'the swallow is still reported');
+      assert.ok(hit.every((c) => c.severity === 'warning'), 'and never blocks');
     });
   }
 

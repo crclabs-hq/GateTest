@@ -80,6 +80,8 @@ const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { discoverCi, KNOWN_HOSTS } = require('../core/ci-hosts');
 const { scanWorkflowAttacks } = require('../core/ci-attacks');
+const { LOCAL_WORKFLOW_USES_RE, localCallsIn } = require('../core/ci-local-calls');
+const { isAttackerControlledEventLeaf, normaliseContextExpr } = require('../core/ci-attacker-contexts');
 const { compromisedAction } = require('../core/ci-compromised');
 const { parseWorkflowAst, parseBoundedInputs } = require('../core/ast-ci-yaml');
 
@@ -142,6 +144,30 @@ const NON_CREDENTIAL_SUFFIX_RE = /_(?:IP|HOST|HOSTNAME|DOMAIN|URL_HOST|REGION|PO
 function boundedInputNames(lines) {
   return parseBoundedInputs(lines);
 }
+// Triggers whose payload an outsider writes (a fork's PR, an issue or comment,
+// a discussion, the run of a fork's workflow). `inputs.*` exists only for
+// `workflow_dispatch` (typed by someone with write access) and `workflow_call`
+// (passed by the caller), so the question for a workflow that also has one of
+// these is whether anything outsider-controlled reaches the input.
+const OUTSIDER_EVENTS = new Set(['pull_request_target', 'issue_comment', 'issues', 'pull_request_review',
+  'pull_request_review_comment', 'discussion', 'discussion_comment', 'workflow_run']);
+// An expression in a caller's `with:` value that an outsider cannot shape.
+const TRUSTED_EXPR_RE = /^(?:github\.(?:repository|repository_owner|sha|run_id|run_number|run_attempt|event_name|workflow|server_url|event\.repository\.(?:name|full_name|owner\.login|default_branch))|runner\.\w+|vars\.[\w-]+|secrets\.[\w-]+)$/;
+const WORKFLOW_DIRS = ['.github', '.gluecron', '.merjax']; // retired-ok: the compatibility workflow directory names
+// Any `uses:` line naming a workflow file that the strict regex in src/core/ci-local-calls.js did not
+// parse (an odd quoting, a `@ref`): the callee has a caller we cannot read.
+const ANY_WORKFLOW_USES_RE = /\buses\s*:.*\/workflows\/([\w.-]+?\.ya?ml)/;
+/** True when every `${{ }}` in a caller's value is owner-controlled (`inputs.*` only when the caller's own inputs are trusted). */
+function callerValueTrusted(value, callerTrustsInputs) {
+  const exprs = [...String(value).matchAll(/\$\{\{\s*([^}]*?)\s*\}\}/g)].map((m) => m[1]);
+  return exprs.every((e) => TRUSTED_EXPR_RE.test(e)
+    || (callerTrustsInputs && /^(?:inputs|github\.event\.inputs)\.[\w-]+$/.test(e)));
+}
+// `echo "::add-mask::$KEY"` is the runner's masking command, the opposite of a
+// leak. Only when it is the whole echo with its quote closed on this line: a
+// second echo, a pipe, `;`, `&&`, `||` or a quote that runs on to the next
+// line can still print the value.
+const MASK_ECHO_RE = /^\s*(?:-n\s+)?(?:"::add-mask::[^"\\]*"|'::add-mask::[^'\\]*'|::add-mask::(?:[^\s"'`;&|\\$]|\$(?!\{\{)|\$\{\{[^}]*\}\})*)\s*(?:#.*)?$/;
 function echoesCredentialVar(text) {
   return [...text.matchAll(SECRET_VAR_RE)].some((m) => !NON_CREDENTIAL_SUFFIX_RE.test(m[0]));
 }
@@ -192,6 +218,7 @@ class CiSecurityModule extends BaseModule {
       message: `Scanning ${files.length} CI workflow file(s)`,
     });
 
+    this._callIndex = this._indexLocalCalls(files, projectRoot);
     let totalIssues = 0;
     for (const file of files) {
       totalIssues += this._scanFile(file, projectRoot, result);
@@ -201,6 +228,68 @@ class CiSecurityModule extends BaseModule {
       severity: 'info',
       message: `CI security scan: ${files.length} file(s), ${totalIssues} issue(s)`,
     });
+  }
+
+  /**
+   * Local reusable-workflow callers: name -> [{ withValues, trustsInputs }].
+   * A caller's own `inputs.*` is trusted only when it is a dispatch workflow
+   * no outsider event can also start.
+   */
+  _indexLocalCalls(files, projectRoot) {
+    const index = new Map(); // callee path -> [{ withValues, opaque, trustsInputs }]
+    const unparsed = new Set(); // basenames named by a `uses:` this reader could not parse
+    const paths = new Set(files.map((f) => path.resolve(f)));
+    for (const dir of WORKFLOW_DIRS) {
+      const d = path.join(projectRoot, dir, 'workflows');
+      let names = [];
+      try { names = fs.readdirSync(d); } catch { /* no such directory */ }
+      names.filter((n) => /\.ya?ml$/.test(n)).forEach((n) => paths.add(path.resolve(d, n)));
+    }
+    for (const file of paths) {
+      let lines;
+      try { lines = fs.readFileSync(file, 'utf-8').split(/\r?\n/); } catch { continue; }
+      for (const l of lines) {
+        const u = ANY_WORKFLOW_USES_RE.exec(l);
+        if (u && !LOCAL_WORKFLOW_USES_RE.test(l)) unparsed.add(u[1]);
+      }
+      const calls = localCallsIn(lines);
+      if (calls.length === 0) continue;
+      const triggers = parseWorkflowAst(lines).triggers;
+      const trustsInputs = triggers.has('workflow_dispatch') && !triggers.has('workflow_call')
+        && ![...triggers].some((t) => OUTSIDER_EVENTS.has(t));
+      for (const c of calls) {
+        if (!index.has(c.target)) index.set(c.target, []);
+        index.get(c.target).push({ withValues: c.withValues, opaque: c.opaque, trustsInputs });
+      }
+    }
+    index.unparsed = unparsed;
+    return index;
+  }
+
+  /**
+   * Which `inputs.<name>` of this workflow an outsider cannot shape. A workflow
+   * an outsider event can start gets none. A dispatch-only workflow's input is
+   * typed by someone with write access. A `workflow_call` workflow is trusted
+   * only when it is callable from nowhere else (`workflow_call` is its only
+   * trigger: any other trigger makes it callable by repositories we cannot see),
+   * every caller is a readable local one, and each passes an owner-controlled
+   * value or nothing (the declared default is a constant). No visible caller,
+   * an unreadable caller or a tainted one trusts nothing.
+   */
+  _trustedInputs(triggers, lines, rel) {
+    if ([...triggers].some((t) => OUTSIDER_EVENTS.has(t))) return new Set();
+    if (!triggers.has('workflow_call')) return triggers.has('workflow_dispatch') ? new Set(['*']) : new Set();
+    if ([...triggers].some((t) => t !== 'workflow_call')) return new Set();
+    const idx = this._callIndex;
+    const callers = (idx && idx.get(rel.replace(/\\/g, '/').replace(/^.*?(?=\.(?:github|gluecron|merjax)\/workflows\/)/, ''))) || []; // retired-ok: the compatibility workflow directory names
+    if (callers.length === 0 || callers.some((c) => c.opaque)) return new Set();
+    if (idx.unparsed.has(path.basename(rel))) return new Set();
+    const used = new Set([...lines.join('\n').matchAll(/(?:github\.event\.)?inputs\.([\w-]+)/g)].map((m) => m[1]));
+    const trusted = new Set();
+    for (const name of used) {
+      if (callers.every((c) => !c.withValues.has(name) || callerValueTrusted(c.withValues.get(name), c.trustsInputs))) trusted.add(name);
+    }
+    return trusted;
   }
 
   /** Which CI host owns this file — decides the shell grammar and which rules apply. */
@@ -232,6 +321,7 @@ class CiSecurityModule extends BaseModule {
     const workflowAst = isGitHubActions ? parseWorkflowAst(lines) : null;
     const triggers = workflowAst ? workflowAst.triggers : new Set();
     const hasPullRequestTarget = triggers.has('pull_request_target');
+    const trustedInputs = isGitHubActions ? this._trustedInputs(triggers, lines, rel) : new Set();
     const allPerms = workflowAst
       ? [workflowAst.topPermissions, ...workflowAst.jobs.map((j) => j.permissions)].filter((p) => p && p.present)
       : [];
@@ -393,7 +483,7 @@ class CiSecurityModule extends BaseModule {
       // track as "last run" and scan for injection / secrets
       if (host.keyRe.test(line)) {
         lastRun = trimmed;
-        issues += this._scanRunInjection(line, lines, i, rel, result, host);
+        issues += this._scanRunInjection(line, lines, i, rel, result, host, trustedInputs);
       }
 
       // continue-on-error: true on the GATE step itself (not on auxiliary
@@ -583,7 +673,7 @@ class CiSecurityModule extends BaseModule {
    * Scan a shell-text key and its block for shell-injection and
    * secrets-echo patterns. `host` is the HOSTS entry for the file.
    */
-  _scanRunInjection(startLine, lines, startIdx, rel, result, host = HOSTS.github) {
+  _scanRunInjection(startLine, lines, startIdx, rel, result, host = HOSTS.github, trustedInputs = new Set()) {
     let issues = 0;
     const block = this._collectShellBlock(startLine, lines, startIdx);
     const bounded = boundedInputNames(lines);
@@ -591,7 +681,7 @@ class CiSecurityModule extends BaseModule {
     for (let k = 0; k < block.length; k += 1) {
       const l = block[k];
       const lineNo = startIdx + 1 + k;
-      const injection = this._injectionOn(l, host, bounded);
+      const injection = this._injectionOn(l, host, bounded, trustedInputs);
       if (injection) {
         issues += this._flag(result, `ci-security:shell-injection:${rel}:${lineNo}`, {
           severity: 'error',
@@ -606,13 +696,14 @@ class CiSecurityModule extends BaseModule {
       // redirected / piped never reaches stdout.
       const echoed = /\becho\b(.*)$/.exec(l);
       const captured = echoed && (/(?:[<$]\(|`)\s*$/.test(l.slice(0, echoed.index)) || this._groupRedirected(block, k));
+      const masking = echoed && MASK_ECHO_RE.test(echoed[1]);
       // Piping a secret to a stdout-printing encoder (base64, xxd, rev, tr, cat, sed, awk, od, hexdump, tee)
       // defeats CI log masking and leaks the secret to logs.
       const pipesToStdoutEncoder = echoed && /\|\s*(?:base64|xxd|od|hexdump|rev|tr|cat|sed|awk|tee|cut|fold)\b/.test(echoed[1]);
-      const secretEnv = echoed && !captured && echoesCredentialVar(echoed[1])
+      const secretEnv = echoed && !captured && !masking && echoesCredentialVar(echoed[1])
         && (!/\|/.test(echoed[1]) || pipesToStdoutEncoder) && !REDIRECTED_TO_FILE_RE.test(echoed[1]);
       const toFile = echoed && REDIRECTED_TO_FILE_RE.test(echoed[1]);
-      if ((/\becho\b.*\$\{\{\s*secrets\./.test(l) && !toFile) || secretEnv) {
+      if ((/\becho\b.*\$\{\{\s*secrets\./.test(l) && !toFile && !masking) || secretEnv) {
         issues += this._flag(result, `ci-security:secret-echo:${rel}:${lineNo}`, {
           severity: 'error',
           file: rel,
@@ -630,7 +721,7 @@ class CiSecurityModule extends BaseModule {
    * expansion with a free-text leaf, a host template expansion of an
    * outsider-controlled value, or a host env var re-parsed as code.
    */
-  _injectionOn(l, host, bounded = new Set()) {
+  _injectionOn(l, host, bounded = new Set(), trustedInputs = new Set()) {
     if (host === HOSTS.github) {
       // A `github.event.*` expansion is injectable when the value is free
       // text an outsider controls (`head_ref`, `pull_request.title`,
@@ -646,18 +737,22 @@ class CiSecurityModule extends BaseModule {
       // `github.event.inputs.*`; it is reduced to the leaf name the same way.
       // Inspect inside EVERY `${{ ... }}` expression on the line (including function
       // wrappers like `${{ format('{0}', github.event.issue.title) }}` or `toJSON(...)`).
-      const exprs = [...l.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].map((m) => m[1]);
+      const exprs = [...l.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].map((m) => normaliseContextExpr(m[1]));
       const leaves = [];
       let hasHeadRef = false;
       for (const expr of exprs) {
         if (/\bgithub\.head_ref\b/.test(expr)) hasHeadRef = true;
         for (const m of expr.matchAll(/\b(?:github\.event\.|(?=inputs\.))([\w.]+)/g)) {
           const leaf = m[1];
-          if (leaf.startsWith('inputs.') && bounded.has(leaf.slice(7))) continue;
+          if (leaf.startsWith('inputs.') && (bounded.has(leaf.slice(7)) || trustedInputs.has('*') || trustedInputs.has(leaf.slice(7).split('.')[0]))) continue;
           leaves.push(leaf);
         }
       }
-      const unsafe = leaves.some((leaf) => !/(?:^|\.)(?:sha|number|id|node_id|run_number|run_id)$/.test(leaf));
+      // `inputs.*` keeps its own trust rules above; every other `github.event.*` leaf is judged by the one
+      // allow-list of attacker-controlled contexts (src/core/ci-attacker-contexts.js), never by "not a SHA".
+      const unsafe = leaves.some((leaf) => (leaf.startsWith('inputs.')
+        ? !/(?:^|\.)(?:sha|number|id|node_id|run_number|run_id)$/.test(leaf)
+        : isAttackerControlledEventLeaf(leaf)));
       if (unsafe || hasHeadRef) {
         return { how: 'interpolated into a shell script', fix: 'Assign to an env var via `env:` with ${{ github.event.* }} and reference it as $VAR in the shell. GitHub Actions expansion into a shell is unsafe.' };
       }

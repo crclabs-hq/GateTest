@@ -54,8 +54,6 @@ const ESSENTIAL_KEYS = [
   'healthScore', 'grade', 'gradeColor', 'blockingCount', 'warningCount', 'infoCount', 'scannedAt', 'counts',
   // The header's id and commit, and the "Save this scan" claim's inputs (lib/scan-claim.js): short, so every rung keeps them.
   'scanId', 'commitSha', 'branch',
-  // Which surface minted the link (lib/web-scan-share.js): without it a headline-only token never verifies on /web or /wp.
-  'shareSurface',
 ];
 /** The numbers of `coverage` the header and the claim read; its free text never rides the headline-only form. */
 const COVERAGE_NUMBER_KEYS = ['filesAnalysed', 'filesInRepo', 'engineMs', 'fetchMs', 'wallMs', 'scanned', 'total'];

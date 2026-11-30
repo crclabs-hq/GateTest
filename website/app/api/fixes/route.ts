@@ -8,20 +8,9 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { timingSafeEqual } from "crypto";
 import { getDb } from "@/app/lib/db";
 import { publicError } from "@/app/lib/api-error";
-
-// Timing-safe token compare — matches the pattern used by every other
-// secret check in this codebase (admin-auth.ts, github-events.js,
-// stripe-webhook/route.ts, events-push.js, self-scan-status.js).
-function safeEqual(a: string, b: string): boolean {
-  if (!a || !b) return false;
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return timingSafeEqual(bufA, bufB);
-}
+import { safeEqual } from "@/app/lib/github-signature";
 
 const { recordFix, listFixes, getFixStats } = require("@/app/lib/fixes-store");
 

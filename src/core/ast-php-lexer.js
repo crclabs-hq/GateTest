@@ -158,6 +158,42 @@ function scanDocString(src, startIdx, startLine) {
   };
 }
 
+function stripEmbeddedPhpTags(str) {
+  let out = '';
+  let idx = 0;
+  while (idx < str.length) {
+    const open = str.indexOf('<?', idx);
+    if (open < 0) { out += str.slice(idx); break; }
+    out += str.slice(idx, open);
+    const close = str.indexOf('?>', open + 2);
+    if (close < 0) break;
+    idx = close + 2;
+  }
+  return out;
+}
+
+function detectHtmlSinkContext(src, openIdx) {
+  const start = Math.max(0, openIdx - 600);
+  const clean = stripEmbeddedPhpTags(src.slice(start, openIdx)).trimEnd();
+  if (/<[a-z][a-z0-9:-]*(?:\s[^>]*)?\s+[a-z][a-z0-9_:-]*\s*=\s*(?:["'][^"']*)?$/i.test(clean)) {
+    return 'attr';
+  }
+  if (/(?:value|href|action|placeholder|title|src|id|name|class|for|style|data-[a-z0-9_-]+|on[a-z]+)\s*=\s*(?:["'][^"']*)?$/i.test(clean)) {
+    return 'attr';
+  }
+  if (/<(?:textarea|code|script|option)(?:\s[^>]*)?>$/i.test(clean)) return 'textarea';
+  const lower = clean.toLowerCase();
+  for (const tag of ['textarea', 'script']) {
+    const lastOpen = lower.lastIndexOf(`<${tag}`);
+    const lastClose = lower.lastIndexOf(`</${tag}`);
+    if (lastOpen > lastClose) {
+      const tagEnd = lower.indexOf('>', lastOpen);
+      if (tagEnd >= 0) return 'textarea';
+    }
+  }
+  return null;
+}
+
 /**
  * Tokenize a PHP source file into a flat token array with 1-based line numbers.
  */
@@ -184,15 +220,33 @@ function tokenizePhp(source) {
       while (nl >= 0 && nl < openIdx) { line += 1; nl = src.indexOf('\n', nl + 1); }
       i = openIdx;
       const afterPhp = i + 5 < len ? src[i + 5] : '';
+      const htmlCtx = detectHtmlSinkContext(src, i);
       if (
         src.slice(i, i + 5).toLowerCase() === '<?php'
         && (i + 5 >= len || afterPhp === ' ' || afterPhp === '\t' || afterPhp === '\r' || afterPhp === '\n')
       ) {
         advance(5);
-        mode = 'code';
+        // Recovery for HTML template fragments with a synthetic leading `<?php`:
+        // valid PHP can never begin a statement with an HTML tag (`<tag`, `</tag`, `<!--`).
+        let peek = i;
+        while (peek < len && (src[peek] === ' ' || src[peek] === '\t' || src[peek] === '\r' || src[peek] === '\n')) peek += 1;
+        const startsWithHtmlTag = src[peek] === '<' && peek + 1 < len
+          && (isIdentStart(src[peek + 1]) || src[peek + 1] === '/' || src[peek + 1] === '!');
+        if (!startsWithHtmlTag) {
+          if (htmlCtx) tokens.push({ type: 'html_ctx', value: htmlCtx, line });
+          mode = 'code';
+        }
       } else if (src.slice(i, i + 3) === '<?=') {
+        if (htmlCtx) tokens.push({ type: 'html_ctx', value: htmlCtx, line });
         advance(3);
         tokens.push({ type: 'ident', value: 'echo', line });
+        mode = 'code';
+      } else if (
+        src.slice(i, i + 5).toLowerCase() !== '<?xml'
+        && (src[i + 2] === ' ' || src[i + 2] === '\t' || src[i + 2] === '\r' || src[i + 2] === '\n')
+      ) {
+        if (htmlCtx) tokens.push({ type: 'html_ctx', value: htmlCtx, line });
+        advance(2);
         mode = 'code';
       } else {
         advance(2);
@@ -203,7 +257,13 @@ function tokenizePhp(source) {
     const ch = src[i];
     const next = i + 1 < len ? src[i + 1] : '';
 
-    if (ch === '?' && next === '>') { advance(2); mode = 'html'; continue; }
+    if (ch === '?' && next === '>') {
+      // `end` is the source offset just past the tag, so a caller can read the markup that follows it.
+      tokens.push({ type: 'close_tag', value: '?>', line, end: i + 2 });
+      advance(2);
+      mode = 'html';
+      continue;
+    }
     if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') { advance(1); continue; }
 
     // Line comments: // or # (preserve PHP 8 #[Attribute] syntax)

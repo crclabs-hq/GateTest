@@ -13,6 +13,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { verifyMergeAttestation } = require('./merge-attestation');
 const { verifyWithTrustBundle } = require('./trust-bundle');
+const { loadComplianceEvidence, renderComplianceSectionHtml } = require('./sovereign-console-compliance');
 
 const LOOPBACK_HOSTS = Object.freeze(new Set(['127.0.0.1', '::1']));
 const ALLOWED_METHODS = Object.freeze(new Set(['GET', 'HEAD']));
@@ -293,11 +294,12 @@ function verdictTone(verdict) {
   return '#94a3b8';
 }
 
-function renderDashboardHtml(ev) {
+function renderDashboardHtml(ev, compliance = null) {
   const tone = verdictTone(ev.verdict);
   const alertBanner = ev.refusedFiles.length > 0
     ? `<section class="alert"><strong>Containment Refusal:</strong> ${ev.refusedFiles.map((x) => `${escapeHtml(x.file)} (${escapeHtml(x.reason)})`).join('; ')}</section>`
     : '';
+  const complianceHtml = compliance ? renderComplianceSectionHtml(compliance, escapeHtml) : '';
   const rows = ev.findings.length === 0
     ? '<tr><td colspan="5" class="muted">No findings recorded in current evidence bundle.</td></tr>'
     : ev.findings.map((f) => {
@@ -326,6 +328,7 @@ function renderDashboardHtml(ev) {
     <article class="card"><div class="label">CycloneDX 1.6 SBOM / AIBOM</div><div class="val">${escapeHtml(ev.sbom.componentCount)} SBOM · ${escapeHtml(ev.aibom.componentCount)} AIBOM</div><div class="muted">SBOM: ${escapeHtml(ev.sbom.status)} (${escapeHtml(ev.sbom.specVersion || 'n/a')}) · AIBOM: ${escapeHtml(ev.aibom.status)} (${escapeHtml(ev.aibom.specVersion || 'n/a')})</div></article>
     <article class="card"><div class="label">Client Invariants</div><div class="val">${escapeHtml(ev.invariants.verifiedRules)} Verified</div><div class="muted">${escapeHtml(ev.invariants.status)}${ev.invariants.packName ? ` · ${escapeHtml(ev.invariants.packName)}` : ''} · ${escapeHtml(ev.invariants.findingCount)} findings</div></article>
   </section>
+  ${complianceHtml}
   <section><table><thead><tr><th>Rule</th><th>Severity</th><th>Standing</th><th>Location</th><th>Message</th></tr></thead><tbody>${rows}</tbody></table></section>
 </main></body></html>`;
 }
@@ -376,8 +379,14 @@ function createSovereignConsoleServer(options = {}) {
       sendResponse(res, method, 200, 'application/json; charset=utf-8', JSON.stringify(loadEvidence(evidenceDir, publicKeyPem, trustBundleOpts)));
       return;
     }
+    if (pathname === '/api/compliance') {
+      sendResponse(res, method, 200, 'application/json; charset=utf-8', JSON.stringify(loadComplianceEvidence(evidenceDir, publicKeyPem)));
+      return;
+    }
     if (pathname === '/') {
-      sendResponse(res, method, 200, 'text/html; charset=utf-8', renderDashboardHtml(loadEvidence(evidenceDir, publicKeyPem, trustBundleOpts)));
+      const ev = loadEvidence(evidenceDir, publicKeyPem, trustBundleOpts);
+      const compliance = loadComplianceEvidence(evidenceDir, publicKeyPem);
+      sendResponse(res, method, 200, 'text/html; charset=utf-8', renderDashboardHtml(ev, compliance));
       return;
     }
     sendResponse(res, method, 404, 'application/json; charset=utf-8', JSON.stringify({ error: 'Not Found' }));

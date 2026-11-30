@@ -26,12 +26,16 @@ const { findAstReconstructedSecrets } = require('./ast-secrets');
 const { analyzeJsCookieSecurity } = require('./ast-cookie-security');
 const { analyzePhpWordPress } = require('./ast-php');
 const { analyzePythonSecurity } = require('./ast-python');
+const { detectPolyglotLanguage, analyzePolyglotSource } = require('./sovereign-polyglot-dispatch');
 
 const PKG_VERSION = require('../../package.json').version;
 const JS_TS_RE = /\.(?:[cm]?[jt]sx?)$/i;
 const PHP_RE = /\.php$/i;
 const PYTHON_RE = /\.pyw?$/i;
 const JS_TS_LANGS = new Set(['javascript', 'typescript', 'javascriptreact', 'typescriptreact']);
+const POLYGLOT_LSP_LANGS = new Set([
+  'go', 'rust', 'java', 'csharp', 'terraform', 'k8s', 'dockerfile', 'sql',
+]);
 
 const LSP_SEVERITY = Object.freeze({
   error: 1,
@@ -79,7 +83,8 @@ const LSP_SECRET_PATTERNS = Object.freeze([
 
 /**
  * Run GateTest's in-process AST/CFG security provers on a single open document.
- * Supports JS/TS, PHP/WordPress, and Python with zero external processes or network egress.
+ * Supports JS/TS, PHP/WordPress, Python, and 10-language + IaC polyglot provers
+ * with zero external processes or network egress.
  * @param {string} uri Document URI or path
  * @param {string} text UTF-8 document contents
  * @param {string|ParseIndex|object} [languageIdOrIndex]
@@ -103,7 +108,11 @@ function analyzeDocument(uri, text, languageIdOrIndex, parseIndexArg) {
   const isPhp = languageId === 'php' || PHP_RE.test(filePath);
   const isPython = languageId === 'python' || PYTHON_RE.test(filePath);
   const isJsTs = JS_TS_LANGS.has(languageId) || JS_TS_RE.test(filePath);
-  if (!isPhp && !isPython && !isJsTs) return [];
+  const polyglotLang = (!isPhp && !isPython && !isJsTs)
+    ? detectPolyglotLanguage(filePath, languageId)
+    : null;
+  const isPolyglot = Boolean(polyglotLang && POLYGLOT_LSP_LANGS.has(polyglotLang));
+  if (!isPhp && !isPython && !isJsTs && !isPolyglot) return [];
 
   const diagnostics = [];
   const seen = new Set();
@@ -148,6 +157,21 @@ function analyzeDocument(uri, text, languageIdOrIndex, parseIndexArg) {
       }
     } catch (err) {
       void err;
+    }
+    return diagnostics;
+  }
+
+  if (isPolyglot) {
+    const polyRes = analyzePolyglotSource(text, filePath, { languageId });
+    for (const hit of (polyRes && polyRes.findings) || []) {
+      push({
+        line: hit.line || 1,
+        severity: hit.severity || 'error',
+        code: hit.ruleId || `${polyglotLang}:security`,
+        message: hit.message,
+        suggestion: hit.suggestion || null,
+        proofKind: hit.prover || polyglotLang,
+      });
     }
     return diagnostics;
   }
@@ -253,6 +277,43 @@ function encodeLspMessage(payload) {
 }
 
 /**
+ * Convert an LSP UTF-16 `{ line, character }` position to a string index.
+ */
+function positionToOffset(text, pos) {
+  const targetLine = Math.max(0, Number(pos && pos.line) || 0);
+  const targetChar = Math.max(0, Number(pos && pos.character) || 0);
+  let line = 0;
+  let offset = 0;
+  while (line < targetLine && offset < text.length) {
+    const nl = text.indexOf('\n', offset);
+    if (nl < 0) return text.length;
+    offset = nl + 1;
+    line += 1;
+  }
+  const lineEnd = text.indexOf('\n', offset);
+  const maxEnd = lineEnd < 0 ? text.length : lineEnd;
+  return Math.min(offset + targetChar, maxEnd);
+}
+
+/**
+ * Apply LSP `contentChanges` (both incremental ranged edits and full replacements).
+ */
+function applyContentChanges(currentText, changes) {
+  let text = typeof currentText === 'string' ? currentText : '';
+  for (const change of changes) {
+    if (!change || typeof change.text !== 'string') continue;
+    if (!change.range || !change.range.start || !change.range.end) {
+      text = change.text;
+      continue;
+    }
+    const start = positionToOffset(text, change.range.start);
+    const end = Math.max(start, positionToOffset(text, change.range.end));
+    text = text.slice(0, start) + change.text + text.slice(end);
+  }
+  return text;
+}
+
+/**
  * Stateful JSON-RPC 2.0 LSP message processor (transport-agnostic for easy
  * stdio streaming and deterministic unit testing).
  */
@@ -276,7 +337,7 @@ class GateTestLspSession {
         result: {
           serverInfo: { name: 'gatetest-lsp', version: PKG_VERSION },
           capabilities: {
-            textDocumentSync: 1, // Full document sync
+            textDocumentSync: 2, // Incremental + full document sync
             codeActionProvider: true,
           },
         },
@@ -304,11 +365,9 @@ class GateTestLspSession {
       const doc = msg.params && msg.params.textDocument;
       const changes = msg.params && msg.params.contentChanges;
       if (doc && doc.uri && Array.isArray(changes) && changes.length > 0) {
-        const latest = changes[changes.length - 1];
-        if (typeof latest.text === 'string') {
-          this.documents.set(doc.uri, latest.text);
-          this._publish(doc.uri, latest.text, this.languages.get(doc.uri) || '');
-        }
+        const nextText = applyContentChanges(this.documents.get(doc.uri) || '', changes);
+        this.documents.set(doc.uri, nextText);
+        this._publish(doc.uri, nextText, this.languages.get(doc.uri) || '');
       }
       return;
     }
@@ -416,6 +475,7 @@ function startStdioLspServer(stdin = process.stdin, stdout = process.stdout) {
 
 module.exports = {
   analyzeDocument,
+  applyContentChanges,
   encodeLspMessage,
   createLspFrameDecoder,
   GateTestLspSession,

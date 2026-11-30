@@ -14,23 +14,15 @@
 
 import https from "https";
 import { getDb } from "./db";
-import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound, isGitHostReadError, withoutServerCredential } from "./gluecron-client";
+import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound, isGitHostReadError, withoutServerCredential, fetchCommitParents, fetchCommitOnBranch } from "./gluecron-client";
 import { type RepoFile, TIERS } from "./scan-modules";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { ENGINE_REASONS } = require("./scan-memory-budget") as { ENGINE_REASONS: Record<string, { terminal: boolean; text: string }> };
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
 import { changedLines, lineInChange, renameSources } from "./changed-lines";
-import { planDiffScope } from "./diff-scope";
-import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { isPermanentUntypedFailure } = require("./scan-queue-store") as { isPermanentUntypedFailure: (message: string) => boolean };
-// The closed vocabulary for a read failure that has no curated typed message (scan-error.js: the one
-// definition the playground stream route uses). The raw cause goes to the log through loggedFailure (api-error.js).
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const scanErrors = require("./scan-error") as {
-  classifyRepoReadFailure: (message: string) => string;
-  scanErrorView: (code: string) => { code: string; sentence: string };
-};
+import { planDiffScope, baseForMergeHead, mergedInParent, BASE_SOURCES } from "./diff-scope";
+import { HOSTED_SCAN_BUDGET_MS, HOSTED_LOAD_ALLOWANCE_MS } from "./scan-queue-store";
+import { hostedEngineBudget } from "./hosted-budget";
 import { readBlob } from "./gluecron-client";
 import { customerFailure, customerReason } from "./not-checked-copy";
 import { loggedFailure } from "./api-error";
@@ -150,6 +142,23 @@ function unreadByReason(unread: string[], reasons: Map<string, string>, beyondCa
   return out;
 }
 
+/**
+ * A capped tree's changed set, from the change's own path list as the host gave it (KI 178). The
+ * digest compare cannot answer when the head read was cut at the wide cap; the host's list can: a listed
+ * path that is in the head tree must have been read (else it is named as not read, never narrowed past),
+ * and one absent from the head tree was deleted. Unread unchanged files do not matter: they stay "not read".
+ */
+export function changedSetFromHostList(hostPaths: readonly string[], headTree: readonly string[], readPaths: readonly string[]): { read: string[]; unread: string[]; deleted: string[] } {
+  const inTree = new Set(headTree), wasRead = new Set(readPaths);
+  const read: string[] = [], unread: string[] = [], deleted: string[] = [];
+  for (const p of new Set(hostPaths)) {
+    if (!inTree.has(p)) deleted.push(p);
+    else if (wasRead.has(p)) read.push(p);
+    else unread.push(p);
+  }
+  return { read: read.sort(), unread: unread.sort(), deleted: deleted.sort() };
+}
+
 interface ScanModuleResult {
   name: string;
   status: "passed" | "failed" | "skipped";
@@ -177,14 +186,6 @@ export interface ScanResult {
   duration: number;
   authSource?: string | null;
   error?: string;
-  /** the closed scan-error.js code behind `error` when it came from an untyped failure; the raw cause is in the log only */
-  errorCode?: string;
-  /** true when the raw cause is one that fails identically on every attempt (the queue's terminal rule, applied before the text was closed) */
-  errorPermanent?: boolean;
-  /** set when the failure is OURS and an operator must act (e.g. our own git-host credential refused): the scan retries, the signal is logged */
-  operatorSignal?: string;
-  /** the typed git-host read failure kind behind `error` (host_error, unreachable, ...): the retry rule reads this, not the text */
-  errorKind?: string;
   /** set when the target could honestly not be checked (Doctrine #1's third
    *  state) rather than failed/retried — e.g. a gitlab.com project that is
    *  private, missing, or otherwise inaccessible without a credential we
@@ -275,29 +276,6 @@ function stripeApi(
 function scopedEngineFailure(requested: string[] | undefined, engineMeta?: Record<string, unknown>): string | null {
   if (!requested || !engineMeta || !engineMeta.error) return null;
   return `module-scoped scan could not run (${String(engineMeta.error)}); not checked: ${requested.join(", ")}`;
-}
-
-/**
- * A failure with no curated typed message: the result carries a closed code and its sentence, never the
- * raw cause (a host name, an env variable, a path, a stack). The raw cause goes to the log, redacted.
- */
-function failureResult(startTime: number, prefix: string, raw: unknown, authSource?: string | null, target?: { owner: string; repo: string }): ScanResult {
-  const text = raw instanceof Error ? raw.message : String(raw ?? "");
-  const code = scanErrors.classifyRepoReadFailure(text);
-  const result = emptyResult(startTime, `${prefix}${loggedFailure("scan-executor", raw, scanErrors.scanErrorView(code).sentence)}`, authSource);
-  result.errorCode = code;
-  // The permanent-versus-transient decision is made on the raw cause, here, before the text is replaced.
-  // The cause is judged WITHOUT the repository's own name: a repo called svc-404 or repo-401 must not turn a transient
-  // 500 permanent. A refused credential on an untyped read is ours: retried, and raised to the operator.
-  const cause = target
-    ? [`${target.owner}/${target.repo}`, target.repo, target.owner].reduce((t, name) => (name ? t.replace(new RegExp(`(?<![A-Za-z0-9])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9])`, "g"), " ") : t), text)
-    : text;
-  if (isPermanentUntypedFailure(cause)) result.errorPermanent = true;
-  if (/\b401\b|bad credentials/i.test(cause)) {
-    result.operatorSignal = "host-credential";
-    console.error("[operator] the git host refused GateTest's own credential (HTTP 401): scans of this host fail and retry until it is fixed");
-  }
-  return result;
 }
 
 function emptyResult(startTime: number, error: string, authSource?: string | null): ScanResult {
@@ -491,13 +469,13 @@ async function runGitlabScan(
 export async function runScan(
   repoUrl: string,
   tier: string,
-  opts: { ref?: string; branchRef?: string; baseRef?: string; diffScope?: { eligible: boolean; decidedBy?: string }; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; publicMerjax?: boolean; credential?: { token: string | null; source: string; error?: string } } = {}
+  opts: { ref?: string; branchRef?: string; baseRef?: string; changedPaths?: string[]; diffScope?: { eligible: boolean; decidedBy?: string }; rebase?: { baseSource: string; defaultBranch: string }; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; publicMerjax?: boolean; credential?: { token: string | null; source: string; error?: string } } = {}
 ): Promise<ScanResult> {
   const startTime = Date.now();
   // Scan the commit that was pushed, not whatever HEAD is by the time the
   // worker gets to the job — a status posted on SHA X must describe SHA X.
   const ref = opts.ref && /^[A-Za-z0-9._\/-]+$/.test(opts.ref) ? opts.ref : "HEAD";
-  const baseRef = opts.baseRef && /^[0-9a-f]{40}$/i.test(opts.baseRef) && opts.baseRef !== ref ? opts.baseRef : null;
+  let baseRef = opts.baseRef && /^[0-9a-f]{40}$/i.test(opts.baseRef) && opts.baseRef !== ref ? opts.baseRef : null;
 
   // gitlab.com is checked BEFORE the github/gluecron regexes below: those
   // only capture two path segments (owner/repo) and would silently
@@ -527,25 +505,36 @@ export async function runScan(
   // never reaches the server's own token or GitHub App installation.
   const auth = opts.credential ?? await resolveRepoAuth(owner, repo, { host });
   if (!opts.credential && host === "gluecron" && !auth.token) {
+    const refused = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error || "Merjax could not be read"}`, auth.source);
     // Our own token refused: typed like the tree read's server_credential_rejected, so it retries (never terminal by its text).
-    // Its sentence is already a closed one that names no configuration.
-    if ("serverCredentialRejected" in auth && auth.serverCredentialRejected) {
-      const refused = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error}`, auth.source);
-      refused.notCheckedReason = "git-host:server_credential_rejected";
-      return refused;
-    }
-    // Two of the host-ping outcomes are curated sentences about the customer's own repository; the rest
-    // ("No Merjax token configured (MERJAX_API_TOKEN ...)") name our configuration and become the closed sentence.
-    const curated = typeof auth.error === "string" && /^(repository not found on (?:Merjax|Gluecron) \(check the owner and name\)|The git host rejected the credential supplied for \S+ \(HTTP \d{3}\))/.test(auth.error);  // retired-ok: the host still says its old name in this sentence
-    if (curated) return emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error}`, auth.source);
-    return failureResult(startTime, `Cannot access repository ${owner}/${repo}: `, auth.error || "Merjax could not be read", auth.source, { owner, repo });
+    if ("serverCredentialRejected" in auth && auth.serverCredentialRejected) refused.notCheckedReason = "git-host:server_credential_rejected";
+    return refused;
   }
   // A missing token is not fatal for a PUBLIC repo — loadRepoFiles reads the
   // anonymous archive. Private repos surface the real read failure below.
   const token = auth.token || "";
   const normalisedTier = KNOWN_TIERS.has(tier) ? tier : "quick";
   const engineTier = CLI_ENGINE_TIERS.has(normalisedTier);
-  const deadlineMs = startTime + ENGINE_TIME_BUDGET_MS;
+  // The archive and workspace load has its own allowance; the engine budget starts when the engine starts (hosted-budget.js).
+  const loadDeadlineMs = startTime + HOSTED_LOAD_ALLOWANCE_MS;
+
+  // A head that merges the target branch into the PR branch is compared against the side merged IN,
+  // not the branch's previous tip (diff-scope.js baseForMergeHead). Narrowing must be PROVEN: the base
+  // must be the push's previous tip (baseSource), the head must have exactly the two parents, and the
+  // merged-in parent must be on the default branch (tip or ancestor). Anything unknown keeps the base.
+  let parentsUnknown = false;
+  const ds = opts.diffScope;
+  const rb = opts.rebase;
+  if (baseRef && /^[0-9a-f]{40}$/i.test(ref) && ds?.eligible === true && rb?.baseSource === BASE_SOURCES.PUSH_BEFORE && engineTier && !opts.modules && !opts.credential) {
+    const read = await fetchCommitParents(owner, repo, ref, token, host);
+    if (!("parents" in read)) parentsUnknown = true;
+    else {
+      const other = mergedInParent({ base: baseRef, baseSource: rb.baseSource, parents: read.parents });
+      const target = rb.defaultBranch;
+      const proof = other && target ? await fetchCommitOnBranch(owner, repo, other, target, token, host) : null;
+      baseRef = baseForMergeHead({ base: baseRef, baseSource: rb.baseSource, parents: read.parents, otherParentOnTarget: proof !== null && "onTarget" in proof && proof.onTarget === true }).base;
+    }
+  }
 
   // Whole repo in one archive read (credentialed → anonymous → per-blob API).
   // The 50-file sample this used to take meant a paid Full scan of a
@@ -555,7 +544,7 @@ export async function runScan(
     const load = () => loadRepoFiles(owner, repo, ref, token, {
       maxFiles: engineTier ? (baseRef ? WIDE_MAX_FILES : ENGINE_MAX_FILES) : QUICK_MAX_FILES,
       prioritize: prioritizeManifest,
-      deadlineMs,
+      deadlineMs: loadDeadlineMs,
       host,
       branchRef: opts.branchRef,
       // The free scan has just proved this Merjax repository public (gatePublicMerjaxRepo): read its archive with no credential.
@@ -571,9 +560,7 @@ export async function runScan(
     // host faults are not retried as "notChecked" (the worker retries 5xx and
     // timeouts itself), so only the ones that cannot fix themselves carry the flag.
     if (isGitHostReadError(err)) {
-      if (err.detail) loggedFailure("scan-executor", err.detail, "");
       const result = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${err.message} (not checked: no findings were produced about this repository)`, auth.source);
-      result.errorKind = err.kind; // the queue decides retry by the typed kind, never by the text (which names the repository)
       if (!err.retryable) {
         result.notChecked = true;
         result.notCheckedReason = `git-host:${err.kind}`;
@@ -584,7 +571,11 @@ export async function runScan(
     if (isRepoNotFound(err)) {
       return emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${err.message}`, auth.source);
     }
-    return failureResult(startTime, `Cannot access repository ${owner}/${repo}: `, `${err instanceof Error ? err.message : "tree read failed"}${auth.error ? ` ${auth.error}` : ""}`, auth.source, { owner, repo });
+    return emptyResult(
+      startTime,
+      `Cannot access repository ${owner}/${repo} (${err instanceof Error ? err.message : "tree read failed"})${auth.error ? ` — ${auth.error}` : ""}`,
+      auth.source
+    );
   }
   const { paths: files } = loaded;
   let fileContents = loaded.fileContents;
@@ -627,12 +618,12 @@ export async function runScan(
   const headEndMissing = Boolean((loaded as { endMissing?: boolean }).endMissing);
   const headCutAtWideCap = loaded.truncated === true;
   let baseEndMissing = false;
-  if (baseRef && engineTier && headUnread === 0 && Date.now() < deadlineMs) {
+  if (baseRef && engineTier && headUnread === 0 && Date.now() < loadDeadlineMs) {
     try {
       const loadBase = () => loadRepoFiles(owner, repo, baseRef, token, {
         maxFiles: WIDE_MAX_FILES,
         prioritize: prioritizeManifest,
-        deadlineMs,
+        deadlineMs: loadDeadlineMs,
         host,
         withDigests: true,
       });
@@ -655,12 +646,12 @@ export async function runScan(
       // The archive reader's retention budget (file count, retained bytes) can drop the text of a file whose
       // digest it still holds. A changed path with no text on a side is fetched by a targeted re-read of
       // just those paths, so a large repository's late-sorting changed file is read, not "not read".
-      if (byDigest && headD && baseD && headContentOf && baseContentOf && Date.now() < deadlineMs) {
+      if (byDigest && headD && baseD && headContentOf && baseContentOf && Date.now() < loadDeadlineMs) {
         const want = missingChangedText(headD, baseD, headContentOf, baseContentOf, fileContents, ENGINE_MAX_FILES);
         if (want.head.size > 0 || want.base.size > 0) {
           const reread = async (r: string, paths: ReadonlySet<string>) => {
             if (paths.size === 0) return new Map<string, string>();
-            const run = () => loadRepoFiles(owner, repo, r, token, { maxFiles: paths.size, deadlineMs, host, branchRef: opts.branchRef, onlyPaths: paths, withDigests: true });
+            const run = () => loadRepoFiles(owner, repo, r, token, { maxFiles: paths.size, deadlineMs: loadDeadlineMs, host, branchRef: opts.branchRef, onlyPaths: paths, withDigests: true });
             const got = await (opts.credential ? withoutServerCredential(host, token, run) : run());
             const text = new Map(got.fileContents.map((f) => [f.path, f.content] as [string, string]));
             if (got.dispose) got.dispose(); // the few re-read files are in hand: the on-disk copy is not needed
@@ -703,7 +694,7 @@ export async function runScan(
         if (oversizeCandidates.length > 0) {
           const baseHost = baseRef as string;
           const got = await readOversizeChanged(oversizeCandidates, async (p, side) => {
-            if (Date.now() >= deadlineMs) return { state: "unreadable", content: "" };
+            if (Date.now() >= loadDeadlineMs) return { state: "unreadable", content: "" };
             return readBlob(owner, repo, p, side === "head" ? ref : baseHost, token, { host, maxBytes: OVERSIZE_READ_MAX_RESPONSE_BYTES });
           });
           for (const [p, v] of got.read) {
@@ -803,6 +794,20 @@ export async function runScan(
     loaded.truncated = true;
     loaded.warning = loaded.warning || `Repository has more text files than the ${ENGINE_MAX_FILES}-file scan cap — analysed the first ${ENGINE_MAX_FILES}; findings in the remainder are not reported.`;
   }
+  // A capped tree whose digests could not answer: the host's own path list for the change can. Every listed path
+  // that is in the head tree must have been read; one that was not is named and the plan falls back (never narrowed).
+  if (engineTier && changedAllRead === null && !headEndMissing && changedFiles && Array.isArray(opts.changedPaths) && opts.changedPaths.length > 0) {
+    const hostSet = changedSetFromHostList(opts.changedPaths, files, fileContents.map((f) => f.path));
+    if (hostSet.unread.length > 0) {
+      changedAllRead = false;
+      changedUnread = { count: hostSet.unread.length, paths: hostSet.unread.slice(0, 20), byReason: { "file-cap": hostSet.unread.length } };
+    } else {
+      changedAllRead = true;
+      const text = new Map(fileContents.map((f) => [f.path, f] as const));
+      for (const p of hostSet.read) if (!changedFiles.has(p)) changedFiles.set(p, changedLines(undefined, (text.get(p) as { content: string }).content));
+      for (const p of hostSet.deleted) if (!deletedFiles.includes(p)) deletedFiles.push(p);
+    }
+  }
   const attribute = (f: RankedFinding) => {
     if (!changedFiles) return f;
     const lines = f.file ? changedFiles.get(f.file) : undefined;
@@ -820,9 +825,12 @@ export async function runScan(
     deleted: deletedFiles,
     filesInRepo: files.length,
     truncated: loaded.truncated === true || headUnread > 0,
+    parentsUnknown,
     // A capped tree is diff-scoped only when the changed set is exact and every changed file was read.
     changedSetComplete: headUnread === 0 && changedAllRead === true,
   });
+  // The engine's budget starts now, not at the scan's start: the load above had its own allowance.
+  const budgetPlan = hostedEngineBudget({ startTime, now: Date.now(), engineBudgetMs: ENGINE_TIME_BUDGET_MS, loadAllowanceMs: HOSTED_LOAD_ALLOWANCE_MS });
   const { modules, totalIssues, engineUsed, findings, findingSummary, rootCause, engineMeta } = await runEngineForTier({
     tier: normalisedTier,
     owner,
@@ -830,7 +838,7 @@ export async function runScan(
     files,
     fileContents,
     token,
-    deadlineMs,
+    deadlineMs: budgetPlan.engineDeadlineMs,
     coverage: { truncated: loaded.truncated },
     trust: opts.trust,
     ...(opts.licensedModules ? { licensedModules: opts.licensedModules } : {}),
@@ -839,6 +847,17 @@ export async function runScan(
   });
   // An eligible row that ran in full says why, on the result (engineMeta is absent only on the in-memory fallback).
   if (opts.diffScope?.eligible === true && diffPlan.scope === "full" && engineMeta) engineMeta.diffScopeFallback = diffPlan.reason;
+  // What the next diagnosis needs without a database read: the plan, the load time, the engine's budget, each module's time.
+  if (engineMeta) {
+    engineMeta.loadMs = budgetPlan.loadMs;
+    engineMeta.engineBudgetMs = budgetPlan.engineBudgetMs;
+    engineMeta.moduleDurationsMs = Object.fromEntries(modules.map((m) => [m.name, m.duration]));
+    if (opts.diffScope?.eligible === true) {
+      engineMeta.diffScopePlan = diffPlan.scope === "diff"
+        ? { scope: "diff", changed: diffPlan.changed.length, ...(diffPlan.treeCapped ? { treeCapped: true } : {}), ...(diffPlan.oversized ? { oversized: true } : {}) }
+        : { scope: "full", reason: diffPlan.reason };
+    }
+  }
   // Which rule decided the row was eligible (pull-request, the real default branch, or the name list).
   if (opts.diffScope?.eligible === true && opts.diffScope.decidedBy && engineMeta) engineMeta.diffScopeDecidedBy = opts.diffScope.decidedBy;
   const engineStopped = engineNotCheckedResult(startTime, engineMeta, auth.source);
@@ -979,7 +998,6 @@ export async function runScanJob(params: {
       duration: 0,
       // The raw text goes to the log; the result carries the authored sentence (and is stored as such).
       error: loggedFailure("scan-executor", err, "The scan crashed before it could finish."),
-      errorCode: /timed? ?out|AbortError|\baborted\b/i.test((err as Error)?.message ?? "") ? "timeout" : "scan-failed",
     };
   }
 

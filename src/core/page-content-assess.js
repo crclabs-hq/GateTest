@@ -222,4 +222,29 @@ function assessPageContent(html) {
   return base;
 }
 
-module.exports = { assessPageContent, bodyOf, DOMINANT_TEXT_MAX };
+/** The coverage kind of a page that was not read at all: no score or grade can stand for it. */
+const UNREACHABLE = 'unreachable';
+
+/** Why the fetched page cannot stand for the site, or null when it can. */
+function pageProblem(livePage) {
+  if (!livePage) return 'the page could not be fetched';
+  if (typeof livePage.status === 'number' && livePage.status >= 400) {
+    return `the page answered HTTP ${livePage.status} (blocked or an error page), so it does not describe the site`;
+  }
+  return null;
+}
+
+/** The coverage of a page that was not read, or null when it was. */
+function unreachableCoverage(livePage) {
+  const reason = pageProblem(livePage);
+  return reason ? { inspected: false, kind: UNREACHABLE, reason, inlinedIframes: 0 } : null;
+}
+
+/** The top-level not-checked entry for a page whose content was not read (empty when it was, or when nobody judged it). */
+function contentNotChecked(coverage) {
+  if (!coverage || coverage.inspected !== false) return [];
+  const reason = coverage.kind === UNREACHABLE ? coverage.reason : `page content loaded by JavaScript/iframe was not inspected: ${coverage.reason}`;
+  return [{ module: 'page-content', reason }];
+}
+
+module.exports = { assessPageContent, bodyOf, DOMINANT_TEXT_MAX, UNREACHABLE, pageProblem, unreachableCoverage, contentNotChecked };

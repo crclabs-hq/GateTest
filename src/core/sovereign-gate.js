@@ -27,9 +27,11 @@ const { verifyInvariantPack, evaluateInvariantPack } = require('./invariant-sdk'
 const { generateAibom, summarizeAibom } = require('./aibom-cyclonedx');
 const { buildMergeAttestation, signMergeAttestation } = require('./merge-attestation');
 const { buildSovereignSarif } = require('./sovereign-sarif');
+const { detectPolyglotLanguage, analyzePolyglotSource } = require('./sovereign-polyglot-dispatch');
 
 const JS_TS_EXTS = new Set(['.js', '.cjs', '.mjs', '.ts', '.tsx', '.jsx']);
 const BASH_EXTS = new Set(['.sh', '.bash']);
+const POLYGLOT_GATE_LANGS = new Set(['go', 'rust', 'java', 'csharp', 'terraform', 'dockerfile', 'k8s']);
 const DEFAULT_MAX_FILES = 2000;
 const DEFAULT_MAX_BYTES = 1024 * 1024;
 
@@ -71,6 +73,8 @@ function classifySupportedFile(relPosix, baseName, fullPath, migrationDirs) {
     && (relPosix.startsWith('.github/workflows/') || relPosix.startsWith('.forgejo/workflows/'))) {
     return 'ci-actions';
   }
+  const polyLang = detectPolyglotLanguage(relPosix);
+  if (polyLang && POLYGLOT_GATE_LANGS.has(polyLang)) return `polyglot:${polyLang}`;
   return null;
 }
 
@@ -220,6 +224,17 @@ function analyzeSingleFile(entry, source, notChecked) {
       suggestion: 'Use SHA-pinned actions, least-privilege permissions, and fail-closed airgap env guards.',
     }));
   }
+  if (kind.startsWith('polyglot:')) {
+    const res = analyzePolyglotSource(source, rel, { languageId: kind.slice(9) });
+    if (res.verdict === 'NOT CHECKED') {
+      notChecked.push({ path: rel, reason: res.reason || 'polyglot prover unavailable' });
+      return [];
+    }
+    return res.findings.map((f) => ({
+      ruleId: f.ruleId, prover: f.prover, file: rel, line: f.line || 1,
+      message: f.message, suggestion: f.suggestion || null,
+    }));
+  }
   return [];
 }
 
@@ -269,7 +284,7 @@ function buildNotCheckedReport(dir, reason) {
     exitCode: 2,
     summary: {
       dir: dir ? path.resolve(dir) : null, filesScanned: 0, totalFindings: 0,
-      blockingCount: 0, advisoryCount: 0, notCheckedCount: 1, allowVerifiedProvers: true,
+      blockingCount: 0, advisoryCount: 0, notCheckedCount: 1, allowVerifiedProvers: false,
     },
     findings: [], blockingFindings: [], advisoryFindings: [],
     notChecked, aibomSummary: null, attestation: null, artifacts: {},
@@ -283,9 +298,9 @@ function buildNotCheckedReport(dir, reason) {
  */
 function runSovereignGate(options = {}) {
   const {
-    dir, invariantsPath, invariantsPack, allowVerifiedProvers = true, keyPem,
+    dir, invariantsPath, invariantsPack, allowVerifiedProvers = false, keyPem,
     repo, commitSha, branch, aibomOut, attestOut, sarifOut,
-    maxFiles = DEFAULT_MAX_FILES, maxBytes = DEFAULT_MAX_BYTES, calibration: customCalibration,
+    maxFiles = DEFAULT_MAX_FILES, maxBytes = DEFAULT_MAX_BYTES, calibration: customCalibration, ledger,
   } = options;
 
   if (!dir || typeof dir !== 'string') return buildNotCheckedReport(dir, 'target --dir is required');
@@ -306,10 +321,13 @@ function runSovereignGate(options = {}) {
   for (const entry of entries) {
     const source = readBoundedFile(entry.full, entry.rel, maxBytes, notChecked);
     if (source === null) continue;
-    filesScanned += 1;
+    // A file counts as scanned only if its prover actually ran on it: an
+    // unparsed file adds a notChecked entry and is not "scanned" (Doctrine 1).
+    const before = notChecked.length;
     try { rawFindings.push(...analyzeSingleFile(entry, source, notChecked)); } catch (err) {
       notChecked.push({ path: entry.rel, reason: `prover error: ${err.message}` });
     }
+    if (notChecked.length === before) filesScanned += 1;
   }
 
   let customVerification = null;
@@ -334,7 +352,7 @@ function runSovereignGate(options = {}) {
   for (const raw of rawFindings) {
     const decision = evaluateSovereignPolicyDecision(
       { ruleId: raw.ruleId, module: raw.prover },
-      { allowVerifiedProvers, calibration, customInvariants: customVerification },
+      { allowVerifiedProvers, calibration, ledger, customInvariants: customVerification },
     );
     const enriched = {
       ...raw,
@@ -351,9 +369,10 @@ function runSovereignGate(options = {}) {
   sortFindings(blockingFindings);
   sortFindings(advisoryFindings);
 
+  // Four states: findings that do not block are ADVISORY, never PASSED (Doctrine 1, 16).
   const verdict = blockingFindings.length > 0
     ? 'BLOCKED'
-    : (filesScanned === 0 && notChecked.length > 0 ? 'NOT_CHECKED' : 'PASSED');
+    : (notChecked.length > 0 ? 'NOT_CHECKED' : (advisoryFindings.length > 0 ? 'ADVISORY' : 'PASSED'));
   const exitCode = verdict === 'BLOCKED' ? 1 : (verdict === 'NOT_CHECKED' ? 2 : 0);
 
   const aibom = generateAibom(rootReal);

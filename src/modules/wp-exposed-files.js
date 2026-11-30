@@ -34,7 +34,7 @@ const fs = require('fs');
 const { failureDetails } = require('../core/diagnostic');
 const path = require('path');
 const BaseModule = require('./base-module');
-const { redirectReason, learnBaseline, classifyProbe, blockedReason, addNotChecked, fetchPrefix, isWebRoot, addWpEvidence } = require('./wp-probe-judge');
+const { redirectReason, learnBaseline, classifyProbe, blockedReason, addNotChecked, fetchPrefix, isWebRoot } = require('./wp-probe-judge');
 
 const KNOWN_BAD_PATHS = [
   // Editor / system backup files (highest impact — database credentials)
@@ -173,7 +173,6 @@ class WpExposedFilesModule extends BaseModule {
     const verdict = classifyProbe(entry.kind, res, baseline);
     if (verdict === 'exposed') {
       tally.found += 1;
-      if (entry.kind === 'wp-readme') addWpEvidence(result, 'readme-heading');
       result.addCheck(`wp-exposed-files:found:${entry.path}`, false, {
         severity: entry.severity, message: `EXPOSED: ${url} — ${entry.reason}`,
       });

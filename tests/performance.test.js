@@ -146,13 +146,13 @@ describe('PerformanceModule — event-cleanup accepts a qualified constructor be
     '  });',
   ].join('\n');
 
-  it('NEGATIVE: the trpc sse.ts shape counts only the caller-owned signal listener (below the >2 threshold)', () => {
-    assert.strictEqual(mod()._leakyListenerCount(TRPC_SSE), 1);
+  it('NEGATIVE: the trpc sse.ts shape counts nothing: the closed source is disposable and nothing in the file shows the stream setup repeating', () => {
+    assert.strictEqual(mod()._leakyListenerCount(TRPC_SSE), 0);
   });
 
-  it('POSITIVE: the SAME file with every close() removed is a real leak and counts all seven', () => {
+  it('POSITIVE: the SAME file with every close() removed is a real leak and counts the six listeners on the never-closed source', () => {
     const neverClosed = TRPC_SSE.replace(/(?:eventSource|_es\?)\.close\(\);?/g, '');
-    assert.strictEqual(mod()._leakyListenerCount(neverClosed), 7);
+    assert.strictEqual(mod()._leakyListenerCount(neverClosed), 6);
   });
 
   it('NEGATIVE: `new globalThis.WebSocket(...)` / `new ws.WebSocket(...)` that is closed is disposable', () => {

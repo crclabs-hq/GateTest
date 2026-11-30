@@ -4,11 +4,11 @@
   "note": "Measured on every run. Displayed counts are rounded DOWN so the public \"N+\" claim is always an under-statement. Do not hand-edit — run the script.",
   "version": "1.64.1",
   "tests": {
-    "total": 35059,
-    "passing": 34994,
-    "failing": 1,
-    "skipped": 64,
-    "displayPassing": "34,900+"
+    "total": 26134,
+    "passing": 26085,
+    "failing": 0,
+    "skipped": 49,
+    "displayPassing": "26,000+"
   },
   "modules": {
     "total": 125,
@@ -25,8 +25,8 @@
     "live": 3,
     "nuclear": 100,
     "no-slop": 13,
-    "wp": 30,
-    "web": 19
+    "wp": 31,
+    "web": 20
   },
   "hosted": {
     "free": 4,

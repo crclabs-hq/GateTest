@@ -311,19 +311,6 @@ async function runDoctor(opts = {}) {
   // server's to report (`server_version` in platform-status), so it is not read here.
   recordPatchSla(record);
 
-  // ── 6e. The browser the live-site checks launch ──────────────────────
-  // Twelve website-scan modules need it. Missing is optional here (a repository scan runs
-  // without it) but never silent: the hosted box reads this same answer in /api/platform-status.
-  const browser = require('./browser-readiness').readBrowserReadiness();
-  if (browser.state === 'ok') {
-    record('ok', 'headless browser installed (the live-site browser checks can run)');
-  } else if (browser.state === 'missing') {
-    record('optional', 'headless browser is not installed: the live-site browser checks report NOT CHECKED',
-      `Install it once: ${require('./browser-readiness').INSTALL_COMMAND}  (or: npx playwright install chromium)`);
-  } else {
-    record('optional', `headless browser not checked: ${browser.reason}`, 'npm install playwright && npx playwright install chromium');
-  }
-
   // ── 7. Disk space (lightweight check) ───────
   try {
     const diskCheck = trySh('df -h .', { cwd: projectRoot });

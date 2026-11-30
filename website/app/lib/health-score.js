@@ -1,7 +1,5 @@
 'use strict';
 
-const { customerReason } = require('./not-checked-copy');
-
 /**
  * Health-score aggregator.
  *
@@ -25,6 +23,8 @@ const { customerReason } = require('./not-checked-copy');
  * can reproduce the score from a saved cluster list.
  */
 
+const { UNREACHABLE, contentNotChecked } = require('../../../src/core/page-content-assess');
+
 const HIGH_SIGNAL_WEIGHTS = Object.freeze({ error: 12, warning: 5, info: 0 });
 const STANDARD_WEIGHTS = Object.freeze({ error: 6, warning: 2, info: 0 });
 
@@ -45,8 +45,8 @@ function instanceMultiplier(count) {
 /**
  * @param {Array<{severity:string, isHighSignal:boolean, count:number}>} clusters
  * @returns {{
- *   score: number,
- *   grade: 'A'|'B'|'C'|'D'|'F',
+ *   score: number|null,  // null, with grade null, when no check ran or the page was not read: a number there is a false pass
+ *   grade: 'A'|'B'|'C'|'D'|'F'|null,
  *   deductions: Array<{ruleKey?:string, severity:string, deduction:number, instances:number, highSignal:boolean}>,
  *   summary: string,
  *   coverage?: {totalModules:number, checkedModules:number, notCheckedModules:string[]},
@@ -80,12 +80,17 @@ function computeHealthScore(clusters, moduleCoverage, contentCoverage) {
   score = Math.max(0, Math.min(100, Math.round(score)));
   const contentUninspected = Boolean(contentCoverage) && contentCoverage.inspected === false;
   if (contentUninspected) score = Math.min(score, CONTENT_UNINSPECTED_CEILING);
-  const grade = scoreToGrade(score);
+  let grade = scoreToGrade(score);
   let summary = renderSummary(score, grade, deductions, safe.length, moduleCoverage);
-  if (contentUninspected) {
+  const completeness = completenessOf(moduleCoverage, contentCoverage);
+  if (completeness.state === 'none') {
+    score = null;
+    grade = null;
+    summary = `Not checked: ${contentUninspected ? contentCoverage.reason : 'no check produced a result'}, so there is no score.`;
+  } else if (contentUninspected) {
     summary = `Page content NOT inspected (${contentCoverage.reason || 'loaded by JavaScript'}); score capped at ${CONTENT_UNINSPECTED_CEILING}. ${summary}`;
   }
-  const result = { score, grade, deductions, summary, completeness: completenessOf(moduleCoverage) };
+  const result = { score, grade, deductions, summary, completeness };
   if (contentUninspected) result.contentCoverage = contentCoverage;
   if (moduleCoverage && Array.isArray(moduleCoverage.notChecked) && moduleCoverage.notChecked.length > 0) {
     // Never invent a percentage over modules that never ran — this is the
@@ -119,15 +124,17 @@ function computeHealthScore(clusters, moduleCoverage, contentCoverage) {
  * @param {{totalModules:number, checkedModules:number, notChecked?:Array}|null|undefined} moduleCoverage
  * @returns {{state:'complete'|'partial'|'none'|'unknown', notCheckedCount:number, checkedCount:number, totalCount:number, label:string|null}}
  */
-function completenessOf(moduleCoverage) {
+function completenessOf(moduleCoverage, contentCoverage) {
   const cov = moduleCoverage;
   if (!cov || typeof cov !== 'object' || !Number.isFinite(cov.totalModules)) {
     return { state: 'unknown', notCheckedCount: 0, checkedCount: 0, totalCount: 0, label: null };
   }
-  const total = Math.max(0, Math.round(cov.totalModules));
-  const notCheckedCount = Array.isArray(cov.notChecked) ? cov.notChecked.length : 0;
+  // The top-level page-content entry counts like a module that did not run.
+  const unread = contentNotChecked(contentCoverage).length;
+  const total = Math.max(0, Math.round(cov.totalModules)) + unread;
+  const notCheckedCount = (Array.isArray(cov.notChecked) ? cov.notChecked.length : 0) + unread;
   const checkedCount = Math.max(0, total - notCheckedCount);
-  if (total > 0 && checkedCount === 0) {
+  if (checkedCount === 0 || (unread && contentCoverage.kind === UNREACHABLE)) {
     return { state: 'none', notCheckedCount, checkedCount, totalCount: total, label: 'Not checked' };
   }
   if (notCheckedCount > 0) {
@@ -185,6 +192,12 @@ function completenessForCard(r) {
   };
 }
 
+/** A module that failed ON FINDINGS finished (runner.js: "N error(s): ..."); one that threw or timed out did not. */
+const FAILED_ON_FINDINGS = /^\d+ error\(s\): /;
+function failedToRun(r) {
+  return r.status === 'failed' && Boolean(r.error) && r.failedOnFindings !== true && !FAILED_ON_FINDINGS.test(String(r.error));
+}
+
 /**
  * Which modules in a scan's raw per-module results reported themselves
  * `notChecked` (BaseModule#_notChecked — "I never looked", distinct from
@@ -199,22 +212,21 @@ function completenessForCard(r) {
  * @returns {{totalModules:number, checkedModules:number, notChecked:Array<{module:string, reason:string}>}}
  */
 function deriveModuleCoverage(results) {
-  const safe = Array.isArray(results) ? results : [];
+  // A module with nothing of its kind to look at is neither checked nor not checked.
+  const safe = (Array.isArray(results) ? results : []).filter((r) => r && r.skipKind !== 'not_applicable');
   const notChecked = [];
   for (const r of safe) {
-    if (!r) continue;
-    // A module that threw never judged anything: it counts as not checked
-    // (runner sets `crashed`; the serialised result carries `error`).
-    if (r.crashed === true || (r.status === 'failed' && r.error)) {
+    // A module that threw never judged anything: it counts as not checked; one that failed ON FINDINGS judged.
+    if (r.crashed === true || failedToRun(r)) {
       notChecked.push({ module: r.module || r.name || '(unknown)', reason: 'crashed: ' + String(r.error || 'did not complete').slice(0, 200) });
       continue;
     }
-    if (!Array.isArray(r.checks)) continue;
-    const nc = r.checks.find((c) => c && c.notChecked === true);
+    const nc = (Array.isArray(r.checks) ? r.checks : []).find((c) => c && c.notChecked === true)
+      || (r.status === 'skipped' || r.skipKind ? { message: r.error } : null);
     if (nc) {
       notChecked.push({
         module: r.module || r.name || '(unknown)',
-        reason: customerReason(nc.message, r.module || r.name),
+        reason: nc.message || 'not checked',
       });
     }
   }
@@ -272,7 +284,7 @@ function deriveFreeCheckNames(results, liveModules) {
       out.push({
         module: moduleName,
         status: 'not-checked',
-        reason: customerReason(notCheckedCheck.message, moduleName),
+        reason: notCheckedCheck.message || 'not checked',
         duration: r.duration,
         checks: [],
       });
@@ -436,10 +448,12 @@ module.exports = {
   scoreToGrade,
   computeHealthScore,
   completenessOf,
+  contentNotChecked,
   completenessForCard,
   partialPhrase,
   renderHealthScoreCard,
   deriveModuleCoverage,
+  failedToRun,
   renderCoverageLine,
   explainScoreChange,
   LIVE_URL_MODULES,

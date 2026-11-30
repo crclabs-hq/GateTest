@@ -142,6 +142,7 @@ async function probeQueue(): Promise<Reading> {
  */
 const AI_PROVIDER_TTL_SECONDS = 900;
 let aiProviderInFlight: Promise<string> | null = null;
+let aiGatewayInFlight: Promise<string> | null = null;
 
 const askProviderCached = unstable_cache(
   async (): Promise<string> => {
@@ -154,11 +155,29 @@ const askProviderCached = unstable_cache(
   { revalidate: AI_PROVIDER_TTL_SECONDS },
 );
 
+const askGatewayCached = unstable_cache(
+  async (): Promise<string> => {
+    const { probeLiveness } = require("@/app/lib/secrets/liveness") as {
+      probeLiveness: (name: string, o: { get: (n: string) => string | undefined; timeoutMs: number }) => Promise<string>;
+    };
+    return probeLiveness("AI_BASE_URL", { get: (n) => process.env[n], timeoutMs: 1500 });
+  },
+  ["health-ai-gateway-v1"],
+  { revalidate: AI_PROVIDER_TTL_SECONDS },
+);
+
 function askProvider(): Promise<string> {
   if (!aiProviderInFlight) {
     aiProviderInFlight = askProviderCached().catch(() => "cannot-tell").finally(() => { aiProviderInFlight = null; });
   }
   return aiProviderInFlight;
+}
+
+function askGateway(): Promise<string> {
+  if (!aiGatewayInFlight) {
+    aiGatewayInFlight = askGatewayCached().catch(() => "cannot-tell").finally(() => { aiGatewayInFlight = null; });
+  }
+  return aiGatewayInFlight;
 }
 
 async function lastAiCall(): Promise<string | null> {
@@ -173,10 +192,13 @@ async function lastAiCall(): Promise<string | null> {
 
 async function probeAi(): Promise<Reading> {
   const keyConfigured = envSet("ANTHROPIC_API_KEY");
-  if (!keyConfigured) return composite.judgeAi({ keyConfigured, byok: composite.aiModeByok(process.env), provider: "cannot-tell" });
-  const provider = (await askProvider()) as "alive" | "dead" | "cannot-tell";
+  const gatewayConfigured = !keyConfigured && envSet("AI_BASE_URL");
+  if (!keyConfigured && !gatewayConfigured) {
+    return composite.judgeAi({ keyConfigured: false, byok: composite.aiModeByok(process.env), provider: "cannot-tell" });
+  }
+  const provider = (await (keyConfigured ? askProvider() : askGateway())) as "alive" | "dead" | "cannot-tell";
   const lastCallAt = provider === "cannot-tell" ? await lastAiCall() : null;
-  return composite.judgeAi({ keyConfigured, provider, lastCallAt });
+  return composite.judgeAi({ keyConfigured: true, provider, lastCallAt });
 }
 
 /**

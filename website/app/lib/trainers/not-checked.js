@@ -14,6 +14,10 @@
  * lists them in the PR body and turns the run red.
  */
 
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
 /** Markdown lines for a report's NOT CHECKED block ([] when there is none). */
 function notCheckedLines(notChecked) {
   const list = Array.isArray(notChecked) ? notChecked : [];
@@ -31,4 +35,33 @@ function carryForward(upstream, inputs) {
   return list.filter((n) => want.has(n.input));
 }
 
-module.exports = { notCheckedLines, carryForward };
+/** One-shot warning logger scoped to a trainer name. */
+function createWarnOnce(tag) {
+  let warned = false;
+  return function warnOnce(msg) {
+    if (warned) return;
+    warned = true;
+    // eslint-disable-next-line no-console
+    console.warn(`[${tag}] ${msg}`);
+  };
+}
+
+/** Shared CLI entrypoint for nightly trainers: prints markdown and caches latest JSON. */
+function runTrainerCli({ run, renderMarkdown, latestFilename, warnOnce }) {
+  Promise.resolve()
+    .then(() => run())
+    .then((report) => {
+      process.stdout.write(`${renderMarkdown(report)}\n`);
+      const outDir = path.join(os.homedir(), '.gatetest', 'trainers');
+      try {
+        fs.mkdirSync(outDir, { recursive: true });
+        fs.writeFileSync(path.join(outDir, latestFilename), JSON.stringify(report, null, 2));
+      } catch { /* error-ok — the latest-report file is a convenience copy; the report is already returned */ }
+    })
+    .catch((err) => {
+      warnOnce(`fatal: ${err && err.message}`);
+      process.exit(0);
+    });
+}
+
+module.exports = { notCheckedLines, carryForward, createWarnOnce, runTrainerCli };

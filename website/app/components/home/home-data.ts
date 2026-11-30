@@ -28,7 +28,6 @@ export const MEASURED_ON = proof.generatedAt.slice(0, 10);
 export const SCAN_SECONDS = (proof.scan.durationMs / 1000).toFixed(1);
 
 const REPO_NAME = proof.target.repo.split("/").pop() ?? "";
-const NO_PROTOCOL = proof.target.repo.replace(/^https:\/\//, "");
 
 /** The three commands a visitor runs to repeat the scan. The npx line is the site's one definition plus --offline. */
 export const REPRODUCE_LINES: string[] = [
@@ -37,7 +36,6 @@ export const REPRODUCE_LINES: string[] = [
   `${CLI_QUICK_COMMAND} --offline`,
 ];
 export const REPRODUCE_ONE_LINE = [REPRODUCE_LINES[0], ...REPRODUCE_LINES.slice(1)].join(" && ");
-export const TARGET_SHORT = NO_PROTOCOL;
 
 /** "6774041" -> "6.8 MB" (decimal megabytes, as npm reports unpacked size). */
 export const PACKAGE_MB = (proof.package.unpackedBytes / 1_000_000).toFixed(1);

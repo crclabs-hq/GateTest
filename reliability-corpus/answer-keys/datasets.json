@@ -1,0 +1,125 @@
+{
+  "_comment": [
+    "The pinned answer keys (ADR-034 stage 1). Test data fetched at run time into $GATETEST_ANSWER_KEY_DIR (default ~/.cache/gatetest-answer-keys); NEVER vendored into this repository and never a runtime dependency.",
+    "Every dataset is pinned by a full commit SHA (a git commit id is a content hash of the whole tree, so the fetched tree IS the checked tree) AND by the sha256 of its label file and its LICENSE file. A mismatch is NOT CHECKED for that dataset, never a score.",
+    "licence: read from the LICENSE file of the pinned tree on 2026-11-25; `licenseMatch` is the line the script must find in that file, so a relicensing at the pinned SHA cannot go unnoticed.",
+    "controls: reach = a file where a named rule is known to fire, proving the scan reached the dataset's files (a recall of zero from an unreached file is the 'reports success while doing nothing' bug); positive = a vulnerable item the named mapped rule must flag; quiet = a safe item the named mapped rule must not flag. ruleScope = the rule families that can apply to the key's language; a rule outside it is not scored there. A failed control marks the dataset untrusted (Doctrine 3)."
+  ],
+  "datasets": [
+    {
+      "id": "owasp-benchmark-java",
+      "title": "OWASP Benchmark for Java 1.2beta",
+      "kind": "owasp-benchmark",
+      "url": "https://github.com/OWASP-Benchmark/BenchmarkJava",
+      "sha": "2734ae486356765ea4e45393a28e20bcb5047f8c",
+      "ref": "tag 1.2beta",
+      "license": "GPL-2.0",
+      "licenseMatch": "GNU GENERAL PUBLIC LICENSE\\s+Version 2, June 1991",
+      "licenseNote": "GPL-2.0: used as test data fetched at run time and discarded; nothing from it is copied into this repository or the npm package. Counsel review of GPL data use is a Craig step (ADR-034 section 10).",
+      "files": {
+        "LICENSE": "c03cea027b4b40e4402fabd08557736727ec3d5bc54ad64ab6472de432198cad",
+        "expectedresults-1.2beta.csv": "ae8e9386b13ec0164500f1a6fa3d0fa981495911a0f29e88a611e9a9df1b4567"
+      },
+      "labelFile": "expectedresults-1.2beta.csv",
+      "testDir": "src/main/java/org/owasp/benchmark/testcode",
+      "extension": ".java",
+      "scanRoot": ".",
+      "ruleScope": ["security:", "java:", "cross-file-taint:", "taint:", "cookie-sec:"],
+      "modules": ["security", "java", "crossFileTaint", "cookieSecurity", "tlsSecurity", "ssrf", "redos", "secrets"],
+      "controls": {
+        "reach": [{ "file": "src/main/java/org/owasp/benchmark/testcode/BenchmarkTest00001.java", "rule": "java:sysout" }]
+      }
+    },
+    {
+      "id": "owasp-benchmark-python",
+      "title": "OWASP Benchmark for Python 0.1",
+      "kind": "owasp-benchmark",
+      "url": "https://github.com/OWASP-Benchmark/BenchmarkPython",
+      "sha": "f1291485808b66e20ddb6b01b10dc71b3df8c8ba",
+      "ref": "main at 2026-11-25 (no release tag)",
+      "license": "GPL-3.0",
+      "licenseMatch": "GNU GENERAL PUBLIC LICENSE\\s+Version 3, 29 June 2007",
+      "licenseNote": "GPL-3.0: used as test data fetched at run time and discarded; nothing from it is copied into this repository or the npm package. Counsel review of GPL data use is a Craig step (ADR-034 section 10).",
+      "files": {
+        "LICENSE": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+        "expectedresults-0.1.csv": "6396f37c97cfd0c018db3d8750095ce6c678a083f83620cfb3e88fe27a46bb0c"
+      },
+      "labelFile": "expectedresults-0.1.csv",
+      "testDir": "testcode",
+      "extension": ".py",
+      "scanRoot": ".",
+      "ruleScope": ["security:", "python:", "cross-file-taint:", "taint:", "cookie-sec:"],
+      "modules": ["security", "python", "crossFileTaint", "cookieSecurity", "tlsSecurity", "ssrf", "redos", "secrets"],
+      "controls": {
+        "reach": [{ "file": "testcode/BenchmarkTest00073.py", "rule": "python:bare-except" }]
+      }
+    },
+    {
+      "id": "juice-shop-codefixes",
+      "title": "OWASP Juice Shop 19.2.1 coding-challenge fixes",
+      "kind": "juice-shop-codefixes",
+      "url": "https://github.com/juice-shop/juice-shop",
+      "sha": "8d112d69a4c927579bc5e9ce0b4f2b3894bb4382",
+      "ref": "tag v19.2.1",
+      "license": "MIT",
+      "licenseMatch": "Permission is hereby granted, free of charge",
+      "licenseNote": "MIT; the labels (which snippet is the correct fix) are the project's own, the challenge-to-CWE assignment is ours (map.json juiceShopChallengeCwe).",
+      "files": {
+        "LICENSE": "fa4ca6d61009e537c953f1c0b8455dd66d69f810888546c48db8ea05f0713093",
+        "data/static/challenges.yml": "9e22bd15bcdefe7dbc083cc452ad39e9a9625df43bbb98ab461a110771032285"
+      },
+      "labelFile": "data/static/challenges.yml",
+      "testDir": "data/static/codefixes",
+      "extension": ".ts",
+      "scanRoot": "data/static/codefixes",
+      "ruleScope": ["security:", "cross-file-taint:", "taint:", "cookie-sec:"],
+      "modules": ["security", "crossFileTaint", "cookieSecurity", "tlsSecurity", "ssrf", "redos", "authBypass"],
+      "controls": {
+        "reach": [{ "file": "dbSchemaChallenge_1.ts", "rule": "security:sql-injection" }],
+        "positive": [{ "file": "dbSchemaChallenge_1.ts", "rule": "security:sql-injection" }],
+        "quiet": [{ "file": "dbSchemaChallenge_2_correct.ts", "rule": "security:sql-injection" }]
+      }
+    },
+    {
+      "id": "realvuln-v3",
+      "title": "RealVuln Benchmark 4.0.0 (ground truth 3.1.1, 203 public repositories)",
+      "kind": "realvuln",
+      "optIn": true,
+      "url": "https://github.com/kolega-ai/Real-Vuln-Benchmark",
+      "sha": "d376b96b64337de19e01e17a51ddb2f54814f432",
+      "ref": "main at 2026-11-29 (benchmark 4.0.0, released 2026-11-27; no release tag)",
+      "license": "Apache-2.0",
+      "licenseMatch": "Apache License\\s+Version 2\\.0, January 2004",
+      "licenseNote": "Apache-2.0 framework and labels (LICENSE read at the pinned SHA on 2026-11-29; attribution in tests/fixtures/realvuln/NOTICE.md). The labelled target applications keep their own licences and are fetched at run time into the lab cache only; nothing from them is copied into this repository or the npm package.",
+      "files": {
+        "LICENSE": "f866bb59b021877f3c1e765d9d087fd28f54bee4263091c6c681227e89df19d3",
+        "benchmark-manifest.json": "3c1db0f0a00ce4560b21af274b59b2a1567d3f0b916c7a0a9eaca0650440eba9"
+      },
+      "labelFile": "benchmark-manifest.json",
+      "groundTruthHash": "sha256:a5160afd5c02dbaf8185e64c322fec88552ffefd723e7b491d84e530bbafc754",
+      "ruleScope": ["security:", "java:", "python:", "cross-file-taint:", "taint:", "cookie-sec:", "ssrf:", "redos:", "secrets", "tls-security:"],
+      "controls": {
+        "reach": [{ "repo": "realvuln-lets-be-bad-guys", "file": "badguys/vulnerable/views.py", "rule": "python:exec" }]
+      },
+      "subset": { "max": 40, "maxLoc": 60000, "seed": "gatetest-realvuln-1" },
+      "languages": {
+        "java": {
+          "ruleScope": ["security:", "java:", "cross-file-taint:", "taint:", "cookie-sec:", "ssrf:", "redos:", "secrets", "tls-security:"],
+          "modules": ["security", "java", "crossFileTaint", "cookieSecurity", "tlsSecurity", "ssrf", "redos", "secrets"]
+        },
+        "python": {
+          "ruleScope": ["security:", "python:", "cross-file-taint:", "taint:", "cookie-sec:", "ssrf:", "redos:", "secrets", "tls-security:"],
+          "modules": ["security", "python", "crossFileTaint", "cookieSecurity", "tlsSecurity", "ssrf", "redos", "secrets"]
+        },
+        "typescript": {
+          "ruleScope": ["security:", "cross-file-taint:", "taint:", "cookie-sec:", "ssrf:", "redos:", "secrets", "tls-security:"],
+          "modules": ["security", "crossFileTaint", "cookieSecurity", "tlsSecurity", "ssrf", "redos", "secrets"]
+        },
+        "javascript": {
+          "ruleScope": ["security:", "cross-file-taint:", "taint:", "cookie-sec:", "ssrf:", "redos:", "secrets", "tls-security:"],
+          "modules": ["security", "crossFileTaint", "cookieSecurity", "tlsSecurity", "ssrf", "redos", "secrets"]
+        }
+      }
+    }
+  ]
+}

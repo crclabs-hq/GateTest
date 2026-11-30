@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       GateTest Health Check
  * Plugin URI:        https://gatetest.io
- * Description:       Audit your WordPress site with 30 security, performance, and quality checks. Anything that cannot be checked is listed, never passed. Powered by the GateTest engine.
+ * Description:       Audit your WordPress site with 31 security, performance, and quality checks. Anything that cannot be checked is listed, never passed. Powered by the GateTest engine.
  * Version:           0.1.1
  * Requires at least: 6.0
  * Tested up to:      7.1

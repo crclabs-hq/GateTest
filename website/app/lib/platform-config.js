@@ -79,18 +79,7 @@ const PLATFORM_DEFAULTS = Object.freeze({
 
 /** Env-var prefixes in precedence order. VAPRON_ is the pre-rename name, CRONTECH_ the one before that. */
 const ENV_PREFIXES = Object.freeze(['TALLRIG_', 'VAPRON_', 'CRONTECH_']);
-
-function normaliseOrigin(raw) {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-  try {
-    return new URL(withScheme).origin;
-  } catch {
-    return null;
-  }
-}
+const { normaliseOrigin } = require('./site-url');
 
 /**
  * The first set value of TALLRIG_<name>, VAPRON_<name>, CRONTECH_<name>.
