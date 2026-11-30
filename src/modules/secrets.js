@@ -14,7 +14,8 @@ const { WALK_EXCLUDES, isSecretScanPath } = require('../core/walk-excludes');
 const { literalKindAt } = require('../core/source-strip');
 const { checkHistory } = require('../core/secret-history');
 const { ParseIndex } = require('../core/parse-index');
-const { findAstReconstructedSecrets } = require('../core/ast-secrets'); const { SYNTHETIC_RUN_RE, pemHasKeyMaterial, isLiveFormat, hasLiveFormat, liveFormatLines } = require('../core/live-format-line');
+const { findAstReconstructedSecrets } = require('../core/ast-secrets');
+const { SYNTHETIC_RUN_RE, KEY_MATERIAL_RE, hasSequentialRun, anyLineLive } = require('../core/live-format-line');
 
 /**
  * Values that ANNOUNCE they are not credentials.
@@ -323,7 +324,6 @@ function literalIsWholeValue(after, lines, i) {
   }
   return false;
 }
-const SEQUENTIAL_RUN = 8;
 
 /**
  * The identifier-keyed patterns: matched on the NAME (`token = "…"`), any
@@ -476,19 +476,6 @@ const DOCTEST_LINE_RE = /^\s*(?:>>>|\.\.\.)\s/;
  * and guessing would fail toward silence.
  */
 const DOC_CONTEXT_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.py', '.go', '.rs', '.java']);
-
-/** Eight or more characters each one code point after (or before) the last. */
-function hasSequentialRun(value, n = SEQUENTIAL_RUN) {
-  let up = 1;
-  let down = 1;
-  for (let i = 1; i < value.length; i += 1) {
-    const d = value.charCodeAt(i) - value.charCodeAt(i - 1);
-    up = d === 1 ? up + 1 : 1;
-    down = d === -1 ? down + 1 : 1;
-    if (up >= n || down >= n) return true;
-  }
-  return false;
-}
 
 // Does this env file carry at least one `KEY=value` / `KEY: value` line (optionally
 // `export KEY=value`)? Comments and blank lines are not assignments. A file we
@@ -978,7 +965,13 @@ class SecretsModule extends BaseModule {
    */
   _couldBeLive(pattern, value, lines, i) {
     if (!VENDOR_SHAPED_TYPES.has(pattern.type)) return false;
-    if (pattern.type === 'Private Key') return pemHasKeyMaterial(lines, i, value);
+    if (pattern.type === 'Private Key') {
+      // Key material on the header's own line (after the header) or the
+      // next line, whose tail is not a typed run.
+      const after = lines[i].slice(lines[i].indexOf(value) + value.length);
+      const window = `${after}\n${lines[i + 1] || ''}`;
+      return (window.match(KEY_MATERIAL_RE) || []).some((run) => !SYNTHETIC_RUN_RE.test(run.slice(-32)));
+    }
     if (PUBLISHED_EXAMPLE_CREDENTIALS.has(value)) return false;
     return !SYNTHETIC_RUN_RE.test(value) && !hasSequentialRun(value);
   }
@@ -1488,7 +1481,7 @@ class SecretsModule extends BaseModule {
         // match (e.g. `{ a: "$TOK", b: "real_live_secret_99" }`) never blinds a
         // later real credential matching the same pattern on the same line.
         pattern.regex.lastIndex = 0;
-        let m; let kept = null; // kept: this pattern's entry for the line
+        let m;
         while ((m = pattern.regex.exec(scanLine)) !== null) {
           if (m[0].length === 0) {
             if (!pattern.regex.global) break;
@@ -1600,18 +1593,15 @@ class SecretsModule extends BaseModule {
             // regex, reported (fail toward detection).
             if (this._inRegexLiteral(lines, masked, i, line.indexOf(m[0]))) { if (!pattern.regex.global) break; continue; }
           }
-          const hit = {
+          found.push({
             type: pattern.type,
             line: i + 1,
             preview: safePreview(line, m[0], pattern.type),
             shape: secretShape(m[0]),
             // Decides the tier in a test tree or prose; irrelevant in src/.
             live: this._couldBeLive(pattern, m[0], lines, i),
-            liveFormat: isLiveFormat(this, pattern, m, lines, i),
-          };
-          // Every value on the line is judged: a synthetic first one never hides a live second one.
-          if (!kept) found.push(kept = hit); else if (hit.liveFormat) Object.assign(kept, hit);
-          if (hit.liveFormat || !pattern.regex.global || !hasLiveFormat(this, pattern)) break;
+          });
+          break;
         }
         pattern.regex.lastIndex = 0;
       }
@@ -1619,18 +1609,15 @@ class SecretsModule extends BaseModule {
 
     // AST-backed reconstructed/obfuscated vendor credential pass (split concat,
     // const folding, template splice, array join, static base64 decoding).
-    const vendorPatterns = this.patterns.filter((p) => hasLiveFormat(this, p));
-    const astHits = findAstReconstructedSecrets(file, content, { parseIndex: this._parseIndex || null, vendorPatterns });
+    const vendorPatterns = this.patterns.filter((p) => VENDOR_SHAPED_TYPES.has(p.type));
+    const astHits = findAstReconstructedSecrets(file, content, {
+      parseIndex: this._parseIndex || null,
+      vendorPatterns,
+    });
     if (astHits.length > 0) {
       const foundLines = new Set(found.map((f) => f.line));
       for (const hit of astHits) {
-        const pat = vendorPatterns.find((p) => p.type === hit.type) || { type: hit.type };
-        const text = hit.value.split('\n');
-        const live = isLiveFormat(this, pat, [hit.match], text, Math.max(0, text.findIndex((l) => l.includes(hit.match))));
-        // A line already found is not found twice, unless what was found there is not live and this is. A
-        // spelled database URL is never a finding of its own: it only says the one on its line is live.
-        if (hit.type === 'Database URL' && !foundLines.has(hit.line)) continue;
-        if (foundLines.has(hit.line) && (!live || found.some((f) => f.line === hit.line && f.liveFormat))) continue;
+        if (foundLines.has(hit.line)) continue;
         const lineText = lines[hit.line - 1] || '';
         const prevText = hit.line > 1 ? (lines[hit.line - 2] || '') : '';
         if (honoured('secrets-ok', /\bsecrets-ok\b/.test(lineText) || /\bsecrets-ok\b/.test(prevText))
@@ -1640,13 +1627,14 @@ class SecretsModule extends BaseModule {
           continue;
         }
         if (isFillerValue(hit.match.toLowerCase()) || MASKED_VALUE_RE.test(hit.match) || /\.{3,}|\u2026/.test(hit.match)) continue;
+        const pat = vendorPatterns.find((p) => p.type === hit.type) || { type: hit.type };
         foundLines.add(hit.line);
         found.push({
           type: `${hit.type} (${hit.via})`,
           line: hit.line,
           preview: safePreview(lineText, hit.match, hit.type),
           shape: secretShape(hit.match),
-          live: live && hit.type !== 'Database URL', liveFormat: live,
+          live: this._couldBeLive(pat, hit.match, lines, hit.line - 1),
         });
       }
     }
@@ -1692,7 +1680,9 @@ class SecretsModule extends BaseModule {
         totalSecrets += 1;
         result.addCheck(`secrets:${relPath}`, false, {
           severity: this._isTestPath(relUnix) ? 'warning' : 'error',
-          file: relPath, line: 1, ...(this._isTestPath(relUnix) ? {} : { liveFormatCredential: true }),
+          file: relPath,
+          line: 1,
+          ...(this._isTestPath(relUnix) ? {} : { liveFormatCredential: true }),
           message: 'Private key material is committed in this file',
           details: [{ type: 'Private Key', line: 1, preview: path.basename(file) }],
           suggestion: 'Remove the key from the repository, rotate it, and add the file pattern to .gitignore',
@@ -1758,9 +1748,9 @@ class SecretsModule extends BaseModule {
         //   test tree, fixture         info
         //   prose, could be live       error at confidence 1 (lifted out of the doc discount)
         //   prose, illustration        info
-        const live = found.some((f) => f.live); // Stamped from the matched values themselves (never a rule name): a vendor-shaped, non-example, non-synthetic key outside a test tree.
-        const liveFormat = !isTest && found.some((f) => f.liveFormat);
-        const details = found.map(({ live: _live, liveFormat: _lf, shape: _shape, ...f }) => f);
+        const live = found.some((f) => f.live);
+        const liveFormat = !isTest && anyLineLive(content, relUnix, found.map((f) => f.line), { parseIndex: this._parseIndex });
+        const details = found.map(({ live: _live, shape: _shape, ...f }) => f);
         // Pattern name, line, first four characters and length of each match,
         // never a value: what the owner needs to triage (stored as `evidence`).
         const evidence = found.slice(0, 5)
@@ -1793,7 +1783,8 @@ class SecretsModule extends BaseModule {
           details,
           // An explicit confidence wins over the signal-based score, so this
           // lifts a vendor-shaped credential back out of the doc discount.
-          ...(isProse && live ? { confidence: 1 } : {}), ...(liveFormat ? { liveFormatCredential: true } : {}),
+          ...(isProse && live ? { confidence: 1 } : {}),
+          ...(liveFormat ? { liveFormatCredential: true } : {}),
           suggestion,
         });
       }
@@ -1865,7 +1856,8 @@ class SecretsModule extends BaseModule {
         const why = probe.timedOut ? 'git timed out' : probe.spawnError ? `git could not run (${probe.spawnError})` : `git exit ${probe.exitCode}`;
         result.addCheck(`secrets:tracked-${filename}`, false, {
           file: filename,
-          severity: verdict.severity, ...(this._holdsLiveFormat(filePath, filename) ? { liveFormatCredential: true } : {}),
+          severity: verdict.severity,
+          ...(this._holdsLiveFormat(filePath, filename) ? { liveFormatCredential: true } : {}),
           message: unconfirmed
             ? `${verdict.message} — git could not confirm whether it is tracked (${why}); reported so a committed credential cannot hide behind a git failure`
             : verdict.message,
@@ -1875,9 +1867,10 @@ class SecretsModule extends BaseModule {
     }
   }
 
-  /** Does a tracked sensitive file hold a live-format credential? (`//registry/:_authToken=` in .npmrc is no comment.) An unreadable one is the verdict's to report. */
+  /** Does a tracked sensitive file hold a live-format credential? One that cannot be read is not evidence of safety. */
   _holdsLiveFormat(filePath, filename) {
-    try { return !this._isTestPath(filename) && liveFormatLines(fs.readFileSync(filePath, 'utf-8').replace(/^\s*\/\//gm, ''), filename).size > 0; } catch { return false; }
+    if (this._isTestPath(filename)) return false;
+    try { return anyLineLive(fs.readFileSync(filePath, 'utf-8'), filename, [0]); } catch { return true; }
   }
 
   /**
@@ -1900,7 +1893,8 @@ class SecretsModule extends BaseModule {
     } catch (err) {
       return { severity: 'warning', message: `${filename} is tracked by git but could not be read (${err.message}) — verify it holds no credential` };
     }
-    const lines = content.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#') && !l.startsWith(';')); const tracked = `${filename} is tracked by git`;
+    const lines = content.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#') && !l.startsWith(';'));
+    const tracked = `${filename} is tracked by git`;
 
     if (/^(?:key\.pem|id_rsa)$/.test(filename)) {
       return { severity: 'error', message: `${tracked} — private key material must never be committed` };

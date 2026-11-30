@@ -9,9 +9,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { spawn, execFileSync } = require('node:child_process');
 const { makeTempDir } = require('./helpers/tmp-dir');
 
 const ROOT = path.join(__dirname, '..');
+const { isBlockingCheck } = require(path.join(ROOT, 'src', 'core', 'confidence.js'));
+const BLOCK_THRESHOLD = 0.7;
 const { GateTest } = require(path.join(ROOT, 'src', 'index.js'));
 
 /** n random-looking characters of `alphabet`, the same on every run. */
@@ -36,6 +39,10 @@ const KIND = {
   xoxb: { v: ['xoxb', '928371645021', '837462519087', rand(24, 9)].join('-'), fake: ['xoxb', '111111111111', 'A'.repeat(24)].join('-') },
   pem: { v: [PEM_HEAD, ...PEM_BODY, PEM_TAIL].join('\\n'), fake: [PEM_HEAD, 'A'.repeat(64), PEM_TAIL].join('\\n') },
   dburl: { v: `postgres${'://'}svc:${DB_PASSWORD}@db.prod-acme.net:5432/app`, fake: `postgres${'://'}svc:${DB_PASSWORD}@localhost:5432/app` },
+  jwt: { v: ['eyJ' + rand(40, 'jh'), 'eyJ' + rand(90, 'jp'), rand(43, 'js')].join('.'), fake: ['eyJ' + 'A'.repeat(40), 'eyJ' + 'A'.repeat(40), 'A'.repeat(43)].join('.') },
+  glpat: { v: ['glpat', rand(20, 'gl')].join('-'), fake: ['glpat', 'A'.repeat(20)].join('-') },
+  aiza: { v: `AI${'za'}${rand(34, 'gz')}-`, fake: `AI${'za'}${'A'.repeat(35)}` },
+  slackhook: { v: `https://hooks.slack${'.com'}/services/T${rand(9, 'h1', UP)}/B${rand(10, 'h2', UP)}/${rand(24, 'h3')}`, fake: `https://hooks.slack${'.com'}/services/TAAAAAAAAA/BAAAAAAAAA/${'A'.repeat(24)}` },
 };
 
 const cut = (v) => [v.slice(0, Math.min(14, v.length - 8)), v.slice(Math.min(14, v.length - 8))];
@@ -53,11 +60,14 @@ const SHAPE = {
   'both split on one line, first synthetic': (k) => `const a = '${cut(k.fake)[0]}' + '${cut(k.fake)[1]}', b = '${cut(k.v)[0]}' + '${cut(k.v)[1]}';\n${tail}`,
 };
 
+const CONTAINER_MODULES = ['secrets', 'security', 'dockerfile', 'terraform', 'kubernetes', 'shell', 'secretRotation', 'ciSecurity'];
+const STRICT_BLOCKS = { quick: 111, standard: 115, containers: 128, operands: 70 };
 const SUITES = { quick: ['secrets'], standard: ['secrets', 'security'] };
-/** @returns {Promise<{status: string, checks: object[]}>} the gate verdict of one mode over `files` */
-async function verdict(files, suite, mode, modules = SUITES[suite]) {
+const FRAME = { 'package.json': '{"name":"x","version":"1.0.0"}', '.gitignore': '.env\n*.pem\n*.key\n' };
+/** One scan of `files` under one standing mode: which of them hold a blocking finding. */
+async function scan(files, modules, mode) {
   const dir = makeTempDir('gt-diff-');
-  for (const [rel, body] of Object.entries({ 'package.json': '{"name":"x","version":"1.0.0"}', '.gitignore': '.env\n*.pem\n*.key\n', ...files })) {
+  for (const [rel, body] of Object.entries({ ...FRAME, ...files })) {
     fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
     fs.writeFileSync(path.join(dir, rel), body);
   }
@@ -65,63 +75,82 @@ async function verdict(files, suite, mode, modules = SUITES[suite]) {
   const prev = process.exitCode;
   process.env.GATETEST_STANDING_MODE = mode;
   try {
-    const r = await new GateTest(dir, { silent: true }).init().runModules(modules, { suite, deferred: [] });
-    return { status: r.gateStatus, checks: r.results.flatMap((m) => m.checks || []) };
+    const r = await new GateTest(dir, { silent: true }).init().runModules(modules, { suite: modules.length > 1 ? 'standard' : 'quick', deferred: [] });
+    const checks = r.results.flatMap((m) => m.checks || []);
+    const blocking = checks.filter((c) => isBlockingCheck(c, BLOCK_THRESHOLD));
+    assert.equal(r.gateStatus === 'BLOCKED', blocking.length > 0, 'the gate and the blocking list agree');
+    return { checks, blocked: new Set(blocking.map((c) => String(c.file || '').split(path.sep).join('/'))) };
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
     process.exitCode = prev;
     if (saved === undefined) delete process.env.GATETEST_STANDING_MODE; else process.env.GATETEST_STANDING_MODE = saved;
   }
 }
 
-// Cells strict itself does not block (not this change): a URL spelled in pieces in an unnamed slot,
-// and in `quick` a PEM laid out one array element a line (confidence 0.4). Listed, so a new one fails.
-const STRICT_QUIET = new Set(['dburl/split literal, plain slot', 'dburl/array join', 'dburl/both split on one line, first synthetic',
-  'quick/pem/array of lines', 'quick/pem/array of short lines']);
-async function assertNotWeaker(files, suite, cell, modules) {
-  const strict = await verdict(files, suite, 'strict', modules);
-  const first = await verdict(files, suite, 'report-first', modules);
-  if (STRICT_QUIET.has(cell) || STRICT_QUIET.has(`${suite}/${cell}`)) { assert.notEqual(strict.status, 'BLOCKED', `${cell} is listed as quiet under strict`); return; }
-  assert.equal(strict.status, 'BLOCKED', 'control: strict blocks this live credential');
-  assert.equal(first.status, 'BLOCKED', JSON.stringify(first.checks.filter((c) => !c.passed).map((c) => [c.name, c.severity])));
+/** Run every cell (name -> { rel, body }) in one project per mode. */
+async function compare(cells, modules) {
+  const files = {};
+  Object.values(cells).forEach((c, i) => { c.at = c.rel.replace('%', `c${i}`); files[c.at] = c.body; });
+  const strict = await scan(files, modules, 'strict');
+  const first = await scan(files, modules, 'report-first');
+  const of = (side) => Object.entries(cells).filter(([, c]) => side.blocked.has(c.at)).map(([name]) => name);
+  return { strict: of(strict), first: of(first), checks: first.checks };
 }
 
+// Cells strict itself does not block (not this change): a URL or webhook spelled in pieces or in an unnamed slot,
+// formats a suite has no pattern for, and a PEM laid out one array element a line (confidence 0.4). Their number is pinned.
+async function assertNotWeaker(cells, modules, blocks) {
+  const { strict, first } = await compare(cells, modules);
+  assert.deepEqual(strict.filter((c) => !first.includes(c)), [], 'strict blocks these, report-first does not');
+  assert.equal(strict.length, blocks, 'control: how many cells strict blocks');
+}
+
+const PEM_SHAPES = {
+  'array of lines': `const k = [\n  '${PEM_HEAD}',\n${PEM_BODY.map((b) => `  '${b}',\n`).join('')}  '${PEM_TAIL}',\n].join('\\n');\n${tail}`,
+  'array of short lines': `const k = [\n  '${PEM_HEAD}',\n${PEM_BODY.join('').match(/.{1,32}/g).map((b) => `  '${b}',\n`).join('')}  '${PEM_TAIL}',\n].join('\\n');\n${tail}`,
+  'array on one line': `const k = ['${PEM_HEAD}', ${PEM_BODY.join('').match(/.{1,32}/g).map((b) => `'${b}'`).join(', ')}, '${PEM_TAIL}'].join('\\n');\n${tail}`,
+  'split header': `const k = '${PEM_HEAD.slice(0, 11)}' + '${PEM_HEAD.slice(11)}\\n' + '${PEM_BODY.join('\\n')}\\n${PEM_TAIL}';\n${tail}`,
+  'template literal': `const k = \`${PEM_HEAD}\n${PEM_BODY.join('\n')}\n${PEM_TAIL}\`;\n${tail}`,
+  'encrypted headers first': `const k = \`${PEM_HEAD}\nProc-Type: 4,ENCRYPTED\n\n${PEM_BODY.join('\n')}\n${PEM_TAIL}\`;\n${tail}`,
+};
+// Containers whose finding sits on one line and whose credential sits on another.
+const CONTAINERS = {
+  'ENV continuation': (v) => ['%/Dockerfile', `FROM node:22\nENV A=1 \\\n    API_TOKEN=${v}\nUSER node\n`],
+  'RUN continuation': (v) => ['%/Dockerfile', `FROM node:22\nRUN set -e \\\n # why\n && curl -H "Authorization: Bearer ${v}" https://api.acme.dev\nUSER node\n`],
+  'RUN heredoc': (v) => ['%/Dockerfile', `FROM node:22\nRUN <<EOF\nexport API_TOKEN=${v}\nEOF\nUSER node\n`],
+  'PEM pieces in RUN': (v) => ['%/Dockerfile', `FROM node:22\nRUN printf '%s' "${v.split('\\n').join('" \\\n  "')}" > /k\nUSER node\n`],
+  'one-line ENV': (v) => ['%/Dockerfile', `FROM node:22\nENV API_TOKEN=${v}\nUSER node\n`],
+  'shell continuation': (v) => ['%/a.sh', `#!/bin/bash\nset -euo pipefail\nAPI_TOKEN=${v} \\\n  curl https://api.acme.dev\n`],
+  'tf attribute': (v) => ['%/main.tf', `resource "x" "y" {\n  password = "${v}"\n}\n`],
+  'tf heredoc': (v) => ['%/main.tf', `resource "x" "y" {\n  password = <<EOF\n${v}\nEOF\n}\n`],
+  'tf.json': (v) => ['%/main.tf.json', `{"variable":{"api_token":{"default":"${v}"}},"locals":{"password":"${v}"}}\n`],
+  'compose block scalar': (v) => ['%/docker-compose.yml', `services:\n  a:\n    image: a:1.0\n    environment:\n      API_TOKEN: >-\n        ${v}\n      API_KEY: "${v}"\n`],
+  'k8s env': (v) => ['%/deploy.yaml', `apiVersion: v1\nkind: Pod\nmetadata:\n  name: a\nspec:\n  containers:\n    - name: a\n      image: a:1.0\n      env:\n        - name: API_TOKEN\n          value: "${v}"\n`],
+  'k8s secret stringData': (v) => ['%/secret.yaml', `apiVersion: v1\nkind: Secret\nmetadata:\n  name: a\nstringData:\n  token: "${v}"\n`],
+  'helm template': (v) => ['%/templates/secret.yaml', `apiVersion: v1\nkind: Secret\nmetadata:\n  name: {{ .Release.Name }}\nstringData:\n{{- if .Values.on }}\n  token: "${v}"\n{{- end }}\n`],
+};
+const OPERANDS = {
+  'if ===': (v) => ['src/%.js', `if (token === "${v}") { go(); }\n${tail}`],
+  'reversed ==': (v) => ['src/%.js', `if ("${v}" == token) { go(); }\n${tail}`],
+  'named slot !==': (v) => ['src/%.js', `const ok = token !== "${v}"; const password = "${v}";\n${tail}`],
+  'ternary': (v) => ['src/%.js', `const k = env === 'production' ? "${v}" : token;\n${tail}`],
+  'python ==': (v) => ['src/%.py', `if token == "${v}":\n    go()\n`],
+  'python split literal': (v) => ['src/%.py', `token = "${cut(v)[0]}" + "${cut(v)[1]}"\n`],
+  'long line': (v) => ['src/%.js', `const a = "${'ab '.repeat(6000)}"; const token = "${v}";\n${tail}`],
+};
+const table = (writers, kinds = Object.keys(KIND)) => Object.fromEntries(Object.entries(writers).flatMap(([shape, write]) => kinds.map((kind) => {
+  const [rel, body] = write(KIND[kind].v);
+  return [`${kind}/${shape}`, { rel, body }];
+})));
+
 describe('a live credential strict blocks is never PASSED under report-first', () => {
-  for (const suite of Object.keys(SUITES)) {
-    for (const [shape, write] of Object.entries(SHAPE)) {
-      it(`${suite}: ${shape}, every kind`, async () => {
-        const weaker = [];
-        for (const [kind, k] of Object.entries(KIND)) {
-          try { await assertNotWeaker({ 'src/a.js': write(k) }, suite, `${kind}/${shape}`); } catch (err) { weaker.push(`${kind}: ${err.message}`); }
-        }
-        assert.deepEqual(weaker, []);
-      });
-    }
-  }
-
-  const PEM_SHAPES = {
-    'array of lines': `const k = [\n  '${PEM_HEAD}',\n${PEM_BODY.map((b) => `  '${b}',\n`).join('')}  '${PEM_TAIL}',\n].join('\\n');\n${tail}`,
-    'array of short lines': `const k = [\n  '${PEM_HEAD}',\n${PEM_BODY.join('').match(/.{1,32}/g).map((b) => `  '${b}',\n`).join('')}  '${PEM_TAIL}',\n].join('\\n');\n${tail}`,
-    'array on one line': `const k = ['${PEM_HEAD}', ${PEM_BODY.join('').match(/.{1,32}/g).map((b) => `'${b}'`).join(', ')}, '${PEM_TAIL}'].join('\\n');\n${tail}`,
-    'split header': `const k = '${PEM_HEAD.slice(0, 11)}' + '${PEM_HEAD.slice(11)}\\n' + '${PEM_BODY.join('\\n')}\\n${PEM_TAIL}';\n${tail}`,
-    'template literal': `const k = \`${PEM_HEAD}\n${PEM_BODY.join('\n')}\n${PEM_TAIL}\`;\n${tail}`,
-    'encrypted headers first': `const k = \`${PEM_HEAD}\nProc-Type: 4,ENCRYPTED\n\n${PEM_BODY.join('\n')}\n${PEM_TAIL}\`;\n${tail}`,
-  };
-  for (const suite of Object.keys(SUITES)) {
-    for (const [shape, body] of Object.entries(PEM_SHAPES)) {
-      it(`${suite}: PEM, ${shape}`, () => assertNotWeaker({ 'src/a.js': body }, suite, `pem/${shape}`));
-    }
-  }
-
-  for (const kind of ['sk_live', 'ghp', 'akia']) {
-    it(`a ${kind} value another module reports (Dockerfile, Terraform) blocks`, async () => {
-      for (const [files, modules] of [
-        [{ Dockerfile: `FROM node:22\nENV API_TOKEN=${KIND[kind].v}\nUSER node\n` }, ['dockerfile']],
-        [{ 'main.tf': `variable "t" {\n  password = "${KIND[kind].v}"\n}\n` }, ['terraform', 'security', 'secrets']],
-      ]) {
-        await assertNotWeaker(files, 'standard', kind, modules);
-      }
-    });
-  }
+  const shapes = {};
+  for (const [shape, write] of Object.entries(SHAPE)) for (const [kind, k] of Object.entries(KIND)) shapes[`${kind}/${shape}`] = { rel: 'src/%.js', body: write(k) };
+  for (const [shape, body] of Object.entries(PEM_SHAPES)) shapes[`PEM/${shape}`] = { rel: 'src/%.js', body };
+  it('quick: every kind, every shape', () => assertNotWeaker(shapes, SUITES.quick, STRICT_BLOCKS.quick));
+  it('standard: every kind, every shape', () => assertNotWeaker(shapes, SUITES.standard, STRICT_BLOCKS.standard));
+  it('containers: the finding on one line, the credential on another', () => assertNotWeaker(table(CONTAINERS), CONTAINER_MODULES, STRICT_BLOCKS.containers));
+  it('comparison operands and long lines', () => assertNotWeaker(table(OPERANDS), SUITES.standard, STRICT_BLOCKS.operands));
 
   for (const suite of Object.keys(SUITES)) {
     it(`${suite}: every vendor-format kind in a dotenv template, plain, commented, after a synthetic one`, async () => {
@@ -135,7 +164,6 @@ describe('a live credential strict blocks is never PASSED under report-first', (
   }
 
   it('a tracked id_rsa, .npmrc or .env with a live value blocks', async () => {
-    const { execFileSync } = require('node:child_process');
     for (const [name, body] of [
       ['id_rsa', `${PEM_HEAD}\n${PEM_BODY.join('\n')}\n${PEM_TAIL}\n`],
       ['.npmrc', `//registry.npmjs.org/:_authToken=npm${'_'}${rand(36, 'npm')}\n`],
@@ -174,18 +202,34 @@ describe('quiet controls: report-first does not block these', () => {
     'url with a format slot': `const u = '${url('%s:%s@db.prod-acme.net:5432/app')}';\n`,
     'url without a password': `const u = '${url('db.prod-acme.net:5432/app')}';\n`,
   };
-  for (const [name, body] of Object.entries(QUIET)) {
-    for (const suite of Object.keys(SUITES)) {
-      it(`${suite}: ${name}`, async () => {
-        const { status, checks } = await verdict({ 'src/a.js': body + tail }, suite, 'report-first');
-        assert.notEqual(status, 'BLOCKED', JSON.stringify(checks.filter((c) => c.liveFormatCredential).map((c) => c.name)));
-      });
-    }
+  for (const suite of Object.keys(SUITES)) {
+    it(`${suite}: every quiet control`, async () => {
+      const cells = Object.fromEntries(Object.entries(QUIET).map(([name, body]) => [name, { rel: 'src/%.js', body: body + tail }]));
+      assert.deepEqual((await compare(cells, SUITES[suite])).first, []);
+    });
   }
   it('every kind inside a test tree', async () => {
-    for (const k of Object.values(KIND)) {
-      assert.notEqual((await verdict({ 'tests/a.test.js': SHAPE.named(k) }, 'standard', 'report-first')).status, 'BLOCKED');
-    }
+    const cells = Object.fromEntries(Object.entries(KIND).map(([kind, k]) => [kind, { rel: 'tests/%.test.js', body: SHAPE.named(k) }]));
+    assert.deepEqual((await compare(cells, SUITES.standard)).first, []);
+  });
+  it('the logical line: a node, a block scalar, a bracket, a continuation, an open statement, and nothing beside it', () => {
+    const { logicalSpans } = require(path.join(ROOT, 'src', 'core', 'logical-spans.js'));
+    const span = (rel, text, i) => logicalSpans(text.split('\n'), rel)(i);
+    const yaml = 'env:\n  - name: A\n    value: b\n  - name: C\nkey: |\n  one\n\n  two\nlist:\n- x\n- y\nnext: z';
+    assert.deepEqual([1, 3, 4, 8, 11].map((i) => span('a.yaml', yaml, i)), [[1, 2], [3, 3], [4, 7], [8, 10], [11, 11]]);
+    assert.deepEqual(span('t/a.yaml', 'data:\n{{- if .x }}\n  k: v\n{{- end }}\nz: 1', 0), [0, 2], 'a Helm directive ends no node');
+    assert.deepEqual([0, 1].map((i) => span('main.tf.json', '{"a": {\n"b": 1\n},\n"c": 2}', i)), [[0, 3], [1, 1]]);
+    assert.deepEqual([0, 1, 2, 3].map((i) => span('a.sh', 'a \\\nb \\\nc\nd', i)), [[0, 2], [0, 2], [0, 2], [3, 3]]);
+    assert.deepEqual([0, 3].map((i) => span('src/a.js', "const a =\n  'x';\nb();\nif (c) {\n  d();\n}", i)), [[0, 1], [3, 3]], 'a code block is not its first line');
+    assert.deepEqual(span('a.py', 'p = """\nx\n"""\nq', 0), [0, 2]);
+  });
+  it('a file the run cache does not hold is read directly; one that cannot be read keeps blocking', () => {
+    const { stampLiveFormat } = require(path.join(ROOT, 'src', 'core', 'live-format-line.js'));
+    const dir = makeTempDir('gt-diff-null-');
+    fs.writeFileSync(path.join(dir, 'a.js'), SHAPE.named(KIND.sk_live));
+    fs.writeFileSync(path.join(dir, 'b.js'), "const password = 'Hx7qPw2mZk9t';\n");
+    const stamped = (file) => { const c = { file, line: 1 }; stampLiveFormat(c, 'secrets', 'dockerfile', { projectRoot: dir, read: () => null }); return c.liveFormatCredential === true; };
+    assert.deepEqual(['a.js', 'b.js', 'gone.js'].map(stamped), [true, false, true]);
   });
   it('the stamp itself: the same line is stamped in src/ and never in a test tree', () => {
     const cache = { read: () => SHAPE.named(KIND.sk_live) };
@@ -196,12 +240,57 @@ describe('quiet controls: report-first does not block these', () => {
     assert.equal(stamped('src/a.js', 'injection'), false, 'only a secrets-family finding is stamped');
   });
   it('a finding is not stamped by a live key on ANOTHER line of its file, or by one in a regex literal on its own line', async () => {
-    const { checks } = await verdict({ 'src/a.js': `const password = 'Hx7qPw2mZk9t';\nconst x = '${KIND.sk_live.v}';\n${tail}`,
-      'src/b.js': `const password = 'Hx7qPw2mZk9t'; const re = /${KIND.sk_live.v}/;\n${tail}` }, 'standard', 'report-first');
+    const { checks } = await scan({ 'src/a.js': `const password = 'Hx7qPw2mZk9t';\nconst x = '${KIND.sk_live.v}';\n${tail}`,
+      'src/b.js': `const password = 'Hx7qPw2mZk9t'; const re = /${KIND.sk_live.v}/;\n${tail}` }, SUITES.standard, 'report-first');
     const at = (n) => checks.find((c) => c.name === n);
     assert.ok(at('security:secret:src/a.js:1') && at('security:secret:src/b.js:1'), 'control: both passwords are reported');
     assert.equal(at('security:secret:src/a.js:1').liveFormatCredential, undefined);
     assert.equal(at('security:secret:src/b.js:1').liveFormatCredential, undefined);
     assert.equal(at('security:secret:src/a.js:2').liveFormatCredential, true);
   });
+});
+
+// The real command line: what a customer's CI reads is the exit code.
+const BIN = path.join(__dirname, '..', 'bin', 'gatetest.js');
+const CLI_KEY = ['sk', 'live', 'aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY'].join('_');
+const CLI_FAKE = ['sk', 'live', 'A'.repeat(32)].join('_');
+
+function project(body) {
+  const dir = makeTempDir('gt-live-cli-');
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=a', '-c', 'user.email=a@example.com', ...args], { cwd: dir, stdio: 'ignore' });
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"x","version":"1.0.0","license":"UNLICENSED"}\n');
+  fs.writeFileSync(path.join(dir, '.gitignore'), '.env\n*.pem\n*.key\nnode_modules\n');
+  git('init', '-q', '-b', 'main');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'one');
+  fs.mkdirSync(path.join(dir, 'src'));
+  fs.writeFileSync(path.join(dir, 'src', 'a.js'), body);
+  git('add', '-A');
+  git('commit', '-q', '-m', 'two');
+  return dir;
+}
+
+function run(dir, args) {
+  const env = { ...process.env, GATETEST_NO_TELEMETRY: '1' };
+  for (const k of ['GATETEST_STANDING_MODE', 'GITHUB_ACTIONS', 'CI', 'GATETEST_ADMIN']) delete env[k];
+  return new Promise((resolve) => {
+    let out = '';
+    const child = spawn(process.execPath, [BIN, ...args, '--parallel'], { cwd: dir, env });
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { out += d; });
+    child.on('close', (code) => resolve({ code, out }));
+  });
+}
+
+const MODES = { full: ['--suite', 'full'], quick: ['--suite', 'quick'], standard: ['--suite', 'standard'], since: ['--suite', 'quick', '--since', 'HEAD~1'], json: ['--suite', 'quick', '--json'], 'module security': ['--module', 'security'] };
+const write = (v) => `const token = "${v}";\nif (token === "${v}") { module.exports = token; }\n`;
+
+describe('the exit code under the default standing mode', () => {
+  for (const [name, args] of Object.entries(MODES)) {
+    it(`${name}: a live key exits 1, a synthetic one is not what blocks`, async () => {
+      const [live, fake] = await Promise.all([run(project(write(CLI_KEY)), args), run(project(write(CLI_FAKE)), args)]);
+      assert.equal(live.code, 1, live.out.slice(-1500));
+      assert.equal(fake.code, 0, fake.out.slice(-1500));
+    });
+  }
 });
