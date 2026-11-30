@@ -313,7 +313,26 @@ function renderAuditorMarkdown(gateReport) {
     for (const nc of m.notChecked) lines.push(`- \`${nc.path}\`: ${nc.reason}`);
     lines.push('');
   }
+  lines.push(...renderDdSections(gateReport));
   return lines.join('\n');
+}
+
+// Due-diligence packs add read-coverage counts and a fixed-table remediation ESTIMATE; both are labelled as such.
+function renderDdSections(g) {
+  const out = [];
+  const c = g && g.coverage;
+  if (c && typeof c === 'object') {
+    out.push('## Read Coverage', '', `- **Coverage:** ${c.complete ? 'full' : 'PARTIAL'} (${c.note})`,
+      `- **Code files read:** ${c.codeFilesRead}; **not read:** ${c.codeFilesNotRead}; **read but not analysable:** ${c.codeFilesNotAnalysable}`,
+      `- **SBOM components:** ${c.sbomComponents}`, '');
+  }
+  const e = g && g.remediationEstimate;
+  if (e && e.estimate === true && Array.isArray(e.byClass)) {
+    out.push('## Remediation Effort (ESTIMATE)', '', `${e.caveat}`, '', `- **Total:** ${e.totalHours} engineer-hours (table ${e.tableVersion})`);
+    for (const r of e.byClass) out.push(`- \`${r.class}\`: ${r.count} x ${r.hoursEach} h = ${r.hours} h`);
+    out.push('');
+  }
+  return out;
 }
 
 function renderHtmlReport(gateReport, options = {}) {
@@ -413,6 +432,9 @@ function renderReport(gateReport, options = {}) {
     findings: m.findings, rollups: m.rollups, notChecked: m.notChecked,
     aibom: { components: m.bomComponents, sha256: m.bomSha256, summary: m.aibomSummary },
     attestation: m.attestation, artifacts: m.artifacts,
+    ...(gateReport && gateReport.coverage ? { coverage: gateReport.coverage } : {}),
+    ...(gateReport && gateReport.remediationEstimate ? { remediationEstimate: gateReport.remediationEstimate } : {}),
+    ...(gateReport && gateReport.sbom ? { sbom: gateReport.sbom } : {}),
   }, null, 2)}\n`;
 }
 

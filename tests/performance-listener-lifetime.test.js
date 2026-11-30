@@ -172,7 +172,7 @@ describe('perf:event-cleanup — listeners registered once per page load are not
     assert.deepStrictEqual(run({ 'app/javascript/activestorage/ujs.js': src, 'app/javascript/activestorage/index.js': index }), []);
   });
 
-  it('POSITIVE: the same start() WITHOUT the guard, imported elsewhere, still fires', () => {
+  it('QUIET: the same start() WITHOUT the guard, imported elsewhere and called once, is page-init (no evidence it re-runs)', () => {
     const src = [
       'export function start() {',
       '    document.addEventListener("click", didClick, true)',
@@ -181,7 +181,7 @@ describe('perf:event-cleanup — listeners registered once per page load are not
       '}',
     ].join('\n');
     const index = 'import { start } from "./ujs"\nexport { start }\nstart()\n';
-    assert.deepStrictEqual(run({ 'app/javascript/activestorage/ujs.js': src, 'app/javascript/activestorage/index.js': index }), ['perf:event-cleanup:app/javascript/activestorage/ujs.js']);
+    assert.deepStrictEqual(run({ 'app/javascript/activestorage/ujs.js': src, 'app/javascript/activestorage/index.js': index }), []);
   });
 
   it('POSITIVE: a React hook registering window listeners in an effect with no cleanup still fires', () => {
@@ -349,7 +349,7 @@ describe('perf:event-cleanup — review 913ef1e3 positive controls', () => {
   });
 
   it('finding 4: a long-lived `this.xhr` built elsewhere and listened on from a method', () => {
-    const src = 'export class Feed {\n  constructor(){ this.xhr = openStream("/events"); }\n  subscribe(){ this.xhr.addEventListener("message", a); this.xhr.addEventListener("error", b); this.xhr.addEventListener("open", c); }\n}\n';
+    const src = 'export class Feed {\n  constructor(){ this.xhr = openStream("/events"); }\n  subscribe(){ this.xhr.addEventListener("message", a); this.xhr.addEventListener("error", b); this.xhr.addEventListener("open", c); }\n}\nconst feed = new Feed();\nbutton.addEventListener("click", () => feed.subscribe());\n';
     assert.deepStrictEqual(run({ 'src/a.js': src }), ['perf:event-cleanup:src/a.js']);
   });
 
@@ -594,7 +594,7 @@ describe('perf:event-cleanup — GT-F.263 review: an alias of a page-lifetime ta
     'const b = document.body': inInit('  const b = document.body;', 'b'),
     'documentElement': inInit('  const b = document.documentElement;', 'b'),
     'default parameter init(w = window)': inInit('', 'w', 'w = window'),
-    'this.w = window': `export class K { constructor() { this.w = window; } m() {\n${three('this.w')}\n} }`,
+    'this.w = window': `export class K { constructor() { this.w = window; } m() {\n${three('this.w')}\n} }\nconst k = new K();\nbutton.addEventListener("click", () => k.m());`,
     'el.ownerDocument': inInit('  const d = el.ownerDocument;', 'd', 'el'),
     'document.defaultView': inInit('  const w = document.defaultView;', 'w'),
     '(window as any)': `export function init() {\n${three('(window as any)')}\n}`,
@@ -673,8 +673,8 @@ describe('perf:event-cleanup — GT-F.263 review round 2: reassigned receivers, 
   it('FIRE: init(el) called with document.body from a turbo:load handler', () => {
     assert.deepStrictEqual(t(el3, { 'src/caller.js': "import { init } from './t.js'; document.addEventListener('turbo:load', () => init(document.body));" }), FIRES);
   });
-  it('FIRE: init(el) called with window', () => {
-    assert.deepStrictEqual(t(el3, { 'src/caller.js': "import { init } from './t.js'; window.addEventListener('load', () => init(window));" }), FIRES);
+  it('FIRE: init(el) called with window from a resize handler', () => {
+    assert.deepStrictEqual(t(el3, { 'src/caller.js': "import { init } from './t.js'; window.addEventListener('resize', () => init(window));" }), FIRES);
   });
   it('QUIET pair: init(el) called only with a queried element', () => {
     assert.deepStrictEqual(t(el3, { 'src/caller.js': "import { init } from './t.js'; document.addEventListener('turbo:load', () => init(document.querySelector('.panel')));" }), []);

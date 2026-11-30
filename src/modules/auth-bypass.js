@@ -54,6 +54,8 @@ const { maskSource } = require('../core/source-strip');
 const { isSpaceCh, stripAsCast, unbrace, takesVerdictStatus, declaredNoteMeta, nextRoutePath, parseDeclaredGates, realPublicAnnotations, annotationBetween } = require('../core/auth-bypass-text');
 const { ParseIndex } = require('../core/parse-index');
 const { analyzeAuthBypassAst } = require('../core/ast-auth-bypass');
+const { lazySessionKeys, paramIdentityFindings } = require('../core/auth-bypass-idor-params');
+const { braceKind } = require('../core/js-brace-kind');
 const {
   findSessionIdentityWrites, regeneratingFunctions, adminDestinations, adminGates, gateAliases, ungatedAdminRoutes,
 } = require('../core/session-auth-rules');
@@ -61,59 +63,7 @@ const {
 const JS_EXT_RE = /\.(?:js|ts|jsx|tsx|mjs|cjs)$/;
 const EXPRESS_SESSION_RE = /require\s*\(\s*['"]express-session['"]\s*\)|from\s+['"]express-session['"]/g;
 
-// ─── auth signal patterns ──────────────────────────────────────────────────
-
-const AUTH_MIDDLEWARE = [
-  'isAuthenticated', 'requireAuth', 'withAuth', 'authenticate',
-  'verifyToken', 'checkAuth', 'authMiddleware', 'protect', 'ensureLoggedIn',
-  'isLoggedIn', 'requireLogin', 'verifySession', 'validateToken', 'jwtAuth',
-  'isAdmin', 'requireRole', 'hasPermission', 'authorize', 'authorized',
-  'mustBeLoggedIn', 'requireUser', 'withSession', 'sessionRequired',
-  'clerkMiddleware', 'withClerkMiddleware', 'requireAuthentication',
-];
-
-const AUTH_READS = [
-  'req\\.session', 'req\\.user', 'req\\.auth', 'request\\.user',
-  'getServerSession', 'getSession\\(', 'currentUser\\(', 'verifyJwt',
-  'getAuth\\(', 'auth\\(\\)', 'useAuth\\(', 'createServerComponentClient',
-  'createRouteHandlerClient', 'createClient\\(', 'supabaseClient',
-  // `Bearer`, `Authorization`, header reads and constant-time compares are NOT
-  // here: mentioning a credential is not enforcing it (a log line names them).
-  // They count only when the result reaches a rejecting branch -- see
-  // credentialEnforced() below.
-  'jwt\\.verify', 'jsonwebtoken',
-    'context\\.user', 'ctx\\.user', 'ctx\\.state\\.user',
-  // Evidence the handler ENFORCES something itself — a 401/403 response,
-  // a cookie/session read, an HMAC/signature or API-key/secret comparison.
-  // Absent from the original list, which is why five admin routes on this
-  // repo that return 401 on a bad cookie were reported "unprotected".
-  'status:\\s*40[13]\\b', "['\"]Unauthorized['\"]", "['\"]Forbidden['\"]",
-  // Hono / Fetch-style status argument: `return c.json({ error }, 401)`,
-  // `c.text("…", 403)`. Gluecron's live-PR routes (2026-10-02) run `softAuth`
-  // (populates, never denies) and then `if (!c.get("user")) return c.json(
-  // {…}, 401)` — enforced inline, and reported "unprotected" because only the
-  // Express `status: 401` / `res.status(401)` spellings were known.
-  '\\.(?:json|text|body|html|newResponse)\\([^;]*,\\s*40[13]\\s*\\)',
-  'cookies\\(\\)', 'cookieStore', '_COOKIE_NAME', 'SESSION_COOKIE',
-  'getAdminUser',
-  'authenticateApiKey', 'apiKey', 'API_KEY', 'CRON_SECRET', 'SIGNING_SECRET',
-  'WEBHOOK_SECRET', 'verifySignature', 'verifyHmac', 'x-hub-signature',
-  'stripe-signature', 'x-signature', 'checkPwCookie', 'requireSession',
-  // Any vendor-shaped signature header, not just the three we happened to
-  // hardcode. GateTest's own Signal Bus receiver reads `x-signal-signature`
-  // and the CI status publisher reads `x-internal-signature`; both HMAC-verify
-  // the raw body, and both were reported "unprotected" because the literal
-  // `x-signature` never matched them (2026-08-31 audit).
-  'x-[a-z0-9]+(?:-[a-z0-9]+)*-signature', '\\bsignatureHeader\\b', '\\bsigHeader\\b',
-];
-
-// Naming-convention signal: any identifier shaped like an auth guard
-// (`isAdminRequest`, `requireOwner`, `verifyApiKey`, `ensureLoggedIn`,
-// `hasAccessTo`, `passport.authenticate`). The fixed list above cannot keep
-// up with how teams name their guards — GateTest's own admin API uses
-// `isAdminRequest`, which `\bisAdmin\b` never matched, so the module reported
-// 83 "unprotected" admin routes on this repo (2026-08-18 audit).
-const AUTH_HEURISTIC_RE = /\b(?:is|has|require|requires|verify|check|assert|ensure|need|needs|with|must|guard|enforce|validate|authorize|authorise|protect)(?:[A-Z][A-Za-z0-9]*?)?(?:Auth|Admin|Access|Session|Permission|Perm|User|Owner|Role|Login|Logged|Token|Scope|Api[Kk]ey|Secret|Signature|Signed|Cron|Tick|Bearer|Credential|Identity|Principal|Member|Actor|Tenant|Account)\w*\b|\bpassport\.authenticate\b|\bauthenticate[A-Z]\w*\b|\bresolve\w*Access\b|\b(?:auth|authn|authz)\s*\(|\b(?:authGuard|jwtGuard|apiKeyGuard|adminOnly|adminGuard|requireAdmin|isAuthorisedTick|isAuthorizedTick)\b/;
+const { AUTH_MIDDLEWARE, AUTH_READS, AUTH_HEURISTIC_RE } = require('../core/auth-signal-vocabulary');
 
 const AUTH_SIGNAL_RE = new RegExp(
   [
@@ -392,28 +342,6 @@ function sameFileFunctionBodies(content) {
     });
   }
   return bodies;
-}
-
-/** What kind of scope the `{` at `pos` opens: a function or class body, a catch block (with its parameter), or a plain block. */
-function braceKind(src, pos) {
-  const before = src.slice(0, pos).replace(/\s+$/, '');
-  if (before.endsWith('=>')) return { kind: 'fn' };
-  if (/\bclass\b[^{;()]*$/.test(before)) return { kind: 'fn' };
-  if (/\bcatch$/.test(before)) return { kind: 'catch', param: null };
-  if (!before.endsWith(')')) return { kind: 'block' };
-  let depth = 0;
-  let i = before.length - 1;
-  for (; i >= 0; i--) {
-    if (before[i] === ')') depth++;
-    else if (before[i] === '(' && --depth === 0) break;
-  }
-  const head = before.slice(0, Math.max(i, 0)).replace(/\s+$/, '');
-  if (/\bcatch$/.test(head)) {
-    const p = /^\(\s*([A-Za-z_$][\w$]*)\s*\)$/.exec(before.slice(i));
-    return { kind: 'catch', param: p ? p[1] : null };
-  }
-  if (/\b(?:if|for|while|switch|with)$/.test(head)) return { kind: 'block' };
-  return { kind: 'fn' };
 }
 
 /**
@@ -1907,6 +1835,7 @@ class AuthBypassDetector extends BaseModule {
     this._guardClassifier = makeGuardClassifier(projectRoot, files);
     this._declaredGates = this._readDeclaredGates(config, result);
     const parseIndex = config.parseIndex || new ParseIndex(projectRoot);
+    this._appSessionKeys = lazySessionKeys(() => files.filter((f) => JS_EXT_RE.test(f) && !this._isTestPath(repoRelative(projectRoot, f))));
 
     for (const file of files) {
       // Forward slashes always — findings must not differ by host OS.
@@ -2156,6 +2085,10 @@ class AuthBypassDetector extends BaseModule {
           line: hit.overrideLine,
           fix: `Use the session-derived \`${hit.name}\` for authorization; if the client may pass one, verify it matches the session identity (or the caller's permissions) before use. Mark a reviewed exception with \`// idor-ok\`.`,
         });
+        flagged += 1;
+      }
+      for (const f of paramIdentityFindings(astAnalysis.paramIdentity, this._appSessionKeys, { lines, rel, honoured })) {
+        result.addCheck(f.id, false, f.detail);
         flagged += 1;
       }
       return flagged;
