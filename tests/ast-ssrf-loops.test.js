@@ -37,6 +37,9 @@ const FIRE = {
   'four-step reverse chain': 'let a = null, b = null, c = null, d = null;\nwhile (go()) {\n await fetch(a);\n a = b; b = c; c = d; d = req.query.u;\n}',
   'six-step reverse chain': 'let a = null, b = null, c = null, d = null, e = null, f = null, g = null;\nwhile (go()) {\n await fetch(a);\n a = b; b = c; c = d; d = e; e = f; f = g; g = req.query.u;\n}',
   'long reverse chain (30)': longChain(30, true),
+  'chain at the cap (256)': longChain(256, true),
+  'chain past the cap (257)': longChain(257, true),
+  'chain past the cap (300)': longChain(300, true),
   'switch fallthrough': 'let u = null;\nswitch (m) {\n case 1: u = req.query.u;\n case 2: await fetch(u); break;\n}',
 };
 
@@ -48,6 +51,7 @@ const QUIET = {
   'allow-list guard + return': 'for (const u of req.body.urls) {\n if (!ALLOW.includes(new URL(u).hostname)) { return res.end(); }\n await fetch(u);\n}',
   'chain ending in a constant': 'let a = null, b = null, c = null, d = null;\nwhile (go()) {\n await fetch(a);\n a = b; b = c; c = d; d = "https://api.example.com";\n}',
   'long chain ending in a constant (30)': longChain(30, false),
+  'constant state machine (300)': longChain(300, false),
   'tainted var shadowed by constant element': 'for (const u of ["https://a.example.com"]) { await fetch(u); }',
 };
 

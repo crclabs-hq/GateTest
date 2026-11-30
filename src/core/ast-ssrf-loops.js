@@ -67,10 +67,24 @@ function createControlFlow({ runStmts, evalExpr, bindPatternNames, branchStmts }
     }
   }
 
+  /** One walk of the loop on a copy of `state`; true when it added a name to `state`. */
+  function walkPass(s, state, each, elementTaint, derived, onSink, onReturn) {
+    const passEnv = new Map(state);
+    const passDerived = new Map(derived);
+    if (each) bindElement(s.left, elementTaint, passEnv);
+    if (s.type !== 'DoWhileStatement' && s.test) evalExpr(s.test, passEnv, passDerived, onSink);
+    runStmts(branchStmts(s.body), passEnv, passDerived, onSink, onReturn);
+    if (s.type === 'DoWhileStatement' && s.test) evalExpr(s.test, passEnv, passDerived, onSink);
+    if (s.type === 'ForStatement') runHead(s.update, passEnv, passDerived, onSink, onReturn);
+    return union(state, passEnv);
+  }
+
+  /** Taint every assigned name; true when there was a taint to spread. */
   function taintAssigned(state, assigned) {
     const first = [...state.values()][0];
-    if (!first) return;
+    if (!first) return false;
     for (const name of assigned) if (!state.has(name)) state.set(name, first);
+    return true;
   }
 
   function runLoop(s, env, derived, onSink, onReturn) {
@@ -83,16 +97,14 @@ function createControlFlow({ runStmts, evalExpr, bindPatternNames, branchStmts }
     const cap = Math.min(HARD_CAP, names.count + 1);
     let settled = false;
     for (let pass = 0; pass < cap; pass += 1) {
-      const passEnv = new Map(state);
-      const passDerived = new Map(derived);
-      if (each) bindElement(s.left, elementTaint, passEnv);
-      if (s.type !== 'DoWhileStatement' && s.test) evalExpr(s.test, passEnv, passDerived, onSink);
-      runStmts(branchStmts(s.body), passEnv, passDerived, onSink, onReturn);
-      if (s.type === 'DoWhileStatement' && s.test) evalExpr(s.test, passEnv, passDerived, onSink);
-      if (s.type === 'ForStatement') runHead(s.update, passEnv, passDerived, onSink, onReturn);
-      if (!union(state, passEnv)) { settled = true; break; }
+      if (walkPass(s, state, each, elementTaint, derived, onSink, onReturn)) continue;
+      settled = true;
+      break;
     }
-    if (!settled) taintAssigned(state, names.assigned);
+    if (!settled && taintAssigned(state, names.assigned)) {
+      // Sinks inside the body must see the conservative state too.
+      walkPass(s, state, each, elementTaint, derived, onSink, onReturn);
+    }
     union(env, state);
   }
 
