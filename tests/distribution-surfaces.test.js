@@ -61,7 +61,8 @@ describe('distribution surfaces: every listed channel points somewhere real', ()
   const WHERE = ['components/home/HomeWhere.tsx', 'preview/_components/Runs.tsx']
     .map((f) => fs.readFileSync(path.join(ROOT, 'website', 'app', f), 'utf8'));
 
-  it('the homepage section that says where it runs types no count of places', () => {
+  it('a page derives its surfaces from SURFACES, and the homepage section that says where it runs types no count of places', () => {
+    assert.match(fs.readFileSync(path.join(ROOT, 'website', 'app', 'lib', 'integrations-catalog.ts'), 'utf8'), /\bSURFACES\.filter\(/);
     const typed = /\b(?:six|seven|eight|nine|ten|\d+) places\b/i;
     for (const src of WHERE) assert.ok(!typed.test(src), 'a typed count of places');
     assert.ok(typed.test('Seven places to run it.'), 'control: the pattern fires on a typed count');
@@ -98,7 +99,10 @@ describe('distribution surfaces: every listed channel points somewhere real', ()
     assert.ok(snippets.some((s) => /npx --yes @gatetest\/cli\b/.test(s)), 'the CLI snippet uses bare npx');
   });
 
-  it('no module count is typed in the list or where it is rendered', () => {
+  it('the module count is imported where it is rendered, never typed', () => {
+    const data = fs.readFileSync(path.join(ROOT, 'website', 'app', 'components', 'home', 'home-data.ts'), 'utf8');
+    assert.match(data, /import \{ TOTAL_MODULES \} from "\.\.\/\.\.\/lib\/module-count"/);
+    assert.ok(!/\b1[0-9]{2}[- ]module/.test(data), 'a typed three-digit module count');
     for (const src of WHERE) assert.ok(!/\b1[0-9]{2}[- ]module/.test(src), 'a typed three-digit module count');
     assert.ok(!/\b1[0-9]{2}[- ]module/.test(SRC), 'a typed three-digit module count');
   });
