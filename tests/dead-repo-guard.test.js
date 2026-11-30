@@ -76,6 +76,46 @@ describe('the guard never drops or breaks a working path', () => {
   });
 });
 
+describe('the worker counts a failure only while its claim still owns the row', () => {
+  const { runWorkerTick } = require('../website/app/lib/scan-worker.js');
+  const { MAX_ATTEMPTS } = require('../website/app/lib/scan-queue-store.js');
+
+  /** One final not-found failure through the real tick; returns the guard's INSERT count and the tick result. */
+  async function failingTick(markFailed) {
+    const inserts = [];
+    const sql = async (strings) => {
+      const text = strings.join('?');
+      if (/INSERT INTO dead_repo_guard/.test(text)) { inserts.push(text); return [{ consecutive: 1, suppressed: false }]; }
+      return [];
+    };
+    const job = { id: 42, event_id: 'e', repository: 'alice/webapp', host: 'github', sha: 'a'.repeat(40), ref: 'refs/heads/main', pull_request_number: null, attempts: MAX_ATTEMPTS };
+    const queueStore = {
+      reclaimStuck: async () => ({ requeued: 0, deadLettered: [] }), claimNextJob: async () => job, markFailed,
+      markDone: async () => ({ updated: true, stale: false }), markNotChecked: async () => ({ updated: true, stale: false }),
+    };
+    const runScan = async () => ({ status: 'failed', modules: [], error: 'Cannot access repository alice/webapp: repository not found' });
+    const result = await runWorkerTick({ sql, queueStore, runScan, sendCallback: async () => {} });
+    return { inserts: inserts.length, result };
+  }
+
+  it('fires: the current claim failing not-found is counted once', async () => {
+    const { inserts, result } = await failingTick(async () => ({ updated: true, stale: false }));
+    assert.equal(result.stale, undefined);
+    assert.equal(inserts, 1);
+  });
+
+  it('quiet: a superseded / reclaimed run (stale claim) counts nothing against the repository', async () => {
+    const { inserts, result } = await failingTick(async () => ({ updated: false, stale: true }));
+    assert.equal(result.stale, true);
+    assert.equal(inserts, 0);
+  });
+
+  it('quiet: a markFailed that could not be written leaves ownership unknown, so nothing is counted', async () => {
+    const { inserts } = await failingTick(async () => { throw new Error('db down'); });
+    assert.equal(inserts, 0);
+  });
+});
+
 describe('wiring', () => {
   it('the worker records both outcomes, and both webhooks check before queueing', () => {
     const w = lib('scan-worker.js');
