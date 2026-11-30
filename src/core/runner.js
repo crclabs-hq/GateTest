@@ -169,7 +169,7 @@ const DEFAULT_MODULE_TIMEOUT_MS = 120_000; // 2 minutes
 const HEAVY_MODULE_TIMEOUT_MS = 600_000;   // 10 minutes
 const HEAVY_MODULES = new Set(['mutation', 'e2e', 'visual', 'visualRegression', 'chaos']);
 
-const { SourceCache } = require('./source-cache');
+const { SourceCache } = require('./source-cache'); const { stampLiveFormat } = require('./live-format-line');
 
 /** `{ module: impact }` for every module that narrowed its tests, or null. */
 function _testImpactOf(resultsJson) {
@@ -379,6 +379,7 @@ class TestResult {
       const cls = require('./finding-registry').classify(`${typeof details.classMessage === 'string' ? details.classMessage : (details.message || '')} ${name || ''}`);
       const stamp = _ruleStanding.standingFor(ruleId, this.module, { cls });
       if (stamp) check.standing = stamp;
+      if (severity === Severity.ERROR && this._standingMode === 'report-first') stampLiveFormat(check, _ruleStanding.protectedFamilyFor({ module: this.module, rule: ruleId, cls }), this.module, this._sourceCache);
       if (this._sovereign && _sovereignBridge) {
         _sovereignBridge.applyUnifiedSovereignStanding(check, {
           moduleName: this.module,

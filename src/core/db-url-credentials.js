@@ -7,6 +7,8 @@
  */
 const { isPlaceholderValue, resolveExpansions } = require('./secret-value-shape');
 
+const DB_URL_PARTS_RE = /^[a-z][a-z0-9+.-]*:\/\/(?:([^:@/?#]*)(?::([^@/?#]*))?@)?(\[[^\]]+\]|[^:/?#]+)/i;
+const LOOPBACK_HOST_RE = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|::1)$/i;
 const QUERY_PASSWORD_PARAM_RE = /(?:password|passwd|pwd|pass)$/i;
 
 function safeDecode(text) {
@@ -67,4 +69,4 @@ function urlNamesOnlyExpansions(url) {
   return /^[a-z][a-z0-9+.-]*:\/\/[^@:/?#\s]+(?::\d+)?(?:[/?#]|$)/i.test(flat);
 }
 
-module.exports = { queryCarriesPassword, urlWithoutCredentialValues, urlNamesOnlyExpansions };
+module.exports = { DB_URL_PARTS_RE, LOOPBACK_HOST_RE, queryCarriesPassword, urlWithoutCredentialValues, urlNamesOnlyExpansions };
