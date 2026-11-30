@@ -327,7 +327,12 @@ async function runEngineForTierInner(input: EngineDispatchInput): Promise<Engine
       const why = String((err as { threadKilled?: unknown } | null)?.threadKilled || (err instanceof Error ? err.message : err));
       // eslint-disable-next-line no-console
       console.error(`[engine-dispatch] CLI engine did not finish for ${owner}/${repo} (${tier}): ${known}: ${redactForLog(why)}`);
-      return engineNotChecked(known, why, tier, modules);
+      const e = err as { inFlightModule?: { name?: unknown } | null; childHeapMb?: unknown } | null;
+      const stop = {
+        ...(typeof e?.inFlightModule?.name === "string" ? { inFlightModule: { name: e.inFlightModule.name } } : {}),
+        ...(typeof e?.childHeapMb === "number" ? { childHeapMb: e.childHeapMb } : {}),
+      };
+      return engineNotChecked(known, why, tier, modules, stop);
     }
   }
 
@@ -344,12 +349,13 @@ async function runEngineForTierInner(input: EngineDispatchInput): Promise<Engine
  * ENGINE_REASONS). Never a run in this process: the input that ended a child is the input that would end the web
  * server. The executor turns `engineReason` into a notChecked result; the queue retries only the transient reasons.
  */
-function engineNotChecked(reason: string, why: string, tier: string, modules?: string[]): EngineDispatchResult {
+function engineNotChecked(reason: string, why: string, tier: string, modules?: string[], stop: Record<string, unknown> = {}): EngineDispatchResult {
   return {
     modules: [],
     totalIssues: 0,
     engineUsed: "cli",
     engineMeta: {
+      ...stop,
       thread: "killed",
       threadKilled: why,
       engineReason: reason,
