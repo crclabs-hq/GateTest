@@ -80,8 +80,13 @@ describe('scene registry', () => {
 describe('scene components', () => {
   const read = (f) => fs.readFileSync(path.join(VISUAL, f), 'utf8');
 
-  it('the hero image is the LCP: SceneHero asks for priority, SceneBand stays lazy', () => {
-    assert.match(read('SceneHero.tsx'), /<SceneBackdrop[^>]*\bpriority\b/);
+  it('the hero image is the LCP: every page hero asks for priority, SceneBand stays lazy', () => {
+    const app = path.join(VISUAL, '..', '..');
+    for (const f of ['components/marketing/MarketingPage.tsx', 'for/page.tsx', 'for/[country]/page.tsx', 'product/page.tsx', 'product/ProductPage.tsx']) {
+      const first = fs.readFileSync(path.join(app, f), 'utf8').match(/<SceneBackdrop\b[^>]*>/);
+      assert.ok(first, `${f} renders no hero backdrop`);
+      assert.match(first[0], /\bpriority\b/, f);
+    }
     assert.doesNotMatch(read('SceneBand.tsx'), /\bpriority\b\s*[/>]/);
     assert.match(read('SceneImage.tsx'), /preload=\{priority\}/);
     assert.match(read('SceneImage.tsx'), /fetchPriority=\{priority \? "high"/);
