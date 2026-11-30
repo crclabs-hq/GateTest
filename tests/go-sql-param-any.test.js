@@ -46,6 +46,11 @@ describe('go-sql-param-format covers any / interface{} parameters', () => {
     assert.deepEqual(rules('n string', '  db.Query(fmt.Sprintf("SELECT 1 FROM t WHERE `c` = \'%s\'", n))'), ADV);
     assert.deepEqual(rules('n string', '  db.Query(fmt.Sprintf("SELECT 1 FROM t WHERE c = \'%s\'", n))'), ADV);
   });
+  it('FIRES: the clause after a quoted name is not a name (gitea dropTableColumns); QUIET: the same name alone', () => {
+    assert.deepEqual(rules('t, cols string', '  db.Exec(fmt.Sprintf("ALTER TABLE `%s` %s", t, cols))'), ADV);
+    assert.deepEqual(rules('t, cols string', '  db.Exec(fmt.Sprintf("ALTER TABLE %s %s", t, cols))'), ADV);
+    assert.deepEqual(rules('t string', '  db.Exec(fmt.Sprintf("ALTER TABLE `%s` ADD c int", t))'), []);
+  });
   it('raw-string formats: "%s" is a value after = / VALUES (, a name after FROM or before .col', () => {
     const raw = (fmtText, args = 'p') => rules('p string', '  db.Query(fmt.Sprintf(`' + fmtText + '`, ' + args + '))');
     assert.deepEqual(raw('SELECT 1 FROM t WHERE a="%s"'), ADV);

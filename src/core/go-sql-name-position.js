@@ -62,8 +62,8 @@ function verbNamePositions(format) {
       else if (c === '`' || c === '"') { state = 'ident'; quote = c; identPrefix = outside; }
       outside += state === 'normal' ? c : ' ';
     } else if (state === 'literal') {
-      if (c === "'") { state = 'normal'; outside += ' '; } else litLen += 1;
-    } else if (c === quote) { state = 'normal'; outside += ' '; }
+      if (c === "'") { state = 'normal'; outside += 'Q '; } else litLen += 1;
+    } else if (c === quote) { state = 'normal'; outside += 'Q '; } // a quoted name is a word: what follows it is a clause
   }
   return flags;
 }
