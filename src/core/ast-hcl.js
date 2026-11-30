@@ -161,13 +161,14 @@ function parseTerraformAst(content, isJson = false) {
   const dataBlocks = [];
   const rawLocals = [];
   const rawVars = [];
+  const rawProviders = [];
 
-  const TOP_RE = /(resource|data|variable|locals)\b/y;
+  const TOP_RE = /(resource|data|variable|locals|terraform)\b/y;
   let i = 0;
   while (i < code.length) {
     if (code[i] === '"') { i = skipString(code, i); continue; }
     const ch = code[i];
-    if ((ch === 'r' || ch === 'd' || ch === 'v' || ch === 'l') && !/[\w-]/.test(code[i - 1] || ' ')) {
+    if ((ch === 'r' || ch === 'd' || ch === 'v' || ch === 'l' || ch === 't') && !/[\w-]/.test(code[i - 1] || ' ')) {
       TOP_RE.lastIndex = i;
       const kw = TOP_RE.exec(code);
       if (kw) {
@@ -219,6 +220,8 @@ function parseTerraformAst(content, isJson = false) {
               blocks: inner.blocks,
               docBody: docs.slice(openBrace + 1, closeBrace),
             });
+          } else if (kind === 'terraform') {
+            for (const b of inner.blocks) if (b.kind === 'required_providers') rawProviders.push(b.attrs);
           } else if (kind === 'locals') {
             rawLocals.push(inner.attrs);
           } else if (kind === 'variable' && labels.length >= 1) {
@@ -247,11 +250,27 @@ function parseTerraformAst(content, isJson = false) {
     }
   }
 
-  return { resources, dataBlocks, env, masked };
+  return { resources, dataBlocks, env, masked, requiredProviders: collectProviderVersions(rawProviders, env) };
+}
+
+/**
+ * `terraform { required_providers { name = { version = "..." } } }` as Map(name -> [constraint]).
+ * A provider with no resolvable `version` string is absent from the map (unknown).
+ */
+function collectProviderVersions(rawProviders, env) {
+  const out = new Map();
+  for (const attrs of rawProviders) {
+    for (const [name, entry] of attrs) {
+      const val = evalHclExpr(entry.docRaw, env);
+      const version = typeof val === 'string' ? val : (val && typeof val === 'object' ? val.version : undefined);
+      if (typeof version === 'string') out.set(name, (out.get(name) || []).concat(version));
+    }
+  }
+  return out;
 }
 
 function parseTerraformJsonAst(content) {
-  const empty = { resources: [], dataBlocks: [], env: { locals: new Map(), variables: new Map() }, masked: { code: content, docs: content } };
+  const empty = { resources: [], dataBlocks: [], requiredProviders: new Map(), env: { locals: new Map(), variables: new Map() }, masked: { code: content, docs: content } };
   let parsed;
   try {
     parsed = JSON.parse(content);
@@ -308,7 +327,7 @@ function parseTerraformJsonAst(content) {
     }
   }
 
-  return { resources, dataBlocks: [], env, masked: { code: content, docs: content } };
+  return { resources, dataBlocks: [], requiredProviders: new Map(), env, masked: { code: content, docs: content } };
 }
 
 function getAttrValue(node, key, env) {
