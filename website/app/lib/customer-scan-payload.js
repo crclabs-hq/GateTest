@@ -7,7 +7,7 @@
  * `diagnostic`, anything added later) dropped, its raw text going to the operator log through redactForLog. Stored rows pass
  * through it on read. Pure apart from the log line.
  */
-const { customerDetail, customerReason, stripWorkRoot, leaksInternals, customerRuleId, isFindingFilePath } = require('./not-checked-copy');
+const { customerDetail, kindOf, customerReason, customerCoverageReason, stripWorkRoot, leaksInternals, customerRuleId, isFindingFilePath } = require('./not-checked-copy');
 const { redactForLog } = require('./api-error');
 
 const STATUSES = new Set(['passed', 'failed', 'skipped', 'pending', 'running', 'deferred', 'warning', 'complete']);
@@ -126,10 +126,11 @@ function buildModule(mod, workspaceRoot) {
   if (m.redacted === true) out.redacted = true;
   if (typeof m.upgradeHint === 'string' && UPGRADE_HINTS.has(m.upgradeHint)) out.upgradeHint = m.upgradeHint;
   if (Array.isArray(m.details)) out.details = detailLines(name, m.details, workspaceRoot);
-  if (typeof m.skipped === 'string' && m.skipped) out.skipped = logged(name, 'skipped', m.skipped, customerReason(m.skipped, name));
+  if (typeof m.skipped === 'string' && m.skipped) out.skipped = logged(name, 'skipped', m.skipped, customerReason(m.skipped, name, undefined, m.skipReason));
   if (typeof m.crashed === 'string' && m.crashed) out.crashed = logged(name, 'crashed', m.crashed, customerReason(m.crashed, name, 'failed'));
   if (m.notChecked === true) out.notChecked = true;
-  else if (typeof m.notChecked === 'string' && m.notChecked) out.notChecked = logged(name, 'notChecked', m.notChecked, customerReason(m.notChecked, name, 'failed'));
+  else if (typeof m.notChecked === 'string' && m.notChecked) out.notChecked = logged(name, 'notChecked', m.notChecked, customerReason(m.notChecked, name, undefined, m.skipReason));
+  if (kindOf(m.skipReason) === m.skipReason) out.skipReason = m.skipReason;
   // `diagnostic` is the raw producer text a module keeps beside its authored sentence: it goes to the operator log only.
   if (typeof m.diagnostic === 'string' && m.diagnostic) logged(name, 'diagnostic', m.diagnostic, '');
   if (Array.isArray(m.findings)) {
@@ -146,4 +147,27 @@ function customerModules(list, opts) {
   return Array.isArray(list) ? list.map((m) => customerModule(m, root)) : [];
 }
 
-module.exports = { customerModule, customerModules, customerFindings };
+/**
+ * A whole result for a host we do not own (the Merjax callback `details`): its findings and counts as they are, and every
+ * free-text cause (each module's, the run's error, the read's) as the customer sentence.
+ */
+function customerDetails(result) {
+  const out = { ...result };
+  if (Array.isArray(result.modules)) out.modules = result.modules.map((m) => (m && typeof m === 'object' ? moduleCauses(m) : m));
+  if (result.error) out.error = customerReason(String(result.error), undefined, 'failed');
+  if (result.coverageReason) out.coverageReason = customerCoverageReason(result.coverageReason);
+  const meta = result.engineMeta;
+  if (meta && typeof meta === 'object' && meta.error) out.engineMeta = { ...meta, error: customerReason(String(meta.error), undefined, 'failed') };
+  return out;
+}
+
+function moduleCauses(m) {
+  const out = { ...m };
+  for (const k of ['skipped', 'notChecked']) if (typeof m[k] === 'string') out[k] = customerReason(m[k], m.name, undefined, m.skipReason);
+  for (const k of ['crashed', 'error']) if (typeof m[k] === 'string') out[k] = customerReason(m[k], m.name, 'failed');
+  if (m.skipReason !== undefined && kindOf(m.skipReason) !== m.skipReason) out.skipReason = kindOf(m.skipReason);
+  delete out.diagnostic;
+  return out;
+}
+
+module.exports = { customerDetails, customerModule, customerModules, customerFindings };

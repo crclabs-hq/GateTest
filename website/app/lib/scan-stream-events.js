@@ -44,7 +44,7 @@ function buildModuleEndEvent(payload) {
       // decision (whether the real-browser runtime pass was dispatched to
       // the platform worker), not why THIS module never looked at anything
       // on this scan.
-      reason: customerReason(notCheckedCheck.message || 'not checked', moduleName),
+      reason: customerReason(notCheckedCheck.message || 'not checked', moduleName, undefined, notCheckedCheck.reasonKind),
       duration: p.duration,
     };
   }

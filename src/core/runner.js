@@ -710,7 +710,7 @@ class TestResult {
       checks: this.checks,
       appliedFixes: this.fixes,
       error: this.error ? String(this.error) : null,
-      ...(this.skipKind ? { skipKind: this.skipKind } : {}), ...(this.licenseNotChecked ? { licenseNotChecked: this.licenseNotChecked } : {}),
+      ...(this.skipKind ? { skipKind: this.skipKind } : {}), ...(this.reasonKind ? { reasonKind: this.reasonKind } : {}),
     };
   }
 }
@@ -1343,10 +1343,10 @@ class GateTestRunner extends EventEmitter {
     if (licensed.isLicensed(name)) {
       const grant = await this._licenseFor();
       if (!grant.entitlements.has(licensed.entitlementFor(name))) {
-        result.addCheck(`${name}:summary`, true, { severity: 'info', notChecked: true, message: grant.notChecked || licensed.NOT_CHECKED_NO_KEY });
+        result.addCheck(`${name}:summary`, true, { severity: 'info', notChecked: true, reasonKind: 'licensed', message: grant.notChecked || licensed.NOT_CHECKED_NO_KEY });
         const verdict = notCheckedVerdict(result.checks);
         result.skip(verdict.reason);
-        result.skipKind = verdict.kind;
+        result.skipKind = verdict.kind; result.reasonKind = verdict.reasonKind;
         result.licenseNotChecked = grant.notChecked || licensed.NOT_CHECKED_NO_KEY;
         result.endTime = Date.now();
         result.duration = result.endTime - result.startTime;
@@ -1364,13 +1364,13 @@ class GateTestRunner extends EventEmitter {
         result.start();
         result.addCheck('incremental:skipped', true, {
           severity: 'info',
-          notChecked: true,
+          notChecked: true, reasonKind: 'incremental',
           message: `Module "${name}" skipped in incremental mode (full-graph analysis requires full scan)`,
         });
         // Skipped, never passed: it looked at nothing (AUDIT-1 B).
         const incVerdict = notCheckedVerdict(result.checks);
         result.skip(incVerdict.reason);
-        result.skipKind = incVerdict.kind;
+        result.skipKind = incVerdict.kind; result.reasonKind = incVerdict.reasonKind;
         result.endTime = Date.now();
         result.duration = result.endTime - result.startTime;
         this.emit('module:end', result);
@@ -1443,7 +1443,7 @@ class GateTestRunner extends EventEmitter {
         const verdict = notCheckedVerdict(result.checks) || noChecksVerdict(result.checks);
         if (verdict) {
           result.skip(verdict.reason);
-          result.skipKind = verdict.kind;
+          result.skipKind = verdict.kind; result.reasonKind = verdict.reasonKind;
           result.endTime = Date.now();
           result.duration = result.endTime - result.startTime;
         } else {

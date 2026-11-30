@@ -12,6 +12,7 @@ const { loadTsTree } = require('./helpers/load-ts-tree');
 const { loadTsRoute } = require('./helpers/load-ts-route');
 const { TarStreamParser } = require('../website/app/lib/tar-stream-parse');
 const zlib = require('node:zlib');
+const { EventEmitter } = require('node:events');
 const { fetchPublicRepoSnapshot, fetchGluecronArchiveSnapshot } = require('../website/app/lib/repo-snapshot'); // retired-ok: compatibility identifier
 const { buildDescription } = require('../website/app/lib/github-callback');
 
@@ -104,6 +105,11 @@ describe('scan-executor stores the cause the reader reported, on both hosts', ()
 });
 
 describe('the archive readers report what cut them', () => {
+  it('the reader itself names the cause', () => {
+    assert.equal(read(parsed(files(300), { end: false })).truncatedBy, 'stream-end');
+    assert.equal(read(parsed(files(CAP + 5))).truncatedBy, 'file-cap');
+    assert.equal(read(parsed(files(20))).truncatedBy, null);
+  });
   const body = zlib.gzipSync(Buffer.concat([...files(40).map((n) => Buffer.concat([tarHeader(`r/${n}`, 512), Buffer.alloc(512, 0x61)])), Buffer.alloc(1024, 0)]));
   const fetchImpl = async () => new Response(body, { status: 200 });
   const readers = [
@@ -115,11 +121,66 @@ describe('the archive readers report what cut them', () => {
       const cut = await get(limit);
       const whole = await get({});
       try {
+        assert.equal(cut.truncatedBy, kind === 'byte-cap' ? 'bytes' : 'files', 'the snapshot says which of its own limits it hit');
         assert.equal((await scan(read(cut))).coverageReasonKind, kind);
         assert.equal((await scan(read(whole))).coverageReasonKind, null);
       } finally { cut.dispose(); whole.dispose(); }
     });
   }
+});
+
+describe('the one-by-one reader reports what cut it', () => {
+  // The archive is refused, so the read is the tree plus one request per file, over a stub transport.
+  const perFile = async (tree, opts = {}) => {
+    const transport = { request(o, cb) {
+      const req = new EventEmitter();
+      req.write = () => {}; req.setTimeout = () => {}; req.destroy = () => {};
+      req.end = () => setImmediate(() => {
+        const res = new EventEmitter();
+        res.headers = {}; res.statusCode = 200;
+        cb(res);
+        res.emit('data', Buffer.from(JSON.stringify(/\/tree\//.test(o.path) ? tree : { content: Buffer.from('x').toString('base64'), encoding: 'base64' })));
+        res.emit('end');
+      });
+      return req;
+    } };
+    const c = loadTsTree('app/lib/gluecron-client.ts', { https: transport, http: transport }); // retired-ok: compatibility identifier
+    const saved = [global.fetch, console.warn], env = [process.env.GLUECRON_API_TOKEN, process.env.GLUECRON_BASE_URL]; // retired-ok: compatibility identifier
+    Object.assign(process.env, { GLUECRON_API_TOKEN: 'glc_' + 'a'.repeat(64), GLUECRON_BASE_URL: 'https://git.example.test' }); // retired-ok: compatibility identifier
+    global.fetch = async () => ({ ok: false, status: 404, headers: { get: () => null }, body: null, arrayBuffer: async () => new ArrayBuffer(0) });
+    console.warn = () => {};
+    try { return await c.loadRepoFiles('o', 'r', 'a'.repeat(40), 'glc_' + 'a'.repeat(64), { host: 'gluecron', readDeps: { sleep: async () => {} }, ...opts }); } // retired-ok: compatibility identifier
+    finally {
+      [global.fetch, console.warn] = saved;
+      ['GLUECRON_API_TOKEN', 'GLUECRON_BASE_URL'].forEach((k, i) => { if (env[i] === undefined) delete process.env[k]; else process.env[k] = env[i]; }); // retired-ok: compatibility identifier
+    }
+  };
+  const tree = (extra) => ({ tree: files(4).map((p) => ({ path: p, type: 'blob' })), ...extra });
+  it('a tree the host cut short, the one-by-one limit, and CONTROL: neither', async () => {
+    const host = await perFile(tree({ truncated: true }));
+    assert.deepEqual([host.truncated, host.truncatedBy], [true, 'host-tree']);
+    const limit = await perFile(tree(), { maxBlobReads: 2 });
+    assert.deepEqual([limit.truncated, limit.truncatedBy], [true, 'per-file-reads']);
+    const whole = await perFile(tree());
+    assert.deepEqual([whole.truncated, whole.truncatedBy], [false, null]);
+  });
+});
+
+describe('a trimmed result and the schema', () => {
+  it('a result the child trimmed is the stored cause on a complete read', async () => {
+    const res = await scan(read(parsed(files(20))), { meta: { resultTruncated: { detailsCut: 3 } } });
+    assert.deepEqual([res.coverageTruncated, res.coverageReasonKind], [true, 'result-trim']);
+    assert.doesNotMatch(buildDescription(res), /files read|not checked/);
+  });
+  it('the stored-result schema names both fields and refuses a wrong type', () => {
+    const { validateScanResult } = require('../website/app/lib/scan-result-schema');
+    const at = (extra) => validateScanResult({ status: 'complete', modules: [], coverageTruncated: true, ...extra });
+    assert.equal(at({ coverageReason: 'x', coverageReasonKind: 'file-cap' }).ok, true);
+    assert.equal(at({ coverageReason: null, coverageReasonKind: null }).ok, true);
+    assert.equal(at({ coverageReasonKind: 7 }).ok, false);
+    assert.equal(at({ coverageReason: {} }).ok, false);
+    assert.equal(validateScanResult({ status: 'complete', modules: [{ name: 'a', status: 'skipped', skipReason: 7 }] }).ok, false);
+  });
 });
 
 describe('scan/run answers the reason beside `truncated`', () => {

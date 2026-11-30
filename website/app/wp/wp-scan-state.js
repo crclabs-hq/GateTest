@@ -43,15 +43,15 @@ function deriveWpCoverage(summary) {
   const notChecked = coverage.notChecked.slice();
   const named = new Set(notChecked.map((n) => n.module));
   // The runner's raw error text goes to the operator log; the list carries only the sentence.
-  const add = (module, reason, raw) => {
+  const add = (module, reason, raw, kind) => {
     if (raw) console.error('[wp-scan-state]', module, 'not checked; raw:', redactForLog(String(raw)));
-    if (!named.has(module)) { named.add(module); notChecked.push({ module, reason }); }
+    if (!named.has(module)) { named.add(module); notChecked.push({ module, reason, kind }); }
   };
   for (const c of Array.isArray(summary && summary.notCheckedModules) ? summary.notCheckedModules : []) {
     if (c && c.module) add(c.module, 'the check failed to finish', c.error);
   }
   for (const r of results) {
-    if (r && r.skipKind === 'not_checked') add(r.module || r.name || '(unknown)', r.error || 'not checked');
+    if (r && r.skipKind === 'not_checked') add(r.module || r.name || '(unknown)', r.error || 'not checked', undefined, r.reasonKind);
   }
   // A module "really ran" when it recorded at least one check, was not marked
   // not-checked and was not filed skipped (nothing to look at there).

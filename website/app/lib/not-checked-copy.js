@@ -8,62 +8,34 @@ const ENGINE_SENTENCES = new Set(Object.values(ENGINE_REASONS).map((r) => r.text
 /**
  * What a customer may read about a check that did not run: ONE definition (Doctrine #4), imported by every renderer of a
  * not-checked reason. The raw reason (a browser banner with the box's cache path, install instructions, measured on
- * production 2026-11-22) is for operators; the page gets a class and a sentence. Pure, no requires: the browser bundle imports it.
+ * production 2026-11-22) is for operators. The page gets the sentence of the structured kind the producing module set
+ * (`reasonKind`, not-checked-kinds.json: src/core/not-checked.js); the words of a reason are never read for a class, so
+ * a kind that is missing or not on the list prints only that it was not checked. Pure: the browser bundle imports it.
  */
-
-/** The classes, most specific first. Order matters: the first match wins. */
-const CLASSES = Object.freeze([
-  // Lighthouse is a repository-side tool and says "repository" in its reason; it is not a browser check on this scan.
-  { key: 'unavailable', test: /lighthouse/i },
-  { key: 'browser', test: /browser|chromium|chrome-headless|playwright|webkit|firefox|headless|runtime checks/i },
-  { key: 'repository', test: /source code|reads? (the )?(source|files)|repository|project files|lockfile|package\.json|no files? (were|was)? ?(found|applicable)/i },
-  { key: 'deployed-site', test: /deployed site|live site|needs? a (live|deployed)|wordpress|no live url/i },
-  { key: 'account', test: /account|installation|api key|credential|entitle|licen[cs]e key|sign(ed)? in/i },
-  { key: 'memory', test: /out of memory|\bheap\b|ENOMEM|allocation failed|memory (limit|budget)/i },
-  { key: 'timeout', test: /timed? ?out|time limit|ran out of time|budget/i },
-  { key: 'failed', test: /^crashed\b|crashed|threw|failed to run|did not complete|did not finish|did not report/i },
-]);
-
+const PHRASES = Object.freeze(require('./not-checked-kinds.json'));
+const KIND_OF_PHRASE = new Map(Object.entries(PHRASES).map(([k, text]) => [text, k]));
 const UNAVAILABLE = 'unavailable';
 
-/** Singular and plural sentence for each class; the count is part of the sentence. */
-const SENTENCES = Object.freeze({
-  browser: (n) => `${n} browser check${n === 1 ? '' : 's'} did not run on this scan`,
-  'deployed-site': (n) => `${n} check${n === 1 ? ' needs' : 's need'} a deployed site and did not run`,
-  repository: (n) => `${n} check${n === 1 ? ' needs' : 's need'} a repository and ${n === 1 ? 'is' : 'are'} not part of a website scan`,
-  account: (n) => `${n} check${n === 1 ? ' needs' : 's need'} an account scan and did not run`,
-  memory: (n) => `${n} check${n === 1 ? '' : 's'} ran out of memory`,
-  timeout: (n) => `${n} check${n === 1 ? '' : 's'} timed out before finishing`,
-  failed: (n) => `${n} check${n === 1 ? '' : 's'} could not complete on this scan`,
-  [UNAVAILABLE]: (n) => `${n} check${n === 1 ? ' is' : 's are'} not available on this scan`,
-});
+/** A kind on the closed list, else the neutral one. */
+function kindOf(kind) {
+  return typeof kind === 'string' && Object.prototype.hasOwnProperty.call(PHRASES, kind) ? kind : UNAVAILABLE;
+}
 
-/** Singular phrase for one reason (a tooltip, a tile): same classes, no count. */
-const PHRASES = Object.freeze({
-  browser: 'browser checks did not run on this scan',
-  'deployed-site': 'needs a deployed site',
-  repository: 'needs a repository, so it is not part of a website scan',
-  account: 'needs an account scan',
-  memory: 'ran out of memory',
-  timeout: 'timed out before finishing',
-  failed: 'could not complete on this scan',
-  [UNAVAILABLE]: 'not available on this scan',
-});
+/** The count line of one kind ("10 browser checks did not run on this scan"). */
+function countSentence(kind, n) {
+  const checks = `check${n === 1 ? '' : 's'}`;
+  if (kind === 'browser') return `${n} browser ${checks} did not run on this scan`;
+  if (kind === UNAVAILABLE) return `${n} ${checks} could not be made on this scan`;
+  return `${n} ${checks} could not be made on this scan: ${PHRASES[kind]}`;
+}
 
 /**
  * THE ALLOWLIST: the only reason texts that reach a page as themselves, each a sentence we author, matched whole and rebuilt
  * from validated slots. Anything else becomes its class sentence (a denylist of internals cannot be complete; a closed list can).
  */
-const SKIP_SENTENCES = Object.freeze({ // one per skip code (skip-reason.js); a code with the module's own words in it has none
-  budget: 'the scan ran out of time before this check could start', 'stopped-at-budget': 'stopped at its time budget before it finished',
-  licensed: 'needs a licence key', incremental: 'skipped in incremental mode', 'no-target': 'nothing of this kind in the repository',
-  'not-applicable': 'does not apply to this repository', 'no-checks': 'ran, produced no checks', unspecified: 'skipped, no reason was recorded',
-});
-/** The whole head of the engine's mid-run budget cut (security, performance, crossFileTaint); the counts that follow are not shown. */
-const STOPPED_AT_BUDGET = /^(?:NOT CHECKED: )?(?:Security scan|Performance scan|Taint analysis) stopped at its time budget \(\d/;
 const GRADE_CHECKS = 'security headers|cookie|accessibility';
 const ALLOWED = Object.freeze([
-  { re: STOPPED_AT_BUDGET, out: () => SKIP_SENTENCES['stopped-at-budget'] }, { re: /^(?:NOT CHECKED: )?produced no checks$/, out: () => SKIP_SENTENCES['no-checks'] },
+  { re: /^(?:NOT CHECKED: )?produced no checks$/, out: () => PHRASES['no-checks'] },
   // The crash-class sentence (customerCrash below): authored, so a renderer that passes it through customerReason keeps it.
   { re: /^stopped with an internal error$/, out: () => 'stopped with an internal error' },
   { re: /^the site blocked the scanner$/, out: () => 'the site blocked the scanner' },
@@ -127,7 +99,7 @@ const ALLOWED_SKIPS = new Map([
     'AI review is not configured for this scan',
   ].map((t) => [t.toLowerCase(), t]),
   // The time budget cut the module (BUDGET_SKIP_REASON in src/core/gate-status.js).
-  ['scan time budget exceeded', SKIP_SENTENCES.budget],
+  ['scan time budget exceeded', PHRASES.budget],
   // scan-modules/ai.ts names a variable and a vendor; the page says neither.
   ['anthropic_api_key not set — ai review skipped', 'AI review was not available on this scan'],
 ]);
@@ -158,7 +130,7 @@ function allowedSentence(reason) {
   const t = reason.trim();
   if (t.length === 0 || t.length > 700) return null;
   // Idempotent: a class phrase this module already produced (stored in a row, or routed twice) is itself.
-  if (Object.values(PHRASES).includes(t) || Object.values(SKIP_SENTENCES).includes(t)) return t;
+  if (Object.values(PHRASES).includes(t)) return t;
   if (ENGINE_SENTENCES.has(t)) return t;
   const canonical = ALLOWED_SKIPS.get(t.toLowerCase());
   if (canonical) return canonical;
@@ -177,65 +149,55 @@ function allowedSentence(reason) {
   return null;
 }
 
-/** The class a raw reason (and, as a fallback, its module name) falls in. */
-function classifyNotChecked(reason, moduleName) {
-  const text = `${typeof reason === 'string' ? reason : ''}`;
-  const hit = CLASSES.find((c) => c.test.test(text));
-  if (hit) return hit.key;
-  // A module that gave no reason at all is judged on its name: crossBrowser, visualRegression ... name the browser.
-  if (typeof moduleName === 'string' && /browser|visual|console|runtime|mobile|interactive|explorer|formtesting|designsystem/i.test(moduleName) && text.trim() === '') return 'browser';
-  return UNAVAILABLE;
-}
-
-/** One short customer phrase for a raw reason; never passes the raw text through. */
-function describeNotChecked(reason, moduleName) {
-  return PHRASES[classifyNotChecked(reason, moduleName)];
-}
-
 /**
- * The one sentence a page may print for a raw reason: an allowlisted authored sentence, rebuilt from
- * validated slots, else the class phrase. `fallbackKey` names the class when nothing matches
- * (a section that FAILED says "could not complete", not "not available").
+ * The one sentence a page may print for a reason: an allowlisted authored sentence, rebuilt from validated slots, else
+ * the sentence of its structured kind, else the neutral one. `fallbackKey` 'failed' says that something broke: with no
+ * kind that is all it says. The second argument (the module id) is kept for its callers and is not read.
+ * @param {unknown} reason @param {unknown} [_module] @param {string} [fallbackKey] @param {unknown} [kind] the check's `reasonKind`
  */
-function customerReason(reason, moduleName, fallbackKey) {
+function customerReason(reason, _module, fallbackKey, kind) {
   const own = allowedSentence(reason);
-  if (own) return own;
-  let key = classifyNotChecked(reason, moduleName);
-  // A failure's class guess is limited to the classes that describe a failure; "needs a repository" over a raw error would mislead.
-  if (fallbackKey === 'failed' && !['timeout', 'memory', 'failed', 'browser'].includes(key)) key = 'failed';
-  return PHRASES[key === UNAVAILABLE && fallbackKey && PHRASES[fallbackKey] ? fallbackKey : key];
+  if (own && own !== PHRASES[UNAVAILABLE]) return own; // the neutral sentence never hides a known kind
+  const key = kindOf(kind);
+  if (key === UNAVAILABLE && fallbackKey === 'failed') return PHRASES[failureClass(reason)];
+  return PHRASES[key];
 }
 
-/** The three authored sentences for a module that crashed, by class of its raw error (never the error itself). */
-const CRASH_SENTENCES = Object.freeze({ timeout: PHRASES.timeout, memory: PHRASES.memory, failed: 'stopped with an internal error' });
+/**
+ * The class of a thrown error, the one text with no producing module to set a kind: a time limit, the memory limit, or
+ * a failure. Only a FAILURE is classified; a check that says it could not look is not (it has a kind).
+ */
+function failureClass(raw) {
+  const text = typeof raw === 'string' ? raw : raw instanceof Error ? raw.message : '';
+  if (/\btimed out\b|\btimeout\b|\btime limit\b/i.test(text)) return 'timeout';
+  return /\bout of memory\b|\bENOMEM\b/i.test(text) ? 'memory' : 'failed';
+}
 
 /**
- * The one class a crashed module's raw error text falls in, as a customer sentence: "timed out before finishing",
- * "ran out of memory" or "stopped with an internal error". The raw text (a stack head, a message, a path) is classified
- * here and never returned. `raw` may be a string, an Error or anything else (true, undefined): all give a class.
- * @param {unknown} raw
+ * A crashed module as a customer sentence: "timed out before finishing", "ran out of memory" or "stopped with an
+ * internal error"; the raw text (a stack head, a message, a path) is never returned.
+ * @param {unknown} raw a string, an Error or anything else (true, undefined)
  */
 function customerCrash(raw) {
-  const text = typeof raw === 'string' ? raw : raw instanceof Error ? raw.message : '';
-  const key = classifyNotChecked(text);
-  return CRASH_SENTENCES[key] || CRASH_SENTENCES.failed;
+  const key = failureClass(raw);
+  return key === 'failed' ? 'stopped with an internal error' : PHRASES[key];
 }
 
-/** Group the not-checked list into one line per class, largest first ("8 browser checks did not run on this scan"). @param {Array<{module?:string, reason?:string}>|null|undefined} list @returns {Array<{key:string, count:number, text:string}>} */
+/** Group the not-checked list into one line per kind, largest first. @param {Array<{module?:string, reason?:string, kind?:string}>|null|undefined} list @returns {Array<{key:string, count:number, text:string}>} */
 function summarizeNotChecked(list) {
   const counts = new Map();
   for (const n of Array.isArray(list) ? list : []) {
-    if (!n) continue;
-    const key = classifyNotChecked(n.reason, n.module);
-    counts.set(key, (counts.get(key) || 0) + 1);
+    // A list that already went through customerNotCheckedList holds the kind's own sentence, matched whole.
+    const key = n && kindOf(n.kind || KIND_OF_PHRASE.get(n.reason));
+    if (n) counts.set(key, (counts.get(key) || 0) + 1);
   }
   return [...counts.entries()]
-    .map(([key, count]) => ({ key, count, text: SENTENCES[key](count) }))
+    .map(([key, count]) => ({ key, count, text: countSentence(key, count) }))
     .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
 }
 
 /** The sentences coverage-reason.js authors, matched whole (counts and one of its causes, no host text). */
-const COVERAGE_SENTENCE = /^(?:\d{1,7} of \d{1,7} files read|only part of the repository was read) \((?:per-scan file cap of \d{1,7}|scan workspace size cap: \d{1,7} files were not written to the workspace|the result was over the size limit, so some details are not shown|the repository archive ended early, so files after that point were not read|the archive size limit was reached|the archive reader reached its file limit|the whole-repository archive could not be read, and one-by-one reads are limited|the git host listed only part of the repository|the git host read was cut short or some files could not be read)\)$/;
+const COVERAGE_SENTENCE = /^(?:\d{1,7} of \d{1,7} files read|only part of the repository was read) \((?:per-scan file cap of \d{1,7}|scan workspace size cap: \d{1,7} files were not written to the workspace|the repository archive ended early, so files after that point were not read|the archive size limit was reached|the archive reader reached its file limit|the whole-repository archive could not be read, and one-by-one reads are limited|the git host listed only part of the repository|the git host read was cut short or some files could not be read)\)$|^the result was over the size limit, so some details are not shown$/;
 /**
  * Why a hosted read covered only part of the repository (the archive fallback's cause). The cause is a
  * fetch error's own text; the page gets the HTTP status when one is named, else the class sentence.
@@ -317,12 +279,12 @@ function customerFailure(reason) {
 
 /** A not-checked list as it leaves the box: each reason is the customer sentence (the raw one is the operator's). */
 function customerNotCheckedList(list) {
-  return (Array.isArray(list) ? list : []).map((n) => ({ module: n && n.module, reason: customerReason(n && n.reason, n && n.module) }));
+  return (Array.isArray(list) ? list : []).map((n) => ({ module: n && n.module, reason: customerReason(n && n.reason, n && n.module, undefined, n && n.kind) }));
 }
 
 /** The free module-checks list: a not-checked entry's reason is mapped. */
 function customerModuleChecks(list) {
-  return (Array.isArray(list) ? list : []).map((m) => (m && m.status === 'not-checked' ? { ...m, reason: customerReason(m.reason, m.module) } : m));
+  return (Array.isArray(list) ? list : []).map((m) => (m && m.status === 'not-checked' ? { ...m, reason: customerReason(m.reason, m.module, undefined, m.kind) } : m));
 }
 
 /** A path in the customer's repository: relative, no `..`, and none of the places a server keeps its own files. */
@@ -479,7 +441,7 @@ function customerSummary(summary, notCheckedCount, totalModules) {
 }
 
 module.exports = {
-  SKIP_SENTENCES, STOPPED_AT_BUDGET, relativiseWorkPaths,
+  PHRASES, kindOf, relativiseWorkPaths,
   stripWorkRoot,
   leaksInternals,
   isRuleId,
@@ -496,4 +458,4 @@ module.exports = {
   customerCoverageReason,
   customerScanError,
   customerDetail,
-  customerFixError, customerCrash, classifyNotChecked, describeNotChecked, customerReason, summarizeNotChecked, allowedSentence };
+  customerFixError, customerCrash, customerReason, summarizeNotChecked, allowedSentence };

@@ -30,7 +30,7 @@ const { isTierExclusionDeferral } = require('./tier-exclusions');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { GATE_SHAPES } = require('../../../src/core/gate-status.js');
-const { skipLabelOf, skipTextOf, notCheckedStatus, partialReadStatus } = require('./skip-reason');
+const { skipLabelOf, notCheckedStatus, partialReadStatus } = require('./skip-reason');
 const { computeGateVerdict, commitStateOf, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, notCheckedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, baseUnreadOf, unreadChangedLines, unreadChangedStatusText, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
@@ -211,6 +211,7 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
   const diffScope = diffScopeOf(scanResult);
   // A read the host or the file cap cut short is never "All N modules passed".
   const cov = verdict.state !== 'failure' ? treeCoverageOf(scanResult) : null;
+  if (cov && cov.trimmed) return notCheckedStatus(`${diffScope ? 'Diff-scoped · ' : ''}${GATE_SHAPES.PARTIAL} Partial: result over the size limit, some details not shown`, [], `, ${totalIssues} issue${totalIssues === 1 ? '' : 's'} found`, suffix);
   if (cov) {
     const lead = diffScope ? 'Diff-scoped · ' : '';
     const head = `${lead}${GATE_SHAPES.PARTIAL} Partial: ${cov.filesAnalysed !== null && cov.filesInRepo !== null ? `${cov.filesAnalysed} of ${cov.filesInRepo} files read` : 'part of the repository read'}`;
@@ -359,13 +360,14 @@ function notCheckedLines(scanResult, modules) {
   if (isEngineFallback(scanResult)) {
     out.push(`> ${STATE_MARKS.cannotTell} **${fallbackSentence(scanResult, modules.length)}** The next push re-runs the full engine.`);
   }
-  if (scanResult.coverageTruncated === true && typeof scanResult.filesAnalysed === 'number' && typeof scanResult.filesInRepo === 'number') {
-    const covered = treeCoverageOf(scanResult);
-    const cause = covered.cause || 'the repository is over the per-scan file cap';
-    out.push(`> **Coverage:** ${scanResult.filesAnalysed} of ${scanResult.filesInRepo} files analysed${covered.changedRead ? `, ${covered.changedRead}` : ''} — ${cause}, so ${scanResult.filesInRepo - scanResult.filesAnalysed} file${scanResult.filesInRepo - scanResult.filesAnalysed === 1 ? ' was' : 's were'} not read.`);
+  const covered = treeCoverageOf(scanResult), unreadFiles = unreadFilesOf(scanResult);
+  if (covered && !covered.trimmed && covered.filesAnalysed !== null && covered.filesInRepo !== null) {
+    // The files no scan can read have their own line below: they are not laid at the cap's door.
+    const n = covered.filesInRepo - covered.filesAnalysed - (unreadFiles ? unreadFiles.total : 0);
+    out.push(`> **Coverage:** ${covered.filesAnalysed} of ${covered.filesInRepo} files analysed${covered.changedRead ? `, ${covered.changedRead}` : ''} — ${covered.cause || 'the repository is over the per-scan file cap'}${n > 0 ? `, so ${n} file${n === 1 ? ' was' : 's were'} not read` : ''}.`);
   }
+  if ((covered && covered.trimmed) || (scanResult.engineMeta && scanResult.engineMeta.resultTruncated)) out.push('> **Trimmed:** every finding is counted, but the result was over the size limit, so some details are not shown.');
   // Files no scan can read (binary, over the per-file limit): said whenever there are any (KI 182).
-  const unreadFiles = unreadFilesOf(scanResult);
   if (unreadFiles) out.push(`> **Not read:** ${unreadFiles.sentence}.`);
   // The changed files that were not read, named with the reason and what to do (the count alone cost a sibling
   // platform a day): the paths go only to the PR on the repository they came from, like a finding's path.
@@ -404,7 +406,7 @@ function notCheckedLines(scanResult, modules) {
   }
   const skipped = modules.filter((m) => m && !m.crashed && (m.status === 'skipped' || m.status === 'deferred') && !couldNotLook.some((c) => c.name === m.name)).map((m) => m.name);
   const notRun = [
-    ...couldNotLook.map((m) => `\`${m.name}\` (${skipTextOf(customerReason(m.reason, m.name), m.name, m.skipReason)})`),
+    ...couldNotLook.map((m) => `\`${m.name}\` (${customerReason(m.reason, m.name, undefined, m.skipReason)})`),
     ...deferred.map((d) => `\`${d && d.module ? d.module : d}\`${d && d.runsIn ? ` (runs in ${d.runsIn})` : ''}`),
     ...skipped.filter((n) => !deferred.some((d) => (d && d.module) === n)).map((n) => skipLabelOf(modules.find((m) => m && m.name === n))),
   ];

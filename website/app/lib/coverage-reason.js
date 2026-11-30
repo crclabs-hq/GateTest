@@ -3,15 +3,9 @@
 /**
  * WHY A HOSTED RESULT COVERED ONLY PART OF THE REPOSITORY: the one definition (Doctrine 4 and 6).
  *
- * `coverageTruncated: true` used to carry a reason only for three causes (the archive fallback, the
- * workspace size cap, a trimmed result). The commonest cause, the per-scan file cap, left
- * `coverageReason` null on 2156 of 3192 finished scans (audit 2026-11-30, A4), so the report said
- * "partial" and not why. `coverageFieldsOf` is total: it writes the flag and its reason together, so no
- * caller can set one without the other.
- *
- * The reader says what cut it (`truncatedBy`, RepoFilesResult); nothing here infers a cap from a file count alone.
- * `coverageReasonKind` is the machine-readable cause; `coverageReason` names the numbers. Every sentence authored here
- * is on the allowlist in not-checked-copy.js (customerCoverageReason).
+ * `coverageFieldsOf` is total: it writes the flag and its reason together, so no caller can set one without the other.
+ * The reader says what cut it (`truncatedBy`, RepoFilesResult); nothing here infers a cap from a file count alone. Every
+ * sentence authored here is on the allowlist in not-checked-copy.js (customerCoverageReason).
  */
 
 function whole(v) {
@@ -46,7 +40,7 @@ function coverageReasonOf(loaded, scan = {}) {
   if (cut && loaded.archiveFallback) return { kind: 'archive-fallback', reason: String(loaded.archiveFallback.reason) };
   if (cut && (loaded.endMissing === true || loaded.truncatedBy === 'stream-end')) return say('archive-cut', 'the repository archive ended early, so files after that point were not read');
   if (scan.workspaceTruncated) return say('workspace-cap', `scan workspace size cap: ${whole(scan.workspaceDroppedCount) ?? 0} files were not written to the workspace`);
-  if (!cut) return say('result-trim', 'the result was over the size limit, so some details are not shown');
+  if (!cut) return { kind: 'result-trim', reason: 'the result was over the size limit, so some details are not shown' }; // nothing about the read
   const cap = whole(scan.cap);
   const read = whole(scan.filesAnalysed);
   // The executor cuts a wider read down to the cap itself, so the cap is the cause when the read filled it, whatever cut the wide read.
@@ -55,9 +49,8 @@ function coverageReasonOf(loaded, scan = {}) {
 }
 
 /**
- * The customer wording of a stored result's coverage cause. Only an archive-fallback reason is raw host
- * error text (and goes through customerCoverageReason); the others are authored here. A row stored before
- * `coverageReasonKind` existed has a reason and no kind: it was always the archive fallback.
+ * The customer wording of a stored result's coverage cause. A row stored before `coverageReasonKind` existed has a reason
+ * and no kind: it was always the archive fallback (raw host error text).
  * @returns {{text:string, short:string, cause:string}|null}
  */
 function customerCoverageCause(scanResult) {

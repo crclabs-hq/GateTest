@@ -85,14 +85,14 @@ class DeadCodeModule extends BaseModule {
     if (scanRootIsSubtree(projectRoot)) {
       result.addCheck('dead-code:subtree-not-checked', true, {
         severity: 'info',
-        notChecked: true,
+        notChecked: true, reasonKind: 'scan-root',
         message: 'Unused-export and orphaned-file checks not run: the scan path is a subdirectory of a repository, so importers outside it are invisible. Scan the repository root to check them.',
       });
     } else if (isPartialTree(config)) {
       // "Nothing imports it" is an ABSENCE: the importer may be in a file this run never read.
       result.addCheck('dead-code:partial-tree-not-checked', true, {
         severity: 'info',
-        notChecked: true,
+        notChecked: true, reasonKind: 'partial-tree',
         message: `Unused-export and orphaned-file checks NOT run: ${partialTreeCounts(config)}, so importers in unread files are invisible.`,
       });
     } else {

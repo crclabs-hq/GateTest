@@ -20,7 +20,9 @@ const copy = require('../website/app/lib/not-checked-copy');
 // Built at run time so the source holds no secret-shaped literal (the push gate scans for them).
 const STRIPE_LIKE = ['sk', 'live', '4eC39HqLyjWDarjtT1zdp7dc'].join('_');
 const { gradeScan, CATEGORIES } = require('../website/app/lib/site-grade');
-const captured = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/web-not-checked-reasons.json'), 'utf8')).notChecked;
+const unlabelled = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/web-not-checked-reasons.json'), 'utf8')).notChecked;
+// The kind each producing module sets today (src/modules/<id>.js); the capture is from before kinds existed.
+const captured = unlabelled.map((c) => ({ ...c, kind: { tlsSecurity: 'repository', performance: 'hosted-no-execution' }[c.module] || 'browser' }));
 
 const FORBIDDEN = [/\/var\/lib|\.cache|ms-playwright|chrome-headless-shell/i, /\bnpx\b/i, /Playwright Team/i, /npm install/i, /playwright/i, /[╔-╬]/, /browserType/i, /<3/];
 
@@ -55,11 +57,11 @@ test('the capture holds the twelve raw reasons, and the raw text really carries 
 
 test('no raw reason, whatever its class, comes back with a path, npx, npm install or a tool banner', () => {
   for (const c of captured) {
-    for (const out of [copy.describeNotChecked(c.reason, c.module), copy.customerReason(c.reason, c.module)]) {
+    for (const out of [copy.customerReason(c.reason, c.module), copy.customerReason(c.reason, c.module, undefined, c.kind), copy.customerReason(c.reason, c.module, 'failed')]) {
       for (const re of FORBIDDEN) assert.doesNotMatch(out, re, `${c.module}: ${out}`);
     }
   }
-  for (const l of copy.summarizeNotChecked(captured)) for (const re of FORBIDDEN) assert.doesNotMatch(l.text, re);
+  for (const l of [...copy.summarizeNotChecked(captured), ...copy.summarizeNotChecked(unlabelled)]) for (const re of FORBIDDEN) assert.doesNotMatch(l.text, re);
 });
 
 test('the twelve captured reasons group by class, repeats once: "10 browser checks did not run on this scan"', () => {
@@ -67,15 +69,20 @@ test('the twelve captured reasons group by class, repeats once: "10 browser chec
   assert.equal(lines.reduce((n, l) => n + l.count, 0), 12);
   assert.equal(lines[0].text, '10 browser checks did not run on this scan');
   assert.ok(lines.some((l) => l.key === 'repository' && l.count === 1), 'tlsSecurity reads source code: needs a repository');
-  assert.ok(lines.some((l) => l.key === 'unavailable' && l.count === 1), 'Lighthouse is not available on a hosted scan');
+  assert.ok(lines.some((l) => l.key === 'hosted-no-execution' && l.count === 1), 'Lighthouse is never run on a hosted scan');
+  assert.deepEqual(copy.summarizeNotChecked(unlabelled), [{ key: 'unavailable', count: 12, text: '12 checks could not be made on this scan' }], 'control: the same words with no kind are never guessed at');
+  assert.equal(copy.summarizeNotChecked(copy.customerNotCheckedList(captured))[0].text, '10 browser checks did not run on this scan', 'the list the API sends groups the same way');
 });
 
-test('classes: deployed site, account scan, timeout; a clean customer sentence passes through (controls)', () => {
-  assert.equal(copy.classifyNotChecked('this check needs a deployed site'), 'deployed-site');
-  assert.equal(copy.classifyNotChecked('needs an account installation'), 'account');
-  assert.equal(copy.classifyNotChecked('timed out after 30s'), 'timeout');
+test('a kind off the list, or none, is the neutral sentence; a failure says what kind of failure; a clean customer sentence passes through (controls)', () => {
+  for (const words of ['this check needs a deployed site', 'no readable package-lock.json in the repository', 'browser', 'timed out after 30s']) {
+    for (const kind of [undefined, null, 'not-a-kind', '__proto__', 'toString', 7]) assert.equal(copy.customerReason(words, 'explorer', undefined, kind), 'not checked on this scan', `${words} ${String(kind)}`);
+    assert.equal(copy.customerReason(words, 'explorer', undefined, 'lockfile-missing'), 'no readable lockfile was found for a dependency manifest');
+  }
+  assert.equal(copy.customerReason('timed out after 30s', undefined, 'failed'), 'timed out before finishing');
+  assert.equal(copy.customerReason('x', undefined, 'failed', 'offline'), 'not run in offline mode', 'a kind outranks the failure words');
   assert.equal(copy.customerReason('the page answered HTTP 403 (blocked or an error page), so it does not describe the site'), 'the page answered HTTP 403 (blocked or an error page), so it does not describe the site');
-  assert.equal(copy.summarizeNotChecked([{ module: 'a', reason: 'x' }])[0].text, '1 check is not available on this scan');
+  assert.equal(copy.summarizeNotChecked([{ module: 'a', reason: 'x' }])[0].text, '1 check could not be made on this scan');
 });
 
 test('the scan card prints the grouped sentence and none of the raw text', () => {
@@ -89,8 +96,9 @@ test('the scan card prints the grouped sentence and none of the raw text', () =>
 });
 
 test('the per-module list prints the class phrase, not the raw reason', () => {
-  const t = text(React.createElement(cards.ModuleChecksCard, { moduleChecks: [{ module: 'consoleErrors', status: 'not-checked', reason: captured[9].reason, checks: [] }] }));
+  const t = text(React.createElement(cards.ModuleChecksCard, { moduleChecks: [{ module: 'consoleErrors', status: 'not-checked', reason: copy.customerReason(captured[9].reason, 'consoleErrors', undefined, 'browser'), checks: [] }, { module: 'explorer', status: 'not-checked', reason: captured[3].reason, checks: [] }] }));
   assert.match(t, /not checked — browser checks did not run on this scan/);
+  assert.match(t, /not checked — not checked on this scan/);
   for (const re of FORBIDDEN) assert.doesNotMatch(t, re);
 });
 
@@ -150,9 +158,9 @@ const LEAKS = [
   'the page answered HTTP 4O3 (blocked or an error page), so it does not describe the site',
 ];
 test('every leaking string maps to a fixed class phrase, never to itself or any part of itself', () => {
-  const phrases = new Set(['browser checks did not run on this scan', 'needs a deployed site', 'needs a repository, so it is not part of a website scan', 'needs an account scan', 'timed out before finishing', 'could not complete on this scan', 'not available on this scan']);
+  const phrases = new Set(['browser checks did not run on this scan', 'needs a deployed site', 'needs a repository, so it is not part of a website scan', 'timed out before finishing', 'could not complete on this scan', 'not checked on this scan']);
   for (const raw of LEAKS) {
-    for (const out of [copy.customerReason(raw), copy.customerReason(raw, undefined, 'failed'), copy.describeNotChecked(raw)]) {
+    for (const out of [copy.customerReason(raw), copy.customerReason(raw, undefined, 'failed'), copy.customerReason(raw, undefined, undefined, 'repository')]) {
       assert.ok(phrases.has(out), `${raw} -> ${out}`);
     }
     assert.equal(copy.allowedSentence(raw), null, raw);
@@ -166,7 +174,7 @@ test('authored sentences pass, rebuilt from digit slots only (control pair)', ()
   assert.equal(copy.customerReason('NO PACKAGE.JSON AT REPO ROOT'), 'no package.json at repo root', 'the canonical authored text is returned, not the input');
   assert.equal(copy.customerReason('the page could not be fetched'), 'the page could not be fetched');
 });
-test('a section that failed with an unknown reason says "could not complete", not "not available"', () => {
+test('a section that failed with an unknown reason says "could not complete", not "not checked"', () => {
   assert.equal(copy.customerReason('relation "users" does not exist', undefined, 'failed'), 'could not complete on this scan');
 });
 
@@ -179,7 +187,7 @@ test('paid report CheckTable: a skipped row prints the customer sentence, not th
   ];
   const t = text(React.createElement(CheckTable, { rows }));
   assert.doesNotMatch(t, /postgres|DATABASE_URL|db\.internal/);
-  assert.match(t, /not available on this scan/);
+  assert.match(t, /not checked on this scan/);
   assert.match(t, /no package\.json at repo root/);
 });
 test('fix-report PR comment: failed and not-checked reasons go through the same function', () => {
@@ -190,7 +198,7 @@ test('fix-report PR comment: failed and not-checked reasons go through the same 
   });
   assert.doesNotMatch(md, /ENOENT|\/var\/lib|sk_live|GATETEST_KEY/);
   assert.match(md, /could not complete on this scan/);
-  assert.match(md, /not available on this scan/);
+  assert.match(md, /not checked on this scan/);
 });
 test('/wp reasons reach the page through the same component', () => {
   const t = text(React.createElement(cards.NotCheckedLines, {

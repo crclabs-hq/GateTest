@@ -17,12 +17,12 @@ const { buildWpScanResult } = require('../website/app/wp/wp-scan-state');
 
 const ran = (module, checks = [{ name: `${module}:ok`, passed: true, severity: 'info' }]) =>
   ({ module, status: 'passed', checks });
-const notChecked = (module, message) => ({
+const notChecked = (module, message, reasonKind) => ({
   module,
   status: 'skipped',
   skipKind: 'not_checked',
   error: `NOT CHECKED: ${message}`,
-  checks: [{ name: `${module}:not-checked`, passed: true, severity: 'info', notChecked: true, message }],
+  checks: [{ name: `${module}:not-checked`, passed: true, severity: 'info', notChecked: true, message, ...(reasonKind ? { reasonKind } : {}) }],
 });
 const finding = (module) => ({
   module,
@@ -61,9 +61,12 @@ describe('WP scan verdict: the four states', () => {
   });
 
   it('mixed is partial, not clean, with and without findings', () => {
-    const quiet = build([ran('wpVersion'), notChecked('wpAdmin', 'login page timed out')]);
+    const quiet = build([ran('wpVersion'), notChecked('wpAdmin', 'login page timed out', 'site-unreachable')]);
     assert.equal(quiet.verdict, 'partial');
-    assert.deepEqual(quiet.notChecked, [{ module: 'wpAdmin', reason: 'timed out before finishing' }]);
+    assert.deepEqual(quiet.notChecked, [{ module: 'wpAdmin', reason: 'the site did not answer or refused the scan' }]);
+    assert.deepEqual(build([ran('wpVersion'), notChecked('wpAdmin', 'login page timed out')]).notChecked, [{ module: 'wpAdmin', reason: 'not checked on this scan' }], 'control: no kind, no guess from the words');
+    const skippedKind = { module: 'wpAdmin', status: 'skipped', skipKind: 'not_checked', reasonKind: 'offline', error: 'x', checks: [] };
+    assert.equal(build([ran('wpVersion'), skippedKind]).notChecked[0].reason, 'not run in offline mode', 'a kind on the result alone reaches the list');
     assert.match(quiet.healthScore.summary, /could not check 1 thing\b/i);
 
     const loud = build([finding('wpXmlrpc'), notChecked('wpAdmin', 'login page timed out')]);

@@ -44,7 +44,7 @@
 
 const { computeGateVerdict, notCheckedSentence, partialSentence, fallbackSentence, inChangeBlockersOf, diffScopeOf, unreadChangedFilesOf } = require("./gate-verdict");
 const { merjaxEnv } = require("./git-host-config");
-const { customerReason } = require("./not-checked-copy");
+const { customerReason } = require("./not-checked-copy"); const { customerDetails } = require("./customer-scan-payload");
 const { mintFindingIds, scanKeyOf } = require("../../../src/core/finding-label-id");
 const { jsonbSafeStringify } = require("../../../src/core/finding-text");
 
@@ -271,7 +271,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     summary = `${issuesWord}, none blocking${verdict.attributed ? " in this change" : ""} (${verdict.reason})`;
   } else {
     status = "passed";
-    summary = verdict.coverage
+    summary = verdict.coverage && !verdict.coverage.trimmed
       ? `${moduleCount} module${moduleCount === 1 ? "" : "s"}, 0 issues in the files read`
       : `${moduleCount} module${moduleCount === 1 ? "" : "s"} passed, 0 issues`;
   }
@@ -326,7 +326,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     // ADR-025: how many of those carry a findingId (the ones we stored); a finding past the cap gets none.
     ...(minted > 0 ? { findingIdsMinted: minted } : {}),
     pullRequestNumber: validPullRequestNumber(pullRequestNumber),
-    details: { ...result, verdictScope: "change", wholeRepo: wholeRepoOf(result) },
+    details: { ...customerDetails(result), verdictScope: "change", wholeRepo: wholeRepoOf(result) },
     durationMs,
   };
 }

@@ -7,7 +7,7 @@
 const { TEST_PATH_RE, isTestPath, harnessRootDirs } = require('../core/test-paths');
 const { maskSource } = require('../core/source-strip');
 const { repoRelative } = require('../core/repo-path');
-const { failureDetails } = require('../core/diagnostic');
+const { failureDetails } = require('../core/diagnostic'); const { reasonParts } = require('../core/not-checked');
 const { isGateTestOutputFile, configuredReportDirRel } = require('../core/report-paths');
 // Hosted mode (GT-3.7): the one definition of "never execute anything from the scanned repo".
 const { isHosted, assertHostedExec, isAllowedHostedExec, hostedGitEnv } = require('../core/hosted-mode');
@@ -115,15 +115,15 @@ class BaseModule {
    * pass/fail denominator and surface it as its own bucket instead.
    *
    * @param {TestResult} result
-   * @param {string} reason — plain-English, e.g. "this module reads source
-   *   files, not a live URL"
+   * @param {string|{kind:string, reason:string}} reason plain English, with the structured
+   *   kind of it (lib/not-checked-kinds.json; src/core/not-checked.js)
    * @param {*} [err] — the caught error, if any: its raw text goes in the check's `diagnostic`,
    *   never in `reason` (src/core/diagnostic.js)
    */
   _notChecked(result, reason, err) {
-    result.addCheck(`${this.name}:not-checked`, false, failureDetails(reason, err, {
-      severity: 'info',
-      notChecked: true,
+    const { kind, reason: text } = reasonParts(reason);
+    result.addCheck(`${this.name}:not-checked`, false, failureDetails(text, err, {
+      severity: 'info', notChecked: true, ...(kind ? { reasonKind: kind } : {}),
     }));
   }
 
@@ -165,7 +165,7 @@ class BaseModule {
       : `${unread.join(', ')} is in the repository but was not read by this scan, so it cannot be called missing`;
     result.addCheck(`${this.name}:not-checked:${what}`, false, {
       severity: 'info',
-      notChecked: true,
+      notChecked: true, reasonKind: partial ? 'partial-tree' : 'file-not-read',
       message: `${what} NOT checked: ${why}`,
     });
     return false;

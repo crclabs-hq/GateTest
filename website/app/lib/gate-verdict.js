@@ -53,7 +53,7 @@
 // own gate-status.js (the console banner and the CLI summary use the same).
 const { unreadCauseText } = require('./oversize-read');
 const { moduleLabel } = require('./module-label');
-const { customerReason, customerCoverageReason, customerRuleId } = require('./not-checked-copy'); const { customerCoverageCause } = require('./coverage-reason'); const { skipTextOf } = require('./skip-reason');
+const { customerReason, customerCoverageReason, customerRuleId, PHRASES } = require('./not-checked-copy'); const { customerCoverageCause } = require('./coverage-reason');
 const { ruleIdentity } = require('../../../src/core/rule-identity.js');
 const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES, BUDGET_SKIP_REASON } = require('../../../src/core/gate-status.js');
 
@@ -129,12 +129,12 @@ const NOT_CHECKED_REASON_MAX = 160;
 /**
  * THE one place a module's not-checked reason becomes customer copy (PR comment, status, Merjax summary).
  * A reason that names an AI vendor, a model or a key variable ("set ANTHROPIC_API_KEY") says only that the
- * AI provider is not configured for this scan (public copy is vendor-neutral). A long reason is cut at a
+ * it was not checked, whatever module wrote it (public copy is vendor-neutral). A long reason is cut at a
  * token boundary with an ellipsis, never mid-word ("lodash@4.17.20" is never "lodash@4.").
  */
 function neutralReason(raw) {
   const text = raw.replace(/^NOT CHECKED:\s*/, '').replace(/\s+/g, ' ').trim();
-  if (/\b(claude|anthropic|fable|sonnet|opus|haiku|openai|gpt-?\d)\b|\b[A-Z][A-Z0-9]*_API_KEY\b|\bAPI[ _]?key\b/i.test(text)) return 'AI review is not configured for this scan';
+  if (/\b(claude|anthropic|fable|sonnet|opus|haiku|openai|gpt-?\d)\b|\b[A-Z][A-Z0-9]*_API_KEY\b|\bAPI[ _]?key\b/i.test(text)) return PHRASES.unavailable;
   if (text.length <= NOT_CHECKED_REASON_MAX) return text;
   const head = text.slice(0, NOT_CHECKED_REASON_MAX);
   // Cut at the last space only when the next character would continue a token.
@@ -146,7 +146,7 @@ function neutralReason(raw) {
 function notCheckedSentence(scanResult) {
   const list = notCheckedModulesOf(scanResult);
   if (list.length === 0) return null;
-  const shown = list.slice(0, 3).map((m) => `\`${m.name}\` (${skipTextOf(customerReason(m.reason, m.name), m.name, m.skipReason)})`).join(', ') + (list.length > 3 ? `, +${list.length - 3} more` : '');
+  const shown = list.slice(0, 3).map((m) => `\`${m.name}\` (${customerReason(m.reason, m.name, undefined, m.skipReason)})`).join(', ') + (list.length > 3 ? `, +${list.length - 3} more` : '');
   return `Not checked: ${shown} — the rest ran; this is not a full pass`;
 }
 
@@ -1106,8 +1106,8 @@ function treeCoverageOf(scanResult) {
   const read = typeof scanResult.filesAnalysed === 'number' ? scanResult.filesAnalysed : null;
   const total = typeof scanResult.filesInRepo === 'number' ? scanResult.filesInRepo : null;
   const counts = (read !== null && total !== null ? `${read} of ${total} files read` : 'only part of the repository was read') + (changedRead ? `, ${changedRead}` : '');
-  const cc = customerCoverageCause(scanResult);
-  const why = cc ? ` (${cc.cause})` : '';
+  const cc = customerCoverageCause(scanResult), why = cc ? ` (${cc.cause})` : '';
+  if (scanResult.coverageReasonKind === 'result-trim') return { truncated: true, trimmed: true, filesAnalysed: read, filesInRepo: total, reason: cc && cc.text, short: cc && cc.short, cause: cc && cc.cause, sentence: 'every finding is counted, but the result was over the size limit, so some details are not shown', changedRead: null };
   return { truncated: true, filesAnalysed: read, filesInRepo: total, reason: cc ? customerCoverageReason(cc.text) : null, short: cc ? cc.short : null, cause: cc ? cc.cause : null, sentence: `${counts}${why} — a verdict on those files; checks that a file, entry or route is missing were not made`, changedRead };
 }
 

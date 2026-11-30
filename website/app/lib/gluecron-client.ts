@@ -1791,7 +1791,7 @@ export async function loadRepoFiles(
     const unreadNote = `${readCoverage.unread} of ${readCoverage.intended} files could not be read from the git host (${codes}) — not checked, this is not a full scan.`;
     warning = warning ? `${warning} ${unreadNote}` : unreadNote;
   }
-  return { paths: tree.paths, fileContents, source: "api", truncated, truncatedBy: !truncated ? null : tree.endMissing ? "stream-end" : tree.truncated ? "host-tree" : "per-file-reads", warning, readCoverage, archiveFallback };
+  return { paths: tree.paths, fileContents, source: "api", truncated, truncatedBy: !truncated ? null : tree.truncated ? "host-tree" : "per-file-reads", warning, readCoverage, archiveFallback };
 }
 
 // ── gitlab.com support (board item, PR #599 follow-up) ────────────────────
