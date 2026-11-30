@@ -146,7 +146,11 @@ A trace records request bodies, and a retried admin sign-in carries the
 admin password in the `/api/admin/auth` POST (measured in PR 6969's review);
 the Summarise step deletes every `trace.zip` from the artifact copy and
 prints how many it left out. Traces stay on the runner; the summary names
-the failing files and lines, which is what a red run needs. The verdict
+the failing files, lines and assertions, which is what a red run needs.
+The artifact is kept under 80 MB (`scripts/ops/e2e-artifact-bound.js`: the
+largest `test-results/` files are left out first and counted in the log),
+because run 39's 332 MB was refused with HTTP 413 while the step, being
+`continue-on-error`, read `success` with exit code 1. The verdict
 prints the summary again, so the log tail names the failing files without
 opening anything.
 
