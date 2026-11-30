@@ -5,17 +5,13 @@
  *
  * `coverageFieldsOf` is total: it writes the flag and its reason together, so no caller can set one without the other.
  * The reader says what cut it (`truncatedBy`, RepoFilesResult); nothing here infers a cap from a file count alone. Every
- * sentence authored here is on the allowlist in not-checked-copy.js (customerCoverageReason).
+ * sentence authored here is on the allowlist in website/app/lib/not-checked-copy.js (customerCoverageReason).
  */
+
+const { partialTreeCounts } = require('./tree-coverage');
 
 function whole(v) {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : null;
-}
-
-function countsOf(read, total) {
-  const r = whole(read);
-  const t = whole(total);
-  return r !== null && t !== null ? `${r} of ${t} files read` : 'only part of the repository was read';
 }
 
 /** What the reader reported -> the stored kind and the authored cause. */
@@ -36,7 +32,7 @@ const READ_CAUSES = Object.freeze({
 function coverageReasonOf(loaded, scan = {}) {
   const cut = loaded.truncated === true;
   if (!cut && !scan.workspaceTruncated && !scan.resultTruncated) return null;
-  const say = (kind, cause) => ({ kind, reason: `${countsOf(scan.filesAnalysed, scan.filesInRepo)} (${cause})` });
+  const say = (kind, cause) => ({ kind, reason: `${partialTreeCounts({ coverage: { truncated: true, filesAnalysed: scan.filesAnalysed, filesInRepo: scan.filesInRepo } })} (${cause})` });
   if (cut && loaded.archiveFallback) return { kind: 'archive-fallback', reason: String(loaded.archiveFallback.reason) };
   if (cut && (loaded.endMissing === true || loaded.truncatedBy === 'stream-end')) return say('archive-cut', 'the repository archive ended early, so files after that point were not read');
   if (scan.workspaceTruncated) return say('workspace-cap', `scan workspace size cap: ${whole(scan.workspaceDroppedCount) ?? 0} files were not written to the workspace`);
@@ -48,29 +44,10 @@ function coverageReasonOf(loaded, scan = {}) {
   return say(...(READ_CAUSES[loaded.truncatedBy || ''] || ['read-incomplete', 'the git host read was cut short or some files could not be read']));
 }
 
-/**
- * The customer wording of a stored result's coverage cause. A row stored before `coverageReasonKind` existed has a reason
- * and no kind: it was always the archive fallback (raw host error text).
- * @returns {{text:string, short:string, cause:string}|null}
- */
-function customerCoverageCause(scanResult) {
-  const raw = scanResult && typeof scanResult.coverageReason === 'string' ? scanResult.coverageReason : '';
-  if (!raw) return null;
-  // eslint-disable-next-line global-require
-  const { customerCoverageReason } = require('./not-checked-copy');
-  const text = customerCoverageReason(raw);
-  const kind = scanResult.coverageReasonKind;
-  const archive = !kind || kind === 'archive-fallback';
-  // The report already prints "N of M files read" beside the cause, so an authored sentence gives only its parenthetical.
-  const authored = archive ? null : /^[^()]*\(([^()]{1,200})\)$/.exec(text);
-  const short = authored ? authored[1] : text.slice(0, 240);
-  return { text, short, cause: archive ? `the whole-repository archive was not used: ${text.slice(0, 200)}` : short };
-}
-
 /** The three result fields, as one spread: `{coverageTruncated, coverageReason, coverageReasonKind}` (both null when nothing was truncated). */
 function coverageFieldsOf(loaded, scan) {
   const c = coverageReasonOf(loaded, scan);
   return { coverageTruncated: c !== null, coverageReason: c ? c.reason : null, coverageReasonKind: c ? c.kind : null };
 }
 
-module.exports = { coverageFieldsOf, coverageReasonOf, customerCoverageCause };
+module.exports = { coverageFieldsOf, coverageReasonOf };

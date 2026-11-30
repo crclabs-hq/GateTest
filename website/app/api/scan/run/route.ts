@@ -50,7 +50,7 @@ const { withPaidRun } = require("@/app/lib/server-spend-guard") as {
 import { sendGluecronCallback, validEventId } from "@/app/lib/gluecron-callback";
 import { extractIssuesFromModules, type ModuleLike } from "@/app/lib/issue-extractor";
 import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
-import { customerReason } from "@/app/lib/not-checked-copy"; import { coverageFieldsOf, customerCoverageCause } from "@/app/lib/coverage-reason";
+import { customerReason, customerCoverageCause } from "@/app/lib/not-checked-copy"; import { coverageFieldsOf } from "../../../../../src/core/coverage-reason";
 import { redactForLog } from "@/app/lib/api-error";
 
 // GT-3.12 — a scan cut short by its time budget is partial or not checked,

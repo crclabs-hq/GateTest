@@ -41,7 +41,6 @@ function fitStatus(candidates) {
 /**
  * The not-checked commit status: `head (why it was not checked)tail suffix`. The reasons shorten first (names with
  * reasons, names, fewer names, none), then the suffix goes; `head` and `tail` (the issue count) always survive.
- * @param {string} head @param {Array<{name:string, reason:string, skipReason?:string}>} list @param {string} tail @param {string} suffix
  */
 function notCheckedStatus(head, list, tail, suffix) {
   const names = list.map((m) => m.name);
@@ -51,11 +50,7 @@ function notCheckedStatus(head, list, tail, suffix) {
   return fitStatus([...inner.map((i) => `${head} (${i})${tail}${suffix}`), `${head}${tail}${suffix}`, `${head}${tail}`]);
 }
 
-/**
- * The partial-read commit status. The issue count always survives; what goes first is the reason, then the clause
- * about the changed files, then the suffix.
- * @param {{head:string, found:string, changedRead:string|null, short:string|null, suffix:string}} p
- */
+/** The partial-read commit status. The issue count always survives; the reason goes first, then the changed-files clause, then the suffix. */
 function partialReadStatus({ head, found, changedRead, short, suffix }) {
   const rest = (clause) => `${clause ? `, ${clause};` : ','} rest not checked${found}`;
   const room = STATUS_MAX - `${head} ()${rest(changedRead)}${suffix}`.length;

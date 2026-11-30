@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * The wiring of coverage-reason.js: what a reader reports as the cause of a partial read is what each producer stores
+ * The wiring of src/core/coverage-reason.js: what a reader reports as the cause of a partial read is what each producer stores
  * (scan-executor.ts on both hosts, scan/run/route.ts) and what the commit status prints. The readers are real
  * (resultFromSnapshot over a real tar parse); only the network and the engine are stubbed.
  */

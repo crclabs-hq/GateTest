@@ -53,7 +53,7 @@
 // own gate-status.js (the console banner and the CLI summary use the same).
 const { unreadCauseText } = require('./oversize-read');
 const { moduleLabel } = require('./module-label');
-const { customerReason, customerCoverageReason, customerRuleId, PHRASES } = require('./not-checked-copy'); const { customerCoverageCause } = require('./coverage-reason');
+const { customerReason, customerCoverageCause, customerRuleId, PHRASES } = require('./not-checked-copy');
 const { ruleIdentity } = require('../../../src/core/rule-identity.js');
 const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES, BUDGET_SKIP_REASON } = require('../../../src/core/gate-status.js');
 
@@ -1108,7 +1108,7 @@ function treeCoverageOf(scanResult) {
   const counts = (read !== null && total !== null ? `${read} of ${total} files read` : 'only part of the repository was read') + (changedRead ? `, ${changedRead}` : '');
   const cc = customerCoverageCause(scanResult), why = cc ? ` (${cc.cause})` : '';
   if (scanResult.coverageReasonKind === 'result-trim') return { truncated: true, trimmed: true, filesAnalysed: read, filesInRepo: total, reason: cc && cc.text, short: cc && cc.short, cause: cc && cc.cause, sentence: 'every finding is counted, but the result was over the size limit, so some details are not shown', changedRead: null };
-  return { truncated: true, filesAnalysed: read, filesInRepo: total, reason: cc ? customerCoverageReason(cc.text) : null, short: cc ? cc.short : null, cause: cc ? cc.cause : null, sentence: `${counts}${why} — a verdict on those files; checks that a file, entry or route is missing were not made`, changedRead };
+  return { truncated: true, filesAnalysed: read, filesInRepo: total, reason: cc ? cc.text : null, short: cc ? cc.short : null, cause: cc ? cc.cause : null, sentence: `${counts}${why} — a verdict on those files; checks that a file, entry or route is missing were not made`, changedRead };
 }
 
 /**

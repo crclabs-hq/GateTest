@@ -25,7 +25,7 @@ import { HOSTED_SCAN_BUDGET_MS, HOSTED_LOAD_ALLOWANCE_MS } from "./scan-queue-st
 import { hostedEngineBudget } from "./hosted-budget";
 import { readBlob } from "./gluecron-client";
 import { customerFailure, customerReason } from "./not-checked-copy";
-import { coverageFieldsOf } from "./coverage-reason";
+import { coverageFieldsOf } from "../../../src/core/coverage-reason";
 import { loggedFailure } from "./api-error";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("./repo-url") as {

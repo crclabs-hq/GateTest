@@ -7,9 +7,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { coverageReasonOf, coverageFieldsOf, customerCoverageCause } = require('../website/app/lib/coverage-reason');
+const { coverageReasonOf, coverageFieldsOf } = require('../src/core/coverage-reason');
 const { cutAtWord, skipFieldsOf, skipLabelOf } = require('../website/app/lib/skip-reason');
-const { customerReason, customerCoverageReason, PHRASES } = require('../website/app/lib/not-checked-copy');
+const { customerReason, customerCoverageReason, customerCoverageCause, PHRASES } = require('../website/app/lib/not-checked-copy');
 const { translateSummary } = require('../website/app/lib/cli-engine-runner');
 const { treeCoverageOf, notCheckedSentence } = require('../website/app/lib/gate-verdict');
 const { notCheckedLines, buildDescription } = require('../website/app/lib/github-callback');
