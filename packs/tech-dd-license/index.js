@@ -12,6 +12,7 @@
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { definePack } = require('../_sdk/pack-contract');
+const { estimateRemediation, renderEstimateMarkdown } = require('./remediation-estimate');
 
 const PACK_ID = 'tech-dd-license';
 const PACK_VERSION = '1.0.0';
@@ -20,6 +21,10 @@ const JS_TS_EXTS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx']);
 const PHP_EXTS = new Set(['.php']);
 const PY_EXTS = new Set(['.py']);
 const ALL_CODE_EXTS = [...JS_TS_EXTS, ...PHP_EXTS, ...PY_EXTS];
+// The due-diligence path reads the whole tree within a time budget (the generic walk's 2000-file cap is
+// for hosted scans). What is not read is counted and reported, never implied clean.
+const DD_MAX_FILES = 100000;
+const DD_TIME_BUDGET_MS = 240000;
 
 const sha256Text = (text) => crypto.createHash('sha256').update(String(text || ''), 'utf8').digest('hex');
 const loadCore = (ctx, name) => (typeof ctx.loadOptionalCore === 'function' ? ctx.loadOptionalCore(name) : null);
@@ -48,7 +53,11 @@ function evaluateLicenseDomain(ctx, targetDir, repoName, opts, notChecked) {
     return { status: 'NOT CHECKED', findings: [], licenseRisks: { status: 'NOT CHECKED', reason }, sbom: null, sbomJson: null, sbomSha256: null, graph: null };
   }
 
-  const graph = licenseMod.analyzeLicenseGraph(targetDir, { appName: repoName, includeDev: opts.includeDev !== false, includeDevLicenses: opts.includeDevLicenses === true });
+  // analyzeLicenseGraph also reads vendor/composer/installed.json (and installed.php) and bundled
+  // node_modules manifests, which a plugin zip ships in place of a lockfile.
+  const graph = licenseMod.analyzeLicenseGraph(targetDir, {
+    appName: repoName, includeDev: opts.includeDev !== false, includeDevLicenses: opts.includeDevLicenses === true, deadlineMs: opts.deadlineMs,
+  });
   const unresolved = [];
   for (const nc of graph.notChecked || []) {
     if (nc.kind === 'licence-unresolved') { unresolved.push(nc); continue; }
@@ -123,18 +132,24 @@ function evaluateLicenseDomain(ctx, targetDir, repoName, opts, notChecked) {
   return { status: graph.status, findings, licenseRisks, sbom, sbomJson, sbomSha256, graph };
 }
 
-function evaluateAstDomain(ctx, targetDir, notChecked) {
+function evaluateAstDomain(ctx, targetDir, notChecked, opts = {}) {
   if (typeof ctx.collectRepoFiles !== 'function') {
     notChecked.push({ path: '.', domain: 'astSecurity', reason: 'collectRepoFiles core primitive unavailable' });
-    return { filesScanned: 0, findings: [] };
+    return { filesScanned: 0, findings: [], stats: { read: 0, notRead: 0, truncated: false, timedOut: false } };
   }
-  const files = ctx.collectRepoFiles(targetDir, { extensions: ALL_CODE_EXTS, notChecked });
+  const stats = {};
+  const files = ctx.collectRepoFiles(targetDir, {
+    extensions: ALL_CODE_EXTS, notChecked, stats, lazy: true,
+    maxFiles: Number.isInteger(opts.maxFiles) && opts.maxFiles > 0 ? opts.maxFiles : DD_MAX_FILES, deadlineMs: opts.deadlineMs,
+  });
   const findings = [];
   const phpFor = typeof ctx.phpAstContext === 'function' ? ctx.phpAstContext(targetDir, files.filter((f) => PHP_EXTS.has(f.ext))) : () => ({});
 
   for (const file of files) {
+    const content = file.content; // lazy: read here, one file at a time
+    if (content === null) { notChecked.push({ path: file.relPath, domain: 'astSecurity', reason: 'file unreadable at analysis time' }); continue; }
     if (JS_TS_EXTS.has(file.ext) && typeof ctx.analyzeJsCfgTaint === 'function') {
-      const taint = ctx.analyzeJsCfgTaint(file.content, file.relPath);
+      const taint = ctx.analyzeJsCfgTaint(content, file.relPath);
       if (taint.status !== 'analyzed') {
         notChecked.push({ path: file.relPath, domain: 'astSecurity', reason: `JS/TS AST analysis unavailable: ${taint.error || taint.status}` });
         continue;
@@ -149,7 +164,7 @@ function evaluateAstDomain(ctx, targetDir, notChecked) {
         }));
       }
     } else if (PHP_EXTS.has(file.ext) && typeof ctx.analyzePhpSource === 'function') {
-      for (const hit of ctx.analyzePhpSource(file.content, file.relPath, phpFor(file.relPath)).findings || []) {
+      for (const hit of ctx.analyzePhpSource(content, file.relPath, phpFor(file.relPath)).findings || []) {
         const isBlock = String(hit.severity || 'error').toLowerCase() !== 'warning';
         findings.push(makeFinding({
           ruleId: 'critical-ast-deal-blocker', prover: 'ast-php', file: file.relPath, line: hit.line || 1,
@@ -160,7 +175,7 @@ function evaluateAstDomain(ctx, targetDir, notChecked) {
         }));
       }
     } else if (PY_EXTS.has(file.ext) && typeof ctx.analyzePythonSource === 'function') {
-      for (const hit of ctx.analyzePythonSource(file.content, file.relPath).findings || []) {
+      for (const hit of ctx.analyzePythonSource(content, file.relPath).findings || []) {
         findings.push(makeFinding({
           ruleId: 'critical-ast-deal-blocker', prover: 'ast-python', file: file.relPath, line: hit.line || 1,
           blocking: true, basis: 'ast-python-proven',
@@ -172,7 +187,7 @@ function evaluateAstDomain(ctx, targetDir, notChecked) {
     }
   }
 
-  return { filesScanned: files.length, findings };
+  return { filesScanned: files.length, findings, stats };
 }
 
 function evaluateAiFootprintDomain(ctx, targetDir, sbomInfo, notChecked) {
@@ -307,14 +322,27 @@ module.exports = definePack({
     const advisories = ctx.advisories !== undefined ? ctx.advisories : opts.advisories;
     const notChecked = [];
 
-    const lic = evaluateLicenseDomain(ctx, targetDir, repoName, { ...opts, timestamp }, notChecked);
-    const ast = evaluateAstDomain(ctx, targetDir, notChecked);
+    const budget = Number.isFinite(opts.timeBudgetMs) && opts.timeBudgetMs > 0 ? opts.timeBudgetMs : DD_TIME_BUDGET_MS;
+    const deadlineMs = Date.now() + budget;
+    const lic = evaluateLicenseDomain(ctx, targetDir, repoName, { ...opts, timestamp, deadlineMs }, notChecked);
+    const astMark = notChecked.length;
+    const ast = evaluateAstDomain(ctx, targetDir, notChecked, { maxFiles: opts.maxFiles, deadlineMs });
+    // Coverage is stated from counts, never inferred: files read, matching files never read, and files
+    // read but not analysable (oversize, minified, unreadable).
+    const astNotChecked = notChecked.slice(astMark).filter((nc) => nc.path !== '.').length;
+    const coverage = {
+      codeFilesRead: ast.stats.read, codeFilesNotRead: ast.stats.notRead, codeFilesNotAnalysable: astNotChecked,
+      sbomComponents: lic.graph ? lic.graph.summary.totalPackages : 0,
+      complete: !ast.stats.truncated && astNotChecked === 0,
+      note: ast.stats.timedOut ? 'PARTIAL: time budget exhausted' : (ast.stats.truncated ? 'PARTIAL: file limit reached' : (astNotChecked > 0 ? 'PARTIAL: some files not analysable' : 'full')),
+    };
     const ai = evaluateAiFootprintDomain(ctx, targetDir, lic, notChecked);
     const vex = evaluateVexDomain(ctx, targetDir, repoName, advisories, { ...opts, timestamp }, notChecked);
 
     const findings = [...lic.findings, ...ast.findings, ...vex.findings].sort(
       (a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.ruleId.localeCompare(b.ruleId),
     );
+    const remediationEstimate = estimateRemediation(findings);
     const blockingFindings = findings.filter((f) => f.decision.effect === 'block');
     const advisoryFindings = findings.filter((f) => f.decision.effect !== 'block');
     const dossierOut = buildDossierOutputs(ctx, {
@@ -345,12 +373,14 @@ module.exports = definePack({
       },
       findings,
       notChecked,
+      coverage,
+      remediationEstimate,
       aibomSummary: ai.summary && ai.summary.status !== 'NOT CHECKED' ? ai.summary : null,
     };
 
     const sarifJson = typeof ctx.renderReport === 'function' ? ctx.renderReport(canonical, ['sarif']).sarif : null;
     const reports = {
-      md: dossierOut.markdown,
+      md: dossierOut.markdown === null ? null : `${dossierOut.markdown}${renderEstimateMarkdown(remediationEstimate)}`,
       html: dossierOut.html,
       json: `${JSON.stringify({ ...canonical, dossier: dossierOut.dossier }, null, 2)}\n`,
       sarif: sarifJson,
