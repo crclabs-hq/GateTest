@@ -79,6 +79,7 @@ describe('WordPress scan: what the customer reads, per kind of site', () => {
   it('CONTROL WordPress behind a soft 404: its real login page is still reported', async () => {
     const { r } = await scan('softWp');
     assert.ok(r.findings.some((f) => /wp-login\.php returned 200/.test(`${f.title}${f.body}`)));
+    assert.ok(!r.findings.some((f) => /wp-admin\/ returned/.test(`${f.title}${f.body}`)), 'a soft-404 page at /wp-admin/ proves nothing');
   });
   it('a site that is not WordPress: the WordPress-only checks are NOT CHECKED and say why', async () => {
     const { r } = await scan('plain');
@@ -90,6 +91,7 @@ describe('WordPress scan: what the customer reads, per kind of site', () => {
     const { r } = await scan('spa');
     assert.deepEqual(wpFindings(r), []);
     assert.match(reasons(r).wpAdminProtection, /answers every address the same way/);
+    assert.equal(reasons(r).wpXmlrpcExposed, NOT_WORDPRESS_REASON, 'the page served at /license.txt is not proof of WordPress');
   });
   it('a site that redirects every address: no login finding; NOT CHECKED with the reason', async () => {
     const { r } = await scan('redirect');
@@ -133,6 +135,13 @@ describe('WordPress result builder', () => {
     const r = build([ran, found], { status: 403, html: 'Forbidden' });
     assert.deepEqual([r.verdict, r.errorCount, r.healthScore.grade], ['partial', 1, null]);
     assert.match(reasons(r)['page-content'], /^the page answered HTTP 403 /);
+  });
+  it('a page that was not read and nothing found: not_checked, whatever else ran', () => {
+    assert.equal(build([ran], null).verdict, 'not_checked');
+  });
+  it('a module that recorded nothing is not a score', () => {
+    const r = build([{ module: 'wpVersionLeak', status: 'passed', checks: [] }], ok);
+    assert.deepEqual([r.verdict, r.healthScore.score, r.healthScore.grade], ['not_checked', null, null]);
   });
   it('no results at all: not_checked and no score', () => {
     const r = build([], ok);
