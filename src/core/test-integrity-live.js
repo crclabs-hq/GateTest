@@ -9,6 +9,8 @@
  */
 const { maskSource } = require('./source-strip');
 const { changeRun } = require('./test-integrity-lang');
+const { JS_DEAD_RE, PY_DEAD_RE, PY_SKIP_DECORATOR_RE, DEFERRED_RE, DEAD_STATEMENT_RE, FAKE_TIMERS_RE, COMPLETES_RE } = require('./test-integrity-patterns');
+const { LOOP_EXIT_RE, createRemovedLedger, skipWrapperFrames } = require('./test-integrity-loops');
 
 const squash = (s) => s.replace(/\s+/g, '');
 const PLAIN_COND_RE = /^[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*$/;
@@ -21,10 +23,6 @@ const FN_HEADER_RES = [
   /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\s*[\w$]*\s*\([^()]*\)|\([^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)$/,
 ];
 const FOREACH_RE = /^[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*|\([^()]*\))*\s*\.\s*forEach\s*\(\s*(?:async\s+)?(?:function\s*\([^()]*\)|\([^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)$/;
-// A statement that ends the test body, or the test, before a later line runs.
-const JS_DEAD_RE = /(?<![\w$.])(?:return|throw)\b|\.\s*skip\s*\(|(?<![\w$.])(?:skip|pending)\s*\(|process\s*\.\s*exit\s*\(|(?<![\w$.])exit\s*\(/;
-const PY_DEAD_RE = /^\s*(?:return\b|raise\b|pytest\.skip\s*\(|self\.skipTest\s*\(|sys\.exit\s*\(|exit\s*\(|os\._exit\s*\()/;
-const PY_SKIP_DECORATOR_RE = /^\s*@.*(?:skip|xfail)/i;
 
 /** Balanced `(...)` starting at `s[open]`; the index after it, or -1. */
 /** Text before the first `.`, without the blanks beside it (a split on blanks-dot-blanks rescans a blank run from every start). */
@@ -79,9 +77,6 @@ function literalBound(lines, name) {
 }
 
 const WRAPPER_FNS = new Set(['Boolean', 'Number', 'String']);
-const DEFERRED_RE = /(?<![\w$.])(?:setTimeout|setInterval|setImmediate|queueMicrotask|requestAnimationFrame)\s*\(|(?<![\w$])process\s*\.\s*nextTick\s*\(|\.\s*(?:addEventListener|addListener|on|once)\s*\(/;
-// A statement that ends the body, or the test, before a later line runs (an unconditional one: `if (x) return` starts with `if`).
-const DEAD_STATEMENT_RE = /^(?:return|throw)\b|^(?:this|t|test|ctx|context)\s*\.\s*(?:skip|fixme)\s*\(\s*\)|^(?:skip|pending)\s*\(|^process\s*\.\s*exit\s*\(|^exit\s*\(/;
 
 /** Is this constant condition text decided before it runs (no identifier but literals, a literal-bound name, `false &&`)? */
 function constantCond(body, lines) {
@@ -91,8 +86,6 @@ function constantCond(body, lines) {
   return PLAIN_COND_RE.test(body) && literalBound(lines, beforeDot(body));
 }
 
-const FAKE_TIMERS_RE = /\buseFakeTimers\s*\(|\.\s*(?:runAllTimers|runOnlyPendingTimers|advanceTimersByTime|advanceTimersToNextTimer|runAllTicks)\s*\(/;
-const COMPLETES_RE = /(?<![\w$.])(?:done|resolve|next)\s*\(/;
 /** A timer callback is live when fake timers are in the file's view, or its own body calls done / resolve / next. */
 function timersLive(ctx, from, expr) {
   if (ctx.some((l) => FAKE_TIMERS_RE.test(l))) return true;
@@ -205,6 +198,12 @@ function scanFrames(lines, upTo, partial = false) {
   return { stack, underflow, tail: top().buf };
 }
 
+/** A `for (... of NAME)` / `NAME.forEach(` header whose NAME is a same-file `const` bound to an empty array literal: the body never runs. */
+function emptyNamedLoop(header, lines) {
+  const m = /\bof\s+([A-Za-z_$][\w$]*)\s*\)$/.exec(header) || /^([A-Za-z_$][\w$]*)\s*\.\s*forEach\s*\(/.exec(header);
+  return Boolean(m) && new RegExp(`\\bconst\\s+${m[1].replace(/\$/g, '\\$')}\\s*=\\s*\\[\\s*\\]\\s*;?\\s*$`, 'm').test(lines.join('\n'));
+}
+
 /** Does `name` get bound (declared, assigned, destructured into, taken as a parameter) on this masked line? */
 function bindsName(line, name) {
   const n = name.replace(/\$/g, '\\$');
@@ -239,12 +238,12 @@ function closeLine(lines, from) {
 /** Build the prover for one diff: `prove(p, at, assertion)` is true only for an added line proven to run. */
 function createLive(prepared, readHead) {
   const adds = new Map();
-  const removed = new Map();
+  const removed = createRemovedLedger();
   for (const p of prepared) {
-    if (!adds.has(p.file)) { adds.set(p.file, new Map()); removed.set(p.file, new Set()); }
+    if (!adds.has(p.file)) { adds.set(p.file, new Map()); }
     p.sign.forEach((sg, i) => {
       if (sg === '+') adds.get(p.file).set(p.line(i), squash(p.code[i]));
-      else if (sg === '-') removed.get(p.file).add(squash(p.code[i]));
+      else if (sg === '-' && p.testLike) removed.note(p.file, squash(p.code[i]));
     });
   }
   const views = new Map();
@@ -281,7 +280,7 @@ function createLive(prepared, readHead) {
   const carried = (p, v, k) => {
     const line = v.lineNo(k);
     const mine = adds.get(p.file);
-    return !mine.has(line) || removed.get(p.file).has(mine.get(line));
+    return !mine.has(line) || removed.claim(p, line, mine.get(line));
   };
   // The frames around line `idx` and whether they prove it runs (helper calls resolved up to `depth` levels).
   const frameProof = (p, v, idx, depth) => {
@@ -290,7 +289,8 @@ function createLive(prepared, readHead) {
     // From the hunk alone, the outermost block opener must stand at column 0: anything indented may sit under a skipped describe above.
     if (!v.full && !v.top && (stack.length < 2 || !/^\S/.test(v.raw[stack[1].line] || ' '))) return null;
     let s = 1;
-    while (s < stack.length && classify(stack[s].header, v.masked).kind === 'describe') s += 1;
+    s = skipWrapperFrames(stack, s, (h) => classify(h, v.masked).kind, v.masked, (st) => JS_DEAD_RE.test(st), emptyNamedLoop);
+    if (s < 0) return null;
     if (s >= stack.length) return null;
     const first = classify(stack[s].header, v.masked);
     if (first.kind !== 'test' && first.kind !== 'func') return null;
@@ -299,7 +299,7 @@ function createLive(prepared, readHead) {
       const c = classify(stack[f].header, v.masked);
       if (!['test', 'loop', 'foreach', 'if', 'func'].includes(c.kind) || (c.kind === 'test' && f !== s)) return null;
       if (c.kind === 'func' && !(depth > 0 && calledLive(p, v, c.name, stack[f], depth - 1))) return null;
-      if (stack[f].done.some((st) => JS_DEAD_RE.test(st))) return null;
+      if (stack[f].done.some((st) => JS_DEAD_RE.test(st) || LOOP_EXIT_RE.test(st))) return null;
     }
     return { stack, s };
   };

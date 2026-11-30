@@ -1,0 +1,14 @@
+[Unit]
+Description=Run the GateTest estate audit every 15 minutes
+
+[Timer]
+# OnActiveSec starts the cycle when the timer is enabled on a running box (OnBootSec
+# has already passed then, and OnUnitActiveSec waits for a first run that never comes).
+OnActiveSec=1min
+OnBootSec=3min
+OnUnitActiveSec=15min
+AccuracySec=30s
+Unit=gatetest-audit.service
+
+[Install]
+WantedBy=timers.target

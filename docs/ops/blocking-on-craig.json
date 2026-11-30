@@ -1,5 +1,5 @@
 {
-  "updated": "2026-11-29",
+  "updated": "2026-11-30",
   "items": [
     {
       "id": "npm-compiled-distribution-bundler",
@@ -2199,6 +2199,16 @@
       "unblocks": "The report-first launch default (branch feat/report-first-default) reports findings instead of blocking; public copy that says GateTest blocks every error contradicts it. Brand copy call (Boss Rule 8). The list of lines comes from the report-first PR.",
       "step": "When the report-first PR lists the contradicting lines, rewrite or approve the proposed rewrites for each.",
       "where": "Reply in the session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "estate-audit-credentials",
+      "title": "Install the estate auditor's credentials on gatetest-1 (root, three small steps)",
+      "since": "2026-11-30",
+      "unblocks": "ADR-037 stage 1 ships the auditor, its timer and its signed reports. Three root steps give it a database account that cannot write, a signing key, and an issue-scoped forge token so it can open auto-audit issues (stage 2). Until then its database probes run on the app's own session forced read-only, its reports read UNSIGNED, and it opens no issues.",
+      "step": "1) create the read-only role gatetest_audit and /etc/gatetest/audit.env (0640 root:gatetest, DATABASE_URL only); 2) add GATETEST_REPORT_SIGNING_KEY to that file; 3) create a Merjax repo token with issue scope only on ccantynz/gatetest and write it to /etc/gatetest/audit-forge.token (0640 root:gatetest). Exact commands: docs/ops/estate-audit.md.",
+      "where": "gatetest-1 (root), Merjax token settings",
       "priority": 2,
       "done": false
     }
