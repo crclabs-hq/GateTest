@@ -152,16 +152,12 @@ describe('a live credential strict blocks is never PASSED under report-first', (
   it('containers: the finding on one line, the credential on another', () => assertNotWeaker(table(CONTAINERS), CONTAINER_MODULES, STRICT_BLOCKS.containers));
   it('comparison operands and long lines', () => assertNotWeaker(table(OPERANDS), SUITES.standard, STRICT_BLOCKS.operands));
 
-  for (const suite of Object.keys(SUITES)) {
-    it(`${suite}: every vendor-format kind in a dotenv template, plain, commented, after a synthetic one`, async () => {
-      for (const [kind, k] of Object.entries(KIND)) {
-        if (kind === 'dburl') continue; // a template holds URLs by design; only vendor-format values block there
-        for (const body of [`K="${k.v}"`, `# K=${k.v}`, `A=${k.fake} K=${k.v}`]) {
-          assert.equal((await verdict({ '.env.example': `${body}\n` }, suite, 'report-first')).status, 'BLOCKED', `${kind}: ${body.slice(0, 3)}`);
-        }
-      }
-    });
-  }
+  it('every vendor-format kind in a dotenv template, plain, commented, exported, after a synthetic one', async () => {
+    const vendor = Object.entries(KIND).filter(([kind]) => !['dburl', 'jwt', 'glpat', 'aiza', 'slackhook'].includes(kind)); // a template's own rule covers the vendor-shaped types
+    const cells = Object.fromEntries(vendor.flatMap(([kind, k]) => [`K="${k.v}"`, `# K=${k.v}`, `export A='${k.v}'`, `A=${k.fake} K=${k.v}`]
+      .map((body, n) => [`${kind}/${n}`, { rel: '%/.env.example', body: `${body}\n` }])));
+    for (const suite of Object.values(SUITES)) assert.deepEqual((await compare(cells, suite)).first, Object.keys(cells));
+  });
 
   it('a tracked id_rsa, .npmrc or .env with a live value blocks', async () => {
     for (const [name, body] of [

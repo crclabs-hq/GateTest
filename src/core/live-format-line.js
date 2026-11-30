@@ -82,7 +82,7 @@ function providerFormats() {
 function cannotBeLive(value) {
   work.chars += value.length;
   return providerFormats().published.has(value) || SYNTHETIC_RUN_RE.test(value) || hasSequentialRun(value)
-    || PLACEHOLDER_VALUE_RE.test(value.toLowerCase().replace(/x{3,5}/g, '')); // a short run of x is chance, a long one is synthetic
+    || PLACEHOLDER_VALUE_RE.test(value.toLowerCase().replace(/x{3,5}|(?<=[a-z0-9])todo|todo(?=[a-z0-9])/g, '')); // three x or four letters inside a random run are chance
 }
 
 /** Every JSON Web Token in `text` (header.payload.signature), wherever its dotted run starts. */
