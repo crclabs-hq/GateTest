@@ -97,22 +97,24 @@ function nestedBodies(tokens, start, end, pairs) {
 
 const SCOPE_MAPS = ['tainted', 'ptainted', 'bools', 'weakHashes'];
 
+// First `:=` of a name in the current block: keep what the outer variable held until then.
+function declareName(scope, name) {
+  if (scope.declared && !scope.declared.has(name)) scope.declared.set(name, SCOPE_MAPS.map((k) => [scope[k].has(name), scope[k].get(name)]));
+}
+
 /**
- * Run `walk` as a nested block scope: a name declared with `:=` inside it shadows the
- * outer variable, so its state is discarded at the closing brace. Plain assignment
- * (`=`, `+=`) to an outer name is not a declaration and keeps its effect.
+ * Run `walk` as a nested block scope: a name declared with `:=` inside it shadows the outer
+ * variable, whose state at that declaration returns at the closing brace. Plain assignment
+ * (`=`, `+=`) to an outer name, also one before the `:=`, keeps its effect.
  */
 function withBlockScope(scope, walk) {
   const outerDeclared = scope.declared;
-  const mine = new Set();
+  const mine = new Map();
   scope.declared = mine;
-  const snap = SCOPE_MAPS.map((k) => new Map(scope[k]));
   try { walk(); } finally {
-    SCOPE_MAPS.forEach((k, n) => {
-      for (const name of mine) { if (snap[n].has(name)) scope[k].set(name, snap[n].get(name)); else scope[k].delete(name); }
-    });
+    for (const [name, saved] of mine) SCOPE_MAPS.forEach((k, n) => { if (saved[n][0]) scope[k].set(name, saved[n][1]); else scope[k].delete(name); });
     scope.declared = outerDeclared;
   }
 }
 
-module.exports = { BLOCK_KW, findAssign, opensHeader, nestedBodies, withBlockScope };
+module.exports = { BLOCK_KW, findAssign, opensHeader, nestedBodies, declareName, withBlockScope };
