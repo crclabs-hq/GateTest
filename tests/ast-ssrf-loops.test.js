@@ -22,6 +22,17 @@ function longChain(n, tainted) {
   return `${decl}\nwhile (go()) {\n await fetch(v0);\n ${moves} ${last}\n}`;
 }
 
+/** A reverse chain over 6 objects x 6 properties: 36 keys but only 12 distinct names. */
+function propertyChain(tainted) {
+  const objs = ['o', 'p', 'q', 'r', 's', 't'];
+  const paths = ['a', 'b', 'c', 'd', 'e', 'f'].flatMap((k) => objs.map((o) => `${o}.${k}`));
+  const moves = paths.slice(0, -1).map((x, i) => `${x} = ${paths[i + 1]};`).join(' ');
+  return `const ${objs.map((o) => `${o} = {}`).join(', ')};\nwhile (go()) {\n await fetch(o.a);\n ${moves} ${paths[paths.length - 1]} = ${tainted ? 'req.query.u' : '"https://api.example.com"'};\n}`;
+}
+
+/** The past-the-cap tainted chain with a different sink statement at the top of the body. */
+const pastCap = (sink, tail = '') => longChain(300, true).replace('await fetch(v0);', sink).replace(/\n\}$/, ` ${tail}\n}`);
+
 const FIRE = {
   'for-of': 'for (const u of urls) await fetch(req.query.u);',
   'for-of over tainted list': 'const urls = req.body.urls;\nfor (const u of urls) { await fetch(u); }',
@@ -40,6 +51,8 @@ const FIRE = {
   'chain at the cap (256)': longChain(256, true),
   'chain past the cap (257)': longChain(257, true),
   'chain past the cap (300)': longChain(300, true),
+  'property-path chain (36 keys, 12 names)': propertyChain(true),
+  'past the cap: sink after the loop': `${pastCap('')}\nawait fetch(v0);`,
   'switch fallthrough': 'let u = null;\nswitch (m) {\n case 1: u = req.query.u;\n case 2: await fetch(u); break;\n}',
 };
 
@@ -52,6 +65,11 @@ const QUIET = {
   'chain ending in a constant': 'let a = null, b = null, c = null, d = null;\nwhile (go()) {\n await fetch(a);\n a = b; b = c; c = d; d = "https://api.example.com";\n}',
   'long chain ending in a constant (30)': longChain(30, false),
   'constant state machine (300)': longChain(300, false),
+  'property-path chain ending in a constant': propertyChain(false),
+  'past the cap: constant sink': pastCap('await fetch("https://api.example.com/v1");'),
+  'past the cap: validated before the sink': pastCap('if (!isAllowedUrl(v0)) continue;\n await fetch(v0);'),
+  'past the cap: reassigned to a constant before the sink': pastCap('v0 = "https://api.example.com"; await fetch(v0);'),
+  'property chain beside a constant url var': `let url = null;\n${propertyChain(true).replace('fetch(o.a)', 'fetch(url)').replace(/\n\}$/, ' url = "https://api.example.com";\n}')}`,
   'tainted var shadowed by constant element': 'for (const u of ["https://a.example.com"]) { await fetch(u); }',
 };
 

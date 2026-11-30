@@ -316,7 +316,7 @@ function analyzeSsrfAst(code, filePath, options = {}) {
     }
   }
 
-  const controlFlow = createControlFlow({ runStmts, evalExpr, bindPatternNames, branchStmts });
+  const controlFlow = createControlFlow({ runStmts, evalExpr, bindPatternNames, branchStmts, memberPath });
 
   function runStmts(stmts, env, derived, onSink, onReturn) {
     for (const s of stmts || []) {

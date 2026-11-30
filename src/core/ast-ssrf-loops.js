@@ -7,11 +7,11 @@
  * of their keys. A loop body may run zero or many times: it is walked on a copy
  * of the incoming state, re-walked with whatever it added (taint assigned in
  * iteration 1 is live in iteration 2) until
- * the state stops growing, then joined back. The state only grows and the names
- * are finite, so it terminates: the pass bound is the number of distinct names in
- * the loop plus one. If a hard cap is hit while the state still changes (never
- * expected), every name the loop assigns becomes tainted, the conservative
- * answer, never a silent pass. A validation inside the body only clears the copy,
+ * the state stops growing, then joined back. The state only grows, and only by
+ * keys the loop assigns, so it settles within (assigned keys + 1) passes. A loop
+ * that would need more than HARD_CAP passes is answered conservatively: every
+ * key it assigns is tainted and the body is walked once more, never a silent
+ * pass. A validation inside the body only clears the copy,
  * so a guard inside the loop quietens the sink after it and nothing else.
  * Each `switch` case is a branch; a case that falls through inherits the
  * previous case's state; all case states are joined back.
@@ -32,24 +32,39 @@ function union(into, from) {
   return grew;
 }
 
-/** Distinct identifier names in a loop and the subset it assigns to. */
-function loopNames(root) {
-  const all = new Set();
-  const assigned = new Set();
+/**
+ * Every key the loop can add to the taint state, in the spelling `runStmts`
+ * stores it under: assigned names, member paths (`o.url`), declared names,
+ * pattern bindings and the `cfg.url` keys of an object-literal initialiser.
+ */
+function loopTargets(root, { memberPath, bindPatternNames }) {
+  const keys = new Set();
+  const addDeclarator = (d) => {
+    for (const name of bindPatternNames(d.id)) keys.add(name);
+    if (!d.id || d.id.type !== 'Identifier' || !d.init || d.init.type !== 'ObjectExpression') return;
+    for (const p of d.init.properties || []) {
+      const k = p.key && (p.key.type === 'Identifier' ? p.key.name : p.key.value);
+      if (k !== undefined && k !== null) keys.add(`${d.id.name}.${k}`);
+    }
+  };
   const stack = [root];
   while (stack.length) {
     const n = stack.pop();
     if (!n || typeof n !== 'object') continue;
     if (Array.isArray(n)) { for (const c of n) stack.push(c); continue; }
-    if (n.type === 'Identifier' && n.name) all.add(n.name);
-    if (n.type === 'AssignmentExpression' && n.left && n.left.type === 'Identifier') assigned.add(n.left.name);
-    if (n.type === 'VariableDeclarator' && n.id && n.id.type === 'Identifier') assigned.add(n.id.name);
+    if (n.type === 'AssignmentExpression') {
+      const target = memberPath(n.left);
+      if (target) keys.add(target);
+    } else if (n.type === 'VariableDeclarator') addDeclarator(n);
+    else if (n.type === 'ForOfStatement' || n.type === 'ForInStatement') {
+      for (const name of bindPatternNames(n.left)) keys.add(name);
+    }
     for (const k of Object.keys(n)) if (k !== 'loc') stack.push(n[k]);
   }
-  return { count: all.size, assigned };
+  return keys;
 }
 
-function createControlFlow({ runStmts, evalExpr, bindPatternNames, branchStmts }) {
+function createControlFlow({ runStmts, evalExpr, bindPatternNames, branchStmts, memberPath }) {
   function exprStmt(expression) {
     return expression ? [{ type: 'ExpressionStatement', expression }] : [];
   }
@@ -68,7 +83,7 @@ function createControlFlow({ runStmts, evalExpr, bindPatternNames, branchStmts }
   }
 
   /** One walk of the loop on a copy of `state`; true when it added a name to `state`. */
-  function walkPass(s, state, each, elementTaint, derived, onSink, onReturn) {
+  function walkPass(s, state, { each, elementTaint, derived, onSink, onReturn }) {
     const passEnv = new Map(state);
     const passDerived = new Map(derived);
     if (each) bindElement(s.left, elementTaint, passEnv);
@@ -79,12 +94,20 @@ function createControlFlow({ runStmts, evalExpr, bindPatternNames, branchStmts }
     return union(state, passEnv);
   }
 
-  /** Taint every assigned name; true when there was a taint to spread. */
-  function taintAssigned(state, assigned) {
-    const first = [...state.values()][0];
-    if (!first) return false;
-    for (const name of assigned) if (!state.has(name)) state.set(name, first);
-    return true;
+  /**
+   * The cap was hit while the state still grew: once per distinct live source,
+   * taint every target the loop assigns and walk the body again, so sinks inside
+   * the body and code after the loop both see the conservative state.
+   */
+  function runConservative(s, state, targets, ctx) {
+    const sources = new Map([...state.values()].map((t) => [t.source, t]));
+    const incoming = new Map(state);
+    for (const taint of sources.values()) {
+      const tainted = new Map(incoming);
+      for (const key of targets) if (!tainted.has(key)) tainted.set(key, taint);
+      walkPass(s, tainted, ctx);
+      union(state, tainted);
+    }
   }
 
   function runLoop(s, env, derived, onSink, onReturn) {
@@ -93,18 +116,12 @@ function createControlFlow({ runStmts, evalExpr, bindPatternNames, branchStmts }
     if (each) elementTaint = evalExpr(s.right, env, derived, onSink);
     else if (s.type === 'ForStatement') runHead(s.init, env, derived, onSink, onReturn);
     const state = new Map(env);
-    const names = loopNames(s);
-    const cap = Math.min(HARD_CAP, names.count + 1);
+    const ctx = { each, elementTaint, derived, onSink, onReturn };
+    const targets = loopTargets(s, { memberPath, bindPatternNames });
+    const cap = Math.min(HARD_CAP, targets.size + 1);
     let settled = false;
-    for (let pass = 0; pass < cap; pass += 1) {
-      if (walkPass(s, state, each, elementTaint, derived, onSink, onReturn)) continue;
-      settled = true;
-      break;
-    }
-    if (!settled && taintAssigned(state, names.assigned)) {
-      // Sinks inside the body must see the conservative state too.
-      walkPass(s, state, each, elementTaint, derived, onSink, onReturn);
-    }
+    for (let pass = 0; pass < cap && !settled; pass += 1) settled = !walkPass(s, state, ctx);
+    if (!settled) runConservative(s, state, targets, ctx);
     union(env, state);
   }
 
