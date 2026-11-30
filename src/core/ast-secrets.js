@@ -354,20 +354,19 @@ function findAstReconstructedSecrets(filePath, content, options = {}) {
 
     const line = lineOf(node);
     for (const pattern of vendorPatterns) {
-      pattern.regex.lastIndex = 0;
-      const m = pattern.regex.exec(res.value);
-      pattern.regex.lastIndex = 0;
+      const m = res.value.match(new RegExp(pattern.regex.source, pattern.regex.flags.replace('g', '')));
       if (!m || !m[0]) continue;
       // A bare PEM header scaffold (`"-----BEGIN " + "RSA PRIVATE KEY-----"`) with
       // no key body after it is a parser/formatter marker, not private key material.
       if (pattern.type === 'Private Key' && !PEM_WITH_BODY_RE.test(res.value)) continue;
-      const dedupKey = `${pattern.type}:${line}`;
+      const dedupKey = `${pattern.type}:${line}:${res.value}`;
       if (seen.has(dedupKey)) break;
       seen.add(dedupKey);
       hits.push({
         type: pattern.type,
         line,
         match: m[0],
+        value: res.value,
         via: res.via,
       });
       break;
