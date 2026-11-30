@@ -119,7 +119,7 @@ describe('scene detection and retired sources', () => {
   const keys = new Set(['platform', 'security', 'product']);
 
   it('a scene is found as a JSX prop, an object property, a fallback and a SCENE_ lookup map', () => {
-    assert.deepEqual([...scenesIn('<SceneHero scene="platform" />', keys)], ['platform']);
+    assert.deepEqual([...scenesIn('<SceneBackdrop scene="platform" />', keys)], ['platform']);
     assert.deepEqual([...scenesIn('  hero: { scene: "security" },', keys)], ['security']);
     assert.deepEqual([...scenesIn('<X scene={MAP[k] ?? "product"} />', keys)], ['product']);
     const map = 'const SCENE_BY_PRODUCT = {\n  forensic: "security",\n  continuous: "platform",\n};\nconst label = "product";';
