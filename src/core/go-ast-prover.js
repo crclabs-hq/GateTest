@@ -12,6 +12,7 @@ const { isExcludedDir } = require('./walk-excludes');
 const { isTestPath } = require('./test-paths');
 const { sprintfNumericOnly } = require('./go-sprintf-numeric');
 const { sprintfNamesOnly, queryNamesOnly } = require('./go-sql-name-position');
+const { BLOCK_KW, findAssign, opensHeader, nestedBodies, withBlockScope } = require('./go-block-walker');
 
 const THREE_OPS = new Set(['...', '<<=', '>>=', '&^=']);
 const TWO_OPS = new Set([':=', '==', '!=', '<=', '>=', '&&', '||', '<-', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<', '>>', '&^']);
@@ -24,7 +25,6 @@ const SHELL_BINS = new Set(['sh', '/bin/sh', 'bash', '/bin/bash', 'zsh', '/bin/z
 const SHELL_FLAGS = new Set(['-c', '-lc', '/c', '/C', '-Command', '-command']);
 const NUM_CASTS = new Set(['int', 'int8', 'int16', 'int32', 'int64', 'uint', 'uint8', 'uint16', 'uint32', 'uint64', 'float32', 'float64', 'bool', 'uintptr']);
 const STRCONV_SAN = new Set(['Atoi', 'ParseInt', 'ParseUint', 'ParseFloat', 'ParseBool']);
-const BLOCK_KW = new Set(['if', 'else', 'for', 'switch', 'select', 'func', 'defer', 'go']);
 const CRYPTO_WORDS = ['password', 'passwd', 'pwd', 'token', 'auth', 'sign', 'secret', 'hmac', 'session', 'jwt', 'credential', 'apikey', 'bearer', 'csrf', 'otp', 'pin'];
 
 const isIdentStart = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c >= 0x80;
@@ -234,11 +234,12 @@ function hasGuardBefore(tokens, fnStart, sinkIdx, imp) {
 }
 
 function splitStatements(tokens, start, end, pairs) {
-  const stmts = []; let cur = start;
+  const stmts = []; let cur = start; let header = false; let braced = false;
   for (let i = start; i < end; i += 1) {
     const t = tokens[i];
-    if ((t.value === '(' || t.value === '[' || t.value === '{') && pairs[i] > i && pairs[i] < end) { i = pairs[i]; continue; }
-    if (t.value === ';' || t.type === 'newline') {
+    if (i === cur) { header = opensHeader(tokens, i); braced = false; }
+    if ((t.value === '(' || t.value === '[' || t.value === '{') && pairs[i] > i && pairs[i] < end) { braced = braced || t.value === '{'; i = pairs[i]; continue; }
+    if ((t.value === ';' && !(header && !braced)) || t.type === 'newline') {
       if (t.type === 'newline' && i > cur && CONT_OPS.has(tokens[i - 1].value)) continue;
       const [s, e] = trimRange(tokens, cur, i);
       if (e > s) stmts.push([s, e]);
@@ -250,15 +251,6 @@ function splitStatements(tokens, start, end, pairs) {
   return stmts;
 }
 
-function findAssign(tokens, start, end, pairs) {
-  for (let i = start; i < end; i += 1) {
-    const v = tokens[i].value;
-    if ((v === '(' || v === '[' || v === '{') && pairs[i] > i && pairs[i] < end) { i = pairs[i]; continue; }
-    if (v === ':=' || v === '=' || v === '+=') return { idx: i, op: v };
-  }
-  return null;
-}
-
 function emitFinding(ctx, findings, rule, line, source, sink, message, suggestion, standing) {
   const key = `${rule}|${line}|${sink}`;
   if (ctx.seen.has(key)) return;
@@ -268,9 +260,10 @@ function emitFinding(ctx, findings, rule, line, source, sink, message, suggestio
 
 function scanStatement(tokens, start, end, pairs, imp, ctx, findings, lhsSens, lhsTargets) {
   const isBlockStmt = tokens[start].type === 'ident' && BLOCK_KW.has(tokens[start].value);
+  const walked = new Set(nestedBodies(tokens, start, end, pairs).map(([o]) => o));
   for (let i = start; i < end; i += 1) {
     const t = tokens[i];
-    if (isBlockStmt && t.value === '{' && pairs[i] > i && pairs[i] < end) { i = pairs[i]; continue; }
+    if ((isBlockStmt || walked.has(i)) && t.value === '{' && pairs[i] > i && pairs[i] < end) { i = pairs[i]; continue; }
     if (!ctx.isTestFile && t.type === 'ident' && i + 3 < end && tokens[i + 1].value === '.' && tokens[i + 2].value === 'Config' && tokens[i + 3].value === '{'
       && isPkg(t.value, imp, 'crypto/tls', 'tls') && pairs[i + 3] > i + 3) {
       for (const [fa, fb] of splitTopLevel(tokens, i + 4, pairs[i + 3], pairs, ',')) {
@@ -377,6 +370,7 @@ function analyzeBlock(tokens, start, end, pairs, imp, ctx, findings) {
         for (let k = 0; k < lhsTargets.length; k += 1) {
           const name = lhsTargets[k];
           if (name === '_') continue;
+          if (assign.op === ':=' && ctx.scope.declared) ctx.scope.declared.add(name);
           const [ra, rb] = rhsParts.length === lhsTargets.length ? rhsParts[k] : [rhsStart, sEnd];
           const [tra, trb] = trimRange(tokens, ra, rb);
           const src = exprTaintSource(tokens, tra, trb, pairs, ctx.scope, imp);
@@ -404,10 +398,11 @@ function analyzeBlock(tokens, start, end, pairs, imp, ctx, findings) {
         }
       }
     }
+    for (const [o, c] of nestedBodies(tokens, sStart, sEnd, pairs)) withBlockScope(ctx.scope, () => analyzeBlock(tokens, o + 1, c, pairs, imp, ctx, findings));
     scanStatement(tokens, sStart, sEnd, pairs, imp, ctx, findings, lhsSens, lhsTargets);
     if (tokens[sStart].type === 'ident' && BLOCK_KW.has(tokens[sStart].value)) {
       for (let i = sStart; i < sEnd; i += 1) {
-        if (tokens[i].value === '{' && pairs[i] > i && pairs[i] < sEnd) { analyzeBlock(tokens, i + 1, pairs[i], pairs, imp, ctx, findings); i = pairs[i]; }
+        if (tokens[i].value === '{' && pairs[i] > i && pairs[i] < sEnd) { withBlockScope(ctx.scope, () => analyzeBlock(tokens, i + 1, pairs[i], pairs, imp, ctx, findings)); i = pairs[i]; }
       }
     }
   }
