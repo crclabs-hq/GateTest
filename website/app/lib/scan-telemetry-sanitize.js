@@ -10,48 +10,28 @@
  * REJECTED outright rather than trusted.
  */
 
-// The verdicts an engine may report — the engine's one enum, imported (a
-// private copy here dropped PARTIAL / NOT_CHECKED to BLOCKED, 2026-10-15).
-const { GATE_STATUSES } = require('../../../src/core/report-schema');
-// The one list of what a rule id or module name may be: the engine's own.
-const { isClassRuleId, isBuiltInModuleName } = require('../../../src/core/rule-identity');
+// The one list of what a rule id, a module name and each field's value may be: the engine's own.
+const { isClassRuleId, classListAvailable, CLASS_LIST_NOT_CHECKED } = require('../../../src/core/rule-identity');
+const {
+  moduleOf, suiteOf, sourceOf, surfaceOf, eventIdOf, gateStatusOf, count: nonNegInt, SURFACES, MAX_MODULES_PER_RECORD, MAX_RULES_PER_RECORD,
+} = require('../../../src/core/telemetry-record');
 
-const MAX_MODULE_LEN = 100;
-const MAX_SOURCE_LEN = 20;
-const MAX_SUITE_LEN = 30;
-const MAX_MODULES_PER_RECORD = 200;
-const MAX_RULES_PER_RECORD = 400;
 const MAX_RULE_LEN = 120;
 // A rule id is `module:rule[:qualifier]` — identifier characters only. A slash,
 // a backslash or whitespace means a path or text leaked past the recorder.
 const RULE_ID_RE = /^[A-Za-z0-9_.:@*-]{1,120}$/;
 
-// The local surfaces a record may name (engine: src/core/scan-telemetry.js
-// SURFACES; ledger: usage-ledger.js SURFACES). Anything else is not trusted.
-const LOCAL_SURFACES = Object.freeze(['cli', 'mcp', 'action', 'vscode']);
+// The local surfaces a record may name: the engine's one list.
+const LOCAL_SURFACES = SURFACES;
 
 // The sources a PUBLIC figure (the /noise page and /api/noise) may count: the
-// real surfaces plus the hosted scan route's own 'website' record. The
-// sanitizer keeps any other `source` string as sent, so a test, fixture or
-// probe row ('test', 'unknown', ...) is stored but never published (GT-F.27).
+// real surfaces plus the hosted scan route's own 'website' record. Any source
+// outside the engine's fixed set (a test, fixture or probe row) is stored as
+// 'unknown' and never published (GT-F.27).
 const PUBLIC_FIGURE_SOURCES = Object.freeze([...LOCAL_SURFACES, 'website']);
 
 function isPublicFigureSource(v) {
   return typeof v === 'string' && PUBLIC_FIGURE_SOURCES.includes(v);
-}
-
-// The client-minted per-scan id (engine: scan-telemetry.js eventId). Accepted only
-// as a UUID, so it cannot be used to smuggle text; anything else is dropped and
-// the record is simply not de-duplicable (an older client).
-const EVENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function eventIdOf(v) {
-  return typeof v === 'string' && EVENT_ID_RE.test(v.trim()) ? v.trim().toLowerCase() : null;
-}
-
-function surfaceOf(v) {
-  const t = typeof v === 'string' ? v.trim().toLowerCase() : '';
-  return LOCAL_SURFACES.includes(t) ? t : null;
 }
 
 // Keys that must NEVER appear on an anonymized record. Their presence means a
@@ -60,17 +40,6 @@ const FORBIDDEN_KEYS = new Set([
   'file', 'path', 'filepath', 'filePath', 'content', 'code', 'snippet',
   'repo', 'repoUrl', 'repository', 'url', 'message', 'detail', 'line',
 ]);
-
-function clampStr(s, max) {
-  if (typeof s !== 'string') return null;
-  const t = s.trim();
-  if (!t) return null;
-  return t.replace(/[/\\]/g, '-').slice(0, max);
-}
-
-function nonNegInt(n) {
-  return typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
-}
 
 function hasForbiddenKey(obj) {
   return Object.keys(obj).some((k) => FORBIDDEN_KEYS.has(k));
@@ -85,6 +54,7 @@ function sanitizeRecord(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, reason: 'not-an-object' };
   }
+  if (!classListAvailable()) return { ok: false, reason: CLASS_LIST_NOT_CHECKED };
   if (hasForbiddenKey(raw)) return { ok: false, reason: 'forbidden-key-present' };
 
   const modulesRaw = Array.isArray(raw.modules) ? raw.modules : [];
@@ -94,16 +64,10 @@ function sanitizeRecord(raw) {
   for (const m of modulesRaw) {
     if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
     if (hasForbiddenKey(m)) return { ok: false, reason: 'forbidden-key-in-module' };
-    const name = clampStr(m.name, MAX_MODULE_LEN);
-    if (!isBuiltInModuleName(name)) continue; // a custom module carries the customer's file name
-    const status = m.status === 'failed' || m.status === 'skipped' ? m.status : 'ok';
-    modules.push({
-      name,
-      errors: nonNegInt(m.errors),
-      warnings: nonNegInt(m.warnings),
-      soft: nonNegInt(m.soft),
-      status,
-    });
+    const row = moduleOf(m); // null: a custom module carries the customer's file name
+    if (!row) continue;
+    delete row.suppressed; // local memory only
+    modules.push(row);
   }
 
   const rulesRaw = Array.isArray(raw.rules) ? raw.rules : [];
@@ -129,12 +93,11 @@ function sanitizeRecord(raw) {
     record: {
       ...usage,
       ...(eventId ? { eventId } : {}),
-      source: clampStr(raw.source, MAX_SOURCE_LEN) || 'unknown',
+      source: sourceOf(raw.source),
       // Older clients send no surface; their `source` ('cli' | 'mcp' | ...) is the best answer.
       surface: surfaceOf(raw.surface) || surfaceOf(raw.source) || 'cli',
-      suite: clampStr(raw.suite, MAX_SUITE_LEN) || 'unknown',
-      // A value of the engine's GATE_STATUSES (src/core/report-schema.js); anything else is BLOCKED.
-      gateStatus: GATE_STATUSES.includes(raw.gateStatus) ? raw.gateStatus : 'BLOCKED',
+      suite: suiteOf(raw.suite),
+      gateStatus: gateStatusOf(raw.gateStatus),
       durationMs: nonNegInt(raw.durationMs),
       moduleCount: modules.length,
       totalErrors: nonNegInt(raw.totalErrors),

@@ -573,7 +573,7 @@ describe('local surfaces — POST /api/telemetry/scan writes a usage row only fo
     headers: new Headers(headers),
     json: async () => body,
   });
-  const STORE_OK = { ok: true, accepted: 1, rejected: 0 };
+  const STORE_OK = { ok: true, accepted: 1, rejected: 0, rulesRefused: 2 };
 
   it('valid key -> exactly one usage row: right surface, repo null, ai_calls 0, identity from the key', async () => {
     const sql = ledgerSql();
@@ -611,7 +611,7 @@ describe('local surfaces — POST /api/telemetry/scan writes a usage row only fo
     const { POST, calls } = build({ auth: { ok: true, key: KEY_ROW }, store: STORE_OK, sql });
     const res = await POST(request({ records: [record()] }));
     assert.equal(res.status, 200);
-    assert.deepEqual(res.body, { ok: true, accepted: 1, rejected: 0 });
+    assert.deepEqual(res.body, { ok: true, accepted: 1, rejected: 0, rulesRefused: 2 });
     assert.equal(calls.auth, 0);
     assert.equal(sql.inserts.length, 0);
     assert.deepEqual(calls.install, [], 'no install id on the upload -> nothing is counted as an install');

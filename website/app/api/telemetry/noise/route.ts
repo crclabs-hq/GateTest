@@ -28,7 +28,7 @@ export async function GET(req: NextRequest) {
   }
   const agg = aggregateRuleNoise(read.rows);
   return NextResponse.json(
-    { ok: true, windowDays: read.windowDays, scans: agg.scans, minScans: agg.minScans, rules: agg.rules, generated_at: new Date().toISOString() },
+    { ok: true, windowDays: read.windowDays, scans: agg.scans, pooled: agg.pooled, minScans: agg.minScans, rules: agg.rules, generated_at: new Date().toISOString() },
     { headers: { "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=7200" } },
   );
 }

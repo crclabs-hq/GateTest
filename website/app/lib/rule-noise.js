@@ -12,10 +12,11 @@
  * ranked — three repos are not a population.
  *
  * Every id is reduced to its class here, so a row stored by an older client
- * (`dependencies:wildcard:npm:<package>`) publishes the rule, never the package.
+ * (`dependencies:wildcard:npm:<package>`) publishes the rule, never the package. A pooled class
+ * is several rules under one name, so it has no rate: it is left out and counted in `pooled`.
  */
 
-const { classRuleCounts } = require('../../../src/core/rule-identity');
+const { classRuleCounts, isPooledClass, classListAvailable, CLASS_LIST_NOT_CHECKED } = require('../../../src/core/rule-identity');
 
 const MIN_SCANS = 5;
 const DEFAULT_MIN_SILENCED_RATE = 0.2; // the Fifty, move 08: "retire any rule above 20%"
@@ -52,12 +53,14 @@ function aggregateRuleNoiseByOrg(rows, opts = {}) {
   const cap = Number.isInteger(opts.maxPerOrg) ? opts.maxPerOrg : MAX_SILENCES_PER_ORG;
   const minScans = Number.isInteger(opts.minScans) ? opts.minScans : MIN_SCANS;
   const list = Array.isArray(rows) ? rows : [];
+  if (!classListAvailable()) return { ok: false, reason: CLASS_LIST_NOT_CHECKED, unattributed: list.length };
   const attributed = list.filter((r) => r && typeof r.org === 'string' && r.org.length > 0);
   const unattributed = list.length - attributed.length;
   if (attributed.length === 0) {
     return { ok: false, reason: 'org identity unavailable', unattributed };
   }
   const byRule = new Map();
+  const pooled = new Set();
   let scans = 0;
   for (const row of attributed) {
     const rules = classRuleCounts(row.rules);
@@ -65,6 +68,7 @@ function aggregateRuleNoiseByOrg(rows, opts = {}) {
     scans++;
     for (const { id, fired, silenced } of rules) {
       if (fired + silenced === 0) continue;
+      if (isPooledClass(id)) { pooled.add(id); continue; }
       const e = byRule.get(id) || { id, module: id.split(':')[0], scans: 0, fired: 0, byOrg: new Map() };
       e.scans++;
       e.fired += fired;
@@ -88,12 +92,13 @@ function aggregateRuleNoiseByOrg(rows, opts = {}) {
       thin: e.scans < minScans,
     };
   });
-  return { ok: true, scans, unattributed, rules: out };
+  return { ok: true, scans, unattributed, pooled: pooled.size, rules: out };
 }
 
 function aggregateRuleNoise(rows, opts = {}) {
   const minScans = Number.isInteger(opts.minScans) ? opts.minScans : MIN_SCANS;
   const byRule = new Map();
+  const pooled = new Set();
   let scans = 0;
   for (const row of rows || []) {
     const rules = classRuleCounts(row && row.rules);
@@ -101,6 +106,7 @@ function aggregateRuleNoise(rows, opts = {}) {
     scans++;
     for (const { id, fired, silenced } of rules) {
       if (fired + silenced === 0) continue;
+      if (isPooledClass(id)) { pooled.add(id); continue; }
       const e = byRule.get(id) || { id, module: id.split(':')[0], scans: 0, scansSilenced: 0, fired: 0, silenced: 0 };
       e.scans++;
       if (silenced > 0) e.scansSilenced++;
@@ -123,7 +129,7 @@ function aggregateRuleNoise(rows, opts = {}) {
     if (b.silenced !== a.silenced) return b.silenced - a.silenced;
     return a.id < b.id ? -1 : 1;
   });
-  return { scans, rules, minScans };
+  return { scans, rules, minScans, pooled: pooled.size };
 }
 
 /** Rules over the retirement line (move 08), ranked and not thin. */

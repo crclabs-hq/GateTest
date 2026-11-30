@@ -24,14 +24,40 @@ function ruleIdentity(check) {
  * longest prefix in rule-class-ids.json (scripts/generate-rule-class-ids.js reads that list
  * off our own source). Fails closed: no listed prefix is null, never sent raw. The local
  * report and `.gatetestignore` keep the full identity.
+ *
+ * A list that is missing or does not parse is `available: false` with nothing in it: nothing is
+ * a class, so nothing is sent, and no scan fails over it.
  */
 let _known = null;
 function known() {
-  if (!_known) {
-    const list = require('./rule-class-ids.json');
-    _known = { ids: new Set(list.ids), modules: new Set(list.modules), suites: new Set(list.suites) };
-  }
+  if (_known) return _known;
+  let list = {};
+  try { list = require('./rule-class-ids.json'); } catch { /* not checked: available stays false */ } // error-ok
+  const keys = ['ids', 'modules', 'suites', 'whole'];
+  const available = Boolean(list) && keys.every((k) => Array.isArray(list[k]) && list[k].length > 0);
+  _known = Object.fromEntries(keys.map((k) => [k, new Set(available ? list[k] : [])]));
+  _known.groups = new Set([..._known.ids].flatMap((id) => {
+    const segs = id.split(':');
+    return segs.slice(1).map((_, i) => segs.slice(0, i + 1).join(':'));
+  }));
+  _known.available = available;
   return _known;
+}
+
+/** False when the class list could not be read: callers answer "not checked" and send nothing. */
+const classListAvailable = () => known().available;
+const CLASS_LIST_NOT_CHECKED = 'rule class list not checked';
+
+/**
+ * A listed id that stands for several rules, not one: a root (`secrets`, where unnamed `secrets:*`
+ * ids pool) or a prefix of other listed ids, unless our source emits exactly that id. Its counts
+ * are no rule's, so it is never demoted and never published. Without the list, any bare root.
+ */
+function isPooledClass(id) {
+  if (typeof id !== 'string') return false;
+  const { available, ids, whole, groups } = known();
+  if (!available) return !id.includes(':');
+  return ids.has(id) && !whole.has(id) && (!id.includes(':') || groups.has(id));
 }
 
 function classRuleId(id) {
@@ -81,4 +107,7 @@ const TEST_INTEGRITY_RULE_IDS = Object.freeze([
 
 const testIntegrityIdentity = (id) => `fake-fix:pattern:${id}`;
 
-module.exports = { ruleIdentity, classRuleId, isClassRuleId, isBuiltInModuleName, isBuiltInSuiteName, classRuleCounts, TEST_INTEGRITY_RULE_IDS, testIntegrityIdentity };
+module.exports = {
+  ruleIdentity, classRuleId, isClassRuleId, isPooledClass, isBuiltInModuleName, isBuiltInSuiteName, classRuleCounts,
+  classListAvailable, CLASS_LIST_NOT_CHECKED, TEST_INTEGRITY_RULE_IDS, testIntegrityIdentity,
+};

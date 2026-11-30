@@ -7,16 +7,18 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
+const Module = require('module');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 
-const { ruleIdentity, classRuleId, isClassRuleId, isBuiltInModuleName } = require('../src/core/rule-identity');
+const { ruleIdentity, classRuleId, isClassRuleId, isPooledClass, isBuiltInModuleName } = require('../src/core/rule-identity');
 const scanTelemetry = require('../src/core/scan-telemetry');
 const uploader = require('../src/core/telemetry-uploader');
 const demotion = require('../src/core/rule-demotion');
 const { BUILT_IN_MODULES } = require('../src/core/registry');
 const { LANGUAGE_SPECS } = require('../src/core/universal-checker');
 const gen = require('../scripts/generate-rule-class-ids');
+const { buildDemotions } = require('../scripts/generate-rule-demotions');
 const { sanitizeRecord } = require('../website/app/lib/scan-telemetry-sanitize');
 const { aggregateRuleNoise, aggregateRuleNoiseByOrg } = require('../website/app/lib/rule-noise');
 const { buildEstateRecord } = require('../website/app/lib/estate-flywheel');
@@ -93,7 +95,8 @@ describe('what leaves the machine', () => {
 
   it('a line an older version buffered with a full id is narrowed before it is uploaded', async () => {
     const file = path.join(makeTempDir('gt-rule-class-'), 'scan-findings.jsonl');
-    const line = { ...base, suite: 'acme-nightly', modules: [{ name: 'acme-ledger-check', errors: 1 }, { name: 'secrets', errors: 0 }],
+    const line = { ...base, suite: 'acme-nightly', modules: [{ name: 'acme-ledger-check', errors: 1 }, { name: 'secrets', errors: 0, owner: 'acme', status: 'acme' }],
+      source: 'acme-ci', surface: 'acme', gateStatus: 'acme', eventId: 'acme', ts: 'acme', project: { root: '/acme' }, totalErrors: 'acme',
       rules: [...LEAKY.map(([id]) => ({ id, fired: 1, silenced: 0 })), { id: 'acme:x', fired: 1, silenced: 0 }, { id: 'hardcoded-url:localhost', fired: 4, silenced: 1 }] };
     fs.writeFileSync(file, `${JSON.stringify(line)}\n`);
     let sent = '';
@@ -103,8 +106,8 @@ describe('what leaves the machine', () => {
     for (const text of [...LEAKY.map((l) => l[2]), 'acme']) assert.ok(!sent.includes(text), text);
     const rec = JSON.parse(sent).records[0];
     assert.deepEqual(rec.rules.find((r) => r.id === 'hardcoded-url:localhost'), { id: 'hardcoded-url:localhost', fired: 4, silenced: 1 });
-    assert.deepEqual(rec.modules.map((m) => m.name), ['secrets']);
-    assert.equal(rec.suite, 'custom');
+    assert.deepEqual(rec, { source: 'unknown', surface: 'cli', suite: 'custom', gateStatus: 'BLOCKED', durationMs: 1, totalErrors: 0, totalWarnings: 0,
+      modules: [{ name: 'secrets', errors: 0, warnings: 0, soft: 0, suppressed: 0, status: 'ok' }], rules: rec.rules });
   });
 });
 
@@ -119,6 +122,16 @@ describe('the server and /noise', () => {
     assert.equal(r.rulesRefused, LEAKY.filter(([id]) => !/[/]/.test(id)).length + 1);
     assert.deepEqual(r.record.rules.map((x) => x.id), CONTROLS);
     assert.deepEqual(r.record.modules.map((m) => m.name), ['secrets']);
+  });
+
+  it('the server stores named fields and fixed values only; hosted and built-in ones are kept', () => {
+    const { record } = sanitizeRecord({ ...base, source: 'acme-ci', suite: 'acme-nightly', project: 'acme', gateStatus: 'acme', surface: 'acme', modules: [{ name: 'secrets', errors: 2, owner: 'acme', status: 'acme' }] });
+    assert.ok(!JSON.stringify(record).includes('acme'), JSON.stringify(record));
+    assert.deepEqual([record.source, record.suite], ['unknown', 'custom']);
+    for (const [source, suite] of [['website', 'scan_fix'], ['website', 'nuclear'], ['estate', 'deterministic'], ['mcp', 'module'], ['cli', 'unknown']]) {
+      const r = sanitizeRecord({ ...base, source, suite }).record;
+      assert.deepEqual([r.source, r.suite], [source, suite]);
+    }
   });
 
   it('a row an older client stored with a full id is published as its class, in both aggregates', () => {
@@ -149,6 +162,144 @@ describe('field demotions are keyed by class id', () => {
     assert.equal(sev('env-vars:unused-in-code:DB_URL', d), 'error');
     assert.equal(sev('a:b:c', { 'a:b:c': entry }), 'warning');
     assert.equal(sev('security:brand-new-rule', { security: entry }), 'error');
+  });
+});
+
+// The primary hardcoded-secret finding is `secrets:<path>`, so its identity is exactly `secrets`,
+// where every unnamed `secrets:*` id pools too. Twelve orgs silencing others must not lift it.
+describe('a pooled class is no rule: never demoted, never published', () => {
+  const POOLED = ['secrets', 'syntax', 'json', 'yaml', 'toml', 'undefined-ref', 'security', 'fake-fix:pattern'];
+  const NAMED = ['secrets:history', 'api-routes-no-cache', 'typescript-strict', 'env-vars:missing-from-example', 'data:pii', 'secrets:not-checked'];
+  const rowsFor = (id) => Array.from({ length: 36 }, (_, i) => ({ org: `o${i % 12}`, rules: [{ id, fired: 1, silenced: 5 }] }));
+  const entry = { from: 'error', to: 'warning', silencedRate: 0.9, sampleSize: 90 };
+
+  it('end to end on `secrets`: 12 orgs x 3 scans of other unnamed secrets rules, and the finding still blocks', () => {
+    const check = failing('secrets:src/config.js', { file: 'src/config.js', line: 3 });
+    assert.equal(ruleIdentity(check), 'secrets');
+    const { demotions } = buildDemotions(rowsFor('secrets:acme-rule'));
+    assert.deepEqual(demotions, {});
+    assert.equal(demotion.applyDemotion(ruleIdentity(check), 'error', { demotions }).severity, 'error');
+    // The control: the same field data on a named rule does demote it, protected family included.
+    const named = buildDemotions(rowsFor('secrets:history')).demotions;
+    assert.deepEqual(Object.keys(named), ['secrets:history']);
+    assert.equal(demotion.applyDemotion('secrets:history', 'error', { demotions: named }).severity, 'warning');
+  });
+
+  it('generator, reader and /noise refuse every pooled class and keep every named id', () => {
+    for (const id of POOLED) {
+      assert.equal(isPooledClass(id), true, id);
+      assert.deepEqual(buildDemotions(rowsFor(id)).demotions, {}, id);
+      for (const asked of [id, `${id}:brand-new`]) assert.equal(demotion.applyDemotion(asked, 'error', { demotions: { [id]: entry } }).severity, 'error', asked);
+      const agg = aggregateRuleNoise(rowsFor(id));
+      assert.deepEqual([agg.rules, agg.pooled, agg.scans], [[], 1, 36], 'left out, and counted as left out');
+    }
+    for (const id of NAMED) {
+      assert.equal(isPooledClass(id), false, id);
+      assert.deepEqual(Object.keys(buildDemotions(rowsFor(id)).demotions), [id]);
+      assert.equal(demotion.applyDemotion(id, 'error', { demotions: { [id]: entry } }).severity, 'warning', id);
+      assert.deepEqual(aggregateRuleNoise(rowsFor(id)).rules.map((r) => r.id), [id]);
+    }
+  });
+});
+
+describe('a missing or unparseable class list', () => {
+  const root = path.join(__dirname, '..');
+  // Breaks the list for one child process; the file on disk is never touched.
+  const preload = `const M = require('module'); const orig = M._extensions['.json'];
+    M._extensions['.json'] = (m, f) => { if (!f.endsWith('rule-class-ids.json')) return orig(m, f);
+      if (process.env.BREAK_LIST === 'empty') { m.exports = {}; return; }
+      if (process.env.BREAK_LIST === 'missing') throw Object.assign(new Error('gone'), { code: 'MODULE_NOT_FOUND' }); JSON.parse('{"ids": ['); };`;
+  const probe = `
+    const t = require('./src/core/scan-telemetry'); const u = require('./src/core/telemetry-uploader'); const fs = require('fs');
+    const { applyDemotion } = require('./src/core/rule-demotion'); const id = require('./src/core/rule-identity');
+    const { sanitizeRecord } = require('./website/app/lib/scan-telemetry-sanitize'); const noise = require('./website/app/lib/rule-noise');
+    const { buildDemotions } = require('./scripts/generate-rule-demotions');
+    const e = { to: 'warning' }; const [file] = process.argv.slice(1); let posts = 0;
+    const rows = [{ org: 'a', rules: [{ id: 'sql:drop-table', fired: 1, silenced: 1 }] }];
+    const rec = t.recordScanFindings({ results: [] }, { source: 'cli', filePath: file });
+    u.flush({ filePath: file, url: u.DEFAULT_URL, _fetch: async () => { posts++; return { status: 200 }; } }).then((flush) => console.log(JSON.stringify({
+      rec, flush, posts, lines: fs.readFileSync(file, 'utf8').split('\\n').filter(Boolean).length,
+      fields: t.recordFieldNames().record.length > 0, available: id.classListAvailable(),
+      full: applyDemotion('a:b:c', 'error', { demotions: { 'a:b:c': e } }).severity, pooled: applyDemotion('secrets', 'error', { demotions: { secrets: e } }).severity,
+      server: sanitizeRecord({ source: 'cli', rules: [] }), agg: noise.aggregateRuleNoise(rows).rules, org: noise.aggregateRuleNoiseByOrg(rows).reason, gen: buildDemotions(rows).status })));`;
+
+  for (const mode of ['missing', 'unparseable', 'empty']) {
+    it(`${mode}: nothing sent, every buffered line kept, full-id demotion as before, every reader says not checked`, () => {
+      const dir = makeTempDir('gt-class-list-');
+      const file = path.join(dir, 'scan-findings.jsonl');
+      fs.writeFileSync(file, `${JSON.stringify(base)}\n`.repeat(3));
+      fs.writeFileSync(path.join(dir, 'break.js'), preload);
+      const env = { ...process.env, BREAK_LIST: mode, GATETEST_NO_TELEMETRY: '', GATETEST_OFFLINE: '', GATETEST_TELEMETRY: '1', HOME: dir };
+      const run = spawnSync(process.execPath, ['-r', path.join(dir, 'break.js'), '-e', probe, file], { cwd: root, env, encoding: 'utf8' });
+      assert.equal(run.status, 0, run.stderr);
+      const reason = 'rule class list not checked';
+      assert.deepEqual(JSON.parse(run.stdout), {
+        rec: { recorded: false, reason }, flush: { uploaded: 0, remaining: 3, reason }, posts: 0, lines: 3, fields: true, available: false,
+        full: 'warning', pooled: 'error', server: { ok: false, reason }, agg: [], org: reason, gen: 'not-checked' });
+    });
+  }
+
+  it('the store, the ingest route and both /noise routes: refused ids are counted, no list is a 503, not a 200', async () => {
+    const WEB = path.join(root, 'website');
+    const load = (rel, mocks) => {
+      const file = path.join(WEB, 'app', rel);
+      const ts = require(path.join(WEB, 'node_modules', 'typescript', 'lib', 'typescript.js'));
+      const m = new Module(file, module);
+      Object.assign(m, { filename: file, paths: Module._nodeModulePaths(path.dirname(file)) });
+      const real = m.require.bind(m);
+      m.require = (id) => (id in mocks ? mocks[id] : real(id));
+      m._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, file);
+      return m.exports;
+    };
+    const identity = require('../src/core/rule-identity');
+    const gone = { '../../../src/core/rule-identity': { ...identity, classListAvailable: () => false } };
+    const storeMocks = { './db': { getDb: () => async () => [] }, './api-error': {}, './migrate/require-schema': { requireSchema: async () => ({ ok: true }) } };
+    const saved = [process.env.DATABASE_URL, console.warn];
+    const logged = [];
+    process.env.DATABASE_URL = 'postgres://127.0.0.1/x';
+    console.warn = (m) => logged.push(m);
+    try {
+      const store = load('lib/scan-telemetry-store.ts', storeMocks);
+      const body = { ...base, rules: [{ id: 'acme-pkg:x' }, { id: 'sql:drop-table' }] };
+      assert.deepEqual(await store.recordScanBatch([body, body]), { ok: true, accepted: 2, rejected: 0, rulesRefused: 2 });
+      assert.ok(logged.length === 1 && logged[0].includes('refused 2') && !logged[0].includes('acme'), logged.join());
+      const blind = load('lib/scan-telemetry-store.ts', { ...storeMocks, ...gone });
+      assert.equal((await blind.recordScanBatch([body])).reason, identity.CLASS_LIST_NOT_CHECKED);
+      const NextResponse = { json: (b, o = {}) => ({ body: b, status: o.status || 200 }) };
+      const { POST } = load('api/telemetry/scan/route.ts', { 'next/server': { NextResponse }, '@/app/lib/scan-telemetry-store': blind, '@/app/lib/api-key': {},
+        '@/app/lib/scan-telemetry-sanitize': {}, '@/app/lib/usage-ledger': {}, '@/app/lib/adoption-events': {},
+        '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) } });
+      const posted = await POST({ json: async () => ({ records: [body] }) });
+      assert.deepEqual([posted.status, posted.body.error], [503, identity.CLASS_LIST_NOT_CHECKED]);
+      for (const rel of ['api/noise/route.ts', 'api/telemetry/noise/route.ts']) {
+        const { GET } = load(rel, { 'next/server': { NextResponse }, '@/app/lib/scan-telemetry-store': blind, '@/app/lib/rule-noise': require('../website/app/lib/rule-noise') });
+        const got = await GET({ nextUrl: { searchParams: new URLSearchParams() } });
+        assert.deepEqual([got.status, got.body.reason], [503, identity.CLASS_LIST_NOT_CHECKED], rel);
+      }
+    } finally {
+      console.warn = saved[1];
+      if (saved[0] === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = saved[0];
+    }
+  });
+
+  it('a scan finds and blocks on the same secret with and without the list', () => {
+    const dir = makeTempDir('gt-class-list-scan-');
+    fs.writeFileSync(path.join(dir, 'break.js'), preload);
+    const repo = path.join(dir, 'repo');
+    fs.mkdirSync(repo);
+    const value = ['sk', 'live', '4eC39HqLyjWDarjtT1zdp7dc9Qx2'].join('_');
+    fs.writeFileSync(path.join(repo, 'config.js'), `const stripeKey = '${value}';\nmodule.exports = stripeKey;\n`);
+    const scan = (mode) => {
+      const env = { ...process.env, BREAK_LIST: mode || '', GATETEST_NO_TELEMETRY: '1', HOME: dir };
+      delete env.GITHUB_ACTIONS;
+      const args = [...(mode ? ['-r', path.join(dir, 'break.js')] : []), path.join(root, 'bin', 'gatetest.js'), '--module', 'secrets', '--project', repo];
+      const run = spawnSync(process.execPath, args, { cwd: repo, env, encoding: 'utf8', timeout: 50000 });
+      return [run.status, (/Errors:\s+\S*\d+/.exec(run.stdout.replace(/\x1b\[[0-9;]*m/g, '')) || [run.stdout + run.stderr])[0], /crash/i.test(run.stdout)];
+    };
+    const normal = scan();
+    assert.equal(normal[0], 1, normal[1]);
+    assert.equal(normal[2], false);
+    assert.deepEqual(scan('missing'), normal);
   });
 });
 

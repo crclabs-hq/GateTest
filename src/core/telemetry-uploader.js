@@ -28,6 +28,7 @@ const fs   = require('fs');
 const path = require('path');
 
 const { SCAN_FINDINGS_FILE, telemetryEnabled, narrowRecord } = require('./scan-telemetry');
+const { classListAvailable, CLASS_LIST_NOT_CHECKED } = require('./rule-identity');
 const { DEFAULT_SITE_URL, resolveSiteUrl } = require('./site-url');
 const { isOffline } = require('./offline');
 const { resolveInstallId } = require('./install-id');
@@ -133,6 +134,8 @@ async function flush(opts = {}) {
 
     let lines = _readLines(filePath);
     if (lines.length === 0) return { uploaded: 0, remaining: 0, reason: 'empty' };
+    // No class list, no way to tell our ids from a customer's: send nothing, keep every line.
+    if (!classListAvailable()) return { uploaded: 0, remaining: lines.length, reason: CLASS_LIST_NOT_CHECKED };
 
     // Bound the buffer first — drop the oldest beyond the cap so a long
     // offline stretch can't grow the file unboundedly.

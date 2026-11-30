@@ -2,7 +2,8 @@
 'use strict';
 /**
  * Generates src/core/rule-class-ids.json: every rule CLASS id telemetry may
- * carry, plus the names of the built-in modules and suites.
+ * carry, plus the names of the built-in modules and suites. `whole` is the ids that are a root or
+ * a prefix of other ids AND a rule of their own, emitted exactly so (`isPooledClass` reads it).
  *
  * `classRuleId` (src/core/rule-identity.js) reduces an identity to its longest
  * prefix in this list, so `dependencies:wildcard:bundler:solid_queue` is sent
@@ -174,16 +175,24 @@ function buildIds(constructors, values) {
   return [...ids].sort();
 }
 
+/** The ids our source emits exactly; a root also needs no `root:${...}`, which would pool into it. */
+function wholeIds(constructors) {
+  const isParent = new Set(constructors.flatMap(({ segs }) => segs.slice(1).map((_, i) => segs.slice(0, i + 1).join(':'))));
+  const pooledRoots = new Set(constructors.filter(({ segs }) => segs.length > 1 && isDynamic(segs[1])).map(({ segs }) => segs[0]));
+  return constructors.filter(({ segs }) => !segs.some(isDynamic) && (segs.length === 1 ? !pooledRoots.has(segs[0]) : isParent.has(segs.join(':'))))
+    .map(({ segs }) => segs.join(':')).sort();
+}
+
 function generate(enumHeads = ENUM_HEADS) {
   const sources = new Map(trackedSources(SRC).map((f) => [f, readSource(f)]));
   const constructors = extractConstructors(sources);
   const { values, stale } = enumValues(constructors, sources, enumHeads);
   // 'smart' is computed (config.js suiteNames); 'module' is what the CLI and MCP record for a --module run.
   const suites = [...Object.keys(DEFAULT_CONFIG.suites), 'module', 'smart'].sort();
-  const data = { modules: Object.keys(BUILT_IN_MODULES).sort(), suites, ids: buildIds(constructors, values) };
+  const data = { modules: Object.keys(BUILT_IN_MODULES).sort(), suites, whole: wholeIds(constructors), ids: buildIds(constructors, values) };
   // One line per first letter: a rule change touches one line.
   const rows = [...new Set(data.ids.map((id) => id[0]))].map((c) => data.ids.filter((id) => id[0] === c)).map((ids) => `  ${JSON.stringify(ids).slice(1, -1)}`).join(',\n');
-  const text = `{\n"modules": ${JSON.stringify(data.modules)},\n"suites": ${JSON.stringify(suites)},\n"ids": [\n${rows}\n]}\n`;
+  const text = `{\n"modules": ${JSON.stringify(data.modules)},\n"suites": ${JSON.stringify(suites)},\n"whole": ${JSON.stringify(data.whole)},\n"ids": [\n${rows}\n]}\n`;
   return { text, data, stale, constructors };
 }
 
