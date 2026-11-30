@@ -14,6 +14,10 @@
  * `interprocedural.notChecked`, never silently dropped.
  */
 
+const path = require('node:path');
+const { isTestPath } = require('./test-paths');
+const { funcLiteralBody } = require('./go-block-walker');
+
 const MAX_FUNCS = 1500;
 const MAX_FN_TOKENS = 4000;
 const MAX_ROUNDS = 8;
@@ -64,6 +68,13 @@ function findFunctions(tokens, pairs, h) {
   return fns;
 }
 
+// Bodies of the func literals inside a function: their `return` is not the function's own.
+function literalBodies(tokens, start, end, pairs) {
+  const out = [];
+  for (let i = start; i < end; i += 1) { const b = funcLiteralBody(tokens, i, end, pairs); if (b >= 0) { out.push([b, pairs[b]]); i = pairs[b]; } }
+  return out;
+}
+
 // Called from analyzeBlock for every statement while a function body is being summarised.
 function noteStatement(tokens, s, e, pairs, imp, ctx, h) {
   if (!ctx.collect || tokens[s].type !== 'ident') return;
@@ -77,7 +88,7 @@ function noteStatement(tokens, s, e, pairs, imp, ctx, h) {
     const lits = v === 'case' ? h.splitTopLevel(tokens, s + 1, colon, pairs, ',') : [];
     ctx.allowCase = lits.length > 0 && lits.every(([a, b]) => h.isPureStr(tokens, a, b));
     if (colon + 1 < e) noteStatement(tokens, colon + 1, e, pairs, imp, ctx, h);
-  } else if (v === 'return') {
+  } else if (v === 'return' && !ctx.collect.literals.some(([o, c]) => s > o && s < c)) {
     for (const [a, b] of h.splitTopLevel(tokens, s + 1, e, pairs, ',')) {
       const [ra, rb] = h.trimRange(tokens, a, b);
       if (ctx.allowCase && rb - ra === 1 && tokens[ra].value === ctx.switchTag) continue;
@@ -91,7 +102,8 @@ function noteUnchecked(ip, t) {
 }
 
 // Taint of a call to a summarised package function: null when the call is not one.
-function callTaint(tokens, i, end, pairs, scope, imp, h) {
+// `withParams` also follows the advisory string-parameter names (never a proven source).
+function callTaint(tokens, i, end, pairs, scope, imp, h, withParams = false) {
   const ip = scope.ip;
   const t = tokens[i];
   if (!ip || t.type !== 'ident' || (i > 0 && tokens[i - 1].value === '.') || i + 1 >= end || tokens[i + 1].value !== '(' || pairs[i + 1] <= i + 1) return null;
@@ -100,9 +112,9 @@ function callTaint(tokens, i, end, pairs, scope, imp, h) {
   const close = pairs[i + 1];
   const args = h.splitTopLevel(tokens, i + 2, close, pairs, ',');
   for (let k = 0; k < args.length; k += 1) {
-    const src = h.exprTaintSource(tokens, args[k][0], args[k][1], pairs, scope, imp);
+    const src = h.exprTaintSource(tokens, args[k][0], args[k][1], pairs, scope, imp, withParams);
     if (!src) continue;
-    if (!sum) { noteUnchecked(ip, t); return { src, next: close }; }
+    if (!sum) { if (!withParams) noteUnchecked(ip, t); return { src, next: close }; }
     if (sum.retParams.has(k)) return { src, next: close };
   }
   return { src: null, next: close };
@@ -134,7 +146,7 @@ function summariseParam(tokens, pairs, imp, fn, idx, h, ip, sum) {
   const pname = fn.params[idx];
   const ctx = h.mkCtx(fn.start, h.isSensitiveName(fn.name));
   ctx.scope.ip = ip;
-  ctx.collect = { ret: false };
+  ctx.collect = { ret: false, literals: fn.literals };
   const marker = `param:${fn.name}.${pname}`;
   ctx.scope.tainted.set(pname, marker);
   const found = [];
@@ -149,7 +161,7 @@ function summariseParam(tokens, pairs, imp, fn, idx, h, ip, sum) {
 
 // Round 1 visits every function; later rounds only the functions that mention a function whose summary just changed.
 function summarise(tokens, pairs, imp, fns, h, ip) {
-  for (const fn of fns) fn.idents = new Set(tokens.slice(fn.start, fn.end).filter((t) => t.type === 'ident').map((t) => t.value));
+  for (const fn of fns) { fn.idents = new Set(tokens.slice(fn.start, fn.end).filter((t) => t.type === 'ident').map((t) => t.value)); fn.literals = literalBodies(tokens, fn.start, fn.end, pairs); }
   let dirty = null;
   let stable = false;
   for (let round = 0; round < MAX_ROUNDS && !stable; round += 1) {
@@ -211,4 +223,18 @@ function seedCallbackParams(ip, fnName, scope) {
   for (const p of (ip && ip.seeds.get(fnName)) || []) scope.tainted.set(p, `callback-param:${fnName}.${p}`);
 }
 
-module.exports = { buildInterproc, noteStatement, callTaint, wrapperSinks, seedCallbackParams };
+// One summary set per directory (a Go package), built from its non-test files; too large a package is analysed per file.
+function packageSummaries(texts, h) {
+  const byDir = new Map();
+  for (const { rel, tokens } of texts) if (!isTestPath(rel)) byDir.set(path.posix.dirname(rel), [...(byDir.get(path.posix.dirname(rel)) || []), tokens]);
+  const out = new Map();
+  for (const [dir, toks] of byDir) {
+    const t = toks.flat();
+    if (toks.length < 2 || t.length > 400000) continue;
+    const pr = h.buildPairMap(t);
+    out.set(dir, buildInterproc(t, pr, h.parseGoImports(t, pr), h));
+  }
+  return out;
+}
+
+module.exports = { buildInterproc, noteStatement, callTaint, wrapperSinks, seedCallbackParams, packageSummaries };

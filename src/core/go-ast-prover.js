@@ -10,7 +10,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDir } = require('./walk-excludes');
 const { isTestPath } = require('./test-paths');
-const { buildInterproc, noteStatement, callTaint, wrapperSinks, seedCallbackParams } = require('./go-interproc');
+const { sprintfNumericOnly } = require('./go-sprintf-numeric');
+const { sprintfNamesOnly, queryNamesOnly } = require('./go-sql-name-position');
+const { BLOCK_KW, findAssign, opensHeader, nestedBodies, withBlockScope } = require('./go-block-walker');
+const { buildInterproc, noteStatement, callTaint, wrapperSinks, seedCallbackParams, packageSummaries } = require('./go-interproc');
 
 const THREE_OPS = new Set(['...', '<<=', '>>=', '&^=']);
 const TWO_OPS = new Set([':=', '==', '!=', '<=', '>=', '&&', '||', '<-', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<', '>>', '&^']);
@@ -23,7 +26,6 @@ const SHELL_BINS = new Set(['sh', '/bin/sh', 'bash', '/bin/bash', 'zsh', '/bin/z
 const SHELL_FLAGS = new Set(['-c', '-lc', '/c', '/C', '-Command', '-command']);
 const NUM_CASTS = new Set(['int', 'int8', 'int16', 'int32', 'int64', 'uint', 'uint8', 'uint16', 'uint32', 'uint64', 'float32', 'float64', 'bool', 'uintptr']);
 const STRCONV_SAN = new Set(['Atoi', 'ParseInt', 'ParseUint', 'ParseFloat', 'ParseBool']);
-const BLOCK_KW = new Set(['if', 'else', 'for', 'switch', 'select', 'func', 'defer', 'go']);
 const CRYPTO_WORDS = ['password', 'passwd', 'pwd', 'token', 'auth', 'sign', 'secret', 'hmac', 'session', 'jwt', 'credential', 'apikey', 'bearer', 'csrf', 'otp', 'pin'];
 
 const isIdentStart = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c >= 0x80;
@@ -172,11 +174,27 @@ function isSanitizerCall(tokens, i, end, imp) {
   return -1;
 }
 
-function exprTaintSource(tokens, start, end, pairs, scope, imp) {
+// `string` params of the enclosing func: not proof of a request source, so they seed only the advisory SQL rule.
+function goStringParams(tokens, pairs, open) {
+  const names = [];
+  if (!tokens[open] || tokens[open].value !== '(' || pairs[open] <= open) return names;
+  let pending = [];
+  for (const [a, b] of splitTopLevel(tokens, open + 1, pairs[open], pairs, ',')) {
+    const [ta, tb] = trimRange(tokens, a, b);
+    if (tb - ta >= 1 && tokens[ta].type === 'ident') pending.push(tokens[ta].value);
+    if (tb - ta === 1) continue;
+    const openTyped = (tb - ta === 2 && (tokens[ta + 1].value === 'string' || tokens[ta + 1].value === 'any')) || (tb - ta === 4 && tokens[ta + 1].value === 'interface' && tokens[ta + 3].value === '}');
+    if (openTyped) names.push(...pending.filter((n) => n !== '_'));
+    pending = [];
+  }
+  return names;
+}
+
+function exprTaintSource(tokens, start, end, pairs, scope, imp, withParams = false) {
   for (let i = start; i < end; i += 1) {
     const t = tokens[i];
     if (t.type === 'newline') continue;
-    const ct = callTaint(tokens, i, end, pairs, scope, imp, HELPERS);
+    const ct = callTaint(tokens, i, end, pairs, scope, imp, HELPERS, withParams);
     if (ct) { if (ct.src) return ct.src; i = pairs[i + 1]; continue; }
     const san = isSanitizerCall(tokens, i, end, imp);
     if (san >= 0 && pairs[san] > san) { i = pairs[san]; continue; }
@@ -191,6 +209,7 @@ function exprTaintSource(tokens, start, end, pairs, scope, imp) {
       if (REQ_METHODS.has(m) || (t.value === 'mux' && m === 'Vars') || (t.value === 'chi' && m === 'URLParam')) return `${t.value}.${m}`;
     }
     if (t.type === 'ident' && (!prev || prev.value !== '.') && (!next || next.value !== ':') && scope.tainted.has(t.value)) return scope.tainted.get(t.value);
+    if (withParams && t.type === 'ident' && (!prev || prev.value !== '.') && (!next || next.value !== ':') && scope.ptainted.has(t.value)) return t.value;
   }
   return null;
 }
@@ -201,7 +220,7 @@ function hasDynamicConcat(tokens, start, end, pairs, imp) {
     const t = tokens[i];
     if (t.value === '+') plus = true;
     if (t.type === 'ident') {
-      if (isPkg(t.value, imp, 'fmt', 'fmt') && i + 3 < end && tokens[i + 1].value === '.' && tokens[i + 2].value === 'Sprintf' && tokens[i + 3].value === '(' && pairs[i + 3] > i + 3 && splitTopLevel(tokens, i + 4, pairs[i + 3], pairs, ',').length >= 2) return true;
+      if (isPkg(t.value, imp, 'fmt', 'fmt') && i + 3 < end && tokens[i + 1].value === '.' && tokens[i + 2].value === 'Sprintf' && tokens[i + 3].value === '(' && pairs[i + 3] > i + 3 && splitTopLevel(tokens, i + 4, pairs[i + 3], pairs, ',').length >= 2 && !sprintfNumericOnly(tokens, pairs, i + 3, (a, b) => splitTopLevel(tokens, a, b, pairs, ',')) && !sprintfNamesOnly(tokens, pairs, i + 3, (a, b) => splitTopLevel(tokens, a, b, pairs, ','))) return true;
       ident = true;
     }
   }
@@ -218,12 +237,13 @@ function hasGuardBefore(tokens, fnStart, sinkIdx, imp) {
 }
 
 function splitStatements(tokens, start, end, pairs) {
-  const stmts = []; let cur = start;
+  const stmts = []; let cur = start; let header = false; let braced = false;
   for (let i = start; i < end; i += 1) {
     const t = tokens[i];
-    if ((t.value === '(' || t.value === '[' || t.value === '{') && pairs[i] > i && pairs[i] < end) { i = pairs[i]; continue; }
+    if (i === cur) { header = opensHeader(tokens, i); braced = false; }
+    if ((t.value === '(' || t.value === '[' || t.value === '{') && pairs[i] > i && pairs[i] < end) { braced = braced || t.value === '{'; i = pairs[i]; continue; }
     if (t.value === ':' && i > cur && tokens[cur].type === 'ident' && (tokens[cur].value === 'case' || tokens[cur].value === 'default')) { stmts.push([cur, i + 1]); cur = i + 1; continue; }
-    if (t.value === ';' || t.type === 'newline') {
+    if ((t.value === ';' && !(header && !braced)) || t.type === 'newline') {
       if (t.type === 'newline' && i > cur && CONT_OPS.has(tokens[i - 1].value)) continue;
       const [s, e] = trimRange(tokens, cur, i);
       if (e > s) stmts.push([s, e]);
@@ -235,27 +255,19 @@ function splitStatements(tokens, start, end, pairs) {
   return stmts;
 }
 
-function findAssign(tokens, start, end, pairs) {
-  for (let i = start; i < end; i += 1) {
-    const v = tokens[i].value;
-    if ((v === '(' || v === '[' || v === '{') && pairs[i] > i && pairs[i] < end) { i = pairs[i]; continue; }
-    if (v === ':=' || v === '=' || v === '+=') return { idx: i, op: v };
-  }
-  return null;
-}
-
-function emitFinding(ctx, findings, rule, line, source, sink, message, suggestion) {
+function emitFinding(ctx, findings, rule, line, source, sink, message, suggestion, standing) {
   const key = `${rule}|${line}|${sink}`;
   if (ctx.seen.has(key)) return;
   ctx.seen.add(key);
-  findings.push({ rule, severity: 'error', file: ctx.filePath, line, source, sink, message, suggestion });
+  findings.push({ rule, severity: standing === 'ADVISORY' ? 'warning' : 'error', ...(standing ? { standing } : {}), file: ctx.filePath, line, source, sink, message, suggestion });
 }
 
 function scanStatement(tokens, start, end, pairs, imp, ctx, findings, lhsSens, lhsTargets) {
   const isBlockStmt = tokens[start].type === 'ident' && BLOCK_KW.has(tokens[start].value);
+  const walked = new Set(nestedBodies(tokens, start, end, pairs).map(([o]) => o));
   for (let i = start; i < end; i += 1) {
     const t = tokens[i];
-    if (isBlockStmt && t.value === '{' && pairs[i] > i && pairs[i] < end) { i = pairs[i]; continue; }
+    if ((isBlockStmt || walked.has(i)) && t.value === '{' && pairs[i] > i && pairs[i] < end) { i = pairs[i]; continue; }
     if (!ctx.isTestFile && t.type === 'ident' && i + 3 < end && tokens[i + 1].value === '.' && tokens[i + 2].value === 'Config' && tokens[i + 3].value === '{'
       && isPkg(t.value, imp, 'crypto/tls', 'tls') && pairs[i + 3] > i + 3) {
       for (const [fa, fb] of splitTopLevel(tokens, i + 4, pairs[i + 3], pairs, ',')) {
@@ -281,6 +293,11 @@ function scanStatement(tokens, start, end, pairs, imp, ctx, findings, lhsSens, l
       if (q && !isPureStr(tokens, q[0], q[1])) {
         const src = exprTaintSource(tokens, q[0], q[1], pairs, ctx.scope, imp);
         if (src) emitFinding(ctx, findings, 'security:go-sql-concat', tokens[i + 2].line, src, sink, `Untrusted input (${src}) reaches ${sink}() via dynamic SQL construction`, 'Use parameterized placeholders ($1 / ?) and pass values as separate arguments.');
+        else if (!ctx.isTestFile) {
+          const pname = exprTaintSource(tokens, q[0], q[1], pairs, ctx.scope, imp, true);
+          const entry = pname && ctx.scope.ptainted.get(pname);
+          if (entry && (entry.built || hasDynamicConcat(tokens, q[0], q[1], pairs, imp)) && !queryNamesOnly(tokens, pairs, q[0], q[1], (x, y) => splitTopLevel(tokens, x, y, pairs, ','))) emitFinding(ctx, findings, 'security:go-sql-param-format', tokens[i + 2].line, `param:${entry.param}`, sink, `String parameter "${entry.param}" is formatted into the SQL passed to ${sink}() (source not proven: advisory)`, 'Use parameterized placeholders ($1 / ?) and pass the parameter as a separate argument.', 'ADVISORY');
+        }
       }
     }
     if (isPkg(recv, imp, 'os/exec', 'exec') && (fn === 'Command' || fn === 'CommandContext')) {
@@ -350,11 +367,16 @@ function analyzeBlock(tokens, start, end, pairs, imp, ctx, findings) {
         for (let k = 0; k < lhsTargets.length; k += 1) {
           const name = lhsTargets[k];
           if (name === '_') continue;
+          if (assign.op === ':=' && ctx.scope.declared) ctx.scope.declared.add(name);
           const [ra, rb] = rhsParts.length === lhsTargets.length ? rhsParts[k] : [rhsStart, sEnd];
           const [tra, trb] = trimRange(tokens, ra, rb);
           const src = exprTaintSource(tokens, tra, trb, pairs, ctx.scope, imp);
           if (src) ctx.scope.tainted.set(name, src);
           else if (assign.op !== '+=') ctx.scope.tainted.delete(name);
+          const pSrc = exprTaintSource(tokens, tra, trb, pairs, ctx.scope, imp, true);
+          const pPrev = pSrc && ctx.scope.ptainted.get(pSrc);
+          if (pSrc && !src) ctx.scope.ptainted.set(name, { param: pPrev ? pPrev.param : pSrc, built: Boolean(pPrev && pPrev.built) || hasDynamicConcat(tokens, tra, trb, pairs, imp) });
+          else if (assign.op !== '+=') ctx.scope.ptainted.delete(name);
           if (trb - tra === 1 && (tokens[tra].value === 'true' || tokens[tra].value === 'false')) ctx.scope.bools.set(name, tokens[tra].value === 'true');
           else ctx.scope.bools.delete(name);
           if (trb - tra >= 4 && tokens[tra].type === 'ident' && tokens[tra + 1].value === '.' && tokens[tra + 2].value === 'New' && tokens[tra + 3].value === '(') {
@@ -373,16 +395,17 @@ function analyzeBlock(tokens, start, end, pairs, imp, ctx, findings) {
         }
       }
     }
+    for (const [o, c] of nestedBodies(tokens, sStart, sEnd, pairs)) withBlockScope(ctx.scope, () => analyzeBlock(tokens, o + 1, c, pairs, imp, ctx, findings));
     scanStatement(tokens, sStart, sEnd, pairs, imp, ctx, findings, lhsSens, lhsTargets);
     if (tokens[sStart].type === 'ident' && BLOCK_KW.has(tokens[sStart].value)) {
       for (let i = sStart; i < sEnd; i += 1) {
-        if (tokens[i].value === '{' && pairs[i] > i && pairs[i] < sEnd) { analyzeBlock(tokens, i + 1, pairs[i], pairs, imp, ctx, findings); i = pairs[i]; }
+        if (tokens[i].value === '{' && pairs[i] > i && pairs[i] < sEnd) { withBlockScope(ctx.scope, () => analyzeBlock(tokens, i + 1, pairs[i], pairs, imp, ctx, findings)); i = pairs[i]; }
       }
     }
   }
 }
 
-const makeCtx = (filePath, fnStart, fnSensitive, extra) => ({ filePath, isTestFile: isTestPath(String(filePath || 'main.go')), fnStart, fnSensitive, reportedWeakPkgs: new Set(), seen: new Set(), scope: { tainted: new Map(), bools: new Map(), weakHashes: new Map(), ip: null }, ...extra });
+const makeCtx = (filePath, fnStart, fnSensitive, extra) => ({ filePath, isTestFile: isTestPath(String(filePath || 'main.go')), fnStart, fnSensitive, reportedWeakPkgs: new Set(), seen: new Set(), scope: { tainted: new Map(), ptainted: new Map(), bools: new Map(), weakHashes: new Map(), ip: null }, ...extra });
 const HELPERS = { splitTopLevel, trimRange, isPureStr, exprTaintSource, analyzeBlock, isSensitiveName, tokenizeGo, buildPairMap, parseGoImports, mkCtx: (fnStart, sens) => makeCtx('package.go', fnStart, sens) };
 
 function analyzeGoSource(source, filePath = 'main.go', _opts = {}) {
@@ -399,7 +422,7 @@ function analyzeGoSource(source, filePath = 'main.go', _opts = {}) {
   const reportedWeakPkgs = new Set();
   const seen = new Set();
   const ip = _opts.ip || buildInterproc(tokens, pairs, imp, { ...HELPERS, mkCtx: (fnStart, sens) => makeCtx(filePath, fnStart, sens) });
-  const mkCtx = (fnStart, fnSensitive) => { const c = makeCtx(filePath, fnStart, fnSensitive, { reportedWeakPkgs, seen }); c.scope.ip = ip; return c; };
+  const mkCtx = (fnStart, fnSensitive, params = []) => { const c = makeCtx(filePath, fnStart, fnSensitive, { reportedWeakPkgs, seen }); c.scope.ip = ip; for (const n of params) c.scope.ptainted.set(n, { built: false, param: n }); return c; };
   const nc0 = ip.notChecked.length;
   const pkgCtx = mkCtx(0, false);
   let fnCount = 0;
@@ -407,9 +430,10 @@ function analyzeGoSource(source, filePath = 'main.go', _opts = {}) {
     if (tokens[i].type === 'ident' && tokens[i].value === 'func') {
       let j = i + 1;
       if (j < tokens.length && tokens[j].value === '(' && pairs[j] > j) j = pairs[j] + 1;
+      const paramOpen = j;
       const fnName = j < tokens.length && tokens[j].type === 'ident' ? tokens[j].value : '';
       while (j < tokens.length && tokens[j].value !== '{' && tokens[j].type !== 'newline' && tokens[j].value !== ';') { if (tokens[j].value === '(' && pairs[j] > j) j = pairs[j]; j += 1; }
-      if (j < tokens.length && tokens[j].value === '{' && pairs[j] > j) { fnCount += 1; const fc = mkCtx(j + 1, isSensitiveName(fnName)); seedCallbackParams(ip, fnName, fc.scope); analyzeBlock(tokens, j + 1, pairs[j], pairs, imp, fc, findings); i = pairs[j] + 1; continue; }
+      if (j < tokens.length && tokens[j].value === '{' && pairs[j] > j) { fnCount += 1; const fc = mkCtx(j + 1, isSensitiveName(fnName), goStringParams(tokens, pairs, fnName ? paramOpen + 1 : paramOpen)); seedCallbackParams(ip, fnName, fc.scope); analyzeBlock(tokens, j + 1, pairs[j], pairs, imp, fc, findings); i = pairs[j] + 1; continue; }
     }
     let stmtEnd = i;
     while (stmtEnd < tokens.length) {
@@ -429,20 +453,6 @@ function analyzeGoSource(source, filePath = 'main.go', _opts = {}) {
     }
   }
   return { ok: findings.length === 0, status: findings.length > 0 ? 'BLOCKED' : 'PASSED', file: filePath, findings, stats: { tokens: tokens.length, functions: fnCount, parseMs }, interprocedural: { summarised: ip.fns.size, notChecked: ip.notChecked.slice(nc0), notes: ip.notes } };
-}
-
-// One summary set per directory (a Go package), built from its non-test files; too large a package is analysed per file.
-function packageSummaries(texts) {
-  const byDir = new Map();
-  for (const { rel, tokens } of texts) if (!isTestPath(rel)) byDir.set(path.posix.dirname(rel), [...(byDir.get(path.posix.dirname(rel)) || []), tokens]);
-  const out = new Map();
-  for (const [dir, toks] of byDir) {
-    const t = toks.flat();
-    if (toks.length < 2 || t.length > 400000) continue;
-    const pr = buildPairMap(t);
-    out.set(dir, buildInterproc(t, pr, parseGoImports(t, pr), HELPERS));
-  }
-  return out;
 }
 
 function analyzeGoDirectory(targetDir, opts = {}) {
@@ -477,7 +487,7 @@ function analyzeGoDirectory(targetDir, opts = {}) {
       { const buf = fs.readFileSync(absPath, 'utf8'); texts.push({ rel, buf, tokens: tokenizeGo(buf) }); }
     } catch (err) { skippedFiles.push({ file: rel, reason: err.code || err.message }); }
   }
-  const pkgIps = packageSummaries(texts);
+  const pkgIps = packageSummaries(texts, HELPERS);
   for (const { rel, buf, tokens } of texts) {
     const res = analyzeGoSource(buf, rel, { ...opts, tokens, ip: pkgIps.get(path.posix.dirname(rel)) });
     files.push(res);

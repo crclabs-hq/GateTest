@@ -125,6 +125,24 @@ describe('AST SSRF Prover — control pairs for structural blind spots', () => {
     assert.deepEqual(res.findings.map((f) => f.line).sort((a, b) => a - b), [5, 9]);
   });
 
+  it('TypeScript: an if branch the normaliser does not model (loop, break, continue) never crashes the walk, and a real sink beside it still fires', () => {
+    const ts = loadTs();
+    assert.ok(ts, 'TypeScript compiler available in workspace');
+    const tsCode = [
+      'export async function run(req: { query: { host: string; skip: string } }, items: string[]) {',
+      '  if (req.query.skip) for (const i of items) { void i; }',
+      '  if (req.query.skip) break_out();',
+      '  for (const i of items) { if (i) continue; else break; }',
+      '  const { host: upstream } = req.query;',
+      '  return fetch(`https://${upstream}/health`);',
+      '}',
+      'function break_out() {}',
+    ].join('\n');
+    const res = analyzeSsrfAst(tsCode, 'src/branches.ts', { ts });
+    assert.equal(res.status, 'analyzed');
+    assert.deepEqual(res.findings.map((f) => f.line), [6]);
+  });
+
   it('templateHoleControlsHost classifies host vs path/query accurately', () => {
     assert.equal(templateHoleControlsHost([{ value: { cooked: '' } }, { value: { cooked: '/api' } }], 0), true);
     assert.equal(templateHoleControlsHost([{ value: { cooked: 'https://' } }, { value: { cooked: '/v1' } }], 0), true);
