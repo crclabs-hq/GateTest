@@ -45,6 +45,23 @@ describe('launchBrowser', () => {
     assert.deepEqual(fs.readdirSync(parent), [], 'the private dir and the scratch in it are gone');
   });
 
+  test("Playwright's own temp dirs go into the private dir and are gone when the launch fails; any other mkdtemp is untouched", async () => {
+    const parent = parentOf(); const elsewhere = parentOf(); const seen = [];
+    const engine = {
+      async launch() {
+        await new Promise((r) => setImmediate(r));
+        for (const name of ['playwright-artifacts-', 'playwright_chromiumdev_profile-', 'gt-other-']) seen.push(await fs.promises.mkdtemp(path.join(elsewhere, name)));
+        throw new Error("Executable doesn't exist"); // as Playwright does: both dirs made, then nothing to run
+      },
+    };
+    const outside = fs.promises.mkdtemp(path.join(elsewhere, 'playwright-artifacts-'));
+    await assert.rejects(launchBrowser(engine, {}, { tmpParent: parent }), /doesn't exist/);
+    assert.ok(seen[0].startsWith(parent) && seen[1].startsWith(parent), seen.join(' '));
+    assert.deepEqual(fs.readdirSync(parent), [], 'both went with the private dir');
+    assert.deepEqual(fs.readdirSync(elsewhere).sort(), [path.basename(await outside), path.basename(seen[2])].sort(), 'control: a mkdtemp that is not this launch\'s stays where it was asked');
+    await fs.promises.rm(await fs.promises.mkdtemp(path.join(elsewhere, 'playwright-artifacts-')), { recursive: true });
+  });
+
   test('control: caller env is kept, headless option passes through', async () => {
     const eng = fakeEngine(); const parent = parentOf();
     const b = await launchBrowser(eng, { headless: true, env: { FOO: 'bar' } }, { tmpParent: parent });

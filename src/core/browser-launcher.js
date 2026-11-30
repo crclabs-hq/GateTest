@@ -17,6 +17,9 @@
  *   - `close()` is idempotent, awaited, and removes the dir even when the close itself throws;
  *   - a launch raced against a deadline that loses is still closed (and its dir removed) when
  *     it eventually resolves, so an abandoned launch never keeps a browser alive;
+ *   - the dirs Playwright itself makes in THIS process's temp dir (artifacts, profile) go into the
+ *     private dir too: it leaves both behind when the browser binary is missing, and for a moment
+ *     after a timed-out launch (measured 2026-11-30);
  *   - dirs of browsers never closed are swept synchronously at process exit.
  *
  * Callers wrap the result in guardBrowser() as before: that patches newContext/newPage only and
@@ -26,12 +29,28 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { AsyncLocalStorage } = require('node:async_hooks');
 
 const DIR_PREFIX = 'gt-browser-';
 const LATE_GRACE_MS = 5000; // beyond Playwright's own launch timeout before the launch is abandoned
 const DISCONNECT_WAIT_MS = 2000; // bound on waiting for 'disconnected' after close()
+const PLAYWRIGHT_TEMP = /^playwright(?:_\w+dev_profile|-artifacts)-$/; // the prefixes Playwright hands to mkdtemp
 const pending = new Set();
+const launchDir = new AsyncLocalStorage(); // the private dir of the launch in this async context
 let exitHooked = false;
+
+/** Playwright's own temp dirs have no launch option for both: send the ones made inside OUR launch, and no other mkdtemp, to its dir. */
+function ownPlaywrightTemp(fsp) {
+  const real = fsp.mkdtemp;
+  if (real.gatetestOwned) return;
+  const owned = (prefix, ...rest) => {
+    const dir = launchDir.getStore();
+    const name = path.basename(String(prefix));
+    return real.call(fsp, dir && PLAYWRIGHT_TEMP.test(name) ? path.join(dir, name) : prefix, ...rest);
+  };
+  owned.gatetestOwned = true;
+  fsp.mkdtemp = owned;
+}
 
 /** Synchronous: runs from process 'exit' (and from tests). A dir stays in `pending` until it is really gone. */
 function sweepPending() {
@@ -133,7 +152,8 @@ async function launchBrowser(engine, options = {}, seams = {}) {
   const env = { ...process.env, ...(options.env || {}), TMPDIR: dir, TMP: dir, TEMP: dir };
   let browser;
   try {
-    const launching = Promise.resolve(engine.launch({ ...options, env }));
+    ownPlaywrightTemp(fs.promises);
+    const launching = launchDir.run(dir, () => Promise.resolve(engine.launch({ ...options, env })));
     const deadline = (options.timeout || 30000) + (seams.graceMs === undefined ? LATE_GRACE_MS : seams.graceMs);
     browser = await raceDeadline(launching, deadline, (late) => closeAbandoned(late, dir, fsp, wait));
   } catch (err) {
