@@ -1399,7 +1399,7 @@ async function runFullEngineInChildOnce(opts) {
     const progress = makeProgressTracker();
     const annotate = (err) => {
       const snap = progress.snapshot();
-      Object.assign(err, snap);
+      Object.assign(err, snap, { childHeapMb: heapMb });
       const mem = lastMem ? `; last child memory ${Math.round(lastMem.heapUsed / 1048576)} MB heap, ${Math.round(lastMem.rss / 1048576)} MB rss of a ${heapMb} MB limit` : '';
       const text = progressSummary(snap);
       err.threadKilled = `${err.threadKilled}${text ? `; ${text}` : ''}${mem}`;
