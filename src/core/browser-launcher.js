@@ -70,6 +70,17 @@ async function removeDir(dir, fsp) {
 }
 
 /**
+ * A launch that failed: Playwright rejects first and can still create its profile afterwards (measured
+ * 2026-11-30, a 60 ms timeout: the removed dir came back 4 of 4). So the dir stays tracked, for the exit
+ * sweep, until a second removal after the grace has had the last word.
+ */
+async function removeFailed(dir, fsp, graceMs = LATE_GRACE_MS) {
+  await removeDir(dir, fsp);
+  pending.add(dir);
+  setTimeout(removeDir, graceMs, dir, fsp).unref();
+}
+
+/**
  * After close(), wait (bounded) for Playwright's 'disconnected' event if the browser still reports
  * connected. Playwright exposes no child-process handle on a Browser, so this is the only exit
  * signal available; on timeout carry on to the removal (the dir stays pending if that fails too).
@@ -132,7 +143,7 @@ function raceDeadline(launching, deadlineMs, abandon) {
 
 /** A launch that lost its race: close it when it lands, then remove its dir. */
 async function closeAbandoned(late, dir, fsp, wait) {
-  if (!late || typeof late.close !== 'function') return removeDir(dir, fsp);
+  if (!late || typeof late.close !== 'function') return removeFailed(dir, fsp, wait.graceMs);
   ownClose(late, dir, fsp, wait);
   try { await late.close(); } catch { /* error-ok — nobody is waiting for this browser; close() still removed its dir */ }
 }
@@ -147,7 +158,7 @@ async function launchBrowser(engine, options = {}, seams = {}) {
   const fsp = seams.fsp || fs.promises;
   const dir = await fsp.mkdtemp(path.join(seams.tmpParent || os.tmpdir(), DIR_PREFIX));
   pending.add(dir);
-  const wait = { ms: seams.disconnectMs, timers: seams.timers };
+  const wait = { ms: seams.disconnectMs, timers: seams.timers, graceMs: seams.graceMs };
   if (!exitHooked) { exitHooked = true; process.once('exit', sweepPending); }
   const env = { ...process.env, ...(options.env || {}), TMPDIR: dir, TMP: dir, TEMP: dir };
   let browser;
@@ -157,7 +168,7 @@ async function launchBrowser(engine, options = {}, seams = {}) {
     const deadline = (options.timeout || 30000) + (seams.graceMs === undefined ? LATE_GRACE_MS : seams.graceMs);
     browser = await raceDeadline(launching, deadline, (late) => closeAbandoned(late, dir, fsp, wait));
   } catch (err) {
-    if (!err.launchAbandoned) await removeDir(dir, fsp);
+    if (!err.launchAbandoned) await removeFailed(dir, fsp, seams.graceMs);
     throw err;
   }
   return ownClose(browser, dir, fsp, wait);

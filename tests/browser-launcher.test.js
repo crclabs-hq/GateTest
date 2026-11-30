@@ -91,6 +91,28 @@ describe('launchBrowser', () => {
     assert.deepEqual(fs.readdirSync(parent), []);
   });
 
+  // Real Chromium, 2026-11-30: a timed-out launch rejected, its dir was removed, and Playwright's late profile creation made it again.
+  for (const [how, options, failAfterMs] of [['fails', {}, () => 0], ['is abandoned and then fails', { timeout: 10 }, (graceMs) => graceMs + 100]]) {
+    test(`a launch that ${how}, whose dir then comes back: tracked for the exit sweep, and removed again after the grace without one`, async () => {
+      const launchAndRecreate = async (graceMs) => {
+        const parent = parentOf(); let dir;
+        const engine = { async launch(o) { dir = o.env.TMPDIR; await new Promise((r) => setTimeout(r, failAfterMs(graceMs))); throw new Error('Timeout 60ms exceeded'); } };
+        await assert.rejects(launchBrowser(engine, options, { tmpParent: parent, graceMs }));
+        for (let i = 0; i < 200 && fs.existsSync(dir); i++) await new Promise((r) => setTimeout(r, 5));
+        assert.ok(!fs.existsSync(dir), 'removed at once');
+        fs.mkdirSync(path.join(dir, 'late-profile'), { recursive: true });
+        return dir;
+      };
+      const swept = await launchAndRecreate(600);
+      assert.ok(pendingDirs().includes(swept), 'still tracked');
+      sweepPending();
+      assert.ok(!fs.existsSync(swept));
+      const dir = await launchAndRecreate(50);
+      await new Promise((r) => setTimeout(r, 300));
+      assert.deepEqual([fs.existsSync(dir), pendingDirs().includes(dir)], [false, false]);
+    });
+  }
+
   test('an abandoned launch (deadline passed) is closed when it eventually resolves, and its dir removed', async () => {
     const eng = fakeEngine({ launchDelayMs: 150 }); const parent = parentOf();
     await assert.rejects(launchBrowser(eng, { timeout: 20 }, { tmpParent: parent, graceMs: 0 }), /did not finish in 20 ms/);
