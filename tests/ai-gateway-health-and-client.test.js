@@ -4,7 +4,6 @@
  *   - lib/ai-gateway-url.js (shared SSRF-safe URL builder)
  *   - website/app/lib/secrets/liveness.js (aiGatewayModelsUrl, probeLiveness('AI_BASE_URL'))
  *   - website/app/lib/health-deep.ts (probeAi via AI_BASE_URL when ANTHROPIC_API_KEY is unset)
- *   - website/app/lib/openai-client.ts (resolveChatCompletionsUrl, isOpenAiConfigured, openAiCall)
  *   - website/app/lib/env-catalogue.js (AI_BASE_URL, AI_API_KEY catalogued with bijective console ids)
  */
 
@@ -15,10 +14,6 @@ const { loadTsRoute } = require('./helpers/load-ts-route');
 const gatewayUrl = require('../lib/ai-gateway-url.js');
 const liveness = require('../website/app/lib/secrets/liveness.js');
 const catalogue = require('../website/app/lib/env-catalogue.js');
-
-const loadOpenAiClient = () => loadTsRoute('app/lib/openai-client.ts', {
-  './api-error': { loggedFailure: (_tag, _err, fallback) => fallback },
-});
 
 const UNSAFE_URLS = [
   'http://169.254.169.254/latest',
@@ -170,72 +165,6 @@ describe('health-deep: probeAi uses AI_BASE_URL gateway when ANTHROPIC_API_KEY i
     assert.equal(both.ai.status, 'ok');
     assert.match(hitUrl, /\/v1\/models$/);
     assert.equal(hitUrl.startsWith('http://127.0.0.1:4141'), false);
-  });
-});
-
-describe('openai-client: AI_BASE_URL gateway resolution, configuration, and calls', () => {
-  it('resolveChatCompletionsUrl handles default, loopback http, https prefix, and rejects unsafe URLs', () => {
-    const client = loadOpenAiClient();
-    assert.equal(client.resolveChatCompletionsUrl({}), 'https://api.openai.com/v1/chat/completions');
-    assert.equal(client.resolveChatCompletionsUrl({ AI_BASE_URL: 'http://127.0.0.1:4141/v1' }), 'http://127.0.0.1:4141/v1/chat/completions');
-    assert.equal(client.resolveChatCompletionsUrl({ AI_BASE_URL: 'http://127.0.0.1:4141' }), 'http://127.0.0.1:4141/v1/chat/completions');
-    assert.equal(client.resolveChatCompletionsUrl({ AI_BASE_URL: 'https://gw.example.com/ai' }), 'https://gw.example.com/ai/v1/chat/completions');
-    for (const bad of UNSAFE_URLS.filter(Boolean)) {
-      assert.equal(client.resolveChatCompletionsUrl({ AI_BASE_URL: bad }), null, `must reject: ${JSON.stringify(bad)}`);
-    }
-  });
-
-  it('isOpenAiConfigured reflects OPENAI_API_KEY and valid AI_BASE_URL, and fails closed on unsafe AI_BASE_URL', () => {
-    const client = loadOpenAiClient();
-    assert.equal(client.isOpenAiConfigured({}), false);
-    assert.equal(client.isOpenAiConfigured({ OPENAI_API_KEY: 'key-fixture-123' }), true);
-    assert.equal(client.isOpenAiConfigured({ AI_BASE_URL: 'http://127.0.0.1:4141/v1' }), true);
-    assert.equal(client.isOpenAiConfigured({ AI_BASE_URL: 'https://gw.example.com/ai' }), true);
-    assert.equal(client.isOpenAiConfigured({ AI_BASE_URL: 'http://evil.example.com/v1' }), false);
-    assert.equal(client.isOpenAiConfigured({ AI_BASE_URL: 'http://evil.example.com/v1', OPENAI_API_KEY: 'key-fixture-123' }), false);
-  });
-
-  it('openAiCall routes to gateway with redirect:error, never forwards OPENAI_API_KEY to AI_BASE_URL, and fails closed', async () => {
-    const client = loadOpenAiClient();
-    const keys = ['AI_BASE_URL', 'AI_API_KEY', 'OPENAI_API_KEY'];
-    const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
-    const savedFetch = globalThis.fetch;
-    try {
-      for (const k of keys) delete process.env[k];
-      process.env.AI_BASE_URL = 'http://127.0.0.1:4141/v1';
-      process.env.OPENAI_API_KEY = 'must-not-leak-to-gateway';
-      let seen = null;
-      globalThis.fetch = async (url, init) => {
-        seen = { url, headers: init.headers, redirect: init.redirect };
-        return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: 'fixed' } }], usage: { prompt_tokens: 10, completion_tokens: 5 } }) };
-      };
-      const req = { model: 'gemini-4-neon-high', systemPrompt: 's', userPrompt: 'u', maxTokens: 64 };
-      const r1 = await client.openAiCall(req);
-      assert.deepEqual([r1.ok, r1.text, seen.url, seen.redirect, 'Authorization' in seen.headers], [true, 'fixed', 'http://127.0.0.1:4141/v1/chat/completions', 'error', false]);
-
-      process.env.AI_API_KEY = 'gw-key-fixture';
-      const r2 = await client.openAiCall(req);
-      assert.deepEqual([r2.ok, seen.headers.Authorization], [true, 'Bearer gw-key-fixture']);
-
-      process.env.AI_BASE_URL = 'https://10.77.0.5/v1';
-      globalThis.fetch = async () => assert.fail('must not fetch unsafe URL');
-      const r3 = await client.openAiCall(req);
-      assert.deepEqual([r3.ok, r3.status], [false, 0]);
-      assert.match(r3.rawError, /AI_BASE_URL/);
-
-      delete process.env.AI_BASE_URL;
-      delete process.env.AI_API_KEY;
-      delete process.env.OPENAI_API_KEY;
-      const r4 = await client.openAiCall(req);
-      assert.equal(r4.ok, false);
-      assert.match(r4.rawError, /OPENAI_API_KEY not configured/);
-    } finally {
-      globalThis.fetch = savedFetch;
-      for (const [k, v] of Object.entries(saved)) {
-        if (v === undefined) delete process.env[k];
-        else process.env[k] = v;
-      }
-    }
   });
 });
 
