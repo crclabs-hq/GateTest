@@ -31,6 +31,7 @@
 const { assertSchema } = require('./migrate/require-schema');
 const { QUEUE_HEALTH_WINDOW_HOURS } = require('./queue-recency');
 const { isTerminalEngineReason } = require('./scan-memory-budget');
+const { withRunMs } = require('./scan-runtime');
 const { jsonbSafeStringify } = require('../../../src/core/finding-text');
 
 const MAX_ATTEMPTS = 5;
@@ -533,7 +534,7 @@ async function enqueueScan({
       SET status = 'not_checked',
           result_json = ${supersededJson}::jsonb,
           completed_at = NOW(),
-          last_error = NULL,
+          last_error = 'superseded by ' || ${sha}::text,
           metadata = COALESCE(q.metadata, '{}'::jsonb) || jsonb_build_object('supersededBy', ${sha}::text)
       WHERE ${supersede}::boolean
         AND EXISTS (SELECT 1 FROM ins)
@@ -794,7 +795,7 @@ function runSlotClaim(sql, concurrency) {
  * @returns {Promise<null | {id:number, event_id:string, repository:string, sha:string, ref:string|null,
  *   pull_request_number:number|null, host:string, triggered_by:string|null, metadata:object|null,
  *   status:string, attempts:number, last_error:string|null, result_json:object|null,
- *   created_at:string, started_at:string|null, completed_at:string|null}>}
+ *   created_at:string, started_at:string|null, completed_at:string|null, run_ms:number|null}>}
  */
 async function getScanByEventId(eventId, sql) {
   if (!sql || typeof sql !== 'function') {
@@ -811,8 +812,7 @@ async function getScanByEventId(eventId, sql) {
     WHERE event_id = ${eventId}
     LIMIT 1
   `;
-  if (!Array.isArray(rows) || rows.length === 0) return null;
-  return rows[0];
+  return Array.isArray(rows) && rows.length > 0 ? withRunMs(rows[0]) : null;
 }
 
 /**
@@ -833,7 +833,7 @@ async function getScanById(id, sql) {
     WHERE id = ${n}
     LIMIT 1
   `;
-  return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+  return Array.isArray(rows) && rows.length > 0 ? withRunMs(rows[0]) : null;
 }
 
 /**
@@ -1333,7 +1333,7 @@ async function markNotChecked(id, reason, sql, opts = {}) {
       SET status = 'not_checked',
           result_json = ${json}::jsonb,
           completed_at = NOW(),
-          last_error = NULL
+          last_error = ${reasonText}
       WHERE (${attempts}::int IS NULL OR (status = 'running' AND attempts = ${attempts}::int))
         AND id = ${id}
       RETURNING id, attempts

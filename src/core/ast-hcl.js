@@ -149,6 +149,8 @@ function parseBlockBody(code, docs, start, end, lineAt) {
 /**
  * Parse a Terraform `.tf` / `.hcl` / `.tfvars` or `.tf.json` file into AST.
  */
+const isIdentStart = (ch) => ch !== undefined && ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_');
+
 function parseTerraformAst(content, isJson = false) {
   if (isJson) return parseTerraformJsonAst(content);
 
@@ -182,6 +184,12 @@ function parseTerraformAst(content, isJson = false) {
           } else if (code[scan] === '{') {
             openBrace = scan;
             break;
+          } else if (isIdentStart(code[scan])) {
+            // HCL allows bare-identifier labels: `resource azurerm_x "name" {` (TerraGoat).
+            let end = scan + 1;
+            while (end < code.length && /[A-Za-z0-9_-]/.test(code[end])) end += 1;
+            labels.push(code.slice(scan, end));
+            scan = end;
           } else {
             break;
           }

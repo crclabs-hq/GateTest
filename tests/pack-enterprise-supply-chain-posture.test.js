@@ -153,16 +153,16 @@ describe('packs/enterprise-supply-chain-posture — review repairs (read-only re
       writeFile(dir, 'package.json', JSON.stringify({ name: 'a', version: '1.0.0', dependencies: {} }));
       writeFile(dir, 'package-lock.json', lock(40, 'sha1-AAAAAAAAAAAAAAAAAAAAAAAAAAA='));
       const res = run(dir);
-      const hits = res.findings.filter((f) => f.originalRuleId === 'pkg-lockfile-integrity-tamper');
+      const hits = res.findings.filter((f) => f.originalRuleId === 'pkg-lockfile-weak-integrity-hash');
       assert.equal(hits.length, 1);
       assert.equal(hits[0].count, 40);
-      assert.match(hits[0].message, /^40 lockfile entries use a weak or malformed integrity hash/);
+      assert.match(hits[0].message, /^40 lockfile entries carry only a sha1 integrity hash/);
       assert.equal(res.summary.blockingCount, 0);
     });
     withTempDir((dir) => {
       writeFile(dir, 'package.json', JSON.stringify({ name: 'a', version: '1.0.0', dependencies: {} }));
       writeFile(dir, 'package-lock.json', lock(40, SHA512));
-      assert.equal(run(dir).findings.filter((f) => f.originalRuleId === 'pkg-lockfile-integrity-tamper').length, 0);
+      assert.equal(run(dir).findings.filter((f) => /^pkg-lockfile-/.test(f.originalRuleId || '')).length, 0);
     });
   });
 
