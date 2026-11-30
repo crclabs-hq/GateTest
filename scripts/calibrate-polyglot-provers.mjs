@@ -151,8 +151,8 @@ function buildPkgPair(i) {
   };
   return {
     kind: 'lockfile', file: 'package-lock.json',
-    pos: JSON.stringify({ lockfileVersion: 3, packages: { [`node_modules/acme-mod-${i}`]: { version: '1.0.0', resolved: `https://registry.example.invalid/acme-mod-${i}.tgz` } } }),
-    neg: JSON.stringify({ lockfileVersion: 3, packages: { [`node_modules/acme-mod-${i}`]: { version: '1.0.0', resolved: `https://registry.example.invalid/acme-mod-${i}.tgz`, integrity: VALID_SRI_DIGEST } } }),
+    pos: JSON.stringify({ lockfileVersion: 3, packages: { [`node_modules/acme-mod-${i}`]: { version: '1.0.0', resolved: `https://registry.npmjs.org/acme-mod-${i}.tgz` } } }),
+    neg: JSON.stringify({ lockfileVersion: 3, packages: { [`node_modules/acme-mod-${i}`]: { version: '1.0.0', resolved: `https://registry.npmjs.org/acme-mod-${i}.tgz`, integrity: VALID_SRI_DIGEST } } }),
   };
 }
 

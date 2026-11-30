@@ -80,6 +80,8 @@ const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { discoverCi, KNOWN_HOSTS } = require('../core/ci-hosts');
 const { scanWorkflowAttacks } = require('../core/ci-attacks');
+const { LOCAL_WORKFLOW_USES_RE, localCallsIn } = require('../core/ci-local-calls');
+const { isAttackerControlledEventLeaf, normaliseContextExpr } = require('../core/ci-attacker-contexts');
 const { compromisedAction } = require('../core/ci-compromised');
 const { parseWorkflowAst, parseBoundedInputs } = require('../core/ast-ci-yaml');
 
@@ -149,63 +151,12 @@ function boundedInputNames(lines) {
 // these is whether anything outsider-controlled reaches the input.
 const OUTSIDER_EVENTS = new Set(['pull_request_target', 'issue_comment', 'issues', 'pull_request_review',
   'pull_request_review_comment', 'discussion', 'discussion_comment', 'workflow_run']);
-// Owner-controlled leaves of `github.event.*`: the repository's own name.
-const OWNER_EVENT_LEAF_RE = /^repository\.(?:name|full_name|owner\.login|default_branch|html_url|clone_url)$/;
 // An expression in a caller's `with:` value that an outsider cannot shape.
 const TRUSTED_EXPR_RE = /^(?:github\.(?:repository|repository_owner|sha|run_id|run_number|run_attempt|event_name|workflow|server_url|event\.repository\.(?:name|full_name|owner\.login|default_branch))|runner\.\w+|vars\.[\w-]+|secrets\.[\w-]+)$/;
 const WORKFLOW_DIRS = ['.github', '.gluecron', '.merjax']; // retired-ok: the compatibility workflow directory names
-const LOCAL_WORKFLOW_USES_RE = /^\s*(?:-\s*)?uses\s*:\s*(['"]?)\.\/(\.(?:github|gluecron|merjax)\/workflows\/[\w.-]+?\.ya?ml)\1\s*(?:#.*)?$/; // retired-ok: the compatibility workflow directory names
-// Any `uses:` line naming a workflow file that the strict regex above did not
+// Any `uses:` line naming a workflow file that the strict regex in src/core/ci-local-calls.js did not
 // parse (an odd quoting, a `@ref`): the callee has a caller we cannot read.
 const ANY_WORKFLOW_USES_RE = /\buses\s*:.*\/workflows\/([\w.-]+?\.ya?ml)/;
-const indentOf = (l) => l.match(/^(\s*)/)[1].length;
-// A `with:` entry the strict reader accepts: bare key, value on the same line,
-// no anchor, alias, tag, flow collection or block scalar.
-const WITH_ENTRY_RE = /^([\w-]+)\s*:\s+(?!["'|>&*!{[])(\S.*?)\s*$|^([\w-]+)\s*:\s+(?:"([^"\\]*)"|'([^'\\]*)')\s*$/;
-
-/**
- * Every local `uses: ./.github/workflows/<name>` in a file with the `with:`
- * values it passes. A caller whose `with:` this reader cannot take key by key
- * (flow mapping, quoted key, block scalar, anchor, nested line) is `opaque`:
- * every input of its callee is then untrusted. It never guesses.
- */
-function localCallsIn(lines) {
-  const calls = [];
-  lines.forEach((line, idx) => {
-    const m = LOCAL_WORKFLOW_USES_RE.exec(line);
-    if (!m) return;
-    const base = indentOf(line);
-    let start = idx;
-    while (start > 0 && (!lines[start - 1].trim() || indentOf(lines[start - 1]) >= base)) start -= 1;
-    let end = idx;
-    while (end + 1 < lines.length && (!lines[end + 1].trim() || indentOf(lines[end + 1]) >= base)) end += 1;
-    const withValues = new Map();
-    let opaque = false;
-    let inWith = false;
-    let entryIndent = -1;
-    for (let j = start; j <= end && !opaque; j += 1) {
-      const l = lines[j].replace(/(^|\s)#.*$/, '');
-      if (!l.trim()) continue;
-      const ind = indentOf(l);
-      const t = l.trim();
-      if (ind === base) {
-        inWith = false;
-        if (/^["']?with["']?\s*:/.test(t)) {
-          if (/^with\s*:\s*$/.test(t)) { inWith = true; entryIndent = -1; } else opaque = true;
-        } else if (/^<<\s*:/.test(t)) opaque = true;
-        continue;
-      }
-      if (!inWith) continue;
-      if (entryIndent < 0) entryIndent = ind;
-      const e = ind === entryIndent ? WITH_ENTRY_RE.exec(t) : null;
-      if (!e) { opaque = true; break; }
-      withValues.set(e[1] || e[3], e[2] !== undefined ? e[2] : (e[4] !== undefined ? e[4] : e[5]));
-    }
-    calls.push({ target: m[2], withValues, opaque });
-  });
-  return calls;
-}
-
 /** True when every `${{ }}` in a caller's value is owner-controlled (`inputs.*` only when the caller's own inputs are trusted). */
 function callerValueTrusted(value, callerTrustsInputs) {
   const exprs = [...String(value).matchAll(/\$\{\{\s*([^}]*?)\s*\}\}/g)].map((m) => m[1]);
@@ -786,7 +737,7 @@ class CiSecurityModule extends BaseModule {
       // `github.event.inputs.*`; it is reduced to the leaf name the same way.
       // Inspect inside EVERY `${{ ... }}` expression on the line (including function
       // wrappers like `${{ format('{0}', github.event.issue.title) }}` or `toJSON(...)`).
-      const exprs = [...l.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].map((m) => m[1]);
+      const exprs = [...l.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].map((m) => normaliseContextExpr(m[1]));
       const leaves = [];
       let hasHeadRef = false;
       for (const expr of exprs) {
@@ -794,11 +745,14 @@ class CiSecurityModule extends BaseModule {
         for (const m of expr.matchAll(/\b(?:github\.event\.|(?=inputs\.))([\w.]+)/g)) {
           const leaf = m[1];
           if (leaf.startsWith('inputs.') && (bounded.has(leaf.slice(7)) || trustedInputs.has('*') || trustedInputs.has(leaf.slice(7).split('.')[0]))) continue;
-          if (OWNER_EVENT_LEAF_RE.test(leaf)) continue;
           leaves.push(leaf);
         }
       }
-      const unsafe = leaves.some((leaf) => !/(?:^|\.)(?:sha|number|id|node_id|run_number|run_id)$/.test(leaf));
+      // `inputs.*` keeps its own trust rules above; every other `github.event.*` leaf is judged by the one
+      // allow-list of attacker-controlled contexts (src/core/ci-attacker-contexts.js), never by "not a SHA".
+      const unsafe = leaves.some((leaf) => (leaf.startsWith('inputs.')
+        ? !/(?:^|\.)(?:sha|number|id|node_id|run_number|run_id)$/.test(leaf)
+        : isAttackerControlledEventLeaf(leaf)));
       if (unsafe || hasHeadRef) {
         return { how: 'interpolated into a shell script', fix: 'Assign to an env var via `env:` with ${{ github.event.* }} and reference it as $VAR in the shell. GitHub Actions expansion into a shell is unsafe.' };
       }

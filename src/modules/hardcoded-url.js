@@ -74,6 +74,7 @@ const { isNonUserFacingPage } = require('../core/scan-scope');
 const { isOperatorCliFile } = require('../core/operator-cli');
 const BaseModule = require('./base-module');
 const { compileRetiredHosts, findRetiredHostHits } = require('../core/retired-hosts');
+const { stripComments, functionBody, isNonProdChainElse } = require('./hardcoded-url-source');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -148,6 +149,32 @@ function isNonProdTernaryArm(rawWindow) {
   if (PROD_VALUES.has(value)) return !holds;
   if (DEV_VALUES.has(value)) return holds;
   return false;
+}
+/** `const BASE_URL = 'http://localhost:3000'` whose every other use is a value in the object passed to a function that writes a `.env` file. */
+function isDeclaredForEnvWriter(before, source) {
+  const d = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*string\s*)?=\s*['"`]$/.exec(before);
+  if (!d) return false;
+  const n = d[1].replace(/\$/g, '\\$');
+  const stripped = stripComments(source);
+  const use = new RegExp(String.raw`(?<![\w$.])${n}(?![\w$])`, 'g');
+  let m;
+  let fed = 0;
+  while ((m = use.exec(stripped)) !== null) {
+    const head = stripped.slice(Math.max(0, m.index - 300), m.index);
+    if (/\b(?:const|let|var)\s+$/.test(head)) continue; // the declaration
+    const call = /([A-Za-z_$][\w$]*)\s*\(\s*\{[^{}()]*$/.exec(head);
+    if (!call || !writesEnvFile(call[1], stripped)) return false;
+    fed += 1;
+  }
+  return fed > 0;
+}
+// A write call whose arguments name a `.env*` file as a string (`fs.writeFile(path.join(cwd, '.env'), …)`):
+// ENV_WRITE_CALL_RE stops at the first `,` or `)`, which a `path.join(…)` first argument contains.
+const ENV_WRITE_BODY_RE = /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|outputFile|outputFileSync)\s*\([^;]*?['"`][^'"`\n]*\.env[\w.]*['"`]/;
+function writesEnvFile(name, source) {
+  const n = name.replace(/\$/g, '\\$');
+  const decl = new RegExp(String.raw`(?:function\s+${n}\b|(?:const|let|var)\s+${n}\s*=)`).exec(source);
+  return !!decl && ENV_WRITE_BODY_RE.test(functionBody(source, decl.index + decl[0].length));
 }
 // `socketPath ? 'http://localhost' : …` — the host is a dummy base for a Unix-socket request (axios lib/adapters/http.js).
 const SOCKET_BASE_RE = /\bsocket(?:Path)?\s*\?\s*['"`]$/;
@@ -498,46 +525,6 @@ const KNOWN_ENV_HELPER_RE = /^(?:env|getEnv|getenv|readEnv|requireEnv|optionalEn
 // (`const trimmed = (key) => env[key]?.trim()`), the shape `readFleetConfig(env)` uses.
 const ENV_READ_RE = /\b(?:process|Bun)\.env\b|\bimport\.meta\.env\b|\benv\s*(?:\?\.)?\s*(?:\[|\.[A-Z])/;
 
-/** Source with // and /* *\/ comments blanked (strings respected), so a comment never declares a fallback. */
-function stripComments(src) {
-  let out = '';
-  let q = null;
-  for (let i = 0; i < src.length; i += 1) {
-    const c = src[i];
-    const d = src[i + 1];
-    if (q) {
-      out += c;
-      if (c === '\\') { out += d || ''; i += 1; } else if (c === q) q = null;
-    } else if (c === '"' || c === "'" || c === '`') { q = c; out += c; }
-    else if (c === '/' && d === '/') { while (i < src.length && src[i] !== '\n') i += 1; out += '\n'; }
-    else if (c === '/' && d === '*') {
-      i += 2;
-      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) { if (src[i] === '\n') out += '\n'; i += 1; }
-      i += 1;
-    } else out += c;
-  }
-  return out;
-}
-
-/** The function's OWN body: the brace block after its declaration, or an arrow expression. Never a look-ahead window. */
-function functionBody(source, from) {
-  const rest = source.slice(from);
-  const arrow = /=>\s*/.exec(rest);
-  const brace = rest.indexOf('{');
-  if (arrow && (brace < 0 || arrow.index < brace) && rest[arrow.index + arrow[0].length] !== '{') {
-    const exprStart = arrow.index + arrow[0].length;
-    const end = rest.slice(exprStart).search(/;|\n/);
-    return rest.slice(exprStart, end < 0 ? undefined : exprStart + end);
-  }
-  if (brace < 0) return '';
-  let depth = 0;
-  for (let k = brace; k < rest.length; k += 1) {
-    if (rest[k] === '{') depth += 1;
-    else if (rest[k] === '}' && (depth -= 1) === 0) return rest.slice(brace, k + 1);
-  }
-  return rest.slice(brace);
-}
-
 function helperReadsEnv(name, source) {
   if (KNOWN_ENV_HELPER_RE.test(name)) return true;
   const n = name.replace(/\$/g, '\\$');
@@ -782,8 +769,10 @@ class HardcodedUrlModule extends BaseModule {
         // `fetch("http://localhost/…", { unix: SOCKET })` never dials that host.
         if (isUnixSocketCall(before, masked, i, m.index)) continue;
         if (ENV_TERNARY_RE.test(windowBefore)) continue;
-        if (loopbackHost && !billingFallback && (isNonProdTernaryArm(rawWindowBefore) || SOCKET_BASE_RE.test(before))) continue;
-        if (loopbackHost && !billingFallback && !offRecord && (isInsideEnvFileWrite(lines, masked, i, m.index) || isLetOverriddenFromEnv(before, maskedAll))) continue;
+        // The ternary condition may sit lines above the arm (`socketPath\n  ? 'http://localhost'`), so the masked window is read too.
+        const chainWindow = `${lines.slice(Math.max(0, i - 6), i).join('\n')}\n${line.slice(0, m.index)}`;
+        if (loopbackHost && !billingFallback && (isNonProdTernaryArm(rawWindowBefore) || SOCKET_BASE_RE.test(windowBefore) || isNonProdChainElse(chainWindow))) continue;
+        if (loopbackHost && !billingFallback && !offRecord && (isInsideEnvFileWrite(lines, masked, i, m.index) || isLetOverriddenFromEnv(before, maskedAll) || isDeclaredForEnvWriter(before, content))) continue;
         if (SCHEMA_DEFAULT_RE.test(before)) continue;
         if (LISTEN_RE.test(windowBefore)) continue;
         if (BARE_LOCALHOST_RE.test(line.slice(m.index)) && isUrlParseBase(line, before, masked.join('\n'))) continue;

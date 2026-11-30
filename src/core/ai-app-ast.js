@@ -8,10 +8,12 @@
 const path = require('path');
 const { parseJsAst, loadTypeScript } = require('./cfg-taint-domain');
 const { tsToEstree } = require('./ts-estree-adapter');
+const { neutralizeJsx } = require('./jsx-neutralize');
 
 const JS_TS_EXTS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts']);
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts']);
 const JSX_EXTS = new Set(['.jsx', '.tsx']);
+const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
 const ROUTE_RECEIVERS = new Set(['app', 'router', 'api', 'server', 'fastify', 'hono', 'route', 'routes']);
 const MUTATING_HTTP = new Set(['post', 'put', 'patch', 'delete']);
 const ALL_HTTP = new Set(['get', 'post', 'put', 'patch', 'delete']);
@@ -75,76 +77,6 @@ function walkAst(node, visitor, seen = new WeakSet()) {
   }
 }
 
-function readBracedExpr(source, start) {
-  let b = 1;
-  let j = start + 1;
-  while (j < source.length && b > 0) {
-    if (source[j] === '{') b += 1;
-    else if (source[j] === '}') b -= 1;
-    j += 1;
-  }
-  return { inner: source.slice(start + 1, j - 1).trim(), next: j };
-}
-
-function stripJsxForParse(source) {
-  const n = source.length;
-  let out = '';
-  for (let i = 0; i < n; ) {
-    const ch = source[i];
-    if (ch === '/' && source[i + 1] === '/') {
-      const end = source.indexOf('\n', i);
-      const s = end === -1 ? source.slice(i) : source.slice(i, end);
-      out += s; i += s.length; continue;
-    }
-    if (ch === '/' && source[i + 1] === '*') {
-      const end = source.indexOf('*/', i + 2);
-      const s = end === -1 ? source.slice(i) : source.slice(i, end + 2);
-      out += s; i += s.length; continue;
-    }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      let j = i + 1;
-      while (j < n && source[j] !== ch) { if (source[j] === '\\') j += 1; j += 1; }
-      out += source.slice(i, Math.min(n, j + 1)); i = Math.min(n, j + 1); continue;
-    }
-    if (ch === '<' && (source[i + 1] === '>' || /[A-Za-z_]/.test(source[i + 1] || ''))
-      && (!out.trimEnd() || /(?:return|[=(?:,[{!&|;]|\belse|=>)$/.test(out.trimEnd()))) {
-      let j = i; let depth = 0; const exprs = [];
-      while (j < n) {
-        if (source[j] === '<' && source[j + 1] === '/') {
-          const gt = source.indexOf('>', j + 2);
-          if (gt === -1) break;
-          depth -= 1; j = gt + 1;
-          if (depth <= 0) break;
-          continue;
-        }
-        if (source[j] === '<' && (source[j + 1] === '>' || /[A-Za-z_]/.test(source[j + 1] || ''))) {
-          depth += 1; j += 1;
-          let q = null;
-          while (j < n) {
-            if (q) { if (source[j] === '\\') j += 2; else if (source[j] === q) { q = null; j += 1; } else j += 1; continue; }
-            if (source[j] === '"' || source[j] === "'") { q = source[j]; j += 1; continue; }
-            if (source[j] === '{') { const r = readBracedExpr(source, j); if (r.inner && !r.inner.startsWith('...')) exprs.push(r.inner); j = r.next; continue; }
-            if (source[j] === '/' && source[j + 1] === '>') { depth -= 1; j += 2; break; }
-            if (source[j] === '>') { j += 1; break; }
-            j += 1;
-          }
-          if (depth <= 0) break;
-          continue;
-        }
-        if (source[j] === '{') { const r = readBracedExpr(source, j); if (r.inner && !r.inner.startsWith('...')) exprs.push(r.inner); j = r.next; continue; }
-        j += 1;
-      }
-      const nlCount = (source.slice(i, j).match(/\n/g) || []).length;
-      const body = exprs.length ? `[${exprs.join(', ')}]` : 'null';
-      const usedNl = (body.match(/\n/g) || []).length;
-      out += body + (nlCount > usedNl ? '\n'.repeat(nlCount - usedNl) : '');
-      i = j; continue;
-    }
-    out += ch; i += 1;
-  }
-  return out;
-}
-
 function parseFileToEstree(relPath, content, parseIndex) {
   const ext = path.extname(relPath).toLowerCase();
   if (!JS_TS_EXTS.has(ext)) return { ok: false, reason: 'unsupported_language', ast: null };
@@ -154,8 +86,10 @@ function parseFileToEstree(relPath, content, parseIndex) {
     const ts = loadTypeScript();
     if (parsed.dialect === 'typescript' && ts) return { ok: true, ast: tsToEstree(parsed.ast, parsed.ast, ts) };
   }
-  if (TS_EXTS.has(ext) || JSX_EXTS.has(ext)) {
-    const src = JSX_EXTS.has(ext) ? stripJsxForParse(content) : content;
+  if (TS_EXTS.has(ext) || JSX_EXTS.has(ext) || JS_EXTS.has(ext)) {
+    // JSX is legal in plain .js/.mjs/.cjs (CRA, Next.js, Vite): a strict-JS parse
+    // failure gets the same JSX-neutralising fallback as .jsx before NOT CHECKED.
+    const src = JSX_EXTS.has(ext) || JS_EXTS.has(ext) ? neutralizeJsx(content) : content;
     let jsSrc = src;
     if (TS_EXTS.has(ext)) {
       const strip = getStripTs();

@@ -6,6 +6,7 @@
  */
 
 const path = require('path');
+const { neutralizeJsx } = require('./jsx-neutralize');
 
 const ALL_SINKS = new Set([
   'sql-query', 'shell-exec', 'code-eval', 'path-traversal', 'xss', 'open-redirect',
@@ -44,18 +45,21 @@ function parseJsAst(code, filePath, parseIndex, tsOverride = null) {
       allowHashBang: true, allowReturnOutsideFunction: true,
       allowAwaitOutsideFunction: true, allowImportExportEverywhere: true,
     };
-    try {
-      const ast = ext === '.cjs'
-        ? acorn.parse(code, { ...opts, sourceType: 'script' })
-        : acorn.parse(code, { ...opts, sourceType: 'module' });
-      return { status: 'ok', ast, dialect: 'estree' };
-    } catch {
-      try {
-        return { status: 'ok', ast: acorn.parse(code, { ...opts, sourceType: 'script' }), dialect: 'estree' };
-      } catch (err) {
-        return { status: 'parse_error', ast: null, dialect: null, error: err.message };
+    const goals = ext === '.cjs' ? ['script'] : ['module', 'script'];
+    const attempt = (src) => {
+      let lastErr = null;
+      for (const sourceType of goals) {
+        try { return { ast: acorn.parse(src, { ...opts, sourceType }) }; } catch (err) { lastErr = err; }
       }
-    }
+      return { err: lastErr };
+    };
+    const plain = attempt(code);
+    if (plain.ast) return { status: 'ok', ast: plain.ast, dialect: 'estree' };
+    // JSX is legal in plain .js (CRA, Next.js, Vite). Read it with each JSX element
+    // reduced to its expressions; a file that still fails stays a parse_error (NOT CHECKED).
+    const jsx = attempt(neutralizeJsx(code));
+    if (jsx.ast) return { status: 'ok', ast: jsx.ast, dialect: 'estree' };
+    return { status: 'parse_error', ast: null, dialect: null, error: plain.err.message };
   }
 
   if (TS_EXTS.has(ext)) {

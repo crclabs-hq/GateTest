@@ -16,29 +16,8 @@ const { isApiEndpointPath } = require('../core/api-path');
 const { guardBrowser } = require('../core/ssrf-guard');
 const { launchBrowser } = require('../core/browser-launcher');
 
-// Named CSS colors mapped to RGB values
-const NAMED_COLORS = {
-  white: { r: 255, g: 255, b: 255 },
-  black: { r: 0, g: 0, b: 0 },
-  red: { r: 255, g: 0, b: 0 },
-  green: { r: 0, g: 128, b: 0 },
-  blue: { r: 0, g: 0, b: 255 },
-  yellow: { r: 255, g: 255, b: 0 },
-  orange: { r: 255, g: 165, b: 0 },
-  purple: { r: 128, g: 0, b: 128 },
-  gray: { r: 128, g: 128, b: 128 },
-  grey: { r: 128, g: 128, b: 128 },
-  cyan: { r: 0, g: 255, b: 255 },
-  magenta: { r: 255, g: 0, b: 255 },
-  navy: { r: 0, g: 0, b: 128 },
-  teal: { r: 0, g: 128, b: 128 },
-  maroon: { r: 128, g: 0, b: 0 },
-  olive: { r: 128, g: 128, b: 0 },
-  silver: { r: 192, g: 192, b: 192 },
-  lime: { r: 0, g: 255, b: 0 },
-  aqua: { r: 0, g: 255, b: 255 },
-  fuchsia: { r: 255, g: 0, b: 255 },
-};
+const { NAMED_COLORS } = require('./accessibility-colors');
+const { cssHasMotion } = require('./accessibility-motion');
 
 // Reusable fragments/partials/components get their labels and alt text from
 // the page that includes them; a missing attribute THERE is a warning, on a
@@ -667,6 +646,11 @@ class AccessibilityModule extends BaseModule {
       // overrun as a defect in the customer's page is the bug e530232d fixed
       // for the live-browser checks; this is the static-parse version of it.
       if (attrs.includes('<')) continue;
+      // The template engine splices this tag's attribute set in (`<img src=…
+      // {{ rendition.attrs }}>`, wagtail: the rendition's attrs carry alt):
+      // alt is written where the template renders it, so its absence here is
+      // unobserved. One definition: the form-label check's _splicesAttributes.
+      if (this._splicesAttributes(attrs)) continue;
       if (!/\balt\s*=/i.test(attrs)) {
         result.addCheck(`a11y:img-alt:${relPath}`, false, {
           ...(FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/')) ? { severity: 'warning' } : {}),
@@ -1309,8 +1293,7 @@ class AccessibilityModule extends BaseModule {
   }
 
   _checkCssReducedMotion(relPath, content, result) {
-    if ((content.includes('animation') || content.includes('transition')) &&
-        !content.includes('prefers-reduced-motion')) {
+    if (!content.includes('prefers-reduced-motion') && cssHasMotion(content)) {
       result.addCheck(`a11y:reduced-motion-css:${relPath}`, false, {
         severity: 'warning',
         file: relPath,
