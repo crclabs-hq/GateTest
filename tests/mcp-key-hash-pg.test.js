@@ -36,9 +36,9 @@ before(async () => {
   pg = startLocalPg();
   if (!pg.available) return;
   adapter = fromUrl(pg.url, { ...process.env, GATETEST_DB_DRIVER: 'pg' });
-  // The schema as it was before this change: migrations 0001..0010 only.
+  // The schema as it was before this change: migrations 0001..0010 only (never a later one: a gap before 0011 is refused).
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-hash-'));
-  for (const f of fs.readdirSync(SCHEMA_DIR).filter((n) => !n.startsWith('0011_'))) fs.copyFileSync(path.join(SCHEMA_DIR, f), path.join(tmp, f));
+  for (const f of fs.readdirSync(SCHEMA_DIR).filter((n) => /^\d{4}_/.test(n) && n.slice(0, 4) < '0011')) fs.copyFileSync(path.join(SCHEMA_DIR, f), path.join(tmp, f));
   assert.equal((await runMigrations(adapter, tmp)).status, 'applied');
   await pg.sql`INSERT INTO mcp_subscriptions (stripe_subscription_id, api_key, status, customer_email) VALUES ('sub_legacy', ${LEGACY}, 'active', 'old@acme.example')`;
   await pg.sql`INSERT INTO mcp_subscriptions (stripe_subscription_id, api_key, status) VALUES ('sub_legacy_b', ${LEGACY_B}, 'canceled')`;

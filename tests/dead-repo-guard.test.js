@@ -40,6 +40,14 @@ describe('the guard never drops or breaks a working path', () => {
     assert.equal((await g.recordScanOutcome({ sql: boom, repository: 'o/r', gone: true })).state, 'not_checked');
   });
 
+  it('control pair: only a row that itself says suppressed skips (a store that returns an unrelated row does not)', async () => {
+    const answering = (row) => async () => [row];
+    assert.deepEqual(await g.checkWebhook({ sql: answering({ installation_id: '777' }), repository: 'o/r' }), { skip: false });
+    const held = await g.checkWebhook({ sql: answering({ consecutive: 3, last_error: 'x', suppressed_at: '2026-11-30T00:00:00Z', installation_id: null }), repository: 'o/r' });
+    assert.equal(held.skip, true);
+    assert.equal(held.reason, 'repo_unreachable');
+  });
+
   it('a transient failure neither counts nor clears (no statement is issued)', async () => {
     let calls = 0;
     const sql = async () => { calls += 1; return []; };

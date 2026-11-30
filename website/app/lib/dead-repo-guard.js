@@ -88,7 +88,7 @@ async function checkWebhook({ sql, host, repository, installationId }) {
     const rows = await sql`SELECT consecutive, last_error, suppressed_at, installation_id FROM dead_repo_guard
       WHERE host = ${h} AND repo_lower = ${k} AND suppressed_at IS NOT NULL`;
     const r = rows && rows[0];
-    if (!r) return { skip: false };
+    if (!r || !r.suppressed_at) return { skip: false }; // the row must itself say suppressed, whatever the query returned
     const seen = posInt(installationId);
     if (seen !== null && r.installation_id !== null && r.installation_id !== undefined && Number(r.installation_id) !== seen) {
       await sql`UPDATE dead_repo_guard SET consecutive = 0, suppressed_at = NULL, cleared_at = NOW(), cleared_reason = 'reinstalled'
