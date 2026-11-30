@@ -1,15 +1,14 @@
 'use strict';
 
-// Telemetry sends and /noise publishes rule CLASS ids: `dependencies:wildcard:bundler`,
-// never `dependencies:wildcard:bundler:solid_queue` (a dependency name from the scanned
-// repository). Control pairs at every exit (recorder, local buffer, uploader, server,
-// estate feed, /noise), plus an enumeration of every id constructor in src/ and of
-// every registered module, so a new customer-derived segment cannot leak.
+// Telemetry sends and /noise publishes rule CLASS ids (`dependencies:wildcard:bundler`), never an id
+// that embeds the scanned repository (`...:solid_queue`). Control pairs at every exit, plus an
+// enumeration of every id constructor in src/ and every registered module.
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
+const { execFileSync } = require('child_process');
 
 const { ruleIdentity, classRuleId, isClassRuleId, isBuiltInModuleName } = require('../src/core/rule-identity');
 const scanTelemetry = require('../src/core/scan-telemetry');
@@ -22,7 +21,6 @@ const { sanitizeRecord } = require('../website/app/lib/scan-telemetry-sanitize')
 const { aggregateRuleNoise, aggregateRuleNoiseByOrg } = require('../website/app/lib/rule-noise');
 const { buildEstateRecord } = require('../website/app/lib/estate-flywheel');
 const { makeTempDir } = require('./helpers/tmp-dir');
-
 const SENTINEL = 'CUSTOMERSEG';
 
 // [the class that may leave, the customer text that may not]: each `class:text` is an
@@ -181,6 +179,13 @@ describe('every id constructor and every registered module', () => {
     assert.ok(perLanguage.length > 20);
     for (const id of perLanguage) assert.ok(isClassRuleId(id), id);
     assert.equal(isBuiltInModuleName('acme-ledger-check'), false);
+  });
+
+  it('an untracked file in the tree is not read; a tracked one is', () => {
+    const dir = makeTempDir('gt-rule-class-src-');
+    for (const f of ['tracked.js', 'stray.js']) fs.writeFileSync(path.join(dir, f), "r.addCheck('sample:rule', false);\n");
+    for (const args of [['init', '-q'], ['add', 'tracked.js']]) execFileSync('git', args, { cwd: dir });
+    assert.deepEqual(gen.trackedSources(dir).map((f) => path.basename(f)), ['tracked.js']);
   });
 
   it('a new constructor contributes its literal prefix only, until its head is listed', () => {

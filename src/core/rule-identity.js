@@ -42,8 +42,7 @@ function classRuleId(id) {
   return prefix || null;
 }
 
-// Whole-value membership. The server stores only a listed class id; a custom module or
-// suite is named by the customer (its file, its `.gatetest.json`) and is in neither list.
+// Whole-value membership: a custom module or suite is named by the customer and is in no list.
 const isClassRuleId = (id) => known().ids.has(id);
 const isBuiltInModuleName = (name) => known().modules.has(name);
 const isBuiltInSuiteName = (name) => known().suites.has(name);

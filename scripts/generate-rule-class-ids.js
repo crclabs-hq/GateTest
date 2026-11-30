@@ -22,6 +22,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { execFileSync } = require('child_process');
 const acorn = require('acorn');
 const { BUILT_IN_MODULES } = require('../src/core/registry');
 const { DEFAULT_CONFIG } = require('../src/core/config');
@@ -30,10 +31,9 @@ const ROOT = path.join(__dirname, '..');
 const SRC = path.join(ROOT, 'src');
 const LIST_PATH = path.join(SRC, 'core', 'rule-class-ids.json');
 
-// Heads whose dynamic segment is a value our source spells, keyed by the names the
-// source gives those values to (`id: 'x'`, `type = 'x'`, `const TAGS = ['x']`, `hit('x')`).
-// Looked up in the files that spell the head's root and the files those require.
-// `=x` is a value, not a name.
+// Heads whose dynamic segment is a value our source spells, keyed by the names it gives those values
+// to (`id: 'x'`, `const TAGS = ['x']`, `hit('x')`), in the files that spell the head's root and the
+// files those require. `=x` is a value, not a name.
 const HEADS_BY_NAMES = {
   '=ai,=pattern': ['fake-fix:${engine}'],
   '=ambiguous,=bypassed,=error': ['ai-guardrails:${r.verdict}'],
@@ -65,9 +65,10 @@ const VALUE_OK = /^(?:[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?::[a-z0-9-]+)?|[A-Z][a-z]+\
 const isDynamic = (seg) => seg.includes('${');
 const isNode = (n) => n && typeof n.type === 'string';
 
-function filesUnder(dir) {
-  return fs.readdirSync(dir, { withFileTypes: true, recursive: true })
-    .filter((e) => e.isFile() && /\.(js|cjs|mjs)$/.test(e.name)).map((e) => path.join(e.parentPath, e.name)).sort();
+/** Git-tracked sources only: a stray file in the tree (a test's, an editor's) never enters the list. */
+function trackedSources(dir) {
+  const names = execFileSync('git', ['ls-files', '-z'], { cwd: dir, encoding: 'utf8' }).split('\0');
+  return names.filter((f) => /\.(js|cjs|mjs)$/.test(f)).map((f) => path.join(dir, f)).filter((f) => fs.existsSync(f)).sort();
 }
 
 function visit(node, fn) {
@@ -176,7 +177,7 @@ function buildIds(constructors, values) {
 }
 
 function generate(enumHeads = ENUM_HEADS) {
-  const sources = new Map(filesUnder(SRC).map((f) => [f, readSource(f)]));
+  const sources = new Map(trackedSources(SRC).map((f) => [f, readSource(f)]));
   const constructors = extractConstructors(sources);
   const { values, stale } = enumValues(constructors, sources, enumHeads);
   // 'smart' is computed (config.js suiteNames); 'module' is what the CLI and MCP record for a --module run.
@@ -201,4 +202,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { ENUM_HEADS, generate, buildIds, isDynamic, LIST_PATH };
+module.exports = { ENUM_HEADS, generate, buildIds, trackedSources, isDynamic, LIST_PATH };
