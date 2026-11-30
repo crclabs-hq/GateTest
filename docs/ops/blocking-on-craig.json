@@ -2214,13 +2214,13 @@
     },
     {
       "id": "estate-audit-credentials",
-      "title": "Finish the estate auditor's credentials on gatetest-1 (one script)",
+      "title": "Estate auditor's credentials on gatetest-1",
       "since": "2026-11-30",
-      "unblocks": "ADR-037 stage 1 is live: gatetest-audit.timer runs every 15 minutes since 2026-11-30T04:18Z. The role gatetest_audit and /etc/gatetest/audit.env (database URL, signing key) exist but the role cannot connect, so the four database probes read not_checked. The last report measured (04:19Z) predates the key file and reads signature none; signing since then is not measured. No issue is opened until the forge token exists (stage 2).",
-      "step": "Run `bash /Users/tallrig/gatetest-backup/setup-box-auditor.sh` in a Terminal window on the Mac. The role gatetest_audit and /etc/gatetest/audit.env (database URL and signing key) exist since 2026-11-30; the script adds the missing GRANT CONNECT and then asks, hidden, for a Merjax repo token with issue scope only on ccantynz/gatetest. Exact commands: docs/ops/estate-audit.md.",
+      "unblocks": "ADR-037 stages 1 and 2: the auditor's timer, signed reports and issue filing.",
+      "step": "Done 2026-11-30: Craig ran the setup script. Measured 04:26Z: CONNECT granted, report signature HMAC-SHA256, issue filing on (0 planned). The four database probes still read not_checked because the unit passes PGOPTIONS cut at a space; that is a code fix (branch fix/audit-unit-pgoptions), not an owner step.",
       "where": "gatetest-1 (root), Merjax token settings",
       "priority": 2,
-      "done": false
+      "done": true
     }
   ]
 }
