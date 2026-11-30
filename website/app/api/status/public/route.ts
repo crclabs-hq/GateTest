@@ -24,11 +24,11 @@
  *
  * Never 500s: the collector guards every reading and the mapper never
  * throws; a failure at this level still answers with an all-unknown body.
- * Cached 30s (the collector's TTL) and marked cacheable for the same window.
+ * Cached 30s on the server, never older (lib/fresh-reading.js).
  */
 
 import { NextResponse } from "next/server";
-import { getPublicStatus, PUBLIC_STATUS_TTL_SECONDS } from "@/app/lib/public-status-collect";
+import { getPublicStatus } from "@/app/lib/public-status-collect";
 
 const { summarisePublicStatus } = require("@/app/lib/public-status") as {
   summarisePublicStatus: (readings: Record<string, unknown>) => unknown;
@@ -38,7 +38,7 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 const HEADERS = {
-  "cache-control": `public, max-age=${PUBLIC_STATUS_TTL_SECONDS}, s-maxage=${PUBLIC_STATUS_TTL_SECONDS}, stale-while-revalidate=${PUBLIC_STATUS_TTL_SECONDS}`,
+  "cache-control": "no-store", // an intermediary copy would outlive the age bound
   "access-control-allow-origin": "*",
 };
 

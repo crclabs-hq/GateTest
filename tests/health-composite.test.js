@@ -359,8 +359,9 @@ describe('health-composite: wiring', () => {
   });
 
   it('the verdict is cached for the TTL the composer declares', () => {
-    assert.match(route, /unstable_cache\(/);
-    assert.match(route, /revalidate: composite\.HEALTH_TTL_SECONDS/);
+    assert.match(route, /freshReading<?/);
+    assert.match(route, /ttlSeconds: composite\.HEALTH_TTL_SECONDS/);
+    assert.match(route, /maxAgeMs: composite\.HEALTH_TTL_SECONDS \* 1000/);
     assert.match(lib, /const HEALTH_TTL_SECONDS = 30;/);
   });
 
@@ -453,9 +454,9 @@ describe('health-composite: the ai check (four states) and the not-checked rule'
   });
   it('the health probe cannot spend: the provider question is the free liveness probe, cached, single-flight', () => {
     const src = read('website/app/lib/health-deep.ts');
-    assert.match(src, /probeLiveness\("ANTHROPIC_API_KEY"/);
+    assert.match(src, /probeLiveness\(envSet\("ANTHROPIC_API_KEY"\)/);
     assert.match(src, /AI_PROVIDER_TTL_SECONDS = 900/);
-    assert.match(src, /aiProviderInFlight/);
+    assert.match(src, /const readAiProvider = freshReading\(/, 'single-flight and bounded by the one helper');
     assert.ok(!/\/v1\/messages/.test(src), 'no billed model call in the health path');
   });
 });
