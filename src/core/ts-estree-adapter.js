@@ -10,6 +10,26 @@ function tsLine(sf, pos) {
   return sf.getLineAndCharacterOfPosition(pos).line + 1;
 }
 
+/**
+ * The loop head, for the binding index only: not enumerable, so the walkers that
+ * treat a LoopStatement as a body are unchanged.
+ */
+function withLoopHead(loop, node, sf, ts) {
+  const each = ts.isForOfStatement(node) || ts.isForInStatement(node);
+  if (!each && !ts.isForStatement(node)) return loop;
+  const init = node.initializer && ts.isVariableDeclarationList(node.initializer)
+    ? {
+      type: 'VariableDeclaration',
+      kind: (node.initializer.flags & ts.NodeFlags.BlockScoped) ? 'let' : 'var',
+      declarations: node.initializer.declarations.map((d) => ({ type: 'VariableDeclarator', id: tsToEstree(d.name, sf, ts), init: d.initializer ? tsToEstree(d.initializer, sf, ts) : null })),
+    }
+    : tsToEstree(node.initializer, sf, ts);
+  const rest = each ? [tsToEstree(node.expression, sf, ts)] : [tsToEstree(node.incrementor, sf, ts)];
+  Object.defineProperty(loop, 'tsHead', { value: [init, ...rest] });
+  Object.defineProperty(loop, 'tsEach', { value: each });
+  return loop;
+}
+
 function tsToEstree(node, sf, ts) {
   if (!node) return null;
   const line = tsLine(sf, node.getStart(sf));
@@ -96,7 +116,7 @@ function tsToEstree(node, sf, ts) {
     };
   }
   if (ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isForInStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node)) {
-    return { type: 'LoopStatement', loc, body: tsToEstree(node.statement, sf, ts) };
+    return withLoopHead({ type: 'LoopStatement', loc, body: tsToEstree(node.statement, sf, ts) }, node, sf, ts);
   }
   if (ts.isSwitchStatement(node)) {
     return {

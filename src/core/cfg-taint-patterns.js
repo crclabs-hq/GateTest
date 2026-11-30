@@ -12,7 +12,7 @@
  */
 
 const { nodeLine, memberPath } = require('./cfg-taint-domain');
-const { allOperandsInternal, anyOperandFromRequest } = require('./cfg-taint-internal-origin');
+const { allOperandsInternal, anyOperandFromRequest, fromRequest } = require('./cfg-taint-internal-origin');
 
 const LOOP_TYPES = new Set([
   'ForStatement', 'WhileStatement', 'DoWhileStatement', 'ForInStatement', 'ForOfStatement',
@@ -165,11 +165,18 @@ function extractSteppedMember(rhs, targetObjName, counters) {
   return null;
 }
 
+/** The key expression `extractSteppedMember` matched. */
+function steppedKeyNode(rhs) {
+  if (rhs.type === 'LogicalExpression') return steppedKeyNode(rhs.left);
+  if (rhs.type === 'AssignmentExpression') return steppedKeyNode(rhs.left);
+  return rhs.property;
+}
+
 function collectLoopStepsAndWrites(rootNode, counters, loopSteppedObjs, computedWrites) {
   walkAst(rootNode, (inner) => {
     if (inner.type === 'AssignmentExpression' && inner.operator === '=' && inner.left && inner.left.type === 'Identifier') {
       const kn = extractSteppedMember(inner.right, inner.left.name, counters);
-      if (kn) loopSteppedObjs.set(inner.left.name, { keyName: kn, line: nodeLine(inner) });
+      if (kn) loopSteppedObjs.set(inner.left.name, { keyName: kn, line: nodeLine(inner), key: steppedKeyNode(inner.right) });
     }
     if (inner.type === 'AssignmentExpression' && inner.left && inner.left.type === 'MemberExpression'
         && inner.left.computed && inner.left.object && inner.left.object.type === 'Identifier'
@@ -177,13 +184,13 @@ function collectLoopStepsAndWrites(rootNode, counters, loopSteppedObjs, computed
       const objName = inner.left.object.name;
       const kn = inner.left.property.type === 'Identifier' ? inner.left.property.name : 'key';
       if (!computedWrites.has(objName)) computedWrites.set(objName, []);
-      computedWrites.get(objName).push({ keyName: kn, line: nodeLine(inner) });
+      computedWrites.get(objName).push({ keyName: kn, line: nodeLine(inner), key: inner.left.property });
     }
     return true;
   }, true);
 }
 
-function inspectBodyProtoPollution(bodyNode, fnName, namedFns, findings) {
+function inspectBodyProtoPollution(bodyNode, fnName, namedFns, findings, program) {
   if (!bodyNode) return;
   const nullProtoVars = new Set();
   const loopSteppedObjs = new Map();
@@ -215,41 +222,40 @@ function inspectBodyProtoPollution(bodyNode, fnName, namedFns, findings) {
       const objName = n.left.object.name;
       const kn = n.left.property.type === 'Identifier' ? n.left.property.name : 'key';
       if (!computedWrites.has(objName)) computedWrites.set(objName, []);
-      computedWrites.get(objName).push({ keyName: kn, line: nodeLine(n) });
+      computedWrites.get(objName).push({ keyName: kn, line: nodeLine(n), key: n.left.property });
     }
     return true;
   }, true);
 
-  let suspect = null;
+  const suspects = [];
   for (const [objName, step] of loopSteppedObjs) {
-    if (nullProtoVars.has(objName)) continue;
     const writes = computedWrites.get(objName);
-    if (writes && writes.length > 0) {
-      suspect = { objName, keyName: step.keyName, stepLine: step.line, writeLine: writes[writes.length - 1].line };
-      break;
-    }
+    if (nullProtoVars.has(objName) || !writes || writes.length === 0) continue;
+    suspects.push({ objName, keyName: step.keyName, stepLine: step.line, writeLine: writes[writes.length - 1].line, keys: [step.key, ...writes.map((w) => w.key)] });
   }
-  if (!suspect && hasRecursiveCall && hasForInOrKeysLoop) {
+  if (suspects.length === 0 && hasRecursiveCall && hasForInOrKeysLoop) {
     for (const [objName, writes] of computedWrites) {
-      if (!nullProtoVars.has(objName) && writes.length > 0) {
-        suspect = { objName, keyName: writes[0].keyName, stepLine: writes[0].line, writeLine: writes[0].line };
-        break;
-      }
+      if (nullProtoVars.has(objName) || writes.length === 0) continue;
+      suspects.push({ objName, keyName: writes[0].keyName, stepLine: writes[0].line, writeLine: writes[0].line, keys: writes.map((w) => w.key) });
     }
   }
-  if (!suspect) return;
+  if (suspects.length === 0) return;
 
   const ev = collectProtoGuardEvidence(bodyNode, namedFns);
   const fullyGuarded = (ev.proto && ev.ctorOrPrototype) || ev.hasOwn || ev.externalGuard || ev.objectProtoCheck;
-  if (!fullyGuarded) {
+  if (fullyGuarded) return;
+  // The first shape, as ever; plus the first one whose key traces to a request when that is another line.
+  const isProven = (s) => s.keys.some((k) => fromRequest(k, program));
+  const provenOne = suspects.find(isProven);
+  for (const s of provenOne && provenOne.writeLine !== suspects[0].writeLine ? [suspects[0], provenOne] : [suspects[0]]) {
     findings.push({
       sink: 'prototype-pollution',
-      line: suspect.writeLine,
+      line: s.writeLine,
       source: 'dynamic-property-path',
-      sourceLine: suspect.stepLine,
-      path: [suspect.keyName, `${suspect.objName}[${suspect.keyName}]`],
+      sourceLine: s.stepLine,
+      path: [s.keyName, `${s.objName}[${s.keyName}]`],
       structural: true,
-      proven: false, // the walk shows an unguarded dynamic write, not that the keys are attacker-controlled
+      proven: isProven(s) || s === provenOne,
     });
   }
 }
@@ -330,17 +336,21 @@ function fnValidatesUrlScheme(fnNode) {
   return validated || (hasUrlFormat && hasPathnameAssign);
 }
 
-/** The first unsafe href; a later one whose value traces to a request source wins over an unproven one. */
-function findUnsafeHref(rootNode, program) {
-  let hit = null;
+/** The first unsafe href, plus the first one whose value traces to a request when the first does not. */
+function findUnsafeHrefs(rootNode, program) {
+  const hits = [];
+  const done = () => hits.some((h) => h.proven);
   const take = (n, expr) => {
+    if (done()) return;
     const slots = unsafeHrefSlots(expr, program);
     if (slots.length === 0) return;
     const proven = [expr, ...slots].some((e) => anyOperandFromRequest(e, program));
-    if (!hit || proven) hit = { line: nodeLine(n), proven };
+    if (hits.length === 0) hits.push({ line: nodeLine(n), proven });
+    else if (proven && hits[0].line === nodeLine(n)) hits[0].proven = true;
+    else if (proven) hits.push({ line: nodeLine(n), proven });
   };
   walkAst(rootNode, (n) => {
-    if (hit && hit.proven) return false;
+    if (done()) return false;
     if (n.type === 'AssignmentExpression') take(n, n.right);
     else if (n.type === 'ReturnStatement') take(n, n.argument);
     else if (n.type === 'VariableDeclarator') take(n, n.init);
@@ -348,9 +358,9 @@ function findUnsafeHref(rootNode, program) {
     else if (n.type === 'CallExpression' && /(?:^|\.)(?:send|end|write|html)$/.test(memberPath(n.callee) || '')) {
       for (const a of n.arguments || []) take(n, a);
     }
-    return !(hit && hit.proven);
+    return !done();
   }, true);
-  return hit;
+  return hits;
 }
 
 // The href prover matches a shape; it is a proven XSS only when a value spliced into the markup traces to a request source.
@@ -366,24 +376,24 @@ function analyzeServerHrefXss(program, findings) {
   walkAst(program, (fnNode) => {
     if (!FN_TYPES.has(fnNode.type) || !fnNode.body) return true;
     hasAnyFn = true;
-    const found = findUnsafeHref(fnNode.body, program);
-    if (found && !fnValidatesUrlScheme(fnNode)) findings.push(hrefFinding(found, nodeLine(fnNode), ['html-response', '<a href>']));
+    const found = findUnsafeHrefs(fnNode.body, program);
+    if (found.length && !fnValidatesUrlScheme(fnNode)) for (const h of found) findings.push(hrefFinding(h, nodeLine(fnNode), ['html-response', '<a href>']));
     return true;
   }, false);
 
   if (!hasAnyFn) {
-    const found = findUnsafeHref(program, program);
-    if (found && !fnValidatesUrlScheme({ body: program })) findings.push(hrefFinding(found, found.line, ['html-body', '<a href>']));
+    const found = findUnsafeHrefs(program, program);
+    if (found.length && !fnValidatesUrlScheme({ body: program })) for (const h of found) findings.push(hrefFinding(h, h.line, ['html-body', '<a href>']));
   }
 }
 
 function analyzeJsStructuralPatterns(program, namedFns) {
   const findings = [];
-  inspectBodyProtoPollution(program, null, namedFns, findings);
+  inspectBodyProtoPollution(program, null, namedFns, findings, program);
   walkAst(program, (n) => {
     if (FN_TYPES.has(n.type)) {
       const fnName = (n.id && n.id.name) || null;
-      if (n.body && n.body.type === 'BlockStatement') inspectBodyProtoPollution(n.body, fnName, namedFns, findings);
+      if (n.body && n.body.type === 'BlockStatement') inspectBodyProtoPollution(n.body, fnName, namedFns, findings, program);
     }
     return true;
   }, false);

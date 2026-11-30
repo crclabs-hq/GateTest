@@ -436,6 +436,7 @@ function analyzeJsTaint(code, filePath, options = {}) {
   if (parsed.dialect === 'typescript') {
     if (!ts) return { status: 'parser_unavailable', findings: [], summary: { functionsAnalyzed: 0, helperSummaries: 0 }, error: TYPESCRIPT_MISSING_REASON };
     program = tsToEstree(parsed.ast, parsed.ast, ts);
+    program.tsDialect = true; // the adapter drops some nodes: nothing in it can be proven internal
   }
 
   const namedFns = collectNamedFunctions(program);
@@ -473,6 +474,7 @@ function analyzeJsTaint(code, filePath, options = {}) {
   ]) {
     const key = `${pf.sink}:${pf.line}:${pf.source}`;
     if (!seen.has(key)) { seen.add(key); findings.push(pf); }
+    else if (pf.proven) for (const f of findings) if (f.structural && `${f.sink}:${f.line}:${f.source}` === key) f.proven = true;
   }
 
   return {

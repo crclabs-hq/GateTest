@@ -347,6 +347,28 @@ describe('critical-ast-deal-blocker: sample code is advisory, shipped code block
     assert.equal(rule(run('src/tainted.js', tainted))[0].decision.effect, 'block', 'req.query into href blocks');
   });
 
+  const HREF = (v) => `'<a href="' + ${v} + '">x</a>'`;
+  const WALK = "let cur = config;\n for (let i = 0; i < parts.length - 1; i += 1) { const key = parts[i]; cur = cur[key] || (cur[key] = {}); }\n cur[parts[parts.length - 1]] = 1;";
+  const BLOCKS = {
+    'destructured query': `function page(req, res) { const { u } = req.query; res.send(${HREF('u')}); }\n`,
+    'parameter flow': `function link(u) { return ${HREF('u')}; }\napp.get('/', (req, res) => { res.send(link(req.query.u)); });\n`,
+    'prototype pollution': `app.post('/', (req, res) => { const parts = req.body.path.split('.');\n ${WALK} });\n`,
+    'prototype pollution through a merge helper': "function merge(dst, src) {\n for (const k in src) {\n  if (typeof src[k] === 'object') dst[k] = merge(dst[k] || {}, src[k]);\n  else dst[k] = src[k];\n }\n return dst;\n}\napp.post('/', (req, res) => { merge({}, req.body); });\n",
+    'body stream': `http.createServer((req, res) => { let body = ''; req.on('data', (c) => { body += c; }); req.on('end', () => { res.end(${HREF('body')}); }); });\n`,
+    'an unproven href above a proven one': `function page(req, res, p) { const a = ${HREF('p')};\n res.send(${HREF('req.query.u')}); }\n`,
+  };
+  for (const [name, src] of Object.entries(BLOCKS)) {
+    it(`BLOCKED, as main: ${name}`, () => {
+      const found = rule(run('src/page.js', src));
+      assert.ok(found.some((f) => f.decision.effect === 'block'), JSON.stringify(found.map((f) => [f.line, f.decision])));
+      assert.ok(rule(run('examples/page.js', src)).every((f) => f.decision.effect === 'warn'), 'sample code stays advisory');
+    });
+  }
+  it('an unproven shape beside no proven one is reported, advisory', () => {
+    const found = rule(run('src/page.js', `function page(p) { return ${HREF('p')}; }\n`));
+    assert.deepEqual(found.map((f) => f.decision.effect), ['warn']);
+  });
+
   it('a readdirSync-derived href is quiet in both places', () => {
     assert.equal(rule(run('src/t.js', QUIET)).length, 0);
     assert.equal(rule(run('examples/t.js', QUIET)).length, 0);
