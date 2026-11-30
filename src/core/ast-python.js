@@ -12,7 +12,11 @@ const { tokenizePython, splitLogicalLines } = require('./ast-python-lexer');
 const REQUEST_ATTRS = new Set([
   'args', 'form', 'json', 'values', 'data', 'headers', 'cookies',
   'GET', 'POST', 'query_params', 'body', 'get_json', 'get_data',
+  'META', 'FILES', 'files', 'view_args', 'query_string', 'full_path', 'path_info',
 ]);
+// http.server handler attributes that carry the raw request. Counted as a source only in a file that
+// imports http.server (evidence the class is a request handler), never on a bare `self.path`.
+const HANDLER_ATTRS = new Set(['path', 'rfile', 'headers']);
 const SQL_SINKS = new Set(['execute', 'executemany', 'raw']);
 const SUBPROCESS_SINKS = new Set(['run', 'Popen', 'call', 'check_output', 'check_call']);
 const PICKLE_FUNCS = new Set(['loads', 'load']);
@@ -96,6 +100,10 @@ function exprTaintSource(exprTokens, scope, imp, depth = 0) {
     const next = exprTokens[i + 1] || null;
     const after = exprTokens[i + 2] || null;
 
+    if (imp.httpServer && t.type === 'ident' && t.value === 'self' && (!prev || prev.value !== '.')
+      && next && next.value === '.' && after && HANDLER_ATTRS.has(after.value)) {
+      return `self.${after.value}`;
+    }
     if (t.type === 'ident' && t.value === 'request' && next && next.value === '.' && after && REQUEST_ATTRS.has(after.value)) {
       return `request.${after.value}`;
     }
@@ -126,13 +134,16 @@ function createImports() {
     pickle: new Set(['pickle', 'cPickle', '_pickle']), yaml: new Set(['yaml']),
     sys: new Set(['sys']), shlex: new Set(['shlex']), html: new Set(['html']),
     directCmd: new Set(), directSubproc: new Set(), directPickle: new Set(),
-    directYaml: new Set(), directSan: new Set(),
+    directYaml: new Set(), directSan: new Set(), httpServer: false,
   };
 }
 
 function trackImports(tokens, imp) {
   if (tokens.length < 2 || tokens[0].type !== 'ident') return;
   if (tokens[0].value === 'import') {
+    for (let i = 1; i + 2 < tokens.length; i += 1) {
+      if (tokens[i].value === 'http' && tokens[i + 1].value === '.' && tokens[i + 2].value === 'server') imp.httpServer = true;
+    }
     for (let i = 1; i < tokens.length; i += 1) {
       if (tokens[i].type !== 'ident') continue;
       const mod = tokens[i].value;
@@ -147,6 +158,7 @@ function trackImports(tokens, imp) {
     const impIdx = tokens.findIndex((t) => t.type === 'ident' && t.value === 'import');
     if (impIdx < 2) return;
     const modPath = tokens.slice(1, impIdx).map((t) => t.value).join('');
+    if (modPath === 'http.server' || modPath === 'socketserver') imp.httpServer = true;
     for (let i = impIdx + 1; i < tokens.length; i += 1) {
       if (tokens[i].type !== 'ident') continue;
       const sym = tokens[i].value;
