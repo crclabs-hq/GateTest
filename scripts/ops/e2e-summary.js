@@ -27,8 +27,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { HOST_GAPS } = require('./e2e-not-checked');
 
-/** Terminal colour codes the JSON reporter leaves inside error messages. */
-const ANSI_RE = /\u001b\[[0-9;]*m/g;
+/** Terminal escapes in a message: OSC (title, link), CSI (colour, cursor, erase), any other ESC pair. */
+const ESCAPE_RE = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]|\u001b[ -/]*[0-~]?/g;
+const CONTROL_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
+
+/** The printable lines of a reported text: nothing in it can move, hide or recolour the log's own lines. */
+function cleanLines(text) {
+  return String(text).replace(ESCAPE_RE, '').split(/\r\n|\r|\n/).map((l) => l.replace(CONTROL_RE, '').trim()).filter(Boolean);
+}
 
 /**
  * The first line of a failed test's error, as a reader would quote it:
@@ -44,7 +50,7 @@ function errorFirstLine(test) {
     const r = attempts[i] || {};
     const errs = [r.error, ...(Array.isArray(r.errors) ? r.errors : [])].filter((e) => e && typeof e.message === 'string');
     for (const e of errs) {
-      const line = e.message.replace(ANSI_RE, '').split('\n').map((l) => l.trim()).find((l) => l);
+      const [line] = cleanLines(e.message);
       if (line) return line.replace(/^(?:[A-Za-z]*Error|AssertionError):\s*/, '');
     }
   }
@@ -69,7 +75,7 @@ function errorDetail(test) {
     const r = attempts[i] || {};
     const err = [r.error, ...(Array.isArray(r.errors) ? r.errors : [])].find((e) => e && typeof e.message === 'string' && e.message.trim());
     if (!err) continue;
-    const all = err.message.replace(ANSI_RE, '').split('\n').map((l) => l.trim()).filter(Boolean);
+    const all = cleanLines(err.message);
     const lines = all.slice(0, MAX_DETAIL_LINES).map((l) => (l.length > MAX_DETAIL_WIDTH ? `${l.slice(0, MAX_DETAIL_WIDTH)}…` : l));
     if (all.length > lines.length) lines.push(`… ${all.length - lines.length} more line(s) in results.json`);
     const at = err.location || r.errorLocation;
@@ -122,7 +128,7 @@ function summarize(report) {
     for (const test of spec.tests || []) {
       if (test.status !== 'unexpected') continue;
       const project = test.projectName || test.projectId || 'default';
-      failingTests.push({ file: spec.file, line: spec.line, title: spec.title, project, error: errorFirstLine(test), detail: errorDetail(test) });
+      failingTests.push({ file: spec.file, line: spec.line, title: cleanLines(spec.title).join(' '), project, error: errorFirstLine(test), detail: errorDetail(test) });
       const row = byFile.get(spec.file) || { file: spec.file, unexpected: 0, projects: new Set() };
       row.unexpected += 1;
       row.projects.add(project);

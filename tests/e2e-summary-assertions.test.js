@@ -43,4 +43,23 @@ describe('scripts/ops/e2e-summary.js: the failing assertion', () => {
     assert.match(long[12], /28 more line\(s\)/);
     assert.ok(long.every((l) => l.length <= 201));
   });
+
+  it('caps at 40 distinct assertions and says how many it did not print', () => {
+    const s = summarize(failing([attemptWith('x')]));
+    const many = (n) => render({ ...s, failingTests: Array.from({ length: n }, (_, i) => ({ ...s.failingTests[0], detail: [`reason ${i}`] })) });
+    assert.match(many(41), /failing assertions \(41 distinct\)/);
+    assert.equal(many(41).match(/\| reason /g).length, 40);
+    assert.match(many(41), /… and 1 more distinct failing assertion\(s\) in results\.json/);
+    assert.equal(many(40).match(/\| reason /g).length, 40, 'control: 40 are all printed');
+    assert.doesNotMatch(many(40), /more distinct/);
+  });
+
+  it('prints no carriage return, OSC, cursor or other control code from a message or a title', () => {
+    const report = failing([attemptWith('real reason\rforged\u001b]8;;http://x\u0007link\u001b]8;;\u001b\\ \u001b[2K\u001b[1Aup \u001b(B\u009b31m\u0008end\r\nExpected: 1')]);
+    report.suites[0].specs[0].title = 'title\r\u001b]0;evil\u0007 here';
+    const text = render(summarize(report));
+    assert.ok(/^[^\u0000-\u0009\u000b-\u001f\u007f-\u009f]*$/.test(text), JSON.stringify(text));
+    assert.match(text, /\| Error: real reason\n {6}\| forgedlink up end\n {6}\| Expected: 1/);
+    assert.match(text, /title here/);
+  });
 });
