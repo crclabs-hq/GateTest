@@ -28,10 +28,11 @@ export const CONTENT = "main";
  * Where amber may appear (DESIGN.md section 2: "Amber means a finding and
  * nothing else"): a finding's state mark (a blocking square, a held diamond, a
  * warning), or any element a page marks `data-found` because it IS a finding
- * (a found figure, a found chip, a fix strip). Warm colour anywhere else is
+ * (a found figure, a found chip, a fix strip), or `data-finding`, the same mark
+ * on the home page's real report lines. Warm colour anywhere else is
  * still an offender; green is an offender everywhere.
  */
-export const FOUND_OK = '[data-found], [data-glyph="blocking"], [data-glyph="high"], [data-glyph="medium"]';
+export const FOUND_OK = '[data-found], [data-finding], [data-glyph="blocking"], [data-glyph="high"], [data-glyph="medium"]';
 
 /**
  * Elements whose computed colours are warm or green. Colours are normalised

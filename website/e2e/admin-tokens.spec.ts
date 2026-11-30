@@ -732,8 +732,8 @@ test.describe("admin tokens: no theme control, one dark ground (replaces the Sys
     await signIn(page);
     await page.goto("/admin");
     await settle(page);
-    // The public root layout stamps its own key on <html> (data-theme="light" here); that is the one value it can stamp, and the admin ignores it.
-    expect(await page.evaluate(() => document.documentElement.getAttribute("data-theme"))).toBe("light");
+    // The site is one dark theme: the stored key is still there, and nothing stamps it on <html> (app/layout.tsx).
+    expect(await page.evaluate(() => [localStorage.getItem("gatetest-theme"), document.documentElement.getAttribute("data-theme")]), "stored, never stamped").toEqual(["light", null]);
     const painted = await page.evaluate(() => ({
       scope: getComputedStyle(document.querySelector(".gt-admin-root")!).colorScheme,
       body: getComputedStyle(document.body).backgroundColor,
