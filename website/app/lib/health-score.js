@@ -86,7 +86,7 @@ function computeHealthScore(clusters, moduleCoverage, contentCoverage) {
   if (completeness.state === 'none') {
     score = null;
     grade = null;
-    summary = `Not checked: ${contentUninspected ? contentCoverage.reason : 'no check produced a result'}, so there is no score.`;
+    summary = contentUninspected ? `No score: ${contentCoverage.reason}.` : 'Not checked: no check produced a result, so there is no score.';
   } else if (contentUninspected) {
     summary = `Page content NOT inspected (${contentCoverage.reason || 'loaded by JavaScript'}); score capped at ${CONTENT_UNINSPECTED_CEILING}. ${summary}`;
   }

@@ -61,6 +61,7 @@ const ALLOWED = Object.freeze([
   { re: /^the site blocked the scanner$/, out: () => 'the site blocked the scanner' },
   // The WordPress probes (src/modules/wp-*.js, wp-probe-judge.js): "<module>: NOT CHECKED — <reason>. <tail>"; the address in a redirect is dropped.
   { re: /\bunknown paths answer HTTP ([45]\d\d), so the site blocks or fails the scanner\b/, out: (m) => `the site answered HTTP ${m[1]} to unknown paths, so it blocks or fails the scanner` },
+  { re: /\ba bot-protection (?:block|interstitial|challenge) page answered\b|\bthe site rate-limited the scanner\b/, out: () => 'the site blocked the scanner' },
   { re: /\bevery path answers with a redirect\b/, out: () => 'every path answers with a redirect and redirects are not followed, so nothing was inspected' },
   { re: /\bthis site answers every address the same way\b/, out: () => 'this site answers every address the same way, so the address test cannot tell whether this path exists' },
   { re: /^this does not look like a WordPress site, so the WordPress-specific checks were not run$/, out: (m) => m[0] },

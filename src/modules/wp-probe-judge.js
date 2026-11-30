@@ -16,6 +16,7 @@ const { failureDetails, diagnosticText } = require('../core/diagnostic');
 const fs = require('fs');
 const path = require('path');
 const { guardedFetch } = require('../core/guarded-fetch');
+const { isChallengePage } = require('../core/page-content-assess');
 
 const PREFIX_BYTES = 2048;
 
@@ -82,7 +83,7 @@ function viewOf(res) {
  * An error status (>= 400) carrying a block-page signature, a 429, or a short
  * 2xx interstitial page. A full page that merely contains a captcha widget is
  * not a challenge. `strict` (the baseline request) also treats a bare
- * 401/403/405/5xx as blocked: every unknown path being refused leaves nothing
+ * 401/403/503/5xx as blocked: every unknown path being refused leaves nothing
  * to compare against.
  */
 function blockedReason(res, strict) {
@@ -95,7 +96,7 @@ function blockedReason(res, strict) {
     && ((INTERSTITIAL_TITLE_RE.test(head) && INTERSTITIAL_MARKER_RE.test(head)) || isChallengeHeader(res))) {
     return `a bot-protection interstitial page answered (HTTP ${status})`;
   }
-  if (strict && (status === 401 || status === 403 || status === 405 || status >= 500)) {
+  if (strict && (status === 401 || status === 403 || status === 503 || status >= 500)) {
     return `unknown paths answer HTTP ${status}, so the site blocks or fails the scanner`;
   }
   return null;
@@ -111,7 +112,7 @@ async function baselineProbe(probe, base, timeoutMs) {
 /**
  * Learn the site's soft-404 signature from TWO random paths that cannot exist
  * (a catch-all whose body varies per path still shares its content type and
- * shape). Returns { soft, fps, redirect } or { notChecked: reason }.
+ * shape). Returns { soft, fps, redirect, refused } or { notChecked: reason }; `refused` gates ABSENCE verdicts only.
  */
 async function learnBaseline(probe, base, timeoutMs) {
   const tries = [await baselineProbe(probe, base, timeoutMs), await baselineProbe(probe, base, timeoutMs)];
@@ -122,7 +123,7 @@ async function learnBaseline(probe, base, timeoutMs) {
   }
   const soft = tries.filter((t) => t.res.status >= 200 && t.res.status < 300);
   const redirect = tries.every((t) => t.res.status >= 300 && t.res.status < 400);
-  return { soft: soft.length > 0, fps: soft.map((t) => viewOf(t.res)), redirect, target: redirect ? redirectTarget(tries[0].res, base) : '' };
+  return { soft: soft.length > 0, fps: soft.map((t) => viewOf(t.res)), pages: soft.map((t) => t.res), redirect, target: redirect ? redirectTarget(tries[0].res, base) : '', refused: refusedReason(tries[0].res) };
 }
 
 /**
@@ -131,12 +132,21 @@ async function learnBaseline(probe, base, timeoutMs) {
  */
 async function refusalReason(probe, base, timeoutMs) {
   const { res } = await baselineProbe(probe, base, timeoutMs);
-  return res ? blockedReason(res, true) : null;
+  return res ? refusedReason(res) : null;
 }
 
-/** Why a 2xx or an absence on this site proves nothing: it refuses, redirects or answers 200 to everything. Null when it can be judged. */
+/** Why this answer to an impossible address makes every ABSENCE unprovable. It never removes a positive finding. */
+function refusedReason(res) {
+  const blocked = blockedReason(res, true);
+  if (blocked) return blocked;
+  if (res.status === 405) return 'unknown paths answer HTTP 405, so the site blocks or fails the scanner';
+  const headers = isChallengeHeader(res) ? { 'cf-mitigated': 'challenge' } : {};
+  return isChallengePage({ status: res.status, html: viewOf(res).text, headers }) ? `a bot-protection challenge page answered (HTTP ${res.status})` : null;
+}
+
+/** Why an absence on this site proves nothing: it refuses, redirects or answers 200 to everything. Null when it can be judged. */
 function unjudgeableReason(baseline) {
-  if (baseline.notChecked) return baseline.notChecked;
+  if (baseline.notChecked || baseline.refused) return baseline.notChecked || baseline.refused;
   if (baseline.redirect) return redirectReason(baseline);
   return baseline.soft ? 'this site answers every address the same way, so the address test cannot tell whether this path exists' : null;
 }
@@ -158,6 +168,17 @@ function redirectReason(baseline) {
 
 const sameAsBaseline = (f, baseline) => !!(baseline && baseline.soft
   && baseline.fps.some((fp) => fp.hash === f.hash || (fp.type === f.type && (f.type !== '' || fp.isHtml === f.isHtml))));
+
+/** A page's tag sequence, title and, with no markup, its text, with the asked address taken out. */
+function pageKey(res) {
+  const text = String(res.body || '').replace(/gt-baseline-[0-9a-f]+|wp-login\.php|wp-admin\/?/gi, '');
+  const tags = (text.match(/<[a-zA-Z][a-zA-Z0-9-]*/g) || []).join('').toLowerCase();
+  const t = text.match(/<title[^>]*>([^<]*)</i);
+  return `${t ? t[1].trim() : ''}|${tags || text.trim()}`;
+}
+
+/** Is this answer the very page the site serves for an address that cannot exist? */
+const isCatchAllPage = (res, baseline) => (baseline.pages || []).some((p) => pageKey(p) === pageKey(res));
 
 // Kinds whose silence on a catch-all site would hide a likely-sensitive file.
 const HIGH_VALUE = new Set(['config', 'log', 'env', 'git-head', 'git-config', 'sql', 'archive', 'listing']);
@@ -226,4 +247,4 @@ function isWebRoot(dir) {
   return has('wp-load.php') && has('wp-includes');
 }
 
-module.exports = { redirectReason, refusalReason, unjudgeableReason, learnBaseline, classifyProbe, blockedReason, viewOf, addNotChecked, fetchPrefix, isWebRoot };
+module.exports = { redirectReason, refusalReason, refusedReason, isCatchAllPage, unjudgeableReason, learnBaseline, classifyProbe, blockedReason, viewOf, addNotChecked, fetchPrefix, isWebRoot };

@@ -23,6 +23,11 @@ const PAGE = `<!doctype html><html><head><title>App</title></head><body><h1>Hell
 const WP_HOME = PAGE.replace('</head>', '<link rel="stylesheet" href="/wp-content/themes/x/style.css"></head>');
 const html = (r, body, status = 200) => { r.writeHead(status, { 'content-type': 'text/html' }); r.end(body); };
 const path = (q) => q.url.split('?')[0];
+const DASHBOARD = '<html><head><title>Dashboard</title></head><body><div id="wpadminbar"></div><div id="wpwrap">Dashboard</div></body></html>';
+const CF_CHALLENGE = '<!DOCTYPE html><html><head><title>Just a moment...</title></head><body><noscript>Enable JavaScript and cookies to continue</noscript><script>window._cf_chl_opt={}</script><script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script></body></html>';
+const SG_CHALLENGE = '<html><head><link rel="icon" href="data:;"><meta http-equiv="refresh" content="0;/.well-known/sgcaptcha/?r=%2F&y=ipc:1.2.3.4:1"></head></html>';
+const IMPERVA_CHALLENGE = '<html><head><META NAME="robots" CONTENT="noindex,nofollow"><script src="/_Incapsula_Resource?SWJIYLWA=5074a744"></script></head><body></body></html>';
+const openAdmin = (q, r, otherwise) => (path(q) === '/' ? html(r, WP_HOME) : path(q) === '/wp-admin/' ? html(r, DASHBOARD) : otherwise());
 const SITES = {
   // WordPress with its home-page marks removed: only the probes prove it.
   hardened: (q, r) => {
@@ -40,6 +45,36 @@ const SITES = {
   redirect: (q, r) => { if (['/', '/login'].includes(path(q))) return html(r, PAGE); r.writeHead(302, { location: '/login' }); r.end(); },
   waf: (q, r) => (path(q) === '/' ? html(r, WP_HOME) : html(r, 'Forbidden', 403)),
   method405: (q, r) => (path(q) === '/' ? html(r, WP_HOME) : html(r, 'no', 405)),
+  // Positive findings main reports must survive whatever the site answers to an impossible address.
+  softOpenAdmin: (q, r) => html(r, path(q) === '/wp-admin/' ? DASHBOARD : WP_HOME),
+  admin403: (q, r) => openAdmin(q, r, () => html(r, 'Forbidden', 403)),
+  admin500: (q, r) => openAdmin(q, r, () => html(r, 'oops', 500)),
+  admin405: (q, r) => openAdmin(q, r, () => html(r, 'no', 405)),
+  admin429once: (q, r) => openAdmin(q, r, () => html(r, 'nf', (q.socket.server.n = (q.socket.server.n || 0) + 1) === 1 ? 429 : 404)),
+  homeRedirect: (q, r) => {
+    if (path(q) === '/') return html(r, WP_HOME);
+    if (path(q) === '/wp-login.php') return html(r, '<html><head><title>Members</title></head><body><form id="my-login"><input name="user"><input type="password" name="pw"></form></body></html>');
+    if (path(q) === '/wp-admin/') return html(r, DASHBOARD);
+    r.writeHead(302, { location: '/' }); return r.end();
+  },
+  softHidden: (q, r) => (path(q) === '/wp-login.php' ? html(r, 'Forbidden', 403) : path(q) === '/wp-admin/' ? html(r, 'Forbidden', 403) : html(r, WP_HOME)),
+  files405: (q, r) => {
+    const text = { '/wp-config.php.bak': "<?php\ndefine('DB_NAME', 'wp');\ndefine('DB_PASSWORD', 'hunter2-real');\n", '/license.txt': 'WordPress - Web publishing software' }[path(q)];
+    if (text) { r.writeHead(200, { 'content-type': 'text/plain' }); return r.end(text); }
+    if (path(q) === '/readme.html') return html(r, '<h1>WordPress</h1> Version 6.4.2');
+    return path(q) === '/' ? html(r, WP_HOME) : html(r, 'no', 405);
+  },
+  cfChallenge: (q, r) => html(r, CF_CHALLENGE),
+  cfMitigated: (q, r) => { r.writeHead(200, { 'content-type': 'text/html', 'cf-mitigated': 'challenge' }); r.end('<html><head><title>Ein Moment</title></head><body></body></html>'); },
+  sgcaptcha: (q, r) => html(r, SG_CHALLENGE, 202),
+  imperva: (q, r) => html(r, IMPERVA_CHALLENGE),
+  // WordPress proved only by its own answers, nothing to report.
+  proven: (q, r) => {
+    if (path(q) === '/wp-login.php') { r.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'wordpress_test_cookie=WP; path=/', 'cf-ray': '1' }); return r.end('<form id="loginform"><input name="log"><input name="pwd"><input name="wp-2fa-code"></form>'); }
+    return path(q) === '/' ? html(r, PAGE) : html(r, 'nf', 404);
+  },
+  provenXmlrpc: (q, r) => (path(q) === '/' ? html(r, PAGE) : path(q) === '/xmlrpc.php' && q.method === 'GET' ? html(r, 'XML-RPC server accepts POST requests only.', 405) : html(r, 'nf', 404)),
+  provenRest: (q, r) => { if (path(q) !== '/wp-json/wp/v2/users') return path(q) === '/' ? html(r, PAGE) : html(r, 'nf', 404); r.writeHead(401, { 'content-type': 'application/json' }); return r.end('{"code":"rest_user_cannot_view","message":"Sorry, you are not allowed to list users.","data":{"status":401}}'); },
   down: (q) => q.socket.destroy(),
 };
 const WP_MODULES = [...WP_ONLY_MODULES, 'wpExposedFiles', 'wpMalwarePatterns', 'wpPhpVersionEol'];
@@ -96,15 +131,52 @@ describe('WordPress scan: what the customer reads, per kind of site', () => {
   it('a site that redirects every address: no login finding; NOT CHECKED with the reason', async () => {
     const { r } = await scan('redirect');
     assert.deepEqual(wpFindings(r), []);
-    assert.match(reasons(r).wpAdminProtection, /every path answers with a redirect/);
+    assert.match(reasons(r).wpAdminProtection, /answers every address the same way/, 'followed, every address is the login page');
     assert.match(reasons(r).wpExposedFiles, /every path answers with a redirect/);
   });
   for (const [kind, code] of [['waf', 403], ['method405', 405]]) {
     it(`a site that answers ${code} to every address: "not exposed" is not claimed`, async () => {
       const { r } = await scan(kind);
-      for (const m of ['wpVersionLeak', 'wpXmlrpcExposed', 'wpUserEnumerate', 'wpAdminProtection', 'wpExposedFiles']) {
+      for (const m of ['wpVersionLeak', 'wpXmlrpcExposed', 'wpUserEnumerate', 'wpAdminProtection', 'wpExposedFiles', 'wpBackupValidation']) {
         assert.equal(reasons(r)[m], `the site answered HTTP ${code} to unknown paths, so it blocks or fails the scanner`, m);
       }
+    });
+  }
+  const text = (r) => r.findings.map((f) => `${f.ruleKey} ${f.title} ${f.body}`).join('\n');
+  for (const kind of ['softOpenAdmin', 'admin403', 'admin500', 'admin405', 'admin429once', 'homeRedirect']) {
+    it(`an open /wp-admin/ is still an error (${kind})`, async () => {
+      const { r } = await scan(kind);
+      assert.match(text(r), /wp-admin\/ returned 200/);
+      assert.ok(r.errorCount >= 1);
+      assert.ok(!('wpAdminProtection' in reasons(r)), 'found, not "not checked"');
+      if (kind === 'homeRedirect') assert.match(text(r), /wp-login\.php returned 200/);
+    });
+  }
+  it('CONTROL a login page that is hidden on a site that answers every other address is judged, not "not checked"', async () => {
+    assert.ok(!('wpAdminProtection' in reasons((await scan('softHidden')).r)));
+  });
+  it('a site that answers 405 to unknown paths still reports the files it really serves', async () => {
+    const { r, summary } = await scan('files405');
+    for (const re of [/wp-config\.php\.bak/, /readme\.html/]) assert.match(text(r), re);
+    const license = summary.results.flatMap((m) => m.checks).filter((c) => c.passed === false && /license\.txt/.test(c.name)).map((c) => c.name);
+    assert.deepEqual(license.sort(), ['wp-exposed-files:found:license.txt', 'wp-version-leak:accessible:license.txt']);
+    assert.ok(r.errorCount >= 1);
+    assert.ok(!('wpExposedFiles' in reasons(r)) && !('wpVersionLeak' in reasons(r)), 'found, not "not checked"');
+  });
+  for (const kind of ['cfChallenge', 'cfMitigated', 'sgcaptcha', 'imperva']) {
+    it(`a bot-protection challenge answered 2xx is not the site (${kind}): no grade, never "not WordPress"`, async () => {
+      const { r } = await scan(kind);
+      assert.deepEqual([r.verdict, r.healthScore.score, r.healthScore.grade], ['not_checked', null, null]);
+      assert.ok(!Object.values(reasons(r)).includes(NOT_WORDPRESS_REASON));
+      assert.match(reasons(r)['page-content'], /blocked/);
+      for (const m of ['wpVersionLeak', 'wpXmlrpcExposed', 'wpUserEnumerate', 'wpAdminProtection', 'wpExposedFiles']) assert.ok(m in reasons(r), m);
+    });
+  }
+  for (const kind of ['proven', 'provenXmlrpc', 'provenRest']) {
+    it(`WordPress proved by its own answer with nothing to report is WordPress (${kind})`, async () => {
+      const { r } = await scan(kind);
+      assert.deepEqual(wpFindings(r).filter((f) => f.severity === 'error'), []);
+      assert.ok(!Object.values(reasons(r)).includes(NOT_WORDPRESS_REASON), JSON.stringify(reasons(r)));
     });
   }
   it('a site that does not answer: not_checked, no score, no grade, and every reason says so', async () => {
@@ -135,6 +207,8 @@ describe('WordPress result builder', () => {
     const r = build([ran, found], { status: 403, html: 'Forbidden' });
     assert.deepEqual([r.verdict, r.errorCount, r.healthScore.grade], ['partial', 1, null]);
     assert.match(reasons(r)['page-content'], /^the page answered HTTP 403 /);
+    assert.ok(r.healthScore.completeness.checkedCount > 0, 'the card must not say that no check produced a result');
+    assert.doesNotMatch(r.healthScore.summary, /not checked|no check produced/i);
   });
   it('a page that was not read and nothing found: not_checked, whatever else ran', () => {
     assert.equal(build([ran], null).verdict, 'not_checked');
@@ -150,6 +224,8 @@ describe('WordPress result builder', () => {
   it('isNotWordPress: an unread page is unknown; a mark in the Link header or a probe finding is WordPress', () => {
     assert.equal(isNotWordPress(null, []), false);
     assert.equal(isNotWordPress({ status: 200, html: PAGE }, []), true);
+    for (const mark of ['wp-content', 'wp-includes', 'wp-json']) assert.equal(isNotWordPress({ status: 200, html: `${PAGE}<script>{"u":"https:\\/\\/x\\/${mark}\\/a"}</script>` }, []), false, mark);
+    for (const body of [CF_CHALLENGE, IMPERVA_CHALLENGE, SG_CHALLENGE]) assert.equal(isNotWordPress({ status: 200, html: body }, []), false);
     assert.equal(isNotWordPress({ status: 200, html: PAGE, headers: new Headers({ link: '<https://x/wp-json/>; rel="https://api.w.org/"' }) }, []), false);
     assert.equal(isNotWordPress({ status: 200, html: PAGE }, [{ module: 'wpUserEnumerate', checks: [{ name: 'wp-user-enum:rest-api', passed: false }] }]), false);
     assert.equal(isNotWordPress({ status: 200, html: PAGE }, [{ module: 'wpExposedFiles', checks: [{ name: 'wp-exposed-files:found:.env', passed: false }] }]), true);
@@ -162,7 +238,7 @@ describe('website scan: the one verdict (health-score.js)', () => {
     const { coverage } = await resolvePageContent(null);
     const h = health.computeHealthScore([], health.deriveModuleCoverage([pass]), coverage);
     assert.deepEqual([h.score, h.grade, h.completeness.state], [null, null, 'none']);
-    assert.doesNotMatch(h.summary, /100|\(A\)/);
+    assert.equal(h.summary, 'No score: the page could not be fetched.');
     assert.deepEqual(health.contentNotChecked(coverage), [{ module: 'page-content', reason: 'the page could not be fetched' }]);
   });
   it('an HTTP 403 page has no score; a JavaScript shell is capped and partial', async () => {
@@ -171,6 +247,19 @@ describe('website scan: the one verdict (health-score.js)', () => {
     const shell = await resolvePageContent({ url: 'https://x/', status: 200, html: '<!doctype html><html><head><script src="/a.js"></script></head><body><div id="root"></div></body></html>' });
     const h = health.computeHealthScore([], health.deriveModuleCoverage([pass]), shell.coverage);
     assert.deepEqual([h.grade, h.completeness.state], ['B', 'partial']);
+  });
+  it('CONTROL a normal page that only mentions or loads bot protection is read: A, complete', async () => {
+    const jsd = PAGE.replace('</body>', '<script>a.src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"</script></body>');
+    const article = PAGE.replace('Hello', 'What _cf_chl_opt and /.well-known/sgcaptcha/ mean').replace('<title>App', '<title>Just for a moment');
+    const widget = PAGE.replace('</body>', '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script><script src="/_Incapsula_Resource?x"></script></body>');
+    const titled = PAGE.replace('<title>App', '<title>Just a moment - a blog');
+    for (const body of [jsd, article, widget, titled]) {
+      const { coverage } = await resolvePageContent({ url: 'https://x/', status: 200, html: body, headers: new Headers() });
+      assert.equal(health.computeHealthScore([], health.deriveModuleCoverage([pass]), coverage).grade, 'A', body.slice(0, 120));
+    }
+    const shell = '<html><head><script src="/_Incapsula_Resource?x"></script></head><body><div id="root"></div></body></html>';
+    const { coverage } = await resolvePageContent({ url: 'https://x/', status: 200, html: shell });
+    assert.equal(health.computeHealthScore([], health.deriveModuleCoverage([pass]), coverage).grade, 'B', 'an app shell is unrendered, not blocked');
   });
   it('CONTROL a page that was read and every check ran: A, complete', async () => {
     const { coverage } = await resolvePageContent({ url: 'https://x/', status: 200, html: PAGE });

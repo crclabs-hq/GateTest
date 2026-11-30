@@ -227,7 +227,7 @@ class WpVersionLeakModule extends BaseModule {
       // One bounded reader for every wp probe (src/core/bounded-body.js); a body that
       // cannot be read in full throws, and the probe is reported as not completed.
       const body = await readBoundedText(res, { maxBytes: 32 * 1024, signal: ac.signal });
-      return { status: res.status, body };
+      return { status: res.status, body, mitigated: res.headers.get('cf-mitigated') || '' };
     } finally {
       clearTimeout(timer);
     }

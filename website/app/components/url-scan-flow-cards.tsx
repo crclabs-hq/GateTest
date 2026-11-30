@@ -115,11 +115,11 @@ export function HealthScoreCard({ score, grade, summary, completeness: serverCom
             </span>
             <div>
               <p className="text-lg font-semibold text-foreground">
-                {noGrade ? "Not checked" : `Grade ${grade}`}
+                {noGrade ? (completeness.checkedCount > 0 ? "No grade" : "Not checked") : `Grade ${grade}`}
                 {partial && <span className={`ml-2 text-sm font-medium ${colors.text}`}>· {completeness.label}</span>}
               </p>
               <p className="text-sm text-muted">
-                {noGrade && "No check produced a result, so there is no grade"}
+                {noGrade && (completeness.checkedCount > 0 ? "The page could not be read, so there is no grade" : "No check produced a result, so there is no grade")}
                 {partial && `${partialPhrase(grade, completeness.notCheckedCount)} — the grade covers only the checks that ran`}
                 {!noGrade && !partial && grade === "A" && "Excellent — your site is well-hardened"}
                 {!noGrade && !partial && grade === "B" && "Good — a few hardening opportunities"}

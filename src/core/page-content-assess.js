@@ -225,10 +225,31 @@ function assessPageContent(html) {
 /** The coverage kind of a page that was not read at all: no score or grade can stand for it. */
 const UNREACHABLE = 'unreachable';
 
+// A challenge answered 2xx. Cloudflare: its title AND a challenge script (the script alone is on ordinary Cloudflare pages).
+const CHALLENGE_TITLE_RE = /<title[^>]*>\s*(?:just a moment|attention required|checking your browser|one more step|verify you are human|robot challenge)[^<]*<\/title>/i;
+const CHALLENGE_MARKER_RE = /challenge-platform|cf[-_]chl|__cf_chl|_Incapsula_Resource|sgcaptcha|Checking your browser before accessing/i;
+// Imperva and SiteGround: a page that is nothing but the challenge (their scripts also sit in ordinary pages and app shells).
+const CHALLENGE_ONLY_RE = /_Incapsula_Resource|\.well-known\/sgcaptcha\//i;
+const CHALLENGE_MAX_BYTES = 16 * 1024;
+const CHALLENGE_TEXT_MAX = 300;
+
+/** Is this 2xx answer a bot-protection challenge, not the page? @param {{status?: number, html?: string, headers?: any}} page */
+function isChallengePage(page) {
+  const html = String(page.html || '');
+  if (!(page.status >= 200 && page.status < 300)) return false;
+  const h = page.headers || {};
+  if (String((typeof h.get === 'function' ? h.get('cf-mitigated') : h['cf-mitigated']) || '').toLowerCase() === 'challenge') return true;
+  if (html.length >= CHALLENGE_MAX_BYTES || !CHALLENGE_MARKER_RE.test(html)) return false;
+  if (CHALLENGE_TITLE_RE.test(html)) return true;
+  if (!CHALLENGE_ONLY_RE.test(html)) return false;
+  const inert = stripInert(html);
+  return !hasEmptyMount(inert) && visibleText(bodyOf(inert)).length < CHALLENGE_TEXT_MAX;
+}
+
 /** Why the fetched page cannot stand for the site, or null when it can. */
 function pageProblem(livePage) {
   if (!livePage) return 'the page could not be fetched';
-  if (typeof livePage.status === 'number' && livePage.status >= 400) {
+  if (typeof livePage.status === 'number' && (livePage.status >= 400 || isChallengePage(livePage))) {
     return `the page answered HTTP ${livePage.status} (blocked or an error page), so it does not describe the site`;
   }
   return null;
@@ -247,4 +268,4 @@ function contentNotChecked(coverage) {
   return [{ module: 'page-content', reason }];
 }
 
-module.exports = { assessPageContent, bodyOf, DOMINANT_TEXT_MAX, UNREACHABLE, pageProblem, unreachableCoverage, contentNotChecked };
+module.exports = { assessPageContent, bodyOf, DOMINANT_TEXT_MAX, UNREACHABLE, isChallengePage, pageProblem, unreachableCoverage, contentNotChecked };

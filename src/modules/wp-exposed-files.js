@@ -195,6 +195,10 @@ class WpExposedFilesModule extends BaseModule {
         + 'This is not a clean result.');
       return;
     }
+    if (baseline.refused && tally.found + tally.unverified === 0) {
+      addNotChecked(result, 'wp-exposed-files:summary', `wpExposedFiles: NOT CHECKED — ${baseline.refused}. This is not a clean result.`);
+      return;
+    }
     if (tally.probed === 0) {
       addNotChecked(result, 'wp-exposed-files:summary', `wpExposedFiles: NOT CHECKED — all ${total} probes against ${base} `
         + 'failed to complete. This is not a clean result; exposed backups and config files may still be public.');

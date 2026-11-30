@@ -40,10 +40,11 @@ const BaseModule = require('./base-module');
 const { failureDetails } = require('../core/diagnostic');
 const { guardedFetch } = require('../core/guarded-fetch');
 const { readBoundedText } = require('../core/bounded-body');
-const { blockedReason, addNotChecked, learnBaseline, unjudgeableReason } = require('./wp-probe-judge');
+const { blockedReason, addNotChecked, learnBaseline, isCatchAllPage, unjudgeableReason } = require('./wp-probe-judge');
 
-/** WordPress's own login form: what proves /wp-login.php is the login page on a site that answers every address. */
-const LOGIN_FORM = /id=["']loginform["']|name=["']log["'][\s\S]{0,4000}name=["']pwd["']/i;
+/** WordPress's own login form fields, and the cookie only its login page sets: they prove the login page on any site. */
+const WP_LOGIN_FORM = /name=["']log["'][\s\S]{0,4000}name=["']pwd["']/i;
+const WP_LOGIN_COOKIE = /\bwordpress_/i;
 
 // Cookies that carry authentication or session state. wordpress_test_cookie is
 // set by WordPress core on every login page, without HttpOnly, by design (it
@@ -131,6 +132,7 @@ class WpAdminProtectionModule extends BaseModule {
     // summary can distinguish the two.
     let loginProbeFailed = false;
     let adminProbeFailed = false;
+    let loginRes = {};
     let loginStatus = 0;
     let loginBody = '';
     let loginHeaders = {};
@@ -139,6 +141,7 @@ class WpAdminProtectionModule extends BaseModule {
       const res = await fetchFn(`${normalised}/wp-login.php`, { method: 'GET', timeoutMs });
       const blocked = blockedReason(res, false);
       if (blocked) throw new Error(blocked);
+      loginRes = res;
       loginStatus = res.status;
       loginBody = res.body || '';
       loginHeaders = res.headers || {};
@@ -151,17 +154,36 @@ class WpAdminProtectionModule extends BaseModule {
       });
     }
 
-    // On a site that redirects or answers 200 to every address a 2xx login page proves nothing without WordPress's own form or cookie;
-    // on one that refuses every address, a login page that did not answer proves nothing either.
-    const baseline = loginProbeFailed ? {} : await learnBaseline((u, o) => fetchFn(u, { method: 'GET', redirect: 'manual', ...o }), normalised, timeoutMs);
-    const unjudgeable = unjudgeableReason(baseline);
-    const loginAnswered = loginStatus >= 200 && loginStatus < 300;
-    if (unjudgeable && (baseline.notChecked ? !loginAnswered : loginAnswered && !LOGIN_FORM.test(loginBody) && !/\bwordpress_/i.test(String(loginCookies)))) {
-      addNotChecked(result, 'wp-admin-protection:summary', `wpAdminProtection: NOT CHECKED — ${unjudgeable}. This is not a clean result.`, baseline.diagnostic);
-      return;
+    // 2. /wp-admin/ behaviour
+    let adminRes = {};
+    let adminStatus = 0;
+    try {
+      const res = await fetchFn(`${normalised}/wp-admin/`, { method: 'GET', timeoutMs, redirect: 'manual' });
+      const blocked = blockedReason(res, false);
+      if (blocked) throw new Error(blocked);
+      adminRes = res;
+      adminStatus = res.status;
+    } catch (err) {
+      adminProbeFailed = true;
+      result.addCheck('wp-admin-protection:admin-probe-error', true, {
+        severity: 'info',
+        ...failureDetails('Could not probe /wp-admin/.', err),
+      });
     }
 
-    if (loginStatus >= 200 && loginStatus < 300) {
+    // What the site answers for an address that cannot exist. It gates ABSENCE ("blocked, excellent", "0 gaps") and the
+    // catch-all page itself; it never removes a finding about a page that differs from it.
+    const ok2xx = (status) => status >= 200 && status < 300;
+    const baseline = loginProbeFailed && adminProbeFailed ? {} : await learnBaseline((u, o) => fetchFn(u, { method: 'GET', ...o }), normalised, timeoutMs);
+    const doubt = unjudgeableReason(baseline);
+    const wpLogin = ok2xx(loginStatus) && (WP_LOGIN_FORM.test(loginBody) || WP_LOGIN_COOKIE.test(String(loginCookies)));
+    const loginHidden = loginStatus >= 400 && loginStatus < 500 && !baseline.notChecked && !baseline.refused;
+    const loginReal = wpLogin || (ok2xx(loginStatus) && !isCatchAllPage(loginRes, baseline));
+    if (wpLogin) {
+      result.addCheck('wp-admin-protection:wordpress-login', true, { severity: 'info', wordpressProof: true, message: '/wp-login.php is the WordPress login page.' });
+    }
+
+    if (loginReal) {
       // Reachable — check for hardening signals
       const wafDetected = WAF_HEADERS.some((h) => loginHeaders[h.toLowerCase()]);
       const twofaDetected = TWOFA_MARKERS.some((m) => loginBody.includes(m));
@@ -209,7 +231,7 @@ class WpAdminProtectionModule extends BaseModule {
             `Fix: install Really Simple SSL or set FORCE_SSL_ADMIN = true in wp-config.php.`,
         });
       }
-    } else if (loginStatus >= 400 && loginStatus < 500) {
+    } else if (loginHidden) {
       result.addCheck('wp-admin-protection:login-blocked', true, {
         severity: 'info',
         message:
@@ -219,21 +241,7 @@ class WpAdminProtectionModule extends BaseModule {
       });
     }
 
-    // 2. /wp-admin/ behaviour
-    let adminStatus = 0;
-    try {
-      const res = await fetchFn(`${normalised}/wp-admin/`, { method: 'GET', timeoutMs, redirect: 'manual' });
-      const blocked = blockedReason(res, false);
-      if (blocked) throw new Error(blocked);
-      adminStatus = res.status;
-    } catch (err) {
-      adminProbeFailed = true;
-      result.addCheck('wp-admin-protection:admin-probe-error', true, {
-        severity: 'info',
-        ...failureDetails('Could not probe /wp-admin/.', err),
-      });
-    }
-    if (adminStatus >= 200 && adminStatus < 300 && !baseline.soft) {
+    if (ok2xx(adminStatus) && !isCatchAllPage(adminRes, baseline)) {
       // 200 on /wp-admin without auth is extremely unusual — almost always means the customer is logged in via session leakage, or wp-admin has no auth gate
       result.addCheck('wp-admin-protection:admin-200', false, {
         severity: 'error',
@@ -246,7 +254,7 @@ class WpAdminProtectionModule extends BaseModule {
     }
 
     // 3. Login response shape — POST a deliberately-bad credential
-    if (moduleConfig.probeLoginResponse !== false && loginStatus >= 200 && loginStatus < 300) {
+    if (moduleConfig.probeLoginResponse !== false && loginReal) {
       try {
         const res = await fetchFn(`${normalised}/wp-login.php`, {
           method: 'POST',
@@ -286,6 +294,9 @@ class WpAdminProtectionModule extends BaseModule {
     if (loginProbeFailed && adminProbeFailed) {
       addNotChecked(result, 'wp-admin-protection:summary', 'wpAdminProtection: NOT CHECKED — both the /wp-login.php and /wp-admin/ probes '
         + 'failed to complete. This is not a clean result; the site could not be reached or blocked the scanner.');
+      return;
+    } else if (doubt && gaps === 0 && !loginReal && !loginHidden) {
+      addNotChecked(result, 'wp-admin-protection:summary', `wpAdminProtection: NOT CHECKED — ${doubt}. This is not a clean result.`, baseline.diagnostic);
       return;
     } else if (loginProbeFailed || adminProbeFailed) {
       summary = `wpAdminProtection: login=${loginStatus}, admin=${adminStatus}, ${gaps} hardening `

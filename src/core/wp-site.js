@@ -5,6 +5,8 @@
  * on a site that is not WordPress is not a clean WordPress result, it is NOT CHECKED. Pure: no I/O.
  */
 
+const { pageProblem } = require('./page-content-assess');
+
 /** The checks that mean nothing on a site that is not WordPress. The rest (malware, PHP end-of-life, exposed files) judge any site. */
 const WP_ONLY_MODULES = Object.freeze([
   'wpVersionLeak', 'wpXmlrpcExposed', 'wpPluginCveCheck', 'wpUserEnumerate',
@@ -14,12 +16,12 @@ const WP_ONLY_MODULES = Object.freeze([
 const NOT_WORDPRESS_REASON = 'this does not look like a WordPress site, so the WordPress-specific checks were not run';
 
 /** WordPress's own marks in a page: asset paths, the REST API link, the generator tag. */
-const HOME_MARKS = /\/wp-(?:content|includes)\/|\/wp-json\/|https:\/\/api\.w\.org\/|name=["']generator["'][^>]{0,80}WordPress/i;
+const HOME_MARKS = /\\?\/wp-(?:content|includes)\\?\/|\\?\/wp-json\\?\/|https:\\?\/\\?\/api\.w\.org\\?\/|name=["']generator["'][^>]{0,80}WordPress/i;
 
-/** A WordPress probe's finding is verified from content, so it is proof of WordPress whatever the home page shows. */
+/** A probe that saw WordPress itself says so (`wordpressProof`); a WordPress probe's finding is verified from content, so it too is proof of WordPress whatever the home page shows. */
 function probeProof(results) {
-  return results.some((r) => r && Array.isArray(r.checks) && r.checks.some((c) => c && c.passed === false && !c.notChecked
-    && (WP_ONLY_MODULES.includes(r.module || r.name) || /^wp-exposed-files:found:(?:readme\.html|wp-config|wp-content)/.test(String(c.name)))));
+  return results.some((r) => r && Array.isArray(r.checks) && r.checks.some((c) => c && (c.wordpressProof === true || (c.passed === false && !c.notChecked
+    && (WP_ONLY_MODULES.includes(r.module || r.name) || /^wp-exposed-files:found:(?:readme\.html|wp-config|wp-content)/.test(String(c.name)))))));
 }
 
 /**
@@ -29,7 +31,7 @@ function probeProof(results) {
  * @param {Array<object>} results per-module results
  */
 function isNotWordPress(livePage, results) {
-  if (!livePage || typeof livePage.html !== 'string' || livePage.status >= 400) return false;
+  if (typeof livePage?.html !== 'string' || pageProblem(livePage)) return false;
   const h = livePage.headers;
   const link = h && typeof h.get === 'function' ? h.get('link') || '' : '';
   return !HOME_MARKS.test(livePage.html) && !HOME_MARKS.test(String(link)) && !probeProof(results || []);
