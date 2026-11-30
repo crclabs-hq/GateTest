@@ -25,7 +25,6 @@ import https from "https";
 
 // Resolved through engine-models so GATETEST_CHEAP_MODEL reaches this
 // route — it was an inline literal, invisible to the override (KI #78).
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { CHEAP_MODEL } = require("@/app/lib/engine-models") as { CHEAP_MODEL: string };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { endpoint: () => { hostname: string; port: number }; apiPath: (r?: string) => string; apiVersion: () => string };
@@ -611,5 +610,6 @@ sudo systemctl enable certbot.timer`,
     categories: Object.keys(allFixes).length,
     totalFixes: Object.values(allFixes).reduce((s, f) => s + f.length, 0),
     fixes: allFixes,
+    ...(forensicAllowed ? { notChecked: "AI diagnosis was not run: no server AI key. These are the standard fixes." } : {}),
   });
 }

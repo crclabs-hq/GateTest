@@ -79,7 +79,8 @@ const catalogue = require("@/app/lib/env-catalogue") as {
   IMPORTANT: Array<{ name: string; why: string }>;
   OPTIONAL: string[];
   isSet: (name: string, env: Record<string, string | undefined>) => boolean;
-  ready: (env: Record<string, string | undefined>) => { ready: boolean; missing: Array<{ name: string; why: string }> };
+  catalogueEntries: () => Array<{ name: string; tier: string }>;
+  ready: (env: Record<string, string | undefined>) => { ready: boolean; total: number; missing: Array<{ name: string; why: string }> };
   catalogueId: (name: string) => string;
   functionOf: (name: string) => string | null;
 };
@@ -173,7 +174,7 @@ export async function GET(req: NextRequest) {
   const verdict = catalogue.ready(process.env as Record<string, string | undefined>);
   const missing = verdict.missing.map((v) => ({ name: publicName(v.name), why: v.why }));
   const importantMissing = IMPORTANT.filter((v) => !isSet(v.name)).map((v) => ({ name: publicName(v.name), why: v.why, function: catalogue.functionOf(v.name) }));
-  const optionalMissing = OPTIONAL.filter((n) => !isSet(n)).map(publicName);
+  const optionalMissing = catalogue.catalogueEntries().filter((e) => e.tier === "optional" && !isSet(e.name)).map((e) => publicName(e.name));
 
   // PRESENT-BUT-FAKE. `isSet` only asks "length > 0", which is how
   // GATETEST_PRIVATE_KEY sat in production holding the literal documentation
@@ -277,8 +278,8 @@ export async function GET(req: NextRequest) {
       environment: process.env.VERCEL_ENV || process.env.NODE_ENV || "unknown",
       // Present-count so a healthy deploy reads cleanly.
       summary: {
-        required_set: REQUIRED.length - missing.length,
-        required_total: REQUIRED.length,
+        required_set: verdict.total - missing.length,
+        required_total: verdict.total,
         important_set: IMPORTANT.length - importantMissing.length,
         important_total: IMPORTANT.length,
       },
