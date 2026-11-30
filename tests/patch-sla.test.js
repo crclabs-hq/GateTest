@@ -198,3 +198,27 @@ describe('generate-patch-floors', () => {
     assert.equal(postgresFloorFromFeed(feed, 17).latest.version, '17.12');
   });
 });
+
+describe('the box refreshes the floors by itself (audit A7, 2026-11-30)', () => {
+  const read = (rel) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+  const svc = read('scripts/deploy/systemd/gatetest-patch-floors.service');
+  const timer = read('scripts/deploy/systemd/gatetest-patch-floors.timer');
+  const web = read('infra/systemd/gatetest-web.service');
+  it('the timer is daily, persistent and starts the service; the service writes where the web unit reads', () => {
+    assert.match(timer, /^OnCalendar=\*-\*-\* \d\d:\d\d:00$/m);
+    assert.match(timer, /^Persistent=true$/m);
+    assert.match(timer, /^Unit=gatetest-patch-floors\.service$/m);
+    const out = /--out (\S+)/.exec(svc)[1];
+    assert.equal(web.match(/^Environment=GATETEST_PATCH_FLOORS=(\S+)$/m)[1], out);
+    assert.match(svc, new RegExp(`^ReadWritePaths=${path.dirname(out)}$`, 'm'));
+  });
+  it('CONTROL: the service is sandboxed, unprivileged and fails on not checked (no || true)', () => {
+    assert.match(svc, /^User=gatetest$/m);
+    assert.match(svc, /^ProtectSystem=strict$/m);
+    assert.match(svc, /^NoNewPrivileges=yes$/m);
+    assert.doesNotMatch(svc, /\|\|\s*true/);
+  });
+  it('the new-box bootstrap installs the pair', () => {
+    assert.match(read('scripts/new-box/bootstrap.sh'), /for u in [^;]*patch-floors[^;]*; do/);
+  });
+});
