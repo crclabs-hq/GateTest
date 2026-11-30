@@ -26,7 +26,7 @@ A human engagement commonly runs as: scoping, a test window, a report weeks late
 ### 2.1 Mode S: GateTest-built sandbox (default, offered first)
 
 - The engine builds the customer's application from a pinned commit of their repository into a per-engagement isolated microVM on the compute tier (ADR-001 stage 2 / GT-3.2), seeds it with **synthetic data only**, tests it and destroys it.
-- **No customer host is contacted at all.** Ownership is proven by repository access through the installed GateTest app / Gluecron read access plus the signed Rules of Engagement (section 3). DNS proof is not required because nothing is sent to a customer host; it is still collected if the customer adds Mode H later.
+- **No customer host is contacted at all.** Ownership is proven by repository access through the installed GateTest app / Merjax read access plus the signed Rules of Engagement (section 3). DNS proof is not required because nothing is sent to a customer host; it is still collected if the customer adds Mode H later.
 - The customer supplies a sandbox environment file of **test-only values**. Production secrets are refused: the intake rejects values matching known live-key formats (the secret patterns the scanner already ships), and the RoE states production secrets must not be supplied.
 - **Egress from the sandbox:** none, except the per-engagement canary receiver (ADR-005 3.2). Third-party services the app calls (payments, email, external APIs) are replaced by stubs; checks that need the real service are NOT TESTED with the reason "external dependency stubbed".
 - If the app cannot be built or started, the engagement reports exactly what failed and offers Mode H. A partial build is never reported as a clean result.
@@ -49,7 +49,7 @@ Control pairs to add (Doctrine 3), landing with stage 1b: a target equal to a de
 
 ### 2.3 Dogfood (replaces ADR-005 3.8 targets)
 
-The first engagements are on **staging copies** of GateTest, Gluecron and Tallrig (Mode S from their own repos first, then Mode H if staging hosts exist). After those, P1 production-safe runs (section 2.4) on gatetest.io, gluecron.com and tallrig.com under a production addendum signed by Craig, in a window he picks, with low rates because they share a host (ADR-005 3.8). P2 on our own estate only after stage 3 and the P1 runs. The signed scope in Craig's name stands.
+The first engagements are on **staging copies** of GateTest, Merjax and Tallrig (Mode S from their own repos first, then Mode H if staging hosts exist). After those, P1 production-safe runs (section 2.4) on gatetest.io, merjax.com and tallrig.com under a production addendum signed by Craig, in a window he picks, with low rates because they share a host (ADR-005 3.8). P2 on our own estate only after stage 3 and the P1 runs. The signed scope in Craig's name stands.
 
 ### 2.4 Mode P: live production, opt-in only
 
