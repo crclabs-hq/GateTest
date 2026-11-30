@@ -46,6 +46,17 @@ describe('go-sql-param-format covers any / interface{} parameters', () => {
     assert.deepEqual(rules('n string', '  db.Query(fmt.Sprintf("SELECT 1 FROM t WHERE `c` = \'%s\'", n))'), ADV);
     assert.deepEqual(rules('n string', '  db.Query(fmt.Sprintf("SELECT 1 FROM t WHERE c = \'%s\'", n))'), ADV);
   });
+  it('raw-string formats: "%s" is a value after = / VALUES (, a name after FROM or before .col', () => {
+    const raw = (fmtText, args = 'p') => rules('p string', '  db.Query(fmt.Sprintf(`' + fmtText + '`, ' + args + '))');
+    assert.deepEqual(raw('SELECT 1 FROM t WHERE a="%s"'), ADV);
+    assert.deepEqual(raw('INSERT INTO t VALUES ("%s")'), ADV);
+    assert.deepEqual(raw('SELECT 1 FROM t WHERE a <> "%s"'), ADV);
+    assert.deepEqual(raw('SELECT 1 WHERE a IN ("%s")'), ADV);
+    assert.deepEqual(raw('SELECT 1 FROM "%s"'), []);
+    assert.deepEqual(raw('SELECT "%s".col FROM t'), []);
+    assert.deepEqual(raw('SELECT 1 FROM t JOIN "%s" ON 1'), []);
+    assert.deepEqual(raw('SELECT t."%s" FROM t'), []);
+  });
   it('known FP shape (documented): a string param allow-listed by switch before use still reports advisory', () => {
     assert.deepEqual(rules('c string', '  switch c {\n  case "id":\n  default:\n    return\n  }\n  db.Query(fmt.Sprintf("SELECT * FROM t ORDER BY %s", c))'), ADV);
   });

@@ -24,6 +24,11 @@ const lastWord = (text) => {
   return '';
 };
 
+// MySQL reads "..." as a string literal by default, so a double-quoted %s is a name only where the
+// grammar needs one (after FROM/JOIN/INTO/UPDATE/TABLE/INDEX..., after `.`, or before `".col`);
+// after `=`, LIKE, IN (, VALUES ( or anywhere else it is a value or ambiguous and is reported.
+const dquoteIsName = (prefix, after) => prefix.endsWith('.') || after.startsWith('".') || NAME_KEYWORDS.has(lastWord(prefix));
+
 /** Per-verb name-position flags for a format literal, or null when a verb cannot be matched by position. */
 function verbNamePositions(format) {
   const flags = [];
@@ -31,6 +36,7 @@ function verbNamePositions(format) {
   let quote = '';
   let outside = '';
   let litPrefix = '';
+  let identPrefix = '';
   let litLen = 0;
   for (let i = 0; i < format.length; i += 1) {
     const c = format[i];
@@ -43,7 +49,7 @@ function verbNamePositions(format) {
       const after = format.slice(j + 1);
       let isName;
       if (state === 'literal') isName = litLen === 0 && litPrefix.endsWith('(') && SEQ_FUNCS.has(lastWord(litPrefix.slice(0, -1))) && after[0] === "'";
-      else if (state === 'ident') isName = !(format[i - 1] === "'" && after[0] === "'");
+      else if (state === 'ident') isName = !(format[i - 1] === "'" && after[0] === "'") && (quote === '`' || dquoteIsName(identPrefix, after));
       else isName = NAME_KEYWORDS.has(lastWord(outside)) || (after[0] === '.' && after.length > 1 && after[1] !== ' ');
       flags.push(isName);
       if (state === 'literal') litLen += 1;
@@ -53,7 +59,7 @@ function verbNamePositions(format) {
     }
     if (state === 'normal') {
       if (c === "'") { state = 'literal'; litPrefix = outside; litLen = 0; }
-      else if (c === '`' || c === '"') { state = 'ident'; quote = c; }
+      else if (c === '`' || c === '"') { state = 'ident'; quote = c; identPrefix = outside; }
       outside += state === 'normal' ? c : ' ';
     } else if (state === 'literal') {
       if (c === "'") { state = 'normal'; outside += ' '; } else litLen += 1;
