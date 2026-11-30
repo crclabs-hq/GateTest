@@ -103,6 +103,13 @@ function bindPatternNames(pattern, out = []) {
   return out;
 }
 
+// A branch the TypeScript normaliser does not model (a loop, switch, break,
+// continue...) arrives as null: it has no statements to walk, not a crash.
+function branchStmts(node) {
+  if (!node) return [];
+  return node.type === 'BlockStatement' ? (node.body || []) : [node];
+}
+
 function stmtExits(stmt) {
   if (!stmt) return false;
   if (stmt.type === 'ReturnStatement' || stmt.type === 'ThrowStatement') return true;
@@ -358,16 +365,16 @@ function analyzeSsrfAst(code, filePath, options = {}) {
         const thenEnv = new Map(env);
         const elseEnv = new Map(env);
         if (guarded.size > 0 && stmtExits(s.consequent)) {
-          runStmts(s.consequent.type === 'BlockStatement' ? s.consequent.body : [s.consequent], thenEnv, new Map(derived), onSink, onReturn);
+          runStmts(branchStmts(s.consequent), thenEnv, new Map(derived), onSink, onReturn);
           clearRoots(env, guarded);
-          if (s.alternate) runStmts(s.alternate.type === 'BlockStatement' ? s.alternate.body : [s.alternate], env, new Map(derived), onSink, onReturn);
+          if (s.alternate) runStmts(branchStmts(s.alternate), env, new Map(derived), onSink, onReturn);
         } else if (guarded.size > 0) {
           clearRoots(thenEnv, guarded);
-          runStmts(s.consequent.type === 'BlockStatement' ? s.consequent.body : [s.consequent], thenEnv, new Map(derived), onSink, onReturn);
-          if (s.alternate) runStmts(s.alternate.type === 'BlockStatement' ? s.alternate.body : [s.alternate], elseEnv, new Map(derived), onSink, onReturn);
+          runStmts(branchStmts(s.consequent), thenEnv, new Map(derived), onSink, onReturn);
+          if (s.alternate) runStmts(branchStmts(s.alternate), elseEnv, new Map(derived), onSink, onReturn);
         } else {
-          runStmts(s.consequent.type === 'BlockStatement' ? s.consequent.body : [s.consequent], thenEnv, new Map(derived), onSink, onReturn);
-          if (s.alternate) runStmts(s.alternate.type === 'BlockStatement' ? s.alternate.body : [s.alternate], elseEnv, new Map(derived), onSink, onReturn);
+          runStmts(branchStmts(s.consequent), thenEnv, new Map(derived), onSink, onReturn);
+          if (s.alternate) runStmts(branchStmts(s.alternate), elseEnv, new Map(derived), onSink, onReturn);
         }
       } else if (s.type === 'TryStatement') {
         if (s.block) runStmts(s.block.body, env, derived, onSink, onReturn);

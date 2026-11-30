@@ -21,7 +21,14 @@ const { ruleIdentity } = require('../../src/core/rule-identity');
 const GATETEST = path.join(__dirname, '..', '..', 'bin', 'gatetest.js');
 const ROOT = path.join(__dirname, '..', '..');
 
-/** Failed checks of a JSON report as { file, line, rule }, files relative to the scan root. */
+/** What a finding says it is: its own pattern type, else the types of its details (a secrets finding names each). */
+function kindOf(c) {
+  if (c.patternType) return String(c.patternType);
+  const types = (c.details || []).map((d) => d && d.type).filter(Boolean);
+  return types.length ? [...new Set(types)].join('|') : null;
+}
+
+/** Failed checks of a JSON report as { file, line, rule, kind }, files relative to the scan root. */
 function findingsFromReport(report, root) {
   const prefix = `${S.normPath(root).replace(/\/$/, '')}/`;
   const out = [];
@@ -30,7 +37,7 @@ function findingsFromReport(report, root) {
       if (c.passed || !c.file) continue;
       const file = S.normPath(c.file);
       const rel = file.startsWith(prefix) ? file.slice(prefix.length) : file;
-      out.push({ file: rel, line: Number.isInteger(c.line) ? c.line : null, rule: ruleIdentity({ name: c.name, file }) });
+      out.push({ file: rel, line: Number.isInteger(c.line) ? c.line : null, rule: ruleIdentity({ name: c.name, file }), kind: kindOf(c) });
     }
   }
   return out;
@@ -66,12 +73,12 @@ function cachedScan(ds, sel, dir, deps, opts) {
   if (opts.resume && fs.existsSync(file)) {
     try {
       const c = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (c.stamp === stamp && c.modules.join() === lang.modules.join()) return { ...c, reused: true };
+      if (c.stamp === stamp && c.kinds === true && c.modules.join() === lang.modules.join()) return { ...c, reused: true };
     } catch { /* error-ok: an unreadable cache entry is a miss, the target is scanned again */ }
   }
   const started = Date.now();
   const out = (deps.scan || scanTarget)(lang.modules, dir);
-  const entry = { stamp, modules: lang.modules, seconds: Math.round((Date.now() - started) / 1000), ...out };
+  const entry = { stamp, kinds: true, modules: lang.modules, seconds: Math.round((Date.now() - started) / 1000), ...out };
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(entry));
   return { ...entry, reused: false };

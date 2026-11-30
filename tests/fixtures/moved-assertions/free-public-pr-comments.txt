@@ -1,0 +1,235 @@
+// =============================================================================
+// FREE PUBLIC-REPO PR COMMENTS — GT-D.7, decision D-AL (Craig 2026-10-27)
+// =============================================================================
+// "Free for public repos on every PR through the App and the Action": one
+// sticky comment, updated in place, only new findings in the diff, silent when
+// clean, a footer inviting installs with a ?ref= link.
+//
+// Every rule here has a control pair (Doctrine #3): the case that fires it and
+// the case beside it that must stay as it was.
+//   public + new findings           -> one comment        | private -> today's comment
+//   public + clean PR               -> NO comment         | private clean -> today's "all passed"
+//   visibility missing / garbage    -> not public         | visibility "public" -> public path
+//   second run                      -> PATCH the same one | never a second POST
+//   in-diff finding listed          -> yes                | pre-existing finding listed -> never
+// Nothing here touches the network: GitHub is an in-memory fake behind an
+// injected fetch.
+// =============================================================================
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { makeTempDir } = require('./helpers/tmp-dir');
+
+const ROOT = path.resolve(__dirname, '..');
+const callback = require(path.join(ROOT, 'website', 'app', 'lib', 'github-callback.js'));
+const events = require(path.join(ROOT, 'website', 'app', 'lib', 'github-events.js'));
+const worker = require(path.join(ROOT, 'website', 'app', 'lib', 'scan-worker.js'));
+const policy = require(path.join(ROOT, 'lib', 'public-pr-comment.js'));
+const prComment = require(path.join(ROOT, 'lib', 'pr-comment.js'));
+const action = require(path.join(ROOT, 'scripts', 'post-scan-summary-comment.js'));
+const { FREE_PUBLIC_REPOS_LINE } = require(path.join(ROOT, 'website', 'app', 'lib', 'free-public-repos.js'));
+
+const { tierExcludedModules } = require(path.join(ROOT, 'website', 'app', 'lib', 'tier-exclusions.js'));
+
+const SHA = 'a'.repeat(40);
+const MARKER = prComment.PR_COMMENT_MARKER;
+
+// ---------------------------------------------------------------------------
+// An in-memory GitHub: statuses, repo config, and the PR's comment thread.
+// ---------------------------------------------------------------------------
+function fakeGitHub({ comments = [] } = {}) {
+  const state = { comments: comments.map((c) => ({ ...c })), nextId: 900, log: [] };
+  const fetchImpl = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    const p = new URL(url).pathname;
+    state.log.push({ method, path: p });
+    const body = init.body ? JSON.parse(init.body) : null;
+    let status = 200;
+    let data = {};
+    if (/\/contents\/\.gatetest\.json$/.test(p)) status = 404;
+    else if (/\/statuses\//.test(p)) status = 201;
+    else if (method === 'GET' && /\/issues\/\d+\/comments$/.test(p)) data = state.comments;
+    else if (method === 'POST' && /(\/issues|\/pulls)\/\d+\/comments$/.test(p)) {
+      const c = { id: state.nextId++, body: body.body, user: { type: 'Bot', login: 'gatetest-hq[bot]' } };
+      state.comments.push(c);
+      status = 201;
+      data = c;
+    } else if (method === 'PATCH' && /\/issues\/comments\/\d+$/.test(p)) {
+      const c = state.comments.find((x) => String(x.id) === p.split('/').pop());
+      if (c) { c.body = body.body; data = c; } else status = 404;
+    } else if (/\/user$/.test(p)) status = 403;
+    return { status, ok: status >= 200 && status < 300, json: async () => data, text: async () => JSON.stringify(data) };
+  };
+  state.fetchImpl = fetchImpl;
+  state.writes = (kind) => state.log.filter((l) => l.method === kind && /\/(issues|pulls)\//.test(l.path));
+  return state;
+}
+
+function finding(over = {}) {
+  return {
+    id: 'secrets:key', module: 'secrets', rule: 'secrets/hardcoded-key', severity: 'error', confidence: 1,
+    blocking: true, file: 'src/a.js', line: 10, message: 'hardcoded API key', inDiff: true, inChangedFile: true,
+    ...over,
+  };
+}
+
+// A real hosted result always carries the standing by-design gaps: the engine
+// verdict, `mutation` deferred by the `full` suite, and the hosted-unsafe
+// modules reported skipped. Silence must survive them.
+function scan(findings, over = {}) {
+  const blocking = findings.some((f) => f.blocking === true);
+  return {
+    status: 'complete',
+    totalIssues: findings.length,
+    duration: 1500,
+    modules: [
+      { name: 'secrets', status: findings.length ? 'failed' : 'passed', checks: 4, issues: findings.length, details: [] },
+      { name: 'lint', status: 'skipped', checks: 0, issues: 0, details: [] },
+      { name: 'syntax', status: 'skipped', checks: 0, issues: 0, details: [] },
+    ],
+    findings,
+    findingSummary: { duplicatesCollapsed: 0, hiddenLowConfidence: 0 },
+    changedFiles: 2,
+    engine: 'cli',
+    engineMeta: { gateStatus: blocking ? 'BLOCKED' : 'PASSED', deferred: [{ module: 'mutation', reason: 'minutes', runsIn: 'nightly CI' }], budget: null },
+    ...over,
+  };
+}
+
+function run(gh, scanResult, extra = {}) {
+  return callback.sendGithubCallback({
+    repository: 'alice/webapp',
+    sha: SHA,
+    pullRequestNumber: 7,
+    scanResult,
+    token: 'ghs_install',
+    env: {},
+    fetchImpl: gh.fetchImpl,
+    ...extra,
+  });
+}
+
+const OLD = finding({ id: 'lint:old', rule: 'lint/old-thing', severity: 'warning', blocking: false, message: 'ancient warning', file: 'src/old.js', line: 3, inDiff: false, inChangedFile: false });
+const NEW = finding({ message: 'hardcoded API key in this change' });
+
+// ---------------------------------------------------------------------------
+describe('private or unknown visibility: today\'s behaviour, unchanged', () => {
+  it('private + clean: the full comment is still posted ("All checks passed")', async () => {
+    const gh = fakeGitHub();
+    const r = await run(gh, scan([]), { repoVisibility: 'private' });
+    assert.strictEqual(gh.comments.length, 1);
+    assert.match(gh.comments[0].body, /All checks passed/);
+    assert.doesNotMatch(gh.comments[0].body, /free on public repositories/i, 'no public footer on a private repo');
+    assert.strictEqual(r.commentMode, undefined, 'private repos return exactly what they returned before');
+  });
+
+  it('private + findings: the full comment lists pre-existing findings too, as before', async () => {
+    const gh = fakeGitHub();
+    await run(gh, scan([OLD, NEW]), { repoVisibility: 'private' });
+    assert.match(gh.comments[0].body, /ancient warning/);
+    assert.match(gh.comments[0].body, /What matters/);
+  });
+
+  for (const [label, value] of [['missing', undefined], ['"not checked"', 'not checked'], ['garbage', 'yes please'], ['boolean true', true], ['the string "Public"', 'Public']]) {
+    it(`visibility ${label} is NOT public: a clean PR still gets the full comment, and the result says "not checked"`, async () => {
+      const gh = fakeGitHub();
+      const r = await run(gh, scan([]), { repoVisibility: value });
+      assert.strictEqual(gh.comments.length, 1, 'fail closed to today\'s comment');
+      assert.match(gh.comments[0].body, /All checks passed/);
+      assert.strictEqual(r.visibility, 'not checked');
+      assert.notStrictEqual(r.commentMode, 'public');
+    });
+  }
+
+  it('control: the same clean scan with visibility "public" is silent', async () => {
+    const gh = fakeGitHub();
+    await run(gh, scan([]), { repoVisibility: 'public' });
+    assert.strictEqual(gh.comments.length, 0);
+  });
+});
+
+describe('public repo, a scan the free comment may not speak for', () => {
+  it('a scan error is not a clean PR: it gets the full comment saying so', async () => {
+    const gh = fakeGitHub();
+    await run(gh, { status: 'failed', error: 'scan crashed: boom', modules: [], totalIssues: 0 }, { repoVisibility: 'public' });
+    assert.strictEqual(gh.comments.length, 1);
+    assert.match(gh.comments[0].body, /Scan error/);
+  });
+
+  it('a scan the in-memory fallback ran is not a clean PR', async () => {
+    const gh = fakeGitHub();
+    await run(gh, scan([], { engine: 'in-memory' }), { repoVisibility: 'public' });
+    assert.strictEqual(gh.comments.length, 1);
+    assert.match(gh.comments[0].body, /not a pass|not checked/i);
+  });
+
+  it('a truncated scan (file cap) is not a clean PR', async () => {
+    const gh = fakeGitHub();
+    await run(gh, scan([], { coverageTruncated: true, filesAnalysed: 10, filesInRepo: 99 }), { repoVisibility: 'public' });
+    assert.strictEqual(gh.comments.length, 1);
+    assert.match(gh.comments[0].body, /not read/);
+  });
+
+  it('an unknown base commit cannot separate new from old: findings are listed under an explicit "not checked"', async () => {
+    const gh = fakeGitHub();
+    await run(gh, scan([{ ...OLD, inDiff: undefined }], { changedFiles: null }), { repoVisibility: 'public' });
+    assert.strictEqual(gh.comments.length, 1);
+    assert.match(gh.comments[0].body, /Not checked: this run could not tell which findings are new/);
+    assert.match(gh.comments[0].body, /not separated into new and old/);
+  });
+
+  it('control: an unknown base commit with no findings at all is still silent', async () => {
+    const gh = fakeGitHub();
+    await run(gh, scan([], { changedFiles: null }), { repoVisibility: 'public' });
+    assert.strictEqual(gh.comments.length, 0);
+  });
+});
+
+describe('Doctrine #1: a scan with a gap the public form cannot show is never silent and never "clean"', () => {
+  const GAPS = [
+    ['a crashed module', { modules: [{ name: 'secrets', status: 'failed', checks: 0, issues: 0, error: 'TypeError: boom' }] }],
+    ['a crashed module with no error text, failed and no finding behind it', { modules: [{ name: 'secrets', status: 'failed', checks: 0, issues: 0 }] }],
+    ['a timed-out module', { modules: [{ name: 'crossFileTaint', status: 'skipped', checks: 0, issues: 0, timedOut: true }] }],
+    ['a module skipped with a reason that is not by design', { modules: [{ name: 'ssrf', status: 'skipped', checks: 0, issues: 0, skipped: 'ran out of memory' }] }],
+    ['a module the engine deferred that is not a standing deferral', { engineMeta: { gateStatus: 'PASSED', deferred: [{ module: 'security', reason: 'cut', runsIn: 'later' }], budget: null } }],
+    ['a report-only engine verdict', { engineMeta: { gateStatus: 'REPORT_ONLY', deferred: [], budget: null } }],
+    ['an engine BLOCKED gate with zero findings', { engineMeta: { gateStatus: 'BLOCKED', deferred: [], budget: null } }],
+    ['a result with no engine verdict at all', { engineMeta: undefined }],
+  ];
+  for (const [label, over] of GAPS) {
+    it(`${label}: today's full comment, not silence`, async () => {
+      const gh = fakeGitHub();
+      const r = await run(gh, scan([], over), { repoVisibility: 'public' });
+      assert.strictEqual(gh.comments.length, 1, 'not quiet');
+      assert.notStrictEqual(r.commentMode, 'public', 'not the public form');
+      assert.doesNotMatch(gh.comments[0].body, /no new findings in this change/);
+    });
+    it(`${label}: never overwrites a standing findings comment with the clean line`, async () => {
+      const gh = fakeGitHub();
+      await run(gh, scan([NEW]), { repoVisibility: 'public' });
+      await run(gh, scan([], over), { repoVisibility: 'public' });
+      assert.doesNotMatch(gh.comments[0].body, /no new findings in this change/);
+    });
+  }
+
+  it('control: the same gaps with findings also keep the full comment (the public form cannot show a crash)', async () => {
+    const gh = fakeGitHub();
+    await run(gh, scan([NEW], { modules: [{ name: 'secrets', status: 'failed', checks: 0, issues: 0, error: 'boom' }] }), { repoVisibility: 'public' });
+    assert.match(gh.comments[0].body, /What matters/);
+  });
+
+  it('control: a truly clean PASSED run, with only the standing gaps, stays silent', async () => {
+    const gh = fakeGitHub();
+    await run(gh, scan([]), { repoVisibility: 'public' });
+    assert.strictEqual(gh.comments.length, 0);
+  });
+
+  it('control: an engine BLOCKED gate explained by a PRE-EXISTING blocking finding is still a clean PR for the diff', async () => {
+    const gh = fakeGitHub();
+    await run(gh, scan([finding({ inDiff: false, inChangedFile: false, message: 'old blocker' })]), { repoVisibility: 'public' });
+    assert.strictEqual(gh.comments.length, 0);
+  });
+});

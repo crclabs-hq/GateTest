@@ -25,6 +25,7 @@ const { testSubjectStem } = require('./test-paths');
 const { wallClockEvidence } = require('./wall-clock-ceiling');
 const { createLive } = require('./test-integrity-live');
 const { subjectDeleted } = require('./test-integrity-deleted-subject');
+const { keepsLead, callCarriesOn, removedAssertionTexts } = require('./test-integrity-carry');
 
 const { prepareHunk, changeRun, tokensOf, groupByFile, removedLineBag, consumeFromBag, focusKind, skipKind } = lang;
 
@@ -94,10 +95,12 @@ function standsAsAssertion(p, i, live, replacing = false) {
 /** Every added assertion in the diff, per file, as a pool a removed one can have MOVED into. */
 function addedAssertionPools(prepared, live) {
   const pools = new Map();
+  const removedText = removedAssertionTexts(prepared, isAssertion, squash);
   for (const p of prepared) {
     if (!pools.has(p.file)) pools.set(p.file, []);
     p.sign.forEach((sg, i) => {
-      if (sg === '+' && isAssertion(p, i) && !NEUTERED_RE.test(p.code[i]) && standsAsAssertion(p, i, live)) {
+      const stands = () => standsAsAssertion(p, i, live) || (p.lang === 'js' && !callShape(p, i) && removedText.has(squash(p.raw[i])) && standsAsAssertion(p, i, live, true));
+      if (sg === '+' && isAssertion(p, i) && !NEUTERED_RE.test(p.code[i]) && stands()) {
         // The tokens of the live code only: a trailing comment holds none of what the line asserts.
         const live = p.code[i].length === p.raw[i].length ? p.raw[i].slice(0, p.code[i].trimEnd().length) : p.raw[i];
         const tokens = new Set(tokensOf(live));
@@ -115,7 +118,6 @@ const BARE_WORD_RE = /^[A-Za-z]+$|^\d+$/;
 // is on a dozen unrelated lines, so a string says nothing about WHICH element the removed line asserted on.
 const LITERAL_RE = /\/((?:[^/\\\n]|\\.)+)\/[a-z]*(?=\s*[,)])/g;
 const REST_OK_RE = /^[\s;)}\],]*$/;
-const STRICTER_MATCHER = { toEqual: ['toStrictEqual'], 'assert.equal': ['assert.strictEqual'], 'assert.deepEqual': ['assert.deepStrictEqual'] };
 // A statement after which nothing in the block runs, and a block that never runs its body or swallows what it throws.
 const TERMINAL_RE = /^\s*(?:return|throw|break|continue|raise|panic|process\.exit)\b|^\s*t\.Skip(?:Now|f)?\(|\bpytest\.skip\(|\bself\.skipTest\(/;
 const DEAD_OPENER_RE = /\b(?:if|while)\s*\(\s*(?:false|0|null|undefined|!\s*(?:true|1))\s*\)|\bfor\s*\([^)]*\bof\s*\[\s*\]\s*\)|\bfor\s*\(\s*;\s*(?:false|0)\s*;|\b(?:if|while)\s+(?:False|None|0)\s*:|\bfor\s+\w+\s+in\s+\[\s*\]\s*:|\btry\b|\bcatch\b|\bexcept\b|\bfinally\b/;
@@ -170,40 +172,6 @@ function callShape(p, i) {
     if (!call || !REST_OK_RE.test(c.slice(call.end))) return null;
     return { subject: txt(a.spans[0]), mods: mods.join('.'), matcher: mm[1], args: call.spans.map(txt), lead };
   }
-}
-
-const PLAIN_RE = /^[\w\s\-:,'"=@#%&;<>!~`]*$/;
-/** Is regex literal `added` the same as `old`, or `old` with only plain literal text around it (a required part)? */
-function regexStricter(old, added) {
-  const parse = (s) => /^\/((?:[^/\\\n]|\\.)+)\/([a-z]*)$/.exec(s);
-  const o = parse(old);
-  const n = parse(added);
-  if (!o || !n || [...o[2]].sort().join('') !== [...n[2]].sort().join('')) return false;
-  if (o[1] === n[1]) return true;
-  for (let k = n[1].indexOf(o[1]); k >= 0; k = n[1].indexOf(o[1], k + 1)) {
-    const pre = n[1].slice(0, k);
-    const post = n[1].slice(k + o[1].length);
-    const preBody = pre.startsWith('^') ? pre.slice(1) : pre;
-    const postBody = post.endsWith('$') ? post.slice(0, -1) : post;
-    if (o[1].startsWith('^') && pre) continue;
-    if (/(?:^|[^\\])\$$/.test(o[1]) && post) continue;
-    if (!PLAIN_RE.test(preBody) || !PLAIN_RE.test(postBody)) continue;
-    if ((pre || post) && o[1].includes('|')) continue;
-    return true;
-  }
-  return false;
-}
-
-/** The added call keeps the `await` / `return` in front of the removed one: without it the assertion's promise is dropped and never judged. */
-const keepsLead = (old, added) => old.lead.every((w) => added.lead.includes(w));
-
-/** The added call asserts what the removed one did: same subject, modifiers, matcher (or a stricter one), each regex argument the same or stricter. */
-function callCarriesOn(old, added) {
-  const flat = (s) => s.replace(/\s+/g, '').replace(/^await/, '');
-  if (!keepsLead(old, added)) return false;
-  if (flat(old.subject) !== flat(added.subject) || old.mods !== added.mods || old.args.length !== added.args.length) return false;
-  if (old.matcher !== added.matcher && !(STRICTER_MATCHER[old.matcher] || []).includes(added.matcher)) return false;
-  return old.args.every((x, k) => x === added.args[k] || regexStricter(x, added.args[k]));
 }
 
 const braceCount = (c, ch) => c.split(ch).length - 1;
