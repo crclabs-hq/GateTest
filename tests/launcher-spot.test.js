@@ -17,8 +17,8 @@ function page(at, { hidden = false } = {}) {
   return { offsetWidth: 56, inert: hidden, contains: () => false, getAttribute: () => (hidden ? 'true' : null) };
 }
 /** A node whose closest control is itself, unless it is off (disabled, hidden). */
-const control = ({ disabled = false, hidden = false } = {}) => {
-  const c = { matches: () => disabled, closest: (sel) => (sel.startsWith('a[href]') || hidden ? c : null) };
+const control = ({ disabled = '', hidden = false } = {}) => {
+  const c = { matches: (sel) => sel.split(', ').includes(disabled), closest: (sel) => (sel.startsWith('a[href]') || hidden ? c : null) };
   return c;
 };
 
@@ -30,7 +30,7 @@ test('a control anywhere under the spot covers it: the far corner too, and not a
 });
 
 test('a disabled or hidden control, plain text and the launcher itself do not cover it', () => {
-  for (const node of [control({ disabled: true }), control({ hidden: true }), { closest: () => null }]) assert.equal(launcherState(page(() => [node])).covered, false);
+  for (const node of [control({ disabled: ':disabled' }), control({ disabled: '[aria-disabled=true]' }), control({ hidden: true }), { closest: () => null }]) assert.equal(launcherState(page(() => [node])).covered, false);
   const el = page(() => [control()]);
   el.contains = () => true;
   assert.equal(launcherState(el).covered, false);
