@@ -10,6 +10,7 @@ const http = require('node:http');
 const { makeTempDir } = require('./helpers/tmp-dir');
 const { GateTest } = require('../src/index');
 const { resolvePageContent, applyLiveScanConfig } = require('../src/core/live-scan-config');
+const { isChallengePage } = require('../src/core/page-content-assess');
 const { isNotWordPress, WP_ONLY_MODULES, NOT_WORDPRESS_REASON } = require('../src/core/wp-site');
 const { buildWpScanResult } = require('../website/app/wp/wp-scan-state');
 const health = require('../website/app/lib/health-score');
@@ -175,7 +176,7 @@ describe('WordPress scan: what the customer reads, per kind of site', () => {
   for (const kind of ['proven', 'provenXmlrpc', 'provenRest']) {
     it(`WordPress proved by its own answer with nothing to report is WordPress (${kind})`, async () => {
       const { r } = await scan(kind);
-      assert.deepEqual(wpFindings(r).filter((f) => f.severity === 'error'), []);
+      assert.deepEqual(wpFindings(r), []);
       assert.ok(!Object.values(reasons(r)).includes(NOT_WORDPRESS_REASON), JSON.stringify(reasons(r)));
     });
   }
@@ -253,10 +254,12 @@ describe('website scan: the one verdict (health-score.js)', () => {
     const article = PAGE.replace('Hello', 'What _cf_chl_opt and /.well-known/sgcaptcha/ mean').replace('<title>App', '<title>Just for a moment');
     const widget = PAGE.replace('</body>', '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script><script src="/_Incapsula_Resource?x"></script></body>');
     const titled = PAGE.replace('<title>App', '<title>Just a moment - a blog');
+    const listing = '<html><head><title>Index of</title><script src="/cdn-cgi/challenge-platform/h/b/scripts/jsd/a.js"></script><script src="/_Incapsula_Resource?x"></script></head><body><h1>Index of /backup</h1></body></html>';
     for (const body of [jsd, article, widget, titled]) {
       const { coverage } = await resolvePageContent({ url: 'https://x/', status: 200, html: body, headers: new Headers() });
       assert.equal(health.computeHealthScore([], health.deriveModuleCoverage([pass]), coverage).grade, 'A', body.slice(0, 120));
     }
+    assert.equal(isChallengePage({ status: 200, html: listing }), false, 'a short real page behind Imperva');
     const shell = '<html><head><script src="/_Incapsula_Resource?x"></script></head><body><div id="root"></div></body></html>';
     const { coverage } = await resolvePageContent({ url: 'https://x/', status: 200, html: shell });
     assert.equal(health.computeHealthScore([], health.deriveModuleCoverage([pass]), coverage).grade, 'B', 'an app shell is unrendered, not blocked');

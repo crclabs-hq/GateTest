@@ -83,7 +83,6 @@ class WpUserEnumerateModule extends BaseModule {
     const baseRes = await this._try(st, `/author/${slug0}/`, {}, 'baseline-probe-error');
     const baseline = baseRes && baseRes.status >= 200 && baseRes.status < 300
       ? { body: String(baseRes.body || ''), slug: slug0 } : null;
-
     // A site that refuses that impossible address refuses everything: "nothing leaked" is then not a verdict.
     st.refused = baseRes ? refusedReason(baseRes) : null;
 
@@ -158,7 +157,7 @@ class WpUserEnumerateModule extends BaseModule {
     if (!res || typeof res.body !== 'string') return;
     let users = null;
     try { users = JSON.parse(res.body); } catch { /* error-ok — not JSON (a catch-all HTML page lands here) */ }
-    if (users && !Array.isArray(users) && /^rest_/.test(String(users.code))) {
+    if (users && /^rest_/.test(String(users.code))) {
       st.result.addCheck('wp-user-enum:rest-answered', true, { severity: 'info', wordpressProof: true, message: 'The WordPress REST API answered and refused the user list.' });
     }
     if (res.status < 200 || res.status >= 300 || !Array.isArray(users) || users.length === 0) return;

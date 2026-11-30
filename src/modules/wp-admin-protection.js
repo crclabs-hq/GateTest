@@ -175,13 +175,10 @@ class WpAdminProtectionModule extends BaseModule {
     // catch-all page itself; it never removes a finding about a page that differs from it.
     const ok2xx = (status) => status >= 200 && status < 300;
     const baseline = loginProbeFailed && adminProbeFailed ? {} : await learnBaseline((u, o) => fetchFn(u, { method: 'GET', ...o }), normalised, timeoutMs);
-    const doubt = unjudgeableReason(baseline);
     const wpLogin = ok2xx(loginStatus) && (WP_LOGIN_FORM.test(loginBody) || WP_LOGIN_COOKIE.test(String(loginCookies)));
     const loginHidden = loginStatus >= 400 && loginStatus < 500 && !baseline.notChecked && !baseline.refused;
     const loginReal = wpLogin || (ok2xx(loginStatus) && !isCatchAllPage(loginRes, baseline));
-    if (wpLogin) {
-      result.addCheck('wp-admin-protection:wordpress-login', true, { severity: 'info', wordpressProof: true, message: '/wp-login.php is the WordPress login page.' });
-    }
+    if (wpLogin) result.addCheck('wp-admin-protection:wordpress-login', true, { severity: 'info', wordpressProof: true, message: '/wp-login.php is the WordPress login page.' });
 
     if (loginReal) {
       // Reachable — check for hardening signals
@@ -295,8 +292,8 @@ class WpAdminProtectionModule extends BaseModule {
       addNotChecked(result, 'wp-admin-protection:summary', 'wpAdminProtection: NOT CHECKED — both the /wp-login.php and /wp-admin/ probes '
         + 'failed to complete. This is not a clean result; the site could not be reached or blocked the scanner.');
       return;
-    } else if (doubt && gaps === 0 && !loginReal && !loginHidden) {
-      addNotChecked(result, 'wp-admin-protection:summary', `wpAdminProtection: NOT CHECKED — ${doubt}. This is not a clean result.`, baseline.diagnostic);
+    } else if (gaps === 0 && !loginReal && !loginHidden && unjudgeableReason(baseline)) {
+      addNotChecked(result, 'wp-admin-protection:summary', `wpAdminProtection: NOT CHECKED — ${unjudgeableReason(baseline)}. This is not a clean result.`, baseline.diagnostic);
       return;
     } else if (loginProbeFailed || adminProbeFailed) {
       summary = `wpAdminProtection: login=${loginStatus}, admin=${adminStatus}, ${gaps} hardening `
