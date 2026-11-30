@@ -6,6 +6,7 @@
  */
 
 const path = require('path');
+const { TYPESCRIPT_MISSING_REASON } = require('./typescript-parser');
 
 const ALL_SINKS = new Set([
   'sql-query', 'shell-exec', 'code-eval', 'path-traversal', 'xss', 'open-redirect',
@@ -60,7 +61,7 @@ function parseJsAst(code, filePath, parseIndex, tsOverride = null) {
 
   if (TS_EXTS.has(ext)) {
     const ts = tsOverride || loadTypeScript();
-    if (!ts) return { status: 'parser_unavailable', ast: null, dialect: null };
+    if (!ts) return { status: 'parser_unavailable', ast: null, dialect: null, error: TYPESCRIPT_MISSING_REASON };
     const kind = ext === '.tsx' ? ts.ScriptKind.TSX : ext === '.jsx' ? ts.ScriptKind.JSX : ts.ScriptKind.TS;
     const sf = ts.createSourceFile(filePath, code, ts.ScriptTarget.Latest, true, kind);
     if (sf.parseDiagnostics && sf.parseDiagnostics.length > 0) {

@@ -13,6 +13,7 @@
  */
 
 const { tsToEstree } = require('./ts-estree-adapter');
+const { TYPESCRIPT_MISSING_REASON } = require('./typescript-parser');
 const {
   isLeadingSlashReplaceExpr,
   collectStructuralRedirectSanitizers,
@@ -433,7 +434,7 @@ function analyzeJsTaint(code, filePath, options = {}) {
 
   let program = parsed.ast;
   if (parsed.dialect === 'typescript') {
-    if (!ts) return { status: 'parser_unavailable', findings: [], summary: { functionsAnalyzed: 0, helperSummaries: 0 } };
+    if (!ts) return { status: 'parser_unavailable', findings: [], summary: { functionsAnalyzed: 0, helperSummaries: 0 }, error: TYPESCRIPT_MISSING_REASON };
     program = tsToEstree(parsed.ast, parsed.ast, ts);
   }
 
