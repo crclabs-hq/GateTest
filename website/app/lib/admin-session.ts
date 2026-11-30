@@ -19,7 +19,15 @@ import {
   revokeAdminSession,
   type AdminSessionKind,
 } from "./admin-session-store";
-import { CUSTOMER_COOKIE_NAME, verifyCustomerSession, buildCustomerSessionClearCookieHeader } from "./customer-session";
+import {
+  CUSTOMER_COOKIE_NAME,
+  verifyCustomerSession,
+  buildCustomerSessionClearCookieHeader,
+  b64urlEncode,
+  b64urlDecode,
+  hmacSign,
+  verifyHmacSignature,
+} from "./customer-session";
 
 export const SESSION_COOKIE_NAME = "gatetest_admin_session";
 export const SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60; // 7 days
@@ -82,26 +90,6 @@ export function getAdminConfig(): AdminConfigStatus {
   };
 }
 
-function b64urlEncode(buf: Buffer | string): string {
-  const b = typeof buf === "string" ? Buffer.from(buf) : buf;
-  return b
-    .toString("base64")
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
-}
-
-function b64urlDecode(str: string): Buffer {
-  const pad = "=".repeat((4 - (str.length % 4)) % 4);
-  return Buffer.from(str.replace(/-/g, "+").replace(/_/g, "/") + pad, "base64");
-}
-
-function sign(payload: string, secret: string): string {
-  return b64urlEncode(
-    crypto.createHmac("sha256", secret).update(payload).digest()
-  );
-}
-
 /**
  * Sign a session token for the given subject and session id. Expires in 7 days.
  */
@@ -118,7 +106,7 @@ export function signSession(
     k: kind,
   };
   const encoded = b64urlEncode(JSON.stringify(payload));
-  const sig = sign(encoded, secret);
+  const sig = hmacSign(encoded, secret);
   return `${encoded}.${sig}`;
 }
 
@@ -135,14 +123,7 @@ function verifySession(
   if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
 
-  const expectedSig = sign(encoded, secret);
-  try {
-    const a = Buffer.from(sig);
-    const b = Buffer.from(expectedSig);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-  } catch {
-    return null;
-  }
+  if (!verifyHmacSignature(encoded, sig, secret)) return null;
 
   let payload: SessionPayload;
   try {

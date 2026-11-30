@@ -94,34 +94,20 @@ describe('Sovereign Verified-Prover Policy Profile (fail-closed control pairs)',
     assert.ok(decision.wilsonLowerBound >= 0.95);
   });
 
-  it('blocks a calibration-verified AST prover when allowVerifiedProvers is true, downgrades when false', () => {
+  it('synthetic calibration NEVER blocks, even opted in: a calibrated prover is advisory until the ledger judges it', () => {
     const calibration = calibrateSovereignProvers();
     const finding = { ruleId: 'taint:sql-query', module: 'crossFileTaint' };
 
-    const optedIn = evaluateSovereignPolicyDecision(finding, {
-      ledger: emptyLedger,
-      calibration,
-      allowVerifiedProvers: true,
-    });
-    assert.equal(optedIn.effect, 'block');
-    assert.equal(optedIn.basis, 'calibration-verified-prover');
-    assert.ok(optedIn.wilsonLowerBound >= 0.95);
-
-    const optedOut = evaluateSovereignPolicyDecision(finding, {
-      ledger: emptyLedger,
-      calibration,
-      allowVerifiedProvers: false,
-    });
-    assert.notEqual(optedOut.effect, 'block');
-    assert.equal(optedOut.basis, 'unproven-downgraded');
-
-    const allowlisted = evaluateSovereignPolicyDecision(finding, {
-      ledger: emptyLedger,
-      calibration,
-      sovereignPolicy: { verifiedProvers: ['taint:sql-query'] },
-    });
-    assert.equal(allowlisted.effect, 'block');
-    assert.equal(allowlisted.basis, 'calibration-verified-prover');
+    for (const opts of [
+      { allowVerifiedProvers: true },
+      { allowVerifiedProvers: false },
+      { sovereignPolicy: { verifiedProvers: ['taint:sql-query'] } },
+    ]) {
+      const d = evaluateSovereignPolicyDecision(finding, { ledger: emptyLedger, calibration, ...opts });
+      assert.equal(d.effect, 'warn', JSON.stringify(opts));
+      assert.equal(d.basis, 'unproven-downgraded');
+      assert.match(d.reason, /synthetic calibration is not judged evidence/);
+    }
   });
 
   it('ALWAYS refuses to block noisy, under-sampled, or missing-control-pair rules even when allowVerifiedProvers is true', () => {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { httpFailure as failure, readJsonRecord as readJsonBody } from "@/app/lib/admin-fetch";
 import { CopyButton } from "../_ui/CopyId";
 import { useAdminStepUp } from "../useAdminStepUp";
 
@@ -23,19 +24,6 @@ interface IssuedKey {
   org: string;
   label: string;
   plaintext_key: string;
-}
-
-async function readJsonBody(res: Response): Promise<Record<string, unknown>> {
-  try {
-    const d = await res.json();
-    return d && typeof d === "object" ? (d as Record<string, unknown>) : {};
-  } catch { /* error-ok — non-JSON body; the caller still reports res.status */
-    return {};
-  }
-}
-
-function failure(res: Response, data: Record<string, unknown>): string {
-  return `HTTP ${res.status}: ${String(data.error || data.message || res.statusText || "no reason given")}`;
 }
 
 const inputClass =

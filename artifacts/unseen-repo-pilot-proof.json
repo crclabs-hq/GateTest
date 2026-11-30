@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-27T08:08:15.974Z",
-  "durationMs": 5022,
+  "generatedAt": "2026-11-27T10:08:49.838Z",
+  "durationMs": 6899,
   "maxFilesCap": 10000,
   "summary": {
     "reposChecked": 8,
@@ -25,7 +25,7 @@
       "advisoryCount": 0,
       "notCheckedCount": 0,
       "crashes": 0,
-      "durationMs": 257,
+      "durationMs": 364,
       "findingsByRule": {},
       "passed": true,
       "failures": []
@@ -43,7 +43,7 @@
       "advisoryCount": 0,
       "notCheckedCount": 33,
       "crashes": 0,
-      "durationMs": 349,
+      "durationMs": 451,
       "findingsByRule": {},
       "passed": true,
       "failures": []
@@ -61,7 +61,7 @@
       "advisoryCount": 0,
       "notCheckedCount": 0,
       "crashes": 0,
-      "durationMs": 33,
+      "durationMs": 36,
       "findingsByRule": {},
       "passed": true,
       "failures": []
@@ -79,7 +79,7 @@
       "advisoryCount": 0,
       "notCheckedCount": 0,
       "crashes": 0,
-      "durationMs": 17,
+      "durationMs": 20,
       "findingsByRule": {},
       "passed": true,
       "failures": []
@@ -97,7 +97,7 @@
       "advisoryCount": 1,
       "notCheckedCount": 0,
       "crashes": 0,
-      "durationMs": 16,
+      "durationMs": 19,
       "findingsByRule": {
         "taint:code-eval": 3,
         "taint:open-redirect": 1,
@@ -119,7 +119,7 @@
       "advisoryCount": 0,
       "notCheckedCount": 0,
       "crashes": 0,
-      "durationMs": 29,
+      "durationMs": 31,
       "findingsByRule": {
         "python:unsafe-yaml": 1,
         "python:taint-cmdi": 1,
@@ -143,7 +143,7 @@
       "advisoryCount": 1,
       "notCheckedCount": 0,
       "crashes": 0,
-      "durationMs": 86,
+      "durationMs": 111,
       "findingsByRule": {
         "taint:xss": 1,
         "wp-php:rest-open-permission-callback": 1,
@@ -176,7 +176,7 @@
       "advisoryCount": 86,
       "notCheckedCount": 3,
       "crashes": 0,
-      "durationMs": 3815,
+      "durationMs": 5373,
       "findingsByRule": {
         "taint:prototype-pollution": 17,
         "taint:redos": 4,
@@ -240,8 +240,8 @@
       "dsseOfflineVerify": {
         "ok": true,
         "verdict": "PASSED",
-        "keyId": "6878b8ecda698e7038f48adf86654e7d19270126f31497f2f6c669bfb3f2f771",
-        "reason": "DSSE v1 Ed25519 merge attestation verified (keyid=6878b8ecda698e7038f48adf86654e7d19270126f31497f2f6c669bfb3f2f771, verdict=PASSED)"
+        "keyId": "9862e3b404d0716400c34150f83b5029633fe7451ba8ebc1592fa7882cdcf332",
+        "reason": "DSSE v1 Ed25519 merge attestation verified (keyid=9862e3b404d0716400c34150f83b5029633fe7451ba8ebc1592fa7882cdcf332, verdict=PASSED)"
       },
       "passed": true
     },
@@ -268,8 +268,8 @@
       "dsseOfflineVerify": {
         "ok": true,
         "verdict": "BLOCKED",
-        "keyId": "f3667dfcb9b6f0b78cde55d841ed2a9c7a84fa95e281ee088a16ee1e42f029fe",
-        "reason": "DSSE v1 Ed25519 merge attestation verified (keyid=f3667dfcb9b6f0b78cde55d841ed2a9c7a84fa95e281ee088a16ee1e42f029fe, verdict=BLOCKED)"
+        "keyId": "61f155c3e230b6361ede6d6c68c9115e6dbe2ec6670e5704b9472bd2c84b9d8e",
+        "reason": "DSSE v1 Ed25519 merge attestation verified (keyid=61f155c3e230b6361ede6d6c68c9115e6dbe2ec6670e5704b9472bd2c84b9d8e, verdict=BLOCKED)"
       },
       "passed": true
     }

@@ -33,6 +33,7 @@
  */
 
 const crypto = require('crypto');
+const { escapeHtml } = require('./digest-mailer');
 
 const { assertSchema } = require('./migrate/require-schema');
 const { deliver } = require('./mail-transport');
@@ -100,13 +101,6 @@ function buildUnsubscribeUrl(email, env = process.env) {
 // ---------------------------------------------------------------------------
 // Email content — plain, no marketing tone
 // ---------------------------------------------------------------------------
-
-function escapeHtml(str) {
-  if (typeof str !== 'string') return '';
-  return str
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
 
 /**
  * Build the release-notes e-mail: what changed, how to update, unsubscribe.

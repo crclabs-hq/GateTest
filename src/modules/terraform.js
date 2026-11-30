@@ -40,6 +40,8 @@ const {
   isWorldCidr,
 } = require('../core/ast-hcl');
 
+const { scanMultiCloud } = require('../core/terraform-multicloud-rules');
+
 // Excludes beyond BaseModule._collectFiles' defaults (KI #104).
 const EXTRA_EXCLUDES = ['.terraform'];
 
@@ -275,6 +277,17 @@ class TerraformModule extends BaseModule {
         resource: `${res.type}.${res.name}`,
         message: `${res.type} has no \`tags\` block — breaks cost allocation, incident ownership, and compliance inventory`,
         suggestion: 'Add a `tags = { Environment = "...", Owner = "...", CostCenter = "..." }` block. Ideally enforce via `default_tags` on the provider.',
+      });
+    }
+
+    for (const h of scanMultiCloud(res, env)) {
+      issues += this._flag(result, `terraform:${h.id}:${rel}:${h.line}`, {
+        severity: 'warning',
+        file: rel,
+        line: h.line,
+        resource: `${res.type}.${res.name}`,
+        message: h.message,
+        suggestion: h.suggestion,
       });
     }
 

@@ -1,0 +1,182 @@
+'use strict';
+
+/**
+ * `gatetest audit <kind> [path] [--format json|sarif|cyclonedx|md] [--out <file>]`
+ * (ADR-035 stage 4). One front door over every offline auditor CLI and every
+ * audit pack: it normalises one argument style into each CLI's own flags
+ * (`planAudit`, pure) and then runs the CLI (`runAudit`). It never rewrites a
+ * CLI. Exit codes: the audit's own (0 passed or advisory, 1 blocked, 2 error),
+ * and 3 for what the front door itself could not check (unknown kind, missing
+ * input, a format the auditor does not emit, a paid pack without its key).
+ */
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { AUDITORS, FORMATS, formatsFor, entryForKind } = require('./audit-registry');
+const { PAID_PACKS, isPaidPack, packEntitlement, packNotCheckedLine } = require('./paid-packs');
+const licensed = require('./licensed-modules');
+
+const NOT_CHECKED = 3;
+const BIN_DIR = path.resolve(__dirname, '..', '..', 'bin');
+const PACKS_DIR = path.resolve(__dirname, '..', '..', 'packs');
+const PACK_FILES = Object.freeze({ json: 'report.json', md: 'report.md', sarif: 'report.sarif.json' });
+const PACK_FORMATS = Object.freeze(['json', 'sarif', 'md']);
+const USAGE = 'Usage: gatetest audit <kind> [path] [--format json|sarif|cyclonedx|md] [--out <file>]\n       gatetest audit --list';
+
+/** Audit packs present on disk (derived from packs/<id>/pack.json; never typed here). */
+function listPacks(packsDir = PACKS_DIR) {
+  let names;
+  try { names = fs.readdirSync(packsDir); } catch { return []; } // error-ok: no packs dir in this install: none listed
+  const packs = [];
+  for (const id of names.sort()) {
+    try {
+      const m = JSON.parse(fs.readFileSync(path.join(packsDir, id, 'pack.json'), 'utf8'));
+      if (m && m.id === id) packs.push({ kind: id, description: String(m.name || m.description || id) });
+    } catch { /* error-ok: a directory without a readable pack.json (such as _sdk) is not a pack */ }
+  }
+  return packs;
+}
+
+/** Every kind with a one-line description, derived from the registry and the packs on disk. */
+function listKinds(packsDir = PACKS_DIR) {
+  const auditors = AUDITORS.map((e) => ({ kind: e.kind, type: 'auditor', description: e.description }));
+  const packs = listPacks(packsDir).map((p) => ({ ...p, type: 'pack' }));
+  return [...auditors, ...packs].sort((a, b) => a.kind.localeCompare(b.kind));
+}
+
+function formatList(packsDir = PACKS_DIR) {
+  const rows = listKinds(packsDir);
+  const w = Math.max(...rows.map((r) => r.kind.length));
+  const lines = rows.map((r) => `  ${r.kind.padEnd(w)}  ${r.type === 'pack' ? '[pack] ' : ''}${r.description}`);
+  const note = listPacks(packsDir).length === 0
+    ? ['', 'NOT CHECKED: no audit packs are shipped in this install (they run from a GateTest checkout or the sovereign appliance).']
+    : [];
+  return [`${rows.length} audit kinds:`, ...lines, ...note, '', USAGE, ''].join('\n');
+}
+
+/** Parse the front door's own arguments. Throws RangeError with the plain reason. */
+function parseArgs(argv) {
+  const o = { kind: null, input: null, format: null, out: null, list: false, help: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = String(argv[i]);
+    if (a === '--list') o.list = true;
+    else if (a === '--help' || a === '-h') o.help = true;
+    else if (a === '--format' || a === '--out' || a.startsWith('--format=') || a.startsWith('--out=')) {
+      const eq = a.indexOf('=');
+      const key = (eq > 0 ? a.slice(2, eq) : a.slice(2));
+      const val = eq > 0 ? a.slice(eq + 1) : argv[++i];
+      if (typeof val !== 'string' || !val || val.startsWith('--')) throw new RangeError(`--${key} needs a value`);
+      o[key] = val;
+    } else if (a.startsWith('-')) throw new RangeError(`unknown option "${a}"`);
+    else if (!o.kind) o.kind = a;
+    else if (!o.input) o.input = a;
+    else throw new RangeError(`unexpected argument "${a}"`);
+  }
+  return o;
+}
+
+const fail = (reason) => ({ ok: false, exitCode: NOT_CHECKED, message: `NOT CHECKED: ${reason}` });
+
+function planAuditor(e, o) {
+  const fmt = o.format || 'json';
+  const map = e.formatMap || {};
+  if (!formatsFor(e).includes(fmt)) return fail(`the ${e.kind} auditor does not emit ${fmt} (it emits ${formatsFor(e).join(', ')}). Nothing was audited.`);
+  const input = path.resolve(o.input || '.');
+  const args = [];
+  if (e.style === 'target') {
+    args.push('--target', input, '--format', map[fmt] || fmt);
+    if (o.out) args.push('--out', path.resolve(o.out));
+  } else if (e.style === 'plugin') {
+    args.push('--plugin-dir', input, '--json');
+    return { ok: true, script: path.join(BIN_DIR, `${e.script}.js`), args, input, captureTo: o.out ? path.resolve(o.out) : null };
+  } else {
+    const flag = { dir: '--dir', dirjson: '--dir', spec: '--spec', file: '--file' }[e.style];
+    args.push(flag, input);
+    if (fmt === 'sarif') {
+      if (!o.out) return fail(`the ${e.kind} auditor writes SARIF to a file: add --out <file>. Nothing was audited.`);
+      args.push('--sarif', path.resolve(o.out));
+    } else {
+      args.push('--json');
+      if (o.out) args.push('--out', path.resolve(o.out));
+    }
+  }
+  return { ok: true, script: path.join(BIN_DIR, `${e.script}.js`), args, input };
+}
+
+function planPack(id, o) {
+  const fmt = o.format || 'json';
+  if (!PACK_FORMATS.includes(fmt)) return fail(`audit packs emit ${PACK_FORMATS.join(', ')}, not ${fmt}. Nothing was audited.`);
+  const input = path.resolve(o.input || '.');
+  return { ok: true, pack: id, fmt, input, script: path.join(BIN_DIR, 'gatetest-audit.js') };
+}
+
+/**
+ * Pure planning: a request becomes { ok:true, script, args, input } or
+ * { ok:false, exitCode:3, message }. `opts.packsDir` is a test seam.
+ */
+function planAudit(o, opts = {}) {
+  if (!o.kind) return fail(`no audit kind given. Run "gatetest audit --list". ${USAGE.split('\n')[0]}`);
+  if (o.format && !FORMATS.includes(o.format)) return fail(`unknown format "${o.format}" (use ${FORMATS.join(', ')}). Nothing was audited.`);
+  const e = entryForKind(o.kind);
+  const pack = e ? null : listPacks(opts.packsDir).find((p) => p.kind === o.kind);
+  if (!e && !pack) {
+    const noPacks = listPacks(opts.packsDir).length === 0 ? ' (audit packs are not shipped in this install)' : '';
+    return fail(`unknown audit kind "${o.kind}"${noPacks}. Run "gatetest audit --list" for the kinds. Nothing was audited.`);
+  }
+  if (!o.input && !(e && e.style === 'target')) return fail(`the ${o.kind} audit needs an input path: gatetest audit ${o.kind} <path>. Nothing was audited.`);
+  if (o.input && !fs.existsSync(o.input)) return fail(`input "${o.input}" does not exist. Nothing was audited.`);
+  return e ? planAuditor(e, o) : planPack(o.kind, o);
+}
+
+/** The paid-pack gate (PAID_PACKS, ADR-035 stage 4). `seam` carries test registries and entitlements. */
+async function checkPaidGate(kind, seam = {}) {
+  const registry = seam.paidPacks || PAID_PACKS;
+  if (!isPaidPack(kind, registry)) return { ok: true };
+  if (seam.entitlements instanceof Set) {
+    return seam.entitlements.has(packEntitlement(kind, registry)) ? { ok: true } : { ok: false, message: packNotCheckedLine(kind) };
+  }
+  if (licensed.isFirstPartyGranted()) return { ok: true };
+  const res = await licensed.resolveEntitlements({ env: seam.env || process.env, fetch: seam.fetch });
+  if (res.entitlements && res.entitlements.has(packEntitlement(kind, registry))) return { ok: true };
+  return { ok: false, message: packNotCheckedLine(kind, res.keyReason) };
+}
+
+function runPack(plan, o) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gatetest-audit-'));
+  try {
+    const r = spawnSync(process.execPath, [plan.script, plan.input, `--profile=${plan.pack}`, `--format=${plan.fmt}`, `--out-dir=${tmp}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+    const file = path.join(tmp, PACK_FILES[plan.fmt]);
+    const body = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : r.stdout;
+    if (o.out && fs.existsSync(file)) fs.writeFileSync(path.resolve(o.out), body);
+    else process.stdout.write(body);
+    return r.status === null ? 2 : r.status;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+async function runAudit(argv, seam = {}) {
+  let o;
+  try { o = parseArgs(argv); } catch (err) { process.stderr.write(`NOT CHECKED: ${err.message}\n${USAGE}\n`); return NOT_CHECKED; }
+  if (o.help) { process.stdout.write(`${USAGE}\n`); return 0; }
+  if (o.list) { process.stdout.write(formatList(seam.packsDir)); return 0; }
+  const plan = planAudit(o, seam);
+  if (!plan.ok) { process.stderr.write(`${plan.message}\n`); return plan.exitCode; }
+  if (plan.pack) {
+    const gate = await checkPaidGate(plan.pack, seam);
+    if (!gate.ok) { process.stderr.write(`${gate.message}\n`); return NOT_CHECKED; }
+    return runPack(plan, o);
+  }
+  if (plan.captureTo) {
+    const c = spawnSync(process.execPath, [plan.script, ...plan.args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+    fs.writeFileSync(plan.captureTo, c.stdout || '');
+    return c.status === null ? 2 : c.status;
+  }
+  const r = spawnSync(process.execPath, [plan.script, ...plan.args], { stdio: 'inherit' });
+  return r.status === null ? 2 : r.status;
+}
+
+/** `gatetest audit ...` entry used by bin/gatetest.js: the subcommand's `main(args)`. */
+module.exports = { main: runAudit, runAudit, planAudit, parseArgs, listKinds, listPacks, formatList, checkPaidGate, NOT_CHECKED };

@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "commitSha": "2963889614f98d202f92c0dfc8f04e517fe16efa",
-  "generatedAt": "2026-11-27T05:08:29.960Z",
-  "durationMs": 107,
+  "commitSha": "8dc66e17de971f35aedfdf035c8d4a8089bef26f",
+  "generatedAt": "2026-11-27T10:08:42.824Z",
+  "durationMs": 149,
   "honestyNotice": "Synthetic control-pair calibration is strictly separated from human-judged field verdicts in website/app/data/rule-standing.json.",
   "thresholds": {
     "minJudged": 20,

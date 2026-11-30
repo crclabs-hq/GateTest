@@ -13,6 +13,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { runGoBakeoffComparison } from './bakeoff-go-track.mjs';
 
 const require = createRequire(import.meta.url);
 const { runSovereignGate, writeFileAtomic } = require('../src/core/sovereign-gate.js');
@@ -297,13 +298,28 @@ export function runBakeoff(options = {}) {
     return aggregateToolMetrics(toolName, probe, perRepo, options);
   });
 
+  const goTrack = options.includeGo
+    ? runGoBakeoffComparison({ timeoutMs, dryRun: Boolean(options.dryRun), ...(options.goTrackOpts || {}) })
+    : null;
+
   const scoreboard = {
     schemaVersion: 1, generatedAt: new Date().toISOString(),
     durationMs: Date.now() - startedAt, timeoutMsPerRepo: timeoutMs,
     dryRun: Boolean(options.dryRun), repos: repoManifest, tools: toolReports,
+    ...(goTrack ? { goTrack } : {}),
   };
   assertNoHostPathLeaks(scoreboard);
   return scoreboard;
+}
+
+function formatGoTrackRow(entry) {
+  if (!entry || entry.status !== 'EXECUTED') {
+    const reason = (entry && entry.reason) || 'unavailable';
+    return `| ${(entry && entry.tool) || 'unknown'} | NOT CHECKED (${reason}) | n/a | n/a | 0 |`;
+  }
+  const tpCell = `${entry.truePositives}/${entry.vulnerableTotal}`;
+  const fpCell = `${entry.falsePositives}/${entry.cleanTotal}`;
+  return `| ${entry.tool} | EXECUTED | ${tpCell} | ${fpCell} | ${entry.durationMs} |`;
 }
 
 export function formatMarkdownScoreboard(scoreboard) {
@@ -319,11 +335,22 @@ export function formatMarkdownScoreboard(scoreboard) {
     const wpCell = `${t.wordpressPhpFilesScanned} / ${t.wordpressCrashes} / ${t.wordpressFindings}`;
     return `| ${t.tool} (${t.version || '?'}) | CHECKED (${t.reposChecked}/${t.reposTotal}) | ${cleanCell} | ${t.vulnerableRepoCatches} | ${wpCell} | ${t.wallClockMs} | ${t.zeroEgressEnforced} | ${t.explicitNotCheckedHonesty} |`;
   });
-  return [...hdr, ...rows].join('\n');
+  const lines = [...hdr, ...rows];
+  if (scoreboard.goTrack) {
+    lines.push(
+      '',
+      '### Go & gosec Control Track',
+      '| Tool | Status | Vulnerable TP | Clean FP | Duration (ms) |',
+      '|------|--------|---------------|----------|---------------|',
+      formatGoTrackRow(scoreboard.goTrack.gatetest),
+      formatGoTrackRow(scoreboard.goTrack.gosec),
+    );
+  }
+  return lines.join('\n');
 }
 
 function parseCliArgs(argv) {
-  const opts = { reposDir: '/tmp/gt-pilot-repos', out: 'artifacts/bakeoff-scoreboard.json', tools: [...DEFAULT_TOOLS], dryRun: false };
+  const opts = { reposDir: '/tmp/gt-pilot-repos', out: 'artifacts/bakeoff-scoreboard.json', tools: [...DEFAULT_TOOLS], dryRun: false, includeGo: false };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--repos-dir' && argv[i + 1]) opts.reposDir = argv[++i];
@@ -332,6 +359,7 @@ function parseCliArgs(argv) {
     else if (a === '--timeout-ms' && argv[i + 1]) opts.timeoutMs = Number(argv[++i]) || DEFAULT_TIMEOUT_MS;
     else if (a === '--semgrep-config' && argv[i + 1]) opts.semgrepConfig = argv[++i];
     else if (a === '--dry-run') opts.dryRun = true;
+    else if (a === '--include-go') opts.includeGo = true;
   }
   return opts;
 }

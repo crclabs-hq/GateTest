@@ -33,8 +33,8 @@
       "url": "https://github.com/pallets/flask.git",
       "sha": "d318b683471101618febed18996405ad26462110",
       "why": "Python — proves the non-JS rules are held to the same bar",
-      "maxBlocking": 1,
-      "ceilingReason": "2026-10-25: ratcheted 2 -> 1, the measured blocking count (ceiling = count: neither the manifest nor docs/ops/precision-nightly.md documents headroom, and ratchetManifest sets ceiling = count); measured three ways on main 2a05929e (PR 7010 duplicate fold merged): Gluecron \"Precision corpus — Nightly\" run #6 (594aa7f0, job=real-world, 3 shards, GREEN 20/20), a local per-repo --repo run, and the whole-corpus --ratchet run that wrote this value, all 1."
+      "maxBlocking": 0,
+      "ceilingReason": "2026-11-29: ratcheted 1 -> 0, the measured blocking count: python:exec at src/flask/config.py:209 (Config.from_pyfile, recorded false-positive verdict 2026-10-30) is proven by its own code, the path is re-rooted under self.<attr> and opened by the same function (src/core/python-config-file-exec.js; control pair tests/const-flow-precision.test.js). Measured with node scripts/real-world-precision.js on a local checkout, flask @ d318b683."
     },
     {
       "name": "fastify",
@@ -121,8 +121,8 @@
       "url": "https://github.com/jasontaylordev/CleanArchitecture.git",
       "sha": "3a06afb9258c1f5a9d8e7103bd1479246fa4166a",
       "why": "C# + Angular + React — first contact 39 blocking, 26 of them SEO/a11y rules on the two SPA index.html shells; what remains is real: strict:false, a committed .env, unlabeled inputs, log-and-eat catches in a React component",
-      "maxBlocking": 3,
-      "ceilingReason": "2026-10-25: ratcheted 4 -> 3, the measured blocking count (ceiling = count: neither the manifest nor docs/ops/precision-nightly.md documents headroom, and ratchetManifest sets ceiling = count); measured three ways on main 2a05929e (PR 7010 duplicate fold merged): Gluecron \"Precision corpus — Nightly\" run #6 (594aa7f0, job=real-world, 3 shards, GREEN 20/20), a local per-repo --repo run, and the whole-corpus --ratchet run that wrote this value, all 3."
+      "maxBlocking": 2,
+      "ceilingReason": "2026-11-29: ratcheted 3 -> 2, the measured blocking count: the links:dead-links false positive (href=\"#\" wired to a click handler) is fixed, its verdict removed. Both remaining findings are verdict `real` (unlabeled checkboxes)."
     },
     {
       "name": "ktor",

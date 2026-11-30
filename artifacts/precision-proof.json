@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "commitSha": "96fb393e497fbd7124df7fa005946ec67310ba10",
-  "generatedAt": "2026-11-27T06:40:27.800Z",
+  "commitSha": "8dc66e17de971f35aedfdf035c8d4a8089bef26f",
+  "generatedAt": "2026-11-27T10:08:42.564Z",
   "moduleAccounting": {
     "status": "checked",
     "totalFiles": 165,
@@ -107,7 +107,7 @@
     "blockingTotal": 12,
     "truePositives": 12,
     "falsePositives": 0,
-    "advisoryTotal": 0,
+    "advisoryTotal": 1,
     "falsePositiveRate": 0,
     "nonActionableRate": 0,
     "deafScannerDetected": false,
@@ -204,7 +204,7 @@
         "verdict": "BLOCKED",
         "filesScanned": 46,
         "blocking": 4,
-        "advisory": 0,
+        "advisory": 1,
         "truePositives": 4,
         "falsePositives": 0,
         "blockingFindings": [

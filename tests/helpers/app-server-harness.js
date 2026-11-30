@@ -84,19 +84,49 @@ function fakeRequest(options, cb) {
   return req;
 }
 
+function serverPort(srv) {
+  const addr = srv && typeof srv.address === 'function' ? srv.address() : null;
+  return addr && typeof addr === 'object' ? addr.port : 0;
+}
+
+function waitForListening(srv) {
+  if (!srv) return Promise.reject(new Error('app-server failed to export http.Server'));
+  if (srv.listening) {
+    const port = serverPort(srv);
+    if (port > 0) return Promise.resolve(port);
+  }
+  return new Promise((resolve, reject) => {
+    const onListening = () => {
+      srv.off('error', onError);
+      const port = serverPort(srv);
+      if (port > 0) resolve(port);
+      else reject(new Error('app-server bound without a valid TCP port'));
+    };
+    const onError = (err) => {
+      srv.off('listening', onListening);
+      reject(err);
+    };
+    srv.once('listening', onListening);
+    srv.once('error', onError);
+  });
+}
+
 let loaded = null;
 function load() {
   if (loaded) return loaded;
   const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
-  const port = 20000 + Math.floor(Math.random() * 20000);
   Object.assign(process.env, {
-    GATETEST_APP_ID: '1', GATETEST_WEBHOOK_SECRET: SECRET, PORT: String(port),
+    GATETEST_APP_ID: '1', GATETEST_WEBHOOK_SECRET: SECRET, PORT: '0',
     GATETEST_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }),
   });
   https.request = fakeRequest;
   childProcess.execFileSync = fakeExec;
-  const server = require('../../src/app-server.js');
-  loaded = { port, server: server && server.server };
+  const mod = require('../../src/app-server.js');
+  const srv = mod && mod.server;
+  loaded = {
+    server: srv,
+    get port() { return serverPort(srv); },
+  };
   return loaded;
 }
 
@@ -114,7 +144,8 @@ const statuses = () => calls.filter((c) => /\/statuses\//.test(c.path)).map((c) 
 
 /** Deliver one event under `sc` and answer the statuses posted (interim + final). */
 async function run(sc, event = 'push', waitMs = 4000) {
-  const { port } = load();
+  const { server } = load();
+  const port = await waitForListening(server);
   scenario = sc; calls.length = 0; execCalls.length = 0;
   const payload = event === 'push'
     ? { installation: { id: 1 }, repository: { name: 'r', owner: { login: 'o' } }, after: SHA, ref: 'refs/heads/main' }
@@ -150,4 +181,4 @@ function bareRepo(files) {
   return `file://${root}`;
 }
 
-module.exports = { bareRepo, useRealChildren, report, run, finalStatus, load, execCalls, TOKEN, calls };
+module.exports = { bareRepo, useRealChildren, report, run, finalStatus, load, waitForListening, execCalls, TOKEN, calls };

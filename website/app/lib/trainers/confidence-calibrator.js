@@ -41,10 +41,7 @@
 
 'use strict';
 
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-const { notCheckedLines } = require('./not-checked.js');
+const { notCheckedLines, createWarnOnce, runTrainerCli } = require('./not-checked.js');
 
 const MIN_UNIQUE_IPS_FOR_FP_DOWNGRADE = 3;
 const FP_THRESHOLD = 0.5;
@@ -53,13 +50,7 @@ const SUPPRESS_THRESHOLD = 0.7;
 const MIN_UNIQUE_IPS_FOR_BROAD_REVIEW = 10;
 const MAX_RECOMMENDATIONS = 50;
 
-let _warnedOnce = false;
-function warnOnce(msg) {
-  if (_warnedOnce) return;
-  _warnedOnce = true;
-  // eslint-disable-next-line no-console
-  console.warn(`[confidence-calibrator] ${msg}`);
-}
+const warnOnce = createWarnOnce('confidence-calibrator');
 
 // ---------------------------------------------------------------------------
 // Stats helpers — pure, exported for tests
@@ -217,26 +208,8 @@ function renderMarkdown(report) {
   return lines.join('\n');
 }
 
-// ---------------------------------------------------------------------------
-// CLI entrypoint
-// ---------------------------------------------------------------------------
-
-async function main() {
-  const report = await calibrate();
-  // eslint-disable-next-line no-console
-  console.log(renderMarkdown(report)); // code-quality-ok — CLI trainer prints markdown report to stdout
-  const outDir = path.join(os.homedir(), '.gatetest', 'trainers');
-  try {
-    fs.mkdirSync(outDir, { recursive: true });
-    fs.writeFileSync(path.join(outDir, 'confidence-calibrator-latest.json'), JSON.stringify(report, null, 2));
-  } catch { /* error-ok — the latest-report file is a convenience copy; the report is already returned */ }
-}
-
 if (require.main === module) {
-  main().catch((err) => {
-    warnOnce(`fatal: ${err && err.message}`);
-    process.exit(0);
-  });
+  runTrainerCli({ run: calibrate, renderMarkdown, latestFilename: 'confidence-calibrator-latest.json', warnOnce });
 }
 
 module.exports = {

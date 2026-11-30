@@ -125,8 +125,8 @@ module.exports = [
   { file: 'app/api/scan/fix/route.ts', label: '{local:pairReviewSummary}', why: CAT.SUMMARY },
   { file: 'app/api/scan/fix/route.ts', label: '{local:architectureSummary}', why: CAT.SUMMARY },
   { file: 'app/api/scan/fix/route.ts', label: '{local:forensicSummary}', why: CAT.SUMMARY },
-  { file: 'app/api/scan/fix/route.ts', label: '{consensusSkipReason}', why: CAT.SUMMARY },
   { file: 'app/api/scan/fix/route.ts', label: 'summary402.retry.message', why: CAT.SUMMARY },
+  { file: 'app/api/scan/fix/route.ts', label: 'securityWithheld[0].reason', why: 'authored refusal or not-checked sentence from lib/fix-security-regression.js (NOT_APPLIED_SECURITY + moduleLabel, or NOT_CHECKED_SECURITY; exceptions never surface)' },
   { file: 'app/api/scan/guidance/route.ts', label: 'spendCheck.reason', why: CAT.SPEND },
   { file: 'app/api/scan/nuclear/route.ts', label: 'read.error', why: CAT.AUTH },
   { file: 'app/api/scan/recommend/route.ts', label: 'read.error', why: CAT.AUTH },
@@ -202,7 +202,6 @@ module.exports = [
   { file: "app/lib/gluecron-callback.js", label: "resendRow()", why: "a helper that builds comment/report text from authored parts; its watched reads are checked at their own lines" }, // retired-ok: gluecron-* file names are compatibility names
   { file: "app/lib/release-notifier.js", label: "String(err)", why: "logged or returned to an operator job; not a visitor-facing field" },
   { file: "app/lib/slack-notifier.js", label: "postToWebhook()", why: "a helper that builds comment/report text from authored parts; its watched reads are checked at their own lines" },
-  { file: "app/lib/slack-notifier.js", label: "buildAlertBlocks()", why: "a helper that builds comment/report text from authored parts; its watched reads are checked at their own lines" },
   { file: "app/lib/support/admin-report.js", label: "String(err)", why: "logged or returned to an operator job; not a visitor-facing field" },
   { file: "app/lib/support/admin-report.js", label: "section()", why: "a helper that builds comment/report text from authored parts; its watched reads are checked at their own lines" },
   { file: "app/lib/support/admin-report.js", label: "escalationSection()", why: "a helper that builds comment/report text from authored parts; its watched reads are checked at their own lines" },

@@ -80,6 +80,17 @@ describe('GT-D.2 distribution facts', () => {
     assert.doesNotMatch(nav, /Open source/i);
   });
 
+  it('no public page or drafted reply says GateTest is MIT-licensed (it is proprietary, Craig 2026-11-29)', () => {
+    const drafter = path.join(APP, 'lib', 'hn-reply-assistant', 'drafter.js');
+    assert.deepStrictEqual(hits(/\bMIT\b/, [drafter]), []);
+  });
+
+  it('control: the MIT detector fires on a real line and stays quiet beside it', () => {
+    assert.ok(/\bMIT\b/.test('CLI is MIT-licensed'));
+    assert.ok(/\bMIT\b/.test('free, runs on your machine, MIT'));
+    assert.ok(!/\bMIT\b/.test('Free local CLI, under the GateTest proprietary licence (submit form)'));
+  });
+
   it('control: the open-source detector fires on a real line and stays quiet beside it', () => {
     assert.ok(/open[- ]source/i.test('The engine is open source and free'));
     assert.ok(!/open[- ]source/i.test('The engine is free to run yourself'));

@@ -57,10 +57,18 @@ describe('resolveEntitlements', () => {
     assert.strictEqual(r.source, 'none');
   });
 
-  it('the first-party owner gets every entitlement; any other owner gets none', async () => {
+  it('a config owner marker grants nothing (Phase 1); only the in-process first-party grant does', async (t) => {
     const own = await lm.resolveEntitlements({ config: configWithOwner(FIRST_PARTY_OWNER), env: {} });
-    assert.strictEqual(own.source, 'owner');
-    assert.ok(own.entitlements.has('no-slop'));
+    assert.strictEqual(own.source, 'none');
+    assert.strictEqual(own.entitlements.size, 0);
+    lm.grantFirstParty();
+    t.after(() => lm._revokeFirstParty());
+    const granted = await lm.resolveEntitlements({ config: configWithOwner('someone-else'), env: {} });
+    assert.strictEqual(granted.source, 'first-party');
+    assert.ok(granted.entitlements.has('no-slop'));
+  });
+
+  it('any other owner gets none', async () => {
     const other = await lm.resolveEntitlements({ config: configWithOwner('someone-else'), env: {} });
     assert.strictEqual(other.source, 'none');
     assert.strictEqual(other.entitlements.size, 0);
@@ -123,13 +131,17 @@ describe('the runner hook', () => {
     } finally { if (prevKey !== undefined) process.env.GATETEST_API_KEY = prevKey; if (prevAdmin !== undefined) process.env.GATETEST_ADMIN = prevAdmin; }
   });
 
-  it('control: with the first-party owner the same project is scanned and finds the slop', async () => {
+  it('control: with the first-party grant the same project is scanned and finds the slop; the owner marker alone is not enough', async (t) => {
     delete process.env.GATETEST_API_KEY;
     try {
+      const marker = await new GateTest(project({ owner: FIRST_PARTY_OWNER }), {}).init().runModule('noSlop');
+      assert.strictEqual(entry(marker).status, 'skipped');
+      lm.grantFirstParty();
+      t.after(() => lm._revokeFirstParty());
       const s = await new GateTest(project({ owner: FIRST_PARTY_OWNER }), {}).init().runModule('noSlop');
       const e = entry(s);
       assert.notStrictEqual(e.status, 'skipped');
-      assert.strictEqual(e.licensedVia, 'owner');
+      assert.strictEqual(e.licensedVia, 'first-party');
       assert.ok(e.warnings > 0, 'the module really ran: it found the arbitrary value');
     } finally { if (prevKey !== undefined) process.env.GATETEST_API_KEY = prevKey; }
   });

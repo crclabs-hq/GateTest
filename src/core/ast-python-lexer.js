@@ -216,12 +216,19 @@ function splitLogicalLines(tokens) {
   let indent = 0;
   let startLine = 1;
   let depth = 0;
+  let lineIndent = 0;
+  let fresh = true;
   const flush = () => { if (cur.length > 0) { lines.push({ indent, line: startLine, tokens: cur }); cur = []; } };
 
   for (let i = 0; i < tokens.length; i += 1) {
     const t = tokens[i];
-    if (t.type === 'newline') { flush(); depth = 0; continue; }
-    if (cur.length === 0) { indent = typeof t.indent === 'number' ? t.indent : 0; startLine = t.line; }
+    if (t.type === 'newline') { flush(); depth = 0; fresh = true; continue; }
+    if (cur.length === 0) {
+      // A statement after `;` shares the physical line, so it keeps that line's indent: a 0 would close the
+      // enclosing def and drop every tainted name (found on DSVW, where the sink follows a `;`).
+      if (fresh) { lineIndent = typeof t.indent === 'number' ? t.indent : 0; fresh = false; }
+      indent = lineIndent; startLine = t.line;
+    }
     if (t.value === '(' || t.value === '[' || t.value === '{') depth += 1;
     else if ((t.value === ')' || t.value === ']' || t.value === '}') && depth > 0) depth -= 1;
     if (t.value === ';' && depth === 0) { flush(); continue; }
