@@ -17,7 +17,17 @@ const { secretShape } = require('../core/secret-value-shape');
 const { liveFormatHits } = require('../core/live-format-line');
 
 const TEMPLATE_EXTENSIONS = ['.example', '.sample', '.template', '.dist'];
-const TEMPLATE_NAME_RE = /^\.env(?:\.[\w-]+)*\.(?:example|sample|template|dist)$/i;
+
+const SEGMENT_CHARS = new Set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-');
+
+/** `.env.example`, `.env.local.sample`, in any case: `.env`, any word segments, then a template extension. */
+function isEnvTemplate(name) {
+  const [head, env, ...rest] = name.split('.');
+  if (head !== '' || String(env).toLowerCase() !== 'env' || rest.length === 0) return false;
+  const ext = rest.pop().toLowerCase();
+  if (!TEMPLATE_EXTENSIONS.includes(`.${ext}`)) return false;
+  return rest.every((segment) => segment !== '' && [...segment].every((ch) => SEGMENT_CHARS.has(ch)));
+}
 
 /**
  * @param {object} mod - the secrets module (_collectFiles, _isTestPath)
@@ -29,7 +39,7 @@ const TEMPLATE_NAME_RE = /^\.env(?:\.[\w-]+)*\.(?:example|sample|template|dist)$
 function checkEnvTemplates(mod, projectRoot, result, deps) {
   let flagged = 0;
   for (const file of mod._collectFiles(projectRoot, TEMPLATE_EXTENSIONS, [], { agentFiles: true })) {
-    if (!TEMPLATE_NAME_RE.test(path.basename(file))) continue;
+    if (!isEnvTemplate(path.basename(file))) continue;
     const rel = deps.repoRelative(projectRoot, file).replace(/\\/g, '/');
     if (mod._isTestPath(rel) || deps.inFixtureDir(path.posix.dirname(rel) + '/')) continue;
     let content;
@@ -60,4 +70,4 @@ function checkEnvTemplates(mod, projectRoot, result, deps) {
   return flagged;
 }
 
-module.exports = { checkEnvTemplates, TEMPLATE_NAME_RE };
+module.exports = { checkEnvTemplates, isEnvTemplate };

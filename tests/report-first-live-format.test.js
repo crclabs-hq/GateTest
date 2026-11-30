@@ -233,6 +233,17 @@ describe('report-first: live-format credentials block (invariant 1)', () => {
   }
 
   describe('secrets: live-format credential in a dotenv template', () => {
+    it('control pair: a template name is taken, a lookalike is not, and both agree with the pattern this replaced', () => {
+      const { isEnvTemplate } = require('../src/modules/secrets-env-template');
+      for (const name of ['.env.example', '.ENV.Local.SAMPLE', '.env.dist', '.env.a-b_1.template', '.env.example.example']) assert.equal(isEnvTemplate(name), true, name);
+      for (const name of ['.env.a b.example', '.env..example', '.env.\u212A.example', '.env.x.example\n', '.env.example.bak', 'x.env.example', '.envrc.example', '.env', '.env.', 'env.example', '.env.local', '']) assert.equal(isEnvTemplate(name), false, name);
+      const replaced = /^\.env(?:\.[\w-]+)*\.(?:example|sample|template|dist)$/i;
+      const parts = ['', '.', 'env', 'ENV', 'example', 'dist', 'a-b', 'a b', '\u212A', '\n', 'x'];
+      for (const a of parts) for (const b of parts) for (const c of parts) for (const d of ['example', 'Dist', 'bak', 'example\n', '']) {
+        for (const name of [`${a}.${b}.${c}.${d}`, `.env${a}.${b}${c}.${d}`]) assert.equal(isEnvTemplate(name), replaced.test(name), JSON.stringify(name));
+      }
+    });
+
     for (const name of ['.env.example', '.env.sample']) {
       it(`FIRES on a real-shaped sk_live in ${name}`, async () => {
         const hits = await scanTemplate(name, `STRIPE_SECRET_KEY=${STRIPE}\n`);
