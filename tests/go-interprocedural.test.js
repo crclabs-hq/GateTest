@@ -91,6 +91,51 @@ describe('Go bounded interprocedural flow: controls (FIRE)', () => {
     assert.equal(f.length, 1);
   });
 
+  it('a handler-typed func value passing r to a helper that reads it into exec.Command fires only through the request seed', () => {
+    const f = exec([
+      'var m = map[string]func(http.ResponseWriter, *http.Request){"a": h}',
+      'func h(w http.ResponseWriter, r *http.Request) {',
+      '\tx := readCmd(r)',
+      '\texec.Command("sh", "-c", x).Run()',
+      '}',
+      'func readCmd(r *http.Request) string { return r.FormValue("c") }',
+    ].join('\n'));
+    assert.equal(f.length, 1);
+    assert.match(f[0].source, /^callback-param:h\.r$/);
+  });
+
+  it('a gin.Context handler value is a seeded request source', () => {
+    const f = exec([
+      'var m = map[string]func(*gin.Context){"a": g}',
+      'func g(c *gin.Context) {',
+      '\texec.Command("sh", "-c", c.Keys["x"].(string)).Run()',
+      '}',
+    ].join('\n'));
+    assert.equal(f.length, 1);
+    assert.match(f[0].source, /^callback-param:g\.c$/);
+  });
+
+  it('an echo.Context handler value is a seeded request source', () => {
+    const f = exec([
+      'var m = map[string]func(echo.Context) error{"a": e}',
+      'func e(c echo.Context) error {',
+      '\texec.Command("sh", "-c", c.Path()).Run()',
+      '\treturn nil',
+      '}',
+    ].join('\n'));
+    assert.equal(f.length, 1);
+    assert.match(f[0].source, /^callback-param:e\.c$/);
+  });
+
+  it('a func value typed (name string) outside a Handler field stays quiet', () => {
+    assert.deepEqual(exec([
+      'var m = map[string]func(string){"a": run}',
+      'func run(name string) {',
+      '\texec.Command("sh", "-c", name).Run()',
+      '}',
+    ].join('\n')), []);
+  });
+
   it('a plain function stored in a map of funcs and only called with constants stays quiet', () => {
     assert.deepEqual(exec([
       'var cmds = map[string]func(string){"a": run}',
