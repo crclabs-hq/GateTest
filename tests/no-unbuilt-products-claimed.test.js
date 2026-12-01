@@ -86,9 +86,6 @@ const ALLOWLIST = {
     { includes: 'Not available — reserved for a future penetration-testing product. No GateTest scan or tier runs these probes today.', reason: 'dormant probe category labelled NOT available' },
     { includes: 'comingSoon: { reason: "Not available — reserved for a future penetration-testing product; no scan runs these probes." }', reason: 'dormant probe category labelled NOT available (rendered on module pages)' },
   ],
-  'website/app/components/HomeModuleBreakdown.tsx': [
-    { includes: '"pen-test": "', reason: 'icon map keyed by the category id, not copy' },
-  ],
   'website/app/modules/[slug]/page.tsx': [
     { includes: 'Want to hear if the penetration-testing product launches?', reason: 'only rendered for the NOT-available category; says the product has not launched' },
   ],

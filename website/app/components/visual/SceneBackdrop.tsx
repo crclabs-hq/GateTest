@@ -5,7 +5,7 @@ import "./scene.css";
 /**
  * The photographic layer on its own: image, then the navy scrims that keep
  * text readable. Put it as the first child of a `position: relative` section
- * (SceneHero and SceneBand do). `side` says where the copy sits, so the
+ * (the page heroes and SceneBand do). `side` says where the copy sits, so the
  * heavier scrim goes behind it and the picture's subject stays clear.
  */
 export function SceneBackdrop({
