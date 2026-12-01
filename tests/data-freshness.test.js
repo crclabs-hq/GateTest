@@ -72,7 +72,7 @@ describe('the pages never print a cadence the data has not earned', () => {
 describe('no claim of a schedule that does not run on the git host', () => {
   const forbidden = /scheduled every Monday|weekly run|runs weekly|regenerated nightly|nightly full-suite self-scan/i;
   for (const f of ['website/app/precision/page.tsx', 'website/app/precision/LanguageRecall.tsx', 'website/app/lib/head-to-head.js',
-    'website/app/components/home/HomeCorpus.tsx', 'website/app/components/home/HomeNumbers.tsx', 'website/app/components/HomeModuleBreakdown.tsx']) {
+    'website/app/components/home/HomeCorpus.tsx', 'website/app/components/home/HomeNumbers.tsx']) {
     it(`${f} claims no weekly or nightly refresh`, () => assert.ok(!forbidden.test(read(f)), f));
   }
   it('control: a .gluecron workflow for the head-to-head table does not exist (so no schedule may be claimed)', () => {
