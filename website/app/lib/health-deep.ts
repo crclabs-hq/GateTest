@@ -10,6 +10,7 @@
 
 import { unstable_cache } from "next/cache";
 import { getDb } from "@/app/lib/db";
+import { freshReading } from "@/app/lib/fresh-reading";
 
 const composite = require("@/app/lib/health-composite") as {
   AI_RECENT_HOURS: number;
@@ -19,7 +20,7 @@ const composite = require("@/app/lib/health-composite") as {
   runChecks: (
     probes: Record<string, () => Promise<Reading>>,
     opts: { timeouts: Record<string, number>; onTimeout: Record<string, string>; onError: Record<string, string> },
-  ) => Promise<Record<string, { status: string; latencyMs: number; reason: string }>>;
+  ) => Promise<Results>;
   composeHealth: (results: Record<string, unknown>) => Verdict;
   httpStatusOf: (verdict: Verdict) => number;
 };
@@ -47,7 +48,7 @@ const { platformEnv, platformStatusUrl, platformMailUrl } = require("@/app/lib/p
   platformMailUrl: () => string;
 };
 
-type Reading = { status: string; reason: string };
+type Reading = { status: string; reason: string; checkedAt?: string };
 type Mapped = { state: string; detail: string };
 export type Verdict = { ok: boolean; status: string; checks: Record<string, { status?: string }> };
 interface QueueStats { queued: number; running: number; done: number; dead: number; oldest_queued_age_s: number | null; recent?: unknown }
@@ -132,8 +133,8 @@ async function probeQueue(): Promise<Reading> {
  *   1. the key must be configured (a missing one takes review and fix down);
  *   2. the provider is asked a free read-only question (list models, the
  *      secrets-liveness probe, never a model call): accepted is ok, rejected
- *      (401/403) is down, anything else cannot tell. Cached 15 minutes and
- *      never more than one in flight, so polling cannot become traffic;
+ *      (401/403) is down, anything else cannot tell. Never older than 15
+ *      minutes, per configuration, one in flight (lib/fresh-reading.js);
  *   3. when the provider cannot be asked, the last successful call in the
  *      usage ledger inside the window proves it; with neither the answer is
  *      "not-checked", which does not degrade the verdict. The ledger records
@@ -141,44 +142,19 @@ async function probeQueue(): Promise<Reading> {
  * The verdict rule is composite.judgeAi (pure, tested).
  */
 const AI_PROVIDER_TTL_SECONDS = 900;
-let aiProviderInFlight: Promise<string> | null = null;
-let aiGatewayInFlight: Promise<string> | null = null;
-
-const askProviderCached = unstable_cache(
-  async (): Promise<string> => {
+const readAiProvider = freshReading({
+  cache: unstable_cache,
+  key: "health-ai-provider-v2",
+  ttlSeconds: AI_PROVIDER_TTL_SECONDS,
+  maxAgeMs: AI_PROVIDER_TTL_SECONDS * 1000,
+  ceilingMs: HTTP_TIMEOUT_MS,
+  measure: () => {
     const { probeLiveness } = require("@/app/lib/secrets/liveness") as {
       probeLiveness: (name: string, o: { get: (n: string) => string | undefined; timeoutMs: number }) => Promise<string>;
     };
-    return probeLiveness("ANTHROPIC_API_KEY", { get: (n) => process.env[n], timeoutMs: 1500 });
+    return probeLiveness(envSet("ANTHROPIC_API_KEY") ? "ANTHROPIC_API_KEY" : "AI_BASE_URL", { get: (n) => process.env[n], timeoutMs: 1500 });
   },
-  ["health-ai-provider-v1"],
-  { revalidate: AI_PROVIDER_TTL_SECONDS },
-);
-
-const askGatewayCached = unstable_cache(
-  async (): Promise<string> => {
-    const { probeLiveness } = require("@/app/lib/secrets/liveness") as {
-      probeLiveness: (name: string, o: { get: (n: string) => string | undefined; timeoutMs: number }) => Promise<string>;
-    };
-    return probeLiveness("AI_BASE_URL", { get: (n) => process.env[n], timeoutMs: 1500 });
-  },
-  ["health-ai-gateway-v1"],
-  { revalidate: AI_PROVIDER_TTL_SECONDS },
-);
-
-function askProvider(): Promise<string> {
-  if (!aiProviderInFlight) {
-    aiProviderInFlight = askProviderCached().catch(() => "cannot-tell").finally(() => { aiProviderInFlight = null; });
-  }
-  return aiProviderInFlight;
-}
-
-function askGateway(): Promise<string> {
-  if (!aiGatewayInFlight) {
-    aiGatewayInFlight = askGatewayCached().catch(() => "cannot-tell").finally(() => { aiGatewayInFlight = null; });
-  }
-  return aiGatewayInFlight;
-}
+});
 
 async function lastAiCall(): Promise<string | null> {
   if (!envSet("DATABASE_URL")) return null;
@@ -196,9 +172,10 @@ async function probeAi(): Promise<Reading> {
   if (!keyConfigured && !gatewayConfigured) {
     return composite.judgeAi({ keyConfigured: false, byok: composite.aiModeByok(process.env), provider: "cannot-tell" });
   }
-  const provider = (await (keyConfigured ? askProvider() : askGateway())) as "alive" | "dead" | "cannot-tell";
+  const asked = await readAiProvider();
+  const provider = (asked.value ?? "cannot-tell") as "alive" | "dead" | "cannot-tell";
   const lastCallAt = provider === "cannot-tell" ? await lastAiCall() : null;
-  return composite.judgeAi({ keyConfigured: true, provider, lastCallAt });
+  return { ...composite.judgeAi({ keyConfigured: true, provider, lastCallAt }), checkedAt: new Date(asked.at).toISOString() };
 }
 
 /**
@@ -264,42 +241,37 @@ async function probeRuntime(): Promise<Reading> {
   return { status: "unknown", reason: "runtime worker platform status unreadable" };
 }
 
-export const getCheckResults = unstable_cache(
-  async () =>
-    composite.runChecks(
-      { db: probeDb, queue: probeQueue, ai: probeAi, mail: probeMail, runtime: probeRuntime },
-      {
-        timeouts: { db: DB_TIMEOUT_MS, queue: DB_TIMEOUT_MS, ai: DB_TIMEOUT_MS, mail: HTTP_TIMEOUT_MS, runtime: HTTP_TIMEOUT_MS },
-        // A database that does not answer in time IS down for readiness; a
-        // ledger or a remote status document that does not is unverified.
-        onTimeout: { db: "down", queue: "down", ai: "not-checked", mail: "down", runtime: "down" },
-        onError: { db: "down", queue: "down", ai: "not-checked", mail: "down", runtime: "down" },
-      },
-    ),
-  ["health-deep-v1"],
-  { revalidate: composite.HEALTH_TTL_SECONDS },
-);
+type Results = Record<string, { status: string; latencyMs?: number; reason: string; checkedAt?: string }>;
+const PROBES: Record<string, () => Promise<Reading>> = { db: probeDb, queue: probeQueue, ai: probeAi, mail: probeMail, runtime: probeRuntime };
+const TIMEOUTS: Record<string, number> = { db: DB_TIMEOUT_MS, queue: DB_TIMEOUT_MS, ai: DB_TIMEOUT_MS, mail: HTTP_TIMEOUT_MS, runtime: HTTP_TIMEOUT_MS };
+// A database that does not answer in time IS down for readiness; a ledger that does not is unverified.
+const UNANSWERED: Record<string, string> = { db: "down", queue: "down", ai: "not-checked", mail: "down", runtime: "down" };
 
+/** Run the named checks, or say not checked: never a reading older than the TTL (lib/fresh-reading.js). */
+function checkReader(key: string, names: string[]): () => Promise<Results> {
+  const read = freshReading({
+    cache: unstable_cache,
+    key,
+    ttlSeconds: composite.HEALTH_TTL_SECONDS,
+    maxAgeMs: composite.HEALTH_TTL_SECONDS * 1000,
+    ceilingMs: HTTP_TIMEOUT_MS + 500,
+    measure: () => composite.runChecks(Object.fromEntries(names.map((n) => [n, PROBES[n]])), { timeouts: TIMEOUTS, onTimeout: UNANSWERED, onError: UNANSWERED }),
+  });
+  return async () => {
+    const r = await read();
+    if (r.value) return r.value;
+    return Object.fromEntries(names.map((n) => [n, { status: "not-checked", reason: r.notChecked ?? "", checkedAt: new Date(r.at).toISOString() }]));
+  };
+}
+
+export const getCheckResults = checkReader("health-deep-v2", ["db", "queue", "ai", "mail", "runtime"]);
 
 /**
  * Only the REQUIRED checks (db, queue, ai), under their own cache key: what
  * /api/platform-status needs for `healthy`. The optional probes (mail, runtime)
  * make outbound HTTP calls a status document polled by every deploy has no use for.
  */
-export const getRequiredCheckResults = unstable_cache(
-  async () =>
-    composite.runChecks(
-      { db: probeDb, queue: probeQueue, ai: probeAi },
-      {
-        timeouts: { db: DB_TIMEOUT_MS, queue: DB_TIMEOUT_MS, ai: DB_TIMEOUT_MS },
-        onTimeout: { db: "down", queue: "down", ai: "not-checked" },
-        onError: { db: "down", queue: "down", ai: "not-checked" },
-      },
-    ),
-  ["health-required-v1"],
-  { revalidate: composite.HEALTH_TTL_SECONDS },
-);
+export const getRequiredCheckResults = checkReader("health-required-v2", ["db", "queue", "ai"]);
 
-export const HEALTH_TTL_SECONDS: number = composite.HEALTH_TTL_SECONDS;
 export const composeHealth: (results: Record<string, unknown>) => Verdict = composite.composeHealth;
 export const httpStatusOf: (verdict: Verdict) => number = composite.httpStatusOf;
