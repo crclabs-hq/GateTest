@@ -41,7 +41,7 @@ Every probe returns `ok`, `breach` or `not_checked`. A probe that throws is `not
 | `scan-health` | `scan_queue`, 24 h | per repo (5+ scans): 25 % dead or not checked; global (20+ scans): 15 % (P1), 40 % (P0) | P1, P0 | the query fails |
 | `module-crash` | `scan_queue.result_json`, 24 h | a module `failed` with no findings in 20 % of 10+ runs | P1 | the query fails |
 | `queue-wait` | `scan_queue` | p90 of start minus enqueue above 300 s (5+ samples); oldest runnable row waiting past 900 s | P1; P0 | the query fails |
-| `timer-liveness` | `systemctl show` | a timer inactive or past about four cadences (tick 10 min, watches and pull-deploy 20 min, backup 36 h, restore drill 8 days, estate sweep 36 h); the queue-drain service not active | P0 (tick, backup, drain), P1, P2 | `systemctl` unreadable; a timer never fired is named in `notCheckedUnits`, not passed |
+| `timer-liveness` | `systemctl show` | a timer inactive or past about four cadences (tick 10 min, watches and pull-deploy 20 min, backup 36 h, restore drill 8 days, estate sweep and patch floors 36 h; a timer left out is named with its reason in `UNWATCHED`); the queue-drain service not active | P0 (tick, backup, drain), P1, P2 | `systemctl` unreadable; a timer never fired is named in `notCheckedUnits`, not passed |
 | `deploy-lag` | `src/core/deploy-lag.js` | main green 30+ minutes and live differs | P1; P0 at 120 min | the forge or live URL is unreadable |
 | `backup-age` | `backup-status.js` | no good dump in 36 h, or failed; restore drill older than 8 days; no verified off-box copy | P0; P1; P2 | no health file is readable |
 | `patch-lag` | local `/api/platform-status` `patch` | Node or Postgres past its SLA (7 days / 72 h) | P1 | the block is missing or its floors are stale |

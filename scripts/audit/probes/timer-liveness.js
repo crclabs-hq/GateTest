@@ -22,7 +22,15 @@ const TIMERS = Object.freeze([
   { unit: 'gatetest-db-backup.timer', staleMs: 36 * 60 * MIN, severity: 'P0' },
   { unit: 'gatetest-db-verify.timer', staleMs: 8 * 24 * 60 * MIN, severity: 'P1' },
   { unit: 'gatetest-estate-sweep.timer', staleMs: 36 * 60 * MIN, severity: 'P2' },
+  { unit: 'gatetest-patch-floors.timer', staleMs: 36 * 60 * MIN, severity: 'P2' },
 ]);
+/** Timer units in the repo this probe does not watch, each with why (tests/audit-timer-coverage.test.js fails on one in neither list). */
+const UNWATCHED = Object.freeze({
+  'gatetest-audit.timer': 'runs this probe: a dead one cannot report itself',
+  'gatetest-backup-ingest.timer': 'runs on the backup box, not on the box this probe reads',
+  'gatetest-digest.timer': 'bootstrap.sh does not install it, and no record says it runs on gatetest-1',
+  'gatetest-self-scan.timer': 'its install on gatetest-1 is still open (blocking-on-craig.json self-scan-timer-install-2026-11-22)',
+});
 const SERVICES = Object.freeze([{ unit: 'gatetest-queue-drain.service', severity: 'P0' }]);
 
 /** `systemctl show -p A -p B` output as an object. */
@@ -89,4 +97,4 @@ async function run(ctx) {
   return ok(ID, { value, notCheckedUnits: gaps });
 }
 
-module.exports = { id: ID, area: 'runtime', run, TIMERS, SERVICES, parseShow, parseTimestamp };
+module.exports = { id: ID, area: 'runtime', run, TIMERS, SERVICES, UNWATCHED, parseShow, parseTimestamp };
