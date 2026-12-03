@@ -16,10 +16,9 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { gitSync } = require('./hosted-mode');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { getComplianceMapping, hasExplicitMapping } = require('./compliance-mappings');
-const { bucketOf } = require('./compliance-evidence');
 const { TSC_CRITERIA, criterionById } = require('./soc2-tsc-catalog');
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -374,8 +373,9 @@ function collectHostEvidence(hostEvidenceOpt, repoRoot, opts = {}) {
     let gitInfo = null;
     if (repoRoot) {
       try {
-        const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-        const branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+        const gitOpts = { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], hosted: Boolean(opts.hosted) };
+        const head = gitSync(['rev-parse', 'HEAD'], gitOpts).trim();
+        const branch = gitSync(['rev-parse', '--abbrev-ref', 'HEAD'], gitOpts).trim();
         gitInfo = { head, branch };
       } catch (err) {
         notChecked.push({ source: 'host-evidence:auto', path: '.git', reason: `git-unavailable:${err && err.code ? err.code : 'not-a-git-repo'}` });
@@ -412,6 +412,11 @@ function collectHostEvidence(hostEvidenceOpt, repoRoot, opts = {}) {
   return { mode: 'file', git: null, fileSha256: fileRes.sha256, evidence, exceptions, notChecked };
 }
 
+function isBlockingScanCheck(chk, threshold) {
+  if (!chk || chk.passed || chk.suppressed || chk.overriddenBy || chk.severity !== 'error' || chk.verdictSource === 'model') return false;
+  return (typeof chk.confidence === 'number' ? chk.confidence : 1.0) >= (typeof threshold === 'number' ? threshold : 0.7);
+}
+
 function ingestScanJson(scanJsonPath) {
   const evidence = [];
   const exceptions = [];
@@ -444,7 +449,7 @@ function ingestScanJson(scanJsonPath) {
     if (validCriteria.length === 0) continue;
     const blockingChecks = [];
     for (const chk of modRes.checks || []) {
-      if (bucketOf(chk, threshold) === 'blocking') blockingChecks.push(chk);
+      if (isBlockingScanCheck(chk, threshold)) blockingChecks.push(chk);
     }
     if (blockingChecks.length > 0) {
       for (const chk of blockingChecks) {
