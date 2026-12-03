@@ -13,7 +13,7 @@ const { customerReason, customerCoverageReason, customerCoverageCause, PHRASES }
 const { translateSummary } = require('../website/app/lib/cli-engine-runner');
 const { treeCoverageOf, notCheckedSentence } = require('../website/app/lib/gate-verdict');
 const { notCheckedLines, buildDescription } = require('../website/app/lib/github-callback');
-const { buildGluecronPayload } = require('../website/app/lib/gluecron-callback');
+const { buildGluecronPayload: buildMerjaxPayload } = require('../website/app/lib/gluecron-callback'); // retired-ok: compatibility filename and export
 const { customerModules } = require('../website/app/lib/customer-scan-payload');
 const { customerNotCheckedList, customerModuleChecks } = require('../website/app/lib/not-checked-copy');
 const { deriveModuleCoverage, deriveFreeCheckNames } = require('../website/app/lib/health-score');
@@ -197,7 +197,7 @@ describe('the kind travels from the producing module to every surface', () => {
   };
   const said = (modules) => {
     const scan = { status: 'complete', modules, totalIssues: 0, findings: [] };
-    const merjax = buildGluecronPayload({ repository: 'o/r', sha: 'a'.repeat(40), scanResult: scan });
+    const merjax = buildMerjaxPayload({ repository: 'o/r', sha: 'a'.repeat(40), scanResult: scan });
     return { status: buildDescription(scan), comment: notCheckedLines(scan, modules).join('\n'), sentence: notCheckedSentence(scan) || '', paid: JSON.stringify(customerModules(modules)), merjax: JSON.stringify(merjax.details.modules), summary: merjax.summary };
   };
   it('cveFeed with a manifest and no lockfile on a repository scan names the lockfile, never "needs a repository"', async () => {
@@ -308,7 +308,7 @@ describe('the result-size trim says what it is and nothing else', () => {
     assert.match(lines, /10 files not read \(binary or over the per-file limit\)/, 'the unread files keep their own line and their own cause');
     const { sentence } = treeCoverageOf(scan);
     for (const t of [status, sentence]) assert.doesNotMatch(t, /90|100|files read|rest not checked|not made/);
-    const clean = buildGluecronPayload({ repository: 'o/r', sha: 'a'.repeat(40), scanResult: { ...scan, totalIssues: 0 } });
+    const clean = buildMerjaxPayload({ repository: 'o/r', sha: 'a'.repeat(40), scanResult: { ...scan, totalIssues: 0 } });
     assert.doesNotMatch(clean.summary, /in the files read|files read/);
     assert.match(clean.summary, /details are not shown/);
   });
@@ -327,7 +327,7 @@ describe('the Merjax callback details carry no raw cause', () => {
     const raw = 'spawn /opt/gatetest/node_modules/.bin/tool ENOENT ANTHROPIC_API_KEY';
     const findings = [{ id: 'f1', rule: 'x', message: 'your own text in src/a.js', blocking: false }];
     const result = { status: 'complete', totalIssues: 1, findings, modules: [{ name: 'a', status: 'skipped', checks: 0, issues: 0, skipped: raw, skipReason: 'offline', notChecked: raw, diagnostic: raw, details: ['[warning] mine (src/a.js:1)'] }, { name: 'b', status: 'skipped', skipped: raw, crashed: raw, error: raw, skipReason: `not-checked:${raw}` }, null], coverageTruncated: true, coverageReason: raw, coverageReasonKind: 'archive-fallback', engineMeta: { error: raw, gateStatus: 'PASSED' } };
-    const { details } = buildGluecronPayload({ repository: 'o/r', sha: 'a'.repeat(40), scanResult: result });
+    const { details } = buildMerjaxPayload({ repository: 'o/r', sha: 'a'.repeat(40), scanResult: result });
     assert.doesNotMatch(JSON.stringify(details), /opt\/gatetest|ENOENT|ANTHROPIC/);
     assert.equal(details.modules[0].skipped, 'not run in offline mode');
     assert.equal(details.modules[0].notChecked, 'not run in offline mode');
@@ -337,7 +337,7 @@ describe('the Merjax callback details carry no raw cause', () => {
     assert.deepEqual(details.findings, findings);
     assert.equal(details.engineMeta.gateStatus, 'PASSED');
     assert.equal(result.modules[0].skipped, raw, 'the caller\'s result is not mutated');
-    assert.equal(buildGluecronPayload({ repository: 'o/r', sha: 'a'.repeat(40), scanResult: { error: raw } }).details.error, 'could not complete on this scan');
+    assert.equal(buildMerjaxPayload({ repository: 'o/r', sha: 'a'.repeat(40), scanResult: { error: raw } }).details.error, 'could not complete on this scan');
   });
 });
 
