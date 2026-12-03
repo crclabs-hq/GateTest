@@ -42,6 +42,10 @@ const OUT_DIR = path.join(ROOT, 'lib');
 
 /** The roots — everything they require (relatively, transitively) comes too. */
 const ROOTS = ['pr-composer', 'nuclear-diagnoser', 'prompt-injection-guard', 'customer-scan-payload'];
+/** Website-owned JSON data mirrored into lib/ so the published tarball never ships website/. */
+const DATA_FILES = [
+  { name: 'rule-standing.json', file: path.join(ROOT, 'website', 'app', 'data', 'rule-standing.json') },
+];
 
 const RELATIVE_REQUIRE_RE = /\brequire\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)/g;
 
@@ -106,9 +110,9 @@ function plan() {
       queue.push(resolveRelative(file, m[1]));
     }
   }
-  return [...seen.entries()]
-    .map(([file, content]) => ({ name: path.basename(file), content }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const jsEntries = [...seen.entries()].map(([file, content]) => ({ name: path.basename(file), content }));
+  const dataEntries = DATA_FILES.map(({ name, file }) => ({ name, content: normalise(fs.readFileSync(file, 'utf8')) }));
+  return [...jsEntries, ...dataEntries].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /**
