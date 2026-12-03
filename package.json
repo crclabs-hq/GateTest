@@ -18,6 +18,8 @@
     "src/",
     "lib/",
     "packs/_sdk/",
+    "packs/wordpress-agency/",
+    "packs/wordpress-plugin-cert/",
     "infra/appliance/",
     "integrations/vscode/",
     "integrations/github-actions/sovereign-gate.yml",
