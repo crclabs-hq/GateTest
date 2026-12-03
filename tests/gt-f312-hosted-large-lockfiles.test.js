@@ -218,11 +218,11 @@ describe('GT-F.312 — hosted tar reader reads lockfiles > 1 MiB while keeping o
     assert.ok(res.oversizeDigests.has('src/big.js'));
   });
 
-  it('positive + negative control through fetchPublicRepoSnapshot, fetchPublicGitlabSnapshot, and fetchGluecronArchiveSnapshot', async () => {
+  it('positive + negative control through fetchPublicRepoSnapshot, fetchPublicGitlabSnapshot, and Merjax archive snapshot fetcher', async () => {
     const readers = [
       () => repoSnapshot.fetchPublicRepoSnapshot('acme', 'app', 'HEAD', { fetchImpl: fakeFetch(gz) }),
       () => repoSnapshot.fetchPublicGitlabSnapshot('acme/app', 'main', { fetchImpl: fakeFetch(gz) }),
-      () => repoSnapshot.fetchGluecronArchiveSnapshot('acme', 'app', 'abc123', {
+      () => repoSnapshot.fetchGluecronArchiveSnapshot('acme', 'app', 'abc123', { // retired-ok: existing repo-snapshot.js export name
         baseUrl: 'http://git.test',
         token: 'glc_test',
         fetchImpl: fakeFetch(gz),
