@@ -242,3 +242,148 @@ describe('quarantined synthetic-only compliance auditors', () => {
     assert.strictEqual(p.ok, true);
   });
 });
+
+describe('pack cyclonedx format and --out / --out-dir handling', () => {
+  function techDdFixture() {
+    const dir = makeTempDir('gt-audit-techdd-');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+      name: 'clean-sample',
+      version: '1.0.0',
+      license: 'MIT',
+      dependencies: { 'tiny-mit': '1.0.0' },
+    }, null, 2));
+    fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify({
+      name: 'clean-sample',
+      version: '1.0.0',
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'clean-sample', version: '1.0.0', license: 'MIT', dependencies: { 'tiny-mit': '1.0.0' } },
+        'node_modules/tiny-mit': { version: '1.0.0', license: 'MIT' },
+      },
+    }, null, 2));
+    fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = function add(a, b) { return a + b; };\n');
+    return dir;
+  }
+
+  it('allows --format=cyclonedx for packs declaring cyclonedx in reportTemplates and rejects others', () => {
+    const dir = techDdFixture();
+    const okPlan = door.planAudit(door.parseArgs(['tech-dd-license', dir, '--format=cyclonedx']));
+    assert.strictEqual(okPlan.ok, true, okPlan.message);
+    assert.strictEqual(okPlan.fmt, 'cyclonedx');
+    assert.strictEqual(okPlan.pack, 'tech-dd-license');
+
+    // CONTROL: a pack without cyclonedx in pack.json reportTemplates is NOT CHECKED (exit 3)
+    const denied = door.planAudit(door.parseArgs(['compliance-posture', dir, '--format=cyclonedx']));
+    assert.strictEqual(denied.ok, false);
+    assert.strictEqual(denied.exitCode, 3);
+    assert.match(denied.message, /^NOT CHECKED: .*cyclonedx/);
+
+    // Case-insensitive template matching & --out-dir rejected on non-pack auditors
+    assert.ok(door.packFormatsFor({ reportTemplates: ['CycloneDX'] }).includes('cyclonedx'));
+    const auditorOutDir = door.planAudit(door.parseArgs(['iac', dir, '--out-dir', dir]));
+    assert.strictEqual(auditorOutDir.ok, false);
+    assert.strictEqual(auditorOutDir.exitCode, 3);
+    assert.match(auditorOutDir.message, /^NOT CHECKED: .*--out-dir/);
+  });
+
+  it('parses --out-dir and resolves directory vs file targets without EISDIR', () => {
+    const existingDir = makeTempDir('gt-out-existing-');
+    const dirNamedJson = makeTempDir('gt-out-dir-json-');
+    const weirdDir = path.join(dirNamedJson, 'folder.json');
+    fs.mkdirSync(weirdDir);
+
+    const parsed = door.parseArgs(['tech-dd-license', existingDir, '--format=cyclonedx', '--out-dir', existingDir]);
+    assert.strictEqual(parsed.outDir, existingDir);
+
+    assert.deepStrictEqual(
+      door.resolvePackOutTarget('cyclonedx', { out: path.join(existingDir, 'new-dir') }),
+      { destDir: path.join(existingDir, 'new-dir'), destFile: null },
+    );
+    assert.deepStrictEqual(
+      door.resolvePackOutTarget('cyclonedx', { out: existingDir }),
+      { destDir: existingDir, destFile: null },
+    );
+    assert.deepStrictEqual(
+      door.resolvePackOutTarget('cyclonedx', { out: weirdDir }),
+      { destDir: weirdDir, destFile: null },
+    );
+    assert.deepStrictEqual(
+      door.resolvePackOutTarget('cyclonedx', { out: path.join(existingDir, 'sbom.cdx.json') }),
+      { destDir: null, destFile: path.join(existingDir, 'sbom.cdx.json') },
+    );
+    assert.deepStrictEqual(
+      door.resolvePackOutTarget('json', { out: existingDir }),
+      { destDir: existingDir, destFile: null },
+    );
+    assert.deepStrictEqual(
+      door.resolvePackOutTarget('json', { out: path.join(existingDir, 'out.json') }),
+      { destDir: null, destFile: path.join(existingDir, 'out.json') },
+    );
+  });
+
+  it('writes sbom.cdx.json, dossier.md, dossier.html, and dossier.json into --out <dir> and --out-dir <dir>', () => {
+    const repo = techDdFixture();
+    const parent = makeTempDir('gt-techdd-out-');
+    const newDir = path.join(parent, 'dd-new');
+    const existingDir = path.join(parent, 'dd-existing');
+    const outDirFlag = path.join(parent, 'dd-outdir');
+    const fileTarget = path.join(parent, 'single', 'custom.cdx.json');
+    const jsonDir = path.join(parent, 'json-existing');
+    fs.mkdirSync(existingDir);
+    fs.mkdirSync(jsonDir);
+
+    for (const [args, targetDir] of [
+      [['audit', 'tech-dd-license', repo, '--format=cyclonedx', '--out', newDir], newDir],
+      [['audit', 'tech-dd-license', repo, '--format=cyclonedx', '--out', existingDir], existingDir],
+      [['audit', 'tech-dd-license', repo, '--format=cyclonedx', '--out-dir', outDirFlag], outDirFlag],
+    ]) {
+      const r = spawnSync(process.execPath, [GATETEST, ...args], { encoding: 'utf8', timeout: 30000 });
+      assert.strictEqual(r.status, 0, `${args.join(' ')}: ${r.stderr}\n${r.stdout}`);
+      for (const name of ['sbom.cdx.json', 'dossier.md', 'dossier.html', 'dossier.json']) {
+        const full = path.join(targetDir, name);
+        assert.ok(fs.existsSync(full), `expected ${name} in ${targetDir}`);
+        assert.ok(fs.statSync(full).size > 0, `expected non-empty ${name}`);
+      }
+      const sbom = JSON.parse(fs.readFileSync(path.join(targetDir, 'sbom.cdx.json'), 'utf8'));
+      assert.strictEqual(sbom.bomFormat, 'CycloneDX');
+      assert.strictEqual(sbom.specVersion, '1.6');
+    }
+
+    const rFile = spawnSync(process.execPath, [GATETEST, 'audit', 'tech-dd-license', repo, '--format=cyclonedx', '--out', fileTarget], { encoding: 'utf8', timeout: 30000 });
+    assert.strictEqual(rFile.status, 0, `${rFile.stderr}\n${rFile.stdout}`);
+    assert.strictEqual(JSON.parse(fs.readFileSync(fileTarget, 'utf8')).specVersion, '1.6');
+
+    const rStdout = spawnSync(process.execPath, [GATETEST, 'audit', 'tech-dd-license', repo, '--format=cyclonedx'], { encoding: 'utf8', timeout: 30000 });
+    assert.strictEqual(rStdout.status, 0, `${rStdout.stderr}\n${rStdout.stdout}`);
+    assert.strictEqual(JSON.parse(rStdout.stdout).bomFormat, 'CycloneDX');
+    assert.strictEqual(JSON.parse(rStdout.stdout).specVersion, '1.6');
+
+    const rJsonDir = spawnSync(process.execPath, [GATETEST, 'audit', 'tech-dd-license', repo, '--format=json', '--out', jsonDir], { encoding: 'utf8', timeout: 30000 });
+    assert.strictEqual(rJsonDir.status, 0, `${rJsonDir.stderr}\n${rJsonDir.stdout}`);
+    assert.ok(fs.existsSync(path.join(jsonDir, 'report.json')), 'expected report.json in existing directory without EISDIR');
+
+    const trailingDir = path.join(parent, 'json-trailing');
+    const rJsonTrail = spawnSync(process.execPath, [GATETEST, 'audit', 'tech-dd-license', repo, '--format=json', '--out', `${trailingDir}${path.sep}`], { encoding: 'utf8', timeout: 30000 });
+    assert.strictEqual(rJsonTrail.status, 0, `${rJsonTrail.stderr}\n${rJsonTrail.stdout}`);
+    assert.ok(fs.existsSync(path.join(trailingDir, 'report.json')), 'expected report.json in trailing-sep dir without EISDIR');
+
+    // CONTROL: --out-dir pointing at an existing regular file exits 3 (NOT CHECKED)
+    const badOutDir = path.join(parent, 'not-a-dir.txt');
+    fs.writeFileSync(badOutDir, 'x');
+    const rBad = spawnSync(process.execPath, [GATETEST, 'audit', 'tech-dd-license', repo, '--format=cyclonedx', '--out-dir', badOutDir], { encoding: 'utf8', timeout: 30000 });
+    assert.strictEqual(rBad.status, 3);
+    assert.match(rBad.stderr, /^NOT CHECKED:/);
+  });
+
+  it('package.json ships tech-dd-license pack, synced lib/rule-standing.json (never website/), and gatetest-audit bin', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    assert.strictEqual(pkg.bin['gatetest-audit'], 'bin/gatetest-audit.js');
+    assert.ok(pkg.files.includes('packs/tech-dd-license/'));
+    assert.ok(pkg.files.includes('lib/'));
+    assert.ok(!pkg.files.some((f) => f.startsWith('website')), 'website/ must not be listed in package.json files');
+    assert.strictEqual(
+      fs.readFileSync(path.join(ROOT, 'lib', 'rule-standing.json'), 'utf8'),
+      fs.readFileSync(path.join(ROOT, 'website', 'app', 'data', 'rule-standing.json'), 'utf8'),
+    );
+  });
+});
