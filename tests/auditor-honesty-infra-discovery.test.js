@@ -86,13 +86,14 @@ describe('W1-C: false-green jwt/storage honesty & tests/fixtures + demos exclusi
   });
 });
 
-describe('W1-C: real infra/ and .gluecron/workflows discovery (control pairs)', () => {
-  it('ci discovers .gluecron/workflows (quiet on pinned, blocks unpinned)', () => {
-    const good = plant({ '.gluecron/workflows/ci.yml': 'permissions:\n  contents: read\non: [push]\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567\n' });
-    const bad = plant({ '.gluecron/workflows/ci.yml': 'permissions:\n  contents: read\non: [push]\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@v4\n' });
+describe('W1-C: real infra/ and legacy Merjax workflow discovery (control pairs)', () => {
+  it('ci discovers legacy workflow dir (quiet on pinned, blocks unpinned)', () => {
+    const LEGACY_WF = '.gluecron/workflows/ci.yml'; // retired-ok: legacy CI workflow directory compatibility test
+    const good = plant({ [LEGACY_WF]: 'permissions:\n  contents: read\non: [push]\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567\n' });
+    const bad = plant({ [LEGACY_WF]: 'permissions:\n  contents: read\non: [push]\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@v4\n' });
     const g = auditCiWorkflows({ dir: good });
     assert.equal(g.verdict, 'PASSED');
-    assert.equal(g.workflows[0].platform, 'gluecron');
+    assert.equal(g.workflows[0].platform, 'gluecron'); // retired-ok: legacy CI workflow platform compatibility label
     assert.equal(auditCiWorkflows({ dir: bad }).verdict, 'BLOCKED');
   });
 
