@@ -1,54 +1,21 @@
 'use strict';
 
 /**
- * Verdict-coverage.v3 (GT-F.250): one pure classifier deciding whether a rescan
- * of the same commit could judge differently.
- *
- *   true   deadline / time-budget cut, transient read or fetch error (408/425/
- *          429/5xx, network error, timeout, deadline), host/worker restart or
- *          interruption, memory deferral / busy / load-dependent cut
- *   false  complete deterministic pass or block, module that cannot load or
- *          crashed deterministically, deterministic engine error (repository
- *          OOM, result too large, unhandled throw), refused (401/403 auth) or
- *          not-found (404) blob/repo/ref, deterministic file cap / oversize
- *
- * Every cause is listed explicitly; unknown errors default to false so
- * deterministic faults never trigger pointless retry loops. Pure, no I/O.
+ * Verdict-coverage.v3 (GT-F.250): pure classifier deciding whether a rescan of
+ * the same commit could judge differently (`true`: deadline/time-budget cut,
+ * transient 408/425/429/5xx/network read or fetch error, host/worker restart,
+ * memory deferral/busy/load cut; `false`: complete pass/block, module load or
+ * deterministic crash/engine error, 401/403/404, file cap/oversize; unknown
+ * defaults to `false`). Pure, no I/O.
  */
 
 const { computeGateVerdict, fallbackSentence, readCoverageOf } = require("./gate-verdict");
 
-const RETRYABLE_ENGINE_REASONS = new Set([
-  "engine:memory-budget",
-  "engine:busy",
-  "engine:could-not-start",
-  "engine:timeout",
-]);
-const TERMINAL_ENGINE_REASONS = new Set([
-  "engine:out-of-memory",
-  "engine:result-too-large",
-]);
-const RETRYABLE_GIT_HOST_KINDS = new Set([
-  "host_error",
-  "unreachable",
-  "server_credential_rejected",
-  "host_busy",
-]);
-const RETRYABLE_REASON_CODES = new Set([
-  "budget_exceeded",
-  "deadline",
-  "host_restart",
-  "worker_restart",
-  "memory_deferral",
-  "load_cut",
-]);
-const TERMINAL_REASON_CODES = new Set([
-  "gitlab:not-accessible",
-  "module_load_error",
-  "deterministic_error",
-  "refused",
-  "not_found",
-]);
+const RETRYABLE_ENGINE_REASONS = new Set(["engine:memory-budget", "engine:busy", "engine:could-not-start", "engine:timeout"]);
+const TERMINAL_ENGINE_REASONS = new Set(["engine:out-of-memory", "engine:result-too-large"]);
+const RETRYABLE_GIT_HOST_KINDS = new Set(["host_error", "unreachable", "server_credential_rejected", "host_busy"]);
+const RETRYABLE_REASON_CODES = new Set(["budget_exceeded", "deadline", "host_restart", "worker_restart", "memory_deferral", "load_cut"]);
+const TERMINAL_REASON_CODES = new Set(["gitlab:not-accessible", "module_load_error", "deterministic_error", "refused", "not_found"]);
 
 const MODULE_LOAD_ERROR_RE = /cannot find module|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|ERR_REQUIRE_ESM|cannot load\b|failed to load\b/i;
 const DETERMINISTIC_ENGINE_ERROR_RE = /\bran out of memory\b|\bout of memory\b|\bENOMEM\b|\bheap limit\b|result larger than|result-too-large/i;
@@ -87,25 +54,11 @@ function isTransientReadCoverage(scanResult) {
 
 function isTransientErrorText(text) {
   if (typeof text !== "string" || !text.trim()) return false;
-  if (MODULE_LOAD_ERROR_RE.test(text)) return false;
-  if (DETERMINISTIC_ENGINE_ERROR_RE.test(text)) return false;
+  if (MODULE_LOAD_ERROR_RE.test(text) || DETERMINISTIC_ENGINE_ERROR_RE.test(text)) return false;
   return TRANSIENT_ERROR_RE.test(text);
 }
 
-function isTransientCrashReason(raw) {
-  return typeof raw === "string" && isTransientErrorText(raw);
-}
-
-/**
- * Whether a rescan of the same commit could judge differently (contract
- * docs/contracts/verdict-coverage.v3.json). Pure, no I/O; always returns a
- * strict boolean (true or false).
- *
- * @param {object|null|undefined} scanResult
- * @param {object} [verdict]  the `computeGateVerdict` result (computed if omitted)
- * @param {"passed"|"failed"|"error"|"pending"} [status]  callback status (derived if omitted)
- * @returns {boolean}
- */
+/** Whether a rescan of the same commit could judge differently (docs/contracts/verdict-coverage.v3.json). */
 function classifyCallbackRetryable(scanResult, verdict, status) {
   const result = scanResult && typeof scanResult === "object" ? scanResult : null;
   const v = verdict || computeGateVerdict(result || {}, "strict");
@@ -118,42 +71,31 @@ function classifyCallbackRetryable(scanResult, verdict, status) {
     else s = "passed";
   }
 
-  // Complete deterministic pass or deterministic block: rescanning judges the same.
-  if (s === "passed" || s === "failed") return false;
-  if (!result) return false;
-
-  // Interim deadline-partial read while the worker's own retry is queued.
+  if (s === "passed" || s === "failed" || !result) return false;
   if (s === "pending") return isTransientReadCoverage(result);
 
-  // Explicit scan failure (`result.error` or non-complete status).
   if (result.error || (result.status && result.status !== "complete")) {
     const meta = result.engineMeta && typeof result.engineMeta === "object" ? result.engineMeta : null;
     const reason = (typeof result.notCheckedReason === "string" && result.notCheckedReason)
-      || (meta && typeof meta.engineReason === "string" && meta.engineReason)
-      || "";
+      || (meta && typeof meta.engineReason === "string" && meta.engineReason) || "";
     if (reason) {
       if (reason.startsWith("engine:")) {
         if (RETRYABLE_ENGINE_REASONS.has(reason)) return true;
         if (TERMINAL_ENGINE_REASONS.has(reason)) return false;
         if (reason === "engine:crashed") {
-          const detail = [meta && meta.threadKilled, result.error].filter((x) => typeof x === "string" && x).join(" ");
-          return isTransientErrorText(detail);
+          return isTransientErrorText([meta && meta.threadKilled, result.error].filter((x) => typeof x === "string" && x).join(" "));
         }
         return false;
       }
-      if (reason.startsWith("git-host:")) {
-        return RETRYABLE_GIT_HOST_KINDS.has(reason.slice("git-host:".length));
-      }
+      if (reason.startsWith("git-host:")) return RETRYABLE_GIT_HOST_KINDS.has(reason.slice("git-host:".length));
       if (RETRYABLE_REASON_CODES.has(reason)) return true;
       if (TERMINAL_REASON_CODES.has(reason)) return false;
     }
     return isTransientErrorText(typeof result.error === "string" ? result.error : "");
   }
 
-  // Read-partial coverage (429/5xx/network/deadline vs 404/401/403).
   if (readCoverageOf(result)) return isTransientReadCoverage(result);
 
-  // Unread changed files: only pure fetch-failed is transient (file-cap / oversize / binary are deterministic).
   if (v.unreadChanged) {
     if (result.changedSetUnknown === true) return false;
     const byReason = result.changedUnread && typeof result.changedUnread === "object" ? result.changedUnread.byReason : null;
@@ -161,34 +103,23 @@ function classifyCallbackRetryable(scanResult, verdict, status) {
     return active.length > 0 && active.every((r) => r === "fetch-failed");
   }
 
-  // Unattributed diff-scope fallback is a deterministic property of the diff.
   if (v.diffScopeFallback) return false;
 
-  // Cut run: crashed module(s) or budget/interruption cut.
   if (v.cut) {
     const meta = result.engineMeta && typeof result.engineMeta === "object" ? result.engineMeta : null;
     const engineReason = meta && typeof meta.engineReason === "string" ? meta.engineReason : "";
     if (engineReason && TERMINAL_ENGINE_REASONS.has(engineReason)) return false;
     if (v.cut.crashedCount > 0) {
       const liveCrashed = (Array.isArray(result.modules) ? result.modules : []).filter((m) => m && m.crashed);
-      if (liveCrashed.length === 0) return false;
-      return liveCrashed.every((m) => isTransientCrashReason(m.crashed));
+      return liveCrashed.length > 0 && liveCrashed.every((m) => typeof m.crashed === "string" && isTransientErrorText(m.crashed));
     }
     if (meta && meta.interrupted) return true;
     const lic = meta && Array.isArray(meta.licenseNotChecked) ? meta.licenseNotChecked : [];
-    const hasDeferred = v.cut.deferred > 0;
-    if (lic.length > 0 && !hasDeferred) return false;
-    if (v.cut.byBudget) return true;
-    return false;
+    if (lic.length > 0 && !(v.cut.deferred > 0)) return false;
+    return Boolean(v.cut.byBudget);
   }
 
-  // Engine fallback or any other unclassified error: deterministic by default.
   return false;
 }
 
-module.exports = {
-  classifyCallbackRetryable,
-  isTransientReadStatus,
-  isTransientReadCoverage,
-  isTransientErrorText,
-};
+module.exports = { classifyCallbackRetryable, isTransientReadStatus, isTransientReadCoverage, isTransientErrorText };
