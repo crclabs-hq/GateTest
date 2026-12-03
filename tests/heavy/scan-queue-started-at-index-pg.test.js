@@ -164,7 +164,7 @@ suite('GT-F.260: scan_queue(started_at) partial index at 50k rows (real PostgreS
         'org' || (g % 40) || '/repo' || (g % 10),
         lpad(to_hex(g), 40, '0'),
         'refs/heads/main',
-        CASE WHEN g % 3 = 0 THEN 'github' ELSE 'gluecron' END,
+        CASE WHEN g % 3 = 0 THEN 'github' ELSE 'merjax' END,
         'done',
         1,
         NOW() - make_interval(secs => (g * 50) + 600),
@@ -184,7 +184,7 @@ suite('GT-F.260: scan_queue(started_at) partial index at 50k rows (real PostgreS
         'mgorg' || g || '/repo',
         lpad(to_hex(900000 + g), 40, '0'),
         'refs/heads/main',
-        'gluecron',
+        'merjax',
         'done',
         1,
         NOW() - make_interval(secs => 100 - g * 10),
@@ -196,12 +196,12 @@ suite('GT-F.260: scan_queue(started_at) partial index at 50k rows (real PostgreS
 
       -- Queued rows (started_at IS NULL): starved ordinary, merge_gate, and fresh ordinary
       INSERT INTO scan_queue (event_id, repository, sha, ref, host, status, attempts, next_run_at, metadata) VALUES
-        ('q-starved-1', 's1/r', '${'1'.repeat(40)}', 'refs/heads/s1', 'gluecron', 'queued', 0, NOW() - interval '3 hours', '{"reason":"push"}'::jsonb),
-        ('q-starved-2', 's2/r', '${'2'.repeat(40)}', 'refs/heads/s2', 'gluecron', 'queued', 0, NOW() - interval '2 hours', '{"reason":"push"}'::jsonb),
-        ('q-mg-1',      'm1/r', '${'3'.repeat(40)}', 'refs/heads/m1', 'gluecron', 'queued', 0, NOW() - interval '2 minutes', '{"reason":"merge_gate"}'::jsonb),
-        ('q-mg-2',      'm2/r', '${'4'.repeat(40)}', 'refs/heads/m2', 'gluecron', 'queued', 0, NOW() - interval '1 minute', '{"reason":"rerequest"}'::jsonb),
-        ('q-ord-1',     'o1/r', '${'5'.repeat(40)}', 'refs/heads/o1', 'gluecron', 'queued', 0, NOW() - interval '10 minutes', '{"reason":"push"}'::jsonb),
-        ('q-ord-2',     'o2/r', '${'6'.repeat(40)}', 'refs/heads/o2', 'gluecron', 'queued', 0, NOW() - interval '5 minutes', '{"reason":"push"}'::jsonb);
+        ('q-starved-1', 's1/r', '${'1'.repeat(40)}', 'refs/heads/s1', 'merjax', 'queued', 0, NOW() - interval '3 hours', '{"reason":"push"}'::jsonb),
+        ('q-starved-2', 's2/r', '${'2'.repeat(40)}', 'refs/heads/s2', 'merjax', 'queued', 0, NOW() - interval '2 hours', '{"reason":"push"}'::jsonb),
+        ('q-mg-1',      'm1/r', '${'3'.repeat(40)}', 'refs/heads/m1', 'merjax', 'queued', 0, NOW() - interval '2 minutes', '{"reason":"merge_gate"}'::jsonb),
+        ('q-mg-2',      'm2/r', '${'4'.repeat(40)}', 'refs/heads/m2', 'merjax', 'queued', 0, NOW() - interval '1 minute', '{"reason":"rerequest"}'::jsonb),
+        ('q-ord-1',     'o1/r', '${'5'.repeat(40)}', 'refs/heads/o1', 'merjax', 'queued', 0, NOW() - interval '10 minutes', '{"reason":"push"}'::jsonb),
+        ('q-ord-2',     'o2/r', '${'6'.repeat(40)}', 'refs/heads/o2', 'merjax', 'queued', 0, NOW() - interval '5 minutes', '{"reason":"push"}'::jsonb);
 
       ANALYZE scan_queue;
       ANALYZE scan_slots;
