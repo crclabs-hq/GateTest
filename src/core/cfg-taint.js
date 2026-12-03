@@ -177,7 +177,10 @@ function evalExpr(expr, env, ctx, sinkRecorder) {
       if (isConstantTableLookup(expr)) return null;
       return evalExpr(expr.object, env, ctx, sinkRecorder);
     }
+    case 'ChainExpression':
+      return evalExpr(expr.expression, env, ctx, sinkRecorder);
     case 'AwaitExpression':
+    case 'YieldExpression':
     case 'UnaryExpression':
       return evalExpr(expr.argument, env, ctx, sinkRecorder);
     case 'BinaryExpression': {
@@ -324,6 +327,8 @@ function analyzeStatement(stmt, env, ctx, sinkRecorder, returnCollector) {
       if (stmt.finalizer) merged = analyzeStatement(stmt.finalizer, merged, ctx, sinkRecorder, returnCollector);
       return merged;
     }
+    case 'LabeledStatement':
+      return analyzeStatement(stmt.body, env, ctx, sinkRecorder, returnCollector);
     case 'LoopStatement':
     case 'ForStatement':
     case 'ForInStatement':

@@ -10,7 +10,7 @@
  * anything are left out.
  */
 
-const { memberPath, REQUEST_SOURCE_RE } = require('./cfg-taint-domain');
+const { memberPath, ORIGIN_REQUEST_SOURCE_RE } = require('./cfg-taint-domain');
 const { childrenOf, FN_TYPES } = require('./js-binding-index');
 
 const READ_ONLY_METHODS = new Set([
@@ -22,7 +22,6 @@ const PURE_CALLS_RE = /^(?:String|Number|Boolean|parseInt|parseFloat|encodeURICo
 const RESPONSE_CALLS_RE = /^(?:this\.)?(?:res|response|reply)\.\w+$/;
 // A runtime object stores nothing for the program; any other undeclared name is an import the TypeScript adapter drops.
 const RUNTIME_GLOBAL_RE = /^(?:[A-Z]\w*|console|process|window|document|globalThis|undefined|require|module|exports|__dirname|__filename)$/;
-const MAX_HIGHER_ORDER = 6;
 const MAX_METHOD_PAIRS = 4096; // definitions x calls of one property name followed pair by pair
 
 const isFn = (n) => Boolean(n) && FN_TYPES.has(n.type);
@@ -36,7 +35,14 @@ class AliasFacts {
     this.tokens = new Map();
     this.methodFns = new Map();
     this.methodCalls = new Map();
+    this.fnMethodNames = new Map();
     this.hubs = new Map();
+    this.fnCache = new Map();
+    this.rootsCache = new Map();
+    this.mayCallCache = new Map();
+    this.callersCache = new Map();
+    this.directCallsCache = new Map();
+    this.paramsByIndexCache = new Map();
     this.thisObject = { name: 'this', writes: [], refs: [] };
     this.collectMethods();
     for (const a of index.assignments) this.assignment(a);
@@ -71,10 +77,16 @@ class AliasFacts {
   own(b) {
     if (!this.byClass) {
       this.byClass = new Map();
+      const seenByClass = new Map();
       for (const [holder, list] of this.values) {
         const root = this.find(holder);
-        if (!this.byClass.has(root)) this.byClass.set(root, { type: '#class', values: [] });
-        for (const v of list) this.byClass.get(root).values.push(v);
+        if (!this.byClass.has(root)) {
+          this.byClass.set(root, { type: '#class', values: [] });
+          seenByClass.set(root, new Set());
+        }
+        const entry = this.byClass.get(root);
+        const seen = seenByClass.get(root);
+        for (const v of list) if (!seen.has(v)) { seen.add(v); entry.values.push(v); }
       }
     }
     return this.byClass.get(this.find(b)) || null;
@@ -88,12 +100,24 @@ class AliasFacts {
   /** The bindings whose object `expr` may be, or may be part of. */
   roots(expr) {
     if (!expr || isFn(expr)) return [];
-    if (expr.type === 'ThisExpression') return [this.thisObject];
-    if (expr.type === 'Identifier') return [this.index.refOf.get(expr)].filter((b) => b && !(b.kind === 'global' && b.writes.length === 0 && RUNTIME_GLOBAL_RE.test(b.name)));
-    if (expr.type === 'MemberExpression') return REQUEST_SOURCE_RE.test(memberPath(expr) || '') ? [] : this.roots(expr.object);
-    if (expr.type === 'CallExpression' || expr.type === 'NewExpression') return this.callRoots(expr);
-    if (/^(?:BinaryExpression|TemplateLiteral|UnaryExpression|Literal)$/.test(expr.type)) return [];
-    return childrenOf(expr).flatMap((c) => this.roots(c));
+    if (this.rootsCache.has(expr)) return this.rootsCache.get(expr);
+    let res;
+    if (expr.type === 'ThisExpression') res = [this.thisObject];
+    else if (expr.type === 'Identifier') {
+      const b = this.index.refOf.get(expr);
+      res = b && !(b.kind === 'global' && b.writes.length === 0 && RUNTIME_GLOBAL_RE.test(b.name)) ? [b] : [];
+    } else if (expr.type === 'MemberExpression') {
+      res = ORIGIN_REQUEST_SOURCE_RE.test(memberPath(expr) || '') ? [] : this.roots(expr.object);
+    } else if (expr.type === 'CallExpression' || expr.type === 'NewExpression') {
+      res = this.callRoots(expr);
+    } else if (/^(?:BinaryExpression|TemplateLiteral|UnaryExpression|Literal)$/.test(expr.type)) {
+      res = [];
+    } else {
+      res = childrenOf(expr).flatMap((c) => this.roots(c));
+    }
+    const unique = res.length > 1 ? [...new Set(res)] : res;
+    this.rootsCache.set(expr, unique);
+    return unique;
   }
 
   isPure(call) {
@@ -115,7 +139,7 @@ class AliasFacts {
       if (p && (p.type === 'Property' || p.type === 'MethodDefinition' || p.type === 'PropertyDefinition') && p.value === fn && p.key && !p.computed) name = p.key.name;
       else if (p && p.type === 'AssignmentExpression' && p.right === fn) name = methodName(p.left);
       else if (p && p.type === 'ClassBodyContainer' && fn.id) name = fn.id.name;
-      if (name) add(this.methodFns, name, fn);
+      if (name) { add(this.methodFns, name, fn); add(this.fnMethodNames, fn, name); }
     }
     for (const c of this.index.calls) {
       const name = methodName(c.callee);
@@ -193,35 +217,69 @@ class AliasFacts {
     return (info && info.scope.names.get(name)) || null;
   }
 
+  paramsByIndex(fn) {
+    if (!this.paramsByIndexCache.has(fn)) {
+      const map = new Map();
+      for (const b of this.paramsOf(fn)) {
+        for (const w of b.writes) {
+          if (w.param) {
+            if (!map.has(w.param.index)) map.set(w.param.index, []);
+            map.get(w.param.index).push(b);
+          }
+        }
+      }
+      this.paramsByIndexCache.set(fn, map);
+    }
+    return this.paramsByIndexCache.get(fn);
+  }
+
   pass(fn, args) {
     const spread = args.some((a) => a && a.type === 'SpreadElement');
+    const byIdx = this.paramsByIndex(fn);
+    const allRoots = spread ? [...new Set(args.flatMap((a) => this.roots(a)))] : null;
     (fn.params || []).forEach((p, i) => {
-      const given = spread ? args : (p.type === 'RestElement' ? args.slice(i) : args.slice(i, i + 1));
-      const names = this.paramsOf(fn).filter((b) => b.writes.some((w) => w.param && w.param.index === i));
-      this.join([...given.flatMap((a) => this.roots(a)), ...names]);
+      const names = byIdx.get(i);
+      if (!names || names.length === 0) return;
+      const givenRoots = allRoots || (p.type === 'RestElement' ? args.slice(i) : args.slice(i, i + 1)).flatMap((a) => this.roots(a));
+      this.join([...givenRoots, ...names]);
     });
   }
 
   ownerRefs(fn) { return ((this.index.fns.get(fn) || {}).owners || []).flatMap((b) => b.refs); }
 
-  /** Calls that may enter `fn`: by name, by property name, immediately, or through a parameter it was passed as. */
-  mayCallers(fn, depth = 0) {
+  directCallsOf(fn) {
+    if (this.directCallsCache.has(fn)) return this.directCallsCache.get(fn);
     const out = [];
-    const uses = [...this.ownerRefs(fn), fn];
-    for (const ref of uses) {
+    for (const ref of this.ownerRefs(fn)) {
       const p = this.index.parents.get(ref);
-      if (!p || (p.type !== 'CallExpression' && p.type !== 'NewExpression')) continue;
-      if (p.callee === ref) out.push(p);
-      else if (depth < MAX_HIGHER_ORDER) out.push(...this.callsOfParam(p, (p.arguments || []).indexOf(ref), depth));
+      if (p && (p.type === 'CallExpression' || p.type === 'NewExpression') && p.callee === ref) out.push(p);
     }
-    for (const [name, fns] of this.methodFns) if (fns.includes(fn)) out.push(...(this.methodCalls.get(name) || []));
+    this.directCallsCache.set(fn, out);
     return out;
   }
 
+  /** Calls that may enter `fn`: by name, by property name, immediately, or through a parameter it was passed as. */
+  mayCallers(fn) {
+    if (this.callersCache.has(fn)) return this.callersCache.get(fn);
+    const out = new Set();
+    for (const ref of [...this.ownerRefs(fn), fn]) {
+      const p = this.index.parents.get(ref);
+      if (!p || (p.type !== 'CallExpression' && p.type !== 'NewExpression')) continue;
+      if (p.callee === ref) out.add(p);
+      else for (const c of this.callsOfParam(p, (p.arguments || []).indexOf(ref))) out.add(c);
+    }
+    for (const name of this.fnMethodNames.get(fn) || []) {
+      if (this.methodFns.has(name)) for (const c of this.methodCalls.get(name) || []) out.add(c);
+    }
+    const res = [...out];
+    this.callersCache.set(fn, res);
+    return res;
+  }
+
   /** `load((u) => ...)`: the calls `load` makes of the parameter that receives the callback. */
-  callsOfParam(call, index, depth) {
+  callsOfParam(call, index) {
     const out = [];
-    for (const f of this.mayCall(call, depth + 1)) {
+    for (const f of this.mayCall(call)) {
       const p = (f.params || [])[index];
       const b = p && p.type === 'Identifier' ? this.paramBinding(f, p.name) : null;
       for (const ref of b ? b.refs : []) {
@@ -238,30 +296,53 @@ class AliasFacts {
       .filter(([ref, p]) => p && (p.type === 'CallExpression' || p.type === 'NewExpression') && (p.arguments || []).includes(ref)).map(([, p]) => p);
   }
 
-  mayCall(call, depth = 0) {
+  mayCall(call) {
+    if (this.mayCallCache.has(call)) return this.mayCallCache.get(call);
     const { callee } = call;
-    if (!callee) return [];
-    if (isFn(callee)) return [callee];
-    if (callee.type === 'Identifier') return this.functionsIn(callee, depth);
-    return this.methodFns.get(methodName(callee)) || [];
+    let res = [];
+    if (callee) {
+      if (isFn(callee)) res = [callee];
+      else if (callee.type === 'Identifier') res = this.functionsIn(callee);
+      else res = this.methodFns.get(methodName(callee)) || [];
+    }
+    this.mayCallCache.set(call, res);
+    return res;
   }
 
-  /** Local functions an identifier may be, including ones passed in as a parameter. */
-  functionsIn(ident, depth = 0) {
-    const b = this.index.refOf.get(ident);
-    const out = [];
-    for (const w of (b && b.writes) || []) {
-      if (w.expr && this.index.fns.has(w.expr)) out.push(w.expr);
-      else if (w.param && depth < MAX_HIGHER_ORDER) {
-        for (const ref of this.ownerRefs(w.param.fn)) {
-          const p = this.index.parents.get(ref);
-          const arg = p && p.callee === ref ? (p.arguments || [])[w.param.index] : null;
-          if (isFn(arg)) out.push(arg);
-          else if (arg && arg.type === 'Identifier' && arg !== ident) out.push(...this.functionsIn(arg, depth + 2));
+  /** Local functions an identifier may be, including ones passed in as a parameter (memoized per binding). */
+  functionsIn(ident) {
+    const root = this.index.refOf.get(ident);
+    if (!root) return [];
+    if (this.fnCache.has(root)) return this.fnCache.get(root);
+    const found = new Set();
+    const seen = new Set([root]);
+    const queue = [root];
+    while (queue.length) {
+      const b = queue.pop();
+      for (const w of b.writes || []) {
+        if (w.expr && this.index.fns.has(w.expr)) {
+          found.add(w.expr);
+        } else if (w.expr && w.expr.type === 'Identifier') {
+          const nb = this.index.refOf.get(w.expr);
+          if (nb && this.fnCache.has(nb)) for (const f of this.fnCache.get(nb)) found.add(f);
+          else if (nb && !seen.has(nb)) { seen.add(nb); queue.push(nb); }
+        } else if (w.param) {
+          for (const p of this.directCallsOf(w.param.fn)) {
+            const arg = (p.arguments || [])[w.param.index];
+            if (isFn(arg)) found.add(arg);
+            else if (arg && arg.type === 'Identifier') {
+              const nb = this.index.refOf.get(arg);
+              if (!nb) continue;
+              if (this.fnCache.has(nb)) for (const f of this.fnCache.get(nb)) found.add(f);
+              else if (!seen.has(nb)) { seen.add(nb); queue.push(nb); }
+            }
+          }
         }
       }
     }
-    return [...new Set(out)];
+    const res = [...found];
+    this.fnCache.set(root, res);
+    return res;
   }
 }
 

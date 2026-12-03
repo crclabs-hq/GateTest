@@ -88,6 +88,40 @@ const FIRES = {
   'exported let': [`${IMPORTS}export let u = __dirname;\nfunction page() { return ${href('u')}; }`, false],
   'conditional': [page("const u = x ? '/' : req.query.u;", 'u'), true],
   'a generator yields something else': [`function* g(req) { yield req.query.u; }\nfunction page(req) { const u = g(req)[0]; return ${href('u')}; }`, true],
+  'a delegating generator (yield*)': [`function* inner(req) { yield req.query.u; }\nfunction* outer(req) { yield* inner(req); }\nfunction page(req) { const u = outer(req).next().value; return ${href('u')}; }`, true],
+  'a generator yielding internal data (control)': [`function* g() { yield __dirname; }\nfunction page() { for (const u of g()) { return ${href('u')}; } }`, false],
+  'labelled for-of loop over request': [`function page(req) { outer: for (const u of req.body.urls) { return ${href('u')}; } }`, true],
+  'labelled while loop with break': [`function page(req) { let u = '/'; outer: while (cond) { u = req.query.u; break outer; } return ${href('u')}; }`, true],
+  'labelled loop over listing (control)': [`${IMPORTS}function page() { outer: for (const u of fs.readdirSync(__dirname)) { return ${href('u')}; } }`, false],
+  'req.cookies': [page('', 'req.cookies.u'), true],
+  'req.signedCookies': [page('', 'req.signedCookies.u'), true],
+  'req.get header': [page("const u = req.get('referer');", 'u'), true],
+  'req.header': [page("const u = req.header('x-next');", 'u'), true],
+  'parseurl(req)': [page('const p = parseurl(req);', 'p.pathname'), true],
+  'koa ctx.query': [`function page(ctx) { return ${href('ctx.query.u')}; }`, true],
+  'koa ctx.params': [`function page(ctx) { return ${href('ctx.params.u')}; }`, true],
+  'koa ctx.headers': [`function page(ctx) { return ${href("ctx.headers['x-next']")}; }`, true],
+  'koa ctx.get': [`function page(ctx) { const u = ctx.get('x-next'); return ${href('u')}; }`, true],
+  'koa ctx.cookies.get': [`function page(ctx) { const u = ctx.cookies.get('u'); return ${href('u')}; }`, true],
+  'koa ctx.body response (control)': [`function page(ctx) { ctx.body = ${href('internalVar')}; }`, false],
+  'lambda event.queryStringParameters': [`function page(event) { return ${href('event.queryStringParameters.u')}; }`, true],
+  'lambda event.pathParameters': [`function page(event) { return ${href('event.pathParameters.u')}; }`, true],
+  'lambda event.headers': [`function page(event) { return ${href("event.headers['x-next']")}; }`, true],
+  'hono c.req.header': [`function page(c) { const u = c.req.header('x-next'); return ${href('u')}; }`, true],
+  'hono c.req.parseBody': [`async function page(c) { const b = await c.req.parseBody(); return ${href('b.u')}; }`, true],
+  'next req.nextUrl.searchParams': [page("const u = req.nextUrl.searchParams.get('u');", 'u'), true],
+  'new URL(req.url).searchParams': [`function render(u) { return ${href('u')}; }\nfunction page(req) { return render(new URL(req.url, 'http://x').searchParams.get('u')); }`, true],
+  'url.parse(req.url, true).query': [page('const { query } = url.parse(req.url, true);', 'query.u'), true],
+  'bare searchParams.get': [`function page(searchParams) { const u = searchParams.get('u'); return ${href('u')}; }`, true],
+  'formData.get server action': [`async function act(formData) { const u = formData.get('url'); return ${href('u')}; }`, true],
+  'next headers()': [`async function page() { const h = await headers(); const u = h.get('x-next'); return ${href('u')}; }`, true],
+  'next cookies()': [`async function page() { const ck = await cookies(); const u = ck.get('u'); return ${href('u')}; }`, true],
+  'window.location.search': [`function page() { return ${href('window.location.search')}; }`, true],
+  'document.cookie': [`function page() { return ${href('document.cookie')}; }`, true],
+  'optional chain req.query?.u': [page('', 'req.query?.u'), true],
+  'top-level destructured handler': [`export function handler({ query: { u } }, res) { res.send(${href('u')}); }`, true],
+  'next getServerSideProps': [`export function getServerSideProps({ req, query }) { return ${href('query.u')}; }`, true],
+  'stream consumers text(req)': [`async function page(req) { const b = await consumers.text(req); return ${href('b')}; }`, true],
   'arguments rewrites a parameter': [`function link(u) { arguments[0] = cookieJar.u; return ${href('u')}; }\nconst a = link('/x');`, false],
   'eval may rewrite anything': [`${IMPORTS}function page(code) { let u = __dirname; eval(code); return ${href('u')}; }`, false],
   'spread arguments': [`function link(a, u) { return ${href('u')}; }\nfunction page(req) { return link(...req.body.urls); }`, true],
@@ -147,15 +181,12 @@ describe('<a href> origin: what main reports is still reported, and a traced req
   });
 });
 
-// The adapter has no yield and no labelled statement, so a flow through one is reported there but not traced.
-const TS_UNPROVEN = new Set(['a generator yields something else']);
-
 describe('<a href> origin on TypeScript', { skip: ts ? false : 'typescript not resolvable (TS cases NOT RUN)' }, () => {
   for (const [name, [code, proven]] of Object.entries(FIRES)) {
     it(`FIRE: ${name}`, () => {
       const found = hits(code, '/app/x.ts');
       assert.ok(found.length > 0, 'fires');
-      if (proven && !TS_UNPROVEN.has(name)) assert.ok(found.some((f) => f.proven === true), JSON.stringify(found));
+      assert.equal(found.some((f) => f.proven === true), proven, JSON.stringify(found));
     });
   }
   for (const [name, code] of Object.entries(UNPROVEN)) it(`UNPROVEN: ${name}`, () => assert.ok(hits(code, '/app/x.ts').every((f) => f.proven === false) && hits(code, '/app/x.ts').length > 0));
@@ -232,5 +263,23 @@ describe('origin graph: each node is expanded once', () => {
   it('mutually recursive helpers terminate', () => {
     const code = `${IMPORTS}function a(u) { return b(u); }\nfunction b(u) { return a(u); }\nconst x = a(__dirname);\nfunction tpl() { return ${href('x')}; }`;
     assert.deepEqual(hits(code).map((f) => f.proven), [false]);
+  });
+  it('self-recursive returns scale linearly without O(n^4) blowup (control pair)', () => {
+    const selfRec = (n, tail = '') => {
+      const body = Array.from({ length: n }, () => '  if (c) return f(x);').join('\n');
+      return `function f(x) {\n${body}\n  return ${href('x')};\n}\n${tail}`;
+    };
+    const small = selfRec(60);
+    const large = selfRec(120); // > 2.4 KB
+    assert.ok(large.length >= 2400, `expected >= 2.4 KB, got ${large.length}`);
+    const pSmall = parseJsAst(small, '/app/s.js').ast;
+    const pLarge = parseJsAst(large, '/app/l.js').ast;
+    const slotOf = (p) => p.body[0].body.body[p.body[0].body.body.length - 1].argument;
+    assert.equal(anyOperandFromRequest(slotOf(pSmall), pSmall), false);
+    assert.equal(anyOperandFromRequest(slotOf(pLarge), pLarge), false);
+    assert.ok(originVisits(pLarge) < 2.2 * originVisits(pSmall), `visits must scale linearly: ${originVisits(pSmall)} -> ${originVisits(pLarge)}`);
+    assert.deepEqual(hits(large).map((f) => f.proven), [false], 'uncalled self-recursive helper is unproven');
+    const tainted = selfRec(120, 'app.get("/", (req) => f(req.query.u));');
+    assert.deepEqual(hits(tainted).map((f) => f.proven), [true], 'request-fed self-recursive helper is proven');
   });
 });

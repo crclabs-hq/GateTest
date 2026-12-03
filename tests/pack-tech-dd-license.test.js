@@ -359,6 +359,13 @@ describe('critical-ast-deal-blocker: sample code is advisory, shipped code block
     'pushed into what a method returns': `const links = [];\nconst store = { all() { return links; } };\napp.post('/', (req, res) => { store.all().push(req.body.url); res.send(links.map((u) => { return ${HREF('u')}; }).join('')); });\n`,
     'a named fill under forEach(fn, l)': `function fill(q) { this.push(q); }\nfunction page(req, res) { const l = []; [req.query.u].forEach(fill, l); res.send(${HREF('l[0]')}); }\n`,
     'an unproven href above a proven one': `function page(req, res, p) { const a = ${HREF('p')};\n res.send(${HREF('req.query.u')}); }\n`,
+    'koa ctx.query': `function page(ctx) { ctx.body = ${HREF('ctx.query.u')}; }\n`,
+    'lambda event.queryStringParameters': `export function handler(event) { return ${HREF('event.queryStringParameters.u')}; }\n`,
+    'req.cookies': `function page(req, res) { res.send(${HREF('req.cookies.u')}); }\n`,
+    'req.get header': `function page(req, res) { const u = req.get('referer'); res.send(${HREF('u')}); }\n`,
+    'hono c.req.header': `app.get('/', (c) => { const u = c.req.header('x-next'); return c.html(${HREF('u')}); });\n`,
+    'url.parse(req.url, true).query': `function page(req, res) { const { query } = url.parse(req.url, true); res.end(${HREF('query.u')}); }\n`,
+    'next req.nextUrl.searchParams': `export function GET(req) { const u = req.nextUrl.searchParams.get('u'); return new Response(${HREF('u')}); }\n`,
   };
   for (const [name, src] of Object.entries(BLOCKS)) {
     it(`BLOCKED, as main: ${name}`, () => {

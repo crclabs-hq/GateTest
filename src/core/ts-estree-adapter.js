@@ -91,6 +91,7 @@ function tsToEstree(node, sf, ts) {
       type,
       loc,
       id: node.name ? tsToEstree(node.name, sf, ts) : null,
+      generator: Boolean(node.asteriskToken),
       params: (node.parameters || []).map((p) => {
         const name = tsToEstree(p.name, sf, ts);
         if (p.dotDotDotToken) return { type: 'RestElement', argument: name, loc };
@@ -123,6 +124,15 @@ function tsToEstree(node, sf, ts) {
   }
   if (ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isForInStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node)) {
     return withLoopHead({ type: 'LoopStatement', loc, body: tsToEstree(node.statement, sf, ts) }, node, sf, ts);
+  }
+  if (ts.isLabeledStatement(node)) {
+    return { type: 'LabeledStatement', loc, label: tsToEstree(node.label, sf, ts), body: tsToEstree(node.statement, sf, ts) };
+  }
+  if (ts.isBreakStatement(node)) {
+    return { type: 'BreakStatement', loc, label: node.label ? tsToEstree(node.label, sf, ts) : null };
+  }
+  if (ts.isContinueStatement(node)) {
+    return { type: 'ContinueStatement', loc, label: node.label ? tsToEstree(node.label, sf, ts) : null };
   }
   if (ts.isSwitchStatement(node)) {
     return {
@@ -192,6 +202,9 @@ function tsToEstree(node, sf, ts) {
     return { type: 'ConditionalExpression', loc, test: tsToEstree(node.condition, sf, ts), consequent: tsToEstree(node.whenTrue, sf, ts), alternate: tsToEstree(node.whenFalse, sf, ts) };
   }
   if (ts.isAwaitExpression(node)) return { type: 'AwaitExpression', loc, argument: tsToEstree(node.expression, sf, ts) };
+  if (ts.isYieldExpression(node)) {
+    return { type: 'YieldExpression', loc, argument: node.expression ? tsToEstree(node.expression, sf, ts) : null, delegate: Boolean(node.asteriskToken) };
+  }
   if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) || ts.isTypeAssertionExpression(node) || ts.isSatisfiesExpression(node)) {
     return tsToEstree(node.expression, sf, ts);
   }
