@@ -1,5 +1,7 @@
 'use strict';
 
+const { stripStringsAndComments } = require('./source-strip');
+
 /**
  * Pure helpers of the authBypass module, split out so src/modules/auth-bypass.js stays under the
  * prSize per-file ceiling. No state, no I/O: strings in, answers out.
@@ -187,15 +189,14 @@ const isVerifyingCallee = (expr) => { const w = splitIdentWords(calleeLeaf(expr)
 const identWordsAreExpectedSecret = (w) => w.length > 0 && !NON_SECRET_HEAD_WORDS.has(w[w.length - 1]) && w.some((x) => EXPECTED_CRED_WORDS.has(x));
 
 function splitFallbackOperands(expr) {
+  const code = stripStringsAndComments(expr);
   const parts = [];
-  let depth = 0; let quote = ''; let from = 0;
-  for (let i = 0; i < expr.length; i += 1) {
-    const ch = expr[i];
-    if (quote) { if (ch === '\\') { i += 1; continue; } if (ch === quote) quote = ''; continue; }
-    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; continue; }
-    if ('([{'.includes(ch)) depth += 1;
-    else if (')]}'.includes(ch)) depth -= 1;
-    else if (depth === 0 && ((ch === '|' && expr[i + 1] === '|') || (ch === '?' && expr[i + 1] === '?'))) {
+  let depth = 0; let from = 0;
+  for (let i = 0; i < code.length; i += 1) {
+    const ch = code[i];
+    if (ch === '(' || ch === '[' || ch === '{') depth += 1;
+    else if (ch === ')' || ch === ']' || ch === '}') depth = Math.max(0, depth - 1);
+    else if (depth === 0 && ((ch === '|' && code[i + 1] === '|') || (ch === '?' && code[i + 1] === '?'))) {
       parts.push(expr.slice(from, i).trim()); i += 1; from = i + 1;
     }
   }
