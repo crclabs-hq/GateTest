@@ -20,7 +20,6 @@
     "lib/",
     "packs/_sdk/",
     "packs/tech-dd-license/",
-    "website/app/data/rule-standing.json",
     "infra/appliance/",
     "integrations/vscode/",
     "integrations/github-actions/sovereign-gate.yml",

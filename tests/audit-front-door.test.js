@@ -333,10 +333,15 @@ describe('pack cyclonedx format and --out / --out-dir handling', () => {
     assert.match(rBad.stderr, /^NOT CHECKED:/);
   });
 
-  it('package.json ships tech-dd-license pack, rule-standing.json, and gatetest-audit bin', () => {
+  it('package.json ships tech-dd-license pack, synced lib/rule-standing.json (never website/), and gatetest-audit bin', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
     assert.strictEqual(pkg.bin['gatetest-audit'], 'bin/gatetest-audit.js');
     assert.ok(pkg.files.includes('packs/tech-dd-license/'));
-    assert.ok(pkg.files.includes('website/app/data/rule-standing.json'));
+    assert.ok(pkg.files.includes('lib/'));
+    assert.ok(!pkg.files.some((f) => f.startsWith('website')), 'website/ must not be listed in package.json files');
+    assert.strictEqual(
+      fs.readFileSync(path.join(ROOT, 'lib', 'rule-standing.json'), 'utf8'),
+      fs.readFileSync(path.join(ROOT, 'website', 'app', 'data', 'rule-standing.json'), 'utf8'),
+    );
   });
 });
