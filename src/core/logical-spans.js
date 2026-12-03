@@ -6,6 +6,8 @@
  * sit on any line of it. Every answer is precomputed in one pass: O(1) a lookup.
  */
 
+const { maskSource } = require('./source-strip');
+
 const DATA_FILE_RE = /\.(?:ya?ml|json[c5]?|tf|tfvars|hcl|tpl|gotmpl|toml|ini|cfg|conf|properties|xml)$|(?:^|\/)\.env[^/]*$/i;
 const DOCKERFILE_RE = /(?:^|\/)[^/]*(?:dockerfile|containerfile)[^/]*$/i;
 const HEREDOC_RE = /<<[-~]?\s*\\?(["']?)([A-Za-z_]\w*)\1/g;
@@ -89,17 +91,14 @@ function indentEnds(lines) {
   return end;
 }
 
-/** Last line of the bracket each line leaves open. Quotes are closed at the line end. */
-function bracketEnds(lines) {
+/** Last line of the bracket each line leaves open, reading source-strip's masked lines. */
+function bracketEnds(lines, rel) {
   const end = lines.map((_, i) => i);
   const open = [];
-  lines.forEach((line, i) => {
-    let quote = '';
+  maskSource(lines.join('\n'), rel).split('\n').forEach((line, i) => {
     for (let c = 0; c < line.length; c += 1) {
       const ch = line[c];
-      if (quote) { if (ch === '\\') c += 1; else if (ch === quote) quote = ''; continue; }
-      if (ch === '"' || ch === "'") quote = ch;
-      else if (ch === '{' || ch === '[' || ch === '(') open.push(i);
+      if (ch === '{' || ch === '[' || ch === '(') open.push(i);
       else if ((ch === '}' || ch === ']' || ch === ')') && open.length) { const at = open.pop(); end[at] = Math.max(end[at], i); }
     }
   });
@@ -114,7 +113,7 @@ function logicalSpans(lines, rel) {
   const data = DATA_FILE_RE.test(rel);
   const groups = groupEnds(lines, DOCKERFILE_RE.test(rel));
   const indents = indentEnds(lines);
-  const brackets = data ? bracketEnds(lines) : null;
+  const brackets = data ? bracketEnds(lines, rel) : null;
   return (i) => {
     let end = groups.last[i];
     if (data || OPEN_ENDED_RE.test(lines[i].trimEnd().slice(-1))) end = Math.max(end, indents[i]);

@@ -250,6 +250,8 @@ describe('quiet controls: report-first does not block these', () => {
     assert.deepEqual([1, 3, 4, 8, 11].map((i) => span('a.yaml', yaml, i)), [[1, 2], [3, 3], [4, 7], [8, 10], [11, 11]]);
     assert.deepEqual(span('t/a.yaml', 'data:\n{{- if .x }}\n  k: v\n{{- end }}\nz: 1', 0), [0, 2], 'a Helm directive ends no node');
     assert.deepEqual([0, 1].map((i) => span('main.tf.json', '{"a": {\n"b": 1\n},\n"c": 2}', i)), [[0, 3], [1, 1]]);
+    assert.deepEqual(span('main.tf.json', '{"a": "}",\n"b": 1}', 0), [0, 1], 'a closing bracket inside a string never ends the span');
+    assert.deepEqual(span('a.jsonc', '{\n/* } */\n"b": 1\n}', 0), [0, 3], 'a closing bracket inside a comment never ends the span');
     assert.deepEqual([0, 1, 2, 3].map((i) => span('a.sh', 'a \\\nb \\\nc\nd', i)), [[0, 2], [0, 2], [0, 2], [3, 3]]);
     assert.deepEqual([0, 3].map((i) => span('src/a.js', "const a =\n  'x';\nb();\nif (c) {\n  d();\n}", i)), [[0, 1], [3, 3]], 'a code block is not its first line');
     assert.deepEqual(span('a.py', 'p = """\nx\n"""\nq', 0), [0, 2]);
