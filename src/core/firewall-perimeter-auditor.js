@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { maskHcl, matchDelim, lineIndex, evalHclExpr, skipString } = require('./ast-hcl-lexer');
-const { isExcludedDirAt } = require('./walk-excludes');
+const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const PKG_VERSION = require('../../package.json').version;
@@ -217,7 +217,7 @@ function classifyFile(baseName) {
   const l = baseName.toLowerCase();
   if (l.endsWith('.tf')) return 'tf';
   if (/^iptables.*\.rules$/.test(l) || l === 'rules.v4' || l === 'rules.v6') return 'iptables';
-  if (/^nftables.*\.conf$/.test(l)) return 'nftables';
+  if (/^nftables.*\.conf$/.test(l) || l.endsWith('.nft')) return 'nftables';
   return l.includes('firewall') && l.endsWith('.json') ? 'json' : null;
 }
 
@@ -243,7 +243,7 @@ function auditFirewallPerimeter(targetPath, opts = {}) {
       const rel = [...ancestors, ent.name].join('/'); const abs = path.join(dir, ent.name);
       if (ent.isSymbolicLink()) { state.notChecked.push({ file: rel, reason: 'symlink refused by O_NOFOLLOW' }); continue; }
       if (ent.isDirectory()) {
-        if (isExcludedDirAt(ancestors, ent.name)) continue;
+        if (isExcludedDirAt(ancestors, ent.name) || isAuditNonProdDir(ancestors, ent.name)) continue;
         const sub = openNoFollow(abs, true);
         if (!sub.ok || !isContained(rootOpen.realPath, sub.realPath)) { state.notChecked.push({ file: rel, reason: sub.ok ? 'directory escapes root' : sub.reason }); continue; }
         walk(sub.realPath, [...ancestors, ent.name]); continue;
