@@ -7,6 +7,7 @@
   "bin": {
     "gatetest": "bin/gatetest.js",
     "cli": "bin/gatetest.js",
+    "gatetest-audit": "bin/gatetest-audit.js",
     "gatetest-mcp": "bin/gatetest-mcp.mjs",
     "gatetest-lsp": "bin/gatetest-lsp.js",
     "gatetest-sovereign": "bin/gatetest-sovereign.js",
@@ -18,6 +19,7 @@
     "src/",
     "lib/",
     "packs/_sdk/",
+    "packs/tech-dd-license/",
     "packs/wordpress-agency/",
     "packs/wordpress-plugin-cert/",
     "infra/appliance/",
