@@ -21,6 +21,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { classRuleId, isPooledClass } = require('./rule-identity');
 
 const DEFAULT_PATH = path.join(__dirname, '..', '..', 'data', 'rule-demotions.json');
 
@@ -70,6 +71,9 @@ function _resetCache() {
  * severities are ever touched — the mechanism can soften, never sharpen,
  * and a rule already reported as 'warning' or 'info' is left alone.
  *
+ * Field data is keyed by rule CLASS id: a full identity is looked up as itself, then as its
+ * class. A pooled class stands for several rules, so neither lookup honours one.
+ *
  * @param {string} ruleId - rule identity (src/core/rule-identity.js)
  * @param {string} severity - the severity `addCheck` computed
  * @param {object} [opts]
@@ -80,7 +84,8 @@ function _resetCache() {
 function applyDemotion(ruleId, severity, opts = {}) {
   if (severity !== 'error' || !ruleId) return { severity, demotion: null };
   const table = opts.demotions || loadDemotions(opts.demotionsPath).demotions;
-  const entry = table && table[ruleId];
+  const key = [ruleId, classRuleId(ruleId)].find((id) => id && !isPooledClass(id) && table && table[id]);
+  const entry = key && table[key];
   if (!entry || entry.to !== 'warning') return { severity, demotion: null };
   return {
     severity: entry.to,
