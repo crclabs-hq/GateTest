@@ -1,8 +1,8 @@
 'use strict';
 
-const fs = require('node:fs');
-const path = require('node:path');
-const zlib = require('node:zlib');
+const fs = require('fs');
+const path = require('path');
+const zlib = require('zlib');
 
 const DEFAULT_MAX_FINDING_IDS = 25;
 const DEFAULT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
