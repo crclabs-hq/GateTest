@@ -42,7 +42,7 @@ const NOT_CONFIGURED_REASON = 'no git host credential configured';
 
 /**
  * Resolve the Merjax escalation token from GateTest's vault-rendered
- * environment (ADR-007). Placeholder / elided values are treated as unset.
+ * environment (ADR-007). Template / elided values are treated as unset.
  *
  * @param {Record<string, string|undefined>} [env]
  * @returns {{ token: string | null, source: string | null }}
