@@ -40,7 +40,7 @@ const faqItems = [
   },
   {
     q: "Does CodeQL find the same vulnerabilities as GateTest?",
-    a: `CodeQL covers a subset of the vulnerability classes GateTest covers, and covers them differently. CodeQL's taint-analysis approach genuinely tracks multi-step data flow chains that GateTest's module-based approach may miss — for example, user input flowing through 4 intermediate functions before reaching a sink. Across GateTest's ${TOTAL_MODULES} modules, the large majority address categories CodeQL doesn't touch at all: N+1 queries, race conditions, datetime timezone bugs, money-float errors, PII in logs, stale feature flags, import cycles, Dockerfile security, Kubernetes manifest hardening, CI pipeline permissions, accessibility (WCAG 2.2), and more. Honest answer: both tools have real, different coverage gaps.`,
+    a: `CodeQL covers a subset of the vulnerability classes GateTest covers, and covers them differently. CodeQL's taint-analysis approach genuinely tracks multi-step data flow chains that GateTest's module-based approach may miss — for example, user input flowing through 4 intermediate functions before reaching a sink. Across GateTest's ${TOTAL_MODULES} modules, the large majority address categories CodeQL doesn't touch at all: N+1 queries, race conditions, datetime timezone bugs, money/float errors, PII in logs, stale feature flags, import cycles, Dockerfile security, Kubernetes manifest hardening, CI pipeline permissions, accessibility (WCAG 2.2), and more. Honest answer: both tools have real, different coverage gaps.`,
   },
   {
     q: "Does CodeQL require GitHub Advanced Security?",

@@ -63,7 +63,7 @@ export const MODULE_CATEGORIES: ModuleCategory[] = [
       { name: "webhookPayload", description: "Webhook handlers that use req.body without validation.", example: "Stripe webhook handler reads req.body.amount without zod parse" },
       { name: "logPii", description: "Credentials, tokens, and request objects logged in plaintext.", example: "console.log(user) at auth/login.ts:88 — leaks bcrypt hash" },
       { name: "wpExposedFiles", description: "WordPress: sensitive files exposed via public webroot (wp-config.php.bak, debug.log, .git, .env, SQL backups).", example: "wp-config.php.bak reachable at /wp-config.php.bak (HTTP 200)" },
-      { name: "wpXmlrpcExposed", description: "WordPress: /xmlrpc.php exposed (brute-force amplification + DDoS reflector + auth-bypass surface).", example: "/xmlrpc.php returns 200 — disable or block at WAF" },
+      { name: "wpXmlrpcExposed", description: "WordPress: /xmlrpc.php exposed (brute-force amplification + DDoS reflector + authentication bypass surface).", example: "/xmlrpc.php returns 200 — disable or block at WAF" },
       { name: "wpMalwarePatterns", description: "WordPress: public homepage HTML scanned for malware signatures (eval(atob), hidden iframes, base64 payloads).", example: "eval(atob(...)) found in footer script — likely compromised" }, // gluecron:allow-static-scan — module description text: names what a module detects, never executed
       { name: "wpAdminProtection", description: "WordPress: /wp-admin and /wp-login.php checked for rate limit / WAF / 2FA / cookie hardening.", example: "/wp-login.php has no rate limiting — brute-force open" },
     ],
@@ -225,7 +225,7 @@ export const MODULE_CATEGORIES: ModuleCategory[] = [
       { name: "liveSqlInjection", description: "Live SQL-injection probe — error-based, boolean, and timing payloads against discovered endpoints.", example: "Timing payload on /api/search?q= delayed response 5.1s — injectable" },
       { name: "liveXss", description: "Live reflected-XSS probe — reflection detection on discovered endpoints.", example: "Payload reflected unencoded in /search results page" },
       { name: "livePathTraversal", description: "Live path-traversal probe — /etc/passwd and win.ini read detection.", example: "?file=../../etc/passwd returned root:x:0:0 — traversal confirmed" },
-      { name: "liveAuthBypass", description: "Live auth-bypass probe — tests whether injected headers grant unauthenticated access.", example: "X-Forwarded-For: 127.0.0.1 unlocked /admin without a session" },
+      { name: "liveAuthBypass", description: "Live authentication bypass probe — tests whether injected headers grant unauthenticated access.", example: "X-Forwarded-For: 127.0.0.1 unlocked /admin without a session" },
       { name: "liveIdor", description: "Live IDOR probe — tests whether other users' object IDs are reachable without authorization.", example: "/api/orders/1001 readable from user B's session — IDOR confirmed" },
     ],
   },

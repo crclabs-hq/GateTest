@@ -73,7 +73,7 @@ export const GLOSSARY: GlossaryEntry[] = [
       "The cost is that DAST needs something running and reachable, it lands later in the lifecycle, and a finding tells you the symptom (an exposed endpoint) without always pointing at the line of code responsible. Good pipelines run DAST against staging on every deploy and feed the results back to the team that owns the code.",
     ],
     gatetest:
-      "GateTest's live-scan modules are DAST: the headless-browser runtime-error capture, the visual-regression screenshot diff, the live crawler, and the API health probe. They observe how the deployed site responds; they do not send attack payloads — GateTest does not run penetration tests. They run where a browser and a target URL are available (the GitHub Action, a worker, or the URL-scan flow) and complement the static modules — the header, TLS and cookie scanners read your config and source rather than probing the deployed site.",
+      "GateTest's live-scan modules are DAST: the headless-browser runtime-error capture, the visual regression screenshot diff, the live crawler, and the API health probe. They observe how the deployed site responds; they do not send attack payloads — GateTest does not run penetration tests. They run where a browser and a target URL are available (the GitHub Action, a worker, or the URL-scan flow) and complement the static modules — the header, TLS and cookie scanners read your config and source rather than probing the deployed site.",
     related: ["sast", "quality-gate", "shift-left", "secret-scanning"],
     modules: ["runtimeErrors", "liveCrawler", "apiHealth", "visualRegression"],
     faqs: [
@@ -225,7 +225,7 @@ export const GLOSSARY: GlossaryEntry[] = [
       "Defences are concrete: pin dependencies and Actions to immutable versions (a commit SHA, not a moving tag), generate and verify an SBOM, scan for known-vulnerable packages, lock down CI permissions so a poisoned step can't exfiltrate secrets, and watch for typosquatted or newly-malicious packages.",
     ],
     gatetest:
-      "Several GateTest modules target the supply chain directly: dependencies (wildcard / unpinned packages, missing lockfiles), security (npm audit with reachability triage), ci-security (unpinned Actions, pwn-request, secret-echo, missing permissions blocks, soft-failed gates), dockerfile (`:latest` or untagged base images, curl-pipe-sh, running as root), and secret-rotation. Together they harden the chain, not just first-party code.",
+      "Several GateTest modules target the supply chain directly: Dependencies (wildcard / unpinned packages, missing lockfiles), Security (npm audit with reachability triage), CI Security (unpinned Actions, pwn-request, secret-echo, missing permissions blocks, soft-failed gates), Dockerfile (`:latest` or untagged base images, curl-pipe-sh, running as root), and Secret Rotation. Together they harden the chain, not just first-party code.",
     related: ["sca", "sbom", "sast"],
     modules: ["dependencies", "ciSecurity", "dockerfile", "secretRotation"],
     faqs: [
@@ -235,7 +235,7 @@ export const GLOSSARY: GlossaryEntry[] = [
       },
       {
         q: "How do I reduce supply-chain risk?",
-        a: "Pin dependencies and CI Actions to immutable SHAs, generate an SBOM, scan for known-vulnerable packages, restrict CI permissions, and watch for typosquatted packages. GateTest's dependencies, ci-security, and Dockerfile modules check these automatically.",
+        a: "Pin dependencies and CI Actions to immutable SHAs, generate an SBOM, scan for known-vulnerable packages, restrict CI permissions, and watch for typosquatted packages. GateTest's Dependencies, CI Security, and Dockerfile modules check these automatically.",
       },
     ],
   },
@@ -276,7 +276,7 @@ export const GLOSSARY: GlossaryEntry[] = [
       "That's why secret scanning belongs at the gate, before the push lands: catching the key in a pre-push hook or a pull-request check is the difference between 'don't commit that' and an incident-response exercise.",
     ],
     gatetest:
-      "GateTest's Secrets module detects AWS access keys and credentials, GitHub PAT/OAuth/fine-grained tokens, Stripe live keys and other sk-prefixed API keys, Slack tokens, database connection strings with embedded passwords, private-key blocks, JWTs, and generic password/token/api-key assignments. The secret-rotation module goes further — it dates credential-shaped strings via git history and flags ones that are stale or overdue for rotation, plus .env vs .env.example drift.",
+      "GateTest's Secrets module detects AWS access keys and credentials, GitHub PAT/OAuth/fine-grained tokens, Stripe live keys and other sk-prefixed API keys, Slack tokens, database connection strings with embedded passwords, private-key blocks, JWTs, and generic password/token/api-key assignments. The Secret Rotation module goes further — it dates credential-shaped strings via git history and flags ones that are stale or overdue for rotation, plus .env vs .env.example drift.",
     related: ["sast", "supply-chain-security", "shift-left"],
     modules: ["secrets", "secretRotation"],
     faqs: [
@@ -326,7 +326,7 @@ export const GLOSSARY: GlossaryEntry[] = [
       "The point of measuring it is not zero debt — that's neither achievable nor worthwhile — but keeping it visible and serviceable, so teams make the borrow-or-pay decision deliberately instead of waking up insolvent.",
     ],
     gatetest:
-      "A large slice of GateTest's modules quantify technical debt rather than security: Duplicate Code, Dead Code, Code Quality (function length, complexity, TODO/FIXME), TypeScript Strictness (any-leaks, @ts-ignore abuse), Import Cycle, and the architecture-drift checks. Each finding is a concrete, located line of debt you can choose to service.",
+      "A large slice of GateTest's modules quantify technical debt rather than security: Duplicate Code, Dead Code, Code Quality (function length, complexity, TODO/FIXME), TypeScript Strictness (any-leaks, suppressed type errors), Import Cycle, and the Architecture Drift checks. Each finding is a concrete, located line of debt you can choose to service.",
     related: ["quality-gate", "false-positive-rate", "mutation-testing", "sast"],
     modules: ["duplicateCode", "deadCode", "codeQuality", "typescriptStrictness"],
     faqs: [

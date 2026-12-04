@@ -41,7 +41,7 @@ const LAYERS: Layer[] = [
     description: "The AI fix engine proposes a minimal, surgical diff for the finding — deeper analysis on the paid fix tiers. On the CI path it generates three competing hypotheses in a single call and the best-ranked candidate wins. Capped per tier so spend never exceeds margin.",
     wins: "First-time-seen patterns. Bespoke business-logic bugs. Anything a template can't model.",
     example: {
-      before: "// novel pattern: ad-hoc auth check\n// mixed with feature-flag rollout\n// no canonical shape",
+      before: "// novel pattern: ad-hoc auth check\n// mixed with feature flag rollout\n// no canonical shape",
       after:  "// AI reasons from your code\n// three hypotheses, best wins\n// smallest diff that fixes it",
     },
     accent: "text-pink-700",

@@ -81,7 +81,7 @@ const nextjsModules = [
   {
     name: "performance",
     label: "Performance Budgets",
-    description: "JS and CSS bundle-size budgets against your build output, oversized and non-modern images, missing lazy-loading, render-blocking resources, and leaked listeners / intervals — plus a Lighthouse run where a browser is available.",
+    description: "JS and CSS bundle size budgets against your build output, oversized and non-modern images, missing lazy-loading, render-blocking resources, and leaked listeners / intervals — plus a Lighthouse run where a browser is available.",
     tag: "Performance",
   },
   {
@@ -101,7 +101,7 @@ const nextjsModules = [
 const faqItems = [
   {
     q: "Does GateTest understand Next.js App Router conventions?",
-    a: "Yes. GateTest's dead-code module recognises Next.js App Router reserved exports — page.tsx, layout.tsx, route.ts, loading.tsx, error.tsx, not-found.tsx, robots.ts, sitemap.ts, opengraph-image.tsx — and never flags them as unused, even if nothing explicitly imports them. The openapi-drift module harvests routes from app/api/**/route.ts files with exported HTTP method functions.",
+    a: "Yes. GateTest's Dead Code module recognises Next.js App Router reserved exports — page.tsx, layout.tsx, route.ts, loading.tsx, error.tsx, not-found.tsx, robots.ts, sitemap.ts, opengraph-image.tsx — and never flags them as unused, even if nothing explicitly imports them. The OpenAPI Drift module harvests routes from app/api/**/route.ts files with exported HTTP method functions.",
   },
   {
     q: "Does GateTest check my next.config.js for security issues?",
@@ -117,7 +117,7 @@ const faqItems = [
   },
   {
     q: "Does GateTest scan Next.js Server Actions?",
-    a: "Server Actions are TypeScript/JavaScript source files — all GateTest source-code modules apply: security patterns, N+1 query detection, SSRF checks, error-swallow detection, and AI code review. The Agentic module investigates the most suspicious patterns in your action handlers with full AI context.",
+    a: "Server Actions are TypeScript/JavaScript source files — all GateTest source-code modules apply: security patterns, N+1 query detection, SSRF checks, swallowed-error detection, and AI code review. The Agentic module investigates the most suspicious patterns in your action handlers with full AI context.",
   },
   {
     q: "How does GateTest handle deployment checks?",

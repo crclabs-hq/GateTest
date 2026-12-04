@@ -36,7 +36,7 @@ export const metadata: Metadata = withDefaultOgImage({
 const faqItems = [
   {
     q: "How does GateTest differ from Semgrep?",
-    a: `Semgrep is a pattern-matching engine: it finds code that matches rules written in YAML. It's fast and configurable, and the community has written thousands of rules. The gap is anything nobody wrote a rule for. GateTest's AI review reads your actual code and reasons about what it does — it finds SSRF in an API handler it has never seen before, because it understands intent, not just structure. GateTest also runs ${TOTAL_MODULES} checks across categories Semgrep doesn't cover: accessibility, performance, N+1 queries, datetime bugs, money-float errors, import cycles, and infra (Dockerfile, K8s, Terraform, CI pipelines).`,
+    a: `Semgrep is a pattern-matching engine: it finds code that matches rules written in YAML. It's fast and configurable, and the community has written thousands of rules. The gap is anything nobody wrote a rule for. GateTest's AI review reads your actual code and reasons about what it does — it finds SSRF in an API handler it has never seen before, because it understands intent, not just structure. GateTest also runs ${TOTAL_MODULES} checks across categories Semgrep doesn't cover: accessibility, performance, N+1 queries, datetime bugs, money/float errors, import cycles, and infra (Dockerfile, K8s, Terraform, CI pipelines).`,
   },
   {
     q: "Does Semgrep have auto-fix?",
@@ -56,7 +56,7 @@ const faqItems = [
   },
   {
     q: "How does GateTest handle false positives?",
-    a: "Pattern matchers like Semgrep tend to generate false positives when code matches a pattern structurally but is safe in context. GateTest modules are built with explicit suppression paths: test files downgrade severity, known-safe patterns (e.g. SSRF modules suppress on validateUrl/allowedHosts.includes guards, money-float suppresses when a decimal library is imported). AI-driven findings on the Forensic Scan tier include reasoning, so you can see why a finding was flagged — not just a rule ID. The confidence-calibrator trainer tracks customer suppressions and flags rules with high dismissal rates as candidates for severity downgrades.",
+    a: "Pattern matchers like Semgrep tend to generate false positives when code matches a pattern structurally but is safe in context. GateTest modules are built with explicit suppression paths: test files downgrade severity, known-safe patterns (e.g. SSRF modules suppress on validateUrl/allowedHosts.includes guards, Money Float suppresses when a decimal library is imported). AI-driven findings on the Forensic Scan tier include reasoning, so you can see why a finding was flagged — not just a rule ID. The confidence-calibrator trainer tracks customer suppressions and flags rules with high dismissal rates as candidates for severity downgrades.",
   },
 ];
 
@@ -203,7 +203,7 @@ export default function SemgrepPage() {
               },
               {
                 title: `${TOTAL_MODULES} categories vs. one`,
-                body: "Semgrep is a SAST engine — security and code quality. GateTest covers those plus accessibility (WCAG 2.2), performance, IaC security (Terraform, K8s, Dockerfile, CI pipelines), dependency hygiene, datetime bugs, money-float errors, import cycles, PII in logs, prompt injection, and more. One gate, one config, one bill.",
+                body: "Semgrep is a SAST engine — security and code quality. GateTest covers those plus accessibility (WCAG 2.2), performance, IaC security (Terraform, K8s, Dockerfile, CI pipelines), dependency hygiene, datetime bugs, money/float errors, import cycles, PII in logs, prompt injection, and more. One gate, one config, one bill.",
               },
               {
                 title: "Auto-fix PRs — not text substitutions",
