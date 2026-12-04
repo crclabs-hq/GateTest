@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { stripStringsAndComments } = require('./source-strip');
 
 const MAX_MOTION_MS = 300;
 const UI_FILE_EXTENSIONS = new Set(['.css', '.scss', '.tsx', '.jsx']);
@@ -38,18 +39,13 @@ function stripCommentsPreserveLines(source, kind) {
 }
 
 function extractCssRules(clean) {
+  const masked = stripStringsAndComments(clean);
   const rules = [];
   const mediaStack = [];
   const openRules = [];
-  let depth = 0, keyframesDepth = -1, tokenStart = 0, quote = '';
-  for (let i = 0; i < clean.length; i += 1) {
-    const ch = clean[i];
-    if (quote) {
-      if (ch === '\\') { i += 1; continue; }
-      if (ch === quote) quote = '';
-      continue;
-    }
-    if (ch === '"' || ch === "'") { quote = ch; continue; }
+  let depth = 0, keyframesDepth = -1, tokenStart = 0;
+  for (let i = 0; i < masked.length; i += 1) {
+    const ch = masked[i];
     if (ch === '{') {
       const slice = clean.slice(tokenStart, i);
       const prelude = slice.trim();
