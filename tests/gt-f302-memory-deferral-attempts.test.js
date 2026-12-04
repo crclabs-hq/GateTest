@@ -68,7 +68,7 @@ describe('GT-F.302: runWorkerTick memory deferral vs real failure (unit control 
 
   it('defers repo-host and api-git jobs on engine:memory-budget even at attempts === MAX_ATTEMPTS', async () => {
     for (const job of [
-      { id: 10, host: 'gluecron', repository: 'o/r', sha: 'a'.repeat(40), ref: 'refs/heads/main', attempts: store.MAX_ATTEMPTS },
+      { id: 10, host: 'github', repository: 'o/r', sha: 'a'.repeat(40), ref: 'refs/heads/main', attempts: store.MAX_ATTEMPTS },
       { id: 11, host: 'api', repository: 'https://github.com/o/r', sha: 'b'.repeat(40), ref: null, attempts: store.MAX_ATTEMPTS, metadata: { url: 'https://github.com/o/r' } },
     ]) {
       const qs = makeDouble(job);
@@ -90,7 +90,7 @@ describe('GT-F.302: runWorkerTick memory deferral vs real failure (unit control 
   });
 
   it('control: real failure at MAX_ATTEMPTS still calls markFailed(willRetry=false) and dead-letters', async () => {
-    const job = { id: 12, host: 'gluecron', repository: 'o/r', sha: 'c'.repeat(40), ref: 'refs/heads/main', attempts: store.MAX_ATTEMPTS };
+    const job = { id: 12, host: 'github', repository: 'o/r', sha: 'c'.repeat(40), ref: 'refs/heads/main', attempts: store.MAX_ATTEMPTS };
     const qs = makeDouble(job);
     let callbacks = 0;
     const out = await runWorkerTick({
@@ -119,7 +119,7 @@ pgSuite('GT-F.302: real PostgreSQL control pair (queue + slots + worker)', () =>
     await store.ensureScanSlots(sql, { concurrency: 1 });
   });
 
-  const enqueue = (eventId) => store.enqueueScan({ eventId, repository: 'org/repo', sha: 'd'.repeat(40), ref: 'refs/heads/main', host: 'gluecron', sql });
+  const enqueue = (eventId) => store.enqueueScan({ eventId, repository: 'org/repo', sha: 'd'.repeat(40), ref: 'refs/heads/main', host: 'github', sql });
   const rowOf = async (id) => (await sql`SELECT id, status, attempts, last_error FROM scan_queue WHERE id = ${id}`)[0];
   const heldSlots = async () => (await sql`SELECT COUNT(*)::int AS n FROM scan_slots WHERE job_id IS NOT NULL`)[0].n;
   const dueNow = (id) => sql`UPDATE scan_queue SET next_run_at = NOW() - interval '1 second' WHERE id = ${id}`;
