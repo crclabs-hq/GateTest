@@ -13,6 +13,7 @@ const { isExcludedDir } = require('./walk-excludes');
 const { parseDockerfileAst, isRootUser, runCommandText } = require('./ast-dockerfile');
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
 const { isDockerfileName, nonProductionReason } = require('./oci-image-role');
+const { hasBlockingStanding } = require('./rule-standing-gate');
 
 const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_FILES = 5000;
@@ -60,11 +61,16 @@ function isIgnoredSecretValue(val) {
   return !t || INTERPOLATION_RE.test(t) || PLACEHOLDER_SECRET_RE.test(t);
 }
 
-function makeFinding(ruleId, file, line, message, suggestion, overrides = {}) {
+const extractStandingOpts = (opts) => (opts && (opts.ledger || opts.ledgerPath) ? { ledger: opts.ledger, ledgerPath: opts.ledgerPath } : {});
+
+function makeFinding(ruleId, file, line, message, suggestion, overrides = {}, standingOpts = {}) {
   const meta = IAC_PROVER_RULES[ruleId];
+  const wantsBlock = overrides.standing !== 'ADVISORY';
+  const blocks = wantsBlock && hasBlockingStanding(ruleId, 'k8s-iac-prover', standingOpts);
+  const standing = blocks ? 'BLOCKED' : 'ADVISORY';
   return {
-    rule: meta.id, cwe: overrides.cwe || meta.cwe, cis: overrides.cis || meta.cis,
-    severity: overrides.severity || meta.severity, standing: overrides.standing || meta.standing,
+    rule: meta.id, ruleId: meta.id, cwe: overrides.cwe || meta.cwe, cis: overrides.cis || meta.cis,
+    severity: blocks ? 'error' : 'warning', standing, verdict: standing, advisoryOnly: !wantsBlock,
     file, line, message, suggestion,
   };
 }
@@ -74,12 +80,12 @@ const computeVerdict = (findings) => (findings.some((f) => f.standing === 'BLOCK
 
 /* ============================ K8s & Compose Provers ============================ */
 
-function auditK8sPodSpec(podSpec, filePath, findings) {
+function auditK8sPodSpec(podSpec, filePath, findings, standingOpts) {
   for (const field of ['hostNetwork', 'hostPID', 'hostIPC']) {
     const node = getProp(podSpec, field);
     if (asBool(node) === true) {
       findings.push(makeFinding('iac-k8s-host-namespace-or-socket', filePath, node.line,
-        `Pod shares host namespace via ${field}: true`, `Remove ${field}: true or set it to false.`));
+        `Pod shares host namespace via ${field}: true`, `Remove ${field}: true or set it to false.`, {}, standingOpts));
     }
   }
   for (const vol of asList(getProp(podSpec, 'volumes'))) {
@@ -88,7 +94,7 @@ function auditK8sPodSpec(podSpec, filePath, findings) {
     if (hpVal && isDangerousHostPath(hpVal)) {
       findings.push(makeFinding('iac-k8s-host-namespace-or-socket', filePath, hpNode.line,
         `Volume mounts sensitive host path "${hpVal}" via hostPath`,
-        'Avoid mounting the host root filesystem or container runtime socket into pods.'));
+        'Avoid mounting the host root filesystem or container runtime socket into pods.', {}, standingOpts));
     }
   }
 
@@ -99,7 +105,7 @@ function auditK8sPodSpec(podSpec, filePath, findings) {
   if (podRunAsUser === 0) {
     findings.push(makeFinding('iac-k8s-run-as-root', filePath, podRunAsUserNode.line,
       'Pod securityContext explicitly sets runAsUser: 0 (root)',
-      'Set runAsNonRoot: true and a non-zero runAsUser (e.g. 10001).'));
+      'Set runAsNonRoot: true and a non-zero runAsUser (e.g. 10001).', {}, standingOpts));
   }
 
   const containers = [
@@ -114,14 +120,14 @@ function auditK8sPodSpec(podSpec, filePath, findings) {
     if (asBool(privNode) === true) {
       findings.push(makeFinding('iac-k8s-privileged-container', filePath, privNode.line,
         `Container "${cName}" runs with securityContext.privileged: true`,
-        'Set securityContext.privileged: false and grant only minimal capabilities.'));
+        'Set securityContext.privileged: false and grant only minimal capabilities.', {}, standingOpts));
     }
     for (const capNode of asList(getPath(cSec, 'capabilities', 'add'))) {
       const cap = asStr(capNode);
       if (cap && DANGEROUS_CAPS.has(cap.toUpperCase().replace(/^CAP_/, ''))) {
         findings.push(makeFinding('iac-k8s-dangerous-capabilities', filePath, capNode.line,
           `Container "${cName}" adds dangerous Linux capability "${cap}"`,
-          'Drop ALL capabilities and avoid SYS_ADMIN, NET_ADMIN, ALL, SYS_PTRACE, or DAC_OVERRIDE.'));
+          'Drop ALL capabilities and avoid SYS_ADMIN, NET_ADMIN, ALL, SYS_PTRACE, or DAC_OVERRIDE.', {}, standingOpts));
       }
     }
     const cRunAsUserNode = getProp(cSec, 'runAsUser');
@@ -130,13 +136,13 @@ function auditK8sPodSpec(podSpec, filePath, findings) {
     if (asInt(cRunAsUserNode) === 0) {
       findings.push(makeFinding('iac-k8s-run-as-root', filePath, cRunAsUserNode.line,
         `Container "${cName}" explicitly sets runAsUser: 0 (root)`,
-        'Set runAsNonRoot: true and a non-zero runAsUser (e.g. 10001).'));
+        'Set runAsNonRoot: true and a non-zero runAsUser (e.g. 10001).', {}, standingOpts));
     } else if (podRunAsUser !== 0 && (cRunAsNonRoot !== null ? cRunAsNonRoot : podRunAsNonRoot) !== true) {
       const line = cRunAsNonRoot === false ? cRunAsNonRootNode.line : (getProp(c, 'name')?.line || c.line);
       findings.push(makeFinding('iac-k8s-run-as-root', filePath, line,
         `Container "${cName}" does not enforce securityContext.runAsNonRoot: true`,
         'Set securityContext.runAsNonRoot: true at the pod or container level.',
-        { severity: 'warning', standing: 'ADVISORY' }));
+        { severity: 'warning', standing: 'ADVISORY' }, standingOpts));
     }
     for (const envItem of asList(getProp(c, 'env'))) {
       const envName = asStr(getProp(envItem, 'name'));
@@ -146,22 +152,23 @@ function auditK8sPodSpec(podSpec, filePath, findings) {
       if (envVal !== null && !isIgnoredSecretValue(envVal)) {
         findings.push(makeFinding('iac-k8s-plaintext-secret-env', filePath, valNode.line,
           `Container "${cName}" sets secret env "${envName}" to a plaintext literal`,
-          'Reference secrets via valueFrom.secretKeyRef instead of literal values.'));
+          'Reference secrets via valueFrom.secretKeyRef instead of literal values.', {}, standingOpts));
       }
     }
   }
 }
 
-function auditComposeDoc(doc, filePath, findings) {
+function auditComposeDoc(doc, filePath, findings, standingOpts) {
   const services = getProp(doc, 'services');
-  if (!services || services.type !== 'map') return;
-  for (const [svcName, svc] of Object.entries(services.map)) {
-    if (!svc || svc.type !== 'map') continue;
+  if (!services || services.type !== 'map') return false;
+  const entries = Object.entries(services.map).filter(([, svc]) => svc && svc.type === 'map');
+  if (entries.length === 0) return false;
+  for (const [svcName, svc] of entries) {
     const privNode = getProp(svc, 'privileged');
     if (asBool(privNode) === true) {
       findings.push(makeFinding('iac-k8s-privileged-container', filePath, privNode.line,
         `Compose service "${svcName}" runs with privileged: true`,
-        'Set privileged: false and drop unnecessary capabilities.', { cis: 'CIS-DOCKER-5.4' }));
+        'Set privileged: false and drop unnecessary capabilities.', { cis: 'CIS-DOCKER-5.4' }, standingOpts));
     }
     for (const nsKey of ['network_mode', 'pid', 'ipc']) {
       const nsNode = getProp(svc, nsKey);
@@ -169,7 +176,7 @@ function auditComposeDoc(doc, filePath, findings) {
       if (nsVal && nsVal.trim().toLowerCase() === 'host') {
         findings.push(makeFinding('iac-k8s-host-namespace-or-socket', filePath, nsNode.line,
           `Compose service "${svcName}" shares host namespace via ${nsKey}: host`,
-          `Avoid ${nsKey}: host and use an isolated internal network.`, { cis: 'CIS-DOCKER-5.9' }));
+          `Avoid ${nsKey}: host and use an isolated internal network.`, { cis: 'CIS-DOCKER-5.9' }, standingOpts));
       }
     }
     for (const vol of asList(getProp(svc, 'volumes'))) {
@@ -179,7 +186,7 @@ function auditComposeDoc(doc, filePath, findings) {
       if (hostSrc && isDangerousHostPath(hostSrc)) {
         findings.push(makeFinding('iac-k8s-host-namespace-or-socket', filePath, srcNode ? srcNode.line : vol.line,
           `Compose service "${svcName}" mounts sensitive host path "${hostSrc}"`,
-          'Never mount the host root filesystem or container runtime socket.', { cis: 'CIS-DOCKER-5.31' }));
+          'Never mount the host root filesystem or container runtime socket.', { cis: 'CIS-DOCKER-5.31' }, standingOpts));
       }
     }
     for (const capNode of asList(getProp(svc, 'cap_add'))) {
@@ -187,7 +194,7 @@ function auditComposeDoc(doc, filePath, findings) {
       if (cap && DANGEROUS_CAPS.has(cap.toUpperCase().replace(/^CAP_/, ''))) {
         findings.push(makeFinding('iac-k8s-dangerous-capabilities', filePath, capNode.line,
           `Compose service "${svcName}" grants dangerous capability "${cap}"`,
-          'Use cap_drop: [ALL] and avoid SYS_ADMIN, NET_ADMIN, ALL, SYS_PTRACE, or DAC_OVERRIDE.', { cis: 'CIS-DOCKER-5.3' }));
+          'Use cap_drop: [ALL] and avoid SYS_ADMIN, NET_ADMIN, ALL, SYS_PTRACE, or DAC_OVERRIDE.', { cis: 'CIS-DOCKER-5.3' }, standingOpts));
       }
     }
     const userNode = getProp(svc, 'user');
@@ -195,7 +202,7 @@ function auditComposeDoc(doc, filePath, findings) {
     if (userVal !== null && isRootUser(userVal)) {
       findings.push(makeFinding('iac-k8s-run-as-root', filePath, userNode.line,
         `Compose service "${svcName}" explicitly runs as root user "${userVal}"`,
-        'Configure a non-root UID/GID (e.g. user: "10001:10001").', { cis: 'CIS-DOCKER-4.1' }));
+        'Configure a non-root UID/GID (e.g. user: "10001:10001").', { cis: 'CIS-DOCKER-4.1' }, standingOpts));
     }
     const envNode = getProp(svc, 'environment');
     const envPairs = envNode && envNode.type === 'map'
@@ -208,38 +215,43 @@ function auditComposeDoc(doc, filePath, findings) {
       if (SECRET_ENV_NAME_RE.test(k) && v !== null && !isIgnoredSecretValue(v)) {
         findings.push(makeFinding('iac-k8s-plaintext-secret-env', filePath, line,
           `Compose service "${svcName}" sets secret env "${k}" to a plaintext literal`,
-          'Use Docker secrets (*_FILE) or runtime environment interpolation instead.'));
+          'Use Docker secrets (*_FILE) or runtime environment interpolation instead.', {}, standingOpts));
       }
     }
   }
+  return true;
 }
 
-function auditYamlDocument(doc, filePath, findings) {
-  if (!doc || doc.type !== 'map') return;
+function auditYamlDocument(doc, filePath, findings, standingOpts) {
+  if (!doc || doc.type !== 'map') return false;
   const kind = asStr(getProp(doc, 'kind'));
   const apiVersion = asStr(getProp(doc, 'apiVersion'));
   if (kind && apiVersion) {
     if (kind === 'List' || kind.endsWith('List')) {
-      for (const item of asList(getProp(doc, 'items'))) auditYamlDocument(item, filePath, findings);
-      return;
+      for (const item of asList(getProp(doc, 'items'))) auditYamlDocument(item, filePath, findings, standingOpts);
+      return true;
     }
     const podSpec = kind === 'Pod' ? getProp(doc, 'spec')
       : (POD_TEMPLATE_KINDS.has(kind) ? getPath(doc, 'spec', 'template', 'spec')
         : (kind === 'CronJob' ? getPath(doc, 'spec', 'jobTemplate', 'spec', 'template', 'spec') : null));
-    if (podSpec && podSpec.type === 'map') auditK8sPodSpec(podSpec, filePath, findings);
-    return;
+    if (podSpec && podSpec.type === 'map') auditK8sPodSpec(podSpec, filePath, findings, standingOpts);
+    return true;
   }
-  if (getProp(doc, 'services')) auditComposeDoc(doc, filePath, findings);
+  return getProp(doc, 'services') ? auditComposeDoc(doc, filePath, findings, standingOpts) : false;
 }
 
-function scanK8sManifest(source, filePath = '<memory>.yaml') {
+function scanK8sManifest(source, filePath = '<memory>.yaml', opts = {}) {
   if (typeof source !== 'string') {
-    return { file: filePath, kind: 'yaml', documents: 0, findings: [], verdict: 'NOT CHECKED', reason: 'invalid-source' };
+    return { file: filePath, kind: 'yaml', documents: 0, matchedDocuments: 0, isK8sOrCompose: false, findings: [], verdict: 'NOT CHECKED', reason: 'invalid-source' };
   }
+  const standingOpts = extractStandingOpts(opts);
   const docs = parseYamlDocuments(source);
   const findings = [];
-  for (const doc of docs) auditYamlDocument(doc, filePath, findings);
-  return { file: filePath, kind: 'yaml', documents: docs.length, findings, verdict: computeVerdict(findings) };
+  let matchedDocuments = 0;
+  for (const doc of docs) {
+    if (auditYamlDocument(doc, filePath, findings, standingOpts)) matchedDocuments += 1;
+  }
+  return { file: filePath, kind: 'yaml', documents: docs.length, matchedDocuments, isK8sOrCompose: matchedDocuments > 0, findings, verdict: computeVerdict(findings) };
 }
 
 /* ============================ Dockerfile Prover ============================ */
@@ -258,6 +270,7 @@ function scanDockerfile(source, filePath = 'Dockerfile', opts = {}) {
   if (typeof source !== 'string') {
     return { file: filePath, kind: 'dockerfile', stages: 0, findings: [], verdict: 'NOT CHECKED', reason: 'invalid-source' };
   }
+  const standingOpts = extractStandingOpts(opts);
   const ast = parseDockerfileAst(source);
   const findings = [];
   let nonProduction = null;
@@ -267,7 +280,7 @@ function scanDockerfile(source, filePath = 'Dockerfile', opts = {}) {
         findings.push(makeFinding('iac-dockerfile-insecure-supply-chain', filePath, inst.startLine,
           'Dockerfile RUN pipes curl/wget output directly into a shell',
           'Download artifacts, verify their SHA-256 digest, and execute locally instead of piping to sh/bash.',
-          { cwe: 'CWE-829', cis: 'CIS-DOCKER-4.7' }));
+          { cwe: 'CWE-829', cis: 'CIS-DOCKER-4.7' }, standingOpts));
       }
     }
   }
@@ -280,7 +293,7 @@ function scanDockerfile(source, filePath = 'Dockerfile', opts = {}) {
     if (unpinned) {
       findings.push(makeFinding('iac-dockerfile-insecure-supply-chain', filePath, rootStage.fromLine,
         `Final Dockerfile stage base image "${rootStage.resolvedImage}" ${unpinned}`,
-        'Pin FROM to a specific version tag and/or immutable @sha256 digest.', { cwe: 'CWE-829', cis: 'CIS-DOCKER-4.1' }));
+        'Pin FROM to a specific version tag and/or immutable @sha256 digest.', { cwe: 'CWE-829', cis: 'CIS-DOCKER-4.1' }, standingOpts));
     }
     // Only the final stage is judged, and only when it ships: a dev/test image is not a runtime image (see oci-image-role.js).
     nonProduction = nonProductionReason(filePath, finalStage.alias, opts.composeTestOnly);
@@ -288,12 +301,12 @@ function scanDockerfile(source, filePath = 'Dockerfile', opts = {}) {
       if (!finalStage.effectiveUser) {
         findings.push(makeFinding('iac-dockerfile-insecure-supply-chain', filePath, finalStage.fromLine,
           'Final Dockerfile stage does not specify a non-root USER instruction',
-          'Add a dedicated unprivileged user (e.g. USER 10001:10001 or USER nonroot).', { cwe: 'CWE-250', cis: 'CIS-DOCKER-4.1' }));
+          'Add a dedicated unprivileged user (e.g. USER 10001:10001 or USER nonroot).', { cwe: 'CWE-250', cis: 'CIS-DOCKER-4.1' }, standingOpts));
       } else if (isRootUser(finalStage.effectiveUser)) {
         const lastRoot = finalStage.explicitRootUsers[finalStage.explicitRootUsers.length - 1];
         findings.push(makeFinding('iac-dockerfile-insecure-supply-chain', filePath, lastRoot ? lastRoot.line : finalStage.fromLine,
           `Final Dockerfile stage runs as root user "${finalStage.effectiveUser}"`,
-          'Switch to a non-root user before the end of the final stage (e.g. USER 10001:10001).', { cwe: 'CWE-250', cis: 'CIS-DOCKER-4.1' }));
+          'Switch to a non-root user before the end of the final stage (e.g. USER 10001:10001).', { cwe: 'CWE-250', cis: 'CIS-DOCKER-4.1' }, standingOpts));
       }
     }
   }
@@ -366,15 +379,23 @@ function scanIacDirectory(rootDir, opts = {}) {
         if (!kind) continue;
         const read = readRegularFileNoFollow(full, maxFileBytes);
         if (!read.ok) { skipped.push({ path: rel, reason: read.reason }); continue; }
+        const standingOpts = extractStandingOpts(opts);
+        const res = kind === 'dockerfile' ? scanDockerfile(read.content, rel, standingOpts) : scanK8sManifest(read.content, rel, standingOpts);
+        if (kind === 'yaml' && !res.isK8sOrCompose) continue;
         filesScanned += 1;
-        findings.push(...(kind === 'dockerfile' ? scanDockerfile(read.content, rel) : scanK8sManifest(read.content, rel)).findings);
+        findings.push(...res.findings);
       }
     }
   }
 
+  if (filesScanned === 0) {
+    return notChecked(skipped.length > 0
+      ? 'No readable Kubernetes, Compose, or Dockerfile IaC files scanned (candidates skipped or refused)'
+      : 'No Kubernetes, Docker Compose, or Dockerfile IaC files found');
+  }
   const blocked = findings.filter((f) => f.standing === 'BLOCKED').length;
   const advisory = findings.filter((f) => f.standing === 'ADVISORY').length;
-  return { rootDir, filesScanned, findings, skipped, verdict: filesScanned === 0 ? 'NOT CHECKED' : computeVerdict(findings), summary: { filesScanned, blocked, advisory, skipped: skipped.length } };
+  return { rootDir, filesScanned, findings, skipped, verdict: computeVerdict(findings), reason: null, summary: { filesScanned, blocked, advisory, skipped: skipped.length } };
 }
 
 module.exports = { IAC_PROVER_RULES, scanK8sManifest, scanDockerfile, scanIacDirectory };
