@@ -71,7 +71,7 @@ describe('GT-D.2 auditDistributionCopyTruth', () => {
       path: 'listing.md',
       content: [
         'GateTest is powered by Anthropic Claude Sonnet 4.',
-        'Deployed on crontech.ai and hetzner behind gluecron.vapron.ai.',
+        'Deployed on crontech.ai and hetzner behind gluecron.vapron.ai.', // retired-ok: fixture testing retired-name detection
       ].join('\n'),
     }]);
     assert.equal(res.status, 'BLOCKED');
