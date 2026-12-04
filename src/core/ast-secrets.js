@@ -22,10 +22,11 @@ const PEM_WITH_BODY_RE = /-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PGP) )?P
 const WRAP_NODE_TYPES = new Set(['ParenthesizedExpression', 'TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression']);
 
 const _modCache = new Map();
+const LITERAL_LOADERS = { module: () => require('module'), typescript: () => require('typescript'), acorn: () => require('acorn') };
 function loadOptional(name) {
   if (_modCache.has(name)) return _modCache.get(name);
   let loaded = null;
-  try { loaded = require(name); } catch { loaded = null; }
+  if (LITERAL_LOADERS[name]) { try { loaded = LITERAL_LOADERS[name](); } catch { loaded = null; } }
   _modCache.set(name, loaded);
   return loaded;
 }
