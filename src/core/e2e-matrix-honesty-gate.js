@@ -219,7 +219,7 @@ function auditRepoE2eMatrix(repoRoot) {
     try { specFiles = fs.readdirSync(path.join(root, relSpecDir)).filter((n) => SPEC_SUFFIXES.some((s) => n.endsWith(s))).sort(); }
     catch (err) { reasons.push(`Failed reading ${relSpecDir}: ${err.message}`); }
   } else { reasons.push('Website E2E spec directory not found.'); }
-  const configPath = path.join(root, 'website/playwright.config.ts');
+  const configPath = path.join(root, 'website', 'playwright.config.ts');
   const matrixSpecs = fs.existsSync(configPath) ? readMatrixSpecs(safeRead(configPath, 'playwright.config.ts', reasons)) : [];
   const relWorkflow = WORKFLOW_CANDIDATES.find((rel) => fs.existsSync(path.join(root, rel))) || null;
   if (!relWorkflow) reasons.push('Nightly E2E workflow file not found.');
