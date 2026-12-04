@@ -185,16 +185,22 @@ function sweepExpiredTempEntries({ tmpDir, prefixes = ['gt-'], maxAgeMs = DEFAUL
   const kept = [];
   let bytesFreed = 0;
   let skippedForeign = 0;
+  const noFollow = fs.constants.O_NOFOLLOW || 0;
   for (const entry of entries) {
     if (!prefixes.some((p) => entry.name.startsWith(p))) { skippedForeign += 1; continue; }
+    if (entry.isSymbolicLink()) { skippedForeign += 1; continue; }
     const entryPath = path.join(rootReal, entry.name);
-    let lstat;
-    let targetReal;
-    try { lstat = fs.lstatSync(entryPath); targetReal = fs.realpathSync(entryPath); } catch (err) { skippedForeign += err ? 1 : 1; continue; }
-    if (!targetReal.startsWith(rootPrefix)) { skippedForeign += 1; continue; }
-    if (now - lstat.mtimeMs <= maxAgeMs) { kept.push(entry.name); continue; }
+    if (!entryPath.startsWith(rootPrefix)) { skippedForeign += 1; continue; }
+    let mtimeMs;
+    try {
+      const fd = fs.openSync(entryPath, fs.constants.O_RDONLY | noFollow);
+      try { mtimeMs = fs.fstatSync(fd).mtimeMs; } finally { fs.closeSync(fd); }
+    } catch (err) { skippedForeign += err ? 1 : 1; continue; }
+    if (now - mtimeMs <= maxAgeMs) { kept.push(entry.name); continue; }
     bytesFreed += computeEntryBytes(entryPath);
-    if (!dryRun) fs.rmSync(entryPath, { recursive: true, force: false });
+    if (!dryRun) {
+      try { fs.rmSync(entryPath, { recursive: true, force: false }); } catch (err) { if (!err || err.code !== 'ENOENT') throw err; }
+    }
     removed.push(entry.name);
   }
   return { status: 'ok', removed: removed.sort(), kept: kept.sort(), bytesFreed, skippedForeign };
@@ -233,10 +239,10 @@ function rotateTelemetryJsonl({ filePath, maxBytes, maxBackups = 5 } = {}) {
       compressedBytes = gz.length;
       fs.writeFileSync(tmpArchive, gz);
       const oldest = `${filePath}.${maxBackups}.gz`;
-      if (fs.existsSync(oldest)) fs.unlinkSync(oldest);
+      try { fs.unlinkSync(oldest); } catch (e) { if (!e || e.code !== 'ENOENT') throw e; }
       for (let i = maxBackups - 1; i >= 1; i -= 1) {
         const src = `${filePath}.${i}.gz`;
-        if (fs.existsSync(src)) fs.renameSync(src, `${filePath}.${i + 1}.gz`);
+        try { fs.renameSync(src, `${filePath}.${i + 1}.gz`); } catch (e) { if (!e || e.code !== 'ENOENT') throw e; }
       }
       archivePath = `${filePath}.1.gz`;
       fs.renameSync(tmpArchive, archivePath);
@@ -245,8 +251,8 @@ function rotateTelemetryJsonl({ filePath, maxBytes, maxBackups = 5 } = {}) {
     pruneExcessBackups(filePath, maxBackups);
     return { rotated: true, status: 'ok', originalBytes: stat.size, compressedBytes, archivePath };
   } catch (err) {
-    if (fs.existsSync(tmpArchive)) {
-      try { fs.unlinkSync(tmpArchive); } catch (cleanupErr) { return fail(cleanupErr && cleanupErr.code ? cleanupErr.code : 'cleanup_failed', stat.size); }
+    try { fs.unlinkSync(tmpArchive); } catch (cleanupErr) {
+      if (cleanupErr && cleanupErr.code !== 'ENOENT') return fail(cleanupErr.code || 'cleanup_failed', stat.size);
     }
     return fail(err && err.code ? err.code : 'rotation_failed', stat.size);
   }
