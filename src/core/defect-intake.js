@@ -7,7 +7,7 @@
  * when no git-host credential or bridge is configured.
  */
 
-const crypto = require('node:crypto');
+const crypto = require('crypto');
 
 const DEFAULT_DEFECT_REPO = Object.freeze({ owner: 'ccantynz', repo: 'gatetest' });
 const DEFAULT_DEDUPE_WINDOW_DAYS = 14;
