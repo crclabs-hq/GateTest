@@ -245,16 +245,17 @@ describe('escalation decision table', () => {
 
 describe('escalation against the git host', () => {
   const event = { surface: 'web', tier: 'preview', rating: 'down', text: 'the CSP finding is wrong', rule: null, scanId: 'scn_1', page: '/web' };
+  const MERJAX_TOKEN = 'glc_' + 'a1b2c3d4'.repeat(8); // fixture, not a credential
 
   it('opens the issue with the label and a body carrying surface, tier, page, text and the triage link', async () => {
-    const gh = makeFakeGithub(() => ({ status: 201, data: { number: 7, html_url: 'https://github.com/crclabs-hq/GateTest/issues/7' } }));
-    const r = await esc.escalate({ decision: esc.escalationDecision(event), event, rowId: '9', token: TOKEN, fetchImpl: gh.fetchImpl });
-    assert.deepStrictEqual(r, { escalated: true, kind: 'issue', issueNumber: 7, ref: 'https://github.com/crclabs-hq/GateTest/issues/7' });
-    assert.strictEqual(gh.calls.length, 1);
-    assert.strictEqual(gh.calls[0].url, 'https://api.github.com/repos/crclabs-hq/GateTest/issues');
-    assert.strictEqual(gh.calls[0].method, 'POST');
-    assert.strictEqual(gh.calls[0].headers.Authorization, `Bearer ${TOKEN}`);
-    const { title, labels, body } = gh.calls[0].body;
+    const host = makeFakeGithub(() => ({ status: 201, data: { number: 7, html_url: 'https://merjax.com/ccantynz/gatetest/issues/7' } }));
+    const r = await esc.escalate({ decision: esc.escalationDecision(event), event, rowId: '9', token: MERJAX_TOKEN, baseUrl: 'https://merjax.com', fetchImpl: host.fetchImpl });
+    assert.deepStrictEqual(r, { status: 'escalated', checked: true, escalated: true, kind: 'issue', issueNumber: 7, ref: 'https://merjax.com/ccantynz/gatetest/issues/7' });
+    assert.strictEqual(host.calls.length, 1);
+    assert.strictEqual(host.calls[0].url, 'https://merjax.com/api/v3/repos/ccantynz/gatetest/issues');
+    assert.strictEqual(host.calls[0].method, 'POST');
+    assert.strictEqual(host.calls[0].headers.Authorization, `Bearer ${MERJAX_TOKEN}`);
+    const { title, labels, body } = host.calls[0].body;
     assert.strictEqual(title, 'Customer feedback: web preview');
     assert.deepStrictEqual(labels, ['customer-feedback']);
     for (const needle of ['Surface: `web`', 'Tier: `preview`', 'Page: `/web`', 'Scan id: `scn_1`', '> the CSP finding is wrong', '/admin/feedback', 'row 9']) {
@@ -263,32 +264,36 @@ describe('escalation against the git host', () => {
   });
 
   it('comments on the existing issue for a repeat finding-wrong', async () => {
-    const gh = makeFakeGithub(() => ({ status: 201, data: { html_url: 'https://github.com/crclabs-hq/GateTest/issues/42#issuecomment-1' } }));
+    const host = makeFakeGithub(() => ({ status: 201, data: { html_url: 'https://merjax.com/ccantynz/gatetest/issues/42#issuecomment-1' } }));
     const fev = { ...event, surface: 'finding', rule: 'security:eval', text: 'security:eval reported wrong on src/a.js' };
     const decision = esc.escalationDecision(fev, { issueNumber: 42 });
-    const r = await esc.escalate({ decision, event: fev, rowId: '10', token: TOKEN, fetchImpl: gh.fetchImpl });
+    const r = await esc.escalate({ decision, event: fev, rowId: '10', token: MERJAX_TOKEN, baseUrl: 'https://merjax.com', fetchImpl: host.fetchImpl });
+    assert.strictEqual(r.status, 'escalated');
+    assert.strictEqual(r.checked, true);
     assert.strictEqual(r.escalated, true);
     assert.strictEqual(r.issueNumber, 42);
-    assert.strictEqual(gh.calls[0].url, 'https://api.github.com/repos/crclabs-hq/GateTest/issues/42/comments');
-    assert.match(gh.calls[0].body.body, /Reported again/);
-    assert.match(gh.calls[0].body.body, /Rule: `security:eval`/);
+    assert.strictEqual(host.calls[0].url, 'https://merjax.com/api/v3/repos/ccantynz/gatetest/issues/42/comments');
+    assert.match(host.calls[0].body.body, /Reported again/);
+    assert.match(host.calls[0].body.body, /Rule: `security:eval`/);
   });
 
-  it('without a credential: stored but not escalated, says so, and never calls out', async () => {
-    const gh = makeFakeGithub(() => ({ status: 201, data: {} }));
-    const r = await esc.escalate({ decision: esc.escalationDecision(event), event, rowId: '9', token: null, fetchImpl: gh.fetchImpl });
-    assert.deepStrictEqual(r, { escalated: false, reason: 'no git host credential configured' });
-    assert.strictEqual(gh.calls.length, 0);
+  it('without a credential: stored but escalation not checked, says so, and never calls out', async () => {
+    const host = makeFakeGithub(() => ({ status: 201, data: {} }));
+    const r = await esc.escalate({ decision: esc.escalationDecision(event), event, rowId: '9', token: null, baseUrl: 'https://merjax.com', fetchImpl: host.fetchImpl });
+    assert.deepStrictEqual(r, { status: 'not_checked', checked: false, escalated: false, reason: 'no git host credential configured' });
+    assert.strictEqual(host.calls.length, 0);
   });
 
-  it('a none decision and a rejected call both report escalated: false with a reason', async () => {
-    const none = await esc.escalate({ decision: esc.escalationDecision({ ...event, rating: 'up' }), event, rowId: '1', token: TOKEN, fetchImpl: makeFakeGithub(() => ({ status: 201, data: {} })).fetchImpl });
-    assert.deepStrictEqual(none, { escalated: false, reason: 'rating is not down' });
-    const forbidden = await esc.escalate({ decision: esc.escalationDecision(event), event, rowId: '1', token: TOKEN, fetchImpl: makeFakeGithub(() => ({ status: 403, data: {} })).fetchImpl });
-    assert.deepStrictEqual(forbidden, { escalated: false, credentialRefused: true, reason: 'git host refused the credential (403)' });
-    const down = await esc.escalate({ decision: esc.escalationDecision(event), event, rowId: '1', token: TOKEN, fetchImpl: async () => { throw new Error('ECONNRESET'); } });
+  it('a none decision and a rejected call both report escalated: false with honest status and reason', async () => {
+    const none = await esc.escalate({ decision: esc.escalationDecision({ ...event, rating: 'up' }), event, rowId: '1', token: MERJAX_TOKEN, baseUrl: 'https://merjax.com', fetchImpl: makeFakeGithub(() => ({ status: 201, data: {} })).fetchImpl });
+    assert.deepStrictEqual(none, { status: 'skipped', checked: true, escalated: false, reason: 'rating is not down' });
+    const forbidden = await esc.escalate({ decision: esc.escalationDecision(event), event, rowId: '1', token: MERJAX_TOKEN, baseUrl: 'https://merjax.com', fetchImpl: makeFakeGithub(() => ({ status: 403, data: {} })).fetchImpl });
+    assert.deepStrictEqual(forbidden, { status: 'not_checked', checked: false, escalated: false, credentialRefused: true, reason: 'git host refused the credential (403)' });
+    const down = await esc.escalate({ decision: esc.escalationDecision(event), event, rowId: '1', token: MERJAX_TOKEN, baseUrl: 'https://merjax.com', fetchImpl: async () => { throw new Error('ECONNRESET'); } });
+    assert.strictEqual(down.status, 'not_checked');
+    assert.strictEqual(down.checked, false);
     assert.strictEqual(down.escalated, false);
-    assert.equal(down.reason, "git host request failed");
+    assert.equal(down.reason, 'git host request failed');
     assert.doesNotMatch(down.reason, /ECONNRESET/);
   });
 
@@ -296,10 +301,10 @@ describe('escalation against the git host', () => {
     const open = makeFakeGithub(() => ({ status: 200, data: { state: 'open' } }));
     const closed = makeFakeGithub(() => ({ status: 200, data: { state: 'closed' } }));
     const gone = makeFakeGithub(() => ({ status: 404, data: {} }));
-    assert.strictEqual(await esc.isIssueOpen({ token: TOKEN, issueNumber: 42, fetchImpl: open.fetchImpl }), true);
-    assert.strictEqual(await esc.isIssueOpen({ token: TOKEN, issueNumber: 42, fetchImpl: closed.fetchImpl }), false);
-    assert.strictEqual(await esc.isIssueOpen({ token: TOKEN, issueNumber: 42, fetchImpl: gone.fetchImpl }), false);
-    assert.strictEqual(open.calls[0].url, 'https://api.github.com/repos/crclabs-hq/GateTest/issues/42');
+    assert.strictEqual(await esc.isIssueOpen({ token: MERJAX_TOKEN, baseUrl: 'https://merjax.com', issueNumber: 42, fetchImpl: open.fetchImpl }), true);
+    assert.strictEqual(await esc.isIssueOpen({ token: MERJAX_TOKEN, baseUrl: 'https://merjax.com', issueNumber: 42, fetchImpl: closed.fetchImpl }), false);
+    assert.strictEqual(await esc.isIssueOpen({ token: MERJAX_TOKEN, baseUrl: 'https://merjax.com', issueNumber: 42, fetchImpl: gone.fetchImpl }), false);
+    assert.strictEqual(open.calls[0].url, 'https://merjax.com/api/v3/repos/ccantynz/gatetest/issues/42');
   });
 
   it('the issue body never carries what redaction removed', () => {
@@ -390,8 +395,11 @@ describe('POST /api/feedback — route shape', () => {
     assert.match(src, /countRecentByIp/);
   });
 
-  it('escalates with the server-side git host credential and never fails the request over it', () => {
-    assert.match(src, /githubCallbackToken\(FEEDBACK_REPO\.owner, FEEDBACK_REPO\.repo\)/);
+  it('escalates with the vault git host credential through HostBridge and reports not_checked when unset', () => {
+    assert.match(src, /resolveFeedbackToken\(\)/);
+    assert.match(src, /createFeedbackBridge\(\{ token: auth\.token \}\)/);
+    assert.match(src, /status:\s*"not_checked"/);
+    assert.match(src, /checked:\s*false/);
     assert.match(src, /stored:\s*true/);
     assert.match(src, /escalated:\s*false/);
     assert.match(src, /no git host credential configured/);

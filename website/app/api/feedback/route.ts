@@ -16,23 +16,23 @@
  *     page?:   string,            // path only; the query string is dropped
  *   }
  *   →
- *     200 { ok: true, stored: true, escalated: boolean, reason?, ref? }
+ *     200 { ok: true, stored: true, escalated: boolean, escalation: "escalated"|"skipped"|"not_checked", checked: boolean, reason?, ref? }
  *     400 { ok: false, error }   — missing surface / rating, bad shape
  *     429 { error, retryAfter }  — per-IP limit (lib/rate-limit.js + Postgres count)
  *     503 { ok: false, error }   — DATABASE_URL unset
  *
  * Escalation (feedback-escalation.js): a down rating with text opens a
- * GitHub issue on our repository; a finding-wrong click opens or comments
- * on a "Possible false positive: <rule>" issue. It uses the server-side
- * git host credential github-app.ts already resolves for the webhook and
- * fix routes. When none is configured, or the call fails, the event is
- * still stored and the response says `escalated: false` with the reason —
- * the customer's request never fails because of our side.
+ * Merjax issue on ccantynz/gatetest via HostBridge; a finding-wrong click
+ * opens or comments on a "Possible false positive: <rule>" issue. It reads
+ * the GateTest vault token (ADR-007: MERJAX_FEEDBACK_TOKEN / MERJAX_API_TOKEN
+ * / MERJAX_TOKEN). When none is configured, or the call fails, the event is
+ * still stored and the response reports `escalation: "not_checked"`,
+ * `checked: false`, `escalated: false` with the reason — the customer's
+ * request never fails because of our side.
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
-import { githubCallbackToken } from "@/app/lib/github-app";
 import { clientKey } from "@lib/client-ip";
 
 type Sql = ReturnType<typeof getDb>;
@@ -57,6 +57,8 @@ interface Decision {
 }
 
 interface EscalationOutcome {
+  status: "escalated" | "skipped" | "not_checked";
+  checked: boolean;
   escalated: boolean;
   reason?: string;
   credentialRefused?: boolean;
@@ -84,11 +86,19 @@ const { recordFeedback, ensureFeedbackSchema, markEscalated, countRecentByIp, fi
   countRecentByIp: (sql: Sql, ip: string, windowMs: number) => Promise<{ count: number; ttl: number }>;
   findRecentEscalation: (sql: Sql, rule: string, days: number) => Promise<{ issueNumber: number; ref: string | null } | null>;
 };
-const { escalationDecision, escalate, isIssueOpen, FEEDBACK_REPO, DEDUPE_DAYS } = require("@/app/lib/feedback-escalation") as {
+const {
+  escalationDecision,
+  escalate,
+  isIssueOpen,
+  resolveFeedbackToken,
+  createFeedbackBridge,
+  DEDUPE_DAYS,
+} = require("@/app/lib/feedback-escalation") as {
   escalationDecision: (event: FeedbackEvent, prior?: { issueNumber: number } | null) => Decision;
-  escalate: (o: { decision: Decision; event: FeedbackEvent; rowId: string | null; token: string | null }) => Promise<EscalationOutcome>;
-  isIssueOpen: (o: { token: string; issueNumber: number }) => Promise<boolean>;
-  FEEDBACK_REPO: { owner: string; repo: string };
+  escalate: (o: { decision: Decision; event: FeedbackEvent; rowId: string | null; bridge?: unknown; token?: string | null }) => Promise<EscalationOutcome>;
+  isIssueOpen: (o: { bridge?: unknown; token?: string | null; issueNumber: number }) => Promise<boolean>;
+  resolveFeedbackToken: () => { token: string | null; source: string | null };
+  createFeedbackBridge: (o: { token: string }) => unknown;
   DEDUPE_DAYS: number;
 };
 
@@ -111,30 +121,39 @@ const _feedbackLimiter = createLimiter({
 
 async function runEscalation(sql: Sql, event: FeedbackEvent, rowId: string | null): Promise<EscalationOutcome> {
   const first = escalationDecision(event, null);
-  if (first.kind === "none") return { escalated: false, reason: first.reason };
+  if (first.kind === "none") return { status: "skipped", checked: true, escalated: false, reason: first.reason };
   try {
-    // The App installation on the feedback repo first: the box-wide PAT is dead (ROADMAP KI 112) and is only the fallback.
-    const auth = await githubCallbackToken(FEEDBACK_REPO.owner, FEEDBACK_REPO.repo);
+    // Vault secret rendered into platform.env (ADR-007); unset reports NOT CHECKED without failing the customer's request.
+    const auth = resolveFeedbackToken();
     if (!auth.token) {
-      console.warn(`[feedback] stored row ${rowId} but could not escalate: ${auth.error || "no git host credential configured"}`);
-      return { escalated: false, reason: "no git host credential configured" };
+      console.warn(`[feedback] stored row ${rowId} — escalation not checked: no git host credential configured`);
+      return { status: "not_checked", checked: false, escalated: false, reason: "no git host credential configured" };
+    }
+    const bridge = createFeedbackBridge({ token: auth.token });
+    if (!bridge) {
+      return { status: "not_checked", checked: false, escalated: false, reason: "no git host credential configured" };
     }
     let prior: { issueNumber: number } | null = null;
     if (event.surface === "finding" && event.rule) {
       const recent = await findRecentEscalation(sql, event.rule, DEDUPE_DAYS);
-      if (recent && (await isIssueOpen({ token: auth.token, issueNumber: recent.issueNumber }))) prior = recent;
+      if (recent && (await isIssueOpen({ bridge, issueNumber: recent.issueNumber }))) prior = recent;
     }
     const decision = escalationDecision(event, prior);
-    const outcome = await escalate({ decision, event, rowId, token: auth.token });
+    const outcome = await escalate({ decision, event, rowId, bridge });
     if (outcome.escalated) await markEscalated(sql, rowId, { issueNumber: outcome.issueNumber, ref: outcome.ref });
     else console.warn(`[feedback] stored row ${rowId} but could not escalate: ${outcome.reason}`);
     // The escalation's own reason can carry the git host's error text; the caller gets a fixed one.
     if (outcome.escalated) return outcome;
     // A refused credential is said as such, never folded into a generic failure (Doctrine 1).
-    return { escalated: false, reason: outcome.credentialRefused ? "git host refused the credential" : "escalation did not complete" };
+    return {
+      status: "not_checked",
+      checked: false,
+      escalated: false,
+      reason: outcome.credentialRefused ? "git host refused the credential" : "escalation did not complete",
+    };
   } catch (err) {
     console.warn(`[feedback] stored row ${rowId} but could not escalate: escalation failed: ${err instanceof Error ? err.message : String(err)}`);
-    return { escalated: false, reason: "escalation failed" };
+    return { status: "not_checked", checked: false, escalated: false, reason: "escalation failed" };
   }
 }
 
@@ -185,6 +204,8 @@ export async function POST(req: NextRequest) {
     stored: true,
     id: rowId,
     escalated: outcome.escalated,
+    escalation: outcome.status,
+    checked: outcome.checked,
     ...(outcome.escalated ? { ref: outcome.ref ?? null } : { reason: outcome.reason }),
   });
 }
