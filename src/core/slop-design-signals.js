@@ -6,6 +6,8 @@
  * Every finding carries `severity: 'warning'` and `standing: 'advisory'` per Doctrine 16.
  */
 
+const { stripStringsAndComments } = require('./source-strip');
+
 const SLOP_DESIGN_RULES = Object.freeze([
   'slop:badge-above-h1', 'slop:icon-on-top-card-grid', 'slop:coloured-card-accent-border',
   'slop:all-caps-label', 'slop:lone-serif-italic-hero', 'slop:purple-glow', 'slop:glassmorphism',
@@ -18,7 +20,7 @@ const RE = {
   pillRounded: /(?<![\w-])rounded-full(?![\w-])/,
   pillSmall: /(?<![\w-])(?:uppercase|text-xs|text-2xs|text-sm|text-\[1[0-3]px\])(?![\w-])/,
   pillChrome: /(?<![\w-])(?:uppercase|inline-flex|inline-block|px-|py-|border|bg-|tracking-)/,
-  badgeBeforeH1: /<(span|div|p|a|Badge)\b([^>]*)>([\s\S]{1,220}?)<\/\1>\s*$/,
+  badgeBeforeH1: /<(span|div|p|a|Badge)\b([^>]*)>([\s\S]{1,220}?)<\/\1>(?:\s|\{\s*\})*$/,
   boundaryBeforeH1: /<\/(?:nav|header|aside|form|ul|ol|table)\s*>|<img\b|<button\b/i,
   grid3Plus: /(?:^|[\s:])grid-cols-[3-9](?![\w-])/,
   iconRound: /(?<![\w-])rounded-(?:lg|xl|2xl|full)(?![\w-])/,
@@ -47,16 +49,9 @@ const RE = {
   translucentBorder: /(?<![\w-])border-[a-z0-9-]+\/(?:[1-5]?\d)(?![\w-])/,
 };
 
-const keepLines = (text) => text.replace(/[^\n]/g, ' ');
+const keepLines = (text) => text.replace(/[^\n\r]/g, ' ');
 const makeFinding = (rule, line, message) => ({ rule, line, severity: 'warning', standing: 'advisory', message });
-
-function stripComments(source) {
-  return source
-    .replace(/<!--[\s\S]*?-->/g, keepLines)
-    .replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, keepLines)
-    .replace(/\/\*[\s\S]*?\*\//g, keepLines)
-    .replace(/(^|[ \t])\/\/[^\n]*/gm, (m, lead) => lead + keepLines(m.slice(lead.length)));
-}
+const maskMarkupSource = (source) => stripStringsAndComments(source.replace(/<!--[\s\S]*?-->/g, keepLines));
 
 function buildLineStarts(text) {
   const starts = [0];
@@ -65,20 +60,16 @@ function buildLineStarts(text) {
 }
 
 function lineAt(starts, offset) {
-  let lo = 0;
-  let hi = starts.length - 1;
+  let lo = 0; let hi = starts.length - 1;
   while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= offset) lo = mid; else hi = mid - 1; }
   return lo + 1;
 }
 
-function scanBalanced(text, start, targetCh, limit) {
+function scanBalanced(masked, start, targetCh, limit) {
   let depth = 0;
-  let quote = '';
-  const end = Math.min(text.length, start + limit);
+  const end = Math.min(masked.length, start + limit);
   for (let i = start; i < end; i += 1) {
-    const ch = text[i];
-    if (quote) { if (ch === '\\') i += 1; else if (ch === quote) quote = ''; continue; }
-    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+    const ch = masked[i];
     if (ch === '{') depth += 1;
     else if (ch === '}') {
       depth -= 1;
@@ -107,19 +98,22 @@ function scanOpeningTags(masked) {
   return tags;
 }
 
-function extractClassesFromAttrs(attrsText) {
-  const m = RE.classAttr.exec(attrsText);
+function extractClassesAt(raw, masked, start, end) {
+  const rawAttrs = raw.slice(start, end);
+  const maskedAttrs = masked.slice(start, end);
+  const m = RE.classAttr.exec(maskedAttrs);
   if (!m) return '';
   const valStart = m.index + m[0].length;
-  const ch = attrsText[valStart];
-  if (ch === '"' || ch === "'") { const end = attrsText.indexOf(ch, valStart + 1); return end < 0 ? '' : attrsText.slice(valStart + 1, end); }
+  const ch = maskedAttrs[valStart];
+  if (ch === '"' || ch === "'") { const q = maskedAttrs.indexOf(ch, valStart + 1); return q < 0 ? '' : rawAttrs.slice(valStart + 1, q); }
   if (ch !== '{') return '';
-  const close = scanBalanced(attrsText, valStart, '}', 2000);
+  const close = scanBalanced(maskedAttrs, valStart, '}', 2000);
   if (close < 0) return '';
-  const inner = attrsText.slice(valStart + 1, close);
+  const innerRaw = rawAttrs.slice(valStart + 1, close);
+  const innerMask = maskedAttrs.slice(valStart + 1, close);
   const parts = [];
   RE.literal.lastIndex = 0;
-  for (let lit = RE.literal.exec(inner); lit; lit = RE.literal.exec(inner)) parts.push(lit[2].replace(/\$\{[^}]*\}/g, ' '));
+  for (let lit = RE.literal.exec(innerMask); lit; lit = RE.literal.exec(innerMask)) parts.push(innerRaw.slice(lit.index + 1, lit.index + lit[0].length - 1).replace(/\$\{[^}]*\}/g, ' '));
   return parts.join(' ');
 }
 
@@ -150,16 +144,17 @@ function isIconBoxClasses(classes) {
   return hasSquare || (RE.iconFlex.test(classes) && RE.iconPad.test(classes));
 }
 
-function detectBadgeAboveH1(masked, tags, starts) {
+function detectBadgeAboveH1(source, masked, tags, starts) {
   const findings = [];
   for (const tag of tags) {
     if (tag.tagName.toLowerCase() !== 'h1') continue;
     const winStart = Math.max(0, tag.tagStart - 600);
     const badge = RE.badgeBeforeH1.exec(masked.slice(winStart, tag.tagStart));
     if (!badge || RE.boundaryBeforeH1.test(badge[3])) continue;
-    const cls = extractClassesFromAttrs(badge[2]);
+    const attrsStart = winStart + badge.index + 1 + badge[1].length;
+    const cls = extractClassesAt(source, masked, attrsStart, attrsStart + badge[2].length);
     if (!RE.pillRounded.test(cls) || !RE.pillSmall.test(cls) || !RE.pillChrome.test(cls)) continue;
-    const textOnly = badge[3].replace(/<[^>]*>/g, '').trim();
+    const textOnly = badge[3].replace(/\{\s*\}/g, '').replace(/<[^>]*>/g, '').trim();
     if (!textOnly || textOnly.length > 90) continue;
     findings.push(makeFinding('slop:badge-above-h1', lineAt(starts, winStart + badge.index),
       `Pill badge <${badge[1]}> immediately precedes <h1> in hero section`));
@@ -167,24 +162,25 @@ function detectBadgeAboveH1(masked, tags, starts) {
   return findings;
 }
 
-function detectIconOnTopCardGrid(masked, tags, starts) {
+function detectIconOnTopCardGrid(source, masked, tags, starts) {
   const findings = [];
   for (const tag of tags) {
     const name = tag.tagName.toLowerCase();
     if (name !== 'div' && name !== 'ul' && name !== 'section') continue;
-    if (!RE.grid3Plus.test(extractClassesFromAttrs(masked.slice(tag.attrsStart, tag.attrsEnd)))) continue;
+    if (!RE.grid3Plus.test(extractClassesAt(source, masked, tag.attrsStart, tag.attrsEnd))) continue;
     const closeEnd = findMatchingElementEnd(masked, tag);
     if (closeEnd < 0) continue;
-    const body = masked.slice(tag.tagEnd, closeEnd);
+    const bodyMask = masked.slice(tag.tagEnd, closeEnd);
+    const bodyRaw = source.slice(tag.tagEnd, closeEnd);
     let pairs = 0;
-    for (const inner of scanOpeningTags(body)) {
+    for (const inner of scanOpeningTags(bodyMask)) {
       const innerName = inner.tagName.toLowerCase();
       if (innerName !== 'div' && innerName !== 'span') continue;
-      if (!isIconBoxClasses(extractClassesFromAttrs(body.slice(inner.attrsStart, inner.attrsEnd)))) continue;
-      const after = body.slice(inner.tagEnd, inner.tagEnd + 450).split(/<\/(?:article|li)\s*>/i)[0];
+      if (!isIconBoxClasses(extractClassesAt(bodyRaw, bodyMask, inner.attrsStart, inner.attrsEnd))) continue;
+      const after = bodyMask.slice(inner.tagEnd, inner.tagEnd + 450).split(/<\/(?:article|li)\s*>/i)[0];
       if (/<h[34]\b/i.test(after)) pairs += 1;
     }
-    const isMapped = /\.map\s*\(/.test(body);
+    const isMapped = /\.map\s*\(/.test(bodyMask);
     if (pairs >= 3 || (isMapped && pairs >= 1)) {
       findings.push(makeFinding('slop:icon-on-top-card-grid', lineAt(starts, tag.tagStart),
         `3+ column card grid repeats icon-box-above-heading cards (${isMapped ? 'mapped' : `${pairs} cards`})`));
@@ -193,44 +189,42 @@ function detectIconOnTopCardGrid(masked, tags, starts) {
   return findings;
 }
 
-function detectLoneSerifItalicHero(masked, starts) {
+function detectLoneSerifItalicHero(source, masked, starts) {
   const findings = [];
   RE.h1Block.lastIndex = 0;
   for (let m = RE.h1Block.exec(masked); m; m = RE.h1Block.exec(masked)) {
-    if (RE.fontSerif.test(extractClassesFromAttrs(m[1]))) continue;
+    const h1AttrsStart = m.index + 3;
+    if (RE.fontSerif.test(extractClassesAt(source, masked, h1AttrsStart, h1AttrsStart + m[1].length))) continue;
+    const h1BodyStart = h1AttrsStart + m[1].length + 1;
     const accents = [];
     RE.accentInline.lastIndex = 0;
     for (let a = RE.accentInline.exec(m[2]); a; a = RE.accentInline.exec(m[2])) {
-      const cls = extractClassesFromAttrs(a[2]);
+      const aAttrsStart = h1BodyStart + a.index + 1 + a[1].length;
+      const cls = extractClassesAt(source, masked, aAttrsStart, aAttrsStart + a[2].length);
       if (RE.fontSerif.test(cls) && (RE.italic.test(cls) || a[1].toLowerCase() !== 'span')) accents.push(a);
     }
-    if (accents.length !== 1) continue;
-    if (!m[2].replace(accents[0][0], '').replace(/<[^>]*>/g, '').trim()) continue;
-    findings.push(makeFinding('slop:lone-serif-italic-hero', lineAt(starts, m.index + m[0].indexOf(accents[0][0])),
+    if (accents.length !== 1 || !m[2].replace(accents[0][0], '').replace(/<[^>]*>/g, '').trim()) continue;
+    findings.push(makeFinding('slop:lone-serif-italic-hero', lineAt(starts, h1BodyStart + accents[0].index),
       'Sans-serif <h1> uses a lone font-serif italic inline accent'));
   }
   return findings;
 }
 
-function detectClassLevelSignals(masked, tags, starts) {
+function detectClassLevelSignals(source, masked, tags, starts) {
   const findings = [];
   for (const tag of tags) {
-    const attrs = masked.slice(tag.attrsStart, tag.attrsEnd);
-    const cls = extractClassesFromAttrs(attrs);
+    const cls = extractClassesAt(source, masked, tag.attrsStart, tag.attrsEnd);
     if (!cls) continue;
     const line = lineAt(starts, tag.tagStart);
-    if (!RE.roleAlert.test(attrs) && RE.accentSide.test(cls) && RE.accentColor.test(cls)) {
-      findings.push(makeFinding('slop:coloured-card-accent-border', line, 'Card uses thick coloured left/top accent border'));
-    }
-    if (RE.uppercase.test(cls) && RE.wideTracking.test(cls)) {
-      findings.push(makeFinding('slop:all-caps-label', line, 'Micro-label pairs uppercase with wide letter-spacing'));
-    }
+    const hasAlert = /\brole\s*=/.test(masked.slice(tag.attrsStart, tag.attrsEnd))
+      && RE.roleAlert.test(source.slice(tag.attrsStart, tag.attrsEnd));
+    if (!hasAlert && RE.accentSide.test(cls) && RE.accentColor.test(cls)) findings.push(makeFinding('slop:coloured-card-accent-border', line, 'Card uses thick coloured left/top accent border'));
+    if (RE.uppercase.test(cls) && RE.wideTracking.test(cls)) findings.push(makeFinding('slop:all-caps-label', line, 'Micro-label pairs uppercase with wide letter-spacing'));
     if (RE.purpleFrom.test(cls) || (RE.gradDir.test(cls) && RE.purpleStop.test(cls))
       || (RE.purpleBg.test(cls) && RE.bigBlur.test(cls)) || RE.purpleShadow.test(cls)) {
       findings.push(makeFinding('slop:purple-glow', line, 'Element uses AI-default purple/violet/indigo gradient or blur glow'));
     }
-    if (RE.backdropBlur.test(cls) && !RE.backdropNone.test(cls)
-      && RE.translucentBg.test(cls) && RE.translucentBorder.test(cls)) {
+    if (RE.backdropBlur.test(cls) && !RE.backdropNone.test(cls) && RE.translucentBg.test(cls) && RE.translucentBorder.test(cls)) {
       findings.push(makeFinding('slop:glassmorphism', line, 'Element stacks backdrop-blur with translucent background and border'));
     }
   }
@@ -240,15 +234,15 @@ function detectClassLevelSignals(masked, tags, starts) {
 function analyzeSlopDesignSignals(source, options = {}) {
   if (typeof source !== 'string') return { status: 'not_checked', checked: false, reason: 'input is not a string', findings: [] };
   if (source.trim().length === 0) return { status: 'not_checked', checked: false, reason: 'input is empty', findings: [] };
-  const masked = stripComments(source);
+  const masked = maskMarkupSource(source);
   const starts = buildLineStarts(source);
   const tags = scanOpeningTags(masked);
   const allowed = Array.isArray(options.rules) ? new Set(options.rules) : null;
   const raw = [
-    ...detectBadgeAboveH1(masked, tags, starts),
-    ...detectIconOnTopCardGrid(masked, tags, starts),
-    ...detectLoneSerifItalicHero(masked, starts),
-    ...detectClassLevelSignals(masked, tags, starts),
+    ...detectBadgeAboveH1(source, masked, tags, starts),
+    ...detectIconOnTopCardGrid(source, masked, tags, starts),
+    ...detectLoneSerifItalicHero(source, masked, starts),
+    ...detectClassLevelSignals(source, masked, tags, starts),
   ];
   const findings = (allowed ? raw.filter((f) => allowed.has(f.rule)) : raw)
     .sort((a, b) => a.line - b.line || a.rule.localeCompare(b.rule));

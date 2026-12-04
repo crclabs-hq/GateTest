@@ -169,6 +169,18 @@ describe('[GT-F.134] analyzeSlopDesignSignals — 7 measured AI-slop control pai
     assert.deepEqual(filtered.findings.map((f) => f.rule), ['slop:all-caps-label']);
   });
 
+  it('handles quoted delimiters and commented expressions via canonical source-strip', () => {
+    const pos = analyzeSlopDesignSignals('<span title="a > b" className={cn("a } b", "uppercase tracking-widest")}>Tag</span>');
+    assert.deepEqual(pos.findings.map((f) => f.rule), ['slop:all-caps-label']);
+
+    const neg = analyzeSlopDesignSignals([
+      'const doc = `\n  <div className="bg-violet-500/20 blur-3xl" />\n`;',
+      '<div className={/* "backdrop-blur-md bg-white/10 border border-white/20" */ "bg-white"}>Clean</div>',
+    ].join('\n'));
+    assert.equal(neg.status, 'checked');
+    assert.deepEqual(neg.findings, []);
+  });
+
   it('runs real-site smoke check across website/app/page.tsx and website/app/components/', () => {
     const repoRoot = path.resolve(__dirname, '..');
     const pageFile = path.join(repoRoot, 'website', 'app', 'page.tsx');
