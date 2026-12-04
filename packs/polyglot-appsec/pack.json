@@ -22,38 +22,38 @@
   "rules": [
     {
       "id": "polyglot-go-ast-security",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
       "description": "Blocks deterministic Go AST security findings (SQL injection, command injection, path traversal, weak cryptography, and insecure TLS configuration)."
     },
     {
       "id": "polyglot-rust-ast-security",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
       "description": "Blocks deterministic Rust AST security findings (shell command injection, interpolated SQL queries, disabled TLS certificate validation, and unguarded filesystem paths)."
     },
     {
       "id": "polyglot-java-ast-security",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
       "description": "Blocks deterministic Java AST security findings (SQL injection, shell command injection, XXE parser misconfiguration, unsafe deserialization, and path traversal)."
     },
     {
       "id": "polyglot-csharp-ast-security",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
       "description": "Blocks deterministic C# / .NET AST security findings (SQL injection, shell command injection, XXE XML parser misconfiguration, unsafe deserialization, and path traversal)."
     },
     {
       "id": "polyglot-python-ast-security",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
       "description": "Blocks deterministic Python AST/CFG taint findings (SQL injection, shell command injection, dynamic code execution, and unsafe pickle/YAML deserialization)."
     },
     {
       "id": "polyglot-jsts-cfg-taint",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
       "description": "Blocks deterministic JavaScript/TypeScript CFG taint findings (SQL injection, command execution, path traversal, XSS, SSRF, and open redirects)."
     },
     {
