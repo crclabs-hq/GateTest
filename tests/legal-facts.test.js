@@ -59,7 +59,7 @@ describe('legal facts match the code that enforces them', () => {
   });
 
   it('modules the hosted engine refuses to run', () => {
-    const literal = extract('website/app/lib/cli-engine-runner.js', /HOSTED_UNSAFE_MODULES\s*=\s*(\[[^\]]+\])/);
+    const literal = extract('src/core/hosted-mode.js', /HOSTED_UNSAFE_MODULES\s*=\s*Object\.freeze\((\[[^\]]+\])\)/);
     const fromCode = JSON.parse(literal.replace(/'/g, '"'));
     assert.deepStrictEqual([...facts.HOSTED_UNSAFE_MODULES], fromCode);
   });
