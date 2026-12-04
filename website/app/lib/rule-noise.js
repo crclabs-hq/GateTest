@@ -17,6 +17,7 @@
  */
 
 const { classRuleCounts, isPooledClass, classListAvailable, CLASS_LIST_NOT_CHECKED } = require('../../../src/core/rule-identity');
+const { computeActedOnRate } = require('../../../src/core/acted-on-rate');
 
 const MIN_SCANS = 5;
 const DEFAULT_MIN_SILENCED_RATE = 0.2; // the Fifty, move 08: "retire any rule above 20%"
@@ -104,14 +105,16 @@ function aggregateRuleNoise(rows, opts = {}) {
     const rules = classRuleCounts(row && row.rules);
     if (rules.length === 0) continue;
     scans++;
-    for (const { id, fired, silenced } of rules) {
-      if (fired + silenced === 0) continue;
+    for (const { id, fired, silenced, fixed = 0, dismissed = 0 } of rules) {
+      if (fired + silenced + fixed + dismissed === 0) continue;
       if (isPooledClass(id)) { pooled.add(id); continue; }
-      const e = byRule.get(id) || { id, module: id.split(':')[0], scans: 0, scansSilenced: 0, fired: 0, silenced: 0 };
+      const e = byRule.get(id) || { id, module: id.split(':')[0], scans: 0, scansSilenced: 0, fired: 0, silenced: 0, fixed: 0, dismissed: 0 };
       e.scans++;
       if (silenced > 0) e.scansSilenced++;
       e.fired += fired;
       e.silenced += silenced;
+      e.fixed += fixed;
+      e.dismissed += dismissed;
       byRule.set(id, e);
     }
   }
@@ -121,6 +124,8 @@ function aggregateRuleNoise(rows, opts = {}) {
     silencedRate: e.fired + e.silenced > 0 ? e.silenced / (e.fired + e.silenced) : 0,
     // Repos-as-scans that silenced it, over scans it appeared in.
     silencedScanRate: e.scans > 0 ? e.scansSilenced / e.scans : 0,
+    // Acted-on rate: fixed / (fixed + dismissed), or null (not checked) when 0 outcomes.
+    actedOnRate: computeActedOnRate({ fixed: e.fixed, dismissed: e.dismissed }).actedOnRate,
     thin: e.scans < minScans,
   }));
   rules.sort((a, b) => {
@@ -155,6 +160,7 @@ function noisePublication(agg, opts = {}) {
       module: r.module,
       sampleSize,
       silencedRate: r.silencedRate,
+      actedOnRate: r.actedOnRate ?? null,
       candidate: !r.thin && sampleSize >= floor && r.silencedRate > rate,
     };
   });
