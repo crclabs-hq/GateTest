@@ -33,7 +33,7 @@ const AST_CHECK_IDS = Object.freeze({
 
 class JavaModule extends BaseModule {
   constructor() {
-    super('java', 'Java Checks — SQL/LDAP/XPath/CMD injection, XSS, XXE, deserialization, path traversal, weak crypto/hash/random, insecure cookies, trust boundary');
+    super('java', 'Java Checks — SQL concatenation, empty catches, unsafe deserialization, ECB ciphers, String ==, broad catches');
   }
 
   async run(result, config) {
