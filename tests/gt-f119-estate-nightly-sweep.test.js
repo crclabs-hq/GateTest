@@ -31,7 +31,7 @@ describe('GT-F.119 validateEstateRegistry', () => {
   it('POSITIVE: validates canonical multi-host entries and separates disabled repos', () => {
     const registry = [
       makeEntry({ repo: 'ccantynz/gatetest', host: 'merjax', suite: 'quick' }),
-      makeEntry({ repo: 'ccantynz/tallrig', host: 'gluecron', suite: 'deterministic', ownerEmail: '' }),
+      makeEntry({ repo: 'ccantynz/tallrig', host: 'merjax', suite: 'deterministic', ownerEmail: '' }),
       makeEntry({ repo: 'ccantynz/paused', host: 'github', suite: 'standard', enabled: false, ownerHandle: '' }),
     ];
     const out = validateEstateRegistry(registry);
