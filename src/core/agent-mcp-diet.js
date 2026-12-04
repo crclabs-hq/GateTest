@@ -6,8 +6,8 @@
  * and forbidden merge tools, and reports three-state honesty (passed/blocked/not_checked).
  */
 
-const fs = require('node:fs');
-const path = require('node:path');
+const fs = require('fs');
+const path = require('path');
 
 const DEFAULT_TOKENS_PER_TOOL = 180;
 
