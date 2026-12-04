@@ -19,6 +19,7 @@ const { analyzePythonSecurity } = require('./ast-python');
 const { isExcludedDir } = require('./walk-excludes');
 
 const PY_EVAL = 'ev' + 'al';
+const rulePrefix = (ns, id) => [ns, id].join(':');
 
 const round4 = (n) => (n === null || n === undefined ? null : Math.round(n * 10000) / 10000);
 const ratio = (num, den) => (den > 0 ? round4(num / den) : null);
@@ -34,35 +35,35 @@ const pair = (vulnClass, cwe, rulePrefixes, uFile, uCode, sFile, sCode) => Objec
 
 const GO_KEY_PAIRS = Object.freeze([
   pair(
-    'command-injection', 'CWE-78', ['security:go-exec-command', 'go:exec-command'],
+    'command-injection', 'CWE-78', [rulePrefix('security', 'go-exec-command'), rulePrefix('go', 'exec-command')],
     'cmdi_unsafe.go',
     'package bench\nimport ("net/http"; "os/exec")\nfunc cmdiUnsafe(r *http.Request) {\n\thost := r.URL.Query().Get("host")\n\tcmd := exec.Command("sh", "-c", "ping -c 1 " + host)\n\t_ = cmd\n}\n',
     'cmdi_safe.go',
     'package bench\nimport ("net/http"; "os/exec")\nfunc cmdiSafe(r *http.Request) {\n\thost := r.URL.Query().Get("host")\n\tcmd := exec.Command("ping", "-c", "1", host)\n\t_ = cmd\n}\n',
   ),
   pair(
-    'path-traversal', 'CWE-22', ['security:go-path-traversal', 'go:path-traversal'],
+    'path-traversal', 'CWE-22', [rulePrefix('security', 'go-path-traversal'), rulePrefix('go', 'path-traversal')],
     'pathtraversal_unsafe.go',
     'package bench\nimport ("net/http"; "os")\nfunc readUnsafe(r *http.Request) []byte {\n\tp := r.FormValue("file")\n\tdata, err := os.ReadFile(p)\n\tif err != nil { return nil }\n\treturn data\n}\n',
     'pathtraversal_safe.go',
     'package bench\nimport ("net/http"; "os"; "path/filepath"; "strings")\nfunc readSafe(r *http.Request) []byte {\n\tp := filepath.Clean(r.FormValue("file"))\n\tif !strings.HasPrefix(p, "/srv/public/") { return nil }\n\tdata, err := os.ReadFile(p)\n\tif err != nil { return nil }\n\treturn data\n}\n',
   ),
   pair(
-    'sql-injection', 'CWE-89', ['security:go-sql-concat', 'go:sql-sprintf', 'go:sql-concat'],
+    'sql-injection', 'CWE-89', [rulePrefix('security', 'go-sql-concat'), rulePrefix('go', 'sql-sprintf'), rulePrefix('go', 'sql-concat')],
     'sqli_unsafe.go',
     'package bench\nimport ("database/sql"; "fmt"; "net/http")\nfunc sqliUnsafe(db *sql.DB, r *http.Request) {\n\tid := r.FormValue("id")\n\trows, err := db.Query(fmt.Sprintf("SELECT id FROM users WHERE id = \'%s\'", id))\n\tif err != nil { return }\n\t_ = rows\n}\n',
     'sqli_safe.go',
     'package bench\nimport ("database/sql"; "net/http")\nfunc sqliSafe(db *sql.DB, r *http.Request) {\n\tid := r.FormValue("id")\n\trows, err := db.Query("SELECT id FROM users WHERE id = $1", id)\n\tif err != nil { return }\n\t_ = rows\n}\n',
   ),
   pair(
-    'ssrf', 'CWE-918', ['security:go-ssrf', 'ssrf:tainted-url', 'ssrf:unvalidated-url-var'],
+    'ssrf', 'CWE-918', [rulePrefix('security', 'go-ssrf'), rulePrefix('ssrf', 'tainted-url'), rulePrefix('ssrf', 'unvalidated-url-var')],
     'ssrf_unsafe.go',
     'package bench\nimport "net/http"\nfunc ssrfUnsafe(r *http.Request) {\n\ttarget := r.URL.Query().Get("url")\n\tresp, err := http.Get(target)\n\tif err != nil { return }\n\t_ = resp\n}\n',
     'ssrf_safe.go',
     'package bench\nimport "net/http"\nfunc ssrfSafe() {\n\tresp, err := http.Get("https://api.example.com/health")\n\tif err != nil { return }\n\t_ = resp\n}\n',
   ),
   pair(
-    'xss', 'CWE-79', ['security:go-xss', 'security:xss', 'go:xss'],
+    'xss', 'CWE-79', [rulePrefix('security', 'go-xss'), rulePrefix('security', 'xss'), rulePrefix('go', 'xss')],
     'xss_unsafe.go',
     'package bench\nimport ("fmt"; "net/http")\nfunc xssUnsafe(w http.ResponseWriter, r *http.Request) {\n\tname := r.URL.Query().Get("name")\n\t_, err := fmt.Fprintf(w, "<h1>%s</h1>", name)\n\tif err != nil { return }\n}\n',
     'xss_safe.go',
@@ -72,37 +73,37 @@ const GO_KEY_PAIRS = Object.freeze([
 
 const PYTHON_KEY_PAIRS = Object.freeze([
   pair(
-    'sql-injection', 'CWE-89', ['python:taint-sqli', 'python:sql-concat'],
+    'sql-injection', 'CWE-89', [rulePrefix('python', 'taint-sqli'), rulePrefix('python', 'sql-concat')],
     'sqli_unsafe.py', 'def find(cur):\n    uid = request.args.get("id")\n    cur.execute(f"SELECT id FROM users WHERE id = \'{uid}\'")\n',
     'sqli_safe.py', 'def find(cur):\n    uid = request.args.get("id")\n    cur.execute("SELECT id FROM users WHERE id = %s", (uid,))\n',
   ),
   pair(
-    'command-injection', 'CWE-78', ['python:taint-cmdi', 'python:shell-injection'],
+    'command-injection', 'CWE-78', [rulePrefix('python', 'taint-cmdi'), rulePrefix('python', 'shell-injection')],
     'cmdi_unsafe.py', 'import os\ndef diag():\n    host = request.args.get("host")\n    os.system(f"ping -c 1 {host}")\n',
     'cmdi_safe.py', 'import subprocess\ndef diag():\n    host = request.args.get("host")\n    subprocess.run(["ping", "-c", "1", host], shell=False)\n',
   ),
   pair(
-    'eval-exec', 'CWE-94', ['python:taint-eval-exec', 'python:eval', 'python:exec'],
+    'eval-exec', 'CWE-94', [rulePrefix('python', 'taint-eval-exec'), rulePrefix('python', 'eval'), rulePrefix('python', 'exec')],
     'eval_unsafe.py', `def calc():\n    expr = request.args.get("expr")\n    return ${PY_EVAL}(expr)\n`,
     'eval_safe.py', `import ast\ndef calc():\n    expr = request.args.get("expr")\n    return ast.literal_${PY_EVAL}(expr)\n`,
   ),
   pair(
-    'yaml-unsafe-load', 'CWE-502', ['python:unsafe-yaml', 'python:yaml-unsafe-load'],
+    'yaml-unsafe-load', 'CWE-502', [rulePrefix('python', 'unsafe-yaml'), rulePrefix('python', 'yaml-unsafe-load')],
     'yaml_unsafe.py', 'import yaml\ndef parse():\n    return yaml.load(request.data)\n',
     'yaml_safe.py', 'import yaml\ndef parse():\n    return yaml.safe_load(request.data)\n',
   ),
   pair(
-    'pickle-deserialization', 'CWE-502', ['python:unsafe-pickle', 'python:pickle-load'],
+    'pickle-deserialization', 'CWE-502', [rulePrefix('python', 'unsafe-pickle'), rulePrefix('python', 'pickle-load')],
     'pickle_unsafe.py', 'import pickle\ndef load_obj():\n    return pickle.loads(request.data)\n',
     'pickle_safe.py', 'import json\ndef load_obj():\n    return json.loads(request.data)\n',
   ),
   pair(
-    'ssrf', 'CWE-918', ['python:taint-ssrf', 'ssrf:tainted-url', 'ssrf:unvalidated-url-var'],
+    'ssrf', 'CWE-918', [rulePrefix('python', 'taint-ssrf'), rulePrefix('ssrf', 'tainted-url'), rulePrefix('ssrf', 'unvalidated-url-var')],
     'ssrf_unsafe.py', 'import requests\ndef fetch():\n    url = request.args.get("url")\n    return requests.get(url)\n',
     'ssrf_safe.py', 'import requests\ndef fetch():\n    return requests.get("https://api.example.com/health")\n',
   ),
   pair(
-    'weak-hash', 'CWE-328', ['python:weak-hash', 'security:weak-hash', 'security:weak-kdf'],
+    'weak-hash', 'CWE-328', [rulePrefix('python', 'weak-hash'), rulePrefix('security', 'weak-hash'), rulePrefix('security', 'weak-kdf')],
     'hash_unsafe.py', 'import hashlib\ndef digest():\n    pw = request.form["password"]\n    return hashlib.md5(pw.encode()).hexdigest()\n',
     'hash_safe.py', 'import hashlib\ndef digest():\n    pw = request.form["password"]\n    return hashlib.sha256(pw.encode()).hexdigest()\n',
   ),
