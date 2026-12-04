@@ -6,7 +6,7 @@ const { stripStringsAndComments } = require('./source-strip');
 
 const MAX_MOTION_MS = 300;
 const UI_FILE_EXTENSIONS = new Set(['.css', '.scss', '.tsx', '.jsx']);
-const SKIP_DIRS = new Set(['node_modules', '.next', '.git', 'dist', 'build', 'coverage']);
+const { isExcludedDir } = require('./walk-excludes');
 
 const UI_TASTE_RULES = Object.freeze([
   Object.freeze({ id: 'ui-taste:no-transition-all', severity: 'high', summary: 'Disallow transition-all; animate explicit properties.' }),
@@ -205,7 +205,7 @@ function checkUiFile(filePath) {
 
 function walkUiFiles(dirPath, out = []) {
   for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
-    if (SKIP_DIRS.has(entry.name)) continue;
+    if (isExcludedDir(entry.name)) continue;
     const full = path.join(dirPath, entry.name);
     if (entry.isDirectory()) walkUiFiles(full, out);
     else if (entry.isFile() && UI_FILE_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) out.push(full);
