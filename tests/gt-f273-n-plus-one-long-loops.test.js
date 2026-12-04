@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const NPlusOneModule = require('../src/modules/n-plus-one');
+const { assertGrowsLinearly } = require('./helpers/growth-guard');
 
 async function scan(body, file = 'src/service.ts') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-f273-'));
@@ -154,18 +155,19 @@ describe('nPlusOne — long loop bodies ([GT-F.273] / KI 211)', () => {
       '    await prisma.user.findUnique({ where: { id: u.id } });',
       // Intentionally unclosed loop and function braces
     ].join('\n');
-    const t0 = Date.now();
-    const hits = await scan(unclosedLoop);
-    const elapsed = Date.now() - t0;
-    assert.deepEqual(hits, []);
-    assert.ok(elapsed < 2000, `expected linear-time scan (<2000ms), took ${elapsed}ms`);
+    assert.deepEqual(await scan(unclosedLoop), []);
 
-    // Adversarial: 2,500 consecutive unclosed braced & braceless loops
+    // Adversarial: 2,500 consecutive unclosed braced & braceless loops stay quiet
     const adversarial = Array.from({ length: 1250 }, (_, i) => `for (const a${i} of xs) {\nfor (const b${i} of ys)`).join('\n');
-    const t1 = Date.now();
-    const advHits = await scan(adversarial);
-    const advElapsed = Date.now() - t1;
-    assert.deepEqual(advHits, []);
-    assert.ok(advElapsed < 2000, `expected linear-time scan on adversarial input (<2000ms), took ${advElapsed}ms`);
+    assert.deepEqual(await scan(adversarial), []);
+
+    // Scaling guard: measure CPU growth across 8x input size (not a wall-clock ceiling)
+    const mod = new NPlusOneModule();
+    await assertGrowsLinearly(assert, 'nPlusOne unclosed nested loops', (n) => {
+      const lines = Array.from({ length: n }, (_, i) => (i % 2 === 0 ? `for (const a${i} of xs) {` : `for (const b${i} of ys)`));
+      return () => {
+        mod._findLoopRanges(lines, false);
+      };
+    }, { sizes: [400, 3200] });
   });
 });
