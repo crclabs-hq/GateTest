@@ -8,6 +8,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { maskSource, literalKindAt } = require('./source-strip');
 
 const MIGRATION_FILE_RE = /^(\d{4})_([a-z0-9_]+)\.sql$/;
 const SQL_BLOCK_COMMENT_RE = /\/\*[\s\S]*?\*\//g;
@@ -189,34 +190,6 @@ function planPendingMigrations(options = {}) {
   return { status: 'PASSED', upToDate: pending.length === 0, currentVersion: indexed.maxVersion, targetVersion, pending, applied: compared.applied, drifted: [], missing: [], violations: [] };
 }
 
-function stripSourceComments(source) {
-  let out = '';
-  let quote = null;
-  for (let i = 0; i < source.length; i += 1) {
-    const ch = source[i];
-    const next = source[i + 1];
-    if (quote) {
-      out += ch;
-      if (ch === '\\' && i + 1 < source.length) { out += next; i += 1; } else if (ch === quote) quote = null;
-    } else if (ch === '/' && next === '/') {
-      while (i < source.length && source[i] !== '\n') { out += ' '; i += 1; }
-      if (i < source.length) out += '\n';
-    } else if (ch === '/' && next === '*') {
-      out += '  ';
-      i += 2;
-      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) {
-        out += source[i] === '\n' ? '\n' : ' ';
-        i += 1;
-      }
-      if (i < source.length) { out += '  '; i += 1; }
-    } else {
-      if (ch === '\'' || ch === '"' || ch === '`') quote = ch;
-      out += ch;
-    }
-  }
-  return out.replace(SQL_COMMENT_LINE_RE, (m) => m.replace(/[^\n]/g, ' '));
-}
-
 function normalizePosixPath(filePath) {
   return String(filePath).replace(/\\/g, '/').replace(/^\.\//, '');
 }
@@ -235,15 +208,18 @@ function auditInlineDdlSprawl(sourceFiles) {
     const normalizedPath = normalizePosixPath(entry.path);
     if (CANONICAL_MIGRATIONS_RE.test(normalizedPath)) continue;
     scannedCount += 1;
-    const stripped = stripSourceComments(entry.content);
-    const lines = entry.content.split(/\r?\n/);
+    const rawLines = entry.content.split(/\r?\n/);
+    const maskedLines = maskSource(entry.content, normalizedPath).split(/\r?\n/);
+    const sqlCleaned = entry.content.replace(SQL_COMMENT_LINE_RE, (m) => m.replace(/[^\n\r]/g, ' '));
     INLINE_CREATE_TABLE_RE.lastIndex = 0;
-    let match = INLINE_CREATE_TABLE_RE.exec(stripped);
-    while (match !== null) {
-      const line = stripped.slice(0, match.index).split('\n').length;
-      const snippet = (lines[line - 1] || '').trim().slice(0, 120);
+    for (let match = INLINE_CREATE_TABLE_RE.exec(sqlCleaned); match !== null; match = INLINE_CREATE_TABLE_RE.exec(sqlCleaned)) {
+      const prevNl = match.index > 0 ? sqlCleaned.lastIndexOf('\n', match.index - 1) : -1;
+      const line = sqlCleaned.slice(0, match.index).split('\n').length;
+      const col = match.index - (prevNl + 1);
+      const kind = literalKindAt(rawLines, maskedLines, line - 1, col);
+      if (kind === 'comment' || kind === 'regex') continue;
+      const snippet = (rawLines[line - 1] || '').trim().slice(0, 120);
       sprawlSites.push({ path: normalizedPath, line, table: match[1] || null, snippet });
-      match = INLINE_CREATE_TABLE_RE.exec(stripped);
     }
   }
   return { status: sprawlSites.length > 0 ? 'BLOCKED' : 'PASSED', sprawlSites, scannedCount };
