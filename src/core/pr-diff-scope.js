@@ -10,7 +10,7 @@
  *   3. Refuse silent two-dot or whole-repo fallback: report `not_checked`.
  */
 
-const { execFileSync } = require('child_process');
+const { gitSync } = require('./hosted-mode');
 
 const SAFE_REF_RE = /^[A-Za-z0-9_./@~^{}+-]+$/;
 const MAX_REF_LENGTH = 255;
@@ -161,8 +161,8 @@ function buildSafeGitEnv() {
 
 function runGit(repoDir, args) {
   try {
-    const out = execFileSync('git', [...SAFE_GIT_FLAGS, ...args], {
-      cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    const out = gitSync([...SAFE_GIT_FLAGS, ...args], {
+      hosted: false, cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 10000, maxBuffer: 32 * 1024 * 1024, env: buildSafeGitEnv(),
     });
     return { ok: true, out };
