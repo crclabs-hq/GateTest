@@ -53,7 +53,8 @@ describe('GT-F.149: auditRunnerEnvIsolation', () => {
       DATABASE_URL: `postgres://admin:${secretVal}@prod-db.internal:5432/app`,
       PROD_DATABASE_URL: secretVal,
       PGPASSWORD: secretVal,
-      OPENAI_API_KEY: secretVal,
+      AI_PROVIDER_API_KEY: secretVal,
+      THIRD_PARTY_API_KEY: secretVal,
       ANTHROPIC_API_KEY: secretVal,
       CLOUDFLARE_API_TOKEN: secretVal,
       SESSION_SECRET: secretVal,
@@ -65,7 +66,7 @@ describe('GT-F.149: auditRunnerEnvIsolation', () => {
     }, { forbiddenKeys: ['CUSTOM_VAULT_KEY'] });
 
     assert.equal(res.status, STATUS.BLOCKED);
-    assert.equal(res.findings.length, 12);
+    assert.equal(res.findings.length, 13);
     assert.ok(!JSON.stringify(res).includes(secretVal), 'secret value leaked into audit result');
     const codes = new Set(res.findings.map((f) => f.code));
     assert.ok(codes.has('ENV_PROD_DATABASE_URL'));

@@ -17,7 +17,7 @@ const MAX_AUDIT_FILE_BYTES = 512 * 1024;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 
 const DEFAULT_FORBIDDEN_KEYS = Object.freeze([
-  'PROD_DATABASE_URL', 'PGPASSWORD', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY',
+  'PROD_DATABASE_URL', 'PGPASSWORD', 'ANTHROPIC_API_KEY', 'AI_PROVIDER_API_KEY',
   'CLOUDFLARE_API_TOKEN', 'SESSION_SECRET', 'JWT_SECRET', 'SIGNING_PRIVATE_KEY',
   'CRON_SECRET', 'VAULT_MASTER_KEY', 'DEPLOY_TOKEN', 'BILLING_SECRET_KEY',
   'PAYMENT_API_KEY', 'PAYMENT_SECRET_KEY',
@@ -62,7 +62,7 @@ function auditRunnerEnvIsolation(envMap, options = {}) {
       }
       continue;
     }
-    if (forbiddenKeys.has(upper) || forbiddenPrefixes.some((p) => upper.startsWith(p))) {
+    if (forbiddenKeys.has(upper) || upper.endsWith('_API_KEY') || forbiddenPrefixes.some((p) => upper.startsWith(p))) {
       findings.push({ code: 'ENV_FORBIDDEN_CREDENTIAL', key, message: `Forbidden production credential key present: ${key}` });
       continue;
     }
