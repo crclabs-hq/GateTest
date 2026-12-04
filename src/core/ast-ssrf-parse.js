@@ -8,6 +8,7 @@
  */
 
 const path = require('path');
+const { normalizeTsControlFlow, declKind } = require('./ast-ssrf-ts-loops');
 
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.jsx']);
@@ -106,7 +107,7 @@ function normalizeTs(node, sf, ts) {
     return { type: 'ArrayPattern', elements: node.elements.map((e) => (ts.isBindingElement(e) ? normalizeTs(e.name, sf, ts) : null)), loc };
   }
   if (ts.isVariableStatement(node)) {
-    return { type: 'VariableDeclaration', declarations: node.declarationList.declarations.map((d) => ({ type: 'VariableDeclarator', id: normalizeTs(d.name, sf, ts), init: normalizeTs(d.initializer, sf, ts), loc: tsLoc(sf, d) })), loc };
+    return { type: 'VariableDeclaration', kind: declKind(node.declarationList, ts), declarations: node.declarationList.declarations.map((d) => ({ type: 'VariableDeclarator', id: normalizeTs(d.name, sf, ts), init: normalizeTs(d.initializer, sf, ts), loc: tsLoc(sf, d) })), loc };
   }
   if (ts.isExpressionStatement(node)) return { type: 'ExpressionStatement', expression: normalizeTs(node.expression, sf, ts), loc };
   if (ts.isBlock(node)) return { type: 'BlockStatement', body: node.statements.map((s) => normalizeTs(s, sf, ts)).filter(Boolean), loc };
@@ -123,7 +124,7 @@ function normalizeTs(node, sf, ts) {
   if (ts.isTryStatement(node)) {
     return { type: 'TryStatement', block: normalizeTs(node.tryBlock, sf, ts), handler: node.catchClause ? { body: normalizeTs(node.catchClause.block, sf, ts) } : null, finalizer: normalizeTs(node.finallyBlock, sf, ts), loc };
   }
-  return null;
+  return normalizeTsControlFlow(node, sf, ts, normalizeTs, loc);
 }
 
 function parseProgram(code, filePath, options = {}) {

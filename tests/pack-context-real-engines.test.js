@@ -184,10 +184,15 @@ describe('security-baseline-ratchet on the real NodeGoat SARIF', () => {
 
 describe('iac-policy-suite on real Terraform from TerraGoat', () => {
   const eng = engine('iac-policy-suite');
-  it('BLOCKED on an open security group in ec2.tf', () => {
+  it('flags open security group in ec2.tf as ADVISORY when unproven and BLOCKED when proven in ledger', () => {
     const r = eng.auditIacDirectory(path.join(FX, 'iac'));
-    assert.equal(r.verdict, 'BLOCKED');
+    assert.equal(r.verdict, 'ADVISORY');
+    assert.equal(r.summary.blocked, 0);
     assert.ok(r.findings.some((f) => f.ruleId === 'tf-open-security-group'));
+    const ledger = { rules: [{ ruleId: 'tf-open-security-group', tp: 200, fp: 0, controlPairs: 1 }] };
+    const proven = eng.auditIacDirectory(path.join(FX, 'iac'), { ledger });
+    assert.equal(proven.verdict, 'BLOCKED');
+    assert.ok(proven.summary.blocked >= 1);
   });
   it('a directory with no IaC is NOT CHECKED, never PASSED', () => {
     const d = tempDir();

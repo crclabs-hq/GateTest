@@ -21,6 +21,7 @@
 const { ParseIndex } = require('./parse-index');
 const { analyzeJsTaint } = require('./cfg-taint');
 const { analyzeSsrfAst } = require('./ast-ssrf');
+const { notCheckedMessage } = require('./ast-ssrf-checks');
 const { analyzeJsTlsBypasses } = require('./ast-tls-bypass');
 const { findAstReconstructedSecrets } = require('./ast-secrets');
 const { analyzeJsCookieSecurity } = require('./ast-cookie-security');
@@ -206,6 +207,9 @@ function analyzeDocument(uri, text, languageIdOrIndex, parseIndexArg) {
         suggestion: 'Validate target hostname against an explicit allowlist before issuing the request.',
         proofKind: 'ast-ssrf',
       });
+    }
+    if (ssrfRes && ssrfRes.notChecked) {
+      push({ line: ssrfRes.notChecked.lines[0] || 1, severity: 'info', code: 'ssrf:not-checked', message: notCheckedMessage('This file', ssrfRes.notChecked), proofKind: 'ast-ssrf' });
     }
   } catch (err) {
     void err;

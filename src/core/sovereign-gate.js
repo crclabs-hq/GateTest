@@ -28,6 +28,7 @@ const { generateAibom, summarizeAibom } = require('./aibom-cyclonedx');
 const { buildMergeAttestation, signMergeAttestation } = require('./merge-attestation');
 const { buildSovereignSarif } = require('./sovereign-sarif');
 const { detectPolyglotLanguage, analyzePolyglotSource } = require('./sovereign-polyglot-dispatch');
+const { buildTerraformDirectoryContexts } = require('./terraform-iac-prover');
 
 const JS_TS_EXTS = new Set(['.js', '.cjs', '.mjs', '.ts', '.tsx', '.jsx']);
 const BASH_EXTS = new Set(['.sh', '.bash']);
@@ -167,7 +168,7 @@ function walkRepoFiles(rootReal, maxFiles, notChecked) {
   return collected;
 }
 
-function analyzeSingleFile(entry, source, notChecked) {
+function analyzeSingleFile(entry, source, notChecked, tfCtx) {
   const { rel, kind } = entry;
   if (kind === 'js') {
     const res = analyzeJsTaint(source, rel);
@@ -225,7 +226,15 @@ function analyzeSingleFile(entry, source, notChecked) {
     }));
   }
   if (kind.startsWith('polyglot:')) {
-    const res = analyzePolyglotSource(source, rel, { languageId: kind.slice(9) });
+    const langId = kind.slice(9);
+    const polyOpts = langId === 'terraform' && tfCtx
+      ? {
+        languageId: langId,
+        terraformAst: tfCtx.parsedByPath.get(rel),
+        terraformDirectoryContext: tfCtx.contextsByDir.get(path.posix.dirname(rel)),
+      }
+      : { languageId: langId };
+    const res = analyzePolyglotSource(source, rel, polyOpts);
     if (res.verdict === 'NOT CHECKED') {
       notChecked.push({ path: rel, reason: res.reason || 'polyglot prover unavailable' });
       return [];
@@ -283,6 +292,7 @@ function buildNotCheckedReport(dir, reason) {
   return {
     verdict: 'NOT_CHECKED',
     exitCode: 2,
+    reason,
     summary: {
       dir: dir ? path.resolve(dir) : null, filesScanned: 0, totalFindings: 0,
       blockingCount: 0, advisoryCount: 0, notCheckedCount: 1, allowVerifiedProvers: false,
@@ -319,13 +329,21 @@ function runSovereignGate(options = {}) {
   const entries = walkRepoFiles(rootReal, maxFiles, notChecked);
   let filesScanned = 0;
 
+  const loaded = [];
   for (const entry of entries) {
     const source = readBoundedFile(entry.full, entry.rel, maxBytes, notChecked);
-    if (source === null) continue;
+    if (source !== null) loaded.push({ entry, source });
+  }
+  const tfInputs = loaded
+    .filter(({ entry }) => entry.kind === 'polyglot:terraform')
+    .map(({ entry, source }) => ({ relPath: entry.rel, content: source }));
+  const tfCtx = tfInputs.length > 0 ? buildTerraformDirectoryContexts(tfInputs) : null;
+
+  for (const { entry, source } of loaded) {
     // A file counts as scanned only if its prover actually ran on it: an
     // unparsed file adds a notChecked entry and is not "scanned" (Doctrine 1).
     const before = notChecked.length;
-    try { rawFindings.push(...analyzeSingleFile(entry, source, notChecked)); } catch (err) {
+    try { rawFindings.push(...analyzeSingleFile(entry, source, notChecked, tfCtx)); } catch (err) {
       notChecked.push({ path: entry.rel, reason: `prover error: ${err.message}` });
     }
     if (notChecked.length === before) filesScanned += 1;
@@ -370,11 +388,15 @@ function runSovereignGate(options = {}) {
   sortFindings(blockingFindings);
   sortFindings(advisoryFindings);
 
-  // Four states: findings that do not block are ADVISORY, never PASSED (Doctrine 1, 16).
+  // Four states: 0 scanned files is never PASSED; unproven findings are ADVISORY (Doctrine 1, 16).
+  if (filesScanned === 0 && notChecked.length === 0) {
+    notChecked.push({ path: '.', reason: 'No supported source or IaC files scanned in target directory' });
+  }
   const verdict = blockingFindings.length > 0
     ? 'BLOCKED'
-    : (notChecked.length > 0 ? 'NOT_CHECKED' : (advisoryFindings.length > 0 ? 'ADVISORY' : 'PASSED'));
+    : (notChecked.length > 0 || filesScanned === 0 ? 'NOT_CHECKED' : (advisoryFindings.length > 0 ? 'ADVISORY' : 'PASSED'));
   const exitCode = verdict === 'BLOCKED' ? 1 : (verdict === 'NOT_CHECKED' ? 2 : 0);
+  const reason = verdict === 'NOT_CHECKED' && notChecked[0] ? notChecked[0].reason : null;
 
   const aibom = generateAibom(rootReal);
   const aibomSummary = summarizeAibom(aibom);
@@ -382,7 +404,7 @@ function runSovereignGate(options = {}) {
   if (aibomOut) artifacts.aibom = writeJsonAtomic(aibomOut, aibom);
 
   const report = {
-    verdict, exitCode,
+    verdict, exitCode, reason,
     summary: {
       dir: rootReal, filesScanned, totalFindings: findings.length,
       blockingCount: blockingFindings.length, advisoryCount: advisoryFindings.length,

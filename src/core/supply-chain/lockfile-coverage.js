@@ -47,9 +47,9 @@ const WALK_EXTENSIONS = ['.json', '.lock', '.lockb', '.lockfile', '.yaml', '.sum
 const FAMILIES = [
   { ecosystem: 'npm', label: 'npm', match: (b) => b === 'package.json', declares: (t) => npmDeclares(t) },
   { ecosystem: 'PyPI', label: 'PyPI', match: (b) => /^requirements[^/]*\.txt$/.test(b) || b === 'pyproject.toml' || b === 'Pipfile',
-    declares: (t, b) => (b === 'pyproject.toml' ? /\bdependencies\s*=/.test(t) : b === 'Pipfile' ? /^\[packages\]/m.test(t) : /^\s*[A-Za-z0-9]/m.test(t)) },
+    declares: (t, b) => (b === 'pyproject.toml' ? pyprojectDeclares(t) : b === 'Pipfile' ? /^\[packages\]/m.test(t) : /^\s*[A-Za-z0-9]/m.test(t)) },
   { ecosystem: 'Go', label: 'Go', match: (b) => b === 'go.mod', declares: (t) => /^\s*require\b/m.test(t) },
-  { ecosystem: 'crates.io', label: 'Rust', match: (b) => b === 'Cargo.toml', declares: (t) => /^\[(?:workspace\.|dev-|build-)?dependencies/m.test(t) },
+  { ecosystem: 'crates.io', label: 'Rust', match: (b) => b === 'Cargo.toml', declares: (t) => /^\[(?:target\.[^\]]*\.)?(?:workspace\.|dev-|build-)?dependencies/m.test(t) },
   { ecosystem: 'RubyGems', label: 'Ruby', match: (b) => b === 'Gemfile', declares: (t) => /^\s*gem\s+['"]/m.test(t) },
   { ecosystem: 'Packagist', label: 'PHP', match: (b) => b === 'composer.json', declares: (t) => /"require(?:-dev)?"\s*:\s*\{\s*"/.test(t) },
   { ecosystem: 'Maven', label: 'Java', match: (b) => b === 'pom.xml' || /^build\.gradle(\.kts)?$/.test(b), declares: () => true, unreadable: true },
@@ -61,6 +61,25 @@ function npmDeclares(text) {
     return ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']
       .some((k) => pkg[k] && typeof pkg[k] === 'object' && Object.keys(pkg[k]).length > 0);
   } catch { return true; } // an unparseable manifest is not proof it declares nothing
+}
+
+const PY_DEP_TABLE_RE = /^\s*\[\s*(?:tool\.poetry\.(?:[\w.-]+\.)?dependencies(?:\s*\.\s*["']?([\w.-]+)["']?)?|dependency-groups)\s*\]/;
+
+/** A pyproject declares a dependency when some entry names a package: poetry's `python` constraint is not one. */
+function pyprojectDeclares(text) {
+  if (/\bdependencies\s*=/.test(text)) return true;
+  let inTable = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*\[/.test(line)) {
+      const table = PY_DEP_TABLE_RE.exec(line);
+      if (table && table[1] && table[1] !== 'python') return true;
+      inTable = Boolean(table && !table[1]);
+    } else if (inTable) {
+      const entry = /^\s*["']?([\w-]+)["']?\s*[.=](.*)$/.exec(line);
+      if (entry && entry[1] !== 'python' && !/^\s*\[\s*\]/.test(entry[2])) return true;
+    }
+  }
+  return false;
 }
 
 const rel = (root, file) => path.relative(root, file).split(path.sep).join('/');

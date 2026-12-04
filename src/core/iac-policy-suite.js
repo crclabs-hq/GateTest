@@ -11,9 +11,10 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
-const { scanTerraformSource } = require('./terraform-iac-prover');
+const { scanTerraformFiles } = require('./terraform-iac-prover');
 const { scanK8sManifest } = require('./k8s-iac-prover');
 const { scanSqlSource } = require('./sql-migration-prover');
+const { hasBlockingStanding } = require('./rule-standing-gate');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 
@@ -67,16 +68,27 @@ function readRegularFileNoFollow(absPath, canonicalRoot, maxBytes) {
 }
 
 function classifyIacFile(fileName) {
-  const ext = path.extname(fileName).toLowerCase();
+  const lower = String(fileName || '').toLowerCase();
+  if (lower.endsWith('.tf.json')) return 'terraform';
+  const ext = path.extname(lower);
   return TF_EXTS.has(ext) ? 'terraform' : (YAML_EXTS.has(ext) ? 'kubernetes' : (ext === '.sql' ? 'sqlRls' : null));
 }
 
-function normalizeFinding(domain, raw, relPath) {
-  const verdict = raw.verdict || raw.standing || (raw.severity === 'warning' ? 'ADVISORY' : 'BLOCKED');
+function moduleForRule(domain, rule) {
+  if (domain === 'terraform') return rule.startsWith('terraform:') ? 'terraform' : 'terraform-iac-prover';
+  return domain === 'kubernetes' ? 'k8s-iac-prover' : 'sql-migration-prover';
+}
+
+function normalizeFinding(domain, raw, relPath, standingOpts = {}) {
+  const rawVerdict = String(raw.verdict || raw.standing || (raw.severity === 'warning' ? 'ADVISORY' : 'BLOCKED')).toUpperCase();
   const rule = String(raw.rule || raw.ruleId || 'unknown');
+  const wantsBlock = rawVerdict === 'BLOCKED' || rawVerdict === 'BLOCKING';
+  const blocks = wantsBlock && hasBlockingStanding(rule, moduleForRule(domain, rule), standingOpts);
+  const verdict = blocks ? 'BLOCKED' : 'ADVISORY';
   return {
-    domain, rule, ruleId: String(raw.ruleId || rule), cwe: raw.cwe || null, verdict,
-    severity: raw.severity || (verdict === 'ADVISORY' ? 'warning' : 'error'),
+    domain, rule, ruleId: String(raw.ruleId || rule), cwe: raw.cwe || null,
+    provider: raw.provider || null, verdict,
+    severity: blocks ? 'error' : 'warning',
     file: raw.file || relPath, line: Number.isInteger(raw.line) ? raw.line : 1,
     message: String(raw.message || ''), remediation: raw.remediation || raw.suggestion || null,
   };
@@ -205,7 +217,19 @@ function auditIacDirectory(targetDir, opts = {}) {
   const maxFileBytes = Number.isFinite(opts.maxFileBytes) && opts.maxFileBytes > 0 ? opts.maxFileBytes : DEFAULT_MAX_FILE_BYTES;
   const maxFiles = Number.isFinite(opts.maxFiles) && opts.maxFiles > 0 ? opts.maxFiles : DEFAULT_MAX_FILES;
   const maxDepth = Number.isFinite(opts.maxDepth) && opts.maxDepth >= 0 ? opts.maxDepth : DEFAULT_MAX_DEPTH;
+  const standingOpts = opts && (opts.ledger || opts.ledgerPath) ? { ledger: opts.ledger, ledgerPath: opts.ledgerPath } : {};
   const domains = emptyDomains(); const scannedFiles = []; const fileDigests = []; const notChecked = []; const findings = [];
+  const tfBatch = [];
+
+  const recordDomainFindings = (domain, relPath, rawList) => {
+    const d = domains[domain];
+    d.filesScanned += 1;
+    for (const rawFinding of rawList || []) {
+      const f = normalizeFinding(domain, rawFinding, relPath, standingOpts);
+      findings.push(f); d.findings += 1;
+      if (f.verdict === 'BLOCKED') d.blocked += 1; else if (f.verdict === 'ADVISORY') d.advisory += 1;
+    }
+  };
 
   const notCheckedOut = (reason) => finalizeReport({
     rootDir: null, verdict: 'NOT CHECKED', reason, domains, scannedFiles, fileDigests, notChecked, findings, opts,
@@ -246,17 +270,31 @@ function auditIacDirectory(targetDir, opts = {}) {
       const readRes = readRegularFileNoFollow(fullPath, canonicalRoot, maxFileBytes);
       if (!readRes.ok) { notChecked.push({ file: relPath, reason: readRes.reason }); continue; }
 
+      if (domain === 'terraform') {
+        scannedFiles.push(relPath);
+        fileDigests.push({ file: relPath, domain, sha256: sha256Hex(readRes.content) });
+        tfBatch.push({ relPath, content: readRes.content });
+        continue;
+      }
+      if (domain === 'kubernetes') {
+        const res = scanK8sManifest(readRes.content, relPath, standingOpts);
+        if (!res.isK8sOrCompose) continue;
+        scannedFiles.push(relPath);
+        fileDigests.push({ file: relPath, domain, sha256: sha256Hex(readRes.content) });
+        recordDomainFindings('kubernetes', relPath, res.findings);
+        continue;
+      }
       scannedFiles.push(relPath);
       fileDigests.push({ file: relPath, domain, sha256: sha256Hex(readRes.content) });
-      const res = domain === 'terraform' ? scanTerraformSource(readRes.content, relPath)
-        : (domain === 'kubernetes' ? scanK8sManifest(readRes.content, relPath) : scanSqlSource(readRes.content, relPath));
-      const d = domains[domain];
-      d.filesScanned += 1;
-      for (const rawFinding of res.findings || []) {
-        const f = normalizeFinding(domain, rawFinding, relPath);
-        findings.push(f); d.findings += 1;
-        if (f.verdict === 'BLOCKED') d.blocked += 1; else if (f.verdict === 'ADVISORY') d.advisory += 1;
-      }
+      recordDomainFindings('sqlRls', relPath, scanSqlSource(readRes.content, relPath).findings);
+    }
+  }
+
+  if (tfBatch.length > 0) {
+    const tfOut = scanTerraformFiles(tfBatch, standingOpts);
+    for (let idx = 0; idx < tfBatch.length; idx += 1) {
+      const fileRes = tfOut.perFile[idx];
+      recordDomainFindings('terraform', tfBatch[idx].relPath, fileRes ? fileRes.findings : []);
     }
   }
 
@@ -268,4 +306,6 @@ function auditIacDirectory(targetDir, opts = {}) {
   return finalizeReport({ rootDir: canonicalRoot, verdict, reason, domains, scannedFiles, fileDigests, notChecked, findings, opts });
 }
 
-module.exports = { IAC_SUITE_PREDICATE_TYPE, auditIacDirectory, verifyIacPolicyDsse, signIacPolicyReport, formatMarkdownReport };
+module.exports = {
+  IAC_SUITE_PREDICATE_TYPE, auditIacDirectory, verifyIacPolicyDsse, signIacPolicyReport, formatMarkdownReport, hasBlockingStanding,
+};

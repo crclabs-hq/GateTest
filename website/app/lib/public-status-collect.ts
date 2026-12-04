@@ -16,13 +16,9 @@
  *   - process.env presence (never values) for the webhook-verification
  *     secrets, through the same placeholder detector /api/status uses.
  *
- * Caching: unstable_cache with a 30s revalidate — Next's data cache, the
- * same mechanism ISR uses (filesystem-backed in the standalone server), not
- * process memory. It is stale-while-revalidate: nothing polls, so on a quiet
- * site the first visitor after a gap is served the old entry (and triggers the
- * re-read). `checkedAt` therefore tells the truth about when the readings were
- * taken, and the page must not claim a refresh cadence the cache does not keep
- * (it said "refreshes every 30s" beside "checked 156s ago").
+ * Caching: 30s through lib/fresh-reading.js, which never returns an older reading.
+ * The readiness inside it reads the required checks (30s, same helper), so nothing
+ * shown as current is older than 60s. `checkedAt` is when the readings were taken.
  *
  * Every reading is independently guarded: a failure becomes `{ error: true }`
  * (no message — the mapper never reads one) and the rest still collect.
@@ -33,6 +29,7 @@ import { NextRequest } from "next/server";
 import * as engineBuild from "@/app/lib/engine-build";
 import { GET as readinessGet } from "@/app/api/status/route";
 import { siteUrl } from "@/app/lib/site-url";
+import { freshReading } from "@/app/lib/fresh-reading";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { summarisePublicStatus, QUEUE_STALE_SECONDS } = require("@/app/lib/public-status") as {
@@ -67,6 +64,7 @@ export interface PublicStatus {
 export const PUBLIC_STATUS_TTL_SECONDS = 30;
 const DB_TIMEOUT_MS = 2000;
 const MCP_TIMEOUT_MS = 2500;
+const COLLECT_CEILING_MS = 8000;
 
 type Reading<T> = T | { error: true };
 const failed: { error: true } = { error: true };
@@ -230,19 +228,20 @@ async function collectPublicStatus(): Promise<PublicStatus> {
   });
 }
 
-/**
- * The cached summary — 30s TTL shared by the route and the page. A throw
- * inside the collector (it should be impossible; every reading is guarded)
- * still resolves to an all-unknown summary rather than propagating.
- */
-export const getPublicStatus = unstable_cache(
-  async (): Promise<PublicStatus> => {
-    try {
-      return await collectPublicStatus();
-    } catch {
-      return summarisePublicStatus({});
-    }
-  },
-  ["public-status-v1"],
-  { revalidate: PUBLIC_STATUS_TTL_SECONDS },
-);
+/** The summary shared by the route and the page; not checked (with the age) when it cannot be measured. */
+const readPublicStatus = freshReading({
+  cache: unstable_cache,
+  key: "public-status-v2",
+  ttlSeconds: PUBLIC_STATUS_TTL_SECONDS,
+  maxAgeMs: PUBLIC_STATUS_TTL_SECONDS * 1000,
+  ceilingMs: COLLECT_CEILING_MS,
+  measure: collectPublicStatus,
+});
+
+export async function getPublicStatus(): Promise<PublicStatus> {
+  const { value, at, notChecked } = await readPublicStatus();
+  if (value) return value;
+  const checkedAt = new Date(at).toISOString();
+  const none = summarisePublicStatus({});
+  return { ...none, checkedAt, components: none.components.map((c) => ({ ...c, checkedAt, detail: c.state === "unknown" ? `${notChecked}.` : c.detail })) };
+}
