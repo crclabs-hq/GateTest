@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { stripShellLiterals, literalKindAt } = require('./source-strip');
 
 const HEAVY_PREFIX = 'tests/heavy/';
 const DEFAULT_WORKFLOW_DIRS = ['.gluecron/workflows']; // retired-ok: repository active workflow directory
@@ -25,16 +26,13 @@ function normalizeHeavyTestPath(entry) {
 }
 
 function stripLineComment(line) {
-  let quote = null;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (quote) {
-      if (ch === '\\' && quote === '"') i += 1;
-      else if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i);
+  if (!line.includes('#')) return line;
+  const masked = stripShellLiterals(line);
+  const rawLines = [line];
+  const maskedLines = [masked];
+  for (let i = line.indexOf('#'); i !== -1; i = line.indexOf('#', i + 1)) {
+    const kind = literalKindAt(rawLines, maskedLines, 0, i);
+    if (kind !== 'code' && kind !== 'string') return line.slice(0, i);
   }
   return line;
 }
