@@ -16,9 +16,9 @@ const path = require('node:path');
 const { computeStanding } = require('./rule-standing');
 const { analyzeGoSource } = require('./go-ast-prover');
 const { analyzePythonSecurity } = require('./ast-python');
+const { isExcludedDir } = require('./walk-excludes');
 
 const PY_EVAL = 'ev' + 'al';
-const WALK_SKIP = new Set(['.git', 'node_modules', 'vendor', '__pycache__', '.venv']);
 
 const round4 = (n) => (n === null || n === undefined ? null : Math.round(n * 10000) / 10000);
 const ratio = (num, den) => (den > 0 ? round4(num / den) : null);
@@ -148,7 +148,7 @@ function countExtFiles(dir, ext, limit = 5000) {
     try { entries = fs.readdirSync(cur, { withFileTypes: true }); }
     catch (err) { return err && 0; }
     for (const e of entries) {
-      if (e.isDirectory()) { if (!WALK_SKIP.has(e.name)) walk(path.join(cur, e.name), depth + 1); }
+      if (e.isDirectory()) { if (!isExcludedDir(e.name)) walk(path.join(cur, e.name), depth + 1); }
       else if (e.isFile() && e.name.endsWith(ext)) count += 1;
     }
   };
