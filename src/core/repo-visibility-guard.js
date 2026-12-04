@@ -5,7 +5,7 @@
  * public response contract (GT-F.252 / KI 194).
  */
 
-const assert = require('node:assert/strict');
+const assert = require('assert/strict');
 
 const DEFAULT_RATE_LIMIT_MAX = 60;
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
