@@ -137,15 +137,15 @@ function movedLines(diffText, paths) {
  * whose base git blob OID matches a detected relocation source so collapsing
  * duplicate copies into one definition (Doctrine 4) is never blocked as churn.
  */
-function expandDuplicateRelocationSources({ execFile, projectRoot, diffBaseRef, counted, relocationSources, thresholds }) {
-  if (relocationSources.size === 0 || !diffBaseRef) return;
+function expandDuplicateRelocationSources({ readBaseTree, counted, relocationSources, thresholds }) {
+  if (relocationSources.size === 0 || typeof readBaseTree !== 'function') return;
   const candidates = counted.filter(
     (f) => !relocationSources.has(f.path) && f.removed > thresholds.maxLinesPerFileWarning && f.added <= 50,
   );
   if (candidates.length === 0) return;
   const paths = [...relocationSources, ...candidates.map((f) => f.path)];
-  const res = execFile('git', ['ls-tree', '-z', diffBaseRef, '--', ...paths], { cwd: projectRoot });
-  if (res.exitCode !== 0 || !res.stdout) return;
+  const res = readBaseTree(paths);
+  if (!res || res.exitCode !== 0 || !res.stdout) return;
   const oidByPath = new Map();
   for (const entry of res.stdout.split('\0')) {
     const tab = entry.indexOf('\t');

@@ -260,7 +260,8 @@ class PrSizeModule extends BaseModule {
     // path's own `+shim / -original`. Those removals are the copy's lines counted
     // a second time.
     const relocationSources = new Set(counted.map((f) => f.relocatedFrom).filter(Boolean));
-    expandDuplicateRelocationSources({ execFile: this._execFile.bind(this), projectRoot, diffBaseRef: this._diffBaseRef, counted, relocationSources, thresholds });
+    const readBaseTree = this._diffBaseRef ? (paths) => this._execFile('git', ['ls-tree', '-z', this._diffBaseRef, '--', ...paths], { cwd: projectRoot }) : null;
+    expandDuplicateRelocationSources({ readBaseTree, counted, relocationSources, thresholds });
 
     // Two figures, deliberately:
     //   totalLines  — the true diff, always reported in the summary. Nothing hidden.
