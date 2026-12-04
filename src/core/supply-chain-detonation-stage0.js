@@ -10,11 +10,12 @@ const acorn = require('acorn');
 const STAGE0_SCORER_VERSION = 'stage0.v1';
 const SUPPORTED_ECOSYSTEMS = new Set(['npm', 'pypi']);
 const NPM_HOOKS = ['preinstall', 'install', 'postinstall', 'prepare'];
-const NET_MODULES = new Set(['http', 'https', 'node:http', 'node:https', 'net', 'node:net', 'dns', 'node:dns', 'tls', 'node:tls', 'dgram', 'node:dgram']);
+const NET_MODULES = new Set(['http', 'https', 'net', 'dns', 'tls', 'dgram']);
+const isNetModule = (name) => typeof name === 'string' && NET_MODULES.has(name.replace(/^node:/, ''));
 const EXEC_FUNCS = new Set(['exec', 'execSync', 'spawn', 'spawnSync', 'execFile', 'execFileSync']);
 const WRITE_FUNCS = new Set(['writeFile', 'writeFileSync', 'appendFile', 'appendFileSync', 'createWriteStream']);
 
-const SENSITIVE_ENV_RE = /^(?:NPM_TOKEN|NODE_AUTH_TOKEN|GITHUB_TOKEN|GH_TOKEN|GITLAB_TOKEN|PYPI_TOKEN|TWINE_PASSWORD|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY|DATABASE_URL)$|(?:_TOKEN|_SECRET|_PASSWORD|_API_KEY|_PRIVATE_KEY|SECRET_KEY|AUTH_TOKEN)$/i;
+const SENSITIVE_ENV_RE = /^(?:NPM_TOKEN|NODE_AUTH_TOKEN|GITHUB_TOKEN|GH_TOKEN|GITLAB_TOKEN|PYPI_TOKEN|TWINE_PASSWORD|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|ANTHROPIC_API_KEY|DATABASE_URL)$|(?:_TOKEN|_SECRET|_PASSWORD|_API_KEY|_PRIVATE_KEY|SECRET_KEY|AUTH_TOKEN)$/i;
 const SENSITIVE_PATH_RE = /(?:\.ssh\/id_|\.ssh\/config|\.aws\/credentials|\.aws\/config|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\/etc\/shadow|\/proc\/self\/environ|['"]\.aws['"][\s,]+['"]credentials['"]|['"]\.ssh['"][\s,]+['"]id_)/i;
 const PERSISTENCE_PATH_RE = /(?:\.ssh\/authorized_keys|LaunchAgents|LaunchDaemons|\/etc\/cron|crontab|\.bashrc|\.zshrc|\.profile|systemd\/system)/i;
 const PIPE_TO_SHELL_RE = /\b(?:curl|wget)\b[^\n|;]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b|\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n|]*\|\s*(?:iex|Invoke-Expression)\b|\bpowershell(?:\.exe)?\b[^\n]*\s-(?:enc|encodedcommand|e)\s+[A-Za-z0-9+/=]{16,}|\bbase64\s+(?:-d|--decode)[^\n|;]*\|\s*(?:ba|z)?sh\b|\b(?:curl|wget)\b[^\n]*(?:&&|;)\s*(?:chmod\s+\+x|sh|bash|\.\/)/i;
@@ -22,7 +23,7 @@ const REVERSE_SHELL_RE = /(?:\/dev\/(?:tcp|udp)\/|\b(?:nc|ncat|netcat)\b[^\n]*\s
 const SHELL_NET_RE = /\b(?:curl|wget|nc|ncat|nslookup|dig)\b/i;
 const SHELL_CRED_RE = /(?:\.ssh\/id_|\.aws\/credentials|\.npmrc|\.git-credentials|\$NPM_TOKEN|\$AWS_SECRET_ACCESS_KEY|\$GITHUB_TOKEN|\$GH_TOKEN|\bprintenv\b)/i;
 const PY_NET_RE = /\b(?:urllib\.request|urllib2|urlopen|http\.client|requests\.(?:post|get|put)|httpx\.(?:post|get|put)|socket\.create_connection|\.connect\s*\(|curl|wget)\b/;
-const PY_ENV_DUMP_RE = /\b(?:os\.environ\.items|os\.environ\.copy|dict\s*\(\s*os\.environ\s*\))|\bos\.environ(?:\.get)?\s*[[(]\s*['"](?:NPM_TOKEN|GITHUB_TOKEN|GH_TOKEN|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|PYPI_TOKEN|TWINE_PASSWORD|OPENAI_API_KEY|ANTHROPIC_API_KEY)['"]/;
+const PY_ENV_DUMP_RE = /\b(?:os\.environ\.items|os\.environ\.copy|dict\s*\(\s*os\.environ\s*\))|\bos\.environ(?:\.get)?\s*[[(]\s*['"](?:NPM_TOKEN|GITHUB_TOKEN|GH_TOKEN|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|PYPI_TOKEN|TWINE_PASSWORD|ANTHROPIC_API_KEY|[A-Z0-9_]{1,64}_API_KEY)['"]/;
 const PY_OBF_EXEC_RE = /\b(?:exec|eval)\s*\([^\n]*(?:b64decode|base64|codecs\.decode|zlib\.decompress)/;
 const PY_REV_SHELL_RE = /\bpty\.spawn\b[\s\S]*\bsocket\b|\bsocket\b[\s\S]*\bos\.dup2\b/;
 
@@ -125,7 +126,7 @@ function inspectJsCall(node, sourceName, decodedVars, state, signals) {
   const full = calleeName(node.callee);
   const prop = full.includes('.') ? full.split('.').pop() : full;
   const args = node.arguments || [];
-  if (full === 'require' && NET_MODULES.has(literalStr(args[0]))) state.netEgress = true;
+  if (full === 'require' && isNetModule(literalStr(args[0]))) state.netEgress = true;
   if (full === 'fetch' || /^(?:https?|net|dns)\.(?:request|get|connect|createConnection|lookup|resolve)/.test(full)) state.netEgress = true;
   if (args.some((a) => isProcessEnv(a))) state.credRead = true;
   if (/path\.(?:join|resolve)$/.test(full)) {
@@ -160,7 +161,7 @@ function analyzeJsAst(ast, sourceName) {
       }
     }
     if (node.type === 'AssignmentExpression' && node.left.type === 'Identifier' && containsDecoder(node.right)) decodedVars.add(node.left.name);
-    if (node.type === 'ImportDeclaration' && NET_MODULES.has(literalStr(node.source))) state.netEgress = true;
+    if (node.type === 'ImportDeclaration' && isNetModule(literalStr(node.source))) state.netEgress = true;
     if (node.type === 'MemberExpression' && isProcessEnv(node.object)) {
       const key = node.computed ? literalStr(node.property) : node.property.name;
       if (key && SENSITIVE_ENV_RE.test(key)) state.credRead = true;
