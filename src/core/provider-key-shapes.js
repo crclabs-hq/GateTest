@@ -70,7 +70,7 @@ function shannonEntropyBits(str) {
 function redactToken(token, prefix) {
   const body = token.slice(prefix.length);
   if (body.length < 12) return `${prefix}...`;
-  return `${prefix}...${body.slice(-3)}`;
+  return prefix + '...' + body.slice(-3);
 }
 
 function matchesCharset(body, allowedCharset) {
