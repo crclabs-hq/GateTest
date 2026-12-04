@@ -13,6 +13,6 @@
     { "id": "iac-kubernetes-workload-risk", "defaultVerdict": "ADVISORY", "standing": "advisory", "description": "Audits Kubernetes workload risks (privileged containers, host namespaces/mounts, dangerous capabilities, root execution, plaintext secret env); blocks only rules proven in rule-standing.json." },
     { "id": "iac-sql-rls-migration-gap", "defaultVerdict": "ADVISORY", "standing": "advisory", "description": "Audits SQL migration and RLS defects (disabled RLS, permissive write policies, SECURITY DEFINER without SET search_path, PUBLIC/anon GRANT ALL); blocks only rules proven in rule-standing.json." },
     { "id": "supply-chain-manifest-risk", "defaultVerdict": "ADVISORY", "standing": "advisory", "description": "Audits package supply-chain risks (suspicious install scripts, cleartext HTTP/unpinned VCS deps, tampered lockfile digests, typosquat candidates); blocks only rules proven in rule-standing.json." },
-    { "id": "compliance-framework-gap", "defaultVerdict": "ADVISORY", "standing": "advisory", "description": "Maps active IaC, SQL RLS, and supply-chain findings to ISO 27001, PCI DSS v4.0, HIPAA, EU CRA, and EU AI Act controls." }
+    { "id": "compliance-framework-gap", "defaultVerdict": "ADVISORY", "standing": "advisory", "description": "Maps active IaC, SQL RLS, and supply-chain findings to SOC 2, ISO 27001, PCI DSS v4.0, HIPAA, EU CRA, and EU AI Act controls." }
   ]
 }

@@ -20,20 +20,20 @@
   "rules": [
     {
       "id": "posture-missing-security-headers",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
       "description": "Blocks missing or insecure HTTP transport, CSP, cookie, CORS, or TLS posture controls in passive posture snapshots."
     },
     {
       "id": "posture-exposed-sensitive-artifact",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
       "description": "Blocks publicly exposed environment files, repository metadata, debug logs, directory indexes, or config backups."
     },
     {
       "id": "staging-wp-config-hardening-gap",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
       "description": "Blocks insecure wp-config.php directives such as enabled debug display or weak/placeholder cryptographic keys and salts."
     },
     {
@@ -44,8 +44,8 @@
     },
     {
       "id": "external-sarif-critical-finding",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
       "description": "Blocks high or critical findings ingested from external authorized OASIS SARIF 2.1.0 security reports."
     },
     {

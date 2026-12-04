@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * `gatetest audit <kind> [path] [--format json|sarif|cyclonedx|md] [--out <file>]`
+ * `gatetest audit <kind> [path] [--format json|sarif|cyclonedx|md] [--out <file|dir>] [--out-dir <dir>]`
  * (ADR-035 stage 4). One front door over every offline auditor CLI and every
  * audit pack: it normalises one argument style into each CLI's own flags
  * (`planAudit`, pure) and then runs the CLI (`runAudit`). It never rewrites a
@@ -16,14 +16,24 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { AUDITORS, FORMATS, formatsFor, entryForKind } = require('./audit-registry');
 const { PAID_PACKS, isPaidPack, packEntitlement, packNotCheckedLine } = require('./paid-packs');
+const { SBOM_ARTIFACTS, CYCLONEDX, resolveOut } = require('./cyclonedx-output');
 const licensed = require('./licensed-modules');
 
 const NOT_CHECKED = 3;
 const BIN_DIR = path.resolve(__dirname, '..', '..', 'bin');
 const PACKS_DIR = path.resolve(__dirname, '..', '..', 'packs');
-const PACK_FILES = Object.freeze({ json: 'report.json', md: 'report.md', sarif: 'report.sarif.json' });
+const PACK_FILES = Object.freeze({
+  json: 'report.json', md: 'report.md', sarif: 'report.sarif.json', cyclonedx: SBOM_ARTIFACTS.cyclonedx,
+});
 const PACK_FORMATS = Object.freeze(['json', 'sarif', 'md']);
-const USAGE = 'Usage: gatetest audit <kind> [path] [--format json|sarif|cyclonedx|md] [--out <file>]\n       gatetest audit --list';
+const USAGE = 'Usage: gatetest audit <kind> [path] [--format json|sarif|cyclonedx|md] [--out <file|dir>] [--out-dir <dir>]\n       gatetest audit --list';
+
+/** Allowed formats for a pack: base pack formats plus `cyclonedx` when declared in pack.json `reportTemplates`. */
+function packFormatsFor(pack) {
+  const templates = pack && Array.isArray(pack.reportTemplates) ? pack.reportTemplates : [];
+  const hasCycloneDx = templates.some((t) => String(t || '').trim().toLowerCase() === CYCLONEDX);
+  return hasCycloneDx ? Object.freeze([...PACK_FORMATS, CYCLONEDX]) : PACK_FORMATS;
+}
 
 /** Audit packs present on disk (derived from packs/<id>/pack.json; never typed here). */
 function listPacks(packsDir = PACKS_DIR) {
@@ -33,7 +43,12 @@ function listPacks(packsDir = PACKS_DIR) {
   for (const id of names.sort()) {
     try {
       const m = JSON.parse(fs.readFileSync(path.join(packsDir, id, 'pack.json'), 'utf8'));
-      if (m && m.id === id) packs.push({ kind: id, description: String(m.name || m.description || id) });
+      if (m && m.id === id) {
+        const reportTemplates = Array.isArray(m.reportTemplates)
+          ? m.reportTemplates.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean)
+          : [];
+        packs.push({ kind: id, description: String(m.name || m.description || id), reportTemplates });
+      }
     } catch { /* error-ok: a directory without a readable pack.json (such as _sdk) is not a pack */ }
   }
   return packs;
@@ -58,17 +73,20 @@ function formatList(packsDir = PACKS_DIR) {
 
 /** Parse the front door's own arguments. Throws RangeError with the plain reason. */
 function parseArgs(argv) {
-  const o = { kind: null, input: null, format: null, out: null, list: false, help: false };
+  const o = { kind: null, input: null, format: null, out: null, outDir: null, list: false, help: false };
   for (let i = 0; i < argv.length; i += 1) {
     const a = String(argv[i]);
     if (a === '--list') o.list = true;
     else if (a === '--help' || a === '-h') o.help = true;
-    else if (a === '--format' || a === '--out' || a.startsWith('--format=') || a.startsWith('--out=')) {
+    else if (
+      a === '--format' || a === '--out' || a === '--out-dir'
+      || a.startsWith('--format=') || a.startsWith('--out=') || a.startsWith('--out-dir=')
+    ) {
       const eq = a.indexOf('=');
-      const key = (eq > 0 ? a.slice(2, eq) : a.slice(2));
+      const rawKey = (eq > 0 ? a.slice(2, eq) : a.slice(2));
       const val = eq > 0 ? a.slice(eq + 1) : argv[++i];
-      if (typeof val !== 'string' || !val || val.startsWith('--')) throw new RangeError(`--${key} needs a value`);
-      o[key] = val;
+      if (typeof val !== 'string' || !val || val.startsWith('--')) throw new RangeError(`--${rawKey} needs a value`);
+      o[rawKey === 'out-dir' ? 'outDir' : rawKey] = val;
     } else if (a.startsWith('-')) throw new RangeError(`unknown option "${a}"`);
     else if (!o.kind) o.kind = a;
     else if (!o.input) o.input = a;
@@ -83,6 +101,7 @@ function planAuditor(e, o) {
   const fmt = o.format || 'json';
   const map = e.formatMap || {};
   if (!formatsFor(e).includes(fmt)) return fail(`the ${e.kind} auditor does not emit ${fmt} (it emits ${formatsFor(e).join(', ')}). Nothing was audited.`);
+  if (o.outDir) return fail(`the ${e.kind} auditor writes a single report with --out <file>, not --out-dir. Nothing was audited.`);
   const input = path.resolve(o.input || '.');
   const args = [];
   if (e.style === 'target') {
@@ -105,11 +124,16 @@ function planAuditor(e, o) {
   return { ok: true, script: path.join(BIN_DIR, `${e.script}.js`), args, input };
 }
 
-function planPack(id, o) {
+function planPack(pack, o, opts = {}) {
   const fmt = o.format || 'json';
-  if (!PACK_FORMATS.includes(fmt)) return fail(`audit packs emit ${PACK_FORMATS.join(', ')}, not ${fmt}. Nothing was audited.`);
+  const allowed = packFormatsFor(pack);
+  if (!allowed.includes(fmt)) return fail(`the ${pack.kind} audit pack emits ${allowed.join(', ')}, not ${fmt}. Nothing was audited.`);
   const input = path.resolve(o.input || '.');
-  return { ok: true, pack: id, fmt, input, script: path.join(BIN_DIR, 'gatetest-audit.js') };
+  return {
+    ok: true, pack: pack.kind, fmt, input,
+    packsDir: opts.packsDir ? path.resolve(opts.packsDir) : null,
+    script: path.join(BIN_DIR, 'gatetest-audit.js'),
+  };
 }
 
 /**
@@ -127,7 +151,7 @@ function planAudit(o, opts = {}) {
   }
   if (!o.input && !(e && e.style === 'target')) return fail(`the ${o.kind} audit needs an input path: gatetest audit ${o.kind} <path>. Nothing was audited.`);
   if (o.input && !fs.existsSync(o.input)) return fail(`input "${o.input}" does not exist. Nothing was audited.`);
-  return e ? planAuditor(e, o) : planPack(o.kind, o);
+  return e ? planAuditor(e, o) : planPack(pack, o, opts);
 }
 
 /** The paid-pack gate (PAID_PACKS, ADR-035 stage 4). `seam` carries test registries and entitlements. */
@@ -143,14 +167,86 @@ async function checkPaidGate(kind, seam = {}) {
   return { ok: false, message: packNotCheckedLine(kind, res.keyReason) };
 }
 
+function isExistingDir(p) {
+  try { return fs.statSync(p).isDirectory(); } catch { return false; } // error-ok: output path may not exist yet
+}
+
+/** Resolve `--out` / `--out-dir` for pack runs into directory and/or file targets without EISDIR. */
+function resolvePackOutTarget(fmt, o) {
+  const outRaw = typeof o.out === 'string' && o.out.trim() ? o.out.trim() : null;
+  const outDirRaw = typeof o.outDir === 'string' && o.outDir.trim() ? o.outDir.trim() : null;
+  let destDir = outDirRaw ? path.resolve(outDirRaw) : null;
+  let destFile = null;
+  if (outRaw) {
+    const resolved = path.resolve(outRaw);
+    const trailingSep = outRaw.endsWith('/') || outRaw.endsWith(path.sep);
+    if (isExistingDir(resolved) || trailingSep) {
+      destDir = destDir || resolved;
+    } else if (fmt === CYCLONEDX) {
+      const split = resolveOut(outRaw, outDirRaw);
+      destDir = split.outDir ? path.resolve(split.outDir) : destDir;
+      destFile = split.sbomPath ? path.resolve(split.sbomPath) : null;
+    } else {
+      destFile = resolved;
+    }
+  }
+  return { destDir, destFile };
+}
+
+function tryCopyFile(src, dest) {
+  try {
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(src, dest);
+    return true;
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return false;
+    throw err;
+  }
+}
+
+function tryReadText(filePath) {
+  try {
+    return fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+function copyPackArtifactsToDir(tmp, fmt, destDir) {
+  const names = fmt === CYCLONEDX ? Object.values(SBOM_ARTIFACTS) : [PACK_FILES[fmt]];
+  let copied = 0;
+  for (const name of names) {
+    if (tryCopyFile(path.join(tmp, name), path.join(destDir, name))) copied += 1;
+  }
+  return copied;
+}
+
 function runPack(plan, o) {
+  const { destDir, destFile } = resolvePackOutTarget(plan.fmt, o);
+  if (destDir) {
+    try {
+      if (!fs.statSync(destDir).isDirectory()) {
+        process.stderr.write(`NOT CHECKED: output directory "${destDir}" exists and is not a directory. Nothing was audited.\n`);
+        return NOT_CHECKED;
+      }
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') throw err;
+    }
+  }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gatetest-audit-'));
   try {
-    const r = spawnSync(process.execPath, [plan.script, plan.input, `--profile=${plan.pack}`, `--format=${plan.fmt}`, `--out-dir=${tmp}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+    const cliArgs = [plan.script, plan.input, `--profile=${plan.pack}`, `--format=${plan.fmt}`, `--out-dir=${tmp}`];
+    if (plan.packsDir) cliArgs.push(`--packs-dir=${plan.packsDir}`);
+    const r = spawnSync(process.execPath, cliArgs, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
     const file = path.join(tmp, PACK_FILES[plan.fmt]);
-    const body = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : r.stdout;
-    if (o.out && fs.existsSync(file)) fs.writeFileSync(path.resolve(o.out), body);
-    else process.stdout.write(body);
+    let wrote = false;
+    if (destDir) wrote = copyPackArtifactsToDir(tmp, plan.fmt, destDir) > 0 || wrote;
+    if (destFile) wrote = tryCopyFile(file, destFile) || wrote;
+    if (!wrote) {
+      const body = tryReadText(file);
+      process.stdout.write(body !== null ? body : r.stdout);
+    }
     return r.status === null ? 2 : r.status;
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -179,4 +275,7 @@ async function runAudit(argv, seam = {}) {
 }
 
 /** `gatetest audit ...` entry used by bin/gatetest.js: the subcommand's `main(args)`. */
-module.exports = { main: runAudit, runAudit, planAudit, parseArgs, listKinds, listPacks, formatList, checkPaidGate, NOT_CHECKED };
+module.exports = {
+  main: runAudit, runAudit, planAudit, parseArgs, listKinds, listPacks, formatList,
+  checkPaidGate, packFormatsFor, resolvePackOutTarget, NOT_CHECKED,
+};

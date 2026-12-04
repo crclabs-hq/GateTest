@@ -12,7 +12,7 @@
  * degrades softly when DATABASE_URL is unset (returns 503 so the client keeps
  * buffering) — which is exactly today's state while gatetest.io is stale.
  *
- *   200 { ok: true, accepted, rejected }   — persisted (client drops the batch)
+ *   200 { ok: true, accepted, rejected, rulesRefused } — persisted (client drops the batch)
  *   400 { ok: false, error }               — malformed / all records rejected
  *   429                                     — rate limited
  *   503 { ok: false, error }               — persistence unavailable (keep buffering)
@@ -22,6 +22,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
 import { authenticateTelemetryKey } from "@/app/lib/api-key";
 import { sanitizeRecord } from "@/app/lib/scan-telemetry-sanitize";
+import { CLASS_LIST_NOT_CHECKED } from "../../../../../src/core/rule-identity";
 import { recordLocalSurfaceUsage } from "@/app/lib/usage-ledger";
 import { recordLocalInstall } from "@/app/lib/adoption-events";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
@@ -72,6 +73,7 @@ export async function POST(req: NextRequest) {
       ok: true,
       accepted: result.accepted,
       rejected: result.rejected,
+      rulesRefused: result.rulesRefused,
       ...(usage ? { usage } : {}),
       ...(install ? { install } : {}),
     });
@@ -80,6 +82,9 @@ export async function POST(req: NextRequest) {
   // Persistence not wired yet (pre-Vapron) → 503 so the client keeps buffering.
   if (result.reason === "persistence-unavailable" || result.reason === "persistence-failed") {
     return NextResponse.json({ ok: false, error: "persistence unavailable" }, { status: 503 });
+  }
+  if (result.reason === CLASS_LIST_NOT_CHECKED) {
+    return NextResponse.json({ ok: false, error: CLASS_LIST_NOT_CHECKED }, { status: 503 });
   }
 
   // Everything else (empty / all-rejected / batch-too-large / forbidden shape)
