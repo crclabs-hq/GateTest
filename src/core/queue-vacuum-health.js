@@ -136,7 +136,7 @@ function evaluateQueueVacuumHealth(input) {
   };
 }
 
-function buildQueueVacuumHardeningSql({
+function buildQueueVacuumHardeningPlan({
   tableName = 'scan_queue',
   archiveTable = 'scan_queue_archive',
   idleInTxTimeoutMs = 60000,
@@ -153,18 +153,30 @@ function buildQueueVacuumHardeningSql({
   }
 
   const indexName = `idx_${tableName.slice(0, 51)}_pending`;
-  const partialIndexSql = `CREATE INDEX CONCURRENTLY IF NOT EXISTS ${indexName} ON ${tableName} (created_at, id) WHERE status = 'pending';`;
-  const autovacuumSql = `ALTER TABLE ${tableName} SET (\n  autovacuum_vacuum_scale_factor = 0.05,\n  autovacuum_analyze_scale_factor = 0.02\n);`;
-  const archiveTableSql = `CREATE TABLE IF NOT EXISTS ${archiveTable} (LIKE ${tableName} INCLUDING DEFAULTS INCLUDING CONSTRAINTS);`;
-  const idleInTxTimeoutSql = roleName
-    ? `ALTER ROLE ${roleName} SET idle_in_transaction_session_timeout = '${idleInTxTimeoutMs}ms';`
-    : `SET idle_in_transaction_session_timeout = '${idleInTxTimeoutMs}ms';`;
-  const statements = [partialIndexSql, autovacuumSql, archiveTableSql, idleInTxTimeoutSql];
+  const partialIndex = {
+    operation: 'partial-index', indexName, table: tableName,
+    columns: ['created_at', 'id'], predicate: "status = 'pending'",
+    concurrently: true, ifNotExists: true,
+  };
+  const autovacuumTuning = {
+    operation: 'autovacuum-tuning', table: tableName,
+    settings: { autovacuum_vacuum_scale_factor: 0.05, autovacuum_analyze_scale_factor: 0.02 },
+  };
+  const archiveTableSpec = {
+    operation: 'archive-table', archiveTable, likeTable: tableName,
+    including: ['DEFAULTS', 'CONSTRAINTS'], ifNotExists: true,
+  };
+  const idleInTxTimeout = {
+    operation: 'idle-in-tx-timeout', scope: roleName ? 'role' : 'session',
+    roleName: roleName || null, setting: 'idle_in_transaction_session_timeout',
+    timeoutMs: idleInTxTimeoutMs,
+  };
+  const operations = [partialIndex, autovacuumTuning, archiveTableSpec, idleInTxTimeout];
 
   return {
     tableName, archiveTable, idleInTxTimeoutMs, indexName,
-    partialIndexSql, autovacuumSql, archiveTableSql, idleInTxTimeoutSql,
-    statements, sql: statements.join('\n'),
+    migrationHome: 'website/migrations/schema/',
+    partialIndex, autovacuumTuning, archiveTableSpec, idleInTxTimeout, operations,
   };
 }
 
@@ -237,6 +249,6 @@ module.exports = {
   FINISHED_STATUSES,
   isValidPgIdentifier,
   evaluateQueueVacuumHealth,
-  buildQueueVacuumHardeningSql,
+  buildQueueVacuumHardeningPlan,
   planHotRowArchivalBatch,
 };

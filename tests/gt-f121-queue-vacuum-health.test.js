@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 
 const {
   evaluateQueueVacuumHealth,
-  buildQueueVacuumHardeningSql,
+  buildQueueVacuumHardeningPlan,
   planHotRowArchivalBatch,
   isValidPgIdentifier,
 } = require('../src/core/queue-vacuum-health');
@@ -109,25 +109,59 @@ describe('GT-F.121 evaluateQueueVacuumHealth', () => {
   });
 });
 
-describe('GT-F.121 buildQueueVacuumHardeningSql', () => {
-  it('generates idempotent partial index, autovacuum tuning, archive table, and idle timeout DDL', () => {
-    const ddl = buildQueueVacuumHardeningSql();
-    assert.equal(
-      ddl.partialIndexSql,
-      "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_scan_queue_pending ON scan_queue (created_at, id) WHERE status = 'pending';",
+describe('GT-F.121 buildQueueVacuumHardeningPlan', () => {
+  it('emits structured declarative descriptors for partial index, autovacuum tuning, archive table, and idle timeout', () => {
+    const plan = buildQueueVacuumHardeningPlan();
+    assert.equal(plan.migrationHome, 'website/migrations/schema/');
+    assert.deepEqual(plan.partialIndex, {
+      operation: 'partial-index',
+      indexName: 'idx_scan_queue_pending',
+      table: 'scan_queue',
+      columns: ['created_at', 'id'],
+      predicate: "status = 'pending'",
+      concurrently: true,
+      ifNotExists: true,
+    });
+    assert.deepEqual(plan.autovacuumTuning, {
+      operation: 'autovacuum-tuning',
+      table: 'scan_queue',
+      settings: {
+        autovacuum_vacuum_scale_factor: 0.05,
+        autovacuum_analyze_scale_factor: 0.02,
+      },
+    });
+    assert.deepEqual(plan.archiveTableSpec, {
+      operation: 'archive-table',
+      archiveTable: 'scan_queue_archive',
+      likeTable: 'scan_queue',
+      including: ['DEFAULTS', 'CONSTRAINTS'],
+      ifNotExists: true,
+    });
+    assert.deepEqual(plan.idleInTxTimeout, {
+      operation: 'idle-in-tx-timeout',
+      scope: 'session',
+      roleName: null,
+      setting: 'idle_in_transaction_session_timeout',
+      timeoutMs: 60000,
+    });
+    assert.equal(plan.operations.length, 4);
+    assert.deepEqual(
+      plan.operations.map((op) => op.operation),
+      ['partial-index', 'autovacuum-tuning', 'archive-table', 'idle-in-tx-timeout'],
     );
-    assert.match(ddl.autovacuumSql, /autovacuum_vacuum_scale_factor = 0\.05/);
-    assert.match(ddl.autovacuumSql, /autovacuum_analyze_scale_factor = 0\.02/);
-    assert.match(ddl.archiveTableSql, /CREATE TABLE IF NOT EXISTS scan_queue_archive/);
-    assert.equal(ddl.idleInTxTimeoutSql, "SET idle_in_transaction_session_timeout = '60000ms';");
-    assert.equal(ddl.statements.length, 4);
 
     const longName = `q_${'a'.repeat(60)}`;
-    const withRole = buildQueueVacuumHardeningSql({
+    const withRole = buildQueueVacuumHardeningPlan({
       tableName: longName, archiveTable: 'q_archive', idleInTxTimeoutMs: 45000, roleName: 'app_web',
     });
     assert.ok(withRole.indexName.length <= 63);
-    assert.equal(withRole.idleInTxTimeoutSql, "ALTER ROLE app_web SET idle_in_transaction_session_timeout = '45000ms';");
+    assert.deepEqual(withRole.idleInTxTimeout, {
+      operation: 'idle-in-tx-timeout',
+      scope: 'role',
+      roleName: 'app_web',
+      setting: 'idle_in_transaction_session_timeout',
+      timeoutMs: 45000,
+    });
   });
 
   it('rejects SQL injection attempts, identical archive table, and invalid timeout values', () => {
@@ -137,14 +171,14 @@ describe('GT-F.121 buildQueueVacuumHardeningSql', () => {
     ];
     for (const name of badNames) {
       assert.equal(isValidPgIdentifier(name), false);
-      assert.throws(() => buildQueueVacuumHardeningSql({ tableName: name }), /Invalid PostgreSQL identifier/);
-      assert.throws(() => buildQueueVacuumHardeningSql({ archiveTable: name }), /Invalid PostgreSQL identifier/);
+      assert.throws(() => buildQueueVacuumHardeningPlan({ tableName: name }), /Invalid PostgreSQL identifier/);
+      assert.throws(() => buildQueueVacuumHardeningPlan({ archiveTable: name }), /Invalid PostgreSQL identifier/);
     }
-    assert.throws(() => buildQueueVacuumHardeningSql({ tableName: 'q', archiveTable: 'q' }), /must differ/);
-    assert.throws(() => buildQueueVacuumHardeningSql({ roleName: 'bad;role' }), /Invalid PostgreSQL identifier/);
-    assert.throws(() => buildQueueVacuumHardeningSql({ idleInTxTimeoutMs: 500 }), /idleInTxTimeoutMs/);
-    assert.throws(() => buildQueueVacuumHardeningSql({ idleInTxTimeoutMs: 4000000 }), /idleInTxTimeoutMs/);
-    assert.throws(() => buildQueueVacuumHardeningSql({ idleInTxTimeoutMs: Number.NaN }), /idleInTxTimeoutMs/);
+    assert.throws(() => buildQueueVacuumHardeningPlan({ tableName: 'q', archiveTable: 'q' }), /must differ/);
+    assert.throws(() => buildQueueVacuumHardeningPlan({ roleName: 'bad;role' }), /Invalid PostgreSQL identifier/);
+    assert.throws(() => buildQueueVacuumHardeningPlan({ idleInTxTimeoutMs: 500 }), /idleInTxTimeoutMs/);
+    assert.throws(() => buildQueueVacuumHardeningPlan({ idleInTxTimeoutMs: 4000000 }), /idleInTxTimeoutMs/);
+    assert.throws(() => buildQueueVacuumHardeningPlan({ idleInTxTimeoutMs: Number.NaN }), /idleInTxTimeoutMs/);
   });
 });
 
