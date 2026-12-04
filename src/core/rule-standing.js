@@ -31,6 +31,11 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const {
+  MAX_PER_REPO, MIN_DISTINCT_REPOS, minDistinctRepos,
+  verdictKeys, bySourceOrder, VERDICT_CLASS, clusterRows, resolveRows,
+  applyRepoSampling, promotionCaps,
+} = require('./rule-standing-guards');
 
 const Z = 1.96; // Wilson 95%
 const MIN_JUDGED = 20;
@@ -185,6 +190,10 @@ function computeStanding(input) {
   const bound = wilsonLowerBound(tp, n);
   let standing = earnedStanding({ n, fp, bound, controlPair });
   const notes = [];
+  if (input.capAtWarning && standing === 'proven') {
+    standing = 'warning';
+    for (const note of input.capNotes || []) notes.push(note);
+  }
   if (input.demoted && standing !== 'unproven') {
     standing = standing === 'proven' ? 'warning' : 'unproven';
     notes.push('stepped down one standing by field-measured demotion');
@@ -294,75 +303,6 @@ function enforcementOn({ explicit, hosted, env = process.env } = {}) {
 }
 
 /**
- * The identities one judged row answers to: its fingerprint, and (repo, file, line, rule).
- * A row may carry both, one or neither; two rows are the same finding when they share ANY
- * key (applyJudgedSources unions them), so a fingerprint present in one file and missing in
- * another still unifies through the location key. Neither key (the estate files carry only
- * an opaque index) means the row is distinct.
- */
-function verdictKeys(v, src) {
-  const keys = [];
-  if (v.fingerprint) keys.push(`fp:${v.rule}\u0000${v.fingerprint}`);
-  const repo = v.repo || (src.source || {}).repository;
-  if (repo && v.file && v.line !== undefined && v.line !== null) keys.push(`loc:${repo}\u0000${v.file}\u0000${v.line}\u0000${v.rule}`);
-  return keys;
-}
-
-const judgedOnOf = (src) => String((src.source || {}).judgedOn || '');
-/** Total order over sources (date, then id): the one place file order stops mattering. */
-const bySourceOrder = (a, b) => {
-  const da = judgedOnOf(a), db = judgedOnOf(b);
-  if (da !== db) return da < db ? -1 : 1;
-  return String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0;
-};
-/** real / acceptable are true positives, false-positive and unsure count against the rule; anything else is not rule evidence. */
-const VERDICT_CLASS = { real: 'real', acceptable: 'acceptable', 'false-positive': 'fp', unsure: 'unsure' };
-const CLASS_RANK = { fp: 3, unsure: 2, real: 1, acceptable: 1 };
-
-/** Union-find over rows: rows sharing any identity key land in one cluster (a finding). */
-function clusterRows(rows) {
-  const parent = rows.map((_, i) => i);
-  const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
-  const owner = new Map();
-  rows.forEach((r, i) => {
-    for (const k of r.keys) {
-      if (owner.has(k)) parent[find(i)] = find(owner.get(k)); else owner.set(k, i);
-    }
-  });
-  return (i) => find(i);
-}
-
-/**
- * Resolve one finding judged by several rows, conservatively: any false positive makes it
- * one; otherwise any unsure makes it unsure; a true positive stands only when every
- * judgement is true. `acceptable` and `real` are both true; the finding keeps `real` if any row says so.
- */
-function resolveFinding(members) {
-  const worst = members.reduce((w, m) => (CLASS_RANK[m.cls] > CLASS_RANK[w] ? m.cls : w), members[0].cls);
-  const cls = worst === 'real' || worst === 'acceptable' ? (members.some((m) => m.cls === 'real') ? 'real' : 'acceptable') : worst;
-  return { cls, conflict: members.some((m) => m.cls === 'fp') && members.some((m) => m.cls === 'real' || m.cls === 'acceptable') };
-}
-
-/**
- * One finding per cluster among ALL of a rule's rows, resolved over every judgement in it
- * (an FP or unsure from any file, opted in or not, drags the finding down). `counts(members)`
- * says whether the cluster is evidence at all; `last` is the latest source that judged it
- * among those `credit(members)` returns.
- */
-function resolveRows(rows, rootOf, counts, credit) {
-  const groups = new Map();
-  for (const r of rows) {
-    const root = rootOf(r.index);
-    if (!groups.has(root)) groups.set(root, []);
-    groups.get(root).push(r);
-  }
-  return [...groups.values()].filter(counts).map((members) => {
-    const credited = credit(members);
-    return { ...resolveFinding(members), last: credited[credited.length - 1].src, module: members.find((m) => m.module)?.module || null };
-  });
-}
-
-/**
  * Fold every human-judged source (reliability-corpus/verdicts/*.json) into the
  * per-rule accumulator `get(rule, module)`, ONCE, across all files (ADR-021
  * "Accumulation"). `acceptable` (a true finding the owner lives with) counts as a
@@ -387,9 +327,10 @@ function applyJudgedSources(sources, get) {
   const srcs = [...sources].sort(bySourceOrder);
   const rows = [];
   for (const src of srcs) {
+    const isAnswerKey = Boolean(src.source && src.source.kind === 'answer-key');
     (src.verdicts || []).forEach((v) => {
       const cls = VERDICT_CLASS[v.verdict];
-      if (cls) rows.push({ index: rows.length, rule: v.rule, module: v.module, cls, src, keys: verdictKeys(v, src) });
+      if (cls) rows.push({ index: rows.length, rule: v.rule, module: v.module, cls, src, repo: v.repo || null, isAnswerKey, keys: verdictKeys(v, src) });
     });
   }
   const rootOf = clusterRows(rows);
@@ -409,7 +350,10 @@ function applyJudgedSources(sources, get) {
     // nobody opted in and the counts are informational); its verdict is resolved over EVERY judgement of it.
     const mine = (members) => members.filter((m) => appliers.has(m.src));
     const gated = appliers.size && !protectedRule;
-    const findings = resolveRows(all, rootOf, (members) => !gated || mine(members).length > 0, (members) => (gated ? mine(members) : members));
+    const rawFindings = resolveRows(all, rootOf, (members) => !gated || mine(members).length > 0, (members) => (gated ? mine(members) : members));
+    const sampling = applyRepoSampling(rawFindings);
+    const findings = sampling.kept;
+    const caps = promotionCaps(findings, sampling, { minJudged: MIN_JUDGED, warningBound: WARNING_BOUND, lowerBoundOf: wilsonLowerBound });
     const tally = { real: 0, acceptable: 0, fp: 0, unsure: 0 };
     for (const f of findings) tally[f.cls] += 1;
     const nConflicts = findings.filter((f) => f.conflict).length;
@@ -417,6 +361,7 @@ function applyJudgedSources(sources, get) {
     const e = get(rule, module);
     const n = findings.length;
     const against = tally.fp + tally.unsure;
+    if (sampling.hasRepoProvenance && n >= MIN_JUDGED) e.distinctRepos = sampling.distinctRepos;
     e.judged = e.judged || [];
     for (const src of srcs) {
       const mineF = findings.filter((f) => f.last === src);
@@ -425,8 +370,14 @@ function applyJudgedSources(sources, get) {
     if ((appliers.size && n >= MIN_JUDGED) || protectedRule) {
       e.tp += tally.real + tally.acceptable;
       e.fp += against;
+      if (caps.capAtWarning) {
+        e.capAtWarning = true;
+        e.capNotes = caps.capNotes;
+      }
       if (appliers.size) {
-        const from = e.judged.length === 1 ? 'one estate repository' : `${e.judged.length} judging runs`;
+        const from = sampling.hasRepoProvenance
+          ? `${sampling.distinctRepos} distinct repositories`
+          : (e.judged.length === 1 ? 'one estate repository' : `${e.judged.length} judging runs`);
         const last = e.judged[e.judged.length - 1];
         e.evidenceNote = `judged on ${n} findings from ${from} (${last.judgedOn}): ${tally.real} real, ${tally.acceptable} acceptable (counted true), ${tally.fp} false positive${tally.unsure ? `, ${tally.unsure} unsure (counted against)` : ''}`;
       }
@@ -475,6 +426,8 @@ function buildLedger(inputs) {
       if (e.held) c.reason = `${c.reason}; ${e.held.reason}`;
       return {
         ...c, controlPairs, demoted, observed: e.observed,
+        ...(e.distinctRepos ? { distinctRepos: e.distinctRepos } : {}),
+        ...(e.capAtWarning ? { capAtWarning: true, capNotes: e.capNotes } : {}),
         ...(e.judged ? { judged: e.judged } : {}), ...(e.evidenceNote ? { evidenceNote: e.evidenceNote } : {}), ...(e.held ? { held: e.held } : {}),
       };
     })
@@ -619,7 +572,11 @@ function standingFor(ruleId, module, opts = {}) {
     // Recomputed from the ledger's evidence with the module the finding came
     // from, so a protected family's floor holds even for a rule the ledger
     // learned from a control-pair marker alone (module unknown there).
-    const c = computeStanding({ rule: ruleId, module: e.module || module, tp: e.tp, fp: e.fp, controlPairs: e.controlPairs, demoted: e.demoted, cls: opts.cls, evidenceNote: e.evidenceNote });
+    const c = computeStanding({
+      rule: ruleId, module: e.module || module, tp: e.tp, fp: e.fp,
+      controlPairs: e.controlPairs, demoted: e.demoted, cls: opts.cls,
+      evidenceNote: e.evidenceNote, capAtWarning: e.capAtWarning, capNotes: e.capNotes,
+    });
     stamp = Object.freeze({ state: c.standing, n: c.n, fp: c.fp, bound: c.lowerBound, controlPair: c.controlPair, reason: c.reason });
     loaded.memo.set(key, stamp);
   }
@@ -647,7 +604,7 @@ function provenanceLine(opts = {}) {
 }
 
 module.exports = {
-  Z, MIN_JUDGED, PROVEN_BOUND, WARNING_BOUND, GRACE_START, GRACE_DAYS, STANDINGS,
+  Z, MIN_JUDGED, PROVEN_BOUND, WARNING_BOUND, MAX_PER_REPO, MIN_DISTINCT_REPOS, minDistinctRepos, GRACE_START, GRACE_DAYS, STANDINGS,
   FAMILY_CLASSES, FAMILY_RULE_TOKENS, protectedFamilyFor, graceEnd, graceActive, hasEnoughEvidence, standingDecision, applyStanding, enforcementOn, PROTECTED_FAMILIES, DEFAULT_LEDGER_PATH,
   wilsonLowerBound, computeStanding, buildLedger, countStandings, actionableMetricsForRule, actionableSummary, protectedFamily, explain,
   loadLedger, standingFor, provenanceLine, _resetCache, _useLedger,
