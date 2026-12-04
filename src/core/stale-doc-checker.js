@@ -8,7 +8,8 @@
 
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { gitSync } = require('./hosted-mode');
+const { honoured } = require('./inline-markers');
 
 const MS_PER_DAY = 86400000;
 const DEFAULT_MANIFEST = 'docs/LIVING-DOCS.json';
@@ -38,7 +39,7 @@ function proseLines(text) {
   let fenced = false;
   String(text || '').split(/\r?\n/).forEach((line, idx) => {
     if (/^\s*(?:```|~~~)/.test(line)) fenced = !fenced;
-    else if (!fenced && !/retired-ok/i.test(line)) out.push({ line: idx + 1, text: line });
+    else if (!fenced && !honoured('retired-ok', /retired-ok/i.test(line))) out.push({ line: idx + 1, text: line });
   });
   return out;
 }
@@ -67,7 +68,7 @@ function toGitPathspec(pattern) {
   return norm.endsWith('/') ? norm.replace(/\/+$/, '') : /[*?]/.test(norm) ? `:(glob)${norm}` : norm;
 }
 
-const gitRun = (root, args) => execFileSync('git', ['-c', 'core.fsmonitor=false', ...args], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const gitRun = (root, args) => gitSync(['-c', 'core.fsmonitor=false', ...args], { hosted: false, cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 function readShallowBoundary(root) {
   try {
