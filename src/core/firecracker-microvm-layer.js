@@ -100,8 +100,8 @@ function verifyMicroVmProfile(profile) {
   if (!VALID_CONSUMERS.has(profile.consumer)) violations.push(`invalid consumer "${profile.consumer}"`);
   if (!isNonEmpty(profile.kernelImage) || !isSha256Hex(profile.kernelSha256)) violations.push('kernelImage and 64-hex kernelSha256 required');
   if (!isNonEmpty(profile.rootfsImage) || !isSha256Hex(profile.rootfsSha256)) violations.push('rootfsImage and 64-hex rootfsSha256 required');
-  if (!Number.isInteger(profile.vcpu) || profile.vcpu < LIMITS.minVcpu || profile.vcpu > LIMITS.maxVcpu) violations.push(`vcpu must be ${LIMITS.minVcpu}..${LIMITS.maxVcpu}`);
-  if (!Number.isInteger(profile.memMib) || profile.memMib < LIMITS.minMemMib || profile.memMib > LIMITS.maxMemMib) violations.push(`memMib must be ${LIMITS.minMemMib}..${LIMITS.maxMemMib}`);
+  if (!Number.isInteger(profile.vcpu) || profile.vcpu < LIMITS.minVcpu || profile.vcpu > LIMITS.maxVcpu) violations.push(`vcpu must be ${LIMITS.minVcpu}-${LIMITS.maxVcpu}`);
+  if (!Number.isInteger(profile.memMib) || profile.memMib < LIMITS.minMemMib || profile.memMib > LIMITS.maxMemMib) violations.push(`memMib must be ${LIMITS.minMemMib}-${LIMITS.maxMemMib}`);
   const rootfsOk = profile.rootfsMode === 'read-only' || profile.rootfsMode === 'ephemeral-overlay'
     || (profile.rootfsMode === undefined && (profile.readOnlyRootfs === true || profile.ephemeralOverlay === true));
   if (!rootfsOk) violations.push('rootfs must be read-only or ephemeral-overlay');
