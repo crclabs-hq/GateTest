@@ -11,7 +11,7 @@ const path = require('node:path');
 
 const S = require('../scripts/lib/answer-key-scoring');
 const { findingsFromReport, scoreOne, parseArgs, formatResultsJson } = require('../scripts/answer-key-precision');
-const { wilsonLowerBound } = require('../src/core/rule-standing');
+const { wilsonLowerBound, reconciledLowerBound } = require('../src/core/rule-standing');
 
 const FIX = path.join(__dirname, 'fixtures', 'answer-key-mini');
 const KEYS = path.join(__dirname, '..', 'reliability-corpus', 'answer-keys');
@@ -64,9 +64,10 @@ describe('answer-key scoring maths (3 TP, 2 TN, 1 FP, 1 FN)', () => {
     assert.deepEqual(r.examples, { fp: ['testcode/BenchmarkTest00006.java'], fn: ['testcode/BenchmarkTest00007.java'] });
   });
 
-  it('the Wilson bound is the one the rule standing uses', () => {
+  it('the precision lower bound is the reconciled bound that rule standing uses', () => {
     const r = out.rules.find((x) => x.rule === 'java:sql-concat');
-    assert.equal(r.precisionLowerBound, Math.round(wilsonLowerBound(3, 4) * 10000) / 10000);
+    assert.equal(r.precisionLowerBound, Math.round(reconciledLowerBound(3, 4) * 10000) / 10000);
+    assert.ok(r.precisionLowerBound <= Math.round(wilsonLowerBound(3, 4) * 10000) / 10000);
     assert.ok(r.precisionLowerBound < r.precision);
   });
 
