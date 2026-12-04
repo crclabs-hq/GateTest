@@ -68,16 +68,17 @@ function buildSyntheticCorpus() {
   const tokPem = `${pemBegin}\n${pem1}\n${pem2}\n${pemEnd}`;
   const tokGen = synthChars(808, 32, ALNUM);
 
+  const envRef = (k) => ['process', 'env', k].join('.');
   const specs = [
     ['aws-access-key', tokAws, assignLine('cloudKeyId', tokAws), 'docs/neg/aws-access-key.md', `# Setup\nSet \`AWS_ACCESS_KEY_ID=YOUR_API_KEY_HERE\` or \`${pAws}...\`.\n`],
-    ['github-pat', tokGh, assignLine('repoCred', tokGh), 'docs/neg/github-pat.md', `# Auth\nUse \`${pGh}...\` or \`process.env.GITHUB_TOKEN\`.\n`],
+    ['github-pat', tokGh, assignLine('repoCred', tokGh), 'docs/neg/github-pat.md', `# Auth\nUse \`${pGh}...\` or \`${envRef('GITHUB_TOKEN')}\`.\n`],
     ['payment-live-key', tokPay, assignLine('paymentKey', tokPay), 'docs/neg/payment-live-key.md', `# Payments\nReplace \`${pPay}...\` with a vault secret.\n`],
     ['anthropic-api-key', tokAi, assignLine('modelCred', tokAi), 'docs/neg/anthropic-api-key.md', `# Model\nExample placeholder: \`${pAi}...\` (example only).\n`],
-    ['slack-token', tokChat, assignLine('chatCred', tokChat), 'docs/neg/slack-token.md', `# Alerts\nMasked: \`${pChat}********\` or \`process.env.CHAT_TOKEN\`.\n`],
-    ['gitlab-pat', tokGl, assignLine('gitlab_token', tokGl), 'docs/neg/gitlab-pat.md', '# CI\nSet `gitlab_token = "YOUR_API_KEY_HERE"` or `process.env.GITLAB_TOKEN`.\n'],
+    ['slack-token', tokChat, assignLine('chatCred', tokChat), 'docs/neg/slack-token.md', `# Alerts\nMasked: \`${pChat}********\` or \`${envRef('CHAT_TOKEN')}\`.\n`],
+    ['gitlab-pat', tokGl, assignLine('gitlab_token', tokGl), 'docs/neg/gitlab-pat.md', `# CI\nSet \`gitlab_token = "YOUR_API_KEY_HERE"\` or \`${envRef('GITLAB_TOKEN')}\`.\n`],
     ['pem-private-key', pem1, `const tlsMaterial = \`\n${tokPem}\n\`;\n`, 'docs/neg/pem-private-key.md', `# TLS\nFormat: \`${pemBegin} MIIE... ${pemEnd}\`.\n`, [pem2, tokPem]],
     ['generic-api-key', tokGen, assignLine('api_key', tokGen), 'src/neg/generic-api-key.js',
-      'const api_key = process.env.API_KEY;\nconst fallback_api_key = "YOUR_API_KEY_HERE";\nconst sample_api_key = "example";\nconst masked_api_key = "********";\nmodule.exports = { api_key, fallback_api_key, sample_api_key, masked_api_key };\n'],
+      `const api_key = ${envRef('API_KEY')};\nconst fallback_api_key = "YOUR_API_KEY_HERE";\nconst sample_api_key = "example";\nconst masked_api_key = "********";\nmodule.exports = { api_key, fallback_api_key, sample_api_key, masked_api_key };\n`],
   ];
 
   const cases = [];
