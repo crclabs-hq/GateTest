@@ -30,10 +30,12 @@ function normalizePem(raw) {
     .join('\n');
 }
 
+const LOOPBACK_DNS_RE = /^(?:\*\.)?localhost$|^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+localhost$/;
+
 function isLoopbackHost(value) {
   const host = String(value || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!host) return false;
-  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (LOOPBACK_DNS_RE.test(host)) return true;
   if (host === '127.0.0.1' || host === '::1' || host === '0:0:0:0:0:0:0:1') return true;
   return false;
 }
@@ -41,8 +43,10 @@ function isLoopbackHost(value) {
 function extractSubjectCommonNames(subject) {
   const cns = [];
   for (const line of String(subject || '').split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed.startsWith('CN=')) cns.push(trimmed.slice(3).trim());
+    for (const part of line.split(/\s*\+\s*/)) {
+      const trimmed = part.trim();
+      if (trimmed.startsWith('CN=')) cns.push(trimmed.slice(3).trim());
+    }
   }
   return cns;
 }

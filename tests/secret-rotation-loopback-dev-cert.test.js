@@ -11,12 +11,12 @@ const SecretRotationModule = require('../src/modules/secret-rotation');
 const { isLoopbackDevPrivateKeyAt, isLoopbackHost } = require('../src/core/loopback-dev-cert');
 const { TestResult } = require('../src/core/runner');
 
-function genSelfSigned(tmpDir, name, subj, extArg = null) {
+function genSelfSigned(tmpDir, name, subj, extArg = null, extraArgs = []) {
   const keyPath = path.join(tmpDir, `${name}.key`);
   const certPath = path.join(tmpDir, `${name}.crt`);
   const args = [
     'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
-    '-nodes', '-keyout', keyPath, '-out', certPath, '-days', '1', '-subj', subj,
+    '-nodes', '-keyout', keyPath, '-out', certPath, '-days', '1', ...extraArgs, '-subj', subj,
   ];
   if (extArg) args.push('-addext', extArg);
   execFileSync('openssl', args, { stdio: 'pipe' });
@@ -68,12 +68,18 @@ async function runSecretRotationOnFile(relPath, content, ageDays = 120) {
 describe('secret-rotation loopback dev cert control pairs', () => {
   it('isLoopbackHost accepts only loopback hosts', () => {
     assert.equal(isLoopbackHost('localhost'), true);
+    assert.equal(isLoopbackHost('*.localhost'), true);
     assert.equal(isLoopbackHost('app.localhost'), true);
     assert.equal(isLoopbackHost('127.0.0.1'), true);
     assert.equal(isLoopbackHost('::1'), true);
     assert.equal(isLoopbackHost('[::1]'), true);
     assert.equal(isLoopbackHost('example.com'), false);
     assert.equal(isLoopbackHost('localhost.evil.com'), false);
+    assert.equal(isLoopbackHost('.localhost'), false);
+    assert.equal(isLoopbackHost('a..localhost'), false);
+    assert.equal(isLoopbackHost('evil.com .localhost'), false);
+    assert.equal(isLoopbackHost('-a.localhost'), false);
+    assert.equal(isLoopbackHost('*.*.localhost'), false);
     assert.equal(isLoopbackHost('10.0.0.1'), false);
     assert.equal(isLoopbackHost('*'), false);
   });
@@ -117,6 +123,11 @@ describe('secret-rotation loopback dev cert control pairs', () => {
       assert.equal((await runSecretRotationOnFile('src/mixed.js', `${mixedSan.certPem}\n${mixedSan.keyPem}`)).length, 1);
       // 6. CA-signed (non-self-signed) localhost cert
       assert.equal((await runSecretRotationOnFile('src/ca-signed.js', `${caSigned.certPem}\n${caSigned.keyPem}`)).length, 1);
+      // 7. Multi-valued RDN smuggled non-loopback CN (even alongside CN=localhost and SAN=DNS:localhost)
+      const multiRdn = genSelfSigned(tmp, 'multi-rdn', '/O=dev+CN=evil.com/CN=localhost', 'subjectAltName=DNS:localhost', ['-multivalue-rdn']);
+      const multiRdnContent = `${multiRdn.certPem}\n${multiRdn.keyPem}`;
+      assert.equal(isLoopbackDevPrivateKeyAt(multiRdnContent, multiRdnContent.indexOf('-----BEGIN PRIVATE KEY-----')), false);
+      assert.equal((await runSecretRotationOnFile('src/multi-rdn.js', multiRdnContent)).length, 1);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
