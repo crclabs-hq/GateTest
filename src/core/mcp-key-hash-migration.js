@@ -45,9 +45,9 @@ function redactHostedMcpKey(rawKey) {
   }
   const body = rawKey.slice(HOSTED_MCP_KEY_PREFIX.length);
   if (body.length < MIN_TAIL_REDACTION_BODY_LEN || /\s/.test(body)) {
-    return `${HOSTED_MCP_KEY_PREFIX}...[redacted]`;
+    return HOSTED_MCP_KEY_PREFIX + '...[redacted]';
   }
-  return `${HOSTED_MCP_KEY_PREFIX}...${body.slice(-4)}`;
+  return HOSTED_MCP_KEY_PREFIX + '...' + body.slice(-4);
 }
 
 /**
