@@ -6,9 +6,10 @@
  * skips, or weakens tests or adds blanket disables, or while checks cannot run.
  */
 
-const fs = require('node:fs');
-const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { gitSync } = require('./hosted-mode');
 const { isTestPath, testSubjectStem } = require('./test-paths');
 const { isSafeRevision, resolveDiffBase } = require('./diff-base');
 const { maskSource } = require('./source-strip');
@@ -183,24 +184,24 @@ function readGitDiff(repoRoot, baseRef) {
   if (baseRef !== undefined && baseRef !== null && baseRef !== '' && !isSafeRevision(baseRef)) {
     return { ok: false, reason: `Unsafe git baseRef: ${String(baseRef).slice(0, 60)}` };
   }
+  const runGit = (args, maxBuffer) => gitSync(args, { hosted: false, cwd: repoRoot, encoding: 'utf8', maxBuffer, stdio: ['ignore', 'pipe', 'pipe'] });
   let targetRef = null;
   if (baseRef) {
-    const mb = spawnSync('git', ['merge-base', baseRef, 'HEAD'], { cwd: repoRoot, encoding: 'utf8' });
-    if (!mb.error && mb.status === 0 && mb.stdout.trim()) targetRef = mb.stdout.trim();
-    else {
-      const rev = spawnSync('git', ['rev-parse', '--verify', `${baseRef}^{commit}`], { cwd: repoRoot, encoding: 'utf8' });
-      if (!rev.error && rev.status === 0 && rev.stdout.trim()) targetRef = rev.stdout.trim();
-      else return { ok: false, reason: `Cannot resolve git base ref "${baseRef}" in ${repoRoot}` };
+    try { targetRef = runGit(['merge-base', baseRef, 'HEAD']).trim(); } catch { targetRef = null; }
+    if (!targetRef) {
+      try { targetRef = runGit(['rev-parse', '--verify', `${baseRef}^{commit}`]).trim(); } catch {
+        return { ok: false, reason: `Cannot resolve git base ref "${baseRef}" in ${repoRoot}` };
+      }
     }
   } else {
     const resolved = resolveDiffBase({ projectRoot: repoRoot });
     targetRef = resolved ? resolved.mergeBase : 'HEAD';
   }
-  const diff = spawnSync('git', ['diff', '--unified=3', targetRef], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
-  if (diff.error || diff.status !== 0) {
-    return { ok: false, reason: `git diff failed: ${diff.error ? diff.error.message : (diff.stderr || `exit ${diff.status}`).trim()}` };
+  try {
+    return { ok: true, diffText: runGit(['diff', '--unified=3', targetRef], 32 * 1024 * 1024) || '', baseRef: targetRef };
+  } catch (err) {
+    return { ok: false, reason: `git diff failed: ${err && err.message ? err.message.split('\n')[0] : String(err)}` };
   }
-  return { ok: true, diffText: diff.stdout || '', baseRef: targetRef };
 }
 
 function formatDiffVerdict(inspected) {
