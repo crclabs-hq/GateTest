@@ -211,7 +211,7 @@ function auditStage1aRunbookDoc(markdownText) {
 
   const lower = markdownText.toLowerCase();
   const hasGateway = lower.includes('gateway') && hasAnyKeyword(lower, ['install', 'bootstrap', 'systemd', 'tallrig', 'proxy']);
-  const hasDeploy = lower.includes('deploy') && hasAnyKeyword(lower, ['pull-deploy', 'deploy-on-box', 'systemd', 'sha', 'verify']);
+  const hasDeploy = hasAnyKeyword(lower, ['deploy']) && hasAnyKeyword(lower, ['pull-deploy', 'deploy-on-box', 'systemd', 'sha', 'verify']);
   const hasWorkerTier = lower.includes('worker') && hasAnyKeyword(lower, ['worker tier', 'queue-drain', 'scan_queue', 'scan-execution', 'sandbox']);
   const hasDnsFlip = lower.includes('dns flip') || lower.includes('dns cutover') || (lower.includes('dns') && lower.includes('cutover'));
   const hasCutoverStopRule = hasDnsFlip && hasAnyKeyword(lower, ['stop', 'disable', 'quiesce'])
