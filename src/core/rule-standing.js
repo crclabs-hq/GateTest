@@ -66,6 +66,7 @@ const STABLE_RULE_ID = /^[a-z][a-z0-9-]*(:[a-z0-9._-]+){0,2}$/;
 const PLAUSIBLE_RULE_ID = /^[A-Za-z][A-Za-z0-9:_.-]*$/;
 
 const DEFAULT_LEDGER_PATH = path.join(__dirname, '..', '..', 'website', 'app', 'data', 'rule-standing.json');
+const SHIPPED_LEDGER_PATH = path.join(__dirname, '..', '..', 'lib', 'rule-standing.json');
 
 // A finding is in a protected family by WHAT IT IS, whichever module emits it
 // (`security:secret`, `dataIntegrity:sql-injection` ...), not only by module name:
@@ -522,29 +523,27 @@ function actionableSummary(ledger) {
 let _cache = null;
 let _ledgerOverride = null;
 
-/**
- * Load the ledger once per process (`_useLedger` points it at another file, for tests). Never throws: a missing or malformed
- * file is `{status:'not-checked'}` and the scan carries on unstamped.
- * @returns {{status:'ok'|'not-checked', ledger?:object, sha256?:string, byRule?:Map<string,object>, reason?:string}}
- */
-function loadLedger(filePath = _ledgerOverride || DEFAULT_LEDGER_PATH) {
-  if (_cache && _cache.filePath === filePath) return _cache.value;
+/** Load the ledger once per process (falling back to lib/rule-standing.json in published tarballs without website/). Never throws. */
+function loadLedger(filePath) {
+  const target = filePath !== undefined ? filePath : (_ledgerOverride || DEFAULT_LEDGER_PATH);
+  if (_cache && _cache.filePath === target) return _cache.value;
   let value;
   try {
-    const raw = fs.readFileSync(filePath, 'utf8');
+    let raw;
+    try { raw = fs.readFileSync(target, 'utf8'); } catch (e) {
+      if (filePath === undefined && !_ledgerOverride && e && e.code === 'ENOENT') raw = fs.readFileSync(SHIPPED_LEDGER_PATH, 'utf8');
+      else throw e;
+    }
     const ledger = JSON.parse(raw);
     if (!ledger || !Array.isArray(ledger.rules)) throw new Error('no rules array');
     value = {
-      status: 'ok',
-      ledger,
-      sha256: crypto.createHash('sha256').update(raw).digest('hex'),
-      byRule: new Map(ledger.rules.map((r) => [r.ruleId, r])),
-      memo: new Map(),
+      status: 'ok', ledger, sha256: crypto.createHash('sha256').update(raw).digest('hex'),
+      byRule: new Map(ledger.rules.map((r) => [r.ruleId, r])), memo: new Map(),
     };
   } catch (err) {
     value = { status: 'not-checked', reason: `rule-standing ledger unavailable (${err.code || err.message})` };
   }
-  _cache = { filePath, value };
+  _cache = { filePath: target, value };
   return value;
 }
 
