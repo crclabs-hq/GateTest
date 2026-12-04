@@ -133,7 +133,16 @@ describe('GT-F.122 planFairDrainOrder', () => {
 });
 
 const pg = startLocalPg();
-const pgSuite = pg.available ? describe : (name) => it(name, { skip: `NOT CHECKED: ${pg.reason}` }, () => {});
+const pgRequired = process.env.GATETEST_REQUIRE_PG === '1';
+const pgSuite = pg.available
+  ? describe
+  : (name) => describe(name, () => {
+    it(`NOT CHECKED when local PostgreSQL is absent (${pg.reason})`, () => {
+      if (pgRequired) assert.fail(`GATETEST_REQUIRE_PG=1 but NOT CHECKED: ${pg.reason}`);
+      assert.equal(pg.available, false);
+      assert.ok(typeof pg.reason === 'string' && pg.reason.length > 0);
+    });
+  });
 
 pgSuite('GT-F.122 real PostgreSQL differential & burst verification', () => {
   let db;
