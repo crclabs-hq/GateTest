@@ -21,13 +21,16 @@ const lookup = (c, k) => (!c || k == null ? undefined : (c instanceof Map ? c.ge
 
 function getEngineFixRescanMode(env = process.env) {
   if (!env || typeof env !== 'object') return 'off';
+  // off-by-default: 2026-12-05 ADR-026 Stage 1 dark flag (class c): missing Stage 2 Merjax discovery endpoint and dry-run cost measurement; docs/ops/FEATURE-SWITCHES.md
   const raw = env.GATETEST_ENGINE_RESCAN;
   if (typeof raw === 'string' && raw.trim() !== '') {
     const mode = raw.trim().toLowerCase();
     return mode === 'on' || mode === 'dry' ? mode : 'off';
   }
+  // off-by-default: 2026-12-05 compatibility alias for GATETEST_ENGINE_RESCAN (ADR-026 Stage 1, class c); docs/ops/FEATURE-SWITCHES.md
   return env.GATETEST_ENGINE_FIX_RESCANS === '1' ? 'on' : 'off';
 }
+// off-by-default: 2026-12-05 same switch as getEngineFixRescanMode() above (ADR-026 Stage 1, class c); docs/ops/FEATURE-SWITCHES.md
 const isEngineFixRescanEnabled = (env = process.env) => getEngineFixRescanMode(env) === 'on';
 
 function sameEngineVersion(a, b) {
