@@ -37,7 +37,7 @@ function loadStripTypeScriptTypes() {
 
 function tryAcornParse(acorn, source, opts) {
   for (const sourceType of ['module', 'script']) {
-    try { return acorn.parse(source, { ...opts, sourceType }); } catch { /* try next */ }
+    try { return acorn.parse(source, { ...opts, sourceType }); } catch { continue; }
   }
   return null;
 }
