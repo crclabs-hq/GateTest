@@ -33,17 +33,38 @@ function normalizePem(raw) {
 const LOOPBACK_DNS_RE = /^(?:\*\.)?localhost$|^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+localhost$/;
 
 function isLoopbackHost(value) {
-  const host = String(value || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (!host) return false;
-  if (LOOPBACK_DNS_RE.test(host)) return true;
-  if (host === '127.0.0.1' || host === '::1' || host === '0:0:0:0:0:0:0:1') return true;
+  const raw = String(value || '').trim().toLowerCase();
+  if (!raw) return false;
+  if (LOOPBACK_DNS_RE.test(raw)) return true;
+  if (raw === '127.0.0.1') return true;
+  const v6 = raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw;
+  if (v6 === '::1' || v6 === '0:0:0:0:0:0:0:1') return true;
   return false;
+}
+
+function splitUnescapedPlus(line) {
+  const parts = [];
+  let cur = '';
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '\\' && i + 1 < line.length) {
+      cur += ch + line[i + 1];
+      i += 1;
+    } else if (ch === '+') {
+      parts.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  parts.push(cur);
+  return parts;
 }
 
 function extractSubjectCommonNames(subject) {
   const cns = [];
   for (const line of String(subject || '').split(/\r?\n/)) {
-    for (const part of line.split(/\s*\+\s*/)) {
+    for (const part of splitUnescapedPlus(line)) {
       const trimmed = part.trim();
       if (trimmed.startsWith('CN=')) cns.push(trimmed.slice(3).trim());
     }

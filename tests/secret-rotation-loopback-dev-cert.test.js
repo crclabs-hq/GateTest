@@ -80,6 +80,8 @@ describe('secret-rotation loopback dev cert control pairs', () => {
     assert.equal(isLoopbackHost('evil.com .localhost'), false);
     assert.equal(isLoopbackHost('-a.localhost'), false);
     assert.equal(isLoopbackHost('*.*.localhost'), false);
+    assert.equal(isLoopbackHost('[localhost]'), false);
+    assert.equal(isLoopbackHost('[127.0.0.1]'), false);
     assert.equal(isLoopbackHost('10.0.0.1'), false);
     assert.equal(isLoopbackHost('*'), false);
   });
@@ -128,6 +130,11 @@ describe('secret-rotation loopback dev cert control pairs', () => {
       const multiRdnContent = `${multiRdn.certPem}\n${multiRdn.keyPem}`;
       assert.equal(isLoopbackDevPrivateKeyAt(multiRdnContent, multiRdnContent.indexOf('-----BEGIN PRIVATE KEY-----')), false);
       assert.equal((await runSecretRotationOnFile('src/multi-rdn.js', multiRdnContent)).length, 1);
+      // 8. Escaped \+ inside non-CN attribute (no CN, no SAN) must not fabricate a fake CN=localhost
+      const escapedPlus = genSelfSigned(tmp, 'escaped-plus', '/O=Corp\\+CN=localhost');
+      const escapedPlusContent = `${escapedPlus.certPem}\n${escapedPlus.keyPem}`;
+      assert.equal(isLoopbackDevPrivateKeyAt(escapedPlusContent, escapedPlusContent.indexOf('-----BEGIN PRIVATE KEY-----')), false);
+      assert.equal((await runSecretRotationOnFile('src/escaped-plus.js', escapedPlusContent)).length, 1);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
