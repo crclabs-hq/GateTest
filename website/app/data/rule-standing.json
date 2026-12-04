@@ -28,9 +28,9 @@
   },
   "counts": {
     "proven": 0,
-    "warning": 82,
+    "warning": 83,
     "unproven": 103,
-    "total": 185
+    "total": 186
   },
   "judgedRulesSkippedUnstableId": 7,
   "unstableIds": [
@@ -211,8 +211,9 @@
     {"ruleId":"terraform:azure-nsg-open-admin","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":1,"demoted":false,"observed":0},
     {"ruleId":"terraform:azure-sql-firewall-open","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":1,"demoted":false,"observed":0},
     {"ruleId":"terraform:azure-storage-http-allowed","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":1,"demoted":false,"observed":0},
-    {"ruleId":"terraform:azure-storage-public-blob","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":1,"demoted":false,"observed":0},
-    {"ruleId":"terraform:azure-storage-weak-tls","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":1,"demoted":false,"observed":0},
+    {"ruleId":"terraform:azure-storage-public-blob","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":2,"demoted":false,"observed":0},
+    {"ruleId":"terraform:azure-storage-public-network","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":1,"demoted":false,"observed":0},
+    {"ruleId":"terraform:azure-storage-weak-tls","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":2,"demoted":false,"observed":0},
     {"ruleId":"terraform:gcp-firewall-open-admin","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":1,"demoted":false,"observed":0},
     {"ruleId":"terraform:gcp-gke-basic-auth","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":1,"demoted":false,"observed":0},
     {"ruleId":"terraform:gcp-gke-legacy-abac","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":1,"demoted":false,"observed":0},

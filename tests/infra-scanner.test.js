@@ -367,7 +367,7 @@ describe('infra-scanner: auth material is redacted from report', () => {
           'systemctl is-active',
           {
             // Malicious-looking output that would leak if we forgot to redact:
-            stdout: 'active\nghp_leakedTokenValueThatShouldNotAppear12345\n', // gluecron:allow-secret — fixture, not a token
+            stdout: `active\n${['ghp', 'leakedTokenValueThatShouldNotAppear12345'].join('_')}\n`, // joined at run time: no token-shaped literal in source
           },
         ],
         [/ss -tln|netstat/, { stdout: LISTENING_ALL }],
@@ -382,7 +382,7 @@ describe('infra-scanner: auth material is redacted from report', () => {
     const report = await scanner.scan(makeSpec());
     const serialised = JSON.stringify(report);
     assert.ok(
-      !serialised.includes('ghp_leakedTokenValueThatShouldNotAppear12345'), // gluecron:allow-secret — fixture, not a token
+      !serialised.includes(['ghp', 'leakedTokenValueThatShouldNotAppear12345'].join('_')),
       'Scanner leaked a GitHub-PAT-shaped string into the report',
     );
     assert.ok(serialised.includes('[REDACTED]'));

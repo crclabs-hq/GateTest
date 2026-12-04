@@ -89,10 +89,7 @@ const FORBIDDEN = /\b(playwright|puppeteer)\b/i;
 // dir — so it needs no entry here; a global allow for it would also admit the
 // same literal in prose anywhere.)
 const GLOBAL_ALLOW = [];
-const PER_FILE_ALLOW = {
-  // The customer's own e2e stack, named as what we ingest — not our plumbing.
-  'website/app/components/HomeKills.tsx': ['Cypress/Playwright suites'],
-};
+const PER_FILE_ALLOW = {};
 
 function walk(dir, out = []) {
   for (const name of fs.readdirSync(dir)) {
@@ -121,7 +118,7 @@ describe('website copy is browser-tooling-neutral', () => {
     for (const must of [
       'website/app/how-it-works/page.tsx',
       'website/app/components/howitworks/modules-data.ts',
-      'website/app/components/HomeKills.tsx',
+      'website/app/components/home/HomeNumbers.tsx',
       'website/app/web/page.tsx',
       'website/app/lib/support/copy.js',
       'website/app/lib/mcp-remote-core.cjs',
