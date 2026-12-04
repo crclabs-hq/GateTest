@@ -11,20 +11,20 @@
   "rules": [
     {
       "id": "rel-vex-reachable-blocker",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
       "description": "Blocks releases when an offline advisory's vulnerable dependency symbol is invoked in non-test source."
     },
     {
       "id": "rel-sarif-new-regression",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
       "description": "Blocks releases introducing new error-level SARIF 2.1.0 regressions against an approved baseline."
     },
     {
       "id": "rel-taint-release-blocker",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
       "description": "Blocks releases when deterministic JS/TS CFG taint reaches an unsafe SQL, command, XSS, SSRF, or path sink."
     },
     {

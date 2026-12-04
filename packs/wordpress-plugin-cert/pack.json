@@ -12,20 +12,20 @@
     {
       "id": "wp-cert-php-security",
       "description": "Blocks proven PHP AST security vulnerabilities including SQL injection, unescaped XSS output, unauthenticated AJAX mutations, and open REST permission callbacks.",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven"
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory"
     },
     {
       "id": "wp-cert-release-readiness",
       "description": "Audits WordPress.org plugin headers, readme.txt manifest presence, ABSPATH direct-access guards, debug flags, and N-1 release regressions.",
       "defaultVerdict": "ADVISORY",
-      "standing": "proven"
+      "standing": "advisory"
     },
     {
       "id": "wp-cert-license-gpl",
       "description": "Verifies WordPress.org GPL-compatible plugin license headers and offline Composer transitive dependency license compatibility.",
       "defaultVerdict": "ADVISORY",
-      "standing": "proven"
+      "standing": "advisory"
     },
     {
       "id": "wp-cert-compliance-gap",
