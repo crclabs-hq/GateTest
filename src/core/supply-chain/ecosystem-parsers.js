@@ -13,53 +13,32 @@ const { stripXmlComments } = require('./lockfile-coverage');
 const RUBY_PLATFORM_RE = /-(?:x86_64|x86|x64|arm64|aarch64|arm|universal|java|jruby|mswin\d*|mingw\d*|cygwin|darwin|linux|freebsd|solaris)(?:-.*)?$/i;
 const DEV_REQ_FILE_RE = /(?:^|[-_.])(dev|test|tests|testing|docs|doc|lint|ci)(?:[-_.]|\.txt$)/;
 
-/** Linear-time removal of `<tag ...>...</tag>` (or `<tag/>`) blocks. */
-function stripXmlBlock(text, tag) {
-  const open = `<${tag}`;
-  const close = `</${tag}>`;
-  let out = '';
-  let pos = 0;
+function scanXmlTag(text, tag, collect) {
+  const open = `<${tag}`, close = `</${tag}>`;
+  const blocks = [];
+  let out = '', pos = 0;
   while (pos < text.length) {
     const start = text.indexOf(open, pos);
-    if (start === -1) { out += text.slice(pos); break; }
+    if (start === -1) { if (!collect) out += text.slice(pos); break; }
     const afterOpen = text[start + open.length];
     if (afterOpen && !/[\s>/]/.test(afterOpen)) {
-      out += text.slice(pos, start + open.length);
+      if (!collect) out += text.slice(pos, start + open.length);
       pos = start + open.length;
       continue;
     }
-    out += text.slice(pos, start);
+    if (!collect) out += text.slice(pos, start);
     const gt = text.indexOf('>', start + open.length);
     if (gt === -1) break;
     if (text[gt - 1] === '/') { pos = gt + 1; continue; }
     const end = text.indexOf(close, gt + 1);
     if (end === -1) break;
+    if (collect) blocks.push(text.slice(gt + 1, end));
     pos = end + close.length;
   }
-  return out;
+  return collect ? blocks : out;
 }
-
-/** Linear-time extraction of inner contents of `<tag ...>...</tag>` blocks. */
-function extractXmlBlocks(text, tag) {
-  const open = `<${tag}`;
-  const close = `</${tag}>`;
-  const blocks = [];
-  let pos = 0;
-  while (pos < text.length) {
-    const start = text.indexOf(open, pos);
-    if (start === -1) break;
-    const afterOpen = text[start + open.length];
-    if (afterOpen && !/[\s>/]/.test(afterOpen)) { pos = start + open.length; continue; }
-    const gt = text.indexOf('>', start + open.length);
-    if (gt === -1) break;
-    if (text[gt - 1] === '/') { pos = gt + 1; continue; }
-    const end = text.indexOf(close, gt + 1);
-    if (end === -1) break;
-    blocks.push(text.slice(gt + 1, end));
-    pos = end + close.length;
-  }
-  return blocks;
-}
+const stripXmlBlock = (text, tag) => scanXmlTag(text, tag, false);
+const extractXmlBlocks = (text, tag) => scanXmlTag(text, tag, true);
 
 function xmlTag(block, tag) {
   const found = extractXmlBlocks(block, tag);
@@ -211,7 +190,7 @@ function parsePipRequirements(root, readLock) {
         if (!m || m[2].includes('*')) continue;
         deps.push({ ecosystem: 'PyPI', name: m[1], version: m[2], file: reqPath, ...(dev ? { dev: true, devWhy: `${relLabel} is a dev/test requirements file` } : {}) });
       }
-    } catch { /* error-ok — unreadable requirements file — no PyPI deps to match */ }
+    } catch { continue; }
   }
   return deps;
 }
