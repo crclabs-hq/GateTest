@@ -31,7 +31,7 @@ function _canonicalise(absPath) {
       if (parent === cur) return { ok: true, real: path.join(cur, ...tail) };
       tail.unshift(path.basename(cur));
       cur = parent;
-      try { return { ok: true, real: path.join(fs.realpathSync(cur), ...tail) }; } catch { /* walk up */ }
+      try { return { ok: true, real: path.join(fs.realpathSync(cur), ...tail) }; } catch { continue; }
     }
   }
 }
@@ -76,7 +76,7 @@ function _matchesTargetFile(declaredPath, targetFilePath, projectRoot) {
   const absTarget = path.resolve(targetFilePath);
   const normAbs = _normPath(absTarget);
   let canonTarget = normAbs;
-  try { canonTarget = _normPath(fs.realpathSync(absTarget)); } catch { /* error-ok */ }
+  try { canonTarget = _normPath(fs.realpathSync(absTarget)); } catch { canonTarget = normAbs; }
   if (path.isAbsolute(declaredPath)) {
     const normDeclAbs = _normPath(path.resolve(declaredPath));
     if (normDeclAbs === normAbs || normDeclAbs === canonTarget) return true;
@@ -84,7 +84,7 @@ function _matchesTargetFile(declaredPath, targetFilePath, projectRoot) {
   }
   if (projectRoot) {
     let canonRoot = path.resolve(projectRoot);
-    try { canonRoot = fs.realpathSync(canonRoot); } catch { /* error-ok */ }
+    try { canonRoot = fs.realpathSync(canonRoot); } catch { canonRoot = path.resolve(projectRoot); }
     const rel = _normPath(path.relative(canonRoot, canonTarget));
     if (rel && !rel.startsWith('..') && normDecl === rel) return true;
     const res = _normPath(path.resolve(canonRoot, normDecl));
@@ -114,9 +114,9 @@ function _detectUnrelatedPath({ declaredMeta, originalContent, proposedContent, 
   for (const text of [proposedContent, rawOutput].filter((t) => typeof t === 'string' && t.length > 0)) {
     const trimmed = text.trim();
     if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-      try {
-        for (const p of _declaredPathsOf(JSON.parse(trimmed))) if (!_matchesTargetFile(p, filePath, projectRoot)) return p;
-      } catch { /* error-ok */ }
+      let parsedObj = null;
+      try { parsedObj = JSON.parse(trimmed); } catch { parsedObj = null; }
+      for (const p of _declaredPathsOf(parsedObj)) if (!_matchesTargetFile(p, filePath, projectRoot)) return p;
     }
     for (const line of text.split(/\r?\n/)) {
       if (origLines.has(line)) continue;

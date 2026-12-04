@@ -112,7 +112,7 @@ function _buildFailingTestContext(testFile, projectRoot, failures) {
   const absTestFile = path.isAbsolute(testFile) ? testFile : path.join(projectRoot, testFile);
   let testSource = '';
   if (isContainedTargetPath(absTestFile, projectRoot).ok) {
-    try { testSource = fs.readFileSync(absTestFile, 'utf-8'); } catch { /* error-ok */ }
+    try { testSource = fs.readFileSync(absTestFile, 'utf-8'); } catch { testSource = ''; }
   }
   const failureLines = failures.slice(0, 5).map((f, i) => {
     const loc = f.line ? `${f.name} (${testFile}:${f.line})` : f.name;
