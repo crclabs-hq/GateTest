@@ -48,7 +48,7 @@ module.exports = Object.freeze({
   "python": "Python Checks — eval/exec, SQL and shell injection, unsafe YAML and pickle, bare-except, mutable defaults", // no-slop-ok gluecron:allow-static-scan — generated description text, not code
   "go": "Go Checks — ignored errors, panics, SQL built with Sprintf, TLS verification off, servers without timeouts, defer in loops", // no-slop-ok gluecron:allow-static-scan — generated description text, not code
   "rust": "Rust Checks — unwrap/panic/todo, SQL built with format!, unsafe blocks without a SAFETY comment", // no-slop-ok gluecron:allow-static-scan — generated description text, not code
-  "java": "Java Checks — SQL concatenation, empty catches, unsafe deserialization, ECB ciphers, String ==, broad catches", // no-slop-ok gluecron:allow-static-scan — generated description text, not code
+  "java": "Java Checks — SQL/LDAP/XPath/CMD injection, XSS, XXE, deserialization, path traversal, weak crypto/hash/random, insecure cookies, trust boundary", // no-slop-ok gluecron:allow-static-scan — generated description text, not code
   "ruby": "Ruby Checks — eval, shell injection, bare rescue", // no-slop-ok gluecron:allow-static-scan — generated description text, not code
   "php": "PHP Checks — eval, legacy mysql_, XSS, debug output", // no-slop-ok gluecron:allow-static-scan — generated description text, not code
   "csharp": "C# Checks — Console.WriteLine, empty catches", // no-slop-ok gluecron:allow-static-scan — generated description text, not code
