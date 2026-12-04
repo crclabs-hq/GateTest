@@ -560,6 +560,7 @@ async function main(_argv = [], deps = {}) {
   // job keeps today's comment whatever its event file says.
   const visibility = host === 'github' ? readVisibility(env) : VISIBILITY.NOT_CHECKED;
   const publicPlan = visibility === VISIBILITY.PUBLIC ? buildPublicSummary(report, { env, owner, repo }) : null;
+  // opt-out-switch: suppresses clean-PR comments on private repos; public PRs are silent on clean by default
   const silentClean = Boolean(publicPlan) || (env.GATETEST_SILENT_WHEN_CLEAN === '1' && gateOutcome(report) === 'passed');
   const actionDecision = decideCommentAction({
     actionableCount: publicPlan ? (publicPlan.action === 'post' ? 1 : 0) : countListable(report),
