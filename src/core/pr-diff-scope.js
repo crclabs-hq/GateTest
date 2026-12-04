@@ -11,9 +11,8 @@
  */
 
 const { gitSync } = require('./hosted-mode');
+const { isSafeRevision } = require('./diff-base');
 
-const SAFE_REF_RE = /^[A-Za-z0-9_./@~^{}+-]+$/;
-const MAX_REF_LENGTH = 255;
 const HUNK_HEADER_RE = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/;
 const SAFE_GIT_FLAGS = Object.freeze([
   '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
@@ -145,11 +144,6 @@ function resolvePrDiffScope(input = {}) {
   return notCheckedScope(msg, meta);
 }
 
-function isSafeGitRef(ref) {
-  if (typeof ref !== 'string' || ref.length === 0 || ref.length > MAX_REF_LENGTH) return false;
-  return !ref.startsWith('-') && !ref.includes('..') && SAFE_REF_RE.test(ref);
-}
-
 function buildSafeGitEnv() {
   const childEnv = {};
   for (const [key, val] of Object.entries(process.env)) {
@@ -188,7 +182,9 @@ function collectTwoDotCandidates(repoDir, baseSha, headSha) {
 
 function resolvePrDiffFromGit({ repoDir, baseRef, headRef = 'HEAD' } = {}) {
   if (typeof repoDir !== 'string' || !repoDir.trim()) return notCheckedScope('missing repoDir for git diff resolution');
-  if (!isSafeGitRef(baseRef) || !isSafeGitRef(headRef)) return notCheckedScope('invalid or unsafe git ref supplied for diff resolution');
+  if (!isSafeRevision(baseRef) || !isSafeRevision(headRef)) {
+    return notCheckedScope('invalid or unsafe git ref supplied for diff resolution');
+  }
   const headRes = runGit(repoDir, ['rev-parse', '--verify', '--quiet', `${headRef}^{commit}`]);
   const baseRes = runGit(repoDir, ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`]);
   const headSha = headRes.ok ? headRes.out.trim() : null;

@@ -182,9 +182,36 @@ describe('GT-F.262: PR diff-scope resolver preserves PR scope across merge-main 
     assert.equal(noMergeBase.status, 'not_checked');
     assert.equal(noMergeBase.source, 'unavailable');
     assert.deepEqual(noMergeBase.files, []);
+  });
 
-    const unsafeRef = resolvePrDiffFromGit({ repoDir: dir, baseRef: '--output=/tmp/x', headRef: 'HEAD' });
-    assert.equal(unsafeRef.status, 'not_checked');
-    assert.deepEqual(unsafeRef.files, []);
+  it('Control 4: option-like and unsafe refs are rejected via isSafeRevision while valid refs resolve cleanly', (t) => {
+    const dir = makeTempRepo(t);
+    writeRepoFile(dir, 'src/base.js', 'module.exports = 1;\n');
+    commitAll(dir, 'main root');
+    git(dir, 'checkout', '-qb', 'feat/safe');
+    writeRepoFile(dir, 'src/pr.js', 'module.exports = 2;\n');
+    commitAll(dir, 'pr commit');
+
+    const probeFile = path.join(dir, 'injected-by-option');
+    const unsafeBase = resolvePrDiffFromGit({ repoDir: dir, baseRef: '--output=/tmp/x', headRef: 'HEAD' });
+    assert.equal(unsafeBase.status, 'not_checked');
+    assert.equal(unsafeBase.source, 'unavailable');
+    assert.deepEqual(unsafeBase.files, []);
+    assert.match(unsafeBase.reason, /invalid or unsafe git ref/);
+
+    const unsafeHead = resolvePrDiffFromGit({ repoDir: dir, baseRef: 'main', headRef: `--output=${probeFile}` });
+    assert.equal(unsafeHead.status, 'not_checked');
+    assert.equal(unsafeHead.source, 'unavailable');
+    assert.deepEqual(unsafeHead.files, []);
+    assert.match(unsafeHead.reason, /invalid or unsafe git ref/);
+    assert.equal(fs.existsSync(probeFile), false);
+
+    const rangeInjection = resolvePrDiffFromGit({ repoDir: dir, baseRef: 'main..HEAD', headRef: 'HEAD' });
+    assert.equal(rangeInjection.status, 'not_checked');
+    assert.deepEqual(rangeInjection.files, []);
+
+    const safeScope = resolvePrDiffFromGit({ repoDir: dir, baseRef: 'main', headRef: 'HEAD' });
+    assert.equal(safeScope.status, 'scoped');
+    assert.deepEqual(safeScope.files, ['src/pr.js']);
   });
 });
