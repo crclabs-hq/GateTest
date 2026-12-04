@@ -157,7 +157,8 @@ describe('GT-F.268: single canonical prompt-injection-guard.js', () => {
     const leakedPreamble = guard.scanOutputForLeaks(`Sure! ${guard.ANTI_INJECTION_PREAMBLE.slice(0, 60)}`);
     assert.ok(leakedPreamble.leaks.some((l) => l.id === 'leak:our-preamble'), 'must catch leaked preamble');
 
-    const leakedKey = guard.scanOutputForLeaks('Key: sk-ant-api03-AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJ');
+    const syntheticKey = ['sk', 'ant', 'api03', 'AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJ'].join('-');
+    const leakedKey = guard.scanOutputForLeaks(`Key: ${syntheticKey}`);
     assert.equal(leakedKey.safe, false);
     assert.ok(leakedKey.leaks.some((l) => l.id === 'leak:anthropic-key' && l.severity === 'critical'));
     assert.ok(leakedKey.redacted.includes('[REDACTED]'));

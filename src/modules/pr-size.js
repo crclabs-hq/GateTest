@@ -262,6 +262,7 @@ class PrSizeModule extends BaseModule {
     const relocationSources = new Set(
       counted.map((f) => f.relocatedFrom).filter(Boolean),
     );
+    this._expandDuplicateRelocationSources(projectRoot, counted, relocationSources, thresholds);
 
     // Two figures, deliberately:
     //   totalLines  — the true diff, always reported in the summary. Nothing hidden.
@@ -520,6 +521,7 @@ class PrSizeModule extends BaseModule {
    */
   _getDiff(projectRoot, runnerOptions, moduleConfig) {
     this._contentDiffArgs = null;
+    this._diffBaseRef = null;
     // 1. Explicit diff provided (tests / CI).
     if (moduleConfig.diff != null) return moduleConfig.diff;
     if (runnerOptions.diff != null) return runnerOptions.diff;
@@ -558,6 +560,7 @@ class PrSizeModule extends BaseModule {
       const diffRes = this._execFile('git', ['diff', '--numstat', '-C', `${base.mergeBase}..HEAD`], { cwd: projectRoot });
       if (diffRes.exitCode === 0 && diffRes.stdout && diffRes.stdout.trim()) {
         this._contentDiffArgs = ['diff', '-U0', '--no-color', '--no-ext-diff', '-C', `${base.mergeBase}..HEAD`];
+        this._diffBaseRef = base.mergeBase;
         return diffRes.stdout;
       }
     }
@@ -571,6 +574,8 @@ class PrSizeModule extends BaseModule {
       );
       if (exitCode === 0 && stdout && stdout.trim()) {
         this._contentDiffArgs = ['diff', '-U0', '--no-color', '--no-ext-diff', '-C', `${against}...HEAD`];
+        const mb = this._execFile('git', ['merge-base', against, 'HEAD'], { cwd: projectRoot });
+        if (mb.exitCode === 0 && mb.stdout && mb.stdout.trim()) this._diffBaseRef = mb.stdout.trim();
         return stdout;
       }
       // fall through to auto-detect on failure
@@ -585,10 +590,46 @@ class PrSizeModule extends BaseModule {
       const { stdout, exitCode } = this._execFile('git', args, { cwd: projectRoot });
       if (exitCode === 0 && stdout && stdout.trim()) {
         this._contentDiffArgs = ['diff', '-U0', '--no-color', '--no-ext-diff', ...args.slice(2)];
+        this._diffBaseRef = args.includes('HEAD~1') ? 'HEAD~1' : 'HEAD';
         return stdout;
       }
     }
     return '';
+  }
+
+  /**
+   * When two byte-identical copies are deduplicated into one canonical file and
+   * both originals are reduced to thin re-export shims, `git diff -C` attributes
+   * the copy to only one source path. Recognise any other heavily-shrunk shim
+   * whose base git blob OID matches a detected relocation source so collapsing
+   * duplicate copies into one definition (Doctrine 4) is never blocked as churn.
+   */
+  _expandDuplicateRelocationSources(projectRoot, counted, relocationSources, thresholds) {
+    if (relocationSources.size === 0 || !this._diffBaseRef) return;
+    const candidates = counted.filter(
+      (f) => !relocationSources.has(f.path) && f.removed > thresholds.maxLinesPerFileWarning && f.added <= 50,
+    );
+    if (candidates.length === 0) return;
+    const paths = [...relocationSources, ...candidates.map((f) => f.path)];
+    const res = this._execFile('git', ['ls-tree', '-z', this._diffBaseRef, '--', ...paths], { cwd: projectRoot });
+    if (res.exitCode !== 0 || !res.stdout) return;
+    const oidByPath = new Map();
+    for (const entry of res.stdout.split('\0')) {
+      const tab = entry.indexOf('\t');
+      if (tab === -1) continue;
+      const meta = entry.slice(0, tab).split(' ');
+      if (meta[1] === 'blob' && meta[2]) oidByPath.set(entry.slice(tab + 1), meta[2]);
+    }
+    const relocatedOids = new Set();
+    for (const src of relocationSources) {
+      const oid = oidByPath.get(src);
+      if (oid) relocatedOids.add(oid);
+    }
+    if (relocatedOids.size === 0) return;
+    for (const c of candidates) {
+      const oid = oidByPath.get(c.path);
+      if (oid && relocatedOids.has(oid)) relocationSources.add(c.path);
+    }
   }
 
   /**
