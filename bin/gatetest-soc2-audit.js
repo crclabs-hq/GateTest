@@ -63,7 +63,7 @@ function parseArgs(argv) {
     }
     opts[VALUE_FLAGS.get(flag)] = val;
   }
-  if (!opts.format) opts.format = opts.json ? 'json' : 'json';
+  if (!opts.format) opts.format = 'json';
   if (!FORMATS.has(opts.format)) return { error: `Unsupported --format "${opts.format}" (expected json|md|sarif)` };
   return opts;
 }

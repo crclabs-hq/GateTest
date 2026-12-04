@@ -260,6 +260,56 @@ describe('host-evidence & scan-json control pairs', () => {
     assert.ok(missingFileReport.notChecked.some((n) => n.source === 'host-evidence:file' && n.reason.includes('ENOENT')));
   });
 
+  it('policy-manifest baseDir refuses symlink escapes, missing dirs, and non-dir paths without crashing', () => {
+    const dir = makeRichRepo();
+    const mDir = makeTempDir('gt-soc2-basedir-');
+    const outsideDir = makeTempDir('gt-soc2-outside-');
+    const secretFile = path.join(outsideDir, 'outside-policy.md');
+    fs.writeFileSync(secretFile, 'Outside policy text\n');
+    const sha = crypto.createHash('sha256').update(fs.readFileSync(secretFile)).digest('hex');
+    fs.symlinkSync(outsideDir, path.join(mDir, 'sym-out'));
+
+    const symManifest = path.join(mDir, 'sym-manifest.json');
+    fs.writeFileSync(symManifest, JSON.stringify({
+      baseDir: 'sym-out',
+      artifacts: [{ id: 'escape', criteria: ['CC1.1'], path: 'outside-policy.md', sha256: sha, expiresAt: '2027-01-01T00:00:00Z' }],
+    }));
+    const symReport = auditSoc2({ dir, policyManifest: symManifest, now: FIXED_NOW });
+    assert.equal(symReport.verdict, 'NOT CHECKED');
+    assert.equal(symReport.exitCode, 2);
+    assert.equal(symReport.criteria.find((c) => c.id === 'CC1.1').status, 'NOT EVIDENCED');
+    assert.ok(symReport.notChecked.some((n) => n.source === 'policy-manifest' && n.reason === 'symlink-base-dir-refused'));
+
+    const missingManifest = path.join(mDir, 'missing-basedir.json');
+    fs.writeFileSync(missingManifest, JSON.stringify({ baseDir: 'does-not-exist', artifacts: [] }));
+    const missingReport = auditSoc2({ dir, policyManifest: missingManifest, now: FIXED_NOW });
+    assert.equal(missingReport.verdict, 'NOT CHECKED');
+    assert.equal(missingReport.exitCode, 2);
+    assert.ok(missingReport.notChecked.some((n) => n.source === 'policy-manifest' && n.reason.includes('invalid-base-dir:ENOENT')));
+
+    const realSub = path.join(mDir, 'policies');
+    fs.mkdirSync(realSub);
+    const insideFile = path.join(realSub, 'ok-policy.md');
+    fs.writeFileSync(insideFile, 'Inside policy text\n');
+    const insideSha = crypto.createHash('sha256').update(fs.readFileSync(insideFile)).digest('hex');
+    const okManifest = path.join(mDir, 'ok-manifest.json');
+    fs.writeFileSync(okManifest, JSON.stringify({
+      baseDir: 'policies',
+      artifacts: [{ id: 'ok', criteria: ['CC1.1'], path: 'ok-policy.md', sha256: insideSha, expiresAt: '2027-01-01T00:00:00Z' }],
+    }));
+    const okReport = auditSoc2({ dir, policyManifest: okManifest, now: FIXED_NOW });
+    assert.equal(okReport.exitCode, 0);
+    assert.equal(okReport.criteria.find((c) => c.id === 'CC1.1').status, 'EVIDENCED');
+  });
+
+  it('auditSoc2 forwards opts.hosted into collectHostEvidence gitSync calls', () => {
+    const dir = makeRichRepo();
+    const missingLive = path.join(dir, 'no-live.json');
+    const report = auditSoc2({ dir, hostEvidence: 'auto', liveAuditPath: missingLive, hosted: true, now: FIXED_NOW });
+    assert.equal(report.exitCode, 0);
+    assert.ok(report.notChecked.some((n) => n.source === 'host-evidence:auto'));
+  });
+
   it('ingests GateTest scan-json using compliance-mappings.js (clean vs blocking control pair)', () => {
     const emptyDir = makeTempDir('gt-soc2-scan-');
     const cleanScan = path.join(makeTempDir('gt-soc2-scanfile-'), 'clean.json');

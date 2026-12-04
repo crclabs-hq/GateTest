@@ -267,30 +267,29 @@ function collectRepoEvidence(rootDir) {
 }
 
 function evaluatePolicyManifest(manifestPath, opts = {}) {
-  const evidence = [];
-  const exceptions = [];
-  const notChecked = [];
+  const evidence = [], exceptions = [], notChecked = [];
+  const fail = (p, reason) => ({ ok: false, provided: true, evidence, exceptions, notChecked: [{ source: 'policy-manifest', path: String(p), reason }] });
   if (!manifestPath) return { ok: true, provided: false, evidence, exceptions, notChecked };
-  if (PATH_TRAVERSAL_RE.test(String(manifestPath))) {
-    return { ok: false, provided: true, evidence, exceptions, notChecked: [{ source: 'policy-manifest', path: String(manifestPath), reason: 'path-traversal-refused' }] };
-  }
+  if (PATH_TRAVERSAL_RE.test(String(manifestPath))) return fail(manifestPath, 'path-traversal-refused');
   const readRes = readRegularFileNoFollow(manifestPath, MAX_FILE_BYTES);
-  if (!readRes.ok) {
-    return { ok: false, provided: true, evidence, exceptions, notChecked: [{ source: 'policy-manifest', path: String(manifestPath), reason: readRes.reason }] };
-  }
+  if (!readRes.ok) return fail(manifestPath, readRes.reason);
   let parsed;
-  try { parsed = JSON.parse(readRes.content); } catch (err) {
-    return { ok: false, provided: true, evidence, exceptions, notChecked: [{ source: 'policy-manifest', path: String(manifestPath), reason: `invalid-json:${err.message}` }] };
-  }
-  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.artifacts)) {
-    return { ok: false, provided: true, evidence, exceptions, notChecked: [{ source: 'policy-manifest', path: String(manifestPath), reason: 'manifest-missing-artifacts-array' }] };
-  }
+  try { parsed = JSON.parse(readRes.content); } catch (err) { return fail(manifestPath, `invalid-json:${err.message}`); }
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.artifacts)) return fail(manifestPath, 'manifest-missing-artifacts-array');
   const manifestDir = path.dirname(fs.realpathSync(path.resolve(manifestPath)));
+  const manifestPrefix = manifestDir.endsWith(path.sep) ? manifestDir : `${manifestDir}${path.sep}`;
   const rawBase = typeof parsed.baseDir === 'string' && parsed.baseDir.trim() ? parsed.baseDir : '.';
-  if (PATH_TRAVERSAL_RE.test(rawBase) || path.isAbsolute(rawBase)) {
-    return { ok: false, provided: true, evidence, exceptions, notChecked: [{ source: 'policy-manifest', path: rawBase, reason: 'invalid-base-dir' }] };
-  }
-  const baseReal = fs.realpathSync(path.resolve(manifestDir, rawBase));
+  if (PATH_TRAVERSAL_RE.test(rawBase) || path.isAbsolute(rawBase) || rawBase.includes('\0')) return fail(rawBase, 'invalid-base-dir');
+  const candidate = path.resolve(manifestDir, rawBase);
+  let baseReal; let baseFd = null;
+  try {
+    baseFd = fs.openSync(candidate, RDONLY_NF);
+    if (!fs.fstatSync(baseFd).isDirectory()) throw Object.assign(new Error('not-dir'), { code: 'ENOTDIR' });
+    baseReal = fs.realpathSync(candidate);
+  } catch (err) {
+    return fail(rawBase, err && err.code === 'ELOOP' ? 'symlink-base-dir-refused' : `invalid-base-dir:${(err && err.code) || 'EIO'}`);
+  } finally { closeQuiet(baseFd); }
+  if ((baseReal !== manifestDir && !baseReal.startsWith(manifestPrefix)) || baseReal !== candidate) return fail(rawBase, 'symlink-base-dir-refused');
   const basePrefix = baseReal.endsWith(path.sep) ? baseReal : `${baseReal}${path.sep}`;
   const nowMs = (opts.now instanceof Date ? opts.now : new Date()).getTime();
   for (let idx = 0; idx < parsed.artifacts.length; idx += 1) {

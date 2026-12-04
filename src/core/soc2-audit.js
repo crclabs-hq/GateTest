@@ -346,7 +346,7 @@ function auditSoc2(opts = {}) {
   const platform = String(opts.platform || (dir ? path.basename(dir) : 'unknown')).trim() || 'unknown';
 
   const repoRes = collectRepoEvidence(dir);
-  const hostRes = collectHostEvidence(opts.hostEvidence, repoRes.realRoot, { liveAuditPath: opts.liveAuditPath });
+  const hostRes = collectHostEvidence(opts.hostEvidence, repoRes.realRoot, { liveAuditPath: opts.liveAuditPath, hosted: Boolean(opts.hosted) });
   const policyRes = evaluatePolicyManifest(opts.policyManifest, { now });
   const scanRes = ingestScanJson(opts.scanJson);
 
