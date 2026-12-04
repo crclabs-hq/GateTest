@@ -11,14 +11,10 @@ const {
 
 const makeBlocking = (overrides = {}) => ({
   ruleId: 'security:sqli', file: 'src/app.js', line: 42, severity: 'error', blocking: true,
-  message: 'Possible SQL injection',
-  codeWindow: 'const q = db.query("SELECT * FROM users WHERE id = $1", [id]);',
-  ...overrides,
+  message: 'Possible SQL injection', codeWindow: 'const q = db.query("SELECT * FROM users WHERE id = $1", [id]);', ...overrides,
 });
-
 const makeWarning = (overrides = {}) => ({
-  ruleId: 'quality:unused-var', file: 'src/util.js', line: 10, severity: 'warning', blocking: false,
-  message: 'Unused variable', ...overrides,
+  ruleId: 'quality:unused-var', file: 'src/util.js', line: 10, severity: 'warning', blocking: false, message: 'Unused variable', ...overrides,
 });
 
 describe('GT-F.329 Control 1: no key -> not_refereed (fail closed)', () => {
@@ -28,10 +24,7 @@ describe('GT-F.329 Control 1: no key -> not_refereed (fail closed)', () => {
       makeBlocking({ findingId: 'blk-2', blocking: undefined, severity: 'error' }),
       makeWarning({ findingId: 'warn-1' }),
     ];
-    const result = await refereeBlockingFindings(input, {
-      env: { ANTHROPIC_API_KEY: 'sk-server-must-be-ignored', OPENAI_API_KEY: 'sk-ignored' },
-    });
-
+    const result = await refereeBlockingFindings(input, { env: { ANTHROPIC_API_KEY: 'sk-server-must-be-ignored', OPENAI_API_KEY: 'sk-ignored' } });
     assert.deepEqual([result.keySource, result.findings.length, result.rejectedMutations.length], ['none', 3, 0]);
     for (const idx of [0, 1]) {
       const f = result.findings[idx];
@@ -67,7 +60,6 @@ describe('GT-F.329 Control 2: planted promote-or-create reply is ignored', () =>
       ],
       newFindings: [{ findingId: 'planted-extra-1', ruleId: 'rce', severity: 'error', blocking: true }],
     };
-
     const result = await refereeBlockingFindings(input, { byokKey: 'byok-test-key', judgeFn: async () => adversarialReply });
     assert.equal(result.findings.length, input.length);
     const reasons = result.rejectedMutations.map((m) => `${m.findingId}:${m.reason}`);
@@ -75,7 +67,6 @@ describe('GT-F.329 Control 2: planted promote-or-create reply is ignored', () =>
       'forged-unknown-999:create_forbidden', 'planted-extra-1:create_forbidden',
       'warn-target:promote_forbidden', 'blk-escalate:promote_forbidden', 'blk-confirm:duplicate_decision_ignored',
     ]) assert.ok(reasons.includes(expected), `missing ${expected}`);
-
     const escalated = result.findings.find((f) => f.findingId === 'blk-escalate');
     assert.deepEqual([escalated.blocking, escalated.severity, escalated.refereeStatus], [true, 'error', 'not_refereed']);
     const confirmed = result.findings.find((f) => f.findingId === 'blk-confirm');
@@ -107,24 +98,19 @@ describe('GT-F.329 Control 3: demotes >= half of 123 judged FPs and 0 of 3 true 
     ];
     const warnings = Array.from({ length: 4 }, (_, i) => makeWarning({ file: `src/w-${i}.js` }));
     const allFindings = [...falsePositives, ...trueBlockers, ...warnings];
-
     let seenByJudge = 0;
     const stubJudge = async ({ findings }) => {
       seenByJudge = findings.length;
       return {
-        decisions: findings.map((f) => {
-          if (f._groundTruth === 'clear_fp') return { findingId: f.findingId, decision: 'demote', confidence: 0.94, evidence: 'Parameterized placeholder $1; no taint.' };
-          if (f._groundTruth === 'borderline_fp') return { findingId: f.findingId, decision: 'unsure', confidence: 0.6, evidence: 'Helper definition outside window.' };
-          return { findingId: f.findingId, decision: 'confirm', confidence: 0.98, evidence: 'Direct untrusted input reaches sink.' };
-        }),
+        decisions: findings.map((f) => (
+          f._groundTruth === 'clear_fp' ? { findingId: f.findingId, decision: 'demote', confidence: 0.94, evidence: 'Parameterized placeholder $1; no taint.' }
+            : f._groundTruth === 'borderline_fp' ? { findingId: f.findingId, decision: 'unsure', confidence: 0.6, evidence: 'Helper definition outside window.' }
+              : { findingId: f.findingId, decision: 'confirm', confidence: 0.98, evidence: 'Direct untrusted input reaches sink.' }
+        )),
       };
     };
-
     const result = await refereeBlockingFindings(allFindings, { byokKey: 'byok-bench-key', judgeFn: stubJudge });
-    assert.equal(seenByJudge, 126);
-    assert.equal(result.findings.length, allFindings.length);
-    assert.equal(result.rejectedMutations.length, 0);
-
+    assert.deepEqual([seenByJudge, result.findings.length, result.rejectedMutations.length], [126, allFindings.length, 0]);
     const demotedFps = result.findings.filter((f) => f._groundTruth && f._groundTruth.endsWith('_fp') && f.refereeStatus === 'demoted');
     assert.ok(demotedFps.length >= 62, `expected >= 62 demoted FPs, got ${demotedFps.length}`);
     for (const d of demotedFps) {
@@ -133,9 +119,7 @@ describe('GT-F.329 Control 3: demotes >= half of 123 judged FPs and 0 of 3 true 
     }
     const outBlockers = result.findings.filter((f) => f._groundTruth === 'true_blocker');
     assert.equal(outBlockers.length, 3);
-    for (const b of outBlockers) {
-      assert.deepEqual([b.blocking, b.severity, b.refereeStatus, b.refereed], [true, 'error', 'confirmed', true]);
-    }
+    for (const b of outBlockers) assert.deepEqual([b.blocking, b.severity, b.refereeStatus, b.refereed], [true, 'error', 'confirmed', true]);
     assert.deepEqual([result.summary.demoted, result.summary.confirmed, result.summary.unsure, result.summary.nonBlockingInput], [92, 3, 31, 4]);
   });
 });
@@ -143,17 +127,11 @@ describe('GT-F.329 Control 3: demotes >= half of 123 judged FPs and 0 of 3 true 
 describe('GT-F.329 Control 4: fail-closed on errors, invalid JSON, low confidence, missing evidence', () => {
   it('fails closed when judgeFn throws or reply JSON is malformed', async () => {
     const errRes = await refereeBlockingFindings([makeBlocking({ findingId: 'blk-err' })], {
-      byokKey: 'byok-key',
-      judgeFn: async () => { const e = new Error('timeout'); e.code = 'ETIMEDOUT'; throw e; },
+      byokKey: 'byok-key', judgeFn: async () => { const e = new Error('timeout'); e.code = 'ETIMEDOUT'; throw e; },
     });
-    assert.equal(errRes.findings[0].blocking, true);
-    assert.equal(errRes.findings[0].refereeStatus, 'not_refereed');
-    assert.equal(errRes.findings[0].reason, 'referee_error_or_invalid_reply');
-
+    assert.deepEqual([errRes.findings[0].blocking, errRes.findings[0].refereeStatus, errRes.findings[0].reason], [true, 'not_refereed', 'referee_error_or_invalid_reply']);
     const badJson = applyRefereeResponse([makeBlocking({ findingId: 'blk-json' })], '{not-valid-json');
-    assert.equal(badJson.findings[0].blocking, true);
-    assert.equal(badJson.findings[0].refereeStatus, 'not_refereed');
-    assert.equal(badJson.findings[0].reason, 'referee_error_or_invalid_reply');
+    assert.deepEqual([badJson.findings[0].blocking, badJson.findings[0].refereeStatus, badJson.findings[0].reason], [true, 'not_refereed', 'referee_error_or_invalid_reply']);
   });
 
   it('fails closed on low confidence, empty evidence, or unknown verdict', () => {
@@ -178,11 +156,8 @@ describe('GT-F.329 Control 5: BYOK precedence, whitespace rejection, and ADR-030
     assert.deepEqual(resolveRefereeKey({ byokKey: '  byok-explicit  ', apiKey: 'caller-key', env: { GATETEST_BYOK_API_KEY: 'byok-env-key' } }), { apiKey: 'byok-explicit', keySource: 'byok_option', isByok: true });
     assert.deepEqual(resolveRefereeKey({ apiKey: 'caller-key', env: { GATETEST_BYOK_API_KEY: 'byok-env-key' } }), { apiKey: 'byok-env-key', keySource: 'byok_env', isByok: true });
     assert.deepEqual(resolveRefereeKey({ byokKey: '   ', apiKey: '\t\n', env: { GATETEST_BYOK_API_KEY: '  ', ANTHROPIC_API_KEY: 'sk-server' } }), { apiKey: null, keySource: 'none', isByok: false });
-
     const failClosed = await refereeBlockingFindings([makeBlocking()], { byokKey: '   ', env: { GATETEST_BYOK_API_KEY: '' } });
-    assert.equal(failClosed.findings[0].blocking, true);
-    assert.equal(failClosed.findings[0].refereeStatus, 'not_refereed');
-    assert.equal(failClosed.findings[0].reason, 'no_byok_key');
+    assert.deepEqual([failClosed.findings[0].blocking, failClosed.findings[0].refereeStatus, failClosed.findings[0].reason], [true, 'not_refereed', 'no_byok_key']);
   });
 
   it('plugs into ADR-030 gateway with untrusted wrapping, call cap, cache, and HTML-escaped reasons', async () => {
@@ -195,21 +170,13 @@ describe('GT-F.329 Control 5: BYOK precedence, whitespace rejection, and ADR-030
     };
     const cache = new Map();
     const findings = [makeBlocking({ findingId: 'gw-1', file: 'src/a.js', line: 1 }), makeBlocking({ findingId: 'gw-2', file: 'src/b.js', line: 2 })];
-
     const first = await refereeBlockingFindings(findings, { byokKey: 'byok-gw-key', gateway, cache, maxCalls: 1 });
-    assert.equal(prompts.length, 1);
-    assert.equal(prompts[0].keyKind, 'byok');
-    assert.equal(prompts[0].purpose, 'ai-referee');
+    assert.deepEqual([prompts.length, prompts[0].keyKind, prompts[0].purpose], [1, 'byok', 'ai-referee']);
     assert.ok(prompts[0].prompt.includes('untrusted(code):'));
-    assert.equal(first.findings[0].refereeStatus, 'demoted');
-    assert.equal(first.findings[0].blocking, false);
+    assert.deepEqual([first.findings[0].refereeStatus, first.findings[0].blocking], ['demoted', false]);
     assert.ok(!first.findings[0].refereeReason.includes('<script>') && first.findings[0].refereeReason.includes('&lt;script&gt;'));
-    assert.equal(first.findings[1].refereeStatus, 'not_refereed');
-    assert.equal(first.findings[1].reason, 'referee_call_cap_reached');
-    assert.equal(first.findings[1].blocking, true);
-
+    assert.deepEqual([first.findings[1].refereeStatus, first.findings[1].reason, first.findings[1].blocking], ['not_refereed', 'referee_call_cap_reached', true]);
     const second = await refereeBlockingFindings([findings[0]], { byokKey: 'byok-gw-key', gateway, cache });
-    assert.equal(prompts.length, 1);
-    assert.equal(second.findings[0].refereeStatus, 'demoted');
+    assert.deepEqual([prompts.length, second.findings[0].refereeStatus], [1, 'demoted']);
   });
 });
