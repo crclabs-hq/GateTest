@@ -74,21 +74,19 @@ function parseSystemdUnit(unitText) {
   return { ok: true, sections, reason: null };
 }
 
+const ENV_SEGMENT_RE = /"((?:\\.|[^"\\])*)"|'([^']*)'|([^\s"']+)|(\s+)/g;
+
 function parseEnvAssignments(rawValue) {
   const tokens = [];
   let cur = '';
-  let quote = null;
-  for (let i = 0; i < rawValue.length; i += 1) {
-    const ch = rawValue[i];
-    if (quote) {
-      if (ch === '\\' && quote === '"' && i + 1 < rawValue.length) { cur += rawValue[++i]; continue; }
-      if (ch === quote) { quote = null; continue; }
-      cur += ch;
-      continue;
+  for (const m of rawValue.matchAll(ENV_SEGMENT_RE)) {
+    if (m[4]) {
+      if (cur) { tokens.push(cur); cur = ''; }
+    } else if (m[1] !== undefined) {
+      cur += m[1].replace(/\\(.)/g, '$1');
+    } else {
+      cur += m[2] !== undefined ? m[2] : m[3];
     }
-    if (ch === '"' || ch === "'") { quote = ch; continue; }
-    if (ch === ' ' || ch === '\t') { if (cur) { tokens.push(cur); cur = ''; } continue; }
-    cur += ch;
   }
   if (cur) tokens.push(cur);
   return tokens
