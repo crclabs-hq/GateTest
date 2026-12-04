@@ -46,6 +46,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { ParseIndex } = require('../core/parse-index');
 const { extractAstSecretContext, JS_EXTS } = require('../core/ast-secret-literals');
+const { isLoopbackDevPrivateKeyAt } = require('../core/loopback-dev-cert');
 const BaseModule = require('./base-module');
 
 // Excludes beyond BaseModule._collectFiles' defaults (KI #104).
@@ -261,6 +262,7 @@ class SecretRotationModule extends BaseModule {
         // De-duplicate: don't flag the same kind at the same line twice
         if (hits.find((h) => h.kind === kind && h.line === lineNo)) continue;
         if (kind === 'jwt' && jwtIsDocExample(m[0], content, lineNo)) continue;
+        if (kind === 'private-key' && isLoopbackDevPrivateKeyAt(content, m.index)) continue;
         hits.push({ kind, rel, line: lineNo });
         if (hits.length > 50) return hits; // cap per file
       }

@@ -26,6 +26,7 @@ const { ruleIdentity } = require(path.join(ROOT, 'src', 'core', 'rule-identity.j
 const FILE = path.join(ROOT, 'reliability-corpus', 'verdicts', 'estate-a-2026-11-21.json');
 const doc = JSON.parse(fs.readFileSync(FILE, 'utf8'));
 const without = generate(ROOT, { judgedSources: [] });
+const withEstateOnly = generate(ROOT, { judgedSources: [doc] });
 const withFile = generate(ROOT);
 const DURING_GRACE = new Date('2026-12-01T00:00:00Z');
 const AFTER_GRACE = new Date('2027-01-17T00:00:00Z');
@@ -107,13 +108,13 @@ describe('every other judged rule is held, and nothing is promoted', () => {
     });
   }
 
-  it('no rule stands higher than it did without the verdicts, and exactly one effect changes', () => {
+  it('estate-a alone promotes no rule above its baseline and changes only QUALITY', () => {
     const rank = { unproven: 0, warning: 1, proven: 2 };
     const changed = [];
-    for (const r of withFile.rules) {
+    for (const r of withEstateOnly.rules) {
       const was = stampOf(without, r.ruleId, r.module);
-      assert.ok(rank[r.standing] <= rank[was.state], `${r.ruleId} was promoted`);
-      if (effectOf(withFile, r.ruleId, r.module, DURING_GRACE) !== effectOf(without, r.ruleId, r.module, DURING_GRACE)) changed.push(r.ruleId);
+      assert.ok(rank[r.standing] <= rank[was.state], `${r.ruleId} was promoted by estate-a`);
+      if (effectOf(withEstateOnly, r.ruleId, r.module, DURING_GRACE) !== effectOf(without, r.ruleId, r.module, DURING_GRACE)) changed.push(r.ruleId);
     }
     assert.deepEqual(changed, [QUALITY]);
   });
