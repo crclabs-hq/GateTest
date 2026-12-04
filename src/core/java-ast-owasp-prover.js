@@ -261,7 +261,8 @@ function makeState(tokens, r, safeReturns) {
 function scanJavaOwaspSource(source, filePath = 'Main.java') {
   const tokens = tokenizeJava(source); const { scopes, enclosing } = buildBraceScopes(tokens);
   const findings = []; const seen = new Set(); const ranges = []; const done = new Set();
-  if (scopes.length === 0) ranges.push({ start: 0, end: Math.max(0, tokens.length - 1) });
+  if (tokens.length === 0) return { status: 'PASSED', ok: true, file: filePath, findings, stats: { tokens: 0, scopes: 0 } };
+  if (scopes.length === 0) ranges.push({ start: 0, end: tokens.length - 1 });
   else for (let i = 0; i < tokens.length; i += 1) {
     if (enclosing[i] < 0 || scopes[enclosing[i]].kind === 'type') continue;
     const m = getMethodScope(scopes, enclosing, i, tokens.length);

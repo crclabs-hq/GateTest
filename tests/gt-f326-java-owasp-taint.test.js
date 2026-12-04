@@ -110,6 +110,19 @@ describe('GT-F.326: JavaModule wiring & answer-key map.json coverage', () => {
     assert.ok(ast.every((c) => c.severity === 'warning' && c.file === 'src/Vuln.java'));
   });
 
+  it('handles empty and comment-only Java files without crashing', async (t) => {
+    for (const src of ['', '   \n\t\n', '// fixture placeholder only\n/* block comment */\n']) {
+      assert.deepEqual(scanJavaSource(src, 'Empty.java').findings, []);
+      assert.deepEqual(scanJavaOwaspSource(src, 'Empty.java').findings, []);
+    }
+    const dir = makeTempDir('gt-f326-java-empty-');
+    t.after(() => removeTempDir(dir));
+    fs.writeFileSync(path.join(dir, 'Empty.java'), '// comment only\n');
+    const checks = [];
+    await new JavaModule().run({ addCheck: (name, passed, d = {}) => checks.push({ name, passed, ...d }) }, { projectRoot: dir });
+    assert.equal(checks.filter((c) => !c.passed && c.name.startsWith('java:java-')).length, 0);
+  });
+
   it('maps all 13 Java AST CWE classes in reliability-corpus/answer-keys/map.json', () => {
     const map = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'reliability-corpus', 'answer-keys', 'map.json'), 'utf8'));
     for (const cwe of ['22', '78', '79', '89', '90', '327', '328', '330', '501', '502', '611', '614', '643']) {
