@@ -7,17 +7,6 @@
 # self-deception in the other direction.
 reliability-corpus/**
 
-# corpus/broken-sites/ is the deliberately-broken HTML fixture
-# scripts/compare-playwright.js uses to measure GateTest's runtime-errors
-# module against a hand-written Playwright capture (5 known bugs, by design:
-# missing viewport meta, missing lang attribute, missing main landmark,
-# missing meta description, etc.). Same rationale as reliability-corpus and
-# benchmarks/bench-target below — a11y/visual/seo findings here are the
-# fixture working as designed, not a defect in GateTest's own site. Verify
-# the fixture still triggers these modules when scanned directly:
-# `node bin/gatetest.js --project corpus/broken-sites --module accessibility`.
-corpus/broken-sites/**
-
 # benchmarks/bench-target/ is the frozen, deliberately-vulnerable target repo
 # the competitive benchmark (docs/COMPETITIVE-BENCHMARK.md, KI #31/#46)
 # measures GateTest and rival tools against. Its hardcoded secrets, eval(),
@@ -59,15 +48,6 @@ docs/admin-audit/**
 # gap filed as a GitHub issue; remove this line when the rule learns it.
 authBypass@website/app/api/scans/claim/route.ts
 
-# docs/handoff/briefs/*-workflow.js are archived Workflow-tool scripts (the
-# 2026-09-29 account switch, e5552ee8): `export const meta` plus a top-level
-# `return`, which only the Workflow runner accepts. They are dated records,
-# never required, built or run by Node, so `node --check` rejecting them is
-# the format, not a defect. syntax only: every other module still reads them.
-# Surfaced 2026-10-29 by the full-tree quick self-scan (the merge gate scans
-# the diff, so it never saw them).
-syntax@docs/handoff/briefs/*-workflow.js
-
 # packages/mcp-remote: authentication is enforced DOWNSTREAM, not in this thin
 # Hono edge. GET /mcp returns 405 (no endpoint); POST /mcp forwards to
 # website/app/lib/mcp-remote-core.cjs, which refuses every non-free tool without
@@ -78,10 +58,9 @@ syntax@docs/handoff/briefs/*-workflow.js
 authBypass:*@packages/mcp-remote/src/index.ts
 
 # Retired-host references that are the point of the file, not a leak (recall #17804): the legacy-host
-# redirect list, the HN monitor's old-name search terms, and the dated changelog (evidence, never rewritten).
+# redirect list, and the HN monitor's old-name search terms.
 hardcoded-url:retired-host@website/app/lib/legacy-site-hosts.js
 hardcoded-url:retired-host@website/app/lib/trainers/hacker-news-monitor.js
-hardcoded-url:retired-host@website/app/data/changelog.json
 
 # SaveScan keeps the scan's signed share token in sessionStorage for one tab
 # (website/app/components/SaveScan.tsx:110) so the post-sign-in landing can

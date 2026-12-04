@@ -331,6 +331,16 @@ complete; `error` stays for a changed set that is truly unknown.
 
 ---
 
+## SCAN TELEMETRY: WHAT IS SENT
+
+One record per scan (`src/core/scan-telemetry.js`, ingest `POST /api/telemetry/scan`): built-in module and suite names, integer counts, gate status, duration, source and surface, a random per-scan id, and per-rule `{ id, fired, silenced }`. Never code, paths, finding text, repository names or anything else read from the scanned tree.
+
+- **Rule ids are CLASS ids.** A finding's identity can embed the scanned repository (`dependencies:wildcard:bundler:solid_queue`); the record carries its class (`dependencies:wildcard:bundler`). One definition: `classRuleId` in `src/core/rule-identity.js`, the longest prefix listed in `src/core/rule-class-ids.json`. `scripts/generate-rule-class-ids.js` reads that list off the id literals in `src/`; an id with no listed prefix is dropped. After adding or renaming a rule id run `node scripts/generate-rule-class-ids.js --write` (`tests/rule-class-id.test.js` fails on a stale list).
+- **Every exit applies it** (and leaves out custom modules, and sends a custom suite as `custom`): the recorder (so the local buffer), the uploader (lines an older version buffered), the server (`scan-telemetry-sanitize.js` refuses an id that is not a class id, `rulesRefused`), and the `/noise` aggregates (rows an older client stored).
+- **Fields are an allow-list.** `src/core/telemetry-record.js` rebuilds the record and each module row field by field; source, surface, suite and gate status come from fixed sets. The recorder, the uploader and the server read that one file.
+- **A pooled class is no rule.** A bare root (`secrets`) or a prefix of other ids stands for several rules (`isPooledClass`): never a field demotion, never on `/noise` (counted there as `pooled`).
+- **No list, nothing sent.** If `rule-class-ids.json` is missing or does not parse, scans run as usual and demotion uses exact full ids; the recorder and uploader send nothing and keep the buffer, and the ingest and noise routes answer 503 "rule class list not checked".
+
 ## USAGE LEDGER (2026-09-16 — the customer's usage meter; the Fifty, move 51)
 
 Until 2026-09-16 a customer could see nothing about their own usage: no ledger,

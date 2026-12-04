@@ -387,6 +387,15 @@ describe('scanSupplyChainDirectory: four-state honesty, WALK_EXCLUDES, and O_NOF
     assert.equal(res.summary.advisory, 1);
     assert.deepEqual(res.scannedFiles, ['package-lock.json', 'package.json']);
   });
+
+  it('a UTF-8 BOM before a package.json is read (vite utf8-bom-package); a genuinely broken one is still NOT CHECKED', () => {
+    const body = JSON.stringify({ name: 'bom-app', version: '1.0.0', dependencies: { express: '^4.19.2' } });
+    const withBom = scanPackageManifest(`﻿${body}`, { filePath: 'utf8-bom-package/package.json' });
+    assert.notEqual(withBom.verdict, 'NOT CHECKED', `BOM must not be rejected: ${withBom.reason}`);
+    assert.equal(withBom.verdict, scanPackageManifest(body, { filePath: 'package.json' }).verdict);
+    const broken = scanPackageManifest(`﻿{"name": `, { filePath: 'package.json' });
+    assert.equal(broken.verdict, 'NOT CHECKED');
+  });
 });
 
 describe('Rule 4 control pair: sha1 integrity is a weak-hash note, tampering still blocks', () => {

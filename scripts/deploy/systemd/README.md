@@ -50,7 +50,7 @@ cp scripts/deploy/systemd/*.service scripts/deploy/systemd/*.timer /etc/systemd/
 install -d /etc/systemd/system/gatetest-self-scan.service.d
 install -m 644 infra/systemd/gatetest-self-scan.service.d-20-harden.conf /etc/systemd/system/gatetest-self-scan.service.d/20-harden.conf
 systemctl daemon-reload
-systemctl enable --now gatetest-tick.timer gatetest-watches.timer gatetest-estate-sweep.timer gatetest-digest.timer gatetest-self-scan.timer
+systemctl enable --now gatetest-tick.timer gatetest-watches.timer gatetest-estate-sweep.timer gatetest-digest.timer gatetest-self-scan.timer gatetest-patch-floors.timer
 systemctl enable --now gatetest-queue-drain.service   # the cp above installed it; this starts it
 ```
 
@@ -73,6 +73,27 @@ A healthy tick logs `tick /api/scan/worker/tick -> HTTP 200 {"ok":true,...}`.
 though the HTTP status is 200 — that combination is exactly how the broken
 `q.host` column stayed invisible for weeks. A red unit in
 `systemctl list-timers` is the point.
+
+## Patch floors (`gatetest-patch-floors`, audit A7 2026-11-30)
+
+`gatetest-patch-floors.timer` runs `scripts/generate-patch-floors.js` daily at 03:17 (Persistent)
+into `/var/lib/gatetest/patch-floors.json`, which the web unit reads through `GATETEST_PATCH_FLOORS`
+(the file in the git tree was last regenerated 2026-11-20, so `/api/platform-status` `patch` read
+`not_checked`). Install: copy the pair like the other timers, then
+`systemctl enable --now gatetest-patch-floors.timer` and
+`systemctl start gatetest-patch-floors.service` once to write the first file. A failed fetch
+exits 1 and writes nothing: the unit goes red, the old file goes stale on its 48 h clock.
+
+## Why `selfScan` and `deploy-lag` can read `not_checked` on the box (by design)
+
+* `selfScan` is `not_checked` until the self-scan timer publishes a scan of the served commit,
+  which needs `GATETEST_INTERNAL_TOKEN` in the vault (it reaches the unit through
+  `self-scan.env`). Without it `self-scan-if-stale.js` reports NOT CHECKED, not a pass.
+* `scripts/ops/deploy-lag.js` (`src/core/deploy-lag.js`) needs a forge read token: `MERJAX_PAT`
+  or the pull-deploy token file under `/etc/gatetest`. The web unit has `InaccessiblePaths=/etc/gatetest`
+  on purpose (the deploy token is not for the running app) and holds no forge token, so the answer
+  there is `not_checked` with code `no_forge_token`. Run it where a token lives (the deploy user's
+  shell or an operator machine); handing the web unit a token is a Craig decision, not a default.
 
 ## Secrets: GateTest's own vault (ADR-007)
 

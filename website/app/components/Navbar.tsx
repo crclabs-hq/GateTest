@@ -30,7 +30,7 @@ import "./mega-nav.css";
 // padding + line-height math. min-h-6 = 24px (the WCAG 2.5.8 minimum, used
 // where the desktop-only bar already has room); min-h-11 = 44px (the AAA
 // target, used anywhere the phone sheet renders the same element).
-const LINK = "text-sm text-foreground-secondary hover:text-foreground transition-colors inline-flex items-center min-h-6";
+const LINK = "text-sm text-foreground-secondary hover:text-foreground transition-colors inline-flex items-center min-h-6 min-w-6";
 
 // Hover intent: a short wait before a panel opens, a shorter one when another
 // panel is already open (a sweep across the bar), a longer one before it

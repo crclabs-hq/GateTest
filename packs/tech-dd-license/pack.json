@@ -23,8 +23,8 @@
   "rules": [
     {
       "id": "transitive-strong-copyleft",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
       "description": "Blocks strong copyleft licenses (AGPL/GPL/SSPL/EUPL/OSL/CPAL) anywhere in the transitive dependency graph with exact multi-hop paths."
     },
     {
@@ -47,14 +47,14 @@
     },
     {
       "id": "critical-ast-deal-blocker",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
       "description": "Blocks high-confidence AST/CFG security vulnerabilities across JS/TS, PHP, and Python application code."
     },
     {
       "id": "reachable-advisory-cve",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
       "description": "Blocks offline CVE advisories whose vulnerable symbols are directly invoked in non-test application source."
     }
   ]
