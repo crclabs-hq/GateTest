@@ -78,6 +78,17 @@ async function checkServerMeter(meter, ctx, apiKey) {
   }
 }
 
+async function checkInjectedEndpoint(rawUrl) {
+  let parsed;
+  try { parsed = new URL(rawUrl); } catch { return { ok: false, reason: 'invalid-url' }; }
+  if (parsed.protocol !== 'https:') return { ok: false, reason: 'https-required' };
+  const host = parsed.hostname.toLowerCase();
+  if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1') {
+    return { ok: false, reason: 'private-host-blocked' };
+  }
+  return { ok: true, hostname: host };
+}
+
 /** Execute a model call through the single gateway with fail-closed gates and redaction. */
 async function callModel(opts = {}) {
   const {
@@ -117,7 +128,7 @@ async function callModel(opts = {}) {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const fetchOpts = fetchImpl ? { fetchImpl, validate: async () => ({ ok: true }) } : {};
+    const fetchOpts = fetchImpl ? { fetchImpl, validate: checkInjectedEndpoint } : {};
     const { response } = await guardedFetch(url, { method: 'POST', headers: reqHeaders, body, signal: controller.signal }, fetchOpts);
     const rawText = typeof response.text === 'function' ? await response.text() : '';
     if (!response.ok) {
