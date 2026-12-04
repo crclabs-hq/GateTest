@@ -36,7 +36,7 @@ repository is the one codebase on which its false-positive rate *cannot* be
 measured. On 2026-09-04 the self-scan was green while express, flask, fastify,
 got, zod and hono were all blocked.
 
-**Method.** `reliability-corpus/real-world.json` pins nineteen third-party
+**Method.** `reliability-corpus/real-world.json` pins twenty third-party
 repositories at exact commits, each with a blocking ceiling that only ratchets
 down, plus OWASP NodeGoat held to a *floor* so precision cannot be bought with
 silence. A floor may be lowered only by judged false-positive verdicts (the one
@@ -249,7 +249,7 @@ whose change count is far larger than the edit.
 ## 13. Commit as coherent units; push and merge without being asked
 
 **The merge is automatic (Craig 2026-09-05: "we need to automatically push
-and merge") — behind the contract.** On Gluecron (since 2026-10-15): the gate
+and merge") — behind the contract.** On Merjax (since 2026-10-15): the gate
 green on the exact head and an independent review recorded on it, then
 the orchestrator arms auto-merge on the reviewed head; see `docs/handoff/LEDGER.json` `mergeContract`. Nobody waits on
 Craig, and a red PR is still never "waiting on review" — a red check means
@@ -305,8 +305,8 @@ GateTest holds customers' code and the keys to their git hosts, and ships a CLI 
 
 ## How to use this document
 
-- **Starting a session:** read the Bible, then this file, then `docs/THE-FIFTY.md`
-  for the current work queue and `docs/ROADMAP.md` Known Issues.
+- **Starting a session:** read the Bible, then this file, then `docs/BUILD-PLAN.md`
+  and `docs/plans/build-plan.json` for the current work queue and `docs/ROADMAP.md` Known Issues.
 - **Starting a rule change:** principles 2, 3, 5, 8 — corpus, control pair,
   segments, verify in CI.
 - **Starting a refactor:** principles 4, 10, 11, 12 — one definition,
