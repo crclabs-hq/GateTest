@@ -6,8 +6,8 @@
  * entitled clean -> PASSED; entitled blocking -> BLOCKED; entitled crash -> NOT_CHECKED (fail-closed).
  */
 
-const { execFileSync } = require('node:child_process');
-const path = require('node:path');
+const { execFileSync } = require('child_process');
+const path = require('path');
 const { isSafeRevision } = require('./diff-base');
 const { LICENSED_MODULES, NOT_CHECKED_NO_KEY, resolveEntitlements } = require('./licensed-modules');
 
