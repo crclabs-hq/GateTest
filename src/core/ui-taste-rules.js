@@ -1,7 +1,7 @@
 'use strict';
 
-const fs = require('node:fs');
-const path = require('node:path');
+const fs = require('fs');
+const path = require('path');
 
 const MAX_MOTION_MS = 300;
 const UI_FILE_EXTENSIONS = new Set(['.css', '.scss', '.tsx', '.jsx']);
