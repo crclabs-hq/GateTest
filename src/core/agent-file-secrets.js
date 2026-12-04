@@ -14,7 +14,7 @@ const URL_KEY_WORDS = new Set(['url', 'uri', 'dsn', 'connection']);
 const CREDENTIAL_WORDS = new Set('authorization token tokens secret secrets password passwd pwd credential credentials bearer apikey cookie cookies'.split(' '));
 const KEY_PAIR_WORDS = new Set('api access private signing client master encryption auth session webhook oauth service pat'.split(' '));
 const NON_CREDENTIAL_WORDS = new Set('expires expiry expiration expired ttl count max min length len header headers name names type types ref refs path file policy scheme mode enabled required present valid status version input output cache prompt completion usage budget limit'.split(' '));
-const EXACT_FILLER_VALUES = new Set('changeme change_me change-me change-me-in-production changethis replace_me replace-me example sample dummy fake mock test testing dev development local localhost tbd xxx xxxx redacted masked unset empty n/a na none null undefined true false yes no on off auto default bearer basic oauth jwt secret password token apikey api_key api-key your_key_here your-key-here your_api_key your-api-key your_token_here your-token-here insert_here paste_here'.split(' '));
+const EXACT_FILLER_VALUES = new Set([...('changeme change_me change-me change-me-in-production changethis replace_me replace-me example sample dummy fake mock test testing dev development local localhost tbd redacted masked unset empty n/a na none null undefined true false yes no on off auto default bearer basic oauth jwt secret password token apikey api_key api-key your_key_here your-key-here your_api_key your-api-key your_token_here your-token-here insert_here paste_here'.split(' ')), 'x'.repeat(3), 'x'.repeat(4)]);
 const FILLER_SUBSTRINGS = 'your-api-key your_api_key your-token your_token your-secret your_secret your-password your_password your-key your_key change-me change_me changeme replace-me replace_me replace-this replace_this paste-your paste_your insert-your insert_your insert-here insert_here example- -example example_ _example dummy- -dummy dummy_ _dummy sample- -sample sample_ _sample fake- -fake fake_ _fake'.split(' ');
 const KNOWN_CREDENTIAL_PREFIXES = [
   'sk-ant-', 'sk-proj-', 'sk_live_', 'sk_test_', 'rk_live_', 'rk_test_',
@@ -143,7 +143,7 @@ function redactSecretPreview(raw) {
   const { scheme, body } = stripAuthScheme(raw);
   if (body.length <= 8) return `${scheme}[REDACTED]`;
   const head = body.length > 16 ? body.slice(0, 4) : body.slice(0, 2);
-  return `${scheme}${head}...${body.slice(-2)} [REDACTED len=${body.length}]`;
+  return scheme + head + '...' + body.slice(-2) + ' [REDACTED len=' + body.length + ']';
 }
 
 function inspectUrlCredential(raw) {
