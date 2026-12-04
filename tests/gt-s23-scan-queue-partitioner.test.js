@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const {
   computeTenantShardKey,
   planMonthlyPartitions,
-  generatePartitionDdl,
+  buildPartitionPlan,
   planPartitionRetentionDrop,
 } = require('../src/core/scan-queue-partitioner');
 
@@ -52,14 +52,20 @@ describe('GT-S.23 scan-queue-partitioner', () => {
     });
   });
 
-  describe('Control 2: declarative partition DDL and SQL identifier safety', () => {
-    it('plans consecutive UTC monthly partitions across year boundary and emits idempotent DDL', () => {
+  describe('Control 2: declarative partition plan descriptors and SQL identifier safety', () => {
+    it('plans consecutive UTC monthly partitions across year boundary and emits structured descriptors', () => {
       const plan = planMonthlyPartitions({ startDate: '2026-12-15T08:30:00Z', months: 3 });
       assert.equal(plan.status, 'ok');
       assert.equal(plan.tableName, 'scan_queue');
       assert.equal(plan.partitionBy, 'RANGE (created_at)');
-      assert.match(plan.parentDdl, /PARTITION BY RANGE \(created_at\);/);
-      assert.match(plan.parentDdl, /\brepo_full_name\b[\s\S]*\bowner\b[\s\S]*\bshard_key\b[\s\S]*\bstatus\b[\s\S]*\bcreated_at\b/);
+      assert.equal(plan.migrationHome, 'website/migrations/schema/');
+      assert.equal(plan.parentTableSpec.action, 'ensure-partitioned-parent-table');
+      assert.equal(plan.parentTableSpec.partitionStrategy, 'RANGE');
+      assert.equal(plan.parentTableSpec.partitionKey, 'created_at');
+      assert.deepEqual(
+        plan.parentTableSpec.columns.map((c) => c.name),
+        ['id', 'repo_full_name', 'owner', 'shard_key', 'status', 'created_at'],
+      );
       assert.deepEqual(
         plan.partitions.map((p) => p.partitionName),
         ['scan_queue_2026_12', 'scan_queue_2027_01', 'scan_queue_2027_02'],
@@ -67,17 +73,24 @@ describe('GT-S.23 scan-queue-partitioner', () => {
       assert.equal(plan.partitions[0].from, '2026-12-01T00:00:00.000Z');
       assert.equal(plan.partitions[0].to, '2027-01-01T00:00:00.000Z');
 
-      const ddl = generatePartitionDdl(plan.partitions[0]);
-      assert.equal(ddl.status, 'ok');
-      assert.equal(
-        ddl.createTableSql,
-        "CREATE TABLE IF NOT EXISTS scan_queue_2026_12 PARTITION OF scan_queue FOR VALUES FROM ('2026-12-01T00:00:00.000Z') TO ('2027-01-01T00:00:00.000Z');",
-      );
-      assert.equal(
-        ddl.createIndexSql,
-        'CREATE INDEX IF NOT EXISTS idx_scan_queue_2026_12_shard_status_created ON scan_queue_2026_12 (shard_key, status, created_at);',
-      );
-      assert.equal(ddl.statements.length, 2);
+      const partPlan = buildPartitionPlan(plan.partitions[0]);
+      assert.equal(partPlan.status, 'ok');
+      assert.equal(partPlan.migrationHome, 'website/migrations/schema/');
+      assert.deepEqual(partPlan.operation, {
+        action: 'ensure-range-partition',
+        tableName: 'scan_queue',
+        partitionName: 'scan_queue_2026_12',
+        rangeFrom: '2026-12-01T00:00:00.000Z',
+        rangeTo: '2027-01-01T00:00:00.000Z',
+        ifNotExists: true,
+        indexSpec: {
+          indexName: 'idx_scan_queue_2026_12_shard_status_created',
+          tableName: 'scan_queue_2026_12',
+          columns: ['shard_key', 'status', 'created_at'],
+          ifNotExists: true,
+        },
+      });
+      assert.equal(partPlan.operations.length, 1);
     });
 
     it('rejects hostile SQL injection table and partition identifiers fail-closed', () => {
@@ -86,17 +99,17 @@ describe('GT-S.23 scan-queue-partitioner', () => {
         const plan = planMonthlyPartitions({ startDate: '2026-12-01', months: 2, tableName: bad });
         assert.equal(plan.status, 'not_checked');
         assert.deepEqual(plan.partitions, []);
-        assert.equal(plan.parentDdl, '');
+        assert.equal(plan.parentTableSpec, null);
 
-        const ddl = generatePartitionDdl({
+        const partPlan = buildPartitionPlan({
           tableName: bad,
           partitionName: `${bad}_2026_12`,
           from: '2026-12-01T00:00:00.000Z',
           to: '2027-01-01T00:00:00.000Z',
         });
-        assert.equal(ddl.status, 'not_checked');
-        assert.deepEqual(ddl.statements, []);
-        assert.equal(ddl.sql, '');
+        assert.equal(partPlan.status, 'not_checked');
+        assert.equal(partPlan.operation, null);
+        assert.deepEqual(partPlan.operations, []);
       }
     });
   });
@@ -111,17 +124,20 @@ describe('GT-S.23 scan-queue-partitioner', () => {
         now: '2026-12-15T12:00:00Z',
       });
       assert.equal(dropPlan.status, 'ok');
+      assert.equal(dropPlan.migrationHome, 'website/migrations/schema/');
       assert.deepEqual(dropPlan.dropCandidates.map((p) => p.partitionName), ['scan_queue_2026_07', 'scan_queue_2026_08']);
       assert.deepEqual(
         dropPlan.retained.map((p) => p.partitionName),
         ['scan_queue_2026_09', 'scan_queue_2026_10', 'scan_queue_2026_11', 'scan_queue_2026_12', 'scan_queue_2027_01'],
       );
-      assert.equal(
-        dropPlan.dropCandidates[0].detachSql,
-        'ALTER TABLE scan_queue DETACH PARTITION scan_queue_2026_07 CONCURRENTLY;',
-      );
-      assert.equal(dropPlan.dropCandidates[0].dropSql, 'DROP TABLE IF EXISTS scan_queue_2026_07;');
-      assert.equal(dropPlan.statements.length, 4);
+      assert.deepEqual(dropPlan.dropCandidates[0].operation, {
+        action: 'detach-and-drop-partition',
+        tableName: 'scan_queue',
+        partitionName: 'scan_queue_2026_07',
+        concurrently: true,
+        ifExists: true,
+      });
+      assert.equal(dropPlan.operations.length, 2);
     });
 
     it('never drops current active month or future partitions even with minimal retainDays', () => {
@@ -133,7 +149,7 @@ describe('GT-S.23 scan-queue-partitioner', () => {
       });
       assert.equal(dropPlan.status, 'ok');
       assert.deepEqual(dropPlan.dropCandidates, []);
-      assert.deepEqual(dropPlan.statements, []);
+      assert.deepEqual(dropPlan.operations, []);
       assert.equal(dropPlan.retained.length, 2);
     });
   });
@@ -156,7 +172,7 @@ describe('GT-S.23 scan-queue-partitioner', () => {
       assert.equal(planMonthlyPartitions({ startDate: '2026-12-01', months: 61 }).status, 'not_checked');
     });
 
-    it('returns status not_checked with zero SQL when any existing partition metadata is invalid', () => {
+    it('returns status not_checked with zero operations when any existing partition metadata is invalid', () => {
       const valid = planMonthlyPartitions({ startDate: '2026-07-01', months: 1 }).partitions[0];
       const badCases = [
         { ...valid, partitionName: 'scan_queue_2026_07; DROP TABLE users;--' },
@@ -168,7 +184,7 @@ describe('GT-S.23 scan-queue-partitioner', () => {
         const res = planPartitionRetentionDrop({ existingPartitions: [valid, bad], retainDays: 90, now: '2026-12-15T00:00:00Z' });
         assert.equal(res.status, 'not_checked');
         assert.deepEqual(res.dropCandidates, []);
-        assert.deepEqual(res.statements, []);
+        assert.deepEqual(res.operations, []);
       }
       assert.equal(
         planPartitionRetentionDrop({ existingPartitions: [valid, valid], retainDays: 90, now: '2026-12-15T00:00:00Z' }).status,

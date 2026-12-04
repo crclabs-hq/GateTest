@@ -84,18 +84,22 @@ function validatePartitionSpec(spec) {
   };
 }
 
-function buildParentTableDdl(tableName) {
-  return [
-    `CREATE TABLE IF NOT EXISTS ${tableName} (`,
-    '  id BIGSERIAL NOT NULL,',
-    '  repo_full_name TEXT NOT NULL,',
-    '  owner TEXT NOT NULL,',
-    '  shard_key INTEGER NOT NULL,',
-    "  status TEXT NOT NULL DEFAULT 'queued',",
-    '  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),',
-    '  PRIMARY KEY (id, created_at)',
-    ') PARTITION BY RANGE (created_at);',
-  ].join('\n');
+function buildParentTableSpec(tableName) {
+  return {
+    action: 'ensure-partitioned-parent-table',
+    tableName,
+    partitionStrategy: 'RANGE',
+    partitionKey: 'created_at',
+    primaryKey: ['id', 'created_at'],
+    columns: [
+      { name: 'id', type: 'BIGSERIAL', nullable: false },
+      { name: 'repo_full_name', type: 'TEXT', nullable: false },
+      { name: 'owner', type: 'TEXT', nullable: false },
+      { name: 'shard_key', type: 'INTEGER', nullable: false },
+      { name: 'status', type: 'TEXT', nullable: false, defaultValue: 'queued' },
+      { name: 'created_at', type: 'TIMESTAMPTZ', nullable: false, defaultValue: 'NOW()' },
+    ],
+  };
 }
 
 function computeTenantShardKey(ownerOrRepo, options = {}) {
@@ -113,7 +117,9 @@ function computeTenantShardKey(ownerOrRepo, options = {}) {
 }
 
 function planMonthlyPartitions(options = {}) {
-  const fail = (reason) => ({ status: 'not_checked', reason, tableName: null, partitionBy: null, parentDdl: '', partitions: [] });
+  const fail = (reason) => ({
+    status: 'not_checked', reason, tableName: null, partitionBy: null, parentTableSpec: null, partitions: [],
+  });
   if (!isPlainObject(options)) return fail('invalid-options');
   const tableName = options.tableName === undefined ? DEFAULT_TABLE_NAME : options.tableName;
   const months = options.months === undefined ? DEFAULT_MONTHS : options.months;
@@ -140,20 +146,39 @@ function planMonthlyPartitions(options = {}) {
       to: toDate.toISOString(),
     });
   }
-  return { status: 'ok', tableName, partitionBy: 'RANGE (created_at)', parentDdl: buildParentTableDdl(tableName), partitions };
+  return {
+    status: 'ok',
+    tableName,
+    partitionBy: 'RANGE (created_at)',
+    migrationHome: 'website/migrations/schema/',
+    parentTableSpec: buildParentTableSpec(tableName),
+    partitions,
+  };
 }
 
-function generatePartitionDdl(partitionSpec) {
+function buildPartitionPlan(partitionSpec) {
   const checked = validatePartitionSpec(partitionSpec);
-  if (!checked.ok) return { status: 'not_checked', reason: checked.reason, statements: [], sql: '' };
+  if (!checked.ok) return { status: 'not_checked', reason: checked.reason, operation: null, operations: [] };
   const { tableName, partitionName, fromIso, toIso } = checked;
   const indexName = `idx_${partitionName}_shard_status_created`;
   if (!isSafeIdentifier(indexName, PG_MAX_IDENT_LEN)) {
-    return { status: 'not_checked', reason: 'index-name-too-long', statements: [], sql: '' };
+    return { status: 'not_checked', reason: 'index-name-too-long', operation: null, operations: [] };
   }
-  const createTableSql = `CREATE TABLE IF NOT EXISTS ${partitionName} PARTITION OF ${tableName} FOR VALUES FROM ('${fromIso}') TO ('${toIso}');`;
-  const createIndexSql = `CREATE INDEX IF NOT EXISTS ${indexName} ON ${partitionName} (shard_key, status, created_at);`;
-  const statements = [createTableSql, createIndexSql];
+  const indexSpec = {
+    indexName,
+    tableName: partitionName,
+    columns: ['shard_key', 'status', 'created_at'],
+    ifNotExists: true,
+  };
+  const operation = {
+    action: 'ensure-range-partition',
+    tableName,
+    partitionName,
+    rangeFrom: fromIso,
+    rangeTo: toIso,
+    ifNotExists: true,
+    indexSpec,
+  };
   return {
     status: 'ok',
     tableName,
@@ -161,10 +186,10 @@ function generatePartitionDdl(partitionSpec) {
     indexName,
     from: fromIso,
     to: toIso,
-    createTableSql,
-    createIndexSql,
-    statements,
-    sql: statements.join('\n'),
+    migrationHome: 'website/migrations/schema/',
+    indexSpec,
+    operation,
+    operations: [operation],
   };
 }
 
@@ -184,7 +209,7 @@ function validateExistingPartitions(existingPartitions) {
 }
 
 function planPartitionRetentionDrop(options = {}) {
-  const fail = (reason) => ({ status: 'not_checked', reason, dropCandidates: [], retained: [], statements: [], sql: '' });
+  const fail = (reason) => ({ status: 'not_checked', reason, dropCandidates: [], retained: [], operations: [] });
   if (!isPlainObject(options)) return fail('invalid-options');
   const retainDays = options.retainDays === undefined ? DEFAULT_RETAIN_DAYS : options.retainDays;
   if (!Number.isInteger(retainDays) || retainDays < 1 || retainDays > MAX_RETAIN_DAYS) return fail('invalid-retain-days');
@@ -198,23 +223,26 @@ function planPartitionRetentionDrop(options = {}) {
   const currentMonthStartMs = Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), 1, 0, 0, 0, 0);
   const dropCandidates = [];
   const retained = [];
-  const statements = [];
+  const operations = [];
 
   for (const part of listCheck.validated) {
     const isExpired = part.toDate.getTime() <= cutoffMs && part.toDate.getTime() <= currentMonthStartMs && part.fromDate.getTime() < nowMs;
     if (isExpired) {
-      const detachSql = `ALTER TABLE ${part.tableName} DETACH PARTITION ${part.partitionName} CONCURRENTLY;`;
-      const dropSql = `DROP TABLE IF EXISTS ${part.partitionName};`;
+      const operation = {
+        action: 'detach-and-drop-partition',
+        tableName: part.tableName,
+        partitionName: part.partitionName,
+        concurrently: true,
+        ifExists: true,
+      };
       dropCandidates.push({
         tableName: part.tableName,
         partitionName: part.partitionName,
         from: part.fromIso,
         to: part.toIso,
-        detachSql,
-        dropSql,
-        statements: [detachSql, dropSql],
+        operation,
       });
-      statements.push(detachSql, dropSql);
+      operations.push(operation);
     } else {
       retained.push({ tableName: part.tableName, partitionName: part.partitionName, from: part.fromIso, to: part.toIso });
     }
@@ -224,10 +252,10 @@ function planPartitionRetentionDrop(options = {}) {
     now: nowDate.toISOString(),
     cutoff: new Date(cutoffMs).toISOString(),
     retainDays,
+    migrationHome: 'website/migrations/schema/',
     dropCandidates,
     retained,
-    statements,
-    sql: statements.join('\n'),
+    operations,
   };
 }
 
@@ -240,6 +268,6 @@ module.exports = {
   DEFAULT_RETAIN_DAYS,
   computeTenantShardKey,
   planMonthlyPartitions,
-  generatePartitionDdl,
+  buildPartitionPlan,
   planPartitionRetentionDrop,
 };
