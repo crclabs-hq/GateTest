@@ -8,7 +8,7 @@
  * or corrupted partition metadata always return `{ status: 'not_checked' }`.
  */
 
-const crypto = require('node:crypto');
+const crypto = require('crypto');
 
 const DEFAULT_SHARD_COUNT = 16;
 const MIN_SHARD_COUNT = 1;
