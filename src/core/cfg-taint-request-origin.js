@@ -29,7 +29,7 @@ const STREAM_EVENTS = new Set(['data', 'readable', 'line', 'field', 'file']);
 
 /** Lazy reachability: `expand(node)` gives { hit, deps }; a node is marked when a hit is reachable. */
 class Reach {
-  constructor(expand) { this.expand = expand; this.seen = new Set(); this.back = new Map(); this.marked = new Set(); this.visits = 0; }
+  constructor(expand) { this.expand = expand; this.seen = new Set(); this.back = new Map(); this.marked = new Set(); this.visits = 0; this.edges = 0; }
 
   mark(node) {
     const queue = [node];
@@ -37,7 +37,7 @@ class Reach {
       const n = queue.pop();
       if (this.marked.has(n)) continue;
       this.marked.add(n);
-      for (const up of this.back.get(n) || []) queue.push(up);
+      for (const up of this.back.get(n) || []) { this.edges += 1; queue.push(up); }
     }
   }
 
@@ -51,10 +51,11 @@ class Reach {
       const { hit, deps } = this.expand(n);
       if (hit) this.mark(n);
       for (const d of deps || []) {
+        this.edges += 1;
         if (!this.back.has(d)) this.back.set(d, []);
         this.back.get(d).push(n);
         if (this.marked.has(d)) this.mark(n);
-        else queue.push(d);
+        else if (!this.seen.has(d)) queue.push(d);
       }
     }
     return this.marked.has(root);
@@ -62,6 +63,7 @@ class Reach {
 }
 
 const HIT = { hit: true, deps: [] };
+const EMPTY = { hit: false, deps: [] };
 const flow = (deps) => ({ hit: false, deps: deps.filter(Boolean) });
 const isFn = (n) => Boolean(n) && FN_TYPES.has(n.type);
 
@@ -84,14 +86,14 @@ class RequestOrigin {
     if (n.type === undefined) return this.binding(n);
     if (n.type === '#class') return flow(n.values);
     if (n.type === '#returns') return flow((this.index.fns.get(n.fn) || { returns: [] }).returns);
-    if (FN_TYPES.has(n.type)) return flow([]);
+    if (FN_TYPES.has(n.type)) return EMPTY;
     switch (n.type) {
       case 'Identifier': return flow([this.index.refOf.get(n)]);
       case 'ThisExpression': return flow([this.alias.own(this.alias.thisObject)]);
       case 'MemberExpression': return (ORIGIN_REQUEST_SOURCE_RE.test(this.resolvedPath(n) || '') || (!n.computed && n.property && n.property.name === 'searchParams')) ? HIT : flow([n.object, ...this.getters(n)]);
-      case 'UnaryExpression': return flow([]);
+      case 'Literal': case 'UnaryExpression': return EMPTY;
       case 'ConditionalExpression': return flow([n.consequent, n.alternate]);
-      case 'BinaryExpression': return flow(n.operator === '+' || n.operator === ',' ? [n.left, n.right] : []);
+      case 'BinaryExpression': return n.operator === '+' || n.operator === ',' ? flow([n.left, n.right]) : EMPTY;
       case 'CallExpression': case 'NewExpression': return this.call(n);
       case 'ObjectExpression': return flow([...childrenOf(n), ...(n.tsMethods || [])]);
       case 'Property': return flow([isFn(n.value) ? this.returnsOf(n.value) : n.value, n.computed ? n.key : null]);
@@ -260,4 +262,12 @@ function fromRequest(expr, program) {
 /** Graph nodes expanded so far for `program`: the deterministic cost of every question asked. */
 function originVisits(program) { return originOf(program).graph.visits; }
 
-module.exports = { anyOperandFromRequest, fromRequest, originVisits };
+/** Deterministic work totals for `program`: expanded nodes, traversed edges, and alias steps. */
+function originWork(program) {
+  const o = originOf(program);
+  const { visits, edges } = o.graph;
+  const aliasSteps = o.alias.steps;
+  return { visits, edges, aliasSteps, total: visits + edges + aliasSteps };
+}
+
+module.exports = { anyOperandFromRequest, fromRequest, originVisits, originWork };
