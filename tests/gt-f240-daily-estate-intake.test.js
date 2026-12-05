@@ -2,198 +2,193 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { buildProvenance, signProvenance } = require('../src/core/report-provenance');
-const {
-  ESTATE_FRESHNESS_MAX_AGE_MS, SUBMIT_FAILURE_EXIT_CODE,
-  verifyEstateReportSubmission, evaluateEstateFreshness, formatSubmitFailure,
-} = require('../src/core/estate-daily-intake');
+const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+const { GateTestConfig } = require('../src/core/config');
+const { GateTestRunner } = require('../src/core/runner');
+const { JsonReporter } = require('../src/reporters/json-reporter');
+const { buildProvenance, signProvenance, packClaimDigests, verifyReport, REPORT_CLAIM_FIELDS } = require('../src/core/report-provenance');
+const { ESTATE_FRESHNESS_MAX_AGE_MS, SUBMIT_FAILURE_EXIT_CODE, MAX_REPORT_BYTES, normalizeRepo, verifyEstateReportSubmission, evaluateEstateFreshness, formatSubmitFailure } = require('../src/core/estate-daily-intake');
 
 const NOW_ISO = '2026-12-04T12:00:00.000Z';
-const NOW_MS = Date.parse(NOW_ISO);
-const HOUR_MS = 60 * 60 * 1000;
+const NOW_MS = Date.parse(NOW_ISO); const HOUR_MS = 60 * 60 * 1000;
 const TEST_KEY = 'estate-signing-key-unit-test-2026-01';
-const VALID_SIG = () => ({ ok: true });
+const REPO_SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+const ENGINE_SHA = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
 
-function makeReport(overrides = {}) {
-  return {
-    suite: 'full', commitSha: 'a1b2c3d4e5f6',
-    timestamp: new Date(NOW_MS - 10 * 60 * 1000).toISOString(),
-    capped: false, truncated: false, filesRead: 420, filesTotal: 420,
-    findingsCount: 3, blockingCount: 1, notCheckedCount: 0,
-    signature: { algorithm: 'HMAC-SHA256', keyId: 'abc123def456', signature: 'deadbeef' },
-    ...overrides,
-  };
-}
-
-function makeHmacReport(key) {
-  const results = [{ module: 'security', status: 'passed', checks: [] }];
-  const provenance = buildProvenance({
-    timestamp: new Date(NOW_MS - 5 * 60 * 1000).toISOString(),
-    gateStatus: 'PASSED', results, deferred: [], notChecked: [],
-  }, { env: { GIT_COMMIT: 'f00ba4deadbeef' } });
-  return {
-    suite: 'full',
-    gatetest: { version: '1.64.1', timestamp: provenance.timestamp, gateStatus: 'PASSED' },
-    summary: { budgetLimited: false, interrupted: false, nothingChecked: false, deferred: [] },
-    results, findings: [], findingSummary: { total: 0, blocking: 0 },
-    provenance, signature: signProvenance(provenance, key),
-  };
-}
-
-describe('GT-F.240 verifyEstateReportSubmission control pairs', () => {
-  it('(a) accepts valid signed uncapped full report and real HMAC round-trip (200)', () => {
-    const res = verifyEstateReportSubmission({
-      repo: 'ccantynz/tallrig', tokenRepo: 'ccantynz/tallrig',
-      report: makeReport(), verifySignature: VALID_SIG, now: NOW_MS,
-    });
-    assert.equal(res.accepted, true);
-    assert.equal(res.statusCode, 200);
-    assert.equal(res.record.repo, 'ccantynz/tallrig');
-    assert.equal(res.record.commitSha, 'a1b2c3d4e5f6');
-    assert.equal(res.record.acceptedAt, NOW_ISO);
-    assert.deepEqual([res.record.findingsCount, res.record.blockingCount, res.record.notCheckedCount], [3, 1, 0]);
-    assert.match(res.record.digest, /^[a-f0-9]{64}$/);
-
-    const hmacOk = verifyEstateReportSubmission({
-      repo: 'ccantynz/gatetest', tokenRepo: 'ccantynz/gatetest',
-      report: makeHmacReport(TEST_KEY), signingKey: TEST_KEY, now: NOW_MS,
-    });
-    assert.equal(hmacOk.accepted, true);
-    assert.equal(hmacOk.statusCode, 200);
-    assert.equal(hmacOk.record.commitSha, 'f00ba4deadbeef');
-  });
-
-  it('(b) tenant pair: rejects token scoped to ccantynz/tallrig filing ccantynz/merjax.com (403)', () => {
-    for (const tokenRepo of ['ccantynz/tallrig', '', null]) {
-      const res = verifyEstateReportSubmission({
-        repo: 'ccantynz/merjax.com', tokenRepo,
-        report: makeReport(), verifySignature: VALID_SIG, now: NOW_MS,
-      });
-      assert.equal(res.accepted, false);
-      assert.equal(res.statusCode, 403);
-      assert.equal(res.reason, 'tenant_repo_mismatch');
+async function generateRealReport({ suite = 'full', repoCommit = REPO_SHA, engineCommit = ENGINE_SHA, emptyDir = false, reportOnly = false, blockingFinding = false } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-f240-real-'));
+  const [savedKey, savedCommit] = [process.env.GATETEST_REPORT_SIGNING_KEY, process.env.GATETEST_BUILD_COMMIT];
+  process.env.GATETEST_REPORT_SIGNING_KEY = TEST_KEY;
+  if (engineCommit) process.env.GATETEST_BUILD_COMMIT = engineCommit; else delete process.env.GATETEST_BUILD_COMMIT;
+  try {
+    if (!emptyDir) { fs.mkdirSync(path.join(dir, 'src'), { recursive: true }); fs.writeFileSync(path.join(dir, 'src', 'app.js'), 'export const ok = true;\n'); }
+    if (repoCommit) {
+      fs.mkdirSync(path.join(dir, '.git', 'refs', 'heads'), { recursive: true });
+      fs.writeFileSync(path.join(dir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+      fs.writeFileSync(path.join(dir, '.git', 'refs', 'heads', 'main'), `${repoCommit}\n`);
     }
-  });
-
-  it('(c) rejects missing, unsigned, failing, or tampered signature (401)', () => {
-    const tampered = makeHmacReport(TEST_KEY);
-    tampered.gatetest.gateStatus = 'BLOCKED';
-    const cases = [
-      { report: makeReport({ signature: null }), verifySignature: VALID_SIG },
-      { report: makeReport(), verifySignature: () => false },
-      { report: tampered, signingKey: TEST_KEY },
-    ];
-    for (const c of cases) {
-      const res = verifyEstateReportSubmission({
-        repo: 'ccantynz/tallrig', tokenRepo: 'ccantynz/tallrig', now: NOW_MS, ...c,
-      });
-      assert.equal(res.accepted, false);
-      assert.equal(res.statusCode, 401);
-      assert.equal(res.reason, 'invalid_signature');
-    }
-  });
-
-  it('(d) rejects non-full suite such as suite: quick (400)', () => {
-    const res = verifyEstateReportSubmission({
-      repo: 'ccantynz/tallrig', tokenRepo: 'ccantynz/tallrig',
-      report: makeReport({ suite: 'quick' }), verifySignature: VALID_SIG, now: NOW_MS,
-    });
-    assert.equal(res.accepted, false);
-    assert.equal(res.statusCode, 400);
-    assert.equal(res.reason, 'suite_must_be_full');
-  });
-
-  it('(e) rejects capped/truncated/partial scans (400) and allows explicit clean exclusion (200)', () => {
-    for (const patch of [{ capped: true }, { truncated: true }, { filesRead: 300, filesTotal: 420 }, { summary: { budgetLimited: true } }]) {
-      const res = verifyEstateReportSubmission({
-        repo: 'ccantynz/tallrig', tokenRepo: 'ccantynz/tallrig',
-        report: makeReport(patch), verifySignature: VALID_SIG, now: NOW_MS,
-      });
-      assert.equal(res.accepted, false);
-      assert.equal(res.statusCode, 400);
-      assert.equal(res.reason, 'scan_must_be_uncapped');
-    }
-    const cleanExcl = verifyEstateReportSubmission({
-      repo: 'ccantynz/tallrig', tokenRepo: 'ccantynz/tallrig',
-      report: makeReport({ filesRead: 400, filesTotal: 420, filesExcluded: 20 }),
-      verifySignature: VALID_SIG, now: NOW_MS,
-    });
-    assert.equal(cleanExcl.accepted, true);
-    assert.equal(cleanExcl.statusCode, 200);
-  });
-
-  it('(f) rejects stale, future, or missing timestamps outside replay window (400)', () => {
-    const badTimestamps = [new Date(NOW_MS - 3 * HOUR_MS).toISOString(), new Date(NOW_MS + 15 * 60 * 1000).toISOString(), null];
-    for (const timestamp of badTimestamps) {
-      const res = verifyEstateReportSubmission({
-        repo: 'ccantynz/tallrig', tokenRepo: 'ccantynz/tallrig',
-        report: makeReport({ timestamp }), verifySignature: VALID_SIG, now: NOW_MS,
-      });
-      assert.equal(res.accepted, false);
-      assert.equal(res.statusCode, 400);
-      assert.equal(res.reason, 'timestamp_out_of_window');
-    }
-  });
-});
-
-describe('GT-F.240 evaluateEstateFreshness control pairs', () => {
-  it('reads green at 12h, red (stale_over_26h) at 27h, red (never_reported) when absent', () => {
-    assert.equal(ESTATE_FRESHNESS_MAX_AGE_MS, 26 * HOUR_MS);
-    const allFresh = evaluateEstateFreshness({
-      expectedRepos: ['ccantynz/tallrig', 'ccantynz/gatetest'],
-      latestByRepo: {
-        'ccantynz/tallrig': { acceptedAt: new Date(NOW_MS - 12 * HOUR_MS).toISOString(), commitSha: 'aaa111' },
-        'ccantynz/gatetest': { acceptedAt: new Date(NOW_MS - 2 * HOUR_MS).toISOString(), commitSha: 'bbb222' },
+    const config = new GateTestConfig(dir);
+    const runner = new GateTestRunner(config, { suite, reportOnly });
+    new JsonReporter(runner, config);
+    runner.register('secrets', {
+      async run(r) {
+        if (blockingFinding) r.addCheck('secrets:src/app.js', false, { severity: 'error', file: 'src/app.js', line: 1, message: 'Hardcoded secret' });
+        else r.addCheck('secrets:clean', true);
       },
-      now: NOW_MS,
     });
-    assert.equal(allFresh.status, 'green');
-    assert.equal(allFresh.checked, true);
-    assert.equal(allFresh.healthy, true);
-    assert.deepEqual(allFresh.staleRepos, []);
-    assert.deepEqual([allFresh.platforms[0].ageHours, allFresh.platforms[0].commitSha], [12, 'aaa111']);
+    await runner.run(['secrets']);
+    return JSON.parse(fs.readFileSync(path.join(dir, '.gatetest', 'reports', 'gatetest-report-latest.json'), 'utf8'));
+  } finally {
+    if (savedKey === undefined) delete process.env.GATETEST_REPORT_SIGNING_KEY; else process.env.GATETEST_REPORT_SIGNING_KEY = savedKey;
+    if (savedCommit === undefined) delete process.env.GATETEST_BUILD_COMMIT; else process.env.GATETEST_BUILD_COMMIT = savedCommit;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
 
+function makeSignedReport({ timestamp = new Date(NOW_MS - 300_000).toISOString(), suite = 'full', repoCommit = REPO_SHA, summaryPatch = {}, provPatch = {}, withClaims = true, key = TEST_KEY } = {}) {
+  const results = [{ module: 'security', status: 'passed', checks: [] }];
+  const summary = {
+    suite, timestamp, gateStatus: 'PASSED', results, deferred: [], notChecked: [], skippedNotChecked: [], notCheckedModules: [],
+    reportOnly: false, nothingChecked: false, budgetLimited: false, interrupted: null, diffOnly: false, coverage: null, git: { commit: repoCommit }, ...summaryPatch,
+  };
+  const provenance = Object.assign(buildProvenance(summary, { env: { GATETEST_BUILD_COMMIT: ENGINE_SHA } }), provPatch);
+  const report = {
+    schemaVersion: 1,
+    gatetest: { version: provenance.engine.version, timestamp: provenance.timestamp, gateStatus: provenance.gateStatus },
+    summary: {
+      duration: 10, modules: { total: 1, passed: 1, failed: 0, skipped: 0, notLoaded: 0 }, checks: { total: 1, passed: 1, failed: 0, blockingErrors: 0 },
+      blockingFolds: [], modelVerdictsBlock: false, nothingChecked: Boolean(summary.nothingChecked), deferred: summary.deferred, budgetLimited: Boolean(summary.budgetLimited),
+      budget: { seconds: null, intended: 1, ran: 1, deferredCount: 0, deferred: [] }, interrupted: summary.interrupted, config: { ignoredKeys: [] }, rootCause: null, standing: null,
+      enforcing: summary.reportOnly !== true, reportOnlyUntil: null, flake: null, ignoreWarnings: [], ignoreNotJudged: [], ignoreFile: null, trust: null,
+      notChecked: summary.notChecked, skippedNotChecked: summary.skippedNotChecked, fileSizeLimit: null, ...(summaryPatch.reportSummary || {}),
+    },
+    results, failures: [], findings: [], findingSummary: { total: 0, blocking: 0 }, overrides: [], flaky: [], deprecated: [],
+  };
+  if (withClaims) provenance.artifacts = { reportClaims: packClaimDigests(report, REPORT_CLAIM_FIELDS) };
+  report.provenance = provenance;
+  report.signature = key ? signProvenance(provenance, key) : { algorithm: null, keyId: null, signature: null, unsigned: 'no key' };
+  return report;
+}
+
+const submit = (report, extra = {}) => verifyEstateReportSubmission({ repo: 'ccantynz/tallrig', tokenRepo: 'ccantynz/tallrig', report, signingKey: TEST_KEY, now: NOW_MS, ...extra });
+
+describe('GT-F.240 Daily Estate Intake — all 6 audit controls', () => {
+  it('F1: accepts REAL signed JsonReporter --suite full (PASSED & BLOCKED); rejects quick/module/forged top-level suite', async () => {
+    const passed = await generateRealReport({ suite: 'full' });
+    assert.equal(passed.suite, undefined);
+    assert.ok(passed.provenance.artifacts && passed.provenance.artifacts.reportClaims);
+    assert.equal(verifyReport(passed, TEST_KEY).ok, true);
+    const ok = submit(passed, { commitSha: REPO_SHA, now: Date.parse(passed.provenance.timestamp) + 1000 });
+    assert.deepEqual([ok.ok, ok.accepted, ok.statusCode, ok.record.repo, ok.record.commitSha, ok.record.suite, ok.record.gateStatus], [true, true, 200, 'ccantynz/tallrig', REPO_SHA, 'full', 'PASSED']);
+    assert.match(ok.record.digest, /^[a-f0-9]{64}$/);
+
+    const blocked = await generateRealReport({ suite: 'full', blockingFinding: true });
+    const blk = submit(blocked, { now: Date.parse(blocked.provenance.timestamp) + 1000 });
+    assert.deepEqual([blk.accepted, blk.record.gateStatus, blk.record.findingsCount, blk.record.blockingCount], [true, 'BLOCKED', 1, 1]);
+
+    for (const suite of ['quick', 'standard', null]) {
+      const rep = await generateRealReport({ suite });
+      const res = submit(rep, { now: Date.parse(rep.provenance.timestamp) + 1000 });
+      assert.deepEqual([res.accepted, res.statusCode, res.code], [false, 422, 'not-full']);
+    }
+    const forged = await generateRealReport({ suite: 'quick' });
+    forged.suite = 'full';
+    const bad = submit(forged, { now: Date.parse(forged.provenance.timestamp) + 1000 });
+    assert.deepEqual([bad.accepted, bad.statusCode, bad.code], [false, 422, 'bad-signature']);
+  });
+
+  it('F2 & F3: rejects 30d replay with injected unsigned timestamp, ignores unsigned fields, never throws TypeError', () => {
+    const oldTs = new Date(NOW_MS - 30 * 24 * HOUR_MS).toISOString();
+    const withClaims = makeSignedReport({ timestamp: oldTs, withClaims: true });
+    withClaims.timestamp = NOW_ISO;
+    assert.deepEqual([submit(withClaims).statusCode, submit(withClaims).code], [422, 'bad-signature']);
+
+    const noClaims = makeSignedReport({ timestamp: oldTs, withClaims: false });
+    Object.assign(noClaims, { timestamp: NOW_ISO, generatedAt: NOW_ISO });
+    noClaims.gatetest.timestamp = NOW_ISO;
+    assert.deepEqual([submit(noClaims).statusCode, submit(noClaims).code], [400, 'timestamp-out-of-window']);
+
+    const quickNoClaims = makeSignedReport({ suite: 'quick', withClaims: false });
+    quickNoClaims.suite = 'full';
+    assert.deepEqual([submit(quickNoClaims).statusCode, submit(quickNoClaims).code], [422, 'not-full']);
+
+    const freshNoClaims = makeSignedReport({ suite: 'full', withClaims: false });
+    Object.assign(freshNoClaims, { findingsCount: 999, blockingCount: 888, commitSha: '1111111111111111', digest: '0'.repeat(64) });
+    const ok = submit(freshNoClaims);
+    assert.deepEqual([ok.accepted, ok.record.commitSha, ok.record.findingsCount, ok.record.blockingCount], [true, REPO_SHA, 0, 0]);
+    assert.notEqual(ok.record.digest, '0'.repeat(64));
+
+    const bareProv = { timestamp: NOW_ISO, scope: { suite: 'full' } };
+    const badResults = makeSignedReport({ withClaims: false }); badResults.results = 'not-an-array';
+    for (const [rep, code] of [[{ provenance: bareProv, signature: signProvenance(bareProv, TEST_KEY) }, 'bad-signature'], [badResults, 'bad-signature'], [{ provenance: null, signature: { algorithm: 'HMAC-SHA256', keyId: 'x', signature: 'deadbeef' } }, 'bad-signature'], [makeSignedReport({ key: null }), 'unsigned'], [null, 'unsigned']]) {
+      const res = submit(rep);
+      assert.deepEqual([res.ok, res.accepted, res.statusCode, res.code], [false, false, 422, code]);
+    }
+  });
+
+  it('F4 & F5: rejects incomplete/interrupted/skipped/report-only/filesExcluded; never uses engine.commit; aligns ADR-027 codes', async () => {
+    for (const opts of [{ reportOnly: true }, { emptyDir: true }]) {
+      const rep = await generateRealReport({ suite: 'full', ...opts });
+      const res = submit(rep, { now: Date.parse(rep.provenance.timestamp) + 1000 });
+      assert.deepEqual([res.accepted, res.statusCode, res.code], [false, 422, 'not-full']);
+      assert.ok(res.notChecked.length > 0);
+    }
+    const badReports = [
+      { summaryPatch: { interrupted: { signal: 'SIGTERM', running: ['security'], notStarted: ['lint'] } } },
+      { summaryPatch: { results: [{ module: 'security', status: 'passed', checks: [] }, { module: 'e2e', status: 'skipped', checks: [] }] } },
+      { provPatch: { modules: { ran: ['security'], skipped: 2, deferred: [] } } },
+      { summaryPatch: { skippedNotChecked: [{ module: 'go', reason: 'missing' }] } },
+      { summaryPatch: { reportSummary: { skippedNotChecked: 1 } } },
+      { summaryPatch: { notChecked: [{ path: 'huge.js', bytes: 5e6, limitBytes: 1e6 }] } },
+      { summaryPatch: { coverage: { truncated: true, filesAnalysed: 200, filesInRepo: 6101 } } },
+      { summaryPatch: { reportSummary: { filesRead: 10, filesTotal: 1000, filesExcluded: Infinity } } },
+      { summaryPatch: { reportSummary: { filesRead: 400, filesTotal: 420, filesExcluded: 20 } } },
+      { summaryPatch: { reportSummary: { filesRead: 420, filesTotal: 420, filesExcluded: NaN } } },
+      { summaryPatch: { diffOnly: true } }, { summaryPatch: { budgetLimited: true } }, { summaryPatch: { deferred: [{ module: 'mutation', reason: 'budget' }] } },
+    ].map(makeSignedReport);
+    for (const rep of badReports) { const res = submit(rep); assert.deepEqual([res.accepted, res.statusCode, res.code], [false, 422, 'not-full']); assert.ok(res.notChecked.length > 0); }
+
+    const noGit = await generateRealReport({ suite: 'full', repoCommit: null, engineCommit: ENGINE_SHA });
+    assert.deepEqual([noGit.provenance.engine.commit, noGit.provenance.git.commit], [ENGINE_SHA, null]);
+    const miss = submit(noGit, { now: Date.parse(noGit.provenance.timestamp) + 1000 });
+    assert.deepEqual([miss.statusCode, miss.code], [422, 'missing-commit']);
+
+    const valid = makeSignedReport();
+    assert.deepEqual([submit(valid, { commitSha: 'deadbeef1234567' }).statusCode, submit(valid, { commitSha: 'deadbeef1234567' }).code], [422, 'commit-mismatch']);
+    assert.deepEqual([submit(valid, { payloadBytes: MAX_REPORT_BYTES + 1 }).statusCode, submit(valid, { payloadBytes: MAX_REPORT_BYTES + 1 }).code], [413, 'too-large']);
+    assert.deepEqual([submit(valid, { repo: 'ccantynz/merjax.com' }).statusCode, submit(valid, { repo: 'ccantynz/merjax.com' }).code], [403, 'repo-not-in-scope']);
+  });
+
+  it('F6 & CLI: flags future acceptedAt red, rejects non-finite/<=0 windows & bad slugs, formats exit 4 non-silently', () => {
+    assert.equal(ESTATE_FRESHNESS_MAX_AGE_MS, 26 * HOUR_MS);
     const mixed = evaluateEstateFreshness({
       expectedRepos: ['ccantynz/tallrig', 'ccantynz/merjax.com', 'ccantynz/sazvy'],
-      latestByRepo: {
-        'ccantynz/tallrig': { acceptedAt: new Date(NOW_MS - 12 * HOUR_MS).toISOString(), commitSha: 'aaa111' },
-        'ccantynz/merjax.com': { acceptedAt: new Date(NOW_MS - 27 * HOUR_MS).toISOString(), commitSha: 'ccc333' },
-      },
+      latestByRepo: { 'ccantynz/tallrig': { acceptedAt: new Date(NOW_MS - 12 * HOUR_MS).toISOString(), commitSha: REPO_SHA }, 'ccantynz/merjax.com': { acceptedAt: new Date(NOW_MS - 27 * HOUR_MS).toISOString(), commitSha: REPO_SHA } },
       now: NOW_MS,
     });
-    assert.equal(mixed.status, 'red');
-    assert.equal(mixed.healthy, false);
-    assert.deepEqual(mixed.staleRepos, ['ccantynz/merjax.com', 'ccantynz/sazvy']);
-    assert.equal(mixed.platforms[1].reason, 'stale_over_26h');
-    assert.equal(mixed.platforms[1].ageHours, 27);
-    assert.equal(mixed.platforms[2].reason, 'never_reported');
-  });
+    assert.deepEqual([mixed.status, mixed.platforms[0].status, mixed.platforms[1].reason, mixed.platforms[2].reason], ['red', 'green', 'stale_over_26h', 'never_reported']);
 
-  it('returns honest not_checked when intake store is unreadable', () => {
-    const res = evaluateEstateFreshness({ expectedRepos: ['ccantynz/tallrig'], latestByRepo: null, now: NOW_MS });
-    assert.equal(res.status, 'not_checked');
-    assert.equal(res.checked, false);
-    assert.equal(res.healthy, false);
-    assert.equal(res.reason, 'intake_store_unreadable');
-    assert.deepEqual(res.platforms, []);
-  });
-});
+    const future = evaluateEstateFreshness({ expectedRepos: ['ccantynz/tallrig'], latestByRepo: { 'ccantynz/tallrig': { acceptedAt: new Date(NOW_MS + 60_000).toISOString(), commitSha: REPO_SHA } }, now: NOW_MS });
+    assert.deepEqual([future.status, future.healthy, future.platforms[0].status, future.platforms[0].reason], ['red', false, 'red', 'future_timestamp']);
 
-describe('GT-F.240 formatSubmitFailure non-silence control', () => {
-  it('always returns exitCode 4, ok false, and redacts bearer/estate tokens', () => {
+    const valid = makeSignedReport();
+    for (const bad of [Infinity, -Infinity, NaN, 0, -1]) {
+      assert.equal(evaluateEstateFreshness({ expectedRepos: ['ccantynz/tallrig'], latestByRepo: { 'ccantynz/tallrig': { acceptedAt: NOW_ISO } }, maxAgeMs: bad, now: NOW_MS }).reason, 'invalid_max_age');
+      assert.equal(submit(valid, { maxPastMs: bad }).code, 'invalid-window');
+      assert.equal(submit(valid, { maxFutureMs: bad }).code, 'invalid-window');
+    }
+    assert.equal(evaluateEstateFreshness({ expectedRepos: ['ccantynz/tallrig'], latestByRepo: null, now: NOW_MS }).reason, 'intake_store_unreadable');
+
+    assert.deepEqual([normalizeRepo('ccantynz/tallrig'), normalizeRepo('ccantynz/merjax.com')], ['ccantynz/tallrig', 'ccantynz/merjax.com']);
+    for (const badSlug of ['/', 'a/', '/b', '../a/b', '../b', 'a/..', './b', 'a/.', 'a//b', 'a/b/c', 'a b/c', '', null]) {
+      assert.equal(normalizeRepo(badSlug), '');
+      assert.deepEqual([submit(valid, { repo: badSlug, tokenRepo: badSlug }).statusCode, submit(valid, { repo: badSlug, tokenRepo: badSlug }).code], [403, 'repo-not-in-scope']);
+    }
+
     assert.equal(SUBMIT_FAILURE_EXIT_CODE, 4);
     const netErr = formatSubmitFailure(new Error('ECONNREFUSED Bearer gtes_secret1234567890'));
-    assert.equal(netErr.exitCode, 4);
-    assert.equal(netErr.ok, false);
+    assert.deepEqual([netErr.exitCode, netErr.ok], [4, false]);
     assert.doesNotMatch(netErr.message, /gtes_secret/);
-    assert.match(netErr.message, /SUBMIT: NOT SENT/);
-
-    const rej = formatSubmitFailure({ accepted: false, statusCode: 403, reason: 'tenant_repo_mismatch' });
-    assert.equal(rej.exitCode, 4);
-    assert.equal(rej.ok, false);
-    assert.match(rej.message, /SUBMIT: REJECTED 403 tenant_repo_mismatch/);
-
-    const empty = formatSubmitFailure(null);
-    assert.deepEqual([empty.exitCode, empty.ok], [4, false]);
+    assert.match(formatSubmitFailure({ ok: false, accepted: false, statusCode: 403, code: 'repo-not-in-scope' }).message, /SUBMIT: REJECTED 403 repo-not-in-scope/);
   });
 });
