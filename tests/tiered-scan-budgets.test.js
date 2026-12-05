@@ -216,7 +216,7 @@ describe('D-AS — scan-executor.ts and scan-worker-process.js wire tiered budge
   before(() => {
     ({ runScan, runScanDirect } = loadTsTree('app/lib/scan-executor.ts', {
       './db': { getDb: () => { throw new Error('no db in unit test'); } },
-      './gluecron-client': {
+      './gluecron-client': { // retired-ok: literal module filename compatibility stub
         loadRepoFiles: async () => ({
           paths: ['index.js'],
           fileContents: [{ path: 'index.js', content: 'export const x = 1;\n' }],
