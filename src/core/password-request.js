@@ -92,4 +92,71 @@ function rewritesRequestPasswordWithHash(masked, names, hashCall) {
   return false;
 }
 
-module.exports = { valueIsRequestPassword, boundFromRequest, storedFieldVersusRequest, NOT_A_RECORD_RE, requestPassword, rewritesRequestPasswordWithHash };
+// Non-DB factory receivers whose `.create({...})` builds an in-memory DTO,
+// request/payload object, HTTP client, or mailer — not a database write.
+const NON_DB_CREATE_RE = /(?:^|\.)\s*(?:[A-Za-z_$][\w$]*(?:Dto|DTO|Request|Command|Payload|Validator|Schema|Token|Error|Client|Mailer|Transporter)|Object|axios|http|https|nodemailer)\s*$/;
+
+// Custom same-file/imported password-hashing helper calls (e.g. `generateHash(pw)`,
+// `encryptPassword(pw)`). Deliberately excludes plain transforms like `.trim()` / `String()`.
+const HASH_HELPER_CALL_RE = /\b(?:(?:[A-Za-z_$][\w$]*\s*\.\s*)?(?:hash(?:Password|Passwd|Pwd|Secret|Sync|Async|ed)?|generateHash|makeHash|computeHash|createHash|encrypt(?:Password|Passwd|Pwd)|pbkdf2\w*|scrypt\w*|argon2\w*|bcrypt\w*)|(?:password|passwd|pwd|crypto|hasher)\w*\s*\.\s*(?:hash\w*|encrypt\w*|digest\w*|kdf\w*))\s*\(/i;
+const DAO_EXPORT_OR_MODEL_RE = /\b(?:prototype|class|module\s*\.\s*exports|export\s+(?:default|class|const))\b/;
+const HTTP_PARAM_RE = /^(?:req|request|res|response|reply|ctx|context|next|event)$/i;
+
+function isProvenHashRhs(rhs, prior, hashCall) {
+  const isHash = (expr) => hashCall.test(expr) || HASH_HELPER_CALL_RE.test(expr);
+  if (isHash(rhs)) return true;
+  const ident = /^(?:await\s+)?([A-Za-z_$][\w$]*)\s*$/.exec(rhs);
+  if (!ident) return false;
+  const escVar = ident[1].replace(/\$/g, '\\$');
+  const varRe = new RegExp(`(?:\\b(?:const|let|var)\\s+|(?<![\\w$.]))${escVar}\\s*=(?!=)\\s*([^;\\n]{1,240})`, 'g');
+  let lastVar = null;
+  for (let m = varRe.exec(prior); m !== null; m = varRe.exec(prior)) lastVar = m;
+  if (lastVar) return isHash(lastVar[1]);
+  const cbRe = new RegExp(`(?:\\bfunction\\s*\\([^()]{0,80}\\b${escVar}\\b[^()]{0,80}\\)|\\([^()]{0,80}\\b${escVar}\\b[^()]{0,80}\\)\\s*=>|\\b${escVar}\\s*=>)\\s*\\{`, 'g');
+  let lastCb = null;
+  for (let m = cbRe.exec(prior); m !== null; m = cbRe.exec(prior)) lastCb = m;
+  return Boolean(lastCb && isHash(prior.slice(0, lastCb.index)));
+}
+
+/**
+ * Was `<objName>.<key>` reassigned inside `between` (before persistence) to a proven
+ * password hash — a direct hash call, a same-function variable assigned from one, or
+ * a callback/waterfall parameter preceded by one? Never suppresses on `.trim()`.
+ */
+function reassignedWithHash(between, beforeAssign, objName, key, hashCall) {
+  const escObj = objName.replace(/\$/g, '\\$');
+  const escKey = key.replace(/\$/g, '\\$');
+  const assignRe = new RegExp(`\\b${escObj}\\s*\\.\\s*${escKey}\\s*=(?!=)\\s*([^;\\n]{1,240})`, 'g');
+  let last = null;
+  for (let m = assignRe.exec(between); m !== null; m = assignRe.exec(between)) last = m;
+  if (!last) return false;
+  return isProvenHashRhs(last[1].trim(), beforeAssign + between.slice(0, last.index), hashCall);
+}
+
+/**
+ * Exported model/DAO persistence method (`create`/`insert`/`insertOne`/`save`/`upsert`)
+ * defined on a class, prototype, or exported DAO object whose own data parameter's
+ * password field is hashed inside that method body. Never matches route handlers
+ * (`register`/`(req, res)`), bare calls (`db.save()`), or non-hashing mutations.
+ */
+function daoCreateHashProof(masked, names, hashCall, matchForward) {
+  if (!hashCall.test(masked) || !DAO_EXPORT_OR_MODEL_RE.test(masked)) return false;
+  const defRe = /(?:(?:^|[;{},]\s*)(?:(?:public|private|protected|static|async)\s+)*(?:create|insert|insertOne|save|upsert)\s*(?::\s*(?:async\s+)?(?:function\s*)?)?\(\s*([^()]{1,120})\)\s*(?:=>\s*)?\{|\.\s*prototype\s*\.\s*(?:create|insert|insertOne|save|upsert)\s*=\s*(?:async\s+)?(?:function\s*)?\(\s*([^()]{1,120})\)\s*(?:=>\s*)?\{)/gm;
+  let m;
+  while ((m = defRe.exec(masked)) !== null) {
+    const params = (m[1] || m[2] || '').split(',').map((p) => p.trim().replace(/\s*[=:].*$/s, '')).filter(Boolean);
+    if (!params.length || params.some((p) => HTTP_PARAM_RE.test(p)) || !/^[A-Za-z_$][\w$]*$/.test(params[0])) continue;
+    const open = m.index + m[0].length - 1;
+    const close = matchForward(masked, open);
+    if (close === -1) continue;
+    const body = masked.slice(open + 1, close);
+    const assignRe = new RegExp(`\\b${params[0].replace(/\$/g, '\\$')}\\s*\\.\\s*(?:${names})\\s*=(?!=)\\s*([^;\\n]{1,240})`, 'gi');
+    let a;
+    while ((a = assignRe.exec(body)) !== null) {
+      if (isProvenHashRhs(a[1].trim(), body.slice(0, a.index), hashCall)) return true;
+    }
+  }
+  return false;
+}
+
+module.exports = { valueIsRequestPassword, boundFromRequest, storedFieldVersusRequest, NOT_A_RECORD_RE, requestPassword, rewritesRequestPasswordWithHash, NON_DB_CREATE_RE, reassignedWithHash, daoCreateHashProof };

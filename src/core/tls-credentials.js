@@ -46,6 +46,7 @@
  * its warning. Pure but for the read: `projectRoot` in, an answer out.
  */
 
+const fs = require('fs');
 const path = require('path');
 const { readProjectTexts } = require('./caller-index');
 const { maskSource, literalKindAt } = require('./source-strip');
@@ -128,4 +129,85 @@ function unusedTlsCredentials(projectRoot, isTestPath, opts = {}) {
   return { proven: true, files: [...files].sort(), reason: 'a TLS private key and certificate are committed and no live file names them' };
 }
 
-module.exports = { unusedTlsCredentials, gitignored };
+/** Nearest enclosing nested `package.json` directory ('' when only repo root applies). */
+function resolvePackageScope(projectRoot, rel, cache) {
+  const dir = path.dirname(rel).replace(/\\/g, '/');
+  if (cache && cache.has(dir)) return cache.get(dir);
+  let cur = dir === '.' ? '' : dir;
+  let found = '';
+  while (cur) {
+    if (fs.existsSync(path.join(projectRoot, cur, 'package.json'))) { found = cur; break; }
+    const parent = path.posix.dirname(cur);
+    if (parent === cur || parent === '.') break;
+    cur = parent;
+  }
+  if (cache) cache.set(dir, found);
+  return found;
+}
+
+/** Group session configs and plain-HTTP listeners by enclosing package scope and emit findings. */
+function reportSessionTransport(transport, result, projectRoot, isTestPath, incomplete) {
+  const tlsScopes = transport.tlsScopes || new Set();
+  const listenersByScope = new Map();
+  for (const l of transport.listeners) {
+    const sc = l.scope || '';
+    if (!listenersByScope.has(sc)) listenersByScope.set(sc, []);
+    listenersByScope.get(sc).push(l);
+  }
+  const sessionsByScope = new Map();
+  for (const s of transport.sessions) {
+    const sc = s.scope || '';
+    if (!sessionsByScope.has(sc)) sessionsByScope.set(sc, []);
+    sessionsByScope.get(sc).push(s);
+  }
+  const hasProvenScope = [...sessionsByScope.entries()].some(([sc, ss]) =>
+    ss.some((s) => s.appCode) && (listenersByScope.get(sc) || []).length > 0 && !tlsScopes.has(sc) && !tlsScopes.has('')
+  );
+  const creds = hasProvenScope && projectRoot ? unusedTlsCredentials(projectRoot, isTestPath, { incomplete }) : null;
+  const disabled = Boolean(creds && creds.proven);
+  const severity = disabled ? 'error' : 'warning';
+  const why = disabled ? ` The repository commits its own TLS private key and certificate (${creds.files.join(', ')}) and no live code or config loads them: the HTTPS server was switched off, not moved behind a proxy.` : '';
+  let n = 0;
+  for (const [sc, ss] of sessionsByScope.entries()) {
+    const scopeListeners = listenersByScope.get(sc) || [];
+    const scopeTls = tlsScopes.has(sc) || tlsScopes.has('');
+    const appSessions = ss.filter((s) => s.appCode);
+    const proven = appSessions.length > 0 && scopeListeners.length > 0 && !scopeTls;
+    for (const s of ss) {
+      if (proven && s.appCode) {
+        const via = scopeListeners.map((l) => `${l.rel}:${l.line}`).join(', ');
+        result.addCheck(`cookie-sec:js-session-cleartext:${s.rel}:${s.line}`, false, {
+          severity,
+          message: `session cookie never sets \`secure: true\`, and this app serves it over plain HTTP only (http.createServer at ${via}; no HTTPS/TLS server, https/tls module or \`trust proxy\` anywhere in live code) — ${disabled ? 'the session id crosses the network in cleartext on every request (CWE-614, CWE-319).' + why : 'unless a load balancer terminates TLS in front of it, the session id crosses the network in cleartext on every request (CWE-614, CWE-319)'}`,
+          file: s.rel,
+          line: s.line,
+          fix: 'Serve over TLS (`https.createServer({ key, cert }, app)`, or a TLS proxy with `app.set("trust proxy", 1)`) and set `cookie: { secure: true, httpOnly: true }` (or `secure: "auto"`).',
+        });
+      } else {
+        result.addCheck(`cookie-sec:js-session-secure-absent:${s.rel}:${s.line}`, false, {
+          severity: s.appCode ? 'warning' : 'info',
+          message: 'session cookie config never sets `secure: true` — the session id will be sent over plain HTTP (a commented-out flag is an absent flag)',
+          file: s.rel,
+          line: s.line,
+          fix: 'Set `cookie: { secure: true }` (behind a proxy also set `app.set("trust proxy", 1)`), or `secure: "auto"`.',
+        });
+      }
+      n += 1;
+    }
+    if (proven) {
+      for (const l of scopeListeners) {
+        result.addCheck(`cookie-sec:js-session-cleartext-listener:${l.rel}:${l.line}`, false, {
+          severity,
+          message: `the app's only server is plain HTTP (http.createServer) and it issues a session cookie (${appSessions.map((x) => `${x.rel}:${x.line}`).join(', ')}) — ${disabled ? 'logins and the session id cross the network unencrypted' : 'unless a load balancer terminates TLS in front of it, logins and the session id cross the network unencrypted'}; no HTTPS/TLS server, https/tls module or \`trust proxy\` exists anywhere in live code (CWE-319).${why}`,
+          file: l.rel,
+          line: l.line,
+          fix: 'Start an HTTPS server (`https.createServer({ key, cert }, app)`) or terminate TLS at a proxy and declare it (`app.set("trust proxy", 1)`), then set the session cookie `secure: true`.',
+        });
+        n += 1;
+      }
+    }
+  }
+  return n;
+}
+
+module.exports = { unusedTlsCredentials, gitignored, resolvePackageScope, reportSessionTransport };

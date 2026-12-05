@@ -116,7 +116,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { maskSource } = require('../core/source-strip');
 const { isIllustrationPath } = require('../core/scan-scope');
-const { unusedTlsCredentials } = require('../core/tls-credentials');
+const { resolvePackageScope, reportSessionTransport } = require('../core/tls-credentials');
 const { isPartialTree } = require('../core/tree-coverage');
 const { ParseIndex } = require('../core/parse-index');
 const { analyzeJsCookieSecurity } = require('../core/ast-cookie-security');
@@ -649,7 +649,8 @@ class CookieSecurityModule extends BaseModule {
     let issues = 0;
     // Session configs without `secure`, and the app's transport, are judged
     // together once every file is read (_reportSessionTransport).
-    const transport = { sessions: [], listeners: [], tls: false };
+    const transport = { sessions: [], listeners: [], tls: false, tlsScopes: new Set() };
+    const scopeCache = new Map();
     const parseIndex = (config && config.parseIndex) || new ParseIndex();
 
     for (const abs of files) {
@@ -673,11 +674,16 @@ class CookieSecurityModule extends BaseModule {
 
       const ext = path.extname(abs).toLowerCase();
       if (JS_EXTS.has(ext)) {
+        const scope = resolvePackageScope(projectRoot, rel, scopeCache);
         const astRes = analyzeJsCookieSecurity(text, rel, { parseIndex });
         issues += this._scanJs(rel, text, result, astRes);
         const absent = this._checkSessionCookieConfig(rel, text, astRes);
-        if (absent) transport.sessions.push(absent);
-        this._readTransport(rel, text, transport);
+        if (absent) {
+          absent.scope = scope;
+          if (absent.proxyTrue) transport.tlsScopes.add(scope);
+          transport.sessions.push(absent);
+        }
+        this._readTransport(rel, text, transport, scope);
       } else if (PY_EXTS.has(ext)) {
         issues += this._scanPy(rel, text, result);
       }
@@ -765,7 +771,7 @@ class CookieSecurityModule extends BaseModule {
     if (!SESSION_MIDDLEWARE_RE.test(text)) return null;
     if (astRes && astRes.ok && astRes.sessionAbsentLines.length > 0) {
       const isExample = /(^|\/)(examples?|samples?|demos?)\//.test(rel) || isIllustrationPath(rel.toLowerCase());
-      return { rel, line: astRes.sessionAbsentLines[0], appCode: !(this._isTestPath(rel) || isExample) };
+      return { rel, line: astRes.sessionAbsentLines[0], appCode: !(this._isTestPath(rel) || isExample), proxyTrue: Boolean(astRes.sessionProxyTrue) };
     }
     const live = text
       .replace(/\/\*[\s\S]*?\*\//g, (s) => s.replace(/[^\n]/g, ' '))
@@ -791,11 +797,11 @@ class CookieSecurityModule extends BaseModule {
     // library repo's examples/ dir (expressjs/express has four) doesn't
     // read as four security warnings.
     const isExample = /(^|\/)(examples?|samples?|demos?)\//.test(rel) || isIllustrationPath(rel.toLowerCase());
-    return { rel, line, appCode: !(this._isTestPath(rel) || isExample) };
+    return { rel, line, appCode: !(this._isTestPath(rel) || isExample), proxyTrue: /\bproxy\s*:\s*true\b/.test(block) };
   }
 
   /** Record this file's live transport facts: plain-HTTP listeners and TLS evidence. */
-  _readTransport(rel, text, transport) {
+  _readTransport(rel, text, transport, scope = '') {
     if (this._isTestPath(rel) || isIllustrationPath(rel.toLowerCase())) return;
     if (!/createServer|https|tls|trust proxy|createSecureServer/.test(text)) return;
     const masked = maskSource(text, rel);
@@ -804,12 +810,15 @@ class CookieSecurityModule extends BaseModule {
       let m;
       while ((m = re.exec(text)) !== null) if (masked[m.index] === text[m.index]) onHit(m);
     };
-    live(TLS_EVIDENCE_RE, () => { transport.tls = true; });
+    live(TLS_EVIDENCE_RE, () => {
+      transport.tls = true;
+      if (transport.tlsScopes) transport.tlsScopes.add(scope);
+    });
     live(HTTP_LISTENER_RE, (m) => {
       const line = text.slice(0, m.index).split(/\r?\n/).length;
       const lines = text.split(/\r?\n/);
       if (this._suppressed(lines, line - 1)) return;
-      transport.listeners.push({ rel, line });
+      transport.listeners.push({ rel, line, scope });
     });
   }
 
@@ -834,51 +843,7 @@ class CookieSecurityModule extends BaseModule {
    * Never the warning and the error for the same line.
    */
   _reportSessionTransport(transport, result, projectRoot) {
-    const appSessions = transport.sessions.filter((s) => s.appCode);
-    const proven = appSessions.length > 0 && transport.listeners.length > 0 && !transport.tls;
-    // The one fact that tells a switched-off HTTPS server from a load balancer
-    // (src/core/tls-credentials.js): the repository commits a TLS private key
-    // and certificate and no live file names them. Then the plain listener is
-    // not a proxy's backend — an ERROR; without it the warning stands.
-    const creds = proven && projectRoot ? unusedTlsCredentials(projectRoot, (rel) => this._isTestPath(rel), { incomplete: isPartialTree(this._cfg) }) : null;
-    const disabled = Boolean(creds && creds.proven);
-    const severity = disabled ? 'error' : 'warning';
-    const why = disabled ? ` The repository commits its own TLS private key and certificate (${creds.files.join(', ')}) and no live code or config loads them: the HTTPS server was switched off, not moved behind a proxy.` : '';
-    let n = 0;
-    for (const s of transport.sessions) {
-      if (proven && s.appCode) {
-        const via = transport.listeners.map((l) => `${l.rel}:${l.line}`).join(', ');
-        result.addCheck(`cookie-sec:js-session-cleartext:${s.rel}:${s.line}`, false, {
-          severity,
-          message: `session cookie never sets \`secure: true\`, and this app serves it over plain HTTP only (http.createServer at ${via}; no HTTPS/TLS server, https/tls module or \`trust proxy\` anywhere in live code) — ${disabled ? 'the session id crosses the network in cleartext on every request (CWE-614, CWE-319).' + why : 'unless a load balancer terminates TLS in front of it, the session id crosses the network in cleartext on every request (CWE-614, CWE-319)'}`,
-          file: s.rel,
-          line: s.line,
-          fix: 'Serve over TLS (`https.createServer({ key, cert }, app)`, or a TLS proxy with `app.set("trust proxy", 1)`) and set `cookie: { secure: true, httpOnly: true }` (or `secure: "auto"`).',
-        });
-      } else {
-        result.addCheck(`cookie-sec:js-session-secure-absent:${s.rel}:${s.line}`, false, {
-          severity: s.appCode ? 'warning' : 'info',
-          message: 'session cookie config never sets `secure: true` — the session id will be sent over plain HTTP (a commented-out flag is an absent flag)',
-          file: s.rel,
-          line: s.line,
-          fix: 'Set `cookie: { secure: true }` (behind a proxy also set `app.set("trust proxy", 1)`), or `secure: "auto"`.',
-        });
-      }
-      n += 1;
-    }
-    if (proven) {
-      for (const l of transport.listeners) {
-        result.addCheck(`cookie-sec:js-session-cleartext-listener:${l.rel}:${l.line}`, false, {
-          severity,
-          message: `the app's only server is plain HTTP (http.createServer) and it issues a session cookie (${appSessions.map((x) => `${x.rel}:${x.line}`).join(', ')}) — ${disabled ? 'logins and the session id cross the network unencrypted' : 'unless a load balancer terminates TLS in front of it, logins and the session id cross the network unencrypted'}; no HTTPS/TLS server, https/tls module or \`trust proxy\` exists anywhere in live code (CWE-319).${why}`,
-          file: l.rel,
-          line: l.line,
-          fix: 'Start an HTTPS server (`https.createServer({ key, cert }, app)`) or terminate TLS at a proxy and declare it (`app.set("trust proxy", 1)`), then set the session cookie `secure: true`.',
-        });
-        n += 1;
-      }
-    }
-    return n;
+    return reportSessionTransport(transport, result, projectRoot, (rel) => this._isTestPath(rel), isPartialTree(this._cfg));
   }
 
   _scanJs(rel, text, result, astRes) {
