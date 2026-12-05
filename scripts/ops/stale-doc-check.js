@@ -1,17 +1,10 @@
 #!/usr/bin/env node
 'use strict';
-
-/**
- * Stale-doc CLI (GT-F.150): checks living docs for date/STATUS lag and dead references.
- *   node scripts/ops/stale-doc-check.js [--json] [--root <dir>] [--manifest <path>]
- *   Exit codes: 0 passed, 1 stale findings found, 2 not checked / bad usage.
- */
-
+// Stale-doc CLI (GT-F.150): checks living docs for date lag and dead references. Exit: 0 pass, 1 found, 2 not_checked/usage.
 const fs = require('fs');
 const path = require('path');
 const { DEFAULT_MANIFEST, checkStaleDocs } = require('../../src/core/stale-doc-checker');
 const docTruth = require('./doc-truth');
-
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const STANDARD_INFRA_PORTS = ['22', '80', '443', '5432', '6379'];
 
@@ -31,29 +24,34 @@ function parseArgs(argv) {
   return !Number.isFinite(opts.graceDays) || opts.graceDays < 0 ? { error: 'Invalid --grace-days value' } : opts;
 }
 
+function readRegularFileOrNull(filePath) {
+  try { return fs.statSync(filePath).isFile() ? fs.readFileSync(filePath, 'utf8') : null; } catch (err) { return err ? null : null; } // error-ok — skip missing, unreadable, non-file, or broken symlink
+}
+
 function loadRepoEnvVars(root) {
   const known = new Set();
   const catPath = path.join(root, 'website/app/lib/env-catalogue.js');
   if (fs.existsSync(catPath)) {
     try {
+      if (!fs.statSync(catPath).isFile()) return null;
       const cat = require(catPath);
       for (const v of [...(cat.REQUIRED || []), ...(cat.IMPORTANT || [])]) if (v && v.name) known.add(v.name);
       for (const n of cat.OPTIONAL || []) known.add(n);
-      for (const list of Object.values(cat.ALIASES || {})) for (const n of list) known.add(n);
+      for (const [k, list] of Object.entries(cat.ALIASES || {})) { known.add(k); if (Array.isArray(list)) for (const n of list) known.add(n); }
       for (const g of cat.IGNORED || []) for (const n of g.names || []) known.add(n);
     } catch (err) { if (err) return null; } // error-ok — skip env catalogue if unreadable
   }
   for (const rel of ['.env.example', 'website/.env.example']) {
-    const file = path.join(root, rel);
-    if (fs.existsSync(file)) for (const m of fs.readFileSync(file, 'utf8').matchAll(/^([A-Z][A-Z0-9_]+)=/gm)) known.add(m[1]);
+    const src = readRegularFileOrNull(path.join(root, rel));
+    if (src !== null) for (const m of src.matchAll(/^([A-Z][A-Z0-9_]+)=/gm)) known.add(m[1]);
   }
   const deployDir = path.join(root, 'scripts/deploy');
-  if (fs.existsSync(deployDir)) {
-    for (const f of fs.readdirSync(deployDir).filter((n) => /\.(?:sh|js)$/.test(n))) {
-      const src = fs.readFileSync(path.join(deployDir, f), 'utf8');
-      for (const m of src.matchAll(/\$\{([A-Z][A-Z0-9_]+)(?::[-=?+])?/g)) known.add(m[1]);
-      for (const m of src.matchAll(/\b(?:process\.)?env\.([A-Z][A-Z0-9_]+)\b/g)) known.add(m[1]);
-    }
+  let entries = [];
+  try { if (fs.statSync(deployDir).isDirectory()) entries = fs.readdirSync(deployDir); } catch (err) { entries = err ? [] : []; } // error-ok — skip missing, non-dir, or unreadable deploy dir
+  for (const f of entries.filter((n) => /\.(?:sh|js)$/.test(n))) {
+    const src = readRegularFileOrNull(path.join(deployDir, f));
+    if (src === null) continue;
+    for (const re of [/\$\{([A-Z][A-Z0-9_]+)(?::[-=?+])?/g, /\b(?:process\.)?env\.([A-Z][A-Z0-9_]+)\b/g]) for (const m of src.matchAll(re)) known.add(m[1]);
   }
   return known.size > 0 ? known : null;
 }
@@ -68,28 +66,22 @@ function loadRepoPorts(root) {
   } catch (err) { return err ? null : null; } // error-ok — skip port check if deploy layout differs
 }
 
-const loadAllowReferences = (root) => (path.resolve(root) === REPO_ROOT
-  ? new Set((docTruth.NOT_IN_THIS_TREE || []).map((e) => `${e.doc}|${e.cited}`)) : null);
+const loadAllowReferences = (root) => (path.resolve(root) === REPO_ROOT ? new Set((docTruth.NOT_IN_THIS_TREE || []).map((e) => `${e.doc}|${e.cited}`)) : null);
 
 function formatHuman(result) {
   const head = result.status === 'passed' ? `STALE-DOC CHECK: PASSED (checkedDocs=${result.checkedDocs})`
     : result.status === 'found' ? `STALE-DOC CHECK: FOUND (${result.findings.length} finding(s), checkedDocs=${result.checkedDocs})`
       : `STALE-DOC CHECK: NOT CHECKED (checkedDocs=${result.checkedDocs})`;
-  const lines = [head, ...result.findings.map((f) => `  [${f.rule}] ${f.message}`), ...result.notChecked.map((n) => `  [not_checked] ${n.doc}: ${n.reason}`)];
-  return `${lines.join('\n')}\n`;
+  return `${[head, ...result.findings.map((f) => `  [${f.rule}] ${f.message}`), ...result.notChecked.map((n) => `  [not_checked] ${n.doc}: ${n.reason}`)].join('\n')}\n`;
 }
 
 function runCli(argv) {
   const opts = parseArgs(argv);
   if (opts.error) { process.stderr.write(`${opts.error}\nusage: node scripts/ops/stale-doc-check.js [--json] [--root <dir>] [--manifest <path>]\n`); return 2; }
-  const result = checkStaleDocs({
-    root: opts.root, manifestPath: opts.manifestPath, graceDays: opts.graceDays,
-    knownEnvVars: loadRepoEnvVars(opts.root), knownPorts: loadRepoPorts(opts.root), allowReferences: loadAllowReferences(opts.root),
-  });
+  const result = checkStaleDocs({ root: opts.root, manifestPath: opts.manifestPath, graceDays: opts.graceDays, knownEnvVars: loadRepoEnvVars(opts.root), knownPorts: loadRepoPorts(opts.root), allowReferences: loadAllowReferences(opts.root) });
   process.stdout.write(opts.json ? `${JSON.stringify(result, null, 2)}\n` : formatHuman(result));
   return result.status === 'passed' ? 0 : result.status === 'found' ? 1 : 2;
 }
 
 if (require.main === module) process.exitCode = runCli(process.argv.slice(2));
-
 module.exports = { parseArgs, loadRepoEnvVars, loadRepoPorts, loadAllowReferences, formatHuman, runCli };
