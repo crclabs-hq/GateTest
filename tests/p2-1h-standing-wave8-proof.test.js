@@ -39,14 +39,47 @@ describe('P2.1h Wave 8 — JS/TS TLS server-vs-client control pairs (Doctrine #3
     assert.ok(!hits.includes('tls-security:js-reject-unauthorized'), `unexpected hit on server config: ${hits.join(', ')}`);
   });
 
-  it('CONTROL: tls-security:js-reject-unauthorized still blocks on client HTTPS agents and outbound TLS options', async () => {
-    const bad = [
+  it('CONTROL: tls-security:js-reject-unauthorized still blocks on client HTTPS agents and outbound TLS options inside createServer handlers', async () => {
+    const badClient = [
       "const https = require('https');",
       'const agent = new https.Agent({ rejectUnauthorized: false });',
       "https.get('https://api.example.com', { agent });",
     ].join('\n');
-    const hits = await scanJs('client.js', bad);
-    assert.ok(hits.includes('tls-security:js-reject-unauthorized'), 'client rejectUnauthorized: false must still fire');
+    const hitsClient = await scanJs('client.js', badClient);
+    assert.ok(hitsClient.includes('tls-security:js-reject-unauthorized'), 'client rejectUnauthorized: false must still fire');
+
+    const badInsideArrow = [
+      "const https = require('https');",
+      'https.createServer({ key, cert, rejectUnauthorized: false, requestCert: true }, (req, res) => {',
+      '  const upstreamOpts = { rejectUnauthorized: false };',
+      "  https.request('https://upstream.example.com', upstreamOpts);",
+      '});',
+    ].join('\n');
+    const hitsArrow = await scanJs('handler-arrow.js', badInsideArrow);
+    assert.ok(hitsArrow.includes('tls-security:js-reject-unauthorized'), 'client options inside createServer arrow handler must fire');
+
+    const badInsideFn = [
+      "const https = require('https');",
+      'https.createServer(function (req, res) {',
+      '  const upstreamOpts = { rejectUnauthorized: false };',
+      '  return upstreamOpts;',
+      '});',
+    ].join('\n');
+    const hitsFn = await scanJs('handler-fn.js', badInsideFn);
+    assert.ok(hitsFn.includes('tls-security:js-reject-unauthorized'), 'client options inside createServer function handler must fire');
+  });
+
+  // control-pair: tls-security:py-cert-none
+  it('tls-security:py-cert-none stays quiet when CERT_NONE appears only in a trailing Python comment', async () => {
+    const clean = "import urllib3\nhttp = urllib3.PoolManager(cert_reqs='CERT_REQUIRED')  # never cert_reqs='CERT_NONE'\n";
+    const hits = await scanJs('safe_pool.py', clean);
+    assert.ok(!hits.includes('tls-security:py-cert-none'), `unexpected hit on trailing comment: ${hits.join(', ')}`);
+  });
+
+  it('CONTROL: tls-security:py-cert-none still fires on real cert_reqs="CERT_NONE" in code', async () => {
+    const bad = "import urllib3\nhttp = urllib3.PoolManager(cert_reqs='CERT_NONE')\n";
+    const hits = await scanJs('bad_pool.py', bad);
+    assert.ok(hits.includes('tls-security:py-cert-none'), 'real cert_reqs=CERT_NONE must still fire');
   });
 });
 

@@ -120,10 +120,27 @@ function mutableDefaultArg(ctx) {
 }
 
 /**
- * Match `subprocess.call/run/...` directly, or bare `call/run/...` ONLY when
- * the file imports from `subprocess` (so `from unittest.mock import call`
- * assertions like `call(f"...", shell=True)` never false-positive).
- * Also exempt commands whose only dynamic operand is wrapped in `shlex.quote(...)`.
+ * Extract the first top-level argument from `callArguments(...)` output,
+ * splitting on `,` only at nesting depth 0 (respecting `()`, `[]`, `{}`).
+ */
+function firstCallArg(args) {
+  const inner = args.startsWith('(') ? args.slice(1) : args;
+  let depth = 0;
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (ch === '(' || ch === '[' || ch === '{') depth += 1;
+    else if (ch === ')' || ch === ']' || ch === '}') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) return inner.slice(0, i);
+  }
+  return inner;
+}
+
+/**
+ * Match `subprocess.call/run/...` directly, aliased `import subprocess as <alias>`
+ * calls (`<alias>.run(...)`), or bare `call/run/...` ONLY when the file imports
+ * from `subprocess` (so `from unittest.mock import call` assertions like
+ * `call(f"...", shell=True)` never false-positive).
+ * Also exempt commands whose every dynamic operand is wrapped in `shlex.quote(...)`.
  */
 function shellInjection(ctx) {
   const hasOs = formattedCall(ctx, OS_SHELL_RE);
@@ -134,17 +151,19 @@ function shellInjection(ctx) {
       hasSub = true;
     } else {
       const src = ctx.maskedLines.join('\n');
-      hasSub = /\bfrom\s+subprocess\s+import\b/.test(src);
+      const aliased = [...src.matchAll(/(?:^|[;\n])\s*import\b[^\n;]*\bsubprocess\s+as\s+([A-Za-z_]\w*)/g)]
+        .some((m) => new RegExp(`\\b${m[1]}\\.(?:call|run|Popen|check_call|check_output)\\s*\\(`).test(ctx.masked));
+      hasSub = aliased || /\bfrom\s+subprocess\s+import\b/.test(src);
     }
   }
   if (!hasOs && !hasSub) return false;
-  // Exempt `"cmd " + shlex.quote(x)` when every dynamic concat operand is shlex.quote/pipes.quote.
+  // Exempt commands when every dynamic operand in the first argument is shlex.quote/pipes.quote.
   if (/\b(?:shlex|pipes)\.quote\s*\(/.test(ctx.masked)) {
     const callStart = ctx.masked.search(/\b(?:os\.(?:system|popen)|(?:subprocess\.)?(?:call|run|Popen|check_call|check_output))\s*\(/);
     if (callStart >= 0) {
       const openParen = ctx.masked.indexOf('(', callStart);
       const args = callArguments(ctx, openParen);
-      const firstArg = args.split(',')[0] || '';
+      const firstArg = firstCallArg(args);
       const stripped = firstArg.replace(/\b(?:shlex|pipes)\.quote\s*\([^()]*\)/g, '""');
       if (!/[A-Za-z_]/.test(stripped)) return false;
     }

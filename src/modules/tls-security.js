@@ -523,10 +523,11 @@ class TlsSecurityModule extends BaseModule {
         issues += 1;
       }
       // `cert_reqs='CERT_NONE'` has a string literal value that masking blanks;
-      // verify `cert_reqs = "..."` sits in real code on the masked line and
-      // confirm the `'CERT_NONE'` value on the raw line.
+      // verify each `cert_reqs = "..."` span on the masked line and check `'CERT_NONE'`
+      // at that exact offset on the raw line so trailing `#` comments never fire.
       const certNoneMatch = /\bssl\.CERT_NONE\b/.test(codeLine)
-        || (/\bcert_reqs\s*=\s*['"]\s*['"]/.test(codeLine) && /\bcert_reqs\s*=\s*['"]CERT_NONE['"]/.test(line));
+        || [...codeLine.matchAll(/\bcert_reqs\s*=\s*['"]\s*['"]/g)]
+          .some((m) => /\bcert_reqs\s*=\s*['"]CERT_NONE['"]/.test(line.slice(m.index, m.index + m[0].length)));
       if (certNoneMatch && !this._inPyOptOutBranch(lines, i)) {
         result.addCheck(`tls-security:py-cert-none:${rel}:${i + 1}`, false, {
           severity: errSev,

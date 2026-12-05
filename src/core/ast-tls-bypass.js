@@ -169,6 +169,13 @@ function calleeNameOf(node) {
   return null;
 }
 
+const FUNCTION_BOUNDARY_TYPES = new Set([
+  'FunctionDeclaration',
+  'FunctionExpression',
+  'ArrowFunctionExpression',
+  'FunctionBodyWrapper',
+]);
+
 /**
  * In Node.js `https.createServer` / `tls.createServer` / `http2.createSecureServer`
  * (and server `TLSSocket` options carrying `isServer: true` or `requestCert`),
@@ -187,6 +194,7 @@ function isTlsServerConfig(ancestors, env) {
   }
   for (let i = ancestors.length - 1; i >= 0; i -= 1) {
     const anc = ancestors[i];
+    if (FUNCTION_BOUNDARY_TYPES.has(anc.type)) return false;
     if (anc.type === 'CallExpression' || anc.type === 'NewExpression') {
       const name = calleeNameOf(anc);
       return Boolean(name && SERVER_CALLEE_NAMES.has(name));
@@ -198,6 +206,7 @@ function isTlsServerConfig(ancestors, env) {
 function isInsideTlsConnectCall(ancestors) {
   for (let i = ancestors.length - 1; i >= 0; i -= 1) {
     const anc = ancestors[i];
+    if (FUNCTION_BOUNDARY_TYPES.has(anc.type)) return false;
     if (anc.type === 'CallExpression' || anc.type === 'NewExpression') {
       return anc.type === 'CallExpression' && calleeEndsWithConnect(anc);
     }

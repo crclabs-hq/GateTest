@@ -62,26 +62,51 @@ describe('P2.1f Wave 6 — Python & TLS FP fixes (Doctrine #3 control pairs)', (
     assert.ok(hits.includes('python:mutable-default'), 'real mutable default must still fire');
   });
 
-  it('python:shell-injection stays quiet on unittest.mock.call and shlex.quote-only concat', async () => {
+  it('python:shell-injection stays quiet on unittest.mock.call and shlex.quote-only concat or %-tuple', async () => {
     const clean = [
       'from unittest.mock import call',
       'import shlex, subprocess',
       'expected = [call(f"true {arg}", shell=True)]',
-      'def list_dir(user):',
-      '    return subprocess.run("ls " + shlex.quote(user), shell=True)',
+      'def list_dir(a, b):',
+      '    subprocess.run("ls " + shlex.quote(a), shell=True)',
+      '    return subprocess.run("ls %s %s" % (shlex.quote(a), shlex.quote(b)), shell=True)',
     ].join('\n');
     const hits = await scanPy(PythonModule, 'safe.py', clean);
     assert.ok(!hits.includes('python:shell-injection'), `unexpected hit: ${hits.join(', ')}`);
   });
 
-  it('CONTROL: python:shell-injection still fires on unquoted subprocess/os.system shell commands', async () => {
-    const bad = [
-      'import subprocess, shlex',
-      'def run_cmd(user, extra):',
-      '    return subprocess.run("ls " + shlex.quote(user) + " " + extra, shell=True)',
-    ].join('\n');
-    const hits = await scanPy(PythonModule, 'vuln.py', bad);
-    assert.ok(hits.includes('python:shell-injection'), 'unquoted extra operand must still fire');
+  it('CONTROL: python:shell-injection still fires on unquoted subprocess/os.system/os.popen %-tuples and aliased subprocess', async () => {
+    const cases = [
+      [
+        'import subprocess, shlex',
+        'def run_cmd(user, extra):',
+        '    return subprocess.run("ls " + shlex.quote(user) + " " + extra, shell=True)',
+      ].join('\n'),
+      [
+        'import subprocess, shlex',
+        'def run_tuple(a, user_input):',
+        '    return subprocess.run("ls %s %s" % (shlex.quote(a), user_input), shell=True)',
+      ].join('\n'),
+      [
+        'import os, shlex',
+        'def grep_file(pat, filename):',
+        '    return os.system("grep %s %s" % (shlex.quote(pat), filename))',
+      ].join('\n'),
+      [
+        'import os, shlex',
+        'def cat_file(a, evil):',
+        '    return os.popen("cat %s %s" % (shlex.quote(a), evil))',
+      ].join('\n'),
+      [
+        'import subprocess as sp',
+        'def run_alias(user):',
+        '    return sp.run(f"ls {user}", shell=True)',
+      ].join('\n'),
+    ];
+    for (let i = 0; i < cases.length; i += 1) {
+      const hits = await scanPy(PythonModule, `vuln_${i}.py`, cases[i]);
+      assert.ok(hits.includes('python:shell-injection'), `case ${i} must fire python:shell-injection`);
+    }
   });
 });
 
