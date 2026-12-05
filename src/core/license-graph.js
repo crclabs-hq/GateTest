@@ -11,7 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { isExcludedDir } = require('./walk-excludes');
-const { purlFor } = require('./sbom-cyclonedx');
+const { purlFor, hashFromIntegrity } = require('./sbom-cyclonedx');
 const { spdxCanonical, spdxException, normalizeLooseLicense, RESTRICTED_RE, STRONG_RE, WEAK_RE, isCompatibleWithRoot } = require('./license-spdx');
 const { collectVendorManifests, composerSubstitutionNotes, relabelGraph } = require('./vendor-manifests');
 const { createOfflineLicenseResolver, detectRootLicense, licenseFieldToString, readRegularFileNoFollow } = require('./license-offline-resolve');
@@ -152,12 +152,12 @@ function collectLockfilesFromDir(targetDir, opts = {}) {
 
 function makeGraphBuilder() {
   const nodes = new Map(); const edges = new Map();
-  const addPkg = (ecosystem, name, version, lockfile, licenseRaw = '', dev = false, installRel = null) => {
+  const addPkg = (ecosystem, name, version, lockfile, licenseRaw = '', dev = false, installRel = null, integrity = null) => {
     const purl = purlFor(name, version, ECOSYSTEM_PURL[ecosystem] || ecosystem);
     const existing = nodes.get(purl);
     if (existing && existing.dev && !dev) existing.dev = false; // shipped if any instance of this package ships
     if (!existing || (existing.licenseRaw === '' && licenseRaw !== '')) {
-      nodes.set(purl, { name, version, ecosystem, bomRef: purl, purl, lockfile, dev: Boolean(dev) && (!existing || existing.dev), licenseRaw, ...(installRel ? { installRel } : {}) });
+      nodes.set(purl, { name, version, ecosystem, bomRef: purl, purl, lockfile, dev: Boolean(dev) && (!existing || existing.dev), licenseRaw, ...(installRel ? { installRel } : {}), ...(integrity ? { integrity } : {}) });
     }
     return purl;
   };
@@ -192,7 +192,7 @@ function parseNpmLock(lockText, pkgText, lockRel, graph, opts) {
       const idx = key.lastIndexOf('node_modules/');
       if (!key || !p || p.link || typeof p.version !== 'string' || idx < 0) continue;
       const name = p.name || key.slice(idx + 13);
-      keyToRef.set(key, graph.addPkg('npm', name, p.version, lockRel, p.license || '', p.dev, key));
+      keyToRef.set(key, graph.addPkg('npm', name, p.version, lockRel, p.license || '', p.dev, key, p.integrity));
       if (!firstByName.has(name)) firstByName.set(name, key);
     }
     const depNames = (o, isRoot) => Object.keys({ ...(o.dependencies || {}), ...(o.optionalDependencies || {}), ...(o.peerDependencies || {}), ...(isRoot && includeDev ? (o.devDependencies || {}) : {}) });
@@ -210,7 +210,7 @@ function parseNpmLock(lockText, pkgText, lockRel, graph, opts) {
     for (const [name, d] of Object.entries(deps || {})) {
       if (!d || typeof d.version !== 'string') continue;
       count += 1;
-      const ref = graph.addPkg('npm', name, d.version, lockRel, d.license || '', d.dev);
+      const ref = graph.addPkg('npm', name, d.version, lockRel, d.license || '', d.dev, null, d.integrity);
       graph.addEdge(parent, ref); if (d.dependencies) walkV1(d.dependencies, ref);
     }
   };
@@ -468,6 +468,7 @@ function buildLicenseCycloneDxBom(graphResult, opts = {}) {
         ...(Array.isArray(pkg.hopPath) && pkg.hopPath.length > 0 ? [{ name: 'gatetest:license:hop-path', value: pkg.hopPath.join(' -> ') }] : []),
       ],
       ...(pkg.tooling ? { scope: 'excluded' } : (pkg.dev ? { scope: 'optional' } : {})),
+      ...(hashFromIntegrity(pkg.integrity) ? { hashes: [hashFromIntegrity(pkg.integrity)] } : {}),
     };
   });
   const validRefs = new Set(['root', ...components.map((c) => c['bom-ref'])]);

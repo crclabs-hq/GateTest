@@ -299,17 +299,25 @@ describe('sovereign-polyglot-dispatch: language detection', () => {
   });
 });
 
+const LEDGER_GATED_PROVERS = new Set(['terraform-iac-prover', 'k8s-iac-prover']);
+
 describe('sovereign-polyglot-dispatch: 10-language + IaC positive/negative control pairs', () => {
   for (const tc of CONTROL_PAIRS) {
-    it(`${tc.name} — positive flags BLOCKED and negative passes cleanly`, () => {
+    it(`${tc.name} — positive flags expected verdict and negative passes cleanly`, () => {
       const pos = analyzePolyglotSource(tc.positive, tc.file);
-      assert.equal(pos.verdict, 'BLOCKED', `${tc.name} positive should be BLOCKED, got ${pos.verdict}`);
+      const expectedDefault = LEDGER_GATED_PROVERS.has(tc.prover) ? 'ADVISORY' : 'BLOCKED';
+      assert.equal(pos.verdict, expectedDefault, `${tc.name} positive should be ${expectedDefault}, got ${pos.verdict}`);
       assert.equal(pos.ok, false);
       assert.equal(pos.language, tc.language);
       assert.equal(pos.prover, tc.prover);
       assert.ok(pos.findings.length > 0, `${tc.name} positive must emit findings`);
       for (const f of pos.findings) {
         assertCanonicalFindingShape(f, tc.language, tc.prover, tc.file);
+      }
+      if (LEDGER_GATED_PROVERS.has(tc.prover)) {
+        const ledger = { rules: [...new Set(pos.findings.map((f) => f.ruleId))].map((ruleId) => ({ ruleId, tp: 200, fp: 0, controlPairs: 1 })) };
+        const proven = analyzePolyglotSource(tc.positive, tc.file, { ledger });
+        assert.equal(proven.verdict, 'BLOCKED', `${tc.name} positive with proven ledger should be BLOCKED`);
       }
 
       const neg = analyzePolyglotSource(tc.negative, tc.file);

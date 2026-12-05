@@ -17,8 +17,11 @@ const path = require('path');
 
 const READ_LOCKFILES = [
   'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'poetry.lock', 'uv.lock',
-  'composer.lock', 'go.sum', 'Cargo.lock', 'Gemfile.lock', 'requirements.txt',
+  'composer.lock', 'go.sum', 'go.mod', 'Cargo.lock', 'Gemfile.lock', 'requirements.txt', 'pom.xml',
 ];
+
+/** Manifests that are also read directly when pinned; zero dependencies in them is not a broken lockfile. */
+const MANIFEST_LOCKFILES = new Set(['requirements.txt', 'go.mod', 'pom.xml']);
 
 /**
  * The bound on reading ONE lockfile, separate from the general per-file limit (source files: 1 MB).
@@ -27,11 +30,33 @@ const READ_LOCKFILES = [
  */
 const LOCKFILE_MAX_BYTES = 32 * 1024 * 1024;
 
+/** Strip XML comments (`<!-- ... -->`) in linear time so commented-out tags are never read. */
+function stripXmlComments(text) {
+  let out = '';
+  let pos = 0;
+  while (pos < text.length) {
+    const start = text.indexOf('<!--', pos);
+    if (start === -1) { out += text.slice(pos); break; }
+    out += text.slice(pos, start);
+    const end = text.indexOf('-->', start + 4);
+    if (end === -1) break;
+    pos = end + 3;
+  }
+  return out;
+}
+
 /** Ecosystem (OSV name) a lockfile's packages belong to; null for a name that is not a read lockfile. */
 function lockfileEcosystem(base) {
   if (['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock'].includes(base)) return 'npm';
-  if (['poetry.lock', 'uv.lock'].includes(base) || /^requirements.*\.txt$/.test(base)) return 'PyPI';
-  return { 'composer.lock': 'Packagist', 'go.sum': 'Go', 'Cargo.lock': 'crates.io', 'Gemfile.lock': 'RubyGems' }[base] || null;
+  if (['poetry.lock', 'uv.lock'].includes(base) || /^requirements.*\.txt$/i.test(base)) return 'PyPI';
+  return {
+    'composer.lock': 'Packagist',
+    'go.sum': 'Go',
+    'go.mod': 'Go',
+    'Cargo.lock': 'crates.io',
+    'Gemfile.lock': 'RubyGems',
+    'pom.xml': 'Maven',
+  }[base] || null;
 }
 
 /** Lockfile formats seen in repositories that this module has no reader for. */
@@ -46,13 +71,15 @@ const WALK_EXTENSIONS = ['.json', '.lock', '.lockb', '.lockfile', '.yaml', '.sum
 /** Ecosystem (as the OSV query names it) -> how a manifest of that family declares dependencies. */
 const FAMILIES = [
   { ecosystem: 'npm', label: 'npm', match: (b) => b === 'package.json', declares: (t) => npmDeclares(t) },
-  { ecosystem: 'PyPI', label: 'PyPI', match: (b) => /^requirements[^/]*\.txt$/.test(b) || b === 'pyproject.toml' || b === 'Pipfile',
-    declares: (t, b) => (b === 'pyproject.toml' ? /\bdependencies\s*=/.test(t) : b === 'Pipfile' ? /^\[packages\]/m.test(t) : /^\s*[A-Za-z0-9]/m.test(t)) },
+  { ecosystem: 'PyPI', label: 'PyPI', match: (b, rp) => /^requirements[^/]*\.txt$/i.test(b) || /(?:^|\/)requirements\/[^/]+\.txt$/i.test(rp || '') || b === 'pyproject.toml' || b === 'Pipfile',
+    declares: (t, b) => (b === 'pyproject.toml' ? pyprojectDeclares(t) : b === 'Pipfile' ? /^\[packages\]/m.test(t) : /^\s*[A-Za-z0-9]/m.test(t)) },
   { ecosystem: 'Go', label: 'Go', match: (b) => b === 'go.mod', declares: (t) => /^\s*require\b/m.test(t) },
-  { ecosystem: 'crates.io', label: 'Rust', match: (b) => b === 'Cargo.toml', declares: (t) => /^\[(?:workspace\.|dev-|build-)?dependencies/m.test(t) },
+  { ecosystem: 'crates.io', label: 'Rust', match: (b) => b === 'Cargo.toml', declares: (t) => /^\[(?:target\.[^\]]*\.)?(?:workspace\.|dev-|build-)?dependencies/m.test(t) },
   { ecosystem: 'RubyGems', label: 'Ruby', match: (b) => b === 'Gemfile', declares: (t) => /^\s*gem\s+['"]/m.test(t) },
   { ecosystem: 'Packagist', label: 'PHP', match: (b) => b === 'composer.json', declares: (t) => /"require(?:-dev)?"\s*:\s*\{\s*"/.test(t) },
-  { ecosystem: 'Maven', label: 'Java', match: (b) => b === 'pom.xml' || /^build\.gradle(\.kts)?$/.test(b), declares: () => true, unreadable: true },
+  { ecosystem: 'Maven', label: 'Java', match: (b) => b === 'pom.xml' || /^build\.gradle(\.kts)?$/.test(b),
+    declares: (t, b) => (b === 'pom.xml' ? /<dependency\b/i.test(stripXmlComments(t)) : true),
+    unreadable: (b) => /^build\.gradle(\.kts)?$/.test(b) },
 ];
 
 function npmDeclares(text) {
@@ -61,6 +88,25 @@ function npmDeclares(text) {
     return ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']
       .some((k) => pkg[k] && typeof pkg[k] === 'object' && Object.keys(pkg[k]).length > 0);
   } catch { return true; } // an unparseable manifest is not proof it declares nothing
+}
+
+const PY_DEP_TABLE_RE = /^\s*\[\s*(?:tool\.poetry\.(?:[\w.-]+\.)?dependencies(?:\s*\.\s*["']?([\w.-]+)["']?)?|dependency-groups)\s*\]/;
+
+/** A pyproject declares a dependency when some entry names a package: poetry's `python` constraint is not one. */
+function pyprojectDeclares(text) {
+  if (/\bdependencies\s*=/.test(text)) return true;
+  let inTable = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*\[/.test(line)) {
+      const table = PY_DEP_TABLE_RE.exec(line);
+      if (table && table[1] && table[1] !== 'python') return true;
+      inTable = Boolean(table && !table[1]);
+    } else if (inTable) {
+      const entry = /^\s*["']?([\w-]+)["']?\s*[.=](.*)$/.exec(line);
+      if (entry && entry[1] !== 'python' && !/^\s*\[\s*\]/.test(entry[2])) return true;
+    }
+  }
+  return false;
 }
 
 const rel = (root, file) => path.relative(root, file).split(path.sep).join('/');
@@ -79,14 +125,16 @@ function lockfileCoverage(root, files, deps, read) {
   let hasLockfile = false;
   for (const f of files) {
     const base = path.basename(f);
-    if (UNREAD_LOCKFILES.includes(base)) { unreadFormats.push({ path: rel(root, f), name: base }); hasLockfile = true; continue; }
-    if (READ_LOCKFILES.includes(base) && base !== 'requirements.txt') hasLockfile = true;
+    const rp = rel(root, f);
+    if (UNREAD_LOCKFILES.includes(base)) { unreadFormats.push({ path: rp, name: base }); hasLockfile = true; continue; }
+    if (READ_LOCKFILES.includes(base) && !MANIFEST_LOCKFILES.has(base)) hasLockfile = true;
     for (const fam of FAMILIES) {
-      if (!fam.match(base)) continue;
-      const text = fam.unreadable ? '' : read(f);
+      if (!fam.match(base, rp)) continue;
+      const isUnreadable = typeof fam.unreadable === 'function' ? fam.unreadable(base) : Boolean(fam.unreadable);
+      const text = isUnreadable ? '' : read(f);
       if (text === null || !fam.declares(text, base)) continue;
       if (!manifests.has(fam.ecosystem)) manifests.set(fam.ecosystem, []);
-      manifests.get(fam.ecosystem).push(rel(root, f));
+      manifests.get(fam.ecosystem).push(rp);
     }
   }
   const noLockfile = [];
@@ -97,4 +145,4 @@ function lockfileCoverage(root, files, deps, read) {
   return { unreadFormats, noLockfile, hasManifest: manifests.size > 0, hasLockfile };
 }
 
-module.exports = { READ_LOCKFILES, UNREAD_LOCKFILES, WALK_EXTENSIONS, LOCKFILE_MAX_BYTES, lockfileEcosystem, lockfileCoverage };
+module.exports = { READ_LOCKFILES, UNREAD_LOCKFILES, WALK_EXTENSIONS, LOCKFILE_MAX_BYTES, lockfileEcosystem, lockfileCoverage, stripXmlComments };
