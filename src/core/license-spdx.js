@@ -23,7 +23,7 @@ const spdxCanonical = (raw) => CANONICAL.get(String(raw || '').toLowerCase()) ||
 const spdxException = (raw) => EXCEPTIONS.get(String(raw || '').toLowerCase()) || null;
 
 const LGPL_21_AND_UP = ['LGPL-2.0-only', 'LGPL-2.0-or-later', 'LGPL-2.1-only', 'LGPL-2.1-or-later', 'LGPL-3.0-only', 'LGPL-3.0-or-later'];
-const GPL3_FAMILY = ['GPL-2.0-or-later', 'GPL-3.0-only', 'GPL-3.0-or-later', ...LGPL_21_AND_UP, 'MPL-2.0'];
+const GPL3_FAMILY = ['GPL-2.0-or-later', 'GPL-3.0-only', 'GPL-3.0-or-later', ...LGPL_21_AND_UP, 'MPL-2.0', 'CECILL-2.1'];
 
 /**
  * Dependency licences a root licence may absorb, one row per root. A row is a
@@ -35,12 +35,13 @@ const GPL3_FAMILY = ['GPL-2.0-or-later', 'GPL-3.0-only', 'GPL-3.0-or-later', ...
  *   network-use obligation the GPL root does not carry.
  */
 const ROOT_COMPAT = Object.freeze({
-  'GPL-2.0-only': ['GPL-2.0-only', 'GPL-2.0-or-later', 'LGPL-2.0-only', 'LGPL-2.0-or-later', 'LGPL-2.1-only', 'LGPL-2.1-or-later', 'MPL-2.0'],
-  'GPL-2.0-or-later': ['GPL-2.0-only', 'GPL-2.0-or-later', 'GPL-3.0-only', 'GPL-3.0-or-later', ...LGPL_21_AND_UP, 'MPL-2.0'],
+  'GPL-2.0-only': ['GPL-2.0-only', 'GPL-2.0-or-later', 'LGPL-2.0-only', 'LGPL-2.0-or-later', 'LGPL-2.1-only', 'LGPL-2.1-or-later', 'MPL-2.0', 'CECILL-2.1'],
+  'GPL-2.0-or-later': ['GPL-2.0-only', 'GPL-2.0-or-later', 'GPL-3.0-only', 'GPL-3.0-or-later', ...LGPL_21_AND_UP, 'MPL-2.0', 'CECILL-2.1'],
   'GPL-3.0-only': GPL3_FAMILY,
   'GPL-3.0-or-later': GPL3_FAMILY,
   'AGPL-3.0-only': [...GPL3_FAMILY, 'AGPL-3.0-only', 'AGPL-3.0-or-later'],
   'AGPL-3.0-or-later': [...GPL3_FAMILY, 'AGPL-3.0-only', 'AGPL-3.0-or-later'],
+  'CECILL-2.1': ['CECILL-2.1', 'GPL-2.0-only', ...GPL3_FAMILY],
 });
 
 /** Spellings a project uses for its own licence ("GPLv2 or later", "GPL-2.0+") to SPDX. */
