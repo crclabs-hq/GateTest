@@ -17,9 +17,9 @@ const SCAN = {
   modules: [{ name: 'secrets', status: 'failed', issues: 2 }, { name: 'lint', status: 'passed', issues: 0 }],
   engineMeta: { gateStatus: 'BLOCKED' },
   findings: [
-    { id: 'secrets:secrets:aws-key:src/cfg.js:4', module: 'secrets', file: 'src/cfg.js' },
-    { id: 'secrets:secrets:aws-key:src/other.js:9', module: 'secrets', file: 'src/other.js' },
-    { id: 'lint:no-var:src/a.js:1', module: 'lint', file: 'src/a.js' },
+    { id: 'secrets:secrets:commented-fallback:src/cfg.js:4', module: 'secrets', file: 'src/cfg.js' },
+    { id: 'secrets:secrets:commented-fallback:src/other.js:9', module: 'secrets', file: 'src/other.js' },
+    { id: 'lint:lint:markdown:src/a.js:1', module: 'lint', file: 'src/a.js' },
     { id: 'lint:has space in rule', module: 'lint', file: '' },
   ],
 };
@@ -32,7 +32,7 @@ describe('estate flywheel feed', () => {
     assert.equal(out.state, 'recorded');
     assert.equal(seen.length, 1);
     assert.equal(seen[0].source, 'estate');
-    assert.deepEqual(seen[0].rules.map((r) => [r.id, r.fired, r.silenced]), [['no-var', 1, 0], ['secrets:aws-key', 2, 0]]);
+    assert.deepEqual(seen[0].rules.map((r) => [r.id, r.fired, r.silenced]), [['lint:markdown', 1, 0], ['secrets:commented-fallback', 2, 0]]);
   });
   it('NEGATIVE: a repository outside the registry records nothing', async () => {
     let called = 0;

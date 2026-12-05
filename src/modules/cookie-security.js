@@ -295,23 +295,26 @@ const MAX_FILE_BYTES = 5 * 1024 * 1024;
 
 /**
  * One linear pass over a Python file's lines. Returns, per line, the code on
- * it with triple-quoted string bodies and comments blanked, or null when the
- * line holds no code because it is inside a triple-quoted string. Tracks `"""`
- * and `'''` (an r/b/f prefix needs no case of its own: the quote delimits), an
- * opener and closer on one line, an assignment opener, a bare docstring, a
- * backslash escape, and the other triple quote inside a block. Single-line
- * strings stay verbatim in the code but their quotes are respected, so `"#"`
- * never starts a comment and `'"""'` never opens a block.
+ * it with string bodies (triple-quoted and single-line) and comments blanked,
+ * or null when the line holds no code because it is inside a triple-quoted
+ * string. Tracks `"""` and `'''` (an r/b/f prefix needs no case of its own:
+ * the quote delimits), an opener and closer on one line, an assignment opener,
+ * a bare docstring, a backslash escape, backslash-continued single-line
+ * strings, and the other triple quote inside a block. Single-line string
+ * delimiters stay in place with interior characters replaced by spaces, so
+ * `"#"` never starts a comment, `'"""'` never opens a block, and string
+ * literals mentioning cookie flags never trigger rules.
  */
 function scanPyCode(lines) {
   const out = new Array(lines.length);
   let tri = null; // the open triple delimiter, or null
+  let single = null; // open single-line delimiter carried via trailing `\`
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     const startedInside = tri !== null;
     let code = '';
-    let single = null;
     let sawCode = false;
+    let continued = false;
     for (let j = 0; j < line.length; j += 1) {
       const ch = line[j];
       if (tri) {
@@ -320,9 +323,15 @@ function scanPyCode(lines) {
         continue;
       }
       if (single) {
-        code += ch;
-        if (ch === '\\' && j + 1 < line.length) { code += line[j + 1]; j += 1; }
-        else if (ch === single) single = null;
+        if (ch === '\\') {
+          if (j + 1 < line.length) { code += '  '; j += 1; }
+          else { code += ' '; continued = true; }
+        } else if (ch === single) {
+          code += ch;
+          single = null;
+        } else {
+          code += ' ';
+        }
         continue;
       }
       if (ch === '#') break;
@@ -336,6 +345,7 @@ function scanPyCode(lines) {
       if (!/\s/.test(ch)) sawCode = true;
       code += ch;
     }
+    if (!continued) single = null;
     out[i] = startedInside && !sawCode ? null : code;
   }
   return out;
@@ -1036,24 +1046,6 @@ class CookieSecurityModule extends BaseModule {
   _suppressed(lines, i) {
     return (lines[i] && SUPPRESS_RE.test(lines[i])) ||
       (i > 0 && lines[i - 1] && SUPPRESS_RE.test(lines[i - 1]));
-  }
-
-  _findUnquotedHash(line) {
-    let inStr = null;
-    for (let j = 0; j < line.length; j += 1) {
-      const ch = line[j];
-      if (inStr) {
-        if (ch === '\\') { j += 1; continue; }
-        if (ch === inStr) inStr = null;
-        continue;
-      }
-      if (ch === '"' || ch === "'") {
-        inStr = ch;
-        continue;
-      }
-      if (ch === '#') return j;
-    }
-    return -1;
   }
 }
 

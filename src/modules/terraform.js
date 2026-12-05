@@ -52,16 +52,16 @@ const COLLECT_EXTENSIONS = [...TF_EXTENSIONS, '.json'];
 
 // Ports that should never be open to 0.0.0.0/0 without a very good reason.
 const DANGER_PORTS = new Map([
-  [22,    'SSH'],
-  [3389,  'RDP'],
-  [3306,  'MySQL'],
-  [5432,  'Postgres'],
-  [6379,  'Redis'],
-  [27017, 'MongoDB'],
-  [9200,  'Elasticsearch'],
-  [9300,  'Elasticsearch transport'],
-  [5984,  'CouchDB'],
-  [11211, 'Memcached'],
+  [22,    { id: 'ssh', label: 'SSH' }],
+  [3389,  { id: 'rdp', label: 'RDP' }],
+  [3306,  { id: 'mysql', label: 'MySQL' }],
+  [5432,  { id: 'postgres', label: 'Postgres' }],
+  [6379,  { id: 'redis', label: 'Redis' }],
+  [27017, { id: 'mongodb', label: 'MongoDB' }],
+  [9200,  { id: 'elasticsearch', label: 'Elasticsearch' }],
+  [9300,  { id: 'elasticsearch-transport', label: 'Elasticsearch transport' }],
+  [5984,  { id: 'couchdb', label: 'CouchDB' }],
+  [11211, { id: 'memcached', label: 'Memcached' }],
 ]);
 
 const SECRET_PATTERNS = [
@@ -368,9 +368,9 @@ class TerraformModule extends BaseModule {
       const to = typeof toVal === 'number' ? toVal : null;
       if (from === null || to === null) continue;
 
-      for (const [port, label] of DANGER_PORTS) {
+      for (const [port, { id, label }] of DANGER_PORTS) {
         if (from <= port && port <= to) {
-          issues += this._flag(result, `terraform:open-port:${label.toLowerCase().replace(/\s+/g, '-')}:${rel}:${res.startLine}`, {
+          issues += this._flag(result, `terraform:open-port:${id}:${rel}:${res.startLine}`, {
             severity: 'error',
             file: rel,
             line: node.startLine,

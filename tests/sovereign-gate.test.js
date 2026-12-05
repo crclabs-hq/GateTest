@@ -220,6 +220,39 @@ describe('sovereign turnkey gate + SARIF 2.1.0 + calibrate CLI', () => {
     assert.equal(rep.exitCode, 2);
     assert.ok(rep.notChecked.some((n) => n.path === 'escape.js' && /escapes/.test(n.reason)));
     assert.ok(rep.notChecked.some((n) => n.path === 'huge.js' && /byte scan cap/.test(n.reason)));
+
+    // 0 scanned files (empty or unsupported-only repo) must NEVER return PASSED
+    const emptyRepo = path.join(tmp, 'empty-repo');
+    fs.mkdirSync(emptyRepo);
+    fs.writeFileSync(path.join(emptyRepo, 'README.md'), '# docs only\n');
+    const emptyRep = runSovereignGate({ dir: emptyRepo });
+    assert.equal(emptyRep.verdict, 'NOT_CHECKED');
+    assert.equal(emptyRep.exitCode, 2);
+    assert.equal(emptyRep.summary.filesScanned, 0);
+    assert.ok(typeof emptyRep.reason === 'string' && emptyRep.reason.length > 0);
+    assert.ok(emptyRep.notChecked.length >= 1);
+  }));
+
+  it('runs unified multi-cloud Terraform rules (AWS, Azure, GCP, Alicloud, Neptune) through sovereign-gate with standing enforcement', () => withTmp((tmp) => {
+    const tfRepo = path.join(tmp, 'multicloud-tf');
+    fs.mkdirSync(tfRepo);
+    fs.writeFileSync(path.join(tfRepo, 'main.tf'), [
+      'resource "aws_security_group" "sg" { ingress { from_port = 22 to_port = 22 protocol = "tcp" cidr_blocks = ["0.0.0.0/0"] } }',
+      'resource "azurerm_key_vault" "kv" { sku_name = "standard" }',
+      'resource "google_storage_bucket_iam_binding" "gcs" { bucket = "b" role = "roles/storage.objectViewer" members = ["allUsers"] }',
+      'resource "alicloud_oss_bucket" "oss" { acl = "public-read" }',
+      'resource "aws_neptune_cluster" "nep" { storage_encrypted = false iam_database_authentication_enabled = true }',
+      '',
+    ].join('\n'));
+    const rep = runSovereignGate({ dir: tfRepo });
+    assert.equal(rep.verdict, 'ADVISORY');
+    assert.equal(rep.summary.blockingCount, 0);
+    const ids = new Set(rep.advisoryFindings.map((f) => f.ruleId));
+    assert.ok(ids.has('tf-open-security-group'));
+    assert.ok(ids.has('terraform:azure-keyvault-no-purge-protection'));
+    assert.ok(ids.has('terraform:gcp-storage-public-iam'));
+    assert.ok(ids.has('terraform:alicloud-oss-public-acl'));
+    assert.ok(ids.has('terraform:aws-neptune-unencrypted'));
   }));
 
   it('calibrate CLI exits 0 when all provers meet >= 0.95 Wilson LB and writes --out JSON', () => withTmp((tmp) => {

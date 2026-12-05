@@ -13,7 +13,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 
 const { makeTempDir } = require('./helpers/tmp-dir');
 const MutationModule = require('../src/modules/mutation');
-const { copyTreeForSandbox } = require('../src/core/tree-copy');
+const { copyTreeForSandbox, removeTree } = require('../src/core/tree-copy');
 const { copyDependencies, containedSuiteEnv, runContained } = require('../src/core/suite-sandbox');
 
 const ATTACK = `
@@ -136,16 +136,20 @@ describe('a suite under mutation is contained', () => {
   it('copied dependencies carry no link out of the copy, and a workspace package keeps its build output', async () => {
     write('outside/pkg/index.js', 'outside');
     fs.symlinkSync(path.join(base, 'outside', 'pkg'), path.join(root, 'node_modules', 'linked'));
-    const sb = copyTreeForSandbox(root, { prefix: 'gt-c-' });
-    const deps = await copyDependencies(root, sb.dir, sb.dependencies);
-    assert.ok(!deps.error, deps.error);
-    const dir = fs.realpathSync(sb.dir);
-    for (const rel of ['dep/index.js', 'ws/index.js', 'linked/index.js']) {
-      assert.ok(fs.realpathSync(path.join(dir, 'node_modules', rel)).startsWith(dir + path.sep), rel);
+    const sb = copyTreeForSandbox(root, { prefix: 'gt-c-', symlinkNodeModules: false });
+    try {
+      const deps = await copyDependencies(root, sb.dir, sb.dependencies);
+      assert.ok(!deps.error, deps.error);
+      const dir = fs.realpathSync(sb.dir);
+      for (const rel of ['dep/index.js', 'ws/index.js', 'linked/index.js']) {
+        assert.ok(fs.realpathSync(path.join(dir, 'node_modules', rel)).startsWith(dir + path.sep), rel);
+      }
+      assert.equal(fs.readFileSync(path.join(dir, 'node_modules/ws/dist/out.js'), 'utf8'), 'built');
+      assert.equal(fs.readFileSync(path.join(dir, 'node_modules/linked/index.js'), 'utf8'), 'outside');
+      assert.match((await copyDependencies(root, path.join(base, 'tmp'), ['node_modules'], { maxFiles: 1 })).error, /exceed the sandbox bound/);
+    } finally {
+      removeTree(sb.dir);
     }
-    assert.equal(fs.readFileSync(path.join(dir, 'node_modules/ws/dist/out.js'), 'utf8'), 'built');
-    assert.equal(fs.readFileSync(path.join(dir, 'node_modules/linked/index.js'), 'utf8'), 'outside');
-    assert.match((await copyDependencies(root, path.join(base, 'tmp'), ['node_modules'], { maxFiles: 1 })).error, /exceed the sandbox bound/);
   });
 
   it('environment: a whole-segment path is rewritten, a sibling that only shares the prefix is not', () => {

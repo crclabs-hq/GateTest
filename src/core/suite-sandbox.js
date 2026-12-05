@@ -15,6 +15,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { scrubbedSuiteEnv } = require('./suite-env');
+const { removeTree } = require('./tree-copy');
 
 const MAX_DEP_FILES = 400000;
 const MAX_DEP_BYTES = 4 * 1024 * 1024 * 1024;
@@ -122,8 +123,9 @@ async function copyDependencies(root, dir, rels, opts = {}) {
 }
 
 /** A sandbox-owned home and temp directory, outside the copied tree so git discovery from a temp dir finds no repository. */
-function createSuiteRuntime() {
+function createSuiteRuntime(opts = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-mutrt-'));
+  if (typeof opts.onCreated === 'function') opts.onCreated(dir);
   const runtime = { dir, home: path.join(dir, 'home'), tmp: path.join(dir, 'tmp') };
   fs.mkdirSync(runtime.home);
   fs.mkdirSync(runtime.tmp);
@@ -271,4 +273,74 @@ function runContained(command, { cwd, env, timeout }) {
   });
 }
 
-module.exports = { copyDependencies, createSuiteRuntime, containedSuiteEnv, rewritePath, runContained, killContained };
+const SANDBOXES = new Set();
+let cleanupInstalled = false;
+let interrupted = false;
+
+function isInterrupted() {
+  return interrupted;
+}
+
+function registerSandbox(dir) {
+  if (dir) SANDBOXES.add(dir);
+}
+
+function cleanupSandbox(dir) {
+  if (!dir) return;
+  removeTree(dir);
+  if (!fs.existsSync(dir)) SANDBOXES.delete(dir);
+}
+
+function removeAllSandboxes() {
+  killContained(); // first: a suite must not outlive the tree it runs in
+  for (const d of [...SANDBOXES]) {
+    removeTree(d);
+    if (!fs.existsSync(d)) SANDBOXES.delete(d);
+  }
+}
+
+function installSandboxCleanup() {
+  if (cleanupInstalled) return;
+  cleanupInstalled = true;
+  process.on('exit', removeAllSandboxes);
+  // A signal does not emit 'exit' unless something handles it: without
+  // these, a SIGTERMed scan (a CI step past its limit, a Ctrl-C) leaves the
+  // copy behind. The suite in flight is killed here; the copy goes on 'exit',
+  // after the CLI's own handler (src/core/interrupt-supervisor.js) has
+  // written its partial report. With no other handler the exit is ours.
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) {
+    try {
+      process.on(sig, () => {
+        interrupted = true;
+        killContained();
+        if (process.listenerCount(sig) === 1) process.exit(128 + (os.constants.signals[sig] || 15));
+      });
+    } catch { /* error-ok: platform does not have this signal */ }
+  }
+}
+
+/** One JSON line per event, written BEFORE each mutant runs: a mutant that destroys the checkout is still named outside it. */
+function journal(event) {
+  const file = process.env.GATETEST_MUTATION_JOURNAL;
+  if (!file) return;
+  try {
+    fs.appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), ...event })}\n`);
+  } catch (err) {
+    process.stderr.write(`[GateTest] mutation journal not written (${err.code || err.message}): ${JSON.stringify(event)}\n`);
+  }
+}
+
+module.exports = {
+  copyDependencies,
+  createSuiteRuntime,
+  containedSuiteEnv,
+  rewritePath,
+  runContained,
+  killContained,
+  registerSandbox,
+  cleanupSandbox,
+  removeAllSandboxes,
+  installSandboxCleanup,
+  isInterrupted,
+  journal,
+};
