@@ -67,20 +67,23 @@ const TEST_PATH_RE =
   // pins that trpcContract still reads a router there — and KI #77 recorded
   // why folding docs/ in would silence every module under it. Sample code
   // is a per-module judgement (claude-compliance makes it), not a harness.
-  /(?:^|\/)(?:tests?|specs?|__tests__|__mocks__|e2e|fixtures?|stories|storybook|reliability-corpus|testdata|test[-_]?resources|test[-_]?suites?|benchmarks?|bench|[a-z0-9]+[-_](?:tests?|specs?|test[-_]?suites?))(?:\/|$)|\.(?:test|spec|stories|fixture|e2e)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts|py|rb|go|java|rs|php)$|(?:^|\/)(?:(?:test_[^/]*|[^/]*_test|tests|conftest)\.py|[^/]*_test\.go)$/i;
+  /(?:^|\/)(?:tests?|specs?|__tests__|__mocks__|e2e|fixtures?|stories|storybook|reliability-corpus|testdata|test[-_]?resources|test[-_]?suites?|benchmarks?|bench|[a-z0-9]+[-_](?:tests?|specs?|test[-_]?suites?))(?:\/|$)|\.(?:test|spec|stories|fixture|e2e)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts|py|rb|go|java|rs|php|kts?|swift)$|(?:^|\/)(?:(?:test_[^/]*|[^/]*_test|tests|conftest)\.py|[^/]*_test\.go)$/i;
 
 // Case-sensitive language conventions kept out of TEST_PATH_RE (whose `i` flag
 // would turn `Contest.java`, `Latest.kt`, `Attest.swift`, `contest/` into
-// tests): the capital `T` / `S` is the word boundary.
-//   - Java / Kotlin / Swift test classes: `*Test(s).java` (JUnit/Surefire),
-//     `*Test(s).kt(s)` / `*Spec.kt(s)` (Kotest), `*Test(s).swift` (XCTest).
-//   - Kotlin / Gradle / Xcode test target directories: camelCase `*Test(s)/`
-//     (`commonTest/`, `androidTest/`, `MyAppTests/`), `test[A-Z]*/`
-//     (`testFixtures/`, `testUtils/`), `UITesting/`, and Xcode `*.playground/`
-//     bundles (a bare `playground/` dir stays in HARNESS_CANDIDATES).
+// tests): the capital `T` is the word boundary. Narrowly scoped so global
+// `isTestPath()` never silences production code (`AnimationSpec.kt`,
+// `src/pages/testResults/`, `src/features/ABTest/`, `src/routes/labTests/`):
+//   - Java / Kotlin / Swift test classes: `*Test(s).java`, `*Test(s).kt(s)`,
+//     `*Test(s).swift` (JUnit/Surefire, Kotest under test dirs, XCTest).
+//   - Gradle / KMP source-set test dirs strictly under `src/`: `commonTest/`,
+//     `androidTest/`, `jvmTest/`, `iosTest/`, `testFixtures/`, etc.
+//   - Xcode test targets: top-level `<Target>Tests/`, `<Target>UITest(s)/`,
+//     `UITesting/`, and named `<Name>.playground/` bundles (bare `.playground/`
+//     and `playground/` stay out; `playground/` lives in HARNESS_CANDIDATES).
 // Folded in from language-rules/java.js (GT-F.80), kotlin.js and swift.js (Doctrine §4).
 const CASE_SENSITIVE_TEST_PATH_RE =
-  /(?:^|\/)[^/]*(?:Tests?\.(?:java|kts?|swift)|Spec\.kts?)$|(?:^|\/)(?:[A-Za-z0-9_-]*Tests?|test[A-Z][a-zA-Z0-9]*|UITesting|[^/]*\.playground)\//;
+  /(?:^|\/)[^/]*Tests?\.(?:java|kts?|swift)$|(?:^|\/)src\/(?:(?:common|android(?:Unit|Instrumented)?|jvm|js|wasmJs|wasmWasi|native|desktop|(?:ios|macos|linux|mingw)(?:X64|Arm64|SimulatorArm64)?|apple|tvos|watchos|unit|integration|functional|instrumented|screenshot)Test|testFixtures)\/|^[A-Za-z0-9_-]+Tests\/|(?:^|\/)(?:UITesting|[A-Za-z0-9_-]+UITests?|[^/]+\.playground)\//;
 
 // ---------------------------------------------------------------------------
 // A root-level `integration/` directory is a harness only when the repo says
