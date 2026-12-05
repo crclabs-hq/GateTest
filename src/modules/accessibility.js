@@ -95,7 +95,7 @@ function repoHookReadsMediaQuery(spec, ctx) {
       const read = safeReadTextFile(base + ext);
       if (read.ok) return liveMatches(read.content, maskSource(read.content, base + ext || 'x.ts'), MEDIA_QUERY_CALL_RE).length > 0;
       if ((read.reason === 'oversize' || !/ENOENT|ENOTDIR|Not a regular file/i.test(read.error || '')) && ctx.result) {
-        recordFileNotChecked(ctx.result, 'a11y', repoRelative(ctx.projectRoot, base + ext), read);
+        recordFileNotChecked(ctx.result, 'a11y:not-checked', repoRelative(ctx.projectRoot, base + ext), read);
         return false;
       }
     }
@@ -466,7 +466,6 @@ class AccessibilityModule extends BaseModule {
 
   async run(result, config) {
     result = ensureResult(result);
-    const projectRoot = resolveProjectRoot(config);
 
     // Hosted URL scan: audit the ACTUAL rendered markup from config.livePage.
     if (config && config.livePage) {
@@ -478,7 +477,8 @@ class AccessibilityModule extends BaseModule {
       return;
     }
 
-    if (this._isUrlOnlyScan(config)) {
+    const projectRoot = resolveProjectRoot(config);
+    if (!projectRoot || this._isUrlOnlyScan(config)) {
       this._notChecked(result, 'this module reads HTML/CSS source files, not a live URL — no project files or fetched page were provided for this scan');
       return;
     }
@@ -494,7 +494,7 @@ class AccessibilityModule extends BaseModule {
         const normalised = relPath.replace(/\\/g, '/');
         if (INTERNAL_PATH_RE.test('/' + normalised) || isNonUserFacingPage(normalised)) continue;
         const read = safeReadTextFile(file);
-        if (!read.ok) { recordFileNotChecked(result, 'a11y', relPath, read); continue; }
+        if (!read.ok) { recordFileNotChecked(result, 'a11y:not-checked', relPath, read); continue; }
         try {
           const content = read.content;
           if (isImageRenderer(content)) continue;
@@ -509,7 +509,7 @@ class AccessibilityModule extends BaseModule {
           this._checkFocusManagement(relPath, content, result, at);
           this._checkReducedMotion(relPath, content, result, { file, projectRoot, result });
         } catch (err) {
-          recordFileNotChecked(result, 'a11y', relPath, err);
+          recordFileNotChecked(result, 'a11y:not-checked', relPath, err);
         }
       }
       this._emitFormLabelFindings(result, collapse);
@@ -520,12 +520,12 @@ class AccessibilityModule extends BaseModule {
     for (const file of cssFiles) {
       const relPath = repoRelative(projectRoot, file);
       const read = safeReadTextFile(file);
-      if (!read.ok) { recordFileNotChecked(result, 'a11y', relPath, read); continue; }
+      if (!read.ok) { recordFileNotChecked(result, 'a11y:not-checked', relPath, read); continue; }
       try {
         this._checkCssFocus(relPath, read.content, result, lineLocator(read.content));
         this._checkCssReducedMotion(relPath, read.content, result);
       } catch (err) {
-        recordFileNotChecked(result, 'a11y', relPath, err);
+        recordFileNotChecked(result, 'a11y:not-checked', relPath, err);
       }
     }
 
@@ -537,13 +537,15 @@ class AccessibilityModule extends BaseModule {
     result = ensureResult(result);
     const checks = Array.isArray(result.checks) ? result.checks : null;
     const before = checks ? checks.length : 0;
+    let failed = 0;
+    const sink = checks ? result : { addCheck: (n, p, m) => { if (!p) failed += 1; return result.addCheck(n, p, m); } };
     try {
-      if (!this._auditLivePage(livePage, result)) return;
+      if (!this._auditLivePage(livePage, sink)) return;
     } catch (err) {
-      recordFileNotChecked(result, 'a11y', (livePage && livePage.url) || 'live-page', err);
+      recordFileNotChecked(result, 'a11y:not-checked', (livePage && livePage.url) || 'live-page', err);
       return;
     }
-    const added = checks ? checks.slice(before).filter((c) => !c.passed).length : 0;
+    const added = checks ? checks.slice(before).filter((c) => !c.passed).length : failed;
     result.addCheck('a11y:live-summary', true, {
       severity: 'info',
       message: added === 0 ? 'Live accessibility check: no issues found on the fetched page' : `Live accessibility check: ${added} issue(s) found on the fetched page`,
@@ -561,7 +563,7 @@ class AccessibilityModule extends BaseModule {
           : `Live accessibility check: ${issues} distinct issue(s) found across ${pages.length} crawled page(s)`,
       });
     } catch (err) {
-      recordFileNotChecked(result, 'a11y', 'live-crawl', err);
+      recordFileNotChecked(result, 'a11y:not-checked', 'live-crawl', err);
     }
   }
 
@@ -1009,7 +1011,7 @@ class AccessibilityModule extends BaseModule {
           const read = safeReadTextFile(abs);
           text = read.ok ? read.content : null;
           if (!read.ok && (read.reason === 'oversize' || !/ENOENT|ENOTDIR|Not a regular file/i.test(read.error || '')) && ctx.result) {
-            recordFileNotChecked(ctx.result, 'a11y', repoRelative(projectRoot, abs), read);
+            recordFileNotChecked(ctx.result, 'a11y:not-checked', repoRelative(projectRoot, abs), read);
           }
           collapse.defCache.set(abs, text);
         }
@@ -1390,8 +1392,7 @@ class AccessibilityModule extends BaseModule {
     let hadNotChecked = false;
     const noteCssNotChecked = (relPath, detail) => {
       hadNotChecked = true;
-      if (Array.isArray(result.checks) && result.checks.some((c) => c.name === `a11y:not-checked:${relPath}`)) return;
-      recordFileNotChecked(result, 'a11y', relPath, detail);
+      recordFileNotChecked(result, 'a11y:not-checked', relPath, detail);
     };
     for (const file of cssFiles) {
       const relPath = repoRelative(projectRoot, file);

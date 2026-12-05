@@ -48,23 +48,17 @@ function withTempDir(prefix, fn) {
     .finally(() => fs.rmSync(dir, { recursive: true, force: true }));
 }
 
-async function withCwd(dir, fn) {
-  const prev = process.cwd();
-  process.chdir(dir);
-  try { return await fn(); } finally { process.chdir(prev); }
-}
-
 describe('P1 crash hardening — accessibility (#31471)', () => {
-  it('handles null config, null result, missing projectRoot, and URL-only scan without throwing', () => withTempDir('gt-a11y-cfg-', async ({ dir }) => {
+  it('handles null/undefined/invalid config, null result, missing projectRoot, and URL-only scan without falling back to cwd', () => withTempDir('gt-a11y-cfg-', async ({ dir }) => {
     const mod = new AccessibilityModule();
-    await withCwd(dir, async () => {
-      await assert.doesNotReject(() => mod.run(null, null));
-      await assert.doesNotReject(() => mod.run(makeResult(), null));
-    });
+    await assert.doesNotReject(() => mod.run(null, null));
 
-    const missingRoot = makeResult();
-    await assert.doesNotReject(() => mod.run(missingRoot, {}));
-    assert.ok(missingRoot.checks.some((c) => c.notChecked === true && c.passed === false), 'missing projectRoot records notChecked');
+    for (const badCfg of [null, undefined, {}, { projectRoot: '   ' }, { projectRoot: 123 }]) {
+      const res = makeResult();
+      await assert.doesNotReject(() => mod.run(res, badCfg));
+      assert.ok(res.checks.some((c) => c.notChecked === true && c.passed === false), `invalid config (${JSON.stringify(badCfg)}) records notChecked`);
+      assert.equal(res.checks.filter((c) => c.passed === true).length, 0, `invalid config (${JSON.stringify(badCfg)}) must not emit false clean`);
+    }
 
     const urlOnly = makeResult();
     await assert.doesNotReject(() => mod.run(urlOnly, { projectRoot: dir, targetUrl: 'https://example.com' }));
@@ -144,12 +138,36 @@ describe('P1 crash hardening — accessibility (#31471)', () => {
     }
   });
 
-  it('_runLive handles result without .checks array and catches unexpected audit errors', () => {
+  it('deduplicates a11y:not-checked entries when oversize hooks or components are referenced multiple times', () => withTempDir('gt-a11y-dedup-', async ({ dir, write, writeOversize }) => {
+    writeOversize('src/useMotion.ts');
+    writeOversize('src/BigInput.jsx');
+    write('src/PageA.tsx', 'import { useReducedMotion } from "./useMotion";\nimport { BigInput } from "./BigInput";\nexport function PageA(el) { const m = useReducedMotion(); if (!m) el.animate([]); return <main><BigInput /></main>; }\n');
+    write('src/PageB.tsx', 'import { useReducedMotion } from "./useMotion";\nimport { BigInput } from "./BigInput";\nexport function PageB(el) { const m = useReducedMotion(); if (!m) el.animate([]); return <main><BigInput /></main>; }\n');
     const mod = new AccessibilityModule();
-    const seen = [];
-    const minimalResult = { addCheck(name, passed, meta = {}) { seen.push({ name, passed, ...meta }); } };
-    assert.doesNotThrow(() => mod._runLive({ url: 'https://example.com', html: '<html lang="en"><head></head><body><main><p>ok</p></main></body></html>' }, minimalResult));
-    assert.ok(seen.some((c) => c.name === 'a11y:live-summary' && c.passed === true));
+    mod._scanLimits = new ScanLimits({ maxFileSize: 0, projectRoot: dir });
+    const res = makeResult();
+    await mod.run(res, { projectRoot: dir });
+    const hookChecks = res.checks.filter((c) => c.name === 'a11y:not-checked:src/useMotion.ts');
+    const compChecks = res.checks.filter((c) => c.name === 'a11y:not-checked:src/BigInput.jsx');
+    assert.equal(hookChecks.length, 1, 'oversize imported hook emits exactly one not-checked entry');
+    assert.equal(compChecks.length, 1, 'oversize component scanned and imported emits exactly one not-checked entry');
+  }));
+
+  it('_runLive handles result without .checks array accurately (clean + failing) and catches unexpected audit errors', () => {
+    const mod = new AccessibilityModule();
+    const cleanSeen = [];
+    const minimalClean = { addCheck(name, passed, meta = {}) { cleanSeen.push({ name, passed, ...meta }); } };
+    assert.doesNotThrow(() => mod._runLive({ url: 'https://example.com', html: '<html lang="en"><head></head><body><main><p>ok</p></main></body></html>' }, minimalClean));
+    const cleanSummary = cleanSeen.find((c) => c.name === 'a11y:live-summary');
+    assert.ok(cleanSummary && cleanSummary.passed === true && /no issues found/.test(cleanSummary.message));
+
+    const failSeen = [];
+    const minimalFail = { addCheck(name, passed, meta = {}) { failSeen.push({ name, passed, ...meta }); } };
+    assert.doesNotThrow(() => mod._runLive({ url: 'https://example.com/bad-img', html: '<html><head></head><body><main><img src="a.png"></main></body></html>' }, minimalFail));
+    const failSummary = failSeen.find((c) => c.name === 'a11y:live-summary');
+    const failedCount = failSeen.filter((c) => !c.passed).length;
+    assert.ok(failedCount > 0, 'failing live page emits failing checks');
+    assert.ok(failSummary && failSummary.message.includes(`${failedCount} issue(s) found`), 'live summary reports real failed count when result has no .checks array');
 
     const throwingMod = new AccessibilityModule();
     throwingMod._auditLivePage = () => { throw new Error('boom'); };
@@ -233,16 +251,16 @@ describe('P1 crash hardening — accessibility (#31471)', () => {
 });
 
 describe('P1 crash hardening — errorSwallow (#31462) and never-rejects', () => {
-  it('handles null config, null result, missing projectRoot, and URL-only scan without throwing', () => withTempDir('gt-es-cfg-', async ({ dir }) => {
+  it('handles null/undefined/invalid config, null result, missing projectRoot, and URL-only scan without falling back to cwd', () => withTempDir('gt-es-cfg-', async ({ dir }) => {
     const mod = new ErrorSwallowModule();
-    await withCwd(dir, async () => {
-      await assert.doesNotReject(() => mod.run(null, null));
-      await assert.doesNotReject(() => mod.run(makeResult(), null));
-    });
+    await assert.doesNotReject(() => mod.run(null, null));
 
-    const missingRoot = makeResult();
-    await assert.doesNotReject(() => mod.run(missingRoot, {}));
-    assert.ok(missingRoot.checks.some((c) => c.notChecked === true && c.passed === false), 'missing projectRoot records notChecked');
+    for (const badCfg of [null, undefined, {}, { projectRoot: '   ' }, { projectRoot: 123 }]) {
+      const res = makeResult();
+      await assert.doesNotReject(() => mod.run(res, badCfg));
+      assert.ok(res.checks.some((c) => c.notChecked === true && c.passed === false), `invalid config (${JSON.stringify(badCfg)}) records notChecked`);
+      assert.equal(res.checks.filter((c) => c.passed === true).length, 0, `invalid config (${JSON.stringify(badCfg)}) must not emit false clean`);
+    }
 
     const urlOnly = makeResult();
     await assert.doesNotReject(() => mod.run(urlOnly, { projectRoot: dir, targetUrl: 'https://example.com' }));

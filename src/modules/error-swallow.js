@@ -535,11 +535,11 @@ class ErrorSwallowModule extends BaseModule {
 
   async run(result, config) {
     result = ensureResult(result);
-    if (this._isUrlOnlyScan(config)) {
+    const projectRoot = resolveProjectRoot(config);
+    if (!projectRoot || this._isUrlOnlyScan(config)) {
       this._notChecked(result, 'this module reads JS/TS source files, not a live URL — no project files were provided for this scan');
       return;
     }
-    const projectRoot = resolveProjectRoot(config);
     // Shared walk from BaseModule — honours --diff/--pr scoping (KI #104).
     const files = this._collectFiles(projectRoot, [...SOURCE_EXTS], EXTRA_EXCLUDES);
     if (files.length === 0) {
@@ -629,10 +629,10 @@ class ErrorSwallowModule extends BaseModule {
   _scanFile(file, projectRoot, result) {
     const rel = repoRelative(projectRoot, file);
     const read = safeReadTextFile(file);
-    if (!read.ok) { this._hadNotChecked = true; recordFileNotChecked(result, 'error-swallow', rel, read); return 0; }
+    if (!read.ok) { this._hadNotChecked = true; recordFileNotChecked(result, 'error-swallow:not-checked', rel, read); return 0; }
     try { return this._scanContent(read.content, file, rel, projectRoot, result); } catch (err) {
       this._hadNotChecked = true;
-      recordFileNotChecked(result, 'error-swallow', rel, err);
+      recordFileNotChecked(result, 'error-swallow:not-checked', rel, err);
       return 0;
     }
   }
