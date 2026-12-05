@@ -309,7 +309,7 @@ function resolveOptionsObjectBody(ident, ctx, callCol = Infinity) {
   const prevNl = fnStart > 0 ? winMask.lastIndexOf('\n', fnStart - 1) : -1;
   const fnStartCol = fnStart - (prevNl + 1);
   const declRe = new RegExp(`\\b(?:const|let|var)\\s+${esc(ident)}\\s*=\\s*\\{`);
-  const reassignRe = new RegExp(`(?<!\\.)\\b${esc(ident)}\\s*(?:\\.\\s*root\\s*)?=(?!=)`);
+  const reassignRe = new RegExp(`(?<!\\.)\\b${esc(ident)}\\s*(?:\\.\\s*root\\s*|\\[[^\\]]*\\]\\s*)?=(?!=)`);
   let foundLine = -1, openCol = -1;
   for (let ln = endLine; ln >= fnStartLine; ln--) {
     const lineMask = ln === endLine ? (ctx.masked[ln] || '').slice(0, callCol) : (ctx.masked[ln] || '');
@@ -325,7 +325,12 @@ function resolveOptionsObjectBody(ident, ctx, callCol = Infinity) {
   let depth = 0;
   for (let k = openCol; k < spanM.length; k++) {
     if (spanM[k] === '{') depth++;
-    else if (spanM[k] === '}' && --depth === 0) return { code: spanM.slice(openCol + 1, k), raw: spanR.slice(openCol + 1, k) };
+    else if (spanM[k] === '}' && --depth === 0) {
+      const nl = spanM.indexOf('\n', k);
+      const endOff = foundLine === endLine ? Math.min(nl < 0 ? spanM.length : nl, callCol) : (nl < 0 ? spanM.length : nl);
+      if (reassignRe.test(spanM.slice(k + 1, endOff))) return null;
+      return { code: spanM.slice(openCol + 1, k), raw: spanR.slice(openCol + 1, k) };
+    }
   }
   return null;
 }
@@ -379,15 +384,13 @@ function firstCallArg(codeStr, openIdx) {
 
 /** True when the body immediately following `if (...)` ends before the sink and exits via `return`/`throw` at its own scope. */
 function ifBodyExits(after) {
-  let q = 0;
-  while (q < after.length && /\s/.test(after[q])) q++;
-  if (q >= after.length) return false;
+  const q = after.search(/\S/);
+  if (q < 0) return false;
   let body;
   if (after[q] === '{') {
     let depth = 0, close = -1;
     for (let k = q; k < after.length; k++) {
-      if (after[k] === '{') depth++;
-      else if (after[k] === '}' && --depth === 0) { close = k; break; }
+      if (after[k] === '{') depth++; else if (after[k] === '}' && --depth === 0) { close = k; break; }
     }
     if (close < 0) return false;
     body = after.slice(q + 1, close);
@@ -398,11 +401,31 @@ function ifBodyExits(after) {
   }
   let d = 0, flat = '';
   for (let k = 0; k < body.length; k++) {
-    if (body[k] === '{') d++;
-    else if (body[k] === '}') { if (d > 0) d--; }
+    if (body[k] === '{') { if (d === 0) flat += '{'; d++; }
+    else if (body[k] === '}') { if (d > 0 && --d === 0) flat += '}'; }
     else if (d === 0) flat += body[k];
   }
-  return /\b(?:return|throw)\b/.test(flat);
+  const stmts = flat.split(/[;\n]/).map((s) => s.trim()).filter(Boolean);
+  return stmts.some((s, i) => /^(?:return|throw)\b/.test(s) && (i === 0 || !/\b(?:if|else|for|while|with)\b/.test(stmts[i - 1]) || /\}\s*$/.test(stmts[i - 1])));
+}
+
+/** True when `pos` in masked `str` is at brace/paren depth 0 and not preceded by `else` or a braceless control header. */
+function isTopLevelStmtPos(str, pos) {
+  let b = 0, p = 0;
+  for (let k = 0; k < pos; k++) {
+    const ch = str[k];
+    if (ch === '{') b++; else if (ch === '}') { if (b > 0) b--; } else if (ch === '(') p++; else if (ch === ')') { if (p > 0) p--; }
+  }
+  if (b !== 0 || p !== 0) return false;
+  const before = str.slice(0, pos);
+  if (/\belse\s+$/.test(before)) return false;
+  const trimB = before.trimEnd();
+  if (trimB.endsWith(')')) {
+    let pd = 1, k = trimB.length - 2;
+    while (k >= 0 && pd > 0) { if (trimB[k] === ')') pd++; else if (trimB[k] === '(') pd--; k--; }
+    if (/\b(?:if|for|while|with)\s*$/.test(trimB.slice(0, k + 1))) return false;
+  }
+  return true;
 }
 
 /** True when the nearest enclosing Express route regex strictly constrains req.params[0] (no `..` or wildcard `.`). */
@@ -414,20 +437,30 @@ function isRouteRegexSafeParam0(lines, sinkIdx, pathArg, tainted, masked = lines
   let nearestOpen = -1;
   for (const m of maskSlice.matchAll(/\.\s*(?:get|post|put|delete|all|use)\s*\(/g)) {
     const open = m.index + m[0].length - 1;
-    let depth = 0, closed = false;
-    for (let k = open; k < maskSlice.length; k++) {
-      if (maskSlice[k] === '(') depth++;
-      else if (maskSlice[k] === ')' && --depth === 0) { closed = true; break; }
-    }
-    if (!closed) nearestOpen = open;
+    if (closeParen(maskSlice, open) < 0) nearestOpen = open;
   }
   if (nearestOpen < 0) return false;
   const rxRoute = /^\s*\/((?:\\.|[^/\\\n])+)\/[a-z]*\s*,/.exec(rawSlice.slice(nearestOpen + 1));
-  const cap = rxRoute && rxRoute[1].match(/\((?!\?)([^()]+)\)/);
-  if (!cap) return false;
-  const g = cap[1];
+  if (!rxRoute) return false;
+  const pat = rxRoute[1];
+  let inClass = false, openCap = -1, closeCap = -1;
+  for (let i = 0; i < pat.length; i++) {
+    const ch = pat[i];
+    if (ch === '\\') { i++; continue; }
+    if (inClass) { if (ch === ']') inClass = false; continue; }
+    if (ch === '[') { inClass = true; continue; }
+    if (openCap < 0) {
+      if (ch === '(') {
+        if (pat[i + 1] === '?') { if (pat[i + 2] === '<' && pat[i + 3] !== '=' && pat[i + 3] !== '!') return false; continue; }
+        openCap = i;
+      }
+    } else if (ch === '(' || ch === '|') return false;
+    else if (ch === ')') { closeCap = i; break; }
+  }
+  if (openCap < 0 || closeCap < 0) return false;
+  const g = pat.slice(openCap + 1, closeCap);
   if (!/^(?:[a-zA-Z0-9_/-]|\\\/|\\\.|\\w|\\d|\[\s*[a-zA-Z0-9_-]+\s*\]|[+*?])+$/.test(g)) return false;
-  return !g.includes('..') && !/\\\.(?:[+*?]|(?:\[[a-zA-Z0-9_-]+\][*?]|[a-zA-Z0-9_/-][*?]|\\[wd][*?])*\\\.)/.test(g);
+  return !g.includes('..') && !/\\\.[+*?]/.test(g) && (g.match(/\\\./g) || []).length <= 1;
 }
 
 /** True when every tainted expr is verified via `const idx = allowlist.indexOf(expr); if (idx === -1) return;` in the same handler. */
@@ -436,14 +469,17 @@ function isAllowlistIndexOfGuarded(masked, sinkIdx, tainted, sinkCol = Infinity)
   const fullWin = [...masked.slice(Math.max(0, sinkIdx - 12), sinkIdx), (masked[sinkIdx] || '').slice(0, sinkCol)].join('\n');
   const scopeWin = fullWin.slice(enclosingFnBodyStart(fullWin, fullWin.length));
   return tainted.every((e) => {
-    const idxDeclRe = new RegExp(`\\b(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*[A-Za-z_$][\\w$.]*\\.indexOf\\s*\\(\\s*${esc(e).replace(/\\\./g, '\\s*\\.\\s*')}\\s*\\)`, 'g');
+    const idxDeclRe = new RegExp(`\\b(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*([A-Za-z_$][\\w$.]*)\\.indexOf\\s*\\(\\s*${esc(e).replace(/\\\./g, '\\s*\\.\\s*')}\\s*\\)`, 'g');
     let dm;
     while ((dm = idxDeclRe.exec(scopeWin)) !== null) {
+      const recv = dm[2], recvRoot = recv.split('.')[0];
+      if (!isTopLevelStmtPos(scopeWin, dm.index) || /^(?:req|request|ctx|event)$/.test(recvRoot) || tainted.some((t) => recv === t || recvRoot === t || recv.startsWith(`${t}.`))) continue;
       const ifRe = new RegExp(`\\bif\\s*\\(\\s*${esc(dm[1])}\\s*(?:===?\\s*-\\s*1|<\\s*0)\\s*\\)`, 'g');
-      const tail = scopeWin.slice(dm.index + dm[0].length);
+      const tailStart = dm.index + dm[0].length;
+      const tail = scopeWin.slice(tailStart);
       let im;
       while ((im = ifRe.exec(tail)) !== null) {
-        if (ifBodyExits(tail.slice(im.index + im[0].length))) return true;
+        if (isTopLevelStmtPos(scopeWin, tailStart + im.index) && ifBodyExits(tail.slice(im.index + im[0].length))) return true;
       }
     }
     return false;

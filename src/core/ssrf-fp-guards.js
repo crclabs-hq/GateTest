@@ -9,12 +9,12 @@ const HELPER_WRAP_RE = /^[\s(]*(?:await\s+)?([A-Za-z_$][\w$.]*)\s*\(/;
 const URL_PASSTHROUGH_CALLEE_RE = /^(?:(?:url|URL)\.(?:format|parse|resolve)|String|encodeURI|decodeURI|decodeURIComponent)$/;
 const REQ_RECEIVER_RE = /^(?:req|request|ctx|event)\.(?:body|query|params|headers|rawBody)(?:\.|$)/;
 const STRING_PASSTHROUGH_METHOD_RE = /\.(?:trim|trimStart|trimEnd|toString|valueOf|toLowerCase|toUpperCase)$/;
-const HOST_PIN_REGEX_LITERAL_RE = /^\/((?:\\.|[^/\\\n])+)\/[a-z]*\s*\.\s*test\s*\(/;
+const HOST_PIN_REGEX_LITERAL_RE = /^\/((?:\\.|[^/\\\n])+)\/([a-z]*)\s*\.\s*test\s*\(/;
 const HOST_PIN_SCHEME_RE = /^\^https\??:\\\/\\\//;
 const HOST_PIN_SUB_BARE_RE = /^(?:\\w|\[(?:[A-Za-z0-9_-]|\\[wd])+\])(?:\+|\{\d+(?:,\d*)?\})\\\./;
 const HOST_PIN_SUB_GROUP_RE = /^\((?:\?:)?(?:\\w|\[(?:[A-Za-z0-9_-]|\\[wd])+\])(?:\+|\{\d+(?:,\d*)?\})\\\.\)[?*]?/;
 const HOST_PIN_LITERAL_DOMAIN_RE = /^(?:[A-Za-z0-9][A-Za-z0-9-]*\\\.)+[A-Za-z]{2,}$/;
-const SCHEME_ONLY_EL_RE = /^(?:https?|ftp|wss?):?$/i;
+const SCHEME_ONLY_EL_RE = /^(?:https?|ftp|wss?|file|data)(?::(?:\/\/)?)?$/i;
 
 function trackFixedOriginVar(codeLine, rawLine, fixedOriginVars) {
   const fixedDecl = codeLine.match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/);
@@ -77,6 +77,8 @@ function isPinnedHostRegexPattern(pattern) {
   const afterScheme = pattern.slice(sm[0].length);
   const slashIdx = afterScheme.indexOf('\\/');
   if (slashIdx <= 0) return false;
+  const afterSlash = afterScheme.slice(slashIdx + 2);
+  if (/^[?*]|^\{0+\b/.test(afterSlash)) return false;
   let host = afterScheme.slice(0, slashIdx);
   for (let i = 0; i < host.length; i += 1) {
     if (host[i] === '\\') { i += 1; continue; }
@@ -92,7 +94,17 @@ function isPinnedHostRegexPattern(pattern) {
 
 function isHostPinRegexTest(rawCore, core, mentionRe) {
   const m = HOST_PIN_REGEX_LITERAL_RE.exec(String(rawCore || ''));
-  return Boolean(m && isPinnedHostRegexPattern(m[1]) && mentionRe.test(core));
+  if (!m || m[2].includes('m') || !isPinnedHostRegexPattern(m[1])) return false;
+  const c = String(core || '');
+  const open = m[0].length - 1;
+  if (open >= c.length) return false;
+  let depth = 1, end = c.length;
+  for (let i = open + 1; i < c.length; i += 1) {
+    if (c[i] === '(') depth += 1;
+    else if (c[i] === ')' && --depth === 0) { end = i; break; }
+  }
+  if (end < c.length && c.slice(end + 1).trim() !== '') return false;
+  return mentionRe.test(c.slice(open + 1, end));
 }
 
 function isSchemeOnlyRawArray(rawItemsText) {
@@ -192,7 +204,9 @@ function isAstHostPinRegexTest(node) {
   const cal = node && node.callee;
   if (!cal || cal.type !== 'MemberExpression' || cal.computed || !cal.property || cal.property.name !== 'test') return false;
   const obj = cal.object;
-  return Boolean(obj && obj.type === 'Literal' && obj.regex && isPinnedHostRegexPattern(obj.regex.pattern || ''));
+  if (!obj || obj.type !== 'Literal' || !obj.regex) return false;
+  if (String(obj.regex.flags || '').includes('m')) return false;
+  return isPinnedHostRegexPattern(obj.regex.pattern || '');
 }
 
 module.exports = {
