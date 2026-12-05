@@ -43,6 +43,7 @@ class AliasFacts {
     this.callersCache = new Map();
     this.directCallsCache = new Map();
     this.paramsByIndexCache = new Map();
+    this.steps = 0;
     this.thisObject = { name: 'this', writes: [], refs: [] };
     this.collectMethods();
     for (const a of index.assignments) this.assignment(a);
@@ -60,6 +61,7 @@ class AliasFacts {
 
   join(all) {
     for (let i = 1; i < all.length; i += 1) {
+      this.steps += 1;
       const a = this.find(all[0]);
       const b = this.find(all[i]);
       if (a !== b) this.up.set(b, a);
@@ -69,8 +71,10 @@ class AliasFacts {
   put(bindings, values) {
     const b = bindings[0];
     if (!b) return;
+    const kept = values.filter(Boolean);
+    this.steps += kept.length;
     if (!this.values.has(b)) this.values.set(b, []);
-    this.values.get(b).push(...values.filter(Boolean));
+    this.values.get(b).push(...kept);
   }
 
   /** Every value put into anything `b` may be. Grouped by class once, after all joins. */
@@ -234,6 +238,7 @@ class AliasFacts {
   }
 
   pass(fn, args) {
+    this.steps += 1;
     const spread = args.some((a) => a && a.type === 'SpreadElement');
     const byIdx = this.paramsByIndex(fn);
     const allRoots = spread ? [...new Set(args.flatMap((a) => this.roots(a)))] : null;
