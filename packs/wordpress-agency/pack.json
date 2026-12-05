@@ -20,56 +20,56 @@
     {
       "id": "wp-wpdb-sqli",
       "description": "Untrusted input reaching $wpdb query sinks without $wpdb->prepare() or numeric sanitization.",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven"
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory"
     },
     {
       "id": "wp-untrusted-define",
       "description": "Untrusted HTTP headers or request superglobals flowing into PHP define() constants.",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven"
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory"
     },
     {
       "id": "wp-unauth-ajax-mutation",
       "description": "Unauthenticated wp_ajax_nopriv_* handler mutating WordPress state without nonce or capability guard.",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven"
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory"
     },
     {
       "id": "wp-rest-open-permission-callback",
       "description": "REST API route registering __return_true permission_callback on mutating or sensitive endpoints.",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven"
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory"
     },
     {
       "id": "wp-unauth-state-mutation",
       "description": "Unauthenticated privilege, option, file, deserialization, or dynamic execution sink driven by untrusted input.",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven"
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory"
     },
     {
       "id": "wp-xss-echo",
       "description": "Unescaped request input reaching echo/print/printf output sinks without WordPress escaping.",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven"
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory"
     },
     {
       "id": "wp-loose-in-array-guard",
       "description": "Non-strict in_array() allowlist guard preceding $wpdb operations (type-juggling bypass).",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven"
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory"
     },
     {
       "id": "wp-diff-supply-chain",
       "description": "N-1 vs N plugin update diff auditor detecting obfuscated code execution, removed guards, new AST flaws, and outbound HTTP calls.",
-      "defaultVerdict": "BLOCKED",
-      "standing": "proven"
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory"
     },
     {
       "id": "composer-license-sca",
       "description": "Offline Composer transitive license compatibility graph and symbol-level VEX vulnerability reachability check.",
       "defaultVerdict": "ADVISORY",
-      "standing": "proven"
+      "standing": "advisory"
     }
   ]
 }

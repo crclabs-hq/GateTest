@@ -147,6 +147,7 @@ async function runCheck(probe, opts = {}) {
     status: normaliseStatus(r.status),
     latencyMs: Math.max(0, now() - started),
     reason: redactIfLeaky(typeof r.reason === 'string' ? r.reason : ''),
+    checkedAt: typeof r.checkedAt === 'string' ? r.checkedAt : new Date(started).toISOString(),
   };
 }
 
@@ -228,14 +229,13 @@ function judgeAi(input) {
  *   failing: string[],
  *   notChecked: string[],
  *   checks: Record<string, { status: string, required: boolean, latencyMs: number|null, reason: string }>,
- *   checkedAt: string,
+ *   checkedAt: string|null,
  *   ttlSeconds: number,
  * }}
  */
 function composeHealth(results, opts = {}) {
   const r = isObject(results) ? results : {};
   const required = Array.isArray(opts.required) ? opts.required : REQUIRED_CHECKS;
-  const now = Number.isFinite(opts.now) && opts.now > 0 ? opts.now : Date.now();
 
   const checks = {};
   for (const name of CHECK_NAMES) {
@@ -249,6 +249,7 @@ function composeHealth(results, opts = {}) {
       required: required.includes(name),
       latencyMs: latencyOf(v.latencyMs),
       reason: redactIfLeaky(reason),
+      ...(Number.isFinite(Date.parse(v.checkedAt)) ? { checkedAt: v.checkedAt } : {}),
     };
   }
 
@@ -257,6 +258,8 @@ function composeHealth(results, opts = {}) {
     ? checks[n].status !== 'ok'
     : checks[n].status !== 'ok' && checks[n].status !== 'not-configured'));
   const notChecked = CHECK_NAMES.filter((n) => checks[n].status === 'not-checked');
+  // When the readings were TAKEN, never when this answer was composed (null: nothing was measured).
+  const measured = CHECK_NAMES.map((n) => checks[n].checkedAt).filter(Boolean).sort();
 
   return {
     // ok ⇔ every counted check is ok. Degraded is NOT ok (it still answers 200).
@@ -265,7 +268,7 @@ function composeHealth(results, opts = {}) {
     failing,
     notChecked,
     checks,
-    checkedAt: new Date(now).toISOString(),
+    checkedAt: measured.length ? measured[measured.length - 1] : (Number.isFinite(opts.now) && opts.now > 0 ? new Date(opts.now).toISOString() : null),
     ttlSeconds: HEALTH_TTL_SECONDS,
   };
 }
