@@ -1,38 +1,12 @@
 /**
- * TLS / Certificate-Validation-Bypass Detector Module.
- *
- * "Just disable SSL for dev" is how MITM-vulnerable apps ship to prod.
- * The canonical pattern: a developer hits a self-signed cert on staging,
- * disables validation once, and the flag never gets flipped back. The
- * code now trusts ANY cert — including one issued by an attacker on the
- * network path. Every pentest finds it. Every compliance audit flags it.
- *
- * We catch the loudest, most well-known disable patterns across JS and
- * Python — the ones that cannot be explained away as dev-only because
- * they ship in the same file that calls prod APIs:
- *
- *   JS/TS:
- *     - `rejectUnauthorized: false` — Node https.Agent / tls options
- *     - `NODE_TLS_REJECT_UNAUTHORIZED = "0"` — global nuclear disable
- *     - `process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"` — same
- *     - `strictSSL: false` — `request` lib
- *     - `insecure: true` — some HTTP clients
- *
- *   Python:
- *     - `requests.get/post/...(..., verify=False, ...)` — the classic
- *     - `httpx.Client(verify=False)` / `httpx.get(url, verify=False)`
- *     - `aiohttp.TCPConnector(verify_ssl=False)` / `ssl=False`
- *     - `ssl._create_unverified_context()` — deliberate bypass
- *     - `ctx.check_hostname = False` — hostname-validation disable
- *     - `ctx.verify_mode = ssl.CERT_NONE` — cert-validation disable
- *     - `cert_reqs='CERT_NONE'` — urllib3 PoolManager / HTTPSConnectionPool
- *     - `urllib3.disable_warnings(InsecureRequestWarning)` — the
- *       tell-tale pairing with `verify=False`
- *
- * Also in shell scripts, .env files, Dockerfiles, CI/compose YAML and systemd units
- * (`tls-security:config-bypass`): `NODE_TLS_REJECT_UNAUTHORIZED=0`, `PYTHONHTTPSVERIFY=0`,
- * `GIT_SSL_NO_VERIFY`, `curl -k/--insecure`, `wget --no-check-certificate`,
- * `git -c http.sslVerify=false`. Comments and test paths stay quiet.
+ * TLS / Certificate-Validation-Bypass Detector Module (JS/TS, Python, shell/config).
+ * Catches client-side TLS verification bypasses (CWE-295):
+ *   JS/TS: `rejectUnauthorized: false`, `NODE_TLS_REJECT_UNAUTHORIZED = "0"`, `strictSSL: false`, `insecure: true`
+ *   Python: `verify=False`/`verify_ssl=False`/`ssl=False`, `ssl._create_unverified_context()`,
+ *     `check_hostname = False`, `ssl.CERT_NONE`/`cert_reqs='CERT_NONE'`, `urllib3.disable_warnings`
+ *   Shell/config (`tls-security:config-bypass`): `NODE_TLS_REJECT_UNAUTHORIZED=0`, `PYTHONHTTPSVERIFY=0`,
+ *     `GIT_SSL_NO_VERIFY`, `curl -k/--insecure`, `wget --no-check-certificate`, `git http.sslVerify=false`.
+ * Comments, test paths, loopback-only curl/wget healthchecks, and Python TLS server contexts stay quiet.
  *
  * Rules:
  *
@@ -207,26 +181,30 @@ function pyArmIsOptOut(head, elseArm) {
   return elseArm ? !optOutWhenTrue : optOutWhenTrue;
 }
 const PY_CERT_NONE_RE = /\bssl\.CERT_NONE\b|cert_reqs\s*=\s*['"]CERT_NONE['"]/;
-const PY_DISABLE_WARNINGS_RE =
-  /\burllib3\.disable_warnings\s*\([^)]*InsecureRequestWarning/;
+const PY_CERT_NONE_CMP_RE = /(?:==|!=|\bis\b)\s*ssl\.CERT_NONE\b|^\s*assert\b/;
+const PY_SERVER_CTX_RE = /\b(?:PROTOCOL_TLS_SERVER|Purpose\.CLIENT_AUTH)\b/;
+const PY_DISABLE_WARNINGS_RE = /\burllib3\.disable_warnings\s*\([^)]*InsecureRequestWarning/;
+function isPyServerCtx(lines, idx) {
+  return lines.slice(Math.max(0, idx - 6), idx + 1).some((l) => PY_SERVER_CTX_RE.test(l));
+}
 
 // ---- Configuration and shell files (rule `tls-security:config-bypass`) ----
-//
-// The same bypass written outside source code: `export NODE_TLS_REJECT_UNAUTHORIZED=0`
-// in a script, `NODE_TLS_REJECT_UNAUTHORIZED=0` in a .env, `ENV` in a Dockerfile,
-// a CI `env:` block, a systemd `Environment=` line, `curl -k`, `wget
-// --no-check-certificate`, `git -c http.sslVerify=false`. A comment and a test
-// path (src/core/test-paths.js, via `_isTestPath`) stay quiet.
 const CONFIG_ENV_RULES = [
   { name: 'NODE_TLS_REJECT_UNAUTHORIZED', bad: /^0$/ },
   { name: 'PYTHONHTTPSVERIFY', bad: /^0$/ },
-  { name: 'GIT_SSL_NO_VERIFY', bad: /^(?!$)/ }, // git: set to any value disables verification
+  { name: 'GIT_SSL_NO_VERIFY', bad: /^(?!$)/ },
 ];
 const CONFIG_CLI_RULES = [
-  { re: /\bcurl\b[^|;&\n]*?\s(?:--insecure\b|-[A-Za-z]*k[A-Za-z]*(?=\s|$))/, what: '`curl -k` / `--insecure`' },
-  { re: /\bwget\b[^|;&\n]*?\s--no-check-certificate\b/, what: '`wget --no-check-certificate`' },
+  { re: /\bcurl\b[^|;&\n]*?\s(?:--insecure\b|-[A-Za-z]*k[A-Za-z]*(?=\s|$))/, what: '`curl -k` / `--insecure`', loopbackOk: true },
+  { re: /\bwget\b[^|;&\n]*?\s--no-check-certificate\b/, what: '`wget --no-check-certificate`', loopbackOk: true },
   { re: /\bgit\b[^|;&\n]*?\bhttp\.sslVerify(?:\s*=\s*|\s+)["']?(?:false|0|no|off)\b/i, what: '`git ... http.sslVerify=false`' },
 ];
+const URL_HOST_RE = /:\/{2}([^\s"'`<>|;&]+)/g;
+const LOOPBACK_HOST_RE = /^(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?:[:/?#]|$)/i;
+function targetsLoopbackOnly(code) {
+  const hosts = [...code.matchAll(URL_HOST_RE)].map((m) => m[1]);
+  return hosts.length > 0 && hosts.every((h) => LOOPBACK_HOST_RE.test(h));
+}
 
 /** Which kind of configuration file is this, or null? Shell is decided by the engine's one shell predicate. */
 function configKind(abs, rel) {
@@ -261,8 +239,8 @@ function configLineHits(code, kind) {
     }
   }
   if (!command) return hits;
-  for (const { re, what } of CONFIG_CLI_RULES) {
-    if (re.test(live)) hits.push({ id: 'config-bypass', message: `${what} turns TLS certificate validation off for that command. MITM risk.` });
+  for (const { re, what, loopbackOk } of CONFIG_CLI_RULES) {
+    if (re.test(live) && !(loopbackOk && targetsLoopbackOnly(code))) hits.push({ id: 'config-bypass', message: `${what} turns TLS certificate validation off for that command. MITM risk.` });
   }
   return hits;
 }
@@ -532,7 +510,7 @@ class TlsSecurityModule extends BaseModule {
         });
         issues += 1;
       }
-      if (PY_CHECK_HOSTNAME_FALSE_RE.test(codeLine) && !this._inPyOptOutBranch(lines, i)) {
+      if (PY_CHECK_HOSTNAME_FALSE_RE.test(codeLine) && !this._inPyOptOutBranch(lines, i) && !isPyServerCtx(lines, i)) {
         result.addCheck(`tls-security:py-check-hostname-false:${rel}:${i + 1}`, false, {
           severity: errSev,
           message: '`.check_hostname = False` disables hostname validation. An attacker\'s valid cert for a different domain will pass.',
@@ -541,7 +519,7 @@ class TlsSecurityModule extends BaseModule {
         });
         issues += 1;
       }
-      if (PY_CERT_NONE_RE.test(codeLine) && !this._inPyOptOutBranch(lines, i)) {
+      if (PY_CERT_NONE_RE.test(codeLine) && !PY_CERT_NONE_CMP_RE.test(codeLine) && !this._inPyOptOutBranch(lines, i) && !isPyServerCtx(lines, i)) {
         result.addCheck(`tls-security:py-cert-none:${rel}:${i + 1}`, false, {
           severity: errSev,
           message: '`ssl.CERT_NONE` / `cert_reqs=\'CERT_NONE\'` disables cert validation — any cert (or no cert) is accepted.',
