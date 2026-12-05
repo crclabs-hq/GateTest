@@ -74,7 +74,9 @@ test("the header offers no Install Merjax action (GT-D.2)", async ({ page }, tes
   await mockSalesStatusPaused(page);
   await gotoInTheme(page, "/", theme);
 
-  const scope = width === 1440 ? page.getByRole("banner") : await openMobileMenu(page);
+  // On a phone the header's actions are the whole menu dialog: its CTA sits below the nav (NavMobileSheet).
+  if (width !== 1440) await openMobileMenu(page);
+  const scope = width === 1440 ? page.getByRole("banner") : page.getByRole("dialog", { name: "Menu", exact: true });
   await expect(scope.getByRole("link", { name: "Install Merjax" })).toHaveCount(0);
   await expect(scope.locator(`a[href="${GLUECRON_DOOR_PATH}"]`)).toHaveCount(0);
   await expect(scope.getByText("Not available yet")).toHaveCount(0);

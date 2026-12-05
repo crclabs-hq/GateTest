@@ -32,7 +32,6 @@ import {
 
 // The three bounded internal calls and the shared tick deadline (30 s / 30 s /
 // 25 s caps inside one 50 s deadline; see the lib for the reasoning).
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const tickCalls = require("@/app/lib/watch-tick-calls") as {
   createDeadline: (opts?: { totalMs?: number }) => { remaining: () => number };
   TICK_TOTAL_MS: number;
@@ -40,6 +39,8 @@ const tickCalls = require("@/app/lib/watch-tick-calls") as {
   RETENTION_CAP_MS: number;
   DIAGNOSIS_MIN_MS: number;
   FIX_ROUTE_BUDGET_S: number;
+  NO_SERVER_AI: string;
+  fixNotChecked: (d: { env: Record<string, string | undefined>; checkSpend: () => Promise<{ allowed: boolean; reason: string }>; describe: (s: never) => { code: string; message: string } }) => Promise<{ code: string; message: string; reason: string } | null>;
   fixRequestInFlight: (sql: unknown, watchId: number) => Promise<boolean>;
   runWithBudget: <T>(
     fn: (signal: AbortSignal) => Promise<T>,
@@ -58,15 +59,12 @@ type ScanOutcome = ScanResult | null | { notChecked: string; notAttempted?: bool
 
 // Resolved through engine-models so GATETEST_CHEAP_MODEL reaches this
 // route — it was an inline literal, invisible to the override (KI #78).
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { CHEAP_MODEL } = require("@/app/lib/engine-models") as { CHEAP_MODEL: string };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { apiUrl: (r?: string) => string; apiVersion: () => string };
 
 // Usage Doctrine Meter 3 (CLAUDE.md, Craig 2026-09-16) — this tick fires
 // automatically on a schedule, on OUR Anthropic key. One daily ceiling
 // shared by every automatic caller; see website/app/lib/server-spend-guard.js.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { checkServerSpend, recordServerSpend, describeNotChecked, AUTOMATIC_CALLER_HEADER, WATCH_AUTO_FIX_CALLER } = require("@/app/lib/server-spend-guard") as {
   AUTOMATIC_CALLER_HEADER: string;
   WATCH_AUTO_FIX_CALLER: string;
@@ -427,16 +425,17 @@ export async function GET(req: NextRequest) {
 
       const critical = anomalies.some((a) => a.severity === "critical");
       const diagnosisHasTime = callDeps.deadline.remaining() >= tickCalls.DIAGNOSIS_MIN_MS;
-      if (critical && !diagnosisHasTime && diagnosesUsed < MAX_DIAGNOSES_PER_TICK && process.env.ANTHROPIC_API_KEY) {
-        // Not enough of the tick left for a 15 s diagnosis: skipped, and said so.
-        diagnosesSkippedForTime++;
+      const serverKey = Boolean(process.env.ANTHROPIC_API_KEY);
+      if (critical && (!diagnosisHasTime || !serverKey) && diagnosesUsed < MAX_DIAGNOSES_PER_TICK) {
+        // No server AI key, or not enough of the tick left for a 15 s diagnosis: skipped, and said so.
+        if (serverKey) diagnosesSkippedForTime++;
         await sql`
           INSERT INTO heal_history (watch_id, action, status, details, completed_at)
           VALUES (${watch.id}, 'diagnosis', 'skipped',
-                  ${JSON.stringify({ target: watch.target, reason: "tick time budget: less than a diagnosis budget left" })}, NOW())
+                  ${JSON.stringify({ target: watch.target, reason: serverKey ? "tick time budget: less than a diagnosis budget left" : tickCalls.NO_SERVER_AI })}, NOW())
         `;
       }
-      if (critical && diagnosisHasTime && diagnosesUsed < MAX_DIAGNOSES_PER_TICK && process.env.ANTHROPIC_API_KEY) {
+      if (critical && diagnosisHasTime && diagnosesUsed < MAX_DIAGNOSES_PER_TICK && serverKey) {
         const spendCheck = await checkServerSpend({ sql });
         if (!spendCheck.allowed) {
           console.warn(`[watches/tick] diagnosis skipped — server spend guard: ${spendCheck.reason}`);
@@ -513,8 +512,8 @@ export async function GET(req: NextRequest) {
       }
       try {
         const fixableIssues = extractFixableIssues(result.modules);
-        const fixSpend = fixableIssues.length > 0 && process.env.ANTHROPIC_API_KEY
-          ? await checkServerSpend({ sql })
+        const fixSkip = fixableIssues.length > 0
+          ? await tickCalls.fixNotChecked({ env: process.env, checkSpend: () => checkServerSpend({ sql }), describe: describeNotChecked })
           : null;
         const fixInFlight = fixableIssues.length > 0
           ? await tickCalls.fixRequestInFlight(sql, watch.id).catch(() => false)
@@ -541,17 +540,16 @@ export async function GET(req: NextRequest) {
             VALUES (${watch.id}, 'auto_fix_pr', 'skipped',
                     ${JSON.stringify({ reason: "an earlier fix request for this watch may still be running", issuesFound: fixableIssues.length, fixRouteBudgetSeconds: tickCalls.FIX_ROUTE_BUDGET_S })}, NOW())
           `;
-        } else if (fixSpend && !fixSpend.allowed) {
-          // Daily server-key ceiling (Usage Doctrine Meter 3): the scan above
+        } else if (fixSkip) {
+          // No server key, or the daily ceiling (Usage Doctrine Meter 3): the scan above
           // already ran and was recorded; only the AI fix step is skipped,
           // and the skip is written down, never silent. The spend of a fix
           // that does run is booked by /api/scan/fix (server-key calls only).
-          const { code, message } = describeNotChecked(fixSpend);
-          console.warn(`[watches/tick] auto-fix skipped — server spend guard: ${fixSpend.reason}`);
+          console.warn(`[watches/tick] auto-fix skipped: ${fixSkip.reason}`);
           await sql`
             INSERT INTO heal_history (watch_id, action, status, details, completed_at)
             VALUES (${watch.id}, 'auto_fix_pr', 'skipped',
-                    ${JSON.stringify({ reason: code, notChecked: message, issuesFound: fixableIssues.length })}, NOW())
+                    ${JSON.stringify({ reason: fixSkip.code, notChecked: fixSkip.message, issuesFound: fixableIssues.length })}, NOW())
           `;
         } else {
           // The automatic-caller header names this call as automatic so
