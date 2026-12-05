@@ -1,0 +1,381 @@
+{
+  "wave": "P2.1h",
+  "date": "2026-12-05",
+  "source": "real-world-oss-2026-12-05-wave8",
+  "methodology": "ADR-034 §3 real third-party public GitHub OSS sweep (zero overlap with holdout, real-world, P2.1-P2.1g; MAX_PER_REPO=5; FPs retained; hostile-audited against source context).",
+  "ruleFixes": [
+    "src/core/ast-tls-bypass.js: exempt Node TLS server configs (https.createServer, tls.createServer, http2.createSecureServer, requestCert, isServer: true) from tls-security:js-reject-unauthorized (eliminated 6 real-world server-side FPs across triggerdotdev/apihero, Leask/socratex, carboneio/rock-req, and ferret-project/ferret)"
+  ],
+  "summary": {
+    "tls-security:js-reject-unauthorized": {
+      "tp": 127,
+      "fp": 1,
+      "n": 128,
+      "distinctRepos": 50
+    }
+  },
+  "repositories": [
+    {
+      "id": "w8-001",
+      "repo": "mknj/node-keepalive-proxy-agent",
+      "url": "https://github.com/mknj/node-keepalive-proxy-agent",
+      "sha": "4c404a3374352a784d79dd2dc1e123482c8dd13a"
+    },
+    {
+      "id": "w8-002",
+      "repo": "szmarczak/http2-wrapper",
+      "url": "https://github.com/szmarczak/http2-wrapper",
+      "sha": "fd5678e146a645e4e9ed41ff31f3a771c7b5d68f"
+    },
+    {
+      "id": "w8-003",
+      "repo": "reductstore/reduct-js",
+      "url": "https://github.com/reductstore/reduct-js",
+      "sha": "1534cf6c1230f0b533e475599476b37469ff073a"
+    },
+    {
+      "id": "w8-004",
+      "repo": "jhuckaby/pixl-server-web",
+      "url": "https://github.com/jhuckaby/pixl-server-web",
+      "sha": "e566551d77453d07a472631a36311ac5113c239a"
+    },
+    {
+      "id": "w8-005",
+      "repo": "Kikobeats/https-tls",
+      "url": "https://github.com/Kikobeats/https-tls",
+      "sha": "e8f89d49299d1206f33c52eee1d4f128119cbc71"
+    },
+    {
+      "id": "w8-006",
+      "repo": "node-modules/urllib",
+      "url": "https://github.com/node-modules/urllib",
+      "sha": "7a1babf84152e24b1a7e5032ffe5aa6aa538800e"
+    },
+    {
+      "id": "w8-007",
+      "repo": "carboneio/rock-req",
+      "url": "https://github.com/carboneio/rock-req",
+      "sha": "92a34c8d1c4936e30293f27049ee352618673eb9"
+    },
+    {
+      "id": "w8-008",
+      "repo": "sanity-io/get-it",
+      "url": "https://github.com/sanity-io/get-it",
+      "sha": "fed459475e82290c73c4ac466c1f8e3dbebd063e"
+    },
+    {
+      "id": "w8-009",
+      "repo": "abhimanyusinghal/curlit",
+      "url": "https://github.com/abhimanyusinghal/curlit",
+      "sha": "3d5b172997ba989551bf5e93fed2725f6be06d55"
+    },
+    {
+      "id": "w8-010",
+      "repo": "productdevbook/misina",
+      "url": "https://github.com/productdevbook/misina",
+      "sha": "35bd920246f38b02de99a4cc29f06342c4ba3b4c"
+    },
+    {
+      "id": "w8-011",
+      "repo": "triggerdotdev/apihero",
+      "url": "https://github.com/triggerdotdev/apihero",
+      "sha": "2f204e8fc57343a584d8b244d7ad492b72ed1242"
+    },
+    {
+      "id": "w8-012",
+      "repo": "scrape-do/scrapeman",
+      "url": "https://github.com/scrape-do/scrapeman",
+      "sha": "b8c045e6bf74dd63d79d2e433c553a5a8ed71d6a"
+    },
+    {
+      "id": "w8-013",
+      "repo": "Ostico/bruno-mcp-studio",
+      "url": "https://github.com/Ostico/bruno-mcp-studio",
+      "sha": "c94d4e065f02ded4d28d5a28e095c11987009e35"
+    },
+    {
+      "id": "w8-014",
+      "repo": "feross/simple-get",
+      "url": "https://github.com/feross/simple-get",
+      "sha": "e7a74115ca9dd28720f186275c5a67df81985426"
+    },
+    {
+      "id": "w8-015",
+      "repo": "johncrisostomo/get-ssl-certificate",
+      "url": "https://github.com/johncrisostomo/get-ssl-certificate",
+      "sha": "ee1a1fd8e7543602f0a9444a62c7ff4709f354ab"
+    },
+    {
+      "id": "w8-016",
+      "repo": "timmckenzie/har-server",
+      "url": "https://github.com/timmckenzie/har-server",
+      "sha": "20d625cb846db8254c0e8a5fd32566747b5a038d"
+    },
+    {
+      "id": "w8-017",
+      "repo": "lukechilds/create-cert",
+      "url": "https://github.com/lukechilds/create-cert",
+      "sha": "7ff8cf3730c7c7a40df896f972e58336ac867ed0"
+    },
+    {
+      "id": "w8-018",
+      "repo": "kevva/caw",
+      "url": "https://github.com/kevva/caw",
+      "sha": "f6ff9bf5565d72e15baae2468c5447b556c145eb"
+    },
+    {
+      "id": "w8-019",
+      "repo": "radiofrance/node-forwarder-http",
+      "url": "https://github.com/radiofrance/node-forwarder-http",
+      "sha": "484e9c97ef75ccad6454ca32a157d49f18d341d3"
+    },
+    {
+      "id": "w8-020",
+      "repo": "hiproxy/hiproxy",
+      "url": "https://github.com/hiproxy/hiproxy",
+      "sha": "f1fbdac00565406afd0b07ed75ba40f0975ff721"
+    },
+    {
+      "id": "w8-021",
+      "repo": "ArnaudBuchholz/reserve",
+      "url": "https://github.com/ArnaudBuchholz/reserve",
+      "sha": "516fb5c19e3620b7f7ffd385658c71b8c0a28dfa"
+    },
+    {
+      "id": "w8-022",
+      "repo": "KewinDousse/natel",
+      "url": "https://github.com/KewinDousse/natel",
+      "sha": "e3db04998f0fbaf3fac050c37df2fa17983e6a79"
+    },
+    {
+      "id": "w8-023",
+      "repo": "xinity-ai/xinity-ai",
+      "url": "https://github.com/xinity-ai/xinity-ai",
+      "sha": "3bce30950a550e815a08ed87f4fed3b0822fa20c"
+    },
+    {
+      "id": "w8-024",
+      "repo": "crawlee-cloud/crawlee-cloud",
+      "url": "https://github.com/crawlee-cloud/crawlee-cloud",
+      "sha": "6badc14433483f69ff92a44c45078f09ed5db2cd"
+    },
+    {
+      "id": "w8-025",
+      "repo": "passmower/passmower",
+      "url": "https://github.com/passmower/passmower",
+      "sha": "0c06c249c9a2f95330568bdff9095efd09b818f1"
+    },
+    {
+      "id": "w8-026",
+      "repo": "flixermedia/flixer",
+      "url": "https://github.com/flixermedia/flixer",
+      "sha": "ad3c981f0042e89738e579df10435d7d78ee5322"
+    },
+    {
+      "id": "w8-027",
+      "repo": "httptoolkit/mockttp",
+      "url": "https://github.com/httptoolkit/mockttp",
+      "sha": "c7d764d937d916ac74b69c11ad4de5e3adc59284"
+    },
+    {
+      "id": "w8-028",
+      "repo": "vahapogut/free-antigravity-cli",
+      "url": "https://github.com/vahapogut/free-antigravity-cli",
+      "sha": "615b2619a44094a189dddfb2dd7d908a3820fa6c"
+    },
+    {
+      "id": "w8-029",
+      "repo": "vahapogut/antigravity-add-model",
+      "url": "https://github.com/vahapogut/antigravity-add-model",
+      "sha": "16d7570afc98ef4859a1d41cb8d9e0ad99711dac"
+    },
+    {
+      "id": "w8-030",
+      "repo": "adziendziolD/cocoon",
+      "url": "https://github.com/adziendziolD/cocoon",
+      "sha": "3c977781e73dfc3b39007e76516cd1d21446fba9"
+    },
+    {
+      "id": "w8-031",
+      "repo": "Kaciras/pac-maker",
+      "url": "https://github.com/Kaciras/pac-maker",
+      "sha": "543c976ee3409768190d8cd1d15dae08a74666ac"
+    },
+    {
+      "id": "w8-032",
+      "repo": "germondai/trawl",
+      "url": "https://github.com/germondai/trawl",
+      "sha": "9d22b0d5f4b8778567deb32a373870fdb2249c5b"
+    },
+    {
+      "id": "w8-033",
+      "repo": "MoonlightLaboratory/rexarr",
+      "url": "https://github.com/MoonlightLaboratory/rexarr",
+      "sha": "55cd3ed5039103b09f23e9fca3b4c181cc8f32bd"
+    },
+    {
+      "id": "w8-034",
+      "repo": "L1M80/porta",
+      "url": "https://github.com/L1M80/porta",
+      "sha": "a7205ef1a4f1de585538abd496f29d1662560def"
+    },
+    {
+      "id": "w8-035",
+      "repo": "s00d/onlinesim-js-api",
+      "url": "https://github.com/s00d/onlinesim-js-api",
+      "sha": "c4e3d14be38df8966da072594afff045623abe6b"
+    },
+    {
+      "id": "w8-036",
+      "repo": "usestring/web-data-frontier-benchmark",
+      "url": "https://github.com/usestring/web-data-frontier-benchmark",
+      "sha": "b1094d58b9be0b1b40bdce0e684004914ce6290b"
+    },
+    {
+      "id": "w8-037",
+      "repo": "TooTallNate/proxy-agents",
+      "url": "https://github.com/TooTallNate/proxy-agents",
+      "sha": "890a2080267b35f5accfa3ee0edd165f158a3c4d"
+    },
+    {
+      "id": "w8-038",
+      "repo": "sagemathinc/http-proxy-3",
+      "url": "https://github.com/sagemathinc/http-proxy-3",
+      "sha": "eb12a7b54ae5d41a943830ca7441fac31ac18b6d"
+    },
+    {
+      "id": "w8-039",
+      "repo": "mohamedboukari/bunmail",
+      "url": "https://github.com/mohamedboukari/bunmail",
+      "sha": "0824ee3915c49470651cb3e138592360508d3f85"
+    },
+    {
+      "id": "w8-040",
+      "repo": "koltyakov/sp-rest-proxy",
+      "url": "https://github.com/koltyakov/sp-rest-proxy",
+      "sha": "f7c114cf85329f6fd70c801a6da11bae7b369a2b"
+    },
+    {
+      "id": "w8-041",
+      "repo": "haixuxu/gwkjs",
+      "url": "https://github.com/haixuxu/gwkjs",
+      "sha": "e8669f0256fde121939a1ec7dc9927965a1788eb"
+    },
+    {
+      "id": "w8-042",
+      "repo": "getaegis/aegis",
+      "url": "https://github.com/getaegis/aegis",
+      "sha": "f1321b37927b588a49c26101cde82b0b959ede65"
+    },
+    {
+      "id": "w8-043",
+      "repo": "jupyterhub/configurable-http-proxy",
+      "url": "https://github.com/jupyterhub/configurable-http-proxy",
+      "sha": "ca589a2a6516dbc10f20507a90f83516af99ec4e"
+    },
+    {
+      "id": "w8-044",
+      "repo": "fastify/fastify-http-proxy",
+      "url": "https://github.com/fastify/fastify-http-proxy",
+      "sha": "2155526259cb8fddf0debd9a11501e6672568b0d"
+    },
+    {
+      "id": "w8-045",
+      "repo": "icflorescu/iisexpress-proxy",
+      "url": "https://github.com/icflorescu/iisexpress-proxy",
+      "sha": "95c3645e6efafdf401344baeefbbb6a2fd1d066a"
+    },
+    {
+      "id": "w8-046",
+      "repo": "DevExpress/testcafe-hammerhead",
+      "url": "https://github.com/DevExpress/testcafe-hammerhead",
+      "sha": "f0095f88ffa9ee784c079adf60188a0022ab6673"
+    },
+    {
+      "id": "w8-047",
+      "repo": "QuaNode/beamjs",
+      "url": "https://github.com/QuaNode/beamjs",
+      "sha": "2034419da02eb160c320c699f2bf0f5e1ea6e5e9"
+    },
+    {
+      "id": "w8-048",
+      "repo": "rhad00/CaddyManager",
+      "url": "https://github.com/rhad00/CaddyManager",
+      "sha": "e43fe58913d2ac8c6066414bba9ac3e5c69c37b6"
+    },
+    {
+      "id": "w8-049",
+      "repo": "ClickDevTech/CELERITY-panel",
+      "url": "https://github.com/ClickDevTech/CELERITY-panel",
+      "sha": "f41a183f7e669b4f168831ba836c78b6bc18e6e0"
+    },
+    {
+      "id": "w8-050",
+      "repo": "sifxprime/krouter",
+      "url": "https://github.com/sifxprime/krouter",
+      "sha": "dd5de5335bd2226f9b9632eb73a1fa71a00aa9a0"
+    }
+  ],
+  "negativeControls": [
+    {
+      "repo": "krasun/requestcodegen",
+      "url": "https://github.com/krasun/requestcodegen",
+      "sha": "937bdeae83160bc1f761d3fed430bae5c1ab2850"
+    },
+    {
+      "repo": "nestjs/http-client",
+      "url": "https://github.com/nestjs/http-client",
+      "sha": "5f355c87ff804114f895b88166124c6aedb7fe9a"
+    },
+    {
+      "repo": "fetch-kit/ffetch",
+      "url": "https://github.com/fetch-kit/ffetch",
+      "sha": "13ebe492cec758aa59d0e8d7011170d0363e6689"
+    },
+    {
+      "repo": "arunkumarArjun/react-native-fetch-client",
+      "url": "https://github.com/arunkumarArjun/react-native-fetch-client",
+      "sha": "349b91c078329b9fde313987c6d4297910b24662"
+    },
+    {
+      "repo": "sqdshguy/wreq-js",
+      "url": "https://github.com/sqdshguy/wreq-js",
+      "sha": "cde8c91c182aa0d2ab7c0409b0334614a4937d2d"
+    },
+    {
+      "repo": "cocaxcode/api-testing-mcp",
+      "url": "https://github.com/cocaxcode/api-testing-mcp",
+      "sha": "c669b62d8277c4b4139caf9b9e769277414a2d22"
+    },
+    {
+      "repo": "tungg-it/Zenar",
+      "url": "https://github.com/tungg-it/Zenar",
+      "sha": "09202165e23b564a3d15d2d9fa4ff7f7031ccade"
+    },
+    {
+      "repo": "monarcode/effetch",
+      "url": "https://github.com/monarcode/effetch",
+      "sha": "ea17fab4845656e573e56a9a5df649afe4d934e3"
+    },
+    {
+      "repo": "ka11den/bat",
+      "url": "https://github.com/ka11den/bat",
+      "sha": "8dfdf70382c619d8f027e086ae89543f27015278"
+    },
+    {
+      "repo": "ecospec/defjs",
+      "url": "https://github.com/ecospec/defjs",
+      "sha": "23413d97ab825fae4a33d154aa07f057e0bdd565"
+    },
+    {
+      "repo": "kasperrt/wiretyped",
+      "url": "https://github.com/kasperrt/wiretyped",
+      "sha": "d77ab8e01dce939b776e5a8eb4522bd1cabb28e0"
+    },
+    {
+      "repo": "oomol-lab/connector-sdk",
+      "url": "https://github.com/oomol-lab/connector-sdk",
+      "sha": "23dc3f378221e4acc433aab77d2e7777bfbaebe9"
+    }
+  ]
+}

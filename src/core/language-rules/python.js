@@ -94,6 +94,64 @@ function bareExceptReraises(ctx) {
   return null;
 }
 
+/**
+ * Detect a mutable default argument (`= []`, `= {}`, `= set()`, etc.) on a
+ * top-level `def` parameter only (depth 0 inside `def name(...)`). Nested
+ * keyword defaults inside framework markers such as FastAPI `Body(default={})`
+ * or Pydantic `Field(default=[])` sit at depth > 0 and are not Python
+ * function-parameter defaults.
+ */
+const MUTABLE_DEFAULT_VAL_RE = /^\s*(?:\[\]|\{\}|(?:list|dict|set|bytearray|(?:collections\.)?(?:defaultdict|OrderedDict|deque))\(\s*\))/;
+function mutableDefaultArg(ctx) {
+  const m = /\bdef\s+\w+\s*\(/.exec(ctx.masked);
+  if (!m) return false;
+  let depth = 0;
+  for (let i = m.index + m[0].length; i < ctx.masked.length; i += 1) {
+    const ch = ctx.masked[i];
+    if (ch === '(' || ch === '[' || ch === '{') depth += 1;
+    else if (ch === ')' || ch === ']' || ch === '}') {
+      if (depth === 0) return false;
+      depth -= 1;
+    } else if (ch === '=' && depth === 0 && ctx.masked[i - 1] !== '=' && ctx.masked[i + 1] !== '=') {
+      if (MUTABLE_DEFAULT_VAL_RE.test(ctx.masked.slice(i + 1))) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Match `subprocess.call/run/...` directly, or bare `call/run/...` ONLY when
+ * the file imports from `subprocess` (so `from unittest.mock import call`
+ * assertions like `call(f"...", shell=True)` never false-positive).
+ * Also exempt commands whose only dynamic operand is wrapped in `shlex.quote(...)`.
+ */
+function shellInjection(ctx) {
+  const hasOs = formattedCall(ctx, OS_SHELL_RE);
+  let hasSub = false;
+  if (!hasOs && /\bshell\s*=\s*True\b/.test(ctx.masked) && formattedCall(ctx, SHELL_CALL_RE)) {
+    const qualified = /\bsubprocess\.(?:call|run|Popen|check_call|check_output)\s*\(/.test(ctx.masked);
+    if (qualified) {
+      hasSub = true;
+    } else {
+      const src = ctx.maskedLines.join('\n');
+      hasSub = /\bfrom\s+subprocess\s+import\b/.test(src);
+    }
+  }
+  if (!hasOs && !hasSub) return false;
+  // Exempt `"cmd " + shlex.quote(x)` when every dynamic concat operand is shlex.quote/pipes.quote.
+  if (/\b(?:shlex|pipes)\.quote\s*\(/.test(ctx.masked)) {
+    const callStart = ctx.masked.search(/\b(?:os\.(?:system|popen)|(?:subprocess\.)?(?:call|run|Popen|check_call|check_output))\s*\(/);
+    if (callStart >= 0) {
+      const openParen = ctx.masked.indexOf('(', callStart);
+      const args = callArguments(ctx, openParen);
+      const firstArg = args.split(',')[0] || '';
+      const stripped = firstArg.replace(/\b(?:shlex|pipes)\.quote\s*\([^()]*\)/g, '""');
+      if (!/[A-Za-z_]/.test(stripped)) return false;
+    }
+  }
+  return true;
+}
+
 const PYTHON_SPEC = {
   name: 'python',
   displayName: 'Python',
@@ -127,7 +185,7 @@ const PYTHON_SPEC = {
     // and `{}` (the Hitchhiker's Guide "Mutable Default Arguments" gotcha);
     // the old rule saw only the bracket forms.
     { name: 'mutable-default',
-      pattern: /\bdef\s+\w+\s*\([^)]*=\s*(?:\[\]|\{\}|(?:list|dict|set|bytearray|(?:collections\.)?(?:defaultdict|OrderedDict|deque))\(\s*\))/,
+      detect: mutableDefaultArg,
       severity: 'warning',
       message: 'Mutable default argument — shared across calls, common bug source',
       suggestion: 'Use `None` as the default and construct the mutable inside the function.' },
@@ -167,8 +225,7 @@ const PYTHON_SPEC = {
     // always use one; subprocess only with shell=True. A constant string or
     // an argument list cannot be injected into.
     { name: 'shell-injection', severity: 'error',
-      detect: (ctx) => formattedCall(ctx, OS_SHELL_RE)
-        || (/\bshell\s*=\s*True\b/.test(ctx.masked) && formattedCall(ctx, SHELL_CALL_RE)),
+      detect: shellInjection,
       message: 'Formatted command string run through a shell — command injection risk (CWE-78)',
       suggestion: 'Pass an argument list without shell=True: subprocess.run(["tar", "xf", path]).' },
   ],

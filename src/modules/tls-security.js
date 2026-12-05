@@ -92,7 +92,7 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { isShellScript } = require('../core/shell-files');
-const { stripLineLiterals } = require('../core/source-strip');
+const { stripLineLiterals, stripPythonStringsAndComments } = require('../core/source-strip');
 const { analyzeJsTlsBypasses } = require('../core/ast-tls-bypass');
 
 const JS_EXTS = new Set([
@@ -206,7 +206,6 @@ function pyArmIsOptOut(head, elseArm) {
   const optOutWhenTrue = PY_INSECURE_COND_RE.test(head) ? !negated : negated;
   return elseArm ? !optOutWhenTrue : optOutWhenTrue;
 }
-const PY_CERT_NONE_RE = /\bssl\.CERT_NONE\b|cert_reqs\s*=\s*['"]CERT_NONE['"]/;
 const PY_DISABLE_WARNINGS_RE =
   /\burllib3\.disable_warnings\s*\([^)]*InsecureRequestWarning/;
 
@@ -484,33 +483,15 @@ class TlsSecurityModule extends BaseModule {
     const errSev = isTest ? 'warning' : 'error';
     const warnSev = isTest ? 'info' : 'warning';
     const lines = text.split(/\r?\n/);
+    // Mask Python strings, triple-quoted docstrings (including assigned ones),
+    // and `#` comments with the shared lexer so literal text never fires.
+    const maskedLines = stripPythonStringsAndComments(text).split(/\r?\n/);
     let issues = 0;
-    let inDocstring = false;
-    let docQuote = null;
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
-
-      if (inDocstring) {
-        if (line.includes(docQuote)) {
-          inDocstring = false;
-          docQuote = null;
-        }
-        continue;
-      }
-      const md = line.match(/^\s*(["']{3})/);
-      if (md) {
-        const rest = line.slice(line.indexOf(md[1]) + 3);
-        if (!rest.includes(md[1])) {
-          inDocstring = true;
-          docQuote = md[1];
-          continue;
-        }
-      }
-
-      let codeLine = line;
-      const hashIdx = this._findUnquotedHash(codeLine);
-      if (hashIdx !== -1) codeLine = codeLine.slice(0, hashIdx);
+      const codeLine = maskedLines[i] || '';
+      if (!codeLine.trim()) continue;
 
       if (this._suppressed(lines, i)) continue;
 
@@ -541,7 +522,12 @@ class TlsSecurityModule extends BaseModule {
         });
         issues += 1;
       }
-      if (PY_CERT_NONE_RE.test(codeLine) && !this._inPyOptOutBranch(lines, i)) {
+      // `cert_reqs='CERT_NONE'` has a string literal value that masking blanks;
+      // verify `cert_reqs = "..."` sits in real code on the masked line and
+      // confirm the `'CERT_NONE'` value on the raw line.
+      const certNoneMatch = /\bssl\.CERT_NONE\b/.test(codeLine)
+        || (/\bcert_reqs\s*=\s*['"]\s*['"]/.test(codeLine) && /\bcert_reqs\s*=\s*['"]CERT_NONE['"]/.test(line));
+      if (certNoneMatch && !this._inPyOptOutBranch(lines, i)) {
         result.addCheck(`tls-security:py-cert-none:${rel}:${i + 1}`, false, {
           severity: errSev,
           message: '`ssl.CERT_NONE` / `cert_reqs=\'CERT_NONE\'` disables cert validation — any cert (or no cert) is accepted.',

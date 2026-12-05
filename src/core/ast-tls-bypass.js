@@ -150,6 +150,51 @@ function hasHandshakeInspection(root) {
   return found;
 }
 
+const SERVER_CALLEE_NAMES = new Set([
+  'createServer',
+  'createSecureServer',
+  'createHttpsServer',
+  'createTlsServer',
+  'Server',
+]);
+
+function calleeNameOf(node) {
+  if (!node) return null;
+  const c = node.callee;
+  if (!c) return null;
+  if (c.type === 'Identifier') return c.name;
+  if (c.type === 'MemberExpression' && !c.computed && c.property && c.property.type === 'Identifier') {
+    return c.property.name;
+  }
+  return null;
+}
+
+/**
+ * In Node.js `https.createServer` / `tls.createServer` / `http2.createSecureServer`
+ * (and server `TLSSocket` options carrying `isServer: true` or `requestCert`),
+ * `rejectUnauthorized: false` configures optional client mTLS authentication
+ * rather than disabling outbound server-certificate verification.
+ */
+function isTlsServerConfig(ancestors, env) {
+  const obj = ancestors[ancestors.length - 1];
+  if (obj && obj.type === 'ObjectExpression') {
+    for (const prop of obj.properties || []) {
+      if (prop.type !== 'Property') continue;
+      const key = propKeyName(prop, env);
+      if (key === 'requestCert') return true;
+      if (key === 'isServer' && evalConst(prop.value, env) === true) return true;
+    }
+  }
+  for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+    const anc = ancestors[i];
+    if (anc.type === 'CallExpression' || anc.type === 'NewExpression') {
+      const name = calleeNameOf(anc);
+      return Boolean(name && SERVER_CALLEE_NAMES.has(name));
+    }
+  }
+  return false;
+}
+
 function isInsideTlsConnectCall(ancestors) {
   for (let i = ancestors.length - 1; i >= 0; i -= 1) {
     const anc = ancestors[i];
@@ -262,8 +307,9 @@ function analyzeJsTlsBypasses(code, filePath, options = {}) {
       if (k && BOOL_PROP_RULES.has(k)) {
         const rule = BOOL_PROP_RULES.get(k);
         if (evalConst(node.value, env) === rule.bad) {
-          if (rule.id === 'js-reject-unauthorized' && fileInspectsHandshake && isInsideTlsConnectCall(ancestors)) {
-            return;
+          if (rule.id === 'js-reject-unauthorized') {
+            if (fileInspectsHandshake && isInsideTlsConnectCall(ancestors)) return;
+            if (isTlsServerConfig(ancestors, env)) return;
           }
           emit(rule.id, node);
         }
