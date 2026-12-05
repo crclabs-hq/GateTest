@@ -30,6 +30,12 @@ const { sanitizeRecord, PUBLIC_FIGURE_SOURCES } = require("./scan-telemetry-sani
   PUBLIC_FIGURE_SOURCES: readonly string[];
 };
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { classListAvailable, CLASS_LIST_NOT_CHECKED } = require("../../../src/core/rule-identity") as {
+  classListAvailable: () => boolean;
+  CLASS_LIST_NOT_CHECKED: string;
+};
+
 const MAX_RECORDS_PER_BATCH = 500;
 
 // The table and its indexes are owned by website/migrations/schema (ADR-003); this store only asks
@@ -53,11 +59,11 @@ interface SanitizedScanRecord {
   totalErrors: number;
   totalWarnings: number;
   modules: Array<{ name: string; errors: number; warnings: number; soft: number; status: string }>;
-  rules: Array<{ id: string; fired: number; silenced: number }>;
+  rules: Array<{ id: string; fired: number; silenced: number; fixed?: number; dismissed?: number }>;
 }
 
 type SanitizeResult =
-  | { ok: true; record: SanitizedScanRecord }
+  | { ok: true; record: SanitizedScanRecord; rulesRefused: number }
   | { ok: false; reason: string };
 
 // sanitizeRecord is imported from ./scan-telemetry-sanitize (top of file) —
@@ -67,6 +73,8 @@ interface IngestResult {
   ok: boolean;
   accepted: number;
   rejected: number;
+  /** Rule ids that were not class ids: dropped, counted here and in the log, never stored. */
+  rulesRefused: number;
   reason?: string;
 }
 
@@ -76,32 +84,39 @@ interface IngestResult {
  */
 export async function recordScanBatch(rawRecords: unknown[]): Promise<IngestResult> {
   if (!Array.isArray(rawRecords) || rawRecords.length === 0) {
-    return { ok: false, accepted: 0, rejected: 0, reason: "empty-batch" };
+    return { ok: false, accepted: 0, rejected: 0, rulesRefused: 0, reason: "empty-batch" };
   }
+  if (!classListAvailable()) return { ok: false, accepted: 0, rejected: 0, rulesRefused: 0, reason: CLASS_LIST_NOT_CHECKED };
   if (rawRecords.length > MAX_RECORDS_PER_BATCH) {
-    return { ok: false, accepted: 0, rejected: rawRecords.length, reason: "batch-too-large" };
+    return { ok: false, accepted: 0, rejected: rawRecords.length, rulesRefused: 0, reason: "batch-too-large" };
   }
 
   const clean: SanitizedScanRecord[] = [];
   let rejected = 0;
+  let rulesRefused = 0;
   for (const raw of rawRecords) {
     const res = sanitizeRecord(raw);
-    if (res.ok) clean.push(res.record);
-    else rejected += 1;
+    if (res.ok) {
+      clean.push(res.record);
+      rulesRefused += res.rulesRefused;
+    } else rejected += 1;
   }
+  // Counts only: a refused id may be a customer's name.
+  // eslint-disable-next-line no-console
+  if (rulesRefused > 0) console.warn(`[scan-telemetry] refused ${rulesRefused} rule id(s) that are not class ids`);
 
-  if (clean.length === 0) return { ok: false, accepted: 0, rejected, reason: "all-rejected" };
+  if (clean.length === 0) return { ok: false, accepted: 0, rejected, rulesRefused, reason: "all-rejected" };
 
   if (!process.env.DATABASE_URL) {
     // Endpoint reachable, DB not configured yet (pre-Vapron). Accept-shaped
     // so the client can drop its buffer? No — report soft failure so the
     // client KEEPS buffering until persistence is real.
-    return { ok: false, accepted: 0, rejected, reason: "persistence-unavailable" };
+    return { ok: false, accepted: 0, rejected, rulesRefused, reason: "persistence-unavailable" };
   }
 
   try {
     const gate = await requireSchema(1);
-    if (!gate.ok) return { ok: false, accepted: 0, rejected, reason: `schema not checked: ${gate.reason}` };
+    if (!gate.ok) return { ok: false, accepted: 0, rejected, rulesRefused, reason: `schema not checked: ${gate.reason}` };
     const sql = getDb();
     for (const r of clean) {
       await sql`
@@ -112,11 +127,11 @@ export async function recordScanBatch(rawRecords: unknown[]): Promise<IngestResu
            ${r.totalErrors}, ${r.totalWarnings}, ${JSON.stringify(r.modules)}, ${JSON.stringify(r.rules || [])})
       `;
     }
-    return { ok: true, accepted: clean.length, rejected };
+    return { ok: true, accepted: clean.length, rejected, rulesRefused };
   } catch (err) {
     // eslint-disable-next-line no-console
     console.warn("[scan-telemetry] recordScanBatch failed:", (err as Error)?.message);
-    return { ok: false, accepted: 0, rejected, reason: loggedFailure("scan-telemetry", err, "persistence-failed") };
+    return { ok: false, accepted: 0, rejected, rulesRefused, reason: loggedFailure("scan-telemetry", err, "persistence-failed") };
   }
 }
 
@@ -128,7 +143,7 @@ export async function recordScanBatch(rawRecords: unknown[]): Promise<IngestResu
 
 interface RuleNoiseRow {
   ts: string;
-  rules: Array<{ id: string; fired: number; silenced: number }>;
+  rules: Array<{ id: string; fired: number; silenced: number; fixed?: number; dismissed?: number }>;
 }
 
 type RuleNoiseRead =
@@ -138,6 +153,7 @@ type RuleNoiseRead =
 export async function readRuleNoiseRows(opts: { days?: number; limit?: number } = {}): Promise<RuleNoiseRead> {
   const windowDays = Math.max(1, Math.min(365, Math.round(opts.days ?? 90)));
   const limit = Math.max(1, Math.min(50000, Math.round(opts.limit ?? 20000)));
+  if (!classListAvailable()) return { ok: false, reason: CLASS_LIST_NOT_CHECKED, windowDays };
   if (!process.env.DATABASE_URL) return { ok: false, reason: "persistence unavailable", windowDays };
   try {
     const gate = await requireSchema(1);

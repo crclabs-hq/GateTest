@@ -28,20 +28,18 @@
  * no env var name, hostname, URL, provider or error text — every reason
  * passes the same leak guard /status uses.
  *
- * Cached 30 s (Next's data cache, the same mechanism /api/status/public
- * uses) so a monitor polling every few seconds does not multiply the
- * database reads.
+ * Cached 30 s and never older (lib/fresh-reading.js), so a monitor polling
+ * every few seconds does not multiply the database reads.
  */
 
 import { NextResponse } from "next/server";
-import { getCheckResults, composeHealth, httpStatusOf, HEALTH_TTL_SECONDS } from "@/app/lib/health-deep";
+import { getCheckResults, composeHealth, httpStatusOf } from "@/app/lib/health-deep";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-const TTL = HEALTH_TTL_SECONDS;
 const HEADERS = {
-  "cache-control": `public, max-age=${TTL}, s-maxage=${TTL}`,
+  "cache-control": "no-store", // an intermediary copy would outlive the age bound
   "access-control-allow-origin": "*",
 };
 

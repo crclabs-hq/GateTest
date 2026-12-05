@@ -26,6 +26,19 @@ function writeFiles(root, map) {
   }
 }
 
+const PROVEN_IAC_LEDGER = {
+  rules: [
+    'tf-open-security-group',
+    'terraform:gcp-storage-public-iam',
+    'terraform:azure-nsg-open-admin',
+    'terraform:alicloud-oss-public-acl',
+    'terraform:aws-neptune-unencrypted',
+    'iac-k8s-privileged-container',
+    'sql-rls-permissive-policy',
+    'sql-public-or-anon-grant-all',
+  ].map((ruleId) => ({ ruleId, tp: 200, fp: 0, controlPairs: 1 })),
+};
+
 describe('Sovereign IaC Policy Suite — multi-domain controls & DSSE attestation', () => {
   it('positive hardened control passes all 3 domains with deterministic Ed25519 DSSE sign/verify', (t) => {
     const dir = makeTempDir('gt-iac-pass-');
@@ -55,21 +68,40 @@ describe('Sovereign IaC Policy Suite — multi-domain controls & DSSE attestatio
     assert.equal(verified.iacDigestSha256, r1.iacDigestSha256);
   });
 
-  it('negative vulnerable control blocks across Terraform, Kubernetes, and SQL RLS', (t) => {
+  it('enforces rule-standing.json: unproven rules emit ADVISORY across domains, proven ledger rules emit BLOCKED, and multi-cloud TF fires', (t) => {
     const dir = makeTempDir('gt-iac-block-');
     t.after(() => removeTempDir(dir));
-    writeFiles(dir, { 'tf/sg.tf': VULN_TF, 'k8s/pod.yaml': VULN_K8S, 'sql/rls.sql': VULN_SQL });
+    const multiTf = `${VULN_TF}\n`
+      + 'resource "google_storage_bucket_iam_binding" "b" { bucket = "x"\n role = "roles/storage.objectViewer"\n members = ["allUsers"] }\n'
+      + 'resource "azurerm_network_security_group" "n" { security_rule { access = "Allow"\n direction = "Inbound"\n protocol = "Tcp"\n source_address_prefix = "*"\n destination_port_range = "22" } }\n'
+      + 'resource "alicloud_oss_bucket" "o" { acl = "public-read" }\n'
+      + 'resource "aws_neptune_cluster" "g" { storage_encrypted = false\n iam_database_authentication_enabled = true }\n';
+    writeFiles(dir, { 'tf/sg.tf': multiTf, 'k8s/pod.yaml': VULN_K8S, 'sql/rls.sql': VULN_SQL });
 
-    const res = auditIacDirectory(dir);
-    assert.equal(res.verdict, 'BLOCKED');
-    assert.equal(res.domains.terraform.verdict, 'BLOCKED');
-    assert.equal(res.domains.kubernetes.verdict, 'BLOCKED');
-    assert.equal(res.domains.sqlRls.verdict, 'BLOCKED');
-    const rules = new Set(res.findings.map((f) => f.rule));
+    // Unproven by default (website/app/data/rule-standing.json): ADVISORY, 0 blocking
+    const adv = auditIacDirectory(dir);
+    assert.equal(adv.verdict, 'ADVISORY');
+    assert.equal(adv.summary.blocked, 0);
+    assert.equal(adv.domains.terraform.verdict, 'ADVISORY');
+    assert.equal(adv.domains.kubernetes.verdict, 'ADVISORY');
+    assert.equal(adv.domains.sqlRls.verdict, 'ADVISORY');
+    const rules = new Set(adv.findings.map((f) => f.rule));
     assert.ok(rules.has('tf-open-security-group'));
+    assert.ok(rules.has('terraform:gcp-storage-public-iam'));
+    assert.ok(rules.has('terraform:azure-nsg-open-admin'));
+    assert.ok(rules.has('terraform:alicloud-oss-public-acl'));
+    assert.ok(rules.has('terraform:aws-neptune-unencrypted'));
     assert.ok(rules.has('iac-k8s-privileged-container'));
     assert.ok(rules.has('sql-rls-permissive-policy'));
     assert.ok(rules.has('sql-public-or-anon-grant-all'));
+
+    // Proven in ledger: BLOCKED across all 3 domains
+    const blocked = auditIacDirectory(dir, { ledger: PROVEN_IAC_LEDGER });
+    assert.equal(blocked.verdict, 'BLOCKED');
+    assert.equal(blocked.domains.terraform.verdict, 'BLOCKED');
+    assert.equal(blocked.domains.kubernetes.verdict, 'BLOCKED');
+    assert.equal(blocked.domains.sqlRls.verdict, 'BLOCKED');
+    assert.ok(blocked.summary.blocked >= 8);
   });
 
   it('supports ADVISORY verdict, honesty on empty/missing dirs, symlink refusal, and DSSE tamper rejection', (t) => {
@@ -80,7 +112,11 @@ describe('Sovereign IaC Policy Suite — multi-domain controls & DSSE attestatio
     t.after(() => { removeTempDir(emptyDir); removeTempDir(advDir); removeTempDir(rootDir); removeTempDir(outsideDir); });
 
     fs.writeFileSync(path.join(emptyDir, 'README.md'), '# empty\n', 'utf8');
-    assert.equal(auditIacDirectory(emptyDir).verdict, 'NOT CHECKED');
+    fs.writeFileSync(path.join(emptyDir, 'codecov.yml'), 'coverage:\n  status: true\n', 'utf8');
+    const emptyRes = auditIacDirectory(emptyDir);
+    assert.equal(emptyRes.verdict, 'NOT CHECKED');
+    assert.equal(emptyRes.summary.filesScanned, 0);
+    assert.ok(typeof emptyRes.reason === 'string' && emptyRes.reason.length > 0);
     assert.equal(auditIacDirectory(path.join(emptyDir, 'missing')).verdict, 'NOT CHECKED');
 
     writeFiles(advDir, { 'k8s/adv.yaml': ADVISORY_K8S });
@@ -135,7 +171,12 @@ describe('Sovereign IaC Policy Suite — multi-domain controls & DSSE attestatio
     fs.writeFileSync(badDssePath, JSON.stringify(saved), 'utf8');
     assert.equal(spawnSync(process.execPath, [CLI_PATH, '--verify', badDssePath, '--pubkey', pubPath], { encoding: 'utf8' }).status, 1);
 
-    assert.equal(spawnSync(process.execPath, [CLI_PATH, '--dir', failDir, '--json'], { encoding: 'utf8' }).status, 1);
+    const advRun = spawnSync(process.execPath, [CLI_PATH, '--dir', failDir, '--json'], { encoding: 'utf8' });
+    assert.equal(advRun.status, 0, advRun.stderr);
+    const advOut = JSON.parse(advRun.stdout);
+    assert.equal(advOut.verdict, 'ADVISORY');
+    assert.equal(advOut.summary.blocked, 0);
+    assert.ok(advOut.summary.advisory >= 4);
     assert.equal(spawnSync(process.execPath, [CLI_PATH, '--dir', emptyDir], { encoding: 'utf8' }).status, 2);
 
     const symOut = path.join(work, 'sym-out.json');

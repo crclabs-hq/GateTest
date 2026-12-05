@@ -13,6 +13,7 @@
  */
 
 const { tsToEstree } = require('./ts-estree-adapter');
+const { TYPESCRIPT_MISSING_REASON } = require('./typescript-parser');
 const {
   isLeadingSlashReplaceExpr,
   collectStructuralRedirectSanitizers,
@@ -21,6 +22,7 @@ const {
 const { analyzeJsExtraPatterns } = require('./cfg-taint-extra');
 const { splitMinified } = require('./minified-source');
 const { analyzeJsStructuralProvers } = require('./cfg-taint-structural');
+const { extractPositiveGuardSanitization, extractNegatedRedirectGuard, analyzeJsWebSinks } = require('./cfg-taint-web-sinks');
 const {
   ALL_SINKS,
   REQUEST_SOURCE_RE,
@@ -176,7 +178,10 @@ function evalExpr(expr, env, ctx, sinkRecorder) {
       if (isConstantTableLookup(expr)) return null;
       return evalExpr(expr.object, env, ctx, sinkRecorder);
     }
+    case 'ChainExpression':
+      return evalExpr(expr.expression, env, ctx, sinkRecorder);
     case 'AwaitExpression':
+    case 'YieldExpression':
     case 'UnaryExpression':
       return evalExpr(expr.argument, env, ctx, sinkRecorder);
     case 'BinaryExpression': {
@@ -303,10 +308,13 @@ function analyzeStatement(stmt, env, ctx, sinkRecorder, returnCollector) {
       evalExpr(stmt.test, env, ctx, sinkRecorder);
       const thenExits = stmtAlwaysExits(stmt.consequent);
       const elseExits = stmt.alternate ? stmtAlwaysExits(stmt.alternate) : false;
-      const thenEnv = analyzeStatement(stmt.consequent, cloneEnv(env), ctx, sinkRecorder, returnCollector);
+      const thenInit = cloneEnv(env);
+      const posGuard = extractPositiveGuardSanitization(stmt.test);
+      if (posGuard && thenInit.get(posGuard.name)) thenInit.set(posGuard.name, cloneTaintWithSanitizers(thenInit.get(posGuard.name), posGuard.sinks));
+      const thenEnv = analyzeStatement(stmt.consequent, thenInit, ctx, sinkRecorder, returnCollector);
       const elseEnv = stmt.alternate ? analyzeStatement(stmt.alternate, cloneEnv(env), ctx, sinkRecorder, returnCollector) : cloneEnv(env);
       if (thenExits && !elseExits) {
-        const guarded = extractExitGuardSanitization(stmt.test);
+        const guarded = extractExitGuardSanitization(stmt.test) || extractNegatedRedirectGuard(stmt.test);
         if (guarded && elseEnv.get(guarded.name)) {
           elseEnv.set(guarded.name, cloneTaintWithSanitizers(elseEnv.get(guarded.name), guarded.sinks));
         }
@@ -323,6 +331,8 @@ function analyzeStatement(stmt, env, ctx, sinkRecorder, returnCollector) {
       if (stmt.finalizer) merged = analyzeStatement(stmt.finalizer, merged, ctx, sinkRecorder, returnCollector);
       return merged;
     }
+    case 'LabeledStatement':
+      return analyzeStatement(stmt.body, env, ctx, sinkRecorder, returnCollector);
     case 'LoopStatement':
     case 'ForStatement':
     case 'ForInStatement':
@@ -433,7 +443,7 @@ function analyzeJsTaint(code, filePath, options = {}) {
 
   let program = parsed.ast;
   if (parsed.dialect === 'typescript') {
-    if (!ts) return { status: 'parser_unavailable', findings: [], summary: { functionsAnalyzed: 0, helperSummaries: 0 } };
+    if (!ts) return { status: 'parser_unavailable', findings: [], summary: { functionsAnalyzed: 0, helperSummaries: 0 }, error: TYPESCRIPT_MISSING_REASON };
     program = tsToEstree(parsed.ast, parsed.ast, ts);
   }
 
@@ -469,9 +479,11 @@ function analyzeJsTaint(code, filePath, options = {}) {
     ...analyzeJsStructuralPatterns(program, namedFns),
     ...analyzeJsExtraPatterns(program),
     ...analyzeJsStructuralProvers(program),
+    ...analyzeJsWebSinks(program, ctx.structuralRedirectSanitizers),
   ]) {
     const key = `${pf.sink}:${pf.line}:${pf.source}`;
     if (!seen.has(key)) { seen.add(key); findings.push(pf); }
+    else if (pf.proven) for (const f of findings) if (f.structural && `${f.sink}:${f.line}:${f.source}` === key) f.proven = true;
   }
 
   return {
