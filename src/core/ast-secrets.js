@@ -228,6 +228,20 @@ function evalTemplateStaticRuns(node, bindings) {
   return reconstructed ? runs : [];
 }
 
+/** Match the first vendor-shaped pattern against `value`, respecting PEM body requirements. */
+function matchVendorPattern(vendorPatterns, value) {
+  const text = String(value || '');
+  for (const pattern of vendorPatterns) {
+    pattern.regex.lastIndex = 0;
+    const m = pattern.regex.exec(text);
+    pattern.regex.lastIndex = 0;
+    if (!m || !m[0]) continue;
+    if (pattern.type === 'Private Key' && !PEM_WITH_BODY_RE.test(text)) continue;
+    return { pattern, match: m[0] };
+  }
+  return null;
+}
+
 /** Find vendor-shaped credentials reconstructed by AST expressions in JS/TS/JSX/TSX. */
 function findAstReconstructedSecrets(filePath, content, options = {}) {
   if (!content || !RECONSTRUCTION_RE.test(content)) return [];
@@ -256,18 +270,12 @@ function findAstReconstructedSecrets(filePath, content, options = {}) {
 
     const line = lineOf(node);
     for (const item of values) {
-      for (const pattern of vendorPatterns) {
-        pattern.regex.lastIndex = 0;
-        const m = pattern.regex.exec(item.value);
-        pattern.regex.lastIndex = 0;
-        if (!m || !m[0]) continue;
-        if (pattern.type === 'Private Key' && !PEM_WITH_BODY_RE.test(item.value)) continue;
-        const dedupKey = `${pattern.type}:${line}`;
-        if (seen.has(dedupKey)) break;
-        seen.add(dedupKey);
-        hits.push({ type: pattern.type, line, match: m[0], via: item.via });
-        break;
-      }
+      const vm = matchVendorPattern(vendorPatterns, item.value);
+      if (!vm) continue;
+      const dedupKey = `${vm.pattern.type}:${line}`;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      hits.push({ type: vm.pattern.type, line, match: vm.match, via: item.via });
     }
   });
   return hits;
@@ -278,4 +286,4 @@ const findIdentifierShapeCandidates = buildIdentifierShapeFinder({
   JS_TS_EXTS, lineOf, evalStaticString, parseToEstree, collectBindings, walkAst,
 });
 
-module.exports = { findAstReconstructedSecrets, findIdentifierShapeCandidates };
+module.exports = { findAstReconstructedSecrets, findIdentifierShapeCandidates, matchVendorPattern };

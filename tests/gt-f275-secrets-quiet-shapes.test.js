@@ -15,7 +15,7 @@ const path = require('node:path');
 
 const SecretsModule = require('../src/modules/secrets');
 
-async function fires(source, file = 'src/a.ts') {
+async function scanCheck(source, file = 'src/a.ts') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-f275-'));
   try {
     fs.mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
@@ -25,10 +25,14 @@ async function fires(source, file = 'src/a.ts') {
       { checks, addCheck(name, passed, meta) { checks.push({ name, passed, ...(meta || {}) }); } },
       { projectRoot: root },
     );
-    return checks.some((c) => !c.passed && c.name === `secrets:${file}`);
+    return checks.find((c) => !c.passed && c.name === `secrets:${file}`) || null;
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+}
+
+async function fires(source, file = 'src/a.ts') {
+  return Boolean(await scanCheck(source, file));
 }
 
 // Synthetic test values constructed dynamically (no literal credentials in source).
@@ -164,4 +168,45 @@ describe('GT-F.275 / KI 213 — Shape 4: both arms of a ternary', () => {
   for (const [label, [src, file]] of Object.entries(quiets)) {
     it(`QUIET: ${label}`, async () => { assert.equal(await fires(src, file), false); });
   }
+});
+
+describe('GT-F.275 / KI 213 — Reconstructed liveCredential standing (control pairs)', () => {
+  it('LIVE: Python array-joined live vendor key sets liveCredential: true', async () => {
+    const check = await scanCheck(`api_key = "".join(["${SK_PREFIX}", "${SK_TAIL}"])\n`, 'app/a.py');
+    assert.ok(check, 'expected secret finding for Python joined live vendor key');
+    assert.equal(check.liveCredential, true);
+  });
+
+  it('LIVE: Python array-joined prose + live vendor key sets liveCredential: true', async () => {
+    const check = await scanCheck(`api_key = "".join(["${PROSE_API} ", "${SK_PREFIX}", "${SK_TAIL}"])\n`, 'app/a.py');
+    assert.ok(check, 'expected secret finding for Python prose + joined live vendor key');
+    assert.equal(check.liveCredential, true);
+  });
+
+  it('LIVE: JS/TS AST-reconstructed live vendor key preserves liveCredential: true', async () => {
+    const check = await scanCheck(`const apiKey = ["${SK_PREFIX}", "${SK_TAIL}"].join("");\n`, 'src/a.ts');
+    assert.ok(check, 'expected secret finding for JS/TS AST-reconstructed live vendor key');
+    assert.equal(check.liveCredential, true);
+  });
+
+  it('NON-LIVE CONTROL: Python array-joined synthetic repeated vendor key stays liveCredential false', async () => {
+    const check = await scanCheck(`api_key = "".join(["${SK_PREFIX}", "${'A'.repeat(24)}"])\n`, 'app/a.py');
+    assert.equal(Boolean(check && check.liveCredential), false);
+  });
+
+  it('NON-LIVE CONTROL: Python array-joined placeholder stays quiet and liveCredential false', async () => {
+    const check = await scanCheck('api_key = "".join(["change", "me", "_in_prod"])\n', 'app/a.py');
+    assert.equal(check, null);
+  });
+
+  it('NON-LIVE CONTROL: Python array-joined prose UI copy stays quiet and liveCredential false', async () => {
+    const check = await scanCheck('create_api_key = " ".join(["create", "an", "API", "key"])\n', 'app/a.py');
+    assert.equal(check, null);
+  });
+
+  it('NON-LIVE CONTROL: Python array-joined non-vendor secret stays liveCredential false', async () => {
+    const check = await scanCheck(`api_key = "".join(["${PROSE_API}", "${SEC}"])\n`, 'app/a.py');
+    assert.ok(check, 'expected secret finding for Python joined non-vendor secret');
+    assert.equal(Boolean(check.liveCredential), false);
+  });
 });

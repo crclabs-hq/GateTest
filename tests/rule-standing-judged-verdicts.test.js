@@ -40,7 +40,7 @@ const BELOW = [['security:upstream-error-leak', 'security', 10], ['money-float:a
 
 describe('control pair 1: only a rule with enough judged findings moves', () => {
   it(`${QUALITY} (n=53 >= MIN_JUDGED) stops blocking, and says why`, () => {
-    assert.equal(effectOf(without, QUALITY, 'codeQuality', DURING_GRACE), 'block');
+    assert.equal(effectOf(without, QUALITY, 'codeQuality', DURING_GRACE), 'warn');
     assert.equal(effectOf(withFile, QUALITY, 'codeQuality', DURING_GRACE), 'not-checked');
     const row = rowOf(withFile, QUALITY);
     assert.ok(row.n >= standing.MIN_JUDGED);
@@ -54,7 +54,7 @@ describe('control pair 1: only a rule with enough judged findings moves', () => 
     it(`${rule} (n=${n}, below MIN_JUDGED) is held: stamp and effect unchanged, evidence recorded`, () => {
       assert.ok(doc.apply.includes(rule) || rule === 'money-float:js-parse-float');
       assert.deepEqual(stampOf(withFile, rule, module), stampOf(without, rule, module));
-      assert.equal(effectOf(withFile, rule, module, DURING_GRACE), 'block');
+      assert.equal(effectOf(withFile, rule, module, DURING_GRACE), 'warn', 'unproven: advisory, not blocking');
       const row = rowOf(withFile, rule);
       assert.equal(row.held.evidence.n, n);
       assert.match(row.reason, new RegExp(`held: n=${n} of the ${standing.MIN_JUDGED} needed`));
@@ -69,7 +69,7 @@ describe('control pair 1: only a rule with enough judged findings moves', () => 
   it('an apply entry one below MIN_JUDGED does not change the effect; at MIN_JUDGED it does', () => {
     const below = syntheticLedger(standing.MIN_JUDGED - 1);
     const at = syntheticLedger(standing.MIN_JUDGED);
-    assert.equal(effectOf(below, 'lint:noisy', 'lint', DURING_GRACE), 'block', 'under grace, still blocking');
+    assert.equal(effectOf(below, 'lint:noisy', 'lint', DURING_GRACE), 'warn', 'unproven: advisory, never blocking');
     assert.equal(effectOf(at, 'lint:noisy', 'lint', DURING_GRACE), 'not-checked');
     assert.ok(rowOf(below, 'lint:noisy').held);
     assert.equal(rowOf(at, 'lint:noisy').held, undefined);
@@ -78,11 +78,11 @@ describe('control pair 1: only a rule with enough judged findings moves', () => 
 
 describe('control pair 2: protected families keep their floor under 0-real evidence', () => {
   for (const [rule, module] of [['secrets', 'secrets'], ['security:secret', 'security']]) {
-    it(`${rule} stays at warning or above and still blocks during grace`, () => {
+    it(`${rule} stays at warning or above: a warning, never below`, () => {
       const row = rowOf(withFile, rule);
       assert.ok(row.fp >= 5 && row.tp <= 2, 'the 0-real evidence is applied, not held');
       assert.equal(stampOf(withFile, rule, module).state, 'warning');
-      assert.equal(effectOf(withFile, rule, module, DURING_GRACE), 'block');
+      assert.equal(effectOf(withFile, rule, module, DURING_GRACE), 'warn');
       assert.equal(effectOf(withFile, rule, module, AFTER_GRACE), 'warn');
     });
   }

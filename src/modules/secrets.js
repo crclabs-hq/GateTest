@@ -14,7 +14,8 @@ const { WALK_EXCLUDES, isSecretScanPath } = require('../core/walk-excludes');
 const { literalKindAt } = require('../core/source-strip');
 const { checkHistory } = require('../core/secret-history');
 const { ParseIndex } = require('../core/parse-index');
-const { findAstReconstructedSecrets, findIdentifierShapeCandidates } = require('../core/ast-secrets');
+const { isRealLookingValue, pemKeyMaterialFollows, matchIsLiveCredential } = require('../core/synthetic-value');
+const { findAstReconstructedSecrets, findIdentifierShapeCandidates, matchVendorPattern } = require('../core/ast-secrets');
 
 /**
  * Values that ANNOUNCE they are not credentials.
@@ -326,9 +327,6 @@ function literalIsWholeValue(after, lines, i, before = '') {
   }
   return false;
 }
-const SYNTHETIC_RUN_RE = /(.)\1{5,}|(.{2,4})\2{3,}/;
-const KEY_MATERIAL_RE = /[A-Za-z0-9+/=]{48,}/g;
-const SEQUENTIAL_RUN = 8;
 
 /**
  * The identifier-keyed patterns: matched on the NAME (`token = "…"`), any
@@ -481,19 +479,6 @@ const DOCTEST_LINE_RE = /^\s*(?:>>>|\.\.\.)\s/;
  * and guessing would fail toward silence.
  */
 const DOC_CONTEXT_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.py', '.go', '.rs', '.java']);
-
-/** Eight or more characters each one code point after (or before) the last. */
-function hasSequentialRun(value, n = SEQUENTIAL_RUN) {
-  let up = 1;
-  let down = 1;
-  for (let i = 1; i < value.length; i += 1) {
-    const d = value.charCodeAt(i) - value.charCodeAt(i - 1);
-    up = d === 1 ? up + 1 : 1;
-    down = d === -1 ? down + 1 : 1;
-    if (up >= n || down >= n) return true;
-  }
-  return false;
-}
 
 // Does this env file carry at least one `KEY=value` / `KEY: value` line (optionally
 // `export KEY=value`)? Comments and blank lines are not assignments. A file we
@@ -949,15 +934,13 @@ class SecretsModule extends BaseModule {
    */
   _couldBeLive(pattern, value, lines, i) {
     if (!VENDOR_SHAPED_TYPES.has(pattern.type)) return false;
-    if (pattern.type === 'Private Key') {
-      // Key material on the header's own line (after the header) or the
-      // next line, whose tail is not a typed run.
-      const after = lines[i].slice(lines[i].indexOf(value) + value.length);
-      const window = `${after}\n${lines[i + 1] || ''}`;
-      return (window.match(KEY_MATERIAL_RE) || []).some((run) => !SYNTHETIC_RUN_RE.test(run.slice(-32)));
-    }
-    if (PUBLISHED_EXAMPLE_CREDENTIALS.has(value)) return false;
-    return !SYNTHETIC_RUN_RE.test(value) && !hasSequentialRun(value);
+    if (pattern.type === 'Private Key') return pemKeyMaterialFollows(lines, i, value);
+    return isRealLookingValue(value, PUBLISHED_EXAMPLE_CREDENTIALS);
+  }
+
+  /** A provider-shaped LIVE credential (src/core/synthetic-value.js `matchIsLiveCredential`); the caller adds the file condition. */
+  _isLiveCredential(pattern, value, lines, i) {
+    return this._couldBeLive(pattern, value, lines, i) && matchIsLiveCredential(pattern.type, value, lines, i);
   }
 
   /**
@@ -1613,6 +1596,7 @@ class SecretsModule extends BaseModule {
             shape: secretShape(m[0]),
             // Decides the tier in a test tree or prose; irrelevant in src/.
             live: this._couldBeLive(pattern, m[0], lines, i),
+            liveCredential: this._isLiveCredential(pattern, m[0], lines, i),
           });
           break;
         }
@@ -1636,15 +1620,20 @@ class SecretsModule extends BaseModule {
       found.push({
         type: `${hit.type} (${hit.via})`, line: hit.line, preview: safePreview(lineText, hit.match, hit.type),
         shape: secretShape(hit.match), live: this._couldBeLive(pat, hit.match, lines, hit.line - 1),
+        liveCredential: this._isLiveCredential(pat, hit.match, lines, hit.line - 1),
       });
     }
     for (const cand of findIdentifierShapeCandidates(file, content, { parseIndex: this._parseIndex || null })) {
       if (foundLines.has(cand.line) || this._isIdentShapeSuppressed(cand, lines, masked, python, documentedLines)) continue;
       const lineText = lines[cand.line - 1] || '';
+      const vm = matchVendorPattern(vendorPatterns, cand.value);
+      const hitType = vm ? vm.pattern.type : cand.type;
+      const hitVal = vm ? vm.match : cand.value;
       foundLines.add(cand.line);
       found.push({
-        type: `${cand.type} (${cand.via})`, line: cand.line, preview: safePreview(lineText, cand.value, cand.type),
-        shape: secretShape(cand.value), live: false,
+        type: `${hitType} (${cand.via})`, line: cand.line, preview: safePreview(lineText, hitVal, hitType),
+        shape: secretShape(hitVal), live: vm ? this._couldBeLive(vm.pattern, vm.match, lines, cand.line - 1) : false,
+        liveCredential: vm ? this._isLiveCredential(vm.pattern, vm.match, lines, cand.line - 1) : false,
       });
     }
 
@@ -1692,6 +1681,7 @@ class SecretsModule extends BaseModule {
           file: relPath,
           line: 1,
           message: 'Private key material is committed in this file',
+          ...(this._isTestPath(relUnix) ? {} : { liveCredential: true }),
           details: [{ type: 'Private Key', line: 1, preview: path.basename(file) }],
           suggestion: 'Remove the key from the repository, rotate it, and add the file pattern to .gitignore',
         });
@@ -1757,7 +1747,9 @@ class SecretsModule extends BaseModule {
         //   prose, could be live       error at confidence 1 (lifted out of the doc discount)
         //   prose, illustration        info
         const live = found.some((f) => f.live);
-        const details = found.map(({ live: _live, shape: _shape, ...f }) => f);
+        const details = found.map(({ live: _live, liveCredential: _lc, shape: _shape, ...f }) => f);
+        // Craig 2026-11-30: a provider-shaped live credential outside a test tree always blocks (standingDecision).
+        const liveCredential = !isTest && found.some((f) => f.liveCredential);
         // Pattern name, line, first four characters and length of each match,
         // never a value: what the owner needs to triage (stored as `evidence`).
         const evidence = found.slice(0, 5)
@@ -1791,6 +1783,7 @@ class SecretsModule extends BaseModule {
           // An explicit confidence wins over the signal-based score, so this
           // lifts a vendor-shaped credential back out of the doc discount.
           ...(isProse && live ? { confidence: 1 } : {}),
+          ...(liveCredential ? { liveCredential: true } : {}),
           suggestion,
         });
       }
