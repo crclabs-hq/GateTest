@@ -126,6 +126,17 @@ describe('[GT-F.148] unbounded request body AST analyzer (control pairs)', () =>
     assert.equal(analyzeUnboundedRequestBody(shadowed).status, 'clean');
   });
 
+  it('AUTH BOUNDARY CONTROL PAIR: route-factory admin route does not mask publicWebhook; outer auth propagates into nested Promise stream', () => {
+    const factory = 'function registerRoutes(app) { app.post("/admin", async (req, res) => { await requireAdmin(req); }); function publicWebhook(req, res) { const c = []; req.on("data", (ch) => c.push(ch)); } app.use("/hook", publicWebhook); }';
+    const fAll = analyzeUnboundedRequestBody(factory);
+    const fPub = analyzeUnboundedRequestBody(factory, { publicOnly: true });
+    assert.deepEqual([fAll.status, fAll.findings.length, fAll.findings[0].isAuthenticatedRoute], ['found', 1, false]);
+    assert.deepEqual([fPub.status, fPub.findings.length, fPub.findings[0].isAuthenticatedRoute], ['found', 1, false]);
+    const wrapped = 'async function readAdmin(req) { await requireAdmin(req); return new Promise((resolve) => { const c = []; req.on("data", (ch) => c.push(ch)); req.on("end", () => resolve(c)); }); }';
+    assert.deepEqual([analyzeUnboundedRequestBody(wrapped).findings.length, analyzeUnboundedRequestBody(wrapped).findings[0].isAuthenticatedRoute], [1, true]);
+    assert.equal(analyzeUnboundedRequestBody(wrapped, { publicOnly: true }).status, 'clean');
+  });
+
   it('NULL/NON-STRING INPUT CONTROL: null options and non-string source never throw TypeError', () => {
     assert.equal(analyzeUnboundedRequestBody(null).reason, 'source_not_string');
     assert.equal(analyzeUnboundedRequestBody(42, null).unparsed, true);

@@ -65,7 +65,11 @@ const looksLikeCapName = (n) => { const nm = idName(n) || memberProp(n); return 
 const paramNameAt = (fn, idx) => { const p = fn && Array.isArray(fn.params) ? fn.params[idx] : null; return p ? (idName(p) || (p.type === 'AssignmentPattern' ? idName(p.left) : null)) : null; };
 const fnShadowsName = (fn, name) => Boolean(fn && (fn.params || []).some((p) => patternHasName(p, name)));
 const isRouteReceiver = (obj) => Boolean(obj && (ROUTE_RECEIVERS.has(idName(obj)) || (obj.type === 'CallExpression' && calleeTailName(obj.callee) === 'route')));
-const bodyHasAuthGuard = (body) => Boolean(body && astMatches(body, (n) => n.type === 'CallExpression' && AUTH_GUARDS.has(calleeTailName(n.callee))));
+function bodyHasAuthGuard(body) {
+  let hit = false;
+  walkAst(body, (n) => { if (hit || isFn(n)) return false; if (n.type === 'CallExpression' && AUTH_GUARDS.has(calleeTailName(n.callee))) { hit = true; return false; } });
+  return hit;
+}
 const resolveCallback = (cb, scopeFns) => (cb ? resolveFn(cb.type === 'CallExpression' && memberProp(cb.callee) === 'bind' ? cb.callee.object : cb, scopeFns) : null);
 
 function collectBlockFns(stmts, parentMap) {
