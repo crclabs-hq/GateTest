@@ -131,7 +131,7 @@ describe('POST /api/scan/fix route enforces fix-tier allow-list fail-closed', ()
     };
     Module._load = function load(request, ...rest) {
       if (/(^|\/)db$/.test(request)) return { getDb: () => fakeSql() };
-      if (/gluecron-client$/.test(request)) return fakeGit;
+      if (/gluecron-client$/.test(request)) return fakeGit; // retired-ok: literal module filename compatibility stub
       if (/admin-auth-origin$/.test(request)) return { isAdminRequestSameOriginAsync: async () => false };
       if (/db-rate-limit$/.test(request)) return { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) };
       if (/mcp-subscription-store$/.test(request)) return { findByApiKey: async (_sql, key) => (key === MCP_KEY ? mcpRow : null) };
