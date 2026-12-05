@@ -55,6 +55,7 @@ export async function GET(req: NextRequest) {
       status,
       windowDays: read.windowDays,
       scans: agg.scans,
+      pooled: agg.pooled,
       floor: MIN_FINDINGS_FLOOR,
       rate: DEFAULT_MIN_SILENCED_RATE,
       rules,

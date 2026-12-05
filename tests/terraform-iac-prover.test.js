@@ -58,14 +58,25 @@ describe('Terraform / HCL Parser (parseHclBlocks)', () => {
     assert.equal(blocks[3].blocks[0].line, 18);
   });
 
-  it('exports all 6 rule definitions with CWE metadata and BLOCKED verdict', () => {
+  it('exports all 6 core rule definitions with CWE metadata and never hardcodes unproven BLOCKED standing', () => {
     assert.equal(TERRAFORM_PROVER_RULES.length, 6);
     for (const rule of TERRAFORM_PROVER_RULES) {
-      assert.equal(rule.verdict, 'BLOCKED');
+      assert.equal(rule.defaultSeverity, 'error');
+      assert.equal(rule.verdict, undefined);
       assert.match(rule.cwe, /^CWE-\d+$/);
     }
   });
 });
+
+const PROVEN_TF_LEDGER = {
+  rules: [
+    ...TERRAFORM_PROVER_RULES.map((r) => ({ ruleId: r.id, tp: 200, fp: 0, controlPairs: 1 })),
+    { ruleId: 'terraform:azure-storage-public-blob', tp: 200, fp: 0, controlPairs: 1 },
+    { ruleId: 'terraform:gcp-storage-public-iam', tp: 200, fp: 0, controlPairs: 1 },
+    { ruleId: 'terraform:alicloud-oss-public-acl', tp: 200, fp: 0, controlPairs: 1 },
+    { ruleId: 'terraform:aws-neptune-unencrypted', tp: 200, fp: 0, controlPairs: 1 },
+  ],
+};
 
 describe('Terraform IaC Security Prover — Control Pairs (6 Rules)', () => {
   it('Rule 1 (tf-public-storage-exposure): positive controls -> BLOCKED; negative controls -> PASSED', () => {
@@ -86,9 +97,15 @@ describe('Terraform IaC Security Prover — Control Pairs (6 Rules)', () => {
       }
     `;
     const badRes = scanTerraformSource(badTf, 'storage-bad.tf');
-    assert.equal(badRes.verdict, 'BLOCKED');
+    assert.equal(badRes.verdict, 'ADVISORY');
+    assert.equal(badRes.summary.blocked, 0);
     assert.equal(badRes.findings.length, 3);
-    assert.ok(badRes.findings.every((f) => f.ruleId === 'tf-public-storage-exposure' && f.cwe === 'CWE-284'));
+    assert.ok(badRes.findings.every((f) => f.cwe === 'CWE-284'));
+    assert.equal(badRes.findings.filter((f) => f.ruleId === 'tf-public-storage-exposure').length, 2);
+    assert.equal(badRes.findings.filter((f) => f.ruleId === 'terraform:azure-storage-public-blob' && f.provider === 'azure').length, 1);
+    const provenRes = scanTerraformSource(badTf, 'storage-bad.tf', { ledger: PROVEN_TF_LEDGER });
+    assert.equal(provenRes.verdict, 'BLOCKED');
+    assert.equal(provenRes.summary.blocked, 3);
 
     const goodTf = `
       resource "aws_s3_bucket_public_access_block" "good_block" {
@@ -139,9 +156,11 @@ describe('Terraform IaC Security Prover — Control Pairs (6 Rules)', () => {
       }
     `;
     const badRes = scanTerraformSource(badTf, 'sg-bad.tf');
-    assert.equal(badRes.verdict, 'BLOCKED');
+    assert.equal(badRes.verdict, 'ADVISORY');
+    assert.equal(badRes.summary.blocked, 0);
     assert.equal(badRes.findings.length, 3);
     assert.ok(badRes.findings.every((f) => f.ruleId === 'tf-open-security-group' && f.cwe === 'CWE-284'));
+    assert.equal(scanTerraformSource(badTf, 'sg-bad.tf', { ledger: PROVEN_TF_LEDGER }).verdict, 'BLOCKED');
 
     const goodTf = `
       resource "aws_security_group" "https_and_corp_ssh" {
@@ -204,9 +223,11 @@ describe('Terraform IaC Security Prover — Control Pairs (6 Rules)', () => {
       }
     `;
     const badRes = scanTerraformSource(badTf, 'iam-bad.tf');
-    assert.equal(badRes.verdict, 'BLOCKED');
+    assert.equal(badRes.verdict, 'ADVISORY');
+    assert.equal(badRes.summary.blocked, 0);
     assert.equal(badRes.findings.length, 3);
     assert.ok(badRes.findings.every((f) => f.ruleId === 'tf-iam-wildcard-admin' && f.cwe === 'CWE-269'));
+    assert.equal(scanTerraformSource(badTf, 'iam-bad.tf', { ledger: PROVEN_TF_LEDGER }).verdict, 'BLOCKED');
 
     const goodTf = `
       data "aws_iam_policy_document" "scoped_and_deny" {
@@ -255,9 +276,11 @@ describe('Terraform IaC Security Prover — Control Pairs (6 Rules)', () => {
       }
     `;
     const badRes = scanTerraformSource(badTf, 'db-bad.tf');
-    assert.equal(badRes.verdict, 'BLOCKED');
+    assert.equal(badRes.verdict, 'ADVISORY');
+    assert.equal(badRes.summary.blocked, 0);
     assert.equal(badRes.findings.length, 4);
     assert.ok(badRes.findings.every((f) => f.ruleId === 'tf-unencrypted-storage-or-public-db' && f.cwe === 'CWE-311'));
+    assert.equal(scanTerraformSource(badTf, 'db-bad.tf', { ledger: PROVEN_TF_LEDGER }).verdict, 'BLOCKED');
 
     const goodTf = `
       resource "aws_db_instance" "hardened_db" {
@@ -288,9 +311,11 @@ describe('Terraform IaC Security Prover — Control Pairs (6 Rules)', () => {
       }
     `;
     const badRes = scanTerraformSource(badTf, 'secrets-bad.tf');
-    assert.equal(badRes.verdict, 'BLOCKED');
+    assert.equal(badRes.verdict, 'ADVISORY');
+    assert.equal(badRes.summary.blocked, 0);
     assert.equal(badRes.findings.length, 2);
     assert.ok(badRes.findings.every((f) => f.ruleId === 'tf-hardcoded-secret' && f.cwe === 'CWE-798'));
+    assert.equal(scanTerraformSource(badTf, 'secrets-bad.tf', { ledger: PROVEN_TF_LEDGER }).verdict, 'BLOCKED');
 
     const goodTf = `
       resource "aws_db_instance" "dynamic_pw" {
@@ -333,9 +358,11 @@ describe('Terraform IaC Security Prover — Control Pairs (6 Rules)', () => {
       }
     `;
     const badRes = scanTerraformSource(badTf, 'imds-bad.tf');
-    assert.equal(badRes.verdict, 'BLOCKED');
+    assert.equal(badRes.verdict, 'ADVISORY');
+    assert.equal(badRes.summary.blocked, 0);
     assert.equal(badRes.findings.length, 2);
     assert.ok(badRes.findings.every((f) => f.ruleId === 'tf-imds-v1-allowed' && f.cwe === 'CWE-918'));
+    assert.equal(scanTerraformSource(badTf, 'imds-bad.tf', { ledger: PROVEN_TF_LEDGER }).verdict, 'BLOCKED');
 
     const goodTf = `
       resource "aws_instance" "web_v2" {
@@ -350,6 +377,37 @@ describe('Terraform IaC Security Prover — Control Pairs (6 Rules)', () => {
     const goodRes = scanTerraformSource(goodTf, 'imds-good.tf');
     assert.equal(goodRes.verdict, 'PASSED');
     assert.equal(goodRes.findings.length, 0);
+  });
+
+  it('Unified multi-cloud rules (Azure, GCP, Alicloud, Neptune) fire through scanTerraformSource and respect standing', () => {
+    const multiBad = `
+      resource "google_storage_bucket_iam_binding" "pub" {
+        bucket  = "pub-bkt"
+        role    = "roles/storage.objectViewer"
+        members = ["allUsers"]
+      }
+      resource "azurerm_key_vault" "kv" {
+        sku_name = "standard"
+      }
+      resource "alicloud_oss_bucket" "oss" {
+        acl = "public-read"
+      }
+      resource "aws_neptune_cluster" "graph" {
+        storage_encrypted                   = false
+        iam_database_authentication_enabled = true
+      }
+    `;
+    const adv = scanTerraformSource(multiBad, 'multicloud.tf');
+    assert.equal(adv.verdict, 'ADVISORY');
+    assert.equal(adv.summary.blocked, 0);
+    const ids = new Set(adv.findings.map((f) => f.ruleId));
+    assert.ok(ids.has('terraform:gcp-storage-public-iam'));
+    assert.ok(ids.has('terraform:azure-keyvault-no-purge-protection'));
+    assert.ok(ids.has('terraform:alicloud-oss-public-acl'));
+    assert.ok(ids.has('terraform:aws-neptune-unencrypted'));
+    const proven = scanTerraformSource(multiBad, 'multicloud.tf', { ledger: PROVEN_TF_LEDGER });
+    assert.equal(proven.verdict, 'BLOCKED');
+    assert.equal(proven.summary.blocked, 3);
   });
 });
 
@@ -405,7 +463,7 @@ describe('Directory Scanner Security, Excludes & 1 MB Stress Performance', () =>
     const res = scanTerraformSource(bigTf, 'stress-1mb.tf');
     const elapsedMs = performance.now() - t0;
 
-    assert.equal(res.verdict, 'BLOCKED');
+    assert.equal(res.verdict, 'ADVISORY');
     assert.equal(res.findings.length, 1);
     assert.equal(res.findings[0].ruleId, 'tf-imds-v1-allowed');
     assert.ok(elapsedMs < 500, `expected < 500 ms for 1 MB .tf, took ${elapsedMs.toFixed(1)} ms`);

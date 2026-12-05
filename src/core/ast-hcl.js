@@ -131,6 +131,7 @@ function parseBlockBody(code, docs, start, end, lineAt) {
         kind: key,
         labels,
         startLine: keyLine,
+        endLine: lineAt(closeBrace),
         attrs: inner.attrs,
         blocks: inner.blocks,
         rawBody: code.slice(openBrace + 1, closeBrace),
@@ -159,16 +160,17 @@ function parseTerraformAst(content, isJson = false) {
   const lineAt = lineIndex(code);
   const resources = [];
   const dataBlocks = [];
+  const allBlocks = [];
   const rawLocals = [];
   const rawVars = [];
   const rawProviders = [];
 
-  const TOP_RE = /(resource|data|variable|locals|terraform)\b/y;
+  const TOP_RE = /(resource|data|variable|locals|terraform|provider|module)\b/y;
   let i = 0;
   while (i < code.length) {
     if (code[i] === '"') { i = skipString(code, i); continue; }
     const ch = code[i];
-    if ((ch === 'r' || ch === 'd' || ch === 'v' || ch === 'l' || ch === 't') && !/[\w-]/.test(code[i - 1] || ' ')) {
+    if ((ch === 'r' || ch === 'd' || ch === 'v' || ch === 'l' || ch === 't' || ch === 'p' || ch === 'm') && !/[\w-]/.test(code[i - 1] || ' ')) {
       TOP_RE.lastIndex = i;
       const kw = TOP_RE.exec(code);
       if (kw) {
@@ -200,7 +202,18 @@ function parseTerraformAst(content, isJson = false) {
           if (closeBrace < 0) break;
           const startLine = lineAt(i);
           const openLine = lineAt(openBrace);
+          const endLine = lineAt(closeBrace);
           const inner = parseBlockBody(code, docs, openBrace + 1, closeBrace, lineAt);
+          const docBody = docs.slice(openBrace + 1, closeBrace);
+          allBlocks.push({
+            type: kind,
+            labels,
+            startLine,
+            endLine,
+            attrs: inner.attrs,
+            blocks: inner.blocks,
+            docBody,
+          });
           if (kind === 'resource' && labels.length >= 2) {
             resources.push({
               type: labels[0],
@@ -209,7 +222,7 @@ function parseTerraformAst(content, isJson = false) {
               attrs: inner.attrs,
               blocks: inner.blocks,
               bodyLines: code.slice(openBrace + 1, closeBrace).split(/\r?\n/).map((line, k) => ({ line, lineNo: openLine + k })),
-              docBody: docs.slice(openBrace + 1, closeBrace),
+              docBody,
             });
           } else if (kind === 'data' && labels.length >= 2) {
             dataBlocks.push({
@@ -218,7 +231,7 @@ function parseTerraformAst(content, isJson = false) {
               startLine,
               attrs: inner.attrs,
               blocks: inner.blocks,
-              docBody: docs.slice(openBrace + 1, closeBrace),
+              docBody,
             });
           } else if (kind === 'terraform') {
             for (const b of inner.blocks) if (b.kind === 'required_providers') rawProviders.push(b.attrs);
@@ -250,7 +263,7 @@ function parseTerraformAst(content, isJson = false) {
     }
   }
 
-  return { resources, dataBlocks, env, masked, requiredProviders: collectProviderVersions(rawProviders, env) };
+  return { resources, dataBlocks, allBlocks, env, masked, requiredProviders: collectProviderVersions(rawProviders, env) };
 }
 
 /**
@@ -270,7 +283,7 @@ function collectProviderVersions(rawProviders, env) {
 }
 
 function parseTerraformJsonAst(content) {
-  const empty = { resources: [], dataBlocks: [], requiredProviders: new Map(), env: { locals: new Map(), variables: new Map() }, masked: { code: content, docs: content } };
+  const empty = { resources: [], dataBlocks: [], allBlocks: [], requiredProviders: new Map(), env: { locals: new Map(), variables: new Map() }, masked: { code: content, docs: content } };
   let parsed;
   try {
     parsed = JSON.parse(content);
@@ -327,7 +340,11 @@ function parseTerraformJsonAst(content) {
     }
   }
 
-  return { resources, dataBlocks: [], requiredProviders: new Map(), env, masked: { code: content, docs: content } };
+  const allBlocks = resources.map((r) => ({
+    type: 'resource', labels: [r.type, r.name], startLine: r.startLine, endLine: r.startLine,
+    attrs: r.attrs, blocks: r.blocks, docBody: r.docBody,
+  }));
+  return { resources, dataBlocks: [], allBlocks, requiredProviders: new Map(), env, masked: { code: content, docs: content } };
 }
 
 function getAttrValue(node, key, env) {

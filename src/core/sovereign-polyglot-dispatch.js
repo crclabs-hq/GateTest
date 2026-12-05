@@ -20,7 +20,7 @@ const { analyzeGoSource } = require('./go-ast-prover');
 const { scanRustSource } = require('./rust-ast-prover');
 const { scanJavaSource } = require('./java-ast-prover');
 const { scanCSharpSource } = require('./csharp-ast-prover');
-const { scanTerraformSource } = require('./terraform-iac-prover');
+const { scanTerraformSource, buildTerraformDirectoryContexts } = require('./terraform-iac-prover');
 const { scanK8sManifest, scanDockerfile } = require('./k8s-iac-prover');
 const { scanSqlSource } = require('./sql-migration-prover');
 
@@ -57,7 +57,7 @@ const EXT_TO_LANGUAGE = Object.freeze({
   '.php': 'php', '.phtml': 'php',
   '.py': 'python', '.pyw': 'python',
   '.go': 'go', '.rs': 'rust', '.java': 'java', '.cs': 'csharp',
-  '.tf': 'terraform', '.yaml': 'k8s', '.yml': 'k8s', '.sql': 'sql',
+  '.tf': 'terraform', '.tfvars': 'terraform', '.hcl': 'terraform', '.yaml': 'k8s', '.yml': 'k8s', '.sql': 'sql',
 });
 
 const PROVER_BY_LANGUAGE = Object.freeze({
@@ -95,6 +95,7 @@ function detectPolyglotLanguage(filePath, languageId) {
   const base = path.posix.basename(toPosixPath(filePath.trim())).toLowerCase();
   if (!base) return null;
   if (isDockerfileBaseName(base)) return 'dockerfile';
+  if (base.endsWith('.tf.json')) return 'terraform';
   const ext = path.posix.extname(base);
   return Object.prototype.hasOwnProperty.call(EXT_TO_LANGUAGE, ext) ? EXT_TO_LANGUAGE[ext] : null;
 }
@@ -179,13 +180,24 @@ function runProverForLanguage(language, source, file, opts) {
   }
   if (language === 'php') return { ok: true, findings: analyzePhpWordPress(source, file).findings || [] };
   if (language === 'python') return { ok: true, findings: analyzePythonSecurity(source, file).findings || [] };
-  if (language === 'go') return { ok: true, findings: analyzeGoSource(source, file).findings || [] };
+  if (language === 'go') {
+    const res = analyzeGoSource(source, file);
+    return { ok: true, findings: res.findings || [], notChecked: res.notChecked || [] };
+  }
   if (language === 'rust') return { ok: true, findings: scanRustSource(source, file).findings || [] };
   if (language === 'java') return { ok: true, findings: scanJavaSource(source, file).findings || [] };
   if (language === 'csharp') return { ok: true, findings: scanCSharpSource(source, file).findings || [] };
-  if (language === 'terraform') return { ok: true, findings: scanTerraformSource(source, file).findings || [] };
-  if (language === 'k8s') return { ok: true, findings: scanK8sManifest(source, file).findings || [] };
-  if (language === 'dockerfile') return { ok: true, findings: scanDockerfile(source, file).findings || [] };
+  const standingOpts = opts && (opts.ledger || opts.ledgerPath) ? { ledger: opts.ledger, ledgerPath: opts.ledgerPath } : {};
+  if (language === 'terraform') {
+    return {
+      ok: true,
+      findings: scanTerraformSource(source, file, {
+        ...standingOpts, ast: opts.terraformAst, directoryContext: opts.terraformDirectoryContext,
+      }).findings || [],
+    };
+  }
+  if (language === 'k8s') return { ok: true, findings: scanK8sManifest(source, file, standingOpts).findings || [] };
+  if (language === 'dockerfile') return { ok: true, findings: scanDockerfile(source, file, standingOpts).findings || [] };
   if (language === 'sql') return { ok: true, findings: scanSqlSource(source, file).findings || [] };
   return { ok: false, reason: `No canonical prover registered for language "${language}"` };
 }
@@ -205,13 +217,16 @@ function analyzePolyglotSource(source, filePath, opts = {}) {
     return makeNotCheckedSource(safeFile, language, prover, `prover error: ${(err && err.message) || String(err)}`);
   }
   if (!rawResult.ok) return makeNotCheckedSource(safeFile, language, prover, rawResult.reason);
+  // A prover that cut part of the file and found nothing has not passed it.
+  const notChecked = rawResult.notChecked || [];
+  if (notChecked.length > 0 && rawResult.findings.length === 0) return { ...makeNotCheckedSource(safeFile, language, prover, notChecked.join('; ')), notChecked };
 
   const findings = sortFindings(rawResult.findings.map((f) => normalizeFinding(f, prover, language, safeFile)));
   const { verdict, blocking, advisory } = summarizeVerdict(findings);
   return {
     verdict, status: verdict, ok: verdict === 'PASSED',
     language, prover, file: safeFile, findings,
-    summary: { findingCount: findings.length, blocking, advisory }, reason: null,
+    summary: { findingCount: findings.length, blocking, advisory }, reason: null, notChecked,
   };
 }
 
@@ -297,6 +312,7 @@ function scanPolyglotDirectory(targetDir, opts = {}) {
   const notChecked = [];
   const findings = [];
   const visitedDirs = new Set([canonicalRoot]);
+  const pendingFiles = [];
 
   const walk = (dirPath, ancestors, depth) => {
     let entries;
@@ -333,26 +349,35 @@ function scanPolyglotDirectory(targetDir, opts = {}) {
 
       const lang = detectPolyglotLanguage(relPath);
       if (!lang || (allowedLangs && !allowedLangs.has(lang))) continue;
-      if (scannedFiles.length >= maxFiles) { notChecked.push({ file: relPath, reason: `exceeds maxFiles cap (${maxFiles})` }); continue; }
+      if (pendingFiles.length >= maxFiles) { notChecked.push({ file: relPath, reason: `exceeds maxFiles cap (${maxFiles})` }); continue; }
       const readRes = readRegularFileNoFollow(fullPath, canonicalRoot, maxFileBytes, relPath, notChecked);
       if (!readRes.ok) { notChecked.push({ file: relPath, reason: readRes.reason }); continue; }
-      const fileRes = analyzePolyglotSource(readRes.content, relPath, {
-        languageId: lang, parseIndex: opts.parseIndex, ts: opts.ts,
-      });
-      if (fileRes.verdict === 'NOT CHECKED') {
-        notChecked.push({ file: relPath, reason: fileRes.reason || 'prover returned NOT CHECKED' }); continue;
-      }
-      scannedFiles.push(relPath);
-      const bucket = byLanguage[lang];
-      bucket.filesScanned += 1;
-      bucket.findings += fileRes.findings.length;
-      bucket.blocking += fileRes.summary.blocking;
-      bucket.advisory += fileRes.summary.advisory;
-      findings.push(...fileRes.findings);
+      pendingFiles.push({ relPath, lang, content: readRes.content });
     }
   };
 
   walk(canonicalRoot, [], 0);
+  const tfPending = pendingFiles.filter((f) => f.lang === 'terraform');
+  const tfCtx = tfPending.length > 0 ? buildTerraformDirectoryContexts(tfPending) : null;
+  for (const item of pendingFiles) {
+    const fileRes = analyzePolyglotSource(item.content, item.relPath, {
+      languageId: item.lang, parseIndex: opts.parseIndex, ts: opts.ts,
+      ledger: opts.ledger, ledgerPath: opts.ledgerPath,
+      terraformAst: tfCtx ? tfCtx.parsedByPath.get(item.relPath) : undefined,
+      terraformDirectoryContext: tfCtx ? tfCtx.contextsByDir.get(path.posix.dirname(item.relPath)) : undefined,
+    });
+    if (fileRes.verdict === 'NOT CHECKED') {
+      notChecked.push({ file: item.relPath, reason: fileRes.reason || 'prover returned NOT CHECKED' }); continue;
+    }
+    for (const reason of fileRes.notChecked || []) notChecked.push({ file: item.relPath, reason });
+    scannedFiles.push(item.relPath);
+    const bucket = byLanguage[item.lang];
+    bucket.filesScanned += 1;
+    bucket.findings += fileRes.findings.length;
+    bucket.blocking += fileRes.summary.blocking;
+    bucket.advisory += fileRes.summary.advisory;
+    findings.push(...fileRes.findings);
+  }
   scannedFiles.sort(cmpCodepoint);
   notChecked.sort((a, b) => cmpCodepoint(a.file, b.file) || cmpCodepoint(a.reason, b.reason));
   sortFindings(findings);

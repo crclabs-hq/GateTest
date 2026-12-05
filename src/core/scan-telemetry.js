@@ -9,8 +9,10 @@
  *
  * CONTRACTS (identical privacy bar to flywheel-playback-engine.js):
  *   - NEVER throws. A failure here must never block or slow a scan.
- *   - No PII, ever: no file paths, no code, no repo name, no finding text.
- *     Only our own module names (which are public) + integer counts.
+ *   - No PII, ever: no file paths, no code, no repo name, no finding text, no
+ *     dependency, host or variable name from the scanned tree. Only built-in
+ *     module and suite names and rule CLASS ids (rule-identity.js) + integer
+ *     counts. Anything else is dropped, never sent raw.
  *   - Opt-out honored: GATETEST_NO_TELEMETRY=1 (env) or .gatetest.json
  *     { "telemetry": false } silences ALL writes and the persistent-memory
  *     update in one place, so every entry point inherits the same guard.
@@ -28,61 +30,51 @@ const crypto = require('crypto');
 
 const SCAN_FINDINGS_FILE = path.join(os.homedir(), '.gatetest', 'telemetry', 'scan-findings.jsonl');
 const MAX_MODULE_LEN = 100;
-const MAX_MODULES_PER_RECORD = 200; // sanity cap — the engine has 120
-const MAX_RULES_PER_RECORD = 400;
-const MAX_RULE_LEN = 120;
-const { ruleIdentity } = require('./rule-identity');
-const { GATE_STATUSES } = require('./report-schema');
+const { ruleIdentity, classRuleId, classListAvailable, CLASS_LIST_NOT_CHECKED } = require('./rule-identity');
+const { narrowRecord, surfaceOf: _surface, count: _int, SURFACES, MAX_MODULES_PER_RECORD } = require('./telemetry-record');
+const { buildActedOnByRule } = require('./acted-on-rate');
 
 /**
- * A rule id is a code identifier (`secrets:aws-key`), never a path or text.
- * ruleIdentity strips the embedded file:line; anything that still carries a
- * separator or a space is dropped rather than shipped.
+ * Per-rule signal for the flywheel leaderboard (the Fifty, move 07; GT-F.128):
+ * fired, silenced, and optional fixed/dismissed integer counts keyed strictly
+ * to validated classRuleId (zero PII). A baselined finding is not silenced.
  */
-function _ruleId(check) {
-  const id = ruleIdentity(check);
-  if (!id || id.length > MAX_RULE_LEN) return null;
-  if (/[\s/\\]/.test(id)) return null;
-  return id;
-}
-
-/**
- * Per-rule signal for the flywheel leaderboard (the Fifty, move 07): how
- * many findings each rule produced in this scan, and how many the team had
- * silenced through .gatetestignore / an ignore reply. A baselined finding is
- * "real, fix later", not a dismissal, and is not counted as silenced.
- */
-function _buildRules(results) {
+function _buildRules(results, ruleOutcomes) {
   const byRule = new Map();
+  const ensure = (id) => {
+    let e = byRule.get(id);
+    if (!e) { e = { id, fired: 0, silenced: 0 }; byRule.set(id, e); }
+    return e;
+  };
   for (const r of results) {
     for (const c of (r && r.checks) || []) {
-      if (!c || c.passed) continue;
-      const id = _ruleId(c);
+      if (!c) continue;
+      const id = classRuleId(ruleIdentity(c));
       if (!id) continue;
-      const entry = byRule.get(id) || { id, fired: 0, silenced: 0 };
+      if (c.outcome === 'fixed' || c.fixed === true) {
+        const e = ensure(id);
+        e.fixed = (e.fixed || 0) + 1;
+      } else if (c.outcome === 'dismissed' || c.dismissed === true) {
+        const e = ensure(id);
+        e.dismissed = (e.dismissed || 0) + 1;
+      }
+      if (c.passed) continue;
+      const entry = ensure(id);
       if (c.suppressed) {
         if (c.suppressReason !== 'baseline') entry.silenced++;
       } else {
         entry.fired++;
       }
-      byRule.set(id, entry);
     }
   }
+  for (const row of buildActedOnByRule(ruleOutcomes)) {
+    const entry = ensure(row.id);
+    if (row.fixed > 0) entry.fixed = (entry.fixed || 0) + row.fixed;
+    if (row.dismissed > 0) entry.dismissed = (entry.dismissed || 0) + row.dismissed;
+  }
   return [...byRule.values()]
-    .filter((e) => e.fired + e.silenced > 0)
-    .sort((a, b) => (a.id < b.id ? -1 : 1))
-    .slice(0, MAX_RULES_PER_RECORD);
-}
-
-// Where a scan ran, for the usage view (the Fifty, move 51). ONE definition:
-// the sanitizer (website/app/lib/scan-telemetry-sanitize.js) and the usage
-// ledger (website/app/lib/usage-ledger.js SURFACES) must each accept all of
-// these; tests/scan-telemetry.test.js pins both.
-const SURFACES = Object.freeze(['cli', 'mcp', 'action', 'vscode']);
-
-function _surface(v) {
-  const t = typeof v === 'string' ? v.trim().toLowerCase() : '';
-  return SURFACES.includes(t) ? t : null;
+    .filter((e) => e.fired + e.silenced + (e.fixed || 0) + (e.dismissed || 0) > 0)
+    .sort((a, b) => (a.id < b.id ? -1 : 1));
 }
 
 /**
@@ -182,16 +174,8 @@ function _sanitiseModuleName(s) {
   return s.replace(/[/\\]/g, '-').slice(0, MAX_MODULE_LEN);
 }
 
-function _int(n) {
-  return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
-}
-
-/**
- * Reduce a runner summary to the anonymized per-module signal. Reads only
- * counts + our module names off summary.results — never a check's message,
- * file, or line.
- */
-function _buildRecord(summary, { source, suite, surface }, env = process.env) {
+/** Per-module counts, custom modules included: the local memory reads all of them. */
+function _moduleRows(summary) {
   const results = Array.isArray(summary && summary.results) ? summary.results : [];
   const modules = [];
   for (const r of results.slice(0, MAX_MODULES_PER_RECORD)) {
@@ -207,24 +191,32 @@ function _buildRecord(summary, { source, suite, surface }, env = process.env) {
       status:   r.status === 'failed' || r.status === 'skipped' ? r.status : 'ok',
     });
   }
-  return {
+  return modules;
+}
+
+/**
+ * Reduce a runner summary to the anonymized signal: counts, built-in module names and rule
+ * class ids; never a check's message, file or line, or a custom module's (file) name.
+ */
+function _buildRecord(summary, { source, suite, surface }, env = process.env) {
+  const results = Array.isArray(summary && summary.results) ? summary.results : [];
+  return narrowRecord({
     // A random UUID minted per scan. It carries nothing about the scan or the
     // machine; it exists so the server can recognise a batch that was re-sent
     // after a lost response and book the usage row once (usage-ledger.js
     // source_event_id). Stays on the record, not in the usage view.
-    eventId:    crypto.randomUUID(),
-    ts:         new Date().toISOString(),
-    source:     _sanitiseModuleName(source) || 'unknown', // cli | website | mcp | action
-    surface:    detectSurface({ surface, source }, env),  // cli | mcp | action | vscode
-    suite:      _sanitiseModuleName(suite) || _sanitiseModuleName(summary && summary.suite) || 'unknown',
-    // A GATE_STATUSES value (src/core/report-schema.js); anything else is BLOCKED, never a fake pass.
-    gateStatus: summary && GATE_STATUSES.includes(summary.gateStatus) ? summary.gateStatus : 'BLOCKED',
-    durationMs: _int(summary && summary.duration),
-    totalErrors:   _int(summary && summary.checks && summary.checks.errors),
-    totalWarnings: _int(summary && summary.checks && summary.checks.warnings),
-    modules,
-    rules: _buildRules(results),
-  };
+    eventId: crypto.randomUUID(),
+    ts: new Date().toISOString(),
+    source,
+    surface: detectSurface({ surface, source }, env),
+    suite: suite || (summary && summary.suite),
+    gateStatus: summary && summary.gateStatus,
+    durationMs: summary && summary.duration,
+    totalErrors: summary && summary.checks && summary.checks.errors,
+    totalWarnings: summary && summary.checks && summary.checks.warnings,
+    modules: _moduleRows(summary),
+    rules: _buildRules(results, summary && (summary.ruleOutcomes || summary.actedOnByRule)),
+  });
 }
 
 /**
@@ -236,7 +228,8 @@ function _buildRecord(summary, { source, suite, surface }, env = process.env) {
  */
 function recordFieldNames() {
   const sample = _buildRecord({
-    results: [{ module: 'sample', errors: 1, checks: [{ name: 'sample:rule', passed: false, severity: 'error' }] }],
+    results: [{ module: 'secrets', errors: 1, checks: [{ name: 'secrets:not-checked', passed: false, severity: 'error' }] }],
+    ruleOutcomes: [{ id: 'secrets:not-checked', fixed: 1, dismissed: 1 }],
   }, { source: 'cli', suite: 'quick' });
   return {
     record: Object.keys(sample),
@@ -268,10 +261,14 @@ function recordScanFindings(summary, opts = {}) {
 
     const record = _buildRecord(summary, { source, suite, surface });
 
-    try {
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      fs.appendFileSync(filePath, JSON.stringify(record) + '\n', 'utf-8');
-    } catch { /* best-effort local write */ } // error-ok
+    // Without the class list nothing can be told apart from a customer's name: record nothing.
+    const listed = classListAvailable();
+    if (listed) {
+      try {
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        fs.appendFileSync(filePath, JSON.stringify(record) + '\n', 'utf-8');
+      } catch { /* best-effort local write */ } // error-ok
+    }
 
     // Update per-repo compounding memory (fireRate etc.) — this is the piece
     // that was exposed but never auto-called by the runner. Map the summary
@@ -279,7 +276,7 @@ function recordScanFindings(summary, opts = {}) {
     if (persistentMemory && projectRoot) {
       try {
         persistentMemory.recordScan(projectRoot, {
-          modules:     record.modules,
+          modules:     _moduleRows(summary),
           totalIssues: record.totalErrors + record.totalWarnings,
           duration:    record.durationMs,
           suite:       record.suite,
@@ -303,7 +300,7 @@ function recordScanFindings(summary, opts = {}) {
       } catch { /* best-effort */ } // error-ok
     }
 
-    return { recorded: true };
+    return listed ? { recorded: true } : { recorded: false, reason: CLASS_LIST_NOT_CHECKED };
   } catch {
     return { recorded: false, reason: 'exception' };
   }
@@ -317,6 +314,7 @@ module.exports = {
   SURFACES,
   detectSurface,
   recordFieldNames,
+  narrowRecord,
   SCAN_FINDINGS_FILE,
   // Exposed for tests.
   _buildRecord,
