@@ -127,6 +127,16 @@ function parseTar(buf, { maxFileBytes, maxFiles }) {
 }
 
 /**
+ * The Accept header of a GitHub archive request. api.github.com answers an `application/octet-stream`
+ * Accept on /tarball/ with HTTP 415 (measured 2026-11-24 on the box, installation token, private repo:
+ * octet-stream 415; no Accept, a wildcard and the vnd.github media type all 302), so the credentialed
+ * endpoint is asked with GitHub's own media type; codeload's anonymous archive keeps octet-stream.
+ */
+function tarballAccept(url) {
+  return new URL(url).hostname === "api.github.com" ? "application/vnd.github+json" : "application/octet-stream";
+}
+
+/**
  * Download + parse a public repo snapshot.
  *
  * @returns {Promise<{ paths: string[], contents: Map<string,string>, truncated: boolean, warning: string|null, source: 'tarball' }>}
@@ -153,7 +163,7 @@ async function fetchPublicRepoSnapshot(owner, repo, ref = "HEAD", opts = {}) {
   let res;
   try {
     const url = tarballUrl(owner, repo, ref, token);
-    const headers = { "User-Agent": "GateTest", Accept: "application/octet-stream", ...bearerHeaderFor(url, token) };
+    const headers = { "User-Agent": "GateTest", Accept: tarballAccept(url), ...bearerHeaderFor(url, token) };
     res = await fetchImpl(url, {
       headers,
       redirect: "follow",
@@ -357,7 +367,7 @@ async function* bodyChunks(res, maxDownloadBytes, label, ac, stop) {
 
 /** Pipe the body through gunzip into the incremental tar parser. Any failure
  *  aborts the request, cancels the body (bodyChunks) and destroys gunzip. */
-async function streamArchive(res, parser, maxDownloadBytes, label, ac, maxInflatedBytes = Infinity) {
+async function streamArchive(res, parser, maxDownloadBytes, label, ac, maxInflatedBytes = maxDownloadBytes * 8) {
   const gunzip = zlib.createGunzip();
   let failed = null;
   let inflated = 0;
@@ -460,8 +470,9 @@ async function fetchGluecronArchiveSnapshot(owner, repo, ref, opts = {}) {
     const spool = opts.spool === false ? null : new SnapshotSpool();
     let done = false;
     try {
-      const parser = new TarStreamParser({ maxFileBytes, maxFiles, maxRetainedBytes, onlyPaths, spool });
-      await streamArchive(got.response, parser, maxDownloadBytes, label, ac);
+      const maxInflatedBytes = opts.maxInflatedBytes || maxDownloadBytes * 8;
+      const parser = new TarStreamParser({ maxFileBytes, maxFiles, maxRetainedBytes, ...(opts.maxEntries ? { maxEntries: opts.maxEntries } : {}), onlyPaths, spool });
+      await streamArchive(got.response, parser, maxDownloadBytes, label, ac, maxInflatedBytes);
       const warning = archiveWarning(parser, maxFiles, maxRetainedBytes);
       done = true;
       // `digests`: sha256 of every text file the archive carried, kept or not (tar-stream-parse.js).

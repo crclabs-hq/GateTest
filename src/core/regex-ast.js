@@ -450,5 +450,5 @@ function firstSet(n) {
 
 module.exports = {
   INF, MAX_DEPTH, MAX_LENGTH, MAX_ALTERNATIVES, EMPTY, SIZE, NON_ASCII, UNKNOWN_TEXT, TooComplex, BudgetExceeded, startMeter, charge, stepsUsed, meterExhausted, sliced, Parser,
-  mask, isWord, overlap, union, refTarget, singleSetOf, nullable, firstSet, firstOfSeq,
+  countCaptures, mask, isWord, overlap, union, refTarget, singleSetOf, nullable, firstSet, firstOfSeq,
 };

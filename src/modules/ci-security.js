@@ -80,7 +80,10 @@ const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { discoverCi, KNOWN_HOSTS } = require('../core/ci-hosts');
 const { scanWorkflowAttacks } = require('../core/ci-attacks');
+const { LOCAL_WORKFLOW_USES_RE, localCallsIn } = require('../core/ci-local-calls');
+const { isAttackerControlledEventLeaf, normaliseContextExpr } = require('../core/ci-attacker-contexts');
 const { compromisedAction } = require('../core/ci-compromised');
+const { parseWorkflowAst, parseBoundedInputs } = require('../core/ast-ci-yaml');
 
 // Pinned short SHA or full SHA — 7-40 hex chars.
 const SHA_REGEX = /^[a-f0-9]{7,40}$/i;
@@ -88,68 +91,6 @@ const SHA_REGEX = /^[a-f0-9]{7,40}$/i;
 // over branch names, but still warn (SHA is the gold standard).
 const TAG_LOOKS_SEMVER = /^v?\d+(\.\d+)*([.-][A-Za-z0-9_.-]+)?$/;
 // Pull-request-target + untrusted checkout is the classic pwn-request.
-const TRIGGER_KEY_RE = /^["']?on["']?\s*:\s*(.*)$/;
-const EVENT_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
-const unquote = (t) => t.trim().replace(/^["']|["']$/g, '');
-
-/** Net open brackets in a flow value; above zero means it continues on the next line. */
-const flowDepth = (text) => [...text].reduce((d, ch) => d + ('[{'.includes(ch) ? 1 : (']}'.includes(ch) ? -1 : 0)), 0);
-
-/** Top-level entries of a flow value (`[a, b]` or `{ a: {}, b: }`); each entry's name is the text before any colon. */
-function flowEvents(value) {
-  const inner = value.replace(/^[[{]/, '').replace(/[\]}]\s*$/, '');
-  const names = [];
-  let depth = 0;
-  let item = '';
-  for (const ch of inner + ',') {
-    if (ch === '[' || ch === '{') depth += 1;
-    if (ch === ']' || ch === '}') depth -= 1;
-    if (ch === ',' && depth === 0) { names.push(unquote(item.split(':')[0])); item = ''; } else item += ch;
-  }
-  return names.filter((n) => EVENT_NAME_RE.test(n));
-}
-
-/**
- * The event names a workflow's top-level `on:` declares, in all three YAML
- * forms: scalar (`on: push`), list (flow `[a, b]` or block `- a`) and mapping
- * (block `a:` keys or flow `{ a: {} }`). One parser, comments stripped; only
- * the first indent level under `on:` names events, so a nested key never does.
- */
-function workflowTriggers(lines) {
-  const events = new Set();
-  let inOn = false;
-  let childIndent = -1;
-  let flowBuf = null; // a flow sequence/mapping still open across lines
-  for (const raw of lines) {
-    const line = raw.replace(/(^|\s)#.*$/, '').replace(/\s+$/, '');
-    if (!line.trim()) continue;
-    if (flowBuf !== null) {
-      flowBuf += ' ' + line.trim();
-      if (flowDepth(flowBuf) <= 0) { flowEvents(flowBuf).forEach((e) => events.add(e)); flowBuf = null; }
-      continue;
-    }
-    const indent = line.length - line.trimStart().length;
-    if (indent === 0) {
-      const m = TRIGGER_KEY_RE.exec(line);
-      inOn = Boolean(m);
-      childIndent = -1;
-      const value = m ? m[1].trim() : '';
-      if (/^[[{]/.test(value)) {
-        if (flowDepth(value) > 0) flowBuf = value;
-        else flowEvents(value).forEach((e) => events.add(e));
-      }
-      else if (value) events.add(unquote(value));
-      continue;
-    }
-    if (!inOn) continue;
-    if (childIndent < 0) childIndent = indent;
-    if (indent !== childIndent) continue;
-    const entry = /^-\s*(.*)$/.exec(line.trim()) || /^([^:\s]+)\s*:/.exec(line.trim());
-    if (entry && EVENT_NAME_RE.test(unquote(entry[1]))) events.add(unquote(entry[1]));
-  }
-  return events;
-}
-
 const DANGEROUS_PR_REF = /github\.event\.pull_request\.head\.(sha|ref)|github\.head_ref/;
 
 // Per host: where shell text lives (`keys`), the expansions the host
@@ -200,21 +141,33 @@ const NON_CREDENTIAL_SUFFIX_RE = /_(?:IP|HOST|HOSTNAME|DOMAIN|URL_HOST|REGION|PO
 // options / type, so it cannot carry shell metacharacters (trpc's
 // release-manual.yml: `${{ inputs.version_bump }}` is a choice of patch|minor).
 // Names are read from the file's own `inputs:` declarations.
-const BOUNDED_INPUT_TYPES = new Set(['choice', 'boolean', 'number', 'environment']);
 function boundedInputNames(lines) {
-  const names = new Set();
-  const stack = [];
-  for (const raw of lines) {
-    const m = /^(\s*)([\w-]+)\s*:\s*(.*?)\s*(?:#.*)?$/.exec(raw);
-    if (!m) continue;
-    const indent = m[1].length;
-    while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
-    if (m[2] === 'type' && stack.length >= 2 && stack[stack.length - 2].key === 'inputs'
-      && BOUNDED_INPUT_TYPES.has(m[3].replace(/['"]/g, ''))) names.add(stack[stack.length - 1].key);
-    stack.push({ indent, key: m[2] });
-  }
-  return names;
+  return parseBoundedInputs(lines);
 }
+// Triggers whose payload an outsider writes (a fork's PR, an issue or comment,
+// a discussion, the run of a fork's workflow). `inputs.*` exists only for
+// `workflow_dispatch` (typed by someone with write access) and `workflow_call`
+// (passed by the caller), so the question for a workflow that also has one of
+// these is whether anything outsider-controlled reaches the input.
+const OUTSIDER_EVENTS = new Set(['pull_request_target', 'issue_comment', 'issues', 'pull_request_review',
+  'pull_request_review_comment', 'discussion', 'discussion_comment', 'workflow_run']);
+// An expression in a caller's `with:` value that an outsider cannot shape.
+const TRUSTED_EXPR_RE = /^(?:github\.(?:repository|repository_owner|sha|run_id|run_number|run_attempt|event_name|workflow|server_url|event\.repository\.(?:name|full_name|owner\.login|default_branch))|runner\.\w+|vars\.[\w-]+|secrets\.[\w-]+)$/;
+const WORKFLOW_DIRS = ['.github', '.gluecron', '.merjax']; // retired-ok: the compatibility workflow directory names
+// Any `uses:` line naming a workflow file that the strict regex in src/core/ci-local-calls.js did not
+// parse (an odd quoting, a `@ref`): the callee has a caller we cannot read.
+const ANY_WORKFLOW_USES_RE = /\buses\s*:.*\/workflows\/([\w.-]+?\.ya?ml)/;
+/** True when every `${{ }}` in a caller's value is owner-controlled (`inputs.*` only when the caller's own inputs are trusted). */
+function callerValueTrusted(value, callerTrustsInputs) {
+  const exprs = [...String(value).matchAll(/\$\{\{\s*([^}]*?)\s*\}\}/g)].map((m) => m[1]);
+  return exprs.every((e) => TRUSTED_EXPR_RE.test(e)
+    || (callerTrustsInputs && /^(?:inputs|github\.event\.inputs)\.[\w-]+$/.test(e)));
+}
+// `echo "::add-mask::$KEY"` is the runner's masking command, the opposite of a
+// leak. Only when it is the whole echo with its quote closed on this line: a
+// second echo, a pipe, `;`, `&&`, `||` or a quote that runs on to the next
+// line can still print the value.
+const MASK_ECHO_RE = /^\s*(?:-n\s+)?(?:"::add-mask::[^"\\]*"|'::add-mask::[^'\\]*'|::add-mask::(?:[^\s"'`;&|\\$]|\$(?!\{\{)|\$\{\{[^}]*\}\})*)\s*(?:#.*)?$/;
 function echoesCredentialVar(text) {
   return [...text.matchAll(SECRET_VAR_RE)].some((m) => !NON_CREDENTIAL_SUFFIX_RE.test(m[0]));
 }
@@ -254,6 +207,7 @@ class CiSecurityModule extends BaseModule {
     if (files.length === 0) {
       result.addCheck('ci-security:no-files', true, {
         severity: 'info',
+        notApplicable: true,
         message: retiredCount > 0 ? 'No live CI workflow files found — skipping' : 'No CI workflow files found — skipping',
       });
       return;
@@ -264,6 +218,7 @@ class CiSecurityModule extends BaseModule {
       message: `Scanning ${files.length} CI workflow file(s)`,
     });
 
+    this._callIndex = this._indexLocalCalls(files, projectRoot);
     let totalIssues = 0;
     for (const file of files) {
       totalIssues += this._scanFile(file, projectRoot, result);
@@ -273,6 +228,68 @@ class CiSecurityModule extends BaseModule {
       severity: 'info',
       message: `CI security scan: ${files.length} file(s), ${totalIssues} issue(s)`,
     });
+  }
+
+  /**
+   * Local reusable-workflow callers: name -> [{ withValues, trustsInputs }].
+   * A caller's own `inputs.*` is trusted only when it is a dispatch workflow
+   * no outsider event can also start.
+   */
+  _indexLocalCalls(files, projectRoot) {
+    const index = new Map(); // callee path -> [{ withValues, opaque, trustsInputs }]
+    const unparsed = new Set(); // basenames named by a `uses:` this reader could not parse
+    const paths = new Set(files.map((f) => path.resolve(f)));
+    for (const dir of WORKFLOW_DIRS) {
+      const d = path.join(projectRoot, dir, 'workflows');
+      let names = [];
+      try { names = fs.readdirSync(d); } catch { /* no such directory */ }
+      names.filter((n) => /\.ya?ml$/.test(n)).forEach((n) => paths.add(path.resolve(d, n)));
+    }
+    for (const file of paths) {
+      let lines;
+      try { lines = fs.readFileSync(file, 'utf-8').split(/\r?\n/); } catch { continue; }
+      for (const l of lines) {
+        const u = ANY_WORKFLOW_USES_RE.exec(l);
+        if (u && !LOCAL_WORKFLOW_USES_RE.test(l)) unparsed.add(u[1]);
+      }
+      const calls = localCallsIn(lines);
+      if (calls.length === 0) continue;
+      const triggers = parseWorkflowAst(lines).triggers;
+      const trustsInputs = triggers.has('workflow_dispatch') && !triggers.has('workflow_call')
+        && ![...triggers].some((t) => OUTSIDER_EVENTS.has(t));
+      for (const c of calls) {
+        if (!index.has(c.target)) index.set(c.target, []);
+        index.get(c.target).push({ withValues: c.withValues, opaque: c.opaque, trustsInputs });
+      }
+    }
+    index.unparsed = unparsed;
+    return index;
+  }
+
+  /**
+   * Which `inputs.<name>` of this workflow an outsider cannot shape. A workflow
+   * an outsider event can start gets none. A dispatch-only workflow's input is
+   * typed by someone with write access. A `workflow_call` workflow is trusted
+   * only when it is callable from nowhere else (`workflow_call` is its only
+   * trigger: any other trigger makes it callable by repositories we cannot see),
+   * every caller is a readable local one, and each passes an owner-controlled
+   * value or nothing (the declared default is a constant). No visible caller,
+   * an unreadable caller or a tainted one trusts nothing.
+   */
+  _trustedInputs(triggers, lines, rel) {
+    if ([...triggers].some((t) => OUTSIDER_EVENTS.has(t))) return new Set();
+    if (!triggers.has('workflow_call')) return triggers.has('workflow_dispatch') ? new Set(['*']) : new Set();
+    if ([...triggers].some((t) => t !== 'workflow_call')) return new Set();
+    const idx = this._callIndex;
+    const callers = (idx && idx.get(rel.replace(/\\/g, '/').replace(/^.*?(?=\.(?:github|gluecron|merjax)\/workflows\/)/, ''))) || []; // retired-ok: the compatibility workflow directory names
+    if (callers.length === 0 || callers.some((c) => c.opaque)) return new Set();
+    if (idx.unparsed.has(path.basename(rel))) return new Set();
+    const used = new Set([...lines.join('\n').matchAll(/(?:github\.event\.)?inputs\.([\w-]+)/g)].map((m) => m[1]));
+    const trusted = new Set();
+    for (const name of used) {
+      if (callers.every((c) => !c.withValues.has(name) || callerValueTrusted(c.withValues.get(name), c.trustsInputs))) trusted.add(name);
+    }
+    return trusted;
   }
 
   /** Which CI host owns this file — decides the shell grammar and which rules apply. */
@@ -299,31 +316,61 @@ class CiSecurityModule extends BaseModule {
     const lines = content.split(/\r?\n/);
     let issues = 0;
 
-    let hasPermissionsBlock = false;
-    let hasCheckoutPrHead = false;
     const host = HOSTS[CiSecurityModule.hostOf(rel)];
     const isGitHubActions = host === HOSTS.github;
-    const triggers = isGitHubActions ? workflowTriggers(lines) : new Set();
+    const workflowAst = isGitHubActions ? parseWorkflowAst(lines) : null;
+    const triggers = workflowAst ? workflowAst.triggers : new Set();
     const hasPullRequestTarget = triggers.has('pull_request_target');
-    let grantsIdToken = false;
+    const trustedInputs = isGitHubActions ? this._trustedInputs(triggers, lines, rel) : new Set();
+    const allPerms = workflowAst
+      ? [workflowAst.topPermissions, ...workflowAst.jobs.map((j) => j.permissions)].filter((p) => p && p.present)
+      : [];
+    let hasPermissionsBlock = Boolean(workflowAst && workflowAst.topPermissions.present);
+    let hasCheckoutPrHead = false;
+    let grantsIdToken = allPerms.some((p) => p.scopes.get('id-token') === 'write');
     // GITHUB_TOKEN scopes (`permissions:`, actions: read) exist only on GitHub: a Gluecron
     // workflow shares the syntax and every shell rule, but has no such token to narrow.
     const hasGithubToken = isGitHubActions && !/(?:^|\/)\.gluecron\/workflows\//.test(rel);
-    // `workflow_run` trigger downstream of another workflow needs explicit
-    // `actions: read` to fetch the upstream run's logs/artifacts via API.
-    // Default GITHUB_TOKEN omits the `actions:` scope.
-    let hasWorkflowRunTrigger = false;
-    // `github/codeql-action/upload-sarif@*` also needs `actions: read`
-    // to attach SARIF results to the workflow run via the API. Without
-    // it, the SARIF upload step fails with "Resource not accessible by
-    // integration" and the customer's GitHub Security tab never updates.
+    let hasWorkflowRunTrigger = hasGithubToken && triggers.has('workflow_run');
     let hasCodeqlSarifUpload = false;
-    // Granted by an exact `actions: read` / `actions: write` line under a
-    // `permissions:` block. We also accept `permissions: read-all` /
-    // `write-all` (covered by the separate `hasReadAllOrWriteAll` flag) —
-    // those grant every scope including `actions`.
-    let hasActionsScopeGranted = false;
-    let hasReadAllOrWriteAll = false;
+    let hasActionsScopeGranted = allPerms.some((p) => {
+      const v = p.scopes.get('actions');
+      return v === 'read' || v === 'write';
+    });
+    let hasReadAllOrWriteAll = allPerms.some((p) => p.shorthand === 'read-all' || p.shorthand === 'write-all');
+
+    // Inspect whole AST steps for checkout ref, upload-sarif, and GateTest soft-fail
+    // regardless of step length or key ordering.
+    const astSoftFailLines = new Set();
+    if (workflowAst) {
+      for (const job of workflowAst.jobs) {
+        for (const step of job.steps) {
+          if (step.uses && /actions\/checkout/i.test(step.uses)) {
+            const refEntry = step.withMap.get('ref');
+            if (refEntry && DANGEROUS_PR_REF.test(refEntry.value)) {
+              hasCheckoutPrHead = true;
+            }
+          }
+          if (hasGithubToken && step.uses && /github\/codeql-action\/upload-sarif@/i.test(step.uses)) {
+            hasCodeqlSarifUpload = true;
+          }
+          if (step.continueOnError && step.continueOnErrorLine) {
+            const runsGate = (step.run && /\bgatetest\b/i.test(step.run))
+              || (step.uses && /gatetest/i.test(step.uses));
+            if (runsGate) {
+              astSoftFailLines.add(step.continueOnErrorLine);
+              issues += this._flag(result, `ci-security:soft-fail-gate:${rel}:${step.continueOnErrorLine}`, {
+                severity: 'error',
+                file: rel,
+                line: step.continueOnErrorLine,
+                message: '`continue-on-error: true` on a GateTest step — Bible Forbidden #24: never soft-fail the gate',
+                suggestion: 'Remove `continue-on-error` on the GateTest step. If the gate fails, the build MUST fail.',
+              });
+            }
+          }
+        }
+      }
+    }
 
     // Track the most recent step name so continue-on-error diagnostics
     // can reference the step.
@@ -335,36 +382,16 @@ class CiSecurityModule extends BaseModule {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith('#')) continue;
 
-      // Top-level permissions detection (left-most indentation).
-      if (/^permissions\s*:/.test(line)) hasPermissionsBlock = true;
-
-      // `permissions: read-all` / `write-all` is a shorthand that grants
-      // every scope including `actions:` — satisfies the workflow_run
-      // requirement without an explicit `actions:` line.
-      if (/^\s*permissions\s*:\s*(?:read-all|write-all)\s*(?:#.*)?$/i.test(line)) {
-        hasReadAllOrWriteAll = true;
+      if (!isGitHubActions) {
+        if (/^permissions\s*:/.test(line)) hasPermissionsBlock = true;
+        if (/^\s*permissions\s*:\s*(?:read-all|write-all)\s*(?:#.*)?$/i.test(line)) hasReadAllOrWriteAll = true;
+        if (/^\s*actions\s*:\s*(?:read|write)\s*(?:#.*)?$/i.test(line)) hasActionsScopeGranted = true;
       }
 
-      // Explicit `actions: read` / `actions: write` line under a
-      // `permissions:` block. Must be the entire value on the line — not
-      // a substring — so workflow names like `name: GitHub Actions Foo`
-      // don't false-positive. Trailing comment allowed.
-      if (/^\s*actions\s*:\s*(?:read|write)\s*(?:#.*)?$/i.test(line)) {
-        hasActionsScopeGranted = true;
-      }
-
-      // Event triggers
-      // Downstream workflow trigger — silent-403 footgun if no actions: read.
-      if (hasGithubToken && /^\s*workflow_run\s*:/.test(line)) {
-        hasWorkflowRunTrigger = true;
-      }
-      // codeql-action/upload-sarif — same actions:read requirement as
-      // workflow_run, different failure mode. Matches any version pin.
+      // codeql-action/upload-sarif fallback for reusable/nested references
       if (hasGithubToken && /github\/codeql-action\/upload-sarif@/.test(line)) {
         hasCodeqlSarifUpload = true;
       }
-
-      if (isGitHubActions && /^\s*id-token\s*:\s*write\b/.test(line)) grantsIdToken = true;
 
       // `uses: ...` pinning check
       const usesMatch = trimmed.match(/^(?:-\s*)?uses\s*:\s*['"]?([^'"#\s]+)['"]?/);
@@ -456,7 +483,7 @@ class CiSecurityModule extends BaseModule {
       // track as "last run" and scan for injection / secrets
       if (host.keyRe.test(line)) {
         lastRun = trimmed;
-        issues += this._scanRunInjection(line, lines, i, rel, result, host);
+        issues += this._scanRunInjection(line, lines, i, rel, result, host, trustedInputs);
       }
 
       // continue-on-error: true on the GATE step itself (not on auxiliary
@@ -467,9 +494,30 @@ class CiSecurityModule extends BaseModule {
       // any line mentioning gatetest (which would also catch step `name:`
       // labels, comments, and the upload-sarif step that references the
       // gate's output path).
-      if (/^\s*continue-on-error\s*:\s*true\b/i.test(line)) {
-        const lookback = lines.slice(Math.max(0, i - 4), i).join('\n');
-        if (/\brun\s*:.*gatetest/i.test(lookback)) {
+      if (/^\s*continue-on-error\s*:\s*true\b/i.test(line) && !astSoftFailLines.has(i + 1)) {
+        // Inspect the whole surrounding step (both BEFORE and AFTER `continue-on-error: true`),
+        // stopping at the previous/next YAML step boundary (`- `) so key order cannot bypass it.
+        const curIndent = (line.match(/^(\s*)/) || ['', ''])[1].length;
+        let stepStart = i;
+        for (let b = i - 1; b >= Math.max(0, i - 15); b -= 1) {
+          const bl = lines[b];
+          if (!bl.trim()) continue;
+          const bi = (bl.match(/^(\s*)/) || ['', ''])[1].length;
+          if (/^\s*-\s/.test(bl) && bi <= curIndent) { stepStart = b; break; }
+          if (bi < curIndent) break;
+          stepStart = b;
+        }
+        let stepEnd = i;
+        for (let f = i + 1; f < Math.min(lines.length, i + 15); f += 1) {
+          const fl = lines[f];
+          if (!fl.trim()) { stepEnd = f; continue; }
+          const fi = (fl.match(/^(\s*)/) || ['', ''])[1].length;
+          if (/^\s*-\s/.test(fl) && fi <= curIndent) break;
+          if (fi < curIndent) break;
+          stepEnd = f;
+        }
+        const stepSlice = lines.slice(stepStart, stepEnd + 1).join('\n');
+        if (/\brun\s*:[^\n]*gatetest/i.test(stepSlice) || /\brun\s*:\s*[|>][\s\S]{0,400}\bgatetest\b/i.test(stepSlice) || /\buses\s*:[^\n]*gatetest/i.test(stepSlice)) {
           issues += this._flag(result, `ci-security:soft-fail-gate:${rel}:${i + 1}`, {
             severity: 'error',
             file: rel,
@@ -625,7 +673,7 @@ class CiSecurityModule extends BaseModule {
    * Scan a shell-text key and its block for shell-injection and
    * secrets-echo patterns. `host` is the HOSTS entry for the file.
    */
-  _scanRunInjection(startLine, lines, startIdx, rel, result, host = HOSTS.github) {
+  _scanRunInjection(startLine, lines, startIdx, rel, result, host = HOSTS.github, trustedInputs = new Set()) {
     let issues = 0;
     const block = this._collectShellBlock(startLine, lines, startIdx);
     const bounded = boundedInputNames(lines);
@@ -633,7 +681,7 @@ class CiSecurityModule extends BaseModule {
     for (let k = 0; k < block.length; k += 1) {
       const l = block[k];
       const lineNo = startIdx + 1 + k;
-      const injection = this._injectionOn(l, host, bounded);
+      const injection = this._injectionOn(l, host, bounded, trustedInputs);
       if (injection) {
         issues += this._flag(result, `ci-security:shell-injection:${rel}:${lineNo}`, {
           severity: 'error',
@@ -648,10 +696,14 @@ class CiSecurityModule extends BaseModule {
       // redirected / piped never reaches stdout.
       const echoed = /\becho\b(.*)$/.exec(l);
       const captured = echoed && (/(?:[<$]\(|`)\s*$/.test(l.slice(0, echoed.index)) || this._groupRedirected(block, k));
-      const secretEnv = echoed && !captured && echoesCredentialVar(echoed[1])
-        && !/\|/.test(echoed[1]) && !REDIRECTED_TO_FILE_RE.test(echoed[1]);
+      const masking = echoed && MASK_ECHO_RE.test(echoed[1]);
+      // Piping a secret to a stdout-printing encoder (base64, xxd, rev, tr, cat, sed, awk, od, hexdump, tee)
+      // defeats CI log masking and leaks the secret to logs.
+      const pipesToStdoutEncoder = echoed && /\|\s*(?:base64|xxd|od|hexdump|rev|tr|cat|sed|awk|tee|cut|fold)\b/.test(echoed[1]);
+      const secretEnv = echoed && !captured && !masking && echoesCredentialVar(echoed[1])
+        && (!/\|/.test(echoed[1]) || pipesToStdoutEncoder) && !REDIRECTED_TO_FILE_RE.test(echoed[1]);
       const toFile = echoed && REDIRECTED_TO_FILE_RE.test(echoed[1]);
-      if ((/\becho\b.*\$\{\{\s*secrets\./.test(l) && !toFile) || secretEnv) {
+      if ((/\becho\b.*\$\{\{\s*secrets\./.test(l) && !toFile && !masking) || secretEnv) {
         issues += this._flag(result, `ci-security:secret-echo:${rel}:${lineNo}`, {
           severity: 'error',
           file: rel,
@@ -669,7 +721,7 @@ class CiSecurityModule extends BaseModule {
    * expansion with a free-text leaf, a host template expansion of an
    * outsider-controlled value, or a host env var re-parsed as code.
    */
-  _injectionOn(l, host, bounded = new Set()) {
+  _injectionOn(l, host, bounded = new Set(), trustedInputs = new Set()) {
     if (host === HOSTS.github) {
       // A `github.event.*` expansion is injectable when the value is free
       // text an outsider controls (`head_ref`, `pull_request.title`,
@@ -683,10 +735,25 @@ class CiSecurityModule extends BaseModule {
       // through (#418's control pair, 2026-09-02).
       // `inputs.*` (workflow_dispatch / workflow_call) is the same free text as
       // `github.event.inputs.*`; it is reduced to the leaf name the same way.
-      const leaves = [...l.matchAll(/\$\{\{\s*(?:github\.event\.|(?=inputs\.))([\w.]+)/g)].map((m) => m[1])
-        .filter((leaf) => !(leaf.startsWith('inputs.') && bounded.has(leaf.slice(7))));
-      const unsafe = leaves.some((leaf) => !/(?:^|\.)(?:sha|number|id|node_id|run_number|run_id)$/.test(leaf));
-      if (unsafe || /\$\{\{\s*github\.head_ref\s*\}\}/.test(l)) {
+      // Inspect inside EVERY `${{ ... }}` expression on the line (including function
+      // wrappers like `${{ format('{0}', github.event.issue.title) }}` or `toJSON(...)`).
+      const exprs = [...l.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].map((m) => normaliseContextExpr(m[1]));
+      const leaves = [];
+      let hasHeadRef = false;
+      for (const expr of exprs) {
+        if (/\bgithub\.head_ref\b/.test(expr)) hasHeadRef = true;
+        for (const m of expr.matchAll(/\b(?:github\.event\.|(?=inputs\.))([\w.]+)/g)) {
+          const leaf = m[1];
+          if (leaf.startsWith('inputs.') && (bounded.has(leaf.slice(7)) || trustedInputs.has('*') || trustedInputs.has(leaf.slice(7).split('.')[0]))) continue;
+          leaves.push(leaf);
+        }
+      }
+      // `inputs.*` keeps its own trust rules above; every other `github.event.*` leaf is judged by the one
+      // allow-list of attacker-controlled contexts (src/core/ci-attacker-contexts.js), never by "not a SHA".
+      const unsafe = leaves.some((leaf) => (leaf.startsWith('inputs.')
+        ? !/(?:^|\.)(?:sha|number|id|node_id|run_number|run_id)$/.test(leaf)
+        : isAttackerControlledEventLeaf(leaf)));
+      if (unsafe || hasHeadRef) {
         return { how: 'interpolated into a shell script', fix: 'Assign to an env var via `env:` with ${{ github.event.* }} and reference it as $VAR in the shell. GitHub Actions expansion into a shell is unsafe.' };
       }
     } else if (host.template && host.template.test(l)) {

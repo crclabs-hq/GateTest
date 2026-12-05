@@ -14,6 +14,7 @@
  */
 
 const crypto = require('node:crypto');
+const { aiGatewayModelsUrl, probeAiGateway } = require('../../../../lib/ai-gateway-url');
 
 const DEFAULT_TIMEOUT_MS = 5000;
 
@@ -102,13 +103,14 @@ async function probeAiProvider(ctx) {
   return res ? verdict(res.status) : 'cannot-tell';
 }
 
-/** name → probe. Anything absent is cannot-tell (CRON_SECRET and other shared secrets have no vendor to ask). */
+/** name → probe. Anything absent is cannot-tell (AI_API_KEY is optional and verified via AI_BASE_URL). */
 const CREDENTIAL_COVERAGE = Object.freeze({
   STRIPE_SECRET_KEY: probeStripe,
   RESEND_API_KEY: probeResend,
   GATETEST_APP_ID: probeGithubApp,
   GATETEST_PRIVATE_KEY: probeGithubApp,
   ANTHROPIC_API_KEY: probeAiProvider,
+  AI_BASE_URL: (ctx) => probeAiGateway(ctx, verdict),
 });
 
 /**
@@ -138,4 +140,4 @@ async function probeLiveness(name, opts) {
   }
 }
 
-module.exports = { probeLiveness };
+module.exports = { probeLiveness, aiGatewayModelsUrl };

@@ -17,7 +17,7 @@ const { compactCell, footnotes } = require("../lib/precision-cells") as {
 };
 import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
-import RuleTable from "./RuleTable";
+import RuleTable, { type PrecisionRule } from "./RuleTable";
 import LanguageRecall from "./LanguageRecall";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 
@@ -39,15 +39,6 @@ export const metadata: Metadata = contentMetadata({
     "gatetest precision",
   ],
 });
-
-type PrecisionRule = {
-  rule: string;
-  module: string | null;
-  findings: number;
-  onZeroCeilingRepos: number;
-  controlPairs: number;
-  repos: Array<{ name: string; sha: string }>;
-};
 
 type Row = {
   name: string;

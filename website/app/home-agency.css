@@ -1,0 +1,170 @@
+/* ===================================================================== */
+/* THE HOME PAGE, agency build (2026-11-24): proof bar, products, what   */
+/* it catches, how it works, the report, compare, coming next, and the   */
+/* hero's proof plate. Tokens only (see home.css); amber only inside an  */
+/* element marked data-finding. Imported by app/page.tsx.                */
+/* ===================================================================== */
+
+/* ── hero proof plate: the real NodeGoat result in the first viewport ── */
+.hm-hero-proof { display: flex; align-items: flex-start; gap: 14px; margin: 0 0 14px; padding: 14px 20px; border-radius: 20px; color: var(--ink); text-decoration: none; }
+.hm-hero-proof span { display: block; min-width: 0; }
+.hm-hero-proof b { display: block; font-size: 17px; font-weight: 600; line-height: 1.3; }
+.hm-hero-proof small { display: block; margin-top: 3px; font-size: 14px; line-height: 1.4; color: var(--ink-2); overflow-wrap: anywhere; }
+.hm-hero-proof small code { font-size: 0.92em; }
+.hm-hero-proof:hover { box-shadow: var(--g-shadow), 0 0 80px -20px color-mix(in srgb, var(--blue-mark) 80%, transparent); }
+
+/* ── proof bar ─────────────────────────────────────────────────────── */
+.hm-pb { padding: clamp(20px, 2.4vw, 36px) 0 0; }
+.hm-pb-plate { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: clamp(16px, 3vw, 48px); padding: 8px clamp(20px, 2.6vw, 40px); border-radius: 28px; }
+.hm-pb-figs { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.hm-pb-figs li { padding: 22px clamp(12px, 1.6vw, 28px) 22px 0; }
+.hm-pb-figs li + li { padding-left: clamp(12px, 1.6vw, 28px); border-left: 1px solid var(--rule); }
+.hm-pb-figs b { display: block; font-size: clamp(30px, 3vw, 46px); line-height: 1.05; letter-spacing: -0.035em; font-weight: 600; white-space: nowrap; background: var(--g-text); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; color: transparent; padding-bottom: 0.06em; }
+.hm-pb-figs span { display: block; margin-top: 8px; max-width: 15em; font-size: 15.5px; line-height: 1.4; color: var(--ink-2); }
+.hm-pb-states { list-style: none; margin: 0; padding: 0 0 0 clamp(16px, 2.4vw, 40px); border-left: 1px solid var(--rule); display: grid; gap: 12px; align-self: stretch; align-content: center; }
+.hm-pb-states li { display: flex; align-items: center; gap: 12px; font-size: 17px; font-weight: 500; color: var(--ink); white-space: nowrap; }
+
+/* ── products ──────────────────────────────────────────────────────── */
+.hm-prod { background: radial-gradient(900px 520px at 0% 40%, color-mix(in srgb, var(--blue-mark) 20%, transparent) 0, transparent 62%); }
+.hm-prod-grid, .hm-catch-grid, .hm-soon-grid { list-style: none; margin: clamp(32px, 4vw, 56px) 0 0; padding: 0; display: grid; gap: clamp(12px, 1.4vw, 20px); }
+.hm-prod-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.hm-prod-card { display: flex; flex-direction: column; padding: 30px clamp(22px, 2.2vw, 34px) 28px; border-radius: 24px; transition: transform 0.2s ease, box-shadow 0.2s ease; }
+.hm-prod-card:hover { transform: translateY(-5px); box-shadow: var(--g-shadow), 0 0 90px -20px color-mix(in srgb, var(--blue-mark) 80%, transparent); }
+.hm-prod-card:has(a:focus-visible) { outline: 3px solid var(--sky); outline-offset: 3px; }
+.hm-prod-card h3, .hm-catch-card h3, .hm-steps h3, .hm-soon-card h3 { margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -0.025em; line-height: 1.15; background: var(--g-text); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; color: transparent; padding-bottom: 0.06em; }
+.hm-prod-card h3 a, .hm-soon-card h3 a { text-decoration: none; -webkit-text-fill-color: transparent; }
+.hm-prod-card h3 a:focus-visible, .hm-soon-card h3 a:focus-visible { outline: none; }
+.hm-prod-card h3 a::after, .hm-soon-card h3 a::after { content: ""; position: absolute; inset: 0; z-index: 1; }
+.hm-prod-card p, .hm-catch-card p, .hm-steps p, .hm-soon-card p { margin: 12px 0 0; font-size: 16.5px; line-height: 1.5; color: var(--ink-2); }
+.hm-prod-card code { display: block; margin-top: 16px; padding: 10px 14px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--panel); font: 13.5px var(--font-mono); color: var(--ink); overflow-wrap: anywhere; }
+.hm-prod-cta { margin-top: auto; padding-top: 20px; font-size: 16px; font-weight: 500; color: var(--sky); }
+.hm-prod-cta::after { content: ""; display: inline-block; width: 0.5em; height: 0.5em; margin-left: 0.5em; border-top: 2px solid currentColor; border-right: 2px solid currentColor; transform: rotate(45deg); }
+
+/* ── what it catches ───────────────────────────────────────────────── */
+.hm-catch { background: radial-gradient(900px 520px at 100% 30%, color-mix(in srgb, var(--blue-mark) 22%, transparent) 0, transparent 62%); }
+.hm-catch-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.hm-catch-card { display: flex; flex-direction: column; padding: 26px 26px 24px; border-radius: 22px; }
+.hm-catch-card h3 { font-size: 21px; }
+.hm-catch-card p { font-size: 15.5px; }
+.hm-catch-card ul { list-style: none; margin: 16px 0 0; padding: 0; border-top: 1px solid var(--line); }
+.hm-catch-card ul li { padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 15px; color: var(--ink); }
+.hm-catch-card b { margin-top: auto; padding-top: 16px; font: 500 13.5px var(--font-mono); color: var(--sky); }
+.hm-catch-all, .hm-soon-all { margin-top: clamp(28px, 3vw, 44px); }
+
+/* ── how it works ──────────────────────────────────────────────────── */
+.hm-steps { list-style: none; counter-reset: hm-step; margin: clamp(32px, 4vw, 56px) 0 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: clamp(12px, 1.4vw, 20px); }
+.hm-steps li { counter-increment: hm-step; padding: 28px 26px 30px; border-radius: 24px; }
+.hm-steps li::after { content: counter(hm-step); position: absolute; top: 20px; right: 24px; font: 500 14px var(--font-mono); color: var(--ink-2); }
+.hm-steps h3 { font-size: 21px; max-width: 11em; }
+
+/* ── the report ────────────────────────────────────────────────────── */
+.hm-report { background: radial-gradient(1000px 560px at 50% 0%, color-mix(in srgb, var(--blue-mark) 26%, transparent) 0, transparent 64%); }
+.hm-rep { margin-top: clamp(32px, 4vw, 56px); border-radius: 28px; }
+.hm-rep header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; padding: 20px clamp(20px, 2.6vw, 36px); border-bottom: 1px solid var(--line); }
+.hm-rep-t { font-size: 18px; font-weight: 600; }
+.hm-rep header code { font: 13.5px var(--font-mono); color: var(--ink-2); overflow-wrap: anywhere; }
+.hm-rep-v { display: flex; align-items: center; gap: 12px; margin: 0; padding: 22px clamp(20px, 2.6vw, 36px) 0; font-size: clamp(22px, 2.4vw, 32px); font-weight: 600; letter-spacing: -0.02em; color: var(--found-hot); }
+.hm-rep-tally { margin: 18px clamp(20px, 2.6vw, 36px) 0; }
+.hm-rep-list { list-style: none; margin: 18px 0 0; padding: 0; border-top: 1px solid var(--line); }
+.hm-rep-list > li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: start; padding: 16px clamp(20px, 2.6vw, 36px); }
+.hm-rep-list > li + li { border-top: 1px solid var(--line); }
+.hm-rep-list i { margin-top: 8px; }
+.hm-rep-list b { display: block; font-size: 16.5px; font-weight: 600; line-height: 1.35; }
+.hm-rep-list code { display: block; margin-top: 2px; font: 13.5px var(--font-mono); color: var(--ink-2); overflow-wrap: anywhere; }
+.hm-rep-list p { margin: 8px 0 0; font-size: 15.5px; line-height: 1.5; color: var(--ink-2); max-width: 60em; }
+.hm-rep-list p code, .hm-rep-list b code { display: inline; margin: 0; font-size: 0.9em; color: var(--ink); }
+
+/* ── compare ───────────────────────────────────────────────────────── */
+.hm-cmp-list { list-style: none; margin: clamp(28px, 3vw, 44px) 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 12px; }
+.hm-chip-link { display: inline-flex; align-items: center; min-height: 48px; padding: 0 22px; font-size: 16.5px; }
+
+/* ── coming next ───────────────────────────────────────────────────── */
+.hm-soon { background: radial-gradient(900px 520px at 10% 60%, color-mix(in srgb, var(--blue-mark) 20%, transparent) 0, transparent 62%); }
+.hm-soon-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.hm-soon-card { padding: 26px clamp(22px, 2.2vw, 32px) 30px; border-radius: 24px; transition: transform 0.2s ease; }
+.hm-soon-card:hover { transform: translateY(-4px); }
+.hm-soon-card:has(a:focus-visible) { outline: 3px solid var(--sky); outline-offset: 3px; }
+.hm-soon-card h3 { margin-top: 18px; }
+.hm-badge { display: inline-flex; align-items: center; gap: 9px; padding: 5px 14px 5px 10px; border: 1px solid var(--line-2); border-radius: 999px; font-size: 13.5px; font-weight: 500; color: var(--ink); background: var(--panel); }
+.hm-badge .hm-ring { width: 9px; height: 9px; border-width: 2px; }
+
+/* ── narrow screens ────────────────────────────────────────────────── */
+@media (max-width: 1100px) {
+  .hm-prod-grid, .hm-soon-grid, .hm-catch-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hm-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hm-pb-plate { grid-template-columns: minmax(0, 1fr); }
+  .hm-pb-states { border-left: 0; border-top: 1px solid var(--rule); padding: 18px 0; grid-auto-flow: column; justify-content: start; gap: 28px; }
+}
+@media (max-width: 900px) {
+  .hm-hero-proof { padding: 12px 16px; }
+  .hm-pb-figs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hm-pb-figs li:nth-child(odd) { padding-left: 0; border-left: 0; }
+  .hm-pb-figs li:nth-child(n + 3) { border-top: 1px solid var(--rule); }
+}
+@media (max-width: 640px) {
+  .hm-prod-grid, .hm-soon-grid, .hm-steps, .hm-catch-grid { grid-template-columns: minmax(0, 1fr); }
+  .hm-pb-figs { grid-template-columns: minmax(0, 1fr); }
+  .hm-pb-figs li, .hm-pb-figs li + li { padding-left: 0; border-left: 0; }
+  .hm-pb-figs li + li { border-top: 1px solid var(--rule); }
+  .hm-pb-states { flex-wrap: wrap; gap: 14px 22px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hm-prod-card, .hm-soon-card { transition: none; }
+  .hm-prod-card:hover, .hm-soon-card:hover { transform: none; }
+}
+.hm-hero-proof .hm-found-mark { margin-top: 7px; }
+
+/* ── wherever you are / enterprise band / follow the build ─────────── */
+.hm-h2.hm-h2-wide { max-width: 22ch; }
+.hm-team, .hm-ent, .hm-follow { background: radial-gradient(900px 520px at 90% 40%, color-mix(in srgb, var(--blue-mark) 18%, transparent) 0, transparent 62%); }
+.hm-team-grid, .hm-ent-grid, .hm-follow-grid { list-style: none; margin: clamp(32px, 4vw, 56px) 0 0; padding: 0; display: grid; gap: clamp(12px, 1.4vw, 20px); grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.hm-team-card, .hm-follow-card { display: flex; flex-direction: column; padding: 30px clamp(22px, 2.2vw, 34px) 28px; border-radius: 24px; }
+.hm-ent-card { padding: 26px clamp(22px, 2.2vw, 32px) 28px; border-radius: 22px; }
+.hm-team-card h3, .hm-ent-card h3, .hm-follow-card h3 { margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -0.025em; line-height: 1.15; background: var(--g-text); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; color: transparent; padding-bottom: 0.06em; }
+.hm-ent-card h3 { font-size: 21px; }
+.hm-team-card > p, .hm-ent-card p, .hm-follow-card > p { margin: 12px 0 0; font-size: 16.5px; line-height: 1.5; color: var(--ink-2); }
+.hm-team-art { position: relative; margin: 20px 0 0; padding: 16px 16px 14px; border: 1px solid var(--line-2); border-radius: 16px; background: var(--panel); min-width: 0; }
+.hm-team-art .hm-copy { position: absolute; top: 10px; right: 10px; }
+.hm-team-cmd { display: block; padding-right: 64px; font: 13.5px/1.5 var(--font-mono); color: var(--ink); overflow-wrap: anywhere; }
+.hm-team-cmd b { color: var(--sky); font-weight: 400; margin-right: 6px; }
+.hm-team-out { display: flex; align-items: center; gap: 10px; margin: 14px 0 0; font-size: 15.5px; font-weight: 600; color: var(--found-hot); }
+.hm-team-find { margin: 10px 0 0; font-size: 14.5px; line-height: 1.45; color: var(--ink); }
+.hm-team-find b { display: block; font-weight: 500; }
+.hm-team-find code { display: block; margin-top: 2px; font: 13px var(--font-mono); color: var(--ink-2); overflow-wrap: anywhere; }
+.hm-team-art small { display: block; margin-top: 12px; font-size: 13.5px; line-height: 1.4; color: var(--ink-2); }
+.hm-team-dl { display: grid; gap: 0; padding: 4px 16px; }
+.hm-team-dl > div { padding: 11px 0; }
+.hm-team-dl > div + div { border-top: 1px solid var(--line); }
+.hm-team-dl dt { font-size: 15.5px; font-weight: 600; color: var(--ink); }
+.hm-team-dl dd { margin: 3px 0 0; font-size: 14.5px; line-height: 1.45; color: var(--ink-2); }
+.hm-team-dl code, .hm-follow-cmd { font: 13px var(--font-mono); color: var(--ink); overflow-wrap: anywhere; }
+.hm-follow-cmd { display: block; margin-top: 16px; padding: 10px 14px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--panel); }
+.hm-follow-card form { margin-top: 18px; max-width: none; }
+.hm-follow-card form label, .hm-follow-card form p { color: var(--ink-2); }
+.hm-team-card .hm-prod-cta, .hm-follow-card .hm-prod-cta { display: inline-flex; align-items: center; min-height: 44px; margin-top: auto; padding-top: 18px; color: var(--sky); text-decoration: none; }
+.hm-ent-ctas { margin-top: clamp(28px, 3vw, 44px); }
+@media (max-width: 1100px) { .hm-team-grid, .hm-ent-grid, .hm-follow-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .hm-team-grid, .hm-ent-grid, .hm-follow-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* On-sale state: price lines, buy links and the hero's plans link. Rendered only inside PaidOnly. */
+.hm-prod-price { font-size: 15px; font-weight: 500; color: var(--ink); }
+.hm-hero-ctas { display: flex; flex-wrap: wrap; gap: 12px; }
+.hm-plist li { flex-wrap: wrap; }
+.hm-plist .hm-buy { flex-basis: 100%; font-size: 15.5px; font-weight: 500; color: var(--sky); text-decoration: none; min-height: 24px; }
+.hm-plist .hm-buy:hover { text-decoration: underline; }
+.hm-plist .hm-buy:focus-visible { outline: 3px solid var(--sky); outline-offset: 3px; }
+
+/* ── the scan form's host chooser: Merjax first ────────────────────── */
+.hm-hosts { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px 4px; }
+.hm-host { position: relative; display: inline-flex; align-items: center; min-height: 44px; padding: 0 18px; border: 1px solid var(--line-2); border-radius: 999px; background: color-mix(in srgb, var(--hm-scrim) 78%, transparent); color: var(--ink-2); font-size: 15px; font-weight: 500; cursor: pointer; }
+.hm-host[data-on] { border-color: var(--sky); color: var(--ink); background: color-mix(in srgb, var(--blue-mark) 28%, transparent); }
+.hm-host-radio { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.hm-host:has(.hm-host-radio:focus-visible) { outline: 3px solid var(--sky); outline-offset: 3px; }
+.hm-merjax-note { margin-left: 4px; max-width: 34em; line-height: 1.45; color: var(--ink-2); }
+.hm-install-merjax { border-color: var(--sky); }
+@media (max-width: 480px) {
+  .hm-field-input { font-size: 13px; }
+  .hm-scan-go { padding: 0 18px; font-size: 16px; }
+}
+/* the selected host is marked by a dot as well as colour */
+.hm-host[data-on]::before { content: ""; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--sky); }

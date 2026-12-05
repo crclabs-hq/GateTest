@@ -1,0 +1,33 @@
+{
+  "id": "mergers-dataroom",
+  "version": "1.0.0",
+  "name": "M&A Technical Due Diligence, Attorney Data-Room & Board Audit Briefing Pack",
+  "description": "Zero-egress M&A technical due diligence pack: transitive copyleft license graph, CycloneDX 1.6 attribution notices, attorney data-room manifest, compliance correlation, and executive board audit briefing.",
+  "entry": "index.js",
+  "zeroEgress": true,
+  "standingThreshold": 0.95,
+  "requiredCoreParsers": ["js-ts"],
+  "reportTemplates": ["md", "html", "json", "sarif"],
+  "rules": [
+    {
+      "id": "dd-license-copyleft-blocker", "defaultVerdict": "ADVISORY", "standing": "advisory",
+      "description": "Flags strong copyleft licenses (AGPL/GPL/SSPL/EUPL/OSL/CPAL) in manifests or transitive lockfile paths."
+    },
+    {
+      "id": "dd-security-deal-blocker", "defaultVerdict": "ADVISORY", "standing": "advisory",
+      "description": "Flags JS/TS AST/CFG security vulnerabilities or high-severity external SARIF security findings."
+    },
+    {
+      "id": "dd-attribution-notices-gap", "defaultVerdict": "ADVISORY", "standing": "advisory",
+      "description": "Flags missing top-level LICENSE/COPYING attribution files, weak copyleft obligations, or unverified SPDX metadata."
+    },
+    {
+      "id": "dd-dataroom-readiness", "defaultVerdict": "ADVISORY", "standing": "advisory",
+      "description": "Flags missing lockfile evidence or attorney data-room bundle integrity and completeness gaps."
+    },
+    {
+      "id": "dd-board-risk-advisory", "defaultVerdict": "ADVISORY", "standing": "advisory",
+      "description": "Flags executive board portfolio risk advisories, correlated medium-severity disclosures, or unverified portfolio gaps."
+    }
+  ]
+}

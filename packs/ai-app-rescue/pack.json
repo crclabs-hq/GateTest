@@ -1,0 +1,55 @@
+{
+  "id": "ai-app-rescue",
+  "version": "1.0.0",
+  "name": "AI-App Rescue Pre-Launch Audit Pack",
+  "description": "Deterministic zero-egress AST, CFG taint, and SQL-migration verification for rapid full-stack web applications (Next.js, Express, Supabase, Firebase, Prisma) with Plain-English Pre-Launch Readiness Scorecards.",
+  "entry": "index.js",
+  "zeroEgress": true,
+  "standingThreshold": 0.95,
+  "requiredCoreParsers": ["js-ts", "sql"],
+  "reportTemplates": ["md", "html", "json", "sarif"],
+  "rules": [
+    {
+      "id": "missing-api-auth",
+      "cwe": "CWE-306",
+      "title": "Unauthenticated state-changing API route",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory"
+    },
+    {
+      "id": "permissive-rls-migration",
+      "cwe": "CWE-284",
+      "title": "Disabled or permissive Row Level Security migration",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory"
+    },
+    {
+      "id": "exposed-service-role-key",
+      "cwe": "CWE-798",
+      "title": "Privileged service-role or admin credential exposed to client bundle",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory"
+    },
+    {
+      "id": "client-trusted-user-id",
+      "cwe": "CWE-639",
+      "title": "Database query trusts client-supplied user or tenant identity (IDOR)",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory"
+    },
+    {
+      "id": "unprepared-sql-raw",
+      "cwe": "CWE-89",
+      "title": "Unprepared raw SQL call interpolates dynamic expressions",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory"
+    },
+    {
+      "id": "cfg-taint-injection",
+      "cwe": "CWE-20",
+      "title": "Untrusted request input flows to dangerous execution or query sink",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory"
+    }
+  ]
+}

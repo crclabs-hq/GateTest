@@ -15,6 +15,14 @@
  *   gatetest --init             Initialize GateTest in a project
  */
 
+// A scan runs in a supervised child so a kill ends it even when a module is stuck in
+// synchronous work, and installs its own signal handlers before anything else (GT-F.263).
+const interruptSupervisor = require('../src/core/interrupt-supervisor');
+// The child re-runs the SAME entry script (the first-party wrapper takes its grant in-process, so
+// re-running bin/gatetest.js itself would lose it).
+if (interruptSupervisor.superviseScan(process.argv.slice(2), process.argv[1] || __filename)) return;
+const interrupts = interruptSupervisor.installInterruptHandlers(process.argv.slice(2));
+
 const path = require('path');
 const fs = require('fs');
 const { GateTest } = require('../src/index');
@@ -36,14 +44,14 @@ const { crawlReportPaths, crawlExitCode, crawlResultLabel, buildCrawlFindings, c
 const { createConvergenceGuard, REASONS: CONVERGENCE_REASONS } = require('../src/core/convergence-guard');
 const { resolveReportDir, resolveMemoryRoot, ENV_REPORT_DIR, ENV_NO_ARTIFACTS, DEFAULT_REPORT_DIR, DEFAULT_ROOT_DIR } = require('../src/core/report-paths');
 const { isValidIsoDate } = require('../src/core/onboarding-mode');
-const { CI_HOST_IDS } = require('../src/core/ci-templates');
+const { CI_HOST_IDS, CI_HOST_ALIASES } = require('../src/core/ci-templates');
 const { DEFAULT_CONFIG, unknownNameError } = require('../src/core/config');
 const { moduleLoadFailureError, MODULE_LOAD_FAILED } = require('../src/core/registry');
 
 /** Run the --module selection: one name keeps runModule, several run as one summary. */
 function runNamedModules(gatetest, names) {
   if (names.length === 1) return gatetest.runModule(names[0]);
-  return gatetest.runModules(names, { module: names.join(',') });
+  return gatetest.runModules(names, { module: names.join(','), requested: names });
 }
 
 /** The usage error for a --module / --suite name that does not exist, or null. */
@@ -139,6 +147,10 @@ const HELP = `
                                      GATETEST_API_KEY (a gt_live_ REST key);
                                      --json for the raw report. See
                                      'gatetest usage --help'.
+    gatetest audit <kind> [path]     Offline auditors and audit packs through
+                                     one door: --format json|sarif|
+                                     cyclonedx|md, --out <file>; 'gatetest
+                                     audit --list' names every kind.
     gatetest report-fp <id> --reason "<text>"
                                      Print a prefilled GitHub issue URL
                                      reporting a false positive. Sends
@@ -260,11 +272,15 @@ const HELP = `
     --enforce-standing Let each rule's measured precision decide whether it
                        blocks (ADR-021): a proven rule (Wilson lower bound
                        >= 0.95) blocks, 0.80 to 0.95 is a warning, below
-                       that is reported as not checked. Rules that block
-                       today without enough judged findings keep blocking,
-                       labelled, until the grace date. Hosted scans enforce
+                       that is reported as not checked. A rule without judged
+                       findings is advisory ("unproven — advisory until
+                       measured"), never blocking: no grace period. Hosted scans enforce
                        by default; or set gate.enforceStanding, or
                        GATETEST_ENFORCE_STANDING=1 (=0 forces it off).
+    --sovereign        Sovereign appliance mode: activates strict rule-standing
+                       enforcement (zero unproven rules may block), air-gapped
+                       offline mode (--offline), and telemetry suppression in
+                       a single flag.
     --baseline         Snapshot every CURRENT finding into
                        .gatetest/baseline.json ("clean as you code").
                        Commit the file; later runs only fail on NEW
@@ -389,7 +405,7 @@ const HELP = `
                        GITHUB_ACTIONS env var is set, so CI workflows
                        get this for free. Pass explicitly to force it
                        on outside Actions (e.g. local debugging).
-    --ci-init <type>   Generate CI config: ${CI_HOST_IDS.join(', ')}.
+    --ci-init <type>   Generate CI config: ${CI_HOST_IDS.join(', ')} (also accepted: ${Object.keys(CI_HOST_ALIASES).join(', ')}).
                        Never overwrites a different existing file.
     --project <path>   Set project root (default: cwd)
     --report-dir <path>
@@ -554,7 +570,7 @@ const HELP = `
     --monitor <url>    Continuous monitoring: polls every 60s, alerts on downtime/slowness/stale content
     --monitor-interval <n>  Polling interval in seconds (default: 60)
     --monitor-heal     Auto-apply safe fixes (cache flush) when issues detected
-    --flush <url>      Flush CDN cache: tries Vercel, Cloudflare, custom webhook, then gives manual steps
+    --flush <url>      Flush CDN cache: tries common CDN/hosting purge APIs, then a custom webhook, then gives manual steps
 
   EXAMPLES
     gatetest                          Run standard checks
@@ -592,7 +608,7 @@ async function main() {
   const rawArgs = process.argv.slice(2);
   const first = rawArgs[0];
   const { ACTION_STEPS, isActionStep, runActionStep } = require('../src/core/action-steps');
-  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'usage', 'report-fp', 'baseline', 'gitlab-mr-note', ...Object.keys(ACTION_STEPS)]);
+  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', ...Object.keys(ACTION_STEPS)]);
   if (isActionStep(first)) {
     // gatetest grade | comment-summary | ci-fix | suggestions | track-non-fixable
     // — the Action's helper steps, defined once in src/core/action-steps.js
@@ -636,51 +652,15 @@ async function main() {
     const code = await runSweep(rawArgs.slice(1));
     process.exit(code);
   }
-  if (first === 'replay') {
-    const replay = require('./gatetest-replay');
-    const code = await replay.main(rawArgs.slice(1));
-    process.exit(code || 0);
+  // Subcommands that are one module's `main(args)`: report-fp = a prefilled
+  // false-positive issue URL, baseline = the onboarding wizard, audit = the front door over every auditor and pack.
+  const DELEGATED = { replay: './gatetest-replay', train: './gatetest-train', trace: './gatetest-trace', blame: './gatetest-blame', 'report-fp': './gatetest-report-fp', baseline: './gatetest-baseline', audit: '../src/core/audit-front-door' };
+  if (first === 'usage') { // the customer usage meter (GET /api/v1/usage); no key: one line, exit 2
+    process.exit((await require('./gatetest-usage').main(rawArgs.slice(1))) || 0);
   }
-  if (first === 'train') {
-    const train = require('./gatetest-train');
-    const code = await train.main(rawArgs.slice(1));
-    process.exit(code || 0);
-  }
-  if (first === 'trace') {
-    const trace = require('./gatetest-trace');
-    const code = await trace.main(rawArgs.slice(1));
-    process.exit(code || 0);
-  }
-  if (first === 'blame') {
-    const blame = require('./gatetest-blame');
-    const code = await blame.main(rawArgs.slice(1));
-    process.exit(code || 0);
-  }
-  if (first === 'usage') {
-    // gatetest usage — the customer usage meter (GET /api/v1/usage) rendered
-    // as a table or --json. Reads GATETEST_API_KEY; no key → one line, exit 2.
-    const usage = require('./gatetest-usage');
-    const code = await usage.main(rawArgs.slice(1));
-    process.exit(code || 0);
-  }
-  if (first === 'report-fp') {
-    // gatetest report-fp <module:rule> --reason "<text>" — prints a
-    // prefilled GitHub issue URL for a false positive; sends nothing itself
-    // (the Fifty, move 20 — false-positive SLA, entrance 1 of 2).
-    const reportFp = require('./gatetest-report-fp');
-    const code = await reportFp.main(rawArgs.slice(1));
-    process.exit(code || 0);
-  }
-  if (first === 'baseline') {
-    // gatetest baseline --init — the onboarding wizard (LAUNCH_BOARD row 15
-    // / the Fifty, move 15): scans, captures .gatetest/baseline.json, and
-    // prints the per-module recap + the --report-only-until snippet.
-    const baselineCmd = require('./gatetest-baseline');
-    const code = await baselineCmd.main(rawArgs.slice(1));
-    process.exit(code || 0);
-  }
+  if (Object.hasOwn(DELEGATED, first)) process.exit((await require(DELEGATED[first]).main(rawArgs.slice(1))) || 0);
   if (first === 'fix') {
-    if (require('../src/core/offline').isOffline()) {
+    if (require('../src/core/offline').isOffline() || rawArgs.includes('--offline')) {
       console.error('[GateTest] offline mode: `gatetest fix` needs the AI provider API. Unset GATETEST_OFFLINE to use it.');
       process.exit(2);
     }
@@ -691,6 +671,15 @@ async function main() {
     requireProjectDir(projectRoot);
     const code = await runFixApply(rawArgs.slice(1), projectRoot);
     process.exit(code || 0);
+  }
+  // A bare first word that is not a subcommand (`gatetest doctor`) used to be
+  // warned about and then ignored, and a full scan started. Refuse it: exit 2.
+  if (first && !first.startsWith('-') && first !== 'scan' && !KNOWN_SUBCOMMANDS.has(first)) {
+    const asFlag = `--${first}`;
+    const known = require('../src/core/cli-args').suggestFlag(asFlag);
+    console.error(`[GateTest] Error: unknown command "${first}".${known ? ` Did you mean "${known}"?` : ''} Nothing was scanned.`);
+    console.error('[GateTest] Run "gatetest --help" for the full option list.');
+    process.exit(2);
   }
   // 'scan' is an explicit alias for the default behavior. Consume it.
   const effectiveArgv = first === 'scan' ? rawArgs.slice(1) : rawArgs;
@@ -1011,6 +1000,8 @@ async function main() {
     ...(args.modelVerdictsBlock === true ? { modelVerdictsBlock: true } : {}),
     // ADR-021 Stage 1 — the flag wins; config key / env are read in the runner.
     ...(args.enforceStanding === true ? { enforceStanding: true } : {}),
+    // Sovereign appliance posture — strict standing (zero unproven blocking).
+    ...(args.sovereign === true ? { sovereign: true } : {}),
     ...(args.baseline ? { captureBaseline: true } : {}),
     ...(incrementalSince ? { incrementalSince } : {}),
     ...(typeof args.confidenceThreshold === 'number'
@@ -1021,6 +1012,7 @@ async function main() {
     ...(budgetMs !== null ? { budgetMs } : {}),
   });
 
+  interrupts.attach(gatetest);
   gatetest.init();
 
   // An unknown --module or --suite is a usage error before anything runs:
@@ -1406,7 +1398,7 @@ async function main() {
   // PARTIAL exits 0, NOT_CHECKED (nothing ran) exits 3, and under --strict
   // either is a USAGE failure (exit 2, same family as a bad --project path).
   // One exit-code definition: src/core/json-output.js `scanExitCode`.
-  const exitCode = scanExitCode(summary, { strict: args.strict === true });
+  const exitCode = interrupts.exitCode() !== null ? interrupts.exitCode() : scanExitCode(summary, { strict: args.strict === true });
   if (exitCode === USAGE_EXIT_CODE) {
     // Say the actual cause: a budget cut, or a licensed module the caller asked for that could not run.
     const unlicensed = Array.isArray(summary.licenseNotChecked) ? summary.licenseNotChecked : [];
@@ -2176,11 +2168,12 @@ async function runCrawl(gatetest, url, maxPages, crawlOptions = {}, jsonMode = f
   const extraModules = selection.modules.filter((m) => m !== 'liveCrawler');
   let summary;
   if (extraModules.length === 0 && selection.skipped.length === 0) {
-    summary = await gatetest.runModule('liveCrawler');
+    summary = await gatetest.runModule('liveCrawler', { noRepositoryFileSet: true });
   } else {
     if (extraModules.length > 0) await wireCrawlTarget(gatetest, url, authConfig);
     summary = await gatetest.runModules(['liveCrawler', ...extraModules], {
       module: 'liveCrawler',
+      noRepositoryFileSet: true,
       deferred: selection.skipped.map((module) => ({
         module,
         reason: `not crawl-capable (${selection.requestedBy} with --crawl)`,
@@ -2281,7 +2274,7 @@ async function runCrawlLoop(gatetest, url, maxPages, authConfig = {}) {
     console.log(`[GateTest] Testing: ${url}`);
     console.log(`${'='.repeat(50)}\n`);
 
-    const summary = await gatetest.runModule('liveCrawler');
+    const summary = await gatetest.runModule('liveCrawler', { noRepositoryFileSet: true });
     gatetest._lastCrawlSummary = summary;
     printOwnCrawlReport(gatetest, url);
 

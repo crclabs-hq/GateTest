@@ -46,7 +46,7 @@ const { resolveWebhookInstallation } = require('./installation-store');
 // payload's `repository.private`, a real boolean or "not checked".
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { visibilityOf, VISIBILITY } = require('../../../lib/public-pr-comment');
-const { defaultBranchName } = require('./diff-scope');
+const { defaultBranchName, BASE_SOURCES } = require('./diff-scope');
 
 const QUEUE_FULL_THRESHOLD = 500;
 const RETRY_AFTER_SECONDS = 30;
@@ -178,6 +178,7 @@ function extractGitHubEvent(eventType, delivery, parsed) {
         prNumber,
         rule: cmd.rule,
         actor: user && typeof user.login === 'string' ? user.login : 'unknown',
+        installationId: installationIdOf(p),
       },
     };
   }
@@ -246,6 +247,8 @@ function extractGitHubEvent(eventType, delivery, parsed) {
         ref,
         pullRequestNumber: null,
         baseSha: before,
+        // push.before is the branch's previous tip: the only base a merge head may be rebased from.
+        baseSource: before ? BASE_SOURCES.PUSH_BEFORE : BASE_SOURCES.UNKNOWN,
         reason: 'push',
         // The signed payload's own default branch: diff scope never guesses it when it is stated (ADR-020).
         defaultBranch: defaultBranchName(p.repository && p.repository.default_branch),
@@ -253,6 +256,9 @@ function extractGitHubEvent(eventType, delivery, parsed) {
         // would hide a public repository's score behind an unstated-visibility row.
         visibility: visibilityOf(p.repository),
         visibilityObservedAt: observedAtOf(p.repository && p.repository.pushed_at, null),
+        // The signed payload's own installation: the worker mints its read token from it (a private repo is
+        // unreadable without the installation the customer granted).
+        installationId: installationIdOf(p),
       },
     };
   }
@@ -298,12 +304,15 @@ function extractGitHubEvent(eventType, delivery, parsed) {
         ref,
         pullRequestNumber: number,
         baseSha,
+        // The PR's base sha is the target's tip: never rebased (it is a parent of a merge-of-main head).
+        baseSource: baseSha ? BASE_SOURCES.PR_BASE : BASE_SOURCES.UNKNOWN,
         reason: 'pull_request',
         // Read off the signed payload here, once, and carried on the queue
         // row: the worker never asks a client, and never guesses (GT-D.7).
         visibility: visibilityOf(repo),
         visibilityObservedAt: observedAtOf(null, pr.updated_at),
         defaultBranch: defaultBranchName(repo && repo.default_branch),
+        installationId: installationIdOf(p),
       },
     };
   }
@@ -324,13 +333,21 @@ function observedAtOf(seconds, iso) {
   return Number.isFinite(ms) && ms > 0 && !Number.isNaN(new Date(ms).getTime()) ? new Date(ms).toISOString() : null;
 }
 
+/** The App installation id the signed payload states, as a positive integer, else null (never guessed). */
+function installationIdOf(p) {
+  const id = p && p.installation && typeof p.installation === 'object' ? p.installation.id : null;
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
 /** The queue row's metadata: the stated visibility and default branch, when the host stated them. */
 function enqueueMetadata(payload) {
   const meta = {};
   // What produced the row, by the names the queue already uses for `reason` (stats and the claim read it).
   if (payload.reason) meta.reason = payload.reason;
   if (payload.visibility === VISIBILITY.PUBLIC || payload.visibility === VISIBILITY.PRIVATE) meta.repoVisibility = payload.visibility;
+  if (payload.installationId) meta.installationId = payload.installationId;
   if (payload.defaultBranch) meta.defaultBranch = payload.defaultBranch;
+  if (payload.baseSource && payload.baseSource !== BASE_SOURCES.UNKNOWN) meta.baseSource = payload.baseSource;
   if (meta.repoVisibility && payload.visibilityObservedAt) meta.repoVisibilityObservedAt = payload.visibilityObservedAt;
   return Object.keys(meta).length > 0 ? meta : null;
 }
@@ -362,6 +379,7 @@ async function processGitHubEvent({
   queueStore,
   fetchImpl,
   baseUrl,
+  githubApp,
 }) {
   const secret = env.GITHUB_WEBHOOK_SECRET;
   if (!secret) {
@@ -395,16 +413,31 @@ async function processGitHubEvent({
   // Suppression command (advancement #13) — write .gatetestignore on the
   // PR head branch and record the dismissal for the precision flywheel.
   if (extracted.kind === 'suppress') {
-    const { repository, prNumber, rule, actor } = extracted.payload;
+    const { repository, prNumber, rule, actor, installationId } = extracted.payload;
     // eslint-disable-next-line global-require
     const { applySuppression, recordSuppression } = require('./suppression-command');
     // eslint-disable-next-line global-require
     const { resolveGitHubToken } = require('./github-callback');
-    const token = resolveGitHubToken(env);
+    const [owner, repo] = repository.split('/');
+    let token = null;
+    if (installationId) {
+      try {
+        // eslint-disable-next-line global-require
+        const app = githubApp || require('./github-app');
+        const inst = await app.installationTokenForRepo(owner, repo, Number(installationId));
+        token = inst && inst.token ? inst.token : null;
+      } catch {
+        token = null;
+      }
+      if (!token) {
+        return { status: 200, body: { suppressed: false, reason: 'GitHub App installation token unavailable for this repository' } };
+      }
+    } else {
+      token = resolveGitHubToken(env);
+    }
     if (!token) {
       return { status: 200, body: { suppressed: false, reason: 'no GitHub token configured' } };
     }
-    const [owner, repo] = repository.split('/');
     const outcome = await applySuppression({
       owner, repo, prNumber, rule, actor, token,
       fetchImpl: fetchImpl || fetch,

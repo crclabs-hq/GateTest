@@ -109,6 +109,26 @@ const STUB_PATTERNS = [
   { re: /#\s*TODO:?\s*implement\b/i, label: '"TODO: implement" placeholder', commentOnly: true },
 ];
 
+/**
+ * The `stub` rule judges a repository against ITS OWN Claude conventions (unfinished work an
+ * assistant left behind), so it applies only where the repository has such conventions: a
+ * `CLAUDE.md` at the root, a `.claude/CLAUDE.md` or a `.claude/` directory (`AGENTS.md` is not one), or `.gatetest.json` `modules.claudeCompliance.stub: true`. On a
+ * repository with neither, `raise NotImplementedError` and a thrown error that says the method is abstract
+ * are the language's abstract-method idiom (attrs, wagtail: 10 of 10 findings, 2026-11-25).
+ * `modules.claudeCompliance.stub: false` switches it off even with a CLAUDE.md.
+ */
+function stubRuleApplies(projectRoot) {
+  let optIn;
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(projectRoot, '.gatetest.json'), 'utf8'));
+    const v = cfg && cfg.modules && cfg.modules.claudeCompliance && cfg.modules.claudeCompliance.stub;
+    if (typeof v === 'boolean') optIn = v;
+  } catch { /* no readable config: judged on CLAUDE.md alone */ }
+  if (optIn !== undefined) return optIn;
+  const has = (rel, kind) => { try { return fs.statSync(path.join(projectRoot, rel))[kind](); } catch { return false; } };
+  return has('CLAUDE.md', 'isFile') || has('.claude/CLAUDE.md', 'isFile') || has('.claude', 'isDirectory');
+}
+
 const STUB_TEXT_WHERE = { jsx: 'a JSX text node', response: 'an HTTP response body', prompt: 'an LLM prompt string', copy: 'a user-facing copy string' };
 
 /**
@@ -237,6 +257,14 @@ class ClaudeComplianceModule extends BaseModule {
     });
 
     let issues = 0;
+    const stubs = stubRuleApplies(projectRoot);
+    if (!stubs) {
+      result.addCheck('claude-compliance:stub:not-applicable', true, {
+        severity: 'info',
+        notApplicable: true,
+        message: 'Not-implemented stub rule not applicable: this repository has no CLAUDE.md and does not opt in (.gatetest.json modules.claudeCompliance.stub), so there are no Claude conventions to check it against',
+      });
+    }
 
     for (const abs of files) {
       const rel = repoRelative(projectRoot, abs);
@@ -255,7 +283,7 @@ class ClaudeComplianceModule extends BaseModule {
       const lines = text.split(/\r?\n/);
       const masked = this._maskedLines(text, rel);
 
-      issues += this._scanFile(rel, lines, result, { isTest, isMockFile, ext, masked });
+      issues += this._scanFile(rel, lines, result, { isTest, isMockFile, ext, masked, stubs });
     }
 
     result.addCheck('claude-compliance:summary', true, {
@@ -325,7 +353,7 @@ class ClaudeComplianceModule extends BaseModule {
       // override" — Flask's own base classes tripped 11 blocking errors on
       // it (2026-08-18 audit). Only a bare stub in a concrete function is a
       // finding (it crashes whoever calls it at runtime).
-      for (const p of STUB_PATTERNS) {
+      for (const p of ctx.stubs === false ? [] : STUB_PATTERNS) {
         const sm = p.re.exec(line);
         if (sm) {
           // A stub is code or a TODO comment; the same text inside a

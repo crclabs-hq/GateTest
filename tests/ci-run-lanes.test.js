@@ -59,10 +59,26 @@ describe('run-lanes: control pair', () => {
     assert.ok(Date.now() - t0 < 4000, 'three 1.5 s lanes must take about 1.5 s, not 4.5 s');
   });
 
-  it('refuses to pass with nothing to run, and a bad spec is not a pass', () => {
+  it('--max-parallel caps concurrent lanes and reports real wall-clock duration', () => {
+    const t0 = Date.now();
+    const r = run(['--max-parallel', '2', '--lane', 'a=sleep 1', '--lane', 'b=sleep 1', '--lane', 'c=sleep 1']);
+    const elapsed = Date.now() - t0;
+    assert.equal(r.code, 0, r.out);
+    assert.ok(elapsed >= 1800, `expected >= 1800 ms with max-parallel 2 for three 1 s lanes, got ${elapsed} ms`);
+    assert.ok(elapsed < 4500, `expected < 4500 ms with max-parallel 2, got ${elapsed} ms`);
+    assert.match(r.out, /max parallel 2/);
+    assert.match(r.out, /LANES PASSED: 3 of 3/);
+    // Declaration order is preserved in the report
+    assert.ok(r.out.indexOf('===== lane: a |') < r.out.indexOf('===== lane: b |'));
+    assert.ok(r.out.indexOf('===== lane: b |') < r.out.indexOf('===== lane: c |'));
+  });
+
+  it('refuses to pass with nothing to run, and a bad spec or --max-parallel is not a pass', () => {
     assert.equal(run([]).code, 2);
     assert.equal(run(['--lane', 'no-command']).code, 2);
     assert.equal(run(['--lane', 'x=echo 1', '--lane', 'x=echo 2']).code, 2);
+    assert.equal(run(['--max-parallel', '0', '--lane', 'x=echo 1']).code, 2);
+    assert.equal(run(['--max-parallel', 'abc', '--lane', 'x=echo 1']).code, 2);
   });
 });
 
@@ -139,14 +155,138 @@ describe('ci.yml still runs every check', () => {
   it('every lane is declared in a run-lanes step; install, probe and build stay sequential', () => {
     const lanes = [];
     for (const r of runs) for (const m of r.matchAll(/--lane '([\w.-]+)(?:@\d+)?=/g)) lanes.push(m[1]);
-    for (const want of ['fast-suite', 'tsc', 'lint', 'modules-load', 'secrets', 'package-smoke', 'inert-sweep', 'pg-queue', 'pg-stores', 'ci-templates', 'self-scan', 'full-scan']) {
+    for (const want of ['fast-suite', 'tsc', 'lint', 'modules-load', 'secrets', 'sovereign-oracles', 'pg-stores', 'pg-queue', 'app-server-untrusted', 'ci-templates', 'package-smoke', 'inert-sweep', 'self-scan', 'full-scan']) {
       assert.ok(lanes.includes(want), `lane ${want} is missing`);
     }
     const names = steps.map((s) => s.name);
     const idx = (re) => names.findIndex((n) => re.test(n));
+    assert.ok(idx(/Workspace npm cache$/) >= 0, 'workspace npm cache step missing');
+    assert.ok(idx(/Workspace npm cache$/) < idx(/Install all workspaces/), 'npm cache must restore before workspace install');
+    assert.ok(idx(/Install all workspaces/) < idx(/Fast-fail static gate/), 'fast-fail static gate runs after install');
+    assert.ok(idx(/Fast-fail static gate/) < idx(/Chromium install and launch probe/), 'fast-fail static gate must run before Chromium install/probe');
+    assert.ok(idx(/Fast-fail static gate/) < idx(/concurrent lanes \(tests/), 'fast-fail static gate must run before heavy test lanes');
     assert.ok(idx(/Install all workspaces/) < idx(/concurrent lanes \(tests/));
     assert.ok(idx(/Chromium install and launch probe/) < idx(/concurrent lanes \(tests/));
     assert.ok(idx(/Self-scan and full scan/) < idx(/Website builds clean/), 'the build writes tracked files, so it runs after the scans');
     assert.ok(idx(/concurrent lanes \(tests/) < idx(/Self-scan and full scan/), 'scans judge the tree after the test lanes');
+  });
+
+  it('unlocks Merjax Parallel Prefix Speculation and Speculative CI (no concurrency group, speculative: true, reuse-results: true)', () => {
+    const checkSpeculation = (doc) => {
+      const problems = [];
+      if (doc['reuse-results'] !== true) problems.push('missing reuse-results: true');
+      if (doc.speculative !== true) problems.push('missing speculative: true');
+      if ('concurrency' in doc) problems.push('top-level concurrency group disables Parallel Prefix Speculation and Stacked Batches');
+      return problems;
+    };
+    assert.deepEqual(checkSpeculation(wf), []);
+    // Positive controls: each regression is caught.
+    assert.ok(checkSpeculation({ ...wf, concurrency: { group: 'x' } }).some((p) => /concurrency/.test(p)));
+    assert.ok(checkSpeculation({ ...wf, speculative: false }).some((p) => /speculative/.test(p)));
+    assert.ok(checkSpeculation({ ...wf, 'reuse-results': false }).some((p) => /reuse-results/.test(p)));
+  });
+
+  it('fast-fail static gate owns tsc, lint, modules-load, secrets, sovereign-oracles without duplicating them in the heavy test step', () => {
+    const fastFail = steps.find((s) => /Fast-fail static gate/.test(s.name || ''));
+    const heavy = steps.find((s) => /concurrent lanes \(tests/.test(s.name || ''));
+    assert.ok(fastFail && heavy, 'both fast-fail and heavy lane steps must exist');
+    const lanesOf = (step) => [...String(step.run || '').matchAll(/--lane '([\w.-]+)(?:@\d+)?=/g)].map((m) => m[1]);
+    const fastLanes = lanesOf(fastFail);
+    const heavyLanes = lanesOf(heavy);
+    for (const name of ['tsc', 'lint', 'modules-load', 'secrets', 'sovereign-oracles']) {
+      assert.ok(fastLanes.includes(name), `${name} must run in the fast-fail static gate`);
+      assert.ok(!heavyLanes.includes(name), `${name} must not be duplicated in the heavy test step`);
+    }
+    assert.ok(heavyLanes.includes('fast-suite'), 'fast-suite stays in the heavy test step');
+    const installer = fs.readFileSync(path.join(ROOT, 'scripts', 'install-workspaces.sh'), 'utf8');
+    assert.match(installer, /npm install --no-audit --no-fund --no-package-lock/, 'lockfile-less installs must not dirty CI with untracked package-lock.json files');
+  });
+
+  it('installer skips package.json files under tests/fixtures/ (scan input, not workspaces) and still installs real packages', () => {
+    const { spawnSync } = require('node:child_process');
+    const os = require('node:os');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-iw-'));
+    try {
+      for (const d of ['pkg-a', path.join('tests', 'fixtures', 'real', 'mismatched')]) {
+        fs.mkdirSync(path.join(root, d), { recursive: true });
+        fs.writeFileSync(path.join(root, d, 'package.json'), '{"name":"probe","version":"0.0.0","private":true}');
+      }
+      // The fixture carries a lockfile npm ci would reject; it must never be installed.
+      fs.writeFileSync(path.join(root, 'tests', 'fixtures', 'real', 'mismatched', 'package-lock.json'), '{"lockfileVersion":3,"packages":{"":{"dependencies":{"absent":"1.0.0"}}}}');
+      const r = spawnSync('bash', [path.join(ROOT, 'scripts', 'install-workspaces.sh'), root], { encoding: 'utf8', timeout: 120000 });
+      const out = `${r.stdout}${r.stderr}`;
+      assert.strictEqual(r.status, 0, out);
+      assert.match(out, /installed=1 failed=0/, 'the real package is installed');
+      assert.doesNotMatch(out, /tests\/fixtures/, 'no fixture directory is installed');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('heavy test step packs 2-seat 8-core runner cleanly (--max-parallel 2, fast-suite --concurrency 4 --timeout 60000, LPT lane order)', () => {
+    const EXPECTED_LANES = ['fast-suite', 'pg-stores', 'pg-queue', 'app-server-untrusted', 'ci-templates', 'package-smoke', 'inert-sweep'];
+    const checkHeavyPacking = (script) => {
+      const problems = [];
+      if (!/--max-parallel\s+2\b/.test(script)) problems.push('missing --max-parallel 2 on heavy test step');
+      if (!/node scripts\/run-tests\.js\s+--concurrency\s+4\s+--timeout\s+60000\b/.test(script)) {
+        problems.push('fast-suite must run with --concurrency 4 --timeout 60000 (safe for 2 concurrent maxSteps:2 jobs on 8-core runners)');
+      }
+      if (!/--lane 'pg-stores=[^\n']*--concurrency\s+2\b/.test(script)) {
+        problems.push('pg-stores must stay capped at --concurrency 2 (4 + 2 = 6 workers peak per job)');
+      }
+      const lanes = [...script.matchAll(/--lane '([\w.-]+)(?:@\d+)?=/g)].map((m) => m[1]);
+      if (lanes.length !== EXPECTED_LANES.length || lanes.some((l, i) => l !== EXPECTED_LANES[i])) {
+        problems.push(`expected 7 lanes in LPT order [${EXPECTED_LANES.join(', ')}], got [${lanes.join(', ')}]`);
+      }
+      return problems;
+    };
+    const heavy = steps.find((s) => /concurrent lanes \(tests/.test(s.name || ''));
+    assert.ok(heavy, 'heavy test lane step must exist');
+    const script = String(heavy.run || '');
+    assert.deepEqual(checkHeavyPacking(script), []);
+    // Positive controls (Doctrine #3): each regression is caught, including drift back to oversubscribed concurrency.
+    assert.ok(checkHeavyPacking(script.replace('--max-parallel 2', '--max-parallel 3')).some((p) => /--max-parallel 2/.test(p)));
+    assert.ok(checkHeavyPacking(script.replace('--concurrency 4 ', '')).some((p) => /--concurrency 4/.test(p)));
+    assert.ok(checkHeavyPacking(script.replace('--concurrency 4 ', '--concurrency 6 ')).some((p) => /--concurrency 4/.test(p)));
+    assert.ok(checkHeavyPacking(script.replace('--timeout 60000', '--timeout 30000')).some((p) => /--timeout 60000/.test(p)));
+    assert.ok(checkHeavyPacking(script.replace(/--lane 'pg-stores=([^\n']*?)--concurrency 2/, "--lane 'pg-stores=$1--concurrency 4")).some((p) => /pg-stores/.test(p)));
+    assert.ok(checkHeavyPacking(script.replace(/--lane 'inert-sweep=[^\n]+'/, '')).some((p) => /7 lanes/.test(p)));
+    assert.ok(checkHeavyPacking(script.replace("pg-stores=", "x-stores=").replace("package-smoke=", "pg-stores=")).some((p) => /LPT order/.test(p)));
+  });
+
+  it('sovereign-oracles and fast-suite isolate temp files via mktemp -d (no shared /tmp clobbering across concurrent 2-seat jobs)', () => {
+    const SHARED_TMP_PATHS = [
+      '/tmp/ci-sovereign-proof.json',
+      '/tmp/ci-sovereign-demo',
+      '/tmp/ci-goal-proof.json',
+      '/tmp/test-timings.json',
+      '/tmp/test-suite.tap',
+    ];
+    const checkTempIsolation = (oracleCmd, suiteCmd) => {
+      const problems = [];
+      for (const shared of SHARED_TMP_PATHS) {
+        if (oracleCmd.includes(shared)) problems.push(`sovereign-oracles writes to shared path ${shared}`);
+        if (suiteCmd.includes(shared)) problems.push(`fast-suite writes to shared path ${shared}`);
+      }
+      if (!/mktemp\s+-d/.test(oracleCmd)) problems.push('sovereign-oracles must allocate a per-invocation mktemp -d directory');
+      if (!/mktemp\s+-d/.test(suiteCmd)) problems.push('fast-suite must allocate a per-invocation mktemp -d directory');
+      if (!/trap\b[^\n]*\bEXIT\b/.test(oracleCmd)) problems.push('sovereign-oracles must clean up its temp dir on EXIT');
+      if (!/trap\b[^\n]*\bEXIT\b/.test(suiteCmd)) problems.push('fast-suite must clean up its temp dir on EXIT');
+      return problems;
+    };
+    const fastFail = steps.find((s) => /Fast-fail static gate/.test(s.name || ''));
+    const heavy = steps.find((s) => /concurrent lanes \(tests/.test(s.name || ''));
+    const oracleMatch = String(fastFail.run || '').match(/--lane 'sovereign-oracles(?:@\d+)?=([^']*)'/);
+    const suiteMatch = String(heavy.run || '').match(/--lane 'fast-suite(?:@\d+)?=([^']*)'/);
+    assert.ok(oracleMatch && suiteMatch, 'both sovereign-oracles and fast-suite lane commands must parse cleanly');
+    const oracleCmd = oracleMatch[1];
+    const suiteCmd = suiteMatch[1];
+    assert.deepEqual(checkTempIsolation(oracleCmd, suiteCmd), []);
+    // Positive controls (Doctrine #3): catch any regression back to shared /tmp paths or dropped mktemp/trap.
+    assert.ok(checkTempIsolation(oracleCmd.replace('"$ORACLE_TMP/ci-goal-proof.json"', '/tmp/ci-goal-proof.json'), suiteCmd).some((p) => /\/tmp\/ci-goal-proof\.json/.test(p)));
+    assert.ok(checkTempIsolation(oracleCmd, suiteCmd.replace('"$SUITE_TMP/test-suite.tap"', '/tmp/test-suite.tap')).some((p) => /\/tmp\/test-suite\.tap/.test(p)));
+    assert.ok(checkTempIsolation(oracleCmd, suiteCmd.replace('"$SUITE_TMP/test-timings.json"', '/tmp/test-timings.json')).some((p) => /\/tmp\/test-timings\.json/.test(p)));
+    assert.ok(checkTempIsolation(oracleCmd.replace('mktemp -d', 'echo /tmp'), suiteCmd).some((p) => /mktemp -d/.test(p)));
+    assert.ok(checkTempIsolation(oracleCmd, suiteCmd.replace(/trap[^\n]+/, '')).some((p) => /EXIT/.test(p)));
   });
 });

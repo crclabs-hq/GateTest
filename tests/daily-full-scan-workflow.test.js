@@ -150,6 +150,7 @@ describe('daily full-power scan, end to end on a fixture repo', () => {
   // `--suite full` becomes `--suite quick` so a one-file repo scans in about a second.
   const localise = (text) => text
     .replace(/node bin\/gatetest\.js/g, `node ${path.join(ROOT, 'bin', 'gatetest.js')}`)
+    .replace(/node scripts\/lib\/first-party-cli\.js/g, `node ${path.join(ROOT, 'scripts', 'lib', 'first-party-cli.js')}`)
     .replace(/node scripts\/ops\//g, `node ${path.join(ROOT, 'scripts', 'ops')}/`)
     .replace(/--suite full/g, '--suite quick')
     .replace(/\$\(openssl rand -hex 24\)/g, KEY);

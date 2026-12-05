@@ -37,14 +37,16 @@
  * checks degrade to the file's mtime — which is still more signal
  * than zero.
  *
- * TODO(gluecron): when Gluecron ships a hosted scan API, wire the
- * git-blame calls to hit that so we don't need a local clone for
- * mature-project scans.
+ * Hosted scans without a local clone are tracked as Known Issue 262
+ * (docs/ROADMAP.md): the git-blame calls need a Merjax hosted scan API.
  */
 
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { ParseIndex } = require('../core/parse-index');
+const { extractAstSecretContext, JS_EXTS } = require('../core/ast-secret-literals');
+const { isLoopbackDevPrivateKeyAt } = require('../core/loopback-dev-cert');
 const BaseModule = require('./base-module');
 
 // Excludes beyond BaseModule._collectFiles' defaults (KI #104).
@@ -69,9 +71,22 @@ const CREDENTIAL_PATTERNS = [
   { kind: 'slack-token',    re: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g },
   { kind: 'google-api',     re: /\bAIza[0-9A-Za-z_-]{35}\b/g },
   { kind: 'anthropic-key',  re: /\bsk-ant-api\d{2}-[A-Za-z0-9_-]{32,}\b/g },
+  { kind: 'openai-project-key', re: /\bsk-proj-[A-Za-z0-9_-]{48,}\b/g },
+  { kind: 'npm-token',      re: /\bnpm_[A-Za-z0-9]{36}\b/g },
+  { kind: 'pypi-token',     re: /\bpypi-[A-Za-z0-9_-]{50,}\b/g },
+  { kind: 'huggingface-token', re: /\bhf_[A-Za-z0-9]{34,}\b/g },
+  { kind: 'groq-key',       re: /\bgsk_[A-Za-z0-9]{48,}\b/g },
+  { kind: 'xai-key',        re: /\bxai-[A-Za-z0-9]{48,}\b/g },
+  { kind: 'replicate-token', re: /\br8_[A-Za-z0-9]{37,}\b/g },
+  { kind: 'stripe-webhook', re: /\bwhsec_[A-Za-z0-9]{32,}\b/g },
   { kind: 'private-key',    re: /-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/g },
   { kind: 'jwt',            re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g },
 ];
+
+// Fast pre-filter for AST constant-string folding in JS/TS files: only invoke
+// the AST folder when a file contains concatenation, join, or regex syntax AND
+// a plausible credential prefix/marker.
+const AST_FOLD_CANDIDATE_RE = /(?:AKIA|ASIA|ghp_|gho_|ghs_|github_pat_|sk_live_|rk_live_|xox[baprs]-|AIza|sk-ant-|sk-proj-|npm_|pypi-|hf_|gsk_|xai-|r8_|whsec_|PRIVATE KEY|eyJ)/;
 
 // Don't scan these file types for credential shapes — they produce
 // false positives (test fixtures, lockfiles, binary blobs, etc.).
@@ -84,6 +99,36 @@ const SKIP_EXTENSIONS = new Set([
 
 // Example/fixture paths we trust to contain sample data
 const SKIP_PATH_PARTS = ['fixtures/', 'examples/', 'test-data/', 'testdata/'];
+
+// A JWT is judged by its OWN evidence, never by the file it sits in: a leaked
+// token pasted into a README must still fire. Documentation tokens declare
+// themselves: the jwt.io sample signature, an `exp` already in the past, a
+// sample subject/name (a documentation identity), or an `example:` key on that exact line of an
+// OpenAPI/Swagger document.
+const JWT_IO_SAMPLE_SIGNATURE = 'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+const SAMPLE_JWT_SUBJECT_RE = /^(?:1234567890|0123456789|123456|john\s+doe|jane\s+doe|user[-_ ]?id)$/i;
+const API_DOC_MARKER_RE = /(?:@swagger\b|@openapi\b|^\s*["']?(?:openapi|swagger)["']?\s*:)/im;
+const JWT_EXAMPLE_KEY_RE = /\bexamples?["']?\s*:/i;
+
+function jwtPayload(token) {
+  try {
+    return JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf-8'));
+  } catch {
+    return null;
+  }
+}
+
+/** Does this JWT (and its line) show it is documentation or already dead? */
+function jwtIsDocExample(token, content, lineNo, nowMs = Date.now()) {
+  if (token.split('.')[2] === JWT_IO_SAMPLE_SIGNATURE) return true;
+  const payload = jwtPayload(token);
+  if (payload && typeof payload === 'object') {
+    if (typeof payload.exp === 'number' && payload.exp * 1000 < nowMs) return true;
+    if ([payload.sub, payload.name].some((v) => typeof v === 'string' && SAMPLE_JWT_SUBJECT_RE.test(v.trim()))) return true;
+  }
+  const line = content.split(/\r?\n/)[lineNo - 1] || '';
+  return API_DOC_MARKER_RE.test(content) && JWT_EXAMPLE_KEY_RE.test(line);
+}
 
 class SecretRotationModule extends BaseModule {
   constructor() {
@@ -100,12 +145,13 @@ class SecretRotationModule extends BaseModule {
 
     // 1. Find credential-shaped strings in tracked code, measure age
     const codeFiles = this._findCodeFiles(projectRoot);
+    const parseIndex = (config && config.parseIndex) || new ParseIndex();
     let totalIssues = 0;
     let scanned = 0;
     const findings = [];
 
     for (const file of codeFiles) {
-      const hits = this._scanForSecrets(file, projectRoot);
+      const hits = this._scanForSecrets(file, projectRoot, parseIndex);
       if (hits.length === 0) continue;
       scanned += 1;
       const mtime = this._lastModifiedMs(file, projectRoot, isGit);
@@ -193,7 +239,7 @@ class SecretRotationModule extends BaseModule {
     });
   }
 
-  _scanForSecrets(file, projectRoot) {
+  _scanForSecrets(file, projectRoot, parseIndex) {
     let content;
     try {
       content = fs.readFileSync(file, 'utf-8');
@@ -201,16 +247,34 @@ class SecretRotationModule extends BaseModule {
       return [];
     }
     const rel = repoRelative(projectRoot, file);
+    const ext = path.extname(file).toLowerCase();
+    const astCtx = JS_EXTS.has(ext) && AST_FOLD_CANDIDATE_RE.test(content)
+      ? extractAstSecretContext(content, rel, parseIndex)
+      : { foldedStrings: [], regexSpans: [] };
+    const inRegex = (idx) => astCtx.regexSpans.some(([s, e]) => idx >= s && idx < e);
     const hits = [];
     for (const { kind, re } of CREDENTIAL_PATTERNS) {
       re.lastIndex = 0;
       let m;
       while ((m = re.exec(content)) !== null) {
+        if (inRegex(m.index)) continue;
         const lineNo = content.slice(0, m.index).split(/\r?\n/).length;
         // De-duplicate: don't flag the same kind at the same line twice
         if (hits.find((h) => h.kind === kind && h.line === lineNo)) continue;
+        if (kind === 'jwt' && jwtIsDocExample(m[0], content, lineNo)) continue;
+        if (kind === 'private-key' && isLoopbackDevPrivateKeyAt(content, m.index)) continue;
         hits.push({ kind, rel, line: lineNo });
         if (hits.length > 50) return hits; // cap per file
+      }
+      for (const folded of astCtx.foldedStrings) {
+        re.lastIndex = 0;
+        let fm;
+        while ((fm = re.exec(folded.value)) !== null) {
+          if (hits.find((h) => h.kind === kind && h.line === folded.line)) continue;
+          if (kind === 'jwt' && jwtIsDocExample(fm[0], content, folded.line)) continue;
+          hits.push({ kind, rel, line: folded.line });
+          if (hits.length > 50) return hits;
+        }
       }
     }
     return hits;

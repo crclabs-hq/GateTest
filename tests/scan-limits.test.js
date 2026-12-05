@@ -147,7 +147,8 @@ describe('end to end: a big file is reported not-checked, a normal file is still
   it('secrets: a planted key in a normal-size file is still caught beside the not-checked bundle', () => {
     const { json } = scan('secrets');
     assert.ok(json.issues.some((i) => i.file === 'app.js' && i.severity === 'error'), `AWS key in app.js is caught: ${JSON.stringify(json.issues.map((i) => [i.file, i.severity]))}`);
-    assert.deepStrictEqual(json.notChecked.map((n) => n.path), ['bundle.js']);
+    assert.deepStrictEqual(json.notChecked.filter((n) => n.kind === 'file-too-large').map((n) => n.path), ['bundle.js']);
+    assert.ok(json.notChecked.some((n) => n.kind === 'partial' && n.module === 'secrets'), 'secrets git-history skip in a non-git dir is reported as partial not-checked');
   });
 
   it('the console prints the sentence, and the on-disk report and provenance carry it', () => {

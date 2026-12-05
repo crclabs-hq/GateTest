@@ -12,7 +12,7 @@
  *
  * Pure static analysis of source files. No runtime, no dependencies.
  */
-import type { ModuleContext, ModuleOutput, ModuleRunner, RepoFile } from "./types";
+import { lineOf, type ModuleContext, type ModuleOutput, type ModuleRunner, type RepoFile } from "./types";
 
 const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs|py|rb|go|java|rs|php)$/i;
 
@@ -22,12 +22,6 @@ function isSource(f: RepoFile): boolean {
 
 function isTest(p: string): boolean {
   return /(^|\/)(test|tests|__tests__|spec)(\/|$)/i.test(p) || /\.(test|spec)\./i.test(p);
-}
-
-function lineOf(content: string, idx: number): number {
-  let n = 1;
-  for (let i = 0; i < idx && i < content.length; i++) if (content[i] === "\n") n++;
-  return n;
 }
 
 interface Rule {

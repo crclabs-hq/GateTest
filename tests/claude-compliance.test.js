@@ -15,7 +15,8 @@ function makeResult() {
   };
 }
 
-function run(projectRoot) {
+function run(projectRoot, { conventions = true } = {}) {
+  if (conventions && !fs.existsSync(path.join(projectRoot, 'CLAUDE.md'))) fs.writeFileSync(path.join(projectRoot, 'CLAUDE.md'), '# conventions\n');
   const mod = new ClaudeComplianceModule();
   const result = makeResult();
   return mod.run(result, { projectRoot }).then(() => result);

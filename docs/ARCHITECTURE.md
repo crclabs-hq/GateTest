@@ -233,6 +233,7 @@ GateTest/
 | `GLUECRON_BASE_URL` | Merjax deployment URL (default https://gluecron.com) |
 | `GLUECRON_API_TOKEN` | Merjax PAT (scope: `repo`, format `glc_<64hex>`) |
 | `ANTHROPIC_API_KEY` | Claude API for AI review |
+| (no second provider) | GateTest calls one model provider, Anthropic (owner, 2026-11-22). The Forensic "consensus" option and its second-provider client (`OPENAI_API_KEY`) were retired: a request that sets `consensus` is answered with `consensus.skipped` and "consensus is not available". `tests/one-ai-provider.test.js` fails if another provider's host, SDK import or key name reappears in runtime code. |
 | `GATETEST_ADMIN_PASSWORD` | Admin console password for `/admin` (bypasses Stripe) |
 | `CONTINUOUS_AI_BUDGET_USD` | Monthly Claude AI-review allowance per Continuous subscription (default 10) |
 | `GITHUB_CLIENT_ID` | GitHub OAuth App client ID — enables customer "Sign in with GitHub" at `/dashboard` |
@@ -254,12 +255,13 @@ GateTest/
 | `GATETEST_APP_ID` | GitHub App ID for the dual-host GitHub Marketplace distribution flow — backs the JWT (RS256) auth described above. |
 | `GATETEST_PRIVATE_KEY` | GitHub App private key (`.pem`) — pairs with `GATETEST_APP_ID` for JWT signing. |
 | `GATETEST_WEBHOOK_SECRET` | GitHub App webhook payload signature verification. |
+| `GATETEST_APP_TRUST` / `GATETEST_APP_TRUSTED_REPOS` | Standalone App server (`npm run app`), operator-only: every scan runs `GATETEST_TRUST=untrusted` unless `GATETEST_APP_TRUST=trusted` (all repos) or the repo is listed (`owner/name,...`) in `GATETEST_APP_TRUSTED_REPOS`. Never derived from the scanned tree or the webhook. A trusted scan runs the repository's own tests, lint and custom modules with the server's environment (minus the four App secrets), so list only repositories whose every contributor is trusted with that environment. |
+| `GATETEST_APP_GIT_BASE` | Standalone App server clone host (default `https://github.com`); a test seam for local bare repos. |
 | `GATETEST_REPORT_SIGNING_KEY` | Optional (≥16 chars). When set, every JSON report's `provenance` block (engine, runtime, modules ran/skipped/deferred, suppression state, SHA-256 of the canonical findings) is HMAC-SHA256 signed; `gatetest verify-report <file>` checks the signature and that the findings still match the digest. Unset → the report says `signature.unsigned` explicitly. Engine-side, not website-only: set it wherever reports are produced for an auditor. |
 | `GATETEST_GITHUB_TOKEN` | Fallback GitHub token used where the App installation token isn't available. |
 | `GIT_HOST` | `HostBridge` selector — `github` or `gluecron`, see the STRATEGIC DIRECTION section of CLAUDE.md. |
 | `GITLAB_CLIENT_ID` / `GITLAB_CLIENT_SECRET` | GitLab OAuth App credentials (parallel to the GitHub OAuth pair above). |
 | `GITHUB_OAUTH_REDIRECT_URI` | Explicit override for the GitHub OAuth callback URL when it can't be derived from `NEXT_PUBLIC_BASE_URL`. |
-| `OPENAI_API_KEY` | Second-agent GPT-4o cross-check for Multi-Agent Consensus (Forensic-tier opt-in, `website/app/lib/openai-client.ts` + `multi-agent-consensus.ts`, Craig-authorized 2026-06-02). Built and tested but **not yet wired into `/api/scan/fix/route.ts`** — see Known Issue in docs/ROADMAP.md added 2026-07-20. |
 | `GATETEST_ADMIN_USERNAMES` | Comma-separated allowlist of admin usernames for `/admin` (pairs with `GATETEST_ADMIN_PASSWORD`). |
 | `GATETEST_ADMIN_EMAILS` | Comma-separated admin email addresses. A customer sign-in (Google, GitHub, Merjax, email + password) whose provider-verified address is listed is the admin. An entry with `@` in `GATETEST_ADMIN_USERNAMES` counts the same way (`website/app/lib/admin-allowlist.ts`). |
 | `GLUECRON_API_URL` / `GLUECRON_TOKEN` | Fallback aliases for `GLUECRON_BASE_URL` / `GLUECRON_API_TOKEN` above — read by `integrations/gluecron/client.ts` (the `HostBridge` abstraction), NOT by `website/app/lib/gluecron-client.ts` (a different, similarly-named file the website route uses directly). Both files exist; don't assume one covers the other when auditing this connection — confirmed 2026-07-20 after an initial audit pass wrongly flagged these as dead by checking only the website-side file. |
@@ -328,6 +330,16 @@ ran over a stated file set, so it posts the normal verdict (`failed` for a block
 complete; `error` stays for a changed set that is truly unknown.
 
 ---
+
+## SCAN TELEMETRY: WHAT IS SENT
+
+One record per scan (`src/core/scan-telemetry.js`, ingest `POST /api/telemetry/scan`): built-in module and suite names, integer counts, gate status, duration, source and surface, a random per-scan id, and per-rule `{ id, fired, silenced }`. Never code, paths, finding text, repository names or anything else read from the scanned tree.
+
+- **Rule ids are CLASS ids.** A finding's identity can embed the scanned repository (`dependencies:wildcard:bundler:solid_queue`); the record carries its class (`dependencies:wildcard:bundler`). One definition: `classRuleId` in `src/core/rule-identity.js`, the longest prefix listed in `src/core/rule-class-ids.json`. `scripts/generate-rule-class-ids.js` reads that list off the id literals in `src/`; an id with no listed prefix is dropped. After adding or renaming a rule id run `node scripts/generate-rule-class-ids.js --write` (`tests/rule-class-id.test.js` fails on a stale list).
+- **Every exit applies it** (and leaves out custom modules, and sends a custom suite as `custom`): the recorder (so the local buffer), the uploader (lines an older version buffered), the server (`scan-telemetry-sanitize.js` refuses an id that is not a class id, `rulesRefused`), and the `/noise` aggregates (rows an older client stored).
+- **Fields are an allow-list.** `src/core/telemetry-record.js` rebuilds the record and each module row field by field; source, surface, suite and gate status come from fixed sets. The recorder, the uploader and the server read that one file.
+- **A pooled class is no rule.** A bare root (`secrets`) or a prefix of other ids stands for several rules (`isPooledClass`): never a field demotion, never on `/noise` (counted there as `pooled`).
+- **No list, nothing sent.** If `rule-class-ids.json` is missing or does not parse, scans run as usual and demotion uses exact full ids; the recorder and uploader send nothing and keep the buffer, and the ingest and noise routes answer 503 "rule class list not checked".
 
 ## USAGE LEDGER (2026-09-16 — the customer's usage meter; the Fifty, move 51)
 

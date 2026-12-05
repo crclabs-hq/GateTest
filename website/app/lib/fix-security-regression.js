@@ -39,9 +39,8 @@ const SecurityModule = require('../../../src/modules/security');
 const CrossFileTaintModule = require('../../../src/modules/cross-file-taint');
 const SsrfModule = require('../../../src/modules/ssrf');
 const AuthBypassModule = require('../../../src/modules/auth-bypass');
+const { AUTH_MIDDLEWARE, AUTH_HEURISTIC_RE } = require('../../../src/core/auth-signal-vocabulary');
 const { moduleLabel } = require('./module-label');
-
-const { AUTH_MIDDLEWARE, AUTH_HEURISTIC_RE } = AuthBypassModule;
 
 const ENGINE_MODULES = [
   { id: 'security', Module: SecurityModule },

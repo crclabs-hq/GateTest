@@ -218,7 +218,7 @@ describe('noSlop:banned-line - not checked', () => {
 describe('noSlop:banned-line - the gate blocks (CLI exit code, the CI step)', () => {
   const cli = (root) => {
     try {
-      execFileSync('node', [path.join(__dirname, '..', 'bin', 'gatetest.js'), '--module', 'noSlop', '--since', 'base'], { cwd: root, encoding: 'utf-8', stdio: 'pipe', env: { ...process.env, GATETEST_NO_TELEMETRY: '1', ...tempDirEnv(makeTempDir('gt-noslop-cli-')) } });
+      execFileSync('node', [path.join(__dirname, '..', 'scripts', 'lib', 'first-party-cli.js'), '--module', 'noSlop', '--since', 'base'], { cwd: root, encoding: 'utf-8', stdio: 'pipe', env: { ...process.env, GATETEST_NO_TELEMETRY: '1', ...tempDirEnv(makeTempDir('gt-noslop-cli-')) } });
       return 0;
     } catch (e) { return e.status; }
   };
@@ -226,7 +226,7 @@ describe('noSlop:banned-line - the gate blocks (CLI exit code, the CI step)', ()
     const root = makeTempDir('gt-noslop-ci-');
     git(root, 'init', '-q', '-b', 'trunk');
     write(root, 'seed.txt', 'seed\n');
-    write(root, '.gatetest.json', '{"owner":"crclabs-hq"}\n'); // the first-party entitlement: the module is licensed (ADR-011)
+    write(root, '.gatetest.json', '{"owner":"crclabs-hq"}\n'); // a marker only; the entitlement comes from first-party-cli.js, as in our CI (ADR-011)
     git(root, 'add', '-A'); git(root, 'commit', '-q', '-m', 'base'); git(root, 'tag', 'base');
     write(root, 'src/a.js', text);
     git(root, 'add', '-A'); git(root, 'commit', '-q', '-m', 'change');

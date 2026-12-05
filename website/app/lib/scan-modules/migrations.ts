@@ -13,7 +13,7 @@
  * Pure text analysis. No database connection, no binary. Works on Vercel
  * today, identical behaviour in GlueCron.
  */
-import type { ModuleContext, ModuleOutput, ModuleRunner, RepoFile } from "./types";
+import { lineOf, type ModuleContext, type ModuleOutput, type ModuleRunner, type RepoFile } from "./types";
 
 const MIGRATION_PATH_RE =
   /(^|\/)(migrations?|db\/migrate|drizzle|prisma\/migrations|supabase\/migrations|schemas?)(\/|$)/i;
@@ -34,12 +34,6 @@ function stripSqlComments(sql: string): string {
   return sql
     .replace(/--[^\n]*/g, "")
     .replace(/\/\*[\s\S]*?\*\//g, "");
-}
-
-function lineOf(content: string, idx: number): number {
-  let n = 1;
-  for (let i = 0; i < idx && i < content.length; i++) if (content[i] === "\n") n++;
-  return n;
 }
 
 interface Rule {

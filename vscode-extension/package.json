@@ -34,7 +34,7 @@
   "bugs": {
     "url": "https://github.com/crclabs-hq/GateTest/issues"
   },
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "activationEvents": [
     "onStartupFinished"
   ],

@@ -94,10 +94,17 @@ class ForensicStubModule extends BaseModule {
       scanned += 1;
       issues += this._scanFile(file, rel, kind, result);
     }
-    result.addCheck('forensicStub:summary', true, {
+    const summaryMeta = {
       severity: 'info',
       message: `Forensic stub scan: ${scanned} file(s), ${issues} issue(s). Not checked: UI handlers that only set unread local state, route handlers passed by reference; swallowed errors are errorSwallow's.${this._outcome.notChecked ? ` The outcome rules could not fully read ${this._outcome.notChecked} file(s) (unbalanced brackets or over the work budget).` : ''}`,
-    });
+    };
+    if (scanned === 0) {
+      summaryMeta.notApplicable = true;
+    } else if (this._outcome.notChecked > 0) {
+      summaryMeta.notChecked = true;
+      summaryMeta.partial = true;
+    }
+    result.addCheck('forensicStub:summary', true, summaryMeta);
   }
 
   /** Which scanners apply: 'code' (production), 'test', 'ci' or null. */

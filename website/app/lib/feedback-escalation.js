@@ -23,32 +23,13 @@
 
 const { siteUrl } = require('./site-url');
 const { loggedFailure } = require('./api-error');
+const { fetchTimeoutSignal, ghHeaders } = require('./suppression-command');
 
 const GITHUB_API = 'https://api.github.com';
-const USER_AGENT = 'GateTest/1.0';
-const FETCH_TIMEOUT_MS = 10_000;
 /** The repository feedback issues land in. One definition — import it. */
 const FEEDBACK_REPO = { owner: 'crclabs-hq', repo: 'GateTest' };
 const LABELS = { feedback: 'customer-feedback', falsePositive: 'false-positive' };
 const DEDUPE_DAYS = 7;
-
-function fetchTimeoutSignal() {
-  try {
-    return typeof AbortSignal !== 'undefined' && AbortSignal.timeout
-      ? AbortSignal.timeout(FETCH_TIMEOUT_MS)
-      : undefined;
-  } catch { return undefined; }
-}
-
-function ghHeaders(token) {
-  return {
-    Authorization: `Bearer ${token}`,
-    Accept: 'application/vnd.github+json',
-    'X-GitHub-Api-Version': '2022-11-28',
-    'User-Agent': USER_AGENT,
-    'Content-Type': 'application/json',
-  };
-}
 
 /**
  * Pure: what, if anything, should happen for this event.
@@ -98,7 +79,7 @@ async function isIssueOpen({ token, fetchImpl, issueNumber }) {
   try {
     const res = await doFetch(
       `${GITHUB_API}/repos/${FEEDBACK_REPO.owner}/${FEEDBACK_REPO.repo}/issues/${issueNumber}`,
-      { method: 'GET', signal: fetchTimeoutSignal(), headers: ghHeaders(token) },
+      { method: 'GET', signal: fetchTimeoutSignal(), headers: ghHeaders(token, { json: true }) },
     );
     if (res.status !== 200) return false;
     const data = await res.json();
@@ -123,8 +104,9 @@ async function escalate({ decision, event, rowId, token, fetchImpl }) {
     : { title: decision.title, body, labels: [decision.label] };
   try {
     const res = await doFetch(url, {
-      method: 'POST', signal: fetchTimeoutSignal(), headers: ghHeaders(token), body: JSON.stringify(payload),
+      method: 'POST', signal: fetchTimeoutSignal(), headers: ghHeaders(token, { json: true }), body: JSON.stringify(payload),
     });
+    if (res.status === 401 || res.status === 403) return { escalated: false, credentialRefused: true, reason: `git host refused the credential (${res.status})` };
     if (res.status !== 201) return { escalated: false, reason: `git host returned ${res.status}` };
     const data = await res.json();
     const issueNumber = decision.kind === 'comment' ? decision.issueNumber : Number(data && data.number);

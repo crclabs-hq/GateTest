@@ -20,6 +20,7 @@ const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
 const { describeUnknownKey } = require('./config-keys');
+const { typescriptStatus } = require('./typescript-parser');
 const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require('./anthropic-config');
 const { merjaxEnv, DEFAULT_GIT_HOST_URL, GIT_HOST_NAME } = require('./git-host-config');
 
@@ -248,7 +249,7 @@ async function runDoctor(opts = {}) {
   if (!wf.present) {
     record('warn',
       'GateTest workflow file not found in .github/workflows/',
-      `Install: curl -sSL https://raw.githubusercontent.com/crclabs-hq/gatetest/main/integrations/scripts/install.sh | bash`);
+      `Run: npx @gatetest/cli --ci-init github   (writes .github/workflows/gatetest.yml)`);
   } else if (wf.error) {
     record('warn', `workflow file present but unreadable: ${wf.error}`, '');
   } else if (wf.hasAutoPrFlag) {
@@ -256,11 +257,11 @@ async function runDoctor(opts = {}) {
   } else if (wf.hasLegacyFix) {
     record('warn',
       `workflow at ${wf.path} — legacy version (uses --fix not --auto-pr — only lint-fixers, no AI fixes)`,
-      'Update: re-run installer to pull the latest gatetest-gate.yml');
+      'Update: npx @gatetest/cli --ci-init github (after moving the old file aside)');
   } else {
     record('warn',
       `workflow at ${wf.path} — no auto-repair step at all (very old)`,
-      'Update: re-run installer');
+      'Update: npx @gatetest/cli --ci-init github (after moving the old file aside)');
   }
 
   // ── 5. GitHub token (for CI environments) ─────────────────────────
@@ -286,25 +287,10 @@ async function runDoctor(opts = {}) {
     record('info', `MERJAX_API_TOKEN (alias GLUECRON_API_TOKEN) not set (only needed if using ${GIT_HOST_NAME} as your git host)`);
   }
 
-  // ── 6b. Public API platform — for third-party integration partners ────
-  // The /api/v1/* endpoints expose GateTest as a platform that ANY external
-  // SaaS can integrate with. These checks verify the env is configured for
-  // partner-facing API traffic.
-  if (process.env.NEXT_PUBLIC_BASE_URL) {
-    record('ok', `NEXT_PUBLIC_BASE_URL set to ${process.env.NEXT_PUBLIC_BASE_URL} (partners hit this for /api/v1/*)`);
-  } else {
-    record('warn',
-      'NEXT_PUBLIC_BASE_URL not set — partners will see localhost URLs in webhook payloads',
-      'Set NEXT_PUBLIC_BASE_URL=https://your-domain.example in your deploy host\'s env vars');
-  }
-
-  if (process.env.DATABASE_URL) {
-    record('ok', `DATABASE_URL set (Postgres backing for api_keys + scan_queue + audit_log)`);
-  } else {
-    record('optional',
-      'DATABASE_URL not set — only the hosted API needs it (it authenticates keys and queues scans); local scanning is unaffected',
-      'Hosted deployments: set DATABASE_URL=postgres://... in the service environment');
-  }
+  // ── 6b. Server-only variables ─────────────────────────────────────
+  // NEXT_PUBLIC_BASE_URL and DATABASE_URL belong to a GateTest server
+  // deployment, not to a repository being scanned: a customer repo never
+  // needs them, so they are not checked here (they warned falsely).
 
   // ── 6c. Website dismissals reach the noise model (GT-F.44 part 2) ─────
   if (process.env.GATETEST_API_KEY) {
@@ -326,6 +312,9 @@ async function runDoctor(opts = {}) {
   // server's to report (`server_version` in platform-status), so it is not read here.
   recordPatchSla(record);
 
+  // ── 6e. TypeScript parser: without it every .ts/.tsx file is NOT CHECKED ──
+  recordTypeScript(record);
+
   // ── 7. Disk space (lightweight check) ───────
   try {
     const diskCheck = trySh('df -h .', { cwd: projectRoot });
@@ -335,6 +324,13 @@ async function runDoctor(opts = {}) {
   } catch { /* error-ok — `df` is a nicety; the doctor report ships without the disk line */ }
 
   return { lines, summary, projectRoot };
+}
+
+/** TypeScript parser line: resolves (ok) or the stated gap with the fix; `resolve` is injectable for tests. */
+function recordTypeScript(record, resolve) {
+  const ts = typescriptStatus(resolve);
+  if (ts.available) record('ok', 'typescript resolves: .ts/.tsx/.mts files are analysed');
+  else record('warn', `typescript is not installed: ${ts.reason}`, 'Install: npm i -D typescript  (an optional peer; without it every TypeScript file is reported NOT CHECKED)');
 }
 
 /** Patch SLA line: ok / behind / breach, or the three-state "not checked" with the reason. */
@@ -393,4 +389,4 @@ function renderDoctor(result) {
   return out.join('\n');
 }
 
-module.exports = { runDoctor, renderDoctor, inspectGateWorkflow, inspectConfig, recordPatchSla };
+module.exports = { runDoctor, renderDoctor, inspectGateWorkflow, inspectConfig, recordPatchSla, recordTypeScript };

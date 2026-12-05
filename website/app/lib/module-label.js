@@ -29,6 +29,15 @@ const VENDOR_NEUTRAL_LABELS = {
   claudeCompliance: 'AI Output Compliance',
 };
 
+/**
+ * The kebab-case spelling of the same module: rule ids and check names
+ * ("claude-compliance:mock-data") are built from it, and /noise prints them.
+ * Display only: the engine id stays, so a `.gatetestignore` line keeps matching.
+ */
+const VENDOR_NEUTRAL_IDS = {
+  'claude-compliance': 'ai-output-compliance',
+};
+
 /** The only override table besides the vendor-neutral one (tests/module-label-one-home.test.js): the four /scan/status wordings and acronym casing the humaniser mangles. Any other wording is the owner's call. */
 const CUSTOMER_LABELS = {
   syntax: 'Syntax validation',
@@ -68,6 +77,7 @@ function moduleLabel(name) {
 
 /** A module name as shown where the raw engine id would be (chips, lists): neutral where the id names a vendor. */
 function publicModuleName(name) {
+  if (Object.prototype.hasOwnProperty.call(VENDOR_NEUTRAL_IDS, name)) return VENDOR_NEUTRAL_IDS[name];
   return Object.prototype.hasOwnProperty.call(VENDOR_NEUTRAL_LABELS, name) ? VENDOR_NEUTRAL_LABELS[name] : name;
 }
 

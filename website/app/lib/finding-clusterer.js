@@ -42,28 +42,7 @@ const ROOT_CAUSE_PATTERNS = [
   /(?:^|\/)\.prettierrc(?:\.[a-z]+)?$/i,
 ];
 
-const ERROR_HINTS = /\b(error|fail|vulnerab|exploit|injection|unsafe|critical|leak|exposed|disabled|bypass|impossible|catastrophic|unbounded|never|race|toctou|secret|credential|password|api[_\- ]?key|token|hardcoded)\b/i;
-const WARNING_HINTS = /\b(warning|warn|should|consider|prefer|outdated|stale|deprecat|missing|unused|aging)\b/i;
-const INFO_HINTS = /\b(summary|ok|note|scanned|info|library-ok)\b/i;
-
-/**
- * Heuristic severity classification. Mirrors `selectable-findings.js`
- * so the UI grouping and the fix-time clustering agree.
- *
- * @param {string} raw - the issue text
- * @returns {'error'|'warning'|'info'}
- */
-function classifySeverity(raw) {
-  if (typeof raw !== 'string') return 'warning';
-  if (/^(error|err|critical|high)\b[:]/i.test(raw)) return 'error';
-  if (/^(warning|warn|medium)\b[:]/i.test(raw)) return 'warning';
-  if (/^(info|note|low|summary)\b[:]/i.test(raw)) return 'info';
-  const lower = raw.toLowerCase();
-  if (ERROR_HINTS.test(lower)) return 'error';
-  if (WARNING_HINTS.test(lower)) return 'warning';
-  if (INFO_HINTS.test(lower)) return 'info';
-  return 'warning';
-}
+const { classifySeverity } = require('./selectable-findings');
 
 /** @param {string} path */
 function isRootCauseFile(path) {

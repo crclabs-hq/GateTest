@@ -104,7 +104,7 @@ test('stripe-webhook after() callback has a top-level try/catch', () => {
 test('cloneAndScan uses execFileSync with array args for git clone, not string-interpolated execSync', () => {
   const src = fs.readFileSync(APP_SERVER_PATH, 'utf-8');
   assert.ok(
-    /execFileSync\('git',\s*\['clone'/.test(src),
+    /execFileSync\('git',\s*\[(?:\.\.\.CLONE_ARGS|'clone')/.test(src) && /'clone', '--depth'/.test(src),
     "the git clone in cloneAndScan() must use execFileSync('git', [...]) — array " +
     "args are never shell-interpreted, closing the injection path"
   );

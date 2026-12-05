@@ -52,7 +52,7 @@ const { siteUrl } = require('./site-url');
 // One customer-facing sentence for every refusal. The oracle rule: a customer
 // must not learn WHICH check fired (our own values vs a credential format vs a
 // delimiter), so the wording never varies.
-const { NOT_APPLIED } = require('./fix-screen-reasons');
+const NOT_APPLIED = 'not applied: the generated change contained what looks like a credential';
 const NOT_APPLIED_CREDENTIAL = NOT_APPLIED;
 
 const SECRET_NAME = /(KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE|DATABASE_URL)/i;
@@ -189,7 +189,8 @@ function buildGuidancePrompt({ module: mod, detail }) {
 /** AI-review user prompt: every file path and body is repository content. */
 function buildAiReviewPrompt(files) {
   const blocks = (files || [])
-    .map((f) => `====== FILE (data) ======\n${wrapUntrusted('file-path', safePath(f.path))}\n${wrapUntrusted('file-content', f.content)}`)
+    .map((file) => ({ path: safePath(file.path), content: file.content }))
+    .map((f) => `====== FILE (data) ======\n${wrapUntrusted("file-path", f.path)}\n${wrapUntrusted("file-content", f.content)}`)
     .join('\n\n');
   return withPreamble(
     `${blocks}\n\nReturn findings as a JSON array. Each finding: { file: string, severity: 'critical'|'high'|'medium'|'low', issue: string, line?: number }. Return [] if no real bugs. Output ONLY the JSON array, nothing else.`,

@@ -94,6 +94,9 @@ interface EngineDispatchInput {
   coverage?: { truncated: boolean };
   /** ADR-020: run the engine's diff mode over these changed files (and their one-hop neighbours). Absent = a full scan. */
   diffScope?: { base: string; changed: string[] };
+  /** A visitor's free scan (preview, playground): may use every engine slot. Absent = a queue or paid scan, which
+   *  stops one slot short so a visitor never waits behind it (scan-memory-budget.js laneChildLimit). */
+  interactive?: boolean;
 }
 
 export interface RankedFinding {
@@ -156,6 +159,7 @@ interface CliEngineRunner {
     licensedModules?: string[];
     coverage?: { truncated: boolean; filesAnalysed: number; filesInRepo: number; treePaths: string[] };
     diffScope?: { base: string; changed: string[] };
+    interactive?: boolean;
   }) => Promise<{
     modules: ModuleResultEnvelope[];
     totalIssues: number;
@@ -179,7 +183,7 @@ function engineSuiteForTier(tier: string): string {
 
 /**
  * The modules a tier is SOLD as, from the checkout tier table (one
- * definition, imported): "syntax, lint, secrets, codeQuality" for Quick.
+ * definition, imported): "syntax, dependencies, secrets, codeQuality" for Quick.
  * `null` for tiers sold as "all-applicable" — the suite decides.
  */
 function tierModuleAllowList(tier: string): string[] | null {
@@ -284,6 +288,7 @@ async function runEngineForTierInner(input: EngineDispatchInput): Promise<Engine
         suite: engineSuiteForTier(tier),
         deadlineMs,
         skipModules: skipModulesForTier(tier),
+        interactive: input.interactive === true,
         onModuleEnd: notify,
         trust,
         licensedModules,
@@ -298,6 +303,10 @@ async function runEngineForTierInner(input: EngineDispatchInput): Promise<Engine
       // (`engineMeta.gateStatus === "NOT_CHECKED"`, GT-3.12). It is returned as it is: zero modules, not checked.
       const budgetNotChecked =
         cliResult.modules.length === 0 && cliResult.engineMeta?.gateStatus === "NOT_CHECKED";
+      if (budgetNotChecked) {
+        // eslint-disable-next-line no-console
+        console.warn(`[engine-dispatch] not checked: the time budget ended before any module started for ${owner}/${repo} (${tier}, ${input.interactive === true ? "interactive" : "queue"})`);
+      }
       if (cliResult.modules.length > 0 || budgetNotChecked || modules) {
         return {
           modules: cliResult.modules,
@@ -318,7 +327,12 @@ async function runEngineForTierInner(input: EngineDispatchInput): Promise<Engine
       const why = String((err as { threadKilled?: unknown } | null)?.threadKilled || (err instanceof Error ? err.message : err));
       // eslint-disable-next-line no-console
       console.error(`[engine-dispatch] CLI engine did not finish for ${owner}/${repo} (${tier}): ${known}: ${redactForLog(why)}`);
-      return engineNotChecked(known, why, tier, modules);
+      const e = err as { inFlightModule?: { name?: unknown } | null; childHeapMb?: unknown } | null;
+      const stop = {
+        ...(typeof e?.inFlightModule?.name === "string" ? { inFlightModule: { name: e.inFlightModule.name } } : {}),
+        ...(typeof e?.childHeapMb === "number" ? { childHeapMb: e.childHeapMb } : {}),
+      };
+      return engineNotChecked(known, why, tier, modules, stop);
     }
   }
 
@@ -335,12 +349,13 @@ async function runEngineForTierInner(input: EngineDispatchInput): Promise<Engine
  * ENGINE_REASONS). Never a run in this process: the input that ended a child is the input that would end the web
  * server. The executor turns `engineReason` into a notChecked result; the queue retries only the transient reasons.
  */
-function engineNotChecked(reason: string, why: string, tier: string, modules?: string[]): EngineDispatchResult {
+function engineNotChecked(reason: string, why: string, tier: string, modules?: string[], stop: Record<string, unknown> = {}): EngineDispatchResult {
   return {
     modules: [],
     totalIssues: 0,
     engineUsed: "cli",
     engineMeta: {
+      ...stop,
       thread: "killed",
       threadKilled: why,
       engineReason: reason,

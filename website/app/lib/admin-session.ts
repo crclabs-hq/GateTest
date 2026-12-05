@@ -19,7 +19,15 @@ import {
   revokeAdminSession,
   type AdminSessionKind,
 } from "./admin-session-store";
-import { CUSTOMER_COOKIE_NAME, verifyCustomerSession, buildCustomerSessionClearCookieHeader } from "./customer-session";
+import {
+  CUSTOMER_COOKIE_NAME,
+  verifyCustomerSession,
+  buildCustomerSessionClearCookieHeader,
+  b64urlEncode,
+  b64urlDecode,
+  hmacSign,
+  verifyHmacSignature,
+} from "./customer-session";
 
 export const SESSION_COOKIE_NAME = "gatetest_admin_session";
 export const SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60; // 7 days
@@ -82,26 +90,6 @@ export function getAdminConfig(): AdminConfigStatus {
   };
 }
 
-function b64urlEncode(buf: Buffer | string): string {
-  const b = typeof buf === "string" ? Buffer.from(buf) : buf;
-  return b
-    .toString("base64")
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
-}
-
-function b64urlDecode(str: string): Buffer {
-  const pad = "=".repeat((4 - (str.length % 4)) % 4);
-  return Buffer.from(str.replace(/-/g, "+").replace(/_/g, "/") + pad, "base64");
-}
-
-function sign(payload: string, secret: string): string {
-  return b64urlEncode(
-    crypto.createHmac("sha256", secret).update(payload).digest()
-  );
-}
-
 /**
  * Sign a session token for the given subject and session id. Expires in 7 days.
  */
@@ -118,7 +106,7 @@ export function signSession(
     k: kind,
   };
   const encoded = b64urlEncode(JSON.stringify(payload));
-  const sig = sign(encoded, secret);
+  const sig = hmacSign(encoded, secret);
   return `${encoded}.${sig}`;
 }
 
@@ -135,14 +123,7 @@ function verifySession(
   if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
 
-  const expectedSig = sign(encoded, secret);
-  try {
-    const a = Buffer.from(sig);
-    const b = Buffer.from(expectedSig);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-  } catch {
-    return null;
-  }
+  if (!verifyHmacSignature(encoded, sig, secret)) return null;
 
   let payload: SessionPayload;
   try {
@@ -158,7 +139,7 @@ function verifySession(
   // A token minted before sessions had ids carries no `j`: it cannot be
   // checked against the store, so it is not honoured (one-time re-login).
   if (typeof payload.j !== "string" || !payload.j) return null;
-  if (payload.k !== "github" && payload.k !== "password") return null;
+  if (payload.k !== "github" && payload.k !== "password" && payload.k !== "email") return null;
 
   return payload;
 }
@@ -242,7 +223,15 @@ export function buildAdminSessionCookieHeader(token: string): string {
 
 /** Set-Cookie value that clears the admin session cookie. */
 export function buildAdminSessionClearCookieHeader(): string {
-  return `${SESSION_COOKIE_NAME}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax`;
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    "Max-Age=0",
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+  ];
+  if (process.env.NODE_ENV === "production") parts.push("Secure");
+  return parts.join("; ");
 }
 
 /**
@@ -260,27 +249,24 @@ export async function getAdminSessionLoginAsync(cookieStore: CookieReader): Prom
     const status = getAdminConfig();
     if (!status.ok || !status.config) return null;
     if (!status.config.allowlist.includes(payload.u.toLowerCase())) return null;
+  } else if (payload.k === "email") {
+    if (!isAdminEmail(payload.u, true)) return null;
   } else if (!process.env.GATETEST_ADMIN_PASSWORD || payload.u !== "admin") {
     return null;
   }
   const state = await adminSessionState(payload.j, payload.u);
-  return state === "active" ? payload.u : null;
+  return state === "active" ? (payload.k === "email" ? payload.u.trim().toLowerCase() : payload.u) : null;
 }
 
 /**
  * What a step-up (`gt_admin_fresh`) cookie is bound to, or null when this
- * request has no session to bind to (a machine token, no sign-in): the live
- * admin session's id, else a hash of the allowlisted customer sign-in cookie.
+ * request has no live admin session to bind to (a machine token, no sign-in).
  * A different session, or a revoked one, can never present the same binding.
  */
 export async function adminStepUpBindingAsync(cookieStore: CookieReader): Promise<string | null> {
   if (await getAdminSessionLoginAsync(cookieStore)) {
     const payload = verifySession(cookieStore.get(SESSION_COOKIE_NAME)?.value, adminSessionSecret());
     return payload?.j ? `admin:${payload.j}` : null;
-  }
-  const raw = cookieStore.get(CUSTOMER_COOKIE_NAME)?.value || "";
-  if (raw && getCustomerAdminStatus(cookieStore).email) {
-    return `customer:${crypto.createHash("sha256").update(raw).digest("hex")}`;
   }
   return null;
 }
@@ -299,20 +285,13 @@ export async function revokeCurrentAdminSession(cookieStore: CookieReader): Prom
 }
 
 /**
- * The one definition of "who is signed in as admin" (Doctrine #4), in order:
- *   1. the admin session cookie (GitHub OAuth login on the allowlist, or the
- *      admin-password sign-in, which reads "admin"), live in admin_sessions;
- *   2. a customer sign-in whose provider-verified email is on the allowlist
- *      (GATETEST_ADMIN_EMAILS, or an email entry in GATETEST_ADMIN_USERNAMES)
- *      → that email, so the admin shows who is signed in.
- * The old `gt_admin` cookie (an HMAC of the password, the same value for every
- * login and impossible to revoke) is no longer accepted. The /admin shell
- * layout, the /admin pages and requireAdminRouteAsync (admin-guard.ts) all
- * call this one.
+ * The one definition of "who is signed in as admin" (Doctrine #4):
+ * ONLY a dedicated, server-side revocable `gatetest_admin_session` cookie
+ * backed by a live row in Postgres `admin_sessions` (GitHub admin OAuth,
+ * admin-password sign-in, or verified allowlisted email issued via /admin
+ * OAuth). Stateless customer cookies (`gatetest_customer`) are strictly
+ * scope-isolated and NEVER escalate to /admin or /api/admin/*.
  */
 export async function getAdminLoginFromCookiesAsync(cookieStore: CookieReader): Promise<string | null> {
-  const login = await getAdminSessionLoginAsync(cookieStore);
-  if (login) return login;
-  const customer = getCustomerAdminStatus(cookieStore);
-  return customer.email;
+  return getAdminSessionLoginAsync(cookieStore);
 }

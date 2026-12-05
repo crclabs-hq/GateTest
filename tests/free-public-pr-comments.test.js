@@ -21,7 +21,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { makeTempDir } = require('./helpers/tmp-dir');
+const { makeTempDir } = require('./helpers/tmp-dir-standing-off'); // pins standing OFF, see the helper
 
 const ROOT = path.resolve(__dirname, '..');
 const callback = require(path.join(ROOT, 'website', 'app', 'lib', 'github-callback.js'));
@@ -496,20 +496,42 @@ describe('visibility comes from the signed webhook, once, and fails closed', () 
 
   it('private:false on the signed PR event is recorded as public on the queue row', async () => {
     // `reason` rides the row too (the queue's claim tiers read it); visibility is still stated by the signed payload alone.
-    assert.deepStrictEqual((await enqueue({ private: false })).metadata, { reason: 'pull_request', repoVisibility: 'public' });
+    assert.deepStrictEqual((await enqueue({ private: false })).metadata, { baseSource: 'pr-base', reason: 'pull_request', repoVisibility: 'public' });
   });
   it('control: private:true is recorded as private', async () => {
-    assert.deepStrictEqual((await enqueue({ private: true })).metadata, { reason: 'pull_request', repoVisibility: 'private' });
+    assert.deepStrictEqual((await enqueue({ private: true })).metadata, { baseSource: 'pr-base', reason: 'pull_request', repoVisibility: 'private' });
   });
   it('control: a payload with no `private` records nothing, so the row is not public', async () => {
     const call = await enqueue({});
-    assert.deepStrictEqual(call.metadata, { reason: 'pull_request' }, 'no visibility key, so the row is not public');
+    assert.deepStrictEqual(call.metadata, { baseSource: 'pr-base', reason: 'pull_request' }, 'no visibility key, so the row is not public');
     assert.ok(!('repoVisibility' in call.metadata));
   });
   it('control: private as the string "false" records nothing', async () => {
     const call = await enqueue({ private: 'false' });
-    assert.deepStrictEqual(call.metadata, { reason: 'pull_request' });
+    assert.deepStrictEqual(call.metadata, { baseSource: 'pr-base', reason: 'pull_request' });
     assert.ok(!('repoVisibility' in call.metadata));
+  });
+
+  it('a signed push event records baseSource push-before on the row; a push with no previous tip records none', async () => {
+    async function enqueuePush(before) {
+      const calls = [];
+      const { raw, sig } = signed({
+        ref: 'refs/heads/feat', after: 'b'.repeat(40), before,
+        repository: { full_name: 'alice/webapp', private: false },
+      });
+      await events.processGitHubEvent({
+        rawBody: raw, eventType: 'push', delivery: '11111111-2222-3333-4444-555555555556', signatureHeader: sig,
+        env: { GITHUB_WEBHOOK_SECRET: 'sekret' }, sql: async () => [],
+        queueStore: { getQueueDepth: async () => 0, enqueueScan: async (a) => { calls.push(a); return { duplicate: false, id: 1 }; } },
+      });
+      return calls[0];
+    }
+    const withBefore = await enqueuePush('a'.repeat(40));
+    assert.strictEqual(withBefore.metadata.baseSource, 'push-before');
+    assert.strictEqual(withBefore.metadata.reason, 'push');
+    // control: a branch-creating push (all-zero before) has no previous tip, so no base source is recorded
+    const created = await enqueuePush('0'.repeat(40));
+    assert.ok(!('baseSource' in (created.metadata || {})), JSON.stringify(created.metadata));
   });
 
   it('the worker hands the recorded visibility to the callback, and "not checked" when the row has none', async () => {

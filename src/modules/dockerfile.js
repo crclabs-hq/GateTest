@@ -22,18 +22,16 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
+const {
+  parseDockerfileAst,
+  isRootUser,
+  runCommandText,
+  detectEnvArgSecrets,
+  detectRunSecrets,
+} = require('../core/ast-dockerfile');
+const { isReleasePinned, declaredVars } = require('../core/dockerfile-release-pin');
 
 const DOCKERFILE_PATTERN = /^(Dockerfile(\..+)?|.*\.[Dd]ockerfile)$/;
-
-// Secret-looking env/arg values — same style as the secrets module but
-// scoped to Dockerfile idioms.
-const SECRET_PATTERNS = [
-  { name: 'aws-key', pattern: /AKIA[0-9A-Z]{16}/, message: 'AWS access key literal in Dockerfile' },
-  { name: 'generic-token', pattern: /(?:TOKEN|SECRET|PASSWORD|API_KEY)\s*=\s*["']?[A-Za-z0-9+/_-]{16,}["']?/i,
-    message: 'Hard-coded credential-shaped value in Dockerfile' },
-  { name: 'private-key', pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-    message: 'Private key literal embedded in Dockerfile' },
-];
 
 class DockerfileModule extends BaseModule {
   constructor() {
@@ -80,61 +78,58 @@ class DockerfileModule extends BaseModule {
     let content;
     try {
       content = fs.readFileSync(file, 'utf-8');
-    } catch {
-      return 0;
+    } catch (err) {
+      return err ? 0 : 0;
     }
 
     const rel = repoRelative(projectRoot, file);
-    const rawLines = content.split(/\r?\n/);
+    const ast = parseDockerfileAst(content);
+    const vars = declaredVars(content);
     let issues = 0;
-
-    // Normalise: merge line continuations so RUN chains scan as one logical line.
-    const logicalLines = this._joinContinuations(rawLines);
-
-    let sawUser = false;
-    let hasFrom = false;
     const aptUpdates = [];
-    const stageAliases = new Set();
 
-    for (const { line, startLine } of logicalLines) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
+    for (const stage of ast.stages) {
+      issues += this._checkFromStage(stage, rel, result);
 
-      const upperHead = trimmed.split(/\s+/)[0].toUpperCase();
+      for (const rootHit of stage.explicitRootUsers) {
+        result.addCheck(`dockerfile:root-user:${rel}:${rootHit.line}`, false, {
+          severity: 'warning',
+          file: rel,
+          line: rootHit.line,
+          message: `Dockerfile explicitly switches to root (USER ${rootHit.user}) — use an unprivileged user`,
+          suggestion: 'RUN groupadd -r app && useradd -r -g app app; USER app',
+        });
+        issues += 1;
+      }
 
-      if (upperHead === 'FROM') {
-        hasFrom = true;
-        issues += this._checkFrom(trimmed, rel, startLine, stageAliases, result);
-      } else if (upperHead === 'USER') {
-        const userArg = trimmed.replace(/^USER\s+/i, '').trim();
-        // USER 0 / root is not a real USER step
-        if (userArg && userArg !== '0' && userArg.toLowerCase() !== 'root') {
-          sawUser = true;
-        } else if (userArg === '0' || userArg.toLowerCase() === 'root') {
-          result.addCheck(`dockerfile:root-user:${rel}:${startLine}`, false, {
-            severity: 'warning',
-            file: rel,
-            line: startLine,
-            message: `Dockerfile explicitly switches to root (USER ${userArg}) — use an unprivileged user`,
-            suggestion: 'RUN groupadd -r app && useradd -r -g app app; USER app',
-          });
-          issues += 1;
+      for (const inst of stage.instructions) {
+        if (inst.type === 'RUN') {
+          issues += this._checkRun(runCommandText(inst), rel, inst.startLine, aptUpdates, result, vars);
+        } else if (inst.type === 'ADD') {
+          issues += this._checkAdd(inst, rel, inst.startLine, result);
+        } else if (inst.type === 'ENV' || inst.type === 'ARG') {
+          issues += this._checkEnvArgSecrets(inst, rel, inst.startLine, result);
         }
-      } else if (upperHead === 'RUN') {
-        issues += this._checkRun(trimmed, rel, startLine, aptUpdates, result);
-      } else if (upperHead === 'ADD') {
-        issues += this._checkAdd(trimmed, rel, startLine, result);
-      } else if (upperHead === 'ENV' || upperHead === 'ARG') {
-        issues += this._checkEnvArgSecrets(trimmed, rel, startLine, result);
       }
     }
 
-    if (hasFrom && !sawUser) {
+    // Check top-level ARG instructions before the first FROM for hardcoded secrets.
+    for (const inst of ast.instructions) {
+      if (inst.type === 'FROM') break;
+      if (inst.type === 'ARG') {
+        issues += this._checkEnvArgSecrets(inst, rel, inst.startLine, result);
+      }
+    }
+
+    // Final stage determines the runtime user of the shipped image.
+    const finalStage = ast.stages.length > 0 ? ast.stages[ast.stages.length - 1] : null;
+    if (finalStage && !finalStage.hasNonRootBase && (!finalStage.effectiveUser || isRootUser(finalStage.effectiveUser))) {
       result.addCheck(`dockerfile:no-user:${rel}`, false, {
         severity: 'warning',
         file: rel,
-        message: `${rel} never switches to a non-root user — container runs as root`,
-        suggestion: 'Add `RUN useradd -r app && USER app` (or equivalent) before CMD/ENTRYPOINT.',
+        line: finalStage.fromLine,
+        message: `${rel} final stage${finalStage.alias ? ` (${finalStage.alias})` : ''} runs as root — never switches to a non-root user`,
+        suggestion: 'Add `RUN useradd -r app && USER app` (or equivalent) before CMD/ENTRYPOINT in the final stage.',
       });
       issues += 1;
     }
@@ -153,26 +148,27 @@ class DockerfileModule extends BaseModule {
     return issues;
   }
 
-  _checkFrom(line, rel, startLine, stageAliases, result) {
-    // FROM image[:tag|@digest] [AS stage]
-    const match = line.match(/^FROM\s+(?:--platform=[^\s]+\s+)?([^\s]+)(?:\s+AS\s+(\w+))?/i);
-    if (!match) return 0;
-    const image = match[1];
-    const alias = match[2];
-    if (alias) stageAliases.add(alias);
+  _checkFromStage(stage, rel, result) {
+    // Stage referencing an earlier stage alias in a multi-stage build.
+    if (stage.parentStage) return 0;
 
-    // If `image` is just a reference to a previously-defined stage, skip.
-    if (stageAliases.has(image)) return 0;
+    const image = stage.resolvedImage;
+    if (!image || image.toLowerCase() === 'scratch') return 0;
 
-    // Skip digest-pinned images — they're always reproducible.
+    // Unresolved build-arg (e.g. `ARG BASE` + `FROM $BASE`) is parameterized at build time.
+    if (image.includes('$')) return 0;
+
+    // Digest-pinned images are always reproducible.
     if (image.includes('@sha256:')) return 0;
 
     let issues = 0;
-    if (image.includes(':latest') || !image.includes(':')) {
-      result.addCheck(`dockerfile:latest-tag:${rel}:${startLine}`, false, {
+    const tagPart = image.includes(':') ? image.slice(image.lastIndexOf(':') + 1) : '';
+    const hasTag = image.includes(':') && !image.slice(image.lastIndexOf(':') + 1).includes('/');
+    if (!hasTag || tagPart.toLowerCase() === 'latest') {
+      result.addCheck(`dockerfile:latest-tag:${rel}:${stage.fromLine}`, false, {
         severity: 'warning',
         file: rel,
-        line: startLine,
+        line: stage.fromLine,
         message: `FROM ${image} uses :latest or no tag — non-reproducible builds`,
         suggestion: 'Pin to a specific tag or, better, a digest: FROM image@sha256:...',
       });
@@ -181,16 +177,22 @@ class DockerfileModule extends BaseModule {
     return issues;
   }
 
-  _checkRun(line, rel, startLine, aptUpdates, result) {
+  _checkRun(line, rel, startLine, aptUpdates, result, vars = {}) {
     let issues = 0;
 
     // curl | sh / wget | sh / download-pipe-shell
     if (/\b(curl|wget)\b[^|]*\|\s*(ba)?sh\b/i.test(line)) {
+      // The fetched URL is pinned to a release (src/core/dockerfile-release-pin.js): the script cannot move
+      // under a branch, but its bytes are unverified, so it is reported and does not block (ktor
+      // .devcontainer/Dockerfile:65, nvm). A branch, `latest`, an unversioned or unresolved URL blocks.
+      const pinned = isReleasePinned(line, vars);
       result.addCheck(`dockerfile:curl-pipe-sh:${rel}:${startLine}`, false, {
-        severity: 'error',
+        severity: pinned ? 'warning' : 'error',
         file: rel,
         line: startLine,
-        message: `RUN pipes curl/wget directly into sh — arbitrary remote code execution at build time`,
+        message: pinned
+          ? `RUN pipes a version-pinned curl/wget download into sh — the release cannot move, but its bytes are not verified`
+          : `RUN pipes curl/wget directly into sh — arbitrary remote code execution at build time`,
         suggestion: 'Download to a file, verify a checksum or signature, then execute.',
       });
       issues += 1;
@@ -274,25 +276,24 @@ class DockerfileModule extends BaseModule {
     }
 
     // Detect secrets accidentally written into image via RUN
-    for (const s of SECRET_PATTERNS) {
-      if (s.pattern.test(line)) {
-        result.addCheck(`dockerfile:secret-in-run:${s.name}:${rel}:${startLine}`, false, {
-          severity: 'error',
-          file: rel,
-          line: startLine,
-          message: `${s.message} — this secret is baked into the layer forever`,
-          suggestion: 'Use BuildKit secret mounts (RUN --mount=type=secret) or a runtime env var.',
-        });
-        issues += 1;
-      }
+    for (const s of detectRunSecrets(line)) {
+      result.addCheck(`dockerfile:secret-in-run:${s.name}:${rel}:${startLine}`, false, {
+        severity: 'error',
+        file: rel,
+        line: startLine,
+        message: `${s.message} — this secret is baked into the layer forever`,
+        suggestion: 'Use BuildKit secret mounts (RUN --mount=type=secret) or a runtime env var.',
+      });
+      issues += 1;
     }
 
     return issues;
   }
 
-  _checkAdd(line, rel, startLine, result) {
-    // ADD with a URL = silent HTTP fetch at build time
-    if (/\bADD\s+https?:\/\//i.test(line)) {
+  _checkAdd(inst, rel, startLine, result) {
+    // ADD [--chown=...] [--chmod=...] https://... dest — silent HTTP fetch at build time
+    const sources = inst.args.length > 1 ? inst.args.slice(0, -1) : inst.args;
+    if (sources.some((src) => /^https?:\/\//i.test(src))) {
       result.addCheck(`dockerfile:add-url:${rel}:${startLine}`, false, {
         severity: 'warning',
         file: rel,
@@ -305,45 +306,19 @@ class DockerfileModule extends BaseModule {
     return 0;
   }
 
-  _checkEnvArgSecrets(line, rel, startLine, result) {
+  _checkEnvArgSecrets(inst, rel, startLine, result) {
     let issues = 0;
-    for (const s of SECRET_PATTERNS) {
-      if (s.pattern.test(line)) {
-        result.addCheck(`dockerfile:secret-in-env:${s.name}:${rel}:${startLine}`, false, {
-          severity: 'error',
-          file: rel,
-          line: startLine,
-          message: `${s.message} — ENV/ARG bakes the value into every image built from this Dockerfile`,
-          suggestion: 'Never hardcode secrets. Use BuildKit `--mount=type=secret` at build time, or runtime env vars.',
-        });
-        issues += 1;
-      }
+    for (const s of detectEnvArgSecrets(inst)) {
+      result.addCheck(`dockerfile:secret-in-env:${s.name}:${rel}:${startLine}`, false, {
+        severity: 'error',
+        file: rel,
+        line: startLine,
+        message: `${s.message} — ENV/ARG bakes the value into every image built from this Dockerfile`,
+        suggestion: 'Never hardcode secrets. Use BuildKit `--mount=type=secret` at build time, or runtime env vars.',
+      });
+      issues += 1;
     }
     return issues;
-  }
-
-  /**
-   * Merge Dockerfile backslash-continuation lines into single logical lines,
-   * preserving the 1-based start line so diagnostics point to the right place.
-   */
-  _joinContinuations(rawLines) {
-    const out = [];
-    let buf = '';
-    let bufStart = 0;
-    for (let i = 0; i < rawLines.length; i += 1) {
-      const raw = rawLines[i];
-      const trimEnd = raw.replace(/\s+$/, '');
-      if (buf === '') bufStart = i + 1;
-      if (trimEnd.endsWith('\\')) {
-        buf += trimEnd.slice(0, -1) + ' ';
-      } else {
-        buf += trimEnd;
-        if (buf.trim()) out.push({ line: buf, startLine: bufStart });
-        buf = '';
-      }
-    }
-    if (buf.trim()) out.push({ line: buf, startLine: bufStart });
-    return out;
   }
 }
 

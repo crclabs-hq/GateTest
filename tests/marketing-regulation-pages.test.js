@@ -249,9 +249,10 @@ test("regulation factory page: renders pricing strip with 4 tiers including $399
   }
 });
 
-test("regulation factory page: trust strip mentions MIT and GitHub Marketplace", () => {
+test("regulation factory page: trust strip says the CLI is free to run locally (proprietary, never MIT) and names GitHub Marketplace", () => {
   const src = readSrc(FACTORY_PAGE);
-  assert.match(src, /MIT/);
+  assert.match(src, /free to run locally/);
+  assert.doesNotMatch(src, /\bMIT\b/);
   assert.match(src, /GitHub Marketplace/);
 });
 

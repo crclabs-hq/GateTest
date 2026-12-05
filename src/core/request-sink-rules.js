@@ -64,6 +64,18 @@ function callArguments(lines, masked, i, open) {
   return null;
 }
 
+/**
+ * A line without its trailing whitespace and one statement-ending `;`.
+ * Linear: the lazy-capture-then-optional-tail regex this replaces went
+ * super-linear on a long whitespace run (a minified or blanked line took
+ * 24 s at 4000 spaces; thingsboard's worker-tbel.js never returned).
+ */
+function stripStatementEnd(line) {
+  let s = String(line).trimEnd();
+  if (s.endsWith(';')) s = s.slice(0, -1).trimEnd();
+  return s;
+}
+
 const aliasIndexCache = new WeakMap();
 
 /** Every `{name, line}` in the file that holds request data (computed once per file). */
@@ -72,12 +84,12 @@ function aliasIndex(masked) {
   if (index) return index;
   index = [];
   for (let j = 0; j < masked.length; j++) {
-    const line = masked[j] || '';
-    if (!line.includes('=')) continue;
-    const plain = line.match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*([^;]*?)\s*;?\s*$/);
-    if (plain && REQUEST_ONLY_RE.test(unwrapValue(plain[2]))) index.push({ name: plain[1], line: j });
-    const destructured = line.match(/\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*([^;]*?)\s*;?\s*$/);
-    if (destructured && REQUEST_ONLY_RE.test(unwrapValue(destructured[2]))) {
+    if (!(masked[j] || '').includes('=')) continue;
+    const line = stripStatementEnd(masked[j]);
+    const plain = line.match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=([^;]*)$/);
+    if (plain && REQUEST_ONLY_RE.test(unwrapValue(plain[2].trim()))) index.push({ name: plain[1], line: j });
+    const destructured = line.match(/\b(?:const|let|var)\s*\{([^}]*)\}\s*=([^;]*)$/);
+    if (destructured && REQUEST_ONLY_RE.test(unwrapValue(destructured[2].trim()))) {
       for (const part of destructured[1].split(',')) {
         const name = part.split(':').pop().split('=')[0].trim();
         if (/^[A-Za-z_$][\w$]*$/.test(name)) index.push({ name, line: j });
@@ -331,7 +343,7 @@ const SQL_NEUTRALISER_BODY_RE = /\b(?:Number|parseInt|parseFloat|BigInt)\s*\(|\b
 function concatenatedTaint(lines, masked, sinkIdx, aliases) {
   const names = [];
   for (let j = Math.max(0, sinkIdx - MAX_BACK); j < sinkIdx; j++) {
-    const m = /(?:(?<![\w$])|(?<=\w)(?=\s))(?!(?<=\s)\s)(?:const|let|var)?\s*([A-Za-z_$][\w$]*)\s*\+?=(?![=>])\s*([^;]*?)\s*;?\s*$/.exec(masked[j] || '');
+    const m = /(?:(?<![\w$])|(?<=\w)(?=\s))(?!(?<=\s)\s)(?:const|let|var)?\s*([A-Za-z_$][\w$]*)\s*\+?=(?![=>])([^;]*);?$/.exec(stripStatementEnd(masked[j] || ''));
     if (!m || !/\+|\$\{/.test(m[2])) continue;
     const raw = (lines[j] || '').slice(m.index + m[0].match(/^[^=]*=(?![=>])\s*/)[0].length).replace(/;\s*$/, '');
     const segs = segmentsOf(raw);

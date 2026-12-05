@@ -52,7 +52,7 @@
 ## Short description (≤160 chars — Marketplace search card)
 
 ```
-125-module quality gate. Free on every push: blocks on the diff, not the backlog, and says what it did not check. Deeper scans and auto-fix PRs at gatetest.io.
+125-module quality gate, free on every push. Blocks on the diff, not the backlog, and says what it did not check
 ```
 
 ---

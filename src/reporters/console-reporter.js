@@ -166,6 +166,10 @@ class ConsoleReporter {
   }
 
   _onModuleStart(result) {
+    // --parallel: every module starts in one burst, so a dangling "[RUN] name "
+    // per module lands on one line and the status of each is orphaned. The
+    // module name is written with its own result in _onModuleEnd instead.
+    if (this._parallelRun) return;
     process.stdout.write(`  ${COLORS.blue}[RUN]${COLORS.reset} ${result.module} `);
   }
 
@@ -195,6 +199,9 @@ class ConsoleReporter {
     const errors = result.errorChecks.length;
     const warnings = result.warningChecks.length;
     const fixes = result.fixes.length;
+
+    // --parallel: name and status share one line (see _onModuleStart).
+    if (this._parallelRun) process.stdout.write(`  ${COLORS.blue}[DONE]${COLORS.reset} ${result.module} `);
 
     // Nothing to check, or unable to check: said out loud, never a green tick.
     if (result.status === 'skipped') {
@@ -360,11 +367,8 @@ class ConsoleReporter {
     // ADR-021 Stage 1 — never silent about what rule standing did.
     const st = summary.standing;
     if (st && st.enforced) {
-      if (st.blockingUnderGrace > 0) {
-        console.log(`${COLORS.yellow}  ${st.blockingUnderGrace} finding(s) from unproven rules: blocking under grace until ${st.graceUntil}${COLORS.reset}`);
-      }
       if (st.notBlockingWarning > 0) {
-        console.log(`${COLORS.dim}  ${st.notBlockingWarning} finding(s) from unproven rules reported as warnings, not blocking${COLORS.reset}`);
+        console.log(`${COLORS.dim}  ${st.notBlockingWarning} finding(s) from unproven rules reported as warnings, not blocking (unproven — advisory until measured)${COLORS.reset}`);
       }
       if (st.notChecked > 0) {
         console.log(`${COLORS.dim}  ${st.notChecked} finding(s) from rules below the precision bar: not checked, not blocking${COLORS.reset}`);
@@ -380,7 +384,9 @@ class ConsoleReporter {
     // Issue #767 — never silent about what was deliberately out of scope:
     // gitignored paths (and the built-in build-output name set) are skipped
     // by default, so the not-checked/deferred part of the summary says so.
-    if (summary.gitignoreSkip) {
+    if (summary.gitignoreSkip && summary.gitignoreSkip.count === null) {
+      console.log(`${COLORS.dim}  Not checked: gitignored paths ${summary.gitignoreSkip.notCounted}${COLORS.reset}`);
+    } else if (summary.gitignoreSkip) {
       console.log(`${COLORS.dim}  Not checked: ${summary.gitignoreSkip.count} gitignored path(s) skipped (--include-ignored to scan them)${COLORS.reset}`);
     }
     console.log(`  ${modulesLine(summary)}`);

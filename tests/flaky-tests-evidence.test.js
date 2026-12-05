@@ -6,6 +6,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { makeTempDir } = require('./helpers/tmp-dir');
+const { assertGrowsLinearly, HANG_GUARD_MS } = require('./helpers/growth-guard');
 const { findUnassertedEvidence } = require('../src/modules/flaky-tests-evidence');
 const { blankTypes } = require('../src/modules/flaky-tests-evidence-types');
 const FlakyTestsModule = require('../src/modules/flaky-tests');
@@ -217,33 +218,37 @@ describe('flaky-tests:evidence-never-asserted — a reset is not a read', () => 
 });
 
 describe('flaky-tests:evidence-never-asserted — bounded cost on hostile input', () => {
-  const timed = (fn) => { const t = Date.now(); let out; try { out = fn(); } catch (e) { out = e; } return { ms: Date.now() - t, out }; };
+  // Growth at 8x the input plus a hang guard, never a millisecond ceiling (tests/helpers/growth-guard.js).
   const mk = (body) => `describe('d', () => { it('t', () => { const calls = [];\nstub(() => { calls.push(1); });\n${body}\n}); });\n`;
-  it('a 1 MB one-line .ts file is not analysed, says why, and is fast', () => {
-    const src = mk('x(' + 'a as number;'.repeat(90000));
+  it('a 1 MB one-line .ts file is not analysed, says why, and is fast', async () => {
+    const make = (n) => mk('x(' + 'a as number;'.repeat(n));
+    const src = make(90000);
     assert.ok(src.length > 1000000);
-    const t = timed(() => findUnassertedEvidence(src, 'a.test.ts'));
-    assert.ok(t.ms < 300, `${t.ms} ms`);
-    assert.strictEqual(t.out.checked, false);
-    assert.match(t.out.reason, /generated or minified/);
+    const grew1 = await assertGrowsLinearly(assert, '1 MB one-line .ts', (n) => { const s = make(n); return () => findUnassertedEvidence(s, 'a.test.ts'); }, { sizes: [11250, 90000] });
+    assert.ok(grew1.tLarge < HANG_GUARD_MS, `growth run ended in ${grew1.tLarge.toFixed(0)} ms of CPU (hang guard)`);
+    const out = findUnassertedEvidence(src, 'a.test.ts');
+    assert.strictEqual(out.checked, false);
+    assert.match(out.reason, /generated or minified/);
   });
   it('a file with one very long line is not analysed', () => {
     const r = findUnassertedEvidence(mk('x'.repeat(10001)), 'a.test.js');
     assert.strictEqual(r.checked, false);
     assert.match(r.reason, /generated or minified/);
   });
-  it('the blanker alone is linear on 100 KB of unclosed parentheses, an angle run, and f<a>( repeated', () => {
-    for (const body of ['('.repeat(100000), 'a<b<b<b'.repeat(14000), 'f<a>('.repeat(20000), 'interface a'.repeat(9000), 'class '.repeat(16000)]) {
-      const t = timed(() => blankTypes(body));
-      assert.ok(t.ms < 300, `${body.slice(0, 12)}: ${t.ms} ms`);
+  it('the blanker alone is linear on 100 KB of unclosed parentheses, an angle run, and f<a>( repeated', async () => {
+    const shapes = [['(', 100000], ['a<b<b<b', 14000], ['f<a>(', 20000], ['interface a', 9000], ['class ', 16000]];
+    for (const [unit, large] of shapes) {
+      const grew2 = await assertGrowsLinearly(assert, `blankTypes ${unit}`, (n) => { const body = unit.repeat(n); return () => { try { blankTypes(body); } catch { /* the step budget refuses hostile input by throwing: that refusal is the bounded outcome */ } }; }, { sizes: [Math.ceil(large / 8), large] });
+      assert.ok(grew2.tLarge < HANG_GUARD_MS, `growth run ended in ${grew2.tLarge.toFixed(0)} ms of CPU (hang guard)`);
     }
   });
-  it('the same inputs wrapped in short lines (under the size caps) stay fast end to end', () => {
+  it('the same inputs wrapped in short lines (under the size caps) stay linear end to end', async () => {
     for (const unit of ['(\n', 'a<b<b<b\n', 'f<a>(\n', 'interface a\n', 'class \n']) {
-      const src = mk(unit.repeat(20000));
-      const t = timed(() => findUnassertedEvidence(src, 'a.test.ts'));
-      assert.ok(t.ms < 300, `${JSON.stringify(unit)}: ${t.ms} ms`);
-      assert.ok(t.out.checked === false || t.out.findings !== undefined);
+      const grew3 = await assertGrowsLinearly(assert, JSON.stringify(unit), (n) => { const src = mk(unit.repeat(n)); return () => { try { findUnassertedEvidence(src, 'a.test.ts'); } catch { /* budget refusal */ } }; }, { sizes: [2500, 20000] });
+      assert.ok(grew3.tLarge < HANG_GUARD_MS, `growth run ended in ${grew3.tLarge.toFixed(0)} ms of CPU (hang guard)`);
+      let out;
+      try { out = findUnassertedEvidence(mk(unit.repeat(20000)), 'a.test.ts'); } catch (e) { out = e; }
+      assert.ok(out instanceof Error || out.checked === false || out.findings !== undefined);
     }
   });
 });

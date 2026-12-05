@@ -178,6 +178,9 @@ create_scan_accounts
 install -d -m 0755 -o "$APP_USER" -g "$APP_USER" "$APP_DIR"
 install -d -m 0750 -o root -g "$APP_USER" /etc/gatetest
 install -d -m 0700 -o "$APP_USER" -g "$APP_USER" /var/lib/gatetest /var/lib/gatetest/unit-env
+# The estate auditor's report directory (ADR-037). The unit's StateDirectory=gatetest/audit
+# creates it too; this makes it exist with the same owner and mode before the first run.
+install -d -m 0750 -o "$APP_USER" -g "$APP_USER" /var/lib/gatetest/audit
 install -d -m 0751 -o postgres -g postgres /var/backups/gatetest
 install -d -m 0700 -o postgres -g postgres /var/lib/gatetest-backup /var/lib/gatetest-backup/.ssh /var/lib/gatetest-backup/.gnupg
 if [ ! -s /var/lib/gatetest-backup/.ssh/id_ed25519 ]; then
@@ -265,6 +268,9 @@ done
 for f in "$REPO_ROOT"/infra/systemd/gatetest-*.service "$REPO_ROOT"/infra/systemd/gatetest-*.timer; do
   put "infra/systemd/$(basename "$f")" "$SD/$(basename "$f")" 0644
 done
+# The estate auditor (ADR-037): its units live beside its code, scripts/audit/systemd/.
+put scripts/audit/systemd/gatetest-audit.service "$SD/gatetest-audit.service" 0644
+put scripts/audit/systemd/gatetest-audit.timer "$SD/gatetest-audit.timer" 0644
 # Firewall rules (scanner isolation, ADR-010): each infra/nftables/*.nft keeps its
 # OWN table (never ufw's chains), is validated, then loaded now and at every boot
 # by gatetest-nftables.service. The accounts they name were created above.
@@ -278,7 +284,7 @@ install -m 0755 "$APP_DIR/scripts/new-box/offbox-enroll.sh" /usr/local/sbin/gate
 serving_state_save   # before any installer touches caddy or the timers (lib-serving.sh)
 GATETEST_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/deploy/install-pull-deploy.sh"
 GATETEST_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/deploy/install-secrets.sh"
-for u in tick watches estate-sweep self-scan; do
+for u in tick watches estate-sweep self-scan patch-floors; do
   cp "$APP_DIR/scripts/deploy/systemd/gatetest-$u.service" "$APP_DIR/scripts/deploy/systemd/gatetest-$u.timer" "$SD/"
 done
 # The queue drain (GT-F.120) is a long-lived service, not a timer: installed here,
@@ -316,7 +322,7 @@ if [ "$nft_files" -gt 0 ]; then
   systemctl enable gatetest-nftables.service >/dev/null
   systemctl restart gatetest-nftables.service
 fi
-systemctl enable --now gatetest-db-backup.timer gatetest-db-verify.timer >/dev/null
+systemctl enable --now gatetest-db-backup.timer gatetest-db-verify.timer gatetest-audit.timer >/dev/null
 # The tick timers and the pull-deploy timer start only after the app is
 # serving (ADR-009 stage 3); install-pull-deploy.sh enabled the deploy timer, so
 # put it back to what it was before this run (off on a first install, on if it was).

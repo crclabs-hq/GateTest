@@ -1,0 +1,231 @@
+name: Unseen holdout — Weekly
+
+# ADR-034 section 2, tier 7: scan thirty maintained third-party repositories
+# the engine was never tuned on (reliability-corpus/holdout/list.json, each at
+# a pinned commit), with the FULL suite and every audit pack, and keep the raw
+# findings for the judging harness (scripts/holdout-scan.js writes one
+# manifest per shard: url, sha, checkout path, the full-suite JSON report and
+# each pack's JSON and SARIF report). NON-BLOCKING, like precision.yml
+# (docs/ops/precision-nightly.md): it is not the merge gate
+# (ci.yml beside this file) and no PR waits on it. The list is never tuned
+# against and joins the retired pool once judged.
+#
+# Structure copied from precision.yml and answer-keys.yml: a runner-facts step
+# that sets the run deadline, `timeout` on every work step, SHARD STEPS (the
+# list is split k/N so no step nears the 30-minute step cap; every repository
+# is in exactly one shard), three states (a repository that could not be
+# fetched or whose scan wrote no report is NOT CHECKED and the run is red on
+# purpose, never read as a clean repository), a non-judging evidence upload and
+# a verdict. Findings are not failures: this run measures, the judges decide.
+#
+# NOT MEASURED YET: how long the full suite plus the packs take per repository
+# on the shared pool. The first dispatch measures it; until then the shard
+# count (input `shards`, 1-5, default 5) and the per-step caps are a guess
+# built to the stricter reading of Merjax's caps (precision.yml's header).
+# Clones go to a scratch lab cache outside the checkout, removed at the end.
+# No secrets are referenced; workflow env is dropped, so
+# GATETEST_NO_TELEMETRY is exported in each step.
+#
+# Registration: Merjax registers a cron by reading this file on a push that
+# touches it (docs/ops/off-github.md). Whether the weekly schedule registers
+# is NOT verified until the first scheduled run exists.
+
+on:
+  schedule:
+    - cron: '0 2 * * 0'   # Sunday 02:00 UTC, away from the 04:00 e2e and 05:00 precision nightlies
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: 'How many shard steps the list is split across (1-5); every repository lands in exactly one'
+        type: string
+        default: '5'
+
+jobs:
+  holdout:
+    name: Unseen holdout
+    runs-on: self
+    timeout-minutes: 150
+    steps:
+      # Proves: what ran, and the validated input; clears last week's state.
+      - name: Runner facts
+        run: |
+          set -o pipefail
+          echo "node=$(node --version 2>/dev/null || echo none) git=$(git --version)"
+          echo "head=$(git rev-parse HEAD 2>/dev/null || echo unknown) nproc=$(nproc)"
+          df -h . | tail -1
+          rm -rf .gatetest-holdout
+          mkdir -p .gatetest-holdout/out
+          SHARDS="${INPUT_SHARDS:-5}"
+          case "$SHARDS" in
+            1|2|3|4|5) ;;
+            *) echo "FAIL: shards must be 1-5 (there are five shard steps), got '$SHARDS'" >&2; exit 1 ;;
+          esac
+          echo "$SHARDS" > .gatetest-holdout/shards
+          : > .gatetest-holdout/not-checked.txt
+          echo $(( $(date +%s) + 130 * 60 )) > .gatetest-holdout/deadline
+          echo "inputs: shards=$SHARDS event=${GITHUB_EVENT_NAME:-unknown}"
+
+      - name: Install root dependencies
+        run: |
+          if [ ! -f .gatetest-holdout/shards ]; then echo "skipped: Runner facts did not validate the inputs"; exit 1; fi
+          timeout -k 30 600 npm ci --ignore-scripts --no-audit --no-fund
+          touch .gatetest-holdout/installed
+
+      # Proves: the repositories of shard 1 (list positions 1, 1+N, ...) were
+      # cloned at their pins, scanned with the full suite and every pack, and
+      # their reports written. The exit code is recorded and returned unmasked.
+      - name: Holdout shard 1
+        if: always()
+        run: |
+          K=1
+          D=.gatetest-holdout
+          if [ ! -f "$D/shards" ]; then echo "skipped: Runner facts did not validate the inputs"; exit 0; fi
+          N="$(cat "$D/shards")"
+          if [ "$K" -gt "$N" ]; then echo "shard $K: not used (shards=$N)"; exit 0; fi
+          if [ ! -f "$D/installed" ]; then echo "shard-$K: the install did not finish, so its repositories were not scanned" >> "$D/not-checked.txt"; exit 0; fi
+          LEFT=$(( $(cat "$D/deadline") - $(date +%s) ))
+          if [ "$LEFT" -lt 60 ]; then echo "shard-$K: no time left in the job budget" >> "$D/not-checked.txt"; exit 0; fi
+          CAP=1700
+          if [ "$LEFT" -lt "$CAP" ]; then CAP="$LEFT"; fi
+          export GATETEST_NO_TELEMETRY=1
+          export GATETEST_ANSWER_KEY_DIR="$(mktemp -d)"
+          START=$(date +%s)
+          RC=0
+          timeout -k 30 "$CAP" node scripts/holdout-scan.js --shard "$K/$N" --out-dir "$D/out" || RC=$?
+          echo "$RC" > "$D/shard-$K.exit"
+          echo "holdout shard $K/$N: exit $RC after $(( $(date +%s) - START )) s"
+          rm -rf "$GATETEST_ANSWER_KEY_DIR"
+          exit "$RC"
+
+      - name: Holdout shard 2
+        if: always()
+        run: |
+          K=2
+          D=.gatetest-holdout
+          if [ ! -f "$D/shards" ]; then echo "skipped: Runner facts did not validate the inputs"; exit 0; fi
+          N="$(cat "$D/shards")"
+          if [ "$K" -gt "$N" ]; then echo "shard $K: not used (shards=$N)"; exit 0; fi
+          if [ ! -f "$D/installed" ]; then echo "shard-$K: the install did not finish, so its repositories were not scanned" >> "$D/not-checked.txt"; exit 0; fi
+          LEFT=$(( $(cat "$D/deadline") - $(date +%s) ))
+          if [ "$LEFT" -lt 60 ]; then echo "shard-$K: no time left in the job budget" >> "$D/not-checked.txt"; exit 0; fi
+          CAP=1700
+          if [ "$LEFT" -lt "$CAP" ]; then CAP="$LEFT"; fi
+          export GATETEST_NO_TELEMETRY=1
+          export GATETEST_ANSWER_KEY_DIR="$(mktemp -d)"
+          START=$(date +%s)
+          RC=0
+          timeout -k 30 "$CAP" node scripts/holdout-scan.js --shard "$K/$N" --out-dir "$D/out" || RC=$?
+          echo "$RC" > "$D/shard-$K.exit"
+          echo "holdout shard $K/$N: exit $RC after $(( $(date +%s) - START )) s"
+          rm -rf "$GATETEST_ANSWER_KEY_DIR"
+          exit "$RC"
+
+      - name: Holdout shard 3
+        if: always()
+        run: |
+          K=3
+          D=.gatetest-holdout
+          if [ ! -f "$D/shards" ]; then echo "skipped: Runner facts did not validate the inputs"; exit 0; fi
+          N="$(cat "$D/shards")"
+          if [ "$K" -gt "$N" ]; then echo "shard $K: not used (shards=$N)"; exit 0; fi
+          if [ ! -f "$D/installed" ]; then echo "shard-$K: the install did not finish, so its repositories were not scanned" >> "$D/not-checked.txt"; exit 0; fi
+          LEFT=$(( $(cat "$D/deadline") - $(date +%s) ))
+          if [ "$LEFT" -lt 60 ]; then echo "shard-$K: no time left in the job budget" >> "$D/not-checked.txt"; exit 0; fi
+          CAP=1700
+          if [ "$LEFT" -lt "$CAP" ]; then CAP="$LEFT"; fi
+          export GATETEST_NO_TELEMETRY=1
+          export GATETEST_ANSWER_KEY_DIR="$(mktemp -d)"
+          START=$(date +%s)
+          RC=0
+          timeout -k 30 "$CAP" node scripts/holdout-scan.js --shard "$K/$N" --out-dir "$D/out" || RC=$?
+          echo "$RC" > "$D/shard-$K.exit"
+          echo "holdout shard $K/$N: exit $RC after $(( $(date +%s) - START )) s"
+          rm -rf "$GATETEST_ANSWER_KEY_DIR"
+          exit "$RC"
+
+      - name: Holdout shard 4
+        if: always()
+        run: |
+          K=4
+          D=.gatetest-holdout
+          if [ ! -f "$D/shards" ]; then echo "skipped: Runner facts did not validate the inputs"; exit 0; fi
+          N="$(cat "$D/shards")"
+          if [ "$K" -gt "$N" ]; then echo "shard $K: not used (shards=$N)"; exit 0; fi
+          if [ ! -f "$D/installed" ]; then echo "shard-$K: the install did not finish, so its repositories were not scanned" >> "$D/not-checked.txt"; exit 0; fi
+          LEFT=$(( $(cat "$D/deadline") - $(date +%s) ))
+          if [ "$LEFT" -lt 60 ]; then echo "shard-$K: no time left in the job budget" >> "$D/not-checked.txt"; exit 0; fi
+          CAP=1700
+          if [ "$LEFT" -lt "$CAP" ]; then CAP="$LEFT"; fi
+          export GATETEST_NO_TELEMETRY=1
+          export GATETEST_ANSWER_KEY_DIR="$(mktemp -d)"
+          START=$(date +%s)
+          RC=0
+          timeout -k 30 "$CAP" node scripts/holdout-scan.js --shard "$K/$N" --out-dir "$D/out" || RC=$?
+          echo "$RC" > "$D/shard-$K.exit"
+          echo "holdout shard $K/$N: exit $RC after $(( $(date +%s) - START )) s"
+          rm -rf "$GATETEST_ANSWER_KEY_DIR"
+          exit "$RC"
+
+      - name: Holdout shard 5
+        if: always()
+        run: |
+          K=5
+          D=.gatetest-holdout
+          if [ ! -f "$D/shards" ]; then echo "skipped: Runner facts did not validate the inputs"; exit 0; fi
+          N="$(cat "$D/shards")"
+          if [ "$K" -gt "$N" ]; then echo "shard $K: not used (shards=$N)"; exit 0; fi
+          if [ ! -f "$D/installed" ]; then echo "shard-$K: the install did not finish, so its repositories were not scanned" >> "$D/not-checked.txt"; exit 0; fi
+          LEFT=$(( $(cat "$D/deadline") - $(date +%s) ))
+          if [ "$LEFT" -lt 60 ]; then echo "shard-$K: no time left in the job budget" >> "$D/not-checked.txt"; exit 0; fi
+          CAP=1700
+          if [ "$LEFT" -lt "$CAP" ]; then CAP="$LEFT"; fi
+          export GATETEST_NO_TELEMETRY=1
+          export GATETEST_ANSWER_KEY_DIR="$(mktemp -d)"
+          START=$(date +%s)
+          RC=0
+          timeout -k 30 "$CAP" node scripts/holdout-scan.js --shard "$K/$N" --out-dir "$D/out" || RC=$?
+          echo "$RC" > "$D/shard-$K.exit"
+          echo "holdout shard $K/$N: exit $RC after $(( $(date +%s) - START )) s"
+          rm -rf "$GATETEST_ANSWER_KEY_DIR"
+          exit "$RC"
+
+      # Proves nothing about the code: keeps the manifests and reports for the
+      # judges. The reports are compressible, so they go up as one directory.
+      - name: Upload evidence
+        if: always()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: holdout
+          path: .gatetest-holdout/out
+
+      # Proves: the three states. Red when a shard failed, timed out or never
+      # finished (NOT CHECKED); green only when every shard ran and every
+      # repository was scanned. The findings are judged elsewhere.
+      - name: Verdict — what was NOT checked
+        if: always()
+        run: |
+          D=.gatetest-holdout
+          NC="$D/not-checked.txt"
+          if [ ! -f "$D/shards" ] || [ ! -f "$NC" ]; then
+            echo "NOT CHECKED: Runner facts never validated the inputs, so nothing about this week's holdout is known"
+            exit 1
+          fi
+          N="$(cat "$D/shards")"
+          for K in $(seq 1 "$N"); do
+            if grep -q "^shard-$K:" "$NC"; then continue; fi
+            if [ ! -f "$D/shard-$K.exit" ]; then echo "shard-$K: the step never finished, so its repositories are unknown" >> "$NC"; continue; fi
+            RC="$(cat "$D/shard-$K.exit")"
+            case "$RC" in
+              0) echo "shard-$K: every repository scanned" ;;
+              124|137) echo "shard-$K: stopped by its time limit (exit $RC), so the rest of its repositories are unknown" >> "$NC" ;;
+              *) echo "shard-$K: a repository was NOT CHECKED (exit $RC); see the step output and the manifest" >> "$NC" ;;
+            esac
+          done
+          if [ -s "$NC" ]; then
+            echo "NOT CHECKED this week. Red on purpose, so a gap is not read as a clean week:"
+            sed 's/^/  - /' "$NC"
+            exit 1
+          fi
+          echo "all $N shards ran to the end: every holdout repository was scanned; judging reads the manifests"
+# Schedule registration: a push touching this file re-syncs the cron (see docs/ops/off-github.md).

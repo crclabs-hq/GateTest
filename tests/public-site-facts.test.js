@@ -52,9 +52,9 @@ describe('generated hosted counts', () => {
     assert.deepEqual(stats.hosted, measured);
   });
 
-  it('the free scan runs fewer modules than the $29 tier is sold as (a host-refused module is skipped, not claimed)', () => {
+  it('every Quick/Free Scan module runs hosted (no host-refused module is advertised)', () => {
     assert.equal(facts.FREE_SCAN_MODULES, stats.hosted.free);
-    assert.ok(facts.FREE_SCAN_MODULES < facts.QUICK_TIER_MODULES);
+    assert.equal(facts.FREE_SCAN_MODULES, facts.QUICK_TIER_MODULES);
     assert.equal(facts.QUICK_TIER_MODULES, TIERS.quick.modules.split(',').length);
     assert.notEqual(facts.CLI_QUICK_SUITE_MODULES, facts.QUICK_TIER_MODULES, '"quick" must stay two different named things');
   });

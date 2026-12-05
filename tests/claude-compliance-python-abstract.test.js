@@ -50,6 +50,7 @@ async function stubFindings(filename, source) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-pystub-'));
   try {
     fs.writeFileSync(path.join(root, filename), source);
+    fs.writeFileSync(path.join(root, 'CLAUDE.md'), '# conventions\n');
     const checks = [];
     const result = {
       addCheck(id, passed, meta) { checks.push({ id, passed, meta: meta || {} }); },

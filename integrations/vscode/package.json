@@ -1,0 +1,60 @@
+{
+  "name": "gatetest-ide",
+  "displayName": "GateTest — Sovereign AST/CFG Security & Verification",
+  "description": "Real-time 10-language + IaC zero-egress AST/CFG security diagnostics with 1-click safe remediation powered by local gatetest-lsp and MCP.",
+  "version": "1.0.0",
+  "publisher": "gatetest",
+  "license": "SEE LICENSE IN LICENSE",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Linters",
+    "Programming Languages",
+    "Other"
+  ],
+  "activationEvents": [
+    "onLanguage:javascript",
+    "onLanguage:javascriptreact",
+    "onLanguage:typescript",
+    "onLanguage:typescriptreact",
+    "onLanguage:php",
+    "onLanguage:python",
+    "onLanguage:go",
+    "onLanguage:rust",
+    "onLanguage:java",
+    "onLanguage:csharp",
+    "onLanguage:terraform",
+    "onLanguage:yaml",
+    "onLanguage:dockerfile",
+    "onLanguage:sql"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "gatetest.verifyFix",
+        "title": "GateTest: Verify Fix Safely"
+      },
+      {
+        "command": "gatetest.auditExtensions",
+        "title": "GateTest: Audit Installed Extensions"
+      }
+    ],
+    "configuration": {
+      "title": "GateTest",
+      "properties": {
+        "gatetest.airgap": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enforce strict zero-egress air-gap mode for local diagnostics."
+        },
+        "gatetest.lspCommand": {
+          "type": "string",
+          "default": "gatetest-lsp",
+          "description": "Path to the local gatetest-lsp binary."
+        }
+      }
+    }
+  }
+}

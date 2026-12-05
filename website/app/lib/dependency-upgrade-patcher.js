@@ -33,6 +33,7 @@
  */
 
 const { pickChecker } = require('./cross-fix-syntax-gate');
+const { stripFences } = require('./property-test-generator');
 const { SITE_URL } = require('./site-url');
 const { withRef } = require('./attribution');
 
@@ -167,16 +168,6 @@ function parseBreakingChanges(response) {
     .filter(l => l.startsWith('BREAKING:'))
     .map(l => l.replace(/^BREAKING:\s*/, '').trim())
     .filter(Boolean);
-}
-
-/**
- * Strip code fences if Claude wrapped the output.
- */
-function stripFences(text) {
-  return text
-    .replace(/^```[a-z]*\r?\n/, '')
-    .replace(/\r?\n```$/, '')
-    .trim();
 }
 
 /**
