@@ -56,7 +56,9 @@ const {
 // module needs. Requiring across the website/src boundary this direction
 // (website -> src/core) is the existing pattern — see e.g.
 // website/app/lib/try-fix.js requiring '../../../src/core/shipped-rules'.
-const { usdFor } = require('../../../src/core/budget-tracker');
+const { usdFor, estimateTokens } = require('../../../src/core/budget-tracker');
+const { capsForTier, getCurrentTracker } = require('./budget-tracker');
+const { FALLBACK_MODEL, callWithRefusalFallback, isRefusalResponse, resolveFallbackModel } = require('./engine-models');
 
 // Never resolves to any customer identity `accountKeysForApiKey` can return
 // (those are always `em:`, `apikey:`, `stripe:`, `checkout:`, or `org:`
@@ -146,6 +148,10 @@ const NOT_CHECKED = {
   'daily-budget-reached': { code: 'daily_budget_reached', message: 'not checked: daily AI budget reached' },
   misconfigured: { code: 'budget_misconfigured', message: 'not checked: daily AI budget is misconfigured' },
   'ledger-unavailable': { code: 'budget_ledger_unavailable', message: 'not checked: daily AI budget could not be read' },
+  'tier-budget-exceeded': { code: 'tier_budget_exceeded', message: 'not checked: tier AI budget cap reached' },
+  'tier-token-cap-exceeded': { code: 'tier_token_cap_exceeded', message: 'not checked: tier AI token cap reached' },
+  'tier-cap-misconfigured': { code: 'tier_cap_misconfigured', message: 'not checked: tier AI budget cap is misconfigured' },
+  'tier-spend-invalid': { code: 'tier_spend_invalid', message: 'not checked: tier AI spend could not be verified' },
 };
 
 /**
@@ -293,6 +299,121 @@ async function bookFixSpend({ sql, automatic, snap, model, run } = {}) {
   return out;
 }
 
+function extractUsageTokens(response, fallbackInputTokens = 0) {
+  const data = response && typeof response === 'object' && response.data && typeof response.data === 'object' ? response.data : response;
+  const usage = data && typeof data === 'object' ? data.usage : null;
+  const baseIn = Math.max(0, Math.round(Number(fallbackInputTokens) || 0));
+  if (usage && typeof usage === 'object' && (Number.isFinite(Number(usage.input_tokens)) || Number.isFinite(Number(usage.output_tokens)))) {
+    const i = Number(usage.input_tokens);
+    const o = Number(usage.output_tokens);
+    return { inputTokens: Number.isFinite(i) && i > 0 ? Math.round(i) : baseIn, outputTokens: Number.isFinite(o) && o > 0 ? Math.round(o) : 0 };
+  }
+  const content = data && typeof data === 'object' ? data.content : null;
+  const text = Array.isArray(content)
+    ? content.filter((b) => b && typeof b.text === 'string').map((b) => b.text).join('\n')
+    : (typeof data === 'string' ? data : (data && typeof data.text === 'string' ? data.text : ''));
+  return { inputTokens: baseIn, outputTokens: estimateTokens(text) };
+}
+
+/** Enforce tier spend/token caps and daily server-key ceiling BEFORE retrying on `FALLBACK_MODEL`. Fails closed. */
+async function checkFallbackSpendBudget({
+  tier, tierCapUsd, tracker, spentUsd, estimatedInputTokens = 0, estimatedOutputTokens,
+  maxOutputTokens = 0, fallbackModel = FALLBACK_MODEL, sql, now = new Date(),
+  isCustomerKey = false, skipDailyCheck = false,
+} = {}) {
+  const deny = (reason, spentMicros = 0, projectedMicros = 0, tierCapMicros = null, dailyCheck = null) =>
+    ({ allowed: false, reason, spentMicros, projectedMicros, tierCapMicros, dailyCheck });
+  if (tierCapUsd !== undefined && (!Number.isFinite(Number(tierCapUsd)) || Number(tierCapUsd) <= 0)) return deny('tier-cap-misconfigured');
+
+  const activeTracker = tracker || getCurrentTracker();
+  const byok = Boolean(isCustomerKey || (activeTracker && activeTracker.byok));
+  const estIn = Number(estimatedInputTokens) > 0 ? Math.round(Number(estimatedInputTokens)) : 0;
+  const rawOut = estimatedOutputTokens !== undefined ? estimatedOutputTokens : maxOutputTokens;
+  const estOut = Number(rawOut) > 0 ? Math.round(Number(rawOut)) : 0;
+  const projectedMicros = toMicros(usdFor(fallbackModel, estIn, estOut));
+
+  if (activeTracker) {
+    const tSpent = toMicros(activeTracker.estimatedUsd());
+    const tCap = Number.isFinite(activeTracker.maxUsd) ? toMicros(activeTracker.maxUsd) : null;
+    if (activeTracker.aborted) return deny('tier-budget-exceeded', tSpent, projectedMicros, tCap);
+    if (Number.isFinite(activeTracker.maxTokens) && (activeTracker.inputTokens + activeTracker.outputTokens + estIn + estOut) > activeTracker.maxTokens) {
+      return deny('tier-token-cap-exceeded', tSpent, projectedMicros, tCap);
+    }
+  }
+
+  let tierCapMicros = null;
+  let spentMicros = 0;
+  if (!byok) {
+    const key = typeof tier === 'string' ? tier.trim().toLowerCase() : '';
+    const capUsd = tierCapUsd !== undefined
+      ? Number(tierCapUsd)
+      : (activeTracker && Number.isFinite(activeTracker.maxUsd) ? activeTracker.maxUsd : capsForTier(key === 'forensic' ? 'nuclear' : key).maxUsd);
+    tierCapMicros = toMicros(capUsd);
+    const currentSpentUsd = spentUsd !== undefined ? Number(spentUsd) : (activeTracker ? activeTracker.estimatedUsd() : 0);
+    if (!Number.isFinite(currentSpentUsd) || currentSpentUsd < 0) return deny('tier-spend-invalid', 0, projectedMicros, tierCapMicros);
+    spentMicros = toMicros(currentSpentUsd);
+    if (spentMicros >= tierCapMicros || (spentMicros + projectedMicros) > tierCapMicros) {
+      return deny('tier-budget-exceeded', spentMicros, projectedMicros, tierCapMicros);
+    }
+  }
+
+  let dailyCheck = null;
+  if (!byok && !isPaidRun() && !skipDailyCheck) {
+    dailyCheck = await checkServerSpend({ sql, now });
+    if (!dailyCheck.allowed) return deny(dailyCheck.reason, spentMicros, projectedMicros, tierCapMicros, dailyCheck);
+    if (dailyCheck.ceilingMicros !== null && (dailyCheck.spentMicros + projectedMicros) > dailyCheck.ceilingMicros) {
+      return deny('daily-budget-reached', spentMicros, projectedMicros, tierCapMicros, dailyCheck);
+    }
+  }
+  return { allowed: true, reason: 'ok', spentMicros, projectedMicros, tierCapMicros, dailyCheck };
+}
+
+/** Invoke `primaryModel` and on refusal retry ONCE on `FALLBACK_MODEL` under tier + daily spend caps with a ledger row. */
+async function executeWithFallbackRetry({
+  primaryModel, fallbackModel = FALLBACK_MODEL, invoke, route = 'fallback-retry',
+  tier, tierCapUsd, tracker, spentUsd, prompt = '', estimatedInputTokens, estimatedOutputTokens,
+  maxOutputTokens = 0, sql, now = new Date(), isCustomerKey = false, skipDailyCheck = false,
+  recordLedger = true, detectRefusal = isRefusalResponse,
+} = {}) {
+  const activeTracker = tracker || getCurrentTracker();
+  const byok = Boolean(isCustomerKey || (activeTracker && activeTracker.byok));
+  const promptIn = estimatedInputTokens !== undefined ? Math.max(0, Math.round(Number(estimatedInputTokens) || 0)) : estimateTokens(prompt);
+  const callsBeforePrimary = activeTracker ? activeTracker.callCount : 0;
+  let callsBeforeFallback = callsBeforePrimary;
+  const targetFallback = fallbackModel !== undefined ? fallbackModel : resolveFallbackModel(primaryModel);
+
+  return callWithRefusalFallback({
+    primaryModel,
+    fallbackModel: targetFallback,
+    detectRefusal,
+    invoke: async (model, meta) => {
+      if (meta.isFallback && activeTracker) callsBeforeFallback = activeTracker.callCount;
+      return invoke(model, meta);
+    },
+    checkBudget: async ({ primaryResponse }) => {
+      const pUsage = extractUsageTokens(primaryResponse, promptIn);
+      let effectiveSpent = spentUsd;
+      if (activeTracker && activeTracker.callCount === callsBeforePrimary && primaryResponse) activeTracker.record(prompt || '', primaryResponse, primaryModel);
+      else if (effectiveSpent !== undefined && primaryResponse) effectiveSpent = Number(effectiveSpent) + usdFor(primaryModel, pUsage.inputTokens, pUsage.outputTokens);
+      return checkFallbackSpendBudget({
+        tier, tierCapUsd, tracker: activeTracker, spentUsd: effectiveSpent,
+        estimatedInputTokens: estimatedInputTokens !== undefined ? promptIn : (pUsage.inputTokens || promptIn),
+        estimatedOutputTokens, maxOutputTokens, fallbackModel: targetFallback, sql, now, isCustomerKey: byok, skipDailyCheck,
+      });
+    },
+    onFallbackResult: async ({ fallbackModel: usedModel, fallbackResponse }) => {
+      const usage = extractUsageTokens(fallbackResponse, promptIn);
+      if (activeTracker && activeTracker.callCount === callsBeforeFallback && fallbackResponse) activeTracker.record(prompt || '', fallbackResponse, usedModel);
+      const trimmed = typeof route === 'string' && route.trim() ? route.trim() : 'fallback-retry';
+      const fallbackRoute = trimmed.endsWith(':fallback') ? trimmed : `${trimmed}:fallback`;
+      const baseRow = { model: usedModel, route: fallbackRoute, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens };
+      if (recordLedger === false) return { recorded: false, reason: 'ledger-disabled', ...baseRow, usdEstimated: usdFor(usedModel, usage.inputTokens, usage.outputTokens) };
+      const rec = await recordServerSpend({ sql, route: fallbackRoute, model: usedModel, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, now, isCustomerKey: byok });
+      return { ...rec, ...baseRow, usdEstimated: rec.usdEstimated !== undefined ? rec.usdEstimated : usdFor(usedModel, usage.inputTokens, usage.outputTokens) };
+    },
+  });
+}
+
 module.exports = {
   SERVER_ACCOUNT_KEY,
   AUTOMATIC_CALLER_HEADER,
@@ -304,4 +425,6 @@ module.exports = {
   checkServerSpend,
   recordServerSpend,
   describeNotChecked,
+  checkFallbackSpendBudget,
+  executeWithFallbackRetry,
 };
