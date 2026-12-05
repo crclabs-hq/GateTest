@@ -14,12 +14,24 @@
 
 const BaseModule = require('./base-module');
 const fs   = require('fs');
+const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const shell = require('../core/shell-commands');
 const registry = require('../core/route-registry');
 
 const { requestCalls, requestCallsOfFile, urlTarget, splitUrl } = shell;
 const HEALTH_WORDS  = /health|ping|ready|alive|status|liveness|readiness/i;
+
+// Listen ports a source file declares: `listen(3000)`, `port: 3000`,
+// `PORT = 3000`, `process.env.PORT || 3000`, `Bun.serve({ port: 3000 })`.
+const LISTEN_PORT = /(?:\.listen\s*\(\s*|\bport["']?\s*[:=]\s*|\bPORT\b[^\n;]{0,40}?(?:\|\||\?\?|=)\s*)['"]?(\d{2,5})\b/gi;
+function listenPorts(text) {
+  const out = new Set();
+  let m;
+  LISTEN_PORT.lastIndex = 0;
+  while ((m = LISTEN_PORT.exec(text)) !== null) if (+m[1] > 0 && +m[1] < 65536) out.add(m[1]);
+  return out;
+}
 
 class DeployContractModule extends BaseModule {
   constructor() {
@@ -89,7 +101,7 @@ class DeployContractModule extends BaseModule {
    */
   _checkBasePaths(result, root, urls, disc) {
     const rawRoutes = disc.routes;
-    for (const { path: urlPath, file, line } of urls) {
+    for (const { path: urlPath, file, line, url } of urls) {
       for (const base of disc.bases) {
         const prefix = base.replace(/\/$/, '');
         const routeWithoutBase = rawRoutes.find(r => {
@@ -102,7 +114,12 @@ class DeployContractModule extends BaseModule {
           if (!this._baseMountsRoute(base, r)) return false;
           return this._pathMatches(urlPath, r) && !this._pathMatches(urlPath, prefix + r);
         });
-        if (routeWithoutBase) {
+        if (routeWithoutBase && this._probesAnotherService(root, url, base, routeWithoutBase)) {
+          result.addCheck(`deploy-contract:basepath:${urlPath}`, true, {
+            severity: 'info',
+            fix: `Probe ${url} names a port that the app declaring basePath "${base}" does not listen on; not compared with its routes (a different service).`,
+          });
+        } else if (routeWithoutBase) {
           result.addCheck(`deploy-contract:basepath:${urlPath}`, false, {
             severity: 'error',
             fix: `${repoRelative(root, file)}:${line || '?'} — deploy curls "${urlPath}" but the route is mounted under basePath "${base}", making the actual URL "${base}${routeWithoutBase}". Missing base-path prefix.`,
@@ -111,6 +128,53 @@ class DeployContractModule extends BaseModule {
         }
       }
     }
+  }
+
+  /**
+   * A probe URL is judged against an app's basePath only when its port can be
+   * that app's. A literal port that the app's own package declares as its
+   * listen port and the URL does not match, or one that only a source file
+   * OUTSIDE the app's package listens on, is another service. Unknown on both
+   * sides stays judged (nothing says it is a different service).
+   */
+  _probesAnotherService(root, rawUrl, base, route) {
+    const m = rawUrl && /^(?:[a-z][a-z0-9+.-]*:\/\/)?[^/?#]*:(\d{2,5})(?=[/?#]|$)/i.exec(rawUrl);
+    if (!m) return false;
+    const port = m[1];
+    const entries = (this._baseFiles && this._baseFiles.get(base)) || [];
+    const routeFiles = (this._routeFiles && this._routeFiles.get(route)) || new Set();
+    // Owners are the files that MOUNT the route under this base, not every file that
+    // declares a same-named route: a second service's own `/health` (a Bun.serve
+    // handler on another port) is not the /api app, so its listen port must not
+    // make a probe of that port look like the app's.
+    const owners = new Set(entries.map(e => e.file));
+    for (const rf of routeFiles) if (this._baseMountsRouteFile(base, rf)) owners.add(rf);
+    const appDirs = new Set([...owners].map(f => this._packageDir(root, f)));
+    // The app's package owns every file whose nearest package.json is its own;
+    // a listener in a DIFFERENT package is another service. Directories inside
+    // one package say nothing (routes in src/routes, listen in src/server.ts).
+    const appPorts = new Set();
+    const foreign = new Set();
+    for (const f of this._collectFiles(root, ['.ts', '.tsx', '.js', '.mjs', '.cjs'])) {
+      if (this._isTestPath(f)) continue;
+      let text;
+      try { text = fs.readFileSync(f, 'utf8'); } catch { continue; }
+      if (text.length > 400000) continue;
+      const mine = appDirs.has(this._packageDir(root, f));
+      for (const p of listenPorts(registry.stripComments(text))) (mine ? appPorts : foreign).add(p);
+    }
+    if (appPorts.size > 0) return !appPorts.has(port);
+    return foreign.has(port);
+  }
+
+  /** Nearest ancestor directory with a package.json (else the project root). */
+  _packageDir(root, file) {
+    let dir = path.dirname(file);
+    while (dir.length >= root.length && dir !== path.dirname(dir)) {
+      if (fs.existsSync(path.join(dir, 'package.json'))) return dir;
+      dir = path.dirname(dir);
+    }
+    return root;
   }
 
   _findHealthCheckUrls(root) {
@@ -157,14 +221,18 @@ class DeployContractModule extends BaseModule {
    */
   _baseMountsRoute(base, route) {
     const routeFiles = (this._routeFiles && this._routeFiles.get(route)) || new Set();
+    for (const rf of routeFiles) if (this._baseMountsRouteFile(base, rf)) return true;
+    return false;
+  }
+
+  /** Does `base` mount the router declared in `routeFile`? (see _baseMountsRoute) */
+  _baseMountsRouteFile(base, routeFile) {
     const baseEntries = (this._baseFiles && this._baseFiles.get(base)) || [];
     for (const { file, text, viaUse } of baseEntries) {
-      if (routeFiles.has(file)) return true;
+      if (file === routeFile) return true;
       if (!viaUse) continue;
-      for (const rf of routeFiles) {
-        const stem = rf.replace(/\\/g, '/').split('/').pop().replace(/\.[A-Za-z]+$/, '');
-        if (stem && new RegExp(`(?:from|require\\s*\\()\\s*['"\`][^'"\`]*[/.]${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"\`]`).test(text)) return true;
-      }
+      const stem = routeFile.replace(/\\/g, '/').split('/').pop().replace(/\.[A-Za-z]+$/, '');
+      if (stem && new RegExp(`(?:from|require\\s*\\()\\s*['"\`][^'"\`]*[/.]${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"\`]`).test(text)) return true;
     }
     return false;
   }

@@ -1,0 +1,13 @@
+[Unit]
+Description=Regenerate the patch-SLA floors daily (the file goes stale after 48 h)
+
+[Timer]
+# Daily, with Persistent so a box that was down at 03:17 catches up on boot. One missed night
+# is tolerated by the 48 h freshness window in src/core/patch-sla.js; two make `patch` not_checked.
+OnCalendar=*-*-* 03:17:00
+RandomizedDelaySec=10min
+Persistent=true
+Unit=gatetest-patch-floors.service
+
+[Install]
+WantedBy=timers.target

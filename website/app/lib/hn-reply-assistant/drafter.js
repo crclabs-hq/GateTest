@@ -22,6 +22,9 @@
 // ANTHROPIC_VERSION reach this path too (KI #78).
 const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require("../anthropic-config");
 const { CHEAP_MODEL } = require("../engine-models");
+// Every field fetched from Hacker News is third-party text: it is wrapped by the
+// one guard (prompt-injection-guard.js), never interpolated bare.
+const { wrapUntrusted, scanOutputForLeaks, ANTI_INJECTION_PREAMBLE } = require("../prompt-injection-guard");
 // Daily server-key ceiling (Usage Doctrine Meter 3, rule 9): this caller spends
 // GateTest's own key, so it is checked before and booked after.
 const { checkServerSpend, recordServerSpend, describeNotChecked } = require("../server-spend-guard");
@@ -36,7 +39,7 @@ const MAX_VOICE_CHARS_PER_EXAMPLE = 600;
 function composeSystemPrompt({ voiceExamples = [], productContext = {} } = {}) {
   const examples = voiceExamples
     .slice(0, MAX_VOICE_EXAMPLES)
-    .map((e, i) => `[Example ${i + 1}] ${(e.text || "").slice(0, MAX_VOICE_CHARS_PER_EXAMPLE)}`)
+    .map((e, i) => `[Example ${i + 1}]\n${wrapUntrusted("voice-example", String((e && e.text) || "").slice(0, MAX_VOICE_CHARS_PER_EXAMPLE))}`)
     .join("\n\n");
 
   const pc = {
@@ -59,6 +62,7 @@ function composeSystemPrompt({ voiceExamples = [], productContext = {} } = {}) {
   };
 
   return [
+    ANTI_INJECTION_PREAMBLE,
     "You are drafting Hacker News comment replies for Craig (HN username: McCracken49), founder of GateTest.",
     "",
     "Match Craig's voice from these examples. Do not invent facts. Be specific, concrete, honest. Acknowledge limitations openly when relevant.",
@@ -77,7 +81,7 @@ function composeSystemPrompt({ voiceExamples = [], productContext = {} } = {}) {
     `- Tagline: ${pc.tagline}`,
     `- ${pc.moduleCount} modules, one config, one bill`,
     `- Tiers: ${pc.tiers.map((t) => `${t.name} ${t.price} (${t.modules})`).join(" / ")}`,
-    "- Free CLI (MIT) on npm: npx -p @gatetest/cli gatetest --suite quick",
+    "- Free CLI on npm: npx -p @gatetest/cli gatetest --suite quick",
     "",
     "Honest limitations (raise these proactively when relevant — don't hide them):",
     ...pc.honestLimitations.map((l) => `- ${l}`),
@@ -93,16 +97,16 @@ function composeSystemPrompt({ voiceExamples = [], productContext = {} } = {}) {
  */
 function composeUserPrompt({ comment }) {
   const parentChunk = comment.parentText
-    ? `Parent comment by ${comment.parentAuthor || "anon"} (the message this is replying to):\n"""\n${comment.parentText.slice(0, 800)}\n"""\n\n`
+    ? `Parent comment (the message this is replying to):\n${wrapUntrusted("parent-author", comment.parentAuthor || "anon")}\n${wrapUntrusted("parent-comment", String(comment.parentText).slice(0, 800))}\n\n`
     : "";
   return [
     "A new HN reply landed on the Show HN thread. Draft Craig's response.",
     "",
     parentChunk,
-    `New comment by ${comment.author || "anon"} (HN id ${comment.id}):`,
-    '"""',
-    (comment.text || "").slice(0, 2000),
-    '"""',
+    "New comment:",
+    wrapUntrusted("comment-author", comment.author || "anon"),
+    wrapUntrusted("comment-id", comment.id),
+    wrapUntrusted("comment-text", String(comment.text || "").slice(0, 2000)),
     "",
     "Draft Craig's reply. Plain text, no markdown, no banner — the system will add the banner.",
   ].join("\n");
@@ -134,7 +138,10 @@ async function draftReply({
   const { text, model } = await caller({ systemPrompt, userPrompt });
 
   // ALWAYS prefix with the review banner. No exception. No override.
-  const draft = `${DRAFT_BANNER}\n\n${text.trim()}`;
+  // A model output carrying a key or an internal URL is redacted before it
+  // reaches the operator; the draft is never posted by code (a human posts).
+  const body = scanOutputForLeaks(String(text || "")).redacted || String(text || "");
+  const draft = `${DRAFT_BANNER}\n\n${body.trim()}`;
 
   return {
     draft,

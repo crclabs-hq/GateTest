@@ -1,0 +1,72 @@
+{
+  "commitSha": "8dc66e17de971f35aedfdf035c8d4a8089bef26f",
+  "generatedAt": "2026-11-27T10:08:50.416Z",
+  "externalOracles": [
+    {
+      "tool": "adversarial-probe:crypto",
+      "command": "node scripts/adversarial-probes.mjs --probe=crypto",
+      "exitCode": 0,
+      "durationMs": 10,
+      "metrics": {
+        "keyId": "4e7a6b4f4f66f699fcc3e788e55b13f245c519bf1576f020bf80eb31c667f740",
+        "dsseVerified": true,
+        "inTotoStatementV1": true,
+        "rawCryptoVerified": true,
+        "tamperRejected": true
+      }
+    },
+    {
+      "tool": "adversarial-probe:php",
+      "command": "node scripts/adversarial-probes.mjs --probe=php",
+      "exitCode": 0,
+      "durationMs": 41,
+      "metrics": {
+        "oneMbBytes": 1048615,
+        "oneMbMs": 34,
+        "controlPairsPassed": 3,
+        "php84NowdocClean": true,
+        "corpusFilesScanned": 5,
+        "corpusBytesScanned": 25060,
+        "externalCorpusScanned": false,
+        "crashes": 0
+      }
+    },
+    {
+      "tool": "adversarial-probe:ssrf",
+      "command": "node scripts/adversarial-probes.mjs --probe=ssrf",
+      "exitCode": 0,
+      "durationMs": 13,
+      "metrics": {
+        "hostilePayloadsTested": 18,
+        "hostilePayloadsBlocked": 18,
+        "live302ImdsRedirectBlocked": true
+      }
+    },
+    {
+      "tool": "adversarial-probe:lsp",
+      "command": "node scripts/adversarial-probes.mjs --probe=lsp",
+      "exitCode": 0,
+      "durationMs": 222,
+      "metrics": {
+        "linesSent": 10000,
+        "diagnosticsReported": 1,
+        "latencyMs": 130,
+        "under2000ms": true
+      }
+    },
+    {
+      "tool": "adversarial-probe:standing",
+      "command": "node scripts/adversarial-probes.mjs --probe=standing",
+      "exitCode": 0,
+      "durationMs": 0,
+      "metrics": {
+        "totalRules": 141,
+        "proven": 0,
+        "warning": 55,
+        "unproven": 86,
+        "provenViolations": 0
+      }
+    }
+  ],
+  "allPassed": true
+}

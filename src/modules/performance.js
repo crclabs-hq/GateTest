@@ -10,12 +10,15 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { maskSource } = require('../core/source-strip');
-const { createLifetimeOracle } = require('../core/listener-lifetime');
+const { createLifetimeOracle, createReceiverResolver } = require('../core/listener-lifetime');
+const { createLeakEvidence } = require('../core/listener-leak-evidence');
+const { createCallerArgIndex, createCallerRepeatIndex } = require('../core/caller-evidence-index');
 const { matchForward, matchBackward, insideLoop } = require('../core/js-functions');
 const { writesRootAtEvaluation } = require('../core/pre-paint-guard');
 const { createCallerIndex } = require('../core/caller-index');
 const { isPartialTree } = require('../core/tree-coverage');
 const zlib = require('zlib');
+const { nextFirstLoad, notCheckedReason } = require('../core/next-build');
 
 // Every `[receiver.]addEventListener(` in `text`: { index, 1: receiver or undefined, end } where `end` is just past the `(`. Anchored on the
 // literal `addEventListener(` with the receiver chain read backwards: the optional-group regex it replaces
@@ -23,6 +26,10 @@ const zlib = require('zlib');
 // Same matches, same `index` (the receiver's first character, else the `addEventListener` itself).
 const LISTENER_CALL_RE = /addEventListener\s*\(/g;
 const IDENT_BODY_CH = /[\w$.]/;
+// A worker script: its own global scope, not a page. Read from CODE (comments and strings blanked), plus the leading triple-slash directive.
+const WORKER_SCOPE_RE = /(?:\b(?:self|globalThis)\s*\.\s*onconnect\s*=|^[ \t]*onconnect\s*=|\bimportScripts\s*\(|\bDedicatedWorkerGlobalScope\b|\bSharedWorkerGlobalScope\b)/m;
+const WORKER_REFERENCE_RE = /^\s*\/\/\/\s*<reference\s+lib=["']webworker["']/m;
+function isWorkerScript(masked, raw) { return WORKER_SCOPE_RE.test(masked) || WORKER_REFERENCE_RE.test(raw.slice(0, 1500)); }
 function addEventListenerCalls(text) {
   const out = [];
   const re = new RegExp(LISTENER_CALL_RE.source, 'g');
@@ -135,7 +142,45 @@ class PerformanceModule extends BaseModule {
     }
   }
 
+  // A Next.js app is judged per route from Next's own manifests (src/core/next-build.js), never as one summed bundle;
+  // a .next without BUILD_ID is a dev build and gets no size verdict. Returns true when it answered.
+  _checkNextBundle(projectRoot, thresholds, perfConfig, result) {
+    const next = nextFirstLoad(projectRoot);
+    if (next.state === 'none') return false;
+    const why = notCheckedReason(next);
+    if (next.state === 'dev' || next.routes.length === 0) {
+      for (const name of ['perf:bundle-js', 'perf:bundle-css']) {
+        result.addCheck(name, true, { severity: 'info', notChecked: true, message: `NOT CHECKED: ${why}` });
+      }
+      return true;
+    }
+    if (why) result.addCheck('perf:bundle-partial', true, { severity: 'info', notChecked: true, message: `NOT CHECKED: part of the build: ${why}` });
+    const budget = perfConfig.budget || {};
+    const judge = (kind, key, limit, label) => {
+      const top = next[key];
+      const unit = 'gzip';
+      const actual = `${(top[kind] / 1024).toFixed(1)}KB ${unit}`;
+      const name = `perf:bundle-${kind}`;
+      if (top[kind] > limit) {
+        result.addCheck(name, false, {
+          expected: `<= ${(limit / 1024).toFixed(0)}KB ${unit} first load on the heaviest route`,
+          actual,
+          message: `${label} first load of the heaviest route (\`${top.route}\`, ${top.router} router) exceeds budget`,
+          suggestion: 'Analyze bundle with "npx @next/bundle-analyzer" and split the route with dynamic import()',
+        });
+      } else {
+        result.addCheck(name, true, {
+          message: `${label} first load, heaviest route \`${top.route}\`: ${actual} / ${(limit / 1024).toFixed(0)}KB ${unit} (per route, ${next.routes.length} route(s))`,
+        });
+      }
+    };
+    judge('js', 'heaviestJs', budget.js || thresholds.maxBundleSizeJs, 'JS');
+    judge('css', 'heaviestCss', budget.css || thresholds.maxBundleSizeCss, 'CSS');
+    return true;
+  }
+
   _checkBundleSize(projectRoot, thresholds, perfConfig, result) {
+    if (this._checkNextBundle(projectRoot, thresholds, perfConfig, result)) return;
     const distDirs = ['dist', 'build', 'out', '.next', 'public'];
     let distDir = null;
 
@@ -386,6 +431,8 @@ class PerformanceModule extends BaseModule {
     // and top-level files (/website/app/lib/multi-file-refactor.js).
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|website\/app\/lib\/scan-modules|website\/app\/lib\/multi-file-refactor(?:\.[a-z]+)?|website\/app\/for|tests|integrations\/infra)(?:\/|$)/;
     const isExternallyReferenced = this._externalReferenceIndex(projectRoot);
+    const callerPassesGlobal = this._callerArgIndex(projectRoot);
+    const callerRepeats = this._callerRepeatIndex(projectRoot);
     for (const file of this._within(jsFiles)) {
       const relPath = repoRelative(projectRoot, file);
       const normalised = relPath.replace(/\\/g, '/');
@@ -405,9 +452,11 @@ class PerformanceModule extends BaseModule {
       // install / activate / fetch / push / message listeners on `self` ARE
       // the worker and live exactly as long as it does — there is no
       // unmount to remove them in (DavenRoe frontend/public/sw.js, #842 DR-5).
-      const addCount = this._isServiceWorker(content) ? 0 : this._leakyListenerCount(content, {
+      const addCount = (this._isServiceWorker(content) || isWorkerScript(content, raw)) ? 0 : this._leakyListenerCount(content, {
         raw,
         isExternallyReferenced: (name) => isExternallyReferenced(name, file),
+        callerPassesGlobal: (fn, n) => callerPassesGlobal(fn, n, file),
+        callerRepeats: (fn) => callerRepeats(fn, file),
       });
       const removeCount = (content.match(/removeEventListener\s*\(/g) || []).length;
 
@@ -667,13 +716,30 @@ class PerformanceModule extends BaseModule {
       return new RegExp(`(?:\\b(?:const|let|var)\\s+|(?<![\\w$.]))${n}\\s*(?::[^=;]+)?=\\s*document\\s*\\.\\s*createElement(?:NS)?\\s*\\(`).test(scope);
     };
 
+    const leak = createLeakEvidence(content, raw, lifetime, ctx.callerRepeats);
+    const receivers = createReceiverResolver(content, raw, lifetime, { callerPassesGlobal: ctx.callerPassesGlobal });
+    // A Worker built at module level exists once for the page; one built inside
+    // a function that can re-run is a new worker (and new listeners) per call.
+    const isModuleWorker = (receiver) => {
+      const root = String(receiver || '').split('.')[0].replace(/[$]/g, '\\$&');
+      const d = root && new RegExp(`(?<![\\w$.])${root}\\s*(?::[^=;]+)?=\\s*(?:await\\s+)?new\\s+(?:Shared)?Worker\\b`).exec(content);
+      return Boolean(d) && !lifetime.enclosingFunction(d.index);
+    };
     let count = 0;
+    let elementCount = 0;
     for (const m of addEventListenerCalls(content)) {
       // `{ signal }` / `{ signal: c.signal }` in THIS call's argument list —
       // scanned to the matching `)` so a `signal` belonging to some later call
       // cannot exempt this one.
       if (/\bsignal\b/.test(this._callArgs(content, m.end - 1))) continue;
       if (isDisposable(m[1])) continue;
+      if (isModuleWorker(m[1])) continue;
+      // A listener piles up only on a target that OUTLIVES the registering
+      // code. A receiver proven to be an element this run was handed or looked
+      // up goes with that element; it still adds to the tally of a file that
+      // also leaks on a page-lifetime target. An unresolvable receiver counts.
+      const expr = receivers.exprBefore(content.indexOf('addEventListener', m.index));
+      const onElement = expr !== null && receivers.resolve(expr, m.index) === 'element' && !isUndisposedResource(m[1]);
       const lineStart = content.lastIndexOf('\n', m.index) + 1;
       const head = content.slice(lineStart, m.index);
       // Registered a bounded number of times per page load — module top
@@ -685,6 +751,9 @@ class PerformanceModule extends BaseModule {
       if (!isUndisposedResource(m[1]) && lifetime.runsBoundedly(m.index)) continue;
       if (isFreshNode(m[1], m.index)) continue;
       if (isPerOperation(m[1], m.index)) continue;
+      // The default above is "may run again"; a rule that blocks needs the file to SHOW it (lifecycle or
+      // effect callback, repeating-event handler, a function called repeatedly). Page-init is not a leak.
+      if (!isUndisposedResource(m[1]) && !leak.hasEvidence(m.index, m[1])) continue;
       // A TypeScript method signature (`addEventListener(type: "open",
       // listener: () => void): void;` in an interface) declares, not calls.
       if (!m[1] && /^\s*$/.test(head)) {
@@ -692,9 +761,19 @@ class PerformanceModule extends BaseModule {
         const after = content.slice(m.end + args.length + 1, m.end + args.length + 5);
         if (/^\s*:/.test(after)) continue;
       }
-      count++;
+      if (onElement) elementCount++; else count++;
     }
-    return count;
+    return count > 0 ? count + elementCount : 0;
+  }
+
+  /** See src/core/caller-evidence-index.js. */
+  _callerArgIndex(projectRoot) {
+    return createCallerArgIndex({ projectRoot, isTestPath: (rel) => this._isTestPath(rel), incomplete: isPartialTree(this._cfg) });
+  }
+
+  /** See src/core/caller-evidence-index.js. */
+  _callerRepeatIndex(projectRoot) {
+    return createCallerRepeatIndex({ projectRoot, isTestPath: (rel) => this._isTestPath(rel), incomplete: isPartialTree(this._cfg) });
   }
 
   /** See src/core/caller-index.js. */

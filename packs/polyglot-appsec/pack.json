@@ -1,0 +1,66 @@
+{
+  "id": "polyglot-appsec",
+  "version": "1.0.0",
+  "name": "Enterprise Polyglot Application Security Audit Pack",
+  "description": "Zero-egress enterprise polyglot application security audit pack across Go, Rust, Java, C#/.NET, Python, and JavaScript/TypeScript: deterministic offline AST/CFG provers with multi-framework compliance correlation (SOC 2, ISO 27001, PCI DSS v4.0, HIPAA, EU CRA, EU AI Act) and dual-audience reporting.",
+  "entry": "index.js",
+  "zeroEgress": true,
+  "standingThreshold": 0.95,
+  "requiredCoreParsers": [
+    "go",
+    "rust",
+    "java",
+    "python",
+    "js-ts"
+  ],
+  "reportTemplates": [
+    "md",
+    "html",
+    "json",
+    "sarif"
+  ],
+  "rules": [
+    {
+      "id": "polyglot-go-ast-security",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Blocks deterministic Go AST security findings (SQL injection, command injection, path traversal, weak cryptography, and insecure TLS configuration)."
+    },
+    {
+      "id": "polyglot-rust-ast-security",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Blocks deterministic Rust AST security findings (shell command injection, interpolated SQL queries, disabled TLS certificate validation, and unguarded filesystem paths)."
+    },
+    {
+      "id": "polyglot-java-ast-security",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Blocks deterministic Java AST security findings (SQL injection, shell command injection, XXE parser misconfiguration, unsafe deserialization, and path traversal)."
+    },
+    {
+      "id": "polyglot-csharp-ast-security",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Blocks deterministic C# / .NET AST security findings (SQL injection, shell command injection, XXE XML parser misconfiguration, unsafe deserialization, and path traversal)."
+    },
+    {
+      "id": "polyglot-python-ast-security",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Blocks deterministic Python AST/CFG taint findings (SQL injection, shell command injection, dynamic code execution, and unsafe pickle/YAML deserialization)."
+    },
+    {
+      "id": "polyglot-jsts-cfg-taint",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Blocks deterministic JavaScript/TypeScript CFG taint findings (SQL injection, command execution, path traversal, XSS, SSRF, and open redirects)."
+    },
+    {
+      "id": "compliance-framework-gap",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Maps active polyglot application security failures to impacted controls across SOC 2, ISO 27001, PCI DSS v4.0, HIPAA, EU CRA, and EU AI Act."
+    }
+  ]
+}

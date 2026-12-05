@@ -192,8 +192,51 @@ function oneAssignmentIsSafe(line, lines, at, sink) {
   // The framework's own implementation of the opt-in (hono render.ts:188).
   if (isFrameworkOptIn(rhs, lines, at)) return true;
 
-  // A single bare expression: safe only if it is itself an escaper call.
-  return ESCAPER.test(rhs);
+  // A single bare expression: safe if it is itself an escaper call, or a local built only from safe parts.
+  return ESCAPER.test(rhs) || localIsBuiltFromSafeParts(rhs, lines, at);
+}
+
+// A count (`rows.length - 1`, `3`): a number cannot carry markup.
+const NUMERIC_OPERAND = /^\(?\s*(?:\d+(?:\.\d+)?|[A-Za-z_$][\w$.]*\.length)(?:\s*[-+*/]\s*(?:\d+|[A-Za-z_$][\w$.]*\.length))*\s*\)?$/;
+const LOCAL_LOOKBACK = 40;
+
+function everyPartIsSafe(expr) {
+  const parts = splitTopLevel(expr, '+');
+  return Boolean(parts) && parts.length > 0 && parts.every((p) => STATIC_LITERAL.test(p) || ESCAPER.test(p) || NUMERIC_OPERAND.test(p));
+}
+
+/**
+ * `el.innerHTML = html` where `html` is a local whose EVERY assignment in the preceding lines
+ * (`var html = ''`, `html = '<p>' + (rows.length - 1) + '</p>'`, `html += ...`) is a static literal,
+ * an escaper call or a count. Positive and total: at least one assignment is seen, each is one
+ * complete line judged by the same parts rule, and the name is not a parameter in the lookback
+ * (its value would come from a caller). Anything else, including an unseen assignment, is "not safe".
+ */
+function localIsBuiltFromSafeParts(rhs, lines, at) {
+  if (!/^[A-Za-z_$][\w$]*$/.test(rhs) || !Array.isArray(lines) || !Number.isInteger(at)) return false;
+  const name = rhs.replace(/\$/g, '\\$');
+  const assign = new RegExp(`(?<![\\w$.])${name}\\s*(\\+?=)(?!=)\\s*([^;]*)(;|$)`);
+  const param = new RegExp(`(?:function\\b[^(]*\\(|\\()[^()]*(?<![\\w$.])${name}(?![\\w$])[^()]*\\)\\s*(?:=>|\\{)`);
+  let seen = 0;
+  for (let l = Math.max(0, at - LOCAL_LOOKBACK); l < at; l += 1) {
+    const text = String(lines[l] || '');
+    if (param.test(text)) return false;
+    for (const stmt of splitStatements(text)) {
+      const m = assign.exec(stmt);
+      if (!m) continue;
+      const value = m[2].trim();
+      // A value that runs on (`'a' +` / a next line opening with an operator) is only part of the assignment.
+      if (!value || /[-+*/,(?:&|]$/.test(value) || /^\s*[-+*/?:&|.]/.test(String(lines[l + 1] || ''))) return false;
+      if (!everyPartIsSafe(value)) return false;
+      seen += 1;
+    }
+  }
+  return seen > 0;
+}
+
+/** The statements of one line, cut at top-level `;` (a `;` inside a string stays). */
+function splitStatements(text) {
+  return splitTopLevelMasked(text, ';').map((x) => `${x};`);
 }
 
 /**

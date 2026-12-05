@@ -1,4 +1,7 @@
 'use strict';
+// The fixture's positive control is a real blocking finding from a rule with no judged evidence yet. Since the
+// grace ended (2026-11-29) such a rule is advisory, so this file pins standing OFF (=0) to keep the blocking path.
+process.env.GATETEST_ENFORCE_STANDING = '0';
 
 // =============================================================================
 // FREE PREVIEW RUNS THE REAL ENGINE — POST /api/scan/preview
@@ -88,14 +91,14 @@ describe('POST /api/scan/preview dispatches through the one engine chooser', () 
     assert.match(dispatch, /tierModuleAllowList\("quick"\)/);
     assert.match(dispatch, /return suite\.filter\(\(m\) => !keep\.has\(m\)\);/);
     const tiers = read('website/app/lib/checkout-tiers.ts');
-    assert.match(tiers, /modules: "syntax, lint, secrets, codeQuality"/, 'the allow-list source the dispatcher reads');
+    assert.match(tiers, /modules: "syntax, dependencies, secrets, codeQuality"/, 'the allow-list source the dispatcher reads');
   });
 
   it('the page no longer hard-codes the four-module list or says "four modules"', () => {
     const page = read('website/app/scan/preview/page.tsx');
     assert.doesNotMatch(page, /const QUICK_MODULES = \["syntax", "lint", "secrets", "codeQuality"\]/);
     assert.doesNotMatch(page, /runs four modules/);
-    assert.match(page, /fetch\("\/api\/scan\/preview"\)/, 'the module list is fetched from the endpoint');
+    assert.match(page, /fetch\("\/api\/scan\/preview", \{ signal/, 'the module list is fetched from the endpoint');
   });
 });
 
@@ -122,7 +125,7 @@ function npmrcFindings(result) {
 const QUICK_TIER_MODULES = (() => {
   const tiers = read('website/app/lib/checkout-tiers.ts');
   const m = /quick: \{[\s\S]*?modules: "([^"]+)"/.exec(tiers);
-  return m ? m[1].split(',').map((s) => s.trim()) : ['syntax', 'lint', 'secrets', 'codeQuality'];
+  return m ? m[1].split(',').map((s) => s.trim()) : ['syntax', 'dependencies', 'secrets', 'codeQuality'];
 })();
 const { loadSuites } = require('../website/app/lib/module-suites');
 const QUICK_SUITE = (loadSuites() || {}).quick || [];

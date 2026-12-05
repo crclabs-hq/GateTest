@@ -33,19 +33,6 @@ function base32Encode(buf: Buffer): string {
   return out;
 }
 
-function base32Decode(text: string): Buffer {
-  let bits = 0, value = 0;
-  const out: number[] = [];
-  for (const ch of text.replace(/=+$/, "").toUpperCase()) {
-    const i = B32.indexOf(ch);
-    if (i < 0) throw new Error("bad_base32");
-    value = (value << 5) | i;
-    bits += 5;
-    if (bits >= 8) { out.push((value >>> (bits - 8)) & 255); bits -= 8; }
-  }
-  return Buffer.from(out);
-}
-
 /** The code for a given step counter (RFC 4226 dynamic truncation). */
 function codeForStep(secret: Buffer, step: number): string {
   const msg = Buffer.alloc(8);

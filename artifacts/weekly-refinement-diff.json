@@ -1,0 +1,179 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAt": "2026-11-27T08:08:10.861Z",
+  "gate": {
+    "passed": true,
+    "minTrainDelta": 1,
+    "failures": []
+  },
+  "before": {
+    "totals": {
+      "total": 20,
+      "TRUE_CATCH": 4,
+      "BLIND_SPOT": 16,
+      "STALE_FP": 0,
+      "REGRESSION_NOISE": 0,
+      "SKIPPED_UNAVAILABLE": 0
+    },
+    "train": {
+      "total": 15,
+      "TRUE_CATCH": 4,
+      "BLIND_SPOT": 11,
+      "STALE_FP": 0,
+      "REGRESSION_NOISE": 0,
+      "SKIPPED_UNAVAILABLE": 0
+    },
+    "holdout": {
+      "total": 5,
+      "TRUE_CATCH": 0,
+      "BLIND_SPOT": 5,
+      "STALE_FP": 0,
+      "REGRESSION_NOISE": 0,
+      "SKIPPED_UNAVAILABLE": 0
+    },
+    "crashCount": 0,
+    "p95ParseMs": 1.776
+  },
+  "after": {
+    "totals": {
+      "total": 20,
+      "TRUE_CATCH": 10,
+      "BLIND_SPOT": 10,
+      "STALE_FP": 0,
+      "REGRESSION_NOISE": 0,
+      "SKIPPED_UNAVAILABLE": 0
+    },
+    "train": {
+      "total": 15,
+      "TRUE_CATCH": 9,
+      "BLIND_SPOT": 6,
+      "STALE_FP": 0,
+      "REGRESSION_NOISE": 0,
+      "SKIPPED_UNAVAILABLE": 0
+    },
+    "holdout": {
+      "total": 5,
+      "TRUE_CATCH": 1,
+      "BLIND_SPOT": 4,
+      "STALE_FP": 0,
+      "REGRESSION_NOISE": 0,
+      "SKIPPED_UNAVAILABLE": 0
+    },
+    "byEcosystem": {
+      "npm": {
+        "total": 10,
+        "TRUE_CATCH": 4,
+        "BLIND_SPOT": 6,
+        "STALE_FP": 0,
+        "REGRESSION_NOISE": 0,
+        "SKIPPED_UNAVAILABLE": 0
+      },
+      "wordpress": {
+        "total": 10,
+        "TRUE_CATCH": 6,
+        "BLIND_SPOT": 4,
+        "STALE_FP": 0,
+        "REGRESSION_NOISE": 0,
+        "SKIPPED_UNAVAILABLE": 0
+      }
+    },
+    "crashCount": 0,
+    "p95ParseMs": 3.004
+  },
+  "deltas": {
+    "totalTrueCatch": 6,
+    "trainTrueCatch": 5,
+    "holdoutTrueCatch": 1,
+    "holdoutTrueCatchRegressions": 0,
+    "staleFp": 0,
+    "regressionNoise": 0
+  },
+  "trainTransitions": [
+    {
+      "cveId": "CVE-2023-32243",
+      "ecosystem": "wordpress",
+      "package": "essential-addons-for-elementor-lite",
+      "cwe": "CWE-862",
+      "before": "BLIND_SPOT",
+      "after": "TRUE_CATCH",
+      "vulnerableRules": [
+        "wp-php:unauth-state-mutation"
+      ],
+      "patchedRules": []
+    },
+    {
+      "cveId": "CVE-2023-37979",
+      "ecosystem": "wordpress",
+      "package": "ninja-forms",
+      "cwe": "CWE-79",
+      "before": "BLIND_SPOT",
+      "after": "TRUE_CATCH",
+      "vulnerableRules": [
+        "wp-php:unauth-state-mutation"
+      ],
+      "patchedRules": []
+    },
+    {
+      "cveId": "CVE-2024-1071",
+      "ecosystem": "wordpress",
+      "package": "ultimate-member",
+      "cwe": "CWE-89",
+      "before": "BLIND_SPOT",
+      "after": "TRUE_CATCH",
+      "vulnerableRules": [
+        "wp-php:loose-in-array-guard"
+      ],
+      "patchedRules": []
+    },
+    {
+      "cveId": "CVE-2024-21538",
+      "ecosystem": "npm",
+      "package": "cross-spawn",
+      "cwe": "CWE-1333",
+      "before": "BLIND_SPOT",
+      "after": "TRUE_CATCH",
+      "vulnerableRules": [
+        "cfg-taint:redos"
+      ],
+      "patchedRules": []
+    },
+    {
+      "cveId": "CVE-2024-29041",
+      "ecosystem": "npm",
+      "package": "express",
+      "cwe": "CWE-1286",
+      "before": "BLIND_SPOT",
+      "after": "TRUE_CATCH",
+      "vulnerableRules": [
+        "cfg-taint:open-redirect"
+      ],
+      "patchedRules": []
+    }
+  ],
+  "standingPromotionRecommendations": [
+    {
+      "ruleId": "cfg-taint:open-redirect",
+      "gainedTrainCatches": 1,
+      "action": "CANDIDATE_FOR_CALIBRATION_REVIEW",
+      "note": "Read-only recommendation; website/app/data/rule-standing.json is never auto-mutated."
+    },
+    {
+      "ruleId": "cfg-taint:redos",
+      "gainedTrainCatches": 1,
+      "action": "CANDIDATE_FOR_CALIBRATION_REVIEW",
+      "note": "Read-only recommendation; website/app/data/rule-standing.json is never auto-mutated."
+    },
+    {
+      "ruleId": "wp-php:loose-in-array-guard",
+      "gainedTrainCatches": 1,
+      "action": "CANDIDATE_FOR_CALIBRATION_REVIEW",
+      "note": "Read-only recommendation; website/app/data/rule-standing.json is never auto-mutated."
+    },
+    {
+      "ruleId": "wp-php:unauth-state-mutation",
+      "gainedTrainCatches": 2,
+      "action": "CANDIDATE_FOR_CALIBRATION_REVIEW",
+      "note": "Read-only recommendation; website/app/data/rule-standing.json is never auto-mutated."
+    }
+  ]
+}

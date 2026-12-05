@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { sessionAccount } from "@/app/lib/verified-account";
 import { PASSWORD_AUTH_ENABLED } from "@/app/lib/auth-features";
 import { siteUrl } from "@/app/lib/site-url";
+import { PanelHead, PanelShell } from "@/app/components/panel/PanelParts";
 
 /**
  * /account — the index of the signed-in customer's settings pages, so
@@ -42,29 +43,30 @@ export default async function AccountIndexPage() {
   ];
 
   return (
-    <div className="flex-1 bg-background px-6 py-12 sm:py-16">
-      <div className="max-w-4xl mx-auto">
-        <div className="mb-8">
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground">Account settings</h1>
-          <p className="text-sm text-muted">
-            Signed in as <span className="font-mono font-medium">{account.login ?? "your account"}</span>
+    <PanelShell width="narrow">
+      <PanelHead
+        title="Account settings"
+        sub={
+          <>
+            Signed in as <code>{account.login ?? "your account"}</code>
             {account.state === "verified" ? <> · {account.email}</> : <> · e-mail not verified</>}
-          </p>
-        </div>
-        <ul className="grid sm:grid-cols-2 gap-4">
+          </>
+        }
+      />
+      <div className="glass-card rp-card cp-card">
+        <ul className="cp-links">
           {rows.map((r) => (
             <li key={r.href}>
-              <Link href={r.href} className="card block h-full p-5 hover:border-accent/50 transition-colors">
-                <span className="block text-sm font-semibold text-foreground">{r.title}</span>
-                <span className="block text-xs text-muted mt-1">{r.body}</span>
+              <Link href={r.href}>
+                <b>{r.title}</b>
+                <span className="d">{r.body}</span>
+                <span className="go" aria-hidden="true" />
               </Link>
             </li>
           ))}
         </ul>
-        <p className="mt-8 text-sm">
-          <Link href="/dashboard" className="text-muted hover:text-foreground">&larr; Back to your scans</Link>
-        </p>
       </div>
-    </div>
+      <p className="cp-foot"><Link href="/dashboard">&larr; Back to your scans</Link></p>
+    </PanelShell>
   );
 }

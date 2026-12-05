@@ -1,0 +1,260 @@
+'use strict';
+/**
+ * The estate auditor's probes (ADR-037). Every probe has its three states and a
+ * control pair: the breach fires on the real shape, the healthy shape beside it
+ * stays quiet, and an unreadable source is not_checked, never ok. Fixtures only:
+ * no database, no journal, no network.
+ */
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const { PROBES } = require('../scripts/audit/probes');
+const lib = require('../scripts/audit/lib');
+
+const NOW = new Date('2026-11-30T12:00:00Z');
+const byId = (id) => PROBES.find((p) => p.id === id);
+const run = (id, ctx) => lib.runProbe(byId(id), { now: NOW, env: {}, ...ctx });
+const sqlOf = (rowsByCall) => { let i = 0; return async () => rowsByCall[Math.min(i++, rowsByCall.length - 1)]; };
+const failing = (msg) => async () => { throw new Error(msg); };
+
+describe('catalogue', () => {
+  it('has the eleven probes, unique, each with an area', () => {
+    const ids = PROBES.map((p) => p.id);
+    assert.deepEqual(ids, ['heap-aborts', 'scan-health', 'module-crash', 'queue-wait', 'timer-liveness', 'deploy-lag', 'backup-age', 'patch-lag', 'page-5xx', 'corpus', 'fp-candidates']);
+    assert.equal(new Set(ids).size, ids.length);
+    for (const p of PROBES) assert.ok(p.area && typeof p.run === 'function', p.id);
+  });
+  it('a probe that throws is not_checked, never ok', async () => {
+    const r = await lib.runProbe({ id: 'x', area: 'a', run: async () => { throw new Error('boom'); } }, {});
+    assert.equal(r.state, 'not_checked');
+    assert.match(r.reason, /boom/);
+  });
+  it('a probe that returns no state is not_checked', async () => {
+    assert.equal((await lib.runProbe({ id: 'x', area: 'a', run: async () => ({}) }, {})).state, 'not_checked');
+  });
+});
+
+describe('read-only SQL guard', () => {
+  const q = lib.readOnly(async () => ['ran']);
+  it('lets a single SELECT, WITH or SHOW through', async () => {
+    assert.deepEqual(await q('SELECT 1', []), ['ran']);
+    assert.deepEqual(await q('WITH a AS (SELECT 1) SELECT * FROM a', []), ['ran']);
+    assert.deepEqual(await q('SHOW default_transaction_read_only', []), ['ran']);
+  });
+  it('a write word inside a string literal is not a write', async () => {
+    assert.deepEqual(await q("SELECT 'delete me' AS s", []), ['ran']);
+  });
+  it('refuses writes, DDL and a second statement', async () => {
+    for (const bad of ['DELETE FROM scan_queue', 'UPDATE scan_queue SET status = $1', 'DROP TABLE x', 'SELECT 1; DROP TABLE x', 'CREATE TABLE t(a int)', 'COPY x TO STDOUT']) {
+      await assert.rejects(() => q(bad, []), /audit SQL refused/, bad);
+    }
+  });
+  it('every probe that reads SQL passes the guard as written', async () => {
+    const guarded = lib.readOnly(async (t) => (/to_regclass/.test(t) ? [{ rel: 'finding_outcomes' }] : []));
+    for (const id of ['scan-health', 'module-crash', 'queue-wait', 'fp-candidates']) {
+      const r = await run(id, { sql: guarded });
+      assert.ok(!/audit SQL refused/.test(r.reason || ''), `${id}: ${r.reason}`);
+    }
+  });
+});
+
+describe('heap-aborts', () => {
+  const lines = (n) => Array.from({ length: n }, (_, i) => `2026-11-30T11:0${i % 10}:00+0000 gatetest-1 npm[1]: [engine-child] engine:out-of-memory: killed by SIGABRT (V8 out-of-memory banner)`).join('\n');
+  const exec = (stdout, extra = {}) => async () => ({ ok: true, code: 0, stdout, stderr: '', ...extra });
+  it('breach: 5 aborts in an hour is a P1', async () => {
+    const r = await run('heap-aborts', { exec: exec(lines(5)) });
+    assert.equal(r.state, 'breach');
+    assert.equal(r.severity, 'P1');
+    assert.equal(r.breaches[0].evidence.count, 5);
+  });
+  it('breach: 20 aborts is a P0', async () => assert.equal((await run('heap-aborts', { exec: exec(lines(20)) })).severity, 'P0'));
+  it('quiet: 2 aborts is under the threshold', async () => assert.equal((await run('heap-aborts', { exec: exec(lines(2)) })).state, 'ok'));
+  it('quiet: journalctl exits 1 with nothing printed when nothing matched', async () => {
+    assert.equal((await run('heap-aborts', { exec: async () => ({ ok: false, code: 1, stdout: '', stderr: '', error: 'exit 1' }) })).state, 'ok');
+  });
+  it('not_checked: journal unreadable', async () => {
+    const r = await run('heap-aborts', { exec: async () => ({ ok: false, code: 1, stdout: '', stderr: 'no journal files were opened due to insufficient permissions', error: 'x' }) });
+    assert.equal(r.state, 'not_checked');
+  });
+  it('evidence carries counts and timestamps, never the log text', async () => {
+    const r = await run('heap-aborts', { exec: exec(lines(5)) });
+    assert.ok(!JSON.stringify(r).includes('engine-child'));
+  });
+});
+
+describe('scan-health', () => {
+  const row = (repository, total, dead, not_checked = 0) => ({ host: 'github', repository, total, dead, not_checked });
+  it('breach: a repo with half its scans dead is a P1', async () => {
+    const r = await run('scan-health', { sql: sqlOf([[row('a/oom', 10, 6), row('a/fine', 40, 0)]]) });
+    assert.equal(r.state, 'breach');
+    assert.deepEqual(r.breaches.map((b) => b.key), ['repo:github/a/oom']);
+  });
+  it('breach: globally half dead is a P0', async () => {
+    const r = await run('scan-health', { sql: sqlOf([[row('a/x', 30, 14)]]) });
+    assert.ok(r.breaches.some((b) => b.key === 'global' && b.severity === 'P0'));
+  });
+  it('quiet: a healthy estate, and a repo with too few scans to judge', async () => {
+    assert.equal((await run('scan-health', { sql: sqlOf([[row('a/x', 100, 3, 1), row('a/tiny', 3, 3)]]) })).state, 'ok');
+  });
+  it('not_checked: scan_queue unreadable', async () => assert.equal((await run('scan-health', { sql: failing('connection refused') })).state, 'not_checked'));
+});
+
+describe('module-crash', () => {
+  it('breach: a module crashing in 5 of 10 runs', async () => {
+    const r = await run('module-crash', { sql: sqlOf([[{ module: 'ssrf', runs: 10, crashed: 5 }, { module: 'syntax', runs: 50, crashed: 0 }]]) });
+    assert.equal(r.state, 'breach');
+    assert.equal(r.breaches[0].key, 'module:ssrf');
+  });
+  it('quiet: low crash share, or too few runs to judge', async () => {
+    assert.equal((await run('module-crash', { sql: sqlOf([[{ module: 'a', runs: 100, crashed: 5 }, { module: 'b', runs: 4, crashed: 4 }]]) })).state, 'ok');
+  });
+  it('not_checked: result_json unreadable', async () => assert.equal((await run('module-crash', { sql: failing('x') })).state, 'not_checked'));
+});
+
+describe('queue-wait', () => {
+  it('breach: p90 above 300 s', async () => {
+    const r = await run('queue-wait', { sql: sqlOf([[{ n: 20, p90: 450 }], [{ n: 0, oldest: 0 }]]) });
+    assert.deepEqual(r.breaches.map((b) => [b.key, b.severity]), [['p90', 'P1']]);
+  });
+  it('breach: a runnable row waiting past 900 s is a P0', async () => {
+    const r = await run('queue-wait', { sql: sqlOf([[{ n: 20, p90: 10 }], [{ n: 3, oldest: 1200 }]]) });
+    assert.deepEqual(r.breaches.map((b) => [b.key, b.severity]), [['oldest-queued', 'P0']]);
+  });
+  it('quiet: fast queue, and too few samples for a p90', async () => {
+    assert.equal((await run('queue-wait', { sql: sqlOf([[{ n: 20, p90: 12 }], [{ n: 0, oldest: 0 }]]) })).state, 'ok');
+    assert.equal((await run('queue-wait', { sql: sqlOf([[{ n: 2, p90: 999 }], [{ n: 0, oldest: 0 }]]) })).state, 'ok');
+  });
+  it('not_checked: unreadable', async () => assert.equal((await run('queue-wait', { sql: failing('x') })).state, 'not_checked'));
+});
+
+describe('timer-liveness', () => {
+  const unix = (minAgo) => `Sun ${new Date(NOW.getTime() - minAgo * 60000).toISOString().slice(0, 19).replace('T', ' ')} UTC`;
+  const show = (over = {}) => async (cmd, args) => {
+    if (cmd !== 'systemctl') throw new Error('unexpected');
+    const unit = args[1];
+    const o = over[unit] || {};
+    if (o.fail) return { ok: false, code: 1, stdout: '', stderr: 'boom', error: 'x' };
+    const lines = [`ActiveState=${o.active || 'active'}`];
+    if (unit.endsWith('.timer')) lines.push(`LastTriggerUSec=${o.last === undefined ? unix(1) : o.last}`);
+    return { ok: true, code: 0, stdout: `${lines.join('\n')}\n`, stderr: '' };
+  };
+  it('quiet: every timer fresh and the drain active', async () => assert.equal((await run('timer-liveness', { exec: show() })).state, 'ok'));
+  it('breach: the tick timer silent for 30 minutes is a P0', async () => {
+    const r = await run('timer-liveness', { exec: show({ 'gatetest-tick.timer': { last: unix(30) } }) });
+    assert.equal(r.state, 'breach');
+    assert.equal(r.breaches[0].severity, 'P0');
+  });
+  it('breach: an inactive timer, and a stopped drain service', async () => {
+    const r = await run('timer-liveness', { exec: show({ 'gatetest-watches.timer': { active: 'inactive' }, 'gatetest-queue-drain.service': { active: 'failed' } }) });
+    assert.deepEqual(r.breaches.map((b) => b.key).sort(), ['gatetest-queue-drain.service', 'gatetest-watches.timer']);
+  });
+  it('a timer that never fired is named, not passed: the probe is ok only for what it proved', async () => {
+    const r = await run('timer-liveness', { exec: show({ 'gatetest-estate-sweep.timer': { last: 'n/a' } }) });
+    assert.equal(r.state, 'ok');
+    assert.equal(r.notCheckedUnits.length, 1);
+    assert.match(r.notCheckedUnits[0], /never fired/);
+  });
+  it('patch-floors: absent or stale is a breach, a daily run is quiet', async () => {
+    const unit = 'gatetest-patch-floors.timer';
+    const at = (o) => run('timer-liveness', { exec: show({ [unit]: o }) });
+    // `systemctl show` answers exit 0 and `inactive` for a unit that is not installed.
+    for (const o of [{ active: 'inactive', last: '' }, { last: unix(37 * 60) }]) {
+      const r = await at(o);
+      assert.deepEqual([r.state, r.breaches.map((b) => b.key)], ['breach', [unit]]);
+    }
+    assert.equal((await at({ last: unix(25 * 60) })).state, 'ok');
+  });
+  it('also reads the @unix form', () => {
+    const { parseTimestamp } = require('../scripts/audit/probes/timer-liveness');
+    assert.equal(parseTimestamp('@1000'), 1000000);
+    assert.equal(parseTimestamp('n/a'), null);
+    assert.equal(parseTimestamp(''), null);
+  });
+  it('not_checked: systemctl unreadable for every unit', async () => {
+    const all = {};
+    for (const u of ['tick', 'watches', 'pull-deploy', 'db-backup', 'db-verify', 'estate-sweep', 'patch-floors']) all[`gatetest-${u}.timer`] = { fail: true };
+    all['gatetest-queue-drain.service'] = { fail: true };
+    assert.equal((await run('timer-liveness', { exec: show(all) })).state, 'not_checked');
+  });
+});
+
+describe('deploy-lag, backup-age, patch-lag', () => {
+  it('deploy-lag: behind is a breach, P0 at two hours, ok is quiet, unreadable is not_checked', async () => {
+    const lag = (r) => run('deploy-lag', { readDeployLag: async () => r });
+    assert.equal((await lag({ state: 'behind', behind_minutes: 45, live: 'a'.repeat(40), main: 'b'.repeat(40) })).severity, 'P1');
+    assert.equal((await lag({ state: 'behind', behind_minutes: 150, live: 'a'.repeat(40), main: 'b'.repeat(40) })).severity, 'P0');
+    assert.equal((await lag({ state: 'ok', behind_minutes: 0 })).state, 'ok');
+    assert.equal((await lag({ state: 'not_checked', reason: 'forge 404' })).state, 'not_checked');
+  });
+  it('backup-age: stale/failed P0, degraded P2, stale drill P1, ok quiet, no files not_checked', async () => {
+    const b = (s) => run('backup-age', { readBackupStatus: () => ({ lastOkAt: null, lastVerifyOkAt: null, offbox: 'ok', verify: 'ok', reason: null, ...s }) });
+    assert.equal((await b({ status: 'stale' })).severity, 'P0');
+    assert.equal((await b({ status: 'failed', reason: 'backup_failed:dump' })).severity, 'P0');
+    assert.equal((await b({ status: 'degraded', reason: 'offbox_not_configured', offbox: 'not_checked' })).severity, 'P2');
+    assert.equal((await b({ status: 'ok', verify: 'stale' })).severity, 'P1');
+    assert.equal((await b({ status: 'ok' })).state, 'ok');
+    assert.equal((await b({ status: 'not_checked' })).state, 'not_checked');
+  });
+  it('patch-lag: breach names the component; behind and ok stay quiet; unreadable is not_checked', async () => {
+    const p = (r) => run('patch-lag', { getJson: async () => r });
+    const body = (patch) => ({ ok: true, status: 200, body: { patch } });
+    const r = await p(body({ state: 'breach', node: { state: 'breach', running: 'v22.1.0', daysBehind: 9, slaDays: 7 }, postgres: { state: 'ok' } }));
+    assert.equal(r.state, 'breach');
+    assert.equal(r.breaches[0].key, 'node');
+    assert.equal((await p(body({ state: 'behind', node: { state: 'behind' }, postgres: { state: 'ok' } }))).state, 'ok');
+    assert.equal((await p(body({ state: 'not_checked', reason: 'floors stale' }))).state, 'not_checked');
+    assert.equal((await p({ ok: false, status: 500, body: null })).state, 'not_checked');
+    assert.equal((await p({ ok: true, status: 200, body: {} })).state, 'not_checked');
+  });
+});
+
+describe('page-5xx', () => {
+  const pages = (map) => async (path) => map[path] || { ok: true, status: 200, body: null, error: null };
+  it('quiet: all 200, and a 404 is not a server fault', async () => {
+    assert.equal((await run('page-5xx', { getJson: pages({}) })).state, 'ok');
+    assert.equal((await run('page-5xx', { getJson: pages({ '/pricing': { ok: false, status: 404 } }) })).state, 'ok');
+  });
+  it('breach: one 500 is a P1 for that path', async () => {
+    const r = await run('page-5xx', { getJson: pages({ '/pricing': { ok: false, status: 502 } }) });
+    assert.equal(r.severity, 'P1');
+    assert.deepEqual(r.breaches.map((b) => b.key), ['path:/pricing']);
+  });
+  it('breach: no answer on any page (the unit is down) is a P0', async () => {
+    const r = await run('page-5xx', { getJson: async () => ({ ok: false, status: null, body: null, error: 'ECONNREFUSED' }) });
+    assert.equal(r.severity, 'P0');
+  });
+});
+
+describe('corpus', () => {
+  const hoursAgo = (h) => new Date(NOW.getTime() - h * 3600000).toISOString();
+  const runs = (list) => ({ getForge: async () => ({ ok: true, status: 200, body: { workflow_runs: list } }), forgeToken: 't' });
+  const w = (h, conclusion, name = 'Precision corpus — Nightly') => ({ name, status: conclusion === 'success' ? 'success' : 'completed', conclusion, updated_at: hoursAgo(h), id: 7, head_sha: 'abc' });
+  it('quiet: the latest nightly run is green and recent', async () => assert.equal((await run('corpus', runs([w(7, 'success'), w(31, 'failure')]))).state, 'ok'));
+  it('breach: the latest run is red', async () => {
+    const r = await run('corpus', runs([w(7, 'failure'), w(31, 'success')]));
+    assert.equal(r.breaches[0].key, 'red-run');
+  });
+  it('breach: no completed run in 36 h, and no run at all', async () => {
+    assert.equal((await run('corpus', runs([w(50, 'success')]))).breaches[0].key, 'no-recent-run');
+    assert.equal((await run('corpus', runs([w(2, 'success', 'CI — merge gate')]))).breaches[0].key, 'no-recent-run');
+  });
+  it('not_checked: no token, and an unreadable forge', async () => {
+    assert.equal((await run('corpus', { forgeToken: '', getForge: async () => { throw new Error('unused'); } })).state, 'not_checked');
+    assert.equal((await run('corpus', { forgeToken: 't', getForge: async () => ({ ok: false, status: 503, body: null }) })).state, 'not_checked');
+  });
+});
+
+describe('fp-candidates (reads the finding_outcomes table only)', () => {
+  const rel = [{ rel: 'finding_outcomes' }];
+  it('breach: a rule with most of its findings suppressed is a P2', async () => {
+    const r = await run('fp-candidates', { sql: sqlOf([rel, [{ rule: 'ssrf:fetch', total: 40, suppressed: 30 }, { rule: 'xss:dom', total: 50, suppressed: 2 }]]) });
+    assert.equal(r.severity, 'P2');
+    assert.deepEqual(r.breaches.map((b) => b.key), ['rule:ssrf:fetch']);
+  });
+  it('quiet: no rule over the rate', async () => assert.equal((await run('fp-candidates', { sql: sqlOf([rel, [{ rule: 'a', total: 40, suppressed: 3 }]]) })).state, 'ok'));
+  it('not_checked: the table does not exist yet, and an unreadable database', async () => {
+    const r = await run('fp-candidates', { sql: sqlOf([[{ rel: null }]]) });
+    assert.equal(r.state, 'not_checked');
+    assert.match(r.reason, /ADR-036/);
+    assert.equal((await run('fp-candidates', { sql: failing('x') })).state, 'not_checked');
+  });
+});

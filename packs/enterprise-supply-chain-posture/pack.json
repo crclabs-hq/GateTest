@@ -1,0 +1,18 @@
+{
+  "id": "enterprise-supply-chain-posture",
+  "version": "1.0.0",
+  "name": "Enterprise Supply-Chain, Web Posture & Executive Scorecard Pack",
+  "description": "Zero-egress enterprise verification pack combining web security posture (Next.js/Nginx/Caddy/Apache/CORS/CSP/HSTS), staging release integrity, package supply-chain proofs, IDE workspace/extension risk auditing, 6-framework compliance correlation, and executive scorecards.",
+  "entry": "index.js",
+  "zeroEgress": true,
+  "standingThreshold": 0.95,
+  "requiredCoreParsers": ["js-ts"],
+  "reportTemplates": ["md", "html", "json", "sarif"],
+  "rules": [
+    { "id": "esp-web-posture-blocker", "defaultVerdict": "ADVISORY", "standing": "advisory", "description": "Flags insecure HTTP headers, CSP, CORS, TLS, cookies, or exposed artifacts; a header missing from repo config is advisory because it may be set at the edge." },
+    { "id": "esp-staging-integrity-blocker", "defaultVerdict": "ADVISORY", "standing": "advisory", "description": "Flags staging file-integrity drift, symlink escapes, or insecure staging configs." },
+    { "id": "esp-supply-chain-blocker", "defaultVerdict": "ADVISORY", "standing": "advisory", "description": "Flags malicious install hooks, unpinned VCS/HTTP deps, and lockfile integrity gaps (weak hashes collapse to one finding per lockfile)." },
+    { "id": "esp-ide-extension-risk", "defaultVerdict": "ADVISORY", "standing": "advisory", "description": "Flags risky workspace tasks (folderOpen auto-run or downloaders) and suspicious IDE extensions." },
+    { "id": "esp-compliance-posture-gap", "defaultVerdict": "ADVISORY", "standing": "advisory", "description": "Maps active posture, staging, supply-chain, and IDE gaps across 6 compliance frameworks." }
+  ]
+}

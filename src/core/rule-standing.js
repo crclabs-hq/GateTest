@@ -7,8 +7,9 @@
  * The Wilson function, the thresholds and the protected-family list live here
  * and nowhere else; tests/rule-standing.test.js refuses a second copy.
  *
- * Stage 0 labelled; STAGE 1 (ADR-021, decided by the lead) ENFORCES, with a
- * grace period. `standingDecision` is the ONE function that turns a stamp
+ * Stage 0 labelled; STAGE 1 (ADR-021, decided by the lead) ENFORCES, and the
+ * grace period ended on 2026-11-29 (Craig): only a proven rule blocks.
+ * `standingDecision` is the ONE function that turns a stamp
  * into an effect (block / warn / not checked); the runner applies it once in
  * `addCheck`, so every reporter and the hosted verdict read the finding's
  * severity and need no second rule. Enforcement is on for a hosted scan, or
@@ -31,18 +32,25 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const {
+  MAX_PER_REPO, MIN_DISTINCT_REPOS, minDistinctRepos,
+  verdictKeys, bySourceOrder, VERDICT_CLASS, clusterRows, resolveRows,
+  applyRepoSampling, promotionCaps,
+} = require('./rule-standing-guards');
 
 const Z = 1.96; // Wilson 95%
 const MIN_JUDGED = 20;
 const PROVEN_BOUND = 0.95;
 const WARNING_BOUND = 0.8;
 
-// Stage 1 grace (ADR-021 section 4): for GRACE_DAYS from GRACE_START a rule
-// that blocks today but has too few judged findings to be decided keeps
-// blocking, labelled. The one home of these two values; the end date is derived.
-const GRACE_START = '2026-11-18';
-const GRACE_DAYS = 60;
+// The Stage 1 grace (ADR-021 section 4: unproven rules kept blocking, labelled,
+// until 2027-01-17) was removed outright on 2026-11-29 by Craig's decision
+// ("End grace now"; ADR-034 section 10 stage 7). Measured that day on the
+// answer keys: blocking precision 98/171 = 0.573, on the unseen holdouts
+// 81/163 = 0.497, and no rule cleared a 0.95 lower bound at n >= 59. A rule
+// with too little evidence is now advisory, never blocking.
 
+const LIVE_CREDENTIAL_LABEL = 'live credential — always blocks';
 const STANDINGS = Object.freeze(['proven', 'warning', 'unproven']);
 
 // Protected families, as module names (ADR-021 2.2). A test pins every name
@@ -56,9 +64,12 @@ const PROTECTED_FAMILIES = Object.freeze({
 // A control-pair marker is read with `\S+` (control-pairs.js), so a test that
 // quotes the marker inside a string yields `secrets"`. Only an id shaped like a
 // rule identity may enter the ledger from a marker alone.
+// A judged-only rule id must look stable: lower-case segments joined by ':', no digit runs of 4+ (model ids, dates).
+const STABLE_RULE_ID = /^[a-z][a-z0-9-]*(:[a-z0-9._-]+){0,2}$/;
 const PLAUSIBLE_RULE_ID = /^[A-Za-z][A-Za-z0-9:_.-]*$/;
 
 const DEFAULT_LEDGER_PATH = path.join(__dirname, '..', '..', 'website', 'app', 'data', 'rule-standing.json');
+const SHIPPED_LEDGER_PATH = path.join(__dirname, '..', '..', 'lib', 'rule-standing.json');
 
 // A finding is in a protected family by WHAT IT IS, whichever module emits it
 // (`security:secret`, `dataIntegrity:sql-injection` ...), not only by module name:
@@ -120,19 +131,6 @@ function protectedFamilyFor({ module, rule, cls }) {
   return protectedFamily(module);
 }
 
-/** The grace end date (YYYY-MM-DD, UTC): GRACE_START plus GRACE_DAYS. */
-function graceEnd() {
-  const d = new Date(`${GRACE_START}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + GRACE_DAYS);
-  return d.toISOString().slice(0, 10);
-}
-
-/** Is the grace period still running at `now` (a Date or epoch ms; default the clock)? */
-function graceActive(now = Date.now()) {
-  const t = now instanceof Date ? now.getTime() : Number(now);
-  return t < Date.parse(`${graceEnd()}T00:00:00Z`);
-}
-
 /** The family a module belongs to, or null. */
 function protectedFamily(module) {
   for (const [family, modules] of Object.entries(PROTECTED_FAMILIES)) {
@@ -182,11 +180,20 @@ function computeStanding(input) {
   const bound = wilsonLowerBound(tp, n);
   let standing = earnedStanding({ n, fp, bound, controlPair });
   const notes = [];
+  if (input.capAtWarning && standing === 'proven') {
+    standing = 'warning';
+    for (const note of input.capNotes || []) notes.push(note);
+  }
   if (input.demoted && standing !== 'unproven') {
     standing = standing === 'proven' ? 'warning' : 'unproven';
     notes.push('stepped down one standing by field-measured demotion');
   }
   const family = protectedFamilyFor({ module, rule: input.rule, cls: input.cls });
+  if (input.evidenceNote) {
+    notes.push(input.evidenceNote);
+    // Precision is not the cause when the bound clears the warning bar: only the precondition is missing.
+    if (!controlPair && bound !== null && bound >= WARNING_BOUND) notes.push('not checked because it has no control pair, not because of its precision');
+  }
   if (family && standing === 'unproven') {
     standing = 'warning';
     notes.push(`protected family "${family}": never below warning`);
@@ -228,7 +235,8 @@ function explain(entry) {
  * control pair (a precondition, not a verdict on precision), is not enough.
  */
 function hasEnoughEvidence(stamp) {
-  if (!stamp || stamp.n < MIN_JUDGED) return false;
+  if (!stamp) return false;
+  if (stamp.n < MIN_JUDGED) return false;
   if (!stamp.controlPair && stamp.bound !== null && stamp.bound >= PROVEN_BOUND) return false;
   return true;
 }
@@ -236,22 +244,24 @@ function hasEnoughEvidence(stamp) {
 /**
  * THE decision (ADR-021 Stage 1): what a finding's standing does to the gate.
  *   unchanged    not enforcing, or no stamp (ledger not checked): today's rule
- *   block        proven (bound >= 0.95), or unproven-for-lack-of-evidence under grace (`grace: true`, labelled)
- *   warn         0.80 <= bound < 0.95: a warning, never blocks
+ *   block        proven (bound >= 0.95), or a provider-shaped live credential outside a test tree (`opts.liveCredential`)
+ *   warn         0.80 <= bound < 0.95, or too little evidence to decide ("unproven — advisory until measured"): a warning, never blocks
  *   not-checked  bound < 0.80, or no control pair: reported as not checked with the reason
  * A protected family never reaches `not-checked`: computeStanding floors it at `warning`.
  * @param {object|null} stamp check.standing
- * @param {{enforce?:boolean, now?:Date|number}} [opts] `now` is injected so grace is testable
- * @returns {{effect:string, grace?:boolean, until?:string, label:string|null}}
+ * @param {{enforce?:boolean}} [opts]
+ * @returns {{effect:string, label:string|null}}
  */
 function standingDecision(stamp, opts = {}) {
   if (!opts.enforce || !stamp) return { effect: 'unchanged', label: null };
+  // Craig 2026-11-30 ("keep the live key exception", PR 10843): a provider-shaped LIVE credential outside a test
+  // tree blocks whatever its rule's standing. The caller decides liveness (src/core/live-credential-format.js).
+  if (opts.liveCredential === true) return { effect: 'block', label: LIVE_CREDENTIAL_LABEL };
   if (stamp.state === 'proven') return { effect: 'block', label: null };
-  if (!hasEnoughEvidence(stamp) && graceActive(opts.now)) {
-    const until = graceEnd();
-    return { effect: 'block', grace: true, until, label: `unproven — blocking under grace until ${until}` };
-  }
   const detail = String(stamp.reason || '').replace(/^not yet proven: /, '');
+  if (!hasEnoughEvidence(stamp)) {
+    return { effect: 'warn', label: `unproven — advisory until measured (${detail})` };
+  }
   if (stamp.state === 'warning') return { effect: 'warn', label: `not blocking: unproven rule (${detail})` };
   return { effect: 'not-checked', label: `not checked: unproven rule (${detail})` };
 }
@@ -267,7 +277,7 @@ function applyStanding(check, opts = {}) {
   const d = standingDecision(check.standing, opts);
   if (d.effect === 'warn') check.severity = 'warning';
   else if (d.effect === 'not-checked') check.severity = 'info';
-  if (d.label) check.standingEffect = { effect: d.effect, label: d.label, ...(d.grace ? { grace: true, until: d.until } : {}) };
+  if (d.label) check.standingEffect = { effect: d.effect, label: d.label };
   return d.effect;
 }
 
@@ -285,12 +295,100 @@ function enforcementOn({ explicit, hosted, env = process.env } = {}) {
 }
 
 /**
+ * Fold every human-judged source (reliability-corpus/verdicts/*.json) into the
+ * per-rule accumulator `get(rule, module)`, ONCE, across all files (ADR-021
+ * "Accumulation"). `acceptable` (a true finding the owner lives with) counts as a
+ * true positive, `real` likewise, `false-positive` as a false one, `unsure` against the rule.
+ *  - Identity: a finding judged in several files counts once; rows unify on a shared
+ *    fingerprint OR a shared (repo, file, line, rule), so no finding gets two identities.
+ *  - Conflicts: conservative. Any false-positive judgement makes the finding one; else any
+ *    unsure makes it unsure; a true positive stands only when every judgement is true. A
+ *    real/false-positive disagreement is returned as a conflict.
+ *  - Opt-in: a finding counts toward a rule only if a source whose OWN `apply` lists the rule
+ *    judged it; its verdict is still resolved over every judgement of it, opted in or not, so a
+ *    false positive from any file drags it down. The rule's standing moves only when that
+ *    deduplicated total reaches MIN_JUDGED. A protected
+ *    family takes evidence from every source (its floor holds, so evidence cannot demote it).
+ *    Every other judged rule is recorded with its counts and `held`.
+ *  - Order: sources are processed in (judgedOn, id) order, so the result does not
+ *    depend on the order the files were read.
+ * Rows carry no repository name, sha or path: the source is "one estate repository".
+ * @returns {{skipped: string[], conflicts: Array<{rule:string, n:number}>}}
+ */
+function applyJudgedSources(sources, get) {
+  const srcs = [...sources].sort(bySourceOrder);
+  const rows = [];
+  for (const src of srcs) {
+    const isAnswerKey = Boolean(src.source && src.source.kind === 'answer-key');
+    (src.verdicts || []).forEach((v) => {
+      const cls = VERDICT_CLASS[v.verdict];
+      if (cls) rows.push({ index: rows.length, rule: v.rule, module: v.module, cls, src, repo: v.repo || null, isAnswerKey, keys: verdictKeys(v, src) });
+    });
+  }
+  const rootOf = clusterRows(rows);
+  const byRule = new Map();
+  for (const r of rows) { if (!byRule.has(r.rule)) byRule.set(r.rule, []); byRule.get(r.rule).push(r); }
+  const skipped = [];
+  const conflicts = [];
+  for (const rule of [...byRule.keys()].sort()) {
+    const all = byRule.get(rule);
+    const appliers = new Set(srcs.filter((x) => (x.apply || []).includes(rule)));
+    // A rule named by an explicit `apply` entry is always kept; any other id must be a stable
+    // lower-case shape (no message text, no data names, no digit runs such as model ids).
+    if (!appliers.size && (!STABLE_RULE_ID.test(rule) || /\d{4,}/.test(rule))) { skipped.push(rule); continue; }
+    const module = (all.find((r) => r.module) || {}).module || null;
+    const protectedRule = protectedFamilyFor({ module, rule });
+    // A finding is evidence for the rule only if an opted-in source judged it (or the rule is protected, or
+    // nobody opted in and the counts are informational); its verdict is resolved over EVERY judgement of it.
+    const mine = (members) => members.filter((m) => appliers.has(m.src));
+    const gated = appliers.size && !protectedRule;
+    const rawFindings = resolveRows(all, rootOf, (members) => !gated || mine(members).length > 0, (members) => (gated ? mine(members) : members));
+    const sampling = applyRepoSampling(rawFindings);
+    const findings = sampling.kept;
+    const caps = promotionCaps(findings, sampling, { minJudged: MIN_JUDGED, warningBound: WARNING_BOUND, lowerBoundOf: wilsonLowerBound });
+    const tally = { real: 0, acceptable: 0, fp: 0, unsure: 0 };
+    for (const f of findings) tally[f.cls] += 1;
+    const nConflicts = findings.filter((f) => f.conflict).length;
+    if (nConflicts) conflicts.push({ rule, n: nConflicts });
+    const e = get(rule, module);
+    const n = findings.length;
+    const against = tally.fp + tally.unsure;
+    if (sampling.hasRepoProvenance && n >= MIN_JUDGED) e.distinctRepos = sampling.distinctRepos;
+    e.judged = e.judged || [];
+    for (const src of srcs) {
+      const mineF = findings.filter((f) => f.last === src);
+      if (mineF.length) e.judged.push({ source: src.id, judgedOn: (src.source || {}).judgedOn, n: mineF.length, real: mineF.filter((f) => f.cls === 'real').length, acceptable: mineF.filter((f) => f.cls === 'acceptable').length, falsePositive: mineF.filter((f) => f.cls === 'fp').length, ...(tally.unsure ? { unsure: mineF.filter((f) => f.cls === 'unsure').length } : {}) });
+    }
+    if ((appliers.size && n >= MIN_JUDGED) || protectedRule) {
+      e.tp += tally.real + tally.acceptable;
+      e.fp += against;
+      if (caps.capAtWarning) {
+        e.capAtWarning = true;
+        e.capNotes = caps.capNotes;
+      }
+      if (appliers.size) {
+        const from = sampling.hasRepoProvenance
+          ? `${sampling.distinctRepos} distinct repositories`
+          : (e.judged.length === 1 ? 'one estate repository' : `${e.judged.length} judging runs`);
+        const last = e.judged[e.judged.length - 1];
+        e.evidenceNote = `judged on ${n} findings from ${from} (${last.judgedOn}): ${tally.real} real, ${tally.acceptable} acceptable (counted true), ${tally.fp} false positive${tally.unsure ? `, ${tally.unsure} unsure (counted against)` : ''}`;
+      }
+    } else {
+      const why = appliers.size ? `held: n=${n} of the ${MIN_JUDGED} needed` : 'held: not in the apply list';
+      e.held = { reason: why, evidence: { n, tp: tally.real + tally.acceptable, fp: against, lowerBound: round4(wilsonLowerBound(tally.real + tally.acceptable, n)) } };
+    }
+  }
+  return { skipped, conflicts: conflicts.sort((x, y) => (x.rule < y.rule ? -1 : 1)) };
+}
+
+/**
  * The generated ledger, from evidence. Pure.
  * @param {object} inputs
  * @param {Array<{rule:string, module?:string, verdict:string}>} inputs.verdicts judged corpus verdicts
  * @param {Array<{rule:string, module?:string}>} inputs.plantedHits planted vulnerabilities credited to exactly one rule
  * @param {Array<{rule:string, module?:string, findings?:number}>} inputs.precisionRules the published per-rule table
  * @param {Map<string, number>} inputs.controlPairs rule id to marker count
+ * @param {Array<object>} [inputs.judgedSources] human-judged verdict documents (applyJudgedSource)
  * @param {Object<string, object>} [inputs.demotions] active field demotions
  * @param {string} [inputs.engineVersion]
  * @param {string} [inputs.sourceGeneratedAt]
@@ -309,13 +407,21 @@ function buildLedger(inputs) {
     else if (v.verdict === 'false-positive') get(v.rule, v.module).fp += 1;
   }
   for (const p of inputs.plantedHits || []) get(p.rule, p.module).tp += 1;
+  const { skipped: judgedSkipped, conflicts: judgedConflicts } = applyJudgedSources(inputs.judgedSources || [], get);
   for (const [rule, count] of inputs.controlPairs || []) if (count > 0 && PLAUSIBLE_RULE_ID.test(rule)) get(rule, null);
   const demotions = inputs.demotions || {};
   const rules = [...byRule.values()]
     .map((e) => {
       const controlPairs = (inputs.controlPairs && inputs.controlPairs.get(e.rule)) || 0;
       const demoted = Object.prototype.hasOwnProperty.call(demotions, e.rule);
-      return { ...computeStanding({ ...e, controlPairs, demoted }), controlPairs, demoted, observed: e.observed };
+      const c = computeStanding({ ...e, controlPairs, demoted });
+      if (e.held) c.reason = `${c.reason}; ${e.held.reason}`;
+      return {
+        ...c, controlPairs, demoted, observed: e.observed,
+        ...(e.distinctRepos ? { distinctRepos: e.distinctRepos } : {}),
+        ...(e.capAtWarning ? { capAtWarning: true, capNotes: e.capNotes } : {}),
+        ...(e.judged ? { judged: e.judged } : {}), ...(e.evidenceNote ? { evidenceNote: e.evidenceNote } : {}), ...(e.held ? { held: e.held } : {}),
+      };
     })
     .sort((a, b) => (a.ruleId < b.ruleId ? -1 : a.ruleId > b.ruleId ? 1 : 0));
   return {
@@ -326,6 +432,8 @@ function buildLedger(inputs) {
     thresholds: { z: Z, minJudged: MIN_JUDGED, provenBound: PROVEN_BOUND, warningBound: WARNING_BOUND },
     protectedFamilies: PROTECTED_FAMILIES,
     counts: countStandings(rules),
+    ...(judgedSkipped.length ? { judgedRulesSkippedUnstableId: judgedSkipped.length } : {}),
+    ...(judgedConflicts.length ? { judgedConflicts } : {}),
     // Ids that embed message text: a rename of the message forks the rule's
     // evidence (ADR-021 2.2 "Unstable ids"; the stable-id map is a later stage).
     unstableIds: rules.filter((r) => /\s/.test(r.ruleId)).map((r) => r.ruleId),
@@ -340,32 +448,94 @@ function countStandings(rules) {
   return counts;
 }
 
+/**
+ * Separate genuinely actionable blocking true positives (`real`) from
+ * non-blocking `acceptable` findings and false positives (`falsePositive` + `unsure`)
+ * for a single ledger rule entry so `acceptable` verdicts never inflate
+ * blocking precision metrics.
+ */
+function actionableMetricsForRule(ruleEntry) {
+  const judged = Array.isArray(ruleEntry && ruleEntry.judged) ? ruleEntry.judged : [];
+  let real = 0;
+  let acceptable = 0;
+  let fp = 0;
+  for (const j of judged) {
+    real += Number(j.real) || 0;
+    acceptable += Number(j.acceptable) || 0;
+    fp += (Number(j.falsePositive) || 0) + (Number(j.unsure) || 0);
+  }
+  const n = real + acceptable + fp;
+  return {
+    ruleId: (ruleEntry && ruleEntry.ruleId) || null,
+    n,
+    real,
+    acceptable,
+    fp,
+    actionableRate: n > 0 ? round4(real / n) : null,
+    actionableLowerBound: round4(wilsonLowerBound(real, n)),
+    nonActionableRate: n > 0 ? round4((acceptable + fp) / n) : null,
+    inflatedByAcceptable: n > 0 && acceptable > 0,
+  };
+}
+
+/**
+ * Aggregate actionable vs acceptable vs false-positive precision across an entire
+ * rule-standing ledger. Never folds `acceptable` into actionable precision.
+ */
+function actionableSummary(ledger) {
+  const rules = (ledger && Array.isArray(ledger.rules)) ? ledger.rules : [];
+  let judgedRules = 0;
+  let real = 0;
+  let acceptable = 0;
+  let fp = 0;
+  let inflatedRules = 0;
+  for (const r of rules) {
+    const m = actionableMetricsForRule(r);
+    if (m.n === 0) continue;
+    judgedRules += 1;
+    real += m.real;
+    acceptable += m.acceptable;
+    fp += m.fp;
+    if (m.inflatedByAcceptable) inflatedRules += 1;
+  }
+  const n = real + acceptable + fp;
+  return {
+    judgedRules,
+    inflatedRules,
+    n,
+    real,
+    acceptable,
+    fp,
+    actionableRate: n > 0 ? round4(real / n) : null,
+    actionableLowerBound: round4(wilsonLowerBound(real, n)),
+    nonActionableRate: n > 0 ? round4((acceptable + fp) / n) : null,
+  };
+}
+
 let _cache = null;
 let _ledgerOverride = null;
 
-/**
- * Load the ledger once per process (`_useLedger` points it at another file, for tests). Never throws: a missing or malformed
- * file is `{status:'not-checked'}` and the scan carries on unstamped.
- * @returns {{status:'ok'|'not-checked', ledger?:object, sha256?:string, byRule?:Map<string,object>, reason?:string}}
- */
-function loadLedger(filePath = _ledgerOverride || DEFAULT_LEDGER_PATH) {
-  if (_cache && _cache.filePath === filePath) return _cache.value;
+/** Load the ledger once per process (falling back to lib/rule-standing.json in published tarballs without website/). Never throws. */
+function loadLedger(filePath) {
+  const target = filePath !== undefined ? filePath : (_ledgerOverride || DEFAULT_LEDGER_PATH);
+  if (_cache && _cache.filePath === target) return _cache.value;
   let value;
   try {
-    const raw = fs.readFileSync(filePath, 'utf8');
+    let raw;
+    try { raw = fs.readFileSync(target, 'utf8'); } catch (e) {
+      if (filePath === undefined && !_ledgerOverride && e && e.code === 'ENOENT') raw = fs.readFileSync(SHIPPED_LEDGER_PATH, 'utf8');
+      else throw e;
+    }
     const ledger = JSON.parse(raw);
     if (!ledger || !Array.isArray(ledger.rules)) throw new Error('no rules array');
     value = {
-      status: 'ok',
-      ledger,
-      sha256: crypto.createHash('sha256').update(raw).digest('hex'),
-      byRule: new Map(ledger.rules.map((r) => [r.ruleId, r])),
-      memo: new Map(),
+      status: 'ok', ledger, sha256: crypto.createHash('sha256').update(raw).digest('hex'),
+      byRule: new Map(ledger.rules.map((r) => [r.ruleId, r])), memo: new Map(),
     };
   } catch (err) {
     value = { status: 'not-checked', reason: `rule-standing ledger unavailable (${err.code || err.message})` };
   }
-  _cache = { filePath, value };
+  _cache = { filePath: target, value };
   return value;
 }
 
@@ -394,7 +564,11 @@ function standingFor(ruleId, module, opts = {}) {
     // Recomputed from the ledger's evidence with the module the finding came
     // from, so a protected family's floor holds even for a rule the ledger
     // learned from a control-pair marker alone (module unknown there).
-    const c = computeStanding({ rule: ruleId, module: e.module || module, tp: e.tp, fp: e.fp, controlPairs: e.controlPairs, demoted: e.demoted, cls: opts.cls });
+    const c = computeStanding({
+      rule: ruleId, module: e.module || module, tp: e.tp, fp: e.fp,
+      controlPairs: e.controlPairs, demoted: e.demoted, cls: opts.cls,
+      evidenceNote: e.evidenceNote, capAtWarning: e.capAtWarning, capNotes: e.capNotes,
+    });
     stamp = Object.freeze({ state: c.standing, n: c.n, fp: c.fp, bound: c.lowerBound, controlPair: c.controlPair, reason: c.reason });
     loaded.memo.set(key, stamp);
   }
@@ -403,7 +577,7 @@ function standingFor(ruleId, module, opts = {}) {
 
 /**
  * The one provenance line (ADR-021 2.4): which ledger stamped this report.
- * `enforcement` is 'shadow' or 'enforced'; under grace it names the end date.
+ * `enforcement` is 'shadow' or 'enforced'.
  */
 function provenanceLine(opts = {}) {
   const enforcement = opts.enforce ? 'enforced' : 'shadow';
@@ -417,13 +591,12 @@ function provenanceLine(opts = {}) {
     sha256: loaded.sha256,
     counts: l.counts,
     enforcement,
-    ...(opts.enforce ? { grace: { start: GRACE_START, until: graceEnd(), active: graceActive(opts.now) } } : {}),
   };
 }
 
 module.exports = {
-  Z, MIN_JUDGED, PROVEN_BOUND, WARNING_BOUND, GRACE_START, GRACE_DAYS, STANDINGS,
-  FAMILY_CLASSES, FAMILY_RULE_TOKENS, protectedFamilyFor, graceEnd, graceActive, hasEnoughEvidence, standingDecision, applyStanding, enforcementOn, PROTECTED_FAMILIES, DEFAULT_LEDGER_PATH,
-  wilsonLowerBound, computeStanding, buildLedger, countStandings, protectedFamily, explain,
+  Z, MIN_JUDGED, PROVEN_BOUND, WARNING_BOUND, MAX_PER_REPO, MIN_DISTINCT_REPOS, minDistinctRepos, STANDINGS, LIVE_CREDENTIAL_LABEL,
+  FAMILY_CLASSES, FAMILY_RULE_TOKENS, protectedFamilyFor, hasEnoughEvidence, standingDecision, applyStanding, enforcementOn, PROTECTED_FAMILIES, DEFAULT_LEDGER_PATH,
+  wilsonLowerBound, computeStanding, buildLedger, countStandings, actionableMetricsForRule, actionableSummary, protectedFamily, explain,
   loadLedger, standingFor, provenanceLine, _resetCache, _useLedger,
 };

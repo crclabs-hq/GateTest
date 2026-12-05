@@ -19,6 +19,7 @@
 
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
+const os = require('node:os');
 
 const hostedMode = require('../src/core/hosted-mode');
 const { isAllowedHostedExec, hostedGitEnv, gitSync, HostedModeViolation } = hostedMode;
@@ -28,16 +29,19 @@ const { PLANTED, withPlantedEnv, recordSpawns, leakedGitVars } = require('./help
 const ok = (...args) => isAllowedHostedExec('git', args);
 
 describe('GT-3.11: hostedGitEnv — one definition of the environment a hosted git child gets', () => {
-  it('drops every GIT_* variable (any case), keeps the rest, sets only GIT_TERMINAL_PROMPT, mutates nothing', () => {
-    const input = { PATH: '/usr/bin', HOME: '/home/x', ...PLANTED, git_ssh_command: 'lowercase', GIT_ASKPASS: '/p', GITHUB_TOKEN: 'keep-me-not-a-git-var' };
+  it('drops every GIT_* variable (any case), keeps the rest, pins only GIT_TERMINAL_PROMPT/GIT_CONFIG_NOSYSTEM/GIT_CONFIG_GLOBAL, mutates nothing', () => {
+    const input = { PATH: '/usr/bin', HOME: '/home/x', ...PLANTED, git_ssh_command: 'lowercase', GIT_ASKPASS: '/p', GIT_CONFIG_NOSYSTEM: '0', GIT_CONFIG_GLOBAL: '/tmp/evil-gitconfig', GITHUB_TOKEN: 'keep-me-not-a-git-var' };
     const before = JSON.stringify(input);
     const env = hostedGitEnv(input);
     assert.equal(JSON.stringify(input), before, 'the input must not be mutated');
+    const pinned = new Set(['GIT_TERMINAL_PROMPT', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL']);
     for (const key of Object.keys(env)) {
-      if (key === 'GIT_TERMINAL_PROMPT') continue;
+      if (pinned.has(key)) continue;
       assert.doesNotMatch(key, /^git_/i, `${key} survived the scrub`);
     }
     assert.equal(env.GIT_TERMINAL_PROMPT, '0');
+    assert.equal(env.GIT_CONFIG_NOSYSTEM, '1');
+    assert.equal(env.GIT_CONFIG_GLOBAL, os.devNull);
     assert.equal(env.PATH, '/usr/bin');
     assert.equal(env.HOME, '/home/x');
     assert.equal(env.GITHUB_TOKEN, 'keep-me-not-a-git-var', 'GITHUB_* is not a GIT_* variable');

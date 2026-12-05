@@ -4,6 +4,7 @@
  * via a native <details> element — zero JavaScript framework overhead.
  */
 
+import { publicModuleName } from "../../lib/module-label";
 import { MODULE_CATEGORIES, totalModuleCount } from "./modules-data";
 import { QUICK_TIER_MODULES } from "@/app/lib/public-facts";
 
@@ -40,7 +41,7 @@ export default function ModuleGrid() {
               >
                 <summary className="cursor-pointer list-none flex items-start justify-between gap-3">
                   <div>
-                    <div className="font-mono text-sm font-semibold text-foreground">{mod.name}</div>
+                    <div className="font-mono text-sm font-semibold text-foreground">{publicModuleName(mod.name)}</div>
                     <p className="text-xs text-muted mt-1 leading-relaxed">{mod.description}</p>
                   </div>
                   <span

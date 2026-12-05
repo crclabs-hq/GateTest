@@ -1,6 +1,6 @@
 name: Estate Probe
 
-# ONE half-hourly run that asks three questions of the live estate, in sequence,
+# ONE three-hourly run that asks three questions of the live estate, in sequence,
 # each in its own step so a red run names the probe that failed:
 #
 #   Readiness - "is gatetest.io production ready?" plus deploy drift, and the
@@ -96,8 +96,14 @@ name: Estate Probe
 #   - unreachable / 5xx from the host itself: the site is down; the Empire step
 #     covers that case too.
 #
-# Cadence: every 30 minutes, at :11 and :41 - off the :00 / :30 pile where the
-# other schedules and the merge gates start.
+# Cadence: every 3 hours, at :11 (00:11, 03:11 ... 21:11Z) - off the :00 / :30 pile
+# where the other schedules and the merge gates start. It was every 30 minutes
+# (:11 and :41, 48 runs a day) until 2026-11-24, when the shared Merjax fleet
+# measured 28 of 147 red runs in 24 h as this probe repeating one red verdict
+# (deep_ai_not_ok, owner item ai-key-rejected-2026-11-22). Only the frequency
+# changed: 8 runs a day, and every run still goes red when the estate is red.
+# The probe stores no state between runs, so there is no "unchanged, skip" path.
+# The box timer (5 min) and /api/platform-status keep the tight cadence.
 
 # Minimal permissions (default is contents:read): issues:write is for the
 # "Production deploy stalled" issue only.
@@ -107,7 +113,7 @@ permissions:
 
 on:
   schedule:
-    - cron: '11,41 * * * *'
+    - cron: '11 */3 * * *'
   workflow_dispatch:
     inputs:
       base_url:

@@ -7,7 +7,7 @@
 
 import * as Sentry from "@sentry/nextjs";
 
-// Shared scrubber. CRITICAL: sendDefaultPii=true + includeLocalVariables=true
+// Shared scrubber. CRITICAL: includeLocalVariables=true
 // without this would ship the customer's source code, prompts, repo URLs, and
 // API keys to Sentry on any uncaught exception in /api/scan/fix.
 // See website/app/lib/sentry-scrubber.js for the contract.
@@ -19,19 +19,15 @@ const { scrubEvent, scrubBreadcrumb } = require("@/app/lib/sentry-scrubber") as 
 Sentry.init({
   dsn: process.env.SENTRY_DSN,
 
-  sendDefaultPii: true,
+  // No IP address or cookie attached (ePrivacy/PECR; docs/ops/FEATURE-SWITCHES.md).
+  sendDefaultPii: false,
 
   tracesSampleRate: process.env.NODE_ENV === "development" ? 1.0 : 0.1,
 
-  // Attach local variable values to stack frames — the single best
-  // debugging signal Sentry offers on the server. Without this, a
-  // 500 from /api/scan/fix gives you a stack but no idea what was
-  // in scope. With it, you see the failing fixes array, the file
-  // path, the issue text — everything.
-  // GUARDED BY scrubEvent below: sensitive locals (body, prompt,
-  // fileContent, messages, repoUrl, apiKey, token, secret, password)
-  // are removed; oversize strings are truncated to a marker.
-  includeLocalVariables: true,
+  // Never ship stack-frame local variables to third-party error monitoring:
+  // a single unhandled exception in scan/fix/auth routes could otherwise expose
+  // customer source code, OAuth tokens, or API keys before scrubbing.
+  includeLocalVariables: false,
 
   enableLogs: true,
 

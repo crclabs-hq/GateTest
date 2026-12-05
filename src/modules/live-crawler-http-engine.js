@@ -10,7 +10,7 @@ const { authHeadersFor } = require('./live-crawler-auth');
 const { classifyIndexability } = require('./live-crawler-indexability');
 const { createMeter, addMeter } = require('./live-crawler-timing');
 const { createPolicy, postOnlyHrefs } = require('./live-crawler-politeness');
-const { extractVisibleText, extractTopHeadings } = require('../core/html-extract');
+const { extractVisibleText, extractTopHeadings, replaceSpans, tagKind } = require('../core/html-extract');
 const { isApiEndpointPath } = require('../core/api-path');
 
 // Does the HTML carry <tag> with these attribute values and a non-empty
@@ -189,7 +189,7 @@ async function crawlWithHttp(ctx) {
       if (!pageResult.body) continue;
 
       const body = pageResult.body;
-      const textContent = body.replace(/<[^>]*>/g, '').trim();
+      const textContent = replaceSpans(body, [tagKind(0)]).trim();
       if (textContent.length < 50 && !url.includes('api')) {
         errors.push({ url, type: 'empty-page',
           message: `Page appears blank or nearly empty (${textContent.length} chars of text)` });

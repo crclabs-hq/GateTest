@@ -213,3 +213,19 @@ export async function adminFetch<T = unknown>(endpoint: string, opts: AdminFetch
     opts.signal?.removeEventListener("abort", onCallerAbort);
   }
 }
+
+/** Parse a JSON response body into an object without discarding `res.status` on non-JSON error pages. */
+export async function readJsonRecord(res: Response): Promise<Record<string, unknown>> {
+  try {
+    const d = await res.json();
+    return d && typeof d === "object" ? (d as Record<string, unknown>) : {};
+  } catch { /* error-ok — non-JSON body; the caller still reports res.status */
+    return {};
+  }
+}
+
+/** Format an HTTP failure as `"HTTP <status>: <server reason>"` for admin tab banners. */
+export function httpFailure(res: Response, data: Record<string, unknown>): string {
+  const reason = data.error || data.message || res.statusText || "no reason given";
+  return `HTTP ${res.status}: ${String(reason)}`;
+}

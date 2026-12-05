@@ -30,6 +30,31 @@ function readSetNotNull(toks, i, alter, out) {
 
 // After `ALTER TABLE ... ADD`, these start something that is not a column (MySQL / T-SQL / Oracle may omit the COLUMN keyword).
 const NOT_A_COLUMN = new Set(['COLUMN', 'CONSTRAINT', 'PRIMARY', 'FOREIGN', 'UNIQUE', 'CHECK', 'INDEX', 'KEY', 'FULLTEXT', 'SPATIAL', 'PARTITION', 'EXCLUDE', 'PERIOD', 'SYSTEM', 'IF']);
+// Unambiguous top-level statement starters that never belong inside an ADD COLUMN definition at depth 0
+// (unless immediately naming a referenced table, constraint, or collation).
+const ADD_COLUMN_END_WORDS = new Set([
+  'CREATE', 'ALTER', 'DROP', 'TRUNCATE', 'GRANT', 'REVOKE',
+  'INSERT', 'SELECT', 'MERGE', 'COPY', 'LOAD', 'EXEC', 'EXECUTE', 'CALL',
+  'RENAME', 'REPLACE',
+]);
+const IDENT_LEAD_WORDS = new Set(['REFERENCES', 'CONSTRAINT', 'COLLATE']);
+
+/** Does token `k` at depth 0 start a new statement, ending an unterminated ADD COLUMN definition? */
+function endsAddColumn(toks, k) {
+  const t = toks[k];
+  if (!t || t.t !== 'w') return false;
+  const prev = toks[k - 1];
+  if (prev && prev.t === 'w' && IDENT_LEAD_WORDS.has(prev.u)) return false;
+  if (ADD_COLUMN_END_WORDS.has(t.u)) return true;
+  if (t.u === 'COMMENT' && isWord(toks[k + 1], 'ON')) return true;
+  if (!isStatementStartKeyword(toks, k)) return false;
+  // Context-sensitive statement starters that can also appear inside column definitions when wrapped across lines:
+  // ON DELETE / ON UPDATE, ON DELETE|UPDATE SET NULL|DEFAULT, CHARACTER SET, TIME[STAMP] WITH TIME ZONE / WITH (...).
+  if ((t.u === 'DELETE' || t.u === 'UPDATE') && isWord(prev, 'ON')) return false;
+  if (t.u === 'SET' && isWord(prev, 'DELETE', 'UPDATE', 'CHARACTER', 'CHAR')) return false;
+  if (t.u === 'WITH' && (isWord(toks[k + 1], 'TIME') || isPunct(toks[k + 1], '('))) return false;
+  return true;
+}
 
 function readAddColumn(toks, i, alter, out) {
   let j = i + 2;
@@ -42,21 +67,32 @@ function readAddColumn(toks, i, alter, out) {
   if (isWord(toks[j], 'IF') && isWord(toks[j + 1], 'NOT') && isWord(toks[j + 2], 'EXISTS')) j += 3;
   const col = qname(toks, j);
   if (!col) return;
-  const defn = [];
+  const topDefn = [];
   let depth = 0;
   for (let k = col.next; k < toks.length; k += 1) {
     const t = toks[k];
-    if (isPunct(t, '(')) depth += 1;
-    else if (isPunct(t, ')')) { if (depth === 0) break; depth -= 1; } else if (depth === 0 && (isPunct(t, ',') || isPunct(t, ';') || isWord(t, 'ADD'))) break;
-    defn.push(t);
+    if (isPunct(t, '(')) {
+      if (depth === 0) topDefn.push(t);
+      depth += 1;
+      continue;
+    }
+    if (isPunct(t, ')')) {
+      if (depth === 0) break;
+      depth -= 1;
+      continue;
+    }
+    if (depth === 0 && (isPunct(t, ',') || isPunct(t, ';') || isWord(t, 'ADD') || endsAddColumn(toks, k))) break;
+    if (depth === 0) topDefn.push(t);
   }
-  const has = (...seq) => defn.some((t, x) => seq.every((s, y) => isWord(defn[x + y], s)));
+  const has = (...seq) => topDefn.some((t, x) => seq.every((s, y) => isWord(topDefn[x + y], s)));
+  // Column constraint `NOT NULL` at depth 0 — never the SQL predicate `IS NOT NULL` (e.g. WHERE or CHECK).
+  const hasNotNull = topDefn.some((t, x) => isWord(t, 'NOT') && isWord(topDefn[x + 1], 'NULL') && !isWord(topDefn[x - 1], 'IS'));
   // serial types and identity columns carry their own default (a sequence backfills every row).
-  let implicit = defn.some((t) => isWord(t) && /^(?:SMALL|BIG)?SERIAL[248]?$/.test(t.u)) || has('GENERATED', 'ALWAYS', 'AS', 'IDENTITY') || has('GENERATED', 'BY', 'DEFAULT', 'AS', 'IDENTITY');
+  let implicit = topDefn.some((t) => isWord(t) && /^(?:SMALL|BIG)?SERIAL[248]?$/.test(t.u)) || has('GENERATED', 'ALWAYS', 'AS', 'IDENTITY') || has('GENERATED', 'BY', 'DEFAULT', 'AS', 'IDENTITY');
   // The COLUMN keyword omitted (MySQL / T-SQL): computed (`GENERATED ... STORED`, `AS (expr)`) and `IDENTITY(1,1)` columns need no
   // default either. (The `ADD COLUMN ... GENERATED` behaviour is left exactly as it was: a follow-up, not this change.)
-  if (!isWord(toks[i + 1], 'COLUMN')) implicit = implicit || has('GENERATED') || has('IDENTITY') || defn.some((t) => isWord(t, 'AS'));
-  if (has('NOT', 'NULL') && !has('DEFAULT') && !implicit) {
+  if (!isWord(toks[i + 1], 'COLUMN')) implicit = implicit || has('GENERATED') || has('IDENTITY') || topDefn.some((t) => isWord(t, 'AS'));
+  if (hasNotNull && !has('DEFAULT') && !implicit) {
     out.destructive.push({ rule: 'add-notnull-no-default', line: toks[i].line, pos: i, table: alter || '', excused: false });
   }
 }
@@ -85,7 +121,19 @@ function readDrop(toks, i, out) {
   }
 }
 
+// Words that put TRUNCATE in a trigger's event list or a privilege list: `BEFORE|AFTER|INSTEAD OF|OR TRUNCATE`, `GRANT|REVOKE
+// TRUNCATE ON t`, `GRANT SELECT, TRUNCATE`. There it names an event or a privilege; nothing is emptied.
+const TRUNCATE_NAMES_AN_EVENT = new Set(['BEFORE', 'AFTER', 'OF', 'OR', 'GRANT', 'REVOKE']);
+
+/** Is the TRUNCATE word at `i` an event or privilege name (trigger event list, GRANT/REVOKE) rather than a statement? */
+function truncateIsEventName(toks, i) {
+  const prev = toks[i - 1];
+  if (prev && ((prev.t === 'w' && TRUNCATE_NAMES_AN_EVENT.has(prev.u)) || isPunct(prev, ','))) return true;
+  return isWord(toks[i + 1], 'ON'); // `TRUNCATE ON t` can only be a privilege or event: ON is reserved, never a table
+}
+
 function readTruncate(toks, i, out) {
+  if (truncateIsEventName(toks, i)) return;
   let j = i + 1;
   if (isWord(toks[j], 'TABLE')) j += 1;
   if (isWord(toks[j], 'ONLY')) j += 1;
@@ -181,7 +229,7 @@ function readUpdate(toks, i, out, top) {
   let limited = false; // LIMIT / ORDER BY / OFFSET / FETCH: the UPDATE does not reach every row
   for (let k = tbl.next + 1; k < toks.length; k += 1) {
     const t = toks[k];
-    if (isPunct(t, ';') || (depth === 0 && isWord(t, 'UPDATE'))) break;
+    if (isPunct(t, ';') || (depth === 0 && (isWord(t, 'UPDATE') || isStatementStartKeyword(toks, k)))) break;
     if (isPunct(t, '(')) depth += 1;
     else if (isPunct(t, ')')) depth -= 1;
     if (depth > 0) continue;
@@ -203,7 +251,7 @@ function whereKind(toks, k) {
   const a = toks[q.next];
   const b = toks[q.next + 1];
   const end = toks[q.next + 2];
-  if (isWord(a, 'IS') && isWord(b, 'NULL') && (!end || isPunct(end, ';'))) return `isnull:${q.last}`;
+  if (isWord(a, 'IS') && isWord(b, 'NULL') && (!end || isPunct(end, ';') || isStatementStartKeyword(toks, q.next + 2))) return `isnull:${q.last}`;
   return 'other';
 }
 

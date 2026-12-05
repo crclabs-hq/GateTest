@@ -70,11 +70,23 @@ function formatCompact(result, opts = {}) {
   if (deferred.length) {
     out.push(`NOT CHECKED (${deferred.length}): ${deferred.map((d) => `${d.module} (runs in: ${d.runsIn})`).join('; ')}`);
   }
+  const crashed = Array.isArray(result.notCheckedModules) ? result.notCheckedModules : [];
+  if (crashed.length) {
+    out.push(`NOT CHECKED, module crashed/failed to load (${crashed.length}): ${crashed.map((c) => `${c.module} (${clip(c.error || 'crashed', 80)})`).join('; ')}`);
+  }
+  const skippedNotChecked = Array.isArray(result.skippedNotChecked) ? result.skippedNotChecked : [];
+  if (skippedNotChecked.length) {
+    out.push(`NOT CHECKED, module skipped (${skippedNotChecked.length}): ${skippedNotChecked.map((s) => `${s.module} (${clip(s.reason || 'not checked', 80)})`).join('; ')}`);
+  }
+  const unreadFiles = Array.isArray(result.notChecked) ? result.notChecked : [];
+  if (unreadFiles.length) {
+    out.push(`NOT CHECKED, unread files (${unreadFiles.length}): ${unreadFiles.slice(0, 5).map((f) => f.path || f.module || 'unknown').join(', ')}${unreadFiles.length > 5 ? ` (+${unreadFiles.length - 5} more)` : ''}`);
+  }
   const unlicensed = licenseNotCheckedEntries(result);
   if (unlicensed.length) {
     out.push(`NOT CHECKED, licensed module did not run (${unlicensed.length}): ${unlicensed.map((l) => `${l.module} (${l.reason})${l.requested ? ' [requested; not a pass]' : ''}`).join('; ')}`);
   }
-  if (!deferred.length && !unlicensed.length) {
+  if (!deferred.length && !crashed.length && !skippedNotChecked.length && !unreadFiles.length && !unlicensed.length) {
     out.push('NOT CHECKED: none reported');
   }
   return out.join('\n');

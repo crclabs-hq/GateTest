@@ -84,6 +84,7 @@ import { dbLimiter } from "@/app/lib/db-rate-limit";
 const _scanFixLimiter = dbLimiter({ namespace: "scan-fix", preset: "scanFix", failMode: "closed" });
 import { buildForensicRepoReport, forensicReportPath } from "@/app/lib/forensic-repo-report";
 import { getDb } from "@/app/lib/db";
+import { verifyFixQuality } from "@/app/lib/fix-quality-check";
 import { verifyMcpFixEntitlement } from "@/app/lib/mcp-fix-entitlement";
 import { findByApiKey } from "@/app/lib/mcp-subscription-store";
 // Phase 1 of THE FIX-FIRST BUILD PLAN — N-attempt iterative loop with
@@ -93,12 +94,6 @@ import { findByApiKey } from "@/app/lib/mcp-subscription-store";
 // Phase 1.2b — cross-fix scanner re-validation gate.
 import { runTier } from "@/app/lib/scan-modules";
 
-// Multi-Agent Consensus (Craig-authorized 2026-06-02) — Forensic-tier
-// opt-in cross-check between Claude and GPT-4o. Wired into the whole-file
-// fix path 2026-07-20 (was built + tested but never connected — KI #47).
-import { runConsensus, renderConsensusReport } from "@/app/lib/multi-agent-consensus";
-import type { ConsensusResult } from "@/app/lib/multi-agent-consensus";
-import { isOpenAiConfigured } from "@/app/lib/openai-client";
 import { publicError, redactForLog } from "@/app/lib/api-error";
 
 /** The machine code of each repository-credential refusal (the sentence for a code is api-error.js API_ERROR_COPY). */
@@ -113,11 +108,6 @@ function paymentRefusalCode(state: string, reason: string | undefined): string {
   if (state === "not_checked") return "payment_not_checked";
   return reason === "not_succeeded" || reason === "pi_not_found" ? "payment_not_completed" : "checkout_invalid";
 }
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { resolveConsensusGate } = require("@/app/lib/consensus-gate") as {
-  resolveConsensusGate: (opts: { consensusRequested: boolean; tierIsNuclear: boolean; openAiConfigured: boolean }) => { useConsensus: boolean; reason: string | null };
-};
-
 // Phase 2.2 — architecture annotator. Reads the codebase SHAPE (not
 // per-file) and produces a "design observations" report — layering
 // violations, duplicated logic, god objects, refactoring opportunities.
@@ -351,6 +341,30 @@ const { validateFixesSyntax, summariseSyntaxGate } = require("@/app/lib/cross-fi
   };
   summariseSyntaxGate: (result: { accepted: unknown[]; rejected: unknown[] }) => string;
 };
+// Security-regression screen (one home: lib/fix-security-regression.js): the engine's own
+// modules on the original and the fixed file, run on every fix before it is shown or opened as a PR.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const securityScreen = require("@/app/lib/fix-security-regression") as {
+  screenSecurityRegressions: (original: string, generated: string, filePath: string) => Promise<{ ok: boolean; state: string; reason: string | null; classes: string[] }>;
+  NOT_APPLIED_SECURITY: string;
+  NOT_CHECKED_SECURITY: string;
+};
+// Fix-path screening: untrusted wrapper for every prompt, leak screen for every
+// generated artifact before it is committed (one home: lib/fix-path-screening.js).
+const fixScreen = require("@/app/lib/fix-path-screening") as {
+  withPreamble: (prompt: string) => string;
+  wrapRepoText: (label: string, text: string) => string;
+  prepareWholeFile: (o: { conventionsHeader: string; filePath: string; issues: string[]; code: string; totalModules: number; variant: "single" | "consensus" }) => { prompt: string; restore: (out: string) => { ok: boolean; text: string } };
+  restoreOrFail: (restore: (out: string) => { ok: boolean; text: string }, output: string) => string;
+  ROUND_TRIP_FAILED: string;
+  buildCreatePrompt: (o: { filePath: string; context: string[] }) => string;
+  screenGeneratedArtifact: (original: string, generated: string) => { ok: boolean; kind: string; reason: string | null; ids: string[] };
+  redactForDisplay: (text: string) => string;
+  screenError: (reason?: string) => Error;
+  NOT_APPLIED: string;
+  describeScreenForLog: (file: string, screen: { kind: string; ids: string[] }) => string;
+};
+
 // Day-2 — Surgical-diff fix mode. Sends Claude only the issue ± N lines of
 // context, gets back a replacement block, splices into the original. Bytes
 // outside the splice are byte-identical because we never sent them.
@@ -360,6 +374,7 @@ const surgicalFix = require("@lib/surgical-fix") as {
     slice: string; startLine: number; endLine: number; totalLines: number; lineEnding: string;
   };
   buildSurgicalPrompt: (opts: { filePath: string; slice: string; startLine: number; endLine: number; issues: string[] }) => string;
+  buildSurgicalPromptRT: (opts: { filePath: string; slice: string; startLine: number; endLine: number; issues: string[] }) => { prompt: string; restore: (out: string) => { ok: boolean; text: string } };
   parseReplacementBlock: (claudeResponse: string) => string;
   spliceReplacement: (originalContent: string, startLine: number, endLine: number, replacement: string, lineEnding?: string) => string;
   validateSurgicalFix: (opts: { originalContent: string; fixedContent: string; startLine: number; endLine: number; lineEnding?: string }) => {
@@ -902,35 +917,9 @@ async function askClaude(fileContent: string, filePath: string, issues: string[]
     return issue;
   }));
 
-  const prompt = `${conventionsHeader}You are an expert code fixer for GateTest, an AI-powered QA platform with ${TOTAL_MODULES} scanning modules.
-
-Fix ALL of the following issues in this file. Every fix must pass GateTest's re-scan.
-
-FILE: ${filePath}
-ISSUES TO FIX:
-${enrichedIssues.map((i, idx) => `${idx + 1}. ${i}`).join("\n")}
-
-CURRENT CODE:
-\`\`\`
-${fileContent}
-\`\`\`
-
-CRITICAL RULES — violations will cause re-scan failure:
-- Return ONLY the complete fixed file content. No explanations. No markdown code fences.
-- Fix the ROOT CAUSE, not the symptom. Never patch over an issue.
-- NEVER introduce these patterns (GateTest scans for them):
-  * console.log / console.debug / console.info in library code
-  * debugger statements
-  * TODO / FIXME / HACK / XXX comments
-  * eval() or Function() calls
-  * Hardcoded secrets, API keys, tokens, passwords
-  * var declarations (use const/let)
-  * Empty catch blocks
-  * Unused imports or variables
-- Preserve every non-issue line exactly — do not rewrite or reformat unrelated code.
-- Never remove functionality to "fix" a warning.
-- If a fix would require context you don't have, output the UNCHANGED original file verbatim.
-- The fixed code will be automatically re-scanned. If it fails, the fix is rejected.`;
+  const { prompt, restore } = fixScreen.prepareWholeFile({
+    conventionsHeader, filePath, issues: enrichedIssues, code: fileContent, totalModules: TOTAL_MODULES, variant: "single",
+  });
 
   const fixModel = activeFixModel();
   const body = JSON.stringify({
@@ -946,100 +935,34 @@ CRITICAL RULES — violations will cause re-scan failure:
     let fixedCode = content?.[0]?.text || "";
     // Strip markdown code fences if Claude added them despite instructions
     fixedCode = fixedCode.replace(/^```[\w]*\n?/, "").replace(/\n?```$/, "");
-    return fixedCode;
+    // Placeholders for neutralised spans go back to the customer's original text, or the fix fails closed.
+    return fixScreen.restoreOrFail(restore, fixedCode);
   }
   const errSnippet = JSON.stringify(res.data).slice(0, 200);
   throw new Error(`AI provider error ${res.status}: ${errSnippet}`);
 }
 
 /**
- * Multi-Agent Consensus wrapper — same (fileContent, filePath, issues,
- * conventionsHeader) => Promise<string> shape as askClaude(), so it drops
- * straight into attemptFixWithRetries() in place of askClaude when consensus
- * is enabled. Runs Claude + GPT-4o in parallel on an identical prompt asking
- * for exactly one fenced code block (required by parseFixBlock's strict
- * single-fence parsing — see lib/multi-agent-consensus.ts).
- *
- * On agreement (full/partial/single_agent) returns the merged fix. On
- * disagreement or no_parse, returns fileContent UNCHANGED — validateFix's
- * existing "no changes produced" check then naturally skips the file rather
- * than auto-applying a disputed fix. That's the point of consensus: force
- * human review when the two frontier models don't agree, not silently pick
- * one. onReport is called once with the full ConsensusResult so the caller
- * can surface renderConsensusReport() in the API response.
- *
- * Anthropic-side spend is tracked automatically by anthropicCallWithRetry
- * (same tracker as every other Claude call this route makes). OpenAI-side
- * spend is NOT wired into that Anthropic-specific tracker — it's bounded
- * by the maxTokens cap on the call itself, matching the original design's
- * own stated safety boundary ("OpenAI cost per call bounded by maxTokens
- * passed in by caller").
- */
-async function askClaudeConsensus(
-  fileContent: string,
-  filePath: string,
-  issues: string[],
-  conventionsHeader: string,
-  onReport: (result: ConsensusResult) => void
-): Promise<string> {
-  const systemPrompt = `You are an expert code fixer for GateTest, an AI-powered QA platform with ${TOTAL_MODULES} scanning modules.`;
-  const userPrompt = `${conventionsHeader}Fix ALL of the following issues in this file. Every fix must pass GateTest's re-scan.
-
-FILE: ${filePath}
-ISSUES TO FIX:
-${issues.map((i, idx) => `${idx + 1}. ${i}`).join("\n")}
-
-CURRENT CODE:
-\`\`\`
-${fileContent}
-\`\`\`
-
-CRITICAL RULES — violations will cause re-scan failure:
-- Fix the ROOT CAUSE, not the symptom. Never patch over an issue.
-- Preserve every non-issue line exactly — do not rewrite or reformat unrelated code.
-- Never remove functionality to "fix" a warning.
-- If a fix would require context you don't have, output the UNCHANGED original file verbatim.
-- Return your answer as EXACTLY ONE fenced code block containing the complete fixed file content — nothing outside the fence, no explanation.`;
-
-  const fixModel = activeFixModel();
-  const claudeCall = async () => {
-    const body = JSON.stringify({
-      model: fixModel,
-      max_tokens: 8192,
-      messages: [{ role: "user", content: `${systemPrompt}\n\n${userPrompt}` }],
-      ...fixModelExtras(fixModel),
-    });
-    const res = await anthropicCallWithRetry(body);
-    if (res.status !== 200) {
-      return { ok: false, text: "", tokensIn: 0, tokensOut: 0, error: `AI provider error ${res.status}` };
-    }
-    const content = res.data.content as Array<{ type: string; text: string }>;
-    const usage = res.data.usage as { input_tokens?: number; output_tokens?: number } | undefined;
-    return {
-      ok: true,
-      text: content?.[0]?.text || "",
-      tokensIn: usage?.input_tokens || 0,
-      tokensOut: usage?.output_tokens || 0,
-    };
-  };
-
-  const result = await runConsensus({
-    systemPrompt,
-    userPrompt,
-    maxTokens: 8192,
-    claudeCall,
-  });
-
-  onReport(result);
-
-  return result.mergedFix ?? fileContent;
-}
-
-/**
  * Validate Claude's fix output before we commit it.
  * Catches truncation (max_tokens hit), refusals, and obvious garbage.
  */
+/**
+ * Leak screen shared by every place a generated artifact is accepted. A
+ * credential-shaped string that was not already in `original` drops the fix;
+ * a pre-existing one left untouched does not. The log line carries ids only.
+ */
+function screenFixOutput(original: string, generated: string, file: string): { ok: boolean; reason?: string } {
+  const screen = fixScreen.screenGeneratedArtifact(original, generated);
+  if (screen.ok) return { ok: true };
+  console.warn(`[scan/fix] ${fixScreen.describeScreenForLog(file, screen)}`);
+  return { ok: false, reason: screen.reason || "not applied" };
+}
+
 function validateFix(original: string, fixed: string): { ok: boolean; reason?: string } {
+  if (fixed === fixScreen.ROUND_TRIP_FAILED) {
+    console.warn(`[scan/fix] ${fixScreen.describeScreenForLog("", { kind: "round-trip", ids: ["placeholder"] })}`);
+    return { ok: false, reason: fixScreen.NOT_APPLIED };
+  }
   if (!fixed || fixed.trim().length === 0) {
     return { ok: false, reason: "empty output" };
   }
@@ -1054,62 +977,7 @@ function validateFix(original: string, fixed: string): { ok: boolean; reason?: s
   if (refusalMarkers.some((m) => firstLine.startsWith(m))) {
     return { ok: false, reason: "model refused" };
   }
-  return { ok: true };
-}
-
-/**
- * Verify that fixed code doesn't introduce NEW issues that GateTest would catch.
- * Runs the same pattern checks our scan modules use.
- */
-function verifyFixQuality(fixed: string, filePath: string): { clean: boolean; newIssues: string[] } {
-  const issues: string[] = [];
-  const lines = fixed.split("\n");
-  const ext = filePath.split(".").pop()?.toLowerCase() || "";
-  const isSource = ["js", "ts", "jsx", "tsx", "mjs", "cjs"].includes(ext);
-
-  if (!isSource) return { clean: true, newIssues: [] };
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const trimmed = line.trim();
-
-    // Skip comments and strings for some checks
-    if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue;
-
-    // console.log/debug/info in non-test files
-    if (!filePath.includes(".test.") && !filePath.includes(".spec.") && !filePath.includes("__test")) {
-      if (/\bconsole\.(log|debug|info)\s*\(/.test(line)) {
-        issues.push(`Line ${i + 1}: console.log/debug/info introduced`);
-      }
-    }
-
-    // debugger statements
-    if (/^\s*debugger\s*;?\s*$/.test(line)) {
-      issues.push(`Line ${i + 1}: debugger statement introduced`);
-    }
-
-    // TODO/FIXME/HACK/XXX
-    if (/\/\/\s*(TODO|FIXME|HACK|XXX)\b/i.test(line)) {
-      issues.push(`Line ${i + 1}: TODO/FIXME comment introduced`);
-    }
-
-    // eval()
-    if (/\beval\s*\(/.test(line) && !trimmed.startsWith("//")) {
-      issues.push(`Line ${i + 1}: eval() introduced`);
-    }
-
-    // var declarations
-    if (/^\s*var\s+\w/.test(line)) {
-      issues.push(`Line ${i + 1}: var declaration introduced (use const/let)`);
-    }
-
-    // Empty catch blocks
-    if (/catch\s*\([^)]*\)\s*\{\s*\}/.test(line)) {
-      issues.push(`Line ${i + 1}: empty catch block introduced`);
-    }
-  }
-
-  return { clean: issues.length === 0, newIssues: issues };
+  return screenFixOutput(original, fixed, "");
 }
 
 // Concurrency cap for parallel file fixing — balances Vercel time budget vs API rate.
@@ -1130,12 +998,12 @@ const MAX_FILE_BYTES = 400 * 1024;
  * returns the raw text. Same model + retry behaviour as the main
  * fix path.
  */
-async function askClaudeForTest(prompt: string): Promise<string> {
+async function askClaudeForTest(prompt: string, opts?: { screen?: boolean }): Promise<string> {
   const fixModel = activeFixModel();
   const body = JSON.stringify({
     model: fixModel,
     max_tokens: 4096,
-    messages: [{ role: "user", content: prompt }],
+    messages: [{ role: "user", content: fixScreen.withPreamble(prompt) }],
     ...fixModelExtras(fixModel),
   });
   const res = await anthropicCallWithRetry(body);
@@ -1144,24 +1012,19 @@ async function askClaudeForTest(prompt: string): Promise<string> {
     throw new Error(`AI provider error ${res.status}: ${errSnippet}`);
   }
   const content = res.data.content as Array<{ type: string; text: string }>;
-  return content?.[0]?.text || "";
+  const text = content?.[0]?.text || "";
+  // Generated tests, reviews and annotations have no original to compare with:
+  // any new credential shape withholds the text. Surgical fixes screen against
+  // their own window (they pass screen:false) because the window may already
+  // hold the secret being fixed.
+  if (opts?.screen === false) return text;
+  const screened = screenFixOutput("", text, "");
+  if (!screened.ok) throw fixScreen.screenError(screened.reason || undefined);
+  return text;
 }
 
 async function askClaudeCreate(filePath: string, context: string[]): Promise<string> {
-  const prompt = `You are an expert developer. Generate the COMPLETE contents of a new file.
-
-FILE TO CREATE: ${filePath}
-CONTEXT / REASON:
-${context.map((c, i) => `${i + 1}. ${c}`).join("\n")}
-
-Rules:
-- Return ONLY the file content. No explanations. No markdown code fences.
-- Generate a production-ready file, not a stub.
-- For .gitignore: include standard Node, env, and secret exclusions.
-- For README.md: include project purpose, installation, usage sections.
-- For .env.example: include common env vars with descriptions.
-- For tsconfig.json: use modern strict settings.
-- Follow whatever format the file extension implies.`;
+  const prompt = fixScreen.buildCreatePrompt({ filePath, context });
 
   const fixModel = activeFixModel();
   const body = JSON.stringify({
@@ -1181,6 +1044,8 @@ Rules:
   const content = res.data.content as Array<{ type: string; text: string }>;
   let newFile = content?.[0]?.text || "";
   newFile = newFile.replace(/^```[\w]*\n?/, "").replace(/\n?```$/, "");
+  const screened = screenFixOutput("", newFile, filePath);
+  if (!screened.ok) throw fixScreen.screenError(screened.reason || undefined);
   return newFile;
 }
 
@@ -1288,12 +1153,9 @@ export async function POST(req: NextRequest) {
     // calls ride the customer's own key and the per-tier USD cap is lifted
     // (their budget); the tier token cap stays as runaway protection.
     anthropicApiKey?: string;
-    // Multi-Agent Consensus opt-in (Craig-authorized 2026-06-02). Forensic
-    // ($399) tier only — runs Claude AND GPT-4o in parallel on each
-    // whole-file fix, ships the fix only on agreement, forces human review
-    // (skips the file, surfaces both candidates) on disagreement. Silently
-    // ignored (treated as false) on any other tier or when OPENAI_API_KEY
-    // isn't configured — this is additive, never a hard requirement.
+    // Retired 2026-11-22: GateTest uses one AI provider, so there is no second
+    // model to cross-check against. The field is still read so an old client's
+    // request gets an explicit "not available" note, never a silent success.
     consensus?: boolean;
   };
   try {
@@ -1478,17 +1340,11 @@ export async function POST(req: NextRequest) {
   // by the cap surfaces in the PR comment as advisory.
   const tierForCap = input.tier || "full";
 
-  // Multi-Agent Consensus gate — Forensic ($399) tier opt-in only, and only
-  // when the deployment actually has OPENAI_API_KEY configured. Any other
-  // combination silently falls back to single-agent Claude (never a hard
-  // error) — see askClaudeConsensus() above, resolveConsensusGate() in
-  // lib/consensus-gate.js, and KI #47 in docs/ROADMAP.md.
-  const consensusRequested = input.consensus === true;
-  const { useConsensus, reason: consensusSkipReason } = resolveConsensusGate({
-    consensusRequested,
-    tierIsNuclear: tierForCap === "nuclear",
-    openAiConfigured: isOpenAiConfigured(),
-  });
+  // Consensus was retired (one AI provider). A request that still sets it is
+  // told so in the response (`consensus.skipped`), and the single-agent fix runs.
+  const consensusNote = input.consensus === true
+    ? "consensus is not available: GateTest runs one AI provider, so there is no independent second model to check this fix; the single-model fix ran"
+    : "consensus is not available";
 
   const clusterResult = clusterAndRank(issuesForClustering, { includeWarnings: true });
   const capResult = applyFixCap(clusterResult.clusters, tierForCap);
@@ -1563,11 +1419,10 @@ export async function POST(req: NextRequest) {
   // (repo-url.js, the one definition); a substring of the text never does.
   const parsedRepo = parseHostedRepoUrl(repoUrl);
   if (!parsedRepo) {
-    return NextResponse.json({ error: "Invalid repo URL (expected github.com/<owner>/<repo> or merjax.com/<owner>/<repo>)", code: "repo_url_invalid" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid repo URL (expected merjax.com/<owner>/<repo> or github.com/<owner>/<repo>)", code: "repo_url_invalid" }, { status: 400 });
   }
 
   const { host, owner, repo } = parsedRepo;
-
   // The session was bound to what the URL PARSER says (host/owner/name), the same
   // parse used here. A URL where the two disagree is refused.
   if (paidBinding?.target && (!boundHostMatches(host, paidBinding.target.host) || owner.toLowerCase() !== paidBinding.target.owner || repo.toLowerCase() !== paidBinding.target.name)) {
@@ -1789,11 +1644,6 @@ export async function POST(req: NextRequest) {
     claudeError: string | null;
   };
   const attemptHistoryByFile: Record<string, { attempts: AttemptLog[]; summary: string; success: boolean }> = {};
-
-  // Multi-Agent Consensus reports — one entry per file that ran through
-  // askClaudeConsensus (only when useConsensus is true). Surfaced in the
-  // API response under `consensus.reports`.
-  const consensusReports: Array<{ file: string; agreement: string; confidence: string; report: string }> = [];
 
   // Contextual Grounding — build ONCE before the per-file loop from whatever
   // file contents the caller already passed in (no extra network call). An
@@ -2041,10 +1891,11 @@ export async function POST(req: NextRequest) {
         for (const issue of sortedIssues) {
           const ctx = surgicalFix.extractIssueContext(workingContent, issue.line!, 20);
           let issueOk = false;
+          let screenedReason: string | null = null;
           for (let attempt = 1; attempt <= DEFAULT_MAX_ATTEMPTS; attempt++) {
             const startedAtAttempt = Date.now();
             try {
-              const rawSurgicalPrompt = surgicalFix.buildSurgicalPrompt({
+              const surgical = surgicalFix.buildSurgicalPromptRT({
                 filePath,
                 slice: ctx.slice,
                 startLine: ctx.startLine,
@@ -2053,9 +1904,9 @@ export async function POST(req: NextRequest) {
               });
               // Prepend grounding header so Claude respects project conventions
               // even when it only sees a ±20-line slice of the file.
-              const prompt = conventionsHeader + rawSurgicalPrompt;
-              const claudeText = await askClaudeForTest(prompt);
-              const replacement = surgicalFix.parseReplacementBlock(claudeText);
+              const prompt = (conventionsHeader ? fixScreen.wrapRepoText("repo-conventions", conventionsHeader) + "\n" : "") + surgical.prompt;
+              const claudeText = await askClaudeForTest(prompt, { screen: false });
+              const replacement = fixScreen.restoreOrFail(surgical.restore, surgicalFix.parseReplacementBlock(claudeText));
               const newContent = surgicalFix.spliceReplacement(
                 workingContent,
                 ctx.startLine,
@@ -2070,6 +1921,21 @@ export async function POST(req: NextRequest) {
                 endLine: ctx.endLine,
                 lineEnding: ctx.lineEnding,
               });
+              const screened = v.ok ? screenFixOutput(workingContent, newContent, filePath) : { ok: true };
+              if (!screened.ok) {
+                // A screened-out fix is not retried with the same prompt.
+                surgicalAttempts.push({
+                  attemptNumber: surgicalAttempts.length + 1,
+                  startedAt: startedAtAttempt,
+                  durationMs: Date.now() - startedAtAttempt,
+                  outcome: "validation-fail",
+                  validationReason: screened.reason || "not applied",
+                  qualityIssues: [],
+                  claudeError: null,
+                });
+                screenedReason = screened.reason || "not applied";
+                break;
+              }
               if (!v.ok) {
                 surgicalAttempts.push({
                   attemptNumber: surgicalAttempts.length + 1,
@@ -2108,7 +1974,9 @@ export async function POST(req: NextRequest) {
           }
           if (!issueOk) {
             surgicalOk = false;
-            surgicalFinalReason = `surgical fix failed at line ${issue.line} after ${DEFAULT_MAX_ATTEMPTS} attempts`;
+            surgicalFinalReason = screenedReason
+              ? `surgical fix at line ${issue.line} ${screenedReason}`
+              : `surgical fix failed at line ${issue.line} after ${DEFAULT_MAX_ATTEMPTS} attempts`;
             break;
           }
         }
@@ -2138,17 +2006,8 @@ export async function POST(req: NextRequest) {
       // existing iterative loop, BUT the result is now run through the
       // mutation guard before being accepted.
       //
-      // Multi-Agent Consensus (useConsensus) only applies to this path, not
-      // the surgical (line-numbered) path above — a deliberate scope limit,
-      // not an oversight. See askClaudeConsensus() for why.
-      let lastConsensusResult: ConsensusResult | null = null;
       const loopResult = await attemptFixWithRetries({
-        askClaude: useConsensus
-          ? (currentIssues: string[]) =>
-              askClaudeConsensus(originalContent, filePath, currentIssues, conventionsHeader, (r) => {
-                lastConsensusResult = r;
-              })
-          : (currentIssues: string[]) => askClaude(originalContent, filePath, currentIssues, conventionsHeader),
+        askClaude: (currentIssues: string[]) => askClaude(originalContent, filePath, currentIssues, conventionsHeader),
         validateFix,
         verifyFixQuality,
         originalContent,
@@ -2156,16 +2015,6 @@ export async function POST(req: NextRequest) {
         issues: fileIssueTexts,
         maxAttempts: DEFAULT_MAX_ATTEMPTS,
       });
-
-      if (lastConsensusResult) {
-        const r: ConsensusResult = lastConsensusResult;
-        consensusReports.push({
-          file: filePath,
-          agreement: r.agreement,
-          confidence: r.confidence,
-          report: renderConsensusReport(r),
-        });
-      }
 
       attemptHistoryByFile[filePath] = {
         attempts: loopResult.attempts,
@@ -2311,16 +2160,38 @@ export async function POST(req: NextRequest) {
     });
   }
 
+  // Security-regression screen: a fix that adds an injection, sends the environment to a new
+  // host or removes an auth guard is withheld; a screen that could not run withholds too
+  // (state not_checked, said in the error line and in `securityScreen`). Never a silent pass.
+  const securityWithheld: Array<{ file: string; state: string; reason: string }> = [];
+  for (let i = fixes.length - 1; i >= 0; i -= 1) {
+    const fx = fixes[i];
+    const verdict = await securityScreen.screenSecurityRegressions(fx.original || "", fx.fixed, fx.file);
+    if (verdict.ok) continue;
+    console.warn(`[scan/fix] ${fixScreen.describeScreenForLog(fx.file, { kind: `security-${verdict.state}`, ids: verdict.classes })}`);
+    securityWithheld.push({ file: fx.file, state: verdict.state, reason: verdict.reason || securityScreen.NOT_APPLIED_SECURITY });
+    errors.push(`Rejected ${fx.file}: ${verdict.reason || securityScreen.NOT_APPLIED_SECURITY}`);
+    fixes.splice(i, 1);
+  }
+
   if (fixes.length === 0) {
     const apiDegraded = failedFiles.length > 0 && failedFiles.length === fileEntries.length;
+    // Fixes the model produced and the output check withheld are not "no fixes
+    // could be generated": say what happened, N of M, with the one reason.
+    const withheldByCheck = errors.filter((e) => e.includes(fixScreen.NOT_APPLIED) || e.includes(securityScreen.NOT_APPLIED_SECURITY) || e.includes(securityScreen.NOT_CHECKED_SECURITY)).length;
+    const onlyWithheld = !apiDegraded && skippedForBudget === 0 && withheldByCheck > 0;
     return NextResponse.json({
-      status: apiDegraded ? "api_unavailable" : "no_fixes",
+      status: apiDegraded ? "api_unavailable" : onlyWithheld ? "withheld_by_output_check" : "no_fixes",
       message: apiDegraded
         ? `The AI provider is temporarily degraded — every file failed with a network/TLS error. All ${failedFiles.length} files are queued for retry. Click "Retry Failed" in 1-2 minutes; if the problem persists, the provider is likely having an incident.`
         : skippedForBudget > 0
         ? `All ${skippedForBudget} files skipped — function time budget exhausted before the fix engine could finish. Try again — the second run will typically complete since results cache and retries kick in faster.`
+        : onlyWithheld
+        ? `Fixes were generated for ${withheldByCheck} of ${fileEntries.length} files and withheld by the output check; nothing was committed. ${securityWithheld.length > 0 ? securityWithheld[0].reason : fixScreen.NOT_APPLIED}.`
         : "No fixes could be generated",
       errors,
+      withheldByOutputCheck: withheldByCheck,
+      securityScreen: { withheld: securityWithheld },
       skippedForBudget,
       skippedForAiBudget,
       failedFiles,
@@ -3021,9 +2892,7 @@ export async function POST(req: NextRequest) {
       forensicDiagnosis: forensicSummary
         ? { summary: forensicSummary, path: forensicReportFile }
         : { skipped: true, reason: "tier is not nuclear — per-finding diagnosis + executive summary are $399-tier deliverables" },
-      consensus: useConsensus
-        ? { enabled: true, filesRun: consensusReports.length, reports: consensusReports }
-        : { skipped: true, reason: consensusSkipReason },
+      consensus: { skipped: true, reason: consensusNote },
       grounding: {
         summary: groundingSummary,
         filesUsed: groundingExtract.found.map((f) => f.path),

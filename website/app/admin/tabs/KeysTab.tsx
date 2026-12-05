@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { httpFailure, readJsonRecord as readJsonBody } from "@/app/lib/admin-fetch";
 import { CopyButton } from "../_ui/CopyId";
 import { useAdminStepUp } from "../useAdminStepUp";
 import { EstateKeysPanel } from "./EstateKeysPanel";
@@ -29,22 +30,6 @@ interface NewKeyResult {
   tier_allowed: string;
   rate_limit_per_hour: number;
   plaintext_key: string;
-}
-
-// Parse a JSON body without losing the HTTP status when the body is not JSON.
-async function readJsonBody(res: Response): Promise<Record<string, unknown>> {
-  try {
-    const d = await res.json();
-    return d && typeof d === "object" ? (d as Record<string, unknown>) : {};
-  } catch { /* error-ok — non-JSON body; the caller still reports res.status */
-    return {};
-  }
-}
-
-// "HTTP 503: Database not configured" — status plus the server's own reason.
-function httpFailure(res: Response, data: Record<string, unknown>): string {
-  const reason = data.error || data.message || res.statusText || "no reason given";
-  return `HTTP ${res.status}: ${String(reason)}`;
 }
 
 export function KeysTab() {

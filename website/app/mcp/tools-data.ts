@@ -19,7 +19,7 @@ export const ALL_TOOLS = [
   { name: "list_modules", paid: false, desc: `List all ${siteStats.modules.total} modules with descriptions` },
   { name: "get_badge", paid: false, desc: "Get embeddable README badge for any repo" },
   { name: "scan_url", paid: false, desc: "Quick scan any live URL via hosted API" },
-  { name: "scan_local (quick)", paid: false, desc: `${QUICK_SUITE_MODULES}-module quick scan — syntax, lint, secrets, codeQuality, and more` },
+  { name: "scan_local (quick)", paid: false, desc: `${QUICK_SUITE_MODULES}-module quick suite on your machine (not the hosted Quick Scan tier) — syntax, lint, secrets, codeQuality, and more` },
   // Also free — every local tool is ungated (GATED_TOOLS is empty, 2026-07-23)
   { name: "scan_local (standard/full/smart)", paid: false, desc: `${STANDARD_SUITE_MODULES}-module standard, ${FULL_SUITE_MODULES}-module full, or diff-aware smart scan` },
   { name: "run_module", paid: false, desc: "Run one specific module against a path" },
@@ -41,6 +41,12 @@ export const ALL_TOOLS = [
   { name: "scan_repo", paid: false, desc: "Scan any public git repo via the hosted API" },
   { name: "resolve_stack_trace", paid: false, desc: "Production errors: minified/bundled stack trace → original file:line via source maps" },
   { name: "blame_regression", paid: false, desc: "Production errors: which git commit introduced this line — read-only, ranks candidates across a stack trace" },
+  { name: "sovereign_aibom", paid: false, desc: "Offline CycloneDX 1.6 AI Bill of Materials (AIBOM) inventory for a local repository" },
+  { name: "sovereign_php_audit", paid: false, desc: "Offline PHP/WordPress AST/CFG security audit for SQLi, unauth AJAX, and open REST callbacks" },
+  { name: "sovereign_ide_audit", paid: false, desc: "Offline static provenance and supply-chain malware audit for unpacked IDE extensions" },
+  { name: "sovereign_ci_template", paid: false, desc: "SHA-pinned, zero-egress sovereign verification CI templates for GitHub Actions, GitLab, and Forgejo" },
+  { name: "sovereign_trust_verify", paid: false, desc: "Offline DSSE v1 Ed25519 merge attestation verification against a multi-key trust bundle or public key" },
+  { name: "sovereign_calibrate", paid: false, desc: "Offline deterministic AST/CFG prover calibration with Wilson 95% lower bounds and TP/FP/TN/FN matrices" },
 ];
 
 // Distinct tool count — scan_local appears twice above (quick = free,

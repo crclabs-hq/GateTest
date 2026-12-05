@@ -13,6 +13,7 @@ import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { moduleNameToSlug as moduleToSlug } from "@/app/regulation/catalog";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
 interface PageParams {
@@ -220,16 +221,6 @@ export default async function CwePage({ params }: PageParams) {
       )}
     </main>
   );
-}
-
-function moduleToSlug(name: string): string {
-  return name
-    .replace(/([a-z])([A-Z])/g, "$1-$2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2")
-    .toLowerCase()
-    .replace(/[^a-z0-9-]/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "");
 }
 
 /** The C/C++ memory-safety classes GateTest does not scan for — the

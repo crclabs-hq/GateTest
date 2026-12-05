@@ -1,0 +1,61 @@
+{
+  "id": "tech-dd-license",
+  "version": "1.0.0",
+  "name": "M&A Tech DD & Transitive License Contamination Pack",
+  "description": "Offline M&A technical due-diligence pack: transitive copyleft license contamination with multi-hop paths, CycloneDX 1.6 SBOM/AIBOM, reachable CVEs, AST/CFG deal blockers, and Executive Data-Room Dossier.",
+  "entry": "index.js",
+  "zeroEgress": true,
+  "standingThreshold": 0.95,
+  "requiredCoreParsers": [
+    "js-ts",
+    "php",
+    "python",
+    "lockfile",
+    "cyclonedx"
+  ],
+  "reportTemplates": [
+    "md",
+    "html",
+    "json",
+    "sarif",
+    "cyclonedx"
+  ],
+  "rules": [
+    {
+      "id": "transitive-strong-copyleft",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Blocks strong copyleft licenses (AGPL/GPL/SSPL/EUPL/OSL/CPAL) anywhere in the transitive dependency graph with exact multi-hop paths."
+    },
+    {
+      "id": "incompatible-spdx-license",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Flags weak copyleft or restrictive compound SPDX obligations requiring legal compliance review."
+    },
+    {
+      "id": "missing-package-license",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Flags shipped lockfile dependencies whose declared license is not a valid SPDX identifier or expression (UNLICENSED, SEE LICENSE IN, free text). A license that is absent from the lockfile and not resolvable offline is reported as NOT CHECKED, never here."
+    },
+    {
+      "id": "source-available-license",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Flags shipped dependencies under a valid SPDX id that is source-available rather than an open-source grant (BUSL-1.1, FSL-1.1-MIT, Elastic-2.0, CC-BY-NC, PolyForm)."
+    },
+    {
+      "id": "critical-ast-deal-blocker",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Blocks high-confidence AST/CFG security vulnerabilities across JS/TS, PHP, and Python application code."
+    },
+    {
+      "id": "reachable-advisory-cve",
+      "defaultVerdict": "ADVISORY",
+      "standing": "advisory",
+      "description": "Blocks offline CVE advisories whose vulnerable symbols are directly invoked in non-test application source."
+    }
+  ]
+}

@@ -8,36 +8,16 @@ const { failureDetails } = require('../core/diagnostic');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
-const { isNonUserFacingPage, isEmailTemplate, importedHtmlName, isSpaShell, isImageRenderer, isScriptCarrier } = require('../core/scan-scope');
+const PROPS_SPREAD_RE = /\{\s*\.\.\.\s*(?:props|rest|restProps|otherProps|inputProps|\$\$restProps|attrs)\s*\}/;
+const { isNonUserFacingPage, isEmailTemplate, importedHtmlName, isSpaShell, isImageRenderer, isScriptCarrier, replaceMarkupComments } = require('../core/scan-scope');
 const { maskSource } = require('../core/source-strip');
 const { lineLocator } = require('../core/line-at');
 const { isApiEndpointPath } = require('../core/api-path');
 const { guardBrowser } = require('../core/ssrf-guard');
 const { launchBrowser } = require('../core/browser-launcher');
 
-// Named CSS colors mapped to RGB values
-const NAMED_COLORS = {
-  white: { r: 255, g: 255, b: 255 },
-  black: { r: 0, g: 0, b: 0 },
-  red: { r: 255, g: 0, b: 0 },
-  green: { r: 0, g: 128, b: 0 },
-  blue: { r: 0, g: 0, b: 255 },
-  yellow: { r: 255, g: 255, b: 0 },
-  orange: { r: 255, g: 165, b: 0 },
-  purple: { r: 128, g: 0, b: 128 },
-  gray: { r: 128, g: 128, b: 128 },
-  grey: { r: 128, g: 128, b: 128 },
-  cyan: { r: 0, g: 255, b: 255 },
-  magenta: { r: 255, g: 0, b: 255 },
-  navy: { r: 0, g: 0, b: 128 },
-  teal: { r: 0, g: 128, b: 128 },
-  maroon: { r: 128, g: 0, b: 0 },
-  olive: { r: 128, g: 128, b: 0 },
-  silver: { r: 192, g: 192, b: 192 },
-  lime: { r: 0, g: 255, b: 0 },
-  aqua: { r: 0, g: 255, b: 255 },
-  fuchsia: { r: 255, g: 0, b: 255 },
-};
+const { NAMED_COLORS } = require('./accessibility-colors');
+const { cssHasMotion } = require('./accessibility-motion');
 
 // Reusable fragments/partials/components get their labels and alt text from
 // the page that includes them; a missing attribute THERE is a warning, on a
@@ -252,6 +232,227 @@ function nextDocumentHtmlName(content) {
   return importedHtmlName(content, (pkg) => pkg === 'next/document');
 }
 
+const RAF_CALL_RE = /requestAnimationFrame\s*(?:\?\.)?\s*\(/g;
+const RAF_ALIAS_RE = /(?:const|let|var)\s+([\w$]+)\s*=\s*(?:(?:window|self|globalThis)\s*\.\s*)?requestAnimationFrame\b(?!\s*\??\.?\s*\()/g;
+const NOT_DEF = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'with', 'typeof', 'new', 'await', 'else', 'do']);
+const DEF_STEP_CAP = 4000;
+const AFTER_PARAMS_RE = /\s*(?::[^{};]{0,200})?\{/y;
+const ARROW_TYPE_RE = /\s*(?::[^{};=]{0,200})?=>/y;
+const FN_NAME_RE = /function\s*\*?\s*([\w$]*)\s*\(/g;
+const METHOD_RE = /(?<![\w$.])(?:(?:async|static|get|set)\s+)*([\w$]+)\s*\(/g;
+const ASSIGN_RE = /(?:(?<![\w$.])|(?<=\bthis\.))([\w$]+)\s*(?:(?::[^=;{}()]{0,80})?=(?!=)|:)\s*(?=\(|async\b|function\b|[\w$]+\s*=>|[\w$.]+\s*\()/g;
+const ASSIGN_HEAD_RE = /(?:async\s+)?(?:function\s*\*?\s*[\w$]*\s*(?=\())?/y;
+const ONE_PARAM_ARROW_RE = /[\w$]+\s*=>/y;
+// `name = useCallback(() => ...)`, `useMemo(`, `wrapper(function...)`: the function is the first argument. Scheduling and iteration calls are not wrappers.
+const WRAP_CALL_RE = /([\w$.]+)\s*\(\s*/y;
+const NOT_WRAPPER_RE = /(?:^|\.)(?:requestAnimationFrame|setTimeout|setInterval|setImmediate|queueMicrotask|then|catch|finally|forEach|map|filter|reduce|some|every|find|addEventListener)$/;
+
+/** Matching-bracket table for the masked text, built in one pass. */
+function bracketTable(text) {
+  const match = new Int32Array(text.length).fill(-1);
+  const stack = [];
+  const closes = { ')': '(', ']': '[', '}': '{' };
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 40 || c === 91 || c === 123) stack.push(i);
+    else if (c === 41 || c === 93 || c === 125) {
+      const top = stack.length ? stack[stack.length - 1] : -1;
+      if (top >= 0 && text[top] === closes[text[i]]) { stack.pop(); match[top] = i; match[i] = top; }
+    }
+  }
+  return match;
+}
+
+/** [start, end] of a function body given where its parameter list opens. */
+function bodyAfterParams(text, match, paren) {
+  const close = match[paren];
+  if (close < 0) return null;
+  AFTER_PARAMS_RE.lastIndex = close + 1;
+  const m = AFTER_PARAMS_RE.exec(text);
+  if (!m) return null;
+  const open = close + 1 + m[0].length - 1;
+  return [open, match[open] < 0 ? text.length : match[open]];
+}
+
+/** Span of an arrow's body starting after `=>` at `from`. */
+function arrowBody(text, match, from) {
+  let i = from;
+  while (i < text.length && /\s/.test(text[i])) i++;
+  if (text[i] === '{') return [i, match[i] < 0 ? text.length : match[i]];
+  const start = i;
+  for (let steps = 0; i < text.length && steps < DEF_STEP_CAP; steps++) {
+    const c = text[i];
+    if ((c === '(' || c === '[' || c === '{') && match[i] >= 0) i = match[i] + 1;
+    else if (c === ')' || c === ']' || c === '}' || c === ';' || c === ',' || c === '\n') break;
+    else i++;
+  }
+  return [start, i];
+}
+
+/** Every named function/method/arrow body: {name, start, end}. */
+function collectDefs(text, match) {
+  const defs = [];
+  const add = (name, span) => { if (span && name && !NOT_DEF.has(name)) defs.push({ name, start: span[0], end: span[1] }); };
+  let m;
+  for (const re of [FN_NAME_RE, METHOD_RE]) {
+    re.lastIndex = 0;
+    while ((m = re.exec(text)) !== null) add(m[1], bodyAfterParams(text, match, m.index + m[0].length - 1));
+  }
+  const fnSpan = (i) => {
+    ASSIGN_HEAD_RE.lastIndex = i;
+    i += ASSIGN_HEAD_RE.exec(text)[0].length;
+    if (text[i] === '(' && match[i] >= 0) {
+      ARROW_TYPE_RE.lastIndex = match[i] + 1;
+      const a = ARROW_TYPE_RE.exec(text);
+      return a ? arrowBody(text, match, match[i] + 1 + a[0].length) : bodyAfterParams(text, match, i);
+    }
+    ONE_PARAM_ARROW_RE.lastIndex = i;
+    const a = ONE_PARAM_ARROW_RE.exec(text);
+    return a ? arrowBody(text, match, i + a[0].length) : null;
+  };
+  ASSIGN_RE.lastIndex = 0;
+  while ((m = ASSIGN_RE.exec(text)) !== null) {
+    const i = m.index + m[0].length;
+    let span = fnSpan(i);
+    if (!span) {
+      WRAP_CALL_RE.lastIndex = i;
+      const w = WRAP_CALL_RE.exec(text);
+      if (w && !NOT_WRAPPER_RE.test(w[1])) span = fnSpan(i + w[0].length);
+    }
+    add(m[1], span);
+  }
+  defs.sort((x, y) => x.start - y.start || y.end - x.end);
+  const out = [];
+  const stack = [];
+  for (const d of defs) {
+    const prev = out[out.length - 1];
+    if (prev && prev.name === d.name && prev.start === d.start && prev.end === d.end) continue; // FN_NAME_RE and METHOD_RE both see `function f(`
+    while (stack.length && stack[stack.length - 1].end <= d.start) stack.pop();
+    d.id = out.length;
+    d.parent = stack.length ? stack[stack.length - 1].id : -1;
+    d.depth = stack.length;
+    out.push(d);
+    stack.push(d);
+  }
+  return out;
+}
+
+/** Visit sorted positions with the stack of named bodies that contain each. */
+function sweep(defs, positions, visit) {
+  const stack = [];
+  let d = 0;
+  for (const p of positions) {
+    while (d < defs.length && defs[d].start <= p.at) {
+      // A def that ended before this one starts is a sibling, not an ancestor: drop it first, or it
+      // would sit under the new top and be read as an enclosing function (Rail.tsx: `measure` beside `onScroll`).
+      while (stack.length && stack[stack.length - 1].end <= defs[d].start) stack.pop();
+      stack.push(defs[d++]);
+    }
+    while (stack.length && stack[stack.length - 1].end <= p.at) stack.pop();
+    visit(p, stack);
+  }
+}
+
+/** Strongly connected component id per node (iterative Tarjan). */
+function components(adj) {
+  const index = new Map(); const low = new Map(); const comp = new Map();
+  const onStack = new Set(); const st = []; let counter = 0; let cid = 0;
+  for (const root of adj.keys()) {
+    if (index.has(root)) continue;
+    const work = [[root, adj.get(root)[Symbol.iterator]()]];
+    index.set(root, counter); low.set(root, counter++); st.push(root); onStack.add(root);
+    while (work.length) {
+      const [v, it] = work[work.length - 1];
+      const nx = it.next();
+      if (!nx.done) {
+        const w = nx.value;
+        if (!index.has(w)) {
+          index.set(w, counter); low.set(w, counter++); st.push(w); onStack.add(w);
+          work.push([w, adj.get(w)[Symbol.iterator]()]);
+        } else if (onStack.has(w)) low.set(v, Math.min(low.get(v), index.get(w)));
+      } else {
+        work.pop();
+        if (work.length) { const u = work[work.length - 1][0]; low.set(u, Math.min(low.get(u), low.get(v))); }
+        if (low.get(v) === index.get(v)) {
+          let w;
+          do { w = st.pop(); onStack.delete(w); comp.set(w, cid); } while (w !== v);
+          cid++;
+        }
+      }
+    }
+  }
+  return comp;
+}
+
+function rafSites(masked, match) {
+  const names = [];
+  let a;
+  RAF_ALIAS_RE.lastIndex = 0;
+  while ((a = RAF_ALIAS_RE.exec(masked)) !== null) names.push(a[1].replace(/\$/g, '\\$'));
+  const re = names.length
+    ? new RegExp(`${RAF_CALL_RE.source}|(?<![\\w$.])(?:${names.join('|')})\\s*\\(`, 'g') : RAF_CALL_RE;
+  const sites = [];
+  let m;
+  re.lastIndex = 0;
+  while ((m = re.exec(masked)) !== null) {
+    const open = m.index + m[0].length - 1;
+    sites.push({ at: m.index, open, close: match[open] < 0 ? masked.length : match[open] });
+  }
+  return sites;
+}
+
+/**
+ * True when masked JS source holds a real requestAnimationFrame loop: a rAF
+ * call whose callback leads back, by reference, to a function that contains
+ * that call (`function tick(){ rAF(tick) }`, `animate(){ rAF(() => this.animate()) }`,
+ * `function a(){ b() } function b(){ rAF(a) }`). A nested rAF on its own
+ * (the double-rAF idiom) or a callback that only schedules once is not a loop.
+ * Linear: one bracket table, one sweep per pass, one component pass.
+ */
+function hasRafLoop(masked) {
+  const match = bracketTable(masked);
+  const sites = rafSites(masked, match);
+  if (sites.length === 0) return false;
+  const defs = collectDefs(masked, match);
+  // A name means the def declared in the nearest enclosing scope that has one, never any def that shares the
+  // name elsewhere in the file (`const tick` in two components are two functions).
+  const scopes = new Map();
+  for (const d of defs) scopes.set(`${d.parent}\u0000${d.name}`, d.id);
+  const resolve = (name, stack) => {
+    for (let k = stack.length - 1, n = 0; k >= 0 && n < 64; k--, n++) {
+      const id = scopes.get(`${stack[k].id}\u0000${name}`);
+      if (id !== undefined) return id;
+    }
+    const top = scopes.get(`-1\u0000${name}`);
+    return top === undefined ? -1 : top;
+  };
+  const defNames = new Set(defs.map((d) => d.name));
+  const refs = [];
+  const idRe = /[A-Za-z_$][\w$]*/g;
+  let m;
+  while ((m = idRe.exec(masked)) !== null) if (defNames.has(m[0])) refs.push({ at: m.index, name: m[0], to: -1 });
+  const adj = new Map(defs.map((d) => [d.id, new Set()]));
+  sweep(defs, refs, (r, stack) => {
+    r.to = resolve(r.name, stack);
+    if (stack.length && r.to >= 0) adj.get(stack[stack.length - 1].id).add(r.to);
+  });
+  const comp = components(adj);
+  const refStart = (pos) => {
+    let lo = 0; let hi = refs.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (refs[mid].at < pos) lo = mid + 1; else hi = mid; }
+    return lo;
+  };
+  let found = false;
+  sweep(defs, sites, (s, stack) => {
+    if (found || stack.length === 0) return;
+    const ids = new Set(stack.slice(-8).map((d) => comp.get(d.id)));
+    for (let k = refStart(s.open); k < refs.length && refs[k].at < s.close; k++) {
+      if (refs[k].to >= 0 && ids.has(comp.get(refs[k].to))) { found = true; return; }
+    }
+  });
+  return found;
+}
+
 class AccessibilityModule extends BaseModule {
   constructor() {
     super('accessibility', 'Accessibility (WCAG 2.2, AA + AAA-aligned) Audit');
@@ -445,6 +646,11 @@ class AccessibilityModule extends BaseModule {
       // overrun as a defect in the customer's page is the bug e530232d fixed
       // for the live-browser checks; this is the static-parse version of it.
       if (attrs.includes('<')) continue;
+      // The template engine splices this tag's attribute set in (`<img src=…
+      // {{ rendition.attrs }}>`, wagtail: the rendition's attrs carry alt):
+      // alt is written where the template renders it, so its absence here is
+      // unobserved. One definition: the form-label check's _splicesAttributes.
+      if (this._splicesAttributes(attrs)) continue;
       if (!/\balt\s*=/i.test(attrs)) {
         result.addCheck(`a11y:img-alt:${relPath}`, false, {
           ...(FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/')) ? { severity: 'warning' } : {}),
@@ -549,8 +755,7 @@ class AccessibilityModule extends BaseModule {
     // comments: `accept="image/*"` mid-line must not open a "comment".
     // Newlines are kept so line numbers stay true.
     const isScript = /\.(?:[cm]?[jt]sx?)$/i.test(relPath);
-    const contentNoComments = content
-      .replace(/<!--[\s\S]*?-->|\{\s*\/\*(?:(?!\*\/)[\s\S])*\*\/\s*\}/g, (m) => m.replace(/[^\n]/g, ' '))
+    const contentNoComments = replaceMarkupComments(content, (m) => m.replace(/[^\n]/g, ' '))
       .replace(isScript ? /^[ \t]*\/\*[\s\S]*?\*\/|^[ \t]*\/\/[^\n]*/gm : /(?!)/g, (m) => m.replace(/[^\n]/g, ' '))
       // A code SAMPLE held in a top-level `const EXAMPLE = \`…\`;` is a
       // string a docs page prints, not markup it renders (Tallrig
@@ -627,7 +832,12 @@ class AccessibilityModule extends BaseModule {
 
       const wrapper = !isComponent && literalId
         ? this._wrapperLabelsId(contentNoComments.slice(Math.max(0, pos - 1500), pos), literalId, content, ctx) : null;
-      const hasLabel = isNestedInLabel || hasLabelProp || inLabelledRenderProp || wrapper === 'labelled' ||
+      // A generic input primitive (`<input {...props} />`) forwards its
+      // caller's attributes, aria-label / id included: the label is supplied
+      // where the primitive is used, not defined here. Only a spread of a
+      // props-shaped identifier counts, never `{...register('x')}`.
+      const forwardsProps = !isComponent && PROPS_SPREAD_RE.test(snippet);
+      const hasLabel = isNestedInLabel || hasLabelProp || inLabelledRenderProp || forwardsProps || wrapper === 'labelled' ||
                        /aria-label\s*[={]/i.test(snippet) ||
                        /aria-labelledby\s*[={]/i.test(snippet) ||
                        // A native control's title is its accessible name of last
@@ -889,7 +1099,7 @@ class AccessibilityModule extends BaseModule {
     // No space before = so we don't match TypeScript type declarations like
     // `type Role = "user"` which the case-insensitive flag would otherwise
     // turn into a false-positive "role = user".
-    const roleRegex = /\brole=["'](\w+)["']/gi;
+    const roleRegex = /(?<![\w-])role=["'](\w+)["']/gi;
     // WAI-ARIA 1.2 concrete roles (+ `comment`). The abstract roles (command,
     // composite, input, landmark, range, roletype, section, sectionhead,
     // select, structure, widget, window) are deliberately absent: authors
@@ -997,6 +1207,8 @@ class AccessibilityModule extends BaseModule {
     // popup_response.html closes itself) — has no landmarks in the file to
     // audit; whatever it shows is rendered at runtime (as an SPA shell's).
     if (isScriptCarrier(content)) return;
+    // An e-mail template is read by a mail client, which has no landmarks.
+    if (isEmailTemplate(String(relPath).replace(/\\/g, '/'), content)) return;
 
     const landmarks = ['<main', 'role="main"', '<nav', 'role="navigation"'];
     const hasMain = landmarks.slice(0, 2).some(l => content.includes(l));
@@ -1029,15 +1241,15 @@ class AccessibilityModule extends BaseModule {
 
   _checkReducedMotion(relPath, content, result, ctx) {
     // Check JS for animation loops without prefers-reduced-motion check.
-    // A single requestAnimationFrame call is often a one-shot DOM operation
-    // (e.g. focusing an input on the next paint) — only flag when rAF is
-    // called more than once (suggesting an animation loop) or when the file
-    // also calls .animate().
-    const rafCount = (content.match(/requestAnimationFrame/g) || []).length;
+    // A requestAnimationFrame call is often a one-shot DOM operation (focus an
+    // input, set scrollLeft once on the next paint). Only a LOOP animates: a
+    // rAF whose callback reschedules rAF. Mentions in typeof guards, comments
+    // and strings are not calls (masked). Also flag a file that calls .animate().
+    const rafLoop = hasRafLoop(maskSource(content, relPath));
     // Tokens, not substrings: `commitsBetween.length` contains "tween."
     // (Gluecron src/routes/compare.tsx, 2026-10-03).
     const hasAnimate = /\.animate\s*\(|(?<![\w$])(?:gsap|tween|TWEEN)\s*\./.test(content);
-    if ((rafCount > 1 || hasAnimate) && !content.includes('prefers-reduced-motion')
+    if ((rafLoop || hasAnimate) && !content.includes('prefers-reduced-motion')
       && !hasReducedMotionHookGuard(content, relPath, ctx)) {
       result.addCheck(`a11y:reduced-motion-js:${relPath}`, false, {
         file: relPath,
@@ -1081,8 +1293,7 @@ class AccessibilityModule extends BaseModule {
   }
 
   _checkCssReducedMotion(relPath, content, result) {
-    if ((content.includes('animation') || content.includes('transition')) &&
-        !content.includes('prefers-reduced-motion')) {
+    if (!content.includes('prefers-reduced-motion') && cssHasMotion(content)) {
       result.addCheck(`a11y:reduced-motion-css:${relPath}`, false, {
         severity: 'warning',
         file: relPath,

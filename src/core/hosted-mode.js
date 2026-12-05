@@ -29,6 +29,7 @@
 
 'use strict';
 
+const os = require('os');
 const path = require('path');
 
 const ENGINE_ROOT = path.resolve(__dirname, '..', '..');
@@ -250,9 +251,12 @@ function assertHostedExec(fileOrCommand, args) {
  * config (`core.fsmonitor`, `diff.external`), GIT_DIR / GIT_WORK_TREE /
  * GIT_INDEX_FILE point git at another repository. Nothing in the scanned
  * workspace can set the box's environment, but a hosted scan must not depend
- * on the operator's shell being clean either. The one variable we set is
- * GIT_TERMINAL_PROMPT=0 (never wait on a credential prompt). Case-folded: a
- * Windows environment is case-insensitive. Returns a copy; `env` is untouched.
+ * on the operator's shell being clean either. The variables we pin ourselves
+ * are GIT_TERMINAL_PROMPT=0 (never wait on a credential prompt),
+ * GIT_CONFIG_NOSYSTEM=1 (never read /etc/gitconfig), and
+ * GIT_CONFIG_GLOBAL=os.devNull (never read ~/.gitconfig or XDG git config;
+ * GT-F.261 / KI 197). Case-folded: a Windows environment is case-insensitive.
+ * Returns a copy; `env` is untouched.
  */
 function hostedGitEnv(env = process.env) {
   const clean = {};
@@ -260,6 +264,8 @@ function hostedGitEnv(env = process.env) {
     if (!/^git_/i.test(key)) clean[key] = value;
   }
   clean.GIT_TERMINAL_PROMPT = '0';
+  clean.GIT_CONFIG_NOSYSTEM = '1';
+  clean.GIT_CONFIG_GLOBAL = os.devNull;
   return clean;
 }
 
@@ -280,8 +286,49 @@ function gitSync(args, options = {}) {
   return require('child_process').execFileSync('git', args, execOptions);
 }
 
+/**
+ * Modules a hosted scan never runs, because each executes the scanned project's
+ * own tests, config or tooling. The hosted runner (website/app/lib/cli-engine-runner.js)
+ * skips them and the standalone App server (src/app-scan-child.js) skips the same
+ * set; tests/app-server-hosted-mode.test.js pins the two lists equal.
+ */
+const HOSTED_UNSAFE_MODULES = Object.freeze(['mutation', 'chaos', 'unitTests', 'integrationTests', 'e2e', 'lint']);
+
+const HOSTED_ENV_KEEP = /^(PATH|LANG|LANGUAGE|TZ|LC_[A-Z_]+)$/;
+
+/** PATH without empty or relative entries ('', '.', 'bin', './x'): those resolve against the scanned tree's working directory. */
+function absolutePathOnly(value) {
+  return value.split(path.delimiter).filter((d) => d !== '' && path.isAbsolute(d)).join(path.delimiter);
+}
+
+/**
+ * The ALLOW-LIST environment of a child that touches a repository we do not
+ * control: PATH, the locale, a private HOME and TMPDIR, and the explicit
+ * `extra` variables, and nothing else (no tokens, API keys, database URLs,
+ * SSH_AUTH_SOCK, NODE_OPTIONS, npm_config_*, GIT_*). `passthrough` names
+ * extra ambient variables a caller needs (a proxy, a CA bundle).
+ *
+ * @param {NodeJS.ProcessEnv} base
+ * @param {{home: string, tmp?: string, extra?: object, passthrough?: string[]}} o
+ */
+function hostedScanEnv(base, o) {
+  const src = base || {};
+  const env = {};
+  for (const [k, v] of Object.entries(src)) {
+    if (v !== undefined && (HOSTED_ENV_KEEP.test(k) || (o.passthrough || []).includes(k))) env[k] = v;
+  }
+  if (typeof env.PATH === 'string') env.PATH = absolutePathOnly(env.PATH);
+  env.HOME = o.home;
+  env.USERPROFILE = o.home;
+  env.XDG_CONFIG_HOME = o.home;
+  env.TMPDIR = o.tmp || o.home;
+  return { ...env, ...(o.extra || {}) };
+}
+
 module.exports = {
   isHosted,
+  HOSTED_UNSAFE_MODULES,
+  hostedScanEnv,
   hostedGitEnv,
   gitSync,
   hostedNotCheckedReason,

@@ -18,6 +18,9 @@
  */
 'use strict';
 
+const { parseBunLock } = require('../lockfiles/bun-lock');
+const { parseJsonText } = require('../json-text');
+
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function normName(ecosystem, name) {
@@ -106,14 +109,11 @@ function yarnLock(text) {
   return found;
 }
 
-/** bun.lock (text, JSONC): each `"key": ["name@version", ...]` line in `packages`. */
+/** bun.lock (text, JSONC): read by the one reader; unreadable text is not checked, never empty. */
 function bunLock(text) {
-  const found = [];
-  for (const line of text.split(/\r?\n/)) {
-    const m = /^\s+"[^"]+":\s*\["((?:@[^/"@]+\/)?[^@"]+)@([^"]+)"/.exec(line);
-    if (m) found.push(out('npm', m[1], m[2]));
-  }
-  return found;
+  const lock = parseBunLock(text);
+  if (!lock.ok) throw new Error(lock.reason);
+  return lock.packages.map((p) => out('npm', p.name, p.version));
 }
 
 function pnpmLock(text) {
@@ -124,7 +124,10 @@ function pnpmLock(text) {
     if (top) { section = top[1]; continue; }
     if (section !== 'packages' && section !== 'snapshots') continue;
     const m = /^ {2}'?\/?((?:@[^/@\s']+\/)?[^/@\s':]+)[@/]([^:'\s(]+)/.exec(line);
-    if (m) found.push(out('npm', m[1], m[2]));
+    if (m) { found.push(out('npm', m[1], m[2])); continue; }
+    // `resolution: {integrity: sha512-...}` belongs to the package key above it: carried into SBOM hashes.
+    const r = /^ {4}resolution:\s*\{[^}]*\bintegrity:\s*['"]?([^,}'"\s]+)/.exec(line);
+    if (r && found.length > 0 && !found[found.length - 1].integrity) found[found.length - 1].integrity = r[1];
   }
   return found;
 }
@@ -189,7 +192,7 @@ function lockfilePackages(file, text) {
 /* ---------------------------------------------------------------- manifest name extraction */
 
 function npmManifest(content) {
-  const pkg = JSON.parse(content);
+  const pkg = parseJsonText(content);
   const found = [];
   for (const b of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
     for (const [n, spec] of Object.entries(pkg[b] || {})) found.push({ ...out('npm', n, String(spec)), block: b });
@@ -198,7 +201,7 @@ function npmManifest(content) {
 }
 
 function composerManifest(content) {
-  const pkg = JSON.parse(content);
+  const pkg = parseJsonText(content);
   const found = [];
   for (const b of ['require', 'require-dev']) {
     for (const [n, spec] of Object.entries(pkg[b] || {})) if (n.includes('/')) found.push({ ...out('packagist', n, String(spec)), block: b });

@@ -31,7 +31,7 @@
 //   - Code identifiers (`claudeCompliance` is a module id and renaming it
 //     changes finding ids; `askClaude`, `anthropicApiUrl`, …) and file names
 //     (`CLAUDE.md`, `.claude/`). These are stripped as tokens, not prose.
-//   - Legal documents (privacy, DPA, terms, trust) name the sub-processors.
+//   - Legal documents (privacy, DPA, terms) name the sub-processors; /trust renders the list from legal/_facts and keeps prose neutral.
 //     That is a disclosure obligation, so those files are out of this guard.
 //
 // Anything else — "powered by Claude", "Sonnet 5 everywhere else", "Fable on
@@ -121,7 +121,7 @@ const EXCLUDE = [
   /^website\/app\/api\//,            // route internals (identifiers, upstream calls); customer-facing messages are covered by the tests below
   /^website\/app\/admin\//,          // admin-only UI behind auth
   /^website\/app\/legal\//,          // sub-processor disclosures must name vendors
-  /^website\/app\/trust\//,          // same — trust centre lists the sub-processors
+  // /trust is scanned (2026-11-22): its prose is neutral; only the sub-processor lookup key is allowed (FILE_ALLOW)
   /^website\/app\/data\/changelog\.json$/, // commit titles — history, out of scope
   /\.(png|jpg|jpeg|ico|svg|woff2?|lock)$/,
 ];
@@ -174,6 +174,7 @@ const FILE_ALLOW = {
   'src/core/direct-repair.js': ["'claude'"],
   // The doctor's live key probe sends a request value; it is never printed.
   'src/core/doctor.js': ["'claude-sonnet-5'"],
+  'website/app/trust/trust-content-2.ts': ['vendor("Anthropic")'],
 };
 
 function allowFor(rel) {
@@ -370,17 +371,17 @@ describe('customer-facing API messages are vendor-neutral', () => {
     // Required-missing comes from env-catalogue ready() (admin PR #6: one definition of Ready, shared with /admin/health).
     assert.ok(src.includes('const verdict = catalogue.ready(process.env as Record<string, string | undefined>);'));
     assert.ok(src.includes('const missing = verdict.missing.map((v) => ({ name: publicName(v.name), why: v.why }));'));
-    assert.ok(src.includes('const importantMissing = IMPORTANT.filter((v) => !isSet(v.name)).map((v) => ({ name: publicName(v.name), why: v.why }));'));
+    assert.ok(src.includes('const importantMissing = IMPORTANT.filter((v) => !isSet(v.name)).map((v) => ({ name: publicName(v.name), why: v.why, function: catalogue.functionOf(v.name) }));'));
     assert.ok(src.includes('const optionalMissing = OPTIONAL.filter((n) => !isSet(n)).map(publicName);'));
     // The entry itself survives (readiness probe + marketplace preflight still fail on it) — only the name is neutral.
     assert.match(src, /missing_required: missing\.map\(\(v\) => \(\{ name: v\.name, why: v\.why \}\)\)/);
     // invalid_placeholders carries names too: it goes through the same namer.
-    assert.match(src, /invalid_placeholders: placeholders\.map\(\(p: \{ name: string; reason: string \}\) => \(\{ \.\.\.p, name: publicName\(p\.name\) \}\)\)/);
+    assert.match(src, /invalid_placeholders: placeholders\.map\(\(p: \{ name: string; reason: string \}\) => \(\{ \.\.\.p, name: publicName\(p\.name\), function: catalogue\.functionOf\(p\.name\) \}\)\)/);
   });
 
   it('every vendor-named catalogue variable has a vendor-neutral console id that /admin/secrets/<id> resolves', () => {
     const catalogue = require(path.join(ROOT, 'website', 'app', 'lib', 'env-catalogue.js'));
-    const names = [...catalogue.catalogueEntries().map((e) => e.name), 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY'];
+    const names = [...catalogue.catalogueEntries().map((e) => e.name), 'ANTHROPIC_API_KEY'];
     for (const n of names) {
       const id = catalogue.catalogueId(n);
       assert.doesNotMatch(id, /ANTHROPIC|OPENAI|CLAUDE/i, `${n} → ${id}`);

@@ -115,7 +115,7 @@ export default function DevelopersPage() {
       <Section wrap={false}>
         <div className="v2-wrap">
           <Hero
-            kicker={`${modules} modules · ${REPO_SCAN_TIER_COUNT} scan tiers · ${SUBSCRIPTION_TIER_COUNT} subscriptions`}
+            kicker={`${modules} modules · ${REPO_SCAN_TIER_COUNT} scan tiers · ${SUBSCRIPTION_PLAN_COUNT} subscriptions`}
             title={<>The QA gate your CI is missing.</>}
             lede="GateTest catches the bug patterns that slip through code review — race conditions, money stored in floats, secrets past rotation, async-iteration footguns, CI supply-chain vectors. One gate. Real findings. Auto-fix PRs on the fix tiers."
             actions={

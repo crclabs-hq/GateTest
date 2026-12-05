@@ -44,10 +44,6 @@ export function cookieHeader(token: string): string {
   return `${CONSOLE_COOKIE}=${token}; Max-Age=${ABSOLUTE_MS / 1000}; Path=/; HttpOnly; Secure; SameSite=Strict`;
 }
 
-export function clearCookieHeader(): string {
-  return `${CONSOLE_COOKIE}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict`;
-}
-
 /** Open a session. The token is returned once and never stored. */
 export async function createSession(
   sql: Sql,

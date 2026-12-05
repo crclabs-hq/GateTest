@@ -183,7 +183,8 @@ function conditionOperand(s, p, endP) {
   const { text } = s;
   const lo = Math.max(0, p - STMT_LOOKBACK);
   const win = text.slice(lo, p);
-  const re = /\b(?:if|while)\s*\(/g;
+  // `Boolean(a || process.env.X)` coerces to a flag: unset reads as false.
+  const re = /\b(?:if|while|Boolean)\s*\(/g;
   let found = null;
   let m;
   while ((m = re.exec(win)) !== null) {
@@ -202,6 +203,7 @@ function conditionOperand(s, p, endP) {
   if (lead !== '' && !/(?:&&|\|\||\?\?|!)$/.test(lead)) return false;
   let k = endP;
   while (k < found.close && /\s/.test(text[k])) k += 1;
+  if (text[k] === ',') { k += 1; while (k < found.close && /\s/.test(text[k])) k += 1; } // prettier's trailing comma
   return k === found.close || /^(?:&&|\|\||\?\?)/.test(text.slice(k, k + 2));
 }
 

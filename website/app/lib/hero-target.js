@@ -17,6 +17,8 @@
  * on plain Node with no TypeScript loader and nothing to skip.
  */
 
+const { classifyRepoInput, REASON_TEXT: SCORE_REASONS } = require('../score/parse-repo');
+
 const GITHUB_HOSTS = new Set(['github.com', 'www.github.com']);
 // Repository URLs on git hosts the free scan cannot read yet. Their home
 // pages are still websites and go to /web like any other.
@@ -47,9 +49,9 @@ function repoTarget(owner, repo) {
   return { kind: 'repo', target: url, href: `/playground?repo=${encodeURIComponent(url)}` };
 }
 
-/** @param {keyof typeof REASONS} code */
-function invalid(code) {
-  return { kind: 'invalid', code, reason: REASONS[code] };
+/** @param {keyof typeof REASONS} code @param {string} [reason] a more specific sentence than the code's own */
+function invalid(code, reason) {
+  return { kind: 'invalid', code, reason: reason || REASONS[code] };
 }
 
 /**
@@ -84,7 +86,39 @@ function heroTarget(raw) {
   return { kind: 'site', target: url.href, href: `/web?url=${encodeURIComponent(url.href)}` };
 }
 
+// A Merjax (or legacy gluecron.com) address anywhere in what was typed. (retired-ok: legacy host)
+const MERJAX_ADDRESS = /(^|\/\/|@)(www\.)?(merjax|gluecron)\.com([/:]|$)/i; // retired-ok: legacy host addresses still accepted
+
+/**
+ * The hero's host chooser (Merjax first, GitHub second) on top of `heroTarget`.
+ *
+ * What the hosted free scan can read is GitHub only: a Merjax repository is
+ * refused by /api/playground/scan (it needs sign-in). What works for a Merjax
+ * repository today is the score lookup (/score/<owner>/<repo>?host=merjax.com,
+ * which answers from scan history, parse-repo.js decides), so a Merjax address
+ * goes there and says so. Nothing here starts a scan of a Merjax repository.
+ *
+ *   a Merjax address, or "owner/repo" with `host` = 'merjax' -> { kind: 'merjax-score', href }
+ *   everything else                                           -> heroTarget(raw), unchanged
+ *
+ * `heroTarget` itself still refuses Merjax addresses (the playground depends on that).
+ *
+ * @param {unknown} raw what the visitor typed
+ * @param {'merjax' | 'github'} [host] which chooser option is selected; bare "owner/repo" means this host
+ * @returns {{ kind: 'merjax-score', target: string, href: string, owner: string, repo: string } | ReturnType<typeof heroTarget>}
+ */
+function heroTargetFor(raw, host = 'github') {
+  const text = String(raw == null ? '' : raw).trim();
+  const bare = host === 'merjax' && SHORTHAND.test(text);
+  if (!bare && !MERJAX_ADDRESS.test(text)) return heroTarget(text);
+  const r = classifyRepoInput(bare ? `merjax.com/${text}` : text);
+  if (r.ok && r.host === 'merjax.com') {
+    return { kind: 'merjax-score', target: `https://merjax.com/${r.owner}/${r.repo}`, href: r.href, owner: r.owner, repo: r.repo };
+  }
+  return invalid('repo-missing', r.ok ? undefined : SCORE_REASONS[r.reason]);
+}
+
 /** Public examples shown as chips under the box. Each one starts a scan. */
 const HERO_EXAMPLES = Object.freeze(['expressjs/express', 'https://example.com']);
 
-module.exports = { heroTarget, HERO_EXAMPLES, REASONS };
+module.exports = { heroTarget, heroTargetFor, HERO_EXAMPLES, REASONS };

@@ -41,31 +41,17 @@
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const crypto = require('crypto');
-const { defaultBranchName } = require('./diff-scope');
+const { defaultBranchName, BASE_SOURCES, baseSourceName } = require('./diff-scope');
 const { merjaxEnv } = require('./git-host-config');
 const { resendUndeliveredVerdict, validEventId } = require('./gluecron-callback');
+const { duplicateAnswer } = require('./events-push-duplicate');
 const { findPullRequestForHead, isRerequest } = require('./scan-pr-lookup');
-const { SUPERSEDES_MAX_LEN, QUEUE_REASON_MAX_LEN } = require('./scan-queue-store');
+const { SUPERSEDES_MAX_LEN, QUEUE_REASON_MAX_LEN, MERGE_GATE_REASON } = require('./scan-queue-store');
+const { safeEqual } = require('./github-signature');
 
 // Backpressure threshold. Above this queue depth we 429.
 const QUEUE_FULL_THRESHOLD = 500;
 const RETRY_AFTER_SECONDS = 30;
-
-/**
- * Timing-safe compare of two equal-length strings. Returns false on
- * length mismatch or missing inputs — never throws.
- */
-function safeEqual(a, b) {
-  if (!a || !b) return false;
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  try {
-    return crypto.timingSafeEqual(bufA, bufB);
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Verify the X-Signal-Signature header against the raw body using
@@ -102,9 +88,10 @@ function verifyBearer(headerValue, secret) {
  * as Gluecron's own scheme (gluecron-com-78, PR #5624): the version tag,
  * repository, ref, sha, baseSha-or-empty, mode — joined with a newline.
  */
-/** The queue row's metadata: the sender's own eventId, the default branch and the reason it stated, when valid. */
-function queueMetadata(sentEventId, defaultBranch, reason) {
+/** The queue row's metadata: the sender's own eventId, the default branch, the reason and the base's source it stated, when valid. */
+function queueMetadata(sentEventId, defaultBranch, reason, baseSource) {
   const meta = {};
+  if (baseSource && baseSource !== BASE_SOURCES.UNKNOWN) meta.baseSource = baseSource;
   if (validEventId(sentEventId)) meta.eventId = sentEventId;
   if (defaultBranch) meta.defaultBranch = defaultBranch;
   if (reason) meta.reason = reason;
@@ -149,6 +136,7 @@ function normaliseLegacyPayload(parsed) {
     legacyShape: true,
     ...(parsed.defaultBranch !== undefined ? { defaultBranch: parsed.defaultBranch } : {}),
     ...(parsed.reason !== undefined ? { reason: parsed.reason } : {}),
+    ...(parsed.baseSource !== undefined ? { baseSource: parsed.baseSource } : {}),
     ...(parsed.supersedes !== undefined ? { supersedes: parsed.supersedes } : {}),
   };
 }
@@ -237,6 +225,14 @@ function validatePushPayload(parsed) {
     reason = p.reason.toLowerCase();
   }
 
+  // baseSource (optional): what `baseSha` IS. Only `push-before` (the branch's previous tip: post-receive's
+  // oldSha) lets the scan narrow a merge-of-the-target-branch head to the PR's own files; a merge-base or
+  // a PR base would swap the base for the PR's own tip and leave the PR's files unread. A merge-gate
+  // request's base is the merge-base whatever the sender says; absent or unrecognised is `unknown`, which
+  // is never narrowed (a wider scan costs time, a narrower wrong one is a false green).
+  let baseSource = baseSha ? baseSourceName(p.baseSource) : BASE_SOURCES.UNKNOWN;
+  if (reason === MERGE_GATE_REASON && baseSha) baseSource = BASE_SOURCES.MERGE_BASE;
+
   return {
     ok: true,
     payload: {
@@ -252,6 +248,7 @@ function validatePushPayload(parsed) {
       // Merjax's `defaultBranch` (every request body): kept only when it is a plausible branch name.
       defaultBranch: defaultBranchName(p.defaultBranch),
       reason,
+      baseSource,
     },
   };
 }
@@ -355,7 +352,7 @@ async function processPushEvent({
       supersedesEventId: payload.supersedes,
       // The id the sender itself put in the body, kept so the status callback can
       // echo it. Never the derived idempotency key: that is ours, not the host's.
-      ...(queueMetadata(sentEventId, payload.defaultBranch, payload.reason) ? { metadata: queueMetadata(sentEventId, payload.defaultBranch, payload.reason) } : {}),
+      ...(queueMetadata(sentEventId, payload.defaultBranch, payload.reason, payload.baseSource) ? { metadata: queueMetadata(sentEventId, payload.defaultBranch, payload.reason, payload.baseSource) } : {}),
       sql,
     });
   } catch (err) {
@@ -399,6 +396,8 @@ async function processPushEvent({
     // here (capped), so a transient refusal cannot block a merge for good.
     const resend = await resendUndeliveredVerdict({ eventId: payload.eventId, repository: payload.repository, sha: payload.sha, sql, queueStore, env, fetchImpl });
     const body = { duplicate: true, eventId: payload.eventId };
+    // The stored verdict or state, for the same repository only (events-push-duplicate.js).
+    Object.assign(body, await duplicateAnswer({ eventId: payload.eventId, repository: payload.repository, sql, queueStore }));
     if (resend.resent || resend.reason === 'resend-cap' || resend.status) body.callback = resend.resent ? 'delivered' : 'undelivered';
     return { status: 200, body };
   }

@@ -73,11 +73,22 @@ describe('GT-D.2 distribution facts', () => {
   it('while the source repository is not public, no public page claims the engine is open source', () => {
     const dist = fs.readFileSync(path.join(APP, 'lib', 'distribution.ts'), 'utf8');
     assert.match(dist, /\{ actionPublic: false \}/, 'repo is not public; this guard is for that state');
-    const bad = hits(/open[- ]source/i).filter((h) => !/site-nav\.ts/.test(h));
+    const bad = hits(/open[- ]source/i);
     assert.deepStrictEqual(bad, []);
-    // site-nav may say it only on the actionPublic branch
+    // site-nav must not claim GateTest is open source on either branch
     const nav = fs.readFileSync(path.join(APP, 'components', 'site-nav.ts'), 'utf8');
-    assert.match(nav, /actionPublic\s*\n?\s*\? \{[^}]*Open source/);
+    assert.doesNotMatch(nav, /Open source/i);
+  });
+
+  it('no public page or drafted reply says GateTest is MIT-licensed (it is proprietary, Craig 2026-11-29)', () => {
+    const drafter = path.join(APP, 'lib', 'hn-reply-assistant', 'drafter.js');
+    assert.deepStrictEqual(hits(/\bMIT\b/, [drafter]), []);
+  });
+
+  it('control: the MIT detector fires on a real line and stays quiet beside it', () => {
+    assert.ok(/\bMIT\b/.test('CLI is MIT-licensed'));
+    assert.ok(/\bMIT\b/.test('free, runs on your machine, MIT'));
+    assert.ok(!/\bMIT\b/.test('Free local CLI, under the GateTest proprietary licence (submit form)'));
   });
 
   it('control: the open-source detector fires on a real line and stays quiet beside it', () => {

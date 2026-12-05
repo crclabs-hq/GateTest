@@ -15,6 +15,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { makeTempDir } = require('./helpers/tmp-dir');
+const { HANG_GUARD_MS } = require('./helpers/growth-guard');
 const { markerIn, endsWithOpener } = require('../src/modules/no-slop-code');
 const { isSanctionedTodo } = require('../src/modules/no-slop-lex');
 
@@ -137,9 +138,9 @@ function cpuMs(unit, size) {
 
 describe('noSlop todo-marker - linear in the line length (CPU time, best of three)', () => {
   for (const [name, unitOf] of Object.entries(SHAPES)) {
-    it(`${name}: one ${FULL / 1e6} MB line runs the whole module in under 1 s CPU`, () => {
+    it(`${name}: one ${FULL / 1e6} MB line runs the whole module (hang guard; growth is the next test)`, () => {
       const ms = cpuMs(unitOf(), FULL);
-      assert.ok(ms < 1000 * (FULL / 1e6), `${name}: ${ms.toFixed(0)} ms CPU`);
+      assert.ok(ms < HANG_GUARD_MS, `${name}: ${ms.toFixed(0)} ms CPU (hang guard ${HANG_GUARD_MS} ms)`);
     });
     it(`${name}: 8x the length costs under 20x the CPU`, () => {
       const small = Math.max(cpuMs(unitOf(), FULL / 8), 50); // 50 ms floor: below it the ratio is timer noise

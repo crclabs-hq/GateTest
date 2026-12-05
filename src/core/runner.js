@@ -7,6 +7,8 @@
 const { EventEmitter } = require('events');
 const fs = require('fs');
 const path = require('path');
+const { BoundedLru } = require('./bounded-lru');
+const { ParseIndex } = require('./parse-index');
 const { repoRelative, toPosix } = require('./repo-path');
 const { historyGate } = require('./git-history');
 const { NO_MODULE_RAN } = require('./history-checks');
@@ -99,6 +101,10 @@ try { _ruleDemotion = require('./rule-demotion'); } catch { _ruleDemotion = null
 // check. It never touches severity or `blocking`; see src/core/rule-standing.js.
 let _ruleStanding = null;
 try { _ruleStanding = require('./rule-standing'); } catch { _ruleStanding = null; }
+// Unified Sovereign policy bridge: connects `--sovereign` to `sovereign-policy.js`
+// and calibrated AST/CFG provers without altering non-sovereign behavior.
+let _sovereignBridge = null;
+try { _sovereignBridge = require('./sovereign-runner-bridge'); } catch { _sovereignBridge = null; }
 
 /**
  * `.gatetest.json`'s `ignore` key (KI #112 G4, widened issue #657) feeds the
@@ -169,10 +175,14 @@ const HEAVY_MODULES = new Set(['mutation', 'e2e', 'visual', 'visualRegression', 
  * scoring asks for it, then reuses for subsequent lookups. Shared
  * across all TestResult instances in a single run via the runner.
  */
+const SOURCE_CACHE_MAX_ENTRIES = 20000;
+const SOURCE_CACHE_MAX_CHARS = 32 * 1024 * 1024; // characters of file text kept (one-byte strings: about this many bytes)
+
 class SourceCache {
   constructor(projectRoot) {
     this.projectRoot = projectRoot || process.cwd();
-    this.cache = new Map();
+    // Bounded: the hosted engine child has a 512 MB heap. A re-read after eviction returns the same text.
+    this.cache = new BoundedLru({ maxEntries: SOURCE_CACHE_MAX_ENTRIES, maxWeight: SOURCE_CACHE_MAX_CHARS, weigh: (v) => (typeof v === 'string' ? v.length : 1) });
   }
 
   read(filePath) {
@@ -253,7 +263,10 @@ class TestResult {
     // ADR-021 Stage 1: rule standing gates blocking (src/core/rule-standing.js
     // `standingDecision`, the one decision). Off when absent, so a TestResult
     // built directly keeps today's behaviour.
-    this._enforceStanding = options.enforceStanding === true;
+    this._sovereign = options.sovereign === true;
+    this._sovereignCalibration = options.sovereignCalibration;
+    this._sovereignInvariants = options.sovereignInvariants;
+    this._enforceStanding = options.enforceStanding === true || this._sovereign;
     this._standingNow = options.now;
   }
 
@@ -281,9 +294,17 @@ class TestResult {
     // one defect two blocking units, so a failing rollup is a note: it keeps
     // the count visible and never adds a blocker (report honesty, 2026-10-31).
     if (!passed && details.rollup === true) severity = Severity.INFO;
+    let severityFloor = null;
     // Only a failing error/warning is re-levelled; an info note stays a note.
     if (!passed && this._severityOverride && (severity === Severity.ERROR || severity === Severity.WARNING)) {
       severity = this._severityOverride;
+      // Doctrine 16: a protected family is never below warning, whatever the
+      // config says. The family list has one home (rule-standing.js).
+      const family = _ruleStanding ? _ruleStanding.protectedFamilyFor({ module: this.module }) : null;
+      if (family && severity === Severity.INFO) {
+        severity = Severity.WARNING;
+        severityFloor = `modules.${this.module}.severity "info" raised to warning: protected family "${family}" is never below warning`;
+      }
     }
 
     // Field-measured demotion (the Fifty, move 08): applied here — the one
@@ -372,18 +393,34 @@ class TestResult {
       wouldBlock: wouldBlockFinding({ severity, confidence, passed }, this._blockThreshold),
     };
     if (demotedBy) check.demotedBy = demotedBy;
+    if (severityFloor) {
+      check.severityFloor = severityFloor;
+      if (typeof check.message === 'string') check.message += ` [${severityFloor}]`;
+    }
     // ADR-021: stamp the rule's standing after `severity` and `wouldBlock`
     // are final; under enforcement (Stage 1) the one decision lowers a
-    // finding of a rule that has not earned blocking, or labels it as
-    // blocking under grace. Every reader below sees the resulting severity.
+    // finding of a rule that has not earned blocking, or reports it
+    // as advisory (unproven). Every reader below sees the resulting severity.
     if (!passed && _ruleStanding) {
       // The defect class (finding-registry's taxonomy, same input as `finding.class`) lets a
       // protected family's floor follow what the finding IS, whichever module emitted it.
+      const ruleId = _ruleIdentity({ name, file: details.file || details.filePath });
       const cls = require('./finding-registry').classify(`${typeof details.classMessage === 'string' ? details.classMessage : (details.message || '')} ${name || ''}`);
-      const stamp = _ruleStanding.standingFor(_ruleIdentity({ name, file: details.file || details.filePath }), this.module, { cls });
-      if (stamp) {
-        check.standing = stamp;
-        _ruleStanding.applyStanding(check, { enforce: this._enforceStanding, now: this._standingNow });
+      const stamp = _ruleStanding.standingFor(ruleId, this.module, { cls });
+      if (stamp) check.standing = stamp;
+      if (this._sovereign && _sovereignBridge) {
+        _sovereignBridge.applyUnifiedSovereignStanding(check, {
+          moduleName: this.module,
+          ruleId,
+          calibration: this._sovereignCalibration,
+          customInvariants: this._sovereignInvariants,
+        });
+      } else if (stamp) {
+        _ruleStanding.applyStanding(check, {
+          enforce: this._enforceStanding,
+          now: this._standingNow,
+          liveCredential: details.liveCredential === true,
+        });
       }
     }
 
@@ -688,6 +725,9 @@ function configCounts(withheld) {
   return counts;
 }
 
+/** What a summary says in place of a number when the run had no repository file set to count. */
+const NOT_COUNTED_NO_REPO_SCAN = 'not counted (no repository scan)';
+
 class GateTestRunner extends EventEmitter {
   constructor(config, options = {}) {
     super();
@@ -772,15 +812,18 @@ class GateTestRunner extends EventEmitter {
     // ADR-021 Stage 1: rule standing gates blocking. Explicit option > config
     // `gate.enforceStanding` > hosted default on; GATETEST_ENFORCE_STANDING
     // 1/0 beats all (src/core/rule-standing.js `enforcementOn`, the one rule).
-    this._enforceStanding = _ruleStanding ? _ruleStanding.enforcementOn({
+    // Sovereign mode (--sovereign) enforces strict standing (there is no grace period since 2026-11-29).
+    this._sovereign = options.sovereign === true;
+    this._enforceStanding = this._sovereign ? true : (_ruleStanding ? _ruleStanding.enforcementOn({
       explicit: options.enforceStanding === true ? true
         : (config && typeof config.get === 'function' && typeof config.get('gate.enforceStanding') === 'boolean'
           ? config.get('gate.enforceStanding') : options.enforceStanding),
       hosted: require('./hosted-mode').isHosted(this.options),
-    }) : false;
-    // Shared source cache for confidence scoring across all modules
+    }) : false);
+    // Shared source cache and single-pass AST parse index across all modules
     const projectRoot = (config && config.projectRoot) || process.cwd();
     this._sourceCache = new SourceCache(projectRoot);
+    this._parseIndex = new ParseIndex(projectRoot, { sourceCache: this._sourceCache });
     // .gatetestignore matcher + flywheel-learned per-module confidence
     // penalties. Both are loaded once here (best-effort — a missing file or
     // memory just yields an empty matcher / no penalties) and threaded into
@@ -831,20 +874,66 @@ class GateTestRunner extends EventEmitter {
       ? options.budgetMs
       : null;
     this._budgetDeferredModules = [];
+    this._stoppedEarlyModules = [];
+    // A kill (SIGTERM / SIGINT) is a cut like the budget: modules not yet
+    // started and the ones in flight become NOT CHECKED, the rest report.
+    this._interrupted = null;
+    this._interruptedRunning = new Set();
+    this._interruptedNotStarted = [];
+    this._interruptGate = new Promise((resolve) => { this._interruptNow = resolve; });
+  }
+
+  /** Cut the run short: report what finished, mark the rest not checked (GT-F.263). */
+  interrupt(signal) {
+    if (this._interrupted) return;
+    this._interrupted = signal || 'SIGTERM';
+    this._interruptNow();
+  }
+
+  /** The signal that cut this run, or null. */
+  interruptedBy() { return this._interrupted; }
+
+  /** Run one module unless the run is interrupted first; an abandoned module is deferred, never dropped. */
+  async _runModuleUnlessInterrupted(name) {
+    const INTERRUPTED = Symbol('interrupted');
+    const result = await Promise.race([this._runModule(name), this._interruptGate.then(() => INTERRUPTED)]);
+    if (result !== INTERRUPTED) return result;
+    this._interruptedRunning.add(name);
+    return undefined;
+  }
+
+  /** Why a module did not run: the kill, or the whole-run budget. */
+  _deferralReason(module) {
+    if (this._interrupted && this._interruptedRunning.has(module)) return `interrupted by ${this._interrupted} while running`;
+    if (this._interrupted && this._interruptedNotStarted.includes(module)) return `interrupted by ${this._interrupted} before it started`;
+    return `budget ${Math.round(this._budgetMs / 1000)}s exhausted after ${this.results.length} of ${this._intendedModuleCount} modules`;
+  }
+
+  /** The kill as data: which signal, which module was in flight, which never started (null when not interrupted). */
+  _interruptedSummary() {
+    if (!this._interrupted) return null;
+    return {
+      signal: this._interrupted,
+      running: [...this._interruptedRunning],
+      notStarted: this._interruptedNotStarted.slice(),
+    };
+  }
+
+  /** Modules the kill cut off, in flight or never started. */
+  _interruptedCount() {
+    return this._interruptedRunning.size + this._interruptedNotStarted.length;
   }
 
   /**
    * What rule standing did in this run (ADR-021 Stage 1), for the console, the
-   * JSON provenance and the PR comment: never silent about a finding it kept
-   * blocking under grace, lowered to a warning, or reported as not checked.
+   * JSON provenance and the PR comment: never silent about a finding it
+   * lowered to a warning, or reported as not checked.
    */
   _standingSummary() {
     const live = this.results.flatMap(r => r.checks).filter(c => c.standingEffect && !c.suppressed);
     const by = (pred) => live.filter(pred).length;
     return {
       enforced: this._enforceStanding === true,
-      graceUntil: _ruleStanding ? _ruleStanding.graceEnd() : null,
-      blockingUnderGrace: by(c => c.standingEffect.grace === true),
       notBlockingWarning: by(c => c.standingEffect.effect === 'warn'),
       notChecked: by(c => c.standingEffect.effect === 'not-checked'),
     };
@@ -932,6 +1021,10 @@ class GateTestRunner extends EventEmitter {
     const startTime = Date.now();
     this._runStartTime = startTime;
     this._budgetDeferredModules = [];
+    this._stoppedEarlyModules = [];
+    this._plannedModules = null;
+    this._interruptedRunning = new Set();
+    this._interruptedNotStarted = [];
     this._historyNotChecked = [];
     this._nothingCheckedWhy = null;
     this._licenseGrant = null;
@@ -963,7 +1056,7 @@ class GateTestRunner extends EventEmitter {
           `[GateTest] Incremental scan unavailable: ${resolved.error}. Falling back to full scan.`,
         );
         // _incrementalMode stays false — full scan proceeds
-      } else if (resolved.files.length === 0) {
+      } else if (resolved.files.length === 0 && (!resolved.rawFiles || resolved.rawFiles.length === 0)) {
         console.error('[GateTest] No relevant files changed since base. Nothing to scan.');
         const endTime = Date.now();
         const summary = {
@@ -983,6 +1076,10 @@ class GateTestRunner extends EventEmitter {
         this.emit('suite:end', summary);
         return summary;
       } else {
+        // Note: when rawFiles is non-empty but files is empty (e.g. a deletion-only
+        // PR or non-listed file change), do NOT short-circuit to PASSED: stay in
+        // incremental mode with an empty file set so alwaysRunList (secrets,
+        // ciSecurity, prSize, prQuality, secretRotation) and fakeFixDetector run.
         this._incrementalMode = true;
         this._incrementalFileSet = new Set(resolved.files);
       }
@@ -1065,6 +1162,7 @@ class GateTestRunner extends EventEmitter {
       this._nothingCheckedWhy = NO_MODULE_RAN;
     }
     this._intendedModuleCount = modulesToRun.length;
+    this._plannedModules = modulesToRun.slice();
 
     this.emit('suite:start', { modules: modulesToRun, diffOnly: this.options.diffOnly });
 
@@ -1118,15 +1216,22 @@ class GateTestRunner extends EventEmitter {
   }
 
   async _runSequential(moduleNames) {
-    for (const name of moduleNames) {
+    for (let idx = 0; idx < moduleNames.length; idx++) {
+      const name = moduleNames[idx];
+      if (this._interrupted) {
+        this._interruptedNotStarted.push(name);
+        continue;
+      }
       if (this._budgetExhausted()) {
         this._budgetDeferredModules.push(name);
         continue;
       }
-      const result = await this._runModule(name);
+      const result = await this._runModuleUnlessInterrupted(name);
+      if (!result) continue;
       this.results.push(result);
 
       if (result.status === 'failed' && this.options.stopOnFirstFailure) {
+        this._stoppedEarlyModules.push(...moduleNames.slice(idx + 1));
         break;
       }
     }
@@ -1146,16 +1251,21 @@ class GateTestRunner extends EventEmitter {
     const lane = async () => {
       while (next < moduleNames.length) {
         const i = next++;
+        if (this._interrupted) {
+          this._interruptedNotStarted.push(moduleNames[i]);
+          continue;
+        }
         if (this._budgetExhausted()) {
           this._budgetDeferredModules.push(moduleNames[i]);
           continue;
         }
-        slots[i] = await this._runModule(moduleNames[i]);
+        slots[i] = await this._runModuleUnlessInterrupted(moduleNames[i]);
       }
     };
     await Promise.all(Array.from({ length: Math.min(limit, moduleNames.length) }, lane));
     this.results = slots.filter((r) => r !== undefined);
     this._budgetDeferredModules.sort((x, y) => moduleNames.indexOf(x) - moduleNames.indexOf(y));
+    this._interruptedNotStarted.sort((x, y) => moduleNames.indexOf(x) - moduleNames.indexOf(y));
   }
 
   /** One licence resolution per run, shared by every licensed module (also under --parallel). */
@@ -1196,6 +1306,7 @@ class GateTestRunner extends EventEmitter {
       confidencePenalties: this._confidencePenalties,
       modelVerdictsBlock: this._modelVerdictsBlock,
       enforceStanding: this._enforceStanding,
+      sovereign: this._sovereign,
       now: this.options.now,
       severityOverride: this.config && typeof this.config.getModuleConfig === 'function'
         ? (this.config.getModuleConfig(name) || {}).severity
@@ -1209,14 +1320,14 @@ class GateTestRunner extends EventEmitter {
       // the gate blocks: zero work is never a pass (Doctrine #1).
       const loadFailure = this._loadFailures && this._loadFailures.get(name);
       const message = loadFailure
-        ? `Module "${name}" could not be loaded (${loadFailure}) — nothing was checked`
+        ? `Module "${name}" ${loadFailure} — NOT CHECKED, nothing was checked`
         : `Module "${name}" not registered — nothing was checked`;
       result.start();
       result.addCheck('module:not-registered', false, { severity: 'error', message });
       result.fail(message);
       // A load failure is the module crashing before it began: same NOT CHECKED
       // plumbing (console, JSON notCheckedModules, SARIF), and the gate closes.
-      if (loadFailure) result.crashed = true;
+      if (loadFailure) { result.crashed = true; result.loadFailed = true; }
       this.emit('module:end', result);
       return result;
     }
@@ -1266,9 +1377,13 @@ class GateTestRunner extends EventEmitter {
     }
 
     try {
-      // Pass diff-mode context to module
+      // Pass diff-mode context and shared single-pass caches to module
       const moduleConfig = Object.create(this.config);
       moduleConfig._runnerOptions = this.options;
+      moduleConfig._sourceCache = this._sourceCache;
+      moduleConfig._parseIndex = this._parseIndex;
+      moduleConfig._plannedModules = this._plannedModules;
+      moduleConfig._budgetDeferredModules = this._budgetDeferredModules;
       // deployReadiness reads all prior results to compute the aggregate score
       moduleConfig._allResults = this.results;
       // Incremental: pass file filter to normal modules (not alwaysRunList ones)
@@ -1455,7 +1570,7 @@ class GateTestRunner extends EventEmitter {
   _scopedFileSet() {
     const root = this.config && this.config.projectRoot;
     const rel = (f) => {
-      return root && path.isAbsolute(f) ? repoRelative(root, f) : toPosix(f);
+      return (root && path.isAbsolute(f) ? repoRelative(root, f) : toPosix(f)).replace(/^\.\//, '');
     };
     if (this.options.diffOnly && Array.isArray(this.options.changedFiles) && this.options.changedFiles.length > 0) {
       return new Set(this.options.changedFiles.map(rel));
@@ -1641,17 +1756,17 @@ class GateTestRunner extends EventEmitter {
           this.config.config.incremental.sourceExtensions) || [],
       );
 
-      const files = raw.split('\n')
-        .filter(Boolean)
+      const rawFiles = raw.split('\n').filter(Boolean);
+      const files = rawFiles
         .filter((rel) => {
           if (!sourceExts.size) return true;
-          const ext = path.extname(rel).toLowerCase() || rel.toLowerCase();
-          return sourceExts.has(ext);
+          const ext = path.extname(rel).toLowerCase() || path.basename(rel).toLowerCase();
+          return sourceExts.has(ext) || sourceExts.has(path.basename(rel).toLowerCase());
         })
         .map((rel) => path.resolve(projectRoot, rel))
         .filter((abs) => fs.existsSync(abs));
 
-      return { files };
+      return { files, rawFiles };
     } catch (err) {
       return { error: err.message || String(err) };
     }
@@ -1664,7 +1779,11 @@ class GateTestRunner extends EventEmitter {
     // same matcher per-module for the actual filtering — this is reporting
     // only, so it must not multiply the number by how many modules ran).
     const { includeIgnoredFiles, countIgnoredFiles } = require('./gitignore');
-    const gitignoreSkipCount = (!includeIgnoredFiles() && this.config && this.config.projectRoot)
+    // A crawl runs against a live URL and reads no repository file: walking the working directory's ignore tree
+    // would be slow (a checkout with worktrees beside it is tens of GB) and the count would describe files nobody
+    // scanned. It is reported as not counted, never as 0 (Doctrine #1).
+    const noRepoFiles = this.options.noRepositoryFileSet === true;
+    const gitignoreSkipCount = (!noRepoFiles && !includeIgnoredFiles() && this.config && this.config.projectRoot)
       ? countIgnoredFiles(this.config.projectRoot)
       : 0;
 
@@ -1672,11 +1791,26 @@ class GateTestRunner extends EventEmitter {
     const passed = this.results.filter(r => r.status === 'passed');
     const failed = this.results.filter(r => r.status === 'failed');
     // Modules that threw: named NOT CHECKED beside the verdict. They close the gate like any failed module.
-    const notCheckedModules = failed.filter(r => r.crashed === true).map(r => ({ module: r.module, error: String(r.error) }));
+    // A module whose file would not load never ran: it is listed (`loadFailed`) and closes the gate, but is
+    // not one of the "N modules" that ran (modules.total / modules.failed below).
+    const notCheckedModules = failed.filter(r => r.crashed === true).map(r => ({
+      module: r.module,
+      error: String(r.error),
+      ...(r.loadFailed === true ? { loadFailed: true } : {}),
+    }));
+    const notLoadedCount = notCheckedModules.filter(m => m.loadFailed === true).length;
     const skipped = this.results.filter(r => r.status === 'skipped');
     // Modules that could not look here (not_checked, not "nothing of this kind"): named beside the verdict so a
     // clean run that skipped one is never read as "everything passed" (Doctrine 1 and 6).
-    const skippedNotChecked = skipped.filter(r => r.skipKind === 'not_checked').map(r => ({ module: r.module, reason: String(r.error) }));
+    // A module that ran but could not look at part of its job says so with a passing info check marked
+    // `notChecked: true, partial: true` (src/core/not-checked.js). Skipped modules are listed above already; the rest
+    // are listed here too, so a green or warning-only module is never read as "everything checked" (Doctrine 1 and 6).
+    const partialNotChecked = this.results
+      .filter(r => r.status !== 'skipped' && r.crashed !== true)
+      .flatMap(r => (Array.isArray(r.checks) ? r.checks : [])
+        .filter(c => c && c.notChecked === true && c.partial === true && c.passed !== false)
+        .map(c => ({ module: r.module, reason: String(c.message || c.name), kind: 'partial' })));
+    const skippedNotChecked = skipped.filter(r => r.skipKind === 'not_checked').map(r => ({ module: r.module, reason: String(r.error) })).concat(partialNotChecked);
 
     const totalChecks = this.results.reduce((sum, r) => sum + r.checks.length, 0);
     const passedChecks = this.results.reduce((sum, r) => sum + r.passedChecks.length, 0);
@@ -1880,7 +2014,14 @@ class GateTestRunner extends EventEmitter {
     // failure (exit 2) — src/core/json-output.js `scanExitCode`.
     const budgetDeferredCount = this._budgetDeferredModules.length;
     const budgetLimited = budgetDeferredCount > 0;
+    // A kill is a cut of its own (never folded into the budget numbers): the
+    // verdict counts it, `summary.interrupted` states it. Modules skipped due
+    // to `--stop-first` also count as a cut so auto-fix or GATETEST_ADMIN=1
+    // can never turn an incomplete run into PASSED.
+    const stoppedEarlyCount = this._stoppedEarlyModules ? this._stoppedEarlyModules.length : 0;
+    const cutCount = budgetDeferredCount + this._interruptedCount() + stoppedEarlyCount;
     const strictEmpty = nothingChecked && this.options.strict === true;
+    const strictConfigError = Boolean(this.options.strict === true && this.config && this.config.parseError);
     // Report-only (the flag, or an active --report-only-until window) never
     // made a verdict: the block threshold was Infinity, so
     // `totalBlockingErrors` is 0 by construction. Saying PASSED there is
@@ -1889,12 +2030,12 @@ class GateTestRunner extends EventEmitter {
     // exit code stays 0 (json-output.js `blocksGate`). A crashed module is
     // still BLOCKED — that is GateTest failing, not a finding.
     const reportOnlyActive = this.options.reportOnly === true || this._reportOnlyUntilActive;
-    const gateOpen = failed.length === 0 && totalBlockingErrors === 0 && !strictEmpty;
+    const gateOpen = failed.length === 0 && totalBlockingErrors === 0 && !strictEmpty && !strictConfigError;
     const rawGateStatus = resolveGateStatus({
       gateOpen,
       reportOnly: reportOnlyActive,
       modulesRan: this.results.length,
-      budgetDeferred: budgetDeferredCount,
+      budgetDeferred: cutCount,
     });
 
     // KI #107 — admin softening, opt-in only, via `GATETEST_ADMIN=1` in the
@@ -1914,7 +2055,7 @@ class GateTestRunner extends EventEmitter {
     // (review of PR #6491, head 37be6efe: GATETEST_ADMIN=1 --budget 0
     // --strict printed "GATE: PASSED (budget-limited ...)" and exited 0).
     let gateStatus = adminOverrideActive
-      ? resolveGateStatus({ gateOpen: true, reportOnly: reportOnlyActive, modulesRan: this.results.length, budgetDeferred: budgetDeferredCount })
+      ? resolveGateStatus({ gateOpen: true, reportOnly: reportOnlyActive, modulesRan: this.results.length, budgetDeferred: cutCount })
       : rawGateStatus;
 
     // #19550: a licensed module the caller asked for (--module noSlop, or the
@@ -1948,10 +2089,15 @@ class GateTestRunner extends EventEmitter {
     // with no second code path to keep honest.
     const budgetDeferredEntries = this._budgetDeferredModules.map((module) => ({
       module,
-      reason: `budget ${Math.round(this._budgetMs / 1000)}s exhausted after ${this.results.length} of ${this._intendedModuleCount} modules`,
+      reason: this._deferralReason(module),
       runsIn: 'a run without --budget, or a higher one',
     }));
-    const deferred = [...(this.options.deferredModules || []), ...(this._historyNotChecked || []), ...budgetDeferredEntries];
+    const interruptedEntries = [...this._interruptedRunning, ...this._interruptedNotStarted].map((module) => ({
+      module,
+      reason: this._deferralReason(module),
+      runsIn: 'a run that is not interrupted',
+    }));
+    const deferred = [...(this.options.deferredModules || []), ...(this._historyNotChecked || []), ...budgetDeferredEntries, ...interruptedEntries];
 
     // Top-5 slowest modules (move 4) — per-module timing already exists
     // (TestResult.duration, printed since #644/#650); this is just the
@@ -2075,6 +2221,10 @@ class GateTestRunner extends EventEmitter {
       // banner) rather than reading identically to a full, unlimited run.
       budgetLimited,
       budgetDeferredCount,
+      // The kill (SIGTERM / SIGINT) as data, or null: which signal, the
+      // module(s) in flight and the modules that never started. Separate from
+      // `budget`, which stays about --budget alone.
+      interrupted: this._interruptedSummary(),
       // The budget cut as data, so a script never has to parse `reason`
       // strings or tell budget deferrals from suite ones: null when no
       // --budget was set, else the seconds, how many modules the run meant
@@ -2122,7 +2272,9 @@ class GateTestRunner extends EventEmitter {
       // nothing was skipped or --include-ignored was passed, a count
       // otherwise, so the console/JSON summary can say gitignored paths
       // were deliberately out of scope rather than leaving it unsaid.
-      gitignoreSkip: gitignoreSkipCount > 0 ? { count: gitignoreSkipCount } : null,
+      gitignoreSkip: noRepoFiles
+        ? { count: null, notCounted: NOT_COUNTED_NO_REPO_SCAN }
+        : (gitignoreSkipCount > 0 ? { count: gitignoreSkipCount } : null),
       confidenceThreshold: this._blockThreshold,
       incremental: this._incrementalMode
         ? { fileCount: this._incrementalFileSet ? this._incrementalFileSet.size : 0 }
@@ -2161,10 +2313,11 @@ class GateTestRunner extends EventEmitter {
       flaky,
       flake,
       modules: {
-        total: this.results.length,
+        total: this.results.length - notLoadedCount,
         passed: passed.length,
-        failed: failed.length,
+        failed: failed.length - notLoadedCount,
         skipped: skipped.length,
+        notLoaded: notLoadedCount,
       },
       checks: {
         total: totalChecks,

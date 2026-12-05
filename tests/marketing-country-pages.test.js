@@ -113,9 +113,10 @@ function findMatchingClose(src, openIdx, openCh, closeCh) {
 }
 
 function extractField(entry, key) {
-  const re = new RegExp(`\\b${key}:\\s*"([^"]*)"`);
+  // A string field is a quoted or a template literal (the pitch interpolates the module count).
+  const re = new RegExp(`\\b${key}:\\s*(?:"([^"]*)"|\`([^\`]*)\`)`);
   const m = entry.match(re);
-  return m ? m[1] : null;
+  return m ? (m[1] ?? m[2]) : null;
 }
 
 function extractArrayField(entry, key) {
@@ -184,22 +185,6 @@ describe("/for/<country> SEO factory", () => {
     }
   });
 
-  it("every country has popularStack with 3-5 entries", () => {
-    for (const entry of entries) {
-      const stack = extractArrayField(entry, "popularStack");
-      assert.ok(stack, "missing popularStack");
-      assert.ok(stack.length >= 3 && stack.length <= 5, `popularStack length ${stack.length}`);
-    }
-  });
-
-  it("every country has popularHosts with 2-3 entries", () => {
-    for (const entry of entries) {
-      const hosts = extractArrayField(entry, "popularHosts");
-      assert.ok(hosts, "missing popularHosts");
-      assert.ok(hosts.length >= 2 && hosts.length <= 3, `popularHosts length ${hosts.length}`);
-    }
-  });
-
   it("every country has exactly 3 topThreeModules", () => {
     for (const entry of entries) {
       const mods = extractArrayField(entry, "topThreeModules");
@@ -251,7 +236,10 @@ describe("/for/[country]/page.tsx factory", () => {
   });
 
   it("emits BreadcrumbList JSON-LD", () => {
-    assert.match(src, /"@type":\s*"BreadcrumbList"/, "BreadcrumbList JSON-LD missing");
+    // breadcrumbSchema() in lib/seo/schema.ts is the one definition of the BreadcrumbList shape.
+    assert.match(src, /breadcrumbSchema\(/, "BreadcrumbList JSON-LD missing");
+    const schema = readSource(path.join(ROOT, "website/app/lib/seo/schema.ts"));
+    assert.match(schema, /"@type":\s*"BreadcrumbList"/, "breadcrumbSchema no longer emits BreadcrumbList");
   });
 
   it("hero CTAs link to /scan and /modules", () => {
@@ -298,7 +286,47 @@ describe("/for/[country]/layout.tsx", () => {
   it("layout sets canonical URL", () => {
     // Relative — metadataBase in the root layout resolves it. Asserting the
     // literal domain here is what made a domain move a 148-file edit.
-    assert.match(src, /canonical[\s\S]{0,80}["'`]\/for/, "canonical URL missing");
+    // The one definition lives in [country]/seo.ts; the layout must call it.
+    const seo = readSource(path.join(ROOT, "website/app/for/[country]/seo.ts"));
+    assert.match(seo, /canonical[\s\S]{0,80}["'`]\/for/, "canonical URL missing");
+    assert.match(src, /countryMetadata/, "layout does not use the shared metadata");
+  });
+});
+
+describe("country facts are sourced and unique (Craig 2026-11-16: every fact true)", () => {
+  const src = readSource(COUNTRIES_TS);
+  const entries = extractEntries(src);
+
+  it("every title and description is unique and within search-result length", () => {
+    const titles = entries.map((e) => extractField(e, "metaTitle"));
+    const descs = entries.map((e) => extractField(e, "metaDescription"));
+    assert.equal(new Set(titles).size, entries.length, "duplicate metaTitle");
+    assert.equal(new Set(descs).size, entries.length, "duplicate metaDescription");
+    for (const t of titles) assert.ok(t && t.length <= 60, `title too long: ${t}`);
+    for (const d of descs) assert.ok(d && d.length <= 160 && d.length >= 90, `description length: ${d}`);
+  });
+
+  it("every compliance clause names an https primary source", () => {
+    for (const entry of entries) {
+      const clauses = (entry.match(/\bclause:/g) || []).length;
+      const sources = (entry.match(/\bsource:\s*"https:\/\/[^"]+"/g) || []).length;
+      assert.ok(clauses >= 4, "a country needs at least 4 clauses");
+      assert.equal(sources, clauses, "every clause needs an https source");
+      assert.ok(/\bsources:\s*\[/.test(entry), "country needs a sources list");
+    }
+  });
+
+  it("names no host or infrastructure vendor (they give attackers a first place to look)", () => {
+    const hosts = /\b(vercel|netlify|cloudflare|aws region|us-east-1|render\.com|heroku|azure|gcp)\b/i;
+    assert.ok(!hosts.test(src), "countries.ts names a host");
+    const page = readSource(FACTORY_TSX);
+    assert.ok(!hosts.test(page), "the country page names a host");
+  });
+
+  it("the page emits FAQPage JSON-LD built from visible questions", () => {
+    const page = readSource(FACTORY_TSX);
+    assert.match(page, /faqSchema\(faq\)/, "FAQPage JSON-LD missing");
+    assert.match(page, /faq\.map/, "FAQ must be rendered on the page, not only in JSON-LD");
   });
 });
 

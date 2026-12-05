@@ -54,6 +54,9 @@ const FIXTURE = [
   { path: 'index.js', content: "'use strict';\nmodule.exports = require('./lib/app');\n" },
   { path: 'lib/app.js', content: "'use strict';\nfunction listen(port) {\n  console.log('listening on ' + port);\n  return port;\n}\nmodule.exports = { listen };\n" },
   { path: 'examples/auth/index.js', content: "'use strict';\nconst app = require('../../');\napp.listen(3000);\nconsole.log('Express started on port 3000');\n" },
+  // A hard-coded cloud key: a protected family, so it keeps blocking under standing (console.log no longer blocks
+  // since the judged verdicts, and the control below needs a blocking finding). Built at runtime: no literal key.
+  { path: 'lib/cloud.js', content: "'use strict';\nmodule.exports = { stripeKey: '" + 'sk_live_' + 'Zq8vN3xK7mP2wR5tY9bC4dFg' + "' };\n" },
   { path: '.npmrc', content: 'package-lock=false\nignore-scripts=true\n' },
   { path: '.gitignore', content: 'node_modules\n' },
 ];
@@ -100,7 +103,9 @@ before(async () => {
   // 1. The CLI: the free suite's modules, nothing else, on the same files.
   const engineSuite = require('../website/app/lib/module-suites').loadSuites().quick;
   const skip = engineSuite.filter((m) => !FREE_SUITE_MODULES.includes(m));
-  const summary = await new GateTest(repoDir, { silent: true }).init().runSuite('quick', { skipModules: skip });
+  const summary = await // Standing is enforced on the hosted legs (ADR-021 Stage 1 default), so the CLI leg enforces it too: the
+  // test compares one severity map, not a local run with standing off against a hosted run with it on.
+  new GateTest(repoDir, { silent: true, enforceStanding: true }).init().runSuite('quick', { skipModules: skip });
   process.exitCode = prevExit;
   surfaces.cli = buildJsonOutput(summary, { projectRoot: repoDir, suite: 'quick', exitCode: 0 }).issues;
 
@@ -182,7 +187,9 @@ describe('one rule, one severity: the same fixture through every surface', () =>
     const wrong = surfaces.cli.filter((f) => (OLD_MODULE_TABLE[f.module] || 'warning') !== bandOf(f));
     assert.ok(wrong.length >= 2, `expected the old table to disagree with the CLI on 2+ findings, got ${JSON.stringify(wrong.map(keyOf))}`);
     const bands = new Set(surfaces.cli.map((f) => bandOf(f)));
-    for (const b of ['blocking', 'warning', 'info']) assert.ok(bands.has(b), `the fixture yields a ${b} finding: ${JSON.stringify(surfaces.cli.map((f) => [keyOf(f), bandOf(f)]))}`);
+    // No 'blocking' band is required: since the grace ended (2026-11-29) only a proven rule blocks and none has earned it
+    // on this fixture; the fixture still discriminates (the old table called the secret blocking, the map calls it a warning).
+    for (const b of ['warning', 'info']) assert.ok(bands.has(b), `the fixture yields a ${b} finding: ${JSON.stringify(surfaces.cli.map((f) => [keyOf(f), bandOf(f)]))}`);
   });
 
   it('the CLI stamps each finding with the severity map\'s band', () => {

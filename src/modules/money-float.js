@@ -864,54 +864,14 @@ function isIntegerTimesConstant(line, mArith, opIdx, intNames) {
   return INT_CONSTANT_RE.test(line.slice(opIdx + 1));
 }
 
-// Arithmetic formatted only into a log line. The line is info only when EVERY
-// `*` or `/` on it sits inside a `${...}` hole of a template literal that is the
-// direct first argument of a `console.*` / `logger.*` / `log.*` sink, and the hole
-// holds no call, await, assignment, `++`/`--` or nested template. Any other
-// occurrence (a later `return a*b`, an object argument, a second call) keeps the
-// error. Bare `log(...)` / `debug(...)` are NOT sinks: a local one can send anywhere.
-const LOG_SINK_OPEN_RE = /(?:\bconsole|\blogger|\blog)\s*\.\s*\w+\s*\(\s*`/g;
-const IMPURE_HOLE_RE = /[\w$\])]\s*\(|\bawait\b|\+\+|--|`|(?<![=!<>])=(?![=>])/;
-function logTemplateHoles(line, from) {
-  const holes = [];
-  let i = from;
-  while (i < line.length && line[i] !== '`') {
-    if (line[i] === '$' && line[i + 1] === '{') {
-      let depth = 1;
-      let j = i + 2;
-      while (j < line.length && depth > 0) {
-        if (line[j] === '{') depth += 1;
-        else if (line[j] === '}') depth -= 1;
-        j += 1;
-      }
-      holes.push([i + 2, depth === 0 ? j - 1 : line.length]);
-      i = j;
-    } else i += 1;
-  }
-  return holes;
-}
-function isLoggedInTemplate(line) {
-  const pure = [];
-  const re = new RegExp(LOG_SINK_OPEN_RE.source, 'g');
-  let m;
-  while ((m = re.exec(line)) !== null) {
-    for (const [s, e] of logTemplateHoles(line, m.index + m[0].length)) {
-      if (!IMPURE_HOLE_RE.test(line.slice(s, e))) pure.push([s, e]);
-    }
-  }
-  let seen = false;
-  for (let k = 0; k < line.length; k += 1) {
-    if (line[k] !== '*' && line[k] !== '/') continue;
-    if (!pure.some(([s, e]) => k >= s && k < e)) return false;
-    seen = true;
-  }
-  return seen;
-}
-
+const { isLoggedInTemplate } = require('./money-float-log-template');
+const { isFormattedHundredth } = require('./money-float-minor-units');
 function isMinorUnitsDisplay(line, mArith, opIdx) {
   if (mArith[2] !== '/') return false;
+  const rhs0 = line.slice(opIdx + 1).trimStart();
+  if (isFormattedHundredth(rhs0)) return true;
   if (!MINOR_UNITS_NAME_RE.test(mArith[1])) return false;
-  const rhs = line.slice(opIdx + 1).trimStart();
+  const rhs = rhs0;
   if (!/^(?:100|1000|10000|1e2|1e3|1e4)\b/.test(rhs)) return false;
   // `(cents / 100).toFixed(2)` — the formatter FOLLOWS the division.
   if (/^(?:100|1000|10000|1e2|1e3|1e4)\s*\)+\s*\.(?:toFixed|toLocaleString)\s*\(/.test(rhs)) return true;
@@ -920,6 +880,37 @@ function isMinorUnitsDisplay(line, mArith, opIdx) {
   if (DISPLAY_FORMATTER_RE.test(before) || inTemplate) return true;
   const target = assignTarget(before);
   return !!(target && isDisplayTargetName(target[1]));
+}
+
+// A division whose result is only SHOWN: it sits in a JSX `${…}` text hole, or inside the argument list of a locale / currency
+// formatter call (`convertToLocale({ amount: total / item.quantity })`,
+// `formatPrice(price / 100)`, `new Intl.NumberFormat().format(x / 100)`).
+// Nothing is stored or summed, so there is no float to lose. The enclosing
+// `${` or `(` must still be open at the division — a divide that merely
+// follows a formatter on the line does not count, and an assignment, a
+// return or a call to any other function still fires.
+const FORMATTER_CALL_RE = /(?:\bformat[A-Za-z]*|\b[A-Za-z]*Formatter|\bconvert[A-Za-z]*Locale|\.toLocaleString|\bIntl\.NumberFormat)\s*\(\s*$/;
+function isDisplayDivision(line, mArith) {
+  if (mArith[2] !== '/') return false;
+  const before = line.slice(0, mArith.index);
+  // JSX text `<span>${price / 100}</span>`: a literal `$` then a `{…}` hole.
+  // A real template literal (an odd number of backticks before) is NOT this:
+  // an assigned or sent template string stores the value (log-sink tests).
+  if (/>[^<`]*\$\{[^}]*$/.test(before) && (before.match(/`/g) || []).length % 2 === 0) return true;
+  const stack = [];
+  for (let k = 0; k < before.length; k += 1) {
+    const c = before[k];
+    if (c === '(' || c === '{' || c === '[') stack.push(k);
+    else if (c === ')' || c === '}' || c === ']') stack.pop();
+  }
+  for (const open of stack) {
+    if (before[open] !== '(' && before[open] !== '{') continue;
+    if (FORMATTER_CALL_RE.test(before.slice(Math.max(0, open - 80), open + 1))) return true;
+    // `fmt({ amount: x / y })`: the brace is the call's single object argument.
+    if (before[open] === '{' && /\(\s*$/.test(before.slice(0, open))
+      && FORMATTER_CALL_RE.test(before.slice(Math.max(0, before.lastIndexOf('(', open) - 80), before.lastIndexOf('(', open) + 1))) return true;
+  }
+  return false;
 }
 
 // issue #771 (GT-06): JSX prose such as `<p>$19.99/month</p>` or
@@ -1199,7 +1190,7 @@ class MoneyFloatModule extends BaseModule {
     if (isGeometryUse(code, mArith, opIdx, at.layout)) return 0;
     const isDisplayOfMinorUnits = isMinorUnitsDisplay(code, mArith, opIdx);
     const isExactIntegerScale = isIntegerTimesConstant(code, mArith, opIdx, at.intNames);
-    const fires = !isRegexLiteralTail && !isDisplayOfMinorUnits && !isExactIntegerScale && (generic ? hasCorroboratingMoneyIdentifier(code, mArith[1]) : true);
+    const fires = !isRegexLiteralTail && !isDisplayOfMinorUnits && !isDisplayDivision(code, mArith) && !isExactIntegerScale && (generic ? hasCorroboratingMoneyIdentifier(code, mArith[1]) : true);
     if (!fires) return 0;
     result.addCheck(`money-float:arithmetic:${at.rel}:${at.line}`, false, {
       severity: isLoggedInTemplate(code) ? 'info' : at.sev.err,

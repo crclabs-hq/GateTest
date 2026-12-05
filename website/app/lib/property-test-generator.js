@@ -47,19 +47,78 @@ const NON_TESTABLE_PATHS = [
 ];
 const TESTABLE_EXTS = ['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'mts', 'cts', 'py'];
 
-function isPropTestableFix(fix) {
-  if (!fix || typeof fix.file !== 'string') return false;
-  if (!fix.fixed || typeof fix.fixed !== 'string') return false;
-  if (fix.fixed === '' || fix.original === '') return false; // CREATE_FILE — skip
-  if (fix.fixed.length > MAX_FIX_BYTES) return false;
+function stripFences(text) {
+  return String(text || '').trim().replace(/^```[\w]*\r?\n?/, '').replace(/\r?\n?```$/, '').trim();
+}
+
+function isJsTestableSource(fix, { exts = TESTABLE_EXTS, maxBytes = Infinity } = {}) {
+  if (!fix || typeof fix.file !== 'string' || !fix.fixed || typeof fix.fixed !== 'string') return false;
+  if (!fix.original || fix.original === '' || fix.fixed.length > maxBytes) return false;
   const lower = fix.file.toLowerCase();
-  for (const pattern of NON_TESTABLE_PATHS) {
-    if (pattern.test(lower)) return false;
-  }
+  if (NON_TESTABLE_PATHS.some((pattern) => pattern.test(lower))) return false;
   const dotIdx = lower.lastIndexOf('.');
-  if (dotIdx === -1) return false;
+  if (dotIdx < 0) return false;
   const ext = lower.slice(dotIdx + 1);
-  return TESTABLE_EXTS.includes(ext);
+  return Array.isArray(exts) ? exts.includes(ext) : exts.has(ext);
+}
+
+function buildAutoGenPath(sourcePath, { subdir = '', suffix, allowPython = false }) {
+  const ext = allowPython && sourcePath.toLowerCase().endsWith('.py')
+    ? 'py'
+    : sourcePath.match(/\.(tsx?|mts|cts)$/i) ? 'ts' : 'js';
+  const flat = sourcePath.replace(/^\/+/, '').replace(/\//g, '__').replace(/\.[^.]+$/, '');
+  const dir = subdir ? `tests/auto-generated/${subdir}` : 'tests/auto-generated';
+  return `${dir}/${flat}.${suffix}.${ext}`;
+}
+
+async function callModelForArtifact({ askModel, prompt, sourceFile, includeOk = false, extra = null }) {
+  const skip = (reason) => ({ ...(includeOk ? { ok: false } : {}), skipped: true, reason, sourceFile, ...(extra || {}) });
+  let raw;
+  try {
+    raw = await askModel(prompt);
+  } catch (err) {
+    return skip(`Claude error: ${err && err.message ? err.message : String(err)}`);
+  }
+  if (typeof raw !== 'string' || raw.trim().length === 0) return skip('empty Claude output');
+  const trimmed = raw.trim();
+  if (/^SKIP\b/i.test(trimmed)) {
+    const reason = trimmed.replace(/^SKIP:?\s*/i, '').split('\n', 1)[0].trim();
+    return skip(`model declined: ${reason || 'no reason given'}`);
+  }
+  return { ok: true, content: stripFences(trimmed) };
+}
+
+async function runFixGeneratorBatch({ fixes, askModel, maxFixes, generateOne, label, resultKey }) {
+  if (!Array.isArray(fixes)) return { [resultKey]: [], skipped: [], summary: 'no fixes provided' };
+  if (typeof askModel !== 'function') {
+    return {
+      [resultKey]: [],
+      skipped: fixes.map((f) => ({ sourceFile: f?.file ?? null, reason: 'no Claude wrapper' })),
+      summary: 'no Claude wrapper provided',
+    };
+  }
+  const generated = [];
+  const skipped = [];
+  const sliced = fixes.slice(0, maxFixes);
+  for (const fix of sliced) {
+    const result = await generateOne(fix);
+    if (result.skipped || result.ok === false) {
+      skipped.push({ sourceFile: result.sourceFile, reason: result.reason });
+    } else {
+      const item = { path: result.path, content: result.content, sourceFile: result.sourceFile };
+      if (result.language !== undefined) item.language = result.language;
+      generated.push(item);
+    }
+  }
+  const overflow = fixes.length - sliced.length;
+  const summary = overflow > 0
+    ? `${label}: ${generated.length} generated, ${skipped.length} skipped, ${overflow} additional fixes deferred (over ${maxFixes}-fix cap)`
+    : `${label}: ${generated.length} generated, ${skipped.length} skipped`;
+  return { [resultKey]: generated, skipped, summary };
+}
+
+function isPropTestableFix(fix) {
+  return isJsTestableSource(fix, { exts: TESTABLE_EXTS, maxBytes: MAX_FIX_BYTES });
 }
 
 function detectLanguage(filePath) {
@@ -69,14 +128,7 @@ function detectLanguage(filePath) {
 }
 
 function buildPropTestPath(sourcePath) {
-  const ext = sourcePath.toLowerCase().endsWith('.py')
-    ? 'py'
-    : sourcePath.match(/\.(tsx?|mts|cts)$/i)
-      ? 'ts'
-      : 'js';
-  // tests/auto-generated/<flattened>.prop.<ext>
-  const flat = sourcePath.replace(/^\/+/, '').replace(/\//g, '__').replace(/\.[^.]+$/, '');
-  return `tests/auto-generated/${flat}.prop.${ext}`;
+  return buildAutoGenPath(sourcePath, { suffix: 'prop', allowPython: true });
 }
 
 /**
@@ -169,32 +221,9 @@ async function generatePropTestForFix(opts) {
     language,
   });
 
-  let raw;
-  try {
-    raw = await askClaudeForTest(prompt);
-  } catch (err) {
-    return {
-      skipped: true,
-      sourceFile: fix.file,
-      reason: `Claude error: ${err && err.message ? err.message : String(err)}`,
-    };
-  }
-
-  if (typeof raw !== 'string' || raw.trim().length === 0) {
-    return { skipped: true, sourceFile: fix.file, reason: 'empty Claude output' };
-  }
-
-  const trimmed = raw.trim();
-  if (/^SKIP\b/i.test(trimmed)) {
-    const reason = trimmed.replace(/^SKIP:?\s*/i, '').split('\n', 1)[0].trim();
-    return { skipped: true, sourceFile: fix.file, reason: `model declined: ${reason || 'no reason given'}` };
-  }
-
-  // Strip any code fences Claude might add despite instructions.
-  let content = trimmed
-    .replace(/^```[\w]*\n?/, '')
-    .replace(/\n?```$/, '')
-    .trim();
+  const called = await callModelForArtifact({ askModel: askClaudeForTest, prompt, sourceFile: fix.file });
+  if (!called.ok) return called;
+  const { content } = called;
 
   // Sanity: must reference the property-testing lib for its language.
   if (language === 'python' && !/hypothesis|@given/.test(content)) {
@@ -220,34 +249,25 @@ async function generatePropTestForFix(opts) {
  */
 async function generatePropTestsForFixes(opts) {
   const { fixes, askClaudeForTest, maxFixes = 8 } = opts || {};
-  if (!Array.isArray(fixes)) return { tests: [], skipped: [], summary: 'no fixes provided' };
-  if (typeof askClaudeForTest !== 'function') {
-    return { tests: [], skipped: fixes.map((f) => ({ sourceFile: f?.file, reason: 'no Claude wrapper' })), summary: 'no Claude wrapper provided' };
-  }
-
-  const tests = [];
-  const skipped = [];
-  const sliced = fixes.slice(0, maxFixes);
-  for (const fix of sliced) {
-    const result = await generatePropTestForFix({ fix, askClaudeForTest });
-    if (result.skipped) {
-      skipped.push({ sourceFile: result.sourceFile, reason: result.reason });
-    } else {
-      tests.push({ path: result.path, content: result.content, sourceFile: result.sourceFile, language: result.language });
-    }
-  }
-
-  const overflow = fixes.length - sliced.length;
-  const summary = overflow > 0
-    ? `Property tests: ${tests.length} generated, ${skipped.length} skipped, ${overflow} additional fixes deferred (over ${maxFixes}-fix cap)`
-    : `Property tests: ${tests.length} generated, ${skipped.length} skipped`;
-  return { tests, skipped, summary };
+  return runFixGeneratorBatch({
+    fixes,
+    askModel: askClaudeForTest,
+    maxFixes,
+    generateOne: (fix) => generatePropTestForFix({ fix, askClaudeForTest }),
+    label: 'Property tests',
+    resultKey: 'tests',
+  });
 }
 
 module.exports = {
   MAX_FIX_BYTES,
   NON_TESTABLE_PATHS,
   TESTABLE_EXTS,
+  stripFences,
+  isJsTestableSource,
+  buildAutoGenPath,
+  callModelForArtifact,
+  runFixGeneratorBatch,
   isPropTestableFix,
   detectLanguage,
   buildPropTestPath,

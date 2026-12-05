@@ -158,8 +158,10 @@ describe('/precision — the "By rule" section renders the generated table, neve
   });
 
   it('states the regeneration cadence honestly — nightly, not on every merge', () => {
-    assert.match(src, /nightly corpus run/i);
-    assert.match(src, /not on every merge/i);
+    // The page says the corpus job runs nightly and that its result reaches the page only when published
+    // (lib/data-freshness.js gives the date); it must never imply the table refreshes by itself.
+    assert.match(src, /corpus job runs nightly/i);
+    assert.match(src, /only when it is published/i);
   });
 
   it('the nightly workflow this sentence cites actually runs on a schedule, not per merge (it must not gain a push/pull_request trigger without this test being revisited)', () => {

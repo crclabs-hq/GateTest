@@ -67,12 +67,13 @@ function isAuthorizedCommenter({ authorAssociation, userType }) {
   return ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(String(authorAssociation || '').toUpperCase());
 }
 
-function ghHeaders(token) {
+function ghHeaders(token, { json = false } = {}) {
   return {
     Authorization: `Bearer ${token}`,
     Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
     'User-Agent': USER_AGENT,
+    ...(json ? { 'Content-Type': 'application/json' } : {}),
   };
 }
 
@@ -105,8 +106,8 @@ async function applySuppression({ owner, repo, prNumber, rule, actor, token, fet
     head = pr && pr.head;
     if (!head || !head.ref) return { ok: false, reason: 'pull has no head ref' };
     const headRepo = head.repo && head.repo.full_name;
-    if (headRepo && headRepo.toLowerCase() !== `${owner}/${repo}`.toLowerCase()) {
-      return { ok: false, reason: 'fork PR — GateTest does not push to branches the repository does not own' };
+    if (!headRepo || headRepo.toLowerCase() !== `${owner}/${repo}`.toLowerCase()) {
+      return { ok: false, reason: 'fork PR (or deleted head repository) — GateTest does not push to branches the repository does not own' };
     }
   } catch (err) {
     return { ok: false, reason: loggedFailure('suppression-command', err, 'pull lookup error') };
@@ -199,4 +200,6 @@ module.exports = {
   isAuthorizedCommenter,
   applySuppression,
   recordSuppression,
+  fetchTimeoutSignal,
+  ghHeaders,
 };

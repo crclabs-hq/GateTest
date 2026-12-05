@@ -30,7 +30,7 @@
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shutdown = require('./scan-shutdown');
-const drain = require('./scan-drain');
+const drain = require('./scan-drain'); const { withStopDetail } = require('./scan-stop-detail');
 const { MAX_ATTEMPTS, isTerminalScanResult, finalAttemptText, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
@@ -39,7 +39,7 @@ const { recordCompletedScan, hostDomainOf, repoUrlFor } = require('./scan-histor
 const { isDeadlineReadPartial } = require('./gate-verdict');
 const { eventIdArgOf } = require('./gluecron-callback');
 const { withPaidRun } = require('./server-spend-guard');
-const { diffScopeRowDecision } = require('./diff-scope');
+const { diffScopeRowDecision, baseSourceName, defaultBranchName, BASE_SOURCES } = require('./diff-scope');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
 const { licensedModulesForRun } = require('./licensed-entitlement');
@@ -141,6 +141,36 @@ function parseJobMetadata(job) {
     }
   }
   return null;
+}
+
+/**
+ * The App installation the webhook stated for this job, as a callback argument ({} when it stated none),
+ * so the commit status and PR comment are written with that installation's token (never the box PAT).
+ */
+function installationIdArgOf(row) {
+  const meta = parseJobMetadata(row);
+  const id = meta && meta.installationId ? Number(meta.installationId) : 0;
+  return Number.isInteger(id) && id > 0 ? { installationId: id } : {};
+}
+
+/**
+ * The read credential for a GitHub-hosted job: the App installation that covers the repository, so a
+ * private repo the customer granted is readable. { credential } on success; { note } when no installation
+ * could be used (the server PAT / anonymous read then remains the fallback, and a failed read says why).
+ * A non-GitHub job never reaches the App.
+ */
+async function resolveJobCredential({ job, repository, githubApp }) {
+  if ((job.host || DEFAULT_HOST) !== 'github' || typeof repository !== 'string' || !repository.includes('/')) return {};
+  const meta = parseJobMetadata(job);
+  const [owner, repo] = repository.split('/');
+  try {
+    const app = githubApp || require('./github-app'); // eslint-disable-line @typescript-eslint/no-require-imports
+    const r = await app.installationTokenForRepo(owner, repo, meta && meta.installationId ? Number(meta.installationId) : null);
+    if (r && r.token) return { credential: { token: r.token, source: 'github-app' } };
+    return { note: (r && r.error) || 'no GitHub App installation covers this repository' };
+  } catch (err) {
+    return { note: `GitHub App token resolution failed: ${err && err.message ? err.message : err}` };
+  }
 }
 
 /**
@@ -368,7 +398,8 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
     // /api/v1/scans/:id returns the verdict as `partial` / `checked`, so a
     // budget-cut run reads "partial" or "not_checked" there, never a clean
     // "completed" (review of PR 7173).
-    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => (Object.keys(scopedOpts).length > 0 ? runScan(targetUrl, tier, scopedOpts) : runScan(targetUrl, tier)) });
+    const { withoutServerCredential } = require('./host-credential');
+    scanResult = await withSlotHeartbeat({ job, sql, queueStore, timers, run: () => withoutServerCredential('github', '', () => (Object.keys(scopedOpts).length > 0 ? runScan(targetUrl, tier, scopedOpts) : runScan(targetUrl, tier))) });
   } catch (err) {
     scanResult = {
       status: 'failed',
@@ -423,7 +454,7 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   const willRetry = !terminal && job.attempts < MAX_ATTEMPTS;
   // The last attempt must not promise a retry (the customer's callback carries scanResult.error too).
   if (!willRetry && scanResult && scanResult.error) scanResult = { ...scanResult, error: finalAttemptText(scanResult.error) };
-  const errMsg = terminal ? `[terminal] ${rawErrMsg}` : finalAttemptText(rawErrMsg, willRetry);
+  const errMsg = withStopDetail(terminal ? `[terminal] ${rawErrMsg}` : finalAttemptText(rawErrMsg, willRetry), scanResult);
   try {
     if (isStale(await queueStore.markFailed(job.id, errMsg, willRetry, sql, { claim: claimOf(job) }))) {
       return staleTickResult(job, reclaimed);
@@ -472,6 +503,7 @@ async function tryReadRetry({ job, scanResult, sql, queueStore, sendCallback, re
         host: job.host || 'gluecron',
         repoVisibility: jobRepoVisibility(job),
         ...eventIdArgOf(job),
+        ...installationIdArgOf(job),
         scanResult,
         readRetrying: true,
       }));
@@ -652,6 +684,7 @@ async function notifyReclaimDeadLetters({ rows, sendCallback }) {
         pullRequestNumber: row.pull_request_number,
         host,
         ...eventIdArgOf(row),
+        ...installationIdArgOf(row),
         scanResult: workerLostScanResult(row.last_error),
       }));
       out.sent += 1;
@@ -709,6 +742,7 @@ async function runWorkerTick({
   tier = 'deterministic',
   env = process.env,
   timers,
+  githubApp,
 }) {
   if (!sql || typeof sql !== 'function') {
     return { ok: false, error: 'sql tagged-template is required' };
@@ -742,7 +776,7 @@ async function runWorkerTick({
   const notified = await notifyReclaimDeadLetters({ rows: deadLettered, sendCallback });
 
   const result = await claimAndRunNextJob({
-    sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, env, reclaimed, timers,
+    sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, env, reclaimed, timers, githubApp,
   });
   // Reported only when something was dead-lettered, so an ordinary tick's
   // payload is unchanged.
@@ -757,7 +791,7 @@ async function runWorkerTick({
 
 /** Everything after the reclaim: claim one job, run it, record and report it. */
 async function claimAndRunNextJob({
-  sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, env, reclaimed, timers,
+  sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, env, reclaimed, timers, githubApp,
 }) {
 
   // The outcome form says WHY nothing was claimed: idle (nothing due) and
@@ -889,6 +923,7 @@ async function claimAndRunNextJob({
   // Run the scan. runScan() is expected NEVER to throw; if it does we
   // treat it as a failed attempt.
   let scanResult;
+  let jobCredentialNote = null;
   try {
     // Pass the pushed SHA so the scan describes the commit the status is
     // posted on, not whatever HEAD has moved to since the push.
@@ -901,9 +936,20 @@ async function claimAndRunNextJob({
     // merge gate's body has no PR number: isDiffScopeRow). A Continuous subscriber's run (a paid tier:
     // what it delivers is Craig's decision), a push to a default-looking branch, a tag and an api or
     // checkout row never are.
-    const decision = diffScopeRowDecision({ pullRequestNumber: job.pull_request_number, ref: job.ref, defaultBranch: (parseJobMetadata(job) || {}).defaultBranch });
+    const rowMeta = parseJobMetadata(job) || {};
+    const decision = diffScopeRowDecision({ pullRequestNumber: job.pull_request_number, ref: job.ref, defaultBranch: rowMeta.defaultBranch });
     const diffScope = { eligible: decision.eligible && !subscriptionUnknown && !continuousSubscription && !paidRun && scanTier === 'deterministic', decidedBy: decision.decidedBy };
-    const readOptions = { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules, diffScope };
+    // What lets the executor prove a merge-of-the-target head may be narrowed (diff-scope.js
+    // baseForMergeHead): the base is the push's previous tip, and the default branch to prove the merged-in
+    // parent against. Passed only when both are known; a row without them (older rows, PR bases,
+    // merge-bases) is never narrowed.
+    const baseSource = baseSourceName(rowMeta.baseSource);
+    const targetBranch = defaultBranchName(rowMeta.defaultBranch);
+    const rebase = baseSource === BASE_SOURCES.PUSH_BEFORE && targetBranch ? { baseSource, defaultBranch: targetBranch } : null;
+    const { credential, note: credentialNote } = await resolveJobCredential({ job, repository, githubApp });
+    jobCredentialNote = credentialNote || null;
+    const readOptions = { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules, diffScope, ...(rebase ? { rebase } : {}) };
+    if (credential) readOptions.credential = credential; // both runs read through the installation
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
       run: () => withPaidRun(paidRun, () => scanForAudience(
@@ -924,6 +970,9 @@ async function claimAndRunNextJob({
       error: `scan crashed: ${err && err.message ? err.message : err}`,
     };
   }
+
+  // Not checked, with the reason: a read that failed after no installation could be used names why.
+  if (scanResult && scanResult.error && jobCredentialNote) scanResult.error = `${scanResult.error} (GitHub App: ${jobCredentialNote})`;
 
   const scanFailed =
     !scanResult || scanResult.status !== 'complete' || Boolean(scanResult.error);
@@ -1073,6 +1122,7 @@ async function claimAndRunNextJob({
           host: job.host || 'gluecron',
           repoVisibility: jobRepoVisibility(target),
           ...eventIdArgOf(target),
+          ...installationIdArgOf(target),
           scanResult,
         }));
       }
@@ -1108,7 +1158,7 @@ async function claimAndRunNextJob({
   const willRetry = !terminal && job.attempts < MAX_ATTEMPTS;
   // The last attempt must not promise a retry (the customer's callback carries scanResult.error too).
   if (!willRetry && scanResult && scanResult.error) scanResult = { ...scanResult, error: finalAttemptText(scanResult.error) };
-  const errMsg = terminal ? `[terminal] ${rawErrMsg}` : finalAttemptText(rawErrMsg, willRetry);
+  const errMsg = withStopDetail(terminal ? `[terminal] ${rawErrMsg}` : finalAttemptText(rawErrMsg, willRetry), scanResult);
 
   try {
     // Stale: the newer run owns this row. Do not requeue it, and do not send
@@ -1138,6 +1188,7 @@ async function claimAndRunNextJob({
           host: job.host || 'gluecron',
           repoVisibility: jobRepoVisibility(job),
           ...eventIdArgOf(job),
+          ...installationIdArgOf(job),
           scanResult,
         }));
       }
@@ -1168,4 +1219,5 @@ module.exports = {
   isGitRepoUrl,
   jobRepoVisibility,
   jobVisibilityObservedAt,
+  resolveJobCredential,
 };

@@ -202,7 +202,7 @@ describe('A: the engine runs in a child process and never in the web process', (
     ['SIGSEGV', 'segv', {}, 'engine:crashed', false],
     ['any other exit code', 'exit3', {}, 'engine:crashed', false],
     ['the engine threw in the child', 'error-msg', {}, 'engine:crashed', false],
-    ['the deadline passed (a hung child is killed here)', 'hang', { deadlineMs: Date.now() + 300, threadKillGraceMs: 100 }, 'engine:timeout', true],
+    ['the deadline passed (a hung child is killed here)', 'hang', () => ({ deadlineMs: Date.now() + 300, threadKillGraceMs: 100 }), 'engine:timeout', true],
     ['a node binary that will not start', 'fine', { threadExecPath: '/nonexistent/node-binary' }, 'engine:could-not-start', false],
     ['the child says its result is too large even trimmed', 'too-large', {}, 'engine:result-too-large', true],
     ['the child announces a result over the cap', 'done-lying-bytes', {}, 'engine:result-too-large', true],
@@ -210,8 +210,10 @@ describe('A: the engine runs in a child process and never in the web process', (
     ['a line over the bound on the child pipe', 'long-line', {}, 'engine:crashed', false],
     ['the plan has no room for a child right now', 'fine', { threadHeapMb: undefined, threadPlan: () => ({ childHeapMb: 0, concurrent: 1, webRssMb: 1210, cgroupHighMb: 1536, cgroupMaxMb: 2048 }) }, 'engine:memory-budget', false],
   ];
-  for (const [name, lane, extra, reason, terminal] of REASONS) {
+  for (const [name, lane, extraDef, reason, terminal] of REASONS) {
     it(`${name}: ${reason}, engine not run in the web process, ${terminal ? 'terminal' : 'retried by the queue'}`, async () => {
+      // The deadline is read when the test RUNS: one computed at module load is already spent by then (and a spent budget never starts a child).
+      const extra = typeof extraDef === 'function' ? extraDef() : extraDef;
       const spy = spyEngineInProcess();
       try {
         await withFakeChild(FAKE, async () => {
@@ -418,11 +420,20 @@ describe('B: a hostile or broken child cannot hurt the parent through its result
       const t2 = setInterval(() => { peak = Math.max(peak, runner.engineChildCount()); }, 20);
       try {
         await quiet(() => Promise.all([
+          runner.runFullEngineInChild({ fileContents: SMALL, lane: 'slow', threadPlan: two, interactive: true }),
+          runner.runFullEngineInChild({ fileContents: SMALL, lane: 'slow', threadPlan: two, interactive: true }),
+        ]));
+      } finally { clearInterval(t2); }
+      assert.strictEqual(peak, 2, 'control: a plan for two runs two interactive scans');
+      peak = 0;
+      const t3 = setInterval(() => { peak = Math.max(peak, runner.engineChildCount()); }, 20);
+      try {
+        await quiet(() => Promise.all([
           runner.runFullEngineInChild({ fileContents: SMALL, lane: 'slow', threadPlan: two }),
           runner.runFullEngineInChild({ fileContents: SMALL, lane: 'slow', threadPlan: two }),
         ]));
-      } finally { clearInterval(t2); }
-      assert.strictEqual(peak, 2, 'control: a plan for two runs two');
+      } finally { clearInterval(t3); }
+      assert.strictEqual(peak, 1, 'queue scans stop one slot short of the plan, so a visitor always has a slot');
     });
   });
 });
@@ -757,5 +768,102 @@ describe('G. the customer-facing allowlist keeps the engine reasons (merge of #1
   it('control: raw engine text still does not pass (it becomes the authored failure sentence)', () => {
     assert.notStrictEqual(copy.customerFailure('FATAL ERROR: Reached heap limit at /opt/gatetest/x.js'), 'FATAL ERROR: Reached heap limit at /opt/gatetest/x.js');
     assert.ok(!/\/opt\//.test(copy.customerFailure('FATAL ERROR: Reached heap limit at /opt/gatetest/x.js')));
+  });
+});
+
+describe('free scans are never starved by queue scans (preview 22-45 s empty 200s, 2026-11-24)', () => {
+  const two = () => ({ childHeapMb: 64, concurrent: 2, webRssMb: 500, cgroupHighMb: 2560, cgroupMaxMb: 2816 });
+  const holder = (extra = {}) => runner.runFullEngineInChild({ fileContents: SMALL, lane: 'hang', threadPlan: two, threadKillGraceMs: 100, deadlineMs: Date.now() + 1500, ...extra });
+  const settled = (p) => p.then((r) => ({ r }), (e) => ({ e }));
+
+  it('the lane limit is one definition: queue stops one short of two or more, one slot is shared', () => {
+    assert.strictEqual(budget.laneChildLimit(2, false), 1);
+    assert.strictEqual(budget.laneChildLimit(2, true), 2);
+    assert.strictEqual(budget.laneChildLimit(1, false), 1, 'control: one slot cannot be reserved');
+    assert.strictEqual(budget.laneChildLimit(4, false), 3);
+    assert.ok(budget.ENGINE_REASONS['engine:busy'] && budget.ENGINE_REASONS['engine:busy'].terminal === false);
+  });
+
+  it('a queue scan holding a slot leaves the second free for a visitor: the free scan runs, promptly, with modules', async () => {
+    await withFakeChild(FAKE, async () => {
+      const held = settled(holder()); // the queue's child, never ends before the deadline
+      await new Promise((r) => setTimeout(r, 300));
+      assert.strictEqual(runner.laneChildCount(false), 1);
+      const t0 = Date.now();
+      const free = await quiet(() => runner.runFullEngineInChild({ fileContents: SMALL, lane: 'fine', threadPlan: two, interactive: true, deadlineMs: Date.now() + 12000 }));
+      assert.ok(Date.now() - t0 < 3000, `ran in the reserved slot, took ${Date.now() - t0} ms`);
+      assert.ok(free.modules.length > 0, 'a real result with modules, not an empty one');
+      await held;
+    });
+  });
+
+  it('a second QUEUE scan waits for the first (never takes the visitor slot) and is busy at its deadline, not hung', async () => {
+    await withFakeChild(FAKE, async () => {
+      const held = settled(holder());
+      await new Promise((r) => setTimeout(r, 300));
+      const t0 = Date.now();
+      const second = await settled(quiet(() => runner.runFullEngineInChild({ fileContents: SMALL, lane: 'fine', threadPlan: two, deadlineMs: Date.now() + 700 })));
+      assert.strictEqual(second.e && second.e.engineReason, 'engine:busy');
+      assert.ok(Date.now() - t0 < 2000, `bounded by its deadline, took ${Date.now() - t0} ms`);
+      assert.strictEqual(runner.laneChildCount(false), 1, 'it never started a child');
+      await held;
+    });
+  });
+
+  it('with EVERY slot held a free scan returns busy within its deadline instead of waiting forever (control: unbounded wait was the bug)', async () => {
+    await withFakeChild(FAKE, async () => {
+      const a = settled(holder());
+      const b = settled(holder({ interactive: true }));
+      await new Promise((r) => setTimeout(r, 300));
+      assert.strictEqual(runner.engineChildCount(), 2);
+      const t0 = Date.now();
+      const free = await settled(quiet(() => runner.runFullEngineInChild({ fileContents: SMALL, lane: 'fine', threadPlan: two, interactive: true, deadlineMs: Date.now() + 600 })));
+      assert.strictEqual(free.e && free.e.engineReason, 'engine:busy');
+      assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0} ms`);
+      assert.strictEqual(runner.engineChildCount(), 2, 'no third child was started');
+      await a; await b;
+    });
+  });
+
+  it('a spent budget never starts a child, with or without a held slot; an idle box with budget starts one (control)', async () => {
+    await withFakeChild(FAKE, async () => {
+      for (const deadlineMs of [Date.now() - 5, Date.now()]) {
+        const r = await settled(quiet(() => runner.runFullEngineInChild({ fileContents: SMALL, lane: 'fine', threadPlan: two, interactive: true, deadlineMs })));
+        assert.strictEqual(r.e && r.e.engineReason, 'engine:busy', `deadline ${deadlineMs - Date.now()} ms`);
+      }
+      const spent = await settled(quiet(() => runner.runFullEngineInChild({ fileContents: SMALL, lane: 'fine', threadHeapMb: 64, deadlineMs: Date.now() - 5 })));
+      assert.strictEqual(spent.e && spent.e.engineReason, 'engine:busy', 'also with a pinned heap');
+      const idle = await quiet(() => runner.runFullEngineInChild({ fileContents: SMALL, lane: 'fine', threadPlan: two, interactive: true, deadlineMs: Date.now() + 12000 }));
+      assert.ok(idle.modules.length > 0, 'control: an idle box still returns modules');
+    });
+  });
+});
+
+describe('an empty free run is never an ok:true answer', () => {
+  const free = require(lib('free-suite.js'));
+  const busy = { modules: [], engineMeta: { gateStatus: 'NOT_CHECKED', engineReason: 'engine:busy', notCheckedReason: 'engine:busy' } };
+  const budgetCut = { modules: [], engineMeta: { gateStatus: 'NOT_CHECKED' } };
+  const real = { modules: [{ name: 'a' }, { name: 'b' }, { name: 'c' }], engineMeta: { gateStatus: 'PASSED' } };
+
+  it('names busy and budget, and is silent on a real 3-module result (control)', () => {
+    assert.strictEqual(free.emptyRunReasonOf(busy), 'busy');
+    assert.strictEqual(free.emptyRunReasonOf(budgetCut), 'budget');
+    assert.strictEqual(free.emptyRunReasonOf(real), null);
+  });
+
+  it('the preview answers 503 not_checked with Retry-After; the playground sends the busy error; the page sentence exists', () => {
+    const preview = fs.readFileSync(path.resolve(__dirname, '..', 'website/app/api/scan/preview/route.ts'), 'utf8');
+    assert.match(preview, /emptyRunReasonOf\(scanResult\)/);
+    assert.match(preview, /status: 503, headers: \{ "Retry-After": "30" \}/);
+    assert.match(preview, /code: "not_checked"/);
+    assert.match(preview, /interactive: true/);
+    const stream = fs.readFileSync(path.resolve(__dirname, '..', 'website/app/api/playground/scan/stream/route.ts'), 'utf8');
+    assert.match(stream, /emptyRunReasonOf\(engine\)/);
+    assert.match(stream, /scanErrorEvent\("busy"\)/);
+    assert.match(stream, /interactive: true/);
+    const view = require(lib('scan-error.js')).scanErrorView('busy');
+    assert.strictEqual(view.code, 'busy');
+    assert.strictEqual(view.retry, true);
+    assert.match(view.sentence, /Not checked: nothing was scanned because our scanners are busy, so try again in a minute\./);
   });
 });

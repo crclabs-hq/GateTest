@@ -38,6 +38,15 @@ const { partialSummaryOf, checkedOf } = require("@/app/lib/gate-verdict") as {
   checkedOf: (r: unknown) => "full" | "partial" | "not_checked";
 };
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
+  parseHostedRepoUrl: (raw: unknown) => { host: string; owner: string; repo: string } | null;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { withoutServerCredential } = require("@/app/lib/host-credential") as {
+  withoutServerCredential: <T>(host: string, supplied: string, fn: () => Promise<T>) => Promise<T>;
+};
+
 const ALLOWED_TIERS =new Set(["quick", "full", "smart"]);
 
 function problem(status: number, error: string, extra?: Record<string, unknown>) {
@@ -85,7 +94,8 @@ export async function POST(req: NextRequest) {
     await recordApiCall({ apiKeyId: key.id, statusCode: 400, durationMs: Date.now() - started });
     return problem(400, "Provide either repo_url (GitHub) or files[] (direct upload)");
   }
-  if (repoUrl && !isDirectMode && !/github\.com\/[^/]+\/[^/?#]+/.test(repoUrl)) {
+  const parsedRepo = repoUrl && !isDirectMode ? parseHostedRepoUrl(repoUrl) : null;
+  if (repoUrl && !isDirectMode && (!parsedRepo || parsedRepo.host !== "github")) {
     await recordApiCall({ apiKeyId: key.id, repoUrl, statusCode: 400, durationMs: Date.now() - started });
     return problem(400, "repo_url must be a github.com URL");
   }
@@ -175,7 +185,9 @@ export async function POST(req: NextRequest) {
       if (isDirectMode) {
         result = await runScanDirect(directFiles, tier, project || undefined);
       } else {
-        result = await runScan(repoUrl, tier);
+        await withoutServerCredential("github", "", async () => {
+          result = await runScan(repoUrl, tier);
+        });
       }
     });
   } catch (err) {

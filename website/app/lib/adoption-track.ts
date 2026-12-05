@@ -23,10 +23,6 @@ const adoptionRef = require("./adoption-ref") as {
     installationId: unknown,
     verify: (id: string) => Promise<string>,
   ) => Promise<{ recorded: boolean; duplicate?: boolean; reason?: string }>;
-  makeInstallationVerifier: (deps: {
-    createAppJwt: () => string;
-    githubApi: (method: string, path: string, token: string) => Promise<{ status: number; data?: unknown }>;
-  }) => (id: string) => Promise<InstallationVerdict>;
   installationIdOf: (v: unknown) => string | null;
 };
 /* eslint-enable @typescript-eslint/no-require-imports */
@@ -59,10 +55,4 @@ export async function trackInstallation(
   verify: (id: string) => Promise<InstallationVerdict>,
 ) {
   return adoptionRef.trackInstallation(req.headers, event, installationId, verify);
-}
-
-/** Ask GitHub, with the App's JWT, whether this App has an installation with that id. */
-export async function verifyInstallation(id: string): Promise<InstallationVerdict> {
-  const { createAppJwt, githubApi } = await import("./github-app");
-  return adoptionRef.makeInstallationVerifier({ createAppJwt, githubApi })(id);
 }
