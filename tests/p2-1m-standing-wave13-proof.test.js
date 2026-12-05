@@ -20,7 +20,7 @@ const PROOF_PATH = path.join(ROOT, 'docs', 'proofs', 'p2-1m-real-world-oss-2026-
 const VERDICT_PATH = path.join(ROOT, 'reliability-corpus', 'verdicts', 'real-world-oss-2026-12-05-wave13.json');
 const HOLDOUT_PATH = path.join(ROOT, 'reliability-corpus', 'holdout', 'list.json');
 
-function withTmp(files, fn) {
+async function withTmp(files, fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-w13-'));
   try {
     for (const [rel, content] of Object.entries(files)) {
@@ -28,7 +28,7 @@ function withTmp(files, fn) {
       fs.mkdirSync(path.dirname(full), { recursive: true });
       fs.writeFileSync(full, content);
     }
-    return fn(dir);
+    return await fn(dir);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

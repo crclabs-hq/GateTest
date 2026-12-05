@@ -19,7 +19,7 @@ const PROOF_PATH = path.join(ROOT, 'docs', 'proofs', 'p2-1o-real-world-oss-2026-
 const VERDICT_PATH = path.join(ROOT, 'reliability-corpus', 'verdicts', 'real-world-oss-2026-12-05-wave15.json');
 const HOLDOUT_PATH = path.join(ROOT, 'reliability-corpus', 'holdout', 'list.json');
 
-function withTmp(files, fn) {
+async function withTmp(files, fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-w15-'));
   try {
     for (const [rel, content] of Object.entries(files)) {
@@ -27,7 +27,7 @@ function withTmp(files, fn) {
       fs.mkdirSync(path.dirname(full), { recursive: true });
       fs.writeFileSync(full, content);
     }
-    return fn(dir);
+    return await fn(dir);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -51,7 +51,10 @@ describe('P2.1o Wave 15 — TLS config-bypass & Python CERT_NONE FP fixes + cont
       'healthcheck.sh': [
         '#!/usr/bin/env bash',
         'curl -sk https://localhost:8443/healthz',
+        'curl -k https://localhost:8443/health',
+        'curl -k https://127.0.0.1:8080',
         'curl --insecure https://127.0.0.1:9200/_cluster/health',
+        'curl -k "https://localhost:${PORT}/health"',
         'wget -q --no-check-certificate https://[::1]:8080/ping',
         '',
       ].join('\n'),
@@ -71,6 +74,23 @@ describe('P2.1o Wave 15 — TLS config-bypass & Python CERT_NONE FP fixes + cont
     });
     const hits = bad.filter((h) => h.id === 'tls-security:config-bypass' && h.severity === 'error');
     assert.equal(hits.length, 5, `expected 5 config-bypass blocks, got ${hits.length}`);
+  });
+
+  it('tls-security:config-bypass rejects userinfo @ bypass, chained segments, header/proxy URL spoofing, and mixed positional targets', async () => {
+    const bypasses = [
+      'curl -k https://localhost:443@evil.com/secret',
+      'curl -sf https://localhost:8443/ready && curl -k "$API_URL/deploy"',
+      'curl -k -H "Origin: https://localhost:3000" "$API_URL/deploy"',
+      'curl -k -x https://127.0.0.1:8080 evil.com',
+      'curl -k https://localhost:8443/health evil.com',
+    ];
+    for (const cmd of bypasses) {
+      const hits = await runTls({ 'bypass.sh': `#!/usr/bin/env bash\n${cmd}\n` });
+      assert.ok(
+        hits.some((h) => h.id === 'tls-security:config-bypass' && h.severity === 'error'),
+        `expected config-bypass to fire on: ${cmd}`,
+      );
+    }
   });
 
   // control-pair: tls-security:py-cert-none
@@ -103,10 +123,53 @@ describe('P2.1o Wave 15 — TLS config-bypass & Python CERT_NONE FP fixes + cont
     assert.ok(bad.some((h) => h.id === 'tls-security:py-cert-none' && h.severity === 'error'));
     assert.ok(bad.some((h) => h.id === 'tls-security:py-check-hostname-false' && h.severity === 'error'));
   });
+
+  it('tls-security:py-cert-none & py-check-hostname-false reject def-boundary bleed, comment spoofing, and mismatched receivers', async () => {
+    const cases = [
+      ['def_boundary.py', [
+        'import ssl',
+        'def make_server():',
+        '    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)',
+        '    return ctx',
+        'def make_client(ctx):',
+        '    ctx.check_hostname = False',
+        '    ctx.verify_mode = ssl.CERT_NONE',
+        '',
+      ].join('\n')],
+      ['comment_spoof.py', [
+        'import ssl',
+        '# Unlike PROTOCOL_TLS_SERVER, client contexts must verify peers',
+        'ctx = ssl.SSLContext(ssl.PROTOCOL_TLS)',
+        'ctx.check_hostname = False',
+        'ctx.verify_mode = ssl.CERT_NONE',
+        '',
+      ].join('\n')],
+      ['mixed_receivers.py', [
+        'import ssl',
+        'def setup():',
+        '    srv = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)',
+        '    cli = ssl.create_default_context()',
+        '    cli.check_hostname = False',
+        '    cli.verify_mode = ssl.CERT_NONE',
+        '    return srv, cli',
+        '',
+      ].join('\n')],
+      ['mixed_inline.py', [
+        'import ssl',
+        'srv = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); cli = ssl.create_default_context(); cli.check_hostname = False; cli.verify_mode = ssl.CERT_NONE',
+        '',
+      ].join('\n')],
+    ];
+    for (const [name, src] of cases) {
+      const hits = await runTls({ [name]: src });
+      assert.ok(hits.some((h) => h.id === 'tls-security:py-cert-none' && h.severity === 'error'), `${name}: py-cert-none must fire`);
+      assert.ok(hits.some((h) => h.id === 'tls-security:py-check-hostname-false' && h.severity === 'error'), `${name}: py-check-hostname-false must fire`);
+    }
+  });
 });
 
 describe('P2.1o Wave 15 — real-world OSS standing proof', () => {
-  it('promotes tls-security:config-bypass and tls-security:py-cert-none with honest FP retention and zero holdout overlap', () => {
+  it('promotes tls-security:py-cert-none and holds tls-security:config-bypass with honest FP retention and zero holdout overlap', () => {
     const ledger = JSON.parse(fs.readFileSync(LEDGER_PATH, 'utf8'));
     const proof = JSON.parse(fs.readFileSync(PROOF_PATH, 'utf8'));
     const verdict = JSON.parse(fs.readFileSync(VERDICT_PATH, 'utf8'));

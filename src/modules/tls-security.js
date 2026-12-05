@@ -8,54 +8,11 @@
  *     `GIT_SSL_NO_VERIFY`, `curl -k/--insecure`, `wget --no-check-certificate`, `git http.sslVerify=false`.
  * Comments, test paths, loopback-only curl/wget healthchecks, and Python TLS server contexts stay quiet.
  *
- * Rules:
- *
- *   error:   JS `rejectUnauthorized: false`
- *            (rule: `tls-security:js-reject-unauthorized:<rel>:<line>`)
- *
- *   error:   JS `NODE_TLS_REJECT_UNAUTHORIZED = "0"` (any form)
- *            (rule: `tls-security:js-env-bypass:<rel>:<line>`)
- *
- *   error:   JS `strictSSL: false` (request / superagent / got family)
- *            (rule: `tls-security:js-strict-ssl:<rel>:<line>`)
- *
- *   error:   Python `verify=False` or `verify_ssl=False` or `ssl=False`
- *            as a keyword argument.
- *            (rule: `tls-security:py-verify-false:<rel>:<line>`)
- *
- *   error:   Python `ssl._create_unverified_context()`.
- *            (rule: `tls-security:py-unverified-context:<rel>:<line>`)
- *
- *   error:   Python `.check_hostname = False`.
- *            (rule: `tls-security:py-check-hostname-false:<rel>:<line>`)
- *
- *   error:   Python `ssl.CERT_NONE` / `cert_reqs='CERT_NONE'` usage.
- *            (rule: `tls-security:py-cert-none:<rel>:<line>`)
- *
- *   warning: Python `urllib3.disable_warnings(InsecureRequestWarning)`.
- *            (rule: `tls-security:py-disable-warnings:<rel>:<line>`)
- *
  * Suppressions:
  *   - `// tls-ok` / `# tls-ok` on same or preceding line.
  *   - Test / spec / fixture / benchmark paths downgrade error → warning,
- *     warning → info. The predicate is the shared `_isTestPath`
- *     (src/core/test-paths.js); a benchmark that points a client at its
- *     own local server with `rejectUnauthorized: false` is a harness, not
- *     a deployment — got's `benchmark/index.ts` was gate-BLOCKED on four
- *     such lines at confidence 1.0 (2026-09-14). `examples/` is NOT a
- *     harness (tRPC keeps real workspaces there); a bypass in one blocks.
- *
- * Competitors:
- *   - ESLint has nothing cross-cutting. SonarQube has "TLS cert
- *     validation disabled" (`javascript:S4830`) but JS only and
- *     narrow — misses `strictSSL: false`.
- *   - Bandit catches Python `verify=False` for `requests` specifically
- *     but misses httpx / aiohttp / urllib3 PoolManager patterns.
- *   - Snyk Code catches subsets behind its SaaS — no unified gate.
- *   - Nothing unifies Node `rejectUnauthorized` + env bypass + Python
- *     `verify=False` + `_create_unverified_context` + CERT_NONE
- *     across a single static check with suppressions and test-path
- *     downgrade.
+ *     warning → info via shared `_isTestPath` (src/core/test-paths.js);
+ *     `examples/` is NOT a harness and still blocks.
  *
  * TODO(gluecron): host-neutral — pure static scan.
  */
@@ -66,7 +23,7 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { isShellScript } = require('../core/shell-files');
-const { stripLineLiterals } = require('../core/source-strip');
+const { stripShellLiterals } = require('../core/source-strip');
 const { analyzeJsTlsBypasses } = require('../core/ast-tls-bypass');
 
 const JS_EXTS = new Set([
@@ -77,19 +34,9 @@ const PY_EXTS = new Set(['.py']);
 
 const SUPPRESS_RE = marker('tls-ok', /\btls-ok\b/);
 
-// JS/TS patterns — every one is matched on the MASKED line
-// (BaseModule._maskedLines): string, template, regex and comment bodies are
-// blanked there, so `rejectUnauthorized: false` in a docstring, in a fixture
-// string, or in a test's `assert.doesNotMatch(out, /rejectUnauthorized: false/)`
-// cannot fire (self-scan 2026-07-15), and neither can one in a block comment
-// or template literal that started on an earlier line (2026-09-05).
+// JS/TS patterns matched on BaseModule._maskedLines (strings/templates/regex/comments blanked).
 const JS_REJECT_UNAUTHORIZED_RE = /\brejectUnauthorized\s*:\s*false\b/;
-// Require `process.env.` / `process.env[...]` prefix so the rule only
-// fires on an actual Node env write, not on prose / error-message text
-// that references the variable name. The bracket key and the `"0"` are
-// string bodies — blanked on the masked line — so the SHAPE is matched
-// there and the full pattern is then confirmed on the raw line at the same
-// offset (the mask preserves offsets; sticky regex).
+// Match process.env shape on masked line, then confirm `"0"` on raw line at same offset (sticky).
 const JS_NODE_TLS_ENV_SHAPE_RE =
   /process\.env\s*(?:\.\s*NODE_TLS_REJECT_UNAUTHORIZED|\[\s*['"] *['"]\s*\])\s*=/;
 const JS_NODE_TLS_ENV_RE =
@@ -107,38 +54,13 @@ const JS_RULES = [
   { re: JS_INSECURE_RE, id: 'js-insecure-flag', message: '`insecure: true` disables TLS validation in several HTTP-client configurations.' },
 ];
 
-// issue #657 (Tallrig, apps/api/src/domains/tls-probe.ts:287): a raw TLS
-// handshake PROBE — `tls.connect({ …, rejectUnauthorized: false })` inside
-// a helper like `observeHandshake()` — must be able to complete the
-// handshake against a broken / self-signed peer certificate in order to
-// GRADE it (the verdict is read back from `socket.authorized` /
-// `getPeerCertificate()` / `authorizationError`). `tls.connect` itself
-// never sends a request over that socket — it hands back a `TLSSocket`;
-// the deliberate laxity is the point of a probe, not a weakened client.
-// That is a different shape from `https.request({ rejectUnauthorized:
-// false })` or an axios/got/superagent config, which stay firing
-// unconditionally — a real client trusting any cert is exactly what this
-// rule exists to catch, so the exemption requires BOTH:
-//   1. the enclosing call the property sits in is `(tls.)?connect(` —
-//      never an HTTP request/response call, and
-//   2. the SAME FILE inspects the handshake result it just relaxed
-//      (`socket.authorized`, `.getPeerCertificate(`, `authorizationError`)
-//      — the tell that this code grades the peer certificate instead of
-//      silently trusting it.
-// Both conditions are checked on the MASKED text (comments/strings blanked)
-// so a docstring mentioning "socket.authorized" cannot manufacture the
-// exemption.
+// Issue #657: raw `tls.connect({ rejectUnauthorized: false })` handshake probes are exempt only
+// when BOTH (1) enclosing callee is `(tls.)?connect(` and (2) same masked file inspects the peer
+// cert (`socket.authorized` / `.getPeerCertificate(` / `authorizationError`). HTTP clients still block.
 const TLS_CONNECT_CALLEE_RE = /(?:^|\.)connect$/;
 const TLS_PROBE_INSPECTION_RE = /\bsocket\s*\.\s*authorized\b|\.\s*getPeerCertificate\s*\(|\bauthorizationError\b/;
 
-/**
- * Walk backward from `(lineIdx, col)` through `maskedLines`, tracking paren
- * depth, to find the callee of the nearest enclosing, not-yet-closed call —
- * the multi-line twin of hardcoded-url.js's `_enclosingCallee` (an options
- * object almost always spans several lines: `tls.connect({\n  host: …,\n
- * rejectUnauthorized: false,\n})`, so a single-line lookback never reaches
- * the `tls.connect(` that opened it).
- */
+/** Walk backward from (lineIdx, col) in maskedLines to find the nearest enclosing call callee. */
 function _enclosingCallName(maskedLines, lineIdx, col) {
   let depth = 0;
   for (let line = lineIdx; line >= 0; line -= 1) {
@@ -183,9 +105,47 @@ function pyArmIsOptOut(head, elseArm) {
 const PY_CERT_NONE_RE = /\bssl\.CERT_NONE\b|cert_reqs\s*=\s*['"]CERT_NONE['"]/;
 const PY_CERT_NONE_CMP_RE = /(?:==|!=|\bis\b)\s*ssl\.CERT_NONE\b|^\s*assert\b/;
 const PY_SERVER_CTX_RE = /\b(?:PROTOCOL_TLS_SERVER|Purpose\.CLIENT_AUTH)\b/;
+const PY_CLIENT_CTX_RE = /\b(?:PROTOCOL_TLS_CLIENT|Purpose\.SERVER_AUTH)\b/;
+const PY_BOUNDARY_RE = /^\s*(?:async\s+)?(?:def|class)\b/;
+const PY_RECV_RE = /([A-Za-z_][\w.]*)\s*\.\s*(?:verify_mode|check_hostname)\s*=/;
+const PY_ASSIGN_RE = /^\s*([A-Za-z_][\w.]*)\s*(?::[^=]+)?=(?!=)\s*(.+)$/;
 const PY_DISABLE_WARNINGS_RE = /\burllib3\.disable_warnings\s*\([^)]*InsecureRequestWarning/;
+
+function stripHash(line) {
+  let inStr = null;
+  for (let j = 0; j < line.length; j += 1) {
+    const ch = line[j];
+    if (inStr) {
+      if (ch === '\\') { j += 1; continue; }
+      if (ch === inStr) inStr = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { inStr = ch; continue; }
+    if (ch === '#') return line.slice(0, j);
+  }
+  return line;
+}
+
 function isPyServerCtx(lines, idx) {
-  return lines.slice(Math.max(0, idx - 6), idx + 1).some((l) => PY_SERVER_CTX_RE.test(l));
+  const cur = stripHash(lines[idx] || '');
+  const rm = PY_RECV_RE.exec(cur);
+  const recv = rm ? rm[1] : null;
+  for (let j = idx; j >= Math.max(0, idx - 6); j -= 1) {
+    const code = j === idx && rm ? cur.slice(0, rm.index) : stripHash(lines[j] || '');
+    const stmts = code.split(';');
+    for (let k = stmts.length - 1; k >= 0; k -= 1) {
+      const st = stmts[k];
+      if (PY_CLIENT_CTX_RE.test(st) || (/\bcreate_default_context\s*\(/.test(st) && !PY_SERVER_CTX_RE.test(st))) return false;
+      if (recv) {
+        const am = PY_ASSIGN_RE.exec(st);
+        if (am && am[1] === recv) return PY_SERVER_CTX_RE.test(am[2]);
+      } else if (PY_SERVER_CTX_RE.test(st)) {
+        return true;
+      }
+    }
+    if (PY_BOUNDARY_RE.test(code)) return false;
+  }
+  return false;
 }
 
 // ---- Configuration and shell files (rule `tls-security:config-bypass`) ----
@@ -199,11 +159,83 @@ const CONFIG_CLI_RULES = [
   { re: /\bwget\b[^|;&\n]*?\s--no-check-certificate\b/, what: '`wget --no-check-certificate`', loopbackOk: true },
   { re: /\bgit\b[^|;&\n]*?\bhttp\.sslVerify(?:\s*=\s*|\s+)["']?(?:false|0|no|off)\b/i, what: '`git ... http.sslVerify=false`' },
 ];
-const URL_HOST_RE = /:\/{2}([^\s"'`<>|;&]+)/g;
-const LOOPBACK_HOST_RE = /^(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?:[:/?#]|$)/i;
-function targetsLoopbackOnly(code) {
-  const hosts = [...code.matchAll(URL_HOST_RE)].map((m) => m[1]);
-  return hosts.length > 0 && hosts.every((h) => LOOPBACK_HOST_RE.test(h));
+const LOOPBACK_HOST_RE = /^(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?::(?:\d+|\$\{?[A-Za-z_]\w*\}?))?(?:[/?#]|$)/i;
+const SHELL_SEP_RE = /&&|\|\||[;|&]/g;
+const SHORT_ARG_OPT_RE = /^-[sSkfLiIvq]*[HxXdowuAebcmFOTtP]$/;
+const LONG_ARG_OPTS = new Set([
+  '--header', '--proxy', '--request', '--data', '--data-raw', '--data-binary', '--data-urlencode',
+  '--output', '--write-out', '--user', '--user-agent', '--referer', '--cookie', '--cookie-jar',
+  '--form', '--max-time', '--connect-timeout', '--retry', '--retry-delay', '--retry-max-time',
+  '--cacert', '--cert', '--key', '--output-document', '--output-file', '--timeout', '--tries',
+  '--wait', '--directory-prefix', '--post-data',
+]);
+
+function splitShellSegments(code, live) {
+  const segs = [];
+  let start = 0;
+  let m;
+  SHELL_SEP_RE.lastIndex = 0;
+  while ((m = SHELL_SEP_RE.exec(live)) !== null) {
+    segs.push({ raw: code.slice(start, m.index), live: live.slice(start, m.index) });
+    start = m.index + m[0].length;
+  }
+  segs.push({ raw: code.slice(start), live: live.slice(start) });
+  return segs;
+}
+
+function shellTokens(s) {
+  const out = [];
+  let i = 0;
+  while (i < s.length) {
+    while (i < s.length && /[\s()]/.test(s[i])) i += 1;
+    if (i >= s.length) break;
+    let tok = '';
+    while (i < s.length && !/[\s()]/.test(s[i])) {
+      const ch = s[i];
+      if (ch === "'" || ch === '"') {
+        i += 1;
+        while (i < s.length && s[i] !== ch) {
+          if (ch === '"' && s[i] === '\\' && i + 1 < s.length) i += 1;
+          tok += s[i];
+          i += 1;
+        }
+        if (i < s.length) i += 1;
+      } else if (ch === '\\' && i + 1 < s.length) {
+        tok += s[i + 1];
+        i += 2;
+      } else {
+        tok += ch;
+        i += 1;
+      }
+    }
+    out.push(tok);
+  }
+  return out;
+}
+
+function targetsLoopbackOnly(seg) {
+  const toks = shellTokens(seg);
+  const cmdIdx = toks.findIndex((t) => /(?:^|\/)(?:curl|wget)$/.test(t));
+  if (cmdIdx === -1) return false;
+  const targets = [];
+  let positionalOnly = false;
+  for (let i = cmdIdx + 1; i < toks.length; i += 1) {
+    const t = toks[i];
+    if (!positionalOnly) {
+      if (t === '--') { positionalOnly = true; continue; }
+      if (/^\d*(?:>>?|<<?|&>>?)$/.test(t)) { i += 1; continue; }
+      if (/^\d*[<>]/.test(t)) continue;
+      if (t === '--url') { if (i + 1 < toks.length) targets.push(toks[++i]); continue; }
+      if (t.startsWith('--url=')) { targets.push(t.slice(6)); continue; }
+      if (SHORT_ARG_OPT_RE.test(t) || LONG_ARG_OPTS.has(t)) { i += 1; continue; }
+      if (t.startsWith('-')) continue;
+    }
+    targets.push(t);
+  }
+  return targets.length > 0 && targets.every((t) => {
+    const m = /^https?:\/\/(.+)$/i.exec(t);
+    return Boolean(m && LOOPBACK_HOST_RE.test(m[1]));
+  });
 }
 
 /** Which kind of configuration file is this, or null? Shell is decided by the engine's one shell predicate. */
@@ -229,7 +261,7 @@ function configLineHits(code, kind) {
   const hits = [];
   const command = kind === 'shell' || kind === 'yaml' || (kind === 'dockerfile' && /^\s*(?:RUN|CMD|ENTRYPOINT)\b/i.test(code));
   // Quoted prose (`echo "export X=0"`, `description: "avoid curl -k"`) is not a command.
-  const live = command ? stripLineLiterals(code) : code;
+  const live = command ? stripShellLiterals(code) : code;
   const assignmentsLive = kind === 'shell' || (kind === 'dockerfile' && command) ? live : code;
   for (const { name, bad } of CONFIG_ENV_RULES) {
     if (!assignmentsLive.includes(name)) continue;
@@ -239,8 +271,12 @@ function configLineHits(code, kind) {
     }
   }
   if (!command) return hits;
+  const segs = splitShellSegments(code, live);
   for (const { re, what, loopbackOk } of CONFIG_CLI_RULES) {
-    if (re.test(live) && !(loopbackOk && targetsLoopbackOnly(code))) hits.push({ id: 'config-bypass', message: `${what} turns TLS certificate validation off for that command. MITM risk.` });
+    const matched = segs.filter((s) => re.test(s.live));
+    if (matched.length > 0 && !(loopbackOk && matched.every((s) => targetsLoopbackOnly(s.raw)))) {
+      hits.push({ id: 'config-bypass', message: `${what} turns TLS certificate validation off for that command. MITM risk.` });
+    }
   }
   return hits;
 }
@@ -349,8 +385,7 @@ class TlsSecurityModule extends BaseModule {
     let issues = 0;
     for (let i = 0; i < lines.length; i += 1) {
       if (this._suppressed(lines, i)) continue;
-      const hash = this._findUnquotedHash(lines[i]);
-      const code = hash === -1 ? lines[i] : lines[i].slice(0, hash);
+      const code = stripHash(lines[i]);
       for (const hit of configLineHits(code, kind)) {
         result.addCheck(`tls-security:${hit.id}:${rel}:${i + 1}`, false, {
           severity: template ? 'warning' : 'error', message: hit.message, file: rel, line: i + 1,
@@ -486,9 +521,7 @@ class TlsSecurityModule extends BaseModule {
         }
       }
 
-      let codeLine = line;
-      const hashIdx = this._findUnquotedHash(codeLine);
-      if (hashIdx !== -1) codeLine = codeLine.slice(0, hashIdx);
+      const codeLine = stripHash(line);
 
       if (this._suppressed(lines, i)) continue;
 
@@ -544,24 +577,6 @@ class TlsSecurityModule extends BaseModule {
   _suppressed(lines, i) {
     return (lines[i] && SUPPRESS_RE.test(lines[i])) ||
       (i > 0 && lines[i - 1] && SUPPRESS_RE.test(lines[i - 1]));
-  }
-
-  _findUnquotedHash(line) {
-    let inStr = null;
-    for (let j = 0; j < line.length; j += 1) {
-      const ch = line[j];
-      if (inStr) {
-        if (ch === '\\') { j += 1; continue; }
-        if (ch === inStr) inStr = null;
-        continue;
-      }
-      if (ch === '"' || ch === "'") {
-        inStr = ch;
-        continue;
-      }
-      if (ch === '#') return j;
-    }
-    return -1;
   }
 }
 
