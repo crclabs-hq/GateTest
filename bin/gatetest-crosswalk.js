@@ -26,6 +26,7 @@ function parseArgs(argv) {
 function main(argv = process.argv.slice(2)) {
   let opts; try { opts = parseArgs(argv); } catch (err) { process.stderr.write(`Error: ${err.message}\n${USAGE}`); return 2; }
   if (opts.help) { process.stdout.write(USAGE); return 0; }
+  if (opts.verifyEnvelope && opts.inDir) { process.stderr.write(`Error: --verify-envelope and --in-dir cannot be combined\n${USAGE}`); return 2; }
   let publicKeyPem;
   if (opts.verifyPub) { const pub = readUtf8(opts.verifyPub, '--verify-pub'); if (!pub.ok) { process.stderr.write(`NOT CHECKED: ${pub.error}\n`); return 2; } publicKeyPem = pub.text; }
   if (opts.verifyEnvelope) {
