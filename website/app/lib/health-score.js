@@ -134,7 +134,7 @@ function completenessOf(moduleCoverage, contentCoverage) {
   const unread = contentNotChecked(contentCoverage).length;
   const total = Math.max(0, Math.round(cov.totalModules)) + unread;
   const notCheckedCount = (Array.isArray(cov.notChecked) ? cov.notChecked.length : 0) + unread;
-  const checkedCount = Math.max(0, total - notCheckedCount);
+  const checkedCount = Math.min(Math.max(0, total - notCheckedCount), Number.isFinite(cov.checkedModules) ? Math.max(0, Math.round(cov.checkedModules)) : total);
   if (checkedCount === 0 || (unread && contentCoverage.kind === UNREACHABLE)) {
     return { state: 'none', notCheckedCount, checkedCount, totalCount: total, label: 'Not checked' };
   }

@@ -216,11 +216,11 @@ describe('WordPress result builder', () => {
   });
   it('a module that recorded nothing is not a score', () => {
     const r = build([{ module: 'wpVersionLeak', status: 'passed', checks: [] }], ok);
-    assert.deepEqual([r.verdict, r.healthScore.score, r.healthScore.grade], ['not_checked', null, null]);
+    assert.deepEqual([r.verdict, r.healthScore.score, r.healthScore.grade, r.healthScore.completeness.state, r.healthScore.completeness.checkedCount], ['not_checked', null, null, 'none', 0]);
   });
   it('no results at all: not_checked and no score', () => {
     const r = build([], ok);
-    assert.deepEqual([r.verdict, r.healthScore.score, r.healthScore.grade], ['not_checked', null, null]);
+    assert.deepEqual([r.verdict, r.healthScore.score, r.healthScore.grade, r.healthScore.completeness.state], ['not_checked', null, null, 'none']);
   });
   it('isNotWordPress: an unread page is unknown; a mark in the Link header or a probe finding is WordPress', () => {
     assert.equal(isNotWordPress(null, []), false);
@@ -299,7 +299,8 @@ describe('website scan: the one verdict (health-score.js)', () => {
     for (const p of ['api/wp/scan/route.ts', 'api/wp/scan/stream/route.ts']) assert.match(read(p), /buildWpScanResult\(\{[^}]*livePage \}\)/, p);
     assert.match(read('components/url-scan-flow-export.tsx'), /healthScore\.grade \?[^\n]*"not checked"/);
   });
-  it('a reason is rebuilt from the allowlist: the address in a redirect never reaches the page', () => {
+  it('a reason is rebuilt from the allowlist: the address in a redirect never reaches the page, and HTTP block reasons are idempotent', () => {
     assert.doesNotMatch(customerReason('wpExposedFiles: NOT CHECKED — on http://10.0.0.5, every path answers with a redirect (to https://internal.example/x) and redirects are not followed'), /10\.0|internal/);
+    assert.equal(customerReason(customerReason('unknown paths answer HTTP 403, so the site blocks or fails the scanner')), 'the site answered HTTP 403 to unknown paths, so it blocks or fails the scanner');
   });
 });

@@ -70,8 +70,8 @@ export function HealthScoreCard({ score, grade, summary, completeness: serverCom
   // One definition of "did every check run" (lib/health-score.js): never
   // green when partial, no grade when nothing ran.
   const completeness = completenessForCard({ completeness: serverCompleteness, notCheckedModules, totalModules });
-  const noGrade = completeness.state === "none";
-  const partial = completeness.state === "partial";
+  const noGrade = completeness.state === "none" || grade === null || score === null;
+  const partial = !noGrade && completeness.state === "partial";
   const colors = gradeBandClasses(grade, completeness.state);
   const [displayScore, setDisplayScore] = useState(0);
 

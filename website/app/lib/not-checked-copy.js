@@ -68,7 +68,7 @@ const ALLOWED = Object.freeze([
   { re: /^stopped with an internal error$/, out: () => 'stopped with an internal error' },
   { re: /^the site blocked the scanner$/, out: () => 'the site blocked the scanner' },
   // The WordPress probes (src/modules/wp-*.js, wp-probe-judge.js): "<module>: NOT CHECKED — <reason>. <tail>"; the address in a redirect is dropped.
-  { re: /\b(?:unknown paths answer HTTP ([45]\d\d)|the site answered HTTP ([45]\d\d) to unknown paths), so the site blocks or fails the scanner\b/, out: (m) => `the site answered HTTP ${m[1] || m[2]} to unknown paths, so it blocks or fails the scanner` },
+  { re: /\b(?:unknown paths answer HTTP ([45]\d\d)|the site answered HTTP ([45]\d\d) to unknown paths), so (?:the site|it) blocks or fails the scanner\b/, out: (m) => `the site answered HTTP ${m[1] || m[2]} to unknown paths, so it blocks or fails the scanner` },
   { re: /\ba bot-protection (?:block|interstitial) page answered\b|\bthe site rate-limited the scanner\b/, out: () => 'the site blocked the scanner' },
   { re: /\bevery path answers with a redirect\b/, out: () => 'every path answers with a redirect and redirects are not followed, so nothing was inspected' },
   { re: /\bthis site answers every address the same way\b/, out: () => 'this site answers every address the same way, so the address test cannot tell whether this path exists' },

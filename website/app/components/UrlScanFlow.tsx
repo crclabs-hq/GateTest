@@ -534,7 +534,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
             </section>
           ) : (
             <>
-              {cardPlan.score === "covered_only" && (
+              {cardPlan.score === "covered_only" && Boolean(result.healthScore?.grade) && (
                 <p className="text-xs font-medium text-foreground">This score covers only the modules that could be checked.</p>
               )}
               <HealthScoreCard

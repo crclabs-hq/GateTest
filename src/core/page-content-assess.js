@@ -227,7 +227,7 @@ const UNREACHABLE = 'unreachable';
 
 // A challenge answered 2xx: in a SHORT page, BOTH a challenge title AND a challenge-only marker (an article that quotes one, or
 // Cloudflare's script on an ordinary page, is a page). Imperva and SiteGround: a page with no text of its own, only the challenge.
-const CHALLENGE_TITLE_RE = /<title[^>]*>\s*(just a moment|attention required|checking your browser|please wait[^<]*|one more step|security check|are you (a )?human\??|verify you are human|access denied|request blocked|you have been blocked)[^<]*<\/title>/i;
+const CHALLENGE_TITLE_RE = /<title[^>]*>\s*(just a moment|attention required|checking your browser|please wait|one more step|security check|are you (a )?human\??|verify you are human|access denied|request blocked|you have been blocked)[^<]*<\/title>/i;
 const CHALLENGE_MARKER_RE = /cf[-_]chl|challenge-platform\/[^"']*orchestrate|_Incapsula_Resource|Checking your browser before accessing|Pardon Our Interruption/i;
 const CHALLENGE_ONLY_RE = /_Incapsula_Resource|\.well-known\/sgcaptcha\//i;
 const CHALLENGE_MAX_BYTES = 16 * 1024;
