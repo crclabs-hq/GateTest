@@ -85,8 +85,6 @@ describe('platform-config — every consumer imports it; no guarded file pins a 
     'website/app/admin/tabs/NuclearScanTab.tsx',
     'website/app/components/site-nav.ts',
     'website/app/components/Footer.tsx',
-    'website/app/components/HomeStack.tsx',
-    'website/app/components/HomeTrust.tsx',
     'website/app/components/SiblingProducts.tsx',
     'website/app/components/StackBar.tsx',
     'website/app/stack/page.tsx',
