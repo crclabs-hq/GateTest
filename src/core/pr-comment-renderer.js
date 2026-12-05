@@ -11,6 +11,10 @@
  */
 
 const crypto = require('crypto');
+const {
+  DEFAULT_MAX_COMMENT_ITEMS, MAX_COMMENT_ITEMS_CEILING,
+  isStyleNit, applyCommentBudget, decideCommentAction, formatOmittedSummary,
+} = require('../../lib/pr-comment-budget');
 
 const STICKY_COMMENT_MARKER = '<!-- gatetest-sovereign-gate:v1 -->';
 const GITHUB_COMMENT_MAX_CHARS = 65536;
@@ -103,19 +107,24 @@ function normalizeFinding(raw, defaultModule) {
   const file = sanitizeFilePath(raw.file || raw.path || (raw.location && raw.location.path) || 'unknown');
   const startLine = positiveInt(raw.line || raw.startLine || (raw.location && raw.location.line), 1);
   const endLine = Math.max(startLine, positiveInt(raw.endLine || raw.end_line, startLine));
-  return {
+  const out = {
     ruleId, file, startLine, endLine,
     cwe: normalizeCwe(raw.cwe || raw.cweId || (raw.metadata && raw.metadata.cwe)),
     severity, severityRank: SEVERITY_RANK[severity] || (blocking ? 4 : 2), blocking,
     message: sanitizePlainText(raw.message || raw.description || `Finding reported by ${ruleId}`, 500),
     fix: sanitizePlainText(raw.fix || raw.suggestion || raw.remediation || raw.plainEnglishFix || '', 300),
   };
+  if (typeof raw.inDiff === 'boolean') out.inDiff = raw.inDiff;
+  if (raw.styleNit === true) out.styleNit = true;
+  if (typeof raw.category === 'string') out.category = raw.category;
+  return out;
 }
 
 function extractRawFindings(scan) {
   const out = [];
   const push = (item, mod) => { const n = normalizeFinding(item, mod); if (n) out.push(n); };
   if (Array.isArray(scan.findings)) scan.findings.forEach((f) => push(f, f && f.module));
+  else if (Array.isArray(scan.issues)) scan.issues.forEach((f) => push(f, f && f.module));
   if (Array.isArray(scan.results)) {
     for (const mod of scan.results) {
       if (!mod || typeof mod !== 'object') continue;
@@ -208,7 +217,7 @@ function normalizeScanResult(scanResult, opts = {}) {
       attestation: extractAttestation(null, opts), repository, commitSha,
     };
   }
-  const hasSignal = Array.isArray(scanResult.findings) || Array.isArray(scanResult.results) || Array.isArray(scanResult.failures)
+  const hasSignal = Array.isArray(scanResult.findings) || Array.isArray(scanResult.issues) || Array.isArray(scanResult.results) || Array.isArray(scanResult.failures)
     || typeof scanResult.verdict === 'string' || typeof scanResult.gateStatus === 'string'
     || Boolean(scanResult.gatetest && scanResult.gatetest.gateStatus)
     || Boolean(scanResult.summary && typeof scanResult.summary === 'object')
@@ -229,14 +238,15 @@ function normalizeScanResult(scanResult, opts = {}) {
   return { verdict, findings, blocking, advisory, notCheckedModules, attestation: extractAttestation(scanResult, opts), repository, commitSha };
 }
 
-function renderFindingRows(items, cap, label) {
+function renderFindingRows(items, cap, label, totalCount) {
   const shown = items.slice(0, cap);
+  const total = Number.isInteger(totalCount) && totalCount > items.length ? totalCount : items.length;
   const rows = shown.map((f) => `| \`${escapeMarkdown(f.file)}:${f.startLine}\` | \`${escapeMarkdown(f.ruleId)}\` | ${f.cwe ? `\`${escapeMarkdown(f.cwe)}\`` : '—'} | ${escapeMarkdown(f.fix || f.message)} |`);
-  if (items.length > shown.length) rows.push('', `... and ${items.length - shown.length} more ${label} findings`);
+  if (total > shown.length) rows.push('', `... and ${total - shown.length} more ${label} findings`);
   return rows;
 }
 
-function buildMarkdownBody(state, maxBlockingRows, maxAdvisoryRows) {
+function buildMarkdownBody(state, budget, maxBlockingRows, maxAdvisoryRows) {
   const lines = [STICKY_COMMENT_MARKER, '', `## GateTest Sovereign Gate: \`${state.verdict}\``, '', `> ${BANNER_COPY[state.verdict]}`, ''];
   const meta = [];
   if (state.repository) meta.push(`**Repository:** \`${escapeMarkdown(state.repository)}\``);
@@ -258,41 +268,64 @@ function buildMarkdownBody(state, maxBlockingRows, maxAdvisoryRows) {
     if (state.notCheckedModules.length > 25) lines.push(`- ... and ${state.notCheckedModules.length - 25} more unverified items`);
     lines.push('');
   }
-  if (state.blocking.length > 0) {
-    lines.push('### Blocking Findings', '', '| Location | Rule | CWE | Plain-English Fix |', '| --- | --- | --- | --- |', ...renderFindingRows(state.blocking, maxBlockingRows, 'blocking'), '');
+  const listedBlocking = budget.listed.filter((f) => f.blocking);
+  const listedAdvisory = budget.listed.filter((f) => !f.blocking);
+  const totalBlocking = state.blocking.filter((f) => !isStyleNit(f)).length;
+  const totalAdvisory = state.advisory.filter((f) => !isStyleNit(f)).length;
+  if (listedBlocking.length > 0) {
+    lines.push('### Blocking Findings', '', '| Location | Rule | CWE | Plain-English Fix |', '| --- | --- | --- | --- |', ...renderFindingRows(listedBlocking, maxBlockingRows, 'blocking', totalBlocking), '');
   }
   if (state.advisory.length > 0 && maxAdvisoryRows >= 0) {
     lines.push(`<details><summary>Advisory Findings (${state.advisory.length})</summary>`, '');
-    if (maxAdvisoryRows > 0) {
-      lines.push('| Location | Rule | CWE | Guidance |', '| --- | --- | --- | --- |', ...renderFindingRows(state.advisory, maxAdvisoryRows, 'advisory'), '');
+    if (listedAdvisory.length > 0 && maxAdvisoryRows > 0) {
+      lines.push('| Location | Rule | CWE | Guidance |', '| --- | --- | --- | --- |', ...renderFindingRows(listedAdvisory, maxAdvisoryRows, 'advisory', totalAdvisory), '');
+    } else if (listedAdvisory.length === 0 && totalAdvisory === 0 && budget.styleNitsFiltered > 0) {
+      lines.push(`_${budget.styleNitsFiltered} low-priority style/info note(s) omitted by PR comment budget_`, '');
     } else {
-      lines.push(`... and ${state.advisory.length} more advisory findings`, '');
+      lines.push(`... and ${totalAdvisory || state.advisory.length} more advisory findings`, '');
     }
     lines.push('</details>', '');
   }
+  const shown = Math.min(listedBlocking.length, maxBlockingRows) + Math.min(listedAdvisory.length, Math.max(0, maxAdvisoryRows));
+  const omitted = Math.max(budget.omittedCount, budget.totalActionable - shown);
+  const omittedLine = omitted === budget.omittedCount ? budget.omittedSummary : formatOmittedSummary(omitted, budget.cap);
+  if (omittedLine) lines.push(`_${omittedLine}_`, '');
   return `${lines.join('\n').trimEnd()}\n`;
+}
+
+function shouldPostComment(scanResult, opts = {}) {
+  const state = normalizeScanResult(scanResult, opts);
+  const budget = applyCommentBudget(state.findings, { limit: opts.limit, newOnly: opts.newOnly });
+  const forcePost = opts.forcePost === true || state.verdict === 'NOT CHECKED' || state.notCheckedModules.length > 0;
+  const decision = decideCommentAction({
+    actionableCount: budget.totalActionable,
+    hasExistingStickyComment: opts.hasExistingStickyComment === true,
+    forcePost,
+  });
+  return { ...decision, verdict: state.verdict, budget };
 }
 
 function renderMarkdownSummary(scanResult, opts = {}) {
   const state = normalizeScanResult(scanResult, opts);
+  const budget = applyCommentBudget(state.findings, { limit: opts.limit, newOnly: opts.newOnly });
   const rawMax = Number(opts.maxChars);
   const maxChars = Number.isFinite(rawMax) && rawMax >= 512 ? Math.min(Math.floor(rawMax), GITHUB_COMMENT_MAX_CHARS - 1) : DEFAULT_MAX_COMMENT_CHARS;
-  let blockingCap = positiveInt(opts.maxBlockingRows, 50);
-  let advisoryCap = opts.maxAdvisoryRows === 0 ? 0 : positiveInt(opts.maxAdvisoryRows, 25);
+  let blockingCap = Math.min(budget.cap, positiveInt(opts.maxBlockingRows, budget.cap));
+  let advisoryCap = opts.maxAdvisoryRows === 0 ? 0 : Math.min(budget.cap, positiveInt(opts.maxAdvisoryRows, budget.cap));
 
-  let md = buildMarkdownBody(state, blockingCap, advisoryCap);
+  let md = buildMarkdownBody(state, budget, blockingCap, advisoryCap);
   while (md.length > maxChars && advisoryCap > 0) {
     advisoryCap = Math.floor(advisoryCap / 2);
-    md = buildMarkdownBody(state, blockingCap, advisoryCap);
+    md = buildMarkdownBody(state, budget, blockingCap, advisoryCap);
   }
   while (md.length > maxChars && blockingCap > 1) {
     blockingCap = Math.max(1, Math.floor(blockingCap / 2));
-    md = buildMarkdownBody(state, blockingCap, 0);
+    md = buildMarkdownBody(state, budget, blockingCap, 0);
   }
   if (md.length > maxChars) {
     const suffix = `\n\n... and ${Math.max(1, state.findings.length)} more findings (truncated to fit VCS comment limit)\n`;
-    const budget = Math.max(STICKY_COMMENT_MARKER.length + 1, maxChars - suffix.length);
-    md = `${md.slice(0, budget).trimEnd()}${suffix}`;
+    const budgetChars = Math.max(STICKY_COMMENT_MARKER.length + 1, maxChars - suffix.length);
+    md = `${md.slice(0, budgetChars).trimEnd()}${suffix}`;
   }
   return md;
 }
@@ -419,7 +452,9 @@ function formatAzureDevOpsThreads(scanResult, opts = {}) {
 
 module.exports = {
   STICKY_COMMENT_MARKER, GITHUB_COMMENT_MAX_CHARS, GITHUB_ANNOTATIONS_BATCH_LIMIT,
+  DEFAULT_MAX_COMMENT_ITEMS, MAX_COMMENT_ITEMS_CEILING,
   stripControlChars, escapeMarkdown, normalizeScanResult,
+  applyCommentBudget, decideCommentAction, shouldPostComment,
   renderMarkdownSummary, formatGitHubCheckAnnotations, formatGitLabCodeQuality,
   formatBitbucketCodeInsights, formatAzureDevOpsThreads,
 };
