@@ -178,3 +178,21 @@ test('a baseline whose lint step did not run is NOT CHECKED and no mutation is t
   assert.deepStrictEqual(report.coverageHoles, []);
   assert.ok(report.notChecked.some((n) => n.input === 'gate-baseline' && /lint step did not run/.test(n.reason)), JSON.stringify(report.notChecked));
 });
+
+test('spawned mutant gate runs disable telemetry by default (GATETEST_NO_TELEMETRY=1)', async () => {
+  const dir = makeTempDir('gt-am-tel-');
+  const seenFile = path.join(dir, 'seen.txt');
+  const gate = path.join(dir, 'gate.js');
+  fs.writeFileSync(gate, [
+    "const fs = require('fs');",
+    `fs.appendFileSync(${JSON.stringify(seenFile)}, String(process.env.GATETEST_NO_TELEMETRY || '') + '\\n');`,
+    "process.stdout.write(JSON.stringify({ issues: [] }));",
+  ].join('\n'));
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.GATETEST_NO_TELEMETRY;
+  const report = await AM.run({ repoRoot: tinyRepo(), maxFiles: 1, maxMutationsPerFile: 1, gateBin: gate, env: cleanEnv });
+  assert.strictEqual(report.mutationsTried, 1);
+  const seen = fs.readFileSync(seenFile, 'utf8').trim().split('\n');
+  assert.ok(seen.length >= 2, seen.join(','));
+  assert.ok(seen.every((v) => v === '1'), `expected GATETEST_NO_TELEMETRY=1 on every run, got ${JSON.stringify(seen)}`);
+});

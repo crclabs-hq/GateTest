@@ -33,12 +33,16 @@ function gateArgs(gateBin, repoRoot, suite, rel) {
 
 function runGate(repoRoot, suite, timeoutMs, opts = {}) {
   const limit = timeoutMs || DEFAULT_TIMEOUT_PER_RUN_MS;
+  const baseEnv = opts.env || process.env;
+  const childEnv = baseEnv.GATETEST_NO_TELEMETRY === undefined
+    ? { ...baseEnv, GATETEST_NO_TELEMETRY: '1' }
+    : baseEnv;
   return new Promise((resolve) => {
     let child;
     try {
       child = spawn(process.execPath, gateArgs(opts.gateBin || DEFAULT_GATE_BIN, repoRoot, suite, opts.file), {
         cwd: repoRoot,
-        env: opts.env || process.env,
+        env: childEnv,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (err) {

@@ -47,7 +47,6 @@
 
 const fs = require('fs');
 const { honoured } = require('../core/inline-markers');
-const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { stripStringsAndComments, splitTopLevel, REGEX_PRECEDERS, isJsxSlash } = require('../core/source-strip');
@@ -167,12 +166,6 @@ const KEYWORD_NAMES = new Set([
 
 const SUPPORTED_EXTENSIONS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
 
-// Excluded dir names (anywhere in the path). Same convention as other
-// modules. Test-path downgrade applied separately per finding.
-// One definition (src/core/walk-excludes.js). The private copy this
-// replaces also skipped `bin/` — where a Node project's CLIs live.
-const { WALK_EXCLUDE_SET: EXCLUDE_DIRS } = require('../core/walk-excludes');
-
 class UndefinedRefModule extends BaseModule {
   constructor() {
     super(
@@ -210,34 +203,11 @@ class UndefinedRefModule extends BaseModule {
   }
 
   _collectFiles(projectRoot) {
-    const out = [];
-    const walk = (dir) => {
-      let entries;
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const entry of entries) {
-        if (entry.isDirectory()) {
-          if (EXCLUDE_DIRS.has(entry.name)) continue;
-          if (entry.name.startsWith('.') && entry.name !== '.github') continue;
-          walk(path.join(dir, entry.name));
-        } else if (entry.isFile()) {
-          const ext = path.extname(entry.name).toLowerCase();
-          if (SUPPORTED_EXTENSIONS.has(ext)) {
-            // Skip declaration-only files (`*.d.ts`) — they're ambient
-            // by definition; no runtime value references possible.
-            if (!entry.name.endsWith('.d.ts')) {
-              out.push(path.join(dir, entry.name));
-            }
-          }
-        }
-      }
-    };
-    walk(projectRoot);
-    // Same size ceiling as BaseModule._collectFiles (one definition).
-    return this._sizeLimits(projectRoot).filter(out, projectRoot);
+    // Delegate to BaseModule._collectFiles so walk excludes, .gitignore,
+    // .gatetest.json paths, incremental --file/--diff scoping, and size limits
+    // stay one definition (Doctrine §4). Skip ambient declaration files (*.d.ts).
+    return super._collectFiles(projectRoot, Array.from(SUPPORTED_EXTENSIONS))
+      .filter((f) => !f.endsWith('.d.ts'));
   }
 
   _scanFile(file, projectRoot, result) {

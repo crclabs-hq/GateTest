@@ -29,10 +29,11 @@ test('every walker imports it rather than carrying a copy', () => {
   const path = require('node:path');
   for (const rel of [
     'src/modules/base-module.js', 'src/core/migration-dirs.js', 'src/core/tree-copy.js',
-    // 2026-09-05: nine more, each with its own subset and its own extra
+    // 2026-09-05: walkers that walk directly rather than through BaseModule._collectFiles
+    // (undefined-ref.js moved onto BaseModule._collectFiles on 2026-12-05 so it honours --file/--diff)
     'src/core/import-graph.js', 'src/core/workspaces.js', 'src/core/dependency-reachability.js',
     'src/core/safe-fs.js', 'src/core/universal-checker.js', 'src/core/gitignore.js',
-    'src/modules/cross-file-taint.js', 'src/modules/undefined-ref.js', 'src/modules/openapi-drift.js',
+    'src/modules/cross-file-taint.js', 'src/modules/openapi-drift.js',
   ]) {
     const src = fs.readFileSync(path.join(__dirname, '..', rel), 'utf-8');
     assert.match(src, /walk-excludes/, `${rel} does not import the list`);

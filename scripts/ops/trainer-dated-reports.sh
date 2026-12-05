@@ -175,18 +175,36 @@ case "$1" in
     fi
     LIST="$(mktemp)"
     trap 'rm -f "$LIST"' EXIT
-    # STACKED MODE. The job token cannot change workflow files; the server
+    # STACKED MODE. The job token cannot change workflow files or protected
+    # governance files (Merjax ruleset "protected-governance-files"); the server
     # refuses the whole push. Rebuilt from main, the branch changes every file
-    # main changed since the rolling tip, so once main changes a workflow the
-    # push is refused every night (run 39, 2026-11-24, at 16e1e12). Then the
-    # night is stacked on the rolling tip instead: HEAD (the branch) is reset
-    # to it, and `place` also checks main through refs/trainer/main. Where the
-    # tip holds a different copy of a dated report main has, main's is taken.
-    WF="$(git diff --name-only HEAD "$REF" -- .github/workflows .gluecron/workflows)" # retired-ok: literal workflow directory path
+    # main changed since the rolling tip, so once main changes a workflow or
+    # protected governance file the push is refused every night (run 39 at
+    # 16e1e12; runs 49-50 at c2d38e7/1b76fda). Then the night is stacked on the
+    # rolling tip instead: HEAD (the branch) is reset to it, and `place` also
+    # checks main through refs/trainer/main. Where the tip holds a different
+    # copy of a dated report main has, main's is taken.
+    PROTECTED_PATHS=(
+      .github/workflows
+      .gluecron/workflows # retired-ok: literal workflow directory path
+      .merjax/workflows
+      .forgejo/workflows
+      AGENTS.md
+      CLAUDE.md
+      GEMINI.md
+      CODEOWNERS
+      LEDGER.json
+      docs/handoff/LEDGER.json
+      .githooks
+      packs/_sdk
+      scripts/enforce-goal-guardrails.mjs
+      scripts/build-goal-proof.mjs
+    )
+    WF="$(git diff --name-only HEAD "$REF" -- "${PROTECTED_PATHS[@]}")"
     if [ -n "$WF" ]; then
       MAIN="$(git rev-parse --verify HEAD)"
       git update-ref refs/trainer/main "$MAIN"
-      echo "main changed workflow files since the rolling tip, which the job token cannot push:"
+      echo "main changed workflow or protected governance files since the rolling tip, which the job token cannot push:"
       printf '%s\n' "$WF" | sed 's/^/  - /'
       git reset -q --hard "$REF"
       git diff --no-renames --name-only --diff-filter=M -z HEAD "$MAIN" -- "$DIR" > "$LIST"

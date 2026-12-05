@@ -30,7 +30,8 @@ const ROOT = path.join(__dirname, '..');
 const SCRIPT = path.join(ROOT, 'scripts', 'ops', 'trainer-dated-reports.sh');
 const MERJAX_WF_DIR = '.gluecron/workflows'; // retired-ok: literal workflow directory path
 const WORKFLOW = path.join(ROOT, MERJAX_WF_DIR, 'trainer-nightly.yml');
-const WF_PATH_RE = /^\.(github|gluecron)\/workflows\//; // retired-ok: literal workflow directory path
+const WF_PATH_RE = /^\.(github|gluecron|merjax|forgejo)\/workflows\//; // retired-ok: literal workflow directory path
+const GOVERNANCE_PATH_RE = /^(?:AGENTS\.md|CLAUDE\.md|GEMINI\.md|CODEOWNERS|LEDGER\.json|docs\/handoff\/LEDGER\.json|\.githooks\/|packs\/_sdk\/|scripts\/enforce-goal-guardrails\.mjs|scripts\/build-goal-proof\.mjs)$/;
 
 function git(cwd, ...args) {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
@@ -56,8 +57,9 @@ describe('trainer-dated-reports.sh carry: a workflow change on main since the pr
 
   // main → rolling tip (one unmerged night, plus a same-day rerun of a night
   // main holds) → main moves on → the publish checks out main as the branch.
-  function setup({ mainTouchesWorkflow }) {
+  function setup({ mainTouchesWorkflow = false, mainTouchesGovernance = null } = {}) {
     write(dir, `${MERJAX_WF_DIR}/estate-probe.yml`, 'name: probe\n');
+    write(dir, 'docs/handoff/LEDGER.json', '{"asOf":"2031-11-20"}\n');
     write(dir, 'src/a.js', 'module.exports = 1;\n');
     write(dir, 'docs/trainer/2031-11-20-hacker-news.json', '{"at":"03:03"}\n');
     git(dir, 'add', '-A');
@@ -70,6 +72,7 @@ describe('trainer-dated-reports.sh carry: a workflow change on main since the pr
     tip = git(dir, 'rev-parse', 'HEAD');
     git(dir, 'checkout', '-q', 'main');
     if (mainTouchesWorkflow) write(dir, `${MERJAX_WF_DIR}/estate-probe.yml`, 'name: probe v2\n');
+    if (mainTouchesGovernance) write(dir, mainTouchesGovernance, 'updated governance\n');
     write(dir, 'src/a.js', 'module.exports = 2;\n');
     write(dir, 'docs/trainer/2031-11-21-pattern-miner.md', 'merged elsewhere\n');
     git(dir, 'add', '-A');
@@ -120,6 +123,38 @@ describe('trainer-dated-reports.sh carry: a workflow change on main since the pr
     publish();
     assert.equal(read(dir, 'docs/trainer/2031-11-20-hacker-news.json'), '{"at":"03:03"}\n');
     assert.equal(read(dir, 'docs/trainer/2031-11-21-pattern-miner.md'), 'merged elsewhere\n');
+  });
+
+  it('tonight is stacked on the previous tip when main changed a protected governance path (runs 49-50)', () => {
+    for (const protectedPath of [
+      'docs/handoff/LEDGER.json',
+      'scripts/enforce-goal-guardrails.mjs',
+      '.merjax/workflows/ci.yml',
+      '.githooks/pre-push',
+      'packs/_sdk/pack-contract.js',
+    ]) {
+      const prevDir = dir;
+      const sub = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-trainer-gov-'));
+      try {
+        dir = sub;
+        git(dir, 'init', '-q', '-b', 'main');
+        git(dir, 'config', 'user.email', 't@example.invalid');
+        git(dir, 'config', 'user.name', 't');
+        git(dir, 'config', 'commit.gpgsign', 'false');
+        setup({ mainTouchesWorkflow: false, mainTouchesGovernance: protectedPath });
+        const r = run(dir, 'carry', tip, 'docs/trainer/');
+        assert.equal(r.status, 0, r.stderr);
+        assert.match(r.stdout, /stacked on the previous tip/, `${protectedPath}: ${r.stdout}`);
+        publish();
+        assert.equal(git(dir, 'rev-parse', 'HEAD^'), tip, `${protectedPath} should stack on rolling tip`);
+        const pushed = git(dir, 'diff', '--name-only', tip, 'HEAD').split('\n').sort();
+        assert.ok(!pushed.some((f) => WF_PATH_RE.test(f) || GOVERNANCE_PATH_RE.test(f)), `${protectedPath}: ${pushed.join(', ')}`);
+        assert.equal(read(dir, 'docs/trainer/2031-11-21-pattern-miner.md'), 'merged elsewhere\n');
+      } finally {
+        dir = prevDir;
+        fs.rmSync(sub, { recursive: true, force: true });
+      }
+    }
   });
 
   it('CONTROL: no workflow change on main, so the branch is still rebuilt from main', () => {
