@@ -796,14 +796,13 @@ class SecretsModule extends BaseModule {
    * @param {string} match - the full regex match, identifier through value
    * @returns {boolean}
    */
-  _isLabelValue(match, scanLine, m) {
+  _isLabelValue(match, scanLine, m, lines, i) {
+    if (scanLine && m) {
+      const slot = this._wholeQuotedSlotValue(scanLine, m, lines, i);
+      return slot !== null && assignmentNamesSomething(slot.identifier, slot.value, { readNames: this._readNames });
+    }
     const q = match.match(/['"]([^'"]*)$/);
-    if (!q) return false;
-    // The full assigned name: what precedes the keyword on the line, then the
-    // keyword. Called with the match alone, only the keyword is known.
-    const before = scanLine ? (scanLine.slice(0, m.index).match(/[\w$]*$/) || [''])[0] : '';
-    const named = match.match(/^[\w$]*/)[0];
-    return assignmentNamesSomething(before + named, q[1], { readNames: this._readNames });
+    return Boolean(q && assignmentNamesSomething(match.match(/^[\w$]*/)[0], q[1], { readNames: this._readNames }));
   }
 
   /**
@@ -1567,7 +1566,7 @@ class SecretsModule extends BaseModule {
             // inside a TSDoc example — none is a credential. Vendor-shaped
             // matches never reach here: an AKIA key in a comment is still
             // a key.
-            if (this._isLabelValue(m[0], scanLine, m)) { if (!pattern.regex.global) break; continue; }
+            if (this._isLabelValue(m[0], scanLine, m, lines, i)) { if (!pattern.regex.global) break; continue; }
             if (pattern.type === 'Token' && this._tokenSlotHoldsProse(scanLine, m, lines, i)) { if (!pattern.regex.global) break; continue; }
             if (pattern.type === 'API Key' && this._apiKeySlotHoldsProse(scanLine, m, lines, i)) { if (!pattern.regex.global) break; continue; }
             // A table mapping slots to the env-var names they live under.

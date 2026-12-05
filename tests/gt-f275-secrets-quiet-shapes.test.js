@@ -14,16 +14,27 @@ const os = require('node:os');
 const path = require('node:path');
 
 const SecretsModule = require('../src/modules/secrets');
+const { ParseIndex } = require('../src/core/parse-index');
+const { findIdentifierShapeCandidates } = require('../src/core/ast-secrets');
+const { tsToEstree } = require('../src/core/ts-estree-adapter');
 
-async function scanCheck(source, file = 'src/a.ts') {
+function loadTypeScript() {
+  try { return require('typescript'); } catch {
+    try { return require(path.join(__dirname, '..', 'website', 'node_modules', 'typescript')); } catch { return null; }
+  }
+}
+
+async function scanCheck(source, file = 'src/a.ts', opts = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-f275-'));
   try {
     fs.mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
     fs.writeFileSync(path.join(root, file), source);
     const checks = [];
+    const runCfg = { projectRoot: root };
+    if (opts.ts) runCfg.parseIndex = new ParseIndex(root, { ts: opts.ts });
     await new SecretsModule().run(
       { checks, addCheck(name, passed, meta) { checks.push({ name, passed, ...(meta || {}) }); } },
-      { projectRoot: root },
+      runCfg,
     );
     return checks.find((c) => !c.passed && c.name === `secrets:${file}`) || null;
   } finally {
@@ -31,8 +42,8 @@ async function scanCheck(source, file = 'src/a.ts') {
   }
 }
 
-async function fires(source, file = 'src/a.ts') {
-  return Boolean(await scanCheck(source, file));
+async function fires(source, file = 'src/a.ts', opts = {}) {
+  return Boolean(await scanCheck(source, file, opts));
 }
 
 // Synthetic test values constructed dynamically (no literal credentials in source).
@@ -171,44 +182,23 @@ describe('GT-F.275 / KI 213 — Shape 4: both arms of a ternary', () => {
 });
 
 describe('GT-F.275 / KI 213 — Reconstructed liveCredential standing (control pairs)', () => {
-  it('LIVE: Python array-joined live vendor key sets liveCredential: true', async () => {
-    const check = await scanCheck(`api_key = "".join(["${SK_PREFIX}", "${SK_TAIL}"])\n`, 'app/a.py');
-    assert.ok(check, 'expected secret finding for Python joined live vendor key');
-    assert.equal(check.liveCredential, true);
-  });
-
-  it('LIVE: Python array-joined prose + live vendor key sets liveCredential: true', async () => {
-    const check = await scanCheck(`api_key = "".join(["${PROSE_API} ", "${SK_PREFIX}", "${SK_TAIL}"])\n`, 'app/a.py');
-    assert.ok(check, 'expected secret finding for Python prose + joined live vendor key');
-    assert.equal(check.liveCredential, true);
-  });
-
-  it('LIVE: JS/TS AST-reconstructed live vendor key preserves liveCredential: true', async () => {
-    const check = await scanCheck(`const apiKey = ["${SK_PREFIX}", "${SK_TAIL}"].join("");\n`, 'src/a.ts');
-    assert.ok(check, 'expected secret finding for JS/TS AST-reconstructed live vendor key');
-    assert.equal(check.liveCredential, true);
-  });
-
-  it('NON-LIVE CONTROL: Python array-joined synthetic repeated vendor key stays liveCredential false', async () => {
-    const check = await scanCheck(`api_key = "".join(["${SK_PREFIX}", "${'A'.repeat(24)}"])\n`, 'app/a.py');
-    assert.equal(Boolean(check && check.liveCredential), false);
-  });
-
-  it('NON-LIVE CONTROL: Python array-joined placeholder stays quiet and liveCredential false', async () => {
-    const check = await scanCheck('api_key = "".join(["change", "me", "_in_prod"])\n', 'app/a.py');
-    assert.equal(check, null);
-  });
-
-  it('NON-LIVE CONTROL: Python array-joined prose UI copy stays quiet and liveCredential false', async () => {
-    const check = await scanCheck('create_api_key = " ".join(["create", "an", "API", "key"])\n', 'app/a.py');
-    assert.equal(check, null);
-  });
-
-  it('NON-LIVE CONTROL: Python array-joined non-vendor secret stays liveCredential false', async () => {
-    const check = await scanCheck(`api_key = "".join(["${PROSE_API}", "${SEC}"])\n`, 'app/a.py');
-    assert.ok(check, 'expected secret finding for Python joined non-vendor secret');
-    assert.equal(Boolean(check.liveCredential), false);
-  });
+  const cases = [
+    ['LIVE: Python array-joined live vendor key sets liveCredential: true', `api_key = "".join(["${SK_PREFIX}", "${SK_TAIL}"])\n`, 'app/a.py', true, true],
+    ['LIVE: Python array-joined prose + live vendor key sets liveCredential: true', `api_key = "".join(["${PROSE_API} ", "${SK_PREFIX}", "${SK_TAIL}"])\n`, 'app/a.py', true, true],
+    ['LIVE: JS/TS AST-reconstructed live vendor key preserves liveCredential: true', `const apiKey = ["${SK_PREFIX}", "${SK_TAIL}"].join("");\n`, 'src/a.ts', true, true],
+    ['NON-LIVE CONTROL: Python array-joined synthetic repeated vendor key stays liveCredential false', `api_key = "".join(["${SK_PREFIX}", "${'A'.repeat(24)}"])\n`, 'app/a.py', null, false],
+    ['NON-LIVE CONTROL: Python array-joined placeholder stays quiet and liveCredential false', 'api_key = "".join(["change", "me", "_in_prod"])\n', 'app/a.py', false, false],
+    ['NON-LIVE CONTROL: Python array-joined prose UI copy stays quiet and liveCredential false', 'create_api_key = " ".join(["create", "an", "API", "key"])\n', 'app/a.py', false, false],
+    ['NON-LIVE CONTROL: Python array-joined non-vendor secret stays liveCredential false', `api_key = "".join(["${PROSE_API}", "${SEC}"])\n`, 'app/a.py', true, false],
+  ];
+  for (const [label, src, file, expectFound, expectLive] of cases) {
+    it(label, async () => {
+      const check = await scanCheck(src, file);
+      if (expectFound === true) assert.ok(check, `expected finding: ${label}`);
+      else if (expectFound === false) assert.equal(check, null);
+      assert.equal(Boolean(check && check.liveCredential), expectLive);
+    });
+  }
 });
 
 describe('GT-F.275 / KI 213 — Redaction sentinels stay quiet while real secrets fire (control pairs)', () => {
@@ -220,33 +210,103 @@ describe('GT-F.275 / KI 213 — Redaction sentinels stay quiet while real secret
     'ternary asterisk mask sentinel': ['const summary = { apiToken: rawToken ? "********" : null };\n'],
     'array-join [REDACTED] sentinel': ['const summary = { apiToken: ["[RED", "ACTED]"].join("") };\n'],
     'concat [REDACTED] sentinel': ['const summary = { apiToken: ("[RED") + "ACTED]" };\n'],
+    'unparenthesised concat [REDACTED] sentinel (TS)': ['const summary = { apiToken: "[RED" + "ACTED]" };\n'],
+    'unparenthesised concat [REDACTED] sentinel (Python)': ['api_token = "[RED" + "ACTED]"\n', 'app/a.py'],
+    'Python array-join [REDACTED] sentinel (with ])': ['api_token = "".join(["[RED", "ACTED]"])\n', 'app/a.py'],
     'template [REDACTED] sentinel': ['const summary = { apiToken: `[REDACTED]` };\n'],
   };
   for (const [label, [src, file]] of Object.entries(quiets)) {
     it(`QUIET: ${label}`, async () => { assert.equal(await fires(src, file), false); });
   }
 
-  it('FIRES (positive control): ternary real vendor secret with null alternate still fires as liveCredential', async () => {
-    const check = await scanCheck(`const cfg = { apiToken: useProd ? "${SK_FULL}" : null };\n`, 'src/a.ts');
-    assert.ok(check, 'expected secret finding for real vendor secret in ternary');
-    assert.equal(check.liveCredential, true);
+  const livePositives = {
+    'ternary real vendor secret with null alternate still fires as liveCredential': `const cfg = { apiToken: useProd ? "${SK_FULL}" : null };\n`,
+    '[REDACTED] in arm 1 does not shield real secret in arm 2': `const cfg = { apiToken: rawToken ? "[REDACTED]" : "${SK_FULL}" };\n`,
+  };
+  for (const [label, src] of Object.entries(livePositives)) {
+    it(`FIRES (positive control): ${label}`, async () => {
+      const check = await scanCheck(src, 'src/a.ts');
+      assert.ok(check);
+      assert.equal(check.liveCredential, true);
+    });
+  }
+
+  const positives = {
+    'ternary real non-vendor secret with null alternate still fires': [`const cfg = { apiToken: useProd ? "${SEC}" : null };\n`],
+    '[REDACTED] in arm 1 does not shield non-vendor secret in arm 2': [`const cfg = { apiToken: rawToken ? "[REDACTED]" : "${SEC}" };\n`],
+    'unparenthesised "[REDACTED]" + real secret still fires in TS': [`const cfg = { apiToken: "[REDACTED]" + "${SEC}" };\n`],
+    'unparenthesised "[REDACTED]" + real secret still fires in Python': [`api_token = "[REDACTED]" + "${SEC}"\n`, 'app/a.py'],
+    'real secret prefixed with [REDACTED] still fires': [`const cfg = { apiToken: rawToken ? "[REDACTED]${SEC}" : null };\n`],
+    'array-join combining [REDACTED] with real secret still fires': [`const cfg = { apiToken: ["[REDACTED]", "${SEC}"].join("") };\n`],
+    'Python array-join combining [REDACTED] (containing ]) with real secret still fires': [`api_token = "".join(["[REDACTED]", "${SEC}"])\n`, 'app/a.py'],
+  };
+  for (const [label, [src, file]] of Object.entries(positives)) {
+    it(`FIRES (positive control): ${label}`, async () => { assert.equal(await fires(src, file), true); });
+  }
+});
+
+describe('GT-F.275 / KI 213 — TypeScript compiler AST path (tsToEstree)', () => {
+  it('handles comma BinaryExpression and multi-line TemplateElement loc in AST fixture', () => {
+    const src = `const o = {\n  create_api_key: ("${PROSE_API}", "${REAL_TAG}"),\n  apiKey: \`${PROSE_API} \${a}\n  \${b} ${REAL_LONG}\`,\n};\n`;
+    const at = (line, column) => ({ start: { line, column } });
+    const te = (raw, line, col, tail = false) => ({ type: 'TemplateElement', loc: at(line, col), value: { raw, cooked: raw }, tail });
+    const ast = {
+      type: 'Program', loc: at(1, 0),
+      body: [{ type: 'VariableDeclaration', declarations: [{
+        type: 'VariableDeclarator', id: { type: 'Identifier', name: 'o', loc: at(1, 6), start: 6, end: 7 },
+        init: { type: 'ObjectExpression', properties: [
+          { type: 'Property', loc: at(2, 2), key: { type: 'Identifier', name: 'create_api_key', loc: at(2, 2), start: 14, end: 28 },
+            value: { type: 'BinaryExpression', operator: ',', loc: at(2, 31),
+              left: { type: 'Literal', value: PROSE_API, loc: at(2, 31) }, right: { type: 'Literal', value: REAL_TAG, loc: at(2, 52) } } },
+          { type: 'Property', loc: at(3, 2), key: { type: 'Identifier', name: 'apiKey', loc: at(3, 2), start: 70, end: 76 },
+            value: { type: 'TemplateLiteral', loc: at(3, 10),
+              quasis: [te(`${PROSE_API} `, 3, 10), te('\n  ', 3, 32), te(` ${REAL_LONG}`, 4, 6, true)],
+              expressions: [{ type: 'Identifier', name: 'a', loc: at(3, 30) }, { type: 'Identifier', name: 'b', loc: at(4, 4) }] } },
+        ] },
+      }] }],
+    };
+    const cands = findIdentifierShapeCandidates('src/a.ts', src, { parseIndex: { parse: () => ({ ok: true, dialect: 'estree', ast }) } });
+    assert.ok(cands.some((c) => c.value === REAL_TAG && c.line === 2));
+    assert.ok(cands.some((c) => c.value === REAL_LONG && c.line === 4));
   });
 
-  it('FIRES (positive control): ternary real non-vendor secret with null alternate still fires', async () => {
-    assert.equal(await fires(`const cfg = { apiToken: useProd ? "${SEC}" : null };\n`, 'src/a.ts'), true);
-  });
+  const ts = loadTypeScript();
+  if (ts) {
+    it('tsToEstree preserves NoSubstitutionTemplateLiteral, SequenceExpression, spans, and TemplateElement loc', () => {
+      const code = `const a = \`hello\`;\nconst b = ("x", "y");\nconst c = \`p \${u}\n  \${v} tail\`;\n`;
+      const sf = ts.createSourceFile('a.ts', code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+      const [declA, declB, declC] = tsToEstree(sf, sf, ts).body.map((s) => s.declarations[0]);
+      assert.equal(declA.init.type, 'TemplateLiteral');
+      assert.equal(declA.init.quasis[0].loc.start.line, 1);
+      assert.equal(typeof declA.id.end, 'number');
+      assert.equal(typeof declA.id.loc.start.column, 'number');
+      assert.equal(declB.init.type, 'SequenceExpression');
+      assert.equal(declB.init.expressions.length, 2);
+      assert.equal(declC.init.type, 'TemplateLiteral');
+      assert.equal(declC.init.quasis[2].loc.start.line, 4);
+    });
 
-  it('FIRES (positive control): [REDACTED] in arm 1 does not shield real secret in arm 2', async () => {
-    const check = await scanCheck(`const cfg = { apiToken: rawToken ? "[REDACTED]" : "${SK_FULL}" };\n`, 'src/a.ts');
-    assert.ok(check, 'expected secret finding when arm 2 holds a real secret');
-    assert.equal(check.liveCredential, true);
-  });
+    const tsPositives = {
+      'Shape 2 (prose) + secret': `const o = { create_api_key: ("${PROSE_API}") + "${SEC}" };\n`,
+      'Shape 2 (prose) + dynamic var (paren span detection)': `const o = { InvalidProviderToken: ("the provider token is too old") + secretVar };\n`,
+      'Shape 2 comma sequence': `const o = { create_api_key: ("${PROSE_API}", "${REAL_TAG}") };\n`,
+      'Shape 2 as const paren + secret': `const o = { create_api_key: ("${PROSE_API}" as const) + "${SEC}" };\n`,
+      'Shape 3 NoSubstitutionTemplateLiteral multi-line': `const o = {\n  create_api_key: \`${PROSE_API}\n  ${REAL_LONG}\`,\n};\n`,
+      'Shape 3 TemplateExpression multi-line': `const o = {\n  create_api_key: \`${PROSE_API} \${a}\n  \${b} ${REAL_LONG}\`,\n};\n`,
+      'Shape 4 [REDACTED] arm 1 + non-vendor secret arm 2': `const cfg = { apiToken: rawToken ? "[REDACTED]" : "${SEC}" };\n`,
+    };
+    for (const [label, src] of Object.entries(tsPositives)) {
+      it(`TS-AST FIRES: ${label}`, async () => { assert.equal(await fires(src, 'src/a.ts', { ts }), true); });
+    }
 
-  it('FIRES (positive control): real secret prefixed with [REDACTED] still fires', async () => {
-    assert.equal(await fires(`const cfg = { apiToken: rawToken ? "[REDACTED]${SEC}" : null };\n`, 'src/a.ts'), true);
-  });
-
-  it('FIRES (positive control): array-join combining [REDACTED] with real secret still fires', async () => {
-    assert.equal(await fires(`const cfg = { apiToken: ["[REDACTED]", "${SEC}"].join("") };\n`, 'src/a.ts'), true);
-  });
+    const tsQuiets = {
+      'Shape 2 standalone parenthesised UI copy': `const o = { create_api_key: ("${PROSE_API}") };\n`,
+      'Shape 2 parenthesised TS union type annotation on plain copy': `const create_api_key: (string | null) = "${PROSE_API}";\n`,
+      'Shape 3 pure UI copy NoSubstitutionTemplateLiteral': `const o = { create_api_key: \`${PROSE_API}\` };\n`,
+      'Shape 4 inline API_KEY_COPY ternary (loc.start.column preserved)': 'const API_KEY_COPY = { apiKey: cond ? "enter your key" : "create an API key" };\n',
+    };
+    for (const [label, src] of Object.entries(tsQuiets)) {
+      it(`TS-AST QUIET: ${label}`, async () => { assert.equal(await fires(src, 'src/a.ts', { ts }), false); });
+    }
+  }
 });

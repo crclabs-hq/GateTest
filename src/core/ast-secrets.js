@@ -52,7 +52,7 @@ function parseToEstree(filePath, content, parseIndex) {
     if (parsed && parsed.ok && parsed.ast) {
       if (parsed.dialect === 'estree') return parsed.ast;
       if (parsed.dialect === 'typescript') {
-        const ts = loadOptional('typescript');
+        const ts = parseIndex._ts || loadOptional('typescript');
         if (ts) return tsToEstree(parsed.ast, parsed.ast, ts);
       }
     }
@@ -100,6 +100,9 @@ function evalStaticString(node, bindings, visited = new Set(), depth = 0) {
   if (WRAP_NODE_TYPES.has(node.type)) return evalStaticString(node.expression, bindings, visited, depth + 1);
   if (node.type === 'SequenceExpression' && node.expressions && node.expressions.length) {
     return evalStaticString(node.expressions[node.expressions.length - 1], bindings, visited, depth + 1);
+  }
+  if (node.type === 'BinaryExpression' && node.operator === ',') {
+    return evalStaticString(node.right, bindings, visited, depth + 1);
   }
   if (node.type === 'Literal' && typeof node.value === 'string' && !node.regex) {
     return { value: node.value, reconstructed: false, via: 'literal' };

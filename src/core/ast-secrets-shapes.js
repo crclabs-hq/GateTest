@@ -10,7 +10,7 @@ const path = require('path');
 const { isCredentialShaped } = require('./secret-value-shape');
 
 const IDENT_SLOT_HINT_RE = /(?:api[_-]?key|apikey|secret|password|passwd|pwd|token|bearer)/i;
-const IDENT_SHAPE_HINT_RE = /(?:\.join\s*\(|\(|`|\?|\bif\b[^\n]+\belse\b)/;
+const IDENT_SHAPE_HINT_RE = /(?:\.join\s*\(|\(|`|\?|\bif\b[^\n]+\belse\b|\+)/;
 const WRAP_NODE_TYPES = new Set(['ParenthesizedExpression', 'TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression']);
 const ASSIGN_RE = /(?:^|[\s,{])([A-Za-z_$][\w$]*)\s*(?::\s*[A-Za-z_][\w.[\]|,\s]*=(?!=)|[:=](?!=))\s*(.+)$/;
 
@@ -37,38 +37,71 @@ function templateSecretTokens(cooked, hasBefore, hasAfter) {
   return out;
 }
 
-function parseQuotedList(str) {
+function hasOpenParenAfterSlot(content, slotEnd, nodeStart) {
+  if (typeof slotEnd !== 'number' || typeof nodeStart !== 'number' || nodeStart <= slotEnd) return false;
+  const between = content.slice(slotEnd, nodeStart);
+  const eq = between.lastIndexOf('=');
+  return (eq >= 0 ? between.slice(eq + 1) : between).includes('(');
+}
+
+function parseBracketedQuotedList(str, openIdx) {
+  if (str[openIdx] !== '[') return null;
   const items = [];
-  const re = /\s*(['"])((?:\\.|(?!\1)[^\\])*)\1\s*(?:,|$)/g;
-  let pos = 0;
+  let pos = openIdx + 1;
+  const strRe = /\s*(['"])((?:\\.|(?!\1)[^\\])*)\1\s*/y;
   while (pos < str.length) {
-    re.lastIndex = pos;
-    const m = re.exec(str);
-    if (!m || m.index !== pos) return null;
+    strRe.lastIndex = pos;
+    const m = strRe.exec(str);
+    if (!m) break;
     items.push(m[2]);
-    pos = re.lastIndex;
+    pos = strRe.lastIndex;
+    if (str[pos] === ',') {
+      pos += 1;
+      while (pos < str.length && /\s/.test(str[pos])) pos += 1;
+      if (str[pos] === ']') break;
+    } else break;
   }
-  return items.length ? items : null;
+  if (str[pos] !== ']' || !items.length) return null;
+  return { items, end: pos + 1 };
 }
 
 function evalSimpleLineExpr(raw, depth = 0) {
   const s = String(raw || '').trim().replace(/[;,}\]]+$/, '').trim();
   if (!s || depth > 4) return [];
-  let m = /^\[\s*([^\]]+)\s*\]\.join\(\s*(?:(['"])([^'"]*)\2)?\s*\)/.exec(s);
-  if (m) { const p = parseQuotedList(m[1]); if (p) return [{ value: p.join(m[3] ?? ','), via: 'array-join', isWholeLiteral: true }]; }
-  m = /^(['"])([^'"]*)\1\.join\(\s*\[\s*([^\]]+)\s*\]\s*\)/.exec(s);
-  if (m) { const p = parseQuotedList(m[3]); if (p) return [{ value: p.join(m[2]), via: 'array-join', isWholeLiteral: true }]; }
-  m = /^\(+\s*(['"])([^'"]*)\1\s*\)+([\s\S]*)$/.exec(s);
+  if (s.startsWith('[')) {
+    const list = parseBracketedQuotedList(s, 0);
+    const jm = list && /^\.join\(\s*(?:(['"])([^'"]*)\1)?\s*\)/.exec(s.slice(list.end));
+    if (jm) return [{ value: list.items.join(jm[2] ?? ','), via: 'array-join', isWholeLiteral: true }];
+  }
+  let m = /^(['"])([^'"]*)\1\.join\(\s*\[/.exec(s);
   if (m) {
-    let val = m[2]; let rest = m[3].trim();
-    if (!rest) return [{ value: val, via: 'paren', isWholeLiteral: true }];
-    let allStatic = true;
-    while (rest.startsWith('+')) {
-      const next = /^\+\s*\(*(['"])([^'"]*)\1\)*([\s\S]*)$/.exec(rest);
-      if (!next) { allStatic = false; break; }
-      val += next[2]; rest = next[3].trim();
+    const list = parseBracketedQuotedList(s, m[0].length - 1);
+    if (list && /^\s*\)/.test(s.slice(list.end))) return [{ value: list.items.join(m[2]), via: 'array-join', isWholeLiteral: true }];
+  }
+  m = /^(\(*)\s*(['"])((?:\\.|(?!\2)[^\\])*)\2\s*(\)*)([\s\S]*)$/.exec(s);
+  if (m) {
+    const isParen = m[1].length > 0 && m[4].length > 0;
+    let rest = m[5].trim();
+    if (rest.startsWith('#') || rest.startsWith('//')) rest = '';
+    if (isParen && !rest) return [{ value: m[3], via: 'paren', isWholeLiteral: true }];
+    if (rest.startsWith('+')) {
+      const parts = [m[3]];
+      let allStatic = true;
+      while (rest.startsWith('+')) {
+        const next = /^\+\s*\(*\s*(['"])((?:\\.|(?!\1)[^\\])*)\1\s*\)*([\s\S]*)$/.exec(rest);
+        if (!next) { allStatic = false; break; }
+        parts.push(next[2]);
+        rest = next[3].trim();
+        if (rest.startsWith('#') || rest.startsWith('//')) rest = '';
+      }
+      if (allStatic && !rest) return [{ value: parts.join(''), via: 'concat', isWholeLiteral: true }];
+      const out = [];
+      if (isParen) out.push({ value: parts.join(''), via: 'concat', isWholeLiteral: false });
+      for (const p of parts) {
+        if (looksSecretToken(p.trim()) && !/\s/.test(p.trim())) out.push({ value: p, via: 'concat', isWholeLiteral: false });
+      }
+      return out;
     }
-    return [{ value: val, via: 'concat', isWholeLiteral: allStatic && !rest }];
   }
   m = /^`([^`]*)`/.exec(s);
   if (m) {
@@ -98,6 +131,9 @@ function buildIdentifierShapeFinder({ JS_TS_EXTS, lineOf, evalStaticString, pars
     }
     if (node.type === 'SequenceExpression' && node.expressions && node.expressions.length) {
       return collectSlotCandidates(node.expressions[node.expressions.length - 1], bindings, content, slotEnd, lineOffset, true, viaOverride || 'paren', depth + 1);
+    }
+    if (node.type === 'BinaryExpression' && node.operator === ',') {
+      return collectSlotCandidates(node.right, bindings, content, slotEnd, lineOffset, true, viaOverride || 'paren', depth + 1);
     }
     const ln = lineOf(node) + lineOffset;
     if (node.type === 'ConditionalExpression') {
@@ -132,7 +168,7 @@ function buildIdentifierShapeFinder({ JS_TS_EXTS, lineOf, evalStaticString, pars
       const out = [];
       let leftMost = node;
       while (leftMost.type === 'BinaryExpression' && leftMost.operator === '+') leftMost = leftMost.left;
-      const isLeftParen = typeof slotEnd === 'number' && typeof leftMost.start === 'number' && content.slice(slotEnd, leftMost.start).includes('(');
+      const isLeftParen = hasOpenParenAfterSlot(content, slotEnd, leftMost.start);
       const lRes = evalStaticString(leftMost, bindings);
       if (isLeftParen && lRes && lRes.value.length >= 8) out.push({ value: lRes.value, via: viaOverride || 'concat', isWholeLiteral: false, line: ln });
       const stack = [node];
@@ -162,7 +198,7 @@ function buildIdentifierShapeFinder({ JS_TS_EXTS, lineOf, evalStaticString, pars
       return [];
     }
     if (node.type === 'Literal' && typeof node.value === 'string' && !node.regex) {
-      const isParen = typeof slotEnd === 'number' && typeof node.start === 'number' && content.slice(slotEnd, node.start).includes('(');
+      const isParen = hasOpenParenAfterSlot(content, slotEnd, node.start);
       if ((allowPlain || isParen) && node.value.length >= 8) {
         return [{ value: node.value, via: viaOverride || (isParen ? 'paren' : 'literal'), isWholeLiteral: true, line: ln }];
       }
