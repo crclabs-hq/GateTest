@@ -32,7 +32,7 @@ export function bindPaidSession(capability: "scan" | "fix", session: PaidSession
   { ok: true; tier: string; targetKey: string; target?: { host: string; owner: string; name: string } } | { ok: false; response: Json } {
   const d = decidePaidSession({ capability, session, target: { repoUrl } });
   if (d.ok) return d;
-  return { ok: false, response: NextResponse.json({ error: d.message, reason: d.reason }, { status: STATUS[d.reason] ?? 403 }) };
+  return { ok: false, response: NextResponse.json({ error: d.message, reason: d.reason }, { status: STATUS[d.reason] ?? 403, headers: { "Cache-Control": "private, no-store" } }) };
 }
 
 const sqlOrNull = (): unknown => { try { return getDb(); } catch { return null; } }; // error-ok: no database is "not checked" below
