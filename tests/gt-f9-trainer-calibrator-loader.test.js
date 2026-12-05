@@ -1,0 +1,191 @@
+'use strict';
+
+const { describe, it } = require('node:test');
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const { makeTempDir } = require('./helpers/tmp-dir');
+
+const {
+  DEFAULT_MAX_AGE_DAYS, DEFAULT_MIN_SAMPLES,
+  loadCalibrationStore, applyCalibratedConfidence, evaluateTrainerNightlyHonesty,
+} = require('../src/core/trainer-calibrator-loader');
+
+const NOW = '2026-12-04T12:00:00.000Z';
+const FRESH_TS = '2026-12-02T12:00:00.000Z';
+const STALE_TS = '2026-11-01T12:00:00.000Z';
+
+function writeJson(dir, name, obj) {
+  const filePath = path.join(dir, name);
+  fs.writeFileSync(filePath, JSON.stringify(obj), 'utf8');
+  return filePath;
+}
+
+describe('GT-F.9 loadCalibrationStore — positive controls', () => {
+  it('loads a fresh canonical store with slope/intercept and buckets', () => {
+    const dir = makeTempDir('gt-f9-');
+    const storePath = writeJson(dir, 'canonical.json', {
+      trainedAt: FRESH_TS, sampleCount: 60, threshold: 0.72,
+      rules: {
+        'taint:sql-injection': { slope: 0.85, intercept: 0.05, threshold: 0.7, sampleCount: 35 },
+        'secrets:generic': {
+          buckets: [{ min: 0.0, max: 0.5, calibrated: 0.25 }, { min: 0.5, max: 1.0, calibrated: 0.88 }],
+          sampleCount: 25,
+        },
+      },
+    });
+    const res = loadCalibrationStore(storePath, { now: NOW });
+    assert.strictEqual(res.status, 'PASSED');
+    assert.deepStrictEqual([res.loaded, res.stale, res.ruleCount, res.sampleCount, res.ageDays], [true, false, 2, 60, 2]);
+    assert.strictEqual(res.calibration.threshold, 0.72);
+  });
+
+  it('loads real confidence-calibrator-latest.json recommendations and legacy aliases', () => {
+    const dir = makeTempDir('gt-f9-legacy-');
+    const trainerPath = writeJson(dir, 'confidence-calibrator-latest.json', {
+      generatedAt: FRESH_TS, notChecked: [],
+      recommendations: [
+        { rule: 'secrets:generic', kind: 'downgrade-severity', fpRatio: 0.6, totalDismissals: 14 },
+        { rule: 'noise:comment', kind: 'add-suppression-marker', suppressibleRatio: 0.8, totalDismissals: 12 },
+      ],
+    });
+    const r1 = loadCalibrationStore(trainerPath, { now: NOW });
+    assert.strictEqual(r1.status, 'PASSED');
+    assert.strictEqual(r1.ruleCount, 2);
+    assert.strictEqual(r1.sampleCount, 26);
+    assert.strictEqual(r1.calibration.rules['secrets:generic'].weight, 0.4);
+
+    const legacyPath = writeJson(dir, 'legacy.json', {
+      updatedAt: FRESH_TS, totalSamples: 30, blockThreshold: 0.75,
+      ruleCalibrations: [{ ruleId: 'ssrf:fetch', buckets: [{ min: 0, max: 1, value: 0.9 }], samples: 30 }],
+    });
+    const r2 = loadCalibrationStore(legacyPath, { now: NOW });
+    assert.strictEqual(r2.status, 'PASSED');
+    assert.strictEqual(r2.calibration.rules['ssrf:fetch'].buckets[0].calibrated, 0.9);
+  });
+});
+
+describe('GT-F.9 loadCalibrationStore — NOT CHECKED honesty controls', () => {
+  it('returns NOT CHECKED on missing, directory, empty, or corrupt JSON stores', () => {
+    const dir = makeTempDir('gt-f9-bad-');
+    const missing = loadCalibrationStore(path.join(dir, 'nope.json'), { now: NOW });
+    assert.strictEqual(missing.status, 'NOT CHECKED');
+    assert.strictEqual(missing.loaded, false);
+    assert.strictEqual(missing.calibration, null);
+    assert.strictEqual(loadCalibrationStore(dir, { now: NOW }).status, 'NOT CHECKED');
+
+    const emptyPath = path.join(dir, 'empty.json');
+    fs.writeFileSync(emptyPath, '', 'utf8');
+    assert.strictEqual(loadCalibrationStore(emptyPath, { now: NOW }).status, 'NOT CHECKED');
+
+    const corruptPath = path.join(dir, 'corrupt.json');
+    fs.writeFileSync(corruptPath, '{not-json', 'utf8');
+    const corrupt = loadCalibrationStore(corruptPath, { now: NOW });
+    assert.strictEqual(corrupt.status, 'NOT CHECKED');
+    assert.match(corrupt.reason, /corrupt JSON/);
+  });
+
+  it('returns NOT CHECKED with stale=true and ageDays when older than maxAgeDays', () => {
+    const dir = makeTempDir('gt-f9-stale-');
+    const stalePath = writeJson(dir, 'stale.json', {
+      trainedAt: STALE_TS, sampleCount: 50, rules: { 'xss:innerhtml': { weight: 0.8 } },
+    });
+    const res = loadCalibrationStore(stalePath, { now: NOW });
+    assert.deepStrictEqual([res.status, res.loaded, res.stale, res.calibration], ['NOT CHECKED', false, true, null]);
+    assert.ok(res.ageDays > DEFAULT_MAX_AGE_DAYS);
+  });
+
+  it('returns NOT CHECKED on upstream notChecked, empty/low samples, or out-of-range weights', () => {
+    const dir = makeTempDir('gt-f9-invalid-');
+    const up = writeJson(dir, 'up.json', {
+      generatedAt: FRESH_TS,
+      notChecked: [{ input: 'finding_dismissals', reason: 'DATABASE_URL is not set' }],
+      recommendations: [],
+    });
+    const rUp = loadCalibrationStore(up, { now: NOW });
+    assert.strictEqual(rUp.status, 'NOT CHECKED');
+    assert.match(rUp.reason, /DATABASE_URL is not set/);
+
+    const under = writeJson(dir, 'under.json', { trainedAt: FRESH_TS, sampleCount: DEFAULT_MIN_SAMPLES - 1, rules: { 'r:1': { weight: 0.9 } } });
+    assert.strictEqual(loadCalibrationStore(under, { now: NOW }).status, 'NOT CHECKED');
+
+    const zero = writeJson(dir, 'zero.json', { trainedAt: FRESH_TS, sampleCount: 0, rules: { 'r:1': { weight: 0.9 } } });
+    assert.strictEqual(loadCalibrationStore(zero, { now: NOW }).status, 'NOT CHECKED');
+
+    for (const [idx, bad] of [
+      { 'r:w': { weight: 1.5 } }, { 'r:neg': { weight: -0.1 } },
+      { 'r:th': { weight: 0.8, threshold: 1.2 } }, { 'r:sl': { slope: 1.4, intercept: 0 } },
+      { 'r:bk': { buckets: [{ min: 0.8, max: 0.2, calibrated: 0.5 }] } },
+    ].entries()) {
+      const p = writeJson(dir, `bad-${idx}.json`, { trainedAt: FRESH_TS, sampleCount: 40, rules: bad });
+      const out = loadCalibrationStore(p, { now: NOW });
+      assert.deepStrictEqual([out.status, out.loaded, out.calibration], ['NOT CHECKED', false, null]);
+    }
+  });
+});
+
+describe('GT-F.9 applyCalibratedConfidence — control pairs', () => {
+  it('never mutates confidence when store is missing, NOT CHECKED, or rule is absent', () => {
+    const failed = { status: 'NOT CHECKED', loaded: false, reason: 'stale', calibration: null };
+    assert.deepStrictEqual(applyCalibratedConfidence(0.82, 'taint:sql', failed), { score: 0.82, calibrated: false, status: 'NOT CHECKED', reason: 'stale' });
+    const r2 = applyCalibratedConfidence(0.82, 'taint:sql', null);
+    assert.strictEqual(r2.score, 0.82);
+    assert.strictEqual(r2.calibrated, false);
+    assert.strictEqual(r2.status, 'NOT CHECKED');
+  });
+
+  it('computes bounded calibrated confidence from slope/intercept, buckets, and weights', () => {
+    const dir = makeTempDir('gt-f9-apply-');
+    const storePath = writeJson(dir, 'store.json', {
+      trainedAt: FRESH_TS, sampleCount: 80,
+      rules: {
+        'r:linear': { slope: 0.9, intercept: 0.2 },
+        'r:drop': { slope: 0.5, intercept: -0.4 },
+        'r:buckets': { buckets: [{ min: 0.0, max: 0.5, calibrated: 0.2 }, { min: 0.5, max: 1.0, calibrated: 0.92 }] },
+        'r:weight': { weight: 0.5 },
+      },
+    });
+    const loaded = loadCalibrationStore(storePath, { now: NOW });
+    assert.strictEqual(loaded.status, 'PASSED');
+    assert.deepStrictEqual(applyCalibratedConfidence(0.95, 'r:linear', loaded), { score: 1, calibrated: true, status: 'PASSED', ruleId: 'r:linear' });
+    assert.deepStrictEqual(applyCalibratedConfidence(0.5, 'r:drop', loaded), { score: 0, calibrated: true, status: 'PASSED', ruleId: 'r:drop' });
+    assert.deepStrictEqual(applyCalibratedConfidence(0.5, 'r:buckets', loaded), { score: 0.92, calibrated: true, status: 'PASSED', ruleId: 'r:buckets' });
+    assert.deepStrictEqual(applyCalibratedConfidence(0.8, 'r:weight', loaded), { score: 0.4, calibrated: true, status: 'PASSED', ruleId: 'r:weight' });
+
+    const unknown = applyCalibratedConfidence(0.75, 'r:unknown', loaded);
+    assert.strictEqual(unknown.status, 'NOT CHECKED');
+    assert.strictEqual(unknown.calibrated, false);
+    assert.strictEqual(unknown.score, 0.75);
+  });
+});
+
+describe('GT-F.9 evaluateTrainerNightlyHonesty — control pairs', () => {
+  it('returns PASSED only when storeWritten=true, samples>0, validRules>0, and zero errors', () => {
+    const ok = evaluateTrainerNightlyHonesty({ storeWritten: true, sampleCount: 45, validRules: 3, errors: [] });
+    assert.strictEqual(ok.status, 'PASSED');
+    assert.strictEqual(ok.passed, true);
+    assert.deepStrictEqual(ok.reasons, []);
+  });
+
+  it('refuses PASSED on zero samples, unwritten store, upstream notChecked, or errors', () => {
+    const zeroSamples = evaluateTrainerNightlyHonesty({ storeWritten: true, sampleCount: 0, validRules: 0, errors: [] });
+    assert.strictEqual(zeroSamples.status, 'NOT CHECKED');
+    assert.strictEqual(zeroSamples.passed, false);
+
+    const unwritten = evaluateTrainerNightlyHonesty({ storeWritten: false, sampleCount: 45, validRules: 3, errors: [] });
+    assert.strictEqual(unwritten.status, 'BLOCKED');
+    assert.strictEqual(unwritten.passed, false);
+
+    const errored = evaluateTrainerNightlyHonesty({ storeWritten: true, sampleCount: 45, validRules: 3, errors: ['db timeout'] });
+    assert.strictEqual(errored.status, 'BLOCKED');
+    assert.strictEqual(errored.passed, false);
+
+    const noDb = evaluateTrainerNightlyHonesty({
+      storeWritten: false, sampleCount: 0, validRules: 0, errors: [],
+      notChecked: [{ input: 'finding_dismissals', reason: 'DATABASE_URL is not set' }],
+    });
+    assert.strictEqual(noDb.status, 'NOT CHECKED');
+    assert.strictEqual(noDb.passed, false);
+    assert.ok(noDb.reasons.some((r) => /DATABASE_URL/.test(r)));
+  });
+});

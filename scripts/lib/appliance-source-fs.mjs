@@ -25,6 +25,18 @@ export function readFileNoFollow(filePath, rootReal) {
   }
 }
 
+export function writeFileNoFollow(filePath, data, mode) {
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0);
+  const fd = fs.openSync(filePath, flags, mode);
+  try {
+    const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
+    for (let off = 0; off < buf.length;) off += fs.writeSync(fd, buf, off, buf.length - off);
+    fs.fchmodSync(fd, mode);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export function resolveSourceDir(rootReal, relDir, required) {
   const startAbs = path.join(rootReal, ...relDir.split('/'));
   let startStat;

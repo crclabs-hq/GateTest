@@ -59,6 +59,7 @@ const { classifyUses, statementUses } = require('./import-elision');
 // `.configs/` and trpc's `examples/.experimental/` were invisible to the
 // graph while every module walking with BaseModule scanned them.
 const { WALK_EXCLUDE_SET: EXCLUDE_DIRS, isExcludedDirAt } = require('./walk-excludes');
+const { getScanIgnoreMatcher, includeIgnoredFiles } = require('./gitignore');
 
 const JS_EXTS = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'];
 const JS_EXT_SET = new Set(JS_EXTS);
@@ -143,27 +144,24 @@ function resolveWorkspace(spec, workspaces, fileSet) {
   return null;
 }
 
-/**
- * Walk a project root and return every JS/TS source file (absolute paths).
- * @param {string} root
- * @returns {string[]}
- */
-function collectSourceFiles(root) {
+/** Walk a project root and return every JS/TS source file (absolute paths). */
+function collectSourceFiles(root, opts = {}) {
+  const ignoreMatcher = (opts.includeIgnored || includeIgnoredFiles()) ? null : getScanIgnoreMatcher(root);
   const out = [];
   const walk = (dir) => {
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true }).sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0)); // codepoint order, not readdir order
-    } catch {
-      return; // error-ok — unreadable dir is skipped, never fatal
-    }
+    } catch { return; } // error-ok — unreadable dir is skipped, never fatal
     const ancestors = path.relative(root, dir).split(path.sep).filter(Boolean);
     for (const e of entries) {
       if (EXCLUDE_DIRS.has(e.name) && (!e.isDirectory() || isExcludedDirAt(ancestors, e.name))) continue;
       const full = path.join(dir, e.name);
       if (e.isDirectory()) {
+        if (ignoreMatcher && ignoreMatcher(repoRelative(root, full), true)) continue;
         walk(full);
       } else if (e.isFile() && JS_EXT_SET.has(path.extname(e.name).toLowerCase())) {
+        if (ignoreMatcher && ignoreMatcher(repoRelative(root, full), false)) continue;
         out.push(full);
       }
     }
@@ -171,7 +169,6 @@ function collectSourceFiles(root) {
   walk(root);
   return out;
 }
-
 
 /**
  * Zero indentation means module scope. Imperfect, but it catches the case that
@@ -521,7 +518,7 @@ function edgesForFileUncached(absPath, fileSet, ctx, full = true) {
  */
 function buildImportGraph(opts = {}) {
   const projectRoot = opts.projectRoot || process.cwd();
-  const files = opts.files || collectSourceFiles(projectRoot);
+  const files = opts.files || collectSourceFiles(projectRoot, { includeIgnored: opts.includeIgnored });
   const fileSet = new Set(files);
 
   const staticGraph = new Map();
