@@ -120,6 +120,14 @@ describe('compliance-crosswalk control pairs & 10-framework honesty', () => {
       withDigest({ ...validRep, verdict: 'PASSED', notChecked: [{ path: 'a.json', code: 'x', reason: 'y' }] }), withDigest({ ...validRep, verdict: 'PASSED', artifacts: [] }),
       withDigest({ ...validRep, verdict: 'PASSED', frameworks: Object.fromEntries(FRAMEWORKS.map((fw) => [fw, { status: 'NOT CHECKED', blockedCount: 0, advisoryCount: 0, evidenceArtifactCount: 0, controls: [] }])) }),
       withDigest({ ...validRep, verdict: 'PASSED', frameworks: { ...validRep.frameworks, EU_AI_ACT: { status: 'ADVISORY', blockedCount: 0, advisoryCount: 1, evidenceArtifactCount: 1, controls: ['Art.9/Art.15'] } } }),
+      withDigest({ ...validRep, deduplicatedFindings: null }), withDigest({ ...validRep, verdict: 'ADVISORY', notChecked: [{ path: 'a.json', code: 'x', reason: 'y' }] }),
+      withDigest({ ...validRep, verdict: 'ADVISORY', frameworks: { ...validRep.frameworks, SOC2: { ...validRep.frameworks.SOC2, status: 'BLOCKED', blockedCount: 1 } } }),
+      withDigest({ ...validRep, verdict: 'ADVISORY', frameworks: { ...validRep.frameworks, SOC2: { ...validRep.frameworks.SOC2, status: 'ADVISORY', blockedCount: 1, advisoryCount: 1 } } }),
     ]) assert.equal(verifyCrosswalkAttestation(signCrosswalkAttestation(forged, kp.privateKeyPem), kp.publicKeyPem).verified, false);
+    const uKeyId = `\u0130${'0'.repeat(62)}`; const uSigned = signCrosswalkAttestation(validRep, kp.privateKeyPem);
+    assert.equal(verifyCrosswalkAttestation({ ...uSigned, signatures: [{ ...uSigned.signatures[0], keyid: uKeyId }] }, kp.publicKeyPem).verified, false);
+    const uDir = tmpDir(); const uEv = signEv({ verdict: 'PASSED', checks: [{ ruleId: 'crypto-tls', passed: true, cwe: 'CWE-327' }] }, kp);
+    fs.writeFileSync(path.join(uDir, 'u.dsse.json'), JSON.stringify({ ...uEv, signatures: [{ ...uEv.signatures[0], keyid: uKeyId }] }));
+    const uAgg = aggregateCrosswalk(uDir, { publicKeyPem: kp.publicKeyPem }); assert.equal(uAgg.verdict, 'BLOCKED'); assert.equal(uAgg.exitCode, 1); assert.equal(uAgg.summary.invalidEnvelopes, 1);
   });
 });

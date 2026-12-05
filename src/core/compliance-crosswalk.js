@@ -36,7 +36,7 @@ const CROSSWALK_DOMAINS = Object.freeze([
 const sha256Hex = (d) => crypto.createHash('sha256').update(d).digest('hex');
 const closeQuiet = (fd) => { try { fs.closeSync(fd); } catch { /* error-ok: fd cleanup */ } };
 const isWithinRoot = (root, cand) => { const r = path.relative(root, cand); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
-const safeHexEqual = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a.toLowerCase(), 'utf8'), Buffer.from(b.toLowerCase(), 'utf8'));
+const safeHexEqual = (a, b) => { if (typeof a !== 'string' || typeof b !== 'string' || !/^[0-9a-f]+$/i.test(a) || !/^[0-9a-f]+$/i.test(b)) return false; const ba = Buffer.from(a.toLowerCase(), 'utf8'); const bb = Buffer.from(b.toLowerCase(), 'utf8'); return ba.length === bb.length && crypto.timingSafeEqual(ba, bb); };
 const decodeStrictBase64 = (v) => { if (typeof v !== 'string' || !v.length || v.length % 4 !== 0 || !STRICT_B64_RE.test(v)) return null; const b = Buffer.from(v, 'base64'); return b.toString('base64') === v ? b : null; };
 const csvCell = (v) => { const raw = String(v == null ? '' : v); const safe = FORMULA_TRIGGER_RE.test(raw) ? `'${raw}` : raw; return /[",\r\n]/.test(safe) || safe !== raw ? `"${safe.replace(/"/g, '""')}"` : safe; };
 const escapeMd = (v) => String(v ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
@@ -284,17 +284,18 @@ function verifyCrosswalkAttestation(envelope, publicKeyPem) {
   if (!pred || typeof pred !== 'object' || !VALID_VERDICTS.has(pred.verdict) || !pred.frameworks || typeof pred.frameworks !== 'object') return fail('Invalid crosswalk predicate');
   if (!safeHexEqual(statement.subject[0].digest && statement.subject[0].digest.sha256, sha256Hex(Buffer.from(canonicalJson(pred), 'utf8')))) return fail('Subject SHA-256 digest mismatch with canonical predicate');
   if (!safeHexEqual(sha256Hex(canonicalJson(buildCore(pred))), pred.crosswalkDigestSha256)) return fail('Crosswalk digest mismatch in signed predicate');
-  if (!Array.isArray(pred.notChecked) || !Array.isArray(pred.artifacts)) return fail('Crosswalk predicate missing notChecked or artifacts array');
+  if (!Array.isArray(pred.notChecked) || !Array.isArray(pred.artifacts) || !Array.isArray(pred.deduplicatedFindings)) return fail('Crosswalk predicate missing notChecked, artifacts, or deduplicatedFindings array');
   let assessed = 0; let hasBlockedFw = false; let hasAdvisoryFw = false;
   for (const fw of FRAMEWORKS) {
     const f = pred.frameworks[fw];
     if (!f || typeof f !== 'object' || !VALID_VERDICTS.has(f.status)) return fail(`Invalid framework entry for ${fw}`);
     if (f.status === 'PASSED' && (typeof f.evidenceArtifactCount !== 'number' || !Number.isFinite(f.evidenceArtifactCount) || f.evidenceArtifactCount <= 0)) return fail(`Honesty violation: ${fw} cannot be PASSED without positive numeric evidenceArtifactCount`);
     if (f.status === 'PASSED' && ((typeof f.blockedCount === 'number' && f.blockedCount > 0) || (typeof f.advisoryCount === 'number' && f.advisoryCount > 0))) return fail(`Honesty violation: ${fw} cannot be PASSED with findings`);
+    if (f.status === 'ADVISORY' && typeof f.blockedCount === 'number' && f.blockedCount > 0) return fail(`Honesty violation: ${fw} cannot be ADVISORY with blocked findings`);
     if (f.status !== 'NOT CHECKED') assessed += 1;
     if (f.status === 'BLOCKED') hasBlockedFw = true; else if (f.status === 'ADVISORY') hasAdvisoryFw = true;
   }
-  const hasAny = Array.isArray(pred.deduplicatedFindings) && pred.deduplicatedFindings.length > 0;
+  const hasAny = pred.deduplicatedFindings.length > 0;
   const hasBlk = hasAny && pred.deduplicatedFindings.some((f) => f && f.severity === 'BLOCKED');
   if (pred.verdict === 'PASSED' && (pred.notChecked.length > 0 || !pred.artifacts.length || assessed === 0 || hasBlockedFw || hasAdvisoryFw || hasAny)) return fail('Honesty violation: verdict PASSED conflicts with notChecked, empty artifacts, unassessed frameworks, or findings');
   if (pred.verdict === 'ADVISORY' && (pred.notChecked.length > 0 || !pred.artifacts.length || assessed === 0 || hasBlockedFw || hasBlk)) return fail('Honesty violation: verdict ADVISORY conflicts with notChecked, empty artifacts, unassessed frameworks, or BLOCKED findings');
