@@ -270,7 +270,7 @@ const JS_PROP_FLOAT_RE =
 
 const {
   isFormattedHundredth,
-  NEUTRAL_DENY_WORDS,
+  NEUTRAL_MONEY_DENY,
   isConversionConstant,
   matchPyAssignFloat,
   isDisplayDivision,
@@ -394,10 +394,8 @@ function assignTarget(before) {
 }
 function nameWords(name) {
   return String(name || '')
-    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .split(/[_\-\s]+/)
-    .map((w) => w.toLowerCase())
-    .filter(Boolean);
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z]{2,})([A-Z][a-z])/g, '$1_$2')
+    .split(/[_\-\s$]+/).map((w) => w.toLowerCase()).filter(Boolean);
 }
 function isDisplayTargetName(name) {
   return nameWords(name).some((w) => DISPLAY_TARGET_WORDS.has(w));
@@ -531,17 +529,10 @@ const UNIT_WORDS = new Set([
 // `hours * tariff`, `size * perByte`: the word `per` of `perMinute|perHour|...`).
 const RATE_WORDS = new Set(['rate', 'fx', 'qty', 'tariff', 'tariffs', 'per', 'billing', 'billings', 'multiplier', 'multipliers', 'factor', 'factors']);
 const TOKEN_RE = /([A-Za-z_$][\w$]*)|(\d[\w.]*|\.\d\w*)|(\n)|([`'"])|(>>>=|\*\*=|&&=|\|\|=|\?\?=|<<=|>>=|>>>|===|!==|\.\.\.|\?\.(?!\d)|=>|==|!=|<=|>=|&&|\|\||\?\?|\+\+|--|\*\*|<<|>>|[-+*/%&|^]=|\S)/g;
-const T_ID = 0;
-const T_NUM = 1;
-const T_QUOTE = 2;
-const T_OP = 3;
+const T_ID = 0, T_NUM = 1, T_QUOTE = 2, T_OP = 3;
 function tokenize(joined) {
-  const kind = [];
-  const text = [];
-  const nl = [];
-  const ln = [];
-  let line = 0;
-  let sawNl = 0;
+  const kind = [], text = [], nl = [], ln = [];
+  let line = 0, sawNl = 0;
   const re = new RegExp(TOKEN_RE.source, 'g');
   let m;
   while ((m = re.exec(joined)) !== null) {
@@ -619,7 +610,7 @@ function isMoneyishName(name) {
 // and `minutes * 60` under a money name is an hourly rate. No unary operators, calls other
 // than the Math list, index access, `||`/`??`/ternary, literals as terms. A generic
 // accumulator (margin, total, balance, credit) may also add or subtract a neutral
-// identifier chain (`b.hours - used`) as long as a unit term is present.
+// identifier chain (`b.hours - used`, excluding NEUTRAL_MONEY_DENY) with a unit term.
 const MATH_FNS = new Set(['ceil', 'floor', 'round', 'trunc', 'max', 'min']);
 const GRAMMAR_DEPTH_CAP = 40;
 function chainOf(g) {
@@ -662,10 +653,10 @@ function gChain(g, neutralOk) {
   if (after === '(' || after === '[' || tk.kind[nextTok - 1] === T_OP && (tk.text[nextTok - 1] === '.' || tk.text[nextTok - 1] === '?.')) { g.ok = false; return; }
   if (segs.length === 1 && g.cands && g.cands.has(segs[0])) { g.unit = true; g.refs.push(segs[0]); return; }
   for (const seg of segs) {
-    for (const w of nameWords(seg)) if (MONEY_NAME_RE.test(w) || RATE_WORDS.has(w) || NEUTRAL_DENY_WORDS.has(w)) { g.ok = false; return; }
+    for (const w of nameWords(seg)) if (MONEY_NAME_RE.test(w) || RATE_WORDS.has(w)) { g.ok = false; return; }
   }
   if (nameWords(segs[segs.length - 1]).some((w) => UNIT_WORDS.has(w))) { g.unit = true; return; }
-  if (!neutralOk) g.ok = false;
+  if (!neutralOk || segs.some((seg) => nameWords(seg).some((w) => NEUTRAL_MONEY_DENY.has(w)))) g.ok = false;
 }
 function gDivisor(g) {
   const { tk } = g;

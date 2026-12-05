@@ -233,7 +233,7 @@ describe('money-float: three-state honesty and fault isolation', () => {
     assert.strictEqual(checks.filter((c) => c.name === 'moneyFloat:not-checked').length, 0);
   });
 
-  it('hosted runFullEngine control pair: clean passes; real bug fails with findings array and no crashed stamp', async () => {
+  it('hosted runFullEngine control pair: default advisory standing, blocking verdict path, and crash envelope', async () => {
     const clean = await runFullEngine({
       fileContents: [{ path: 'src/ok.ts', content: 'export const label = (cents: number) => (cents / 100).toFixed(2);\n' }],
       modules: ['moneyFloat'],
@@ -245,18 +245,44 @@ describe('money-float: three-state honesty and fault isolation', () => {
     assert.strictEqual(cleanMod.issues, 0);
     assert.strictEqual(cleanMod.crashed, undefined);
 
+    const buggyFiles = [{ path: 'src/cart.ts', content: 'export const withTax = (price: number) => price * 1.15;\n' }];
+
+    // Default hosted run (standing enforced per #10843): unproven rule emits advisory warning without failing module.
     const buggy = await runFullEngine({
-      fileContents: [{ path: 'src/cart.ts', content: 'export const withTax = (price: number) => price * 1.15;\n' }],
+      fileContents: buggyFiles,
       modules: ['moneyFloat'],
       deadlineMs: Date.now() + 20000,
     });
     const buggyMod = buggy.modules.find((m) => m.name === 'moneyFloat');
     assert.ok(buggyMod);
-    assert.strictEqual(buggyMod.status, 'failed');
+    assert.strictEqual(buggyMod.status, 'passed');
     assert.strictEqual(typeof buggyMod.issues, 'number');
     assert.ok(buggyMod.issues >= 1);
     assert.ok(Array.isArray(buggyMod.findings) && buggyMod.findings.length >= 1);
+    assert.strictEqual(buggyMod.findings[0].severity, 'warning');
     assert.strictEqual(buggyMod.crashed, undefined);
+
+    // Blocking verdict path (standing enforcement disabled): rule emits error and fails module.
+    const prevStanding = process.env.GATETEST_ENFORCE_STANDING;
+    try {
+      process.env.GATETEST_ENFORCE_STANDING = '0';
+      const blocking = await runFullEngine({
+        fileContents: buggyFiles,
+        modules: ['moneyFloat'],
+        deadlineMs: Date.now() + 20000,
+      });
+      const blockingMod = blocking.modules.find((m) => m.name === 'moneyFloat');
+      assert.ok(blockingMod);
+      assert.strictEqual(blockingMod.status, 'failed');
+      assert.strictEqual(typeof blockingMod.issues, 'number');
+      assert.ok(blockingMod.issues >= 1);
+      assert.ok(Array.isArray(blockingMod.findings) && blockingMod.findings.length >= 1);
+      assert.strictEqual(blockingMod.findings[0].severity, 'error');
+      assert.strictEqual(blockingMod.crashed, undefined);
+    } finally {
+      if (prevStanding === undefined) delete process.env.GATETEST_ENFORCE_STANDING;
+      else process.env.GATETEST_ENFORCE_STANDING = prevStanding;
+    }
 
     // Real engine crash envelope stamps `crashed` explicitly.
     const crashedEnv = translateResult({

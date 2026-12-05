@@ -15,6 +15,10 @@ const { definePack } = require('../_sdk/pack-contract');
 const PACK_ID = 'wordpress-agency';
 const PACK_VERSION = '1.0.0';
 const PACK_NAME = 'WordPress Plugin & Agency Pre-Deploy Gate';
+// Large real-world WordPress plugins (e.g., WooCommerce with 3,200+ PHP files) exceed the hosted
+// 2,000-file walk cap; scan the full tree and report any unread files explicitly.
+const WP_AGENCY_MAX_FILES = 100000;
+const REST_OPEN_RULES = new Set(['wp-php:rest-open-permission-callback', 'wp-php:rest-open-mutating-route']);
 
 const FLEET_STATUS = Object.freeze({
   PASSED: 'Safe to Update',
@@ -249,8 +253,10 @@ function auditSinglePlugin(context, spec, prefix, options) {
   let diffSummary = null;
 
   let phpFiles = [];
+  const maxFiles = Number.isInteger(options && options.maxFiles) && options.maxFiles > 0 ? options.maxFiles : WP_AGENCY_MAX_FILES;
+  const stats = {};
   try {
-    phpFiles = context.collectRepoFiles(pluginDir, { extensions: ['.php'], notChecked });
+    phpFiles = context.collectRepoFiles(pluginDir, { extensions: ['.php'], notChecked, stats, maxFiles });
   } catch (err) {
     notChecked.push({ path: prefix || '.', reason: `collectRepoFiles failed: ${err.message}` });
   }
@@ -263,7 +269,7 @@ function auditSinglePlugin(context, spec, prefix, options) {
     if (!wpDiffMod || typeof wpDiffMod.auditWordPressPluginDiff !== 'function') {
       notChecked.push({ path: prefix || '.', reason: 'wp-diff-auditor core module unavailable' });
     } else {
-      const diffRes = wpDiffMod.auditWordPressPluginDiff(prevDir, pluginDir);
+      const diffRes = wpDiffMod.auditWordPressPluginDiff(prevDir, pluginDir, { maxFiles });
       diffSummary = { verdict: diffRes.verdict, ...(diffRes.summary || {}) };
       filesScanned = Number(diffRes.summary && diffRes.summary.filesCompared) || phpFiles.length;
       if (diffRes.verdict === 'NOT_CHECKED') {
@@ -295,8 +301,19 @@ function auditSinglePlugin(context, spec, prefix, options) {
   const advisories = spec.advisories || (options && options.advisories) || [];
   const vexSummary = runComposerVexCheck(context, phpFiles, prefix, advisories, findings, notChecked);
 
-  const blockingFindings = findings.filter((f) => f.decision && f.decision.effect === 'block');
-  const advisoryFindings = findings.filter((f) => !f.decision || f.decision.effect !== 'block');
+  const seenKeys = new Set();
+  const dedupedFindings = [];
+  for (const f of findings) {
+    const key = REST_OPEN_RULES.has(f.ruleId)
+      ? `rest-open|${f.file}|${f.line}`
+      : `${f.ruleId}|${f.file}|${f.line}|${f.message}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    dedupedFindings.push(f);
+  }
+
+  const blockingFindings = dedupedFindings.filter((f) => f.decision && f.decision.effect === 'block');
+  const advisoryFindings = dedupedFindings.filter((f) => !f.decision || f.decision.effect !== 'block');
   const verdict = classifyPluginVerdict(
     blockingFindings.length,
     advisoryFindings.length,
@@ -305,6 +322,12 @@ function auditSinglePlugin(context, spec, prefix, options) {
   );
   const status = FLEET_STATUS[verdict] || 'NOT CHECKED';
   const remediation = buildPluginRemediation(status, blockingFindings, advisoryFindings, notChecked);
+  const coverage = {
+    phpFilesRead: filesScanned,
+    filesNotRead: Number(stats.notRead) || 0,
+    truncated: Boolean(stats.truncated),
+    complete: !stats.truncated && notChecked.length === 0,
+  };
 
   return {
     plugin: {
@@ -317,14 +340,16 @@ function auditSinglePlugin(context, spec, prefix, options) {
       advisoryCount: advisoryFindings.length,
       notCheckedCount: notChecked.length,
       composerPackages: licenseSummary.packages || 0,
+      coverage,
       diffSummary,
       licenseSummary,
       vexSummary,
       remediation,
     },
-    findings,
+    findings: dedupedFindings,
     notChecked,
     filesScanned,
+    coverage,
   };
 }
 
@@ -406,12 +431,22 @@ module.exports = definePack({
     else if (counts.notChecked > 0 || plugins.length === 0) verdict = 'NOT CHECKED';
     else if (counts.reviewRequired > 0) verdict = 'ADVISORY';
 
+    const totalNotRead = plugins.reduce((n, p) => n + ((p.coverage && p.coverage.filesNotRead) || 0), 0);
+    const anyTruncated = plugins.some((p) => Boolean(p.coverage && p.coverage.truncated));
+    const coverage = {
+      phpFilesRead: totalFilesScanned,
+      filesNotRead: totalNotRead,
+      truncated: anyTruncated,
+      complete: !anyTruncated && allNotChecked.length === 0,
+    };
+
     return {
       packId: PACK_ID,
       packVersion: PACK_VERSION,
       verdict,
       status: FLEET_STATUS[verdict] || 'NOT CHECKED',
       filesScanned: totalFilesScanned,
+      coverage,
       findings: allFindings,
       notChecked: allNotChecked,
       fleetSummary: {

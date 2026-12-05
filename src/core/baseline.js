@@ -26,8 +26,10 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative, toPosix } = require('./repo-path');
 const { resolveCommittedRoot } = require('./report-paths');
+const { ruleIdentity } = require('./rule-identity');
 
 const BASELINE_FILENAME = 'baseline.json';
+const BASELINE_VERSION = 2;
 
 /**
  * The baseline is a COMMITTED input, so it is read from and written to
@@ -43,13 +45,18 @@ function baselinePath(projectRoot) {
   return path.join(resolveCommittedRoot(projectRoot || process.cwd()), BASELINE_FILENAME);
 }
 
+function resolveRelFile(filePath, projectRoot) {
+  let file = String(filePath || '');
+  if (file && projectRoot) {
+    const rel = repoRelative(projectRoot, file);
+    if (rel && !rel.startsWith('..')) file = rel;
+  }
+  return toPosix(file).replace(/^\.\//, '');
+}
+
 /**
- * Stable identity for a finding across runs and unrelated edits.
- *
- * Check names often embed positions (`hardcoded-url:localhost:src/x.ts:12`)
- * that shift on every edit above the finding — pure-number segments and
- * trailing :line:col pairs are stripped so the fingerprint survives them.
- * File paths are normalized to forward-slash, repo-relative, lowercase.
+ * Legacy v1 finding identity (kept for backward compatibility with existing
+ * v1 `.gatetest/baseline.json` files and callers like `corpus-verdicts.js`).
  */
 function fingerprint(moduleName, checkName, filePath, projectRoot) {
   const normName = String(checkName || '')
@@ -58,15 +65,28 @@ function fingerprint(moduleName, checkName, filePath, projectRoot) {
     .map((seg) => seg.trim())
     .filter((seg) => !/^\d+$/.test(seg))
     .join(':');
-
-  let file = String(filePath || '');
-  if (file && projectRoot) {
-    const rel = repoRelative(projectRoot, file);
-    if (rel && !rel.startsWith('..')) file = rel;
-  }
-  const normFile = toPosix(file).toLowerCase();
-
+  const normFile = resolveRelFile(filePath, projectRoot).toLowerCase();
   return `${String(moduleName || '').toLowerCase()}::${normName}::${normFile}`;
+}
+
+/**
+ * Stable GT-F.127 finding identity keyed to `ruleIdentity` (src/core/rule-identity.js)
+ * plus repo-relative posix file path. Survives line-number shifts and column edits
+ * while keeping distinct rules in the same file separate.
+ */
+function stableFingerprint(moduleName, check, filePath, projectRoot) {
+  const isObj = check !== null && typeof check === 'object';
+  const rawName = String(isObj ? (check.name || '') : (check || ''));
+  const rawFile = filePath !== undefined ? filePath : (isObj ? (check.file || check.filePath || '') : '');
+  const relFile = resolveRelFile(rawFile, projectRoot);
+  const posixName = rawName.includes('\\') ? toPosix(rawName) : rawName;
+  let id = ruleIdentity({ name: posixName, file: relFile });
+  if (rawFile && id === posixName.replace(/:\d+$/, '')) {
+    id = ruleIdentity({ name: rawName, file: String(rawFile) });
+  }
+  const normRule = String(id).replace(/(?::\d+)+$/, '').trim().toLowerCase();
+  const normFile = relFile.toLowerCase();
+  return `${String(moduleName || '').toLowerCase()}::${normRule}::${normFile}`;
 }
 
 /**
@@ -93,6 +113,7 @@ function instanceCount(check) {
  *   sees WHERE the grandfathered debt lives, not just the total.
  */
 function capture(results, projectRoot) {
+  const stableFingerprints = {};
   const fingerprints = {};
   const byModule = {};
   let count = 0;
@@ -102,19 +123,33 @@ function capture(results, projectRoot) {
       if (c.suppressed) continue; // already silenced via .gatetestignore
       const sev = c.severity || 'error';
       if (sev !== 'error' && sev !== 'warning') continue;
-      const fp = fingerprint(r.module, c.name, c.file || c.filePath, projectRoot);
-      if (!fingerprints[fp]) {
-        fingerprints[fp] = { severity: sev, count: instanceCount(c) };
+      const file = c.file || c.filePath;
+      const instances = instanceCount(c);
+      const sfp = stableFingerprint(r.module, c, file, projectRoot);
+      if (!stableFingerprints[sfp]) {
+        const relFile = resolveRelFile(file, projectRoot);
+        stableFingerprints[sfp] = {
+          severity: sev,
+          count: instances,
+          rule: ruleIdentity({ name: c.name, file: relFile }),
+        };
         count += 1;
         byModule[r.module] = (byModule[r.module] || 0) + 1;
       } else {
-        fingerprints[fp].count += instanceCount(c);
+        stableFingerprints[sfp].count += instances;
+      }
+      const lfp = fingerprint(r.module, c.name, file, projectRoot);
+      if (!fingerprints[lfp]) {
+        fingerprints[lfp] = { severity: sev, count: instances };
+      } else {
+        fingerprints[lfp].count += instances;
       }
     }
   }
 
   const payload = {
-    version: 1,
+    version: BASELINE_VERSION,
+    identity: 'rule-identity',
     tool: 'gatetest',
     capturedAt: new Date().toISOString(),
     note:
@@ -122,6 +157,7 @@ function capture(results, projectRoot) {
       'only fail on NEW findings. Commit this file. Refresh with `gatetest --baseline` ' +
       'after paying down debt; delete it to see everything again.',
     count,
+    stableFingerprints,
     fingerprints,
   };
 
@@ -173,23 +209,46 @@ function capture(results, projectRoot) {
  * @returns {{ has: (module, checkName, filePath, currentCount?) => boolean,
  *             isEmpty: boolean, count: number, capturedAt: string|null }}
  */
+function emptyMatcher(filePath) {
+  return {
+    has: () => false,
+    carriedCount: () => 0,
+    carriedSummary: () => ({ total: 0, byModule: {}, baselinePath: null }),
+    isEmpty: true,
+    count: 0,
+    version: 0,
+    identity: null,
+    capturedAt: null,
+    path: filePath,
+  };
+}
+
 function load(projectRoot) {
+  const filePath = baselinePath(projectRoot);
   let data = null;
   try {
-    data = JSON.parse(fs.readFileSync(baselinePath(projectRoot), 'utf-8'));
+    data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
   } catch {
-    return { has: () => false, isEmpty: true, count: 0, capturedAt: null };
+    return emptyMatcher(filePath);
   }
-  const fingerprints = (data && typeof data.fingerprints === 'object' && data.fingerprints) || {};
-  const keys = Object.keys(fingerprints);
+  const stableTable = data && typeof data.stableFingerprints === 'object' && data.stableFingerprints;
+  const legacyTable = (data && typeof data.fingerprints === 'object' && data.fingerprints) || {};
+  const useStable = Boolean(stableTable && Object.keys(stableTable).length > 0);
+  const activeTable = useStable ? stableTable : legacyTable;
+  const keys = Object.keys(activeTable);
 
-  // fingerprint -> instances already grandfathered in this run.
+  // key -> instances already grandfathered in this run.
   const claimed = new Map();
+  let carriedTotal = 0;
+  const carriedByModule = {};
 
   return {
-    has: (moduleName, checkName, filePath, currentCount = 1) => {
-      const key = fingerprint(moduleName, checkName, filePath, projectRoot);
-      const entry = fingerprints[key];
+    has: (moduleName, checkOrName, checkFilePath, currentCount = 1) => {
+      const checkName = checkOrName !== null && typeof checkOrName === 'object' ? checkOrName.name : checkOrName;
+      const key = useStable
+        ? stableFingerprint(moduleName, checkOrName, checkFilePath, projectRoot)
+        : fingerprint(moduleName, checkName, checkFilePath, projectRoot);
+      const entry = activeTable[key];
       if (!entry) return false;
 
       const allowed = typeof entry.count === 'number' && entry.count > 0 ? entry.count : 1;
@@ -202,12 +261,123 @@ function load(projectRoot) {
       if (already + wanted > allowed) return false;
 
       claimed.set(key, already + wanted);
+      carriedTotal += 1;
+      const mod = String(moduleName || 'unknown');
+      carriedByModule[mod] = (carriedByModule[mod] || 0) + 1;
       return true;
     },
+    carriedCount: () => carriedTotal,
+    carriedSummary: () => ({
+      total: carriedTotal,
+      byModule: { ...carriedByModule },
+      baselinePath: keys.length > 0 ? filePath : null,
+    }),
     isEmpty: keys.length === 0,
     count: keys.length,
+    version: useStable ? (data.version || BASELINE_VERSION) : (data.version || 1),
+    identity: useStable ? 'rule-identity' : 'legacy-fingerprint',
     capturedAt: (data && data.capturedAt) || null,
+    path: filePath,
   };
 }
 
-module.exports = { fingerprint, instanceCount, capture, load, baselinePath, BASELINE_FILENAME };
+function loadActive(projectRoot) {
+  try {
+    const matcher = load(projectRoot);
+    return matcher.isEmpty ? null : matcher;
+  } catch {
+    return null;
+  }
+}
+
+function applyToCheck(moduleName, check, matcher) {
+  if (!matcher || !check || check.passed || check.suppressed) return false;
+  const filePath = check.file || check.filePath;
+  if (!matcher.has(moduleName, check, filePath, instanceCount(check))) return false;
+  check.suppressed = true;
+  check.suppressReason = 'baseline';
+  check.carried = true;
+  return true;
+}
+
+function applyBaselineToResults(results, matcher, projectRoot) {
+  const active = matcher || loadActive(projectRoot);
+  const byModule = {};
+  let total = 0;
+  let blocking = 0;
+  for (const r of results || []) {
+    for (const c of r.checks || []) {
+      if (!c || c.passed || c.suppressed) continue;
+      if (active && applyToCheck(r.module, c, active)) {
+        total += 1;
+        byModule[r.module] = (byModule[r.module] || 0) + 1;
+      } else if ((c.severity || 'error') === 'error') {
+        blocking += 1;
+      }
+    }
+  }
+  const bPath = active && active.path ? active.path : (projectRoot ? baselinePath(projectRoot) : null);
+  return { total, byModule, blocking, baselinePath: active ? bPath : null };
+}
+
+function carriedFromResults(results, filePath) {
+  const byModule = {};
+  let total = 0;
+  for (const r of results || []) {
+    for (const c of r.checks || []) {
+      if (c && (c.carried === true || c.suppressReason === 'baseline')) {
+        total += 1;
+        byModule[r.module] = (byModule[r.module] || 0) + 1;
+      }
+    }
+  }
+  return { total, byModule, baselinePath: filePath || null };
+}
+
+function summarizeRun(results, projectRoot, matcher, captureBaseline, totalBaselined) {
+  if (captureBaseline) {
+    try {
+      const captured = capture(results, projectRoot);
+      return {
+        baselineInfo: { captured: captured.count, path: captured.path, byModule: captured.byModule || {} },
+        carried: { total: 0, byModule: {}, baselinePath: null },
+      };
+    } catch (err) {
+      return {
+        baselineInfo: { error: err.message || String(err) },
+        carried: { total: 0, byModule: {}, baselinePath: null },
+      };
+    }
+  }
+  if (matcher) {
+    const carried = carriedFromResults(results, matcher.path || baselinePath(projectRoot));
+    return {
+      baselineInfo: {
+        active: true,
+        fingerprints: matcher.count,
+        suppressed: totalBaselined,
+        carried: carried.total,
+        byModule: carried.byModule,
+        identity: matcher.identity || 'rule-identity',
+        capturedAt: matcher.capturedAt,
+      },
+      carried,
+    };
+  }
+  return { baselineInfo: null, carried: { total: 0, byModule: {}, baselinePath: null } };
+}
+
+module.exports = {
+  fingerprint,
+  stableFingerprint,
+  instanceCount,
+  capture,
+  load,
+  loadActive,
+  applyToCheck,
+  applyBaselineToResults,
+  summarizeRun,
+  baselinePath,
+  BASELINE_FILENAME,
+  BASELINE_VERSION,
+};

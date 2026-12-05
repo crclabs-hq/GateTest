@@ -16,13 +16,13 @@ function isFormattedHundredth(rhs) {
 // KI 210 (GT-F.272): money-like words that are NOT in MONEY_NAME_RE but must
 // never qualify as a "neutral" operand in a generic accumulator's unit-derived
 // expression (`let margin = b.hours - payout` is currency, not machine-hours).
-const NEUTRAL_DENY_WORDS = new Set([
+const NEUTRAL_MONEY_DENY = new Set([
   'payout', 'payouts', 'vat', 'earning', 'earnings', 'commission', 'commissions',
-  'budget', 'budgets', 'spend', 'spending', 'deposit', 'deposits', 'due', 'dues',
-  'owed', 'gross', 'net', 'income', 'bonus', 'bonuses', 'fine', 'fines', 'premium',
-  'premiums', 'royalty', 'royalties', 'allowance', 'allowances', 'payroll',
-  'stipend', 'stipends', 'settlement', 'settlements', 'withdrawal', 'withdrawals',
-  'surcharge', 'surcharges',
+  'budget', 'budgets', 'spend', 'spends', 'spending', 'deposit', 'deposits',
+  'due', 'dues', 'owed', 'gross', 'net', 'income', 'incomes', 'bonus', 'bonuses',
+  'fine', 'fines', 'premium', 'premiums', 'royalty', 'royalties', 'allowance',
+  'allowances', 'payroll', 'payrolls', 'stipend', 'stipends', 'settlement',
+  'settlements', 'withdrawal', 'withdrawals', 'surcharge', 'surcharges',
 ]);
 
 // Bounded, permutation-free factorization over time/size conversion constants.
@@ -110,7 +110,7 @@ function isDisplayDivision(line, mArith) {
 
 module.exports = {
   isFormattedHundredth,
-  NEUTRAL_DENY_WORDS,
+  NEUTRAL_MONEY_DENY,
   isConversionConstant,
   matchPyAssignFloat,
   isDisplayDivision,
