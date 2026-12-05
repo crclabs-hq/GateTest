@@ -48,7 +48,7 @@
  * (the validator's `_dnsAdapter`), `validate` (replaces the validator).
  */
 
-const net = require('node:net');
+const net = require('net');
 const { Agent: UndiciAgent, fetch: undiciFetch } = require('undici');
 const { resolveAndValidateUrl, isPrivateOrReservedIp } = require('./ssrf-guard');
 

@@ -188,7 +188,7 @@ describe('createPinnedLookup: both opts.all forms, family filtering, and hostnam
 });
 
 describe('guardedFetch DNS pinning: control pairs against real local TCP servers', () => {
-  // control-pair: negative (rebinding host cannot reach trap server) vs positive (allowed host fetched cleanly)
+  // Control pair (negative vs positive): rebinding host cannot reach trap server; allowed host fetched cleanly.
   it('negative/attack control: host answering public at validation and 127.0.0.1 on rebind dials ONLY pinned IP', async () => {
     // Meta-control: unpinned fetch hits the live trap server via OS dns.lookup.
     await withOsLookup(rebindToTrap, async (osCalls) => {
