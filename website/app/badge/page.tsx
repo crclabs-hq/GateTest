@@ -10,7 +10,7 @@ export const metadata: Metadata = {
   alternates: { canonical: siteUrl("/badge") },
   title: "README Badge — GateTest",
   description:
-    "Add a GateTest health score badge to your GitHub README. It shows the grade (A–F) of your latest account scan, and not scanned until one is on record.",
+    'Add a GateTest health score badge to your GitHub README. It shows the grade (A–F) of your latest account scan, and "needs account scan" until one is on record.',
 };
 
 const BADGE_GRADES = [

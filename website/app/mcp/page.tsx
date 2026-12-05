@@ -42,7 +42,7 @@ const FAQ = [
   },
   {
     q: "How do I get my API key?",
-    a: "Subscribe below. Your key (format: gtmcp_xxx) is emailed to you within seconds of checkout completing.",
+    a: "Subscribe in the hosted endpoint section above. Your key (format: gtmcp_xxx) is emailed to you within seconds of checkout completing.",
   },
   {
     q: "How do I add it to my MCP client?",
@@ -257,7 +257,7 @@ ${LOCAL_SERVER_CONFIG}`}
                   <td className="text-center">
                     {tool.paid ? (
                       <span className={`inline-flex items-center gap-1 ${TAG} border border-accent/30 rounded-full px-2.5 py-0.5 text-xs font-semibold`}>
-                        <LockIcon /> $29/mo
+                        <LockIcon /> {tierPrice("mcp")}
                       </span>
                     ) : (
                       <span className={`inline-flex items-center gap-1 text-muted border border-border rounded-full px-2.5 py-0.5 text-xs font-semibold`}>
@@ -279,7 +279,7 @@ ${LOCAL_SERVER_CONFIG}`}
                 <span className="v2-mono text-sm break-all">{tool.name}</span>
                 {tool.paid ? (
                   <span className={`shrink-0 inline-flex items-center gap-1 ${TAG} border border-accent/30 rounded-full px-2.5 py-0.5 text-xs font-semibold`}>
-                    <LockIcon /> $29/mo
+                    <LockIcon /> {tierPrice("mcp")}
                   </span>
                 ) : (
                   <span className="shrink-0 inline-flex items-center gap-1 text-muted border border-border rounded-full px-2.5 py-0.5 text-xs font-semibold">FREE</span>

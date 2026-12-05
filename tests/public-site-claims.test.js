@@ -74,6 +74,7 @@ describe('claims without a source are gone', () => {
     [`${APP}/wp/page.tsx`, /in the works/, 'A free plugin is in the works'],
     [`${APP}/badge/page.tsx`, /Every grade, live/, 'Every grade, live'],
     [`${APP}/badge/page.tsx`, /once a paid scan is on record/, 'shows a grade once a paid scan is on record'],
+    [`${APP}/badge/page.tsx`, /and not scanned until/, 'and not scanned until one is on record.'],
     [`${APP}/testing/page.tsx`, /Every 2 hours/, 'Every 2 hours, a bug is injected into'],
     [`${APP}/testing/page.tsx`, /Watch the auto-fix loop, live/, 'Watch the auto-fix loop, live.'],
     [`${APP}/compare/github-code-scanning/page.tsx`, /additional git hosts is in the roadmap/, 'Support for additional git hosts is in the roadmap.'],
@@ -101,6 +102,8 @@ describe('/mcp leads with the free local server', () => {
     assert.ok(/<a href="#install" className="btn-cta[^"]*">Install free locally<\/a>\n/.test(src));
     assert.equal((src.match(/<McpCheckoutButton/g) || []).length, 1);
     assert.ok(!/No terminal\? No npm\? No problem/.test(src));
+    assert.ok(!/Subscribe below\./.test(src));
+    assert.ok(/Subscribe in the hosted endpoint section above\./.test(src));
   });
   it('the paused hosted state is a status line, not a disabled button', () => {
     const btn = read(`${APP}/mcp/McpCheckoutButton.tsx`);
