@@ -10,7 +10,7 @@
 const path = require('path');
 const { tsToEstree } = require('./ts-estree-adapter');
 const { honoured } = require('./inline-markers');
-const { buildIdentifierShapeFinder } = require('./ast-secrets-shapes');
+const { buildIdentifierShapeFinder, extractQuotedSlot, quotedLiteralContinues } = require('./ast-secrets-shapes');
 
 const JS_TS_EXTS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts']);
 const TS_STRIPPABLE_EXTS = new Set(['.ts', '.mts', '.cts']);
@@ -289,4 +289,4 @@ const findIdentifierShapeCandidates = buildIdentifierShapeFinder({
   JS_TS_EXTS, lineOf, evalStaticString, parseToEstree, collectBindings, walkAst,
 });
 
-module.exports = { findAstReconstructedSecrets, findIdentifierShapeCandidates, matchVendorPattern };
+module.exports = { findAstReconstructedSecrets, findIdentifierShapeCandidates, matchVendorPattern, extractQuotedSlot, quotedLiteralContinues };

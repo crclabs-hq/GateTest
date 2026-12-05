@@ -15,7 +15,7 @@ const { literalKindAt } = require('../core/source-strip');
 const { checkHistory } = require('../core/secret-history');
 const { ParseIndex } = require('../core/parse-index');
 const { isRealLookingValue, pemKeyMaterialFollows, matchIsLiveCredential } = require('../core/synthetic-value');
-const { findAstReconstructedSecrets, findIdentifierShapeCandidates, matchVendorPattern } = require('../core/ast-secrets');
+const { findAstReconstructedSecrets, findIdentifierShapeCandidates, matchVendorPattern, extractQuotedSlot, quotedLiteralContinues } = require('../core/ast-secrets');
 
 /**
  * Values that ANNOUNCE they are not credentials.
@@ -796,10 +796,12 @@ class SecretsModule extends BaseModule {
    * @param {string} match - the full regex match, identifier through value
    * @returns {boolean}
    */
-  _isLabelValue(match, scanLine, m, lines, i) {
+  _isLabelValue(match, scanLine, m) {
     if (scanLine && m) {
-      const slot = this._wholeQuotedSlotValue(scanLine, m, lines, i);
-      return slot !== null && assignmentNamesSomething(slot.identifier, slot.value, { readNames: this._readNames });
+      const slot = extractQuotedSlot(scanLine, m);
+      if (!slot) return false;
+      const isInert = (v) => assignmentNamesSomething(slot.identifier, v, { readNames: this._readNames });
+      return !quotedLiteralContinues(slot.beforeQuote, slot.afterQuote, isInert) && isInert(slot.value);
     }
     const q = match.match(/['"]([^'"]*)$/);
     return Boolean(q && assignmentNamesSomething(match.match(/^[\w$]*/)[0], q[1], { readNames: this._readNames }));
@@ -1150,17 +1152,8 @@ class SecretsModule extends BaseModule {
 
   /** The assigned name and whole quoted value of a name-keyed match; null when not the whole RHS. */
   _wholeQuotedSlotValue(scanLine, m, lines, i) {
-    const quote = (m[0].match(/(['"])[^'"]*$/) || [])[1];
-    if (!quote) return null;
-    const rest = scanLine.slice(m.index + m[0].length);
-    const end = rest.indexOf(quote);
-    const openInMatch = m[0].lastIndexOf(quote);
-    const assignAt = Math.max(m[0].lastIndexOf(':', openInMatch), m[0].lastIndexOf('=', openInMatch));
-    const beforeQuote = assignAt >= 0 ? m[0].slice(assignAt + 1, openInMatch) : '';
-    if (end < 0 || !literalIsWholeValue(rest.slice(end + 1), lines || [], i, beforeQuote)) return null;
-    const value = m[0].slice(openInMatch + 1) + rest.slice(0, end);
-    const before = (scanLine.slice(0, m.index).match(/[\w$]*$/) || [''])[0];
-    return { identifier: before + m[0].match(/^[\w$]*/)[0], value };
+    const slot = extractQuotedSlot(scanLine, m);
+    return (slot && literalIsWholeValue(slot.afterQuote, lines || [], i, slot.beforeQuote)) ? slot : null;
   }
 
   _tokenSlotHoldsProse(scanLine, m, lines, i) {
@@ -1566,7 +1559,7 @@ class SecretsModule extends BaseModule {
             // inside a TSDoc example — none is a credential. Vendor-shaped
             // matches never reach here: an AKIA key in a comment is still
             // a key.
-            if (this._isLabelValue(m[0], scanLine, m, lines, i)) { if (!pattern.regex.global) break; continue; }
+            if (this._isLabelValue(m[0], scanLine, m)) { if (!pattern.regex.global) break; continue; }
             if (pattern.type === 'Token' && this._tokenSlotHoldsProse(scanLine, m, lines, i)) { if (!pattern.regex.global) break; continue; }
             if (pattern.type === 'API Key' && this._apiKeySlotHoldsProse(scanLine, m, lines, i)) { if (!pattern.regex.global) break; continue; }
             // A table mapping slots to the env-var names they live under.
