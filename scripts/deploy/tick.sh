@@ -52,12 +52,17 @@ fi
 # 401 included, is final: retrying a bad secret only hides it.
 ATTEMPTS="${GATETEST_TICK_ATTEMPTS:-5}"
 DELAY="${GATETEST_TICK_BACKOFF:-2}"
+# Per-invocation response file (mktemp, 0600) so concurrent ticks never clobber
+# each other's body and predictable /tmp paths cannot be symlink-clobbered (CWE-377).
+TMP_BASE="${TMPDIR:-/tmp}"
+BODY_FILE="$(mktemp "${TMP_BASE%/}/gatetest-tick-body.XXXXXX")"
+trap 'rm -f -- "$BODY_FILE"' EXIT
 TRY=1
 while :; do
   # curl's exit code is judged below, not swallowed: 7 is the restart signal.
   RC=0
   if CODE="$(printf 'header = "Authorization: Bearer %s"\n' "$SECRET" | \
-    curl -s -K - -o /tmp/gatetest-tick-body -w '%{http_code}' -m 120 \
+    curl -s -K - -o "$BODY_FILE" -w '%{http_code}' -m 120 \
     -X POST "$BASE$ENDPOINT")"; then RC=0; else RC=$?; fi
   case "$RC:$CODE" in 7:*|0:502|0:503|0:504) RESTARTING=1 ;; *) RESTARTING=0 ;; esac
   if [ "$RC" != 0 ] && [ "$RESTARTING" = 0 ]; then
@@ -74,7 +79,10 @@ while :; do
   TRY=$((TRY + 1))
   DELAY=$((DELAY * 2))
 done
-BODY="$(head -c 500 /tmp/gatetest-tick-body || true)"
+BODY=""
+if [ -r "$BODY_FILE" ]; then
+  BODY="$(head -c 500 "$BODY_FILE")"
+fi
 
 echo "tick $ENDPOINT -> HTTP $CODE $BODY"
 

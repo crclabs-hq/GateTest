@@ -95,10 +95,11 @@ describe('GT-F.310 unit: buildStandingSummary and formatStandingLines (single de
       ],
     }];
 
-    const summary = buildStandingSummary(results, { enforced: false, graceUntil: '2027-01-17' });
+    const summary = buildStandingSummary(results, { enforced: false });
     assert.equal(summary.enforced, false);
     assert.equal(summary.enforcedReason, 'not-enforced-plain-cli');
-    assert.equal(summary.graceUntil, '2027-01-17');
+    assert.equal(summary.graceUntil, undefined);
+    assert.equal(summary.blockingUnderGrace, undefined);
     assert.equal(summary.unprovenBlocking, 2);
 
     const lines = formatStandingLines(summary);
@@ -110,8 +111,26 @@ describe('GT-F.310 unit: buildStandingSummary and formatStandingLines (single de
     );
   });
 
+  it('control pair: liveCredential findings are excluded from unprovenBlocking while regular unproven findings are counted', () => {
+    const withLiveCred = buildStandingSummary([{
+      module: 'secrets',
+      checks: [
+        { name: 'secrets:aws-key', passed: false, severity: 'error', confidence: 1.0, liveCredential: true, standing: { state: 'warning' } },
+      ],
+    }], { enforced: false });
+    assert.equal(withLiveCred.unprovenBlocking, 0);
+
+    const withoutLiveCred = buildStandingSummary([{
+      module: 'secrets',
+      checks: [
+        { name: 'secrets:aws-key', passed: false, severity: 'error', confidence: 1.0, standing: { state: 'warning' } },
+      ],
+    }], { enforced: false });
+    assert.equal(withoutLiveCred.unprovenBlocking, 1);
+  });
+
   it('control: unenforced summary with zero unproven blockers emits dim honest notice', () => {
-    const summary = buildStandingSummary([], { enforced: false, graceUntil: '2027-01-17' });
+    const summary = buildStandingSummary([], { enforced: false });
     assert.equal(summary.unprovenBlocking, 0);
     const lines = formatStandingLines(summary);
     assert.equal(lines.length, 1);
@@ -122,24 +141,29 @@ describe('GT-F.310 unit: buildStandingSummary and formatStandingLines (single de
     );
   });
 
-  it('control: enforced summary preserves ADR-021 Stage 1 notices and never says NOT enforced', () => {
+  it('control: enforced summary preserves ADR-021 Stage 1 notices with post-grace copy and never says NOT enforced', () => {
     const summary = {
       enforced: true,
       enforcedReason: 'enforced',
-      graceUntil: '2027-01-17',
-      blockingUnderGrace: 2,
       notBlockingWarning: 1,
       notChecked: 3,
-      unprovenBlocking: 2,
+      unprovenBlocking: 0,
     };
     const lines = formatStandingLines(summary);
-    assert.equal(lines.length, 3);
-    assert.equal(lines[0].tone, 'yellow');
-    assert.match(lines[0].text, /2 finding\(s\) from unproven rules: blocking under grace until 2027-01-17/);
-    assert.match(lines[1].text, /1 finding\(s\) from unproven rules reported as warnings, not blocking/);
-    assert.match(lines[2].text, /3 finding\(s\) from rules below the precision bar: not checked, not blocking/);
+    assert.equal(lines.length, 2);
+    assert.equal(lines[0].tone, 'dim');
+    assert.equal(
+      lines[0].text,
+      '1 finding(s) from unproven rules reported as warnings, not blocking (unproven — advisory until measured)',
+    );
+    assert.equal(lines[1].tone, 'dim');
+    assert.equal(
+      lines[1].text,
+      '3 finding(s) from rules below the precision bar: not checked, not blocking',
+    );
     assert.ok(lines.every((l) => !/NOT enforced/.test(l.text)));
-    assert.deepEqual(formatStandingLines({ enforced: true, blockingUnderGrace: 0, notBlockingWarning: 0, notChecked: 0 }), []);
+    assert.ok(lines.every((l) => !/under grace/.test(l.text)));
+    assert.deepEqual(formatStandingLines({ enforced: true, notBlockingWarning: 0, notChecked: 0 }), []);
     assert.deepEqual(formatStandingLines(null), []);
     assert.deepEqual(formatStandingLines(undefined), []);
   });

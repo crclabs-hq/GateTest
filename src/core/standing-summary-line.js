@@ -22,6 +22,7 @@ function standingStateOf(check) {
 /** True when a check is a live blocking error whose rule standing is not `'proven'`. */
 function isUnprovenBlockingCheck(check, opts = {}) {
   if (!check || check.blocking === false || check.foldedInto) return false;
+  if (check.liveCredential === true) return false;
   if (!isBlockingCheck(check, opts.blockThreshold, opts.modelVerdictsBlock)) return false;
   const state = standingStateOf(check);
   return Boolean(state && state !== 'proven');
@@ -31,11 +32,10 @@ function isUnprovenBlockingCheck(check, opts = {}) {
  * Build the `summary.standing` object for a completed scan.
  *
  * @param {Array<{ checks?: Array<object> }>} results
- * @param {{ enforced?: boolean, graceUntil?: string|null, blockThreshold?: number, modelVerdictsBlock?: boolean }} [opts]
+ * @param {{ enforced?: boolean, blockThreshold?: number, modelVerdictsBlock?: boolean }} [opts]
  */
 function buildStandingSummary(results, opts = {}) {
   const enforced = opts.enforced === true;
-  const graceUntil = opts.graceUntil || null;
   const checks = (Array.isArray(results) ? results : [])
     .flatMap((r) => (r && Array.isArray(r.checks) ? r.checks : []));
   const liveEffects = checks.filter((c) => c && c.standingEffect && !c.suppressed);
@@ -45,8 +45,6 @@ function buildStandingSummary(results, opts = {}) {
   return {
     enforced,
     enforcedReason: enforced ? 'enforced' : 'not-enforced-plain-cli',
-    graceUntil,
-    blockingUnderGrace: byEffect((c) => c.standingEffect.grace === true),
     notBlockingWarning: byEffect((c) => c.standingEffect.effect === 'warn'),
     notChecked: byEffect((c) => c.standingEffect.effect === 'not-checked'),
     unprovenBlocking,
@@ -69,16 +67,10 @@ function formatStandingLines(standing) {
   }
   if (standing.enforced === true) {
     const lines = [];
-    if (standing.blockingUnderGrace > 0) {
-      lines.push({
-        tone: 'yellow',
-        text: `${standing.blockingUnderGrace} finding(s) from unproven rules: blocking under grace until ${standing.graceUntil}`,
-      });
-    }
     if (standing.notBlockingWarning > 0) {
       lines.push({
         tone: 'dim',
-        text: `${standing.notBlockingWarning} finding(s) from unproven rules reported as warnings, not blocking`,
+        text: `${standing.notBlockingWarning} finding(s) from unproven rules reported as warnings, not blocking (unproven — advisory until measured)`,
       });
     }
     if (standing.notChecked > 0) {
