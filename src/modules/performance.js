@@ -14,7 +14,7 @@ const { createLifetimeOracle, createReceiverResolver } = require('../core/listen
 const { createLeakEvidence } = require('../core/listener-leak-evidence');
 const { createCallerArgIndex, createCallerRepeatIndex } = require('../core/caller-evidence-index');
 const { matchForward, matchBackward, insideLoop } = require('../core/js-functions');
-const { writesRootAtEvaluation } = require('../core/pre-paint-guard');
+const { writesRootAtEvaluation, findBlockingHeadScripts, isNonRuntimeHtmlPath } = require('../core/pre-paint-guard');
 const { createCallerIndex } = require('../core/caller-index');
 const { isPartialTree } = require('../core/tree-coverage');
 const zlib = require('zlib');
@@ -25,7 +25,7 @@ const { nextFirstLoad, notCheckedReason } = require('../core/next-build');
 // (`(?:(ident(?:\.ident)*)\s*\.\s*)?addEventListener\s*\(`) restarted at every position of a long identifier (64 KB took 55 s).
 // Same matches, same `index` (the receiver's first character, else the `addEventListener` itself).
 const LISTENER_CALL_RE = /addEventListener\s*\(/g;
-const IDENT_BODY_CH = /[\w$.]/;
+const IDENT_BODY_CH = /[\w$.#]/;
 // A worker script: its own global scope, not a page. Read from CODE (comments and strings blanked), plus the leading triple-slash directive.
 const WORKER_SCOPE_RE = /(?:\b(?:self|globalThis)\s*\.\s*onconnect\s*=|^[ \t]*onconnect\s*=|\bimportScripts\s*\(|\bDedicatedWorkerGlobalScope\b|\bSharedWorkerGlobalScope\b)/m;
 const WORKER_REFERENCE_RE = /^\s*\/\/\/\s*<reference\s+lib=["']webworker["']/m;
@@ -55,7 +55,7 @@ function addEventListenerCalls(text) {
 // Offset in `span` (chars of [\w$.]) of the leftmost start of `ident(.ident)*` running to its end, or -1.
 function chainStart(span) {
   const segs = span.split('.');
-  const valid = (g) => /^[A-Za-z_$]/.test(g);
+  const valid = (g) => /^#?[A-Za-z_$]/.test(g);
   let j = segs.length - 1;
   while (j >= 0 && valid(segs[j])) j--;
   let k = j + 1;
@@ -247,26 +247,18 @@ class PerformanceModule extends BaseModule {
   }
 
   _checkRenderBlocking(projectRoot, result) {
-    const htmlFiles = this._collectFiles(projectRoot, ['.html']);
-    for (const file of this._within(htmlFiles)) {
+    for (const file of this._within(this._collectFiles(projectRoot, ['.html']))) {
       const relPath = repoRelative(projectRoot, file);
-      const content = fs.readFileSync(file, 'utf-8');
-
-      // Check for render-blocking scripts in <head>. One that writes the
-      // root element while it is evaluated is blocking on purpose — see
-      // _isPrePaintRootWriter.
-      const headMatch = content.match(/<head>([\s\S]*?)<\/head>/i);
-      if (headMatch) {
-        const head = headMatch[1];
-        const blockingScripts = (head.match(/<script\b(?![^>]*(?:async|defer|type="module"))[^>]*src=[^>]*>/gi) || [])
-          .filter((tag) => !this._isPrePaintRootWriter(projectRoot, tag));
-        if (blockingScripts.length > 0) {
-          result.addCheck(`perf:render-blocking:${relPath}`, false, {
-            file: relPath,
-            message: `${blockingScripts.length} render-blocking script(s) in <head>`,
-            suggestion: 'Add async/defer attribute or move scripts to end of <body>',
-          });
-        }
+      const norm = relPath.replace(/\\/g, '/');
+      if (this._isTestPath(norm) || isNonRuntimeHtmlPath(norm)) continue;
+      const blockingScripts = findBlockingHeadScripts(fs.readFileSync(file, 'utf-8'))
+        .filter((tag) => !this._isPrePaintRootWriter(projectRoot, tag));
+      if (blockingScripts.length > 0) {
+        result.addCheck(`perf:render-blocking:${relPath}`, false, {
+          file: relPath,
+          message: `${blockingScripts.length} render-blocking script(s) in <head>`,
+          suggestion: 'Add async/defer attribute or move scripts to end of <body>',
+        });
       }
     }
   }
@@ -302,7 +294,7 @@ class PerformanceModule extends BaseModule {
     const src = new RegExp(String.raw`(?<![\w-])src\s*=\s*(?:"((?:[^"{]|${TPL}|\{(?![%{]))*)"|'((?:[^'{]|${TPL}|\{(?![%{]))*)'|([^\s"'>]+))`, 'i').exec(tag);
     const value = src ? (src[1] ?? src[2] ?? src[3] ?? '') : '';
     const paths = [...value.matchAll(/([\w@.~-]+(?:\/[\w@.~-]+)*\.m?js)(?![\w.])/g)].map((m) => m[1]);
-    const wanted = paths.length ? paths[paths.length - 1].replace(/^(?:\.\/|\/)+/, '') : null;
+    const wanted = paths.length ? paths[paths.length - 1].replace(/^(?:\.\.?\/|\/)+/, '') : null;
     if (!wanted) return false;
     if (!this._scriptFiles || this._scriptFilesRoot !== projectRoot) {
       this._scriptFilesRoot = projectRoot;
@@ -436,8 +428,7 @@ class PerformanceModule extends BaseModule {
     for (const file of this._within(jsFiles)) {
       const relPath = repoRelative(projectRoot, file);
       const normalised = relPath.replace(/\\/g, '/');
-      if (SCANNER_PATH_RE.test('/' + normalised)) continue;
-      if (this._isTestPath(normalised)) continue;
+      if (SCANNER_PATH_RE.test('/' + normalised) || this._isTestPath(normalised) || /\.min\.[cm]?js$/i.test(normalised)) continue;
       // Judged on code only: a listener or timer inside a string is an inline
       // `<script>` a server-rendered page ships, which lives exactly as long
       // as the document it is in, and one inside a comment is prose
@@ -731,7 +722,10 @@ class PerformanceModule extends BaseModule {
       // `{ signal }` / `{ signal: c.signal }` in THIS call's argument list —
       // scanned to the matching `)` so a `signal` belonging to some later call
       // cannot exempt this one.
-      if (/\bsignal\b/.test(this._callArgs(content, m.end - 1))) continue;
+      const callArgs = this._callArgs(content, m.end - 1);
+      if (/\bsignal\b/.test(callArgs)) continue;
+      const optVar = /,\s*([A-Za-z_$][\w$]*)\s*$/.exec(callArgs);
+      if (optVar && new RegExp(`\\b(?:const|let|var)\\s+${optVar[1].replace(/\$/g, '\\$')}\\b[^;\\n]*=\\s*\\{[^}]*\\bsignal\\b`).test(content)) continue;
       if (isDisposable(m[1])) continue;
       if (isModuleWorker(m[1])) continue;
       // A listener piles up only on a target that OUTLIVES the registering

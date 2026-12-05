@@ -16,7 +16,7 @@ const TRIGGER_KEY_RE = /^["']?on["']?\s*:\s*(.*)$/;
 const EVENT_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 const BOUNDED_INPUT_TYPES = new Set(['choice', 'boolean', 'number', 'environment']);
 
-const unquote = (t) => String(t || '').trim().replace(/^["']|["']$/g, '');
+const unquote = (t) => { const s = String(t || '').trim(); return ((s[0] === '"' && s.endsWith('"')) || (s[0] === "'" && s.endsWith("'"))) && s.length >= 2 ? s.slice(1, -1) : s; };
 const indentOf = (line) => line.length - line.trimStart().length;
 
 /** Strip an unquoted trailing YAML `# comment` from a single line. */
@@ -281,7 +281,7 @@ function parseSteps(lines, startIdx, endExclusive) {
     const l = stripYamlComment(lines[i]);
     if (!l.trim()) continue;
     const ind = indentOf(l);
-    if (ind <= stepsKeyIndent) break;
+    if (ind < stepsKeyIndent || (ind === stepsKeyIndent && !l.trim().startsWith('-'))) break;
     if (itemIndent < 0) itemIndent = ind;
     if (ind === itemIndent && l.trim().startsWith('-')) {
       spans.push({ start: i, end: endExclusive });
@@ -294,6 +294,7 @@ function parseSteps(lines, startIdx, endExclusive) {
       startLine: span.start + 1,
       endLine: span.end,
       name: null,
+      ifExpr: null,
       uses: null,
       usesLine: null,
       withMap: new Map(),
@@ -316,6 +317,10 @@ function parseSteps(lines, startIdx, endExclusive) {
       const val = kv[2];
       if (key === 'name') {
         step.name = unquote(val);
+      } else if (key === 'if') {
+        const sc = collectScalar(lines, i, ind, val);
+        step.ifExpr = sc.text;
+        i = sc.endIdx;
       } else if (key === 'uses') {
         step.uses = unquote(val);
         step.usesLine = i + 1;
@@ -398,21 +403,29 @@ function parseWorkflowAst(lines) {
 
     for (const span of jobSpans) {
       let jobPerms = { present: false, shorthand: null, scopes: new Map(), line: null };
+      let jobIf = null;
+      let childIndent = -1;
       for (let i = span.start + 1; i < span.end; i += 1) {
         const clean = stripYamlComment(lines[i]);
         if (!clean.trim()) continue;
         const ind = indentOf(clean);
-        if (ind > jobIndent && /^\s*permissions\s*:/.test(clean)) {
-          // Ensure this permissions key is a direct child of the job, not nested deeper.
-          if (ind <= jobIndent + 4) {
-            jobPerms = parsePermissionsAt(lines, i, ind);
-            i = jobPerms.endIdx;
-          }
+        if (ind <= jobIndent) break;
+        if (childIndent < 0) childIndent = ind;
+        if (ind !== childIndent) continue;
+        if (/^\s*permissions\s*:/.test(clean)) {
+          jobPerms = parsePermissionsAt(lines, i, ind);
+          i = jobPerms.endIdx;
+        } else if (/^\s*if\s*:/.test(clean)) {
+          const m = /^\s*if\s*:\s*(.*)$/.exec(clean);
+          const sc = collectScalar(lines, i, ind, m ? m[1] : '');
+          jobIf = sc.text;
+          i = sc.endIdx;
         }
       }
       jobs.push({
         id: span.id,
         line: span.start + 1,
+        ifExpr: jobIf,
         permissions: jobPerms,
         steps: parseSteps(lines, span.start, span.end),
       });
@@ -422,10 +435,62 @@ function parseWorkflowAst(lines) {
   return { triggers, boundedInputs, topPermissions, jobs };
 }
 
-module.exports = {
-  parseWorkflowAst,
-  parseTriggers,
-  parseBoundedInputs,
-  parseFlowMap,
-  stripYamlComment,
-};
+const SAFE_NOT_FORK_RE = /^!\s*github\.event\.pull_request\.head\.repo\.fork$/i;
+const TRUSTED_ACTOR_RE = /^(?:(?:github\.actor|github\.event\.pull_request\.user\.login)\s*==\s*(?:['"][^'"]+['"]|github\.repository_owner)|github\.event\.pull_request\.user\.id\s*==\s*49699333)$/i;
+const NON_FORK_RE = /^(?:github\.event\.pull_request\.head\.repo\.fork\s*(?:==\s*false|!=\s*true)|github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository|github\.event\.pull_request\.merged(?:\s*(?:==\s*true|!=\s*false))?)$/i;
+const EXCLUDES_PRT_RE = /^(?:github\.event_name\s*!=\s*['"]pull_request_target['"]|github\.event_name\s*==\s*['"](?:push|pull_request|workflow_dispatch|schedule|release)['"])$/i;
+
+function splitTopLevelOp(expr, op) {
+  const parts = []; let depth = 0, q = null, start = 0;
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i];
+    if (q) { if (ch === q) q = null; } else if (ch === "'" || ch === '"') q = ch;
+    else if (ch === '(') depth += 1;
+    else if (ch === ')' && depth > 0) depth -= 1;
+    else if (depth === 0 && expr.startsWith(op, i)) { parts.push(expr.slice(start, i).trim()); i += op.length - 1; start = i + 1; }
+  }
+  return [...parts, expr.slice(start).trim()].filter(Boolean);
+}
+function stripOuterParens(expr) {
+  let s = expr.trim();
+  while (s.startsWith('(') && s.endsWith(')')) {
+    let depth = 0, q = null;
+    for (let i = 0; i < s.length - 1; i += 1) {
+      const ch = s[i];
+      if (q) { if (ch === q) q = null; } else if (ch === "'" || ch === '"') q = ch;
+      else if (ch === '(') depth += 1;
+      else if (ch === ')') { depth -= 1; if (depth === 0) return s; }
+    }
+    if (depth !== 1) break;
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+function isSafeBranch(branch) {
+  const b = stripOuterParens(branch);
+  if (!b) return false;
+  const ors = splitTopLevelOp(b, '||');
+  if (ors.length > 1) return ors.every(isSafeBranch);
+  return splitTopLevelOp(b, '&&').some((conj) => {
+    const c = stripOuterParens(conj);
+    if (!c || c.startsWith('!')) return SAFE_NOT_FORK_RE.test(c);
+    if (c !== conj.trim() && (splitTopLevelOp(c, '||').length > 1 || splitTopLevelOp(c, '&&').length > 1)) return isSafeBranch(c);
+    return EXCLUDES_PRT_RE.test(c) || NON_FORK_RE.test(c) || TRUSTED_ACTOR_RE.test(c);
+  });
+}
+/** True when an `if:` guard provably prevents untrusted fork execution under `pull_request_target`. */
+function isSafePrTargetCheckoutGuard(jobIf, stepIf) {
+  return [jobIf, stepIf].some((raw) => {
+    const expr = raw ? String(raw).replace(/^\s*\$\{\{\s*|\s*\}\}\s*$/g, '').replace(/\s+/g, ' ').trim() : '';
+    const branches = expr ? splitTopLevelOp(expr, '||') : [];
+    return branches.length > 0 && branches.every(isSafeBranch);
+  });
+}
+
+/** True when `job` effectively grants `id-token: write` under GitHub Actions scope inheritance. */
+function jobGrantsIdTokenWrite(job, topPermissions) {
+  const eff = job && job.permissions && job.permissions.present ? job.permissions : topPermissions;
+  return Boolean(eff && eff.present && (eff.scopes.get('id-token') === 'write' || eff.shorthand === 'write-all'));
+}
+
+module.exports = { parseWorkflowAst, parseTriggers, parseBoundedInputs, parseFlowMap, stripYamlComment, isSafePrTargetCheckoutGuard, jobGrantsIdTokenWrite };

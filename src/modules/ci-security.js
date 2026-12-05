@@ -83,7 +83,7 @@ const { scanWorkflowAttacks } = require('../core/ci-attacks');
 const { LOCAL_WORKFLOW_USES_RE, localCallsIn } = require('../core/ci-local-calls');
 const { isAttackerControlledEventLeaf, normaliseContextExpr } = require('../core/ci-attacker-contexts');
 const { compromisedAction } = require('../core/ci-compromised');
-const { parseWorkflowAst, parseBoundedInputs } = require('../core/ast-ci-yaml');
+const { parseWorkflowAst, parseBoundedInputs, isSafePrTargetCheckoutGuard, jobGrantsIdTokenWrite } = require('../core/ast-ci-yaml');
 
 // Pinned short SHA or full SHA — 7-40 hex chars.
 const SHA_REGEX = /^[a-f0-9]{7,40}$/i;
@@ -132,10 +132,11 @@ for (const h of Object.values(HOSTS)) {
 // one. Matched on the text after `echo`; a redirect or pipe means it did not
 // reach stdout.
 const SECRET_VAR_RE = /\$[{(]?[A-Za-z0-9_]*?(?:SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)[A-Za-z0-9_]*\b/gi;
-// A name ending in one of these is where a credential LIVES (an address, a
-// region, a port), never the credential: `echo "$VAULT_TOKEN_HOST"`. It is
-// judged by the name only; `${{ secrets.X }}` is a secret by its source.
-const NON_CREDENTIAL_SUFFIX_RE = /_(?:IP|HOST|HOSTNAME|DOMAIN|URL_HOST|REGION|PORT)\b/i;
+// Non-credential suffixes (hosts/ports/counts/IDs/metrics/test lists) and `${VAR:+yes}` presence checks are never the secret value.
+const NON_CREDENTIAL_SUFFIX_RE = /_(?:IP|HOST|HOSTNAME|DOMAIN|URL_HOST|REGION|PORT|ID|NAME|COUNT|ACC|ACCURACY|TOKENS|REQUIRING_SECRETS)\b/i;
+const PRESENCE_SUB_RE = /\$\{[A-Za-z0-9_]+:\+[^}]*\}/g;
+const SINGLE_QUOTED_RE = /'[^']*'/g;
+const SECRET_BOOL_EXPR_RE = /\$\{\{\s*secrets\.[A-Za-z0-9_]+\s*(?:==|!=)\s*['"][^'"]*['"]\s*\}\}/g;
 // `inputs.<name>` is free text only for a string input. A `choice`, `boolean`,
 // `number` or `environment` input is validated by the dispatch API against its
 // options / type, so it cannot carry shell metacharacters (trpc's
@@ -169,7 +170,21 @@ function callerValueTrusted(value, callerTrustsInputs) {
 // line can still print the value.
 const MASK_ECHO_RE = /^\s*(?:-n\s+)?(?:"::add-mask::[^"\\]*"|'::add-mask::[^'\\]*'|::add-mask::(?:[^\s"'`;&|\\$]|\$(?!\{\{)|\$\{\{[^}]*\}\})*)\s*(?:#.*)?$/;
 function echoesCredentialVar(text) {
-  return [...text.matchAll(SECRET_VAR_RE)].some((m) => !NON_CREDENTIAL_SUFFIX_RE.test(m[0]));
+  const clean = text.replace(SINGLE_QUOTED_RE, '').replace(PRESENCE_SUB_RE, '');
+  return [...clean.matchAll(SECRET_VAR_RE)].some((m) => !NON_CREDENTIAL_SUFFIX_RE.test(m[0]));
+}
+const STDOUT_PIPE_RE = /^\s*(?:sudo\s+)?(?:base64|xxd|od|hexdump|rev|tr|cat|sed|awk|tee|cut|fold)\b/;
+function splitUnquotedShell(s, onPipe = false) {
+  const out = []; let q = null, start = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (q) { if (ch === '\\' && q === '"') i += 1; else if (ch === q) q = null; continue; }
+    if (ch === '\\') { i += 1; continue; }
+    if (ch === '"' || ch === "'") { q = ch; continue; }
+    if (!onPipe && ch === '#' && (i === 0 || /[\s;&|()]/.test(s[i - 1]))) { out.push(s.slice(start, i)); return out.filter((x) => x.trim()); }
+    if (onPipe ? (ch === '|' && s[i + 1] !== '|') : (ch === ';' || (ch === '&' && s[i + 1] === '&') || (ch === '|' && s[i + 1] === '|'))) { out.push(s.slice(start, i)); if (onPipe ? s[i + 1] === '&' : ch !== ';') i += 1; start = i + 1; }
+  }
+  return [...out, s.slice(start)].filter((x) => x.trim());
 }
 // A `>`/`>>` redirect to a real file path never reaches CI logs, so it's
 // quiet (AlecRae GT-10: `echo "$SECRET" > file` — writing to a file is not
@@ -325,18 +340,15 @@ class CiSecurityModule extends BaseModule {
     const allPerms = workflowAst
       ? [workflowAst.topPermissions, ...workflowAst.jobs.map((j) => j.permissions)].filter((p) => p && p.present)
       : [];
-    let hasPermissionsBlock = Boolean(workflowAst && workflowAst.topPermissions.present);
+    const allJobsHavePerms = Boolean(workflowAst && workflowAst.jobs.length > 0 && workflowAst.jobs.every((j) => j.permissions && j.permissions.present));
+    let hasPermissionsBlock = Boolean(workflowAst && (workflowAst.topPermissions.present || allJobsHavePerms || (workflowAst.triggers.size === 0 && workflowAst.jobs.length === 0)));
     let hasCheckoutPrHead = false;
-    let grantsIdToken = allPerms.some((p) => p.scopes.get('id-token') === 'write');
-    // GITHUB_TOKEN scopes (`permissions:`, actions: read) exist only on GitHub: a Gluecron
-    // workflow shares the syntax and every shell rule, but has no such token to narrow.
+    let hasUntrustedOidc = false;
+    // GITHUB_TOKEN scopes exist only on GitHub workflows (not compatibility workflow dirs).
     const hasGithubToken = isGitHubActions && !/(?:^|\/)\.gluecron\/workflows\//.test(rel);
     let hasWorkflowRunTrigger = hasGithubToken && triggers.has('workflow_run');
     let hasCodeqlSarifUpload = false;
-    let hasActionsScopeGranted = allPerms.some((p) => {
-      const v = p.scopes.get('actions');
-      return v === 'read' || v === 'write';
-    });
+    let hasActionsScopeGranted = allPerms.some((p) => p.scopes.get('actions') === 'read' || p.scopes.get('actions') === 'write');
     let hasReadAllOrWriteAll = allPerms.some((p) => p.shorthand === 'read-all' || p.shorthand === 'write-all');
 
     // Inspect whole AST steps for checkout ref, upload-sarif, and GateTest soft-fail
@@ -344,11 +356,13 @@ class CiSecurityModule extends BaseModule {
     const astSoftFailLines = new Set();
     if (workflowAst) {
       for (const job of workflowAst.jobs) {
+        const jobIdToken = jobGrantsIdTokenWrite(job, workflowAst.topPermissions);
         for (const step of job.steps) {
           if (step.uses && /actions\/checkout/i.test(step.uses)) {
             const refEntry = step.withMap.get('ref');
-            if (refEntry && DANGEROUS_PR_REF.test(refEntry.value)) {
+            if (refEntry && DANGEROUS_PR_REF.test(refEntry.value) && !isSafePrTargetCheckoutGuard(job.ifExpr, step.ifExpr)) {
               hasCheckoutPrHead = true;
+              if (jobIdToken) hasUntrustedOidc = true;
             }
           }
           if (hasGithubToken && step.uses && /github\/codeql-action\/upload-sarif@/i.test(step.uses)) {
@@ -466,17 +480,6 @@ class CiSecurityModule extends BaseModule {
             });
           }
         }
-
-        // PR-target + untrusted checkout sink
-        if (/actions\/checkout/i.test(ref)) {
-          // Look ahead a few lines for a `ref: ${{ ... head ... }}` line
-          for (let j = i + 1; j < Math.min(i + 12, lines.length); j += 1) {
-            if (DANGEROUS_PR_REF.test(lines[j])) {
-              hasCheckoutPrHead = true;
-              break;
-            }
-          }
-        }
       }
 
       // Shell-text key for this host (`run:`, `script:`, `command:`…) —
@@ -586,7 +589,7 @@ class CiSecurityModule extends BaseModule {
       });
     }
 
-    if (hasPullRequestTarget && hasCheckoutPrHead && grantsIdToken) {
+    if (hasPullRequestTarget && hasUntrustedOidc) {
       issues += this._flag(result, `ci-security:oidc-in-untrusted-context:${rel}`, {
         severity: 'error',
         file: rel,
@@ -691,23 +694,20 @@ class CiSecurityModule extends BaseModule {
           suggestion: injection.fix,
         });
       }
-      // `echo` whose output is captured — `<(echo "$PGPASSWORD")` (django
-      // postgis.yml:63, an initdb --pwfile), `$(echo …)`, backticks — or
-      // redirected / piped never reaches stdout.
-      const echoed = /\becho\b(.*)$/.exec(l);
-      const captured = echoed && (/(?:[<$]\(|`)\s*$/.test(l.slice(0, echoed.index)) || this._groupRedirected(block, k));
-      const masking = echoed && MASK_ECHO_RE.test(echoed[1]);
-      // Piping a secret to a stdout-printing encoder (base64, xxd, rev, tr, cat, sed, awk, od, hexdump, tee)
-      // defeats CI log masking and leaks the secret to logs.
-      const pipesToStdoutEncoder = echoed && /\|\s*(?:base64|xxd|od|hexdump|rev|tr|cat|sed|awk|tee|cut|fold)\b/.test(echoed[1]);
-      const secretEnv = echoed && !captured && !masking && echoesCredentialVar(echoed[1])
-        && (!/\|/.test(echoed[1]) || pipesToStdoutEncoder) && !REDIRECTED_TO_FILE_RE.test(echoed[1]);
-      const toFile = echoed && REDIRECTED_TO_FILE_RE.test(echoed[1]);
-      if ((/\becho\b.*\$\{\{\s*secrets\./.test(l) && !toFile && !masking) || secretEnv) {
+      // `echo` whose output is captured, redirected to a file, or piped to a non-stdout consumer never leaks to logs.
+      const groupRedir = this._groupRedirected(block, k);
+      if (splitUnquotedShell(l).some((cmd) => splitUnquotedShell(cmd, true).some((stage, si, stages) => {
+        const echoed = /\becho\b(.*)$/.exec(stage);
+        if (!echoed) return false;
+        const args = echoed[1], down = stages.slice(si + 1);
+        const captured = groupRedir || /(?:[<$]\(|`)\s*$/.test(stage.slice(0, echoed.index));
+        const safePipe = down.length > 0 && !down.some((d) => STDOUT_PIPE_RE.test(d));
+        const toFile = REDIRECTED_TO_FILE_RE.test(down.length ? down[down.length - 1] : args);
+        return !captured && !(down.length === 0 && MASK_ECHO_RE.test(args)) && !toFile && !safePipe
+          && (/\$\{\{\s*secrets\./.test(args.replace(SECRET_BOOL_EXPR_RE, '')) || echoesCredentialVar(args));
+      }))) {
         issues += this._flag(result, `ci-security:secret-echo:${rel}:${lineNo}`, {
-          severity: 'error',
-          file: rel,
-          line: lineNo,
+          severity: 'error', file: rel, line: lineNo,
           message: 'Secret piped to `echo` — shows up in logs and in any downstream action that reads stdout',
           suggestion: 'Never echo secrets. Pass them via env vars; the host may mask them but logs can still leak transformed versions.',
         });
