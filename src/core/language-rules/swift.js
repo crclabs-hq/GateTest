@@ -85,7 +85,6 @@ const SWIFT_SPEC = {
   name: 'swift',
   displayName: 'Swift',
   extensions: ['.swift'],
-  testFilePattern: /Tests?\.swift$|(^|\/)(?:[A-Za-z0-9_-]*Tests?|UITesting)\/|\.playground\//,
   patterns: [
     { name: 'fatal-error', pattern: /\bfatalError\s*\(/, severity: 'warning',
       quietIf: quietFatalError,

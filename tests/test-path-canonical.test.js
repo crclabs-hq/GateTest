@@ -330,16 +330,13 @@ describe('GT-F.80 — language rules carry no test-path pattern of their own', (
     assert.deepStrictEqual(offendersIn(['// testFilePattern: was here', 'const x = isTestPath(rel);']), []);
   });
 
-  it('the go, python, java and rust specs declare none, and the predicate answers for them', () => {
+  it('the go, python, java, rust, kotlin and swift specs declare none, and the predicate answers for them', () => {
     const { isTestPath } = require('../src/core/test-paths');
-    for (const spec of [require('../src/core/language-rules/go').GO_SPEC, require('../src/core/language-rules/python').PYTHON_SPEC, require('../src/core/language-rules/java').JAVA_SPEC, require('../src/core/language-rules/rust').RUST_SPEC]) {
+    for (const spec of [require('../src/core/language-rules/go').GO_SPEC, require('../src/core/language-rules/python').PYTHON_SPEC, require('../src/core/language-rules/java').JAVA_SPEC, require('../src/core/language-rules/rust').RUST_SPEC, require('../src/core/language-rules/kotlin').KOTLIN_SPEC, require('../src/core/language-rules/swift').SWIFT_SPEC]) {
       assert.strictEqual(spec.testFilePattern, undefined, spec.name);
     }
-    assert.strictEqual(isTestPath('pkg/a_test.go'), true);
-    assert.strictEqual(isTestPath('app/test_a.py'), true);
-    assert.strictEqual(isTestPath('src/FooTest.java'), true);
-    assert.strictEqual(isTestPath('crate/tests/it.rs'), true);
-    assert.strictEqual(isTestPath('src/main.rs'), false);
+    for (const p of ['pkg/a_test.go', 'app/test_a.py', 'src/FooTest.java', 'crate/tests/it.rs', 'shared/src/commonTest/kotlin/FakeSyncer.kt', 'src/ParserSpec.kt', 'MyAppTests/Checks.swift', 'Demo.playground/Contents.swift']) assert.strictEqual(isTestPath(p), true, p);
+    for (const p of ['src/main.rs', 'src/main/kotlin/Contest.kt', 'Sources/App/Safe.swift', 'Sources/Contest.swift', 'playground/App.swift']) assert.strictEqual(isTestPath(p), false, p);
   });
 });
 

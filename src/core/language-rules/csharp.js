@@ -9,24 +9,24 @@
  * as in the java rule).
  */
 
+const { maskSource } = require('../source-strip');
+
 // no type | Exception, System.Exception or global::System.Exception with an optional name, optional `when (…)`, then `{`
 // on the same line (group 3 is what follows it) or the line ends (Allman style: `{` is on the next).
 const CATCH_HEAD_RE = /\bcatch\s*(?:\(\s*(?:global\s*::\s*)?(?:[A-Za-z_]\w*\s*\.\s*)*Exception(?:\s+([A-Za-z_]\w*))?\s*\))?\s*(?:when\s*\((.*)\)\s*)?(?:\{(.*)|\s*)$/;
 const SPECIFIC_TYPE_RE = /^(?:global\s*::\s*)?(?:[A-Za-z_]\w*\s*\.\s*)*([A-Za-z_]\w*)$/;
 const BROAD_TYPES = new Set(['Exception', 'object', 'not']);
 
-/** Strip matching balanced outer parentheses from `expr`. */
+/** Strip matching balanced outer parentheses from `expr` (using canonical C# literal masking). */
 function stripOuterParens(expr) {
   let s = expr.trim();
   while (s.startsWith('(') && s.endsWith(')')) {
-    let depth = 0, quote = '', wraps = true;
-    for (let i = 0; i < s.length; i += 1) {
-      const ch = s[i];
-      if (quote) { if (ch === '\\') i += 1; else if (ch === quote) quote = ''; continue; }
-      if (ch === '"' || ch === "'") { quote = ch; continue; }
-      if (ch === '(') depth += 1;
-      else if (ch === ')') depth -= 1;
-      if (depth === 0 && i < s.length - 1) { wraps = false; break; }
+    const code = maskSource(s, 'a.cs');
+    let depth = 0, wraps = true;
+    for (let i = 0; i < code.length; i += 1) {
+      if (code[i] === '(') depth += 1;
+      else if (code[i] === ')') depth -= 1;
+      if (depth === 0 && i < code.length - 1) { wraps = false; break; }
     }
     if (!wraps || depth !== 0) break;
     s = s.slice(1, -1).trim();
@@ -34,28 +34,27 @@ function stripOuterParens(expr) {
   return s;
 }
 
-/** Split `expr` on top-level `op` outside parens/brackets/strings; returns null if unbalanced. */
-function splitTopLevel(expr, op) {
+/** Split `expr` on top-level `op` outside parens/brackets/literals; returns null if unbalanced. */
+function splitTopLevelOp(expr, op) {
+  const code = maskSource(expr, 'a.cs');
   const parts = [];
-  let depth = 0, start = 0, quote = '';
-  for (let i = 0; i < expr.length; i += 1) {
-    const ch = expr[i];
-    if (quote) { if (ch === '\\') i += 1; else if (ch === quote) quote = ''; continue; }
-    if (ch === '"' || ch === "'") { quote = ch; continue; }
+  let depth = 0, start = 0;
+  for (let i = 0; i < code.length; i += 1) {
+    const ch = code[i];
     if (ch === '(' || ch === '[' || ch === '{') depth += 1;
     else if (ch === ')' || ch === ']' || ch === '}') { depth -= 1; if (depth < 0) return null; }
-    else if (depth === 0 && expr.startsWith(op, i)) { parts.push(expr.slice(start, i)); i += op.length - 1; start = i + 1; }
+    else if (depth === 0 && code.startsWith(op, i)) { parts.push(expr.slice(start, i)); i += op.length - 1; start = i + 1; }
   }
-  return depth === 0 && !quote ? [...parts, expr.slice(start)] : null;
+  return depth === 0 ? [...parts, expr.slice(start)] : null;
 }
 
 /** True when a `when (...)` clause narrows `varName` to specific exception subtypes or passes it to a positive classifier predicate. */
 function isNarrowWhenFilter(varName, whenExpr) {
   if (!varName || !whenExpr) return false;
   const trimmed = stripOuterParens(whenExpr);
-  const disjuncts = splitTopLevel(trimmed, '||');
+  const disjuncts = splitTopLevelOp(trimmed, '||');
   if (!disjuncts || disjuncts.length > 1) return false;
-  const conjuncts = splitTopLevel(trimmed, '&&');
+  const conjuncts = splitTopLevelOp(trimmed, '&&');
   if (!conjuncts) return false;
   const typeClauseRe = new RegExp(`^${varName}\\s+is\\s+([^()]+?)$`);
   const predCallRe = new RegExp(`^(?:[A-Za-z_]\\w*\\s*\\.\\s*)*[A-Za-z_]\\w*\\s*\\(\\s*${varName}\\s*(?:,[^)]*)?\\)$`);

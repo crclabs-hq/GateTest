@@ -50,7 +50,6 @@ const KOTLIN_SPEC = {
   name: 'kotlin',
   displayName: 'Kotlin',
   extensions: ['.kt', '.kts'],
-  testFilePattern: /(?:Tests?|Spec)\.kts?$|(^|\/)(?:tests?|[a-z][a-zA-Z0-9]*Test|test[A-Z][a-zA-Z0-9]*)\//,
   patterns: [
     { name: 'not-null-assert', pattern: /!!(?![!=])/, severity: 'warning',
       message: '!! (not-null assertion) throws NullPointerException — defeats Kotlin null safety',
