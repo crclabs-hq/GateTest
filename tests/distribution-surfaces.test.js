@@ -58,7 +58,7 @@ describe('distribution surfaces: every listed channel points somewhere real', ()
   });
 
   // The homepage's "Where it runs" section: the plate (HomeWhere) and its table (Runs).
-  const WHERE = ['components/home/HomeWhere.tsx', 'preview/_components/Runs.tsx']
+  const WHERE = ['components/home/HomeWhere.tsx', 'components/v2/Runs.tsx']
     .map((f) => fs.readFileSync(path.join(ROOT, 'website', 'app', f), 'utf8'));
 
   it('a page derives its surfaces from SURFACES, and the homepage section that says where it runs types no count of places', () => {

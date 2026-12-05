@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
-import { I } from "../preview/_lib/icons";
+import { IconEye, IconLock, IconShield } from "../components/v2/Icons";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { breadcrumbSchema, contentMetadata, jsonLd } from "../lib/seo/schema";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
@@ -58,17 +58,17 @@ export const metadata: Metadata = contentMetadata({
 /** Verbatim from app/preview/_components/Enterprise.tsx. */
 const POSTURE = [
   {
-    icon: I.lock,
+    icon: IconLock,
     t: "Least-privilege by design",
     d: "Scoped App permissions, short-lived installation tokens minted per scan, no long-lived credentials stored.",
   },
   {
-    icon: I.shield,
+    icon: IconShield,
     t: "Fail-closed webhooks",
     d: "Every event is HMAC-verified. Missing secret rejects — never fails open.",
   },
   {
-    icon: I.eye,
+    icon: IconEye,
     t: "Evidence on every gate",
     d: "Each pass produces a timestamped report. Audit-ready by construction.",
   },

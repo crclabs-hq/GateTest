@@ -26,7 +26,7 @@ import { breadcrumbSchema, faqSchema, jsonLd } from "@/app/lib/seo/schema";
 import { proof, MEASURED_ON, ticked } from "@/app/components/home/home-data";
 import { HomeHeld } from "@/app/components/home/HomeHeld";
 import { HomeWhere } from "@/app/components/home/HomeWhere";
-import { Runs } from "@/app/preview/_components/Runs";
+import { Runs } from "@/app/components/v2/Runs";
 import { countryFaq, countryMetadata } from "./seo";
 import { getProfile, formatDate } from "../profiles";
 import { Journey } from "../_parts/Journey";

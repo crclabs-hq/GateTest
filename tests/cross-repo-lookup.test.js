@@ -16,7 +16,6 @@ const {
   percentile,
   summariseSimilarScans,
   renderPriorArtPrompt,
-  fetchPriorArt,
 } = require(path.resolve(__dirname, '..', 'website', 'app', 'lib', 'cross-repo-lookup.js'));
 
 const { buildDiagnosisPrompt } = require(path.resolve(
@@ -211,61 +210,6 @@ describe('renderPriorArtPrompt', () => {
     assert.match(out, /m0 fired/);
     assert.match(out, /m4 fired/);
     assert.doesNotMatch(out, /m5 fired/);
-  });
-});
-
-// ---------- fetchPriorArt ----------
-
-describe('fetchPriorArt', () => {
-  it('returns null when fingerprint is missing', async () => {
-    const out = await fetchPriorArt({});
-    assert.equal(out, null);
-  });
-
-  it('returns null when findSimilarFingerprints throws (brain unavailable)', async () => {
-    const out = await fetchPriorArt({
-      fingerprint: { fingerprintSignature: 'sig', frameworkVersions: {} },
-      findSimilarFingerprints: () => { throw new Error('db down'); },
-      sql: () => Promise.resolve([]),
-    });
-    assert.equal(out, null);
-  });
-
-  it('returns null when sample is below MIN_SAMPLE_SIZE', async () => {
-    const out = await fetchPriorArt({
-      fingerprint: { fingerprintSignature: 'sig', frameworkVersions: {} },
-      findSimilarFingerprints: async () => [{ total_findings: 1, module_findings: {} }],
-      sql: () => Promise.resolve([]),
-    });
-    assert.equal(out, null);
-  });
-
-  it('returns context + summary when enough similar scans exist', async () => {
-    const stubRows = [
-      { total_findings: 5, module_findings: { lint: { count: 5, patternHashes: ['h1'] } }, fix_outcomes: {} },
-      { total_findings: 7, module_findings: { lint: { count: 7, patternHashes: ['h1'] } }, fix_outcomes: {} },
-      { total_findings: 3, module_findings: { lint: { count: 3, patternHashes: ['h1'] } }, fix_outcomes: {} },
-    ];
-    const out = await fetchPriorArt({
-      fingerprint: { fingerprintSignature: 'sig', frameworkVersions: { next: '16' } },
-      findSimilarFingerprints: async () => stubRows,
-      sql: () => Promise.resolve([]),
-    });
-    assert.ok(out);
-    assert.equal(out.sampleSize, 3);
-    assert.match(out.context, /^PRIOR-ART/);
-    assert.match(out.context, /lint fired in 100%/);
-  });
-
-  it('passes excludeRepoUrlHash through to the storage helper', async () => {
-    let capturedOpts = null;
-    await fetchPriorArt({
-      fingerprint: { fingerprintSignature: 'sig', frameworkVersions: {} },
-      repoUrlHash: 'my-hash',
-      findSimilarFingerprints: async (opts) => { capturedOpts = opts; return []; },
-      sql: () => Promise.resolve([]),
-    });
-    assert.equal(capturedOpts.excludeRepoUrlHash, 'my-hash');
   });
 });
 

@@ -11,7 +11,7 @@ import { HomeRun } from "./components/home/HomeRun";
 import { HomeAnswers } from "./components/home/HomeAnswers";
 import { HomeNumbers } from "./components/home/HomeNumbers";
 import { HomeWhere } from "./components/home/HomeWhere";
-import { Runs } from "./preview/_components/Runs";
+import { Runs } from "./components/v2/Runs";
 import { HomeCorpus } from "./components/home/HomeCorpus";
 import { HomePricing } from "./components/home/HomePricing";
 import { HomeCloser } from "./components/home/HomeCloser";

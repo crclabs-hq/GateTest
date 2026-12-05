@@ -80,7 +80,6 @@ describe('pricing tables — no duplicate keys', () => {
   // source and count the literal keys instead.
   const files = [
     'website/app/lib/budget-tracker.js',
-    'website/app/lib/try-fix.js',
     'src/modules/fake-fix-detector.js',
   ];
 
