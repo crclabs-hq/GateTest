@@ -10,6 +10,7 @@ const crypto = require('node:crypto'), fs = require('node:fs'), path = require('
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDirAt } = require('./walk-excludes');
+const { isTestPath } = require('./test-paths');
 
 const GRAPHQL_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/schemas/graphql-security-audit/v1';
 const MAX_FILE_BYTES = 1024 * 1024, MAX_RECOMMENDED_DEPTH = 12, STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -23,7 +24,7 @@ const HIDDEN_DIRECTIVES = new Set(['hidden', 'internal', 'private', 'secret', 'o
 const SENSITIVE_VALUE_TYPES = new Set(['string', 'id', 'int', 'float', 'json', 'bytes', 'secret', 'secretstring', 'password', 'encryptedstring']);
 const NON_EXPOSURE_TYPE_RE = /(?:Filter|OrderBy|SortOrder|Ordering|Input|Where|State)$/i;
 const TOKEN_RESPONSE_TYPE_RE = /(?:^Auth$|^Tokens?$|AuthPayload|AuthResponse|AuthDto|Sign(?:In|Up)?Response|LoginPayload|LoginResponse|TokenPayload|TokenResponse|Tokens?Dto|OAuthToken|SessionResponse)$/i;
-const TEST_DIR_RE = /^(?:tests?|__tests__|commonTest|androidTest|integrationTest|fixtures?|testdata|test_data|snapshots?|__snapshots__|mocks?|__mocks__|e2e|testmodels)$|(?:^|[-_])e2e[-_]?tests?$/i;
+const NON_PROD_SDL_DIR_RE = /^(?:commonTest|androidTest|integrationTest|test_data|snapshots?|__snapshots__|mocks?|testmodels)$/i;
 const SKIP_SDL_NAME_RE = /^(?:datamodel|(?:testing|test|mock|fixture)[-_].*)\.(?:graphql|gql)$/i;
 
 const defRule = (id, name, severity, title, remediation) => Object.freeze({ id, name, severity, title, remediation });
@@ -209,7 +210,7 @@ function discoverGraphqlTargets(rootDir) {
     for (const ent of items) {
       const abs = path.join(absDir, ent.name), rel = [...ancestors, ent.name].join('/'), kind = classify(ent.name);
       if (ent.isSymbolicLink()) { if (kind) entries.push({ absPath: abs, relPath: rel, kind }); }
-      else if (ent.isDirectory()) { if (!isExcludedDirAt(ancestors, ent.name) && !TEST_DIR_RE.test(ent.name)) walk(abs, [...ancestors, ent.name]); }
+      else if (ent.isDirectory()) { if (!isExcludedDirAt(ancestors, ent.name) && !isTestPath(rel) && !NON_PROD_SDL_DIR_RE.test(ent.name)) walk(abs, [...ancestors, ent.name]); }
       else if (ent.isFile() && kind && !SKIP_SDL_NAME_RE.test(ent.name)) entries.push({ absPath: abs, relPath: rel, kind });
     }
   }(rootReal, []));
