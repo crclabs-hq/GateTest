@@ -57,6 +57,7 @@ describe('the holdout precision table is derived from its judged findings', () =
   it('every finding names a file or a reason and a verdict from the closed set', () => {
     for (const f of proof.findings) {
       assert.ok(['true', 'debatable', 'false'].includes(f.verdict));
+      assert.ok(Array.isArray(f.sites) && f.sites.length > 0, `${f.rule} has sites`);
       assert.ok(f.reason && f.reason.length > 10, `${f.rule} has a reason`);
     }
   });
@@ -65,6 +66,7 @@ describe('the holdout precision table is derived from its judged findings', () =
 describe('the holdout repositories are unseen', () => {
   it('twenty repositories, each in the unseen list at its pinned commit', () => {
     assert.equal(proof.repos.length, 20);
+    assert.equal(new Set(proof.repos.map((r) => r.id)).size, 20);
     for (const r of proof.repos) {
       const l = list.repos.find((x) => x.id === r.id);
       assert.ok(l, `${r.id} is in the unseen list`);
@@ -74,13 +76,14 @@ describe('the holdout repositories are unseen', () => {
   });
 
   it('none is in the tuned real-world corpus or the retired pool (control: a tuned repository is refused)', () => {
-    const tunedUrls = new Set(tuned.repos.map((r) => r.url.replace(/\.git$/, '').toLowerCase()));
+    const normUrl = (u) => u.replace(/\/+$/, '').replace(/\.git$/i, '').replace(/\/+$/, '').toLowerCase();
+    const tunedUrls = new Set(tuned.repos.map((r) => normUrl(r.url)));
     const retired = new Set(list.retired || []);
     for (const r of proof.repos) {
-      assert.ok(!tunedUrls.has(r.url.toLowerCase()), `${r.id} was tuned on`);
+      assert.ok(!tunedUrls.has(normUrl(r.url)), `${r.id} was tuned on`);
       assert.ok(!retired.has(r.id), `${r.id} is retired`);
     }
-    assert.ok(tunedUrls.has('https://github.com/expressjs/express'), 'positive control: the tuned set is read');
+    assert.ok(tunedUrls.has(normUrl('https://github.com/expressjs/express.git/')), 'positive control: the tuned set is read');
   });
 
   it('every finding belongs to one of the twenty', () => {
