@@ -7,7 +7,7 @@
  * `diagnostic`, anything added later) dropped, its raw text going to the operator log through redactForLog. Stored rows pass
  * through it on read. Pure apart from the log line.
  */
-const { customerDetail, kindOf, customerReason, customerCoverageReason, stripWorkRoot, leaksInternals, customerRuleId, isFindingFilePath } = require('./not-checked-copy');
+const { customerDetail, kindOf, customerReason, customerNotChecked, customerCoverageReason, stripWorkRoot, leaksInternals, customerRuleId, isFindingFilePath } = require('./not-checked-copy');
 const { redactForLog } = require('./api-error');
 
 const STATUSES = new Set(['passed', 'failed', 'skipped', 'pending', 'running', 'deferred', 'warning', 'complete']);
@@ -129,7 +129,7 @@ function buildModule(mod, workspaceRoot) {
   if (typeof m.skipped === 'string' && m.skipped) out.skipped = logged(name, 'skipped', m.skipped, customerReason(m.skipped, name, undefined, m.skipReason));
   if (typeof m.crashed === 'string' && m.crashed) out.crashed = logged(name, 'crashed', m.crashed, customerReason(m.crashed, name, 'failed'));
   if (m.notChecked === true) out.notChecked = true;
-  else if (typeof m.notChecked === 'string' && m.notChecked) out.notChecked = logged(name, 'notChecked', m.notChecked, customerReason(m.notChecked, name, undefined, m.skipReason));
+  else if (typeof m.notChecked === 'string' && m.notChecked) out.notChecked = logged(name, 'notChecked', m.notChecked, customerNotChecked(m));
   if (kindOf(m.skipReason) === m.skipReason) out.skipReason = m.skipReason;
   // `diagnostic` is the raw producer text a module keeps beside its authored sentence: it goes to the operator log only.
   if (typeof m.diagnostic === 'string' && m.diagnostic) logged(name, 'diagnostic', m.diagnostic, '');
@@ -160,10 +160,11 @@ function customerDetails(result) {
 
 function moduleCauses(m) {
   const out = { ...m };
-  for (const k of ['skipped', 'notChecked']) if (typeof m[k] === 'string') out[k] = customerReason(m[k], m.name, undefined, m.skipReason);
+  if (typeof m.skipped === 'string') out.skipped = customerReason(m.skipped, m.name, undefined, m.skipReason);
+  if (typeof m.notChecked === 'string') out.notChecked = customerNotChecked(m);
   for (const k of ['crashed', 'error']) if (typeof m[k] === 'string') out[k] = customerReason(m[k], m.name, 'failed');
   if (m.skipReason !== undefined && kindOf(m.skipReason) !== m.skipReason) out.skipReason = kindOf(m.skipReason);
-  delete out.diagnostic;
+  delete out.diagnostic; delete out.notCheckedReasons;
   return out;
 }
 

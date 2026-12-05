@@ -9,7 +9,7 @@
 const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
-const { isExcludedDirAt } = require('./walk-excludes');
+const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
 
 const HOST_HARDENING_PREDICATE_TYPE = 'https://gatetest.io/schemas/systemd-cron-audit/v1';
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0, MAX_UNIT_BYTES = 1024 * 1024;
@@ -114,46 +114,60 @@ function detectUnsafeCommand(cmd) {
   return null;
 }
 
+function parseDropinTarget(relPath) {
+  const norm = String(relPath || '').replace(/\\/g, '/'), base = path.posix.basename(norm), parent = path.posix.basename(path.posix.dirname(norm));
+  if (/\.service\.d$/i.test(parent) && /\.conf$/i.test(base)) return { unit: parent.slice(0, -2), dropinName: base };
+  const flat = /^(.+\.service)\.d-(.+\.conf)$/i.exec(base);
+  return flat ? { unit: flat[1], dropinName: flat[2] } : null;
+}
+
 function classifyHostFile(relPath) {
   const norm = String(relPath || '').replace(/\\/g, '/'), base = path.posix.basename(norm), segs = norm.split('/');
   if (/\.service$/i.test(base)) return 'systemd';
+  if (parseDropinTarget(norm)) return 'systemd-dropin';
   if (base === 'crontab' || /\.(?:cron|crontab)$/i.test(base)) return 'cron';
   return (segs.length >= 2 && segs[segs.length - 2].toLowerCase() === 'cron.d' && !base.startsWith('.') && !NON_CRON_EXT_RE.test(base)) ? 'cron' : null;
 }
 
-function auditSystemdContent(content, relPath) {
-  const rawLines = String(content || '').split(/\r?\n/), findings = [];
-  let section = '', serviceLine = 0, userLine = 0, userVal = '', serviceType = 'simple';
-  let hasService = false, hasExecStart = false, dynamicUser = false, noNewPriv = false, protectSys = false, hasMemoryMax = false, hasRestart = false;
+function parseSystemdDirectives(content, relPath, state, findings) {
+  const rawLines = String(content || '').split(/\r?\n/);
+  let section = '';
   for (let i = 0; i < rawLines.length; i += 1) {
     const startLine = i + 1;
     let line = rawLines[i].trim();
     if (!line || line.startsWith('#') || line.startsWith(';')) continue;
     while (line.endsWith('\\') && i + 1 < rawLines.length) { i += 1; line = `${line.slice(0, -1)} ${rawLines[i].trim()}`.trim(); }
-    if (line.startsWith('[') && line.endsWith(']')) { section = line.slice(1, -1).trim(); if (section === 'Service') { hasService = true; if (!serviceLine) serviceLine = startLine; } continue; }
+    if (line.startsWith('[') && line.endsWith(']')) { section = line.slice(1, -1).trim(); if (section === 'Service') { state.hasService = true; if (!state.serviceLine) state.serviceLine = startLine; } continue; }
     if (section !== 'Service') continue;
     const eq = line.indexOf('=');
     if (eq <= 0) continue;
     const key = line.slice(0, eq).trim(), val = line.slice(eq + 1).trim(), lower = val.toLowerCase();
-    if (key === 'User') { userVal = lower; userLine = startLine; }
-    else if (key === 'DynamicUser') dynamicUser = isTruth(lower);
-    else if (key === 'Type' && val) serviceType = lower;
-    else if (key === 'NoNewPrivileges') noNewPriv = isTruth(lower);
-    else if (key === 'ProtectSystem') protectSys = lower === 'strict' || lower === 'full';
-    else if (key === 'MemoryMax') hasMemoryMax = Boolean(val);
-    else if (key === 'Restart') hasRestart = Boolean(val) && lower !== 'no';
+    if (key === 'User') { state.userVal = lower; state.userLine = startLine; }
+    else if (key === 'DynamicUser') state.dynamicUser = isTruth(lower);
+    else if (key === 'Type' && val) state.serviceType = lower;
+    else if (key === 'NoNewPrivileges') state.noNewPriv = isTruth(lower);
+    else if (key === 'ProtectSystem') state.protectSys = lower === 'strict' || lower === 'full';
+    else if (key === 'MemoryMax') state.hasMemoryMax = Boolean(val);
+    else if (key === 'Restart') state.hasRestart = Boolean(val) && lower !== 'no';
     else if ((key === 'ExecStart' || key === 'ExecStartPre') && val) {
-      if (key === 'ExecStart') hasExecStart = true;
+      if (key === 'ExecStart') state.hasExecStart = true;
       const hazard = detectUnsafeCommand(val.replace(/^[-@+!:]+/, '').trim());
       if (hazard) findings.push(makeFinding('systemd:unsafe-exec-start-command', relPath, startLine, `${key}= ${hazard}`));
     }
   }
-  if (hasService && hasExecStart) {
-    const runsAsRoot = userVal ? (userVal === 'root' || userVal === '0') : !dynamicUser;
-    if (runsAsRoot && !noNewPriv && !protectSys) findings.push(makeFinding('systemd:service-runs-as-root-without-sandbox', relPath, userLine || serviceLine || 1, `${userVal ? `User=${userVal}` : 'Omitted User= (defaults to root)'} without NoNewPrivileges=true or ProtectSystem=strict|full`));
-    if (serviceType !== 'oneshot' && (!hasMemoryMax || !hasRestart)) {
-      const missing = [!hasMemoryMax ? 'MemoryMax=' : null, !hasRestart ? 'Restart=' : null].filter(Boolean);
-      findings.push(makeFinding('systemd:missing-oom-or-restart-guard', relPath, serviceLine || 1, `Non-oneshot service unit omits ${missing.join(' and ')} resilience directive(s)`));
+}
+
+function auditSystemdContent(content, relPath, dropins = []) {
+  const findings = [];
+  const state = { serviceLine: 0, userLine: 0, userVal: '', serviceType: 'simple', hasService: false, hasExecStart: false, dynamicUser: false, noNewPriv: false, protectSys: false, hasMemoryMax: false, hasRestart: false };
+  parseSystemdDirectives(content, relPath, state, findings);
+  for (const d of dropins) parseSystemdDirectives(d.content, d.relPath, state, findings);
+  if (state.hasService && state.hasExecStart) {
+    const runsAsRoot = state.userVal ? (state.userVal === 'root' || state.userVal === '0') : !state.dynamicUser;
+    if (runsAsRoot && !state.noNewPriv && !state.protectSys) findings.push(makeFinding('systemd:service-runs-as-root-without-sandbox', relPath, state.userLine || state.serviceLine || 1, `${state.userVal ? `User=${state.userVal}` : 'Omitted User= (defaults to root)'} without NoNewPrivileges=true or ProtectSystem=strict|full`));
+    if (state.serviceType !== 'oneshot' && (!state.hasMemoryMax || !state.hasRestart)) {
+      const missing = [!state.hasMemoryMax ? 'MemoryMax=' : null, !state.hasRestart ? 'Restart=' : null].filter(Boolean);
+      findings.push(makeFinding('systemd:missing-oom-or-restart-guard', relPath, state.serviceLine || 1, `Non-oneshot service unit omits ${missing.join(' and ')} resilience directive(s)`));
     }
   }
   return { kind: 'systemd', findings };
@@ -200,7 +214,7 @@ function discoverHostFiles(rootDir) {
       if (d.isSymbolicLink()) {
         if (kind) entries.push({ absPath: abs, relPath: rel, kind });
         else if (d.name === 'cron.d' || d.name === 'systemd') notChecked.push({ path: rel, code: 'SYMLINK_REJECTED', reason: 'Symlinked directory rejected (O_NOFOLLOW)' });
-      } else if (d.isDirectory()) { if (!isExcludedDirAt(ancestors, d.name)) walk(abs, [...ancestors, d.name]); }
+      } else if (d.isDirectory()) { if (!isExcludedDirAt(ancestors, d.name) && !isAuditNonProdDir(ancestors, d.name)) walk(abs, [...ancestors, d.name]); }
       else if (d.isFile() && kind) entries.push({ absPath: abs, relPath: rel, kind });
     }
   };
@@ -216,11 +230,29 @@ function auditHostFiles(opts = {}) {
     const absPath = path.resolve(f), relPath = rootReal ? path.relative(rootReal, absPath).replace(/\\/g, '/') : path.basename(absPath);
     targets.push({ absPath, relPath, kind: classifyHostFile(absPath) || (/\.service$/i.test(absPath) ? 'systemd' : 'cron') });
   }
+  const dropinsByUnit = new Map();
   for (const item of targets) {
+    if (item.kind !== 'systemd-dropin') continue;
+    const meta = parseDropinTarget(item.relPath);
+    if (!meta) continue;
     const read = readTextSafe(item.absPath, { rootReal });
     if (!read.ok) { notChecked.push({ path: item.relPath, code: read.code, reason: read.reason }); continue; }
-    const res = item.kind === 'systemd' ? auditSystemdContent(read.content, item.relPath) : auditCronContent(read.content, item.relPath);
+    const list = dropinsByUnit.get(meta.unit.toLowerCase()) || [];
+    list.push({ relPath: item.relPath, dropinName: meta.dropinName, content: read.content, sha256: read.sha256, bytes: read.bytes });
+    dropinsByUnit.set(meta.unit.toLowerCase(), list);
+  }
+  for (const list of dropinsByUnit.values()) list.sort((a, b) => a.dropinName.localeCompare(b.dropinName) || a.relPath.localeCompare(b.relPath));
+  const usedDropins = new Set();
+  for (const item of targets) {
+    if (item.kind === 'systemd-dropin') continue;
+    const read = readTextSafe(item.absPath, { rootReal });
+    if (!read.ok) { notChecked.push({ path: item.relPath, code: read.code, reason: read.reason }); continue; }
+    const matchedDropins = item.kind === 'systemd' ? (dropinsByUnit.get(path.posix.basename(item.relPath.replace(/\\/g, '/')).toLowerCase()) || []) : [];
+    const res = item.kind === 'systemd' ? auditSystemdContent(read.content, item.relPath, matchedDropins) : auditCronContent(read.content, item.relPath);
     files.push({ path: item.relPath, kind: res.kind, sha256: read.sha256, bytes: read.bytes });
+    for (const d of matchedDropins) {
+      if (!usedDropins.has(d.relPath)) { usedDropins.add(d.relPath); files.push({ path: d.relPath, kind: 'systemd-dropin', sha256: d.sha256, bytes: d.bytes }); }
+    }
     findings.push(...res.findings);
   }
   files.sort((a, b) => a.path.localeCompare(b.path));

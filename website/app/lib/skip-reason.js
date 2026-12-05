@@ -6,7 +6,7 @@
  * authored in not-checked-kinds.json and read through customerReason. The module's own words reach no customer.
  */
 const { skipReasonOf } = require('../../../src/core/not-checked.js');
-const { customerReason } = require('./not-checked-copy');
+const { customerReason, customerNotChecked } = require('./not-checked-copy');
 
 /** The longest stored `skipped` text (the cap `notChecked` has) and the longest commit status a git host accepts. */
 const SKIPPED_TEXT_MAX = 300;
@@ -44,7 +44,7 @@ function fitStatus(candidates) {
  */
 function notCheckedStatus(head, list, tail, suffix) {
   const names = list.map((m) => m.name);
-  const whys = list.map((m) => `${m.name}: ${customerReason(m.reason, m.name, undefined, m.skipReason)}`);
+  const whys = list.map((m) => `${m.name}: ${customerNotChecked(m)}`);
   const inner = names.length > 0 ? [whys.join(', '), names.join(', ')] : [];
   for (let n = names.length - 1; n > 0; n -= 1) inner.push(`${names.slice(0, n).join(', ')}, +${names.length - n} more`);
   return fitStatus([...inner.map((i) => `${head} (${i})${tail}${suffix}`), `${head}${tail}${suffix}`, `${head}${tail}`]);
