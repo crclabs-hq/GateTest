@@ -113,8 +113,8 @@ describe('packs/cloud-iac-supply-chain — positive, negative, and honesty contr
       const fixtureDir = path.join(tmp, 'insecure-cloud');
       writeInsecureFixture(fixtureDir);
 
-      // Default real rule-standing.json: 0 unproven rules may block -> ADVISORY
-      const advisoryRes = runPack(fixtureDir, 'example/insecure-cloud');
+      // Empty unproven ledger: 0 unproven rules may block -> ADVISORY across all 4 domains
+      const advisoryRes = runPack(fixtureDir, 'example/insecure-cloud', { ledger: { rules: [] } });
       assert.equal(advisoryRes.verdict, 'ADVISORY');
       assert.equal(advisoryRes.summary.blockingCount, 0);
       assert.ok(advisoryRes.summary.advisoryCount >= 10);
@@ -125,6 +125,15 @@ describe('packs/cloud-iac-supply-chain — positive, negative, and honesty contr
       assert.ok(origRules.has('terraform:azure-keyvault-no-purge-protection'));
       assert.ok(origRules.has('terraform:alicloud-oss-public-acl'));
       assert.ok(origRules.has('terraform:aws-neptune-unencrypted'));
+
+      // Live committed rule-standing.json: proven terraform:azure-keyvault-no-purge-protection blocks Terraform
+      // while unproven domains remain ADVISORY
+      const liveRes = runPack(fixtureDir, 'example/insecure-cloud');
+      assert.equal(liveRes.verdict, 'BLOCKED');
+      assert.equal(liveRes.domains.terraform, 'BLOCKED');
+      assert.equal(liveRes.domains.sqlRls, 'ADVISORY');
+      assert.equal(liveRes.domains.supplyChain, 'ADVISORY');
+      assert.ok(liveRes.findings.some((f) => f.originalRuleId === 'terraform:azure-keyvault-no-purge-protection' && f.decision.effect === 'block'));
 
       // Proven ledger standing -> BLOCKED across all 4 domains
       const result = runPack(fixtureDir, 'example/insecure-cloud', { ledger: PROVEN_PACK_LEDGER });
