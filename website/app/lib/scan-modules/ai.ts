@@ -10,7 +10,9 @@ import type { ModuleRunner, ModuleContext, ModuleOutput, RepoFile } from "./type
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { priceFor } = require("../budget-tracker");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { FALLBACK_MODEL, CHEAP_MODEL } = require("../engine-models") as { FALLBACK_MODEL: string; CHEAP_MODEL: string };
+const { FALLBACK_MODEL, callWithRefusalFallback, CHEAP_MODEL } = require("../engine-models") as {
+  FALLBACK_MODEL: string; callWithRefusalFallback: (opts: Record<string, unknown>) => Promise<FallbackAttempt>; CHEAP_MODEL: string;
+};
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require("../anthropic-config") as { endpoint: () => { hostname: string; port: number }; apiPath: (r?: string) => string; apiVersion: () => string };
 
@@ -40,7 +42,7 @@ const { checkServerSpend, recordServerSpend, describeNotChecked, isPaidRun, exec
   recordServerSpend: (opts: { route: string; model: string; inputTokens: number; outputTokens: number }) => Promise<{ recorded: boolean; reason?: string }>;
   describeNotChecked: (check: { reason?: string }) => { code: string; message: string };
   isPaidRun: () => boolean;
-  executeWithFallbackRetry: (opts: Record<string, unknown>) => Promise<FallbackAttempt>;
+  executeWithFallbackRetry?: (opts: Record<string, unknown>) => Promise<FallbackAttempt>;
 };
 
 // Resolved through engine-models so GATETEST_CHEAP_MODEL reaches this call
@@ -184,8 +186,11 @@ export const aiReview: ModuleRunner = async (ctx: ModuleContext): Promise<Module
   const prompt = buildAiReviewPrompt(files);
 
   let attempt: FallbackAttempt;
+  const runWithFallback = typeof executeWithFallbackRetry === "function"
+    ? executeWithFallbackRetry
+    : (opts: Record<string, unknown>) => callWithRefusalFallback({ ...opts, checkBudget: () => (paid ? { allowed: true } : checkServerSpend({})) });
   try {
-    attempt = await executeWithFallbackRetry({
+    attempt = await runWithFallback({
       primaryModel: MODEL,
       fallbackModel: FALLBACK_MODEL,
       route: "scan-modules/ai",
