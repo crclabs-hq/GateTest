@@ -126,4 +126,4 @@ function satisfies(version, range) {
   }
 }
 
-module.exports = { satisfies, parse: parseVersion };
+module.exports = { satisfies, parse: parseVersion, cmp };
