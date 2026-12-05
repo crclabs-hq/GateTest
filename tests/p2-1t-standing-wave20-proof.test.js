@@ -83,16 +83,26 @@ describe('P2.1t Wave 20 standing proof (python:sql-concat + placeholder-join & D
       '    cursor.execute("SELECT id FROM objects WHERE id IN ({})".format(",".join("?" * len(ids))), ids)',
       '    ph = ",".join(["%s"] * len(ids))',
       '    cursor.execute(f"DELETE FROM metrics WHERE id NOT IN ({ph})", tuple(ids))',
+      '    cursor.execute(f"SELECT \'{{ok}}\' FROM metrics WHERE id IN ({ph})", tuple(ids))',
       '    return df.query("Name == \\"{}\\"".format(layer_name))',
     ].join('\n'));
     assert.equal(safeHits.length, 0, 'placeholder joins and non-SQL DataFrame.query must stay quiet');
 
     const unsafeHits = await scanPythonSnippet([
-      'def unsafe_queries(cursor, db, ids, role, uid):',
+      'def unsafe_queries(cursor, db, ids, role, uid, d, user_input, user_list):',
       '    ph = ",".join("?" * len(ids))',
       '    cursor.execute(f"SELECT * FROM users WHERE id IN ({ph}) AND role = \'{role}\'", tuple(ids))',
       '    db.query(f"SELECT * FROM users WHERE id = {uid}")',
+      '    cursor.execute("SELECT * FROM users WHERE id IN ({})".format(ph) + " AND role = \'" + role + "\'", tuple(ids))',
+      '    cursor.execute("SELECT * FROM users WHERE id IN ({}) AND role = \'%s\'".format(ph) % role)',
+      '    cursor.execute("SELECT * FROM users WHERE id IN ({})".format(",".join(["?"] * len(ids)).join(user_list)))',
+      '    cursor.execute("SELECT * FROM users WHERE id IN ({})".format(",".join(["?" for _ in ids] + [user_input])))',
+      '    cursor.execute("SELECT * FROM users WHERE id IN ({})".format(",".join(["?"] * 1 if False else user_list)))',
+      '    cursor.execute(f"SELECT * FROM users WHERE id IN ({ph}) AND x = \'{d.get(user_input, {})}\'", ids)',
+      'def unsafe_join_concat(cursor, ids, user_input):',
+      '    ph = ",".join("?" for _ in ids) + " OR name = \'" + str(user_input)',
+      '    cursor.execute(f"SELECT * FROM users WHERE id IN ({ph})", ids)',
     ].join('\n'));
-    assert.equal(unsafeHits.length, 2, 'mixed placeholder+variable f-string and SQL .query() must still fire');
+    assert.equal(unsafeHits.length, 9, 'all 9 SQLi variants (mixed f-string, .query, trailing +/% after .format, chained .join, listcomp/ternary inside .join, nested-brace f-string, and concatenated placeholder-join var) must fire');
   });
 });

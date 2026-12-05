@@ -321,18 +321,60 @@ function quotedDictOperand(lines, at, ident, keys, repo) {
 
 // Dynamic DB-API bind-marker list: `",".join("?" * len(ids))`, `",".join(["%s"] * n)`,
 // `",".join("?" for _ in ids)` — only emits comma-separated `?` or `%s` markers, never data.
-const PLACEHOLDER_TOKEN_RE = /^(?:["']\s*(?:\?|%s)\s*["']|\[\s*["']\s*(?:\?|%s)\s*["']\s*\])$/;
-const PLACEHOLDER_JOIN_RE = /^(["'])\s*,\s*\1\s*\.\s*join\s*\((.+)\)$/;
+const PLACEHOLDER_JOIN_OPEN_RE = /^(["'])\s*,\s*\1\s*\.\s*join\s*\(/;
+const PLACEHOLDER_MULT_PREFIX_RE = /^(?:(["'])\s*(?:\?|%s)\s*\1|\[\s*(["'])\s*(?:\?|%s)\s*\2\s*\])\s*\*/;
+const PLACEHOLDER_MULT_RHS_RE = /^[A-Za-z0-9_.\s()]+$/;
+const PYTHON_KW_OP_RE = /\b(?:if|else|or|and|not|in|is|for|lambda)\b/;
+const PLACEHOLDER_GEN_PREFIX_RE = /^(["'])\s*(?:\?|%s)\s*\1\s+for\s+[A-Za-z_]\w*\s+in\s+/;
 
 function isPlaceholderJoinExpr(expr) {
   const e = expr.trim();
-  const m = PLACEHOLDER_JOIN_RE.exec(e);
+  const m = PLACEHOLDER_JOIN_OPEN_RE.exec(e);
   if (!m) return false;
-  const inner = m[2].trim();
-  const mult = /^(.+?)\s*\*\s*[A-Za-z0-9_.\s()]+$/.exec(inner);
-  if (mult && PLACEHOLDER_TOKEN_RE.test(mult[1].trim())) return true;
-  const gen = /^(?:\[\s*)?(["'])\s*(?:\?|%s)\s*\1\s+for\s+[A-Za-z_]\w*\s+in\s+[^,]+(?:\s*\])?$/.exec(inner);
-  return Boolean(gen);
+  const maskedE = stripPythonStringsAndComments(e);
+  if (closingParen(maskedE, m[0].length - 1) !== e.length - 1) return false;
+  const inner = e.slice(m[0].length, -1).trim();
+  const mult = PLACEHOLDER_MULT_PREFIX_RE.exec(inner);
+  if (mult) {
+    const rhs = inner.slice(mult[0].length).trim();
+    return rhs.length > 0 && PLACEHOLDER_MULT_RHS_RE.test(rhs) && !PYTHON_KW_OP_RE.test(rhs);
+  }
+  const maskedInner = stripPythonStringsAndComments(inner);
+  let genBody = inner;
+  let maskedBody = maskedInner;
+  if (inner.startsWith('[')) {
+    if (closingBracket(maskedInner, 0) !== inner.length - 1) return false;
+    genBody = inner.slice(1, -1).trim();
+    maskedBody = maskedInner.slice(1, -1).trim();
+  }
+  const gen = PLACEHOLDER_GEN_PREFIX_RE.exec(genBody);
+  if (!gen) return false;
+  const iter = maskedBody.slice(gen[0].length).trim();
+  return iter.length > 0 && !/[,+]/.test(flattenBrackets(iter));
+}
+
+/** Extract `{expr}` holes from an f-string interior; null on nested/unclosed/stray braces. */
+function extractFStringHoles(raw) {
+  const holes = [];
+  let holeStart = -1;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (holeStart === -1) {
+      if (ch === '{') {
+        if (raw[i + 1] === '{') { i += 1; continue; }
+        holeStart = i + 1;
+      } else if (ch === '}') {
+        if (raw[i + 1] === '}') { i += 1; continue; }
+        return null;
+      }
+    } else if (ch === '{') {
+      return null;
+    } else if (ch === '}') {
+      holes.push(raw.slice(holeStart, i).trim());
+      holeStart = -1;
+    }
+  }
+  return holeStart === -1 ? holes : null;
 }
 
 function assignedFromPlaceholderJoin(lines, at, ident) {
@@ -362,9 +404,8 @@ function callIsSafe(lines, at, line, code, open, repo) {
     if (!code.startsWith(fq[1].repeat(3), start)) {
       const end = code.indexOf(fq[1], start + 1);
       if (end !== -1 && /^\s*(?:,|\))/.test(code.slice(end + 1))) {
-        const rawInner = line.slice(start + 1, end).replace(/\{\{|\}\}/g, '');
-        const holes = [...rawInner.matchAll(/\{([^{}]+)\}/g)].map((m) => m[1]);
-        if (holes.length > 0 && holes.every((h) => isPlaceholderArg(lines, at, h))) return true;
+        const holes = extractFStringHoles(line.slice(start + 1, end));
+        if (holes && holes.length > 0 && holes.every((h) => isPlaceholderArg(lines, at, h))) return true;
       }
     }
     return false;
@@ -382,7 +423,7 @@ function callIsSafe(lines, at, line, code, open, repo) {
   if (fmt && close !== -1) {
     const fmtOpen = end + 1 + fmt[0].length - 1;
     const fmtClose = closingParen(code, fmtOpen);
-    if (fmtClose === -1 || fmtClose >= close) return false;
+    if (fmtClose === -1 || fmtClose >= close || !/^\s*(?:,|\))/.test(code.slice(fmtClose + 1))) return false;
     const fmtArgs = splitTopLevel(line.slice(fmtOpen + 1, fmtClose), ',').map((p) => p.trim()).filter(Boolean);
     return fmtArgs.length > 0 && fmtArgs.every((p) => isPlaceholderArg(lines, at, p));
   }

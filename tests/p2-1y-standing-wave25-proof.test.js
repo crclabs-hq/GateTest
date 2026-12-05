@@ -75,8 +75,8 @@ describe('P2.1y Wave 25 — PHP rule standing promotion and real-world FP fixes'
   it('php:unescaped-super stays quiet on esc_js, wp_create_nonce, number_format_i18n, _n count arg, subscript lookup, and arithmetic while flagging raw output', async () => {
     const safe = await scanPhpFile('safe.php', '<?php\necho esc_js(sanitize_text_field($_GET["s"]));\necho wp_create_nonce("tok_" . $_REQUEST["c"]);\necho sprintf(_n("1", "%s", $_GET["n"]), number_format_i18n($_GET["n"]));\necho $messages[$_GET["m"]];\necho $_GET["id"] - 1;\n');
     assert.deepEqual(safe.filter((h) => h.ruleId === 'php:unescaped-super'), []);
-    const vuln = await scanPhpFile('vuln.php', '<?php\necho $_GET["name"];\necho _n($_GET["single"], "items", 2);\necho json_encode(["v" => $_GET["x"]]);\n');
-    assert.equal(vuln.filter((h) => h.ruleId === 'php:unescaped-super').length, 3);
+    const vuln = await scanPhpFile('vuln.php', '<?php\necho $_GET["name"];\necho _n($_GET["single"], "items", 2);\necho _n_noop("1", "%s", $_GET["domain"]);\necho _nx_noop("1", "%s", $_GET["ctx"]);\necho json_encode(["v" => $_GET["x"]]);\n');
+    assert.equal(vuln.filter((h) => h.ruleId === 'php:unescaped-super').length, 5);
   });
 
   it('wp-php:unauth-ajax-mutation stays quiet on hash_hmac, wp_authenticate_username_password, and verify_nonce_* helpers while flagging unguarded nopriv mutations', () => {

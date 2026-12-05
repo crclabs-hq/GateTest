@@ -35,7 +35,7 @@ const SAFE_CALLS = new Set([
   'urlencode', 'rawurlencode', 'wp_create_nonce', 'wp_hash', 'md5', 'sha1', 'crc32',
 ]);
 // WordPress plural-selector calls whose 3rd argument (index 2) is only measured as a count.
-const PLURAL_COUNT_CALLS = new Set(['_n', '_nx', '_n_noop', '_nx_noop']);
+const PLURAL_COUNT_CALLS = new Set(['_n', '_nx']);
 // A call that answers a boolean or a number about the value: the value itself goes no further.
 const PREDICATE_CALLS = new Set([
   'isset', 'empty', 'array_key_exists', 'key_exists', 'in_array', 'count', 'sizeof',
