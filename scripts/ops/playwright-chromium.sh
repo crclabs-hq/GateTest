@@ -21,11 +21,49 @@
 #   bash scripts/ops/playwright-chromium.sh probe    # launch it headless once
 #
 # Exit codes: 0 — done; 1 — the step failed (the message says which);
-#             2 — usage.
+#             2 — usage / invalid timeout; 124 — install timed out (NOT CHECKED).
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ROOT="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/../.." >/dev/null && pwd)"
 export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$ROOT/website/.pw}"
+INSTALL_TIMEOUT="${PLAYWRIGHT_INSTALL_TIMEOUT:-300}"
+
+run_with_timeout() {
+  local seconds="$1"
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout --kill-after=10 "$seconds" "$@"
+    return $?
+  fi
+  node -e '
+    const { spawn } = require("child_process");
+    const seconds = Number(process.argv[1]);
+    const child = spawn(process.argv[2], process.argv.slice(3), { stdio: "inherit", detached: true });
+    let timedOut = false;
+    const killGroup = (sig) => {
+      try {
+        process.kill(-child.pid, sig);
+      } catch (err) {
+        if (!err || err.code !== "ESRCH") throw err;
+      }
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killGroup("SIGTERM");
+      setTimeout(() => killGroup("SIGKILL"), 2000).unref();
+    }, seconds * 1000);
+    timer.unref();
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      process.exit(timedOut ? 124 : (code == null ? 1 : code));
+    });
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      console.error(err && err.message ? err.message : String(err));
+      process.exit(1);
+    });
+  ' "$seconds" "$@"
+}
 
 # The key is the @playwright/test version from website/package-lock.json
 # plus the Chromium revision that version pins (playwright-core/browsers.json).
@@ -49,6 +87,10 @@ case "$cmd" in
     fi
     ;;
   install)
+    if ! [[ "$INSTALL_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then
+      echo "NOT CHECKED: invalid PLAYWRIGHT_INSTALL_TIMEOUT=${INSTALL_TIMEOUT} (expected positive integer seconds)" >&2
+      exit 2
+    fi
     if [ -d "$PLAYWRIGHT_BROWSERS_PATH" ]; then
       echo "cache restored: $(ls "$PLAYWRIGHT_BROWSERS_PATH" | tr '\n' ' ')"
     else
@@ -56,7 +98,17 @@ case "$cmd" in
     fi
     START=$(date +%s)
     # NOT --with-deps: it runs apt as root and fails on the runner image.
-    if ! (cd "$ROOT/website" && npx playwright install chromium); then
+    RC=0
+    if (cd "$ROOT/website" && run_with_timeout "$INSTALL_TIMEOUT" npx playwright install chromium); then
+      RC=0
+    else
+      RC=$?
+    fi
+    if [ "$RC" -eq 124 ] || [ "$RC" -eq 137 ]; then
+      echo "NOT CHECKED: chromium install timed out after ${INSTALL_TIMEOUT}s (egress to cdn.playwright.dev stalled)" >&2
+      exit 124
+    fi
+    if [ "$RC" -ne 0 ]; then
       echo "chromium: npx playwright install chromium failed (egress to cdn.playwright.dev or the unpack)" >&2
       exit 1
     fi

@@ -43,6 +43,9 @@ function isSized(classAttr) {
   return SIZED_RE.test(classAttr) || FIXED_BOX_RE.test(classAttr);
 }
 
+/** A link whose label may be shorter than 24px needs both dimensions. */
+const bothSized = (cls) => /\bmin-h-(?:6|11)\b/.test(cls) && /\bmin-w-(?:6|11)\b/.test(cls);
+
 describe('tap-targets helper — control pair', () => {
   it('positive control: a className carrying min-h-6 is sized', () => {
     assert.equal(isSized('inline-flex items-center min-h-6 text-sm text-muted'), true);
@@ -132,6 +135,10 @@ describe('Footer.tsx — footer link list', () => {
     const m = src.match(/const FOOT_LINK = "([^"]+)";/);
     assert.ok(m, 'FOOT_LINK constant not found in Footer.tsx');
     assert.equal(isSized(m[1]), true, `FOOT_LINK = "${m[1]}"`);
+    // A short label needs the width too: "CLI" measured 21x24 on gatetest.io (2026-11-30).
+    const nav = read(path.join(APP, 'components', 'Navbar.tsx')).match(/const LINK = "([^"]+)";/)[1];
+    for (const cls of [m[1], nav]) assert.ok(bothSized(cls), cls);
+    assert.equal(bothSized(m[1].replace(' min-w-6', '')), false, 'control: the 21x24 class string fails');
     const bare = (src.match(/text-sm text-muted hover:text-foreground transition-colors/g) || []).length;
     assert.equal(bare, 1, 'the class string appears once, in the constant');
     // Every plain-string className on an anchor or Link is itself sized; the rest go through FOOT_LINK.

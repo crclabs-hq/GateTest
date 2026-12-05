@@ -1,4 +1,7 @@
 'use strict';
+// The fixture's positive control is a real blocking finding from a rule with no judged evidence yet. Since the
+// grace ended (2026-11-29) such a rule is advisory, so this file pins standing OFF (=0) to keep the blocking path.
+process.env.GATETEST_ENFORCE_STANDING = '0';
 
 /**
  * The hosted path end to end: the loader's coverage fact -> runFullEngine -> the engine's summary ->

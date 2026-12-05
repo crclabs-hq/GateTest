@@ -18,7 +18,7 @@ import "./mega-nav.css";
  * part-way through signing in or paying is not shown the sister-product
  * banner (onboarding audit 05-synthesis.md §2 and PR 6).
  */
-const FOOT_LINK = "inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground transition-colors";
+const FOOT_LINK = "inline-flex items-center min-h-6 min-w-6 text-sm text-muted hover:text-foreground transition-colors";
 
 /** Every legal page, kept whole: a footer that drops one is a defect. */
 const LEGAL: ReadonlyArray<{ label: string; href: string }> = [
