@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const DockerfileModule = require('../src/modules/dockerfile');
+const { splitShellSegments } = require('../src/core/dockerfile-hygiene');
 const { ruleIdentity } = require('../src/core/rule-identity');
 
 const ROOT = path.join(__dirname, '..');
@@ -134,5 +135,20 @@ describe('P2.1ad Wave 30 — Container & CI standing expansion + Dockerfile FP f
     assert.equal((await scanDockerfile('FROM node:20-alpine\nRUN npm install | tee install.log\nUSER app\n')).includes('dockerfile:npm-dev-in-image'), true);
     // Valid ordered cleanup and explicit runtime pkg with redirection stay quiet
     assert.equal((await scanDockerfile('FROM node:20-alpine\nRUN npm install && rm -rf node_modules\nRUN npm install express > /dev/null 2>&1\nUSER app\n')).includes('dockerfile:npm-dev-in-image'), false);
+  });
+
+  it('splitShellSegments uses canonical shell masking for quotes, comments, escapes, and command substitutions', () => {
+    assert.deepEqual(
+      splitShellSegments('echo "a && b; c | d # kept" && rm -rf /var/lib/apt/lists/ # trailing comment'),
+      ['echo "a && b; c | d # kept"', 'rm -rf /var/lib/apt/lists/'],
+    );
+    assert.deepEqual(
+      splitShellSegments('FOO="$(a && b)" && find /var/lib/apt/lists -exec rm {} \\; |& tee log'),
+      ['FOO="$(a && b)"', 'find /var/lib/apt/lists -exec rm {} \\;', 'tee log'],
+    );
+    assert.deepEqual(
+      splitShellSegments("apt-get install -y 'pkg;foo' # rm -rf /var/lib/apt/lists/*\nrm -rf /var/lib/apt/lists/*"),
+      ["apt-get install -y 'pkg;foo'", 'rm -rf /var/lib/apt/lists/*'],
+    );
   });
 });

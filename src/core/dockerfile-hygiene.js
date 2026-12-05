@@ -8,6 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const { tokenizeArgs, interpolateVars } = require('./ast-dockerfile');
+const { stripShellLiterals, literalKindAt } = require('./source-strip');
 
 const TRUTHY_ENV_RE = /^(?:1|true|yes|on)$/i;
 const APT_LISTS_CLEANUP_RE = /\brm\s+(?:-[a-zA-Z]+\s+)*(?:--\s+)?(?:[^\n;&|]*\s)?\/var\/lib\/apt\/lists\b|\bfind\s+\/var\/lib\/apt\/lists\b[^;&|\n]*-delete\b/;
@@ -26,33 +27,46 @@ function hasCacheMountFor(inst, targetRe) {
     f.name === 'mount' && typeof f.value === 'string' && /(?:^|,)type=cache(?:,|$)/.test(f.value) && targetRe.test(f.value)));
 }
 
+function shellCommentStart(rawLine, maskedLine) {
+  if (!rawLine.includes('#')) return rawLine.length;
+  const rawLines = [rawLine];
+  const maskedLines = [maskedLine];
+  for (let i = rawLine.indexOf('#'); i !== -1; i = rawLine.indexOf('#', i + 1)) {
+    const kind = literalKindAt(rawLines, maskedLines, 0, i);
+    if (kind !== 'code' && kind !== 'string') return i;
+  }
+  return rawLine.length;
+}
+
 function splitShellSegments(line) {
   const segs = [];
-  let cur = '';
-  let quote = null;
-  let esc = false;
-  const flush = () => { const t = cur.trim(); if (t) segs.push(t); cur = ''; };
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (esc) { cur += ch; esc = false; continue; }
-    if (ch === '\\' && quote !== "'") { cur += ch; esc = true; continue; }
-    if (quote) { cur += ch; if (ch === quote) quote = null; continue; }
-    if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue; }
-    if (ch === '#' && (cur === '' || /[\s;(]/.test(cur[cur.length - 1]))) {
-      while (i < line.length && line[i] !== '\n') i += 1;
-      flush();
-      continue;
+  for (const rawLine of String(line || '').split(/\r?\n/)) {
+    if (!rawLine) continue;
+    const masked = stripShellLiterals(rawLine);
+    const end = shellCommentStart(rawLine, masked);
+    let from = 0;
+    let cmdSubDepth = 0;
+    const flush = (to) => { const t = rawLine.slice(from, to).trim(); if (t) segs.push(t); };
+    for (let i = 0; i < end; i += 1) {
+      const ch = masked[i];
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === '$' && masked[i + 1] === '(') { cmdSubDepth += 1; i += 1; continue; }
+      if (cmdSubDepth > 0) {
+        if (ch === '(') cmdSubDepth += 1;
+        else if (ch === ')') cmdSubDepth -= 1;
+        continue;
+      }
+      if (ch === ';') { flush(i); from = i + 1; continue; }
+      if (ch === '|') {
+        flush(i);
+        if (masked[i + 1] === '|' || masked[i + 1] === '&') i += 1;
+        from = i + 1;
+        continue;
+      }
+      if (ch === '&' && masked[i + 1] === '&') { flush(i); i += 1; from = i + 1; }
     }
-    if (ch === '\n' || ch === ';') { flush(); continue; }
-    if (ch === '|') {
-      if (line[i + 1] === '|' || line[i + 1] === '&') i += 1;
-      flush();
-      continue;
-    }
-    if (ch === '&' && line[i + 1] === '&') { i += 1; flush(); continue; }
-    cur += ch;
+    flush(end);
   }
-  flush();
   return segs;
 }
 
