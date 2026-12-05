@@ -55,8 +55,8 @@ const SOURCE_EXTS = new Set([
 ]);
 
 
-// Request-taint sources (narrow) and recognised regex-escaping helpers (anchored to full expression).
-const TAINT_RE = /\b(?:req|request|ctx|event|input|body|query|params?|headers?|cookies?|userInput|rawInput|user[A-Za-z]*)(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])*\b/;
+// Request-taint sources (request receiver or explicit user-input identifier — never bare `body`/`param`/`cookie`/`event`) and regex-escape helpers.
+const TAINT_RE = /\b(?:(?:req|request|ctx|event)\s*\??\.\s*(?:request\s*\??\.\s*)?(?:body|query|params|payload|headers|cookies|signedCookies|url|originalUrl|queryStringParameters|multiValueQueryStringParameters|pathParameters)|userInput|rawInput|user(?:Pattern|Query|Regex|RegExp|Search|Filter|Term|Text|String|Value|Data|Param|Params|Arg|Args|Field|Expr|Expression|Keyword|Word))\b(?:\s*\??\.\s*[A-Za-z_$][\w$]*|\s*\[[^\]]+\])*/;
 const SAFE_REGEX_ESCAPE_RE = /^(?:(?:[A-Za-z_$][\w$]*\.)*(?:escapeRegExp|escapeRegex|escapeStringRegexp|escapeRe|regExpEscape)|RegExp\.escape)\s*\(/i;
 
 // ---- Shape-based catastrophic-regex patterns ------------------------
