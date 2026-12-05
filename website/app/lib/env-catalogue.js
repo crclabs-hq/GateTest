@@ -81,6 +81,7 @@ const IMPORTANT = [
 
 // Purely optional integrations.
 const OPTIONAL = [
+  "GATETEST_ENGINE_RESCAN", "GATETEST_ENGINE_FIX_RESCANS",
   "GATETEST_APP_TRUST", "GATETEST_APP_TRUSTED_REPOS", "GATETEST_APP_GIT_BASE",
   "GATETEST_CONSOLE",
   "SLACK_WEBHOOK_URL",
@@ -139,6 +140,8 @@ const OPTIONAL = [
 // object: `SOME_SECRET: "text"` reads as a hardcoded credential to the
 // secrets module (and to every other scanner a customer runs on this repo).
 const OPTIONAL_WHY_LIST = [
+  { name: "GATETEST_ENGINE_RESCAN", why: "set to 1 to enable ADR-026 engine-fix rescans on open PR heads after a new engine release; defaults off (dark Stage 1)" },
+  { name: "GATETEST_ENGINE_FIX_RESCANS", why: "compatibility flag alias for GATETEST_ENGINE_RESCAN (ADR-026 Stage 1 engine-fix rescans); defaults off" },
   { name: "GATETEST_APP_TRUST", why: "set to trusted to run EVERY repository's scan unsandboxed on the hosted GitHub App server (src/app-server.js); unset, every repository is UNTRUSTED and sandboxed, the safe default" },
   { name: "GATETEST_APP_TRUSTED_REPOS", why: "comma-separated owner/name list the hosted GitHub App server runs unsandboxed; unset, no repository is trusted (src/app-server.js)" },
   { name: "GATETEST_APP_GIT_BASE", why: "git host base URL the hosted GitHub App server clones from; unset keeps https://github.com (src/app-server.js)" },
