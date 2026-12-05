@@ -116,6 +116,7 @@ const STANDARD_FIELDS_6 = [
   { name: 'second', min: 0, max: 59 },
   ...STANDARD_FIELDS_5,
 ];
+const CRON_WORDS = new Set([...Object.keys(MONTH_NAMES), ...Object.keys(DOW_NAMES), 'l', 'w', 'lw']);
 
 // ---- Module harvest regexes ----
 
@@ -229,7 +230,7 @@ class CronExpressionModule extends BaseModule {
       // line-scan is enough for 99% of real cases.
       for (let i = 0; i < lines.length; i += 1) {
         const m1 = lines[i].match(YAML_CRON_RE);
-        if (m1) {
+        if (m1 && (TEMPLATED_RE.test(m1[2]) || /[*/\d@]/.test(m1[2]))) {
           found.push({ expr: m1[2].trim(), line: i + 1 });
           continue;
         }
@@ -242,7 +243,8 @@ class CronExpressionModule extends BaseModule {
     }
 
     if (JSON_EXTS.has(ext)) {
-      // vercel.json: { "crons": [ { "path": ..., "schedule": "..." } ] }
+      // vercel.json only — avoids false-positives on i18n/data JSON keys named "schedule"
+      if (path.basename(rel).toLowerCase() !== 'vercel.json') return found;
       for (let i = 0; i < lines.length; i += 1) {
         const m = lines[i].match(VERCEL_CRON_RE);
         if (m) found.push({ expr: m[1], line: i + 1 });
@@ -294,9 +296,8 @@ class CronExpressionModule extends BaseModule {
     if (parts.length < 3 || parts.length > 7) return false;
     const FIELD_RE = /^[\d*/,\-?LW#A-Za-z]+$/;
     if (!parts.every((p) => FIELD_RE.test(p))) return false;
-    // Require at least one `*` or digit-or-slash token to
-    // distinguish "sentence fragment" from cron. (`"hello world foo"`
-    // shouldn't look like cron.)
+    // Reject English phrases like "in 4 minutes": alphabetic words must be cron keywords.
+    if (parts.some((p) => (p.match(/[A-Za-z]+/g) || []).some((w) => !CRON_WORDS.has(w.toLowerCase())))) return false;
     return parts.some((p) => /[*/\d]/.test(p));
   }
 

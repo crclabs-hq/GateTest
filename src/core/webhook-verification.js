@@ -27,8 +27,8 @@
 
 const { BudgetExceeded, charge, makeFlow, skipWs, exitsStrict, chainExits, headerReads, signatureHeaderRead, sortedSigReads, hasRead, fileInfo, helperBody, collectTries, verifiedEnd, mergeRanges, within, SIG_NAME_RE } = require('./webhook-flow');
 
-const THROWING = String.raw`(?:constructEvent(?:Async)?|verifyHeader|webhooks?\s*\.\s*verify|wh\s*\.\s*verify|svix\w{0,20}\s*\.\s*verify|(?:assert|ensure|require)[\w$]{0,30}(?:sig|signature|hmac|webhook)[\w$]{0,20}|verify[\w$]{0,20}OrThrow)`;
-const NAMED = String.raw`(?:verify\w{0,30}Signature|validate\w{0,30}Signature|isValid\w{0,30}Signature|checkSignature|timingSafeEqual|verifySlack\w{0,30}|verifyGithub\w{0,30}|verifyShopify\w{0,30}|validateRequest|verifyRequest|isFrom[A-Z]\w{0,30})`;
+const THROWING = String.raw`(?:constructEvent(?:Async)?|verifyHeader|jwtVerify|webhooks?\s*\.\s*verify|wh\s*\.\s*verify|svix\w{0,20}\s*\.\s*verify|(?:assert|ensure|require)[\w$]{0,30}(?:sig|signature|hmac|webhook)[\w$]{0,20}|verify[\w$]{0,20}OrThrow)`;
+const NAMED = String.raw`(?:verify\w{0,30}Signature|validate\w{0,30}Signature|isValid\w{0,30}Signature|isXHubValid|checkSignature|timingSafeEqual|verifySlack\w{0,30}|verifyGithub\w{0,30}|verifyShopify\w{0,30}|validateRequest|verifyRequest|isFrom[A-Z]\w{0,30})`;
 const CUSTOM = String.raw`(?:(?:verify|validate|check|isValid|assert)[\w$]{0,40}(?:sig|signature|hmac|webhook)|(?:sig|signature|hmac|webhook)[\w$]{0,30}(?:valid|verif|check))[\w$]{0,30}`;
 const CALL_RE = new RegExp(String.raw`\b(?:${THROWING}|${NAMED}|${CUSTOM})\s*\(`, 'gi');
 const THROWING_RE = new RegExp(String.raw`\b${THROWING}\s*\(`, 'gi');
@@ -43,7 +43,7 @@ const BODY_USE_RE = /\b(?:req|request)\s*\.\s*body\s*(?:\.\s*([A-Za-z_$][\w$]*)|
 const BODY_SRC = String.raw`(?:await\s+)?\(?\s*(?:(?:req|request)\s*\.\s*body|ctx\s*\.\s*request\s*\.\s*body|(?:req|request|c\s*\.\s*req)\s*\.\s*(?:json|text)\s*\(\s*\)|JSON\s*\.\s*parse\s*\(\s*(?:(?:req|request)\s*\.\s*)?\w*(?:rawBody|[Rr]aw|[Bb]ody)\w*\s*\))\)?(?!\s*[.\[])`;
 const BODY_DECL_RE = new RegExp(String.raw`\b(?:const|let|var)\s+(?:([A-Za-z_$][\w$]*)|\{([^}]*)\})\s*(?::[^=;\n]{0,60})?=\s*${BODY_SRC}`, 'g');
 const AUTH_CALL_RE = /\b(?:is(?:Local\w*|Auth\w*)|authenticate\w*|authorize\w*|verify(?:Token|Auth|Jwt|Bearer)\w*|checkAuth\w*|require(?:Auth|Login|Admin)\w*)\s*\(/;
-const AUTH_MIDDLEWARE_RE = /\b(?:require|ensure|verify|authenticate|authorize|auth|protect|guard|login|session|jwt|bearer|apikey|token)\w*|signature|hmac|webhook/i;
+const AUTH_MIDDLEWARE_RE = /\b(?:require|ensure|verify|verifier|authenticate|authorize|auth|protect|guard|login|session|jwt|bearer|apikey|token)\w*|\b(?:check|validate|assert)\w*(?:auth|admin|token|key|session|jwt)\w*|lineMiddleware|twilio\s*\.\s*webhook|signature|hmac|webhook/i;
 const SIG_IDENT_RE = /^\w*(?:sig|signature|digest|hmac|mac|expected|provided|token|secret|apikey|key)\w*$/i;
 const SIG_TOKEN_RE = /\b\w*(?:sig|signature|digest|hmac)\w*\b/i;
 const NOT_REQUEST_RE = /(?<![\w$.])(?![A-Z][A-Z0-9_]*\b)(?!(?:true|false|null|undefined|process|void|new|Buffer|String|JSON|Number|Object|Array|Date|Math|crypto)\b)[A-Za-z_$][\w$]*/;
@@ -192,8 +192,23 @@ function bodyUses(c) {
   if (decls.length) {
     const from = new Map();
     for (const d of decls) for (const x of d.names) if (!from.has(x)) from.set(x, d.to);
+    // Pure serialization of a body alias (Clerk/Svix `const body = JSON.stringify(payload)`)
+    // and console.* diagnostic logging before verification are not business-logic uses.
+    const serSpans = [];
+    for (const m of t.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]{0,60})?=\s*JSON\s*\.\s*stringify\s*\(\s*([A-Za-z_$][\w$]*)\s*\)/g)) {
+      if (from.has(m[2]) && m.index >= from.get(m[2])) {
+        serSpans.push([m.index, m.index + m[0].length]);
+        if (!from.has(m[1])) from.set(m[1], m.index + m[0].length);
+      }
+    }
+    for (const m of t.matchAll(/\bconsole\s*\.\s*(?:log|info|debug|warn|error)\s*\(/g)) {
+      const open = m.index + m[0].length - 1;
+      if (c.match[open] > open) serSpans.push([open, c.match[open] + 1]);
+    }
     charge(c, t.length);
-    for (const m of t.matchAll(/(?<![\w$.])[A-Za-z_$][\w$]*/g)) if (from.has(m[0]) && m.index >= from.get(m[0])) uses.push(m.index);
+    for (const m of t.matchAll(/(?<![\w$.])[A-Za-z_$][\w$]*/g)) {
+      if (from.has(m[0]) && m.index >= from.get(m[0]) && !serSpans.some(([a, b]) => m.index >= a && m.index < b)) uses.push(m.index);
+    }
   }
   return uses;
 }
