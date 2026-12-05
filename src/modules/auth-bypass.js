@@ -801,7 +801,7 @@ function resultEnforced(tail, v) {
     const elseM = /^\s*else\b\s*/.exec(tail.slice(afterBody, afterBody + 60));
     if (exits(body) || (elseM && exits(consequentAt(tail, afterBody + elseM[0].length)))) return true;
   }
-  return returnsInstanceofTernary(tail, v);
+  return returnsInstanceofTernary(stripStringsAndComments(tail), v);
 }
 
 /**
@@ -1171,10 +1171,18 @@ function makeGuardClassifier(projectRoot, files) {
       const body = def ? bodiesOf(def.file, def.text).get(def.name) : undefined;
       return body === undefined ? null : { file: def.file, text: def.text, name: def.name, body };
     };
-    kindOf.isSync = (name) => {
-      const def = defIn(file, content, name);
-      return def !== null && isSyncDefinition(def.text, def.name, def.body);
+    const isSyncFrom = (f, text, name, seen = new Set()) => {
+      const def = defIn(f, text, name);
+      if (!def) return false;
+      const key = `${def.file}#${def.name}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      const ok = isSyncDefinition(stripStringsAndComments(def.text), def.name, stripStringsAndComments(def.body),
+        (callee) => isSyncFrom(def.file, def.text, callee, seen));
+      seen.delete(key);
+      return ok;
     };
+    kindOf.isSync = (name) => isSyncFrom(file, content, name);
     return kindOf;
   };
 }

@@ -76,23 +76,28 @@ describe('authBypass (#30980): requireOwner early Response-return guards (QUIET)
     });
     assert.equal(syncLocal.length, 0, JSON.stringify(syncLocal));
   });
+
+  it('QUIET 6: multi-line const owner =\\n await requireOwner(req) + valid negated ternary with object literal', async () => {
+    const multiline = await scan({ 'tsconfig.json': TSCONFIG, 'src/lib/owner.ts': GATE_RESP,
+      [ROUTE]: post('import { requireOwner } from "@/lib/owner";', ['  const owner =', '    await requireOwner(req);', '  if (owner instanceof Response) return owner;', '  await db.sites.update({ where: { ownerId: owner.id } });']) });
+    assert.equal(multiline.length, 0, JSON.stringify(multiline));
+    const negTernary = await scan({ 'tsconfig.json': TSCONFIG, 'src/lib/owner.ts': GATE_RESP,
+      [ROUTE]: 'import { requireOwner } from "@/lib/owner";\nexport async function POST(req: Request) {\n  const owner = await requireOwner(req);\n  return !(owner instanceof Response) ? Response.json({ owner: owner }) : owner;\n}\n' });
+    assert.equal(negTernary.length, 0, JSON.stringify(negTernary));
+  });
 });
 
 describe('authBypass (#30980): unguarded, passive-decoder, and ignored-verdict controls (FIRES)', () => {
+  const assertFires = (f, msg) => { assert.equal(f.length, 1, msg); assert.equal(f[0].meta.severity, 'error'); };
+
   it('FIRES 1: identical POST DB mutation with no auth guard (plain and braced-return arrow) still blocks', async () => {
-    const plain = await scan({ [ROUTE]: post('', ['  const p = await req.json();', '  await db.sites.update({ where: { id: p.id } });']) });
-    assert.equal(plain.length, 1);
-    assert.equal(plain[0].meta.severity, 'error');
-    const arrow = await scan({ [ROUTE]: 'export const POST = async (req: Request): Promise<{ ok: boolean } | Response> => {\n  await db.sites.deleteMany({});\n  return Response.json({ ok: true });\n};\n' });
-    assert.equal(arrow.length, 1);
-    assert.equal(arrow[0].meta.severity, 'error');
+    assertFires(await scan({ [ROUTE]: post('', ['  const p = await req.json();', '  await db.sites.update({ where: { id: p.id } });']) }));
+    assertFires(await scan({ [ROUTE]: 'export const POST = async (req: Request): Promise<{ ok: boolean } | Response> => {\n  await db.sites.deleteMany({});\n  return Response.json({ ok: true });\n};\n' }));
   });
 
   it('FIRES 2: passive decodeToken / parseToken / extractUser helpers still fire and block', async () => {
     for (const helper of ['decodeToken', 'parseToken', 'extractUser']) {
-      const f = await scan({ [ROUTE]: post(`import { ${helper} } from "@/lib/jwt";`, [`  const data = ${helper}(req);`, '  if (data instanceof Response) return data;', '  await db.sites.update({ where: { ownerId: data.sub } });']) });
-      assert.equal(f.length, 1, `${helper} must fire`);
-      assert.equal(f[0].meta.severity, 'error');
+      assertFires(await scan({ [ROUTE]: post(`import { ${helper} } from "@/lib/jwt";`, [`  const data = ${helper}(req);`, '  if (data instanceof Response) return data;', '  await db.sites.update({ where: { ownerId: data.sub } });']) }), `${helper} must fire`);
     }
   });
 
@@ -102,20 +107,51 @@ describe('authBypass (#30980): unguarded, passive-decoder, and ignored-verdict c
       [GATE_RESP, 'import { requireOwner } from "@/lib/owner"\nexport async function POST(req: Request) {\n  const owner = await requireOwner(req)\n  await db.sites.update({ data: { active: true } })\n  return Response.json({ ok: true })\n}\n'],
       [GATE_ARROW, post('import { requireOwner } from "@/lib/owner";', ['  const owner: { id: string } | Response = requireOwner(req);', '  await db.sites.update({ data: { active: true } });'])],
     ];
-    for (const [lib, src] of cases) {
-      const f = await scan({ 'tsconfig.json': TSCONFIG, 'src/lib/owner.ts': lib, [ROUTE]: src });
-      assert.equal(f.length, 1);
-      assert.equal(f[0].meta.severity, 'error');
-    }
+    for (const [lib, src] of cases) assertFires(await scan({ 'tsconfig.json': TSCONFIG, 'src/lib/owner.ts': lib, [ROUTE]: src }));
   });
 
   it('FIRES 4: async project-local gate called without await still fires (Promise is never instanceof Response)', async () => {
-    const f = await scan({
+    assertFires(await scan({
       'tsconfig.json': TSCONFIG, 'src/lib/owner.ts': GATE_RESP,
       'src/lib/site.ts': 'import { requireOwner } from "./owner";\nexport async function admitSite(req: Request) {\n  const o = await requireOwner(req);\n  if (o instanceof Response) return o;\n  return o;\n}\n',
       [ROUTE]: post('import { admitSite } from "@/lib/site";', ['  const owner = admitSite(req);', '  if (owner instanceof Response) return owner;', '  await db.sites.update({ data: { active: true } });']),
-    });
-    assert.equal(f.length, 1);
-    assert.equal(f[0].meta.severity, 'error');
+    }));
+  });
+
+  it('FIRES 5: single-line handler, try { ... }, same-line if () { ... }, and multi-line ignored requireOwner block', async () => {
+    const cases = [
+      'import { requireOwner } from "@/lib/owner";\nexport async function POST(req: Request) { const owner = await requireOwner(req); await db.sites.update({ data: { active: true } }); return Response.json({ ok: true }); }\n',
+      'import { requireOwner } from "@/lib/owner";\nexport async function POST(req: Request) { try { const owner = await requireOwner(req); await db.sites.update({ data: { active: true } }); } catch {} return Response.json({ ok: true }); }\n',
+      'import { requireOwner } from "@/lib/owner";\nexport async function POST(req: Request) {\n  if (debug) { log(); } const owner = await requireOwner(req);\n  await db.sites.update({ data: { active: true } });\n  return Response.json({ ok: true });\n}\n',
+      post('import { requireOwner } from "@/lib/owner";', ['  const owner =', '    await requireOwner(req);', '  await db.sites.update({ data: { active: true } });']),
+    ];
+    for (const src of cases) assertFires(await scan({ 'tsconfig.json': TSCONFIG, 'src/lib/owner.ts': GATE_RESP, [ROUTE]: src }), src);
+  });
+
+  it('FIRES 6: ternary with object-literal colon, nested ternary, or nested callback return cannot spoof check', async () => {
+    const cases = [
+      'return !(owner instanceof Response) ? Response.json({ owner: owner }) : Response.json({ ok: true });',
+      'return db.sites.deleteMany({ onDone: () => { return owner instanceof Response ? owner : null; } });',
+      'return !(owner instanceof Response) ? flag ? a : owner : Response.json({ ok: true });',
+    ];
+    for (const stmt of cases) {
+      const src = `import { requireOwner } from "@/lib/owner";\nexport async function POST(req: Request) {\n  const owner = await requireOwner(req);\n  ${stmt}\n}\n`;
+      assertFires(await scan({ 'tsconfig.json': TSCONFIG, 'src/lib/owner.ts': GATE_RESP, [ROUTE]: src }), stmt);
+    }
+  });
+
+  it('FIRES 7: commented sync sig, string paren default, or non-async wrapper returning async callee fails closed', async () => {
+    const routeNoAwait = post('import { admitSite } from "@/lib/site";', ['  const owner = admitSite(req);', '  if (owner instanceof Response) return owner;', '  await db.sites.update({ data: { active: true } });']);
+    const wrappers = [
+      [GATE_RESP, 'import { requireOwner } from "./owner";\n// function admitSite(req)\nexport async function admitSite(req: Request) {\n  const o = await requireOwner(req);\n  if (o instanceof Response) return o;\n  return o;\n}\n'],
+      [GATE_RESP, 'import { requireOwner } from "./owner";\nexport function admitSite(req: Request) {\n  return requireOwner(req);\n}\n'],
+      [GATE_NEXT, 'import { requireOwner } from "./owner";\nexport function admitSite(req: Request, tag = "a)b"): Promise<{ id: string } | Response> {\n  const o = requireOwner(req);\n  if (o instanceof Response) return o;\n  return o;\n}\n'],
+    ];
+    for (const [ownerLib, lib] of wrappers) {
+      assertFires(await scan({ 'tsconfig.json': TSCONFIG, 'src/lib/owner.ts': ownerLib, 'src/lib/site.ts': lib, [ROUTE]: routeNoAwait }), lib);
+    }
+    const routeWithAwait = post('import { admitSite } from "@/lib/site";', ['  const owner = await admitSite(req);', '  if (owner instanceof Response) return owner;', '  await db.sites.update({ data: { active: true } });']);
+    const quiet = await scan({ 'tsconfig.json': TSCONFIG, 'src/lib/owner.ts': GATE_RESP, 'src/lib/site.ts': wrappers[1][1], [ROUTE]: routeWithAwait });
+    assert.equal(quiet.length, 0, JSON.stringify(quiet));
   });
 });
