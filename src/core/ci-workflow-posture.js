@@ -20,7 +20,7 @@ const UNTRUSTED_HEAD_REF_RE = /\b(?:github\.event\.pull_request\.head\.(?:sha|re
 const UNTRUSTED_EXPR_RE = /\b(?:github\.event\.(?:issue\.(?:title|body)|pull_request\.(?:title|body)|comment\.body|head_commit\.message)|github\.head_ref)\b/;
 const CURL_PIPE_SH_RE = /\bcurl\b[^|\n]*\|\s*(?:sudo\s+)?(?:\/(?:usr\/)?bin\/(?:env\s+)?)?(?:ba|z|da|a)?sh\b/;
 const WGET_PIPE_SH_RE = /\bwget\b[^|\n]*(?:-O\s*-|--output-document(?:=|\s+)-|-[a-zA-Z]*O\s*-)[^|\n]*\|\s*(?:sudo\s+)?(?:\/(?:usr\/)?bin\/(?:env\s+)?)?(?:ba|z|da|a)?sh\b/;
-const WORKFLOW_DIRS = Object.freeze([['.github/workflows', 'github'], ['.forgejo/workflows', 'forgejo'], ['.merjax/workflows', 'merjax']]);
+const WORKFLOW_DIRS = Object.freeze([['.github/workflows', 'github'], ['.forgejo/workflows', 'forgejo'], ['.merjax/workflows', 'merjax'], ['.gluecron/workflows', 'gluecron']]); // retired-ok: legacy CI workflow directory still used on repo
 
 const defRule = (id, name, severity, title, remediation) => Object.freeze({ id, name, severity, title, remediation });
 const RULES = Object.freeze({

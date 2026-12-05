@@ -1362,14 +1362,12 @@ class GateTestRunner extends EventEmitter {
 
     try {
       // Pass diff-mode context and shared single-pass caches to module
-      const moduleConfig = Object.create(this.config);
-      moduleConfig._runnerOptions = this.options;
-      moduleConfig._sourceCache = this._sourceCache;
-      moduleConfig._parseIndex = this._parseIndex;
-      moduleConfig._plannedModules = this._plannedModules;
-      moduleConfig._budgetDeferredModules = this._budgetDeferredModules;
-      // deployReadiness reads all prior results to compute the aggregate score
-      moduleConfig._allResults = this.results;
+      const moduleConfig = Object.assign(Object.create(this.config), {
+        _runnerOptions: this.options, _sourceCache: this._sourceCache,
+        _parseIndex: this._parseIndex, parseIndex: this._parseIndex,
+        _plannedModules: this._plannedModules, _budgetDeferredModules: this._budgetDeferredModules,
+        _allResults: this.results, // deployReadiness reads all prior results to compute the aggregate score
+      });
       // Incremental: pass file filter to normal modules (not alwaysRunList ones)
       if (this._incrementalMode && this._incrementalFileSet) {
         const incCfg = (this.config && this.config.config && this.config.config.incremental) || {};
