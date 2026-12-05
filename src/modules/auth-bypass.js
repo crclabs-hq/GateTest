@@ -848,8 +848,8 @@ function withoutInertGuards(text, guardKind = () => 'unresolved') {
   // requireActor(..)`) or discarded is inert unless the result is tested and the
   // failure branch exits. Shapes 1-2 already judge a guard named in an `if`.
   const callRe = /((?:await\s+)?([A-Za-z_$][\w$.]*)\s*\((?:[^()]|\([^()]*\))*\))([ \t]*;)?/g;
-  const pre = chars.join('');
-  while ((m = callRe.exec(pre)) !== null) {
+  const pre = chars.join(''); const maskedPre = stripStringsAndComments(pre);
+  while ((m = callRe.exec(maskedPre)) !== null) {
     // `resolve*Access` returns a level the handler branches on, not a verdict, so
     // the result need not gate the handler
     if (!isGuardName(m[2]) || /(?:^|\.)resolve\w*Access$/.test(m[2])) continue;
@@ -857,8 +857,8 @@ function withoutInertGuards(text, guardKind = () => 'unresolved') {
     // judged here; one that throws / redirects / returns a Response stops the
     // handler by itself, and one we cannot read keeps counting (not judged).
     if (guardKind(m[2]) !== 'verdict') continue;
-    if (!isStatementEndAfterCall(pre, m.index + m[0].length, Boolean(m[3]))) continue;
-    const prefix = boundVarPrefix(pre, m.index);
+    if (!isStatementEndAfterCall(maskedPre, m.index + m[0].length, Boolean(m[3]))) continue;
+    const prefix = boundVarPrefix(maskedPre, m.index);
     if (!prefix) continue;
     const tail = pre.slice(m.index + m[0].length);
     const enforced = resultEnforced(tail, prefix.name);
