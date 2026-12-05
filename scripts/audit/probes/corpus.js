@@ -13,12 +13,13 @@ const { forgeToken, FORGE } = require('../../../src/core/deploy-lag');
 
 const ID = 'corpus';
 const WORKFLOW = 'Precision corpus — Nightly';
+const WORKFLOW_FILE = 'precision.yml';
 const STALE_HOURS = 36;
 
 async function run(ctx) {
   const token = ctx.forgeToken === undefined ? forgeToken(ctx.env) : ctx.forgeToken;
   if (!token) return notChecked(ID, 'no forge token (MERJAX_PAT or the pull-deploy token file)');
-  const r = await ctx.getForge(`${ctx.forgeApi || FORGE}/actions/runs?per_page=100`, token);
+  const r = await ctx.getForge(`${ctx.forgeApi || FORGE}/actions/workflows/${encodeURIComponent(WORKFLOW_FILE)}/runs?per_page=20`, token);
   if (!r.ok) return notChecked(ID, `forge runs unreadable: ${r.error || `HTTP ${r.status}`}`.slice(0, 200));
   const runs = r.body && Array.isArray(r.body.workflow_runs) ? r.body.workflow_runs : null;
   if (!runs) return notChecked(ID, 'forge answered no workflow_runs array');
@@ -33,7 +34,7 @@ async function run(ctx) {
   if (!latest || ageH > STALE_HOURS) {
     return breach(ID, [{
       key: 'no-recent-run', severity: 'P1',
-      summary: latest ? `no completed corpus run in ${STALE_HOURS} h (latest ${Math.round(ageH)} h ago)` : `no completed "${WORKFLOW}" run in the last 100 workflow runs`,
+      summary: latest ? `no completed corpus run in ${STALE_HOURS} h (latest ${Math.round(ageH)} h ago)` : `no completed "${WORKFLOW}" run found in workflow ${WORKFLOW_FILE}`,
       evidence: { latestAt: latest ? new Date(latest.at).toISOString() : null },
     }], { threshold });
   }
@@ -47,4 +48,4 @@ async function run(ctx) {
   }], { value, threshold });
 }
 
-module.exports = { id: ID, area: 'precision', run, WORKFLOW, STALE_HOURS };
+module.exports = { id: ID, area: 'precision', run, WORKFLOW, WORKFLOW_FILE, STALE_HOURS };
