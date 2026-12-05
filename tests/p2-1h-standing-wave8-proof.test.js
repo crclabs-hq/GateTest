@@ -69,7 +69,6 @@ describe('P2.1h Wave 8 — JS/TS TLS server-vs-client control pairs (Doctrine #3
     assert.ok(hitsFn.includes('tls-security:js-reject-unauthorized'), 'client options inside createServer function handler must fire');
   });
 
-  // control-pair: tls-security:py-cert-none
   it('tls-security:py-cert-none stays quiet when CERT_NONE appears only in a trailing Python comment', async () => {
     const clean = "import urllib3\nhttp = urllib3.PoolManager(cert_reqs='CERT_REQUIRED')  # never cert_reqs='CERT_NONE'\n";
     const hits = await scanJs('safe_pool.py', clean);
