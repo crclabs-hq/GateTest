@@ -47,6 +47,17 @@ function isAuthVerifyCall(tokens, idx) {
 function stripPropDbPrepare(exprTokens) {
   const out = [];
   for (let i = 0; i < exprTokens.length; i += 1) {
+    if (exprTokens[i].type === 'var' && DB_RECEIVER_VARS.has(exprTokens[i].value)
+        && exprTokens[i + 1] && exprTokens[i + 1].value === '->'
+        && exprTokens[i + 2] && exprTokens[i + 2].type === 'ident'
+        && exprTokens[i + 2].value.toLowerCase() === 'prepare'
+        && exprTokens[i + 3] && exprTokens[i + 3].value === '(') {
+      const closeIdx = findMatchingDelim(exprTokens, i + 3, '(', ')');
+      const prepArgs = splitTopLevelArgs(exprTokens, i + 4, closeIdx);
+      out.push(...(prepArgs[0] || []));
+      i = closeIdx;
+      continue;
+    }
     if ((exprTokens[i].type === 'var' || exprTokens[i].type === 'ident')
         && exprTokens[i + 1] && exprTokens[i + 1].value === '->'
         && exprTokens[i + 2] && exprTokens[i + 2].type === 'ident'
