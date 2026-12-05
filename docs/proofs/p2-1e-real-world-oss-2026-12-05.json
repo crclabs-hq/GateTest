@@ -1,0 +1,790 @@
+{
+  "wave": "P2.1e",
+  "date": "2026-12-05",
+  "source": "real-world-oss-2026-12-05-wave5",
+  "methodology": "ADR-034 §3 real third-party public GitHub OSS sweep (zero overlap with holdout, real-world, P2.1, P2.1b, P2.1c, P2.1d; MAX_PER_REPO=5; FPs retained; hostile-audited against source context).",
+  "ruleFixes": [
+    "src/core/language-rules/go.js: exclude method calls (.http.ListenAndServe / zero-arg ListenAndServe()) from go:http-no-timeout (eliminated FP on iamkaroko/tx-processor)",
+    "src/core/language-rules/rust.js: accept case-insensitive // Safety:, opening-line unsafe { // SAFETY:, multi-line statement headers, and contiguous grouped unsafe lines in hasSafetyComment"
+  ],
+  "summary": {
+    "rust:unsafe-block": {
+      "tp": 274,
+      "fp": 2,
+      "n": 276,
+      "distinctRepos": 78
+    },
+    "go:http-no-timeout": {
+      "tp": 78,
+      "fp": 0,
+      "n": 78,
+      "distinctRepos": 39
+    }
+  },
+  "repositories": [
+    {
+      "id": "w5-001",
+      "repo": "abemedia/stagelint",
+      "url": "https://github.com/abemedia/stagelint",
+      "sha": "cd2babcd67eabc2cb2872ff2f343efcd93c738c4"
+    },
+    {
+      "id": "w5-002",
+      "repo": "yzfly/TokenCode",
+      "url": "https://github.com/yzfly/TokenCode",
+      "sha": "51c3f47c0c1ab3871313259ff5e898e1356b2934"
+    },
+    {
+      "id": "w5-003",
+      "repo": "vladkens/wavo",
+      "url": "https://github.com/vladkens/wavo",
+      "sha": "cd89e8b97489cecfb6cd26ace4e845e8f96fbb3d"
+    },
+    {
+      "id": "w5-004",
+      "repo": "seuros/dictator",
+      "url": "https://github.com/seuros/dictator",
+      "sha": "9c3840eaf9510de560b9bfa2c74fdb98c831f417"
+    },
+    {
+      "id": "w5-005",
+      "repo": "ultralytics/inference",
+      "url": "https://github.com/ultralytics/inference",
+      "sha": "a534d6b130679030eac4c81334fec1b2962638b4"
+    },
+    {
+      "id": "w5-006",
+      "repo": "rash-sh/rash",
+      "url": "https://github.com/rash-sh/rash",
+      "sha": "85d89ba76033f49d5864b82dc7bb13c3bab91c7d"
+    },
+    {
+      "id": "w5-007",
+      "repo": "hazemdawahi/fewer",
+      "url": "https://github.com/hazemdawahi/fewer",
+      "sha": "7dabbe5e5ade42c8370aa45a89a6ef0dcbbdef87"
+    },
+    {
+      "id": "w5-008",
+      "repo": "govctl-org/govctl",
+      "url": "https://github.com/govctl-org/govctl",
+      "sha": "631b4531dc47ec04a102dbb68fd821e1db34e853"
+    },
+    {
+      "id": "w5-009",
+      "repo": "Qovery/qovery-cli",
+      "url": "https://github.com/Qovery/qovery-cli",
+      "sha": "d0f43cd4dd4d793fd015cc95af564259ff37160e"
+    },
+    {
+      "id": "w5-010",
+      "repo": "polarours/hyprfetch",
+      "url": "https://github.com/polarours/hyprfetch",
+      "sha": "7b40681d22857c128570a66375e6d8d4909b7d78"
+    },
+    {
+      "id": "w5-011",
+      "repo": "M-Igashi/baken",
+      "url": "https://github.com/M-Igashi/baken",
+      "sha": "4bf17f4c70e7e3d8409f15d1738acc458449a8d9"
+    },
+    {
+      "id": "w5-012",
+      "repo": "cablehead/pai-sho",
+      "url": "https://github.com/cablehead/pai-sho",
+      "sha": "d9e5e2eeaf2824169c1abe4014a1314d4c613ab9"
+    },
+    {
+      "id": "w5-013",
+      "repo": "x3me/omacal",
+      "url": "https://github.com/x3me/omacal",
+      "sha": "230bb6d97d253098a0936493bec429a790fe6905"
+    },
+    {
+      "id": "w5-014",
+      "repo": "longbridge/longbridge-terminal",
+      "url": "https://github.com/longbridge/longbridge-terminal",
+      "sha": "ce098628224dd0c443b089853bb686ac6108dc1e"
+    },
+    {
+      "id": "w5-015",
+      "repo": "mkb79/audible-rs",
+      "url": "https://github.com/mkb79/audible-rs",
+      "sha": "733cc275136f429adda840dd4358931d696aec34"
+    },
+    {
+      "id": "w5-016",
+      "repo": "lablup/bssh",
+      "url": "https://github.com/lablup/bssh",
+      "sha": "b3650c5ad9fd7d8df371513fd1710c3082a89302"
+    },
+    {
+      "id": "w5-017",
+      "repo": "chanderlud/giga-grabber",
+      "url": "https://github.com/chanderlud/giga-grabber",
+      "sha": "1862c5df620cae3ab56d4d20d948da1679ebc58a"
+    },
+    {
+      "id": "w5-018",
+      "repo": "Sheernox/cedr",
+      "url": "https://github.com/Sheernox/cedr",
+      "sha": "98155877a37807717e358a0a9a8edc8599d8fea4"
+    },
+    {
+      "id": "w5-019",
+      "repo": "michidk/displayz",
+      "url": "https://github.com/michidk/displayz",
+      "sha": "c91dd64078ea8b64aa43dc785dc91b8a5c4d1eca"
+    },
+    {
+      "id": "w5-020",
+      "repo": "trailofbits/coop",
+      "url": "https://github.com/trailofbits/coop",
+      "sha": "499600a8850c73147350cef71e95f2eb58db0ddd"
+    },
+    {
+      "id": "w5-021",
+      "repo": "SandeepAi369/SearchWala",
+      "url": "https://github.com/SandeepAi369/SearchWala",
+      "sha": "1383329910818b9eda21df4060042cd6315306db"
+    },
+    {
+      "id": "w5-022",
+      "repo": "clement-tourriere/dbcrust",
+      "url": "https://github.com/clement-tourriere/dbcrust",
+      "sha": "c73c2c2c2645a77e099300f71ecf4c57d4159ee7"
+    },
+    {
+      "id": "w5-023",
+      "repo": "eternalMac/eternalMac",
+      "url": "https://github.com/eternalMac/eternalMac",
+      "sha": "4fa2520b0b22c834edebfc82b28668003c5c4e34"
+    },
+    {
+      "id": "w5-024",
+      "repo": "awslabs/dynein",
+      "url": "https://github.com/awslabs/dynein",
+      "sha": "17dfe9c4d4e008021eaf0a47386dfd6a95ddcbff"
+    },
+    {
+      "id": "w5-025",
+      "repo": "llmsecrets/llm-secrets",
+      "url": "https://github.com/llmsecrets/llm-secrets",
+      "sha": "4e1e55be75f0a6e87b5c62e40f4043ef5ec83d0c"
+    },
+    {
+      "id": "w5-026",
+      "repo": "yazeed/proc-cli",
+      "url": "https://github.com/yazeed/proc-cli",
+      "sha": "d00635abdf1654d04fd4c5b8e55c35a3e6b7761b"
+    },
+    {
+      "id": "w5-027",
+      "repo": "xfetch-cli/xfetch",
+      "url": "https://github.com/xfetch-cli/xfetch",
+      "sha": "072a5de9d5a15bf61b0e5c03f95ddd544bede8a6"
+    },
+    {
+      "id": "w5-028",
+      "repo": "cubic-vm/cubic",
+      "url": "https://github.com/cubic-vm/cubic",
+      "sha": "e6bbbcd4329ff2c7756ae5ba0c157660add0dbcc"
+    },
+    {
+      "id": "w5-029",
+      "repo": "elevenlabs/cli",
+      "url": "https://github.com/elevenlabs/cli",
+      "sha": "d49253be400748955afaa3cce0f9b3f974907742"
+    },
+    {
+      "id": "w5-030",
+      "repo": "akramcodez/oh-my-gigabytes",
+      "url": "https://github.com/akramcodez/oh-my-gigabytes",
+      "sha": "e7d2198c4c26ea308dc9c50c3cff6f337006bb92"
+    },
+    {
+      "id": "w5-031",
+      "repo": "brocode/fw",
+      "url": "https://github.com/brocode/fw",
+      "sha": "67a32381fa008b9982b5a7c7d3b71d277641003f"
+    },
+    {
+      "id": "w5-032",
+      "repo": "c410-f3r/wtx",
+      "url": "https://github.com/c410-f3r/wtx",
+      "sha": "5669ea9b00f5bf0f6b01f2fc79ba92c9d2197665"
+    },
+    {
+      "id": "w5-033",
+      "repo": "rezigned/upmd",
+      "url": "https://github.com/rezigned/upmd",
+      "sha": "769b5ef7d903df5db6545309d64876c139d44117"
+    },
+    {
+      "id": "w5-034",
+      "repo": "Kosthi/ipatool-rs",
+      "url": "https://github.com/Kosthi/ipatool-rs",
+      "sha": "b5a88291d83148f5bbc361ec21ff244f680c557e"
+    },
+    {
+      "id": "w5-035",
+      "repo": "oxibus/dbc-codegen",
+      "url": "https://github.com/oxibus/dbc-codegen",
+      "sha": "ce687b0c9810f71f67444bd62c101b53ee1731b9"
+    },
+    {
+      "id": "w5-036",
+      "repo": "coralogix/cx-cli",
+      "url": "https://github.com/coralogix/cx-cli",
+      "sha": "69d404b59054071fdf26bf1534dff34fffb20be5"
+    },
+    {
+      "id": "w5-037",
+      "repo": "runboubou/boubou",
+      "url": "https://github.com/runboubou/boubou",
+      "sha": "959fe2131d9cdb763ec4a7383bb054c285cbbcd4"
+    },
+    {
+      "id": "w5-038",
+      "repo": "ScienceGradient/shoal",
+      "url": "https://github.com/ScienceGradient/shoal",
+      "sha": "632747de9c03859d7f8b7bf7c787d3cfa2731f4d"
+    },
+    {
+      "id": "w5-039",
+      "repo": "tlipinski/rura",
+      "url": "https://github.com/tlipinski/rura",
+      "sha": "c2daade6e824e6e2440674ce04be4a4ce93d07c3"
+    },
+    {
+      "id": "w5-040",
+      "repo": "railwayapp/cli",
+      "url": "https://github.com/railwayapp/cli",
+      "sha": "0f17e71893c1916d92baf12fd537b013a1f7073c"
+    },
+    {
+      "id": "w5-041",
+      "repo": "dwim-sh/dwim",
+      "url": "https://github.com/dwim-sh/dwim",
+      "sha": "d3474b6bb77144344cccb043a2423187a8b0ef7a"
+    },
+    {
+      "id": "w5-042",
+      "repo": "snchimata/tokenfold",
+      "url": "https://github.com/snchimata/tokenfold",
+      "sha": "a06820e47af7dd905883e0303a14b0862a2b4508"
+    },
+    {
+      "id": "w5-043",
+      "repo": "schell/mogwai",
+      "url": "https://github.com/schell/mogwai",
+      "sha": "bf2f8f18fb5520342625bc31cc820b82d6e0b7c2"
+    },
+    {
+      "id": "w5-044",
+      "repo": "nbafrank/uvr",
+      "url": "https://github.com/nbafrank/uvr",
+      "sha": "26b3972e2e7f01b77a7c186d41fb2a3fda7c144c"
+    },
+    {
+      "id": "w5-045",
+      "repo": "hsivonen/encoding_rs",
+      "url": "https://github.com/hsivonen/encoding_rs",
+      "sha": "e89b7c3371bffe0c260c76a11f32b8a7b6adad4a"
+    },
+    {
+      "id": "w5-046",
+      "repo": "not-elm/bevy_cef",
+      "url": "https://github.com/not-elm/bevy_cef",
+      "sha": "1106f502be184575cafc4f9969adcaa880890c0a"
+    },
+    {
+      "id": "w5-047",
+      "repo": "chatnoir-eu/chatnoir-resiliparse",
+      "url": "https://github.com/chatnoir-eu/chatnoir-resiliparse",
+      "sha": "f99e0d32124c602d4b06eb1a49a30b227e7fa894"
+    },
+    {
+      "id": "w5-048",
+      "repo": "pubky/pubky-homeserver",
+      "url": "https://github.com/pubky/pubky-homeserver",
+      "sha": "c00a5cd51c5874e4994f482fb21607cea62572c1"
+    },
+    {
+      "id": "w5-049",
+      "repo": "zifeo/lade",
+      "url": "https://github.com/zifeo/lade",
+      "sha": "47a781e12fcafeef9528b6c8b8d6dea5664f0bf1"
+    },
+    {
+      "id": "w5-050",
+      "repo": "ohkami-rs/ohkami",
+      "url": "https://github.com/ohkami-rs/ohkami",
+      "sha": "0a3f6a8aaa97e7d472467fd6e000fe3660b8af33"
+    },
+    {
+      "id": "w5-051",
+      "repo": "summer-rs/summer-rs",
+      "url": "https://github.com/summer-rs/summer-rs",
+      "sha": "9485d3e9bb5d06ec9b6efab0090bb0392dd5d671"
+    },
+    {
+      "id": "w5-052",
+      "repo": "zion-sati/fui-rs",
+      "url": "https://github.com/zion-sati/fui-rs",
+      "sha": "dc4e075d7518108845f211bf5fbf3e46b77f6a6e"
+    },
+    {
+      "id": "w5-053",
+      "repo": "Chaython/Brave-Portable-Updater",
+      "url": "https://github.com/Chaython/Brave-Portable-Updater",
+      "sha": "89d18c3b2422bceacaf15bf688e954272fb506f2"
+    },
+    {
+      "id": "w5-054",
+      "repo": "inokawa/rust-editor",
+      "url": "https://github.com/inokawa/rust-editor",
+      "sha": "a8b26dc77937c29149597b4c6985de78a5039c65"
+    },
+    {
+      "id": "w5-055",
+      "repo": "KipData/KiteSQL",
+      "url": "https://github.com/KipData/KiteSQL",
+      "sha": "2ce67e6f998046262edf3cf95d792739e3b37377"
+    },
+    {
+      "id": "w5-056",
+      "repo": "madebyaris/native-cli-ai",
+      "url": "https://github.com/madebyaris/native-cli-ai",
+      "sha": "f5c5df0a13c9079bb94aef7e6bb682f0217847c2"
+    },
+    {
+      "id": "w5-057",
+      "repo": "ohkami-rs/uibeam",
+      "url": "https://github.com/ohkami-rs/uibeam",
+      "sha": "b4e38b9723843db5dd1c65183c648a3bb222758b"
+    },
+    {
+      "id": "w5-058",
+      "repo": "BersisSe/feather",
+      "url": "https://github.com/BersisSe/feather",
+      "sha": "be933414b741a27f5d67c64ecd492019cdfee9ca"
+    },
+    {
+      "id": "w5-059",
+      "repo": "levkk/rwf",
+      "url": "https://github.com/levkk/rwf",
+      "sha": "4e84b6d6fd3f86f5b00f845ca2f808aa3177e570"
+    },
+    {
+      "id": "w5-060",
+      "repo": "bamidev/browser-window",
+      "url": "https://github.com/bamidev/browser-window",
+      "sha": "a470d4f67ea3c075f3a3579d0b3f3f1ccb7fea08"
+    },
+    {
+      "id": "w5-061",
+      "repo": "w4/rgit",
+      "url": "https://github.com/w4/rgit",
+      "sha": "9224aa1a006acb6af6da8cfbee82278612bd05d0"
+    },
+    {
+      "id": "w5-062",
+      "repo": "Az107/HTeaPot",
+      "url": "https://github.com/Az107/HTeaPot",
+      "sha": "fce8ed990d881ff38482f21be8655a2765ef59fb"
+    },
+    {
+      "id": "w5-063",
+      "repo": "skerkour/kerkour.com",
+      "url": "https://github.com/skerkour/kerkour.com",
+      "sha": "64e9455e57bb00ffe9b57f46ce0d164c8d49907d"
+    },
+    {
+      "id": "w5-064",
+      "repo": "algoscienceacademy/RustUI",
+      "url": "https://github.com/algoscienceacademy/RustUI",
+      "sha": "26b39023ff60e986be3ecbeb708820b886eb1b82"
+    },
+    {
+      "id": "w5-065",
+      "repo": "connorskees/grass",
+      "url": "https://github.com/connorskees/grass",
+      "sha": "a58f10afc59f7881779c609b256e9bda2db4cb5d"
+    },
+    {
+      "id": "w5-066",
+      "repo": "ngyn-rs/ngyn",
+      "url": "https://github.com/ngyn-rs/ngyn",
+      "sha": "4f55f91c84a6669d2e59649705c15b879c48ed80"
+    },
+    {
+      "id": "w5-067",
+      "repo": "daxpedda/web-time",
+      "url": "https://github.com/daxpedda/web-time",
+      "sha": "b5e411b0908c4bd88befdc0aba21764f9e9f8745"
+    },
+    {
+      "id": "w5-068",
+      "repo": "tomaka/rouille",
+      "url": "https://github.com/tomaka/rouille",
+      "sha": "31f772c40007503d25e60e9aba77836a4273ec26"
+    },
+    {
+      "id": "w5-069",
+      "repo": "ChurchTao/Lanaya",
+      "url": "https://github.com/ChurchTao/Lanaya",
+      "sha": "77f9e12ff96eaf10b00adbbcfecd5a77c6ca0583"
+    },
+    {
+      "id": "w5-070",
+      "repo": "wngr/wasm-futures-executor",
+      "url": "https://github.com/wngr/wasm-futures-executor",
+      "sha": "c7a8b3eae174057721161c53b3bd984fc243b35e"
+    },
+    {
+      "id": "w5-071",
+      "repo": "manomayam/manas",
+      "url": "https://github.com/manomayam/manas",
+      "sha": "797f76b0df667bd957b3313044b7ac584cdfbaab"
+    },
+    {
+      "id": "w5-072",
+      "repo": "nidrs/nidrs",
+      "url": "https://github.com/nidrs/nidrs",
+      "sha": "8dc119cb4e4004dbeea6fc46817a59e3e4b546b4"
+    },
+    {
+      "id": "w5-073",
+      "repo": "koute/cargo-web",
+      "url": "https://github.com/koute/cargo-web",
+      "sha": "2ddd9bbb567b8d4893e923cba8ad03806d383d80"
+    },
+    {
+      "id": "w5-074",
+      "repo": "kajacx/wasm-bridge",
+      "url": "https://github.com/kajacx/wasm-bridge",
+      "sha": "6af0a5428992bcc00867d844b70440291eae83f3"
+    },
+    {
+      "id": "w5-075",
+      "repo": "L1nkZ/rpatchur",
+      "url": "https://github.com/L1nkZ/rpatchur",
+      "sha": "21a548277189fecf1c24f61565337158c4ab19a9"
+    },
+    {
+      "id": "w5-076",
+      "repo": "Hexilee/roa",
+      "url": "https://github.com/Hexilee/roa",
+      "sha": "979d9783b9cafd5c4b4caa60255390547c41034b"
+    },
+    {
+      "id": "w5-077",
+      "repo": "lmt-swallow/puppy-browser",
+      "url": "https://github.com/lmt-swallow/puppy-browser",
+      "sha": "e6746a87cfc74f46ffafaf7a7cc8e8fdd96757d3"
+    },
+    {
+      "id": "w5-078",
+      "repo": "vinted/rest-dhcpd",
+      "url": "https://github.com/vinted/rest-dhcpd",
+      "sha": "e7c0e155f2c72b20356f440373d78a38ca3bd3e2"
+    },
+    {
+      "id": "w5-079",
+      "repo": "rkeplin/bible-go-api",
+      "url": "https://github.com/rkeplin/bible-go-api",
+      "sha": "84cd2593f6b0efc28ccd4e631d73068087d04bd1"
+    },
+    {
+      "id": "w5-080",
+      "repo": "dolanor/rip",
+      "url": "https://github.com/dolanor/rip",
+      "sha": "11e516efcc2b08ce8bef076dfae92288ca41068f"
+    },
+    {
+      "id": "w5-081",
+      "repo": "xvxx/vial",
+      "url": "https://github.com/xvxx/vial",
+      "sha": "120907e937323b52fb997724ad70a4cfc9326a87"
+    },
+    {
+      "id": "w5-082",
+      "repo": "jakecoffman/crud",
+      "url": "https://github.com/jakecoffman/crud",
+      "sha": "9f37969f7d097bf79ad57cd014abbe380d307535"
+    },
+    {
+      "id": "w5-083",
+      "repo": "amir-the-h/okex",
+      "url": "https://github.com/amir-the-h/okex",
+      "sha": "1f0fb1182c91324735d8711ca5ff3fa8533853b9"
+    },
+    {
+      "id": "w5-084",
+      "repo": "rs/rest-layer",
+      "url": "https://github.com/rs/rest-layer",
+      "sha": "19f124dac0389db221c0a9bc5e7224fa7079888b"
+    },
+    {
+      "id": "w5-085",
+      "repo": "swaggest/rest",
+      "url": "https://github.com/swaggest/rest",
+      "sha": "7ab8be3e017f30a9af731d749fb3bef08d121b1d"
+    },
+    {
+      "id": "w5-086",
+      "repo": "hvuhsg/GoAPI",
+      "url": "https://github.com/hvuhsg/GoAPI",
+      "sha": "506a3cc4d37ddd2cc03abefd62a3867dc372b721"
+    },
+    {
+      "id": "w5-087",
+      "repo": "jirenius/go-res",
+      "url": "https://github.com/jirenius/go-res",
+      "sha": "cb6d0567f61c128bcb0269cfd79f773274fd1c0f"
+    },
+    {
+      "id": "w5-088",
+      "repo": "anxkhn/StoHexGo",
+      "url": "https://github.com/anxkhn/StoHexGo",
+      "sha": "9660e17260fc5119906697fbad68ca1bd1e07ae9"
+    },
+    {
+      "id": "w5-089",
+      "repo": "dbunt1tled/go-api",
+      "url": "https://github.com/dbunt1tled/go-api",
+      "sha": "f93e0d5ba95bc60687dcfbddfe6a34bc875f43bf"
+    },
+    {
+      "id": "w5-090",
+      "repo": "mactsouk/mGo4th",
+      "url": "https://github.com/mactsouk/mGo4th",
+      "sha": "7cd06c2d7f9800355153a5915144bc7c469abdf9"
+    },
+    {
+      "id": "w5-091",
+      "repo": "rchakode/hugo-mx-gateway",
+      "url": "https://github.com/rchakode/hugo-mx-gateway",
+      "sha": "ad8b1db554993b1ab7fbc7d8c63b9c74b639d1ec"
+    },
+    {
+      "id": "w5-092",
+      "repo": "mingrammer/go-todo-rest-api-example",
+      "url": "https://github.com/mingrammer/go-todo-rest-api-example",
+      "sha": "ae46b4d42804fdc62d532d3ab7e97b5ea98999f3"
+    },
+    {
+      "id": "w5-093",
+      "repo": "a8m/rql",
+      "url": "https://github.com/a8m/rql",
+      "sha": "cd8b893ef75d6de59da274fbaa2f0fca5a4ffd8f"
+    },
+    {
+      "id": "w5-094",
+      "repo": "hellofresh/health-go",
+      "url": "https://github.com/hellofresh/health-go",
+      "sha": "37038df068e567206ec445d57bf59c1a6a9577fd"
+    },
+    {
+      "id": "w5-095",
+      "repo": "as-a-service/meme",
+      "url": "https://github.com/as-a-service/meme",
+      "sha": "f9340c55d3d825d7a061368dfea13adc6cd7a088"
+    },
+    {
+      "id": "w5-096",
+      "repo": "AleksK1NG/Go-Clean-Architecture-REST-API",
+      "url": "https://github.com/AleksK1NG/Go-Clean-Architecture-REST-API",
+      "sha": "4ffdf6a3d5cbc0a766c9849a5564ec32027b83e9"
+    },
+    {
+      "id": "w5-097",
+      "repo": "bricks-cloud/BricksLLM",
+      "url": "https://github.com/bricks-cloud/BricksLLM",
+      "sha": "c7d80a62c2de95733c1e6c95a4eaedc50afaad75"
+    },
+    {
+      "id": "w5-098",
+      "repo": "carousell/Orion",
+      "url": "https://github.com/carousell/Orion",
+      "sha": "ecd21106d4df108014bd7fc5e051f971fcd81d9c"
+    },
+    {
+      "id": "w5-099",
+      "repo": "alexliesenfeld/health",
+      "url": "https://github.com/alexliesenfeld/health",
+      "sha": "10af2e791738bdea6904675911ff8a84264716da"
+    },
+    {
+      "id": "w5-100",
+      "repo": "mat/besticon",
+      "url": "https://github.com/mat/besticon",
+      "sha": "7d61843cb3c6bf6d3351d73b854d37d7d3f2cae6"
+    },
+    {
+      "id": "w5-101",
+      "repo": "apache/servicecomb-mesher",
+      "url": "https://github.com/apache/servicecomb-mesher",
+      "sha": "f35f82e6cc8f837314db1b551e2578669ffdd249"
+    },
+    {
+      "id": "w5-102",
+      "repo": "dpouris/goster",
+      "url": "https://github.com/dpouris/goster",
+      "sha": "2d8c7ca2f7f688f96ed2f6a178b7f2f66b079142"
+    },
+    {
+      "id": "w5-103",
+      "repo": "songzhibin97/gkit",
+      "url": "https://github.com/songzhibin97/gkit",
+      "sha": "61ed6e92f24846eb9dc9835c1139def96aec5d40"
+    },
+    {
+      "id": "w5-104",
+      "repo": "msfidelis/nutrition-overengineering",
+      "url": "https://github.com/msfidelis/nutrition-overengineering",
+      "sha": "345122e956d4d0614b0318e97417cc43430de76b"
+    },
+    {
+      "id": "w5-105",
+      "repo": "ribice/twisk",
+      "url": "https://github.com/ribice/twisk",
+      "sha": "8a5cc0aac71e32a87b0edf5edca050d49781a459"
+    },
+    {
+      "id": "w5-106",
+      "repo": "gotomicro/ego",
+      "url": "https://github.com/gotomicro/ego",
+      "sha": "5eb2a4041b0d8ba0cd94603af40794f20621e5cd"
+    },
+    {
+      "id": "w5-107",
+      "repo": "joaoofreitas/0xg0.st",
+      "url": "https://github.com/joaoofreitas/0xg0.st",
+      "sha": "4712bdcd39bde243bb53d79187821fff6e56989a"
+    },
+    {
+      "id": "w5-108",
+      "repo": "shuza/kubernetes-go-grpc",
+      "url": "https://github.com/shuza/kubernetes-go-grpc",
+      "sha": "8ee283a4ce7d7d4fc572e0bb981174d7c6798b2c"
+    },
+    {
+      "id": "w5-109",
+      "repo": "osgochina/dmicro",
+      "url": "https://github.com/osgochina/dmicro",
+      "sha": "5245feb92bd8c54f1f96a09382c43ed5b275097e"
+    },
+    {
+      "id": "w5-110",
+      "repo": "xluohome/smscode",
+      "url": "https://github.com/xluohome/smscode",
+      "sha": "19b1fd0b30c9af28922c17ca1055db3a744f0be5"
+    },
+    {
+      "id": "w5-111",
+      "repo": "rpcxio/rpcx-gateway",
+      "url": "https://github.com/rpcxio/rpcx-gateway",
+      "sha": "74ed729109fdc7a8d456a367a0f42e7cfdcc6b02"
+    },
+    {
+      "id": "w5-112",
+      "repo": "go-ggz/ggz",
+      "url": "https://github.com/go-ggz/ggz",
+      "sha": "46af19ffdbe9b3d5316cfd4131eb3e0849297f17"
+    },
+    {
+      "id": "w5-113",
+      "repo": "megaease/easemesh",
+      "url": "https://github.com/megaease/easemesh",
+      "sha": "e0bae14a9a19f78e61f49890d6ce3354c046336e"
+    },
+    {
+      "id": "w5-114",
+      "repo": "hb-chen/gmqtt",
+      "url": "https://github.com/hb-chen/gmqtt",
+      "sha": "89754d30e5b95d5f7ca322b4cd8ad96b85791b34"
+    },
+    {
+      "id": "w5-115",
+      "repo": "gesquive/dispatch",
+      "url": "https://github.com/gesquive/dispatch",
+      "sha": "f1cd1f069cdc3276c2d775866887d5ef1fe40d69"
+    },
+    {
+      "id": "w5-116",
+      "repo": "oscarpfernandez/go-tesseract-ocr-service",
+      "url": "https://github.com/oscarpfernandez/go-tesseract-ocr-service",
+      "sha": "32e6303cd48e2843ecb2d96b45e41a160283d764"
+    },
+    {
+      "id": "w5-117",
+      "repo": "Allenxuxu/stark",
+      "url": "https://github.com/Allenxuxu/stark",
+      "sha": "82b0641cb5aab18a589cec41676c4962e4516089"
+    }
+  ],
+  "negativeControls": [
+    {
+      "repo": "pac4j/spring-security-jee-pac4j-boot-demo",
+      "url": "https://github.com/pac4j/spring-security-jee-pac4j-boot-demo",
+      "sha": "14c029dea529b1b77c2b2133df3794e7c6586285"
+    },
+    {
+      "repo": "piomin/sample-spring-boot-on-kubernetes",
+      "url": "https://github.com/piomin/sample-spring-boot-on-kubernetes",
+      "sha": "d9172302650df65471243dd864775c994548d56a"
+    },
+    {
+      "repo": "piomin/sample-spring-modulith",
+      "url": "https://github.com/piomin/sample-spring-modulith",
+      "sha": "1c9a740d0b1a23396807b4f13a3c83bf51c584dc"
+    },
+    {
+      "repo": "PVRLabs/coilbase",
+      "url": "https://github.com/PVRLabs/coilbase",
+      "sha": "a3794775bdfaeccca686aa2b82cb60e43145f983"
+    },
+    {
+      "repo": "piomin/openshift-quickstart",
+      "url": "https://github.com/piomin/openshift-quickstart",
+      "sha": "b591f22cc826b3df0f7cb96e0f9b0d3aed89871f"
+    },
+    {
+      "repo": "esanchezros/quickfixj-spring-boot-starter",
+      "url": "https://github.com/esanchezros/quickfixj-spring-boot-starter",
+      "sha": "a47b6f078835d13a52cd3320933bb31c1ce2523b"
+    },
+    {
+      "repo": "sivaprasadreddy/spring-modular-monolith",
+      "url": "https://github.com/sivaprasadreddy/spring-modular-monolith",
+      "sha": "fb4e04ff6bbd0f42c79a0707dd960c1a905be1d3"
+    },
+    {
+      "repo": "AndriyKalashnykov/spring-microservices-k8s",
+      "url": "https://github.com/AndriyKalashnykov/spring-microservices-k8s",
+      "sha": "d31ec34ea2d8cc836f6cb44e5291a5ec4837d2d5"
+    },
+    {
+      "repo": "openfga/spring-boot-starter",
+      "url": "https://github.com/openfga/spring-boot-starter",
+      "sha": "005ab92f2133f17307628ced6ef3bf7082e7915f"
+    },
+    {
+      "repo": "descope/descope-java",
+      "url": "https://github.com/descope/descope-java",
+      "sha": "f6ecda47648db0e9a9c53380501fbf2313777f4c"
+    },
+    {
+      "repo": "codecentric/chaos-monkey-spring-boot",
+      "url": "https://github.com/codecentric/chaos-monkey-spring-boot",
+      "sha": "16c64839adab5821632840ba9fd115eba403632a"
+    },
+    {
+      "repo": "entur/jwt-resource-server",
+      "url": "https://github.com/entur/jwt-resource-server",
+      "sha": "869932447a853e3ddf9ba833d6d493178dcea5d6"
+    }
+  ]
+}

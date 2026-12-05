@@ -185,7 +185,7 @@ describe('P2.1b Wave 2 promoted rules in website/app/data/rule-standing.json', (
   });
 
   it('honestly keeps rules with real FPs or insufficient sample size at warning (never inflated to proven)', () => {
-    for (const ruleId of ['go:tls-insecure-skip-verify', 'dockerfile:apt-recommends', 'dockerfile:root-user', 'tls-security:py-unverified-context']) {
+    for (const ruleId of ['go:tls-insecure-skip-verify', 'dockerfile:apt-split', 'dockerfile:root-user', 'tls-security:py-unverified-context']) {
       const row = ledger.rules.find((r) => r.ruleId === ruleId);
       assert.ok(row, `${ruleId} must appear in ledger`);
       assert.equal(row.standing, 'warning', `${ruleId} must honestly remain warning`);

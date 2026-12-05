@@ -33,6 +33,8 @@ const { isReleasePinned, declaredVars } = require('../core/dockerfile-release-pi
 
 const DOCKERFILE_PATTERN = /^(Dockerfile(\..+)?|.*\.[Dd]ockerfile)$/;
 
+const APT_NO_RECOMMENDS_CONF_RE = /APT::Install-Recommends\s*(?:=\s*["']?(?:false|0)["']?|["'](?:false|0)["'])/i;
+
 class DockerfileModule extends BaseModule {
   constructor() {
     super('dockerfile', 'Dockerfile Security — root user, :latest tags, curl|sh, apt hygiene, secrets-in-layers, cache bloat');
@@ -102,9 +104,15 @@ class DockerfileModule extends BaseModule {
         issues += 1;
       }
 
+      let stageAptNoRecommends = false;
       for (const inst of stage.instructions) {
         if (inst.type === 'RUN') {
-          issues += this._checkRun(runCommandText(inst), rel, inst.startLine, aptUpdates, result, vars);
+          const cmd = runCommandText(inst);
+          if (APT_NO_RECOMMENDS_CONF_RE.test(cmd)) stageAptNoRecommends = true;
+          issues += this._checkRun(cmd, rel, inst.startLine, aptUpdates, result, vars, { aptNoRecommends: stageAptNoRecommends });
+        } else if (inst.type === 'COPY') {
+          const copyText = [inst.raw || '', inst.rawArgs || '', inst.heredoc || ''].join('\n');
+          if (APT_NO_RECOMMENDS_CONF_RE.test(copyText)) stageAptNoRecommends = true;
         } else if (inst.type === 'ADD') {
           issues += this._checkAdd(inst, rel, inst.startLine, result);
         } else if (inst.type === 'ENV' || inst.type === 'ARG') {
@@ -177,7 +185,7 @@ class DockerfileModule extends BaseModule {
     return issues;
   }
 
-  _checkRun(line, rel, startLine, aptUpdates, result, vars = {}) {
+  _checkRun(line, rel, startLine, aptUpdates, result, vars = {}, stageOpts = {}) {
     let issues = 0;
 
     // curl | sh / wget | sh / download-pipe-shell
@@ -210,8 +218,11 @@ class DockerfileModule extends BaseModule {
       issues += 1;
     }
 
-    // apt-get update without --no-install-recommends
-    if (/\bapt-get\s+install\b/.test(line) && !/--no-install-recommends/.test(line)) {
+    // apt-get install without --no-install-recommends (unless disabled via apt.conf or -o option)
+    const aptRecommendsDisabled = Boolean(stageOpts.aptNoRecommends)
+      || /--no-install-recommends/.test(line)
+      || APT_NO_RECOMMENDS_CONF_RE.test(line);
+    if (/\bapt-get\s+install\b/.test(line) && !aptRecommendsDisabled) {
       result.addCheck(`dockerfile:apt-recommends:${rel}:${startLine}`, false, {
         severity: 'warning',
         file: rel,

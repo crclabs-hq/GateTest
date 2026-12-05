@@ -30,12 +30,36 @@ function unwrapNotOnLock(ctx) {
  * standard library holds itself to, and clippy's undocumented_unsafe_blocks.
  */
 function hasSafetyComment(ctx) {
-  if (/\/\/\s*SAFETY:/.test(ctx.raw)) return true;
-  for (let k = ctx.index - 1; k >= 0 && k >= ctx.index - 8; k -= 1) {
+  if (/\/\/\s*SAFETY\s*:/i.test(ctx.raw)) return true;
+  // Also accept `// SAFETY:` on the first line inside a multi-line `unsafe {` block.
+  if (/\bunsafe\s*\{\s*$/.test(ctx.masked)) {
+    for (let k = ctx.index + 1; k < ctx.rawLines.length && k <= ctx.index + 2; k += 1) {
+      const next = ctx.rawLines[k].trim();
+      if (!next) continue;
+      if (/^(?:\/\/|\/\*|\*)/.test(next) && /\bSAFETY\s*:/i.test(next)) return true;
+      break;
+    }
+  }
+  let stepped = 0;
+  for (let k = ctx.index - 1; k >= 0 && k >= ctx.index - 10; k -= 1) {
     const t = ctx.rawLines[k].trim();
-    if (!t) continue;
-    if (/^(?:\/\/|\/\*|\*)/.test(t)) { if (/SAFETY:/.test(t)) return true; continue; }
+    if (!t) {
+      // A blank line ends a contiguous group of unsafe statements, though
+      // blank lines directly below a comment (before any code) are ignored.
+      if (stepped > 0) return false;
+      continue;
+    }
+    if (/^(?:\/\/|\/\*|\*)/.test(t)) { if (/\bSAFETY\s*:/i.test(t)) return true; continue; }
     if (t.startsWith('#[')) continue;
+    // Step up past the enclosing statement header (e.g. `let ok =\n unsafe {`)
+    // OR an immediately contiguous preceding `unsafe` statement sharing one
+    // grouped `// SAFETY:` comment above the run.
+    const isContiguousUnsafe = /\bunsafe\s*\{/.test(ctx.maskedLines ? ctx.maskedLines[k] : t);
+    const isOpenHeader = !/[;{}]\s*(?:\/\/.*)?$/.test(t);
+    if (stepped < 3 && (isOpenHeader || isContiguousUnsafe)) {
+      stepped += 1;
+      continue;
+    }
     return false;
   }
   return false;
