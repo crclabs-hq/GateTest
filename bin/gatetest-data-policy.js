@@ -53,6 +53,7 @@ function main() {
       : (opts.format === 'sarif' ? `${JSON.stringify(formatSarif(report), null, 2)}\n` : `${JSON.stringify(report, null, 2)}\n`);
     if (opts.out) writeFileNoFollow(opts.out, rendered);
     process.stdout.write(rendered);
+    if (report.status === 'NOT CHECKED' || report.status === 'NOT_CHECKED') return 2;
     if (report.status === 'BLOCKED' || (report.status === 'ADVISORY' && opts.strict)) return 1;
     return 0;
   } catch (err) {
@@ -61,4 +62,4 @@ function main() {
   }
 }
 
-process.exit(main());
+process.exitCode = main();

@@ -187,15 +187,15 @@ describe('untrusted config cannot move enforcement, in either direction', () => 
   });
 });
 
-describe('grace: under-evidenced rules keep blocking, labelled, until the end date', () => {
+describe('no grace (ended 2026-11-29, Craig): under-evidenced rules are advisory, never blocking', () => {
   const young = { ruleId: 'lint:young', tp: 3, fp: 0, controlPairs: 1 };
 
-  it('before the end date the rule blocks and carries the grace label', () => {
+  it('before the old end date the rule is advisory and carries the unproven label, not the grace label', () => {
     const { check, blocking, finding } = scan({ rule: 'lint:young', rules: [young], now: BEFORE_GRACE_END });
-    assert.equal(blocking, 1);
-    assert.equal(check.severity, 'error');
-    assert.equal(finding.standingEffect.grace, true);
-    assert.equal(finding.standingEffect.label, `unproven — blocking under grace until ${standing.graceEnd()}`);
+    assert.equal(blocking, 0);
+    assert.equal(check.severity, 'warning');
+    assert.equal(finding.standingEffect.grace, undefined);
+    assert.equal(finding.standingEffect.label, `unproven — advisory until measured (${String(check.standing.reason).replace(/^not yet proven: /, '')})`);
   });
 
   it('after the end date the same rule does not block', () => {
@@ -209,20 +209,35 @@ describe('grace: under-evidenced rules keep blocking, labelled, until the end da
     assert.equal(scan({ rule: 'lint:poor', rules: [poor], now: BEFORE_GRACE_END }).blocking, 0);
   });
 
-  it('control: an unproven rule with no control pair is under grace too, then not checked', () => {
+  it('control: an unproven rule with no control pair is advisory too, before and after the old end date', () => {
     const bare = { ruleId: 'lint:bare', tp: 0, fp: 0, controlPairs: 0 };
-    assert.equal(scan({ rule: 'lint:bare', rules: [bare], now: BEFORE_GRACE_END }).blocking, 1);
-    assert.equal(scan({ rule: 'lint:bare', rules: [bare], now: AFTER_GRACE_END }).check.severity, 'info');
+    assert.equal(scan({ rule: 'lint:bare', rules: [bare], now: BEFORE_GRACE_END }).blocking, 0);
+    assert.equal(scan({ rule: 'lint:bare', rules: [bare], now: AFTER_GRACE_END }).check.severity, 'warning');
   });
 
-  it('the grace dates come from one place: start + 60 days, imported', () => {
-    assert.equal(standing.GRACE_START, '2026-11-18');
-    assert.equal(standing.GRACE_DAYS, 60);
-    assert.equal(standing.graceEnd(), '2027-01-17');
-    assert.equal(standing.graceActive(new Date('2027-01-16T23:59:59Z')), true);
-    assert.equal(standing.graceActive(new Date('2027-01-17T00:00:00Z')), false);
+  it('the grace is gone: no constants, no helpers, no typed start date', () => {
+    assert.equal(standing.GRACE_START, undefined);
+    assert.equal(standing.GRACE_DAYS, undefined);
+    assert.equal(standing.graceEnd, undefined);
+    assert.equal(standing.graceActive, undefined);
     const src = fs.readFileSync(path.join(ROOT, 'src', 'core', 'rule-standing.js'), 'utf8');
-    assert.equal((src.match(/2026-11-18/g) || []).length, 1, 'the start date is typed once');
+    assert.equal((src.match(/2026-11-18/g) || []).length, 0, 'the start date is typed nowhere');
+  });
+
+  it('control: a secrets rule measured at 0 real in 30 is still a warning, never not-checked', () => {
+    const rules = [{ ruleId: 'secrets', module: 'secrets', tp: 0, fp: 30, controlPairs: 1 }];
+    assert.equal(scan({ rule: 'secrets', module: 'secrets', rules }).check.severity, 'warning');
+  });
+
+  it('no decision carries a "blocking under grace" label, and a below-bar rule that would have blocked is not blocking', () => {
+    const proven = { ruleId: 'lint:proven', tp: 73, fp: 0, controlPairs: 1 };
+    assert.equal(scan({ rule: 'lint:proven', rules: [proven] }).blocking, 1);
+    assert.equal(scan({ rule: 'lint:proven', rules: [proven] }).finding.standingEffect, null);
+    for (const stamp of [{ state: 'unproven', n: 3, bound: 0.4, controlPair: true }, { state: 'warning', n: 5, bound: 0.5, controlPair: true }, { state: 'unproven', n: 0, bound: null, controlPair: false }]) {
+      const d = standing.standingDecision(stamp, { enforce: true });
+      assert.notEqual(d.effect, 'block');
+      assert.doesNotMatch(String(d.label), /under grace/);
+    }
   });
 });
 
@@ -238,16 +253,16 @@ describe('enforcement switch', () => {
 });
 
 describe('surfaces', () => {
-  it('provenance says enforced, with the grace end date; shadow otherwise', () => {
+  it('provenance says enforced, with no grace block; shadow otherwise', () => {
     const on = buildProvenance({ standing: { enforced: true } });
     assert.equal(on.ruleStanding.enforcement, 'enforced');
-    assert.equal(on.ruleStanding.grace.until, standing.graceEnd());
+    assert.equal(on.ruleStanding.grace, undefined);
     assert.equal(buildProvenance({}).ruleStanding.enforcement, 'shadow');
   });
 
-  it('the PR comment names grace, warnings and not checked; says nothing when not enforced or nothing changed', () => {
+  it('the PR comment names advisory and not-checked counts, never a grace; says nothing when not enforced or nothing changed', () => {
     const body = renderStandingLines({ enforced: true, graceUntil: '2027-01-17', blockingUnderGrace: 2, notBlockingWarning: 1, notChecked: 1 }).join('\n');
-    assert.match(body, /unproven — blocking under grace until 2027-01-17/);
+    assert.doesNotMatch(body, /under grace/);
     assert.match(body, /reported as warnings, not blocking/);
     assert.match(body, /not checked, not blocking/);
     assert.deepEqual(renderStandingLines({ enforced: false, blockingUnderGrace: 2 }), []);

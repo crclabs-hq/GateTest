@@ -91,6 +91,20 @@ describe('website lib shims re-export src/core canonicals (identity)', () => {
       assert.strictEqual(shim[k], core[k], `url-prober.${k} must be the same object`);
     }
   });
+
+  // Collapsed to one canonical definition under src/core (GT-F.268 / KI 206):
+  // both website/app/lib and lib re-export the exact same module object.
+  it('prompt-injection-guard', () => {
+    const core = require('../src/core/prompt-injection-guard.js');
+    const websiteShim = require('../website/app/lib/prompt-injection-guard.js');
+    const libShim = require('../lib/prompt-injection-guard.js');
+    assert.strictEqual(websiteShim, core);
+    assert.strictEqual(libShim, core);
+    for (const k of Object.keys(core)) {
+      assert.strictEqual(websiteShim[k], core[k], `website prompt-injection-guard.${k} must be the same object`);
+      assert.strictEqual(libShim[k], core[k], `lib prompt-injection-guard.${k} must be the same object`);
+    }
+  });
 });
 
 // ============================================================================

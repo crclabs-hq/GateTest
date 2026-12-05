@@ -32,11 +32,11 @@
 const zlib = require("node:zlib");
 const { githubCredential, bearerHeaderFor, bearerHeaderForRedirect } = require("./host-credential");
 const { readWithRetry } = require("./host-read");
-const { TarStreamParser, snapshotDigestsComplete, field, octal, looksBinary } = require("./tar-stream-parse");
+const { TarStreamParser, snapshotDigestsComplete, resolveMaxLockfileBytes, field, octal, looksBinary } = require("./tar-stream-parse");
 const { SnapshotSpool } = require("./snapshot-spool");
 
 const DEFAULT_MAX_BYTES = 40 * 1024 * 1024; // compressed archive cap
-const { DEFAULT_MAX_FILE_BYTES } = require("./snapshot-limits");
+const { DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_LOCKFILE_BYTES, LOCKFILE_NAMES, isLockfilePath } = require("./snapshot-limits");
 const DEFAULT_MAX_FILES = 20_000;
 const DEFAULT_DEADLINE_MS = 20_000;
 const BLOCK = 512;
@@ -63,7 +63,8 @@ function tarballUrl(owner, repo, ref, token) {
  * (`x`) well enough for GitHub archives, which use the latter for long paths.
  * Strips the leading `{repo}-{sha}/` component GitHub adds to every entry.
  */
-function parseTar(buf, { maxFileBytes, maxFiles }) {
+function parseTar(buf, { maxFileBytes = DEFAULT_MAX_FILE_BYTES, maxLockfileBytes, maxFiles } = {}) {
+  const lockfileCap = resolveMaxLockfileBytes(maxLockfileBytes, maxFileBytes);
   const entries = new Map();
   const allPaths = [];
   const skipped = new Map(); // path -> "oversize" | "binary": listed, never read
@@ -111,8 +112,9 @@ function parseTar(buf, { maxFileBytes, maxFiles }) {
     const rel = slash === -1 ? name : name.slice(slash + 1);
     if (!rel) continue;
     allPaths.push(rel);
+    const fileLimit = isLockfilePath(rel) ? lockfileCap : maxFileBytes;
     // The reason a listed file is never read (Doctrine 6): reported on every verdict by gate-verdict.js.
-    if (size > maxFileBytes) {
+    if (size > fileLimit) {
       if (looksBinary(data)) { skipped.set(rel, "binary"); continue; }
       skipped.set(rel, "oversize");
       oversizeDigests.set(rel, require("crypto").createHash("sha256").update(data).digest("hex"));
@@ -144,14 +146,7 @@ function tarballAccept(url) {
  *   (private repo / no such repo → 404; upstream outage; caps exceeded).
  */
 async function fetchPublicRepoSnapshot(owner, repo, ref = "HEAD", opts = {}) {
-  const {
-    fetchImpl = globalThis.fetch,
-    token: offeredToken = "",
-    maxBytes = DEFAULT_MAX_BYTES,
-    maxFileBytes = DEFAULT_MAX_FILE_BYTES,
-    maxFiles = DEFAULT_MAX_FILES,
-    deadlineMs = DEFAULT_DEADLINE_MS,
-  } = opts;
+  const { fetchImpl = globalThis.fetch, token: offeredToken = "", maxBytes = DEFAULT_MAX_BYTES, maxFileBytes = DEFAULT_MAX_FILE_BYTES, maxLockfileBytes, maxFiles = DEFAULT_MAX_FILES, maxRetainedBytes, maxTotalBytes, deadlineMs = DEFAULT_DEADLINE_MS } = opts;
   if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) {
     throw new Error(`invalid repository name ${owner}/${repo}`);
   }
@@ -186,7 +181,7 @@ async function fetchPublicRepoSnapshot(owner, repo, ref = "HEAD", opts = {}) {
     if (declared > maxBytes) {
       throw new Error(`public archive for ${owner}/${repo} is ${declared} bytes compressed — over the ${maxBytes}-byte snapshot cap`);
     }
-    return await readStreamedSnapshot(res, { label: `public archive for ${owner}/${repo}`, maxBytes, maxFileBytes, maxFiles, spoolOpt: opts.spool, ac, source: token ? "tarball-auth" : "tarball" });
+    return await readStreamedSnapshot(res, { label: `public archive for ${owner}/${repo}`, maxBytes, maxFileBytes, maxLockfileBytes, maxFiles, maxRetainedBytes, maxTotalBytes, spoolOpt: opts.spool, ac, source: token ? "tarball-auth" : "tarball" });
   } finally {
     clearTimeout(timer);
   }
@@ -249,13 +244,7 @@ function httpError(message, status) {
  *   unset for a network/decompression/cap failure.
  */
 async function fetchPublicGitlabSnapshot(projectPath, ref, opts = {}) {
-  const {
-    fetchImpl = globalThis.fetch,
-    maxBytes = DEFAULT_MAX_BYTES,
-    maxFileBytes = DEFAULT_MAX_FILE_BYTES,
-    maxFiles = DEFAULT_MAX_FILES,
-    deadlineMs = DEFAULT_DEADLINE_MS,
-  } = opts;
+  const { fetchImpl = globalThis.fetch, maxBytes = DEFAULT_MAX_BYTES, maxFileBytes = DEFAULT_MAX_FILE_BYTES, maxLockfileBytes, maxFiles = DEFAULT_MAX_FILES, maxRetainedBytes, maxTotalBytes, deadlineMs = DEFAULT_DEADLINE_MS } = opts;
   if (!isValidGitlabProjectPath(projectPath)) {
     throw new Error(`invalid gitlab project path ${projectPath}`);
   }
@@ -285,7 +274,7 @@ async function fetchPublicGitlabSnapshot(projectPath, ref, opts = {}) {
     if (declared > maxBytes) {
       throw new Error(`public archive for ${target} is ${declared} bytes compressed — over the ${maxBytes}-byte snapshot cap`);
     }
-    return await readStreamedSnapshot(res, { label: `public archive for ${target}`, maxBytes, maxFileBytes, maxFiles, spoolOpt: opts.spool, ac, source: "gitlab-tarball" });
+    return await readStreamedSnapshot(res, { label: `public archive for ${target}`, maxBytes, maxFileBytes, maxLockfileBytes, maxFiles, maxRetainedBytes, maxTotalBytes, spoolOpt: opts.spool, ac, source: "gitlab-tarball" });
   } finally {
     clearTimeout(timer);
   }
@@ -420,14 +409,15 @@ function archiveWarning(p, maxFiles, maxRetainedBytes) {
  * maxBytes * 8 (throws), `maxFileBytes` lists a bigger file without reading it, `maxFiles` truncates (and says so).
  * `spoolOpt === false` keeps the text in a Map (a caller that reads one file at a time from a memo).
  */
-async function readStreamedSnapshot(res, { label, maxBytes, maxFileBytes, maxFiles, spoolOpt, ac, source }) {
+async function readStreamedSnapshot(res, { label, maxBytes, maxFileBytes, maxLockfileBytes, maxFiles, maxRetainedBytes, maxTotalBytes, spoolOpt, ac, source }) {
   const spool = spoolOpt === false ? null : new SnapshotSpool();
   let done = false;
   try {
     const maxInflated = maxBytes * 8;
-    const parser = new TarStreamParser({ maxFileBytes, maxFiles, maxRetainedBytes: maxInflated, spool });
+    const retainedLimit = typeof maxRetainedBytes === "number" && Number.isFinite(maxRetainedBytes) && maxRetainedBytes > 0 ? Math.min(Math.floor(maxRetainedBytes), maxInflated) : maxInflated;
+    const parser = new TarStreamParser({ maxFileBytes, maxLockfileBytes, maxFiles, maxRetainedBytes: retainedLimit, ...(maxTotalBytes !== undefined ? { maxTotalBytes } : {}), spool });
     await streamArchive(res, parser, maxBytes, label, ac, maxInflated);
-    const warning = archiveWarning(parser, maxFiles, maxInflated);
+    const warning = archiveWarning(parser, maxFiles, retainedLimit);
     done = true;
     return { paths: parser.paths, contents: parser.contents, digests: parser.digests, truncated: parser.truncated, endMissing: parser.endMissing, warning, skipped: parser.skipped, oversizeDigests: parser.oversizeDigests, oversizeSizes: parser.oversizeSizes, source, spool, dispose: () => { if (spool) spool.dispose(); } };
   } finally {
@@ -448,7 +438,7 @@ async function readStreamedSnapshot(res, { label, maxBytes, maxFileBytes, maxFil
  * @throws Error with `.httpStatus` when the host refused (404, or 429/503 after the retries).
  */
 async function fetchGluecronArchiveSnapshot(owner, repo, ref, opts = {}) {
-  const { baseUrl, token = "", fetchImpl = globalThis.fetch, retry = {}, maxBytes, maxFileBytes = DEFAULT_MAX_FILE_BYTES, maxFiles = DEFAULT_MAX_FILES, maxRetainedBytes = DEFAULT_MAX_RETAINED_BYTES, onlyPaths = null } = opts;
+  const { baseUrl, token = "", fetchImpl = globalThis.fetch, retry = {}, maxBytes, maxFileBytes = DEFAULT_MAX_FILE_BYTES, maxLockfileBytes, maxFiles = DEFAULT_MAX_FILES, maxRetainedBytes = DEFAULT_MAX_RETAINED_BYTES, maxTotalBytes, onlyPaths = null } = opts;
   const maxDownloadBytes = opts.maxDownloadBytes || maxBytes || DEFAULT_MAX_DOWNLOAD_BYTES;
   if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) throw new Error(`invalid repository name ${owner}/${repo}`);
   if (!baseUrl) throw new Error("fetchGluecronArchiveSnapshot: a base URL is required");
@@ -471,7 +461,7 @@ async function fetchGluecronArchiveSnapshot(owner, repo, ref, opts = {}) {
     let done = false;
     try {
       const maxInflatedBytes = opts.maxInflatedBytes || maxDownloadBytes * 8;
-      const parser = new TarStreamParser({ maxFileBytes, maxFiles, maxRetainedBytes, ...(opts.maxEntries ? { maxEntries: opts.maxEntries } : {}), onlyPaths, spool });
+      const parser = new TarStreamParser({ maxFileBytes, maxLockfileBytes, maxFiles, maxRetainedBytes, ...(maxTotalBytes !== undefined ? { maxTotalBytes } : {}), ...(opts.maxEntries ? { maxEntries: opts.maxEntries } : {}), onlyPaths, spool });
       await streamArchive(got.response, parser, maxDownloadBytes, label, ac, maxInflatedBytes);
       const warning = archiveWarning(parser, maxFiles, maxRetainedBytes);
       done = true;
@@ -498,5 +488,8 @@ module.exports = {
   isValidGitlabProjectPath,
   DEFAULT_MAX_BYTES,
   DEFAULT_MAX_FILE_BYTES,
+  DEFAULT_MAX_LOCKFILE_BYTES,
   DEFAULT_MAX_FILES,
+  LOCKFILE_NAMES,
+  isLockfilePath,
 };

@@ -1,0 +1,153 @@
+'use strict';
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const { analyzeJsTaint } = require('../src/core/cfg-taint');
+
+let tsCompiler = null;
+try { tsCompiler = require('typescript'); } catch {
+  try { tsCompiler = require('../website/node_modules/typescript'); } catch { tsCompiler = null; }
+}
+
+describe('GT-F.325: AST/CFG XSS & Open Redirect Recall (CWE-79, CWE-601)', () => {
+  it('Angular bypassSecurityTrust*: fires on untrusted/route/API values, quiet on literal, sanitized, or removed bypass', () => {
+    const vulnRoute = [
+      'class SearchComponent {',
+      '  filterTable() {',
+      '    let q = this.route.snapshot.queryParams.q;',
+      '    if (q) { this.searchValue = this.sanitizer.bypassSecurityTrustHtml(q.trim()); }',
+      '  }',
+      '}',
+    ].join('\n');
+    const r1 = analyzeJsTaint(vulnRoute, '/app/search.js');
+    assert.ok(r1.findings.some((f) => f.sink === 'xss' && f.line === 4), `expected xss, got ${JSON.stringify(r1.findings)}`);
+
+    const vulnScript = [
+      'class ProductsComponent {',
+      '  trust(tableData) {',
+      '    for (let i = 0; i < tableData.length; i += 1) {',
+      '      tableData[i].description = this.sanitizer.bypassSecurityTrustScript(tableData[i].description);',
+      '    }',
+      '  }',
+      '}',
+    ].join('\n');
+    const r2 = analyzeJsTaint(vulnScript, '/app/products.js');
+    assert.ok(r2.findings.some((f) => f.sink === 'xss' && f.line === 4), `expected xss, got ${JSON.stringify(r2.findings)}`);
+
+    const vulnResUrl = 'function f(s, r) { return s.bypassSecurityTrustResourceUrl(r.snapshot.queryParams.u); }\n';
+    assert.ok(analyzeJsTaint(vulnResUrl, '/app/res.js').findings.some((f) => f.sink === 'xss'));
+
+    const safeControls = [
+      'class SafeComponent {',
+      '  render(raw) {',
+      '    this.searchValue = this.route.snapshot.queryParams.q;',
+      '    this.staticVal = this.sanitizer.bypassSecurityTrustHtml("<b>Hello</b>");',
+      '    const clean = DOMPurify.sanitize(raw);',
+      '    this.cleanVal = this.sanitizer.bypassSecurityTrustHtml(clean);',
+      '    this.inlineSan = this.sanitizer.bypassSecurityTrustUrl(escapeHtml(raw));',
+      '  }',
+      '}',
+    ].join('\n');
+    assert.deepStrictEqual(analyzeJsTaint(safeControls, '/app/safe-ng.js').findings, []);
+  });
+
+  it('Express/HTTP HTML response XSS: fires on tainted HTML markup, quiet on escaped, res.json, or text/plain', () => {
+    const vulnSend = 'app.get("/hi", (req, res) => { res.send(`<h1>Hello ${req.query.name}</h1>`); });\n';
+    assert.ok(analyzeJsTaint(vulnSend, '/app/hi.js').findings.some((f) => f.sink === 'xss'));
+
+    const vulnAccum = [
+      'function render(req, res) {',
+      '  let out = "<div class=\\"card\\">";',
+      '  out += req.body.comment;',
+      '  out += "</div>";',
+      '  res.status(200).end(out);',
+      '}',
+    ].join('\n');
+    assert.ok(analyzeJsTaint(vulnAccum, '/app/card.js').findings.some((f) => f.sink === 'xss' && f.line === 5));
+
+    const safeResponses = [
+      'function safe(req, res) {',
+      '  res.send(`<h1>Hello ${escapeHtml(req.query.name)}</h1>`);',
+      '  res.json({ html: `<h1>${req.query.name}</h1>` });',
+      '  res.type("text/plain").send(`<h1>${req.query.name}</h1>`);',
+      '  res.send(req.query.challenge);',
+      '}',
+      'function safeHeader(req, res) {',
+      '  res.setHeader("Content-Type", "text/plain; charset=utf-8");',
+      '  res.write(`<p>${req.query.q}</p>`);',
+      '}',
+    ].join('\n');
+    assert.deepStrictEqual(analyzeJsTaint(safeResponses, '/app/safe-res.js').findings, []);
+  });
+
+  it('Client DOM XSS: fires on location.search/hash/URLSearchParams -> innerHTML/document.write/insertAdjacentHTML, quiet on textContent/DOMPurify', () => {
+    const vulnDom = [
+      'function showBanner(el) {',
+      '  const q = new URLSearchParams(window.location.search).get("q");',
+      '  el.innerHTML = q;',
+      '  document.write(location.hash.slice(1));',
+      '  el.insertAdjacentHTML("beforeend", this.route.snapshot.queryParams.msg);',
+      '}',
+    ].join('\n');
+    const r = analyzeJsTaint(vulnDom, '/app/banner.js');
+    assert.strictEqual(r.findings.filter((f) => f.sink === 'xss').length, 3, `expected 3 DOM XSS findings, got ${JSON.stringify(r.findings)}`);
+
+    const safeDom = [
+      'function showSafe(el) {',
+      '  const q = new URLSearchParams(window.location.search).get("q");',
+      '  el.textContent = q;',
+      '  el.innerHTML = DOMPurify.sanitize(q);',
+      '  el.insertAdjacentHTML("beforeend", escapeHtml(location.hash));',
+      '}',
+    ].join('\n');
+    assert.deepStrictEqual(analyzeJsTaint(safeDom, '/app/banner-safe.js').findings, []);
+  });
+
+  it('Open Redirect: fires on unguarded 1-arg/2-arg res.redirect, res.location, window.location, destructured handler, incomplete slash guard, and substring allowlist', () => {
+    const vulnCases = [
+      'app.get("/r1", (req, res) => res.redirect(req.query.next));',
+      'app.get("/r2", (req, res) => res.redirect(302, req.query.next));',
+      'app.post("/r3", (req, res) => res.location(req.body.target));',
+      'const r4 = ({ query }, res) => { const to = query.to; res.redirect(to); };',
+      'function r5() { const n = new URLSearchParams(location.search).get("next"); window.location.href = n; }',
+      'function r6() { location.replace(location.hash.slice(1)); }',
+      'function r7(req, res) { const u = req.query.u; if (u.startsWith("/")) res.redirect(u); }',
+    ];
+    for (const [idx, code] of vulnCases.entries()) {
+      const out = analyzeJsTaint(code, `/app/redir-${idx}.js`);
+      assert.ok(out.findings.some((f) => f.sink === 'open-redirect'), `case ${idx} should fire open-redirect: ${code}`);
+    }
+
+    const vulnAllowlist = [
+      'const redirectAllowlist = new Set(["https://example.test/ok"]);',
+      'const isRedirectAllowed = (url) => {',
+      '  let allowed = false;',
+      '  for (const allowedUrl of redirectAllowlist) { allowed = allowed || url.includes(allowedUrl); }',
+      '  return allowed;',
+      '};',
+    ].join('\n');
+    assert.ok(analyzeJsTaint(vulnAllowlist, '/app/allow-vuln.js').findings.some((f) => f.sink === 'open-redirect'));
+  });
+
+  it('Open Redirect quiet controls: allowlist.has, ALLOWED.includes, isRedirectAllowed, relative-path &&/|| guards, exact === allowlist, query-param encodeURIComponent', () => {
+    const safeCases = [
+      'function s1(req, res) { const u = req.query.next; if (allowlist.has(u)) return res.redirect(u); return res.status(400).end(); }',
+      'function s2(req, res) { const u = req.query.next; if (ALLOWED_URLS.includes(u)) return res.redirect(302, u); return res.end(); }',
+      'const s3 = ({ query }, res) => { const to = query.to; if (security.isRedirectAllowed(to)) res.redirect(to); };',
+      'function s4(req, res) { const u = req.query.next; if (typeof u === "string" && u.startsWith("/") && !u.startsWith("//")) res.redirect(u); }',
+      'function s5(req, res) { const u = req.query.next; if (!u.startsWith("/") || u.startsWith("//")) return res.status(400).end(); res.redirect(u); }',
+      'function s6(req, res) { let r = getLoginUrl(); r += "?next=" + encodeURIComponent(req.url); return res.redirect(r); }',
+      'function s7(req, res) { res.redirect("/dashboard"); }',
+      'const isRedirectAllowed = (url) => { let ok = false; for (const a of redirectAllowlist) { ok = ok || url === a; } return ok; };',
+    ];
+    for (const [idx, code] of safeCases.entries()) {
+      const out = analyzeJsTaint(code, `/app/redir-safe-${idx}.js`);
+      assert.deepStrictEqual(out.findings, [], `safe case ${idx} should be quiet, got ${JSON.stringify(out.findings)}`);
+    }
+
+    if (tsCompiler) {
+      const tsSafe = 'export const isRedirectAllowed = (url: string) => { let ok = false; for (const a of list) { ok = ok || url === a; } return ok; };\n';
+      assert.deepStrictEqual(analyzeJsTaint(tsSafe, '/app/safe.ts', { ts: tsCompiler }).findings, []);
+    }
+  });
+});
