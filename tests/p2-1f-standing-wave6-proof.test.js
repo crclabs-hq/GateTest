@@ -62,13 +62,15 @@ describe('P2.1f Wave 6 — Python & TLS FP fixes (Doctrine #3 control pairs)', (
     assert.ok(hits.includes('python:mutable-default'), 'real mutable default must still fire');
   });
 
-  it('python:shell-injection stays quiet on unittest.mock.call and shlex.quote-only concat or %-tuple', async () => {
+  it('python:shell-injection stays quiet on unittest.mock.call, non-alias receivers, and shlex.quote-only concat or %-tuple', async () => {
     const clean = [
       'from unittest.mock import call',
-      'import shlex, subprocess',
+      'import shlex, subprocess, subprocess as sp',
       'expected = [call(f"true {arg}", shell=True)]',
-      'def list_dir(a, b):',
+      'def list_dir(a, b, mock):',
+      '    mock.run(f"ls {a}", shell=True)',
       '    subprocess.run("ls " + shlex.quote(a), shell=True)',
+      '    sp.run("ls " + shlex.quote(a), shell=True)',
       '    return subprocess.run("ls %s %s" % (shlex.quote(a), shlex.quote(b)), shell=True)',
     ].join('\n');
     const hits = await scanPy(PythonModule, 'safe.py', clean);

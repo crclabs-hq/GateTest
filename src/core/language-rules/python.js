@@ -135,6 +135,9 @@ function firstCallArg(args) {
   return inner;
 }
 
+const SUBPROCESS_ALIAS_IMPORT_RE = /(?:^|[;\n])[ \t]*import\b[^\n;]*\bsubprocess\s+as\s+([A-Za-z_]\w*)/g;
+const ALIASED_SUBPROCESS_CALL_RE = /\b([A-Za-z_]\w*)\.(?:call|run|Popen|check_call|check_output)\s*\(/g;
+
 /**
  * Match `subprocess.call/run/...` directly, aliased `import subprocess as <alias>`
  * calls (`<alias>.run(...)`), or bare `call/run/...` ONLY when the file imports
@@ -151,8 +154,14 @@ function shellInjection(ctx) {
       hasSub = true;
     } else {
       const src = ctx.maskedLines.join('\n');
-      const aliased = [...src.matchAll(/(?:^|[;\n])\s*import\b[^\n;]*\bsubprocess\s+as\s+([A-Za-z_]\w*)/g)]
-        .some((m) => new RegExp(`\\b${m[1]}\\.(?:call|run|Popen|check_call|check_output)\\s*\\(`).test(ctx.masked));
+      const aliases = new Set();
+      for (const m of src.matchAll(SUBPROCESS_ALIAS_IMPORT_RE)) aliases.add(m[1]);
+      let aliased = false;
+      if (aliases.size > 0) {
+        for (const callMatch of ctx.masked.matchAll(ALIASED_SUBPROCESS_CALL_RE)) {
+          if (aliases.has(callMatch[1])) { aliased = true; break; }
+        }
+      }
       hasSub = aliased || /\bfrom\s+subprocess\s+import\b/.test(src);
     }
   }
