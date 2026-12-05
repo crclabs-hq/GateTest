@@ -45,8 +45,11 @@ const GLOBAL_BASES = new Set(['Math', 'JSON', 'Object', 'Array', 'Number', 'Stri
 const CALL_KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'await', 'void', 'super', 'import', 'delete', 'throw',
   'in', 'of', 'else', 'do', 'async', 'yield', 'case', 'knex', 'db', 'getRepository']);
 
+const MAX_TEMPLATE_DEPTH = 64;
+
 // Source text with comments and string contents removed; a template literal keeps only its `${…}` expressions.
-function codeOnly(src) {
+function codeOnly(src, templateDepth = 0) {
+  if (templateDepth >= MAX_TEMPLATE_DEPTH) return ' this ';
   let out = '';
   for (let i = 0; i < src.length; i += 1) {
     const ch = src[i];
@@ -65,7 +68,7 @@ function codeOnly(src) {
           let depth = 1;
           const from = i + 2;
           for (i += 2; i < src.length && depth > 0; i += 1) { if (src[i] === '{') depth += 1; else if (src[i] === '}') depth -= 1; }
-          out += ` ( ${codeOnly(src.slice(from, i - 1))} ) `;
+          out += ` ( ${codeOnly(src.slice(from, i - 1), templateDepth + 1)} ) `;
           i -= 1;
         }
       }
