@@ -18,7 +18,7 @@
  */
 
 const EMPTY = Object.freeze({ pos: new Set(), neg: new Set() });
-const TOKEN_RE = /\s+|(process\s*\.\s*env|(?<![\w$.])env)(?:\s*\.\s*([A-Z][A-Z0-9_]+)\b|\s*\[\s*(['"`])([A-Z][A-Z0-9_]+)\3\s*\])|([A-Za-z_$][\w$]*)|(\d[\w.]*)|(['"`])((?:(?!\7)[^\n])*)\7|(===|!==|&&=|\|\|=|\?\?=|\.\.\.|==|!=|<=|>=|&&|\|\||\?\?|\?\.|=>|\*\*|[-+*/%&|^]=|[\s\S])/gy;
+const TOKEN_RE = /\s+|(process\s*\.\s*env|(?<![\w$.])env)(?:\s*\.\s*([A-Z][A-Z0-9_]+|npm_config_[a-zA-Z0-9_]+)\b|\s*\[\s*(['"`])([A-Z][A-Z0-9_]+|npm_config_[a-zA-Z0-9_]+)\3\s*\])|([A-Za-z_$][\w$]*)|(\d[\w.]*)|(['"`])((?:(?!\7)[^\n])*)\7|(===|!==|&&=|\|\|=|\?\?=|\.\.\.|==|!=|<=|>=|&&|\|\||\?\?|\?\.|=>|\*\*|[-+*/%&|^]=|[\s\S])/gy;
 const RESET_WORDS = new Set(['return', 'throw', 'yield', 'await', 'case', 'else', 'do', 'in', 'of']);
 const ASSIGN_OPS = new Set(['=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '||=', '&&=', '??=', '=>']);
 const MAX_TOKENS = 1200;

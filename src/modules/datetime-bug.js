@@ -101,6 +101,7 @@ const { marker } = require('../core/inline-markers');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { findJsEpochDivisions, findPyEpochDivisions } = require('../core/datetime-epoch-rate');
 
 const JS_EXTS = new Set([
   '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
@@ -347,6 +348,7 @@ class DatetimeBugModule extends BaseModule {
         issues += 1;
       }
     }
+    issues += this._recordEpochDivisions(findJsEpochDivisions(text, rel), lines, rel, errSev, result);
     return issues;
   }
 
@@ -439,7 +441,23 @@ class DatetimeBugModule extends BaseModule {
         issues += 1;
       }
     }
+    issues += this._recordEpochDivisions(findPyEpochDivisions(text), lines, rel, baseSev, result);
     return issues;
+  }
+
+  _recordEpochDivisions(hits, lines, rel, severity, result) {
+    let added = 0;
+    for (const hit of hits) {
+      if (this._suppressed(lines, hit.line - 1)) continue;
+      result.addCheck(`datetime-bug:divide-by-epoch:${rel}:${hit.line}`, false, {
+        severity,
+        message: `Dividing by absolute epoch timestamp (${hit.expression}) instead of elapsed duration — yields a near-zero rate. Subtract the start timestamp first.`,
+        file: rel,
+        line: hit.line,
+      });
+      added += 1;
+    }
+    return added;
   }
 
   _suppressed(lines, i) {
