@@ -144,8 +144,14 @@ test.describe("onboarding: one baseline vocabulary", () => {
         <div style="background:#ffffff">card</div>
         <a class="btn-cta" style="background:#e8eeeb;color:#0b1210">Install</a>
         <p style="color:#0f766e">accent stays allowed</p>
-      </main></body></html>`);
+      </main><aside style="color:#111">
+        <p data-finding style="color:#ffb020">7 blocking</p><div data-finding><i class="hm-found-mark" style="background:#ffb020"></i></div>
+        <div class="hm-plate" data-finding style="border:1px solid #ffb020"><code style="color:#ffb020">card text</code></div>
+        <p data-finding style="color:#16a34a">green finding</p><p style="color:#ffb020">no finding</p>
+      </aside></body></html>`);
     expect(await warmOrGreenColours(page)).toEqual([expect.stringContaining("warm")]);
+    const found = [...new Set((await warmOrGreenColours(page, "aside")).map((o) => o.replace(/ border-\w+-color .*\(/, " border (").replace(/ color .*\(/, " (").replace(/ \d+°/, "")))];
+    expect(found).toEqual(['div "card text" border (warm)', 'code "card text" (warm)', 'p "green finding" (green)', 'p "no finding" (warm)']);
     expect(await glyphsWithoutWords(page)).toEqual([expect.stringContaining('"■"')]);
     expect(await lightSurfacesInBlack(page)).toEqual([expect.stringContaining('"card"')]);
   });

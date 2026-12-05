@@ -58,10 +58,55 @@
  * path built anywhere else under `src/` or `bin/`.
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { findRepoRoot } = require('./repo-root');
+
+const READONLY_ERR_CODES = new Set(['EROFS', 'EACCES', 'EPERM']);
+
+function isReadOnlyError(err) {
+  return Boolean(err && READONLY_ERR_CODES.has(err.code));
+}
+
+function fallbackArtifactRoot(baseDir) {
+  const digest = crypto.createHash('sha256').update(path.resolve(baseDir)).digest('hex').slice(0, 12);
+  return path.join(os.tmpdir(), 'gatetest-readonly', digest);
+}
+
+function isExistingDirUnwritable(targetDir, baseDir) {
+  let baseStat;
+  try { baseStat = fs.statSync(baseDir); } catch { return false; } // error-ok: non-existent path (e.g. unit-test fixture) is not an unwritable mount
+  if (!baseStat.isDirectory()) return false;
+  let probe = path.resolve(targetDir);
+  const stop = path.resolve(baseDir);
+  if (!isInsideRoot(stop, probe)) return false;
+  while (probe !== stop && isInsideRoot(stop, probe)) {
+    try { if (fs.statSync(probe).isDirectory()) break; } catch { /* error-ok: walk up to nearest existing ancestor */ }
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  try {
+    fs.accessSync(probe, fs.constants.W_OK);
+    return false;
+  } catch (err) {
+    return isReadOnlyError(err);
+  }
+}
+
+function resolveDefaultArtifactRoot(projectRoot) {
+  const base = artifactBase(projectRoot);
+  const preferred = path.join(base, DEFAULT_ROOT_DIR);
+  return isExistingDirUnwritable(preferred, base) ? fallbackArtifactRoot(base) : preferred;
+}
+
+function resolveDefaultReportDir(projectRoot) {
+  const base = artifactBase(projectRoot);
+  const preferred = path.join(base, DEFAULT_REPORT_DIR);
+  return isExistingDirUnwritable(preferred, base) ? path.join(fallbackArtifactRoot(base), 'reports') : preferred;
+}
 
 /**
  * Where the default `.gatetest/` tree lives: the repo root, so scanning a
@@ -204,22 +249,29 @@ function isInsideRoot(root, target) {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+function isExplicitReportDir(configOrRoot) {
+  if (process.env[ENV_REPORT_DIR]) return true;
+  if (isConfig(configOrRoot)) {
+    const configured = configOrRoot.get('reporting.outputDir') || DEFAULT_REPORT_DIR;
+    return configured !== DEFAULT_REPORT_DIR;
+  }
+  return false;
+}
+
 function resolveReportDir(configOrRoot) {
   if (isConfig(configOrRoot)) {
     const configured = configOrRoot.get('reporting.outputDir') || DEFAULT_REPORT_DIR;
-    // Default location lives under the REPO root, never inside a scanned
-    // subtree (#19547); an explicit outputDir stays relative to the scan path.
-    const base = configured === DEFAULT_REPORT_DIR ? artifactBase(configOrRoot.projectRoot) : configOrRoot.projectRoot;
-    const resolved = path.resolve(base, configured);
-    if (configOrRoot._runnerOptions && configOrRoot._runnerOptions.hosted === true && configured !== DEFAULT_REPORT_DIR && !isInsideRoot(configOrRoot.projectRoot, resolved)) {
-      return path.join(artifactBase(configOrRoot.projectRoot), DEFAULT_REPORT_DIR);
+    if (configured === DEFAULT_REPORT_DIR) return resolveDefaultReportDir(configOrRoot.projectRoot);
+    const resolved = path.resolve(configOrRoot.projectRoot, configured);
+    if (configOrRoot._runnerOptions && configOrRoot._runnerOptions.hosted === true && !isInsideRoot(configOrRoot.projectRoot, resolved)) {
+      return resolveDefaultReportDir(configOrRoot.projectRoot);
     }
     return resolved;
   }
   const projectRoot = String(configOrRoot || process.cwd());
   const override = process.env[ENV_REPORT_DIR];
   if (override) return path.resolve(projectRoot, override);
-  return path.join(artifactBase(projectRoot), DEFAULT_REPORT_DIR);
+  return resolveDefaultReportDir(projectRoot);
 }
 
 /**
@@ -248,7 +300,7 @@ function resolveCommittedRoot(projectRoot) {
 function resolveMemoryRoot(projectRoot) {
   const override = process.env[ENV_REPORT_DIR];
   if (override) return path.resolve(projectRoot, override);
-  return path.join(artifactBase(projectRoot), DEFAULT_ROOT_DIR);
+  return resolveDefaultArtifactRoot(projectRoot);
 }
 
 /**
@@ -281,7 +333,7 @@ function resolveSeededRead(projectRoot, ...segments) {
 function artifactsDisabled(config) {
   // opt-out-switch: 2026-11-19 a restriction, the feature stays ON unless set (class on); docs/ops/FEATURE-SWITCHES.md
   if (process.env[ENV_NO_ARTIFACTS] === '1') return true;
-  return Boolean(config && typeof config.get === 'function' && config.get('reporting.noArtifacts'));
+  return Boolean(config && typeof config.get === 'function' && config.get('reporting.noArtifacts') === true);
 }
 
 /**
@@ -296,8 +348,25 @@ function artifactsDisabled(config) {
 function writableReportDir(configOrRoot) {
   if (artifactsDisabled(isConfig(configOrRoot) ? configOrRoot : undefined)) return null;
   const dir = resolveReportDir(configOrRoot);
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
+  const explicit = isExplicitReportDir(configOrRoot);
+  if (!explicit && isExistingDirUnwritable(dir, os.tmpdir())) return null;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  } catch (err) {
+    if (explicit || !isReadOnlyError(err)) throw err;
+    const root = isConfig(configOrRoot) ? configOrRoot.projectRoot : String(configOrRoot || process.cwd());
+    const fallback = path.join(fallbackArtifactRoot(artifactBase(root)), 'reports');
+    if (fallback !== dir && !isExistingDirUnwritable(fallback, os.tmpdir())) {
+      try {
+        fs.mkdirSync(fallback, { recursive: true });
+        return fallback;
+      } catch (err2) {
+        if (!isReadOnlyError(err2)) throw err2;
+      }
+    }
+    return null;
+  }
 }
 
 /**
@@ -409,5 +478,8 @@ module.exports = {
   resolveVisualStorage,
   artifactsDisabled,
   writableReportDir,
+  isReadOnlyError,
+  isExistingDirUnwritable,
+  fallbackArtifactRoot,
   applyEmbedderArtifactPolicy,
 };
