@@ -21,10 +21,21 @@ const { createShipScope, isSideEffectFreeAtLoad, hasHostLoadGuard } = require('.
 const { collectPluginAuthContext } = require('./ast-php-wp-authz');
 
 const CERTIFICATION_PREDICATE_TYPE = 'https://gatetest.io/attestations/wp-release-certification/v1';
+const WP_CERT_MAX_FILES = 100000;
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const MANIFEST_NAMES = new Set(['readme.txt', 'composer.json']);
+const LICENSE_URI_MAP = [
+  [/gnu\.org\/licenses\/(?:old-licenses\/)?gpl-2\.0(?:\.html|\/|$)/i, 'GPL-2.0-only'],
+  [/gnu\.org\/licenses\/gpl-3\.0(?:\.html|\/|$)/i, 'GPL-3.0-only'],
+  [/gnu\.org\/licenses\/(?:old-licenses\/)?lgpl-2\.1(?:\.html|\/|$)/i, 'LGPL-2.1-only'],
+  [/gnu\.org\/licenses\/lgpl-3\.0(?:\.html|\/|$)/i, 'LGPL-3.0-only'],
+  [/gnu\.org\/licenses\/agpl-3\.0(?:\.html|\/|$)/i, 'AGPL-3.0-only'],
+  [/apache\.org\/licenses\/LICENSE-2\.0(?:\.html|\.txt|\/|$)/i, 'Apache-2.0'],
+  [/opensource\.org\/licenses\/MIT(?:\.php|\/|$)/i, 'MIT'],
+  [/mozilla\.org\/MPL\/2\.0(?:\/|$)/i, 'MPL-2.0'],
+];
 const ABSPATH_GUARDS = new Set(['abspath', 'wpinc', 'wp_uninstall_plugin']);
 const DEBUG_DEFINE_CONSTS = new Set(['wp_debug_display', 'wp_debug', 'wp_debug_log']);
 const GPL_COMPAT_IDS = new Set('GPL-2.0-only GPL-2.0-or-later GPL-3.0-only GPL-3.0-or-later LGPL-2.1-only LGPL-2.1-or-later LGPL-3.0-only LGPL-3.0-or-later AGPL-3.0-only AGPL-3.0-or-later MIT MIT-0 ISC 0BSD BSD-2-Clause BSD-3-Clause Apache-2.0 MPL-2.0 Unlicense CC0-1.0 Zlib'.split(' '));
@@ -71,10 +82,10 @@ function readRegularFileNoFollow(filePath, maxBytes) {
 
 function collectPluginFiles(pluginDir, opts = {}) {
   const maxBytes = typeof opts.maxFileBytes === 'number' ? opts.maxFileBytes : 2 * 1024 * 1024;
-  const maxFiles = typeof opts.maxFiles === 'number' ? opts.maxFiles : 5000;
+  const maxFiles = Number.isInteger(opts.maxFiles) && opts.maxFiles > 0 ? opts.maxFiles : WP_CERT_MAX_FILES;
   const maxDepth = typeof opts.maxDepth === 'number' ? opts.maxDepth : 25;
   const notChecked = []; const phpFiles = []; const manifestFiles = [];
-  const fail = (reason) => ({ ok: false, reason, phpFiles, manifestFiles, notChecked: [{ path: '.', reason }] });
+  const fail = (reason) => ({ ok: false, reason, phpFiles, manifestFiles, notChecked: [{ path: '.', reason }], stats: { read: 0, notRead: 0, truncated: false } });
   if (typeof pluginDir !== 'string' || !pluginDir.trim()) return fail('invalid-plugin-directory');
   let rootLstat;
   try { rootLstat = fs.lstatSync(pluginDir); } catch (err) { return fail(errCode(err, 'unreadable-directory')); }
@@ -84,7 +95,8 @@ function collectPluginFiles(pluginDir, opts = {}) {
   try { realRoot = fs.realpathSync(pluginDir); rootEntries = fs.readdirSync(realRoot, { withFileTypes: true }); }
   catch (err) { return fail(errCode(err, 'unreadable-directory')); }
   const queue = [{ dir: realRoot, relPrefix: '', ancestors: [], depth: 0, entries: rootEntries }];
-  for (let totalRead = 0; queue.length > 0 && totalRead < maxFiles;) {
+  let totalRead = 0; let truncated = false; let notRead = 0;
+  while (queue.length > 0) {
     const { dir, relPrefix, ancestors, depth, entries: pre } = queue.shift();
     if (depth > maxDepth) { notChecked.push({ path: relPrefix || '.', reason: 'max-depth' }); continue; }
     let entries = pre;
@@ -93,7 +105,6 @@ function collectPluginFiles(pluginDir, opts = {}) {
       catch (err) { notChecked.push({ path: relPrefix || '.', reason: errCode(err, 'readdir-error') }); continue; }
     }
     for (const ent of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      if (totalRead >= maxFiles) break;
       const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
       const full = path.join(dir, ent.name);
       if (!isSafeRelPath(rel)) { notChecked.push({ path: rel, reason: 'unsafe-path' }); continue; }
@@ -110,6 +121,7 @@ function collectPluginFiles(pluginDir, opts = {}) {
         const low = ent.name.toLowerCase();
         const isPhp = low.endsWith('.php');
         if (!isPhp && !(depth === 0 && MANIFEST_NAMES.has(low))) continue;
+        if (truncated || totalRead >= maxFiles) { truncated = true; notRead += 1; continue; }
         const res = readRegularFileNoFollow(full, maxBytes);
         if (!res.ok) { notChecked.push({ path: rel, reason: res.reason }); continue; }
         totalRead += 1;
@@ -118,7 +130,8 @@ function collectPluginFiles(pluginDir, opts = {}) {
       }
     }
   }
-  return { ok: true, realRoot, phpFiles, manifestFiles, notChecked };
+  if (truncated) notChecked.push({ path: '.', reason: `file limit reached (${maxFiles} files read, ${notRead} more matching files not read)` });
+  return { ok: true, realRoot, phpFiles, manifestFiles, notChecked, stats: { read: totalRead, notRead, truncated } };
 }
 
 function readRootText(root, name) {
@@ -126,8 +139,39 @@ function readRootText(root, name) {
   return res.ok ? res.content : '';
 }
 
-function parsePluginHeaders(phpFiles) {
+function inferLicenseFromUri(uri) {
+  if (typeof uri !== 'string' || !uri.trim()) return null;
+  for (const [re, spdx] of LICENSE_URI_MAP) { if (re.test(uri)) return spdx; }
+  return null;
+}
+
+function parseReadmeLicense(manifestFiles) {
+  const readme = (manifestFiles || []).find((f) => f && typeof f.path === 'string' && f.path.toLowerCase() === 'readme.txt');
+  if (!readme || typeof readme.content !== 'string') return { license: null, licenseUri: null, source: null };
+  let license = null; let licenseUri = null;
+  for (const raw of readme.content.slice(0, 8192).split(/\r?\n/)) {
+    if (/^\s*==(?!=)/.test(raw)) break;
+    const trimmed = raw.trim();
+    const low = trimmed.toLowerCase();
+    if (!license && low.startsWith('license:')) { const v = trimmed.slice(8).trim(); if (v) license = v; }
+    else if (!licenseUri && low.startsWith('license uri:')) { const v = trimmed.slice(12).trim(); if (v) licenseUri = v; }
+  }
+  return { license, licenseUri, source: readme.path };
+}
+
+function resolveLicenseDeclaration(phpLic, phpUri, phpFile, readme) {
+  if (phpLic) return { license: phpLic, licenseUri: phpUri || readme.licenseUri, licenseSource: phpFile };
+  if (readme.license) return { license: readme.license, licenseUri: phpUri || readme.licenseUri, licenseSource: readme.source };
+  const fromPhpUri = inferLicenseFromUri(phpUri);
+  if (fromPhpUri) return { license: fromPhpUri, licenseUri: phpUri, licenseSource: phpFile };
+  const fromReadmeUri = inferLicenseFromUri(readme.licenseUri);
+  if (fromReadmeUri) return { license: fromReadmeUri, licenseUri: readme.licenseUri, licenseSource: readme.source };
+  return { license: null, licenseUri: phpUri || readme.licenseUri, licenseSource: null };
+}
+
+function parsePluginHeaders(phpFiles, manifestFiles = []) {
   const ordered = [...phpFiles].sort((a, b) => (a.path.includes('/') - b.path.includes('/')) || a.path.localeCompare(b.path));
+  const readme = parseReadmeLicense(manifestFiles);
   for (const file of ordered) {
     const lines = file.content.slice(0, 8192).split(/\r?\n/);
     const readField = (label) => {
@@ -139,9 +183,13 @@ function parsePluginHeaders(phpFiles) {
       return null;
     };
     const pluginName = readField('Plugin Name');
-    if (pluginName) return { mainFile: file.path, pluginName, version: readField('Version'), requiresPhp: readField('Requires PHP'), license: readField('License') };
+    if (pluginName) {
+      const lic = resolveLicenseDeclaration(readField('License'), readField('License URI'), file.path, readme);
+      return { mainFile: file.path, pluginName, version: readField('Version'), requiresPhp: readField('Requires PHP'), ...lic };
+    }
   }
-  return { mainFile: ordered[0] ? ordered[0].path : null, pluginName: null, version: null, requiresPhp: null, license: null };
+  const lic = resolveLicenseDeclaration(null, null, null, readme);
+  return { mainFile: ordered[0] ? ordered[0].path : null, pluginName: null, version: null, requiresPhp: null, ...lic };
 }
 
 function checkLicenseCompatibility(rawLicense) {
@@ -292,7 +340,7 @@ function certifyWordPressPlugin(pluginDir, opts = {}) {
   const allInspected = [...collected.phpFiles, ...collected.manifestFiles].sort((a, b) => a.path.localeCompare(b.path));
   const inventory = allInspected.map((f) => ({ path: f.path, sha256: f.sha256, bytes: f.bytes }));
   const inventoryDigest = sha256(inventory.map((f) => `${f.path}\0${f.sha256}`).join('\n'));
-  const headers = parsePluginHeaders(collected.phpFiles);
+  const headers = parsePluginHeaders(collected.phpFiles, collected.manifestFiles);
   const licenseCheck = checkLicenseCompatibility(headers.license);
   const headerFile = headers.mainFile || collected.phpFiles[0].path;
   for (const [failed, ruleId, message, remediation] of [
@@ -318,7 +366,7 @@ function certifyWordPressPlugin(pluginDir, opts = {}) {
     analyzePhpHygiene(fileRec, advisoryFindings, shipScope);
   }
 
-  const diffAudit = opts.previousDir ? runOptionalDiffAudit(opts.previousDir, pluginDir, opts, notChecked, blockingFindings, advisoryFindings) : null;
+  const diffAudit = opts.previousDir ? runOptionalDiffAudit(opts.previousDir, pluginDir, { maxFiles: WP_CERT_MAX_FILES, ...opts }, notChecked, blockingFindings, advisoryFindings) : null;
   const verdict = blockingFindings.length > 0 ? 'BLOCKED' : (advisoryFindings.length > 0 || notChecked.length > 0 ? 'ADVISORY' : 'PASSED');
   const pluginName = headers.pluginName || path.basename(collected.realRoot);
   const dsse = opts.privateKeyPem ? signCertificationStatement({
@@ -331,8 +379,14 @@ function certifyWordPressPlugin(pluginDir, opts = {}) {
     },
   }, opts.privateKeyPem) : null;
 
+  const coverage = {
+    phpFilesRead: collected.phpFiles.length,
+    filesNotRead: collected.stats ? collected.stats.notRead : 0,
+    truncated: Boolean(collected.stats && collected.stats.truncated),
+    complete: !(collected.stats && collected.stats.truncated) && notChecked.length === 0,
+  };
   const result = {
-    verdict, pluginDir: collected.realRoot, headers, licenseCheck, inventoryDigest, inventory,
+    verdict, pluginDir: collected.realRoot, headers, licenseCheck, inventoryDigest, inventory, coverage,
     blockingFindings, advisoryFindings, findings: [...blockingFindings, ...advisoryFindings], notChecked, diffAudit, dsse,
     summary: { phpFiles: collected.phpFiles.length, manifestFiles: collected.manifestFiles.length, blocking: blockingFindings.length, advisory: advisoryFindings.length, notChecked: notChecked.length },
   };

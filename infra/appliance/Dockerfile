@@ -29,6 +29,7 @@ COPY bin ./bin
 COPY src ./src
 COPY lib ./lib
 COPY packs ./packs
+COPY website/app/data/rule-standing.json ./website/app/data/rule-standing.json
 
 ENV NODE_ENV=production \
     GATETEST_AIRGAP=1 \

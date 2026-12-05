@@ -1,0 +1,150 @@
+'use strict';
+
+/**
+ * Canonical model gateway (ADR-030 / GT-S.17).
+ * Enforces untrusted boundaries, mandatory pre-flight secret redaction,
+ * fail-closed server-key metering, offline/no-key refusal, and error redaction.
+ */
+const { redactText } = require('./redact');
+const { guardedFetch } = require('./guarded-fetch');
+const { apiUrl: anthropicApiUrl, headers: anthropicHeaders } = require('./anthropic-config');
+
+const DEFAULT_TIMEOUT_MS = 30000;
+const DEFAULT_MAX_TOKENS = 1024;
+const CLOSE_TAG_RE = /<\/untrusted_input\s*>/gi;
+
+const isUntrusted = (v) => Boolean(v && typeof v === 'object' && v.__untrusted === true);
+const isTrusted = (v) => Boolean(v && typeof v === 'object' && v.__trusted === true);
+
+/** Tag repo- or visitor-derived text so it is redacted and wrapped in XML boundaries. */
+function untrusted(label, value) {
+  const cleanLabel = String(label || 'input').replace(/[\x00-\x1f\x7f"'<>]/g, '').trim() || 'input';
+  return Object.freeze({ __untrusted: true, label: cleanLabel, value: value == null ? '' : String(value) });
+}
+
+/** Explicitly mark developer-controlled values for tagged `buildPrompt` templates. */
+function trusted(value) {
+  return Object.freeze({ __trusted: true, value: value == null ? '' : String(value) });
+}
+
+function serializePart(part, strict) {
+  if (isUntrusted(part)) {
+    const safe = redactText(part.value).replace(CLOSE_TAG_RE, '&lt;/untrusted_input&gt;');
+    return `<untrusted_input label="${part.label}">\n${safe}\n</untrusted_input>`;
+  }
+  if (isTrusted(part)) return redactText(part.value);
+  if (!strict && typeof part === 'string') return redactText(part);
+  throw new TypeError('buildPrompt values must be created with untrusted() or trusted()');
+}
+
+/** Build a redacted prompt string from an array of parts or a tagged template literal. */
+function buildPrompt(parts, ...values) {
+  if (Array.isArray(parts) && Array.isArray(parts.raw)) {
+    let out = '';
+    for (let i = 0; i < parts.length; i += 1) {
+      out += redactText(parts[i]);
+      if (i < values.length) out += serializePart(values[i], true);
+    }
+    return redactText(out);
+  }
+  if (Array.isArray(parts)) return redactText(parts.map((p) => serializePart(p, false)).join(''));
+  if (typeof parts === 'string' || isUntrusted(parts) || isTrusted(parts)) return redactText(serializePart(parts, false));
+  throw new TypeError('buildPrompt expects an array of parts or a tagged template');
+}
+
+function scrubError(raw, apiKey) {
+  let msg = redactText(raw == null ? 'Unknown model error' : String(raw));
+  if (apiKey && msg.includes(apiKey)) msg = msg.split(apiKey).join('[REDACTED:api_key]');
+  return msg.slice(0, 240);
+}
+
+function extractText(data) {
+  if (!data || !Array.isArray(data.content)) return '';
+  return data.content.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('');
+}
+
+async function checkServerMeter(meter, ctx, apiKey) {
+  if (!meter || typeof meter.check !== 'function') {
+    return { ok: false, status: 'not_checked', code: 'SERVER_KEY_UNMETERED', reason: 'Server-key model calls require a meter with check()' };
+  }
+  try {
+    const verdict = await meter.check(ctx);
+    if (!verdict || verdict.allowed === false || verdict.ok === false) {
+      return { ok: false, status: 'not_checked', code: 'SERVER_KEY_UNMETERED', reason: scrubError((verdict && verdict.reason) || 'Server-key meter refused call', apiKey) };
+    }
+    return null;
+  } catch (err) {
+    return { ok: false, status: 'not_checked', code: 'SERVER_KEY_UNMETERED', reason: scrubError(err && err.message, apiKey) };
+  }
+}
+
+async function checkInjectedEndpoint(rawUrl) {
+  let parsed;
+  try { parsed = new URL(rawUrl); } catch { return { ok: false, reason: 'invalid-url' }; }
+  if (parsed.protocol !== 'https:') return { ok: false, reason: 'https-required' };
+  const host = parsed.hostname.toLowerCase();
+  if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1') {
+    return { ok: false, reason: 'private-host-blocked' };
+  }
+  return { ok: true, hostname: host };
+}
+
+/** Execute a model call through the single gateway with fail-closed gates and redaction. */
+async function callModel(opts = {}) {
+  const {
+    provider = 'anthropic', model, system, messages, apiKey,
+    keySource = 'cli', meter, fetchImpl, timeoutMs = DEFAULT_TIMEOUT_MS, maxTokens = DEFAULT_MAX_TOKENS,
+  } = opts;
+
+  if (process.env.GATETEST_OFFLINE === '1') {
+    return { ok: false, status: 'not_checked', code: 'OFFLINE', reason: 'Model calls are disabled while GATETEST_OFFLINE=1' };
+  }
+  if (keySource === 'server') {
+    const blocked = await checkServerMeter(meter, { provider, model, keySource }, apiKey);
+    if (blocked) return blocked;
+  }
+  const trimmedKey = typeof apiKey === 'string' ? apiKey.trim() : '';
+  if (!trimmedKey) {
+    return { ok: false, status: 'not_checked', code: 'NO_API_KEY', reason: 'No API key provided for model call' };
+  }
+  if (provider !== 'anthropic') {
+    return { ok: false, status: 'not_checked', code: 'UNSUPPORTED_PROVIDER', reason: scrubError(`Unsupported provider: ${provider}`, trimmedKey) };
+  }
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return { ok: false, status: 'not_checked', code: 'INVALID_MESSAGES', reason: 'messages must be a non-empty array' };
+  }
+
+  const payload = {
+    model,
+    max_tokens: maxTokens,
+    messages: messages.map((m) => ({ role: String(m.role || 'user'), content: buildPrompt(m.content) })),
+  };
+  if (system !== undefined && system !== null) payload.system = buildPrompt(system);
+
+  const url = anthropicApiUrl('/v1/messages');
+  const reqHeaders = anthropicHeaders(trimmedKey);
+  const body = JSON.stringify(payload);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const fetchOpts = fetchImpl ? { fetchImpl, validate: checkInjectedEndpoint } : {};
+    const { response } = await guardedFetch(url, { method: 'POST', headers: reqHeaders, body, signal: controller.signal }, fetchOpts);
+    const rawText = typeof response.text === 'function' ? await response.text() : '';
+    if (!response.ok) {
+      return { ok: false, status: 'error', code: 'PROVIDER_ERROR', httpStatus: response.status, reason: scrubError(rawText || `HTTP ${response.status}`, trimmedKey) };
+    }
+    const data = rawText ? JSON.parse(rawText) : {};
+    if (keySource === 'server' && meter && typeof meter.record === 'function') {
+      await meter.record({ provider, model, usage: data && data.usage });
+    }
+    return { ok: true, status: 'passed', provider, model, data, text: extractText(data) };
+  } catch (err) {
+    const code = err && err.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK_ERROR';
+    return { ok: false, status: 'not_checked', code, reason: scrubError(err && err.message, trimmedKey) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+module.exports = { untrusted, trusted, buildPrompt, callModel };
