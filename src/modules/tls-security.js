@@ -91,15 +91,16 @@ const PY_SERVER_CTX_RE = /\b(?:PROTOCOL_TLS_SERVER|Purpose\.CLIENT_AUTH)\b/;
 const PY_SSL_CONTEXT_SUBCLASS_RE = /^class\s+[A-Za-z_]\w*\s*\((?:[^)]*[,\s])?(?:ssl\.)?SSLContext\b[^)]*\)\s*:/;
 const PY_HTTP_OR_APP_CLIENT_RE = /\b(?:urllib|requests|httpx|aiohttp|HTTPSConnection|http\.client|asyncio|grpc|redis|pymongo|paramiko|wrap_socket|websockets|smtplib|imaplib|poplib|ftplib|Elasticsearch|paho|ldap|pymysql|psycopg)\b/;
 // A branch condition that names the caller's TLS opt-out parameter.
-const PY_INSECURE_STEM = 'insecure\\w*|no_?(?:ssl_?)?verify|skip_?(?:ssl|tls|cert\\w*|verify\\w*)|disable_?(?:ssl|tls|cert\\w*|verify\\w*)|bypass_?(?:ssl|tls|cert\\w*|verify\\w*)|self_?signed|ignore_?(?:ssl|tls|cert\\w*|verify\\w*)';
-const PY_VERIFY_STEM = 'verify_?(?:ssl|tls|cert\\w*|host\\w*)|ssl_?verify|ssl_?cert_?(?:ck|check)|validate_?cert\\w*|cert_?verify|check_?hostname';
-const PY_OPT_OUT_TERM = `(?:\\w*(?:${PY_INSECURE_STEM}|${PY_VERIFY_STEM})\\w*|verify)`;
-const PY_OPT_OUT_COND_RE = new RegExp(`\\b${PY_OPT_OUT_TERM}\\b|\\b(?:not\\s+server_hostname|server_hostname\\s+is\\s+None)\\b`, 'i');
-const PY_INSECURE_COND_RE = new RegExp(`\\b\\w*(?:${PY_INSECURE_STEM})\\w*\\b`, 'i');
+const PY_INSECURE_STEM = 'insecure|no_?(?:ssl_?)?verify|skip_?(?:ssl|tls|cert|verify)|disable_?(?:ssl|tls|cert|verify)|bypass_?(?:ssl|tls|cert|verify)|self_?signed|ignore_?(?:ssl|tls|cert|verify)';
+const PY_VERIFY_STEM = 'verify_?(?:ssl|tls|cert|host)|ssl_?verify|ssl_?cert_?(?:ck|check)|validate_?cert|cert_?verify|check_?hostname';
+const PY_INSECURE_TERM = `\\b(?=\\w*(?:${PY_INSECURE_STEM}))\\w+`;
+const PY_OPT_OUT_TERM = `(?:\\b(?=\\w*(?:${PY_INSECURE_STEM}|${PY_VERIFY_STEM}))\\w+|\\bverify)`;
+const PY_OPT_OUT_COND_RE = new RegExp(`${PY_OPT_OUT_TERM}\\b|\\b(?:not\\s+server_hostname|server_hostname\\s+is\\s+None)\\b`, 'i');
+const PY_INSECURE_COND_RE = new RegExp(`${PY_INSECURE_TERM}\\b`, 'i');
 const PY_NEGATED_RE = new RegExp(
   `\\bnot\\s+\\(?\\s*(?:\\w+(?:\\[[^\\]]*\\])?\\.)*(?:\\w+\\s*[\\[(]\\s*['"]?)?${PY_OPT_OUT_TERM}\\b`
-  + `|\\b${PY_OPT_OUT_TERM}['"]?[\\])]?\\s*(?:(?:is|==)\\s*(?:False|None)|(?:is\\s+not|!=)\\s*True)\\b`
-  + `|(?:!\\s*${PY_OPT_OUT_TERM}|!=\\s*(?:\\w+\\.)*\\w*(?:${PY_INSECURE_STEM})\\w*)\\b`
+  + `|${PY_OPT_OUT_TERM}['"]?[\\])]?\\s*(?:(?:is|==)\\s*(?:False|None)|(?:is\\s+not|!=)\\s*True)\\b`
+  + `|(?:!\\s*${PY_OPT_OUT_TERM}|!=\\s*(?:\\w+\\.)*${PY_INSECURE_TERM})\\b`
   + `|\\b(?:not\\s+server_hostname|server_hostname\\s+is\\s+None)\\b`,
   'i',
 );
@@ -117,7 +118,7 @@ function pyIndentOf(line) {
 function pyIsServerContext(lines, i, receiver) {
   if (!receiver) return false;
   const esc = receiver.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const assignRe = new RegExp(`(?:^|[^\\w.])${esc}\\s*=`);
+  const assignRe = new RegExp(`(?:^|[^\\w.])${esc}\\s*=(?!=)`);
   const curInd = pyIndentOf(lines[i]);
   for (let j = i - 1; j >= Math.max(0, i - 25); j -= 1) {
     const t = lines[j].trim();

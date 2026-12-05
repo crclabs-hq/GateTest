@@ -112,4 +112,16 @@ describe('P2.1ar Wave 44 — TLS protocol, strict-SSL & SSH crypto standing prom
       assert.equal(ch.length, 1, `expected ${client} + getpeercert() to fire`);
     }
   });
+
+  it('Python opt-out branch regexes stay linear on adversarial long identifiers (no O(N^3) ReDoS)', async () => {
+    const t0 = performance.now();
+    const hits = await scanTlsFiles({
+      'src/long_repeat.py': `import ssl\nif ${'insecure_'.repeat(400)} == True:\n    ctx.check_hostname = False\n`,
+      'src/long_tail.py': `import ssl\nif insecure${'a'.repeat(8000)} == True:\n    ctx.check_hostname = False\n`,
+      'src/long_repeat_2x.py': `import ssl\nif ${'insecure_'.repeat(800)} == True:\n    ctx.check_hostname = False\n`,
+    });
+    const elapsedMs = performance.now() - t0;
+    assert.deepEqual(hits, [], 'positive insecure opt-out branches should stay quiet');
+    assert.ok(elapsedMs < 10000, `expected linear scan, took ${elapsedMs.toFixed(1)} ms`);
+  });
 });
