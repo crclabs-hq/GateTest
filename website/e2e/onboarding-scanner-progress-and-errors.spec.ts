@@ -32,6 +32,8 @@ const scanError = require("../app/lib/scan-error") as {
   scanErrorView: (code: string, opts?: { retryAt?: string }) => { code: string; sentence: string; retry: boolean; local: boolean };
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const { SHARE_RETENTION } = require("../app/lib/share-retention") as { SHARE_RETENTION: string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const salesPause = require("../app/lib/sales-pause") as { SALES_UNKNOWN_LINE: string };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { TIERS } = require("../app/lib/scan-modules/types") as { TIERS: Record<string, string[]> };
@@ -274,7 +276,7 @@ const ERROR_FIXTURES: Array<{ name: string; data: Pushable; code: string; retryA
   { name: "not-json", code: "scan-failed", data: "not json {oops}" },
 ];
 
-test("each error is one sentence, its code and a next step; the page never shows a brace", async ({ page }, testInfo) => {
+test("each error is one sentence, its code on the panel and a next step; the page never shows a brace", async ({ page }, testInfo) => {
   const { theme } = projectOf(testInfo);
   await mockSalesStatusPaused(page);
   await gotoInTheme(page, "/playground", theme);
@@ -287,8 +289,12 @@ test("each error is one sentence, its code and a next step; the page never shows
     const view = scanError.scanErrorView(fx.code, { retryAt: fx.retryAt });
     await expect(alert, fx.name).toHaveAttribute("role", "alert");
     await expect(alert, fx.name).toContainText(view.sentence);
-    await expect(alert, fx.name).toContainText(`code: ${view.code}`);
+    // The code is carried on the panel for support, never printed (ScanErrorPanel).
+    await expect(page.locator("main [data-scan-error]"), fx.name).toHaveAttribute("data-scan-error", view.code);
+    await expect(page.locator("main [data-scan-error]").locator(alert), `${fx.name}: the alert is inside the coded panel`).toHaveCount(1);
     const text = await page.locator("main").innerText();
+    expect(text.includes(`code: ${view.code}`), `${fx.name}: the page prints its code:\n${text}`).toBe(false);
+    expect((await page.locator("main [data-scan-error]").innerText()).includes("code:"), `${fx.name}: the panel prints a code`).toBe(false);
     expect(text.includes("{"), `${fx.name}: the page shows a brace:\n${text}`).toBe(false);
     if (view.local) await expect(page.getByRole("button", { name: "Copy local scan command" }), fx.name).toBeVisible();
     await expect(page.getByRole("button", { name: "Try again" }), fx.name).toHaveCount(view.retry ? 1 : 0);
@@ -327,7 +333,8 @@ test("a URL that is not a GitHub repository is refused in place, before any requ
   await page.getByRole("button", { name: /Scan Now/ }).click();
   const alert = page.locator("#playground-scan-error");
   await expect(alert).toContainText(scanError.scanErrorView("bad-url").sentence);
-  await expect(alert).toContainText("code: bad-url");
+  await expect(page.locator("main [data-scan-error]")).toHaveAttribute("data-scan-error", "bad-url");
+  await expect(alert).not.toContainText("bad-url");
   await expect(input).toHaveAttribute("aria-invalid", "true");
   await expect(input).toHaveAttribute("aria-describedby", "playground-scan-error");
   expect(await requests(page), "no scan was requested").toBe(0);
@@ -344,7 +351,7 @@ test("the playground copy: glyphs not emoji, no banned words, the retention line
     expect(text.includes(banned), `"${banned}" is still on /playground`).toBe(false);
   }
   await expect(page.getByLabel("GitHub repository URL to scan", { exact: true })).toBeVisible();
-  await expect(main.getByRole("heading", { name: "Kept for 48 h" })).toBeVisible();
+  await expect(main.getByRole("heading", { name: `Link works for ${SHARE_RETENTION}`, exact: true })).toBeVisible();
   await expectDesignLaw(page, theme, "/playground before a scan");
   await saveScreen(page, testInfo, SPEC, "0-start");
 });

@@ -6,11 +6,11 @@ corporate locked-down machines. The local stdio server (`npx @gatetest/mcp-serve
 only reaches users who can run npm; this reaches everyone else.
 
 **The live endpoint is `POST https://gatetest.io/api/mcp`** — the Next.js route
-`website/app/api/mcp/route.ts`, deployed with the site. It is what the MCP
+`website/app/api/mcp/route.ts`, deployed with the site. It is the canonical
+production hosted MCP endpoint (decision D-AA, 2026-12-05) and what the MCP
 registry lists (`server.json`, `ai.gatetest.www/gatetest`, transport
-`streamable-http`). `mcp.gatetest.io` was the planned hostname for a dedicated
-box; the record was never kept and the name is NXDOMAIN (2026-09-14) — do not
-point anything at it.
+`streamable-http`). A separate `mcp.gatetest.io` dedicated subdomain is
+deferred (the hostname is NXDOMAIN — do not point clients at it).
 
 ## What this package is
 
@@ -78,7 +78,7 @@ The `Authorization` header is optional — the free tools work without it.
 ## Self-host (optional)
 
 ```bash
-git clone https://github.com/crclabs-hq/gatetest.git /opt/gatetest
+git clone https://merjax.com/ccantynz/gatetest.git /opt/gatetest
 cd /opt/gatetest/packages/mcp-remote && bun install
 PORT=8787 GATETEST_API_BASE_URL=https://gatetest.io bun run src/index.ts
 ```
