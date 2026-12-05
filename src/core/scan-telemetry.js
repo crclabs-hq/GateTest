@@ -32,31 +32,48 @@ const SCAN_FINDINGS_FILE = path.join(os.homedir(), '.gatetest', 'telemetry', 'sc
 const MAX_MODULE_LEN = 100;
 const { ruleIdentity, classRuleId, classListAvailable, CLASS_LIST_NOT_CHECKED } = require('./rule-identity');
 const { narrowRecord, surfaceOf: _surface, count: _int, SURFACES, MAX_MODULES_PER_RECORD } = require('./telemetry-record');
+const { buildActedOnByRule } = require('./acted-on-rate');
 
 /**
- * Per-rule signal for the flywheel leaderboard (the Fifty, move 07): how
- * many findings each rule produced in this scan, and how many the team had
- * silenced through .gatetestignore / an ignore reply. A baselined finding is
- * "real, fix later", not a dismissal, and is not counted as silenced.
+ * Per-rule signal for the flywheel leaderboard (the Fifty, move 07; GT-F.128):
+ * fired, silenced, and optional fixed/dismissed integer counts keyed strictly
+ * to validated classRuleId (zero PII). A baselined finding is not silenced.
  */
-function _buildRules(results) {
+function _buildRules(results, ruleOutcomes) {
   const byRule = new Map();
+  const ensure = (id) => {
+    let e = byRule.get(id);
+    if (!e) { e = { id, fired: 0, silenced: 0 }; byRule.set(id, e); }
+    return e;
+  };
   for (const r of results) {
     for (const c of (r && r.checks) || []) {
-      if (!c || c.passed) continue;
+      if (!c) continue;
       const id = classRuleId(ruleIdentity(c));
       if (!id) continue;
-      const entry = byRule.get(id) || { id, fired: 0, silenced: 0 };
+      if (c.outcome === 'fixed' || c.fixed === true) {
+        const e = ensure(id);
+        e.fixed = (e.fixed || 0) + 1;
+      } else if (c.outcome === 'dismissed' || c.dismissed === true) {
+        const e = ensure(id);
+        e.dismissed = (e.dismissed || 0) + 1;
+      }
+      if (c.passed) continue;
+      const entry = ensure(id);
       if (c.suppressed) {
         if (c.suppressReason !== 'baseline') entry.silenced++;
       } else {
         entry.fired++;
       }
-      byRule.set(id, entry);
     }
   }
+  for (const row of buildActedOnByRule(ruleOutcomes)) {
+    const entry = ensure(row.id);
+    if (row.fixed > 0) entry.fixed = (entry.fixed || 0) + row.fixed;
+    if (row.dismissed > 0) entry.dismissed = (entry.dismissed || 0) + row.dismissed;
+  }
   return [...byRule.values()]
-    .filter((e) => e.fired + e.silenced > 0)
+    .filter((e) => e.fired + e.silenced + (e.fixed || 0) + (e.dismissed || 0) > 0)
     .sort((a, b) => (a.id < b.id ? -1 : 1));
 }
 
@@ -198,7 +215,7 @@ function _buildRecord(summary, { source, suite, surface }, env = process.env) {
     totalErrors: summary && summary.checks && summary.checks.errors,
     totalWarnings: summary && summary.checks && summary.checks.warnings,
     modules: _moduleRows(summary),
-    rules: _buildRules(results),
+    rules: _buildRules(results, summary && (summary.ruleOutcomes || summary.actedOnByRule)),
   });
 }
 
@@ -212,6 +229,7 @@ function _buildRecord(summary, { source, suite, surface }, env = process.env) {
 function recordFieldNames() {
   const sample = _buildRecord({
     results: [{ module: 'secrets', errors: 1, checks: [{ name: 'secrets:not-checked', passed: false, severity: 'error' }] }],
+    ruleOutcomes: [{ id: 'secrets:not-checked', fixed: 1, dismissed: 1 }],
   }, { source: 'cli', suite: 'quick' });
   return {
     record: Object.keys(sample),

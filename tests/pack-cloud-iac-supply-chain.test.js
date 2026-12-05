@@ -126,11 +126,15 @@ describe('packs/cloud-iac-supply-chain — positive, negative, and honesty contr
       assert.ok(origRules.has('terraform:alicloud-oss-public-acl'));
       assert.ok(origRules.has('terraform:aws-neptune-unencrypted'));
 
-      // Live committed rule-standing.json: proven terraform:gcp-storage-public-iam blocks Terraform
+      // Live committed rule-standing.json: proven terraform:gcp-storage-public-iam and
+      // terraform:azure-keyvault-no-purge-protection block Terraform while unproven domains remain ADVISORY
       const liveRes = runPack(fixtureDir, 'example/insecure-cloud');
       assert.equal(liveRes.verdict, 'BLOCKED');
       assert.equal(liveRes.domains.terraform, 'BLOCKED');
+      assert.equal(liveRes.domains.sqlRls, 'ADVISORY');
+      assert.equal(liveRes.domains.supplyChain, 'ADVISORY');
       assert.ok(liveRes.findings.some((f) => f.originalRuleId === 'terraform:gcp-storage-public-iam' && f.decision.effect === 'block'));
+      assert.ok(liveRes.findings.some((f) => f.originalRuleId === 'terraform:azure-keyvault-no-purge-protection' && f.decision.effect === 'block'));
 
       // Proven ledger standing -> BLOCKED across all 4 domains
       const result = runPack(fixtureDir, 'example/insecure-cloud', { ledger: PROVEN_PACK_LEDGER });
