@@ -210,3 +210,43 @@ describe('GT-F.275 / KI 213 — Reconstructed liveCredential standing (control p
     assert.equal(Boolean(check.liveCredential), false);
   });
 });
+
+describe('GT-F.275 / KI 213 — Redaction sentinels stay quiet while real secrets fire (control pairs)', () => {
+  const quiets = {
+    'ternary [REDACTED] sentinel (wp-connector-client shape)': ['const summary = { apiToken: rawToken ? "[REDACTED]" : null };\n'],
+    'ternary bare REDACTED sentinel': ['const summary = { apiToken: rawToken ? "REDACTED" : null };\n'],
+    'ternary <redacted> sentinel': ['const summary = { apiToken: rawToken ? "<redacted>" : null };\n'],
+    'ternary [MASKED] sentinel': ['const summary = { apiToken: rawToken ? "[MASKED]" : null };\n'],
+    'ternary asterisk mask sentinel': ['const summary = { apiToken: rawToken ? "********" : null };\n'],
+    'array-join [REDACTED] sentinel': ['const summary = { apiToken: ["[RED", "ACTED]"].join("") };\n'],
+    'concat [REDACTED] sentinel': ['const summary = { apiToken: ("[RED") + "ACTED]" };\n'],
+    'template [REDACTED] sentinel': ['const summary = { apiToken: `[REDACTED]` };\n'],
+  };
+  for (const [label, [src, file]] of Object.entries(quiets)) {
+    it(`QUIET: ${label}`, async () => { assert.equal(await fires(src, file), false); });
+  }
+
+  it('FIRES (positive control): ternary real vendor secret with null alternate still fires as liveCredential', async () => {
+    const check = await scanCheck(`const cfg = { apiToken: useProd ? "${SK_FULL}" : null };\n`, 'src/a.ts');
+    assert.ok(check, 'expected secret finding for real vendor secret in ternary');
+    assert.equal(check.liveCredential, true);
+  });
+
+  it('FIRES (positive control): ternary real non-vendor secret with null alternate still fires', async () => {
+    assert.equal(await fires(`const cfg = { apiToken: useProd ? "${SEC}" : null };\n`, 'src/a.ts'), true);
+  });
+
+  it('FIRES (positive control): [REDACTED] in arm 1 does not shield real secret in arm 2', async () => {
+    const check = await scanCheck(`const cfg = { apiToken: rawToken ? "[REDACTED]" : "${SK_FULL}" };\n`, 'src/a.ts');
+    assert.ok(check, 'expected secret finding when arm 2 holds a real secret');
+    assert.equal(check.liveCredential, true);
+  });
+
+  it('FIRES (positive control): real secret prefixed with [REDACTED] still fires', async () => {
+    assert.equal(await fires(`const cfg = { apiToken: rawToken ? "[REDACTED]${SEC}" : null };\n`, 'src/a.ts'), true);
+  });
+
+  it('FIRES (positive control): array-join combining [REDACTED] with real secret still fires', async () => {
+    assert.equal(await fires(`const cfg = { apiToken: ["[REDACTED]", "${SEC}"].join("") };\n`, 'src/a.ts'), true);
+  });
+});
