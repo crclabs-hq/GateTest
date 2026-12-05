@@ -81,7 +81,7 @@ describe('package-registry-policy-auditor: CLI, SARIF, Markdown & Ed25519 DSSE',
     const outDir = path.join(dir, 'out'), { publicKey, privateKey } = genKeypair();
     const keyPath = writeFile(outDir, 'ed25519.pem', privateKey);
 
-    assert.equal(runCli(['--target', path.join(dir, 'empty-dir')]).status, 0);
+    assert.equal(runCli(['--target', path.join(dir, 'empty-dir')]).status, 2);
     assert.equal(runCli(['--bogus']).status, 2);
 
     const advDir = path.join(dir, 'adv');

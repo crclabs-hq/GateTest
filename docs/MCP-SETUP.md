@@ -18,6 +18,31 @@ app, no external infrastructure required.
 
 ---
 
+## Hosted Remote MCP (`https://gatetest.io/api/mcp`)
+
+For web, mobile, or locked-down environments without a local Node/npm install,
+connect over MCP Streamable HTTP to the shipped production endpoint:
+
+```json
+{
+  "mcpServers": {
+    "gatetest": {
+      "url": "https://gatetest.io/api/mcp",
+      "headers": { "Authorization": "Bearer gtmcp_..." }
+    }
+  }
+}
+```
+
+The `Authorization` header is optional — free hosted tools (`check_health`,
+`list_modules`, `get_badge`, `scan_url`, `scan_repo`) work without a key.
+`POST https://gatetest.io/api/mcp` (`website/app/api/mcp/route.ts`) is the
+shipped production endpoint; a separate `mcp.gatetest` subdomain is deferred
+(decision D-AA, 2026-12-05). See `packages/mcp-remote/README.md` for optional
+self-hosting details.
+
+---
+
 ## Claude Code (CLI / Web)
 
 Add to `.claude/settings.json` in your project (or `~/.claude/settings.json`

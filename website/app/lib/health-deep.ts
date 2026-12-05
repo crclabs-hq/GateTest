@@ -14,7 +14,6 @@ import { freshReading } from "@/app/lib/fresh-reading";
 
 const composite = require("@/app/lib/health-composite") as {
   AI_RECENT_HOURS: number;
-  aiModeByok: (env: Record<string, string | undefined>) => boolean;
   judgeAi: (i: { keyConfigured: boolean; byok?: boolean; provider: "alive" | "dead" | "cannot-tell"; lastCallAt?: string | null; now?: number }) => Reading;
   HEALTH_TTL_SECONDS: number;
   runChecks: (
@@ -24,6 +23,7 @@ const composite = require("@/app/lib/health-composite") as {
   composeHealth: (results: Record<string, unknown>) => Verdict;
   httpStatusOf: (verdict: Verdict) => number;
 };
+const catalogue = require("@/app/lib/env-catalogue") as { serverAiOff: (env: Record<string, string | undefined>) => boolean };
 const { inspectEnvValue } = require("@/app/lib/env-placeholder") as {
   inspectEnvValue: (name: string, value: string) => { ok: boolean };
 };
@@ -170,7 +170,7 @@ async function probeAi(): Promise<Reading> {
   const keyConfigured = envSet("ANTHROPIC_API_KEY");
   const gatewayConfigured = !keyConfigured && envSet("AI_BASE_URL");
   if (!keyConfigured && !gatewayConfigured) {
-    return composite.judgeAi({ keyConfigured: false, byok: composite.aiModeByok(process.env), provider: "cannot-tell" });
+    return composite.judgeAi({ keyConfigured: false, byok: catalogue.serverAiOff(process.env), provider: "cannot-tell" });
   }
   const asked = await readAiProvider();
   const provider = (asked.value ?? "cannot-tell") as "alive" | "dead" | "cannot-tell";
