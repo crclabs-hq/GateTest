@@ -83,4 +83,24 @@ describe('GT-F.147: design-data HTML/CSS template injection analyzer', () => {
     foundExprs('function f(req, k) { const obj = { good: "#0f172a", bad: req.query.bad }; const copy = { ...obj }; const { good } = obj; return `<style>body { --g1: ${obj.good}; --g2: ${good}; --d: ${obj[k]}; --b: ${obj.bad}; --s: ${copy.bad}; }</style>`; }', ['obj[k]', 'obj.bad', 'copy.bad']);
     clean('function f(req) { const obj = { good: "#0f172a", bad: req.query.bad }; const { good } = obj; return `<style>body { --g1: ${obj.good}; --g2: ${good}; }</style>`; }');
   });
+  it('R3 fixes 1-2: spread/dynamic key invalidates earlier safe props; computed ObjectExpression keys propagate taint', () => {
+    foundExprs('function f(req, k) { const t1 = { font: "Inter", ...req.body }; const t2 = { font: "Inter", [k]: req.query.font }; const { font: f1 } = t1; return `<style>body { --a: ${t1.font}; --b: ${t2.font}; --c: ${f1}; }</style>`; }', ['t1.font', 't2.font', 'f1']);
+    clean('function f(req, k) { const s = { color: "#000" }; const t1 = { font: "Inter", ...s }; const t2 = { ...req.body, font: "Inter" }; const t3 = { font: "Inter", [k]: "Roboto" }; return `<style>body { --a: ${t1.font}; --b: ${t1.color}; --c: ${t2.font}; --d: ${t3.font}; }</style>`; }');
+    foundExprs('function f(req, x) { const m = { [req.query.k]: "Inter" }; return `<script>a=${JSON.stringify({ [req.query.k]: "Inter" })}; b=${JSON.stringify(m)};</script>` + `<style>body { color: ${({ [req.query.k]: "#000" })[x]}; }</style>`; }', ['JSON.stringify({ [req.query.k]: "Inter" })', 'JSON.stringify(m)', '({ [req.query.k]: "#000" })[x]']);
+    clean('function f(req) { const sk = "font"; return `<script>a=${JSON.stringify({ [sk]: "Inter" })}; b=${JSON.stringify({ [req.query.k]: "Inter" }).replace(/</g, "\\\\u003c")};</script>`; }');
+  });
+  it('R3 fixes 3-5: <script> replace bypasses, CSS url(https:/data:) declarations, and ?? non-guard rejection', () => {
+    const r3 = run('function f(t) { return `<script>a=${JSON.stringify(t).replace(/</g, "$&")}; b=${JSON.stringify(t).replace(/</g, "\\\\$&")}; c=${JSON.stringify(t).replaceAll("<", "$&")}; d=${JSON.stringify(t).replace(/</gy, "\\\\u003c")}; e=${JSON.stringify(t).replace(/[\\S--<]/gv, "\\\\u003c")}; f=${JSON.stringify(t).replace(/\\|<|a/g, "\\\\u003c")}; g=${JSON.stringify(t).replace(/[^|<|]/g, "\\\\u003c")}; h=${JSON.stringify(t).replace(/|</g, "\\\\u003c")};</script>`; }');
+    assert.deepEqual([r3.status, r3.findings.length], ['found', 8]);
+    clean('function f(t) { return `<script>a=${JSON.stringify(t).replace(/</g, "\\\\u003c")}; b=${JSON.stringify(t).replace(/[<>]/g, "\\\\u003c")}; c=${JSON.stringify(t).replace(/<|>/g, "\\\\u003c")}; d=${JSON.stringify(t).replaceAll("<", "\\\\u003c")};</script>`; }');
+    const r4 = foundExprs('function f(req) { return [`.hero { background-image: url("https://cdn.example.com/${req.query.img}"); }`, `.hero { color: red; background: url(data:image/svg+xml,${req.query.svg}); }`]; }', ['req.query.img', 'req.query.svg']);
+    assert.deepEqual(r4.findings.map((f) => f.context), ['css-declaration', 'css-declaration']);
+    clean('function f(req) { return [`.hero { background-image: url("https://cdn.example.com/${CSS.escape(req.query.img)}"); }`, `query { theme(color: ${req.query.c}) { id } }`, `{"color": "${req.body.color}"}`]; }');
+    foundExprs('function f(req, flag) { const a = req.query.a, b = req.query.b; if (flag ?? ALLOWED.has(a)) return `<style>body { font-family: ${a}; }</style>`; if (ALLOWED.has(b) ?? flag) return `<style>body { font-family: ${b}; }</style>`; }', ['a', 'b']);
+    clean('function f(req, flag) { const a = req.query.a; if (flag && ALLOWED.has(a)) return `<style>body { font-family: ${a}; }</style>`; }');
+  });
+  it('R3 fix 6 + sequential ArrayPattern: property/computed mutations invalidate safe container and chain array defaults', () => {
+    foundExprs('function f(req, k) { const o1 = { good: "#0f172a" }; o1.bad = req.query.bad; const c1 = { ...o1 }; const o2 = { good: "#0f172a" }; o2[k] = req.query.bad; const o3 = { good: "Inter" }; o3[req.query.k] = "Roboto"; const L = ["Inter"]; const [a = req.query.a, b = a] = L; return `<style>body { --g: ${o1.good}; --b: ${c1.bad}; --d: ${o1[k]}; --e: ${o2.good}; --f: ${a}; --h: ${b}; }</style>` + `<script>x=${JSON.stringify(o3)};</script>`; }', ['c1.bad', 'o1[k]', 'o2.good', 'a', 'b', 'JSON.stringify(o3)']);
+    clean('function f(req) { const k = getKey(), o1 = { good: "#0f172a" }; o1.bad = req.query.bad; const o2 = { good: "#0f172a" }; o2[k] = "Roboto"; const L = ["Inter"]; const [a = "Roboto", b = a] = L; req.query.x = req.body.y; return `<style>body { --g: ${o1.good}; --e: ${o2.good}; --k: ${o2[k]}; --a: ${a}; --b: ${b}; content: "${req.method}"; }</style>`; }');
+  });
 });
