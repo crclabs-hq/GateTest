@@ -39,6 +39,7 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const SRC_DIR = path.join(ROOT, 'website', 'app', 'lib');
 const OUT_DIR = path.join(ROOT, 'lib');
+const CORE_SRC_DIR = path.join(ROOT, 'src');
 
 /** The roots — everything they require (relatively, transitively) comes too. */
 const ROOTS = ['pr-composer', 'nuclear-diagnoser', 'prompt-injection-guard', 'customer-scan-payload'];
@@ -90,10 +91,20 @@ function resolveRelative(fromFile, spec) {
   throw new Error(`${path.relative(ROOT, fromFile)} requires '${spec}', which does not resolve to a file`);
 }
 
+function isUnderDir(file, dir) {
+  const rel = path.relative(dir, file);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
 /**
  * Compute the full set of files lib/ must contain: `{ name, content }` for
  * every root and every relative require reachable from a root, sorted by
  * name. Pure — reads website/app/lib, writes nothing.
+ *
+ * When a website/app/lib shim requires a canonical module under `src/` (which
+ * `package.json` `files` already ships alongside `lib/`), rewrite its relative
+ * specifier for `lib/` instead of copying `src/` into `lib/` so ONE canonical
+ * definition is imported everywhere (GT-F.268 / Doctrine 4).
  */
 function plan() {
   const seen = new Map();
@@ -104,11 +115,18 @@ function plan() {
     if (path.dirname(file) !== SRC_DIR) {
       throw new Error(`${path.relative(ROOT, file)} is outside website/app/lib — lib/ is flat, nested helpers are not synced`);
     }
-    const content = normalise(fs.readFileSync(file, 'utf8'));
+    const raw = normalise(fs.readFileSync(file, 'utf8'));
+    const content = raw.replace(RELATIVE_REQUIRE_RE, (full, spec) => {
+      const resolved = resolveRelative(file, spec);
+      if (isUnderDir(resolved, CORE_SRC_DIR)) {
+        const rel = path.relative(OUT_DIR, resolved).split(path.sep).join('/');
+        const libSpec = rel.startsWith('.') ? rel : `./${rel}`;
+        return full.replace(spec, libSpec);
+      }
+      queue.push(resolved);
+      return full;
+    });
     seen.set(file, content);
-    for (const m of content.matchAll(RELATIVE_REQUIRE_RE)) {
-      queue.push(resolveRelative(file, m[1]));
-    }
   }
   const jsEntries = [...seen.entries()].map(([file, content]) => ({ name: path.basename(file), content }));
   const dataEntries = DATA_FILES.map(({ name, file }) => ({ name, content: normalise(fs.readFileSync(file, 'utf8')) }));

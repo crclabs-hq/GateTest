@@ -31,6 +31,7 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shutdown = require('./scan-shutdown');
 const drain = require('./scan-drain'); const { withStopDetail } = require('./scan-stop-detail');
+const { recordJobOutcome } = require('./dead-repo-guard');
 const { MAX_ATTEMPTS, isTerminalScanResult, finalAttemptText, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
@@ -1044,10 +1045,8 @@ async function claimAndRunNextJob({
       }
     }
 
-    // Usage ledger — what the customer just did, in their own meter.
-    // Identity: the Continuous subscriber's e-mail (the key every surface
-    // shares), else their Stripe customer, else the repo's org. Best-effort:
-    // the ledger is observability, never the scan's critical path.
+    await recordJobOutcome({ sql, job, ok: true }); // a working repository clears any dead-repo suppression
+    // Usage ledger (the customer's own meter): key = Continuous e-mail, else Stripe customer, else repo org. Best-effort.
     if (usageStore && typeof usageStore.recordUsage === 'function') {
       try {
         const ai = usageStore.aiTotalsFromModules(scanResult.modules);
@@ -1159,13 +1158,12 @@ async function claimAndRunNextJob({
   // The last attempt must not promise a retry (the customer's callback carries scanResult.error too).
   if (!willRetry && scanResult && scanResult.error) scanResult = { ...scanResult, error: finalAttemptText(scanResult.error) };
   const errMsg = withStopDetail(terminal ? `[terminal] ${rawErrMsg}` : finalAttemptText(rawErrMsg, willRetry), scanResult);
-
   try {
-    // Stale: the newer run owns this row. Do not requeue it, and do not send
-    // the dead-letter notification for a run that is not the current one.
+    // Stale: the newer run owns this row. Do not requeue it, and do not send the dead-letter notice for a run that is not current.
     if (isStale(await queueStore.markFailed(job.id, errMsg, willRetry, sql, { claim: claimOf(job) }))) {
       return staleTickResult(job, reclaimed);
     }
+    await recordJobOutcome({ sql, job, ok: false, scanResult, message: rawErrMsg, final: !willRetry }); // only a claim that still owns the row counts; final not-found / no-access failure
   } catch (err) {
     console.error(
       '[scan-worker] markFailed failed:',
