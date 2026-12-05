@@ -152,10 +152,15 @@ describe('P2.1c Doctrine 3 control pairs: go:tls-insecure-skip-verify custom ver
         '  cfg.InsecureSkipVerify = true',
         '  return cfg',
         '}',
+        'func badCompareNilVerifier(cfg *tls.Config) {',
+        '  if cfg.VerifyConnection == nil {',
+        '    cfg.InsecureSkipVerify = true',
+        '  }',
+        '}',
       ].join('\n'),
     });
     const tlsHits = hits.filter((h) => h.rule === 'go:tls-insecure-skip-verify');
-    assert.deepEqual(tlsHits.map((h) => h.line), [4, 7, 11, 18]);
+    assert.deepEqual(tlsHits.map((h) => h.line), [4, 7, 11, 18, 23]);
     for (const h of tlsHits) assert.equal(h.severity, 'error');
   });
 

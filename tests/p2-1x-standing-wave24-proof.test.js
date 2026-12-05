@@ -8,6 +8,7 @@ const { TestResult } = require('../src/core/runner');
 const { GateTestConfig } = require('../src/core/config');
 const SSRFModule = require('../src/modules/ssrf');
 const SecurityModule = require('../src/modules/security');
+const { analyzeSsrfAst } = require('../src/core/ast-ssrf');
 
 const ROOT = path.resolve(__dirname, '..');
 const STANDING_PATH = path.join(ROOT, 'website', 'app', 'data', 'rule-standing.json');
@@ -66,7 +67,32 @@ describe('P2.1x Wave 24 standing proof (ssrf:tainted-url + security:path-travers
       'app.get("/p", async (req, res) => { await fetch("https://" + req.query.host + "/api"); });',
       'app.get("/p", async (req, res) => { const u = req.query.url; const h = new URL(u).hostname; if (![h].includes(h)) return; await axios.head(u); });',
       'app.get("/p", async (req, res) => { if (!/^https?:\\/\\//.test(req.query.url)) return; await fetch(req.query.url); });',
-    ]) assert.equal((await scanSsrf(bad)).length, 1);
+      'app.get("/p", async (req, res) => { if (!/^https?:\\/\\/.+\\//.test(req.query.url)) return; await fetch(req.query.url); });',
+      'app.get("/p", async (req, res) => { if (!/^https?:\\/\\/[\\w.-]+\\//.test(req.query.url)) return; await fetch(req.query.url); });',
+      'app.get("/p", async (req, res) => { if (!/^https?:\\/\\/[a-z0-9.-]+\\//.test(req.query.url)) return; await fetch(req.query.url); });',
+      'app.get("/p", async (req, res) => { if (!/^https?:\\/\\/.+\\.donmai\\.us\\//.test(req.query.url)) return; await fetch(req.query.url); });',
+      'app.get("/p", async (req, res) => { const u = req.query.url; const proto = new URL(u).protocol; if (!["http:", "https:"].includes(proto)) return; await fetch(u); });',
+      'app.get("/p", (req) => { request(url.format(req.query.url)); });',
+      'app.get("/p", async (req) => { await fetch(req.query.url.trim()); });',
+      'app.get("/p", async (req) => { await fetch(req.query.url.toString()); });',
+      'app.get("/p", async (req) => { const host = req.query.host; await fetch(`${host}/api/${req.query.id}`); });',
+      'const API_BASE = "https://api.example.com/v1/";\napp.get("/p", async (req) => { const API_BASE = getBase(); await fetch(API_BASE + req.query.path); });',
+      'let API_BASE = "https://api.example.com/v1/";\napp.get("/p", async (req) => { API_BASE = req.query.base; await fetch(API_BASE + req.query.path); });',
+      'const API_BASE = "https://api.example.com/v1/";\nfunction proxy(API_BASE, req) { return fetch(API_BASE + req.query.path); }',
+    ]) assert.equal((await scanSsrf(bad)).length, 1, `expected SSRF finding for:\n${bad}`);
+
+    // Verify AST pass independently catches wildcard host regexes, protocol-only inline arrays, and shadowed statics.
+    for (const astBad of [
+      'async function h(req) { const u = req.query.url; if (!/^https?:\\/\\/.+\\//.test(u)) return; await fetch(u); }',
+      'async function h(req) { const u = req.query.url; if (!/^https?:\\/\\/[\\w.-]+\\//.test(u)) return; await fetch(u); }',
+      'async function h(req) { const u = req.query.url; if (!/^https?:\\/\\/[a-z0-9.-]+\\//.test(u)) return; await fetch(u); }',
+      'async function h(req) { const u = req.query.url; if (!/^https?:\\/\\/.+\\.donmai\\.us\\//.test(u)) return; await fetch(u); }',
+      'async function h(req) { const u = req.query.url; const proto = new URL(u).protocol; if (!["http:", "https:"].includes(proto)) return; await fetch(u); }',
+      'const API_BASE = "https://api.example.com/v1/";\nfunction proxy(API_BASE, req) { return fetch(API_BASE + req.query.path); }',
+      'const API_BASE = "https://api.example.com/v1/";\nfunction proxy(req) { const API_BASE = getBase(); return fetch(API_BASE + req.query.path); }',
+      'let API_BASE = "https://api.example.com/v1/";\nfunction proxy(req) { return fetch(API_BASE + req.query.path); }',
+    ]) assert.equal(analyzeSsrfAst(astBad, 'app.js').findings.length, 1, `expected AST SSRF finding for:\n${astBad}`);
+
     for (const safe of [
       'app.get("/u", async (req, res) => { res.json(await client.users.fetch(req.query.id)); });',
       'app.get("/v", async (req, res) => { await axios.get("https://api.example.com/v1?q=" + encodeURIComponent(req.query.q)); });',
@@ -76,7 +102,10 @@ describe('P2.1x Wave 24 standing proof (ssrf:tainted-url + security:path-travers
       'app.get("/img", async (req, res) => { if (!isValidUrl(req.query.url)) return res.status(403).end(); await axios.get(req.query.url); });',
       'app.get("/t", async (req) => { const p = url.parse(req.query.q); if (p.hostname === "a.example.com" || p.hostname === "b.example.com") { await axios.get(req.query.q); } });',
       'app.get("/d", async (req, res) => { if (!req.query.url || !/^https?:\\/\\/\\w+\\.donmai\\.us\\//.test(req.query.url)) return res.status(400).end(); await axios.get(req.query.url); });',
-    ]) assert.equal((await scanSsrf(safe)).length, 0);
+      'app.get("/d2", async (req, res) => { if (!req.query.url || !/^https?:\\/\\/(?:\\w+\\.)?donmai\\.us\\//.test(req.query.url)) return res.status(400).end(); await axios.get(req.query.url); });',
+    ]) assert.equal((await scanSsrf(safe)).length, 0, `expected SSRF quiet for:\n${safe}`);
+    assert.equal(analyzeSsrfAst('async function h(req, res) { const u = req.query.url; if (!/^https?:\\/\\/(?:\\w+\\.)?donmai\\.us\\//.test(u)) return res.status(400).end(); await axios.get(u); }', 'app.js').findings.length, 0);
+    assert.equal(analyzeSsrfAst('const API_BASE = "https://api.example.com/v1/";\nfunction ok(req) { return fetch(API_BASE + req.params.id + ".png"); }', 'app.js').findings.length, 0);
   });
 
   // control-pair: security:path-traversal
@@ -86,7 +115,16 @@ describe('P2.1x Wave 24 standing proof (ssrf:tainted-url + security:path-travers
       'app.post("/w", (req, res) => { fs.writeFile(req.body.path, req.body.data, () => res.end()); });',
       'app.get(/^(.+)$/, (req, res) => { res.sendFile(__dirname + req.params[0]); });',
       'app.get("/r/:f", (req, res) => { res.sendFile(req.params.f, { root: "/" }); });',
-    ]) assert.equal((await scanPath(bad)).length, 1);
+      'app.get("/exp/:token", (req, res) => { const idx = tokens.indexOf(req.params.token); if (idx === 0) return; res.download(`./out/${req.params.token}.docx`); });',
+      'app.get("/exp/:token", (req, res) => { const idx = tokens.indexOf(req.params.token); if (idx < -1) return; res.download(`./out/${req.params.token}.docx`); });',
+      'app.get("/exp/:token", (req, res) => { const idx = tokens.indexOf(req.params.token); if (idx === -1) { console.log("miss"); } res.download(`./out/${req.params.token}.docx`); return; });',
+      'app.get("/exp/:token", (req, res) => { const idx = tokens.indexOf(req.params.token); if (idx === -1) { res.sendStatus(404); } res.download(`./out/${req.params.token}.docx`); });',
+      'app.get("/a/:token", (req, res) => { const idx = tokens.indexOf(req.params.token); if (idx === -1) return; res.send("ok"); });\napp.get("/b/:token", (req, res) => { res.download(`./out/${req.params.token}.docx`); });',
+      'app.get(/^\\/health\\/([a-z]+)$/, (req, res) => { res.send("ok"); });\napp.get(/^\\/files\\/(.+)$/, (req, res) => { res.sendFile(__dirname + req.params[0]); });',
+      'app.get(/^\\/files\\/(\\.+)$/, (req, res) => { res.sendFile(__dirname + req.params[0]); });',
+      'app.get(/^\\/files\\/(\\.\\.)$/, (req, res) => { res.sendFile(__dirname + req.params[0]); });',
+      'const path = require("path");\napp.get("/a/:name", (req, res) => { const options = { root: path.join(__dirname, "public") }; res.send("ok"); });\napp.get("/b/:name", (req, res) => { res.sendFile(req.params.name, options); });',
+    ]) assert.equal((await scanPath(bad)).length, 1, `expected path-traversal finding for:\n${bad}`);
     for (const safe of [
       'const path = require("path");\napp.get("/f/:name", (req, res) => { fs.readFile(path.join(__dirname, "files", path.basename(req.params.name)), (e, d) => res.send(d)); });',
       'app.post("/save", (req, res) => { fs.writeFile("./output/output.json", JSON.stringify(req.body), () => res.end()); });',
@@ -94,6 +132,6 @@ describe('P2.1x Wave 24 standing proof (ssrf:tainted-url + security:path-travers
       'const path = require("path");\napp.get("/s/:name", (req, res) => { const options = { root: path.join(__dirname, "public") }; res.sendFile(req.params.name, options); });',
       'app.get(/(\\/examples\\/[a-zA-Z_0-9]+\\.zip)$/, (req, res) => { res.download(__dirname + req.params[0]); });',
       'app.get("/exp/:token", (req, res) => { const idx = tokens.indexOf(req.params.token); if (idx === -1) { res.sendStatus(404); return; } res.download(`./out/${req.params.token}.docx`); });',
-    ]) assert.equal((await scanPath(safe)).length, 0);
+    ]) assert.equal((await scanPath(safe)).length, 0, `expected path-traversal quiet for:\n${safe}`);
   });
 });

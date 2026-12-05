@@ -386,7 +386,7 @@ class SSRFModule extends BaseModule {
       if (taintAssign) {
         const eqOff = lines[i].indexOf('=');
         const rawRhs = eqOff >= 0 ? lines[i].slice(eqOff + 1) : '';
-        top().map.set(taintAssign[1], (hasFixedOriginPrefix(rawRhs, fixedOriginVars, taintAssign[2]) || isHelperWrappedExpr(taintAssign[2])) ? null : i);
+        top().map.set(taintAssign[1], (hasFixedOriginPrefix(rawRhs, fixedOriginVars, taintAssign[2], (id) => this._lookupTaint(stack, id) !== null) || isHelperWrappedExpr(taintAssign[2])) ? null : i);
       } else if (plainDecl) { top().map.set(plainDecl[1], null); }
       // Destructured: `const { url } = req.body;` → treat `url` as tainted
       const destruct = code.match(
@@ -432,7 +432,7 @@ class SSRFModule extends BaseModule {
       }
 
       // Direct inline taint: `fetch(req.body.url)` / `fetch(req.query.x)`
-      if (INLINE_TAINT_RE.test(argCode) && !hasFixedOriginPrefix(argText, fixedOriginVars, argCode) && !isHelperWrappedExpr(argCode)) {
+      if (INLINE_TAINT_RE.test(argCode) && !hasFixedOriginPrefix(argText, fixedOriginVars, argCode, (id) => this._lookupTaint(stack, id) !== null) && !isHelperWrappedExpr(argCode)) {
         // Suppress if a validation call is in scope (same line or
         // preceding 5 lines referencing the argument).
         const inline = argCode.match(INLINE_TAINT_RE);
@@ -452,7 +452,7 @@ class SSRFModule extends BaseModule {
       // Tainted variable reference: the argument's first identifier (including
       // `new URL(taintedVar)` / `String(taintedVar)`) is in the taint map AND
       // no validator ran in between.
-      const firstIdent = argCode.match(/^[\s(]*(?:new\s+URL|String)\s*\(\s*([A-Za-z_$][\w$]*)\b/)
+      const firstIdent = argCode.match(/^[\s(]*(?:new\s+URL|(?:url|URL)\s*\.\s*(?:format|parse|resolve)|String|encodeURI|decodeURI|decodeURIComponent)\s*\(\s*([A-Za-z_$][\w$]*)\b/)
         || argCode.match(/^[\s(]*([A-Za-z_$][\w$]*)\b/);
       const taintLine = firstIdent ? this._lookupTaint(stack, firstIdent[1]) : null;
       if (taintLine != null) {
@@ -681,7 +681,7 @@ class SSRFModule extends BaseModule {
       if (!core) continue;
       if (ctx.aliases.has(core)) { atoms.push({ allowed: !neg }); continue; }
       if (isHostPinRegexTest(rawCore, core, ctx.mention)) { atoms.push({ allowed: !neg }); continue; }
-      const arrAllowed = matchInlineArrayAllowlist(core, matchClose, MAX_SPAN_LINES, ctx.mention);
+      const arrAllowed = matchInlineArrayAllowlist(core, matchClose, MAX_SPAN_LINES, ctx.mention, rawCore, ctx.schemes);
       if (arrAllowed !== null) { if (arrAllowed) atoms.push({ allowed: !neg }); continue; }
       const call = core.match(/^(?:await\s+)?([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\(/);
       if (call) {

@@ -1786,7 +1786,7 @@ class SecurityModule extends BaseModule {
     if (basenameCallee && tainted.some((e) => wrappedBy(pathArg, e, new RegExp(basenameCallee)))) return true;
     if (tainted.length === 1 && sendFileRootIsConstant(lines[i], tainted[0], { lines, masked, resolve, sinkIdx: i })) return true;
     if (tainted.some((e) => sanitisedBy(pathArg, e, { lines, masked, resolve }))) return true;
-    if (isRouteRegexSafeParam0(lines, i, pathArg, tainted)) return true;
+    if (isRouteRegexSafeParam0(lines, i, pathArg, tainted, masked, sinkCol)) return true;
     if (isAllowlistIndexOfGuarded(masked, i, tainted, sinkCol)) return true;
     const isGuardOp = (cond, raw) =>
       /\bstartsWith\s*\(|\.includes\s*\(\s*['"`]\.\.['"`]\s*\)|\bindexOf\s*\(\s*['"`]\.\.['"`]\s*\)|\bbasename\s*\(|\.test\s*\(|allow(?:ed)?[_-]?(?:list|files|paths)|\.\s*(?:has|includes)\s*\(|\bin\s+[A-Za-z_$]/i.test(raw);

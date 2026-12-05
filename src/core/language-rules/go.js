@@ -23,7 +23,7 @@ function enclosingGoFunc(maskedLines, index) {
 }
 
 const TLS_SKIP_VERIFY_RE = /\bInsecureSkipVerify\s*(?::|=)\s*true\b/;
-const CUSTOM_TLS_VERIFIER_RE = /\b(?:VerifyConnection|VerifyPeerCertificate)\s*(?::|=)(?!\s*nil\b)/;
+const CUSTOM_TLS_VERIFIER_RE = /\b(?:VerifyConnection|VerifyPeerCertificate)\s*(?::|=(?!=))(?!\s*nil\b)/;
 
 /**
  * Go's `crypto/tls` requires `InsecureSkipVerify: true` when implementing
