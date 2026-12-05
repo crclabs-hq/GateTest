@@ -15,8 +15,7 @@ describe('[GT-F.148] unbounded request body AST analyzer (control pairs)', () =>
   });
 
   it('POSITIVE 1b: TypeScript Next.js route handler fires with exact line number', () => {
-    const src = 'import { NextRequest, NextResponse } from "next/server";\nexport async function POST(req: NextRequest): Promise<NextResponse> {\n  const body: Record<string, unknown> = await req.json();\n  return NextResponse.json({ ok: true, body });\n}';
-    const res = analyzeUnboundedRequestBody(src, { filePath: 'app/api/notify/route.ts' });
+    const res = analyzeUnboundedRequestBody('import { NextRequest, NextResponse } from "next/server";\nexport async function POST(req: NextRequest): Promise<NextResponse> {\n  const body: Record<string, unknown> = await req.json();\n  return NextResponse.json({ ok: true, body });\n}', { filePath: 'app/api/notify/route.ts' });
     assert.deepEqual([res.status, res.findings.length, res.findings[0].line, res.findings[0].call], ['found', 1, 3, 'req.json()']);
   });
 
@@ -28,8 +27,7 @@ describe('[GT-F.148] unbounded request body AST analyzer (control pairs)', () =>
   });
 
   it('POSITIVE 2b: content-length check AFTER req.json() still fires', () => {
-    const src = 'export async function POST(req) {\n  const data = await req.json();\n  const len = Number(req.headers.get("content-length") || 0);\n  if (len > 65536) return new Response("Too large", { status: 413 });\n  return Response.json(data);\n}';
-    const res = analyzeUnboundedRequestBody(src);
+    const res = analyzeUnboundedRequestBody('export async function POST(req) {\n  const data = await req.json();\n  const len = Number(req.headers.get("content-length") || 0);\n  if (len > 65536) return new Response("Too large", { status: 413 });\n  return Response.json(data);\n}');
     assert.deepEqual([res.status, res.findings.length, res.findings[0].line], ['found', 1, 2]);
   });
 
@@ -56,15 +54,13 @@ describe('[GT-F.148] unbounded request body AST analyzer (control pairs)', () =>
   it('ROUTE CONTROL: 64 KB cap handler answers 413 both with and without Content-Length', async () => {
     const MAX_BYTES = 64 * 1024;
     async function postWithCap(req) {
-      const cl = Number(req.headers.get('content-length') || 0);
-      if (cl > MAX_BYTES) return new Response('Payload Too Large', { status: 413 });
+      if (Number(req.headers.get('content-length') || 0) > MAX_BYTES) return new Response('Payload Too Large', { status: 413 });
       const reader = req.body.getReader();
       let total = 0;
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
-        total += value.byteLength;
-        if (total > MAX_BYTES) { await reader.cancel(); return new Response('Payload Too Large', { status: 413 }); }
+        if ((total += value.byteLength) > MAX_BYTES) { await reader.cancel(); return new Response('Payload Too Large', { status: 413 }); }
       }
       return Response.json({ ok: true, bytes: total }, { status: 200 });
     }
@@ -101,12 +97,9 @@ describe('[GT-F.148] unbounded request body AST analyzer (control pairs)', () =>
   });
 
   it('NAMED STREAM CALLBACK & EMPTY-CHUNK CONTROL PAIR: named capped callback quiet; chunk.length <= 0 fires', () => {
-    const namedSafe = 'app.post("/upload", (req, res) => { const chunks = []; let total = 0; function onChunk(chunk) { total += chunk.length; if (total > 65536) { req.destroy(); res.status(413).end(); return; } chunks.push(chunk); } req.on("data", onChunk); });';
-    const emptyChunk = 'app.post("/upload", (req, res) => { const chunks = []; req.on("data", (chunk) => { if (chunk.length <= 0) return; chunks.push(chunk); }); });';
-    const namedEmpty = 'app.post("/upload", (req, res) => { const chunks = []; const onChunk = (chunk) => { if (chunk.length <= 0) return; chunks.push(chunk); }; req.on("data", onChunk); });';
-    assert.equal(analyzeUnboundedRequestBody(namedSafe).status, 'clean');
-    assert.equal(analyzeUnboundedRequestBody(emptyChunk).status, 'found');
-    assert.equal(analyzeUnboundedRequestBody(namedEmpty).status, 'found');
+    assert.equal(analyzeUnboundedRequestBody('app.post("/upload", (req, res) => { const chunks = []; let total = 0; function onChunk(chunk) { total += chunk.length; if (total > 65536) { req.destroy(); res.status(413).end(); return; } chunks.push(chunk); } req.on("data", onChunk); });').status, 'clean');
+    assert.equal(analyzeUnboundedRequestBody('app.post("/upload", (req, res) => { const chunks = []; req.on("data", (chunk) => { if (chunk.length <= 0) return; chunks.push(chunk); }); });').status, 'found');
+    assert.equal(analyzeUnboundedRequestBody('app.post("/upload", (req, res) => { const chunks = []; const onChunk = (chunk) => { if (chunk.length <= 0) return; chunks.push(chunk); }; req.on("data", onChunk); });').status, 'found');
   });
 
   it('ORDER-SENSITIVE GUARD CONTROL PAIR: other-branch readBoundedBody or trailing assertBodyLimit fires; preceding assertBodyLimit quiet', () => {
@@ -122,19 +115,23 @@ describe('[GT-F.148] unbounded request body AST analyzer (control pairs)', () =>
     const authStream = 'app.post("/admin-upload", async (req, res) => { await requireAdmin(req); const c = []; req.on("data", (ch) => c.push(ch)); req.on("end", () => res.json({ n: c.length })); });';
     assert.equal(analyzeUnboundedRequestBody(authStream).findings[0].isAuthenticatedRoute, true);
     assert.equal(analyzeUnboundedRequestBody(authStream, { publicOnly: true }).status, 'clean');
-    const shadowed = 'app.post("/proxy", (req, res) => { function readUpstream(req) { const c = []; req.on("data", (ch) => c.push(ch)); } return res.json({ ok: Boolean(readUpstream) }); });';
-    assert.equal(analyzeUnboundedRequestBody(shadowed).status, 'clean');
+    assert.equal(analyzeUnboundedRequestBody('app.post("/proxy", (req, res) => { function readUpstream(req) { const c = []; req.on("data", (ch) => c.push(ch)); } return res.json({ ok: Boolean(readUpstream) }); });').status, 'clean');
   });
 
   it('AUTH BOUNDARY CONTROL PAIR: route-factory admin route does not mask publicWebhook; outer auth propagates into nested Promise stream', () => {
     const factory = 'function registerRoutes(app) { app.post("/admin", async (req, res) => { await requireAdmin(req); }); function publicWebhook(req, res) { const c = []; req.on("data", (ch) => c.push(ch)); } app.use("/hook", publicWebhook); }';
-    const fAll = analyzeUnboundedRequestBody(factory);
-    const fPub = analyzeUnboundedRequestBody(factory, { publicOnly: true });
-    assert.deepEqual([fAll.status, fAll.findings.length, fAll.findings[0].isAuthenticatedRoute], ['found', 1, false]);
-    assert.deepEqual([fPub.status, fPub.findings.length, fPub.findings[0].isAuthenticatedRoute], ['found', 1, false]);
+    for (const o of [undefined, { publicOnly: true }]) { const r = analyzeUnboundedRequestBody(factory, o); assert.deepEqual([r.status, r.findings.length, r.findings[0].isAuthenticatedRoute], ['found', 1, false]); }
     const wrapped = 'async function readAdmin(req) { await requireAdmin(req); return new Promise((resolve) => { const c = []; req.on("data", (ch) => c.push(ch)); req.on("end", () => resolve(c)); }); }';
     assert.deepEqual([analyzeUnboundedRequestBody(wrapped).findings.length, analyzeUnboundedRequestBody(wrapped).findings[0].isAuthenticatedRoute], [1, true]);
     assert.equal(analyzeUnboundedRequestBody(wrapped, { publicOnly: true }).status, 'clean');
+  });
+
+  it('MIDDLEWARE-FACTORY AUTH CONTROL PAIR: route middleware factory does not mask publicWebhook; admin upload stays authenticated', () => {
+    const mwFactory = 'function registerRoutes(app) { app.post("/admin", passport.authenticate("jwt"), (req, res) => res.json({ ok: true })); function publicWebhook(req, res) { const c = []; req.on("data", (ch) => c.push(ch)); } app.use("/hook", publicWebhook); }';
+    for (const o of [undefined, { publicOnly: true }]) { const r = analyzeUnboundedRequestBody(mwFactory, o); assert.deepEqual([r.status, r.findings.length, r.findings[0].isAuthenticatedRoute], ['found', 1, false]); }
+    const adminUpload = 'app.post("/admin-upload", passport.authenticate("jwt"), (req, res) => { const c = []; req.on("data", (ch) => c.push(ch)); req.on("end", () => res.json({ n: c.length })); });';
+    assert.deepEqual([analyzeUnboundedRequestBody(adminUpload).findings.length, analyzeUnboundedRequestBody(adminUpload).findings[0].isAuthenticatedRoute], [1, true]);
+    assert.equal(analyzeUnboundedRequestBody(adminUpload, { publicOnly: true }).status, 'clean');
   });
 
   it('NULL/NON-STRING INPUT CONTROL: null options and non-string source never throw TypeError', () => {

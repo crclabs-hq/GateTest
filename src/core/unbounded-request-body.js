@@ -6,6 +6,7 @@
 const RULE_ID = 'security:unbounded-request-body';
 const NEXT_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE', 'ALL']);
 const ROUTE_METHODS = new Set(['post', 'put', 'patch', 'delete', 'all']);
+const ROUTE_REG_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'all', 'head', 'options', 'use']);
 const ROUTE_RECEIVERS = new Set(['app', 'router', 'hono', 'fastify', 'server', 'api', 'route', 'routes']);
 const BODY_READ_METHODS = new Set(['json', 'text', 'arrayBuffer', 'blob', 'formData', 'bytes']);
 const BOUNDED_HELPERS = new Set(['readBodyWithLimit', 'readBoundedBody', 'readJsonWithLimit', 'parseJsonBodyWithLimit', 'readLimitedText', 'readLimitedBody', 'readLimitedJson', 'readRequestBodyWithLimit', 'assertBodyLimit', 'enforceBodyLimit']);
@@ -65,9 +66,10 @@ const looksLikeCapName = (n) => { const nm = idName(n) || memberProp(n); return 
 const paramNameAt = (fn, idx) => { const p = fn && Array.isArray(fn.params) ? fn.params[idx] : null; return p ? (idName(p) || (p.type === 'AssignmentPattern' ? idName(p.left) : null)) : null; };
 const fnShadowsName = (fn, name) => Boolean(fn && (fn.params || []).some((p) => patternHasName(p, name)));
 const isRouteReceiver = (obj) => Boolean(obj && (ROUTE_RECEIVERS.has(idName(obj)) || (obj.type === 'CallExpression' && calleeTailName(obj.callee) === 'route')));
+const isRouteRegCall = (n) => Boolean(n && n.type === 'CallExpression' && n.callee && n.callee.type === 'MemberExpression' && isRouteReceiver(n.callee.object) && ROUTE_REG_METHODS.has(calleeTailName(n.callee)));
 function bodyHasAuthGuard(body) {
   let hit = false;
-  walkAst(body, (n) => { if (hit || isFn(n)) return false; if (n.type === 'CallExpression' && AUTH_GUARDS.has(calleeTailName(n.callee))) { hit = true; return false; } });
+  walkAst(body, (n) => { if (hit || isFn(n) || isRouteRegCall(n)) return false; if (n.type === 'CallExpression' && AUTH_GUARDS.has(calleeTailName(n.callee))) { hit = true; return false; } });
   return hit;
 }
 const resolveCallback = (cb, scopeFns) => (cb ? resolveFn(cb.type === 'CallExpression' && memberProp(cb.callee) === 'bind' ? cb.callee.object : cb, scopeFns) : null);
