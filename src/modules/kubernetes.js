@@ -48,6 +48,22 @@ const DANGEROUS_CAPS = new Set(['SYS_ADMIN', 'NET_ADMIN', 'NET_RAW', 'ALL', 'SYS
 
 const BLOCK_SCALAR_RE = /(?::|^\s*-)\s+[|>][-+0-9]*\s*(?:#.*)?$/;
 
+function stripYamlComment(line) {
+  let quote = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"') { i += 1; continue; }
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
 /**
  * Indices of lines that are the body of a YAML block scalar (`key: |`, `- >-`):
  * text there is data (a ConfigMap script, an embedded manifest), never structure.
@@ -56,7 +72,7 @@ const BLOCK_SCALAR_RE = /(?::|^\s*-)\s+[|>][-+0-9]*\s*(?:#.*)?$/;
 function blockScalarBodies(lines) {
   const body = new Set();
   for (let i = 0; i < lines.length; i += 1) {
-    if (body.has(i) || !BLOCK_SCALAR_RE.test(lines[i])) continue;
+    if (body.has(i) || lines[i].trimStart().startsWith('#') || !BLOCK_SCALAR_RE.test(stripYamlComment(lines[i]))) continue;
     const dash = /^(\s*)-(\s+)(?![|>])/.exec(lines[i]); // `- key: |`; a bare `- |` is keyed by the dash itself
     const keyIndent = dash ? dash[1].length + 1 + dash[2].length : lines[i].length - lines[i].trimStart().length;
     for (let j = i + 1; j < lines.length; j += 1) {
@@ -199,14 +215,16 @@ class KubernetesModule extends BaseModule {
       }
 
       // 5. image tag check
-      const imgMatch = trimmed.match(/^image\s*:\s*["']?([^\s"']+)["']?/);
+      const imgLine = stripYamlComment(trimmed).trim();
+      const imgMatch = imgLine.match(/^image\s*:\s*["']?([^\s"']+)["']?/);
       if (imgMatch) {
         const img = imgMatch[1];
+        const imgVal = imgLine.slice(imgLine.indexOf(':') + 1).trim();
         // Skip YAML anchors/aliases (&image, *image), null/empty markers,
         // Helm/Kustomize/envsubst template expressions, and HTTP(S) icon URLs.
         const isNonImageRef = /^[&*#|>~]/.test(img)
           || img === '{}' || img === '[]' || img === 'null'
-          || /\{\{|\$|<%|%%/.test(trimmed)
+          || /\{\{|\$|<%|%%/.test(imgVal)
           || /^https?:\/\//i.test(img);
         if (isNonImageRef || img.includes('@sha256:')) {
           // Template, YAML anchor/alias, non-container URL, or SHA-pinned — good

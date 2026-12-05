@@ -73,6 +73,46 @@ describe('P2.1g Wave 7 — Kubernetes control pairs & FP fixes (Doctrine #3)', (
     assert.equal(hits.filter((h) => h === 'k8s:image-tag').length, 2, 'both :latest and untagged images must fire');
   });
 
+  it('CONTROL: k8s:image-tag still fires when inline comments contain template tokens ({{, $)', async () => {
+    const bad = [
+      'apiVersion: apps/v1',
+      'kind: Deployment',
+      'metadata:',
+      '  name: commented-unpinned',
+      'spec:',
+      '  template:',
+      '    spec:',
+      '      containers:',
+      '        - name: web',
+      '          image: nginx:latest # TODO: templatize with {{ .Values.tag }}',
+      '        - name: cache',
+      '          image: redis # costs $0',
+    ].join('\n');
+    const hits = await scanK8s('commented-images.yaml', bad);
+    assert.equal(hits.filter((h) => h === 'k8s:image-tag').length, 2, 'inline comments must not bypass k8s:image-tag');
+  });
+
+  it('CONTROL: commented-out block scalar (# config.yaml: |) does not black out subsequent findings', async () => {
+    const bad = [
+      '# config.yaml: |',
+      'apiVersion: apps/v1',
+      'kind: Deployment',
+      'metadata:',
+      '  name: after-commented-scalar',
+      'spec:',
+      '  template:',
+      '    spec:',
+      '      containers:',
+      '        - name: app',
+      '          image: nginx:latest',
+      '          securityContext:',
+      '            privileged: true',
+    ].join('\n');
+    const hits = await scanK8s('commented-scalar.yaml', bad);
+    assert.ok(hits.includes('k8s:image-tag'), 'k8s:image-tag must fire after commented-out block scalar');
+    assert.ok(hits.includes('k8s:privileged'), 'k8s:privileged must fire after commented-out block scalar');
+  });
+
   // control-pair: k8s:privileged
   it('k8s:privileged stays quiet on privileged: false and embedded ConfigMap block scalars', async () => {
     const clean = [

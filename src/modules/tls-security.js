@@ -176,7 +176,8 @@ function _enclosingCallName(maskedLines, lineIdx, col) {
         if (depth === 0) {
           const head = text.slice(0, p);
           const m = head.match(/([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*$/);
-          return m ? m[1].replace(/\s+/g, '') : null;
+          if (!m || /(?:^|[^\w.])(?:async\s+)?def\s+$/.test(head.slice(0, m.index))) return null;
+          return m[1].replace(/\s+/g, '');
         }
         depth -= 1;
       }
@@ -186,11 +187,9 @@ function _enclosingCallName(maskedLines, lineIdx, col) {
 }
 
 // Python patterns.
-// `verify=False`, `verify_ssl=False`, `ssl=False` — but NOT `ssl=False`
-// inside a function definition or type annotation. We require it to be
-// preceded by a comma or `(` (i.e. actually an argument).
-const PY_VERIFY_FALSE_RE = /[,(]\s*(verify|verify_ssl|ssl)\s*=\s*False\b/;
-const PY_HTTP_VERIFY_CTX_RE = /\b(?:requests|httpx|aiohttp|urllib3|curl_cffi|cloudscraper|session|sess|client|http|adapter|self\._?(?:session|client|http|s))\s*\.\s*(?:get|post|put|delete|patch|head|options|request|send|open|fetch)\s*\(|\b(?:httpx|requests|aiohttp|urllib3)\s*\.\s*(?:Client|AsyncClient|Session|TCPConnector|create_ssl_context|PoolManager)\s*\(|\b(?:AsyncClient|TCPConnector|create_ssl_context)\s*\(/i;
+// `verify=False`, `verify_ssl=False`, `ssl=False` as call arguments (single- or multi-line).
+const PY_VERIFY_FALSE_RE = /(?:^|[,(])\s*(verify|verify_ssl|ssl)\s*=\s*False\b/g;
+const PY_HTTP_VERIFY_CALLEE_RE = /(?:(?:^|[._])(?:requests|httpx|urllib3|aiohttp|curl_cffi|cloudscraper|http|session|sess|client|adapter)|(?:^|\.)self\._?s)\.(?:get|post|put|patch|delete|head|options|request|stream|send|open|fetch)$|(?:^|\.)(?:Client|AsyncClient|Session|ClientSession|TCPConnector|create_ssl_context|PoolManager)$/;
 const PY_UNVERIFIED_CTX_RE = /\bssl\._create_unverified_context\s*\(/;
 const PY_CHECK_HOSTNAME_FALSE_RE = /\.check_hostname\s*=\s*False\b/;
 // A branch condition that names the caller's TLS opt-out parameter.
@@ -480,13 +479,10 @@ class TlsSecurityModule extends BaseModule {
   }
 
   _isPyVerifyFalseCall(maskedLines, i, m) {
-    const line = maskedLines[i] || '';
-    if (/^\s*(?:async\s+)?def\s+/.test(line) || /\.assert_called/.test(line)) return false;
-    const window = maskedLines.slice(Math.max(0, i - 6), i + 1).join('\n');
-    // Skip multi-line `def foo(\n  ...,\n  verify=False):` parameter signatures.
-    if (/(?:^|\n)\s*(?:async\s+)?def\s+\w+\s*\([^)]*$/.test(window.slice(0, window.lastIndexOf(m[1])))) return false;
+    const callee = _enclosingCallName(maskedLines, i, m.index + m[0].indexOf(m[1]));
+    if (!callee || /\.assert_called/.test(callee)) return false;
     if (m[1] === 'verify_ssl' || m[1] === 'ssl') return true;
-    return PY_HTTP_VERIFY_CTX_RE.test(window);
+    return PY_HTTP_VERIFY_CALLEE_RE.test(callee);
   }
 
   _scanPy(rel, text, result) {
@@ -503,8 +499,8 @@ class TlsSecurityModule extends BaseModule {
       if (!codeLine.trim()) continue;
       if (this._suppressed(lines, i)) continue;
 
-      const vfMatch = PY_VERIFY_FALSE_RE.exec(codeLine);
-      if (vfMatch && this._isPyVerifyFalseCall(maskedLines, i, vfMatch)) {
+      for (const vfMatch of codeLine.matchAll(PY_VERIFY_FALSE_RE)) {
+        if (!this._isPyVerifyFalseCall(maskedLines, i, vfMatch)) continue;
         result.addCheck(`tls-security:py-verify-false:${rel}:${i + 1}`, false, {
           severity: errSev,
           message: '`verify=False` / `verify_ssl=False` / `ssl=False` disables TLS cert validation in requests / httpx / aiohttp. MITM risk.',
@@ -512,6 +508,7 @@ class TlsSecurityModule extends BaseModule {
           line: i + 1,
         });
         issues += 1;
+        break;
       }
       if (PY_UNVERIFIED_CTX_RE.test(codeLine)) {
         result.addCheck(`tls-security:py-unverified-context:${rel}:${i + 1}`, false, {
@@ -532,7 +529,7 @@ class TlsSecurityModule extends BaseModule {
         issues += 1;
       }
       const certNoneMatch = /\bssl\.CERT_NONE\b/.test(codeLine)
-        || (/\bcert_reqs\s*=\s*['"]\s*['"]/.test(codeLine) && /\bcert_reqs\s*=\s*['"]CERT_NONE['"]/.test(line));
+        || this._matchOnRaw(codeLine, line, /\bcert_reqs\s*=\s*['"]\s*['"]/, /\bcert_reqs\s*=\s*['"]CERT_NONE['"]/y);
       if (certNoneMatch && !this._inPyOptOutBranch(lines, i)) {
         result.addCheck(`tls-security:py-cert-none:${rel}:${i + 1}`, false, {
           severity: errSev,

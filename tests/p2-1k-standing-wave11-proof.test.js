@@ -52,6 +52,58 @@ describe('P2.1k Wave 11 — Python TLS verify=False & docstring masking control 
     const hits = await scanPy('client.py', bad);
     assert.equal(hits.filter((h) => h === 'tls-security:py-verify-false').length, 3, 'all 3 HTTP TLS bypasses must fire');
   });
+
+  it('tls-security:py-verify-false stays quiet on non-HTTP verify=False directly below a safe requests.get call', async () => {
+    const clean = [
+      'import requests',
+      'resp = requests.get("https://example.com")',
+      'scanner = HARTScanner(intensity="medium", verify=False)',
+    ].join('\n');
+    const hits = await scanPy('adjacent.py', clean);
+    assert.ok(!hits.includes('tls-security:py-verify-false'), `unexpected py-verify-false hit: ${hits.join(', ')}`);
+  });
+
+  it('CONTROL: tls-security:py-verify-false fires on 10-line requests.post, single-line def body, snake_case receivers, and httpx.stream', async () => {
+    const bad = [
+      'import requests, httpx',
+      'resp = requests.post(',
+      '    "https://api.example.com/v1/upload",',
+      '    headers={"Authorization": "Bearer tok"},',
+      '    params={"mode": "fast"},',
+      '    json={"id": 1},',
+      '    timeout=30,',
+      '    allow_redirects=True,',
+      '    stream=False,',
+      '    proxies=None,',
+      '    verify=False,',
+      ')',
+      'def fetch(url): return requests.get(url, verify=False)',
+      'r2 = self.http_client.post(url, verify=False)',
+      'with httpx.stream("GET", url, verify=False) as s:',
+      '    pass',
+    ].join('\n');
+    const hits = await scanPy('multiline_and_callers.py', bad);
+    assert.equal(hits.filter((h) => h === 'tls-security:py-verify-false').length, 4, `expected 4 py-verify-false hits, got: ${hits.join(', ')}`);
+  });
+
+  // Regression tests for cert_reqs='CERT_NONE' raw-offset anchoring
+  it('tls-security:py-cert-none stays quiet when CERT_NONE only appears in a trailing comment beside CERT_REQUIRED', async () => {
+    const clean = [
+      'import urllib3',
+      "pool = urllib3.PoolManager(cert_reqs='CERT_REQUIRED')  # never use cert_reqs='CERT_NONE'",
+    ].join('\n');
+    const hits = await scanPy('cert_reqs_clean.py', clean);
+    assert.ok(!hits.includes('tls-security:py-cert-none'), `unexpected py-cert-none hit: ${hits.join(', ')}`);
+  });
+
+  it('CONTROL: tls-security:py-cert-none still fires on real cert_reqs=CERT_NONE', async () => {
+    const bad = [
+      'import urllib3',
+      "pool = urllib3.PoolManager(cert_reqs='CERT_NONE')",
+    ].join('\n');
+    const hits = await scanPy('cert_reqs_bad.py', bad);
+    assert.equal(hits.filter((h) => h === 'tls-security:py-cert-none').length, 1, 'real cert_reqs=CERT_NONE must fire');
+  });
 });
 
 describe('P2.1k Wave 11 — real-world OSS standing proof', () => {
