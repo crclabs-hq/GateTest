@@ -73,7 +73,9 @@ const isClassRuleId = (id) => known().ids.has(id);
 const isBuiltInModuleName = (name) => known().modules.has(name);
 const isBuiltInSuiteName = (name) => known().suites.has(name);
 
-/** `[{ id, fired, silenced }]` with every id reduced to its class, counts of the same class summed. */
+const _nonNegInt = (n) => { const v = Number(n); return Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0; };
+
+/** `[{ id, fired, silenced, fixed?, dismissed? }]` with every id reduced to its class, counts summed. */
 function classRuleCounts(rules) {
   const byId = new Map();
   for (const r of Array.isArray(rules) ? rules : []) {
@@ -82,6 +84,10 @@ function classRuleCounts(rules) {
     const e = byId.get(id) || { id, fired: 0, silenced: 0 };
     e.fired += Math.max(0, Number(r.fired) || 0);
     e.silenced += Math.max(0, Number(r.silenced) || 0);
+    const fixed = _nonNegInt(r.fixed);
+    const dismissed = _nonNegInt(r.dismissed);
+    if (fixed > 0) e.fixed = (e.fixed || 0) + fixed;
+    if (dismissed > 0) e.dismissed = (e.dismissed || 0) + dismissed;
     byId.set(id, e);
   }
   return [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : 1));

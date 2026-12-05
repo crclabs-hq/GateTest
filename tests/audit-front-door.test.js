@@ -201,6 +201,48 @@ describe('paid-pack gate (PAID_PACKS)', () => {
   });
 });
 
+describe('quarantined synthetic-only compliance auditors', () => {
+  const QUARANTINED = Object.freeze([
+    { kind: 'ai-act', script: 'gatetest-ai-act-audit' },
+    { kind: 'dora', script: 'gatetest-dora-audit' },
+    { kind: 'hipaa', script: 'gatetest-hipaa-audit' },
+    { kind: 'iso27001', script: 'gatetest-iso27001-audit' },
+    { kind: 'nis2', script: 'gatetest-nis2-audit' },
+    { kind: 'pci-dss', script: 'gatetest-pci-v4-audit' },
+    { kind: 'ssdf', script: 'gatetest-ssdf-audit' },
+  ]);
+  const dir = fixture();
+
+  it('none of the 7 synthetic-only compliance auditors are registered or listed by --list', () => {
+    const registeredKinds = new Set(AUDITORS.map((e) => e.kind));
+    const listedKinds = new Set(door.listKinds().map((k) => k.kind));
+    const listText = door.formatList();
+    for (const { kind, script } of QUARANTINED) {
+      assert.strictEqual(registeredKinds.has(kind), false, `${kind} must stay quarantined out of AUDITORS`);
+      assert.strictEqual(listedKinds.has(kind), false, `${kind} must not appear in listKinds()`);
+      assert.doesNotMatch(listText, new RegExp(`^\\s+${kind}\\s`, 'm'));
+      assert.match(String(EXCLUDED[script] || ''), /^quarantined:/, `${script} must be recorded in EXCLUDED with a quarantined reason`);
+    }
+  });
+
+  it('running any quarantined kind through the front door exits 3 with NOT CHECKED', async () => {
+    for (const { kind } of QUARANTINED) {
+      const r = await capture(() => door.runAudit([kind, dir]));
+      assert.strictEqual(r.code, 3, `${kind} must exit 3`);
+      assert.match(r.err, new RegExp(`^NOT CHECKED: unknown audit kind "${kind}"`));
+      assert.strictEqual(r.out, '');
+    }
+  });
+
+  it('CONTROL: real registered auditors remain listed and plannable', () => {
+    const listedKinds = new Set(door.listKinds().map((k) => k.kind));
+    assert.strictEqual(listedKinds.has('iac'), true);
+    assert.strictEqual(listedKinds.has('cbom'), true);
+    const p = door.planAudit(door.parseArgs(['iac', dir]));
+    assert.strictEqual(p.ok, true);
+  });
+});
+
 describe('pack cyclonedx format and --out / --out-dir handling', () => {
   function techDdFixture() {
     const dir = makeTempDir('gt-audit-techdd-');

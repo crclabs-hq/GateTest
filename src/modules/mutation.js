@@ -36,7 +36,15 @@ const { MUTATIONS, shouldSkipLine, classifyScore, applyMutation } = require('../
 // never opened for writing. What survives a kill is a temp directory,
 // removed on every exit path Node can observe and harmless if not.
 // ─────────────────────────────────────────────────────────────────────────────
-const { copyTreeForSandbox, initSandboxIndex, removeTree } = require('../core/tree-copy');
+const { copyTreeForSandbox, initSandboxIndex } = require('../core/tree-copy');
+const {
+  installSandboxCleanup,
+  registerSandbox,
+  cleanupSandbox,
+  createRunState,
+  releaseRunState,
+  execSandboxTest,
+} = require('../core/mutation-sandbox-runner');
 const { scrubbedSuiteEnv } = require('../core/suite-env');
 
 // The whole suite is the baseline: this repo's takes ~2 minutes, so the old
@@ -49,29 +57,6 @@ function failedLines(run) {
   const out = `${run.stdout || ''}\n${run.stderr || ''}`;
   const hits = splitLines(out).filter((l) => /^(✗|not ok|FAIL)/.test(l.trim())).slice(0, 5);
   return hits.length ? hits.map((l) => l.trim().slice(0, 120)).join(' | ') : 'no failing test line was captured';
-}
-const SANDBOXES = new Set();
-let cleanupInstalled = false;
-function removeAllSandboxes() {
-  for (const d of SANDBOXES) removeTree(d);
-  SANDBOXES.clear();
-}
-function installSandboxCleanup() {
-  if (cleanupInstalled) return;
-  cleanupInstalled = true;
-  process.on('exit', removeAllSandboxes);
-  // A signal does not emit 'exit' unless something handles it: without
-  // these, a SIGTERMed scan (a CI step past its limit, a Ctrl-C) leaves the
-  // copy behind. Harmless to the user's tree either way — this is tidiness,
-  // not safety — but tidiness is cheap.
-  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) {
-    try {
-      process.on(sig, () => {
-        removeAllSandboxes();
-        process.exit(sig === 'SIGINT' ? 130 : 143);
-      });
-    } catch { /* error-ok: platform does not have this signal */ }
-  }
 }
 
 class MutationModule extends BaseModule {
@@ -135,22 +120,34 @@ class MutationModule extends BaseModule {
     // The sandbox: mutants and every test run live in a copy; the user's
     // tree is never opened for writing. A copy that cannot be made is
     // reported as NOT RUN — never a silent fall back to mutating in place.
-    const sandbox = copyTreeForSandbox(projectRoot, { prefix: 'gt-mutate-' });
+    installSandboxCleanup();
+    let createdDir = null;
+    const sandbox = copyTreeForSandbox(projectRoot, {
+      prefix: 'gt-mutate-',
+      onCreated: (dir) => {
+        createdDir = dir;
+        registerSandbox(dir);
+      },
+    });
     if (sandbox.error) {
+      cleanupSandbox(createdDir);
       this._notChecked(result, `Not run — could not copy the tree into a sandbox (${sandbox.error}). Your working tree was not touched. Exclude build output from the tree, or run mutation testing in CI where the checkout is smaller`);
       return;
     }
-    installSandboxCleanup();
-    SANDBOXES.add(sandbox.dir);
+    const runState = createRunState();
     try {
-      await this._runInSandbox(result, { projectRoot, sandbox, testCmd, sourceFiles, mutationConfig, threshold, maxMutants });
+      await this._runInSandbox(result, { projectRoot, sandbox, testCmd, sourceFiles, mutationConfig, threshold, maxMutants, runState });
     } finally {
-      removeTree(sandbox.dir);
-      SANDBOXES.delete(sandbox.dir);
+      releaseRunState(runState);
+      cleanupSandbox(sandbox.dir);
     }
   }
 
-  async _runInSandbox(result, { projectRoot, sandbox, testCmd, sourceFiles, mutationConfig, threshold, maxMutants }) {
+  _execSandboxTest(testCmd, options, runState) {
+    return execSandboxTest(testCmd, { ...options, hosted: this.hosted === true }, runState);
+  }
+
+  async _runInSandbox(result, { projectRoot, sandbox, testCmd, sourceFiles, mutationConfig, threshold, maxMutants, runState }) {
     const cwd = sandbox.dir;
     result.addCheck('mutation:sandbox', true, {
       severity: 'info',
@@ -161,6 +158,7 @@ class MutationModule extends BaseModule {
     // tree has one, so a repo without history is not given a fake one.
     if (fs.existsSync(path.join(projectRoot, '.git'))) {
       const idx = initSandboxIndex(cwd);
+      if (runState.aborted) return;
       if (!idx.ok) {
         result.addCheck('mutation:sandbox-index', true, {
           severity: 'info',
@@ -171,7 +169,8 @@ class MutationModule extends BaseModule {
 
     const baselineStart = Date.now();
     const baselineTimeoutMs = (mutationConfig && mutationConfig.baselineTimeoutMs) || BASELINE_TIMEOUT_MS;
-    const baseline = this._exec(testCmd, { cwd, timeout: baselineTimeoutMs, env: scrubbedSuiteEnv() });
+    const baseline = await this._execSandboxTest(testCmd, { cwd, timeout: baselineTimeoutMs, env: scrubbedSuiteEnv() }, runState);
+    if (runState.aborted) return;
     const baselineMs = Date.now() - baselineStart;
     if (baseline.exitCode !== 0) {
       const why = baseline.timedOut
@@ -210,6 +209,7 @@ class MutationModule extends BaseModule {
     const survivors = [];
 
     for (const file of sourceFiles) {
+      if (runState.aborted) return;
       if (totalMutants >= maxMutants || budgetExhausted) break;
       if (Date.now() > deadline) { budgetExhausted = true; break; }
 
@@ -218,10 +218,12 @@ class MutationModule extends BaseModule {
       const lines = splitLines(original);
 
       for (const mutation of MUTATIONS) {
+        if (runState.aborted) return;
         if (totalMutants >= maxMutants || budgetExhausted) break;
 
         // Find lines where this mutation can apply
         for (let i = 0; i < lines.length; i++) {
+          if (runState.aborted) return;
           if (totalMutants >= maxMutants || budgetExhausted) break;
 
           const line = lines[i];
@@ -249,8 +251,10 @@ class MutationModule extends BaseModule {
 
           const target = path.join(cwd, relPath);
           try {
+            if (runState.aborted || !fs.existsSync(cwd)) return;
             fs.writeFileSync(target, mutatedSource);
-            const testResult = this._exec(testCmd, { cwd, timeout: mutantTimeout, env: scrubbedSuiteEnv() });
+            const testResult = await this._execSandboxTest(testCmd, { cwd, timeout: mutantTimeout, env: scrubbedSuiteEnv() }, runState);
+            if (runState.aborted) return;
 
             if (testResult.timedOut) {
               // We learned nothing. The suite did not finish, so it neither
@@ -272,7 +276,9 @@ class MutationModule extends BaseModule {
             }
           } finally {
             // Put the sandbox copy back so the next mutant starts clean.
-            fs.writeFileSync(target, original);
+            if (!runState.aborted && fs.existsSync(cwd)) {
+              try { fs.writeFileSync(target, original); } catch { /* error-ok: sandbox already removed on interrupt */ }
+            }
           }
 
           // Only test first match per mutation per file to keep runtime reasonable
