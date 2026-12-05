@@ -104,7 +104,6 @@ export default function BadgePage() {
               <h3 className="text-sm font-bold text-foreground">Run your first scan</h3>
             </div>
             <p className="text-xs text-muted ml-10">
-              Paste your GitHub repo URL in the playground for a free preview. The badge shows your latest account scan; a free preview scan does not update it.
               Paste your GitHub repo URL in the playground for a free preview. The free scan never produces a grade. The badge reads your latest account scan, and reads &ldquo;needs account scan&rdquo; until one is on record.
             </p>
             <div className="ml-10">

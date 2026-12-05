@@ -43,8 +43,24 @@ describe('no dead #pricing anchors on the four pages', () => {
   });
   it('the playground upgrade card shows the free action when sales are not open', () => {
     const u = read('website/app/playground/_components/UpgradeCard.tsx');
-    assert.match(u, /import \{ SalesGate \} from "@\/app\/components\/SalesGate"/);
+    assert.match(u, /import \{[^}]*\bSalesGate\b[^}]*\} from "@\/app\/components\/SalesGate"/);
     assert.match(u, /closed=\{/);
     assert.match(u, /href="#playground-repo-url"/);
+  });
+  it('the upgrade card says the sales switch could not be read (nightly e2e, 2026-11-30: it said nothing)', () => {
+    // The page passes salesMessage only when sales are KNOWN to be paused, so the
+    // unreadable state must fall back to the gate's own data-sales-gate note.
+    const says = (src) => {
+      const closed = (/closed=\{([\s\S]*?)\n {8}\}/.exec(src) || [])[1] || '';
+      return /import \{[^}]*\bSalesClosedNote\b[^}]*\} from "@\/app\/components\/SalesGate"/.test(src)
+        && /\{salesMessage \? <p role="status"[^>]*>\{salesMessage\}<\/p> : <SalesClosedNote \/>\}/.test(closed);
+    };
+    const u = read('website/app/playground/_components/UpgradeCard.tsx');
+    assert.equal(says(u), true);
+    assert.match(read('website/app/playground/page.tsx'), /state === "paused"/, 'control: the page still reads the paused state for its message');
+    assert.equal(says(u.replace(/\{salesMessage \? (<p role="status"[^>]*>\{salesMessage\}<\/p>) : <SalesClosedNote \/>\}/, '{salesMessage && $1}')), false, 'break: nothing is said when the switch is unreadable');
+    const gate = read('website/app/components/SalesGate.tsx');
+    assert.match(gate, /data-sales-gate=\{gate\.state\}/, 'the note carries the state it speaks for');
+    assert.match(gate, /paused \? SALES_PAUSED_LINE : SALES_UNKNOWN_LINE/);
   });
 });

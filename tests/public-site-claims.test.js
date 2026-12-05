@@ -88,8 +88,10 @@ describe('claims without a source are gone', () => {
     assert.ok(!/popularHosts/.test(read(`${APP}/for/page.tsx`)));
   });
 
-  it('the country eyebrow keeps a separator between the flag and its label', () => {
-    assert.ok(/\{data\.flag\}<\/span>\{" "\}/.test(read(`${APP}/for/[country]/page.tsx`)));
+  it('the country eyebrow never jams a flag against its label without a separator', () => {
+    const file = `${APP}/for/[country]/page.tsx`;
+    gone(file, /\{data\.flag\}<\/span>\s*<span/, '<span className="font-mono">{data.flag}</span><span>Country-specific compliance</span>');
+    assert.ok(/<p className="fc-eyebrow">\{profile\.eyebrow\}<\/p>/.test(read(file)));
   });
 });
 

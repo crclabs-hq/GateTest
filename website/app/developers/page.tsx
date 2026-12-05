@@ -6,14 +6,14 @@
 // browser.
 
 import Link from "next/link";
-import { ACTION_USES, CLI_QUICK_COMMAND, distribution } from "@/app/lib/distribution";
-// Version + module count come from the generated stats, never typed here.
-// This demo line read "v1.59.0 — N modules" while the CLI printed v1.61.0.
+import { ACTION_USES, distribution } from "@/app/lib/distribution";
+// Module count comes from the generated stats, never typed here. The terminal sample is a
+// captured run (data/developers-sample-run.json) and carries its own version.
 import siteStats from "../data/site-stats.json";
 import sampleRun from "../data/developers-sample-run.json";
-import { REPO_SCAN_TIER_COUNT, SUBSCRIPTION_TIER_COUNT } from "@/app/lib/public-facts";
-import { proof, SCAN_SECONDS, MEASURED_ON, TARGET_SHORT } from "../components/home/home-data";
-import { CLI_QUICK_SUITE_MODULES } from "@/app/lib/public-facts";
+import { CLI_QUICK_SUITE_MODULES, REPO_SCAN_TIER_COUNT, SUBSCRIPTION_PLAN_COUNT } from "@/app/lib/public-facts";
+import { TIERS } from "@/app/lib/checkout-tiers";
+import { proof, SCAN_SECONDS, MEASURED_ON } from "../components/home/home-data";
 import { defaultStats } from "../components/site/StatTiles";
 import { Hero, Section, Card, Terminal } from "../components/v2";
 import CopyButton from "../components/CopyButton";
@@ -117,7 +117,7 @@ export default function DevelopersPage() {
           <Hero
             kicker={`${modules} modules · ${REPO_SCAN_TIER_COUNT} scan tiers · ${SUBSCRIPTION_PLAN_COUNT} subscriptions`}
             title={<>The QA gate your CI is missing.</>}
-            lede="GateTest catches the bug patterns that slip through code review — race conditions, money stored in floats, secrets past rotation, async-iteration footguns, CI supply-chain vectors. One gate. Real findings. Auto-fix PRs on the fix tiers."
+            lede={`GateTest catches the bug patterns that slip through code review — race conditions, money stored in floats, secrets past rotation, async-iteration footguns, CI supply-chain vectors. One gate. Real findings. Auto-fix PRs come with ${TIERS.scan_fix.name} and ${TIERS.nuclear.name}, or from the Action on your own AI key.`}
             actions={
               <>
                 <Link href="/scan/preview" className="v2-btn v2-btn-primary">Free preview scan</Link>
