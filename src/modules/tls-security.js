@@ -107,7 +107,7 @@ const PY_CERT_NONE_CMP_RE = /(?:==|!=|\bis\b)\s*ssl\.CERT_NONE\b|^\s*assert\b/;
 const PY_SERVER_CTX_RE = /\b(?:PROTOCOL_TLS_SERVER|Purpose\.CLIENT_AUTH)\b/;
 const PY_CLIENT_CTX_RE = /\b(?:PROTOCOL_TLS_CLIENT|Purpose\.SERVER_AUTH)\b/;
 const PY_BOUNDARY_RE = /^\s*(?:async\s+)?(?:def|class)\b/;
-const PY_RECV_RE = /([A-Za-z_][\w.]*)\s*\.\s*(?:verify_mode|check_hostname)\s*=/;
+const PY_RECV_RE = /(?:^|[^\w.])([A-Za-z_][\w.]*)\s*\.\s*(?:verify_mode\s*=\s*(?:ssl\.)?CERT_NONE\b|check_hostname\s*=\s*False\b)/g;
 const PY_ASSIGN_RE = /^\s*([A-Za-z_][\w.]*)\s*(?::[^=]+)?=(?!=)\s*(.+)$/;
 const PY_DISABLE_WARNINGS_RE = /\burllib3\.disable_warnings\s*\([^)]*InsecureRequestWarning/;
 
@@ -128,24 +128,22 @@ function stripHash(line) {
 
 function isPyServerCtx(lines, idx) {
   const cur = stripHash(lines[idx] || '');
-  const rm = PY_RECV_RE.exec(cur);
-  const recv = rm ? rm[1] : null;
-  for (let j = idx; j >= Math.max(0, idx - 6); j -= 1) {
-    const code = j === idx && rm ? cur.slice(0, rm.index) : stripHash(lines[j] || '');
-    const stmts = code.split(';');
-    for (let k = stmts.length - 1; k >= 0; k -= 1) {
-      const st = stmts[k];
-      if (PY_CLIENT_CTX_RE.test(st) || (/\bcreate_default_context\s*\(/.test(st) && !PY_SERVER_CTX_RE.test(st))) return false;
-      if (recv) {
+  const matches = [...cur.matchAll(PY_RECV_RE)];
+  if (!matches.length || /\bcert_reqs\s*=/.test(cur)) return false;
+  return matches.every((rm) => {
+    for (let j = idx; j >= Math.max(0, idx - 6); j -= 1) {
+      const code = j === idx ? cur.slice(0, rm.index) : stripHash(lines[j] || '');
+      const stmts = code.split(';');
+      for (let k = stmts.length - 1; k >= 0; k -= 1) {
+        const st = stmts[k];
+        if (PY_CLIENT_CTX_RE.test(st) || (/\bcreate_default_context\s*\(/.test(st) && !PY_SERVER_CTX_RE.test(st))) return false;
         const am = PY_ASSIGN_RE.exec(st);
-        if (am && am[1] === recv) return PY_SERVER_CTX_RE.test(am[2]);
-      } else if (PY_SERVER_CTX_RE.test(st)) {
-        return true;
+        if (am && am[1] === rm[1]) return PY_SERVER_CTX_RE.test(am[2]);
       }
+      if (PY_BOUNDARY_RE.test(code)) return false;
     }
-    if (PY_BOUNDARY_RE.test(code)) return false;
-  }
-  return false;
+    return false;
+  });
 }
 
 // ---- Configuration and shell files (rule `tls-security:config-bypass`) ----
@@ -160,8 +158,9 @@ const CONFIG_CLI_RULES = [
   { re: /\bgit\b[^|;&\n]*?\bhttp\.sslVerify(?:\s*=\s*|\s+)["']?(?:false|0|no|off)\b/i, what: '`git ... http.sslVerify=false`' },
 ];
 const LOOPBACK_HOST_RE = /^(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?::(?:\d+|\$\{?[A-Za-z_]\w*\}?))?(?:[/?#]|$)/i;
-const SHELL_SEP_RE = /&&|\|\||[;|&]/g;
-const SHORT_ARG_OPT_RE = /^-[sSkfLiIvq]*[HxXdowuAebcmFOTtP]$/;
+const SHELL_SEP_RE = /&&|\|\||[;|]|(?<![<>])&(?![>&])/g;
+const CURL_SHORT_ARG_RE = /^-[sSkfLiIvqO]*[HxXdowuAebcmFTtP]$/;
+const WGET_SHORT_ARG_RE = /^-[qncdmbfFxH]*[oOaAitTeuwPQRIXDlU]$/;
 const LONG_ARG_OPTS = new Set([
   '--header', '--proxy', '--request', '--data', '--data-raw', '--data-binary', '--data-urlencode',
   '--output', '--write-out', '--user', '--user-agent', '--referer', '--cookie', '--cookie-jar',
@@ -214,9 +213,11 @@ function shellTokens(s) {
 }
 
 function targetsLoopbackOnly(seg) {
+  if (/\$\(|`/.test(seg)) return false;
   const toks = shellTokens(seg);
   const cmdIdx = toks.findIndex((t) => /(?:^|\/)(?:curl|wget)$/.test(t));
   if (cmdIdx === -1) return false;
+  const shortArgRe = toks[cmdIdx].endsWith('wget') ? WGET_SHORT_ARG_RE : CURL_SHORT_ARG_RE;
   const targets = [];
   let positionalOnly = false;
   for (let i = cmdIdx + 1; i < toks.length; i += 1) {
@@ -224,10 +225,10 @@ function targetsLoopbackOnly(seg) {
     if (!positionalOnly) {
       if (t === '--') { positionalOnly = true; continue; }
       if (/^\d*(?:>>?|<<?|&>>?)$/.test(t)) { i += 1; continue; }
-      if (/^\d*[<>]/.test(t)) continue;
+      if (/^(?:\d*[<>]|&>)/.test(t)) continue;
       if (t === '--url') { if (i + 1 < toks.length) targets.push(toks[++i]); continue; }
       if (t.startsWith('--url=')) { targets.push(t.slice(6)); continue; }
-      if (SHORT_ARG_OPT_RE.test(t) || LONG_ARG_OPTS.has(t)) { i += 1; continue; }
+      if (shortArgRe.test(t) || LONG_ARG_OPTS.has(t)) { i += 1; continue; }
       if (t.startsWith('-')) continue;
     }
     targets.push(t);
