@@ -53,6 +53,7 @@ const STATE_MUTATORS = new Set([
 ]);
 const WPDB_MUTATORS = new Set(['query', 'insert', 'update', 'delete', 'replace']);
 const MUTATING_HTTP_RE = /\b(?:POST|PUT|PATCH|DELETE|CREATABLE|EDITABLE|DELETABLE|ALLMETHODS)\b/i;
+const REST_OPEN_RULES = new Set(['wp-php:rest-open-permission-callback', 'wp-php:rest-open-mutating-route']);
 const SENSITIVE_REST_ROUTE_RE = /(?:^|[/._-])(?:users?|user[_-]?info|currentuser|profile|account|checkout|orders?|customers?|admin|settings?|config|auth|login|signin|sign[_-]?in|signup|sign[_-]?up|token|jwt|cookie|session|nonce|otp|password|reset|payment|export|backup|delete|update|create|register|cart|address|billing|shipping|wallet|points?|membership|subscription|invoice|download|upload|file|role|permission|secret|webhook|sync|import|migrate|logs?|private|internal|dashboard|report|email|mail|verify|confirm|activate|deactivate|revoke|refresh|impersonate|switch|vendor|seller|affiliate|payout|withdraw|refund|booking|ticket|message|chat|inbox|notification)(?:$|[/._-])/i;
 
 function collectNamedFunctions(tokens) {
@@ -181,19 +182,21 @@ function extractRestRouteConfigs(configArg) {
 
 function analyzeWordPressHooksAndRest(tokens, namedFns, findings) {
   const ajaxFlaggedFns = new Set();
-  for (const fn of namedFns.values()) {
-    if (PERM_CHECK_METHOD_RE.test(fn.name) && fnAlwaysReturnsTrue(fn.bodyTokens)) {
-      findings.push({
-        rule: 'wp-php:rest-open-permission-callback',
-        severity: 'error',
-        line: fn.line,
-        message: `Permission callback method ${fn.name}() unconditionally returns true without capability or authentication checks`,
-        suggestion: 'Enforce current_user_can() or valid session/token verification inside permission callbacks.',
-      });
-    }
-  }
+  const referencedPermFns = new Set();
+  const varPermRefs = new Map();
   for (let i = 0; i < tokens.length; i += 1) {
     const t = tokens[i];
+    if (t.type === 'var' && tokens[i + 1] && tokens[i + 1].value === '=') {
+      let end = i + 2;
+      while (end < tokens.length && tokens[end].value !== ';') end += 1;
+      for (let j = i + 2; j < end - 2; j += 1) {
+        if (tokens[j].type === 'string' && tokens[j].value.toLowerCase() === 'permission_callback' && tokens[j + 1].value === '=>') {
+          const ref = tokens.slice(j + 2, end).find((x) => x.type === 'string' && namedFns.has(x.value));
+          if (ref) varPermRefs.set(t.value, ref.value);
+        }
+      }
+      continue;
+    }
     if (t.type !== 'ident' || !tokens[i + 1] || tokens[i + 1].value !== '(') continue;
     const fnLower = t.value.toLowerCase();
 
@@ -253,6 +256,9 @@ function analyzeWordPressHooksAndRest(tokens, namedFns, findings) {
       const routeStr = routeArg.filter((x) => x.type === 'string').map((x) => x.value).join('');
       const isSensitiveRoute = SENSITIVE_REST_ROUTE_RE.test(routeStr);
       const configArg = args[2] || [];
+      if (configArg.length === 1 && configArg[0].type === 'var' && varPermRefs.has(configArg[0].value)) {
+        referencedPermFns.add(varPermRefs.get(configArg[0].value));
+      }
       const routeConfigs = extractRestRouteConfigs(configArg);
       for (const rc of routeConfigs) {
         const cfg = Array.isArray(rc) ? rc : rc.tokens;
@@ -296,6 +302,7 @@ function analyzeWordPressHooksAndRest(tokens, namedFns, findings) {
                   permEnd += 1;
                 }
                 const permNameTok = cfg.slice(k + 2, permEnd).find((x) => x.type === 'string' && namedFns.has(x.value));
+                if (permNameTok) referencedPermFns.add(permNameTok.value);
                 if (permNameTok && fnAlwaysReturnsTrue(namedFns.get(permNameTok.value).bodyTokens)) hasReturnTrue = true;
               }
             }
@@ -351,6 +358,18 @@ function analyzeWordPressHooksAndRest(tokens, namedFns, findings) {
           break;
         }
       }
+    }
+  }
+  for (const fn of namedFns.values()) {
+    if (referencedPermFns.has(fn.name)) continue;
+    if (PERM_CHECK_METHOD_RE.test(fn.name) && fnAlwaysReturnsTrue(fn.bodyTokens)) {
+      findings.push({
+        rule: 'wp-php:rest-open-permission-callback',
+        severity: 'error',
+        line: fn.line,
+        message: `Permission callback method ${fn.name}() unconditionally returns true without capability or authentication checks`,
+        suggestion: 'Enforce current_user_can() or valid session/token verification inside permission callbacks.',
+      });
     }
   }
   return ajaxFlaggedFns;
@@ -411,11 +430,11 @@ function analyzePhpWordPress(source, filePath = 'plugin.php', ctx = {}) {
   analyzePhpAuthAndSqli(tokens, namedFns, taintReturningFns, findings);
   analyzePhpWpSurfaces(tokens, namedFns, findings);
 
-  // Deduplicate by rule + line
+  // Deduplicate by rule + line (unifying redundant REST open-permission rules on the same line)
   const deduped = [];
   const seen = new Set();
   for (const f of findings) {
-    const key = `${f.rule}:${f.line}:${f.message}`;
+    const key = REST_OPEN_RULES.has(f.rule) ? `rest-open:${f.line}` : `${f.rule}:${f.line}:${f.message}`;
     if (seen.has(key)) continue;
     seen.add(key);
     deduped.push(f);

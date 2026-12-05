@@ -61,7 +61,9 @@ function main() {
     fs.writeFileSync(abs, output, 'utf8');
   }
   process.stdout.write(output);
-  process.exit(report.status === 'BLOCKED' || (opts.strict && report.status === 'ADVISORY') ? 1 : 0);
+  process.exitCode = (report.status === 'NOT CHECKED' || report.status === 'NOT_CHECKED')
+    ? 2
+    : (report.status === 'BLOCKED' || (opts.strict && report.status === 'ADVISORY') ? 1 : 0);
 }
 
 main();

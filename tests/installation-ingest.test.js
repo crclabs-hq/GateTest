@@ -21,6 +21,8 @@ function fakeSql(rows, { throws = null } = {}) {
     return rows;
   };
   sql.calls = calls;
+  // The installation store's own reads: the dead-repo guard also queries sql before the queue (its own table).
+  sql.installationCalls = () => calls.filter((c) => /FROM installations/.test(c.text));
   return sql;
 }
 
@@ -52,7 +54,7 @@ describe('webhook installation resolution (GT-F.66)', () => {
     const r = await ingest({}, sql);
     assert.strictEqual(r.status, 202);
     assert.deepStrictEqual(r.body.installation, { id: '777', source: 'store_customer_login' });
-    assert.ok(sql.calls[0].values.includes('Alice'), 'looked up by the repository owner');
+    assert.ok(sql.installationCalls()[0].values.includes('Alice'), 'looked up by the repository owner');
   });
 
   it('payload without installation + no store row: explicit not_checked', async () => {
@@ -74,7 +76,7 @@ describe('webhook installation resolution (GT-F.66)', () => {
     const sql = fakeSql([{ installation_id: '777' }]);
     const r = await ingest({ installation: { id: 4242 } }, sql);
     assert.deepStrictEqual(r.body.installation, { id: '4242', source: 'payload' });
-    assert.strictEqual(sql.calls.length, 0);
+    assert.strictEqual(sql.installationCalls().length, 0);
   });
 
   it('a store hit is labelled store_customer_login, never plain "store"', async () => {
