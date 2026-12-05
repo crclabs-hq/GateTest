@@ -92,7 +92,7 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { isShellScript } = require('../core/shell-files');
-const { stripLineLiterals } = require('../core/source-strip');
+const { stripLineLiterals, stripPythonStringsAndComments } = require('../core/source-strip');
 const { analyzeJsTlsBypasses } = require('../core/ast-tls-bypass');
 
 const JS_EXTS = new Set([
@@ -190,6 +190,7 @@ function _enclosingCallName(maskedLines, lineIdx, col) {
 // inside a function definition or type annotation. We require it to be
 // preceded by a comma or `(` (i.e. actually an argument).
 const PY_VERIFY_FALSE_RE = /[,(]\s*(verify|verify_ssl|ssl)\s*=\s*False\b/;
+const PY_HTTP_VERIFY_CTX_RE = /\b(?:requests|httpx|aiohttp|urllib3|curl_cffi|cloudscraper|session|sess|client|http|adapter|self\._?(?:session|client|http|s))\s*\.\s*(?:get|post|put|delete|patch|head|options|request|send|open|fetch)\s*\(|\b(?:httpx|requests|aiohttp|urllib3)\s*\.\s*(?:Client|AsyncClient|Session|TCPConnector|create_ssl_context|PoolManager)\s*\(|\b(?:AsyncClient|TCPConnector|create_ssl_context)\s*\(/i;
 const PY_UNVERIFIED_CTX_RE = /\bssl\._create_unverified_context\s*\(/;
 const PY_CHECK_HOSTNAME_FALSE_RE = /\.check_hostname\s*=\s*False\b/;
 // A branch condition that names the caller's TLS opt-out parameter.
@@ -206,7 +207,6 @@ function pyArmIsOptOut(head, elseArm) {
   const optOutWhenTrue = PY_INSECURE_COND_RE.test(head) ? !negated : negated;
   return elseArm ? !optOutWhenTrue : optOutWhenTrue;
 }
-const PY_CERT_NONE_RE = /\bssl\.CERT_NONE\b|cert_reqs\s*=\s*['"]CERT_NONE['"]/;
 const PY_DISABLE_WARNINGS_RE =
   /\burllib3\.disable_warnings\s*\([^)]*InsecureRequestWarning/;
 
@@ -479,42 +479,32 @@ class TlsSecurityModule extends BaseModule {
     return false;
   }
 
+  _isPyVerifyFalseCall(maskedLines, i, m) {
+    const line = maskedLines[i] || '';
+    if (/^\s*(?:async\s+)?def\s+/.test(line) || /\.assert_called/.test(line)) return false;
+    const window = maskedLines.slice(Math.max(0, i - 6), i + 1).join('\n');
+    // Skip multi-line `def foo(\n  ...,\n  verify=False):` parameter signatures.
+    if (/(?:^|\n)\s*(?:async\s+)?def\s+\w+\s*\([^)]*$/.test(window.slice(0, window.lastIndexOf(m[1])))) return false;
+    if (m[1] === 'verify_ssl' || m[1] === 'ssl') return true;
+    return PY_HTTP_VERIFY_CTX_RE.test(window);
+  }
+
   _scanPy(rel, text, result) {
     const isTest = this._isTestPath(rel);
     const errSev = isTest ? 'warning' : 'error';
     const warnSev = isTest ? 'info' : 'warning';
     const lines = text.split(/\r?\n/);
+    const maskedLines = stripPythonStringsAndComments(text).split(/\r?\n/);
     let issues = 0;
-    let inDocstring = false;
-    let docQuote = null;
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
-
-      if (inDocstring) {
-        if (line.includes(docQuote)) {
-          inDocstring = false;
-          docQuote = null;
-        }
-        continue;
-      }
-      const md = line.match(/^\s*(["']{3})/);
-      if (md) {
-        const rest = line.slice(line.indexOf(md[1]) + 3);
-        if (!rest.includes(md[1])) {
-          inDocstring = true;
-          docQuote = md[1];
-          continue;
-        }
-      }
-
-      let codeLine = line;
-      const hashIdx = this._findUnquotedHash(codeLine);
-      if (hashIdx !== -1) codeLine = codeLine.slice(0, hashIdx);
-
+      const codeLine = maskedLines[i] || '';
+      if (!codeLine.trim()) continue;
       if (this._suppressed(lines, i)) continue;
 
-      if (PY_VERIFY_FALSE_RE.test(codeLine)) {
+      const vfMatch = PY_VERIFY_FALSE_RE.exec(codeLine);
+      if (vfMatch && this._isPyVerifyFalseCall(maskedLines, i, vfMatch)) {
         result.addCheck(`tls-security:py-verify-false:${rel}:${i + 1}`, false, {
           severity: errSev,
           message: '`verify=False` / `verify_ssl=False` / `ssl=False` disables TLS cert validation in requests / httpx / aiohttp. MITM risk.',
@@ -541,7 +531,9 @@ class TlsSecurityModule extends BaseModule {
         });
         issues += 1;
       }
-      if (PY_CERT_NONE_RE.test(codeLine) && !this._inPyOptOutBranch(lines, i)) {
+      const certNoneMatch = /\bssl\.CERT_NONE\b/.test(codeLine)
+        || (/\bcert_reqs\s*=\s*['"]\s*['"]/.test(codeLine) && /\bcert_reqs\s*=\s*['"]CERT_NONE['"]/.test(line));
+      if (certNoneMatch && !this._inPyOptOutBranch(lines, i)) {
         result.addCheck(`tls-security:py-cert-none:${rel}:${i + 1}`, false, {
           severity: errSev,
           message: '`ssl.CERT_NONE` / `cert_reqs=\'CERT_NONE\'` disables cert validation — any cert (or no cert) is accepted.',

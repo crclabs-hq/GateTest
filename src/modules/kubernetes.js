@@ -139,8 +139,10 @@ class KubernetesModule extends BaseModule {
     // Track whether we saw a container-level resources block with limits /
     // probes so we can flag "container has no limits" at the end.
     const containerDiagnostics = this._analyseContainers(content, lines);
+    const scalarBody = blockScalarBodies(lines);
 
     for (let i = 0; i < lines.length; i += 1) {
+      if (scalarBody.has(i)) continue;
       const line = lines[i];
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith('#')) continue;
@@ -200,9 +202,14 @@ class KubernetesModule extends BaseModule {
       const imgMatch = trimmed.match(/^image\s*:\s*["']?([^\s"']+)["']?/);
       if (imgMatch) {
         const img = imgMatch[1];
-        // Strip digest pins from consideration
-        if (img.includes('@sha256:')) {
-          // SHA-pinned — good
+        // Skip YAML anchors/aliases (&image, *image), null/empty markers,
+        // Helm/Kustomize/envsubst template expressions, and HTTP(S) icon URLs.
+        const isNonImageRef = /^[&*#|>~]/.test(img)
+          || img === '{}' || img === '[]' || img === 'null'
+          || /\{\{|\$|<%|%%/.test(trimmed)
+          || /^https?:\/\//i.test(img);
+        if (isNonImageRef || img.includes('@sha256:')) {
+          // Template, YAML anchor/alias, non-container URL, or SHA-pinned — good
         } else {
           // Split host/path from tag; only accept tags if ':' present in the
           // last path segment (not the host:port).

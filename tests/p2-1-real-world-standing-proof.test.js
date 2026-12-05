@@ -87,11 +87,13 @@ describe('P2.1 proven rules in website/app/data/rule-standing.json', () => {
   });
 
   it('honestly keeps rules with real FPs or insufficient sample size at warning (never inflated to proven)', () => {
-    for (const ruleId of ['dockerfile:apt-split', 'python:pickle-load', 'tls-security:py-unverified-context']) {
+    for (const ruleId of ['dockerfile:apt-split', 'python:pickle-load', 'python:eval']) {
       const row = ledger.rules.find((r) => r.ruleId === ruleId);
       assert.ok(row, `${ruleId} must appear in ledger`);
       assert.equal(row.standing, 'warning', `${ruleId} must honestly remain warning`);
       assert.equal(hasBlockingStanding(ruleId, row.module, { ledger }), false);
     }
+    const pyUnv = ledger.rules.find((r) => r.ruleId === 'tls-security:py-unverified-context');
+    assert.ok(pyUnv && pyUnv.standing === 'proven' && pyUnv.n >= 160, 'tls-security:py-unverified-context promoted in Wave 11');
   });
 });
