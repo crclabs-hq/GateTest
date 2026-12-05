@@ -159,10 +159,9 @@ function allowedSentence(reason) {
  */
 function customerReason(reason, _module, fallbackKey, kind) {
   const own = allowedSentence(reason);
-  if (own && own !== PHRASES[UNAVAILABLE]) return own; // the neutral sentence never hides a known kind
   const key = kindOf(kind);
-  if (key === UNAVAILABLE && fallbackKey === 'failed') return PHRASES[failureClass(reason)];
-  return PHRASES[key];
+  if (own && own !== PHRASES[UNAVAILABLE] && (own !== 'not checked' || key === UNAVAILABLE)) return own; // neutral text never hides a known kind
+  return key === UNAVAILABLE && fallbackKey === 'failed' ? PHRASES[failureClass(reason)] : PHRASES[key];
 }
 
 /** Part-of-job marker words the engine writes without a `reasonKind` yet (work/time budget, unread input). */
@@ -176,9 +175,9 @@ function partialPhrase(t) {
 /** Every not-checked reason of one module, as distinct customer sentences; its own output passes unchanged. */
 function customerNotChecked(m, fallbackKey) {
   const hasParts = Array.isArray(m.notCheckedReasons) && m.notCheckedReasons.length > 0;
-  const known = kindOf(m.skipReason) !== UNAVAILABLE;
-  const pieces = (hasParts ? m.notCheckedReasons : [m.notChecked || m.reason]).flatMap((t) => (String(t).split('; ').every(allowedSentence) ? String(t).split('; ') : [t]));
-  return [...new Set(pieces.map((t) => (!known && hasParts && partialPhrase(t)) || customerReason(t, m.name, fallbackKey, m.skipReason)))].join('; ');
+  const kinds = Array.isArray(m.notCheckedKinds) ? m.notCheckedKinds : null;
+  const items = hasParts ? m.notCheckedReasons.map((t, i) => [t, kinds ? kinds[i] : (i === 0 ? m.skipReason : undefined)]) : [[m.notChecked || m.reason, m.skipReason]];
+  return [...new Set(items.flatMap(([t, k]) => { const s = String(t).split('; '); return s.length > 1 && s.every(allowedSentence) ? s.map(allowedSentence) : [(kindOf(k) === UNAVAILABLE && hasParts && partialPhrase(t)) || customerReason(t, m.name, fallbackKey, k)]; }))].join('; ');
 }
 
 /**

@@ -11,7 +11,7 @@ const { coverageReasonOf, coverageFieldsOf } = require('../src/core/coverage-rea
 const { cutAtWord, skipFieldsOf, skipLabelOf } = require('../website/app/lib/skip-reason');
 const { customerReason, customerCoverageReason, customerCoverageCause, PHRASES } = require('../website/app/lib/not-checked-copy');
 const { translateSummary } = require('../website/app/lib/cli-engine-runner');
-const { treeCoverageOf, notCheckedSentence } = require('../website/app/lib/gate-verdict');
+const { treeCoverageOf, notCheckedSentence, neutralReason } = require('../website/app/lib/gate-verdict');
 const { notCheckedLines, buildDescription } = require('../website/app/lib/github-callback');
 const { buildGluecronPayload: buildMerjaxPayload } = require('../website/app/lib/gluecron-callback'); // retired-ok: compatibility filename and export
 const { customerModules } = require('../website/app/lib/customer-scan-payload');
@@ -324,21 +324,81 @@ describe('the result-size trim says what it is and nothing else', () => {
 });
 
 describe('the Merjax callback details carry no raw cause', () => {
-  it('modules, error, read cause and engine error are customer sentences; findings and counts are untouched', () => {
+  it('modules, error, notCheckedReason, rootCause, read cause and engine error are customer sentences; findings and counts are untouched', () => {
     const raw = 'spawn /opt/gatetest/node_modules/.bin/tool ENOENT ANTHROPIC_API_KEY';
     const findings = [{ id: 'f1', rule: 'x', message: 'your own text in src/a.js', blocking: false }];
-    const result = { status: 'complete', totalIssues: 1, findings, modules: [{ name: 'a', status: 'skipped', checks: 0, issues: 0, skipped: raw, skipReason: 'offline', notChecked: raw, diagnostic: raw, details: ['[warning] mine (src/a.js:1)'] }, { name: 'b', status: 'skipped', skipped: raw, crashed: raw, error: raw, skipReason: `not-checked:${raw}` }, null], coverageTruncated: true, coverageReason: raw, coverageReasonKind: 'archive-fallback', engineMeta: { error: raw, gateStatus: 'PASSED' } };
+    const result = { status: 'complete', totalIssues: 1, findings, notCheckedReason: raw, rootCause: { class: 'crash', why: `config error: security — ${raw}`, extraLeak: raw }, modules: [{ name: 'a', status: 'skipped', checks: 0, issues: 0, skipped: raw, skipReason: 'offline', notChecked: raw, reason: raw, diagnostic: raw, details: ['[warning] mine (src/a.js:1)'] }, { name: 'b', status: 'skipped', skipped: raw, crashed: raw, error: raw, reason: raw, skipReason: `not-checked:${raw}` }, { name: 'c', status: 'skipped', reason: { leak: raw } }, null], coverageTruncated: true, coverageReason: raw, coverageReasonKind: 'archive-fallback', engineMeta: { error: raw, gateStatus: 'PASSED' } };
     const { details } = buildMerjaxPayload({ repository: 'o/r', sha: 'a'.repeat(40), scanResult: result });
     assert.doesNotMatch(JSON.stringify(details), /opt\/gatetest|ENOENT|ANTHROPIC/);
+    assert.equal(details.notCheckedReason, PHRASES.unavailable);
+    assert.equal(details.rootCause.why, 'config error: security — the module could not complete on this scan');
+    assert.equal('extraLeak' in details.rootCause, false);
     assert.equal(details.modules[0].skipped, 'not run in offline mode');
     assert.equal(details.modules[0].notChecked, 'not run in offline mode');
+    assert.equal(details.modules[0].reason, 'not run in offline mode');
     assert.equal(details.modules[1].crashed, 'could not complete on this scan');
+    assert.equal(details.modules[1].reason, PHRASES.unavailable);
     assert.equal(details.modules[1].skipReason, 'unavailable');
+    assert.equal('reason' in details.modules[2], false);
     assert.deepEqual(details.modules[0].details, ['[warning] mine (src/a.js:1)']);
     assert.deepEqual(details.findings, findings);
     assert.equal(details.engineMeta.gateStatus, 'PASSED');
     assert.equal(result.modules[0].skipped, raw, 'the caller\'s result is not mutated');
     assert.equal(buildMerjaxPayload({ repository: 'o/r', sha: 'a'.repeat(40), scanResult: { error: raw } }).details.error, 'could not complete on this scan');
+    const clean = buildMerjaxPayload({ repository: 'o/r', sha: 'a'.repeat(40), scanResult: { status: 'complete', modules: [], notCheckedReason: 'no package.json at repo root', rootCause: { class: 'new', why: '2 new security findings in files changed by this diff' } } }).details;
+    assert.equal(clean.notCheckedReason, 'no package.json at repo root', 'control: allowlisted notCheckedReason survives');
+    assert.equal(clean.rootCause.why, '2 new security findings in files changed by this diff', 'control: authored rootCause survives');
+  });
+});
+
+describe('multi-partial NOT CHECKED markers preserve every distinct gap', () => {
+  const mkPartial = (name, markers) => {
+    const r = new TestResult(name);
+    for (const [id, message, reasonKind] of markers) r.addCheck(`${name}:${id}`, true, { severity: 'info', notChecked: true, partial: true, message, ...(reasonKind ? { reasonKind } : {}) });
+    const verdict = notCheckedVerdict(r.checks);
+    if (verdict) { r.skip(verdict.reason); r.skipKind = verdict.kind; r.reasonKind = verdict.reasonKind; }
+    return translateSummary({ results: [JSON.parse(JSON.stringify(r.toJSON()))] }).modules;
+  };
+  it('two distinct partial markers (stopped-at-budget + not-examined) keep BOTH customer sentences on every surface', () => {
+    const modules = mkPartial('security', [['budget', 'Security scan stopped at its time budget (12s) in /opt/gatetest/x', 'stopped-at-budget'], ['unparsed', 'secret-customer-file.js could not be examined', 'not-examined']]);
+    const scan = { status: 'complete', modules, totalIssues: 0, findings: [] };
+    const want = `${PHRASES['stopped-at-budget']}; ${PHRASES['not-examined']}`;
+    const merjax = buildMerjaxPayload({ repository: 'o/r', sha: 'a'.repeat(40), scanResult: scan });
+    const paid = customerModules(modules);
+    assert.equal(paid[0].notChecked, want);
+    assert.equal(customerModules(paid)[0].notChecked, want, 'idempotent on second pass');
+    assert.equal(merjax.details.modules[0].notChecked, want);
+    assert.equal('notCheckedKinds' in merjax.details.modules[0], false);
+    for (const text of [notCheckedSentence(scan), notCheckedLines(scan, modules).join('\n'), merjax.summary]) {
+      assert.ok(text.includes(want), text);
+      assert.doesNotMatch(text, /opt\/gatetest|secret-customer-file/i);
+    }
+  });
+  it('cveFeed lockfile-format + lockfile-missing and a short pair on commit status keep BOTH sentences', () => {
+    const cve = mkPartial('cveFeed', [['fmt', 'poetry.lock is not read yet', 'lockfile-format'], ['miss', 'no readable lockfile for acme/package.json', 'lockfile-missing']]);
+    const wantCve = `${PHRASES['lockfile-format']}; ${PHRASES['lockfile-missing']}`;
+    assert.equal(customerModules(cve)[0].notChecked, wantCve);
+    assert.ok(notCheckedLines({ status: 'complete', modules: cve }, cve).join('\n').includes(wantCve));
+    const short = mkPartial('cveFeed', [['off', 'offline run', 'offline'], ['gap', 'unexamined', 'not-examined']]);
+    const status = buildDescription({ status: 'complete', modules: short, totalIssues: 0, findings: [] }, 'strict');
+    assert.ok(status.length <= 140 && status.includes(`${PHRASES.offline}; ${PHRASES['not-examined']}`), status);
+  });
+  it('mixed partial markers (one with reasonKind, one without) keep both sentences; control: duplicate kind dedupes once', () => {
+    const mixed = mkPartial('security', [['budget', 'Security scan stopped at time budget', 'stopped-at-budget'], ['work', 'src/a.js: reached work budget (20000 steps)', null]]);
+    assert.equal(customerModules(mixed)[0].notChecked, `${PHRASES['stopped-at-budget']}; reached its work limit before finishing`);
+    const same = mkPartial('cveFeed', [['a', 'dir1/package.json missing lockfile', 'lockfile-missing'], ['b', 'dir2/package.json missing lockfile', 'lockfile-missing']]);
+    assert.equal(customerModules(same)[0].notChecked, PHRASES['lockfile-missing'], 'control: same kind collapses to once');
+  });
+  it('neutral "not checked" never swallows a structured reasonKind; control: with no kind it stays "not checked"', () => {
+    assert.equal(customerReason('not checked', 'm', undefined, 'offline'), PHRASES.offline);
+    assert.equal(customerReason('NOT CHECKED', 'm', undefined, 'offline'), PHRASES.offline);
+    assert.equal(customerReason('not checked'), 'not checked');
+    assert.equal(customerReason('not checked', 'm', undefined, 'unavailable'), 'not checked');
+  });
+  it('neutralReason slices using the caller max, not hardcoded 160; control: short text stays whole', () => {
+    assert.equal(neutralReason('alpha beta gamma delta', 10), 'alpha beta …');
+    assert.equal(neutralReason('alpha beta gamma delta', 8), 'alpha …');
+    assert.equal(neutralReason('alpha beta', 10), 'alpha beta');
   });
 });
 

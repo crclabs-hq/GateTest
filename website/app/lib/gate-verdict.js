@@ -119,7 +119,7 @@ function notCheckedModulesOf(scanResult) {
   const modules = Array.isArray(scanResult && scanResult.modules) ? scanResult.modules : [];
   return modules
     .filter((m) => m && m.notChecked && !m.crashed && !LICENSED_MODULE_IDS.includes(m.name))
-    .map((m) => ({ name: String(m.name), reason: neutralReason(String(m.notChecked)), skipReason: m.skipReason, ...(Array.isArray(m.notCheckedReasons) ? { notCheckedReasons: m.notCheckedReasons.map((t) => neutralReason(String(t), Infinity)) } : {}) }));
+    .map((m) => ({ name: String(m.name), reason: neutralReason(String(m.notChecked)), skipReason: m.skipReason, ...(Array.isArray(m.notCheckedReasons) ? { notCheckedReasons: m.notCheckedReasons.map((t) => neutralReason(String(t), Infinity)) } : {}), ...(Array.isArray(m.notCheckedKinds) ? { notCheckedKinds: m.notCheckedKinds } : {}) }));
 }
 
 /** The longest a not-checked reason runs in a status line or comment before it is cut. */
@@ -135,9 +135,9 @@ function neutralReason(raw, max = NOT_CHECKED_REASON_MAX) {
   const text = raw.replace(/^NOT CHECKED:\s*/, '').replace(/\s+/g, ' ').trim();
   if (/\b(claude|anthropic|fable|sonnet|opus|haiku|openai|gpt-?\d)\b|\b[A-Z][A-Z0-9]*_API_KEY\b|\bAPI[ _]?key\b/i.test(text)) return PHRASES.unavailable;
   if (text.length <= max) return text;
-  const head = text.slice(0, NOT_CHECKED_REASON_MAX);
+  const head = text.slice(0, max);
   // Cut at the last space only when the next character would continue a token.
-  const cut = /\s/.test(text[NOT_CHECKED_REASON_MAX]) ? head : head.slice(0, Math.max(head.lastIndexOf(' '), 1));
+  const cut = /\s/.test(text[max]) ? head : head.slice(0, Math.max(head.lastIndexOf(' '), 1));
   return `${cut.replace(/[\s,;:(]+$/, '')} …`;
 }
 

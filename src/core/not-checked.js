@@ -146,9 +146,24 @@ function skipCodeOf(text, r) {
   return knownKind(r.reasonKind) || (r.skipKind === 'not_applicable' ? 'not-applicable' : text ? 'unavailable' : 'unspecified');
 }
 
+/** Distinct partial markers in recorded order, each with its trimmed text and known `reasonKind` (or null). */
+function partialEntries(checks) {
+  const seen = new Set();
+  const out = [];
+  for (const c of partialMarkers(checks)) {
+    const text = String(c.message || c.name || 'part of the module was not checked').replace(/^NOT CHECKED:\s*/, '');
+    const kind = knownKind(c.reasonKind);
+    const key = `${kind || ''}\0${text}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ text, kind });
+  }
+  return out;
+}
+
 /** The distinct reasons of those markers, in the order the module recorded them. */
 function partialReasons(checks) {
   return [...new Set(partialMarkers(checks).map((c) => String(c.message || c.name || 'part of the module was not checked').replace(/^NOT CHECKED:\s*/, '')))];
 }
 
-module.exports = { REASON_KINDS, partialMarkers, partialReasons, skipReasonOf, knownKind, reasonParts, notCheckedVerdict, noChecksVerdict, moduleNotCheckedFacts, NO_CHECKS_REASON };
+module.exports = { REASON_KINDS, partialMarkers, partialEntries, partialReasons, skipReasonOf, knownKind, reasonParts, notCheckedVerdict, noChecksVerdict, moduleNotCheckedFacts, NO_CHECKS_REASON };
