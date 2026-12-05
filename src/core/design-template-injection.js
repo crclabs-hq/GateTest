@@ -1,12 +1,6 @@
 'use strict';
-/**
- * AST analyzer for HTML/CSS design-data template injection (GT-F.147).
- * Uses Acorn + Node's `stripTypeScriptTypes`; reports `clean` / `found` / `not_checked`.
- */
-const path = require('path');
-
-const RULE_ID = 'security:design-template-injection';
-const MAX_SOURCE_BYTES = 1024 * 1024;
+// AST analyzer for HTML/CSS design-data template injection (GT-F.147); reports clean/found/not_checked.
+const path = require('path'), RULE_ID = 'security:design-template-injection', MAX_SOURCE_BYTES = 1024 * 1024;
 const setOf = (s) => new Set(s.split(' '));
 const mapOf = (e) => { const m = new Map(); for (const [d, s] of e) for (const n of s.split(' ')) m.set(n, d); return m; };
 const TS_EXTS = setOf('.ts .mts .cts'), REQ_ROOTS = setOf('req request ctx'), REQ_PROPS = setOf('query body params headers cookies searchParams');
@@ -20,7 +14,7 @@ const FUNC_DOMAINS = mapOf([
 const MEMBER_DOMAINS = mapOf([
   ['*', 'Number.parseInt Number.parseFloat Math.round Math.floor Math.ceil Math.abs Math.min Math.max Math.trunc'],
   ['html-attr', 'DOMPurify.sanitize purify.sanitize he.encode he.escape validator.escape _.escape lodash.escape'],
-  ['css', 'CSS.escape'], ['script', 'JSON.stringify'],
+  ['css', 'CSS.escape'], ['json', 'JSON.stringify'],
 ]);
 const CONTEXT_DOMAINS = {
   'html-link-attr': setOf('html-attr url url-param'), 'html-meta-attr': setOf('html-attr url url-param'),
@@ -74,32 +68,46 @@ function exprKey(node) {
   const cur = unwrap(node);
   if (!cur) return null;
   if (cur.type === 'Identifier') return cur.name;
-  if (cur.type !== 'MemberExpression') return null;
-  const obj = exprKey(cur.object);
+  const obj = cur.type === 'MemberExpression' ? exprKey(cur.object) : null;
   if (!obj) return null;
   return !cur.computed && cur.property?.type === 'Identifier' ? `${obj}.${cur.property.name}` : (cur.computed && cur.property?.type === 'Literal' ? `${obj}.${cur.property.value}` : null);
 }
-function collectPatternNames(pat, out) {
+function collectPatternBindings(pat, scope, out, defaultTainted = false) {
   if (!pat) return;
-  if (pat.type === 'Identifier') out.push(pat.name);
-  else if (pat.type === 'AssignmentPattern') collectPatternNames(pat.left, out);
-  else if (pat.type === 'RestElement') collectPatternNames(pat.argument, out);
-  else if (pat.type === 'ObjectPattern') (pat.properties || []).forEach((p) => collectPatternNames(p.type === 'RestElement' ? p.argument : p.value, out));
-  else if (pat.type === 'ArrayPattern') (pat.elements || []).forEach((el) => collectPatternNames(el, out));
+  if (pat.type === 'Identifier') out.push({ name: pat.name, defaultTainted });
+  else if (pat.type === 'AssignmentPattern') collectPatternBindings(pat.left, scope, out, defaultTainted || isTaintedExpr(pat.right, scope));
+  else if (pat.type === 'RestElement') collectPatternBindings(pat.argument, scope, out, defaultTainted);
+  else if (pat.type === 'ObjectPattern') (pat.properties || []).forEach((p) => collectPatternBindings(p.type === 'RestElement' ? p.argument : p.value, scope, out, defaultTainted));
+  else if (pat.type === 'ArrayPattern') (pat.elements || []).forEach((el) => collectPatternBindings(el, scope, out, defaultTainted));
 }
 const makeScope = (b) => ({ tainted: new Set(b?.tainted || []), safe: new Set(b?.safe || []), sanitized: new Map(b?.sanitized || []), locals: new Set() });
+const isLocalKey = (s, k) => s.locals.has(k) || (k.includes('.') && s.locals.has(k.split('.')[0]));
 const markSafe = (s, k) => { s.safe.add(k); s.tainted.delete(k); s.sanitized.delete(k); };
 const markTainted = (s, k, dom = null) => { s.tainted.add(k); s.safe.delete(k); if (dom) s.sanitized.set(k, dom); else s.sanitized.delete(k); };
 const clearBinding = (s, k) => { s.tainted.delete(k); s.safe.delete(k); s.sanitized.delete(k); };
+const clearProps = (s, n) => { const p = `${n}.`; for (const k of [...s.tainted, ...s.safe]) if (k.startsWith(p)) clearBinding(s, k); };
 const domainAccepts = (dom, ctx) => Boolean(dom && ctx && CONTEXT_DOMAINS[ctx]?.has(dom));
 const getCallSanitizerDomain = (callee) => { const c = unwrap(callee); return !c ? null : (c.type === 'Identifier' ? (FUNC_DOMAINS.get(c.name) || null) : (MEMBER_DOMAINS.get(exprKey(c)) || null)); };
 function mergeBranchTaint(branch, parent) {
   for (const name of branch.tainted) {
-    if (branch.locals.has(name)) continue;
+    if (isLocalKey(branch, name)) continue;
     const dom = branch.sanitized.get(name) || null;
     if (parent.tainted.has(name)) { if (parent.sanitized.get(name) !== dom) parent.sanitized.delete(name); }
     else markTainted(parent, name, dom);
   }
+}
+function mergeBlockScope(bs, parent) {
+  for (const k of bs.tainted) if (!isLocalKey(bs, k)) markTainted(parent, k, bs.sanitized.get(k) || null);
+  for (const k of bs.safe) if (!isLocalKey(bs, k)) markSafe(parent, k);
+  for (const k of [...parent.safe, ...parent.tainted]) if (!isLocalKey(bs, k) && !bs.safe.has(k) && !bs.tainted.has(k)) clearBinding(parent, k);
+}
+function isLtEscapingReplace(prop, args) {
+  if (args.length < 2) return false;
+  const [pat, rep] = [unwrap(args[0]), unwrap(args[1])];
+  if (rep?.type !== 'Literal' || typeof rep.value !== 'string' || rep.value.includes('<')) return false;
+  if (prop === 'replaceAll' && pat?.type === 'Literal' && pat.value === '<') return true;
+  const p = (prop === 'replace' || prop === 'replaceAll') && pat?.type === 'Literal' && pat.regex?.flags.includes('g') ? pat.regex.pattern : null;
+  return Boolean(p && (p === '<' || /^\[(?!\^)[^\]]*<[^\]]*\]$/.test(p) || (!p.includes('(') && p.split('|').includes('<'))));
 }
 function getExprSanitizerDomain(node, scope) {
   const cur = unwrap(node);
@@ -109,7 +117,9 @@ function getExprSanitizerDomain(node, scope) {
   const dom = getCallSanitizerDomain(cur.callee);
   if (dom) return dom;
   const c = unwrap(cur.callee), prop = c?.type === 'MemberExpression' && !c.computed ? c.property?.name : null;
-  return prop && (SAFE_CHAIN_METHODS.has(prop) || ((prop === 'replace' || prop === 'replaceAll') && cur.arguments.length >= 2 && isSafeExpr(cur.arguments[1], scope))) ? getExprSanitizerDomain(c.object, scope) : null;
+  const baseDom = prop ? getExprSanitizerDomain(c.object, scope) : null;
+  if (baseDom === 'json' && isLtEscapingReplace(prop, cur.arguments || [])) return 'script';
+  return baseDom && (SAFE_CHAIN_METHODS.has(prop) || ((prop === 'replace' || prop === 'replaceAll') && cur.arguments.length >= 2 && isSafeExpr(cur.arguments[1], scope))) ? baseDom : null;
 }
 function isDirectTaintSource(node) {
   const cur = unwrap(node);
@@ -145,7 +155,10 @@ function extractGuard(node) {
     const [l, r, pickNeg] = [extractGuard(cur.left), extractGuard(cur.right), cur.operator === '||'];
     const direct = [...(l && l.negated === pickNeg ? l.targets : []), ...(r && r.negated === pickNeg ? r.targets : [])];
     if (direct.length) return { negated: pickNeg, targets: [...new Set(direct)] };
-    if (l && r && l.negated !== pickNeg && r.negated !== pickNeg && l.targets[0] === r.targets[0]) return { negated: !pickNeg, targets: l.targets };
+    if (l && r && l.negated !== pickNeg && r.negated !== pickNeg) {
+      const shared = l.targets.filter((t) => r.targets.includes(t));
+      if (shared.length) return { negated: !pickNeg, targets: shared };
+    }
   }
   return null;
 }
@@ -176,7 +189,7 @@ function isSafeExpr(node, scope, context = null) {
     return Boolean(g && ((!g.negated && g.targets.includes(exprKey(cur.consequent)) && isSafeExpr(cur.alternate, scope, context)) || (g.negated && g.targets.includes(exprKey(cur.alternate)) && isSafeExpr(cur.consequent, scope, context))));
   }
   if (cur.type === 'CallExpression') {
-    const dom = getCallSanitizerDomain(cur.callee), c = unwrap(cur.callee);
+    const dom = getExprSanitizerDomain(cur, scope), c = unwrap(cur.callee);
     if (dom === '*' || domainAccepts(dom, context)) return true;
     if (SAFE_COLLECTION_BUILDERS.has(exprKey(c)) && cur.arguments.length >= 1 && isSafeExpr(cur.arguments[0], scope, context)) return true;
     if (c?.type === 'MemberExpression' && !c.computed && isSafeExpr(c.object, scope, context)) {
@@ -220,7 +233,7 @@ function isCssDeclarationContext(before, after) {
   const rawSel = beforeOpen.slice(Math.max(beforeOpen.lastIndexOf('}'), beforeOpen.lastIndexOf('{'), beforeOpen.lastIndexOf(';')) + 1).trim();
   if (!rawSel || /[=:,(\[?]$/.test(rawSel) || rawSel.endsWith('=>') || NON_CSS_KEYWORD_RE.test(rawSel) || /(?:^|[^\[]\s)=/.test(rawSel.replace(/\[[^\]]*\]/g, ''))) return false;
   const isSigilSel = /^[.#@:*&\[]/.test(rawSel);
-  if (!isSigilSel && !/^[a-z][a-z0-9-]*(?:[\s>+~,.:#\[\]="'*a-zA-Z0-9_-]*)$/.test(rawSel)) return false;
+  if (!isSigilSel && !/^(?:[a-z][a-z0-9-]*|__EXPR__)(?:[\s>+~,.:#\[\]="'*a-zA-Z0-9_-]*)$/.test(rawSel)) return false;
   const restInBlock = after.slice(0, closeIdx), hasSemicolon = restInBlock.includes(';') || inBlock.includes(';');
   if (!hasSemicolon && /,\s*[a-zA-Z_$][\w$]*\s*:/.test(restInBlock)) return false;
   return hasSemicolon || isSigilSel || CSS_DISTINCT_PROP_RE.test(inBlock);
@@ -245,13 +258,15 @@ function alwaysExits(stmt) {
 }
 function bindTarget(name, init, scope) {
   const cur = unwrap(init);
+  clearProps(scope, name);
   if (isSafeExpr(cur, scope)) { markSafe(scope, name); return; }
   if (cur?.type === 'ObjectExpression') {
     let anyTainted = false;
     for (const p of cur.properties || []) {
       if (p.type === 'SpreadElement') { if (isTaintedExpr(p.argument, scope)) anyTainted = true; continue; }
       const propName = propKeyName(p);
-      if (propName) bindTarget(`${name}.${propName}`, p.value, scope); else if (isTaintedExpr(p.value, scope)) anyTainted = true;
+      if (propName) bindTarget(`${name}.${propName}`, p.value, scope);
+      if (isTaintedExpr(p.value, scope) || (p.computed && isTaintedExpr(p.key, scope))) anyTainted = true;
     }
     if (anyTainted) markTainted(scope, name); else clearBinding(scope, name);
     return;
@@ -265,10 +280,11 @@ function bindPattern(pat, init, scope, isBlockLocal) {
   if (pat?.type === 'ObjectPattern' && curInit) {
     const initKey = exprKey(curInit);
     for (const p of pat.properties || []) {
-      const names = [], propName = p.type === 'RestElement' ? null : propKeyName(p), propKey = initKey && propName ? `${initKey}.${propName}` : null;
-      collectPatternNames(p.type === 'RestElement' ? p.argument : p.value, names);
-      for (const n of names) {
-        if (isBlockLocal) scope.locals.add(n);
+      const bindings = [], propName = p.type === 'RestElement' ? null : propKeyName(p), propKey = initKey && propName ? `${initKey}.${propName}` : null;
+      collectPatternBindings(p.type === 'RestElement' ? p.argument : p.value, scope, bindings);
+      for (const { name: n, defaultTainted } of bindings) {
+        if (isBlockLocal) { scope.locals.add(n); clearProps(scope, n); }
+        if (defaultTainted) { markTainted(scope, n); continue; }
         if (propName && initKey && REQ_ROOTS.has(initKey)) { if (REQ_PROPS.has(propName)) markTainted(scope, n); else clearBinding(scope, n); }
         else if (propKey && scope.safe.has(propKey)) markSafe(scope, n);
         else if (propKey && scope.tainted.has(propKey)) markTainted(scope, n, scope.sanitized.get(propKey) || null);
@@ -277,9 +293,12 @@ function bindPattern(pat, init, scope, isBlockLocal) {
     }
     return;
   }
-  const names = [];
-  collectPatternNames(pat, names);
-  for (const n of names) { if (isBlockLocal) scope.locals.add(n); if (curInit) bindTarget(n, curInit, scope); else clearBinding(scope, n); }
+  const bindings = [];
+  collectPatternBindings(pat, scope, bindings);
+  for (const { name: n, defaultTainted } of bindings) {
+    if (isBlockLocal) { scope.locals.add(n); clearProps(scope, n); }
+    if (defaultTainted) markTainted(scope, n); else if (curInit) bindTarget(n, curInit, scope); else clearBinding(scope, n);
+  }
 }
 function walkPatternDefaults(pat, scope, ctx) {
   if (!pat || typeof pat !== 'object') return;
@@ -299,6 +318,7 @@ function inspectTemplate(node, scope, ctx) {
       ctx.findings.push({ ruleId: RULE_ID, severity: 'warning', standing: 'advisory', line: expr.loc?.start?.line || 1, column: expr.loc?.start?.column || 0, context, expression: raw, message: `Unvalidated/unescaped value "${raw}" interpolated into ${context} template string` });
     }
     walkNode(expr, scope, ctx);
+    before += '__EXPR__';
   }
 }
 function walkIf(stmt, scope, ctx) {
@@ -313,8 +333,8 @@ function walkIf(stmt, scope, ctx) {
   if (consExits && altExits) return;
   if (!consExits) mergeBranchTaint(cons, scope);
   if (!altExits) mergeBranchTaint(alt, scope);
-  const isSafe = (b, exits, k) => exits || (b.safe.has(k) && !b.tainted.has(k) && !b.locals.has(k));
-  for (const key of new Set([...(g ? g.targets : []), ...(consExits ? [] : [...cons.safe].filter((k) => !cons.locals.has(k))), ...(altExits ? [] : [...alt.safe].filter((k) => !alt.locals.has(k)))])) {
+  const isSafe = (b, exits, k) => exits || (b.safe.has(k) && !b.tainted.has(k) && !isLocalKey(b, k));
+  for (const key of new Set([...(g ? g.targets : []), ...(consExits ? [] : [...cons.safe].filter((k) => !isLocalKey(cons, k))), ...(altExits ? [] : [...alt.safe].filter((k) => !isLocalKey(alt, k)))])) {
     if (isSafe(cons, consExits, key) && isSafe(alt, altExits, key)) markSafe(scope, key);
   }
 }
@@ -322,49 +342,56 @@ function walkFunction(node, scope, ctx, safeParams) {
   const child = makeScope(scope);
   for (const p of node.params || []) {
     walkPatternDefaults(p, child, ctx);
-    const paramSafe = safeParams && !(p.type === 'AssignmentPattern' && isTaintedExpr(p.right, child)), names = [];
-    collectPatternNames(p, names);
-    for (const n of names) { child.locals.add(n); if (paramSafe) markSafe(child, n); else if (!REQ_ROOTS.has(n)) markTainted(child, n); }
+    const bindings = [];
+    collectPatternBindings(p, child, bindings);
+    for (const { name: n, defaultTainted } of bindings) { child.locals.add(n); clearProps(child, n); if (safeParams && !defaultTainted) markSafe(child, n); else if (defaultTainted || !REQ_ROOTS.has(n)) markTainted(child, n); }
   }
   walkNode(node.body, child, ctx);
 }
 function walkNode(node, scope, ctx) {
   if (!node || typeof node !== 'object') return;
   if (node.type === 'IfStatement') { walkIf(node, scope, ctx); return; }
-  if (node.type === 'Program' || node.type === 'BlockStatement') { for (const s of node.body || []) walkNode(s, scope, ctx); return; }
+  if (node.type === 'Program') { for (const s of node.body || []) walkNode(s, scope, ctx); return; }
+  if (node.type === 'BlockStatement') { const bs = makeScope(scope); for (const s of node.body || []) walkNode(s, bs, ctx); mergeBlockScope(bs, scope); return; }
+  if (node.type === 'LabeledStatement') { const ls = makeScope(scope); walkNode(node.body, ls, ctx); mergeBranchTaint(ls, scope); return; }
   if (node.type === 'SwitchStatement') {
     walkNode(node.discriminant, scope, ctx);
     for (const sc of node.cases || []) { if (sc.test) walkNode(sc.test, scope, ctx); const cs = makeScope(scope); for (const st of sc.consequent || []) walkNode(st, cs, ctx); mergeBranchTaint(cs, scope); }
     return;
   }
+  if (node.type === 'TryStatement') {
+    const ts = makeScope(scope); walkNode(node.block, ts, ctx); mergeBranchTaint(ts, scope);
+    if (node.handler) { const hs = makeScope(scope); if (node.handler.param) { walkPatternDefaults(node.handler.param, hs, ctx); bindPattern(node.handler.param, null, hs, true); } walkNode(node.handler.body, hs, ctx); mergeBranchTaint(hs, scope); }
+    if (node.finalizer) walkNode(node.finalizer, scope, ctx); return;
+  }
   if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') { walkFunction(node, scope, ctx, false); return; }
   if (node.type === 'VariableDeclaration') {
     const isBlockLocal = node.kind === 'let' || node.kind === 'const';
-    for (const d of node.declarations || []) { walkPatternDefaults(d.id, scope, ctx); if (d.init) walkNode(d.init, scope, ctx); bindPattern(d.id, d.init, scope, isBlockLocal); }
-    return;
+    for (const d of node.declarations || []) { walkPatternDefaults(d.id, scope, ctx); if (d.init) walkNode(d.init, scope, ctx); bindPattern(d.id, d.init, scope, isBlockLocal); } return;
   }
   if (node.type === 'ForOfStatement' || node.type === 'ForInStatement') {
     walkNode(node.right, scope, ctx);
-    const ls = makeScope(scope), isDecl = node.left?.type === 'VariableDeclaration';
-    bindPattern(isDecl ? node.left.declarations?.[0]?.id : node.left, node.right, ls, isDecl && (node.left.kind === 'let' || node.left.kind === 'const'));
+    const ls = makeScope(scope), isDecl = node.left?.type === 'VariableDeclaration', pat = isDecl ? node.left.declarations?.[0]?.id : node.left;
+    walkPatternDefaults(pat, ls, ctx); bindPattern(pat, node.right, ls, isDecl && (node.left.kind === 'let' || node.left.kind === 'const'));
     walkNode(node.body, ls, ctx); mergeBranchTaint(ls, scope); return;
+  }
+  if (node.type === 'ForStatement' || node.type === 'WhileStatement' || node.type === 'DoWhileStatement') {
+    const ls = makeScope(scope);
+    for (const part of node.type === 'ForStatement' ? [node.init, node.test, node.body, node.update] : (node.type === 'WhileStatement' ? [node.test, node.body] : [node.body, node.test])) walkNode(part, ls, ctx);
+    mergeBranchTaint(ls, scope); return;
   }
   if (node.type === 'AssignmentExpression') {
     walkNode(node.right, scope, ctx);
     const key = exprKey(node.left);
-    if (!key) return;
-    if (node.operator === '=') bindTarget(key, node.right, scope);
-    else if (NUMERIC_ASSIGN_OPS.has(node.operator)) markSafe(scope, key);
-    else if (isTaintedExpr(node.right, scope)) markTainted(scope, key);
-    return;
+    if (!key) { if (node.operator === '=') { walkPatternDefaults(node.left, scope, ctx); bindPattern(node.left, node.right, scope, false); } return; }
+    if (node.operator === '=') bindTarget(key, node.right, scope); else if (NUMERIC_ASSIGN_OPS.has(node.operator)) markSafe(scope, key); else if (isTaintedExpr(node.right, scope)) markTainted(scope, key); return;
   }
   if (node.type === 'CallExpression') {
     walkNode(node.callee, scope, ctx);
     const c = unwrap(node.callee), isMem = c?.type === 'MemberExpression' && !c.computed;
     const isSafeIter = Boolean(isMem && ITER_METHODS.has(c.property?.name) && isSafeExpr(c.object, scope) && (!['reduce', 'reduceRight'].includes(c.property.name) || node.arguments.length < 2 || isSafeExpr(node.arguments[1], scope)));
     if (isMem && MUTATING_ARRAY_METHODS.has(c.property?.name)) { const k = exprKey(c.object); if (k && (node.arguments || []).some((a) => isTaintedExpr(a, scope))) markTainted(scope, k); }
-    (node.arguments || []).forEach((arg, idx) => (isSafeIter && idx === 0 && (arg?.type === 'ArrowFunctionExpression' || arg?.type === 'FunctionExpression') ? walkFunction(arg, scope, ctx, true) : walkNode(arg, scope, ctx)));
-    return;
+    (node.arguments || []).forEach((arg, idx) => (isSafeIter && idx === 0 && (arg?.type === 'ArrowFunctionExpression' || arg?.type === 'FunctionExpression') ? walkFunction(arg, scope, ctx, true) : walkNode(arg, scope, ctx))); return;
   }
   if (node.type === 'TemplateLiteral') { inspectTemplate(node, scope, ctx); return; }
   for (const [key, val] of Object.entries(node)) {
