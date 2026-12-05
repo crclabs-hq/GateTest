@@ -2,6 +2,7 @@
 
 const { parsePnpmLock } = require('./pnpm-lock');
 const { parseYarnLock } = require('./yarn-lock');
+const { isTestPath } = require('../test-paths');
 
 /**
  * Feed pnpm-lock.yaml and yarn.lock into the same dependency graph package-lock.json fills
@@ -84,4 +85,47 @@ function parseYarn(text, lockRel, graph, opts, manifests) {
   return { appName: manifests[0] && typeof manifests[0].name === 'string' ? manifests[0].name : null, count: emit(graph, nodes, roots, lockRel, opts.includeDev !== false) };
 }
 
-module.exports = { parsePnpm, parseYarn, manifestsUnder };
+function resolveNpmKey(pkgs, parentKey, depName, firstByName) {
+  for (let prefix = parentKey; ;) {
+    const cand = prefix ? `${prefix}/node_modules/${depName}` : `node_modules/${depName}`;
+    if (pkgs[cand] && typeof pkgs[cand].version === 'string') return cand;
+    if (!prefix) break;
+    const idx = prefix.lastIndexOf('/node_modules/');
+    prefix = idx >= 0 ? prefix.slice(0, idx) : '';
+  }
+  return firstByName.get(depName) || null;
+}
+
+/**
+ * Workspace scope for npm lockfile v2/v3: collects shipped dependencies of non-test workspaces
+ * (so they link to `root` with accurate hop paths) and identifies packages reachable only from
+ * test/storybook workspaces or devDependencies (which npm leaves without `dev: true`).
+ */
+function npmWorkspaceScope(pkgs, pkgJson, firstByName) {
+  const ws = Object.entries(pkgs).filter(([k, p]) => k && !k.includes('node_modules/') && p && !p.link);
+  if (ws.length === 0) return { wsShippedKeys: [], testOnlyKeys: new Set() };
+  const prodOf = (o) => Object.keys({ ...(o?.dependencies || {}), ...(o?.optionalDependencies || {}), ...(o?.peerDependencies || {}) });
+  const devOf = (o) => Object.keys(o?.devDependencies || {});
+  const shippedWs = ws.filter(([k]) => !isTestPath(k));
+  const testWs = ws.filter(([k]) => isTestPath(k));
+  const resolveAll = (parentKey, names) => names.map((d) => resolveNpmKey(pkgs, parentKey, d, firstByName)).filter(Boolean);
+  const wsShippedKeys = shippedWs.flatMap(([k, p]) => resolveAll(k, prodOf(p)));
+  if (testWs.length === 0) return { wsShippedKeys, testOnlyKeys: new Set() };
+  const adj = new Map();
+  for (const [k, p] of Object.entries(pkgs)) {
+    if (k.includes('node_modules/') && p && !p.link && typeof p.version === 'string') {
+      adj.set(k, resolveAll(k, prodOf(p)));
+    }
+  }
+  const shippedSeeds = [...resolveAll('', prodOf(pkgs[''])), ...(pkgJson ? resolveAll('', prodOf(pkgJson)) : []), ...wsShippedKeys];
+  const shipped = reach(shippedSeeds, adj);
+  const testSeeds = [
+    ...testWs.flatMap(([k, p]) => resolveAll(k, [...prodOf(p), ...devOf(p)])),
+    ...shippedWs.flatMap(([k, p]) => resolveAll(k, devOf(p))),
+    ...resolveAll('', devOf(pkgs[''])),
+  ];
+  const testOnlyKeys = new Set([...reach(testSeeds, adj)].filter((k) => !shipped.has(k)));
+  return { wsShippedKeys, testOnlyKeys };
+}
+
+module.exports = { parsePnpm, parseYarn, manifestsUnder, resolveNpmKey, npmWorkspaceScope };
