@@ -24,7 +24,6 @@ async function runGo(code) {
 }
 
 describe('go:defer-in-loop — unconditional return exit-path FP fix (Doctrine #3)', () => {
-  // control-pair: go:defer-in-loop
   it('stays quiet when defer is followed by an unconditional return in the same block (real-world select/retry exits)', async () => {
     const quiet = await runGo([
       'package main',
