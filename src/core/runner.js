@@ -267,7 +267,6 @@ class TestResult {
     this._sovereignCalibration = options.sovereignCalibration;
     this._sovereignInvariants = options.sovereignInvariants;
     this._enforceStanding = options.enforceStanding === true || this._sovereign;
-    this._standingNoGrace = this._sovereign || options.noGrace === true;
     this._standingNow = options.now;
   }
 
@@ -400,8 +399,8 @@ class TestResult {
     }
     // ADR-021: stamp the rule's standing after `severity` and `wouldBlock`
     // are final; under enforcement (Stage 1) the one decision lowers a
-    // finding of a rule that has not earned blocking, or labels it as
-    // blocking under grace. Every reader below sees the resulting severity.
+    // finding of a rule that has not earned blocking, or reports it
+    // as advisory (unproven). Every reader below sees the resulting severity.
     if (!passed && _ruleStanding) {
       // The defect class (finding-registry's taxonomy, same input as `finding.class`) lets a
       // protected family's floor follow what the finding IS, whichever module emitted it.
@@ -420,7 +419,7 @@ class TestResult {
         _ruleStanding.applyStanding(check, {
           enforce: this._enforceStanding,
           now: this._standingNow,
-          noGrace: this._standingNoGrace,
+          liveCredential: details.liveCredential === true,
         });
       }
     }
@@ -813,7 +812,7 @@ class GateTestRunner extends EventEmitter {
     // ADR-021 Stage 1: rule standing gates blocking. Explicit option > config
     // `gate.enforceStanding` > hosted default on; GATETEST_ENFORCE_STANDING
     // 1/0 beats all (src/core/rule-standing.js `enforcementOn`, the one rule).
-    // Sovereign mode (--sovereign) enforces strict standing with zero grace.
+    // Sovereign mode (--sovereign) enforces strict standing (there is no grace period since 2026-11-29).
     this._sovereign = options.sovereign === true;
     this._enforceStanding = this._sovereign ? true : (_ruleStanding ? _ruleStanding.enforcementOn({
       explicit: options.enforceStanding === true ? true
@@ -927,16 +926,14 @@ class GateTestRunner extends EventEmitter {
 
   /**
    * What rule standing did in this run (ADR-021 Stage 1), for the console, the
-   * JSON provenance and the PR comment: never silent about a finding it kept
-   * blocking under grace, lowered to a warning, or reported as not checked.
+   * JSON provenance and the PR comment: never silent about a finding it
+   * lowered to a warning, or reported as not checked.
    */
   _standingSummary() {
     const live = this.results.flatMap(r => r.checks).filter(c => c.standingEffect && !c.suppressed);
     const by = (pred) => live.filter(pred).length;
     return {
       enforced: this._enforceStanding === true,
-      graceUntil: _ruleStanding ? _ruleStanding.graceEnd() : null,
-      blockingUnderGrace: by(c => c.standingEffect.grace === true),
       notBlockingWarning: by(c => c.standingEffect.effect === 'warn'),
       notChecked: by(c => c.standingEffect.effect === 'not-checked'),
     };
