@@ -27,7 +27,8 @@
 const fs   = require('fs');
 const path = require('path');
 
-const { SCAN_FINDINGS_FILE, telemetryEnabled } = require('./scan-telemetry');
+const { SCAN_FINDINGS_FILE, telemetryEnabled, narrowRecord } = require('./scan-telemetry');
+const { classListAvailable, CLASS_LIST_NOT_CHECKED } = require('./rule-identity');
 const { DEFAULT_SITE_URL, resolveSiteUrl } = require('./site-url');
 const { isOffline } = require('./offline');
 const { resolveInstallId } = require('./install-id');
@@ -133,6 +134,8 @@ async function flush(opts = {}) {
 
     let lines = _readLines(filePath);
     if (lines.length === 0) return { uploaded: 0, remaining: 0, reason: 'empty' };
+    // No class list, no way to tell our ids from a customer's: send nothing, keep every line.
+    if (!classListAvailable()) return { uploaded: 0, remaining: lines.length, reason: CLASS_LIST_NOT_CHECKED };
 
     // Bound the buffer first — drop the oldest beyond the cap so a long
     // offline stretch can't grow the file unboundedly.
@@ -144,7 +147,7 @@ async function flush(opts = {}) {
     const batch = lines.slice(0, batchSize);
     const records = [];
     for (const l of batch) {
-      try { records.push(JSON.parse(l)); } catch { /* skip malformed line */ } // error-ok
+      try { records.push(narrowRecord(JSON.parse(l))); } catch { /* skip malformed line */ } // error-ok
     }
     if (records.length === 0) {
       // All parsed lines were malformed — drop them so they don't wedge the buffer.
