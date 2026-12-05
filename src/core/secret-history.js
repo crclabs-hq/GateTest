@@ -237,16 +237,16 @@ function historyHits(mod, projectRoot, files, result) {
       const packedMap = [];
       let totalBytes = 0;
       let truncated = false;
+      let prevLn = null;
       for (const ln of sortedLines) {
+        if (prevLn !== null && ln > prevLn + 1) { packedLines.push(''); packedMap.push(0); totalBytes += 1; }
         const lineText = kept.get(ln);
         const bytes = Buffer.byteLength(lineText, 'utf8') + 1;
-        if (totalBytes + bytes > DEFAULT_MAX_MODULE_FILE_BYTES) {
-          truncated = true;
-          break;
-        }
+        if (totalBytes + bytes > DEFAULT_MAX_MODULE_FILE_BYTES) { truncated = true; break; }
         totalBytes += bytes;
         packedLines.push(lineText);
         packedMap.push(ln);
+        prevLn = ln;
       }
       if (truncated) {
         recordFileNotChecked(result, 'secrets', `history:${f.path}`, {

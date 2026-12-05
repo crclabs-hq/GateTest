@@ -131,7 +131,9 @@ describe('security module crash hardening (#31388)', () => {
     for (const src of [
       `const x = ${Array(600).fill('a').join(' +\n')};\n`,
       `${'{\n'.repeat(600)}const y = req.query.id;\n${'}\n'.repeat(600)}`,
-      `const x = ${Array(2000).fill('a').join(' +\n')};\n`,
+      `const x = ${Array(3500).fill('a').join(' +\n')};\n`,
+      `function f() { const x = ${Array(3500).fill('a').join(' +\n')}; }\n`,
+      `const x = a${'\n.b'.repeat(15000)};\n`,
     ]) {
       const r = analyzeJsTaint(src, 'deep.js');
       assert.equal(r.status, 'analyzed');
@@ -215,7 +217,8 @@ describe('secrets module crash hardening (#31487)', () => {
   it('POSITIVE: secret-history handles 150k-line sparse buffer and >125k keys without stack overflow, remapping line numbers accurately', () => {
     const mod = new SecretsModule();
     const fakeStripe = ['sk', 'live', '51H7x9K2mN8pQ4rT6vW9yZ2bC5dE8fG1h'].join('_');
-    const hits1 = historyHits(mod, os.tmpdir(), [{ sha: 'abcdef1234567890', removedIn: '1234567890abcdef', path: 'src/pay.js', lines: new Map([[150000, `const key = "${fakeStripe}";`]]) }], makeResult());
+    const sparse = new Map([[100000, '// secrets-ok'], [150000, `const key = "${fakeStripe}";`]]);
+    const hits1 = historyHits(mod, os.tmpdir(), [{ sha: 'abcdef1234567890', removedIn: '1234567890abcdef', path: 'src/pay.js', lines: sparse }], makeResult());
     assert.ok(hits1.length >= 1 && hits1[0].line === 150000);
 
     const manyLines = new Map();
