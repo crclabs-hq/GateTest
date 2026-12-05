@@ -14,7 +14,9 @@ const MutationModule = require('../src/modules/mutation');
 describe('MutationModule — skipIf is honoured', () => {
   async function mutantsSeen(files) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-mut-skip-'));
-    const log = path.join(root, 'runs.log');
+    // Outside the tree: a variable naming a path in the real tree is rewritten to the copy.
+    const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-mut-skip-log-'));
+    const log = path.join(logDir, 'runs.log');
     const write = (rel, content) => { const f = path.join(root, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, content); };
     write('package.json', JSON.stringify({ name: 'mut', version: '1.0.0', scripts: { test: 'node test.js' } }));
     fs.mkdirSync(path.join(root, 'node_modules'));
@@ -39,6 +41,7 @@ describe('MutationModule — skipIf is honoured', () => {
       return out;
     } finally {
       if (saved === undefined) delete process.env.GT_MUT_LOG; else process.env.GT_MUT_LOG = saved;
+      fs.rmSync(logDir, { recursive: true, force: true });
       fs.rmSync(root, { recursive: true, force: true });
     }
   }
