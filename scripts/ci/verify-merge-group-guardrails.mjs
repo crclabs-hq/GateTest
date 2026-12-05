@@ -125,18 +125,22 @@ function initAlternatesCheckout(sourceCwd, workDir) {
   fs.mkdirSync(infoDir, { recursive: true });
   const altLines = [objectsDir];
   const parentAlts = path.join(objectsDir, 'info', 'alternates');
-  if (fs.existsSync(parentAlts)) {
+  try {
     for (const raw of fs.readFileSync(parentAlts, 'utf8').split(/\r?\n/)) {
       const trimmed = raw.trim();
       if (trimmed && !trimmed.startsWith('#')) {
         altLines.push(path.isAbsolute(trimmed) ? trimmed : path.resolve(objectsDir, trimmed));
       }
     }
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') throw err;
   }
   fs.writeFileSync(path.join(infoDir, 'alternates'), `${altLines.join('\n')}\n`, 'utf8');
   const shallowSrc = path.join(commonAbs, 'shallow');
-  if (fs.existsSync(shallowSrc)) {
+  try {
     fs.copyFileSync(shallowSrc, path.join(workDir, '.git', 'shallow'));
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') throw err;
   }
 }
 
