@@ -239,6 +239,7 @@ function analyzeSingleFile(entry, source, notChecked, tfCtx) {
       notChecked.push({ path: rel, reason: res.reason || 'polyglot prover unavailable' });
       return [];
     }
+    for (const reason of res.notChecked) notChecked.push({ path: rel, reason });
     return res.findings.map((f) => ({
       ruleId: f.ruleId, prover: f.prover, file: rel, line: f.line || 1,
       message: f.message, suggestion: f.suggestion || null,

@@ -92,6 +92,7 @@ export default async function NoisePage() {
                       <th className="text-right">Fired</th>
                       <th className="text-right">Silenced</th>
                       <th className="text-right">Silenced rate</th>
+                      <th className="text-right">Acted-on</th>
                       <th className="text-right">Scans that silenced it</th>
                     </tr>
                   </thead>
@@ -105,12 +106,18 @@ export default async function NoisePage() {
                         <td className={`v2-mono text-right ${r.silencedRate > 0.2 ? "text-[var(--v2-bad)]" : "text-[var(--v2-ok)]"}`}>
                           {pct(r.silencedRate)}
                         </td>
+                        <td
+                          className={`v2-mono text-right ${r.actedOnRate === null ? "text-[var(--v2-muted)]" : ""}`}
+                          title={r.actedOnRate === null ? "Not checked — no fixed or dismissed outcomes yet" : `${r.fixed} fixed, ${r.dismissed} dismissed`}
+                        >
+                          {r.actedOnRate === null ? "— (not checked)" : pct(r.actedOnRate)}
+                        </td>
                         <td className="v2-mono text-right">{pct(r.silencedScanRate)}</td>
                       </tr>
                     ))}
                     {ranked.length === 0 && (
                       <tr>
-                        <td colSpan={6} className="text-[var(--v2-muted)]">
+                        <td colSpan={7} className="text-[var(--v2-muted)]">
                           No rule has reached {agg.minScans} scans yet; {thin.length} rule(s) are below the line.
                         </td>
                       </tr>
