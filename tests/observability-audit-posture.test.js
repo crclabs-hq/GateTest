@@ -84,7 +84,7 @@ describe('observability-audit-posture: CLI formats, strict exit codes & Ed25519 
   it('CLI supports json, md, sarif, --out, --strict, --help, and Ed25519 DSSE verify + tamper rejection', () => {
     withTmp((dir) => {
       assert.equal(runCli(['--help']).status, 0);
-      assert.equal(runCli(['--target', dir]).status, 0);
+      assert.equal(runCli(['--target', dir]).status, 2);
       assert.equal(JSON.parse(runCli(['--target', dir]).stdout).status, 'NOT CHECKED');
 
       const advFile = writeFile(dir, 'otel-collector.yaml', 'exporters:\n  otlp:\n    endpoint: https://localhost:4317\n    retention: 14d\n');

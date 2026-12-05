@@ -1,0 +1,67 @@
+{
+  "contract": "verdict-coverage.v3",
+  "field": "retryable",
+  "additive": true,
+  "supersedes": "verdict-coverage.v2 (every v2 field is unchanged; top-level `retryable: boolean` is added)",
+  "about": "Additive extension of docs/contracts/verdict-coverage.v2.json. Adds a top-level `retryable: boolean` field to EVERY verdict callback payload so the git host knows whether a rescan of the same commit could judge differently. `true`: deadline or time-budget cut (budgetCut / budget_exceeded / deferred due to time budget / read deadline), transient read or fetch error (HTTP 408/425/429/5xx, network error, timeout, transient host error), host or worker restart / interruption, or memory deferral / busy / load-dependent cut. `false`: complete deterministic pass or block (`status` 'passed' or 'failed'), a module that cannot load or crashed deterministically, deterministic engine error (repository out of memory, result too large, unhandled engine error), refused (HTTP 401/403 auth) or not-found (HTTP 404) blob/repo/ref, or deterministic file-cap / oversize unread. Absent = unknown (for older senders). Every v2 field (`status`, `coverage`, `pullRequestNumber`, `readPartial`, `changedUnread`, `blockingInChange`, `findingIdsMinted`, `eventId`, `details`, `durationMs`) is unchanged.",
+  "examples": [
+    {
+      "name": "diff",
+      "pullRequestNumber": 42,
+      "scanResult": { "status": "complete", "totalIssues": 0, "modules": [{}], "duration": 5, "baseRef": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0", "changedFiles": 3, "filesAnalysed": 12, "filesInRepo": 200, "engineMeta": { "diffScope": { "scope": "diff", "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0", "filesChecked": 12, "changedFiles": 3, "neighbourFiles": 9, "filesNotChecked": 188, "repoWideChecks": { "ranWholeTree": ["a"], "notRun": ["b"] }, "sentence": "12 of 200 files checked" } } },
+      "expect": { "status": "passed", "pullRequestNumber": 42, "retryable": false, "coverage": { "scope": "diff", "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0", "attribution": "base", "filesChecked": 12, "filesNotChecked": 188, "repoWideChecks": { "ranWholeTree": ["a"], "notRun": ["b"] } } }
+    },
+    {
+      "name": "deterministic block",
+      "pullRequestNumber": 19,
+      "scanResult": { "status": "complete", "totalIssues": 1, "modules": [{ "name": "security", "status": "failed", "checks": 5, "issues": 1 }], "duration": 12, "baseRef": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0", "changedFiles": 1, "filesAnalysed": 50, "filesInRepo": 50, "findings": [{ "module": "security", "rule": "security:eval", "severity": "error", "blocking": true, "inDiff": true, "file": "src/a.js", "line": 4, "message": "unsafe dynamic execution" }], "findingSummary": { "total": 1, "blocking": 1, "softErrors": 0 }, "engineMeta": { "gateStatus": "BLOCKED" } },
+      "expect": { "status": "failed", "pullRequestNumber": 19, "retryable": false, "coverage": { "scope": "full", "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0", "attribution": "base", "filesChecked": 50, "filesNotChecked": 0 } }
+    },
+    {
+      "name": "partial-to-error (deadline read cut)",
+      "scanResult": { "status": "complete", "totalIssues": 0, "modules": [{}], "duration": 5, "filesAnalysed": 150, "filesInRepo": 200, "readCoverage": { "unread": 50, "intended": 200, "statuses": { "deadline": 50 } } },
+      "expect": { "status": "error", "pullRequestNumber": null, "retryable": true, "coverage": { "scope": "full", "base": null, "attribution": "none", "filesChecked": 150, "filesNotChecked": 50 } }
+    },
+    {
+      "name": "time-budget cut",
+      "pullRequestNumber": 7,
+      "scanResult": { "status": "complete", "totalIssues": 0, "modules": [{ "name": "syntax", "status": "passed" }], "duration": 240000, "filesAnalysed": 100, "filesInRepo": 100, "engineMeta": { "gateStatus": "PARTIAL", "deferred": [{ "module": "security", "reason": "budget 240s" }], "budget": { "seconds": 240, "intended": 2, "ran": 1, "deferredCount": 1 } } },
+      "expect": { "status": "error", "pullRequestNumber": 7, "retryable": true, "coverage": { "scope": "full", "base": null, "attribution": "none", "filesChecked": 100, "filesNotChecked": 0 } }
+    },
+    {
+      "name": "transient read error (429 and 503)",
+      "scanResult": { "status": "complete", "totalIssues": 0, "modules": [{}], "duration": 20, "filesAnalysed": 190, "filesInRepo": 200, "readCoverage": { "unread": 10, "intended": 200, "statuses": { "429": 8, "503": 2 } } },
+      "expect": { "status": "error", "pullRequestNumber": null, "retryable": true, "coverage": { "scope": "full", "base": null, "attribution": "none", "filesChecked": 190, "filesNotChecked": 10 } }
+    },
+    {
+      "name": "host restart (worker lost)",
+      "scanResult": { "status": "failed", "totalIssues": 0, "modules": [], "duration": 0, "error": "scan abandoned: the worker running it was lost 3 times without reporting a result (limit 5 attempts). This is not a finding in your code." },
+      "expect": { "status": "error", "pullRequestNumber": null, "retryable": true }
+    },
+    {
+      "name": "memory deferral (load-dependent cut)",
+      "scanResult": { "status": "failed", "totalIssues": 0, "modules": [], "duration": 5, "notCheckedReason": "engine:memory-budget", "error": "The server did not have enough free memory to run this scan right now, so it was not checked; it will be tried again. This is not a finding in your code.", "engineMeta": { "engineReason": "engine:memory-budget", "gateStatus": "NOT_CHECKED" } },
+      "expect": { "status": "error", "pullRequestNumber": null, "retryable": true }
+    },
+    {
+      "name": "module load failure",
+      "scanResult": { "status": "complete", "totalIssues": 0, "modules": [{ "name": "syntax", "status": "passed" }, { "name": "security", "status": "skipped", "crashed": "Cannot find module './missing-rule'" }], "duration": 15, "filesAnalysed": 20, "filesInRepo": 20, "findings": [], "findingSummary": { "total": 0, "blocking": 0, "softErrors": 0 }, "engineMeta": { "gateStatus": "BLOCKED" } },
+      "expect": { "status": "error", "pullRequestNumber": null, "retryable": false, "coverage": { "scope": "full", "base": null, "attribution": "none", "filesChecked": 20, "filesNotChecked": 0 } }
+    },
+    {
+      "name": "deterministic engine error (repository out of memory)",
+      "scanResult": { "status": "failed", "totalIssues": 0, "modules": [], "duration": 4000, "notCheckedReason": "engine:out-of-memory", "error": "The scan ran out of memory on this repository, so it was not checked. This is not a finding in your code.", "engineMeta": { "engineReason": "engine:out-of-memory", "gateStatus": "NOT_CHECKED" } },
+      "expect": { "status": "error", "pullRequestNumber": null, "retryable": false }
+    },
+    {
+      "name": "not-found blob (404)",
+      "scanResult": { "status": "complete", "totalIssues": 0, "modules": [{}], "duration": 10, "filesAnalysed": 197, "filesInRepo": 200, "readCoverage": { "unread": 3, "intended": 200, "statuses": { "404": 3 } } },
+      "expect": { "status": "error", "pullRequestNumber": null, "retryable": false, "coverage": { "scope": "full", "base": null, "attribution": "none", "filesChecked": 197, "filesNotChecked": 3 } }
+    },
+    {
+      "name": "refused credential (401)",
+      "scanResult": { "status": "failed", "totalIssues": 0, "modules": [], "duration": 10, "notCheckedReason": "git-host:credential_rejected", "error": "Cannot access repository o/r: The git host rejected the credential supplied for o/r (HTTP 401): check that it still has access to this repository" },
+      "expect": { "status": "error", "pullRequestNumber": null, "retryable": false }
+    }
+  ]
+}
