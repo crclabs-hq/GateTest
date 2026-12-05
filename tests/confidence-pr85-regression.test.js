@@ -153,7 +153,7 @@ test('PR #85: error in a real source location (no comment, no string) still bloc
   });
 
   try {
-    const runner = new GateTestRunner({ projectRoot: tmp }, { standingMode: 'strict' }); // asserts strict semantics: every error blocks
+    const runner = new GateTestRunner({ projectRoot: tmp });
     runner.register('hardcodedUrl', new HardcodedUrlModule());
     const summary = await runner.run(['hardcodedUrl']);
 

@@ -143,7 +143,7 @@ const CLONE_PASSTHROUGH = ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy
 /** The token as an http header through git's environment config: not in argv, not in .git/config. Allow-list env. */
 function cloneEnv(token, scratch) {
   const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
-  const extra = { GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' };
+  const extra = { GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: os.devNull };
   if (GIT_HOST_BASE().startsWith('https://')) {
     Object.assign(extra, { GIT_CONFIG_COUNT: '2', GIT_ALLOW_PROTOCOL: 'https',
       GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,

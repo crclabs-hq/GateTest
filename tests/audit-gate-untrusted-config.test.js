@@ -1,7 +1,5 @@
 'use strict';
 
-require('./helpers/standing-strict'); // ADR-034: this file pins blocking, which is strict mode's behaviour
-
 /**
  * AUDIT-1 defect A: a scanned repository softened its own gate in an
  * UNTRUSTED scan through committed config values the trust context did not
@@ -210,7 +208,7 @@ describe('AUDIT-1 A: the withheld keys come from one definition', () => {
   it('source-shape tripwire: runner.js and index.js read only config keys that trust-context accounts for', () => {
     const accounted = new Set([
       'ignore', 'reportOnlyUntil', 'gate.modelVerdictsBlock', 'maxFileSize', 'reporting.noArtifacts', 'owner',
-      'targetUrl', 'gate.blockOnFailure', 'gate.enforceStanding', 'standing',
+      'targetUrl', 'gate.blockOnFailure', 'gate.enforceStanding',
     ]);
     for (const file of ['src/core/runner.js', 'src/index.js']) {
       const text = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');

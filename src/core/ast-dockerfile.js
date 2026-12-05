@@ -443,7 +443,6 @@ function detectRunSecrets(cmdText) {
 }
 
 module.exports = {
-  VENDOR_SECRET_PATTERNS,
   parseDockerfileAst,
   parseDirectives,
   tokenizeArgs,

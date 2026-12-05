@@ -39,9 +39,19 @@ function recordSpawns() {
   return { calls, restore() { childProcess.execFileSync = real.execFileSync; childProcess.execSync = real.execSync; } };
 }
 
-/** Env keys a hosted child must not carry: any GIT_* except the one variable we set ourselves. */
+const HOSTED_PINNED_GIT_VARS = {
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: os.devNull,
+};
+
+/** Env keys a hosted child must not carry: any GIT_* except the exact pinned hardening vars we set ourselves. */
 function leakedGitVars(options) {
-  return Object.keys((options && options.env) || {}).filter((k) => /^git_/i.test(k) && k !== 'GIT_TERMINAL_PROMPT');
+  const env = (options && options.env) || {};
+  return Object.keys(env).filter((k) => {
+    if (!/^git_/i.test(k)) return false;
+    return !(Object.prototype.hasOwnProperty.call(HOSTED_PINNED_GIT_VARS, k) && env[k] === HOSTED_PINNED_GIT_VARS[k]);
+  });
 }
 
 module.exports = { PLANTED, tmp, rm, withPlantedEnv, recordSpawns, leakedGitVars };

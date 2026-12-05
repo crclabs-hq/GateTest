@@ -79,7 +79,7 @@ const CLI_TMP_ENV = tempDirEnv(makeTempDir('gt-crawl-cli-tmp-'));
 function runCli(args, { timeoutMs = 40000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [GATETEST_BIN, ...args], {
-      env: { ...process.env, GATETEST_NO_TELEMETRY: '1', CI: '', GATETEST_STANDING_MODE: 'strict', ...CLI_TMP_ENV }, // asserts strict semantics: every error blocks
+      env: { ...process.env, GATETEST_NO_TELEMETRY: '1', CI: '', ...CLI_TMP_ENV },
     });
     let stdout = '';
     let stderr = '';

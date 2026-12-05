@@ -137,7 +137,7 @@ function normalizeFindings(results, opts = {}) {
         // not read it. Null when the standing ledger was not available.
         standing: c.standing || null,
         // ADR-021 Stage 1: what enforced standing did to this finding
-        // (blocking under grace, not blocking, or not checked), with its
+        // (advisory because unproven, not blocking, or not checked), with its
         // reason. Null when standing is not enforced or changed nothing.
         standingEffect: c.standingEffect || null,
         // An ACTIVE accepted-risk override (src/core/accept-risk.js, set on
@@ -149,7 +149,7 @@ function normalizeFindings(results, opts = {}) {
         // `f.blocking`, so the same scan read BLOCKED there.
         blocking: severity === 'error'
           && !c.overriddenBy
-          && isBlockingFinding({ severity, confidence, verdictSource, standingEffect: c.standingEffect }, threshold, modelVerdictsBlock),
+          && isBlockingFinding({ severity, confidence, verdictSource }, threshold, modelVerdictsBlock),
         // The override record's id when one is active on this finding (its
         // own, or its duplicate group's — see propagateOverrides); null
         // otherwise. An expired override is NOT here: it blocks again.
@@ -292,8 +292,6 @@ function summarizeFindings(findings) {
     duplicatesCollapsed: 0, hiddenLowConfidence: 0,
     // Findings an active accepted-risk override keeps off the gate.
     overridden: 0,
-    // ADR-034: errors of a rule that has not earned blocking, reported and not blocking.
-    reportedNotBlocking: 0,
     // The Fifty, move 14: model-judged findings — never in `blocking` unless
     // the gate opted in — counted separately from `softErrors` so a model
     // opinion held back by POLICY is never reported as "low confidence".
@@ -320,9 +318,7 @@ function summarizeFindings(findings) {
     const band = bandOf(f);
     if (band === 'blocking') s.blocking++;
     else if (band === 'held') {
-      // Held by standing (report-first) is its own reason, never "low confidence".
-      if (f.standingEffect && f.standingEffect.effect === 'report') s.reportedNotBlocking++;
-      else if (f.verdictSource !== 'model') { s.softErrors++; s.hiddenLowConfidence++; }
+      if (f.verdictSource !== 'model') { s.softErrors++; s.hiddenLowConfidence++; }
     } else if (band === 'warning') s.warnings++;
     else s.info++;
   }

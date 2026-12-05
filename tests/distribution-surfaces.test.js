@@ -2,7 +2,7 @@
 // distribution-surfaces.test.js
 //
 // website/app/lib/distribution.ts is the ONE list of places GateTest ships
-// (homepage <HomeEverywhere>, the nav). A channel on that list is a promise
+// (the nav, the integrations catalog, the homepage's "Where it runs" table). A channel on that list is a promise
 // on the homepage, so every entry must point somewhere that exists:
 //   - an internal href must be a route directory under website/app;
 //   - an external href must be on a host we actually publish to;
@@ -57,10 +57,15 @@ describe('distribution surfaces: every listed channel points somewhere real', ()
     assert.deepStrictEqual(typedPaths, [], 'a typed open-vsx.org/extension/<publisher> path');
   });
 
-  it('the homepage heading counts SURFACES instead of typing the number', () => {
-    const cmp = fs.readFileSync(path.join(ROOT, 'website', 'app', 'components', 'HomeEverywhere.tsx'), 'utf8');
-    assert.match(cmp, /SURFACES\.length/);
-    assert.ok(!/\b(Six|Seven|Eight|Nine) places\b/.test(cmp), 'a typed count of places in the heading');
+  // The homepage's "Where it runs" section: the plate (HomeWhere) and its table (Runs).
+  const WHERE = ['components/home/HomeWhere.tsx', 'preview/_components/Runs.tsx']
+    .map((f) => fs.readFileSync(path.join(ROOT, 'website', 'app', f), 'utf8'));
+
+  it('a page derives its surfaces from SURFACES, and the homepage section that says where it runs types no count of places', () => {
+    assert.match(fs.readFileSync(path.join(ROOT, 'website', 'app', 'lib', 'integrations-catalog.ts'), 'utf8'), /\bSURFACES\.filter\(/);
+    const typed = /\b(?:six|seven|eight|nine|ten|\d+) places\b/i;
+    for (const src of WHERE) assert.ok(!typed.test(src), 'a typed count of places');
+    assert.ok(typed.test('Seven places to run it.'), 'control: the pattern fires on a typed count');
   });
 
   it('internal hrefs are routes that exist under website/app', () => {
@@ -95,19 +100,17 @@ describe('distribution surfaces: every listed channel points somewhere real', ()
   });
 
   it('the module count is imported where it is rendered, never typed', () => {
-    const cmp = fs.readFileSync(path.join(ROOT, 'website', 'app', 'components', 'HomeEverywhere.tsx'), 'utf8');
-    assert.match(cmp, /import \{ TOTAL_MODULES \} from "@\/app\/lib\/module-count"/);
-    assert.ok(!/\b1[0-9]{2}[- ]module/.test(cmp), 'a typed three-digit module count');
+    const data = fs.readFileSync(path.join(ROOT, 'website', 'app', 'components', 'home', 'home-data.ts'), 'utf8');
+    assert.match(data, /import \{ TOTAL_MODULES \} from "\.\.\/\.\.\/lib\/module-count"/);
+    assert.ok(!/\b1[0-9]{2}[- ]module/.test(data), 'a typed three-digit module count');
+    for (const src of WHERE) assert.ok(!/\b1[0-9]{2}[- ]module/.test(src), 'a typed three-digit module count');
     assert.ok(!/\b1[0-9]{2}[- ]module/.test(SRC), 'a typed three-digit module count');
   });
 
   it('the nav imports from the one definition; the promoted v2 homepage (#686 phase 3) summarises where it runs in its own Runs table', () => {
-    // HomeEverywhere (and its SURFACES-derived heading, checked above) is no
-    // longer rendered on the homepage as of the v2 promotion — it is kept as
-    // a file-level fixture for the two `it`s above and listed as a PR
-    // follow-up. The new homepage's own "where it runs" section (Runs.tsx)
-    // is a separate, hand-written table rather than a SURFACES import; that
-    // predates this change (shipped with #712) and is not this test's claim.
+    // The homepage's "where it runs" section (Runs.tsx) is a separate,
+    // hand-written table rather than a SURFACES import; that shipped with
+    // #712 and is not this test's claim.
     const nav = fs.readFileSync(path.join(ROOT, 'website', 'app', 'components', 'site-nav.ts'), 'utf8');
     assert.match(nav, /from "\.\.\/lib\/distribution"/);
     const page = fs.readFileSync(path.join(ROOT, 'website', 'app', 'page.tsx'), 'utf8');

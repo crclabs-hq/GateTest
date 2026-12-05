@@ -58,13 +58,13 @@ const DOMAIN_SPECS = {
   terraform: {
     domain: 'terraform', coreName: 'terraform-iac-prover', fnName: 'scanTerraformSource', packRuleId: 'iac-terraform-security-misconfig',
     fallbackRule: 'tf-misconfig', basisPrefix: 'terraform-hcl', parseError: 'Terraform file could not be parsed',
-    isBlocking: (h) => h.verdict === 'BLOCKED', defaultSuggestion: 'Harden Terraform resource configuration for least privilege and encryption.',
-    extraFields: (h) => ({ resource: h.resource || null }),
+    isBlocking: (h) => h.advisoryOnly !== true, defaultSuggestion: 'Harden Terraform resource configuration for least privilege and encryption.',
+    extraFields: (h) => ({ resource: h.resource || null, provider: h.provider || null }),
   },
   kubernetes: {
     domain: 'kubernetes', coreName: 'k8s-iac-prover', fnName: 'scanK8sManifest', packRuleId: 'iac-kubernetes-workload-risk',
     fallbackRule: 'iac-k8s-risk', basisPrefix: 'k8s-yaml', parseError: 'Kubernetes manifest could not be parsed',
-    isBlocking: (h) => h.standing === 'BLOCKED', defaultSuggestion: 'Enforce runAsNonRoot, drop ALL capabilities, and avoid host mounts or plaintext secrets.',
+    isBlocking: (h) => h.advisoryOnly !== true, defaultSuggestion: 'Enforce runAsNonRoot, drop ALL capabilities, and avoid host mounts or plaintext secrets.',
     extraFields: (h) => ({ cis: h.cis || null }),
   },
   sqlRls: {
@@ -110,7 +110,7 @@ function classifyArtifacts(files) {
   const buckets = { terraform: [], kubernetes: [], sqlRls: [], supplyChain: [] };
   for (const file of files) {
     const ext = extLower(file.relPath);
-    if (TERRAFORM_EXTS.has(ext)) buckets.terraform.push(file);
+    if (TERRAFORM_EXTS.has(ext) || String(file.relPath || '').toLowerCase().endsWith('.tf.json')) buckets.terraform.push(file);
     else if (K8S_EXTS.has(ext) && K8S_APIVERSION_RE.test(file.content) && K8S_KIND_RE.test(file.content)) buckets.kubernetes.push(file);
     else if (ext === '.sql') buckets.sqlRls.push(file);
     else { const scKind = classifySupplyChainKind(file.relPath); if (scKind) buckets.supplyChain.push({ ...file, scKind }); }
@@ -122,12 +122,19 @@ const summarizeDomainStatus = (findings, evaluated) => (findings.some((f) => f.d
   : (evaluated === 0 ? 'NOT CHECKED' : (findings.length > 0 ? 'ADVISORY' : 'PASSED')));
 const emptyResult = () => ({ status: 'NOT CHECKED', findings: [], correlatorInput: [], evaluated: 0 });
 
-function recordHit(findings, correlatorInput, spec, file, hit) {
-  const blocking = spec.isBlocking(hit);
+function resolveStandingGate(ctx) {
+  const suite = loadCore(ctx, 'iac-policy-suite');
+  return suite && typeof suite.hasBlockingStanding === 'function' ? suite.hasBlockingStanding : () => false;
+}
+
+function recordHit(findings, correlatorInput, spec, file, hit, standingGate, standingOpts) {
   const origRule = hit.ruleId || hit.rule || spec.fallbackRule;
+  const origModule = spec.domain === 'terraform' && String(origRule).startsWith('terraform:') ? 'terraform' : spec.coreName;
+  const wantsBlock = spec.isBlocking(hit);
+  const blocking = wantsBlock && Boolean(standingGate(origRule, origModule, standingOpts) || standingGate(spec.packRuleId, PACK_ID, standingOpts));
   findings.push(makeFinding({
     ruleId: spec.packRuleId, prover: spec.coreName, file: hit.file || file.relPath, line: hit.line || 1, blocking,
-    basis: blocking ? `${spec.basisPrefix}-proven` : `${spec.basisPrefix}-advisory`,
+    basis: blocking ? 'ledger-proven' : (wantsBlock ? 'unproven-downgraded' : `${spec.basisPrefix}-advisory`),
     message: `[${origRule}] ${hit.message}`, suggestion: hit.remediation || hit.suggestion || spec.defaultSuggestion,
     extra: { originalRuleId: origRule, cwe: hit.cwe || null, ...(spec.extraFields ? spec.extraFields(hit) : {}) },
   }));
@@ -137,7 +144,7 @@ function recordHit(findings, correlatorInput, spec, file, hit) {
   });
 }
 
-function evaluateCoreDomain(ctx, files, spec, notChecked) {
+function evaluateCoreDomain(ctx, files, spec, notChecked, standingGate, standingOpts) {
   if (files.length === 0) return emptyResult();
   const mod = loadCore(ctx, spec.coreName);
   if (!mod || typeof mod[spec.fnName] !== 'function') {
@@ -145,16 +152,26 @@ function evaluateCoreDomain(ctx, files, spec, notChecked) {
     return emptyResult();
   }
   const findings = []; const correlatorInput = []; let evaluated = 0;
+  if (spec.domain === 'terraform' && typeof mod.scanTerraformFiles === 'function') {
+    const batch = mod.scanTerraformFiles(files, standingOpts);
+    for (let idx = 0; idx < files.length; idx += 1) {
+      const res = batch.perFile[idx];
+      if (!res || res.verdict === 'NOT CHECKED') { notChecked.push({ path: files[idx].relPath, domain: spec.domain, reason: (res && res.reason) || spec.parseError }); continue; }
+      evaluated += 1;
+      for (const hit of res.findings || []) recordHit(findings, correlatorInput, spec, files[idx], hit, standingGate, standingOpts);
+    }
+    return { status: summarizeDomainStatus(findings, evaluated), findings, correlatorInput, evaluated };
+  }
   for (const file of files) {
-    const res = mod[spec.fnName](file.content, file.relPath);
+    const res = mod[spec.fnName](file.content, file.relPath, standingOpts);
     if (!res || res.verdict === 'NOT CHECKED') { notChecked.push({ path: file.relPath, domain: spec.domain, reason: (res && res.reason) || spec.parseError }); continue; }
     evaluated += 1;
-    for (const hit of res.findings || []) recordHit(findings, correlatorInput, spec, file, hit);
+    for (const hit of res.findings || []) recordHit(findings, correlatorInput, spec, file, hit, standingGate, standingOpts);
   }
   return { status: summarizeDomainStatus(findings, evaluated), findings, correlatorInput, evaluated };
 }
 
-function auditPolyglotLines(file, findings, correlatorInput) {
+function auditPolyglotLines(file, findings, correlatorInput, standingGate, standingOpts) {
   const isCargo = file.scKind === 'cargo-toml';
   const ecosystem = isCargo ? 'cargo' : 'go';
   const lines = String(file.content || '').split(/\r?\n/);
@@ -168,11 +185,11 @@ function auditPolyglotLines(file, findings, correlatorInput) {
     recordHit(findings, correlatorInput, DOMAIN_SPECS.supplyChain, file, {
       ruleId: 'pkg-unpinned-vcs-or-http-dep', cwe: 'CWE-829', verdict: 'BLOCKED', line: i + 1, ecosystem, message,
       remediation: 'Use pinned HTTPS registry versions or a 40-hex commit SHA rev.',
-    });
+    }, standingGate, standingOpts);
   }
 }
 
-function evaluateSupplyChainDomain(ctx, manifestFiles, notChecked) {
+function evaluateSupplyChainDomain(ctx, manifestFiles, notChecked, standingGate, standingOpts) {
   if (manifestFiles.length === 0) return emptyResult();
   const pkgMod = loadCore(ctx, 'pkg-supply-chain-prover');
   if (!pkgMod || typeof pkgMod.scanPackageManifest !== 'function') {
@@ -181,12 +198,12 @@ function evaluateSupplyChainDomain(ctx, manifestFiles, notChecked) {
   }
   const findings = []; const correlatorInput = []; let evaluated = 0;
   for (const file of manifestFiles) {
-    if (file.scKind === 'go-mod' || file.scKind === 'cargo-toml') { evaluated += 1; auditPolyglotLines(file, findings, correlatorInput); continue; }
+    if (file.scKind === 'go-mod' || file.scKind === 'cargo-toml') { evaluated += 1; auditPolyglotLines(file, findings, correlatorInput, standingGate, standingOpts); continue; }
     const res = file.scKind === 'lockfile' && typeof pkgMod.scanPackageLock === 'function'
       ? pkgMod.scanPackageLock(file.content, { filePath: file.relPath }) : pkgMod.scanPackageManifest(file.content, { filePath: file.relPath });
     if (!res || res.verdict === 'NOT CHECKED') { notChecked.push({ path: file.relPath, domain: 'supplyChain', reason: (res && res.reason) || 'Package manifest unparseable' }); continue; }
     evaluated += 1;
-    for (const hit of res.findings || []) recordHit(findings, correlatorInput, DOMAIN_SPECS.supplyChain, file, hit);
+    for (const hit of res.findings || []) recordHit(findings, correlatorInput, DOMAIN_SPECS.supplyChain, file, hit, standingGate, standingOpts);
   }
   return { status: summarizeDomainStatus(findings, evaluated), findings, correlatorInput, evaluated };
 }
@@ -248,15 +265,19 @@ module.exports = definePack({
 
     const repoName = String(ctx.repo || opts.repo || path.basename(path.resolve(targetDir)) || 'target-system');
     const timestamp = ctx.timestamp || opts.timestamp || null;
+    const standingOpts = opts && (opts.ledger || opts.ledgerPath) ? { ledger: opts.ledger, ledgerPath: opts.ledgerPath } : {};
+    const standingGate = resolveStandingGate(ctx);
     const notChecked = [];
     const files = ctx.collectRepoFiles(targetDir, { extensions: DISCOVERY_EXTS, notChecked });
     const buckets = classifyArtifacts(files);
-    const artifactCount = buckets.terraform.length + buckets.kubernetes.length + buckets.sqlRls.length + buckets.supplyChain.length;
+    const iacCount = buckets.terraform.length + buckets.kubernetes.length + buckets.sqlRls.length;
+    const artifactCount = iacCount + buckets.supplyChain.length;
     if (artifactCount === 0) {
       notChecked.push({ path: '.', domain: 'cloudIacSupplyChain', reason: 'No Cloud IaC, SQL migration, or package supply-chain artifacts discovered' });
       const domains = emptyDomains();
       return {
-        packId: PACK_ID, packVersion: PACK_VERSION, verdict: 'NOT CHECKED', filesScanned: files.length, findings: [], notChecked, domains, correlated: null, reports: {},
+        packId: PACK_ID, packVersion: PACK_VERSION, verdict: 'NOT CHECKED', filesScanned: 0, findings: [], notChecked, domains, correlated: null, reports: {},
+        reason: notChecked[0].reason,
         scorecard: {
           packId: PACK_ID, verdict: 'NOT CHECKED', overallReadiness: 'NOT CHECKED', frameworks: [], domains,
           audiences: {
@@ -267,12 +288,16 @@ module.exports = definePack({
       };
     }
 
-    const tf = evaluateCoreDomain(ctx, buckets.terraform, DOMAIN_SPECS.terraform, notChecked);
-    const k8s = evaluateCoreDomain(ctx, buckets.kubernetes, DOMAIN_SPECS.kubernetes, notChecked);
-    const sql = evaluateCoreDomain(ctx, buckets.sqlRls, DOMAIN_SPECS.sqlRls, notChecked);
-    const sc = evaluateSupplyChainDomain(ctx, buckets.supplyChain, notChecked);
+    const tf = evaluateCoreDomain(ctx, buckets.terraform, DOMAIN_SPECS.terraform, notChecked, standingGate, standingOpts);
+    const k8s = evaluateCoreDomain(ctx, buckets.kubernetes, DOMAIN_SPECS.kubernetes, notChecked, standingGate, standingOpts);
+    const sql = evaluateCoreDomain(ctx, buckets.sqlRls, DOMAIN_SPECS.sqlRls, notChecked, standingGate, standingOpts);
+    const sc = evaluateSupplyChainDomain(ctx, buckets.supplyChain, notChecked, standingGate, standingOpts);
+    const iacEvaluated = tf.evaluated + k8s.evaluated + sql.evaluated;
+    if (iacEvaluated === 0) {
+      notChecked.push({ path: '.', domain: 'cloudIac', reason: 'No Cloud IaC artifacts (Terraform, Kubernetes, or SQL RLS) discovered in target directory' });
+    }
     const domains = { terraform: tf.status, kubernetes: k8s.status, sqlRls: sql.status, supplyChain: sc.status };
-    const evaluatedFiles = tf.evaluated + k8s.evaluated + sql.evaluated + sc.evaluated;
+    const evaluatedFiles = iacEvaluated + sc.evaluated;
     const corrInput = [...tf.correlatorInput, ...k8s.correlatorInput, ...sql.correlatorInput, ...sc.correlatorInput];
     const codeFindings = [...tf.findings, ...k8s.findings, ...sql.findings, ...sc.findings];
     const compliance = buildComplianceCorrelation(ctx, domains, corrInput, repoName, timestamp, codeFindings);
@@ -303,8 +328,9 @@ module.exports = definePack({
       },
     };
     const canonical = {
-      packId: PACK_ID, packVersion: PACK_VERSION, verdict, findings, rollups: compliance.frameworkFindings, notChecked, domains, scorecard,
-      summary: { dir: targetDir, filesScanned: files.length, artifactsEvaluated: evaluatedFiles, findingCount: findings.length, blockingCount, advisoryCount, notCheckedCount: notChecked.length },
+      packId: PACK_ID, packVersion: PACK_VERSION, verdict, reason: verdict === 'NOT CHECKED' && notChecked[0] ? notChecked[0].reason : null,
+      findings, rollups: compliance.frameworkFindings, notChecked, domains, scorecard,
+      summary: { dir: targetDir, filesScanned: files.length, artifactsEvaluated: evaluatedFiles, iacArtifactsEvaluated: iacEvaluated, findingCount: findings.length, blockingCount, advisoryCount, notCheckedCount: notChecked.length },
     };
     const reports = typeof ctx.renderReport === 'function' ? ctx.renderReport(canonical, ['md', 'html', 'json', 'sarif'], { audience: opts.audience || 'dual' }) : {};
     return { ...canonical, filesScanned: files.length, correlated: compliance.correlated, reports };

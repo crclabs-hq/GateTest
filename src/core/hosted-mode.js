@@ -29,6 +29,7 @@
 
 'use strict';
 
+const os = require('os');
 const path = require('path');
 
 const ENGINE_ROOT = path.resolve(__dirname, '..', '..');
@@ -250,9 +251,12 @@ function assertHostedExec(fileOrCommand, args) {
  * config (`core.fsmonitor`, `diff.external`), GIT_DIR / GIT_WORK_TREE /
  * GIT_INDEX_FILE point git at another repository. Nothing in the scanned
  * workspace can set the box's environment, but a hosted scan must not depend
- * on the operator's shell being clean either. The one variable we set is
- * GIT_TERMINAL_PROMPT=0 (never wait on a credential prompt). Case-folded: a
- * Windows environment is case-insensitive. Returns a copy; `env` is untouched.
+ * on the operator's shell being clean either. The variables we pin ourselves
+ * are GIT_TERMINAL_PROMPT=0 (never wait on a credential prompt),
+ * GIT_CONFIG_NOSYSTEM=1 (never read /etc/gitconfig), and
+ * GIT_CONFIG_GLOBAL=os.devNull (never read ~/.gitconfig or XDG git config;
+ * GT-F.261 / KI 197). Case-folded: a Windows environment is case-insensitive.
+ * Returns a copy; `env` is untouched.
  */
 function hostedGitEnv(env = process.env) {
   const clean = {};
@@ -260,6 +264,8 @@ function hostedGitEnv(env = process.env) {
     if (!/^git_/i.test(key)) clean[key] = value;
   }
   clean.GIT_TERMINAL_PROMPT = '0';
+  clean.GIT_CONFIG_NOSYSTEM = '1';
+  clean.GIT_CONFIG_GLOBAL = os.devNull;
   return clean;
 }
 

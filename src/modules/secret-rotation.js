@@ -46,7 +46,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { ParseIndex } = require('../core/parse-index');
 const { extractAstSecretContext, JS_EXTS } = require('../core/ast-secret-literals');
-const { CREDENTIAL_PATTERNS } = require('../core/credential-formats');
+const { isLoopbackDevPrivateKeyAt } = require('../core/loopback-dev-cert');
 const BaseModule = require('./base-module');
 
 // Excludes beyond BaseModule._collectFiles' defaults (KI #104).
@@ -55,6 +55,33 @@ const EXTRA_EXCLUDES = ['.terraform'];
 const STALE_DAYS = 90;
 const AGING_DAYS = 30;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+// Credential shape → (pattern, label). These are intentionally tight
+// — loose patterns drown the report in false positives, and this
+// module is about rotation signal, not catching every possible leak.
+const CREDENTIAL_PATTERNS = [
+  { kind: 'aws-access-key', re: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g },
+  { kind: 'aws-secret',     re: /\baws[_-]?secret[_-]?access[_-]?key\s*[:=]\s*["']?[A-Za-z0-9/+=]{40}["']?/gi },
+  { kind: 'github-pat',     re: /\bghp_[A-Za-z0-9]{36,}\b/g },
+  { kind: 'github-oauth',   re: /\bgho_[A-Za-z0-9]{36,}\b/g },
+  { kind: 'github-server',  re: /\bghs_[A-Za-z0-9]{36,}\b/g },
+  { kind: 'github-fine',    re: /\bgithub_pat_[A-Za-z0-9_]{22,}\b/g },
+  { kind: 'stripe-live',    re: /\bsk_live_[A-Za-z0-9]{24,}\b/g },
+  { kind: 'stripe-restricted', re: /\brk_live_[A-Za-z0-9]{24,}\b/g },
+  { kind: 'slack-token',    re: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g },
+  { kind: 'google-api',     re: /\bAIza[0-9A-Za-z_-]{35}\b/g },
+  { kind: 'anthropic-key',  re: /\bsk-ant-api\d{2}-[A-Za-z0-9_-]{32,}\b/g },
+  { kind: 'openai-project-key', re: /\bsk-proj-[A-Za-z0-9_-]{48,}\b/g },
+  { kind: 'npm-token',      re: /\bnpm_[A-Za-z0-9]{36}\b/g },
+  { kind: 'pypi-token',     re: /\bpypi-[A-Za-z0-9_-]{50,}\b/g },
+  { kind: 'huggingface-token', re: /\bhf_[A-Za-z0-9]{34,}\b/g },
+  { kind: 'groq-key',       re: /\bgsk_[A-Za-z0-9]{48,}\b/g },
+  { kind: 'xai-key',        re: /\bxai-[A-Za-z0-9]{48,}\b/g },
+  { kind: 'replicate-token', re: /\br8_[A-Za-z0-9]{37,}\b/g },
+  { kind: 'stripe-webhook', re: /\bwhsec_[A-Za-z0-9]{32,}\b/g },
+  { kind: 'private-key',    re: /-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/g },
+  { kind: 'jwt',            re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g },
+];
 
 // Fast pre-filter for AST constant-string folding in JS/TS files: only invoke
 // the AST folder when a file contains concatenation, join, or regex syntax AND
@@ -235,6 +262,7 @@ class SecretRotationModule extends BaseModule {
         // De-duplicate: don't flag the same kind at the same line twice
         if (hits.find((h) => h.kind === kind && h.line === lineNo)) continue;
         if (kind === 'jwt' && jwtIsDocExample(m[0], content, lineNo)) continue;
+        if (kind === 'private-key' && isLoopbackDevPrivateKeyAt(content, m.index)) continue;
         hits.push({ kind, rel, line: lineNo });
         if (hits.length > 50) return hits; // cap per file
       }

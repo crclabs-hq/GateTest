@@ -1,8 +1,4 @@
-/**
- * Secrets Module - Scans for hardcoded secrets, API keys, tokens, and passwords.
- * Zero tolerance for secrets in source code or git history.
- */
-
+/** Secrets Module — scans source code, dotenv templates, and git history for hardcoded credentials. */
 const BaseModule = require('./base-module');
 const { honoured } = require('../core/inline-markers');
 const { findRepoRoot, isOwnGateTestRepo } = require('../core/repo-root');
@@ -14,8 +10,9 @@ const { WALK_EXCLUDES, isSecretScanPath } = require('../core/walk-excludes');
 const { literalKindAt } = require('../core/source-strip');
 const { checkHistory } = require('../core/secret-history');
 const { ParseIndex } = require('../core/parse-index');
+const { isRealLookingValue, pemKeyMaterialFollows, matchIsLiveCredential } = require('../core/synthetic-value');
 const { findAstReconstructedSecrets } = require('../core/ast-secrets');
-const { SYNTHETIC_RUN_RE, KEY_MATERIAL_RE, hasSequentialRun, anyLineLive } = require('../core/live-format-line');
+const { checkEnvTemplates } = require('./secrets-env-template');
 
 /**
  * Values that ANNOUNCE they are not credentials.
@@ -86,6 +83,8 @@ const MASKED_VALUE_RE = /[\u2022*]{3,}/;
  * docker-compose.yml \u2014 that host name is topology), a real password on any
  * host including loopback, and `user==pass` on a non-loopback host.
  */
+const DB_URL_PARTS_RE = /^[a-z][a-z0-9+.-]*:\/\/(?:([^:@/?#]*)(?::([^@/?#]*))?@)?(\[[^\]]+\]|[^:/?#]+)/i;
+const LOOPBACK_HOST_RE = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|::1)$/i;
 // Filler the shared PLACEHOLDER_VALUE_RE does not name (holdout 2026-11-24:
 // fastapi's `.env` full of `changethis`), and values that are not secrets at all.
 const EXTRA_FILLER_RE = /(?:^|[^a-z0-9])(?:change[_-]?this|your[_-][\w-]*here)(?=[^a-z0-9]*$)/i;
@@ -386,8 +385,8 @@ const {
   FILENAME_VALUE_RE, CREDENTIAL_SHAPE_MIN_LENGTH, isCredentialShaped, assignmentNamesSomething,
   connectionStringIsInert, isPlaceholderValue, resolveExpansions, secretShape, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, isEnvNameTableEntry, envNamesReadIn, quoteInsideProseString, jsonKeyIsCredential,
 } = require('../core/secret-value-shape');
-const { isMessageText } = require('../core/message-vocabulary'); const { checkEnvTemplates } = require('./secrets-env-template');
-const { DB_URL_PARTS_RE, LOOPBACK_HOST_RE, queryCarriesPassword, urlWithoutCredentialValues, urlNamesOnlyExpansions } = require('../core/db-url-credentials');
+const { isMessageText } = require('../core/message-vocabulary');
+const { queryCarriesPassword, urlWithoutCredentialValues, urlNamesOnlyExpansions } = require('../core/db-url-credentials');
 const { holdsNonCredentialText, carriesLiveCredential } = require('../core/secret-non-credential');
 
 /**
@@ -965,15 +964,13 @@ class SecretsModule extends BaseModule {
    */
   _couldBeLive(pattern, value, lines, i) {
     if (!VENDOR_SHAPED_TYPES.has(pattern.type)) return false;
-    if (pattern.type === 'Private Key') {
-      // Key material on the header's own line (after the header) or the
-      // next line, whose tail is not a typed run.
-      const after = lines[i].slice(lines[i].indexOf(value) + value.length);
-      const window = `${after}\n${lines[i + 1] || ''}`;
-      return (window.match(KEY_MATERIAL_RE) || []).some((run) => !SYNTHETIC_RUN_RE.test(run.slice(-32)));
-    }
-    if (PUBLISHED_EXAMPLE_CREDENTIALS.has(value)) return false;
-    return !SYNTHETIC_RUN_RE.test(value) && !hasSequentialRun(value);
+    if (pattern.type === 'Private Key') return pemKeyMaterialFollows(lines, i, value);
+    return isRealLookingValue(value, PUBLISHED_EXAMPLE_CREDENTIALS);
+  }
+
+  /** A provider-shaped LIVE credential (src/core/synthetic-value.js `matchIsLiveCredential`); the caller adds the file condition. */
+  _isLiveCredential(pattern, value, lines, i) {
+    return this._couldBeLive(pattern, value, lines, i) && matchIsLiveCredential(pattern.type, value, lines, i);
   }
 
   /**
@@ -1600,6 +1597,7 @@ class SecretsModule extends BaseModule {
             shape: secretShape(m[0]),
             // Decides the tier in a test tree or prose; irrelevant in src/.
             live: this._couldBeLive(pattern, m[0], lines, i),
+            liveCredential: this._isLiveCredential(pattern, m[0], lines, i),
           });
           break;
         }
@@ -1635,6 +1633,7 @@ class SecretsModule extends BaseModule {
           preview: safePreview(lineText, hit.match, hit.type),
           shape: secretShape(hit.match),
           live: this._couldBeLive(pat, hit.match, lines, hit.line - 1),
+          liveCredential: this._isLiveCredential(pat, hit.match, lines, hit.line - 1),
         });
       }
     }
@@ -1682,8 +1681,8 @@ class SecretsModule extends BaseModule {
           severity: this._isTestPath(relUnix) ? 'warning' : 'error',
           file: relPath,
           line: 1,
-          ...(this._isTestPath(relUnix) ? {} : { liveFormatCredential: true }),
           message: 'Private key material is committed in this file',
+          ...(this._isTestPath(relUnix) ? {} : { liveCredential: true }),
           details: [{ type: 'Private Key', line: 1, preview: path.basename(file) }],
           suggestion: 'Remove the key from the repository, rotate it, and add the file pattern to .gitignore',
         });
@@ -1749,8 +1748,9 @@ class SecretsModule extends BaseModule {
         //   prose, could be live       error at confidence 1 (lifted out of the doc discount)
         //   prose, illustration        info
         const live = found.some((f) => f.live);
-        const liveFormat = !isTest && anyLineLive(content, relUnix, found.map((f) => f.line), { parseIndex: this._parseIndex });
-        const details = found.map(({ live: _live, shape: _shape, ...f }) => f);
+        const details = found.map(({ live: _live, liveCredential: _lc, shape: _shape, ...f }) => f);
+        // Craig 2026-11-30: a provider-shaped live credential outside a test tree always blocks (standingDecision).
+        const liveCredential = !isTest && found.some((f) => f.liveCredential);
         // Pattern name, line, first four characters and length of each match,
         // never a value: what the owner needs to triage (stored as `evidence`).
         const evidence = found.slice(0, 5)
@@ -1784,15 +1784,16 @@ class SecretsModule extends BaseModule {
           // An explicit confidence wins over the signal-based score, so this
           // lifts a vendor-shaped credential back out of the doc discount.
           ...(isProse && live ? { confidence: 1 } : {}),
-          ...(liveFormat ? { liveFormatCredential: true } : {}),
+          ...(liveCredential ? { liveCredential: true } : {}),
           suggestion,
         });
       }
     }
 
-    // Check for .env files committed to git, and live-format keys in dotenv templates
+    // Check for .env files committed to git and live credentials in dotenv templates
     this._checkEnvFiles(projectRoot, result);
-    totalSecrets += checkEnvTemplates(this, projectRoot, result, { vendorTypes: VENDOR_SHAPED_TYPES, inFixtureDir: (d) => FIXTURE_PATH_RE.test(d), repoRelative });
+    totalSecrets += checkEnvTemplates(this, projectRoot, result, { inFixtureDir: (d) => FIXTURE_PATH_RE.test(d), repoRelative });
+
     // Check .gitignore for secret file patterns
     this._checkGitignore(projectRoot, result, vouched);
 
@@ -1857,7 +1858,6 @@ class SecretsModule extends BaseModule {
         result.addCheck(`secrets:tracked-${filename}`, false, {
           file: filename,
           severity: verdict.severity,
-          ...(this._holdsLiveFormat(filePath, filename) ? { liveFormatCredential: true } : {}),
           message: unconfirmed
             ? `${verdict.message} — git could not confirm whether it is tracked (${why}); reported so a committed credential cannot hide behind a git failure`
             : verdict.message,
@@ -1865,12 +1865,6 @@ class SecretsModule extends BaseModule {
         });
       }
     }
-  }
-
-  /** Does a tracked sensitive file hold a live-format credential? One that cannot be read is not evidence of safety. */
-  _holdsLiveFormat(filePath, filename) {
-    if (this._isTestPath(filename)) return false;
-    try { return anyLineLive(fs.readFileSync(filePath, 'utf-8'), filename, [0]); } catch { return true; }
   }
 
   /**
