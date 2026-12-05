@@ -108,6 +108,33 @@ describe('module-crash', () => {
     assert.equal((await run('module-crash', { sql: sqlOf([[{ module: 'a', runs: 100, crashed: 5 }, { module: 'b', runs: 4, crashed: 4 }]]) })).state, 'ok');
   });
   it('not_checked: result_json unreadable', async () => assert.equal((await run('module-crash', { sql: failing('x') })).state, 'not_checked'));
+  it('SQL matches real translateResult shapes (crashed string + numeric issues + array findings)', () => {
+    const probe = require('../scripts/audit/probes/module-crash');
+    const { translateResult } = require('../website/app/lib/cli-engine-runner');
+    // Control 1 (real crash): translateResult stamps crashed string with status='skipped'
+    const crashedMod = translateResult({ module: 'ssrf', status: 'failed', errors: 0, passedChecks: 0, error: 'Error: boom', checks: [] });
+    assert.equal(typeof crashedMod.crashed, 'string');
+    assert.ok(crashedMod.crashed.length > 0);
+    assert.equal(crashedMod.status, 'skipped');
+    // Control 2 (normal verdict with findings — e.g. moneyFloat / links): numeric issues + array findings, no crashed
+    const verdictMod = translateResult({
+      module: 'moneyFloat',
+      status: 'failed',
+      errors: 1,
+      warnings: 0,
+      passedChecks: 2,
+      checks: [{ name: 'money-float:arithmetic:a.js:1', passed: false, severity: 'error', file: 'a.js', line: 1, message: 'float math' }],
+    });
+    assert.equal(verdictMod.status, 'failed');
+    assert.equal(typeof verdictMod.issues, 'number');
+    assert.ok(verdictMod.issues > 0);
+    assert.ok(Array.isArray(verdictMod.findings) && verdictMod.findings.length > 0);
+    assert.equal(verdictMod.crashed, undefined);
+    // SQL contract: catches crashed string AND reads issues as number + findings as array
+    assert.match(probe.SQL, /NULLIF\(m->>'crashed',\s*''\)\s*IS\s*NOT\s*NULL/i);
+    assert.match(probe.SQL, /jsonb_typeof\(m->'issues'\)[\s\S]*WHEN\s*'number'/i);
+    assert.match(probe.SQL, /jsonb_typeof\(m->'findings'\)[\s\S]*WHEN\s*'array'/i);
+  });
 });
 
 describe('queue-wait', () => {

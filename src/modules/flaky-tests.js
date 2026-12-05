@@ -101,7 +101,7 @@ const { stripStringsAndComments } = require('../core/source-strip');
 const { buildImportGraph, collectSourceFiles } = require('../core/import-graph');
 const { findTestStateLeaks } = require('../core/test-state-leak');
 const { findUnassertedEvidence } = require('./flaky-tests-evidence');
-const { TIGHT_CEILING_MS, CLOCK_READ_SOURCE, CLOCK_READ_RE, hasTightCeiling } = require('../core/wall-clock-ceiling');
+const { TIGHT_CEILING_MS, analyzeRealClock } = require('../core/wall-clock-ceiling');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -262,11 +262,6 @@ const SLEEP_WRAPPER_RE = /\bnew\s+Promise\s*\(\s*\(?\s*([A-Za-z_$][\w$]*)\s*\)?\
 // chai `should`.
 const ASSERTION_RE = /\b(?:expect|assert(?:\.\w+)*|should)\s*\(/;
 
-// An assertion that BOUNDS a value rather than naming it: `elapsed < 5000`,
-// `daysLeft > 60`, `.toBeLessThan(`. The `[<>]` must not be an arrow's `>`
-// or half of `<=` already consumed.
-const BOUND_ASSERT_RE = /(?<![=<>!])[<>]=?(?![=>])|\bto(?:Be)?(?:Less|Greater)Than(?:OrEqual)?\b|\bis(?:Below|Above|AtLeast|AtMost)\b|\b(?:lessThan|greaterThan|below|above|within)\b/;
-
 /**
  * Is the timer opened at `idx` on masked line `i` a guard — a bound the test
  * only reaches by hanging?
@@ -279,45 +274,6 @@ function timerIsGuard(masked, maskedAll, i, code, idx) {
   if (/\)\s*\.unref\s*\(/.test(code)) return true;
   // (iii) the callback aborts.
   return TIMER_ABORT_RE.test(callText(masked, i, idx));
-}
-
-// A term that IS a point in time: a clock read, or an identifier whose
-// assignment reads the clock (`const start = Date.now()`,
-// `const expiry = new Date(Date.now() + day)`).
-function isTimePoint(term, maskedAll) {
-  const t = String(term).trim();
-  if (CLOCK_READ_RE.test(t)) return true;
-  const ident = /^([A-Za-z_$][\w$]*)$/.exec(t);
-  if (!ident) return false;
-  const assign = new RegExp(`\\b${ident[1]}\\s*=\\s*([^;\\n]+)`).exec(maskedAll);
-  return Boolean(assign && CLOCK_READ_RE.test(assign[1]));
-}
-
-/**
- * Is a BOUND assertion on a clock value a budget rather than a race?
- *
- * Only when the bounded quantity is a difference of two time points —
- * `Date.now() - start` with `start` read from the clock, or an `elapsed`
- * variable assigned that way: it fails when the code regresses, not when
- * the clock moves. The 2026-08-18 positive controls are the other shape and
- * must keep firing: `toBeGreaterThan(Date.now() - 1000)` subtracts a
- * literal (a threshold, not an elapsed time), and
- * `Date.parse(log.time) - t0` subtracts a clock reading from DATA — a
- * 50 ms window on how fast a log line was written is exactly the race the
- * rule exists for. (Self-scan 2026-09-13 first exempted every bound and
- * silenced both.)
- */
-function isElapsedBudget(assertionText, clockLine, maskedAll) {
-  const term = `(?:${CLOCK_READ_SOURCE}|[A-Za-z_$][\\w$]*)`;
-  const diffRe = new RegExp(`(${term})\\s*-\\s*(${term})`, 'g');
-  for (const text of [assertionText, clockLine]) {
-    if (typeof text !== 'string') continue;
-    let m;
-    while ((m = diffRe.exec(text))) {
-      if (isTimePoint(m[1], maskedAll) && isTimePoint(m[2], maskedAll)) return true;
-    }
-  }
-  return false;
 }
 
 /** Does an assertion follow within `n` lines of masked line `i` (a sleep-then-assert)? */
@@ -535,43 +491,9 @@ class FlakyTestsModule extends BaseModule {
         }
       }
 
-      // 4. Real clock: Date.now() or new Date() without fake timers.
-      // Reading the clock is not flaky by itself — a timestamp in a fixture
-      // id or a temp filename is deterministic in every way a test cares
-      // about. It becomes flaky only when the value is ASSERTED against, so
-      // flag a clock read only when it feeds an expect/assert: directly on
-      // the same line, or via a variable that later appears inside one.
-      // (2026-08-18 audit residue: the unconditional form was a tautology —
-      // "test reads clock, therefore flaky" — and mostly noise.)
-      //
-      // And asserting a BOUND on the clock is not a race either. `const
-      // elapsed = Date.now() - start; assert.ok(elapsed < 5000)` is a
-      // performance budget — it fails when the code regresses, not when
-      // the clock moves — and `daysLeft > 60` on a certificate expiry is
-      // the same shape. What still fires is an assertion that names a
-      // clock value: `assert.equal(path, \`report-${today}.md\`)` crosses
-      // midnight (tests/scan-fix-nuclear-ciso-wire.test.js:217, 2026-09-13).
-      if (CLOCK_READ_RE.test(code) && !hasFakeTimers) {
-        const assertion = assertedValue(code, masked, i, CLOCK_READ_RE);
-        const isBudget = assertion && BOUND_ASSERT_RE.test(assertion) && isElapsedBudget(assertion, masked[i], maskedAll);
-        const tight = isBudget && hasTightCeiling(assertion);
-        // `performance.now()` / `process.hrtime` are monotonic and only ever measure a duration, so
-        // they enter for a tight ceiling alone; a wall-date read asserted by value still fires.
-        const wallDate = /\bDate\.now\s*\(|\bnew\s+Date\s*\(\s*\)/.test(code);
-        if (assertion && ((!isBudget && wallDate) || tight)) {
-          issues += this._flag(result, `flaky-tests:real-clock:${rel}:${i + 1}`, {
-            severity: 'warning',
-            file: rel,
-            line: i + 1,
-            message: tight
-              ? `${rel}:${i + 1} asserts a tight wall-clock ceiling (under ${TIGHT_CEILING_MS} ms) on elapsed time: it fails whenever the runner is busy, whatever the code does`
-              : `${rel}:${i + 1} asserts on a real clock reading (\`Date.now()\` / \`new Date()\`) with no fake-timer setup in this file`,
-            suggestion: tight
-              ? 'Check complexity by growth (time the work at n and 8n and compare the ratio), a deterministic budget by its outcome, and "does not wait" by an injected clock or a ceiling of 10 s or more. A test that a timeout fires EARLY should assert ordering or use an injected clock, not a tight upper bound: that is why this warns.'
-              : 'Call `jest.useFakeTimers()` / `vi.useFakeTimers()` / `sinon.useFakeTimers()` at the top of the describe, or inject a clock.',
-          });
-        }
-      }
+      // 4. Real clock is scanned once per file via `analyzeRealClock(masked)` below
+      // so tight elapsed-budget ceilings (including `process.hrtime(t0)` forms)
+      // report at the actual assertion line without double-flagging start lines.
 
       // 5. Real network
       // The call is matched on the masked line (a test that writes source
@@ -657,6 +579,24 @@ class FlakyTestsModule extends BaseModule {
           title: titleMatch[2],
           message: `${rel}:${i + 1} test title admits flakiness: "${titleMatch[2]}" — tests that are documented as flaky ARE the bug`,
           suggestion: 'Root-cause the nondeterminism. If you genuinely need retry-on-failure, use your runner\'s `retry` option explicitly and track the root-cause as a bug.',
+        });
+      }
+    }
+
+    // Post-pass: real-clock findings (tight elapsed-budget ceilings at the
+    // assertion line, plus wall-date value assertions) when no fake timers exist.
+    if (!hasFakeTimers) {
+      for (const hit of analyzeRealClock(masked)) {
+        issues += this._flag(result, `flaky-tests:real-clock:${rel}:${hit.line}`, {
+          severity: 'warning',
+          file: rel,
+          line: hit.line,
+          message: hit.tight
+            ? `${rel}:${hit.line} asserts a tight wall-clock ceiling (under ${TIGHT_CEILING_MS} ms) on elapsed time: it fails whenever the runner is busy, whatever the code does`
+            : `${rel}:${hit.line} asserts on a real clock reading (\`Date.now()\` / \`new Date()\`) with no fake-timer setup in this file`,
+          suggestion: hit.tight
+            ? 'Check complexity by growth (time the work at n and 8n and compare the ratio), a deterministic budget by its outcome, and "does not wait" by an injected clock or a ceiling of 10 s or more. A test that a timeout fires EARLY should assert ordering or use an injected clock, not a tight upper bound: that is why this warns.'
+            : 'Call `jest.useFakeTimers()` / `vi.useFakeTimers()` / `sinon.useFakeTimers()` at the top of the describe, or inject a clock.',
         });
       }
     }
