@@ -130,7 +130,7 @@ const nextConfig: NextConfig = {
   turbopack: {
     root: repoRoot,
   },
-  serverExternalPackages: ["ssh2"],
+  serverExternalPackages: ["ssh2", "undici"],
   async redirects() {
     return [
       {
