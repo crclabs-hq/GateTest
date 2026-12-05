@@ -1,165 +1,148 @@
 'use strict';
-
-// Control-pair tests for [GT-F.280] (KI 225): fail-closed Sentry Session Replay &
-// sendDefaultPii opt-in consent gate + static Sentry config auditor.
-
+// Control-pair tests for [GT-F.280] (KI 225): fail-closed Sentry consent gate + Acorn AST config auditor.
 const { describe, it } = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-
-const {
-  DEFAULT_REQUIRED_VERSION,
-  evaluateTelemetryConsent,
-  buildSentryReplayOptions,
-  auditSentryConfigSource,
-  auditRepoSentryConfigs,
-} = require('../src/core/sentry-consent-gate');
-
-const NOW = Date.parse('2026-12-05T00:00:00Z');
-const FUTURE = Date.parse('2027-06-01T00:00:00Z');
-const PAST = Date.parse('2026-01-01T00:00:00Z');
-const REPO_ROOT = path.resolve(__dirname, '..');
+const assert = require('node:assert/strict'), fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+const { DEFAULT_REQUIRED_VERSION, evaluateTelemetryConsent, buildSentryReplayOptions, auditSentryConfigSource, auditRepoSentryConfigs } = require('../src/core/sentry-consent-gate');
+const NOW = Date.parse('2026-12-05T00:00:00Z'), FUTURE = Date.parse('2027-06-01T00:00:00Z'), PAST = Date.parse('2026-01-01T00:00:00Z'), RECENT = Date.parse('2026-12-01T00:00:00Z'), REPO_ROOT = path.resolve(__dirname, '..');
 
 describe('[GT-F.280] fail-closed telemetry consent evaluation', () => {
   it('denies missing, null, malformed, withdrawn, expired, and stale-version consent', () => {
+    const V = DEFAULT_REQUIRED_VERSION;
     const deniedCases = [
-      [undefined, 'MISSING_OR_MALFORMED_CONSENT'],
-      [null, 'MISSING_OR_MALFORMED_CONSENT'],
-      ['granted', 'MISSING_OR_MALFORMED_CONSENT'],
-      [[], 'MISSING_OR_MALFORMED_CONSENT'],
-      [{ sessionReplay: true, consentVersion: '0.9', expiresAt: FUTURE }, 'CONSENT_VERSION_MISMATCH'],
-      [{ sessionReplay: true, consentVersion: DEFAULT_REQUIRED_VERSION, withdrawn: true }, 'CONSENT_WITHDRAWN'],
-      [{ sessionReplay: true, consentVersion: DEFAULT_REQUIRED_VERSION, withdrawnAt: NOW }, 'CONSENT_WITHDRAWN'],
-      [{ sessionReplay: true, consentVersion: DEFAULT_REQUIRED_VERSION, status: 'denied' }, 'CONSENT_STATUS_DENIED'],
-      [{ sessionReplay: true, consentVersion: DEFAULT_REQUIRED_VERSION, expiresAt: PAST }, 'CONSENT_EXPIRED'],
-      [{ sessionReplay: true, consentVersion: DEFAULT_REQUIRED_VERSION, expiresAt: 'not-a-date' }, 'MALFORMED_EXPIRY'],
-      [{ sessionReplay: 'true', consentVersion: DEFAULT_REQUIRED_VERSION, expiresAt: FUTURE }, 'NO_EXPLICIT_OPT_IN'],
-      [{ sessionReplay: false, consentVersion: DEFAULT_REQUIRED_VERSION, expiresAt: FUTURE }, 'NO_EXPLICIT_OPT_IN'],
+      [undefined, 'MISSING_OR_MALFORMED_CONSENT'], [null, 'MISSING_OR_MALFORMED_CONSENT'], ['granted', 'MISSING_OR_MALFORMED_CONSENT'], [[], 'MISSING_OR_MALFORMED_CONSENT'],
+      [{ sessionReplay: true, consentVersion: '0.9', expiresAt: FUTURE }, 'CONSENT_VERSION_MISMATCH'], [{ sessionReplay: true, consentVersion: V, withdrawn: true }, 'CONSENT_WITHDRAWN'],
+      [{ sessionReplay: true, consentVersion: V, withdrawnAt: NOW }, 'CONSENT_WITHDRAWN'], [{ sessionReplay: true, consentVersion: V, status: 'denied' }, 'CONSENT_STATUS_DENIED'],
+      [{ sessionReplay: true, consentVersion: V, expiresAt: PAST }, 'CONSENT_EXPIRED'], [{ sessionReplay: true, consentVersion: V, expiresAt: 'not-a-date' }, 'MALFORMED_EXPIRY'],
+      [{ sessionReplay: 'true', consentVersion: V, expiresAt: FUTURE }, 'NO_EXPLICIT_OPT_IN'], [{ sessionReplay: false, consentVersion: V, expiresAt: FUTURE }, 'NO_EXPLICIT_OPT_IN'],
     ];
     for (const [record, expectedReason] of deniedCases) {
-      const decision = evaluateTelemetryConsent(record, { nowMs: NOW });
-      assert.equal(decision.status, 'DENIED');
-      assert.equal(decision.replayEnabled, false);
-      assert.equal(decision.sendDefaultPii, false);
-      assert.equal(decision.reason, expectedReason);
-      const opts = buildSentryReplayOptions(record, { nowMs: NOW, replaysSessionSampleRate: 0.5, replaysOnErrorSampleRate: 1 });
-      assert.equal(opts.replaysSessionSampleRate, 0);
-      assert.equal(opts.replaysOnErrorSampleRate, 0);
-      assert.equal(opts.sendDefaultPii, false);
-      assert.equal(opts.maskAllText, true);
-      assert.equal(opts.blockAllMedia, true);
+      const d = evaluateTelemetryConsent(record, { nowMs: NOW });
+      assert.deepEqual([d.status, d.replayEnabled, d.sendDefaultPii, d.reason], ['DENIED', false, false, expectedReason]);
+      const o = buildSentryReplayOptions(record, { nowMs: NOW, replaysSessionSampleRate: 0.5, replaysOnErrorSampleRate: 1 });
+      assert.deepEqual([o.replaysSessionSampleRate, o.replaysOnErrorSampleRate, o.sendDefaultPii, o.maskAllText, o.blockAllMedia], [0, 0, false, true, true]);
     }
   });
 
-  it('enforces maxAgeMs and requireExpiry fail-closed options', () => {
-    const staleGrant = evaluateTelemetryConsent(
-      { sessionReplay: true, consentVersion: DEFAULT_REQUIRED_VERSION, grantedAt: PAST },
-      { nowMs: NOW, maxAgeMs: 30 * 24 * 60 * 60 * 1000 },
-    );
-    assert.equal(staleGrant.status, 'DENIED');
-    assert.equal(staleGrant.reason, 'CONSENT_EXPIRED');
-
-    const missingExpiry = evaluateTelemetryConsent(
-      { sessionReplay: true, consentVersion: DEFAULT_REQUIRED_VERSION },
-      { nowMs: NOW, requireExpiry: true },
-    );
-    assert.equal(missingExpiry.status, 'DENIED');
-    assert.equal(missingExpiry.reason, 'MISSING_EXPIRY');
+  it('enforces maxAgeMs and requireExpiry fail-closed, including missing grantedAt and malformed maxAgeMs', () => {
+    const maxAgeMs = 30 * 24 * 60 * 60 * 1000;
+    const base = { sessionReplay: true, consentVersion: DEFAULT_REQUIRED_VERSION };
+    assert.deepEqual([evaluateTelemetryConsent({ ...base, grantedAt: PAST }, { nowMs: NOW, maxAgeMs }).status, evaluateTelemetryConsent({ ...base, grantedAt: PAST }, { nowMs: NOW, maxAgeMs }).reason], ['DENIED', 'CONSENT_EXPIRED']);
+    const missingTs = evaluateTelemetryConsent(base, { nowMs: NOW, maxAgeMs });
+    assert.deepEqual([missingTs.status, missingTs.reason], ['DENIED', 'MISSING_TIMESTAMP']);
+    const badTs = evaluateTelemetryConsent({ ...base, grantedAt: 'not-a-timestamp' }, { nowMs: NOW, maxAgeMs });
+    assert.deepEqual([badTs.status, badTs.reason], ['DENIED', 'MALFORMED_TIMESTAMP']);
+    for (const bad of [0, -1000, Number.NaN, Number.POSITIVE_INFINITY, '30d']) {
+      const r = evaluateTelemetryConsent({ ...base, grantedAt: RECENT }, { nowMs: NOW, maxAgeMs: bad });
+      assert.deepEqual([r.status, r.reason], ['DENIED', 'MALFORMED_POLICY']);
+    }
+    const fresh = evaluateTelemetryConsent({ ...base, grantedAt: RECENT }, { nowMs: NOW, maxAgeMs });
+    assert.deepEqual([fresh.status, fresh.replayEnabled], ['GRANTED', true]);
+    const missingExp = evaluateTelemetryConsent(base, { nowMs: NOW, requireExpiry: true });
+    assert.deepEqual([missingExp.status, missingExp.reason], ['DENIED', 'MISSING_EXPIRY']);
   });
 
   it('enables masked replay on explicit valid opt-in while keeping sendDefaultPii false unless policy-allowed', () => {
     const valid = { sessionReplay: true, sendDefaultPii: true, consentVersion: '2.0', expiresAt: FUTURE };
-    const defaultPolicy = buildSentryReplayOptions(valid, {
-      requiredVersion: '2.0', nowMs: NOW, replaysSessionSampleRate: 0.25, replaysOnErrorSampleRate: 0.8,
-      maskAllText: false, blockAllMedia: false,
-    });
-    assert.equal(defaultPolicy.consentStatus, 'GRANTED');
-    assert.equal(defaultPolicy.replayEnabled, true);
-    assert.equal(defaultPolicy.replaysSessionSampleRate, 0.25);
-    assert.equal(defaultPolicy.replaysOnErrorSampleRate, 0.8);
-    assert.equal(defaultPolicy.sendDefaultPii, false);
-    assert.equal(defaultPolicy.maskAllText, true);
-    assert.equal(defaultPolicy.blockAllMedia, true);
-
-    const piiAllowed = buildSentryReplayOptions(valid, { requiredVersion: '2.0', nowMs: NOW, allowPiiOptIn: true });
-    assert.equal(piiAllowed.consentStatus, 'GRANTED');
-    assert.equal(piiAllowed.sendDefaultPii, true);
-    assert.equal(piiAllowed.maskAllText, true);
-    assert.equal(piiAllowed.blockAllMedia, true);
+    const def = buildSentryReplayOptions(valid, { requiredVersion: '2.0', nowMs: NOW, replaysSessionSampleRate: 0.25, replaysOnErrorSampleRate: 0.8, maskAllText: false, blockAllMedia: false });
+    assert.deepEqual([def.consentStatus, def.replayEnabled, def.replaysSessionSampleRate, def.replaysOnErrorSampleRate, def.sendDefaultPii, def.maskAllText, def.blockAllMedia], ['GRANTED', true, 0.25, 0.8, false, true, true]);
+    const pii = buildSentryReplayOptions(valid, { requiredVersion: '2.0', nowMs: NOW, allowPiiOptIn: true });
+    assert.deepEqual([pii.consentStatus, pii.sendDefaultPii, pii.maskAllText, pii.blockAllMedia], ['GRANTED', true, true, true]);
   });
 });
 
-describe('[GT-F.280] static Sentry config auditor control pairs', () => {
-  it('NEGATIVE CONTROL: passes default-off, commented, and consent-gated configs', () => {
+describe('[GT-F.280] static AST Sentry config auditor control pairs', () => {
+  it('NEGATIVE CONTROL: passes default-off, commented, negated-false, and positive-consent-gated configs', () => {
     const cleanFixtures = [
       'Sentry.init({ sendDefaultPii: false, replaysSessionSampleRate: 0, replaysOnErrorSampleRate: 0 });',
+      'Sentry.init({ sendDefaultPii: !true, replaysSessionSampleRate: 0, replaysOnErrorSampleRate: 0 });',
       '// sendDefaultPii: true\n/* replaysSessionSampleRate: 0.5 replayIntegration() */\nSentry.init({ sendDefaultPii: false });',
       'if (hasConsent("replay")) { Sentry.init({ replaysSessionSampleRate: 0.1, integrations: [Sentry.replayIntegration()] }); }',
+      'if (isConsentGranted("replay")) { Sentry.init({ replaysSessionSampleRate: 0.1, integrations: [Sentry.replayIntegration()] }); }',
       'const c = evaluateTelemetryConsent(rec); Sentry.init({ sendDefaultPii: false, replaysSessionSampleRate: c.replayEnabled ? 0.1 : 0 });',
-      'const opts = buildSentryReplayOptions(rec); Sentry.init({ sendDefaultPii: opts.sendDefaultPii, replaysSessionSampleRate: opts.replaysSessionSampleRate });',
+      'const c = evaluateTelemetryConsent(rec); if (c.status === "GRANTED") { Sentry.init({ replaysSessionSampleRate: 0.1 }); }',
+      'const c = evaluateTelemetryConsent(rec); if (c.allowed === true) { Sentry.init({ replaysSessionSampleRate: 0.1 }); }',
+      'const opts = buildSentryReplayOptions(rec, { replaysSessionSampleRate: 0.1, replaysOnErrorSampleRate: 1.0 }); Sentry.init({ sendDefaultPii: opts.sendDefaultPii, replaysSessionSampleRate: opts.replaysSessionSampleRate, replaysOnErrorSampleRate: opts.replaysOnErrorSampleRate });',
       'Sentry.init({ sendDefaultPii: false, integrations: hasConsent("replay") ? [Sentry.replayIntegration()] : [] });',
+      'function setup() { if (!hasConsent("replay")) return; Sentry.init({ replaysSessionSampleRate: 0.1, integrations: [Sentry.replayIntegration()] }); }',
+      'const rate = 0; const pii = false; Sentry.init({ sendDefaultPii: pii, replaysSessionSampleRate: rate });',
     ];
     for (const src of cleanFixtures) {
       const res = auditSentryConfigSource('website/instrumentation-client.ts', src);
-      assert.equal(res.status, 'PASSED', `expected PASSED for: ${src}`);
-      assert.deepEqual(res.findings, []);
+      assert.deepEqual([res.status, res.verdict, res.checked, res.unparsed, res.findings], ['PASSED', 'PASSED', true, false, []], `expected PASSED for: ${src}`);
     }
   });
 
-  it('POSITIVE CONTROL: blocks unconditional sendDefaultPii, replay rates, and replayIntegration', () => {
+  it('POSITIVE CONTROL: blocks direct, negated, disjunctive, else-branch, truthy-object, and indirect constant bypasses', () => {
+    const PII = 'security:sentry-unconditional-send-default-pii', RATE = 'security:sentry-unconditional-replay-sample-rate', INT = 'security:sentry-unconditional-replay-integration';
     const blockedFixtures = [
-      ['Sentry.init({ sendDefaultPii: true });', 'security:sentry-unconditional-send-default-pii'],
-      ['Sentry.init({ "sendDefaultPii": true });', 'security:sentry-unconditional-send-default-pii'],
-      ['Sentry.init({ replaysSessionSampleRate: 0.1 });', 'security:sentry-unconditional-replay-sample-rate'],
-      ['Sentry.init({ replaysOnErrorSampleRate: 1.0 });', 'security:sentry-unconditional-replay-sample-rate'],
-      ['Sentry.init({ replaysSessionSampleRate: isProd ? 0.1 : 0 });', 'security:sentry-unconditional-replay-sample-rate'],
-      ['Sentry.init({ replaysSessionSampleRate: hasConsent("replay") ? 0.1 : 0.05 });', 'security:sentry-unconditional-replay-sample-rate'],
-      ['Sentry.init({ integrations: [Sentry.replayIntegration()] });', 'security:sentry-unconditional-replay-integration'],
-      ['const ok = hasConsent("replay"); Sentry.init({ sendDefaultPii: true });', 'security:sentry-unconditional-send-default-pii'],
-      ['const ok = hasConsent("replay"); Sentry.init({ integrations: [Sentry.replayIntegration()] });', 'security:sentry-unconditional-replay-integration'],
+      ['Sentry.init({ sendDefaultPii: true });', PII], ['Sentry.init({ "sendDefaultPii": true });', PII], ['Sentry.init({ sendDefaultPii: !0 });', PII],
+      ['const pii = true; Sentry.init({ sendDefaultPii: pii });', PII], ['const pii = !0; Sentry.init({ sendDefaultPii: pii });', PII],
+      ['const rate = 0.5; Sentry.init({ replaysSessionSampleRate: rate });', RATE], ['Sentry.init({ replaysSessionSampleRate: 0.1 });', RATE],
+      ['Sentry.init({ replaysOnErrorSampleRate: 1.0 });', RATE], ['Sentry.init({ replaysSessionSampleRate: isProd ? 0.1 : 0 });', RATE],
+      ['Sentry.init({ replaysSessionSampleRate: hasConsent("replay") ? 0.1 : 0.05 });', RATE], ['Sentry.init({ integrations: [Sentry.replayIntegration()] });', INT],
+      ['import { init, replayIntegration } from "@sentry/nextjs"; init({ sendDefaultPii: true, integrations: [replayIntegration()] });', PII],
+      ['const ok = hasConsent("replay"); Sentry.init({ sendDefaultPii: true });', PII], ['const ok = hasConsent("replay"); Sentry.init({ integrations: [Sentry.replayIntegration()] });', INT],
+      ['if (!hasConsent("replay")) { Sentry.init({ replaysSessionSampleRate: 0.5 }); }', RATE], ['if (!hasConsent("replay")) { Sentry.init({ integrations: [Sentry.replayIntegration()] }); }', INT],
+      ['Sentry.init({ replaysSessionSampleRate: !hasConsent("replay") ? 0.5 : 0 });', RATE], ['const denied = !hasConsent("replay"); if (denied) { Sentry.init({ sendDefaultPii: true }); }', PII],
+      ['const denied = !hasConsent("replay"); Sentry.init({ replaysSessionSampleRate: denied ? 0.5 : 0 });', RATE], ['const denied = !hasConsent("pii"); Sentry.init({ sendDefaultPii: denied });', PII],
+      ['if (hasConsent("replay") || true) { Sentry.init({ replaysSessionSampleRate: 0.1 }); }', RATE], ['if (hasConsent("replay") || isProd) { Sentry.init({ integrations: [Sentry.replayIntegration()] }); }', INT],
+      ['Sentry.init({ replaysSessionSampleRate: (hasConsent("replay") || true) ? 0.1 : 0 });', RATE], ['Sentry.init({ integrations: hasConsent("replay") ? [] : [Sentry.replayIntegration()] });', INT],
+      ['Sentry.init({ replaysSessionSampleRate: hasConsent("replay") ? 0 : 0.1 });', RATE], ['const c = evaluateTelemetryConsent(rec); if (c) { Sentry.init({ replaysSessionSampleRate: 0.1 }); }', RATE],
+      ['const opts = buildSentryReplayOptions(rec); if (opts) { Sentry.init({ sendDefaultPii: true }); }', PII], ['if (evaluateTelemetryConsent(rec)) { Sentry.init({ integrations: [Sentry.replayIntegration()] }); }', INT],
+      ['const c = evaluateTelemetryConsent(rec); if (c.status === "DENIED") { Sentry.init({ replaysSessionSampleRate: 0.1 }); }', RATE], ['const c = evaluateTelemetryConsent(rec); if (c.status) { Sentry.init({ sendDefaultPii: true }); }', PII],
     ];
     for (const [src, expectedRule] of blockedFixtures) {
       const res = auditSentryConfigSource('website/instrumentation-client.ts', src);
-      assert.equal(res.status, 'BLOCKED', `expected BLOCKED for: ${src}`);
+      assert.deepEqual([res.status, res.verdict, res.checked, res.unparsed], ['BLOCKED', 'BLOCKED', true, false], `expected BLOCKED for: ${src}`);
       assert.ok(res.findings.some((f) => f.rule === expectedRule), `expected ${expectedRule} for: ${src}`);
     }
   });
 
-  it('THREE-STATE HONESTY: reports NOT CHECKED on unparseable or unreadable source', () => {
-    assert.equal(auditSentryConfigSource('broken.ts', 'Sentry.init({ sendDefaultPii: false').status, 'NOT CHECKED');
-    assert.equal(auditSentryConfigSource('broken.ts', null).status, 'NOT CHECKED');
+  it('THREE-STATE HONESTY: reports NOT CHECKED on unterminated comments/strings, syntax errors, and non-string input', () => {
+    const brokenCases = [
+      ['broken.ts', 'Sentry.init({ sendDefaultPii: false'], ['syntax.ts', 'Sentry.init({ sendDefaultPii = true });'],
+      ['comment.ts', '/* unterminated comment\nSentry.init({ sendDefaultPii: true });'], ['string.ts', 'const s = "unterminated string;\nSentry.init({ sendDefaultPii: true });'],
+      ['null.ts', null], ['undef.ts', undefined],
+    ];
+    for (const [file, src] of brokenCases) {
+      const res = auditSentryConfigSource(file, src);
+      assert.deepEqual([res.status, res.verdict, res.checked, res.unparsed, res.findings], ['NOT CHECKED', 'NOT CHECKED', false, true, []], `expected NOT CHECKED for ${file}`);
+    }
   });
 });
 
-describe('[GT-F.280] real-repo read-only Sentry config audit', () => {
+describe('[GT-F.280] real-repo read-only Sentry config audit and filesystem safety', () => {
   it('audits real website Sentry configs in this repository as PASSED with zero unparsed files', () => {
     const report = auditRepoSentryConfigs(REPO_ROOT);
-    assert.equal(report.status, 'PASSED');
+    assert.deepEqual([report.status, report.verdict, report.unparsedFiles, report.blockingTotal], ['PASSED', 'PASSED', 0, 0]);
     assert.ok(report.checkedFiles >= 4);
-    assert.equal(report.unparsedFiles, 0);
-    assert.equal(report.blockingTotal, 0);
-    const auditedPaths = report.files.map((f) => f.file);
-    assert.ok(auditedPaths.includes(path.join('website', 'instrumentation-client.ts')));
-    assert.ok(auditedPaths.includes(path.join('website', 'sentry.server.config.ts')));
-    assert.ok(auditedPaths.includes(path.join('website', 'sentry.edge.config.ts')));
-    assert.ok(auditedPaths.includes(path.join('website', 'instrumentation.ts')));
+    const audited = report.files.map((f) => f.file);
+    for (const name of ['instrumentation-client.ts', 'sentry.server.config.ts', 'sentry.edge.config.ts', 'instrumentation.ts']) assert.ok(audited.includes(path.join('website', name)));
   });
 
-  it('reports NOT CHECKED when no Sentry configs exist and BLOCKED on planted ungated repo config', () => {
+  it('discovers configs at repo root, src/, and website/ and handles missing/unreadable files without throwing', () => {
+    const missing = auditRepoSentryConfigs(path.join(os.tmpdir(), `gt-f280-missing-${Date.now()}`));
+    assert.deepEqual([missing.status, missing.checked], ['NOT CHECKED', false]);
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-f280-'));
+    const unreadable = path.join(tmp, 'sentry.edge.config.ts');
     try {
-      const empty = auditRepoSentryConfigs(tmp);
-      assert.equal(empty.status, 'NOT CHECKED');
-      assert.equal(empty.reason, 'NO_SENTRY_CONFIG_FILES');
-
-      fs.mkdirSync(path.join(tmp, 'website'), { recursive: true });
-      fs.writeFileSync(path.join(tmp, 'website', 'instrumentation-client.ts'), 'Sentry.init({ sendDefaultPii: true, replaysSessionSampleRate: 0.2 });\n');
+      assert.deepEqual([auditRepoSentryConfigs(tmp).status, auditRepoSentryConfigs(tmp).reason], ['NOT CHECKED', 'NO_SENTRY_CONFIG_FILES']);
+      fs.writeFileSync(path.join(tmp, 'sentry.client.config.ts'), 'Sentry.init({ sendDefaultPii: false, replaysSessionSampleRate: 0 });\n');
+      fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, 'src', 'instrumentation-client.ts'), 'Sentry.init({ sendDefaultPii: true, replaysSessionSampleRate: 0.2 });\n');
       const planted = auditRepoSentryConfigs(tmp);
-      assert.equal(planted.status, 'BLOCKED');
-      assert.equal(planted.blockingTotal, 2);
+      assert.deepEqual([planted.status, planted.blockingTotal], ['BLOCKED', 2]);
+      assert.ok(planted.files.some((f) => f.file === 'sentry.client.config.ts' && f.status === 'PASSED'));
+      assert.ok(planted.files.some((f) => f.file === path.join('src', 'instrumentation-client.ts') && f.status === 'BLOCKED'));
+      fs.writeFileSync(path.join(tmp, 'src', 'instrumentation-client.ts'), 'Sentry.init({ sendDefaultPii: false });\n');
+      fs.symlinkSync(path.join(tmp, 'sentry.client.config.ts'), path.join(tmp, 'sentry.server.config.ts'));
+      fs.writeFileSync(unreadable, 'Sentry.init({ sendDefaultPii: false });\n');
+      fs.chmodSync(unreadable, 0o000);
+      const ioSafe = auditRepoSentryConfigs(tmp);
+      assert.equal(ioSafe.status, 'NOT CHECKED');
+      assert.ok(ioSafe.unparsedFiles >= 1);
     } finally {
+      try { fs.chmodSync(unreadable, 0o600); } catch (err) { assert.ok(err); }
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
