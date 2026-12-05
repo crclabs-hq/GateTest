@@ -34,6 +34,10 @@ const { createConvergenceGuard, REASONS: CONVERGENCE_REASONS } = require('./conv
 const { diffLineOps } = require('./line-diff');
 const { judgeFixes, tailOutput, scrubLocalPaths } = require('./fix-proof');
 const { repoRelative } = require('./repo-path');
+const {
+  wrapUntrusted, safePromptPath, isContainedTargetPath, validateTargetPath,
+  screenFixOutput, buildGuardedHypothesisPrompt, screenHypotheses,
+} = require('./fix-guard');
 
 const TIMEOUT_MS      = 90_000;
 const TEST_TIMEOUT_MS = 15_000;
@@ -101,61 +105,26 @@ function _callClaude(apiKey, system, user, model = CHEAP_MODEL) {
 // ── Prompt engineering ────────────────────────────────────────────────────────
 
 function _buildMultiHypothesisPrompt(filePath, content, issues, priorError) {
-  const ext = path.extname(filePath).slice(1) || 'js';
-  const issueList = issues.map((s, i) => `${i + 1}. ${s}`).join('\n');
-  const errorBlock = priorError
-    ? `\nPrevious attempt failed — use this context to avoid the same mistake:\n${priorError}\n`
-    : '';
-  return [
-    `File: ${filePath}`,
-    `Issues to fix:\n${issueList}`,
-    errorBlock,
-    'Current file content:',
-    '```' + ext,
-    content,
-    '```',
-    '',
-    'Generate EXACTLY three independent repair hypotheses separated by the delimiters below.',
-    'Each hypothesis must be a COMPLETE, syntactically valid file that fixes ALL listed issues.',
-    'Hypotheses must differ meaningfully in approach — not just whitespace.',
-    '',
-    `${H[0]}`,
-    '(complete corrected file — Hypothesis Alpha: minimal diff, touch only offending lines)',
-    `${H[1]}`,
-    '(complete corrected file — Hypothesis Beta: refactor the affected function/block)',
-    `${H[2]}`,
-    '(complete corrected file — Hypothesis Gamma: defensive approach, add guards/validation)',
-    '',
-    'Rules: no markdown fences inside file blocks. Preserve all existing behavior beyond the fix.',
-  ].join('\n');
+  return buildGuardedHypothesisPrompt({ filePath, content, issues, priorError, context: '', contextPreWrapped: false, delimiters: H }).userPrompt;
 }
 
-/**
- * Extra `context` (the existing prompt-prepend seam) for a failing-test
- * finding: the failing test's own source and its assertion output, with an
- * explicit instruction that the target file is the IMPLEMENTATION, never the
- * test. This is the one place that assembles what the model sees for a
- * failing-test fix (THE-FIFTY move 8) — it slots into the same `context`
- * parameter every other finding kind can already pass to
- * `runFixOrchestration`, rather than adding a second prompt-building path.
- */
 function _buildFailingTestContext(testFile, projectRoot, failures) {
   const absTestFile = path.isAbsolute(testFile) ? testFile : path.join(projectRoot, testFile);
   let testSource = '';
-  try { testSource = fs.readFileSync(absTestFile, 'utf-8'); } catch { /* error-ok — context degrades to just the assertion text */ }
-
+  if (isContainedTargetPath(absTestFile, projectRoot).ok) {
+    try { testSource = fs.readFileSync(absTestFile, 'utf-8'); } catch { testSource = ''; }
+  }
   const failureLines = failures.slice(0, 5).map((f, i) => {
     const loc = f.line ? `${f.name} (${testFile}:${f.line})` : f.name;
     const parts = [`${i + 1}. ${loc} — ${f.message}`];
     if (f.expected != null || f.actual != null) parts.push(`   expected: ${f.expected}  actual: ${f.actual}`);
     return parts.join('\n');
   });
-
   return [
-    `This file is the IMPLEMENTATION behind a failing test — ${testFile}.`,
-    `Failing test(s):`,
-    failureLines.join('\n'),
-    testSource ? `\nFailing test file content (${testFile}) — for context only, DO NOT reproduce or modify it:\n\`\`\`\n${testSource}\n\`\`\`` : '',
+    'This file is the IMPLEMENTATION behind a failing test.',
+    'Failing test path (data):', wrapUntrusted('test-file-path', safePromptPath(testFile)),
+    'Failing test(s) (data):', wrapUntrusted('failing-tests', failureLines.join('\n')),
+    testSource ? `\nFailing test file content (data only — DO NOT reproduce or modify it):\n${wrapUntrusted('test-file-content', testSource)}` : '',
     '\nFix the implementation below so the test passes. Never return the test file\'s content as your answer.',
   ].filter(Boolean).join('\n');
 }
@@ -288,6 +257,8 @@ async function runFixOrchestration(opts) {
   // is demanded; a miss with no key still returns 'no-api-key'.
   if (!apiKey && !issues?.length) return { fixed: false, reason: 'no-api-key' };
   if (!issues?.length) return { fixed: false, reason: 'no-issues-provided' };
+  const pathCheck = validateTargetPath(filePath, opts.projectRoot);
+  if (!pathCheck.ok) return { fixed: false, reason: `output blocked by security screen: ${pathCheck.reason}`, blocked: true };
 
   let content;
   try   { content = fs.readFileSync(filePath, 'utf-8'); }
@@ -324,6 +295,8 @@ async function runFixOrchestration(opts) {
   });
   if (!(playback.hit && playback.code) && !apiKey) return { fixed: false, reason: 'no-api-key' };
   if (playback.hit && playback.code) {
+    const pbScreen = screenFixOutput({ originalContent: content, proposedContent: playback.code, filePath, projectRoot: opts.projectRoot, apiKey });
+    if (!pbScreen.ok) return { fixed: false, reason: pbScreen.reason, blocked: true };
     if (!dryRun) {
       fs.writeFileSync(filePath, playback.code, 'utf-8');
       recordFixEvent({
@@ -355,28 +328,25 @@ async function runFixOrchestration(opts) {
   const tmpDir   = dryRun ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'gt-hyp-'));
   try {
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const systemPrompt = [
-        'You are a senior software engineer performing surgical code repair.',
-        'Return EXACTLY three complete file hypotheses separated by the required delimiters.',
-        'No text before the first delimiter. No commentary after the last hypothesis.',
-      ].join(' ');
-
-      const userPrompt = (context ? context + '\n\n' : '') +
-        _buildMultiHypothesisPrompt(filePath, content, issues, priorError);
+      const builtPrompt = buildGuardedHypothesisPrompt({
+        filePath, content, issues, priorError, context, contextPreWrapped: Boolean(opts._contextPreWrapped), delimiters: H,
+      });
 
       let responseText;
-      // opts._callClaude is a test seam — hypothesis ranking is unreachable
-      // deterministically through the real API, and the swap-in test-run
-      // behavior (audit #7) must stay pinned by a test.
       const callClaude = opts._callClaude || _callClaude;
-      try   { responseText = await callClaude(apiKey, systemPrompt, userPrompt, model); }
+      try   { responseText = await callClaude(apiKey, builtPrompt.systemPrompt, builtPrompt.userPrompt, model); }
       catch (e) { return { fixed: false, reason: `ai-provider-error: ${e.message}` }; }
 
       let hypotheses = _parseHypotheses(responseText);
       if (hypotheses.length === 0) {
+        const rawSc = screenFixOutput({ originalContent: content, proposedContent: responseText, rawOutput: responseText, filePath, projectRoot: opts.projectRoot, apiKey });
+        if (!rawSc.ok) return { fixed: false, reason: rawSc.reason, blocked: true };
         priorError = 'model returned no parseable hypotheses';
         continue;
       }
+      const screened = screenHypotheses({ hypotheses, restore: builtPrompt.restore, originalContent: content, filePath, projectRoot: opts.projectRoot, apiKey });
+      if (!screened.ok) return { fixed: false, reason: screened.reason, blocked: true };
+      hypotheses = screened.hypotheses;
 
       // Failing-test mode: the target is the implementation, never the test
       // (THE-FIFTY move 8). A hypothesis that reads like a rewritten test —
@@ -646,11 +616,7 @@ async function runFixBatch(findings, projectRoot, apiKey, opts = {}) {
     const filePath = path.isAbsolute(file) ? file : path.join(projectRoot, file);
     const failingTest = failingTestByFile.get(file);
     const failingTestOpts = failingTest
-      ? {
-          testFilePath: failingTest.testFile,
-          failingTestName: failingTest.failures[0]?.name || null,
-          context: _buildFailingTestContext(failingTest.testFile, projectRoot, failingTest.failures),
-        }
+      ? { testFilePath: failingTest.testFile, failingTestName: failingTest.failures[0]?.name || null, context: _buildFailingTestContext(failingTest.testFile, projectRoot, failingTest.failures), _contextPreWrapped: true }
       : {};
     const result = await runFixOrchestration({
       filePath,
@@ -779,4 +745,4 @@ function formatDryRunPlan(accepted, opts = {}) {
   return [...blocks, '', ...tail].join('\n');
 }
 
-module.exports = { runFixOrchestration, runFixBatch, formatDryRunPlan, FIX_CALL_SHAPE };
+module.exports = { runFixOrchestration, runFixBatch, formatDryRunPlan, FIX_CALL_SHAPE, _buildMultiHypothesisPrompt };

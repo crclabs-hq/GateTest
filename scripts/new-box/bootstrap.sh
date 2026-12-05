@@ -246,10 +246,20 @@ pgsu -tAc "SELECT 1 FROM pg_database WHERE datname='${DB_NAME}'" | grep -q 1 \
 pgsu -c "REVOKE ALL ON DATABASE ${DB_NAME} FROM PUBLIC"
 pgsu -d "$DB_NAME" -c "REVOKE ALL ON SCHEMA public FROM PUBLIC"
 touch "$ENV_FILE"; chown "$APP_USER:$APP_USER" "$ENV_FILE"; chmod 600 "$ENV_FILE"
+# BEGIN database-url (tests/new-box-database-url.test.js runs this block)
+# The host must be named: Node's URL parser throws ERR_INVALID_URL on an empty
+# host with credentials (postgresql://role@/db), and db-driver.js then refuses
+# the URL. "localhost" plus ?host=<socket dir> makes pg-connection-string use
+# the unix socket (peer auth) while the URL still parses.
 if ! grep -qE '^[[:space:]]*DATABASE_URL=' "$ENV_FILE"; then
   # No password exists: peer authentication over the socket is the credential.
-  printf 'DATABASE_URL=postgresql://%s@/%s?host=%%2Fvar%%2Frun%%2Fpostgresql\n' "$DB_ROLE" "$DB_NAME" >> "$ENV_FILE"
+  printf 'DATABASE_URL=postgresql://%s@localhost/%s?host=%%2Fvar%%2Frun%%2Fpostgresql\n' "$DB_ROLE" "$DB_NAME" >> "$ENV_FILE"
+else
+  # Re-run on a box written by the old bootstrap: rewrite exactly that empty-host
+  # line in place; any other DATABASE_URL is left untouched.
+  sed -i.bak "s#^DATABASE_URL=postgresql://${DB_ROLE}@/${DB_NAME}?host=%2Fvar%2Frun%2Fpostgresql\$#DATABASE_URL=postgresql://${DB_ROLE}@localhost/${DB_NAME}?host=%2Fvar%2Frun%2Fpostgresql#" "$ENV_FILE" && rm -f "$ENV_FILE.bak"
 fi
+# END database-url
 # No Redis: nothing in the app speaks to one (queue and locks are Postgres).
 
 step "app: units, drop-ins, polkit rule, Caddy config, timers"
