@@ -251,7 +251,7 @@ describe('GT-3.12 part 2 — POST /api/v1/scan, Mode A (repo_url) and Mode B (fi
     const direct = exec.slice(exec.indexOf('export async function runScanDirect'), exec.indexOf('const GITLAB_URL_RE'));
     assert.match(direct, /const \{ modules, totalIssues, engineUsed, engineMeta \} = await runEngineForTier\(/);
     assert.match(direct, /engine: engineUsed,\s+engineMeta,/);
-    assert.match(direct, /deadlineMs: startTime \+ ENGINE_TIME_BUDGET_MS,/);
+    assert.match(direct, /deadlineMs: startTime \+ getHostedScanBudgetMs\(normalisedTier\),/);
   });
 
   it('the Mode B result reads partial / not checked when cut and full when not (the result shape runScanDirect now returns)', () => {

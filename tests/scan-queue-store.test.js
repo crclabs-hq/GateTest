@@ -908,8 +908,8 @@ describe('reclaimStuck', () => {
     // One definition: the threshold is the exported constant the admin
     // Overview's worker panel also judges by (admin-overview.ts), not a
     // literal only this statement knows.
-    assert.match(call.text, /started_at < NOW\(\) - make_interval\(mins => \?::int\)/);
-    assert.strictEqual(call.values[0], STUCK_RUNNING_MINUTES);
+    assert.match(call.text, /started_at < NOW\(\) - make_interval\(mins => COALESCE\(/);
+    assert.strictEqual(call.values[1], STUCK_RUNNING_MINUTES);
   });
 
   it('returns zero requeued and nothing dead-lettered when nothing was reclaimed', async () => {
@@ -962,7 +962,7 @@ describe('reclaimStuck', () => {
   async function reclaimedAt(ageMin) {
     const sql = makeFakeSql([[]]);
     await reclaimStuck(sql);
-    const [minutes] = sql.calls[0].values;
+    const [, minutes] = sql.calls[0].values;
     return ageMin > minutes;
   }
   const budgetMin = HOSTED_SCAN_BUDGET_MS / 60000;
