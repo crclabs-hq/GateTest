@@ -14,6 +14,7 @@ const { repoRelative } = require('./repo-path');
 const { isOwnGateTestRepo } = require('./repo-root');
 const { honoured } = require('./inline-markers');
 const { isIllustrationPath } = require('./scan-scope');
+const { safeReadTextFile, recordFileNotChecked } = require('./module-file-guard');
 
 const EXTS = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.py'];
 // A file that is itself an example (`config.example.js`, `settings.sample.py`) carries placeholders such as `changeme` by design.
@@ -43,9 +44,24 @@ function scanHardcodedCryptoKeys(mod, projectRoot, result) {
     const rel = repoRelative(projectRoot, file).replace(/\\/g, '/');
     if (scannerPath.test(rel) || mod._isTestPath(rel) || isIllustrationPath(rel.toLowerCase()) || EXAMPLE_BASENAME_RE.test(rel.slice(rel.lastIndexOf('/') + 1).toLowerCase())) continue;
     let text;
-    try { text = mod._read(file); } catch { continue; } // error-ok: an unreadable file is not a finding
-    const res = rel.endsWith('.py') ? analyzePythonCryptoKeys(text) : analyzeJsCryptoKeys(text, rel);
-    if (!res.ok) { unparsed.push(rel); continue; }
+    if (typeof mod._readSafe === 'function') {
+      text = mod._readSafe(file, rel, result);
+      if (text === null) continue;
+    } else {
+      const read = safeReadTextFile(file);
+      if (!read.ok) { recordFileNotChecked(result, 'security', rel, read); continue; }
+      text = read.content;
+    }
+    let res;
+    try {
+      res = rel.endsWith('.py') ? analyzePythonCryptoKeys(text) : analyzeJsCryptoKeys(text, rel);
+    } catch (err) {
+      if (typeof mod._recordNotChecked === 'function') mod._recordNotChecked(result, rel, err);
+      else recordFileNotChecked(result, 'security', rel, err);
+      continue;
+    }
+    if (!res.ok) unparsed.push(rel);
+    if (!res.findings || res.findings.length === 0) continue;
     const lines = text.split(/\r?\n/);
     const seen = new Set();
     for (const hit of res.findings) {
