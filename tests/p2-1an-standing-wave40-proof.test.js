@@ -119,11 +119,13 @@ describe('P2.1an Wave 40 — async-iteration & web-headers standing promotion an
 
   // control-pair: web-headers:cors-wildcard-with-credentials
   it('web-headers:cors-wildcard-with-credentials ignores comments/branches while flagging JS, _headers, netlify.toml, vercel.json wildcards', async () => {
-    const safe = await scanWith(WebHeadersModule, 'src/s.js', '// res.setHeader("Access-Control-Allow-Origin", "*");\n// res.setHeader("Access-Control-Allow-Credentials", "true");\n/** **Access-Control-Allow-Origin** **Access-Control-Allow-Credentials** true */\nif (ok(origin)) {\n  res.setHeader("Access-Control-Allow-Origin", origin);\n  res.setHeader("Access-Control-Allow-Credentials", "true");\n} else {\n  res.setHeader("Access-Control-Allow-Origin", "*");\n}\n');
+    const safe = await scanWith(WebHeadersModule, 'src/s.js', '// res.setHeader("Access-Control-Allow-Origin", "*");\n// res.setHeader("Access-Control-Allow-Credentials", "true");\n/** **Access-Control-Allow-Origin** **Access-Control-Allow-Credentials** true */\nres.setHeader("Access-Control-Allow-Origin", /* "*" */ origin); // Access-Control-Allow-Origin: *\nif (ok(origin)) {\n  res.setHeader("Access-Control-Allow-Origin", origin);\n  res.setHeader("Access-Control-Allow-Credentials", "true");\n} else {\n  res.setHeader("Access-Control-Allow-Origin", "*");\n}\n');
     assert.deepEqual(safe.filter((h) => h.ruleId === 'web-headers:cors-wildcard-with-credentials'), []);
+    const safePhp = await scanWith(WebHeadersModule, 'api.php', '<?php\n# header("Access-Control-Allow-Origin: *");\n// header("Access-Control-Allow-Credentials: true");\n');
+    assert.deepEqual(safePhp.filter((h) => h.ruleId === 'web-headers:cors-wildcard-with-credentials'), []);
     const safeHdr = await scanWith(WebHeadersModule, '_headers', '/*\n  # Access-Control-Allow-Origin: *\n  # Access-Control-Allow-Credentials: true\n');
     assert.deepEqual(safeHdr.filter((h) => h.ruleId === 'web-headers:cors-wildcard-with-credentials'), []);
-    const vulnJs = await scanWith(WebHeadersModule, 'server.js', 'res.setHeader("Access-Control-Allow-Origin", "*");\nres.setHeader("Access-Control-Allow-Credentials", "true");\n');
+    const vulnJs = await scanWith(WebHeadersModule, 'server.js', 'res.setHeader("Access-Control-Allow-Origin", "*");\nres.setHeader("X-Note", "something else");\nres.setHeader("Access-Control-Allow-Credentials", "true");\n');
     const vulnExpress = await scanWith(WebHeadersModule, 'express.js', 'app.use("/api/*", (req, res, next) => {\n  res.setHeader("Access-Control-Allow-Origin", "*");\n  res.setHeader("Access-Control-Allow-Credentials", "true");\n  next();\n});\n');
     const vulnHeaders = await scanWith(WebHeadersModule, '_headers', '/*\n  Access-Control-Allow-Origin: *\n  Access-Control-Allow-Credentials: true\n');
     const vulnNetlify = await scanWith(WebHeadersModule, 'netlify.toml', '[[headers]]\n  for = "/*"\n  [headers.values]\n    Access-Control-Allow-Origin = "*"\n    Access-Control-Allow-Credentials = "true"\n');

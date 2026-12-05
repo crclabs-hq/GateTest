@@ -65,49 +65,46 @@ const { CSP_UNSAFE_EVAL_TOKEN } = require('../core/reliability/url-prober');
 // One definition of directive-aware `unsafe-inline` classification (issue
 // #681 item 3), shared with src/scanners/server-scanner.js.
 const { classifyUnsafeInline } = require('../core/csp-analyzer');
+const { literalKindAt } = require('../core/source-strip');
 const { duplicateHeaderChecks } = require('./web-headers-duplicates');
 
 const ACAO_WILDCARD_RE = /\baccess-control-allow-origin["'\s:,\]=)]+(?:value["'\s:]+)?\*(?:["'\s;,)}]|$)/i;
 const ACAC_TRUE_RE = /\baccess-control-allow-credentials["'\s:,\]=)]+(?:value["'\s:]+)?true\b/i;
 const CORS_BRANCH_SEP_RE = /\belse\b|^\s*(?:case\b|default\s*:)|^\s*(?:router|app)\.\w+\s*\(|^\s*(?:export\s+)?(?:async\s+)?function\b|^\s*(?:location|server)\s+/i;
+const CORS_LINE_HINT_RE = /access-control-allow-(?:origin|credentials)|\bvalue["']?\s*:/i;
 const C_COMMENT_EXTS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.css', '.scss', '.less', '.go', '.php', '.java', '.kt', '.rs', '.cs', '.scala', '.c', '.cc', '.cpp', '.h', '.hpp', '.swift']);
 
-function _stripCorsComments(lines, file) {
+function _stripCorsLine(lines, maskedLines, i) {
+  const raw = lines[i];
+  const masked = maskedLines[i] || '';
+  if (masked === raw) return raw.trim() ? raw : '';
+  if (!masked.trim() && _isCommentLine(raw.trim())) return '';
+  if (!CORS_LINE_HINT_RE.test(raw)) return masked.trim() ? masked : '';
+  let out = '';
+  for (let j = 0; j < raw.length;) {
+    const start = j;
+    const same = masked[j] === raw[j];
+    while (j < raw.length && (masked[j] === raw[j]) === same) j += 1;
+    out += same || literalKindAt(lines, maskedLines, i, start) === 'string'
+      ? raw.slice(start, j)
+      : ' '.repeat(j - start);
+  }
+  return out.trim() ? out : '';
+}
+
+function _stripCorsComments(lines, file, maskedLines) {
   const ext = path.extname(file || '').toLowerCase();
-  if (!C_COMMENT_EXTS.has(ext)) {
+  if (!C_COMMENT_EXTS.has(ext) || !maskedLines) {
     return lines.map((l) => {
       const tr = l.trim();
       return !tr || (ext !== '.json' && tr.startsWith('#')) ? '' : l;
     });
   }
-  const cleaned = [];
-  let inBlock = false;
-  let quote = null;
-  for (const l of lines) {
-    if (quote !== '`') quote = null;
-    let out = '';
-    for (let j = 0; j < l.length; j += 1) {
-      const ch = l[j];
-      const next = l[j + 1];
-      if (inBlock) { if (ch === '*' && next === '/') { inBlock = false; j += 1; } continue; }
-      if (quote) {
-        out += ch;
-        if (ch === '\\' && j + 1 < l.length) { out += next; j += 1; } else if (ch === quote) quote = null;
-        continue;
-      }
-      if (ch === '/' && next === '*') { inBlock = true; j += 1; continue; }
-      if (ch === '/' && next === '/') break;
-      if (ch === '"' || ch === "'" || ch === '`') quote = ch;
-      out += ch;
-    }
-    const tr = out.trim();
-    cleaned.push(!tr || (ext === '.php' && tr.startsWith('#')) ? '' : out);
-  }
-  return cleaned;
+  return lines.map((_, i) => _stripCorsLine(lines, maskedLines, i));
 }
 
-function _findCorsWildcardWithCredentials(lines, file) {
-  const cleaned = _stripCorsComments(lines, file);
+function _findCorsWildcardWithCredentials(lines, file, maskedLines) {
+  const cleaned = _stripCorsComments(lines, file, maskedLines);
   const wLines = [];
   const cLines = [];
   for (let i = 0; i < cleaned.length; i += 1) {
@@ -476,7 +473,10 @@ class WebHeadersModule extends BaseModule {
     }
 
     // Pass 2: CORS wildcard + credentials co-occurrence (comment-free, same block)
-    const corsWildcardLine = _findCorsWildcardWithCredentials(lines, file);
+    const maskedLines = C_COMMENT_EXTS.has(path.extname(file).toLowerCase())
+      ? this._maskedLines(content, rel)
+      : null;
+    const corsWildcardLine = _findCorsWildcardWithCredentials(lines, file, maskedLines);
     if (corsWildcardLine !== null) {
       issues += this._flag(result, `web-headers:cors-wildcard-with-credentials:${rel}:${corsWildcardLine}`, {
         severity: 'error',
