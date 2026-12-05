@@ -46,12 +46,11 @@ const finalizeControls = (map) => Object.fromEntries(FRAMEWORKS.filter((fw) => m
 function readRegularFileNoFollow(filePath, maxBytes = MAX_FILE_BYTES) {
   if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return { ok: false, code: 'invalid-path', reason: 'Empty or invalid path' };
   const abs = path.resolve(filePath);
-  let lst;
-  try { lst = fs.lstatSync(abs); } catch (err) { return { ok: false, code: err && err.code === 'ENOENT' ? 'file-not-found' : 'file-unreadable', reason: `${err.code || err.message}: ${filePath}` }; }
-  if (lst.isSymbolicLink()) return { ok: false, code: 'symlink-refused', reason: `Symlink refused: ${filePath}` };
-  if (!lst.isFile()) return { ok: false, code: 'not-regular-file', reason: `Not a regular file: ${filePath}` };
   let fd;
-  try { fd = fs.openSync(abs, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) { return { ok: false, code: err && (err.code === 'ELOOP' || err.code === 'EMLINK') ? 'symlink-refused' : 'file-unreadable', reason: `${err.code || err.message}: ${filePath}` }; }
+  try { fd = fs.openSync(abs, fs.constants.O_RDONLY | O_NOFOLLOW); } catch (err) {
+    const code = err && err.code === 'ENOENT' ? 'file-not-found' : (err && (err.code === 'ELOOP' || err.code === 'EMLINK') ? 'symlink-refused' : 'file-unreadable');
+    return { ok: false, code, reason: `${err.code || err.message}: ${filePath}` };
+  }
   try {
     const st = fs.fstatSync(fd);
     if (!st.isFile()) return { ok: false, code: 'not-regular-file', reason: `Not a regular file: ${filePath}` };
