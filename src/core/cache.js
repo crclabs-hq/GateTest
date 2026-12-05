@@ -5,10 +5,11 @@
  * see src/core/report-paths.js).
  */
 
+const os = require('os');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('./repo-path');
-const { resolveMemoryRoot, artifactsDisabled } = require('./report-paths');
+const { resolveMemoryRoot, artifactsDisabled, hasExplicitReportDir, isReadOnlyError, isExistingDirUnwritable } = require('./report-paths');
 const crypto = require('crypto');
 
 class GateTestCache {
@@ -71,13 +72,15 @@ class GateTestCache {
   save() {
     if (artifactsDisabled()) return;
     const dir = path.dirname(this.cachePath);
-    if (!fs.existsSync(dir)) {
+    if (!hasExplicitReportDir() && isExistingDirUnwritable(dir, os.tmpdir())) return;
+    try {
       fs.mkdirSync(dir, { recursive: true });
+      this.cache.lastSaved = Date.now();
+      this.cache.version = '1.0';
+      fs.writeFileSync(this.cachePath, JSON.stringify(this.cache, null, 2));
+    } catch (err) {
+      if (hasExplicitReportDir() || !isReadOnlyError(err)) throw err; // error-ok: default cache write degrades on read-only fs
     }
-
-    this.cache.lastSaved = Date.now();
-    this.cache.version = '1.0';
-    fs.writeFileSync(this.cachePath, JSON.stringify(this.cache, null, 2));
   }
 
   /**

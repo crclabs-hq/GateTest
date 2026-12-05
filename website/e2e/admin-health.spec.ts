@@ -159,7 +159,7 @@ test.describe("proof 6: health and deploy truth", () => {
     await expect(git).toContainText("Failing");
     await expect(git.locator("button.gt-check-h")).toHaveAttribute("aria-expanded", "true");
     await expect(git).toContainText("How to fix");
-    await expect(git).toContainText("GLUECRON_API_TOKEN");
+    await expect(git).toContainText("MERJAX_API_TOKEN");
     expect(await git.evaluate((el) => getComputedStyle(el).boxShadow)).toMatch(/inset/);
     await expect(selfTest(page).locator(".gt-health-verdict")).toHaveAttribute("data-mark", "blocker");
     await expect(selfTest(page).locator(".gt-health-verdict")).toContainText("1 failing");

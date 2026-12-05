@@ -33,7 +33,7 @@ const {
   wouldBlockFinding,
   foldBlockingChecks,
 } = require('./confidence');
-const { notCheckedVerdict, noChecksVerdict } = require('./not-checked');
+const { notCheckedVerdict, noChecksVerdict, partialMarkers } = require('./not-checked');
 const _inlineMarkers = require('./inline-markers');
 const licensed = require('./licensed-modules');
 
@@ -1362,14 +1362,12 @@ class GateTestRunner extends EventEmitter {
 
     try {
       // Pass diff-mode context and shared single-pass caches to module
-      const moduleConfig = Object.create(this.config);
-      moduleConfig._runnerOptions = this.options;
-      moduleConfig._sourceCache = this._sourceCache;
-      moduleConfig._parseIndex = this._parseIndex;
-      moduleConfig._plannedModules = this._plannedModules;
-      moduleConfig._budgetDeferredModules = this._budgetDeferredModules;
-      // deployReadiness reads all prior results to compute the aggregate score
-      moduleConfig._allResults = this.results;
+      const moduleConfig = Object.assign(Object.create(this.config), {
+        _runnerOptions: this.options, _sourceCache: this._sourceCache,
+        _parseIndex: this._parseIndex, parseIndex: this._parseIndex,
+        _plannedModules: this._plannedModules, _budgetDeferredModules: this._budgetDeferredModules,
+        _allResults: this.results, // deployReadiness reads all prior results to compute the aggregate score
+      });
       // Incremental: pass file filter to normal modules (not alwaysRunList ones)
       if (this._incrementalMode && this._incrementalFileSet) {
         const incCfg = (this.config && this.config.config && this.config.config.incremental) || {};
@@ -1791,8 +1789,7 @@ class GateTestRunner extends EventEmitter {
     // are listed here too, so a green or warning-only module is never read as "everything checked" (Doctrine 1 and 6).
     const partialNotChecked = this.results
       .filter(r => r.status !== 'skipped' && r.crashed !== true)
-      .flatMap(r => (Array.isArray(r.checks) ? r.checks : [])
-        .filter(c => c && c.notChecked === true && c.partial === true && c.passed !== false)
+      .flatMap(r => partialMarkers(r.checks)
         .map(c => ({ module: r.module, reason: String(c.message || c.name), kind: 'partial' })));
     const skippedNotChecked = skipped.filter(r => r.skipKind === 'not_checked').map(r => ({ module: r.module, reason: String(r.error) })).concat(partialNotChecked);
 

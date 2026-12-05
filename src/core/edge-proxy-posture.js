@@ -9,7 +9,7 @@ const path = require('node:path');
 const PKG_VERSION = require('../../package.json').version;
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
-const { isExcludedDirAt } = require('./walk-excludes');
+const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
 const { stripPythonStringsAndComments } = require('./source-strip');
 
 const EDGE_PROXY_PREDICATE_TYPE = 'https://gatetest.io/schemas/edge-proxy-posture/v1';
@@ -22,7 +22,7 @@ const NEG_TLS10_RE = /^-tlsv?1(?:\.0)?$/i;
 const NEG_TLS11_RE = /^-tlsv?1\.1$/i;
 const TLS_RE = { nginx: /^ssl_protocols\s+([^;]+)/i, apache: /^SSLProtocol\s+(.+)$/i, caddy: /^protocols\s+(.+)$/i };
 const APACHE_HINT_RE = /(?:<VirtualHost\b|<Directory\b|^\s*(?:SSLProtocol|ServerTokens|Header|Options)\s+)/im;
-const NGINX_HINT_RE = /^\s*(?:ssl_protocols|server_tokens|proxy_pass|add_header|autoindex)\s+/im;
+const NGINX_HINT_RE = /^\s*(?:ssl_protocols|server_tokens|proxy_pass|add_header|autoindex|listen\s+\d|server_name\s+|location\s+\S+\s*\{|upstream\s+\S+\s*\{|server\s*\{)/im;
 
 const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const toPosix = (p) => String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
@@ -74,14 +74,17 @@ function recognizeKindByName(baseName) {
   const lower = baseName.toLowerCase();
   if (lower === 'caddyfile' || lower.startsWith('caddyfile.') || lower.endsWith('.caddy')) return 'caddy';
   if (lower === '.htaccess' || lower === 'httpd.conf' || lower === 'apache2.conf') return 'apache';
-  if (lower === 'nginx.conf' || lower.endsWith('.nginx')) return 'nginx';
+  if (lower === 'nginx.conf' || /^nginx.*\.conf$/.test(lower) || lower.endsWith('.nginx')) return 'nginx';
   return lower.endsWith('.conf') ? 'conf' : null;
 }
 
-function resolveKind(baseName, content) {
+function resolveKind(baseName, content, requireHintForGenericConf = false) {
   const byName = recognizeKindByName(baseName);
   if (byName !== 'conf') return byName || 'nginx';
-  return APACHE_HINT_RE.test(content) && !NGINX_HINT_RE.test(content) ? 'apache' : 'nginx';
+  const hasApache = APACHE_HINT_RE.test(content);
+  const hasNginx = NGINX_HINT_RE.test(content);
+  if (requireHintForGenericConf && !hasApache && !hasNginx) return null;
+  return hasApache && !hasNginx ? 'apache' : 'nginx';
 }
 
 function stripComment(line) {
@@ -274,13 +277,14 @@ function walkProxyDir(rootDir, auditedFiles, findings, notChecked) {
       const full = path.join(dir, ent.name);
       const rel = toPosix(path.relative(realRoot, full));
       if (ent.isSymbolicLink()) { if (recognizeKindByName(ent.name)) notChecked.push({ path: rel, reason: 'symlink-refused' }); continue; }
-      if (ent.isDirectory()) { if (!isExcludedDirAt(ancestors, ent.name)) visit(full, [...ancestors, ent.name]); continue; }
+      if (ent.isDirectory()) { if (!isExcludedDirAt(ancestors, ent.name) && !isAuditNonProdDir(ancestors, ent.name)) visit(full, [...ancestors, ent.name]); continue; }
       if (!ent.isFile() || !recognizeKindByName(ent.name)) continue;
       const read = readFileNoFollow(full);
       if (!read.ok) { notChecked.push({ path: rel, reason: read.reason }); continue; }
       const realFile = fs.realpathSync(full);
       if (!realFile.startsWith(rootPrefix) || realFile !== full) { notChecked.push({ path: rel, reason: 'symlink-refused' }); continue; }
-      const kind = resolveKind(ent.name, read.content);
+      const kind = resolveKind(ent.name, read.content, true);
+      if (!kind) continue;
       auditedFiles.push({ path: rel, kind, bytes: read.bytes, sha256: read.sha256 });
       findings.push(...analyzeProxyConfig(rel, kind, read.content));
     }
