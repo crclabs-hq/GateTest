@@ -7,8 +7,9 @@
  * The Wilson function, the thresholds and the protected-family list live here
  * and nowhere else; tests/rule-standing.test.js refuses a second copy.
  *
- * Stage 0 labelled; STAGE 1 (ADR-021, decided by the lead) ENFORCES, with a
- * grace period. `standingDecision` is the ONE function that turns a stamp
+ * Stage 0 labelled; STAGE 1 (ADR-021, decided by the lead) ENFORCES, and the
+ * grace period ended on 2026-11-29 (Craig): only a proven rule blocks.
+ * `standingDecision` is the ONE function that turns a stamp
  * into an effect (block / warn / not checked); the runner applies it once in
  * `addCheck`, so every reporter and the hosted verdict read the finding's
  * severity and need no second rule. Enforcement is on for a hosted scan, or
@@ -42,10 +43,11 @@ const MIN_JUDGED = 20;
 const PROVEN_BOUND = 0.95;
 const WARNING_BOUND = 0.8;
 
-// Stage 1 grace (ADR-021 section 4): GRACE_START + GRACE_DAYS (derived end date).
-const GRACE_START = '2026-11-18';
-const GRACE_DAYS = 60;
+// Stage 1 grace (ADR-021 §4) removed 2026-11-29 (Craig; ADR-034 §10 stage 7):
+// measured blocking precision 98/171 (0.573) / holdouts 81/163 (0.497). Unproven
+// rules are now advisory, never blocking (live-credential exception excepted).
 
+const LIVE_CREDENTIAL_LABEL = 'live credential — always blocks';
 const STANDINGS = Object.freeze(['proven', 'warning', 'unproven']);
 
 // Protected families, as module names (ADR-021 2.2), pinned against registry.js; floor is `warning`.
@@ -120,19 +122,6 @@ function protectedFamilyFor({ module, rule, cls }) {
     if (phrases.some((p) => spaced.includes(` ${p} `))) return family;
   }
   return protectedFamily(module);
-}
-
-/** The grace end date (YYYY-MM-DD, UTC): GRACE_START plus GRACE_DAYS. */
-function graceEnd() {
-  const d = new Date(`${GRACE_START}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + GRACE_DAYS);
-  return d.toISOString().slice(0, 10);
-}
-
-/** Is the grace period still running at `now` (a Date or epoch ms; default the clock)? */
-function graceActive(now = Date.now()) {
-  const t = now instanceof Date ? now.getTime() : Number(now);
-  return t < Date.parse(`${graceEnd()}T00:00:00Z`);
 }
 
 /** The family a module belongs to, or null. */
@@ -254,22 +243,24 @@ function hasEnoughEvidence(stamp) {
 /**
  * THE decision (ADR-021 Stage 1): what a finding's standing does to the gate.
  *   unchanged    not enforcing, or no stamp (ledger not checked): today's rule
- *   block        proven (bound >= 0.95), or unproven-for-lack-of-evidence under grace (`grace: true`, labelled)
- *   warn         0.80 <= bound < 0.95: a warning, never blocks
+ *   block        proven (bound >= 0.95), or a provider-shaped live credential outside a test tree (`opts.liveCredential`)
+ *   warn         0.80 <= bound < 0.95, or too little evidence to decide ("unproven — advisory until measured"): a warning, never blocks
  *   not-checked  bound < 0.80, or no control pair: reported as not checked with the reason
  * A protected family never reaches `not-checked`: computeStanding floors it at `warning`.
  * @param {object|null} stamp check.standing
- * @param {{enforce?:boolean, now?:Date|number}} [opts] `now` is injected so grace is testable
- * @returns {{effect:string, grace?:boolean, until?:string, label:string|null}}
+ * @param {{enforce?:boolean}} [opts]
+ * @returns {{effect:string, label:string|null}}
  */
 function standingDecision(stamp, opts = {}) {
   if (!opts.enforce || !stamp) return { effect: 'unchanged', label: null };
+  // Craig 2026-11-30 ("keep the live key exception", PR 10843): a provider-shaped LIVE credential outside a test
+  // tree blocks whatever its rule's standing. The caller decides liveness (src/core/live-credential-format.js).
+  if (opts.liveCredential === true) return { effect: 'block', label: LIVE_CREDENTIAL_LABEL };
   if (stamp.state === 'proven') return { effect: 'block', label: null };
-  if (!opts.noGrace && !hasEnoughEvidence(stamp) && graceActive(opts.now)) {
-    const until = graceEnd();
-    return { effect: 'block', grace: true, until, label: `unproven — blocking under grace until ${until}` };
-  }
   const detail = String(stamp.reason || '').replace(/^not yet proven: /, '');
+  if (!hasEnoughEvidence(stamp)) {
+    return { effect: 'warn', label: `unproven — advisory until measured (${detail})` };
+  }
   if (stamp.state === 'warning') return { effect: 'warn', label: `not blocking: unproven rule (${detail})` };
   return { effect: 'not-checked', label: `not checked: unproven rule (${detail})` };
 }
@@ -285,7 +276,7 @@ function applyStanding(check, opts = {}) {
   const d = standingDecision(check.standing, opts);
   if (d.effect === 'warn') check.severity = 'warning';
   else if (d.effect === 'not-checked') check.severity = 'info';
-  if (d.label) check.standingEffect = { effect: d.effect, label: d.label, ...(d.grace ? { grace: true, until: d.until } : {}) };
+  if (d.label) check.standingEffect = { effect: d.effect, label: d.label };
   return d.effect;
 }
 
@@ -585,7 +576,7 @@ function standingFor(ruleId, module, opts = {}) {
 
 /**
  * The one provenance line (ADR-021 2.4): which ledger stamped this report.
- * `enforcement` is 'shadow' or 'enforced'; under grace it names the end date.
+ * `enforcement` is 'shadow' or 'enforced'.
  */
 function provenanceLine(opts = {}) {
   const enforcement = opts.enforce ? 'enforced' : 'shadow';
@@ -599,13 +590,12 @@ function provenanceLine(opts = {}) {
     sha256: loaded.sha256,
     counts: l.counts,
     enforcement,
-    ...(opts.enforce ? { grace: { start: GRACE_START, until: graceEnd(), active: graceActive(opts.now) } } : {}),
   };
 }
 
 module.exports = {
-  Z, CLOPPER_PEARSON_ALPHA, MIN_JUDGED, PROVEN_BOUND, WARNING_BOUND, MAX_PER_REPO, MIN_DISTINCT_REPOS, minDistinctRepos, GRACE_START, GRACE_DAYS, STANDINGS,
-  FAMILY_CLASSES, FAMILY_RULE_TOKENS, protectedFamilyFor, graceEnd, graceActive, hasEnoughEvidence, standingDecision, applyStanding, enforcementOn, PROTECTED_FAMILIES, DEFAULT_LEDGER_PATH,
+  Z, CLOPPER_PEARSON_ALPHA, MIN_JUDGED, PROVEN_BOUND, WARNING_BOUND, MAX_PER_REPO, MIN_DISTINCT_REPOS, minDistinctRepos, STANDINGS, LIVE_CREDENTIAL_LABEL,
+  FAMILY_CLASSES, FAMILY_RULE_TOKENS, protectedFamilyFor, hasEnoughEvidence, standingDecision, applyStanding, enforcementOn, PROTECTED_FAMILIES, DEFAULT_LEDGER_PATH,
   wilsonLowerBound, clopperPearsonLowerBound, reconciledLowerBound, computeStanding, buildLedger, countStandings, actionableMetricsForRule, actionableSummary, protectedFamily, explain,
   loadLedger, standingFor, provenanceLine, _resetCache, _useLedger,
 };

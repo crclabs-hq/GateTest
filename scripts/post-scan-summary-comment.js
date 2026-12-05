@@ -79,24 +79,18 @@ const {
 // new, when it is silent, its footer. ONE definition, shared with the hosted
 // App (website/app/lib/github-callback.js).
 const {
-  VISIBILITY,
-  UNSCOPED_NOTE,
-  visibilityOf,
-  reportable,
-  planPublicComment,
-  cleanBody,
-  publicHeadline,
-  publicFooterLines,
-  publicView,
-  softeningLines,
-  softenedCleanBody,
+  VISIBILITY, UNSCOPED_NOTE, visibilityOf, reportable, planPublicComment, cleanBody,
+  publicHeadline, publicFooterLines, publicView, softeningLines, softenedCleanBody,
 } = require('../lib/public-pr-comment');
+const {
+  DEFAULT_MAX_COMMENT_ITEMS, isStyleNit, applyCommentBudget, decideCommentAction, formatOmittedSummary,
+} = require('../lib/pr-comment-budget');
 
 const USER_AGENT = 'GateTest-Scan-Summary/1.0';
 /** Shown inline; the rest of the listed findings fold into a <details>. */
 const INLINE_FINDINGS = 5;
-/** Never a wall: at most this many findings are listed at all. */
-const MAX_LISTED_FINDINGS = 20;
+/** Never a wall: shared hard item cap from lib/pr-comment-budget.js. */
+const MAX_LISTED_FINDINGS = DEFAULT_MAX_COMMENT_ITEMS;
 
 function log(...args) { console.log('[post-scan-summary]', ...args); }
 
@@ -153,39 +147,23 @@ function rankedFindings(report) {
 }
 
 function isListable(f) {
-  return Boolean(f) && !f.duplicateOf && (f.severity === 'error' || f.severity === 'warning');
+  return Boolean(f) && !f.duplicateOf && !isStyleNit(f) && (f.severity === 'error' || f.severity === 'warning');
 }
+function topFindings(report, limit = MAX_LISTED_FINDINGS) { return topOf(rankedFindings(report), limit); }
 
-function topFindings(report, limit = MAX_LISTED_FINDINGS) {
-  return topOf(rankedFindings(report), limit);
-}
-
-/** The listable findings of an explicit list, in its order, as the comment's records. */
+/** The listable findings of an explicit list, capped by the shared budget. */
 function topOf(list, limit = MAX_LISTED_FINDINGS) {
   const findings = [];
-  for (const f of list) {
-    if (!isListable(f)) continue;
+  for (const f of applyCommentBudget(list, { limit, newOnly: false, preserveOrder: true }).listed) {
     findings.push({
-      module: f.module,
-      severity: f.severity,
-      blocking: f.blocking === true,
-      message: f.message || f.rule || f.id,
-      file: f.file || null,
-      line: f.line || null,
-      // The Fifty, move 14: a model-judged finding is labelled on the PR
-      // comment so a reviewer doesn't weigh an AI opinion the same as a
-      // deterministic rule firing.
+      module: f.module, severity: f.severity, blocking: f.blocking === true,
+      message: f.message || f.rule || f.id, file: f.file || null, line: f.line || null,
       verdictSource: f.verdictSource || 'deterministic',
     });
-    if (findings.length >= limit) break;
   }
   return findings;
 }
-
-/** How many error/warning findings the report holds in all (duplicates out). */
-function countListable(report) {
-  return rankedFindings(report).filter(isListable).length;
-}
+function countListable(report) { return applyCommentBudget(rankedFindings(report), { newOnly: false }).totalActionable; }
 
 /** One finding, one line — shape and word carry the severity, never a hue. */
 function renderFindingLine(f) {
@@ -198,17 +176,18 @@ function renderFindingsSection(findings, total) {
   if (!Array.isArray(findings) || findings.length === 0) return [];
   const listed = findings.length;
   const all = typeof total === 'number' && total > listed ? total : listed;
+  const omitted = formatOmittedSummary(all - listed, listed);
   const inline = findings.slice(0, INLINE_FINDINGS);
   const lines = [`### What matters (${inline.length} of ${all}, blocking first)`, ''];
   for (const f of inline) lines.push(renderFindingLine(f));
   const folded = findings.slice(INLINE_FINDINGS);
   if (folded.length > 0) {
-    const unlisted = all > listed ? ` — ${all - listed} more in the full run` : '';
-    lines.push('', `<details><summary>${folded.length} more${unlisted}</summary>`, '');
+    lines.push('', `<details><summary>${folded.length} more${all > listed ? ` — ${all - listed} omitted` : ''}</summary>`, '');
     for (const f of folded) lines.push(renderFindingLine(f));
     lines.push('', '</details>');
-  } else if (all > listed) {
-    lines.push(`- *…${all - listed} more in the full run*`);
+    if (omitted) lines.push('', `_${omitted}_`);
+  } else if (omitted) {
+    lines.push(`- *${omitted}*`);
   }
   lines.push('');
   return lines;
@@ -533,9 +512,9 @@ function buildPublicSummary(report, { env, owner, repo }) {
       ? { action: 'post', body: softenedCleanBody({ note, marker: PR_COMMENT_MARKER }) }
       : { action: 'quiet', body: cleanBody(PR_COMMENT_MARKER) };
   }
-  const lines = [PR_COMMENT_MARKER, publicHeadline({ count: plan.findings.length, scopeKnown, blocking: gate === 'blocked' }), ''];
+  const lines = [PR_COMMENT_MARKER, publicHeadline({ count: plan.totalFindings, scopeKnown, blocking: gate === 'blocked' }), ''];
   if (!scopeKnown) lines.push(`> ${UNSCOPED_NOTE}`, '');
-  lines.push(...renderFindingsSection(topOf(merged), plan.findings.length));
+  lines.push(...renderFindingsSection(topOf(plan.findings, plan.cap), plan.totalFindings));
   lines.push(...renderRootCauseLines(report?.summary?.rootCause));
   const runUrl = ciRunUrl(env) || repoWebUrl(env, `${owner}/${repo}`);
   if (runUrl) lines.push(`[Full run](${runUrl})`);
@@ -581,7 +560,15 @@ async function main(_argv = [], deps = {}) {
   // job keeps today's comment whatever its event file says.
   const visibility = host === 'github' ? readVisibility(env) : VISIBILITY.NOT_CHECKED;
   const publicPlan = visibility === VISIBILITY.PUBLIC ? buildPublicSummary(report, { env, owner, repo }) : null;
-  const body = publicPlan ? publicPlan.body : buildSummaryBody(report, { env, owner, repo });
+  // opt-out-switch: suppresses clean-PR comments on private repos; public PRs are silent on clean by default
+  const silentClean = Boolean(publicPlan) || (env.GATETEST_SILENT_WHEN_CLEAN === '1' && gateOutcome(report) === 'passed');
+  const actionDecision = decideCommentAction({
+    actionableCount: publicPlan ? (publicPlan.action === 'post' ? 1 : 0) : countListable(report),
+    forcePost: !silentClean,
+  });
+  const body = publicPlan
+    ? publicPlan.body
+    : (!actionDecision.createIfMissing ? cleanBody(PR_COMMENT_MARKER) : buildSummaryBody(report, { env, owner, repo }));
   // Gluecron's comment routes hang off its server URL (lib/pr-comment.js
   // gluecronCommentPort spells the /api/v2 and /api/v3 paths); GitHub's off
   // the API base GITHUB_API_URL names.
@@ -590,7 +577,7 @@ async function main(_argv = [], deps = {}) {
   try {
     result = await postSummary({
       owner, repo, prNumber, body, host,
-      createIfMissing: !publicPlan || publicPlan.action === 'post',
+      createIfMissing: actionDecision.createIfMissing,
       request: (method, apiPath, payload) => githubRequest(fetchImpl, method, `${base}${apiPath}`, token, payload),
     });
   } catch (err) {
