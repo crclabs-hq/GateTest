@@ -273,6 +273,7 @@ function signSoc2Report(report, privateKeyPem, keyId) {
 }
 
 function verifySoc2Envelope(envelope, publicKeyPem, opts = {}) {
+  const safeOpts = opts || {};
   const fail = (reason, status = 'invalid') => ({ verified: false, ok: false, status, reason });
   if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return fail('DSSE envelope must be a JSON object');
   if (!publicKeyPem) return fail('Ed25519 public key PEM is required', 'not-checked');
@@ -285,12 +286,12 @@ function verifySoc2Envelope(envelope, publicKeyPem, opts = {}) {
   try {
     pubKey = crypto.createPublicKey(publicKeyPem);
     if (pubKey.asymmetricKeyType !== 'ed25519') return fail(`Expected ed25519 public key, got "${pubKey.asymmetricKeyType}"`);
-    expectedKeyId = opts.keyId || keyIdForPublicKey(pubKey);
+    expectedKeyId = safeOpts.keyId || keyIdForPublicKey(pubKey);
   } catch (err) {
     return fail(`Invalid public key PEM: ${err.message}`);
   }
   const pae = dssePae(envelope.payloadType, payloadBuf);
-  const candidates = opts.keyId
+  const candidates = safeOpts.keyId
     ? envelope.signatures.filter((s) => s && typeof s === 'object' && safeEqualText(s.keyid, expectedKeyId))
     : envelope.signatures;
   let matchedKeyId = null;
@@ -323,7 +324,7 @@ function verifySoc2Envelope(envelope, publicKeyPem, opts = {}) {
   if (!safeEqualText(pred.reportDigestSha256, expectedDigest)) return fail('Predicate reportDigestSha256 mismatch');
   const hasExceptions = Array.isArray(pred.exceptions) && pred.exceptions.length > 0;
   if (pred.verdict === 'EXCEPTION' && !hasExceptions) return fail('Predicate verdict EXCEPTION contradicts empty exceptions');
-  if (pred.verdict === 'EVIDENCED' && (hasExceptions || pred.criteria.some((c) => c.status !== 'EVIDENCED') || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0))) {
+  if (pred.verdict === 'EVIDENCED' && (hasExceptions || pred.criteria.some((c) => !c || c.status !== 'EVIDENCED') || (Array.isArray(pred.notChecked) && pred.notChecked.length > 0))) {
     return fail('Predicate verdict EVIDENCED contradicts criteria or notChecked coverage');
   }
   return {
@@ -369,7 +370,7 @@ function auditSoc2(opts = {}) {
 
   let verdict = 'PARTIAL';
   let exitCode = 0;
-  if (!repoRes.ok || (opts.policyManifest && !policyRes.ok)) {
+  if (!repoRes.ok || (opts.policyManifest && !policyRes.ok) || (opts.hostEvidence && !hostRes.ok) || (opts.scanJson && !scanRes.ok)) {
     verdict = 'NOT CHECKED';
     exitCode = 2;
   } else if (counts.exception > 0) {

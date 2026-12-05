@@ -40,12 +40,14 @@ const LOCKFILE_NAMES = new Set([
   'cargo.lock', 'go.sum', 'poetry.lock', 'uv.lock', 'gemfile.lock',
 ]);
 
-const WEAK_TLS_RE = /(?:^|[\s,:="'[])(?:SSLv[23]|TLSv1(?:\.[01])?|TLS_1_[01])(?:$|[\s,:="'\]+;])/i;
+const WEAK_TLS_RE = /(?:^|[\s,:="'[])(?:SSLv[23]|TLSv?1(?:\.[01])?|TLS_1_[01])(?:$|[\s,:="'\]+;])/i;
+const TLS_OFF_RE = /(?:^|\s)tls\s+off(?:$|[\s;#}])/i;
 const TLS_NEGATE_RE = /\b(?:disable|deny|reject|forbid|exclude|block|no)[_-]?(?:tls|ssl|protocols?)/i;
 const AUDIT_LOG_OFF_RE = /(?:["']?(?:audit[_-]?log(?:ging|s)?|auditLog(?:ging)?|auditEnabled)["']?\s*[:=]\s*["']?(?:false|off|disabled|none)["']?|\baccess_log\s+off\b)/i;
 const CHANGE_BYPASS_RE = /(?:["']?(?:skip[_-]?checks|bypass[_-]?review|bypass[_-]?branch[_-]?protection|allow[_-]?force[_-]?push)["']?\s*[:=]\s*["']?true["']?|["']?required[_-]?approving[_-]?review[_-]?count["']?\s*[:=]\s*0\b)/i;
 const SYSTEMD_HARDEN_RE = /^\s*(?:NoNewPrivileges|ProtectSystem|ProtectHome|PrivateTmp|DynamicUser|User|CapabilityBoundingSet|RestrictAddressFamilies|SystemCallFilter)\s*=/i;
-const TLS_POSITIVE_RE = /(?:ssl_protocols\s+[^\n]*TLSv1\.[23]|protocols\s+tls1\.[23]|tls\s+(?:internal|{\s*|[^\s#]+)|https?:\/\/|[a-z0-9.-]+\.(?:com|io|org|net|ai)\s*\{)/i;
+const TLS_POSITIVE_RE = /(?:ssl_protocols\s+[^\n]*TLSv1\.[23]|protocols\s+tls1\.[23]|tls\s+(?:internal|\{|(?!off(?:$|[\s;#}]))[^\s#]+)|https:\/\/|^\s*[a-z0-9.-]+\.(?:com|io|org|net|ai)\s*\{)/i;
+const PASS_MODULE_STATUSES = new Set(['passed', 'pass', 'ok']);
 
 const WORKFLOW_PREFIXES = Object.freeze([
   '.merjax/workflows/',
@@ -171,6 +173,7 @@ function inspectConfigLines(rel, content, matchedSignals, exceptions) {
   const lines = content.split(/\r?\n/);
   let hasSystemdHardening = false;
   let hasTlsPositive = false;
+  let hasTlsWeakOrOff = false;
   const isTls = matchedSignals.includes('tls-proxy-config');
   const isSystemd = matchedSignals.includes('systemd-hardening');
   const isWorkflowOrGov = matchedSignals.includes('ci-workflows') || matchedSignals.includes('codeowners') || rel.toLowerCase().endsWith('.yml') || rel.toLowerCase().endsWith('.yaml') || rel.toLowerCase().endsWith('.json');
@@ -179,10 +182,11 @@ function inspectConfigLines(rel, content, matchedSignals, exceptions) {
     const trimmed = raw.trim();
     if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//')) continue;
     const lineNo = i + 1;
-    if (isTls && WEAK_TLS_RE.test(raw) && !TLS_NEGATE_RE.test(raw)) {
-      exceptions.push({ ruleId: 'soc2-weak-tls-protocol', criteria: ['CC6.7', 'CC6.6'], file: rel, line: lineNo, message: 'Deprecated SSL/TLS protocol (SSLv2/SSLv3/TLS 1.0/1.1) configured in proxy/TLS file.' });
+    if (isTls && ((WEAK_TLS_RE.test(raw) && !TLS_NEGATE_RE.test(raw)) || TLS_OFF_RE.test(raw))) {
+      hasTlsWeakOrOff = true;
+      exceptions.push({ ruleId: 'soc2-weak-tls-protocol', criteria: ['CC6.7', 'CC6.6'], file: rel, line: lineNo, message: 'Deprecated SSL/TLS protocol (SSLv2/SSLv3/TLS 1.0/1.1) or disabled TLS (tls off) configured in proxy/TLS file.' });
     }
-    if (isTls && TLS_POSITIVE_RE.test(raw)) hasTlsPositive = true;
+    if (isTls && !TLS_OFF_RE.test(raw) && TLS_POSITIVE_RE.test(raw)) hasTlsPositive = true;
     if (isSystemd && SYSTEMD_HARDEN_RE.test(raw)) hasSystemdHardening = true;
     if ((isTls || isWorkflowOrGov || matchedSignals.includes('audit-logging')) && AUDIT_LOG_OFF_RE.test(raw)) {
       exceptions.push({ ruleId: 'soc2-audit-logging-disabled', criteria: ['CC7.1', 'CC4.1'], file: rel, line: lineNo, message: 'Audit or access logging is explicitly disabled in configuration.' });
@@ -191,7 +195,7 @@ function inspectConfigLines(rel, content, matchedSignals, exceptions) {
       exceptions.push({ ruleId: 'soc2-change-governance-bypass', criteria: ['CC8.1', 'CC5.2'], file: rel, line: lineNo, message: 'Change-governance configuration explicitly bypasses review, branch protection, or checks.' });
     }
   }
-  return { hasSystemdHardening, hasTlsPositive };
+  return { hasSystemdHardening, hasTlsPositive: hasTlsPositive && !hasTlsWeakOrOff };
 }
 
 function collectRepoEvidence(rootDir) {
@@ -341,9 +345,9 @@ function evaluatePolicyManifest(manifestPath, opts = {}) {
 }
 
 function ingestHostChecksObject(parsed, sourceLabel, evidence, exceptions, notChecked) {
-  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.checks)) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.checks)) {
     notChecked.push({ source: sourceLabel, path: sourceLabel, reason: 'host-evidence-missing-checks-array' });
-    return;
+    return false;
   }
   for (const ch of parsed.checks) {
     if (!ch || typeof ch !== 'object') continue;
@@ -361,21 +365,18 @@ function ingestHostChecksObject(parsed, sourceLabel, evidence, exceptions, notCh
       notChecked.push({ source: sourceLabel, path: ref, reason: String(ch.reason || `host-check-not-checked:${checkId}`) });
     }
   }
+  return true;
 }
 
 function collectHostEvidence(hostEvidenceOpt, repoRoot, opts = {}) {
-  const evidence = [];
-  const exceptions = [];
-  const notChecked = [];
-  if (!hostEvidenceOpt) return { mode: 'none', git: null, evidence, exceptions, notChecked };
+  const evidence = [], exceptions = [], notChecked = [];
+  if (!hostEvidenceOpt) return { ok: true, mode: 'none', git: null, fileSha256: null, evidence, exceptions, notChecked };
   if (hostEvidenceOpt === 'auto') {
     let gitInfo = null;
     if (repoRoot) {
       try {
         const gitOpts = { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], hosted: Boolean(opts.hosted) };
-        const head = gitSync(['rev-parse', 'HEAD'], gitOpts).trim();
-        const branch = gitSync(['rev-parse', '--abbrev-ref', 'HEAD'], gitOpts).trim();
-        gitInfo = { head, branch };
+        gitInfo = { head: gitSync(['rev-parse', 'HEAD'], gitOpts).trim(), branch: gitSync(['rev-parse', '--abbrev-ref', 'HEAD'], gitOpts).trim() };
       } catch (err) {
         notChecked.push({ source: 'host-evidence:auto', path: '.git', reason: `git-unavailable:${err && err.code ? err.code : 'not-a-git-repo'}` });
       }
@@ -383,73 +384,76 @@ function collectHostEvidence(hostEvidenceOpt, repoRoot, opts = {}) {
     const livePath = opts.liveAuditPath || DEFAULT_LIVE_AUDIT_PATH;
     const liveRes = readRegularFileNoFollow(livePath, MAX_FILE_BYTES);
     if (liveRes.ok) {
-      try {
-        ingestHostChecksObject(JSON.parse(liveRes.content), 'host-evidence:auto', evidence, exceptions, notChecked);
-      } catch (err) {
-        notChecked.push({ source: 'host-evidence:auto', path: livePath, reason: `invalid-json:${err.message}` });
-      }
+      try { ingestHostChecksObject(JSON.parse(liveRes.content), 'host-evidence:auto', evidence, exceptions, notChecked); }
+      catch (err) { notChecked.push({ source: 'host-evidence:auto', path: livePath, reason: `invalid-json:${err.message}` }); }
     } else {
       notChecked.push({ source: 'host-evidence:auto', path: livePath, reason: `live-host-audit-unavailable:${liveRes.reason}` });
     }
-    return { mode: 'auto', git: gitInfo, evidence, exceptions, notChecked };
+    return { ok: true, mode: 'auto', git: gitInfo, fileSha256: liveRes.ok ? liveRes.sha256 : null, evidence, exceptions, notChecked };
   }
-  if (PATH_TRAVERSAL_RE.test(String(hostEvidenceOpt))) {
-    notChecked.push({ source: 'host-evidence:file', path: String(hostEvidenceOpt), reason: 'path-traversal-refused' });
-    return { mode: 'file', git: null, evidence, exceptions, notChecked };
-  }
+  const fail = (reason, fileSha256 = null) => {
+    notChecked.push({ source: 'host-evidence:file', path: String(hostEvidenceOpt), reason });
+    return { ok: false, mode: 'file', git: null, fileSha256, evidence, exceptions, notChecked };
+  };
+  if (PATH_TRAVERSAL_RE.test(String(hostEvidenceOpt))) return fail('path-traversal-refused');
   const fileRes = readRegularFileNoFollow(hostEvidenceOpt, MAX_FILE_BYTES);
-  if (!fileRes.ok) {
-    notChecked.push({ source: 'host-evidence:file', path: String(hostEvidenceOpt), reason: fileRes.reason });
-    return { mode: 'file', git: null, evidence, exceptions, notChecked };
-  }
-  try {
-    const parsed = JSON.parse(fileRes.content);
-    ingestHostChecksObject(parsed, 'host-evidence:file', evidence, exceptions, notChecked);
-  } catch (err) {
-    notChecked.push({ source: 'host-evidence:file', path: String(hostEvidenceOpt), reason: `invalid-json:${err.message}` });
-  }
-  return { mode: 'file', git: null, fileSha256: fileRes.sha256, evidence, exceptions, notChecked };
+  if (!fileRes.ok) return fail(fileRes.reason);
+  let parsed;
+  try { parsed = JSON.parse(fileRes.content); } catch (err) { return fail(`invalid-json:${err.message}`, fileRes.sha256); }
+  const valid = ingestHostChecksObject(parsed, 'host-evidence:file', evidence, exceptions, notChecked);
+  return { ok: valid, mode: 'file', git: null, fileSha256: fileRes.sha256, evidence, exceptions, notChecked };
 }
 
 function isBlockingScanCheck(chk, threshold) {
-  if (!chk || chk.passed || chk.suppressed || chk.overriddenBy || chk.severity !== 'error' || chk.verdictSource === 'model') return false;
+  if (!chk || chk.passed || chk.suppressed || chk.overriddenBy || chk.verdictSource === 'model') return false;
+  const sev = typeof chk.severity === 'string' ? chk.severity.toLowerCase() : '';
+  if (sev !== 'error' && sev !== 'critical') return false;
   return (typeof chk.confidence === 'number' ? chk.confidence : 1.0) >= (typeof threshold === 'number' ? threshold : 0.7);
 }
 
 function ingestScanJson(scanJsonPath) {
-  const evidence = [];
-  const exceptions = [];
-  const notChecked = [];
-  if (!scanJsonPath) return { provided: false, evidence, exceptions, notChecked };
-  if (PATH_TRAVERSAL_RE.test(String(scanJsonPath))) {
-    notChecked.push({ source: 'scan-json', path: String(scanJsonPath), reason: 'path-traversal-refused' });
-    return { provided: true, evidence, exceptions, notChecked };
-  }
+  const evidence = [], exceptions = [], notChecked = [];
+  if (!scanJsonPath) return { ok: true, provided: false, fileSha256: null, evidence, exceptions, notChecked };
+  const fail = (reason, fileSha256 = null) => {
+    notChecked.push({ source: 'scan-json', path: String(scanJsonPath), reason });
+    return { ok: false, provided: true, fileSha256, evidence, exceptions, notChecked };
+  };
+  if (PATH_TRAVERSAL_RE.test(String(scanJsonPath))) return fail('path-traversal-refused');
   const readRes = readRegularFileNoFollow(scanJsonPath, 10 * 1024 * 1024);
-  if (!readRes.ok) {
-    notChecked.push({ source: 'scan-json', path: String(scanJsonPath), reason: readRes.reason });
-    return { provided: true, evidence, exceptions, notChecked };
-  }
+  if (!readRes.ok) return fail(readRes.reason);
   let summary;
-  try { summary = JSON.parse(readRes.content); } catch (err) {
-    notChecked.push({ source: 'scan-json', path: String(scanJsonPath), reason: `invalid-json:${err.message}` });
-    return { provided: true, evidence, exceptions, notChecked };
+  try { summary = JSON.parse(readRes.content); } catch (err) { return fail(`invalid-json:${err.message}`, readRes.sha256); }
+  if (!summary || typeof summary !== 'object' || Array.isArray(summary) || !Array.isArray(summary.results)) {
+    return fail('scan-json-missing-results-array', readRes.sha256);
   }
-  const results = Array.isArray(summary && summary.results) ? summary.results : null;
-  if (!results) {
-    notChecked.push({ source: 'scan-json', path: String(scanJsonPath), reason: 'scan-json-missing-results-array' });
-    return { provided: true, evidence, exceptions, notChecked };
-  }
+  const untrusted = [];
+  if (summary.nothingChecked) untrusted.push('nothingChecked');
+  if (summary.interrupted) untrusted.push('interrupted');
+  if (summary.budgetLimited) untrusted.push('budgetLimited');
+  if (summary.reportOnly) untrusted.push('reportOnly');
+  if (String(summary.gateStatus || '').trim().toUpperCase().replace(/[\s-]+/g, '_') === 'NOT_CHECKED') untrusted.push('gateStatus:NOT_CHECKED');
+  const summaryUntrusted = untrusted.length > 0;
+  if (summaryUntrusted) notChecked.push({ source: 'scan-json', path: String(scanJsonPath), reason: `scan-summary-untrusted:${untrusted.join(',')}` });
   const threshold = typeof summary.confidenceThreshold === 'number' ? summary.confidenceThreshold : undefined;
-  for (const modRes of results) {
-    if (!modRes || modRes.status === 'skipped' || !hasExplicitMapping(modRes.module)) continue;
-    const mapping = getComplianceMapping(modRes.module);
-    const validCriteria = mapping.soc2.filter((id) => Boolean(criterionById(id)));
-    if (validCriteria.length === 0) continue;
-    const blockingChecks = [];
-    for (const chk of modRes.checks || []) {
-      if (isBlockingScanCheck(chk, threshold)) blockingChecks.push(chk);
+  const baseName = toPosix(path.basename(scanJsonPath));
+  for (const modRes of summary.results) {
+    if (!modRes || typeof modRes !== 'object') {
+      notChecked.push({ source: 'scan-json', path: baseName, reason: 'scan-module-malformed' });
+      continue;
     }
+    if (!hasExplicitMapping(modRes.module)) continue;
+    const validCriteria = getComplianceMapping(modRes.module).soc2.filter((id) => Boolean(criterionById(id)));
+    if (validCriteria.length === 0) continue;
+    const modStatus = typeof modRes.status === 'string' ? modRes.status.trim().toLowerCase() : '';
+    const modPath = `${baseName}#${modRes.module}`;
+    if (!Array.isArray(modRes.checks)) {
+      const reason = modRes.checks === undefined && modStatus && !PASS_MODULE_STATUSES.has(modStatus)
+        ? `scan-module-incomplete:${modStatus}`
+        : 'scan-module-malformed-checks';
+      notChecked.push({ source: 'scan-json', path: modPath, reason });
+      continue;
+    }
+    const blockingChecks = modRes.checks.filter((chk) => isBlockingScanCheck(chk, threshold));
     if (blockingChecks.length > 0) {
       for (const chk of blockingChecks) {
         exceptions.push({
@@ -460,17 +464,14 @@ function ingestScanJson(scanJsonPath) {
           message: String(chk.message || chk.name || `Blocking finding from ${modRes.module}`),
         });
       }
-    } else {
-      evidence.push({
-        source: 'scan-json',
-        module: modRes.module,
-        path: toPosix(path.basename(scanJsonPath)),
-        criteria: validCriteria,
-        detail: `GateTest module "${modRes.module}" ran with 0 blocking findings`,
-      });
+    } else if (!PASS_MODULE_STATUSES.has(modStatus) || modRes.passed === false) {
+      const tag = modRes.passed === false ? 'passed-false' : (modStatus || 'missing-status');
+      notChecked.push({ source: 'scan-json', path: modPath, reason: `scan-module-incomplete:${tag}` });
+    } else if (!summaryUntrusted) {
+      evidence.push({ source: 'scan-json', module: modRes.module, path: baseName, criteria: validCriteria, detail: `GateTest module "${modRes.module}" ran with 0 blocking findings` });
     }
   }
-  return { provided: true, fileSha256: readRes.sha256, evidence, exceptions, notChecked };
+  return { ok: true, provided: true, fileSha256: readRes.sha256, evidence, exceptions, notChecked };
 }
 
 module.exports = {

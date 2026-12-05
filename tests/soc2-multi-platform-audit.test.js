@@ -11,9 +11,10 @@ const { generateAttestationKeypair } = require('../src/core/merge-attestation');
 const { MODULE_COMPLIANCE } = require('../src/core/compliance-mappings');
 const { TSC_SERIES, TSC_CRITERIA } = require('../src/core/soc2-tsc-catalog');
 const {
-  auditSoc2, renderSoc2Markdown, toSarif, verifySoc2Envelope, DISCLAIMER,
+  auditSoc2, renderSoc2Markdown, toSarif, signSoc2Report, verifySoc2Envelope, DISCLAIMER,
 } = require('../src/core/soc2-audit');
-const { sha256Hex } = require('../src/core/soc2-evidence');
+const { canonicalJson } = require('../src/core/report-provenance');
+const { sha256Hex, collectHostEvidence } = require('../src/core/soc2-evidence');
 
 const ROOT = path.resolve(__dirname, '..');
 const GATETEST_BIN = path.join(ROOT, 'bin', 'gatetest.js');
@@ -130,6 +131,25 @@ describe('anti-pass-from-silence & static control pairs', () => {
     assert.equal(sarif.version, '2.1.0');
     assert.ok(sarif.runs[0].results.length >= 3);
     assert.ok(sarif.runs[0].results.every((r) => r.level === 'error'));
+  });
+
+  it('CONTROL PAIR: Caddyfile http://, tls off, and protocols tls1.0/tls1.1 vs clean tls1.2/tls1.3', () => {
+    const mk = (caddy) => { const d = makeTempDir('gt-soc2-tls-'); writeTree(d, { 'infra/caddy/Caddyfile': caddy }); return auditSoc2({ dir: d, platform: 'tls-check', now: FIXED_NOW }); };
+    const rHttp = mk('http://plain.example.com {\n  reverse_proxy localhost:3000\n}\n');
+    assert.equal(rHttp.criteria.find((c) => c.id === 'CC6.7').status, 'NOT EVIDENCED');
+    assert.equal(rHttp.counts.exception, 0);
+    for (const badCaddy of ['app.example.com {\n  tls off\n}\n', 'app.example.com {\n  tls {\n    protocols tls1.0 tls1.1\n  }\n}\n']) {
+      const rBad = mk(badCaddy);
+      assert.equal(rBad.verdict, 'EXCEPTION');
+      assert.equal(rBad.exitCode, 1);
+      assert.equal(rBad.criteria.find((c) => c.id === 'CC6.7').status, 'EXCEPTION');
+      assert.equal(rBad.criteria.find((c) => c.id === 'CC6.7').evidenceCount, 0);
+      assert.ok(rBad.exceptions.some((e) => e.ruleId === 'soc2-weak-tls-protocol'));
+    }
+    const rClean = mk('app.example.com {\n  tls {\n    protocols tls1.2 tls1.3\n  }\n}\n');
+    assert.equal(rClean.exitCode, 0);
+    assert.equal(rClean.counts.exception, 0);
+    assert.equal(rClean.criteria.find((c) => c.id === 'CC6.7').status, 'EVIDENCED');
   });
 });
 
@@ -250,14 +270,38 @@ describe('host-evidence & scan-json control pairs', () => {
     assert.ok(report.notChecked.some((n) => n.reason.includes('systemd socket unavailable')));
   });
 
-  it('host-evidence auto and missing host-evidence file explicitly record NOT CHECKED (never silent pass)', () => {
+  it('host-evidence auto stays PARTIAL with fileSha256; missing/corrupt explicit host-evidence & scan-json fail closed (exit 2)', () => {
     const dir = makeRichRepo();
-    const missingLive = path.join(dir, 'no-such-live-audit.json');
-    const autoReport = auditSoc2({ dir, hostEvidence: 'auto', liveAuditPath: missingLive, now: FIXED_NOW });
-    assert.ok(autoReport.notChecked.some((n) => n.source === 'host-evidence:auto' && n.reason.includes('live-host-audit-unavailable')));
+    const tmp = makeTempDir('gt-soc2-failclosed-');
+    const missingLive = path.join(tmp, 'no-such-live-audit.json');
+    const autoMissing = auditSoc2({ dir, hostEvidence: 'auto', liveAuditPath: missingLive, now: FIXED_NOW });
+    assert.equal(autoMissing.exitCode, 0);
+    assert.equal(autoMissing.verdict, 'PARTIAL');
+    assert.ok(autoMissing.notChecked.some((n) => n.source === 'host-evidence:auto' && n.reason.includes('live-host-audit-unavailable')));
 
-    const missingFileReport = auditSoc2({ dir, hostEvidence: path.join(dir, 'absent-host.json'), now: FIXED_NOW });
-    assert.ok(missingFileReport.notChecked.some((n) => n.source === 'host-evidence:file' && n.reason.includes('ENOENT')));
+    const liveJson = JSON.stringify({ checks: [{ id: 'backup-freshness', criteria: ['A1.2'], status: 'passed' }] });
+    const liveFile = path.join(tmp, 'live.json');
+    fs.writeFileSync(liveFile, liveJson);
+    const liveHostRes = collectHostEvidence('auto', null, { liveAuditPath: liveFile });
+    assert.equal(liveHostRes.ok, true);
+    assert.equal(liveHostRes.fileSha256, sha256Hex(Buffer.from(liveJson, 'utf8')));
+
+    const corruptJson = path.join(tmp, 'corrupt.json');
+    fs.writeFileSync(corruptJson, '{not-json');
+    const badSchema = path.join(tmp, 'bad-schema.json');
+    fs.writeFileSync(badSchema, JSON.stringify({ ok: true }));
+    for (const hostPath of [path.join(tmp, 'absent-host.json'), corruptJson, badSchema, '../escape.json']) {
+      const r = auditSoc2({ dir, hostEvidence: hostPath, now: FIXED_NOW });
+      assert.equal(r.verdict, 'NOT CHECKED', `host-evidence ${hostPath} must fail closed`);
+      assert.equal(r.exitCode, 2, `host-evidence ${hostPath} must exit 2`);
+      assert.ok(r.notChecked.some((n) => n.source === 'host-evidence:file'));
+    }
+    for (const scanPath of [path.join(tmp, 'absent-scan.json'), corruptJson, badSchema, '../escape-scan.json']) {
+      const r = auditSoc2({ dir, scanJson: scanPath, now: FIXED_NOW });
+      assert.equal(r.verdict, 'NOT CHECKED', `scan-json ${scanPath} must fail closed`);
+      assert.equal(r.exitCode, 2, `scan-json ${scanPath} must exit 2`);
+      assert.ok(r.notChecked.some((n) => n.source === 'scan-json'));
+    }
   });
 
   it('policy-manifest baseDir refuses symlink escapes, missing dirs, and non-dir paths without crashing', () => {
@@ -328,6 +372,35 @@ describe('host-evidence & scan-json control pairs', () => {
     assert.equal(rBad.verdict, 'EXCEPTION');
     assert.equal(rBad.exitCode, 1);
     assert.equal(rBad.criteria.find((c) => c.id === 'CC6.1').status, 'EXCEPTION');
+
+    const critScan = path.join(path.dirname(cleanScan), 'crit.json');
+    fs.writeFileSync(critScan, JSON.stringify({
+      results: [{ module: 'secrets', status: 'failed', checks: [{ name: 'root-key', passed: false, severity: 'critical', confidence: 0.95, file: 'src/k.js', line: 3, message: 'Critical key' }] }],
+    }));
+    const rCrit = auditSoc2({ dir: emptyDir, scanJson: critScan, now: FIXED_NOW });
+    assert.equal(rCrit.verdict, 'EXCEPTION');
+    assert.equal(rCrit.exitCode, 1);
+    assert.equal(rCrit.criteria.find((c) => c.id === 'CC6.1').status, 'EXCEPTION');
+
+    const untrustedCases = [
+      { reportOnly: true, results: [{ module: 'secrets', status: 'passed', checks: [] }] },
+      { interrupted: true, results: [{ module: 'secrets', status: 'passed', checks: [] }] },
+      { budgetLimited: true, results: [{ module: 'secrets', status: 'passed', checks: [] }] },
+      { nothingChecked: true, results: [{ module: 'secrets', status: 'passed', checks: [] }] },
+      { gateStatus: 'NOT_CHECKED', results: [{ module: 'secrets', status: 'passed', checks: [] }] },
+      { results: [{ module: 'secrets', status: 'error', checks: [] }] },
+      { results: [{ module: 'secrets', status: 'skipped', checks: [] }] },
+      { results: [{ module: 'secrets', status: 'passed', passed: false, checks: [] }] },
+      { results: [{ module: 'secrets', status: 'passed', checks: {} }] },
+    ];
+    untrustedCases.forEach((payload, i) => {
+      const p = path.join(path.dirname(cleanScan), `untrusted-${i}.json`);
+      fs.writeFileSync(p, JSON.stringify(payload));
+      const r = auditSoc2({ dir: emptyDir, scanJson: p, now: FIXED_NOW });
+      assert.equal(r.criteria.find((c) => c.id === 'CC6.1').status, 'NOT EVIDENCED', `case ${i} must not evidence CC6.1`);
+      assert.equal(r.exitCode, 2, `case ${i} must exit 2 on emptyDir`);
+      assert.ok(r.notChecked.some((n) => n.source === 'scan-json'), `case ${i} must record notChecked`);
+    });
   });
 });
 
@@ -338,10 +411,16 @@ describe('Ed25519 DSSE signing, verification, and front-door CLI', () => {
     const other = generateAttestationKeypair();
     const report = auditSoc2({ dir, platform: 'signed-app', privateKeyPem: kp.privateKeyPem, now: FIXED_NOW });
     assert.ok(report.dsse && report.dsse.signatures.length === 1);
-    const okRes = verifySoc2Envelope(report.dsse, kp.publicKeyPem);
+    const okRes = verifySoc2Envelope(report.dsse, kp.publicKeyPem, null);
     assert.equal(okRes.verified, true);
     assert.equal(okRes.status, 'verified');
     assert.equal(okRes.platform, 'signed-app');
+
+    const nullCritReport = { ...report, verdict: 'EVIDENCED', criteria: [null], exceptions: [], notChecked: [] };
+    nullCritReport.reportDigestSha256 = sha256Hex(canonicalJson({ platform: report.platform, verdict: 'EVIDENCED', evidenceDigestSha256: report.evidenceDigestSha256, criteria: [null], exceptions: [], notChecked: [] }));
+    const badPredRes = verifySoc2Envelope(signSoc2Report(nullCritReport, kp.privateKeyPem), kp.publicKeyPem);
+    assert.equal(badPredRes.verified, false);
+    assert.match(badPredRes.reason, /contradicts criteria/);
 
     const wrongKey = verifySoc2Envelope(report.dsse, other.publicKeyPem);
     assert.equal(wrongKey.verified, false);
