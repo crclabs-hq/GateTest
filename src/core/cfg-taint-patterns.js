@@ -447,7 +447,7 @@ function extractAllowlistExitGuard(test, staticArrayVars) {
     return l && r && l.name === r.name ? l : null;
   }
   if (test.type === 'BinaryExpression' && (test.operator === '!==' || test.operator === '!=')) {
-    const neq = (id, lit) => (id?.type === 'Identifier' && lit?.type === 'Literal' && (typeof lit.value === 'string' || typeof lit.value === 'number') ? { name: id.name, sinks: new Set(ALL_SINKS) } : null);
+    const neq = (id, lit) => (id?.type === 'Identifier' && lit?.type === 'Literal' && (typeof lit.value === 'string' || (typeof lit.value === 'number' && test.operator === '!==')) ? { name: id.name, sinks: new Set(ALL_SINKS) } : null);
     return neq(test.left, test.right) || neq(test.right, test.left);
   }
   if (test.type === 'BinaryExpression') {

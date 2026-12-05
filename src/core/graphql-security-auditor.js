@@ -16,7 +16,8 @@ const GRAPHQL_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/schemas/graphql-securi
 const MAX_FILE_BYTES = 1024 * 1024, MAX_RECOMMENDED_DEPTH = 12, STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0, O_DIRECTORY = fs.constants.O_DIRECTORY || 0;
 const GRAPHQL_EXTS = new Set(['.graphql', '.gql']), CONFIG_NAMES = new Set(['graphql-config.json', 'graphql.config.json']);
-const AUTH_DIRECTIVES = new Set(['auth', 'requireauth', 'authorized', 'authenticated', 'hasrole', 'public']);
+const RESTRICTED_AUTH_DIRECTIVES = new Set(['auth', 'requireauth', 'authorized', 'authenticated', 'hasrole']);
+const AUTH_DIRECTIVES = new Set([...RESTRICTED_AUTH_DIRECTIVES, 'public']);
 const COST_DIRECTIVES = new Set(['cost', 'complexity', 'ratelimit']), LIST_BOUND_DIRECTIVES = new Set(['cost', 'complexity', 'ratelimit', 'hasmany', 'manytomany', 'connection']), PAGINATION_ARGS = new Set(['first', 'limit', 'pagesize', 'after', 'take', 'skip', 'offset', 'cursor', 'last', 'before', 'page', 'perpage', 'per_page', 'maxresults', 'nexttoken', 'pagination', 'paging']);
 const DEV_ENVIRONMENTS = new Set(['development', 'dev', 'local', 'test', 'testing']);
 const SENSITIVE_FIELDS = new Set(['password', 'passwordhash', 'passwd', 'secretkey', 'apisecret', 'privatekey', 'ssn', 'taxid', 'refreshtoken', 'cvv']);
@@ -177,7 +178,7 @@ function evaluateTypes(types, hasValidConfigLimits) {
       if (t.name === 'Mutation' && !mutationHasAuth && !f.directives.some((d) => AUTH_DIRECTIVES.has(d))) findings.push(makeFinding('api-health:graphql-unauthenticated-mutation', f.file, f.line, `Mutation.${f.name} lacks an authorization directive`));
       const normField = f.name.toLowerCase().replace(/_/g, '');
       const isSensitiveType = !NON_EXPOSURE_TYPE_RE.test(t.name) && !(normField === 'refreshtoken' && TOKEN_RESPONSE_TYPE_RE.test(t.name)) && (!f.baseType || SENSITIVE_VALUE_TYPES.has(f.baseType.toLowerCase()));
-      if (SENSITIVE_FIELDS.has(normField) && isSensitiveType && !f.directives.some((d) => HIDDEN_DIRECTIVES.has(d) || AUTH_DIRECTIVES.has(d))) findings.push(makeFinding('api-health:graphql-sensitive-field-exposure', f.file, f.line, `Output type ${t.name} exposes sensitive field "${f.name}"`));
+      if (SENSITIVE_FIELDS.has(normField) && isSensitiveType && !f.directives.some((d) => HIDDEN_DIRECTIVES.has(d) || RESTRICTED_AUTH_DIRECTIVES.has(d))) findings.push(makeFinding('api-health:graphql-sensitive-field-exposure', f.file, f.line, `Output type ${t.name} exposes sensitive field "${f.name}"`));
       if (f.isList && objNames.has(f.baseType) && canReach(f.baseType, t.name) && !f.args.some((a) => PAGINATION_ARGS.has(a.toLowerCase())) && !f.directives.some((d) => LIST_BOUND_DIRECTIVES.has(d))) findings.push(makeFinding('api-health:graphql-unbounded-cyclic-list', f.file, f.line, `Cyclic list ${t.name}.${f.name}: ${f.returnType} lacks pagination arguments or cost directives`));
     }
   }

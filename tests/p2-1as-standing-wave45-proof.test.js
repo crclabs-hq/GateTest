@@ -79,7 +79,7 @@ describe('P2.1as Wave 45 — edge reverse-proxy standing promotion & proxy/cron 
   it('web-headers:wildcard-cors-with-credentials respects multi-line block scope & real allowlists while flagging weak/wildcard origin checks', async () => {
     const safeRep = await withTempTree({
       'split.conf': 'server {\n  location /static {\n    add_header Access-Control-Allow-Origin *;\n  }\n  location /api {\n    add_header Access-Control-Allow-Origin https://app.example.invalid;\n    add_header Access-Control-Allow-Credentials true;\n  }\n}\n',
-      'allowlist.conf': 'server {\n  location /api {\n    if ($http_origin ~* "^https?://([a-z0-9-]+\\.)?app\\.example\\.invalid$") {\n      add_header Access-Control-Allow-Origin "$http_origin" always;\n      add_header Access-Control-Allow-Credentials true always;\n    }\n    if ($cors = "true") {\n      add_header Access-Control-Allow-Origin "$http_origin";\n      add_header Access-Control-Allow-Credentials true;\n    }\n    if ($cors_allowed) {\n      add_header Access-Control-Allow-Origin "$http_origin";\n      add_header Access-Control-Allow-Credentials true;\n    }\n  }\n}\n',
+      'allowlist.conf': 'server {\n  location /api {\n    if ($http_origin ~* "^https?://([a-z0-9-]+\\.)?app\\.example\\.invalid$") {\n      add_header Access-Control-Allow-Origin "$http_origin" always;\n      add_header Access-Control-Allow-Credentials true always;\n    }\n    if ($http_origin ~* "^https?://(app|admin)\\.example\\.invalid$") {\n      add_header Access-Control-Allow-Origin "$http_origin" always;\n      add_header Access-Control-Allow-Credentials true always;\n    }\n    if ($http_origin = "https://app.example.invalid") {\n      add_header Access-Control-Allow-Origin "$http_origin" always;\n      add_header Access-Control-Allow-Credentials true always;\n    }\n    if ($cors = "true") {\n      add_header Access-Control-Allow-Origin "$http_origin";\n      add_header Access-Control-Allow-Credentials true;\n    }\n    if ($cors_allowed) {\n      add_header Access-Control-Allow-Origin "$http_origin";\n      add_header Access-Control-Allow-Credentials true;\n    }\n  }\n}\n',
       '.htaccess': '<If "%{HTTP:Origin} =~ m#^https://app\\.example\\.invalid$#">\n  Header always set Access-Control-Allow-Origin "%{HTTP:Origin}"\n  Header always set Access-Control-Allow-Credentials "true"\n</If>\n',
     }, (d) => auditEdgeProxy(d));
     assert.equal(safeRep.auditedFiles.length, 3);
@@ -89,9 +89,16 @@ describe('P2.1as Wave 45 — edge reverse-proxy standing promotion & proxy/cron 
       'wild.conf': 'server {\n  location /api {\n    if ($request_method = OPTIONS) {\n      add_header Access-Control-Allow-Origin * always;\n      add_header Access-Control-Allow-Credentials true always;\n    }\n  }\n}\n',
       'reflect.conf': 'server {\n  location /api {\n    add_header Access-Control-Allow-Origin "$http_origin";\n    add_header Access-Control-Allow-Credentials true;\n  }\n}\n',
       'truthy.conf': ngxWeak('if ($http_origin)'), 'nonempty.conf': ngxWeak('if ($http_origin != "")'), 'wildcard-re.conf': ngxWeak('if ($http_origin ~* "^https?://.*$")'),
+      'prefix-wild.conf': ngxWeak('if ($http_origin ~* "https?://.*example\\.com")'),
+      'no-end-anchor.conf': ngxWeak('if ($http_origin ~* "^https?://example\\.com")'),
+      'unescaped-dot.conf': ngxWeak('if ($http_origin ~* "example.com")'),
       'httpd.conf': '<If "%{HTTP:Origin} != \'\'">\n  Header always set Access-Control-Allow-Origin "%{HTTP:Origin}"\n  Header always set Access-Control-Allow-Credentials "true"\n</If>\n',
     }, (d) => auditEdgeProxy(d).findings.filter((f) => f.ruleId === 'web-headers:wildcard-cors-with-credentials'));
-    assert.deepEqual(vuln.map((f) => f.file).sort(), ['httpd.conf', 'nonempty.conf', 'reflect.conf', 'truthy.conf', 'wild.conf', 'wildcard-re.conf']);
+    assert.deepEqual(vuln.map((f) => f.file).sort(), ['httpd.conf', 'no-end-anchor.conf', 'nonempty.conf', 'prefix-wild.conf', 'reflect.conf', 'truthy.conf', 'unescaped-dot.conf', 'wild.conf', 'wildcard-re.conf']);
+    const t0 = performance.now();
+    const redosRep = await withTempTree({ 'redos.conf': ngxWeak(`if ($http_origin ~* "^https://${'a'.repeat(100000)}!$")`) }, (d) => auditEdgeProxy(d));
+    assert.ok(performance.now() - t0 < 250, '100 KB hostile origin regex must stay linear-time (no ReDoS)');
+    assert.equal(redosRep.findings.filter((f) => f.ruleId === 'web-headers:wildcard-cors-with-credentials').length, 1);
   });
 
   it('cron-expression ignores i18n JSON schedule keys, English phrases, and YAML booleans while flagging invalid schedules', async () => {

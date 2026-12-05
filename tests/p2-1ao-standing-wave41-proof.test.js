@@ -81,12 +81,12 @@ describe('P2.1ao Wave 41 — GraphQL standing promotion & API/webhook real-world
   });
 
   // control-pair: api-health:graphql-sensitive-field-exposure
-  it('control pair: flags scalar credential fields on output types (including Order/PaymentOrder); clears PasswordState, OrderBy/SortOrder/Ordering, @hidden, Auth/Token refreshToken, and directive braces', async () => {
-    const bad = await withTempFiles({ 'schema.graphql': 'type User { id: ID! password: String! ssn: String }\ntype Order { cvv: String! ssn: String! }\ntype PaymentOrder { password: String! }\n' }, (dir) => auditGraphqlSecurity({ dir }));
-    assert.equal(bad.findings.filter((f) => f.ruleId === 'api-health:graphql-sensitive-field-exposure').length, 5);
+  it('control pair: flags scalar credential fields on output types (including @public and Order/PaymentOrder); clears @auth, PasswordState, OrderBy/SortOrder/Ordering, @hidden, Auth/Token refreshToken, and directive braces', async () => {
+    const bad = await withTempFiles({ 'schema.graphql': 'type User { id: ID! password: String! ssn: String }\ntype PublicUser { id: ID! password: String! @public ssn: String! @public }\ntype Order { cvv: String! ssn: String! }\ntype PaymentOrder { password: String! }\n' }, (dir) => auditGraphqlSecurity({ dir }));
+    assert.equal(bad.findings.filter((f) => f.ruleId === 'api-health:graphql-sensitive-field-exposure').length, 7);
     const cleanSdl = [
       'type Person @generate(query: { get: true, password: true }) { id: ID! name: String! }',
-      'type User { id: ID! password: PasswordState passwordHash: String! @hidden }',
+      'type User { id: ID! password: PasswordState passwordHash: String! @hidden ssn: String! @auth apiSecret: String! @requireAuth }',
       'type UserFilter { password: StringComparisonOperators }\ntype UserOrderBy { password: String }\ntype SortOrder { password: String }\ntype UserOrdering { password: String }',
       'type OAuthToken { accessToken: String! refreshToken: String! }',
     ].join('\n');

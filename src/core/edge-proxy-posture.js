@@ -118,16 +118,66 @@ function isDynamicUpstream(rawTarget) {
 const ORIGIN_FLAG_GUARD_RE = /^if\s*\(\s*\$(?:cors(?:_?(?:allow\w*|origin\w*|valid\w*|ok|enabled))?|allow\w*(?:origin|cors)\w*|origin\w*allow\w*)\b(?![^)]*=\s*["']?(?:0|false|no|off)["']?\s*\))/i;
 const NGINX_ORIGIN_CMP_RE = /^if\s*\(\s*\$http_origin\s*(=|~\*?)\s*(.+)\)\s*(?:\{|$)/i;
 const APACHE_ORIGIN_CMP_RE = /^<If\s+[^>]*%\{HTTP:Origin\}\s*(==|=~|in)\s*(.+?)\s*(?:&&|\|\||["']?\s*>)/i;
+const LITERAL_HOST_RE = /(?:(?<![a-z0-9-])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z]{2,}\b|\blocalhost\b|(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d))/i;
+const REGEX_HOST_RE = /(?:(?<![a-z0-9-])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\)?\\{1,2}\.(?:\(\?:?)?[a-z]{2,}\b|\blocalhost\b|(?<!\d)(?:\d{1,3}\\{1,2}\.){3}\d{1,3}(?!\d))/i;
+
+function unwrapRegexLiteral(raw) {
+  if (raw.length < 2) return raw;
+  const mPref = raw[0] === 'm' && '/#|!'.includes(raw[1]);
+  const delim = mPref ? raw[1] : ('/#|!'.includes(raw[0]) ? raw[0] : null);
+  const start = mPref ? 2 : 1;
+  if (!delim) return raw;
+  const last = raw.lastIndexOf(delim);
+  return last >= start && /^[a-z]*$/i.test(raw.slice(last + 1)) ? raw.slice(start, last).trim() : raw;
+}
+
+function splitTopLevelAlternation(pat) {
+  const parts = [];
+  let depth = 0, inClass = false, start = 0;
+  for (let i = 0; i < pat.length; i += 1) {
+    const ch = pat[i];
+    if (ch === '\\') { i += 1; continue; }
+    if (inClass) { if (ch === ']') inClass = false; continue; }
+    if (ch === '[') inClass = true;
+    else if (ch === '(') depth += 1;
+    else if (ch === ')' && depth > 0) depth -= 1;
+    else if (ch === '|' && depth === 0) { parts.push(pat.slice(start, i)); start = i + 1; }
+  }
+  parts.push(pat.slice(start));
+  return parts;
+}
+
+function stripCharClasses(pat) {
+  let out = '', inClass = false;
+  for (let i = 0; i < pat.length; i += 1) {
+    const ch = pat[i];
+    if (ch === '\\' && i + 1 < pat.length) { if (!inClass) out += ch + pat[i + 1]; i += 1; continue; }
+    if (inClass) { if (ch === ']') { inClass = false; out += ' '; } continue; }
+    if (ch === '[') inClass = true;
+    else out += ch;
+  }
+  return out;
+}
 
 function isOriginAllowlistGuard(clean) {
   if (ORIGIN_FLAG_GUARD_RE.test(clean)) return true;
   const m = NGINX_ORIGIN_CMP_RE.exec(clean) || APACHE_ORIGIN_CMP_RE.exec(clean);
   if (!m) return false;
-  const stripped = unquote(m[2]).replace(/^m?([/#|!])([\s\S]*)\1[a-z]*$/i, '$2').trim()
-    .replace(/\\\//g, '/').replace(/^\^+|\$+$/g, '').replace(/^(?:\(\?:?)?https?\??:\/\/\)?\??/i, '').trim()
-    .replace(/\[[^\]]*\]/g, ' ');
-  if (!stripped || /(?:^|[|(])\s*\(?\.[*+]\)?\s*(?:[|)]|$)/.test(stripped) || /(?<![\\/:])\.[*+]\s*\)?$/.test(stripped)) return false;
-  return /(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\)?\\{0,2}\.\(?[a-z]{2,}|\blocalhost\b|(?:\d{1,3}\\{0,2}\.){3}\d{1,3})/i.test(stripped);
+  const op = m[1].toLowerCase();
+  const raw = unquote(m[2]);
+  if (!raw || raw.length > 4096) return false;
+  if (op === '=' || op === '==' || op === 'in') return LITERAL_HOST_RE.test(raw);
+  const pat = unwrapRegexLiteral(raw);
+  if (!pat) return false;
+  for (const rawBranch of splitTopLevelAlternation(pat)) {
+    const branch = rawBranch.trim();
+    if (!branch.startsWith('^') || !branch.endsWith('$') || branch.endsWith('\\$')) return false;
+    const body = branch.slice(1, -1).replace(/\\\//g, '/').trim();
+    if (!body || /(?<!\\)\.[*+]|\]\s*[*+?]\s*[a-z0-9]/i.test(body)) return false;
+    const stripped = stripCharClasses(body).replace(/^(?:\(\?:?)?https?\??:\/\/\)?\??/i, '').trim();
+    if (!stripped || !REGEX_HOST_RE.test(stripped)) return false;
+  }
+  return true;
 }
 
 function analyzeProxyConfig(relPath, kind, content) {
