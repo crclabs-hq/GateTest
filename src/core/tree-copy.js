@@ -37,7 +37,7 @@ const SKIP = new Set(WALK_EXCLUDES.filter((n) => n !== 'node_modules'));
 
 /**
  * @param {string} projectRoot
- * @param {{prefix?:string, maxFiles?:number, maxBytes?:number}} [opts]
+ * @param {{prefix?:string, maxFiles?:number, maxBytes?:number, onCreated?:(dir:string)=>void}} [opts]
  * @returns {{dir:string, files:number, bytes:number, symlinked:string[]}|{error:string}}
  */
 function copyTreeForSandbox(projectRoot, opts = {}) {
@@ -46,6 +46,7 @@ function copyTreeForSandbox(projectRoot, opts = {}) {
   const root = path.resolve(projectRoot);
   let dir;
   try { dir = fs.mkdtempSync(path.join(os.tmpdir(), opts.prefix || 'gt-sandbox-')); } catch (err) { return { error: `cannot create a sandbox: ${err.message}` }; }
+  if (typeof opts.onCreated === 'function') opts.onCreated(dir);
   const stat = { files: 0, bytes: 0, symlinked: [] };
 
   const walk = (src, dst) => {
@@ -130,7 +131,7 @@ function initSandboxIndex(dir) {
 /** Best-effort removal; never throws. */
 function removeTree(dir) {
   if (!dir) return;
-  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); } catch { /* error-ok — a leftover temp dir is not a scan failure */ }
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* error-ok — a leftover temp dir is not a scan failure */ }
 }
 
 module.exports = { copyTreeForSandbox, initSandboxIndex, removeTree, MAX_FILES };
