@@ -91,6 +91,17 @@ function isPublic(tokens, scopes) {
   return isStr(tokens[0]) && PUBLIC_MATERIAL_RE.test(tokens[0].value);
 }
 
+/** Is this token run a documented public HMAC-Extract KDF salt literal (e.g. Telegram WebAppData)? */
+function isPublicHmacSalt(tokens) {
+  if (tokens.length === 0) return false;
+  if (tokens.every(isStr)) return PUBLIC_HMAC_SALT_RE.test(tokens.map((t) => t.value).join(''));
+  if (isStr(tokens[0]) && isP(tokens[1], '.') && tokens[2] && TEXT_METHODS.has(tokens[2].value)
+    && isP(tokens[3], '(') && matching(tokens, 3) === tokens.length - 1) {
+    return PUBLIC_HMAC_SALT_RE.test(tokens[0].value);
+  }
+  return false;
+}
+
 function sinkAt(tokens, i) {
   const t = tokens[i];
   if (t.type !== 'ident') return null;
@@ -164,7 +175,7 @@ function analyzePythonCryptoKeys(source) {
       const key = argAt(splitArgs(tk, sink.open + 1, close > 0 ? close : tk.length), sink.index, sink.kw);
       if (isLiteral(key, scopes)
         && !(sink.verify && isPublic(key, scopes))
-        && !(sink.label === 'hmac.new' && key.length > 0 && isStr(key[0]) && PUBLIC_HMAC_SALT_RE.test(key[0].value))) {
+        && !(sink.label === 'hmac.new' && isPublicHmacSalt(key))) {
         findings.push({ id: 'hardcoded-crypto-key', sink: sink.label, jwt: Boolean(sink.jwt), line: tk[i].line });
       }
     }

@@ -91,15 +91,29 @@ describe('P2.1u Wave 21 standing proof (security:hardcoded-crypto-key & terrafor
     const pySafe = analyzePythonCryptoKeys([
       'import hmac, hashlib, os',
       'secret = hmac.new(b"WebAppData", os.environ["BOT_TOKEN"].encode(), hashlib.sha256).digest()',
+      'secret2 = hmac.new("WebAppData".encode("utf-8"), bot_token, hashlib.sha256).digest()',
     ].join('\n'));
     assert.equal(pySafe.ok, true);
-    assert.equal(pySafe.findings.length, 0, 'Python Telegram WebAppData KDF salt must stay quiet');
+    assert.equal(pySafe.findings.length, 0, 'Python Telegram WebAppData KDF salt (bytes and .encode) must stay quiet');
 
     const pyBad = analyzePythonCryptoKeys([
-      'import hmac, hashlib',
+      'import hmac, hashlib, jwt',
+      'from Crypto.Cipher import AES',
       'sig = hmac.new(b"hardcoded-secret", msg, hashlib.sha256).hexdigest()',
+      'concat_sig = hmac.new(b"WebAppData" b"hardcoded-secret", msg, hashlib.sha256).hexdigest()',
+      'tok = jwt.encode({"sub": 1}, "WebAppData")',
+      'cipher = AES.new(b"WebAppData", AES.MODE_GCM)',
     ].join('\n'));
     assert.equal(pyBad.ok, true);
-    assert.equal(pyBad.findings.length, 1, 'Python hardcoded HMAC secret must still fire');
+    assert.equal(pyBad.findings.length, 4, 'Python hardcoded secret, adjacent-concat HMAC salt, and non-HMAC WebAppData sinks must fire');
+    assert.deepEqual(
+      pyBad.findings.map((f) => ({ id: f.id, sink: f.sink })),
+      [
+        { id: 'hardcoded-crypto-key', sink: 'hmac.new' },
+        { id: 'hardcoded-crypto-key', sink: 'hmac.new' },
+        { id: 'hardcoded-crypto-key', sink: 'jwt.encode' },
+        { id: 'hardcoded-crypto-key', sink: 'AES.new' },
+      ],
+    );
   });
 });
