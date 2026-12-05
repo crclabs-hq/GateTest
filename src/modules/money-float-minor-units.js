@@ -41,9 +41,10 @@ function isConversionConstant(n, start = 0) {
 
 // Linear O(n) Python float-cast assignment matcher replacing the cubic-backtracking
 // regex `(?::\s*[\w[\]., ]+)?\s*=\s*float\s*\(` (where `[\w[\]., ]+` overlapped `\s*`).
-const PY_TYPE_CH_RE = /[\w[\]., ]/;
+const PY_TYPE_CH_RE = /[\w[\]., \t]/;
 const PY_IDENT_TAIL_RE = /\b(?:self\.)?([A-Za-z_][\w]*)\s*$/;
-const PY_BLOCK_HEAD_RE = /(?:^|;)\s*(?:if|elif|else|for|while|with|try|except|finally|def|class|lambda)\b/;
+const PY_BLOCK_HEAD_RE = /(?:^|;)\s*(?:if|elif|else|for|while|with|try|except|finally|def|class|lambda|case)\b/;
+const PY_ANNOT_TARGET_RE = /^\s*(?:self\.)?[A-Za-z_][\w]*\s*$/;
 function matchPyAssignFloat(line) {
   if (!line || !line.includes('float')) return null;
   let pos = 0;
@@ -64,7 +65,9 @@ function matchPyAssignFloat(line) {
           while (scan > 0 && PY_TYPE_CH_RE.test(line[scan - 1])) scan -= 1;
           if (scan > 0 && line[scan - 1] === ':') {
             const beforeColon = line.slice(Math.max(0, scan - 128), scan - 1);
-            if (!PY_BLOCK_HEAD_RE.test(beforeColon)) headEnd = scan - 1;
+            const lastSep = Math.max(beforeColon.lastIndexOf(':'), beforeColon.lastIndexOf(';'));
+            const stmtHead = lastSep >= 0 ? beforeColon.slice(lastSep + 1) : beforeColon;
+            if (!PY_BLOCK_HEAD_RE.test(stmtHead) && PY_ANNOT_TARGET_RE.test(stmtHead)) headEnd = scan - 1;
           }
           const hit = PY_IDENT_TAIL_RE.exec(line.slice(Math.max(0, headEnd - 256), headEnd));
           if (hit) return hit;

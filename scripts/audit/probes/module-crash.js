@@ -20,7 +20,7 @@ const SQL = `
   SELECT m->>'name' AS module,
          COUNT(*)::int AS runs,
          COUNT(*) FILTER (
-           WHERE NULLIF(m->>'crashed', '') IS NOT NULL
+           WHERE ((jsonb_typeof(m->'crashed') = 'string' AND m->>'crashed' <> '') OR m->'crashed' = 'true'::jsonb)
               OR (
                 m->>'status' = 'failed'
                 AND COALESCE(CASE WHEN jsonb_typeof(m->'issues') = 'number' THEN (m->>'issues')::int END, 0) = 0

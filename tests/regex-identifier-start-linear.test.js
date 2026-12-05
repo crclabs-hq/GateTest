@@ -81,7 +81,7 @@ const CASES = [
   ['src/modules/retry-hygiene.js', '(?<![\\w$])\\$*[A-Za-z_][\\w$]*\\s*(?:\\+\\+|--)', 'i++ < max) break', 'i++ < max) log'],
   ['src/modules/retry-hygiene.js', '(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*(<=|<)', 'i < max', 'i > max'],
   ['src/modules/retry-hygiene.js', '(?<![\\w$])(?:(?:const|let|var)\\s+)?([A-Za-z_$]', 'const x = 5', 'x == 5'],
-  ['src/modules/money-float.js', '(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*(\\+=|-=', 'total += x', 'total = x', false, 302],
+  ['src/modules/money-float.js', '(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*(\\+=|-=', 'total += x', 'total = x', false, 'const JS_COMPOUND_ASSIGN_RE = '],
   ['src/modules/money-float.js', '(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*:\\s*(?:sql', 'total: count()', 'total: sum()'],
   ['src/modules/money-float.js', '(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*\\([^()]{0,400}\\)\\s*\\{', 'handler(a, b) {', 'handler(a, b);'],
   ['src/modules/money-float.js', '(?<![\\w$])(?:this|[A-Za-z_$][\\w$]*)\\.(', 'this.price = parseFloat(x)', 'this.price = 1'],

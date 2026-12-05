@@ -111,13 +111,100 @@ describe('module-crash', () => {
   it('SQL matches ModuleResultEnvelope schema: detects crashed stamps and does not misclassify failed findings (issue #31737)', async () => {
     let query = '';
     await run('module-crash', { sql: async (text) => { query = text; return []; } });
-    // CLI-engine crashes stamp `crashed` even when status is skipped/passed.
-    assert.match(query, /NULLIF\(m->>'crashed',\s*''\)\s*IS\s+NOT\s+NULL/i);
+    // CLI-engine crashes stamp `crashed` as non-empty string or boolean true; boolean false must NOT trigger.
+    assert.match(query, /jsonb_typeof\(m->'crashed'\)\s*=\s*'string'\s+AND\s+m->>'crashed'\s*<>\s*''/i);
+    assert.match(query, /m->'crashed'\s*=\s*'true'::jsonb/i);
+    assert.doesNotMatch(query, /NULLIF\(m->>'crashed'/i);
     // Legitimate failed verdicts carry numeric `issues` and array `findings` — never inverted.
     assert.match(query, /jsonb_typeof\(m->'issues'\)\s*=\s*'number'/i);
     assert.match(query, /jsonb_typeof\(m->'findings'\)\s*=\s*'array'/i);
     assert.doesNotMatch(query, /jsonb_typeof\(m->'findings'\)\s*=\s*'number'/i);
     assert.doesNotMatch(query, /jsonb_typeof\(m->'issues'\)\s*=\s*'array'/i);
+  });
+  it('FILTER predicate ignores crashed: false and counts crashed: "RangeError" / true under JSONB semantics', async () => {
+    const evalFilter = (sqlText, m) => {
+      const match = /FILTER\s*\(\s*WHERE\s+([\s\S]+?)\)\s*::int\s+AS\s+crashed/i.exec(sqlText);
+      assert.ok(match, 'expected FILTER (WHERE ...) clause in module-crash SQL');
+      const toks = match[1].match(/->>|->|::|<>|'[^']*'|-?\d+|[A-Za-z_]\w*|[(),=]/g) || [];
+      let p = 0;
+      const peek = () => toks[p];
+      const next = () => toks[p++];
+      const kw = (w) => peek() && peek().toUpperCase() === w;
+      const jType = (v) => (v === undefined ? undefined : v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v);
+      const jText = (v) => (v === undefined || v === null ? undefined : typeof v === 'string' ? v : typeof v === 'boolean' ? String(v) : typeof v === 'number' ? String(v) : JSON.stringify(v));
+      const parseOr = () => {
+        let a = parseAnd();
+        while (kw('OR')) { next(); const b = parseAnd(); a = (a === true || b === true) ? true : (a === false && b === false) ? false : undefined; }
+        return a;
+      };
+      const parseAnd = () => {
+        let a = parseCmp();
+        while (kw('AND')) { next(); const b = parseCmp(); a = (a === false || b === false) ? false : (a === true && b === true) ? true : undefined; }
+        return a;
+      };
+      const parseCmp = () => {
+        const a = parseAtom();
+        if (kw('IS')) { next(); const neg = kw('NOT') ? (next(), true) : false; next(); return neg ? a !== undefined : a === undefined; }
+        if (peek() === '=' || peek() === '<>') { const op = next(); const b = parseAtom(); return (a === undefined || b === undefined) ? undefined : (op === '=' ? a === b : a !== b); }
+        return a;
+      };
+      const parseAtom = () => {
+        let v;
+        if (peek() === '(') { next(); v = parseOr(); assert.equal(next(), ')'); }
+        else if (kw('CASE')) { next(); next(); const c = parseOr(); next(); const t = parseOr(); next(); v = c === true ? t : undefined; }
+        else if (peek().startsWith("'")) v = next().slice(1, -1);
+        else if (/^-?\d+$/.test(peek())) v = Number(next());
+        else {
+          const id = next();
+          if (peek() === '(') {
+            next(); const args = [];
+            if (peek() !== ')') { args.push(parseOr()); while (peek() === ',') { next(); args.push(parseOr()); } }
+            assert.equal(next(), ')');
+            const fn = id.toLowerCase();
+            if (fn === 'jsonb_typeof') v = jType(args[0]);
+            else if (fn === 'jsonb_array_length') v = args[0] === undefined ? undefined : args[0].length;
+            else if (fn === 'coalesce') v = args.find((x) => x !== undefined);
+            else if (fn === 'nullif') v = args[0] === undefined || args[0] === args[1] ? undefined : args[0];
+            else throw new Error(`unsupported fn: ${fn}`);
+          } else if (id === 'm' && (peek() === '->' || peek() === '->>')) {
+            const op = next(); const key = next().slice(1, -1);
+            const raw = Object.prototype.hasOwnProperty.call(m, key) ? m[key] : undefined;
+            v = op === '->' ? raw : jText(raw);
+          } else throw new Error(`unexpected token: ${id}`);
+        }
+        while (peek() === '::') {
+          next(); const ty = next().toLowerCase();
+          if (v !== undefined) v = ty === 'jsonb' ? JSON.parse(v) : ty === 'int' ? Number.parseInt(String(v), 10) : v;
+        }
+        return v;
+      };
+      const out = parseOr();
+      assert.equal(p, toks.length);
+      return out === true;
+    };
+    const runEnvs = (envs) => run('module-crash', {
+      sql: async (text) => [{ module: 'moneyFloat', runs: envs.length, crashed: envs.filter((e) => evalFilter(text, e)).length }],
+    });
+    const okRow = { name: 'moneyFloat', status: 'passed', crashed: false, issues: 0, findings: [] };
+    const healthy = await runEnvs([
+      ...Array.from({ length: 7 }, () => okRow),
+      { ...okRow, crashed: '' },
+      { ...okRow, crashed: null },
+      { name: 'moneyFloat', status: 'failed', crashed: false, issues: 2, findings: [{ id: 'a' }] },
+    ]);
+    assert.equal(healthy.state, 'ok');
+    const crashedStr = await runEnvs([
+      ...Array.from({ length: 7 }, () => okRow),
+      ...Array.from({ length: 3 }, () => ({ name: 'moneyFloat', status: 'skipped', crashed: 'RangeError', issues: 0, findings: [] })),
+    ]);
+    assert.equal(crashedStr.state, 'breach');
+    assert.equal(crashedStr.breaches[0].evidence.crashed, 3);
+    const crashedBool = await runEnvs([
+      ...Array.from({ length: 8 }, () => okRow),
+      ...Array.from({ length: 2 }, () => ({ name: 'moneyFloat', status: 'skipped', crashed: true, issues: 0, findings: [] })),
+    ]);
+    assert.equal(crashedBool.state, 'breach');
+    assert.equal(crashedBool.breaches[0].evidence.crashed, 2);
   });
 });
 

@@ -77,16 +77,25 @@ describe('money-float: KI 210 neutral-allowance deny list (GT-F.272)', () => {
 });
 
 describe('money-float: linear-time Python cast & ReDoS/backtracking hardening', () => {
-  it('POSITIVE & NEGATIVE control pair for matchPyAssignFloat', () => {
-    for (const line of [
-      'price = float(raw)',
-      'self.total = float(x)',
-      'price: float = float(raw)',
-      'self.amount: Optional[float] = float(raw)',
-      'if ok: price = float(raw)',
-    ]) {
+  it('POSITIVE & NEGATIVE control pair for matchPyAssignFloat', async () => {
+    const positives = [
+      ['price = float(raw)', 'price'],
+      ['self.total = float(x)', 'total'],
+      ['price: float = float(raw)', 'price'],
+      ['self.amount: Optional[float] = float(raw)', 'amount'],
+      ['if ok: price = float(raw)', 'price'],
+      ['if ok: price: float = float(raw)', 'price'],
+      ['if ok: self.price: Optional[float] = float(raw)', 'price'],
+      ['case x: price = float(raw)', 'price'],
+      ['case _: price: float = float(raw)', 'price'],
+      ['price:\tfloat = float(raw)', 'price'],
+      ['if ok: price:\tOptional[float] = float(raw)', 'price'],
+      ['if arr[1:2]: price = float(raw)', 'price'],
+    ];
+    for (const [line, expectedVar] of positives) {
       const m = matchPyAssignFloat(line);
       assert.ok(m, `expected match on: ${line}`);
+      assert.strictEqual(m[1], expectedVar, `expected variable "${expectedVar}" on: ${line}, got "${m[1]}"`);
     }
     for (const line of [
       'if price == float(raw):',
@@ -96,6 +105,15 @@ describe('money-float: linear-time Python cast & ReDoS/backtracking hardening', 
     ]) {
       assert.strictEqual(matchPyAssignFloat(line), null, `expected no match on: ${line}`);
     }
+    const { checks } = await scanFiles({
+      'src/edge.py': [
+        'if ok: price: float = float(raw)',
+        'case x: total = float(raw)',
+        'amount:\tfloat = float(raw)',
+      ].join('\n') + '\n',
+    });
+    const pyHits = checks.filter((c) => !c.passed && c.name.startsWith('money-float:py-float-cast:'));
+    assert.deepStrictEqual(pyHits.map((c) => c.variable), ['price', 'total', 'amount']);
   });
 
   it('isConversionConstant: rejects non-safe ints and composite non-constants without exponential blowup', () => {
