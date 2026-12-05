@@ -1,4 +1,4 @@
--- 0012 dead_repo_guard (audit 2026-11-30 A10): webhooks keep arriving from frozen or renamed repositories whose scans can
+-- 0013 dead_repo_guard (audit 2026-11-30 A10): webhooks keep arriving from frozen or renamed repositories whose scans can
 -- only fail "Cannot access repository". One row per (host, repository): the run of consecutive not-found / no-access
 -- failures, why the last one failed, and, once the run reaches the threshold (lib/dead-repo-guard.js), when webhook
 -- scans for that repository were suppressed. A successful scan, or a webhook carrying a different App installation
