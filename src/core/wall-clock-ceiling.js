@@ -217,4 +217,146 @@ function wallClockEvidence(line, removedLines) {
   return memberEvidence(text, removedLines);
 }
 
-module.exports = { TIGHT_CEILING_MS, CLOCK_READ_SOURCE, CLOCK_READ_RE, hasTightCeiling, wallClockEvidence };
+/** Node's `process.hrtime(t0)` with a non-empty argument returns an elapsed `[seconds, nanoseconds]` tuple. */
+const HRTIME_DIFF_RE = /\bprocess\.hrtime\s*\(\s*[^)\s][^)]*\)/;
+const WALL_DATE_RE = /\bDate\.now\s*\(|\bnew\s+Date\s*\(\s*\)/;
+const ASSERT_LINE_RE = /\b(?:expect|assert(?:\.\w+)*|should)\s*\(/;
+const BOUND_LINE_RE = /(?<![=<>!])[<>]=?(?![=>])|\bto(?:Be)?(?:Less|Greater)Than(?:OrEqual)?\b|\bis(?:Below|Above|AtLeast|AtMost)\b|\b(?:lessThan|greaterThan|below|above|within)\b/;
+const SIMPLE_ASSIGN_RE = /(?:^|[;{}])\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?![=>])\s*([^;\n}]+)/;
+const ARRAY_ASSIGN_RE = /(?:^|[;{}])\s*(?:(?:const|let|var)\s+)?\[([^\]]+)\]\s*=(?![=>])\s*([^;\n}]+)/;
+const PARAM_LIST_RE = /(?:function[^(]*|\b(?:async\s+)?)\(([^)]*)\)\s*(?:=>|\{)/g;
+const IDENT_ONLY_RE = /^[A-Za-z_$][\w$]*$/;
+
+const stripTemplates = (s) => String(s || '').replace(/`[^`]*`/g, ' ');
+
+function refsAny(expr, names) {
+  for (const name of names) {
+    if (new RegExp(`(?<![\\w$.])${esc(name)}(?![\\w$])(?!\\s*\\.\\s*(?!valueOf|toFixed)[A-Za-z_$])`).test(expr)) return true;
+  }
+  return false;
+}
+
+function isTimePointRhs(rhsNoTpl) {
+  const s = rhsNoTpl.trim();
+  if (!s || /^[{[]/.test(s) || /=>/.test(s) || /\bnew\s+Date\s*\(\s*[^)\s]/.test(s)) return false;
+  return CLOCK_READ_RE.test(s) && !HRTIME_DIFF_RE.test(s);
+}
+
+function hasInlineElapsed(expr, timePoints) {
+  if (HRTIME_DIFF_RE.test(expr)) return true;
+  const re = new RegExp(`(?:^|[^\\w$.])(${OPERAND})\\s*-\\s*(${OPERAND})(?![\\w$.(])`, 'g');
+  const isPt = (t) => {
+    const s = t.trim();
+    return (CLOCK_READ_RE.test(s) && !HRTIME_DIFF_RE.test(s)) || timePoints.has(s);
+  };
+  for (const m of expr.matchAll(re)) {
+    if (isPt(m[1]) && isPt(m[2])) return true;
+  }
+  return false;
+}
+
+function isDerivedElapsedRhs(rhs, rhsNoTpl, elapsedVars) {
+  if (elapsedVars.size === 0 || /`/.test(rhs) || /=>/.test(rhsNoTpl)) return false;
+  const s = rhsNoTpl.trim();
+  if (!s || /^[{[]/.test(s) || /[=!<>]=?|&&|\|\|/.test(s)) return false;
+  return refsAny(s, elapsedVars);
+}
+
+/**
+ * Scan masked lines of a test file (with no fake timers) for `flaky-tests:real-clock` findings.
+ * Tight elapsed-budget ceilings (`< TIGHT_CEILING_MS`) are reported at the assertion line itself
+ * (covering `Date.now()`, `performance.now()`, `process.hrtime.bigint()`, and `process.hrtime(t0)`
+ * tuple/destructured/derived forms) without flagging start-timestamp declarations; wall-date value
+ * assertions (non-budget) keep firing on their clock-read line.
+ */
+function analyzeRealClock(masked) {
+  const timePoints = new Set();
+  const elapsedVars = new Set();
+  const elapsedAssignLines = new Set();
+  const budgetAssertionLines = new Set();
+  const findings = [];
+
+  for (let i = 0; i < masked.length; i += 1) {
+    const code = masked[i] || '';
+    if (!code.trim()) continue;
+    const noTpl = stripTemplates(code);
+
+    for (const pm of noTpl.matchAll(PARAM_LIST_RE)) {
+      for (const raw of pm[1].split(',')) {
+        const id = raw.replace(/=.*$/, '').replace(/^\.\.\./, '').trim();
+        if (IDENT_ONLY_RE.test(id)) { timePoints.delete(id); elapsedVars.delete(id); }
+      }
+    }
+
+    const rawStmts = code.split(';');
+    const cleanStmts = noTpl.split(';');
+    for (let s = 0; s < cleanStmts.length; s += 1) {
+      const stmt = cleanStmts[s];
+      const rawStmt = rawStmts[s] || stmt;
+      const arr = ARRAY_ASSIGN_RE.exec(stmt);
+      if (arr) {
+        const isHr = HRTIME_DIFF_RE.test(arr[2]);
+        for (const part of arr[1].split(',')) {
+          const id = part.trim();
+          if (!IDENT_ONLY_RE.test(id)) continue;
+          timePoints.delete(id);
+          if (isHr) elapsedVars.add(id); else elapsedVars.delete(id);
+        }
+        continue;
+      }
+      const asg = SIMPLE_ASSIGN_RE.exec(stmt);
+      if (!asg) continue;
+      const id = asg[1];
+      const rhsNoTpl = asg[2];
+      const rawAsg = SIMPLE_ASSIGN_RE.exec(rawStmt);
+      const rhsRaw = rawAsg ? rawAsg[2] : rhsNoTpl;
+      if (hasInlineElapsed(rhsNoTpl, timePoints) || isDerivedElapsedRhs(rhsRaw, rhsNoTpl, elapsedVars)) {
+        elapsedVars.add(id);
+        elapsedAssignLines.add(i);
+        timePoints.delete(id);
+      } else if (isTimePointRhs(rhsNoTpl)) {
+        timePoints.add(id);
+        elapsedVars.delete(id);
+      } else {
+        timePoints.delete(id);
+        elapsedVars.delete(id);
+      }
+    }
+
+    if (ASSERT_LINE_RE.test(code)) {
+      const isBudget = BOUND_LINE_RE.test(noTpl)
+        && (hasInlineElapsed(noTpl, timePoints) || (elapsedVars.size > 0 && refsAny(noTpl, elapsedVars)));
+      if (isBudget) {
+        budgetAssertionLines.add(i);
+        if (hasTightCeiling(noTpl)) findings.push({ line: i + 1, tight: true });
+      } else if (WALL_DATE_RE.test(code)) {
+        findings.push({ line: i + 1, tight: false });
+      }
+    }
+  }
+
+  // Pass 2: wall-date variables asserted by value (never as an elapsed budget).
+  for (let i = 0; i < masked.length; i += 1) {
+    const code = masked[i] || '';
+    if (!WALL_DATE_RE.test(code) || ASSERT_LINE_RE.test(code)) continue;
+    const assign = code.match(new RegExp(`(?:const|let|var)\\s+(${NAME})\\s*=[^;]*${CLOCK_READ_SOURCE}`));
+    if (!assign) continue;
+    const v = esc(assign[1]);
+    const useRe = new RegExp(`\\b(?:expect|assert(?:\\.\\w+)*|should)\\s*\\(?[^;\\n]*\\b${v}\\b`);
+    const rebindRe = new RegExp(`(?:\\b(?:const|let|var)\\s+${v}\\b|(?<![\\w$.])${v}\\s*=(?![=>]))`);
+    const isElapsedAssign = elapsedAssignLines.has(i);
+    for (let k = i + 1; k < masked.length; k += 1) {
+      const lk = masked[k] || '';
+      if (rebindRe.test(lk)) break;
+      if (!useRe.test(isElapsedAssign ? stripTemplates(lk) : lk)) continue;
+      if (budgetAssertionLines.has(k)) continue;
+      findings.push({ line: i + 1, tight: false });
+      break;
+    }
+  }
+
+  findings.sort((a, b) => a.line - b.line);
+  return findings;
+}
+
+module.exports = { TIGHT_CEILING_MS, CLOCK_READ_SOURCE, CLOCK_READ_RE, HRTIME_DIFF_RE, hasTightCeiling, wallClockEvidence, analyzeRealClock };

@@ -15,6 +15,7 @@ const { reproduceHint } = require('../core/ci-run-url');
 const { ruleKeyOf } = require('../core/finding-registry');
 const { OFFLINE_NOTE } = require('../core/offline');
 const { budgetBannerLines, modulesLine, emptyScanVerdictLine, licensedNotRunSentence } = require('../core/gate-status');
+const { formatStandingLines } = require('../core/standing-summary-line');
 const { configIgnoredLine } = require('../core/config-keys');
 const { NEEDS_HISTORY } = require('../core/history-checks');
 const _noiseRemote = require('../core/noise-remote');
@@ -364,18 +365,9 @@ class ConsoleReporter {
     if (summary.demotedRuleCount > 0) {
       console.log(`${COLORS.dim}  ${summary.demotedRuleCount} rule(s) demoted by field silence data (see /noise)${COLORS.reset}`);
     }
-    // ADR-021 Stage 1 — never silent about what rule standing did.
-    const st = summary.standing;
-    if (st && st.enforced) {
-      if (st.blockingUnderGrace > 0) {
-        console.log(`${COLORS.yellow}  ${st.blockingUnderGrace} finding(s) from unproven rules: blocking under grace until ${st.graceUntil}${COLORS.reset}`);
-      }
-      if (st.notBlockingWarning > 0) {
-        console.log(`${COLORS.dim}  ${st.notBlockingWarning} finding(s) from unproven rules reported as warnings, not blocking${COLORS.reset}`);
-      }
-      if (st.notChecked > 0) {
-        console.log(`${COLORS.dim}  ${st.notChecked} finding(s) from rules below the precision bar: not checked, not blocking${COLORS.reset}`);
-      }
+    // ADR-021 / GT-F.310 — never silent about rule standing (enforced or not).
+    for (const s of formatStandingLines(summary.standing)) {
+      console.log(`${COLORS[s.tone] || COLORS.dim}  ${s.text}${COLORS.reset}`);
     }
     if (summary.pathFilter) {
       const pf = summary.pathFilter;

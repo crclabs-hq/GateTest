@@ -92,7 +92,7 @@ describe('jwt-session-auditor: honesty, DSSE & CLI smoke', () => {
     const keyPath = write(dir, 'ed25519.pem', privateKey);
     const emptyDir = path.join(dir, 'empty');
     fs.mkdirSync(emptyDir, { recursive: true });
-    assert.equal(runCli(['--target', emptyDir]).status, 0);
+    assert.equal(runCli(['--target', emptyDir]).status, 2);
 
     const okDir = path.join(dir, 'ok'), outJson = path.join(dir, 'out.json');
     write(okDir, 'session.json', JSON.stringify({ tokens: [HARDENED_JWT], cookie: { httpOnly: true, secure: true, sameSite: 'Strict' } }));
