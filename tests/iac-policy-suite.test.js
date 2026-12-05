@@ -78,8 +78,8 @@ describe('Sovereign IaC Policy Suite — multi-domain controls & DSSE attestatio
       + 'resource "aws_neptune_cluster" "g" { storage_encrypted = false\n iam_database_authentication_enabled = true }\n';
     writeFiles(dir, { 'tf/sg.tf': multiTf, 'k8s/pod.yaml': VULN_K8S, 'sql/rls.sql': VULN_SQL });
 
-    // Unproven by default (website/app/data/rule-standing.json): ADVISORY, 0 blocking
-    const adv = auditIacDirectory(dir);
+    // Empty unproven ledger: ADVISORY, 0 blocking across all 3 domains
+    const adv = auditIacDirectory(dir, { ledger: { rules: [] } });
     assert.equal(adv.verdict, 'ADVISORY');
     assert.equal(adv.summary.blocked, 0);
     assert.equal(adv.domains.terraform.verdict, 'ADVISORY');
@@ -94,6 +94,12 @@ describe('Sovereign IaC Policy Suite — multi-domain controls & DSSE attestatio
     assert.ok(rules.has('iac-k8s-privileged-container'));
     assert.ok(rules.has('sql-rls-permissive-policy'));
     assert.ok(rules.has('sql-public-or-anon-grant-all'));
+
+    // Live committed rule-standing.json: proven terraform:gcp-storage-public-iam blocks Terraform
+    const live = auditIacDirectory(dir);
+    assert.equal(live.verdict, 'BLOCKED');
+    assert.equal(live.domains.terraform.verdict, 'BLOCKED');
+    assert.equal(live.domains.sqlRls.verdict, 'ADVISORY');
 
     // Proven in ledger: BLOCKED across all 3 domains
     const blocked = auditIacDirectory(dir, { ledger: PROVEN_IAC_LEDGER });
