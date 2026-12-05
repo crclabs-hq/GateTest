@@ -78,13 +78,18 @@ describe('Sovereign IaC Policy Suite — multi-domain controls & DSSE attestatio
       + 'resource "aws_neptune_cluster" "g" { storage_encrypted = false\n iam_database_authentication_enabled = true }\n';
     writeFiles(dir, { 'tf/sg.tf': multiTf, 'k8s/pod.yaml': VULN_K8S, 'sql/rls.sql': VULN_SQL });
 
-    // Unproven by default (website/app/data/rule-standing.json): ADVISORY, 0 blocking
+    // Default ledger (website/app/data/rule-standing.json): terraform:azure-nsg-open-admin
+    // earned proven standing in P2.1d Wave 4 (82/82 across 40 repos) -> BLOCKED (1);
+    // unproven domains (kubernetes, sqlRls) remain ADVISORY, and an empty ledger is ADVISORY everywhere.
     const adv = auditIacDirectory(dir);
-    assert.equal(adv.verdict, 'ADVISORY');
-    assert.equal(adv.summary.blocked, 0);
-    assert.equal(adv.domains.terraform.verdict, 'ADVISORY');
+    assert.equal(adv.verdict, 'BLOCKED');
+    assert.equal(adv.summary.blocked, 1);
+    assert.equal(adv.domains.terraform.verdict, 'BLOCKED');
     assert.equal(adv.domains.kubernetes.verdict, 'ADVISORY');
     assert.equal(adv.domains.sqlRls.verdict, 'ADVISORY');
+    const unprovenAll = auditIacDirectory(dir, { ledger: { rules: [] } });
+    assert.equal(unprovenAll.verdict, 'ADVISORY');
+    assert.equal(unprovenAll.summary.blocked, 0);
     const rules = new Set(adv.findings.map((f) => f.rule));
     assert.ok(rules.has('tf-open-security-group'));
     assert.ok(rules.has('terraform:gcp-storage-public-iam'));

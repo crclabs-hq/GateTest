@@ -97,8 +97,13 @@ describe('Terraform IaC Security Prover — Control Pairs (6 Rules)', () => {
       }
     `;
     const badRes = scanTerraformSource(badTf, 'storage-bad.tf');
-    assert.equal(badRes.verdict, 'ADVISORY');
-    assert.equal(badRes.summary.blocked, 0);
+    // terraform:azure-storage-public-blob earned proven standing in P2.1d Wave 4 (158/158 across 74 repos) -> BLOCKED;
+    // unproven tf-public-storage-exposure findings remain ADVISORY until proven.
+    assert.equal(badRes.verdict, 'BLOCKED');
+    assert.equal(badRes.summary.blocked, 1);
+    const unprovenRes = scanTerraformSource(badTf, 'storage-bad.tf', { ledger: { rules: [] } });
+    assert.equal(unprovenRes.verdict, 'ADVISORY');
+    assert.equal(unprovenRes.summary.blocked, 0);
     assert.equal(badRes.findings.length, 3);
     assert.ok(badRes.findings.every((f) => f.cwe === 'CWE-284'));
     assert.equal(badRes.findings.filter((f) => f.ruleId === 'tf-public-storage-exposure').length, 2);
