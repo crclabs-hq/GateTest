@@ -699,8 +699,8 @@ describe('twins and guard copies do not drift', () => {
     }
   });
 
-  it('the two prompt-injection-guard copies are byte-identical (they must not be forked)', () => {
-    assert.equal(fs.readFileSync(path.join(ROOT, 'lib/prompt-injection-guard.js'), 'utf8'), fs.readFileSync(path.join(ROOT, 'website/app/lib/prompt-injection-guard.js'), 'utf8'));
+  it('lib and website prompt-injection-guard shims re-export src/core (identity)', () => {
+    const core = require('../src/core/prompt-injection-guard.js'); assert.strictEqual(require('../lib/prompt-injection-guard.js'), core); assert.strictEqual(require('../website/app/lib/prompt-injection-guard.js'), core);
   });
 });
 

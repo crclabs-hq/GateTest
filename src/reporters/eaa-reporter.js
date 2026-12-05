@@ -11,7 +11,7 @@ const path = require('path');
 const PKG_VERSION = require('../../package.json').version;
 const { buildProvenance, signatureFor, packClaimDigests, PACK_KINDS } = require('../core/report-provenance');
 const { buildEaaEvidence, buildStatementDraft, NOT_ASSESSED } = require('../core/eaa-evidence');
-const { resolveReportDir } = require('../core/report-paths');
+const { writableReportDir } = require('../core/report-paths');
 
 const EAA_CLAIM_FIELDS = PACK_KINDS['eaa-evidence'];
 
@@ -36,8 +36,8 @@ class EaaReporter {
   }
 
   _onSuiteEnd(summary) {
-    const absDir = resolveReportDir(this.config);
-    fs.mkdirSync(absDir, { recursive: true });
+    const absDir = writableReportDir(this.config);
+    if (!absDir) return;
     const pack = buildEaaPack(summary.results);
     const provenance = buildProvenance(summary, { projectRoot: this.config.projectRoot });
     const report = {

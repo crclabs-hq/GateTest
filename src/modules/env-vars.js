@@ -135,7 +135,7 @@ const { findRepoRoot } = require('../core/repo-root');
 const { listWorkspacePackages, nearestWorkspacePackage } = require('../core/workspaces');
 const BaseModule = require('./base-module');
 const { analyzeDefaultListeners } = require('../core/default-listener');
-const { isPlatformEnvName } = require('./env-vars/platform-env');
+const { isPlatformEnvName, ENV_KEY_RE } = require('./env-vars/platform-env');
 const { makeFileCtx } = require('./env-vars/file-ctx');
 const { judgeStructure } = require('./env-vars/judge');
 const { boundName, nearChecked } = require('./env-vars/binding');
@@ -257,9 +257,6 @@ function isRuntimeAllowed(key) {
   return RUNTIME_ENV_ALLOWLIST.has(key) || isPlatformEnvName(key);
 }
 
-// Env-key shape: UPPER_SNAKE, at least 2 chars.
-const ENV_KEY_RE = /^[A-Z][A-Z0-9_]{1,}$/;
-
 // process.env.<KEY>  /  process.env['<KEY>']  /  process.env["<KEY>"]
 // Matched on the MASKED line (BaseModule._maskedLines — strings and comments
 // blanked, delimiters and offsets kept), so a `process.env.X` quoted in an
@@ -268,8 +265,8 @@ const ENV_KEY_RE = /^[A-Z][A-Z0-9_]{1,}$/;
 // quote and NODE_ENV_BRACKET_KEY_RE reads the key from the raw line at that
 // offset. The per-line quote counter this replaced (2026-09-05) could not see
 // a template literal or a block comment spanning lines.
-const NODE_ENV_REF_RE = /\bprocess\.env\.([A-Z][A-Z0-9_]+)\b|\bprocess\.env\[\s*['"`]/g;
-const NODE_ENV_BRACKET_KEY_RE = /^([A-Z][A-Z0-9_]+)['"`]\s*\]/;
+const NODE_ENV_REF_RE = /\bprocess\.env\.([A-Z][A-Z0-9_]+|npm_config_[a-zA-Z0-9_]+)\b|\bprocess\.env\[\s*['"`]/g;
+const NODE_ENV_BRACKET_KEY_RE = /^([A-Z][A-Z0-9_]+|npm_config_[a-zA-Z0-9_]+)['"`]\s*\]/;
 
 // `env.KEY` / `env['KEY']` through a binding named `env` — counted only when
 // the file shows where `env` comes from (ENV_ALIAS_RE on the masked source):
@@ -290,7 +287,7 @@ function hasEnvAlias(text) {
   while ((m = ENV_PARAM_GROUP_RE.exec(text)) !== null) if (/\benv\b/.test(m[1])) return true;
   return false;
 }
-const ALIAS_ENV_REF_RE = /(?<![\w$.])env\.([A-Z][A-Z0-9_]+)\b|(?<![\w$.])env\[\s*['"`]/g;
+const ALIAS_ENV_REF_RE = /(?<![\w$.])env\.([A-Z][A-Z0-9_]+|npm_config_[a-zA-Z0-9_]+)\b|(?<![\w$.])env\[\s*['"`]/g;
 
 // `const { A, B = 'x', C: renamed } = process.env` — every key named on the
 // left is read; one with a default is a guarded read.
@@ -310,13 +307,13 @@ const ENV_MARKER_RE = /(?:\/\/|#)\s*env:\s*([A-Z][A-Z0-9_]*\*?(?:\s*[,\s]\s*[A-Z
 // line start) so `...process.env` and `NODE_OPTIONS: ''` read as members
 // and `foo.BAR:` does not.
 const CHILD_ENV_BLOCK_RE = /\benv\s*:\s*\{/;
-const CHILD_ENV_KEY_RE = /(?:^|[{,]|\n)\s*([A-Z][A-Z0-9_]+)\s*(?=[:,}]|$)/g;
+const CHILD_ENV_KEY_RE = /(?:^|[{,]|\n)\s*([A-Z][A-Z0-9_]+|npm_config_[a-zA-Z0-9_]+)\s*(?=[:,}]|$)/g;
 
 // os.environ["FOO"] / os.environ.get("FOO") / os.getenv("FOO")
-const PY_ENV_REF_RE = /\bos\.(?:environ\[|environ\.get\(|getenv\()\s*['"]([A-Z][A-Z0-9_]+)['"]/g;
+const PY_ENV_REF_RE = /\bos\.(?:environ\[|environ\.get\(|getenv\()\s*['"]([A-Z][A-Z0-9_]+|npm_config_[a-zA-Z0-9_]+)['"]/g;
 
 // Go: os.Getenv("FOO") / os.LookupEnv("FOO")
-const GO_ENV_REF_RE = /\bos\.(?:Getenv|LookupEnv)\(\s*"([A-Z][A-Z0-9_]+)"/g;
+const GO_ENV_REF_RE = /\bos\.(?:Getenv|LookupEnv)\(\s*"([A-Z][A-Z0-9_]+|npm_config_[a-zA-Z0-9_]+)"/g;
 
 // After the key: any closers (`)` of a wrapping call, `]` of a subscript), then a
 // fallback operator. ONE character class: the old `(?:\)|\]|\))*` listed `\)` twice,
@@ -339,9 +336,9 @@ function isGuardedRead(raw, start, end) {
   const tail = raw.slice(end, end + 60);
   if (GUARD_OPERATOR_AFTER_CLOSERS_RE.test(tail)) return true;
   const own = raw.slice(start, end + 80);
-  if (/^(?:os\.environ\.get|os\.getenv|getenv)\s*\(\s*['"][A-Z0-9_]+['"]\s*,/.test(own)) return true;
+  if (/^(?:os\.environ\.get|os\.getenv|getenv)\s*\(\s*['"](?:[A-Z0-9_]+|npm_config_[a-zA-Z0-9_]+)['"]\s*,/.test(own)) return true;
   if (/^os\.(?:environ\.get|getenv)\(/.test(own) && /^\s*\)*\s*or\s+(?!None\b)\S/.test(tail)) return true;
-  return /^\s*,\s*[^)]+\)/.test(tail) && /(?:\.get|getenv)\s*\(\s*['"]?[A-Z_]+['"]?\s*$/.test(before(raw, end, 80));
+  return /^\s*,\s*[^)]+\)/.test(tail) && /(?:\.get|getenv)\s*\(\s*['"]?(?:[A-Z_]+|npm_config_[a-zA-Z0-9_]+)['"]?\s*$/.test(before(raw, end, 80));
 }
 
 // An assignment TO the key: `= v`, `||= v`, `??= v`, `+= v` (never `==`, `===`
@@ -646,7 +643,7 @@ class EnvVarsModule extends BaseModule {
       // reports it as unused. The key must follow the `#` directly: prose
       // (`# Set FOO=1 to enable`) is not a declaration.
       if (line.startsWith('#')) {
-        const commented = /^#\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=/.exec(line);
+        const commented = /^#\s*(?:export\s+)?([A-Z][A-Z0-9_]*|npm_config_[a-zA-Z0-9_]+)\s*=/.exec(line);
         if (commented && ENV_KEY_RE.test(commented[1])) out.add(commented[1]);
         continue;
       }
@@ -669,7 +666,7 @@ class EnvVarsModule extends BaseModule {
     // (this repo's compose file explains its own expansions that way, and
     // `VAR` was "declared" for it until 2026-09-13).
     const code = content.split(/\r?\n/).filter((ln) => !/^\s*#/.test(ln)).join('\n');
-    const interp = /\$\{([A-Z][A-Z0-9_]+)(?::-[^}]*)?\}/g;
+    const interp = /\$\{([A-Z][A-Z0-9_]+|npm_config_[a-zA-Z0-9_]+)(?::-[^}]*)?\}/g;
     let m;
     while ((m = interp.exec(code)) !== null) out.add(m[1]);
     // vercel.json has `"env": { "KEY": "@..." }`.
@@ -690,7 +687,7 @@ class EnvVarsModule extends BaseModule {
       if (/^\s*environment\s*:\s*$/.test(ln)) { inEnv = true; continue; }
       if (inEnv) {
         if (/^\S/.test(ln)) { inEnv = false; }
-        const match = ln.match(/^\s+-?\s*([A-Z][A-Z0-9_]+)\s*[:=]/);
+        const match = ln.match(/^\s+-?\s*([A-Z][A-Z0-9_]+|npm_config_[a-zA-Z0-9_]+)\s*[:=]/);
         if (match) out.add(match[1]);
       }
     }
@@ -710,7 +707,7 @@ class EnvVarsModule extends BaseModule {
         const lineIndent = ln.match(/^(\s*)/)[1].length;
         if (ln.trim() === '' ) continue;
         if (lineIndent <= envIndent) { inEnv = false; continue; }
-        const km = ln.match(/^\s+([A-Z][A-Z0-9_]+)\s*:/);
+        const km = ln.match(/^\s+([A-Z][A-Z0-9_]+|npm_config_[a-zA-Z0-9_]+)\s*:/);
         if (km) out.add(km[1]);
       }
     }
@@ -797,7 +794,7 @@ class EnvVarsModule extends BaseModule {
         let dm;
         while ((dm = DESTRUCTURE_ENV_RE.exec(code)) !== null) {
           for (const part of dm[1].split(',')) {
-            const km = /^\s*([A-Z][A-Z0-9_]+)\s*(?::\s*[\w$]+\s*)?(=)?/.exec(part);
+            const km = /^\s*([A-Z][A-Z0-9_]+|npm_config_[a-zA-Z0-9_]+)\s*(?::\s*[\w$]+\s*)?(=)?/.exec(part);
             if (km && ENV_KEY_RE.test(km[1])) record(km[1], { file: rel, line: i + 1, guarded: Boolean(km[2]), lang });
           }
         }
