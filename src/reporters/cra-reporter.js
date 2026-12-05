@@ -10,7 +10,7 @@ const path = require('path');
 const PKG_VERSION = require('../../package.json').version;
 const { buildProvenance, signatureFor, packClaimDigests, PACK_KINDS } = require('../core/report-provenance');
 const { buildCycloneDx } = require('../core/sbom-cyclonedx');
-const { resolveReportDir } = require('../core/report-paths');
+const { writableReportDir } = require('../core/report-paths');
 
 const CRA_CLAIM_FIELDS = PACK_KINDS['cra-evidence'];
 
@@ -40,8 +40,8 @@ class CraReporter {
   }
 
   _onSuiteEnd(summary) {
-    const absDir = resolveReportDir(this.config);
-    fs.mkdirSync(absDir, { recursive: true });
+    const absDir = writableReportDir(this.config);
+    if (!absDir) return;
     const pack = buildCraPack(this.config.projectRoot, { timestamp: summary.timestamp });
     const provenance = buildProvenance(summary, { projectRoot: this.config.projectRoot });
     const report = {
