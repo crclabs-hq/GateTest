@@ -62,11 +62,15 @@ describe('Sovereign Appliance Dockerfile Hardening', () => {
     assert.deepStrictEqual(entrypoint && entrypoint.execForm, ['node', '/app/bin/gatetest.js']);
   });
 
-  it('the image copies packs/ (the bundled commercial packs); a Dockerfile without it is detected', () => {
+  it('the image copies packs/ and website/app/data/rule-standing.json; a Dockerfile without either is detected', () => {
     const copies = (text) => text.split('\n').filter((l) => /^COPY\s+(?!--from)/.test(l)).map((l) => l.split(/\s+/)[1]);
-    assert.ok(copies(fs.readFileSync(DOCKERFILE_PATH, 'utf8')).includes('packs'), 'Dockerfile must COPY packs');
+    const df = fs.readFileSync(DOCKERFILE_PATH, 'utf8');
+    assert.ok(copies(df).includes('packs'), 'Dockerfile must COPY packs');
+    assert.ok(copies(df).includes('website/app/data/rule-standing.json'), 'Dockerfile must COPY website/app/data/rule-standing.json');
     assert.ok(fs.existsSync(path.join(__dirname, '..', 'packs')), 'packs/ exists in the repo');
+    assert.ok(fs.existsSync(path.join(__dirname, '..', 'website', 'app', 'data', 'rule-standing.json')), 'rule-standing.json exists in the repo');
     assert.ok(!copies('FROM node:22\nCOPY src ./src\n').includes('packs'), 'control: missing COPY packs is detected');
+    assert.ok(!copies('FROM node:22\nCOPY packs ./packs\n').includes('website/app/data/rule-standing.json'), 'control: missing COPY rule-standing.json is detected');
   });
 
   it('passes GateTest DockerfileModule with zero findings and catches an unhardened control Dockerfile', async () => {

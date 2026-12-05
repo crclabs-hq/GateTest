@@ -85,6 +85,89 @@ register_rest_route('acme/v1', '/public-catalog', array(
     assert.strictEqual(safeRes.ok, true, `unexpected findings: ${JSON.stringify(safeRes.findings)}`);
   });
 
+  it('deduplicates public REST route advisories while preserving real unauthenticated state-changing REST route detections', () => {
+    // Public mutating REST route with named always-true permission callback: exactly 1 REST finding (never duplicated on method + route)
+    const namedPermRoute = `<?php
+class PublicFeedbackController {
+  public function register_routes() {
+    register_rest_route('acme/v1', '/feedback', array(
+      'methods' => WP_REST_Server::CREATABLE,
+      'callback' => array($this, 'submit_feedback'),
+      'permission_callback' => array($this, 'submit_permissions_check'),
+    ));
+  }
+  public function submit_permissions_check() {
+    return true;
+  }
+  public function submit_feedback($request) {
+    return array('ok' => true);
+  }
+}
+`;
+    const rNamed = analyzePhpWordPress(namedPermRoute, 'feedback-rest.php');
+    const restHits = rNamed.findings.filter((f) => f.rule === 'wp-php:rest-open-permission-callback' || f.rule === 'wp-php:rest-open-mutating-route');
+    assert.strictEqual(restHits.length, 1, `expected 1 deduplicated REST finding, got ${JSON.stringify(rNamed.findings)}`);
+
+    // Var-bound route config referencing a named always-true permission callback: at most 1 REST finding
+    const varCfgRoute = `<?php
+class VarCfgController {
+  public function register_routes() {
+    $cfg = array(
+      'methods' => 'POST',
+      'callback' => array($this, 'handle_post'),
+      'permission_callback' => array($this, 'handle_permissions_check'),
+    );
+    register_rest_route('acme/v1', '/submit', $cfg);
+  }
+  public function handle_permissions_check() {
+    return true;
+  }
+}
+`;
+    const rVar = analyzePhpWordPress(varCfgRoute, 'var-cfg-rest.php');
+    const varRestHits = rVar.findings.filter((f) => f.rule === 'wp-php:rest-open-permission-callback' || f.rule === 'wp-php:rest-open-mutating-route');
+    assert.strictEqual(varRestHits.length, 1, `expected 1 deduplicated var-cfg REST finding, got ${JSON.stringify(rVar.findings)}`);
+
+    // Read-only public GET route with named always-true permission callback: 0 findings
+    const readOnlyNamed = `<?php
+class PublicCatalogController {
+  public function register_routes() {
+    register_rest_route('acme/v1', '/catalog', array(
+      'methods' => WP_REST_Server::READABLE,
+      'callback' => array($this, 'list_catalog'),
+      'permission_callback' => array($this, 'catalog_permissions_check'),
+    ));
+  }
+  public function catalog_permissions_check() {
+    return true;
+  }
+}
+`;
+    const rReadOnly = analyzePhpWordPress(readOnlyNamed, 'catalog-rest.php');
+    assert.strictEqual(rReadOnly.ok, true, `unexpected findings on read-only public REST route: ${JSON.stringify(rReadOnly.findings)}`);
+
+    // Positive control: real unauthenticated state-changing REST route still fires both REST open-permission (once) and unauth-state-mutation
+    const unauthStateRest = `<?php
+class VulnSettingsController {
+  public function register_routes() {
+    register_rest_route('acme/v1', '/settings', array(
+      'methods' => 'POST',
+      'callback' => array($this, 'save_settings'),
+      'permission_callback' => '__return_true',
+    ));
+  }
+  public function save_settings($request) {
+    update_option('acme_site_mode', $request->get_param('mode'));
+  }
+}
+`;
+    const rVuln = analyzePhpWordPress(unauthStateRest, 'vuln-settings-rest.php');
+    assert.strictEqual(rVuln.ok, false);
+    const vulnRestHits = rVuln.findings.filter((f) => f.rule === 'wp-php:rest-open-permission-callback' || f.rule === 'wp-php:rest-open-mutating-route');
+    assert.strictEqual(vulnRestHits.length, 1, `expected 1 REST open-permission hit, got ${JSON.stringify(rVuln.findings)}`);
+    assert.ok(rVuln.findings.some((f) => f.rule === 'wp-php:unauth-state-mutation'), `expected unauth-state-mutation hit, got ${JSON.stringify(rVuln.findings)}`);
+  });
+
   it('detects supply-chain backdoors newly introduced in plugin updates', () => {
     const v1 = `<?php
 function acme_plugin_init() {
