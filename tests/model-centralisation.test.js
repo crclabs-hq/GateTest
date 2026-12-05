@@ -16,7 +16,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const { selectFiles } = require('./helpers/repo-files');
+const { walkRepoFiles } = require('./helpers/worktree-skip');
 
 const ROOT = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -89,11 +89,11 @@ describe('KI #78 — FALLBACK_MODEL is documented as unwired, not as a safety ne
   // "refusal fallback", which reads as an automatic retry that does not exist.
   it('no production code retries on FALLBACK_MODEL', () => {
     const users = [];
-    // The repository's own files (tests/helpers/repo-files.js): a git worktree
+    // Walk THIS checkout only (tests/helpers/worktree-skip.js): a git worktree
     // an agent or reviewer leaves inside the checkout (`.claude/worktrees/*`,
     // `<repo>/rv-np3/`) is a second copy of this tree, not part of it.
     const SKIP = new Set(['node_modules', '.next', '.git', '.claude', 'dist']);
-    for (const rel of selectFiles({ root: ROOT, skipDirs: SKIP, exts: new Set(['.js', '.ts', '.tsx', '.mjs', '.cjs']) })) {
+    for (const rel of walkRepoFiles(ROOT, { relative: true, skipDirs: SKIP, exts: new Set(['.js', '.ts', '.tsx', '.mjs', '.cjs']) })) {
       if (rel.startsWith('tests/') || rel.includes('engine-models')) continue;
       if (/\bFALLBACK_MODEL\b/.test(fs.readFileSync(path.join(ROOT, rel), 'utf8'))) users.push(rel);
     }
