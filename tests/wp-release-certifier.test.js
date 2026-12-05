@@ -87,11 +87,17 @@ describe('wp-release-certifier — WordPress pre-release security certification'
     assert.equal(JSON.parse(fs.readFileSync(written.certificationJson, 'utf8')).verdict, 'PASSED');
   });
 
-  it('negative control: unsanitized $wpdb->query SQLi & unauthenticated AJAX mutation -> BLOCKED with file:line and dossier', () => {
+  it('Phase 1: unledgered SQLi / unauth AJAX hits are reported but ADVISORY (self-declared blocking is gone); the same hits BLOCK once the ledger proves the rules', () => {
     const pluginDir = makeTempDir('gt-wp-cert-vuln-');
     writeFiles(pluginDir, { 'vuln-sample.php': VULN_PLUGIN_PHP });
 
-    const res = certifyWordPressPlugin(pluginDir);
+    const unjudged = certifyWordPressPlugin(pluginDir);
+    assert.equal(unjudged.verdict, 'ADVISORY');
+    assert.equal(unjudged.blockingFindings.length, 0);
+    assert.ok(unjudged.advisoryFindings.some((f) => f.ruleId === 'wp-php:wpdb-sqli' && f.blocking === false));
+
+    const ledger = { rules: ['wp-php:wpdb-sqli', 'wp-php:unauth-ajax-mutation'].map((ruleId) => ({ ruleId, module: 'wp-release-certifier', tp: 200, fp: 0, controlPairs: 1 })) };
+    const res = certifyWordPressPlugin(pluginDir, { ledger });
     assert.equal(res.verdict, 'BLOCKED');
     assert.ok(res.blockingFindings.length >= 2);
     assert.ok(res.blockingFindings.some((f) => f.file === 'vuln-sample.php' && f.line > 8 && f.ruleId === 'wp-php:wpdb-sqli'));
@@ -215,8 +221,35 @@ function diff_save_opt() {
     assert.equal(verifyBad.status, 1);
     assert.equal(JSON.parse(verifyBad.stdout).verified, false);
 
-    assert.equal(runCli('--plugin-dir', vulnDir, '--json').status, 1);
+    // Unledgered hits are advisory: exit 0 with the findings still in the report.
+    const vulnRun = runCli('--plugin-dir', vulnDir, '--json');
+    assert.equal(vulnRun.status, 0);
+    assert.equal(JSON.parse(vulnRun.stdout).verdict, 'ADVISORY');
     assert.equal(runCli('--plugin-dir', emptyDir, '--json').status, 2);
     assert.equal(runCli('--plugin-dir', '/nonexistent-wp-cli-dir').status, 2);
+  });
+});
+
+describe('GPL licence header spellings real plugins use', () => {
+  const { checkLicenseCompatibility } = require('../src/core/wp-release-certifier');
+  // contact-form-7 declares "License: GPL v2 or later"; the certifier used to call that not GPL-compatible.
+  it('accepts the common GPL spellings, each normalised to its SPDX id', () => {
+    const cases = {
+      'GPL v2 or later': 'GPL-2.0-or-later', 'GPLv2 or later': 'GPL-2.0-or-later', 'GPL-2.0+': 'GPL-2.0-or-later',
+      'GPL-2.0-or-later': 'GPL-2.0-or-later', GPLv2: 'GPL-2.0-only', GPL2: 'GPL-2.0-only', 'GPL v3': 'GPL-3.0-only',
+      'GNU General Public License v2 or later': 'GPL-2.0-or-later', 'GPL version 3 or any later version': 'GPL-3.0-or-later',
+      'GPLv3+': 'GPL-3.0-or-later', 'LGPL-2.1-or-later': 'LGPL-2.1-or-later',
+    };
+    for (const [raw, spdx] of Object.entries(cases)) {
+      const r = checkLicenseCompatibility(raw);
+      assert.equal(r.compatible, true, raw);
+      assert.equal(r.normalized, spdx, raw);
+    }
+  });
+  it('control: proprietary, commercial and missing licences are still not GPL-compatible', () => {
+    for (const raw of ['Proprietary', 'All rights reserved', 'Commercial', 'GPL-2.0-or-later AND Proprietary']) {
+      assert.equal(checkLicenseCompatibility(raw).compatible, false, raw);
+    }
+    assert.equal(checkLicenseCompatibility(null).compatible, false);
   });
 });

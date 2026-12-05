@@ -28,6 +28,7 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY bin ./bin
 COPY src ./src
 COPY lib ./lib
+COPY packs ./packs
 
 ENV NODE_ENV=production \
     GATETEST_AIRGAP=1 \

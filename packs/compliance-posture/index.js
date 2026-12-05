@@ -10,6 +10,7 @@
 
 const path = require('node:path');
 const { definePack } = require('../_sdk/pack-contract');
+const { buildRollup, excludeSoc2 } = require('../../src/core/report-renderer');
 
 const PACK_ID = 'compliance-posture';
 const PACK_VERSION = '1.0.0';
@@ -289,24 +290,22 @@ function buildScorecardAndFrameworkGaps(ctx, params) {
 
   const frameworkFindings = [];
   const frameworkMatrix = [];
-  for (const fw of (dossier && dossier.frameworks) || []) {
+  for (const fw of excludeSoc2(dossier && dossier.frameworks)) {
     const blockedControls = fw.controls.filter((c) => c.status === 'BLOCKED').map((c) => c.controlId);
     const advisoryControls = fw.controls.filter((c) => c.status === 'ADVISORY').map((c) => c.controlId);
     frameworkMatrix.push({ id: fw.id, name: fw.name, status: fw.status, blockedControls, advisoryControls, summary: fw.summary, controls: fw.controls });
-    if (blockedControls.length > 0 || advisoryControls.length > 0) {
-      const impacted = [...blockedControls, ...advisoryControls];
-      frameworkFindings.push(makeFinding({
-        ruleId: 'compliance-framework-gap', prover: 'compliance-engagement', file: 'compliance-readiness.json',
-        blocking: false, basis: 'compliance-control-mapping',
-        message: `${fw.id} (${fw.name}) has active control gap(s): ${impacted.join(', ')}`,
-        suggestion: `Remediate underlying posture, staging, or SARIF findings mapped to ${fw.id} controls (${impacted.join(', ')}).`,
-        extra: { frameworkId: fw.id, blockedControls, advisoryControls },
-      }));
-    }
+    const impacted = [...blockedControls, ...advisoryControls];
+    const rollup = impacted.length > 0 ? buildRollup({
+      ruleId: 'compliance-framework-gap', prover: 'compliance-engagement', basis: 'compliance-control-mapping',
+      message: `${fw.id} (${fw.name}) has control gap(s): ${impacted.join(', ')}`,
+      suggestion: `Remediate underlying posture, staging, or SARIF findings mapped to ${fw.id} controls (${impacted.join(', ')}).`,
+      extra: { frameworkId: fw.id, blockedControls, advisoryControls },
+    }, params.findings) : null;
+    if (rollup) frameworkFindings.push(rollup);
   }
 
   const readinessMd = dossier && engagementMod && typeof engagementMod.renderComplianceReadinessMarkdown === 'function'
-    ? engagementMod.renderComplianceReadinessMarkdown(dossier) : '';
+    ? engagementMod.renderComplianceReadinessMarkdown({ ...dossier, frameworks: excludeSoc2(dossier.frameworks) }) : '';
   const correlatedMd = params.correlated && correlatorMod && typeof correlatorMod.renderCorrelatedMarkdown === 'function'
     ? correlatorMod.renderCorrelatedMarkdown(params.correlated) : '';
   return { dossier, frameworkFindings, frameworkMatrix, readinessMd, correlatedMd };
@@ -372,11 +371,11 @@ module.exports = definePack({
       wpStatus: wp.status, wpEvaluated: wp.evaluated,
       roeStatus: roe.status, roeEvidence: roe.evidence, verifiedScope: roe.verifiedScope,
       sarifStatus: corr.sarifStatus, evaluatedSarif: corr.evaluatedSarif,
-      correlated: corr.correlated, timestamp,
+      correlated: corr.correlated, timestamp, findings: [...posture.findings, ...wp.findings, ...roe.findings, ...corr.findings],
     });
 
     const findings = [
-      ...posture.findings, ...wp.findings, ...roe.findings, ...corr.findings, ...readiness.frameworkFindings,
+      ...posture.findings, ...wp.findings, ...roe.findings, ...corr.findings,
     ].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.ruleId.localeCompare(b.ruleId));
     const blockingCount = findings.filter((f) => f.decision.effect === 'block').length;
     const advisoryCount = findings.length - blockingCount;
@@ -413,7 +412,7 @@ module.exports = definePack({
         dir: targetDir, filesScanned: files.length, artifactsEvaluated: totalArtifacts,
         totalFindings: findings.length, blockingCount, advisoryCount, notCheckedCount: notChecked.length,
       },
-      findings, notChecked, domains, scorecard,
+      findings, rollups: readiness.frameworkFindings, notChecked, domains, scorecard,
     };
     const reports = typeof ctx.renderReport === 'function'
       ? ctx.renderReport(canonical, ['md', 'html', 'json', 'sarif'], { audience: opts.audience || 'dual' })

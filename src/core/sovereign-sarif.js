@@ -98,6 +98,11 @@ function buildSovereignSarif(gateReport) {
   const report = gateReport && typeof gateReport === 'object' ? gateReport : {};
   const findings = Array.isArray(report.findings) ? report.findings : [];
   const notChecked = Array.isArray(report.notChecked) ? report.notChecked : [];
+  // Roll-ups are derived, advisory and have no file: they are run-level data, never a result with a location.
+  const rollups = (Array.isArray(report.rollups) ? report.rollups : []).filter((r) => r && typeof r === 'object').map((r) => ({
+    ruleId: String(r.ruleId || r.rule || 'unknown'), level: 'note', message: String(r.message || ''),
+    derivedFrom: r.derivedFrom || null,
+  }));
 
   const rulesById = new Map();
   const results = [];
@@ -135,6 +140,7 @@ function buildSovereignSarif(gateReport) {
         properties: {
           verdict: report.verdict || 'NOT_CHECKED',
           notCheckedCount: notChecked.length,
+          ...(rollups.length > 0 ? { rollups } : {}),
         },
       },
     ],

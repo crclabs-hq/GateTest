@@ -30,26 +30,17 @@
 
 'use strict';
 
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const { execFileSync } = require('child_process');
 
 const PatternMiner = require('./pattern-miner.js');
-const { notCheckedLines, carryForward } = require('./not-checked.js');
+const { notCheckedLines, carryForward, createWarnOnce, runTrainerCli } = require('./not-checked.js');
 
 const MIN_HITS_FOR_PROPOSAL = 3;
 const MAX_PROPOSALS = 20;
 const MAX_DIFF_SIZE = 50_000;
 const SAMPLE_DIFFS_PER_PROPOSAL = 3;
 
-let _warnedOnce = false;
-function warnOnce(msg) {
-  if (_warnedOnce) return;
-  _warnedOnce = true;
-  // eslint-disable-next-line no-console
-  console.warn(`[recipe-promoter] ${msg}`);
-}
+const warnOnce = createWarnOnce('recipe-promoter');
 
 // ---------------------------------------------------------------------------
 // Diff shape characterisation
@@ -243,26 +234,8 @@ function renderMarkdown(report) {
   return lines.join('\n');
 }
 
-// ---------------------------------------------------------------------------
-// CLI entrypoint
-// ---------------------------------------------------------------------------
-
-async function main() {
-  const report = await propose();
-  // eslint-disable-next-line no-console
-  console.log(renderMarkdown(report)); // code-quality-ok — CLI trainer prints markdown report to stdout
-  const outDir = path.join(os.homedir(), '.gatetest', 'trainers');
-  try {
-    fs.mkdirSync(outDir, { recursive: true });
-    fs.writeFileSync(path.join(outDir, 'recipe-promoter-latest.json'), JSON.stringify(report, null, 2));
-  } catch { /* error-ok — the latest-report file is a convenience copy; the report is already returned */ }
-}
-
 if (require.main === module) {
-  main().catch((err) => {
-    warnOnce(`fatal: ${err && err.message}`);
-    process.exit(0);
-  });
+  runTrainerCli({ run: propose, renderMarkdown, latestFilename: 'recipe-promoter-latest.json', warnOnce });
 }
 
 module.exports = {

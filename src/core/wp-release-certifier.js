@@ -16,6 +16,9 @@ const { classifySpdxLicense } = require('./license-graph');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDirAt } = require('./walk-excludes');
+const { hasBlockingStanding } = require('./rule-standing-gate');
+const { createShipScope, isSideEffectFreeAtLoad, hasHostLoadGuard } = require('./wp-ship-scope');
+const { collectPluginAuthContext } = require('./ast-php-wp-authz');
 
 const CERTIFICATION_PREDICATE_TYPE = 'https://gatetest.io/attestations/wp-release-certification/v1';
 const VALID_VERDICTS = new Set(['PASSED', 'ADVISORY', 'BLOCKED', 'NOT CHECKED']);
@@ -118,6 +121,11 @@ function collectPluginFiles(pluginDir, opts = {}) {
   return { ok: true, realRoot, phpFiles, manifestFiles, notChecked };
 }
 
+function readRootText(root, name) {
+  const res = readRegularFileNoFollow(path.join(root, name), 256 * 1024);
+  return res.ok ? res.content : '';
+}
+
 function parsePluginHeaders(phpFiles) {
   const ordered = [...phpFiles].sort((a, b) => (a.path.includes('/') - b.path.includes('/')) || a.path.localeCompare(b.path));
   for (const file of ordered) {
@@ -138,23 +146,29 @@ function parsePluginHeaders(phpFiles) {
 
 function checkLicenseCompatibility(rawLicense) {
   if (!rawLicense) return { compatible: false, normalized: null, reason: 'Missing License header' };
+  // The spellings WordPress plugins actually use: "GPLv2 or later", "GPL v2 or later", "GPL-2.0+",
+  // "GPL2", "GNU General Public License v2 or later", "GPL version 3". LGPL and AGPL are untouched
+  // (no word boundary before their "GPL"). Already-canonical SPDX ids map to themselves.
+  const GPL_WORD = String.raw`\b(?:GNU\s+)?(?:General\s+Public\s+License|GPL)[\s-]*(?:v|version\s*)?([23])(?:\.0)?`;
   const normRaw = rawLicense
-    .replace(/\bGPLv?2(?:\.0)?\s*(?:\+|or later)\b/gi, 'GPL-2.0-or-later')
-    .replace(/\bGPLv?3(?:\.0)?\s*(?:\+|or later)\b/gi, 'GPL-3.0-or-later')
-    .replace(/\bGPLv?2\b/gi, 'GPL-2.0-only').replace(/\bGPLv?3\b/gi, 'GPL-3.0-only').trim();
+    .replace(new RegExp(`${GPL_WORD}[\\s-]*(?:\\+|or[\\s-]+(?:any[\\s-]+)?later(?:[\\s-]+version)?)`, 'gi'), (_, v) => `GPL-${v}.0-or-later`)
+    .replace(new RegExp(`${GPL_WORD}(?:[\\s-]*only)?(?![\\w.-]*or-later)\\b`, 'gi'), (_, v) => `GPL-${v}.0-only`)
+    .trim();
   const parsed = classifySpdxLicense(normRaw);
   const compatible = parsed.identifiers.length > 0 && parsed.identifiers.every((id) => GPL_COMPAT_IDS.has(id));
   return { compatible, normalized: parsed.normalized, reason: compatible ? 'GPL-compatible license verified' : `License "${rawLicense}" is not verified as GPL-compatible` };
 }
 
-function analyzePhpHygiene(fileRec, advisoryFindings) {
+function analyzePhpHygiene(fileRec, advisoryFindings, shipScope) {
+  // Test code and paths the release excludes (.distignore, export-ignore) are not shipped.
+  if (shipScope && shipScope.isNotShipped(fileRec.path)) return;
   const tokens = tokenizePhp(fileRec.content);
   if (tokens.length === 0) return;
   const pushAdv = (line, ruleId, message, remediation) => advisoryFindings.push({
     file: fileRec.path, line, ruleId, severity: 'warning', blocking: false, message, remediation,
   });
   const isStub = path.posix.basename(fileRec.path).toLowerCase() === 'index.php' && tokens.length <= 2;
-  if (!isStub && !tokens.some((t) => (t.type === 'ident' || t.type === 'string') && ABSPATH_GUARDS.has(t.value.toLowerCase()))) {
+  if (!isStub && !hasHostLoadGuard(tokens) && !isSideEffectFreeAtLoad(fileRec.content) && !tokens.some((t) => (t.type === 'ident' || t.type === 'string') && ABSPATH_GUARDS.has(t.value.toLowerCase()))) {
     pushAdv(1, 'wp-cert:missing-abspath-guard', `PHP file "${fileRec.path}" lacks a direct-access ABSPATH guard`,
       "Add \"if ( ! defined( 'ABSPATH' ) ) { exit; }\" immediately after the opening <?php tag.");
   }
@@ -290,11 +304,18 @@ function certifyWordPressPlugin(pluginDir, opts = {}) {
     if (failed) advisoryFindings.push({ file: headerFile, line: 1, ruleId, severity: 'warning', blocking: false, message, remediation });
   }
 
+  const shipScope = createShipScope({
+    distignore: readRootText(collected.realRoot, '.distignore'),
+    gitattributes: readRootText(collected.realRoot, '.gitattributes'),
+  });
+  const authCtx = collectPluginAuthContext(collected.phpFiles.map((f) => f.content));
   for (const fileRec of collected.phpFiles) {
-    for (const f of analyzePhpWordPress(fileRec.content, fileRec.path).findings) {
-      blockingFindings.push({ file: fileRec.path, line: f.line || 1, ruleId: f.rule, severity: f.severity || 'error', blocking: true, source: 'php-ast', message: f.message, remediation: f.suggestion || 'Sanitize, escape, or authorize this operation before release.' });
+    for (const f of analyzePhpWordPress(fileRec.content, fileRec.path, { ...authCtx, notShipped: shipScope.isNotShipped(fileRec.path) }).findings) {
+      // An AST hit blocks only with measured ledger standing; otherwise it is advisory (Doctrine 16).
+      const blocks = hasBlockingStanding(f.rule, 'wp-release-certifier', { ledger: opts.ledger });
+      (blocks ? blockingFindings : advisoryFindings).push({ file: fileRec.path, line: f.line || 1, ruleId: f.rule, severity: blocks ? (f.severity || 'error') : 'warning', blocking: blocks, source: 'php-ast', message: f.message, remediation: f.suggestion || 'Sanitize, escape, or authorize this operation before release.' });
     }
-    analyzePhpHygiene(fileRec, advisoryFindings);
+    analyzePhpHygiene(fileRec, advisoryFindings, shipScope);
   }
 
   const diffAudit = opts.previousDir ? runOptionalDiffAudit(opts.previousDir, pluginDir, opts, notChecked, blockingFindings, advisoryFindings) : null;
@@ -353,4 +374,4 @@ function writeCertificationArtifacts(result, outDir) {
   };
 }
 
-module.exports = { CERTIFICATION_PREDICATE_TYPE, certifyWordPressPlugin, verifyWordPressCertification, writeCertificationArtifacts };
+module.exports = { CERTIFICATION_PREDICATE_TYPE, checkLicenseCompatibility, certifyWordPressPlugin, verifyWordPressCertification, writeCertificationArtifacts };

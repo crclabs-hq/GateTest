@@ -15,6 +15,11 @@ const { validatePackDirectory, validateAllPacks } = require('../packs/_sdk/pack-
 const { validateSarifReport } = require('../src/core/pack-context');
 const { generateAttestationKeypair, verifyMergeAttestation } = require('../src/core/merge-attestation');
 
+// The CFG taint check parses .ts/.tsx with the TypeScript compiler (an optional peer). Without it the check does not run on
+// those files and the pack answers NOT CHECKED (pinned by the stubbed control pair at the end), never PASSED, so the
+// end-to-end gates expect the full-coverage verdict only where the compiler resolves.
+const TS_AVAILABLE = (() => { try { require.resolve('typescript'); return true; } catch { return false; } })();
+
 function withTempDir(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ai-app-rescue-'));
   try { return fn(dir); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -187,19 +192,22 @@ describe('packs/ai-app-rescue — Pack Contract & M4.1 Exit Gate', () => {
         `--out-dir=${outDir}`, '--attest', `--key=${keyPath}`, '--repo=client/vibe-app', '--commit=abcdef1234567890',
       ], { encoding: 'utf8' });
 
-      assert.equal(cli.status, 1, `Expected exit 1 (BLOCKED), got ${cli.status}\nstdout: ${cli.stdout}\nstderr: ${cli.stderr}`);
+      // Phase 1: the pack's own "proven" declaration grants nothing; with no ledger standing
+      // every one of the 10 catches is reported as advisory (exit 0), never BLOCKED.
+      assert.equal(cli.status, TS_AVAILABLE ? 0 : 2, `Expected exit ${TS_AVAILABLE ? '0 (ADVISORY)' : '2 (NOT CHECKED: no TypeScript compiler)'}, got ${cli.status}\nstdout: ${cli.stdout}\nstderr: ${cli.stderr}`);
       const cliJson = JSON.parse(cli.stdout);
-      assert.equal(cliJson.verdict, 'BLOCKED');
+      assert.equal(cliJson.verdict, TS_AVAILABLE ? 'ADVISORY' : 'NOT CHECKED');
+      assert.equal(cliJson.summary.blockingCount, 0);
       assert.equal(cliJson.packId, 'ai-app-rescue');
       assert.equal(cliJson.summary.filesScanned, 10);
-      assert.equal(cliJson.scorecard.grade, 'F');
-      assert.equal(cliJson.scorecard.readyToLaunch, false);
-      assert.ok(cliJson.scorecard.dealBlockersCount >= 10);
+      assert.notEqual(cliJson.scorecard.grade, 'A', 'ten advisory catches are not an A');
+      assert.equal(cliJson.scorecard.dealBlockersCount, 0, 'nothing is a deal blocker without ledger standing');
+      assert.ok(cliJson.scorecard.rankedFindings.length >= 10);
       assert.ok(cliJson.scorecard.remediationHours.min > 0);
       assert.ok(cliJson.scorecard.rankedFindings.every((rf) => typeof rf.patchDiff === 'string' && rf.patchDiff.includes('@@')));
 
       const reportJson = JSON.parse(fs.readFileSync(path.join(outDir, 'report.json'), 'utf8'));
-      assert.equal(reportJson.verdict, 'BLOCKED');
+      assert.equal(reportJson.verdict, TS_AVAILABLE ? 'ADVISORY' : 'NOT_CHECKED');
       let caught = 0;
       for (const tc of VULNERABLE_FIXTURES) {
         const hit = reportJson.findings.find((f) => f.file === tc.relPath && f.ruleId === tc.expectedRule);
@@ -208,7 +216,7 @@ describe('packs/ai-app-rescue — Pack Contract & M4.1 Exit Gate', () => {
       }
       assert.equal(caught, 10);
 
-      assert.match(fs.readFileSync(path.join(outDir, 'report.md'), 'utf8'), /BLOCKED/);
+      assert.doesNotMatch(fs.readFileSync(path.join(outDir, 'report.md'), 'utf8'), /BLOCKED/);
       const html = fs.readFileSync(path.join(outDir, 'report.html'), 'utf8');
       assert.match(html, /<!DOCTYPE html>/i);
       assert.match(html, /Content-Security-Policy/);
@@ -220,7 +228,7 @@ describe('packs/ai-app-rescue — Pack Contract & M4.1 Exit Gate', () => {
 
       const att = JSON.parse(fs.readFileSync(path.join(outDir, 'attestation.dsse.json'), 'utf8'));
       const verified = verifyMergeAttestation(att, kp.publicKeyPem, {
-        repo: 'client/vibe-app', commitSha: 'abcdef1234567890', requireVerdict: 'BLOCKED',
+        repo: 'client/vibe-app', commitSha: 'abcdef1234567890', requireVerdict: TS_AVAILABLE ? 'PASSED' : 'NOT_CHECKED',
       });
       assert.equal(verified.ok, true, verified.reason);
       assert.equal(verified.keyId, kp.keyId);
@@ -238,16 +246,16 @@ describe('packs/ai-app-rescue — Pack Contract & M4.1 Exit Gate', () => {
         AUDIT_BIN, cleanDir, '--profile=ai-app-rescue', '--format=md,html,json,sarif', `--out-dir=${outDir}`,
       ], { encoding: 'utf8' });
 
-      assert.equal(cli.status, 0, `Expected exit 0 (PASSED), got ${cli.status}\nstdout: ${cli.stdout}\nstderr: ${cli.stderr}`);
+      assert.equal(cli.status, TS_AVAILABLE ? 0 : 2, `Expected exit ${TS_AVAILABLE ? '0 (PASSED)' : '2 (NOT CHECKED: no TypeScript compiler)'}, got ${cli.status}\nstdout: ${cli.stdout}\nstderr: ${cli.stderr}`);
       const cliJson = JSON.parse(cli.stdout);
-      assert.equal(cliJson.ok, true);
-      assert.equal(cliJson.verdict, 'PASSED');
+      assert.equal(cliJson.ok, TS_AVAILABLE);
+      assert.equal(cliJson.verdict, TS_AVAILABLE ? 'PASSED' : 'NOT CHECKED');
       assert.equal(cliJson.summary.filesScanned, 10);
       assert.equal(cliJson.summary.totalFindings, 0);
       assert.equal(cliJson.summary.blockingCount, 0);
-      assert.equal(cliJson.summary.notCheckedCount, 0);
-      assert.equal(cliJson.scorecard.grade, 'A');
-      assert.equal(cliJson.scorecard.readyToLaunch, true);
+      assert.equal(cliJson.summary.notCheckedCount, TS_AVAILABLE ? 0 : 1);
+      assert.equal(cliJson.scorecard.grade, TS_AVAILABLE ? 'A' : 'NOT CHECKED');
+      assert.equal(cliJson.scorecard.readyToLaunch, TS_AVAILABLE);
       assert.equal(cliJson.scorecard.dealBlockersCount, 0);
       assert.equal(cliJson.scorecard.remediationHours.max, 0);
     });
@@ -261,9 +269,9 @@ describe('packs/ai-app-rescue — Pack Contract & M4.1 Exit Gate', () => {
         content: "const { exec } = require('child_process');\nfunction runDiag(req, res) { exec('ping -c 1 ' + req.query.host); res.end('ok'); }\nmodule.exports = { runDiag };",
       }]);
       const taintCli = spawnSync(process.execPath, [AUDIT_BIN, taintDir, '--profile=ai-app-rescue'], { encoding: 'utf8' });
-      assert.equal(taintCli.status, 1);
+      assert.equal(taintCli.status, 0);
       const taintOut = JSON.parse(taintCli.stdout);
-      assert.equal(taintOut.verdict, 'BLOCKED');
+      assert.equal(taintOut.verdict, 'ADVISORY');
       assert.ok(taintOut.scorecard.byRule['cfg-taint-injection'] >= 1);
 
       const brokenDir = path.join(tmp, 'broken-app');
@@ -275,5 +283,18 @@ describe('packs/ai-app-rescue — Pack Contract & M4.1 Exit Gate', () => {
       assert.equal(brokenOut.scorecard.grade, 'NOT CHECKED');
       assert.equal(brokenOut.scorecard.readyToLaunch, false);
     });
+  });
+
+  it('control pair: a missing CFG parser is NOT CHECKED; the same file with a working parser stays PASSED', () => {
+    const pack = require('../packs/ai-app-rescue');
+    const files = [{ relPath: 'lib/util.ts', ext: '.ts', content: 'export const add = (a: number, b: number) => a + b;\n' }];
+    const run = (analyzeJsCfgTaint) => pack.run({
+      targetDir: '/x', collectRepoFiles: () => files, loadOptionalCore: (n) => (n === 'ai-app-invariants' ? { analyzeAiAppFiles: () => ({ findings: [], notChecked: [] }) } : null), analyzeJsCfgTaint,
+    });
+    const missing = run(() => ({ status: 'parser_unavailable', findings: [] }));
+    assert.equal(missing.verdict, 'NOT CHECKED');
+    assert.ok(missing.notChecked.some((n) => /parser_unavailable/.test(n.reason) && /lib\/util\.ts/.test(n.reason)));
+    const ok = run(() => ({ status: 'analyzed', findings: [] }));
+    assert.notEqual(ok.verdict, 'NOT CHECKED', JSON.stringify(ok.notChecked));
   });
 });

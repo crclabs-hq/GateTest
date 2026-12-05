@@ -33,12 +33,12 @@ test('empty/missing rows: empty demotion list, status not-enough-data (the shipp
 
 test('control pair (a): silencedRate 0.35, sampleSize above the floor -> demoted, reason attached, status ok', () => {
   const rows = Array.from({ length: MIN_SCANS }, () => row([
-    { id: 'retire:me', fired: 13, silenced: 7 }, // 100 total, 35%
+    { id: 'seo:title', fired: 13, silenced: 7 }, // 100 total, 35%
   ]));
   const built = buildDemotions(rows);
   assert.equal(built.status, 'ok');
-  assert.ok(built.demotions['retire:me']);
-  const d = built.demotions['retire:me'];
+  assert.ok(built.demotions['seo:title']);
+  const d = built.demotions['seo:title'];
   assert.equal(d.from, 'error');
   assert.equal(d.to, 'warning');
   assert.equal(d.silencedRate, 0.35);
@@ -53,16 +53,16 @@ test('control pair (b): same 0.35 rate but below the floor -> not demoted, repor
   // "thin" — the floor that matters here is MIN_FINDINGS_FLOOR (50), not
   // MIN_SCANS.
   const rows = [
-    row([{ id: 'retire:me', fired: 3, silenced: 2 }]),
-    row([{ id: 'retire:me', fired: 3, silenced: 2 }]),
-    row([{ id: 'retire:me', fired: 3, silenced: 1 }]),
-    row([{ id: 'retire:me', fired: 3, silenced: 1 }]),
-    row([{ id: 'retire:me', fired: 1, silenced: 1 }]),
+    row([{ id: 'seo:title', fired: 3, silenced: 2 }]),
+    row([{ id: 'seo:title', fired: 3, silenced: 2 }]),
+    row([{ id: 'seo:title', fired: 3, silenced: 1 }]),
+    row([{ id: 'seo:title', fired: 3, silenced: 1 }]),
+    row([{ id: 'seo:title', fired: 1, silenced: 1 }]),
   ];
   const built = buildDemotions(rows);
   assert.deepEqual(built.demotions, {}, 'not demoted — not silently, either: see notEnoughData');
   assert.equal(built.notEnoughData.length, 1);
-  assert.equal(built.notEnoughData[0].id, 'retire:me');
+  assert.equal(built.notEnoughData[0].id, 'seo:title');
   assert.equal(built.notEnoughData[0].silencedRate, 0.35);
   assert.equal(built.notEnoughData[0].sampleSize, 20);
   assert.ok(built.notEnoughData[0].sampleSize < MIN_FINDINGS_FLOOR);
@@ -71,7 +71,7 @@ test('control pair (b): same 0.35 rate but below the floor -> not demoted, repor
 
 test('control pair (c): a rule at 0.10 -> untouched, and status is "ok" (real, sufficient data — just clean)', () => {
   const rows = Array.from({ length: MIN_SCANS }, () => row([
-    { id: 'keep:me', fired: 45, silenced: 5 }, // 250 total, 10%
+    { id: 'seo:description', fired: 45, silenced: 5 }, // 250 total, 10%
   ]));
   const built = buildDemotions(rows);
   assert.deepEqual(built.demotions, {});
@@ -80,7 +80,7 @@ test('control pair (c): a rule at 0.10 -> untouched, and status is "ok" (real, s
 });
 
 test('a rule below MIN_SCANS (thin) is reported as not-enough-data even with a huge rate, never silently demoted', () => {
-  const rows = [row([{ id: 'seen:once', fired: 0, silenced: 90 }])]; // 1 scan, 100%, well above the floor
+  const rows = [row([{ id: 'seo:sitemap', fired: 0, silenced: 90 }])]; // 1 scan, 100%, well above the floor
   const built = buildDemotions(rows);
   assert.deepEqual(built.demotions, {});
   assert.equal(built.notEnoughData.length, 1);
@@ -113,8 +113,8 @@ test('readSnapshotRows: missing/unreadable/malformed snapshot is null, never thr
 test('readSnapshotRows accepts a bare array or a {rows: [...]} wrapper', () => {
   const arrFile = path.join(os.tmpdir(), `gatetest-rd-arr-${process.pid}.json`);
   const wrapFile = path.join(os.tmpdir(), `gatetest-rd-wrap-${process.pid}.json`);
-  fs.writeFileSync(arrFile, JSON.stringify([row([{ id: 'x:y', fired: 1, silenced: 0 }])]));
-  fs.writeFileSync(wrapFile, JSON.stringify({ rows: [row([{ id: 'x:y', fired: 1, silenced: 0 }])] }));
+  fs.writeFileSync(arrFile, JSON.stringify([row([{ id: 'seo:files', fired: 1, silenced: 0 }])]));
+  fs.writeFileSync(wrapFile, JSON.stringify({ rows: [row([{ id: 'seo:files', fired: 1, silenced: 0 }])] }));
   try {
     assert.equal(readSnapshotRows(arrFile).length, 1);
     assert.equal(readSnapshotRows(wrapFile).length, 1);
@@ -126,7 +126,7 @@ test('readSnapshotRows accepts a bare array or a {rows: [...]} wrapper', () => {
 
 test('CLI --dry-run over a snapshot prints the same payload buildDemotions computes, without writing', () => {
   const snap = path.join(os.tmpdir(), `gatetest-rd-cli-${process.pid}.json`);
-  const rows = Array.from({ length: MIN_SCANS }, () => row([{ id: 'retire:me', fired: 13, silenced: 7 }]));
+  const rows = Array.from({ length: MIN_SCANS }, () => row([{ id: 'seo:title', fired: 13, silenced: 7 }]));
   fs.writeFileSync(snap, JSON.stringify(rows));
   const out = path.join(os.tmpdir(), `gatetest-rd-cli-out-${process.pid}.json`);
   try {
@@ -138,7 +138,7 @@ test('CLI --dry-run over a snapshot prints the same payload buildDemotions compu
     assert.equal(result.status, 0, result.stderr);
     const payload = JSON.parse(result.stdout);
     assert.equal(payload.status, 'ok');
-    assert.ok(payload.demotions['retire:me']);
+    assert.ok(payload.demotions['seo:title']);
     assert.equal(fs.existsSync(out), false, '--dry-run must not write a file');
   } finally {
     fs.unlinkSync(snap);

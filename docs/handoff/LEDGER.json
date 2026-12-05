@@ -1,10 +1,28 @@
 {
   "$schema": "./ledger-schema-note: validated by tests/handoff-ledger.test.js (ENGINEERING_STANDARD §8)",
-  "asOf": "2026-11-25T07:32:25Z",
+  "asOf": "2026-11-30T04:26:00Z",
   "buildPlan": "docs/plans/build-plan.json",
   "codeOfRecord": "gluecron.com ccantynz/gatetest. GitHub crclabs-hq/GateTest main is FROZEN at 9b42cb60 (2026-10-12) and is no longer synced. Production deploys from Gluecron main by pull-deploy within ~2 minutes of every merge (measured 2026-10-23T23:14Z: gatetest.io/api/platform-status commit 304e8c27 = the PR 6541 merge, builtAt 23:12:46Z, healthy). Every merge to main is therefore a production deploy.",
   "mergeContract": "The PR is opened on Gluecron (ccantynz/gatetest), never on GitHub. Gate: a GREEN run of .gluecron/workflows/ci.yml, workflow name exactly \"CI — merge gate\" (scripts/ops/required-checks.js GLUECRON_MERGE_GATE), on the PR's exact head; Gluecron fires pull_request for PRs opened by MCP, REST or web and on every push to the head, and its required check counts any green run of that name on the head sha. Plus an independent review by an agent that did not write the change, posted as a comment on the Gluecron PR naming the sha it reviewed. A merge-main commit written by the orchestrator gets its own one-line merge-commit check from the reviewer, recorded on the PR. Then merge_pr on Gluecron, or auto-merge armed — by the orchestrator only, and only after an APPROVE recorded on the exact current head. Gluecron does not disarm auto-merge on a push (an armed PR merges by itself once CI and every required check are green and no reviewer with write access has requested changes; our reviews are comments, not formal changes-requested), so the disarm is the orchestrator's step: (a) immediately before arming, the orchestrator re-reads the PR head SHA and arms only if it equals the SHA named in the APPROVE; (b) nobody pushes to an armed PR's head — to push a fix or a merge of main, first disarm (gluecron_set_auto_merge enabled:false), then push, then the re-review (or, for a head whose extra commits are only merges of main, the merge-commit check above, which keeps the approval per DOCTRINE §11), then re-arm; (c) a push to an armed head found later is disarmed at once and treated as unreviewed. Builders and reviewers never call merge, approve or auto-merge. Gluecron main is not branch-protected (read 2026-10-25: protected:false), so this paragraph is the protection. GitHub main (crclabs-hq/GateTest) was the box's mirror and is FROZEN at 9b42cb60 (2026-10-12), no longer synced; see codeOfRecord.",
   "entries": [
+    {
+      "id": "record-session-2026-11-30-lockdown-restart",
+      "kind": "watch",
+      "owner": "lead orchestrator",
+      "title": "2026-11-30: lockdown in force; build loop restarted after the Mac ran out of memory; box auditor timer live",
+      "ref": "PRs 10896 (armed), 10897, 10908, 10899, 10909, 10884, 10843, 10902, 10904, 10898, 10910, 10911; 10839 NOT READY, back to draft for Craig; owner sign-off 10903, 10883, 10892; closed 10089 (superseded by 10886)",
+      "state": "Measured 2026-11-30T04:02Z to 04:26Z. Production = Merjax main 4b57588d (deploy-lag ok). Hosted scans since 2026-11-29T21:23Z: 50 done, 1 running, 0 dead, 0 heap aborts (scan_queue and the gatetest-web journal on gatetest-1). gatetest-audit.timer enabled 04:18Z; first run 6 ok, 0 breach, 5 not_checked. Craig ran the credentials script: CONNECT granted, report signature HMAC-SHA256, issue filing on (04:26Z run, 0 planned); the four database probes read not_checked because the unit passes PGOPTIONS cut at a space (fix on branch fix/audit-unit-pgoptions). The Mac (48 GB) logged 7 low-memory events on 2026-11-30 local time; at 14:38 local 46 bun processes held 120 GB; 735 registered worktrees, 144 clean pushed ones removed, free disk 138 GB to 254 GB. Merjax 10899 and 10909 were armed and conflicted for over two hours with no stuck signal; Merjax has the cause and a fix branch, not pushed.",
+      "nextAction": "1. Arm 10897 if precision run 110 passes. 2. Review each builder head as it lands, then arm. 3. After Craig's sentence, add the G1 and G4 trailers to 10903, 10883, 10892, re-check the merge commits, arm. 4. After fix/audit-unit-pgoptions merges, install the unit on gatetest-1 and confirm the database probes read ok or breach. 5. Keep full suites off the Mac: one heavy run at a time."
+    },
+    {
+      "id": "record-session-2026-11-29-ship-what-works",
+      "kind": "watch",
+      "owner": "lead orchestrator",
+      "title": "2026-11-29: ship what works; review read-only, separate builder; Merjax merge train auto; Phase 1 honest verdicts PR 10822",
+      "ref": "PRs 10822 (Phase 1), 10824 (wp-cert GPL spellings), 10799, 10790, 10763, 10792; held: 10808-10811, 10814-10816 (compliance rebuild), 10813 and 10800 (SOC 2, after clean and green)",
+      "state": "Measured 2026-11-29T03:40Z: production = Merjax main 9b3bba7d (deploy-lag ok). Repo automation: mergeTrainMode auto, autoMergeMode off, ciAutofixMode off. Per-PR arming after a read-only READY plus a green CI. Pack measurement on 9 third-party repos (main, pre-Phase-1): compliance-posture was NOT CHECKED on all 9; wordpress-plugin-cert BLOCKED contact-form-7 on a false GPL licence finding (fixed in 10824).",
+      "nextAction": "Get independent reviews of 10822 and 10824, then arm. Resume the compliance builder. Write docs/packs readiness from the matrix. Build the website packs page generated from pack.json."
+    },
     {
       "id": "record-session-2026-11-23-evening-lead-ccantyusa",
       "kind": "watch",

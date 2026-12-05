@@ -1,0 +1,15 @@
+{
+  "repo_id": "sample-repo",
+  "repo_url": "https://example.invalid/sample-repo",
+  "commit_sha": "0000000000000000000000000000000000000000",
+  "language": "python",
+  "findings": [
+    { "id": "s-001", "is_vulnerable": true, "primary_cwe": "CWE-22", "acceptable_cwes": ["CWE-22", "CWE-23", "CWE-36", "CWE-73"], "file": "badguys/vulnerable/views.py", "location": { "start_line": 42, "end_line": 42, "function": "user_pic" } },
+    { "id": "s-002", "is_vulnerable": true, "primary_cwe": "CWE-94", "acceptable_cwes": ["CWE-94", "CWE-95"], "file": "badguys/vulnerable/views.py", "location": { "start_line": 72, "end_line": 76, "function": "code_execution" } },
+    { "id": "s-003", "is_vulnerable": false, "primary_cwe": "CWE-89", "acceptable_cwes": ["CWE-89"], "file": "badguys/vulnerable/views.py", "location": { "start_line": 120, "end_line": 120 } },
+    { "id": "s-004", "is_vulnerable": true, "primary_cwe": "CWE-639", "acceptable_cwes": ["CWE-639"], "file": "badguys/vulnerable/views.py", "location": { "start_line": 200, "end_line": 200 }, "scoring": "non_scoring", "non_scoring_reason": "unsettled" },
+    { "id": "s-005", "is_vulnerable": true, "primary_cwe": "CWE-79", "acceptable_cwes": ["CWE-79"], "file": "badguys/a.py", "location": { "start_line": 5, "end_line": 5 }, "acceptable_locations": [{ "file": "badguys/b.py", "start_line": 300, "end_line": 301 }] },
+    { "id": "s-006", "is_vulnerable": true, "primary_cwe": "CWE-307", "acceptable_cwes": ["CWE-307"], "file": "badguys/login.py", "location": { "start_line": 9, "end_line": 9 } },
+    { "id": "s-bad", "is_vulnerable": "yes", "file": "x.py" }
+  ]
+}

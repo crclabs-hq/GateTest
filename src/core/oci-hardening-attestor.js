@@ -12,13 +12,12 @@ const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { parseDockerfileAst } = require('./ast-dockerfile');
 const { scanDockerfile, scanK8sManifest } = require('./k8s-iac-prover');
+const { classifyOciFileName, perDockerfileIgnoreName, testOnlyDockerfiles } = require('./oci-image-role');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 
 const OCI_ATTESTATION_PREDICATE_TYPE = 'https://gatetest.io/attestations/oci-hardening-provenance/v1';
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
-const DOCKERFILE_RE = /^(?:dockerfile(?:\.[^/]+)?|[^/]+\.dockerfile)$/i;
-const COMPOSE_RE = /^(?:docker-)?compose(?:\.[^/]+)?\.ya?ml$/i;
 const VALID_VERDICTS = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
 const OCI_RULES = Object.freeze({
   'oci:unpinned-base-image': { standing: 'BLOCKED', severity: 'error', cwe: 'CWE-829', cis: 'CIS-DOCKER-4.1' },
@@ -48,8 +47,7 @@ function readRegularFileNoFollow(filePath, maxBytes) {
   }
 }
 
-const classifyOciFile = (name) => (DOCKERFILE_RE.test(name) ? 'dockerfile'
-  : (COMPOSE_RE.test(name) ? 'compose' : (name === '.dockerignore' ? 'dockerignore' : null)));
+const classifyOciFile = classifyOciFileName;
 
 function makeOciFinding(ruleId, file, line, message, suggestion, extras = {}) {
   const meta = OCI_RULES[ruleId] || { standing: 'BLOCKED', severity: 'error', cwe: 'CWE-250', cis: 'CIS-DOCKER-4.1' };
@@ -70,12 +68,21 @@ function isUnpinnedStageImage(image) {
   return !tag || tag === 'latest' ? 'uses mutable :latest tag without @sha256 digest' : false;
 }
 
-function analyzeDockerfile(content, rel, hasSiblingDockerignore) {
+// The ignore file only matters when the Dockerfile copies the build context wholesale (`COPY . x`, `ADD ./ x`, `COPY * x`).
+// A Dockerfile that copies only named files, or nothing, sends nothing a .dockerignore would have held back.
+const isWholeContextSource = (src) => /^(?:\.\/?|\.\/\*|\*|\.\/\.)$/.test(String(src || '').trim());
+function copiesWholeContext(ast) {
+  return ast.instructions.some((inst) => (inst.type === 'COPY' || inst.type === 'ADD')
+    && !(inst.flags || []).some((f) => f.name === 'from') && inst.args.slice(0, -1).some(isWholeContextSource));
+}
+
+function analyzeDockerfile(content, rel, hasSiblingDockerignore, composeTestOnly) {
   const findings = [];
   const seen = new Set();
   const add = (f) => { const k = `${f.ruleId}|${f.file}|${f.line}`; if (!seen.has(k)) { seen.add(k); findings.push(f); } };
 
-  for (const f of scanDockerfile(content, rel).findings) {
+  const scanned = scanDockerfile(content, rel, { composeTestOnly });
+  for (const f of scanned.findings) {
     const ruleId = /curl\/wget/i.test(f.message) ? 'oci:remote-pipe-to-shell'
       : (/\bUSER\b|root user/i.test(f.message) ? 'oci:root-runtime-user' : 'oci:unpinned-base-image');
     add(makeOciFinding(ruleId, f.file, f.line, f.message, f.suggestion, { sourceRule: f.rule, cwe: f.cwe, cis: f.cis }));
@@ -85,10 +92,10 @@ function analyzeDockerfile(content, rel, hasSiblingDockerignore) {
     const reason = isUnpinnedStageImage(stage.resolvedImage);
     if (reason) add(makeOciFinding('oci:unpinned-base-image', rel, stage.fromLine, `FROM "${stage.resolvedImage}" ${reason}`, 'Pin FROM to an immutable @sha256 digest.'));
   }
-  if (!hasSiblingDockerignore) {
-    add(makeOciFinding('oci:missing-dockerignore', rel, 1, `No .dockerignore file found alongside ${rel}`, 'Add a .dockerignore alongside the Dockerfile.'));
+  if (!hasSiblingDockerignore && copiesWholeContext(parseDockerfileAst(content))) {
+    add(makeOciFinding('oci:missing-dockerignore', rel, 1, `No .dockerignore file found alongside ${rel}, which copies the whole build context`, 'Add a .dockerignore (or <Dockerfile>.dockerignore) alongside the Dockerfile.'));
   }
-  return findings;
+  return { findings, nonProduction: scanned.nonProduction || null };
 }
 
 function analyzeCompose(content, rel) {
@@ -100,7 +107,7 @@ function analyzeCompose(content, rel) {
   });
 }
 
-function renderMarkdownReport({ targetDir, verdict, inventoryDigest, inventory, summary, findings, notChecked, keyId }) {
+function renderMarkdownReport({ targetDir, verdict, inventoryDigest, inventory, summary, findings, notChecked, nonProduction, keyId }) {
   const lines = [
     '# GateTest OCI Hardening & Provenance Attestation', '',
     `- **Verdict:** \`${verdict}\` | **Target:** \`${targetDir}\``,
@@ -111,6 +118,7 @@ function renderMarkdownReport({ targetDir, verdict, inventoryDigest, inventory, 
   ];
   if (findings.length === 0) lines.push(verdict === 'NOT CHECKED' ? 'No eligible Dockerfile or Docker Compose files were inspected.' : 'All inspected container build files passed deterministic OCI hardening checks.');
   else lines.push('## Findings', '', ...findings.map((f) => `- [${f.standing}] \`${f.ruleId}\` at \`${f.file}:${f.line}\` — ${f.message}`));
+  if (nonProduction && nonProduction.length > 0) lines.push('', '## Non-production images (the no-USER rule was not applied)', '', ...nonProduction.map((n) => `- \`${n.path}\`: ${n.reason}`));
   if (notChecked.length > 0) lines.push('', '## Not Checked', '', ...notChecked.map((n) => `- \`${n.path}\`: ${n.reason}`));
   if (inventory.length > 0) lines.push('', '## Inventory', '', ...inventory.map((i) => `- \`${i.path}\` (${i.kind}, ${i.bytes}B, sha256=\`${i.sha256.slice(0, 16)}\`)`));
   return `${lines.join('\n')}\n`;
@@ -179,7 +187,7 @@ function auditOciBuildDir(targetDir, opts = {}) {
         if (!kind) continue;
         const read = readRegularFileNoFollow(full, maxFileBytes);
         if (!read.ok) { notChecked.push({ path: rel, reason: read.reason }); continue; }
-        if (kind === 'dockerignore') dockerignoreDirs.add(relDir);
+        if (kind === 'dockerignore') dockerignoreDirs.add(`${relDir}/${entry.name.toLowerCase()}`);
         collected.push({ path: rel, dir: relDir, kind, bytes: read.bytes, sha256: read.sha256, content: read.content });
       }
     }
@@ -191,8 +199,13 @@ function auditOciBuildDir(targetDir, opts = {}) {
   const filesInspected = dockerfiles.length + composeFiles.length;
   if (filesInspected === 0) return buildEmpty(notChecked.length > 0 ? 'no-valid-oci-files-inspected' : 'no-oci-files-found');
 
+  const composeTestOnly = testOnlyDockerfiles(composeFiles);
+  // BuildKit reads `<Dockerfile>.dockerignore` first, then the context's `.dockerignore`: either beside the Dockerfile counts.
+  const hasIgnore = (i) => dockerignoreDirs.has(`${i.dir}/.dockerignore`) || dockerignoreDirs.has(`${i.dir}/${perDockerfileIgnoreName(path.posix.basename(i.path)).toLowerCase()}`);
+  const analyzed = dockerfiles.map((i) => ({ file: i.path, ...analyzeDockerfile(i.content, i.path, hasIgnore(i), composeTestOnly) }));
+  const nonProduction = analyzed.filter((a) => a.nonProduction).map((a) => ({ path: a.file, reason: a.nonProduction }));
   const findings = [
-    ...dockerfiles.flatMap((i) => analyzeDockerfile(i.content, i.path, dockerignoreDirs.has(i.dir))),
+    ...analyzed.flatMap((a) => a.findings),
     ...composeFiles.flatMap((i) => analyzeCompose(i.content, i.path)),
   ];
   const blocked = findings.filter((f) => f.standing === 'BLOCKED').length;
@@ -200,7 +213,7 @@ function auditOciBuildDir(targetDir, opts = {}) {
   const verdict = blocked > 0 ? 'BLOCKED' : (advisory > 0 ? 'ADVISORY' : 'PASSED');
   const inventory = collected.map(({ path: p, kind, bytes, sha256: h }) => ({ path: p, kind, bytes, sha256: h }));
   const inventoryDigest = sha256(canonicalJson(inventory));
-  const summary = { filesInspected, dockerfiles: dockerfiles.length, composeFiles: composeFiles.length, dockerignores: dockerignoreDirs.size, blocked, advisory, notChecked: notChecked.length };
+  const summary = { filesInspected, dockerfiles: dockerfiles.length, composeFiles: composeFiles.length, dockerignores: dockerignoreDirs.size, blocked, advisory, notChecked: notChecked.length, nonProductionImages: nonProduction.length };
 
   let dsse = null; let keyId = null;
   const signingKey = opts.privateKeyPem || opts.signingKeyPem || null;
@@ -215,8 +228,8 @@ function auditOciBuildDir(targetDir, opts = {}) {
   }
   return {
     verdict, exitCode: verdict === 'BLOCKED' ? 1 : 0, targetDir: realRoot, inventoryDigest,
-    files: inventory, findings, notChecked, summary, dsse,
-    markdownReport: renderMarkdownReport({ targetDir: realRoot, verdict, inventoryDigest, inventory, summary, findings, notChecked, keyId }),
+    files: inventory, findings, notChecked, nonProduction, summary, dsse,
+    markdownReport: renderMarkdownReport({ targetDir: realRoot, verdict, inventoryDigest, inventory, summary, findings, notChecked, nonProduction, keyId }),
   };
 }
 

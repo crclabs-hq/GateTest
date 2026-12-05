@@ -10,6 +10,9 @@ const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir');
 const { IAC_PROVER_RULES, scanK8sManifest, scanDockerfile, scanIacDirectory } = require('../src/core/k8s-iac-prover');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
+const PROVEN_K8S_LEDGER = {
+  rules: Object.keys(IAC_PROVER_RULES).map((ruleId) => ({ ruleId, tp: 200, fp: 0, controlPairs: 1 })),
+};
 
 describe('IAC_PROVER_RULES catalog', () => {
   it('exposes all 6 deterministic rules with CWE, CIS, severity, and standing metadata', () => {
@@ -50,7 +53,10 @@ spec:
           securityContext:
             privileged: true # bad`;
     const res = scanK8sManifest(yaml, 'deploy.yaml');
-    assert.equal(res.verdict, 'BLOCKED');
+    assert.equal(res.verdict, 'ADVISORY');
+    assert.equal(res.isK8sOrCompose, true);
+    const proven = scanK8sManifest(yaml, 'deploy.yaml', { ledger: PROVEN_K8S_LEDGER });
+    assert.equal(proven.verdict, 'BLOCKED');
     const hits = res.findings.filter((f) => f.rule === 'iac-k8s-privileged-container');
     assert.equal(hits.length, 1);
     assert.equal(hits[0].line, 14);
@@ -61,7 +67,8 @@ spec:
     image: alpine:3.20
     privileged: true`;
     const cRes = scanK8sManifest(compose, 'compose.yml');
-    assert.equal(cRes.verdict, 'BLOCKED');
+    assert.equal(cRes.verdict, 'ADVISORY');
+    assert.equal(scanK8sManifest(compose, 'compose.yml', { ledger: PROVEN_K8S_LEDGER }).verdict, 'BLOCKED');
     assert.deepEqual(cRes.findings.map((f) => [f.rule, f.line]), [['iac-k8s-privileged-container', 4]]);
   });
 
@@ -111,7 +118,8 @@ spec:
         - name: c
           image: busybox:1.36`;
     const res = scanK8sManifest(yaml, 'ds.yaml');
-    assert.equal(res.verdict, 'BLOCKED');
+    assert.equal(res.verdict, 'ADVISORY');
+    assert.equal(scanK8sManifest(yaml, 'ds.yaml', { ledger: PROVEN_K8S_LEDGER }).verdict, 'BLOCKED');
     const hits = res.findings.filter((f) => f.rule === 'iac-k8s-host-namespace-or-socket');
     assert.deepEqual(hits.map((h) => h.line), [8, 9, 10, 16, 19]);
 
@@ -177,7 +185,8 @@ spec:
                 - CAP_SYS_PTRACE
                 - DAC_OVERRIDE`;
     const res = scanK8sManifest(yaml, 'job.yaml');
-    assert.equal(res.verdict, 'BLOCKED');
+    assert.equal(res.verdict, 'ADVISORY');
+    assert.equal(scanK8sManifest(yaml, 'job.yaml', { ledger: PROVEN_K8S_LEDGER }).verdict, 'BLOCKED');
     assert.deepEqual(res.findings.filter((f) => f.rule === 'iac-k8s-dangerous-capabilities').map((h) => h.line), [16, 17, 18, 19, 20]);
 
     const compose = `services:
@@ -230,7 +239,10 @@ spec:
                 runAsUser: 0
             - name: unspecified-task
               image: alpine:3.20`;
-    const res = scanK8sManifest(yaml, 'cron.yaml');
+    const advRes = scanK8sManifest(yaml, 'cron.yaml');
+    assert.equal(advRes.verdict, 'ADVISORY');
+    assert.equal(advRes.findings.filter((f) => f.standing === 'BLOCKED').length, 0);
+    const res = scanK8sManifest(yaml, 'cron.yaml', { ledger: PROVEN_K8S_LEDGER });
     assert.equal(res.verdict, 'BLOCKED');
     const blocked = res.findings.filter((f) => f.rule === 'iac-k8s-run-as-root' && f.standing === 'BLOCKED');
     const advisory = res.findings.filter((f) => f.rule === 'iac-k8s-run-as-root' && f.standing === 'ADVISORY');
@@ -292,7 +304,8 @@ spec:
         - name: EMPTY_PRIVATE_KEY
           value: ""`;
     const res = scanK8sManifest(yaml, 'api.yaml');
-    assert.equal(res.verdict, 'BLOCKED');
+    assert.equal(res.verdict, 'ADVISORY');
+    assert.equal(scanK8sManifest(yaml, 'api.yaml', { ledger: PROVEN_K8S_LEDGER }).verdict, 'BLOCKED');
     const hits = res.findings.filter((f) => f.rule === 'iac-k8s-plaintext-secret-env');
     assert.deepEqual(hits.map((h) => [h.line, h.cwe]), [[14, 'CWE-798'], [16, 'CWE-798']]);
   });
@@ -331,7 +344,8 @@ FROM node:latest
 COPY --from=builder /app /app
 CMD ["node", "index.js"]`;
     const res1 = scanDockerfile(df1, 'Dockerfile');
-    assert.equal(res1.verdict, 'BLOCKED');
+    assert.equal(res1.verdict, 'ADVISORY');
+    assert.equal(scanDockerfile(df1, 'Dockerfile', { ledger: PROVEN_K8S_LEDGER }).verdict, 'BLOCKED');
     assert.equal(res1.stages, 2);
     assert.deepEqual(res1.findings.map((f) => f.line), [3, 5, 5]);
 
@@ -339,7 +353,8 @@ CMD ["node", "index.js"]`;
 RUN wget -qO- https://example.invalid/install.sh | sh
 USER root`;
     const res2 = scanDockerfile(df2, 'Dockerfile.bad');
-    assert.equal(res2.verdict, 'BLOCKED');
+    assert.equal(res2.verdict, 'ADVISORY');
+    assert.equal(scanDockerfile(df2, 'Dockerfile.bad', { ledger: PROVEN_K8S_LEDGER }).verdict, 'BLOCKED');
     assert.deepEqual(res2.findings.map((f) => f.line), [2, 1, 3]);
   });
 
@@ -383,7 +398,8 @@ spec:
         privileged: true`;
     const res = scanK8sManifest(multi, 'multi.yaml');
     assert.equal(res.documents, 2);
-    assert.equal(res.verdict, 'BLOCKED');
+    assert.equal(res.verdict, 'ADVISORY');
+    assert.equal(scanK8sManifest(multi, 'multi.yaml', { ledger: PROVEN_K8S_LEDGER }).verdict, 'BLOCKED');
     assert.deepEqual(res.findings.map((f) => f.line), [19]);
   });
 
@@ -392,8 +408,17 @@ spec:
     const outside = makeTempDir('gt-iac-out-');
     t.after(() => { removeTempDir(dir); removeTempDir(outside); });
 
-    assert.equal(scanIacDirectory(dir).verdict, 'NOT CHECKED');
+    const emptyRes = scanIacDirectory(dir);
+    assert.equal(emptyRes.verdict, 'NOT CHECKED');
+    assert.ok(typeof emptyRes.reason === 'string' && emptyRes.reason.length > 0);
     assert.equal(scanIacDirectory(path.join(dir, 'missing')).verdict, 'NOT CHECKED');
+
+    // Non-K8s YAML (e.g. codecov.yml, GitHub Actions) must NOT fake PASSED on 0 IaC files
+    fs.writeFileSync(path.join(dir, 'codecov.yml'), 'coverage:\n  status:\n    project: true\n');
+    const nonK8sRes = scanIacDirectory(dir);
+    assert.equal(nonK8sRes.verdict, 'NOT CHECKED');
+    assert.equal(nonK8sRes.filesScanned, 0);
+    assert.ok(nonK8sRes.reason && nonK8sRes.reason.length > 0);
 
     fs.mkdirSync(path.join(dir, 'k8s'), { recursive: true });
     fs.mkdirSync(path.join(dir, 'node_modules', 'pkg'), { recursive: true });
@@ -404,7 +429,8 @@ spec:
 
     const res = scanIacDirectory(dir);
     assert.equal(res.filesScanned, 1);
-    assert.equal(res.verdict, 'BLOCKED');
+    assert.equal(res.verdict, 'ADVISORY');
+    assert.equal(scanIacDirectory(dir, { ledger: PROVEN_K8S_LEDGER }).verdict, 'BLOCKED');
     assert.deepEqual(res.findings.map((f) => f.file), ['k8s/pod.yaml']);
     assert.ok(res.skipped.some((s) => s.path === 'linked.yaml' && s.reason === 'symlink-rejected'));
   });
@@ -427,7 +453,7 @@ spec:
     const t0 = performance.now();
     const yRes = scanK8sManifest(bigYaml, 'stress.yaml');
     const yMs = performance.now() - t0;
-    assert.equal(yRes.verdict, 'BLOCKED');
+    assert.equal(yRes.verdict, 'ADVISORY');
     assert.equal(yRes.findings.length, 1);
     assert.ok(yMs < 500, `1 MB YAML took ${yMs.toFixed(1)} ms (budget 500 ms)`);
 

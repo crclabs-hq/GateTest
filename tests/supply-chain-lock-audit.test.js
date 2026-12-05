@@ -23,7 +23,7 @@ function writeCleanFixture(dir, extraLock = {}) {
       '': { name: 'clean-svc', version: '1.0.0', dependencies: { express: '4.19.2' } },
       'node_modules/express': {
         version: '4.19.2', license: 'MIT',
-        resolved: 'https://registry.example.invalid/express/-/express-4.19.2.tgz', integrity: VALID_SHA512,
+        resolved: 'https://registry.npmjs.org/express/-/express-4.19.2.tgz', integrity: VALID_SHA512,
       },
       ...extraLock,
     },
@@ -146,5 +146,100 @@ describe('supply-chain-lock-audit: positive, negative, adversarial, and CLI cont
     const symOut = path.join(dir, 'sym-out.json');
     fs.symlinkSync(path.join(emptyDir, 'target.json'), symOut);
     assert.equal(runCli(['--dir', dir, '--out', symOut]).status, 2);
+  });
+
+  it('zero lockfiles read is NOT CHECKED with the reason, never PASSED (pnpm repo control pair)', (t) => {
+    const dir = makeTempDir('gt-scla-pnpm-'); t.after(() => removeTempDir(dir));
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'pnpm-app', version: '1.0.0', dependencies: { express: '4.19.2' } }));
+    fs.writeFileSync(path.join(dir, 'bun.lockb'), 'binary');
+    const r = auditSupplyChainDir(dir);
+    assert.equal(r.verdict, 'NOT CHECKED');
+    assert.equal(r.exitCode, 2);
+    assert.match(r.reason, /0 lockfiles read: bun\.lockb present and not read by this auditor/);
+    assert.ok(r.notChecked.some((n) => n.file === 'bun.lockb' && /bun\.lockb is present and not read/.test(n.reason)));
+    assert.equal(r.summary.lockfilesScanned, 0);
+
+    const bare = makeTempDir('gt-scla-nolock-'); t.after(() => removeTempDir(bare));
+    fs.writeFileSync(path.join(bare, 'package.json'), JSON.stringify({ name: 'bare', version: '1.0.0', dependencies: { express: '4.19.2' } }));
+    const rb = auditSupplyChainDir(bare);
+    assert.equal(rb.verdict, 'NOT CHECKED');
+    assert.match(rb.reason, /0 lockfiles read: no lockfile found/);
+
+    const pnpm = makeTempDir('gt-scla-pnpmok-'); t.after(() => removeTempDir(pnpm));
+    fs.writeFileSync(path.join(pnpm, 'package.json'), JSON.stringify({ name: 'pnpm-app', version: '1.0.0', dependencies: { express: '4.19.2' } }));
+    fs.writeFileSync(path.join(pnpm, 'pnpm-lock.yaml'), [
+      "lockfileVersion: '9.0'", 'importers:', '  .:', '    dependencies:', '      express:', '        specifier: 4.19.2', '        version: 4.19.2',
+      'packages:', '  express@4.19.2:', '    resolution: {integrity: sha512-abc}', 'snapshots:', '  express@4.19.2: {}', '',
+    ].join('\n'));
+    const rp = auditSupplyChainDir(pnpm);
+    assert.equal(rp.summary.lockfilesScanned, 1, JSON.stringify(rp.notChecked));
+    assert.equal(rp.verdict, 'NOT CHECKED', 'a pnpm lockfile is read, but its hosts and integrity are not judged: never PASSED');
+    assert.equal(rp.reason, 'Resolved host not judged for pnpm-lock.yaml');
+    assert.ok(rp.notChecked.some((n) => n.file === 'pnpm-lock.yaml' && /not judged/.test(n.reason)));
+    assert.equal(rp.licenseSummary.totalPackages, 1, 'the packages are read through the shared reader');
+
+    const clean = makeTempDir('gt-scla-npm-'); t.after(() => removeTempDir(clean));
+    writeCleanFixture(clean);
+    assert.equal(auditSupplyChainDir(clean).verdict, 'PASSED', 'a read package-lock.json keeps the clean pass');
+  });
+
+  const auditOf = (t, files) => {
+    const dir = makeTempDir('gt-scla-presence-'); t.after(() => removeTempDir(dir));
+    for (const [rel, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), text);
+    }
+    return auditSupplyChainDir(dir);
+  };
+  const CARGO = '[package]\nname = "x"\nversion = "1.0.0"\n[dependencies]\nserde = "1.0.1"\n';
+  const PRESENT = {
+    'Cargo.lock': { 'Cargo.toml': CARGO, 'Cargo.lock': 'version = 3\n[[package]]\nname = "serde"\nversion = "1.0.1"\n' },
+    'composer.lock': { 'composer.json': '{"name":"a/b","require":{"c/d":"1.0.0"}}', 'composer.lock': '{"packages":[{"name":"c/d","version":"1.0.0"}]}' },
+    'poetry.lock': { 'pyproject.toml': '[tool.poetry]\nname = "x"\n[tool.poetry.dependencies]\nrequests = "2.31.0"\n', 'poetry.lock': '[[package]]\nname = "requests"\nversion = "2.31.0"\n' },
+    'uv.lock': { 'pyproject.toml': '[project]\nname = "x"\nversion = "1"\ndependencies = ["requests==2.31.0"]\n', 'uv.lock': 'version = 1\n' },
+    'Gemfile.lock': { Gemfile: "source 'https://rubygems.org'\ngem 'rack', '3.0.0'\n", 'Gemfile.lock': 'GEM\n' },
+    'bun.lock': { 'package.json': '{"name":"x","dependencies":{"a":"1.0.0"}}', 'bun.lock': '{}' },
+  };
+  for (const [lock, files] of Object.entries(PRESENT)) {
+    it(`${lock} is named as present and not read, never "no lockfile found"`, (t) => {
+      const r = auditOf(t, files);
+      assert.equal(r.verdict, 'NOT CHECKED', JSON.stringify(r.findings));
+      assert.equal(r.reason, `0 lockfiles read: ${lock} present and not read by this auditor; 1 manifests scanned`);
+      assert.ok(r.notChecked.some((n) => n.file === lock && /present and not read/.test(n.reason)));
+      const { [lock]: gone, ...without } = files;
+      assert.match(auditOf(t, without).reason, /no lockfile found/, gone);
+    });
+  }
+
+  it('a lockfile that cannot be parsed is present and not read', (t) => {
+    const r = auditOf(t, { 'package.json': '{"name":"x","dependencies":{"a":"1.0.0"}}', 'package-lock.json': '{ nope' });
+    assert.equal(r.verdict, 'NOT CHECKED');
+    assert.match(r.reason, /package-lock\.json present and not read/);
+  });
+
+  it('nothing declared means nothing to lock: PASSED; one dependency without a lockfile is NOT CHECKED', (t) => {
+    assert.equal(auditOf(t, { 'package.json': '{"name":"x","version":"1.0.0"}' }).verdict, 'PASSED');
+    assert.equal(auditOf(t, { 'package.json': '\uFEFF{"name":"x","dependencies":{}}' }).verdict, 'PASSED');
+    for (const key of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
+      const r = auditOf(t, { 'package.json': JSON.stringify({ name: 'x', [key]: { a: '1.0.0' } }) });
+      assert.equal(r.verdict, 'NOT CHECKED', key);
+      assert.match(r.reason, /no lockfile found/);
+    }
+    const unread = auditOf(t, { 'package.json': '{"name":"x"}', 'bun.lockb': 'b' });
+    assert.equal(unread.verdict, 'NOT CHECKED', 'an unread lockfile is still not read');
+  });
+
+  it('requirements.txt locks only with a hash on every entry', (t) => {
+    const H = `--hash=sha256:${'a'.repeat(64)}`;
+    const read = (text) => auditOf(t, { 'requirements.txt': text });
+    const locked = read(`# pip-compile --generate-hashes\nrequests==2.31.0 \\\n    ${H} \\\n    ${H}\nurllib3==2.0.0 ${H}\n`);
+    assert.equal(locked.verdict, 'PASSED', JSON.stringify(locked));
+    assert.equal(locked.summary.lockfilesScanned, 1);
+    const pinned = read('requests==2.31.0\nurllib3==2.0.0\n');
+    assert.equal(pinned.verdict, 'NOT CHECKED');
+    assert.match(pinned.reason, /requirements\.txt pins versions without --hash, so the artifacts and the transitive packages are not locked/);
+    assert.equal(read(`requests==2.31.0 ${H}\nurllib3==2.0.0\n`).verdict, 'NOT CHECKED', 'one entry without a hash');
+    assert.notEqual(read(`requests==2.31.0 ${H}\n-r more.txt\n`).verdict, 'PASSED', 'an include is not shown');
+    assert.notEqual(read(`requests==2.* ${H}\n`).verdict, 'PASSED', 'a wildcard is not a pin');
   });
 });

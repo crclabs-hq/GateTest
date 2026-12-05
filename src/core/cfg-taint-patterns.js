@@ -12,13 +12,15 @@
  */
 
 const { nodeLine, memberPath } = require('./cfg-taint-domain');
+const { anyOperandFromRequest, fromRequest } = require('./cfg-taint-request-origin');
 
 const LOOP_TYPES = new Set([
   'ForStatement', 'WhileStatement', 'DoWhileStatement', 'ForInStatement', 'ForOfStatement',
 ]);
 const FN_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
 const GUARD_HELPER_RE = /(?:proto|constructor|safekey|validkey|allowedkey|forbidden|disallow|unsafe|blockkey|denykey|sanitizekey|cleanprop|isbadkey)/i;
-const SAFE_PATH_PREFIX_RE = /^(?:https?:\/\/|\/[^/\\])/;
+// A value that opens with `#` is a same-page fragment: whatever follows cannot name a scheme or a host.
+const SAFE_PATH_PREFIX_RE = /^(?:https?:\/\/|\/[^/\\]|#)/;
 
 function walkAst(node, visitor, skipNestedFns = false, isRoot = true) {
   if (!node || typeof node !== 'object') return;
@@ -163,11 +165,18 @@ function extractSteppedMember(rhs, targetObjName, counters) {
   return null;
 }
 
+/** The key expression `extractSteppedMember` matched. */
+function steppedKeyNode(rhs) {
+  if (rhs.type === 'LogicalExpression') return steppedKeyNode(rhs.left);
+  if (rhs.type === 'AssignmentExpression') return steppedKeyNode(rhs.left);
+  return rhs.property;
+}
+
 function collectLoopStepsAndWrites(rootNode, counters, loopSteppedObjs, computedWrites) {
   walkAst(rootNode, (inner) => {
     if (inner.type === 'AssignmentExpression' && inner.operator === '=' && inner.left && inner.left.type === 'Identifier') {
       const kn = extractSteppedMember(inner.right, inner.left.name, counters);
-      if (kn) loopSteppedObjs.set(inner.left.name, { keyName: kn, line: nodeLine(inner) });
+      if (kn) loopSteppedObjs.set(inner.left.name, { keyName: kn, line: nodeLine(inner), key: steppedKeyNode(inner.right) });
     }
     if (inner.type === 'AssignmentExpression' && inner.left && inner.left.type === 'MemberExpression'
         && inner.left.computed && inner.left.object && inner.left.object.type === 'Identifier'
@@ -175,13 +184,13 @@ function collectLoopStepsAndWrites(rootNode, counters, loopSteppedObjs, computed
       const objName = inner.left.object.name;
       const kn = inner.left.property.type === 'Identifier' ? inner.left.property.name : 'key';
       if (!computedWrites.has(objName)) computedWrites.set(objName, []);
-      computedWrites.get(objName).push({ keyName: kn, line: nodeLine(inner) });
+      computedWrites.get(objName).push({ keyName: kn, line: nodeLine(inner), key: inner.left.property });
     }
     return true;
   }, true);
 }
 
-function inspectBodyProtoPollution(bodyNode, fnName, namedFns, findings) {
+function inspectBodyProtoPollution(bodyNode, fnName, namedFns, findings, program) {
   if (!bodyNode) return;
   const nullProtoVars = new Set();
   const loopSteppedObjs = new Map();
@@ -213,67 +222,102 @@ function inspectBodyProtoPollution(bodyNode, fnName, namedFns, findings) {
       const objName = n.left.object.name;
       const kn = n.left.property.type === 'Identifier' ? n.left.property.name : 'key';
       if (!computedWrites.has(objName)) computedWrites.set(objName, []);
-      computedWrites.get(objName).push({ keyName: kn, line: nodeLine(n) });
+      computedWrites.get(objName).push({ keyName: kn, line: nodeLine(n), key: n.left.property });
     }
     return true;
   }, true);
 
-  let suspect = null;
+  const suspects = [];
   for (const [objName, step] of loopSteppedObjs) {
-    if (nullProtoVars.has(objName)) continue;
     const writes = computedWrites.get(objName);
-    if (writes && writes.length > 0) {
-      suspect = { objName, keyName: step.keyName, stepLine: step.line, writeLine: writes[writes.length - 1].line };
-      break;
-    }
+    if (nullProtoVars.has(objName) || !writes || writes.length === 0) continue;
+    suspects.push({ objName, keyName: step.keyName, stepLine: step.line, writeLine: writes[writes.length - 1].line, keys: [step.key, ...writes.map((w) => w.key)] });
   }
-  if (!suspect && hasRecursiveCall && hasForInOrKeysLoop) {
+  if (suspects.length === 0 && hasRecursiveCall && hasForInOrKeysLoop) {
     for (const [objName, writes] of computedWrites) {
-      if (!nullProtoVars.has(objName) && writes.length > 0) {
-        suspect = { objName, keyName: writes[0].keyName, stepLine: writes[0].line, writeLine: writes[0].line };
-        break;
-      }
+      if (nullProtoVars.has(objName) || writes.length === 0) continue;
+      suspects.push({ objName, keyName: writes[0].keyName, stepLine: writes[0].line, writeLine: writes[0].line, keys: writes.map((w) => w.key) });
     }
   }
-  if (!suspect) return;
+  if (suspects.length === 0) return;
 
   const ev = collectProtoGuardEvidence(bodyNode, namedFns);
   const fullyGuarded = (ev.proto && ev.ctorOrPrototype) || ev.hasOwn || ev.externalGuard || ev.objectProtoCheck;
-  if (!fullyGuarded) {
+  if (fullyGuarded) return;
+  // The first shape, as ever; plus the first one whose key traces to a request when that is another line.
+  const isProven = (s) => s.keys.some((k) => fromRequest(k, program));
+  const provenOne = suspects.find(isProven);
+  for (const s of provenOne && provenOne.writeLine !== suspects[0].writeLine ? [suspects[0], provenOne] : [suspects[0]]) {
     findings.push({
       sink: 'prototype-pollution',
-      line: suspect.writeLine,
+      line: s.writeLine,
       source: 'dynamic-property-path',
-      sourceLine: suspect.stepLine,
-      path: [suspect.keyName, `${suspect.objName}[${suspect.keyName}]`],
+      sourceLine: s.stepLine,
+      path: [s.keyName, `${s.objName}[${s.keyName}]`],
+      structural: true,
+      proven: isProven(s) || s === provenOne,
     });
   }
 }
 
-function exprContainsUnsafeHrefTemplate(expr) {
-  let hasHrefOpen = false;
-  let hasDynamicPart = false;
-  let hasSafeSchemePrefix = false;
+const HREF_OPEN_RE = /<a\s+[^>]*href\s*=\s*["'][^"']*$/i;
+const CONSTANT_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
+
+/** The text just before a value slot ends an open `<a href="`, with no safe scheme/path prefix yet. */
+function opensUnsafeHref(text) {
+  if (!HREF_OPEN_RE.test(text)) return false;
+  const m = /href\s*=\s*["']([^"']*)$/i.exec(text);
+  return !(m && SAFE_PATH_PREFIX_RE.test(m[1]));
+}
+
+/**
+ * A URL built only from literals, SCREAMING_CASE constants and `process.env` config is
+ * chosen by the server, never by a request: the scheme cannot be attacker-controlled.
+ * A call counts only when it has arguments and every one is itself constant.
+ */
+function isServerConstantUrl(n) {
+  if (!n) return false;
+  switch (n.type) {
+    case 'Literal': return true;
+    case 'Identifier': return CONSTANT_NAME_RE.test(n.name);
+    case 'MemberExpression': return !n.computed && (isServerConstantUrl(n.object) || /^process\.env\./.test(memberPath(n) || ''));
+    case 'TemplateLiteral': return (n.expressions || []).every(isServerConstantUrl);
+    case 'BinaryExpression': return n.operator === '+' && isServerConstantUrl(n.left) && isServerConstantUrl(n.right);
+    case 'CallExpression': return (n.arguments || []).length > 0 && (n.arguments || []).every(isServerConstantUrl);
+    default: return false;
+  }
+}
+
+function plusEdge(n, side) {
+  let cur = n;
+  while (cur && cur.type === 'BinaryExpression' && cur.operator === '+') cur = cur[side];
+  return cur;
+}
+
+function trailingText(n) {
+  if (!n) return null;
+  if (n.type === 'Literal' && typeof n.value === 'string') return n.value;
+  if (n.type === 'TemplateLiteral' && !(n.expressions || []).length && n.quasis[0]) return n.quasis[0].value.cooked ?? n.quasis[0].value.raw ?? '';
+  return null;
+}
+
+/** The value slots right after an open `<a href="` that hold something the server did not fix. */
+function unsafeHrefSlots(expr) {
+  const slots = [];
+  const take = (slot) => { if (!isServerConstantUrl(slot)) slots.push(slot); };
   walkAst(expr, (n) => {
-    if (n.type === 'Literal' && typeof n.value === 'string') {
-      if (/<a\s+[^>]*href\s*=\s*["'][^"']*$/i.test(n.value)) {
-        hasHrefOpen = true;
-        const m = /href\s*=\s*["']([^"']*)$/i.exec(n.value);
-        if (m && SAFE_PATH_PREFIX_RE.test(m[1])) hasSafeSchemePrefix = true;
-      }
-    } else if (n.type === 'TemplateElement' && n.value) {
-      const raw = n.value.cooked ?? n.value.raw ?? '';
-      if (/<a\s+[^>]*href\s*=\s*["'][^"']*$/i.test(raw)) {
-        hasHrefOpen = true;
-        const m = /href\s*=\s*["']([^"']*)$/i.exec(raw);
-        if (m && SAFE_PATH_PREFIX_RE.test(m[1])) hasSafeSchemePrefix = true;
-      }
-    } else if (n.type === 'Identifier' || n.type === 'CallExpression' || n.type === 'MemberExpression') {
-      hasDynamicPart = true;
+    if (n.type === 'TemplateLiteral') {
+      (n.expressions || []).forEach((e, i) => {
+        const q = n.quasis[i] && n.quasis[i].value;
+        if (q && opensUnsafeHref(q.cooked ?? q.raw ?? '')) take(e);
+      });
+    } else if (n.type === 'BinaryExpression' && n.operator === '+') {
+      const text = trailingText(plusEdge(n.left, 'right'));
+      if (text !== null && opensUnsafeHref(text)) take(plusEdge(n.right, 'left'));
     }
     return true;
   }, true);
-  return hasHrefOpen && hasDynamicPart && !hasSafeSchemePrefix;
+  return slots;
 }
 
 function fnValidatesUrlScheme(fnNode) {
@@ -292,23 +336,39 @@ function fnValidatesUrlScheme(fnNode) {
   return validated || (hasUrlFormat && hasPathnameAssign);
 }
 
-function findUnsafeHrefLine(rootNode) {
-  let hrefLine = null;
+/** The first unsafe href, plus the first one whose value traces to a request when the first does not. */
+function findUnsafeHrefs(rootNode, program) {
+  const hits = [];
+  const done = () => hits.some((h) => h.proven);
+  const take = (n, expr) => {
+    if (done()) return;
+    const slots = unsafeHrefSlots(expr);
+    if (slots.length === 0) return;
+    const proven = [expr, ...slots].some((e) => anyOperandFromRequest(e, program));
+    if (hits.length === 0) hits.push({ line: nodeLine(n), proven });
+    else if (proven && hits[0].line === nodeLine(n)) hits[0].proven = true;
+    else if (proven) hits.push({ line: nodeLine(n), proven });
+  };
   walkAst(rootNode, (n) => {
-    if (hrefLine) return false;
-    if (n.type === 'AssignmentExpression' && exprContainsUnsafeHrefTemplate(n.right)) hrefLine = nodeLine(n);
-    else if (n.type === 'ReturnStatement' && exprContainsUnsafeHrefTemplate(n.argument)) hrefLine = nodeLine(n);
-    else if (n.type === 'VariableDeclarator' && exprContainsUnsafeHrefTemplate(n.init)) hrefLine = nodeLine(n);
-    else if (n.type === 'ExpressionStatement' && exprContainsUnsafeHrefTemplate(n.expression)) hrefLine = nodeLine(n);
-    else if (n.type === 'CallExpression') {
-      const cp = memberPath(n.callee) || '';
-      if (/(?:^|\.)(?:send|end|write|html)$/.test(cp) && (n.arguments || []).some((a) => exprContainsUnsafeHrefTemplate(a))) {
-        hrefLine = nodeLine(n);
-      }
+    if (done()) return false;
+    if (n.type === 'AssignmentExpression') take(n, n.right);
+    else if (n.type === 'ReturnStatement') take(n, n.argument);
+    else if (n.type === 'VariableDeclarator') take(n, n.init);
+    else if (n.type === 'ExpressionStatement') take(n, n.expression);
+    else if (n.type === 'CallExpression' && /(?:^|\.)(?:send|end|write|html)$/.test(memberPath(n.callee) || '')) {
+      for (const a of n.arguments || []) take(n, a);
     }
-    return !hrefLine;
+    return !done();
   }, true);
-  return hrefLine;
+  return hits;
+}
+
+// The href prover matches a shape; it is a proven XSS only when a value spliced into the markup traces to a request source.
+function hrefFinding(found, sourceLine, pathTrail) {
+  return {
+    sink: 'xss', line: found.line, source: 'unvalidated-href-url', sourceLine, path: pathTrail,
+    structural: true, proven: found.proven,
+  };
 }
 
 function analyzeServerHrefXss(program, findings) {
@@ -316,40 +376,24 @@ function analyzeServerHrefXss(program, findings) {
   walkAst(program, (fnNode) => {
     if (!FN_TYPES.has(fnNode.type) || !fnNode.body) return true;
     hasAnyFn = true;
-    const hrefExprLine = findUnsafeHrefLine(fnNode.body);
-    if (hrefExprLine && !fnValidatesUrlScheme(fnNode)) {
-      findings.push({
-        sink: 'xss',
-        line: hrefExprLine,
-        source: 'unvalidated-href-url',
-        sourceLine: nodeLine(fnNode),
-        path: ['html-response', '<a href>'],
-      });
-    }
+    const found = findUnsafeHrefs(fnNode.body, program);
+    if (found.length && !fnValidatesUrlScheme(fnNode)) for (const h of found) findings.push(hrefFinding(h, nodeLine(fnNode), ['html-response', '<a href>']));
     return true;
   }, false);
 
   if (!hasAnyFn) {
-    const hrefLine = findUnsafeHrefLine(program);
-    if (hrefLine && !fnValidatesUrlScheme({ body: program })) {
-      findings.push({
-        sink: 'xss',
-        line: hrefLine,
-        source: 'unvalidated-href-url',
-        sourceLine: hrefLine,
-        path: ['html-body', '<a href>'],
-      });
-    }
+    const found = findUnsafeHrefs(program, program);
+    if (found.length && !fnValidatesUrlScheme({ body: program })) for (const h of found) findings.push(hrefFinding(h, h.line, ['html-body', '<a href>']));
   }
 }
 
 function analyzeJsStructuralPatterns(program, namedFns) {
   const findings = [];
-  inspectBodyProtoPollution(program, null, namedFns, findings);
+  inspectBodyProtoPollution(program, null, namedFns, findings, program);
   walkAst(program, (n) => {
     if (FN_TYPES.has(n.type)) {
       const fnName = (n.id && n.id.name) || null;
-      if (n.body && n.body.type === 'BlockStatement') inspectBodyProtoPollution(n.body, fnName, namedFns, findings);
+      if (n.body && n.body.type === 'BlockStatement') inspectBodyProtoPollution(n.body, fnName, namedFns, findings, program);
     }
     return true;
   }, false);

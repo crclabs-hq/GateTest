@@ -1,6 +1,46 @@
 {
-  "updated": "2026-11-25",
+  "updated": "2026-11-30",
   "items": [
+    {
+      "id": "sign-off-10903-10883-10892",
+      "title": "One sentence to sign off PRs 10903, 10883 and 10892",
+      "since": "2026-11-30",
+      "unblocks": "Craig answered yes on 2026-11-30, but a guardrail trailer must quote at least three of the owner's words and that answer has two. 10903 fixes the health page's AI reason and the patch floors timer (infra/, scripts/deploy/); 10883 ships packs/ in the appliance image (infra/appliance/Dockerfile); 10892 closes the G5 subfolder gap (scripts/enforce-goal-guardrails.mjs).",
+      "step": "Reply in the session: I authorise #10903, #10883 and #10892",
+      "where": "the lead's Claude session",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "npm-compiled-distribution-bundler",
+      "title": "Approve a bundler dev dependency (esbuild or terser) so npm ships compiled code, not readable source",
+      "since": "2026-11-29",
+      "unblocks": "Craig 2026-11-29: GateTest is not open source. @gatetest/cli 1.64.1 and @gatetest/mcp-server 1.3.1 on npm carry the proprietary LICENSE (measured with npm view on 2026-11-29), but the package still ships src/ as readable JavaScript. A compiled, minified bundle needs a build tool. None is installed (root devDependencies: @eslint/js, eslint, js-yaml), and adding one is Boss Rule 2.",
+      "step": "Say which bundler (esbuild recommended: one binary, no runtime dependency). The ADR and the build follow from that.",
+      "where": "this repo, package.json devDependencies",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "npm-deprecate-mit-versions",
+      "title": "Deprecate the MIT-licensed npm versions (@gatetest/cli <= 1.63.0)",
+      "since": "2026-11-29",
+      "unblocks": "Versions up to 1.63.0 were published under MIT (npm view @gatetest/cli@1.63.0 license: MIT, measured 2026-11-29). A published licence cannot be withdrawn; a deprecation message points users to the proprietary 1.64.1.",
+      "step": "With the npm owner account: npm deprecate '@gatetest/cli@<=1.63.0' 'Superseded by 1.64.1 (proprietary licence)'. Same for @gatetest/mcp-server <= 1.3.0.",
+      "where": "npm (owner account; needs 2FA)",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "company-incorporation-stripe",
+      "title": "Incorporate the company, then set up the Stripe account for paid products",
+      "since": "2026-11-29",
+      "unblocks": "Craig 2026-11-29: 'I'll incorporate the company. We'll start setting up Stripe. And as we build out these products, we add them to the website and to Stripe.' Each shipped pack gets a Stripe product entry prepared for switch-on.",
+      "step": "Craig incorporates and opens the Stripe account. Product and price setup is Boss Rule 3/6.",
+      "where": "Stripe dashboard",
+      "priority": 1,
+      "done": false
+    },
     {
       "id": "stripe-live-delayed-payment-events",
       "title": "Live Stripe endpoint: add the two delayed-payment events, or switch delayed payment methods off",
@@ -2171,6 +2211,16 @@
       "where": "Reply in the session",
       "priority": 2,
       "done": false
+    },
+    {
+      "id": "estate-audit-credentials",
+      "title": "Estate auditor's credentials on gatetest-1",
+      "since": "2026-11-30",
+      "unblocks": "ADR-037 stages 1 and 2: the auditor's timer, signed reports and issue filing.",
+      "step": "Done 2026-11-30: Craig ran the setup script. Measured 04:26Z: CONNECT granted, report signature HMAC-SHA256, issue filing on (0 planned). The four database probes still read not_checked because the unit passes PGOPTIONS cut at a space; that is a code fix (branch fix/audit-unit-pgoptions), not an owner step.",
+      "where": "gatetest-1 (root), Merjax token settings",
+      "priority": 2,
+      "done": true
     }
   ]
 }

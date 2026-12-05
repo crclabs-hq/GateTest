@@ -17,6 +17,10 @@ const path = require('node:path');
 const { loadValidatedPack } = require('../packs/_sdk/pack-contract');
 const { createCoreContext, normalizeAudience, normalizeFormatList } = require('../src/core/pack-context');
 const { writeFileAtomic } = require('../src/core/sovereign-gate');
+const { PAID_PACKS, isPaidPack, packEntitlement, packNotCheckedLine } = require('../src/core/paid-packs');
+const licensed = require('../src/core/licensed-modules');
+const { hasBlockingStanding } = require('../src/core/rule-standing-gate');
+const { splitCycloneDx, resolveOut, prepareCycloneDx, SBOM_ARTIFACTS } = require('../src/core/cyclonedx-output');
 
 const KEBAB_PACK_ID_RE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const DEFAULT_PACKS_DIR = path.resolve(__dirname, '..', 'packs');
@@ -29,7 +33,8 @@ const USAGE = [
   '  --packs-dir=<dir>            Override packs root directory',
   '  --prev-dir=<dir>             Optional previous-version directory for diff packs',
   '  --format=md,html,json,sarif  Output formats (default: json)',
-  '  --out-dir=<dir>              Write rendered reports & attestation',
+  '  --out-dir=<dir>              Write rendered reports, SBOM, dossier & attestation',
+  '  --out=<dir>                  Same as --out-dir; --out=<file>.json writes only the CycloneDX SBOM there',
   '  --attest --key=<pem-file>    Sign DSSE v1 Ed25519 attestation',
   '  --audience=plain|auditor|both Report audience (default: both)',
   '  --repo=<name> --commit=<sha> --branch=<name>',
@@ -38,7 +43,7 @@ const USAGE = [
 
 const FLAG_MAP = Object.freeze({
   profile: 'profile', 'packs-dir': 'packsDir', 'prev-dir': 'prevDir', format: 'formats',
-  'out-dir': 'outDir', key: 'key', audience: 'audience', repo: 'repo', commit: 'commitSha', branch: 'branch',
+  'out-dir': 'outDir', out: 'out', key: 'key', audience: 'audience', repo: 'repo', commit: 'commitSha', branch: 'branch',
 });
 
 function isContainedPath(rootReal, candidateReal) {
@@ -86,7 +91,32 @@ function normalizeRelUri(rawPath) {
   return !cleaned || cleaned.split('/').some((seg) => seg === '..' || seg === '') ? 'unknown' : cleaned;
 }
 
-function normalizeCanonicalReport(rawResult, loadedPack, targetReal) {
+// A roll-up has no file and no line and is always advisory: it can be no stronger than the findings under it,
+// and a roll-up with nothing under it is dropped. The location, if a pack sent one, is discarded.
+function normalizeRollups(items, packId, blockingAfterLedger) {
+  const out = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const d = item.derivedFrom && typeof item.derivedFrom === 'object' ? item.derivedFrom : null;
+    const total = d ? Number(d.total) || 0 : 0;
+    if (total < 1) continue;
+    // The pack's own "blocking" is a claim; only findings that kept their standing through the ledger count.
+    const blocking = Math.min(Number(d.blocking) || 0, blockingAfterLedger);
+    const advisory = total - blocking;
+    const note = blocking > 0 ? `${blocking} blocking, ${advisory} advisory` : 'all advisory, none proven';
+    out.push({
+      ruleId: String(item.ruleId || item.rule || `${packId}:rollup`), prover: String(item.prover || packId),
+      standing: 'advisory', severity: 'warning', rollup: true,
+      decision: { effect: 'warn', basis: (item.decision && item.decision.basis) || 'rollup-advisory' },
+      message: `Advisory roll-up of ${total} finding(s) (${note}): ${String(item.message || 'derived from other findings')}`,
+      suggestion: item.suggestion ? String(item.suggestion) : null,
+      derivedFrom: { total, blocking, advisory },
+    });
+  }
+  return out.sort((a, b) => a.ruleId.localeCompare(b.ruleId) || a.message.localeCompare(b.message));
+}
+
+function normalizeCanonicalReport(rawResult, loadedPack, targetReal, standingOpts = {}) {
   const raw = rawResult && typeof rawResult === 'object' ? rawResult : {};
   const packId = loadedPack.id;
   const ruleMap = new Map();
@@ -95,13 +125,16 @@ function normalizeCanonicalReport(rawResult, loadedPack, targetReal) {
   }
 
   const findings = [];
+  const rollupItems = Array.isArray(raw.rollups) ? [...raw.rollups] : [];
   for (const item of Array.isArray(raw.findings) ? raw.findings : []) {
     if (!item || typeof item !== 'object') continue;
+    if (item.rollup === true) { rollupItems.push(item); continue; }
     const ruleId = String(item.ruleId || item.rule || `${packId}:finding`);
     const rule = ruleMap.get(ruleId) || null;
     const wantsBlock = (item.decision && item.decision.effect === 'block') || item.standing === 'blocking'
       || item.severity === 'error' || item.verdict === 'BLOCKED' || (rule && rule.defaultVerdict === 'BLOCKED');
-    const blocking = wantsBlock && (!rule || rule.standing === 'proven');
+    // Only the measured ledger can grant blocking; a rule's own "standing" in pack.json is ignored.
+    const blocking = wantsBlock && hasBlockingStanding(ruleId, packId, standingOpts);
     const lineNum = Number(item.line);
     findings.push({
       ruleId,
@@ -123,6 +156,7 @@ function normalizeCanonicalReport(rawResult, loadedPack, targetReal) {
 
   const blockingFindings = findings.filter((f) => f.decision.effect === 'block');
   const advisoryFindings = findings.filter((f) => f.decision.effect !== 'block');
+  const rollups = normalizeRollups(rollupItems, packId, blockingFindings.length);
   const notChecked = (Array.isArray(raw.notChecked) ? raw.notChecked : []).map((nc) => (
     typeof nc === 'string'
       ? { path: nc, reason: 'not checked' }
@@ -133,7 +167,7 @@ function normalizeCanonicalReport(rawResult, loadedPack, targetReal) {
   const filesScanned = Number(raw.filesScanned !== undefined ? raw.filesScanned : (raw.summary && raw.summary.filesScanned)) || 0;
   let verdict = 'PASSED';
   let exitCode = 0;
-  if (blockingFindings.length > 0 || rawVerdict === 'BLOCKED') { verdict = 'BLOCKED'; exitCode = 1; }
+  if (blockingFindings.length > 0) { verdict = 'BLOCKED'; exitCode = 1; }
   else if (rawVerdict === 'NOT CHECKED' || rawVerdict === 'NOT_CHECKED' || notChecked.length > 0) { verdict = 'NOT CHECKED'; exitCode = 2; }
   else if (advisoryFindings.length > 0 || rawVerdict === 'ADVISORY') { verdict = 'ADVISORY'; exitCode = 0; }
 
@@ -151,6 +185,7 @@ function normalizeCanonicalReport(rawResult, loadedPack, targetReal) {
       notCheckedCount: notChecked.length,
     },
     findings,
+    rollups,
     blockingFindings,
     advisoryFindings,
     notChecked,
@@ -158,10 +193,31 @@ function normalizeCanonicalReport(rawResult, loadedPack, targetReal) {
     attestation: null,
     artifacts: {},
   };
-  if (raw.scorecard !== undefined) canonical.scorecard = raw.scorecard;
+  if (raw.coverage !== undefined) canonical.coverage = raw.coverage;
+  if (raw.remediationEstimate !== undefined) canonical.remediationEstimate = raw.remediationEstimate;
+  if (raw.scorecard !== undefined) canonical.scorecard = alignScorecard(raw.scorecard, rawVerdict, verdict);
   if (raw.fleetSummary !== undefined) canonical.fleetSummary = raw.fleetSummary;
   if (raw.fleetTableMarkdown !== undefined) canonical.fleetTableMarkdown = raw.fleetTableMarkdown;
   return canonical;
+}
+
+// A pack builds its scorecard before the audit gate applies the ledger, so the scorecard can still
+// carry the pack's own verdict (BLOCKED) after the gate has downgraded the run to ADVISORY. One
+// report, one verdict: the scorecard is restated with the final verdict and keeps the pack's as packVerdict.
+function alignScorecard(scorecard, rawVerdict, verdict) {
+  if (!scorecard || typeof scorecard !== 'object') return scorecard;
+  const packVerdict = String(scorecard.verdict || rawVerdict || '').toUpperCase().trim().replace('_', ' ');
+  if (!packVerdict || packVerdict === verdict) return scorecard;
+  const restate = (s) => (typeof s === 'string' ? s.split(`— ${scorecard.verdict}`).join(`— ${verdict}`) : s);
+  const audiences = {};
+  for (const [k, a] of Object.entries(scorecard.audiences || {})) {
+    audiences[k] = a && typeof a === 'object' ? { ...a, headline: restate(a.headline), markdown: restate(a.markdown) } : a;
+  }
+  return {
+    ...scorecard, verdict, packVerdict: scorecard.verdict,
+    overallReadiness: scorecard.overallReadiness === scorecard.verdict ? verdict : scorecard.overallReadiness,
+    audiences,
+  };
 }
 
 const failClosed = (error, packId = null) => ({
@@ -185,6 +241,22 @@ function resolvePackDirSafe(packsDir, packId) {
   return packReal;
 }
 
+/**
+ * The paid-pack gate (ADR-035 stage 4). A free pack passes untouched. A paid pack
+ * needs `pack:<id>` in the run's entitlements: `opts.entitlements` (a Set, which
+ * main() resolves once), else the in-process first-party grant that our own
+ * scripts take. `opts.paidPacks` is a test seam for the registry.
+ * @returns {{ ok: true } | { ok: false, line: string }}
+ */
+function checkPackEntitlement(opts) {
+  const registry = opts.paidPacks || PAID_PACKS;
+  if (!isPaidPack(opts.profile, registry)) return { ok: true };
+  if (opts.entitlements instanceof Set) {
+    if (opts.entitlements.has(packEntitlement(opts.profile, registry))) return { ok: true };
+  } else if (licensed.isFirstPartyGranted()) return { ok: true };
+  return { ok: false, line: packNotCheckedLine(opts.profile, opts.keyReason) };
+}
+
 function runPackAudit(argsOrOptions) {
   let opts;
   try { opts = Array.isArray(argsOrOptions) ? parseCliArgs(argsOrOptions) : { ...(argsOrOptions || {}) }; }
@@ -193,14 +265,22 @@ function runPackAudit(argsOrOptions) {
   if (typeof opts.targetDir !== 'string' || !opts.targetDir.trim()) return failClosed('Missing required <target-dir> positional argument');
   if (typeof opts.profile !== 'string' || !opts.profile.trim()) return failClosed('Missing required --profile=<pack-id> option');
 
+  const gate = checkPackEntitlement(opts);
+  if (!gate.ok) return { ...failClosed(gate.line, opts.profile), needsKey: true };
+
   let formats;
+  let wantsSbom = false;
+  let writeFormats = [];
   let audience;
   let targetReal;
   let prevDirReal;
   let packDir;
   let privateKeyPem = null;
   try {
-    formats = normalizeFormatList(opts.formats !== undefined ? opts.formats : ['json']);
+    const split = splitCycloneDx(opts.formats);
+    wantsSbom = split.wantCycloneDx;
+    formats = normalizeFormatList(split.formats);
+    writeFormats = split.writeFormats.length > 0 ? formats : [];
     audience = normalizeAudience(opts.audience);
     targetReal = fs.realpathSync(path.resolve(opts.targetDir));
     if (!fs.statSync(targetReal).isDirectory()) return failClosed(`Target path is not a directory: ${opts.targetDir}`, opts.profile);
@@ -232,9 +312,13 @@ function runPackAudit(argsOrOptions) {
     });
   } catch (err) { return failClosed(err.message, loadedPack ? loadedPack.id : opts.profile); }
 
-  const report = normalizeCanonicalReport(rawResult, loadedPack, targetReal);
+  const report = normalizeCanonicalReport(rawResult, loadedPack, targetReal, { ledger: opts.ledger });
   const artifacts = {};
-  const outDir = typeof opts.outDir === 'string' && opts.outDir.trim() ? path.resolve(opts.outDir.trim()) : null;
+  const outTarget = resolveOut(opts.out, opts.outDir);
+  const outDir = outTarget.outDir ? path.resolve(outTarget.outDir) : null;
+  const sbom = wantsSbom ? prepareCycloneDx(rawResult, loadedPack.id) : null;
+  if (sbom && !sbom.ok) return failClosed(sbom.reason, loadedPack.id);
+  if (sbom) report.sbom = { format: 'CycloneDX', specVersion: '1.6', components: sbom.components, validation: sbom.validation };
 
   if (opts.attest) {
     try {
@@ -252,9 +336,17 @@ function runPackAudit(argsOrOptions) {
   try {
     rendered = coreContext.renderReport(report, formats, { audience });
     if (outDir) {
-      for (const fmt of formats) artifacts[fmt] = writeFileAtomic(path.join(outDir, FORMAT_FILENAMES[fmt]), rendered[fmt], 0o644);
+      for (const fmt of writeFormats) artifacts[fmt] = writeFileAtomic(path.join(outDir, FORMAT_FILENAMES[fmt]), rendered[fmt], 0o644);
     }
   } catch (err) { return failClosed(`Report rendering failed: ${err.message}`, loadedPack.id); }
+
+  if (sbom) {
+    rendered.cyclonedx = sbom.artifacts.cyclonedx;
+    try {
+      if (outTarget.sbomPath) artifacts.cyclonedx = writeFileAtomic(path.resolve(outTarget.sbomPath), sbom.artifacts.cyclonedx, 0o644);
+      else if (outDir) for (const [key, name] of Object.entries(SBOM_ARTIFACTS)) artifacts[key] = writeFileAtomic(path.join(outDir, name), sbom.artifacts[key], 0o644);
+    } catch (err) { return failClosed(`Writing the SBOM and dossier failed: ${err.message}`, loadedPack.id); }
+  }
 
   return {
     ok: report.verdict === 'PASSED' || report.verdict === 'ADVISORY',
@@ -263,25 +355,44 @@ function runPackAudit(argsOrOptions) {
   };
 }
 
-if (require.main === module) {
-  const res = runPackAudit(process.argv.slice(2));
-  if (res.help) { process.stdout.write(res.usage); process.exitCode = 0; }
-  else if (res.error) {
-    process.stdout.write(`${JSON.stringify({ ok: false, verdict: res.verdict, exitCode: res.exitCode, packId: res.packId, error: res.error }, null, 2)}\n`);
-    process.exitCode = res.exitCode;
-  } else {
-    const keyid = res.attestation && res.attestation.signatures && res.attestation.signatures[0] ? res.attestation.signatures[0].keyid : null;
-    const cliPayload = {
-      ok: res.ok, verdict: res.verdict, exitCode: res.exitCode, packId: res.packId,
-      summary: res.report.summary, formats: Object.keys(res.rendered), artifacts: res.artifacts,
-      attestation: keyid ? { signed: true, keyid } : null,
-    };
-    if (res.report.scorecard !== undefined) cliPayload.scorecard = res.report.scorecard;
-    if (res.report.fleetSummary !== undefined) cliPayload.fleetSummary = res.report.fleetSummary;
-    if (res.report.fleetTableMarkdown !== undefined) cliPayload.fleetTableMarkdown = res.report.fleetTableMarkdown;
-    process.stdout.write(`${JSON.stringify(cliPayload, null, 2)}\n`);
-    process.exitCode = res.exitCode;
-  }
+/** Resolve a paid pack's entitlements once (same resolver as No-Slop); a free pack makes no call. */
+async function resolvePackOptions(args, env, fetchFn) {
+  let opts;
+  try { opts = parseCliArgs(args); } catch { return args; } // error-ok: runPackAudit reports the bad flag
+  if (!isPaidPack(opts.profile)) return args;
+  const res = await licensed.resolveEntitlements({ env, fetch: fetchFn });
+  return { ...opts, entitlements: res.entitlements, keyReason: res.keyReason };
 }
 
-module.exports = { runPackAudit, parseCliArgs, KEBAB_PACK_ID_RE };
+function printResult(res) {
+  if (res.help) { process.stdout.write(res.usage); process.exitCode = 0; return; }
+  if (res.error) {
+    // A paid pack without its entitlement gets one plain line, then the usual JSON verdict.
+    if (res.needsKey) process.stderr.write(`${res.error}\n`);
+    process.stdout.write(`${JSON.stringify({ ok: false, verdict: res.verdict, exitCode: res.exitCode, packId: res.packId, error: res.error }, null, 2)}\n`);
+    process.exitCode = res.exitCode;
+    return;
+  }
+  const keyid = res.attestation && res.attestation.signatures && res.attestation.signatures[0] ? res.attestation.signatures[0].keyid : null;
+  const cliPayload = {
+    ok: res.ok, verdict: res.verdict, exitCode: res.exitCode, packId: res.packId,
+    summary: res.report.summary, formats: Object.keys(res.rendered), artifacts: res.artifacts,
+    attestation: keyid ? { signed: true, keyid } : null,
+  };
+  if (res.report.scorecard !== undefined) cliPayload.scorecard = res.report.scorecard;
+  if (res.report.fleetSummary !== undefined) cliPayload.fleetSummary = res.report.fleetSummary;
+  if (res.report.fleetTableMarkdown !== undefined) cliPayload.fleetTableMarkdown = res.report.fleetTableMarkdown;
+  process.stdout.write(`${JSON.stringify(cliPayload, null, 2)}\n`);
+  process.exitCode = res.exitCode;
+}
+
+/** The CLI entry. Exported so scripts/lib/first-party-audit-cli.js can take the grant first. */
+async function main(argv, { env = process.env, fetch: fetchFn } = {}) {
+  printResult(runPackAudit(await resolvePackOptions(argv, env, fetchFn)));
+}
+
+if (require.main === module) {
+  main(process.argv.slice(2));
+}
+
+module.exports = { runPackAudit, main, resolvePackOptions, parseCliArgs, KEBAB_PACK_ID_RE };

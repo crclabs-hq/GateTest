@@ -14,6 +14,7 @@
  */
 
 const { parseProgram } = require('./ast-ssrf-parse');
+const { createControlFlow, createWork, CONTROL_FLOW_TYPES } = require('./ast-ssrf-loops');
 
 const REQUEST_SOURCE_RE = /^(?:req|request)\.(?:body|query|params|headers|rawBody)(?:\.|\[|$)|^ctx\.request\.(?:body|query|params|headers)(?:\.|\[|$)|^(?:event|evt)\.(?:body|queryStringParameters|pathParameters|headers)(?:\.|\[|$)|^c\.req\.(?:body|query|param)(?:\(\)|\.|\[|$)/;
 
@@ -103,9 +104,16 @@ function bindPatternNames(pattern, out = []) {
   return out;
 }
 
+// A branch the TypeScript normaliser does not model (a loop, switch, break,
+// continue...) arrives as null: it has no statements to walk, not a crash.
+function branchStmts(node) {
+  if (!node) return [];
+  return node.type === 'BlockStatement' ? (node.body || []) : [node];
+}
+
 function stmtExits(stmt) {
   if (!stmt) return false;
-  if (stmt.type === 'ReturnStatement' || stmt.type === 'ThrowStatement') return true;
+  if (stmt.type === 'ReturnStatement' || stmt.type === 'ThrowStatement' || stmt.type === 'BreakStatement' || stmt.type === 'ContinueStatement') return true;
   if (stmt.type === 'ExpressionStatement' && stmt.expression && stmt.expression.type === 'CallExpression') {
     const p = memberPath(stmt.expression.callee) || '';
     if (/\.(?:end|send|sendStatus|json|redirect)$|^next$|^process\.exit$/.test(p)) return true;
@@ -177,21 +185,27 @@ function extractGuardTargets(cond, derivedFrom) {
 
 function collectFunctions(program) {
   const fns = new Map();
-  function walk(node, parent) {
+  // A function declared inside a TypeScript loop or switch body never replaces
+  // a same-named function outside one: the outer one keeps being analysed.
+  const add = (name, node, inBody) => {
+    const held = fns.get(name);
+    if (inBody && held && !held.inBody) return;
+    if (held && held.inBody && !inBody) fns.delete(name); // keep the outer one's own summary order
+    fns.set(name, { node, inBody, params: (node.params || []).map((p) => (p && p.type === 'Identifier' ? p.name : null)) });
+  };
+  function walk(node, parent, outerBody) {
     if (!node || typeof node !== 'object') return;
-    if (node.type === 'FunctionDeclaration' && node.id && node.id.name) {
-      fns.set(node.id.name, { node, params: (node.params || []).map((p) => (p && p.type === 'Identifier' ? p.name : null)) });
-    } else if ((node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression') && parent && parent.type === 'VariableDeclarator' && parent.id && parent.id.type === 'Identifier') {
-      fns.set(parent.id.name, { node, params: (node.params || []).map((p) => (p && p.type === 'Identifier' ? p.name : null)) });
-    }
+    const inBody = outerBody || node.tsControlFlow === true;
+    if (node.type === 'FunctionDeclaration' && node.id && node.id.name) add(node.id.name, node, inBody);
+    else if ((node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression') && parent && parent.type === 'VariableDeclarator' && parent.id && parent.id.type === 'Identifier') add(parent.id.name, node, inBody);
     for (const k of Object.keys(node)) {
       if (k === 'loc' || k === 'range') continue;
       const v = node[k];
-      if (Array.isArray(v)) { for (const c of v) walk(c, node); }
-      else if (v && typeof v === 'object' && v.type) walk(v, node);
+      if (Array.isArray(v)) { for (const c of v) walk(c, node, inBody); }
+      else if (v && typeof v === 'object' && v.type) walk(v, node, inBody);
     }
   }
-  walk(program, null);
+  walk(program, null, false);
   return fns;
 }
 
@@ -218,9 +232,11 @@ function analyzeSsrfAst(code, filePath, options = {}) {
   const fns = collectFunctions(parsed.program);
   const returnHelpers = new Map();
   const sinkHelpers = new Map();
+  const work = createWork(options.workLimit);
 
   function evalExpr(node, env, derived, onSink) {
     if (!node) return null;
+    work.charge(1);
     switch (node.type) {
       case 'AwaitExpression':
         return evalExpr(node.argument, env, derived, onSink);
@@ -289,10 +305,9 @@ function analyzeSsrfAst(code, filePath, options = {}) {
         }
         const retParams = returnHelpers.get(callee);
         if (retParams) {
-          for (const idx of retParams) {
-            if (idx === 'req') return { source: `${callee}()`, line: lineOf(node) };
-            if (argTaints[idx]) return argTaints[idx];
-          }
+          // A tainted argument first: a helper that also returns request data must not hide it.
+          for (const idx of retParams) if (idx !== 'req' && argTaints[idx]) return argTaints[idx];
+          if (retParams.has('req')) return { source: `${callee}()`, line: lineOf(node) };
         }
         return null;
       }
@@ -308,9 +323,12 @@ function analyzeSsrfAst(code, filePath, options = {}) {
     }
   }
 
+  const controlFlow = createControlFlow({ runStmts, evalExpr, bindPatternNames, branchStmts, memberPath, work });
+
   function runStmts(stmts, env, derived, onSink, onReturn) {
     for (const s of stmts || []) {
       if (!s) continue;
+      work.charge(1);
       if (s.type === 'VariableDeclaration') {
         for (const d of s.declarations || []) {
           if (!d || !d.init) continue;
@@ -355,24 +373,27 @@ function analyzeSsrfAst(code, filePath, options = {}) {
         runStmts(s.body, env, derived, onSink, onReturn);
       } else if (s.type === 'IfStatement') {
         const guarded = extractGuardTargets(s.test, derived);
+        work.charge(2 * env.size);
         const thenEnv = new Map(env);
         const elseEnv = new Map(env);
         if (guarded.size > 0 && stmtExits(s.consequent)) {
-          runStmts(s.consequent.type === 'BlockStatement' ? s.consequent.body : [s.consequent], thenEnv, new Map(derived), onSink, onReturn);
+          runStmts(branchStmts(s.consequent), thenEnv, new Map(derived), onSink, onReturn);
           clearRoots(env, guarded);
-          if (s.alternate) runStmts(s.alternate.type === 'BlockStatement' ? s.alternate.body : [s.alternate], env, new Map(derived), onSink, onReturn);
+          if (s.alternate) runStmts(branchStmts(s.alternate), env, new Map(derived), onSink, onReturn);
         } else if (guarded.size > 0) {
           clearRoots(thenEnv, guarded);
-          runStmts(s.consequent.type === 'BlockStatement' ? s.consequent.body : [s.consequent], thenEnv, new Map(derived), onSink, onReturn);
-          if (s.alternate) runStmts(s.alternate.type === 'BlockStatement' ? s.alternate.body : [s.alternate], elseEnv, new Map(derived), onSink, onReturn);
+          runStmts(branchStmts(s.consequent), thenEnv, new Map(derived), onSink, onReturn);
+          if (s.alternate) runStmts(branchStmts(s.alternate), elseEnv, new Map(derived), onSink, onReturn);
         } else {
-          runStmts(s.consequent.type === 'BlockStatement' ? s.consequent.body : [s.consequent], thenEnv, new Map(derived), onSink, onReturn);
-          if (s.alternate) runStmts(s.alternate.type === 'BlockStatement' ? s.alternate.body : [s.alternate], elseEnv, new Map(derived), onSink, onReturn);
+          runStmts(branchStmts(s.consequent), thenEnv, new Map(derived), onSink, onReturn);
+          if (s.alternate) runStmts(branchStmts(s.alternate), elseEnv, new Map(derived), onSink, onReturn);
         }
       } else if (s.type === 'TryStatement') {
         if (s.block) runStmts(s.block.body, env, derived, onSink, onReturn);
         if (s.handler && s.handler.body) runStmts(s.handler.body.body, new Map(env), new Map(derived), onSink, onReturn);
         if (s.finalizer) runStmts(s.finalizer.body, env, derived, onSink, onReturn);
+      } else if (CONTROL_FLOW_TYPES.has(s.type)) {
+        controlFlow.run(s, env, derived, onSink, onReturn);
       } else if (s.type === 'ExportNamedDeclaration' && s.declaration) {
         runStmts([s.declaration], env, derived, onSink, onReturn);
       }
@@ -390,6 +411,7 @@ function analyzeSsrfAst(code, filePath, options = {}) {
   }
 
   for (const [name, info] of fns) {
+    controlFlow.keepOnly(null);
     runFn(info.node, new Map(), null, (ret) => {
       if (ret && !ret.source.startsWith('param:')) {
         if (!returnHelpers.has(name)) returnHelpers.set(name, new Set());
@@ -399,6 +421,7 @@ function analyzeSsrfAst(code, filePath, options = {}) {
     for (let pi = 0; pi < info.params.length; pi += 1) {
       const p = info.params[pi];
       if (!p || /^(?:req|request|res|response|next|ctx|c|event|evt)$/.test(p)) continue;
+      controlFlow.keepOnly(`param:${p}`);
       const seed = new Map([[p, { source: `param:${p}`, line: lineOf(info.node) }]]);
       runFn(
         info.node,
@@ -406,7 +429,8 @@ function analyzeSsrfAst(code, filePath, options = {}) {
         (callee, line, t) => {
           if (t.source === `param:${p}`) {
             const list = sinkHelpers.get(name) || [];
-            list.push({ paramIndex: pi, callee, line });
+            // One entry per sink: a recursive helper reports while this list is being read.
+            if (!list.some((x) => x.paramIndex === pi && x.callee === callee)) list.push({ paramIndex: pi, callee, line });
             sinkHelpers.set(name, list);
           }
         },
@@ -420,6 +444,8 @@ function analyzeSsrfAst(code, filePath, options = {}) {
     }
   }
 
+  controlFlow.keepOnly(null);
+  work.startFindings();
   const findings = [];
   const seen = new Set();
   const record = (callee, line, taint) => {
@@ -440,7 +466,8 @@ function analyzeSsrfAst(code, filePath, options = {}) {
     runFn(info.node, fnEnv, record, null);
   }
 
-  return { status: 'analyzed', findings };
+  const notChecked = work.notChecked();
+  return { status: 'analyzed', findings, work: { steps: work.steps, limit: work.limit }, ...(notChecked ? { notChecked } : {}) };
 }
 
 module.exports = { analyzeSsrfAst, templateHoleControlsHost, isValidatorName };

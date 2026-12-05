@@ -180,50 +180,11 @@ async function fetchRoutePerformance(opts = {}) {
   }));
 }
 
-/**
- * Fetch serverless function invocation error rates per route.
- */
-async function fetchFunctionErrors(opts = {}) {
-  const { token, projectId, teamId, daysBack = DEFAULT_DAYS } = opts;
-  if (!token || !projectId) throw new Error('Vercel token and projectId are required');
-
-  const from = new Date(Date.now() - daysBack * 86400 * 1000).toISOString();
-  const params = new URLSearchParams({
-    projectId,
-    since: from,
-    limit: '50',
-    ...(teamId ? { teamId } : {}),
-  });
-
-  const res = await fetch(`${VERCEL_API}/v6/deployments?${params}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`Vercel Deployments API error ${res.status}: ${text.slice(0, 200)}`);
-  }
-
-  const data = await res.json();
-  const deployments = data.deployments || [];
-
-  // Return the most recent deployments with error indicators
-  return deployments.slice(0, 10).map(d => ({
-    id: d.uid,
-    url: d.url,
-    state: d.state,
-    createdAt: d.createdAt,
-    errorMessage: d.errorMessage || null,
-    readyState: d.readyState,
-  }));
-}
-
 module.exports = {
   normaliseRoute,
   aggregateEvents,
   fetchFunctionMetrics,
   fetchRoutePerformance,
-  fetchFunctionErrors,
   VERCEL_API_BASE,
   DEFAULT_SINCE_HOURS,
 };

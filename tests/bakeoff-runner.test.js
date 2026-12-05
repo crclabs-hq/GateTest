@@ -97,8 +97,13 @@ describe('blinded competitor bake-off harness (benchmarks/bakeoff-runner.mjs)', 
     assert.equal(gt.cleanControlFpCount, 0);
     assert.equal(gt.cleanControlFindings, 0);
     assert.equal(gt.blockingFalsePositiveRate, 0);
-    assert.ok(gt.vulnerableRepoCatches >= 1, `expected >= 1 vulnerable catch, got ${gt.vulnerableRepoCatches}`);
-    assert.equal(gt.vulnerableReposBlocked, 1);
+    // Phase 1 honest verdicts: the sovereign gate blocks only on measured ledger standing and the
+    // shipped ledger has no proven rule, so the planted vulnerability is a reported ADVISORY finding,
+    // not a block. The bake-off must not count an advisory finding as a blocking catch.
+    assert.equal(gt.vulnerableRepoCatches, 0);
+    assert.equal(gt.vulnerableReposBlocked, 0);
+    const vulnRepo = gt.perRepo.find((r) => r.repo === 'vuln-js');
+    assert.ok(vulnRepo.advisoryFindings >= 1, `expected the planted vulnerability reported as advisory, got ${vulnRepo.advisoryFindings}`);
     assert.equal(gt.zeroEgressEnforced, true);
     assert.equal(gt.explicitNotCheckedHonesty, true);
     assert.equal(gt.totalCrashes, 0);

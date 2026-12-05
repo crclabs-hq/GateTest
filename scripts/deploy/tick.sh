@@ -42,9 +42,38 @@ fi
 # argument: a process's arguments are readable by every local user through
 # `ps` and /proc/<pid>/cmdline, and a read-only `ps` on gatetest-1 on
 # 2026-11-15 showed the CRON_SECRET this way. Same pattern as pull-deploy.sh.
-CODE="$(printf 'header = "Authorization: Bearer %s"\n' "$SECRET" | \
-  curl -s -K - -o /tmp/gatetest-tick-body -w '%{http_code}' -m 120 \
-  -X POST "$BASE$ENDPOINT")"
+# A web restart (deploy, secrets apply) refuses connections for a few seconds, and a tick that
+# lands in that window failed three times in a row (audit A9, 2026-11-30). Retry only what a
+# restart looks like: a refused connection (curl exit 7) or a 502/503/504 from the front door.
+# A timeout (curl exit 28) also prints 000 but is final: the request may still be running a scan,
+# and asking again would start another beside it.
+# Bounded: GATETEST_TICK_ATTEMPTS tries (default 5), sleeping GATETEST_TICK_BACKOFF seconds
+# (default 2) doubling each time, so about 30 s in all; then one clear failure. Any other answer,
+# 401 included, is final: retrying a bad secret only hides it.
+ATTEMPTS="${GATETEST_TICK_ATTEMPTS:-5}"
+DELAY="${GATETEST_TICK_BACKOFF:-2}"
+TRY=1
+while :; do
+  # curl's exit code is judged below, not swallowed: 7 is the restart signal.
+  RC=0
+  if CODE="$(printf 'header = "Authorization: Bearer %s"\n' "$SECRET" | \
+    curl -s -K - -o /tmp/gatetest-tick-body -w '%{http_code}' -m 120 \
+    -X POST "$BASE$ENDPOINT")"; then RC=0; else RC=$?; fi
+  case "$RC:$CODE" in 7:*|0:502|0:503|0:504) RESTARTING=1 ;; *) RESTARTING=0 ;; esac
+  if [ "$RC" != 0 ] && [ "$RESTARTING" = 0 ]; then
+    echo "tick $ENDPOINT -> curl exit $RC (HTTP ${CODE:-none}); not retried" >&2
+    exit 1
+  fi
+  if [ "$RESTARTING" = 0 ]; then break; fi
+  if [ "$TRY" -ge "$ATTEMPTS" ]; then
+    echo "tick $ENDPOINT -> web not reachable after $TRY attempts (last HTTP ${CODE:-none}); failing" >&2
+    exit 1
+  fi
+  echo "tick $ENDPOINT -> HTTP ${CODE:-none} (web restarting?), retry $TRY/$((ATTEMPTS - 1)) in ${DELAY}s" >&2
+  sleep "$DELAY"
+  TRY=$((TRY + 1))
+  DELAY=$((DELAY * 2))
+done
 BODY="$(head -c 500 /tmp/gatetest-tick-body || true)"
 
 echo "tick $ENDPOINT -> HTTP $CODE $BODY"

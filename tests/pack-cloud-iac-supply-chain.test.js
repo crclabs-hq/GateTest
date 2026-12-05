@@ -14,7 +14,7 @@ const { validatePackDirectory, validateAllPacks, loadValidatedPack } = require('
 const { createCoreContext, validateSarifReport } = require('../src/core/pack-context');
 const { generateAttestationKeypair, verifyMergeAttestation } = require('../src/core/merge-attestation');
 
-const EXPECTED_FRAMEWORKS = ['SOC2', 'ISO27001', 'PCI-DSS-4.0', 'HIPAA', 'EU-CRA', 'EU-AI-ACT'];
+const EXPECTED_FRAMEWORKS = ['ISO27001', 'PCI-DSS-4.0', 'HIPAA', 'EU-CRA', 'EU-AI-ACT'];
 const FIXED_NOW = '2026-11-28T00:00:00.000Z';
 
 function withTempDir(fn) {
@@ -26,15 +26,28 @@ function writeFile(root, rel, content) {
   fs.mkdirSync(path.dirname(full), { recursive: true });
   fs.writeFileSync(full, content, 'utf8');
 }
-function runPack(fixtureDir, repo) {
+function runPack(fixtureDir, repo, opts = {}) {
   const loaded = loadValidatedPack(PACK_DIR, createCoreContext({ projectRoot: fixtureDir, repo }));
-  return loaded.run({ targetDir: fixtureDir, repo, timestamp: FIXED_NOW });
+  return loaded.run({ targetDir: fixtureDir, repo, timestamp: FIXED_NOW, options: opts });
 }
+
+const PROVEN_PACK_LEDGER = {
+  rules: [
+    'iac-terraform-security-misconfig',
+    'iac-kubernetes-workload-risk',
+    'iac-sql-rls-migration-gap',
+    'supply-chain-manifest-risk',
+  ].map((ruleId) => ({ ruleId, tp: 200, fp: 0, controlPairs: 1 })),
+};
 
 function writeInsecureFixture(dir) {
   writeFile(dir, 'infra/main.tf',
     'resource "aws_s3_bucket_public_access_block" "assets" { bucket = "corp-assets"\n  block_public_acls = false }\n'
-    + 'resource "aws_security_group" "db_sg" { ingress { from_port = 5432 to_port = 5432 protocol = "tcp" cidr_blocks = ["0.0.0.0/0"] } }\n');
+    + 'resource "aws_security_group" "db_sg" { ingress { from_port = 5432 to_port = 5432 protocol = "tcp" cidr_blocks = ["0.0.0.0/0"] } }\n'
+    + 'resource "google_storage_bucket_iam_binding" "pub" { bucket = "b"\n  role = "roles/storage.objectViewer"\n  members = ["allUsers"] }\n'
+    + 'resource "azurerm_key_vault" "kv" { sku_name = "standard" }\n'
+    + 'resource "alicloud_oss_bucket" "oss" { acl = "public-read" }\n'
+    + 'resource "aws_neptune_cluster" "graph" { storage_encrypted = false\n  iam_database_authentication_enabled = true }\n');
   writeFile(dir, 'k8s/deployment.yaml',
     'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: billing-worker\nspec:\n  template:\n    spec:\n      hostPID: true\n      containers:\n        - name: worker\n          image: registry.example.invalid/worker:1.4.2\n          securityContext:\n            privileged: true\n            runAsUser: 0\n');
   writeFile(dir, 'migrations/001_rls_gap.sql',
@@ -66,6 +79,17 @@ function writeHardenedFixture(dir) {
   writeFile(dir, 'Cargo.toml', '[package]\nname = "hardened-worker"\nversion = "0.1.0"\n\n[dependencies]\nserde = "1.0.210"\n');
 }
 
+// A roll-up has no file and no line, is advisory, never blocks, and never mentions SOC 2 (no SOC 2 mapping in any tier).
+function assertRollupsHonest(result) {
+  for (const r of result.rollups || []) {
+    assert.equal('file' in r, false, 'roll-up must not carry a file');
+    assert.equal('line' in r, false, 'roll-up must not carry a line');
+    assert.equal(r.decision.effect, 'warn');
+    assert.ok(r.derivedFrom && r.derivedFrom.total >= 1, 'a roll-up of nothing is not a finding');
+    assert.doesNotMatch(JSON.stringify(r), /SOC ?2/i);
+  }
+}
+
 describe('packs/cloud-iac-supply-chain — contract compliance', () => {
   it('passes validatePackDirectory (<= 450 LOC, zero violations) and validateAllPacks', () => {
     const dirAudit = validatePackDirectory(PACK_DIR);
@@ -84,11 +108,26 @@ describe('packs/cloud-iac-supply-chain — contract compliance', () => {
 });
 
 describe('packs/cloud-iac-supply-chain — positive, negative, and honesty controls', () => {
-  it('positive control: insecure Terraform, Kubernetes, SQL RLS, and package manifest return BLOCKED with 6-framework mappings', () => {
+  it('positive control: enforces rule-standing.json (ADVISORY when unproven, BLOCKED when proven) and scans multi-cloud Terraform', () => {
     withTempDir((tmp) => {
       const fixtureDir = path.join(tmp, 'insecure-cloud');
       writeInsecureFixture(fixtureDir);
-      const result = runPack(fixtureDir, 'example/insecure-cloud');
+
+      // Default real rule-standing.json: 0 unproven rules may block -> ADVISORY
+      const advisoryRes = runPack(fixtureDir, 'example/insecure-cloud');
+      assert.equal(advisoryRes.verdict, 'ADVISORY');
+      assert.equal(advisoryRes.summary.blockingCount, 0);
+      assert.ok(advisoryRes.summary.advisoryCount >= 10);
+      assert.deepEqual(advisoryRes.domains, { terraform: 'ADVISORY', kubernetes: 'ADVISORY', sqlRls: 'ADVISORY', supplyChain: 'ADVISORY' });
+      const origRules = new Set(advisoryRes.findings.map((f) => f.originalRuleId));
+      assert.ok(origRules.has('tf-open-security-group'));
+      assert.ok(origRules.has('terraform:gcp-storage-public-iam'));
+      assert.ok(origRules.has('terraform:azure-keyvault-no-purge-protection'));
+      assert.ok(origRules.has('terraform:alicloud-oss-public-acl'));
+      assert.ok(origRules.has('terraform:aws-neptune-unencrypted'));
+
+      // Proven ledger standing -> BLOCKED across all 4 domains
+      const result = runPack(fixtureDir, 'example/insecure-cloud', { ledger: PROVEN_PACK_LEDGER });
       assert.equal(result.verdict, 'BLOCKED');
       assert.deepEqual(result.domains, { terraform: 'BLOCKED', kubernetes: 'BLOCKED', sqlRls: 'BLOCKED', supplyChain: 'BLOCKED' });
       const ruleIds = new Set(result.findings.map((f) => f.ruleId));
@@ -96,7 +135,9 @@ describe('packs/cloud-iac-supply-chain — positive, negative, and honesty contr
       for (const id of ['iac-terraform-security-misconfig', 'iac-kubernetes-workload-risk', 'iac-sql-rls-migration-gap', 'supply-chain-manifest-risk']) {
         assert.ok(ruleIds.has(id) && blockingRules.has(id), `expected blocking rule ${id}`);
       }
-      assert.ok(ruleIds.has('compliance-framework-gap') && !blockingRules.has('compliance-framework-gap'));
+      assert.ok(((result.rollups) || []).some((r) => r.ruleId === 'compliance-framework-gap'), 'expected a run-level roll-up');
+      assert.ok(!result.findings.some((f) => f.ruleId === 'compliance-framework-gap'), 'a roll-up is never a located finding');
+      assertRollupsHonest(result);
       assert.deepEqual(result.scorecard.frameworks.map((fw) => fw.id), EXPECTED_FRAMEWORKS);
       assert.ok(result.scorecard.frameworks.every((fw) => fw.blockedControls.length > 0));
       assert.ok(result.correlated && result.correlated.summary.blockingCount >= 6);
@@ -122,7 +163,7 @@ describe('packs/cloud-iac-supply-chain — positive, negative, and honesty contr
     });
   });
 
-  it('honesty control: empty or unrelated directory returns NOT CHECKED across all 4 domains and never fakes PASSED', () => {
+  it('honesty control: empty, unrelated, or package-only (0 IaC) directory returns NOT CHECKED and never fakes PASSED', () => {
     withTempDir((tmp) => {
       const unrelatedDir = path.join(tmp, 'unrelated-repo');
       writeFile(unrelatedDir, 'README.md', '# Unrelated docs repository\n');
@@ -132,6 +173,13 @@ describe('packs/cloud-iac-supply-chain — positive, negative, and honesty contr
       assert.equal(result.findings.length, 0);
       assert.ok(result.notChecked.length >= 1);
       assert.deepEqual(result.domains, { terraform: 'NOT CHECKED', kubernetes: 'NOT CHECKED', sqlRls: 'NOT CHECKED', supplyChain: 'NOT CHECKED' });
+
+      const pkgOnlyDir = path.join(tmp, 'pkg-only-repo');
+      writeFile(pkgOnlyDir, 'package.json', JSON.stringify({ name: 'web-lib', version: '1.0.0', dependencies: { zod: '^3.24.1' } }));
+      const pkgOnlyRes = runPack(pkgOnlyDir, 'example/pkg-only');
+      assert.equal(pkgOnlyRes.verdict, 'NOT CHECKED');
+      assert.equal(pkgOnlyRes.summary.iacArtifactsEvaluated, 0);
+      assert.ok(pkgOnlyRes.notChecked.some((n) => /No Cloud IaC artifacts/i.test(n.reason)));
     });
   });
 });

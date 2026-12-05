@@ -15,7 +15,7 @@ const { validatePackDirectory, validateAllPacks, loadValidatedPack } = require('
 const { createCoreContext, validateSarifReport } = require('../src/core/pack-context');
 const { generateAttestationKeypair, verifyMergeAttestation } = require('../src/core/merge-attestation');
 
-const EXPECTED_FRAMEWORKS = ['SOC2', 'ISO27001', 'PCI-DSS-4.0', 'HIPAA', 'EU-CRA', 'EU-AI-ACT'];
+const EXPECTED_FRAMEWORKS = ['ISO27001', 'PCI-DSS-4.0', 'HIPAA', 'EU-CRA', 'EU-AI-ACT'];
 const FIXED_NOW = '2026-11-28T00:00:00.000Z';
 
 function withTempDir(fn) {
@@ -178,6 +178,17 @@ function writeHardenedPolyglotFixture(dir) {
   ].join('\n'));
 }
 
+// A roll-up has no file and no line, is advisory, never blocks, and never mentions SOC 2 (no SOC 2 mapping in any tier).
+function assertRollupsHonest(result) {
+  for (const r of result.rollups || []) {
+    assert.equal('file' in r, false, 'roll-up must not carry a file');
+    assert.equal('line' in r, false, 'roll-up must not carry a line');
+    assert.equal(r.decision.effect, 'warn');
+    assert.ok(r.derivedFrom && r.derivedFrom.total >= 1, 'a roll-up of nothing is not a finding');
+    assert.doesNotMatch(JSON.stringify(r), /SOC ?2/i);
+  }
+}
+
 describe('packs/polyglot-appsec — contract compliance', () => {
   it('passes validatePackDirectory (<= 450 LOC, zero violations) and validateAllPacks', () => {
     const dirAudit = validatePackDirectory(PACK_DIR);
@@ -220,7 +231,9 @@ describe('packs/polyglot-appsec — positive, negative, and honesty controls', (
       assert.ok(ruleIds.has('polyglot-csharp-ast-security'), 'expected C# AST finding');
       assert.ok(ruleIds.has('polyglot-python-ast-security'), 'expected Python AST finding');
       assert.ok(ruleIds.has('polyglot-jsts-cfg-taint'), 'expected JS/TS CFG taint finding');
-      assert.ok(ruleIds.has('compliance-framework-gap'), 'expected compliance framework gap advisories');
+      assert.ok(((result.rollups) || []).some((r) => r.ruleId === 'compliance-framework-gap'), 'expected a run-level roll-up');
+      assert.ok(!result.findings.some((f) => f.ruleId === 'compliance-framework-gap'), 'a roll-up is never a located finding');
+      assertRollupsHonest(result);
 
       assert.equal(
         result.findings.some((f) => f.file.endsWith('_test.go')),
@@ -353,11 +366,14 @@ describe('packs/polyglot-appsec — CLI end-to-end with SARIF 2.1.0 + Ed25519 DS
       );
 
       assert.equal(blockProc.error, undefined, blockProc.error && blockProc.error.message);
-      assert.equal(blockProc.status, 1, `expected exit 1, got ${blockProc.status}\nSTDOUT:\n${blockProc.stdout}\nSTDERR:\n${blockProc.stderr}`);
+      // Phase 1: the pack's own findings carry no ledger standing, so the audit reports them
+      // as advisory (exit 0) instead of BLOCKED.
+      assert.equal(blockProc.status, 0, `expected exit 0, got ${blockProc.status}\nSTDOUT:\n${blockProc.stdout}\nSTDERR:\n${blockProc.stderr}`);
 
       const blockOut = JSON.parse(blockProc.stdout);
-      assert.equal(blockOut.ok, false);
-      assert.equal(blockOut.verdict, 'BLOCKED');
+      assert.equal(blockOut.ok, true);
+      assert.equal(blockOut.verdict, 'ADVISORY');
+      assert.equal(blockOut.summary.blockingCount, 0);
       assert.equal(blockOut.packId, 'polyglot-appsec');
       assert.equal(blockOut.attestation.signed, true);
 
@@ -367,7 +383,7 @@ describe('packs/polyglot-appsec — CLI end-to-end with SARIF 2.1.0 + Ed25519 DS
       assert.ok(blockSarif.runs[0].results.length >= 6);
 
       const blockDsse = JSON.parse(fs.readFileSync(path.join(vulnOut, 'attestation.dsse.json'), 'utf8'));
-      const blockVerify = verifyMergeAttestation(blockDsse, attestKeys.publicKeyPem, { requireVerdict: 'BLOCKED' });
+      const blockVerify = verifyMergeAttestation(blockDsse, attestKeys.publicKeyPem, { requireVerdict: 'PASSED' });
       assert.equal(blockVerify.ok, true, blockVerify.reason);
       assert.equal(blockVerify.status, 'verified');
     });

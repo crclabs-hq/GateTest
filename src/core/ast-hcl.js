@@ -131,6 +131,7 @@ function parseBlockBody(code, docs, start, end, lineAt) {
         kind: key,
         labels,
         startLine: keyLine,
+        endLine: lineAt(closeBrace),
         attrs: inner.attrs,
         blocks: inner.blocks,
         rawBody: code.slice(openBrace + 1, closeBrace),
@@ -149,6 +150,8 @@ function parseBlockBody(code, docs, start, end, lineAt) {
 /**
  * Parse a Terraform `.tf` / `.hcl` / `.tfvars` or `.tf.json` file into AST.
  */
+const isIdentStart = (ch) => ch !== undefined && ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_');
+
 function parseTerraformAst(content, isJson = false) {
   if (isJson) return parseTerraformJsonAst(content);
 
@@ -157,15 +160,17 @@ function parseTerraformAst(content, isJson = false) {
   const lineAt = lineIndex(code);
   const resources = [];
   const dataBlocks = [];
+  const allBlocks = [];
   const rawLocals = [];
   const rawVars = [];
+  const rawProviders = [];
 
-  const TOP_RE = /(resource|data|variable|locals)\b/y;
+  const TOP_RE = /(resource|data|variable|locals|terraform|provider|module)\b/y;
   let i = 0;
   while (i < code.length) {
     if (code[i] === '"') { i = skipString(code, i); continue; }
     const ch = code[i];
-    if ((ch === 'r' || ch === 'd' || ch === 'v' || ch === 'l') && !/[\w-]/.test(code[i - 1] || ' ')) {
+    if ((ch === 'r' || ch === 'd' || ch === 'v' || ch === 'l' || ch === 't' || ch === 'p' || ch === 'm') && !/[\w-]/.test(code[i - 1] || ' ')) {
       TOP_RE.lastIndex = i;
       const kw = TOP_RE.exec(code);
       if (kw) {
@@ -182,6 +187,12 @@ function parseTerraformAst(content, isJson = false) {
           } else if (code[scan] === '{') {
             openBrace = scan;
             break;
+          } else if (isIdentStart(code[scan])) {
+            // HCL allows bare-identifier labels: `resource azurerm_x "name" {` (TerraGoat).
+            let end = scan + 1;
+            while (end < code.length && /[A-Za-z0-9_-]/.test(code[end])) end += 1;
+            labels.push(code.slice(scan, end));
+            scan = end;
           } else {
             break;
           }
@@ -191,7 +202,18 @@ function parseTerraformAst(content, isJson = false) {
           if (closeBrace < 0) break;
           const startLine = lineAt(i);
           const openLine = lineAt(openBrace);
+          const endLine = lineAt(closeBrace);
           const inner = parseBlockBody(code, docs, openBrace + 1, closeBrace, lineAt);
+          const docBody = docs.slice(openBrace + 1, closeBrace);
+          allBlocks.push({
+            type: kind,
+            labels,
+            startLine,
+            endLine,
+            attrs: inner.attrs,
+            blocks: inner.blocks,
+            docBody,
+          });
           if (kind === 'resource' && labels.length >= 2) {
             resources.push({
               type: labels[0],
@@ -200,7 +222,7 @@ function parseTerraformAst(content, isJson = false) {
               attrs: inner.attrs,
               blocks: inner.blocks,
               bodyLines: code.slice(openBrace + 1, closeBrace).split(/\r?\n/).map((line, k) => ({ line, lineNo: openLine + k })),
-              docBody: docs.slice(openBrace + 1, closeBrace),
+              docBody,
             });
           } else if (kind === 'data' && labels.length >= 2) {
             dataBlocks.push({
@@ -209,8 +231,10 @@ function parseTerraformAst(content, isJson = false) {
               startLine,
               attrs: inner.attrs,
               blocks: inner.blocks,
-              docBody: docs.slice(openBrace + 1, closeBrace),
+              docBody,
             });
+          } else if (kind === 'terraform') {
+            for (const b of inner.blocks) if (b.kind === 'required_providers') rawProviders.push(b.attrs);
           } else if (kind === 'locals') {
             rawLocals.push(inner.attrs);
           } else if (kind === 'variable' && labels.length >= 1) {
@@ -239,11 +263,27 @@ function parseTerraformAst(content, isJson = false) {
     }
   }
 
-  return { resources, dataBlocks, env, masked };
+  return { resources, dataBlocks, allBlocks, env, masked, requiredProviders: collectProviderVersions(rawProviders, env) };
+}
+
+/**
+ * `terraform { required_providers { name = { version = "..." } } }` as Map(name -> [constraint]).
+ * A provider with no resolvable `version` string is absent from the map (unknown).
+ */
+function collectProviderVersions(rawProviders, env) {
+  const out = new Map();
+  for (const attrs of rawProviders) {
+    for (const [name, entry] of attrs) {
+      const val = evalHclExpr(entry.docRaw, env);
+      const version = typeof val === 'string' ? val : (val && typeof val === 'object' ? val.version : undefined);
+      if (typeof version === 'string') out.set(name, (out.get(name) || []).concat(version));
+    }
+  }
+  return out;
 }
 
 function parseTerraformJsonAst(content) {
-  const empty = { resources: [], dataBlocks: [], env: { locals: new Map(), variables: new Map() }, masked: { code: content, docs: content } };
+  const empty = { resources: [], dataBlocks: [], allBlocks: [], requiredProviders: new Map(), env: { locals: new Map(), variables: new Map() }, masked: { code: content, docs: content } };
   let parsed;
   try {
     parsed = JSON.parse(content);
@@ -300,7 +340,11 @@ function parseTerraformJsonAst(content) {
     }
   }
 
-  return { resources, dataBlocks: [], env, masked: { code: content, docs: content } };
+  const allBlocks = resources.map((r) => ({
+    type: 'resource', labels: [r.type, r.name], startLine: r.startLine, endLine: r.startLine,
+    attrs: r.attrs, blocks: r.blocks, docBody: r.docBody,
+  }));
+  return { resources, dataBlocks: [], allBlocks, requiredProviders: new Map(), env, masked: { code: content, docs: content } };
 }
 
 function getAttrValue(node, key, env) {

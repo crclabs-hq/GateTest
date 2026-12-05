@@ -44,9 +44,19 @@ const FILES = DIRS.flatMap((d) => walk(path.join(ROOT, d), []));
 const SOURCES = FILES.map((f) => ({ f, text: fs.readFileSync(f, 'utf8') }));
 const LINES = SOURCES.flatMap((s) => s.text.split('\n'));
 
-// Growth, not milliseconds (tests/helpers/growth-guard.js): the build runs inside the clock and is linear in `MB`, which is the parameter,
-// so each shape is measured at MB/8 and at MB: 8x the input must cost about 8x. No size climb (maxEscalation: 1): 1 MB is the contract, and a regex overflows its stack past it. The label is the shape's own source.
-const grows = (fn) => assertGrowsLinearly(assert, fn.toString().slice(0, 90), (n) => () => fn(n), { sizes: [MB / 8, MB], maxEscalation: 1 });
+// Growth, not milliseconds (tests/helpers/growth-guard.js): build the adversarial input OUTSIDE the timed
+// thunk per bounded-work.js's contract so MB/8 (128 KB nursery) vs MB (1 MB V8 Large Object Space) allocation
+// cliffs do not swamp sub-millisecond O(N) regex work on loaded burst runners (CI #4284, #4328).
+// No size climb (maxEscalation: 1): 1 MB is the contract, and a regex overflows its stack past it.
+const grows = (build, work) => assertGrowsLinearly(
+  assert,
+  `${work.toString().slice(0, 45)} :: ${build.toString().slice(0, 45)}`,
+  (n) => {
+    const input = build(n);
+    return () => work(input);
+  },
+  { sizes: [MB / 8, MB], maxEscalation: 1 },
+);
 const MB = 1024 * 1024;
 
 test('corpus is real (not vacuous)', () => {
@@ -78,9 +88,10 @@ test('env-vars guard tail: identical on every tail in the corpus', () => {
 });
 
 test('env-vars guard tail: 1 MB of closers or blanks that fail is linear', async () => {
-  await grows((MB) => GUARD_OPERATOR_AFTER_CLOSERS_RE.test(`${')'.repeat(MB)}x`));
-  await grows((MB) => GUARD_OPERATOR_AFTER_CLOSERS_RE.test(`${') '.repeat(MB / 2)}x`));
-  await grows((MB) => GUARD_OPERATOR_AFTER_CLOSERS_RE.test(`${' '.repeat(MB)}x`));
+  const run = (build) => grows(build, (s) => GUARD_OPERATOR_AFTER_CLOSERS_RE.test(s));
+  await run((n) => `${')'.repeat(n)}x`);
+  await run((n) => `${') '.repeat(n / 2)}x`);
+  await run((n) => `${' '.repeat(n)}x`);
 });
 
 // ------------------------------------------------------------- sql-in-code
@@ -108,12 +119,13 @@ test('sql-in-code leading trivia: same stripped text and same verdict on corpus 
 });
 
 test('sql-in-code leading trivia: 1 MB of blanks and comments is linear', async () => {
-  await grows((MB) => isSqlShaped(`${' '.repeat(MB)}x`));
-  await grows((MB) => isSqlShaped('/**/ '.repeat(MB / 5)));
-  await grows((MB) => isSqlShaped('-- a\n'.repeat(MB / 5)));
-  await grows((MB) => isSqlShaped('-- '.repeat(MB / 3)));
-  await grows((MB) => isSqlShaped('/*'.repeat(MB / 2)));
-  await grows((MB) => isSqlShaped(`${'\n'.repeat(MB)}select`));
+  const run = (build) => grows(build, (s) => isSqlShaped(s));
+  await run((n) => `${' '.repeat(n)}x`);
+  await run((n) => '/**/ '.repeat(n / 5));
+  await run((n) => '-- a\n'.repeat(n / 5));
+  await run((n) => '-- '.repeat(n / 3));
+  await run((n) => '/*'.repeat(n / 2));
+  await run((n) => `${'\n'.repeat(n)}select`);
 });
 
 // ----------------------------------------------------------- accessibility
@@ -142,12 +154,12 @@ test('accessibility code-sample declarations: documented divergences stay delibe
 });
 
 test('accessibility code-sample declarations: 1 MB adversarial input is linear', async () => {
-  const run = (build) => grows((MB) => build(MB).replace(CODE_SAMPLE_DECL_RE, ' '));
-  await run((MB) => `const a = \`${'$'.repeat(MB)}`);
-  await run((MB) => `const a = \`${'${}'.repeat(MB / 3)}x`);
-  await run((MB) => `const a = \`${'${'.repeat(MB / 2)}`);
-  await run((MB) => `const a = \`${'$\\'.repeat(MB / 2)}`);
-  await run((MB) => `const a = \`${'x'.repeat(MB)}`);
+  const run = (build) => grows(build, (s) => s.replace(CODE_SAMPLE_DECL_RE, ' '));
+  await run((n) => `const a = \`${'$'.repeat(n)}`);
+  await run((n) => `const a = \`${'${}'.repeat(n / 3)}x`);
+  await run((n) => `const a = \`${'${'.repeat(n / 2)}`);
+  await run((n) => `const a = \`${'$\\'.repeat(n / 2)}`);
+  await run((n) => `const a = \`${'x'.repeat(n)}`);
   // every line a fresh unclosed head: each head used to rescan to the end of the file (28 s at 1 MB).
   // Judged by growth, not a wall-clock budget: a fixed 2 s budget measured 0.66 s on a workstation and
   // 2.03 to 2.08 s on loaded merge-gate runners (CI #1643, #1669), while the old quadratic shape is 28 s.
@@ -200,11 +212,12 @@ test('rule-based-fixer datetime import list: a newline right after a comma no lo
 });
 
 test('rule-based-fixer datetime import list: 1 MB adversarial lines are linear', async () => {
-  await grows((MB) => DATETIME_IMPORT_LIST_RE.test(`from datetime import a${', a'.repeat(MB / 3)},\n\n`));
-  await grows((MB) => DATETIME_IMPORT_LIST_RE.test(`from datetime import a,${' '.repeat(MB)},x\n`));
-  await grows((MB) => DATETIME_IMPORT_LIST_RE.test(`from datetime import ${'a'.repeat(MB)}`));
-  await grows((MB) => DATETIME_IMPORT_LIST_RE.test(`from datetime import${' '.repeat(MB)}`));
-  await grows((MB) => DATETIME_IMPORT_LIST_RE.test(`${'from datetime import a,\n'.repeat(MB / 24)}`));
+  const run = (build) => grows(build, (s) => DATETIME_IMPORT_LIST_RE.test(s));
+  await run((n) => `from datetime import a${', a'.repeat(n / 3)},\n\n`);
+  await run((n) => `from datetime import a,${' '.repeat(n)},x\n`);
+  await run((n) => `from datetime import ${'a'.repeat(n)}`);
+  await run((n) => `from datetime import${' '.repeat(n)}`);
+  await run((n) => `${'from datetime import a,\n'.repeat(n / 24)}`);
 });
 
 // ------------------------------------------------------ test-file regexes
@@ -246,8 +259,10 @@ test('wp-plugin i18n regex: same matches on every PHP file of the plugin', () =>
 });
 
 test('test-file regexes: 1 MB adversarial input is linear', async () => {
-  await grows((MB) => `if (/${'[a'.repeat(MB / 2)}`.match(SKIP_NEW));
-  await grows((MB) => `if (/${'\\'.repeat(MB)}`.match(SKIP_NEW));
-  await grows((MB) => `__( '${'\\'.repeat(MB)}`.match(I18N_NEW));
-  await grows((MB) => `__( '${"a\\'".repeat(MB / 3)}`.match(I18N_NEW));
+  const runSkip = (build) => grows(build, (s) => s.match(SKIP_NEW));
+  const runI18n = (build) => grows(build, (s) => s.match(I18N_NEW));
+  await runSkip((n) => `if (/${'[a'.repeat(n / 2)}`);
+  await runSkip((n) => `if (/${'\\'.repeat(n)}`);
+  await runI18n((n) => `__( '${'\\'.repeat(n)}`);
+  await runI18n((n) => `__( '${"a\\'".repeat(n / 3)}`);
 });

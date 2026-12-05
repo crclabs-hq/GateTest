@@ -40,6 +40,9 @@ const {
   isWorldCidr,
 } = require('../core/ast-hcl');
 
+const { scanMultiCloud } = require('../core/terraform-multicloud-rules');
+const { directoryContext } = require('../core/terraform-absent-defaults');
+
 // Excludes beyond BaseModule._collectFiles' defaults (KI #104).
 const EXTRA_EXCLUDES = ['.terraform'];
 
@@ -49,16 +52,16 @@ const COLLECT_EXTENSIONS = [...TF_EXTENSIONS, '.json'];
 
 // Ports that should never be open to 0.0.0.0/0 without a very good reason.
 const DANGER_PORTS = new Map([
-  [22,    'SSH'],
-  [3389,  'RDP'],
-  [3306,  'MySQL'],
-  [5432,  'Postgres'],
-  [6379,  'Redis'],
-  [27017, 'MongoDB'],
-  [9200,  'Elasticsearch'],
-  [9300,  'Elasticsearch transport'],
-  [5984,  'CouchDB'],
-  [11211, 'Memcached'],
+  [22,    { id: 'ssh', label: 'SSH' }],
+  [3389,  { id: 'rdp', label: 'RDP' }],
+  [3306,  { id: 'mysql', label: 'MySQL' }],
+  [5432,  { id: 'postgres', label: 'Postgres' }],
+  [6379,  { id: 'redis', label: 'Redis' }],
+  [27017, { id: 'mongodb', label: 'MongoDB' }],
+  [9200,  { id: 'elasticsearch', label: 'Elasticsearch' }],
+  [9300,  { id: 'elasticsearch-transport', label: 'Elasticsearch transport' }],
+  [5984,  { id: 'couchdb', label: 'CouchDB' }],
+  [11211, { id: 'memcached', label: 'Memcached' }],
 ]);
 
 const SECRET_PATTERNS = [
@@ -91,8 +94,15 @@ class TerraformModule extends BaseModule {
     });
 
     let totalIssues = 0;
+    const parsed = this._parseAll(files);
+    const dirs = new Map();
+    for (const [file, entry] of parsed) {
+      const dir = path.dirname(file);
+      dirs.set(dir, (dirs.get(dir) || []).concat(entry.ast));
+    }
+    const contexts = new Map([...dirs].map(([dir, asts]) => [dir, directoryContext(asts)]));
     for (const file of files) {
-      totalIssues += this._scanFile(file, projectRoot, result);
+      totalIssues += this._scanFile(file, projectRoot, result, parsed.get(file), contexts.get(path.dirname(file)));
     }
 
     result.addCheck('terraform:summary', true, {
@@ -109,20 +119,30 @@ class TerraformModule extends BaseModule {
     });
   }
 
-  _scanFile(file, projectRoot, result) {
-    let content;
-    try {
-      content = fs.readFileSync(file, 'utf-8');
-    } catch (err) {
-      return err ? 0 : 0;
+  /** Read and parse every file once; the directory context needs all of a directory's files. */
+  _parseAll(files) {
+    const parsed = new Map();
+    for (const file of files) {
+      let content;
+      try {
+        content = fs.readFileSync(file, 'utf-8');
+      } catch (err) {
+        if (err) continue;
+      }
+      parsed.set(file, { content, ast: parseTerraformAst(content, /\.tf\.json$/i.test(file)) });
     }
+    return parsed;
+  }
+
+  _scanFile(file, projectRoot, result, entry, ctx) {
+    if (!entry) return 0;
+    const { content } = entry;
 
     const rel = repoRelative(projectRoot, file);
     const lines = content.split(/\r?\n/);
     let issues = 0;
 
-    const isJson = /\.tf\.json$/i.test(rel);
-    const ast = parseTerraformAst(content, isJson);
+    const ast = entry.ast;
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
@@ -157,14 +177,14 @@ class TerraformModule extends BaseModule {
 
     // Analyse each AST resource node with resolved locals & variable defaults.
     for (const res of ast.resources) {
-      issues += this._scanResource(res, ast.env, rel, result);
+      issues += this._scanResource(res, ast.env, rel, result, ctx);
     }
     issues += this._scanOidcTrust(content, ast, rel, result);
 
     return issues;
   }
 
-  _scanResource(res, env, rel, result) {
+  _scanResource(res, env, rel, result, ctx) {
     let issues = 0;
 
     // S3 public ACL
@@ -278,6 +298,17 @@ class TerraformModule extends BaseModule {
       });
     }
 
+    for (const h of scanMultiCloud(res, env, ctx)) {
+      issues += this._flag(result, `terraform:${h.id}:${rel}:${h.line}`, {
+        severity: h.advisory ? 'info' : 'warning',
+        file: rel,
+        line: h.line,
+        resource: `${res.type}.${res.name}`,
+        message: h.message,
+        suggestion: h.suggestion,
+      });
+    }
+
     // local_file with overly permissive mode
     if (res.type === 'local_file') {
       const perm = getAttrValue(res, 'file_permission', env);
@@ -337,9 +368,9 @@ class TerraformModule extends BaseModule {
       const to = typeof toVal === 'number' ? toVal : null;
       if (from === null || to === null) continue;
 
-      for (const [port, label] of DANGER_PORTS) {
+      for (const [port, { id, label }] of DANGER_PORTS) {
         if (from <= port && port <= to) {
-          issues += this._flag(result, `terraform:open-port:${label.toLowerCase().replace(/\s+/g, '-')}:${rel}:${res.startLine}`, {
+          issues += this._flag(result, `terraform:open-port:${id}:${rel}:${res.startLine}`, {
             severity: 'error',
             file: rel,
             line: node.startLine,

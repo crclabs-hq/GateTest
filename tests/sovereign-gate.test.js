@@ -154,12 +154,15 @@ describe('sovereign turnkey gate + SARIF 2.1.0 + calibrate CLI', () => {
     const out = JSON.parse(r.stdout);
     assert.equal(out.verdict, 'BLOCKED');
 
+    // Phase 1 honest verdicts: only the customer's own invariant blocks; every built-in
+    // prover finding is still reported but advisory until the measured ledger judges it.
     const blockingIds = new Set(out.blockingFindings.map((f) => f.ruleId));
-    assert.ok(blockingIds.has('taint:sql-query'), 'expected JS taint:sql-query');
-    assert.ok(blockingIds.has('wp-php:wpdb-sqli'), 'expected PHP wp-php:wpdb-sqli');
-    assert.ok(blockingIds.has('sql:unsafe-migration-lock'), 'expected SQL sql:unsafe-migration-lock');
-    assert.ok(blockingIds.has('bash-safety:pipe-to-shell'), 'expected Bash bash-safety:pipe-to-shell');
-    assert.ok(blockingIds.has('tenant:require-tenant-filter'), 'expected custom invariant');
+    const advisoryIds = new Set(out.advisoryFindings.map((f) => f.ruleId));
+    assert.deepEqual([...blockingIds], ['tenant:require-tenant-filter'], 'expected only the custom invariant to block');
+    assert.ok(advisoryIds.has('taint:sql-query'), 'expected JS taint:sql-query');
+    assert.ok(advisoryIds.has('wp-php:wpdb-sqli'), 'expected PHP wp-php:wpdb-sqli');
+    assert.ok(advisoryIds.has('sql:unsafe-migration-lock'), 'expected SQL sql:unsafe-migration-lock');
+    assert.ok(advisoryIds.has('bash-safety:pipe-to-shell'), 'expected Bash bash-safety:pipe-to-shell');
 
     // Zero FPs on safe controls and excluded vendor/
     for (const f of out.findings) {
@@ -169,8 +172,9 @@ describe('sovereign turnkey gate + SARIF 2.1.0 + calibrate CLI', () => {
     const sarif = JSON.parse(fs.readFileSync(sarifOut, 'utf8'));
     assert.equal(sarif.version, '2.1.0');
     assert.ok(sarif.runs[0].results.length >= 5);
+    assert.equal(sarif.runs[0].results.filter((res) => res.level === 'error').length, 1);
     for (const res of sarif.runs[0].results) {
-      assert.equal(res.level, 'error');
+      assert.equal(res.level, res.ruleId === 'tenant:require-tenant-filter' ? 'error' : 'warning');
       assert.ok(res.locations[0].physicalLocation.region.startLine >= 1);
       assert.ok(res.locations[0].physicalLocation.artifactLocation.uri.length > 0);
     }
@@ -191,7 +195,7 @@ describe('sovereign turnkey gate + SARIF 2.1.0 + calibrate CLI', () => {
     const r = runCli(['gate', '--dir', repoDir, '--strict-ledger-only']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const out = JSON.parse(r.stdout);
-    assert.equal(out.verdict, 'PASSED');
+    assert.equal(out.verdict, 'ADVISORY');
     assert.equal(out.summary.blockingCount, 0);
     assert.ok(out.advisoryFindings.some((f) => f.ruleId === 'bash-safety:pipe-to-shell' && f.decision.basis === 'unproven-downgraded'));
 
@@ -216,6 +220,39 @@ describe('sovereign turnkey gate + SARIF 2.1.0 + calibrate CLI', () => {
     assert.equal(rep.exitCode, 2);
     assert.ok(rep.notChecked.some((n) => n.path === 'escape.js' && /escapes/.test(n.reason)));
     assert.ok(rep.notChecked.some((n) => n.path === 'huge.js' && /byte scan cap/.test(n.reason)));
+
+    // 0 scanned files (empty or unsupported-only repo) must NEVER return PASSED
+    const emptyRepo = path.join(tmp, 'empty-repo');
+    fs.mkdirSync(emptyRepo);
+    fs.writeFileSync(path.join(emptyRepo, 'README.md'), '# docs only\n');
+    const emptyRep = runSovereignGate({ dir: emptyRepo });
+    assert.equal(emptyRep.verdict, 'NOT_CHECKED');
+    assert.equal(emptyRep.exitCode, 2);
+    assert.equal(emptyRep.summary.filesScanned, 0);
+    assert.ok(typeof emptyRep.reason === 'string' && emptyRep.reason.length > 0);
+    assert.ok(emptyRep.notChecked.length >= 1);
+  }));
+
+  it('runs unified multi-cloud Terraform rules (AWS, Azure, GCP, Alicloud, Neptune) through sovereign-gate with standing enforcement', () => withTmp((tmp) => {
+    const tfRepo = path.join(tmp, 'multicloud-tf');
+    fs.mkdirSync(tfRepo);
+    fs.writeFileSync(path.join(tfRepo, 'main.tf'), [
+      'resource "aws_security_group" "sg" { ingress { from_port = 22 to_port = 22 protocol = "tcp" cidr_blocks = ["0.0.0.0/0"] } }',
+      'resource "azurerm_key_vault" "kv" { sku_name = "standard" }',
+      'resource "google_storage_bucket_iam_binding" "gcs" { bucket = "b" role = "roles/storage.objectViewer" members = ["allUsers"] }',
+      'resource "alicloud_oss_bucket" "oss" { acl = "public-read" }',
+      'resource "aws_neptune_cluster" "nep" { storage_encrypted = false iam_database_authentication_enabled = true }',
+      '',
+    ].join('\n'));
+    const rep = runSovereignGate({ dir: tfRepo });
+    assert.equal(rep.verdict, 'ADVISORY');
+    assert.equal(rep.summary.blockingCount, 0);
+    const ids = new Set(rep.advisoryFindings.map((f) => f.ruleId));
+    assert.ok(ids.has('tf-open-security-group'));
+    assert.ok(ids.has('terraform:azure-keyvault-no-purge-protection'));
+    assert.ok(ids.has('terraform:gcp-storage-public-iam'));
+    assert.ok(ids.has('terraform:alicloud-oss-public-acl'));
+    assert.ok(ids.has('terraform:aws-neptune-unencrypted'));
   }));
 
   it('calibrate CLI exits 0 when all provers meet >= 0.95 Wilson LB and writes --out JSON', () => withTmp((tmp) => {

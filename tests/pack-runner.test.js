@@ -23,7 +23,12 @@ const {
   generateAttestationKeypair,
   verifyMergeAttestation,
 } = require('../src/core/merge-attestation');
-const { runPackAudit } = require(AUDIT_BIN);
+const { runPackAudit, parseCliArgs } = require(AUDIT_BIN);
+
+// A ledger that has judged these rules proven: the only thing that may let a pack finding block.
+const PROVEN_LEDGER = {
+  rules: ['taint:sql-query', 'taint:command-exec', 'taint:eval'].map((ruleId) => ({ ruleId, module: 'synth-taint-pack', tp: 200, fp: 0, controlPairs: 1 })),
+};
 
 function withTempDir(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-pack-runner-'));
@@ -200,6 +205,19 @@ describe('src/core/pack-context.js — CoreContext primitives', () => {
         'compliance-trend-diff',
         'oci-hardening-attestor',
         'license-notice-generator',
+        'sbom-vex-diff',
+        'sarif-policy-gate',
+        'iac-policy-suite',
+        'supply-chain-lock-audit',
+        'env-secrets-hygiene',
+        'openapi-security-auditor',
+        'evidence-chain-verifier',
+        'ci-workflow-posture',
+        'pki-cert-auditor',
+        'security-baseline-ratchet',
+        'audit-evidence-redactor',
+        'model-artifact-verifier',
+        'db-governance-auditor',
       ];
       assert.equal(OPTIONAL_CORE_MODULES.size, expectedOptionalModules.length);
       for (const expectedName of expectedOptionalModules) {
@@ -231,7 +249,7 @@ describe('bin/gatetest-audit.js — positive, negative, and security controls', 
       const keyPath = path.join(tmp, 'ed25519.pem');
       fs.writeFileSync(keyPath, kp.privateKeyPem, { mode: 0o600 });
 
-      const res = runPackAudit([
+      const auditArgs = [
         targetDir,
         '--profile=synth-taint-pack',
         `--packs-dir=${packsDir}`,
@@ -242,7 +260,18 @@ describe('bin/gatetest-audit.js — positive, negative, and security controls', 
         '--audience=both',
         '--repo=demo/vuln-repo',
         '--commit=deadbeef0123456789',
-      ]);
+      ];
+      // Control pair, part 1 (the change): the pack declares "block" and "proven" itself, but
+      // no ledger judged the rule, so the same findings are advisory and exit 0.
+      const selfDeclared = runPackAudit(auditArgs);
+      assert.equal(selfDeclared.verdict, 'ADVISORY');
+      assert.equal(selfDeclared.exitCode, 0);
+      assert.equal(selfDeclared.report.summary.blockingCount, 0);
+      assert.ok(selfDeclared.report.summary.advisoryCount >= 1);
+      fs.rmSync(outDir, { recursive: true, force: true });
+
+      // Part 2 (must stay): with ledger-proven standing the identical findings still block.
+      const res = runPackAudit({ ...parseCliArgs(auditArgs), ledger: PROVEN_LEDGER });
 
       assert.equal(res.verdict, 'BLOCKED');
       assert.equal(res.exitCode, 1);
@@ -283,9 +312,9 @@ describe('bin/gatetest-audit.js — positive, negative, and security controls', 
         `--packs-dir=${packsDir}`,
         '--format=json,sarif',
       ], { encoding: 'utf8' });
-      assert.equal(cli.status, 1);
+      assert.equal(cli.status, 0, 'the shipped ledger has no proven rule, so the CLI cannot block on a self-declared pack');
       const cliOut = JSON.parse(cli.stdout);
-      assert.equal(cliOut.verdict, 'BLOCKED');
+      assert.equal(cliOut.verdict, 'ADVISORY');
       assert.equal(cliOut.packId, 'synth-taint-pack');
     });
   });

@@ -28,14 +28,14 @@ export const PILOT_EXPECTATIONS = Object.freeze([
   {
     name: 'nodegoat',
     category: 'vulnerable-benchmark',
-    expectedVerdict: 'BLOCKED',
+    expectedVerdict: 'ADVISORY',
     requiredRules: ['taint:code-eval', 'taint:open-redirect'],
     forbiddenRules: [],
   },
   {
     name: 'pygoat',
     category: 'vulnerable-benchmark',
-    expectedVerdict: 'BLOCKED',
+    expectedVerdict: 'ADVISORY',
     requiredRules: [
       'python:taint-sqli',
       'python:taint-cmdi',
@@ -119,7 +119,6 @@ export function evaluatePilotRepoResult(spec, report, durationMs, commitSha = nu
   for (const f of report.findings || []) {
     findingsByRule[f.ruleId] = (findingsByRule[f.ruleId] || 0) + 1;
   }
-  const blockingRules = new Set((report.blockingFindings || []).map((f) => f.ruleId));
   const crashes = (report.notChecked || []).filter((nc) => /^prover error:/.test(String(nc.reason || ''))).length;
   const failures = [];
 
@@ -130,8 +129,10 @@ export function evaluatePilotRepoResult(spec, report, durationMs, commitSha = nu
   if (spec.expectedVerdict === 'PASSED' && report.summary.blockingCount !== 0) {
     failures.push(`expected 0 blocking findings, got ${report.summary.blockingCount}`);
   }
+  // Recall is judged on what is reported, whatever its standing: a rule with no ledger standing
+  // is advisory (Doctrine 16) but must still fire on the benchmark.
   for (const reqRule of spec.requiredRules || []) {
-    if (!blockingRules.has(reqRule)) failures.push(`missing required blocking rule ${reqRule}`);
+    if (!(findingsByRule[reqRule] > 0)) failures.push(`missing required rule ${reqRule}`);
   }
   for (const badRule of spec.forbiddenRules || []) {
     if ((findingsByRule[badRule] || 0) > 0) {
@@ -231,7 +232,7 @@ export function runUnseenRepoPilot(options = {}) {
   const expectations = options.expectations || PILOT_EXPECTATIONS;
   const artifactTargets = options.artifactTargets || [
     { name: 'flask', expectedVerdict: 'PASSED' },
-    { name: 'pygoat', expectedVerdict: 'BLOCKED' },
+    { name: 'pygoat', expectedVerdict: 'ADVISORY' },
   ];
 
   const startedAt = Date.now();

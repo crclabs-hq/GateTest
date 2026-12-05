@@ -16,6 +16,12 @@
 const path = require('node:path');
 const { definePack } = require('../_sdk/pack-contract');
 
+// A pack never grants itself blocking: its findings are emitted advisory, and the
+// audit gate (bin/gatetest-audit.js) lets the measured rule-standing ledger promote them.
+function standingFields(provenBasis) {
+  return { standing: 'advisory', severity: 'warning', decision: { effect: 'warn', basis: `${provenBasis}-unjudged` } };
+}
+
 const PACK_ID = 'ai-app-rescue';
 const JS_TS_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
 const SCAN_EXTENSIONS = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts', '.sql'];
@@ -146,9 +152,7 @@ function mapAiAppFinding(raw) {
     message: String(raw.message || meta.title),
     suggestion: `${meta.businessImpact}\n${patchDiff}`,
     patchDiff,
-    standing: 'blocking',
-    severity: 'error',
-    decision: { effect: 'block', basis: 'ai-app-ast-proven' },
+    ...standingFields('ai-app-ast-proven'),
   };
 }
 
@@ -173,9 +177,7 @@ function mapTaintFinding(hit, relPath) {
     message: `Untrusted input (${source}) flows to "${sink}" sink without sanitization.`,
     suggestion: `${meta.businessImpact}\n${sinkMeta.diff}`,
     patchDiff: sinkMeta.diff,
-    standing: 'blocking',
-    severity: 'error',
-    decision: { effect: 'block', basis: 'cfg-taint-proven' },
+    ...standingFields('cfg-taint-proven'),
   };
 }
 
@@ -317,7 +319,6 @@ module.exports = definePack({
     const findings = [];
     const sqlFindingLines = new Set();
     const parseFailedFiles = new Set();
-    const aiVerifiedFiles = new Set();
 
     if (aiAppMod && typeof aiAppMod.analyzeAiAppFiles === 'function') {
       const aiRes = aiAppMod.analyzeAiAppFiles(files);
@@ -325,10 +326,6 @@ module.exports = definePack({
         const p = nc.file || nc.path || '.';
         parseFailedFiles.add(p);
         addNotCheckedUnique(notChecked, seenNc, p, nc.reason || 'parse_failed');
-      }
-      for (const f of files) {
-        const ext = f.ext || path.extname(f.relPath).toLowerCase();
-        if (JS_TS_EXTS.has(ext) && !parseFailedFiles.has(f.relPath)) aiVerifiedFiles.add(f.relPath);
       }
       for (const f of aiRes.findings || []) {
         const mapped = mapAiAppFinding(f);
@@ -339,22 +336,30 @@ module.exports = definePack({
       addNotCheckedUnique(notChecked, seenNc, '.', 'Core prover ai-app-invariants is unavailable');
     }
 
+    const taintParserMissing = [];
     if (typeof ctx.analyzeJsCfgTaint === 'function') {
       for (const f of files) {
         const ext = f.ext || path.extname(f.relPath).toLowerCase();
         if (!JS_TS_EXTS.has(ext) || parseFailedFiles.has(f.relPath)) continue;
         const taint = ctx.analyzeJsCfgTaint(f.content, f.relPath);
         if (!taint || taint.status !== 'analyzed') {
-          if (taint && taint.status === 'parser_unavailable' && aiVerifiedFiles.has(f.relPath)) continue;
+          // The AI-app prover read this file, but the taint check did not run on it: say so (a skipped check is not a pass).
+          if (taint && taint.status === 'parser_unavailable') { taintParserMissing.push(f.relPath); continue; }
           addNotCheckedUnique(notChecked, seenNc, f.relPath, (taint && (taint.error || taint.status)) || 'cfg_taint_unavailable');
           continue;
         }
+        for (const reason of taint.notChecked || []) addNotCheckedUnique(notChecked, seenNc, f.relPath, reason);
         for (const hit of taint.findings || []) {
           const line = Number.isFinite(Number(hit.line)) && Number(hit.line) >= 1 ? Math.floor(Number(hit.line)) : 1;
           if (hit.sink === 'sql-query' && sqlFindingLines.has(`${f.relPath}:${line}`)) continue;
           findings.push(mapTaintFinding(hit, f.relPath));
         }
       }
+    }
+
+    if (taintParserMissing.length > 0) {
+      const sample = taintParserMissing.slice(0, 3).join(', ');
+      addNotCheckedUnique(notChecked, seenNc, '.', `CFG taint check did not run on ${taintParserMissing.length} JS/TS file(s): parser_unavailable (e.g. ${sample})`);
     }
 
     findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.ruleId.localeCompare(b.ruleId));
