@@ -366,3 +366,15 @@ describe('RedosModule — strings, templates and comments are not patterns', () 
     assert.deepStrictEqual(nested.map((c) => [c.line, c.pattern]), [[3, '(\\w+)+$']]);
   });
 });
+
+describe('RedosModule — Wave 34 real-world FP regression tests', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rdos-w34-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('stays quiet on literal-space quantifier & regex-escaped input while flagging real nested quantifier & tainted RegExp', async () => {
+    write(tmp, 'src/a.js', 'const a = s.replace(/\\{ *([\\w_]+) *\\}/g, f);\nconst b = new RegExp(escapeRegExp(req.query.q), "i");\nconst c = /([a-z]+)+$/;\nconst d = new RegExp(req.query.q, "i");\n');
+    const hits = (await run(tmp)).checks.filter((c) => c.passed === false);
+    assert.deepStrictEqual(hits.map((c) => c.line), [3, 4]);
+  });
+});

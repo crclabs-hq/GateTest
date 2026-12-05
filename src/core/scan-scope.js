@@ -348,7 +348,7 @@ function isSpaShell(content) {
   const inner = bodyInner(html);
   if (inner === null) return false;
   const body = stripHtmlComments(stripElements(stripElements(inner, ['script'], undefined, false, true), ['noscript'], undefined, false, true));
-  const hasMount = /<app-root\b|<(?:div|main)[^>]*\bid=["'](?:root|app|__next|__nuxt|svelte|q-app)["']/i.test(body);
+  const hasMount = /<app-root\b|<router-view\b|<(?:div|main)[^>]*\bid=["'](?:root|app|__next|__nuxt|svelte|q-app)["']|%sveltekit\.body%/i.test(body);
   const text = stripTags(body).replace(/\s+/g, '');
   return hasMount && text.length < 40;
 }

@@ -76,6 +76,28 @@ const { isShellScript } = require('../core/shell-files');
 const { HistoryNote, analyzeFile, notCheckedFile } = require('../core/migration-history');
 const { migrationNewness } = require('../core/migration-git-proof');
 const { parseSqlDdlAst } = require('../core/ast-sql-ddl');
+// Rollback / down migration files (golang-migrate, Diesel, sqlx, Flyway Undo U*__, manual rollback scripts)
+// and inline down sections (goose, sql-migrate, dbmate, tern) are only executed on explicit rollback, not deploy.
+const ROLLBACK_FILE_RE = /(?:^|\/)(?:down|rollback|revert|undo)\.sql$|(?:^|\/)rollback[._-][^/]*\.sql$|[._-](?:down|rollback)\.sql$|(?:^|\/)(?:down|rollback|rollbacks)\//i;
+const FLYWAY_UNDO_RE = /(?:^|\/)U\d[\w.]*__[^/]*\.sql$/;
+const DOWN_SECTION_START_RE = /^[ \t]*--[ \t]*(?:\+(?:goose|migrate)[ \t]+down\b|migrate:down\b|@down\b|down[ \t]+migration\b|sql-migrate[ \t]+down\b|\d+[ \t]+down\b)/im;
+const UP_SECTION_START_RE = /^[ \t]*--[ \t]*(?:\+(?:goose|migrate)[ \t]+up\b|migrate:up\b|@up\b|up[ \t]+migration\b|sql-migrate[ \t]+up\b|\d+[ \t]+up\b)/im;
+
+function isRollbackMigrationPath(rel) {
+  const norm = String(rel || '').replace(/\\/g, '/');
+  return ROLLBACK_FILE_RE.test(norm) || FLYWAY_UNDO_RE.test(norm);
+}
+
+/** Blank lines inside inline rollback sections (`-- +goose Down`, `-- migrate:down`, etc.) while preserving 1-based line numbers. */
+function stripDownSections(content) {
+  if (!DOWN_SECTION_START_RE.test(content)) return content;
+  let inDown = false;
+  return content.split(/\r?\n/).map((line) => {
+    if (DOWN_SECTION_START_RE.test(line)) { inDown = true; return ''; }
+    if (UP_SECTION_START_RE.test(line)) { inDown = false; return line; }
+    return inDown ? '' : line;
+  }).join('\n');
+}
 // The rules that destroy data or reject rows: blocking on a NEW migration, advisory on applied history.
 const HISTORY_RULES = new Set(['drop-column', 'drop-table', 'add-notnull-no-default', 'set-notnull', 'truncate']);
 const RULE_DETAILS = {
@@ -194,6 +216,7 @@ class SqlMigrationsModule extends BaseModule {
     const scope = this._newness && this._newness.scope; // a diff run reads only what the diff touched
     return this._collectFiles(projectRoot, ['.sql'])
       .filter((full) => isUnderMigrationDir(full, dirs))
+      .filter((full) => !isRollbackMigrationPath(repoRelative(projectRoot, full)))
       .filter((full) => !scope || scope.has(repoRelative(projectRoot, full)));
   }
 
@@ -207,12 +230,13 @@ class SqlMigrationsModule extends BaseModule {
 
     let issues = 0;
     const rel = repoRelative(projectRoot, file);
-    const ddlAst = parseSqlDdlAst(content);
-    const { an, fallback } = analyzeFile(content);
+    const forwardContent = stripDownSections(content);
+    const ddlAst = parseSqlDdlAst(forwardContent);
+    const { an, fallback } = analyzeFile(forwardContent);
     // The token reader gave up on this file: it is reported NOT CHECKED, and the line-anchored fallback (main's own
     // detection) still blocks what it finds, so a crafted file cannot buy a quiet pass.
     if (fallback) notCheckedFile(result, `sql:not-checked:${rel}`, rel, fallback);
-    issues += this._destructiveRules(result, rel, content, an, ddlAst.rebuiltTables);
+    issues += this._destructiveRules(result, rel, forwardContent, an, ddlAst.rebuiltTables, an.tempTables || new Map());
 
     for (const node of ddlAst.nodes) {
       if (node.type === 'CreateIndex') {
@@ -267,7 +291,7 @@ class SqlMigrationsModule extends BaseModule {
   // comment or string is not a statement, one in a DO block or function body is. A finding on a new
   // migration (a diff, git says new, a hosted run) keeps its severity; on applied history it joins the one
   // grouped advisory note.
-  _destructiveRules(result, rel, content, an, rebuiltTables) {
+  _destructiveRules(result, rel, content, an, rebuiltTables, tempTables = new Map()) {
     const lineText = an.dropIndexes.length ? content.split(/\r?\n/) : [];
     const seen = new Set();
     let issues = 0;
@@ -276,7 +300,7 @@ class SqlMigrationsModule extends BaseModule {
       if (seen.has(key)) continue;
       seen.add(key);
       if (ev.excused) continue; // a top-level statement of this file earns the exemption (migration-history.js)
-      if (ev.rule === 'drop-table') issues += this._dropTable(result, rel, ev, rebuiltTables);
+      if (ev.rule === 'drop-table') issues += this._dropTable(result, rel, ev, rebuiltTables, tempTables);
       else issues += this._destructive(result, ev.rule, rel, ev.line, RULE_DETAILS[ev.rule]);
     }
     for (const di of an.dropIndexes) {
@@ -292,7 +316,7 @@ class SqlMigrationsModule extends BaseModule {
     return issues;
   }
 
-  _dropTable(result, rel, ev, rebuiltTables) {
+  _dropTable(result, rel, ev, rebuiltTables, tempTables = new Map()) {
     const droppedTable = ev.name.last.toLowerCase();
     if (rebuiltTables.has(droppedTable)) {
       // SQLite's documented table-rebuild idiom (lang_altertable.html §7): CREATE __new_X, copy the data
@@ -305,7 +329,18 @@ class SqlMigrationsModule extends BaseModule {
         suggestion: 'No action needed — this is the documented ALTER TABLE workaround, not a destructive drop.',
       });
     }
-    if (/^(?:tmp_|temp_|_temp|staging_|_staging)/i.test(droppedTable)) {
+    const dropSchema = ev.name.parts && ev.name.parts.length > 1 ? ev.name.parts[0].toLowerCase() : '';
+    const tempSchemaOk = !dropSchema || dropSchema === 'pg_temp' || dropSchema === 'temp';
+    if (tempSchemaOk && tempTables.has(droppedTable) && (tempTables.get(droppedTable) < ev.line || ev.ifExists)) {
+      return this._flag(result, `sql:drop-table-ephemeral:${rel}:${ev.line}`, {
+        severity: 'info',
+        file: rel,
+        line: ev.line,
+        message: `\`DROP TABLE ${droppedTable}\` — drops a TEMPORARY table defined in this same migration; no persistent data loss`,
+        suggestion: 'No action needed — session-scoped temp tables defined in the same migration are safe to clean up or reset.',
+      });
+    }
+    if (/^(?:tmp_|temp_|_temp|staging_|_staging)|(?:_tmp|_temp|_staging)$/i.test(droppedTable)) {
       // An ephemeral/staging-named table is lower risk than a real table, but still a real DROP outside
       // any rebuild idiom, so it stays visible at a reduced severity rather than excused outright.
       return this._flag(result, `sql:drop-table-ephemeral:${rel}:${ev.line}`, {

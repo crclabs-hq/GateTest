@@ -8,7 +8,7 @@
 
 const { tokenize, qname, isWord, isPunct, READINGS, spendBudget } = require('./migration-tokens');
 const {
-  emptyNewTable, isStatementStartKeyword, readAlter, readSetNotNull, readAddColumn, readDrop, readTruncate, readCreate, readUpdate,
+  emptyNewTable, isStatementStartKeyword, readAlter, readSetNotNull, readAddColumn, readDrop, readTruncate, readCreate, readUpdate, readNotNullCheck, readValidateConstraint,
 } = require('./migration-readers');
 
 const ROUTINE_KINDS = new Set(['FUNCTION', 'PROCEDURE', 'TRIGGER', 'EVENT']);
@@ -25,7 +25,7 @@ const HARMLESS_CREATE = new Set(['INDEX', 'TYPE', 'EXTENSION', 'SEQUENCE', 'SCHE
  * { destructive: [{ rule, line, excused, ... }], dropIndexes: [{ line, excused, ... }] }
  */
 function analyzeSql(text) {
-  const merged = { destructive: new Map(), dropIndexes: new Map() };
+  const merged = { destructive: new Map(), dropIndexes: new Map(), tempTables: null };
   const keep = (map, key, ev) => {
     const prior = map.get(key);
     if (!prior) map.set(key, ev);
@@ -35,19 +35,34 @@ function analyzeSql(text) {
     const an = analyzeTokens(tokenize(text, reading));
     for (const ev of an.destructive) keep(merged.destructive, `${ev.rule}:${ev.line}`, ev);
     for (const di of an.dropIndexes) keep(merged.dropIndexes, `${di.line}`, di);
+    const rt = new Map();
+    for (const c of an.creates) {
+      if (c.top && c.kind === 'table' && c.temporary && c.last) {
+        const k = c.last.toLowerCase();
+        if (!rt.has(k) || c.line < rt.get(k)) rt.set(k, c.line);
+      }
+    }
+    if (merged.tempTables === null) merged.tempTables = rt;
+    else {
+      for (const [k, line] of merged.tempTables) {
+        if (!rt.has(k)) merged.tempTables.delete(k);
+        else if (rt.get(k) > line) merged.tempTables.set(k, rt.get(k));
+      }
+    }
   }
-  return { destructive: [...merged.destructive.values()], dropIndexes: [...merged.dropIndexes.values()] };
+  return { destructive: [...merged.destructive.values()], dropIndexes: [...merged.dropIndexes.values()], tempTables: merged.tempTables || new Map() };
 }
 
 function analyzeTokens(toks) {
-  const out = { destructive: [], creates: [], updates: [], dropIndexes: [], others: [] }; // others: positions of top-level statements not on the accept list
+  const out = { destructive: [], creates: [], updates: [], dropIndexes: [], others: [], nnChecks: [], validates: [] }; // others: positions of top-level statements not on the accept list
   let depth = 0;
   let alter = null; // the table named by the ALTER statement being read
+  let alterTop = false;
   const tags = []; // open dollar quotes
   let routine = 0; // BEGIN/CASE nesting inside a routine body that has no dollar quote (MySQL)
   let routineOpen = false;
   let prev = null;
-  let txn = { creates: 0, updates: 0 }; // where the current (uncommitted) transaction began
+  let txn = { creates: 0, updates: 0, nnChecks: 0, validates: 0 }; // where the current (uncommitted) transaction began
   const ctx = { steps: 0, max: 60 * toks.length + 100000 }; // shared budget for the readers' lookahead
   for (let i = 0; i < toks.length; i += 1) {
     const tk = toks[i];
@@ -56,12 +71,12 @@ function analyzeTokens(toks) {
     // classified for the accept list, unless it only continues an ALTER TABLE statement (ALTER COLUMN, DROP COLUMN, SET DEFAULT ...).
     const lineStart = tk.t === 'w' && !wasAtStart && depth === 0 && tags.length === 0 && !routineOpen && !tk.e
       && isStatementStartKeyword(toks, i) && !continuesAlter(toks, i, alter);
-    if (lineStart) alter = null;
+    if (lineStart) { alter = null; alterTop = false; }
     if (wasAtStart && !isPunct(tk, ';') && tags.length === 0 && !routineOpen && !tk.e && tk.t !== 'w') out.others.push(i); // `\copy`, `(`, a string: unclassified
     if (tk.t === 'p') {
       if (tk.v === '(') depth += 1;
       else if (tk.v === ')') depth = Math.max(0, depth - 1);
-      else if (tk.v === ';') { depth = 0; alter = null; } else if (tk.v === '$$') {
+      else if (tk.v === ';') { depth = 0; alter = null; alterTop = false; } else if (tk.v === '$$') {
         if (tags.length && tags[tags.length - 1] === tk.tag) tags.pop(); else tags.push(tk.tag);
       }
       prev = tk;
@@ -73,16 +88,17 @@ function analyzeTokens(toks) {
     if (routineOpen) routine = trackRoutine(toks, i, routine, () => { routineOpen = false; });
     if (top) {
       const kind = txnKind(toks, i);
-      if (kind === 'begin' || kind === 'commit') txn = { creates: out.creates.length, updates: out.updates.length };
+      if (kind === 'begin' || kind === 'commit') txn = { creates: out.creates.length, updates: out.updates.length, nnChecks: out.nnChecks.length, validates: out.validates.length };
       else if (kind === 'rollback') {
         // Everything since the last commit point was undone: it earns no exemption.
         for (let k = txn.creates; k < out.creates.length; k += 1) out.creates[k].top = false;
         for (let k = txn.updates; k < out.updates.length; k += 1) out.updates[k].top = false;
+        for (let k = txn.nnChecks; k < out.nnChecks.length; k += 1) out.nnChecks[k].top = false;
+        for (let k = txn.validates; k < out.validates.length; k += 1) out.validates[k].top = false;
       }
     }
-    if (tk.u === 'ALTER' && isWord(toks[i + 1], 'TABLE')) alter = readAlter(toks, i + 2);
-    else if (tk.u === 'ALTER') readSetNotNull(toks, i, alter, out);
-    else if (tk.u === 'ADD') readAddColumn(toks, i, alter, out);
+    if (tk.u === 'ALTER' && isWord(toks[i + 1], 'TABLE')) { alter = readAlter(toks, i + 2); alterTop = top || lineStart; } else if (tk.u === 'ALTER') readSetNotNull(toks, i, alter, out);
+    else if (tk.u === 'ADD') { readAddColumn(toks, i, alter, out); readNotNullCheck(toks, i, alter, out, alterTop); } else if (tk.u === 'VALIDATE') readValidateConstraint(toks, i, alter, out, alterTop);
     else if (tk.u === 'DROP') readDrop(toks, i, out);
     else if (tk.u === 'TRUNCATE') readTruncate(toks, i, out);
     else if (tk.u === 'CREATE') {
@@ -225,12 +241,25 @@ function applyExcuses(an) {
       if (kind && !backfill.has(key)) backfill.set(key, u.pos);
     }
   }
+  const validatedChecks = new Map();
+  const nnByKey = new Map();
+  for (const c of an.nnChecks || []) if (c.top && !nnByKey.has(`${c.table}|${c.name}`)) nnByKey.set(`${c.table}|${c.name}`, c);
+  for (const v of an.validates || []) {
+    const c = v.top && nnByKey.get(`${v.table}|${v.name}`);
+    if (c && c.pos < v.pos) for (const col of c.cols) if (!validatedChecks.has(`${v.table}|${col}`)) validatedChecks.set(`${v.table}|${col}`, v.pos);
+  }
   const before = (m, key, pos) => m.has(key) && m.get(key) < pos;
   for (const ev of an.destructive) {
     if (ev.rule === 'set-notnull' && ev.table) {
-      ev.excused = before(backfill, `${ev.table}|${ev.col}|none`, ev.pos) || before(backfill, `${ev.table}|${ev.col}|isnull`, ev.pos);
+      ev.excused = before(backfill, `${ev.table}|${ev.col}|none`, ev.pos)
+        || before(backfill, `${ev.table}|${ev.col}|isnull`, ev.pos)
+        || before(validatedChecks, `${ev.table}|${ev.col}`, ev.pos);
     } else if (ev.rule === 'add-notnull-no-default' && ev.table) {
       ev.excused = before(tables, ev.table, ev.pos) && !populatedBetween(an.others, tables.get(ev.table), ev.pos);
+    } else if (ev.rule === 'drop-table' && ev.name && ev.name.key) {
+      // Dropping a plain table created earlier in the same migration (without IF NOT EXISTS / LIKE / INHERITS)
+      // destroys only scratch rows inserted by this migration, never pre-existing data.
+      ev.excused = before(tables, ev.name.key, ev.pos);
     }
   }
   for (const di of an.dropIndexes) di.excused = indexRecreated(indexes.get(di.name), di);

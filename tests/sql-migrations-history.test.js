@@ -557,11 +557,10 @@ describe('destructive migrations: new blocks, history is advisory', () => {
   });
 
   it('NO-COLUMN-KEYWORD ADD: computed and identity columns need no default; a plain ADD c int NOT NULL still fires', async () => {
-    for (const add of ['ALTER TABLE t ADD c int GENERATED ALWAYS AS (id + 1) STORED NOT NULL', 'ALTER TABLE t ADD c int IDENTITY(1,1) NOT NULL', 'ALTER TABLE t ADD c int NOT NULL AS (id + 1) VIRTUAL', 'ALTER TABLE t ADD c AS (id + 1)']) {
+    for (const add of ['ALTER TABLE t ADD c int GENERATED ALWAYS AS (id + 1) STORED NOT NULL', 'ALTER TABLE t ADD COLUMN c int GENERATED ALWAYS AS (id + 1) STORED NOT NULL', 'ALTER TABLE t ADD c int IDENTITY(1,1) NOT NULL', 'ALTER TABLE t ADD c int NOT NULL AS (id + 1) VIRTUAL', 'ALTER TABLE t ADD c AS (id + 1)']) {
       assert.deepStrictEqual(await fires(add, 'sql:add-notnull-no-default:', null), { s: 0, d: 0 }, add);
     }
-    for (const add of ['ALTER TABLE t ADD c int NOT NULL', 'ALTER TABLE t ADD c varchar(10) NOT NULL', 'ALTER TABLE t ADD COLUMN c int GENERATED ALWAYS AS (id + 1) STORED NOT NULL']) {
-      // (the last form, with the COLUMN keyword, keeps exactly the behaviour main has: it fires; a follow-up, not this change)
+    for (const add of ['ALTER TABLE t ADD c int NOT NULL', 'ALTER TABLE t ADD c varchar(10) NOT NULL', 'ALTER TABLE t ADD COLUMN c int NOT NULL']) {
       assert.deepStrictEqual(await fires(add, 'sql:add-notnull-no-default:', null), { s: 1, d: 0 }, add);
     }
   });

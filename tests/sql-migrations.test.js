@@ -412,3 +412,20 @@ describe('SqlMigrationsModule — shared migration-dir convention', () => {
     assert.ok(r.checks.find((c) => c.name === 'sql:no-files'));
   });
 });
+
+// control-pair: sql:drop-table
+// control-pair: sql:drop-column
+// control-pair: sql:add-notnull-no-default
+describe('SqlMigrationsModule — Wave 34 control pairs', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-sql-w34-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('skips rollback/down sections & safe DDL idioms while flagging real forward destructive statements', async () => {
+    writeMigration(tmp, 'migrations/001.down.sql', 'DROP TABLE users;\nALTER TABLE orders DROP COLUMN legacy;');
+    writeMigration(tmp, 'migrations/002_goose.sql', '-- +goose Up\nCREATE TABLE tmp_x (id int); DROP TABLE tmp_x;\n-- +goose Down\nDROP TABLE prod;');
+    writeMigration(tmp, 'migrations/003_fwd.sql', 'DROP TABLE prod_t;\nALTER TABLE prod_t DROP COLUMN c1;\nALTER TABLE prod_t ADD COLUMN c2 text NOT NULL;\nALTER TABLE prod_t ALTER COLUMN c3 SET NOT NULL;');
+    const errs = (await run(tmp)).checks.filter((c) => c.passed === false && c.severity === 'error');
+    assert.strictEqual(errs.length, 4);
+  });
+});
