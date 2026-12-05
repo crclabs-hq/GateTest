@@ -433,7 +433,7 @@ gt_postgres() {
   [ "$($ps -c 'show log_connections' 2>/dev/null)" = on ] && pass postgres.log_connections "connections are logged" || fail postgres.log_connections "log_connections is off"
   [ "$($ps -c "select rolsuper or rolcreaterole or rolcreatedb or rolreplication or rolbypassrls from pg_roles where rolname='gatetest'" 2>/dev/null)" = f ] && pass postgres.role_least "the app role has no elevated attribute" || fail postgres.role_least "the app role is missing or has an elevated attribute"
   [ "$($ps -c "select count(*) from pg_authid where rolname='gatetest' and rolpassword is not null" 2>/dev/null)" = 0 ] && pass postgres.no_password "the app role has no password (peer auth)" || fail postgres.no_password "the app role has a password"
-  grep -vE '^[[:space:]]*(#|$)' /etc/postgresql/16/main/pg_hba.conf 2>/dev/null | grep -qE '(^|[[:space:]])(trust|md5|password)([[:space:]]|$)' && fail postgres.hba "pg_hba.conf allows trust, md5 or plain password" || pass postgres.hba "pg_hba.conf allows only peer and scram"
+  grep -vE '^[[:space:]]*(#|$)' /etc/postgresql/17/main/pg_hba.conf 2>/dev/null | grep -qE '(^|[[:space:]])(trust|md5|password)([[:space:]]|$)' && fail postgres.hba "pg_hba.conf allows trust, md5 or plain password" || pass postgres.hba "pg_hba.conf allows only peer and scram"
   [ "$(runuser -u gatetest -- psql -X -tA -d gatetest -h /var/run/postgresql -c 'select current_user' 2>/dev/null)" = gatetest ] && pass postgres.socket "the app user connects over the unix socket by peer auth" || fail postgres.socket "the app user cannot connect over the unix socket"
 }
 

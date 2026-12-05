@@ -112,15 +112,35 @@ if [ "$ROLE" = "backup" ]; then role_backup; exit 0; fi
 harden_all 22/tcp 80/tcp 443/tcp
 
 step "app: packages (apt)"
-apt-get install -y -q git postgresql postgresql-client curl gnupg debian-keyring debian-archive-keyring \
+apt-get install -y -q git curl gnupg debian-keyring debian-archive-keyring \
   apt-transport-https jq xz-utils build-essential python3 polkitd nftables
 # A dbus daemon that was already running does not know polkitd's bus policy until
 # it is reloaded; without this polkitd cannot own its name and every restart the
 # deploy asks for is refused.
 systemctl reload dbus
 systemctl restart polkit
+
+step "app: PostgreSQL 17 (apt.postgresql.org, key fetched as data and pinned by fingerprint)"
+# Production runs 17 (ADR-009); Ubuntu 24.04 ships 16, which cannot restore a 17 dump.
+PGDG_KEY=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+PGDG_FPR=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+pgdg_fpr() { gpg --show-keys --with-colons "$1" 2>/dev/null | awk -F: '/^fpr/{print $10; exit}'; }
+if [ "$(pgdg_fpr "$PGDG_KEY")" != "$PGDG_FPR" ]; then
+  pgdg_tmp="$(mktemp -d)"
+  curl -fsSL -o "$pgdg_tmp/pgdg.asc" https://www.postgresql.org/media/keys/ACCC4CF8.asc
+  [ "$(pgdg_fpr "$pgdg_tmp/pgdg.asc")" = "$PGDG_FPR" ] || { rm -rf "$pgdg_tmp"; die "PostgreSQL apt signing key fingerprint does not match the pinned value"; }
+  install -d -m 0755 /usr/share/postgresql-common/pgdg
+  install -m 0644 "$pgdg_tmp/pgdg.asc" "$PGDG_KEY"
+  rm -rf "$pgdg_tmp"
+fi
+pgdg_line="deb [signed-by=$PGDG_KEY] https://apt.postgresql.org/pub/repos/apt noble-pgdg main"
+if [ "$(cat /etc/apt/sources.list.d/pgdg.list 2>/dev/null)" != "$pgdg_line" ]; then
+  echo "$pgdg_line" > /etc/apt/sources.list.d/pgdg.list
+  apt-get update -q
+fi
+apt-get install -y -q postgresql-17 postgresql-client-17
 pg_major="$(pg_lsclusters -h | awk 'NR==1{print $1}')"
-[ "$pg_major" = "16" ] || die "expected PostgreSQL 16 from Ubuntu 24.04, found '${pg_major:-none}'"
+[ "$pg_major" = "17" ] || die "expected PostgreSQL 17 from apt.postgresql.org, found '${pg_major:-none}'"
 
 step "app: Caddy (official apt repo, key fetched as data, not run)"
 if ! command -v caddy >/dev/null; then
@@ -224,11 +244,11 @@ if ! git config --system --get-all safe.directory | grep -qxF "$APP_DIR"; then
   git config --system --add safe.directory "$APP_DIR"
 fi
 
-step "app: PostgreSQL 16: unix socket + peer auth, scram, least-privilege role"
+step "app: PostgreSQL 17: unix socket + peer auth, scram, least-privilege role"
 install -d -m 0755 -o "$APP_USER" -g "$APP_USER" "$APP_DIR/website"
-install -d /etc/postgresql/16/main/conf.d
-put infra/postgres/10-gatetest.conf /etc/postgresql/16/main/conf.d/10-gatetest.conf 0644
-install -m 0640 -o postgres -g postgres "$REPO_ROOT/infra/postgres/pg_hba.conf" /etc/postgresql/16/main/pg_hba.conf
+install -d /etc/postgresql/17/main/conf.d
+put infra/postgres/10-gatetest.conf /etc/postgresql/17/main/conf.d/10-gatetest.conf 0644
+install -m 0640 -o postgres -g postgres "$REPO_ROOT/infra/postgres/pg_hba.conf" /etc/postgresql/17/main/pg_hba.conf
 systemctl restart postgresql
 pgsu() { runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 "$@"; }
 if ! pgsu -tAc "SELECT 1 FROM pg_roles WHERE rolname='${DB_ROLE}'" | grep -q 1; then
