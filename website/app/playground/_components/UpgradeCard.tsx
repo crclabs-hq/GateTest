@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { SalesGate } from "@/app/components/SalesGate";
+import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
 import { HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { SAMPLE_REPORT_LINK } from "@/app/lib/sample-report";
 
@@ -10,7 +10,8 @@ const TARGET = "min-h-11 inline-flex items-center justify-center px-5 rounded-xl
 /**
  * What comes after a free result. Prices render only while sales are KNOWN to
  * be open (the one gate, components/SalesGate.tsx); paused or unreadable, the
- * card shows that sentence and the free action instead: scan another repository.
+ * card shows that sentence (the caller's paused message, else the gate's own
+ * line) and the free action instead: scan another repository.
  * One primary action per state: Full Scan while open, the free scan otherwise.
  */
 export function UpgradeCard({ repoUrl, upgradeNote, salesMessage }: { repoUrl: string; upgradeNote: string; salesMessage?: string }) {
@@ -30,7 +31,7 @@ export function UpgradeCard({ repoUrl, upgradeNote, salesMessage }: { repoUrl: s
       <SalesGate
         closed={
           <div className="space-y-3">
-            {salesMessage && <p role="status" className="text-sm text-foreground-secondary">{salesMessage}</p>}
+            {salesMessage ? <p role="status" className="text-sm text-foreground-secondary">{salesMessage}</p> : <SalesClosedNote />}
             {freeAction}
           </div>
         }

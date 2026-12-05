@@ -253,3 +253,55 @@ describe('GPL licence header spellings real plugins use', () => {
     assert.equal(checkLicenseCompatibility(null).compatible, false);
   });
 });
+
+describe('readme.txt license fallback & full-tree coverage controls', () => {
+  const NO_LIC_PHP = CLEAN_PLUGIN_PHP.replace(' * License: GPL-2.0-or-later\n', '');
+
+  it('control pair: passes when License or License URI is declared only in readme.txt, and flags when missing in both or proprietary', () => {
+    const readmeOnly = makeTempDir('gt-wp-cert-readme-lic-');
+    writeFiles(readmeOnly, { 'plugin.php': NO_LIC_PHP, 'readme.txt': '=== Sample ===\nLicense: GPLv3\nLicense URI: https://www.gnu.org/licenses/gpl-3.0.html\n' });
+    const passRes = certifyWordPressPlugin(readmeOnly);
+    assert.equal(passRes.verdict, 'PASSED', JSON.stringify(passRes.advisoryFindings));
+    assert.equal(passRes.headers.license, 'GPLv3');
+    assert.equal(passRes.headers.licenseSource, 'readme.txt');
+    assert.equal(passRes.licenseCheck.compatible, true);
+
+    const uriOnly = makeTempDir('gt-wp-cert-readme-uri-');
+    writeFiles(uriOnly, { 'plugin.php': NO_LIC_PHP, 'readme.txt': '=== Sample ===\nLicense URI: https://www.gnu.org/licenses/gpl-2.0.html\n' });
+    const uriRes = certifyWordPressPlugin(uriOnly);
+    assert.equal(uriRes.verdict, 'PASSED', JSON.stringify(uriRes.advisoryFindings));
+    assert.equal(uriRes.licenseCheck.compatible, true);
+    assert.equal(uriRes.headers.licenseSource, 'readme.txt');
+
+    const missingBoth = makeTempDir('gt-wp-cert-no-lic-');
+    writeFiles(missingBoth, { 'plugin.php': NO_LIC_PHP, 'readme.txt': '=== Sample ===\n== Description ==\nLicense: GPLv2\n' });
+    const missRes = certifyWordPressPlugin(missingBoth);
+    assert.equal(missRes.licenseCheck.compatible, false);
+    assert.ok(missRes.advisoryFindings.some((f) => f.ruleId === 'wp-cert:license-gpl-compatibility'));
+
+    const propReadme = makeTempDir('gt-wp-cert-prop-lic-');
+    writeFiles(propReadme, { 'plugin.php': NO_LIC_PHP, 'readme.txt': '=== Sample ===\nLicense: Proprietary\n' });
+    const propRes = certifyWordPressPlugin(propReadme);
+    assert.equal(propRes.headers.license, 'Proprietary');
+    assert.equal(propRes.licenseCheck.compatible, false);
+    assert.ok(propRes.advisoryFindings.some((f) => f.ruleId === 'wp-cert:license-gpl-compatibility'));
+  });
+
+  it('coverage honesty: reports unread files when maxFiles cap is hit and scans full tree by default', () => {
+    const dir = makeTempDir('gt-wp-cert-cov-');
+    const helperPhp = "<?php\nif ( ! defined( 'ABSPATH' ) ) { exit; }\nfunction h() { return 1; }\n";
+    writeFiles(dir, { 'a.php': CLEAN_PLUGIN_PHP, 'b.php': helperPhp, 'c.php': helperPhp, 'd.php': helperPhp });
+
+    const capped = certifyWordPressPlugin(dir, { maxFiles: 2 });
+    assert.equal(capped.coverage.truncated, true);
+    assert.equal(capped.coverage.filesNotRead, 2);
+    assert.equal(capped.coverage.complete, false);
+    assert.ok(capped.notChecked.some((n) => n.reason.includes('file limit reached (2 files read, 2 more matching files not read)')));
+
+    const full = certifyWordPressPlugin(dir);
+    assert.equal(full.coverage.truncated, false);
+    assert.equal(full.coverage.filesNotRead, 0);
+    assert.equal(full.coverage.complete, true);
+    assert.equal(full.summary.phpFiles, 4);
+  });
+});

@@ -11,7 +11,7 @@ const path = require('node:path');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const PKG_VERSION = require('../../package.json').version;
-const { isExcludedDirAt } = require('./walk-excludes');
+const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
 
 const DB_GOVERNANCE_PREDICATE_TYPE = 'https://gatetest.io/schemas/db-governance-audit/v1';
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
@@ -36,7 +36,15 @@ const sha256Hex = (d) => crypto.createHash('sha256').update(d).digest('hex');
 const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const normId = (v) => String(v || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
 const toPosix = (p) => String(p || '').replace(/\\/g, '/').replace(/^\.\/+/, '');
-const isSchemaFilename = (n) => n.endsWith('.prisma') || n === 'db-schema.json' || n.endsWith('.schema.json');
+const isPgHbaPath = (rel) => path.posix.basename(toPosix(rel)).toLowerCase() === 'pg_hba.conf';
+const isPostgresConfPath = (rel) => {
+  const norm = toPosix(rel), base = path.posix.basename(norm).toLowerCase(), parent = path.posix.basename(path.posix.dirname(norm)).toLowerCase();
+  return base === 'postgresql.conf' || (base.endsWith('.conf') && base !== 'pg_hba.conf' && (parent === 'postgres' || parent === 'postgresql'));
+};
+const isSchemaFilename = (rel) => {
+  const base = path.posix.basename(toPosix(rel));
+  return base.endsWith('.prisma') || base === 'db-schema.json' || base.endsWith('.schema.json') || isPgHbaPath(rel) || isPostgresConfPath(rel);
+};
 const closeQuiet = (fd) => { if (fd !== null) { try { fs.closeSync(fd); } catch (err) { void err; /* error-ok: best-effort close */ } } };
 const decodeStrictBase64 = (b64) => {
   if (typeof b64 !== 'string' || !b64 || b64.length % 4 !== 0 || !STRICT_B64_RE.test(b64)) return null;
@@ -125,7 +133,10 @@ function parseJsonSchema(content) {
   try { doc = JSON.parse(content); } catch (err) { return { error: `invalid-json:${err.message}` }; }
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return { error: 'schema-json-not-object' };
   const rawModels = Array.isArray(doc.models) ? doc.models : (Array.isArray(doc.tables) ? doc.tables : null);
-  if (!rawModels) return { error: 'schema-json-missing-models' };
+  if (!rawModels) {
+    if (typeof doc.$schema === 'string' && /json-schema\.org/i.test(doc.$schema)) return { skip: true };
+    return { error: 'schema-json-missing-models' };
+  }
   const models = rawModels.filter((m) => m && typeof m === 'object' && typeof m.name === 'string' && m.name.trim()).map((m) => ({
     name: m.name.trim(), line: Number.isInteger(m.line) && m.line > 0 ? m.line : 1,
     fields: (Array.isArray(m.fields) ? m.fields : (Array.isArray(m.columns) ? m.columns : [])).filter((f) => f && typeof f === 'object' && typeof f.name === 'string' && f.name.trim()).map((f) => ({
@@ -159,25 +170,66 @@ function evaluateParsedSchema(relPath, parsed, findings) {
   }
 }
 
+function auditPgHbaContent(relPath, content, findings) {
+  const lines = String(content || '').split(/\r?\n/);
+  let rules = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const clean = lines[i].replace(/#.*$/, '').trim();
+    if (!clean) continue;
+    const toks = clean.split(/\s+/);
+    if (toks.length < 4) continue;
+    rules += 1;
+    const type = toks[0].toLowerCase(), isLocal = type === 'local';
+    const addr = isLocal ? 'local' : (toks.length >= 5 ? toks[3].toLowerCase() : '');
+    const method = (isLocal ? toks[3] : (toks.length >= 6 && !addr.includes('/') ? toks[5] : toks[4] || '')).toLowerCase();
+    const isLoopback = isLocal || addr === '127.0.0.1/32' || addr === '::1/128' || addr === 'localhost' || addr === '127.0.0.1';
+    if (method === 'trust' && !isLocal) findings.push({ ruleId: 'sql-migrations:plaintext-datasource-url', severity: 'BLOCKED', cwe: 'CWE-287', file: relPath, line: i + 1, model: 'pg_hba', field: addr, message: `pg_hba.conf allows unauthenticated trust authentication for ${type} (${addr}).` });
+    else if (method === 'password') findings.push({ ruleId: 'sql-migrations:plaintext-datasource-url', severity: 'BLOCKED', cwe: 'CWE-319', file: relPath, line: i + 1, model: 'pg_hba', field: addr, message: `pg_hba.conf permits plaintext password authentication (${addr}); use scram-sha-256 or peer.` });
+    else if (method === 'md5') findings.push({ ruleId: 'data-integrity:missing-audit-timestamps', severity: 'ADVISORY', cwe: 'CWE-327', file: relPath, line: i + 1, model: 'pg_hba', field: addr, message: `pg_hba.conf uses legacy md5 authentication (${addr}); upgrade to scram-sha-256.` });
+    if (type === 'hostnossl' && !isLoopback) findings.push({ ruleId: 'sql-migrations:plaintext-datasource-url', severity: 'BLOCKED', cwe: 'CWE-319', file: relPath, line: i + 1, model: 'pg_hba', field: addr, message: `pg_hba.conf permits non-TLS hostnossl connections from non-loopback address "${addr}".` });
+  }
+  return { format: 'pg-hba', rules };
+}
+
+function auditPostgresConfContent(relPath, content, findings) {
+  const lines = String(content || '').split(/\r?\n/);
+  let listen = 'localhost', ssl = null, sslLine = 1, settings = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const clean = lines[i].replace(/#.*$/, '').trim();
+    if (!clean) continue;
+    const m = /^([a-zA-Z_][a-zA-Z0-9_.]*)\s*(?:=|\s)\s*(.+)$/.exec(clean);
+    if (!m) continue;
+    settings += 1;
+    const key = m[1].toLowerCase(), val = m[2].trim().replace(/^['"]|['"]$/g, '').trim().toLowerCase();
+    if (key === 'listen_addresses') listen = val;
+    else if (key === 'ssl') { ssl = val; sslLine = i + 1; }
+    else if (key === 'password_encryption' && val === 'md5') findings.push({ ruleId: 'data-integrity:missing-audit-timestamps', severity: 'ADVISORY', cwe: 'CWE-327', file: relPath, line: i + 1, model: 'postgres-conf', field: key, message: 'PostgreSQL password_encryption is set to legacy md5; use scram-sha-256.' });
+    else if (key === 'log_connections' && (val === 'off' || val === 'false')) findings.push({ ruleId: 'data-integrity:missing-audit-timestamps', severity: 'ADVISORY', cwe: 'CWE-778', file: relPath, line: i + 1, model: 'postgres-conf', field: key, message: 'PostgreSQL log_connections is disabled; enable connection audit logging.' });
+  }
+  const nonLocalListen = listen.split(',').map((s) => s.trim()).some((h) => h === '*' || h === '0.0.0.0' || h === '::');
+  if (nonLocalListen && (ssl === 'off' || ssl === 'false')) findings.push({ ruleId: 'sql-migrations:plaintext-datasource-url', severity: 'BLOCKED', cwe: 'CWE-319', file: relPath, line: sslLine, model: 'postgres-conf', field: 'ssl', message: `PostgreSQL listens publicly (${listen}) with ssl = off.` });
+  return { format: 'postgres-conf', settings };
+}
+
 function discoverSchemaFiles(rootDir) {
   const files = []; const notChecked = []; const resolved = path.resolve(rootDir); let fd = null;
   try { fd = fs.openSync(resolved, RDONLY_NF); if (!fs.fstatSync(fd).isDirectory()) return { ok: false, files, notChecked: [{ path: resolved, reason: 'not-a-directory' }] }; }
   catch (err) { return { ok: false, files, notChecked: [{ path: resolved, reason: err && err.code === 'ELOOP' ? 'symlink-refused' : `dir-error:${(err && err.code) || 'EIO'}` }] }; }
   finally { closeQuiet(fd); }
   const realRoot = fs.realpathSync(resolved); const rootPrefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
-  const walk = (curDir, depth) => {
+  const walk = (curDir, ancestors, depth) => {
     if (depth > 8) return;
     let entries;
     try { entries = fs.readdirSync(curDir, { withFileTypes: true }); } catch (err) { notChecked.push({ path: toPosix(path.relative(realRoot, curDir) || '.'), reason: `readdir-error:${(err && err.code) || 'EIO'}` }); return; }
     entries.sort((a, b) => cmpStr(a.name, b.name));
     for (const entry of entries) {
       const full = path.join(curDir, entry.name); const rel = toPosix(path.relative(realRoot, full));
-      if (entry.isSymbolicLink()) { if (isSchemaFilename(entry.name)) notChecked.push({ path: rel, reason: 'symlink-refused' }); continue; }
-      if (entry.isDirectory()) { if (!isExcludedDirAt(full, entry.name)) walk(full, depth + 1); }
-      else if (entry.isFile() && isSchemaFilename(entry.name)) files.push({ full, rel });
+      if (entry.isSymbolicLink()) { if (isSchemaFilename(rel)) notChecked.push({ path: rel, reason: 'symlink-refused' }); continue; }
+      if (entry.isDirectory()) { if (!isExcludedDirAt(ancestors, entry.name) && !isAuditNonProdDir(ancestors, entry.name)) walk(full, [...ancestors, entry.name], depth + 1); }
+      else if (entry.isFile() && isSchemaFilename(rel)) files.push({ full, rel });
     }
   };
-  walk(realRoot, 0);
+  walk(realRoot, [], 0);
   return { ok: true, realRoot, rootPrefix, files, notChecked };
 }
 
@@ -239,8 +291,8 @@ function verifyDbGovernanceEnvelope(envelope, publicKeyPem, opts = {}) {
 function auditDbGovernance(opts = {}) {
   const inspectedFiles = []; const findings = []; const notChecked = []; const targets = [];
   let modelsAudited = 0; let subjectName = 'db-governance-audit';
-  if (opts.dir) { subjectName = path.basename(path.resolve(opts.dir)) || subjectName; const disc = discoverSchemaFiles(opts.dir); notChecked.push(...disc.notChecked); for (const f of disc.files) targets.push({ full: f.full, rel: f.rel, rootPrefix: disc.rootPrefix }); }
-  for (const fp of Array.isArray(opts.files) ? opts.files : []) { const resolved = path.resolve(fp); targets.push({ full: resolved, rel: toPosix(path.basename(resolved)), rootPrefix: null }); }
+  if (opts.dir) { subjectName = path.basename(path.resolve(opts.dir)) || subjectName; const disc = discoverSchemaFiles(opts.dir); notChecked.push(...disc.notChecked); for (const f of disc.files) targets.push({ full: f.full, rel: f.rel, rootPrefix: disc.rootPrefix, explicit: false }); }
+  for (const fp of Array.isArray(opts.files) ? opts.files : []) { const resolved = path.resolve(fp); targets.push({ full: resolved, rel: toPosix(path.basename(resolved)), rootPrefix: null, explicit: true }); }
   if (!opts.dir && targets.length === 0) notChecked.push({ path: '.', reason: 'no-targets-provided' });
   const seen = new Set();
   for (const t of targets) {
@@ -248,8 +300,21 @@ function auditDbGovernance(opts = {}) {
     seen.add(t.full);
     const r = readRegularFileNoFollow(t.full, MAX_SCHEMA_BYTES, t.rootPrefix);
     if (!r.ok) { notChecked.push({ path: t.rel, reason: r.reason }); continue; }
+    if (isPgHbaPath(t.rel)) {
+      const pg = auditPgHbaContent(t.rel, r.content, findings);
+      if (pg.rules === 0) { notChecked.push({ path: t.rel, reason: 'no-pg-hba-rules' }); continue; }
+      inspectedFiles.push({ path: t.rel, format: pg.format, bytes: r.bytes, sha256: r.sha256, models: 0 });
+      continue;
+    }
+    if (isPostgresConfPath(t.rel)) {
+      const pg = auditPostgresConfContent(t.rel, r.content, findings);
+      if (pg.settings === 0) { notChecked.push({ path: t.rel, reason: 'no-postgres-settings' }); continue; }
+      inspectedFiles.push({ path: t.rel, format: pg.format, bytes: r.bytes, sha256: r.sha256, models: 0 });
+      continue;
+    }
     const parsed = t.rel.toLowerCase().endsWith('.json') ? parseJsonSchema(r.content) : parsePrismaSchema(r.content);
-    if (parsed.error || (parsed.models.length === 0 && parsed.datasources.length === 0)) { notChecked.push({ path: t.rel, reason: parsed.error || 'no-models-or-datasources' }); continue; }
+    if (parsed.skip && !t.explicit) continue;
+    if (parsed.skip || parsed.error || (parsed.models.length === 0 && parsed.datasources.length === 0)) { notChecked.push({ path: t.rel, reason: parsed.error || (parsed.skip ? 'schema-json-missing-models' : 'no-models-or-datasources') }); continue; }
     modelsAudited += parsed.models.length; evaluateParsedSchema(t.rel, parsed, findings);
     inspectedFiles.push({ path: t.rel, format: parsed.format, bytes: r.bytes, sha256: r.sha256, models: parsed.models.length });
   }

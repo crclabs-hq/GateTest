@@ -44,6 +44,7 @@ import { createHash } from "node:crypto";
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import { CUSTOMER_COOKIE_NAME, signCustomerSession } from "../app/lib/customer-session";
 import supportClient from "../app/lib/support/client.js";
+import { scrollToLauncher } from "./helpers/support-launcher";
 
 const { stateLabel, serialiseCopy, STORAGE_KEY, PERSON_REQUEST_MESSAGE, LABELS, PAGE_SCOPE, announcement, ownerFromMe } = supportClient;
 
@@ -104,13 +105,11 @@ async function stubMe(page: Page, who: () => { login: string; email: string } | 
   });
 }
 
-async function openWidget(page: Page, path = "/", seed: string | null = null) {
+async function openWidget(page: Page, path = "/", seed: string | null = null, { phone = false } = {}) {
   await page.goto(path);
-  await page.evaluate(([key, value]) => {
-    if (value === null) localStorage.removeItem(key as string); else localStorage.setItem(key as string, value);
-  }, [STORAGE_KEY, seed]);
+  await page.evaluate(([key, value]) => (value === null ? localStorage.removeItem(key as string) : localStorage.setItem(key as string, value)), [STORAGE_KEY, seed]);
   await page.reload();
-  const launcher = page.getByRole("button", { name: "Open support chat" });
+  const launcher = phone ? await scrollToLauncher(page) : page.getByRole("button", { name: "Open support chat" });
   await expect(launcher).toBeVisible();
   await launcher.click();
   const dialog = page.getByRole("dialog", { name: "GateTest support chat" });
@@ -250,7 +249,7 @@ test.describe("support agent ON (stubbed server) — widget, /support, dashboard
   test("/support is the conversation page, with the address, and no second launcher", async ({ page }) => {
     await stubChat(page, [{ text: "GateTest support is reached by e-mail at support@gatetest.io.", meta: { citations: [{ id: "support.email", title: "Support e-mail address", url: "/legal/refunds#contact" }] } }]);
     await page.goto("/support");
-    await expect(page.getByRole("heading", { level: 1, name: "Support" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Ask a question, get an answer", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Open support chat" })).toHaveCount(0);
     await expect(page.locator('a[href^="mailto:"]').first()).toBeVisible();
     const region = page.getByRole("region", { name: "Support assistant" });
@@ -400,7 +399,7 @@ test.describe("no sideways scroll on a phone (fix/support-followups (a))", () =>
     test(`the widget at ${width}px: before a message and with a 6,000-character reply`, async ({ page }) => {
       await page.setViewportSize({ width, height: 740 });
       await stubChat(page, [{ text: LONG_REPLY, meta: { citations: LONG_CITES } }]);
-      const dialog = await openWidget(page);
+      const dialog = await openWidget(page, "/", null, { phone: true });
       expect(await overflow(page, null)).toEqual({ pageOver: 0, logOver: 0 });
       await ask(dialog, "Tell me everything");
       const log = dialog.getByRole("log", { name: "Support conversation" });

@@ -80,7 +80,15 @@ function sanitizeRecord(raw) {
     const id = typeof r.id === 'string' && r.id.length <= MAX_RULE_LEN && RULE_ID_RE.test(r.id) ? r.id : null;
     if (!id) return { ok: false, reason: 'rule-id-not-an-identifier' };
     if (!isClassRuleId(id)) { rulesRefused++; continue; }
-    rules.push({ id, fired: nonNegInt(r.fired), silenced: nonNegInt(r.silenced) });
+    const fixed = nonNegInt(r.fixed);
+    const dismissed = nonNegInt(r.dismissed);
+    rules.push({
+      id,
+      fired: nonNegInt(r.fired),
+      silenced: nonNegInt(r.silenced),
+      ...(fixed > 0 ? { fixed } : {}),
+      ...(dismissed > 0 ? { dismissed } : {}),
+    });
   }
   // Optional usage counts: carried only when the client sent a real number, so
   // a deterministic local scan (which sends none) books zero tokens, not a guess.
