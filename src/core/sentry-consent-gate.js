@@ -155,19 +155,13 @@ function evalConsentPolarity(rawNode, env, positive, depth = 0) {
     return andLike && evalConsentPolarity(node.left, env, positive, depth + 1) && evalConsentPolarity(node.right, env, positive, depth + 1);
   }
   if (node.type === 'BinaryExpression') {
-    const isEq = node.operator === '===' || node.operator === '==';
-    const isNeq = node.operator === '!==' || node.operator === '!=';
-    if (!isEq && !isNeq) return false;
-    const matchGrant = positive ? isEq : isNeq;
-    const matchFalse = positive ? isNeq : isEq;
+    const matchGrant = positive ? node.operator === '===' : node.operator === '!==';
+    if (!matchGrant) return false;
     return [[node.left, node.right], [node.right, node.left]].some(([lhs, rhs]) => {
       const rv = evalStaticPrimitive(rhs, env, depth + 1);
       if (!rv.known) return false;
-      if (matchFalse && rv.value === false && evalConsentPolarity(lhs, env, true, depth + 1)) return true;
-      if (!matchGrant) return false;
       if (rv.value === true && evalConsentPolarity(lhs, env, true, depth + 1)) return true;
-      const m = unwrapExpr(lhs);
-      const k = memberPropName(m);
+      const m = unwrapExpr(lhs), k = memberPropName(m);
       return typeof rv.value === 'string' && GRANTED_STATUS_VALUES.has(rv.value) && Boolean(k && STATUS_PROPS.has(k) && isConsentObjectExpr(m.object, env, true));
     });
   }
@@ -321,7 +315,8 @@ function auditRepoSentryConfigs(repoRoot) {
     const stRes = safeIo(() => (subdir ? fs.lstatSync(dirPath) : fs.statSync(dirPath)));
     if (!stRes.ok || !stRes.value.isDirectory() || (subdir && stRes.value.isSymbolicLink())) {
       if (!subdir) return makeRepoReport('NOT CHECKED', 'UNREADABLE_DIRECTORY', root, [makeNotChecked('.', 'UNREADABLE_DIRECTORY')], [], 1);
-      if (!stRes.ok && stRes.err.code !== 'ENOENT' && stRes.err.code !== 'ENOTDIR') recordUnparsed(subdir, 'UNREADABLE_DIRECTORY');
+      if (stRes.ok && stRes.value.isSymbolicLink()) recordUnparsed(subdir, 'UNSAFE_OR_UNREADABLE_DIRECTORY');
+      else if (!stRes.ok && stRes.err.code !== 'ENOENT' && stRes.err.code !== 'ENOTDIR') recordUnparsed(subdir, 'UNREADABLE_DIRECTORY');
       continue;
     }
     const dirRes = safeIo(() => fs.readdirSync(dirPath).filter(isSentryConfigName).sort());

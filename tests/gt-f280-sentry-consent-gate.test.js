@@ -65,6 +65,7 @@ describe('[GT-F.280] static AST Sentry config auditor control pairs', () => {
       'Sentry.init({ sendDefaultPii: false, integrations: hasConsent("replay") ? [Sentry.replayIntegration()] : [] });',
       'function setup() { if (!hasConsent("replay")) return; Sentry.init({ replaysSessionSampleRate: 0.1, integrations: [Sentry.replayIntegration()] }); }',
       'const rate = 0; const pii = false; Sentry.init({ sendDefaultPii: pii, replaysSessionSampleRate: rate });',
+      'function setupStrict() { const c = evaluateTelemetryConsent(rec); if (c.replayEnabled !== true) return; Sentry.init({ replaysSessionSampleRate: 0.1 }); }',
     ];
     for (const src of cleanFixtures) {
       const res = auditSentryConfigSource('website/instrumentation-client.ts', src);
@@ -90,6 +91,8 @@ describe('[GT-F.280] static AST Sentry config auditor control pairs', () => {
       ['Sentry.init({ replaysSessionSampleRate: hasConsent("replay") ? 0 : 0.1 });', RATE], ['const c = evaluateTelemetryConsent(rec); if (c) { Sentry.init({ replaysSessionSampleRate: 0.1 }); }', RATE],
       ['const opts = buildSentryReplayOptions(rec); if (opts) { Sentry.init({ sendDefaultPii: true }); }', PII], ['if (evaluateTelemetryConsent(rec)) { Sentry.init({ integrations: [Sentry.replayIntegration()] }); }', INT],
       ['const c = evaluateTelemetryConsent(rec); if (c.status === "DENIED") { Sentry.init({ replaysSessionSampleRate: 0.1 }); }', RATE], ['const c = evaluateTelemetryConsent(rec); if (c.status) { Sentry.init({ sendDefaultPii: true }); }', PII],
+      ['const c = evaluateTelemetryConsent(rec); if (c.replayEnabled !== false) { Sentry.init({ replaysSessionSampleRate: 0.1 }); }', RATE], ['function f() { const c = evaluateTelemetryConsent(rec); if (c.replayEnabled === false) return; Sentry.init({ replaysSessionSampleRate: 0.1 }); }', RATE], ['Sentry.init({ replaysSessionSampleRate: consent.replayEnabled === false ? 0 : 0.5 });', RATE],
+      ['const c = evaluateTelemetryConsent(rec); if (c.replayEnabled != false) { Sentry.init({ integrations: [Sentry.replayIntegration()] }); }', INT], ['const c = evaluateTelemetryConsent(rec); if (c.replayEnabled == true) { Sentry.init({ sendDefaultPii: true }); }', PII], ['const c = evaluateTelemetryConsent(rec); if (c.status == "GRANTED") { Sentry.init({ replaysSessionSampleRate: 0.1 }); }', RATE],
     ];
     for (const [src, expectedRule] of blockedFixtures) {
       const res = auditSentryConfigSource('website/instrumentation-client.ts', src);
@@ -115,8 +118,7 @@ describe('[GT-F.280] real-repo read-only Sentry config audit and filesystem safe
   it('audits real website Sentry configs in this repository as PASSED with zero unparsed files', () => {
     const report = auditRepoSentryConfigs(REPO_ROOT);
     assert.deepEqual([report.status, report.verdict, report.unparsedFiles, report.blockingTotal], ['PASSED', 'PASSED', 0, 0]);
-    assert.ok(report.checkedFiles >= 4);
-    const audited = report.files.map((f) => f.file);
+    assert.ok(report.checkedFiles >= 4); const audited = report.files.map((f) => f.file);
     for (const name of ['instrumentation-client.ts', 'sentry.server.config.ts', 'sentry.edge.config.ts', 'instrumentation.ts']) assert.ok(audited.includes(path.join('website', name)));
   });
 
@@ -136,14 +138,20 @@ describe('[GT-F.280] real-repo read-only Sentry config audit and filesystem safe
       assert.ok(planted.files.some((f) => f.file === path.join('src', 'instrumentation-client.ts') && f.status === 'BLOCKED'));
       fs.writeFileSync(path.join(tmp, 'src', 'instrumentation-client.ts'), 'Sentry.init({ sendDefaultPii: false });\n');
       fs.symlinkSync(path.join(tmp, 'sentry.client.config.ts'), path.join(tmp, 'sentry.server.config.ts'));
-      fs.writeFileSync(unreadable, 'Sentry.init({ sendDefaultPii: false });\n');
-      fs.chmodSync(unreadable, 0o000);
+      fs.writeFileSync(unreadable, 'Sentry.init({ sendDefaultPii: false });\n'); fs.chmodSync(unreadable, 0o000);
       const ioSafe = auditRepoSentryConfigs(tmp);
-      assert.equal(ioSafe.status, 'NOT CHECKED');
-      assert.ok(ioSafe.unparsedFiles >= 1);
+      assert.deepEqual([ioSafe.status, ioSafe.unparsedFiles >= 1], ['NOT CHECKED', true]);
     } finally {
       try { fs.chmodSync(unreadable, 0o600); } catch (err) { assert.ok(err); }
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+  it('marks symlinked website/ directory as NOT CHECKED rather than PASSED', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-f280-sym-')), ext = path.join(tmp, 'ext');
+    try {
+      fs.mkdirSync(ext); fs.writeFileSync(path.join(tmp, 'sentry.client.config.ts'), 'Sentry.init({ sendDefaultPii: false, replaysSessionSampleRate: 0 });\n');
+      fs.symlinkSync(ext, path.join(tmp, 'website'), 'dir'); const r = auditRepoSentryConfigs(tmp);
+      assert.deepEqual([r.status, r.unparsedFiles >= 1, r.files.some((f) => f.file === 'website' && f.status === 'NOT CHECKED' && f.reason === 'UNSAFE_OR_UNREADABLE_DIRECTORY')], ['NOT CHECKED', true, true]);
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   });
 });
