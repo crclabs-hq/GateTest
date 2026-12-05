@@ -57,7 +57,7 @@ const {
   blankPresenceOnlyGuards, isFailedVerdict: _isFailedVerdict,
 } = require('../core/auth-bypass-text');
 const {
-  bodyBraceAfterParams, arrowBodyStart, topStatements, boundVarPrefix, isStatementEndAfterCall,
+  bodyBraceAfterParams, arrowBodyStart, arrowExprBody, topStatements, boundVarPrefix, isStatementEndAfterCall,
   returnsInstanceofTernary, isSyncDefinition,
 } = require('../core/auth-bypass-stmt');
 const { ParseIndex } = require('../core/parse-index');
@@ -1149,7 +1149,8 @@ function makeGuardClassifier(projectRoot, files) {
     const params = paramListOf(def.text, def.name);
     if (refusesOnAuth(code, params, { refusers: navigationRefusers(def.text), imported: importedLocals(def.text) })) return true;
     const inner = (n) => classify(def.file, def.text, n, new Set());
-    return leadingGateCall(code, code.indexOf('{') + 1, params,
+    const expr = /^\s*\{/.test(code) ? null : arrowExprBody(code, def.name);
+    return leadingGateCall(expr !== null ? `return ${expr};` : code, expr !== null ? 0 : code.indexOf('{') + 1, params,
       (n) => n !== def.name && (AUTH_SIGNAL_RE.test(n) || provesGate(def.file, def.text, n, depth + 1, seen)), inner, { inDefinition: true }) !== null;
   };
   return (file, content) => {
@@ -1624,19 +1625,25 @@ function namedFunctionBodies(content) {
     if (out.has(name)) continue;
     const from = m.index + m[0].length;
     let bodyFrom = -1;
+    let exprStart = -1;
     if (m[1]) {
       bodyFrom = bodyBraceAfterParams(code, from + balancedArgs(code, from - 1).length + 1);
     } else if (m[3]) {
       const arrowAfter = arrowBodyStart(code, from + balancedArgs(code, from - 1).length + 1);
       if (arrowAfter === -1) continue;
+      exprStart = arrowAfter;
       const ws = code.slice(arrowAfter).match(/^\s*/)[0].length;
       if (code[arrowAfter + ws] === '{') bodyFrom = arrowAfter + ws;
     } else {
+      exprStart = from;
       const ws = code.slice(from).match(/^\s*/)[0].length;
       if (code[from + ws] === '{') bodyFrom = from + ws;
     }
     if (bodyFrom === -1) {
-      if (m[2]) out.set(name, content.slice(m.index, m.index + 300));
+      if (m[2]) {
+        const first = exprStart !== -1 ? topStatements(code.slice(exprStart))[0] : null;
+        out.set(name, content.slice(m.index, first ? exprStart + first[1] : m.index + 300));
+      }
       continue;
     }
     let depth = 0;
