@@ -20,6 +20,8 @@ const TEXT_METHODS = new Set(['encode', 'decode', 'strip']);
 
 // Public verification material (PEM public key or certificate, OpenSSH public key) is not a secret.
 const PUBLIC_MATERIAL_RE = /^\s*(?:-----BEGIN (?:RSA |EC )?(?:PUBLIC KEY|CERTIFICATE)-----|(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d+)\s)/;
+// Documented HMAC-Extract KDF domain-separation salt (e.g. Telegram Bot API WebAppData).
+const PUBLIC_HMAC_SALT_RE = /^WebAppData$/;
 const isP = (t, v) => t && t.type !== 'string' && t.value === v;
 const isStr = (t) => t && t.type === 'string' && !String(t.prefix || '').includes('f') && t.value.length > 0;
 
@@ -160,7 +162,11 @@ function analyzePythonCryptoKeys(source) {
       if (!sink) continue;
       const close = matching(tk, sink.open);
       const key = argAt(splitArgs(tk, sink.open + 1, close > 0 ? close : tk.length), sink.index, sink.kw);
-      if (isLiteral(key, scopes) && !(sink.verify && isPublic(key, scopes))) findings.push({ id: 'hardcoded-crypto-key', sink: sink.label, jwt: Boolean(sink.jwt), line: tk[i].line });
+      if (isLiteral(key, scopes)
+        && !(sink.verify && isPublic(key, scopes))
+        && !(sink.label === 'hmac.new' && key.length > 0 && isStr(key[0]) && PUBLIC_HMAC_SALT_RE.test(key[0].value))) {
+        findings.push({ id: 'hardcoded-crypto-key', sink: sink.label, jwt: Boolean(sink.jwt), line: tk[i].line });
+      }
     }
   }
   return { ok: true, findings };
