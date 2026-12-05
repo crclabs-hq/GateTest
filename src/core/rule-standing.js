@@ -151,7 +151,7 @@ function wilsonLowerBound(tp, n) {
 function reconciledLowerBound(tp, n) {
   const w = wilsonLowerBound(tp, n);
   const cp = clopperPearsonLowerBound(tp, n);
-  return w === null || cp === null ? null : Math.min(w, cp);
+  return w === null || cp === null || !Number.isFinite(w) || !Number.isFinite(cp) ? null : Math.min(w, cp);
 }
 const round4 = (x) => (x === null ? null : Math.round(x * 10000) / 10000);
 
@@ -471,7 +471,7 @@ function actionableMetricsForRule(ruleEntry) {
     acceptable,
     fp,
     actionableRate: n > 0 ? round4(real / n) : null,
-    actionableLowerBound: round4(wilsonLowerBound(real, n)),
+    actionableLowerBound: round4(reconciledLowerBound(real, n)),
     nonActionableRate: n > 0 ? round4((acceptable + fp) / n) : null,
     inflatedByAcceptable: n > 0 && acceptable > 0,
   };
@@ -506,7 +506,7 @@ function actionableSummary(ledger) {
     acceptable,
     fp,
     actionableRate: n > 0 ? round4(real / n) : null,
-    actionableLowerBound: round4(wilsonLowerBound(real, n)),
+    actionableLowerBound: round4(reconciledLowerBound(real, n)),
     nonActionableRate: n > 0 ? round4((acceptable + fp) / n) : null,
   };
 }

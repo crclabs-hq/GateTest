@@ -54,12 +54,12 @@ function binomUpperTail(tp, n, p, lgN) {
  * @returns {number|null}
  */
 function clopperPearsonLowerBound(tp, n, alpha = CLOPPER_PEARSON_ALPHA) {
-  if (!(n > 0) || !(alpha > 0 && alpha < 1)) return null;
+  if (!Number.isFinite(tp) || !Number.isFinite(n) || !(n > 0) || !(alpha > 0 && alpha < 1)) return null;
   if (tp <= 0) return 0;
   if (tp >= n) return Math.pow(alpha, 1 / n);
   const lgN = logGamma(n + 1);
   let lo = 0;
-  let hi = tp / n;
+  let hi = 1;
   for (let i = 0; i < 64; i += 1) {
     const mid = (lo + hi) / 2;
     if (binomUpperTail(tp, n, mid, lgN) > alpha) hi = mid;

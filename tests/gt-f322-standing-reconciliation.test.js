@@ -40,12 +40,19 @@ describe('GT-F.322: exact one-sided 95% Clopper-Pearson lower bound', () => {
     assert.ok(standing.clopperPearsonLowerBound(471, 472) < 0.99);
   });
 
-  it('handles edge cases fail-closed (n<=0 -> null, tp<=0 -> 0, invalid alpha -> null)', () => {
+  it('handles edge cases fail-closed (n<=0 -> null, tp<=0 -> 0, invalid alpha -> null, NaN/Infinity -> null)', () => {
     assert.equal(standing.clopperPearsonLowerBound(0, 0), null);
     assert.equal(standing.clopperPearsonLowerBound(5, -1), null);
     assert.equal(standing.clopperPearsonLowerBound(0, 20), 0);
     assert.equal(standing.clopperPearsonLowerBound(10, 10, 0), null);
     assert.equal(standing.clopperPearsonLowerBound(10, 10, 1), null);
+    assert.equal(standing.clopperPearsonLowerBound(NaN, 20), null);
+    assert.equal(standing.clopperPearsonLowerBound(5, Infinity), null);
+    assert.equal(standing.reconciledLowerBound(NaN, 20), null);
+    assert.equal(standing.reconciledLowerBound(5, Infinity), null);
+    // High-alpha regime (alpha > 0.5): upper bracket hi=1 finds exact root 1 - sqrt(0.1) ~= 0.6838.
+    const cpHighAlpha = standing.clopperPearsonLowerBound(1, 2, 0.9);
+    assert.ok(Math.abs(cpHighAlpha - (1 - Math.sqrt(0.1))) < 1e-9, `expected ~0.6838, got ${cpHighAlpha}`);
     // Low-tp regime: exact Clopper-Pearson is strictly tighter than Wilson.
     assert.ok(standing.clopperPearsonLowerBound(1, 20) < standing.wilsonLowerBound(1, 20));
   });
@@ -71,6 +78,35 @@ describe('GT-F.322: reconciled lower bound ratchet (bars only tighten)', () => {
     assert.ok(standing.reconciledLowerBound(73, 73) >= 0.95);
     assert.ok(standing.reconciledLowerBound(72, 72) < 0.95);
     assert.ok(standing.reconciledLowerBound(59, 59) < 0.95, 'reconciled bar must not loosen from 73 clean to 59 clean');
+  });
+
+  it('actionableMetricsForRule and actionableSummary use reconciledLowerBound without small-n split-brain inversion', () => {
+    for (const n of [2, 5, 20, 73]) {
+      const row = {
+        ...standing.computeStanding({ rule: `security:clean-${n}`, module: 'security', tp: n, fp: 0, controlPairs: 1 }),
+        judged: [{ source: 'oss', judgedOn: '2026-12-05', n, real: n, acceptable: 0, falsePositive: 0 }],
+      };
+      const metrics = standing.actionableMetricsForRule(row);
+      assert.ok(
+        metrics.actionableLowerBound <= row.lowerBound,
+        `n=${n}: actionableLowerBound (${metrics.actionableLowerBound}) exceeded rule.lowerBound (${row.lowerBound})`,
+      );
+      assert.equal(
+        metrics.actionableLowerBound,
+        row.lowerBound,
+        `n=${n}: with acceptable=0, actionableLowerBound must equal rule.lowerBound`,
+      );
+      const summary = standing.actionableSummary({ rules: [row] });
+      assert.equal(summary.actionableLowerBound, row.lowerBound);
+    }
+
+    // Control: when acceptable > 0, actionableLowerBound stays strictly below rule.lowerBound.
+    const inflated = {
+      ...standing.computeStanding({ rule: 'security:mixed-5', module: 'security', tp: 5, fp: 0, controlPairs: 1 }),
+      judged: [{ source: 'oss', judgedOn: '2026-12-05', n: 5, real: 2, acceptable: 3, falsePositive: 0 }],
+    };
+    const mInflated = standing.actionableMetricsForRule(inflated);
+    assert.ok(mInflated.actionableLowerBound < inflated.lowerBound);
   });
 });
 
