@@ -6,10 +6,10 @@
 // =============================================================================
 // Proves the real PostgreSQL query plan for the live claimNextJobOutcome()
 // statement emitted by website/app/lib/scan-queue-store.js:
-//   - BEFORE migration 0012 (schema 0001..0011): EXPLAIN (ANALYZE, FORMAT JSON)
+//   - BEFORE migration 0014 (schema 0001..0013): EXPLAIN (ANALYZE, FORMAT JSON)
 //     uses Seq Scan on scan_queue (alias q) for the `recent` fairness CTE at
 //     50,000 rows (positive control proving the query was unindexed).
-//   - AFTER running migration 0012 through the real migration runner + ANALYZE:
+//   - AFTER running migration 0014 through the real migration runner + ANALYZE:
 //     EXPLAIN (ANALYZE, FORMAT JSON) uses Index Scan on
 //     `idx_scan_queue_started_at` with zero Seq Scan on alias q, and returns
 //     the exact same claim order across priority, starved, and ordinary rows.
@@ -30,7 +30,8 @@ const gate = require('../../website/app/lib/migrate/require-schema');
 const { closePools } = require('../../website/app/lib/db-driver');
 
 const SCHEMA_DIR = path.join(__dirname, '..', '..', 'website', 'migrations', 'schema');
-const MIGRATION_NAME = '0012_scan_queue_started_at_partial_index';
+const MIGRATION_NAME = '0014_scan_queue_started_at_partial_index';
+const MIGRATION_VERSION = 14;
 const INDEX_NAME = 'idx_scan_queue_started_at';
 const HISTORY_ROWS = 50_000;
 const ENV = { ...process.env, GATETEST_DB_DRIVER: 'pg' };
@@ -142,8 +143,8 @@ suite('GT-F.260: scan_queue(started_at) partial index at 50k rows (real PostgreS
   before(async () => {
     adapter = fromUrl(pg.url, ENV);
     preDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-f260-pre-'));
-    // Build the schema as it stood BEFORE migration 0012 (0001..0011).
-    for (const f of fs.readdirSync(SCHEMA_DIR).filter((n) => /^\d{4}_/.test(n) && Number(n.slice(0, 4)) < 12)) {
+    // Build the schema as it stood BEFORE migration 0014 (0001..0013).
+    for (const f of fs.readdirSync(SCHEMA_DIR).filter((n) => /^\d{4}_/.test(n) && Number(n.slice(0, 4)) < MIGRATION_VERSION)) {
       fs.copyFileSync(path.join(SCHEMA_DIR, f), path.join(preDir, f));
     }
     const applied = await runMigrations(adapter, preDir);
@@ -216,11 +217,11 @@ suite('GT-F.260: scan_queue(started_at) partial index at 50k rows (real PostgreS
     pg.stop();
   });
 
-  it('control pair: BEFORE 0012 uses Seq Scan on scan_queue; AFTER 0012 via runner uses idx_scan_queue_started_at with identical claim order', async () => {
+  it('control pair: BEFORE 0014 uses Seq Scan on scan_queue; AFTER 0014 via runner uses idx_scan_queue_started_at with identical claim order', async () => {
     const [{ total }] = await sql`SELECT COUNT(*)::int AS total FROM scan_queue`;
     assert.ok(total >= HISTORY_ROWS, `expected >= ${HISTORY_ROWS} rows, got ${total}`);
 
-    // ---- POSITIVE CONTROL (BEFORE migration 0012) ---------------------------
+    // ---- POSITIVE CONTROL (BEFORE migration 0014) ---------------------------
     const beforePlan = await explainClaim(2);
     const beforeNodes = walkPlan(beforePlan.Plan);
     const beforeRecentSeq = beforeNodes.filter(
@@ -228,8 +229,8 @@ suite('GT-F.260: scan_queue(started_at) partial index at 50k rows (real PostgreS
     );
     const beforeUsingIdx = beforeNodes.filter((n) => n['Index Name'] === INDEX_NAME);
 
-    assert.ok(beforeRecentSeq.length >= 1, `expected Seq Scan on scan_queue (started_at IS NOT NULL) before 0012; got: ${JSON.stringify(recentScanNodes(beforePlan))}`);
-    assert.equal(beforeUsingIdx.length, 0, 'index must not exist before migration 0012');
+    assert.ok(beforeRecentSeq.length >= 1, `expected Seq Scan on scan_queue (started_at IS NOT NULL) before 0014; got: ${JSON.stringify(recentScanNodes(beforePlan))}`);
+    assert.equal(beforeUsingIdx.length, 0, 'index must not exist before migration 0014');
     assert.ok(beforeRecentSeq[0]['Actual Loops'] >= 1, 'fairness CTE must actually execute (not skipped) so timings are real');
 
     const beforeOrder = await claimOrderSnapshot(6, 8);
@@ -237,7 +238,7 @@ suite('GT-F.260: scan_queue(started_at) partial index at 50k rows (real PostgreS
     // then merge_gate / rerequest, then next starved, then ordinary oldest-first.
     assert.deepEqual(beforeOrder, ['q-starved-1', 'q-mg-1', 'q-mg-2', 'q-starved-2', 'q-ord-1', 'q-ord-2']);
 
-    // ---- APPLY MIGRATION 0012 THROUGH THE REAL RUNNER -----------------------
+    // ---- APPLY MIGRATION 0014 THROUGH THE REAL RUNNER -----------------------
     const upgrade = await runMigrations(adapter, SCHEMA_DIR);
     assert.equal(upgrade.status, 'applied', JSON.stringify(upgrade));
     assert.deepEqual(upgrade.applied, [MIGRATION_NAME]);
@@ -253,7 +254,7 @@ suite('GT-F.260: scan_queue(started_at) partial index at 50k rows (real PostgreS
     const analyzeRes = await pg.runScript('ANALYZE scan_queue;');
     assert.equal(analyzeRes.code, 0, analyzeRes.err);
 
-    // ---- AFTER MIGRATION 0012 -----------------------------------------------
+    // ---- AFTER MIGRATION 0014 -----------------------------------------------
     const afterPlan = await explainClaim(2);
     const afterNodes = walkPlan(afterPlan.Plan);
     const afterUsingIdx = afterNodes.filter(
@@ -263,13 +264,13 @@ suite('GT-F.260: scan_queue(started_at) partial index at 50k rows (real PostgreS
       (n) => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === 'scan_queue' && /started_at IS NOT NULL/i.test(n.Filter || ''),
     );
 
-    assert.ok(afterUsingIdx.length >= 1, `expected Index Scan using ${INDEX_NAME} after 0012; got: ${JSON.stringify(recentScanNodes(afterPlan))}`);
-    assert.equal(afterRecentSeq.length, 0, 'fairness CTE must no longer Seq Scan scan_queue after migration 0012');
+    assert.ok(afterUsingIdx.length >= 1, `expected Index Scan using ${INDEX_NAME} after 0014; got: ${JSON.stringify(recentScanNodes(afterPlan))}`);
+    assert.equal(afterRecentSeq.length, 0, 'fairness CTE must no longer Seq Scan scan_queue after migration 0014');
     assert.ok(afterUsingIdx[0]['Actual Loops'] >= 1, 'indexed fairness scan must actually execute');
     assert.ok(afterUsingIdx[0]['Actual Rows'] <= store.FAIRNESS_EVERY, `index scan should read only ~${store.FAIRNESS_EVERY - 1} rows, read ${afterUsingIdx[0]['Actual Rows']}`);
 
     const afterOrder = await claimOrderSnapshot(6, 8);
-    assert.deepEqual(afterOrder, beforeOrder, 'migration 0012 must preserve exact claim row order');
+    assert.deepEqual(afterOrder, beforeOrder, 'migration 0014 must preserve exact claim row order');
 
     process.stdout.write(
       `# GT-F.260 50k-row EXPLAIN: before=${beforeRecentSeq[0]['Node Type']} (scan=${beforeRecentSeq[0]['Actual Total Time']}ms, total=${beforePlan['Execution Time']}ms, rows=${beforeRecentSeq[0]['Actual Rows']})`
