@@ -1,6 +1,6 @@
 'use strict';
 /** Deterministic Offline Java OWASP AST Prover (O(n) token-stream taint & constant propagation). */
-const { tokenizeJava, findMatchingToken, splitCallArgs, evalConstantString, isPureConstantExpr, buildBraceScopes, getMethodScope, getHeaderParamTokens } = require('./java-ast-lexer');
+const { tokenizeJava, findMatchingToken, splitCallArgs, evalConstantString, isPureConstantExpr, enclosingMethodName, buildBraceScopes, getMethodScope, getHeaderParamTokens } = require('./java-ast-lexer');
 
 const JAVA_OWASP_PROVER_RULES = Object.freeze([
   ['java-xss', 'CWE-79', 'Tainted request input written to HTTP response without HTML encoding'],
@@ -182,7 +182,13 @@ function analyzeRange(tokens, start, end, st, fp, findings, seen, cond) {
       if (decl === 'HttpSession' || rhs.some((x) => x.value === 'getSession')) st.sessionVars.add(lhs);
       if (decl === 'DirContext' || decl === 'InitialDirContext' || rhs.some((x) => x.value === 'DirContext' || x.value === 'InitialDirContext' || x.value === 'getDirContext')) st.ldapVars.add(lhs);
       if (decl === 'XPath' || rhs.some((x) => x.value === 'newXPath')) st.xpathVars.add(lhs);
-      if (decl === 'Cookie' || rhs.some((x, idx) => x.value === 'Cookie' && rhs[idx + 1] && rhs[idx + 1].value === '(')) st.cookies.set(lhs, { secure: false, line: t.line });
+      if (decl === 'Cookie' || rhs.some((x, idx) => x.value === 'Cookie' && rhs[idx + 1] && rhs[idx + 1].value === '(')) {
+        const ci = rhs.findIndex((x, idx) => x.value === 'Cookie' && rhs[idx + 1] && rhs[idx + 1].value === '(');
+        const cArgs = ci >= 0 ? splitCallArgs(rhs, ci + 1, findMatchingToken(rhs, ci + 1, '(', ')')) : [];
+        const emptyVal = cArgs.length >= 2 && (evalStr(cArgs[1], st) === '' || (cArgs[1].length === 1 && cArgs[1][0].value === 'null'));
+        st.cookies.set(lhs, { secure: false, deleted: emptyVal, line: t.line });
+      }
+      if (decl === 'HttpServletResponse' || decl === 'ServletResponse') st.respVars.add(lhs);
       if (rhs.some((x) => x.value === 'HashMap' || x.value === 'Hashtable' || x.value === 'LinkedHashMap')) st.maps.set(lhs, new Map());
       if (rhs.some((x) => x.value === 'ArrayList' || x.value === 'LinkedList')) st.lists.set(lhs, []);
       if (rhs[0] && rhs[0].value === 'new' && rhs.some((x) => x.type === 'ident' && (st.reqVars.has(x.value) || x.value === 'request'))) st.reqWrappers.add(lhs);
@@ -221,8 +227,18 @@ function checkCalls(tokens, from, to, st, fp, findings, seen) {
     else if (m === 'add' && st.lists.has(recv) && args.length === 1) st.lists.get(recv).push({ tainted: isTaintedExpr(args[0], st), val: evalStr(args[0], st) });
     else if (m === 'remove' && st.lists.has(recv) && args.length === 1) { const idx = evalInt(args[0], st.constInts); if (idx !== null && idx >= 0 && idx < st.lists.get(recv).length) st.lists.get(recv).splice(idx, 1); }
     else if (m === 'append' && recv && args.length === 1 && isTaintedExpr(args[0], st)) { st.tainted.add(recv); st.constStrings.delete(recv); }
-    else if (m === 'setSecure' && st.cookies.has(recv) && args.length === 1) st.cookies.get(recv).secure = args[0].length === 1 && args[0][0].value === 'true';
-    else if (m === 'addCookie' && args.length >= 1) { const cn = args[0].length === 1 && args[0][0].type === 'ident' ? args[0][0].value : ''; if ((cn && st.cookies.has(cn) && !st.cookies.get(cn).secure) || args[0].some((x) => x.value === 'new')) emit(findings, seen, 'java-insecure-cookie', fp, t.line, 'Cookie added to HTTP response without setSecure(true)', 'Call cookie.setSecure(true) before response.addCookie().'); }
+    else if (m === 'setSecure' && st.cookies.has(recv) && args.length === 1) st.cookies.get(recv).secure = evalBool(args[0], st) !== false;
+    else if (m === 'setMaxAge' && st.cookies.has(recv) && args.length === 1 && evalInt(args[0], st.constInts) === 0) st.cookies.get(recv).deleted = true;
+    else if (m === 'addCookie' && args.length >= 1) {
+      const isResp = st.respVars.has(recv) || /^(?:http(?:servlet)?)?resp(?:onse)?$|^res$/i.test(recv)
+        || (i >= 4 && tokens[i - 2].value === ')' && /response/i.test(tokens[i - 4].value));
+      const cn = args[0].length === 1 && args[0][0].type === 'ident' ? args[0][0].value : '';
+      const info = cn ? st.cookies.get(cn) : null;
+      const ni = args[0].findIndex((x, idx) => x.value === 'Cookie' && args[0][idx + 1] && args[0][idx + 1].value === '(');
+      const nArgs = ni >= 0 ? splitCallArgs(args[0], ni + 1, findMatchingToken(args[0], ni + 1, '(', ')')) : [];
+      const inlineEmpty = nArgs.length >= 2 && (evalStr(nArgs[1], st) === '' || (nArgs[1].length === 1 && nArgs[1][0].value === 'null'));
+      if (isResp && ((info && !info.secure && !info.deleted) || (args[0].some((x) => x.value === 'new') && !inlineEmpty))) emit(findings, seen, 'java-insecure-cookie', fp, t.line, 'Cookie added to HTTP response without setSecure(true)', 'Call cookie.setSecure(true) before response.addCookie().');
+    }
     else if (m === 'getInstance' && recv === 'MessageDigest' && args.length >= 1) { const alg = evalStr(args[0], st); if (alg && WEAK_HASH.has(alg.trim().toUpperCase())) emit(findings, seen, 'java-weak-hash', fp, t.line, `Weak hash algorithm "${alg}" passed to MessageDigest.getInstance()`, 'Use SHA-256, SHA-384, or SHA-512.'); }
     else if (m === 'getInstance' && recv === 'Cipher' && args.length >= 1) { const tr = evalStr(args[0], st); if (tr) { const p = tr.trim().toUpperCase().split('/'); if (WEAK_CIPHER.has(p[0]) || (p[1] === 'ECB' && p[0] !== 'RSA')) emit(findings, seen, 'java-weak-cipher', fp, t.line, `Weak or ECB cipher "${tr}" passed to Cipher.getInstance()`, 'Use AES/GCM/NoPadding.'); } }
     else if (m === 'random' && recv === 'Math' && !st.hasSecureRandom && st.hasRandSecCtx) emit(findings, seen, 'java-weak-random', fp, t.line, 'Math.random() used in security-sensitive context', 'Use java.security.SecureRandom.');
@@ -233,17 +249,10 @@ function checkCalls(tokens, from, to, st, fp, findings, seen) {
   }
 }
 
-function getMethodName(tokens, s) {
-  let idx = s - 1;
-  while (idx >= 0 && tokens[idx].value !== ')' && tokens[idx].value !== ';' && tokens[idx].value !== '{' && tokens[idx].value !== '}') idx -= 1;
-  if (idx < 0 || tokens[idx].value !== ')') return '';
-  for (let k = idx, d = 0; k >= 0; k -= 1) { if (tokens[k].value === ')') d += 1; else if (tokens[k].value === '(' && (d -= 1) === 0) return k > 0 && tokens[k - 1].type === 'ident' ? tokens[k - 1].value : ''; }
-  return '';
-}
 function makeState(tokens, r, safeReturns) {
   const sl = tokens.slice(r.start, r.end + 1); const params = getHeaderParamTokens(tokens, r.start);
   const st = {
-    constStrings: new Map(), constInts: new Map(), tainted: new Set(), safeReturns, reqVars: new Set(), reqWrappers: new Set(),
+    constStrings: new Map(), constInts: new Map(), tainted: new Set(), safeReturns, reqVars: new Set(), respVars: new Set(), reqWrappers: new Set(),
     writerVars: new Set(), sessionVars: new Set(), ldapVars: new Set(), xpathVars: new Set(), cookies: new Map(), maps: new Map(), lists: new Map(),
     hasSecureRandom: sl.some((x) => x.value === 'SecureRandom'), hasXPathResolver: sl.some((x) => x.value === 'setXPathVariableResolver'),
     hasPathGuard: sl.some((x) => x.value === 'normalize' || x.value === 'getCanonicalPath') && sl.some((x) => x.value === 'startsWith'), hasReqSource: false,
@@ -252,6 +261,7 @@ function makeState(tokens, r, safeReturns) {
   for (let p = 0; p < params.length - 1; p += 1) {
     const ty = params[p].value; const nm = params[p + 1].value;
     if (ty === 'HttpServletRequest') { st.reqVars.add(nm); st.hasReqSource = true; }
+    else if (ty === 'HttpServletResponse' || ty === 'ServletResponse') st.respVars.add(nm);
     else if (ty === 'HttpSession') st.sessionVars.add(nm); else if (ty === 'PrintWriter') st.writerVars.add(nm);
     else if (ty === 'DirContext' || ty === 'InitialDirContext') st.ldapVars.add(nm); else if (ty === 'XPath') st.xpathVars.add(nm);
   }
@@ -271,7 +281,7 @@ function scanJavaOwaspSource(source, filePath = 'Main.java') {
   }
   const safeReturns = new Set();
   for (const r of ranges) {
-    const name = getMethodName(tokens, r.start); if (!name || name === 'doGet' || name === 'doPost') continue;
+    const name = enclosingMethodName(tokens, r.start); if (!name || name === 'doGet' || name === 'doPost') continue;
     const { state, params } = makeState(tokens, r, safeReturns);
     for (let p = 1; p < params.length; p += 1) if (params[p].type === 'ident' && (p + 1 === params.length || params[p + 1].value === ',')) state.tainted.add(params[p].value);
     analyzeRange(tokens, r.start, r.end, state, filePath, [], new Set(), false);

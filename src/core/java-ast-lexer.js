@@ -332,6 +332,29 @@ function collectClassInfo(tokens, scopes, enclosing, classScope, cache) {
   return info;
 }
 
+function isConstantTernary(expr, constStrings) {
+  for (let i = 0, d = 0, q = -1, qd = 0; i < expr.length; i += 1) {
+    const v = expr[i].value;
+    if (v === '(' || v === '[') d += 1; else if ((v === ')' || v === ']') && d > 0) d -= 1;
+    else if (d === 0 && v === '?') { if (q < 0) q = i; else qd += 1; }
+    else if (d === 0 && v === ':' && q >= 0) {
+      if (qd === 0) {
+        const ok = (e) => { const s = e.length > 2 && e[0].value === '(' && findMatchingToken(e, 0, '(', ')') === e.length - 1 ? e.slice(1, -1) : e; return evalConstantString(s, constStrings) !== null || isConstantTernary(s, constStrings); };
+        return ok(expr.slice(q + 1, i)) && ok(expr.slice(i + 1));
+      }
+      qd -= 1;
+    }
+  }
+  return false;
+}
+function enclosingMethodName(tokens, scopeStart) {
+  let idx = scopeStart - 1;
+  while (idx >= 0 && !');{}'.includes(tokens[idx].value)) idx -= 1;
+  if (idx < 0 || tokens[idx].value !== ')') return '';
+  for (let k = idx, d = 0; k >= 0; k -= 1) { if (tokens[k].value === ')') d += 1; else if (tokens[k].value === '(' && (d -= 1) === 0) return k > 0 && tokens[k - 1].type === 'ident' ? tokens[k - 1].value : ''; }
+  return '';
+}
+
 module.exports = {
   tokenizeJava,
   findMatchingToken,
@@ -339,6 +362,8 @@ module.exports = {
   splitTopLevelPlus,
   evalConstantString,
   isPureConstantExpr,
+  isConstantTernary,
+  enclosingMethodName,
   buildBraceScopes,
   getMethodScope,
   getHeaderParamTokens,

@@ -271,3 +271,41 @@ describe('PythonModule — operator-supplied code in an interactive shell', () =
     });
   });
 });
+
+describe('PythonModule — Wave 27 real-world FP fixes (pickle self-roundtrip, shadowed builtins, plain literal eval)', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-py-w27-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  async function scanAll(source) {
+    fs.writeFileSync(path.join(tmp, 'app.py'), source);
+    const result = makeResult();
+    await new PythonModule().run(result, { projectRoot: tmp });
+    return result.checks.filter((c) => !c.passed).map((c) => c.name.split(':')[1]);
+  }
+
+  it('python:pickle-load stays quiet on pickle.loads(pickle.dumps(...)) while flagging untrusted loads', async () => {
+    assert.deepStrictEqual(await scanAll('import pickle\ncopy = pickle.loads(pickle.dumps(obj, protocol=4))\n'), []);
+    assert.deepStrictEqual(await scanAll('import pickle\nx = pickle.loads(pickle.dumps(a) + raw)\n'), ['pickle-load']);
+    assert.deepStrictEqual(await scanAll('import pickle\nx = pickle.loads(pickle.dumps(a)); y = pickle.loads(raw)\n'), ['pickle-load']);
+    assert.deepStrictEqual(await scanAll('import pickle\nx = pickle.load(fh)\n'), ['pickle-load']);
+  });
+
+  it('python:eval/exec stay quiet on 0-arg calls, shadowed local/module def or import, and plain literal eval', async () => {
+    assert.deepStrictEqual(await scanAll('def eval():\n    return 1\neval()\n'), []);
+    assert.deepStrictEqual(await scanAll('def outer(defs):\n    def eval(name, flag=True):\n        return name\n    return eval(defs, flag=False)\n'), []);
+    assert.deepStrictEqual(await scanAll('def evlis(x, L): return [eval(x[0], L)] if x else []\ndef eval(e, L): return e\n'), []);
+    assert.deepStrictEqual(await scanAll('def run(df):\n    from pandas.core.computation.eval import eval\n    return eval(df)\n'), []);
+    assert.deepStrictEqual(await scanAll("f = eval('gaussianBlur')\n"), []);
+  });
+
+  it('CONTROL: class method def eval(c), builtins import, conditional local shadow, and multi-arg/dynamic eval still fire', async () => {
+    assert.deepStrictEqual(await scanAll('class Exp:\n    def eval(c):\n        return eval(c.alg)\n'), ['eval']);
+    assert.deepStrictEqual(await scanAll('from builtins import eval\ndef run(x):\n    return eval(x)\n'), ['eval']);
+    assert.deepStrictEqual(await scanAll('def run(x):\n    return eval(f"dict({x})")\n'), ['eval']);
+    assert.deepStrictEqual(await scanAll('def run(x):\n    return eval("x" + x)\n'), ['eval']);
+    assert.deepStrictEqual(await scanAll('def run(user_input, debug):\n    if debug:\n        from custom import eval\n    return eval(user_input)\n'), ['eval']);
+    assert.deepStrictEqual(await scanAll('def run(user_input):\n    try:\n        def eval(v): return v\n    except Exception:\n        pass\n    return eval(user_input)\n'), ['eval']);
+    assert.deepStrictEqual(await scanAll("def run(untrusted_globals):\n    return eval('x', untrusted_globals)\n"), ['eval']);
+  });
+});

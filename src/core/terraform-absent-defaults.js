@@ -107,19 +107,24 @@ function storageAbsent(res, ctx) {
   return out;
 }
 
-/** Per-directory context: provider constraints and every network-rules resource. */
+/** Per-directory context: provider constraints, network-rules resources, and merged module env. */
 function directoryContext(asts) {
   const providerConstraints = new Map();
   const networkRules = [];
+  const env = { locals: new Map(), variables: new Map() };
   let storageAccountCount = 0;
   for (const ast of asts) {
     for (const [name, versions] of ast.requiredProviders || []) {
       providerConstraints.set(name, (providerConstraints.get(name) || []).concat(versions));
     }
+    if (ast.env) {
+      for (const [k, v] of ast.env.variables || []) env.variables.set(k, v);
+      for (const [k, v] of ast.env.locals || []) env.locals.set(k, v);
+    }
     storageAccountCount += ast.resources.filter((r) => r.type === 'azurerm_storage_account').length;
     networkRules.push(...ast.resources.filter((r) => r.type === 'azurerm_storage_account_network_rules'));
   }
-  return { providerConstraints, networkRules, storageAccountCount };
+  return { providerConstraints, networkRules, storageAccountCount, env };
 }
 
 module.exports = { storageAbsent, directoryContext };
