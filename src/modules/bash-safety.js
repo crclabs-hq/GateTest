@@ -694,15 +694,16 @@ class BashSafetyModule extends BaseModule {
   async run(result, config) {
     result = ensureResult(result);
     const root = resolveProjectRoot(config);
+    let failedOrNotChecked = false;
+    const tracked = { addCheck: (name, passed, meta) => { if (!passed || (meta && meta.notChecked)) failedOrNotChecked = true; return result.addCheck(name, passed, meta); } };
     // One shared walk for both kinds (KI #104) — it replaced a private glob
     // whose exclude test also matched ancestor segments of the project path.
     const { scripts, others: yaml } = collectShellScripts(this, root, YAML_EXTS);
-    for (const file of scripts) this._scanFile(file, repoRelative(root, file), result, 'shell');
-    for (const file of yaml) this._scanFile(file, repoRelative(root, file), result, 'yaml');
+    for (const file of scripts) this._scanFile(file, repoRelative(root, file), tracked, 'shell');
+    for (const file of yaml) this._scanFile(file, repoRelative(root, file), tracked, 'yaml');
     const pkgFile = path.join(root, 'package.json');
-    if (fs.existsSync(pkgFile)) this._scanPackageJson(pkgFile, result);
-    const checks = Array.isArray(result.checks) ? result.checks : [];
-    if (checks.length === 0 || checks.every(c => c.passed)) {
+    if (fs.existsSync(pkgFile)) this._scanPackageJson(pkgFile, tracked);
+    if (!failedOrNotChecked) {
       result.addCheck('bash-safety-clean', true, { severity: 'info', fix: 'No error-swallowing patterns found in shell scripts or CI workflows' });
     }
   }

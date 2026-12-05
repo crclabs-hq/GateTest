@@ -333,10 +333,11 @@ class NPlusOneModule extends BaseModule {
     result.addCheck('n-plus-one:scanning', true, { severity: 'info', message: `Scanning ${files.length} JS/TS file(s)` });
 
     let issues = 0;
-    for (const file of files) issues += this._scanFile(file, projectRoot, result);
+    let anyNotChecked = false;
+    const tracked = { addCheck: (name, passed, meta) => { if (meta && meta.notChecked) anyNotChecked = true; return result.addCheck(name, passed, meta); } };
+    for (const file of files) issues += this._scanFile(file, projectRoot, tracked);
 
-    const notChecked = Array.isArray(result.checks) && result.checks.some((c) => c.notChecked);
-    result.addCheck('n-plus-one:summary', true, { severity: 'info', ...(notChecked ? { notChecked: true } : {}), message: `N+1 scan: ${files.length} file(s), ${issues} issue(s)` });
+    result.addCheck('n-plus-one:summary', true, { severity: 'info', ...(anyNotChecked ? { notChecked: true } : {}), message: `N+1 scan: ${files.length} file(s), ${issues} issue(s)` });
   }
 
   _scanFile(file, projectRoot, result) {

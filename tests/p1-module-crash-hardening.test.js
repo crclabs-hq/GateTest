@@ -10,10 +10,12 @@ const BashSafetyModule = require('../src/modules/bash-safety');
 const AuthBypassDetector = require('../src/modules/auth-bypass');
 const NPlusOneModule = require('../src/modules/n-plus-one');
 const { parseBashScript } = require('../src/core/ast-bash');
+const { collectSessionKeys } = require('../src/core/ast-param-identity');
 const { codeOnly, exprIsSafe } = require('../src/modules/n-plus-one/loop-values');
 const {
   DEFAULT_MAX_MODULE_FILE_BYTES,
   safeReadTextFile,
+  recordFileNotChecked,
   resolveProjectRoot,
 } = require('../src/core/module-file-guard');
 const { ScanLimits } = require('../src/core/scan-limits');
@@ -24,6 +26,18 @@ function makeResult() {
     checks,
     addCheck(name, passed, meta = {}) {
       checks.push({ name, passed, ...meta });
+    },
+  };
+}
+
+function makeMinimalRecorder() {
+  const recorded = [];
+  return {
+    recorded,
+    recorder: {
+      addCheck(name, passed, meta = {}) {
+        recorded.push({ name, passed, ...meta });
+      },
     },
   };
 }
@@ -89,6 +103,17 @@ describe('module-file-guard shared helpers', () => {
     assert.equal(dirRes.ok, false);
     assert.equal(dirRes.reason, 'read-error');
   }));
+
+  it('recordFileNotChecked ignores Error.reason and whitelists allowed reasons', () => {
+    const result = makeResult();
+    const errWithReason = Object.assign(new Error('secret internal stack detail'), { reason: 'oversize', size: 99, maxBytes: 10 });
+    recordFileNotChecked(result, 'demo', 'a.js', errWithReason);
+    recordFileNotChecked(result, 'demo', 'b.js', { reason: 'arbitrary-text' });
+    assert.equal(result.checks[0].reason, 'scan-error');
+    assert.ok(!result.checks[0].message.includes('secret internal stack detail'));
+    assert.match(result.checks[0].diagnostic || '', /secret internal stack detail/);
+    assert.equal(result.checks[1].reason, 'scan-error');
+  });
 });
 
 describe('bashSafety crash hardening (#31541)', () => {
@@ -154,6 +179,37 @@ describe('bashSafety crash hardening (#31541)', () => {
     assert.ok(!result.checks.some((c) => c.name === 'bash-safety-clean'));
   }));
 
+  it('POSITIVE: 150000 commands inside $() substitution do not throw RangeError', () => {
+    const ast = parseBashScript(`X=$(${'a;'.repeat(150000)})`);
+    assert.equal(ast.kind, 'Program');
+    assert.ok(ast.commands.length >= 150000);
+  });
+
+  it('POSITIVE/CONTROL: minimal { addCheck() } recorder without .checks suppresses bash-safety-clean on failure/notChecked and emits it when clean', async () => {
+    await withTempDir('gt-bash-min-nc-', async ({ dir, writeOversize }) => {
+      writeOversize('package.json');
+      const { recorded, recorder } = makeMinimalRecorder();
+      await new BashSafetyModule().run(recorder, { projectRoot: dir });
+      assert.ok(recorded.some((c) => c.name === 'bash-safety:not-checked:package.json' && c.notChecked === true));
+      assert.ok(!recorded.some((c) => c.name === 'bash-safety-clean'));
+    });
+
+    await withTempDir('gt-bash-min-fail-', async ({ dir, write }) => {
+      write('deploy.sh', '#!/bin/bash\nset +e\nnode deploy.js || true\n');
+      const { recorded, recorder } = makeMinimalRecorder();
+      await new BashSafetyModule().run(recorder, { projectRoot: dir });
+      assert.ok(recorded.some((c) => c.name.startsWith('bash-safety:set-e-disabled:') && !c.passed));
+      assert.ok(!recorded.some((c) => c.name === 'bash-safety-clean'));
+    });
+
+    await withTempDir('gt-bash-min-ok-', async ({ dir, write }) => {
+      write('ok.sh', '#!/bin/bash\nset -euo pipefail\necho ok\n');
+      const { recorded, recorder } = makeMinimalRecorder();
+      await new BashSafetyModule().run(recorder, { projectRoot: dir });
+      assert.ok(recorded.some((c) => c.name === 'bash-safety-clean' && c.passed));
+    });
+  });
+
   it('NEGATIVE CONTROL: real bashSafety defects (set +e and || true) still fire cleanly', () => withTempDir('gt-bash-ctrl-', async ({ dir, write }) => {
     write('deploy.sh', '#!/bin/bash\nset +e\nnode deploy.js || true\n');
     const result = makeResult();
@@ -188,6 +244,28 @@ describe('authBypass crash hardening (#31638)', () => {
     assert.match(nc.message, /exceeds/i);
     assert.ok(!result.checks.some((c) => c.name === 'auth-bypass:no-routes'));
     assert.ok(!result.checks.some((c) => c.name === 'auth-bypass:all-protected'));
+  }));
+
+  it('POSITIVE: route referencing req.params.userId alongside oversize >2 MiB JS bundle skips bundle via statSync and finishes cleanly', () => withTempDir('gt-auth-param-big-', async ({ dir, write, writeOversize }) => {
+    const routeFile = write('routes/allocations.js', [
+      'const express = require("express");',
+      'const router = express.Router();',
+      'router.get("/allocations/:userId", (req, res) => {',
+      '  const { userId } = req.params;',
+      '  allocationsDAO.getByUserId(userId, (err, data) => res.json(data));',
+      '});',
+      'module.exports = router;',
+    ].join('\n'));
+    const sessionFile = write('routes/session.js', 'function login(req) { req.session.userId = "u1"; }\nmodule.exports = { login };\n');
+    const bigBundle = writeOversize('lib/huge-bundle.js', (2 * 1024 * 1024) + 4096);
+    const keys = collectSessionKeys([bigBundle, sessionFile, routeFile]);
+    assert.ok(keys.has('userid'));
+
+    const mod = new AuthBypassDetector();
+    mod._scanLimits = new ScanLimits({ maxFileSize: 0, projectRoot: dir });
+    const result = makeResult();
+    await assert.doesNotReject(() => mod.run(result, { projectRoot: dir }));
+    assert.ok(result.checks.some((c) => c.name.includes('routes/allocations.js') && !c.passed));
   }));
 
   it('NEGATIVE CONTROL: real authBypass defect still fires cleanly', () => withTempDir('gt-auth-ctrl-', async ({ dir, write }) => {
@@ -255,6 +333,27 @@ describe('nPlusOne crash hardening (#31532)', () => {
       const result = makeResult();
       await assert.doesNotReject(() => new NPlusOneModule().run(result, { projectRoot: dir }));
       assert.ok(result.checks.some((c) => c.name.startsWith('n-plus-one:query-in-loop:')));
+    });
+  });
+
+  it('POSITIVE/CONTROL: minimal { addCheck() } recorder without .checks marks summary notChecked when a file is skipped and omits it when all files are checked', async () => {
+    await withTempDir('gt-npo-min-nc-', async ({ dir, writeOversize }) => {
+      writeOversize('dist-like/bundle.js');
+      const mod = new NPlusOneModule();
+      mod._scanLimits = new ScanLimits({ maxFileSize: 0, projectRoot: dir });
+      const { recorded, recorder } = makeMinimalRecorder();
+      await mod.run(recorder, { projectRoot: dir });
+      assert.ok(recorded.some((c) => c.name.startsWith('n-plus-one:not-checked') && c.notChecked === true));
+      const summary = recorded.find((c) => c.name === 'n-plus-one:summary');
+      assert.ok(summary && summary.notChecked === true);
+    });
+
+    await withTempDir('gt-npo-min-ok-', async ({ dir, write }) => {
+      write('src/clean.js', 'module.exports = function ok() { return 1; };\n');
+      const { recorded, recorder } = makeMinimalRecorder();
+      await new NPlusOneModule().run(recorder, { projectRoot: dir });
+      const summary = recorded.find((c) => c.name === 'n-plus-one:summary');
+      assert.ok(summary && !summary.notChecked);
     });
   });
 

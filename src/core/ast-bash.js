@@ -299,6 +299,10 @@ function buildAstFromTokens(tokens, inSubstitution = false) {
   return { lists, functions };
 }
 
+function appendAll(dst, src) {
+  for (let i = 0; i < src.length; i += 1) dst.push(src[i]);
+}
+
 /** Parse a shell script into a typed AST plus structural security findings. */
 function parseBashScript(source, options = {}) {
   const { startLine = 1, depth = 0, inSubstitution = false } = options;
@@ -310,8 +314,8 @@ function parseBashScript(source, options = {}) {
   const collectSub = (sub) => {
     if (depth >= MAX_SUB_DEPTH || !sub.text || !sub.text.trim()) return;
     const c = parseBashScript(sub.text, { startLine: sub.line, depth: depth + 1, inSubstitution: true });
-    commands.push(...c.commands); pipelines.push(...c.pipelines); setFlags.push(...c.setFlags);
-    pipeToShellSinks.push(...c.pipeToShellSinks); unquotedExpansions.push(...c.unquotedExpansions); errorSwallows.push(...c.errorSwallows);
+    appendAll(commands, c.commands); appendAll(pipelines, c.pipelines); appendAll(setFlags, c.setFlags);
+    appendAll(pipeToShellSinks, c.pipeToShellSinks); appendAll(unquotedExpansions, c.unquotedExpansions); appendAll(errorSwallows, c.errorSwallows);
   };
 
   for (const list of lists) {
