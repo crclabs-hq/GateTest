@@ -36,7 +36,9 @@ const HOME_BIN_PATTERNS = [
 ];
 
 // ExecStart binaries that talk TO a port rather than listen on one.
-const CLIENT_BINARIES = new Set(['curl', 'wget', 'http', 'https', 'xh', 'nc', 'ncat', 'netcat', 'ssh', 'psql', 'redis-cli', 'mysql', 'pg_isready', 'telnet']);
+const CLIENT_BINARIES = new Set(['curl', 'wget', 'http', 'https', 'xh', 'nc', 'ncat', 'netcat', 'ssh', 'psql', 'redis-cli', 'mysql', 'pg_isready', 'telnet', 'docker', 'podman']);
+const USER_UNIT_TARGET_RE = /^WantedBy\s*=\s*(?:default|graphical-session|sway-session|hyprland-session|plasma-workspace|gnome-session|pipewire)\.target\s*$/m;
+const USER_UNIT_PATH_RE = /(?:^|\/)systemd\/user\//i;
 
 // The lines of `<unit>.d/*.conf` beside a unit, in file-name order.
 function readDropins(unitFile) {
@@ -230,7 +232,8 @@ class SystemdModule extends BaseModule {
     const explicitRoot = user !== null && /^(?:root|0)$/.test(user);
     if (user !== null && !explicitRoot) return;
     if (!explicitRoot) {
-      const userUnit = /^WantedBy\s*=\s*default\.target\s*$/m.test(content) && !/^WantedBy\s*=.*multi-user\.target/m.test(content);
+      const userUnit = (USER_UNIT_TARGET_RE.test(content) || USER_UNIT_PATH_RE.test(rel))
+        && !/^WantedBy\s*=.*multi-user\.target/m.test(content);
       // A client (curl, wget, nc ...) naming a port is not a listener.
       const client = CLIENT_BINARIES.has(((execStart || '').split(/\s+/)[0] || '').split('/').pop());
       const listens = !client && /(?:--?(?:port|listen|bind|host)\b|\s-p\s|:\d{2,5}\b|0\.0\.0\.0)/.test(execStart || '')
