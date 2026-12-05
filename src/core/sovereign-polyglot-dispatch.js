@@ -180,7 +180,10 @@ function runProverForLanguage(language, source, file, opts) {
   }
   if (language === 'php') return { ok: true, findings: analyzePhpWordPress(source, file).findings || [] };
   if (language === 'python') return { ok: true, findings: analyzePythonSecurity(source, file).findings || [] };
-  if (language === 'go') return { ok: true, findings: analyzeGoSource(source, file).findings || [] };
+  if (language === 'go') {
+    const res = analyzeGoSource(source, file);
+    return { ok: true, findings: res.findings || [], notChecked: res.notChecked || [] };
+  }
   if (language === 'rust') return { ok: true, findings: scanRustSource(source, file).findings || [] };
   if (language === 'java') return { ok: true, findings: scanJavaSource(source, file).findings || [] };
   if (language === 'csharp') return { ok: true, findings: scanCSharpSource(source, file).findings || [] };
@@ -214,13 +217,16 @@ function analyzePolyglotSource(source, filePath, opts = {}) {
     return makeNotCheckedSource(safeFile, language, prover, `prover error: ${(err && err.message) || String(err)}`);
   }
   if (!rawResult.ok) return makeNotCheckedSource(safeFile, language, prover, rawResult.reason);
+  // A prover that cut part of the file and found nothing has not passed it.
+  const notChecked = rawResult.notChecked || [];
+  if (notChecked.length > 0 && rawResult.findings.length === 0) return { ...makeNotCheckedSource(safeFile, language, prover, notChecked.join('; ')), notChecked };
 
   const findings = sortFindings(rawResult.findings.map((f) => normalizeFinding(f, prover, language, safeFile)));
   const { verdict, blocking, advisory } = summarizeVerdict(findings);
   return {
     verdict, status: verdict, ok: verdict === 'PASSED',
     language, prover, file: safeFile, findings,
-    summary: { findingCount: findings.length, blocking, advisory }, reason: null,
+    summary: { findingCount: findings.length, blocking, advisory }, reason: null, notChecked,
   };
 }
 
@@ -363,6 +369,7 @@ function scanPolyglotDirectory(targetDir, opts = {}) {
     if (fileRes.verdict === 'NOT CHECKED') {
       notChecked.push({ file: item.relPath, reason: fileRes.reason || 'prover returned NOT CHECKED' }); continue;
     }
+    for (const reason of fileRes.notChecked || []) notChecked.push({ file: item.relPath, reason });
     scannedFiles.push(item.relPath);
     const bucket = byLanguage[item.lang];
     bucket.filesScanned += 1;
