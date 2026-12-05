@@ -22,6 +22,7 @@ const fs = require('fs');
 const { resolveSeededRead } = require('./report-paths');
 
 const { remoteDismissals, REASON_PREFIX } = require('./noise-remote');
+const { evaluateRepoRuleMutes, DEFAULT_MUTE_THRESHOLD } = require('./acted-on-rate');
 
 let persistentMemory = null;
 try { persistentMemory = require('./persistent-memory'); } catch { /* optional */ } // error-ok
@@ -57,6 +58,46 @@ function _dismissalsByModule(projectRoot) {
     counts[mod] = (counts[mod] || 0) + 1;
   }
   return counts;
+}
+
+function _ruleIdFromDismissalKey(key, meta) {
+  if (meta && typeof meta.ruleId === 'string' && meta.ruleId.trim()) return meta.ruleId.trim();
+  let s = String(key || '').trim().replace(/:\d+$/, '');
+  if (meta && typeof meta.file === 'string' && meta.file) {
+    const at = s.indexOf(`:${meta.file}`);
+    if (at > 0) s = s.slice(0, at);
+  }
+  const parts = s.split(':');
+  if (parts.length >= 2) {
+    const tail = parts[parts.length - 1];
+    if (tail.includes('/') || tail.includes('\\') || /\.[A-Za-z0-9]{1,8}$/.test(tail)) parts.pop();
+  }
+  return parts.join(':') || null;
+}
+
+/**
+ * Count false-positive dismissals per rule from false-positives.json.
+ * @returns {Record<string, number>}
+ */
+function _dismissalsByRule(projectRoot) {
+  const fps = _readJson(resolveSeededRead(projectRoot, 'memory', 'false-positives.json'), {});
+  const counts = {};
+  for (const [key, meta] of Object.entries(fps || {})) {
+    const ruleId = _ruleIdFromDismissalKey(key, meta);
+    if (!ruleId) continue;
+    const weight = meta && Number.isInteger(meta.count) && meta.count > 0 ? meta.count : 1;
+    counts[ruleId] = (counts[ruleId] || 0) + weight;
+  }
+  return counts;
+}
+
+/**
+ * Per-repo rule mutes driven by repeated maintainer dismissals (GT-F.128).
+ * Muted rules are returned with explicit NOT CHECKED disclosures.
+ */
+function getRepoRuleMutes(projectRoot, opts = {}) {
+  const root = projectRoot || process.cwd();
+  return evaluateRepoRuleMutes(_dismissalsByRule(root), opts);
 }
 
 /**
@@ -159,4 +200,7 @@ function noiseStatus(projectRoot) {
   return { checked: true, reason: null };
 }
 
-module.exports = { computePenalties, getNoiseReport, noiseStatus, MIN_RUNS, MIN_DISMISSALS };
+module.exports = {
+  computePenalties, getNoiseReport, noiseStatus, getRepoRuleMutes, _dismissalsByRule,
+  MIN_RUNS, MIN_DISMISSALS, DEFAULT_MUTE_THRESHOLD,
+};
