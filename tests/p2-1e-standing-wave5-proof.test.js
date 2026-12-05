@@ -14,16 +14,22 @@ const { ruleIdentity } = require('../src/core/rule-identity');
 
 const ROOT = path.resolve(__dirname, '..');
 
-async function scanSnippet(Mod, filename, content) {
+async function scanSnippetChecks(Mod, filename, content) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-p2-1e-'));
   try {
     fs.writeFileSync(path.join(dir, filename), content, 'utf8');
     const res = new TestResult(filename);
     await new Mod().run(res, new GateTestConfig(dir));
-    return (res.checks || []).filter((c) => !c.passed).map((c) => ruleIdentity(c));
+    return (res.checks || [])
+      .filter((c) => !c.passed)
+      .map((c) => ({ ruleId: ruleIdentity(c), line: c.line }));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+async function scanSnippet(Mod, filename, content) {
+  return (await scanSnippetChecks(Mod, filename, content)).map((c) => c.ruleId);
 }
 
 describe('P2.1e Wave 5 — Go & Rust FP fixes (Doctrine #3 control pairs)', () => {
@@ -55,7 +61,7 @@ describe('P2.1e Wave 5 — Go & Rust FP fixes (Doctrine #3 control pairs)', () =
     assert.ok(hits.includes('go:http-no-timeout'), 'package-level http.ListenAndServe must still fire');
   });
 
-  it('rust:unsafe-block accepts case-insensitive // Safety:, opening-line comment, multi-line header, and contiguous group', async () => {
+  it('rust:unsafe-block accepts case-insensitive // Safety:, opening-line comment, multi-line header, blank-below-comment, and contiguous group', async () => {
     const clean = [
       'pub fn documented(ptr: *const u8) -> u8 {',
       '  // Safety: caller guarantees ptr is valid and aligned.',
@@ -70,27 +76,50 @@ describe('P2.1e Wave 5 — Go & Rust FP fixes (Doctrine #3 control pairs)', () =
       '  // SAFETY: both contiguous syscalls share the same invariant.',
       '  let d = unsafe { *ptr };',
       '  let e = unsafe { *ptr };',
-      '  a ^ b ^ c ^ d ^ e',
+      '  // SAFETY: blank line directly below comment before any code is allowed.',
+      '',
+      '  let f = unsafe { *ptr };',
+      '  a ^ b ^ c ^ d ^ e ^ f',
       '}',
     ].join('\n');
     const hits = await scanSnippet(RustModule, 'lib.rs', clean);
     assert.ok(!hits.includes('rust:unsafe-block'), `unexpected hit on documented unsafe blocks: ${hits.join(', ')}`);
   });
 
-  it('CONTROL: rust:unsafe-block still fires on undocumented unsafe blocks (including after blank line or trailing comment)', async () => {
-    const bad = [
-      'pub fn undocumented(ptr: *const u8) -> u8 {',
+  it('CONTROL: rust:unsafe-block fires on let b alone immediately after a blank line (no let c), on trailing /* */ comment, and on comment below', async () => {
+    const afterBlank = [
+      'pub fn undocumented_after_blank(ptr: *const u8) -> u8 {',
       '  // SAFETY: first read is valid.',
       '  let a = unsafe { *ptr };',
       '',
       '  let b = unsafe { *ptr };',
-      '  let c = unsafe { *ptr };',
       '  // SAFETY: comment below does not document line above.',
-      '  a ^ b ^ c',
+      '  a ^ b',
       '}',
     ].join('\n');
-    const hits = await scanSnippet(RustModule, 'lib.rs', bad);
-    assert.ok(hits.includes('rust:unsafe-block'), 'undocumented unsafe block must still fire');
+    const blankChecks = (await scanSnippetChecks(RustModule, 'lib.rs', afterBlank))
+      .filter((c) => c.ruleId === 'rust:unsafe-block');
+    assert.deepEqual(
+      blankChecks,
+      [{ ruleId: 'rust:unsafe-block', line: 5 }],
+      `let b alone after blank line must fire rust:unsafe-block on line 5 (got ${JSON.stringify(blankChecks)})`,
+    );
+
+    const trailingBlockComment = [
+      'pub fn trailing_comment(ptr: *const u8) -> u8 {',
+      '  // SAFETY: only covers setup.',
+      '  let _setup = 1u8; /* trailing block comment after semicolon */',
+      '  let b = unsafe { *ptr };',
+      '  b',
+      '}',
+    ].join('\n');
+    const trailingChecks = (await scanSnippetChecks(RustModule, 'lib.rs', trailingBlockComment))
+      .filter((c) => c.ruleId === 'rust:unsafe-block');
+    assert.deepEqual(
+      trailingChecks,
+      [{ ruleId: 'rust:unsafe-block', line: 4 }],
+      `trailing /* */ comment after semicolon must not turn completed statement into open header (got ${JSON.stringify(trailingChecks)})`,
+    );
   });
 });
 

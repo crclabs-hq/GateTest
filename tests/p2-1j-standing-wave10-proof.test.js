@@ -13,16 +13,22 @@ const { ruleIdentity } = require('../src/core/rule-identity');
 
 const ROOT = path.resolve(__dirname, '..');
 
-async function scanDf(content) {
+async function scanDfChecks(content) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-p2-1j-'));
   try {
     fs.writeFileSync(path.join(dir, 'Dockerfile'), content, 'utf8');
     const res = new TestResult('dockerfile');
     await new DockerfileModule().run(res, new GateTestConfig(dir));
-    return (res.checks || []).filter((c) => !c.passed).map((c) => ruleIdentity(c));
+    return (res.checks || [])
+      .filter((c) => !c.passed)
+      .map((c) => ({ ruleId: ruleIdentity(c), line: c.line }));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+async function scanDf(content) {
+  return (await scanDfChecks(content)).map((c) => c.ruleId);
 }
 
 describe('P2.1j Wave 10 — dockerfile:apt-recommends APT::Install-Recommends control pairs (Doctrine #3)', () => {
@@ -58,6 +64,34 @@ describe('P2.1j Wave 10 — dockerfile:apt-recommends APT::Install-Recommends co
       'RUN apt-get update && apt-get install -y curl',
     ].join('\n');
     assert.ok((await scanDf(bad)).includes('dockerfile:apt-recommends'), 'subsequent stage without apt.conf must still fire');
+  });
+
+  it('CONTROL: one-shot -o APT::Install-Recommends=false stays scoped to that single RUN and does not silence subsequent RUNs', async () => {
+    const oneShotThenPlain = [
+      'FROM debian:bookworm-slim',
+      'RUN apt-get update && apt-get -o APT::Install-Recommends=false install -y jq',
+      'RUN apt-get install -y curl',
+    ].join('\n');
+    const aptChecks = (await scanDfChecks(oneShotThenPlain))
+      .filter((c) => c.ruleId === 'dockerfile:apt-recommends');
+    assert.deepEqual(
+      aptChecks,
+      [{ ruleId: 'dockerfile:apt-recommends', line: 3 }],
+      `one-shot -o flag must not leak stage-wide; line 3 must fire dockerfile:apt-recommends (got ${JSON.stringify(aptChecks)})`,
+    );
+
+    const persistentConf = [
+      'FROM debian:bookworm-slim',
+      'RUN echo \'APT::Install-Recommends "false";\' > /etc/apt/apt.conf.d/99no-recommends',
+      'RUN apt-get install -y curl',
+    ].join('\n');
+    const persistentChecks = (await scanDfChecks(persistentConf))
+      .filter((c) => c.ruleId === 'dockerfile:apt-recommends');
+    assert.deepEqual(
+      persistentChecks,
+      [],
+      `persistent /etc/apt/apt.conf.d/ config must suppress subsequent RUNs in the same stage (got ${JSON.stringify(persistentChecks)})`,
+    );
   });
 });
 

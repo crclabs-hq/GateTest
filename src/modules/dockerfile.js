@@ -34,6 +34,7 @@ const { isReleasePinned, declaredVars } = require('../core/dockerfile-release-pi
 const DOCKERFILE_PATTERN = /^(Dockerfile(\..+)?|.*\.[Dd]ockerfile)$/;
 
 const APT_NO_RECOMMENDS_CONF_RE = /APT::Install-Recommends\s*(?:=\s*["']?(?:false|0)["']?|["'](?:false|0)["'])/i;
+const APT_CONF_PATH_RE = /\/etc\/apt\/apt\.conf(?:\.d)?(?=$|[\s"'/;|&)])/;
 
 class DockerfileModule extends BaseModule {
   constructor() {
@@ -108,11 +109,15 @@ class DockerfileModule extends BaseModule {
       for (const inst of stage.instructions) {
         if (inst.type === 'RUN') {
           const cmd = runCommandText(inst);
-          if (APT_NO_RECOMMENDS_CONF_RE.test(cmd)) stageAptNoRecommends = true;
+          if (APT_NO_RECOMMENDS_CONF_RE.test(cmd) && APT_CONF_PATH_RE.test(cmd)) {
+            stageAptNoRecommends = true;
+          }
           issues += this._checkRun(cmd, rel, inst.startLine, aptUpdates, result, vars, { aptNoRecommends: stageAptNoRecommends });
         } else if (inst.type === 'COPY') {
           const copyText = [inst.raw || '', inst.rawArgs || '', inst.heredoc || ''].join('\n');
-          if (APT_NO_RECOMMENDS_CONF_RE.test(copyText)) stageAptNoRecommends = true;
+          if (APT_NO_RECOMMENDS_CONF_RE.test(copyText) && APT_CONF_PATH_RE.test(copyText)) {
+            stageAptNoRecommends = true;
+          }
         } else if (inst.type === 'ADD') {
           issues += this._checkAdd(inst, rel, inst.startLine, result);
         } else if (inst.type === 'ENV' || inst.type === 'ARG') {
