@@ -390,10 +390,8 @@ function assignTarget(before) {
 }
 function nameWords(name) {
   return String(name || '')
-    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .split(/[_\-\s]+/)
-    .map((w) => w.toLowerCase())
-    .filter(Boolean);
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z]{2,})([A-Z][a-z])/g, '$1_$2')
+    .split(/[_\-\s$]+/).map((w) => w.toLowerCase()).filter(Boolean);
 }
 function isDisplayTargetName(name) {
   return nameWords(name).some((w) => DISPLAY_TARGET_WORDS.has(w));
@@ -526,18 +524,19 @@ const UNIT_WORDS = new Set([
 // Words that make an initializer a currency computation: a rate (`hours * rate`,
 // `hours * tariff`, `size * perByte`: the word `per` of `perMinute|perHour|...`).
 const RATE_WORDS = new Set(['rate', 'fx', 'qty', 'tariff', 'tariffs', 'per', 'billing', 'billings', 'multiplier', 'multipliers', 'factor', 'factors']);
+// KI 210: money-like words absent from MONEY_NAME_RE are denied the neutral
+// allowance on generic accumulators (`let margin = hours - commission`).
+const NEUTRAL_MONEY_DENY = new Set([
+  'payout', 'payouts', 'vat', 'earning', 'earnings', 'commission', 'commissions', 'budget', 'budgets', 'spend', 'spends',
+  'deposit', 'deposits', 'due', 'dues', 'owed', 'gross', 'net', 'income', 'incomes', 'bonus', 'bonuses', 'fine', 'fines',
+  'premium', 'premiums', 'royalty', 'royalties', 'allowance', 'allowances', 'payroll', 'payrolls', 'stipend', 'stipends',
+  'settlement', 'settlements', 'withdrawal', 'withdrawals', 'surcharge', 'surcharges',
+]);
 const TOKEN_RE = /([A-Za-z_$][\w$]*)|(\d[\w.]*|\.\d\w*)|(\n)|([`'"])|(>>>=|\*\*=|&&=|\|\|=|\?\?=|<<=|>>=|>>>|===|!==|\.\.\.|\?\.(?!\d)|=>|==|!=|<=|>=|&&|\|\||\?\?|\+\+|--|\*\*|<<|>>|[-+*/%&|^]=|\S)/g;
-const T_ID = 0;
-const T_NUM = 1;
-const T_QUOTE = 2;
-const T_OP = 3;
+const T_ID = 0, T_NUM = 1, T_QUOTE = 2, T_OP = 3;
 function tokenize(joined) {
-  const kind = [];
-  const text = [];
-  const nl = [];
-  const ln = [];
-  let line = 0;
-  let sawNl = 0;
+  const kind = [], text = [], nl = [], ln = [];
+  let line = 0, sawNl = 0;
   const re = new RegExp(TOKEN_RE.source, 'g');
   let m;
   while ((m = re.exec(joined)) !== null) {
@@ -615,7 +614,7 @@ function isMoneyishName(name) {
 // and `minutes * 60` under a money name is an hourly rate. No unary operators, calls other
 // than the Math list, index access, `||`/`??`/ternary, literals as terms. A generic
 // accumulator (margin, total, balance, credit) may also add or subtract a neutral
-// identifier chain (`b.hours - used`) as long as a unit term is present.
+// identifier chain (`b.hours - used`, excluding NEUTRAL_MONEY_DENY) with a unit term.
 const MATH_FNS = new Set(['ceil', 'floor', 'round', 'trunc', 'max', 'min']);
 const CONVERSION_CONSTANTS = [86400, 3600, 1024, 1000, 365, 60, 24, 7];
 function isConversionConstant(n) {
@@ -666,7 +665,7 @@ function gChain(g, neutralOk) {
     for (const w of nameWords(seg)) if (MONEY_NAME_RE.test(w) || RATE_WORDS.has(w)) { g.ok = false; return; }
   }
   if (nameWords(segs[segs.length - 1]).some((w) => UNIT_WORDS.has(w))) { g.unit = true; return; }
-  if (!neutralOk) g.ok = false;
+  if (!neutralOk || segs.some((seg) => nameWords(seg).some((w) => NEUTRAL_MONEY_DENY.has(w)))) g.ok = false;
 }
 function gDivisor(g) {
   const { tk } = g;
