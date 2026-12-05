@@ -74,37 +74,44 @@ const CORS_BRANCH_SEP_RE = /\belse\b|^\s*(?:case\b|default\s*:)|^\s*(?:router|ap
 const CORS_LINE_HINT_RE = /access-control-allow-(?:origin|credentials)|\bvalue["']?\s*:/i;
 const C_COMMENT_EXTS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.css', '.scss', '.less', '.go', '.php', '.java', '.kt', '.rs', '.cs', '.scala', '.c', '.cc', '.cpp', '.h', '.hpp', '.swift']);
 
+function _prevOpenTick(maskedLines, i) {
+  for (let k = i - 1; k >= 0; k -= 1) if ((maskedLines[k] || '').trim()) return maskedLines[k].split('`').length % 2 === 0;
+  return false;
+}
+
 function _stripCorsLine(lines, maskedLines, i) {
-  const raw = lines[i];
-  const masked = maskedLines[i] || '';
+  const raw = lines[i]; const masked = maskedLines[i] || '';
   if (masked === raw) return raw.trim() ? raw : '';
   if (!masked.trim() && _isCommentLine(raw.trim())) return '';
   if (!CORS_LINE_HINT_RE.test(raw)) return masked.trim() ? masked : '';
-  let out = '';
+  const parts = [];
+  let parity = 0; let seen = false; let inherited = null;
   for (let j = 0; j < raw.length;) {
     const start = j;
-    const same = masked[j] === raw[j];
-    while (j < raw.length && (masked[j] === raw[j]) === same) j += 1;
-    out += same || literalKindAt(lines, maskedLines, i, start) === 'string'
-      ? raw.slice(start, j)
-      : ' '.repeat(j - start);
+    if (masked[j] === raw[j]) {
+      for (; j < raw.length && masked[j] === raw[j]; j += 1) {
+        const c = masked.charCodeAt(j);
+        if (c === 34 || c === 39 || c === 96) {
+          if (inherited || (!seen && c === 96 && _prevOpenTick(maskedLines, i))) inherited = false;
+          else parity ^= c === 34 ? 1 : (c === 39 ? 2 : 4);
+        }
+        if (c > 32) seen = true;
+      }
+      parts.push(raw.slice(start, j));
+    } else {
+      while (j < raw.length && masked[j] !== raw[j]) j += 1;
+      if (!seen && inherited === null) inherited = literalKindAt(lines, maskedLines, i, start) === 'string';
+      parts.push(inherited || parity !== 0 ? raw.slice(start, j) : ' '.repeat(j - start));
+    }
   }
-  return out.trim() ? out : '';
-}
-
-function _stripCorsComments(lines, file, maskedLines) {
-  const ext = path.extname(file || '').toLowerCase();
-  if (!C_COMMENT_EXTS.has(ext) || !maskedLines) {
-    return lines.map((l) => {
-      const tr = l.trim();
-      return !tr || (ext !== '.json' && tr.startsWith('#')) ? '' : l;
-    });
-  }
-  return lines.map((_, i) => _stripCorsLine(lines, maskedLines, i));
+  const out = parts.join(''); return out.trim() ? out : '';
 }
 
 function _findCorsWildcardWithCredentials(lines, file, maskedLines) {
-  const cleaned = _stripCorsComments(lines, file, maskedLines);
+  const ext = path.extname(file || '').toLowerCase();
+  const cleaned = C_COMMENT_EXTS.has(ext) && maskedLines
+    ? lines.map((_, i) => _stripCorsLine(lines, maskedLines, i))
+    : lines.map((l) => { const tr = l.trim(); return !tr || (ext !== '.json' && tr.startsWith('#')) ? '' : l; });
   const wLines = [];
   const cLines = [];
   for (let i = 0; i < cleaned.length; i += 1) {
@@ -124,9 +131,7 @@ function _findCorsWildcardWithCredentials(lines, file, maskedLines) {
 }
 
 const COMMENT_LINE_PREFIXES = ['//', '#', '/*', '*', '--'];
-function _isCommentLine(trimmed) {
-  return COMMENT_LINE_PREFIXES.some((marker) => trimmed.startsWith(marker));
-}
+const _isCommentLine = (trimmed) => COMMENT_LINE_PREFIXES.some((m) => trimmed.startsWith(m));
 
 const EXTRA_EXCLUDES = ['.terraform'];
 const CONFIG_NAMES = ['next.config.js', 'next.config.mjs', 'next.config.ts', 'vercel.json', 'netlify.toml', '_headers', 'nginx.conf'];
@@ -473,10 +478,9 @@ class WebHeadersModule extends BaseModule {
     }
 
     // Pass 2: CORS wildcard + credentials co-occurrence (comment-free, same block)
-    const maskedLines = C_COMMENT_EXTS.has(path.extname(file).toLowerCase())
-      ? this._maskedLines(content, rel)
-      : null;
-    const corsWildcardLine = _findCorsWildcardWithCredentials(lines, file, maskedLines);
+    const hasCorsPair = /access-control-allow-origin/i.test(content) && /access-control-allow-credentials/i.test(content);
+    const maskedLines = hasCorsPair && C_COMMENT_EXTS.has(path.extname(file).toLowerCase()) ? this._maskedLines(content, rel) : null;
+    const corsWildcardLine = hasCorsPair ? _findCorsWildcardWithCredentials(lines, file, maskedLines) : null;
     if (corsWildcardLine !== null) {
       issues += this._flag(result, `web-headers:cors-wildcard-with-credentials:${rel}:${corsWildcardLine}`, {
         severity: 'error',

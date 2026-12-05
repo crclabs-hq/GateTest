@@ -153,4 +153,17 @@ describe('P2.1an Wave 40 — async-iteration & web-headers standing promotion an
       }
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
+
+  it('web-headers:cors-wildcard-with-credentials stays strictly O(L) linear-time on 450 KB+ minified single-line bundles', async () => {
+    const pad = 'var a="abcdef";'.repeat(30000); // ~450 KB, 30,000 string literals on one line
+    const t0 = performance.now();
+    const vuln = await scanWith(WebHeadersModule, 'bundle.js', `${pad}res.setHeader("Access-Control-Allow-Origin","*");res.setHeader("Access-Control-Allow-Credentials","true");`);
+    const safe = await scanWith(WebHeadersModule, 'bundle.js', `${pad}// res.setHeader("Access-Control-Allow-Origin","*");res.setHeader("Access-Control-Allow-Credentials","true");`);
+    const elapsedMs = performance.now() - t0;
+    assert.ok(elapsedMs < 10000, `450 KB minified bundle scan took ${elapsedMs.toFixed(1)} ms (must stay O(L), < 10000 ms)`);
+    assert.equal(vuln.filter((h) => h.ruleId === 'web-headers:cors-wildcard-with-credentials').length, 1);
+    assert.deepEqual(safe.filter((h) => h.ruleId === 'web-headers:cors-wildcard-with-credentials'), []);
+    const tplSafe = await scanWith(WebHeadersModule, 'tpl.js', 'const h = `\nAccess-Control-Allow-Origin: *` + "x"; // Access-Control-Allow-Credentials: true\nconst k = `\nhi\n`; // Access-Control-Allow-Origin: * Access-Control-Allow-Credentials: true\n');
+    assert.deepEqual(tplSafe.filter((h) => h.ruleId === 'web-headers:cors-wildcard-with-credentials'), []);
+  });
 });
