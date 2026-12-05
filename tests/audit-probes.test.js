@@ -108,6 +108,17 @@ describe('module-crash', () => {
     assert.equal((await run('module-crash', { sql: sqlOf([[{ module: 'a', runs: 100, crashed: 5 }, { module: 'b', runs: 4, crashed: 4 }]]) })).state, 'ok');
   });
   it('not_checked: result_json unreadable', async () => assert.equal((await run('module-crash', { sql: failing('x') })).state, 'not_checked'));
+  it('SQL matches ModuleResultEnvelope schema: detects crashed stamps and does not misclassify failed findings (issue #31737)', async () => {
+    let query = '';
+    await run('module-crash', { sql: async (text) => { query = text; return []; } });
+    // CLI-engine crashes stamp `crashed` even when status is skipped/passed.
+    assert.match(query, /NULLIF\(m->>'crashed',\s*''\)\s*IS\s+NOT\s+NULL/i);
+    // Legitimate failed verdicts carry numeric `issues` and array `findings` — never inverted.
+    assert.match(query, /jsonb_typeof\(m->'issues'\)\s*=\s*'number'/i);
+    assert.match(query, /jsonb_typeof\(m->'findings'\)\s*=\s*'array'/i);
+    assert.doesNotMatch(query, /jsonb_typeof\(m->'findings'\)\s*=\s*'number'/i);
+    assert.doesNotMatch(query, /jsonb_typeof\(m->'issues'\)\s*=\s*'array'/i);
+  });
 });
 
 describe('queue-wait', () => {

@@ -20,9 +20,17 @@ const SQL = `
   SELECT m->>'name' AS module,
          COUNT(*)::int AS runs,
          COUNT(*) FILTER (
-           WHERE m->>'status' = 'failed'
-             AND COALESCE(CASE WHEN jsonb_typeof(m->'findings') = 'number' THEN (m->>'findings')::int END, 0) = 0
-             AND COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(m->'issues') = 'array' THEN m->'issues' END), 0) = 0
+           WHERE NULLIF(m->>'crashed', '') IS NOT NULL
+              OR (
+                m->>'status' = 'failed'
+                AND COALESCE(CASE WHEN jsonb_typeof(m->'issues') = 'number' THEN (m->>'issues')::int END, 0) = 0
+                AND COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(m->'findings') = 'array' THEN m->'findings' END), 0) = 0
+              )
+              OR (
+                m->>'status' = 'failed'
+                AND COALESCE(CASE WHEN jsonb_typeof(m->'checks') = 'number' THEN (m->>'checks')::int END, -1) = 0
+                AND COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(m->'findings') = 'array' THEN m->'findings' END), 0) = 0
+              )
          )::int AS crashed
   FROM scan_queue q,
        jsonb_array_elements(CASE WHEN jsonb_typeof(q.result_json->'modules') = 'array' THEN q.result_json->'modules' ELSE '[]'::jsonb END) m
