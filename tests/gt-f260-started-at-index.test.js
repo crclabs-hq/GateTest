@@ -103,12 +103,13 @@ describe('GT-F.260: migration 0014 partial index on scan_queue(started_at)', () 
     assert.equal(first.status, 'applied');
     assert.equal(first.applied.length, MIGRATION_VERSION - 1);
 
-    const upgrade = await runMigrations(adapter, SCHEMA_DIR);
+    fs.copyFileSync(MIGRATION_FILE, path.join(preDir, `${MIGRATION_NAME}.sql`));
+    const upgrade = await runMigrations(adapter, preDir);
     assert.equal(upgrade.status, 'applied');
     assert.deepEqual(upgrade.applied, [MIGRATION_NAME]);
     assert.equal(adapter.ledger.get(MIGRATION_VERSION).name, MIGRATION_NAME);
 
-    const second = await runMigrations(adapter, SCHEMA_DIR);
+    const second = await runMigrations(adapter, preDir);
     assert.equal(second.status, 'current');
     assert.deepEqual(second.applied, []);
   });

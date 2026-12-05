@@ -239,7 +239,8 @@ suite('GT-F.260: scan_queue(started_at) partial index at 50k rows (real PostgreS
     assert.deepEqual(beforeOrder, ['q-starved-1', 'q-mg-1', 'q-mg-2', 'q-starved-2', 'q-ord-1', 'q-ord-2']);
 
     // ---- APPLY MIGRATION 0014 THROUGH THE REAL RUNNER -----------------------
-    const upgrade = await runMigrations(adapter, SCHEMA_DIR);
+    fs.copyFileSync(path.join(SCHEMA_DIR, `${MIGRATION_NAME}.sql`), path.join(preDir, `${MIGRATION_NAME}.sql`));
+    const upgrade = await runMigrations(adapter, preDir);
     assert.equal(upgrade.status, 'applied', JSON.stringify(upgrade));
     assert.deepEqual(upgrade.applied, [MIGRATION_NAME]);
 
