@@ -113,7 +113,10 @@ function maskScriptComments(s) {
   return copied === 0 ? s : out + s.slice(copied);
 }
 
-const maskMarkupForScan = (relPath, content) => (SCRIPT_MARKUP_RE.test(relPath)
+const isNonUrlPath = (relPath) => typeof relPath === 'string' && !/^[a-z]+:\/\//i.test(relPath);
+const isJsxScriptPath = (relPath) => isNonUrlPath(relPath) && SCRIPT_MARKUP_RE.test(relPath);
+
+const maskMarkupForScan = (relPath, content) => (isJsxScriptPath(relPath)
   ? maskScriptComments(content).replace(CODE_SAMPLE_DECL_RE, blankKeepNewlines)
   : maskHtml(content));
 
@@ -151,9 +154,11 @@ function readOpeningTag(full, start) {
 
 function findMissingAltImages(relPath, content, splicesAttrs) {
   const masked = maskMarkupForScan(relPath, content);
-  const isComponentLang = COMPONENT_MARKUP_RE.test(relPath);
+  // Match <img> case-sensitively in JSX/TSX/JS/TS/MDX (<Img>/<IMG> is a component, #30958), case-insensitively in HTML.
+  const isJsx = isJsxScriptPath(relPath);
+  const isComponentLang = isNonUrlPath(relPath) && COMPONENT_MARKUP_RE.test(relPath);
   const out = [];
-  for (const m of masked.matchAll(/<img(?=[\s>/])/gi)) {
+  for (const m of masked.matchAll(isJsx ? /<img(?=[\s>/])/g : /<img(?=[\s>/])/gi)) {
     if (isComponentLang && content.slice(m.index, m.index + 4) === '<Img') continue;
     const tag = readOpeningTag(masked, m.index);
     if (!tag.closed || (splicesAttrs && splicesAttrs(tag.raw))) continue;

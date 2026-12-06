@@ -41,7 +41,7 @@ const faqItems = [
   },
   {
     q: "GitHub Code Scanning is included in my GitHub plan. Why would I pay extra for GateTest?",
-    a: "GitHub Code Scanning (CodeQL) is a security-only tool with a well-defined scope: known vulnerability patterns in your code. It has zero coverage of performance, accessibility, visual regression, mutation testing (GateTest ships this via the GitHub Action), AI safety, N+1 queries, datetime bugs, money/float precision, feature flag hygiene, or any of the 40+ other dimensions GateTest covers. The cost of one accessibility lawsuit, one performance-related churn, or one money-float audit exceeds a year of GateTest scans.",
+    a: "GitHub Code Scanning (CodeQL) is a security-only tool with a well-defined scope: known vulnerability patterns in your code. It has zero coverage of performance, accessibility, visual regression, mutation testing (GateTest ships this via the GitHub Action), AI safety, N+1 queries, datetime bugs, money/float precision, feature flag hygiene, or any of the 40+ other dimensions GateTest covers. The cost of one accessibility lawsuit, one performance-related churn, or one money/float audit exceeds a year of GateTest scans.",
   },
   {
     q: "Does GateTest post commit statuses and PR comments like GitHub Code Scanning does?",
