@@ -100,6 +100,7 @@ const OPTIONAL = [
   "GITHUB_WEBHOOK_SECRET", "GITHUB_MARKETPLACE_WEBHOOK_SECRET",
   "GITHUB_TOKEN", "GATETEST_GITHUB_TOKEN", "GITHUB_OAUTH_REDIRECT_URI",
   "MERJAX_CALLBACK_SECRET", "MERJAX_CALLBACK_URL",
+  "MERJAX_FEEDBACK_TOKEN",
   "MERJAX_PAT", "PULL_DEPLOY_GLUECRON_TOKEN_FILE", // retired-ok: compatibility env name
   "GATETEST_INTERNAL_TOKEN", "GATETEST_INTERNAL_API_KEY",
   "INTEGRATIONS_SECRET", "INDEXNOW_KEY",
@@ -201,6 +202,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "GITHUB_OAUTH_REDIRECT_URI", why: "admin GitHub OAuth redirect override — unset derives it from NEXT_PUBLIC_BASE_URL" },
   { name: "MERJAX_CALLBACK_SECRET", why: "bearer for the scan-result callback to Merjax — without it (or MERJAX_CALLBACK_URL) the callback is skipped" },
   { name: "MERJAX_CALLBACK_URL", why: "where scan results are posted back to Merjax — unset skips the callback" },
+  { name: "MERJAX_FEEDBACK_TOKEN", why: "dedicated Merjax issue-write token for customer feedback and false-positive escalation on ccantynz/gatetest (website/app/lib/feedback-escalation.js, ADR-007) — falls back to MERJAX_API_TOKEN / MERJAX_TOKEN; when none is set, feedback is stored and escalation reports not_checked" },
   { name: "MERJAX_PAT", why: "(alias GLUECRON_PAT) read-only Merjax token for scripts/ops/deploy-lag.js and the deploy-lag field of /api/platform-status; unset makes that field not_checked (no_forge_token), never ok" }, // retired-ok: compatibility env name
   { name: "PULL_DEPLOY_GLUECRON_TOKEN_FILE", why: "path of the read-only Merjax token file the pull-deploy script also reads (default /etc/gatetest/gluecron-ci-read.token); deploy-lag falls back to it when MERJAX_PAT is unset" }, // retired-ok: compatibility env name
   { name: "GATETEST_INTERNAL_TOKEN", why: "internal /api/fixes and /api/releases/notify fall back to the admin password as their bearer" },
@@ -247,6 +249,7 @@ const ALIASES = {
   MERJAX_EMITTER_SECRET: ["GLUECRON_EMITTER_SECRET"],
   MERJAX_BASE_URL: ["GLUECRON_BASE_URL"],
   MERJAX_API_TOKEN: ["GLUECRON_API_TOKEN", "MERJAX_TOKEN", "GLUECRON_TOKEN"],
+  MERJAX_FEEDBACK_TOKEN: ["GLUECRON_FEEDBACK_TOKEN"], // retired-ok: compatibility env alias
   MERJAX_API_URL: ["GLUECRON_API_URL"],
   MERJAX_OAUTH_CLIENT_ID: ["GLUECRON_OAUTH_CLIENT_ID"],
   MERJAX_OAUTH_CLIENT_SECRET: ["GLUECRON_OAUTH_CLIENT_SECRET"],

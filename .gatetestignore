@@ -72,13 +72,13 @@ hardcoded-url:retired-host@website/app/lib/trainers/hacker-news-monitor.js
 # to the pii rule in this one file; any other pii finding anywhere still blocks.
 dataIntegrity:pii@website/app/components/SaveScan.tsx
 
-# Two marketing-copy lines that DESCRIBE what GateTest flags (a placeholder value in an auth snippet,
-# TODO/FIXME comments as a code-quality signal). They are sentences about the rule, not markers; they were only
-# re-flagged on 2026-11-23 because the module id on the same line became its customer label. Scoped to the
-# banned-line rule in these two files; any other banned line there still blocks.
-# The narrowest form the ignore syntax has is `module:rule@glob` (rule AND file; it has no line form), so each entry names one rule in one file.
-# Both entries are removed when PR 10028 lands (measured 2026-11-23: until then the cwe-catalog line is removable on its own and the glossary line stays needed).
-noSlop:banned-line@website/app/find/cwe-catalog.ts
+# One marketing-copy line that DESCRIBES what GateTest flags (TODO/FIXME comments as a
+# code-quality signal on website/app/glossary/glossary-catalog.ts:329). It is a sentence about
+# the rule, not a marker; it was re-flagged on 2026-11-23 because the module id on the same line
+# became its customer label. Scoped to the banned-line rule in this one file; any other banned
+# line there still blocks. The narrowest form the ignore syntax has is `module:rule@glob`
+# (rule AND file; it has no line form). Removed the stale cwe-catalog.ts entry in GT-F.306
+# after confirming cwe-catalog.ts produces 0 banned-line findings without it.
 noSlop:banned-line@website/app/glossary/glossary-catalog.ts
 
 # Intentionally vulnerable WordPress plugin fixture for the 10-minute CISO live demo
