@@ -163,6 +163,9 @@ describe('GT-F.325: AST/CFG XSS & Open Redirect Recall (CWE-79, CWE-601)', () =>
       'function visit(location) { window.location.href = location.href; }',
       'function go() { const location = new URL("/home", window.location.origin); window.location.href = location.href; }',
       'function f(req, xs) { const next = req.query.next; xs.forEach((next) => { window.location.href = next; }); }',
+      'window.location.href += CommonParams.get(\'arg_separator\') + \'session_expired=1\';',
+      'const suffix = \'#section\'; window.location.href += suffix;',
+      'window.location.href += `#${section}`;',
     ];
     for (const [idx, code] of safeReloads.entries()) {
       const out = analyzeJsTaint(code, `/app/self-reload-${idx}.js`);
@@ -230,6 +233,11 @@ describe('GT-F.325: AST/CFG XSS & Open Redirect Recall (CWE-79, CWE-601)', () =>
       'function f(req) { const arr = [req.query.next]; window.location.href = (arr[0] ??= window.location.href); }',
       'function f(req) { const arr = [req.query.next]; window.location.href = (arr[0] &&= window.location.href); }',
       'window.location.href += window.location.href;',
+      'function f(req) { window.location.href += req.query.next; }',
+      'function f(req) { window.location.href ||= req.query.next; }',
+      // 8. Object/Array literals never preserve selfHref
+      'window.location.href = [\'//evil.com\', window.location.href];',
+      'window.location.href = { a: \'//evil.com\', b: window.location.href };',
     ];
     for (const [idx, code] of vulnRedirects.entries()) {
       const out = analyzeJsTaint(code, `/app/self-href-vuln-${idx}.js`);

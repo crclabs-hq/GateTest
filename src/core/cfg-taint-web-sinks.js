@@ -183,8 +183,8 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
         const html = (e.quasis || []).some((q) => q?.value && HTML_TAG_RE.test(q.value.cooked ?? q.value.raw ?? ''));
         return clearSelfHref((e.expressions || []).reduce((acc, sub) => mergeT(acc, evalExpr(sub, env), html), null));
       }
-      if (e.type === 'ObjectExpression') return (e.properties || []).reduce((acc, p) => mergeT(acc, evalExpr(p.type === 'SpreadElement' ? p.argument : p.value, env)), null);
-      if (e.type === 'ArrayExpression') return (e.elements || []).reduce((acc, el) => mergeT(acc, evalExpr(el?.type === 'SpreadElement' ? el.argument : el, env)), null);
+      if (e.type === 'ObjectExpression') return clearSelfHref((e.properties || []).reduce((acc, p) => mergeT(acc, evalExpr(p.type === 'SpreadElement' ? p.argument : p.value, env)), null));
+      if (e.type === 'ArrayExpression') return clearSelfHref((e.elements || []).reduce((acc, el) => mergeT(acc, evalExpr(el?.type === 'SpreadElement' ? el.argument : el, env)), null));
       if (e.type === 'AssignmentExpression') {
         const rhs = evalExpr(e.right, env);
         if (e.left?.type === 'Identifier') {
@@ -212,8 +212,9 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
         const val = e.operator === '+=' ? clearSelfHref(merged) : merged;
         if (e.left?.type === 'MemberExpression' && !e.left.computed) {
           const lp = memberPath(e.left) || ''; const prop = e.left.property?.name;
-          if ((prop === 'innerHTML' || prop === 'outerHTML') && val?.client && !val.san.has('xss')) emit('xss', nodeLine(e), val.source, val.line, [val.source, prop]);
-          if (/^(?:(?:window|document)\.)?location(?:\.href)?$/.test(lp)) checkRedir(e.right, val, nodeLine(e), lp, false, true);
+          const sinkVal = e.operator === '+=' ? clearSelfHref(rhs) : rhs;
+          if ((prop === 'innerHTML' || prop === 'outerHTML') && sinkVal?.client && !sinkVal.san.has('xss')) emit('xss', nodeLine(e), sinkVal.source, sinkVal.line, [sinkVal.source, prop]);
+          if (/^(?:(?:window|document)\.)?location(?:\.href)?$/.test(lp)) checkRedir(e.right, sinkVal, nodeLine(e), lp, false, true);
         }
         return val;
       }
