@@ -13,8 +13,9 @@ export interface Finding {
 }
 
 export interface HealthScore {
-  score: number;
-  grade: "A" | "B" | "C" | "D" | "F";
+  /** Null, with `grade`, when nothing was checked: never a number over checks that did not run. */
+  score: number | null;
+  grade: "A" | "B" | "C" | "D" | "F" | null;
   summary: string;
   /** The server's one completeness verdict (lib/health-score.js); absent on an older result. */
   completeness?: { state: "complete" | "partial" | "none" | "unknown"; notCheckedCount: number; checkedCount: number; totalCount: number; label: string | null };

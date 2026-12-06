@@ -88,7 +88,7 @@ function mocksFor() {
     '@/app/lib/engine-entry-resolver.js': { resolveEngineEntry: () => 'fake-engine' },
     'fake-engine': { GateTest: FakeGateTest },
     // Real wiring of the session onto the engine config; only the page fetch is faked.
-    '@/app/lib/live-scan-config': { fetchLivePage: async () => null, applyLiveScanConfig: realLiveScan.applyLiveScanConfig },
+    '@/app/lib/live-scan-config': { fetchLivePage: async () => null, applyLiveScanConfig: realLiveScan.applyLiveScanConfig, resolvePageContent: realLiveScan.resolvePageContent },
     '@/app/lib/site-grade-probe': { probeTls: async () => ({ status: 'not-checked', reason: 'test' }) },
     '@/app/lib/reliability/url-prober': { probeUrl: async (args) => { seen.probe.push(args); return { findings: [], durationMs: 1, status: 200 }; } },
     '@/app/lib/web-runtime-gate': {

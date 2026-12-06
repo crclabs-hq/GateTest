@@ -172,7 +172,7 @@ export const USE_CASES: UseCaseEntry[] = [
     ],
     solution: [
       "A single run covers a mixed monorepo: deep JavaScript/TypeScript analysis, pattern-level checks for Python, Go, Java, Ruby, and PHP, plus infrastructure-as-code (Dockerfile, Terraform, Kubernetes) and polyglot dependency manifests.",
-      "The monorepo-constraints module additionally checks for cross-package boundary violations — an app importing a sibling app, a shared package importing an app, relative imports that walk into a sibling member, and sibling packages used without being declared in the member's package.json — which are the bugs unique to the monorepo shape.",
+      "The Monorepo Constraints module additionally checks for cross-package boundary violations — an app importing a sibling app, a shared package importing an app, relative imports that walk into a sibling member, and sibling packages used without being declared in the member's package.json — which are the bugs unique to the monorepo shape.",
     ],
     code: { lang: "yaml", label: ".github/workflows/gatetest.yml", content: GH_ACTION_SNIPPET },
     steps: [
@@ -189,7 +189,7 @@ export const USE_CASES: UseCaseEntry[] = [
       },
       {
         q: "Can it catch cross-package problems?",
-        a: "Yes. Beyond scanning each package, the monorepo-constraints and import-cycle modules detect boundary violations and circular dependencies between workspaces — the failure modes specific to monorepos.",
+        a: "Yes. Beyond scanning each package, the Monorepo Constraints and Import Cycle modules detect boundary violations and circular dependencies between workspaces — the failure modes specific to monorepos.",
       },
     ],
   },

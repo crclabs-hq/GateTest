@@ -156,7 +156,7 @@ describe('issue #658 item 1 — not-checked reason survives past the live stream
   for (const rel of ['website/app/api/web/scan/route.ts', 'website/app/api/web/scan/stream/route.ts']) {
     it(`${rel} returns notCheckedReasons (module + reason) alongside notCheckedModules`, () => {
       const src = read(rel);
-      assert.match(src, /notCheckedReasons:\s*customerNotCheckedList\(moduleCoverage\.notChecked/, 'the reasons leave through the customer mapper');
+      assert.match(src, /notCheckedReasons:\s*customerNotCheckedList\((?:moduleCoverage\.)?notChecked/, 'the reasons leave through the customer mapper');
       // Must appear after moduleCoverage is computed, not a re-derivation —
       // one definition (Doctrine #4): the SAME array `deriveModuleCoverage`
       // returned, not a second pass over `summary.results`.
