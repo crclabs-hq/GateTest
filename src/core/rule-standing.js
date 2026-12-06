@@ -7,15 +7,10 @@
  * The Wilson function, the thresholds and the protected-family list live here
  * and nowhere else; tests/rule-standing.test.js refuses a second copy.
  *
- * Stage 0 labelled; STAGE 1 (ADR-021, decided by the lead) ENFORCES, and the
- * grace period ended on 2026-11-29 (Craig): only a proven rule blocks.
- * `standingDecision` is the ONE function that turns a stamp
- * into an effect (block / warn / not checked); the runner applies it once in
- * `addCheck`, so every reporter and the hosted verdict read the finding's
- * severity and need no second rule. Enforcement is on for a hosted scan, or
- * with `gate.enforceStanding`, `--enforce-standing` or
- * GATETEST_ENFORCE_STANDING=1 (`=0` forces it off); the CLI default flips at
- * Stage 2.
+ * Stage 0 labelled; STAGE 1 enforced hosted scans; STAGE 2 (KI 242) enforces
+ * plain CLI scans by default (grace ended 2026-11-29): only proven rules block.
+ * `standingDecision` maps stamps to block / warn / not-checked once in
+ * `addCheck`. `GATETEST_ENFORCE_STANDING=0` or `--no-enforce-standing` opts out.
  *
  * Three standings (ADR-021's `provisional` / `not_checked` read as
  * `warning` / `unproven` here; the same conditions):
@@ -282,15 +277,15 @@ function applyStanding(check, opts = {}) {
 
 /**
  * Is standing enforced? `explicit` is the option / config value; the env
- * switch beats it both ways; hosted scans default on (Stage 1).
+ * switch beats it both ways; hosted and CLI scans default on (Stage 2, KI 242).
  */
-function enforcementOn({ explicit, hosted, env = process.env } = {}) {
+function enforcementOn({ explicit, hosted, cli, env = process.env } = {}) {
   if (env.GATETEST_ENFORCE_STANDING === '0') return false;
-  // off-by-default: 2026-11-19 force-on for local runs (class b): hosted scans already default on (Stage 1); a local run opts in; docs/ops/FEATURE-SWITCHES.md
+  // opt-out-switch: ADR-021 Stage 2 enforces standing by default on hosted and CLI scans; =1 forces on, =0 turns off everywhere
   if (env.GATETEST_ENFORCE_STANDING === '1') return true;
   if (explicit === true) return true;
   if (explicit === false) return false;
-  return hosted === true;
+  return hosted === true || cli === true;
 }
 
 /**
@@ -516,13 +511,14 @@ let _ledgerOverride = null;
 
 /** Load the ledger once per process (falling back to lib/rule-standing.json in published tarballs without website/). Never throws. */
 function loadLedger(filePath) {
-  const target = filePath !== undefined ? filePath : (_ledgerOverride || DEFAULT_LEDGER_PATH);
+  const envLedger = filePath === undefined && !_ledgerOverride ? process.env.GATETEST_STANDING_LEDGER : null;
+  const target = filePath !== undefined ? filePath : (_ledgerOverride || envLedger || DEFAULT_LEDGER_PATH);
   if (_cache && _cache.filePath === target) return _cache.value;
   let value;
   try {
     let raw;
     try { raw = fs.readFileSync(target, 'utf8'); } catch (e) {
-      if (filePath === undefined && !_ledgerOverride && e && e.code === 'ENOENT') raw = fs.readFileSync(SHIPPED_LEDGER_PATH, 'utf8');
+      if (filePath === undefined && !_ledgerOverride && !envLedger && e && e.code === 'ENOENT') raw = fs.readFileSync(SHIPPED_LEDGER_PATH, 'utf8');
       else throw e;
     }
     const ledger = JSON.parse(raw);

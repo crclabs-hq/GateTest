@@ -45,6 +45,8 @@ function buildStandingSummary(results, opts = {}) {
   return {
     enforced,
     enforcedReason: enforced ? 'enforced' : 'not-enforced-plain-cli',
+    ...(opts.ledgerStatus ? { ledgerStatus: opts.ledgerStatus } : {}),
+    ...(opts.ledgerReason ? { ledgerReason: opts.ledgerReason } : {}),
     notBlockingWarning: byEffect((c) => c.standingEffect.effect === 'warn'),
     notChecked: byEffect((c) => c.standingEffect.effect === 'not-checked'),
     unprovenBlocking,
@@ -67,6 +69,12 @@ function formatStandingLines(standing) {
   }
   if (standing.enforced === true) {
     const lines = [];
+    if (standing.ledgerStatus === 'not-checked') {
+      lines.push({
+        tone: 'yellow',
+        text: `Rule standing: NOT CHECKED (${standing.ledgerReason || 'ledger unavailable'}) — failing closed`,
+      });
+    }
     if (standing.notBlockingWarning > 0) {
       lines.push({
         tone: 'dim',

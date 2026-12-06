@@ -223,35 +223,35 @@ describe('GT-F.310 integration: runner + ConsoleReporter + compact-reporter cont
 });
 
 describe('GT-F.310 CLI end-to-end control pair (bin/gatetest.js)', () => {
-  it('plain CLI vs --enforce-standing on a repo with a blocking unproven finding', () => {
+  it('plain CLI (Stage 2 default enforced) vs --no-enforce-standing on a repo with an unproven finding', () => {
     const dir = makeTempDir('gt-f310-cli-');
     const reportDir = makeTempDir('gt-f310-rep-');
     fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
     fs.writeFileSync(path.join(dir, 'src', 'api.js'), "export const API = 'http://localhost:3000/api';\n");
 
-    const plainConsole = runCli(['--project', dir, '--report-dir', reportDir, '--module', 'hardcodedUrl']);
+    const optOutConsole = runCli(['--project', dir, '--report-dir', reportDir, '--module', 'hardcodedUrl', '--no-enforce-standing']);
     assert.match(
-      plainConsole.stdout,
+      optOutConsole.stdout,
       /Rule standing: NOT enforced \(plain CLI\) — \d+ blocking finding\(s\) from unproven rules; pass --enforce-standing to gate by measured precision/,
     );
+
+    const optOutJson = runCli(['--project', dir, '--report-dir', reportDir, '--module', 'hardcodedUrl', '--no-enforce-standing', '--json']);
+    const optOutEnvelope = JSON.parse(optOutJson.stdout);
+    const optOutReport = JSON.parse(fs.readFileSync(optOutEnvelope.report, 'utf8'));
+    assert.equal(optOutReport.summary.standing.enforced, false);
+    assert.equal(optOutReport.summary.standing.enforcedReason, 'not-enforced-plain-cli');
+    assert.ok(optOutReport.summary.standing.unprovenBlocking >= 1);
+    assert.equal(optOutReport.provenance.ruleStanding.enforcement, 'shadow');
+
+    const plainConsole = runCli(['--project', dir, '--report-dir', reportDir, '--module', 'hardcodedUrl']);
+    assert.doesNotMatch(plainConsole.stdout, /Rule standing: NOT enforced/);
 
     const plainJson = runCli(['--project', dir, '--report-dir', reportDir, '--module', 'hardcodedUrl', '--json']);
     const plainEnvelope = JSON.parse(plainJson.stdout);
     const plainReport = JSON.parse(fs.readFileSync(plainEnvelope.report, 'utf8'));
-    assert.equal(plainReport.summary.standing.enforced, false);
-    assert.equal(plainReport.summary.standing.enforcedReason, 'not-enforced-plain-cli');
-    assert.ok(plainReport.summary.standing.unprovenBlocking >= 1);
-    assert.equal(plainReport.provenance.ruleStanding.enforcement, 'shadow');
-
-    const enforcedConsole = runCli(['--project', dir, '--report-dir', reportDir, '--module', 'hardcodedUrl', '--enforce-standing']);
-    assert.doesNotMatch(enforcedConsole.stdout, /Rule standing: NOT enforced/);
-
-    const enforcedJson = runCli(['--project', dir, '--report-dir', reportDir, '--module', 'hardcodedUrl', '--enforce-standing', '--json']);
-    const enforcedEnvelope = JSON.parse(enforcedJson.stdout);
-    const enforcedReport = JSON.parse(fs.readFileSync(enforcedEnvelope.report, 'utf8'));
-    assert.equal(enforcedReport.summary.standing.enforced, true);
-    assert.equal(enforcedReport.summary.standing.enforcedReason, 'enforced');
-    assert.equal(enforcedReport.provenance.ruleStanding.enforcement, 'enforced');
+    assert.equal(plainReport.summary.standing.enforced, true);
+    assert.equal(plainReport.summary.standing.enforcedReason, 'enforced');
+    assert.equal(plainReport.provenance.ruleStanding.enforcement, 'enforced');
   });
 });
 
@@ -259,32 +259,32 @@ describe('GT-F.310 real third-party OSS holdout repo controls (chalk & lodash)',
   for (const repoName of ['chalk_chalk', 'lodash_lodash']) {
     const repoDir = resolveHoldoutCheckout(repoName);
     it(
-      `${repoName}: plain CLI prints "Rule standing: NOT enforced" while --enforce-standing does not`,
+      `${repoName}: --no-enforce-standing prints "Rule standing: NOT enforced" while plain CLI enforces by default`,
       { skip: !repoDir && `holdout cache missing for ${repoName}` },
       () => {
         const reportDir = makeTempDir(`gt-f310-${repoName}-`);
 
+        const optOutConsole = runCli(['--project', repoDir, '--report-dir', reportDir, '--module', 'hardcodedUrl', '--no-enforce-standing']);
+        assert.equal(optOutConsole.exitCode, 0, optOutConsole.stderr || optOutConsole.stdout);
+        assert.match(optOutConsole.stdout, /Rule standing: NOT enforced \(plain CLI/);
+
+        const optOutJson = runCli(['--project', repoDir, '--report-dir', reportDir, '--module', 'hardcodedUrl', '--no-enforce-standing', '--json']);
+        assert.equal(optOutJson.exitCode, 0, optOutJson.stderr || optOutJson.stdout);
+        const optOutReport = JSON.parse(fs.readFileSync(JSON.parse(optOutJson.stdout).report, 'utf8'));
+        assert.equal(optOutReport.summary.standing.enforced, false);
+        assert.equal(optOutReport.summary.standing.enforcedReason, 'not-enforced-plain-cli');
+        assert.equal(optOutReport.provenance.ruleStanding.enforcement, 'shadow');
+
         const plainConsole = runCli(['--project', repoDir, '--report-dir', reportDir, '--module', 'hardcodedUrl']);
         assert.equal(plainConsole.exitCode, 0, plainConsole.stderr || plainConsole.stdout);
-        assert.match(plainConsole.stdout, /Rule standing: NOT enforced \(plain CLI/);
+        assert.doesNotMatch(plainConsole.stdout, /Rule standing: NOT enforced/);
 
         const plainJson = runCli(['--project', repoDir, '--report-dir', reportDir, '--module', 'hardcodedUrl', '--json']);
         assert.equal(plainJson.exitCode, 0, plainJson.stderr || plainJson.stdout);
         const plainReport = JSON.parse(fs.readFileSync(JSON.parse(plainJson.stdout).report, 'utf8'));
-        assert.equal(plainReport.summary.standing.enforced, false);
-        assert.equal(plainReport.summary.standing.enforcedReason, 'not-enforced-plain-cli');
-        assert.equal(plainReport.provenance.ruleStanding.enforcement, 'shadow');
-
-        const enforcedConsole = runCli(['--project', repoDir, '--report-dir', reportDir, '--module', 'hardcodedUrl', '--enforce-standing']);
-        assert.equal(enforcedConsole.exitCode, 0, enforcedConsole.stderr || enforcedConsole.stdout);
-        assert.doesNotMatch(enforcedConsole.stdout, /Rule standing: NOT enforced/);
-
-        const enforcedJson = runCli(['--project', repoDir, '--report-dir', reportDir, '--module', 'hardcodedUrl', '--enforce-standing', '--json']);
-        assert.equal(enforcedJson.exitCode, 0, enforcedJson.stderr || enforcedJson.stdout);
-        const enforcedReport = JSON.parse(fs.readFileSync(JSON.parse(enforcedJson.stdout).report, 'utf8'));
-        assert.equal(enforcedReport.summary.standing.enforced, true);
-        assert.equal(enforcedReport.summary.standing.enforcedReason, 'enforced');
-        assert.equal(enforcedReport.provenance.ruleStanding.enforcement, 'enforced');
+        assert.equal(plainReport.summary.standing.enforced, true);
+        assert.equal(plainReport.summary.standing.enforcedReason, 'enforced');
+        assert.equal(plainReport.provenance.ruleStanding.enforcement, 'enforced');
       },
     );
   }

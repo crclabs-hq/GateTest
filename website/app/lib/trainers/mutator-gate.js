@@ -34,9 +34,11 @@ function gateArgs(gateBin, repoRoot, suite, rel) {
 function runGate(repoRoot, suite, timeoutMs, opts = {}) {
   const limit = timeoutMs || DEFAULT_TIMEOUT_PER_RUN_MS;
   const baseEnv = opts.env || process.env;
-  const childEnv = baseEnv.GATETEST_NO_TELEMETRY === undefined
-    ? { ...baseEnv, GATETEST_NO_TELEMETRY: '1' }
-    : baseEnv;
+  const childEnv = {
+    ...baseEnv,
+    ...(baseEnv.GATETEST_NO_TELEMETRY === undefined ? { GATETEST_NO_TELEMETRY: '1' } : {}),
+    ...(baseEnv.GATETEST_ENFORCE_STANDING === undefined ? { GATETEST_ENFORCE_STANDING: '0' } : {}),
+  };
   return new Promise((resolve) => {
     let child;
     try {

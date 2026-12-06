@@ -269,14 +269,13 @@ const HELP = `
                        gate.modelVerdictsBlock in .gatetest.json, or
                        GATETEST_MODEL_VERDICTS_BLOCK=1) to opt model-judged
                        findings INTO blocking like a deterministic one.
-    --enforce-standing Let each rule's measured precision decide whether it
-                       blocks (ADR-021): a proven rule (Wilson lower bound
-                       >= 0.95) blocks, 0.80 to 0.95 is a warning, below
-                       that is reported as not checked. A rule without judged
-                       findings is advisory ("unproven — advisory until
-                       measured"), never blocking: no grace period. Hosted scans enforce
-                       by default; or set gate.enforceStanding, or
-                       GATETEST_ENFORCE_STANDING=1 (=0 forces it off).
+    --enforce-standing Enforce rule standing (default on for CLI and hosted
+                       scans, ADR-021 Stage 2): proven rules (lower bound
+                       >= 0.95) block, 0.80..0.95 warns, below 0.80 is not
+                       checked; unproven rules stay advisory (no grace).
+    --no-enforce-standing
+                       Opt out of CLI rule-standing enforcement (prints a loud
+                       notice; also gate.enforceStanding: false or GATETEST_ENFORCE_STANDING=0).
     --sovereign        Sovereign appliance mode: activates strict rule-standing
                        enforcement (zero unproven rules may block), air-gapped
                        offline mode (--offline), and telemetry suppression in
@@ -998,8 +997,9 @@ async function main() {
     // The Fifty, move 14 — CLI flag wins; config key / env var are read
     // inside GateTestRunner's constructor when this is absent.
     ...(args.modelVerdictsBlock === true ? { modelVerdictsBlock: true } : {}),
-    // ADR-021 Stage 1 — the flag wins; config key / env are read in the runner.
-    ...(args.enforceStanding === true ? { enforceStanding: true } : {}),
+    // ADR-021 Stage 2 (KI 242): plain CLI enforces rule standing by default; --no-enforce-standing opts out.
+    cli: true,
+    ...(args.enforceStanding === true ? { enforceStanding: true } : (args.noEnforceStanding === true ? { enforceStanding: false } : {})),
     // Sovereign appliance posture — strict standing (zero unproven blocking).
     ...(args.sovereign === true ? { sovereign: true } : {}),
     ...(args.baseline ? { captureBaseline: true } : {}),

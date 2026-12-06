@@ -187,8 +187,10 @@ describe('every CI template runs, line by line, against a fixture project', { sk
 
   it('control: the same security line fails when the project holds a live-shaped credential', () => {
     const planted = path.join(work, 'src', 'aws.js');
-    // Assembled at runtime so this test file holds no credential-shaped literal.
-    const key = ['AKIA', 'Q7WZ3N5T2KXB4M8P'].join('');
+    // Assembled at runtime with valid provider checksum so this test file holds no credential-shaped literal.
+    const { crc32, base62x6 } = require('../../src/core/live-credential-format');
+    const ghBody = 'q7Wz3n5T2kXb4M8p9C1v6R0y8L4jFh';
+    const key = `ghp_${ghBody}${base62x6(crc32(ghBody))}`;
     fs.writeFileSync(planted, `'use strict';\n\nmodule.exports = { accessKeyId: '${key}' };\n`);
     try {
       const r = runLine(work, SCANS.security);
