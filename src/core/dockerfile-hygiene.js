@@ -24,7 +24,7 @@ const NPM_VALUE_FLAGS = new Set([
 
 function hasCacheMountFor(inst, targetRe) {
   return Boolean(inst && Array.isArray(inst.flags) && inst.flags.some((f) =>
-    f.name === 'mount' && typeof f.value === 'string' && /(?:^|,)type=cache(?:,|$)/.test(f.value) && targetRe.test(f.value)));
+    f && f.name === 'mount' && typeof f.value === 'string' && /(?:^|,)type=cache(?:,|$)/i.test(f.value) && targetRe.test(f.value)));
 }
 
 function shellCommentStart(rawLine, maskedLine) {

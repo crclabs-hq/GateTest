@@ -314,13 +314,16 @@ class DockerfileModule extends BaseModule {
 
     // pip install without --no-cache-dir (skip discarded builder stages, BuildKit cache mounts, PIP_NO_CACHE_DIR env, inline/script purge, uv --no-cache)
     const lastPipIdx = segs.reduce((acc, s, idx) => (/\bpip3?\s+install\b/.test(s) ? idx : acc), -1);
-    const pipHasCacheMount = hasCacheMountFor(runInst, /(?:^|,)(?:target|dst|destination)=[^,]*(?:\.cache(?:\/(?:pip|uv))?|\/pip)(?:[,/]|$)/i);
+    const pipHasCacheMount = hasCacheMountFor(runInst, /(?:^|,)(?:target|dst|destination)=[^,]*(?:\.cache(?:\/(?:pip|uv))?|pip)/i);
+    const pipNoCacheEnv = stageCtx.pipNoCacheEnv !== undefined
+      ? stageCtx.pipNoCacheEnv
+      : TRUTHY_ENV_RE.test(String((vars && vars.PIP_NO_CACHE_DIR) || '').trim());
     const pipInlineNoCache = /\bPIP_NO_CACHE_DIR=(?:1|true|yes|on)\b/i.test(line);
     const uvNoCache = /\buv\s+pip\s+install\b/.test(line)
       && (stageCtx.uvNoCacheEnv || /--no-cache\b|\bUV_NO_CACHE=(?:1|true|yes|on)\b/i.test(line));
     const pipCleaned = lastPipIdx >= 0 && (segs.slice(lastPipIdx + 1).some((s) => PIP_CACHE_CLEANUP_RE.test(s))
       || copiedScriptSatisfies(segs, lastPipIdx, stageCtx.copiedScripts, PIP_CACHE_CLEANUP_RE));
-    if (!stageCtx.discardedBuilder && !pipHasCacheMount && !stageCtx.pipNoCacheEnv && !pipInlineNoCache && !uvNoCache
+    if (!stageCtx.discardedBuilder && !pipHasCacheMount && !pipNoCacheEnv && !pipInlineNoCache && !uvNoCache
       && lastPipIdx >= 0 && !/--no-cache(?:-dir)?\b/.test(line) && !pipCleaned) {
       result.addCheck(`dockerfile:pip-cache:${rel}:${startLine}`, false, {
         severity: 'info',

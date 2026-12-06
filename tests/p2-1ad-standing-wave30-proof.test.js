@@ -151,4 +151,23 @@ describe('P2.1ad Wave 30 — Container & CI standing expansion + Dockerfile FP f
       ["apt-get install -y 'pkg;foo'", 'rm -rf /var/lib/apt/lists/*'],
     );
   });
+
+  it('preserves PR #11197 parity: case-insensitive type=CACHE mounts, /tmp/pip-cache target, and direct _checkRun vars/flags fallback', async () => {
+    const aptUpper = await scanDockerfile('FROM debian:12-slim\nRUN --mount=type=CACHE,target=/var/lib/apt/lists apt-get update && apt-get install -y curl\nUSER app\n');
+    const pipUpper = await scanDockerfile('FROM python:3.12-slim\nRUN --mount=type=CACHE,target=/root/.cache/pip pip install requests\nUSER app\n');
+    const pipTmp = await scanDockerfile('FROM python:3.12-slim\nRUN --mount=type=cache,target=/tmp/pip-cache pip install requests\nUSER app\n');
+    const unrelated = await scanDockerfile('FROM python:3.12-slim\nRUN --mount=type=CACHE,target=/tmp/other-cache pip install requests\nUSER app\n');
+    assert.equal(aptUpper.includes('dockerfile:apt-no-cleanup'), false);
+    assert.equal(pipUpper.includes('dockerfile:pip-cache'), false);
+    assert.equal(pipTmp.includes('dockerfile:pip-cache'), false);
+    assert.equal(unrelated.includes('dockerfile:pip-cache'), true);
+
+    const mod = new DockerfileModule();
+    const quietChecks = [];
+    mod._checkRun('pip install requests', 'Dockerfile', 2, [], { addCheck(name, passed, d = {}) { quietChecks.push({ name, passed, ...d }); } }, { PIP_NO_CACHE_DIR: '1' }, [null]);
+    assert.equal(quietChecks.filter((c) => !c.passed).map((c) => ruleIdentity(c)).includes('dockerfile:pip-cache'), false);
+    const loudChecks = [];
+    mod._checkRun('pip install requests', 'Dockerfile', 2, [], { addCheck(name, passed, d = {}) { loudChecks.push({ name, passed, ...d }); } }, {}, [null]);
+    assert.equal(loudChecks.filter((c) => !c.passed).map((c) => ruleIdentity(c)).includes('dockerfile:pip-cache'), true);
+  });
 });
