@@ -2,8 +2,8 @@
 
 const fs = require('fs');
 const path = require('path');
-const { stripShellLiterals, literalKindAt } = require('./source-strip');
-const { extractWorkflowTestReferences } = require('./heavy-test-coverage-audit');
+const { stripShellLiterals, literalKindAt } = require('../../src/core/source-strip');
+const { extractWorkflowTestReferences } = require('../../src/core/heavy-test-coverage-audit');
 
 const HEAVY_PREFIX = 'tests/heavy/';
 const HEAVY_GLOB = 'tests/heavy/*.test.js';

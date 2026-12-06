@@ -7,7 +7,7 @@ const path = require('node:path');
 
 const { makeTempDir } = require('./helpers/tmp-dir');
 const { auditHeavyTestCoverage, auditRepoHeavyTestCoverage } = require('../src/core/heavy-test-coverage-audit');
-const { auditHeavyNightlyWorkflow, auditRepoHeavyNightlyWorkflow } = require('../src/core/heavy-nightly-workflow-audit');
+const { auditHeavyNightlyWorkflow, auditRepoHeavyNightlyWorkflow } = require('../scripts/ci/heavy-nightly-workflow-audit');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const liveCoverage = auditRepoHeavyTestCoverage(REPO_ROOT);
