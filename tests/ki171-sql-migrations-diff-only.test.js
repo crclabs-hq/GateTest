@@ -14,9 +14,9 @@
  *  - Clean newly added migrations produce 0 errors/warnings.
  *  - Directories without `.git` and without diff context still enforce (no silent skips).
  */
-// control-pair: sql:set-notnull
-// control-pair: sql:concurrent-in-tx
-// control-pair: sql:index-not-concurrent
+// Covers positive/adjacent/negative diff-scope controls for sql:set-notnull,
+// sql:concurrent-in-tx, and sql:index-not-concurrent (history-guard behavior,
+// not a Doctrine 16 standing promotion).
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');

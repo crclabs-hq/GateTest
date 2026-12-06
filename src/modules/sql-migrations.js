@@ -299,32 +299,32 @@ class SqlMigrationsModule extends BaseModule {
     for (const node of ddlAst.nodes) {
       if (node.type === 'CreateIndex') {
         if (node.concurrently && node.inTransaction) {
-          issues += this._recordFinding(result, 'concurrent-in-tx', rel, node.line, {
+          issues += this._recordFinding(result, `sql:concurrent-in-tx:${rel}:${node.line}`, rel, node.line, {
             severity: 'error',
             message: `\`CREATE INDEX CONCURRENTLY\` inside a transaction (opened at line ${node.transactionStartLine}) — Postgres will refuse to run this`,
             suggestion: 'Run CONCURRENTLY statements outside any BEGIN/COMMIT. In Rails use `disable_ddl_transaction!`.',
           });
         } else if (!node.concurrently) {
-          issues += this._recordFinding(result, 'index-not-concurrent', rel, node.line, {
+          issues += this._recordFinding(result, `sql:index-not-concurrent:${rel}:${node.line}`, rel, node.line, {
             severity: 'warning',
             message: '`CREATE INDEX` without CONCURRENTLY — blocks writes to the table while the index builds',
             suggestion: 'Use `CREATE INDEX CONCURRENTLY` (Postgres). OK to omit only when the table was created in the same migration.',
           });
         }
       } else if (node.type === 'AlterRename') {
-        issues += this._recordFinding(result, 'rename', rel, node.line, {
+        issues += this._recordFinding(result, `sql:rename:${rel}:${node.line}`, rel, node.line, {
           severity: 'warning',
           message: '`RENAME` during a rolling deploy — old app pods still referencing the old name will error',
           suggestion: 'Add the new column/table, dual-write, cut over reads, drop the old — spread across multiple deploys.',
         });
       } else if (node.type === 'AlterColumnType') {
-        issues += this._recordFinding(result, 'alter-type', rel, node.line, {
+        issues += this._recordFinding(result, `sql:alter-type:${rel}:${node.line}`, rel, node.line, {
           severity: 'warning',
           message: '`ALTER COLUMN ... TYPE` — on most type changes Postgres rewrites the whole table under an ACCESS EXCLUSIVE lock',
           suggestion: 'Add a new column with the target type, backfill in batches, swap reads/writes, drop the old column.',
         });
       } else if (node.type === 'AddConstraint' && node.validatesExistingRows) {
-        issues += this._recordFinding(result, 'add-constraint-validates', rel, node.line, {
+        issues += this._recordFinding(result, `sql:add-constraint-validates:${rel}:${node.line}`, rel, node.line, {
           severity: 'warning',
           message: '`ADD CONSTRAINT` without `NOT VALID` — blocks the table while validating every existing row',
           suggestion: 'Add with `NOT VALID`, then `ALTER TABLE ... VALIDATE CONSTRAINT` in a separate migration.',
@@ -353,7 +353,7 @@ class SqlMigrationsModule extends BaseModule {
     }
     for (const di of an.dropIndexes) {
       if (di.excused || /\bCONCURRENTLY\b/i.test(lineText[di.line - 1] || '')) continue;
-      issues += this._recordFinding(result, 'drop-index-not-concurrent', rel, di.line, {
+      issues += this._recordFinding(result, `sql:drop-index-not-concurrent:${rel}:${di.line}`, rel, di.line, {
         severity: 'warning',
         message: '`DROP INDEX` without CONCURRENTLY — takes an ACCESS EXCLUSIVE lock',
         suggestion: 'Use `DROP INDEX CONCURRENTLY` (Postgres) so queries keep running during the drop.',
@@ -367,7 +367,7 @@ class SqlMigrationsModule extends BaseModule {
     if (rebuiltTables.has(droppedTable)) {
       // SQLite's documented table-rebuild idiom (lang_altertable.html §7): CREATE __new_X, copy the data
       // in, DROP TABLE X, RENAME __new_X TO X. The data survived via the copy, so this DROP is not a loss.
-      return this._recordFinding(result, 'drop-table-rebuild', rel, ev.line, {
+      return this._recordFinding(result, `sql:drop-table-rebuild:${rel}:${ev.line}`, rel, ev.line, {
         severity: 'info',
         message: `\`DROP TABLE ${droppedTable}\` — part of the SQLite table-rebuild idiom (CREATE __new_${droppedTable}, copy, DROP, RENAME back); not data loss since the rows were copied first`,
         suggestion: 'No action needed — this is the documented ALTER TABLE workaround, not a destructive drop.',
@@ -376,7 +376,7 @@ class SqlMigrationsModule extends BaseModule {
     const dropSchema = ev.name.parts && ev.name.parts.length > 1 ? ev.name.parts[0].toLowerCase() : '';
     const tempSchemaOk = !dropSchema || dropSchema === 'pg_temp' || dropSchema === 'temp';
     if (tempSchemaOk && tempTables.has(droppedTable) && (tempTables.get(droppedTable) < ev.line || ev.ifExists)) {
-      return this._recordFinding(result, 'drop-table-ephemeral', rel, ev.line, {
+      return this._recordFinding(result, `sql:drop-table-ephemeral:${rel}:${ev.line}`, rel, ev.line, {
         severity: 'info',
         message: `\`DROP TABLE ${droppedTable}\` — drops a TEMPORARY table defined in this same migration; no persistent data loss`,
         suggestion: 'No action needed — session-scoped temp tables defined in the same migration are safe to clean up or reset.',
@@ -385,7 +385,7 @@ class SqlMigrationsModule extends BaseModule {
     if (/^(?:tmp_|temp_|_temp|staging_|_staging)|(?:_tmp|_temp|_staging)$/i.test(droppedTable)) {
       // An ephemeral/staging-named table is lower risk than a real table, but still a real DROP outside
       // any rebuild idiom, so it stays visible at a reduced severity rather than excused outright.
-      return this._recordFinding(result, 'drop-table-ephemeral', rel, ev.line, {
+      return this._recordFinding(result, `sql:drop-table-ephemeral:${rel}:${ev.line}`, rel, ev.line, {
         severity: 'warning',
         message: `\`DROP TABLE ${droppedTable}\` — name matches an ephemeral/staging convention, lower risk than dropping a real table, but confirm it is not the last copy of its data`,
         suggestion: 'If this table only ever holds transient data for this migration, no action needed. If it can hold real data, rename the convention or add a rebuild-idiom copy step.',
@@ -396,11 +396,12 @@ class SqlMigrationsModule extends BaseModule {
 
   // A destructive finding: reported on a new migration, one grouped advisory note on applied history.
   _destructive(result, rule, rel, line, details) {
-    return this._recordFinding(result, rule, rel, line, details);
+    return this._recordFinding(result, `sql:${rule}:${rel}:${line}`, rel, line, details);
   }
 
   // Unified migration-finding gate: full severity on new/changed migrations; zero errors/warnings on proven applied history.
-  _recordFinding(result, rule, rel, line, details) {
+  _recordFinding(result, name, rel, line, details) {
+    const rule = name.split(':')[1];
     if (!this._newness.isNew(rel)) {
       if (HISTORY_RULES.has(rule) || details.severity === 'error' || details.severity === 'warning') {
         this._history.add(rule, rel);
@@ -410,7 +411,7 @@ class SqlMigrationsModule extends BaseModule {
     if (this._newness.kind === 'unproven' && (HISTORY_RULES.has(rule) || details.severity === 'error')) {
       this._history.enforced();
     }
-    return this._flag(result, `sql:${rule}:${rel}:${line}`, { ...details, file: rel, line });
+    return this._flag(result, name, { ...details, file: rel, line });
   }
 
   _flag(result, name, details) {
