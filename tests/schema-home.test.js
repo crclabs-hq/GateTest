@@ -73,7 +73,7 @@ describe('the real tree', () => {
     assert.deepEqual([...DDL_ALLOW_LIST], [...DDL_ALLOW_LIST].sort());
     assert.equal(new Set(DDL_ALLOW_LIST).size, DDL_ALLOW_LIST.length);
     assert.deepEqual(DDL_ALLOW_LIST.filter((f) => NOT_DDL.includes(f)), []);
-    assert.equal(DDL_ALLOW_LIST.length, 3, 'size changed: update this number in the same commit that shrinks the list');
+    assert.equal(DDL_ALLOW_LIST.length, 2, 'size changed: update this number in the same commit that shrinks the list');
   });
 
   it('no allow-listed statement is built by interpolation (the extractor could not read it)', () => {

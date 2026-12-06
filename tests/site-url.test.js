@@ -251,7 +251,6 @@ describe('site-url — no new hardcoded domains', () => {
     'website/app/lib/architecture-annotator.js',
     'website/app/lib/ciso-report-generator.js',
     'website/app/lib/cross-finding-correlator.js',
-    'website/app/lib/dependency-upgrade-patcher.js',
     'website/app/lib/digest-mailer.js',
     'website/app/lib/executive-summary.js',
     'website/app/lib/nuclear-diagnoser.js',
