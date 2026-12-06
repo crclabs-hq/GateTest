@@ -6,7 +6,7 @@
  * Single source of truth for pausing and resuming scan_queue claiming without
  * dropping jobs or faking an idle/pass state. State is stored in `medic_controls`
  * under key `scan_queue_paused` (settable via the audited `queue.pause` console
- * action) and can also be forced immediately via `GATETEST_SCAN_QUEUE_PAUSED`.
+ * action) and can also be forced immediately via `GATETEST_QUEUE_PAUSED`.
  */
 
 const QUEUE_PAUSED_CONTROL_KEY = 'scan_queue_paused';
@@ -31,7 +31,7 @@ function isQueuePausedValue(value) {
  */
 function isQueuePausedByEnv(env = process.env) {
   // opt-out-switch: emergency scan-queue kill switch (KI 129); queue runs unpaused by default
-  const raw = env && env.GATETEST_SCAN_QUEUE_PAUSED;
+  const raw = env && env.GATETEST_QUEUE_PAUSED;
   return isQueuePausedValue(raw);
 }
 
@@ -60,7 +60,7 @@ async function readScanQueuePauseState(sql, env = process.env) {
       checked: true,
       paused: true,
       source: 'env',
-      value: String(env.GATETEST_SCAN_QUEUE_PAUSED).trim(),
+      value: String(env.GATETEST_QUEUE_PAUSED).trim(),
       updatedAt: null,
       reason: QUEUE_PAUSED_REASON,
     };

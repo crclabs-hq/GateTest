@@ -142,9 +142,10 @@ export async function GET() {
       // child heap and concurrency, whether the configured budget holds (true, false, not_checked) and whether the unit file
       // with the expected limits is applied (unitApplied). Never throws.
       memory: readMemoryBudget(),
-      database: { oldestTransaction, queueVacuum },
+      database: { oldestTransaction },
       schema,
       consoleSchema,
+      queueVacuum,
     },
     {
       headers: {

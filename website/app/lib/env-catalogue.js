@@ -95,7 +95,7 @@ const OPTIONAL = [
   "SENTRY_AUTH_TOKEN", "DATADOG_API_KEY", "ROLLBAR_READ_TOKEN",
   "GATETEST_FIX_MODEL", "CONTINUOUS_AI_BUDGET_USD",
   "GATETEST_HOSTED_PARALLEL", "GATETEST_DB_DRIVER", "GATETEST_DB_POOL_MAX", "GATETEST_DB_CONNECT_TIMEOUT_MS", "GATETEST_DB_IDLE_TIMEOUT_MS", "GATETEST_DB_STATEMENT_TIMEOUT_MS",
-  "GATETEST_SCAN_CONCURRENCY", "GATETEST_SCAN_QUEUE_PAUSED", "GATETEST_ENGINE_WORKER_HEAP_MB",
+  "GATETEST_SCAN_CONCURRENCY", "GATETEST_QUEUE_PAUSED", "GATETEST_ENGINE_WORKER_HEAP_MB",
   // Added 2026-09-30 by the catalogue drift test: credentials the web app
   // already reads that no list named, so the secrets panel could not show them.
   "GITHUB_WEBHOOK_SECRET", "GITHUB_MARKETPLACE_WEBHOOK_SECRET",
@@ -227,7 +227,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_SECRETS_MASTER_KEY_NEXT", why: "only during a master-key rotation: new writes use it, reads accept both (docs/ops/secrets-panel.md)" },
   { name: "GATETEST_TRUSTED_PROXY_HOPS", why: "how many proxies WE run in front of the app (lib/client-ip.js) — the client IP for every rate limit and the admin lockout is that many entries from the RIGHT of the forwarded-for chain; unset means 1 (the box's front door, Caddy, alone; Cloudflare DNS-only). Accepted 1-16; 0 or anything else is refused (warning) and 1 is used. Set 2 only if a second proxy of ours (a gateway in front of Caddy, or Cloudflare proxying) appends too" },
   { name: "GATETEST_TRUSTED_PROXY_CIDRS", why: "alternative to the hop count: comma list of our proxies' addresses/CIDRs (e.g. a CDN's published ranges); the forwarded-for chain is walked from the right past them. When set it replaces GATETEST_TRUSTED_PROXY_HOPS; unset uses the hop count" },
-  { name: "GATETEST_SCAN_QUEUE_PAUSED", why: "emergency scan-queue kill switch (KI 129, website/app/lib/scan-queue-pause.js) — unset or 0 lets workers claim normally (subject to the database scan_queue_paused control); 1/true/on/paused pauses claiming immediately with not checked: paused and never drops queued jobs" },
+  { name: "GATETEST_QUEUE_PAUSED", why: "emergency scan-queue kill switch (KI 129, website/app/lib/scan-queue-pause.js) — unset or 0 lets workers claim normally (subject to the database scan_queue_paused control); 1/true/on/paused pauses claiming immediately with not checked: paused and never drops queued jobs" },
 ];
 const OPTIONAL_WHY = Object.freeze(Object.fromEntries(OPTIONAL_WHY_LIST.map((v) => [v.name, v.why])));
 

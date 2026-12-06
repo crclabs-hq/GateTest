@@ -143,8 +143,8 @@ describe('KI 129 Mission Control queue.pause action & registry compliance', () =
   });
 });
 
-describe('GT-F.121 /api/platform-status wires database.queueVacuum honestly', () => {
-  it('returns database.queueVacuum PASSED when telemetry is readable and NOT CHECKED when DB is unavailable', async () => {
+describe('GT-F.121 /api/platform-status wires queueVacuum honestly', () => {
+  it('returns queueVacuum PASSED when telemetry is readable and NOT CHECKED when DB is unavailable', async () => {
     const loadRoute = (dbImpl) => loadTsRoute('app/api/platform-status/route.ts', {
       'next/server': { NextResponse: { json: (body, init) => ({ body, init }) } },
       '../../../../src/core/deploy-lag': { readDeployLag: async () => ({ state: 'ok', live: 'a'.repeat(40), main: 'a'.repeat(40), behind_minutes: 0 }) },
@@ -172,13 +172,13 @@ describe('GT-F.121 /api/platform-status wires database.queueVacuum honestly', ()
     };
 
     const okRes = await loadRoute(() => healthySql);
-    assert.equal(okRes.body.database.queueVacuum.checked, true);
-    assert.equal(okRes.body.database.queueVacuum.status, 'PASSED');
-    assert.equal(okRes.body.database.queueVacuum.archival.finishedCount, 12);
+    assert.equal(okRes.body.queueVacuum.checked, true);
+    assert.equal(okRes.body.queueVacuum.status, 'PASSED');
+    assert.equal(okRes.body.queueVacuum.archival.finishedCount, 12);
 
     const noDbRes = await loadRoute(() => null);
-    assert.equal(noDbRes.body.database.queueVacuum.checked, false);
-    assert.equal(noDbRes.body.database.queueVacuum.status, 'NOT CHECKED');
+    assert.equal(noDbRes.body.queueVacuum.checked, false);
+    assert.equal(noDbRes.body.queueVacuum.status, 'NOT CHECKED');
   });
 });
 
@@ -406,12 +406,12 @@ pgSuite('Bundle F-Queue real PostgreSQL 16 verification (GT-F.121, GT-S.22, GT-S
 
     // Unpause control: claiming resumes and drains queued jobs
     await queuePause.setScanQueuePaused(sql, false);
-    const envPaused = await store.claimNextJobOutcome(sql, { concurrency: 2, env: { GATETEST_SCAN_QUEUE_PAUSED: '1' } });
+    const envPaused = await store.claimNextJobOutcome(sql, { concurrency: 2, env: { GATETEST_QUEUE_PAUSED: '1' } });
     assert.equal(envPaused.job, null);
     assert.equal(envPaused.deferred, 'paused');
     assert.equal(envPaused.reason, 'not checked: paused');
 
-    const claimed = await store.claimNextJobOutcome(sql, { concurrency: 2, env: { GATETEST_SCAN_QUEUE_PAUSED: '0' } });
+    const claimed = await store.claimNextJobOutcome(sql, { concurrency: 2, env: { GATETEST_QUEUE_PAUSED: '0' } });
     assert.ok(claimed.job);
     assert.equal(claimed.job.event_id, 'p-1');
   });
