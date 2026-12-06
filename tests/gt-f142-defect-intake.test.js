@@ -186,4 +186,25 @@ describe('[GT-F.142] defect-intake MCP tool core', () => {
     const errRes = await handleDefectIntake(sampleReport(), { bridge: failingBridge, token: 'tok' });
     assert.deepEqual([errRes.ok, errRes.checked, errRes.status, errRes.reason], [false, false, 'not_checked', 'bridge_error']);
   });
+
+  it('PRODUCTION WIRING CONTROL 5: bin/gatetest-mcp.mjs registers and dispatches report_defect + Merjax HTTP bridge works', async () => {
+    const mcp = await import('../bin/gatetest-mcp.mjs');
+    const tool = mcp.TOOLS.find((t) => t.name === 'report_defect');
+    assert.ok(tool, 'report_defect must be registered in bin/gatetest-mcp.mjs TOOLS');
+    assert.deepEqual(tool.inputSchema.required, ['module', 'rule', 'reproduction', 'expected', 'actual']);
+
+    const bridge = makeMemoryBridge();
+    const okRes = await mcp.handleReportDefect(sampleReport(), { bridge, token: 'test-token', now: () => BASE_TIME });
+    assert.equal(okRes.isError, undefined);
+    const parsedOk = JSON.parse(okRes.content[0].text);
+    assert.deepEqual([parsedOk.ok, parsedOk.action, parsedOk.issueNumber], [true, 'created', 101]);
+
+    const noCredRes = await mcp.handleReportDefect(sampleReport(), { bridge, token: '', env: {} });
+    assert.equal(noCredRes.isError, undefined);
+    assert.equal(JSON.parse(noCredRes.content[0].text).status, 'not_checked');
+
+    const badRes = await mcp.handleReportDefect({ module: 'security' }, { bridge, token: 'test-token' });
+    assert.equal(badRes.isError, true);
+    assert.equal(JSON.parse(badRes.content[0].text).reason, 'validation_failed');
+  });
 });

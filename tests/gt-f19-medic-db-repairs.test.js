@@ -185,3 +185,55 @@ describe('GT-F.19 medic Rung (b) bounded DB repair actions', () => {
     assert.equal(unreadable.reason, 'unreadable_result');
   });
 });
+
+describe('GT-F.19 production wiring into website/app/lib/medic/repair-registry.js', () => {
+  const { REPAIR_ACTIONS, actionsForCase, executeBoundedDbRepair } = require('../website/app/lib/medic/repair-registry');
+
+  it('registers all 3 allow-listed Rung (b) actions and wires worker:liveness + queue:drain decision table', () => {
+    for (const id of ['reclaim-expired-scan-slots', 'dead-letter-exhausted-scans', 'prune-expired-admin-sessions']) {
+      assert.equal(REPAIR_ACTIONS[id].id, id);
+      assert.equal(typeof REPAIR_ACTIONS[id].execute, 'function');
+    }
+    assert.deepEqual(actionsForCase('worker:liveness'), ['rerun-probe', 'reclaim-expired-scan-slots', 'escalate']);
+    assert.deepEqual(actionsForCase('queue:drain'), ['rerun-probe', 'dead-letter-exhausted-scans', 'escalate']);
+  });
+
+  it('Control pair: live bounded repair re-probes to pass; over-bound, unlisted, cooldown, and missing .query fail closed', async () => {
+    const db = createSlotDb(6, 1);
+    const cooldownState = createCooldownState();
+    let reprobed = 0;
+    const ok = await REPAIR_ACTIONS['reclaim-expired-scan-slots'].execute(
+      { sql: db.sql, now: new Date(NOW), dbRepairCooldownState: cooldownState },
+      { caseId: 'worker:liveness', maxRows: 10, runProbe: async () => { reprobed += 1; return { status: 'pass', reason: 'cleared' }; } },
+    );
+    assert.equal(ok.status, 'done');
+    assert.equal(ok.detail.affectedRows, 6);
+    assert.equal(ok.verdict.status, 'pass');
+    assert.equal(reprobed, 1);
+
+    const cooled = await REPAIR_ACTIONS['reclaim-expired-scan-slots'].execute(
+      { sql: db.sql, now: new Date(NOW + 10_000), dbRepairCooldownState: cooldownState },
+      { caseId: 'worker:liveness', maxRows: 10 },
+    );
+    assert.equal(cooled.status, 'skipped');
+    assert.equal(cooled.detail.reason, 'cooldown_active');
+
+    const over = await REPAIR_ACTIONS['reclaim-expired-scan-slots'].execute(
+      { sql: db.sql, now: new Date(NOW + 400_000), dbRepairCooldownState: cooldownState },
+      { caseId: 'worker:liveness', maxRows: 51 },
+    );
+    assert.equal(over.status, 'failed');
+    assert.equal(over.detail.reason, 'bound_exceeded');
+
+    const unlisted = await executeBoundedDbRepair('drop_table', 'drop-table', { sql: db.sql, now: new Date(NOW) }, {});
+    assert.equal(unlisted.status, 'failed');
+    assert.equal(unlisted.detail.reason, 'unlisted_action');
+
+    const noQuery = await REPAIR_ACTIONS['prune-expired-admin-sessions'].execute(
+      { sql: async () => [], now: new Date(NOW) },
+      { caseId: 'platform:readiness' },
+    );
+    assert.equal(noQuery.status, 'failed');
+    assert.equal(noQuery.detail.reason, 'sql_unavailable');
+  });
+});

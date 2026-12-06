@@ -247,6 +247,64 @@ async function handleDefectIntake(input, deps = {}) {
   }
 }
 
+const DEFAULT_MERJAX_BASE_URL = 'https://merjax.com';
+
+function createMerjaxDefectBridge({ baseUrl = DEFAULT_MERJAX_BASE_URL, fetchImpl = globalThis.fetch } = {}) {
+  const base = String(baseUrl || DEFAULT_MERJAX_BASE_URL).replace(/\/+$/, '');
+  async function requestJson(method, pathname, { token, body } = {}) {
+    if (typeof fetchImpl !== 'function') throw new Error('fetch is unavailable');
+    const res = await fetchImpl(`${base}${pathname}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(15000),
+    });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+    if (!res.ok) throw new Error(`Merjax API HTTP ${res.status}`);
+    return data;
+  }
+  return {
+    async listIssues(owner, repo, { state = 'open', labels = [], token } = {}) {
+      const qs = new URLSearchParams({ state, ...(labels.length ? { labels: labels.join(',') } : {}) });
+      const data = await requestJson('GET', `/api/v3/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues?${qs}`, { token });
+      return Array.isArray(data) ? data : (data && Array.isArray(data.issues) ? data.issues : []);
+    },
+    async createIssue(owner, repo, payload, { token } = {}) {
+      return requestJson('POST', `/api/v3/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues`, {
+        token,
+        body: { title: payload.title, body: payload.body, labels: payload.labels },
+      });
+    },
+    async addIssueComment(owner, repo, issueNumber, body, { token } = {}) {
+      return requestJson('POST', `/api/v3/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${issueNumber}/comments`, {
+        token,
+        body: { body },
+      });
+    },
+  };
+}
+
+async function dispatchDefectIntakeTool(args, options = {}) {
+  const env = options.env || process.env;
+  const token = options.token !== undefined
+    ? options.token
+    : String(env.MERJAX_API_TOKEN || env.GATETEST_DEFECT_TOKEN || '').trim();
+  const fetchImpl = options.fetchImpl || globalThis.fetch;
+  const bridge = options.bridge || (typeof fetchImpl === 'function'
+    ? createMerjaxDefectBridge({ baseUrl: options.baseUrl || env.MERJAX_BASE_URL || DEFAULT_MERJAX_BASE_URL, fetchImpl })
+    : null);
+  const result = await handleDefectIntake(args, {
+    bridge, token, now: options.now, repo: options.repo, dedupeWindowDays: options.dedupeWindowDays,
+  });
+  return toMcpToolResult(result);
+}
+
 function toMcpToolResult(result) {
   return {
     content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
@@ -258,4 +316,5 @@ module.exports = {
   DEFAULT_DEFECT_REPO, DEFAULT_DEDUPE_WINDOW_DAYS, MAX_PAYLOAD_BYTES, DEFECT_INTAKE_TOOL_SPEC,
   detectSecretKind, validateDefectReport, defectFingerprint, fingerprintMarker,
   formatIssueTitle, formatIssueBody, formatRepeatComment, handleDefectIntake, toMcpToolResult,
+  createMerjaxDefectBridge, dispatchDefectIntakeTool,
 };
