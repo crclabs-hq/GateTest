@@ -34,7 +34,7 @@ function extractClientApiCallsFromText(raw, filePath) {
       if (raw[i] === q) { close = i; break; }
     }
     const apiPath = close > open ? normalizeApiPath(raw.slice(open + 1, close), q) : null;
-    if (apiPath) out.push({ file: filePath, line: raw.slice(0, m.index).split('\n').length, path: apiPath });
+    if (apiPath) out.push({ file: filePath, line: raw.slice(0, m.index).split(/\r?\n/).length, path: apiPath });
   }
   return out;
 }

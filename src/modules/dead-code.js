@@ -304,7 +304,7 @@ class DeadCodeModule extends BaseModule {
         if (!PRELOAD_ALLOWLIST_NAME_RE.test(name)) continue;
         const uses = masked.match(new RegExp(`(?<![\\w$.])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w$])`, 'g')) || [];
         if (uses.length > 1) continue;
-        const line = masked.slice(0, m.index).split('\n').length;
+        const line = masked.slice(0, m.index).split(/\r?\n/).length;
         issues += this._flag(result, `dead-code:unused-preload-allowlist:${rel}:${line}:${name}`, {
           severity: 'warning', file: rel, line, symbol: name,
           message: `\`${name}\` at ${rel}:${line} declares a preload allow-list that is never referenced — wire it up or delete the dead list`,

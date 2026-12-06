@@ -7,14 +7,17 @@ const { safeReadTextFile } = require('./module-file-guard');
 let cachedTs;
 function loadTs() {
   if (cachedTs !== undefined) return cachedTs;
-  for (const m of ['typescript', path.join(__dirname, '..', '..', 'website', 'node_modules', 'typescript')]) {
-    try {
-      return (cachedTs = require(m));
-    } catch (err) {
-      if (err && err.code !== 'MODULE_NOT_FOUND') return (cachedTs = null);
-    }
+  try {
+    return (cachedTs = require('typescript'));
+  } catch (err) {
+    if (err && err.code !== 'MODULE_NOT_FOUND') return (cachedTs = null);
   }
-  return (cachedTs = null);
+  try {
+    return (cachedTs = require('../../website/node_modules/typescript'));
+  } catch (err) {
+    if (err && err.code !== 'MODULE_NOT_FOUND') return (cachedTs = null);
+    return (cachedTs = null);
+  }
 }
 
 const STRING_DIAGS = new Set([1002, 1160]);
