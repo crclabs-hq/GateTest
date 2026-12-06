@@ -1,5 +1,8 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
+
 const STATUS = Object.freeze({
   PASSED: 'PASSED',
   BLOCKED: 'BLOCKED',
@@ -198,18 +201,103 @@ function auditPackedTarballEntries(filePaths, options = {}) {
   return { status, violations, compiledCount, totalFiles };
 }
 
+function collectRuntimeDepLicenses(pkgDir) {
+  if (typeof pkgDir !== 'string' || !pkgDir.trim()) {
+    return { source: 'unreadable', deps: null };
+  }
+  const root = path.resolve(pkgDir);
+  let pkg;
+  try {
+    pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  } catch {
+    return { source: 'unreadable', deps: null }; // error-ok: missing/unreadable package.json -> honest NOT CHECKED
+  }
+  const declaredDeps = pkg && pkg.dependencies && typeof pkg.dependencies === 'object'
+    ? Object.keys(pkg.dependencies)
+    : [];
+  const lockPath = path.join(root, 'package-lock.json');
+  if (fs.existsSync(lockPath)) {
+    try {
+      const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+      if (lock && lock.packages && typeof lock.packages === 'object') {
+        const deps = [];
+        for (const [pkgPath, meta] of Object.entries(lock.packages)) {
+          if (!pkgPath || !meta || typeof meta !== 'object' || meta.dev) continue;
+          const name = pkgPath.replace(/^.*node_modules\//, '');
+          deps.push({ name, license: typeof meta.license === 'string' ? meta.license : null });
+        }
+        return { source: 'package-lock.json', deps };
+      }
+    } catch {
+      return { source: 'unreadable', deps: null }; // error-ok: corrupt lockfile -> honest NOT CHECKED
+    }
+  }
+  if (declaredDeps.length === 0) return { source: 'none', deps: [] };
+  const nodeModulesDir = path.join(root, 'node_modules');
+  if (!fs.existsSync(nodeModulesDir)) return { source: 'unreadable', deps: null };
+  const deps = declaredDeps.map((name) => {
+    try {
+      const meta = JSON.parse(fs.readFileSync(path.join(nodeModulesDir, name, 'package.json'), 'utf8'));
+      return { name, license: typeof meta.license === 'string' ? meta.license : null };
+    } catch {
+      return { name, license: null }; // error-ok: missing dep manifest surfaces as unknownLicenseDeps
+    }
+  });
+  return { source: 'node_modules', deps };
+}
+
+function auditRequiredRuntimeFiles(pkgManifest, filePaths) {
+  if (!pkgManifest || typeof pkgManifest !== 'object' || Array.isArray(pkgManifest) || !Array.isArray(filePaths)) {
+    return { status: STATUS.NOT_CHECKED, missingFiles: [], checkedFiles: [] };
+  }
+  const packed = new Set();
+  for (const entry of filePaths) {
+    const raw = typeof entry === 'string'
+      ? entry
+      : (entry && typeof entry === 'object' && typeof entry.path === 'string' ? entry.path : null);
+    if (raw && raw.trim()) packed.add(normalizeEntryPath(raw));
+  }
+  const required = new Set(['package.json', 'LICENSE', 'README.md']);
+  if (typeof pkgManifest.main === 'string' && pkgManifest.main.trim()) {
+    required.add(normalizeEntryPath(pkgManifest.main));
+  }
+  if (typeof pkgManifest.bin === 'string' && pkgManifest.bin.trim()) {
+    required.add(normalizeEntryPath(pkgManifest.bin));
+  } else if (pkgManifest.bin && typeof pkgManifest.bin === 'object' && !Array.isArray(pkgManifest.bin)) {
+    for (const rel of Object.values(pkgManifest.bin)) {
+      if (typeof rel === 'string' && rel.trim()) required.add(normalizeEntryPath(rel));
+    }
+  }
+  const checkedFiles = [...required].sort();
+  const missingFiles = checkedFiles.filter((f) => !packed.has(f));
+  return {
+    status: missingFiles.length === 0 ? STATUS.PASSED : STATUS.BLOCKED,
+    missingFiles,
+    checkedFiles,
+  };
+}
+
 function auditProprietaryReleaseReadiness(input) {
   const safe = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
   const manifestOpts = safe.allowMpl !== undefined ? { allowMpl: safe.allowMpl } : {};
   const tarballOpts = safe.requireCompiledDir !== undefined ? { requireCompiledDir: safe.requireCompiledDir } : {};
   const manifest = auditProprietaryPackageManifest(safe.pkgManifest, safe.depLicenses, manifestOpts);
   const tarball = auditPackedTarballEntries(safe.tarballFiles, tarballOpts);
-  return { status: combineStatuses([manifest.status, tarball.status]), manifest, tarball };
+  const runtimeFiles = safe.checkRequiredRuntimeFiles === true
+    ? auditRequiredRuntimeFiles(safe.pkgManifest, safe.tarballFiles)
+    : null;
+  const statuses = [manifest.status, tarball.status];
+  if (runtimeFiles) statuses.push(runtimeFiles.status);
+  const out = { status: combineStatuses(statuses), manifest, tarball };
+  if (runtimeFiles) out.runtimeFiles = runtimeFiles;
+  return out;
 }
 
 module.exports = {
   STATUS,
   auditProprietaryPackageManifest,
   auditPackedTarballEntries,
+  auditRequiredRuntimeFiles,
   auditProprietaryReleaseReadiness,
+  collectRuntimeDepLicenses,
 };
