@@ -62,6 +62,7 @@ const {
 } = require('../core/auth-bypass-stmt');
 const { ParseIndex } = require('../core/parse-index');
 const { analyzeAuthBypassAst } = require('../core/ast-auth-bypass');
+const { collectRouterAuthRules, isRouterAuthGuarded, isMountedSubAppSelfGuarded } = require('../core/hono-auth-guard');
 const { lazySessionKeys, paramIdentityFindings } = require('../core/auth-bypass-idor-params');
 const { braceKind } = require('../core/js-brace-kind');
 const {
@@ -426,40 +427,6 @@ function delegatedAuth(content, body, paramName, bodies, seen = new Set(), depth
     if (!resultActedOn(body, m, calleeBody)) continue;
     if (hasAuth(calleeBody)) return true;
     if (delegatedAuth(content, calleeBody, calleeParam || paramName, bodies, seen, depth + 1)) return true;
-  }
-  return false;
-}
-
-/**
- * Router-level protection: `app.use(requireAuth)` / `router.use('/admin',
- * adminOnly)` before a route protects matching routes on the SAME receiver
- * registered after it. Path-scoped middleware (`router.use('/admin', auth)`)
- * only protects routes under that prefix — never sibling routes like `/billing`.
- */
-function routerLevelAuthRules(content) {
-  const rules = [];
-  const re = /\b([A-Za-z_$][\w$]*)\s*\.\s*use\s*\(/g;
-  let m;
-  while ((m = re.exec(content)) !== null) {
-    const args = balancedArgs(content, re.lastIndex - 1);
-    if (!hasAuth(args)) continue;
-    const prefixMatch = /^\s*['"`]([^'"`]*)['"`]\s*,/.exec(args);
-    let prefix = '';
-    if (prefixMatch) {
-      const raw = prefixMatch[1].trim().replace(/\/?\*.*$/, '').replace(/\/+$/, '');
-      prefix = raw && raw !== '/' ? raw : '';
-    }
-    rules.push({ receiver: m[1], prefix, index: m.index });
-  }
-  return rules;
-}
-
-function isRouterAuthGuarded(rules, receiver, routePath, matchIdx) {
-  for (const rule of rules) {
-    if (matchIdx <= rule.index) continue;
-    if (rule.receiver !== receiver) continue;
-    if (!rule.prefix) return true;
-    if (routePath === rule.prefix || routePath.startsWith(`${rule.prefix}/`)) return true;
   }
   return false;
 }
@@ -1171,6 +1138,12 @@ function makeGuardClassifier(projectRoot, files) {
       const body = def ? bodiesOf(def.file, def.text).get(def.name) : undefined;
       return body === undefined ? null : { file: def.file, text: def.text, name: def.name, body };
     };
+    kindOf.resolveImport = (f, c, name) => {
+      const imp = importedFrom(f, c, name);
+      if (!imp) return null;
+      const text = read(imp.target);
+      return text === null ? null : { file: imp.target, text, name: imp.name };
+    };
     const isSyncFrom = (f, text, name, seen = new Set()) => {
       const def = defIn(f, text, name);
       if (!def) return false;
@@ -1778,6 +1751,7 @@ class AuthBypassDetector extends BaseModule {
     this._guardClassifier = makeGuardClassifier(projectRoot, files);
     this._declaredGates = this._readDeclaredGates(config, result);
     const parseIndex = (config && config.parseIndex) || new ParseIndex(projectRoot);
+    this._parseIndex = parseIndex;
     this._appSessionKeys = lazySessionKeys(() => files.filter((f) => JS_EXT_RE.test(f) && !this._isTestPath(repoRelative(projectRoot, f))));
 
     for (const file of files) {
@@ -2201,7 +2175,11 @@ class AuthBypassDetector extends BaseModule {
     // Express / Fastify / Hono / Koa — one registration grammar, one pass
     // (the per-framework regexes used to overlap and list each route 2–3×).
     const routePatterns = [{ re: EXPRESS_ROUTE_RE, framework: 'express' }];
-    const routerAuthRules = routerLevelAuthRules(content);
+    const fileKindOf = this._guardClassifier(file, content);
+    const { ast: routerAst, getAst: getRouterAst, rules: routerAuthRules } = collectRouterAuthRules({
+      file, content, kindOf: fileKindOf, kindOfFor: this._guardClassifier,
+      hasAuth, withoutInertGuards, stripComments, balancedArgs, parseIndex: this._parseIndex,
+    });
     const guardedLoopbackFrom = routerLevelLoopbackOffset(content);
     const seen = new Set();
     // Strings, regex literals and comments blanked to spaces, offsets kept
@@ -2221,6 +2199,11 @@ class AuthBypassDetector extends BaseModule {
         const matchIdx = m.index;
         // Registered after a matching router-level auth middleware on the same receiver → protected.
         if (isRouterAuthGuarded(routerAuthRules, receiver, routePath, matchIdx)) continue;
+        if (method === 'route' && isMountedSubAppSelfGuarded({
+          file, content, ast: routerAst, getAst: getRouterAst, receiver, matchIdx,
+          kindOf: fileKindOf, kindOfFor: this._guardClassifier,
+          hasAuth, withoutInertGuards, stripComments,
+        })) continue;
         const key = `${method}:${routePath}:${matchIdx}`;
         if (seen.has(key)) continue;
         seen.add(key);
