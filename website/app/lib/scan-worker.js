@@ -31,6 +31,7 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shutdown = require('./scan-shutdown');
 const drain = require('./scan-drain'); const { withStopDetail } = require('./scan-stop-detail');
+const { handleMemoryDeferral } = require('./scan-memory-deferral');
 const { recordJobOutcome } = require('./dead-repo-guard');
 const { MAX_ATTEMPTS, isTerminalScanResult, finalAttemptText, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -450,6 +451,8 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
     return { ok: true, ran: job.id, reclaimed };
   }
 
+  const memDeferred = await handleMemoryDeferral({ job, scanResult, sql, queueStore, reclaimed, withStopDetail, claimOf, isStale, staleTickResult, logTag: 'api-git' });
+  if (memDeferred) return memDeferred;
   const rawErrMsg = (scanResult && scanResult.error) || `scan returned status=${scanResult && scanResult.status}`;
   const terminal = isTerminalScanResult(scanResult, rawErrMsg);
   const willRetry = !terminal && job.attempts < MAX_ATTEMPTS;
@@ -463,15 +466,7 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   } catch (err) { // error-ok — the failure outcome below is returned to the caller regardless; a lost write is logged, not fatal to the tick
     console.error('[scan-worker] markFailed (api-git) failed:', err && err.message ? err.message : err);
   }
-  return {
-    ok: false,
-    jobId: job.id,
-    attempts: job.attempts,
-    willRetry,
-    terminal,
-    reclaimed,
-    error: String(errMsg).slice(0, 500),
-  };
+  return { ok: false, jobId: job.id, attempts: job.attempts, willRetry, terminal, reclaimed, error: String(errMsg).slice(0, 500) };
 }
 
 /**
@@ -1145,6 +1140,10 @@ async function claimAndRunNextJob({
     return done;
   }
 
+  // Memory-budget deferral (KI 245): the engine could not start for lack of free memory.
+  // Hand the row back without spending an attempt so a loaded box never exhausts MAX_ATTEMPTS.
+  const memDeferred = await handleMemoryDeferral({ job, scanResult, sql, queueStore, reclaimed, withStopDetail, claimOf, isStale, staleTickResult, logTag: 'repo' });
+  if (memDeferred) return memDeferred;
   // Scan failed. Decide whether to retry or dead-letter.
   // job.attempts already reflects THIS attempt (claimNextJob incremented it).
   // Terminal errors (404 repo, dead credentials, empty repository) fail
@@ -1198,15 +1197,7 @@ async function claimAndRunNextJob({
     }
   }
 
-  return {
-    ok: false,
-    jobId: job.id,
-    attempts: job.attempts,
-    willRetry,
-    terminal,
-    reclaimed,
-    error: String(errMsg).slice(0, 500),
-  };
+  return { ok: false, jobId: job.id, attempts: job.attempts, willRetry, terminal, reclaimed, error: String(errMsg).slice(0, 500) };
 }
 
 module.exports = {

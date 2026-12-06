@@ -25,7 +25,7 @@ class SeoModule extends BaseModule {
     // reading source files that don't exist for this scan.
     if (config && config.livePage) {
       if (this._isJsonApiHost(config)) {
-        this._notChecked(result, 'JSON API host — HTML checks do not apply');
+        this._notChecked(result, { kind: 'no-html', reason: 'JSON API host — HTML checks do not apply' });
         return;
       }
       // Under --crawl the crawler hands over every page it fetched (#815):
@@ -40,7 +40,7 @@ class SeoModule extends BaseModule {
     }
 
     if (this._isUrlOnlyScan(config)) {
-      this._notChecked(result, 'this module reads HTML source files, not a live URL — no project files or fetched page were provided for this scan');
+      this._notChecked(result, { kind: 'repository', reason: 'this module reads HTML source files, not a live URL — no project files or fetched page were provided for this scan' });
       return;
     }
 
@@ -268,7 +268,7 @@ class SeoModule extends BaseModule {
     const html = (livePage && livePage.html) || '';
     const label = (livePage && livePage.url) || 'fetched page';
     if (!html) {
-      this._notChecked(result, 'the shared page fetch for this scan returned no HTML body to audit');
+      this._notChecked(result, { kind: 'no-page', reason: 'the shared page fetch for this scan returned no HTML body to audit' });
       return false;
     }
     if (isApiEndpointPath(label)) {
