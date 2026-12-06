@@ -37,7 +37,8 @@ const { provenanceLine: ruleStandingLine } = require('./rule-standing');
 function fingerprintFindings(results) {
   const out = [];
   for (const m of results || []) {
-    for (const c of m.checks || []) {
+    if (!m || typeof m !== 'object' || !Array.isArray(m.checks)) continue;
+    for (const c of m.checks) {
       if (!c || c.passed) continue;
       out.push([
         m.module,
@@ -52,6 +53,63 @@ function fingerprintFindings(results) {
     }
   }
   return out.sort();
+}
+
+const GIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
+const GIT_REF_RE = /^refs\/[A-Za-z0-9._/-]+$/;
+const pathPrefix = (d) => (d.endsWith(path.sep) ? d : d + path.sep);
+
+function readSafeFile(filePath, rootReal, maxBytes) {
+  try {
+    const st = fs.lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > maxBytes) return null;
+    const real = fs.realpathSync(filePath);
+    return real.startsWith(pathPrefix(rootReal)) ? fs.readFileSync(real, 'utf8') : null;
+  } catch { return null; } // error-ok — missing, symlinked, oversized, or outside root
+}
+function safeRealDir(p) { const s = fs.lstatSync(p); return !s.isSymbolicLink() && s.isDirectory() ? fs.realpathSync(p) : null; }
+
+/** Read HEAD commit SHA from a scanned repo's .git directory without spawning git; never throws. */
+function readGitHeadSha(projectRoot) {
+  if (!projectRoot || typeof projectRoot !== 'string') return null;
+  try {
+    const rootReal = fs.realpathSync(projectRoot);
+    const gitPath = path.join(rootReal, '.git');
+    const st = fs.lstatSync(gitPath);
+    if (st.isSymbolicLink()) return null;
+    let gitReal = null;
+    if (st.isFile()) {
+      const m = /^gitdir:\s*(.+)$/m.exec(readSafeFile(gitPath, rootReal, 4096) || '');
+      gitReal = m ? safeRealDir(path.resolve(rootReal, m[1].trim())) : null;
+    } else if (st.isDirectory()) {
+      const real = fs.realpathSync(gitPath);
+      gitReal = real.startsWith(pathPrefix(rootReal)) ? real : null;
+    }
+    if (!gitReal) return null;
+    const commonRaw = readSafeFile(path.join(gitReal, 'commondir'), gitReal, 4096);
+    const commonReal = commonRaw && commonRaw.trim() ? safeRealDir(path.resolve(gitReal, commonRaw.trim())) : gitReal;
+    if (!commonReal) return null;
+    const head = (readSafeFile(path.join(gitReal, 'HEAD'), gitReal, 4096) || '').trim();
+    if (!head) return null;
+    if (GIT_SHA_RE.test(head)) return head.toLowerCase();
+    const refMatch = /^ref:\s*(\S+)$/.exec(head);
+    if (!refMatch || !GIT_REF_RE.test(refMatch[1]) || refMatch[1].includes('..')) return null;
+    for (const base of [gitReal, commonReal]) {
+      const loose = path.resolve(base, refMatch[1]);
+      if (!loose.startsWith(pathPrefix(base))) continue;
+      const raw = readSafeFile(loose, base, 4096);
+      if (raw !== null) { const sha = raw.trim(); return GIT_SHA_RE.test(sha) ? sha.toLowerCase() : null; }
+    }
+    const packed = readSafeFile(path.join(commonReal, 'packed-refs'), commonReal, 4 * 1024 * 1024);
+    if (packed !== null) {
+      for (const line of packed.split(/\r?\n/)) {
+        if (!line || line[0] === '#' || line[0] === '^') continue;
+        const [sha, name] = line.trim().split(/\s+/);
+        if (name === refMatch[1] && GIT_SHA_RE.test(sha)) return sha.toLowerCase();
+      }
+    }
+    return null;
+  } catch { return null; } // error-ok — non-git or unreadable .git: scanned repo commit unknown
 }
 
 /** `{present, sha256}` for a file that may not exist; never throws. */
@@ -151,6 +209,10 @@ function buildProvenance(summary, opts = {}) {
   const configFile = opts.projectRoot ? fileDigest(path.join(opts.projectRoot, '.gatetest.json')) : null;
 
   const fingerprints = fingerprintFindings(results);
+  const rawRepoCommit = (summary.git && summary.git.commit) || summary.repoCommit || opts.repoCommit || readGitHeadSha(opts.projectRoot);
+  const repoCommit = typeof rawRepoCommit === 'string' && GIT_SHA_RE.test(rawRepoCommit.trim()) ? rawRepoCommit.trim().toLowerCase() : null;
+  const skippedNotChecked = Array.isArray(summary.skippedNotChecked) ? summary.skippedNotChecked.map((s) => (s && typeof s === 'object' ? { module: s.module || null, reason: s.reason || null } : String(s))) : [];
+  const notCheckedModules = Array.isArray(summary.notCheckedModules) ? summary.notCheckedModules.map((m) => ({ module: m && m.module ? m.module : null, loadFailed: Boolean(m && m.loadFailed) })) : [];
   return {
     engine: {
       name: 'gatetest',
@@ -159,6 +221,7 @@ function buildProvenance(summary, opts = {}) {
       // value the build stamped is trustworthy, so it is env-only.
       commit: env.GATETEST_BUILD_COMMIT || env.GIT_COMMIT || null,
     },
+    git: { commit: repoCommit },
     runtime: { node: process.version, platform: `${process.platform}-${process.arch}` },
     timestamp: summary.timestamp || null,
     gateStatus: summary.gateStatus || null,
@@ -172,13 +235,15 @@ function buildProvenance(summary, opts = {}) {
     },
     confidenceThreshold: typeof summary.confidenceThreshold === 'number' ? summary.confidenceThreshold : null,
     scope: {
+      suite: typeof summary.suite === 'string' && summary.suite.trim() ? summary.suite.trim().toLowerCase() : null,
       diffOnly: summary.diffOnly === true,
       changedFiles: Array.isArray(summary.changedFiles) ? summary.changedFiles.length : null,
       baseline: summary.baseline || null,
       offline: summary.offline === true,
       paths: summary.pathFilter || null,
+      coverage: summary.coverage || null,
     },
-    modules: { ran, skipped, deferred },
+    modules: { ran, skipped, deferred, skippedNotChecked, notCheckedModules },
     // Files not read because they exceeded the size ceiling: part of what the
     // scan did NOT check, so part of what the signature covers.
     notChecked: Array.isArray(summary.notChecked) ? summary.notChecked.map((n) => ({ path: n.path, bytes: n.bytes, limitBytes: n.limitBytes })) : [],
@@ -256,8 +321,9 @@ function signatureFor(provenance, env = process.env) {
  * @returns {{ok:boolean, reason:string}}
  */
 function verifyReport(report, key) {
-  if (!report || !report.provenance) return { ok: false, reason: 'report has no provenance block' };
-  if (!report.signature || !report.signature.signature) return { ok: false, reason: 'report is unsigned' };
+  if (!report || typeof report !== 'object' || Array.isArray(report)) return { ok: false, reason: 'report is not an object' };
+  if (!report.provenance || typeof report.provenance !== 'object' || Array.isArray(report.provenance)) return { ok: false, reason: 'report has no provenance block' };
+  if (!report.signature || typeof report.signature !== 'object' || !report.signature.signature) return { ok: false, reason: 'report is unsigned' };
   if (report.signature.algorithm && report.signature.algorithm !== 'HMAC-SHA256') return { ok: false, reason: `unsupported signature algorithm (${report.signature.algorithm})` };
   const expected = signProvenance(report.provenance, key);
   if (expected.keyId !== report.signature.keyId) return { ok: false, reason: `signed with a different key (keyId ${report.signature.keyId})` };
@@ -265,6 +331,11 @@ function verifyReport(report, key) {
   const b = Buffer.from(String(report.signature.signature), 'hex');
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return { ok: false, reason: 'signature does not match the provenance — the provenance block was edited' };
   if (report.provenance.gateStatus !== undefined && (!report.gatetest || report.gatetest.gateStatus !== report.provenance.gateStatus)) return { ok: false, reason: `gate status in the report (${report.gatetest && report.gatetest.gateStatus}) does not match the signed provenance (${report.provenance.gateStatus}) — the status was edited` };
+  if (!report.provenance.findings || typeof report.provenance.findings !== 'object' || typeof report.provenance.findings.sha256 !== 'string') return { ok: false, reason: 'provenance is missing a valid findings digest' };
+  if (report.results !== undefined) {
+    if (!Array.isArray(report.results)) return { ok: false, reason: 'report results must be an array' };
+    if (report.results.some((m) => !m || typeof m !== 'object' || Array.isArray(m) || (Object.getPrototypeOf(m) !== Object.prototype && Object.getPrototypeOf(m) !== null) || (m.checks !== undefined && !Array.isArray(m.checks)))) return { ok: false, reason: 'report results entries must be objects with array checks' };
+  }
   const digest = sha256(fingerprintFindings(report.results).join('\n'));
   if (digest !== report.provenance.findings.sha256) return { ok: false, reason: 'findings digest does not match the results — the findings were edited' };
   const art = report.provenance.artifacts;
