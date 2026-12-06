@@ -101,7 +101,7 @@ describe('3. synthetic calibration never blocks; the customer\'s own invariant m
   });
 
   it('a real finding with no standing makes the gate ADVISORY (exit 0), never PASSED', () => {
-    const r = runSovereignGate({ dir: repo({ 'bad.js': SQLI_JS }) });
+    const r = runSovereignGate({ dir: repo({ 'bad.js': SQLI_JS }), ledger: { rules: [] } });
     assert.ok(r.advisoryFindings.length > 0, 'the SQL injection is reported');
     assert.equal(r.blockingFindings.length, 0);
     assert.equal(r.verdict, 'ADVISORY');
@@ -110,7 +110,7 @@ describe('3. synthetic calibration never blocks; the customer\'s own invariant m
 
   it('the signed attestation of an ADVISORY run says ADVISORY, never BLOCKED or PASSED', () => {
     const kp = generateAttestationKeypair();
-    const r = runSovereignGate({ dir: repo({ 'bad.js': SQLI_JS }), keyPem: kp.privateKeyPem });
+    const r = runSovereignGate({ dir: repo({ 'bad.js': SQLI_JS }), ledger: { rules: [] }, keyPem: kp.privateKeyPem });
     const payload = JSON.parse(Buffer.from(r.attestation.payload, 'base64').toString('utf8'));
     assert.equal(payload.predicate.verdict, 'ADVISORY');
     assert.equal(verifyMergeAttestation(r.attestation, kp.publicKeyPem, { requireVerdict: 'ADVISORY' }).ok, true);

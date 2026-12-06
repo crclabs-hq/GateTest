@@ -11,7 +11,7 @@
  *   3. Server-side HTML response XSS prover (`<a href>` with unvalidated URL scheme).
  */
 
-const { nodeLine, memberPath } = require('./cfg-taint-domain');
+const { ALL_SINKS, cloneEnv, joinEnvs, extractBindingNames, nodeLine, memberPath } = require('./cfg-taint-domain');
 const { anyOperandFromRequest, fromRequest } = require('./cfg-taint-request-origin');
 
 const LOOP_TYPES = new Set([
@@ -408,8 +408,67 @@ function analyzeJsStructuralPatterns(program, namedFns) {
   return findings;
 }
 
-module.exports = {
-  isLeadingSlashReplaceExpr,
-  collectStructuralRedirectSanitizers,
-  analyzeJsStructuralPatterns,
+const ARRAY_MUTATORS = new Set(['push', 'unshift', 'splice', 'fill', 'copyWithin', 'pop', 'shift']);
+const isStaticLiteralArrayExpr = (node) => {
+  const e = node?.type === 'CallExpression' && memberPath(node.callee) === 'Object.freeze' && node.arguments?.length === 1 ? node.arguments[0] : node;
+  return Boolean(e?.type === 'ArrayExpression' && (e.elements || []).every((el) => el && el.type === 'Literal' && (typeof el.value === 'string' || typeof el.value === 'number')));
 };
+const forkEnv = (env) => Object.assign(cloneEnv(env), { sqlConfigVars: new Set(env.sqlConfigVars || []), staticArrayVars: new Set(env.staticArrayVars || []) });
+const mergeEnvs = (a, b) => Object.assign(joinEnvs(a, b), {
+  sqlConfigVars: new Set([...(a.sqlConfigVars || [])].filter((k) => b.sqlConfigVars?.has(k))),
+  staticArrayVars: new Set([...(a.staticArrayVars || [])].filter((k) => b.staticArrayVars?.has(k))),
+});
+function isParameterizedSqlConfigObject(propTaints) {
+  let hasSqlText = false;
+  for (const { prop, taint } of propTaints) {
+    if (prop.type === 'SpreadElement' || (prop.kind && prop.kind !== 'init')) return false;
+    const k = !prop.computed && prop.key?.type === 'Identifier' ? prop.key.name : (prop.key?.type === 'Literal' && typeof prop.key.value === 'string' ? prop.key.value : null);
+    if (k === 'text' || k === 'sql') { hasSqlText = true; if (taint && !taint.sanitizedFor.has('sql-query')) return false; }
+    else if (taint && !/^(?:values|params|bind|replacements|args|parameters)$/.test(k || '')) return false;
+  }
+  return hasSqlText;
+}
+function isParameterizedSqlConfigExpr(expr, env, evalFn) {
+  if (!expr) return false;
+  if (expr.type === 'Identifier') return Boolean(env.sqlConfigVars?.has(expr.name));
+  if (expr.type !== 'ObjectExpression') return false;
+  const probe = forkEnv(env);
+  return isParameterizedSqlConfigObject((expr.properties || []).map((prop) => ({ prop, taint: evalFn(prop.type === 'SpreadElement' ? prop.argument : prop.value, probe) })));
+}
+function updateBindingMeta(env, idName, rhs, evalFn, clearNames = idName ? [idName] : []) {
+  const isSql = Boolean(idName && rhs?.type === 'ObjectExpression' && isParameterizedSqlConfigExpr(rhs, env, evalFn));
+  const isArr = Boolean(idName && isStaticLiteralArrayExpr(rhs));
+  for (const n of clearNames) { env.sqlConfigVars?.delete(n); env.staticArrayVars?.delete(n); }
+  if (isSql) (env.sqlConfigVars || (env.sqlConfigVars = new Set())).add(idName);
+  if (isArr) (env.staticArrayVars || (env.staticArrayVars = new Set())).add(idName);
+}
+function invalidateCallMeta(expr, cp, env) {
+  if (expr.callee?.type === 'MemberExpression' && !expr.callee.computed && expr.callee.object?.type === 'Identifier' && ARRAY_MUTATORS.has(expr.callee.property?.name)) env.staticArrayVars?.delete(expr.callee.object.name);
+  if (cp === 'Object.assign' && expr.arguments?.[0]?.type === 'Identifier') { env.sqlConfigVars?.delete(expr.arguments[0].name); env.staticArrayVars?.delete(expr.arguments[0].name); }
+}
+const clearParamMeta = (fnNode, env) => { for (const p of fnNode.params || []) for (const n of extractBindingNames(p)) { env.sqlConfigVars?.delete(n); env.staticArrayVars?.delete(n); } };
+function extractAllowlistExitGuard(test, staticArrayVars) {
+  if (!test) return null;
+  if (test.type === 'LogicalExpression' && test.operator === '&&') {
+    const l = extractAllowlistExitGuard(test.left, staticArrayVars); const r = extractAllowlistExitGuard(test.right, staticArrayVars);
+    return l && r && l.name === r.name ? l : null;
+  }
+  if (test.type === 'BinaryExpression' && (test.operator === '!==' || test.operator === '!=')) {
+    const neq = (id, lit) => (id?.type === 'Identifier' && lit?.type === 'Literal' && (typeof lit.value === 'string' || (typeof lit.value === 'number' && test.operator === '!==')) ? { name: id.name, sinks: new Set(ALL_SINKS) } : null);
+    return neq(test.left, test.right) || neq(test.right, test.left);
+  }
+  if (test.type === 'BinaryExpression') {
+    const isNeg1 = (n) => n?.type === 'UnaryExpression' && n.operator === '-' && n.argument?.type === 'Literal' && n.argument.value === 1;
+    const isZero = (n) => n?.type === 'Literal' && n.value === 0;
+    const idx = (c) => (c?.type === 'CallExpression' && c.callee?.type === 'MemberExpression' && !c.callee.computed && c.callee.property?.type === 'Identifier' && c.callee.property.name === 'indexOf'
+      && (c.arguments || []).length === 1 && c.arguments[0]?.type === 'Identifier'
+      && (isStaticLiteralArrayExpr(c.callee.object) || (c.callee.object?.type === 'Identifier' && Boolean(staticArrayVars?.has(c.callee.object.name))))
+      ? { name: c.arguments[0].name, sinks: new Set(ALL_SINKS) } : null);
+    if (test.operator === '===' || test.operator === '==') return isNeg1(test.right) ? idx(test.left) : (isNeg1(test.left) ? idx(test.right) : null);
+    if (test.operator === '<' && isZero(test.right)) return idx(test.left);
+    if (test.operator === '>' && isZero(test.left)) return idx(test.right);
+  }
+  return null;
+}
+
+module.exports = { isLeadingSlashReplaceExpr, collectStructuralRedirectSanitizers, analyzeJsStructuralPatterns, isParameterizedSqlConfigObject, isParameterizedSqlConfigExpr, forkEnv, mergeEnvs, updateBindingMeta, invalidateCallMeta, clearParamMeta, extractAllowlistExitGuard };
