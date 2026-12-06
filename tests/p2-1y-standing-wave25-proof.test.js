@@ -35,17 +35,24 @@ async function scanPhpFile(relPath, content) {
 }
 
 describe('P2.1y Wave 25 — PHP rule standing promotion and real-world FP fixes', () => {
-  it('promotes php:mysql-legacy and php:eval to proven standing with WLB >= 0.95 and synced lib/rule-standing.json', () => {
+  it('promotes php:mysql-legacy to proven and honestly holds php:eval under holdout-w49-2026-11-30 with synced lib/rule-standing.json', () => {
     const webRaw = fs.readFileSync(LEDGER_PATH, 'utf8');
     assert.equal(fs.readFileSync(LIB_LEDGER_PATH, 'utf8'), webRaw, 'lib/rule-standing.json must match website/app/data/rule-standing.json');
     const ledger = JSON.parse(webRaw);
-    for (const ruleId of ['php:mysql-legacy', 'php:eval']) {
-      const e = ledger.rules.find((r) => r.ruleId === ruleId);
-      assert.ok(e, `${ruleId} missing from ledger`);
-      assert.equal(e.standing, 'proven');
-      assert.equal(e.controlPair, true);
-      assert.ok(e.n >= 73 && e.lowerBound >= 0.95 && e.fp / e.n <= 0.05, `${ruleId} standing bar failed`);
-    }
+    const mysql = ledger.rules.find((r) => r.ruleId === 'php:mysql-legacy');
+    assert.ok(mysql, 'php:mysql-legacy missing from ledger');
+    assert.equal(mysql.standing, 'proven');
+    assert.equal(mysql.controlPair, true);
+    assert.ok(mysql.n >= 73 && mysql.lowerBound >= 0.95 && mysql.fp / mysql.n <= 0.05, 'php:mysql-legacy standing bar failed');
+
+    const phpEval = ledger.rules.find((r) => r.ruleId === 'php:eval');
+    assert.ok(phpEval, 'php:eval missing from ledger');
+    assert.notEqual(phpEval.standing, 'proven');
+    assert.equal(phpEval.standing, 'warning');
+    assert.equal(phpEval.controlPair, true);
+    assert.ok(phpEval.lowerBound < 0.95, 'php:eval lowerBound must remain below 0.95 with holdout FP');
+    assert.ok(Array.isArray(phpEval.judged) && phpEval.judged.some((j) => j.source === 'holdout-w49-2026-11-30' && j.falsePositive > 0), 'holdout-w49-2026-11-30 must be preserved in php:eval judged sources');
+    assert.ok(phpEval.judged.some((j) => j.source === 'p2-1y-real-world-oss-2026-12-05'), 'wave 25 judged source must be preserved');
   });
 
   it('enforces zero holdout/real-world overlap, <= 2 TP per (rule, repo), and pinned 40-hex SHAs', () => {
