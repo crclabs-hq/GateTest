@@ -5,8 +5,15 @@ const fs = require('fs');
 const path = require('path');
 const { DEFAULT_MANIFEST, checkStaleDocs } = require('../../src/core/stale-doc-checker');
 const docTruth = require('./doc-truth');
+const requiredChecks = require('./required-checks');
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const STANDARD_INFRA_PORTS = ['22', '80', '443', '5432', '6379'];
+const MERGE_GATE_WORKFLOW_DIR = path.dirname(
+  (Object.values(requiredChecks).find((v) => v && typeof v === 'object' && v.workflow) || {}).workflow || '',
+);
+const EXTERNAL_DOC_REFERENCES = [
+  { doc: 'docs/ops/off-github.md', cited: 'RUNNER_MAX_RUN_MINUTES', reason: 'other repo (Merjax src/lib/run-timeouts.ts:29)' },
+];
 
 function parseArgs(argv) {
   const opts = { json: false, root: REPO_ROOT, manifestPath: DEFAULT_MANIFEST, graceDays: 0 };
@@ -28,6 +35,22 @@ function readRegularFileOrNull(filePath) {
   try { return fs.statSync(filePath).isFile() ? fs.readFileSync(filePath, 'utf8') : null; } catch (err) { return err ? null : null; } // error-ok — skip missing, unreadable, non-file, or broken symlink
 }
 
+function readDirFiles(root, relDir, extRe) {
+  const dir = path.join(root, relDir);
+  let entries = [];
+  try { if (fs.statSync(dir).isDirectory()) entries = fs.readdirSync(dir); } catch (err) { entries = err ? [] : []; } // error-ok — skip missing, non-dir, or unreadable dir
+  const files = [];
+  for (const name of entries.filter((n) => extRe.test(n))) {
+    const src = readRegularFileOrNull(path.join(dir, name));
+    if (src !== null) files.push(src);
+  }
+  return files;
+}
+
+function collectMatches(src, regexes, known) {
+  for (const re of regexes) for (const m of src.matchAll(re)) known.add(m[1]);
+}
+
 function loadRepoEnvVars(root) {
   const known = new Set();
   const catPath = path.join(root, 'website/app/lib/env-catalogue.js');
@@ -43,16 +66,22 @@ function loadRepoEnvVars(root) {
   }
   for (const rel of ['.env.example', 'website/.env.example']) {
     const src = readRegularFileOrNull(path.join(root, rel));
-    if (src !== null) for (const m of src.matchAll(/^([A-Z][A-Z0-9_]+)=/gm)) known.add(m[1]);
+    if (src !== null) collectMatches(src, [/^([A-Z][A-Z0-9_]+)=/gm], known);
   }
-  const deployDir = path.join(root, 'scripts/deploy');
-  let entries = [];
-  try { if (fs.statSync(deployDir).isDirectory()) entries = fs.readdirSync(deployDir); } catch (err) { entries = err ? [] : []; } // error-ok — skip missing, non-dir, or unreadable deploy dir
-  for (const f of entries.filter((n) => /\.(?:sh|js)$/.test(n))) {
-    const src = readRegularFileOrNull(path.join(deployDir, f));
-    if (src === null) continue;
-    for (const re of [/\$\{([A-Z][A-Z0-9_]+)(?::[-=?+])?/g, /\b(?:process\.)?env\.([A-Z][A-Z0-9_]+)\b/g]) for (const m of src.matchAll(re)) known.add(m[1]);
+  const scriptEnvRes = [/\$\{([A-Z][A-Z0-9_]+)(?::[-=?+])?/g, /\b(?:process\.)?env\.([A-Z][A-Z0-9_]+)\b/g, /\bconst\s+([A-Z][A-Z0-9_]+)\s*=/g];
+  for (const src of readDirFiles(root, 'scripts/deploy', /\.(?:sh|js)$/)) {
+    collectMatches(src, [...scriptEnvRes, /^([A-Z][A-Z0-9_]+)=/gm, /\/([A-Z][A-Z0-9_]{3,})\b/g], known);
   }
+  for (const relDir of ['scripts', 'scripts/ops', 'scripts/release']) {
+    for (const src of readDirFiles(root, relDir, /\.(?:sh|js)$/)) collectMatches(src, scriptEnvRes, known);
+  }
+  const workflowRes = [/\b(?:secrets|env)\.([A-Z][A-Z0-9_]+)\b/g, /\$\{?([A-Z][A-Z0-9_]+)\}?/g, /\bexport\s+([A-Z][A-Z0-9_]+)=/g, /^\s*([A-Z][A-Z0-9_]+):/gm];
+  for (const wfDir of [MERGE_GATE_WORKFLOW_DIR, '.github/workflows'].filter(Boolean)) {
+    for (const src of readDirFiles(root, wfDir, /\.ya?ml$/)) collectMatches(src, workflowRes, known);
+  }
+  const constRes = [/\bconst\s+([A-Z][A-Z0-9_]+)\s*=/g];
+  for (const src of readDirFiles(root, 'bin', /\.(?:js|mjs)$/)) collectMatches(src, constRes, known);
+  for (const src of readDirFiles(root, 'website/app/lib', /\.js$/)) collectMatches(src, constRes, known);
   return known.size > 0 ? known : null;
 }
 
@@ -66,7 +95,9 @@ function loadRepoPorts(root) {
   } catch (err) { return err ? null : null; } // error-ok — skip port check if deploy layout differs
 }
 
-const loadAllowReferences = (root) => (path.resolve(root) === REPO_ROOT ? new Set((docTruth.NOT_IN_THIS_TREE || []).map((e) => `${e.doc}|${e.cited}`)) : null);
+const loadAllowReferences = (root) => (path.resolve(root) === REPO_ROOT
+  ? new Set([...(docTruth.NOT_IN_THIS_TREE || []), ...EXTERNAL_DOC_REFERENCES].map((e) => `${e.doc}|${e.cited}`))
+  : null);
 
 function formatHuman(result) {
   const head = result.status === 'passed' ? `STALE-DOC CHECK: PASSED (checkedDocs=${result.checkedDocs})`
