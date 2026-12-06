@@ -83,11 +83,8 @@ describe('KI #78 — AI call sites resolve models through engine-models', () => 
   });
 });
 
-describe('KI #78 — FALLBACK_MODEL is documented as unwired, not as a safety net', () => {
-  // It is exported and asserted in tests (including a marketing-claim test),
-  // but NO production code retries on it. The docstring used to call it a
-  // "refusal fallback", which reads as an automatic retry that does not exist.
-  it('no production code retries on FALLBACK_MODEL', () => {
+describe('KI #78 / GT-F.45 — FALLBACK_MODEL is wired under spend guard and documented accurately', () => {
+  it('production code wires FALLBACK_MODEL in both server-spend-guard and engine paths', () => {
     const users = [];
     // Walk THIS checkout only (tests/helpers/worktree-skip.js): a git worktree
     // an agent or reviewer leaves inside the checkout (`.claude/worktrees/*`,
@@ -98,15 +95,16 @@ describe('KI #78 — FALLBACK_MODEL is documented as unwired, not as a safety ne
       if (/\bFALLBACK_MODEL\b/.test(fs.readFileSync(path.join(ROOT, rel), 'utf8'))) users.push(rel);
     }
     assert.deepStrictEqual(
-      users,
-      [],
-      'FALLBACK_MODEL gained a consumer — update both engine-models docstrings, which currently say it is unwired',
+      users.sort(),
+      ['src/core/ai-fix-engine.js', 'website/app/lib/scan-modules/ai.ts', 'website/app/lib/server-spend-guard.js'].sort(),
+      'FALLBACK_MODEL must be wired in the exact expected server-spend-guard, ai-fix-engine, and scan-modules/ai paths',
     );
   });
 
-  it('both engine-models twins say plainly that it is not wired', () => {
+  it('both engine-models twins document that FALLBACK_MODEL is wired and drop the stale unwired warning', () => {
     for (const rel of ['website/app/lib/engine-models.js', 'src/core/engine-models.js']) {
-      assert.match(read(rel), /DECLARED, NOT WIRED/, `${rel} must not re-advertise a retry that does not exist`);
+      assert.match(read(rel), /GT-F\.45/, `${rel} should document the GT-F.45 fallback retry wiring`);
+      assert.doesNotMatch(read(rel), /DECLARED, NOT WIRED/, `${rel} must not retain the stale unwired notice`);
     }
   });
 });
