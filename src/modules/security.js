@@ -660,7 +660,7 @@ class SecurityModule extends BaseModule {
     if (this._notAnalysed > 0 || budgetSkipped.length > 0) {
       result.addCheck('security:not-checked', true, {
         severity: 'info',
-        notChecked: true,
+        notChecked: true, reasonKind: 'stopped-at-budget',
         partial: true,
         message: `Security scan stopped at its time budget (${Math.round((budgetMs * MODULE_BUDGET_SHARE) / 1000)}s of the module's ${Math.round(budgetMs / 1000)}s): ` +
           `${this._notAnalysed} file(s) not analysed by the scan that was cut` +
@@ -672,7 +672,7 @@ class SecurityModule extends BaseModule {
     if (skipped.length > 0) {
       result.addCheck('security:budget', true, {
         severity: 'info',
-        notChecked: true,
+        notChecked: true, reasonKind: 'stopped-at-budget',
         partial: true,
         details: skipped,
         message: `budget cut after ${fileScans.length - skipped.length}/${fileScans.length} checks — ` +
@@ -711,7 +711,7 @@ class SecurityModule extends BaseModule {
     if (hosted) {
       result.addCheck('security:npm-audit:not-checked', false, {
         severity: 'info',
-        notChecked: true,
+        notChecked: true, reasonKind: 'hosted-no-execution',
         message: hostedNotCheckedReason('Dependency vulnerability audit (npm audit)', 'npm would read your repository\'s .npmrc'),
       });
       return;
@@ -783,7 +783,7 @@ class SecurityModule extends BaseModule {
         // a gate failure on 4 of 9 real repos in the 2026-08-18 audit.
         result.addCheck('security:npm-audit', true, {
           severity: 'info',
-          notChecked: true,
+          notChecked: true, reasonKind: 'tool-failed',
           message: 'npm audit could not run in this environment (no lockfile, offline, or registry unreachable) — dependency vulnerabilities were not checked here',
           suggestion: 'Run "npm audit" manually or in CI to check for vulnerabilities',
         });
@@ -1108,7 +1108,7 @@ class SecurityModule extends BaseModule {
     if (files.length > 0 && this._cutHere === 0) {
       result.addCheck('security:source-scan', true, {
         message: `Scanned ${files.length} source files`,
-        ...(hasFileNotChecked(this, result) ? { notChecked: true } : {}),
+        ...(hasFileNotChecked(this, result) ? { notChecked: true, reasonKind: 'not-examined' } : {}),
       });
     }
 
@@ -1230,7 +1230,7 @@ class SecurityModule extends BaseModule {
     } else if (reported === 0) {
       result.addCheck('security:sql-injection-scan', true, {
         message: `Scanned ${files.length} source files for SQL injection — none found`,
-        ...(hasFileNotChecked(this, result) ? { notChecked: true } : {}),
+        ...(hasFileNotChecked(this, result) ? { notChecked: true, reasonKind: 'not-examined' } : {}),
       });
     } else {
       // Severity and confidence come from the strongest live constituent
@@ -1603,7 +1603,7 @@ class SecurityModule extends BaseModule {
           file: relPath,
           line: nc.line,
           severity: 'info',
-          notChecked: true,
+          notChecked: true, reasonKind: 'not-examined',
           partial: true,
           message: nc.reason === 'budget'
             ? `WebView HTML rules: not checked past line ${nc.line} of ${relPath} (work budget reached); findings above that line stand`
@@ -2232,7 +2232,7 @@ class SecurityModule extends BaseModule {
     } else if (reported === 0) {
       result.addCheck('security:secrets-scan', true, {
         message: `Scanned ${files.length} files for hardcoded secrets — none found`,
-        ...(hasFileNotChecked(this, result) ? { notChecked: true } : {}),
+        ...(hasFileNotChecked(this, result) ? { notChecked: true, reasonKind: 'not-examined' } : {}),
       });
     } else {
       // A rollup has no file, so the confidence layer scores it at 1.0 —
@@ -2277,7 +2277,7 @@ class SecurityModule extends BaseModule {
 
     if (!url) {
       if (urlOnly) {
-        this._notChecked(result, 'URL-only scan has no target URL configured — file checks skipped and security headers not checked');
+        this._notChecked(result, { kind: 'no-target', reason: 'URL-only scan has no target URL configured — file checks skipped and security headers not checked' });
         return;
       }
       result.addCheck('security:headers', true, {
@@ -2291,7 +2291,7 @@ class SecurityModule extends BaseModule {
     if (this._isHosted(config)) {
       result.addCheck('security:headers:not-checked', false, {
         severity: 'info',
-        notChecked: true,
+        notChecked: true, reasonKind: 'hosted-no-live-request',
         message: 'Live security headers check skipped on hosted repository scan (repo-configured URL refused)',
       });
       return;
@@ -2300,7 +2300,7 @@ class SecurityModule extends BaseModule {
     if (isOffline()) {
       result.addCheck('security:headers:not-checked', false, {
         severity: 'info',
-        notChecked: true,
+        notChecked: true, reasonKind: 'offline',
         message: 'Live security headers check skipped in offline mode',
       });
       return;
@@ -2550,7 +2550,7 @@ class SecurityModule extends BaseModule {
       } else {
         result.addCheck('security:licenses', true, {
           severity: 'info',
-          ...(depNotChecked ? { notChecked: true } : {}),
+          ...(depNotChecked ? { notChecked: true, reasonKind: 'file-unreadable' } : {}),
           message: 'No copyleft license conflicts detected in dependencies',
         });
       }

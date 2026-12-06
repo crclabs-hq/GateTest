@@ -245,7 +245,7 @@ class DataIntegrityModule extends BaseModule {
         // and load its prisma.config.ts. Never on a hosted scan.
         result.addCheck('data:prisma-schema:not-checked', false, {
           severity: 'info',
-          notChecked: true,
+          notChecked: true, reasonKind: 'hosted-no-execution',
           message: hostedNotCheckedReason('Prisma schema validation', 'it runs the prisma CLI and config from your repository'),
         });
       } else if (!prismaInstalled) {
@@ -486,7 +486,7 @@ class DataIntegrityModule extends BaseModule {
     if (webStorageNotChecked.length > 0) {
       result.addCheck('data:pii:web-storage-not-checked', false, {
         severity: 'info',
-        notChecked: true,
+        notChecked: true, reasonKind: 'form-not-readable',
         message: `NOT CHECKED: ${webStorageNotChecked.length} web-storage write(s) whose key could not be read (imported or computed constant) and whose value names no credential either way: ${webStorageNotChecked.slice(0, 5).join(', ')}`,
       });
     }
@@ -542,7 +542,7 @@ class DataIntegrityModule extends BaseModule {
     if (unlinked.length > 0) {
       result.addCheck('data:relay-delivered-not-checked', false, {
         severity: 'info',
-        notChecked: true,
+        notChecked: true, reasonKind: 'form-not-readable',
         message: `NOT CHECKED: ${unlinked.length} file(s) send through a relay and also record "delivered", but not on the same success path (the link runs through another function): ${unlinked.slice(0, 5).join(', ')}`,
       });
     }

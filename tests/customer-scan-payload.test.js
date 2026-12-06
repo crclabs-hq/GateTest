@@ -42,10 +42,12 @@ test('a crashed module: crashed, skipped and details leave as authored sentences
 test('a skipped module keeps an authored skip sentence and maps a browser-install instruction', () => {
   const { value } = quiet(() => [
     customerModule({ name: 'bundleSize', status: 'skipped', skipped: 'no package.json at repo root' }),
-    customerModule({ name: 'explorer', status: 'skipped', skipped: 'Skipped autonomous exploration — this scanner has no browser installed. To enable it locally: npm install playwright && npx playwright install chromium' }),
+    customerModule({ name: 'explorer', status: 'skipped', skipReason: 'browser', skipped: 'Skipped autonomous exploration — this scanner has no browser installed. To enable it locally: npm install playwright && npx playwright install chromium' }),
   ]);
   assert.equal(value[0].skipped, 'no package.json at repo root');
   assert.equal(value[1].skipped, 'browser checks did not run on this scan');
+  assert.equal(value[1].skipReason, 'browser');
+  assert.equal('skipReason' in quiet(() => customerModule({ name: 'x', skipReason: 'not-checked:acme-secret-customer' })).value, false, 'control: a code that is not a kind does not leave');
   assert.doesNotMatch(JSON.stringify(value), RAW);
 });
 test('redactScanResult is the boundary: paid and unpaid modules both come out serialized', () => {
@@ -93,12 +95,14 @@ test('the scan/run access failure and the usage ledger answer authored sentences
 });
 test('the network emitters map the engine reason: scan-stream-events and the not-checked lists', () => {
   const { buildModuleEndEvent } = require('../website/app/lib/scan-stream-events');
-  const ev = buildModuleEndEvent({ module: 'crossBrowser', checks: [{ name: 'x', passed: false, notChecked: true, message: 'No browser engine could be launched. Run: npx playwright install chromium; npm install playwright' }] });
+  const ev = buildModuleEndEvent({ module: 'crossBrowser', checks: [{ name: 'x', passed: false, notChecked: true, reasonKind: 'browser', message: 'No browser engine could be launched. Run: npx playwright install chromium; npm install playwright' }] });
   assert.doesNotMatch(JSON.stringify(ev), RAW);
   assert.equal(ev.reason, 'browser checks did not run on this scan');
-  const list = copy.customerNotCheckedList([{ module: 'explorer', reason: 'npm install playwright && npx playwright install chromium' }]);
+  assert.equal(buildModuleEndEvent({ module: 'crossBrowser', checks: [{ name: 'x', passed: false, notChecked: true, message: 'No browser engine could be launched' }] }).reason, 'not checked on this scan', 'control: no kind, no guess');
+  const list = copy.customerNotCheckedList([{ module: 'explorer', kind: 'browser', reason: 'npm install playwright && npx playwright install chromium' }]);
   assert.doesNotMatch(JSON.stringify(list), RAW);
-  assert.equal(copy.customerModuleChecks([{ module: 'm', status: 'not-checked', reason: 'npx playwright install' }])[0].reason, 'browser checks did not run on this scan');
+  assert.deepEqual(list, [{ module: 'explorer', reason: 'browser checks did not run on this scan' }]);
+  assert.equal(copy.customerModuleChecks([{ module: 'm', status: 'not-checked', kind: 'browser', reason: 'npx playwright install' }])[0].reason, 'browser checks did not run on this scan');
 });
 
 test('redactForLog masks the forms the reviewer listed (assembled at run time)', () => {
