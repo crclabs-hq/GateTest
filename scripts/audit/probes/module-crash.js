@@ -24,13 +24,16 @@ const SQL = `
   SELECT m->>'name' AS module,
          COUNT(*)::int AS runs,
          COUNT(*) FILTER (
-           WHERE NULLIF(m->>'crashed', '') IS NOT NULL
+           WHERE ((jsonb_typeof(m->'crashed') = 'string' AND m->>'crashed' <> '') OR m->'crashed' = 'true'::jsonb)
               OR (
                 m->>'status' = 'failed'
-                AND COALESCE(CASE jsonb_typeof(m->'issues')
-                      WHEN 'number' THEN (m->>'issues')::int
-                      WHEN 'array'  THEN jsonb_array_length(m->'issues')
-                    END, 0) = 0
+                AND (
+                  COALESCE(CASE jsonb_typeof(m->'issues')
+                        WHEN 'number' THEN (m->>'issues')::int
+                        WHEN 'array'  THEN jsonb_array_length(m->'issues')
+                      END, 0) = 0
+                  OR COALESCE(CASE WHEN jsonb_typeof(m->'checks') = 'number' THEN (m->>'checks')::int END, -1) = 0
+                )
                 AND COALESCE(CASE jsonb_typeof(m->'findings')
                       WHEN 'array'  THEN jsonb_array_length(m->'findings')
                       WHEN 'number' THEN (m->>'findings')::int
