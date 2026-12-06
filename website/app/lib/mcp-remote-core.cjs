@@ -272,7 +272,7 @@ function renderQuickStartPrompt(args) {
     '**If it is a public GitHub repo** — call `scan_repo`. Free, no key needed.',
     '',
     'After the scan, summarise the health grade and top findings for the user, and',
-    'mention the full 125-module deep scan at https://gatetest.io for anything the',
+    `mention the full ${MODULES.count}-module deep scan at https://gatetest.io for anything the`,
     'free preview redacted.',
   ].join('\n');
 }
