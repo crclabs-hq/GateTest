@@ -83,7 +83,8 @@ function parseTar(buf, { maxFileBytes = DEFAULT_MAX_FILE_BYTES, maxLockfileBytes
   while (off + BLOCK <= buf.length) {
     const header = buf.subarray(off, off + BLOCK);
     if (header.every((b) => b === 0)) break; // end-of-archive marker
-    const size = octal(header, 124, 12);
+    let size = octal(header, 124, 12);
+    if (!Number.isSafeInteger(size) || size < 0) size = 0;
     const type = String.fromCharCode(header[156] || 48);
     let name = field(header, 0, 100);
     const magic = field(header, 257, 6);
