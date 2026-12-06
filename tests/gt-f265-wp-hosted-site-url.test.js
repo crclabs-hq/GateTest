@@ -181,10 +181,21 @@ describe('[GT-F.265] evaluateWpElevenCheckCoverage three-state honesty control p
 
 describe('[GT-F.265] hosted /api/wp/scan & /api/wp/scan/stream single-init URL handoff control pair', () => {
   const { loadTsRoute } = require('./helpers/load-ts-route');
+  const { DEFAULT_CONFIG } = require('../src/core/config');
   const { applyLiveScanConfig } = require('../website/app/lib/live-scan-config');
-  const { applyWpHostedSiteUrl, buildWpScanResult } = require('../website/app/wp/wp-scan-state');
+  const { REGISTERED_WP_PROBE_CHECKS, applyWpHostedSiteUrl, buildWpScanResult } = require('../website/app/wp/wp-scan-state');
+  const REAL_WP_SUITE_PROBES = DEFAULT_CONFIG.suites.wp.filter((name) => /^wp[A-Z]/.test(name));
 
-  async function invokeWpRoute(rel, stream, target) {
+  function makeRealWpSuiteResults(overrides = {}) {
+    return REAL_WP_SUITE_PROBES.map((moduleName) => ({
+      module: moduleName,
+      status: 'passed',
+      checks: [{ name: `${moduleName}:ok`, passed: true }],
+      ...(overrides[moduleName] || {}),
+    }));
+  }
+
+  async function invokeWpRoute(rel, stream, target, overrides = {}) {
     const seen = { initCalls: 0, configAtRun: null };
     class ResettingInitGateTest {
       constructor() { this.config = { data: {}, set(k, v) { this.data[k] = v; } }; this.registry = { list: () => [] }; }
@@ -196,7 +207,8 @@ describe('[GT-F.265] hosted /api/wp/scan & /api/wp/scan/stream single-init URL h
       }
       async runSuite() {
         seen.configAtRun = { ...this.config.data };
-        return { results: makePassingElevenResults().map((r) => ({ ...r, checks: [{ name: `${r.module}:ok`, passed: true }] })) };
+        // Emits ONLY the real registered suites.wp modules (NO fabricated wp-probe-judge entry).
+        return { results: makeRealWpSuiteResults(overrides) };
       }
     }
     const { POST } = loadTsRoute(rel, {
@@ -223,27 +235,32 @@ describe('[GT-F.265] hosted /api/wp/scan & /api/wp/scan/stream single-init URL h
   }
 
   for (const [rel, stream] of [['app/api/wp/scan/route.ts', false], ['app/api/wp/scan/stream/route.ts', true]]) {
-    it(`POSITIVE CONTROL (${rel}): calls gt.init() once and preserves wpUrl/targetUrl/siteUrl into runSuite("wp")`, async () => {
+    it(`POSITIVE CONTROL (${rel}): calls gt.init() once, preserves URL, and passes against real suites.wp probes (no wp-probe-judge)`, async () => {
       const { status, json, seen } = await invokeWpRoute(rel, stream, 'https://wp.example.com');
       assert.equal(status, 200);
       assert.equal(seen.initCalls, 1, 'gt.init() must not be called a second time before runSuite("wp")');
       assert.equal(seen.configAtRun.targetUrl, 'https://wp.example.com');
       assert.equal(seen.configAtRun.wpUrl, 'https://wp.example.com');
       assert.equal(seen.configAtRun.siteUrl, 'https://wp.example.com');
+      assert.equal(REGISTERED_WP_PROBE_CHECKS.includes('wp-probe-judge'), false);
       assert.equal(json.wpCheckCoverage.status, 'PASSED');
-      assert.equal(json.wpCheckCoverage.executedChecks.length, 11);
+      assert.equal(json.wpCheckCoverage.totalExpected, REAL_WP_SUITE_PROBES.length);
+      assert.equal(json.wpCheckCoverage.executedChecks.length, REAL_WP_SUITE_PROBES.length);
+      assert.deepEqual(json.wpCheckCoverage.missingChecks, []);
     });
   }
 
-  it('NEGATIVE CONTROL: absent URL reports NOT CHECKED honestly and never fakes clean/PASSED', () => {
+  it('NEGATIVE CONTROL: absent URL clears targetUrl/webUrl/wpUrl and reports NOT CHECKED honestly', () => {
     const gt = { config: { data: {}, set(k, v) { this.data[k] = v; } } };
     gt.config.set('targetUrl', 'https://stale.example.com');
+    gt.config.set('webUrl', 'https://stale.example.com');
     const wpScanOptions = applyWpHostedSiteUrl(gt, '');
     assert.equal(wpScanOptions.siteUrlProvided, false);
     assert.equal(gt.config.data.targetUrl, null);
+    assert.equal(gt.config.data.webUrl, null);
     assert.equal(gt.config.data.wpUrl, null);
     const out = buildWpScanResult({
-      summary: { results: makePassingElevenResults().map((r) => ({ ...r, checks: [{ name: `${r.module}:ok`, passed: true }] })) },
+      summary: { results: makeRealWpSuiteResults() },
       fullReport: false,
       paused: false,
       wpScanOptions,
@@ -251,6 +268,22 @@ describe('[GT-F.265] hosted /api/wp/scan & /api/wp/scan/stream single-init URL h
     assert.equal(out.verdict, 'not_checked');
     assert.equal(out.checkedModules, 0);
     assert.equal(out.wpCheckCoverage.status, 'NOT CHECKED');
-    assert.equal(out.wpCheckCoverage.missingChecks.length, 11);
+    assert.equal(out.wpCheckCoverage.missingChecks.length, REAL_WP_SUITE_PROBES.length);
+  });
+
+  it('REDACTION CONTROL PAIR: raw internal engine errors in skippedReasons are sanitized via customerReason()', async () => {
+    const rawSecretErr = 'ECONNREFUSED 10.0.0.1:5432 at TCPConnectWrap.afterConnect (/srv/internal/probe.js:42)';
+    const { status, json } = await invokeWpRoute('app/api/wp/scan/route.ts', false, 'https://wp.example.com', {
+      wpAdminProtection: { status: 'skipped', skipKind: 'not_checked', error: rawSecretErr, checks: [] },
+      wpXmlrpcExposed: { status: 'skipped', skipKind: 'not_checked', reasonKind: 'site-unreachable', error: rawSecretErr, checks: [] },
+    });
+    assert.equal(status, 200);
+    assert.equal(json.wpCheckCoverage.status, 'NOT CHECKED');
+    assert.equal(json.wpCheckCoverage.skippedReasons['wp-admin-protection'], 'not checked on this scan');
+    assert.equal(json.wpCheckCoverage.skippedReasons['wp-xmlrpc-exposed'], 'the site did not answer or refused the scan');
+    const serialized = JSON.stringify(json.wpCheckCoverage);
+    assert.equal(serialized.includes('ECONNREFUSED'), false);
+    assert.equal(serialized.includes('10.0.0.1'), false);
+    assert.equal(serialized.includes('/srv/internal'), false);
   });
 });
