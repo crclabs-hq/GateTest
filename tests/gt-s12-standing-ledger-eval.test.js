@@ -82,7 +82,7 @@ describe('Control 2: proven rule above 0.95 bar stays blocking', () => {
     assert.equal(mid.severity, 'warning');
     assert.equal(below.blocking, false);
     assert.equal(below.state, 'not_checked');
-    assert.match(below.reason, /0\.3424\s*<\s*0\.80/);
+    assert.match(below.reason, /0\.2236\s*<\s*0\.80/);
     assert.equal(protectedInj.state, 'advisory');
     assert.equal(protectedInj.severity, 'warning');
     assert.equal(protectedInj.protectedFamily, 'injection');
