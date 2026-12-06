@@ -41,7 +41,7 @@ describe('fix-tier allow-list helper (pure unit + paid-session alignment)', () =
   });
 
   it('negative controls: refuses quick, full, free, URL/subscription, unknown, and empty/missing tiers with 403 + private, no-store', () => {
-    const refused = ['quick', 'full', 'free', 'web_scan', 'wp_health', 'continuous', 'mcp', 'enterprise', 'scan+fix', 'scanFix', 'admin', 'bogus'];
+    const refused = ['quick', 'full', 'free', 'web_scan', 'wp_health', 'continuous', 'mcp', 'enterprise', 'scan+fix', 'scanFix', 'admin', 'bogus', '__proto__', 'constructor', 'toString'];
     for (const tier of refused) {
       assert.equal(isFixEligibleTier(tier), false, tier);
       const res = assertFixTierAllowed(tier);
@@ -80,8 +80,10 @@ describe('fix-tier allow-list helper (pure unit + paid-session alignment)', () =
   });
 });
 
+const TEST_ENV_KEYS = ['STRIPE_SECRET_KEY', 'ANTHROPIC_API_KEY', 'DATABASE_URL', 'GITHUB_TOKEN', 'GATETEST_GITHUB_TOKEN'];
+
 describe('POST /api/scan/fix route enforces fix-tier allow-list fail-closed', () => {
-  let stripe; let mcpRow; let calls; let restore;
+  let stripe; let mcpRow; let calls; let restore; let savedEnv;
 
   function fakeSql() {
     return async (strings, ...v) => {
@@ -153,6 +155,7 @@ describe('POST /api/scan/fix route enforces fix-tier allow-list fail-closed', ()
   };
 
   beforeEach(() => {
+    savedEnv = Object.fromEntries(TEST_ENV_KEYS.map((k) => [k, process.env[k]]));
     process.env.STRIPE_SECRET_KEY = 'sk_test_fake_never_sent';
     process.env.ANTHROPIC_API_KEY = 'sk-ant-fake_never_sent';
     process.env.DATABASE_URL = 'postgres://stub.invalid/none';
@@ -165,7 +168,11 @@ describe('POST /api/scan/fix route enforces fix-tier allow-list fail-closed', ()
   });
 
   afterEach(() => {
-    restore(); ledger.reset(); delete process.env.DATABASE_URL;
+    restore(); ledger.reset();
+    for (const k of TEST_ENV_KEYS) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
     assert.deepEqual(calls.offHost, [], 'no unexpected outbound host was contacted');
   });
 
