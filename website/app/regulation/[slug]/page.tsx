@@ -84,7 +84,6 @@ export default async function RegulationPage({ params }: PageParams) {
       <MarketingPage
         breadcrumbs={[{ name: "Home", path: "/" }, { name: "Regulations", path: "/regulation" }, { name: reg.name }]}
         hero={{
-          scene: "estate",
           badge: `Maps to ${reg.name}`,
           title: "Find what auditors sample, before they do.",
           lede: `One scan runs ${TOTAL_MODULES} checks over your code, from secrets and weak TLS to personal data in logs, and says what it could not check. The ${reg.name} mapping is below the fold, with sources.`,
