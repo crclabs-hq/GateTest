@@ -30,6 +30,7 @@ const { customerNotCheckedList } = require('../lib/not-checked-copy');
 const { redactForLog } = require('../lib/api-error');
 const { WP_ONLY_MODULES, NOT_WORDPRESS_REASON, isNotWordPress } = require('../../../src/core/wp-site');
 const { unreachableCoverage, contentNotChecked } = require('../../../src/core/page-content-assess');
+const { buildWpHostedScanOptions, evaluateWpElevenCheckCoverage } = require('../../../src/core/wp-hosted-site-url');
 const { salesPaused, SALES_PAUSED_LINE } = require('../lib/sales-pause');
 
 const PREVIEW_LIMIT = 3;
@@ -99,12 +100,31 @@ function buildWpPaywall({ preview, remainingCount, paused }) {
 }
 
 /**
+ * Wire the validated hosted site URL onto the GateTest instance (GT-F.265 / KI 203).
+ * Call after `gt.init()` and `applyLiveScanConfig(...)`; never call `gt.init()` again.
+ */
+function applyWpHostedSiteUrl(gt, targetUrl, opts = {}) {
+  const wpScanOptions = buildWpHostedScanOptions({ suite: 'wp', hosted: true }, targetUrl, { allowHttp: true, ...opts });
+  const cfg = gt && gt.config;
+  if (cfg && typeof cfg.set === 'function') {
+    if (!wpScanOptions.siteUrlProvided) cfg.set('targetUrl', null);
+    cfg.set('wpUrl', wpScanOptions.wpUrl);
+    cfg.set('siteUrl', wpScanOptions.siteUrl);
+  } else if (cfg && cfg.data) {
+    if (!wpScanOptions.siteUrlProvided) cfg.data.targetUrl = null;
+    cfg.data.wpUrl = wpScanOptions.wpUrl;
+    cfg.data.siteUrl = wpScanOptions.siteUrl;
+  }
+  return wpScanOptions;
+}
+
+/**
  * Turn the engine's suite summary into the scan response body (everything the
  * route returns except what only the route knows).
  *
- * @param {{summary: object, fullReport: boolean, authenticatedScan?: boolean, paused?: boolean, livePage?: object|null}} args  `livePage` null = the home page could not be fetched; absent = not judged
+ * @param {{summary: object, fullReport: boolean, authenticatedScan?: boolean, paused?: boolean, wpScanOptions?: object|null, livePage?: object|null}} args  `livePage` null = the home page could not be fetched; absent = not judged
  */
-function buildWpScanResult({ summary, fullReport, authenticatedScan = false, paused = salesPaused(), livePage }) {
+function buildWpScanResult({ summary, fullReport, authenticatedScan = false, paused = salesPaused(), wpScanOptions, livePage }) {
   const allFindings = [];
   for (const r of (summary && summary.results) || []) {
     if (!Array.isArray(r.checks)) continue;
@@ -117,13 +137,18 @@ function buildWpScanResult({ summary, fullReport, authenticatedScan = false, pau
   const clusterResult = clusterAndRankUrlFindings(allFindings);
   const content = livePage === undefined ? null : unreachableCoverage(livePage);
   const coverage = deriveWpCoverage(summary, livePage, content);
+  const wpCheckCoverage = wpScanOptions ? evaluateWpElevenCheckCoverage(summary && summary.results, wpScanOptions) : null;
+  const missingUrl = Boolean(wpScanOptions && !wpScanOptions.siteUrlProvided);
+  const effectiveNotChecked = missingUrl && coverage.notChecked.length === 0
+    ? customerNotCheckedList([{ module: 'wp-site-url', reason: 'the URL could not be parsed' }])
+    : coverage.notChecked;
   const findingCount = clusterResult.clusters.length;
   const verdict = wpVerdict({
-    checkedModules: content && findingCount === 0 ? 0 : coverage.checkedModules,
-    notChecked: coverage.notChecked,
+    checkedModules: missingUrl || (content && findingCount === 0) ? 0 : coverage.checkedModules,
+    notChecked: effectiveNotChecked,
     findingCount,
   });
-  const score = computeHealthScore(clusterResult.clusters, { ...coverage, notChecked: coverage.notChecked.filter((n) => n.module !== 'page-content') }, content || undefined);
+  const score = computeHealthScore(clusterResult.clusters, { ...coverage, notChecked: effectiveNotChecked.filter((n) => n.module !== 'page-content') }, content || undefined);
   const graded = verdict !== 'not_checked';
   const preview = !fullReport;
   const visible = preview ? clusterResult.clusters.slice(0, PREVIEW_LIMIT) : clusterResult.clusters;
@@ -132,16 +157,17 @@ function buildWpScanResult({ summary, fullReport, authenticatedScan = false, pau
     ruleKey: c.ruleKey, instanceCount: c.count, highSignal: c.isHighSignal,
     verdictSource: c.verdictSource,
   }));
-  const sentence = verdictSentence(verdict, coverage.notChecked.length);
+  const sentence = verdictSentence(verdict, effectiveNotChecked.length);
   return {
     healthScore: { score: graded ? score.score : null, grade: graded ? score.grade : null, summary: sentence || score.summary, completeness: score.completeness },
     verdict,
     totalModules: coverage.totalModules,
-    checkedModules: coverage.checkedModules,
-    notChecked: coverage.notChecked,
+    checkedModules: missingUrl ? 0 : coverage.checkedModules,
+    notChecked: effectiveNotChecked,
     // Same shape /api/web/scan returns, so the shared result card prints them.
-    notCheckedModules: coverage.notChecked.map((n) => n.module),
-    notCheckedReasons: coverage.notChecked,
+    notCheckedModules: effectiveNotChecked.map((n) => n.module),
+    notCheckedReasons: effectiveNotChecked,
+    ...(wpCheckCoverage ? { wpCheckCoverage } : {}),
     totalFindings: allFindings.length,
     totalClusters: clusterResult.clusters.length,
     errorCount: clusterResult.clusters.filter((c) => c.severity === 'error').length,
@@ -158,4 +184,4 @@ function buildWpScanResult({ summary, fullReport, authenticatedScan = false, pau
   };
 }
 
-module.exports = { buildWpScanResult, buildWpPaywall, deriveWpCoverage, wpVerdict, verdictSentence, PREVIEW_LIMIT };
+module.exports = { applyWpHostedSiteUrl, buildWpScanResult, buildWpPaywall, deriveWpCoverage, wpVerdict, verdictSentence, PREVIEW_LIMIT };
