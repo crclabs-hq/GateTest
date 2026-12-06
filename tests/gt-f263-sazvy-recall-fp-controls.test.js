@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const SyntaxModule = require('../src/modules/syntax');
+const { scanTsStringsFallback } = require('../src/core/syntax-ts-parse');
 const DeadCodeModule = require('../src/modules/dead-code');
 const DeployContractModule = require('../src/modules/deploy-contract');
 const AccessibilityModule = require('../src/modules/accessibility');
@@ -51,6 +52,13 @@ describe('GT-F.263 / KI 200: apostrophe breaking string literal in TS/TSX/JSX', 
       assert.deepEqual(sink.checks.filter((c) => !c.passed && c.name.startsWith('syntax:')), []);
     });
   });
+
+  it('scanTsStringsFallback: QUIET on regex literals with quotes & template ${...} holes; MUST FIRE on broken apostrophe', () => {
+    assert.equal(scanTsStringsFallback("export const esc = (s: string) => s.replace(/'/g, '&#39;').replace(/[&<>\"']/g, '');\n"), null);
+    assert.equal(scanTsStringsFallback("export const r = (s: string) => { return /'/.test(s) ? `ok ${s.replace(/'/g, \"\")}` : `a ${`b ${s}`}`; };\n"), null);
+    const broken = scanTsStringsFallback("const ok = /[&<>\"']/g;\nconst bad = 'Don't break';\n");
+    assert.equal(broken?.line, 2);
+  });
 });
 
 describe('GT-F.263 / KI 200: unused preload allow-lists', () => {
@@ -78,14 +86,14 @@ describe('GT-F.263 / KI 200: client calls to nonexistent routes', () => {
   it('MUST FIRE on missing /api routes; QUIET on live static/param routes, comments, and dynamic templates', async () => {
     await withProject({
       'src/server.ts': srv,
-      'src/client.ts': 'export async function load() {\n  await fetch("/api/users");\n  await fetch("/api/ghost-endpoint");\n  await axios.post("/api/does-not-exist", {});\n}\n',
+      'src/client.ts': 'export async function load(qs: string) {\n  await fetch("/api/users");\n  await fetch("/api/ghost-endpoint");\n  await axios.post("/api/does-not-exist", {});\n  await fetch(`/api/ghost${qs}`);\n}\n',
     }, async (root, sink) => {
       await new DeployContractModule().run(sink, { projectRoot: root });
-      assert.deepEqual(sink.checks.filter((c) => !c.passed && c.name.startsWith('deploy-contract:client-missing-route:')).map((h) => h.line), [3, 4]);
+      assert.deepEqual(sink.checks.filter((c) => !c.passed && c.name.startsWith('deploy-contract:client-missing-route:')).map((h) => h.line), [3, 4, 5]);
     });
     await withProject({
       'src/server.ts': srv,
-      'src/client.ts': 'export async function load(id: string, seg: string) {\n  // fetch("/api/commented-out")\n  await fetch("/api/users?page=1");\n  await fetch(`/api/users/${id}`);\n  await fetch(`/api/${seg}`);\n}\n',
+      'src/client.ts': 'export async function load(id: string, seg: string, qs: string) {\n  // fetch("/api/commented-out")\n  await fetch("/api/users?page=1");\n  await fetch(`/api/users${qs}`);\n  await fetch(`/api/users/${id}`);\n  await fetch(`/api/${seg}`);\n}\n',
     }, async (root, sink) => {
       await new DeployContractModule().run(sink, { projectRoot: root });
       assert.deepEqual(sink.checks.filter((c) => !c.passed && c.name.startsWith('deploy-contract:client-missing-route:')), []);
@@ -124,12 +132,13 @@ describe('GT-F.263 / KI 201: reduced-motion wrapper hook, debug console.log, and
   it('deliberate per-account loop: QUIET on reasoned loop-header marker & warning on isolated tx; MUST FIRE on plain/bare/req-scaled', async () => {
     const runN1 = (src) => withProject({ 'src/sync.ts': src }, async (root, sink) => {
       await new NPlusOneModule().run(sink, { projectRoot: root });
-      return sink.checks.filter((c) => !c.passed).map((c) => ({ name: c.name, severity: c.severity }));
+      return sink.checks.filter((c) => !c.passed).map((c) => ({ name: c.name, severity: c.severity, message: c.message }));
     });
     assert.deepEqual(await runN1('export async function f(accounts, db) {\n  // n-plus-one-ok: deliberate per-account isolation\n  for (const a of accounts) {\n    const c = cfg(a);\n    await db.query("SELECT * FROM quotas WHERE account_id = $1", [a.id]);\n  }\n}\n'), []);
     const txHits = await runN1('export async function f(accounts, db) {\n  for (const a of accounts) {\n    await db.transaction(async (client) => {\n      await client.query("SELECT * FROM balances WHERE account_id = $1", [a.id]);\n    });\n  }\n}\n');
     assert.equal(txHits.length, 1);
     assert.equal(txHits[0].severity, 'warning');
+    assert.match(txHits[0].message, /per-iteration transaction/);
     assert.ok((await runN1('export async function f(accounts, db) {\n  for (const a of accounts) {\n    await db.query("SELECT * FROM quotas WHERE account_id = $1", [a.id]);\n  }\n}\n')).some((h) => h.name.includes('query-in-loop') && h.severity === 'error'));
     const bare = await runN1('export async function f(accounts, db) {\n  // n-plus-one-ok\n  for (const a of accounts) {\n    await db.query("SELECT * FROM quotas WHERE account_id = $1", [a.id]);\n  }\n}\n');
     assert.ok(bare.some((h) => h.name.includes('ok-no-reason')) && bare.some((h) => h.name.includes('query-in-loop') && h.severity === 'error'));

@@ -36,14 +36,17 @@ describe('GT-F.272 (2nd half): display-only cents / 100 shapes (KI 210)', () => 
     ]) assert.deepEqual((await scanArith(code)).map((h) => h.name), [], code);
   });
 
-  it('MUST FIRE: stored float, bare return, Number/parseFloat/unary+ coercion, chained arithmetic, non-100 JSX, multiline non-display', async () => {
+  it('MUST FIRE: stored float, bare return, arrow/if blocks, Number/parseFloat/unary+ coercion, chained JSX arithmetic, non-100 JSX, multiline non-display', async () => {
     for (const code of [
       'export const total = cents / 100;', 'export const dollars = price / 100;',
-      'export function toDollars(cents) { return cents / 100; }', 'export const n = Number((cents / 100).toFixed(2));',
-      'export const n = parseFloat((cents / 100).toFixed(2));', 'export const n = +(cents / 100).toFixed(2);',
-      'export const taxed = (cents / 100) * 1.15;', 'export const total = (cents / 100) + fee;',
-      'export const Split = ({ price }) => <span>{price / 3}</span>;', 'export const Tax = ({ price }) => <span>{price * 1.15}</span>;',
-      'export const Bar = ({ price }) => <rect height={price * 1.2} />;', 'export const total = (\n  cents / 100\n);',
+      'export function toDollars(cents) { return cents / 100; }', 'export const toDollars = (cents) => { return cents / 100; };',
+      'export const fn = (price) => ({ dollars: price / 100 });', 'if (count > 0) { const total = cents / 100; }',
+      'export const Bad = ({ cents }) => <span>{(cents / 100) * 1.15}</span>;', 'export const Bad2 = ({ cents }) => <span>{cents / 100 + tax}</span>;',
+      'export const n = Number((cents / 100).toFixed(2));', 'export const n = parseFloat((cents / 100).toFixed(2));',
+      'export const n = +(cents / 100).toFixed(2);', 'export const taxed = (cents / 100) * 1.15;',
+      'export const total = (cents / 100) + fee;', 'export const Split = ({ price }) => <span>{price / 3}</span>;',
+      'export const Tax = ({ price }) => <span>{price * 1.15}</span>;', 'export const Bar = ({ price }) => <rect height={price * 1.2} />;',
+      'export const total = (\n  cents / 100\n);',
     ]) assert.ok((await scanArith(code)).some((h) => h.name.startsWith('money-float:arithmetic:')), code);
   });
 

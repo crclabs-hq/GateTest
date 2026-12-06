@@ -309,6 +309,7 @@ const SHAPE_NOTE = {
   parentWalk: ' (walks a parent chain, one query per level of the tree — warning; a recursive query would make it one)',
   poll: ' (a timed polling loop: one query per cycle, paced by its delay — warning)',
   rowWrite: ' (an update/upsert whose values come from the row: there is no single statement for N different values — warning)',
+  isolatedTx: ' (query sits inside a per-iteration transaction callback opened in the loop: each entity keeps its own rollback boundary — warning)',
 };
 
 class NPlusOneModule extends BaseModule {

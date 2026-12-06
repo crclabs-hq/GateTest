@@ -1,7 +1,8 @@
 'use strict';
 
 const FORMATTED_HUNDREDTH_RE = /^100(?:\.0+)?\s*\)+\s*\.\s*(?:toFixed\s*\(\s*2\s*\)|toLocaleString\s*\()/;
-const HUNDREDTH_DIVISOR_RE = /^(?:100(?:\.0+)?|1000|10000|1e2|1e3|1e4)\b/;
+const JSX_CLOSE_HUNDREDTH_RE = /^(?:100(?:\.0+)?|1000|10000|1e2|1e3|1e4)\s*\)*\s*\}/;
+const JSX_OPEN_TAG_RE = /^<[A-Za-z_][\w$.:-]*(?:[\s/>]|$)/;
 const COERCE_FN_TAIL_RE = /(?:^|[^\w$.])(?:Number|parseFloat)$/;
 const UNARY_PLUS_CTX_RE = /(?:^|[=(,?:;[{>&|!~]|\breturn|=>)\s*$/;
 
@@ -96,13 +97,22 @@ function isDisplayDivision(line, mArith, prevLine = '') {
   if (isNumericCoercionWrap(before)) return false;
   const opIdx = line.indexOf('/', mArith.index + mArith[1].length);
   const rhs = opIdx >= 0 ? line.slice(opIdx + 1).trimStart() : '';
-  const isJsxHole = (token) => {
-    const at = before.lastIndexOf(token);
-    if (at < 0 || before.indexOf('}', at + token.length) !== -1) return false;
-    const gt = before.lastIndexOf('>', at);
-    return gt >= 0 && before.lastIndexOf('<', at) < gt && before.lastIndexOf('`', at) < gt && (before.match(/`/g) || []).length % 2 === 0;
-  };
-  if (isJsxHole('${') || (HUNDREDTH_DIVISOR_RE.test(rhs) && isJsxHole('{'))) return true;
+  const hole = before.lastIndexOf('${');
+  if (hole >= 0 && before.indexOf('}', hole + 2) === -1) {
+    const gt = before.lastIndexOf('>', hole);
+    if (gt >= 0 && before.lastIndexOf('<', hole) < gt && before.lastIndexOf('`', hole) < gt
+      && (before.match(/`/g) || []).length % 2 === 0) return true;
+  }
+  if (JSX_CLOSE_HUNDREDTH_RE.test(rhs)) {
+    const brace = before.lastIndexOf('{');
+    if (brace >= 0 && before.indexOf('}', brace + 1) === -1 && /^[(\s]*$/.test(before.slice(brace + 1))) {
+      const gt = before.lastIndexOf('>', brace);
+      const lt = gt >= 0 ? before.lastIndexOf('<', gt) : -1;
+      if (gt >= 0 && before[gt - 1] !== '=' && lt >= 0 && before.lastIndexOf('<', brace) < gt
+        && JSX_OPEN_TAG_RE.test(before.slice(lt, gt + 1)) && !/[;(){}=]/.test(before.slice(gt + 1, brace))
+        && before.lastIndexOf('`', brace) < gt && (before.match(/`/g) || []).length % 2 === 0) return true;
+    }
+  }
   const stack = [];
   for (let k = 0; k < before.length; k += 1) {
     const c = before[k];

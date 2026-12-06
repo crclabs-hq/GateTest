@@ -417,6 +417,7 @@ const forkEnv = (env) => Object.assign(cloneEnv(env), { sqlConfigVars: new Set(e
 const mergeEnvs = (a, b) => Object.assign(joinEnvs(a, b), {
   sqlConfigVars: new Set([...(a.sqlConfigVars || [])].filter((k) => b.sqlConfigVars?.has(k))),
   staticArrayVars: new Set([...(a.staticArrayVars || [])].filter((k) => b.staticArrayVars?.has(k))),
+  urlSourceOf: new Map([...(a.urlSourceOf || [])].filter(([k, v]) => b.urlSourceOf?.get(k) === v)),
 });
 function isParameterizedSqlConfigObject(propTaints) {
   let hasSqlText = false;

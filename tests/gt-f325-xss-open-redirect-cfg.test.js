@@ -273,6 +273,7 @@ describe('GT-F.325: AST/CFG XSS & Open Redirect Recall (CWE-79, CWE-601)', () =>
       'function s3(req, res) { const to = req.query.to; const parsed = new URL(to); if (!ALLOWED_ORIGINS.includes(parsed.origin)) return res.status(400).end(); res.redirect(to); }',
       'function s4(req, res) { res.writeHead(302, { Location: "/dashboard" }); res.end(); }',
       'function s5(req, res) { const to = req.query.to; if (ALLOWED_HOSTS.has(new URL(to).hostname)) { res.writeHead(302, { Location: to }); } res.end(); }',
+      'function s6(req, res, flag) { const to = req.query.to; const parsed = new URL(to); if (flag) log(1); else log(2); if (ALLOWED_HOSTS.has(parsed.host)) return res.redirect(to); return res.status(400).end(); }',
     ]) assert.deepStrictEqual(analyzeJsTaint(code, '/app/js-redir-safe.js').findings, [], code);
   });
 });

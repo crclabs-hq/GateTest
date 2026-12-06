@@ -11,6 +11,7 @@ function normalizeApiPath(rawLit, quote) {
   if (!rawLit || !rawLit.startsWith('/api/')) return null;
   let s = rawLit.split(/[?#]/, 1)[0];
   if (quote === '`') {
+    s = s.replace(/(?<!\/)\$\{[^}]*\}$/, '');
     s = s.replace(/\$\{[^}]*\}/g, DYNAMIC_SEG);
     if (s === `/api/${DYNAMIC_SEG}` || s.startsWith(`/api/${DYNAMIC_SEG}/`)) return null;
   }
