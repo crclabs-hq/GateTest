@@ -3,49 +3,16 @@
 /**
  * THE gate verdict — one function, every host.
  *
- * Before this file, each host callback decided pass/fail on its own and both
- * got it wrong in opposite directions (measured 2026-09-02):
+ * Enforces in strict/admin mode:
+ *   1. Only confident BLOCKING findings fail; low-confidence errors are shown, not enforced.
+ *   2. Only findings IN THIS CHANGE fail when the base commit is known; pre-existing
+ *      blocking findings are counted and named without failing the check.
+ *   3. Advisory mode never fails on findings; counts are still computed.
+ *   4. A scan that did not complete is 'error' in every mode — never a green tick.
+ *   5. ADR-029 hosted verdict classification (`amber` + `hostedVerdict`) distinguishes
+ *      complete green passes from partial amber passes with not-checked items or unread files.
  *
- *   github-callback   read `module.checks` as an array of severities; the
- *                     engine emits `checks: <number>`, so strict mode could
- *                     NEVER go red. A dashboard light.
- *   gluecron-callback the .js failed on `totalIssues > 0`, but a sibling
- *                     `.ts` shadowed it in every bundle and posted "passed"
- *                     for any completed scan. In production the Gluecron
- *                     gate could never go red either. (Corrected
- *                     2026-09-01; the .ts is gone and
- *                     tests/lib-basename-collision.test.js guards it.)
- *
- * Neither used what the engine had already worked out: confidence-scored
- * `blocking` (doc/test/fixture/comment/string-literal multipliers against
- * BLOCK_THRESHOLD), cross-module de-duplication, `.gatetestignore`
- * suppression, and `inDiff` attribution against the base commit.
- *
- * What this verdict enforces, in strict/admin mode:
- *
- *   1. Only BLOCKING findings fail — error severity AND confident. A
- *      low-confidence error (a secret shape inside a docstring, eval() in a
- *      block comment) is shown, never enforced.
- *   2. Only findings IN THIS CHANGE fail, when the scan knew the base commit.
- *      Pre-existing blocking findings are counted and named in the comment
- *      but do not fail the check. "Old code counted as new" is the complaint
- *      every quality gate has had open for years; a gate that blocks a
- *      one-line PR for a bug in a file it never touched is blocking the wrong
- *      person. With no base (first push, force-push, unreadable base) the
- *      whole repo is enforced — that is the honest fallback, and the verdict
- *      says so in `attributed`.
- *   3. Advisory mode never fails on findings. The counts are still computed
- *      so the comment can say what strict mode WOULD have done.
- *   4. A scan that did not complete is 'error' in every mode — that is a
- *      GateTest problem, never a green tick.
- *
- * Source of truth, in order (the first available wins):
- *   registry  `findings[]` + `findingSummary`  — CLI engine; carries
- *             blocking / duplicateOf / inDiff per finding
- *   engine    `engineMeta.gateStatus`          — CLI engine, whole repo
- *   legacy    `modules[].checks[]` severities or `modules[].status`
- *             — the in-memory runTier fallback and hand-built results
- *
+ * Source of truth: registry (`findings[]` + `findingSummary`) -> engine (`engineMeta.gateStatus`) -> legacy.
  * Pure. No I/O. Both host callbacks and the tests read from here.
  */
 
@@ -54,6 +21,7 @@
 const { unreadCauseText } = require('./oversize-read');
 const { moduleLabel } = require('./module-label');
 const { customerReason, customerCoverageCause, customerRuleId, customerNotChecked, PHRASES } = require('./not-checked-copy');
+const { classifyScanHostedVerdict, formatHostedVerdict } = require('./hosted-verdict-adapter');
 const { ruleIdentity } = require('../../../src/core/rule-identity.js');
 const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES, BUDGET_SKIP_REASON } = require('../../../src/core/gate-status.js');
 
@@ -1231,8 +1199,22 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   const unread = unreadChangedSentence(scanResult);
   if (unread) reason = `${unread} · ${reason}`;
   const finalState = unread && state === 'success' ? 'error' : state;
+  const hostedVerdict = classifyScanHostedVerdict(scanResult, {
+    verdict: { state: finalState, wouldFail, attributed: counts.attributed, blocking: counts.blocking, blockingInChange: counts.blockingInChange },
+    notCheckedModules: notCheckedModulesOf(scanResult),
+    isPaidScan: Boolean(opts && opts.isPaidScan),
+  });
+  const amber = finalState === 'success' && !incompleteRun(scanResult, { cut }) && hostedVerdict.tone === 'amber';
 
-  return { ...base, ...counts, blockers, blockedModules, blockerHeadline, state: finalState, wouldFail, partial: cut ? cut.status : null, cut, coverage, diffScope, unreadChanged: Boolean(unread), unreadFiles, baseUnread, reason };
+  return { ...base, ...counts, blockers, blockedModules, blockerHeadline, state: finalState, wouldFail, partial: cut ? cut.status : null, cut, coverage, diffScope, unreadChanged: Boolean(unread), unreadFiles, baseUnread, amber, hostedVerdict, reason };
+}
+
+function hostedVerdictOf(scanResult, opts = {}) {
+  return classifyScanHostedVerdict(scanResult, { ...opts, notCheckedModules: notCheckedModulesOf(scanResult) });
+}
+
+function hostedVerdictSummaryOf(scanResult, opts = {}) {
+  return formatHostedVerdict(hostedVerdictOf(scanResult, opts));
 }
 
 /**
@@ -1387,4 +1369,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { unreadChangedStatusText, unreadChangedFilesOf, unreadChangedLines, pathCodeSpan, UNREAD_CHANGED_LISTED_MAX, readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, CHANGED_READ_CLAUSE, CHANGED_READ_CLAUSE_UNDER_LIMIT, changedReadClauseFor, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, commitStateOf, unreadChangedSentence, unreadFilesOf, baseUnreadOf, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql, notCheckedModulesOf, notCheckedSentence, neutralReason };
+module.exports = { unreadChangedStatusText, unreadChangedFilesOf, unreadChangedLines, pathCodeSpan, UNREAD_CHANGED_LISTED_MAX, readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, hostedVerdictOf, hostedVerdictSummaryOf, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, CHANGED_READ_CLAUSE, CHANGED_READ_CLAUSE_UNDER_LIMIT, changedReadClauseFor, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, commitStateOf, unreadChangedSentence, unreadFilesOf, baseUnreadOf, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql, notCheckedModulesOf, notCheckedSentence, neutralReason };

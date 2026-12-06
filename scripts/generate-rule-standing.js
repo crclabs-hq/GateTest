@@ -23,6 +23,7 @@
  *   node scripts/generate-rule-standing.js            # write the ledger
  *   node scripts/generate-rule-standing.js --check    # exit 1 when the committed ledger is stale
  *   node scripts/generate-rule-standing.js --dry-run  # print, don't write
+ *   node scripts/generate-rule-standing.js --ratchet [--ratchet-base FILE] [--pr-summary]
  */
 
 'use strict';
@@ -34,8 +35,16 @@ const ROOT = path.join(__dirname, '..');
 const { buildLedger, DEFAULT_LEDGER_PATH } = require(path.join(ROOT, 'src', 'core', 'rule-standing'));
 const { controlPairCounts } = require(path.join(ROOT, 'src', 'core', 'control-pairs'));
 const { loadDemotions } = require(path.join(ROOT, 'src', 'core', 'rule-demotion'));
+const {
+  diffStandingLedgers,
+  evaluateStandingRatchet,
+  buildStandingChangePrSummary,
+} = require(path.join(ROOT, 'src', 'core', 'standing-ratchet-guard'));
 
 const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf8'));
+const readJsonOptional = (p) => {
+  try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } // error-ok — missing or corrupt base ledger reads as NOT CHECKED
+};
 
 /** Planted vulnerabilities that blocked by exactly one rule: unambiguous true positives. */
 function loadPlantedHits(corpusDir, manifest) {
@@ -88,24 +97,81 @@ const render = (ledger) => {
   return `${body}\n`;
 };
 
+/** Evaluate a standing ledger transition through the ADR-015 ratchet guard and render its PR summary. */
+function evaluateLedgerTransition(beforeLedger, afterLedger, options = {}) {
+  const diff = diffStandingLedgers(beforeLedger, afterLedger);
+  const ratchet = evaluateStandingRatchet(beforeLedger, afterLedger, options);
+  const prSummary = buildStandingChangePrSummary(ratchet);
+  return { diff, ratchet, prSummary };
+}
+
+function parseCliArgs(argv) {
+  const o = { dryRun: false, check: false, ratchet: false, prSummary: false, ratchetBase: null, prSummaryOut: null, ledgerPath: DEFAULT_LEDGER_PATH };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--dry-run') o.dryRun = true;
+    else if (a === '--check') o.check = true;
+    else if (a === '--ratchet') o.ratchet = true;
+    else if (a === '--pr-summary') o.prSummary = true;
+    else if (a === '--ratchet-base') { o.ratchet = true; o.ratchetBase = path.resolve(argv[++i]); }
+    else if (a === '--pr-summary-out') { o.ratchet = true; o.prSummaryOut = path.resolve(argv[++i]); }
+    else if (a === '--ledger-path') o.ledgerPath = path.resolve(argv[++i]);
+  }
+  return o;
+}
+
+function runRatchetGate(opts, ledger, ledgerPath) {
+  const beforeLedger = readJsonOptional(opts.ratchetBase || ledgerPath);
+  const transition = evaluateLedgerTransition(beforeLedger, ledger);
+  if (opts.prSummaryOut) {
+    fs.mkdirSync(path.dirname(opts.prSummaryOut), { recursive: true });
+    fs.writeFileSync(opts.prSummaryOut, transition.prSummary);
+  }
+  if (opts.prSummary) process.stdout.write(transition.prSummary);
+  if (transition.ratchet.status !== 'PASSED') {
+    console.error(`standing ratchet ${transition.ratchet.status}: ${transition.ratchet.summary}`);
+    for (const v of transition.ratchet.violations) console.error(`  - ${v.code}: ${v.message}`);
+    return false;
+  }
+  return true;
+}
+
 function main(argv) {
+  const opts = parseCliArgs(argv);
   const ledger = generate();
   const text = render(ledger);
   const c = ledger.counts;
   const summary = `rule standing: ${c.proven} proven, ${c.warning} warning, ${c.unproven} unproven of ${c.total} rules`;
-  if (argv.includes('--dry-run')) { process.stdout.write(text); return 0; }
-  if (argv.includes('--check')) {
+  if (opts.dryRun) {
+    if ((opts.ratchet || opts.prSummary) && !runRatchetGate(opts, ledger, opts.ledgerPath)) return 1;
+    process.stdout.write(text);
+    return 0;
+  }
+  if (opts.check) {
     let current = null;
-    try { current = fs.readFileSync(DEFAULT_LEDGER_PATH, 'utf8'); } catch { current = null; } // error-ok — a missing ledger is stale
-    if (current === text) { console.log(`${summary} (ledger is current)`); return 0; }
-    console.error(`${path.relative(ROOT, DEFAULT_LEDGER_PATH)} is stale: run node scripts/generate-rule-standing.js`);
+    try { current = fs.readFileSync(opts.ledgerPath, 'utf8'); } catch { current = null; } // error-ok — a missing ledger is stale
+    if (opts.ratchet || opts.prSummary) {
+      if (!runRatchetGate(opts, ledger, opts.ledgerPath)) return 1;
+    }
+    if (current === text) {
+      const parsed = readJsonOptional(opts.ledgerPath);
+      const selfCheck = evaluateStandingRatchet(parsed, ledger);
+      if (selfCheck.status !== 'PASSED') {
+        console.error(`standing ratchet ${selfCheck.status}: ${selfCheck.summary}`);
+        return 1;
+      }
+      console.log(`${summary} (ledger is current)`);
+      return 0;
+    }
+    console.error(`${path.relative(ROOT, opts.ledgerPath)} is stale: run node scripts/generate-rule-standing.js`);
     return 1;
   }
-  fs.writeFileSync(DEFAULT_LEDGER_PATH, text);
-  console.log(`${summary} -> ${path.relative(ROOT, DEFAULT_LEDGER_PATH)}`);
+  if ((opts.ratchet || opts.prSummary) && !runRatchetGate(opts, ledger, opts.ledgerPath)) return 1;
+  fs.writeFileSync(opts.ledgerPath, text);
+  console.log(`${summary} -> ${path.relative(ROOT, opts.ledgerPath)}`);
   return 0;
 }
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
 
-module.exports = { generate, render, loadPlantedHits, loadJudgedSources };
+module.exports = { generate, render, loadPlantedHits, loadJudgedSources, evaluateLedgerTransition, main };

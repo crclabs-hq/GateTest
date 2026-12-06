@@ -81,6 +81,7 @@ test('CRA pack: untouched verifies; each claim field edited fails by name', () =
   mustFail(pack, (p) => { p.notChecked = []; }, 'notChecked');
   mustFail(pack, (p) => { p.sbom.document.components.pop(); }, 'sbom');
   mustFail(pack, (p) => { p.sbom.status = 'failed'; }, 'sbom');
+  mustFail(pack, (p) => { p.vulnerabilityHandlingLog.status = 'recorded'; }, 'vulnerabilityHandlingLog');
 });
 
 test('control: removing the digest map from provenance breaks the signature', async () => {

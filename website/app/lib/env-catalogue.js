@@ -135,6 +135,7 @@ const OPTIONAL = [
   // the repo-root lib/, so the drift walk below does not see it —
   // tests/client-ip.test.js pins these two names instead).
   "GATETEST_TRUSTED_PROXY_HOPS", "GATETEST_TRUSTED_PROXY_CIDRS",
+  "GATETEST_ESTATE_INTAKE_TOKENS", "GATETEST_ESTATE_SUBMIT_TOKEN", "GATETEST_ESTATE_SUBMIT_REPO",
 ];
 
 // One `why` per OPTIONAL name — the secrets panel shows it next to the row.
@@ -200,7 +201,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_SUPPORT_AGENT_ENABLED", why: "the support agent's privacy gate (lib/support/chat-handler.js) — unless exactly 1, the chat answers statelessly from the fact sheet and stores nothing (no conversation, no ticket, no model call); set it only once the privacy text and a retention window exist" },
   { name: "GATETEST_SUPPORT_MAX_TICKETS_PER_DAY", why: "support@ hand-off tickets the agent may send per UTC day in total — unset uses DEFAULT_MAX_TICKETS_PER_DAY in website/app/lib/support/budget.js; past it the reply gives the address instead" },
   { name: "GATETEST_SUPPORT_MAX_TICKETS_PER_IP_PER_DAY", why: "support@ hand-off tickets one client may cause per UTC day — unset uses DEFAULT_MAX_TICKETS_PER_IP_PER_DAY in website/app/lib/support/budget.js" },
-  { name: "GATETEST_SUPPORT_RETENTION_DAYS", why: "days a support conversation is kept after its last message (lib/support/store.js) — unset keeps everything; no deletion job runs yet, the purge exists for when Craig sets the window" },
+  { name: "GATETEST_SUPPORT_RETENTION_DAYS", why: "days a support conversation is kept after its last message (lib/support/store.js) — unset keeps everything; maintenance-tick.js schedules the purge only once Craig sets the window" },
   { name: "GITHUB_OAUTH_REDIRECT_URI", why: "admin GitHub OAuth redirect override — unset derives it from NEXT_PUBLIC_BASE_URL" },
   { name: "MERJAX_CALLBACK_SECRET", why: "bearer for the scan-result callback to Merjax — without it (or MERJAX_CALLBACK_URL) the callback is skipped" },
   { name: "MERJAX_CALLBACK_URL", why: "where scan results are posted back to Merjax — unset skips the callback" },
@@ -228,6 +229,9 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_TRUSTED_PROXY_HOPS", why: "how many proxies WE run in front of the app (lib/client-ip.js) — the client IP for every rate limit and the admin lockout is that many entries from the RIGHT of the forwarded-for chain; unset means 1 (the box's front door, Caddy, alone; Cloudflare DNS-only). Accepted 1-16; 0 or anything else is refused (warning) and 1 is used. Set 2 only if a second proxy of ours (a gateway in front of Caddy, or Cloudflare proxying) appends too" },
   { name: "GATETEST_TRUSTED_PROXY_CIDRS", why: "alternative to the hop count: comma list of our proxies' addresses/CIDRs (e.g. a CDN's published ranges); the forwarded-for chain is walked from the right past them. When set it replaces GATETEST_TRUSTED_PROXY_HOPS; unset uses the hop count" },
   { name: "GATETEST_QUEUE_PAUSED", why: "emergency scan-queue kill switch (KI 129, website/app/lib/scan-queue-pause.js) — unset or 0 lets workers claim normally (subject to the database scan_queue_paused control); 1/true/on/paused pauses claiming immediately with not checked: paused and never drops queued jobs" },
+  { name: "GATETEST_ESTATE_INTAKE_TOKENS", why: "ADR-027 daily estate full-scan intake: JSON list/map of per-repo bearer tokens, bound repos, and HMAC signing keys for POST /api/estate/intake; unset fails closed (503 not_checked) unless GATETEST_ESTATE_SUBMIT_TOKEN is set" },
+  { name: "GATETEST_ESTATE_SUBMIT_TOKEN", why: "ADR-027 single-repo fallback bearer token for POST /api/estate/intake paired with GATETEST_ESTATE_SUBMIT_REPO and GATETEST_REPORT_SIGNING_KEY; unset leaves intake disabled unless GATETEST_ESTATE_INTAKE_TOKENS is set" },
+  { name: "GATETEST_ESTATE_SUBMIT_REPO", why: "bound owner/repo (or comma-separated list) for GATETEST_ESTATE_SUBMIT_TOKEN on POST /api/estate/intake; unset rejects all single-token submissions as repo-not-in-scope" },
 ];
 const OPTIONAL_WHY = Object.freeze(Object.fromEntries(OPTIONAL_WHY_LIST.map((v) => [v.name, v.why])));
 

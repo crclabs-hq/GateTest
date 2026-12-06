@@ -1,5 +1,7 @@
 # Pull-based deploy — the box deploys itself
 
+**Last updated:** 2026-12-07 (verified current against `scripts/deploy/`, including per-invocation `mktemp` response-body isolation in `tick.sh`).
+
 > **Box 161 is retired (measured 2026-11-21) and its layout is removed from the repo.**
 > It was destroyed; production is `gatetest-1`, which restarts the single
 > `gatetest-web` unit **in place** (Caddy retries the upstream across the gap),
@@ -24,11 +26,7 @@
 > case (nothing new since the last tick) costs one `git fetch` and nothing
 > else: no build, no restart, no work.
 
-**Status (2026-09-19):** the box was recovered manually over the mesh at
-15:02Z (`DEPLOY_RECOVER=1 bash scripts/deploy/deploy-on-box.sh`, see "How
-recovery differs" below) — it is now clean, on `main`, at `4b63bada`. The
-timer is not installed yet (see "One-time install"); once it is, its first
-tick will see `up to date at 4b63bada` and do nothing, which is the point.
+**Status (2026-09-19 historical note):** the box was recovered manually over the mesh at 15:02Z (`DEPLOY_RECOVER=1 bash scripts/deploy/deploy-on-box.sh`, see "How recovery differs" below) — clean on `main` at `4b63bada`; the first timer tick then sees `up to date` and does nothing.
 
 ## "Up to date" ignores the deploy script's own dirty files
 

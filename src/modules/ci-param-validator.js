@@ -212,7 +212,7 @@ function withoutCredentials(ref) {
   return ref.replace(/(:\/\/)[^/@\s]*@/, '$1');
 }
 
-const WORKFLOW_DIRS = [['.github', 'workflows'], ['.gluecron', 'workflows']];
+const WORKFLOW_DIRS = [['.github', 'workflows'], ['.merjax', 'workflows'], ['.gluecron', 'workflows']]; // retired-ok: compatibility workflow directory
 
 // ─── module ────────────────────────────────────────────────────────────────
 
@@ -224,14 +224,14 @@ class CiParamValidator extends BaseModule {
   async run(result, config) {
     const projectRoot = config.projectRoot;
     this._scanEslintCache(result, projectRoot);
-    // `.github/workflows` and `.gluecron/workflows` share the step syntax.
+    // `.github/workflows`, `.merjax/workflows`, and `.gluecron/workflows` share the step syntax. // retired-ok: compatibility workflow directory
     const workflowDirs = WORKFLOW_DIRS.map(d => path.join(projectRoot, ...d)).filter(d => fs.existsSync(d));
 
     if (workflowDirs.length === 0) {
       result.addCheck('ci-param-validator:no-workflows', true, {
         severity: 'info',
         notApplicable: true,
-        message: 'No .github/workflows or .gluecron/workflows directory — CI param validation skipped',
+        message: 'No .github/workflows, .merjax/workflows, or .gluecron/workflows directory — CI param validation skipped', // retired-ok: compatibility workflow directory
       });
       return;
     }

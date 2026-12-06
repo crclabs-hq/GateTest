@@ -195,6 +195,18 @@ describe('one sales gate for every paid prompt', () => {
     assert.match(leaked.replace(/<PaidOnly>[\s\S]*?<\/PaidOnly>/g, ''), /charged upfront/i);
   });
 
+  it('the /blog/[slug] CTA hides "Pay per scan" inside PaidOnly when sales are paused', () => {
+    const page = read('blog/[slug]/page.tsx');
+    const gated = page.match(/<PaidOnly\b[^>]*>([\s\S]*?)<\/PaidOnly>/);
+    assert.ok(gated, 'blog/[slug]/page.tsx wraps its paid CTA copy in <PaidOnly>');
+    assert.match(gated[1], /Pay per scan/i, 'the open-state "Pay per scan" copy sits inside <PaidOnly>');
+    const outside = page.replace(/<PaidOnly\b[^>]*>[\s\S]*?<\/PaidOnly>/g, '');
+    assert.doesNotMatch(outside, /Pay per scan/i, 'no "Pay per scan" copy outside <PaidOnly>');
+    // control: the same probe flags "Pay per scan" when moved outside <PaidOnly>
+    const leaked = '125 modules. Pay per scan — no subscription required. <PaidOnly>x</PaidOnly>';
+    assert.match(leaked.replace(/<PaidOnly\b[^>]*>[\s\S]*?<\/PaidOnly>/g, ''), /Pay per scan/i);
+  });
+
   it('the quickstart sells nothing at all, so it needs no gate (onboarding PR 8)', () => {
     // PR 8 (#997) removed the quickstart's last paid prompts (the "See
     // pricing" CTA and the upgrade-tiers sentence), so it left the gated

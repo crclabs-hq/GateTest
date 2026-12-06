@@ -409,13 +409,13 @@ describe('retention is a setting with no deletion job armed', () => {
     assert.equal(sql.state.messages.length, 0);
   });
 
-  it('nothing in the website calls the purge: no job is armed', () => {
+  it('only store.js and maintenance-tick.js call the purge (still off-by-default while GATETEST_SUPPORT_RETENTION_DAYS is unset)', () => {
     const hits = [];
     // The repository's own files (tests/helpers/repo-files.js), not whatever sits in the directory.
     for (const rel of selectFiles({ under: 'website', skipDirs: new Set(['node_modules', '.next']), exts: new Set(['.ts', '.tsx', '.js']) })) {
       if (fs.readFileSync(path.join(ROOT, rel), 'utf8').includes('purgeExpiredConversations(')) hits.push(rel);
     }
-    assert.deepEqual(hits, ['website/app/lib/support/store.js']);
+    assert.deepEqual(hits.sort(), ['website/app/lib/maintenance-tick.js', 'website/app/lib/support/store.js']);
   });
 });
 

@@ -137,7 +137,20 @@ describe('ciLiveness — woodpecker and the helper', () => {
   it('declaredLiveHosts: unset is null, a string and a list normalise', () => {
     assert.strictEqual(declaredLiveHosts(undefined).live, null);
     assert.deepStrictEqual([...declaredLiveHosts(' GitHub ').live], ['github']);
-    assert.ok(KNOWN_HOSTS.has('gluecron') && KNOWN_HOSTS.has('woodpecker'));
+    assert.ok(KNOWN_HOSTS.has('merjax') && KNOWN_HOSTS.has('gluecron') && KNOWN_HOSTS.has('woodpecker'));
+  });
+
+  it('.merjax/workflows is live CI under ci.host=merjax without GitHub-only no-permissions noise', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-merjax-'));
+    try {
+      put(tmp, ['.github', 'workflows'], 'dead.yml', INJECTABLE);
+      put(tmp, ['.merjax', 'workflows'], 'ci.yml', INJECTABLE);
+      const r = await run(tmp, 'merjax');
+      assert.doesNotMatch(where(r), /\.github\/workflows/);
+      assert.match(where(r), /\.merjax\/workflows\/ci\.yml/);
+      assert.doesNotMatch(where(r), /no-permissions:\.merjax/);
+      assert.ok(r.checks.some((c) => c.name === 'ci-security:retired-ci-not-scanned'));
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   });
 });
 

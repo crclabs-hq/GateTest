@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const {
   DEFAULT_DEFECT_REPO, MAX_PAYLOAD_BYTES, DEFECT_INTAKE_TOOL_SPEC,
   validateDefectReport, defectFingerprint, fingerprintMarker, handleDefectIntake, toMcpToolResult,
+  resolveDefectToken, createMerjaxDefectBridge, dispatchDefectIntakeTool,
 } = require('../src/core/defect-intake');
 
 const BASE_TIME = Date.parse('2026-12-01T12:00:00Z');
@@ -183,7 +184,66 @@ describe('[GT-F.142] defect-intake MCP tool core', () => {
       async createIssue() { return {}; },
       async addIssueComment() { return {}; },
     };
-    const errRes = await handleDefectIntake(sampleReport(), { bridge: failingBridge, token: 'tok' });
+    const errRes = await handleDefectIntake(sampleReport(), { bridge: failingBridge, token: 'test-cred-token' });
     assert.deepEqual([errRes.ok, errRes.checked, errRes.status, errRes.reason], [false, false, 'not_checked', 'bridge_error']);
+  });
+
+  it('PRODUCTION WIRING CONTROL 5: bin/gatetest-mcp.mjs + real createMerjaxDefectBridge HTTPS/SSRF/token/issueNumber guards', async () => {
+    const mcp = await import('../bin/gatetest-mcp.mjs');
+    const tool = mcp.TOOLS.find((t) => t.name === 'report_defect');
+    assert.ok(tool, 'report_defect must be registered in bin/gatetest-mcp.mjs TOOLS');
+    assert.deepEqual(tool.inputSchema.required, ['module', 'rule', 'reproduction', 'expected', 'actual']);
+
+    const publicDns = { lookup: async () => [{ address: '93.184.216.34', family: 4 }] };
+    const fetchCalls = [];
+    const fetchImpl = async (url, init) => {
+      fetchCalls.push({ url, init });
+      if (init.method === 'GET') return { ok: true, status: 200, text: async () => JSON.stringify([]) };
+      if (url.endsWith('/issues')) {
+        return { ok: true, status: 201, text: async () => JSON.stringify({ number: 501, html_url: 'https://merjax.com/ccantynz/gatetest/issues/501' }) };
+      }
+      return { ok: true, status: 201, text: async () => JSON.stringify({ html_url: 'https://merjax.com/ccantynz/gatetest/issues/501#c1' }) };
+    };
+
+    const okRes = await mcp.handleReportDefect(sampleReport(), {
+      env: { MERJAX_FEEDBACK_TOKEN: 'real-merjax-token-987654' },
+      baseUrl: 'https://merjax.com',
+      fetchImpl,
+      dnsAdapter: publicDns,
+      now: () => BASE_TIME,
+    });
+    assert.equal(okRes.isError, undefined);
+    const parsedOk = JSON.parse(okRes.content[0].text);
+    assert.deepEqual([parsedOk.ok, parsedOk.action, parsedOk.issueNumber], [true, 'created', 501]);
+    assert.equal(fetchCalls.length, 2);
+    assert.equal(fetchCalls[0].init.redirect, 'error');
+    assert.equal(fetchCalls[1].init.headers.Authorization, 'Bearer real-merjax-token-987654');
+
+    const bridge = createMerjaxDefectBridge({ baseUrl: 'https://merjax.com', fetchImpl, dnsAdapter: publicDns });
+    const cmt = await bridge.addIssueComment('ccantynz', 'gatetest', 501, 'dup', { token: 'real-merjax-token-987654' });
+    assert.match(cmt.html_url, /issues\/501#c1/);
+
+    const callsBeforeRefusals = fetchCalls.length;
+    for (const badIssue of ['../admin', 0, -5, 1.5, Number.NaN, null]) {
+      await assert.rejects(() => bridge.addIssueComment('ccantynz', 'gatetest', badIssue, 'x', { token: 'real-merjax-token-987654' }), /positive integer/);
+    }
+    for (const badUrl of ['http://merjax.com', 'https://127.0.0.1', 'https://169.254.169.254', 'https://user:pass@merjax.com']) {
+      assert.throws(() => createMerjaxDefectBridge({ baseUrl: badUrl, fetchImpl, dnsAdapter: publicDns }));
+      const refused = await dispatchDefectIntakeTool(sampleReport(), { baseUrl: badUrl, token: 'real-merjax-token-987654', fetchImpl, dnsAdapter: publicDns });
+      assert.equal(JSON.parse(refused.content[0].text).status, 'not_checked');
+      assert.equal(JSON.parse(refused.content[0].text).reason, 'invalid_git_host_config');
+    }
+
+    const privateDns = { lookup: async () => [{ address: '10.77.0.5', family: 4 }] };
+    const meshRefused = await dispatchDefectIntakeTool(sampleReport(), { baseUrl: 'https://merjax.com', token: 'real-merjax-token-987654', fetchImpl, dnsAdapter: privateDns });
+    assert.equal(JSON.parse(meshRefused.content[0].text).status, 'not_checked');
+    assert.equal(JSON.parse(meshRefused.content[0].text).reason, 'bridge_error');
+
+    for (const badToken of ['', '   ', 'tok', 'changeme', 'your-key-here', '<paste-token>']) {
+      assert.equal(resolveDefectToken({ MERJAX_API_TOKEN: badToken }), null);
+      const nc = await dispatchDefectIntakeTool(sampleReport(), { env: { MERJAX_API_TOKEN: badToken }, fetchImpl, dnsAdapter: publicDns });
+      assert.equal(JSON.parse(nc.content[0].text).reason, 'no_git_host_credential');
+    }
+    assert.equal(fetchCalls.length, callsBeforeRefusals, 'refused URLs, mesh DNS, invalid issueNumber, and placeholder tokens must make 0 fetch calls');
   });
 });

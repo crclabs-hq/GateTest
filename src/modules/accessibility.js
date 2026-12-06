@@ -19,7 +19,7 @@ const { guardBrowser } = require('../core/ssrf-guard');
 const { launchBrowser } = require('../core/browser-launcher');
 
 const { NAMED_COLORS } = require('./accessibility-colors');
-const { cssHasMotion } = require('./accessibility-motion');
+const { cssHasMotion, REDUCED_MOTION_HOOKS, REDUCED_MOTION_PACKAGES, staticModuleEdges, fileProvesReducedMotion, isReducedMotionHookName } = require('./accessibility-motion');
 const {
   TAG_SCAN_CAP: HTML_TAG_SCAN_CAP, COMPONENT_MARKUP_RE, holeEnd, readHtmlAttrValue,
   findMissingAltImages, findInvalidRoles, isNonLandmarkHtmlDoc, hasMainLandmark,
@@ -62,33 +62,7 @@ const CODE_SAMPLE_DECL_RE = /^(?:export\s+)?const\s+[\w$]+\s*=\s*`(?:\\[\s\S]|\$
 //     `import` token, so it stays linear.
 // Not evidence: <MotionConfig reducedMotion="user"> elsewhere governs
 // framer-motion components, never a hand-written requestAnimationFrame loop.
-const REDUCED_MOTION_HOOKS = new Set(['useReducedMotion', 'usePrefersReducedMotion']);
-const REDUCED_MOTION_PACKAGES = new Set([
-  'framer-motion', 'motion/react', 'react-spring', '@react-spring/web', '@react-spring/core', '@mantine/hooks',
-]);
-const MEDIA_QUERY_CALL_RE = /(?<![\w$])(?:matchMedia|useMediaQuery)\s*\(\s*(['"`])[^'"`]*prefers-reduced-motion/g;
 const SOURCE_EXTS = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '/index.ts', '/index.tsx', '/index.js'];
-
-function liveMatches(raw, masked, re) {
-  // A match counts only where the masked text kept its first token (not in a comment).
-  return [...raw.matchAll(re)].filter((m) => masked.slice(m.index, m.index + 3) === raw.slice(m.index, m.index + 3));
-}
-
-/** Static imports found on masked code: [{ clause, spec }], spec read from raw at the same offsets. */
-function staticImports(raw, masked) {
-  const out = [];
-  const clauseRe = /import\s+(?!type\b)([^;'"]{1,600}?)\s+from\s*(['"])/y;
-  for (const tok of masked.matchAll(/(?<![\w$.])import\b/g)) {
-    clauseRe.lastIndex = tok.index;
-    const m = clauseRe.exec(masked);
-    if (!m) continue;
-    const open = tok.index + m[0].length - 1;
-    const close = masked.indexOf(m[2], open + 1);
-    if (close < 0 || close - open > 200) continue;
-    out.push({ clause: m[1], spec: raw.slice(open + 1, close) });
-  }
-  return out;
-}
 
 function repoHookReadsMediaQuery(spec, ctx) {
   if (!ctx || !ctx.file || !ctx.projectRoot) return false;
@@ -98,7 +72,7 @@ function repoHookReadsMediaQuery(spec, ctx) {
     if (!base.startsWith(ctx.projectRoot)) continue;
     for (const ext of SOURCE_EXTS) {
       const read = safeReadTextFile(base + ext);
-      if (read.ok) return liveMatches(read.content, maskSource(read.content, base + ext || 'x.ts'), MEDIA_QUERY_CALL_RE).length > 0;
+      if (read.ok) return fileProvesReducedMotion(read.content, maskSource(read.content, base + ext || 'x.ts'));
       if ((read.reason === 'oversize' || !/ENOENT|ENOTDIR|Not a regular file/i.test(read.error || '')) && ctx.result) {
         recordFileNotChecked(ctx.result, 'a11y:not-checked', repoRelative(ctx.projectRoot, base + ext), read);
         return false;
@@ -111,15 +85,15 @@ function repoHookReadsMediaQuery(spec, ctx) {
 function reducedMotionBindings(raw, masked, ctx) {
   const locals = [];
   const namespaces = [];
-  for (const imp of staticImports(raw, masked)) {
+  for (const imp of staticModuleEdges(raw, masked, 'import')) {
     const known = REDUCED_MOTION_PACKAGES.has(imp.spec);
     if (!known && !repoHookReadsMediaQuery(imp.spec, ctx)) continue;
     for (const sp of ((/\{([^}]*)\}/.exec(imp.clause) || ['', ''])[1]).split(',')) {
       const parts = /^\s*(\w+)(?:\s+as\s+(\w+))?\s*$/.exec(sp);
-      if (parts && REDUCED_MOTION_HOOKS.has(parts[1])) locals.push(parts[2] || parts[1]);
+      if (parts && isReducedMotionHookName(parts[1], !known)) locals.push(parts[2] || parts[1]);
     }
     const def = /^\s*(\w+)\s*(?:,|$)/.exec(imp.clause);
-    if (!known && def && REDUCED_MOTION_HOOKS.has(def[1])) locals.push(def[1]);
+    if (!known && def && isReducedMotionHookName(def[1], true)) locals.push(def[1]);
     const ns = /\*\s+as\s+(\w+)/.exec(imp.clause);
     if (known && ns) namespaces.push(ns[1]);
   }

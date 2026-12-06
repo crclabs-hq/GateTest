@@ -207,10 +207,11 @@ test("regulation factory page: exports generateStaticParams", () => {
   assert.match(src, /export\s+async\s+function\s+generateStaticParams\s*\(/);
 });
 
-test("regulation factory page: hero CTAs link to /scan and /modules", () => {
+test("regulation factory page: CTAs run the free scan (the template's primary) and link to /modules", () => {
   const src = readSrc(FACTORY_PAGE);
-  assert.match(src, /href=["']\/scan["']/, "expected a /scan CTA");
-  assert.match(src, /href=["']\/modules["']/, "expected a /modules CTA");
+  const template = readSrc(path.join(ROOT, "website/app/components/marketing/MarketingPage.tsx"));
+  assert.match(template, /FREE_SCAN_HREF/, "expected the template's primary CTA to be the free scan");
+  assert.match(src, /href:\s*["']\/modules["']/, "expected a /modules CTA");
 });
 
 test("regulation factory page: renders the Out-of-scope honesty section", () => {
@@ -232,8 +233,11 @@ test("regulation factory page: emits SoftwareApplication JSON-LD", () => {
 });
 
 test("regulation factory page: emits BreadcrumbList JSON-LD", () => {
+  // The page hands its trail to the shared marketing template, which emits the BreadcrumbList data.
   const src = readSrc(FACTORY_PAGE);
-  assert.match(src, /"@type":\s*"BreadcrumbList"/);
+  const template = readSrc(path.join(ROOT, "website/app/components/marketing/MarketingPage.tsx"));
+  assert.match(src, /breadcrumbs=/);
+  assert.match(template, /breadcrumbSchema\(breadcrumbs\)/);
 });
 
 test("regulation factory page: renders chip row for countriesAffected linking to /for/<country>", () => {
@@ -249,11 +253,11 @@ test("regulation factory page: renders pricing strip with 4 tiers including $399
   }
 });
 
-test("regulation factory page: trust strip says the CLI is free to run locally (proprietary, never MIT) and names GitHub Marketplace", () => {
+test("regulation factory page: trust strip says the CLI is free to run locally (proprietary, never MIT) and omits the unverified GitHub Marketplace claim", () => {
   const src = readSrc(FACTORY_PAGE);
   assert.match(src, /free to run locally/);
   assert.doesNotMatch(src, /\bMIT\b/);
-  assert.match(src, /GitHub Marketplace/);
+  assert.doesNotMatch(src, /GitHub Marketplace/);
 });
 
 test("regulation factory page: HN/PH badge is gated behind NEXT_PUBLIC_LAUNCH_HN env flag", () => {

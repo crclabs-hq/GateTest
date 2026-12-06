@@ -49,7 +49,7 @@ const TITLE_ID_RE = /\[(GT-[A-Z0-9]+\.\d+)\]/g;
 const EXTERNAL_ID_RE = /^(?:gluecron|tallrig):(?:CAP-[A-Z0-9]+\.\d+|#\d+|[a-z][a-z0-9-]*)$/;
 
 /** Top-level directories a backticked repo path may start with. */
-const PATH_ROOTS = ['docs', 'scripts', 'tests', 'src', 'bin', 'website', '.gluecron', '.github', '.claude',
+const PATH_ROOTS = ['docs', 'scripts', 'tests', 'src', 'bin', 'website', '.merjax', '.gluecron', '.github', '.claude', // retired-ok: compatibility workflow root
   'integrations', 'packages', 'vscode-extension', 'reliability-corpus', 'data', 'apps', 'config'];
 const BACKTICKED_RE = /`([^`\n]+)`/g;
 
