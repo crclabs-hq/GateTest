@@ -715,20 +715,20 @@ class DependenciesModule extends BaseModule {
   _checkInstallScripts(projectRoot, result) {
     const scan = scanInstallScripts(projectRoot);
     if (scan.notChecked) {
-      result.addCheck('dependencies:install-script:not-checked', true, {
-        severity: 'info',
-        message: `install-script check: not checked (${scan.notChecked})`,
-      });
+      result.addCheck('dependencies:install-script:not-checked', true, { severity: 'info', message: `install-script check: not checked (${scan.notChecked})` });
       return;
     }
     for (const f of scan.findings) {
       result.addCheck(`dependencies:install-script:${f.name}`, false, {
-        severity: 'warning',
-        file: `${f.dir}/package.json`,
+        severity: 'warning', file: `${f.dir}/package.json`,
         message: `${f.name}@${f.version} runs a "${f.hook}" script that ${f.reasons.join('; ')} - the shape of install-time malware`,
         details: [`${f.hook}: ${f.command}`],
         suggestion: `Read what ${f.name} runs at install time. If it is not expected, remove it and rotate secrets present on any machine that installed it; otherwise install with --ignore-scripts.`,
       });
+    }
+    if (scan.unparsed && scan.unparsed.length > 0) {
+      const sample = scan.unparsed.slice(0, 3).map((u) => `${u.name}:${u.file} (${u.reason})`).join('; ');
+      result.addCheck('dependencies:install-script:not-checked', true, { severity: 'info', notChecked: true, message: `install-script check: ${scan.unparsed.length} hook script(s) not checked (${sample})` });
     }
     result.addCheck('dependencies:install-script:checked', true, {
       severity: 'info',

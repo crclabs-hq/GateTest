@@ -11,9 +11,7 @@
 
 ## 1. Finish before you start
 
-- No new work in an area while your own PR there is unmerged, or merged but
-  **not deployed and proven**. "NOT deployed" is an open item with an owner
-  and a next step, never an ending.
+- Never abandon an unmerged or **not deployed and proven** PR in an area while starting overlapping work there. Independent subsystems advance concurrently via Dual-Lane Delivery (`AGENTS.md` §2: Lane 1 serialized hot-file ledgers; Lane 2 parallel zero-overlap worktrees), and "NOT deployed" stays an open item with an owner and next step until proven live.
 - One plan per goal, in the repo. A plan not on main does not exist; a new
   plan replaces the old one in the same PR.
 
@@ -78,17 +76,22 @@ change is unvalidated until the corpus says otherwise.
 *Earned here, 2026-10-10:* "the panel was executed — a full panel" reported
 to Craig from file existence; the truth was merged-never-verified-on-box.
 
-## 5. Review is adversarial and independent
+## 5. Review is adversarial, independent, and hands off to auto-merge
 
-- Every PR is reviewed before merge by an agent that did not write it,
-  reading the diff against this page. Findings are fixed or answered with
-  evidence.
-- Automation never merges past a review hold; a PR under CHANGES NEEDED
-  goes to draft at once. (GateTest, on Merjax (formerly Gluecron), on every PR: the
-  orchestrator arms auto-merge on the reviewed head; see
-  `docs/handoff/LEDGER.json` `mergeContract`. Until 2026-10-25 this said
-  "non-trivial PRs", and no one could say which those were. The scanner's own findings count as one
-  reviewer but never the only one.)
+- **Two-Key Read-Only Hostile Audit (Craig 2026-12-06):** Every PR commit is
+  audited before merge by a separate strictly read-only agent that did not write
+  it, reading the exact head SHA diff and failure logs (if any) against this
+  page and posting `VERDICT: READY` or `NEEDS_REPAIR` (`file:line` findings) on
+  the PR. The scanner's own findings count as one signal, never the only audit.
+- **READY -> Auto-Merge on Merge Train (zero parked PRs):** Once `VERDICT: READY`
+  is recorded on the exact current head SHA (with no Owner hold
+  `merjax_hold_pr`, draft flag, or modernized §3 Boss Rule stop-gate), arm
+  `merjax_set_auto_merge(enabled: true)` so Merjax's merge train lands the PR
+  automatically once required CI checks pass green (see `AGENTS.md`, `CLAUDE.md`,
+  and `docs/handoff/LEDGER.json` `mergeContract`). Direct `merjax_merge_pr` is
+  strictly forbidden. On `NEEDS_REPAIR` or any failed gate, disarm (if armed),
+  hand root-cause `file:line` findings to a builder to fix cleanly, verify
+  locally, push, obtain a fresh read-only audit on the new head SHA, and re-arm.
 
 ## 6. The code floor
 

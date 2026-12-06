@@ -372,11 +372,16 @@ describe('go:sql-sprintf and go:sql-sprintf-identifier', () => {
 });
 
 describe('GO_SPEC line pattern rules', () => {
-  test('tls-insecure-skip-verify matches true and ignores false', () => {
+  test('tls-insecure-skip-verify detects true, ignores false, and exempts custom TLS verifiers', () => {
     const rule = getRule('tls-insecure-skip-verify');
-    expect(rule.pattern.test('\t&tls.Config{InsecureSkipVerify: true}')).toBe(true);
-    expect(rule.pattern.test('\tcfg.InsecureSkipVerify = true')).toBe(true);
-    expect(rule.pattern.test('\t&tls.Config{InsecureSkipVerify: false}')).toBe(false);
+    expect(rule.detect(makeCtx(['\t&tls.Config{InsecureSkipVerify: true}'], 0))).toBe(true);
+    expect(rule.detect(makeCtx(['\tcfg.InsecureSkipVerify = true'], 0))).toBe(true);
+    expect(rule.detect(makeCtx(['\t&tls.Config{InsecureSkipVerify: false}'], 0))).toBe(false);
+    expect(rule.detect(makeCtx([
+      'func dialPinned() {',
+      '\tcfg := &tls.Config{InsecureSkipVerify: true, VerifyPeerCertificate: verifyPin}',
+      '}',
+    ], 1))).toBe(false);
   });
 
   test('http-no-timeout matches ListenAndServe and ListenAndServeTLS only on http package', () => {

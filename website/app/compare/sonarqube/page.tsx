@@ -5,12 +5,13 @@ import PageHero from "../../components/site/PageHero";
 import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { QUICK_TIER_MODULES } from "@/app/lib/public-facts";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
 export const metadata: Metadata = withDefaultOgImage({
   title: "GateTest vs SonarQube — one gate, no server to run, per-run pricing",
   description:
-    `GateTest replaces SonarQube with ${TOTAL_MODULES} AI-powered modules, AI auto-fix PRs at the Scan + Fix tier and above, and per-scan pricing. No complex setup. No per-seat licensing. Just results.`,
+    `GateTest replaces SonarQube with ${TOTAL_MODULES} modules, deterministic by default, AI auto-fix PRs at the Scan + Fix tier and above, and per-scan pricing. No complex setup. No per-seat licensing. Just results.`,
   keywords: [
     "SonarQube alternative",
     "SonarQube vs GateTest",
@@ -26,7 +27,7 @@ export const metadata: Metadata = withDefaultOgImage({
   openGraph: {
     title: "GateTest vs SonarQube — one gate, no server to run, per-run pricing",
     description:
-      `GateTest replaces SonarQube with ${TOTAL_MODULES} AI-powered modules, AI auto-fix PRs at the Scan + Fix tier and above, and per-scan pricing. No complex setup. No per-seat licensing.`,
+      `GateTest replaces SonarQube with ${TOTAL_MODULES} modules, deterministic by default, AI auto-fix PRs at the Scan + Fix tier and above, and per-scan pricing. No complex setup. No per-seat licensing.`,
     url: "/compare/sonarqube",
     siteName: "GateTest",
     type: "website",
@@ -36,7 +37,7 @@ export const metadata: Metadata = withDefaultOgImage({
 const faqItems = [
   {
     q: "Does GateTest replace SonarQube completely?",
-    a: "Yes. GateTest covers everything SonarQube does — code quality, security patterns, technical debt, and duplication — plus 50+ modules SonarQube doesn't have: AI code review, visual regression, mutation testing (via the GitHub Action, which has a CI runner to drive it), accessibility (WCAG 2.2 AA + AAA-aligned automated audit), performance, Kubernetes manifest scanning, and more. One tool, one dashboard, one gate.",
+    a: "Not entirely. GateTest covers code quality, security patterns and duplication in one gate, plus modules SonarQube doesn't ship: AI code review, visual regression, mutation testing (via the GitHub Action, which has a CI runner to drive it), accessibility (WCAG 2.2 AA + AAA-aligned automated audit), performance, Kubernetes manifest scanning, and more. Outside JavaScript and TypeScript, SonarQube's per-language analyzers are deeper than GateTest's pattern-level checks — see the language question below.",
   },
   {
     q: "How does GateTest pricing compare to SonarQube?",
@@ -108,7 +109,7 @@ export default function SonarQubePage() {
         lede={
           <>
             SonarQube was built in 2006 — before AI, before cloud-native CI/CD, before modern
-            security threats. GateTest is built for 2026: {TOTAL_MODULES} AI-powered modules, AI auto-fix PRs at the Scan + Fix tier ($199) and above,
+            security threats. GateTest is built for 2026: {TOTAL_MODULES} modules, deterministic by default, AI auto-fix PRs at the Scan + Fix tier ($199) and above,
             zero server setup, and per-scan pricing.
           </>
         }
@@ -163,7 +164,7 @@ export default function SonarQubePage() {
 
         {/* Key differentiators */}
         <section className="mb-16">
-          <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-8">Why developers are switching</h2>
+          <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-8">How the two differ</h2>
           <div className="grid sm:grid-cols-2 gap-5">
             {[
               {
@@ -179,16 +180,16 @@ export default function SonarQubePage() {
                 body: "SonarQube requires a running server, a database, and ongoing maintenance. SonarQube Cloud still requires sonar-project.properties and scanner configuration per project. GateTest: paste URL, get results. No config files, no servers, no ops burden.",
               },
               {
-                title: `${TOTAL_MODULES} modules vs 1 focus`,
-                body: "SonarQube focuses on code quality and security patterns. GateTest covers those plus accessibility, visual regression, performance, mutation testing (via the GitHub Action, which has a CI runner to drive it), N+1 queries, race conditions, TLS misconfigs, PII in logs, homoglyph attacks, and 40+ more dimensions — all in one scan.",
+                title: `${TOTAL_MODULES} modules in one scan`,
+                body: "SonarQube focuses on code quality and security patterns. GateTest covers those plus accessibility, visual regression, performance, mutation testing (via the GitHub Action, which has a CI runner to drive it), N+1 queries, race conditions, TLS misconfigs, PII in logs, homoglyph attacks, and more — all in one scan.",
               },
               {
                 title: "Pay per scan, not per seat",
-                body: "SonarQube pricing scales with lines of code — the more your codebase grows, the higher the tier. GateTest charges per result: $29 quick scan, $99 full-engine scan. A 2-million-line monorepo pays the same as a weekend project for the same scan.",
+                body: "SonarQube pricing scales with lines of code — the more your codebase grows, the higher the tier. GateTest charges per result: $29 Quick Scan, $99 Full Scan. A 2-million-line monorepo pays the same as a weekend project for the same scan.",
               },
               {
                 title: "Faster feedback loop",
-                body: `SonarQube quality gates can take minutes on large projects. GateTest quick scans complete in well under a minute; full scans (the ${HOSTED_FULL_SCAN_MODULES}-module repository suite) typically complete in a few minutes. Every push gets fast feedback — no waiting for a background worker to catch up.`,
+                body: `SonarQube quality gates can take minutes on large projects. The Quick Scan runs ${QUICK_TIER_MODULES} modules and a Full Scan runs the ${HOSTED_FULL_SCAN_MODULES}-module repository suite, so a Quick Scan returns sooner. Every push gets fast feedback — no waiting for a background worker to catch up.`,
               },
             ].map((card) => (
               <div
@@ -224,8 +225,8 @@ export default function SonarQubePage() {
             Ready to replace SonarQube?
           </h2>
           <p className="text-foreground-secondary mb-8 max-w-xl mx-auto">
-            Paste your repo URL and get a full {HOSTED_FULL_SCAN_MODULES}-module repository scan in minutes. No server setup,
-            no config files, no per-seat pricing. One-time payment per scan.
+            Paste your repo URL to run the free scan; a Full Scan runs the {HOSTED_FULL_SCAN_MODULES}-module repository suite. No server setup,
+            no config files, no per-seat pricing.
           </p>
           <div className="flex flex-col sm:flex-row gap-4 justify-center">
             <ScanCta href="/playground" className="btn-cta inline-flex items-center justify-center px-8 py-4" label="Scan My Repo" />

@@ -37,6 +37,7 @@
  * credential, and an `eval()` in a demo still executes.
  */
 
+const { hasSpaMount, isEmptyHtmlFragment } = require('./linear-html-scanner');
 // Segment-anchored, always. The loose `path.includes('test')` style checks
 // elsewhere in this codebase also match `src/latest/`, and repeating that
 // would silence real application code in `src/exampleService/`.
@@ -348,9 +349,8 @@ function isSpaShell(content) {
   const inner = bodyInner(html);
   if (inner === null) return false;
   const body = stripHtmlComments(stripElements(stripElements(inner, ['script'], undefined, false, true), ['noscript'], undefined, false, true));
-  const hasMount = /<app-root\b|<(?:div|main)[^>]*\bid=["'](?:root|app|__next|__nuxt|svelte|q-app)["']/i.test(body);
   const text = stripTags(body).replace(/\s+/g, '');
-  return hasMount && text.length < 40;
+  return text.length < 40 && hasSpaMount(body);
 }
 
 /**
@@ -382,7 +382,7 @@ function isScriptCarrier(content) {
   const body = stripHtmlComments(stripElements(inner, ['script', 'noscript', 'template', 'style']));
   if (/\{\{|\{%-?\s*(?:block|include|extends|embed|macro|call)\b|<%[-=]/.test(body)) return false;
   const rest = stripTemplateTags(body);
-  return !/<[a-zA-Z]/.test(rest) && rest.trim() === '';
+  return isEmptyHtmlFragment(rest);
 }
 
 /**

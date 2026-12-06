@@ -31,21 +31,18 @@
 const { assertSchema } = require('./migrate/require-schema');
 const { QUEUE_HEALTH_WINDOW_HOURS } = require('./queue-recency');
 const { isTerminalEngineReason } = require('./scan-memory-budget');
+const { deferForMemorySql } = require('./scan-memory-deferral');
 const { withRunMs } = require('./scan-runtime');
+const { sanitizeCallbackChannels, sanitizeErrorScanResult } = require('./callback-resend');
 const { jsonbSafeStringify } = require('../../../src/core/finding-text');
 const {
-  TIER_SCAN_BUDGET_MS,
-  HOSTED_SCAN_BUDGET_MS,
-  HOSTED_LOAD_ALLOWANCE_MS,
-  STUCK_MARGIN_MINUTES,
-  STUCK_GRACE_MS,
-  STUCK_RUNNING_MINUTES,
-  STUCK_TIER_MINUTES_MAP,
-  normalizeBudgetTier,
-  getHostedScanBudgetMs,
-  getStuckScanThresholdMinutes,
-  getStuckScanThresholdMs,
+  TIER_SCAN_BUDGET_MS, HOSTED_SCAN_BUDGET_MS, HOSTED_LOAD_ALLOWANCE_MS, STUCK_MARGIN_MINUTES,
+  STUCK_GRACE_MS, STUCK_RUNNING_MINUTES, STUCK_TIER_MINUTES_MAP, normalizeBudgetTier,
+  getHostedScanBudgetMs, getStuckScanThresholdMinutes, getStuckScanThresholdMs,
 } = require('./hosted-budget');
+const {
+  extractOwner, planFairDrainOrder, evaluateOwnerCapCompliance, MIN_PER_OWNER_CAP, MAX_PER_OWNER_CAP,
+} = require('../../../src/core/queue-owner-round-robin');
 
 const MAX_ATTEMPTS = 5;
 /** Per-tier stuck thresholds (minutes) from hosted-budget.js (D-AS), bound as JSONB in reclaimStuck/countRunning. */
@@ -590,50 +587,48 @@ function parseIdList(v) {
  * @returns {Promise<{job: null | object, deferred: null | 'concurrency-cap', concurrency: number}>}
  */
 async function claimNextJobOutcome(sql, opts = {}) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('claimNextJob: sql tagged-template is required');
-  }
+  if (!sql || typeof sql !== 'function') throw new Error('claimNextJob: sql tagged-template is required');
   const concurrency = resolveConcurrency(opts, 'claimNextJob');
-
+  const ownerCap = resolveOwnerCap(opts, concurrency);
   // A missing scan_slots table is the baseline's to create (ADR-003): the error propagates.
-  const rows = await runSlotClaim(sql, concurrency);
+  const rows = await runSlotClaim(sql, concurrency, ownerCap);
   let outcome = interpretClaim(rows);
   if (outcome.deferred && outcome.slots < concurrency) {
     await ensureScanSlots(sql, { concurrency });
-    outcome = interpretClaim(await runSlotClaim(sql, concurrency));
+    outcome = interpretClaim(await runSlotClaim(sql, concurrency, ownerCap));
   }
   if (outcome.job && opts.emit === true) await emitQueueEvent(sql, QUEUE_EVENT_KINDS.claimed, outcome.job.id, outcome.job.attempts, outcome.job.host, opts.sink);
   return { job: outcome.job, deferred: outcome.deferred, concurrency };
 }
 
 /** Legacy contract: the claimed job, or null (idle OR deferred — use claimNextJobOutcome to tell them apart). */
-async function claimNextJob(sql, opts = {}) {
-  return (await claimNextJobOutcome(sql, opts)).job;
-}
+async function claimNextJob(sql, opts = {}) { return (await claimNextJobOutcome(sql, opts)).job; }
 
 function interpretClaim(rows) {
   const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
   if (!row) return { job: null, deferred: null, slots: 0 };
-  if (row.outcome === 'at-cap') {
-    return { job: null, deferred: DEFERRED_CONCURRENCY_CAP, slots: Number(row.slots) || 0 };
-  }
+  if (row.outcome === 'at-cap') return { job: null, deferred: DEFERRED_CONCURRENCY_CAP, slots: Number(row.slots) || 0 };
   // eslint-disable-next-line no-unused-vars
   const { outcome, slots, ...job } = row;
   return { job, deferred: null, slots: 0 };
 }
 
 /** The most running scans one owner may hold while another owner is waiting: ceil(N / OWNER_CAP_DIVISOR). */
-function ownerCapFor(concurrency) {
-  return Math.max(1, Math.ceil(concurrency / OWNER_CAP_DIVISOR));
+function ownerCapFor(concurrency) { return Math.max(1, Math.ceil(concurrency / OWNER_CAP_DIVISOR)); }
+
+function resolveOwnerCap(opts, concurrency) {
+  if (opts && opts.perOwnerCap !== undefined && opts.perOwnerCap !== null) {
+    const cap = opts.perOwnerCap;
+    if (!Number.isInteger(cap) || cap < MIN_PER_OWNER_CAP || cap > MAX_PER_OWNER_CAP) {
+      throw new RangeError(`claimNextJob: perOwnerCap must be an integer from ${MIN_PER_OWNER_CAP} to ${MAX_PER_OWNER_CAP}`);
+    }
+    return cap;
+  }
+  return ownerCapFor(concurrency);
 }
 
-/*
- * The cover key in runSlotClaim (pr_rows and cand), written out in both places because a tagged template
- * binds every interpolation as a value: lower(repository) | sha | ref | triggered_by | metadata without the
- * COVER_IGNORED keys. The claim hashes it (an IN over the small PR set), so the cover test costs O(rows),
- * never a per-row scan.
- */
-function runSlotClaim(sql, concurrency) {
+/* Cover key (pr_rows + cand) hashes PR-bearing rows in O(rows); owner_recency enforces GT-F.122 round-robin fairness. */
+function runSlotClaim(sql, concurrency, ownerCap = ownerCapFor(concurrency)) {
   return sql`
     WITH cfg AS (
       SELECT ${concurrency}::int AS n,
@@ -642,7 +637,7 @@ function runSlotClaim(sql, concurrency) {
              ${MERGE_GATE_REASON}::text AS first_reason,
              ${REREQUEST_REASON}::text AS second_reason,
              ${PRIORITY_STARVE_MINUTES}::int AS starve_m,
-             ${ownerCapFor(concurrency)}::int AS owner_cap,
+             ${ownerCap}::int AS owner_cap,
              ${JOIN_HOSTS_JSON}::jsonb AS join_hosts,
              ${JOIN_IGNORED_JSON}::jsonb AS join_ignored,
              ${COVER_IGNORED_JSON}::jsonb AS cover_ignored
@@ -662,34 +657,35 @@ function runSlotClaim(sql, concurrency) {
       SELECT host, lower(split_part(repository, '/', 1)) AS owner, COUNT(*)::int AS n
       FROM scan_queue WHERE status = 'running' GROUP BY 1, 2
     ), pr_rows AS MATERIALIZED (
-      -- the PR-bearing GitHub rows still in play: the small set a PR-less push of the same head is judged against
       SELECT (lower(p.repository) || '|' || p.sha || '|' || COALESCE(p.ref, '') || '|' || COALESCE(p.triggered_by, '') || '|' || (COALESCE(p.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(cfg.cover_ignored)))::text) AS k
       FROM scan_queue p, cfg
       WHERE p.host = 'github' AND p.status IN ('queued', 'running') AND p.pull_request_number IS NOT NULL
         AND p.attempts < cfg.max_attempts AND p.metadata->>'supersedable' = 'true'
-    ), recent AS (
-      -- the newest claims, from the table: were they all priority-class rows?
-      SELECT COALESCE(q.metadata->>'reason' IN (cfg.first_reason, cfg.second_reason), false) AS prio
+    ), recent AS MATERIALIZED (
+      SELECT q.host, lower(split_part(q.repository, '/', 1)) AS owner, q.started_at,
+             COALESCE(q.metadata->>'reason' IN (cfg.first_reason, cfg.second_reason), false) AS prio
       FROM scan_queue q, cfg
       WHERE q.started_at IS NOT NULL
       ORDER BY q.started_at DESC
       LIMIT ${FAIRNESS_EVERY - 1}::int
+    ), owner_recency AS (
+      SELECT host, owner, MAX(started_at) AS last_started_at
+      FROM recent GROUP BY 1, 2
     ), fair AS (
       SELECT (COUNT(*) = ${FAIRNESS_EVERY - 1}::int AND COALESCE(bool_and(prio), false)) AS turn FROM recent
     ), cand AS (
       SELECT scan_queue.id,
              scan_queue.next_run_at AS c_next,
-             -- -1 starved row on a fairness turn, 0 merge_gate / rerequest, 1 starved, 2 ordinary
              CASE WHEN scan_queue.metadata->>'reason' IN (cfg.first_reason, cfg.second_reason) THEN 0
                   WHEN scan_queue.next_run_at <= NOW() - make_interval(mins => cfg.starve_m)
                   THEN (CASE WHEN (SELECT turn FROM fair) THEN -1 ELSE 1 END)
                   ELSE 2 END AS bucket,
              COALESCE(b.n, 0) AS owner_running,
-             -- ONCE per claim, in the same pass: is any claimable row's owner under the cap? (a per-row subquery
-             -- re-scanned the candidate set per capped row: 2,000 queued = 382 ms, 50,000 = 30 s)
+             o.last_started_at AS owner_last_started,
              bool_or(COALESCE(b.n, 0) < cfg.owner_cap) OVER () AS any_free
       FROM scan_queue CROSS JOIN cfg
       LEFT JOIN busy b ON b.host = scan_queue.host AND b.owner = lower(split_part(scan_queue.repository, '/', 1))
+      LEFT JOIN owner_recency o ON o.host = scan_queue.host AND o.owner = lower(split_part(scan_queue.repository, '/', 1))
       WHERE EXISTS (SELECT 1 FROM slot)
         AND status = 'queued' AND next_run_at <= NOW()
         AND attempts < cfg.max_attempts
@@ -711,17 +707,16 @@ function runSlotClaim(sql, concurrency) {
                  AND scan_queue.ref IS DISTINCT FROM ('refs/heads/' || (scan_queue.metadata->>'defaultBranch'))
                  AND (lower(scan_queue.repository) || '|' || scan_queue.sha || '|' || COALESCE(scan_queue.ref, '') || '|' || COALESCE(scan_queue.triggered_by, '') || '|' || (COALESCE(scan_queue.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(cfg.cover_ignored)))::text) IN (SELECT pr.k FROM pr_rows pr))
     ), win AS (
-      -- the best CLAIM_WINDOW rows, ordered once (top-N, never a full sort); the lock below walks this window
-      SELECT cand.id, cand.bucket, cand.owner_running, cand.c_next
+      SELECT cand.id, cand.bucket, cand.owner_running, cand.owner_last_started, cand.c_next
       FROM cand, cfg
       WHERE cand.owner_running < cfg.owner_cap OR NOT cand.any_free
-      ORDER BY cand.bucket, cand.owner_running, cand.c_next, cand.id
+      ORDER BY cand.bucket, cand.owner_running, cand.owner_last_started ASC NULLS FIRST, cand.c_next, cand.id
       LIMIT ${CLAIM_WINDOW}::int
     ), next AS (
       SELECT q.id FROM scan_queue q
       JOIN win ON win.id = q.id
       WHERE q.status = 'queued'
-      ORDER BY win.bucket, win.owner_running, q.next_run_at ASC, q.id ASC
+      ORDER BY win.bucket, win.owner_running, win.owner_last_started ASC NULLS FIRST, q.next_run_at ASC, q.id ASC
       FOR UPDATE OF q SKIP LOCKED
       LIMIT 1
     ), claimed AS (
@@ -837,24 +832,18 @@ const CALLBACK_OUTCOMES = Object.freeze(['delivered', 'failed', 'not_sent', 'not
 const LEGACY_STATE = Object.freeze({ delivered: 'delivered', failed: 'undelivered', not_sent: 'not_sent', not_checked: 'not_checked' });
 const LEGACY_OUTCOME = Object.freeze({ delivered: 'delivered', not_sent: 'not_sent', not_checked: 'not_checked' });
 
-/**
- * The one bounded record of a callback attempt: { outcome, state, status, resends, at, ms?, reason? }.
- * Never carries a token, a URL or a response body: only a number, a timestamp and a short token.
- */
+/** Bounded callback record: { outcome, state, status, resends, at, ms?, reason?, channels?, errorResult? }. */
 function buildCallbackRecord(delivery) {
   const d = delivery && typeof delivery === 'object' ? delivery : {};
   const raw = d.outcome || d.state;
   const outcome = CALLBACK_OUTCOMES.includes(raw) ? raw : (LEGACY_OUTCOME[raw] || 'failed');
-  const record = {
-    outcome,
-    state: LEGACY_STATE[outcome],
-    status: Number(d.status) || 0,
-    resends: Number(d.resends) || 0,
-    at: new Date().toISOString(),
-  };
+  const record = { outcome, state: LEGACY_STATE[outcome], status: Number(d.status) || 0, resends: Number(d.resends) || 0, at: new Date().toISOString() };
   const ms = Number(d.ms);
   if (Number.isFinite(ms) && ms >= 0) record.ms = Math.round(ms);
   if (typeof d.reason === 'string' && /^[a-z0-9_-]{1,40}$/.test(d.reason)) record.reason = d.reason;
+  const channels = sanitizeCallbackChannels(d.channels);
+  if (channels) record.channels = channels;
+  if (outcome !== 'delivered' && d.errorResult && typeof d.errorResult === 'object') record.errorResult = sanitizeErrorScanResult(d.errorResult);
   return record;
 }
 
@@ -1125,15 +1114,9 @@ async function markDone(id, resultJson, sql, opts = {}) {
  * @returns {Promise<{updated:boolean, stale:boolean}>}
  */
 async function markFailed(id, error, willRetry, sql, opts = {}) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('markFailed: sql tagged-template is required');
-  }
-  if (id === null || id === undefined) {
-    throw new Error('markFailed: id is required');
-  }
-  const errText = String(
-    error && error.message ? error.message : error || 'unknown error'
-  ).slice(0, 1000);
+  if (!sql || typeof sql !== 'function') throw new Error('markFailed: sql tagged-template is required');
+  if (id === null || id === undefined) throw new Error('markFailed: id is required');
+  const errText = String(error && error.message ? error.message : error || 'unknown error').slice(0, 1000);
 
   const claimed = claimAttempts(opts && opts.claim, 'markFailed');
 
@@ -1274,6 +1257,13 @@ async function releaseForShutdown(id, sql, opts = {}) {
   return writeOutcome(rows, id, claimed, 'releaseForShutdown');
 }
 
+/** Requeue a memory-deferred job (`engine:memory-budget`) without spending an attempt (KI 245). */
+async function deferForMemory(id, error, sql, opts = {}) {
+  const claimed = claimAttempts(opts && opts.claim, 'deferForMemory');
+  const rows = await deferForMemorySql({ id, error, sql, claimed, backoffSec: opts && opts.backoffSeconds !== undefined ? opts.backoffSeconds : RETRY_BACKOFF_SECONDS[0] });
+  return afterWrite(sql, opts, QUEUE_EVENT_KINDS.retry, id, claimed === null ? null : Math.max(0, claimed - 1), writeOutcome(rows, id, claimed, 'deferForMemory'));
+}
+
 /**
  * Mark a job as executed but honestly unable to be checked — Doctrine #1's
  * third state (clean / found / not checked), the terminal state added for
@@ -1291,12 +1281,8 @@ async function releaseForShutdown(id, sql, opts = {}) {
  * @returns {Promise<{updated:boolean, stale:boolean}>}
  */
 async function markNotChecked(id, reason, sql, opts = {}) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('markNotChecked: sql tagged-template is required');
-  }
-  if (id === null || id === undefined) {
-    throw new Error('markNotChecked: id is required');
-  }
+  if (!sql || typeof sql !== 'function') throw new Error('markNotChecked: sql tagged-template is required');
+  if (id === null || id === undefined) throw new Error('markNotChecked: id is required');
   const attempts = claimAttempts(opts && opts.claim, 'markNotChecked');
   const reasonText = String(reason || 'not-checked').slice(0, 200);
   const json = jsonbSafeStringify({ notChecked: true, reason: reasonText, findings: [] });
@@ -1805,6 +1791,7 @@ function withQueueEvents(base, sink) {
     claimNextJobOutcome: (sql, opts) => base.claimNextJobOutcome(sql, on(opts)),
     markDone: (id, r, sql, opts) => base.markDone(id, r, sql, on(opts)),
     markFailed: (id, e, retry, sql, opts) => base.markFailed(id, e, retry, sql, on(opts)),
+    deferForMemory: (id, e, sql, opts) => base.deferForMemory(id, e, sql, on(opts)),
     markNotChecked: (id, why, sql, opts) => base.markNotChecked(id, why, sql, on(opts)),
     deadLetter: (id, e, sql, opts) => base.markFailed(id, e, false, sql, on(opts)),
     reclaimStuck: (sql, opts) => base.reclaimStuck(sql, on(opts)),
@@ -1835,8 +1822,7 @@ module.exports = {
   MERGE_GATE_REASON,
   REREQUEST_REASON,
   PRIORITY_STARVE_MINUTES,
-  FAIRNESS_EVERY,
-  ownerCapFor,
+  FAIRNESS_EVERY, ownerCapFor, extractOwner, planFairDrainOrder, evaluateOwnerCapCompliance,
   CLAIM_WINDOW,
   COVER_IGNORED_METADATA_KEYS,
   QUEUE_REASON_MAX_LEN,
@@ -1876,6 +1862,7 @@ module.exports = {
   isTerminalScanError,
   finalAttemptText,
   isTerminalScanResult,
+  deferForMemory,
   normalizeHost,
   publicStatusFor,
   PUBLIC_STATUS_MAP,

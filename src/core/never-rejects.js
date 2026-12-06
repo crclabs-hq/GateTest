@@ -30,6 +30,7 @@ const fs = require('fs');
 const path = require('path');
 const { maskSource } = require('./source-strip');
 const { resolveImport } = require('./import-graph');
+const { safeReadTextFile } = require('./module-file-guard');
 
 const FN_RE = /\basync\s+function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/g;
 const ARROW_RE = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*async\s*(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=>\s*\{/g;
@@ -135,7 +136,10 @@ function createNeverRejects() {
   const namesIn = (abs) => {
     if (!cache.has(abs)) {
       let names = null;
-      try { names = neverRejectingNames(maskSource(fs.readFileSync(abs, 'utf-8'), abs)); } catch { names = null; }
+      const read = safeReadTextFile(abs);
+      if (read.ok) {
+        try { names = neverRejectingNames(maskSource(read.content, abs)); } catch { names = null; }
+      }
       cache.set(abs, names);
     }
     return cache.get(abs);

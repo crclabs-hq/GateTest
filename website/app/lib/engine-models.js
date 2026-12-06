@@ -11,21 +11,9 @@
  *
  *   FIX_MODEL   (Fable 5)   → paid fix tiers: scan_fix ($199), nuclear/forensic ($399)
  *   CHEAP_MODEL (Sonnet 5)  → everything else: guidance, on-site chat, $29/$99 scan review, trainers
- *   FALLBACK_MODEL (Opus 4.8)→ DECLARED, NOT WIRED. See the warning below.
- *
- * FALLBACK_MODEL is currently unused by production code. It is exported and
- * asserted in tests, and this docstring used to call it "refusal fallback for
- * Fable", which reads as an automatic retry — there is none. What actually
- * happens on a Fable classifier refusal (HTTP 200, empty content):
- * `validateFixOutput` rejects the output and that single finding falls
- * through to the advisory section. The fix is skipped, not retried on
- * another model. That degradation is deliberate and documented at the call
- * site (`fixModelExtras` in api/scan/fix/route.ts) — the only thing wrong
- * was this docstring promising a safety net the code never had (KI #78).
- *
- * Wiring a real retry would spend an extra Opus 4.8 call per refusal on a
- * paid tier, so it is Craig's call, not a silent change. Left declared
- * because that retry is the intended destination.
+ *   FALLBACK_MODEL (Opus 4.8)→ WIRED single-attempt refusal fallback (GT-F.45 / KI #78, Craig 2026-12-05).
+ *     Retries at most once via `callWithRefusalFallback` / `executeWithFallbackRetry`
+ *     under `server-spend-guard` (tier + daily cap, fail-closed, ledger row written).
  *
  * Fable is ~3.3x Sonnet per token ($10/$50 vs $3/$15 per MTok); the paid-tier
  * budget caps in budget-tracker.js were raised to fund deeper analysis, and that
@@ -42,6 +30,12 @@
 const FIX_MODEL = process.env.GATETEST_FIX_MODEL || 'claude-fable-5';
 const CHEAP_MODEL = process.env.GATETEST_CHEAP_MODEL || 'claude-sonnet-5';
 const FALLBACK_MODEL = process.env.GATETEST_FALLBACK_MODEL || 'claude-opus-4-8';
+const {
+  MAX_FALLBACK_RETRIES,
+  REFUSAL_TEXT_MARKERS,
+  isRefusalResponse,
+  callWithRefusalFallback: coreCallWithRefusalFallback,
+} = require('../../../src/core/engine-models');
 
 // The support agent (lib/support/engine.js), Craig 2026-10-22: "a cheaper
 // model answers first; hard questions escalate" to the top Opus. Fixed ids,
@@ -117,6 +111,15 @@ function needsRefusalFallback(model) {
   return model === 'claude-fable-5' || model === 'claude-mythos-5';
 }
 
+function resolveFallbackModel(primaryModel) {
+  return FALLBACK_MODEL && primaryModel !== FALLBACK_MODEL ? FALLBACK_MODEL : null;
+}
+
+function callWithRefusalFallback(opts = {}) {
+  const fallbackModel = opts.fallbackModel !== undefined ? opts.fallbackModel : resolveFallbackModel(opts.primaryModel);
+  return coreCallWithRefusalFallback({ ...opts, fallbackModel });
+}
+
 // Editor-facing depth tiers (vscode-extension `gatetest.fixDepth`). The
 // extension exposes "standard | deep" instead of model ids so no vendor or
 // model name reaches a Marketplace visitor; the mapping lives HERE, beside the
@@ -139,6 +142,8 @@ module.exports = {
   FIX_MODEL,
   CHEAP_MODEL,
   FALLBACK_MODEL,
+  MAX_FALLBACK_RETRIES,
+  REFUSAL_TEXT_MARKERS,
   SUPPORT_MODEL,
   SUPPORT_ESCALATION_MODEL,
   FIX_TIERS,
@@ -149,4 +154,7 @@ module.exports = {
   FIX_DEPTHS,
   modelForDepth,
   needsRefusalFallback,
+  resolveFallbackModel,
+  isRefusalResponse,
+  callWithRefusalFallback,
 };

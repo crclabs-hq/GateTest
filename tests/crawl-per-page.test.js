@@ -183,7 +183,7 @@ describe('gatetest --crawl --module <page-level>: every crawled page is audited 
     fs.rmSync(projectRoot, { recursive: true, force: true });
   });
 
-  const base = () => ['--crawl', site.url, '--project', projectRoot, '--crawl-max', '5', '--crawl-page-timeout', '3000', '--no-artifacts', '--format', 'json'];
+  const base = () => ['--crawl', site.url, '--project', projectRoot, '--crawl-max', '5', '--crawl-page-timeout', '3000', '--no-artifacts', '--no-enforce-standing', '--format', 'json'];
   const isDescription = (f) => /^seo:seo:description/.test(f.type);
 
   it('the missing description is attributed to /pricing; / and /login are not cited; the count equals the sum', async () => {

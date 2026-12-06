@@ -59,7 +59,8 @@ class EnvIntegrityModule extends BaseModule {
     const envFiles = this._findEnvFiles(root);
 
     if (envFiles.length === 0) {
-      result.addCheck('env-integrity-no-files', true, { severity: 'info', fix: 'No .env files found to lint' });
+      // Nothing to inspect: NOT CHECKED (not applicable), never a silent pass (Doctrine 1).
+      result.addCheck('env-integrity-no-files', true, { severity: 'info', notApplicable: true, message: 'no .env files in this repository' });
       return;
     }
 
@@ -69,9 +70,9 @@ class EnvIntegrityModule extends BaseModule {
       totalIssues += count;
     }
 
-    if (totalIssues === 0) {
-      result.addCheck('env-integrity-clean', true, { severity: 'info', fix: `${envFiles.length} env file(s) passed integrity checks` });
-    }
+    // Inspected: always say so. A diff-scoped run drops findings in files the change did not touch, and
+    // without this record the module left no check at all and was filed "produced no checks" (audit A5).
+    result.addCheck('env-integrity-inspected', true, { severity: 'info', evidence: true, message: `${envFiles.length} env file(s) inspected${totalIssues ? `, ${totalIssues} finding(s)` : ''}` });
   }
 
   _lintFile(file, rel, result) {

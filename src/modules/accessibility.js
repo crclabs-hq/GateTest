@@ -5,11 +5,13 @@
 
 const BaseModule = require('./base-module');
 const { failureDetails } = require('../core/diagnostic');
-const fs = require('fs');
 const path = require('path');
+const { resolveExplicitProjectRoot, ensureResult, safeReadTextFile, recordFileNotChecked } = require('../core/module-file-guard');
 const { repoRelative } = require('../core/repo-path');
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const PROPS_SPREAD_RE = /\{\s*\.\.\.\s*(?:props|rest|restProps|otherProps|inputProps|\$\$restProps|attrs)\s*\}/;
 const { isNonUserFacingPage, isEmailTemplate, importedHtmlName, isSpaShell, isImageRenderer, isScriptCarrier, replaceMarkupComments } = require('../core/scan-scope');
+const { stripHtmlCommentsLinear } = require('../core/linear-html-scanner');
 const { maskSource } = require('../core/source-strip');
 const { lineLocator } = require('../core/line-at');
 const { isApiEndpointPath } = require('../core/api-path');
@@ -18,6 +20,10 @@ const { launchBrowser } = require('../core/browser-launcher');
 
 const { NAMED_COLORS } = require('./accessibility-colors');
 const { cssHasMotion } = require('./accessibility-motion');
+const {
+  TAG_SCAN_CAP: HTML_TAG_SCAN_CAP, COMPONENT_MARKUP_RE, holeEnd, readHtmlAttrValue,
+  findMissingAltImages, findInvalidRoles, isNonLandmarkHtmlDoc, hasMainLandmark,
+} = require('./accessibility-markup');
 
 // Reusable fragments/partials/components get their labels and alt text from
 // the page that includes them; a missing attribute THERE is a warning, on a
@@ -91,9 +97,12 @@ function repoHookReadsMediaQuery(spec, ctx) {
   for (const base of bases) {
     if (!base.startsWith(ctx.projectRoot)) continue;
     for (const ext of SOURCE_EXTS) {
-      let text;
-      try { text = fs.readFileSync(base + ext, 'utf8'); } catch { continue; }
-      return liveMatches(text, maskSource(text, base + ext || 'x.ts'), MEDIA_QUERY_CALL_RE).length > 0;
+      const read = safeReadTextFile(base + ext);
+      if (read.ok) return liveMatches(read.content, maskSource(read.content, base + ext || 'x.ts'), MEDIA_QUERY_CALL_RE).length > 0;
+      if ((read.reason === 'oversize' || !/ENOENT|ENOTDIR|Not a regular file/i.test(read.error || '')) && ctx.result) {
+        recordFileNotChecked(ctx.result, 'a11y:not-checked', repoRelative(ctx.projectRoot, base + ext), read);
+        return false;
+      }
     }
   }
   return false;
@@ -140,53 +149,7 @@ function hasReducedMotionHookGuard(content, relPath, ctx) {
 }
 
 // --- <html> opening-tag attribute reader (a11y:html-lang) -------------------
-const HTML_TAG_SCAN_CAP = 4096;
 const HTML_TAG_CANDIDATE_CAP = 50;
-// A template hole is text the engine fills in: `{{ … }}` / `{% … %}`
-// (Django, Jinja, Handlebars), `<% … %>` (ERB / EJS), `<? … ?>` (PHP), `${…}`
-// and, where a value or attribute starts, a JSX `{…}`.
-const HOLE_CLOSERS = { '{{': '}}', '{%': '%}', '<%': '%>', '<?': '?>' };
-
-function braceEnd(s, i) {
-  let depth = 0;
-  for (let j = i; j < s.length; j++) {
-    const c = s[j];
-    if (c === '"' || c === "'" || c === '`') {
-      const q = c;
-      for (j++; j < s.length && s[j] !== q; j++) if (s[j] === '\\') j++;
-    } else if (c === '{') depth++;
-    else if (c === '}' && --depth === 0) return j + 1;
-  }
-  return s.length;
-}
-
-/** End index of the template hole starting at `i`, or -1 when none starts there. */
-function holeEnd(s, i, jsxBrace) {
-  const two = s.slice(i, i + 2);
-  if (HOLE_CLOSERS[two]) {
-    const e = s.indexOf(HOLE_CLOSERS[two], i + 2);
-    return e === -1 ? s.length : e + 2;
-  }
-  if (two === '${' || (jsxBrace && s[i] === '{')) return braceEnd(s, i + (two === '${' ? 1 : 0));
-  return -1;
-}
-
-function readHtmlAttrValue(s, i) {
-  let v = '';
-  const q = s[i] === '"' || s[i] === "'" ? s[i] : '';
-  if (q) i++;
-  else {
-    const h = holeEnd(s, i, true);
-    if (h !== -1) return { value: s.slice(i, h), end: h, hole: true };
-  }
-  while (i < s.length && (q ? s[i] !== q : !/[\s>]/.test(s[i]))) {
-    const h = holeEnd(s, i, false);
-    const e = h === -1 ? i + 1 : h;
-    v += s.slice(i, e);
-    i = e;
-  }
-  return { value: v, end: q ? i + 1 : i };
-}
 
 /**
  * Does the `<html …>` tag opening at `start` of `s` carry a real
@@ -198,8 +161,9 @@ function htmlTagLang(full, start) {
   // quote or hole ends there, not at the end of the file. A tag not closed
   // within the cap is judged on what was read.
   const s = full.slice(start, start + HTML_TAG_SCAN_CAP);
-  start = 0;
-  let i = start + /^<[\w$]+/.exec(s.slice(start))[0].length;
+  const head = /^<[\w$]+/.exec(s);
+  if (!head) return false;
+  let i = head[0].length;
   while (i < s.length && s[i] !== '>') {
     if (/[\s/]/.test(s[i])) { i++; continue; }
     const h = holeEnd(s, i, true);
@@ -217,7 +181,7 @@ function htmlTagLang(full, start) {
     while (/\s/.test(s[i] || '')) i++;
     const { value, end, hole } = readHtmlAttrValue(s, i);
     i = end;
-    if (/^(?:xml:)?lang$/i.test(name) && (hole || /^(?:[A-Za-z0-9]|\{\{|\{%|<%|<\?|\$\{)/.test(value.trim()))) return true;
+    if (/^(?:xml:)?lang$/i.test(name) && (hole || /^(?:[A-Za-z0-9]|\{\{|\{%|<%|<\?|\$\{|\$[A-Za-z_])/.test(value.trim()))) return true;
     // Framework-bound forms: Vue `:lang` / `v-bind:lang`, Angular `[lang]` /
     // `[attr.lang]`. The expression is the engine's to evaluate: any value.
     // A literal empty value (`undefined`, `null`, `''`) is not a language.
@@ -410,6 +374,7 @@ function rafSites(masked, match) {
  * Linear: one bracket table, one sweep per pass, one component pass.
  */
 function hasRafLoop(masked) {
+  if (!masked || !masked.includes('requestAnimationFrame')) return false;
   const match = bracketTable(masked);
   const sites = rafSites(masked, match);
   if (sites.length === 0) return false;
@@ -459,18 +424,11 @@ class AccessibilityModule extends BaseModule {
   }
 
   async run(result, config) {
-    const projectRoot = config.projectRoot;
+    result = ensureResult(result);
 
-    // Hosted URL scan: the route fetched the page once and shared the HTML
-    // via config.livePage — audit the ACTUAL rendered markup instead of
-    // reading source files that don't exist for this scan.
+    // Hosted URL scan: audit the ACTUAL rendered markup from config.livePage.
     if (config && config.livePage) {
-      if (this._isJsonApiHost(config)) {
-        this._notChecked(result, 'JSON API host — HTML checks do not apply');
-        return;
-      }
-      // Under --crawl the crawler hands over every page it fetched (#815):
-      // each is audited by the same checks, findings folded per page.
+      if (this._isJsonApiHost(config)) { this._notChecked(result, 'JSON API host — HTML checks do not apply'); return; }
       const pages = this._crawledPages(config);
       if (pages) this._runLiveCrawl(pages, result);
       else this._runLive(config.livePage, result);
@@ -478,59 +436,40 @@ class AccessibilityModule extends BaseModule {
       return;
     }
 
-    if (this._isUrlOnlyScan(config)) {
+    const projectRoot = resolveExplicitProjectRoot(config);
+    if (!projectRoot || this._isUrlOnlyScan(config)) {
       this._notChecked(result, 'this module reads HTML/CSS source files, not a live URL — no project files or fetched page were provided for this scan');
       return;
     }
 
     const htmlFiles = this._collectFiles(projectRoot, ['.html', '.htm', '.jsx', '.tsx', '.vue', '.svelte']);
-
     if (htmlFiles.length === 0) {
       result.addCheck('a11y:files', true, { message: 'No HTML/template files to check' });
     } else {
-      // Internal-only admin UI is not customer-facing — a11y violations there
-      // don't hurt our launch. Static test fixtures under public/ are also
-      // excluded (logos.html is a logo grid for screenshots, not a user page).
       const INTERNAL_PATH_RE = /(?:^|\/)(?:website\/app\/admin\/|website\/app\/dashboard\/|website\/public\/)/;
-      // Per-run state for the input-label rule (#842 DR-c): literal <input>
-      // findings wait here until every file has been read, so a component
-      // defined in the repo can be reported ONCE, at its definition, with
-      // its call sites — not once per call site.
       const collapse = { literal: [], components: new Map(), defCache: new Map() };
       for (const file of htmlFiles) {
         const relPath = repoRelative(projectRoot, file);
         const normalised = relPath.replace(/\\/g, '/');
-        if (INTERNAL_PATH_RE.test('/' + normalised)) continue;
-        // The list above is OUR paths and excludes nothing on a customer's
-        // repo. A library's examples/ and sandbox/ are documentation on any
-        // repo — axios @81df7a5 had 23 a11y findings on demo HTML alone.
-        // Scope only: a11y stays error-severity in application code
-        // (Craig 2026-09-01, "keep the a11y blocking, thats quality").
-        if (isNonUserFacingPage(normalised)) continue;
-        const content = fs.readFileSync(file, 'utf-8');
-        // Rendered to a PNG by satori / ImageResponse — not a page at all.
-        if (isImageRenderer(content)) continue;
-        // An Angular / React index.html shell OWNS its <head> — `<html lang>`
-        // is checked here like any full document — but its <body> is a mount
-        // point the application fills at runtime: no images, headings or
-        // landmarks to audit in the file (the live a11y probe covers the
-        // rendered page). CleanArchitecture's two shells were told they had
-        // no <main> and no <h1> (2026-09-05).
-        // Every per-element finding carries the line (and column) of the
-        // element it names (#842 DR-b): the checks match by regex over the
-        // whole file, and the match offset is turned into a line here.
-        const at = lineLocator(content);
-        // An e-mail template is not read through a browser: no `<html lang>` to audit.
-        if (!isEmailTemplate(normalised, content)) this._checkLanguageAttribute(relPath, content, result, at);
-        if (isSpaShell(content)) continue;
-
-        this._checkImages(relPath, content, result, at);
-        this._checkFormLabels(relPath, content, result, { file, projectRoot, at, collapse });
-        this._checkHeadingHierarchy(relPath, content, result, at);
-        this._checkAriaUsage(relPath, content, result, at);
-        this._checkLandmarks(relPath, content, result);
-        this._checkFocusManagement(relPath, content, result, at);
-        this._checkReducedMotion(relPath, content, result, { file, projectRoot });
+        if (INTERNAL_PATH_RE.test('/' + normalised) || isNonUserFacingPage(normalised)) continue;
+        const read = safeReadTextFile(file);
+        if (!read.ok) { recordFileNotChecked(result, 'a11y:not-checked', relPath, read); continue; }
+        try {
+          const content = read.content;
+          if (isImageRenderer(content)) continue;
+          const at = lineLocator(content);
+          if (!isEmailTemplate(normalised, content)) this._checkLanguageAttribute(relPath, content, result, at);
+          if (isSpaShell(content)) continue;
+          this._checkImages(relPath, content, result, at);
+          this._checkFormLabels(relPath, content, result, { file, projectRoot, at, collapse, result });
+          this._checkHeadingHierarchy(relPath, content, result, at);
+          this._checkAriaUsage(relPath, content, result, at);
+          this._checkLandmarks(relPath, content, result, at);
+          this._checkFocusManagement(relPath, content, result, at);
+          this._checkReducedMotion(relPath, content, result, { file, projectRoot, result });
+        } catch (err) {
+          recordFileNotChecked(result, 'a11y:not-checked', relPath, err);
+        }
       }
       this._emitFormLabelFindings(result, collapse);
     }
@@ -539,48 +478,52 @@ class AccessibilityModule extends BaseModule {
     const cssFiles = this._collectFiles(projectRoot, ['.css', '.scss', '.less']);
     for (const file of cssFiles) {
       const relPath = repoRelative(projectRoot, file);
-      const content = fs.readFileSync(file, 'utf-8');
-      this._checkCssFocus(relPath, content, result, lineLocator(content));
-      this._checkCssReducedMotion(relPath, content, result);
+      const read = safeReadTextFile(file);
+      if (!read.ok) { recordFileNotChecked(result, 'a11y:not-checked', relPath, read); continue; }
+      try {
+        this._checkCssFocus(relPath, read.content, result, lineLocator(read.content));
+        this._checkCssReducedMotion(relPath, read.content, result);
+      } catch (err) {
+        recordFileNotChecked(result, 'a11y:not-checked', relPath, err);
+      }
     }
 
-    // Color contrast checks
     this._checkColorContrast(projectRoot, result);
     await this._checkLiveContrast(config, result);
   }
 
-  /**
-   * Live-URL mode: `livePage` is `{ url, status, headers, html }` from ONE
-   * shared fetch the route already made (config.livePage). Reuses the same
-   * check functions the static-file path uses — one definition (Doctrine
-   * §4) of "what makes a page accessible" whether the HTML came from disk
-   * or from the wire.
-   */
   _runLive(livePage, result) {
-    const before = result.checks.length;
-    if (!this._auditLivePage(livePage, result)) return;
-    const added = result.checks.slice(before).filter((c) => !c.passed).length;
+    result = ensureResult(result);
+    const checks = Array.isArray(result.checks) ? result.checks : null;
+    const before = checks ? checks.length : 0;
+    let failed = 0;
+    const sink = checks ? result : { addCheck: (n, p, m) => { if (!p) failed += 1; return result.addCheck(n, p, m); } };
+    try {
+      if (!this._auditLivePage(livePage, sink)) return;
+    } catch (err) {
+      recordFileNotChecked(result, 'a11y:not-checked', (livePage && livePage.url) || 'live-page', err);
+      return;
+    }
+    const added = checks ? checks.slice(before).filter((c) => !c.passed).length : failed;
     result.addCheck('a11y:live-summary', true, {
       severity: 'info',
-      message: added === 0
-        ? 'Live accessibility check: no issues found on the fetched page'
-        : `Live accessibility check: ${added} issue(s) found on the fetched page`,
+      message: added === 0 ? 'Live accessibility check: no issues found on the fetched page' : `Live accessibility check: ${added} issue(s) found on the fetched page`,
     });
   }
 
-  /**
-   * Every page the crawl fetched (#815), audited by `_auditLivePage` and
-   * folded per finding by `BaseModule#_foldLivePages`: a missing <main> on
-   * /login cites /login; a site-wide miss is one finding listing pages.
-   */
   _runLiveCrawl(pages, result) {
-    const issues = this._foldLivePages(pages, result, (page, sink) => this._auditLivePage(page, sink));
-    result.addCheck('a11y:live-summary', true, {
-      severity: 'info',
-      message: issues === 0
-        ? `Live accessibility check: no issues found on ${pages.length} crawled page(s)`
-        : `Live accessibility check: ${issues} distinct issue(s) found across ${pages.length} crawled page(s)`,
-    });
+    result = ensureResult(result);
+    try {
+      const issues = this._foldLivePages(pages, result, (page, sink) => this._auditLivePage(page, sink));
+      result.addCheck('a11y:live-summary', true, {
+        severity: 'info',
+        message: issues === 0
+          ? `Live accessibility check: no issues found on ${pages.length} crawled page(s)`
+          : `Live accessibility check: ${issues} distinct issue(s) found across ${pages.length} crawled page(s)`,
+      });
+    } catch (err) {
+      recordFileNotChecked(result, 'a11y:not-checked', 'live-crawl', err);
+    }
   }
 
   /** The checks themselves, against one live page. False when the page could not be fully audited (no body, image, SPA shell). */
@@ -624,42 +567,15 @@ class AccessibilityModule extends BaseModule {
   }
 
   _checkImages(relPath, content, result, at) {
-    // Match <img> case-sensitively in JSX/TSX/JS/TS (<Img> is a component, #30958), case-insensitively in HTML.
-    const imgRegex = typeof relPath === 'string' && !/^[a-z]+:\/\//i.test(relPath) && /\.(?:[cm]?[jt]sx?|mdx)$/i.test(relPath) ? /<img\b([^>]*?)>/g : /<img\b([^>]*?)>/gi;
-    let match;
-    while ((match = imgRegex.exec(content)) !== null) {
-      const attrs = match[1];
-      const where = at ? at(match.index) : {};
-      // The `[^>]*?` stops at the FIRST `>`, which is not always this tag's own.
-      // In JSX a tag can be split across expression boundaries — the badge page
-      // renders a copy-paste HTML snippet as
-      //
-      //   {`<a ...><img src="https://…/api/badge?repo=`}
-      //   <span className="text-emerald-400">owner/repo</span>
-      //   {`" alt="GateTest"></a>`}
-      //
-      // so the first `>` we reach belongs to the <span>, the captured "attrs"
-      // swallow `<span className="…"`, and the alt (which IS there, one line
-      // further down) is never seen. A `<` inside the attributes means we never
-      // found this tag's closing bracket — we have not observed whether alt is
-      // present, so we must not claim it is missing. Reporting our own parse
-      // overrun as a defect in the customer's page is the bug e530232d fixed
-      // for the live-browser checks; this is the static-parse version of it.
-      if (attrs.includes('<')) continue;
-      // The template engine splices this tag's attribute set in (`<img src=…
-      // {{ rendition.attrs }}>`, wagtail: the rendition's attrs carry alt):
-      // alt is written where the template renders it, so its absence here is
-      // unobserved. One definition: the form-label check's _splicesAttributes.
-      if (this._splicesAttributes(attrs)) continue;
-      if (!/\balt\s*=/i.test(attrs)) {
-        result.addCheck(`a11y:img-alt:${relPath}`, false, {
-          ...(FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/')) ? { severity: 'warning' } : {}),
-          file: relPath,
-          ...where,
-          message: 'Image missing alt attribute',
-          suggestion: 'Add alt="description" for informative images or alt="" for decorative',
-        });
-      }
+    const isFragment = FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/'));
+    for (const hit of findMissingAltImages(relPath, content, (raw) => this._splicesAttributes(raw))) {
+      result.addCheck(`a11y:img-alt:${relPath}`, false, {
+        ...(isFragment ? { severity: 'warning' } : {}),
+        file: relPath,
+        ...(at ? at(hit.index) : {}),
+        message: 'Image missing alt attribute',
+        suggestion: 'Add alt="description" for informative images or alt="" for decorative',
+      });
     }
   }
 
@@ -681,7 +597,7 @@ class AccessibilityModule extends BaseModule {
   /** Is `id` named by a label for= / htmlFor=, an aria-labelledby, or a lookup? */
   _idIsReferenced(id, text) {
     if (!id) return false;
-    const esc = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const esc = escapeRe(id);
     return new RegExp(`\\b(?:for|htmlFor)\\s*=\\s*\\{?\\s*["'\`]${esc}["'\`]|aria-labelledby\\s*=\\s*\\{?\\s*["'\`][^"'\`]*\\b${esc}\\b|getElementById\\(\\s*["'\`]${esc}["'\`]|querySelector(?:All)?\\(\\s*["'\`][^"'\`]*#${esc}\\b`).test(text);
   }
 
@@ -705,7 +621,7 @@ class AccessibilityModule extends BaseModule {
       const openTag = tagEnd >= 0 ? rest.slice(0, tagEnd + 2) : rest;
       if (/\/>\s*$/.test(openTag)) continue;
       if (!/(^|[\s{])label\s*=/.test(openTag)) return null;
-      const esc = literalId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const esc = escapeRe(literalId);
       const prop = new RegExp(`(?:^|\\s)([A-Za-z_$][\\w$]*)\\s*=\\s*(?:"${esc}"|'${esc}'|\\{\\s*["'\`]${esc}["'\`]\\s*\\})`).exec(openTag);
       if (!prop) return null;
       const def = ctx && ctx.collapse ? this._resolveComponent(name, content, ctx) : null;
@@ -747,21 +663,14 @@ class AccessibilityModule extends BaseModule {
     // primitive. Checking it produces one guaranteed false positive per
     // design system (shadcn/ui, Radix wrappers; 2026-08-18 audit).
     if (/(^|\/)(components?\/ui|ui\/primitives?|primitives?)\/(input|textarea|select|checkbox|radio|switch|form)[^/]*$/i.test(relPath.replace(/\\/g, '/'))) return;
-    // Strip HTML and JSX comments so a commented-out <input> is not
-    // "unlabelled" (offsets preserved: the blank is the comment's length).
-    // In a script file, a JS comment that OPENS a line too — a JSDoc
-    // `@param {HTMLInputElement} el  the name <input> element` is prose
-    // (Gluecron workflow-secrets.tsx:160, 2026-10-03). Only line-initial
-    // comments: `accept="image/*"` mid-line must not open a "comment".
-    // Newlines are kept so line numbers stay true.
+    // Strip comments preserving offsets/newlines (GT-F.276: O(n) linear comment blanker for HTML;
+    // JSX + line-initial JS comments + top-level code samples for script files).
     const isScript = /\.(?:[cm]?[jt]sx?)$/i.test(relPath);
-    const contentNoComments = replaceMarkupComments(content, (m) => m.replace(/[^\n]/g, ' '))
-      .replace(isScript ? /^[ \t]*\/\*[\s\S]*?\*\/|^[ \t]*\/\/[^\n]*/gm : /(?!)/g, (m) => m.replace(/[^\n]/g, ' '))
-      // A code SAMPLE held in a top-level `const EXAMPLE = \`…\`;` is a
-      // string a docs page prints, not markup it renders (Tallrig
-      // docs/components/catalog.tsx:73). Only that declaration shape: a
-      // JSX attribute's template (`class={\`…\`}`) must keep scanning.
-      .replace(isScript ? CODE_SAMPLE_DECL_RE : /(?!)/g, (m) => m.replace(/[^\n]/g, ' '));
+    const contentNoComments = isScript
+      ? replaceMarkupComments(content, (m) => m.replace(/[^\n]/g, ' '))
+        .replace(/^[ \t]*\/\*[\s\S]*?\*\/|^[ \t]*\/\/[^\n]*/gm, (m) => m.replace(/[^\n]/g, ' '))
+        .replace(CODE_SAMPLE_DECL_RE, (m) => m.replace(/[^\n]/g, ' '))
+      : stripHtmlCommentsLinear(content);
     const at = ctx && ctx.at;
     const collapse = ctx && ctx.collapse;
     // Uppercase-initial definitions in this file, in order, so a literal
@@ -1001,7 +910,8 @@ class AccessibilityModule extends BaseModule {
    */
   _resolveComponent(name, content, ctx) {
     const { file, projectRoot, collapse } = ctx;
-    const defRe = new RegExp(`(?:^|\\n)[ \\t]*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?(?:function\\s+${name}\\s*[(<]|(?:const|let|var)\\s+${name}\\s*(?::[^=\\n]+)?=|class\\s+${name}\\b)`);
+    const esc = escapeRe(name);
+    const defRe = new RegExp(`(?:^|\\n)[ \\t]*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?(?:function\\s+${esc}\\s*[(<]|(?:const|let|var)\\s+${esc}\\s*(?::[^=\\n]+)?=|class\\s+${esc}\\b)`);
     const locate = (abs, text) => {
       const m = defRe.exec(text);
       const first = /<(?:input|select|textarea)\b/.exec(text);
@@ -1023,7 +933,11 @@ class AccessibilityModule extends BaseModule {
       for (const abs of candidates) {
         let text = collapse.defCache.get(abs);
         if (text === undefined) {
-          try { text = fs.statSync(abs).isFile() ? fs.readFileSync(abs, 'utf-8') : null; } catch { text = null; }
+          const read = safeReadTextFile(abs);
+          text = read.ok ? read.content : null;
+          if (!read.ok && (read.reason === 'oversize' || !/ENOENT|ENOTDIR|Not a regular file/i.test(read.error || '')) && ctx.result) {
+            recordFileNotChecked(ctx.result, 'a11y:not-checked', repoRelative(projectRoot, abs), read);
+          }
           collapse.defCache.set(abs, text);
         }
         if (typeof text === 'string') return locate(abs, text);
@@ -1073,10 +987,11 @@ class AccessibilityModule extends BaseModule {
   }
 
   _checkHeadingHierarchy(relPath, content, result, at) {
+    const scanned = /\.(?:[cm]?[jt]sx?)$/i.test(relPath) ? content : stripHtmlCommentsLinear(content);
     const headingRegex = /<h([1-6])\b/gi;
     const headings = [];
     let match;
-    while ((match = headingRegex.exec(content)) !== null) {
+    while ((match = headingRegex.exec(scanned)) !== null) {
       headings.push({ level: parseInt(match[1]), index: match.index });
     }
 
@@ -1095,43 +1010,13 @@ class AccessibilityModule extends BaseModule {
   }
 
   _checkAriaUsage(relPath, content, result, at) {
-    // Check for invalid ARIA roles.
-    // No space before = so we don't match TypeScript type declarations like
-    // `type Role = "user"` which the case-insensitive flag would otherwise
-    // turn into a false-positive "role = user".
-    const roleRegex = /(?<![\w-])role=["'](\w+)["']/gi;
-    // WAI-ARIA 1.2 concrete roles (+ `comment`). The abstract roles (command,
-    // composite, input, landmark, range, roletype, section, sectionhead,
-    // select, structure, widget, window) are deliberately absent: authors
-    // must not use them, so they stay flagged.
-    const validRoles = new Set([
-      'alert', 'alertdialog', 'application', 'article', 'banner',
-      'blockquote', 'button', 'caption', 'cell', 'checkbox', 'code',
-      'columnheader', 'combobox', 'comment', 'complementary', 'contentinfo',
-      'definition', 'deletion', 'dialog', 'directory', 'document',
-      'emphasis', 'feed', 'figure', 'form', 'generic', 'grid', 'gridcell',
-      'group', 'heading', 'img', 'insertion', 'link', 'list', 'listbox',
-      'listitem', 'log', 'main', 'marquee', 'math', 'menu', 'menubar',
-      'menuitem', 'menuitemcheckbox', 'menuitemradio', 'meter',
-      'navigation', 'none', 'note', 'option', 'paragraph', 'presentation',
-      'progressbar', 'radio', 'radiogroup', 'region', 'row', 'rowgroup',
-      'rowheader', 'scrollbar', 'search', 'searchbox', 'separator',
-      'slider', 'spinbutton', 'status', 'strong', 'subscript',
-      'superscript', 'switch', 'tab', 'table', 'tablist', 'tabpanel',
-      'term', 'textbox', 'time', 'timer', 'toolbar', 'tooltip', 'tree',
-      'treegrid', 'treeitem',
-    ]);
-
-    let match;
-    while ((match = roleRegex.exec(content)) !== null) {
-      if (!validRoles.has(match[1].toLowerCase())) {
-        result.addCheck(`a11y:invalid-role:${relPath}`, false, {
-          file: relPath,
-          ...(at ? at(match.index) : {}),
-          message: `Invalid ARIA role: "${match[1]}"`,
-          suggestion: 'Use a valid WAI-ARIA role',
-        });
-      }
+    for (const hit of findInvalidRoles(relPath, content)) {
+      result.addCheck(`a11y:invalid-role:${relPath}`, false, {
+        file: relPath,
+        ...(at ? at(hit.index) : {}),
+        message: `Invalid ARIA role: "${hit.role}"`,
+        suggestion: 'Use a valid WAI-ARIA role',
+      });
     }
   }
 
@@ -1158,7 +1043,7 @@ class AccessibilityModule extends BaseModule {
     // `<Html>` in e-mail templates), and a local wrapper may supply it. Only
     // Next's `Html` from next/document (no default; it may be aliased,
     // `{ Html as Doc }`) is the element in disguise.
-    const jsx = /\.(?:tsx|jsx|mdx)$/i.test(relPath);
+    const jsx = COMPONENT_MARKUP_RE.test(relPath);
     const nextAlias = nextDocumentHtmlName(content);
     const tags = [];
     const tagRe = /<html(?=[\s>/])/gi;
@@ -1168,7 +1053,7 @@ class AccessibilityModule extends BaseModule {
       tags.push(m.index);
     }
     if (nextAlias && nextAlias !== 'Html') {
-      const aliasRe = new RegExp(`<${nextAlias}(?=[\\s>/])`, 'g');
+      const aliasRe = new RegExp(`<${escapeRe(nextAlias)}(?=[\\s>/])`, 'g');
       while (tags.length <= HTML_TAG_CANDIDATE_CAP && (m = aliasRe.exec(masked))) tags.push(m.index);
     }
     // A document has one root. Hundreds of `<html` openers in one file is a
@@ -1197,25 +1082,24 @@ class AccessibilityModule extends BaseModule {
     });
   }
 
-  _checkLandmarks(relPath, content, result) {
+  _checkLandmarks(relPath, content, result, at) {
     // Only check standalone HTML files, not React/Vue/Svelte components.
     // TSX/JSX files render as part of a component tree; the <main> will
     // live in a child page component, not the layout wrapper.
-    if (!/<html[\s>]/i.test(content) || !/<head[\s>]/i.test(content)) return;
+    const htmlMatch = /<html[\s>]/i.exec(content);
+    if (!htmlMatch || !/<head[\s>]/i.test(content)) return;
     if (/\.(tsx?|jsx?|vue|svelte)$/i.test(relPath)) return;
     // A body with no static content — only a <script> (django admin
     // popup_response.html closes itself) — has no landmarks in the file to
     // audit; whatever it shows is rendered at runtime (as an SPA shell's).
-    if (isScriptCarrier(content)) return;
+    if (isScriptCarrier(content) || isNonLandmarkHtmlDoc(content)) return;
     // An e-mail template is read by a mail client, which has no landmarks.
     if (isEmailTemplate(String(relPath).replace(/\\/g, '/'), content)) return;
 
-    const landmarks = ['<main', 'role="main"', '<nav', 'role="navigation"'];
-    const hasMain = landmarks.slice(0, 2).some(l => content.includes(l));
-
-    if (!hasMain) {
+    if (!hasMainLandmark(content)) {
       result.addCheck(`a11y:landmark-main:${relPath}`, false, {
         file: relPath,
+        ...(at ? at(htmlMatch.index) : {}),
         message: 'Missing main landmark',
         suggestion: 'Add <main> element or role="main" to primary content area',
       });
@@ -1250,7 +1134,7 @@ class AccessibilityModule extends BaseModule {
     // (Gluecron src/routes/compare.tsx, 2026-10-03).
     const hasAnimate = /\.animate\s*\(|(?<![\w$])(?:gsap|tween|TWEEN)\s*\./.test(content);
     if ((rafLoop || hasAnimate) && !content.includes('prefers-reduced-motion')
-      && !hasReducedMotionHookGuard(content, relPath, ctx)) {
+      && !hasReducedMotionHookGuard(content, relPath, ctx ? { ...ctx, result } : ctx)) {
       result.addCheck(`a11y:reduced-motion-js:${relPath}`, false, {
         file: relPath,
         message: 'Animations detected without prefers-reduced-motion check',
@@ -1400,120 +1284,83 @@ class AccessibilityModule extends BaseModule {
       pending.push({ name, passed, details, key, compiled });
     };
 
+    let hadNotChecked = false;
+    const noteCssNotChecked = (relPath, detail) => {
+      hadNotChecked = true;
+      recordFileNotChecked(result, 'a11y:not-checked', relPath, detail);
+    };
     for (const file of cssFiles) {
       const relPath = repoRelative(projectRoot, file);
-      const content = fs.readFileSync(file, 'utf-8');
-      const at = lineLocator(content);
-      // Build output carries its compiler's mark: a source map reference.
-      const compiled = /\/\*[#@]\s*sourceMappingURL=/.test(content);
-      const isSource = /\.(?:scss|less)$/i.test(file);
-
-      // Extract CSS rule blocks (match selector { declarations })
-      const ruleRegex = /([^{}]+)\{([^{}]*)\}/g;
-      let ruleMatch;
-
-      while ((ruleMatch = ruleRegex.exec(content)) !== null) {
-        const selector = ruleMatch[1].trim();
-        const declarations = ruleMatch[2];
-        const where = at(ruleMatch.index + (ruleMatch[1].length - ruleMatch[1].trimStart().length));
-
-        // Extract color and background-color from declarations
-        const colorMatch = declarations.match(
-          /(?:^|;)\s*color\s*:\s*([^;!]+)/i
-        );
-        const bgMatch = declarations.match(
-          /(?:^|;)\s*background-color\s*:\s*([^;!]+)/i
-        );
-
-        if (!colorMatch || !bgMatch) continue;
-
-        const fgColor = this._parseColor(colorMatch[1].trim());
-        const bgColor = this._parseColor(bgMatch[1].trim());
-
-        if (!fgColor || !bgColor) continue;
-
-        totalChecked++;
-        const key = pairKey(selector, fgColor, bgColor);
-        const fgLum = this._relativeLuminance(fgColor.r, fgColor.g, fgColor.b);
-        const bgLum = this._relativeLuminance(bgColor.r, bgColor.g, bgColor.b);
-        const ratio = this._contrastRatio(fgLum, bgLum);
-
-        // WCAG AAA: 4.5:1 for large text, 7:1 for normal text.
-        // Flag anything below 4.5:1 (minimum even for large text under AAA).
-        if (ratio < 4.5) {
-          addCheck(
-            `a11y:contrast-static:${relPath}:${totalChecked}`,
-            false,
-            {
-              file: relPath,
-              ...where,
-              selector,
-              foreground: colorMatch[1].trim(),
-              background: bgMatch[1].trim(),
-              contrastRatio: Math.round(ratio * 100) / 100,
-              message: `Low contrast ratio ${Math.round(ratio * 100) / 100}:1 (WCAG AAA requires 7:1 for normal text, 4.5:1 for large text)`,
-              suggestion:
-                'Increase contrast between text color and background color',
-            },
-            key, compiled, isSource,
-          );
-        } else if (ratio < 7) {
-          // Passes WCAG AA (4.5:1) — fails only the AAA target. AAA is an
-          // aspiration, not the legal/contractual bar most teams ship to;
-          // blocking a build on it (57 errors on compiled Bootstrap in the
-          // 2026-08-18 audit) makes us the bottleneck. Warning.
-          addCheck(
-            `a11y:contrast-static:${relPath}:${totalChecked}`,
-            false,
-            {
-              severity: 'warning',
-              file: relPath,
-              ...where,
-              selector,
-              foreground: colorMatch[1].trim(),
-              background: bgMatch[1].trim(),
-              contrastRatio: Math.round(ratio * 100) / 100,
-              message: `Contrast ratio ${Math.round(ratio * 100) / 100}:1 passes for large text but fails WCAG AAA for normal text (requires 7:1)`,
-              suggestion:
-                'Increase contrast for normal-sized text or ensure this rule only applies to large text (18px+ or 14px+ bold)',
-            },
-            key, compiled, isSource,
-          );
+      const read = safeReadTextFile(file);
+      if (!read.ok) { noteCssNotChecked(relPath, read); continue; }
+      try {
+        const content = read.content;
+        const at = lineLocator(content);
+        const compiled = /\/\*[#@]\s*sourceMappingURL=/.test(content);
+        const isSource = /\.(?:scss|less)$/i.test(file);
+        const ruleRegex = /([^{}]+)\{([^{}]*)\}/g;
+        let ruleMatch;
+        while ((ruleMatch = ruleRegex.exec(content)) !== null) {
+          const selector = ruleMatch[1].trim();
+          const declarations = ruleMatch[2];
+          const where = at(ruleMatch.index + (ruleMatch[1].length - ruleMatch[1].trimStart().length));
+          const colorMatch = declarations.match(/(?:^|;)\s*color\s*:\s*([^;!]+)/i);
+          const bgMatch = declarations.match(/(?:^|;)\s*background-color\s*:\s*([^;!]+)/i);
+          if (!colorMatch || !bgMatch) continue;
+          const fgColor = this._parseColor(colorMatch[1].trim());
+          const bgColor = this._parseColor(bgMatch[1].trim());
+          if (!fgColor || !bgColor) continue;
+          totalChecked++;
+          const key = pairKey(selector, fgColor, bgColor);
+          const ratio = this._contrastRatio(this._relativeLuminance(fgColor.r, fgColor.g, fgColor.b), this._relativeLuminance(bgColor.r, bgColor.g, bgColor.b));
+          const rounded = Math.round(ratio * 100) / 100;
+          if (ratio < 4.5) {
+            addCheck(`a11y:contrast-static:${relPath}:${totalChecked}`, false, {
+              file: relPath, ...where, selector, foreground: colorMatch[1].trim(), background: bgMatch[1].trim(), contrastRatio: rounded,
+              message: `Low contrast ratio ${rounded}:1 (WCAG AAA requires 7:1 for normal text, 4.5:1 for large text)`,
+              suggestion: 'Increase contrast between text color and background color',
+            }, key, compiled, isSource);
+          } else if (ratio < 7) {
+            addCheck(`a11y:contrast-static:${relPath}:${totalChecked}`, false, {
+              severity: 'warning', file: relPath, ...where, selector, foreground: colorMatch[1].trim(), background: bgMatch[1].trim(), contrastRatio: rounded,
+              message: `Contrast ratio ${rounded}:1 passes for large text but fails WCAG AAA for normal text (requires 7:1)`,
+              suggestion: 'Increase contrast for normal-sized text or ensure this rule only applies to large text (18px+ or 14px+ bold)',
+            }, key, compiled, isSource);
+          }
         }
+      } catch (err) {
+        noteCssNotChecked(relPath, err);
       }
     }
 
-    // A pair in compiled CSS that a source stylesheet in the repo declares
-    // too (same selector, same colours) is the source's defect compiled —
-    // reported once, on the source (spring-petclinic header.scss:57 →
-    // static/resources/css/petclinic.css:9493 via libsass). A compiled pair
-    // with no source here (a webjar's Bootstrap) is still reported.
     for (const f of pending) {
       if (f.compiled && sourceKeys.has(f.key)) continue;
       result.addCheck(f.name, f.passed, f.details);
     }
-
     if (totalChecked === 0) {
-      result.addCheck('a11y:contrast-static', true, {
-        message:
-          'No color/background-color pairs found in CSS to check (or colors could not be parsed)',
+      result.addCheck('a11y:contrast-static', !hadNotChecked, {
+        ...(hadNotChecked ? { severity: 'info', notChecked: true } : {}),
+        message: hadNotChecked
+          ? 'CSS color contrast partially or wholly not checked due to unreadable or oversize stylesheets'
+          : 'No color/background-color pairs found in CSS to check (or colors could not be parsed)',
       });
     }
   }
 
   /**
    * Live contrast checking using Playwright.
-   * Loads the page, inspects computed styles of text elements,
-   * and flags elements with insufficient contrast.
    */
   async _checkLiveContrast(config, result) {
-    const url =
-      config.url ||
-      config.siteUrl ||
-      (config.options && config.options.url);
+    result = ensureResult(result);
+    const url = config && (config.url || config.siteUrl || (config.options && config.options.url));
     if (!url) {
-      result.addCheck('a11y:contrast-live', true, {
-        message: 'No URL configured — skipping live contrast check',
+      result.addCheck('a11y:contrast-live', true, { message: 'No URL configured — skipping live contrast check' });
+      return;
+    }
+    if (this._isHosted(config) && !config.livePage) {
+      result.addCheck('a11y:contrast-live', false, {
+        severity: 'info', notChecked: true,
+        message: 'Repo-configured URL skipped in hosted mode — live contrast not checked',
       });
       return;
     }
@@ -1522,9 +1369,9 @@ class AccessibilityModule extends BaseModule {
     try {
       playwright = require('playwright');
     } catch {
-      result.addCheck('a11y:contrast-live', true, {
-        message:
-          'Playwright not available — skipping live contrast check. Install playwright for full coverage.',
+      result.addCheck('a11y:contrast-live', false, {
+        severity: 'info', notChecked: true,
+        message: 'Playwright not available — skipping live contrast check. Install playwright for full coverage.',
       });
       return;
     }
@@ -1534,57 +1381,23 @@ class AccessibilityModule extends BaseModule {
       browser = guardBrowser(await launchBrowser(playwright.chromium, { headless: true }), this._isHosted(config));
       const page = await browser.newPage();
       await page.goto(url, { waitUntil: 'networkidle', timeout: 30000 });
-
-      // Evaluate in-page: collect computed styles for text elements
       const elements = await page.evaluate(() => {
-        const textSelectors =
-          'p, span, a, li, td, th, h1, h2, h3, h4, h5, h6, label, button, div, section, article';
-        const els = document.querySelectorAll(textSelectors);
+        const els = document.querySelectorAll('p, span, a, li, td, th, h1, h2, h3, h4, h5, h6, label, button, div, section, article');
         const results = [];
-
         for (const el of els) {
-          // Skip elements with no visible text
           const text = el.textContent.trim();
-          if (!text || text.length === 0) continue;
-
-          // Skip hidden elements
+          if (!text) continue;
           const style = window.getComputedStyle(el);
-          if (
-            style.display === 'none' ||
-            style.visibility === 'hidden' ||
-            style.opacity === '0'
-          )
-            continue;
-
+          if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
           const color = style.color;
           const bgColor = style.backgroundColor;
-
           if (color && bgColor) {
             const tag = el.tagName.toLowerCase();
             const id = el.id ? `#${el.id}` : '';
-            const cls =
-              el.className && typeof el.className === 'string'
-                ? '.' +
-                  el.className
-                    .split(/\s+/)
-                    .slice(0, 2)
-                    .join('.')
-                : '';
-            const shortText =
-              text.substring(0, 30) + (text.length > 30 ? '...' : '');
-            const fontSize = parseFloat(style.fontSize);
-            const fontWeight = parseInt(style.fontWeight, 10) || 400;
-
-            results.push({
-              descriptor: `${tag}${id}${cls}`,
-              shortText,
-              color,
-              bgColor,
-              fontSize,
-              fontWeight,
-            });
+            const cls = el.className && typeof el.className === 'string' ? '.' + el.className.split(/\s+/).slice(0, 2).join('.') : '';
+            const shortText = text.substring(0, 30) + (text.length > 30 ? '...' : '');
+            results.push({ descriptor: `${tag}${id}${cls}`, shortText, color, bgColor, fontSize: parseFloat(style.fontSize), fontWeight: parseInt(style.fontWeight, 10) || 400 });
           }
-
           if (results.length >= 200) break;
         }
         return results;
@@ -1593,49 +1406,31 @@ class AccessibilityModule extends BaseModule {
       let issueCount = 0;
       for (const el of elements) {
         if (issueCount >= 50) break;
-
         const fgColor = this._parseColor(el.color);
         const bgColor = this._parseColor(el.bgColor);
         if (!fgColor || !bgColor) continue;
-
-        const fgLum = this._relativeLuminance(fgColor.r, fgColor.g, fgColor.b);
-        const bgLum = this._relativeLuminance(bgColor.r, bgColor.g, bgColor.b);
-        const ratio = this._contrastRatio(fgLum, bgLum);
-
-        // Large text: 18px+ or 14px+ bold (fontWeight >= 700)
-        const isLargeText =
-          el.fontSize >= 18 || (el.fontSize >= 14 && el.fontWeight >= 700);
+        const ratio = this._contrastRatio(this._relativeLuminance(fgColor.r, fgColor.g, fgColor.b), this._relativeLuminance(bgColor.r, bgColor.g, bgColor.b));
+        const isLargeText = el.fontSize >= 18 || (el.fontSize >= 14 && el.fontWeight >= 700);
         const requiredRatio = isLargeText ? 4.5 : 7;
-
         if (ratio < requiredRatio) {
           issueCount++;
+          const rounded = Math.round(ratio * 100) / 100;
           result.addCheck(`a11y:contrast-live:${issueCount}`, false, {
-            element: el.descriptor,
-            text: el.shortText,
-            foreground: el.color,
-            background: el.bgColor,
-            contrastRatio: Math.round(ratio * 100) / 100,
-            requiredRatio,
-            isLargeText,
-            message: `Live contrast ${Math.round(ratio * 100) / 100}:1 on "${el.descriptor}" — requires ${requiredRatio}:1 for WCAG AAA (${isLargeText ? 'large' : 'normal'} text)`,
-            suggestion:
-              'Increase contrast between text and background colors',
+            element: el.descriptor, text: el.shortText, foreground: el.color, background: el.bgColor,
+            contrastRatio: rounded, requiredRatio, isLargeText,
+            message: `Live contrast ${rounded}:1 on "${el.descriptor}" — requires ${requiredRatio}:1 for WCAG AAA (${isLargeText ? 'large' : 'normal'} text)`,
+            suggestion: 'Increase contrast between text and background colors',
           });
         }
       }
-
-      if (issueCount === 0) {
-        result.addCheck('a11y:contrast-live', true, {
-          message: `Live contrast check passed — ${elements.length} elements inspected`,
-        });
-      }
+      if (issueCount === 0) result.addCheck('a11y:contrast-live', true, { message: `Live contrast check passed — ${elements.length} elements inspected` });
     } catch (err) {
-      result.addCheck('a11y:contrast-live', true, {
-        ...failureDetails('Live contrast check could not complete.', err),
-      });
+      result.addCheck('a11y:contrast-live', false, failureDetails('Live contrast check could not complete.', err, { severity: 'info', notChecked: true }));
     } finally {
       if (browser) {
-        await browser.close();
+        try { await browser.close(); } catch (closeErr) {
+          result.addCheck('a11y:contrast-live:cleanup', false, failureDetails('Browser close failed after live contrast check.', closeErr, { severity: 'info', notChecked: true }));
+        }
       }
     }
   }
@@ -1643,5 +1438,4 @@ class AccessibilityModule extends BaseModule {
 
 AccessibilityModule.isImageRenderer = isImageRenderer;
 module.exports = AccessibilityModule;
-module.exports.isImageRenderer = isImageRenderer;
-module.exports.CODE_SAMPLE_DECL_RE = CODE_SAMPLE_DECL_RE;
+Object.assign(module.exports, { isImageRenderer, CODE_SAMPLE_DECL_RE, hasRafLoop, htmlTagLang });
