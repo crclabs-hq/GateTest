@@ -165,6 +165,7 @@ function analyzeJsCookieSecurity(code, filePath, options = {}) {
 
   const findings = [];
   const sessionAbsentLines = [];
+  let sessionProxyTrue = false;
   const seen = new Set();
 
   function emit(id, node, extra = {}) {
@@ -228,9 +229,14 @@ function analyzeJsCookieSecurity(code, filePath, options = {}) {
       const arg0 = node.arguments[0];
       const obj = arg0 && arg0.type === 'ObjectExpression' ? arg0
         : (arg0 && arg0.type === 'Identifier' && objBindings.has(arg0.name)) ? objBindings.get(arg0.name) : null;
-      if (obj && !objectHasSecureKey(obj)) {
-        const line = node.loc && node.loc.start ? node.loc.start.line : 1;
-        sessionAbsentLines.push(line);
+      if (obj) {
+        if ((obj.properties || []).some((p) => p.type === 'Property' && propKeyName(p, env) === 'proxy' && evalConst(p.value, env) === true)) {
+          sessionProxyTrue = true;
+        }
+        if (!objectHasSecureKey(obj)) {
+          const line = node.loc && node.loc.start ? node.loc.start.line : 1;
+          sessionAbsentLines.push(line);
+        }
       }
     }
 
@@ -276,7 +282,7 @@ function analyzeJsCookieSecurity(code, filePath, options = {}) {
   }
 
   walk(parsed.program, new Map(), new Map(), []);
-  return { ok: true, findings, sessionAbsentLines };
+  return { ok: true, findings, sessionAbsentLines, sessionProxyTrue };
 }
 
 module.exports = { analyzeJsCookieSecurity, WEAK_SECRET_VALUE_RE };

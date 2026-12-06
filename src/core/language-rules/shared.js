@@ -104,12 +104,71 @@ function enclosingHeader(maskedLines, index, indent) {
   return -1;
 }
 
-module.exports = {
-  SQL_SHAPE_RE,
-  indentOf,
-  isCodeAt,
-  codeMatches,
-  stringLiteralAt,
-  neutraliseRustLifetimes,
-  enclosingHeader,
-};
+const SQL_IDENT_BEFORE_RE = /\b(?:FROM|INTO|UPDATE|JOIN|USING|TABLE|SEQUENCE|REFERENCES)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?:[A-Za-z_]\w*\.)?(?:[A-Za-z_]\w*_)?$/i;
+const SQL_SEQ_BEFORE_RE = /\b(?:setval|nextval|currval)\s*\(\s*'$/i;
+
+/** True when a format verb/hole at `[at, at+len)` stands as a SQL identifier (table/column/sequence), not a value. */
+function verbIsSqlIdentifier(view, inString, at, len, arg = '') {
+  const before = view.slice(0, at);
+  const after = view.slice(at + len);
+  if (inString[at]) return SQL_SEQ_BEFORE_RE.test(before) && after.startsWith("'");
+  if (SQL_IDENT_BEFORE_RE.test(before) || /^\.[A-Za-z_]/.test(after)) return true;
+  if (/\bUSING\s+(?:%\S+|\{[^}]*\}|[A-Za-z_]\w*)(?:\s+[A-Za-z_]\w*)?\s*,\s*$/i.test(before)) return true;
+  if (/\b(?:WHERE|AND|OR|SET)\s+$/.test(before) && /^\s*=\s*(?:\?|\$\d)/.test(after)) return true;
+  if (/\bSELECT\s+$/.test(before) && /^(?:\s*,\s*[^;]*?)?\s+FROM\b/i.test(after) && /^[A-Z][A-Z0-9_]+$/.test(arg)) return true;
+  return /[`"]$/.test(before) && /^[`"]/.test(after);
+}
+
+/**
+ * SQL with `'…'` literal contents, `--` / `/* *\/` comments blanked (same
+ * length). Matches of `verbRe` inside single-quoted literals stay visible so
+ * they are judged as values. Shared by Go `sql-sprintf` and Rust `sql-format`.
+ */
+function sqlView(text, verbRe) {
+  const view = text.split('');
+  const inString = new Array(text.length).fill(false);
+  const verbAt = new Array(text.length).fill(false);
+  for (const v of text.matchAll(verbRe)) for (let k = v.index; k < v.index + v[0].length; k += 1) verbAt[k] = true;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '-' && text[i + 1] === '-') { while (i < text.length && text[i] !== '\n') { view[i] = ' '; i += 1; } continue; }
+    if (ch === '/' && text[i + 1] === '*') {
+      const stop = text.indexOf('*/', i + 2) < 0 ? text.length : text.indexOf('*/', i + 2) + 2;
+      for (; i < stop; i += 1) view[i] = ' ';
+      continue;
+    }
+    if (ch === "'") {
+      let j = i + 1;
+      while (j < text.length && !(text[j] === "'" && text[j + 1] !== "'")) j += text[j] === "'" ? 2 : 1;
+      for (let k = i + 1; k < Math.min(j, text.length); k += 1) { inString[k] = true; if (!verbAt[k]) view[k] = ' '; }
+      i = j + 1;
+      continue;
+    }
+    i += 1;
+  }
+  return { view: view.join(''), inString };
+}
+
+/** Top-level comma-split of a call's argument list, respecting strings and bracket nesting. */
+function splitCallArgs(src, quotes = '"`\'') {
+  const out = [];
+  let depth = 0;
+  let cur = '';
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (quotes.includes(ch)) {
+      let j = i + 1;
+      while (j < src.length && src[j] !== ch) j += ch !== '`' && src[j] === '\\' ? 2 : 1;
+      cur += src.slice(i, j + 1); i = j; continue;
+    }
+    if ('([{'.includes(ch)) depth += 1;
+    else if (')]}'.includes(ch)) { if (depth === 0) break; depth -= 1; }
+    if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+module.exports = { SQL_SHAPE_RE, indentOf, isCodeAt, codeMatches, stringLiteralAt, neutraliseRustLifetimes, enclosingHeader, sqlView, splitCallArgs, verbIsSqlIdentifier };

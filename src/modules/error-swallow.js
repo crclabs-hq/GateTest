@@ -128,8 +128,8 @@
  * (every `gluecron.call.*` returns a Promise).
  */
 
-const fs = require('fs');
 const { failureDetails } = require('../core/diagnostic');
+const { resolveExplicitProjectRoot, ensureResult, safeReadTextFile, recordFileNotChecked } = require('../core/module-file-guard');
 const { marker } = require('../core/inline-markers');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
@@ -534,31 +534,26 @@ class ErrorSwallowModule extends BaseModule {
   }
 
   async run(result, config) {
-    const projectRoot = config.projectRoot;
-    // Shared walk from BaseModule — honours --diff/--pr scoping (KI #104).
-    const files = this._collectFiles(projectRoot, [...SOURCE_EXTS], EXTRA_EXCLUDES);
-
-    if (files.length === 0) {
-      result.addCheck('error-swallow:no-files', true, {
-        severity: 'info',
-        message: 'No JS/TS source files found — skipping',
-      });
+    result = ensureResult(result);
+    const projectRoot = resolveExplicitProjectRoot(config);
+    if (!projectRoot || this._isUrlOnlyScan(config)) {
+      this._notChecked(result, 'this module reads JS/TS source files, not a live URL — no project files were provided for this scan');
       return;
     }
-
-    result.addCheck('error-swallow:scanning', true, {
-      severity: 'info',
-      message: `Scanning ${files.length} JS/TS file(s)`,
-    });
-
-    let issues = 0;
-    this._neverRejects = createNeverRejects();
-    for (const file of files) {
-      issues += this._scanFile(file, projectRoot, result);
+    // Shared walk from BaseModule — honours --diff/--pr scoping (KI #104).
+    const files = this._collectFiles(projectRoot, [...SOURCE_EXTS], EXTRA_EXCLUDES);
+    if (files.length === 0) {
+      result.addCheck('error-swallow:no-files', true, { severity: 'info', message: 'No JS/TS source files found — skipping' });
+      return;
     }
-
+    result.addCheck('error-swallow:scanning', true, { severity: 'info', message: `Scanning ${files.length} JS/TS file(s)` });
+    let issues = 0;
+    this._hadNotChecked = false;
+    this._neverRejects = createNeverRejects();
+    for (const file of files) issues += this._scanFile(file, projectRoot, result);
+    const notChecked = this._hadNotChecked || (Array.isArray(result.checks) && result.checks.some((c) => c.notChecked));
     result.addCheck('error-swallow:summary', true, {
-      severity: 'info',
+      severity: 'info', ...(notChecked ? { notChecked: true } : {}),
       message: `Error-swallow scan: ${files.length} file(s), ${issues} issue(s)`,
     });
   }
@@ -632,10 +627,17 @@ class ErrorSwallowModule extends BaseModule {
   }
 
   _scanFile(file, projectRoot, result) {
-    let content;
-    try { content = fs.readFileSync(file, 'utf-8'); } catch { return 0; }
-
     const rel = repoRelative(projectRoot, file);
+    const read = safeReadTextFile(file);
+    if (!read.ok) { this._hadNotChecked = true; recordFileNotChecked(result, 'error-swallow:not-checked', rel, read); return 0; }
+    try { return this._scanContent(read.content, file, rel, projectRoot, result); } catch (err) {
+      this._hadNotChecked = true;
+      recordFileNotChecked(result, 'error-swallow:not-checked', rel, err);
+      return 0;
+    }
+  }
+
+  _scanContent(content, file, rel, projectRoot, result) {
     const relPosix = rel.replace(/\\/g, '/');
     // Another project's build copied into the repo (src/core/vendored.js):
     // every finding in this file is a warning that says whose code it is.
@@ -684,20 +686,14 @@ class ErrorSwallowModule extends BaseModule {
             ? classifyEmptyCatch(masked, i, catchOnLine.index, lines)
             : { guarded: false };
           if (isBareEmpty && !isHarness && !guard.guarded) guard = this._toleratedEmptyCatch(masked, i, catchOnLine.index);
-          issues += this._flag(
-            result,
-            `error-swallow:empty-catch:${rel}:${i + 1}`,
-            this._emptyCatchDetails({ rel, line: i + 1, isHarness, isBareEmpty, guard }),
-          );
+          issues += this._flag(result, `error-swallow:empty-catch:${rel}:${i + 1}`, this._emptyCatchDetails({ rel, line: i + 1, isHarness, isBareEmpty, guard }));
         } else if (block.closed && this._isLogAndEat(block.code)) {
           // WARNING, not blocking (issue #633): a logger call is evidence the
           // author chose fail-soft-and-log on purpose, a materially
           // different risk than a catch with no trace at all. That's still
           // `empty-catch`/`catch-noop` above, unchanged at `error`.
           issues += this._flag(result, `error-swallow:log-and-eat:${rel}:${i + 1}`, {
-            severity: isHarness ? 'info' : 'warning',
-            file: rel,
-            line: i + 1,
+            severity: isHarness ? 'info' : 'warning', file: rel, line: i + 1,
             message: `${rel}:${i + 1} catch block only logs and does not re-throw — visible in logs but invisible to callers, breaks downstream error handling`,
             suggestion: 'Either re-throw after logging, call `next(err)` in Express, or convert to a typed Result. Don\'t pretend the operation succeeded.',
           });
@@ -706,9 +702,7 @@ class ErrorSwallowModule extends BaseModule {
           const forgot = this._destructiveThenForget(masked, i, block);
           if (forgot) {
             issues += this._flag(result, `error-swallow:destructive-then-forget:${rel}:${i + 1}`, {
-              severity: 'error',
-              file: rel,
-              line: i + 1,
+              severity: 'error', file: rel, line: i + 1,
               message: `${rel}:${i + 1} a failed ${forgot.call}() is caught without stopping, then the record that tracks it is deleted at line ${forgot.deleteLine} — the resource is orphaned and reported as gone`,
               suggestion: 'Return or throw from the catch, and delete the tracking record only on the success path (ideally after verifying the resource is really gone).',
             });
@@ -881,12 +875,9 @@ class ErrorSwallowModule extends BaseModule {
             const chained = /\.(?:then|catch|finally)\s*\(/.test(head);
             if (!looksAwaited && !chained) {
               issues += this._flag(result, `error-swallow:floating-promise:${rel}:${i + 1}`, {
-                severity: 'warning',
-                file: rel,
-                line: i + 1,
-                method,
+                severity: 'warning', file: rel, line: i + 1, method,
                 message: `${rel}:${i + 1} calls \`.${method}()\` without \`await\` / \`.then(...)\` / \`.catch(...)\` — a rejection here becomes an unhandled promise rejection`,
-                suggestion: `Add \`await\` if this is inside an async function, or chain \`.catch()\` to handle the rejection.`,
+                suggestion: 'Add `await` if this is inside an async function, or chain `.catch()` to handle the rejection.',
               });
             }
           }
@@ -913,8 +904,9 @@ class ErrorSwallowModule extends BaseModule {
       findings = compensationScopeFindings(masked, lines);
     } catch (err) {
       // A throw (or a file over the work cap) is this FILE not checked for compensation, never a crash of the whole module.
+      this._hadNotChecked = true;
       this._flag(this._result, `error-swallow:compensation-unchecked:${rel}:1`, {
-        severity: 'info', file: rel, line: 1,
+        severity: 'info', notChecked: true, file: rel, line: 1,
         // compensation-scope.js marks its own budget errors (line cap, step cap) with SCOPE_BUDGET_CODE: their text is authored, so it stays
         ...failureDetails(err && err.code === SCOPE_BUDGET_CODE ? `NOT CHECKED for compensation scope: ${err.message}` : 'NOT CHECKED for compensation scope.', err),
         suggestion: 'The other error-swallow rules ran on this file; only the compensation analysis was skipped.',
@@ -924,8 +916,9 @@ class ErrorSwallowModule extends BaseModule {
     let n = 0;
     for (const f of findings) {
       const unchecked = f.kind === 'unchecked';
+      if (unchecked) this._hadNotChecked = true;
       const flagged = this._flag(this._result, `error-swallow:compensation-${f.kind}:${rel}:${f.line}`, {
-        severity: unchecked ? 'info' : 'warning', file: rel, line: f.line, message: WHY[f.kind](f),
+        severity: unchecked ? 'info' : 'warning', ...(unchecked ? { notChecked: true } : {}), file: rel, line: f.line, message: WHY[f.kind](f),
         suggestion: f.kind === 'swallowed'
           ? 'Log the failed undo by resource name and record it for a reconciler; never `.catch(() => {})` a delete that cleans up after a failure.'
           : 'Put the create inside the try (or register the undo BEFORE the create runs) and make the undo idempotent (DROP ... IF EXISTS).',
@@ -1667,7 +1660,7 @@ class ErrorSwallowModule extends BaseModule {
   /** End of the `else` / `else if` arms chained from (j, k); null if unclear. */
   _skipElseChain(masked, j, k, limit) {
     let pos = { j, k };
-    for (;;) {
+    for (let steps = 0; steps < 64; steps += 1) {
       pos = this._skipWs(masked, pos.j, pos.k, limit);
       if (!pos || !/^else\b/.test(masked[pos.j].slice(pos.k))) return null;
       pos = this._skipWs(masked, pos.j, pos.k + 4, limit);
@@ -1684,6 +1677,7 @@ class ErrorSwallowModule extends BaseModule {
       if (!pos) return null;
       if (!this._elseFollows(masked, pos.j, pos.k)) return pos;
     }
+    return null;
   }
 
   /**

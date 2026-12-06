@@ -251,7 +251,7 @@ test.describe("support agent ON (stubbed server) — widget, /support, dashboard
     await page.goto("/support");
     await expect(page.getByRole("heading", { level: 1, name: "Ask a question, get an answer", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Open support chat" })).toHaveCount(0);
-    await expect(page.locator('a[href^="mailto:"]').first()).toBeVisible();
+    await expect(page.locator('main a[href^="mailto:"]').first()).toBeVisible();
     const region = page.getByRole("region", { name: "Support assistant" });
     await ask(region, "What is your support email?");
     await expect(region.getByTestId("support-state")).toHaveText(LABELS.checked);

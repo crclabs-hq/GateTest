@@ -22,17 +22,24 @@ const GUARD_HELPER_RE = /(?:proto|constructor|safekey|validkey|allowedkey|forbid
 // A value that opens with `#` is a same-page fragment: whatever follows cannot name a scheme or a host.
 const SAFE_PATH_PREFIX_RE = /^(?:https?:\/\/|\/[^/\\]|#)/;
 
-function walkAst(node, visitor, skipNestedFns = false, isRoot = true) {
-  if (!node || typeof node !== 'object') return;
-  if (!isRoot && skipNestedFns && FN_TYPES.has(node.type)) return;
-  if (visitor(node) === false) return;
-  for (const key of Object.keys(node)) {
-    if (key === 'loc' || key === 'range') continue;
-    const val = node[key];
-    if (Array.isArray(val)) {
-      for (const item of val) walkAst(item, visitor, skipNestedFns, false);
-    } else if (val && typeof val === 'object' && val.type) {
-      walkAst(val, visitor, skipNestedFns, false);
+function walkAst(root, visitor, skipNestedFns = false, isRoot = true) {
+  if (!root || typeof root !== 'object') return;
+  const stack = [{ node: root, root: isRoot }];
+  let visited = 0;
+  while (stack.length > 0 && visited < 100000) {
+    const { node, root: atRoot } = stack.pop();
+    if (!node || typeof node !== 'object') continue;
+    if (!atRoot && skipNestedFns && FN_TYPES.has(node.type)) continue;
+    visited += 1;
+    if (visitor(node) === false) continue;
+    const keys = Object.keys(node);
+    for (let i = keys.length - 1; i >= 0; i -= 1) {
+      const key = keys[i];
+      if (key === 'loc' || key === 'range') continue;
+      const val = node[key];
+      if (Array.isArray(val)) {
+        for (let j = val.length - 1; j >= 0; j -= 1) if (val[j] && typeof val[j] === 'object') stack.push({ node: val[j], root: false });
+      } else if (val && typeof val === 'object' && val.type) stack.push({ node: val, root: false });
     }
   }
 }

@@ -113,7 +113,7 @@ class LinksModule extends BaseModule {
 
     if (config && config.livePage) {
       if (this._isJsonApiHost(config)) {
-        this._notChecked(result, 'JSON API host — HTML checks do not apply');
+        this._notChecked(result, { kind: 'no-html', reason: 'JSON API host — HTML checks do not apply' });
         return;
       }
       const crawlResult = this._priorResult(config, 'liveCrawler');
@@ -129,12 +129,12 @@ class LinksModule extends BaseModule {
       // itself, or not configured). Reporting a pass here (as the old "no
       // template files" branch would, since there IS no projectRoot to
       // walk) would fabricate a check that never ran.
-      this._notChecked(result, 'this module resolves link targets against files on disk — checking a live page\'s links needs the liveCrawler module\'s own crawl (same-origin anchors + HEAD requests), and liveCrawler did not produce a crawl result on this scan; see the liveCrawler module for deployed-site link checks');
+      this._notChecked(result, { kind: 'plan-order', reason: 'this module resolves link targets against files on disk — checking a live page\'s links needs the liveCrawler module\'s own crawl (same-origin anchors + HEAD requests), and liveCrawler did not produce a crawl result on this scan; see the liveCrawler module for deployed-site link checks' });
       return;
     }
 
     if (this._isUrlOnlyScan(config)) {
-      this._notChecked(result, 'this module resolves link targets against files on disk, not a live URL — no project files were provided for this scan');
+      this._notChecked(result, { kind: 'repository', reason: 'this module resolves link targets against files on disk, not a live URL — no project files were provided for this scan' });
       return;
     }
 

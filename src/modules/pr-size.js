@@ -97,6 +97,7 @@ const fs = require('fs');
 const path = require('path');
 const { resolveDiffBase, isSafeRevision, unsafeRevisions, isRemoteBase } = require('../core/diff-base');
 const { movedLines, expandDuplicateRelocationSources } = require('../core/pr-size-moves');
+const { detectMergeBatch, evaluateMergeBatch } = require('../core/pr-size-merge-group');
 
 // Default excludes: auto-generated / locked / vendored content that
 // inflates diffs without reflecting human-review effort.
@@ -220,6 +221,27 @@ class PrSizeModule extends BaseModule {
       });
     }
 
+    const extraExcludes = Array.isArray(moduleConfig.excludePatterns)
+      ? moduleConfig.excludePatterns.map((p) => (p instanceof RegExp ? p : new RegExp(p)))
+      : [];
+    const allExcludes = [...DEFAULT_EXCLUDE_PATTERNS, ...extraExcludes];
+
+    const batchChain = detectMergeBatch({
+      projectRoot, runnerOptions, moduleConfig, hosted: this.hosted === true,
+    });
+    if (batchChain) {
+      evaluateMergeBatch({
+        result,
+        projectRoot,
+        batchChain,
+        allExcludes,
+        thresholds,
+        headerRe: GENERATED_HEADER_RE,
+        evaluateSlice: (ctx) => this._evaluateDiff(result, ctx),
+      });
+      return;
+    }
+
     const diff = this._getDiff(projectRoot, runnerOptions, moduleConfig);
     if (!diff || !diff.trim()) {
       result.addCheck('pr-size:no-diff', true, {
@@ -229,24 +251,36 @@ class PrSizeModule extends BaseModule {
       return;
     }
 
-    const files = this._parseDiff(diff);
-    const extraExcludes = Array.isArray(moduleConfig.excludePatterns)
-      ? moduleConfig.excludePatterns.map((p) => (p instanceof RegExp ? p : new RegExp(p)))
-      : [];
-    const allExcludes = [...DEFAULT_EXCLUDE_PATTERNS, ...extraExcludes];
-
-    // Honest oversize bypass: if ANY commit message in the diff range
-    // contains the explicit trailer `[pr-size-ok]`, downgrade the
-    // total-files / total-lines ERRORS to warnings. Auditable (the
-    // marker lives forever in git history), explicit (no silent skip),
-    // and bounded (per-file ceiling stays error so individual mega-files
-    // still block).
     const bypass = this._hasOversizeBypass(projectRoot, runnerOptions, moduleConfig);
+    const stats = this._evaluateDiff(result, {
+      projectRoot,
+      diff,
+      allExcludes,
+      thresholds,
+      bypass,
+      diffBaseRef: this._diffBaseRef,
+      contentDiffArgs: this._contentDiffArgs,
+      isGenerated: (p) => isGeneratedBaseline(projectRoot, p),
+      fileExists: (p) => fs.existsSync(path.join(projectRoot, p)),
+      sliceMeta: null,
+    });
 
-    // Partition: counted vs excluded. Excluded files still surface in
-    // summary so the developer knows why the gate treated a big diff
-    // as small, but they don't contribute to gate enforcement.
-    const isOut = (f) => this._isExcluded(f.path, allExcludes) || isGeneratedBaseline(projectRoot, f.path);
+    result.addCheck('pr-size:summary', true, {
+      severity: 'info',
+      message: `${stats.totalFiles} file(s), +${stats.totalAdded}/-${stats.totalRemoved} line(s) counted; ${stats.excludedCount} excluded file(s) (lockfiles/build/snap)`,
+      files: stats.totalFiles,
+      added: stats.totalAdded,
+      removed: stats.totalRemoved,
+      excluded: stats.excludedCount,
+      topLevelDirs: [...stats.topDirs].sort(),
+    });
+  }
+
+  _evaluateDiff(result, {
+    projectRoot, diff, allExcludes, thresholds, bypass, diffBaseRef, contentDiffArgs, isGenerated, fileExists, sliceMeta,
+  }) {
+    const files = this._parseDiff(diff);
+    const isOut = (f) => this._isExcluded(f.path, allExcludes) || isGenerated(f.path);
     const counted = files.filter((f) => !isOut(f));
     const excluded = files.filter((f) => isOut(f));
 
@@ -255,46 +289,24 @@ class PrSizeModule extends BaseModule {
     const totalRemoved = counted.reduce((s, f) => s + f.removed, 0);
     const totalLines = totalAdded + totalRemoved;
 
-    // Paths whose content git attributed to a copy/rename elsewhere in this same
-    // diff — `git diff -C` emits both `0 0 {old => new}/file` and the source
-    // path's own `+shim / -original`. Those removals are the copy's lines counted
-    // a second time.
     const relocationSources = new Set(counted.map((f) => f.relocatedFrom).filter(Boolean));
-    const readBaseTree = this._diffBaseRef ? (paths) => this._execFile('git', ['ls-tree', '-z', this._diffBaseRef, '--', ...paths], { cwd: projectRoot }) : null;
+    const readBaseTree = diffBaseRef ? (paths) => this._execFile('git', ['ls-tree', '-z', diffBaseRef, '--', ...paths], { cwd: projectRoot }) : null;
     expandDuplicateRelocationSources({ readBaseTree, counted, relocationSources, thresholds });
 
-    // Two figures, deliberately:
-    //   totalLines  — the true diff, always reported in the summary. Nothing hidden.
-    //   reviewLines — what a human actually has to review, which is what the
-    //                 ceilings are FOR. Relocated content has already been
-    //                 reviewed; re-reading it at its new path is not review work.
-    // Moving three modules into src/core produced +89 / -1038, of which 1019 was
-    // relocation. Charging that against a 1000-line ceiling blocks the gate on a
-    // change with 89 lines of actual new code.
     const relocatedLines = counted
       .filter((f) => relocationSources.has(f.path))
       .reduce((s, f) => s + f.added + f.removed, 0);
-    // A file deleted outright — numstat says +0 / -N and the path is gone
-    // from the tree — is reviewed by its header ("should this go?"), not
-    // line by line; tests and the build answer whether anything needed it.
-    // Deleting 24 files nothing imported (KI #96) was +0 / -4,167 and blocked
-    // on both ceilings, which is the one kind of change the ceilings were
-    // never meant to slow down. Still reported (below), never counted.
     const deletedFiles = new Set(
       counted
-        .filter((f) => f.added === 0 && f.removed > 0 && !fs.existsSync(path.join(projectRoot, f.path)))
+        .filter((f) => f.added === 0 && f.removed > 0 && !fileExists(f.path))
         .map((f) => f.path),
     );
     const deletedLines = counted
       .filter((f) => deletedFiles.has(f.path))
       .reduce((s, f) => s + f.removed, 0);
-    // Lines that left one file and arrived byte for byte in another file of this
-    // diff (a split by pure move): not review work, not per-file churn. A removed
-    // line of a deleted file or relocation source is already out of the totals.
-    const moved = this._movedLines(projectRoot, counted, thresholds);
+    const moved = this._movedLines(projectRoot, counted, thresholds, contentDiffArgs);
     let movedLinesTotal = 0;
     for (const [p, m] of moved) {
-      // Single credit: a relocation source is already subtracted whole above.
       if (relocationSources.has(p)) continue;
       movedLinesTotal += m.movedAdded + (deletedFiles.has(p) ? 0 : m.movedRemoved);
     }
@@ -306,23 +318,26 @@ class PrSizeModule extends BaseModule {
     const relocNote = excludedNotes.length > 0
       ? ` (${reviewLines} excluding ${excludedNotes.join(' and ')})`
       : '';
-
     const bypassNote = bypass ? ' [pr-size-ok trailer present — downgraded to warning]' : '';
+    const slicePrefix = sliceMeta ? `[PR ${sliceMeta.index}/${sliceMeta.total} ${sliceMeta.sha.slice(0, 12)}] ` : '';
+    const extraMeta = sliceMeta ? { commit: sliceMeta.sha, baseCommit: sliceMeta.base } : {};
 
     // --- files-changed ceiling ---
     if (totalFiles > thresholds.maxFilesChangedError) {
       result.addCheck('pr-size:too-many-files', !!bypass, {
         severity: bypass ? 'warning' : 'error',
-        message: `${totalFiles} files changed — exceeds hard ceiling of ${thresholds.maxFilesChangedError}.${bypass ? bypassNote : ' Split the PR.'}`,
+        message: `${slicePrefix}${totalFiles} files changed — exceeds hard ceiling of ${thresholds.maxFilesChangedError}.${bypass ? bypassNote : ' Split the PR.'}`,
         files: totalFiles,
         threshold: thresholds.maxFilesChangedError,
+        ...extraMeta,
       });
     } else if (totalFiles > thresholds.maxFilesChangedWarning) {
       result.addCheck('pr-size:many-files', false, {
         severity: 'warning',
-        message: `${totalFiles} files changed — exceeds soft threshold of ${thresholds.maxFilesChangedWarning}. Consider splitting.`,
+        message: `${slicePrefix}${totalFiles} files changed — exceeds soft threshold of ${thresholds.maxFilesChangedWarning}. Consider splitting.`,
         files: totalFiles,
         threshold: thresholds.maxFilesChangedWarning,
+        ...extraMeta,
       });
     }
 
@@ -330,43 +345,30 @@ class PrSizeModule extends BaseModule {
     if (reviewLines > thresholds.maxLinesChangedError) {
       result.addCheck('pr-size:too-many-lines', !!bypass, {
         severity: bypass ? 'warning' : 'error',
-        message: `${totalLines} lines changed (+${totalAdded} / -${totalRemoved})${relocNote} — exceeds hard ceiling of ${thresholds.maxLinesChangedError}.${bypassNote}`,
+        message: `${slicePrefix}${totalLines} lines changed (+${totalAdded} / -${totalRemoved})${relocNote} — exceeds hard ceiling of ${thresholds.maxLinesChangedError}.${bypassNote}`,
         lines: totalLines,
         reviewLines,
         relocatedLines,
         added: totalAdded,
         removed: totalRemoved,
         threshold: thresholds.maxLinesChangedError,
+        ...extraMeta,
       });
     } else if (reviewLines > thresholds.maxLinesChangedWarning) {
       result.addCheck('pr-size:many-lines', false, {
         severity: 'warning',
-        message: `${totalLines} lines changed (+${totalAdded} / -${totalRemoved})${relocNote} — review quality collapses above ${thresholds.maxLinesChangedWarning}.`,
+        message: `${slicePrefix}${totalLines} lines changed (+${totalAdded} / -${totalRemoved})${relocNote} — review quality collapses above ${thresholds.maxLinesChangedWarning}.`,
         lines: totalLines,
         reviewLines,
         relocatedLines,
         added: totalAdded,
         removed: totalRemoved,
         threshold: thresholds.maxLinesChangedWarning,
+        ...extraMeta,
       });
     }
 
     // --- per-file size ---
-    //
-    // Paths whose content git attributed to a copy/rename elsewhere in this same
-    // diff. When a module is moved and a re-export shim is left behind, git emits
-    // BOTH `0 0 {old => new}/file` (the copy) and `11 517 old/file` (the shim
-    // replacing the original). The 517 removals are the same lines the copy line
-    // already accounted for, so charging the source path for them counts the
-    // relocation twice — and a file gutted to a one-line shim is the most trivially
-    // reviewable change there is, which is the opposite of what this ceiling exists
-    // to catch (see its doc comment: "a single-file rewrite that needs to be
-    // committed in stages").
-    //
-    // Downgraded to a warning, not dropped: the reviewer should still see that a
-    // file was emptied. Only paths git itself identified as a relocation source
-    // qualify — a genuine 600-line deletion with no copy still errors.
-    // (`relocationSources` is computed with the totals above.)
     for (const f of counted) {
       const mv = moved.get(f.path) || { movedAdded: 0, movedRemoved: 0 };
       const movedIn = Math.min(f.added, mv.movedAdded);
@@ -379,9 +381,10 @@ class PrSizeModule extends BaseModule {
         if (f.added + f.removed > thresholds.maxLinesPerFileWarning) {
           result.addCheck(`pr-size:deleted-file:${f.path}`, true, {
             severity: 'warning',
-            message: `${f.path} deleted (-${f.removed} lines) — a whole-file deletion is not counted against the per-file ceiling; check nothing needed it.`,
+            message: `${slicePrefix}${f.path} deleted (-${f.removed} lines) — a whole-file deletion is not counted against the per-file ceiling; check nothing needed it.`,
             file: f.path,
             lines: fileLines,
+            ...extraMeta,
           });
         }
         continue;
@@ -389,29 +392,32 @@ class PrSizeModule extends BaseModule {
       if (relocationSources.has(f.path) && f.added + f.removed > thresholds.maxLinesPerFileWarning) {
         result.addCheck(`pr-size:relocated-source:${f.path}`, true, {
           severity: 'warning',
-          message: `${f.path} lost ${f.removed} line(s) to a relocation (+${f.added} / -${f.removed}) — `
+          message: `${slicePrefix}${f.path} lost ${f.removed} line(s) to a relocation (+${f.added} / -${f.removed}) — `
             + 'content moved elsewhere in this diff, so it is not counted against the per-file ceiling.',
           file: f.path,
           lines: fileLines,
+          ...extraMeta,
         });
         continue;
       }
       if (fileLines > thresholds.maxLinesPerFileError) {
         result.addCheck(`pr-size:file-too-large:${f.path}`, false, {
           severity: 'error',
-          message: `${f.path} changed ${fileLines} lines${movedNote} — exceeds per-file ceiling of ${thresholds.maxLinesPerFileError}.`,
+          message: `${slicePrefix}${f.path} changed ${fileLines} lines${movedNote} — exceeds per-file ceiling of ${thresholds.maxLinesPerFileError}.`,
           file: f.path,
           lines: fileLines,
           movedLines: movedIn + movedOut,
           threshold: thresholds.maxLinesPerFileError,
+          ...extraMeta,
         });
       } else if (fileLines > thresholds.maxLinesPerFileWarning) {
         result.addCheck(`pr-size:large-file:${f.path}`, false, {
           severity: 'warning',
-          message: `${f.path} changed ${fileLines} lines${movedNote}.`,
+          message: `${slicePrefix}${f.path} changed ${fileLines} lines${movedNote}.`,
           file: f.path,
           lines: fileLines,
           threshold: thresholds.maxLinesPerFileWarning,
+          ...extraMeta,
         });
       }
     }
@@ -421,22 +427,14 @@ class PrSizeModule extends BaseModule {
     if (topDirs.size > thresholds.maxTopLevelDirs) {
       result.addCheck('pr-size:mixed-concerns', false, {
         severity: 'warning',
-        message: `PR touches ${topDirs.size} top-level directories (${[...topDirs].sort().join(', ')}) — likely mixing concerns.`,
+        message: `${slicePrefix}PR touches ${topDirs.size} top-level directories (${[...topDirs].sort().join(', ')}) — likely mixing concerns.`,
         topLevelDirs: [...topDirs].sort(),
         threshold: thresholds.maxTopLevelDirs,
+        ...extraMeta,
       });
     }
 
-    // --- summary ---
-    result.addCheck('pr-size:summary', true, {
-      severity: 'info',
-      message: `${totalFiles} file(s), +${totalAdded}/-${totalRemoved} line(s) counted; ${excluded.length} excluded file(s) (lockfiles/build/snap)`,
-      files: totalFiles,
-      added: totalAdded,
-      removed: totalRemoved,
-      excluded: excluded.length,
-      topLevelDirs: [...topDirs].sort(),
-    });
+    return { totalFiles, totalAdded, totalRemoved, excludedCount: excluded.length, topDirs };
   }
 
   // ------------------------------------------------------------------
@@ -593,27 +591,17 @@ class PrSizeModule extends BaseModule {
    * injected diff has no content to match, so nothing is credited (not checked,
    * never a silent pass).
    */
-  _movedLines(projectRoot, counted, thresholds) {
+  _movedLines(projectRoot, counted, thresholds, contentDiffArgs = this._contentDiffArgs) {
     const none = new Map();
-    if (!this._contentDiffArgs) return none;
+    if (!contentDiffArgs) return none;
     const total = counted.reduce((s, f) => s + f.added + f.removed, 0);
     const big = counted.some((f) => f.added + f.removed > thresholds.maxLinesPerFileWarning);
     if (!big && total <= thresholds.maxLinesChangedWarning) return none;
-    const res = this._execFile('git', this._contentDiffArgs, { cwd: projectRoot, maxBuffer: 256 * 1024 * 1024 });
+    const res = this._execFile('git', contentDiffArgs, { cwd: projectRoot, maxBuffer: 256 * 1024 * 1024 });
     if (res.exitCode !== 0 || !res.stdout) return none;
     return movedLines(res.stdout, counted.map((f) => f.path));
   }
 
-  /**
-   * Resolve `git merge-base HEAD <base>` and return the numstat diff
-   * for `<merge-base>..HEAD`. Returns:
-   *   - non-empty string: the diff (success)
-   *   - empty string:     merge-base found but no changes on the
-   *                       branch (success — caller can use as-is)
-   *   - null:             merge-base could not be resolved (shallow
-   *                       clone, unknown ref, unrelated branch).
-   *                       Caller should fall through to next strategy.
-   */
   // ------------------------------------------------------------------
   // Parsers
   // ------------------------------------------------------------------

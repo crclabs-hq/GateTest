@@ -79,6 +79,10 @@ const { ParseIndex } = require('../core/parse-index');
 const { scanHardcodedCryptoKeys } = require('../core/crypto-key-scan');
 const { requestSinkRule } = require('../core/request-sink-scan');
 const { analyzeJsTaint } = require('../core/cfg-taint');
+const { safeReadTextFile, resolveProjectRoot, ensureResult } = require('../core/module-file-guard');
+const {
+  escapeRegExp, recordSecurityNotChecked, readCachedResult, readSecurityFile, hasFileNotChecked, propagateSecurityNotChecked, collectBoundedSources,
+} = require('../core/security-crash-guards');
 
 // SQL injection via string concatenation or template-literal interpolation
 // of an identifier into a SQL string, built or used at a query-like sink
@@ -527,16 +531,15 @@ class SecurityModule extends BaseModule {
     this._cache = null;
   }
 
-  /** `fs.readFileSync(file, 'utf-8')`, once per file per run; throws exactly as fs does. */
+  /** Safe cached read (5 MB cap, statSync().isFile()); throws on failure for direct callers. */
   _read(file) {
-    const c = this._cache;
-    if (!c) return fs.readFileSync(file, 'utf-8');
-    const hit = c.reads.get(file);
-    if (hit !== undefined) return hit;
-    const text = fs.readFileSync(file, 'utf-8');
-    if (c.readChars + text.length <= CACHE_CHARS) { c.reads.set(file, text); c.readChars += text.length; }
-    return text;
+    const res = readCachedResult(this, file, CACHE_CHARS);
+    if (!res.ok) throw new Error(res.reason === 'oversize' ? `File exceeds ${res.maxBytes}-byte scan limit` : (res.error || 'Read failed'));
+    return res.content;
   }
+
+  _readSafe(file, rel, result) { return readSecurityFile(this, file, rel, result, CACHE_CHARS); }
+  _recordNotChecked(result, rel, detail) { recordSecurityNotChecked(this, result, rel, detail); }
 
   /** The walk is the same for the same (root, extensions, excludes, agentFiles) within one run; callers get their own array. */
   _collectFiles(projectRoot, patterns, excludes = [], options = {}) {
@@ -582,8 +585,14 @@ class SecurityModule extends BaseModule {
   }
 
   async run(result, config) {
+    result = ensureResult(result);
     this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
-    const projectRoot = config.projectRoot;
+    this._notCheckedFiles = new Set();
+    if (this._isUrlOnlyScan(config)) {
+      await this._checkSecurityHeaders(config, result, true);
+      return;
+    }
+    const projectRoot = resolveProjectRoot(config);
     this._parseIndex = (config && (config._parseIndex || config.parseIndex)) || new ParseIndex(projectRoot);
     const budgetMs = config && config._moduleTimeoutMs;
     this._budgetAt = typeof budgetMs === 'number' && budgetMs > 0 ? Date.now() + budgetMs * MODULE_BUDGET_SHARE : null;
@@ -591,14 +600,8 @@ class SecurityModule extends BaseModule {
     this._cutHere = 0;
 
     this._openCaches();
-    try {
-      this._runFileChecks(result, config, projectRoot, budgetMs);
-    } finally {
-      this._closeCaches();
-    }
-
-    // Live security headers validation
-    await this._checkSecurityHeaders(config, result);
+    try { this._runFileChecks(result, config, projectRoot, budgetMs); } finally { this._closeCaches(); }
+    await this._checkSecurityHeaders(config, result, false);
   }
 
   /** Every check that reads the tree. Run with the per-run caches open. */
@@ -652,12 +655,12 @@ class SecurityModule extends BaseModule {
     for (const [label, fn] of fileScans) {
       if (this._overModuleBudget()) { budgetSkipped.push(label); continue; }
       if (Date.now() > deadline) { skipped.push(label); continue; }
-      fn();
+      try { fn(); } catch (err) { this._recordNotChecked(result, label, err); }
     }
     if (this._notAnalysed > 0 || budgetSkipped.length > 0) {
       result.addCheck('security:not-checked', true, {
         severity: 'info',
-        notChecked: true,
+        notChecked: true, reasonKind: 'stopped-at-budget',
         partial: true,
         message: `Security scan stopped at its time budget (${Math.round((budgetMs * MODULE_BUDGET_SHARE) / 1000)}s of the module's ${Math.round(budgetMs / 1000)}s): ` +
           `${this._notAnalysed} file(s) not analysed by the scan that was cut` +
@@ -669,7 +672,7 @@ class SecurityModule extends BaseModule {
     if (skipped.length > 0) {
       result.addCheck('security:budget', true, {
         severity: 'info',
-        notChecked: true,
+        notChecked: true, reasonKind: 'stopped-at-budget',
         partial: true,
         details: skipped,
         message: `budget cut after ${fileScans.length - skipped.length}/${fileScans.length} checks — ` +
@@ -678,26 +681,19 @@ class SecurityModule extends BaseModule {
       });
     }
 
-    // Check for dangerous file permissions
-    this._checkFilePermissions(projectRoot, result);
-
-    // Check package.json for suspicious scripts
-    this._checkPackageScripts(projectRoot, result);
-
-    // Check for .npmrc with auth tokens
-    this._checkNpmAuth(projectRoot, result);
-
-    // Docker security
-    this._checkDockerSecurity(projectRoot, result);
-
-    // .gitignore validation — sensitive files must be ignored
-    this._checkGitignore(projectRoot, result);
-
-    // Dependency license compliance
-    this._checkLicenseCompliance(projectRoot, result);
-
-    // Environment file security
-    this._checkEnvFiles(projectRoot, result);
+    const postChecks = [
+      ['file-permissions', () => this._checkFilePermissions(projectRoot, result)],
+      ['package-scripts', () => this._checkPackageScripts(projectRoot, result)],
+      ['npm-auth', () => this._checkNpmAuth(projectRoot, result)],
+      ['docker-security', () => this._checkDockerSecurity(projectRoot, result)],
+      ['gitignore', () => this._checkGitignore(projectRoot, result)],
+      ['license-compliance', () => this._checkLicenseCompliance(projectRoot, result)],
+      ['env-files', () => this._checkEnvFiles(projectRoot, result)],
+    ];
+    for (const [label, fn] of postChecks) {
+      try { fn(); } catch (err) { this._recordNotChecked(result, label, err); }
+    }
+    propagateSecurityNotChecked(this, result);
   }
 
   _checkDependencies(projectRoot, result, hosted = false) {
@@ -715,7 +711,7 @@ class SecurityModule extends BaseModule {
     if (hosted) {
       result.addCheck('security:npm-audit:not-checked', false, {
         severity: 'info',
-        notChecked: true,
+        notChecked: true, reasonKind: 'hosted-no-execution',
         message: hostedNotCheckedReason('Dependency vulnerability audit (npm audit)', 'npm would read your repository\'s .npmrc'),
       });
       return;
@@ -787,6 +783,7 @@ class SecurityModule extends BaseModule {
         // a gate failure on 4 of 9 real repos in the 2026-08-18 audit.
         result.addCheck('security:npm-audit', true, {
           severity: 'info',
+          notChecked: true, reasonKind: 'tool-failed',
           message: 'npm audit could not run in this environment (no lockfile, offline, or registry unreachable) — dependency vulnerabilities were not checked here',
           suggestion: 'Run "npm audit" manually or in CI to check for vulnerabilities',
         });
@@ -994,8 +991,8 @@ class SecurityModule extends BaseModule {
       if (sessionMemo.has(prop)) return sessionMemo.get(prop);
       const writes = [];
       for (const f of files) {
-        let c;
-        try { c = this._read(f); } catch { continue; }
+        const c = this._readSafe(f, repoRelative(projectRoot, f), result);
+        if (c === null) continue;
         if (!c.includes('session') || this._isTestPath(repoRelative(projectRoot, f).replace(/\\/g, '/'))) continue;
         if (hasUnreadableSessionWrite(c)) { sessionMemo.set(prop, false); return false; }
         if (c.includes(prop)) writes.push(...sessionAssignments(c, prop));
@@ -1010,7 +1007,9 @@ class SecurityModule extends BaseModule {
       // Normalise to forward slashes for cross-platform regex match.
       const normalisedPath = relPath.replace(/\\/g, '/');
       if (SCANNER_PATH_RE.test(normalisedPath)) continue;
-      const content = this._read(file);
+      const content = this._readSafe(file, relPath, result);
+      if (content === null) continue;
+      try {
       const lines = content.split(/\r?\n/);
       // Strings, regex literals and comments blanked to spaces, offsets kept
       // (BaseModule._maskedLines — the one stripper). Every dangerous pattern
@@ -1103,10 +1102,14 @@ class SecurityModule extends BaseModule {
           }
         }
       }
+      } catch (err) { this._recordNotChecked(result, relPath, err); }
     }
 
     if (files.length > 0 && this._cutHere === 0) {
-      result.addCheck('security:source-scan', true, { message: `Scanned ${files.length} source files` });
+      result.addCheck('security:source-scan', true, {
+        message: `Scanned ${files.length} source files`,
+        ...(hasFileNotChecked(this, result) ? { notChecked: true, reasonKind: 'not-examined' } : {}),
+      });
     }
 
     // Posture findings are WARNINGS, not errors: an Express app behind a
@@ -1145,12 +1148,9 @@ class SecurityModule extends BaseModule {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath)) continue;
 
-      let content;
+      const content = this._readSafe(file, relPath, result);
+      if (content === null) continue;
       try {
-        content = this._read(file);
-      } catch {
-        continue;
-      }
       const lines = content.split(/\r?\n/);
       // Both SQL regexes read the keyword out of the quotes, so they run on
       // the raw line; whether the opening quote they start at is a real
@@ -1184,7 +1184,7 @@ class SecurityModule extends BaseModule {
         // passed to a query-like sink within the next few lines.
         const assignMatch = SQL_ASSIGN_RE.exec(line);
         if (!assignMatch) continue;
-        const varRe = new RegExp(`\\b${assignMatch[1]}\\b`);
+        const varRe = new RegExp(`\\b${escapeRegExp(assignMatch[1])}\\b`);
         const lookahead = lines.slice(i + 1, i + 1 + SQL_INJECTION_LOOKAHEAD);
         if (lookahead.some((l) => SQL_SINK_RE.test(l) && varRe.test(l))) {
           reportedLines.add(i + 1);
@@ -1198,6 +1198,9 @@ class SecurityModule extends BaseModule {
       // and helper-function SQL builders missed by the 15-line regex lookahead.
       if (SQL_SINK_RE.test(content) && SQL_TAINT_SOURCE_RE.test(content)) {
         const cfg = analyzeJsTaint(content, file, { parseIndex: this._parseIndex || null });
+        if (cfg.summary && cfg.summary.depthExceeded) {
+          this._recordNotChecked(result, relPath, { reason: 'depth-exceeded', error: (cfg.notChecked && cfg.notChecked[0]) || 'AST depth exceeded' });
+        }
         if (cfg.status === 'analyzed' && cfg.findings.length > 0) {
           for (const f of cfg.findings) {
             if (f.sink !== 'sql-query') continue;
@@ -1218,6 +1221,7 @@ class SecurityModule extends BaseModule {
           }
         }
       }
+      } catch (err) { this._recordNotChecked(result, relPath, err); }
     }
 
     const reported = this._liveFindingCount(result, 'security:sql-injection:', totalFindings);
@@ -1226,6 +1230,7 @@ class SecurityModule extends BaseModule {
     } else if (reported === 0) {
       result.addCheck('security:sql-injection-scan', true, {
         message: `Scanned ${files.length} source files for SQL injection — none found`,
+        ...(hasFileNotChecked(this, result) ? { notChecked: true, reasonKind: 'not-examined' } : {}),
       });
     } else {
       // Severity and confidence come from the strongest live constituent
@@ -1344,57 +1349,38 @@ class SecurityModule extends BaseModule {
     const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
       ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
       : /(?:^|\/)tests\//;
-    const configTexts = [];
-    for (const file of this._within(this._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
-      const relPath = repoRelative(projectRoot, file);
-      // Tests plant these shapes on purpose (a fake secret, a fixture error
-      // message) — gluecron-src's own tests were the first two hits.
-      if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/')) || isTestPath(relPath)) continue;
-      let content;
-      try { content = this._read(file); } catch { continue; }
-      configTexts.push({ relPath, content });
-    }
-    // Repo-wide facts first (which error classes only carry the code's own
-    // sentences), then each file is judged with them.
+    const configTexts = collectBoundedSources(
+      this, this._collectFiles(projectRoot, JS_SOURCE_EXTS), projectRoot, result, repoRelative,
+      (relPath) => SCANNER_PATH_RE.test(relPath) || isTestPath(relPath), 0,
+    );
     const disclosureCtx = buildDisclosureContext(configTexts);
     for (const { relPath, content } of configTexts) {
-      for (const f of [...scanDisclosure(relPath, content, disclosureCtx), ...scanAccessScope(relPath, content), ...scanAccountState(relPath, content), ...scanBodyIdentity(relPath, content), ...scanHardcodedHosts(relPath, content), ...scanLifecycle(relPath, content)]) {
-        result.addCheck(`security:${f.rule}:${relPath}:${f.line}`, false, {
-          file: relPath,
-          line: f.line,
-          severity: f.severity,
-          message: f.message,
-          suggestion: f.suggestion,
-        });
-      }
+      try {
+        for (const f of [...scanDisclosure(relPath, content, disclosureCtx), ...scanAccessScope(relPath, content), ...scanAccountState(relPath, content), ...scanBodyIdentity(relPath, content), ...scanHardcodedHosts(relPath, content), ...scanLifecycle(relPath, content)]) {
+          result.addCheck(`security:${f.rule}:${relPath}:${f.line}`, false, { file: relPath, line: f.line, severity: f.severity, message: f.message, suggestion: f.suggestion });
+        }
+      } catch (err) { this._recordNotChecked(result, relPath, err); }
     }
-    // Per-file economics in responses, and repo-wide retention routines
-    // nobody schedules (src/core/retention-rules.js).
     const retention = [
-      ...configTexts.flatMap(({ relPath, content }) => internalPricingExposure(relPath, content)),
+      ...configTexts.flatMap(({ relPath, content }) => { try { return internalPricingExposure(relPath, content); } catch (err) { this._recordNotChecked(result, relPath, err); return []; } }),
       ...retentionNeverScheduled(configTexts),
     ];
     for (const f of retention) {
-      result.addCheck(`security:${f.rule}:${f.relPath}:${f.line}`, false, {
-        file: f.relPath, line: f.line, severity: f.severity, message: f.message, suggestion: f.suggestion,
-      });
+      result.addCheck(`security:${f.rule}:${f.relPath}:${f.line}`, false, { file: f.relPath, line: f.line, severity: f.severity, message: f.message, suggestion: f.suggestion });
     }
-    // Cross-file contradictions (src/core/project-config-rules.js).
     for (const f of cspEvalConflict(configTexts)) {
-      result.addCheck(`security:${f.rule}:${f.relPath}:${f.line}`, false, {
-        file: f.relPath, line: f.line, severity: f.severity, message: f.message, suggestion: f.suggestion,
-      });
+      result.addCheck(`security:${f.rule}:${f.relPath}:${f.line}`, false, { file: f.relPath, line: f.line, severity: f.severity, message: f.message, suggestion: f.suggestion });
     }
     for (const file of this._within(this._collectFiles(projectRoot, ['.json']))) {
       if (path.basename(file) !== 'package.json') continue;
       const relPath = repoRelative(projectRoot, file);
-      let text;
-      try { text = this._read(file); } catch { continue; }
-      for (const f of peerMetaDrift(relPath, text)) {
-        result.addCheck(`security:${f.rule}:${relPath}:${f.line}`, false, {
-          file: relPath, line: f.line, severity: f.severity, message: f.message, suggestion: f.suggestion,
-        });
-      }
+      const text = this._readSafe(file, relPath, result);
+      if (text === null) continue;
+      try {
+        for (const f of peerMetaDrift(relPath, text)) {
+          result.addCheck(`security:${f.rule}:${relPath}:${f.line}`, false, { file: relPath, line: f.line, severity: f.severity, message: f.message, suggestion: f.suggestion });
+        }
+      } catch (err) { this._recordNotChecked(result, relPath, err); }
     }
   }
 
@@ -1421,8 +1407,9 @@ class SecurityModule extends BaseModule {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/'))) continue;
 
-      let content;
-      try { content = this._read(file); } catch { continue; }
+      const content = this._readSafe(file, relPath, result);
+      if (content === null) continue;
+      try {
       const lines = content.split(/\r?\n/);
       const masked = this._maskedLines(content);
       const aliases = /md5|sha-?1/i.test(content) ? weakAliases(masked, lines) : new Map();
@@ -1464,6 +1451,7 @@ class SecurityModule extends BaseModule {
         });
         break; // one finding per file; the remedy is the same throughout
       }
+      } catch (err) { this._recordNotChecked(result, relPath, err); }
     }
   }
 
@@ -1482,8 +1470,9 @@ class SecurityModule extends BaseModule {
     for (const file of this._within(this._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/')) || isTestPath(relPath)) continue;
-      let content;
-      try { content = this._read(file); } catch { continue; }
+      const content = this._readSafe(file, relPath, result);
+      if (content === null) continue;
+      try {
       if (!/md5|sha-?1/i.test(content)) continue;
       const lines = content.split(/\r?\n/);
       const masked = this._maskedLines(content);
@@ -1517,6 +1506,7 @@ class SecurityModule extends BaseModule {
         });
         break; // one finding per file; the remedy is the same throughout
       }
+      } catch (err) { this._recordNotChecked(result, relPath, err); }
     }
   }
 
@@ -1534,33 +1524,24 @@ class SecurityModule extends BaseModule {
     const SCANNER_PATH_RE = isOwnGateTestRepo(projectRoot)
       ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
       : /(?:^|\/)tests\//;
-    const sources = [];
-    for (const file of this._within(files)) {
-      const relPath = repoRelative(projectRoot, file).replace(/\\/g, '/');
-      if (SCANNER_PATH_RE.test(relPath) || isTestPath(relPath) || isIllustrationPath(relPath.toLowerCase())) continue;
-      let content;
-      try { content = this._read(file); } catch { continue; }
-      if (content.length > 2 * 1024 * 1024) continue;
-      sources.push({ relPath, content });
-    }
-    // A hash hook or a model that hashes its own password ANYWHERE in the
-    // repo (`@BeforeInsert`, `pre('save')`, `this.password = await bcrypt…`)
-    // answers a `repo.save({ email, password })` written in another file.
+    const sources = collectBoundedSources(
+      this, files, projectRoot, result, repoRelative,
+      (relPath) => SCANNER_PATH_RE.test(relPath) || isTestPath(relPath) || isIllustrationPath(relPath.toLowerCase()),
+      2 * 1024 * 1024,
+    );
     const repoHashes = sources.some((s) => hashesPasswordOnModel(s.content));
     for (const { relPath, content } of sources) {
-      const lines = content.split(/\r?\n/);
-      for (const f of findPasswordDefects(content, { repoHashes })) {
-        const at = f.line - 1;
-        if (honoured('gatetest-pattern-ok', /gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || '')))) continue;
-        result.addCheck(`security:${f.rule}:${relPath}:${f.line}`, false, {
-          file: relPath,
-          line: f.line,
-          severity: 'error',
-          impact: 'high',
-          message: `${relPath}:${f.line} HIGH: ${f.message}`,
-          suggestion: f.fix,
-        });
-      }
+      try {
+        const lines = content.split(/\r?\n/);
+        for (const f of findPasswordDefects(content, { repoHashes })) {
+          const at = f.line - 1;
+          if (honoured('gatetest-pattern-ok', /gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || '')))) continue;
+          result.addCheck(`security:${f.rule}:${relPath}:${f.line}`, false, {
+            file: relPath, line: f.line, severity: 'error', impact: 'high',
+            message: `${relPath}:${f.line} HIGH: ${f.message}`, suggestion: f.fix,
+          });
+        }
+      } catch (err) { this._recordNotChecked(result, relPath, err); }
     }
   }
 
@@ -1579,22 +1560,21 @@ class SecurityModule extends BaseModule {
     for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file).replace(/\\/g, '/');
       if (SCANNER_PATH_RE.test(relPath) || isTestPath(relPath) || isIllustrationPath(relPath.toLowerCase())) continue;
-      let content;
-      try { content = this._read(file); } catch { continue; }
-      if (content.length > 2 * 1024 * 1024 || !/marked/.test(content)) continue;
+      const content = this._readSafe(file, relPath, result);
+      if (content === null) continue;
+      if (content.length > 2 * 1024 * 1024) { this._recordNotChecked(result, relPath, { reason: 'oversize', size: content.length, maxBytes: 2 * 1024 * 1024 }); continue; }
+      if (!/marked/.test(content)) continue;
+      try {
       const lines = content.split(/\r?\n/);
       for (const f of findMarkedSanitize(content)) {
         const at = f.line - 1;
         if (honoured('gatetest-pattern-ok', /gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || '')))) continue;
         result.addCheck(`security:marked-sanitize-option:${relPath}:${f.line}`, false, {
-          file: relPath,
-          line: f.line,
-          severity: 'error',
-          impact: 'high',
-          message: `${relPath}:${f.line} HIGH: ${f.message}`,
-          suggestion: f.fix,
+          file: relPath, line: f.line, severity: 'error', impact: 'high',
+          message: `${relPath}:${f.line} HIGH: ${f.message}`, suggestion: f.fix,
         });
       }
+      } catch (err) { this._recordNotChecked(result, relPath, err); }
     }
   }
 
@@ -1610,9 +1590,11 @@ class SecurityModule extends BaseModule {
     for (const file of this._within(this._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
       const relPath = repoRelative(projectRoot, file).replace(/\\/g, '/');
       if (SCANNER_PATH_RE.test(relPath) || isTestPath(relPath) || isIllustrationPath(relPath.toLowerCase())) continue;
-      let content;
-      try { content = this._read(file); } catch { continue; }
-      if (content.length > 2 * 1024 * 1024 || !content.includes('react-native-webview')) continue;
+      const content = this._readSafe(file, relPath, result);
+      if (content === null) continue;
+      if (content.length > 2 * 1024 * 1024) { this._recordNotChecked(result, relPath, { reason: 'oversize', size: content.length, maxBytes: 2 * 1024 * 1024 }); continue; }
+      if (!content.includes('react-native-webview')) continue;
+      try {
       const lines = content.split(/\r?\n/);
       const judged = judgeWebViewFile(content);
       const nc = judged.notChecked;
@@ -1621,7 +1603,7 @@ class SecurityModule extends BaseModule {
           file: relPath,
           line: nc.line,
           severity: 'info',
-          notChecked: true,
+          notChecked: true, reasonKind: 'not-examined',
           partial: true,
           message: nc.reason === 'budget'
             ? `WebView HTML rules: not checked past line ${nc.line} of ${relPath} (work budget reached); findings above that line stand`
@@ -1632,14 +1614,11 @@ class SecurityModule extends BaseModule {
         const at = f.line - 1;
         if (honoured('gatetest-pattern-ok', /gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || '')))) continue;
         result.addCheck(`security:${f.rule}:${relPath}:${f.line}`, false, {
-          file: relPath,
-          line: f.line,
-          severity: 'warning',
-          impact: 'medium',
-          message: `${relPath}:${f.line} ${f.message}`,
-          suggestion: f.fix,
+          file: relPath, line: f.line, severity: 'warning', impact: 'medium',
+          message: `${relPath}:${f.line} ${f.message}`, suggestion: f.fix,
         });
       }
+      } catch (err) { this._recordNotChecked(result, relPath, err); }
     }
   }
 
@@ -1682,8 +1661,9 @@ class SecurityModule extends BaseModule {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/'))) continue;
 
-      let content;
-      try { content = this._read(file); } catch { continue; }
+      const content = this._readSafe(file, relPath, result);
+      if (content === null) continue;
+      try {
       const lines = content.split(/\r?\n/);
       // The sink is matched on the masked line (BaseModule._maskedLines): a
       // `target[req.body.key] =` quoted in a string, a template literal or a
@@ -1710,6 +1690,7 @@ class SecurityModule extends BaseModule {
         });
         break; // one finding per file; the remedy is the same throughout
       }
+      } catch (err) { this._recordNotChecked(result, relPath, err); }
     }
   }
 
@@ -1750,8 +1731,9 @@ class SecurityModule extends BaseModule {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/'))) continue;
 
-      let content;
-      try { content = this._read(file); } catch { continue; }
+      const content = this._readSafe(file, relPath, result);
+      if (content === null) continue;
+      try {
       const lines = content.split(/\r?\n/);
       // Sinks are matched on the masked line (BaseModule._maskedLines): a
       // `fs.readFile(… + req.query.file)` quoted in a string, a template
@@ -1779,6 +1761,7 @@ class SecurityModule extends BaseModule {
         });
         break; // one finding per file; the remedy is the same throughout
       }
+      } catch (err) { this._recordNotChecked(result, relPath, err); }
     }
   }
 
@@ -1792,7 +1775,11 @@ class SecurityModule extends BaseModule {
     // basename() discards directory parts; wrapped around the value it is the fix.
     // Only Node's path.basename counts: a local identity function named basename is not a sanitiser.
     const basenameCallee = nodeBasenameCallee(masked, lines);
-    if (basenameCallee && tainted.some((e) => wrappedBy(code, e, new RegExp(basenameCallee)))) return true;
+    if (basenameCallee) {
+      let basenameRe;
+      try { basenameRe = new RegExp(basenameCallee); } catch { basenameRe = new RegExp(escapeRegExp(basenameCallee)); }
+      if (tainted.some((e) => wrappedBy(code, e, basenameRe))) return true;
+    }
     // res.sendFile(v, { root: <PROVEN constant> }): Express confines the value to root.
     if (tainted.some((e) => sendFileRootIsConstant(lines[i], e, { lines, masked, resolve }))) return true;
     // ... and so is a same-file helper that returns basename(its parameter) on every path.
@@ -1856,7 +1843,7 @@ class SecurityModule extends BaseModule {
     // A literal denylist guards a two-level chain only if it names both __proto__ and constructor.
     const literal = (raw) => /__proto__/.test(raw) && (!deep || /constructor/.test(raw));
     const isGuardOp = (cond, raw) => literal(raw) || /\bhasOwn(?:Property)?\b|\.has\s*\(|\.includes\s*\(|\.test\s*\(|\bin\s+[A-Za-z_$]/.test(raw)
-      || lists.some((n) => new RegExp(`\\b${n}\\b`).test(cond));
+      || lists.some((n) => new RegExp(`\\b${escapeRegExp(n)}\\b`).test(cond));
     return tainted.every((k) => guardCoversSink({
       lines, masked, sinkIdx: i, tainted: [k], isGuardOp, denyNames: lists,
       probes: deep ? KEY_PROBES_DEEP : KEY_PROBES, resolve,
@@ -1933,10 +1920,11 @@ class SecurityModule extends BaseModule {
   _checkPackageScripts(projectRoot, result) {
     const pkgPath = path.join(projectRoot, 'package.json');
     if (!fs.existsSync(pkgPath)) return;
-
+    const read = safeReadTextFile(pkgPath);
+    if (!read.ok) { this._recordNotChecked(result, 'package.json', read); return; }
     try {
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
-      const scripts = pkg.scripts || {};
+      const pkg = JSON.parse(read.content);
+      const scripts = pkg && typeof pkg === 'object' && !Array.isArray(pkg) && pkg.scripts && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts) ? pkg.scripts : {};
       const suspicious = [
         { label: 'curl', re: /(?:^|[\s;&|`(])curl\b/ },
         { label: 'wget', re: /(?:^|[\s;&|`(])wget\b/ },
@@ -1966,15 +1954,15 @@ class SecurityModule extends BaseModule {
 
   _checkNpmAuth(projectRoot, result) {
     const npmrcPath = path.join(projectRoot, '.npmrc');
-    if (fs.existsSync(npmrcPath)) {
-      const content = fs.readFileSync(npmrcPath, 'utf-8');
-      if (content.includes('_authToken') || content.includes('_auth=')) {
-        result.addCheck('security:npmrc-token', false, {
-          file: '.npmrc',
-          message: 'Auth token found in .npmrc',
-          suggestion: 'Use environment variables for npm auth tokens',
-        });
-      }
+    if (!fs.existsSync(npmrcPath)) return;
+    const read = safeReadTextFile(npmrcPath);
+    if (!read.ok) { this._recordNotChecked(result, '.npmrc', read); return; }
+    if (read.content.includes('_authToken') || read.content.includes('_auth=')) {
+      result.addCheck('security:npmrc-token', false, {
+        file: '.npmrc',
+        message: 'Auth token found in .npmrc',
+        suggestion: 'Use environment variables for npm auth tokens',
+      });
     }
   }
 
@@ -2091,12 +2079,9 @@ class SecurityModule extends BaseModule {
         continue;
       }
 
-      let content;
+      const content = this._readSafe(file, relPath, result);
+      if (content === null) continue;
       try {
-        content = this._read(file);
-      } catch {
-        continue;
-      }
       const lines = content.split(/\r?\n/);
       const readNames = envNamesReadIn(content);
       // Regex-literal context for the JS family (the one stripper that knows
@@ -2238,6 +2223,7 @@ class SecurityModule extends BaseModule {
           pattern.regex.lastIndex = 0;
         }
       }
+      } catch (err) { this._recordNotChecked(result, relPath, err); }
     }
 
     const reported = this._liveFindingCount(result, 'security:secret:', totalFindings);
@@ -2246,6 +2232,7 @@ class SecurityModule extends BaseModule {
     } else if (reported === 0) {
       result.addCheck('security:secrets-scan', true, {
         message: `Scanned ${files.length} files for hardcoded secrets — none found`,
+        ...(hasFileNotChecked(this, result) ? { notChecked: true, reasonKind: 'not-examined' } : {}),
       });
     } else {
       // A rollup has no file, so the confidence layer scores it at 1.0 —
@@ -2280,7 +2267,7 @@ class SecurityModule extends BaseModule {
     return false;
   }
 
-  async _checkSecurityHeaders(config, result) {
+  async _checkSecurityHeaders(config, result, urlOnly = false) {
     let url;
     try {
       url = config.get('liveCrawler.url') || (config.getModuleConfig('security') || {}).url;
@@ -2289,6 +2276,10 @@ class SecurityModule extends BaseModule {
     }
 
     if (!url) {
+      if (urlOnly) {
+        this._notChecked(result, { kind: 'no-target', reason: 'URL-only scan has no target URL configured — file checks skipped and security headers not checked' });
+        return;
+      }
       result.addCheck('security:headers', true, {
         message: 'No live URL configured — skipping security headers check',
       });
@@ -2300,7 +2291,7 @@ class SecurityModule extends BaseModule {
     if (this._isHosted(config)) {
       result.addCheck('security:headers:not-checked', false, {
         severity: 'info',
-        notChecked: true,
+        notChecked: true, reasonKind: 'hosted-no-live-request',
         message: 'Live security headers check skipped on hosted repository scan (repo-configured URL refused)',
       });
       return;
@@ -2309,7 +2300,7 @@ class SecurityModule extends BaseModule {
     if (isOffline()) {
       result.addCheck('security:headers:not-checked', false, {
         severity: 'info',
-        notChecked: true,
+        notChecked: true, reasonKind: 'offline',
         message: 'Live security headers check skipped in offline mode',
       });
       return;
@@ -2378,7 +2369,9 @@ class SecurityModule extends BaseModule {
       const filePath = path.join(projectRoot, df);
       if (!fs.existsSync(filePath)) continue;
 
-      const content = fs.readFileSync(filePath, 'utf-8');
+      const read = safeReadTextFile(filePath);
+      if (!read.ok) { this._recordNotChecked(result, df, read); continue; }
+      const content = read.content;
       const lines = content.split(/\r?\n/);
 
       // Running as root
@@ -2473,7 +2466,9 @@ class SecurityModule extends BaseModule {
       return;
     }
 
-    const content = fs.readFileSync(gitignorePath, 'utf-8');
+    const read = safeReadTextFile(gitignorePath);
+    if (!read.ok) { this._recordNotChecked(result, '.gitignore', read); return; }
+    const content = read.content;
 
     // Judged by what the .gitignore IGNORES (gitignoreCovers parses the
     // lines), not by whether `.env` appears as text: `!.env.example`,
@@ -2513,32 +2508,35 @@ class SecurityModule extends BaseModule {
   _checkLicenseCompliance(projectRoot, result) {
     const pkgPath = path.join(projectRoot, 'package.json');
     if (!fs.existsSync(pkgPath)) return;
+    const pkgRead = safeReadTextFile(pkgPath);
+    if (!pkgRead.ok) { this._recordNotChecked(result, 'package.json', pkgRead); return; }
 
     try {
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+      const pkg = JSON.parse(pkgRead.content);
+      if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) return;
       const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
-
       if (Object.keys(allDeps).length === 0) return;
 
-      // Check for known copyleft/restrictive licenses in node_modules
       const nodeModules = path.join(projectRoot, 'node_modules');
       if (!fs.existsSync(nodeModules)) return;
 
       const copyleftLicenses = ['GPL-2.0', 'GPL-3.0', 'AGPL-3.0', 'AGPL-1.0', 'SSPL-1.0', 'EUPL-1.1', 'EUPL-1.2'];
       const flagged = [];
+      let depNotChecked = false;
 
       for (const dep of Object.keys(allDeps).slice(0, 50)) {
         const depPkgPath = path.join(nodeModules, dep, 'package.json');
         if (!fs.existsSync(depPkgPath)) continue;
-
+        const depRead = safeReadTextFile(depPkgPath);
+        if (!depRead.ok) { this._recordNotChecked(result, `node_modules/${dep}/package.json`, depRead); depNotChecked = true; continue; }
         try {
-          const depPkg = JSON.parse(fs.readFileSync(depPkgPath, 'utf-8'));
-          const license = depPkg.license || '';
-
-          if (copyleftLicenses.some(cl => license.toUpperCase().includes(cl.toUpperCase()))) {
+          const depPkg = JSON.parse(depRead.content);
+          const rawLic = depPkg && typeof depPkg === 'object' ? depPkg.license : '';
+          const license = typeof rawLic === 'string' ? rawLic : (rawLic && typeof rawLic.type === 'string' ? rawLic.type : '');
+          if (license && copyleftLicenses.some(cl => license.toUpperCase().includes(cl.toUpperCase()))) {
             flagged.push({ name: dep, license });
           }
-        } catch { /* error-ok — unreadable dependency package.json — its license is not classified */ }
+        } catch (err) { this._recordNotChecked(result, `node_modules/${dep}/package.json`, err); depNotChecked = true; }
       }
 
       if (flagged.length > 0) {
@@ -2552,10 +2550,11 @@ class SecurityModule extends BaseModule {
       } else {
         result.addCheck('security:licenses', true, {
           severity: 'info',
+          ...(depNotChecked ? { notChecked: true, reasonKind: 'file-unreadable' } : {}),
           message: 'No copyleft license conflicts detected in dependencies',
         });
       }
-    } catch { /* error-ok — unreadable package.json — the syntax module reports it; no license check */ }
+    } catch (err) { this._recordNotChecked(result, 'package.json', err); }
   }
 
   _checkEnvFiles(projectRoot, result) {
@@ -2569,27 +2568,17 @@ class SecurityModule extends BaseModule {
       const envPath = path.join(projectRoot, envFile);
       if (!fs.existsSync(envPath)) continue;
 
-      // Check if file is tracked by git
-      // No shell redirect: stderr is piped by _exec, and `2>/dev/null` under
-      // cmd.exe is a real file that concurrent probes collide on (secrets.js).
-      const { exitCode } = this._execFile('git', ['ls-files', '--error-unmatch', '--', envFile], {
-        cwd: projectRoot,
-      });
-
-      // A tracked `.env` is a template, not a leak, when it holds only
-      // stand-ins and plain settings: say nothing then. One real-looking value
-      // and it fires as before.
-      if (exitCode === 0 && envFileHoldsRealValues(fs.readFileSync(envPath, 'utf-8'))) {
+      const read = safeReadTextFile(envPath);
+      if (!read.ok) { this._recordNotChecked(result, envFile, read); continue; }
+      const content = read.content;
+      const { exitCode } = this._execFile('git', ['ls-files', '--error-unmatch', '--', envFile], { cwd: projectRoot });
+      if (exitCode === 0 && envFileHoldsRealValues(content)) {
         result.addCheck(`security:env-tracked:${envFile}`, false, {
-          file: envFile,
-          severity: 'error',
+          file: envFile, severity: 'error',
           message: `${envFile} is tracked by git — secrets are in your repo history`,
           suggestion: `Add "${envFile}" to .gitignore and remove from tracking: git rm --cached ${envFile}`,
         });
       }
-
-      // Check env file contents for real-looking secrets (not placeholders)
-      const content = fs.readFileSync(envPath, 'utf-8');
       const lines = content.split(/\r?\n/);
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i].trim();

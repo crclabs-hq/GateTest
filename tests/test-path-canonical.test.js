@@ -330,9 +330,9 @@ describe('GT-F.80 — language rules carry no test-path pattern of their own', (
     assert.deepStrictEqual(offendersIn(['// testFilePattern: was here', 'const x = isTestPath(rel);']), []);
   });
 
-  it('the go, python, java and rust specs declare none, and the predicate answers for them', () => {
+  it('the go, python, java, rust, kotlin and swift specs declare none, and the predicate answers for them', () => {
     const { isTestPath } = require('../src/core/test-paths');
-    for (const spec of [require('../src/core/language-rules/go').GO_SPEC, require('../src/core/language-rules/python').PYTHON_SPEC, require('../src/core/language-rules/java').JAVA_SPEC, require('../src/core/language-rules/rust').RUST_SPEC]) {
+    for (const spec of [require('../src/core/language-rules/go').GO_SPEC, require('../src/core/language-rules/python').PYTHON_SPEC, require('../src/core/language-rules/java').JAVA_SPEC, require('../src/core/language-rules/rust').RUST_SPEC, require('../src/core/language-rules/kotlin').KOTLIN_SPEC, require('../src/core/language-rules/swift').SWIFT_SPEC]) {
       assert.strictEqual(spec.testFilePattern, undefined, spec.name);
     }
     assert.strictEqual(isTestPath('pkg/a_test.go'), true);
