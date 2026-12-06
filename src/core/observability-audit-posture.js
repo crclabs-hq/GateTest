@@ -7,7 +7,7 @@
 
 const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
 const { parseYamlDocuments } = require('./k8s-yaml-parse');
-const { isExcludedDirAt } = require('./walk-excludes');
+const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 
@@ -62,7 +62,15 @@ function readTextSafe(filePath, opts = {}) {
   finally { try { fs.closeSync(fd); } catch { /* error-ok: best-effort fd cleanup */ } }
 }
 
-const isObservabilityConfig = (name) => CONFIG_FILE_RE.test(path.basename(String(name || '')));
+const isAuditdRulesPath = (relPath) => {
+  const norm = String(relPath || '').replace(/\\/g, '/'), base = path.posix.basename(norm), parent = path.posix.basename(path.posix.dirname(norm));
+  return base.toLowerCase().endsWith('.rules') && (parent.toLowerCase() === 'auditd' || /^audit/i.test(base));
+};
+const isJournaldConfPath = (relPath) => {
+  const norm = String(relPath || '').replace(/\\/g, '/'), base = path.posix.basename(norm).toLowerCase(), parent = path.posix.basename(path.posix.dirname(norm)).toLowerCase();
+  return base === 'journald.conf' || (base.endsWith('.conf') && (parent === 'journald' || parent === 'journald.conf.d'));
+};
+const isObservabilityConfig = (name) => CONFIG_FILE_RE.test(path.basename(String(name || ''))) || isAuditdRulesPath(name) || isJournaldConfPath(name);
 const isBoolTrue = (v) => v === true || (typeof v === 'string' && /^(?:true|yes|1)$/i.test(v.trim()));
 const lineOf = (n, fb = 1) => (n && (n.keyLine || n.line)) || fb;
 const entriesOf = (n) => (n && n.type === 'map' ? Object.entries(n.map) : []);
@@ -185,6 +193,42 @@ function auditGrafanaIni(content, relPath, findings) {
   return 1;
 }
 
+function auditJournaldConf(content, relPath, findings) {
+  let section = '';
+  const lines = String(content || '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const clean = lines[i].replace(/^\s*[;#].*$/, '').trim();
+    if (!clean) continue;
+    const sec = /^\[([^\]]+)\]$/.exec(clean);
+    if (sec) { section = sec[1].trim().toLowerCase(); continue; }
+    if (section && section !== 'journal') continue;
+    const eq = clean.indexOf('=');
+    if (eq <= 0) continue;
+    const key = clean.slice(0, eq).trim().toLowerCase(), val = clean.slice(eq + 1).replace(/\s+[;#].*$/, '').trim();
+    if (key === 'storage' && /^(?:volatile|none)$/i.test(val)) {
+      findings.push(makeFinding('security:audit-log-retention-short', relPath, i + 1, `[Journal].Storage=${val} does not persist audit logs across reboots`));
+    } else if (key === 'maxretentionsec') {
+      const d = parseRetentionDays('retention', val);
+      if (d !== null && d > 0 && d < MIN_RETENTION_DAYS) findings.push(makeFinding('security:audit-log-retention-short', relPath, i + 1, `[Journal].MaxRetentionSec="${val}" (< ${MIN_RETENTION_DAYS}d)`));
+    }
+  }
+  return 1;
+}
+
+function auditAuditdRules(content, relPath, findings) {
+  const lines = String(content || '').split(/\r?\n/);
+  let watchCount = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const clean = lines[i].replace(/^\s*#.*$/, '').trim();
+    if (!clean) continue;
+    if (/^-e\s+0\b/.test(clean) || /^-a\s+never,task\b/i.test(clean)) {
+      findings.push(makeFinding('security:audit-log-retention-short', relPath, i + 1, `auditd rule "${clean}" disables kernel audit logging`));
+    } else if (/^-[wa]\s+/.test(clean)) watchCount += 1;
+  }
+  if (watchCount === 0) findings.push(makeFinding('security:audit-log-retention-short', relPath, 1, 'auditd rules file defines zero watch (-w) or syscall (-a) rules'));
+  return 1;
+}
+
 function discoverObservabilityFiles(targetPath) {
   const abs = path.resolve(String(targetPath || ''));
   let lst;
@@ -202,8 +246,8 @@ function discoverObservabilityFiles(targetPath) {
     catch (err) { notChecked.push({ path: ancestors.join('/') || '.', code: (err && err.code) || 'READ_ERROR', reason: 'Unreadable directory' }); return; }
     for (const e of dirEntries) {
       const full = path.join(dir, e.name), rel = [...ancestors, e.name].join('/');
-      if (e.isDirectory()) { if (!isExcludedDirAt(ancestors, e.name)) walk(full, [...ancestors, e.name]); continue; }
-      if ((e.isFile() || e.isSymbolicLink()) && isObservabilityConfig(e.name)) entries.push({ absPath: full, relPath: rel });
+      if (e.isDirectory()) { if (!isExcludedDirAt(ancestors, e.name) && !isAuditNonProdDir(ancestors, e.name)) walk(full, [...ancestors, e.name]); continue; }
+      if ((e.isFile() || e.isSymbolicLink()) && isObservabilityConfig(rel)) entries.push({ absPath: full, relPath: rel });
     }
   })(rootReal, []);
   return { ok: true, rootReal, entries, notChecked };
@@ -221,6 +265,8 @@ function auditObservabilityPosture(opts = {}) {
     const lower = item.relPath.toLowerCase();
     let count = 0;
     if (lower.endsWith('.ini')) count = auditGrafanaIni(read.content, item.relPath, findings);
+    else if (isJournaldConfPath(item.relPath)) count = auditJournaldConf(read.content, item.relPath, findings);
+    else if (isAuditdRulesPath(item.relPath)) count = auditAuditdRules(read.content, item.relPath, findings);
     else if (lower.endsWith('.json')) {
       try { count = auditNodeTree(jsonToNode(JSON.parse(read.content), 1), item.relPath, allowHosts, findings); }
       catch (err) { notChecked.push({ path: item.relPath, code: 'PARSE_ERROR', reason: `Invalid JSON: ${err.message}` }); continue; }

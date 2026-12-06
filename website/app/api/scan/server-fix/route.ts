@@ -25,16 +25,13 @@ import https from "https";
 
 // Resolved through engine-models so GATETEST_CHEAP_MODEL reaches this
 // route — it was an inline literal, invisible to the override (KI #78).
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { CHEAP_MODEL } = require("@/app/lib/engine-models") as { CHEAP_MODEL: string };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { endpoint: () => { hostname: string; port: number }; apiPath: (r?: string) => string; apiVersion: () => string };
 
 // Usage Doctrine Meter 3 (CLAUDE.md, Craig 2026-09-16) — the Forensic branch
 // below runs on OUR Anthropic key with no per-request payment (Quick/Full
 // use free templates and never call Claude). One daily ceiling shared by
 // every automatic caller; see website/app/lib/server-spend-guard.js.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { checkServerSpend, recordServerSpend } = require("@/app/lib/server-spend-guard") as {
   checkServerSpend: (opts: { sql?: unknown; now?: Date }) => Promise<{ allowed: boolean; spentMicros: number; ceilingMicros: number | null; reason: string }>;
   recordServerSpend: (opts: { sql?: unknown; route: string; model: string; inputTokens: number; outputTokens: number; now?: Date; isCustomerKey?: boolean }) => Promise<{ recorded: boolean; reason?: string }>;
@@ -42,7 +39,6 @@ const { checkServerSpend, recordServerSpend } = require("@/app/lib/server-spend-
 
 // Phase 3.5 — executive summary composer. Synthesises diagnoses +
 // chains + scan stats into a single CTO-readable report.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { composeExecutiveSummary, renderExecutiveSummary } = require("@/app/lib/executive-summary") as {
   composeExecutiveSummary: (opts: {
     scanStats?: { modulesPassed?: number; modulesTotal?: number; errors?: number; warnings?: number; checksPerformed?: number; durationMs?: number };
@@ -68,7 +64,6 @@ const { composeExecutiveSummary, renderExecutiveSummary } = require("@/app/lib/e
 // Phase 3.2 — cross-finding correlator. Identifies attack chains
 // across the full findings set — combinations that are materially
 // worse than the worst individual finding.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { correlateFindings, renderCorrelationReport } = require("@/app/lib/cross-finding-correlator") as {
   correlateFindings: (opts: {
     findings: Array<{ detail: string; module?: string; severity?: string }>;
@@ -92,7 +87,6 @@ const { correlateFindings, renderCorrelationReport } = require("@/app/lib/cross-
 // Phase 3.1 — Nuclear diagnoser. Replaces the category-matched
 // shell-command templates below with real Claude-driven diagnosis
 // when the caller is on the $399 Forensic tier.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { diagnoseFindings, renderDiagnosesReport } = require("@/app/lib/nuclear-diagnoser") as {
   diagnoseFindings: (opts: {
     findings: Array<{ detail: string; module?: string; severity?: string }>;
@@ -611,5 +605,6 @@ sudo systemctl enable certbot.timer`,
     categories: Object.keys(allFixes).length,
     totalFixes: Object.values(allFixes).reduce((s, f) => s + f.length, 0),
     fixes: allFixes,
+    ...(forensicAllowed ? { notChecked: "AI diagnosis was not run: no server AI key. These are the standard fixes." } : {}),
   });
 }

@@ -5,7 +5,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { isExcludedDirAt } = require('./walk-excludes');
+const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
 const { parseTerraformAst, getAttrValue } = require('./ast-hcl');
 const { evalHclExpr } = require('./ast-hcl-lexer');
 const { canonicalJson } = require('./report-provenance');
@@ -162,16 +162,29 @@ function auditJsonBucket(cfg, relPath, name, findings, counts) {
   if ([cfg.objectLock, cfg.object_lock, cfg.objectLockEnabled, cfg.objectLock && cfg.objectLock.enabled].includes(false)) addFinding(findings, RULES.resilience, relPath, 1, res, 'Bucket object lock is disabled.');
 }
 
+const STORAGE_CFG_KEYS = new Set([
+  'acl', 'publicAccessBlock', 'block_public_acls', 'blockPublicAcls', 'block_public_policy', 'blockPublicPolicy',
+  'member', 'members', 'allow_nested_items_to_be_public', 'allowBlobPublicAccess', 'public_access_type', 'publicAccessType',
+  'anonymous', 'accessPolicy', 'policy', 'bucketPolicy', 'encryption', 'encryption_enabled', 'encryptionEnabled',
+  'server_side_encryption', 'serverSideEncryption', 'sse_algorithm', 'sseAlgorithm', 'kms', 'kmsEnabled',
+  'enable_https_traffic_only', 'https_traffic_only_enabled', 'enforceHttps', 'enforce_https', 'requireSecureTransport', 'require_secure_transport',
+  'min_tls_version', 'minTlsVersion', 'versioning', 'logging', 'objectLock', 'object_lock', 'objectLockEnabled',
+  'bucket', 'accountName', 'google_storage_bucket', 'azurerm_storage_account',
+]);
+const isStorageConfigObject = (obj) => Boolean(obj && typeof obj === 'object' && !Array.isArray(obj) && Object.keys(obj).some((k) => STORAGE_CFG_KEYS.has(k)));
+
 function auditJsonStorage(content, relPath, findings, counts) {
   let parsed;
   try { parsed = JSON.parse(content); } catch (err) { return { ok: false, reason: `invalid-json: ${err.message}` }; }
   if (!parsed || typeof parsed !== 'object') return { ok: false, reason: 'invalid-json-root' };
   const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.buckets) ? parsed.buckets : (Array.isArray(parsed.storageAccounts) ? parsed.storageAccounts : null));
   if (list) {
-    if (list.length === 0) return { ok: true, matched: false };
-    list.forEach((item, idx) => auditJsonBucket(item, relPath, `${path.basename(relPath)}[${idx}]`, findings, counts));
+    const valid = list.filter(isStorageConfigObject);
+    if (valid.length === 0) return { ok: true, matched: false };
+    valid.forEach((item, idx) => auditJsonBucket(item, relPath, `${path.basename(relPath)}[${idx}]`, findings, counts));
     return { ok: true, matched: true };
   }
+  if (!isStorageConfigObject(parsed)) return { ok: true, matched: false };
   auditJsonBucket(parsed, relPath, path.basename(relPath), findings, counts);
   return { ok: true, matched: true };
 }
@@ -227,7 +240,7 @@ function auditObjectStoragePosture(targetPath, opts = {}) {
         const rel = ancestors.length > 0 ? `${ancestors.join('/')}/${e.name}` : e.name;
         if (e.isSymbolicLink()) { notChecked.push({ file: rel, reason: 'symlink-refused' }); continue; }
         if (e.isDirectory()) {
-          if (isExcludedDirAt(ancestors, e.name)) continue;
+          if (isExcludedDirAt(ancestors, e.name) || isAuditNonProdDir(ancestors, e.name)) continue;
           let realSub;
           try { realSub = fs.realpathSync(full); } catch (err) { notChecked.push({ file: rel, reason: (err && err.code) || 'realpath-error' }); continue; }
           if (!isInsideRoot(canonicalTarget, realSub)) { notChecked.push({ file: rel, reason: 'realpath-escape' }); continue; }

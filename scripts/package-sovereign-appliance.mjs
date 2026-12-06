@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  cmpCodepoints, collectOptionalFiles, collectTreeFiles, isContained, readFileNoFollow, resolveSourceDir, taggedError, toPosix,
+  cmpCodepoints, collectOptionalFiles, collectTreeFiles, isContained, readFileNoFollow, resolveSourceDir, taggedError, toPosix, writeFileNoFollow,
 } from './lib/appliance-source-fs.mjs';
 import {
   APPLIANCE_PREDICATE_TYPE, capabilitiesDigest, safeHexEqual, sha256Hex, signManifestEnvelope, verifyManifestEnvelope,
@@ -27,6 +27,7 @@ export const APPLIANCE_VERSION = '3.0.0';
 export { APPLIANCE_PREDICATE_TYPE };
 
 const STATIC_FILES = Object.freeze(['package.json', 'bin/gatetest-sovereign.js', 'benchmarks/sovereign-suite-benchmark.mjs']);
+const RULE_STANDING_LEDGER = 'website/app/data/rule-standing.json';
 const CLI_FILE_RE = /^gatetest-.+\.js$/;
 const EXCLUDED_NON_AIRGAP_CLIS = new Set(['bin/gatetest-baseline.js', 'bin/gatetest-overview.js', 'bin/gatetest-promote.js', 'bin/gatetest-replay.js', 'bin/gatetest-sweep.js']);
 const UNBUNDLED_DEP_RE = /(?:require\(\s*['"]\.\.\/(?:lib\/|src\/(?!core\/))|path\.(?:join|resolve)\([^)]*['"](?:lib|scripts)['"])/;
@@ -131,6 +132,40 @@ function collectVendoredParsers(sourceReal, engineBundled) {
   return { entries, packages };
 }
 
+function collectRuleStandingLedger(sourceReal, standingBundled) {
+  if (!standingBundled) return [];
+  const abs = path.join(sourceReal, ...RULE_STANDING_LEDGER.split('/'));
+  let read;
+  try { read = readFileNoFollow(abs, sourceReal); } catch (err) {
+    if (err && err.code === 'ENOENT') throw taggedError(`Required rule-standing ledger "${RULE_STANDING_LEDGER}" is missing in ${sourceReal}`, { exitCode: 2 });
+    throw err;
+  }
+  let ledger;
+  try { ledger = JSON.parse(read.buf.toString('utf8')); } catch (err) {
+    throw taggedError(`Invalid JSON in ${RULE_STANDING_LEDGER}: ${err.message}`, { exitCode: 1 });
+  }
+  if (!ledger || typeof ledger !== 'object' || !Array.isArray(ledger.rules)) {
+    throw taggedError(`Invalid rule-standing ledger "${RULE_STANDING_LEDGER}": expected JSON object with rules[]`, { exitCode: 1 });
+  }
+  return [RULE_STANDING_LEDGER];
+}
+
+function prepareOutputDir(rawOutDir) {
+  const outAbs = path.resolve(rawOutDir);
+  try {
+    const pre = fs.lstatSync(outAbs);
+    if (pre.isSymbolicLink()) throw taggedError(`Output directory cannot be a symlink: ${outAbs}`, { exitCode: 1 });
+    if (!pre.isDirectory()) throw taggedError(`Output path is not a directory: ${outAbs}`, { exitCode: 1 });
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') throw err;
+  }
+  fs.mkdirSync(outAbs, { recursive: true });
+  const post = fs.lstatSync(outAbs);
+  if (post.isSymbolicLink()) throw taggedError(`Output directory cannot be a symlink: ${outAbs}`, { exitCode: 1 });
+  if (!post.isDirectory()) throw taggedError(`Output path is not a directory: ${outAbs}`, { exitCode: 1 });
+  return fs.realpathSync(outAbs);
+}
+
 export function packageSovereignAppliance(options = {}) {
   if (!options.outDir || typeof options.outDir !== 'string') throw taggedError('--out-dir <dir> is required', { exitCode: 2 });
   const sourceAbs = path.resolve(options.sourceDir || REPO_ROOT);
@@ -147,12 +182,10 @@ export function packageSovereignAppliance(options = {}) {
     ...collectCommercialPacks(sourceReal),
     ...collectTreeFiles(sourceReal, 'integrations/ci', null, false),
   ]);
+  for (const rel of collectRuleStandingLedger(sourceReal, relSet.has('src/core/rule-standing.js'))) relSet.add(rel);
   const vendored = collectVendoredParsers(sourceReal, relSet.has('src/core/parse-index.js'));
   for (const rel of vendored.entries.keys()) relSet.add(rel);
-  const outAbs = path.resolve(options.outDir);
-  fs.mkdirSync(outAbs, { recursive: true });
-  if (fs.lstatSync(outAbs).isSymbolicLink()) throw taggedError(`Output directory cannot be a symlink: ${outAbs}`, { exitCode: 1 });
-  const outReal = fs.realpathSync(outAbs);
+  const outReal = prepareOutputDir(options.outDir);
 
   const files = [];
   let byteSum = 0;
@@ -163,7 +196,7 @@ export function packageSovereignAppliance(options = {}) {
     const destFull = path.join(outReal, ...rel.split('/'));
     fs.mkdirSync(path.dirname(destFull), { recursive: true });
     if (!isContained(outReal, fs.realpathSync(path.dirname(destFull)))) throw taggedError(`Destination escapes output dir: ${rel}`, { exitCode: 1 });
-    fs.writeFileSync(destFull, buf, { mode: (mode & 0o111) ? 0o755 : 0o644 });
+    writeFileNoFollow(destFull, buf, (mode & 0o111) ? 0o755 : 0o644);
     if (rel === 'package.json') pkgVersion = String(JSON.parse(buf.toString('utf8')).version || '0.0.0');
     byteSum += buf.length;
     files.push({ path: rel, sha256: sha256Hex(buf), bytes: buf.length });
@@ -171,7 +204,7 @@ export function packageSovereignAppliance(options = {}) {
 
   const sumsBuf = Buffer.from(`${files.map((f) => `${f.sha256}  ${f.path}`).join('\n')}\n`, 'utf8');
   const sumsPath = path.join(outReal, 'SHA256SUMS');
-  fs.writeFileSync(sumsPath, sumsBuf, { mode: 0o644 });
+  writeFileNoFollow(sumsPath, sumsBuf, 0o644);
   const sha256sumsDigest = sha256Hex(sumsBuf);
   const applianceCapabilities = summarizeApplianceCapabilities(files);
   const manifest = {
@@ -186,7 +219,7 @@ export function packageSovereignAppliance(options = {}) {
   };
   const manifestBuf = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
   const manifestPath = path.join(outReal, 'release-manifest.json');
-  fs.writeFileSync(manifestPath, manifestBuf, { mode: 0o644 });
+  writeFileNoFollow(manifestPath, manifestBuf, 0o644);
   const manifestSha256 = sha256Hex(manifestBuf);
 
   const privPem = options.privateKeyPem || (options.keyPath ? readFileNoFollow(path.resolve(options.keyPath), null).buf.toString('utf8') : null);
@@ -196,7 +229,7 @@ export function packageSovereignAppliance(options = {}) {
   if (privPem) {
     const sigOut = signManifestEnvelope(manifest, manifestSha256, sha256sumsDigest, privPem);
     dssePath = path.join(outReal, 'release-manifest.dsse.json');
-    fs.writeFileSync(dssePath, `${JSON.stringify(sigOut.envelope, null, 2)}\n`, { mode: 0o644 });
+    writeFileNoFollow(dssePath, `${JSON.stringify(sigOut.envelope, null, 2)}\n`, 0o644);
     signed = true;
     keyId = sigOut.keyId;
   }
@@ -341,7 +374,26 @@ export function inspectSovereignApplianceBundle(options = {}) {
       }
     }
   }
-  return { ...verified, smokeChecks: { executablesVerified: true, packsVerified: true, verifiedBinaryCount: caps.includedBinaries.length, verifiedCliCount: caps.cliCount, verifiedPackCount: caps.packCount } };
+  let ruleStandingVerified = false;
+  let hasRuleStanding = false;
+  try { readFileNoFollow(path.join(bundleRoot, 'src', 'core', 'rule-standing.js'), bundleRoot); hasRuleStanding = true; } catch (err) {
+    if (!err || err.code !== 'ENOENT') return { ok: false, status: 'BLOCKED', exitCode: 1, reason: `Bundled rule-standing module unreadable: ${err.message}` };
+  }
+  if (hasRuleStanding) {
+    let ledgerRead;
+    try { ledgerRead = readFileNoFollow(path.join(bundleRoot, ...RULE_STANDING_LEDGER.split('/')), bundleRoot); } catch (err) {
+      return { ok: false, status: 'BLOCKED', exitCode: 1, reason: `Bundled rule-standing ledger missing or unreadable (${RULE_STANDING_LEDGER}): ${err.message}` };
+    }
+    let ledger;
+    try { ledger = JSON.parse(ledgerRead.buf.toString('utf8')); } catch (err) {
+      return { ok: false, status: 'BLOCKED', exitCode: 1, reason: `Bundled rule-standing ledger invalid JSON (${RULE_STANDING_LEDGER}): ${err.message}` };
+    }
+    if (!ledger || typeof ledger !== 'object' || !Array.isArray(ledger.rules)) {
+      return { ok: false, status: 'BLOCKED', exitCode: 1, reason: `Bundled rule-standing ledger missing rules[] (${RULE_STANDING_LEDGER})` };
+    }
+    ruleStandingVerified = true;
+  }
+  return { ...verified, smokeChecks: { executablesVerified: true, packsVerified: true, ruleStandingVerified, verifiedBinaryCount: caps.includedBinaries.length, verifiedCliCount: caps.cliCount, verifiedPackCount: caps.packCount } };
 }
 
 function parseCliArgs(argv) {
@@ -383,4 +435,15 @@ function runCli(argv) {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = runCli(process.argv.slice(2));
+function isDirectEntry(argv1, metaUrl) {
+  if (!argv1) return false;
+  const selfPath = fileURLToPath(metaUrl);
+  if (path.resolve(argv1) === selfPath) return true;
+  try {
+    return fs.realpathSync(argv1) === fs.realpathSync(selfPath);
+  } catch { // error-ok: argv1 may not resolve to an existing file on disk
+    return false;
+  }
+}
+
+if (isDirectEntry(process.argv[1], import.meta.url)) process.exitCode = runCli(process.argv.slice(2));

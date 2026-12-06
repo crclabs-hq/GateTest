@@ -4,9 +4,11 @@
  * One home for the live-module tests (not-checked-live-server, not-checked-live-table).
  */
 
+const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { launchBrowser: launchOwnedBrowser } = require('../../src/core/browser-launcher');
+const { useProcessTempDir } = require('./tmp-dir');
 
 const page = (title, extra = '') => `<!doctype html><html><head><title>${title}</title></head><body><h1>${title}</h1><p>hello world, this is a page.</p>${extra}</body></html>`;
 const html = { 'content-type': 'text/html' };
@@ -43,8 +45,23 @@ async function refusedUrl() {
   return url;
 }
 
-/** { playwright, browser } or { skipReason }. Playwright lives in website/node_modules. */
+let processTempDir = null;
+
+/**
+ * { playwright, browser } or { skipReason }. Playwright lives in website/node_modules.
+ *
+ * Playwright's Node driver (BrowserType._prepareToLaunch) creates
+ * `playwright-artifacts-*` and `playwright_chromiumdev_profile-*` in THIS
+ * process's `os.tmpdir()` before checking whether Chromium exists or spawning
+ * it (so `browser-launcher.js`'s child-process `env.TMPDIR` cannot intercept
+ * them). Pointing `os.tmpdir()` at an owned dir via `useProcessTempDir()`
+ * ensures those dirs are always swept on process exit — including on
+ * missing-binary, launch-error, and timeout paths (#32129).
+ */
 async function launchBrowser() {
+  if (!processTempDir || !fs.existsSync(processTempDir)) {
+    processTempDir = useProcessTempDir('gt-live-pw-');
+  }
   try {
     const playwright = require(require.resolve('playwright', { paths: [path.join(__dirname, '..', '..', 'website'), __dirname] }));
     const browser = await launchOwnedBrowser(playwright.chromium, { headless: true, timeout: 15000 });

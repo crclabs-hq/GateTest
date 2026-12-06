@@ -45,6 +45,23 @@ describe('launchBrowser', () => {
     assert.deepEqual(fs.readdirSync(parent), [], 'the private dir and the scratch in it are gone');
   });
 
+  test("Playwright's own temp dirs go into the private dir and are gone when the launch fails; any other mkdtemp is untouched", async () => {
+    const parent = parentOf(); const elsewhere = parentOf(); const seen = [];
+    const engine = {
+      async launch() {
+        await new Promise((r) => setImmediate(r));
+        for (const name of ['playwright-artifacts-', 'playwright_chromiumdev_profile-', 'gt-other-']) seen.push(await fs.promises.mkdtemp(path.join(elsewhere, name)));
+        throw new Error("Executable doesn't exist"); // as Playwright does: both dirs made, then nothing to run
+      },
+    };
+    const outside = fs.promises.mkdtemp(path.join(elsewhere, 'playwright-artifacts-'));
+    await assert.rejects(launchBrowser(engine, {}, { tmpParent: parent }), /doesn't exist/);
+    assert.ok(seen[0].startsWith(parent) && seen[1].startsWith(parent), seen.join(' '));
+    assert.deepEqual(fs.readdirSync(parent), [], 'both went with the private dir');
+    assert.deepEqual(fs.readdirSync(elsewhere).sort(), [path.basename(await outside), path.basename(seen[2])].sort(), 'control: a mkdtemp that is not this launch\'s stays where it was asked');
+    await fs.promises.rm(await fs.promises.mkdtemp(path.join(elsewhere, 'playwright-artifacts-')), { recursive: true });
+  });
+
   test('control: caller env is kept, headless option passes through', async () => {
     const eng = fakeEngine(); const parent = parentOf();
     const b = await launchBrowser(eng, { headless: true, env: { FOO: 'bar' } }, { tmpParent: parent });
@@ -73,6 +90,28 @@ describe('launchBrowser', () => {
     await assert.rejects(launchBrowser(eng, {}, { tmpParent: parent }), /no binary/);
     assert.deepEqual(fs.readdirSync(parent), []);
   });
+
+  // Real Chromium, 2026-11-30: a timed-out launch rejected, its dir was removed, and Playwright's late profile creation made it again.
+  for (const [how, options, failAfterMs] of [['fails', {}, () => 0], ['is abandoned and then fails', { timeout: 10 }, (graceMs) => graceMs + 100]]) {
+    test(`a launch that ${how}, whose dir then comes back: tracked for the exit sweep, and removed again after the grace without one`, async () => {
+      const launchAndRecreate = async (graceMs) => {
+        const parent = parentOf(); let dir;
+        const engine = { async launch(o) { dir = o.env.TMPDIR; await new Promise((r) => setTimeout(r, failAfterMs(graceMs))); throw new Error('Timeout 60ms exceeded'); } };
+        await assert.rejects(launchBrowser(engine, options, { tmpParent: parent, graceMs }));
+        for (let i = 0; i < 200 && fs.existsSync(dir); i++) await new Promise((r) => setTimeout(r, 5));
+        assert.ok(!fs.existsSync(dir), 'removed at once');
+        fs.mkdirSync(path.join(dir, 'late-profile'), { recursive: true });
+        return dir;
+      };
+      const swept = await launchAndRecreate(600);
+      assert.ok(pendingDirs().includes(swept), 'still tracked');
+      sweepPending();
+      assert.ok(!fs.existsSync(swept));
+      const dir = await launchAndRecreate(50);
+      await new Promise((r) => setTimeout(r, 300));
+      assert.deepEqual([fs.existsSync(dir), pendingDirs().includes(dir)], [false, false]);
+    });
+  }
 
   test('an abandoned launch (deadline passed) is closed when it eventually resolves, and its dir removed', async () => {
     const eng = fakeEngine({ launchDelayMs: 150 }); const parent = parentOf();

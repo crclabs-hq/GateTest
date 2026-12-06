@@ -81,6 +81,7 @@ const { normalizeFindings } = require('../src/core/finding-registry.js');
 const { countFixable } = require('../src/core/fixable.js');
 const { formatCompact } = require('../src/reporters/compact-reporter.js');
 const { aiFix } = require('../src/core/ai-fix-engine.js');
+const { ANTI_INJECTION_PREAMBLE, scanOutputForLeaks, guardMcpFixArgs } = require('../src/core/fix-guard.js');
 const { MemoryStore } = require('../src/core/memory.js');
 const { computeSmartSuite } = require('../src/core/smart-suite-selector.js');
 const { apiBaseUrl, siteUrl } = require('../src/core/site-url.js');
@@ -470,10 +471,8 @@ const TOOLS = [
           type: 'string',
           description: 'The module name that produced the finding (e.g. "secrets")',
         },
-        line: {
-          type: 'number',
-          description: 'Optional line number the finding points to — enables surgical mode',
-        },
+        line: { type: 'number', description: 'Optional line number the finding points to — enables surgical mode' },
+        projectPath: { type: 'string', description: 'Optional project root directory; target file must resolve inside it' },
         model: {
           type: 'string',
           enum: MODEL_ENUM,
@@ -1314,66 +1313,46 @@ async function callClaude(prompt, { maxTokens = 4096, model = CHEAP_MODEL } = {}
         'anthropic-version': anthropicVersion(),
         'x-api-key': apiKey,
       },
-      body: JSON.stringify({ model, max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }] }),
+      body: JSON.stringify({ model, max_tokens: maxTokens, system: ANTI_INJECTION_PREAMBLE, messages: [{ role: 'user', content: prompt }] }),
       signal: controller.signal,
     });
     const text = await res.text();
     let data;
     try { data = JSON.parse(text); } catch { data = { raw: text }; }
-    if (res.status !== 200) {
-      throw new Error(`AI provider API error ${res.status}: ${JSON.stringify(data).slice(0, 200)}`);
-    }
-    return data?.content?.[0]?.text || '';
-  } finally {
-    clearTimeout(timer);
-  }
+    if (res.status !== 200) throw new Error(`AI provider API error ${res.status}: ${JSON.stringify(data).slice(0, 200)}`);
+    const out = data?.content?.[0]?.text || '';
+    const sc = scanOutputForLeaks(out);
+    if (!sc.safe) throw new Error(`output blocked by security screen: credential leak detected (${sc.leaks.filter((l) => l.severity === 'critical').map((l) => l.id).join(', ')})`);
+    return out;
+  } finally { clearTimeout(timer); }
 }
 
-async function handleFixIssue(args) {
+async function handleFixIssue(args, deps = {}) {
   const { file, issue, module: moduleName, line } = args || {};
-  if (!file || !issue) {
-    return { content: [{ type: 'text', text: 'Error: file and issue are both required' }], isError: true };
-  }
-  // Validate the model BEFORE the key check so a bad name errors keyless.
+  if (!file || !issue) return { content: [{ type: 'text', text: 'Error: file and issue are both required' }], isError: true };
   const requested = resolveRequestedModel(args);
   if (requested.errorResult) return requested.errorResult;
-  if (!process.env.ANTHROPIC_API_KEY) {
-    return {
-      content: [{
-        type: 'text',
-        text:
-          'fix_issue requires ANTHROPIC_API_KEY in the environment. Set it and retry — ' +
-          'this tool calls the AI provider directly to generate the fix.',
-      }],
-      isError: true,
-    };
+  const containment = guardMcpFixArgs(args, lastScanResult);
+  if (!containment.ok) return containment.errorResult;
+  const apiKey = deps.apiKey !== undefined ? deps.apiKey : process.env.ANTHROPIC_API_KEY;
+  if (!apiKey) {
+    return { content: [{ type: 'text', text: 'fix_issue requires ANTHROPIC_API_KEY in the environment. Set it and retry — this tool calls the AI provider directly to generate the fix.' }], isError: true };
   }
   try {
-    // aiFix reads the file itself; returns { fixed: bool, description, filesChanged }.
-    // When fixed === true the file on disk has been rewritten in place.
     const result = await aiFix({
-      filePath: file,
-      issueTitle: moduleName || 'finding',
-      issueMessage: issue,
-      lineNumber: typeof line === 'number' ? line : undefined,
-      model: requested.model,
+      filePath: containment.canonicalPath, projectRoot: containment.canonicalRoot,
+      issueTitle: moduleName || 'finding', issueMessage: issue,
+      lineNumber: typeof line === 'number' ? line : undefined, model: requested.model, apiKey,
+      ...(deps._callAnthropic ? { _callAnthropic: deps._callAnthropic } : {}),
     });
-    if (!result || result.fixed !== true) {
-      return {
-        content: [{ type: 'text', text: `No fix produced. ${result?.description || 'unknown reason'}` }],
-        isError: true,
-      };
-    }
+    if (!result || result.fixed !== true) return { content: [{ type: 'text', text: `No fix produced. ${result?.description || 'unknown reason'}` }], isError: true };
+    const safeDesc = scanOutputForLeaks(result.description || '').safe ? result.description : 'Fix applied (details withheld by security screen)';
     return {
       content: [{
         type: 'text',
-        text:
-          `## Fix applied to \`${file}\`\n\n` +
-          `**Issue:** ${issue}\n` +
-          (result.description ? `\n**What changed:** ${result.description}\n` : '') +
-          (Array.isArray(result.filesChanged) && result.filesChanged.length
-            ? `\n**Files written:** ${result.filesChanged.map((f) => `\`${f}\``).join(', ')}\n`
-            : ''),
+        text: `## Fix applied to \`${file}\`\n\n**Issue:** ${issue}\n` +
+          (safeDesc ? `\n**What changed:** ${safeDesc}\n` : '') +
+          (Array.isArray(result.filesChanged) && result.filesChanged.length ? `\n**Files written:** ${result.filesChanged.map((f) => `\`${f}\``).join(', ')}\n` : ''),
       }],
     };
   } catch (err) {
@@ -1406,48 +1385,26 @@ async function handleComposePr(args) {
   }
 }
 
-async function handleExplainFinding(args) {
+async function handleExplainFinding(args, deps = {}) {
   const { finding, hostname, scanContext } = args || {};
-  if (!finding || typeof finding !== 'object') {
-    return { content: [{ type: 'text', text: 'Error: finding must be an object with at least { detail, module, severity }' }], isError: true };
-  }
-  // Validate the model BEFORE the key check so a bad name errors keyless.
+  if (!finding || typeof finding !== 'object') return { content: [{ type: 'text', text: 'Error: finding must be an object with at least { detail, module, severity }' }], isError: true };
   const requested = resolveRequestedModel(args);
   if (requested.errorResult) return requested.errorResult;
-  if (!process.env.ANTHROPIC_API_KEY) {
-    return {
-      content: [{
-        type: 'text',
-        text:
-          'explain_finding requires ANTHROPIC_API_KEY in the environment. Set it and retry — ' +
-          'this tool calls the AI provider directly for Nuclear-tier diagnosis.',
-      }],
-      isError: true,
-    };
+  const apiKey = deps.apiKey !== undefined ? deps.apiKey : process.env.ANTHROPIC_API_KEY;
+  if (!apiKey) {
+    return { content: [{ type: 'text', text: 'explain_finding requires ANTHROPIC_API_KEY in the environment. Set it and retry — this tool calls the AI provider directly for Nuclear-tier diagnosis.' }], isError: true };
   }
+  const askModel = deps._callClaude || callClaude;
   try {
     const result = await diagnoseFinding({
-      finding,
-      hostname: hostname || 'your-domain.com',
-      scanContext: scanContext || {},
-      askClaudeForDiagnosis: (p) => callClaude(p, { maxTokens: 1024, model: requested.model }),
+      finding, hostname: hostname || 'your-domain.com', scanContext: scanContext || {},
+      askClaudeForDiagnosis: (p) => askModel(p, { maxTokens: 1024, model: requested.model }),
     });
-    if (!result.ok) {
-      return { content: [{ type: 'text', text: `Diagnosis skipped: ${result.reason}` }], isError: true };
-    }
+    if (!result.ok) return { content: [{ type: 'text', text: `Diagnosis skipped: ${result.reason}` }], isError: true };
     const d = result.diagnosis;
-    return {
-      content: [{
-        type: 'text',
-        text:
-          `## Diagnosis\n\n` +
-          `**Module:** ${finding.module || 'unknown'}  |  **Severity:** ${finding.severity || 'unknown'}\n\n` +
-          `### Explanation\n${d.explanation || '(none)'}\n\n` +
-          `### Root cause\n${d.rootCause || '(none)'}\n\n` +
-          `### Recommendation\n${d.recommendation || '(none)'}\n\n` +
-          (d.platformNotes ? `### Platform notes\n${d.platformNotes}\n` : ''),
-      }],
-    };
+    const text = `## Diagnosis\n\n**Module:** ${finding.module || 'unknown'}  |  **Severity:** ${finding.severity || 'unknown'}\n\n### Explanation\n${d.explanation || '(none)'}\n\n### Root cause\n${d.rootCause || '(none)'}\n\n### Recommendation\n${d.recommendation || '(none)'}\n\n${d.platformNotes ? `### Platform notes\n${d.platformNotes}\n` : ''}`;
+    if (!scanOutputForLeaks(text).safe) return { content: [{ type: 'text', text: 'Diagnosis skipped: output blocked by security screen' }], isError: true };
+    return { content: [{ type: 'text', text }] };
   } catch (err) {
     return { content: [{ type: 'text', text: `explain_finding failed: ${err && err.message ? err.message : String(err)}` }], isError: true };
   }
@@ -1606,9 +1563,9 @@ async function handleScanUrl(args) {
     }
     lastScanResult = { source: 'scan_url', url, data, at: new Date().toISOString() };
     const uninspected = data.contentCoverage && data.contentCoverage.inspected === false;
-    const scoreLine = uninspected
-      ? `**Health score:** ${data.healthScore?.score ?? '?'}/100 (${data.healthScore?.grade ?? '?'}) — CAPPED: page content was NOT inspected, so this is not a verdict on the page itself`
-      : `**Health score:** ${data.healthScore?.score ?? '?'}/100 (${data.healthScore?.grade ?? '?'})`;
+    const healthLine = `**Health score:** ${data.healthScore?.grade ? `${data.healthScore.score}/100 (${data.healthScore.grade})` : 'not checked'}`;
+    const capped = uninspected && data.healthScore?.grade;
+    const scoreLine = healthLine + (capped ? ' — CAPPED: page content was NOT inspected, so this is not a verdict on the page itself' : '');
     const gradeLine = data.siteGrade
       ? `\n**Website grade:** ${data.siteGrade.grade ?? 'not graded'} — ${data.siteGrade.summary || ''}`
       : '';
@@ -2874,9 +2831,7 @@ export {
   TOOLS,
   isBrowserSkipCheck,
   ARTIFACT_POLICY,
-  handleScanLocal,
-  handleRunModule,
-  handleVerifyFix,
+  handleScanLocal, handleRunModule, handleFixIssue, handleExplainFinding, handleVerifyFix,
   handleCaptureScreenshot,
   handleGetVisualDiff,
   handleRunLiveChecks,

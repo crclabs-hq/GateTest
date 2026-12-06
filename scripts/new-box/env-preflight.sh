@@ -69,8 +69,8 @@ if [ -n "$url" ]; then
   # Host only: strip the scheme and any user:password@ before looking at it.
   hostpart="${url#*://}"; hostpart="${hostpart##*@}"; dbhost="${hostpart%%[:/]*}"
   case "$dbhost" in
-    127.0.0.1|localhost) echo "ok    DATABASE_URL points at this box (loopback)" ;;
-    "") case "$url" in *host=%2F*|*host=/*) echo "ok    DATABASE_URL points at this box (unix socket, peer auth)" ;; *) echo "note  DATABASE_URL is not loopback: this box is using an external database (the documented rollback), not its own" ;; esac ;;
+    127.0.0.1|localhost) case "$url" in *host=%2F*|*host=/*) echo "ok    DATABASE_URL points at this box (unix socket, peer auth)" ;; *) echo "ok    DATABASE_URL points at this box (loopback)" ;; esac ;;
+    "") echo "FAIL  DATABASE_URL has an empty host (postgresql://role@/db): Node's URL parser rejects it (ERR_INVALID_URL) and the migrate step exits 19. Rewrite it to postgresql://role@localhost/db?host=%2Fvar%2Frun%2Fpostgresql (bootstrap.sh does this on re-run)"; FAIL=1 ;;
     *) echo "note  DATABASE_URL is not loopback: this box is using an external database (the documented rollback), not its own" ;;
   esac
 fi

@@ -8,7 +8,7 @@ import { failingModules, formatMs, moduleTally, type VerdictKind } from "@/app/c
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 import type { ScanCut } from "@/app/lib/scan-outcome";
 import { notCheckedNotices } from "@/app/lib/scan-not-checked";
-import { customerCrash, customerDetail, customerReason } from "@/app/lib/not-checked-copy";
+import { customerCrash, customerDetail, customerNotChecked, customerReason } from "@/app/lib/not-checked-copy";
 import { moduleLabel } from "@/app/lib/module-label";
 import { TIERS } from "@/app/lib/checkout-tiers";
 import { tierScopeLine } from "@/app/lib/scan-outcome";
@@ -22,7 +22,7 @@ function rowMark(mod: ModuleResult, pending: boolean): { glyph: GlyphState; word
     if (mod.status === "passed") return { glyph: "notChecked", word: "result pending" };
     return { glyph: "queued", word: "result pending" };
   }
-  if (mod.status === "passed") return { glyph: "pass", word: "passed" };
+  if (mod.status === "passed") return mod.notChecked ? { glyph: "notChecked", word: "partly checked" } : { glyph: "pass", word: "passed" };
   if (mod.status === "failed") return { glyph: "blocking", word: `${mod.issues} issue${mod.issues === 1 ? "" : "s"}` };
   return { glyph: "notChecked", word: "not checked" };
 }
@@ -66,6 +66,7 @@ export function ModuleRows({ modules, pending = false }: { modules: ModuleResult
                     {!pending && mod.status === "skipped" && mod.skipped && (
                       <span className="rp-sub-row">{gaveResult ? customerReason(mod.skipped, mod.name) : mod.skipped}</span>
                     )}
+                    {!pending && gaveResult && mod.status !== "skipped" && typeof mod.notChecked === "string" && <span className="rp-sub-row">Not checked: {customerNotChecked(mod)}</span>}
                   </th>
                   <td><StateGlyph state={mark.glyph} label={mark.word} /></td>
                   {!pending && <td className="num">{mod.status === "skipped" ? "Not run" : mod.checks}</td>}
@@ -266,9 +267,9 @@ export function ScanHeader({ cut, isComplete, isExpired, isFailed, delayed, load
       )}
       {isComplete && !cut && notRunAll.length > 0 && (
         <ReportNote data-skipped-modules>
-          <p><strong>Not every module ran</strong></p>
+          <p><strong>Not every module finished its checks</strong></p>
           <p>
-            {notRunAll.length} module{notRunAll.length === 1 ? "" : "s"} did not run, so the result below says nothing about {notRunAll.length === 1 ? "it" : "them"}:{" "}
+            {notRunAll.length} module{notRunAll.length === 1 ? "" : "s"} did not run or did not check everything, so the result below may be missing what {notRunAll.length === 1 ? "it" : "they"} would have found:{" "}
             {notRunAll.slice(0, NOT_RUN_LISTED).join(", ")}{notRunAll.length > NOT_RUN_LISTED ? ` and ${notRunAll.length - NOT_RUN_LISTED} more` : ""}.
           </p>
         </ReportNote>

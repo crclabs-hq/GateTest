@@ -65,3 +65,99 @@ describe('a not-checked reason is customer copy', () => {
     assert.strictEqual(m.reason, '2 advisories without detail');
   });
 });
+
+// A module that could not look at PART of its job says so whatever else it found: the engine's own markers
+// (src/core/not-checked.js) carried through the real translateResult to every hosted surface.
+const { partialReasons, partialMarkers } = require('../src/core/not-checked');
+const { customerModules } = require('../website/app/lib/customer-scan-payload');
+const { computeGateVerdict } = require('../website/app/lib/gate-verdict');
+const { buildGluecronPayload: hostPayload } = require('../website/app/lib/gluecron-callback'); // retired-ok: compatibility identifiers
+
+const marker = (message, extra = {}) => ({ name: 'm:not-checked', passed: true, severity: 'info', notChecked: true, partial: true, message, ...extra });
+const CUT = 'src/a.js: SSRF data flow NOT CHECKED to completion for 2 loop/switch statement(s) (line 4, 9): the file reached the analysis work budget (20000 steps). Findings reported for this file stand.';
+const finding = (severity) => ({ name: 'ssrf:tainted-url:src/b.js:3', passed: false, severity, message: 'x', file: 'src/b.js', line: 3 });
+const COUNTS = { error: { errors: 1, status: 'failed' }, warning: { warnings: 1 }, info: { infoFindings: 1 } };
+const partialModule = (severity, markers) => engineModule('ssrf', { ...COUNTS[severity], checks: [...markers, ...(severity ? [finding(severity)] : [])] });
+const SAID = /`ssrf` \(reached its work limit before finishing\)/;
+
+describe('a partial not-checked marker is carried beside any finding', () => {
+  for (const severity of ['error', 'warning', 'info', null]) {
+    const label = severity || 'no finding';
+    const r = { ...resultOf(engineModule('syntax'), partialModule(severity, [marker(CUT)])), totalIssues: severity && severity !== 'info' ? 1 : 0 };
+    it(`${label}: the sentence, the comment, the verdict and the customer JSON all name it and its true reason`, () => {
+      assert.match(notCheckedSentence(r), SAID);
+      assert.match(comment(r), /\*\*Not checked:\*\* `ssrf` \(reached its work limit before finishing\)/);
+      assert.match(computeGateVerdict(r, 'strict').reason, SAID);
+      const [, json] = customerModules(r.modules);
+      assert.equal(json.notChecked, 'reached its work limit before finishing');
+      assert.doesNotMatch(JSON.stringify([notCheckedSentence(r), comment(r), json]), /timed out|20000/);
+    });
+    it(`${label}: the 140-character status counts it, and never says all passed`, () => {
+      assert.match(buildDescription(r, 'strict'), /1 not checked/);
+      assert.doesNotMatch(buildDescription(r, 'strict'), /^All /);
+    });
+    it(`control, ${label}: the same module with no marker says nothing is unchecked`, () => {
+      const clean = { ...resultOf(engineModule('syntax'), partialModule(severity, [])), totalIssues: r.totalIssues };
+      assert.equal(notCheckedSentence(clean), null);
+      assert.doesNotMatch(comment(clean), /\*\*Not checked:\*\*/);
+      assert.equal(customerModules(clean.modules)[1].notChecked, undefined);
+      assert.doesNotMatch(buildDescription(clean, 'strict'), /not checked/);
+    });
+  }
+
+  it('the Merjax summary of a passing scan with a warning names it', () => {
+    const r = { ...resultOf(partialModule('warning', [marker(CUT)])), totalIssues: 1, tier: 'full' };
+    const payload = hostPayload({ repository: 'o/r', sha: 'a'.repeat(40), ref: 'refs/heads/main', scanResult: r, mode: 'strict' });
+    assert.match(payload.summary, SAID);
+  });
+
+  it('through the real runner: a module that hit its work budget and still reports a warning', async () => {
+    const { GateTest } = require('../src/index');
+    const { makeTempDir } = require('./helpers/tmp-dir');
+    const gt = new GateTest(makeTempDir('gt-partial-'), { silent: true }).init();
+    gt.registry.get('ssrf').run = async (result) => {
+      result.addCheck('ssrf:not-checked:a.js', true, { severity: 'info', notChecked: true, partial: true, message: CUT });
+      result.addCheck('ssrf:tainted-url:b.js:3', false, { severity: 'warning', file: 'b.js', line: 3, message: 'x' });
+    };
+    const log = console.log; console.log = () => {}; const prev = process.exitCode;
+    let summary;
+    try { summary = await gt.runModules(['ssrf']); } finally { console.log = log; process.exitCode = prev; }
+    assert.deepEqual(summary.skippedNotChecked.map((m) => [m.module, m.kind]), [['ssrf', 'partial']]);
+    const m = translateResult(summary.results.find((r) => r.module === 'ssrf'));
+    assert.equal(m.status, 'passed');
+    assert.match(notCheckedSentence({ modules: [m] }), SAID);
+  });
+
+  it('every marker is carried, each with its own reason, once', () => {
+    const texts = [CUT, CUT.replace('src/a.js', 'src/c.js'), 'Security scan stopped at its time budget (12s of the module\'s 15s): 4 file(s) not analysed; not run at all: dependency rules in package.json.', 'PHP/WordPress AST checks incomplete (reached 2000-file PHP AST cap)'];
+    const r = resultOf(engineModule('security', { warnings: 1, checks: texts.map((t) => marker(t)) }));
+    assert.match(notCheckedSentence(r), /`security` \(reached its work limit before finishing; timed out before finishing; could not read part of its input\)/);
+    assert.match(comment(r), /`security` \(reached its work limit before finishing; timed out before finishing; could not read part of its input\)/);
+    assert.deepEqual(partialReasons([marker(CUT), marker(`NOT CHECKED: ${CUT}`)]), [CUT]);
+    const [json] = customerModules(r.modules);
+    assert.equal(customerModules([json])[0].notChecked, json.notChecked, 'mapping the mapped text changes nothing');
+  });
+
+  it("php's failed-info marker counts, in the engine's list too", () => {
+    const m = marker('PHP/WordPress AST checks incomplete (2 unreadable dir(s): a, b)', { passed: false });
+    assert.equal(partialMarkers([m]).length, 1);
+    assert.match(notCheckedSentence(resultOf(engineModule('php', { warnings: 1, checks: [m] }))), /`php` \(could not read part of its input\)/);
+  });
+
+  it('a long path cannot hide the reason, and a module that crashed keeps its crash sentence', () => {
+    const long = resultOf(partialModule('warning', [marker(CUT.replace('src/a.js', `${'d/'.repeat(120)}a.js`))]));
+    assert.match(notCheckedSentence(long), SAID);
+    const crashed = translateResult(engineModule('ssrf', { status: 'failed', error: 'boom', checks: [marker(CUT)] }));
+    assert.ok(crashed.crashed && !crashed.notChecked);
+  });
+
+  it('more markers than a stored row holds are counted, not dropped', () => {
+    const many = translateResult(engineModule('security', { warnings: 1, checks: Array.from({ length: 60 }, (_, i) => marker(`f${i}.js: the file reached the work budget`)) }));
+    assert.equal(many.notCheckedReasons.length, 51);
+    assert.match(customerModules([many])[0].notChecked, /10 more parts not checked/);
+  });
+
+  it('control: a marker that is not partial, or a real failure carrying the flags, is not one', () => {
+    assert.deepEqual(partialReasons([{ ...marker(CUT), partial: undefined }, { ...marker(CUT), passed: false, severity: 'error' }]), []);
+  });
+});

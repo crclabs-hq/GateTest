@@ -10,7 +10,7 @@
 const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
-const { isExcludedDirAt } = require('./walk-excludes');
+const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
 
 const DR_BACKUP_PREDICATE_TYPE = 'https://gatetest.io/schemas/dr-backup-verification/v1';
 const DEFAULT_MAX_DRILL_AGE_DAYS = 90, MIN_RETENTION_DAYS = 30, MAX_EVIDENCE_BYTES = 1024 * 1024, MS_PER_DAY = 86_400_000;
@@ -18,6 +18,8 @@ const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0, O_DIRECTORY = fs.constants.O_DI
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const POLICY_FILE_RE = /^(?:backup-policy|dr-policy)\.json$/i;
 const DRILL_FILE_RE = /^(?:dr-drill|restore-drill).*\.json$/i;
+const VERIFY_UNIT_RE = /verify.*\.service$/i;
+const BACKUP_UNIT_RE = /backup.*\.service$/i;
 
 const defRule = (id, name, severity, title, remediation) => Object.freeze({ id, name, severity, title, remediation });
 const RULES = Object.freeze({
@@ -94,7 +96,13 @@ function openDirNoFollow(dirPath) {
   finally { try { fs.closeSync(fd); } catch { /* error-ok: best-effort fd cleanup */ } }
 }
 
-const classifyByName = (baseName) => (POLICY_FILE_RE.test(baseName) ? 'policy' : DRILL_FILE_RE.test(baseName) ? 'drill' : null);
+const classifyByName = (baseName) => (
+  POLICY_FILE_RE.test(baseName) ? 'policy'
+    : DRILL_FILE_RE.test(baseName) ? 'drill'
+      : VERIFY_UNIT_RE.test(baseName) ? 'verify-unit'
+        : BACKUP_UNIT_RE.test(baseName) ? 'backup-unit'
+          : null
+);
 function classifyRecord(fileName, doc) {
   const byName = classifyByName(path.basename(fileName));
   if (byName) return byName;
@@ -116,7 +124,7 @@ function discoverDrEvidenceFiles(rootDir) {
       const nextAbs = path.join(absDir, d.name), nextRel = relSegs.length ? `${relSegs.join('/')}/${d.name}` : d.name, kind = classifyByName(d.name);
       if (d.isSymbolicLink()) { if (kind) entries.push({ absPath: nextAbs, relPath: nextRel, kind }); continue; }
       if (d.isDirectory()) {
-        if (isExcludedDirAt(relSegs, d.name)) continue;
+        if (isExcludedDirAt(relSegs, d.name) || isAuditNonProdDir(relSegs, d.name)) continue;
         const sub = openDirNoFollow(nextAbs);
         if (!sub.ok || !isContained(rootReal, sub.realPath)) notChecked.push({ path: nextRel, code: sub.ok ? 'PATH_ESCAPE' : sub.code, reason: sub.ok ? 'Directory escapes root' : sub.reason });
         else walk(nextAbs, [...relSegs, d.name]);
@@ -173,7 +181,7 @@ function auditDrBackupEvidence(opts = {}) {
   const explicitMaxAge = opts.maxDrillAgeDays !== undefined && opts.maxDrillAgeDays !== null;
   const maxDrillAgeDays = explicitMaxAge ? Number(opts.maxDrillAgeDays) : DEFAULT_MAX_DRILL_AGE_DAYS;
   if (!Number.isFinite(maxDrillAgeDays) || maxDrillAgeDays <= 0) throw new Error(`Invalid maxDrillAgeDays: ${opts.maxDrillAgeDays}`);
-  const artifacts = [], policies = [], drills = [], findings = [], notChecked = [], targets = [];
+  const artifacts = [], policies = [], drills = [], backupUnits = [], verifyUnits = [], findings = [], notChecked = [], targets = [];
   let rootReal = null;
   if (opts.dir) {
     const disc = discoverDrEvidenceFiles(opts.dir);
@@ -187,6 +195,13 @@ function auditDrBackupEvidence(opts = {}) {
   for (const item of targets) {
     const read = readTextSafe(item.absPath, { rootReal: item.kind && rootReal && isContained(rootReal, item.absPath) ? rootReal : null });
     if (!read.ok) { notChecked.push({ path: item.relPath, code: read.code, reason: read.reason }); continue; }
+    if (item.kind === 'backup-unit' || item.kind === 'verify-unit') {
+      const hasExec = /^\s*ExecStart\s*=\s*\S+/m.test(read.content);
+      artifacts.push({ path: item.relPath, kind: item.kind, sha256: read.sha256, bytes: read.bytes });
+      (item.kind === 'backup-unit' ? backupUnits : verifyUnits).push({ path: item.relPath, hasExec });
+      if (!hasExec) findings.push(makeFinding('rollback-honesty:unencrypted-or-unverified-backup', item.relPath, 'Backup/verify systemd unit is missing an ExecStart= command'));
+      continue;
+    }
     let doc;
     try { doc = JSON.parse(read.content); } catch (err) { notChecked.push({ path: item.relPath, code: 'INVALID_JSON', reason: `Malformed JSON: ${err.message}` }); continue; }
     if (!doc || typeof doc !== 'object' || Array.isArray(doc)) { notChecked.push({ path: item.relPath, code: 'INVALID_SCHEMA', reason: 'Evidence file must be a JSON object' }); continue; }
@@ -196,6 +211,11 @@ function auditDrBackupEvidence(opts = {}) {
     (kind === 'policy' ? policies : drills).push({ path: item.relPath, doc });
   }
   const effectiveMaxAge = evaluatePoliciesAndDrills(policies, drills, findings, { nowMs, maxDrillAgeDays, explicitMaxAge, requireDrill: opts.requireDrill !== false });
+  if (backupUnits.length > 0 && verifyUnits.length === 0 && drills.length === 0 && opts.requireDrill !== false) {
+    findings.push(makeFinding('rollback-honesty:failed-or-missing-restore-drill', backupUnits[0].path, 'Backup systemd unit has no companion restore-verify unit or restore-drill JSON receipt'));
+  } else if ((backupUnits.length > 0 || verifyUnits.length > 0) && policies.length === 0 && drills.length === 0) {
+    findings.push(makeFinding('rollback-honesty:missing-backup-immutability-lock', (backupUnits[0] || verifyUnits[0]).path, 'Backup/verify systemd units discovered, but no backup-policy.json (immutability/retention) or timestamped JSON restore-drill receipt was committed'));
+  }
   artifacts.sort((a, b) => a.path.localeCompare(b.path));
   findings.sort((a, b) => a.file.localeCompare(b.file) || a.ruleId.localeCompare(b.ruleId) || a.message.localeCompare(b.message));
   notChecked.sort((a, b) => String(a.path).localeCompare(String(b.path)));
@@ -211,7 +231,7 @@ function auditDrBackupEvidence(opts = {}) {
     schemaVersion: '1.0.0', predicateType: DR_BACKUP_PREDICATE_TYPE, evaluatedAt: nowIso, maxDrillAgeDays: effectiveMaxAge,
     target: opts.dir ? path.basename(path.resolve(opts.dir)) : (targets[0] ? targets[0].relPath : 'dr-backup-evidence'),
     verdict, reason, digest, artifacts, findings, notChecked,
-    summary: { policiesAudited: policies.length, drillsAudited: drills.length, artifactsAudited: artifacts.length, skippedCount: notChecked.length, blockingCount, advisoryCount, findingCount: findings.length },
+    summary: { policiesAudited: policies.length, drillsAudited: drills.length, backupUnitsAudited: backupUnits.length, verifyUnitsAudited: verifyUnits.length, artifactsAudited: artifacts.length, skippedCount: notChecked.length, blockingCount, advisoryCount, findingCount: findings.length },
   };
 }
 
