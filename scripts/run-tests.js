@@ -78,7 +78,6 @@ const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { parseShardSpec, selectShard } = require('./lib/test-shards');
 
 const SUMMARY_RE = /^# (tests|suites|pass|fail|cancelled|skipped|todo) (\d+)$/;
 const END_RE = /^# duration_ms /;
@@ -142,11 +141,11 @@ function parseArgs(argv) {
     else if (a === '--concurrency') opts.concurrency = Number(argv[++i]);
     else if (a === '--out') opts.out = argv[++i];
     else if (a === '--shared-tmp') opts.sharedTmp = true;
-    else if (a === '--shard') opts.shard = parseShardSpec(argv[++i]);
+    else if (a === '--shard') opts.shard = require('./lib/test-shards').parseShardSpec(argv[++i]);
     else opts.files.push(...expandGlob(a));
   }
   if (!opts.files.length) opts.files = fs.readdirSync('tests').filter((f) => f.endsWith('.test.js')).map((f) => path.join('tests', f)).sort();
-  if (opts.shard) opts.files = selectShard(opts.files, opts.shard);
+  if (opts.shard) opts.files = require('./lib/test-shards').selectShard(opts.files, opts.shard);
   return opts;
 }
 
@@ -495,4 +494,4 @@ if (require.main === module) {
   main().catch((err) => { process.stderr.write(`run-tests: ${err.message}\n`); process.exitCode = 2; });
 }
 
-module.exports = { heartbeatLine, skipsFromTap, renderSkips, timingsRecords, renderSlowest, parseShardSpec, selectShard };
+module.exports = { heartbeatLine, skipsFromTap, renderSkips, timingsRecords, renderSlowest };
