@@ -55,7 +55,6 @@ export function ComparePage({ data, children }: { data: CompareData; children?: 
     <MarketingPage
       breadcrumbs={[{ name: "Home", path: "/" }, { name: "Compare", path: "/compare" }, { name: `vs ${name}` }]}
       hero={{
-        scene: "product",
         badge: "Comparison",
         title: `GateTest and ${name}: where each one fits.`,
         lede: `${name} is ${data.what} GateTest is one gate of ${TOTAL_MODULES} checks that reports what passed, what was found and what could not be checked.`,

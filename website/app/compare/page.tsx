@@ -43,7 +43,6 @@ export default function CompareIndexPage() {
       <MarketingPage
         breadcrumbs={[{ name: "Home", path: "/" }, { name: "Compare" }]}
         hero={{
-          scene: "product",
           badge: `${COMPARISONS.length} comparisons`,
           title: "Where GateTest fits next to the tools you already run.",
           lede: `Each page says where the other tool leads, where GateTest differs, and when to run both. Every statement about another tool links to its own documentation, and where we could not read it we say so.`,
