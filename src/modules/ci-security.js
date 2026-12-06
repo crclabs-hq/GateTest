@@ -309,8 +309,8 @@ class CiSecurityModule extends BaseModule {
 
   /** Which CI host owns this file — decides the shell grammar and which rules apply. */
   static hostOf(rel) {
-    // Gluecron workflows are GitHub-Actions syntax (docs/ops/off-github.md): same parser, same rules.
-    if (/(?:^|\/)\.(?:github|gluecron)\/workflows\/[^/]+$/.test(rel)) return 'github';
+    // Merjax workflows are GitHub-Actions syntax (docs/ops/off-github.md): same parser, same rules.
+    if (/(?:^|\/)\.(?:github|merjax|gluecron)\/workflows\/[^/]+$/.test(rel)) return 'github'; // retired-ok: compatibility workflow directory
     if (/(?:^|\/)\.woodpecker\/[^/]+$/.test(rel)) return 'woodpecker';
     if (/(?:^|\/)\.circleci\/[^/]+$/.test(rel)) return 'circleci';
     if (/(?:^|\/)\.buildkite\/[^/]+$/.test(rel)) return 'buildkite';
@@ -345,7 +345,7 @@ class CiSecurityModule extends BaseModule {
     let hasCheckoutPrHead = false;
     let hasUntrustedOidc = false;
     // GITHUB_TOKEN scopes exist only on GitHub workflows (not compatibility workflow dirs).
-    const hasGithubToken = isGitHubActions && !/(?:^|\/)\.gluecron\/workflows\//.test(rel);
+    const hasGithubToken = isGitHubActions && !/(?:^|\/)\.(?:merjax|gluecron)\/workflows\//.test(rel); // retired-ok: compatibility workflow directory
     let hasWorkflowRunTrigger = hasGithubToken && triggers.has('workflow_run');
     let hasCodeqlSarifUpload = false;
     let hasActionsScopeGranted = allPerms.some((p) => p.scopes.get('actions') === 'read' || p.scopes.get('actions') === 'write');

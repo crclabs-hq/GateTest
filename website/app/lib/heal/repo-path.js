@@ -47,7 +47,7 @@ const DENYLIST = Object.freeze([
   { reason: 'dependency tree (website/node_modules/)', test: (p) => p.startsWith('website/node_modules/') },
   { reason: 'build output (website/.next/)', test: (p) => p.startsWith('website/.next/') },
   { reason: 'git metadata (.git/)', test: (p, segs) => segs.includes('.git') },
-  { reason: 'CI workflow definitions (.gluecron/)', test: (p, segs) => segs.includes('.gluecron') },
+  { reason: 'CI workflow definitions (.merjax/ / .gluecron/)', test: (p, segs) => segs.includes('.merjax') || segs.includes('.gluecron') }, // retired-ok: compatibility workflow directory
   { reason: 'environment file (.env*)', test: (p, segs) => segs.some((seg) => /^\.env(?:\..+)?$/.test(seg)) },
   { reason: 'package manifest (package.json / package-lock.json)', test: (p, segs) => ['package.json', 'package-lock.json'].includes(segs[segs.length - 1]) },
   {

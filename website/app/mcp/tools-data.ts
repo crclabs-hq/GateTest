@@ -47,6 +47,7 @@ export const ALL_TOOLS = [
   { name: "sovereign_ci_template", paid: false, desc: "SHA-pinned, zero-egress sovereign verification CI templates for GitHub Actions, GitLab, and Forgejo" },
   { name: "sovereign_trust_verify", paid: false, desc: "Offline DSSE v1 Ed25519 merge attestation verification against a multi-key trust bundle or public key" },
   { name: "sovereign_calibrate", paid: false, desc: "Offline deterministic AST/CFG prover calibration with Wilson 95% lower bounds and TP/FP/TN/FN matrices" },
+  { name: "report_defect", paid: false, desc: "Report a GateTest defect (module, rule, minimal reproduction) into one deduplicated issue" },
 ];
 
 // Distinct tool count — scan_local appears twice above (quick = free,

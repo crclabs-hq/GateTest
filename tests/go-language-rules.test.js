@@ -1,7 +1,23 @@
 'use strict';
 
-const { describe, expect, test } = require('bun:test');
-const { GO_SPEC, enclosingGoFunc, deferInLoop } = require('../core/language-rules/go');
+const { describe, test } = require('node:test');
+const assert = require('node:assert/strict');
+const { GO_SPEC, enclosingGoFunc, deferInLoop } = require('../src/core/language-rules/go');
+
+function expect(actual) {
+  return {
+    toBe(expected) { assert.strictEqual(actual, expected); },
+    toEqual(expected) { assert.deepStrictEqual(actual, expected); },
+    toBeNull() { assert.strictEqual(actual, null); },
+    toContain(expected) {
+      if (typeof actual === 'string') {
+        assert.ok(actual.includes(expected), `Expected ${JSON.stringify(actual)} to contain ${JSON.stringify(expected)}`);
+      } else {
+        assert.ok(Array.isArray(actual) && actual.includes(expected), `Expected array to contain ${JSON.stringify(expected)}`);
+      }
+    },
+  };
+}
 
 function getRule(name) {
   const rule = GO_SPEC.patterns.find((p) => p.name === name);

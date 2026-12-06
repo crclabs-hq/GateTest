@@ -1,6 +1,6 @@
 {
   "name": "io.github.ccantynz-alt/gatetest",
-  "description": "GateTest for coding agents: scan the code, look at the live page, read production errors, verify the fix. 30 tools, 125-module engine, all inside your AI assistant.",
+  "description": "GateTest for coding agents: scan the code, look at the live page, read production errors, verify the fix. 31 tools, 125-module engine, all inside your AI assistant.",
   "license": "Proprietary",
   "homepage": "https://gatetest.io",
   "repository": "https://github.com/crclabs-hq/gatetest",

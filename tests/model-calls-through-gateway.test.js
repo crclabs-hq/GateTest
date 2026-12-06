@@ -12,11 +12,11 @@ const ROOT = path.join(__dirname, '..');
 const SCAN_TREES = ['src', 'lib', 'bin', 'scripts', 'website/app', 'packages', 'vscode-extension'];
 const GATEWAY_AND_CONFIG = new Set(['src/core/ai-gateway.js', 'src/core/anthropic-config.js', 'website/app/lib/anthropic-config.js']);
 // ADR-030 §4 shrink-only ratchet: exact legacy direct provider call sites on live tree.
-const MAX_LEGACY_CALLERS = 24;
+const MAX_LEGACY_CALLERS = 22;
 const LEGACY_DIRECT_PROVIDER_CALLERS = Object.freeze([
   'bin/gatetest-mcp.mjs', 'lib/ai-ci-fixer-claude.js', 'scripts/lib/judge/client.js',
-  'src/core/ai-fix-engine.js', 'src/core/bidirectional-test-gate.js', 'src/core/cli-fix-orchestrator.js',
-  'src/core/doctor.js', 'src/modules/agentic.js', 'src/modules/ai-review.js',
+  'src/core/bidirectional-test-gate.js', 'src/core/cli-fix-orchestrator.js',
+  'src/modules/agentic.js', 'src/modules/ai-review.js',
   'src/modules/architecture-drift.js', 'src/modules/fake-fix-detector.js', 'src/modules/intent-verification.js',
   'src/modules/regression-predictor.js', 'vscode-extension/engine/engine-worker.js',
   'website/app/api/admin/health/route.ts', 'website/app/api/scan/fix/route.ts',
@@ -140,5 +140,69 @@ describe('GT-S.17 Control Pair 3: ADR-030 shrink-only direct-provider-call ratch
     assert.ok(LEGACY_DIRECT_PROVIDER_CALLERS.length <= MAX_LEGACY_CALLERS, 'ratchet ceiling exceeded');
     assert.deepEqual(found.filter((f) => !allowSet.has(f)), [], 'New direct provider call outside src/core/ai-gateway.js');
     assert.deepEqual(LEGACY_DIRECT_PROVIDER_CALLERS.filter((f) => !found.includes(f)), [], 'Shrink-only ratchet: remove migrated entries');
+  });
+});
+
+describe('GT-S.17 Control Pair 4: production callers (ai-fix-engine & doctor) route through ai-gateway + redact', () => {
+  it('aiFix redacts planted secrets before outbound gateway fetch and in returned errors, while passing clean code', async () => {
+    const os = require('node:os');
+    const { aiFix } = require('../src/core/ai-fix-engine');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-s17-fix-'));
+    const targetFile = path.join(tmpDir, 'sample.js');
+    const plantedAnt = ['sk', 'ant', 'api03', 'PlantedFileKey0123456789abcdef'].join('-');
+    const plantedDb = ['postgres://', 'svc', ':', 'TopSecretPass9', '@db.example.com/prod'].join('');
+    const callerKey = ['sk', 'ant', 'api03', 'CallerGatewayKey0123456789abcd'].join('-');
+    fs.writeFileSync(targetFile, `const k = "${plantedAnt}";\nconst d = "${plantedDb}";\nfunction safeAdd(a, b) { return a + b; }\n`, 'utf8');
+    try {
+      const captured = [];
+      const okRes = await aiFix({
+        filePath: targetFile,
+        projectRoot: tmpDir,
+        issueTitle: 'demo-check',
+        issueMessage: `Fix issue near ${plantedAnt}`,
+        lineNumber: 3,
+        apiKey: callerKey,
+        _fetchImpl: async (url, init) => {
+          captured.push({ url, body: init.body });
+          return okResp('const k = "[REDACTED:anthropic_key]";\nconst d = "postgres://[REDACTED:url_credentials]@db.example.com/prod";\nfunction safeAdd(a, b) { return Number(a) + Number(b); }');
+        },
+      });
+      assert.equal(captured.length, 1);
+      assert.equal(captured[0].body.includes(plantedAnt), false);
+      assert.equal(captured[0].body.includes(plantedDb), false);
+      assert.ok(captured[0].body.includes('[REDACTED:anthropic_key]'));
+      assert.ok(captured[0].body.includes('[REDACTED:url_credentials]'));
+      assert.ok(captured[0].body.includes('function safeAdd(a, b)'));
+      assert.equal(typeof okRes.fixed, 'boolean');
+
+      const errRes = await aiFix({
+        filePath: targetFile,
+        projectRoot: tmpDir,
+        issueTitle: 'demo-check',
+        issueMessage: 'check',
+        lineNumber: 3,
+        apiKey: callerKey,
+        _fetchImpl: async () => { throw new Error(`gateway failure with ${callerKey}`); },
+      });
+      assert.equal(errRes.fixed, false);
+      assert.equal(errRes.description.includes(callerKey), false);
+      assert.ok(errRes.description.includes('[REDACTED:'));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('doctor.probeAnthropic routes through ai-gateway and scrubs secrets from network failures', async () => {
+    const { probeAnthropic } = require('../src/core/doctor');
+    const key = ['sk', 'ant', 'api03', 'DoctorProbeKey0123456789abcdef'].join('-');
+    const ok = await probeAnthropic(key, 5000, { fetchImpl: async () => okResp('hi') });
+    assert.equal(ok.ok, true);
+    const rej = await probeAnthropic(key, 5000, { fetchImpl: async () => ({ ok: false, status: 401, text: async () => `bad key ${key}` }) });
+    assert.equal(rej.ok, false);
+    assert.match(rej.reason, /401/);
+    assert.equal(rej.reason.includes(key), false);
+    const err = await probeAnthropic(key, 5000, { fetchImpl: async () => { throw new Error(`socket err for ${key}`); } });
+    assert.equal(err.ok, false);
+    assert.equal(err.reason.includes(key), false);
   });
 });

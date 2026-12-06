@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-26T21:45:27.773Z",
+  "generatedAt": "2026-12-06T19:51:09.846Z",
   "source": "scripts/generate-site-stats.js",
   "note": "Measured on every run. Displayed counts are rounded DOWN so the public \"N+\" claim is always an under-statement. Do not hand-edit — run the script.",
   "version": "1.64.1",
@@ -36,7 +36,7 @@
     "note": "scan_fix runs the same suite as full (engineSuiteForTier); free = the quick tier key."
   },
   "mcpTools": {
-    "count": 30,
+    "count": 31,
     "names": [
       "audit_log",
       "blame_regression",
@@ -53,6 +53,7 @@
       "http_request",
       "list_modules",
       "query_db",
+      "report_defect",
       "resolve_stack_trace",
       "run_live_checks",
       "run_module",
@@ -74,6 +75,6 @@
     "totalFixAttempts": 24,
     "claudeRatioPct": 50,
     "accuracyPct": 33.3,
-    "recent7dFixAttempts": 20
+    "recent7dFixAttempts": 0
   }
 }

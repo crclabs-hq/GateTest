@@ -98,6 +98,7 @@ const EXCLUDED = Object.freeze({
   'gatetest-hipaa-audit': 'quarantined: synthetic/bespoke-filename-only HIPAA Security Rule evidence scanner (returns NOT_CHECKED with zero findings on real repos)',
   'gatetest-iso27001-audit': 'quarantined: synthetic/bespoke-filename-only ISO/IEC 27001 evidence scanner (returns NOT_CHECKED with zero findings on real repos)',
   'gatetest-kev-triage': 'needs an SBOM plus a KEV catalogue (two inputs)',
+  'gatetest-label-ingest': 'ADR-025 signed finding-label batch ingestor, not a codebase audit',
   'gatetest-lsp': 'language server, not an audit',
   'gatetest-mcp': 'MCP server, not an audit',
   'gatetest-model-verify': 'verifier that needs a manifest and a public key',
