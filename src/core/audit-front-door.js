@@ -26,6 +26,9 @@ const PACK_FILES = Object.freeze({
   json: 'report.json', md: 'report.md', sarif: 'report.sarif.json', cyclonedx: SBOM_ARTIFACTS.cyclonedx,
 });
 const PACK_FORMATS = Object.freeze(['json', 'sarif', 'md']);
+const SOC2_VALUE_FLAGS = new Set(['md-out', 'host-evidence', 'policy-manifest', 'scan-json', 'platform', 'sign-key', 'verify', 'pubkey', 'now']);
+const SOC2_PATH_FLAGS = new Set(['md-out', 'policy-manifest', 'scan-json', 'sign-key', 'verify', 'pubkey']);
+const PATH_TRAVERSAL_RE = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
 const USAGE = 'Usage: gatetest audit <kind> [path] [--format json|sarif|cyclonedx|md] [--out <file|dir>] [--out-dir <dir>]\n       gatetest audit --list';
 
 /** Allowed formats for a pack: base pack formats plus `cyclonedx` when declared in pack.json `reportTemplates`. */
@@ -73,7 +76,7 @@ function formatList(packsDir = PACKS_DIR) {
 
 /** Parse the front door's own arguments. Throws RangeError with the plain reason. */
 function parseArgs(argv) {
-  const o = { kind: null, input: null, format: null, out: null, outDir: null, list: false, help: false };
+  const o = { kind: null, input: null, format: null, out: null, outDir: null, list: false, help: false, extra: {} };
   for (let i = 0; i < argv.length; i += 1) {
     const a = String(argv[i]);
     if (a === '--list') o.list = true;
@@ -87,6 +90,13 @@ function parseArgs(argv) {
       const val = eq > 0 ? a.slice(eq + 1) : argv[++i];
       if (typeof val !== 'string' || !val || val.startsWith('--')) throw new RangeError(`--${rawKey} needs a value`);
       o[rawKey === 'out-dir' ? 'outDir' : rawKey] = val;
+    } else if (a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      const key = (eq > 0 ? a.slice(2, eq) : a.slice(2));
+      if (!SOC2_VALUE_FLAGS.has(key)) throw new RangeError(`unknown option "${a}"`);
+      const val = eq > 0 ? a.slice(eq + 1) : argv[++i];
+      if (typeof val !== 'string' || !val || (eq < 0 && val.startsWith('--'))) throw new RangeError(`--${key} needs a value`);
+      o.extra[key] = val;
     } else if (a.startsWith('-')) throw new RangeError(`unknown option "${a}"`);
     else if (!o.kind) o.kind = a;
     else if (!o.input) o.input = a;
@@ -107,6 +117,25 @@ function planAuditor(e, o) {
   if (e.style === 'target') {
     args.push('--target', input, '--format', map[fmt] || fmt);
     if (o.out) args.push('--out', path.resolve(o.out));
+  } else if (e.style === 'soc2') {
+    const extra = o.extra || {};
+    if (extra.verify) {
+      args.push('--verify', PATH_TRAVERSAL_RE.test(extra.verify) ? extra.verify : path.resolve(extra.verify));
+      if (extra.pubkey) args.push('--pubkey', PATH_TRAVERSAL_RE.test(extra.pubkey) ? extra.pubkey : path.resolve(extra.pubkey));
+      if (o.format) args.push('--format', fmt);
+    } else {
+      args.push('--dir', input, '--format', fmt);
+      if (o.out) args.push('--out', path.resolve(o.out));
+      for (const [k, v] of Object.entries(extra)) {
+        if (k === 'host-evidence') {
+          args.push('--host-evidence', v === 'auto' || PATH_TRAVERSAL_RE.test(v) ? v : path.resolve(v));
+        } else if (SOC2_PATH_FLAGS.has(k)) {
+          args.push(`--${k}`, PATH_TRAVERSAL_RE.test(v) ? v : path.resolve(v));
+        } else {
+          args.push(`--${k}`, v);
+        }
+      }
+    }
   } else if (e.style === 'plugin') {
     args.push('--plugin-dir', input, '--json');
     return { ok: true, script: path.join(BIN_DIR, `${e.script}.js`), args, input, captureTo: o.out ? path.resolve(o.out) : null };
@@ -149,7 +178,11 @@ function planAudit(o, opts = {}) {
     const noPacks = listPacks(opts.packsDir).length === 0 ? ' (audit packs are not shipped in this install)' : '';
     return fail(`unknown audit kind "${o.kind}"${noPacks}. Run "gatetest audit --list" for the kinds. Nothing was audited.`);
   }
-  if (!o.input && !(e && e.style === 'target')) return fail(`the ${o.kind} audit needs an input path: gatetest audit ${o.kind} <path>. Nothing was audited.`);
+  const extraKeys = o.extra ? Object.keys(o.extra) : [];
+  if (extraKeys.length > 0 && !(e && e.style === 'soc2')) {
+    return fail(`option "--${extraKeys[0]}" is only supported for the soc2 auditor. Nothing was audited.`);
+  }
+  if (!o.input && !(e && (e.style === 'target' || e.style === 'soc2'))) return fail(`the ${o.kind} audit needs an input path: gatetest audit ${o.kind} <path>. Nothing was audited.`);
   if (o.input && !fs.existsSync(o.input)) return fail(`input "${o.input}" does not exist. Nothing was audited.`);
   return e ? planAuditor(e, o) : planPack(pack, o, opts);
 }

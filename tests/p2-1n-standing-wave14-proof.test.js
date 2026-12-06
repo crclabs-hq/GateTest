@@ -37,7 +37,7 @@ describe('P2.1n Wave 14 — Java enterprise security real-world OSS standing pro
       assert.equal(proof.findings[i].verdict, verdict.verdicts[i].verdict);
     }
 
-    for (const ruleId of ['java:cipher-ecb', 'java:object-input-stream', 'java:empty-catch', 'java:string-reference-eq']) {
+    for (const ruleId of ['java:cipher-ecb', 'java:object-input-stream', 'java:string-reference-eq']) {
       const row = ledger.rules.find((r) => r.ruleId === ruleId);
       assert.ok(row, `${ruleId} must appear in rule-standing.json`);
       assert.equal(row.standing, 'proven', `${ruleId} must earn proven standing`);
@@ -46,5 +46,15 @@ describe('P2.1n Wave 14 — Java enterprise security real-world OSS standing pro
       assert.ok(row.distinctRepos >= standing.minDistinctRepos(row.tp), `${ruleId} distinctRepos=${row.distinctRepos}`);
       assert.equal(hasBlockingStanding(ruleId, row.module, { ledger }), true);
     }
+
+    // Doctrine 16 holdout honesty: java:empty-catch carries 4 unseen FPs in holdout-w49-2026-11-30
+    // (combined 120 TP / 4 FP, Wilson 95% lower bound 0.92 < 0.95), so it must honestly stay warning.
+    const emptyCatch = ledger.rules.find((r) => r.ruleId === 'java:empty-catch');
+    assert.ok(emptyCatch, 'java:empty-catch must appear in rule-standing.json');
+    assert.equal(emptyCatch.standing, 'warning', 'java:empty-catch must stay warning under holdout-w49 FPs');
+    assert.equal(emptyCatch.controlPair, true, 'java:empty-catch must have a control pair');
+    assert.ok((emptyCatch.judged || []).some((j) => j.source === 'holdout-w49-2026-11-30' && j.falsePositive >= 4), 'java:empty-catch must preserve holdout-w49 unseen FPs');
+    assert.ok(emptyCatch.lowerBound < standing.PROVEN_BOUND, `java:empty-catch lowerBound=${emptyCatch.lowerBound} must stay below PROVEN_BOUND`);
+    assert.equal(hasBlockingStanding('java:empty-catch', emptyCatch.module, { ledger }), false);
   });
 });
