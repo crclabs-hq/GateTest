@@ -245,4 +245,34 @@ describe('GT-F.325: AST/CFG XSS & Open Redirect Recall (CWE-79, CWE-601)', () =>
         `vuln redirect ${idx} must still fire open-redirect: ${code}`);
     }
   });
+
+  it('Juice Shop XSS & Open Redirect recall controls: explicit text/html res.send, Observable queryParams -> bypassSecurityTrustHtml, res.writeHead Location, and URL host/origin allowlists', () => {
+    for (const code of [
+      'app.get("/greet", (req, res) => { res.set("Content-Type", "text/html"); res.send(req.query.q); });',
+      'app.get("/greet2", (req, res) => { res.type("text/html").send(req.query.q); });',
+      'app.post("/preview", (req, res) => { res.setHeader("Content-Type", "text/html; charset=utf-8"); res.end(req.body.html); });',
+      'class SearchComponent { init() { this.route.queryParams.subscribe((params) => { this.v = this.sanitizer.bypassSecurityTrustHtml(params.q); }); } }',
+      'function render(el) { el.innerHTML += decodeURIComponent(window.location.hash.slice(1)); }',
+    ]) assert.ok(analyzeJsTaint(code, '/app/js-xss.js').findings.some((f) => f.sink === 'xss'), code);
+    for (const code of [
+      'app.get("/s1", (req, res) => { res.set("Content-Type", "text/html"); res.send(escapeHtml(req.query.q)); });',
+      'app.get("/s2", (req, res) => { res.type("text/html").type("text/plain").send(req.query.q); });',
+      'app.get("/s3", (req, res) => { res.set("Content-Type", "text/html"); res.send(DOMPurify.sanitize(req.body.html)); });',
+    ]) assert.deepStrictEqual(analyzeJsTaint(code, '/app/js-xss-safe.js').findings, [], code);
+    for (const code of [
+      'app.get("/redirect", (req, res) => { res.redirect(req.query.to); });',
+      'function h(req, res) { res.writeHead(302, { Location: req.query.to }); res.end(); }',
+      'function h(req, res) { res.writeHead(301, "Moved", { location: req.query.to }); res.end(); }',
+      'function h(req, res) { const to = req.query.to; if (!DENYLIST.has(new URL(to).hostname)) res.redirect(to); }',
+      'function h(req, res) { const to = req.query.to; if (ALLOWED_PROTOS.has(new URL(to).protocol)) res.redirect(to); }',
+      'function h(req, res) { const to = req.query.to; if (to.startsWith("https://trusted.example")) res.redirect(to); }',
+    ]) assert.ok(analyzeJsTaint(code, '/app/js-redir.js').findings.some((f) => f.sink === 'open-redirect'), code);
+    for (const code of [
+      'function s1(req, res) { const to = req.query.to; if (ALLOWED_HOSTS.has(new URL(to).hostname)) return res.redirect(to); return res.status(400).end(); }',
+      'function s2(req, res) { const to = req.query.to; const parsed = new URL(to); if (ALLOWED_HOSTS.has(parsed.host)) return res.redirect(to); return res.status(400).end(); }',
+      'function s3(req, res) { const to = req.query.to; const parsed = new URL(to); if (!ALLOWED_ORIGINS.includes(parsed.origin)) return res.status(400).end(); res.redirect(to); }',
+      'function s4(req, res) { res.writeHead(302, { Location: "/dashboard" }); res.end(); }',
+      'function s5(req, res) { const to = req.query.to; if (ALLOWED_HOSTS.has(new URL(to).hostname)) { res.writeHead(302, { Location: to }); } res.end(); }',
+    ]) assert.deepStrictEqual(analyzeJsTaint(code, '/app/js-redir-safe.js').findings, [], code);
+  });
 });

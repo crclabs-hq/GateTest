@@ -1,16 +1,24 @@
 'use strict';
 
-// The division by 100 is closed and handed to a string formatter in the same
-// expression, `(price.unitAmount / 100).toFixed(2)`: the only thing that
-// survives is text, so no float is stored or summed, whatever the operand is
-// called (leerob/next-saas-starter pricing page, medusa line-item price).
-// The divisor must be exactly 100 and the formatter must follow: `price / 2`
-// and an unformatted `price / 100` assignment still fire.
-// `rhs` is the source text right after the `/` operator, left-trimmed.
-const FORMATTED_HUNDREDTH_RE = /^100\s*\)+\s*\.(?:toFixed\s*\(\s*2\s*\)|toLocaleString\s*\()/;
+const FORMATTED_HUNDREDTH_RE = /^100(?:\.0+)?\s*\)+\s*\.\s*(?:toFixed\s*\(\s*2\s*\)|toLocaleString\s*\()/;
+const HUNDREDTH_DIVISOR_RE = /^(?:100(?:\.0+)?|1000|10000|1e2|1e3|1e4)\b/;
+const COERCE_FN_TAIL_RE = /(?:^|[^\w$.])(?:Number|parseFloat)$/;
+const UNARY_PLUS_CTX_RE = /(?:^|[=(,?:;[{>&|!~]|\breturn|=>)\s*$/;
 
-function isFormattedHundredth(rhs) {
-  return FORMATTED_HUNDREDTH_RE.test(rhs);
+// O(1) tail check: true when formatted output is immediately coerced back into a JS float.
+function isNumericCoercionWrap(before) {
+  if (!before) return false;
+  let end = before.length; let openParens = 0;
+  while (end > 0 && (before[end - 1] === ' ' || before[end - 1] === '\t' || before[end - 1] === '(')) {
+    if (before[end - 1] === '(') openParens += 1;
+    end -= 1;
+  }
+  if (openParens > 0 && COERCE_FN_TAIL_RE.test(before.slice(Math.max(0, end - 40), end))) return true;
+  return end > 0 && before[end - 1] === '+' && before[end - 2] !== '+' && UNARY_PLUS_CTX_RE.test(before.slice(Math.max(0, end - 41), end - 1));
+}
+
+function isFormattedHundredth(rhs, before = '') {
+  return !(before && isNumericCoercionWrap(before)) && FORMATTED_HUNDREDTH_RE.test(rhs);
 }
 
 // KI 210 (GT-F.272): money-like words that are NOT in MONEY_NAME_RE but must
@@ -79,17 +87,22 @@ function matchPyAssignFloat(line) {
   return null;
 }
 
-// Linear O(n) check for a division inside a JSX `${...}` text hole or formatter call.
+// Linear O(n) check for a division inside a JSX text hole or formatter call
+// (including single-line and multiline `Intl.NumberFormat(...).format(\n cents / 100 \n)`).
 const FORMATTER_CALL_RE = /(?:\bformat[A-Za-z]*|\b[A-Za-z]*Formatter|\bconvert[A-Za-z]*Locale|\.toLocaleString|\bIntl\.NumberFormat)\s*\(\s*$/;
-function isDisplayDivision(line, mArith) {
+function isDisplayDivision(line, mArith, prevLine = '') {
   if (mArith[2] !== '/') return false;
   const before = line.slice(0, mArith.index);
-  const hole = before.lastIndexOf('${');
-  if (hole >= 0 && before.indexOf('}', hole + 2) === -1) {
-    const gt = before.lastIndexOf('>', hole);
-    if (gt >= 0 && before.lastIndexOf('<', hole) < gt && before.lastIndexOf('`', hole) < gt
-      && (before.match(/`/g) || []).length % 2 === 0) return true;
-  }
+  if (isNumericCoercionWrap(before)) return false;
+  const opIdx = line.indexOf('/', mArith.index + mArith[1].length);
+  const rhs = opIdx >= 0 ? line.slice(opIdx + 1).trimStart() : '';
+  const isJsxHole = (token) => {
+    const at = before.lastIndexOf(token);
+    if (at < 0 || before.indexOf('}', at + token.length) !== -1) return false;
+    const gt = before.lastIndexOf('>', at);
+    return gt >= 0 && before.lastIndexOf('<', at) < gt && before.lastIndexOf('`', at) < gt && (before.match(/`/g) || []).length % 2 === 0;
+  };
+  if (isJsxHole('${') || (HUNDREDTH_DIVISOR_RE.test(rhs) && isJsxHole('{'))) return true;
   const stack = [];
   for (let k = 0; k < before.length; k += 1) {
     const c = before[k];
@@ -105,11 +118,16 @@ function isDisplayDivision(line, mArith) {
       if (p >= 0 && before[p] === '(' && FORMATTER_CALL_RE.test(before.slice(Math.max(0, p - 80), p + 1))) return true;
     }
   }
+  if (prevLine && /^(?:\s|\()*$/.test(before)) {
+    const pTrim = prevLine.trimEnd();
+    if (pTrim.endsWith('(') && FORMATTER_CALL_RE.test(pTrim.slice(Math.max(0, pTrim.length - 80)))) return true;
+  }
   return false;
 }
 
 module.exports = {
   isFormattedHundredth,
+  isNumericCoercionWrap,
   NEUTRAL_MONEY_DENY,
   isConversionConstant,
   matchPyAssignFloat,
