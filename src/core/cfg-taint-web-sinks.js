@@ -117,6 +117,17 @@ function unwrapResChain(obj) {
   return { root: memberPath(cur) || '', plainText };
 }
 
+function rootIdentifier(node) {
+  let cur = node;
+  while (cur) {
+    if (cur.type === 'ChainExpression') cur = cur.expression;
+    else if (cur.type === 'MemberExpression') cur = cur.object;
+    else if (cur.type === 'Identifier') return cur.name;
+    else return null;
+  }
+  return null;
+}
+
 function analyzeSubstringAllowlistValidators(program, findings) {
   const inspect = (name, fn) => {
     const urlParam = name && SUBSTR_ALLOW_FN_RE.test(name) && fn?.body && fn.params?.[0]?.type === 'Identifier' ? fn.params[0].name : null;
@@ -148,16 +159,20 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
     const constVars = new Set(initState.constVars); const sanXssVars = new Set(initState.sanXssVars);
     const htmlVars = new Set(initState.htmlVars); const state = { plainText: initState.plainText };
     const childState = () => ({ constVars, sanXssVars, htmlVars, plainText: false });
-    const checkRedir = (argNode, t, line, label, highLevel) => {
-      if (t && !t.selfHref && !t.san.has('open-redirect') && !redirectArgIsSafeLiteralShape(argNode) && !(t.isReferer && highLevel)) emit('open-redirect', line, t.source, t.line, [t.source, label]);
+    const checkRedir = (argNode, t, line, label, highLevel, isClientSink = false) => {
+      if (t && !(isClientSink && t.selfHref) && !t.san.has('open-redirect') && !redirectArgIsSafeLiteralShape(argNode) && !(t.isReferer && highLevel)) emit('open-redirect', line, t.source, t.line, [t.source, label]);
     };
     const evalExpr = (e, env) => {
       if (!e || e.type === 'Literal' || e.type === 'ThisExpression') return null;
+      if (e.type === 'ChainExpression') return evalExpr(e.expression, env);
       if (e.type === 'FunctionExpression' || e.type === 'ArrowFunctionExpression') { analyzeFn(e, env, childState()); return null; }
       if (e.type === 'Identifier') return env.get(e.name) || null;
       if (e.type === 'MemberExpression') {
         const mp = memberPath(e) || '';
-        if (CLIENT_SRC_RE.test(mp)) return mkTaint(mp, nodeLine(e), true, false, new Set(), false, SELF_HREF_RE.test(mp));
+        const rootId = rootIdentifier(e);
+        const shadowed = Boolean(rootId && env.has(rootId));
+        if (shadowed && env.get(rootId)) return isConstantTableLookup(e) ? null : clearSelfHref(evalExpr(e.object, env));
+        if (!shadowed && CLIENT_SRC_RE.test(mp)) return mkTaint(mp, nodeLine(e), true, false, new Set(), false, SELF_HREF_RE.test(mp));
         if (REQUEST_SOURCE_RE.test(mp) || EXTRA_REQ_RE.test(mp)) return mkTaint(mp, nodeLine(e), false);
         return isConstantTableLookup(e) ? null : clearSelfHref(evalExpr(e.object, env));
       }
@@ -176,12 +191,29 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
         if (e.left?.type === 'MemberExpression' && !e.left.computed) {
           const lp = memberPath(e.left) || ''; const prop = e.left.property?.name;
           if ((prop === 'innerHTML' || prop === 'outerHTML') && rhs?.client && !rhs.san.has('xss')) emit('xss', nodeLine(e), rhs.source, rhs.line, [rhs.source, prop]);
-          if (/^(?:(?:window|document)\.)?location(?:\.href)?$/.test(lp)) checkRedir(e.right, rhs, nodeLine(e), lp, false);
-        } else if (e.left?.type === 'Identifier') {
+          const sinkVal = e.operator === '+=' ? clearSelfHref(rhs) : rhs;
+          if (/^(?:(?:window|document)\.)?location(?:\.href)?$/.test(lp)) checkRedir(e.right, sinkVal, nodeLine(e), lp, false, true);
+          return sinkVal;
+        }
+        if (e.left?.type === 'Identifier') {
           const name = e.left.name; const html = htmlVars.has(name) || isHtmlLit(e.right);
           if (html) htmlVars.add(name);
-          if (e.operator === '+=') { const prev = env.get(name); env.set(name, clearSelfHref(mergeT(prev, (!prev && rhs && redirectArgIsSafeLiteralShape(e.right)) ? addSan(rhs, ['open-redirect']) : rhs, html))); }
-          else { env.set(name, rhs); if (isSafeXssExpr(e.right, constVars, sanXssVars, true)) constVars.add(name); else constVars.delete(name); if (isSafeXssExpr(e.right, constVars, sanXssVars, false)) sanXssVars.add(name); else sanXssVars.delete(name); }
+          let next = rhs;
+          if (e.operator === '+=') {
+            const prev = env.get(name);
+            next = clearSelfHref(mergeT(prev, (!prev && rhs && redirectArgIsSafeLiteralShape(e.right)) ? addSan(rhs, ['open-redirect']) : rhs, html));
+            if (next || !isSafeXssExpr(e.right, constVars, sanXssVars, true)) constVars.delete(name);
+            if ((next && !next.san.has('xss')) || !isSafeXssExpr(e.right, constVars, sanXssVars, false)) sanXssVars.delete(name);
+          } else if (e.operator === '||=' || e.operator === '??=' || e.operator === '&&=') {
+            next = mergeT(env.get(name), rhs, html);
+            if (next || !isSafeXssExpr(e.right, constVars, sanXssVars, true)) constVars.delete(name);
+            if ((next && !next.san.has('xss')) || !isSafeXssExpr(e.right, constVars, sanXssVars, false)) sanXssVars.delete(name);
+          } else {
+            if (isSafeXssExpr(e.right, constVars, sanXssVars, true)) constVars.add(name); else constVars.delete(name);
+            if (isSafeXssExpr(e.right, constVars, sanXssVars, false)) sanXssVars.add(name); else sanXssVars.delete(name);
+          }
+          env.set(name, next);
+          return next;
         }
         return rhs;
       }
@@ -202,15 +234,18 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
       }
       if ((cp === 'document.write' || cp === 'document.writeln') && argT[0]?.client && !argT[0].san.has('xss')) emit('xss', nodeLine(e), argT[0].source, argT[0].line, [argT[0].source, cp]);
       if (short === 'insertAdjacentHTML' && argT[1]?.client && !argT[1].san.has('xss')) emit('xss', nodeLine(e), argT[1].source, argT[1].line, [argT[1].source, short]);
-      if (/^(?:(?:window|document)\.)?location\.(?:assign|replace)$/.test(cp)) checkRedir(args[0], argT[0], nodeLine(e), cp, false);
+      if (/^(?:(?:window|document)\.)?location\.(?:assign|replace)$/.test(cp)) checkRedir(args[0], argT[0], nodeLine(e), cp, false, true);
       if (e.callee?.type === 'MemberExpression' && !e.callee.computed) {
         const chain = unwrapResChain(e.callee.object);
         if (/^(?:res|response|reply|ctx|c)$/.test(chain.root)) {
           if ((short === 'send' || short === 'write' || short === 'end') && !state.plainText && !chain.plainText && argT[0]?.html && !argT[0].san.has('xss')) emit('xss', nodeLine(e), argT[0].source, argT[0].line, [argT[0].source, `${chain.root}.${short}`]);
-          else if (short === 'redirect' && args.length >= 1) { const i = args.length >= 2 ? 1 : 0; checkRedir(args[i], argT[i], nodeLine(e), `${chain.root}.redirect`, true); }
-          else if (short === 'location' && args.length >= 1) checkRedir(args[0], argT[0], nodeLine(e), `${chain.root}.location`, false);
+          else if (short === 'redirect' && args.length >= 1) { const i = args.length >= 2 ? 1 : 0; checkRedir(args[i], argT[i], nodeLine(e), `${chain.root}.redirect`, true, false); }
+          else if (short === 'location' && args.length >= 1) checkRedir(args[0], argT[0], nodeLine(e), `${chain.root}.location`, false, false);
         }
-        if (PROP_METHODS.has(short)) { const t = mergeT(evalExpr(e.callee.object, env), argT.find(Boolean)); return SELF_HREF_IDENTITY_METHODS.has(short) ? t : clearSelfHref(t); }
+        if (PROP_METHODS.has(short)) {
+          const t = argT.reduce((a, b) => mergeT(a, b), evalExpr(e.callee.object, env));
+          return (SELF_HREF_IDENTITY_METHODS.has(short) && args.length === 0) ? t : clearSelfHref(t);
+        }
       }
       if (cp === 'String') return argT.reduce((a, t) => mergeT(a, t), null);
       return (cp === 'URLSearchParams' || cp === 'URL' || cp === 'decodeURIComponent' || cp === 'decodeURI') ? clearSelfHref(argT.reduce((a, t) => mergeT(a, t), null)) : null;
@@ -263,6 +298,7 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
     if (!fn?.body || visitedFns.has(fn)) return;
     visitedFns.add(fn);
     const fnEnv = cloneEnv(outerEnv); const params = fn.params || [];
+    for (const p of params) for (const b of extractBindingNames(p)) fnEnv.set(b, null);
     if (params.length >= 2 && params[0]?.type === 'ObjectPattern' && params[1]?.type === 'Identifier' && /^(?:res|response|reply)$/.test(params[1].name)) {
       for (const prop of params[0].properties || []) {
         const k = prop?.key?.type === 'Identifier' ? prop.key.name : null;
