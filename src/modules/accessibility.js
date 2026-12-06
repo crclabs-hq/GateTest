@@ -6,7 +6,7 @@
 const BaseModule = require('./base-module');
 const { failureDetails } = require('../core/diagnostic');
 const path = require('path');
-const { resolveProjectRoot, ensureResult, safeReadTextFile, recordFileNotChecked } = require('../core/module-file-guard');
+const { resolveExplicitProjectRoot, ensureResult, safeReadTextFile, recordFileNotChecked } = require('../core/module-file-guard');
 const { repoRelative } = require('../core/repo-path');
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const PROPS_SPREAD_RE = /\{\s*\.\.\.\s*(?:props|rest|restProps|otherProps|inputProps|\$\$restProps|attrs)\s*\}/;
@@ -477,7 +477,7 @@ class AccessibilityModule extends BaseModule {
       return;
     }
 
-    const projectRoot = resolveProjectRoot(config);
+    const projectRoot = resolveExplicitProjectRoot(config);
     if (!projectRoot || this._isUrlOnlyScan(config)) {
       this._notChecked(result, 'this module reads HTML/CSS source files, not a live URL — no project files or fetched page were provided for this scan');
       return;
@@ -608,8 +608,8 @@ class AccessibilityModule extends BaseModule {
   }
 
   _checkImages(relPath, content, result, at) {
-    // Find <img> tags without alt attribute
-    const imgRegex = /<img\b([^>]*?)>/gi;
+    // Match <img> case-sensitively in JSX/TSX/JS/TS (<Img> is a component, #30958), case-insensitively in HTML.
+    const imgRegex = typeof relPath === 'string' && !/^[a-z]+:\/\//i.test(relPath) && /\.(?:[cm]?[jt]sx?|mdx)$/i.test(relPath) ? /<img\b([^>]*?)>/g : /<img\b([^>]*?)>/gi;
     let match;
     while ((match = imgRegex.exec(content)) !== null) {
       const attrs = match[1];

@@ -129,7 +129,7 @@
  */
 
 const { failureDetails } = require('../core/diagnostic');
-const { resolveProjectRoot, ensureResult, safeReadTextFile, recordFileNotChecked } = require('../core/module-file-guard');
+const { resolveExplicitProjectRoot, ensureResult, safeReadTextFile, recordFileNotChecked } = require('../core/module-file-guard');
 const { marker } = require('../core/inline-markers');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
@@ -535,7 +535,7 @@ class ErrorSwallowModule extends BaseModule {
 
   async run(result, config) {
     result = ensureResult(result);
-    const projectRoot = resolveProjectRoot(config);
+    const projectRoot = resolveExplicitProjectRoot(config);
     if (!projectRoot || this._isUrlOnlyScan(config)) {
       this._notChecked(result, 'this module reads JS/TS source files, not a live URL — no project files were provided for this scan');
       return;

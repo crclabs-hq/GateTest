@@ -49,9 +49,9 @@
  * the same grade, so a saved result can be re-graded and a test can pin it.
  */
 
-const { scoreToGrade, instanceMultiplier, CONTENT_UNINSPECTED_CEILING } = require('./health-score');
+const { scoreToGrade, instanceMultiplier, failedToRun, CONTENT_UNINSPECTED_CEILING } = require('./health-score');
 // The pure half only: this file reaches client components, so no Node built-ins (guarded-fetch).
-const { assessPageContent } = require('../../../src/core/page-content-assess');
+const { assessPageContent, pageProblem } = require('../../../src/core/page-content-assess');
 
 const RUBRIC_VERSION = 1;
 
@@ -243,9 +243,6 @@ function moduleNotChecked(result) {
   return checks.find((c) => c && c.notChecked === true) || null;
 }
 
-/** A module that failed ON FINDINGS finished (runner.js: "N error(s): ..."); one that threw or timed out did not. */
-const FAILED_ON_FINDINGS = /^\d+ error\(s\): /;
-
 /**
  * Why a module's result cannot stand for its category, or null when the module
  * finished and said so. A result counts only when ALL hold: it was not skipped
@@ -264,22 +261,13 @@ function moduleProblem(results, name, label, summaryName) {
   if (!mod) return `the ${label} check did not finish`;
   if (mod.status === 'skipped') return `the ${label} check was skipped${mod.error ? ` (${String(mod.error).slice(0, 120)})` : ''}`;
   if (mod.status === 'pending' || mod.status === 'running') return `the ${label} check did not finish`;
-  if (mod.status === 'failed' && mod.failedOnFindings !== true && !FAILED_ON_FINDINGS.test(String(mod.error || ''))) {
+  if (failedToRun(mod)) {
     return `the ${label} check failed to run${mod.error ? ` (${String(mod.error).slice(0, 120)})` : ''}`;
   }
   const nc = moduleNotChecked(mod);
   if (nc) return nc.message || `the ${label} check did not run`;
   const summary = (mod.checks || []).find((c) => c && c.name === summaryName && c.passed === true);
   if (!summary) return `the ${label} check did not report a result`;
-  return null;
-}
-
-/** Why the fetched page cannot stand for the site, or null when it can. */
-function pageProblem(livePage) {
-  if (!livePage) return 'the page could not be fetched';
-  if (typeof livePage.status === 'number' && livePage.status >= 400) {
-    return `the page answered HTTP ${livePage.status} (blocked or an error page), so it does not describe the site`;
-  }
   return null;
 }
 
