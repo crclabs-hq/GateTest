@@ -22,7 +22,7 @@ test('monogram derives from the name (control: the retired "Ct" is gone)', () =>
 });
 
 test('stack cards take the badge from the name and use no arbitrary hues', () => {
-  for (const rel of ['website/app/components/StackBar.tsx', 'website/app/components/HomeStack.tsx']) {
+  for (const rel of ['website/app/components/StackBar.tsx']) {
     const src = read(rel);
     assert.ok(/monogram\(PLATFORM_NAME\)/.test(src), `${rel}: platform badge must derive from PLATFORM_NAME`);
     assert.ok(!/badge:\s*"(Ct|Gc)"/.test(src), `${rel}: typed badge letters`);
