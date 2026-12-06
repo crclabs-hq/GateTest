@@ -275,6 +275,7 @@ describe('GT-F.19 real migration schema parity & PostgreSQL 16 verification', ()
 
   const { startLocalPg } = require('./helpers/pg-local');
   const pg = startLocalPg();
+  const pgRequired = process.env.GATETEST_REQUIRE_PG === '1';
   after(async () => {
     if (pg.available) {
       const { closePools } = require('../website/app/lib/db-driver');
@@ -282,47 +283,57 @@ describe('GT-F.19 real migration schema parity & PostgreSQL 16 verification', ()
       pg.stop();
     }
   });
-  const pgIt = pg.available ? it : (name) => it(name, { skip: `not checked: ${pg.reason}` }, () => {});
+  const pgSuite = pg.available
+    ? describe
+    : (name) => describe(name, () => {
+      it(`NOT CHECKED when local PostgreSQL is absent (${pg.reason})`, () => {
+        if (pgRequired) assert.fail(`GATETEST_REQUIRE_PG=1 but NOT CHECKED: ${pg.reason}`);
+        assert.equal(pg.available, false);
+        assert.ok(typeof pg.reason === 'string' && pg.reason.length > 0);
+      });
+    });
 
-  pgIt('executes all 3 Rung (b) repairs (dryRun + live) against a real migrated PostgreSQL 16 database', async () => {
-    const { runMigrations } = require('../website/app/lib/migrate/runner');
-    const { fromSql } = require('../website/app/lib/migrate/adapter');
-    const { createSql } = require('../website/app/lib/db-driver');
-    const sql = createSql(pg.url, {}, { ...process.env, GATETEST_DB_DRIVER: 'pg' });
-    await runMigrations(fromSql(sql), path.join(ROOT, 'website/migrations/schema'));
-    const oldTs = new Date(NOW - 600_000);
-    const freshTs = new Date(NOW - 10_000);
+  pgSuite('PostgreSQL 16 live execution', () => {
+    it('executes all 3 Rung (b) repairs (dryRun + live) against a real migrated PostgreSQL 16 database', async () => {
+      const { runMigrations } = require('../website/app/lib/migrate/runner');
+      const { fromSql } = require('../website/app/lib/migrate/adapter');
+      const { createSql } = require('../website/app/lib/db-driver');
+      const sql = createSql(pg.url, {}, { ...process.env, GATETEST_DB_DRIVER: 'pg' });
+      await runMigrations(fromSql(sql), path.join(ROOT, 'website/migrations/schema'));
+      const oldTs = new Date(NOW - 600_000);
+      const freshTs = new Date(NOW - 10_000);
 
-    await sql`INSERT INTO scan_queue (event_id, repository, sha, status, attempts) VALUES ('ev-1', 'o/r', 'aaa', 'running', 5), ('ev-2', 'o/r', 'bbb', 'running', 1)`;
-    const qRows = await sql`SELECT id, event_id FROM scan_queue ORDER BY id ASC`;
-    const [exId, liveId] = [qRows[0].id, qRows[1].id];
-    await sql`INSERT INTO scan_slots (slot, job_id, attempts, claimed_at) VALUES (1, ${exId}, 5, ${oldTs}), (2, ${liveId}, 1, ${oldTs}), (3, 999, 1, ${freshTs})`;
-    await sql`INSERT INTO admin_sessions (jti, subject, kind, expires_at) VALUES ('s-old', 'admin', 'session', ${oldTs}), ('s-new', 'admin', 'session', ${new Date(NOW + 600_000)})`;
+      await sql`INSERT INTO scan_queue (event_id, repository, sha, status, attempts) VALUES ('ev-1', 'o/r', 'aaa', 'running', 5), ('ev-2', 'o/r', 'bbb', 'running', 1)`;
+      const qRows = await sql`SELECT id, event_id FROM scan_queue ORDER BY id ASC`;
+      const [exId, liveId] = [qRows[0].id, qRows[1].id];
+      await sql`INSERT INTO scan_slots (slot, job_id, attempts, claimed_at) VALUES (1, ${exId}, 5, ${oldTs}), (2, ${liveId}, 1, ${oldTs}), (3, 999, 1, ${freshTs})`;
+      await sql`INSERT INTO admin_sessions (jti, subject, kind, expires_at) VALUES ('s-old', 'admin', 'session', ${oldTs}), ('s-new', 'admin', 'session', ${new Date(NOW + 600_000)})`;
 
-    const dlDry = await executeBoundedMedicRepair({ action: 'dead_letter_exhausted_scans', sql, maxRows: 10, maxAttempts: 5, dryRun: true, now: NOW });
-    assert.deepEqual([dlDry.status, dlDry.affectedRows], ['dry_run', 1]);
-    const dlLive = await executeBoundedMedicRepair({ action: 'dead_letter_exhausted_scans', sql, maxRows: 10, maxAttempts: 5, now: NOW });
-    assert.deepEqual([dlLive.status, dlLive.affectedRows], ['repaired', 1]);
-    const [slot1] = await sql`SELECT job_id, attempts, claimed_at FROM scan_slots WHERE slot = 1`;
-    assert.deepEqual([slot1.job_id, slot1.attempts, slot1.claimed_at], [null, null, null]);
-    const [deadRow] = await sql`SELECT status, completed_at FROM scan_queue WHERE id = ${exId}`;
-    assert.equal(deadRow.status, 'dead');
-    assert.ok(deadRow.completed_at instanceof Date);
+      const dlDry = await executeBoundedMedicRepair({ action: 'dead_letter_exhausted_scans', sql, maxRows: 10, maxAttempts: 5, dryRun: true, now: NOW });
+      assert.deepEqual([dlDry.status, dlDry.affectedRows], ['dry_run', 1]);
+      const dlLive = await executeBoundedMedicRepair({ action: 'dead_letter_exhausted_scans', sql, maxRows: 10, maxAttempts: 5, now: NOW });
+      assert.deepEqual([dlLive.status, dlLive.affectedRows], ['repaired', 1]);
+      const [slot1] = await sql`SELECT job_id, attempts, claimed_at FROM scan_slots WHERE slot = 1`;
+      assert.deepEqual([slot1.job_id, slot1.attempts, slot1.claimed_at], [null, null, null]);
+      const [deadRow] = await sql`SELECT status, completed_at FROM scan_queue WHERE id = ${exId}`;
+      assert.equal(deadRow.status, 'dead');
+      assert.ok(deadRow.completed_at instanceof Date);
 
-    const slDry = await executeBoundedMedicRepair({ action: 'reclaim_expired_scan_slots', sql, maxRows: 10, staleMs: 180_000, dryRun: true, now: NOW });
-    assert.deepEqual([slDry.status, slDry.affectedRows], ['dry_run', 1]);
-    const slLive = await executeBoundedMedicRepair({ action: 'reclaim_expired_scan_slots', sql, maxRows: 10, staleMs: 180_000, now: NOW });
-    assert.deepEqual([slLive.status, slLive.affectedRows], ['repaired', 1]);
-    const [slot2] = await sql`SELECT job_id FROM scan_slots WHERE slot = 2`;
-    const [slot3] = await sql`SELECT job_id FROM scan_slots WHERE slot = 3`;
-    assert.equal(slot2.job_id, null);
-    assert.equal(Number(slot3.job_id), 999);
+      const slDry = await executeBoundedMedicRepair({ action: 'reclaim_expired_scan_slots', sql, maxRows: 10, staleMs: 180_000, dryRun: true, now: NOW });
+      assert.deepEqual([slDry.status, slDry.affectedRows], ['dry_run', 1]);
+      const slLive = await executeBoundedMedicRepair({ action: 'reclaim_expired_scan_slots', sql, maxRows: 10, staleMs: 180_000, now: NOW });
+      assert.deepEqual([slLive.status, slLive.affectedRows], ['repaired', 1]);
+      const [slot2] = await sql`SELECT job_id FROM scan_slots WHERE slot = 2`;
+      const [slot3] = await sql`SELECT job_id FROM scan_slots WHERE slot = 3`;
+      assert.equal(slot2.job_id, null);
+      assert.equal(Number(slot3.job_id), 999);
 
-    const prDry = await executeBoundedMedicRepair({ action: 'prune_expired_admin_sessions', sql, maxRows: 10, dryRun: true, now: NOW });
-    assert.deepEqual([prDry.status, prDry.affectedRows], ['dry_run', 1]);
-    const prLive = await executeBoundedMedicRepair({ action: 'prune_expired_admin_sessions', sql, maxRows: 10, now: NOW });
-    assert.deepEqual([prLive.status, prLive.affectedRows], ['repaired', 1]);
-    const remaining = await sql`SELECT jti FROM admin_sessions`;
-    assert.deepEqual(remaining.map((r) => r.jti), ['s-new']);
+      const prDry = await executeBoundedMedicRepair({ action: 'prune_expired_admin_sessions', sql, maxRows: 10, dryRun: true, now: NOW });
+      assert.deepEqual([prDry.status, prDry.affectedRows], ['dry_run', 1]);
+      const prLive = await executeBoundedMedicRepair({ action: 'prune_expired_admin_sessions', sql, maxRows: 10, now: NOW });
+      assert.deepEqual([prLive.status, prLive.affectedRows], ['repaired', 1]);
+      const remaining = await sql`SELECT jti FROM admin_sessions`;
+      assert.deepEqual(remaining.map((r) => r.jti), ['s-new']);
+    });
   });
 });
