@@ -233,6 +233,7 @@ class WpBackupValidationModule extends BaseModule {
     if (t.redirectAll) {
       t.notChecked = redirectReason(t.baseline);
     }
+    if (!t.notChecked && t.found + t.unverified === 0) t.notChecked = t.baseline.refused;
     if (t.notChecked || t.errors >= t.total) {
       addNotChecked(result, 'wp-backup:summary',
         `wpBackupValidation: NOT CHECKED — ${t.notChecked ? `the ${t.total} exposed-backup probes were not run: ${t.notChecked}`

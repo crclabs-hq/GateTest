@@ -375,10 +375,10 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
       const { status, data } = await postJson('/api/web/scan', { url });
       if (status !== 200 || data.error) return toolText(`scan_url failed: ${hostedFailure('scan_url', status, data)}`, true);
       lastScanBySession.set(ctx.sessionId, { source: 'scan_url', url, data });
-      const header =
-        `## GateTest scan — ${url}\n\n` +
-        `**Health score:** ${data.healthScore?.score ?? '?'}/100 (${data.healthScore?.grade ?? '?'})  |  ` +
-        `**Total findings:** ${data.totalFindings ?? '?'} (${data.errorCount ?? 0} errors, ${data.warningCount ?? 0} warnings)\n`;
+      const header = `## GateTest scan — ${url}\n\n` +
+        `**Health score:** ${data.healthScore?.grade ? `${data.healthScore.score}/100 (${data.healthScore.grade})` : 'not checked'}  |  ` +
+        `**Total findings:** ${data.totalFindings ?? '?'} (${data.errorCount ?? 0} errors, ${data.warningCount ?? 0} warnings)\n` +
+        (data.notCheckedReasons?.length ? `\n### NOT CHECKED\n${data.notCheckedReasons.map((n) => `- ${n.module}: ${n.reason}`).join('\n')}\n` : '');
       const findingsText = formatHostedFindings('### Findings (free-tier preview)', data.findings);
       const upsell = data.paywall
         ? `\n\n---\n${data.paywall.remainingCount} more finding(s) available — full report from $${data.paywall.fullReportPriceUsd} at ${base}${data.paywall.ctaUrl || '/#pricing'}`

@@ -144,7 +144,7 @@ export default function TriagePage() {
               </div>
               <div className="text-panel-muted text-xs mt-2 leading-relaxed">
                 Rule 4 — the runtime failures observed in the browser
-                correspond to error-handling or async-iteration findings
+                correspond to error-handling or async iteration findings
                 flagged statically.
               </div>
             </div>
