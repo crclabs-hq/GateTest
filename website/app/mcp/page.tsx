@@ -137,7 +137,6 @@ export default function McpPage() {
     <MarketingPage
       breadcrumbs={[{ name: "Home", path: "/" }, { name: "MCP server" }]}
       hero={{
-        scene: "platform",
         badge: "MCP server",
         title: "GateTest inside your coding agent.",
         lede: `Scan the code, look at the live page, read production errors and verify the fix. The ${TOTAL_MODULES}-module scanner plus ${TOOL_COUNT} tools in all, 100% free on your own machine.`,

@@ -42,7 +42,6 @@ export default function WordPressLanding() {
     <MarketingPage
       breadcrumbs={[{ name: "Home", path: "/" }, { name: "WordPress" }]}
       hero={{
-        scene: "web",
         badge: "For WordPress sites",
         title: "Find out what's wrong with your WordPress site.",
         lede: `Paste your URL. We run ${WP_CHECKS} checks on the things attackers look for first: leaked database backups, exposed config files, brute-force-friendly login pages, slow pages and accessibility problems.`,

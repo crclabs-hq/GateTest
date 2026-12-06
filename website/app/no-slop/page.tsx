@@ -29,7 +29,6 @@ export default function NoSlopPage() {
     <MarketingPage
       breadcrumbs={[{ name: "Home", path: "/" }, { name: "No-Slop Gate" }]}
       hero={{
-        scene: "product",
         badge: "No-Slop Gate",
         title: "Stop the habits a reviewer would reject.",
         lede: "The No-Slop module reads your whole repository and the lines a pull request adds, and blocks stubs, fake successes and unfinished work before they merge.",

@@ -119,7 +119,6 @@ export default function TypeScriptPage() {
     <MarketingPage
       breadcrumbs={[{ name: "Home", path: "/" }, { name: "For", path: "/for" }, { name: "TypeScript" }]}
       hero={{
-        scene: "security",
         badge: "For TypeScript",
         title: "Keep TypeScript honest after the deadline passes.",
         lede: "Strict mode erodes one type suppression at a time. GateTest blocks tsconfig regressions, reason-less suppressions, any-type leaks, circular imports and async anti-patterns at the pull request.",

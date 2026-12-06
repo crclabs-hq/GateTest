@@ -21,7 +21,6 @@ export default function StackPage() {
     <MarketingPage
       breadcrumbs={[{ name: "Home", path: "/" }, { name: "How the stack fits" }]}
       hero={{
-        scene: "platform",
         title: `GateTest gates it. Merjax hosts it. ${PLATFORM_NAME} runs it.`,
         lede: "Three independent products from one team. Each solves a different piece of running real software without losing sleep, and each works on its own.",
         audience: "teams who want the gate, the git host or the platform, and do not want to adopt all three to get one.",
@@ -119,7 +118,7 @@ const PRODUCTS = [
   {
     name: MERJAX_NAME,
     badge: avatarInitials(MERJAX_NAME),
-    heading: <>{MERJAX_NAME} <span style={{ fontWeight: 400, fontSize: 14, color: "var(--ink-2)" }}>(formerly Gluecron)</span></>, // retired-ok: factual rename note ("formerly Gluecron")
+    heading: <>{MERJAX_NAME} <span style={{ fontWeight: 400, fontSize: 14, color: "var(--ink-2)" }}>(formerly Gluecron)</span></>, // retired-ok: factual rename note
     tagline: "Git hosting with the gate on every push.",
     body: "A git host built for agents. Its own CI gate runs on every push, with nothing external required.",
     paidLine: null,

@@ -155,7 +155,6 @@ export default function NextJsPage() {
     <MarketingPage
       breadcrumbs={[{ name: "Home", path: "/" }, { name: "For", path: "/for" }, { name: "Next.js" }]}
       hero={{
-        scene: "start",
         badge: "For Next.js",
         title: "Quality and security checks that read your App Router.",
         lede: `GateTest understands App Router conventions, server actions, next.config.js security headers and NEXT_PUBLIC_* exposure, as part of one ${TOTAL_MODULES}-module gate.`,
