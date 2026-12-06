@@ -212,9 +212,19 @@ function auditScheduledWorkflowDiet(workflows, options = {}) {
   };
 }
 
+function hasWorkflowYaml(dir) {
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true }).some(
+      (d) => (d.isFile() || d.isSymbolicLink()) && /\.ya?ml$/i.test(d.name),
+    );
+  } catch {
+    return false;
+  }
+}
+
 function auditRepoScheduledDiet(repoRoot, options = {}) {
   const root = path.resolve(repoRoot || process.cwd());
-  const defaultDir = fs.existsSync(path.join(root, DEFAULT_WORKFLOWS_DIR)) ? DEFAULT_WORKFLOWS_DIR : LEGACY_WORKFLOWS_DIR;
+  const defaultDir = hasWorkflowYaml(path.join(root, DEFAULT_WORKFLOWS_DIR)) ? DEFAULT_WORKFLOWS_DIR : LEGACY_WORKFLOWS_DIR;
   const workflowsDir = path.resolve(root, (options && options.workflowsDir) || defaultDir);
   const notCheckedRepo = (code, reason) => ({
     status: 'NOT CHECKED', reason, repoRoot: root, workflowsDir,
