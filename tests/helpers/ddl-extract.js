@@ -16,7 +16,6 @@ const ROOT = path.resolve(__dirname, '..', '..');
 
 /** The shrinking list (stage 3 removes a file when its store stops creating tables; stage 4 empties it). */
 const DDL_ALLOW_LIST = [
-  'website/app/api/db/init/route.ts',
   'website/app/lib/control/migrate-core.js',
 ];
 
@@ -27,6 +26,18 @@ const DDL_ALLOW_LIST = [
  * moves from DDL_ALLOW_LIST to this map in the same commit that deletes its DDL.
  */
 const CONVERTED_STORES = {
+  'website/app/api/db/init/route.ts': {
+    tables: ['api_calls', 'api_keys', 'customers', 'heal_history', 'installations', 'scans', 'watches'],
+    indexes: [
+      'idx_api_calls_created', 'idx_api_calls_idem', 'idx_api_calls_key',
+      'idx_api_keys_active', 'idx_api_keys_hash',
+      'idx_customers_email', 'idx_customers_github',
+      'idx_heal_history_watch',
+      'idx_installations_customer_email', 'idx_installations_host_id',
+      'idx_scans_email', 'idx_scans_session', 'idx_scans_status',
+      'idx_watches_enabled_checked', 'idx_watches_owner',
+    ],
+  },
   'website/app/api/recipes/route.ts': { tables: [], indexes: [] },
   'website/app/lib/admin-github-profiles.ts': { tables: ['admin_github_profiles'], indexes: [] },
   'website/app/lib/admin-platforms.ts': { tables: ['admin_platforms'], indexes: [] },
