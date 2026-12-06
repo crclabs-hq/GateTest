@@ -160,8 +160,12 @@ describe('4. a config owner marker is not a licence', () => {
     const root = path.resolve(__dirname, '..');
     const ci = fs.readFileSync(path.join(root, '.gluecron', 'workflows', 'ci.yml'), 'utf8'); // retired-ok: host-dictated workflow directory
     assert.match(ci, /first-party-cli\.js --module noSlop/);
-    assert.match(ci, /first-party-cli\.js --suite quick --parallel/);
-    assert.match(ci, /first-party-cli\.js --suite full/);
+    assert.match(ci, /scripts\/ci\/unified-self-scan\.js/);
+    const unified = fs.readFileSync(path.join(root, 'scripts', 'ci', 'unified-self-scan.js'), 'utf8');
+    assert.match(unified, /first-party-cli\.js/);
+    assert.match(unified, /'--suite',\s*'full'/);
+    assert.doesNotMatch(unified, /bin\/gatetest\.js/);
+    assert.match(unified, /deriveSuiteVerdictFromFull/);
     const daily = fs.readFileSync(path.join(root, '.gluecron', 'workflows', 'daily-full-scan.yml'), 'utf8'); // retired-ok: host-dictated workflow directory
     assert.match(daily, /first-party-cli\.js --suite full/);
   });

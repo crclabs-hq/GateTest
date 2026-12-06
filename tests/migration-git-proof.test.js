@@ -397,7 +397,7 @@ describe('migration newness is proven by git, never assumed', () => {
   it('RUNNER: `--suite quick --diff` on committed defects gives the same findings with or without one untracked file and a .gatetest dir', () => {
     const build = (name, extra) => {
       const { dir } = withRemote(name);
-      write(dir, 'src/app.js', "const cp = require('child_process');\nmodule.exports = (x) => { eval(x); console.log(x); cp.execSync('ls ' + x); };\n");
+      write(dir, 'src/app.js', "const cp = require('child_process');\nconst request = require('request');\nmodule.exports = (x) => { eval(x); console.log(x); cp.execSync('ls ' + x); return request({ url: 'https://example.com', strictSSL: false }); };\n");
       commit(dir, 'defects');
       git(dir, 'push', '-q', 'origin', 'main');
       if (extra) { write(dir, 'notes.txt', 'x\n'); write(dir, '.gatetest/report.json', '{}\n'); }

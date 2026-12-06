@@ -169,4 +169,95 @@ describe('GT-F.313 lockfile-text 48 MiB budget (KI 256)', () => {
     assert.throws(() => budget.admit('', 10), RangeError);
     assert.throws(() => budget.admit(null, 10), RangeError);
   });
+
+  it('Control 5 (production wiring): snapshot-limits, TarStreamParser, parseTar & fetchPublicRepoSnapshot enforce cumulative lockfile budget without buffering overflow', async () => {
+    const zlib = require('node:zlib');
+    const snapshotLimits = require('../website/app/lib/snapshot-limits');
+    const { TarStreamParser } = require('../website/app/lib/tar-stream-parse');
+    const repoSnapshot = require('../website/app/lib/repo-snapshot');
+
+    assert.equal(snapshotLimits.DEFAULT_LOCKFILE_BUDGET_BYTES, 48 * MIB);
+    assert.equal(snapshotLimits.createLockfileTextBudget, createLockfileTextBudget);
+    assert.equal(repoSnapshot.DEFAULT_LOCKFILE_BUDGET_BYTES, 48 * MIB);
+
+    const makeTarEntry = (name, text) => {
+      const data = Buffer.from(text, 'utf8');
+      const header = Buffer.alloc(512, 0);
+      header.write(name, 0, 100, 'utf8');
+      header.write('0000644\0', 100, 8);
+      header.write('0000000\0', 108, 8);
+      header.write('0000000\0', 116, 8);
+      header.write(`${data.length.toString(8).padStart(11, '0')}\0`, 124, 12);
+      header.write('00000000000\0', 136, 12);
+      header.write('        ', 148, 8);
+      header.write('0', 156, 1);
+      header.write('ustar\0', 257, 6);
+      header.write('00', 263, 2);
+      let sum = 0;
+      for (const b of header) sum += b;
+      header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8);
+      const padded = Buffer.alloc(Math.ceil(data.length / 512) * 512, 0);
+      data.copy(padded);
+      return Buffer.concat([header, padded]);
+    };
+
+    const lockA = '{"name":"a","pad":"' + 'a'.repeat(1200) + '"}\n';
+    const lockB = 'lockfileVersion: "9"\n# ' + 'b'.repeat(1200) + '\n';
+    const lockOverflow = '# yarn lockfile v1\n# ' + 'c'.repeat(1500) + '\n';
+    const srcJs = 'export const ok = 1;\n';
+    const tar = Buffer.concat([
+      makeTarEntry('repo-f313/package-lock.json', lockA),
+      makeTarEntry('repo-f313/packages/app/pnpm-lock.yaml', lockB),
+      makeTarEntry('repo-f313/yarn.lock', lockOverflow),
+      makeTarEntry('repo-f313/src/index.js', srcJs),
+      Buffer.alloc(1024, 0),
+    ]);
+    const cap = Buffer.byteLength(lockA) + Buffer.byteLength(lockB) + 500;
+
+    // 1. Streaming TarStreamParser: admits lockA + lockB + srcJs; skips yarn.lock with zero buffered text + digest recorded
+    const parser = new TarStreamParser({ maxFileBytes: MIB, maxFiles: 100, maxLockfileBudgetBytes: cap });
+    parser.push(tar);
+    parser.finish();
+    assert.equal(parser.contents.get('package-lock.json'), lockA);
+    assert.equal(parser.contents.get('packages/app/pnpm-lock.yaml'), lockB);
+    assert.equal(parser.contents.get('src/index.js'), srcJs);
+    assert.equal(parser.contents.has('yarn.lock'), false);
+    assert.equal(parser.skipped.get('yarn.lock'), 'lockfile-budget');
+    assert.equal(parser.digests.has('yarn.lock'), true);
+    assert.equal(parser.truncated, true);
+    assert.equal(parser.truncatedBy, 'lockfile-budget');
+    const summary = parser.lockfileBudget.summary();
+    assert.equal(summary.status, 'not_checked');
+    assert.match(summary.notCheckedNotice, /yarn\.lock/);
+
+    // 2. Buffered parseTar parity
+    const parsed = repoSnapshot.parseTar(tar, { maxFileBytes: MIB, maxFiles: 100, maxLockfileBudgetBytes: cap });
+    assert.equal(parsed.entries.get('package-lock.json').toString('utf8'), lockA);
+    assert.equal(parsed.entries.has('yarn.lock'), false);
+    assert.equal(parsed.skipped.get('yarn.lock'), 'lockfile-budget');
+    assert.equal(parsed.lockfileBudget.status, 'not_checked');
+
+    // 3. End-to-end fetchPublicRepoSnapshot surfaces honest warning & lockfileBudget summary
+    const gz = zlib.gzipSync(tar);
+    const snap = await repoSnapshot.fetchPublicRepoSnapshot('acme', 'mono', 'HEAD', {
+      maxLockfileBudgetBytes: cap,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: (k) => (k.toLowerCase() === 'content-length' ? String(gz.length) : null) },
+        body: null,
+        arrayBuffer: async () => gz.buffer.slice(gz.byteOffset, gz.byteOffset + gz.byteLength),
+      }),
+    });
+    try {
+      assert.equal(snap.contents.get('package-lock.json'), lockA);
+      assert.equal(snap.contents.get('src/index.js'), srcJs);
+      assert.equal(snap.contents.has('yarn.lock'), false);
+      assert.equal(snap.skipped.get('yarn.lock'), 'lockfile-budget');
+      assert.equal(snap.lockfileBudget.status, 'not_checked');
+      assert.match(snap.warning, /yarn\.lock/);
+    } finally {
+      snap.dispose();
+    }
+  });
 });

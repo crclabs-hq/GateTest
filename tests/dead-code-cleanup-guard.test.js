@@ -99,3 +99,44 @@ describe('GT-F.46 (D-Z): orphaned website/app/preview directory stays deleted', 
     assert.match(iconsSrc, /export function IconEye\(/);
   });
 });
+
+describe('GT-4.3 / GT-S.0: retired schema.sql, orphaned website/tests/db.test.js, and dead uncalled libs stay deleted', () => {
+  const RETIRED_FILES = [
+    'website/app/lib/schema.sql',
+    'website/tests/db.test.js',
+    'website/app/lib/chaos-test-generator.js',
+    'website/app/lib/coverage-backfill-generator.js',
+    'website/app/lib/dependency-upgrade-patcher.js',
+    'website/app/lib/mutation-driven-test-strengthener.js',
+    'website/app/lib/perf-benchmark-generator.js',
+    'website/app/lib/property-test-generator.js',
+    'website/app/lib/refactor-detector.js',
+    'website/app/lib/refactor-executor.js',
+    'website/app/lib/refactor-planner.js',
+    'website/app/lib/security-policy-applier.js',
+  ];
+
+  it('none of the retired website files exist on disk', () => {
+    const present = RETIRED_FILES.filter((rel) => fs.existsSync(path.join(ROOT, rel)));
+    assert.deepEqual(present, []);
+  });
+
+  it('zero production source files import or require any retired dead lib', () => {
+    const retiredLibRe = /(?:require\s*\(\s*|from\s+|import\s*\(\s*)['"][^'"]*(?:chaos-test-generator|coverage-backfill-generator|dependency-upgrade-patcher|mutation-driven-test-strengthener|perf-benchmark-generator|property-test-generator|refactor-detector|refactor-executor|refactor-planner|security-policy-applier)(?:\.js)?['"]/;
+    const offenders = [];
+    for (const dir of ['src', 'website/app', 'scripts']) {
+      for (const file of walkFiles(path.join(ROOT, dir))) {
+        const src = fs.readFileSync(file, 'utf8');
+        if (retiredLibRe.test(src)) offenders.push(path.relative(ROOT, file));
+      }
+    }
+    assert.deepEqual(offenders, []);
+    // Control: the detector catches a real require/import of a retired lib.
+    assert.ok(retiredLibRe.test("const { stripFences } = require('./property-test-generator');"));
+    assert.equal(retiredLibRe.test("const { getDb } = require('./db');"), false);
+  });
+
+  it('control: canonical baseline migration 0001_baseline.sql remains present', () => {
+    assert.equal(fs.existsSync(path.join(ROOT, 'website', 'migrations', 'schema', '0001_baseline.sql')), true);
+  });
+});

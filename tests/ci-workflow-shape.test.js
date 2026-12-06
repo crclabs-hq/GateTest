@@ -84,5 +84,13 @@ test('the Gluecron gate\'s fast-suite lane (inside the concurrent-lanes step) me
   assert.match(block, /set -o pipefail/);
   assert.match(block, /STATUS=\$\{PIPESTATUS\[0\]\}/, 'the step must fail with the runner\'s own exit status');
   // CONTROL: the check is not vacuous. The old line (stdout only) must not satisfy it.
-  assert.doesNotMatch(block.replace('2>&1 | tee', '| tee'), /2>&1 \| tee/);
+  assert.doesNotMatch(block.replaceAll('2>&1 | tee', '| tee'), /2>&1 \| tee/);
+  const shards = [...block.matchAll(/--lane '(fast-suite(?:-\d+)?)(?:@\d+)?=([^']*)'/g)];
+  assert.ok(shards.length >= 2, 'sharded fast-suite lanes must exist');
+  for (const [, name, cmd] of shards) {
+    assert.match(cmd, /node scripts\/run-tests\.js [^\n]*tests\/\*\.test\.js 2>&1 \| tee "\$SUITE_TMP\/test-suite\.tap"/, `${name}: stderr heartbeat must be piped`);
+    assert.match(cmd, /set -o pipefail/, `${name}: must enable pipefail`);
+    assert.match(cmd, /STATUS=\$\{PIPESTATUS\[0\]\}/, `${name}: must exit with runner status`);
+    assert.doesNotMatch(cmd.replace('2>&1 | tee', '| tee'), /2>&1 \| tee/, `${name}: stdout-only pipe must fail control`);
+  }
 });

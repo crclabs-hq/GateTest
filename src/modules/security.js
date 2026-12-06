@@ -77,6 +77,7 @@ const { guardedFetch } = require('../core/guarded-fetch');
 const { isOffline } = require('../core/offline');
 const { ParseIndex } = require('../core/parse-index');
 const { scanHardcodedCryptoKeys } = require('../core/crypto-key-scan');
+const { scanZoobiconSecurityRules } = require('../core/zoobicon-security-wiring');
 const { requestSinkRule } = require('../core/request-sink-scan');
 const { analyzeJsTaint } = require('../core/cfg-taint');
 const { safeReadTextFile, resolveProjectRoot, ensureResult } = require('../core/module-file-guard');
@@ -100,7 +101,6 @@ const SQL_SINK_RE = /\.\s*(?:query|execute|raw|run|all)\s*\(/;
 const SQL_TAINT_SOURCE_RE = /\b(?:req|request|ctx|c)\s*\.(?:body|query|params|headers|cookies)\b|\bsearchParams\.get\s*\(|\bformData\s*\(/;
 const SQL_ASSIGN_RE = /^\s*(?:const|let|var)\s+(\w+)\s*=/;
 const SQL_INJECTION_LOOKAHEAD = 15;
-
 
 /**
  * A source an attacker controls, written where it can be read: the page address (any
@@ -647,8 +647,8 @@ class SecurityModule extends BaseModule {
       // marked's own `sanitize` option — documented as not secure
       // (src/core/marked-sanitize.js). Also last, for the same reason.
       ['unsafe markdown sanitiser', () => this._checkMarkedSanitize(projectRoot, result)],
-      // Untrusted HTML in a react-native-webview (src/core/webview-rules.js).
-      ['webview untrusted html', () => this._checkWebViewHtml(projectRoot, result)],
+      // Untrusted HTML in a react-native-webview (src/core/webview-rules.js) + 5 red-team AST rules (src/core/zoobicon-security-wiring.js).
+      ['webview untrusted html', () => { this._checkWebViewHtml(projectRoot, result); scanZoobiconSecurityRules(this, projectRoot, result); }],
     ];
     const skipped = [];
     const budgetSkipped = [];

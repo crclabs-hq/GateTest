@@ -18,7 +18,6 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const DDL_ALLOW_LIST = [
   'website/app/api/db/init/route.ts',
   'website/app/lib/control/migrate-core.js',
-  'website/app/lib/schema.sql',
 ];
 
 /**

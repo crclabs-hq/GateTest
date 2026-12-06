@@ -19,7 +19,7 @@ const { spawnSync } = require('child_process');
 const CLI = path.join(__dirname, '..', 'bin', 'gatetest.js');
 
 function scan(root) {
-  const r = spawnSync(process.execPath, [CLI, '--module', 'codeQuality', '--format', 'json', '--project', root], {
+  const r = spawnSync(process.execPath, [CLI, '--module', 'tlsSecurity', '--format', 'json', '--project', root], {
     encoding: 'utf8',
     timeout: 90000,
     env: { ...process.env, GATETEST_NO_TELEMETRY: '1', GATETEST_REPORT_SIGNING_KEY: '' },
@@ -34,7 +34,7 @@ describe('malformed .gatetestignore end to end', () => {
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ignore-e2e-'));
     fs.writeFileSync(path.join(root, 'package.json'), '{"name":"fixture","version":"1.0.0"}\n');
-    fs.writeFileSync(path.join(root, 'app.js'), 'function run(code) {\n  return eval(code);\n}\nmodule.exports = run;\n'); // gluecron:allow-static-scan — planted fixture text written to a temp file for GateTest to detect, never executed here
+    fs.writeFileSync(path.join(root, 'app.js'), 'const request = require("request");\nmodule.exports = request({ url: "https://example.com", strictSSL: false });\n');
   });
   afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
@@ -47,7 +47,7 @@ describe('malformed .gatetestignore end to end', () => {
   });
 
   it('control: a VALID ignore line does clear it (so the fixture can tell the difference)', () => {
-    fs.writeFileSync(path.join(root, '.gatetestignore'), 'codeQuality\n');
+    fs.writeFileSync(path.join(root, '.gatetestignore'), 'tlsSecurity\n');
     const { json } = scan(root);
     assert.equal(json.gateStatus, 'PASSED');
     assert.deepEqual(json.ignoreWarnings, []);
@@ -70,7 +70,7 @@ describe('malformed .gatetestignore end to end', () => {
 
   it('the console names the file, the line and the text', () => {
     fs.writeFileSync(path.join(root, '.gatetestignore'), '# ours\n[[[\n');
-    const r = spawnSync(process.execPath, [CLI, '--module', 'codeQuality', '--project', root], {
+    const r = spawnSync(process.execPath, [CLI, '--module', 'tlsSecurity', '--project', root], {
       encoding: 'utf8',
       timeout: 90000,
       env: { ...process.env, GATETEST_NO_TELEMETRY: '1' },
@@ -89,7 +89,7 @@ describe('malformed .gatetestignore end to end', () => {
   });
 
   it('a valid line beside a malformed one still suppresses, and the bad one still warns', () => {
-    fs.writeFileSync(path.join(root, '.gatetestignore'), '[[[\ncodeQuality\n');
+    fs.writeFileSync(path.join(root, '.gatetestignore'), '[[[\ntlsSecurity\n');
     const { json } = scan(root);
     assert.equal(json.gateStatus, 'PASSED');
     assert.equal(json.ignoreWarnings.length, 1);
@@ -97,15 +97,15 @@ describe('malformed .gatetestignore end to end', () => {
   });
 
   it('ignoreFile in the JSON report counts lines, applied lines, and names unknown-module and matched-nothing lines', () => {
-    fs.writeFileSync(path.join(root, '.gatetestignore'), 'codeQuality\ncodeQualty\ncodeQuality:no-such-rule\n[[[\n');
+    fs.writeFileSync(path.join(root, '.gatetestignore'), 'tlsSecurity\ntlsSecurty\ntlsSecurity:no-such-rule\n[[[\n');
     const { json } = scan(root);
     assert.equal(json.gateStatus, 'PASSED');
     assert.equal(json.ignoreFile.path, '.gatetestignore');
     assert.equal(json.ignoreFile.lines, 4);
     assert.equal(json.ignoreFile.applied, 1);
     const why = Object.fromEntries(json.ignoreFile.warnings.map((w) => [w.text, w.reason]));
-    assert.match(why.codeQualty, /unknown module/);
-    assert.match(why['codeQuality:no-such-rule'], /matched no finding/);
+    assert.match(why.tlsSecurty, /unknown module/);
+    assert.match(why['tlsSecurity:no-such-rule'], /matched no finding/);
     assert.ok(why['[[[']);
     assert.equal(json.ignoreFile.warnings.length, 3);
     assert.equal(json.ignoreWarnings.length, 3);
@@ -114,7 +114,7 @@ describe('malformed .gatetestignore end to end', () => {
   it('a path line is dead only when a file under it was read: unread path is not judged, read path with no finding is dead', () => {
     fs.mkdirSync(path.join(root, 'src'));
     fs.writeFileSync(path.join(root, 'src', 'clean.js'), 'module.exports = 1;\n');
-    fs.writeFileSync(path.join(root, '.gatetestignore'), 'codeQuality\nnothere/**\nsrc/**\n');
+    fs.writeFileSync(path.join(root, '.gatetestignore'), 'tlsSecurity\nnothere/**\nsrc/**\n');
     const { json } = scan(root);
     assert.deepEqual(json.ignoreFile.warnings.map((w) => w.text), ['src/**']);
     assert.deepEqual(json.ignoreFile.notJudged.map((w) => w.text), ['nothere/**']);

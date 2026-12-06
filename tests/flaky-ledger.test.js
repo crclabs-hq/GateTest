@@ -508,7 +508,7 @@ describe('CLI — flaky[] in the JSON report, exit code, --no-quarantine', () =>
   });
 
   it('control: --no-quarantine on the same repo blocks on the same failure', () => {
-    const { status, doc } = scan(['--no-quarantine']);
+    const { status, doc } = scan(['--no-quarantine', '--no-enforce-standing']);
     assert.strictEqual(status, 1);
     assert.strictEqual(doc.flaky[0].state, 'off');
     assert.ok(doc.issues.some((i) => i.blocking && /flip me/.test(i.message)));
