@@ -147,4 +147,38 @@ describe('packs/wordpress-plugin-cert — control pairs & four-state honesty', (
       assert.ok(res.notChecked.some((n) => n.reason.includes('wp-release-certifier')));
     });
   });
+
+  it('readme.txt license fallback, full-tree maxFiles, and deduplicated public REST advisories (control pairs)', () => {
+    withTempDir((dir) => {
+      const noLicPhp = HARDENED_PLUGIN_PHP.replace(' * License: GPL-2.0-or-later\n', '');
+      writeFiles(dir, { 'sample-hardened.php': noLicPhp, 'readme.txt': HARDENED_README });
+      const observedMax = [];
+      const baseCtx = createCoreContext();
+      const spyCtx = {
+        ...baseCtx,
+        collectRepoFiles: (t, o) => { observedMax.push(o && o.maxFiles); return baseCtx.collectRepoFiles(t, o); },
+      };
+      const res = loadValidatedPack(PACK_DIR, spyCtx).run({ targetDir: dir });
+      assert.ok(observedMax[0] >= 100000, `expected maxFiles >= 100000, got ${observedMax[0]}`);
+      assert.equal(res.verdict, 'PASSED', JSON.stringify(res.findings));
+      assert.equal(res.certification.licenseCheck.compatible, true);
+      assert.equal(res.coverage.complete, true);
+    });
+
+    withTempDir((restDir) => {
+      const publicRestPhp = `${HARDENED_PLUGIN_PHP}
+register_rest_route( 'demo/v1', '/feedback', array(
+  array(
+    'methods' => WP_REST_Server::CREATABLE,
+    'callback' => 'demo_submit_feedback',
+    'permission_callback' => '__return_true',
+  ),
+) );
+`;
+      writeFiles(restDir, { 'sample-rest.php': publicRestPhp, 'readme.txt': HARDENED_README });
+      const res = loadValidatedPack(PACK_DIR, createCoreContext()).run({ targetDir: restDir });
+      const restFindings = res.findings.filter((f) => f.originalRuleId === 'wp-php:rest-open-permission-callback');
+      assert.equal(restFindings.length, 1, `expected exactly 1 deduplicated REST finding, got ${JSON.stringify(res.findings)}`);
+    });
+  });
 });

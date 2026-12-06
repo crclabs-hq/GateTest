@@ -13,6 +13,7 @@ const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { isExcludedDirAt } = require('./walk-excludes');
 const { standingFor } = require('./rule-standing');
+const { LOCKFILE_NAMES } = require('./lockfile-names');
 const PKG_VERSION = require('../../package.json').version;
 
 const NIST_SSDF_PREDICATE_TYPE = 'https://gatetest.io/technical-evidence/nist-ssdf-audit/v1';
@@ -37,7 +38,7 @@ const SSDF_PRACTICES = Object.freeze([
   Object.freeze({ practice: 'RV.1', group: 'RV', title: 'Identify and Confirm Vulnerabilities on an Ongoing Basis', ruleId: 'ssdf-rv-1-vuln-triage-disabled' }),
 ]);
 
-const SKIP_LOCKFILES = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'composer.lock']);
+const SKIP_LOCKFILES = new Set(LOCKFILE_NAMES.map((name) => name.toLowerCase()));
 const TARGET_EXT_RE = /\.(?:ya?ml|json|toml|sh|bash|zsh|dockerfile)$/i;
 const TARGET_BASE_RE = /^(?:dockerfile|containerfile)(?:\..+)?$|^(?:makefile|jenkinsfile)$/i;
 
