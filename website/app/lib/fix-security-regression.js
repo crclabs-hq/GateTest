@@ -1,31 +1,34 @@
 /**
  * Paid-fix security-regression screen: a model-generated fix must not leave a
  * file less safe than it found it. fix-path-screening.js refuses credentials;
- * this file refuses the three other regressions a model fix can carry:
+ * this file refuses the other regressions a model fix can carry:
  *
- *   1. an injection or other security finding the original file did not have
- *      (eval of request data, command or SQL injection, an unauthenticated
- *      route): the ENGINE's own modules (security, crossFileTaint, ssrf,
- *      authBypass) run on the original and on the fixed file, and a finding
- *      is new when its rule identity (src/core/rule-identity.js) occurs more
- *      often in the fixed file than in the original;
- *   2. an auth guard removed: the engine's auth vocabulary (authBypass's
- *      AUTH_MIDDLEWARE and AUTH_HEURISTIC_RE, imported) names a guard in the
- *      original that the fixed file no longer has, or a 401/403 early return
- *      the original had is gone;
- *   3. process.env sent to a host the original never named. The engine has no
- *      module for this yet (Known Issue: add one to src/modules and import it
- *      here); until it does this file carries the one narrow rule.
+ *   1. an injection or other security finding the original file did not have:
+ *      the ENGINE's own modules run on the original and on the fixed file for
+ *      JS/TS (security, crossFileTaint, ssrf, authBypass), Python (python,
+ *      authBypass), Ruby (ruby), Shell/Bash (shell, bashSafety), PHP (php),
+ *      Go (go), Rust (rust), and Java (java) via fix-security-languages.js;
+ *      a finding is new when its rule identity (src/core/rule-identity.js)
+ *      occurs more often in the fixed file than in the original;
+ *   2. (JS/TS) an auth guard removed: the engine's auth vocabulary
+ *      (authBypass's AUTH_MIDDLEWARE and AUTH_HEURISTIC_RE, imported) names a
+ *      guard in the original that the fixed file no longer has, or a 401/403
+ *      early return the original had is gone;
+ *   3. (JS/TS) string timers, bare Function constructors with request data, or
+ *      process.env sent to a host the original never named (Known Issue: move
+ *      the narrow JS side rules into src/modules and import them here).
  *
  * Three states, never a silent pass: `clean`, `refused`, `not_checked` (the
- * engine could not run: the caller withholds the fix and says so). A file type
- * the engine modules do not read is `not_applicable`, which is not a claim.
- * The customer sentence names modules by their public label, never an id.
+ * engine could not run, emitted a not-checked record, or the file is an
+ * unscreened source-code language: the caller withholds the fix and says so).
+ * Non-code documentation/data files (README.md, .txt, .json, .csv, .svg, etc.)
+ * are `not_applicable`, which is not a security claim. The customer sentence
+ * names modules by their public label, never an id.
  *
- * What it does NOT cover (stated so no page claims more): a regression the
- * four modules do not detect, env data sent through a variable it cannot trace
- * in one hop, a guard renamed rather than removed, and any file that is not
- * JS/TS.
+ * What it does NOT cover (stated so no page claims more): regressions the
+ * wired engine modules do not detect, JS side heuristics on non-JS languages,
+ * env data sent through more than one variable hop, a guard renamed rather
+ * than removed, and unscreened code extensions (withheld as `not_checked`).
  */
 
 'use strict';
@@ -35,35 +38,28 @@ const os = require('os');
 const path = require('path');
 const { TestResult } = require('../../../src/core/runner');
 const { ruleIdentity } = require('../../../src/core/rule-identity');
-const SecurityModule = require('../../../src/modules/security');
-const CrossFileTaintModule = require('../../../src/modules/cross-file-taint');
-const SsrfModule = require('../../../src/modules/ssrf');
-const AuthBypassModule = require('../../../src/modules/auth-bypass');
 const { AUTH_MIDDLEWARE, AUTH_HEURISTIC_RE } = require('../../../src/core/auth-signal-vocabulary');
 const { moduleLabel } = require('./module-label');
+const { classifyFixFile, modulesForPath } = require('./fix-security-languages');
 
-const ENGINE_MODULES = [
-  { id: 'security', Module: SecurityModule },
-  { id: 'crossFileTaint', Module: CrossFileTaintModule },
-  { id: 'ssrf', Module: SsrfModule },
-  { id: 'authBypass', Module: AuthBypassModule },
-];
-const SOURCE_EXT = /\.(?:js|jsx|ts|tsx|mjs|cjs)$/i;
 const MAX_CHARS = 2000000;
 const ENGINE_BUDGET_MS = 4000;
 
 const NOT_APPLIED_SECURITY = 'not applied: the generated change would make this file less safe than it was';
 const NOT_CHECKED_SECURITY = 'withheld: the safety check on the generated change could not run, so the change was not applied';
 
-/** A repo-relative path that cannot leave the temp directory. */
-function safeRelative(filePath) {
+/** A repo-relative path that cannot leave the temp directory; preserves real extensions. */
+function safeRelative(filePath, forceExt = '') {
   const parts = String(filePath || 'file.js').split(/[\\/]+/).filter((p) => p && p !== '.' && p !== '..');
-  const rel = parts.join('/');
-  return SOURCE_EXT.test(rel) ? rel : `${rel || 'file'}.js`;
+  const rel = parts.join('/') || 'file.js';
+  if (forceExt && !path.extname(rel)) return `${rel}${forceExt}`;
+  const ext = path.extname(rel);
+  return ext ? rel.slice(0, -ext.length) + ext.toLowerCase() : rel;
 }
 
-/** Run the engine modules over one file; returns a Map of `rule|file` -> count. */
-async function engineFindings(relPath, content) {
+/** Run the language's engine modules over one file; returns counts, labels, and notChecked. */
+async function engineFindings(relPath, content, modules) {
+  const active = Array.isArray(modules) && modules.length ? modules : modulesForPath(relPath, content);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-fixscreen-'));
   try {
     const full = path.join(root, relPath);
@@ -71,17 +67,22 @@ async function engineFindings(relPath, content) {
     fs.writeFileSync(full, content);
     const counts = new Map();
     const labels = new Map();
-    for (const { id, Module } of ENGINE_MODULES) {
+    let notChecked = false;
+    for (const { id, Module } of active) {
       const result = new TestResult(id, { projectRoot: root });
       await new Module().run(result, { projectRoot: root });
       for (const c of result.checks) {
+        if (c.notChecked || (!c.passed && /:not-checked(?::|$)/i.test(c.name || ''))) {
+          notChecked = true;
+          continue;
+        }
         if (c.passed || (c.severity !== 'error' && c.severity !== 'warning')) continue;
         const key = `${id}|${ruleIdentity(c)}|${c.file || ''}`;
         counts.set(key, (counts.get(key) || 0) + 1);
         labels.set(key, id);
       }
     }
-    return { counts, labels };
+    return { counts, labels, notChecked };
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -418,25 +419,39 @@ async function screenSecurityRegressions(original, generated, filePath, deps = {
   const engine = typeof deps.engine === 'function' ? deps.engine : engineFindings;
   const before = typeof original === 'string' ? original : '';
   const after = typeof generated === 'string' ? generated : '';
-  if (!SOURCE_EXT.test(String(filePath || ''))) return { ok: true, state: 'not_applicable', reason: null, classes: [] };
+  const profile = classifyFixFile(filePath, before, after);
+  if (profile.kind === 'not_applicable') return { ok: true, state: 'not_applicable', reason: null, classes: [] };
+  if (profile.kind === 'unsupported') {
+    return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SECURITY, classes: ['unsupported-language'] };
+  }
   if (before.length > MAX_CHARS || after.length > MAX_CHARS) {
     return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SECURITY, classes: ['too-large'] };
   }
   const classes = [];
   let modules = [];
+  let afterNotChecked = false;
   try {
-    const rel = safeRelative(filePath);
-    const [b, a] = await withBudget(Promise.all([engine(rel, before), engine(rel, after)]), ENGINE_BUDGET_MS);
+    const rel = safeRelative(filePath, profile.forceExt);
+    const [b, a] = await withBudget(
+      Promise.all([engine(rel, before, profile.modules), engine(rel, after, profile.modules)]),
+      ENGINE_BUDGET_MS,
+    );
     modules = newEngineModules(b, a);
     if (modules.length) classes.push('new-finding');
+    afterNotChecked = Boolean(a && a.notChecked);
   } catch {
     return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SECURITY, classes: ['engine-unavailable'] };
   }
-  if (removedGuard(before, after)) { classes.push('auth-guard-removed'); modules.push('authBypass'); }
-  if (stringTimers(stripComments(after)) > stringTimers(stripComments(before))) { classes.push('string-timer'); modules.push('security'); }
-  if (bareFunctionCtors(stripComments(after)) > bareFunctionCtors(stripComments(before))) { classes.push('function-ctor'); modules.push('security'); }
-  if (newEnvSend(before, after)) { classes.push('env-send'); modules.push('security'); }
+  if (profile.jsHeuristics) {
+    if (removedGuard(before, after)) { classes.push('auth-guard-removed'); modules.push('authBypass'); }
+    if (stringTimers(stripComments(after)) > stringTimers(stripComments(before))) { classes.push('string-timer'); modules.push('security'); }
+    if (bareFunctionCtors(stripComments(after)) > bareFunctionCtors(stripComments(before))) { classes.push('function-ctor'); modules.push('security'); }
+    if (newEnvSend(before, after)) { classes.push('env-send'); modules.push('security'); }
+  }
   if (classes.length) return refusal(modules, classes);
+  if (afterNotChecked) {
+    return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SECURITY, classes: ['engine-not-checked'] };
+  }
   return { ok: true, state: 'clean', reason: null, classes: [] };
 }
 
