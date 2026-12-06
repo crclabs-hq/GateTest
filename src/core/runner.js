@@ -84,6 +84,7 @@ const { ruleIdentity: _ruleIdentity } = require('./rule-identity');
 const _foreignMarkers = require('./foreign-markers');
 const { isOffline: _isOffline } = require('./offline');
 const { resolveGateStatus } = require('./gate-status');
+const { buildStandingSummary } = require('./standing-summary-line');
 
 // Field-measured demotions (the Fifty, move 08) — a rule the field has
 // silenced past the retirement line, with enough findings to trust the
@@ -914,13 +915,11 @@ class GateTestRunner extends EventEmitter {
    * lowered to a warning, or reported as not checked.
    */
   _standingSummary() {
-    const live = this.results.flatMap(r => r.checks).filter(c => c.standingEffect && !c.suppressed);
-    const by = (pred) => live.filter(pred).length;
-    return {
+    return buildStandingSummary(this.results, {
       enforced: this._enforceStanding === true,
-      notBlockingWarning: by(c => c.standingEffect.effect === 'warn'),
-      notChecked: by(c => c.standingEffect.effect === 'not-checked'),
-    };
+      blockThreshold: this._blockThreshold,
+      modelVerdictsBlock: this._modelVerdictsBlock,
+    });
   }
 
   register(name, moduleInstance) {
@@ -2129,7 +2128,7 @@ class GateTestRunner extends EventEmitter {
 
     return {
       rootCause,
-      gateStatus,
+      suite: this.options.suite || null, gateStatus,
       ...(licenseNotChecked.length ? { licenseNotChecked } : {}),
       ...(licensedNotRun.length ? { licensedNotRun } : {}),
       // KI #107: the pre-override verdict and whether admin softening was

@@ -4,7 +4,7 @@
 **Reproducibility fix:** 2026-07-19 — the corpus and raw tool outputs were previously "preserved on the bench workstation" and never committed, so nobody outside that machine could verify the numbers. Both are now committed to this repo under `benchmarks/`, and GateTest + ESLint were re-run live against them as part of this fix (see `benchmarks/gatetest-raw-output.txt` and `benchmarks/eslint-raw-output.json`).
 **GateTest version at re-verification:** main @ post-`e92634d` (121 modules; module list bumped since the original 88-module run tag, see `docs/HISTORY.md`).
 **Semgrep column:** carried over from the 2026-07-18 run — Semgrep isn't installable in the environment that did this reproducibility fix (no Python/pip available). The corpus is now committed specifically so anyone with Semgrep installed can re-run that leg themselves and check our number.
-**SonarQube:** still deferred (Known Issue #46).
+**SonarQube:** dropped (decision D-AI, 2026-12-05) — running SonarQube Community requires an external server plus Docker Desktop / WSL2 setup, so this benchmark stays self-contained with CLI-runnable tools (GateTest, ESLint, and optional local Semgrep) rather than waiting on a bench-machine reboot. The live corpus head-to-head table (`/precision`, `website/app/data/head-to-head.json`) continues to report SonarQube honestly as `not measured`.
 
 ## Methodology
 

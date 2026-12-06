@@ -28,12 +28,20 @@ describe('P2.1ai Wave 35 — fs-toctou and setinterval FP hardening and 165-repo
     const webRaw = fs.readFileSync(path.join(ROOT, 'website', 'app', 'data', 'rule-standing.json'), 'utf8');
     assert.equal(fs.readFileSync(path.join(ROOT, 'lib', 'rule-standing.json'), 'utf8'), webRaw, 'lib/rule-standing.json must match website/app/data/rule-standing.json');
     const ledger = JSON.parse(webRaw);
-    for (const [ruleId, minN, minRepos] of [['race-condition:fs-toctou', 157, 94], ['resource-leak:setinterval', 99, 70]]) {
-      const e = ledger.rules.find((r) => r.ruleId === ruleId);
-      assert.ok(e && e.standing === 'unproven', `${ruleId} expected held at unproven`);
-      assert.ok((e.judged || []).some((x) => x.source === 'p2-1ai-real-world-oss-2026-12-05' && x.n >= minN), `${ruleId} missing p2-1ai evidence`);
-      assert.ok(e.distinctRepos >= minRepos && e.held && e.held.evidence && e.held.evidence.n >= minN, `${ruleId} held evidence/repo count missing`);
-    }
+    const fsEntry = ledger.rules.find((r) => r.ruleId === 'race-condition:fs-toctou');
+    assert.ok(fsEntry && fsEntry.standing === 'unproven', 'race-condition:fs-toctou expected held at unproven');
+    assert.ok((fsEntry.judged || []).some((x) => x.source === 'p2-1ai-real-world-oss-2026-12-05' && x.n >= 157), 'race-condition:fs-toctou missing p2-1ai evidence');
+    assert.ok(fsEntry.distinctRepos >= 94 && fsEntry.held && fsEntry.held.evidence && fsEntry.held.evidence.n >= 157, 'race-condition:fs-toctou held evidence/repo count missing');
+
+    // resource-leak:setinterval is opted into holdout-w49-2026-11-30 (1 unseen FP) while p2-1ai has apply=[],
+    // so the ledger honestly preserves the holdout-w49 verdict and holds the rule unproven while p2-1ai keeps its 99+ verdicts.
+    const siEntry = ledger.rules.find((r) => r.ruleId === 'resource-leak:setinterval');
+    assert.ok(siEntry && siEntry.standing === 'unproven', 'resource-leak:setinterval expected held at unproven');
+    assert.ok((siEntry.judged || []).some((x) => x.source === 'holdout-w49-2026-11-30' && x.falsePositive >= 1), 'resource-leak:setinterval must preserve holdout-w49 unseen FP');
+    assert.ok(siEntry.held && siEntry.held.evidence && siEntry.held.evidence.fp >= 1, 'resource-leak:setinterval held evidence must preserve holdout FP');
+    const verdictsDoc = JSON.parse(fs.readFileSync(path.join(ROOT, 'reliability-corpus', 'verdicts', 'p2-1ai-real-world-oss-2026-12-05.json'), 'utf8'));
+    const siVerdicts = (verdictsDoc.verdicts || []).filter((v) => v.rule === 'resource-leak:setinterval');
+    assert.ok(siVerdicts.length >= 99 && new Set(siVerdicts.map((v) => normSlug(v.repo))).size >= 70, 'p2-1ai resource-leak:setinterval real-world audit count missing');
   });
 
   it('enforces zero holdout/real-world overlap, <= 2 TP per (rule, repo), separate url/sha lines, pinned 40-hex SHAs, and honest hold', () => {

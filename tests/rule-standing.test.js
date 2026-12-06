@@ -57,6 +57,7 @@ describe('Wilson lower bound: the one definition, pinned at the ADR-021 values',
     const allowed = new Set([
       'src/core/rule-standing.js',
       'src/core/rule-standing-report.js',
+      'src/core/finding-labels-standing.js',
       'src/core/sovereign-calibration.js',
       'src/core/sovereign-policy.js',
       'scripts/calibrate-sovereign-provers.mjs',

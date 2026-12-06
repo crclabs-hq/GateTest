@@ -357,7 +357,7 @@ class DataIntegrityModule extends BaseModule {
       {
         // `...` so a spread of a credential-named object reaches the judge below
         // (src/core/record-id-names.js); a spread of anything else is exempted there.
-        regex: /JSON\.stringify\s*\(.*(?:password|secret|token|\.\.\.)/gi,
+        regex: /JSON\.stringify\s*\(.*(?:password|secret|token|api[_-]?key|\.\.\.)/gi,
         type: 'Sensitive data serialized',
         // A credential serialized as an HTTP REQUEST BODY is the credential
         // doing its job, not leaking. `body: JSON.stringify({ token })` is the

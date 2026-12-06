@@ -42,7 +42,9 @@ describe('MutationModule — mutants live in a sandbox copy', () => {
 
   it('the user\'s file is never modified; every test run happens in the copy; the copy is removed', async () => {
     const root = project();
-    const log = path.join(root, 'runs.log');
+    // Outside the tree: a variable naming a path in the real tree is rewritten to the copy.
+    const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-mut-log-'));
+    const log = path.join(logDir, 'runs.log');
     const before = fs.readFileSync(path.join(root, 'src/math.js'), 'utf8');
     const saved = process.env.GT_MUT_LOG;
     process.env.GT_MUT_LOG = log;
@@ -61,6 +63,7 @@ describe('MutationModule — mutants live in a sandbox copy', () => {
       for (const d of sandboxDirs) assert.equal(fs.existsSync(d), false, `sandbox ${d} was not removed`);
     } finally {
       if (saved === undefined) delete process.env.GT_MUT_LOG; else process.env.GT_MUT_LOG = saved;
+      fs.rmSync(logDir, { recursive: true, force: true });
       fs.rmSync(root, { recursive: true, force: true });
     }
   });

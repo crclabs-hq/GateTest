@@ -51,7 +51,11 @@ const { isPublicDiscoveryRoute } = require('../core/public-discovery-routes');
 const { isHttpClientCall } = require('../core/http-client-calls');
 const { isPythonRouteFile, findPythonRoutes, appLevelProtectedRouters } = require('../core/python-routes');
 const { maskSource } = require('../core/source-strip');
-const { isSpaceCh, stripAsCast, unbrace, takesVerdictStatus, declaredNoteMeta, nextRoutePath, parseDeclaredGates, realPublicAnnotations, annotationBetween } = require('../core/auth-bypass-text');
+const {
+  isSpaceCh, stripAsCast, unbrace, takesVerdictStatus, declaredNoteMeta, nextRoutePath, parseDeclaredGates,
+  realPublicAnnotations, annotationBetween, headerVerifyingGuard: _headerVerifyingGuard,
+  blankPresenceOnlyGuards, isFailedVerdict: _isFailedVerdict,
+} = require('../core/auth-bypass-text');
 const { ParseIndex } = require('../core/parse-index');
 const { analyzeAuthBypassAst } = require('../core/ast-auth-bypass');
 const { lazySessionKeys, paramIdentityFindings } = require('../core/auth-bypass-idor-params');
@@ -611,69 +615,13 @@ function gatesWithReject(text, condTest, valueTest) {
   return false;
 }
 
-// The request's own Authorization header: `req.headers.authorization`, `headers['authorization']`,
-// `headers.get('authorization')`.
-const PRESENTED_CREDENTIAL_RE = /\bheaders\s*(?:\??\.\s*authorization\b|\[\s*['"`]authorization['"`]\s*\]|\??\.\s*get\s*\(\s*['"`]authorization['"`]\s*\))/i;
-// A callee that names verifying, not parsing or logging (`tallrigAuth`, `checkBearer`, `verifyKey`).
-const VERIFYING_CALLEE_RE = /auth|verif|check|valid|compar|equal|match|bearer|token|secret|signature|credential/i;
 const DENIAL_BODY_RE = /\.status\s*\(\s*4\d\d|\.code\s*\(\s*4\d\d|sendStatus\s*\(\s*4\d\d|,\s*4\d\d\s*\)|\bunauthori[sz]ed\b|\bforbidden\b|\bnew\s+\w*Error\b|\bnext\s*\(\s*(?:new\b|err\w*|error\w*)/i;
 /** A statement that DENIES: a return or throw of a 4xx response / error, never `next()` and never a success value. One definition for every gate shape. */
 const isDenialStmt = (t, v) => /^\s*(?:return|throw)\b/.test(t) && !/\bnext\s*\(\s*\)/.test(t) && (isRejectionStmt(t) || DENIAL_BODY_RE.test(t) || (v !== undefined && takesVerdictStatus(t, v)));
 
-/** `!v`, `!v.ok`, `v === false|null|undefined`, `v.ok === false`, `v.ok !== true`: the verdict FAILED. */
-function isFailedVerdict(cond, v) {
-  const x = `${escapeRe(v)}(?:\\??\\.[A-Za-z_$][\\w$]*)*`;
-  const norm = cond.replace(/\s+/g, ' ').trim();
-  return new RegExp(`^(?:!\\s*${x}|${x}\\s*(?:===?)\\s*(?:false|null|undefined)|${x}\\s*!==\\s*true)$`).test(norm);
-}
-
-/** The statement after a verdict is `if (<failed verdict>) <return|throw a refusal>`, with no else. */
-function refusesFailedVerdict(code, stmt, v) {
-  if (!stmt) return false;
-  const [a, b] = stmt;
-  const im = /^\s*if\s*\(/.exec(code.slice(a, b));
-  if (!im) return false;
-  const open = a + im[0].length - 1;
-  const condLen = balancedArgs(code, open).length;
-  if (!isFailedVerdict(code.slice(open + 1, open + 1 + condLen), v)) return false;
-  if (/^\s*else\b/.test(code.slice(b, b + 12))) return false;
-  const body = unbrace(code.slice(open + condLen + 2, b));
-  const first = topStatements(body)[0];
-  const stmtText = first ? body.slice(first[0], first[1]) : '';
-  return isDenialStmt(stmtText, v);
-}
-
-/**
- * A middleware body that VERIFIES the request's Authorization header (#23574, rebuilt after the #9923
- * review): after statements that only read (no `if`, `return`, `throw`, `try` and no effectful call),
- * `const v = [await] fn(<header>, <something else>)`, where `fn` is named for verifying (not
- * `parseHeader`, `logIt`) and the other argument is not the header again, then the NEXT statement is
- * `if (<v failed>) return|throw <a 4xx / error>` with no else. A verdict computed and ignored, a
- * rejection on SUCCESS, an early `return next()`, and a denial inside `try` / `catch` are not matched.
- */
-function headerVerifyingGuard(def) {
-  const code = maskOf(def);
-  if (!/^\s*\{/.test(code)) return false;
-  const base = code.indexOf('{') + 1;
-  const stmts = topStatements(code.slice(base, code.lastIndexOf('}'))).map(([a, b]) => [a + base, b + base]);
-  for (let i = 0; i < stmts.length; i += 1) {
-    const t = code.slice(stmts[i][0], stmts[i][1]);
-    const d = /^\s*(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(/.exec(t);
-    if (d && VERIFYING_CALLEE_RE.test(d[2].split('.').pop())) {
-      const open = stmts[i][0] + d[0].length - 1;
-      const argText = balancedArgs(code, open);
-      const tail = code.slice(open + argText.length + 2, stmts[i][1]).replace(/;/g, '');
-      const raw = topArgs(balancedArgs(def, open));
-      const hdr = raw.findIndex((x) => PRESENTED_CREDENTIAL_RE.test(x));
-      if (hdr === -1) { if (/^\s*(?:if\b|return\b|throw\b|try\b|switch\b|for\b|while\b)/.test(t) || callsIn(t).some(callIsEffectful)) return false; continue; }
-      // The other argument must be the EXPECTED value: a non-literal, credential-named identifier. A scheme literal or an options object (`parse(h, 'Bearer')`) only checks presence.
-      const other = raw.filter((x, k) => k !== hdr && !/^\s*(?:['"`{[]|-?\d|true\b|false\b|null\b|undefined\b)/.test(x) && CRED_WORD_RE.test(x) && x.replace(/\s+/g, '') !== '' && x.replace(/\s+/g, '') !== raw[hdr].replace(/\s+/g, ''));
-      if (!/\S/.test(tail) && hdr !== -1 && other.length > 0) return refusesFailedVerdict(code, stmts[i + 1], d[1]);
-    }
-    if (/^\s*(?:if\b|return\b|throw\b|try\b|switch\b|for\b|while\b)/.test(t) || callsIn(t).some(callIsEffectful)) return false;
-  }
-  return false;
-}
+/** Callee-aware structural proof that a middleware/handler body verifies the Authorization header (KI 237). */
+const isFailedVerdict = (cond, v) => _isFailedVerdict(cond, v, escapeRe);
+const headerVerifyingGuard = (def) => _headerVerifyingGuard(def, { maskOf, topStatements, balancedArgs, topArgs, callsIn, callIsEffectful, isDenialStmt, escapeRe });
 
 // Globals whose calls do something (log, fetch) but verify nothing about a request.
 const NON_VERIFYING_GLOBALS = new Set(['fetch', 'console', 'setTimeout', 'setInterval', 'JSON', 'Promise', 'Object', 'Array', 'Math', 'Date',
@@ -875,13 +823,15 @@ function withoutInertGuards(text, guardKind = () => 'unresolved') {
   const isGuardName = (n) => AUTH_SIGNAL_RE.test(n) || LOOPBACK_GUARD_RE.test(n) || COMPARE_FN_RE.test(n);
   const chars = text.split('');
   const blank = (from, len) => { for (let i = from; i < from + len; i += 1) chars[i] = ' '; };
+  blankPresenceOnlyGuards(text, blank, { isGuardName, maskOf, balancedArgs, topArgs });
 
   // 3. expression-statement guards that nothing returns
   const exprRe = /((?:await\s+)?([A-Za-z_$][\w$.]*)\s*\((?:[^()]|\([^()]*\))*\))\s*(\|\||&&|\?(?![.?:]))([^;]*)/g;
+  const step0 = chars.join('');
   let m;
-  while ((m = exprRe.exec(text)) !== null) {
+  while ((m = exprRe.exec(step0)) !== null) {
     if (!isGuardName(m[2]) || !RESPONSE_RE.test(m[4])) continue;
-    const stmt = text.slice(0, m.index).split(/[;{}\n]/).pop();
+    const stmt = step0.slice(0, m.index).split(/[;{}\n]/).pop();
     if (/\breturn\s*$/.test(stmt) || /\b(?:if|while)\s*\(/.test(stmt)) continue;
     blank(m.index, m[1].length);
   }

@@ -1,0 +1,230 @@
+'use strict';
+
+/**
+ * PR Diff-Scope Resolver (GT-F.262 / KI 199).
+ *
+ * Keeps pull-request scans scoped strictly to the PR's own changes even when
+ * the PR branch merges `main`:
+ *   1. Prefer explicit git-host compare API file lists (three-dot compare).
+ *   2. Fall back to three-dot `merge-base(base, head)..head` git diff.
+ *   3. Refuse silent two-dot or whole-repo fallback: report `not_checked`.
+ */
+
+const { gitSync } = require('./hosted-mode');
+const { isSafeRevision } = require('./diff-base');
+
+const HUNK_HEADER_RE = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/;
+const SAFE_GIT_FLAGS = Object.freeze([
+  '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+  '-c', 'core.untrackedCache=false', '-c', 'core.quotepath=false',
+]);
+
+function normalizeRepoPath(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/^\/+/, '');
+}
+
+function normalizeFileList(items) {
+  return [...new Set(items.map(normalizeRepoPath).filter(Boolean))].sort();
+}
+
+function normalizeLineNumbers(lines) {
+  if (!Array.isArray(lines)) return [];
+  return [...new Set(lines.filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b);
+}
+
+function parsePatchAddedLines(patchText) {
+  if (typeof patchText !== 'string' || !patchText) return [];
+  const added = [];
+  let lineNo = 0;
+  let inHunk = false;
+  for (const line of patchText.split(/\r?\n/)) {
+    const hunk = HUNK_HEADER_RE.exec(line);
+    if (hunk) { lineNo = Number(hunk[1]); inHunk = true; continue; }
+    if (!inHunk || line.startsWith('\\')) continue;
+    if (line.startsWith('+') && !line.startsWith('+++')) { added.push(lineNo); lineNo += 1; }
+    else if (!line.startsWith('-')) lineNo += 1;
+  }
+  return normalizeLineNumbers(added);
+}
+
+function parseUnifiedDiffAddedLines(diffText) {
+  const byFile = {};
+  if (typeof diffText !== 'string' || !diffText) return byFile;
+  for (const chunk of diffText.split(/^diff --git /m)) {
+    const hunkIdx = chunk.search(/^@@ /m);
+    if (hunkIdx === -1) continue;
+    const header = chunk.slice(0, hunkIdx);
+    const plusMatch = /^\+\+\+ (.+)$/m.exec(header);
+    if (!plusMatch) continue;
+    const rawTarget = plusMatch[1].trim();
+    if (rawTarget === '/dev/null') continue;
+    const file = normalizeRepoPath(rawTarget.startsWith('b/') ? rawTarget.slice(2) : rawTarget);
+    if (!file) continue;
+    const lines = parsePatchAddedLines(chunk.slice(hunkIdx));
+    if (lines.length > 0) byFile[file] = lines;
+  }
+  return byFile;
+}
+
+function extractCompareEntries(compareApiFiles) {
+  const files = [];
+  const addedLinesByFile = {};
+  for (const entry of compareApiFiles) {
+    if (typeof entry === 'string') {
+      const p = normalizeRepoPath(entry);
+      if (p) files.push(p);
+      continue;
+    }
+    if (!entry || typeof entry !== 'object') continue;
+    const p = normalizeRepoPath(entry.filename || entry.path || '');
+    if (!p) continue;
+    files.push(p);
+    const parsed = Array.isArray(entry.addedLines)
+      ? normalizeLineNumbers(entry.addedLines)
+      : parsePatchAddedLines(entry.patch);
+    if (parsed.length > 0) addedLinesByFile[p] = parsed;
+  }
+  return { files: normalizeFileList(files), addedLinesByFile };
+}
+
+function normalizeAddedLinesMap(rawMap, allowedFiles) {
+  const allowed = new Set(allowedFiles);
+  const out = {};
+  if (!rawMap || typeof rawMap !== 'object') return out;
+  for (const [rawFile, lines] of Object.entries(rawMap)) {
+    const p = normalizeRepoPath(rawFile);
+    if (!p || !allowed.has(p)) continue;
+    const clean = normalizeLineNumbers(lines);
+    if (clean.length > 0) out[p] = clean;
+  }
+  return out;
+}
+
+function computeExcludedMainFiles(twoDotDiffFiles, scopedFiles) {
+  if (!Array.isArray(twoDotDiffFiles) || twoDotDiffFiles.length === 0) return [];
+  const scopedSet = new Set(scopedFiles);
+  return normalizeFileList(twoDotDiffFiles).filter((f) => !scopedSet.has(f));
+}
+
+function notCheckedScope(reason, meta = {}) {
+  return {
+    status: 'not_checked', source: 'unavailable', reason,
+    files: [], addedLinesByFile: {}, excludedMainFiles: [],
+    headSha: meta.headSha || null, baseSha: meta.baseSha || null, mergeBaseSha: meta.mergeBaseSha || null,
+  };
+}
+
+function resolvePrDiffScope(input = {}) {
+  const {
+    compareApiFiles, mergeBaseDiffFiles, twoDotDiffFiles, addedLinesByFile,
+    headSha = null, baseSha = null, mergeBaseSha = null, reason,
+  } = input || {};
+  const meta = { headSha, baseSha, mergeBaseSha };
+
+  if (Array.isArray(compareApiFiles)) {
+    const { files, addedLinesByFile: entryLines } = extractCompareEntries(compareApiFiles);
+    return {
+      status: 'scoped', source: 'compare_api', files,
+      addedLinesByFile: { ...normalizeAddedLinesMap(addedLinesByFile, files), ...entryLines },
+      excludedMainFiles: computeExcludedMainFiles(twoDotDiffFiles, files), ...meta,
+    };
+  }
+  if (Array.isArray(mergeBaseDiffFiles)) {
+    const files = normalizeFileList(mergeBaseDiffFiles);
+    return {
+      status: 'scoped', source: 'three_dot_merge_base', files,
+      addedLinesByFile: normalizeAddedLinesMap(addedLinesByFile, files),
+      excludedMainFiles: computeExcludedMainFiles(twoDotDiffFiles, files), ...meta,
+    };
+  }
+  const msg = typeof reason === 'string' && reason.trim()
+    ? reason.trim()
+    : 'neither compare API nor three-dot merge-base diff is available; refusing two-dot or whole-repo fallback';
+  return notCheckedScope(msg, meta);
+}
+
+function buildSafeGitEnv() {
+  const childEnv = {};
+  for (const [key, val] of Object.entries(process.env)) {
+    if (!key.startsWith('GIT_')) childEnv[key] = val;
+  }
+  childEnv.GIT_OPTIONAL_LOCKS = '0';
+  return childEnv;
+}
+
+function runGit(repoDir, args) {
+  try {
+    const out = gitSync([...SAFE_GIT_FLAGS, ...args], {
+      hosted: false, cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 10000, maxBuffer: 32 * 1024 * 1024, env: buildSafeGitEnv(),
+    });
+    return { ok: true, out };
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : 'git command failed' };
+  }
+}
+
+function collectTwoDotCandidates(repoDir, baseSha, headSha) {
+  const candidates = [];
+  const baseTwoDot = runGit(repoDir, ['diff', '--name-only', '-z', baseSha, headSha]);
+  if (baseTwoDot.ok) candidates.push(...baseTwoDot.out.split('\0').filter(Boolean));
+  const revParents = runGit(repoDir, ['rev-list', '--parents', '-n', '1', headSha]);
+  if (revParents.ok) {
+    const parents = revParents.out.trim().split(/\s+/).slice(1);
+    if (parents.length >= 2) {
+      const prevTipDiff = runGit(repoDir, ['diff', '--name-only', '-z', parents[0], headSha]);
+      if (prevTipDiff.ok) candidates.push(...prevTipDiff.out.split('\0').filter(Boolean));
+    }
+  }
+  return candidates;
+}
+
+function resolvePrDiffFromGit({ repoDir, baseRef, headRef = 'HEAD' } = {}) {
+  if (typeof repoDir !== 'string' || !repoDir.trim()) return notCheckedScope('missing repoDir for git diff resolution');
+  if (!isSafeRevision(baseRef) || !isSafeRevision(headRef)) {
+    return notCheckedScope('invalid or unsafe git ref supplied for diff resolution');
+  }
+  const headRes = runGit(repoDir, ['rev-parse', '--verify', '--quiet', `${headRef}^{commit}`]);
+  const baseRes = runGit(repoDir, ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`]);
+  const headSha = headRes.ok ? headRes.out.trim() : null;
+  const baseSha = baseRes.ok ? baseRes.out.trim() : null;
+  if (!headSha || !baseSha) return notCheckedScope('unable to resolve baseRef or headRef commit in repository', { headSha, baseSha });
+  const mbRes = runGit(repoDir, ['merge-base', baseSha, headSha]);
+  if (!mbRes.ok || !mbRes.out.trim()) return notCheckedScope('unable to resolve git merge-base between baseRef and headRef', { headSha, baseSha });
+  const mergeBaseSha = mbRes.out.trim();
+  const diffNames = runGit(repoDir, ['diff', '--name-only', '-z', mergeBaseSha, headSha]);
+  if (!diffNames.ok) return notCheckedScope('unable to compute three-dot merge-base git diff', { headSha, baseSha, mergeBaseSha });
+  const mergeBaseDiffFiles = diffNames.out.split('\0').filter(Boolean);
+  const diffPatch = runGit(repoDir, ['diff', '--unified=0', '--no-color', mergeBaseSha, headSha]);
+  const addedLinesByFile = diffPatch.ok ? parseUnifiedDiffAddedLines(diffPatch.out) : {};
+  const twoDotDiffFiles = collectTwoDotCandidates(repoDir, baseSha, headSha);
+  return resolvePrDiffScope({ mergeBaseDiffFiles, twoDotDiffFiles, addedLinesByFile, headSha, baseSha, mergeBaseSha });
+}
+
+function findingFilePath(finding) {
+  if (!finding || typeof finding !== 'object') return '';
+  const raw = finding.file || finding.path || finding.filePath || (finding.location && finding.location.file);
+  return typeof raw === 'string' ? normalizeRepoPath(raw) : '';
+}
+
+function filterFindingsToPrScope(findings, scope) {
+  const list = Array.isArray(findings) ? findings : [];
+  if (!scope || scope.status !== 'scoped' || !Array.isArray(scope.files)) {
+    return { inScope: [], outOfScope: [...list], scopeStatus: 'not_checked' };
+  }
+  const scopedSet = new Set(normalizeFileList(scope.files));
+  const inScope = [];
+  const outOfScope = [];
+  for (const finding of list) {
+    const file = findingFilePath(finding);
+    if (file && scopedSet.has(file)) inScope.push(finding);
+    else outOfScope.push(finding);
+  }
+  return { inScope, outOfScope, scopeStatus: 'scoped' };
+}
+
+module.exports = {
+  resolvePrDiffScope, resolvePrDiffFromGit, filterFindingsToPrScope,
+  parsePatchAddedLines, normalizeRepoPath,
+};
