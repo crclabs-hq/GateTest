@@ -67,17 +67,23 @@ const TEST_PATH_RE =
   // pins that trpcContract still reads a router there — and KI #77 recorded
   // why folding docs/ in would silence every module under it. Sample code
   // is a per-module judgement (claude-compliance makes it), not a harness.
-  /(?:^|\/)(?:tests?|specs?|__tests__|__mocks__|e2e|fixtures?|stories|storybook|reliability-corpus|testdata|test[-_]?resources|test[-_]?suites?|benchmarks?|bench(?:es)?|[a-z0-9]+[-_](?:tests?|specs?|test[-_]?suites?))(?:\/|$)|\.(?:test|spec|stories|fixture|e2e)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts|py|rb|go|java|rs|php)$|(?:^|\/)(?:(?:test_[^/]*|[^/]*_test|tests|conftest)\.py|[^/]*_test\.go|(?:test_[^/]*|[^/]*_tests?|tests)\.rs)$/i;
+  /(?:^|\/)(?:tests?|specs?|__tests__|__mocks__|e2e|fixtures?|stories|storybook|reliability-corpus|testdata|test[-_]?resources|test[-_]?suites?|benchmarks?|bench(?:es)?|[a-z0-9]+[-_](?:tests?|specs?|test[-_]?suites?))(?:\/|$)|\.(?:test|spec|stories|fixture|e2e)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts|py|rb|go|java|rs|php|kts?|swift)$|(?:^|\/)(?:(?:test_[^/]*|[^/]*_test|tests|conftest)\.py|[^/]*_test\.go|(?:test_[^/]*|[^/]*_tests?|tests)\.rs)$/i;
 
-// `FooTest.java` / `FooTests.java` — JUnit's naming convention is by CLASS
-// name, and Maven's surefire collects `*Test.java` and `*Tests.java`
-// wherever they sit (the default layout keeps them in `src/test/java`, but a
-// module may place them beside the code). Unlike every branch above this one
-// is CASE-SENSITIVE and kept out of TEST_PATH_RE (whose `i` flag would turn
-// `Contest.java`, `Latest.java`, `Attest.java` into tests): the capital `T` is
-// the word boundary. It lived in language-rules/java.js as a private
-// `testFilePattern` until GT-F.80 folded it here (Doctrine §4).
-const JAVA_TEST_CLASS_RE = /(?:^|\/)[^/]*Tests?\.java$/;
+// Case-sensitive language conventions kept out of TEST_PATH_RE (whose `i` flag
+// would turn `Contest.java`, `Latest.kt`, `Attest.swift`, `contest/` into
+// tests): the capital `T` is the word boundary. Narrowly scoped so global
+// `isTestPath()` never silences production code (`AnimationSpec.kt`,
+// `src/pages/testResults/`, `src/features/ABTest/`, `src/routes/labTests/`):
+//   - Java / Kotlin / Swift test classes: `*Test(s).java`, `*Test(s).kt(s)`,
+//     `*Test(s).swift` (JUnit/Surefire, Kotest under test dirs, XCTest).
+//   - Gradle / KMP source-set test dirs strictly under `src/`: `commonTest/`,
+//     `androidTest/`, `jvmTest/`, `iosTest/`, `testFixtures/`, etc.
+//   - Xcode test targets: top-level `<Target>Tests/`, `<Target>UITest(s)/`,
+//     `UITesting/`, and named `<Name>.playground/` bundles (bare `.playground/`
+//     and `playground/` stay out; `playground/` lives in HARNESS_CANDIDATES).
+// Folded in from language-rules/java.js (GT-F.80), kotlin.js and swift.js (Doctrine §4).
+const CASE_SENSITIVE_TEST_PATH_RE =
+  /(?:^|\/)[^/]*Tests?\.(?:java|kts?|swift)$|(?:^|\/)src\/(?:(?:common|android(?:Unit|Instrumented)?|jvm|js|wasmJs|wasmWasi|native|desktop|(?:ios|macos|linux|mingw)(?:X64|Arm64|SimulatorArm64)?|apple|tvos|watchos|unit|integration|functional|instrumented|screenshot)Test|testFixtures)\/|^[A-Za-z0-9_-]+Tests\/|(?:^|\/)(?:UITesting|[A-Za-z0-9_-]+UITests?|[^/]+\.playground)\//;
 
 // ---------------------------------------------------------------------------
 // A root-level `integration/` directory is a harness only when the repo says
@@ -148,7 +154,7 @@ function harnessRootDirs(projectRoot) {
 function isTestPath(relPath, harnessDirs) {
   if (typeof relPath !== 'string' || !relPath) return false;
   const unix = relPath.replace(/\\/g, '/');
-  if (TEST_PATH_RE.test(unix) || JAVA_TEST_CLASS_RE.test(unix)) return true;
+  if (TEST_PATH_RE.test(unix) || CASE_SENSITIVE_TEST_PATH_RE.test(unix)) return true;
   return Array.isArray(harnessDirs) && harnessDirs.some((d) => unix.startsWith(`${d}/`));
 }
 

@@ -45,12 +45,14 @@ const TAINT_TOKENS = new Set([
 const LITERAL = String.raw`(?::\w+|"[^"#\\\n]*"|'[^'\\\n]*')`;
 const LITERAL_RE = new RegExp(`^${LITERAL}$`);
 const CONST_RE = /^(?:::)?[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*$/;
-const FIXED_ATOMS = new Set(['Rails.root', '__dir__', '__FILE__', 'RbConfig.ruby', 'Gem.ruby']);
+const FIXED_ATOMS = new Set(['Rails.root', '__dir__', '__FILE__', 'RbConfig.ruby', 'Gem.ruby', 'File::NULL']);
 const BUILDERS = /^(?:File\.(?:join|expand_path|dirname|basename)|Pathname\.new|Rails\.root\.join|(?:::)?[A-Z][A-Za-z0-9_]*\.join)$/;
 const ALLOWED_HELPERS = new Set(['executable']);
-const NUMERIC = /^(?:\$\$|\d+|Process\.pid|Integer\([^)]*\)|[\w.@$:[\]]+\.(?:to_i|size|length|count))$/;
+const NUMERIC = /^(?:\$\$|\$PROCESS_ID|\$PID|\d+|Process\.p?pid|Integer\([^)]*\)|[\w.@$:[\]]+\.(?:to_i|size|length|count))$/;
 const SHELLWORDS = /^Shellwords\.(?:escape|shellescape|join)\((?:[^()]|\([^()]*\))*\)$/;
 const SHELLESCAPE_CALL = /^[\w.@$:[\]()'"]+\.shellescape$/;
+const SHELLESCAPE_ARRAY_JOIN = /^[\w.@$:[\]()'"]+\.map\(&:shellescape\)\.join\(\s*(?:" "|' ')\s*\)$/;
+const MULTI_ARG_LITERAL_RE = /^\s*(?:[A-Za-z_@$][\w.@$]*\s*=\s*|return\b\s+)?(?:Kernel\.)?(?:system|exec)\s*\(?\s*"[^"\n]*#\{[^"\n]*"\s*,\s*(?:"[^"#\\\n]*"|'[^'\\\n]*')(?:\s*,\s*(?:"[^"#\\\n]*"|'[^'\\\n]*'))*\s*\)?\s*$/;
 
 /** True when an identifier-ish token of `text` (literals removed) names request or user input. */
 function isTainted(text) {
@@ -155,7 +157,7 @@ function isAtom(expr, content, depth = 0) {
 function isEscaped(e, content, before) {
   if (before === "'") return false;
   if (/def\s+(?:self\.)?shellescape\b|(?:module|class)\s+Shellwords\b/.test(content)) return false;
-  return SHELLWORDS.test(e) || SHELLESCAPE_CALL.test(e);
+  return SHELLWORDS.test(e) || SHELLESCAPE_CALL.test(e) || SHELLESCAPE_ARRAY_JOIN.test(e);
 }
 
 /** 'numeric' | 'escaped' | 'internal' for one interpolated expression, or null when its origin is not proven harmless. */
@@ -209,7 +211,8 @@ function statementLines(ctx) {
 function onlyTheCallRemains(statement) {
   const rest = statement
     .replace(/#\{[^}]*\}/g, '')
-    .replace(/"[^"]*"|'[^']*'|`[^`]*`/g, '')
+    .replace(/`[^`]*`(?:\.(?:chomp|strip|rstrip|lstrip|to_s|to_i|empty\?|downcase|upcase)(?:\(\s*\))?)*/g, '')
+    .replace(/"[^"]*"|'[^']*'/g, '')
     .replace(/^\s*(?:[A-Za-z_@$][\w.@$]*\s*=\s*|return\b)?/, '')
     .replace(/(?:Kernel\.)?(?:system|exec)\b/, '');
   return /^[\s()+\\]*$/.test(rest);
@@ -218,7 +221,14 @@ function onlyTheCallRemains(statement) {
 /** The downgrade reason for a rule match, or null (keep the error). `ctx` is the scan context of the matched line. */
 function shellInterpDowngrade(line, content, ctx) {
   const stmt = ctx && ctx.rawLines ? statementLines(ctx) : [{ raw: line, masked: line }];
-  if (!stmt || !onlyTheCallRemains(stmt.map((l) => l.masked).join('\n'))) return null;
+  if (!stmt) return null;
+  if (stmt.length === 1 && MULTI_ARG_LITERAL_RE.test(stmt[0].raw)) {
+    const interps = [...stmt[0].masked.matchAll(/#\{([^}]*)\}/g)].map((m) => m[1]);
+    if (interps.length > 0 && interps.every((e) => !isTainted(e))) {
+      return 'multi-argument system/exec with literal arguments invokes execve directly without a shell';
+    }
+  }
+  if (!onlyTheCallRemains(stmt.map((l) => l.masked).join('\n'))) return null;
   const kinds = [];
   for (const { raw, masked } of stmt) {
     for (const m of masked.matchAll(/#\{([^}]*)\}/g)) {
@@ -232,4 +242,10 @@ function shellInterpDowngrade(line, content, ctx) {
   return 'every interpolated value is numeric, shell-escaped or an internal constant/helper; no request input reaches the shell';
 }
 
-module.exports = { shellInterpDowngrade, classifyInterpolation, isTainted };
+/** True when a matched Ruby eval line is a method definition or alias declaration, not a call. */
+const isRubyEvalDecl = (ctx) => /^\s*(?:def\s+(?:self\.)?|alias\s+)(?:instance_|class_|module_)?eval\b/.test(ctx.masked);
+
+/** True when bare `eval(...)` is shadowed by a same-file `def eval` instance method. */
+const isShadowedRubyEval = (line, _lines, _i, match, content) => Boolean(match && /^eval\b/.test(match[0]) && !/::\s*$/.test(line.slice(0, match.index)) && /^\s*def\s+eval\b/m.test(content));
+
+module.exports = { shellInterpDowngrade, classifyInterpolation, isTainted, isRubyEvalDecl, isShadowedRubyEval };
