@@ -290,8 +290,15 @@ function classifyScore({ score, threshold, truncated }) {
   return truncated ? 'sample-below' : 'fail';
 }
 
+/** What one mutant run proved. A suite that timed out or could not run caught nothing and missed nothing: never a kill. */
+function mutantOutcome({ exitCode, timedOut, spawnError }) {
+  if (timedOut || spawnError) return 'inconclusive';
+  return exitCode === 0 ? 'survived' : 'killed';
+}
+
 module.exports = {
   classifyScore,
+  mutantOutcome,
   MUTATIONS,
   shouldSkipLine,
   applyMutation,
