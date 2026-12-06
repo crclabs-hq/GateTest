@@ -5,8 +5,8 @@ const path = require('path');
 const { stripShellLiterals, literalKindAt } = require('./source-strip');
 
 const HEAVY_PREFIX = 'tests/heavy/';
-const DEFAULT_WORKFLOW_DIRS = ['.gluecron/workflows']; // retired-ok: repository active workflow directory
-const FALLBACK_WORKFLOW_DIRS = ['.merjax/workflows', '.github/workflows'];
+const DEFAULT_WORKFLOW_DIRS = ['.merjax/workflows', '.gluecron/workflows']; // retired-ok: compatibility workflow directory fallback
+const FALLBACK_WORKFLOW_DIRS = ['.github/workflows'];
 
 const EXPLICIT_HEAVY_RE = /(?:^|[\s"'`(=,:])(?:\.\/)?(tests\/heavy\/[A-Za-z0-9._/-]+\.test\.js)(?=$|[\s"'`),;|&])/g;
 const GLOB_OR_DIR_RE = /(?:^|[\s"'`(=,:])(?:\.\/)?(tests\/heavy\/(?:[A-Za-z0-9._/-]*\*[A-Za-z0-9._/*-]*|(?=$|[\s"'`),;|&])))(?=$|[\s"'`),;|&])/g;

@@ -54,7 +54,7 @@ const { scanOutcome } = require('./forensic-stub-outcome');
 
 const CODE_EXTS = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'];
 const CONFIG_EXTS = ['.yml', '.yaml', '.sh', '.json'];
-const CI_DIR_RE = /(^|\/)(?:\.github\/workflows|\.gluecron\/workflows|\.circleci|\.husky)\//;
+const CI_DIR_RE = /(^|\/)(?:\.github\/workflows|\.merjax\/workflows|\.gluecron\/workflows|\.circleci|\.husky)\//; // retired-ok: compatibility workflow directory
 const MARKER_RE = marker('forensic-ok', /\bforensic-ok\b/);
 
 function lineStarts(content) {
