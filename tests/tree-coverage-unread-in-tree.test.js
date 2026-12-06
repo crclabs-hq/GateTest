@@ -89,7 +89,7 @@ describe('the hosted wiring hands the loader fact to the engine', () => {
     const calls = src.split('await runEngineForTier({').slice(1).map((c) => c.slice(0, c.indexOf('});')));
     const fromLoader = calls.filter((c) => /fileContents,/.test(c));
     assert.ok(fromLoader.length >= 2, 'the gitlab and the git-host load sites');
-    for (const c of fromLoader) assert.match(c, /coverage:\s*\{\s*truncated:\s*loaded\.truncated\s*\}/, c.slice(0, 120));
+    for (const c of fromLoader) assert.match(c, /coverage:\s*\{\s*truncated:\s*loaded\.truncated,\s*unreadWhy:\s*loaded\.unreadWhy\s*\}/, c.slice(0, 120));
   });
   it('the dispatcher completes the fact from the whole tree and the loaded files, and gives it to the runner', () => {
     const src = read('website/app/lib/scan-engine-dispatch.ts');
