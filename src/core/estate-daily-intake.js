@@ -98,7 +98,7 @@ function checkFileCoverage(src, issues) {
 function checkIncompleteFlags(obj, prefix, issues) {
   if (!isObj(obj)) return;
   if (obj.budgetLimited === true) issues.push(`${prefix}.budgetLimited`);
-  if (Boolean(obj.interrupted)) issues.push(`${prefix}.interrupted`);
+  if (obj.interrupted) issues.push(`${prefix}.interrupted`);
   if (obj.nothingChecked === true) issues.push(`${prefix}.nothingChecked`);
   if (obj.enforcing === false || obj.reportOnly === true) issues.push(`${prefix}.enforcing false`);
 }
