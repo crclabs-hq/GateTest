@@ -14,7 +14,9 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 const PrSizeModule = require('../src/modules/pr-size');
-const { resolveMergeBatchChain } = require('../src/core/pr-size-merge-group');
+const {
+  resolveMergeBatchChain, evaluateMergeBatch, getSliceDiff, isGeneratedBaselineAtCommit,
+} = require('../src/core/pr-size-merge-group');
 
 const ENV_KEYS = ['GITHUB_EVENT_NAME', 'MERJAX_EVENT_NAME', 'GLUECRON_EVENT_NAME', 'GITHUB_BASE_REF', 'GITHUB_EVENT_PATH']; // retired-ok: test saves/restores legacy alias
 const lines = (tag, n) => Array.from({ length: n }, (_, i) => `const ${tag}_${i} = ${i};`).join('\n') + '\n';
@@ -213,5 +215,40 @@ describe('PrSizeModule — merge_group multi-PR batch verification', () => {
     const errs = blockingErrors(checks).map((c) => c.name);
     assert.deepEqual(errs, ['pr-size:file-too-large:src/partial.js']);
     assert.equal(blockingErrors(checks)[0].commit, sha1);
+  });
+
+  it('NEGATIVE CONTROL 6: getSliceDiff error fails closed with notChecked error and never emits clean PASSED summary', () => {
+    const base = repo.git('rev-parse', 'HEAD');
+    const sha1 = repo.mergePr('pr-1', ({ write }) => write('src/ok.js', lines('ok', 10)));
+    const badSha = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
+    assert.equal(getSliceDiff(repo.dir, sha1, badSha).ok, false);
+
+    const runBatch = (extra = {}) => {
+      const checks = [];
+      const mod = new PrSizeModule();
+      const result = { addCheck(name, passed, details) { checks.push({ name, passed, ...(details || {}) }); } };
+      evaluateMergeBatch({
+        result, projectRoot: repo.dir, batchChain: [{ sha: sha1, base }, { sha: badSha, base: sha1 }],
+        allExcludes: [], thresholds: { maxFilesChangedWarning: 50, maxFilesChangedError: 100, maxLinesChangedWarning: 500, maxLinesChangedError: 1000, maxLinesPerFileWarning: 300, maxLinesPerFileError: 500, maxTopLevelDirs: 3 },
+        headerRe: /^\s*\{\s*"generated"\s*:\s*"node (scripts\/[\w./-]+\.js) --write"/,
+        evaluateSlice: (ctx) => mod._evaluateDiff(result, ctx),
+        ...extra,
+      });
+      return checks;
+    };
+
+    for (const checks of [
+      runBatch(),
+      runBatch({ readSliceDiff: (r, b, s) => (s === badSha ? { ok: false, out: '', error: 'ENOBUFS maxBuffer exceeded' } : getSliceDiff(r, b, s)) }),
+    ]) {
+      const nc = checks.find((c) => c.name === `pr-size:slice-not-checked:${badSha.slice(0, 12)}`);
+      assert.ok(nc && !nc.passed && nc.severity === 'error' && nc.notChecked === true, 'failed slice must block with notChecked');
+      const summary = checks.find((c) => c.name === 'pr-size:summary');
+      assert.ok(summary && !summary.passed && summary.severity === 'error' && summary.notChecked === true);
+      assert.equal(summary.prsChecked, 1);
+      assert.equal(summary.prsTotal, 2);
+      assert.equal(summary.failedSlices, 1);
+    }
+    assert.equal(isGeneratedBaselineAtCommit(repo.dir, badSha, 'config/gen.json', /^/), false);
   });
 });

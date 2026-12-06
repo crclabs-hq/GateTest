@@ -26,19 +26,26 @@ function readEventName(env = process.env) {
   ).trim();
 }
 
+const DIFF_GIT_OPTS = { maxBuffer: 64 * 1024 * 1024, timeout: 60000 };
+const MAX_BASELINE_BYTES = 5 * 1024 * 1024;
+
 function tryGit(projectRoot, args, opts = {}) {
   try {
     const out = gitSync(args, {
       hosted: false,
       cwd: projectRoot,
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: ['ignore', 'pipe', 'pipe'],
       timeout: opts.timeout || 10000,
       ...(opts.maxBuffer ? { maxBuffer: opts.maxBuffer } : {}),
     });
-    return { ok: true, out: out || '' };
-  } catch {
-    return { ok: false, out: '' }; // error-ok: missing ref, blob, or non-merge commit
+    return { ok: true, out: out || '', error: null, status: 0, signal: null };
+  } catch (err) {
+    const stderr = err && err.stderr ? String(err.stderr).trim() : '';
+    const error = stderr || (err && err.message) || 'git command failed';
+    const status = err && typeof err.status === 'number' ? err.status : null;
+    const signal = (err && err.signal) || null;
+    return { ok: false, out: '', error, status, signal }; // error-ok: callers inspect ok/error/status
   }
 }
 
@@ -91,8 +98,19 @@ function detectMergeBatch({ projectRoot, runnerOptions, moduleConfig, hosted, en
 }
 
 function getSliceDiff(projectRoot, base, sha) {
-  const res = tryGit(projectRoot, ['diff', '--numstat', '-M', '-C', `${base}..${sha}`]);
-  return res.ok ? res.out : '';
+  const res = tryGit(projectRoot, ['diff', '--numstat', '-M', '-C', `${base}..${sha}`], DIFF_GIT_OPTS);
+  return { ok: res.ok, out: res.out, error: res.error };
+}
+
+function getSliceDeletedFiles(projectRoot, base, sha) {
+  const res = tryGit(
+    projectRoot,
+    ['diff', '--diff-filter=D', '--name-only', '-z', '-M', '-C', `${base}..${sha}`],
+    DIFF_GIT_OPTS,
+  );
+  if (!res.ok) return { ok: false, files: new Set(), error: res.error };
+  const files = new Set(res.out.split('\0').filter(Boolean).map((p) => p.replace(/\\/g, '/')));
+  return { ok: true, files, error: null };
 }
 
 function sliceContentDiffArgs(base, sha) {
@@ -116,52 +134,100 @@ function fileExistsAtCommit(projectRoot, sha, relPath) {
 function isGeneratedBaselineAtCommit(projectRoot, sha, relPath, headerRe) {
   const rel = String(relPath).replace(/\\/g, '/');
   if (!rel.endsWith('.json')) return false;
-  const res = tryGit(projectRoot, ['show', `${sha}:${rel}`], { maxBuffer: 64 * 1024 * 1024 });
+  const sizeRes = tryGit(projectRoot, ['cat-file', '-s', `${sha}:${rel}`]);
+  if (!sizeRes.ok) return false;
+  const bytes = Number.parseInt(sizeRes.out.trim(), 10);
+  if (!Number.isFinite(bytes) || bytes <= 0 || bytes > MAX_BASELINE_BYTES) return false;
+  const res = tryGit(projectRoot, ['show', `${sha}:${rel}`], { maxBuffer: MAX_BASELINE_BYTES + 1024 });
   if (!res.ok || !res.out) return false;
   const m = headerRe.exec(res.out.slice(0, 300));
   return !!m && fileExistsAtCommit(projectRoot, sha, m[1]);
 }
 
 function evaluateMergeBatch({
-  result, projectRoot, batchChain, allExcludes, thresholds, headerRe, evaluateSlice,
+  result,
+  projectRoot,
+  batchChain,
+  allExcludes,
+  thresholds,
+  headerRe,
+  evaluateSlice,
+  readSliceDiff = getSliceDiff,
+  readSliceDeletedFiles = getSliceDeletedFiles,
 }) {
   let batchFiles = 0;
   let batchAdded = 0;
   let batchRemoved = 0;
   let batchExcluded = 0;
+  let prsChecked = 0;
+  let failedSlices = 0;
+  const prsTotal = batchChain.length;
   const batchTopDirs = new Set();
-  for (let i = 0; i < batchChain.length; i += 1) {
+
+  const recordSliceNotChecked = (index, sha, base, detail) => {
+    failedSlices += 1;
+    result.addCheck(`pr-size:slice-not-checked:${sha.slice(0, 12)}`, false, {
+      severity: 'error',
+      notChecked: true,
+      commit: sha,
+      base,
+      message: `PR ${index + 1}/${prsTotal} (${sha.slice(0, 12)}): NOT CHECKED — ${detail}`,
+    });
+  };
+
+  for (let i = 0; i < prsTotal; i += 1) {
     const { sha, base } = batchChain[i];
-    const sliceDiff = getSliceDiff(projectRoot, base, sha);
-    if (!sliceDiff || !sliceDiff.trim()) continue;
+    const diffRes = readSliceDiff(projectRoot, base, sha);
+    if (!diffRes || !diffRes.ok) {
+      recordSliceNotChecked(i, sha, base, `failed to compute git diff (${(diffRes && diffRes.error) || 'git diff failed'})`);
+      continue;
+    }
+    if (!diffRes.out || !diffRes.out.trim()) {
+      prsChecked += 1;
+      continue;
+    }
+    const deletedRes = readSliceDeletedFiles(projectRoot, base, sha);
+    if (!deletedRes || !deletedRes.ok) {
+      recordSliceNotChecked(i, sha, base, `failed to read deleted files (${(deletedRes && deletedRes.error) || 'git diff failed'})`);
+      continue;
+    }
     const stats = evaluateSlice({
       projectRoot,
-      diff: sliceDiff,
+      diff: diffRes.out,
       allExcludes,
       thresholds,
       bypass: hasSliceBypass(projectRoot, base, sha),
       diffBaseRef: base,
       contentDiffArgs: sliceContentDiffArgs(base, sha),
       isGenerated: (p) => isGeneratedBaselineAtCommit(projectRoot, sha, p, headerRe),
-      fileExists: (p) => fileExistsAtCommit(projectRoot, sha, p),
-      sliceMeta: { index: i + 1, total: batchChain.length, sha, base },
+      fileExists: (p) => !deletedRes.files.has(String(p).replace(/\\/g, '/')),
+      sliceMeta: { index: i + 1, total: prsTotal, sha, base },
     });
+    prsChecked += 1;
     batchFiles += stats.totalFiles;
     batchAdded += stats.totalAdded;
     batchRemoved += stats.totalRemoved;
     batchExcluded += stats.excludedCount;
     for (const d of stats.topDirs) batchTopDirs.add(d);
   }
-  result.addCheck('pr-size:summary', true, {
-    severity: 'info',
-    message: `merge_group batch (${batchChain.length} PRs checked individually): ${batchFiles} file(s), +${batchAdded}/-${batchRemoved} line(s) counted; ${batchExcluded} excluded file(s) (lockfiles/build/snap)`,
+
+  const allChecked = failedSlices === 0;
+  const summaryPrefix = allChecked
+    ? `merge_group batch (${prsChecked} PRs checked individually)`
+    : `merge_group batch incomplete (${prsChecked}/${prsTotal} PRs checked; ${failedSlices} NOT CHECKED)`;
+  result.addCheck('pr-size:summary', allChecked, {
+    severity: allChecked ? 'info' : 'error',
+    notChecked: failedSlices > 0,
+    message: `${summaryPrefix}: ${batchFiles} file(s), +${batchAdded}/-${batchRemoved} line(s) counted; ${batchExcluded} excluded file(s) (lockfiles/build/snap)`,
     files: batchFiles,
     added: batchAdded,
     removed: batchRemoved,
     excluded: batchExcluded,
     topLevelDirs: [...batchTopDirs].sort(),
-    mergeGroupBatch: batchChain.length,
-    prsChecked: batchChain.length,
+    mergeGroupBatch: prsTotal,
+    prsTotal,
+    prsChecked,
+    failedSlices,
   });
 }
 
@@ -171,6 +237,7 @@ module.exports = {
   detectMergeBatch,
   evaluateMergeBatch,
   getSliceDiff,
+  getSliceDeletedFiles,
   sliceContentDiffArgs,
   hasSliceBypass,
   fileExistsAtCommit,
