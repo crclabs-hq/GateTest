@@ -172,3 +172,86 @@ describe('GT-F.140 url-render-worker — Control 4: timeout, unsafe URLs, caps, 
     assert.equal(tooBig.reason, 'rendered_html_too_large');
   });
 });
+
+describe('GT-F.140 production wiring — /api/scan/url route & scanWebsite worker vs web_request control pairs', () => {
+  const { loadTsRoute } = require('./helpers/load-ts-route');
+  const realSsrf = require('../website/app/lib/ssrf-guard');
+  const ZOOBICON_SHARE_SHELL = '<!doctype html><html><head><title></title></head><body><header>Zoobicon Share</header><iframe src="https://share.zoobicon.example/embed/99"></iframe></body></html>';
+  const ZOOBICON_RENDERED_DOM = '<!doctype html><html><head><title>Zoobicon Live Site</title><meta name="description" content="Rendered marketing site with accessible headings and content."><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><main><h1>Zoobicon Live Site</h1><p>This rendered application displays complete documentation, accessible landmarks, and interactive navigation details for inspection.</p><img src="/hero.png" alt="Hero banner"></main></body></html>';
+
+  function loadScannerWithHtml(htmlBody) {
+    return loadTsRoute('app/lib/website-scanner.ts', {
+      './platform-detector': { detectPlatform: () => ({ platform: 'generic', label: 'Generic', confidence: 'low', canAutoFix: false }) },
+      './platform-fix-generator': { generatePlatformFix: () => ({ canAutoFix: false, files: [], steps: [], summary: '' }) },
+      './html-extract': {
+        matchTitleTag: (h) => (h.match(/<title>([^<]*)<\/title>/i) || [])[1] || null,
+        matchMetaDescriptionTag: (h) => (h.match(/name="description" content="([^"]*)"/i) || [])[1] || null,
+      },
+      './guarded-fetch': {
+        guardedFetch: async (url) => ({
+          url,
+          hops: 0,
+          response: new Response(htmlBody, { status: 200, headers: { 'content-type': 'text/html' } }),
+        }),
+      },
+    });
+  }
+
+  it('Control A: /api/scan/url wires url-render-worker in web_request mode — never launches browser, marks share-shell NOT CHECKED, checks SSR normally', async () => {
+    const loadRouteWithHtml = (htmlBody) => {
+      const { scanWebsite } = loadScannerWithHtml(htmlBody);
+      return loadTsRoute('app/api/scan/url/route.ts', {
+        'next/server': { NextResponse: { json: (body, init) => Response.json(body, init) } },
+        '@/app/lib/website-scanner': { scanWebsite },
+        '@/app/lib/ssrf-guard': {
+          resolveAndValidateUrl: async (input) => (String(input).startsWith('https://share.example.com') ? { ok: true, url: new URL(input) } : realSsrf.resolveAndValidateUrl(input)),
+        },
+        '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
+      });
+    };
+
+    const shellRoute = loadRouteWithHtml(ZOOBICON_SHARE_SHELL);
+    const shellRes = await shellRoute.POST({ json: async () => ({ url: 'https://share.example.com/demo' }) });
+    assert.equal(shellRes.status, 200);
+    const shellBody = await shellRes.json();
+    assert.equal(shellBody.pageContent.status, 'not_checked');
+    assert.equal(shellBody.pageContent.renderedInWorker, false);
+    assert.equal(shellBody.pageContent.shellKind, 'iframe_shell');
+    assert.equal(shellBody.pageContent.code, 'worker_required');
+    assert.ok(shellBody.findings.some((f) => f.category === 'Page Content' && /NOT CHECKED/.test(f.detail)));
+
+    const ssrRoute = loadRouteWithHtml(ZOOBICON_RENDERED_DOM);
+    const ssrRes = await ssrRoute.POST({ json: async () => ({ url: 'https://share.example.com/ssr' }) });
+    const ssrBody = await ssrRes.json();
+    assert.equal(ssrBody.pageContent.status, 'checked');
+    assert.equal(ssrBody.pageContent.mode, 'static_sufficient');
+    assert.equal(ssrBody.pageContent.renderedInWorker, false);
+    assert.ok(ssrBody.findings.some((f) => f.title === 'Page title present'));
+
+    const ssrfRes = await shellRoute.POST({ json: async () => ({ url: 'http://169.254.169.254/latest/meta-data/' }) });
+    assert.equal(ssrfRes.status, 400);
+    assert.equal((await ssrfRes.json()).code, 'url_unresolvable');
+  });
+
+  it('Control B: scanWebsite grades Zoobicon share-shell from rendered DOM in scan_worker and reports NOT CHECKED when worker unavailable', async () => {
+    const { scanWebsite } = loadScannerWithHtml(ZOOBICON_SHARE_SHELL);
+    const workerOut = await scanWebsite('https://share.example.com/demo', {
+      renderShell: (url, staticHtml) => renderUrlInWorker({
+        url,
+        staticHtml,
+        executionContext: 'scan_worker',
+        renderFn: async () => ZOOBICON_RENDERED_DOM,
+      }),
+    });
+    assert.equal(workerOut.pageContent.status, 'checked');
+    assert.equal(workerOut.pageContent.mode, 'headless_worker');
+    assert.equal(workerOut.pageContent.renderedInWorker, true);
+    assert.ok(workerOut.findings.some((f) => f.title === 'Page title present' && f.detail.includes('Zoobicon Live Site')));
+
+    const unavailableOut = await scanWebsite('https://share.example.com/demo', {
+      renderShell: (url, staticHtml) => renderUrlInWorker({ url, staticHtml, executionContext: 'scan_worker' }),
+    });
+    assert.equal(unavailableOut.pageContent.status, 'not_checked');
+    assert.equal(unavailableOut.pageContent.code, 'worker_unavailable');
+  });
+});

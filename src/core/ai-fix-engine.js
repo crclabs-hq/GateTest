@@ -28,7 +28,6 @@
 
 const fs   = require('fs');
 const path = require('path');
-const https = require('https');
 const { MODEL_FIXER } = require('./fixable');
 
 // Pure helpers — also used by the website route. Live in website/ for path-alias
@@ -80,7 +79,8 @@ function _buildGroundingHeader(projectRoot) {
 
 const { FALLBACK_MODEL, callWithRefusalFallback, isRefusalResponse, CHEAP_MODEL } = require('./engine-models');
 const { aiCallError } = require('./ai-call-errors');
-const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require('./anthropic-config');
+const { callModel } = require('./ai-gateway');
+const { redactText } = require('./redact');
 
 const MODEL_FAST       = CHEAP_MODEL;   // small/simple fixes
 const MODEL_SMART      = CHEAP_MODEL;   // complex/multi-line
@@ -88,54 +88,38 @@ const MAX_FILE_BYTES   = 120_000;   // skip files larger than 120 KB
 const TIMEOUT_MS       = 45_000;
 const SMART_THRESHOLD  = 8_000;     // files > 8 KB get Sonnet
 
-// ─── low-level Anthropic call ──────────────────────────────────────────────
+// ─── canonical gateway model call (GT-S.17 / ADR-030) ──────────────────────
 
-function callAnthropic(apiKey, model, systemPrompt, userMessage) {
-  return new Promise((resolve, reject) => {
-    const body = JSON.stringify({
-      model,
-      max_tokens: 4096,
-      system: systemPrompt,
-      messages: [{ role: 'user', content: userMessage }],
-    });
-
-    const req = https.request(
-      {
-        hostname: anthropicEndpoint().hostname,
-
-        port: anthropicEndpoint().port,
-        path: anthropicApiPath('/v1/messages'),
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': apiKey,
-          'anthropic-version': anthropicVersion(),
-          'Content-Length': Buffer.byteLength(body),
-        },
-      },
-      (res) => {
-        const chunks = [];
-        res.on('data', (c) => chunks.push(c));
-        res.on('end', () => {
-          try {
-            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf-8'));
-            if (isRefusalResponse({ status: res.statusCode, data: parsed }, { model })) {
-              return reject(aiCallError('refusal', res.statusCode));
-            }
-            if (parsed.error) return reject(new Error(parsed.error.message));
-            resolve(parsed?.content?.[0]?.text || '');
-          } catch (e) {
-            reject(e);
-          }
-        });
-      }
-    );
-
-    req.setTimeout(TIMEOUT_MS, () => { req.destroy(); reject(new Error('timeout')); });
-    req.on('error', reject);
-    req.write(body);
-    req.end();
+async function callAnthropic(apiKey, model, systemPrompt, userMessage, opts = {}) {
+  const res = await callModel({
+    provider: 'anthropic',
+    model,
+    apiKey,
+    keySource: 'cli',
+    system: systemPrompt,
+    messages: [{ role: 'user', content: userMessage }],
+    maxTokens: 4096,
+    timeoutMs: TIMEOUT_MS,
+    fetchImpl: opts.fetchImpl,
   });
+  if (res.ok) {
+    if (isRefusalResponse({ status: 200, data: res.data }, { model })) {
+      throw aiCallError('refusal', 200);
+    }
+    if (res.data && res.data.error) {
+      throw new Error(redactText(res.data.error.message || 'Model error'));
+    }
+    return res.text || '';
+  }
+  if (res.code === 'PROVIDER_ERROR') {
+    let parsedErr = null;
+    try { parsedErr = JSON.parse(res.reason); } catch { /* scrubbed error text */ }
+    if (isRefusalResponse({ status: res.httpStatus, data: parsedErr || res.reason }, { model })) {
+      throw aiCallError('refusal', res.httpStatus);
+    }
+  }
+  if (res.code === 'TIMEOUT') throw new Error('timeout');
+  throw new Error(redactText(res.reason || res.code || 'AI model call failed'));
 }
 
 // ─── JSON extraction helper ────────────────────────────────────────────────
@@ -199,8 +183,9 @@ async function aiFix(opts) {
   // forcing the no-key path); only fall back to the env var when the option is
   // omitted entirely. `'' || env` would otherwise leak the ambient key.
   const apiKey = opts.apiKey !== undefined ? opts.apiKey : process.env.ANTHROPIC_API_KEY;
-  // Allow tests to inject a mock callAnthropic without touching the https module.
-  const _callAnthropic = opts._callAnthropic || callAnthropic;
+  // Allow tests to inject a mock callAnthropic or gateway fetchImpl.
+  const _callAnthropic = opts._callAnthropic
+    || ((k, m, s, u) => callAnthropic(k, m, s, u, { fetchImpl: opts._fetchImpl }));
 
   if (!apiKey) {
     return { fixed: false, description: fixSuggestion || issueMessage, filesChanged: [] };
@@ -275,7 +260,7 @@ async function aiFix(opts) {
       if (refused) return refused;
       rawResponse = callResult.response;
     } catch (err) {
-      return { fixed: false, description: `AI call failed: ${err.message}`, filesChanged: [] };
+      return { fixed: false, description: `AI call failed: ${redactText(err.message)}`, filesChanged: [] };
     }
 
     const parsedReplacement = surgicalFix.parseReplacementBlock(rawResponse);
