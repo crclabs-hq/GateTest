@@ -24,12 +24,25 @@ const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const {
   parseDockerfileAst,
+  interpolateVars,
   isRootUser,
   runCommandText,
   detectEnvArgSecrets,
   detectRunSecrets,
 } = require('../core/ast-dockerfile');
 const { isReleasePinned, declaredVars } = require('../core/dockerfile-release-pin');
+const {
+  TRUTHY_ENV_RE,
+  APT_LISTS_CLEANUP_RE,
+  PIP_CACHE_CLEANUP_RE,
+  hasCacheMountFor,
+  splitShellSegments,
+  recordCopiedScripts,
+  copiedScriptSatisfies,
+  isPureAptFixBroken,
+  findDiscardedBuilderStages,
+  hasUnsafeNpmInstall,
+} = require('../core/dockerfile-hygiene');
 
 const DOCKERFILE_PATTERN = /^(Dockerfile(\..+)?|.*\.[Dd]ockerfile)$/;
 
@@ -85,22 +98,70 @@ class DockerfileModule extends BaseModule {
     const rel = repoRelative(projectRoot, file);
     const ast = parseDockerfileAst(content);
     const vars = declaredVars(content);
+    const discardedBuilders = findDiscardedBuilderStages(ast);
     let issues = 0;
-    const aptUpdates = [];
+    let firstAptSplitLine = null;
+    let realRoot = null;
+    try { realRoot = fs.realpathSync(projectRoot); } catch { realRoot = null; }
+    const finalStageEnvs = new Map();
+    const finalStageScripts = new Map();
+    const finalStageWorkdirs = new Map();
 
     const finalStage = ast.stages.length > 0 ? ast.stages[ast.stages.length - 1] : null;
 
     for (const stage of ast.stages) {
       issues += this._checkFromStage(stage, rel, result);
+      const stageAptUpdates = [];
+      const parentIdx = stage.parentStage ? stage.parentStage.index : -1;
+      const activeEnvs = new Map(parentIdx >= 0 ? finalStageEnvs.get(parentIdx) : undefined);
+      const activeArgs = new Map();
+      const activeScripts = new Map(parentIdx >= 0 ? finalStageScripts.get(parentIdx) : undefined);
+      let workdir = parentIdx >= 0 ? (finalStageWorkdirs.get(parentIdx) || '/') : '/';
+      const discardedBuilder = discardedBuilders.has(stage.index);
+      const effEnv = (k) => (activeEnvs.has(k) ? activeEnvs.get(k) : (activeArgs.get(k) ?? null));
+      const scopeNow = () => new Map([...ast.globalArgs, ...activeArgs, ...activeEnvs]);
 
       for (const inst of stage.instructions) {
         if (inst.type === 'RUN') {
-          issues += this._checkRun(runCommandText(inst), rel, inst.startLine, aptUpdates, result, vars, inst.flags);
+          const stageCtx = {
+            discardedBuilder,
+            copiedScripts: activeScripts,
+            pipNoCacheEnv: TRUTHY_ENV_RE.test(String(effEnv('PIP_NO_CACHE_DIR') || '').trim()),
+            uvNoCacheEnv: TRUTHY_ENV_RE.test(String(effEnv('UV_NO_CACHE') || '').trim()),
+            npmProdEnv: /^production$/i.test(String(effEnv('NODE_ENV') || '').trim())
+              || TRUTHY_ENV_RE.test(String(effEnv('NPM_CONFIG_PRODUCTION') || '').trim())
+              || /\bdev\b/i.test(String(effEnv('NPM_CONFIG_OMIT') || '')),
+          };
+          issues += this._checkRun(runCommandText(inst), rel, inst.startLine, stageAptUpdates, result, vars, inst, stageCtx);
+        } else if (inst.type === 'COPY') {
+          recordCopiedScripts(inst, activeScripts, workdir, file, projectRoot, realRoot, scopeNow());
+        } else if (inst.type === 'WORKDIR' && inst.args[0]) {
+          const w = interpolateVars(inst.args[0], scopeNow()).replace(/\\/g, '/');
+          workdir = w.startsWith('/') ? path.posix.normalize(w) : path.posix.normalize(path.posix.join(workdir, w));
         } else if (inst.type === 'ADD') {
           issues += this._checkAdd(inst, rel, inst.startLine, result);
-        } else if (inst.type === 'ENV' || inst.type === 'ARG') {
+        } else if (inst.type === 'ENV') {
+          const scope = scopeNow();
+          for (const b of inst.bindings) {
+            const val = interpolateVars(b.value || '', scope);
+            activeEnvs.set(b.key, val);
+            scope.set(b.key, val);
+          }
+          issues += this._checkEnvArgSecrets(inst, rel, inst.startLine, result);
+        } else if (inst.type === 'ARG') {
+          for (const b of inst.bindings) {
+            activeArgs.set(b.key, b.hasValue ? b.value : (ast.globalArgs.get(b.key) ?? null));
+          }
           issues += this._checkEnvArgSecrets(inst, rel, inst.startLine, result);
         }
+      }
+
+      finalStageEnvs.set(stage.index, activeEnvs);
+      finalStageScripts.set(stage.index, activeScripts);
+      finalStageWorkdirs.set(stage.index, workdir);
+
+      if (stageAptUpdates.length > 1 && firstAptSplitLine === null) {
+        firstAptSplitLine = stageAptUpdates[0];
       }
     }
 
@@ -138,11 +199,11 @@ class DockerfileModule extends BaseModule {
       issues += 1;
     }
 
-    if (aptUpdates.length > 1) {
+    if (firstAptSplitLine !== null) {
       result.addCheck(`dockerfile:apt-split:${rel}`, false, {
         severity: 'warning',
         file: rel,
-        line: aptUpdates[0],
+        line: firstAptSplitLine,
         message: `Multiple separate RUN apt-get update calls — stale-cache bug risk; chain update + install in ONE layer`,
         suggestion: 'RUN apt-get update && apt-get install -y --no-install-recommends <pkgs> && rm -rf /var/lib/apt/lists/*',
       });
@@ -183,7 +244,8 @@ class DockerfileModule extends BaseModule {
     return issues;
   }
 
-  _checkRun(line, rel, startLine, aptUpdates, result, vars = {}, flags = []) {
+  _checkRun(line, rel, startLine, aptUpdates, result, vars = {}, inst = null, stageCtx = {}) {
+    const runInst = Array.isArray(inst) ? { flags: inst } : inst;
     let issues = 0;
 
     // curl | sh / wget | sh / download-pipe-shell
@@ -228,18 +290,15 @@ class DockerfileModule extends BaseModule {
       issues += 1;
     }
 
-    const cacheMountTargets = (flags || [])
-      .filter((f) => f && f.name === 'mount' && /(?:^|,)type=cache(?:,|$)/i.test(f.value || ''))
-      .map((f) => {
-        const m = /(?:^|,)(?:target|dst|destination)=([^,\s]+)/i.exec(f.value || '');
-        return m ? m[1] : '';
-      });
-    const hasAptListsCacheMount = cacheMountTargets.some((t) => /\/var\/lib\/apt\/lists/i.test(t));
-    const hasPipCacheMount = cacheMountTargets.some((t) => /pip/i.test(t));
+    const segs = splitShellSegments(line);
 
-    // apt-get install without cleanup => layer bloat (BuildKit cache mounts are never committed to the layer)
-    const cleansAptLists = /\brm\s+(?:-[rf]{2}|-[rf]\s+-[rf])\s+["']?\/var\/lib\/apt\/lists\b/.test(line);
-    if (/\bapt-get\s+install\b/.test(line) && !cleansAptLists && !hasAptListsCacheMount) {
+    // apt-get install without cleanup => layer bloat (skip discarded builder stages, BuildKit cache mounts, pure -f fix-broken, and copied cleanup scripts)
+    const lastAptIdx = segs.reduce((acc, s, idx) => (/\bapt-get\s+install\b/.test(s) ? idx : acc), -1);
+    const aptHasCacheMount = hasCacheMountFor(runInst, /(?:^|,)(?:target|dst|destination)=\/var\/lib\/apt(?:\/lists)?(?:[,/]|$)/i);
+    const aptCleaned = lastAptIdx >= 0 && (segs.slice(lastAptIdx + 1).some((s) => APT_LISTS_CLEANUP_RE.test(s)
+      || /\brm\s+(?:-[rf]{2}|-[rf]\s+-[rf])\s+["']\/var\/lib\/apt\/lists\b/.test(s))
+      || copiedScriptSatisfies(segs, lastAptIdx, stageCtx.copiedScripts, APT_LISTS_CLEANUP_RE));
+    if (!stageCtx.discardedBuilder && !aptHasCacheMount && !isPureAptFixBroken(line) && lastAptIdx >= 0 && !aptCleaned) {
       result.addCheck(`dockerfile:apt-no-cleanup:${rel}:${startLine}`, false, {
         severity: 'info',
         file: rel,
@@ -250,14 +309,24 @@ class DockerfileModule extends BaseModule {
       issues += 1;
     }
 
-    // apt-get update tracking (look at raw line index for the first token)
+    // apt-get update tracking (per stage)
     if (/\bapt-get\s+update\b/.test(line)) {
       aptUpdates.push(startLine);
     }
 
-    // pip install without --no-cache-dir (unless BuildKit pip cache mount or ENV PIP_NO_CACHE_DIR is active)
-    const envPipNoCache = /^(?:1|true|yes|on)$/i.test(String(vars.PIP_NO_CACHE_DIR || '').trim());
-    if (/\bpip(3)?\s+install\b/.test(line) && !/--no-cache-dir/.test(line) && !hasPipCacheMount && !envPipNoCache) {
+    // pip install without --no-cache-dir (skip discarded builder stages, BuildKit cache mounts, PIP_NO_CACHE_DIR env, inline/script purge, uv --no-cache)
+    const lastPipIdx = segs.reduce((acc, s, idx) => (/\bpip3?\s+install\b/.test(s) ? idx : acc), -1);
+    const pipHasCacheMount = hasCacheMountFor(runInst, /(?:^|,)(?:target|dst|destination)=[^,]*(?:\.cache(?:\/(?:pip|uv))?|pip)/i);
+    const pipNoCacheEnv = stageCtx.pipNoCacheEnv !== undefined
+      ? stageCtx.pipNoCacheEnv
+      : TRUTHY_ENV_RE.test(String((vars && vars.PIP_NO_CACHE_DIR) || '').trim());
+    const pipInlineNoCache = /\bPIP_NO_CACHE_DIR=(?:1|true|yes|on)\b/i.test(line);
+    const uvNoCache = /\buv\s+pip\s+install\b/.test(line)
+      && (stageCtx.uvNoCacheEnv || /--no-cache\b|\bUV_NO_CACHE=(?:1|true|yes|on)\b/i.test(line));
+    const pipCleaned = lastPipIdx >= 0 && (segs.slice(lastPipIdx + 1).some((s) => PIP_CACHE_CLEANUP_RE.test(s))
+      || copiedScriptSatisfies(segs, lastPipIdx, stageCtx.copiedScripts, PIP_CACHE_CLEANUP_RE));
+    if (!stageCtx.discardedBuilder && !pipHasCacheMount && !pipNoCacheEnv && !pipInlineNoCache && !uvNoCache
+      && lastPipIdx >= 0 && !/--no-cache(?:-dir)?\b/.test(line) && !pipCleaned) {
       result.addCheck(`dockerfile:pip-cache:${rel}:${startLine}`, false, {
         severity: 'info',
         file: rel,
@@ -268,8 +337,8 @@ class DockerfileModule extends BaseModule {
       issues += 1;
     }
 
-    // npm install without production flag + cache clean
-    if (/\bnpm\s+install\b/.test(line) && !/--production|--omit=dev|--only=prod/.test(line) && !/\bnpm\s+ci\b/.test(line)) {
+    // npm install without production flag (skip discarded builder stages, global installs, NODE_ENV=production, and same-RUN prune)
+    if (!stageCtx.discardedBuilder && !stageCtx.npmProdEnv && hasUnsafeNpmInstall(segs)) {
       result.addCheck(`dockerfile:npm-dev-in-image:${rel}:${startLine}`, false, {
         severity: 'info',
         file: rel,

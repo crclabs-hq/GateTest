@@ -141,6 +141,7 @@ const { judgeStructure } = require('./env-vars/judge');
 const { boundName, nearChecked } = require('./env-vars/binding');
 const { pyParents, pyGuardedByBlock } = require('./env-vars/guards-py');
 const { packageDirOf } = require('./env-vars/schema');
+const { IMPORT_META_ENV_REF_RE, isClientExposedSecretKey, emitClientExposedChecks } = require('./env-vars/client-exposed');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -468,7 +469,7 @@ class EnvVarsModule extends BaseModule {
       if (refs.every((r) => r.form === 'child-env' || r.form === 'write')) continue;
       // A `runtimeEnv` entry only feeds a schema; the schema entry (recorded
       // as `schema-required` when it has no optional or default) is the claim.
-      if (refs.every((r) => ['runtime-env', 'schema-optional', 'child-env', 'write'].includes(r.form))) continue;
+      if (refs.every((r) => ['runtime-env', 'schema-optional', 'child-env', 'write', 'import-meta-env'].includes(r.form))) continue;
       // The env schema says the key may be unset: a bare read elsewhere is
       // documentation debt, not a boot risk.
       // An optional entry speaks for its own package only: the same key read bare
@@ -516,19 +517,7 @@ class EnvVarsModule extends BaseModule {
       }, 'unused-in-code');
     }
 
-    // NEXT_PUBLIC_* info pass.
-    for (const [key, refs] of referenced) {
-      if (!key.startsWith('NEXT_PUBLIC_') && !key.startsWith('VITE_') && !key.startsWith('REACT_APP_')) continue;
-      const firstRef = refs[0];
-      issues += this._flag(result, `env-vars:client-exposed:${key}`, {
-        severity: 'info',
-        key,
-        file: firstRef.file,
-        line: firstRef.line,
-        message: `\`${key}\` is a client-bundled env var — its value ships to every browser. Never put secrets here.`,
-        suggestion: `If \`${key}\` holds a secret, rename it to drop the \`NEXT_PUBLIC_\` / \`VITE_\` / \`REACT_APP_\` prefix and move reads to server-only code.`,
-      });
-    }
+    issues += emitClientExposedChecks(referenced, result, (r, n, d) => this._flag(r, n, d));
 
     issues += this._scanDefaultListeners(projectRoot, result);
 
@@ -788,6 +777,12 @@ class EnvVarsModule extends BaseModule {
       if (code === null || !code.trim()) continue;
 
       if (isJs) {
+        // `import.meta.env.VITE_*` / `import.meta.env.PUBLIC_*` client-bundled reads (Vite/Astro/Nuxt).
+        IMPORT_META_ENV_REF_RE.lastIndex = 0;
+        let im;
+        while ((im = IMPORT_META_ENV_REF_RE.exec(code)) !== null) {
+          if (ENV_KEY_RE.test(im[1])) record(im[1], { file: rel, line: i + 1, guarded: true, lang, form: 'import-meta-env' });
+        }
         // `const { A, B = 'x' } = process.env` — on the masked line the keys
         // are identifiers and survive; a default after `=` makes it guarded.
         DESTRUCTURE_ENV_RE.lastIndex = 0;
@@ -930,4 +925,5 @@ class EnvVarsModule extends BaseModule {
 module.exports = EnvVarsModule;
 module.exports.harvestManifestKeys = harvestManifestKeys;
 module.exports.isManifestPath = isManifestPath;
+module.exports.isClientExposedSecretKey = isClientExposedSecretKey;
 module.exports.GUARD_OPERATOR_AFTER_CLOSERS_RE = GUARD_OPERATOR_AFTER_CLOSERS_RE;
