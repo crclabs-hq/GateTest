@@ -8,6 +8,9 @@
  */
 
 const crypto = require('crypto');
+const { merjaxEnv, gitHostBaseUrl } = require('./git-host-config');
+const { inspectEnvValue } = require('./env-placeholder');
+const { resolveAndValidateUrl, literalHostBlockReason } = require('./ssrf-guard');
 
 const DEFAULT_DEFECT_REPO = Object.freeze({ owner: 'ccantynz', repo: 'gatetest' });
 const DEFAULT_DEDUPE_WINDOW_DAYS = 14;
@@ -231,14 +234,15 @@ async function handleDefectIntake(input, deps = {}) {
   const validation = validateDefectReport(input);
   if (!validation.ok) return { ok: false, checked: true, status: 'blocked', reason: validation.reason, errors: validation.errors };
   const { bridge, token } = deps;
-  if (typeof token !== 'string' || !token.trim() || !hasUsableBridge(bridge)) {
+  const authToken = normalizeValidToken(token);
+  if (!authToken || !hasUsableBridge(bridge)) {
     return { ok: false, checked: false, status: 'not_checked', reason: 'no_git_host_credential' };
   }
   const report = validation.value;
   const ctx = resolveIntakeContext(deps);
   const fingerprint = defectFingerprint(report);
   try {
-    return await fileOrComment({ bridge, report, fingerprint, authToken: token.trim(), ...ctx });
+    return await fileOrComment({ bridge, report, fingerprint, authToken, ...ctx });
   } catch (err) {
     return {
       ok: false, checked: false, status: 'not_checked', reason: 'bridge_error',
@@ -247,16 +251,52 @@ async function handleDefectIntake(input, deps = {}) {
   }
 }
 
-const DEFAULT_MERJAX_BASE_URL = 'https://merjax.com';
+function normalizeValidToken(raw, name = 'MERJAX_API_TOKEN') {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || !inspectEnvValue(name, trimmed).ok) return null;
+  return trimmed;
+}
 
-function createMerjaxDefectBridge({ baseUrl = DEFAULT_MERJAX_BASE_URL, fetchImpl = globalThis.fetch } = {}) {
-  const base = String(baseUrl || DEFAULT_MERJAX_BASE_URL).replace(/\/+$/, '');
+function resolveDefectToken(env = process.env) {
+  const candidates = [
+    ['MERJAX_FEEDBACK_TOKEN', merjaxEnv('FEEDBACK_TOKEN', env)],
+    ['MERJAX_API_TOKEN', merjaxEnv('API_TOKEN', env)],
+    ['MERJAX_TOKEN', merjaxEnv('TOKEN', env)],
+  ];
+  for (const [name, raw] of candidates) {
+    const valid = normalizeValidToken(raw, name);
+    if (valid) return valid;
+  }
+  return null;
+}
+
+function parseSecureMerjaxOrigin(rawUrl) {
+  let parsed;
+  try { parsed = new URL(String(rawUrl || '')); } catch { throw new Error('invalid Merjax base URL'); }
+  if (parsed.protocol !== 'https:') throw new Error('Merjax base URL must use https:');
+  if (parsed.username || parsed.password) throw new Error('Merjax base URL must not embed credentials');
+  if (parsed.search || parsed.hash) throw new Error('Merjax base URL must not include query or hash');
+  const literalReason = literalHostBlockReason(parsed.hostname);
+  if (literalReason) throw new Error(`refused Merjax host (${literalReason})`);
+  const basePath = parsed.pathname.replace(/\/+$/, '');
+  return { origin: parsed.origin, base: `${parsed.origin}${basePath}` };
+}
+
+function createMerjaxDefectBridge({ baseUrl, fetchImpl = globalThis.fetch, dnsAdapter, env = process.env } = {}) {
+  const resolvedBase = baseUrl !== undefined ? baseUrl : gitHostBaseUrl(env);
+  const { origin, base } = parseSecureMerjaxOrigin(resolvedBase);
   async function requestJson(method, pathname, { token, body } = {}) {
     if (typeof fetchImpl !== 'function') throw new Error('fetch is unavailable');
+    const validToken = normalizeValidToken(token);
+    if (!validToken) throw new Error('invalid Merjax token');
+    const checked = await resolveAndValidateUrl(origin, dnsAdapter ? { _dnsAdapter: dnsAdapter } : {});
+    if (!checked.ok) throw new Error(`refused Merjax host (${checked.reason})`);
     const res = await fetchImpl(`${base}${pathname}`, {
       method,
+      redirect: 'error',
       headers: {
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${validToken}`,
         Accept: 'application/json',
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
@@ -282,7 +322,9 @@ function createMerjaxDefectBridge({ baseUrl = DEFAULT_MERJAX_BASE_URL, fetchImpl
       });
     },
     async addIssueComment(owner, repo, issueNumber, body, { token } = {}) {
-      return requestJson('POST', `/api/v3/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${issueNumber}/comments`, {
+      const num = Number(issueNumber);
+      if (!Number.isInteger(num) || num <= 0) throw new Error('issueNumber must be a positive integer');
+      return requestJson('POST', `/api/v3/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${num}/comments`, {
         token,
         body: { body },
       });
@@ -293,12 +335,25 @@ function createMerjaxDefectBridge({ baseUrl = DEFAULT_MERJAX_BASE_URL, fetchImpl
 async function dispatchDefectIntakeTool(args, options = {}) {
   const env = options.env || process.env;
   const token = options.token !== undefined
-    ? options.token
-    : String(env.MERJAX_API_TOKEN || env.GATETEST_DEFECT_TOKEN || '').trim();
+    ? normalizeValidToken(options.token)
+    : resolveDefectToken(env);
   const fetchImpl = options.fetchImpl || globalThis.fetch;
-  const bridge = options.bridge || (typeof fetchImpl === 'function'
-    ? createMerjaxDefectBridge({ baseUrl: options.baseUrl || env.MERJAX_BASE_URL || DEFAULT_MERJAX_BASE_URL, fetchImpl })
-    : null);
+  let bridge = options.bridge || null;
+  if (!bridge && token && typeof fetchImpl === 'function') {
+    try {
+      bridge = createMerjaxDefectBridge({
+        baseUrl: options.baseUrl !== undefined ? options.baseUrl : gitHostBaseUrl(env),
+        fetchImpl,
+        dnsAdapter: options.dnsAdapter,
+        env,
+      });
+    } catch (err) {
+      return toMcpToolResult({
+        ok: false, checked: false, status: 'not_checked', reason: 'invalid_git_host_config',
+        error: err && err.message ? String(err.message) : String(err),
+      });
+    }
+  }
   const result = await handleDefectIntake(args, {
     bridge, token, now: options.now, repo: options.repo, dedupeWindowDays: options.dedupeWindowDays,
   });
@@ -316,5 +371,5 @@ module.exports = {
   DEFAULT_DEFECT_REPO, DEFAULT_DEDUPE_WINDOW_DAYS, MAX_PAYLOAD_BYTES, DEFECT_INTAKE_TOOL_SPEC,
   detectSecretKind, validateDefectReport, defectFingerprint, fingerprintMarker,
   formatIssueTitle, formatIssueBody, formatRepeatComment, handleDefectIntake, toMcpToolResult,
-  createMerjaxDefectBridge, dispatchDefectIntakeTool,
+  normalizeValidToken, resolveDefectToken, createMerjaxDefectBridge, dispatchDefectIntakeTool,
 };

@@ -388,7 +388,7 @@ describe('remote MCP — report_defect (GT-F.142)', () => {
       async createIssue(owner, repo, payload) { created.push({ owner, repo, payload }); return { number: 404, html_url: 'https://merjax.com/ccantynz/gatetest/issues/404' }; },
       async addIssueComment() { return {}; },
     };
-    const core = createMcpCore({ fetchImpl, defectBridge, defectToken: 'test-token' });
+    const core = createMcpCore({ fetchImpl, defectBridge, defectToken: 'test-cred-token' });
     const denied = await core.handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'report_defect', arguments: sample } });
     assert.equal(denied.result.isError, true);
 

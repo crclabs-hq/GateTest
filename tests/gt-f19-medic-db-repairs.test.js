@@ -1,7 +1,9 @@
 'use strict';
 
-const { describe, it } = require('node:test');
+const { describe, it, after } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const {
   MAX_ROWS_PER_ACTION,
   MEDIC_DB_REPAIR_ACTIONS,
@@ -16,19 +18,19 @@ function createSlotDb(staleCount, freshCount) {
   const calls = [];
   const slots = [];
   for (let i = 0; i < staleCount; i += 1) {
-    slots.push({ id: i + 1, job_id: `job-stale-${i}`, heartbeat_at: NOW - 600_000 - i * 1000 });
+    slots.push({ slot: i + 1, job_id: i + 100, attempts: 1, claimed_at: NOW - 600_000 - i * 1000 });
   }
   for (let i = 0; i < freshCount; i += 1) {
-    slots.push({ id: staleCount + i + 1, job_id: `job-fresh-${i}`, heartbeat_at: NOW - 30_000 });
+    slots.push({ slot: staleCount + i + 1, job_id: staleCount + i + 100, attempts: 1, claimed_at: NOW - 30_000 });
   }
   const sql = {
     async query(text, params) {
       calls.push({ text, params });
       const cutoffMs = Date.parse(params[0]);
-      const stale = slots.filter((s) => s.job_id !== null && s.heartbeat_at < cutoffMs).slice(0, params[1]);
+      const stale = slots.filter((s) => s.job_id !== null && s.claimed_at < cutoffMs).slice(0, params[1]);
       if (text.startsWith('SELECT COUNT')) return { rows: [{ count: stale.length }] };
-      for (const row of stale) row.job_id = null;
-      return { rows: stale.map((r) => ({ ctid: r.id })), rowCount: stale.length };
+      for (const row of stale) { row.job_id = null; row.attempts = null; row.claimed_at = null; }
+      return { rows: stale.map((r) => ({ slot: r.slot })), rowCount: stale.length };
     },
   };
   return { sql, slots, calls };
@@ -88,7 +90,9 @@ describe('GT-F.19 medic Rung (b) bounded DB repair actions', () => {
     });
     assert.equal(dl.status, 'repaired');
     assert.equal(dl.affectedRows, 3);
-    assert.match(calls[0].text, /dead_letter/);
+    assert.match(calls[0].text, /status = 'dead'/);
+    assert.match(calls[0].text, /completed_at = NOW\(\)/);
+    assert.match(calls[0].text, /UPDATE scan_slots s SET job_id = NULL, attempts = NULL, claimed_at = NULL/);
     assert.match(calls[0].text, /LIMIT \$2/);
     assert.deepEqual(calls[0].params, [4, 15]);
 
@@ -235,5 +239,90 @@ describe('GT-F.19 production wiring into website/app/lib/medic/repair-registry.j
     );
     assert.equal(noQuery.status, 'failed');
     assert.equal(noQuery.detail.reason, 'sql_unavailable');
+  });
+});
+
+describe('GT-F.19 real migration schema parity & PostgreSQL 16 verification', () => {
+  const ROOT = path.resolve(__dirname, '..');
+  const baseline = fs.readFileSync(path.join(ROOT, 'website/migrations/schema/0001_baseline.sql'), 'utf8');
+  const idx0002 = fs.readFileSync(path.join(ROOT, 'website/migrations/schema/0002_scan_queue_terminal_index.sql'), 'utf8');
+
+  function tableColumns(sqlText, table) {
+    const m = new RegExp(`CREATE TABLE IF NOT EXISTS ${table}\\s*\\(([\\s\\S]*?)\\n\\)`, 'i').exec(sqlText);
+    assert.ok(m, `table ${table} must exist in 0001_baseline.sql`);
+    return new Set(
+      m[1].split('\n').map((l) => l.trim()).filter((l) => l && !/^(?:CHECK|PRIMARY|UNIQUE|CONSTRAINT|FOREIGN)\b/i.test(l))
+        .map((l) => l.split(/\s+/)[0]),
+    );
+  }
+
+  it('every generated SQL query uses only real columns and statuses from 0001_baseline.sql + 0002_scan_queue_terminal_index.sql', () => {
+    const slotCols = tableColumns(baseline, 'scan_slots');
+    const queueCols = tableColumns(baseline, 'scan_queue');
+    const sessCols = tableColumns(baseline, 'admin_sessions');
+    assert.ok(idx0002.includes("'dead'"), '0002 index pins dead terminal status');
+
+    for (const [id, spec] of Object.entries(MEDIC_DB_REPAIR_ACTIONS)) {
+      for (const dryRun of [true, false]) {
+        const { text } = spec.buildQuery({ nowMs: NOW, maxRows: 10, staleMs: 180_000, maxAttempts: 5, dryRun });
+        assert.doesNotMatch(text, /\b(?:heartbeat_at|finished_at|retrying|dead_letter)\b/, `${id} (${dryRun}) used non-existent schema token`);
+      }
+    }
+    for (const col of ['slot', 'job_id', 'attempts', 'claimed_at']) assert.ok(slotCols.has(col), `scan_slots.${col}`);
+    for (const col of ['id', 'status', 'attempts', 'completed_at']) assert.ok(queueCols.has(col), `scan_queue.${col}`);
+    for (const col of ['jti', 'expires_at']) assert.ok(sessCols.has(col), `admin_sessions.${col}`);
+  });
+
+  const { startLocalPg } = require('./helpers/pg-local');
+  const pg = startLocalPg();
+  after(async () => {
+    if (pg.available) {
+      const { closePools } = require('../website/app/lib/db-driver');
+      await closePools();
+      pg.stop();
+    }
+  });
+  const pgIt = pg.available ? it : (name) => it(name, { skip: `not checked: ${pg.reason}` }, () => {});
+
+  pgIt('executes all 3 Rung (b) repairs (dryRun + live) against a real migrated PostgreSQL 16 database', async () => {
+    const { runMigrations } = require('../website/app/lib/migrate/runner');
+    const { fromSql } = require('../website/app/lib/migrate/adapter');
+    const { createSql } = require('../website/app/lib/db-driver');
+    const sql = createSql(pg.url, {}, { ...process.env, GATETEST_DB_DRIVER: 'pg' });
+    await runMigrations(fromSql(sql), path.join(ROOT, 'website/migrations/schema'));
+    const oldTs = new Date(NOW - 600_000);
+    const freshTs = new Date(NOW - 10_000);
+
+    await sql`INSERT INTO scan_queue (event_id, repository, sha, status, attempts) VALUES ('ev-1', 'o/r', 'aaa', 'running', 5), ('ev-2', 'o/r', 'bbb', 'running', 1)`;
+    const qRows = await sql`SELECT id, event_id FROM scan_queue ORDER BY id ASC`;
+    const [exId, liveId] = [qRows[0].id, qRows[1].id];
+    await sql`INSERT INTO scan_slots (slot, job_id, attempts, claimed_at) VALUES (1, ${exId}, 5, ${oldTs}), (2, ${liveId}, 1, ${oldTs}), (3, 999, 1, ${freshTs})`;
+    await sql`INSERT INTO admin_sessions (jti, subject, kind, expires_at) VALUES ('s-old', 'admin', 'session', ${oldTs}), ('s-new', 'admin', 'session', ${new Date(NOW + 600_000)})`;
+
+    const dlDry = await executeBoundedMedicRepair({ action: 'dead_letter_exhausted_scans', sql, maxRows: 10, maxAttempts: 5, dryRun: true, now: NOW });
+    assert.deepEqual([dlDry.status, dlDry.affectedRows], ['dry_run', 1]);
+    const dlLive = await executeBoundedMedicRepair({ action: 'dead_letter_exhausted_scans', sql, maxRows: 10, maxAttempts: 5, now: NOW });
+    assert.deepEqual([dlLive.status, dlLive.affectedRows], ['repaired', 1]);
+    const [slot1] = await sql`SELECT job_id, attempts, claimed_at FROM scan_slots WHERE slot = 1`;
+    assert.deepEqual([slot1.job_id, slot1.attempts, slot1.claimed_at], [null, null, null]);
+    const [deadRow] = await sql`SELECT status, completed_at FROM scan_queue WHERE id = ${exId}`;
+    assert.equal(deadRow.status, 'dead');
+    assert.ok(deadRow.completed_at instanceof Date);
+
+    const slDry = await executeBoundedMedicRepair({ action: 'reclaim_expired_scan_slots', sql, maxRows: 10, staleMs: 180_000, dryRun: true, now: NOW });
+    assert.deepEqual([slDry.status, slDry.affectedRows], ['dry_run', 1]);
+    const slLive = await executeBoundedMedicRepair({ action: 'reclaim_expired_scan_slots', sql, maxRows: 10, staleMs: 180_000, now: NOW });
+    assert.deepEqual([slLive.status, slLive.affectedRows], ['repaired', 1]);
+    const [slot2] = await sql`SELECT job_id FROM scan_slots WHERE slot = 2`;
+    const [slot3] = await sql`SELECT job_id FROM scan_slots WHERE slot = 3`;
+    assert.equal(slot2.job_id, null);
+    assert.equal(Number(slot3.job_id), 999);
+
+    const prDry = await executeBoundedMedicRepair({ action: 'prune_expired_admin_sessions', sql, maxRows: 10, dryRun: true, now: NOW });
+    assert.deepEqual([prDry.status, prDry.affectedRows], ['dry_run', 1]);
+    const prLive = await executeBoundedMedicRepair({ action: 'prune_expired_admin_sessions', sql, maxRows: 10, now: NOW });
+    assert.deepEqual([prLive.status, prLive.affectedRows], ['repaired', 1]);
+    const remaining = await sql`SELECT jti FROM admin_sessions`;
+    assert.deepEqual(remaining.map((r) => r.jti), ['s-new']);
   });
 });
