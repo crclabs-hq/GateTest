@@ -18,6 +18,7 @@ const { spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const { buildPluginZip, verifyPluginConnector, pluginVersion, PLUGIN_DIR, PLUGIN_SLUG } = require('../scripts/build-wp-plugin-zip');
+const { parsePackDryRunJson, runAudit } = require('../scripts/release/npm-release');
 const { signLabelBatch } = require('../src/core/finding-labels-standing');
 const { mintFindingIds, scanKeyOf, FINDING_ID_RE } = require('../src/core/finding-label-id');
 
@@ -140,6 +141,32 @@ describe('[GT-F.327] npm-release audit wiring with real npm pack --dry-run', () 
       assert.ok(report.runtimeFiles.missingFiles.includes('bin/cli.js'));
     });
   });
+
+  it('HARDENING: parsePackDryRunJson tolerates bracketed notices/trailers; runAudit logs NOT CHECKED & preserves tarball NOT CHECKED', async () => {
+    const noisy = 'npm notice [pre-pack] checking files\n[\n  {"files":[{"path":"dist/index.cjs"}]}\n]\nnpm notice done\n';
+    assert.deepEqual(parsePackDryRunJson(noisy), [{ path: 'dist/index.cjs' }]);
+
+    const logs = [];
+    const missingRes = await runAudit({ dir: path.join(os.tmpdir(), 'gt-nonexistent-pkg-dir-xyz'), json: true, log: (l) => logs.push(l) });
+    assert.equal(missingRes.status, 'NOT CHECKED');
+    assert.equal(logs.length, 1);
+    assert.equal(JSON.parse(logs[0]).status, 'NOT CHECKED');
+
+    await withTempDirAsync('gt-f327-nc-tarball-', async (dir) => {
+      writeCompiledFixturePkg(dir);
+      const res = await runAudit({
+        dir,
+        allowUncompiled: true,
+        log: () => {},
+        exec: async () => ({
+          code: 0,
+          stderr: '',
+          stdout: JSON.stringify([{ files: [{ path: 'package.json' }, { path: 'LICENSE' }, { path: 'README.md' }, { path: 'bin/cli.js' }, { path: 'dist/index.cjs' }, { bad: true }] }]),
+        }),
+      });
+      assert.equal(res.status, 'NOT CHECKED');
+    });
+  });
 });
 
 describe('[GT-F.328] wp-plugin GPL boundary build gate & real local HTTP server E2E', () => {
@@ -183,14 +210,27 @@ describe('[GT-F.328] wp-plugin GPL boundary build gate & real local HTTP server 
     });
     const phpFiles = walkPhp(PLUGIN_DIR);
     assert.ok(phpFiles.length >= 5);
-    const hasPhpCli = spawnSync('php', ['-v'], { encoding: 'utf8' }).status === 0;
     for (const file of phpFiles) {
-      const src = fs.readFileSync(file, 'utf8');
-      assert.ok(src.startsWith('<?php'), `${file} must start with <?php`);
-      if (hasPhpCli) {
-        const lint = spawnSync('php', ['-l', file], { encoding: 'utf8' });
-        assert.equal(lint.status, 0, `php -l failed on ${file}: ${lint.stderr}`);
+      assert.ok(fs.readFileSync(file, 'utf8').startsWith('<?php'), `${file} must start with <?php`);
+    }
+  });
+
+  it('real wp-plugin PHP files pass php -l (honest NOT CHECKED when php binary is absent unless GATETEST_REQUIRE_PHP=1)', (t) => {
+    const hasPhpCli = spawnSync('php', ['-v'], { encoding: 'utf8' }).status === 0;
+    if (!hasPhpCli) {
+      if (process.env.GATETEST_REQUIRE_PHP === '1') {
+        assert.fail('GATETEST_REQUIRE_PHP=1 is set but php CLI is not installed on PATH');
       }
+      t.skip('php CLI not installed on PATH — php -l NOT CHECKED');
+      return;
+    }
+    const walkPhp = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => {
+      const full = path.join(d, e.name);
+      return e.isDirectory() ? walkPhp(full) : (e.name.endsWith('.php') ? [full] : []);
+    });
+    for (const file of walkPhp(PLUGIN_DIR)) {
+      const lint = spawnSync('php', ['-l', file], { encoding: 'utf8' });
+      assert.equal(lint.status, 0, `php -l failed on ${file}: ${lint.stderr}`);
     }
   });
 
@@ -354,7 +394,7 @@ describe('[GT-F.223] ADR-025 finding-ID + signed batch CLI ingestion (Stages 1, 
       assert.equal(rRep.duplicate, 2);
       assert.equal(fs.readFileSync(outPrec1, 'utf8'), fs.readFileSync(outPrec2, 'utf8'));
 
-      // Cross-repo finding ID spoofing: MUST be refused (exit 1).
+      // Cross-repo finding ID spoofing: MUST be refused (exit 1) and must NOT write output files.
       const crossRepoBatch = signLabelBatch({
         repo: 'acme/app',
         prNumber: 15,
@@ -364,15 +404,35 @@ describe('[GT-F.223] ADR-025 finding-ID + signed batch CLI ingestion (Stages 1, 
         ],
       }, SECRET);
       const crossPath = path.join(dir, 'cross.json');
+      const rejectedOutPrec = path.join(dir, 'rejected-prec.json');
+      const rejectedOutQueue = path.join(dir, 'rejected-queue.json');
       fs.writeFileSync(crossPath, JSON.stringify(crossRepoBatch));
       const runCross = runNode('bin/gatetest-label-ingest.js', [
-        '--batch', crossPath, '--minted', mintedPath, '--json',
+        '--batch', crossPath, '--minted', mintedPath,
+        '--out-precision', rejectedOutPrec, '--out-queue', rejectedOutQueue, '--json',
       ], { GATETEST_LABEL_BATCH_SECRET: SECRET });
       assert.equal(runCross.status, 1);
       const rCross = JSON.parse(runCross.stdout);
       assert.equal(rCross.status, 'rejected');
       assert.equal(rCross.accepted, 0);
       assert.equal(rCross.rejectedLabels[0].reason, 'cross_repo_finding_id');
+      assert.equal(fs.existsSync(rejectedOutPrec), false, 'rejected run must not write --out-precision');
+      assert.equal(fs.existsSync(rejectedOutQueue), false, 'rejected run must not write --out-queue');
+
+      // Fail-closed minted registry: entries missing repo or missing rule MUST be rejected.
+      const incompleteMintedPath = path.join(dir, 'incomplete-minted.json');
+      fs.writeFileSync(incompleteMintedPath, JSON.stringify({
+        [idA]: { rule: 'quality:unused-helper' },
+        [idB]: { repo: 'acme/app' },
+      }));
+      const runIncomplete = runNode('bin/gatetest-label-ingest.js', [
+        '--batch', validPath, '--minted', incompleteMintedPath, '--json',
+      ], { GATETEST_LABEL_BATCH_SECRET: SECRET });
+      assert.equal(runIncomplete.status, 1);
+      const rInc = JSON.parse(runIncomplete.stdout);
+      assert.equal(rInc.status, 'rejected');
+      assert.equal(rInc.accepted, 0);
+      assert.deepEqual(rInc.rejectedLabels.map((r) => r.reason), ['missing_minted_repo', 'missing_minted_rule']);
     });
   });
 

@@ -319,13 +319,24 @@ function ingestSignedLabelBatches(rawBatches, opts = {}) {
           rejectedLabels.push({ batchIndex: idx, findingId: label.findingId, reason: 'unknown_finding_id' });
           continue;
         }
-        const mintedRepo = String(minted.repo || minted.repository || '').toLowerCase();
-        if (mintedRepo && mintedRepo !== verified.batch.repo.toLowerCase()) {
-          rejectedLabels.push({ batchIndex: idx, findingId: label.findingId, reason: 'cross_repo_finding_id' });
+        const mintedRepo = String(minted.repo || minted.repository || '').trim().toLowerCase();
+        if (!mintedRepo || mintedRepo !== verified.batch.repo.toLowerCase()) {
+          rejectedLabels.push({
+            batchIndex: idx,
+            findingId: label.findingId,
+            reason: mintedRepo ? 'cross_repo_finding_id' : 'missing_minted_repo',
+          });
           continue;
         }
-        if (minted.rule && minted.rule !== label.ruleId) {
-          rejectedLabels.push({ batchIndex: idx, findingId: label.findingId, reason: 'rule_mismatch' });
+        const mintedRule = typeof minted.rule === 'string' && minted.rule.trim()
+          ? minted.rule.trim()
+          : (typeof minted.ruleId === 'string' && minted.ruleId.trim() ? minted.ruleId.trim() : '');
+        if (!mintedRule || mintedRule !== label.ruleId) {
+          rejectedLabels.push({
+            batchIndex: idx,
+            findingId: label.findingId,
+            reason: mintedRule ? 'rule_mismatch' : 'missing_minted_rule',
+          });
           continue;
         }
       }

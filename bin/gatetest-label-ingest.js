@@ -113,7 +113,7 @@ function loadMintedRegistry(filePath) {
       const repo = scan.repository || scan.repo || '';
       ids.forEach((id, idx) => {
         const f = scan.findings[idx];
-        map.set(id, { repo, rule: f.rule || null, file: f.file || null, line: f.line ?? null });
+        map.set(id, { repo, rule: f.rule || f.ruleId || null, file: f.file || null, line: f.line ?? null });
       });
     }
     return map;
@@ -185,8 +185,10 @@ function runLabelIngestCli(argv, env = process.env) {
     minDistinctOrgs: opts.minOrgs,
     minFpCount: opts.minFp,
   });
-  if (opts.outPrecision && result.precision) writeJsonDeterministic(opts.outPrecision, result.precision);
-  if (opts.outQueue && result.fixQueue) writeJsonDeterministic(opts.outQueue, result.fixQueue);
+  if (result.status === 'ok') {
+    if (opts.outPrecision && result.precision) writeJsonDeterministic(opts.outPrecision, result.precision);
+    if (opts.outQueue && result.fixQueue) writeJsonDeterministic(opts.outQueue, result.fixQueue);
+  }
   if (opts.json) {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } else {

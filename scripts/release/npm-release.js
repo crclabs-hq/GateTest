@@ -242,10 +242,13 @@ async function runVerify({ dir, mode, prerelease, exec, sleep, now = Date.now, b
 
 function parsePackDryRunJson(stdout) {
   const text = String(stdout || '');
-  const start = text.indexOf('[');
-  if (start < 0) return null;
+  const match = /(?:^|\r?\n)\s*\[/.exec(text);
+  if (!match) return null;
+  const start = match.index + match[0].lastIndexOf('[');
+  const end = text.lastIndexOf(']');
+  if (end < start) return null;
   let parsed;
-  try { parsed = JSON.parse(text.slice(start)); } catch { return null; } // error-ok: unparseable npm pack JSON -> NOT CHECKED
+  try { parsed = JSON.parse(text.slice(start, end + 1)); } catch { return null; } // error-ok: unparseable npm pack JSON -> NOT CHECKED
   if (!Array.isArray(parsed) || !parsed[0] || !Array.isArray(parsed[0].files)) return null;
   return parsed[0].files;
 }
@@ -254,24 +257,32 @@ const LEAK_RULES = new Set([
   'source-map-leak', 'internal-test-leak', 'env-file-leak', 'governance-or-secret-doc-leak',
 ]);
 
+function emitNotCheckedAudit({ mode, reason, log, json }) {
+  const payload = { mode, status: pkgAudit.STATUS.NOT_CHECKED, reason };
+  if (json) log(JSON.stringify(payload, null, 2));
+  else log(`package audit (${mode}): ${pkgAudit.STATUS.NOT_CHECKED} — ${reason}`);
+  return { state: 'not-checked', ...payload };
+}
+
 async function runAudit({
   dir, exec = execNpm, allowUncompiled = false, allowMpl = false,
   requireCompiledDir = 'dist/', log = out, json = false,
 }) {
+  const mode = allowUncompiled ? 'hygiene-allow-uncompiled' : 'strict-compiled';
   let pkgManifest;
   try {
     pkgManifest = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
   } catch (err) {
-    return { state: 'not-checked', status: pkgAudit.STATUS.NOT_CHECKED, reason: `unreadable package.json: ${err.message}` };
+    return emitNotCheckedAudit({ mode, reason: `unreadable package.json: ${err.message}`, log, json });
   }
   const depInfo = pkgAudit.collectRuntimeDepLicenses(dir);
   const pack = await exec(['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: dir, env: { ...process.env } });
   if (pack.code !== 0) {
-    return { state: 'not-checked', status: pkgAudit.STATUS.NOT_CHECKED, reason: `npm pack --dry-run failed: ${(pack.stderr || pack.stdout).trim()}` };
+    return emitNotCheckedAudit({ mode, reason: `npm pack --dry-run failed: ${(pack.stderr || pack.stdout).trim()}`, log, json });
   }
   const tarballFiles = parsePackDryRunJson(pack.stdout);
   if (!tarballFiles) {
-    return { state: 'not-checked', status: pkgAudit.STATUS.NOT_CHECKED, reason: 'npm pack --dry-run --json output could not be parsed' };
+    return emitNotCheckedAudit({ mode, reason: 'npm pack --dry-run --json output could not be parsed', log, json });
   }
   const readiness = pkgAudit.auditProprietaryReleaseReadiness({
     pkgManifest,
@@ -290,6 +301,7 @@ async function runAudit({
       || leakViolations.length > 0) {
       effectiveStatus = pkgAudit.STATUS.BLOCKED;
     } else if (readiness.manifest.status === pkgAudit.STATUS.NOT_CHECKED
+      || readiness.tarball.status === pkgAudit.STATUS.NOT_CHECKED
       || readiness.runtimeFiles.status === pkgAudit.STATUS.NOT_CHECKED) {
       effectiveStatus = pkgAudit.STATUS.NOT_CHECKED;
     } else {
@@ -298,7 +310,7 @@ async function runAudit({
   }
   const report = {
     package: `${pkgManifest.name || '<unnamed>'}@${pkgManifest.version || '0.0.0'}`,
-    mode: allowUncompiled ? 'hygiene-allow-uncompiled' : 'strict-compiled',
+    mode,
     status: effectiveStatus,
     strictCompiledStatus: readiness.status,
     depLicenseSource: depInfo.source,
