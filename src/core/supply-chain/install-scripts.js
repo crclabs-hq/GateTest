@@ -17,7 +17,7 @@
 const fs = require('fs');
 const path = require('path');
 const { parseJsonText } = require('../json-text');
-const { analyzePackagePersistence } = require('../supply-chain-persistence');
+const { HOOKS: PERSISTENCE_HOOKS, analyzePackagePersistence } = require('../supply-chain-persistence');
 
 const HOOKS = ['preinstall', 'install', 'postinstall'];
 const MAX_PACKAGES = 5000;
@@ -92,7 +92,7 @@ function inspectPackage(pkgDir, pkg, unparsedOut = null) {
     if (body) reasons = reasons.concat(judgeText(body, { allowNetwork }).map((r) => `${r} (in ${path.relative(fs.realpathSync(pkgDir), file)})`));
     if (reasons.length) recordHook(hook, reasons);
   }
-  if (fs.existsSync(path.join(pkgDir, 'package.json'))) {
+  if (PERSISTENCE_HOOKS.some((h) => typeof scripts[h] === 'string') && fs.existsSync(path.join(pkgDir, 'package.json'))) {
     const persistence = analyzePackagePersistence(pkgDir);
     for (const pf of persistence.findings) {
       const reason = pf.file && pf.file !== 'package.json' ? `${pf.message} (in ${pf.file})` : pf.message;

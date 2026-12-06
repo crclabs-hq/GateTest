@@ -16,6 +16,7 @@ const { makeTempDir } = require('./helpers/tmp-dir');
 const SecretsModule = require('../src/modules/secrets');
 const DependenciesModule = require('../src/modules/dependencies');
 const { scanInstallScripts } = require('../src/core/supply-chain/install-scripts');
+const { notCheckedVerdict } = require('../src/core/not-checked');
 const { BLOCK_THRESHOLD } = require('../src/core/confidence');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -199,16 +200,25 @@ describe('GT-S.8 wiring: supply-chain-persistence in DependenciesModule', () => 
     assert.deepEqual(failedInstall(await runDeps(root)), []);
   });
 
-  it('HONESTY: unparseable JS hook script in node_modules emits install-script NOT CHECKED', async () => {
-    const root = makeTempDir('gt-s8-wire-nc-');
-    writeTree(root, {
+  it('HONESTY (control pair): missing node_modules keeps dependencies PASSED; unparseable installed hook marks module not_checked', async () => {
+    const lock = { lockfileVersion: 3, packages: { '': { dependencies: {} } } };
+    const cleanNoNm = makeTempDir('gt-s8-wire-no-nm-');
+    writeTree(cleanNoNm, { 'package.json': { name: 'app', version: '1.0.0', dependencies: {} }, 'package-lock.json': lock });
+    const cleanRes = await runDeps(cleanNoNm);
+    assert.equal(notCheckedVerdict(cleanRes.checks), null, 'clean repo without node_modules must stay passed, not skipped');
+    assert.ok(cleanRes.checks.find((c) => c.name === 'dependencies:install-script:not-checked' && !c.notChecked));
+
+    const brokenRoot = makeTempDir('gt-s8-wire-nc-');
+    writeTree(brokenRoot, {
       'package.json': { name: 'app', version: '1.0.0', dependencies: {} },
+      'package-lock.json': lock,
       'node_modules/broken-hook/package.json': { name: 'broken-hook', version: '1.0.0', scripts: { postinstall: 'node broken.js' } },
       'node_modules/broken-hook/broken.js': 'const x = (\n',
     });
-    const res = await runDeps(root);
-    assert.deepEqual(failedInstall(res), []);
-    assert.ok(res.checks.find((c) => c.name === 'dependencies:install-script:not-checked' && c.notChecked === true));
+    const brokenRes = await runDeps(brokenRoot);
+    assert.deepEqual(failedInstall(brokenRes), []);
+    assert.ok(brokenRes.checks.find((c) => c.name === 'dependencies:install-script:not-checked' && c.notChecked === true));
+    assert.equal(notCheckedVerdict(brokenRes.checks)?.kind, 'not_checked');
   });
 });
 

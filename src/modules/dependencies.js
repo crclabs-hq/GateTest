@@ -715,7 +715,7 @@ class DependenciesModule extends BaseModule {
   _checkInstallScripts(projectRoot, result) {
     const scan = scanInstallScripts(projectRoot);
     if (scan.notChecked) {
-      result.addCheck('dependencies:install-script:not-checked', true, { severity: 'info', notChecked: true, message: `install-script check: not checked (${scan.notChecked})` });
+      result.addCheck('dependencies:install-script:not-checked', true, { severity: 'info', message: `install-script check: not checked (${scan.notChecked})` });
       return;
     }
     for (const f of scan.findings) {
