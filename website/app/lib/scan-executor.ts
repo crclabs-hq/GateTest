@@ -613,6 +613,7 @@ export async function runScan(
   const headUnread = loaded.readCoverage ? loaded.readCoverage.unread : 0;
   const headCount = fileContents.length;
   const headEndMissing = Boolean((loaded as { endMissing?: boolean }).endMissing);
+  const headTreeIncomplete = Boolean(headEndMissing || loaded.truncatedBy === "host-tree");
   const headCutAtWideCap = loaded.truncated === true;
   let baseEndMissing = false;
   if (baseRef && engineTier && headUnread === 0 && Date.now() < loadDeadlineMs) {
@@ -738,7 +739,7 @@ export async function runScan(
       for (const f of readable) {
         if (!sameAsHead.has(f.path)) changedAll.set(f.path, changedLines(baseByPath.get(f.path), f.content));
       }
-      const prApplied = applyHostedPrCompare({ prCompare: prResolved.prCompare, changedAll, readable, headTreePaths: files, deletedFiles, unreadableChanged, headSha: ref, baseSha: baseRef });
+      const prApplied = applyHostedPrCompare({ prCompare: prResolved.prCompare, changedAll, readable, headTreePaths: files, deletedFiles, unreadableChanged, headTreeIncomplete, headSha: ref, baseSha: baseRef });
       if (prApplied.prScopeMeta) prScopeMeta = prApplied.prScopeMeta;
       changedAll = prApplied.changedAll;
       deletedFiles = prApplied.deletedFiles;
@@ -752,7 +753,7 @@ export async function runScan(
       }
       // Three answers: false (a changed path did not fit or was unreadable), null (head cut at wide cap with
       // no digests or compare list), true (complete changed set via digests, compare API, or uncapped trees).
-      const setComplete = byDigest || (prApplied.prScopeApplied && !headEndMissing) || (!headCutAtWideCap && !headEndMissing && !baseEndMissing);
+      const setComplete = byDigest || (prApplied.prScopeApplied && !headTreeIncomplete) || (!headCutAtWideCap && !headEndMissing && !baseEndMissing);
       if (baseUnreadPaths.length > 0) baseUnread = { count: baseUnreadPaths.length, paths: [...baseUnreadPaths].sort().slice(0, 20) };
       const unreadCount = capped.changedBeyondCap + unreadableChanged.length;
       if (unreadCount > 0) changedAllRead = false;

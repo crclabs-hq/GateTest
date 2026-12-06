@@ -273,7 +273,7 @@ function selectCompareBase({ baseRef, origBaseRef, baseSource, defaultBranch } =
 
 function applyComparePrDiffScope({
   compareApiFiles, compareDeletedFiles = [], twoDotChanged, readable = [], headTreePaths = [], unreadableChanged = [],
-  headSha = null, baseSha = null, mergeBaseSha = null, reason,
+  headTreeIncomplete = false, headSha = null, baseSha = null, mergeBaseSha = null, reason,
 } = {}) {
   const twoDotList = twoDotChanged instanceof Map ? [...twoDotChanged.keys()] : [];
   const prScope = resolvePrDiffScope({ compareApiFiles, twoDotDiffFiles: twoDotList, headSha, baseSha, mergeBaseSha, reason });
@@ -292,7 +292,11 @@ function applyComparePrDiffScope({
   const scopedUnreadable = new Set((Array.isArray(unreadableChanged) ? unreadableChanged : []).map(normalizeRepoPath).filter((p) => p && scopedSet.has(p)));
 
   for (const p of prScope.files) {
-    if (!headTreeSet.has(p)) { scopedDeleted.add(p); continue; }
+    if (!headTreeSet.has(p)) {
+      if (headTreeIncomplete) scopedUnreadable.add(p);
+      else scopedDeleted.add(p);
+      continue;
+    }
     const headEntry = readableByPath.get(p);
     if (!headEntry) { scopedUnreadable.add(p); continue; }
     const patchLines = prScope.addedLinesByFile[p];

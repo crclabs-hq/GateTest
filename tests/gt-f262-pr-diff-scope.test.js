@@ -12,6 +12,7 @@ const {
   resolvePrDiffFromGit,
   filterFindingsToPrScope,
   normalizeRepoPath,
+  applyComparePrDiffScope,
 } = require('../src/core/pr-diff-scope');
 
 const GIT_ID = ['-c', 'user.name=GateTest', '-c', 'user.email=test@gatetest.local'];
@@ -213,5 +214,17 @@ describe('GT-F.262: PR diff-scope resolver preserves PR scope across merge-main 
     const safeScope = resolvePrDiffFromGit({ repoDir: dir, baseRef: 'main', headRef: 'HEAD' });
     assert.equal(safeScope.status, 'scoped');
     assert.deepEqual(safeScope.files, ['src/pr.js']);
+  });
+
+  it('Control 5: applyComparePrDiffScope treats missing non-removed files as unreadable (never deleted) when headTreeIncomplete is true', () => {
+    const base = { compareApiFiles: [{ filename: 'src/pr-present.js' }, { filename: 'src/pr-missing-from-tree.js' }], compareDeletedFiles: ['src/explicitly-removed.js'], twoDotChanged: new Map([['src/pr-present.js', new Set([1])]]), readable: [{ path: 'src/pr-present.js', content: 'const x = 1;\n' }], headTreePaths: ['src/pr-present.js'], unreadableChanged: [], headSha: 'a'.repeat(40), baseSha: 'b'.repeat(40), mergeBaseSha: 'b'.repeat(40) };
+    const inc = applyComparePrDiffScope({ ...base, headTreeIncomplete: true });
+    assert.equal(inc.applied, true);
+    assert.deepEqual(inc.unreadableChanged, ['src/pr-missing-from-tree.js']);
+    assert.deepEqual(inc.deletedFiles, ['src/explicitly-removed.js']);
+    const full = applyComparePrDiffScope({ ...base, headTreeIncomplete: false });
+    assert.equal(full.applied, true);
+    assert.deepEqual(full.unreadableChanged, []);
+    assert.deepEqual(full.deletedFiles, ['src/explicitly-removed.js', 'src/pr-missing-from-tree.js']);
   });
 });
