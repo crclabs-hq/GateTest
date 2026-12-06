@@ -107,6 +107,8 @@ class DockerfileModule extends BaseModule {
     const finalStageScripts = new Map();
     const finalStageWorkdirs = new Map();
 
+    const finalStage = ast.stages.length > 0 ? ast.stages[ast.stages.length - 1] : null;
+
     for (const stage of ast.stages) {
       issues += this._checkFromStage(stage, rel, result);
       const stageAptUpdates = [];
@@ -118,17 +120,6 @@ class DockerfileModule extends BaseModule {
       const discardedBuilder = discardedBuilders.has(stage.index);
       const effEnv = (k) => (activeEnvs.has(k) ? activeEnvs.get(k) : (activeArgs.get(k) ?? null));
       const scopeNow = () => new Map([...ast.globalArgs, ...activeArgs, ...activeEnvs]);
-
-      for (const rootHit of stage.explicitRootUsers) {
-        result.addCheck(`dockerfile:root-user:${rel}:${rootHit.line}`, false, {
-          severity: 'warning',
-          file: rel,
-          line: rootHit.line,
-          message: `Dockerfile explicitly switches to root (USER ${rootHit.user}) — use an unprivileged user`,
-          suggestion: 'RUN groupadd -r app && useradd -r -g app app; USER app',
-        });
-        issues += 1;
-      }
 
       for (const inst of stage.instructions) {
         if (inst.type === 'RUN') {
@@ -183,7 +174,20 @@ class DockerfileModule extends BaseModule {
     }
 
     // Final stage determines the runtime user of the shipped image.
-    const finalStage = ast.stages.length > 0 ? ast.stages[ast.stages.length - 1] : null;
+    // Report explicit USER root/0 only when the final runtime stage still ends as root
+    // (skipping intermediate builder stages and temporary USER root -> USER app drops).
+    if (finalStage && isRootUser(finalStage.effectiveUser) && finalStage.explicitRootUsers.length > 0) {
+      const lastRootHit = finalStage.explicitRootUsers[finalStage.explicitRootUsers.length - 1];
+      result.addCheck(`dockerfile:root-user:${rel}:${lastRootHit.line}`, false, {
+        severity: 'warning',
+        file: rel,
+        line: lastRootHit.line,
+        message: `Dockerfile explicitly switches to root (USER ${lastRootHit.user}) — use an unprivileged user`,
+        suggestion: 'RUN groupadd -r app && useradd -r -g app app; USER app',
+      });
+      issues += 1;
+    }
+
     if (finalStage && !finalStage.hasNonRootBase && (!finalStage.effectiveUser || isRootUser(finalStage.effectiveUser))) {
       result.addCheck(`dockerfile:no-user:${rel}`, false, {
         severity: 'warning',
@@ -239,6 +243,7 @@ class DockerfileModule extends BaseModule {
   }
 
   _checkRun(line, rel, startLine, aptUpdates, result, vars = {}, inst = null, stageCtx = {}) {
+    const runInst = Array.isArray(inst) ? { flags: inst } : inst;
     let issues = 0;
 
     // curl | sh / wget | sh / download-pipe-shell
@@ -287,8 +292,9 @@ class DockerfileModule extends BaseModule {
 
     // apt-get install without cleanup => layer bloat (skip discarded builder stages, BuildKit cache mounts, pure -f fix-broken, and copied cleanup scripts)
     const lastAptIdx = segs.reduce((acc, s, idx) => (/\bapt-get\s+install\b/.test(s) ? idx : acc), -1);
-    const aptHasCacheMount = hasCacheMountFor(inst, /(?:^|,)(?:target|dst|destination)=\/var\/lib\/apt(?:\/lists)?(?:[,/]|$)/);
-    const aptCleaned = lastAptIdx >= 0 && (segs.slice(lastAptIdx + 1).some((s) => APT_LISTS_CLEANUP_RE.test(s))
+    const aptHasCacheMount = hasCacheMountFor(runInst, /(?:^|,)(?:target|dst|destination)=\/var\/lib\/apt(?:\/lists)?(?:[,/]|$)/i);
+    const aptCleaned = lastAptIdx >= 0 && (segs.slice(lastAptIdx + 1).some((s) => APT_LISTS_CLEANUP_RE.test(s)
+      || /\brm\s+(?:-[rf]{2}|-[rf]\s+-[rf])\s+["']\/var\/lib\/apt\/lists\b/.test(s))
       || copiedScriptSatisfies(segs, lastAptIdx, stageCtx.copiedScripts, APT_LISTS_CLEANUP_RE));
     if (!stageCtx.discardedBuilder && !aptHasCacheMount && !isPureAptFixBroken(line) && lastAptIdx >= 0 && !aptCleaned) {
       result.addCheck(`dockerfile:apt-no-cleanup:${rel}:${startLine}`, false, {
@@ -308,7 +314,7 @@ class DockerfileModule extends BaseModule {
 
     // pip install without --no-cache-dir (skip discarded builder stages, BuildKit cache mounts, PIP_NO_CACHE_DIR env, inline/script purge, uv --no-cache)
     const lastPipIdx = segs.reduce((acc, s, idx) => (/\bpip3?\s+install\b/.test(s) ? idx : acc), -1);
-    const pipHasCacheMount = hasCacheMountFor(inst, /(?:^|,)(?:target|dst|destination)=[^,]*(?:\.cache(?:\/(?:pip|uv))?|\/pip)(?:[,/]|$)/);
+    const pipHasCacheMount = hasCacheMountFor(runInst, /(?:^|,)(?:target|dst|destination)=[^,]*(?:\.cache(?:\/(?:pip|uv))?|\/pip)(?:[,/]|$)/i);
     const pipInlineNoCache = /\bPIP_NO_CACHE_DIR=(?:1|true|yes|on)\b/i.test(line);
     const uvNoCache = /\buv\s+pip\s+install\b/.test(line)
       && (stageCtx.uvNoCacheEnv || /--no-cache\b|\bUV_NO_CACHE=(?:1|true|yes|on)\b/i.test(line));
