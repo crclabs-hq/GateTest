@@ -99,7 +99,8 @@ async function readQueueVacuumHealth(sql, opts = {}) {
           COALESCE(n_dead_tup, 0)::bigint AS dead_tuples,
           COALESCE(last_autovacuum, last_vacuum) AS last_autovacuum_at
         FROM pg_stat_user_tables
-        WHERE relname = ${tableName}
+        WHERE schemaname = current_schema()
+          AND relname = ${tableName}
         LIMIT 1
       `,
       reuseTxAge
