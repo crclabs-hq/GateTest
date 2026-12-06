@@ -152,6 +152,108 @@ describe('Bundle W7 — GT-F.136 DESIGN.md craft rules & ui-screenshot-verify', 
     assert.equal(bad.status, 2);
     assert.match(bad.stderr, /Invalid --base-url/);
   });
+
+  it('audit #1 control pair: validateBaseUrl, parseArgs, and runScreenshotStage block SSRF/non-loopback URLs and allow loopback', async () => {
+    const rejected = [
+      'http://169.254.169.254',
+      'https://evil.example.com',
+      'http://10.0.0.1:8080',
+      'http://localhost@evil.com',
+      'http://',
+      'file:///etc/passwd',
+      'http://127.0.0.1:3000/subpath',
+      'http://127.0.0.1:3000?x=1',
+      'http://127.0.0.1:3000#hash',
+      '',
+    ];
+    for (const badUrl of rejected) {
+      assert.equal(uiVerify.validateBaseUrl(badUrl).ok, false, `expected reject: ${badUrl}`);
+      assert.throws(() => uiVerify.parseArgs(['--base-url', badUrl]), /Invalid --base-url/, `parseArgs should reject ${badUrl}`);
+    }
+
+    for (const okUrl of ['http://127.0.0.1:3000', 'http://localhost:3000', 'http://[::1]:3000', 'https://localhost:3443/']) {
+      const v = uiVerify.validateBaseUrl(okUrl);
+      assert.equal(v.ok, true, `expected accept: ${okUrl}`);
+      assert.equal(uiVerify.parseArgs(['--base-url', okUrl]).baseUrl, v.origin);
+    }
+
+    let launched = false;
+    const guardStub = () => ({ chromium: { launch: async () => { launched = true; throw new Error('must not launch'); } } });
+    for (const badUrl of ['file:///etc/passwd', 'http://169.254.169.254']) {
+      const res = await uiVerify.runScreenshotStage({
+        baseUrl: badUrl, routes: ['/'], outDir: path.join(os.tmpdir(), 'gt-w7-ssrf'), loadPlaywrightFn: guardStub,
+      });
+      assert.equal(res.status, 'blocked', badUrl);
+      assert.equal(res.checked, false, badUrl);
+      assert.equal(launched, false, `must not launch Chromium for ${badUrl}`);
+      assert.ok(res.findings.length >= 1, badUrl);
+    }
+  });
+
+  it('audit #2 control pair: null page.goto() response emits no_http_response (never 200) and empty viewports returns not_checked', async () => {
+    const tmp = makeTempDir('gt-w7-honesty-');
+    try {
+      const emptyVp = await uiVerify.runScreenshotStage({
+        baseUrl: 'http://127.0.0.1:3000', routes: ['/'], outDir: tmp, viewports: [], loadPlaywrightFn: makeStubPlaywright(),
+      });
+      assert.equal(emptyVp.status, 'not_checked');
+      assert.equal(emptyVp.reason, 'no_viewports_specified');
+      assert.equal(emptyVp.checked, false);
+
+      const nullRespPw = () => ({
+        chromium: {
+          launch: async () => ({
+            newContext: async ({ viewport }) => ({
+              newPage: async () => ({
+                goto: async () => null,
+                evaluate: async () => false,
+                screenshot: async ({ path: outPath }) => { fs.writeFileSync(outPath, makeMinimalPng(viewport.width, viewport.height)); },
+              }),
+              close: async () => {},
+            }),
+            close: async () => {},
+          }),
+        },
+      });
+      const res = await uiVerify.runScreenshotStage({
+        baseUrl: 'http://127.0.0.1:3000', routes: ['/'], outDir: tmp, loadPlaywrightFn: nullRespPw,
+      });
+      assert.equal(res.status, 'blocked');
+      assert.ok(res.captures.every((c) => c.httpStatus === null));
+      assert.ok(res.findings.some((f) => f.code === 'no_http_response'));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('audit #3 control pair: defaultLoadPlaywright surfaces non-MODULE_NOT_FOUND errors distinctly and normalizeRoute handles ///', async () => {
+    assert.equal(uiVerify.normalizeRoute('///'), '/');
+    assert.equal(uiVerify.normalizeRoute('/'), '/');
+    assert.equal(uiVerify.normalizeRoute('/docs///'), '/docs');
+    assert.equal(uiVerify.normalizeRoute('pricing/'), '/pricing');
+    assert.equal(uiVerify.normalizeRoute('   '), null);
+
+    const missingRes = uiVerify.defaultLoadPlaywright('/tmp', (mod) => {
+      const err = new Error(`Cannot find module '${mod}'`);
+      err.code = 'MODULE_NOT_FOUND';
+      throw err;
+    });
+    assert.equal(missingRes.status, 'unavailable');
+
+    const brokenRes = uiVerify.defaultLoadPlaywright('/tmp', () => {
+      throw new SyntaxError('Unexpected token in playwright entry');
+    });
+    assert.equal(brokenRes.status, 'error');
+    assert.match(brokenRes.error, /Unexpected token/);
+
+    const stage = await uiVerify.runScreenshotStage({
+      baseUrl: 'http://127.0.0.1:3000', routes: ['///'], outDir: path.join(os.tmpdir(), 'gt-w7-pw-err'),
+      loadPlaywrightFn: () => brokenRes,
+    });
+    assert.equal(stage.status, 'not_checked');
+    assert.equal(stage.reason, 'playwright_load_error');
+    assert.match(stage.error, /Unexpected token/);
+  });
 });
 
 describe('Bundle W7 — GT-F.21 e2e-nightly-report & docs/ops/e2e-nightly.md decision', () => {

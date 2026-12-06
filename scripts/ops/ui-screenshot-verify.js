@@ -9,6 +9,7 @@ const { UI_TASTE_RULES, checkUiFile, checkUiDirectory } = require('../../src/cor
 const { hasPngMagic, parsePngDimensions } = require('../../src/core/ide-extension-packaging');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const DEFAULT_VIEWPORTS = Object.freeze([
   Object.freeze({ name: 'desktop', width: 1440, height: 900 }),
   Object.freeze({ name: 'mobile', width: 390, height: 844 }),
@@ -19,9 +20,35 @@ const normalizeRoute = (r) => {
   const s = String(r || '').trim();
   if (!s) return null;
   const clean = s.startsWith('/') ? s : `/${s}`;
-  return clean.length > 1 ? clean.replace(/\/+$/, '') : '/';
+  return clean.replace(/\/+$/, '') || '/';
 };
 const routeSlug = (route) => (route === '/' ? 'home' : route.replace(/^\/+/, '').replace(/[^a-zA-Z0-9_-]+/g, '-'));
+
+function validateBaseUrl(raw) {
+  if (typeof raw !== 'string' || raw.trim().length === 0) {
+    return { ok: false, reason: 'invalid_base_url', message: 'Invalid --base-url: must be a non-empty loopback http(s) URL' };
+  }
+  let parsed;
+  try { parsed = new URL(raw.trim()); } catch (err) {
+    return { ok: false, reason: 'invalid_base_url', message: `Invalid --base-url (${err && err.message ? err.message : 'parse error'}): ${raw}` };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, reason: 'invalid_base_url', message: `Invalid --base-url (scheme must be http or https): ${raw}` };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, reason: 'invalid_base_url', message: `Invalid --base-url (embedded credentials disallowed): ${raw}` };
+  }
+  if (parsed.search || parsed.hash) {
+    return { ok: false, reason: 'invalid_base_url', message: `Invalid --base-url (query/hash disallowed): ${raw}` };
+  }
+  if (parsed.pathname !== '' && parsed.pathname !== '/') {
+    return { ok: false, reason: 'invalid_base_url', message: `Invalid --base-url (non-root path disallowed): ${raw}` };
+  }
+  if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+    return { ok: false, reason: 'non_loopback_base_url', message: `Invalid --base-url (loopback host required, got "${parsed.hostname}"): ${raw}` };
+  }
+  return { ok: true, origin: parsed.origin };
+}
 
 function parseArgs(argv) {
   const opts = {
@@ -53,7 +80,11 @@ function parseArgs(argv) {
     else if (a.startsWith('--changed-files=')) opts.changedFiles.push(...a.slice(16).split(',').map((s) => s.trim()).filter(Boolean));
     else throw new Error(`Unknown argument: ${a}`);
   }
-  if (opts.baseUrl && !/^https?:\/\//i.test(opts.baseUrl)) throw new Error(`Invalid --base-url (must be http/https): ${opts.baseUrl}`);
+  if (opts.baseUrl !== null) {
+    const check = validateBaseUrl(opts.baseUrl);
+    if (!check.ok) throw new Error(check.message);
+    opts.baseUrl = check.origin;
+  }
   opts.routes = [...new Set(opts.routes)];
   return opts;
 }
@@ -93,11 +124,18 @@ function runTasteStage(targetArg, cwd = process.cwd()) {
   return { status: dir.status, checked: dir.checked, reason: dir.reason || null, target: targetArg, summary: dir.summary, findings: dir.results.flatMap((r) => r.findings.map((f) => ({ file: toRel(r.filePath), ...f }))) };
 }
 
-function defaultLoadPlaywright(repoRoot = REPO_ROOT) {
+function defaultLoadPlaywright(repoRoot = REPO_ROOT, requireFn = require) {
   for (const mod of [path.join(repoRoot, 'website', 'node_modules', 'playwright'), 'playwright']) {
-    try { const pw = require(mod); if (pw && pw.chromium) return pw; } catch (err) { if (!err) break; }
+    try {
+      const pw = requireFn(mod);
+      if (pw && pw.chromium) return { status: 'ok', pw, error: null };
+    } catch (err) {
+      const isMissing = Boolean(err && err.code === 'MODULE_NOT_FOUND' && String(err.message || '').includes(mod));
+      if (isMissing) continue;
+      return { status: 'error', pw: null, error: err && err.message ? err.message : String(err), module: mod };
+    }
   }
-  return null;
+  return { status: 'unavailable', pw: null, error: null };
 }
 
 function verifyReferencePng(referenceDir, fileName) {
@@ -112,10 +150,23 @@ function verifyReferencePng(referenceDir, fileName) {
 }
 
 async function runScreenshotStage({ baseUrl, routes, outDir, referenceDir = null, viewports = DEFAULT_VIEWPORTS, loadPlaywrightFn = defaultLoadPlaywright }) {
-  const nc = (reason) => ({ status: 'not_checked', checked: false, reason, captures: [], findings: [] });
+  const nc = (reason, extra = {}) => ({ status: 'not_checked', checked: false, reason, captures: [], findings: [], ...extra });
   if (!Array.isArray(routes) || routes.length === 0) return nc('no_routes_specified');
-  if (!baseUrl) return nc('no_base_url');
-  const pw = loadPlaywrightFn();
+  if (!Array.isArray(viewports) || viewports.length === 0) return nc('no_viewports_specified');
+  if (baseUrl === null || baseUrl === undefined) return nc('no_base_url');
+  const urlCheck = validateBaseUrl(baseUrl);
+  if (!urlCheck.ok) {
+    return {
+      status: 'blocked', checked: false, reason: urlCheck.reason, captures: [],
+      findings: [{ route: null, viewport: null, code: urlCheck.reason, message: urlCheck.message }],
+    };
+  }
+  let loaded;
+  try { loaded = loadPlaywrightFn(); } catch (err) {
+    return nc('playwright_load_error', { error: err && err.message ? err.message : String(err) });
+  }
+  if (loaded && loaded.status === 'error') return nc('playwright_load_error', { error: loaded.error });
+  const pw = loaded && loaded.chromium ? loaded : (loaded && loaded.pw ? loaded.pw : null);
   if (!pw || !pw.chromium) return nc('playwright_unavailable');
   fs.mkdirSync(outDir, { recursive: true });
   const browser = await pw.chromium.launch({ headless: true });
@@ -123,22 +174,25 @@ async function runScreenshotStage({ baseUrl, routes, outDir, referenceDir = null
   const findings = [];
   let hasNotChecked = false;
   try {
-    const cleanBase = baseUrl.replace(/\/+$/, '');
+    const cleanBase = urlCheck.origin;
     for (const vp of viewports) {
       const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height } });
       try {
         const page = await ctx.newPage();
-        for (const route of routes) {
+        for (const rawRoute of routes) {
+          const route = normalizeRoute(rawRoute) || '/';
           const fileName = `${routeSlug(route)}-${vp.width}.png`;
           const outPath = path.join(outDir, fileName);
           const url = `${cleanBase}${route}`;
           try {
             const resp = await page.goto(url, { waitUntil: 'load', timeout: 30000 });
-            const httpStatus = resp && typeof resp.status === 'function' ? resp.status() : 200;
+            const rawStatus = resp && typeof resp.status === 'function' ? resp.status() : null;
+            const httpStatus = typeof rawStatus === 'number' && Number.isFinite(rawStatus) ? rawStatus : null;
             const overflow = Boolean(await page.evaluate('document.documentElement.scrollWidth > window.innerWidth'));
             await page.screenshot({ path: outPath, fullPage: true });
             const ref = referenceDir ? verifyReferencePng(referenceDir, fileName) : null;
-            if (httpStatus >= 400) findings.push({ route, viewport: vp.width, code: 'http_error', message: `${url} returned HTTP ${httpStatus}` });
+            if (httpStatus === null) findings.push({ route, viewport: vp.width, code: 'no_http_response', message: `${url} returned no HTTP response` });
+            else if (httpStatus >= 400) findings.push({ route, viewport: vp.width, code: 'http_error', message: `${url} returned HTTP ${httpStatus}` });
             if (overflow) findings.push({ route, viewport: vp.width, code: 'horizontal_overflow', message: `${route} overflows horizontally at ${vp.width}px` });
             if (ref && ref.status === 'blocked') findings.push({ route, viewport: vp.width, code: ref.reason, message: `Invalid reference PNG: ${ref.path}` });
             if (ref && ref.status === 'not_checked') hasNotChecked = true;
@@ -150,7 +204,7 @@ async function runScreenshotStage({ baseUrl, routes, outDir, referenceDir = null
       } finally { await ctx.close(); }
     }
   } finally { await browser.close(); }
-  const status = findings.length > 0 ? 'blocked' : (hasNotChecked ? 'not_checked' : 'passed');
+  const status = findings.length > 0 ? 'blocked' : ((hasNotChecked || captures.length === 0) ? 'not_checked' : 'passed');
   return { status, checked: captures.length > 0, reason: hasNotChecked && findings.length === 0 ? 'missing_reference_screenshots' : null, captures, findings };
 }
 
@@ -201,4 +255,4 @@ if (require.main === module) {
   main().then((code) => { process.exitCode = code; }).catch((err) => { process.stderr.write(`ui-screenshot-verify: ${err.message}\n`); process.exitCode = 2; });
 }
 
-module.exports = { DEFAULT_VIEWPORTS, parseArgs, routeSlug, resolveRoutesFromFiles, runTasteStage, verifyReferencePng, runScreenshotStage, runVerify, exitCodeFor, formatHuman, main };
+module.exports = { DEFAULT_VIEWPORTS, validateBaseUrl, normalizeRoute, parseArgs, routeSlug, resolveRoutesFromFiles, runTasteStage, defaultLoadPlaywright, verifyReferencePng, runScreenshotStage, runVerify, exitCodeFor, formatHuman, main };
