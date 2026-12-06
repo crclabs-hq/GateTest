@@ -310,14 +310,14 @@ Connect GateTest directly to Claude Code (or any MCP-compatible AI) in one comma
 claude mcp add gatetest -- npx -y @gatetest/mcp-server
 ```
 
-30 tools in four groups:
+31 tools in four groups:
 
 | Group | Tools | What it does |
 |-------|-------|--------------|
 | **Scan the code** | `scan_local`, `run_module`, `list_modules`, `check_health`, `fix_issue`, `explain_finding`, `compose_pr`, `scan_url`, `scan_repo`, `get_badge`, `get_report`, `audit_log`, `compare_repos`, `sovereign_aibom`, `sovereign_php_audit`, `sovereign_ide_audit`, `sovereign_ci_template`, `sovereign_trust_verify`, `sovereign_calibrate` | Scan and fix local code, a live URL or a public repository, plus offline sovereign AIBOM, PHP/IDE auditing, CI templates, trust-bundle attestation verification, and prover calibration |
 | **See the live page** | `capture_screenshot`, `get_visual_diff`, `run_live_checks` | Capture the rendered page as an image; report runtime and console errors on a live URL |
 | **Read production errors** | `get_production_errors`, `resolve_stack_trace`, `blame_regression` | Sentry/Datadog/Rollbar errors with file:line; resolve a minified stack trace via source maps; find the git commit that introduced a line. The last two are also CLI subcommands (`gatetest trace`, `gatetest blame`), one implementation for both entry points |
-| **Verify the fix** | `verify_fix`, `run_tests`, `stream_logs`, `query_db`, `http_request` | Pass/fail re-check scoped to the files you edited; run the project's tests; tail logs; read-only queries; call an API |
+| **Verify the fix** | `verify_fix`, `run_tests`, `stream_logs`, `query_db`, `http_request`, `report_defect` | Pass/fail re-check scoped to the files you edited; run the project's tests; tail logs; read-only queries; call an API; file a deduplicated GateTest defect report |
 
 Works with Claude Code, Cursor, Windsurf, Continue, and Cline. See [`@gatetest/mcp-server` on npm](https://www.npmjs.com/package/@gatetest/mcp-server) for the full tool reference and example prompts.
 
