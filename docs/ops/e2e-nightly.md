@@ -1,5 +1,7 @@
 # Website E2E — Nightly (`.gluecron/workflows/e2e.yml`)
 
+Last updated: 2026-12-07
+
 The website's Playwright matrix (`website/e2e/*.spec.ts`), run on Merjax (formerly Gluecron)
 every night at 04:00 UTC and on demand. **Non-blocking:** it is not the
 merge gate (`ci.yml`) and no PR waits on it. Born on Gluecron 2026-10-24;
@@ -187,3 +189,32 @@ unversioned — `playwright install` still verifies the revision, so only
 hygiene is lost); `actions/cache` restore of a workspace path on the
 sidecar; `next start` memory under the e2e env; the runner's wall time for
 the full matrix at 2 workers.
+
+## PR-subset gating decision (GT-F.21)
+
+**Decision (2026-12-07): Keep Website E2E nightly-only (`keep-nightly-only`); do not gate PR merges on a Playwright subset yet.**
+
+Measured inputs audited via `scripts/ops/e2e-nightly-report.js` (read-only consumer of `src/core/e2e-matrix-honesty-gate.js`):
+
+| Input | Measured value | Source |
+|---|---|---|
+| Spec inventory | 26 spec files in `website/e2e/` (14 matrix specs, 12 system/other) | `website/playwright.config.ts`, `auditRepoE2eMatrix` |
+| Full matrix runtime baseline | 766 s (~12.8 min) at 2 workers on 4 vCPU (~25 min at 1 worker) | Measured 2026-10-24 (above) |
+| `system` subset runtime baseline | ~3 min test time before Next.js production build + Chromium start | Measured 2026-10-24 (above) |
+| GT-1.3 merge-gate wall-clock budget | 6 minutes (360 s) total across all merge-gate checks | `docs/plans/build-plan.json` (`GT-1.3`) |
+| GT-0.2 per-file E2E durations | `NOT CHECKED` (`--timings` not yet persisted from CI runs) | `docs/ops/CI-NUMBERS.md` |
+| Runner colour-emoji font gap | Open on runner image (`fonts-noto-color-emoji`, Merjax issue 15718) | `scripts/ops/e2e-not-checked.js` |
+
+**Why `keep-nightly-only` holds today:**
+
+1. **Missing GT-0.2 per-file E2E timings fail closed:** Without per-file duration measurements, `evaluatePrSubsetGateDecision` returns `keep-nightly-only` (`prGateEnabled: false`, `prCoverageStatus: NOT CHECKED`) rather than guessing a subset budget.
+2. **GT-1.3 budget headroom:** Even the `system` subset (~3 min plus production build and browser launch) would push the merge gate past the 6-minute GT-1.3 target.
+3. **Honest red runner gap:** Until the runner image installs `fonts-noto-color-emoji` (Merjax issue 15718), `admin-tokens.spec.ts` stays honestly `NOT CHECKED` on the runner.
+
+**Re-evaluation path:** Once GT-0.2 per-file E2E timings are recorded in JSON and the runner carries a colour emoji font, run:
+
+```bash
+node scripts/ops/e2e-nightly-report.js --timings <timings.json> --pr-budget-ms 90000 --markdown
+```
+
+If critical specs fit inside the PR slice budget, `evaluatePrSubsetGateDecision` flips to `gate-pr-subset` (partial PR coverage with nightly fallback) and explicitly marks every excluded spec file `NOT CHECKED` on PR while retaining the full nightly run.
