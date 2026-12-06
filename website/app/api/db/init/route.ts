@@ -1,185 +1,102 @@
 /**
- * DB Init API — Executes schema to create tables.
+ * DB Init API — Delegates schema initialization to the canonical migration runner (ADR-003 stage 4).
  *
  * POST /api/db/init
  *
- * Idempotent: all statements use IF NOT EXISTS.
+ * Idempotent: versioned migrations in `website/migrations/schema/` run inside
+ * advisory-locked transactions, then scan slots and auth schema assertions run.
  * Admin-only: requires valid admin session cookie.
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { getDb } from "../../../lib/db";
-// Single source of truth for the scan_queue schema + its migrations.
-// Same require-style as /api/webhook's `queueStore` import — the store is CJS.
-const { ensureScanQueueTable } = require("@/app/lib/scan-queue-store");
-// Email + password sign-in: customers.password_hash / email_verified_at /
-// password_updated_at, auth_tokens, auth_login_failures. Same delegation
-// rule as scan_queue — the store owns the DDL and its ADD COLUMN IF NOT
-// EXISTS repairs, this route only calls it.
-const { ensureSchema: ensurePasswordAuthSchema } = require("@/app/lib/password-auth-store");
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+const { runMigrations } = require("@/app/lib/migrate/runner") as {
+  runMigrations: (adapter: unknown, dir: string) => Promise<{
+    status: "applied" | "current" | "not_checked";
+    applied: string[];
+    current: boolean;
+    notChecked: string[];
+    code?: string;
+  }>;
+};
+const { fromSql } = require("@/app/lib/migrate/adapter") as {
+  fromSql: (sql: unknown) => unknown;
+};
+const { schemaDir } = require("@/app/lib/migrate/status") as {
+  schemaDir: () => string | null;
+};
+const { ensureScanQueueTable } = require("@/app/lib/scan-queue-store") as {
+  ensureScanQueueTable: (sql: unknown) => Promise<void>;
+};
+const { ensureSchema: ensurePasswordAuthSchema } = require("@/app/lib/password-auth-store") as {
+  ensureSchema: (sql: unknown) => Promise<void>;
+};
+/* eslint-enable @typescript-eslint/no-require-imports */
+
+const CORE_TABLES = [
+  "scans",
+  "customers",
+  "api_keys",
+  "api_calls",
+  "installations",
+  "scan_queue",
+  "auth_tokens",
+  "auth_login_failures",
+  "watches",
+  "heal_history",
+] as const;
 
 export async function POST(req: NextRequest) {
   const refused = await requireAdminRouteAsync(req, { mutating: true });
   if (refused) return refused;
 
+  const dir = schemaDir();
+  if (!dir) {
+    return NextResponse.json(
+      { ok: false, state: "not_checked", code: "migrations_dir_missing", error: "schema migrations directory unavailable", fix: "npm run db:migrate" },
+      { status: 503 },
+    );
+  }
+
   try {
     const sql = getDb();
+    const migration = await runMigrations(fromSql(sql), dir);
+    if (migration.status === "not_checked") {
+      console.error("[db/init] migration not_checked:", migration.code || "unknown", migration.notChecked.join("; "));
+      return NextResponse.json(
+        {
+          ok: false,
+          state: "not_checked",
+          code: migration.code || "migration_not_checked",
+          error: "database schema migration could not be verified",
+          fix: "npm run db:migrate",
+        },
+        { status: 503 },
+      );
+    }
 
-    // Execute each statement separately — Neon tagged template doesn't support multi-statement
-    await sql`CREATE TABLE IF NOT EXISTS scans (
-      id TEXT PRIMARY KEY,
-      session_id TEXT NOT NULL,
-      payment_intent_id TEXT,
-      customer_email TEXT,
-      repo_url TEXT NOT NULL,
-      tier TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pending',
-      started_at TIMESTAMPTZ,
-      completed_at TIMESTAMPTZ,
-      created_at TIMESTAMPTZ DEFAULT NOW(),
-      results JSONB,
-      summary TEXT,
-      score INTEGER,
-      ai_cost_usd NUMERIC(10,4),
-      tier_price_usd NUMERIC(10,2),
-      modules_run TEXT[],
-      duration_ms INTEGER
-    )`;
-
-    await sql`CREATE TABLE IF NOT EXISTS customers (
-      id TEXT PRIMARY KEY,
-      email TEXT UNIQUE NOT NULL,
-      github_login TEXT,
-      stripe_customer_id TEXT,
-      created_at TIMESTAMPTZ DEFAULT NOW(),
-      total_scans INTEGER DEFAULT 0,
-      total_spent_usd NUMERIC(10,2) DEFAULT 0
-    )`;
-
-    await sql`CREATE TABLE IF NOT EXISTS api_keys (
-      id TEXT PRIMARY KEY,
-      key_hash TEXT UNIQUE NOT NULL,
-      key_prefix TEXT NOT NULL,
-      name TEXT NOT NULL,
-      customer_email TEXT,
-      tier_allowed TEXT NOT NULL DEFAULT 'quick',
-      rate_limit_per_hour INTEGER NOT NULL DEFAULT 60,
-      active BOOLEAN NOT NULL DEFAULT TRUE,
-      created_at TIMESTAMPTZ DEFAULT NOW(),
-      last_used_at TIMESTAMPTZ,
-      revoked_at TIMESTAMPTZ,
-      total_calls INTEGER DEFAULT 0
-    )`;
-
-    await sql`CREATE TABLE IF NOT EXISTS api_calls (
-      id BIGSERIAL PRIMARY KEY,
-      api_key_id TEXT NOT NULL,
-      repo_url TEXT,
-      tier TEXT,
-      status_code INTEGER,
-      issues_found INTEGER,
-      duration_ms INTEGER,
-      idempotency_key TEXT,
-      created_at TIMESTAMPTZ DEFAULT NOW()
-    )`;
-
-    await sql`CREATE TABLE IF NOT EXISTS installations (
-      id BIGSERIAL PRIMARY KEY,
-      host TEXT NOT NULL,
-      installation_id TEXT NOT NULL,
-      customer_email TEXT,
-      customer_login TEXT,
-      setup_action TEXT,
-      created_at TIMESTAMPTZ DEFAULT NOW(),
-      updated_at TIMESTAMPTZ DEFAULT NOW(),
-      UNIQUE (host, installation_id)
-    )`;
-
-    // Signal Bus E1 — scan_queue backs the async push-event pipeline from
-    // Gluecron AND the GitHub App webhook. Rows are INSERTed by
-    // /api/events/push and /api/webhook, and claimed by the cron-driven
-    // consumer at /api/scan/worker/tick.
-    //
-    // DELEGATED, not duplicated. This route used to carry its own copy of the
-    // scan_queue DDL, and the two copies diverged: the store's version gained
-    // a `host` column for dual-host support while this one never did. Because
-    // CREATE TABLE IF NOT EXISTS silently does nothing on an existing table,
-    // production kept a scan_queue with no `host` column while the worker
-    // queried `q.host` — so EVERY tick died with
-    //   "column q.host does not exist"
-    // and the queue never drained. Pushes were enqueued and never scanned, so
-    // no commit status was ever posted.
-    //
-    // ensureScanQueueTable() owns this schema and ships the idempotent
-    // ALTER ... ADD COLUMN IF NOT EXISTS that repairs an already-created
-    // table, which is what makes calling this route a real fix for an
-    // existing database rather than a no-op.
+    // Seed scan_slots and confirm schema version >= 1 for queue + password auth stores.
     await ensureScanQueueTable(sql);
     await ensurePasswordAuthSchema(sql);
 
-    await sql`CREATE INDEX IF NOT EXISTS idx_scans_session ON scans(session_id)`;
-    await sql`CREATE INDEX IF NOT EXISTS idx_scans_email ON scans(customer_email)`;
-    await sql`CREATE INDEX IF NOT EXISTS idx_scans_status ON scans(status)`;
-    await sql`CREATE INDEX IF NOT EXISTS idx_customers_email ON customers(email)`;
-    await sql`CREATE INDEX IF NOT EXISTS idx_customers_github ON customers(github_login)`;
-    await sql`CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash)`;
-    await sql`CREATE INDEX IF NOT EXISTS idx_api_keys_active ON api_keys(active)`;
-    await sql`CREATE INDEX IF NOT EXISTS idx_api_calls_key ON api_calls(api_key_id)`;
-    await sql`CREATE INDEX IF NOT EXISTS idx_api_calls_created ON api_calls(created_at)`;
-    await sql`CREATE INDEX IF NOT EXISTS idx_api_calls_idem ON api_calls(idempotency_key)`;
-    await sql`CREATE INDEX IF NOT EXISTS idx_installations_host_id ON installations(host, installation_id)`;
-    await sql`CREATE INDEX IF NOT EXISTS idx_installations_customer_email ON installations(customer_email)`;
-    // scan_queue indexes are created by ensureScanQueueTable() above — kept
-    // there so the schema and its indexes never drift apart again.
-
-    // Watchdog: continuously monitored domains/repos
-    await sql`CREATE TABLE IF NOT EXISTS watches (
-      id BIGSERIAL PRIMARY KEY,
-      owner_login TEXT NOT NULL,
-      target_type TEXT NOT NULL,
-      target TEXT NOT NULL,
-      interval_minutes INTEGER NOT NULL DEFAULT 15,
-      enabled BOOLEAN NOT NULL DEFAULT TRUE,
-      last_checked_at TIMESTAMPTZ,
-      last_status TEXT,
-      last_issue_count INTEGER DEFAULT 0,
-      auto_fix_enabled BOOLEAN NOT NULL DEFAULT TRUE,
-      created_at TIMESTAMPTZ DEFAULT NOW(),
-      updated_at TIMESTAMPTZ DEFAULT NOW(),
-      UNIQUE (owner_login, target_type, target)
-    )`;
-
-    await sql`CREATE TABLE IF NOT EXISTS heal_history (
-      id BIGSERIAL PRIMARY KEY,
-      watch_id BIGINT REFERENCES watches(id) ON DELETE CASCADE,
-      triggered_at TIMESTAMPTZ DEFAULT NOW(),
-      completed_at TIMESTAMPTZ,
-      action TEXT NOT NULL,
-      status TEXT NOT NULL,
-      before_issue_count INTEGER,
-      after_issue_count INTEGER,
-      pr_url TEXT,
-      details JSONB
-    )`;
-
-    await sql`CREATE INDEX IF NOT EXISTS idx_watches_owner ON watches(owner_login)`;
-    await sql`CREATE INDEX IF NOT EXISTS idx_watches_enabled_checked ON watches(enabled, last_checked_at)`;
-    await sql`CREATE INDEX IF NOT EXISTS idx_heal_history_watch ON heal_history(watch_id, triggered_at DESC)`;
-
     return NextResponse.json({
       ok: true,
-      tables: ["scans", "customers", "api_keys", "api_calls", "installations", "scan_queue", "auth_tokens", "auth_login_failures", "watches", "heal_history"],
-      indexes: 20,
-      message: "Schema initialized (idempotent — safe to run multiple times)",
+      status: migration.status,
+      applied: migration.applied,
+      tables: [...CORE_TABLES],
+      message: "Schema initialized via versioned migrations (idempotent — safe to run multiple times)",
     });
   } catch (err) {
-    // ADR-003 stage 3b: the converted stores no longer create their tables here; the migration
-    // runner does. A database behind the baseline is not checked (503), and the fix is the runner.
     if (err && typeof err === "object" && (err as { code?: unknown }).code === "schema_not_checked") {
-      return NextResponse.json({ state: "not_checked", error: (err as Error).message, fix: "npm run db:migrate" }, { status: 503 });
+      return NextResponse.json(
+        { state: "not_checked", error: "database schema is behind baseline", fix: "npm run db:migrate" },
+        { status: 503 },
+      );
     }
-    const message = err instanceof Error ? err.message : "Unknown error";
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error("[db/init] failed:", err instanceof Error ? err.message : "unknown error");
+    return NextResponse.json({ ok: false, error: "schema initialization failed" }, { status: 500 });
   }
 }
