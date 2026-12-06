@@ -21,7 +21,7 @@ const SAFE_CHAIN_METHODS = setOf('trim toLowerCase toUpperCase toString toFixed 
 const ITER_METHODS = setOf('map forEach filter flatMap reduce reduceRight some every find findIndex sort'), MUTATING_ARRAY_METHODS = setOf('push unshift splice');
 const NUMERIC_BIN_OPS = setOf('- * / % ** << >> >>> & | ^ === !== == != < <= > >='), NUMERIC_ASSIGN_OPS = setOf('-= *= /= %= **= &= |= ^= <<= >>= >>>=');
 const EXIT_STMTS = setOf('ReturnStatement ThrowStatement BreakStatement ContinueStatement'), GUARD_METHODS = setOf('has includes test');
-const VALIDATOR_FN_RE = /^(?:validate|isValid|isSafe|isAllowed)[A-Z_]/, INLINE_STYLE_RE = /\bstyle\s*=\s*(?:"[^"]*|'[^']*)$/i, CSS_IMPORT_RE = /@import\s(?:url\s*\()?[^;\n]*$/i;
+const VALIDATOR_FN_RE = /^(?:validate|isValid|isSafe|isAllowed)[A-Z_]/, INLINE_STYLE_RE = /\bstyle\s*=\s*(?:"[^"]*|'[^']*)$/i, CSS_IMPORT_RE = /@import\s/i;
 const CSS_PROP_RE = /(?:^|[\s;{])(?:--[a-zA-Z0-9_-]+|font-family|font-size|background(?:-image|-color)?|color|content|src|cursor|animation|transition)\s*:[^;{}]*$/i;
 const CSS_DISTINCT_PROP_RE = /(?:^|[\s;{])(?:--[a-zA-Z0-9_-]+|font-family|font-size|background-image|background-color)\s*:/i;
 const STYLE_OPEN_RE = /<style(?=[\s>])[^>]*>/gi, STYLE_CLOSE_RE = /<\/style(?=[\s>])/gi, SCRIPT_OPEN_RE = /<script(?=[\s>])[^>]*>/gi, SCRIPT_CLOSE_RE = /<\/script(?=[\s>])/gi;
@@ -213,7 +213,7 @@ function isCssDeclarationContext(before, after) {
   for (let m = CSS_DECL_TOK_RE.exec(inBlock); m; m = CSS_DECL_TOK_RE.exec(inBlock)) {
     if (m[0] === '(') paren += 1; else if (m[0] === ')') paren = Math.max(0, paren - 1); else if (m[0] === ';' && paren === 0) lastSemi = m.index;
   }
-  const curDecl = inBlock.slice(lastSemi + 1), colonIdx = curDecl.indexOf(':'), beforeColon = colonIdx >= 0 ? curDecl.slice(0, colonIdx) : curDecl;
+  const curDecl = inBlock.slice(lastSemi + 1).replace(CSS_DECL_TOK_RE, (t) => (t.startsWith('/*') ? ' ' : t)), colonIdx = curDecl.indexOf(':'), beforeColon = colonIdx >= 0 ? curDecl.slice(0, colonIdx) : curDecl;
   if (colonIdx < 0 || !CSS_PROP_RE.test(curDecl.slice(0, colonIdx + 1))) return false;
   if ((beforeColon.match(/\(/g) || []).length > (beforeColon.match(/\)/g) || []).length || /["']\s*$/.test(beforeColon)) return false;
   const beforeOpen = before.slice(0, openIdx), rawSel = beforeOpen.slice(Math.max(beforeOpen.lastIndexOf('}'), beforeOpen.lastIndexOf('{'), beforeOpen.lastIndexOf(';')) + 1).trim();
@@ -233,7 +233,7 @@ function detectTemplateContext(before, after) {
   }
   if (lastTagIndex(before, STYLE_OPEN_RE, true) > lastTagIndex(before, STYLE_CLOSE_RE, false)) return 'html-style-block';
   if (lastTagIndex(before, SCRIPT_OPEN_RE, true) > lastTagIndex(before, SCRIPT_CLOSE_RE, false)) return 'html-script-block';
-  if (CSS_IMPORT_RE.test(before)) return 'css-import';
+  if (CSS_IMPORT_RE.test(before.slice(Math.max(before.lastIndexOf('\n'), before.lastIndexOf(';')) + 1))) return 'css-import';
   return isCssDeclarationContext(before, after) ? 'css-declaration' : null;
 }
 function alwaysExits(stmt) {

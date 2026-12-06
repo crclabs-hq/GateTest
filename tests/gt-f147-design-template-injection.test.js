@@ -114,7 +114,12 @@ describe('GT-F.147: design-data HTML/CSS template injection analyzer', () => {
     foundExprs('function f(req) { const S = { x: ["Inter"] }, L = [["Inter"]], P = [["Inter"]]; const { x: [a = req.query.a, b = a] } = S; const [[c = req.query.c, d = c] = ["Inter"]] = L; const m = P.map(([e = req.query.e, g = e]) => `<style>body { --e: ${e}; --g: ${g}; }</style>`); return `<style>body { --a: ${a}; --b: ${b}; --c: ${c}; --d: ${d}; }</style>` + m.join(""); }', ['e', 'g', 'a', 'b', 'c', 'd']);
     clean('function f() { const S = { x: ["Inter"] }, L = [["Inter"]], P = [["Inter"]]; const { x: [a = "Roboto", b = a] } = S; const [[c = "Roboto", d = c] = ["Inter"]] = L; const m = P.map(([e = "Roboto", g = e]) => `<style>body { --e: ${e}; --g: ${g}; }</style>`); return `<style>body { --a: ${a}; --b: ${b}; --c: ${c}; --d: ${d}; }</style>` + m.join(""); }');
     const t0 = Date.now(), pad = ' '.repeat(25000), tag = 'a'.repeat(25000);
-    clean(`function f(req) { return [\`@import${pad}; \${req.query.u}\`, \`${tag}! { color: \${req.query.c}; }\`, \`.a { color:${pad}; \${req.query.x} }\`]; }`);
+    clean(`function f(req) { return [\`@import${pad}; \${req.query.u}\`, \`${'@import '.repeat(15000)}; \${req.query.m}\`, \`${tag}! { color: \${req.query.c}; }\`, \`.a { color:${pad}; \${req.query.x} }\`]; }`);
     assert.ok(Date.now() - t0 < 1000, 'ReDoS regression: regex scan exceeded 1s');
+  });
+  it('R5 fix: CSS /* ... */ comments stripped before declaration property matching (positive & negative controls)', () => {
+    const r = foundExprs('function f(req) { return [`.h { /* padding: 0; */ color: ${req.query.c}; }`, `.h { margin: 0; /* width: 100%; */ background-image: url(${req.query.u}); }`, `.h { /* see https://example.com; */ font-family: ${req.query.f}; }`, `.h { color: /* a; b */ ${req.query.v}; }`, `.h { content: "/* ; */ ${req.query.s}"; }`]; }', ['req.query.c', 'req.query.u', 'req.query.f', 'req.query.v', 'req.query.s']);
+    assert.deepEqual(r.findings.map((f) => f.context), ['css-declaration', 'css-declaration', 'css-declaration', 'css-declaration', 'css-declaration']);
+    clean('function f(req) { return [`.h { /* color: red; */ padding: ${req.query.p}; }`, `.h { /* font-family: Arial; */ width: ${req.query.w}; }`, `.h { padding: /* a; color: b */ ${req.query.q}; }`]; }');
   });
 });
