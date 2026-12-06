@@ -14,7 +14,6 @@ import { freshReading } from "@/app/lib/fresh-reading";
 
 const composite = require("@/app/lib/health-composite") as {
   AI_RECENT_HOURS: number;
-  aiModeByok: (env: Record<string, string | undefined>) => boolean;
   judgeAi: (i: { keyConfigured: boolean; byok?: boolean; provider: "alive" | "dead" | "cannot-tell"; lastCallAt?: string | null; now?: number }) => Reading;
   HEALTH_TTL_SECONDS: number;
   runChecks: (
@@ -24,11 +23,17 @@ const composite = require("@/app/lib/health-composite") as {
   composeHealth: (results: Record<string, unknown>) => Verdict;
   httpStatusOf: (verdict: Verdict) => number;
 };
+const catalogue = require("@/app/lib/env-catalogue") as { serverAiOff: (env: Record<string, string | undefined>) => boolean };
 const { inspectEnvValue } = require("@/app/lib/env-placeholder") as {
   inspectEnvValue: (name: string, value: string) => { ok: boolean };
 };
 const { getQueueStats } = require("@/app/lib/scan-queue-store") as {
   getQueueStats: (sql: unknown) => Promise<QueueStats>;
+};
+const { driverFor } = require("@/app/lib/db-driver") as { driverFor: (url: string) => string };
+const { probeFreshConnection, redactDbError } = require("@/app/lib/db-fresh-connect") as {
+  probeFreshConnection: (url: string) => Promise<{ ok: boolean; message?: string }>;
+  redactDbError: (err: unknown, url: string) => string;
 };
 const publicStatus = require("@/app/lib/public-status") as {
   formatAge: (ms: number) => string;
@@ -96,10 +101,20 @@ async function probeDb(): Promise<Reading> {
   if (!envSet("DATABASE_URL")) return { status: "down", reason: "database not configured" };
   try {
     await (getDb() as unknown as Sql)`SELECT 1 AS one`;
-    return { status: "ok", reason: "connected" };
-  } catch {
-    return { status: "down", reason: "connection failed" };
+  } catch (err) {
+    return { status: "down", reason: `connection failed: ${redactDbError(err, process.env.DATABASE_URL ?? "")}` };
   }
+  // The pooled query above can ride a connection opened before the server began
+  // refusing new ones; only a fresh connection proves the next request can connect.
+  try {
+    if (driverFor(process.env.DATABASE_URL ?? "") === "pg") {
+      const fresh = await probeFreshConnection(process.env.DATABASE_URL ?? "");
+      if (!fresh.ok) return { status: "down", reason: `new connection refused: ${fresh.message}` };
+    }
+  } catch (err) {
+    return { status: "down", reason: `connection check failed: ${redactDbError(err, process.env.DATABASE_URL ?? "")}` };
+  }
+  return { status: "ok", reason: "connected" };
 }
 
 /**
@@ -118,7 +133,7 @@ async function probeQueue(): Promise<Reading> {
     lastActivityAt = Array.isArray(rows) && rows[0] ? rows[0].last_activity : null;
   } catch (err) {
     if (missingRelation(err)) return { status: "unknown", reason: "no scan queue on this deployment yet" };
-    return { status: "down", reason: "queue table unreadable" };
+    return { status: "down", reason: `queue table unreadable: ${redactDbError(err, process.env.DATABASE_URL ?? "")}` };
   }
   const rank: Record<string, number> = { operational: 0, unknown: 1, degraded: 2, down: 3 };
   const toStatus: Record<string, string> = { operational: "ok", unknown: "unknown", degraded: "degraded", down: "down" };
@@ -170,7 +185,7 @@ async function probeAi(): Promise<Reading> {
   const keyConfigured = envSet("ANTHROPIC_API_KEY");
   const gatewayConfigured = !keyConfigured && envSet("AI_BASE_URL");
   if (!keyConfigured && !gatewayConfigured) {
-    return composite.judgeAi({ keyConfigured: false, byok: composite.aiModeByok(process.env), provider: "cannot-tell" });
+    return composite.judgeAi({ keyConfigured: false, byok: catalogue.serverAiOff(process.env), provider: "cannot-tell" });
   }
   const asked = await readAiProvider();
   const provider = (asked.value ?? "cannot-tell") as "alive" | "dead" | "cannot-tell";

@@ -1,0 +1,1374 @@
+{
+  "wave": "P2.1i",
+  "date": "2026-12-05",
+  "source": "real-world-oss-2026-12-05-wave9",
+  "methodology": "ADR-034 §3 real third-party public GitHub OSS sweep (zero overlap with holdout, real-world, P2.1-P2.1h; MAX_PER_REPO=5; FPs never dropped; canonical HCL AST + K8s manifest analysis).",
+  "summary": {
+    "terraform:azure-keyvault-no-purge-protection": {
+      "tp": 79,
+      "fp": 0,
+      "n": 79,
+      "distinctRepos": 69
+    },
+    "terraform:gcp-gke-public-nodes": {
+      "tp": 84,
+      "fp": 0,
+      "n": 84,
+      "distinctRepos": 73
+    },
+    "k8s:run-as-root": {
+      "tp": 96,
+      "fp": 0,
+      "n": 96,
+      "distinctRepos": 37
+    },
+    "k8s:hostnetwork": {
+      "tp": 108,
+      "fp": 0,
+      "n": 108,
+      "distinctRepos": 53
+    }
+  },
+  "repositories": [
+    {
+      "id": "w9-001",
+      "repo": "DanLauerman/azure-app-config-testing",
+      "url": "https://github.com/DanLauerman/azure-app-config-testing",
+      "sha": "deee3c3e40e2ae404ca5507bdbd4eeb5a3f6ef3a"
+    },
+    {
+      "id": "w9-002",
+      "repo": "rogeriorocha/azure-keyvault-aks",
+      "url": "https://github.com/rogeriorocha/azure-keyvault-aks",
+      "sha": "4925cbad3cb0c2c59e44a00f816727538e7da3e4"
+    },
+    {
+      "id": "w9-003",
+      "repo": "bart-jansen/terraform-aks-appgw-acr-keyvault-loganalytics",
+      "url": "https://github.com/bart-jansen/terraform-aks-appgw-acr-keyvault-loganalytics",
+      "sha": "fc73760214b89e41414b156d612be61624541524"
+    },
+    {
+      "id": "w9-004",
+      "repo": "amirhosssein0/terraform-lab",
+      "url": "https://github.com/amirhosssein0/terraform-lab",
+      "sha": "31a0d1796768c97ec596f7e8bb5e42f78110e79d"
+    },
+    {
+      "id": "w9-005",
+      "repo": "epomatti/azure-multiregion-aks-cluster",
+      "url": "https://github.com/epomatti/azure-multiregion-aks-cluster",
+      "sha": "6fc920269bc09b04364dd4f77d36c2f43231e083"
+    },
+    {
+      "id": "w9-006",
+      "repo": "epomatti/azure-workload-identity-terraform",
+      "url": "https://github.com/epomatti/azure-workload-identity-terraform",
+      "sha": "f1cab9037b8bf7833255caeab5f4c74b4fac9918"
+    },
+    {
+      "id": "w9-007",
+      "repo": "skaylink/ix-multicloud-demo",
+      "url": "https://github.com/skaylink/ix-multicloud-demo",
+      "sha": "ddf460823e55b913bfc28df135014234cd344f06"
+    },
+    {
+      "id": "w9-008",
+      "repo": "n8n-io/terraform-azurerm-n8n",
+      "url": "https://github.com/n8n-io/terraform-azurerm-n8n",
+      "sha": "13ff6ed341a606e67274845519da1c1c51bedf92"
+    },
+    {
+      "id": "w9-009",
+      "repo": "briandenicola/eShopOnAKS",
+      "url": "https://github.com/briandenicola/eShopOnAKS",
+      "sha": "79207d585afb2e57282c09211e11e4b1140e6dd6"
+    },
+    {
+      "id": "w9-010",
+      "repo": "PRODYNA/upskill-training",
+      "url": "https://github.com/PRODYNA/upskill-training",
+      "sha": "2cffec441833c57cf0ea82ce9a507a376579a0d9"
+    },
+    {
+      "id": "w9-011",
+      "repo": "blockchain-etl/blockchain-terraform",
+      "url": "https://github.com/blockchain-etl/blockchain-terraform",
+      "sha": "fe436fe8124474a882335873281783b7640f435c"
+    },
+    {
+      "id": "w9-012",
+      "repo": "K4lig/HackOps-Launchpad",
+      "url": "https://github.com/K4lig/HackOps-Launchpad",
+      "sha": "1105876a6fbbf3df4aab78a29c2b22ecd4912bdb"
+    },
+    {
+      "id": "w9-013",
+      "repo": "ThatDevopsGuy/cloudlamp",
+      "url": "https://github.com/ThatDevopsGuy/cloudlamp",
+      "sha": "2cb8f03997eb6a183fcd0a1eba9c3153ca0f8882"
+    },
+    {
+      "id": "w9-014",
+      "repo": "anthonygrees/gke_splunk_k8s_demo",
+      "url": "https://github.com/anthonygrees/gke_splunk_k8s_demo",
+      "sha": "94ec7d4f85efc66fc989a186fa1e402eb756f05b"
+    },
+    {
+      "id": "w9-015",
+      "repo": "david-gimelle/monorepo-demo-boardgames",
+      "url": "https://github.com/david-gimelle/monorepo-demo-boardgames",
+      "sha": "5b8c492064aadae96943f3c10ab885d5f4cc3658"
+    },
+    {
+      "id": "w9-016",
+      "repo": "kumarprabhashanand/k8s-multi-region-cluster",
+      "url": "https://github.com/kumarprabhashanand/k8s-multi-region-cluster",
+      "sha": "10021adaee33c8bfee715c91b9e7e723641f19f0"
+    },
+    {
+      "id": "w9-017",
+      "repo": "SamwelOpiyo/terraform_gcp_gke",
+      "url": "https://github.com/SamwelOpiyo/terraform_gcp_gke",
+      "sha": "15005c1c496d44f089e69a72056fbde245036a74"
+    },
+    {
+      "id": "w9-018",
+      "repo": "kameshsampath/workload-identity-gke-demo",
+      "url": "https://github.com/kameshsampath/workload-identity-gke-demo",
+      "sha": "8638f82a477c0b608b27b5c66735fe55a1bafead"
+    },
+    {
+      "id": "w9-019",
+      "repo": "piyushjajoo/my-gke-tf",
+      "url": "https://github.com/piyushjajoo/my-gke-tf",
+      "sha": "3fa1b4540f712ab7c4c3ff2cf34b37c5d4e3aef3"
+    },
+    {
+      "id": "w9-020",
+      "repo": "rishabkumar7/gcp-gke-minimal",
+      "url": "https://github.com/rishabkumar7/gcp-gke-minimal",
+      "sha": "856f2163364ee500eeb09d538e9da35c11c30e6d"
+    },
+    {
+      "id": "w9-021",
+      "repo": "WMRamadan/terraformic",
+      "url": "https://github.com/WMRamadan/terraformic",
+      "sha": "5f917761a413b46af38dce373b7fc43b8ceaa288"
+    },
+    {
+      "id": "w9-022",
+      "repo": "WMRamadan/gcp-deployment",
+      "url": "https://github.com/WMRamadan/gcp-deployment",
+      "sha": "f8619c346b347f2cbf984b9149069907c9e95be3"
+    },
+    {
+      "id": "w9-023",
+      "repo": "DevSecOpsSamples/gke-workload-identity",
+      "url": "https://github.com/DevSecOpsSamples/gke-workload-identity",
+      "sha": "23fc248638a1cf7e754739574aa21b568d5cf9ed"
+    },
+    {
+      "id": "w9-024",
+      "repo": "wagsandre/tf-gke-playground",
+      "url": "https://github.com/wagsandre/tf-gke-playground",
+      "sha": "39b1305cfe8470ab0ce7bae34ce8d3f977e7249e"
+    },
+    {
+      "id": "w9-025",
+      "repo": "AymenSegni/gitlab-gke-tf-helm",
+      "url": "https://github.com/AymenSegni/gitlab-gke-tf-helm",
+      "sha": "51a003ace4a392b6c52913399248a13466af6827"
+    },
+    {
+      "id": "w9-026",
+      "repo": "khevi/enterprise-gke-devops",
+      "url": "https://github.com/khevi/enterprise-gke-devops",
+      "sha": "628ba705c0c01bc16601343ce05934d6b705abe1"
+    },
+    {
+      "id": "w9-027",
+      "repo": "pradeepbhadani/terraform-gke-example",
+      "url": "https://github.com/pradeepbhadani/terraform-gke-example",
+      "sha": "246145441dd71e5ccf6511816e90276dd1c0dd1a"
+    },
+    {
+      "id": "w9-028",
+      "repo": "DevSecOpsSamples/gcp-private-services-access",
+      "url": "https://github.com/DevSecOpsSamples/gcp-private-services-access",
+      "sha": "b46eb7786ebf589ae73c226ade949680a04e1bf7"
+    },
+    {
+      "id": "w9-029",
+      "repo": "tuanai-vireox/setup-kubernetes-terraform",
+      "url": "https://github.com/tuanai-vireox/setup-kubernetes-terraform",
+      "sha": "37d764503991e67ebe2cb0578498f57356ae7987"
+    },
+    {
+      "id": "w9-030",
+      "repo": "hajowieland/terraform-google-k8s",
+      "url": "https://github.com/hajowieland/terraform-google-k8s",
+      "sha": "2d2fa767185c312e2c3aca2dff69df9ec8566071"
+    },
+    {
+      "id": "w9-031",
+      "repo": "Sakshi3027/signal-terraform",
+      "url": "https://github.com/Sakshi3027/signal-terraform",
+      "sha": "d293d0fbd84e728395a0e59bfe4e8d61fdb65ebc"
+    },
+    {
+      "id": "w9-032",
+      "repo": "mirakib/gcp-skills-journey",
+      "url": "https://github.com/mirakib/gcp-skills-journey",
+      "sha": "a01027a4d7949e181d037930978e5f53dd674e2b"
+    },
+    {
+      "id": "w9-033",
+      "repo": "soodrajesh/keda-karpenter-gke-demo",
+      "url": "https://github.com/soodrajesh/keda-karpenter-gke-demo",
+      "sha": "34fdd4ec81e7551355604e75c6cd8a16c8af47c4"
+    },
+    {
+      "id": "w9-034",
+      "repo": "kameshsampath/gke-tf",
+      "url": "https://github.com/kameshsampath/gke-tf",
+      "sha": "69a24945666211ab2a26dcaa4852c7df3043b476"
+    },
+    {
+      "id": "w9-035",
+      "repo": "omniversodigital/omniverso-infra",
+      "url": "https://github.com/omniversodigital/omniverso-infra",
+      "sha": "2ca3d9c3407cf63e585f37ebb711639db7743e43"
+    },
+    {
+      "id": "w9-036",
+      "repo": "Artemmkin/terraform-kubernetes",
+      "url": "https://github.com/Artemmkin/terraform-kubernetes",
+      "sha": "f0ff6c6c80b7d49ee7babf100964ecf07cd823d1"
+    },
+    {
+      "id": "w9-037",
+      "repo": "jybaek/gcp-infra-by-terraform",
+      "url": "https://github.com/jybaek/gcp-infra-by-terraform",
+      "sha": "d46afb191effc4e6d1d6517ef628ce85227501ff"
+    },
+    {
+      "id": "w9-038",
+      "repo": "carlosrv999/moodle-google",
+      "url": "https://github.com/carlosrv999/moodle-google",
+      "sha": "e6f5b846d07189e0c71609fdfac00321fc1d8306"
+    },
+    {
+      "id": "w9-039",
+      "repo": "ElliotG/coder-oss-tf",
+      "url": "https://github.com/ElliotG/coder-oss-tf",
+      "sha": "656c5fbcea134e6d573ada152a1b6849ee2a5242"
+    },
+    {
+      "id": "w9-040",
+      "repo": "ramitsurana/terraform-ansible-setup",
+      "url": "https://github.com/ramitsurana/terraform-ansible-setup",
+      "sha": "e7f27e4b5f7ec412b639691cf23261bd9a39333a"
+    },
+    {
+      "id": "w9-041",
+      "repo": "GO-EUC/go-euc-lab",
+      "url": "https://github.com/GO-EUC/go-euc-lab",
+      "sha": "031a9af2ce8623ed36a616eaa0326fa7d607b243"
+    },
+    {
+      "id": "w9-042",
+      "repo": "Azure-Samples/azd-starter-terraform",
+      "url": "https://github.com/Azure-Samples/azd-starter-terraform",
+      "sha": "da11a022c86b14e14cb79102192d8a627f533184"
+    },
+    {
+      "id": "w9-043",
+      "repo": "guillermo-musumeci/terraform-azure-key-vault-module",
+      "url": "https://github.com/guillermo-musumeci/terraform-azure-key-vault-module",
+      "sha": "ffe1a10f7c44a3612079a7fdca8490af8029cad2"
+    },
+    {
+      "id": "w9-044",
+      "repo": "briandenicola/private-kubernetes-cluster-setup",
+      "url": "https://github.com/briandenicola/private-kubernetes-cluster-setup",
+      "sha": "824ffbb4d07cf51fc10ee25fa04d5514c7482f35"
+    },
+    {
+      "id": "w9-045",
+      "repo": "rezmoss/awesome-security-pipeline",
+      "url": "https://github.com/rezmoss/awesome-security-pipeline",
+      "sha": "b7d25228c4d87ef38b5a8bb88ffd00f0a2d6d85d"
+    },
+    {
+      "id": "w9-046",
+      "repo": "cpeoples/ansible-security-scanner",
+      "url": "https://github.com/cpeoples/ansible-security-scanner",
+      "sha": "bf11dcdde12c396783692d0cc7fb790652344207"
+    },
+    {
+      "id": "w9-047",
+      "repo": "NitinReddy-A/Rampart",
+      "url": "https://github.com/NitinReddy-A/Rampart",
+      "sha": "2df42e891fa063207e4bb4e5e519f33b5363a551"
+    },
+    {
+      "id": "w9-048",
+      "repo": "1Solon/Home-Server-Configuration",
+      "url": "https://github.com/1Solon/Home-Server-Configuration",
+      "sha": "9342f0ad9edb03e8d329ee8efc995c8324f06f07"
+    },
+    {
+      "id": "w9-049",
+      "repo": "VizzleTF/homelab",
+      "url": "https://github.com/VizzleTF/homelab",
+      "sha": "c73dfe96575a0d8a0e3bde06a02f3b5ee98c22d0"
+    },
+    {
+      "id": "w9-050",
+      "repo": "super-phenix/superphenix",
+      "url": "https://github.com/super-phenix/superphenix",
+      "sha": "6132b73cddac84cac8f67e604f5800443aedd7f1"
+    },
+    {
+      "id": "w9-051",
+      "repo": "rcdailey/home-ops",
+      "url": "https://github.com/rcdailey/home-ops",
+      "sha": "d5e5f9455ff627a169056d2b25d4e74cf2be9a57"
+    },
+    {
+      "id": "w9-052",
+      "repo": "maxim-mityutko/home-infra",
+      "url": "https://github.com/maxim-mityutko/home-infra",
+      "sha": "bda1c213ff4b289f7617ddcbc14ddfd9de8ca745"
+    },
+    {
+      "id": "w9-053",
+      "repo": "Caprox-eu/Proxmox-Kubernetes-Engine",
+      "url": "https://github.com/Caprox-eu/Proxmox-Kubernetes-Engine",
+      "sha": "7e46ff688d6d698501aa2e31018fdfcab52502de"
+    },
+    {
+      "id": "w9-054",
+      "repo": "mborne/docker-devbox",
+      "url": "https://github.com/mborne/docker-devbox",
+      "sha": "c470c9b9b7b041b028bd535da9e483603d82c82d"
+    },
+    {
+      "id": "w9-055",
+      "repo": "mortylabs/kubernetes",
+      "url": "https://github.com/mortylabs/kubernetes",
+      "sha": "f1f6fd853c2ae4d3391a20fc74e4ca9eec8149df"
+    },
+    {
+      "id": "w9-056",
+      "repo": "bjsonnen/homelab",
+      "url": "https://github.com/bjsonnen/homelab",
+      "sha": "5d79a8a7264eae722af8478788b0f6905cf0598b"
+    },
+    {
+      "id": "w9-057",
+      "repo": "samuelbartels20/home-ops",
+      "url": "https://github.com/samuelbartels20/home-ops",
+      "sha": "79cdd31a678e26b1958d89c875efe0b76af0fed1"
+    },
+    {
+      "id": "w9-058",
+      "repo": "niki-on-github/nixos-k3s",
+      "url": "https://github.com/niki-on-github/nixos-k3s",
+      "sha": "9318b97bfdb1c49bc844734d4301d9c0142cab3a"
+    },
+    {
+      "id": "w9-059",
+      "repo": "shipstuff/windrose-self-hosted",
+      "url": "https://github.com/shipstuff/windrose-self-hosted",
+      "sha": "04a31423114d62a5b4778d78775c6ac2974fb869"
+    },
+    {
+      "id": "w9-060",
+      "repo": "brettinternet/homeops",
+      "url": "https://github.com/brettinternet/homeops",
+      "sha": "6ab79c238889aa2cca9071341597da7ddd79898e"
+    },
+    {
+      "id": "w9-061",
+      "repo": "JefeDavis/k8s-HomeOps",
+      "url": "https://github.com/JefeDavis/k8s-HomeOps",
+      "sha": "cfdee786d54933a08f8fca271209884dcb2ff6d8"
+    },
+    {
+      "id": "w9-062",
+      "repo": "fluxcd/agent-skills",
+      "url": "https://github.com/fluxcd/agent-skills",
+      "sha": "7fccacaea6411e27a6fa7764403a4005184ece33"
+    },
+    {
+      "id": "w9-063",
+      "repo": "Ashpex/homelab",
+      "url": "https://github.com/Ashpex/homelab",
+      "sha": "6da3826b38db251e73a0c323dbe08798caf33e6f"
+    },
+    {
+      "id": "w9-064",
+      "repo": "ToaHartor/maisonneux",
+      "url": "https://github.com/ToaHartor/maisonneux",
+      "sha": "0ae363a732ac75311c36712ceb2c4181f4f4984c"
+    },
+    {
+      "id": "w9-065",
+      "repo": "MathiasPius/kronform",
+      "url": "https://github.com/MathiasPius/kronform",
+      "sha": "9184e8c715c6128d46cd94e415d004049b4eec04"
+    },
+    {
+      "id": "w9-066",
+      "repo": "kitos9112/k8s-home",
+      "url": "https://github.com/kitos9112/k8s-home",
+      "sha": "00af034f7013ecd90889ad43c2656e11af6e83e7"
+    },
+    {
+      "id": "w9-067",
+      "repo": "untcha/rpi-k3s-cluster",
+      "url": "https://github.com/untcha/rpi-k3s-cluster",
+      "sha": "0193c1e4a980a16b163b7dfbf7cca3fd97ecf2e5"
+    },
+    {
+      "id": "w9-068",
+      "repo": "Hayzedak/GKE-deployment",
+      "url": "https://github.com/Hayzedak/GKE-deployment",
+      "sha": "afa812d1a9a4a45ffc24b8a5e5c9cb9b7619d5a9"
+    },
+    {
+      "id": "w9-069",
+      "repo": "ShearlingEnMouton/minidis-platform",
+      "url": "https://github.com/ShearlingEnMouton/minidis-platform",
+      "sha": "ee457aef7a9b76ffd71c97642e56e64b584f0a88"
+    },
+    {
+      "id": "w9-070",
+      "repo": "Here2ServeU/agent-platform-course",
+      "url": "https://github.com/Here2ServeU/agent-platform-course",
+      "sha": "bf98f23b71279d4d37d2c9cba7903d724140f1e0"
+    },
+    {
+      "id": "w9-071",
+      "repo": "gichioka/gke",
+      "url": "https://github.com/gichioka/gke",
+      "sha": "4fbf444c2bc5f73191ec7224c675b1821c1e6535"
+    },
+    {
+      "id": "w9-072",
+      "repo": "GoogleCloudPlatform/gke-fleet-management",
+      "url": "https://github.com/GoogleCloudPlatform/gke-fleet-management",
+      "sha": "a14c77ac13a219b3e1a6ab3484904d0b9b674919"
+    },
+    {
+      "id": "w9-073",
+      "repo": "acchiao/raccoon",
+      "url": "https://github.com/acchiao/raccoon",
+      "sha": "c20648051fedf721ade23e109d5ea09360a14e87"
+    },
+    {
+      "id": "w9-074",
+      "repo": "uncledrey007-lab/gcp-enterprise-foundation",
+      "url": "https://github.com/uncledrey007-lab/gcp-enterprise-foundation",
+      "sha": "c2be847a2b88fa321504577787d97efded0a5c82"
+    },
+    {
+      "id": "w9-075",
+      "repo": "lukaszsiedlecki/cloud-infra",
+      "url": "https://github.com/lukaszsiedlecki/cloud-infra",
+      "sha": "ae5e0e3807f551b14148477821d394fb819905ea"
+    },
+    {
+      "id": "w9-076",
+      "repo": "brossg2001/GKE-misconfig-testing",
+      "url": "https://github.com/brossg2001/GKE-misconfig-testing",
+      "sha": "4c288648e7f2960b774868bd4e00a0db65972083"
+    },
+    {
+      "id": "w9-077",
+      "repo": "asmigar/gcp_gke",
+      "url": "https://github.com/asmigar/gcp_gke",
+      "sha": "24b5998ad38ea1fdc0dffed1ffd1da961006503c"
+    },
+    {
+      "id": "w9-078",
+      "repo": "theengineer-pb/gcp-gke-devsecops-pipeline",
+      "url": "https://github.com/theengineer-pb/gcp-gke-devsecops-pipeline",
+      "sha": "dda0a1dbeba67a0f37e5298270722b6ae84db490"
+    },
+    {
+      "id": "w9-079",
+      "repo": "jpoplar3000/platform-infra",
+      "url": "https://github.com/jpoplar3000/platform-infra",
+      "sha": "398c08edb5a319c8f084372e856a9b05ac1f264b"
+    },
+    {
+      "id": "w9-080",
+      "repo": "jobdesire/tp-terraform-gke",
+      "url": "https://github.com/jobdesire/tp-terraform-gke",
+      "sha": "468c60ada7314130d630caa910f1b058c72c726d"
+    },
+    {
+      "id": "w9-081",
+      "repo": "yadhak061-cell/azdo-gke-infra",
+      "url": "https://github.com/yadhak061-cell/azdo-gke-infra",
+      "sha": "2c0cd13cb69a19da4ba20699576c9cc12b533626"
+    },
+    {
+      "id": "w9-082",
+      "repo": "rayline-ai/rayline-arc-gke",
+      "url": "https://github.com/rayline-ai/rayline-arc-gke",
+      "sha": "1b909fff2fc02fe4f832d129dfd28b01c6eb4c0f"
+    },
+    {
+      "id": "w9-083",
+      "repo": "MicheleCampi/gke-llm-inference-platform",
+      "url": "https://github.com/MicheleCampi/gke-llm-inference-platform",
+      "sha": "43415e0736e4347fc60f537ec9fe6138eb9142f3"
+    },
+    {
+      "id": "w9-084",
+      "repo": "Skrypnykov/tf-google-gke-cluster",
+      "url": "https://github.com/Skrypnykov/tf-google-gke-cluster",
+      "sha": "d1f0d0e53162903ff64cbcbf14a03a8ac019b438"
+    },
+    {
+      "id": "w9-085",
+      "repo": "GoogleCloudPlatform/gke-autoscaling-benchmarking",
+      "url": "https://github.com/GoogleCloudPlatform/gke-autoscaling-benchmarking",
+      "sha": "fe55095439f6a92a095e835428415c6efa7dadaa"
+    },
+    {
+      "id": "w9-086",
+      "repo": "ubuntomathur/gcp-landing-zone-demo",
+      "url": "https://github.com/ubuntomathur/gcp-landing-zone-demo",
+      "sha": "2ebac89f26d70528c0f5686fb7d85fb8866f4325"
+    },
+    {
+      "id": "w9-087",
+      "repo": "kweinmeister/vllm-gke-terraform",
+      "url": "https://github.com/kweinmeister/vllm-gke-terraform",
+      "sha": "65cc41610038cdc58f1dfd36d5d155c8abfbda3e"
+    },
+    {
+      "id": "w9-088",
+      "repo": "adrianjadev/gcp-multi-vpc-gke-wordpress-deployment",
+      "url": "https://github.com/adrianjadev/gcp-multi-vpc-gke-wordpress-deployment",
+      "sha": "57cf9113ff5af18b5a25edc126b68e1f5452f116"
+    },
+    {
+      "id": "w9-089",
+      "repo": "jhaineault1/devops",
+      "url": "https://github.com/jhaineault1/devops",
+      "sha": "57346c09287e1282762523a0db2596f873a7e5d5"
+    },
+    {
+      "id": "w9-090",
+      "repo": "OwentsaiTTS/End-to-End-CI-CD-Pipeline-for-GKE-with-Terraform-and-GitLab",
+      "url": "https://github.com/OwentsaiTTS/End-to-End-CI-CD-Pipeline-for-GKE-with-Terraform-and-GitLab",
+      "sha": "1ce7bb13290595d6609946d9b4c4f7613bfe1f7c"
+    },
+    {
+      "id": "w9-091",
+      "repo": "devopsc91-collab/gcp-github-cloudbuild-gke",
+      "url": "https://github.com/devopsc91-collab/gcp-github-cloudbuild-gke",
+      "sha": "6f0c002d85f541faf99105d45da3d4d771c94235"
+    },
+    {
+      "id": "w9-092",
+      "repo": "didiberman/llm-d-gke-lab",
+      "url": "https://github.com/didiberman/llm-d-gke-lab",
+      "sha": "e98dc65a862e9214324b9fcf3db9c7b54ea71347"
+    },
+    {
+      "id": "w9-093",
+      "repo": "jordann6/gcp-landing-zone",
+      "url": "https://github.com/jordann6/gcp-landing-zone",
+      "sha": "1bf20090d96c79dcb61b07c42b888a31eaa4d21e"
+    },
+    {
+      "id": "w9-094",
+      "repo": "kkuchima/gke-recipes",
+      "url": "https://github.com/kkuchima/gke-recipes",
+      "sha": "26c8d37dd469b398f98cc283da6d60858a7f3feb"
+    },
+    {
+      "id": "w9-095",
+      "repo": "aisia-foundation/terraform-google-aisia",
+      "url": "https://github.com/aisia-foundation/terraform-google-aisia",
+      "sha": "5afb0793be2a41fb9a99fe32e15964a3ab12a621"
+    },
+    {
+      "id": "w9-096",
+      "repo": "onify/terraform",
+      "url": "https://github.com/onify/terraform",
+      "sha": "d9dbcff3b7f4094d0326e19496cb123be892e5ca"
+    },
+    {
+      "id": "w9-097",
+      "repo": "alir961/gcp-gke-terraform-platform",
+      "url": "https://github.com/alir961/gcp-gke-terraform-platform",
+      "sha": "80dd74ac94cc5d2f058410f149156558c0525a56"
+    },
+    {
+      "id": "w9-098",
+      "repo": "Solierrr/infra-platform",
+      "url": "https://github.com/Solierrr/infra-platform",
+      "sha": "9ee5e069c3fc6bc8137ccc9591a990980864340b"
+    },
+    {
+      "id": "w9-099",
+      "repo": "luhen39/adm_cloud_project",
+      "url": "https://github.com/luhen39/adm_cloud_project",
+      "sha": "3c34ab8f543247f8cd4ba3ffcf77ebbf4cc1cd13"
+    },
+    {
+      "id": "w9-100",
+      "repo": "klandopr/gke-autopilot-terraform",
+      "url": "https://github.com/klandopr/gke-autopilot-terraform",
+      "sha": "35d07ed9ba64c82113ccf547df53e08eaccfe1f0"
+    },
+    {
+      "id": "w9-101",
+      "repo": "CodeMongerrr/GKE-Kubernetes",
+      "url": "https://github.com/CodeMongerrr/GKE-Kubernetes",
+      "sha": "da155c5418067392a2db623520731f889e193068"
+    },
+    {
+      "id": "w9-102",
+      "repo": "JJong-03/gcp-gke-gitops-pipeline",
+      "url": "https://github.com/JJong-03/gcp-gke-gitops-pipeline",
+      "sha": "2e63fbcac28e700f8660f4e531aa60bf5c4f2fe0"
+    },
+    {
+      "id": "w9-103",
+      "repo": "darshhpatil16/terraform-gke-infra",
+      "url": "https://github.com/darshhpatil16/terraform-gke-infra",
+      "sha": "c68699f88155698cac98b6f8fe58a1e3f394bc56"
+    },
+    {
+      "id": "w9-104",
+      "repo": "LeftfaceKing/kubernetes-cloud-platform",
+      "url": "https://github.com/LeftfaceKing/kubernetes-cloud-platform",
+      "sha": "5f696c0856b19171f72e73c671ac5ec8908a8a37"
+    },
+    {
+      "id": "w9-105",
+      "repo": "saurabhahuja71/terraform-gke-app-demo",
+      "url": "https://github.com/saurabhahuja71/terraform-gke-app-demo",
+      "sha": "7082f0aef663d3788b1f9751859fbdcd613ea1b0"
+    },
+    {
+      "id": "w9-106",
+      "repo": "pgoud161/sre-observability-stack",
+      "url": "https://github.com/pgoud161/sre-observability-stack",
+      "sha": "c21c9898ced3af46d7997615004a2ea71d88519d"
+    },
+    {
+      "id": "w9-107",
+      "repo": "junaid-13/Cross_Cloud_GitOps",
+      "url": "https://github.com/junaid-13/Cross_Cloud_GitOps",
+      "sha": "35ad9910dd315a511a7db4fef46871010fec2cbc"
+    },
+    {
+      "id": "w9-108",
+      "repo": "suryaanandan1995-dotcom/multi-cloud-k8s-terraform",
+      "url": "https://github.com/suryaanandan1995-dotcom/multi-cloud-k8s-terraform",
+      "sha": "c6e62803d06a043558860c35c93df53bfd702dbe"
+    },
+    {
+      "id": "w9-109",
+      "repo": "inen-pt-group-e/inenp-pt-dmp-platform-iac",
+      "url": "https://github.com/inen-pt-group-e/inenp-pt-dmp-platform-iac",
+      "sha": "cc7109edf9e18a23dc4d1821532ad577d7d00a16"
+    },
+    {
+      "id": "w9-110",
+      "repo": "gkcloudai/Distributed-Authentication-Platform",
+      "url": "https://github.com/gkcloudai/Distributed-Authentication-Platform",
+      "sha": "0fb22385a379444407e22f1fa75aeebd1e0c959a"
+    },
+    {
+      "id": "w9-111",
+      "repo": "mlopsdevopshunger-cmyk/Landing_Zone_KeyVault_v2.0",
+      "url": "https://github.com/mlopsdevopshunger-cmyk/Landing_Zone_KeyVault_v2.0",
+      "sha": "7aee53c5f69581c56b9100c441c4fbfa69c253d1"
+    },
+    {
+      "id": "w9-112",
+      "repo": "Sujeetkumar122/azure-vm-bastion-privatedns-keyvault-terraform",
+      "url": "https://github.com/Sujeetkumar122/azure-vm-bastion-privatedns-keyvault-terraform",
+      "sha": "769e18f0e79bad0d50dff43be5ef1f11af30978f"
+    },
+    {
+      "id": "w9-113",
+      "repo": "mlopsdevopshunger-cmyk/Landing_Zone_KeyVault_v1.0",
+      "url": "https://github.com/mlopsdevopshunger-cmyk/Landing_Zone_KeyVault_v1.0",
+      "sha": "dc15b729e1619c1e4b1f384985a743cb56d351de"
+    },
+    {
+      "id": "w9-114",
+      "repo": "francotel/azure-function-appconfig-keyvault-demo",
+      "url": "https://github.com/francotel/azure-function-appconfig-keyvault-demo",
+      "sha": "c6d0bbc2adbd511b36a4a617c55126bdb4c88752"
+    },
+    {
+      "id": "w9-115",
+      "repo": "jamesponce23/azure-workload-identity-keyvault",
+      "url": "https://github.com/jamesponce23/azure-workload-identity-keyvault",
+      "sha": "e36e851a7ea5b148044486032e7def53070ce7c3"
+    },
+    {
+      "id": "w9-116",
+      "repo": "Priyanka20Rana/monolithic_app_infra_database_keyvault",
+      "url": "https://github.com/Priyanka20Rana/monolithic_app_infra_database_keyvault",
+      "sha": "1b31fc0f5cf94d8e5b13e59124730d1bc6132f7e"
+    },
+    {
+      "id": "w9-117",
+      "repo": "atul-v-singh-tech/Landing-Zone--Prod",
+      "url": "https://github.com/atul-v-singh-tech/Landing-Zone--Prod",
+      "sha": "76f28337168c14790ddd50bc44b46d65126e543d"
+    },
+    {
+      "id": "w9-118",
+      "repo": "niteshmeet2013/Nitesh_LandingZone-With-KeyVault",
+      "url": "https://github.com/niteshmeet2013/Nitesh_LandingZone-With-KeyVault",
+      "sha": "adcb2d990c976817455b13c20a87bf24b25574f3"
+    },
+    {
+      "id": "w9-119",
+      "repo": "ssb286/tf-vm-monalithic-zone-Keyvault",
+      "url": "https://github.com/ssb286/tf-vm-monalithic-zone-Keyvault",
+      "sha": "a0b4747fe18c602481e00eebd7704847b2891733"
+    },
+    {
+      "id": "w9-120",
+      "repo": "deepak-kr7/TF_Keyvault",
+      "url": "https://github.com/deepak-kr7/TF_Keyvault",
+      "sha": "3f38cfa3c8dae192edf5ab0b646fe8c120bbed88"
+    },
+    {
+      "id": "w9-121",
+      "repo": "jclem2000/KeyVault-MultiRegion-Replication-Private",
+      "url": "https://github.com/jclem2000/KeyVault-MultiRegion-Replication-Private",
+      "sha": "d4811e1a4bc006803430815c2fc18d175dbe25aa"
+    },
+    {
+      "id": "w9-122",
+      "repo": "zoitech/zoi_azure_keyvault_secret",
+      "url": "https://github.com/zoitech/zoi_azure_keyvault_secret",
+      "sha": "3409830c9c5cda0560bccdb8d92ed23102bf7159"
+    },
+    {
+      "id": "w9-123",
+      "repo": "ssb286/tf-vm-monalithic-keyvault",
+      "url": "https://github.com/ssb286/tf-vm-monalithic-keyvault",
+      "sha": "c31818e1a950fb1a36bebef4d5fd214d242d1bd8"
+    },
+    {
+      "id": "w9-124",
+      "repo": "anurag09081987/KeyVault_Integration-and-VM-with-Custom-script-extention",
+      "url": "https://github.com/anurag09081987/KeyVault_Integration-and-VM-with-Custom-script-extention",
+      "sha": "6dc577330557c176e9a6c26b94a451ab14a1b520"
+    },
+    {
+      "id": "w9-125",
+      "repo": "Naushad923/terraform-azure-keyvault-vm-nginx",
+      "url": "https://github.com/Naushad923/terraform-azure-keyvault-vm-nginx",
+      "sha": "f25a2b9d34b6f4032fad1e44425215e3ade36093"
+    },
+    {
+      "id": "w9-126",
+      "repo": "axthithya/terraform-aks-keyvault-provisioning",
+      "url": "https://github.com/axthithya/terraform-aks-keyvault-provisioning",
+      "sha": "8bca990ff7f346a36d2d234035622cd522b00f4b"
+    },
+    {
+      "id": "w9-127",
+      "repo": "anson3511/terraform-keyvault-demo",
+      "url": "https://github.com/anson3511/terraform-keyvault-demo",
+      "sha": "f20a0785a433da403bcb86a706a378176e933270"
+    },
+    {
+      "id": "w9-128",
+      "repo": "benoitblais-hashicorp-demo/terraform-azurerm-keyvault-cert-management",
+      "url": "https://github.com/benoitblais-hashicorp-demo/terraform-azurerm-keyvault-cert-management",
+      "sha": "08cb9201f8142cc0411930f77f958416937fdd99"
+    },
+    {
+      "id": "w9-129",
+      "repo": "Priyanka20Rana/monolithic_infra_keyvault",
+      "url": "https://github.com/Priyanka20Rana/monolithic_infra_keyvault",
+      "sha": "2686eedacbd8276dad78059262fad300f54f05ea"
+    },
+    {
+      "id": "w9-130",
+      "repo": "Vedhachalam1996/terraform-keyvault",
+      "url": "https://github.com/Vedhachalam1996/terraform-keyvault",
+      "sha": "212af41d0d0b1364fbc93acf0612dc0ac2b6e4e4"
+    },
+    {
+      "id": "w9-131",
+      "repo": "nizamskhan/appgateway-keyvault-private-endpoint",
+      "url": "https://github.com/nizamskhan/appgateway-keyvault-private-endpoint",
+      "sha": "5ce399d8593601860e837d695b6ebabcd980d2f4"
+    },
+    {
+      "id": "w9-132",
+      "repo": "donaldcarol/azure-keyvault-lab",
+      "url": "https://github.com/donaldcarol/azure-keyvault-lab",
+      "sha": "b105d9fb07b33d359740879acb6fc01243081f14"
+    },
+    {
+      "id": "w9-133",
+      "repo": "CloudyCoder-Dev/terraform-azure-zero-to-hero-part8",
+      "url": "https://github.com/CloudyCoder-Dev/terraform-azure-zero-to-hero-part8",
+      "sha": "54ec0c5ba246f0fdefdb00d4a06e5cb57557f9c7"
+    },
+    {
+      "id": "w9-134",
+      "repo": "rajdip-chakraborty-dev/terraform-azure-vm-keyvault",
+      "url": "https://github.com/rajdip-chakraborty-dev/terraform-azure-vm-keyvault",
+      "sha": "7a2c7796a03a4a2e54dc9a71ae5e43704e06b450"
+    },
+    {
+      "id": "w9-135",
+      "repo": "ItayPodhajcer/ethsigner-azure-keyvault",
+      "url": "https://github.com/ItayPodhajcer/ethsigner-azure-keyvault",
+      "sha": "c8940119893fc69cd5645ec1991c77a7fa29bb8e"
+    },
+    {
+      "id": "w9-136",
+      "repo": "Priyanka20Rana/keyvault_vg",
+      "url": "https://github.com/Priyanka20Rana/keyvault_vg",
+      "sha": "9342f4f8825c134d339bc34f5c7b766108694319"
+    },
+    {
+      "id": "w9-137",
+      "repo": "adrianoalves-cwb/terraform-azure-webapp-keyvault-loganalytics-nsg",
+      "url": "https://github.com/adrianoalves-cwb/terraform-azure-webapp-keyvault-loganalytics-nsg",
+      "sha": "648ecd9b0d5acc12beacd41f5661942e1c5fcdf5"
+    },
+    {
+      "id": "w9-138",
+      "repo": "430am/keyvault-terraform",
+      "url": "https://github.com/430am/keyvault-terraform",
+      "sha": "dbf8bd84eb51e03cfb54bb81b531b0026ac72bd5"
+    },
+    {
+      "id": "w9-139",
+      "repo": "bojan-djokic/terraform-azure-iac-keyvault",
+      "url": "https://github.com/bojan-djokic/terraform-azure-iac-keyvault",
+      "sha": "51cebbe9684449b9ea5721a11901ea8ff24a5288"
+    },
+    {
+      "id": "w9-140",
+      "repo": "kolosovpetro/azure-vm-managed-identity-rbac-keyvault",
+      "url": "https://github.com/kolosovpetro/azure-vm-managed-identity-rbac-keyvault",
+      "sha": "f7ce8ebfeb4be3e9a1c4e1eb329bc1b3611da532"
+    },
+    {
+      "id": "w9-141",
+      "repo": "jclem2000/KeyVault-MultiRegion-Replication-Public",
+      "url": "https://github.com/jclem2000/KeyVault-MultiRegion-Replication-Public",
+      "sha": "561a94cc0822b14d8cecd4bb56567f8e52924e48"
+    },
+    {
+      "id": "w9-142",
+      "repo": "aminatabah-work/azure-keyvault-secrets-lab",
+      "url": "https://github.com/aminatabah-work/azure-keyvault-secrets-lab",
+      "sha": "6fdc8c80c8d92bab716cc8c6da0ba15b7cfbcd98"
+    },
+    {
+      "id": "w9-143",
+      "repo": "iamchandrasekhar007/Porject_AKS_Keyvault_SP_using_Terraform",
+      "url": "https://github.com/iamchandrasekhar007/Porject_AKS_Keyvault_SP_using_Terraform",
+      "sha": "77bf8ed8628a661b67550467145e50f3ea71b41d"
+    },
+    {
+      "id": "w9-144",
+      "repo": "Thejagowd/keyvault",
+      "url": "https://github.com/Thejagowd/keyvault",
+      "sha": "91d675ba1d0882dddbec00360e68248900e9a54e"
+    },
+    {
+      "id": "w9-145",
+      "repo": "kather-sir/kv-sa-tf-playbook",
+      "url": "https://github.com/kather-sir/kv-sa-tf-playbook",
+      "sha": "ef677611c4b21252f7392f06ebaba2f1b8ff3397"
+    },
+    {
+      "id": "w9-146",
+      "repo": "TerraformFoundation/terraform-azurerm-keyvault-acmebot",
+      "url": "https://github.com/TerraformFoundation/terraform-azurerm-keyvault-acmebot",
+      "sha": "32d9b295b7b1a43fcd7bea051cb00dbb109aea13"
+    },
+    {
+      "id": "w9-147",
+      "repo": "JMitac/terraform-containerapp-keyvault",
+      "url": "https://github.com/JMitac/terraform-containerapp-keyvault",
+      "sha": "7609c500729ff7f2ec67d447e90ef62cf2a3d55d"
+    },
+    {
+      "id": "w9-148",
+      "repo": "rupeshgupthan/Infra",
+      "url": "https://github.com/rupeshgupthan/Infra",
+      "sha": "6985531ebc84e627102a5838b699e4ed15bd221e"
+    },
+    {
+      "id": "w9-149",
+      "repo": "Nixan-git/azure-terraform-keyvault-managed-identity",
+      "url": "https://github.com/Nixan-git/azure-terraform-keyvault-managed-identity",
+      "sha": "566a094296d68c31d771b2066fa1647a88802f3f"
+    },
+    {
+      "id": "w9-150",
+      "repo": "anadu/keyvault",
+      "url": "https://github.com/anadu/keyvault",
+      "sha": "54dfd86884915f4896958f4480001de07c5a1322"
+    },
+    {
+      "id": "w9-151",
+      "repo": "iidanmusa/azure-keyvault",
+      "url": "https://github.com/iidanmusa/azure-keyvault",
+      "sha": "f855371736e93b66dd285deb98b9d0eedb60c965"
+    },
+    {
+      "id": "w9-152",
+      "repo": "denisdbell/petclinic-terraform-keyvault",
+      "url": "https://github.com/denisdbell/petclinic-terraform-keyvault",
+      "sha": "459fe3c9a780c4f7fac0fa15a9da850dd2d15310"
+    },
+    {
+      "id": "w9-153",
+      "repo": "Azure/terraform-azurerm-avm-res-network-applicationgateway",
+      "url": "https://github.com/Azure/terraform-azurerm-avm-res-network-applicationgateway",
+      "sha": "15dff0c61f96559af4a1b556df3114c4309d90de"
+    },
+    {
+      "id": "w9-154",
+      "repo": "Azure/terraform-azurerm-avm-res-compute-virtualmachinescaleset",
+      "url": "https://github.com/Azure/terraform-azurerm-avm-res-compute-virtualmachinescaleset",
+      "sha": "b76fc629c7e13e980655e0dd80bb54f1846f2c71"
+    },
+    {
+      "id": "w9-155",
+      "repo": "pagopa/terraform-azurerm-v4",
+      "url": "https://github.com/pagopa/terraform-azurerm-v4",
+      "sha": "e68668b431093029d2e520122e1813a1d7d2f736"
+    },
+    {
+      "id": "w9-156",
+      "repo": "datarobot-oss/terraform-azurerm-dr-infra",
+      "url": "https://github.com/datarobot-oss/terraform-azurerm-dr-infra",
+      "sha": "c137890eb1a0337b48b149d2a5a632fefacedaed"
+    },
+    {
+      "id": "w9-157",
+      "repo": "Azure/terraform-azurerm-avm-res-sql-server",
+      "url": "https://github.com/Azure/terraform-azurerm-avm-res-sql-server",
+      "sha": "24870db10ce4215428b8a4bb202d2ad6c615195d"
+    },
+    {
+      "id": "w9-158",
+      "repo": "Azure/terraform-azurerm-avm-res-containerregistry-registry",
+      "url": "https://github.com/Azure/terraform-azurerm-avm-res-containerregistry-registry",
+      "sha": "2fec20fcff1374693d573716409f8d1003225208"
+    },
+    {
+      "id": "w9-159",
+      "repo": "vehagn/homelab",
+      "url": "https://github.com/vehagn/homelab",
+      "sha": "7ffc6e036c2fb721a1ee4bbaf2639f745b96b53b"
+    },
+    {
+      "id": "w9-160",
+      "repo": "sholdee/home-ops",
+      "url": "https://github.com/sholdee/home-ops",
+      "sha": "6d8045840beb5cd25f331d5f7f12fbdf0a36511a"
+    },
+    {
+      "id": "w9-161",
+      "repo": "traPtitech/manifest",
+      "url": "https://github.com/traPtitech/manifest",
+      "sha": "a2b01a943fecc420a5527e3ccea08983e21d65d3"
+    },
+    {
+      "id": "w9-162",
+      "repo": "qjoly/GitOps",
+      "url": "https://github.com/qjoly/GitOps",
+      "sha": "c87d50b3b50c0a6e97cad8056cb7fbc3618913ba"
+    },
+    {
+      "id": "w9-163",
+      "repo": "NVIDIA/ccluster",
+      "url": "https://github.com/NVIDIA/ccluster",
+      "sha": "223050a4a0d336a794843ada353856c634e6bd08"
+    },
+    {
+      "id": "w9-164",
+      "repo": "roib20/homelab-as-code",
+      "url": "https://github.com/roib20/homelab-as-code",
+      "sha": "263962d5cee492438e0b2bbfe419a978d606c63a"
+    },
+    {
+      "id": "w9-165",
+      "repo": "pelotech/foundation",
+      "url": "https://github.com/pelotech/foundation",
+      "sha": "6952051de98671a0cb7bef1346a727de7df977c0"
+    },
+    {
+      "id": "w9-166",
+      "repo": "adfinis/helm-charts",
+      "url": "https://github.com/adfinis/helm-charts",
+      "sha": "9935ce62f165723a9057404c8ade19900ca5adb9"
+    },
+    {
+      "id": "w9-167",
+      "repo": "iits-consulting/charts",
+      "url": "https://github.com/iits-consulting/charts",
+      "sha": "c99194e32df17294df7b3b7cd4a7be61058dfc39"
+    },
+    {
+      "id": "w9-168",
+      "repo": "MonadIAM/infrastructure",
+      "url": "https://github.com/MonadIAM/infrastructure",
+      "sha": "7f0148317c96f76e81cfa090ceb14d6d5723b799"
+    },
+    {
+      "id": "w9-169",
+      "repo": "IAreKyleW00t/k2net",
+      "url": "https://github.com/IAreKyleW00t/k2net",
+      "sha": "4605d19c106137b4a8c4b9bce1a5e74b87971e70"
+    },
+    {
+      "id": "w9-170",
+      "repo": "Thakurvaibhav/k8s",
+      "url": "https://github.com/Thakurvaibhav/k8s",
+      "sha": "b36530262a20f68245d6b60ad35eecc63aa3c79a"
+    },
+    {
+      "id": "w9-171",
+      "repo": "HariSekhon/Kubernetes-configs",
+      "url": "https://github.com/HariSekhon/Kubernetes-configs",
+      "sha": "b65cc9b9483daf443fdef099aa2009a164ca4f3f"
+    },
+    {
+      "id": "w9-172",
+      "repo": "mysticrenji/home-assistant-on-kubernetes",
+      "url": "https://github.com/mysticrenji/home-assistant-on-kubernetes",
+      "sha": "ff1f23b0110b7d91bc76a9cf4a324554542b2483"
+    },
+    {
+      "id": "w9-173",
+      "repo": "civo/kubernetes-marketplace",
+      "url": "https://github.com/civo/kubernetes-marketplace",
+      "sha": "5e7f8ff6b1bbdf7b16f0de433da1d49b6585836b"
+    },
+    {
+      "id": "w9-174",
+      "repo": "khuedoan/xlab",
+      "url": "https://github.com/khuedoan/xlab",
+      "sha": "8cab5268c184de6d5f0e4530c3586417971e367f"
+    },
+    {
+      "id": "w9-175",
+      "repo": "bralbral/telegram-stream-notifier",
+      "url": "https://github.com/bralbral/telegram-stream-notifier",
+      "sha": "543b0e1646c6c212895db4bd5577fffefbf955d1"
+    },
+    {
+      "id": "w9-176",
+      "repo": "nshores/k8s-home-ops",
+      "url": "https://github.com/nshores/k8s-home-ops",
+      "sha": "3e8ef98269a876bb8f9bf6245d61ec7fb3e790e0"
+    },
+    {
+      "id": "w9-177",
+      "repo": "mlab-sh/k3sec",
+      "url": "https://github.com/mlab-sh/k3sec",
+      "sha": "7b2cefb7a9981a69a4be3c17e880ef1032998ccb"
+    },
+    {
+      "id": "w9-178",
+      "repo": "REBELinBLUE/k3s-rpi-cluster",
+      "url": "https://github.com/REBELinBLUE/k3s-rpi-cluster",
+      "sha": "2910ae4858fa00582b2ace28b3ea64b8b30bf230"
+    },
+    {
+      "id": "w9-179",
+      "repo": "digitalis-io/k3s-on-prem-production",
+      "url": "https://github.com/digitalis-io/k3s-on-prem-production",
+      "sha": "a3fc3132bbd7eb9447c8194b3fab7bb95033cf25"
+    },
+    {
+      "id": "w9-180",
+      "repo": "medmouine/vagrant-k3s-HA-cluster",
+      "url": "https://github.com/medmouine/vagrant-k3s-HA-cluster",
+      "sha": "6a51bb7c4d0d505591de2639ee2b12092e282e05"
+    },
+    {
+      "id": "w9-181",
+      "repo": "sardaukar/k8s-at-home-with-k3s",
+      "url": "https://github.com/sardaukar/k8s-at-home-with-k3s",
+      "sha": "29844253369d5e8e332590fd0a17c64ff7515584"
+    },
+    {
+      "id": "w9-182",
+      "repo": "GregoryOrciuch/k3s-rancher-poc",
+      "url": "https://github.com/GregoryOrciuch/k3s-rancher-poc",
+      "sha": "fb41b73e9523fa61f1cb0c47edf416ea7e9e89ab"
+    },
+    {
+      "id": "w9-183",
+      "repo": "timebertt/pi-cloud-init",
+      "url": "https://github.com/timebertt/pi-cloud-init",
+      "sha": "aea4ba9bb4b6d11f3595ebc436c48a08f332f2f2"
+    },
+    {
+      "id": "w9-184",
+      "repo": "FairwindsOps/charts",
+      "url": "https://github.com/FairwindsOps/charts",
+      "sha": "d46828af99f801275781f37ed197b894d0945c24"
+    },
+    {
+      "id": "w9-185",
+      "repo": "OpenGovMail/OpenGovMail",
+      "url": "https://github.com/OpenGovMail/OpenGovMail",
+      "sha": "18c622787356ae292395f31bb7bf60823a004691"
+    },
+    {
+      "id": "w9-186",
+      "repo": "akeylesslabs/helm-charts",
+      "url": "https://github.com/akeylesslabs/helm-charts",
+      "sha": "0ae3e7379cdd081cfb6289394e6bfab23ec3eb56"
+    },
+    {
+      "id": "w9-187",
+      "repo": "GaTTGeng/HelmSharp",
+      "url": "https://github.com/GaTTGeng/HelmSharp",
+      "sha": "d0fb21bca611d4561e5e4ef696e310020a553e6e"
+    },
+    {
+      "id": "w9-188",
+      "repo": "anchore/anchore-charts",
+      "url": "https://github.com/anchore/anchore-charts",
+      "sha": "689d4bd9534bec9f65f60e93e40edc9557f44d78"
+    },
+    {
+      "id": "w9-189",
+      "repo": "pascaliske/helm-charts",
+      "url": "https://github.com/pascaliske/helm-charts",
+      "sha": "dd6f31cb5a957b410bc775fcb2fc0b41d39e7a6a"
+    },
+    {
+      "id": "w9-190",
+      "repo": "haproxytech/helm-charts",
+      "url": "https://github.com/haproxytech/helm-charts",
+      "sha": "a858dc536170a89e7ffa062802880e1ece00cba3"
+    },
+    {
+      "id": "w9-191",
+      "repo": "zopdev/helm-charts",
+      "url": "https://github.com/zopdev/helm-charts",
+      "sha": "52f2033ed319fee0a8a116baf6ceaee70452f521"
+    },
+    {
+      "id": "w9-192",
+      "repo": "ckotzbauer/helm-charts",
+      "url": "https://github.com/ckotzbauer/helm-charts",
+      "sha": "0588713c3bc6f505c51505bb62663cebec0833a4"
+    },
+    {
+      "id": "w9-193",
+      "repo": "stevehipwell/helm-charts",
+      "url": "https://github.com/stevehipwell/helm-charts",
+      "sha": "26a9fda6b1dbd8ee8c51e1491db8fbcf7d2a01f7"
+    },
+    {
+      "id": "w9-194",
+      "repo": "fluent/helm-charts",
+      "url": "https://github.com/fluent/helm-charts",
+      "sha": "8d6d4608d6cd1083916096bb99aefa4ed774e80c"
+    },
+    {
+      "id": "w9-195",
+      "repo": "sergelogvinov/helm-charts",
+      "url": "https://github.com/sergelogvinov/helm-charts",
+      "sha": "8917904af6cb3a8f67b6f08f08d395d2ac9166ef"
+    },
+    {
+      "id": "w9-196",
+      "repo": "adnoctem/charts",
+      "url": "https://github.com/adnoctem/charts",
+      "sha": "4dee699c96fb89d79813968531be51ce6154118e"
+    },
+    {
+      "id": "w9-197",
+      "repo": "aquasecurity/aqua-helm",
+      "url": "https://github.com/aquasecurity/aqua-helm",
+      "sha": "6b473dce476308a8c4f15785b68519a894a40ad3"
+    },
+    {
+      "id": "w9-198",
+      "repo": "TIBCOSoftware/tp-helm-charts",
+      "url": "https://github.com/TIBCOSoftware/tp-helm-charts",
+      "sha": "3b4b29c9c27272c5ce90f77e1f35c5d15c436da1"
+    },
+    {
+      "id": "w9-199",
+      "repo": "Angular2Guy/MovieManager",
+      "url": "https://github.com/Angular2Guy/MovieManager",
+      "sha": "e90fb96deb391da9325951c8a9796639701608d8"
+    },
+    {
+      "id": "w9-200",
+      "repo": "FIWARE/helm-charts",
+      "url": "https://github.com/FIWARE/helm-charts",
+      "sha": "739cde0c955b6836899f64bad3977dbc4987fe89"
+    },
+    {
+      "id": "w9-201",
+      "repo": "jlandowner/helm-chartsnap",
+      "url": "https://github.com/jlandowner/helm-chartsnap",
+      "sha": "c3d3b25dc54cba6c42ba501ba47bebcc5186a877"
+    },
+    {
+      "id": "w9-202",
+      "repo": "k8spacket/k8spacket-helm-chart",
+      "url": "https://github.com/k8spacket/k8spacket-helm-chart",
+      "sha": "9fecb593f07a4c260f7e139e04625929d1328404"
+    },
+    {
+      "id": "w9-203",
+      "repo": "philips-labs/helm-charts",
+      "url": "https://github.com/philips-labs/helm-charts",
+      "sha": "6e2ef99e082e530adb83d1f612c4cc4016cf63a2"
+    },
+    {
+      "id": "w9-204",
+      "repo": "paritytech/helm-charts",
+      "url": "https://github.com/paritytech/helm-charts",
+      "sha": "dc8294cbfabca0f09359d8be9717434596fe7201"
+    },
+    {
+      "id": "w9-205",
+      "repo": "tjungbauer/helm-charts",
+      "url": "https://github.com/tjungbauer/helm-charts",
+      "sha": "d517eb2bc6c4515f369ebfc899dc908e69688a09"
+    },
+    {
+      "id": "w9-206",
+      "repo": "enix/helm-charts",
+      "url": "https://github.com/enix/helm-charts",
+      "sha": "84a038a3aa0213d5505ada7142c1098a25850c26"
+    },
+    {
+      "id": "w9-207",
+      "repo": "mo-hitman-oj/contoso-azure-landing-zone",
+      "url": "https://github.com/mo-hitman-oj/contoso-azure-landing-zone",
+      "sha": "1162cbc99b93fc3824530314bcdcb1c98a9fe0d3"
+    },
+    {
+      "id": "w9-208",
+      "repo": "megachivo/azure-c360-demo",
+      "url": "https://github.com/megachivo/azure-c360-demo",
+      "sha": "701141a40d265ba751fedef3b589525935d8f23c"
+    },
+    {
+      "id": "w9-209",
+      "repo": "thesebaz007/14441-infra-azure",
+      "url": "https://github.com/thesebaz007/14441-infra-azure",
+      "sha": "fb2a7f4cda5975671eec90afa15ca7a50241522d"
+    },
+    {
+      "id": "w9-210",
+      "repo": "dwoitzik/terraform-azurerm-private-aks",
+      "url": "https://github.com/dwoitzik/terraform-azurerm-private-aks",
+      "sha": "0b7d47aaad4a54b2976c3da4ff407913debb3179"
+    },
+    {
+      "id": "w9-211",
+      "repo": "locallybuild/example-app-service-key-vault",
+      "url": "https://github.com/locallybuild/example-app-service-key-vault",
+      "sha": "f20e31c01a9eaac9a730415dba5dc8bcdecf959e"
+    },
+    {
+      "id": "w9-212",
+      "repo": "dowusubekoe-dev/smartlead-on-azure",
+      "url": "https://github.com/dowusubekoe-dev/smartlead-on-azure",
+      "sha": "8923306467f0a882976c6edbbabb637700c54513"
+    },
+    {
+      "id": "w9-213",
+      "repo": "Ashuj56/Fullstack-GitOps-Platform",
+      "url": "https://github.com/Ashuj56/Fullstack-GitOps-Platform",
+      "sha": "f91588438d517bc9a9da97db78aacf06f5d9fc74"
+    }
+  ],
+  "negativeControls": [
+    {
+      "repo": "imjoseangel/terraform-azurerm-keyvault",
+      "url": "https://github.com/imjoseangel/terraform-azurerm-keyvault",
+      "sha": "3541f06680cbd41ab00d9f92c66f72790a4ecbe6"
+    },
+    {
+      "repo": "anubhavmishra/terraform-azurerm-aks",
+      "url": "https://github.com/anubhavmishra/terraform-azurerm-aks",
+      "sha": "0c814ca7d20a4269e233b7b6ea9bb376f2d37906"
+    },
+    {
+      "repo": "isaaaac-2/Secure-Azure-App-Starter",
+      "url": "https://github.com/isaaaac-2/Secure-Azure-App-Starter",
+      "sha": "85514f205b1de95a659887d35a2d56aca6aa047b"
+    },
+    {
+      "repo": "learnk8s/terraform-aks",
+      "url": "https://github.com/learnk8s/terraform-aks",
+      "sha": "822b87105eb1de5786f877c8d8bfbd94fc33f587"
+    },
+    {
+      "repo": "farazahmedy/terraform-azure-reusable-modules",
+      "url": "https://github.com/farazahmedy/terraform-azure-reusable-modules",
+      "sha": "a30e422f5f72ccce4b3ac64faf184d6d1a3a725a"
+    },
+    {
+      "repo": "hajowieland/terraform-kubernetes-multi-cloud",
+      "url": "https://github.com/hajowieland/terraform-kubernetes-multi-cloud",
+      "sha": "d678f2178023a01362671a5772025bfb8c638ded"
+    },
+    {
+      "repo": "squareops/terraform-kubernetes-argocd",
+      "url": "https://github.com/squareops/terraform-kubernetes-argocd",
+      "sha": "b3f62a2e6439be9f4a865ff8fd9555e6baf23d4d"
+    },
+    {
+      "repo": "epomatti/azure-sql-security",
+      "url": "https://github.com/epomatti/azure-sql-security",
+      "sha": "4e1d69bf4fc83769166fb95502285ac8f0cffc6b"
+    },
+    {
+      "repo": "Caesarsage/terraform-azure",
+      "url": "https://github.com/Caesarsage/terraform-azure",
+      "sha": "5551b6bc18f068ef26b9d5c1a3b23406deae4846"
+    },
+    {
+      "repo": "sassoftware/viya4-iac-azure",
+      "url": "https://github.com/sassoftware/viya4-iac-azure",
+      "sha": "cec852c54fb8fbe2b345274b2e14883ea5355073"
+    },
+    {
+      "repo": "sanjiivsingh/terraform-azure-foundation",
+      "url": "https://github.com/sanjiivsingh/terraform-azure-foundation",
+      "sha": "98ca26621291cde98717467de6c5a8d6d123b552"
+    },
+    {
+      "repo": "lawrencegripper/azure-aks-terraform",
+      "url": "https://github.com/lawrencegripper/azure-aks-terraform",
+      "sha": "3cb9a4ae3a6901208fc7ea035e990dfe821f53b3"
+    }
+  ]
+}
