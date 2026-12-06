@@ -2128,7 +2128,7 @@ class GateTestRunner extends EventEmitter {
 
     return {
       rootCause,
-      gateStatus,
+      suite: this.options.suite || null, gateStatus,
       ...(licenseNotChecked.length ? { licenseNotChecked } : {}),
       ...(licensedNotRun.length ? { licensedNotRun } : {}),
       // KI #107: the pre-override verdict and whether admin softening was
