@@ -8,6 +8,7 @@
  */
 
 const crypto = require('crypto');
+const { isBlockingFinding } = require('./confidence');
 
 const MAX_BB_ANNOTATIONS = 1000;
 const DEFAULT_BB_ANNOTATIONS = 100;
@@ -233,10 +234,71 @@ function formatPreCommitHookVerdict(scanSummary, options = {}) {
   };
 }
 
+function fromRunnerSummary(summary, options = {}) {
+  if (!summary || typeof summary !== 'object' || Array.isArray(summary)) return null;
+  const opts = options && typeof options === 'object' ? options : {};
+  const reportUrl = opts.reportUrl !== undefined ? opts.reportUrl : summary.reportUrl;
+  if (!Array.isArray(summary.results)) {
+    return reportUrl !== undefined ? { ...summary, reportUrl } : summary;
+  }
+  const meta = summary.summary && typeof summary.summary === 'object' ? summary.summary : summary;
+  const threshold = meta.confidenceThreshold;
+  const modelVerdictsBlock = meta.modelVerdictsBlock === true;
+  const findings = [];
+  let notCheckedChecks = 0;
+  let unparsedChecks = 0;
+  for (const modResult of summary.results) {
+    const modName = modResult && modResult.module ? String(modResult.module) : 'gatetest';
+    for (const c of (modResult && Array.isArray(modResult.checks) ? modResult.checks : [])) {
+      if (!c || typeof c !== 'object') continue;
+      if (c.notChecked === true) { notCheckedChecks += 1; continue; }
+      if (c.unparsed === true || (!c.passed && /unparsed|parse-error|parser_unavailable/i.test(String(c.name || '')))) {
+        unparsedChecks += 1;
+      }
+      if (c.passed || c.suppressed || c.suppressReason || c.severity === 'info') continue;
+      const blocking = c.severity === 'error' && !c.overriddenBy && isBlockingFinding(c, threshold, modelVerdictsBlock);
+      const rawName = String(c.name || modName);
+      const ruleId = rawName.startsWith(`${modName}:`) ? rawName : `${modName}:${rawName}`;
+      findings.push({
+        ruleId,
+        severity: blocking ? 'high' : (c.severity === 'warning' ? 'medium' : 'low'),
+        file: c.file || c.filePath || '',
+        line: c.line || 1,
+        message: c.message || c.suggestion || rawName,
+        blocking,
+      });
+    }
+  }
+  const blockingFromFindings = findings.filter((f) => f.blocking).length;
+  const blockingFromChecks = meta.checks && typeof meta.checks.blockingErrors === 'number' ? meta.checks.blockingErrors : 0;
+  const blockingCount = Math.max(blockingFromFindings, blockingFromChecks);
+  const warningCount = findings.filter((f) => !f.blocking).length;
+  const listLen = (v) => (Array.isArray(v) ? v.length : 0);
+  const notCheckedCount = listLen(summary.notCheckedModules) + listLen(meta.skippedNotChecked)
+    + listLen(meta.notChecked) + notCheckedChecks
+    + (meta.nothingChecked === true || Boolean(meta.interrupted) || meta.budgetLimited === true ? 1 : 0);
+  const explicitUnparsed = Array.isArray(meta.unparsedFiles)
+    ? meta.unparsedFiles.length
+    : (typeof meta.unparsedFiles === 'number' && Number.isFinite(meta.unparsedFiles) ? meta.unparsedFiles : 0);
+  const unparsedFiles = explicitUnparsed + unparsedChecks;
+  const rawGate = String(summary.gateStatus || (summary.gatetest && summary.gatetest.gateStatus) || '').trim().toUpperCase();
+  const gateStatus = rawGate === 'PARTIAL' ? 'NOT CHECKED' : rawGate;
+  return {
+    gateStatus,
+    blockingCount,
+    warningCount,
+    notCheckedCount,
+    unparsedFiles,
+    findings,
+    ...(reportUrl ? { reportUrl } : {}),
+  };
+}
+
 module.exports = {
   formatBitbucketCodeInsights,
   formatAzureDevOpsPrStatus,
   formatPreCommitHookVerdict,
+  fromRunnerSummary,
   normalizeScanSummary,
   redactSecrets,
 };

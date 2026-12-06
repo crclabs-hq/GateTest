@@ -136,6 +136,8 @@ const REPORT_FILE_NAMES = Object.freeze({
   sarif: 'gatetest-results.sarif',
   gitlabCodeQuality: 'gl-code-quality-report.json',
   gitlabSast: 'gl-sast-report.json',
+  bitbucketCodeInsights: 'bb-code-insights-report.json',
+  azureDevOpsPrStatus: 'ado-pr-status.json',
   latestJson: 'gatetest-report-latest.json',
   latestHtml: 'gatetest-report-latest.html',
 });

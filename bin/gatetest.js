@@ -607,17 +607,17 @@ async function main() {
   const rawArgs = process.argv.slice(2);
   const first = rawArgs[0];
   const { ACTION_STEPS, isActionStep, runActionStep } = require('../src/core/action-steps');
-  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', ...Object.keys(ACTION_STEPS)]);
+  const KNOWN_SUBCOMMANDS = new Set(['sweep', 'replay', 'scan', 'train', 'fix', 'trace', 'blame', 'verify-report', 'usage', 'report-fp', 'baseline', 'audit', 'gitlab-mr-note', 'pre-commit', ...Object.keys(ACTION_STEPS)]);
   if (isActionStep(first)) {
-    // gatetest grade | comment-summary | ci-fix | suggestions | track-non-fixable
-    // — the Action's helper steps, defined once in src/core/action-steps.js
-    // so action.yml and the public thin action run the same entry point.
+    // gatetest grade | comment-summary | ci-fix | suggestions | track-non-fixable (src/core/action-steps.js)
     const code = await runActionStep(first, rawArgs.slice(1));
     process.exit(code);
   }
   if (first === 'gitlab-mr-note') {
-    // gatetest gitlab-mr-note: post/update the merge request note (GitLab component); never fails the job
     process.exit(await require('../src/reporters/gitlab-mr-note').main(rawArgs.slice(1)));
+  }
+  if (first === 'pre-commit') {
+    process.exit(await require('../src/hooks/pre-commit').main(rawArgs.slice(1)));
   }
   if (first === 'verify-report') {
     // gatetest verify-report <report.json> [--key <key>]

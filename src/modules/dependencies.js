@@ -29,7 +29,7 @@ const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { parseBunLock } = require('../core/lockfiles/bun-lock');
 const { checkTyposquat } = require('../core/supply-chain/typosquat');
-const { scanInstallScripts } = require('../core/supply-chain/install-scripts');
+const { scanInstallScripts, createDetonationCache } = require('../core/supply-chain/install-scripts');
 const { npmLockDrift, yarnLockDrift, pnpmLockDrift } = require('../core/supply-chain/lockfile-drift');
 const { presentButUnread } = require('../core/tree-coverage');
 const { parsePolicy, judge, lockfilePackages, manifestPackages, LOCKFILES } = require('../core/supply-chain/policy');
@@ -713,16 +713,17 @@ class DependenciesModule extends BaseModule {
   }
 
   _checkInstallScripts(projectRoot, result) {
-    const scan = scanInstallScripts(projectRoot);
+    const cache = this._detonationCache || (this._detonationCache = createDetonationCache());
+    const scan = scanInstallScripts(projectRoot, { cache });
     if (scan.notChecked) {
       result.addCheck('dependencies:install-script:not-checked', true, { severity: 'info', message: `install-script check: not checked (${scan.notChecked})` });
       return;
     }
     for (const f of scan.findings) {
+      const details = [`${f.hook}: ${f.command}`, ...(f.stage0Signals ? [`stage0 (${f.stage0Verdict}, score ${f.stage0Score}): ${f.stage0Signals.join(', ')}`] : [])];
       result.addCheck(`dependencies:install-script:${f.name}`, false, {
-        severity: 'warning', file: `${f.dir}/package.json`,
+        severity: 'warning', file: `${f.dir}/package.json`, details,
         message: `${f.name}@${f.version} runs a "${f.hook}" script that ${f.reasons.join('; ')} - the shape of install-time malware`,
-        details: [`${f.hook}: ${f.command}`],
         suggestion: `Read what ${f.name} runs at install time. If it is not expected, remove it and rotate secrets present on any machine that installed it; otherwise install with --ignore-scripts.`,
       });
     }
@@ -730,10 +731,8 @@ class DependenciesModule extends BaseModule {
       const sample = scan.unparsed.slice(0, 3).map((u) => `${u.name}:${u.file} (${u.reason})`).join('; ');
       result.addCheck('dependencies:install-script:not-checked', true, { severity: 'info', notChecked: true, message: `install-script check: ${scan.unparsed.length} hook script(s) not checked (${sample})` });
     }
-    result.addCheck('dependencies:install-script:checked', true, {
-      severity: 'info',
-      message: `install-script check: ${scan.checked} installed package(s) inspected, ${scan.findings.length} flagged`,
-    });
+    const s0 = scan.stage0 ? `, stage0 ${scan.stage0.analyzed} analyzed` : '';
+    result.addCheck('dependencies:install-script:checked', true, { severity: 'info', stage0: scan.stage0 || null, message: `install-script check: ${scan.checked} installed package(s) inspected, ${scan.findings.length} flagged${s0}` });
   }
 
   _checkLockfile(manifest, projectRoot, result) {
