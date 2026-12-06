@@ -21,6 +21,7 @@ const { ENGINE_REASONS } = require("./scan-memory-budget") as { ENGINE_REASONS: 
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
 import { changedLines, lineInChange, renameSources } from "./changed-lines";
 import { planDiffScope, baseForMergeHead, mergedInParent, BASE_SOURCES } from "./diff-scope";
+import { resolveHostedPrCompare, applyHostedPrCompare } from "./pr-diff-scope-host";
 import { HOSTED_SCAN_BUDGET_MS, HOSTED_LOAD_ALLOWANCE_MS } from "./scan-queue-store";
 import { hostedEngineBudget, getHostedScanBudgetMs, normalizeExecutorTier } from "./hosted-budget";
 import { readBlob } from "./gluecron-client";
@@ -523,6 +524,7 @@ export async function runScan(
   // not the branch's previous tip (diff-scope.js baseForMergeHead). Narrowing must be PROVEN: the base
   // must be the push's previous tip (baseSource), the head must have exactly the two parents, and the
   // merged-in parent must be on the default branch (tip or ancestor). Anything unknown keeps the base.
+  const origBaseRef = baseRef;
   let parentsUnknown = false;
   const ds = opts.diffScope;
   const rb = opts.rebase;
@@ -536,6 +538,9 @@ export async function runScan(
       baseRef = baseForMergeHead({ base: baseRef, baseSource: rb.baseSource, parents: read.parents, otherParentOnTarget: proof !== null && "onTarget" in proof && proof.onTarget === true }).base;
     }
   }
+  const prResolved = await resolveHostedPrCompare({ owner, repo, ref, baseRef, origBaseRef, baseSource: rb?.baseSource, defaultBranch: rb?.defaultBranch, token, host, credential: opts.credential, eligible: ds?.eligible === true && engineTier && !opts.modules });
+  baseRef = prResolved.baseRef;
+  let prScopeMeta = prResolved.prScopeMeta;
 
   // Whole repo in one archive read (credentialed → anonymous → per-blob API).
   // The 50-file sample this used to take meant a paid Full scan of a
@@ -592,18 +597,9 @@ export async function runScan(
     console.warn(`[scan-executor] ${owner}/${repo}: ${loaded.warning}`);
   }
 
-  // "Is this finding in code THIS change touched?" — the loudest complaint
-  // about quality gates is failing on old code counted as new. When the
-  // event carried a base commit, load its tree too (one more archive read)
-  // and diff by content. Attribution is LINE-level (changed-lines.js): a
-  // finding is `inDiff` when it sits on a line the change inserted or
-  // modified, `inChangedFile` when the file moved at all. File-level alone
-  // was the same complaint one level down — touch one line of a 900-line
-  // file and every old finding in it read as new (2026-09-05).
-  // gate-verdict.js enforces on `inDiff` in strict/admin mode: a blocking
-  // finding on a line this change did not touch is reported, not enforced.
-  // With no base (first push, force-push, unreadable base) the whole repo
-  // is enforced and the verdict says so.
+  // Line-level attribution (changed-lines.js): when a base commit is known, diff its tree against head so
+  // `inDiff` marks inserted/modified lines and `inChangedFile` marks touched files (strict/admin mode enforces
+  // on `inDiff`; with no base the whole repo is enforced). Base load is skipped if head lost files or deadline passed.
   let changedFiles: Map<string, ReturnType<typeof changedLines>> | null = null;
   let changedAllRead: boolean | null = null;
   let changedUnread: { count: number | null; paths: string[]; byReason?: Record<string, number> } | undefined;
@@ -738,10 +734,14 @@ export async function runScan(
       // Every base text that matters is in `baseByPath` now; the base snapshot's on-disk copy goes with it.
       if (baseLoaded.dispose) baseLoaded.dispose();
       baseLoaded = null;
-      const changedAll = new Map<string, ReturnType<typeof changedLines>>();
+      let changedAll = new Map<string, ReturnType<typeof changedLines>>();
       for (const f of readable) {
         if (!sameAsHead.has(f.path)) changedAll.set(f.path, changedLines(baseByPath.get(f.path), f.content));
       }
+      const prApplied = applyHostedPrCompare({ prCompare: prResolved.prCompare, changedAll, readable, headTreePaths: files, deletedFiles, unreadableChanged, headSha: ref, baseSha: baseRef });
+      if (prApplied.prScopeMeta) prScopeMeta = prApplied.prScopeMeta;
+      changedAll = prApplied.changedAll;
+      deletedFiles = prApplied.deletedFiles;
       // The cap is applied now: manifests, then the changed paths, then the rest.
       const capped = capChangedFirst(readable, new Set(changedAll.keys()), ENGINE_MAX_FILES);
       fileContents = capped.kept;
@@ -750,15 +750,9 @@ export async function runScan(
         const c = changedAll.get(f.path);
         if (c !== undefined) changedFiles.set(f.path, c);
       }
-      // Three answers. false: a changed path we found did not fit the cap (known, and named).
-      // null: the head read was cut at the wide cap and nothing found was dropped, so whether a
-      // changed file sits beyond the wide read is unknowable from content alone; "not read" would be a
-      // claim we cannot back, and on a repository over WIDE_MAX_FILES it fired on every PR (2026-11-20,
-      // PR 9482's own gate). true: the whole tree fitted and every changed path was read. The real
-      // answer for the null case needs the change's path list from the git host (KI 178).
-      // With digests on both sides the changed set is complete, so the count is exact and a cut head read
-      // no longer makes the answer unknown.
-      const setComplete = byDigest || (!headCutAtWideCap && !headEndMissing && !baseEndMissing);
+      // Three answers: false (a changed path did not fit or was unreadable), null (head cut at wide cap with
+      // no digests or compare list), true (complete changed set via digests, compare API, or uncapped trees).
+      const setComplete = byDigest || (prApplied.prScopeApplied && !headEndMissing) || (!headCutAtWideCap && !headEndMissing && !baseEndMissing);
       if (baseUnreadPaths.length > 0) baseUnread = { count: baseUnreadPaths.length, paths: [...baseUnreadPaths].sort().slice(0, 20) };
       const unreadCount = capped.changedBeyondCap + unreadableChanged.length;
       if (unreadCount > 0) changedAllRead = false;
@@ -857,6 +851,7 @@ export async function runScan(
       engineMeta.diffScopePlan = diffPlan.scope === "diff"
         ? { scope: "diff", changed: diffPlan.changed.length, ...(diffPlan.treeCapped ? { treeCapped: true } : {}), ...(diffPlan.oversized ? { oversized: true } : {}) }
         : { scope: "full", reason: diffPlan.reason };
+      if (prScopeMeta) engineMeta.prDiffScope = prScopeMeta;
     }
   }
   // Which rule decided the row was eligible (pull-request, the real default branch, or the name list).

@@ -224,7 +224,97 @@ function filterFindingsToPrScope(findings, scope) {
   return { inScope, outOfScope, scopeStatus: 'scoped' };
 }
 
+const COMPARE_API_FILE_CAP = 300;
+const HEX_SHA_RE = /^[0-9a-f]{40}$/i;
+
+function extractCompareMergeBaseSha(raw) {
+  const candidates = [raw && raw.mergeBaseSha, raw && raw.merge_base_sha, raw && raw.merge_base_commit && raw.merge_base_commit.sha, raw && raw.mergeBaseCommit && raw.mergeBaseCommit.sha];
+  for (const c of candidates) if (typeof c === 'string' && HEX_SHA_RE.test(c.trim())) return c.trim().toLowerCase();
+  return null;
+}
+
+function parseCompareApiResponse(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, reason: 'compare API returned a non-object payload' };
+  if (raw.truncated === true) return { ok: false, reason: 'compare API marked file list truncated' };
+  if (!Array.isArray(raw.files)) return { ok: false, reason: 'compare API response missing files array' };
+  if (raw.files.length >= COMPARE_API_FILE_CAP && raw.complete !== true) {
+    return { ok: false, reason: `compare API file list reached ${COMPARE_API_FILE_CAP}-file truncation limit` };
+  }
+  const compareApiFiles = [];
+  const deletedFiles = [];
+  for (const entry of raw.files) {
+    if (typeof entry === 'string') {
+      const p = normalizeRepoPath(entry);
+      if (!p) return { ok: false, reason: 'compare API returned an empty file path' };
+      compareApiFiles.push({ filename: p });
+      continue;
+    }
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return { ok: false, reason: 'compare API returned a malformed file entry' };
+    const p = normalizeRepoPath(typeof entry.filename === 'string' ? entry.filename : (typeof entry.path === 'string' ? entry.path : ''));
+    if (!p) return { ok: false, reason: 'compare API returned a file entry without a valid filename' };
+    const st = typeof entry.status === 'string' ? entry.status.toLowerCase() : '';
+    if (st === 'removed' || st === 'deleted') { deletedFiles.push(p); continue; }
+    if (st === 'renamed') {
+      const prev = normalizeRepoPath(entry.previous_filename || entry.previousFilename || '');
+      if (prev && prev !== p) deletedFiles.push(prev);
+    }
+    const item = { filename: p };
+    if (typeof entry.patch === 'string' && entry.patch) item.patch = entry.patch;
+    if (Array.isArray(entry.addedLines)) item.addedLines = entry.addedLines;
+    compareApiFiles.push(item);
+  }
+  return { ok: true, compareApiFiles, deletedFiles: normalizeFileList(deletedFiles), mergeBaseSha: extractCompareMergeBaseSha(raw), status: typeof raw.status === 'string' ? raw.status : null };
+}
+
+function selectCompareBase({ baseRef, origBaseRef, baseSource, defaultBranch } = {}) {
+  if (baseSource === 'push-before' && baseRef === origBaseRef && typeof defaultBranch === 'string' && isSafeRevision(defaultBranch)) return defaultBranch;
+  return typeof baseRef === 'string' && isSafeRevision(baseRef) ? baseRef : null;
+}
+
+function applyComparePrDiffScope({
+  compareApiFiles, compareDeletedFiles = [], twoDotChanged, readable = [], headTreePaths = [], unreadableChanged = [],
+  headSha = null, baseSha = null, mergeBaseSha = null, reason,
+} = {}) {
+  const twoDotList = twoDotChanged instanceof Map ? [...twoDotChanged.keys()] : [];
+  const prScope = resolvePrDiffScope({ compareApiFiles, twoDotDiffFiles: twoDotList, headSha, baseSha, mergeBaseSha, reason });
+  if (prScope.status !== 'scoped') return { applied: false, prScope };
+
+  const readableByPath = new Map();
+  for (const f of readable) if (f && typeof f.path === 'string') readableByPath.set(normalizeRepoPath(f.path), f);
+  const headTreeSet = new Set(headTreePaths.map(normalizeRepoPath).filter(Boolean));
+  const twoDotByNorm = new Map();
+  if (twoDotChanged instanceof Map) for (const [k, v] of twoDotChanged.entries()) twoDotByNorm.set(normalizeRepoPath(k), v);
+  const exactMergeBase = Boolean(mergeBaseSha && baseSha && mergeBaseSha.toLowerCase() === baseSha.toLowerCase());
+  const scopedSet = new Set(prScope.files);
+
+  const changedAll = new Map();
+  const scopedDeleted = new Set(normalizeFileList(Array.isArray(compareDeletedFiles) ? compareDeletedFiles : []));
+  const scopedUnreadable = new Set((Array.isArray(unreadableChanged) ? unreadableChanged : []).map(normalizeRepoPath).filter((p) => p && scopedSet.has(p)));
+
+  for (const p of prScope.files) {
+    if (!headTreeSet.has(p)) { scopedDeleted.add(p); continue; }
+    const headEntry = readableByPath.get(p);
+    if (!headEntry) { scopedUnreadable.add(p); continue; }
+    const patchLines = prScope.addedLinesByFile[p];
+    const hasTwoDot = twoDotByNorm.has(p);
+    const lineSet = (exactMergeBase && hasTwoDot) ? twoDotByNorm.get(p)
+      : (Array.isArray(patchLines) && patchLines.length > 0) ? new Set(patchLines)
+        : hasTwoDot ? twoDotByNorm.get(p) : 'all';
+    changedAll.set(headEntry.path, lineSet);
+  }
+  return { applied: true, prScope, changedAll, deletedFiles: [...scopedDeleted].sort(), unreadableChanged: [...scopedUnreadable].sort() };
+}
+
+function summarizePrDiffScope(prScope) {
+  if (!prScope || typeof prScope !== 'object') return null;
+  if (prScope.status === 'scoped') {
+    return { status: prScope.status, source: prScope.source, excludedMainFiles: Array.isArray(prScope.excludedMainFiles) ? prScope.excludedMainFiles.length : 0, mergeBaseSha: prScope.mergeBaseSha || null };
+  }
+  return { status: prScope.status || 'not_checked', source: prScope.source || 'unavailable', reason: prScope.reason || 'compare metadata unavailable' };
+}
+
 module.exports = {
   resolvePrDiffScope, resolvePrDiffFromGit, filterFindingsToPrScope,
   parsePatchAddedLines, normalizeRepoPath,
+  COMPARE_API_FILE_CAP, parseCompareApiResponse, selectCompareBase, applyComparePrDiffScope, summarizePrDiffScope,
 };
