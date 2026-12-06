@@ -95,8 +95,8 @@ describe('GT-F.70 (D-AI): self-contained competitive benchmark without SonarQube
     assert.match(doc, /D-AI/);
   });
 
-  it('docs/ROADMAP.md KI #46 records that the SonarQube Docker/WSL2 leg is dropped', () => {
-    const row = read('docs/ROADMAP.md').split('\n').find((l) => l.startsWith('| 46 |'));
+  it('archived KI #46 records that the SonarQube Docker/WSL2 leg is dropped', () => {
+    const row = read('docs/HISTORY-2026-12-06-resolved-kis.md').split('\n').find((l) => l.startsWith('| 46 |'));
     assert.ok(row, 'KI #46 row should exist');
     assert.match(row, /dropped/i);
     assert.match(row, /D-AI/);
@@ -119,8 +119,8 @@ describe('GT-F.70 (D-AI): self-contained competitive benchmark without SonarQube
 });
 
 describe('GT-F.47 (D-AA): shipped /api/mcp truth and deferred mcp.gatetest subdomain', () => {
-  it('docs/ROADMAP.md KI #45 describes https://gatetest.io/api/mcp as production truth and defers mcp.gatetest', () => {
-    const row = read('docs/ROADMAP.md').split('\n').find((l) => l.startsWith('| 45 |'));
+  it('archived KI #45 describes https://gatetest.io/api/mcp as production truth and defers mcp.gatetest', () => {
+    const row = read('docs/HISTORY-2026-12-06-resolved-kis.md').split('\n').find((l) => l.startsWith('| 45 |'));
     assert.ok(row, 'KI #45 row should exist');
     assert.deepEqual(checkMcpEndpointTruth(row), []);
     assert.match(row, /\*\*Plan: GT-F\.47\.\*\*/);

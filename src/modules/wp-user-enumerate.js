@@ -32,7 +32,7 @@ const { failureDetails } = require('../core/diagnostic');
 const { guardedFetch } = require('../core/guarded-fetch');
 const { readBoundedText } = require('../core/bounded-body');
 const crypto = require('crypto');
-const { blockedReason, addNotChecked } = require('./wp-probe-judge');
+const { blockedReason, addNotChecked, refusedReason } = require('./wp-probe-judge');
 
 /** Is `body` (for /author/<slug>/) the same page as the control, once each page's own slug is removed? */
 function sameModuloSlug(body, slug, baseline) {
@@ -83,6 +83,8 @@ class WpUserEnumerateModule extends BaseModule {
     const baseRes = await this._try(st, `/author/${slug0}/`, {}, 'baseline-probe-error');
     const baseline = baseRes && baseRes.status >= 200 && baseRes.status < 300
       ? { body: String(baseRes.body || ''), slug: slug0 } : null;
+    // A site that refuses that impossible address refuses everything: "nothing leaked" is then not a verdict.
+    st.refused = baseRes ? refusedReason(baseRes) : null;
 
     const author = await this._authorRedirect(st);
     await this._restApi(st);
@@ -152,10 +154,13 @@ class WpUserEnumerateModule extends BaseModule {
   /** Vector 2: /wp-json/wp/v2/users REST API. */
   async _restApi(st) {
     const res = await this._try(st, '/wp-json/wp/v2/users', {}, 'rest-probe-error');
-    if (!res || res.status < 200 || res.status >= 300 || typeof res.body !== 'string') return;
+    if (!res || typeof res.body !== 'string') return;
     let users = null;
     try { users = JSON.parse(res.body); } catch { /* error-ok — not JSON (a catch-all HTML page lands here) */ }
-    if (!Array.isArray(users) || users.length === 0) return;
+    if (users && /^rest_/.test(String(users.code))) {
+      st.result.addCheck('wp-user-enum:rest-answered', true, { severity: 'info', wordpressProof: true, message: 'The WordPress REST API answered and refused the user list.' });
+    }
+    if (res.status < 200 || res.status >= 300 || !Array.isArray(users) || users.length === 0) return;
     const slugs = users.map((u) => (u && (u.slug || u.name))).filter((s) => typeof s === 'string').slice(0, 10);
     st.result.addCheck('wp-user-enum:rest-api', false, {
       severity: 'error',
@@ -204,6 +209,8 @@ class WpUserEnumerateModule extends BaseModule {
     } else if (st.errors >= st.total) {
       addNotChecked(st.result, 'wp-user-enum:summary', `wpUserEnumerate: NOT CHECKED — all ${st.total} probes failed to complete. `
         + 'This is not a clean result; the site could not be reached or blocked the scanner.');
+    } else if (st.refused) {
+      addNotChecked(st.result, 'wp-user-enum:summary', `wpUserEnumerate: NOT CHECKED — ${st.refused}. This is not a clean result.`);
     } else if (st.errors > 0) {
       st.result.addCheck('wp-user-enum:summary', true, { severity: 'info', evidence: true,
         message: `wpUserEnumerate: no username leaks found in the ${st.total - st.errors} of `
@@ -246,6 +253,7 @@ class WpUserEnumerateModule extends BaseModule {
       return {
         status: res.status,
         location: res.headers.get('location') || null,
+        mitigated: res.headers.get('cf-mitigated') || '',
         body,
       };
     } finally {

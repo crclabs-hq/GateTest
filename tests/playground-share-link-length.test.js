@@ -45,6 +45,9 @@ const legacyToken = (result) => {
   return `${body}.${b64(crypto.createHmac('sha256', key).update(body).digest())}`;
 };
 
+/** Guarantee a tampered base64url MAC differs from the valid MAC even when the valid MAC ends in 'AA'. */
+const tamperMac = (mac) => `${mac.slice(0, -2)}${mac.endsWith('AA') ? 'BB' : 'AA'}`;
+
 describe('share link length', () => {
   it('a small and a large result both fit the budget, and the whole URL stays under 2,000 characters', () => {
     for (const r of [bigResult({ nModules: 12, nFindings: 4, total: 4 }), bigResult(), bigResult({ nModules: 60, nFindings: 8, total: 900, msgLen: 220 })]) {
@@ -82,8 +85,28 @@ describe('share link verification is unchanged', () => {
     const t = signShare(bigResult(), key);
     const [body, mac] = t.split('.');
     const flipped = body.slice(0, 20) + (body[20] === 'A' ? 'B' : 'A') + body.slice(21);
+    const tamperedMac = tamperMac(mac);
+    assert.notEqual(tamperedMac, mac);
     assert.equal(verifyShare(`${flipped}.${mac}`, { key, now }).error, 'invalid');
-    assert.equal(verifyShare(`${body}.${mac.slice(0, -2)}AA`, { key, now }).error, 'invalid');
+    assert.equal(verifyShare(`${body}.${tamperedMac}`, { key, now }).error, 'invalid');
+  });
+  it('control: tampering a valid token whose HMAC genuinely ends in AA still rejects', () => {
+    const payload = { grade: 'A', scannedAt, topFindings: [{ message: 'x' }], totalIssues: 1 };
+    const [sampleBody] = signShare(payload, Buffer.alloc(32)).split('.');
+    let aaKey = null;
+    for (let i = 0; i < 20000; i += 1) {
+      const candidate = crypto.createHash('sha256').update(`aa-suffix-${i}`).digest();
+      const candidateMac = crypto.createHmac('sha256', candidate).update(sampleBody).digest('base64url');
+      if (candidateMac.endsWith('AA')) { aaKey = candidate; break; }
+    }
+    assert.ok(aaKey, 'expected to derive a deterministic key whose HMAC ends in AA');
+    const validToken = signShare(payload, aaKey);
+    const [body, mac] = validToken.split('.');
+    assert.ok(mac.endsWith('AA'), `expected MAC ending in AA, got ${mac}`);
+    assert.ok(verifyShare(validToken, { key: aaKey, now }).result, 'valid AA-ending token must verify');
+    const tamperedMac = tamperMac(mac);
+    assert.notEqual(tamperedMac, mac);
+    assert.equal(verifyShare(`${body}.${tamperedMac}`, { key: aaKey, now }).error, 'invalid');
   });
   it('a correctly signed body that is not a compressed result is invalid, not a crash', () => {
     const b64 = (b) => Buffer.from(b).toString('base64url');

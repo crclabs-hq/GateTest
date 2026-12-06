@@ -22,6 +22,12 @@
  */
 
 const { PR_COMMENT_MARKER, STATE_MARKS, upsertPrComment } = require('../../lib/pr-comment');
+const {
+  hasIssueEndpoint,
+  getIssueViaBridge,
+  createIssueViaBridge,
+  addIssueCommentViaBridge,
+} = require('./host-bridge-issues');
 
 const CANONICAL_COMMIT_STATES = ['pending', 'success', 'failure', 'error'];
 
@@ -125,6 +131,23 @@ class HostBridge {
    */
   async commentAuthorLogin() {
     return null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Issues
+  // ---------------------------------------------------------------------------
+
+  async getIssue(owner, repo, issueNumber) {
+    if (hasIssueEndpoint(this.hostName)) return getIssueViaBridge(this, owner, repo, issueNumber);
+    throw new NotImplemented('getIssue', this.hostName);
+  }
+  async createIssue(owner, repo, options) {
+    if (hasIssueEndpoint(this.hostName)) return createIssueViaBridge(this, owner, repo, options);
+    throw new NotImplemented('createIssue', this.hostName);
+  }
+  async addIssueComment(owner, repo, issueNumber, body) {
+    if (hasIssueEndpoint(this.hostName)) return addIssueCommentViaBridge(this, owner, repo, issueNumber, body);
+    throw new NotImplemented('addIssueComment', this.hostName);
   }
 
   // ---------------------------------------------------------------------------
