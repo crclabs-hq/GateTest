@@ -1,8 +1,4 @@
-/**
- * Secrets Module - Scans for hardcoded secrets, API keys, tokens, and passwords.
- * Zero tolerance for secrets in source code or git history.
- */
-
+/** Secrets Module — scans source code, dotenv templates, and git history for hardcoded credentials. */
 const BaseModule = require('./base-module');
 const { honoured } = require('../core/inline-markers');
 const { findRepoRoot, isOwnGateTestRepo } = require('../core/repo-root');
@@ -16,6 +12,7 @@ const { checkHistory } = require('../core/secret-history');
 const { ParseIndex } = require('../core/parse-index');
 const { isRealLookingValue, pemKeyMaterialFollows, matchIsLiveCredential } = require('../core/synthetic-value');
 const { findAstReconstructedSecrets, findIdentifierShapeCandidates, matchVendorPattern, extractQuotedSlot, quotedLiteralContinues } = require('../core/ast-secrets');
+const { checkEnvTemplates } = require('./secrets-env-template');
 
 /**
  * Values that ANNOUNCE they are not credentials.
@@ -1781,8 +1778,9 @@ class SecretsModule extends BaseModule {
       }
     }
 
-    // Check for .env files committed to git
+    // Check for .env files committed to git and live credentials in dotenv templates
     this._checkEnvFiles(projectRoot, result);
+    totalSecrets += checkEnvTemplates(this, projectRoot, result, { inFixtureDir: (d) => FIXTURE_PATH_RE.test(d), repoRelative });
 
     // Check .gitignore for secret file patterns
     this._checkGitignore(projectRoot, result, vouched);

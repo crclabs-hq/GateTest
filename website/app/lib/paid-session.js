@@ -19,6 +19,7 @@
 
 const { parseRepo } = require('./repo-ownership');
 const { withScheme } = require('./repo-url');
+const { normalizeFixTier } = require('./fix-tier-allowlist');
 
 /** Which tiers grant which capability. The tier ids are the checkout tier table's (checkout-tiers.ts). */
 const CAPABILITY_TIERS = Object.freeze({
@@ -73,9 +74,10 @@ function decidePaidSession({ capability, session, target }) {
   if (!allowed) return refuse('unknown_capability');
   const s = session && typeof session === 'object' ? session : {};
   if (s.paid !== true) return refuse('not_paid');
-  const tier = typeof s.tier === 'string' ? s.tier : '';
-  if (!tier) return refuse('metadata_missing');
-  if (!allowed.includes(tier)) return refuse('tier_not_entitled');
+  const rawTier = typeof s.tier === 'string' ? s.tier.trim() : '';
+  if (!rawTier) return refuse('metadata_missing');
+  const tier = capability === 'fix' ? normalizeFixTier(rawTier) : rawTier;
+  if (!tier || !allowed.includes(tier)) return refuse('tier_not_entitled');
   const t = target && typeof target === 'object' ? target : {};
 
   if (capability === 'full_report_web' || capability === 'full_report_wp') {

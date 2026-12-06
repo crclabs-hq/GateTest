@@ -23,7 +23,12 @@ const { matchBackward } = require('./js-functions');
 function writesRootAtEvaluation(raw, rel, { guardOnly = false } = {}) {
   const masked = maskSource(raw, rel);
   const oracle = createLifetimeOracle(masked, raw);
-  const ROOT_WRITE = /\bdocument\s*\.\s*documentElement\s*\.\s*(?:(?:dataset|style)\s*(?:\.\s*[\w$]+|\[[^\]]*\])\s*=(?!=)|className\s*=(?!=)|classList\s*\.\s*(?:add|remove|toggle|replace)\s*\(|setAttribute\s*\(|style\s*\.\s*setProperty\s*\()/g;
+  const rootAliases = [];
+  for (const am of masked.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*document\s*\.\s*documentElement\b/g)) {
+    rootAliases.push(am[1].replace(/\$/g, '\\$'));
+  }
+  const rootTarget = rootAliases.length ? `(?:document\\s*\\.\\s*documentElement|${rootAliases.join('|')})` : 'document\\s*\\.\\s*documentElement';
+  const ROOT_WRITE = new RegExp(`\\b${rootTarget}\\s*\\.\\s*(?:(?:dataset|style)\\s*(?:\\.\\s*[\\w$]+|\\[[^\\]]*\\])\\s*=(?!=)|className\\s*=(?!=)|classList\\s*\\.\\s*(?:add|remove|toggle|replace)\\s*\\(|setAttribute\\s*\\(|style\\s*\\.\\s*setProperty\\s*\\()`, 'g');
   const rootWrites = [];
   let m;
   while ((m = ROOT_WRITE.exec(masked)) !== null) rootWrites.push({ start: m.index, end: m.index + m[0].length });
@@ -82,6 +87,12 @@ function writesRootAtEvaluation(raw, rel, { guardOnly = false } = {}) {
   }
   const inRootWrite = (at) => rootWrites.some((w) => at >= w.start && at < w.end);
   const CONTROL = new Set(['if', 'switch', 'catch', 'return', 'typeof', 'function']);
+  const extAliases = ['chrome', 'browser'];
+  for (const em of masked.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:(?:window|globalThis|self)\s*\.\s*)?(?:chrome|browser)\b/g)) {
+    extAliases.push(em[1].replace(/\$/g, '\\$'));
+  }
+  const EXT_STORAGE_GET = new RegExp(`\\b(?:${extAliases.join('|')})\\s*\\??\\.\\s*storage\\s*\\??\\.\\s*(?:local|sync)\\s*\\??\\.\\s*$`);
+  const EXT_STORAGE_LISTENER = new RegExp(`\\b(?:${extAliases.join('|')})\\s*\\??\\.\\s*storage\\s*\\??\\.\\s*onChanged\\s*\\??\\.\\s*$`);
   // Platform lookups a guard may make — the real globals only, never a
   // same-file function or an arbitrary object with a method of that name.
   const isPlatformCall = (c) => {
@@ -90,6 +101,11 @@ function writesRootAtEvaluation(raw, rel, { guardOnly = false } = {}) {
     if (/^(?:getItem|setItem|removeItem)$/.test(c.name)) return c.qualifier === 'localStorage' || c.qualifier === 'sessionStorage';
     if (c.qualifier === 'console') return /^(?:log|info|warn|error|debug)$/.test(c.name);
     if (c.qualifier === 'JSON') return c.name === 'parse' || c.name === 'stringify';
+    if (c.name === 'Boolean') return !fnsByName.has('Boolean') && c.qualifier == null;
+    if (c.qualifier === 'Object') return c.name === 'freeze';
+    const prev = masked.slice(Math.max(0, c.at - 60), c.at);
+    if (c.name === 'get' && EXT_STORAGE_GET.test(prev)) return true;
+    if (c.name === 'addListener' && EXT_STORAGE_LISTENER.test(prev)) return true;
     return false;
   };
   const targetsOf = (c) => (fnsByName.get(c.name) || [])
@@ -125,9 +141,9 @@ function writesRootAtEvaluation(raw, rel, { guardOnly = false } = {}) {
     }
     indirect.push(m.index);
   }
-  // A function handed to addEventListener runs later, not while the
-  // script is evaluated (theme.js's load handler wiring the toggle).
-  const isHandler = (fn) => /addEventListener\s*\(\s*[^,()]*,\s*(?:async\s*)?$/.test(masked.slice(Math.max(0, fn.head - 120), fn.head));
+  // A function handed to addEventListener or extension storage.get/onChanged runs later, not while the
+  // script is evaluated (theme.js's load handler wiring the toggle, or async storage hydration).
+  const isHandler = (fn) => /(?:addEventListener\s*\(\s*[^,()]*,|storage\s*\??\.\s*(?:local|sync)\s*\??\.\s*get\s*\(\s*[^()]*,|storage\s*\??\.\s*onChanged\s*\??\.\s*addListener\s*\()\s*(?:async\s*)?$/.test(masked.slice(Math.max(0, fn.head - 120), fn.head));
   const deferredWithin = (at, owner) => {
     for (let fn = oracle.enclosingFunction(at); fn && fn !== owner; fn = oracle.enclosingFunction(fn.head)) {
       if (isHandler(fn)) return true;
@@ -168,4 +184,19 @@ function writesRootAtEvaluation(raw, rel, { guardOnly = false } = {}) {
   return true;
 }
 
-module.exports = { writesRootAtEvaluation };
+const NON_BLOCKING_SCRIPT_RE = /(?<![-\w])(?:async|defer)(?![-\w])|\btype\s*=\s*['"]?\s*(?:module|importmap|speculationrules|application\/(?:ld\+)?json|text\/(?:template|html|x-[\w-]+))\b/i;
+const NON_RUNTIME_HTML_RE = /(?:^|\/)(?:tests?|__tests__|spec|fixtures?|benchmarks?|examples?|demos?|docs?|documentation)\/|(?:^|\/)(?:test|spec)runner[^/]*\.html$/i;
+
+/** Returns blocking `<script src=...>` tags from `<head>`, ignoring HTML comments and inline script bodies. */
+function findBlockingHeadScripts(content) {
+  const headMatch = content.match(/<head(?:\s[^>]*)?>([\s\S]*?)<\/head>/i);
+  if (!headMatch) return [];
+  const head = headMatch[1]
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<script\b(?![^>]*\bsrc\s*=)[^>]*>[\s\S]*?<\/script>/gi, '');
+  return (head.match(/<script\b[^>]*\bsrc\s*=[^>]*>/gi) || []).filter((tag) => !NON_BLOCKING_SCRIPT_RE.test(tag));
+}
+
+function isNonRuntimeHtmlPath(normPath) { return NON_RUNTIME_HTML_RE.test(normPath); }
+
+module.exports = { writesRootAtEvaluation, findBlockingHeadScripts, isNonRuntimeHtmlPath };
