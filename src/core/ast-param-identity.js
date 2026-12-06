@@ -26,8 +26,8 @@
  *      ignored is known to exist.
  */
 
-const fs = require('fs');
 const { lineOf, isFunctionNode } = require('./ast-auth-exports');
+const { safeReadTextFile } = require('./module-file-guard');
 const { maskSource } = require('./source-strip');
 
 const IDENTITY_KEY_RE = /^(?:user|account|owner|member|customer|profile)[-_]?id$|^uid$/i;
@@ -146,10 +146,9 @@ const normaliseKey = (k) => String(k).toLowerCase().replace(/[-_]/g, '');
 function collectSessionKeys(files) {
   const keys = new Set();
   for (const file of files) {
-    let raw;
-    try { raw = fs.readFileSync(file, 'utf-8'); } catch { continue; }
-    if (raw.length > 2 * 1024 * 1024 || !raw.includes('session')) continue;
-    const code = maskSource(raw, file);
+    const res = safeReadTextFile(file, 2 * 1024 * 1024);
+    if (!res.ok || !res.content.includes('session')) continue;
+    const code = maskSource(res.content, file);
     for (const m of code.matchAll(/\breq\.session\.([A-Za-z_$][\w$]*)/g)) keys.add(normaliseKey(m[1]));
     for (const m of code.matchAll(/\{([^}]*)\}\s*=\s*req\.session\b/g)) {
       for (const part of m[1].split(',')) {

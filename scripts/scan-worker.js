@@ -18,6 +18,21 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
 const lib = require(path.join(ROOT, 'website/app/lib/scan-worker-process.js'));
+const { workerWallClockMs } = require(path.join(ROOT, 'website/app/lib/hosted-budget.js'));
+
+const DEFAULT_CHILD_WALL_CLOCK_MS = workerWallClockMs('quick');
+const MAX_CHILD_WALL_CLOCK_MS = workerWallClockMs('forensic');
+
+function resolveChildWallClockMs(text) {
+  try {
+    const parsed = JSON.parse(text);
+    const requested = parsed && typeof parsed === 'object' ? Number(parsed.wallClockMs) : NaN;
+    if (Number.isFinite(requested) && requested > 0) {
+      return Math.min(MAX_CHILD_WALL_CLOCK_MS, requested);
+    }
+  } catch { /* error-ok — runChild reports the unreadable document */ }
+  return DEFAULT_CHILD_WALL_CLOCK_MS;
+}
 
 function say(line) { process.stdout.write(`[scan-worker] ${line}\n`); }
 
@@ -34,8 +49,7 @@ function readStdin(max) {
 async function childMain() {
   const { runChild, MAX_JOB_BYTES } = require(path.join(ROOT, 'website/app/lib/scan-worker-child.js'));
   const text = await readStdin(MAX_JOB_BYTES + 1);
-  let limitMs = 330_000;
-  try { limitMs = Math.min(limitMs, Number(JSON.parse(text).wallClockMs) || limitMs); } catch { /* error-ok — runChild reports the unreadable document */ }
+  const limitMs = resolveChildWallClockMs(text);
   // The unit's RuntimeMaxSec is the backstop; this is the job's own limit.
   setTimeout(() => process.exit(124), limitMs + 5000).unref();
   const answer = await runChild(text);
@@ -79,6 +93,8 @@ async function supervisorMain() {
   await closePools();
   return 0;
 }
+
+module.exports = { DEFAULT_CHILD_WALL_CLOCK_MS, MAX_CHILD_WALL_CLOCK_MS, resolveChildWallClockMs };
 
 if (require.main === module) {
   const run = process.argv[2] === '--child' ? childMain() : supervisorMain();
