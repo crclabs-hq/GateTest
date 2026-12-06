@@ -624,8 +624,8 @@ class AccessibilityModule extends BaseModule {
   }
 
   _checkImages(relPath, content, result, at) {
-    // Find <img> tags without alt attribute
-    const imgRegex = /<img\b([^>]*?)>/gi;
+    // Match <img> case-sensitively in JSX/TSX/JS/TS (<Img> is a component, #30958), case-insensitively in HTML.
+    const imgRegex = typeof relPath === 'string' && !/^[a-z]+:\/\//i.test(relPath) && /\.(?:[cm]?[jt]sx?|mdx)$/i.test(relPath) ? /<img\b([^>]*?)>/g : /<img\b([^>]*?)>/gi;
     let match;
     while ((match = imgRegex.exec(content)) !== null) {
       const attrs = match[1];
