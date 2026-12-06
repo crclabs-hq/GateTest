@@ -53,7 +53,7 @@ export const metadata = {
   // Not a working feature yet: reachable, not indexed (reversible).
   robots: { index: false, follow: true },
   alternates: { canonical: siteUrl("/testing") },
-  title: "Testing — live arena | GateTest",
+  title: "Testing — arena record | GateTest",
   description:
     "Seeded bugs in GateTest's public arena repo and the automated fixes for them, read live. Every cycle is public, including the ones where no fix has landed.",
 };
@@ -110,9 +110,9 @@ function renderArena(prs: PullRequest[], staleNotice: string | null) {
   return (
     <main>
       <PageHero
-        eyebrow="Live arena"
+        eyebrow="Arena record"
         align="center"
-        title="Watch the auto-fix loop, live."
+        title="The auto-fix arena record."
         lede={
           <>
             Bugs are injected into{" "}

@@ -22,6 +22,34 @@ function enclosingGoFunc(maskedLines, index) {
   return null;
 }
 
+const TLS_SKIP_VERIFY_RE = /\bInsecureSkipVerify\s*(?::|=)\s*true\b/;
+const CUSTOM_TLS_VERIFIER_RE = /\b(?:VerifyConnection|VerifyPeerCertificate)\s*(?::|=(?!=))(?!\s*nil\b)/;
+
+/**
+ * Go's `crypto/tls` requires `InsecureSkipVerify: true` when implementing
+ * custom certificate pinning / DANE / TOFU via `VerifyConnection` or
+ * `VerifyPeerCertificate`. Exempt only when a non-nil verifier callback is
+ * assigned in the same enclosing Go function (read on `ctx.maskedLines` so
+ * comments and strings never trigger the exemption).
+ */
+function tlsInsecureSkipVerify(ctx) {
+  if (!TLS_SKIP_VERIFY_RE.test(ctx.masked)) return false;
+  const lines = ctx.maskedLines || [ctx.masked];
+  const idx = ctx.index || 0;
+  let lo = Math.max(0, idx - 25);
+  for (let k = idx; k >= lo; k -= 1) {
+    if (/^func\s/.test(lines[k])) { lo = k; break; }
+  }
+  let hi = Math.min(lines.length - 1, idx + 25);
+  for (let k = idx + 1; k <= hi; k += 1) {
+    if (/^func\s/.test(lines[k])) { hi = k - 1; break; }
+  }
+  for (let k = lo; k <= hi; k += 1) {
+    if (CUSTOM_TLS_VERIFIER_RE.test(lines[k])) return false;
+  }
+  return true;
+}
+
 /**
  * True when the block containing `defer` unconditionally returns at the same
  * indentation level before looping (e.g., `case <-ctx.Done(): defer cancel(); return ...`
@@ -285,7 +313,7 @@ const GO_SPEC = {
     { name: 'sql-concat', detect: goSqlConcatFlow, severity: 'error',
       message: 'SQL built by string concatenation — SQL injection risk (CWE-89)',
       suggestion: 'Pass values as query arguments: db.Query("… WHERE id = $1", id).' },
-    { name: 'tls-insecure-skip-verify', pattern: /\bInsecureSkipVerify\s*(?::|=)\s*true\b/, severity: 'error',
+    { name: 'tls-insecure-skip-verify', detect: tlsInsecureSkipVerify, severity: 'error',
       message: 'TLS certificate verification disabled (InsecureSkipVerify: true) — CWE-295',
       suggestion: 'Remove it, or pin the expected certificate with RootCAs / VerifyPeerCertificate.' },
     { name: 'http-no-timeout', pattern: /\bhttp\.ListenAndServe(?:TLS)?\s*\(/, severity: 'warning',

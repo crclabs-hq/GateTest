@@ -10,7 +10,7 @@ export const metadata: Metadata = {
   alternates: { canonical: siteUrl("/badge") },
   title: "README Badge — GateTest",
   description:
-    "Add a live GateTest health score badge to your GitHub README. Shows your grade (A–F) and updates automatically after every scan.",
+    'Add a GateTest health score badge to your GitHub README. It shows the grade (A–F) of your latest account scan, and "needs account scan" until one is on record.',
 };
 
 const BADGE_GRADES = [
@@ -76,8 +76,8 @@ export default function BadgePage() {
     <main>
       <PageHero
         eyebrow="README badge"
-        title={<>Add a live <span className="text-accent">health score badge</span> to your README</>}
-        lede="One line of Markdown. The grade is recomputed after every scan and served from the last report."
+        title={<>Add a <span className="text-accent">health score badge</span> to your README</>}
+        lede="One line of Markdown. The badge shows the grade of your latest account scan, served from the last report."
         actions={
           <Link href="/playground" className="btn-cta px-6 py-3 text-sm font-semibold rounded-xl">
             Scan your repo for free →
@@ -86,7 +86,7 @@ export default function BadgePage() {
       >
         {/* Live badge preview */}
         <div className="card p-6">
-          <p className="text-xs font-mono uppercase tracking-widest text-muted mb-4">Every grade, live</p>
+          <p className="text-xs font-mono uppercase tracking-widest text-muted mb-4">Sample grades (examples, not live data)</p>
           <div className="flex flex-wrap items-center gap-4">
             {BADGE_GRADES.map((g) => (
               <BadgePreview key={g.grade} {...g} />
@@ -166,7 +166,7 @@ export default function BadgePage() {
               <h3 className="text-sm font-bold text-foreground">Commit and push</h3>
             </div>
             <p className="text-xs text-muted ml-10">
-              The badge updates automatically after every GateTest scan. No re-configuration needed.
+              The badge shows your latest account scan and refreshes after the next one. No re-configuration needed.
             </p>
           </div>
         </div>
