@@ -9,10 +9,12 @@
 import { EFFECTS, stepUpFollows, type ActionSpec, type Effect } from "../contracts";
 import { sessionRevoke } from "./session";
 import { scanTriage } from "./scans-triage";
+import { queuePause } from "./queue-pause";
 
 export const ACTIONS: ReadonlyArray<ActionSpec<unknown, unknown>> = [
   sessionRevoke,
   scanTriage,
+  queuePause,
 ];
 
 export function findAction(

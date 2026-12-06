@@ -14,6 +14,7 @@ const { liveMemoryBudget } = require("../../lib/scan-memory-live") as { liveMemo
 import * as patchSla from "../../../../src/core/patch-sla";
 import * as deployLag from "../../../../src/core/deploy-lag";
 import * as dbHealth from "@/app/lib/db-health";
+import * as scanQueueHealth from "@/app/lib/scan-queue-health";
 import * as schemaStatus from "@/app/lib/migrate/status";
 import * as migrateAdapter from "@/app/lib/migrate/adapter";
 import { readConsoleSchemaStatus } from "@/app/lib/control/migrate";
@@ -62,18 +63,29 @@ export async function GET() {
   const lastPullDeploy = pullDeployStatus.readLastPullDeploy();
   const { version, commit, builtAt } = engineBuild.buildStamp();
 
-  // GT-F.121: oldest open transaction age (what stalls vacuum under the queue).
-  // Three-state: a missing database or a denied read is `checked: false`.
-  let oldestTransaction;
+  // GT-F.121: oldest open transaction age + scan_queue vacuum health & archival posture.
+  // Three-state: a missing database or a denied read is `checked: false` / `NOT CHECKED`.
+  let oldestTransaction: { checked: boolean; seconds?: number; warn?: boolean; reason?: string };
   try {
     oldestTransaction = await Promise.race([
       dbHealth.readOldestTransactionAge(getDb()),
-      new Promise((resolve) =>
+      new Promise<{ checked: false; reason: string }>((resolve) =>
         setTimeout(() => resolve({ checked: false, reason: "not checked: database read timed out" }), 2500),
       ),
     ]);
   } catch {
     oldestTransaction = { checked: false, reason: "not checked: no database connection" };
+  }
+  let queueVacuum;
+  try {
+    queueVacuum = await Promise.race([
+      scanQueueHealth.readQueueVacuumHealth(getDb(), { oldestTransaction }),
+      new Promise((resolve) =>
+        setTimeout(() => resolve({ checked: false, status: "NOT CHECKED", reason: "not checked: vacuum read timed out" }), 2500),
+      ),
+    ]);
+  } catch {
+    queueVacuum = { checked: false, status: "NOT CHECKED", reason: "not checked: no database connection" };
   }
 
   // ADR-003 stage 3: the applied schema version against the newest migration this
@@ -130,7 +142,7 @@ export async function GET() {
       // child heap and concurrency, whether the configured budget holds (true, false, not_checked) and whether the unit file
       // with the expected limits is applied (unitApplied). Never throws.
       memory: readMemoryBudget(),
-      database: { oldestTransaction },
+      database: { oldestTransaction, queueVacuum },
       schema,
       consoleSchema,
     },
