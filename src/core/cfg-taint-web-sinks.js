@@ -170,9 +170,8 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
       if (e.type === 'MemberExpression') {
         const mp = memberPath(e) || '';
         const rootId = rootIdentifier(e);
-        const shadowed = Boolean(rootId && env.has(rootId));
-        if (shadowed && env.get(rootId)) return isConstantTableLookup(e) ? null : clearSelfHref(evalExpr(e.object, env));
-        if (!shadowed && CLIENT_SRC_RE.test(mp)) return mkTaint(mp, nodeLine(e), true, false, new Set(), false, SELF_HREF_RE.test(mp));
+        if (rootId && env.get(rootId)) return isConstantTableLookup(e) ? null : clearSelfHref(evalExpr(e.object, env));
+        if (CLIENT_SRC_RE.test(mp)) return mkTaint(mp, nodeLine(e), true, false, new Set(), false, SELF_HREF_RE.test(mp));
         if (REQUEST_SOURCE_RE.test(mp) || EXTRA_REQ_RE.test(mp)) return mkTaint(mp, nodeLine(e), false);
         return isConstantTableLookup(e) ? null : clearSelfHref(evalExpr(e.object, env));
       }
@@ -188,13 +187,6 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
       if (e.type === 'ArrayExpression') return (e.elements || []).reduce((acc, el) => mergeT(acc, evalExpr(el?.type === 'SpreadElement' ? el.argument : el, env)), null);
       if (e.type === 'AssignmentExpression') {
         const rhs = evalExpr(e.right, env);
-        if (e.left?.type === 'MemberExpression' && !e.left.computed) {
-          const lp = memberPath(e.left) || ''; const prop = e.left.property?.name;
-          if ((prop === 'innerHTML' || prop === 'outerHTML') && rhs?.client && !rhs.san.has('xss')) emit('xss', nodeLine(e), rhs.source, rhs.line, [rhs.source, prop]);
-          const sinkVal = e.operator === '+=' ? clearSelfHref(rhs) : rhs;
-          if (/^(?:(?:window|document)\.)?location(?:\.href)?$/.test(lp)) checkRedir(e.right, sinkVal, nodeLine(e), lp, false, true);
-          return sinkVal;
-        }
         if (e.left?.type === 'Identifier') {
           const name = e.left.name; const html = htmlVars.has(name) || isHtmlLit(e.right);
           if (html) htmlVars.add(name);
@@ -215,7 +207,15 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
           env.set(name, next);
           return next;
         }
-        return rhs;
+        const isCompound = e.operator === '+=' || e.operator === '||=' || e.operator === '??=' || e.operator === '&&=';
+        const merged = isCompound ? mergeT(evalExpr(e.left, env), rhs) : rhs;
+        const val = e.operator === '+=' ? clearSelfHref(merged) : merged;
+        if (e.left?.type === 'MemberExpression' && !e.left.computed) {
+          const lp = memberPath(e.left) || ''; const prop = e.left.property?.name;
+          if ((prop === 'innerHTML' || prop === 'outerHTML') && val?.client && !val.san.has('xss')) emit('xss', nodeLine(e), val.source, val.line, [val.source, prop]);
+          if (/^(?:(?:window|document)\.)?location(?:\.href)?$/.test(lp)) checkRedir(e.right, val, nodeLine(e), lp, false, true);
+        }
+        return val;
       }
       if (e.type !== 'NewExpression' && e.type !== 'CallExpression') return null;
       const cp = memberPath(e.callee) || '';
