@@ -78,7 +78,6 @@ const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { loadTimingsMap, emitPartialSweepReport } = require('./lib/sweep-deadline');
 
 const SUMMARY_RE = /^# (tests|suites|pass|fail|cancelled|skipped|todo) (\d+)$/;
 const END_RE = /^# duration_ms /;
@@ -142,7 +141,7 @@ function parseArgs(argv) {
     else opts.files.push(...expandGlob(a));
   }
   if (!opts.files.length) opts.files = fs.readdirSync('tests').filter((f) => f.endsWith('.test.js')).map((f) => path.join('tests', f)).sort();
-  if (opts.shard) opts.files = require('./lib/test-shards').selectShard(opts.files, opts.shard, { timingsByFile: opts.timingsIn ? loadTimingsMap(opts.timingsIn) : undefined });
+  if (opts.shard) opts.files = require('./lib/test-shards').selectShard(opts.files, opts.shard, { timingsByFile: opts.timingsIn ? require('./lib/sweep-deadline').loadTimingsMap(opts.timingsIn) : undefined });
   return opts;
 }
 
@@ -266,7 +265,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
     const inFlight = [...running.keys()];
     for (const c of live) killTree(c);
-    if (activeRun) emitPartialSweepReport(activeRun, inFlight, verdict, null);
+    if (activeRun) { try { require('./lib/sweep-deadline').emitPartialSweepReport(activeRun, inFlight, verdict, null); } catch { /* error-ok — standalone copy of run-tests.js without scripts/lib */ } }
     process.exit(sig === 'SIGINT' ? 130 : 143);
   });
 }
@@ -458,7 +457,7 @@ async function main() {
   try {
     results = await pool(opts.files, opts.concurrency, async (f) => { const r = await runFile(f, opts); if (!runState.aborted) { runState.completed.push(r); doneCount += 1; } return r; }, () => runState.aborted);
   } finally { clearInterval(beat); clearTimeout(deadlineTimer); }
-  if (runState.aborted) { process.exitCode = emitPartialSweepReport(runState, runState.inFlightAtAbort, verdict, printFailure); return; }
+  if (runState.aborted) { process.exitCode = require('./lib/sweep-deadline').emitPartialSweepReport(runState, runState.inFlightAtAbort, verdict, printFailure); return; }
   runState.reported = true;
   const totals = { files: results.length, tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, unfinished: 0, failedFiles: 0, tmpLeaking: 0 };
   let bad = 0;
@@ -495,4 +494,4 @@ if (require.main === module) {
   main().catch((err) => { process.stderr.write(`run-tests: ${err.message}\n`); process.exitCode = 2; });
 }
 
-module.exports = { heartbeatLine, skipsFromTap, renderSkips, timingsRecords, renderSlowest, loadTimingsMap };
+module.exports = { heartbeatLine, skipsFromTap, renderSkips, timingsRecords, renderSlowest };

@@ -303,4 +303,17 @@ describe('GT-F.278 Production Wiring: scripts/lib/test-shards.js, scripts/run-te
     assert.match(r.stderr, /SWEEP PARTIAL_NOT_CHECKED: 7\/10 finished, 3 not checked/);
     assert.doesNotMatch(r.stderr, /Tests failing/);
   });
+
+  it('standalone copy of scripts/run-tests.js without scripts/lib/ runs cleanly (lazy-load guard)', () => {
+    const dir = makeTempDir('gt-f278-standalone-');
+    const standalone = path.join(dir, 'run-tests.js');
+    const okTest = path.join(dir, 'ok.test.js');
+    fs.copyFileSync(RUN_TESTS, standalone);
+    fs.writeFileSync(okTest, "const { test } = require('node:test'); test('standalone ok', () => {});\n");
+    const r = spawnSync(process.execPath, [standalone, '--timeout', '5000', '--heartbeat', '0', okTest], {
+      cwd: dir, encoding: 'utf8', timeout: 15000,
+    });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /SUITE: PASSED/);
+  });
 });
