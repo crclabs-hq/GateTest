@@ -1635,7 +1635,7 @@ export async function POST(req: NextRequest) {
   const errors: string[] = [];
   const recipeSql = storedScanSql();
   const recipeOwnerId = resolveHostedRecipeOwnerId({
-    stripeCustomerId: ledgerStripeCustomerId, mcpSubscriptionId, email: ledgerEmail,
+    stripeCustomerId: ledgerStripeCustomerId, mcpSubscriptionId,
     checkoutSessionId: paidBinding ? input.sessionId : null, isAdmin, host, owner,
   });
   const recipeFixedFiles = new Set<string>();
