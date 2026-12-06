@@ -1,0 +1,165 @@
+'use strict';
+
+// Control pairs & linear-scaling proofs for [GT-F.276] (KI 214):
+// O(n) single-pass HTML scanner and comment blanker immune to unterminated
+// comments and repeated `<` sequences.
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const { scanHtmlLinear, stripHtmlCommentsLinear } = require('../src/core/linear-html-scanner');
+
+function measureMs(fn, reps = 1) {
+  const start = process.hrtime.bigint();
+  let last;
+  for (let i = 0; i < reps; i += 1) last = fn();
+  const elapsedMs = Number(process.hrtime.bigint() - start) / 1e6;
+  return { elapsedMs, perRunMs: elapsedMs / reps, result: last };
+}
+
+describe('[GT-F.276] linear-html-scanner (KI 214)', () => {
+  it('POSITIVE CONTROL: parses real HTML with nested tags, quoted >, raw <script>/<style>, JSX, and comments', () => {
+    const html = [
+      '<!DOCTYPE html>',
+      '<html lang="en">',
+      '<!-- Header comment',
+      '     spanning two lines -->',
+      '<head><meta charset="utf-8"><style>.a > .b { content: "<fake>"; }</style></head>',
+      '<body>',
+      '  <div id=main data-cond="x > 1 && y < 2" title=\'a > b\' disabled>',
+      '    <MyCard.Header role="banner" />',
+      '    <script type="text/javascript">if (a < b && c > d) { const s = "<!-- not comment -->"; }</script>',
+      '  </div>',
+      '</body>',
+      '</html>',
+    ].join('\n');
+
+    const res = scanHtmlLinear(html);
+    assert.equal(res.status, 'PASSED');
+    assert.deepEqual(res.unclosedTags, []);
+    assert.deepEqual(res.unterminatedComments, []);
+    assert.equal(res.comments.length, 1);
+    assert.equal(res.comments[0].line, 3);
+    assert.equal(res.comments[0].unterminated, false);
+
+    const div = res.tags.find((t) => t.name === 'div' && !t.closing);
+    assert.ok(div);
+    assert.equal(div.line, 7);
+    assert.equal(div.col, 3);
+    assert.deepEqual(div.attributes, [
+      { name: 'id', value: 'main', quoted: false },
+      { name: 'data-cond', value: 'x > 1 && y < 2', quoted: true },
+      { name: 'title', value: 'a > b', quoted: true },
+      { name: 'disabled', value: '', quoted: false },
+    ]);
+
+    const jsx = res.tags.find((t) => t.name === 'MyCard.Header');
+    assert.ok(jsx);
+    assert.equal(jsx.selfClosing, true);
+    assert.equal(jsx.line, 8);
+
+    const scriptOpen = res.tags.find((t) => t.name === 'script' && !t.closing);
+    const scriptClose = res.tags.find((t) => t.name === 'script' && t.closing);
+    assert.ok(scriptOpen && scriptClose);
+    assert.equal(scriptOpen.line, 9);
+    assert.equal(res.tags.some((t) => t.name === 'fake'), false);
+  });
+
+  it('DIAGNOSTIC CONTROL: reports unclosed tags, unterminated comments, and recovers from malformed <', () => {
+    const html = '<div <span id="ok">hi</span>\n<section><p>unclosed\n<!-- never ends';
+    const res = scanHtmlLinear(html);
+    assert.equal(res.status, 'PASSED');
+    assert.equal(res.tags.some((t) => t.name === 'span' && !t.closing), true);
+    assert.deepEqual(res.unclosedTags.map((u) => u.name), ['section', 'p']);
+    assert.equal(res.unterminatedComments.length, 1);
+    assert.equal(res.unterminatedComments[0].line, 3);
+    assert.equal(res.unterminatedComments[0].unterminated, true);
+  });
+
+  it('THREE-STATE HONESTY: returns NOT CHECKED on non-string or oversized input', () => {
+    for (const bad of [null, undefined, 42, { html: '<div/>' }]) {
+      const res = scanHtmlLinear(bad);
+      assert.equal(res.status, 'NOT CHECKED');
+      assert.deepEqual(res.tags, []);
+    }
+    const oversized = scanHtmlLinear('<div>' + 'a'.repeat(500) + '</div>', { maxBytes: 128 });
+    assert.equal(oversized.status, 'NOT CHECKED');
+    assert.match(oversized.reason, /maxBytes/);
+  });
+
+  it('ADVERSARIAL TIMING: 200k `<`, 200k unterminated comment, and 50k `<!-- ` each finish well under 150ms', () => {
+    const repeatedLt = '<'.repeat(200000);
+    const longUnterminated = '<!-- ' + 'a'.repeat(200000);
+    const repeatedOpenComment = '<!-- '.repeat(50000);
+    const unmatchedCloses = '<div>'.repeat(20000) + '</span>'.repeat(20000);
+
+    // Warm up JIT before measuring
+    scanHtmlLinear('<'.repeat(1000));
+    stripHtmlCommentsLinear('<!-- '.repeat(1000));
+
+    const rLt = measureMs(() => scanHtmlLinear(repeatedLt));
+    assert.equal(rLt.result.status, 'PASSED');
+    assert.equal(rLt.result.tags.length, 0);
+    assert.ok(rLt.elapsedMs < 150, `200k '<' took ${rLt.elapsedMs.toFixed(2)}ms (>= 150ms)`);
+
+    const rLong = measureMs(() => scanHtmlLinear(longUnterminated));
+    assert.equal(rLong.result.unterminatedComments.length, 1);
+    assert.ok(rLong.elapsedMs < 150, `200k unterminated comment took ${rLong.elapsedMs.toFixed(2)}ms`);
+
+    const rRep = measureMs(() => scanHtmlLinear(repeatedOpenComment));
+    assert.equal(rRep.result.unterminatedComments.length, 1);
+    assert.ok(rRep.elapsedMs < 150, `50k '<!-- ' took ${rRep.elapsedMs.toFixed(2)}ms`);
+
+    const rStack = measureMs(() => scanHtmlLinear(unmatchedCloses));
+    assert.equal(rStack.result.unclosedTags.length, 20000);
+    assert.ok(rStack.elapsedMs < 150, `unmatched close stack took ${rStack.elapsedMs.toFixed(2)}ms`);
+
+    const rStrip = measureMs(() => stripHtmlCommentsLinear(repeatedOpenComment));
+    assert.equal(rStrip.result.length, repeatedOpenComment.length);
+    assert.ok(rStrip.elapsedMs < 150, `stripHtmlCommentsLinear 50k '<!-- ' took ${rStrip.elapsedMs.toFixed(2)}ms`);
+
+    const manyClosed = '<!--a-->'.repeat(25000);
+    const rClosed = measureMs(() => stripHtmlCommentsLinear(manyClosed));
+    assert.equal(rClosed.result.length, manyClosed.length);
+    assert.ok(rClosed.elapsedMs < 150, `stripHtmlCommentsLinear 25k closed comments took ${rClosed.elapsedMs.toFixed(2)}ms`);
+  });
+
+  it('LINEAR SCALING CONTROL: N=20k -> N=100k stays strictly below quadratic ratio for all adversarial shapes', () => {
+    const shapes = [
+      { name: 'repeated-<', make: (n) => '<'.repeat(n), fn: scanHtmlLinear },
+      { name: 'unterminated-comment', make: (n) => '<!-- ' + 'a'.repeat(n), fn: scanHtmlLinear },
+      { name: 'repeated-open-comment', make: (n) => '<!-- '.repeat(Math.floor(n / 5)), fn: scanHtmlLinear },
+      { name: 'strip-open-comment', make: (n) => '<!-- '.repeat(Math.floor(n / 5)), fn: stripHtmlCommentsLinear },
+    ];
+
+    for (const { name, make, fn } of shapes) {
+      const small = make(20000);
+      const large = make(100000);
+      fn(small);
+      fn(large);
+      const tSmall = measureMs(() => fn(small), 5).perRunMs;
+      const tLarge = measureMs(() => fn(large), 5).perRunMs;
+      // Linear 5x input growth should stay well below 25x quadratic growth.
+      const ratio = tLarge / Math.max(tSmall, 0.15);
+      assert.ok(
+        ratio < 14 && tLarge < 150,
+        `${name}: non-linear scaling (20k=${tSmall.toFixed(3)}ms, 100k=${tLarge.toFixed(3)}ms, ratio=${ratio.toFixed(2)}x)`
+      );
+    }
+  });
+
+  it('COMMENT BLANKER CONTROL PAIR: preserves exact line numbers and blanks unterminated comments', () => {
+    const clean = '<div>\n  <p>Hello</p>\n</div>';
+    assert.equal(stripHtmlCommentsLinear(clean), clean);
+    assert.equal(stripHtmlCommentsLinear(null), '');
+
+    const input = '<a>\n<!-- line2\nline3 -->\n<b>\n<!-- tail\nline6';
+    const stripped = stripHtmlCommentsLinear(input);
+    assert.equal(stripped.length, input.length);
+    assert.equal(stripped.split('\n').length, input.split('\n').length);
+    assert.equal(stripped.split('\n')[0], '<a>');
+    assert.equal(stripped.split('\n')[3], '<b>');
+    assert.equal(stripped.includes('<!--'), false);
+    assert.equal(stripped.includes('tail'), false);
+    assert.equal(stripped.includes('line6'), false);
+  });
+});

@@ -17,8 +17,9 @@ const { spdxCanonical, spdxException, normalizeLooseLicense, RESTRICTED_RE, STRO
 const { collectVendorManifests, composerSubstitutionNotes, relabelGraph } = require('./vendor-manifests');
 const { createOfflineLicenseResolver, detectRootLicense, licenseFieldToString, readRegularFileNoFollow } = require('./license-offline-resolve');
 const { parsePnpm, parseYarn, manifestsUnder, resolveNpmKey, npmWorkspaceScope } = require('./lockfiles/js-lock-graph');
+const { DEFAULT_MAX_LOCKFILE_BYTES } = require('./lockfile-names');
 const PKG_VERSION = require('../../package.json').version;
-const MAX_LOCKFILE_BYTES = 16 * 1024 * 1024;
+const MAX_LOCKFILE_BYTES = DEFAULT_MAX_LOCKFILE_BYTES;
 const LOCKFILE_NAMES = new Set('package-lock.json pnpm-lock.yaml yarn.lock package.json composer.lock composer.json Cargo.lock Cargo.toml go.mod go.sum poetry.lock requirements.txt'.split(' '));
 const STRONG_COPYLEFT = new Set('AGPL-1.0-only AGPL-1.0-or-later AGPL-3.0-only AGPL-3.0-or-later GPL-1.0-only GPL-1.0-or-later GPL-2.0-only GPL-2.0-or-later GPL-3.0-only GPL-3.0-or-later SSPL-1.0 EUPL-1.1 EUPL-1.2 CPAL-1.0 OSL-1.0 OSL-2.0 OSL-2.1 OSL-3.0'.split(' '));
 const WEAK_COPYLEFT = new Set('LGPL-2.0-only LGPL-2.0-or-later LGPL-2.1-only LGPL-2.1-or-later LGPL-3.0-only LGPL-3.0-or-later MPL-1.1 MPL-2.0 EPL-1.0 EPL-2.0 CDDL-1.0 CDDL-1.1 CPL-1.0 SPL-1.0'.split(' '));

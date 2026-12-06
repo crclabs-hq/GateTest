@@ -81,6 +81,7 @@ const IMPORTANT = [
 
 // Purely optional integrations.
 const OPTIONAL = [
+  "GATETEST_ENGINE_RESCAN", "GATETEST_ENGINE_FIX_RESCANS",
   "GATETEST_APP_TRUST", "GATETEST_APP_TRUSTED_REPOS", "GATETEST_APP_GIT_BASE",
   "GATETEST_CONSOLE",
   "SLACK_WEBHOOK_URL",
@@ -99,6 +100,7 @@ const OPTIONAL = [
   "GITHUB_WEBHOOK_SECRET", "GITHUB_MARKETPLACE_WEBHOOK_SECRET",
   "GITHUB_TOKEN", "GATETEST_GITHUB_TOKEN", "GITHUB_OAUTH_REDIRECT_URI",
   "MERJAX_CALLBACK_SECRET", "MERJAX_CALLBACK_URL",
+  "MERJAX_FEEDBACK_TOKEN",
   "MERJAX_PAT", "PULL_DEPLOY_GLUECRON_TOKEN_FILE", // retired-ok: compatibility env name
   "GATETEST_INTERNAL_TOKEN", "GATETEST_INTERNAL_API_KEY",
   "INTEGRATIONS_SECRET", "INDEXNOW_KEY",
@@ -139,6 +141,8 @@ const OPTIONAL = [
 // object: `SOME_SECRET: "text"` reads as a hardcoded credential to the
 // secrets module (and to every other scanner a customer runs on this repo).
 const OPTIONAL_WHY_LIST = [
+  { name: "GATETEST_ENGINE_RESCAN", why: "set to 1 to enable ADR-026 engine-fix rescans on open PR heads after a new engine release; defaults off (dark Stage 1)" },
+  { name: "GATETEST_ENGINE_FIX_RESCANS", why: "compatibility flag alias for GATETEST_ENGINE_RESCAN (ADR-026 Stage 1 engine-fix rescans); defaults off" },
   { name: "GATETEST_APP_TRUST", why: "set to trusted to run EVERY repository's scan unsandboxed on the hosted GitHub App server (src/app-server.js); unset, every repository is UNTRUSTED and sandboxed, the safe default" },
   { name: "GATETEST_APP_TRUSTED_REPOS", why: "comma-separated owner/name list the hosted GitHub App server runs unsandboxed; unset, no repository is trusted (src/app-server.js)" },
   { name: "GATETEST_APP_GIT_BASE", why: "git host base URL the hosted GitHub App server clones from; unset keeps https://github.com (src/app-server.js)" },
@@ -198,6 +202,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "GITHUB_OAUTH_REDIRECT_URI", why: "admin GitHub OAuth redirect override — unset derives it from NEXT_PUBLIC_BASE_URL" },
   { name: "MERJAX_CALLBACK_SECRET", why: "bearer for the scan-result callback to Merjax — without it (or MERJAX_CALLBACK_URL) the callback is skipped" },
   { name: "MERJAX_CALLBACK_URL", why: "where scan results are posted back to Merjax — unset skips the callback" },
+  { name: "MERJAX_FEEDBACK_TOKEN", why: "dedicated Merjax issue-write token for customer feedback and false-positive escalation on ccantynz/gatetest (website/app/lib/feedback-escalation.js, ADR-007) — falls back to MERJAX_API_TOKEN / MERJAX_TOKEN; when none is set, feedback is stored and escalation reports not_checked" },
   { name: "MERJAX_PAT", why: "(alias GLUECRON_PAT) read-only Merjax token for scripts/ops/deploy-lag.js and the deploy-lag field of /api/platform-status; unset makes that field not_checked (no_forge_token), never ok" }, // retired-ok: compatibility env name
   { name: "PULL_DEPLOY_GLUECRON_TOKEN_FILE", why: "path of the read-only Merjax token file the pull-deploy script also reads (default /etc/gatetest/gluecron-ci-read.token); deploy-lag falls back to it when MERJAX_PAT is unset" }, // retired-ok: compatibility env name
   { name: "GATETEST_INTERNAL_TOKEN", why: "internal /api/fixes and /api/releases/notify fall back to the admin password as their bearer" },
@@ -244,6 +249,7 @@ const ALIASES = {
   MERJAX_EMITTER_SECRET: ["GLUECRON_EMITTER_SECRET"],
   MERJAX_BASE_URL: ["GLUECRON_BASE_URL"],
   MERJAX_API_TOKEN: ["GLUECRON_API_TOKEN", "MERJAX_TOKEN", "GLUECRON_TOKEN"],
+  MERJAX_FEEDBACK_TOKEN: ["GLUECRON_FEEDBACK_TOKEN"], // retired-ok: compatibility env alias
   MERJAX_API_URL: ["GLUECRON_API_URL"],
   MERJAX_OAUTH_CLIENT_ID: ["GLUECRON_OAUTH_CLIENT_ID"],
   MERJAX_OAUTH_CLIENT_SECRET: ["GLUECRON_OAUTH_CLIENT_SECRET"],
@@ -271,7 +277,9 @@ const IGNORED = [
       'NODE_EXTRA_CA_CERTS',
       // Set only by the e2e run's own server (website/e2e/fixtures/e2e-env.ts); read by
       // website/app/admin/primitives/visible.js so the fixture page is served there and 404s in production.
-      'GATETEST_E2E_FAKE_UPSTREAMS'],
+      'GATETEST_E2E_FAKE_UPSTREAMS',
+      // The CI runner's temp dir and the nightly mutation workflow's journal file (src/core/suite-sandbox.js).
+      'RUNNER_TEMP', 'GATETEST_MUTATION_JOURNAL'],
   },
   {
     reason: "read by the scan engine (src/) from the CUSTOMER's environment when they run the CLI — not configuration of this website",
@@ -282,8 +290,9 @@ const IGNORED = [
       'GATETEST_MOBILE_URL', 'GATETEST_PERF_BUDGET_URL', 'GATETEST_PURGE_WEBHOOK', 'GATETEST_REPORTS_DIR',
       'GATETEST_RESTART_HOOK', 'GATETEST_SANDBOX_TASK', 'GATETEST_SANDBOX_WORKER', 'GATETEST_VISUAL_URL',
       'GATETEST_MODEL_VERDICTS_BLOCK', 'GATETEST_ENFORCE_STANDING', 'GATETEST_NO_UPSELL', 'GATETEST_WEBHOOK_SECRET', 'GATETEST_API_KEY',
-      'GATETEST_NO_QUARANTINE', 'GATETEST_OFFLINE', 'GATETEST_NO_TELEMETRY', 'GATETEST_TELEMETRY', 'GATETEST_TELEMETRY_URL',
-      'GATETEST_TELEMETRY_ALLOW_HOST', 'GATETEST_REPORT_SIGNING_KEY', 'GATETEST_SURFACE', 'GOMODCACHE', 'GOPATH'],
+      'GATETEST_NO_QUARANTINE', 'GATETEST_OFFLINE', 'GATETEST_REGISTRY_CHECK', 'GATETEST_NO_TELEMETRY', 'GATETEST_TELEMETRY', 'GATETEST_TELEMETRY_URL',
+      'GATETEST_TELEMETRY_ALLOW_HOST', 'GATETEST_REPORT_SIGNING_KEY', 'GATETEST_SURFACE', 'GOMODCACHE', 'GOPATH',
+      'GATETEST_CVE_CACHE_DIR', 'GATETEST_OSV_CACHE_DIR'],
   },
   {
     reason: "read only by the isolated scan worker (ADR-010) from ITS OWN unit's environment, which holds no website secret; not configuration of this website",
@@ -293,7 +302,7 @@ const IGNORED = [
     reason: 'non-secret tunables and build-time public flags — they belong in the app env file, not the secrets panel',
     names: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_VERSION', 'ARENA_REPO', 'GATETEST_BADGE_ORIGIN',
       'GATETEST_PUBLIC_BASE_URL', 'GATETEST_SUPPORT_EMAIL', 'GATETEST_CHEAP_MODEL', 'GATETEST_FALLBACK_MODEL',
-      'GATETEST_DAILY_API_BUDGET_USD', 'GATETEST_FIX_MAX_ATTEMPTS', 'GATETEST_LOAD_AUTO_RULES', 'GATETEST_DISABLE_CLI_ENGINE',
+      'GATETEST_DAILY_API_BUDGET_USD', 'GATETEST_FIX_MAX_ATTEMPTS', 'GATETEST_DISABLE_CLI_ENGINE',
       'GATETEST_INPUT_USD_PER_MTOK', 'GATETEST_OUTPUT_USD_PER_MTOK', 'GATETEST_FABLE_INPUT_USD_PER_MTOK',
       'GATETEST_FABLE_OUTPUT_USD_PER_MTOK', 'GATETEST_MAX_TOKENS_FULL', 'GATETEST_MAX_TOKENS_NUCLEAR',
       'GATETEST_MAX_TOKENS_PER_SCAN', 'GATETEST_MAX_TOKENS_QUICK', 'GATETEST_MAX_TOKENS_SCAN_FIX', 'GATETEST_MAX_USD_FULL',

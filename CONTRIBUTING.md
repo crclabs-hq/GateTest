@@ -5,7 +5,7 @@ Thanks for considering a contribution. This document is intentionally short. The
 ## Getting set up
 
 ```bash
-git clone https://github.com/crclabs-hq/GateTest
+git clone https://merjax.com/ccantynz/gatetest.git
 cd gatetest
 npm install
 (cd website && npm install)
@@ -27,21 +27,23 @@ Node 20 or newer is required. The gate itself has effectively zero runtime depen
 
 ## Anatomy of a module
 
-Every scanner extends `BaseModule` from `src/modules/base.js`. The contract is:
+Every scanner extends `BaseModule` from `src/modules/base-module.js`. The contract is:
 
 ```javascript
-import { BaseModule } from "./base.js";
+const BaseModule = require("./base-module");
 
-export class MyModule extends BaseModule {
+class MyModule extends BaseModule {
   constructor() {
     super("myModule", "Short one-line description shown in --list");
   }
 
   async run(result, config) {
-    // result.addCheck({ name, status, severity, detail })
+    // result.addCheck("myModule:rule-id", passed, { severity, message })
     // severity is one of: error / warning / info
   }
 }
+
+module.exports = MyModule;
 ```
 
 Then register it in `src/core/registry.js` and (if it belongs to a suite) add it to the suite list in `src/core/config.js`.
@@ -63,7 +65,8 @@ Routine bug fixes, refactors inside the approved stack, new test cases, doc impr
 
 ## Where to ask
 
-- [GitHub Issues](https://github.com/crclabs-hq/GateTest/issues) — bugs, feature requests, public discussion.
-- Live chat on [gatetest.io](https://gatetest.io) — fastest reply.
+- [GateTest Support](https://gatetest.io/support) — bug reports, feature requests, and public questions.
+- [gatetest.io](https://gatetest.io) — documentation, hosted scans, and site chat.
+- [Merjax repository](https://merjax.com/ccantynz/gatetest) — source repository and pull requests (for contributors with access).
 
 That is the whole guide. Open the PR.

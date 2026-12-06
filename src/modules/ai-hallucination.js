@@ -36,6 +36,10 @@ const { workspacePackageNames } = require('../core/workspaces');
 const { buildImportGraph } = require('../core/import-graph');
 const BaseModule    = require('./base-module');
 const { makeAutoFix } = require('../core/ai-fix-engine');
+const {
+  BUILT_IN_MODULES, isPathAlias, stripNodePrefix, barePackage, typesPackage,
+  providedBy, readPkgDeps, hasSegment, checkPackagesInRegistry, recordRegistryCheck,
+} = require('../core/ai-hallucination-registry');
 
 // ─── known-hallucinated method patterns ───────────────────────────────────
 
@@ -185,117 +189,9 @@ function missingNodeMembers(masked, bindings, typesOk) {
   return found;
 }
 
-// ─── package-shaped prefixes that are conventionally local ───────────────────
-// A tsconfig / jsconfig `paths` alias that RESOLVES is already excluded by the
-// graph (`via: 'alias'`), and `@/`, `~/`, `#/`, `$app/` are not package-shaped
-// so never reach here. These are the scoped-looking conventions a project may
-// use without declaring them anywhere the resolver can read (a bundler alias
-// in webpack.config.js, a Vite `resolve.alias`).
-const PATH_ALIAS_PREFIXES = [
-  '@components/', '@utils/', '@hooks/', '@store/', '@types/', '@assets/',
-  '@pages/', '@layouts/', '@lib/',
-];
-
-function isPathAlias(specifier) {
-  return PATH_ALIAS_PREFIXES.some(p => specifier.startsWith(p));
-}
-
-// ─── common stdlib / well-known builtins (never flag these as unknown) ─────
-
-const BUILT_IN_MODULES = new Set([
-  'assert', 'assert/strict', 'async_hooks', 'buffer', 'child_process', 'cluster',
-  'console', 'constants', 'crypto', 'dgram', 'diagnostics_channel', 'dns',
-  'dns/promises', 'domain', 'events', 'fs', 'fs/promises', 'http', 'http2',
-  'https', 'inspector', 'inspector/promises', 'module', 'net', 'os', 'path',
-  'path/posix', 'path/win32', 'perf_hooks', 'process', 'punycode',
-  'querystring', 'readline', 'readline/promises', 'repl', 'sea', 'sqlite',
-  'stream', 'stream/consumers', 'stream/promises', 'stream/web',
-  'string_decoder', 'sys', 'test', 'test/reporters', 'timers',
-  'timers/promises', 'tls', 'trace_events', 'tty', 'url',
-  'util', 'util/types', 'v8', 'vm', 'wasi', 'worker_threads', 'zlib',
-  // Bun
-  'bun', 'bun:sqlite', 'bun:ffi', 'bun:test',
-  // Deno
-  'deno',
-  // Virtual / framework conventions
-  'next/server', 'next/navigation', 'next/headers', 'next/image',
-  'next/link', 'next/font/google', 'react', 'react/jsx-runtime',
-  'react-dom', 'react-dom/client', 'react-dom/server',
-  // Webpack / Vite virtual
-  '$env/static/public', '$app/environment', '$app/stores',
-  // VS Code extension host — injected at runtime, never an npm dependency
-  'vscode',
-]);
-
-// `node:`-prefixed specifiers (e.g. `node:fs`, `node:test`) are the modern,
-// explicit way to import a Node built-in — functionally identical to the
-// bare form. BUILT_IN_MODULES lists bare names only; strip the prefix
-// before checking so both forms resolve the same way.
-function stripNodePrefix(specifier) {
-  return specifier.startsWith('node:') ? specifier.slice(5) : specifier;
-}
-
-// bare package name (first path segment, strip @scope)
-function barePackage(specifier) {
-  if (specifier.startsWith('@')) {
-    const parts = specifier.split('/');
-    return parts.slice(0, 2).join('/');
-  }
-  return specifier.split('/')[0];
-}
-
-// The DefinitelyTyped package that types `pkg`: `@types/pkg`, or
-// `@types/scope__name` for a scoped package. A type-only import of `pkg` is
-// satisfied by either — the emitted JS never loads `pkg` at all (trpc's
-// `import type { … } from 'aws-lambda'` next to `@types/aws-lambda`).
-function typesPackage(pkg) {
-  return pkg.startsWith('@') ? `@types/${pkg.slice(1).replace('/', '__')}` : `@types/${pkg}`;
-}
-
-// Virtual modules a framework provides at build time under its own scope.
-// `@docusaurus/Link` is not on npm; declaring `@docusaurus/core` is what
-// makes it resolvable (module-type-aliases). Keyed by the specifier prefix,
-// valued by the package whose presence in the manifest provides it.
-const PROVIDED_BY = [
-  ['@docusaurus/', '@docusaurus/core'],
-];
-function providedBy(specifier, knownDeps) {
-  return PROVIDED_BY.some(([prefix, provider]) => specifier.startsWith(prefix) && knownDeps.has(provider));
-}
-
-// ─── module ────────────────────────────────────────────────────────────────
-
-/** Dependency names declared by one package.json. null when there is no file. */
-function readPkgDeps(pkgPath) {
-  let raw;
-  try {
-    raw = fs.readFileSync(pkgPath, 'utf-8');
-  } catch {
-    return null; // no manifest here — not an error
-  }
-  const names = new Set();
-  try {
-    const pkg = JSON.parse(raw);
-    for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
-      for (const key of Object.keys(pkg[field] || {})) names.add(key);
-    }
-    // A workspace package can import itself by name (`@acme/ui` -> its own root).
-    if (typeof pkg.name === 'string' && pkg.name) names.add(pkg.name);
-  } catch {
-    return null; // malformed manifest — treat as absent rather than guessing
-  }
-  return names;
-}
-
-
-/**
- * Is `name` a whole path SEGMENT of `rel`? `rel.includes('node_modules')`
- * is a substring test — it also matches a directory merely CONTAINING the
- * word. Same mistake as `.includes('.git')` matching `.github`.
- */
-function hasSegment(rel, name) {
-  return typeof rel === 'string' && rel.split(/[\\/]+/).includes(name);
-}
+// Package helpers (`BUILT_IN_MODULES`, `isPathAlias`, `stripNodePrefix`, `barePackage`,
+// `typesPackage`, `providedBy`, `readPkgDeps`, `hasSegment`) live in
+// `src/core/ai-hallucination-registry.js` alongside the guarded npm registry check.
 
 /**
  * Is the import on masked line `lineIdx` GUARDED — a `require()` inside a
@@ -430,6 +326,8 @@ class AiHallucinationDetector extends BaseModule {
     // the summary says so rather than passing it in silence.
     const graph = buildImportGraph({ projectRoot });
     const notRead = [];
+    const undeclaredImports = [];
+    const declaredImports = [];
     for (const file of files) {
       const rel = repoRelative(projectRoot, file);
       if (hasSegment(rel, 'node_modules') || hasSegment(rel, '.next')) continue;
@@ -447,7 +345,10 @@ class AiHallucinationDetector extends BaseModule {
         if (isPathAlias(specifier)) continue;
         const pkg = barePackage(specifier);
         if (BUILT_IN_MODULES.has(stripNodePrefix(pkg)) || BUILT_IN_MODULES.has(stripNodePrefix(specifier))) continue;
-        if (knownDeps.has(pkg)) continue;
+        if (knownDeps.has(pkg)) {
+          if (!workspaceNames.has(pkg)) declaredImports.push({ pkg, file: rel, line: lineNo });
+          continue;
+        }
         if (workspaceNames.has(pkg)) continue;
         if (providedBy(specifier, knownDeps)) continue;
         // Type-only imports are erased at compile time: `@types/pkg` satisfies
@@ -465,6 +366,7 @@ class AiHallucinationDetector extends BaseModule {
         const lineText = lines[lineNo - 1] || '';
         if (honoured('hallucination-ok', lineText.includes('// hallucination-ok'))) continue;
         const guarded = isGuardedImport(maskedLines, lineNo - 1);
+        undeclaredImports.push({ pkg, file: rel, line: lineNo });
 
         issueCount++;
         result.addCheck(`ai-hallucination:unknown-pkg:${rel}:${pkg}`, false, {
@@ -544,6 +446,15 @@ class AiHallucinationDetector extends BaseModule {
         });
       }
     }
+
+    // 3. Guarded npm registry check (GT-S.10): existence, <30d age, recent maintainer change.
+    const registryCandidates = [
+      ...undeclaredImports,
+      ...declaredImports,
+      ...[...rootDeps].filter((pkg) => !workspaceNames.has(pkg)).map((pkg) => ({ pkg, file: 'package.json', line: 1 })),
+    ];
+    const regReport = await checkPackagesInRegistry(registryCandidates, config, { hosted: this._isHosted(config) });
+    issueCount += recordRegistryCheck(result, regReport, makeAutoFix, projectRoot);
 
     if (notRead.length > 0) {
       const shown = notRead.slice(0, 5).join(', ');

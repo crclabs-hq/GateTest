@@ -11,7 +11,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { stabilizeToolOutput } = require('../core/volatile-text');
 const { WALK_EXCLUDE_SET } = require('../core/walk-excludes');
-const { stripJsonc, isJsoncPath } = require('../core/jsonc');
+const { classifyJsonFile } = require('../core/syntax-json');
 const { checkConflictMarkers } = require('./syntax-conflict-markers');
 const { resolveOwnTypeScript, hostedNotCheckedReason } = require('../core/hosted-mode');
 
@@ -432,54 +432,30 @@ class SyntaxModule extends BaseModule {
   }
 
   _checkJsonSyntax(file, result, projectRoot) {
-    const relPath = repoRelative(projectRoot, file);
-    // Declared out here on purpose: the JSONC retry below lives in the
-    // `catch`, and a `const` inside the `try` is not in scope there. It
-    // used to be, which made the retry throw ReferenceError — swallowed by
-    // the bare `catch` on the retry itself, so every commented tsconfig.json
-    // was reported as a plain JSON syntax error and the JSONC branch below
-    // had never once run.
-    let content;
-    try {
-      // A UTF-8 BOM is not JSON to JSON.parse but every editor that writes
-      // one (Visual Studio's launchSettings.json) reads it back fine.
-      content = fs.readFileSync(file, 'utf-8').replace(/^\uFEFF/, '');
-      JSON.parse(content);
-      result.addCheck(`json:${relPath}`, true);
-    } catch (err) {
-      // tsconfig / jsconfig / devcontainer / .vscode files are JSONC by
-      // specification — comments and trailing commas are legal there, and the
-      // tools that own those formats read them without complaint. Retrying is
-      // scoped to those filenames, so a trailing comma in an ordinary
-      // `data/config.json` is still the real error it has always been, and a
-      // genuinely malformed tsconfig still fails the second parse.
-      // A shared tsconfig under any name (`tooling/typescript/base.json`, t3
-      // turbo) is JSONC too: the evidence is its own content, a top-level
-      // `compilerOptions` or a tsconfig `$schema`, not its filename.
-      const jsoncByName = isJsoncPath(relPath);
-      if (jsoncByName || /"compilerOptions"\s*:|schemastore\.org\/(?:tsconfig|jsconfig)/i.test(content || '')) {
-        try {
-          const parsed = JSON.parse(stripJsonc(content));
-          if (!jsoncByName && !(parsed && typeof parsed === 'object' && ('compilerOptions' in parsed || /(?:tsconfig|jsconfig)/i.test(String(parsed.$schema || ''))))) {
-            throw new SyntaxError(err.message);
-          }
-          result.addCheck(`json:${relPath}`, true, {
-            message: 'Valid JSONC (comments / trailing commas permitted in this file type)',
-          });
-          return;
-        } catch (retryErr) {
-          // Malformed even as JSONC — fall through to the real error. Only
-          // a parse failure belongs here; anything else is a bug in this
-          // module and must not be silently absorbed.
-          if (retryErr instanceof ReferenceError || retryErr instanceof TypeError) throw retryErr;
-        }
-      }
-      result.addCheck(`json:${relPath}`, false, {
-        file: relPath,
-        message: err.message,
+    const verdict = classifyJsonFile(file, projectRoot);
+    if (verdict.kind === 'null-document') {
+      result.addCheck(`json:null-document:${verdict.relPath}`, false, {
+        severity: 'warning',
+        file: verdict.relPath,
+        line: 1,
+        message: verdict.message,
+        suggestion: 'Replace the literal null document with a valid JSON object/array or remove the file',
+      });
+      return;
+    }
+    if (verdict.kind === 'jsonc') {
+      result.addCheck(`json:${verdict.relPath}`, true, { message: verdict.message });
+      return;
+    }
+    if (verdict.kind === 'error') {
+      result.addCheck(`json:${verdict.relPath}`, false, {
+        file: verdict.relPath,
+        message: verdict.message,
         suggestion: 'Fix the JSON syntax error',
       });
+      return;
     }
+    result.addCheck(`json:${verdict.relPath}`, true);
   }
 
   _checkYamlSyntax(file, result, projectRoot) {

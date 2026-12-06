@@ -96,7 +96,7 @@ const { honoured } = require('../core/inline-markers');
 const fs = require('fs');
 const path = require('path');
 const { resolveDiffBase, isSafeRevision, unsafeRevisions, isRemoteBase } = require('../core/diff-base');
-const { movedLines } = require('../core/pr-size-moves');
+const { movedLines, expandDuplicateRelocationSources } = require('../core/pr-size-moves');
 
 // Default excludes: auto-generated / locked / vendored content that
 // inflates diffs without reflecting human-review effort.
@@ -259,9 +259,9 @@ class PrSizeModule extends BaseModule {
     // diff — `git diff -C` emits both `0 0 {old => new}/file` and the source
     // path's own `+shim / -original`. Those removals are the copy's lines counted
     // a second time.
-    const relocationSources = new Set(
-      counted.map((f) => f.relocatedFrom).filter(Boolean),
-    );
+    const relocationSources = new Set(counted.map((f) => f.relocatedFrom).filter(Boolean));
+    const readBaseTree = this._diffBaseRef ? (paths) => this._execFile('git', ['ls-tree', '-z', this._diffBaseRef, '--', ...paths], { cwd: projectRoot }) : null;
+    expandDuplicateRelocationSources({ readBaseTree, counted, relocationSources, thresholds });
 
     // Two figures, deliberately:
     //   totalLines  — the true diff, always reported in the summary. Nothing hidden.
@@ -520,6 +520,7 @@ class PrSizeModule extends BaseModule {
    */
   _getDiff(projectRoot, runnerOptions, moduleConfig) {
     this._contentDiffArgs = null;
+    this._diffBaseRef = null;
     // 1. Explicit diff provided (tests / CI).
     if (moduleConfig.diff != null) return moduleConfig.diff;
     if (runnerOptions.diff != null) return runnerOptions.diff;
@@ -534,12 +535,7 @@ class PrSizeModule extends BaseModule {
     //    files behind). `<merge-base>..HEAD` counts only this branch's
     //    changes. An empty committed diff means the working tree, below.
     const configuredBase = moduleConfig.baseBranch || runnerOptions.baseBranch || null;
-    const base = resolveDiffBase({
-      projectRoot,
-      explicit: configuredBase,
-      incrementalSince: runnerOptions.incrementalSince,
-      hosted: this.hosted === true,
-    });
+    const base = resolveDiffBase({ projectRoot, explicit: configuredBase, incrementalSince: runnerOptions.incrementalSince, hosted: this.hosted === true });
     if (base) {
       // HEAD already ON a remote base (merge-base == HEAD) means there is no
       // pull request to size: a checkout of a pinned commit, a scan of main
@@ -558,6 +554,7 @@ class PrSizeModule extends BaseModule {
       const diffRes = this._execFile('git', ['diff', '--numstat', '-C', `${base.mergeBase}..HEAD`], { cwd: projectRoot });
       if (diffRes.exitCode === 0 && diffRes.stdout && diffRes.stdout.trim()) {
         this._contentDiffArgs = ['diff', '-U0', '--no-color', '--no-ext-diff', '-C', `${base.mergeBase}..HEAD`];
+        this._diffBaseRef = base.mergeBase;
         return diffRes.stdout;
       }
     }
@@ -565,15 +562,13 @@ class PrSizeModule extends BaseModule {
     //    merge-base..HEAD).
     const against = moduleConfig.against || runnerOptions.against;
     if (against && isSafeRevision(against)) {
-      const { stdout, exitCode } = this._execFile(
-        'git', ['diff', '--numstat', '-C', `${against}...HEAD`],
-        { cwd: projectRoot },
-      );
+      const { stdout, exitCode } = this._execFile('git', ['diff', '--numstat', '-C', `${against}...HEAD`], { cwd: projectRoot });
       if (exitCode === 0 && stdout && stdout.trim()) {
         this._contentDiffArgs = ['diff', '-U0', '--no-color', '--no-ext-diff', '-C', `${against}...HEAD`];
+        const mb = this._execFile('git', ['merge-base', against, 'HEAD'], { cwd: projectRoot });
+        if (mb.exitCode === 0 && mb.stdout && mb.stdout.trim()) this._diffBaseRef = mb.stdout.trim();
         return stdout;
       }
-      // fall through to auto-detect on failure
     }
 
     const fallbackCommands = [
@@ -585,6 +580,7 @@ class PrSizeModule extends BaseModule {
       const { stdout, exitCode } = this._execFile('git', args, { cwd: projectRoot });
       if (exitCode === 0 && stdout && stdout.trim()) {
         this._contentDiffArgs = ['diff', '-U0', '--no-color', '--no-ext-diff', ...args.slice(2)];
+        this._diffBaseRef = args.includes('HEAD~1') ? 'HEAD~1' : 'HEAD';
         return stdout;
       }
     }
