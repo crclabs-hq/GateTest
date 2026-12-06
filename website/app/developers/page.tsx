@@ -110,7 +110,7 @@ export default function DevelopersPage() {
           <Hero
             kicker={`${modules} modules · ${REPO_SCAN_TIER_COUNT} scan tiers · ${SUBSCRIPTION_PLAN_COUNT} subscriptions`}
             title={<>The QA gate your CI is missing.</>}
-            lede={`GateTest catches the bug patterns that slip through code review — race conditions, money stored in floats, secrets past rotation, async-iteration footguns, CI supply-chain vectors. One gate. Real findings. Auto-fix PRs come with ${TIERS.scan_fix.name} and ${TIERS.nuclear.name}, or from the Action on your own AI key.`}
+            lede={`GateTest catches the bug patterns that slip through code review — race conditions, money stored in floats, secrets past rotation, async iteration footguns, CI supply-chain vectors. One gate. Real findings. Auto-fix PRs come with ${TIERS.scan_fix.name} and ${TIERS.nuclear.name}, or from the Action on your own AI key.`}
             actions={
               <>
                 <Link href="/scan/preview" className="v2-btn v2-btn-primary">Free preview scan</Link>

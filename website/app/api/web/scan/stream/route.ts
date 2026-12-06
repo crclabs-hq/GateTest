@@ -49,7 +49,7 @@ const { engineBuild } = require("@/app/lib/engine-build") as { engineBuild: () =
 // GT-D.9: the website grade — the same rubric and TLS probe /api/web/scan imports.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { gradeScan } = require("@/app/lib/site-grade") as {
-  gradeScan: (scan: { results: unknown[]; livePage: unknown; tls: unknown; targetUrl: string }) => Record<string, unknown>;
+  gradeScan: (scan: { results: unknown[]; livePage: unknown; tls: unknown; targetUrl: string; contentCoverage?: unknown }) => Record<string, unknown>;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { probeTls } = require("@/app/lib/site-grade-probe") as {
@@ -88,6 +88,8 @@ interface StreamRequest {
 interface RawCheck { name: string; severity?: string; passed: boolean; message?: string; notChecked?: boolean; verdictSource?: string }
 interface RawResult { module?: string; name?: string; checks?: RawCheck[]; errors?: number; warnings?: number; infoFindings?: number; info?: number; duration?: number; skipped?: string; toJSON?: () => RawResult }
 interface RawSummary { results?: RawResult[]; gateStatus?: string; totalErrors?: number; totalWarnings?: number }
+
+type LivePage = { url: string; status: number; headers: Headers; html: string } | null;
 
 interface WebFinding {
   severity: "error" | "warning" | "info";
@@ -219,19 +221,20 @@ export async function POST(req: NextRequest) {
         // themselves `notChecked` when it's absent rather than fabricating
         // a pass.
         // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { applyLiveScanConfig } = require("@/app/lib/live-scan-config") as {
+        const { applyLiveScanConfig, resolvePageContent } = require("@/app/lib/live-scan-config") as {
           applyLiveScanConfig: (
             gt: { config: ({ set?: (k: string, v: unknown) => void; data?: Record<string, unknown> } & Record<string, unknown>) | undefined | null },
             args: { targetUrl: string; livePage?: { url: string; status: number; headers: Headers; html: string } | null; sanitizedAuth?: { headers?: Record<string, string>; cookie?: string } | null }
           ) => void;
+          resolvePageContent: (page: LivePage) => Promise<{ livePage: LivePage; coverage: { inspected: boolean; reason: string | null } }>;
         };
         // GT-D.9: the TLS handshake the website grade reads, run beside the page fetch and suite.
         const tlsProbePromise = probeTls(targetUrl);
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const { fetchLivePageUnderDeadline } = require("@/app/lib/live-scan-deadline") as {
-          fetchLivePageUnderDeadline: (targetUrl: string, opts?: { deadline?: unknown; budgetMs?: number; timeoutMs?: number }) => Promise<{ url: string; status: number; headers: Headers; html: string } | null>;
+          fetchLivePageUnderDeadline: (targetUrl: string, opts?: { deadline?: unknown; budgetMs?: number; timeoutMs?: number }) => Promise<LivePage>;
         };
-        const livePage = await fetchLivePageUnderDeadline(targetUrl);
+        const { livePage, coverage: contentCoverage } = await resolvePageContent(await fetchLivePageUnderDeadline(targetUrl));
         // Module-level event forwarding via the new onProgress hook
         const gt = new GateTest(workspace, {
           silent: true,
@@ -282,14 +285,15 @@ export async function POST(req: NextRequest) {
           };
         };
         // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { computeHealthScore, deriveModuleCoverage, deriveFreeCheckNames, LIVE_URL_MODULES } = require("@/app/lib/health-score") as {
+        const { computeHealthScore, contentNotChecked, deriveModuleCoverage, deriveFreeCheckNames, LIVE_URL_MODULES } = require("@/app/lib/health-score") as {
           computeHealthScore: (
             clusters: Array<{ severity: string; isHighSignal: boolean; count: number; ruleKey?: string }>,
             moduleCoverage?: { totalModules: number; checkedModules: number; notChecked: Array<{ module: string; reason: string }> },
+            contentCoverage?: unknown,
           ) => {
-            score: number; grade: 'A' | 'B' | 'C' | 'D' | 'F'; deductions: Array<unknown>; summary: string;
-            coverage?: { totalModules: number; checkedModules: number; notCheckedModules: string[] };
+            score: number | null; grade: 'A' | 'B' | 'C' | 'D' | 'F' | null; summary: string; completeness: unknown;
           };
+          contentNotChecked: (cov: unknown) => Array<{ module: string; reason: string }>;
           deriveModuleCoverage: (results: RawResult[]) => { totalModules: number; checkedModules: number; notChecked: Array<{ module: string; reason: string }> };
           deriveFreeCheckNames: (results: RawResult[], liveModules?: string[]) => Array<{ module: string; status: 'checked' | 'not-checked'; reason?: string; duration?: number; checks: Array<{ name: string; passed: boolean; severity: string }> }>;
           LIVE_URL_MODULES: string[];
@@ -302,8 +306,10 @@ export async function POST(req: NextRequest) {
         // Pull that out of the summary BEFORE scoring so the Health Score
         // says, in the same sentence, what it did and did not measure.
         const moduleCoverage = deriveModuleCoverage(summary.results || []);
-        const healthScore = computeHealthScore(clusterResult.clusters, moduleCoverage);
-        const siteGrade = gradeScan({ results: summary.results || [], livePage, tls: await tlsProbePromise, targetUrl });
+        const healthScore = computeHealthScore(clusterResult.clusters, moduleCoverage, contentCoverage);
+        // The page itself, when it (or content loaded by script) was never read: the same entry /api/web/scan lists.
+        const notChecked = moduleCoverage.notChecked.concat(contentNotChecked(contentCoverage));
+        const siteGrade = gradeScan({ results: summary.results || [], livePage, tls: await tlsProbePromise, targetUrl, contentCoverage });
         // Issue #648 item 4: check NAMES for the four live-URL modules are
         // free — only the fix guidance (findings[].body) stays paywalled.
         const moduleChecks = deriveFreeCheckNames(summary.results || [], LIVE_URL_MODULES);
@@ -322,7 +328,8 @@ export async function POST(req: NextRequest) {
           targetUrl,
           scannedAt: new Date().toISOString(),
           duration: Date.now() - startTime,
-          healthScore: { score: healthScore.score, grade: healthScore.grade, summary: healthScore.summary },
+          healthScore: { score: healthScore.score, grade: healthScore.grade, summary: healthScore.summary, completeness: healthScore.completeness },
+          contentCoverage,
           // GT-D.9 (additive): the A-F website grade, or grade:null and what was not checked.
           siteGrade,
           totalFindings: allFindings.length,
@@ -337,12 +344,12 @@ export async function POST(req: NextRequest) {
           // same field rather than re-deriving it.
           totalModules: moduleCoverage.totalModules,
           checkedModules: moduleCoverage.checkedModules,
-          notCheckedModules: moduleCoverage.notChecked.map((n) => n.module),
+          notCheckedModules: notChecked.map((n) => n.module),
           // Issue #658 item 1: the module's own reason (shown live via
           // module:end above) must survive into the completed report and
           // the share-link payload, which is this same `complete` event's
           // JSON re-encoded — before this fix only the bare name did.
-          notCheckedReasons: customerNotCheckedList(moduleCoverage.notChecked),
+          notCheckedReasons: customerNotCheckedList(notChecked),
           // Free regardless of `preview` — check NAMES are not the paid
           // part, only the fix guidance in `findings[].body` is (item 4).
           moduleChecks: customerModuleChecks(moduleChecks),

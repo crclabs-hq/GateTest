@@ -326,7 +326,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
           totalModules: data.totalModules,
           checkedModules: data.checkedModules,
           notCheckedModules: data.notCheckedModules,
-          score: data.healthScore?.score,
+          score: data.healthScore?.score ?? undefined,
           build: data.build,
         })
       );
@@ -417,6 +417,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
   // What the feedback row records as the tier: the free preview or the paid full report.
   const feedbackTier = result?.preview ? "preview" : "full-report";
   // What the shared result card may show: score/grade by verdict, paywall by the server state (result-card-plan.js).
+  const completeness = result ? completenessForCard({ completeness: result.healthScore?.completeness, notCheckedModules: result.notCheckedModules, totalModules: result.totalModules }).state : null;
   const cardPlan = resultCardPlan(result as unknown as Parameters<typeof resultCardPlan>[0]);
 
   return (
@@ -533,7 +534,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
             </section>
           ) : (
             <>
-              {cardPlan.score === "covered_only" && (
+              {cardPlan.score === "covered_only" && Boolean(result.healthScore?.grade) && (
                 <p className="text-xs font-medium text-foreground">This score covers only the modules that could be checked.</p>
               )}
               <HealthScoreCard
@@ -547,9 +548,8 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
           )}
 
           {(() => {
-            // When no check ran, zero would read as clean: show a dash instead.
-            const none = completenessForCard({ completeness: result.healthScore?.completeness, notCheckedModules: result.notCheckedModules, totalModules: result.totalModules }).state === "none";
-            const n = (v: number) => (none ? "\u2014" : v);
+            const none = completeness === "none"; // zero would read as clean: show a dash instead
+            const n = (v: number) => (none && v === 0 ? "\u2014" : v);
             return (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                 <StatCard label="Errors" value={n(result.errorCount)} accent={none ? "muted" : "rose"} />
@@ -602,16 +602,16 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
                 <CopyForAgentButton result={result} />
               </div>
             </div>
-          ) : completenessForCard({ completeness: result.healthScore?.completeness, notCheckedModules: result.notCheckedModules, totalModules: result.totalModules }).state === "none" ? (
+          ) : completeness === "none" ? (
             // Nothing ran: there is no "no issues" to report, and a green card would be a false pass.
             <div className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6 text-center">
               <p className="text-foreground font-semibold">Nothing was checked, so there is nothing to report</p>
               <p className="text-sm text-foreground-secondary mt-1">Run the scan again, or see the list above for why the checks did not run.</p>
             </div>
           ) : (
-            <div className="rounded-2xl border border-emerald-400/40 bg-emerald-500/10 p-6 text-center">
-              <p className="text-emerald-100 font-semibold">No issues in the modules we ran</p>
-              <p className="text-sm text-emerald-100/90 mt-1">
+            <div className={`rounded-2xl border p-6 text-center ${completeness === "partial" ? "border-border bg-[var(--surface-solid)] text-foreground" : "border-emerald-400/40 bg-emerald-500/10 text-emerald-100"}`}>
+              <p className="font-semibold">No issues in the modules we ran</p>
+              <p className="text-sm opacity-90 mt-1">
                 Consider running a deeper suite to check more dimensions.
               </p>
             </div>
