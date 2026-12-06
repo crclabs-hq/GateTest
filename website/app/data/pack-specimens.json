@@ -1,0 +1,139 @@
+{
+  "generatedFrom": "bin/gatetest-audit.js over public open-source checkouts",
+  "measuredAt": "2026-12-03T09:29:29.461Z",
+  "gatetestCommit": "d2b4d67ea8413320af2f52fabae2b0e7bccd4040",
+  "specimens": {
+    "ai-app-rescue": [
+      {"repo":"NodeGoat","url":"https://github.com/OWASP/NodeGoat",
+       "sha":"c5cb68a7084e4ae7dcc60e6a98768720a81841e8",
+       "verdict":"ADVISORY","filesRead":44,"blocking":0,"advisory":5,"notChecked":0,"seconds":0.1,"exitCode":0,"sample":[{"ruleId":"cfg-taint-injection","level":"warning","path":"app/routes/contributions.js","line":32,"message":"Untrusted input (req.body.preTax) flows to \"code-eval\" sink without sanitization.","basis":"cfg-taint-proven-unjudged"},{"ruleId":"cfg-taint-injection","level":"warning","path":"app/routes/contributions.js","line":33,"message":"Untrusted input (req.body.afterTax) flows to \"code-eval\" sink without sanitization.","basis":"cfg-taint-proven-unjudged"}]},
+      {"repo":"express","url":"https://github.com/expressjs/express",
+       "sha":"023767fe9872e029271df1418f73401bff20ff40",
+       "verdict":"PASSED","filesRead":141,"blocking":0,"advisory":0,"notChecked":0,"seconds":0.3,"exitCode":0},
+      {"repo":"SaaS-Boilerplate","url":"https://github.com/ixartz/SaaS-Boilerplate",
+       "sha":"e3952a7ed5b0ef172ac4363c4644b8c334d1094b",
+       "verdict":"NOT CHECKED","filesRead":96,"blocking":0,"advisory":0,"notChecked":14,"seconds":0.2,"exitCode":2,"reason":"Read 96 files and reported NOT CHECKED; the run does not say which input was missing."}
+    ],
+    "cloud-iac-supply-chain": [
+      {"repo":"terragoat","url":"https://github.com/bridgecrewio/terragoat",
+       "sha":"729f8da62c6a85ce4af5ad3d123de97776d954c4",
+       "verdict":"ADVISORY","filesRead":59,"blocking":0,"advisory":7,"notChecked":0,"seconds":2.5,"exitCode":0,"sample":[{"ruleId":"supply-chain-manifest-risk","level":"warning","path":"package-lock.json","line":1,"message":"[pkg-lockfile-weak-integrity-hash] 3 lockfile entries carry only a sha1 integrity digest (published before sha512; not tampering): node_modules/strip-json-comments, node_modules/url-parse-lax, node_modules/wrappy","basis":"supply-chain-advisory"},{"ruleId":"supply-chain-manifest-risk","level":"warning","path":"packages/node/base/package-lock.json","line":1,"message":"[pkg-lockfile-weak-integrity-hash] 587 lockfile entries carry only a sha1 integrity digest (published before sha512; not tampering): node_modules/source-map, node_modules/source-map, node_modules/source-map, node_modules/source-map, node_modules/source-map, ...","basis":"supply-chain-advisory"}]},
+      {"repo":"terraform-aws-vpc","url":"https://github.com/terraform-aws-modules/terraform-aws-vpc",
+       "sha":"de96717ffa9ef9315ea14687055c0d53f85db5c6",
+       "verdict":"PASSED","filesRead":84,"blocking":0,"advisory":0,"notChecked":0,"seconds":0.1,"exitCode":0},
+      {"repo":"SaaS-Boilerplate","url":"https://github.com/ixartz/SaaS-Boilerplate",
+       "sha":"e3952a7ed5b0ef172ac4363c4644b8c334d1094b",
+       "verdict":"NOT CHECKED","filesRead":18,"blocking":0,"advisory":0,"notChecked":1,"seconds":0.1,"exitCode":2,"reason":"Read 18 files and reported NOT CHECKED; the run does not say which input was missing."}
+    ],
+    "compliance-posture": [
+      {"repo":"contact-form-7","url":"https://github.com/rocklobster-in/contact-form-7",
+       "sha":"0de4e5077fb968f9e479750fbd32e44e405a5777",
+       "verdict":"NOT CHECKED","filesRead":93,"blocking":0,"advisory":0,"notChecked":2,"seconds":0.1,"exitCode":2,"reason":"Read 93 files and reported NOT CHECKED; the run does not say which input was missing."},
+      {"repo":"NodeGoat","url":"https://github.com/OWASP/NodeGoat",
+       "sha":"c5cb68a7084e4ae7dcc60e6a98768720a81841e8",
+       "verdict":"NOT CHECKED","filesRead":9,"blocking":0,"advisory":0,"notChecked":1,"seconds":0.1,"exitCode":2,"reason":"Read 9 files and reported NOT CHECKED; the run does not say which input was missing."},
+      {"repo":"SaaS-Boilerplate","url":"https://github.com/ixartz/SaaS-Boilerplate",
+       "sha":"e3952a7ed5b0ef172ac4363c4644b8c334d1094b",
+       "verdict":"NOT CHECKED","filesRead":7,"blocking":0,"advisory":0,"notChecked":2,"seconds":0.1,"exitCode":2,"reason":"Read 7 files and reported NOT CHECKED; the run does not say which input was missing."}
+    ],
+    "enterprise-supply-chain-posture": [
+      {"repo":"terragoat","url":"https://github.com/bridgecrewio/terragoat",
+       "sha":"729f8da62c6a85ce4af5ad3d123de97776d954c4",
+       "verdict":"ADVISORY","filesRead":72,"blocking":0,"advisory":2,"notChecked":0,"seconds":2.4,"exitCode":0,"sample":[{"ruleId":"esp-supply-chain-blocker","level":"warning","path":"package-lock.json","line":1,"message":"3 lockfile entries carry only a sha1 integrity hash (published before sha512; not tampering); first: node_modules/strip-json-comments","basis":"supply-chain-advisory"},{"ruleId":"esp-supply-chain-blocker","level":"warning","path":"packages/node/base/package-lock.json","line":1,"message":"587 lockfile entries carry only a sha1 integrity hash (published before sha512; not tampering); first: node_modules/source-map","basis":"supply-chain-advisory"}]},
+      {"repo":"express","url":"https://github.com/expressjs/express",
+       "sha":"023767fe9872e029271df1418f73401bff20ff40",
+       "verdict":"PASSED","filesRead":213,"blocking":0,"advisory":0,"notChecked":0,"seconds":0.1,"exitCode":0},
+      {"repo":"contact-form-7","url":"https://github.com/rocklobster-in/contact-form-7",
+       "sha":"0de4e5077fb968f9e479750fbd32e44e405a5777",
+       "verdict":"NOT CHECKED","filesRead":172,"blocking":0,"advisory":0,"notChecked":1,"seconds":0.1,"exitCode":2,"reason":"Read 172 files and reported NOT CHECKED; the run does not say which input was missing."}
+    ],
+    "mergers-dataroom": [
+      {"repo":"express","url":"https://github.com/expressjs/express",
+       "sha":"023767fe9872e029271df1418f73401bff20ff40",
+       "verdict":"ADVISORY","filesRead":213,"blocking":0,"advisory":1,"notChecked":0,"seconds":0.2,"exitCode":0,"sample":[{"ruleId":"dd-dataroom-readiness","level":"warning","path":"package.json","line":1,"message":"package.json declares 28 dependency(ies) without a lockfile for transitive SPDX attribution.","basis":"missing-lockfile-evidence"}]},
+      {"repo":"terraform-aws-vpc","url":"https://github.com/terraform-aws-modules/terraform-aws-vpc",
+       "sha":"de96717ffa9ef9315ea14687055c0d53f85db5c6",
+       "verdict":"PASSED","filesRead":111,"blocking":0,"advisory":0,"notChecked":0,"seconds":0.1,"exitCode":0},
+      {"repo":"contact-form-7","url":"https://github.com/rocklobster-in/contact-form-7",
+       "sha":"0de4e5077fb968f9e479750fbd32e44e405a5777",
+       "verdict":"NOT CHECKED","filesRead":172,"blocking":0,"advisory":1,"notChecked":10,"seconds":0.1,"exitCode":2,"sample":[{"ruleId":"dd-license-copyleft-blocker","level":"warning","path":"package.json","line":1,"message":"Root project declares strong copyleft license GPL-2.0-only in package.json","basis":"manifest-license-proven"}],"reason":"Read 172 files and reported NOT CHECKED; the run does not say which input was missing."}
+    ],
+    "polyglot-appsec": [
+      {"repo":"NodeGoat","url":"https://github.com/OWASP/NodeGoat",
+       "sha":"c5cb68a7084e4ae7dcc60e6a98768720a81841e8",
+       "verdict":"ADVISORY","filesRead":44,"blocking":0,"advisory":5,"notChecked":0,"seconds":0.1,"exitCode":0,"sample":[{"ruleId":"polyglot-jsts-cfg-taint","level":"warning","path":"app/routes/contributions.js","line":32,"message":"[jsts:code-eval] Untrusted input (req.body.preTax) reaches code-eval sink via CFG dataflow","basis":"jsts-cfg-taint-proven"},{"ruleId":"polyglot-jsts-cfg-taint","level":"warning","path":"app/routes/contributions.js","line":33,"message":"[jsts:code-eval] Untrusted input (req.body.afterTax) reaches code-eval sink via CFG dataflow","basis":"jsts-cfg-taint-proven"}]},
+      {"repo":"express","url":"https://github.com/expressjs/express",
+       "sha":"023767fe9872e029271df1418f73401bff20ff40",
+       "verdict":"PASSED","filesRead":141,"blocking":0,"advisory":0,"notChecked":0,"seconds":0.2,"exitCode":0},
+      {"repo":"SaaS-Boilerplate","url":"https://github.com/ixartz/SaaS-Boilerplate",
+       "sha":"e3952a7ed5b0ef172ac4363c4644b8c334d1094b",
+       "verdict":"NOT CHECKED","filesRead":95,"blocking":0,"advisory":0,"notChecked":94,"seconds":0.1,"exitCode":2,"reason":"Read 95 files and reported NOT CHECKED; the run does not say which input was missing."}
+    ],
+    "sovereign-ai-risk-dossier": [
+      {"repo":"express","url":"https://github.com/expressjs/express",
+       "sha":"023767fe9872e029271df1418f73401bff20ff40",
+       "verdict":"NOT CHECKED","filesRead":213,"blocking":0,"advisory":0,"notChecked":1,"seconds":0.2,"exitCode":2,"reason":"Read 213 files and reported NOT CHECKED; the run does not say which input was missing."},
+      {"repo":"contact-form-7","url":"https://github.com/rocklobster-in/contact-form-7",
+       "sha":"0de4e5077fb968f9e479750fbd32e44e405a5777",
+       "verdict":"NOT CHECKED","filesRead":172,"blocking":0,"advisory":0,"notChecked":5,"seconds":0.1,"exitCode":2,"reason":"Read 172 files and reported NOT CHECKED; the run does not say which input was missing."},
+      {"repo":"go-test-bench","url":"https://github.com/Contrast-Security-OSS/go-test-bench",
+       "sha":"92445700823205281369911a72b7127f18c8c9ed",
+       "verdict":"NOT CHECKED","filesRead":162,"blocking":0,"advisory":0,"notChecked":1,"seconds":0.1,"exitCode":2,"reason":"Read 162 files and reported NOT CHECKED; the run does not say which input was missing."}
+    ],
+    "sovereign-oci-agent-zero-trust": [
+      {"repo":"go-test-bench","url":"https://github.com/Contrast-Security-OSS/go-test-bench",
+       "sha":"92445700823205281369911a72b7127f18c8c9ed",
+       "verdict":"ADVISORY","filesRead":2,"blocking":0,"advisory":4,"notChecked":0,"seconds":0.1,"exitCode":0,"sample":[{"ruleId":"sovereign-oci-hardening","level":"warning","path":"Dockerfile","line":2,"message":"FROM \"golang:latest\" uses mutable :latest tag without @sha256 digest","basis":"oci-ast-advisory"},{"ruleId":"sovereign-oci-hardening","level":"warning","path":"Dockerfile.agent","line":6,"message":"FROM \"golang:latest\" uses mutable :latest tag without @sha256 digest","basis":"oci-ast-advisory"}]},
+      {"repo":"DSVW","url":"https://github.com/stamparm/DSVW",
+       "sha":"9ca3c9acf3defa0a6148d40e5f5cebeb5dcbb908",
+       "verdict":"PASSED","filesRead":2,"blocking":0,"advisory":0,"notChecked":0,"seconds":0.1,"exitCode":0},
+      {"repo":"SaaS-Boilerplate","url":"https://github.com/ixartz/SaaS-Boilerplate",
+       "sha":"e3952a7ed5b0ef172ac4363c4644b8c334d1094b",
+       "verdict":"NOT CHECKED","filesRead":0,"blocking":0,"advisory":0,"notChecked":1,"seconds":0.1,"exitCode":2,"reason":"None of the files this pack reads were found (it reads: JavaScript / TypeScript)."}
+    ],
+    "sovereign-release-attestation": [
+      {"repo":"NodeGoat","url":"https://github.com/OWASP/NodeGoat",
+       "sha":"c5cb68a7084e4ae7dcc60e6a98768720a81841e8",
+       "verdict":"ADVISORY","filesRead":53,"blocking":0,"advisory":5,"notChecked":0,"seconds":0.1,"exitCode":0,"sample":[{"ruleId":"rel-taint-release-blocker","level":"warning","path":"app/routes/contributions.js","line":32,"message":"Untrusted input from req.body.preTax reaches unsafe code-eval sink","basis":"cfg-taint-proven"},{"ruleId":"rel-taint-release-blocker","level":"warning","path":"app/routes/contributions.js","line":33,"message":"Untrusted input from req.body.afterTax reaches unsafe code-eval sink","basis":"cfg-taint-proven"}]},
+      {"repo":"express","url":"https://github.com/expressjs/express",
+       "sha":"023767fe9872e029271df1418f73401bff20ff40",
+       "verdict":"PASSED","filesRead":142,"blocking":0,"advisory":0,"notChecked":0,"seconds":0.3,"exitCode":0},
+      {"repo":"contact-form-7","url":"https://github.com/rocklobster-in/contact-form-7",
+       "sha":"0de4e5077fb968f9e479750fbd32e44e405a5777",
+       "verdict":"NOT CHECKED","filesRead":130,"blocking":0,"advisory":0,"notChecked":10,"seconds":0.2,"exitCode":2,"reason":"Read 130 files and reported NOT CHECKED; the run does not say which input was missing."}
+    ],
+    "tech-dd-license": [
+      {"repo":"express","url":"https://github.com/expressjs/express",
+       "sha":"023767fe9872e029271df1418f73401bff20ff40",
+       "verdict":"NOT CHECKED","filesRead":141,"blocking":0,"advisory":0,"notChecked":1,"seconds":0.3,"exitCode":2,"reason":"Read 141 files and reported NOT CHECKED; the run does not say which input was missing."},
+      {"repo":"contact-form-7","url":"https://github.com/rocklobster-in/contact-form-7",
+       "sha":"0de4e5077fb968f9e479750fbd32e44e405a5777",
+       "verdict":"NOT CHECKED","filesRead":127,"blocking":0,"advisory":1,"notChecked":12,"seconds":0.3,"exitCode":2,"sample":[{"ruleId":"critical-ast-deal-blocker","level":"warning","path":"includes/rest-api.php","line":109,"message":"register_rest_route() exposes a mutating HTTP method with permission_callback => \"__return_true\"","basis":"ast-php-proven"}],"reason":"Read 127 files and reported NOT CHECKED; the run does not say which input was missing."},
+      {"repo":"SaaS-Boilerplate","url":"https://github.com/ixartz/SaaS-Boilerplate",
+       "sha":"e3952a7ed5b0ef172ac4363c4644b8c334d1094b",
+       "verdict":"NOT CHECKED","filesRead":95,"blocking":0,"advisory":24,"notChecked":95,"seconds":0.2,"exitCode":2,"sample":[{"ruleId":"incompatible-spdx-license","level":"warning","path":"package-lock.json","line":1,"message":"Weak copyleft license LGPL-3.0-or-later on @img/sharp-libvips-darwin-arm64@1.2.4 (3-hop path: root -> next -> sharp -> @img/sharp-libvips-darwin-arm64)","basis":"lockfile-graph-advisory"},{"ruleId":"incompatible-spdx-license","level":"warning","path":"package-lock.json","line":1,"message":"Weak copyleft license LGPL-3.0-or-later on @img/sharp-libvips-darwin-x64@1.2.4 (3-hop path: root -> next -> sharp -> @img/sharp-libvips-darwin-x64)","basis":"lockfile-graph-advisory"}],"reason":"Read 95 files and reported NOT CHECKED; the run does not say which input was missing."}
+    ],
+    "wordpress-agency": [
+      {"repo":"contact-form-7","url":"https://github.com/rocklobster-in/contact-form-7",
+       "sha":"0de4e5077fb968f9e479750fbd32e44e405a5777",
+       "verdict":"ADVISORY","filesRead":90,"blocking":0,"advisory":1,"notChecked":0,"seconds":0.3,"exitCode":0,"sample":[{"ruleId":"wp-php:rest-open-permission-callback","level":"warning","path":"includes/rest-api.php","line":109,"message":"register_rest_route() exposes a mutating HTTP method with permission_callback => \"__return_true\"","basis":"ast-php-proven"}]},
+      {"repo":"DSVW","url":"https://github.com/stamparm/DSVW",
+       "sha":"9ca3c9acf3defa0a6148d40e5f5cebeb5dcbb908",
+       "verdict":"NOT CHECKED","filesRead":0,"blocking":0,"advisory":0,"notChecked":1,"seconds":0.1,"exitCode":2,"reason":"None of the files this pack reads were found (it reads: PHP, Lockfiles)."},
+      {"repo":"NodeGoat","url":"https://github.com/OWASP/NodeGoat",
+       "sha":"c5cb68a7084e4ae7dcc60e6a98768720a81841e8",
+       "verdict":"NOT CHECKED","filesRead":0,"blocking":0,"advisory":0,"notChecked":1,"seconds":0.1,"exitCode":2,"reason":"None of the files this pack reads were found (it reads: PHP, Lockfiles)."}
+    ],
+    "wordpress-plugin-cert": [
+      {"repo":"contact-form-7","url":"https://github.com/rocklobster-in/contact-form-7",
+       "sha":"0de4e5077fb968f9e479750fbd32e44e405a5777",
+       "verdict":"ADVISORY","filesRead":90,"blocking":0,"advisory":2,"notChecked":0,"seconds":0.3,"exitCode":0,"sample":[{"ruleId":"wp-cert-php-security","level":"warning","path":"includes/rest-api.php","line":109,"message":"[wp-php:rest-open-permission-callback] register_rest_route() exposes a mutating HTTP method with permission_callback => \"__return_true\"","basis":"ast-php-proven"},{"ruleId":"wp-cert-release-readiness","level":"warning","path":"includes/rest-api.php","line":109,"message":"[wp-php:rest-open-permission-callback] register_rest_route() exposes a mutating HTTP method with permission_callback => \"__return_true\"","basis":"wp-cert-hygiene"}]},
+      {"repo":"DSVW","url":"https://github.com/stamparm/DSVW",
+       "sha":"9ca3c9acf3defa0a6148d40e5f5cebeb5dcbb908",
+       "verdict":"NOT CHECKED","filesRead":0,"blocking":0,"advisory":0,"notChecked":1,"seconds":0.1,"exitCode":2,"reason":"None of the files this pack reads were found (it reads: PHP)."},
+      {"repo":"NodeGoat","url":"https://github.com/OWASP/NodeGoat",
+       "sha":"c5cb68a7084e4ae7dcc60e6a98768720a81841e8",
+       "verdict":"NOT CHECKED","filesRead":0,"blocking":0,"advisory":0,"notChecked":1,"seconds":0.1,"exitCode":2,"reason":"None of the files this pack reads were found (it reads: PHP)."}
+    ]
+  }
+}
