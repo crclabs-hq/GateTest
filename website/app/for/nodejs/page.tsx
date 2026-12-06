@@ -147,7 +147,6 @@ export default function NodeJsPage() {
     <MarketingPage
       breadcrumbs={[{ name: "Home", path: "/" }, { name: "For", path: "/for" }, { name: "Node.js" }]}
       hero={{
-        scene: "teams",
         badge: "For Node.js",
         title: "Catch the Node.js bugs that survive code review.",
         lede: "Request-to-fetch SSRF, N+1 queries hidden in async loops, race conditions, resource leaks and ReDoS that can halt the event loop. Each has a dedicated detector.",
