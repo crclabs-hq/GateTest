@@ -6,6 +6,7 @@ const { evalHclExpr } = require('./ast-hcl');
 const { attr, blocksOf, firstBlock, hasDynamic, toList, exposedAdminPort, hit, isWorldCidr } = require('./terraform-rule-helpers');
 
 const PUBLIC_MEMBERS = new Set(['allUsers', 'allAuthenticatedUsers']);
+const SECURE_SSL_MODES = new Set(['ENCRYPTED_ONLY', 'TRUSTED_CLIENT_CERTIFICATE_REQUIRED']);
 
 function isPureInterpolation(s) {
   let i = 0;
@@ -53,8 +54,11 @@ function sqlInstance(res, env) {
   }
   const requireSsl = attr(ipc, 'require_ssl', env);
   const sslMode = attr(ipc, 'ssl_mode', env);
-  if (requireSsl.value === false || sslMode.value === 'ALLOW_UNENCRYPTED_AND_ENCRYPTED') {
-    out.push(hit('gcp-sql-no-ssl', requireSsl.found ? requireSsl.line : sslMode.line,
+  const sslModeAllowsUnencrypted = sslMode.value === 'ALLOW_UNENCRYPTED_AND_ENCRYPTED';
+  const sslModeSupersedes = sslMode.found && sslMode.value !== null
+    && (SECURE_SSL_MODES.has(sslMode.value) || sslMode.value === undefined);
+  if (sslModeAllowsUnencrypted || (requireSsl.value === false && !sslModeSupersedes)) {
+    out.push(hit('gcp-sql-no-ssl', sslModeAllowsUnencrypted ? sslMode.line : requireSsl.line,
       'Cloud SQL accepts unencrypted connections (`require_ssl = false` / `ssl_mode = ALLOW_UNENCRYPTED_AND_ENCRYPTED`)',
       'Set `require_ssl = true` or `ssl_mode = "ENCRYPTED_ONLY"`.'));
   }

@@ -13,9 +13,15 @@
  * pull upstream memory here before local ingest.
  */
 
+const fs = require('fs');
 const BaseModule = require('./base-module');
 const { failureDetails } = require('../core/diagnostic');
 const { MemoryStore } = require('../core/memory');
+
+/** The empty workspace a URL scan runs in (GateTest's own dot-folders apart). A directory that cannot be read is not called empty. */
+function isEmptyProject(root) {
+  try { return fs.readdirSync(root).every((n) => n.startsWith('.')); } catch { return false; }
+}
 
 class MemoryModule extends BaseModule {
   constructor() {
@@ -23,6 +29,12 @@ class MemoryModule extends BaseModule {
   }
 
   async run(result, config) {
+    if (this._liveTargetUrl(config) && isEmptyProject(config.projectRoot)) {
+      result.addCheck('memory:not-applicable', true, {
+        severity: 'info', notApplicable: true, message: 'a website scan has no project files, so there is no codebase to remember',
+      });
+      return;
+    }
     const store = new MemoryStore(config.projectRoot);
 
     // 1. Ingest the previous scan's report (if any) so history grows

@@ -65,63 +65,82 @@ const { CSP_UNSAFE_EVAL_TOKEN } = require('../core/reliability/url-prober');
 // One definition of directive-aware `unsafe-inline` classification (issue
 // #681 item 3), shared with src/scanners/server-scanner.js.
 const { classifyUnsafeInline } = require('../core/csp-analyzer');
+const { literalKindAt } = require('../core/source-strip');
 const { duplicateHeaderChecks } = require('./web-headers-duplicates');
 
-// A line whose first non-whitespace characters are a comment marker. Used
-// to skip lines like `// NO 'unsafe-eval'` before the CSP token check runs
-// — the marker text mentions the directive without setting it. Deliberately
-// a prefix check, not a full tokenizer: `maskCommentsAndStrings` in
-// `typescript-strictness.js` also masks string CONTENTS, which would erase
-// the very CSP token (itself a quoted string) this module searches for.
-const COMMENT_LINE_PREFIXES = ['//', '#', '/*', '*', '--'];
-function _isCommentLine(trimmed) {
-  return COMMENT_LINE_PREFIXES.some((marker) => trimmed.startsWith(marker));
+const ACAO_WILDCARD_RE = /\baccess-control-allow-origin["'\s:,\]=)]+(?:value["'\s:]+)?\*(?:["'\s;,)}]|$)/i;
+const ACAC_TRUE_RE = /\baccess-control-allow-credentials["'\s:,\]=)]+(?:value["'\s:]+)?true\b/i;
+const CORS_BRANCH_SEP_RE = /\belse\b|^\s*(?:case\b|default\s*:)|^\s*(?:router|app)\.\w+\s*\(|^\s*(?:export\s+)?(?:async\s+)?function\b|^\s*(?:location|server)\s+/i;
+const CORS_LINE_HINT_RE = /access-control-allow-(?:origin|credentials)|\bvalue["']?\s*:/i;
+const C_COMMENT_EXTS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.css', '.scss', '.less', '.go', '.php', '.java', '.kt', '.rs', '.cs', '.scala', '.c', '.cc', '.cpp', '.h', '.hpp', '.swift']);
+
+function _prevOpenTick(maskedLines, i) {
+  for (let k = i - 1; k >= 0; k -= 1) if ((maskedLines[k] || '').trim()) return maskedLines[k].split('`').length % 2 === 0;
+  return false;
 }
 
-// Directory excludes beyond what `BaseModule._collectFiles` already skips
-// (node_modules, .git, dist, build, coverage, .next, out, …). The old
-// private walk (removed under KI #104) also skipped these.
+function _stripCorsLine(lines, maskedLines, i) {
+  const raw = lines[i]; const masked = maskedLines[i] || '';
+  if (masked === raw) return raw.trim() ? raw : '';
+  if (!masked.trim() && _isCommentLine(raw.trim())) return '';
+  if (!CORS_LINE_HINT_RE.test(raw)) return masked.trim() ? masked : '';
+  const parts = [];
+  let parity = 0; let seen = false; let inherited = null;
+  for (let j = 0; j < raw.length;) {
+    const start = j;
+    if (masked[j] === raw[j]) {
+      for (; j < raw.length && masked[j] === raw[j]; j += 1) {
+        const c = masked.charCodeAt(j);
+        if (c === 34 || c === 39 || c === 96) {
+          if (inherited || (!seen && c === 96 && _prevOpenTick(maskedLines, i))) inherited = false;
+          else parity ^= c === 34 ? 1 : (c === 39 ? 2 : 4);
+        }
+        if (c > 32) seen = true;
+      }
+      parts.push(raw.slice(start, j));
+    } else {
+      while (j < raw.length && masked[j] !== raw[j]) j += 1;
+      if (!seen && inherited === null) inherited = literalKindAt(lines, maskedLines, i, start) === 'string';
+      parts.push(inherited || parity !== 0 ? raw.slice(start, j) : ' '.repeat(j - start));
+    }
+  }
+  const out = parts.join(''); return out.trim() ? out : '';
+}
+
+function _findCorsWildcardWithCredentials(lines, file, maskedLines) {
+  const ext = path.extname(file || '').toLowerCase();
+  const cleaned = C_COMMENT_EXTS.has(ext) && maskedLines
+    ? lines.map((_, i) => _stripCorsLine(lines, maskedLines, i))
+    : lines.map((l) => { const tr = l.trim(); return !tr || (ext !== '.json' && tr.startsWith('#')) ? '' : l; });
+  const wLines = [];
+  const cLines = [];
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const l = cleaned[i];
+    if (!l || honoured('web-headers-ok', /\bweb-headers-ok\b/.test(lines[i]) || (i > 0 && /\bweb-headers-ok\b/.test(lines[i - 1])))) continue;
+    const pair = i + 1 < cleaned.length && /^\s*["']?value["']?\s*:/.test(cleaned[i + 1]) ? `${l} ${cleaned[i + 1]}` : l;
+    if (ACAO_WILDCARD_RE.test(pair)) wLines.push(i);
+    if (ACAC_TRUE_RE.test(pair)) cLines.push(i);
+  }
+  for (const w of wLines) {
+    for (const c of cLines) {
+      if (Math.abs(w - c) > 12) continue;
+      if (!cleaned.slice(Math.min(w, c) + 1, Math.max(w, c)).some((s) => CORS_BRANCH_SEP_RE.test(s))) return w + 1;
+    }
+  }
+  return null;
+}
+
+const COMMENT_LINE_PREFIXES = ['//', '#', '/*', '*', '--'];
+const _isCommentLine = (trimmed) => COMMENT_LINE_PREFIXES.some((m) => trimmed.startsWith(m));
+
 const EXTRA_EXCLUDES = ['.terraform'];
-
-// Anything whose content we'll scan for header config. We match by
-// filename / path, not by content, because the callsite matters.
-const CONFIG_NAMES = [
-  'next.config.js', 'next.config.mjs', 'next.config.ts',
-  'vercel.json', 'netlify.toml', '_headers',
-  'nginx.conf',
-];
-
-// Config files that CAN set headers but usually do something else too
-// (`.htaccess` is mostly rewrites, a Caddyfile mostly routes). They are
-// header config only when they carry a header directive — otherwise the
-// missing-CSP/HSTS warnings would fire on every rewrite-only `.htaccess`.
+const CONFIG_NAMES = ['next.config.js', 'next.config.mjs', 'next.config.ts', 'vercel.json', 'netlify.toml', '_headers', 'nginx.conf'];
 const DIRECTIVE_CONFIG_NAMES = ['.htaccess', 'Caddyfile', 'httpd.conf', 'apache2.conf', 'haproxy.cfg'];
 const HEADER_DIRECTIVE_RE = /^\s*(?:Header\s+(?:always\s+|onsuccess\s+)?(?:set|add|append|merge|edit)\b|header\s+[+-]?[A-Za-z-]|add_header\b|http-response\s+(?:set|add)-header\b)/im;
-
 const CONFIG_EXTENSIONS = ['.nginx'];
-
-// Server source in every language the engine scans. The rules below key on
-// HEADER NAMES (`content-security-policy`, `access-control-allow-origin`,
-// …), which look the same in Express, Koa, Flask, Gin, Rails and PHP — so
-// the file gate asks whether the file mentions one, not whether it is
-// JavaScript. Until 2026-09-05 only .js/.ts files were ever opened and only
-// when they used `setHeader`/`res.header`/`helmet`: a Koa `ctx.set(...)`,
-// a `res.writeHead(200, {...})`, or a Flask `response.headers[...] = '*'`
-// with credentials could report `web-headers:no-files` clean (KI #106).
-const SERVER_SOURCE_EXTS = new Set([
-  '.js', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
-  '.py', '.go', '.rb', '.php', '.java', '.kt', '.rs', '.cs', '.scala', '.ex', '.exs',
-  '.conf',
-]);
-
-// Only files that mention something a rule can fire on are opened for
-// scanning. A header name (any language), a header-setting API, or a
-// framework that sets them for you.
+const SERVER_SOURCE_EXTS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts', '.py', '.go', '.rb', '.php', '.java', '.kt', '.rs', '.cs', '.scala', '.ex', '.exs', '.conf']);
 const HEADER_HINTS = /content-security-policy|strict-transport-security|x-frame-options|frame-ancestors|x-content-type-options|access-control-allow-(?:origin|credentials)|\bhelmet\b|\bsetHeader\b|reply\.header|res\.header|\bctx\.set\b|\bwriteHead\s*\(|headers\s*:/i;
-
-// Content is sniffed, so cap what we are willing to read for the hint.
 const MAX_SNIFF_BYTES = 1024 * 1024;
-
 const HSTS_MIN_MAX_AGE = 15552000; // 180 days, aligns with Mozilla
 
 /** Read a header by lowercase name from either a WHATWG `Headers`-like
@@ -383,22 +402,7 @@ class WebHeadersModule extends BaseModule {
     const relUnix = rel.replace(/\\/g, '/');
     if (/(?:^|\/)src[\\/]modules[\\/]/.test(relUnix)) return 0;
 
-    // Skip test/spec/fixture files entirely — CSP/CORS/header values embedded
-    // in test fixtures (as escaped-string source-in-a-string, as template-
-    // literal file content, or as inline object literals used to exercise
-    // the detector) are not real deployed config. An earlier attempt fixed
-    // this the same way as redos.js/cron-expression.js/prompt-safety.js — a
-    // content-based "is the match inside a string literal" check — but that
-    // broke 4 tests here specifically: unlike those modules' flagged
-    // patterns (bare regex literals, bare env-var names — never normally
-    // quoted in real code), a CSP/CORS header value is ALWAYS inside a
-    // string literal in BOTH real code and fixtures, so "inside a string"
-    // carries zero discriminating signal for this module. Path-based isTest
-    // is the actual reliable signal here — it doesn't care whether a
-    // fixture is represented via escaped quotes or a template literal, and
-    // it's safe: every fixture target in tests/web-headers.test.js (and
-    // friends) lives under os.tmpdir(), which never matches this pattern.
-    // One definition of "is this a test path" — BaseModule's (doctrine §4).
+    // Skip test/spec/fixture paths (KI #43; shared BaseModule definition).
     if (this._isTestPath(relUnix)) return 0;
 
     const lines = content.split(/\r?\n/);
@@ -473,20 +477,15 @@ class WebHeadersModule extends BaseModule {
       }
     }
 
-    // Pass 2: CORS wildcard + credentials co-occurrence (file-level)
-    // The separator class covers every assignment shape a header value can
-    // follow: `: '*'`, `, "*"` (Set/setHeader), `'] = '*'` (Flask / Rack
-    // dict subscript), `) = "*"`, and a bare ` *` (Caddy, Apache).
-    const hasWildcardOrigin = /access-control-allow-origin["'\s:,\]=)]+\*/i.test(content);
-    const hasCredentialsTrue = /access-control-allow-credentials["'\s:,\]=)]+true/i.test(content);
-    if (hasWildcardOrigin && hasCredentialsTrue) {
-      const idx = content.search(/access-control-allow-origin/i);
-      const lineNo = content.slice(0, Math.max(0, idx)).split(/\r?\n/).length;
-      issues += this._flag(result, `web-headers:cors-wildcard-with-credentials:${rel}:${lineNo}`, {
-        // isTest files return 0 above, before this line is reachable.
+    // Pass 2: CORS wildcard + credentials co-occurrence (comment-free, same block)
+    const hasCorsPair = /access-control-allow-origin/i.test(content) && /access-control-allow-credentials/i.test(content);
+    const maskedLines = hasCorsPair && C_COMMENT_EXTS.has(path.extname(file).toLowerCase()) ? this._maskedLines(content, rel) : null;
+    const corsWildcardLine = hasCorsPair ? _findCorsWildcardWithCredentials(lines, file, maskedLines) : null;
+    if (corsWildcardLine !== null) {
+      issues += this._flag(result, `web-headers:cors-wildcard-with-credentials:${rel}:${corsWildcardLine}`, {
         severity: 'error',
         file: rel,
-        line: lineNo,
+        line: corsWildcardLine,
         message: '`Access-Control-Allow-Origin: *` co-occurs with `Access-Control-Allow-Credentials: true` — cross-site credential theft surface, and browsers should (but don\'t always) reject it',
         suggestion: 'Echo the request\'s `Origin` back only for a maintained allow-list of origins, or drop `Allow-Credentials`.',
       });
