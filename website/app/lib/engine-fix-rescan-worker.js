@@ -29,6 +29,7 @@ const {
   parseOpenPrHeadsResponse,
   classifyCallbackResponse,
 } = require('../../../src/core/engine-fix-rescan');
+const { guardedFetch, GuardedFetchError } = require('../../../src/core/guarded-fetch');
 
 const FULL_SHA_RE = /^[0-9a-f]{40}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -120,11 +121,12 @@ function formatGithubEngineFixNote(opts) {
 
 /**
  * Fetch open PR heads from Merjax's bearer-only discovery endpoint.
- * Fail-closed: any non-200, network error, missing auth, or malformed payload
- * returns `{ status: 'NOT_CHECKED', ok: false, pullRequests: [] }` and never
- * poses as "0 open PRs".
+ * Fail-closed: enforces HTTPS-only, validates target through src/core/guarded-fetch.js
+ * (ssrf-guard blocking loopback/private/metadata/mesh 10.77.0.0/24), disables redirects
+ * (`follow: false`, `redirect: 'manual'`, refusing any 3xx so Bearer tokens never leak),
+ * and returns `{ status: 'NOT_CHECKED', ok: false, pullRequests: [] }` on any failure.
  */
-async function fetchOpenPrHeads({ hostUrl, token, repository, perPage = 50, before = null, fetchImpl = fetch }) {
+async function fetchOpenPrHeads({ hostUrl, token, repository, perPage = 50, before = null, fetchImpl, dnsAdapter }) {
   if (typeof hostUrl !== 'string' || !hostUrl.trim() || typeof token !== 'string' || !token.trim()) {
     return { status: 'NOT_CHECKED', ok: false, reason: 'missing_discovery_config', pullRequests: [] };
   }
@@ -135,7 +137,11 @@ async function fetchOpenPrHeads({ hostUrl, token, repository, perPage = 50, befo
   const boundedPerPage = Math.max(1, Math.min(50, Number.isInteger(perPage) ? perPage : 50));
   let url;
   try {
-    const u = new URL(`/api/hooks/gatetest/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/open-pr-heads`, hostUrl.trim());
+    const base = new URL(hostUrl.trim());
+    if (base.protocol !== 'https:') {
+      return { status: 'NOT_CHECKED', ok: false, reason: 'insecure_host_protocol', pullRequests: [] };
+    }
+    const u = new URL(`/api/hooks/gatetest/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/open-pr-heads`, base);
     u.searchParams.set('per_page', String(boundedPerPage));
     if (Number.isInteger(before) && before > 0) u.searchParams.set('before', String(before));
     url = u.toString();
@@ -144,18 +150,32 @@ async function fetchOpenPrHeads({ hostUrl, token, repository, perPage = 50, befo
   }
 
   try {
-    const res = await fetchImpl(url, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${token.trim()}`, Accept: 'application/json' },
-      signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout)
-        ? AbortSignal.timeout(FETCH_TIMEOUT_MS)
-        : undefined,
-    });
+    const { response: res } = await guardedFetch(
+      url,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token.trim()}`, Accept: 'application/json' },
+        signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout)
+          ? AbortSignal.timeout(FETCH_TIMEOUT_MS)
+          : undefined,
+      },
+      {
+        follow: false,
+        ...(typeof fetchImpl === 'function' ? { fetchImpl } : {}),
+        ...(dnsAdapter ? { dnsAdapter } : {}),
+      },
+    );
     const httpStatus = res && typeof res.status === 'number' ? res.status : 0;
+    if (httpStatus >= 300 && httpStatus < 400) {
+      return { status: 'NOT_CHECKED', ok: false, reason: 'discovery_redirect_refused', pullRequests: [] };
+    }
     let body = null;
     try { body = res && typeof res.json === 'function' ? await res.json() : null; } catch { body = null; }
     return parseOpenPrHeadsResponse(body, { httpStatus });
-  } catch {
+  } catch (err) {
+    if (err instanceof GuardedFetchError || (err && err.name === 'GuardedFetchError')) {
+      return { status: 'NOT_CHECKED', ok: false, reason: `ssrf_blocked:${err.reason || 'blocked'}`, pullRequests: [] };
+    }
     return { status: 'NOT_CHECKED', ok: false, reason: 'discovery_fetch_error', pullRequests: [] };
   }
 }

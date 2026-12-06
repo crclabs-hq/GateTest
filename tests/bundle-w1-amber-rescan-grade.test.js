@@ -137,13 +137,18 @@ describe('Bundle W1 — GT-F.266 (ADR-029 hosted amber partial verdicts)', () =>
       isPaidScan: true,
       notCheckedItems: [
         { name: 'cveFeed', reason: `connect ECONNREFUSED 10.0.0.5:5432 at ${WORK}/a.js` },
+        `${WORK}/secret-check`,
+        '/opt/gatetest/internal/raw-check',
       ],
       unreadFiles: [`${WORK}/src/app.js`, '../../etc/passwd', '/etc/shadow'],
     };
     const serialized = customerHostedVerdict(raw, { workspaceRoot: WORK });
     assert.equal(serialized.tone, 'amber');
+    assert.equal(serialized.notCheckedReasons.length, 3);
+    assert.equal(serialized.notCheckedReasons[1].name, 'secret-check');
+    assert.equal(serialized.notCheckedReasons[2].name, 'unnamed check');
     assert.deepEqual(serialized.unreadFiles, ['src/app.js']);
-    assert.doesNotMatch(JSON.stringify(serialized), /ECONNREFUSED|10\.0\.0\.5|\/var\/lib|etc\/passwd|etc\/shadow/);
+    assert.doesNotMatch(JSON.stringify(serialized), /ECONNREFUSED|10\.0\.0\.5|\/var\/lib|\/opt\/gatetest|etc\/passwd|etc\/shadow|raw-check/);
 
     const details = customerDetails({ totalIssues: 0, hostedVerdict: raw });
     assert.equal(details.hostedVerdict.tone, 'amber');
@@ -254,14 +259,47 @@ describe('Bundle W1 — GT-F.224 (ADR-026 Stage 1 engine-fix rescan worker & cal
     assert.equal(out.notCheckedRepos.length, 1);
     assert.equal(out.notCheckedRepos[0].reason, 'rate_limited');
 
+    const publicDns = { lookup: async () => [{ address: '93.184.216.34', family: 4 }] };
     const failFetch = await fetchOpenPrHeads({
       hostUrl: 'https://merjax.com',
       token: 'secret',
       repository: 'ccantynz/gatetest',
+      dnsAdapter: publicDns,
       fetchImpl: async () => ({ status: 404, json: async () => ({ error: 'not found' }) }),
     });
     assert.equal(failFetch.status, 'NOT_CHECKED');
     assert.equal(failFetch.ok, false);
+  });
+
+  it('Control 4b: fetchOpenPrHeads enforces HTTPS-only, ssrf-guard (loopback/metadata/mesh 10.77.0.0/24), and redirect: manual (no Bearer leak)', async () => {
+    let fetchCalls = 0;
+    const countingFetch = async () => { fetchCalls += 1; return { status: 200, json: async () => headsFixture.example }; };
+    const literalDns = { lookup: async (host) => [{ address: host, family: host.includes(':') ? 6 : 4 }] };
+    for (const hostUrl of ['http://merjax.com', 'https://127.0.0.1', 'https://169.254.169.254', 'https://10.77.0.1']) {
+      const res = await fetchOpenPrHeads({ hostUrl, token: 'secret-token', repository: 'ccantynz/gatetest', dnsAdapter: literalDns, fetchImpl: countingFetch });
+      assert.equal(res.status, 'NOT_CHECKED', `expected NOT_CHECKED for ${hostUrl}`);
+      assert.equal(res.ok, false, `expected ok=false for ${hostUrl}`);
+    }
+    assert.equal(fetchCalls, 0, 'blocked SSRF/insecure targets must never invoke fetch');
+
+    let redirectInit = null;
+    const publicDns = { lookup: async () => [{ address: '93.184.216.34', family: 4 }] };
+    const redirRes = await fetchOpenPrHeads({
+      hostUrl: 'https://merjax.com', token: 'secret-token', repository: 'ccantynz/gatetest', dnsAdapter: publicDns,
+      fetchImpl: async (_url, init) => { redirectInit = init; return { status: 302, headers: { get: () => 'https://attacker.example/steal' }, json: async () => ({}) }; },
+    });
+    assert.equal(redirectInit.redirect, 'manual');
+    assert.equal(redirRes.status, 'NOT_CHECKED');
+    assert.equal(redirRes.reason, 'discovery_redirect_refused');
+
+    let okInit = null;
+    const okRes = await fetchOpenPrHeads({
+      hostUrl: 'https://merjax.com', token: 'secret-token', repository: 'ccantynz/gatetest', dnsAdapter: publicDns,
+      fetchImpl: async (_url, init) => { okInit = init; return { status: 200, json: async () => headsFixture.example }; },
+    });
+    assert.equal(okInit.redirect, 'manual');
+    assert.equal(okRes.status, 'OK');
+    assert.equal(okRes.ok, true);
   });
 
   it('Control 5: callback metadata adds source/engine_version/supersedes_event_id ONLY for engine_fix rescans', async () => {
@@ -271,48 +309,22 @@ describe('Bundle W1 — GT-F.224 (ADR-026 Stage 1 engine-fix rescan worker & cal
     assert.equal('engine_version' in ordinary, false);
     assert.equal('supersedes_event_id' in ordinary, false);
 
-    const jobMeta = engineFixArgsOf({
-      metadata: JSON.stringify({ source: ENGINE_FIX_SOURCE, engineVersion: ENGINE_VER, supersedesEventId: EVT_OLD }),
-    });
-    const rescanPayload = buildMerjaxPayload({
-      repository: 'acme/widget',
-      sha: SHA,
-      scanResult: scan,
-      eventId: EVT_NEW,
-      pullRequestNumber: 42,
-      ...jobMeta,
-    });
+    const jobMeta = engineFixArgsOf({ metadata: JSON.stringify({ source: ENGINE_FIX_SOURCE, engineVersion: ENGINE_VER, supersedesEventId: EVT_OLD }) });
+    const rescanPayload = buildMerjaxPayload({ repository: 'acme/widget', sha: SHA, scanResult: scan, eventId: EVT_NEW, pullRequestNumber: 42, ...jobMeta });
     assert.equal(rescanPayload.source, ENGINE_FIX_SOURCE);
     assert.equal(rescanPayload.engine_version, ENGINE_VER);
     assert.equal(rescanPayload.supersedes_event_id, EVT_OLD);
     assert.deepEqual(validateVerdictEngineFixPayload(rescanPayload), { ok: true, errors: [] });
+    assert.throws(() => buildMerjaxPayload({ repository: 'acme/widget', sha: SHA, scanResult: scan, eventId: EVT_NEW, source: ENGINE_FIX_SOURCE, engineVersion: 'bad-sha', supersedesEventId: EVT_OLD }));
 
-    assert.throws(() => buildMerjaxPayload({
-      repository: 'acme/widget',
-      sha: SHA,
-      scanResult: scan,
-      eventId: EVT_NEW,
-      source: ENGINE_FIX_SOURCE,
-      engineVersion: 'bad-sha',
-      supersedesEventId: EVT_OLD,
-    }));
-
-    const ghDesc = buildDescription(scan, 'strict', jobMeta);
-    assert.match(ghDesc, /engine-fix 7c7a331/);
+    assert.match(buildDescription(scan, 'strict', jobMeta), /engine-fix 7c7a331/);
     const ghComment = buildMarkdownComment('acme/widget', SHA, scan, null, 'strict', jobMeta);
     assert.match(ghComment, /Rescanned after GateTest engine update/);
     assert.match(ghComment, new RegExp(EVT_OLD));
 
-    const calls = [];
     const ghSent = await sendGithubCallback({
-      repository: 'acme/widget',
-      sha: SHA,
-      pullRequestNumber: 42,
-      scanResult: scan,
-      token: 'tok',
-      ...jobMeta,
+      repository: 'acme/widget', sha: SHA, pullRequestNumber: 42, scanResult: scan, token: 'tok', ...jobMeta,
       fetchImpl: async (url, init) => {
-        calls.push({ url, init });
         if (url.includes('/contents/.gatetest.json')) return { ok: false, status: 404, json: async () => ({}) };
         if (url.includes('/statuses/')) return { ok: true, status: 201, json: async () => ({}) };
         if (init && init.method === 'GET') return { ok: true, status: 200, json: async () => [] };
@@ -320,25 +332,18 @@ describe('Bundle W1 — GT-F.224 (ADR-026 Stage 1 engine-fix rescan worker & cal
       },
     });
     assert.equal(ghSent.statusSent, true);
-    assert.deepEqual(ghSent.engineFix, {
-      source: ENGINE_FIX_SOURCE,
-      engine_version: ENGINE_VER,
-      supersedes_event_id: EVT_OLD,
-    });
+    assert.deepEqual(ghSent.engineFix, { source: ENGINE_FIX_SOURCE, engine_version: ENGINE_VER, supersedes_event_id: EVT_OLD });
   });
 });
 
 describe('Bundle W1 — GT-D.8 (Public grade pages guard, dark flag, /r and /site)', () => {
   beforeEach(() => ledger.at(store.VISIBILITY_SCHEMA_VERSION));
   afterEach(() => ledger.reset());
-
   const ON = { GATETEST_GRADE_PAGES_ENABLED: '1' };
 
   function makeRepoSql(row, visibility = 'public') {
-    const calls = [];
     const sql = (strings, ...vals) => {
       const text = strings.join('?');
-      calls.push({ text, vals });
       if (text.includes('FROM scan_history')) {
         const hit = vals[0] === store.hashRepoUrl(store.repoUrlFor('github.com', 'acme/widget'));
         const rows = hit && visibility ? [{ visibility, tier: 'full', total_issues: 0, total_modules: 2, module_summary: [], scannedAt: '2026-12-06T00:00:00Z' }] : [];
@@ -346,19 +351,16 @@ describe('Bundle W1 — GT-D.8 (Public grade pages guard, dark flag, /r and /sit
       }
       return Promise.resolve(row ? [row] : []);
     };
-    return { sql, calls };
+    return { sql };
   }
 
   function makeSiteSql(row, domain = 'example.com') {
-    const calls = [];
     const sql = (strings, ...vals) => {
       const text = strings.join('?');
-      calls.push({ text, vals });
-      const hit = vals[0] === store.hashRepoUrl(`https://${domain}`);
-      const rows = hit && row ? [row] : [];
+      const rows = vals[0] === store.hashRepoUrl(`https://${domain}`) && row ? [row] : [];
       return Promise.resolve(text.includes("visibility = 'public'") ? rows.filter((r) => r.visibility === 'public') : rows);
     };
-    return { sql, calls };
+    return { sql };
   }
 
   it('Control 1: flag OFF returns not_found with zero DB calls for both /r and /site', async () => {
@@ -372,8 +374,7 @@ describe('Bundle W1 — GT-D.8 (Public grade pages guard, dark flag, /r and /sit
 
   it('Control 2: invalid, traversal, IP, and internal domains fail closed before DB read', async () => {
     let dbCalls = 0;
-    const badSites = ['127.0.0.1', 'localhost', 'metadata.google.internal', 'printer.local', 'example.com:443', '../etc'];
-    for (const domain of badSites) {
+    for (const domain of ['127.0.0.1', 'localhost', 'metadata.google.internal', 'printer.local', 'example.com:443', '../etc']) {
       const res = await resolveSiteGradePage({ domain, env: ON, getSql: () => { dbCalls += 1; return () => []; } });
       assert.deepEqual(res, { kind: 'not_found' }, `expected not_found for ${domain}`);
     }
@@ -384,14 +385,8 @@ describe('Bundle W1 — GT-D.8 (Public grade pages guard, dark flag, /r and /sit
 
   it('Control 3: valid public /r and /site scans return page + guard + public headers; private/opted-out/unrequested are indistinguishable 404', async () => {
     const repoRow = {
-      repository: 'acme/widget',
-      sha: SHA,
-      completed_at: '2026-12-06T00:00:00Z',
-      result_json: {
-        modules: [{ name: 'syntax', status: 'passed' }, { name: 'secrets', status: 'passed' }],
-        findings: [],
-        summary: { trust: { mode: 'untrusted' } },
-      },
+      repository: 'acme/widget', sha: SHA, completed_at: '2026-12-06T00:00:00Z',
+      result_json: { modules: [{ name: 'syntax', status: 'passed' }, { name: 'secrets', status: 'passed' }], findings: [], summary: { trust: { mode: 'untrusted' } } },
     };
     const rOk = await resolveGradePage({ owner: 'acme', repo: 'widget', env: ON, getSql: () => makeRepoSql(repoRow, 'public').sql });
     assert.equal(rOk.kind, 'page');
@@ -401,25 +396,15 @@ describe('Bundle W1 — GT-D.8 (Public grade pages guard, dark flag, /r and /sit
     assert.equal(rOk.headers['X-Robots-Tag'], 'index, follow');
 
     const rOptOut = await resolveGradePage({ owner: 'acme', repo: 'widget', env: ON, getSql: () => makeRepoSql({ ...repoRow, opted_out: true }, 'public').sql });
-    const rUnreq = await resolveGradePage({
-      owner: 'acme',
-      repo: 'widget',
-      env: ON,
-      getSql: () => makeRepoSql({ ...repoRow, result_json: { ...repoRow.result_json, explicitlyRequested: false } }, 'public').sql,
-    });
+    const rUnreq = await resolveGradePage({ owner: 'acme', repo: 'widget', env: ON, getSql: () => makeRepoSql({ ...repoRow, result_json: { ...repoRow.result_json, explicitlyRequested: false } }, 'public').sql });
     const rPriv = await resolveGradePage({ owner: 'acme', repo: 'widget', env: ON, getSql: () => makeRepoSql(repoRow, 'private').sql });
     assert.deepEqual(rOptOut, { kind: 'not_found' });
     assert.deepEqual(rUnreq, rPriv);
     assert.deepEqual(rOptOut, rPriv);
 
     const siteRow = {
-      repo_hash: store.hashRepoUrl('https://example.com'),
-      tier: 'web',
-      total_issues: 0,
-      total_modules: 2,
-      module_summary: [{ name: 'headers', status: 'passed' }, { name: 'tls', status: 'passed' }],
-      visibility: 'public',
-      scannedAt: '2026-12-06T00:00:00Z',
+      repo_hash: store.hashRepoUrl('https://example.com'), tier: 'web', total_issues: 0, total_modules: 2,
+      module_summary: [{ name: 'headers', status: 'passed' }, { name: 'tls', status: 'passed' }], visibility: 'public', scannedAt: '2026-12-06T00:00:00Z',
     };
     const sOk = await resolveSiteGradePage({ domain: 'Example.COM', env: ON, getSql: () => makeSiteSql(siteRow, 'example.com').sql });
     assert.equal(sOk.kind, 'page');
@@ -440,15 +425,8 @@ describe('Bundle W1 — GT-D.8 (Public grade pages guard, dark flag, /r and /sit
 
   it('Control 4: three-state honesty — unparsedFiles > 0 withholds passing grade and discloses coverage', async () => {
     const unparsedRepoRow = {
-      repository: 'acme/widget',
-      sha: SHA,
-      completed_at: '2026-12-06T00:00:00Z',
-      result_json: {
-        modules: [{ name: 'syntax', status: 'passed' }],
-        findings: [],
-        summary: { trust: { mode: 'untrusted' } },
-        unparsedFiles: 4,
-      },
+      repository: 'acme/widget', sha: SHA, completed_at: '2026-12-06T00:00:00Z',
+      result_json: { modules: [{ name: 'syntax', status: 'passed' }], findings: [], summary: { trust: { mode: 'untrusted' } }, unparsedFiles: 4 },
     };
     const res = await resolveGradePage({ owner: 'acme', repo: 'widget', env: ON, getSql: () => makeRepoSql(unparsedRepoRow, 'public').sql });
     assert.equal(res.kind, 'page');
@@ -459,14 +437,23 @@ describe('Bundle W1 — GT-D.8 (Public grade pages guard, dark flag, /r and /sit
     assert.ok(res.model.notChecked.some((n) => n.name === 'Coverage' && /4 file\(s\)/.test(n.reason)));
   });
 
-  it('Control 5: /site/[domain]/page.tsx is dark, vendor-neutral, and unlinked from nav/sitemap/footer', () => {
-    const sitePage = fs.readFileSync(path.join(ROOT, 'website/app/site/[domain]/page.tsx'), 'utf8');
-    assert.match(sitePage, /resolveSiteGradePage/);
-    assert.match(sitePage, /notFound\(\)/);
-    assert.doesNotMatch(sitePage, /claude|anthropic|openai/i);
+  it('Control 5: grade-page-site.js fails closed when isEnabled is omitted; /r page is dark, guarded, and unlinked', async () => {
+    const directSite = require('../website/app/lib/grade-page-site');
+    let dbCalls = 0;
+    const noFlagFn = await directSite.resolveSiteGradePage({ domain: 'example.com', env: ON, getSql: () => { dbCalls += 1; return () => []; } });
+    assert.deepEqual(noFlagFn, { kind: 'not_found' });
+    assert.equal(dbCalls, 0);
+
+    const repoPage = fs.readFileSync(path.join(ROOT, 'website/app/r/[owner]/[repo]/page.tsx'), 'utf8');
+    assert.match(repoPage, /resolveGradePage/);
+    assert.match(repoPage, /guard\.eligible/);
+    assert.match(repoPage, /X-Robots-Tag/);
+    assert.match(repoPage, /notFound\(\)/);
+    assert.doesNotMatch(repoPage, /claude|anthropic|openai/i);
+    assert.equal(fs.existsSync(path.join(ROOT, 'website/app/site/[domain]/page.tsx')), false);
     for (const f of ['sitemap.ts', 'components/Footer.tsx', 'components/Nav.tsx']) {
       const p = path.join(ROOT, 'website/app', f);
-      if (fs.existsSync(p)) assert.ok(!/['"`]\/site\//.test(fs.readFileSync(p, 'utf8')), f);
+      if (fs.existsSync(p)) assert.ok(!/['"`]\/(?:r|site)\//.test(fs.readFileSync(p, 'utf8')), f);
     }
   });
 });

@@ -19,10 +19,19 @@ const {
   customerNotChecked,
   customerCoverageReason,
   stripWorkRoot,
+  leaksInternals,
   isFindingFilePath,
 } = require('./not-checked-copy');
 
 const PAID_TIERS = new Set(['quick', 'full', 'scan_fix', 'forensic', 'continuous']);
+
+function sanitizeCheckName(raw, workspaceRoot) {
+  const trimmed = stripWorkRoot(String(raw || '').trim(), workspaceRoot);
+  if (!trimmed || leaksInternals(trimmed) || /(?:^|\/)(?:var|opt|etc|srv|tmp)\/|ECONN|ENOENT|DATABASE_URL|GITHUB_TOKEN/i.test(trimmed)) {
+    return 'unnamed check';
+  }
+  return trimmed.slice(0, 80);
+}
 
 function sanitizeUnreadPaths(rawList, workspaceRoot) {
   if (!Array.isArray(rawList) || rawList.length === 0) return [];
@@ -78,11 +87,13 @@ function collectNotCheckedItems(scanResult, notCheckedModules, workspaceRoot) {
   if (Array.isArray(scanResult && scanResult.notCheckedItems)) {
     for (const entry of scanResult.notCheckedItems) {
       if (typeof entry === 'string' && entry.trim()) {
-        pushItem(entry.trim(), '', 'not_checked');
+        const cleanName = sanitizeCheckName(entry, workspaceRoot);
+        pushItem(cleanName, '', 'not_checked');
       } else if (entry && typeof entry === 'object') {
+        const cleanName = sanitizeCheckName(entry.name || entry.module || entry.check || entry.id, workspaceRoot);
         const rawWhy = typeof entry.reason === 'string' ? entry.reason.trim() : '';
-        const safeWhy = rawWhy ? customerReason(rawWhy, entry.name, undefined, entry.code) : '';
-        pushItem(entry.name || entry.module || entry.check || entry.id, safeWhy, entry.code || null);
+        const safeWhy = rawWhy ? customerReason(stripWorkRoot(rawWhy, workspaceRoot), cleanName, undefined, entry.code) : '';
+        pushItem(cleanName, safeWhy, entry.code || null);
       }
     }
   }
@@ -193,12 +204,15 @@ function customerHostedVerdict(input, opts = {}) {
   const sanitizedItems = rawItems
     .filter((entry) => entry !== null && entry !== undefined)
     .map((entry) => {
-      if (typeof entry === 'string') return entry.trim();
+      if (typeof entry === 'string') {
+        const cleanName = sanitizeCheckName(entry, workspaceRoot);
+        return cleanName ? { name: cleanName, reason: '' } : null;
+      }
       if (typeof entry !== 'object') return null;
-      const name = String(entry.name || entry.module || entry.check || entry.id || '').trim() || 'unnamed check';
+      const name = sanitizeCheckName(entry.name || entry.module || entry.check || entry.id, workspaceRoot);
       const rawWhy = typeof entry.reason === 'string' ? entry.reason.trim() : '';
       const code = typeof entry.code === 'string' && entry.code.trim() ? entry.code.trim() : null;
-      const reason = rawWhy ? customerReason(rawWhy, name, undefined, code) : '';
+      const reason = rawWhy ? customerReason(stripWorkRoot(rawWhy, workspaceRoot), name, undefined, code) : '';
       return { name, reason, ...(code ? { code } : {}) };
     })
     .filter(Boolean);

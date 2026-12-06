@@ -137,9 +137,8 @@ function siteModelFromRow(domain, row) {
  * Checks flag and strict domain route BEFORE any DB read.
  */
 async function resolveSiteGradePage({ domain, env, getSql, isEnabled }) {
-  const enabled = typeof isEnabled === 'function'
-    ? isEnabled(env)
-    : Boolean((env || process.env).GATETEST_GRADE_PAGES_ENABLED === '1');
+  // Single switch definition lives in grade-page.js (`gradePagesEnabled`); fail closed if omitted.
+  const enabled = typeof isEnabled === 'function' && Boolean(isEnabled(env));
   if (!enabled) return { kind: 'not_found' };
 
   const route = parsePublicGradeRoute(`/site/${String(domain || '')}`);
