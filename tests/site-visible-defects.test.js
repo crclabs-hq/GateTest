@@ -55,7 +55,7 @@ test('pricing subtitle counts come from TIERS, not literals', () => {
 });
 
 test('wide tables stack on narrow screens: every cell is labelled', () => {
-  for (const rel of ['website/app/components/v2/Pricing.tsx', 'website/app/preview/_components/Runs.tsx']) {
+  for (const rel of ['website/app/components/v2/Pricing.tsx', 'website/app/components/v2/Runs.tsx']) {
     const src = read(rel);
     assert.ok(src.includes('v2-table v2-table-stack'), `${rel}: not stacked`);
     const tds = (src.match(/<td\b/g) || []).length;

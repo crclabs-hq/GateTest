@@ -366,3 +366,32 @@ describe('RedosModule — strings, templates and comments are not patterns', () 
     assert.deepStrictEqual(nested.map((c) => [c.line, c.pattern]), [[3, '(\\w+)+$']]);
   });
 });
+
+describe('RedosModule — Wave 34 real-world FP regression tests', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rdos-w34-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  it('stays quiet on literal-space quantifier & regex-escaped input while flagging real nested quantifier & tainted RegExp', async () => {
+    write(tmp, 'src/a.js', 'const a = s.replace(/\\{ *([\\w_]+) *\\}/g, f);\nconst b = new RegExp(escapeRegExp(req.query.q), "i");\nconst c = /([a-z]+)+$/;\nconst d = new RegExp(req.query.q, "i");\n');
+    const hits = (await run(tmp)).checks.filter((c) => c.passed === false);
+    assert.deepStrictEqual(hits.map((c) => c.line), [3, 4]);
+  });
+
+  it('control pair: ignores bare local names (body/param/cookie/event) in RegExp templates while flagging request-tainted templates', async () => {
+    write(tmp, 'src/locals-vs-taint.js', [
+      'const safe1 = new RegExp(`^${body.replace(/\\*/g, "[^/]*")}$`);',
+      'const safe2 = new RegExp(`^${param.replace(/\\$/g, "\\\\$")}$`);',
+      'const safe3 = new RegExp(`cookieStore\\.set\\("${cookie}"\\)`);',
+      'const safe4 = new RegExp(`eventType === "${event}"`);',
+      'const bad1 = new RegExp(`^${req.body.pattern}$`);',
+      'const bad2 = new RegExp(`^${req.params.name.replace(/\\$/g, "\\\\$")}$`);',
+      'const bad3 = new RegExp(`^${ctx.query.filter}$`);',
+      'const bad4 = new RegExp(`^${event.queryStringParameters.q}$`);',
+      'const bad5 = new RegExp(`^${userPattern}$`);',
+      '',
+    ].join('\n'));
+    const hits = (await run(tmp)).checks.filter((c) => c.passed === false && c.name.startsWith('redos:user-controlled-regex:'));
+    assert.deepStrictEqual(hits.map((c) => c.line), [5, 6, 7, 8, 9]);
+  });
+});
