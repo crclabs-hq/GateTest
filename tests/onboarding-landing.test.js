@@ -86,7 +86,7 @@ describe('landing switches', () => {
   it('distribution.actionPublic gates the Action row and the footer repository links', () => {
     const dist = read('website/app/lib/distribution.ts');
     assert.match(dist, /export const distribution: \{ readonly actionPublic: boolean \} = \{ actionPublic: false \};/);
-    const runs = read('website/app/preview/_components/Runs.tsx');
+    const runs = read('website/app/components/v2/Runs.tsx');
     assert.match(runs, /r\.where !== "GitHub Action" \|\| distribution\.actionPublic/);
     assert.doesNotMatch(runs, /"uses: crclabs-hq|marketplace\/actions/, 'the Action strings come from distribution.ts');
     const footer = read('website/app/components/Footer.tsx');
