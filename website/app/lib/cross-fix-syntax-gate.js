@@ -10,12 +10,10 @@
  * fixes can ship to a customer's PR and break their build.
  *
  * Strategy: file-extension dispatch.
- *   - .json     → JSON.parse
- *   - .js .mjs  → vm.compileFunction (zero-dep, native Node syntax check)
- *   - .cjs      → vm.compileFunction
- *   - everything else → accept (TS/TSX/JSX validation requires the
- *     `typescript` package, which is a Boss Rule item to add at the
- *     repo root; flagged for the next session)
+ *   - .json             → JSON.parse
+ *   - .js .mjs .cjs     → vm.compileFunction (zero-dep, native Node syntax check)
+ *   - .ts .tsx .mts .cts .jsx → TypeScript parser (`typescript` runtime dep in website/package.json)
+ *   - everything else   → accept unchecked
  *
  * Pure JS, dependency-injected for tests. The route imports this and
  * calls `validateFixesSyntax({ fixes })` after collecting all per-file
@@ -64,14 +62,13 @@ function checkJsSyntax(source) {
 }
 
 /**
- * TS-family syntax check via the compiler the website already ships
- * (`typescript@^5` in website/package.json — approved stack, not a new
- * dependency). `transpileModule` with reportDiagnostics surfaces SYNTAX
- * errors without type-checking or executing anything, which is exactly
- * a syntax gate's job. Lazy-required with a pass-through fallback so a
- * stripped runtime (npm package without website devDeps) degrades to
- * the old accept-unchecked behavior instead of crashing the fix path.
- * Closes the ".ts/.tsx intentionally unhandled" gap (2026-08-18 audit #7).
+ * TS-family syntax check via the TypeScript compiler declared as a
+ * production dependency in website/package.json (GT-F.51).
+ * `createSourceFile` + `parseDiagnostics` surfaces SYNTAX errors without
+ * type-checking or executing anything, which is exactly a syntax gate's job.
+ * Lazy-required with an explicit `unverified: true` fallback so a stripped
+ * environment without website deps never silently claims "all clean" over
+ * unparsed files.
  */
 let _ts = null;
 let _tsTried = false;
@@ -104,12 +101,11 @@ function checkTsSyntax(source, fileName) {
   const ts = loadTypescript();
   if (!ts) {
     // typescript unavailable — we cannot validate, so we must not claim we
-    // did. Still a pass (failing closed here would break every TS fix on a
-    // box where the compiler is simply absent), but flagged `unverified` so
-    // the summary and the PR body say so. It is a devDependency of the
-    // website, and a production install that omits dev deps would land
-    // exactly here — on the PAID fix path, silently reporting "all clean"
-    // over fixes nothing had parsed.
+    // did. Still a pass (failing closed here would break every TS fix in a
+    // stripped environment where the compiler is absent), but flagged
+    // `unverified` so the summary and the PR body disclose it honestly.
+    // website/package.json declares `typescript` in production `dependencies`
+    // (GT-F.51) so production installs always resolve it on the paid fix path.
     const why = _tsError && _tsError.message ? ` (${String(_tsError.message).split('\n')[0]})` : '';
     return { ok: true, unverified: true, reason: `typescript unavailable — fix not syntax-checked${why}` };
   }

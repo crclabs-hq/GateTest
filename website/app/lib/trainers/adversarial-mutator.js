@@ -34,9 +34,9 @@
  * BUDGET: up to 6 files, up to 3 mutations each, `quick` suite, each gate
  * run scoped to the one file (~30 s on this repo, measured 2026-10-25;
  * a whole-repo quick scan took 60.6 s, over the old 60 s per-run timeout).
- * A wall-clock budget (default 22 min) stops the loop; what it did not
- * reach is reported NOT CHECKED. Override via opts.{maxFiles,
- * maxMutationsPerFile, suite, timeoutMs, budgetMs}.
+ * A wall-clock budget (default 25 min, inside the 30-min workflow step limit)
+ * stops the loop; what it did not reach is reported NOT CHECKED. Override via
+ * opts.{maxFiles, maxMutationsPerFile, suite, timeoutMs, budgetMs}.
  *
  * IMPORTANT: the mutated file is written IN PLACE in repoRoot and restored
  * after each gate run. Before each mutant the original is written to a
@@ -73,7 +73,7 @@ const {
 const DEFAULT_MAX_FILES = 6;
 const DEFAULT_MAX_MUTATIONS_PER_FILE = 3;
 const DEFAULT_SUITE = 'quick';
-const DEFAULT_BUDGET_MS = 22 * 60_000;
+const DEFAULT_BUDGET_MS = 25 * 60_000;
 
 let _warnedOnce = false;
 function warnOnce(msg) {

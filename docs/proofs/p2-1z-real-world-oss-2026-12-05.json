@@ -1,0 +1,89 @@
+{
+  "schemaVersion": 1,
+  "wave": "P2.1z",
+  "generatedOn": "2026-12-05",
+  "verdictFile": "reliability-corpus/verdicts/p2-1z-real-world-oss-2026-12-05.json",
+  "repoUrlBase": "https://github.com/",
+  "method": "Real third-party public GitHub Terraform repositories (343 GCP repos + 177 Alicloud repos + 36 clean negative-control repos cloned and scanned; zero holdout or Waves 1-24 overlap; security-scanner, policy-test, TerraGoat, KICS, benchmark, CTF, and fixture repos strictly excluded; TP capped at <= 2 per repo). Fixes real-world google provider v5/v6 ssl_mode precedence FP root cause in src/core/terraform-rules-gcp.js.",
+  "rulesPromoted": {
+    "terraform:gcp-sql-no-ssl": {
+      "n": 110,
+      "real": 110,
+      "falsePositive": 0,
+      "distinctRepos": 103
+    }
+  },
+  "rulesHonestlyHeld": [
+    {
+      "ruleId": "terraform:alicloud-oss-public-acl",
+      "reason": "Exhaustive GitHub Code Search sweep across 177 Alicloud OSS Terraform repos yielded 15 clean source-verified findings across 14 distinct non-scanner/non-TerraGoat repos (0 FP) after excluding TerraGoat forks (bad_bucket), KICS/Mondoo/InfraGuard policy fixtures, and benchmark datasets — below the n >= 73 floor for Wilson 95% lower bound >= 0.95; honestly held."
+    }
+  ],
+  "fpFixes": [
+    {
+      "ruleId": "terraform:gcp-sql-no-ssl",
+      "file": "src/core/terraform-rules-gcp.js",
+      "summary": "Honor Google provider v5/v6 ssl_mode precedence over deprecated require_ssl: do not flag require_ssl = false when ssl_mode is ENCRYPTED_ONLY, TRUSTED_CLIENT_CERTIFICATE_REQUIRED, or an unresolved non-null expression (eliminated real-world FPs on datarobot/dr-gcp-external-pcs and meetgoti07/MAP); flag ssl_mode = ALLOW_UNENCRYPTED_AND_ENCRYPTED at sslMode.line even if require_ssl = true."
+    }
+  ],
+  "negativeControls": {
+    "cleanRepos": 38,
+    "totalCleanInSweep": 263,
+    "unparsedFiles": 0,
+    "falseBlocks": 0
+  },
+  "repositories": [
+    {"slug":"djaboxx/tfe-phabricator","sha":"9f7e2c45936f4fc0abbe8ade45849d7adb70c382","origin":"github-code-search-2026-12-05"},{"slug":"HarshithAluguri/-GitOps-Cost_Estimator","sha":"2623931b30b9f0460db5dccaec5cc4c47e080a97","origin":"github-code-search-2026-12-05"},
+    {"slug":"madmecodes/cloud-big-project","sha":"b078661b3c233e5a0f4b088e936b4e4442bf29d0","origin":"github-code-search-2026-12-05"},{"slug":"backed-fi/br-hackathon","sha":"a8545ef73effe5caf2eba752ad609a99cc7916a3","origin":"github-code-search-2026-12-05"},
+    {"slug":"run-x/opta","sha":"ec693987bb76446bcdcba1fb2c835ff950635872","origin":"github-code-search-2026-12-05"},{"slug":"kayamin/handson_gcp","sha":"845bcb2a82c8fc3ab080bb52daafaa164ce8905d","origin":"github-code-search-2026-12-05"},
+    {"slug":"abhinavtech/google-ai-day","sha":"b7b5c218d041be58b7b9d02f59287fdcd232fe76","origin":"github-code-search-2026-12-05"},{"slug":"hashicorp/boundary-reference-architecture","sha":"9597aa0558ebfe79b706d2758307727fe6442dd3","origin":"github-code-search-2026-12-05"},
+    {"slug":"big-armor/datapm","sha":"29c90a79182ba6113b0c70aaddcaf11703051c13","origin":"github-code-search-2026-12-05"},{"slug":"spotfiresoftware/spotfire-quickstart","sha":"74134b35a279746c80acddabf88fe70f1c2fa1fa","origin":"github-code-search-2026-12-05"},
+    {"slug":"massdriver-cloud/gcp-cloud-sql-mysql","sha":"316ae8e57e4ba5b7f0afc684064e992b43452fb7","origin":"github-code-search-2026-12-05"},{"slug":"mesmacosta/cloudsql-sqlserver-tooling","sha":"0788e1daed1620f1d2096b5c27cafcb822177f3f","origin":"github-code-search-2026-12-05"},
+    {"slug":"GCP-Architecture-Guides/csa-fw-microsegmentation","sha":"742e161400368461b736517aeb94ee837ee0dc9b","origin":"github-code-search-2026-12-05"},{"slug":"GoogleCloudPlatform/essai","sha":"9b6f82d851560ee5ec9e80c14537b05d72f5427a","origin":"github-code-search-2026-12-05"},
+    {"slug":"Whizzle-Dev/whizzle-monorepo","sha":"4b3a02e6e5b21197b7bf3510c44661b9389220f5","origin":"github-code-search-2026-12-05"},{"slug":"mesmacosta/cloudsql-postgresql-tooling","sha":"33c6ca7779d1a1dc4d07c5218c215dd780f6b595","origin":"github-code-search-2026-12-05"},
+    {"slug":"EngineerBetter/kubecf-pipelines","sha":"b9b423c717ad383cd310e1c5e0952e7f526e194b","origin":"github-code-search-2026-12-05"},{"slug":"massdriver-cloud/gcp-cloud-sql-postgres","sha":"1febec7bca1a337dff8a245392929c98ce67497f","origin":"github-code-search-2026-12-05"},
+    {"slug":"Qovery/lifecycle-job-examples","sha":"3cfa14f2adbfc501afc0ec4dbd24c39e2dd2195a","origin":"github-code-search-2026-12-05"},{"slug":"mittz/role-play-webapp","sha":"f9fc5808acac5a11ed4535f95abb00fb5f9e2f92","origin":"github-code-search-2026-12-05"},
+    {"slug":"gerardocipriano/deploy-terraform-gcp-prenotiamo","sha":"25b54e4871b2e21494d2383915d4305565c306af","origin":"github-code-search-2026-12-05"},{"slug":"mittz/roleplay-webapp-deploy","sha":"11e940c77fc914ed0cc3bfc412bea287c61830a6","origin":"github-code-search-2026-12-05"},
+    {"slug":"RiveraAugusto/Examen-Inteligencia-Negocios","sha":"fa54e6a8903d44a9f149604eda2e21e63e254201","origin":"github-code-search-2026-12-05"},{"slug":"Marawan89/GCP_Terraform","sha":"20b5750f594dd20c1866e611d36d8087ed5ab6bb","origin":"github-code-search-2026-12-05"},
+    {"slug":"Alex3k/lgtm_hrdr","sha":"d4959a0b2b7d87e8cac9ec8e53cca9366ad95fbd","origin":"github-code-search-2026-12-05"},{"slug":"huasipango/anthony.cabrera.mega.inc.devops","sha":"e4ad03b09e2cdaf7e8c7948885454490fb97f208","origin":"github-code-search-2026-12-05"},
+    {"slug":"harold13v/devops-prueba-novaledger","sha":"301d6b53230a3fc2f493a6d3c01e46b947bdea4a","origin":"github-code-search-2026-12-05"},{"slug":"jacobecox/psc-automation","sha":"8e577fd31df96f7b184036f8c07d0d7c2b87e45c","origin":"github-code-search-2026-12-05"},
+    {"slug":"misaellr/n8n-application","sha":"c0d982a83fd46d377322dc844cc01f688a509292","origin":"github-code-search-2026-12-05"},{"slug":"Shumail-AbdulRehman/Devops--IAC--","sha":"4a56a9d9389c819b75ff7c8406925b9fa29c4a7b","origin":"github-code-search-2026-12-05"},
+    {"slug":"datatweets/tf-plexus","sha":"bf18a028991c4350c6aed5ddef02a61f01466e91","origin":"github-code-search-2026-12-05"},{"slug":"prodriguezdefino/cloudsql-postgres-playground","sha":"4b05fc1f111a144201ddc12ff6372ca39d5dc11a","origin":"github-code-search-2026-12-05"},
+    {"slug":"ukrainski-dom/housing-app-infra","sha":"fa47596d8d7e7f021ebf7298e0c95a23cb94f595","origin":"github-code-search-2026-12-05"},{"slug":"jaimeardp/datastream_transaction_to_bq","sha":"3da1cdb74323ae3157141635fc0c4c719bcad390","origin":"github-code-search-2026-12-05"},
+    {"slug":"sawakishuto/himasoku_terraform","sha":"058986df531eb75b0f3ffe92fba04c21a70fc776","origin":"github-code-search-2026-12-05"},{"slug":"manuel-Igtm/Save_sabi","sha":"0d99037d859b31852b581b9f1fdf56f112c7bc5f","origin":"github-code-search-2026-12-05"},
+    {"slug":"bricker/eave-documentation","sha":"bae47ba75a845dc80de6cfc5ad7e05dad92007a5","origin":"github-code-search-2026-12-05"},{"slug":"jacopen/practical-terraform-scripts","sha":"c47cd7ea9307019294f6602f23b327fc15992ba5","origin":"github-code-search-2026-12-05"},
+    {"slug":"a5chin/terraform-template","sha":"5c047bd6fdb8ce047716f4997d5313aedb31091f","origin":"github-code-search-2026-12-05"},{"slug":"EnAccess/micropowermanager","sha":"f4df4651b9c62abe295765eb8cb454906848b18e","origin":"github-code-search-2026-12-05"},
+    {"slug":"nousinnihal009/NEURALGCM","sha":"2da8222787c186f2dd38311507a877f86f18e316","origin":"github-code-search-2026-12-05"},{"slug":"Weaverlab-xyz/vm-dashboard-community","sha":"c258ce2905dd92b421ddca9125c2c7bbfd4b35ef","origin":"github-code-search-2026-12-05"},
+    {"slug":"eeisenkolbl/tcit-dev-challenge-posts","sha":"2d4983508bc4cc0fe1e554eb28dae0d31eff9729","origin":"github-code-search-2026-12-05"},{"slug":"IMOKURI/dify-on-google-cloud","sha":"6ade6e45c23a337b70ef8955637bf37f32e4b8bd","origin":"github-code-search-2026-12-05"},
+    {"slug":"Suhani-09/product-api","sha":"0c89df9d39f6f8da161e38d2ef34ef113e28c534","origin":"github-code-search-2026-12-05"},{"slug":"Meisam-Kabiri/swapwithus-terraform","sha":"58d119d1e28f91972fd77386796d2dbe6e38bc0b","origin":"github-code-search-2026-12-05"},
+    {"slug":"hatchet-dev/hatchet-infra-examples","sha":"43f02ebd5d8dd0380704bbbf1190cbc8be843fee","origin":"github-code-search-2026-12-05"},{"slug":"ksiuwr/infrastructure","sha":"a2c01631531b56987da30c5b9ee579436ac6e590","origin":"github-code-search-2026-12-05"},
+    {"slug":"bkhant1/bapp","sha":"3f21e556c86558a5ca590a5d48fa4c001026c217","origin":"github-code-search-2026-12-05"},{"slug":"profsathya/Symbiotic_Thinking_Dojo","sha":"ececc890f961617a6c6a6dfb878855b515a6b45b","origin":"github-code-search-2026-12-05"},
+    {"slug":"Saikethan-05/gke-product-api","sha":"ddd94c2e1b332db98d3af8242806713b9ffd2b72","origin":"github-code-search-2026-12-05"},{"slug":"fishgills/mud","sha":"f97de6e0d3483bd9270a2516b5cc02dd2d49bdd0","origin":"github-code-search-2026-12-05"},
+    {"slug":"nebulaa/unified-security-dashboard","sha":"cda77a1273ca3643317bf960943c0b414b7ff7a0","origin":"github-code-search-2026-12-05"},{"slug":"LuisLeyvaG/luisleyva-infrastructure","sha":"3327bbfefd213b09bb3518a5653fd70d27960dad","origin":"github-code-search-2026-12-05"},
+    {"slug":"hoquangnam45/cdc-cloudrun-demo","sha":"b5e7b20cee0fca9f3fe91667fc1a268fff24f6f9","origin":"github-code-search-2026-12-05"},{"slug":"addy-47/task-devops-app","sha":"924352331b241c840afea36723dabf4f36de71d0","origin":"github-code-search-2026-12-05"},
+    {"slug":"iTzPauG/cloudterraform","sha":"7a28d82f959bf3d0605111bf8e0211b8aca24dbc","origin":"github-code-search-2026-12-05"},{"slug":"tordsta/name-remember","sha":"0b0cac60cfa9c0809c4cdc29e2163afae83f1630","origin":"github-code-search-2026-12-05"},
+    {"slug":"highflame-ai/highflame-iac","sha":"8779701b555e100e9a402c13fa8f74db0ffe73f5","origin":"github-code-search-2026-12-05"},{"slug":"provydon/niobe-old","sha":"b8fb5234ed850a8ffb81a78c675073786bd13b66","origin":"github-code-search-2026-12-05"},
+    {"slug":"elizabethpetersonanne-source/seensnap","sha":"09e55e4a53a3cd30a9ee7edf036c5a299ee0a3d3","origin":"github-code-search-2026-12-05"},{"slug":"craigmbooth/obtree","sha":"52a65b89ae756791d391e509b36a79d52b8e8db6","origin":"github-code-search-2026-12-05"},
+    {"slug":"rafaellevissa/sistemas-distribuidos-cloud","sha":"f18dd8135c3f3874e96036e62e7d7d9c78b5c061","origin":"github-code-search-2026-12-05"},{"slug":"jobtome-labs/terraform-google-cloud-sql","sha":"5164852dd5d4eab1522184dd0431e53c680056e1","origin":"github-code-search-2026-12-05"},
+    {"slug":"aayush-48/ctxHub","sha":"19cfc3f539eaa79b4e95ec8591bf8fdbabaf3e6f","origin":"github-code-search-2026-12-05"},{"slug":"hernansmendez/meli-devops-challenge","sha":"25eac2cec46ecfd2f31a88ca20e31d0a84f1d9a4","origin":"github-code-search-2026-12-05"},
+    {"slug":"davearlin/agent-test-suite","sha":"68bdefd5aefeed875c61092ae8845d23dbdcbb34","origin":"github-code-search-2026-12-05"},{"slug":"GeorgePearse/visdet-ui","sha":"8042cdb8415c0de8700914275913b4151b7cda33","origin":"github-code-search-2026-12-05"},
+    {"slug":"rohithphani/cropguard-ai","sha":"8a0a4a13d738f251b5626b7c4a8835a29a568e2e","origin":"github-code-search-2026-12-05"},{"slug":"shuheu/summeryme-ai","sha":"aaacb99da0adee8cea9a00de5534464d50ca0536","origin":"github-code-search-2026-12-05"},
+    {"slug":"MaximilienBEY/microservices-global","sha":"ca47eda73167dc42fac0f25d9ab7ba1ca38991d4","origin":"github-code-search-2026-12-05"},{"slug":"jambonz-selfhosting/terraform","sha":"4d851e889950c362de1756b154d117074e566a1e","origin":"github-code-search-2026-12-05"},
+    {"slug":"BobLeClou/INSSET_projet_TP_CCM_G4","sha":"7dbd6a8989890d02d2b57ffb799eebc7f594361b","origin":"github-code-search-2026-12-05"},{"slug":"gregoriorossi/tdp-boulder-competitions-app","sha":"6971b9cd0d9862d3138976033941ab223708da6f","origin":"github-code-search-2026-12-05"},
+    {"slug":"Koala42/com.koala42.payload-infra-template","sha":"fc998ecbcbc7b54b4e5950b3d67416cb2537db1c","origin":"github-code-search-2026-12-05"},{"slug":"papyroplastics/memoria-somasafe-backend","sha":"4707945b3982269d372adf959ed959681ebcdebb","origin":"github-code-search-2026-12-05"},
+    {"slug":"deshmukh-neel/mlops_city_concierge","sha":"deef8609c8ff0d065a339c18d5f0c79eb4a4139d","origin":"github-code-search-2026-12-05"},{"slug":"Sunaga0709/cloudrun-handson","sha":"885a9968a18549200ed8a95c82c5ac92c0188a87","origin":"github-code-search-2026-12-05"},
+    {"slug":"MaYan711/Sistema-Tienda-La-Esquina","sha":"649a96024bc7399db4bab3da30b77faa093fffe5","origin":"github-code-search-2026-12-05"},{"slug":"Wojciech512/NebulaOps-Observability-Platform-Master-s-thesis","sha":"b6dd46df5f1245990b47d3153cc34d42a28a0b4f","origin":"github-code-search-2026-12-05"},
+    {"slug":"observIQ/bindplane-deployment-examples","sha":"3b56b23e4d67d58c35899eed54f77b472d6f89c7","origin":"github-code-search-2026-12-05"},{"slug":"teddyagent741-droid/grantflow-active","sha":"bbf3a8d59456336bf0bdae692b862936c0fef79e","origin":"github-code-search-2026-12-05"},
+    {"slug":"MMP119/1_SoftwareAvanzado_ProyectoFases","sha":"22f84d77de9fbd7d58e4250047987405c6fc3876","origin":"github-code-search-2026-12-05"},{"slug":"jcsf2020/real-time-data-platform","sha":"180924d5f26f4bf164dacec1e426830ccc2389bb","origin":"github-code-search-2026-12-05"},
+    {"slug":"FranCalveyra/gcp","sha":"2c258509ae809fb935ecf1d99a9555baa88c5294","origin":"github-code-search-2026-12-05"},{"slug":"ssvaidyanathan/autocloud-prototypes","sha":"9b774e7c6f14068c9078fae72bff3764a98b0f39","origin":"github-code-search-2026-12-05"},
+    {"slug":"petrusgf/node-3tier-app2-","sha":"97011ecb344b734daff9bea00ebe12e716c7ab9d","origin":"github-code-search-2026-12-05"},{"slug":"omnistrate-community/omnistrate-multi-service-demo","sha":"30117af32c1104b9bcc86784265616ea62c8b943","origin":"github-code-search-2026-12-05"},
+    {"slug":"DataIntegrationGroup/invenio-infra","sha":"849da23df2bcf134b128aae66a202d06240c7a99","origin":"github-code-search-2026-12-05"},{"slug":"iambjlu/HTWG-Cloud-App-Dev-HW5","sha":"5df53fd348df243b36ef4c8acbc6848903971941","origin":"github-code-search-2026-12-05"},
+    {"slug":"r-teller/gcp-networking-labs","sha":"15b4efec321227e903d0209f2a77c4927bf9d7bc","origin":"github-code-search-2026-12-05"},{"slug":"tomernos/infraDevops","sha":"3f120b161ae2959417988f89236d59c1358f3fbb","origin":"github-code-search-2026-12-05"},
+    {"slug":"Konecta-ERP/Konecta-ERP","sha":"6938083aa1f31db9d78c0588876337080e8fdd29","origin":"github-code-search-2026-12-05"},{"slug":"Baruam-Solutions/LongeviverFitnessApi","sha":"d32c0cb4f6bc6099bf50163030743d4c865785b8","origin":"github-code-search-2026-12-05"},
+    {"slug":"a-company-jp/gaishi-hackathon-app","sha":"303965fefe1a6769f0ca3f57ff1d7526d86c03d0","origin":"github-code-search-2026-12-05"},{"slug":"chandrarup/Hush","sha":"7e83e4b40a920277af5a3501895b08333455599a","origin":"github-code-search-2026-12-05"},
+    {"slug":"shreelaroy/gcp-terraform-onboarding-poc","sha":"29749b97a1f34c725a90576b7ca0e304e0b333b8","origin":"github-code-search-2026-12-05"},{"slug":"yukinissie/gcp-ai-agent-hackathon-3rd","sha":"7cc50730f7fed2170aa8b112eee32a1d9e97239a","origin":"github-code-search-2026-12-05"},
+    {"slug":"cardinalhq/lakerunner-terraform","sha":"8699b6bb8ec31ff001b29ffe66f56f9f0947abd3","origin":"github-code-search-2026-12-05"},{"slug":"CodeGang7890/cs5224-project","sha":"ccd5fc9f2e1274c30105e60a98a3276af96ff7ab","origin":"github-code-search-2026-12-05"},
+    {"slug":"prashant5025/ESHub","sha":"6145b41803aa441b8ffa2358cc150f826aa01f8c","origin":"github-code-search-2026-12-05"},{"slug":"DavideCarvalho/anua-v2","sha":"1ade75175cd279e12ab497d61f6eb1284fe315d2","origin":"github-code-search-2026-12-05"},
+    {"slug":"rahulgadagoni/my-microservices","sha":"984d630bb2b33bed904fd2bd67d5c1a08878296f","origin":"github-code-search-2026-12-05"}
+  ]
+}
