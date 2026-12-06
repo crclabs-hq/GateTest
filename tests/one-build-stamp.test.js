@@ -112,7 +112,7 @@ function loadWebScanStream() {
     '@/app/lib/web-runtime-gate': { gateRuntimeScan: async () => ({ status: 'unavailable', reason: 'not-configured' }) },
     '@/app/lib/ssrf-guard': { resolveAndValidateUrl: async (u) => ({ ok: true, url: new URL(u) }) },
     '@/app/lib/engine-entry-resolver.js': { resolveEngineEntry: () => engineFile },
-    '@/app/lib/live-scan-config': { fetchLivePage: async () => null, applyLiveScanConfig: () => {} },
+    '@/app/lib/live-scan-config': { fetchLivePage: async () => null, applyLiveScanConfig: () => {}, resolvePageContent: require('../website/app/lib/live-scan-config').resolvePageContent },
     '@lib/rate-limit': { createLimiter: () => ({ guard: async () => ({ allowed: true }) }), PRESETS: { webScan: {} } },
   }).POST;
 }

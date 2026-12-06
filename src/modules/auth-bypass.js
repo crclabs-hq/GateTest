@@ -37,7 +37,7 @@
 
 'use strict';
 
-const fs   = require('fs');
+const { safeReadTextFile, resolveProjectRoot, ensureResult, recordFileNotChecked } = require('../core/module-file-guard');
 const { honoured } = require('../core/inline-markers');
 const { stripStringsAndComments, literalKindAt } = require('../core/source-strip');
 const { repoRelative } = require('../core/repo-path');
@@ -1057,9 +1057,8 @@ function makeGuardClassifier(projectRoot, files) {
   const memo = new Map();
   const read = (f) => {
     if (!readCache.has(f)) {
-      let t = null;
-      try { t = fs.readFileSync(f, 'utf-8'); } catch { /* unreadable: unresolved */ }
-      readCache.set(f, t);
+      const r = safeReadTextFile(f);
+      readCache.set(f, r.ok ? r.content : null);
     }
     return readCache.get(f);
   };
@@ -1749,7 +1748,8 @@ class AuthBypassDetector extends BaseModule {
   }
 
   async run(result, config) {
-    const projectRoot = config.projectRoot;
+    result = ensureResult(result);
+    const projectRoot = resolveProjectRoot(config);
     // `.py` — FastAPI / Starlette / Flask registrations (issue #842, DR-4):
     // on an SPA + API repo the endpoints are the Python half, and the auth
     // check is a dependency (`Depends(get_current_user)`), a router-level
@@ -1758,10 +1758,7 @@ class AuthBypassDetector extends BaseModule {
     const extensions  = ['.js', '.ts', '.jsx', '.tsx', '.mjs', '.cjs', '.py'];
     const files = this._collectFiles(projectRoot, extensions);
 
-    let routeFiles  = 0;
-    let unprotected = 0;
-    let declaredPublic = 0;
-    let trustedByDeclaration = 0;
+    let routeFiles = 0, unprotected = 0, declaredPublic = 0, trustedByDeclaration = 0, notChecked = 0;
     // Built once per run, lazily — only when a Python route file is seen.
     let appProtected = null;
     const appProtectedRouters = () => {
@@ -1769,7 +1766,8 @@ class AuthBypassDetector extends BaseModule {
         const py = [];
         for (const f of files) {
           if (!f.endsWith('.py')) continue;
-          try { py.push({ content: fs.readFileSync(f, 'utf-8') }); } catch { /* unreadable: not a router include */ }
+          const r = safeReadTextFile(f);
+          if (r.ok) py.push({ content: r.content });
         }
         appProtected = new Set([...appLevelProtectedRouters(py), ...envGatedRouterStems(py)]);
       }
@@ -1779,7 +1777,7 @@ class AuthBypassDetector extends BaseModule {
     this._checkSessionFixationAndAdminGates(projectRoot, files, result);
     this._guardClassifier = makeGuardClassifier(projectRoot, files);
     this._declaredGates = this._readDeclaredGates(config, result);
-    const parseIndex = config.parseIndex || new ParseIndex(projectRoot);
+    const parseIndex = (config && config.parseIndex) || new ParseIndex(projectRoot);
     this._appSessionKeys = lazySessionKeys(() => files.filter((f) => JS_EXT_RE.test(f) && !this._isTestPath(repoRelative(projectRoot, f))));
 
     for (const file of files) {
@@ -1787,46 +1785,31 @@ class AuthBypassDetector extends BaseModule {
       const rel = repoRelative(projectRoot, file);
       if (isPublicFile(rel) || this._isTestPath(rel)) continue;
 
-      let content;
-      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
-
+      const read = safeReadTextFile(file);
+      if (!read.ok) { notChecked += 1; recordFileNotChecked(result, 'auth-bypass', rel, read); continue; }
+      const { content } = read;
       const isPy = file.endsWith('.py');
-      const isNextRouteFile = !isPy && (file.includes('/api/') || file.endsWith('route.ts') || file.endsWith('route.js'));
-      const astAnalysis = isPy ? null : analyzeAuthBypassAst(file, content, { parseIndex, isNextRouteFile });
-
-      // IDOR / identity-shadowing runs on EVERY file that touches
-      // req.session — the vulnerable handler is often in a module the
-      // route regexes don't recognise (NodeGoat exports a function that
-      // receives `app`).
-      this._checkSessionIdentityShadowing(rel, content, result, astAnalysis);
-
-      // Skip files with no route definitions
-      const hasRoutes = isPy ? isPythonRouteFile(content) : (
-        EXPRESS_ROUTE_RE.test(content) ||
-        NEXTJS_EXPORT_RE.test(content) ||
-        FASTIFY_ROUTE_RE.test(content) ||
-        HONO_ROUTE_RE.test(content) ||
-        KOA_ROUTE_RE.test(content) ||
-        Boolean(astAnalysis && astAnalysis.ok && (
-          astAnalysis.supplementalExpressRoutes.length > 0
-          || astAnalysis.supplementalNextExports.length > 0
-        ))
-      );
-
-      // Reset lastIndex after test()
-      EXPRESS_ROUTE_RE.lastIndex  = 0;
-      NEXTJS_EXPORT_RE.lastIndex  = 0;
-      FASTIFY_ROUTE_RE.lastIndex  = 0;
-      HONO_ROUTE_RE.lastIndex     = 0;
-      KOA_ROUTE_RE.lastIndex      = 0;
-
-      if (!hasRoutes) continue;
-      routeFiles++;
-
-      const lines = content.split(/\r?\n/);
-      const issues = isPy
-        ? this._findUnauthenticatedPythonRoutes(rel, content, appProtectedRouters)
-        : this._findUnauthenticatedRoutes(file, rel, content, lines, astAnalysis);
+      let issues;
+      try {
+        const isNextRouteFile = !isPy && (file.includes('/api/') || file.endsWith('route.ts') || file.endsWith('route.js'));
+        const astAnalysis = isPy ? null : analyzeAuthBypassAst(file, content, { parseIndex, isNextRouteFile });
+        this._checkSessionIdentityShadowing(rel, content, result, astAnalysis);
+        const hasRoutes = isPy ? isPythonRouteFile(content) : (
+          EXPRESS_ROUTE_RE.test(content) || NEXTJS_EXPORT_RE.test(content) || FASTIFY_ROUTE_RE.test(content) || HONO_ROUTE_RE.test(content) || KOA_ROUTE_RE.test(content)
+          || Boolean(astAnalysis && astAnalysis.ok && (astAnalysis.supplementalExpressRoutes.length > 0 || astAnalysis.supplementalNextExports.length > 0))
+        );
+        EXPRESS_ROUTE_RE.lastIndex = NEXTJS_EXPORT_RE.lastIndex = FASTIFY_ROUTE_RE.lastIndex = HONO_ROUTE_RE.lastIndex = KOA_ROUTE_RE.lastIndex = 0;
+        if (!hasRoutes) continue;
+        routeFiles++;
+        issues = isPy
+          ? this._findUnauthenticatedPythonRoutes(rel, content, appProtectedRouters)
+          : this._findUnauthenticatedRoutes(file, rel, content, content.split(/\r?\n/), astAnalysis);
+      } catch (err) {
+        notChecked += 1;
+        this._notes = [];
+        recordFileNotChecked(result, 'auth-bypass', rel, err);
+        continue;
+      }
 
       for (const n of this._notes) {
         if (n.kind === 'public') declaredPublic += 1; else trustedByDeclaration += 1;
@@ -1882,15 +1865,12 @@ class AuthBypassDetector extends BaseModule {
     }
 
     if (routeFiles === 0) {
-      result.addCheck('auth-bypass:no-routes', true, {
-        severity: 'info',
-        notApplicable: true,
-        message: 'No route files found — auth bypass check skipped',
-      });
+      if (notChecked > 0) return;
+      result.addCheck('auth-bypass:no-routes', true, { severity: 'info', notApplicable: true, message: 'No route files found — auth bypass check skipped' });
       return;
     }
 
-    if (unprotected === 0) {
+    if (unprotected === 0 && notChecked === 0) {
       result.addCheck('auth-bypass:all-protected', true, {
         severity: 'info',
         message: declaredPublic + trustedByDeclaration === 0
@@ -1918,7 +1898,7 @@ class AuthBypassDetector extends BaseModule {
    * with `// auth-public` / `// no-auth`.
    */
   _readDeclaredGates(config, result) {
-    const cfg = typeof config.getModuleConfig === 'function' ? config.getModuleConfig('authBypass') : null;
+    const cfg = config && typeof config.getModuleConfig === 'function' ? config.getModuleConfig('authBypass') : null;
     const { names, invalid } = parseDeclaredGates(cfg && cfg.gates !== undefined ? cfg.gates : []);
     for (const g of invalid) {
       result.addCheck('auth-bypass:config:invalid-gate', false, {
@@ -1936,9 +1916,9 @@ class AuthBypassDetector extends BaseModule {
       if (!JS_EXT_RE.test(file)) continue;
       const rel = repoRelative(projectRoot, file);
       if (this._isTestPath(rel) || isIllustrationPath(rel.toLowerCase())) continue;
-      let raw;
-      try { raw = fs.readFileSync(file, 'utf-8'); } catch { continue; }
-      if (raw.length > 2 * 1024 * 1024) continue;
+      const r = safeReadTextFile(file, 2 * 1024 * 1024);
+      if (!r.ok) continue;
+      const raw = r.content;
       if (!/session|redirect|next/.test(raw)) continue;
       app.push({ rel, raw, masked: maskSource(raw, rel) });
     }
