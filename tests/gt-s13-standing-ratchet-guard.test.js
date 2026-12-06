@@ -28,7 +28,7 @@ const provenRule = (ruleId, overrides = {}) => ({
 });
 
 const warningRule = (ruleId, overrides = {}) => ({
-  ruleId, standing: 'warning', n: 5, tp: 5, fp: 0, lowerBound: 0.5655,
+  ruleId, standing: 'warning', n: 5, tp: 5, fp: 0, lowerBound: 0.5493,
   controlPair: true, controlPairs: 1, demoted: false, reason: 'not yet proven: 5 judged findings',
   ...overrides,
 });
@@ -170,7 +170,7 @@ describe('real committed website/app/data/rule-standing.json + PR markdown summa
     assert.match(md, /### Promoted Rules/);
     assert.match(md, /`dockerfile:x` \| warning -> proven \| 90 \| 90 \| 0 \| 0\.9591/);
     assert.match(md, /### Demoted Rules/);
-    assert.match(md, /`ci-security:y` \| proven -> warning \| 5 \| 5 \| 0 \| 0\.5655 \| fp regression/);
+    assert.match(md, /`ci-security:y` \| proven -> warning \| 5 \| 5 \| 0 \| 0\.5493 \| fp regression/);
     assert.doesNotMatch(md, /0(\.0)?%\s*noise|zero noise/i);
     assert.match(buildStandingChangePrSummary(evaluateStandingRatchet(null, after)), /NOT CHECKED/);
   });

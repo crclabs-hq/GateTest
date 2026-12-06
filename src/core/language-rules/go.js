@@ -51,6 +51,26 @@ function tlsInsecureSkipVerify(ctx) {
 }
 
 /**
+ * True when the block containing `defer` unconditionally returns at the same
+ * indentation level before looping (e.g., `case <-ctx.Done(): defer cancel(); return ...`
+ * or a retry loop's success exit). Conditional `if err != nil { return err }`
+ * sits at deeper indentation and does NOT prevent loop accumulation.
+ */
+function blockUnconditionallyReturns(maskedLines, index, deferIndent) {
+  for (let k = index + 1; k < maskedLines.length; k += 1) {
+    const raw = maskedLines[k];
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const ind = indentOf(raw);
+    if (ind < deferIndent) return false;
+    if (ind > deferIndent) continue;
+    if (/^return\b/.test(trimmed)) return true;
+    if (/^(?:continue|goto)\b/.test(trimmed) || trimmed.startsWith('}') || /^(?:case\b|default\s*:)/.test(trimmed)) return false;
+  }
+  return false;
+}
+
+/**
  * Is this `defer` inside a loop body of the same function? Climbs block
  * headers by indentation: a `for` header first means every iteration
  * stacks another deferred call until the function returns (staticcheck
@@ -59,7 +79,9 @@ function tlsInsecureSkipVerify(ctx) {
  */
 function deferInLoop(ctx) {
   if (!/^\s*defer\s/.test(ctx.masked)) return false;
-  let indent = indentOf(ctx.masked);
+  const deferIndent = indentOf(ctx.masked);
+  if (blockUnconditionallyReturns(ctx.maskedLines, ctx.index, deferIndent)) return false;
+  let indent = deferIndent;
   let k = enclosingHeader(ctx.maskedLines, ctx.index, indent);
   while (k >= 0) {
     const header = ctx.maskedLines[k];
