@@ -67,7 +67,7 @@ const TEST_PATH_RE =
   // pins that trpcContract still reads a router there — and KI #77 recorded
   // why folding docs/ in would silence every module under it. Sample code
   // is a per-module judgement (claude-compliance makes it), not a harness.
-  /(?:^|\/)(?:tests?|specs?|__tests__|__mocks__|e2e|fixtures?|stories|storybook|reliability-corpus|testdata|test[-_]?resources|test[-_]?suites?|benchmarks?|bench|[a-z0-9]+[-_](?:tests?|specs?|test[-_]?suites?))(?:\/|$)|\.(?:test|spec|stories|fixture|e2e)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts|py|rb|go|java|rs|php)$|(?:^|\/)(?:(?:test_[^/]*|[^/]*_test|tests|conftest)\.py|[^/]*_test\.go)$/i;
+  /(?:^|\/)(?:tests?|specs?|__tests__|__mocks__|e2e|fixtures?|stories|storybook|reliability-corpus|testdata|test[-_]?resources|test[-_]?suites?|benchmarks?|bench(?:es)?|[a-z0-9]+[-_](?:tests?|specs?|test[-_]?suites?))(?:\/|$)|\.(?:test|spec|stories|fixture|e2e)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts|py|rb|go|java|rs|php)$|(?:^|\/)(?:(?:test_[^/]*|[^/]*_test|tests|conftest)\.py|[^/]*_test\.go|(?:test_[^/]*|[^/]*_tests?|tests)\.rs)$/i;
 
 // `FooTest.java` / `FooTests.java` — JUnit's naming convention is by CLASS
 // name, and Maven's surefire collects `*Test.java` and `*Tests.java`

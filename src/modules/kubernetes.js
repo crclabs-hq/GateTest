@@ -45,8 +45,53 @@ const EXTRA_EXCLUDES = ['.terraform'];
 const SKIPPED_DIRS = ['.github/workflows'];
 
 const DANGEROUS_CAPS = new Set(['SYS_ADMIN', 'NET_ADMIN', 'NET_RAW', 'ALL', 'SYS_PTRACE']);
+const POLICY_KINDS = new Set(['CustomResourceDefinition', 'PodSecurityPolicy', 'ClusterPolicy', 'Policy', 'ConstraintTemplate']);
+const INTERNAL_LB_RE = /(?:^|[\s,{])["']?(?:(?:service\.beta\.kubernetes\.io\/)?aws-load-balancer-internal["']?\s*:\s*["']?(?:true|0\.0\.0\.0\/0)|(?:service\.beta\.kubernetes\.io\/)?aws-load-balancer-scheme["']?\s*:\s*["']?internal|(?:service\.beta\.kubernetes\.io\/)?(?:azure-load-balancer-internal|oci-load-balancer-internal|openstack-internal-load-balancer)["']?\s*:\s*["']?true|(?:networking\.gke\.io|cloud\.google\.com)\/load-balancer-type["']?\s*:\s*["']?internal|oci\.oraclecloud\.com\/load-balancer-internal["']?\s*:\s*["']?true|service\.beta\.kubernetes\.io\/alibaba-cloud-loadbalancer-address-type["']?\s*:\s*["']?intranet)["']?(?=\s*(?:[,}#]|$))/im;
+const PLACEHOLDER_SECRET_RE = /^(?:placeholder|change[_-]?me|your[_-]|example[_-]|dummy[_-]|sample[_-]|replace[_-]|insert[_-]|todo[_-]|fake[_-]|mock[_-]|test[_-]|client_secret_value|my[_-]?secret|somerandom|xxx+|0{8,}|1{8,})/i;
+const HELM_LINE_RE = /^\s*\{\{-?/;
 
 const BLOCK_SCALAR_RE = /(?::|^\s*-)\s+[|>][-+0-9]*\s*(?:#.*)?$/;
+
+function docRanges(lines, data) {
+  const ranges = [];
+  let start = 0;
+  const pushDoc = (end) => {
+    let kind = null;
+    for (let k = start; k < end; k += 1) {
+      const m = !data.has(k) && lines[k].match(/^\s*kind\s*:\s*([A-Za-z]+)/);
+      if (m) { kind = m[1]; break; }
+    }
+    ranges.push({ start, end, kind });
+  };
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!data.has(i) && /^---\s*(?:#.*)?$/.test(lines[i])) { if (i > start) pushDoc(i); start = i + 1; }
+  }
+  if (start < lines.length) pushDoc(lines.length);
+  return ranges;
+}
+
+function parentKeyIndent(lines, idx, limit, minStart, data) {
+  for (let k = idx - 1; k >= minStart; k -= 1) {
+    const t = data.has(k) ? '' : lines[k].trim();
+    if (!t || t.startsWith('#') || HELM_LINE_RE.test(lines[k])) continue;
+    const ind = lines[k].length - lines[k].trimStart().length;
+    if (ind < limit) return { line: lines[k], indent: ind, index: k };
+  }
+  return null;
+}
+
+function isUnderCapabilitiesAdd(lines, i, itemIndent, docStart, data) {
+  let addLine = null;
+  for (let j = i - 1; j >= docStart; j -= 1) {
+    const t = data.has(j) ? '' : lines[j].trim();
+    if (!t || t.startsWith('#') || HELM_LINE_RE.test(lines[j])) continue;
+    const ind = lines[j].length - lines[j].trimStart().length;
+    if (t.startsWith('-') && ind >= itemIndent) continue;
+    if (ind <= itemIndent) { if (/^\s*add\s*:/.test(lines[j])) addLine = { indent: ind, index: j }; break; }
+  }
+  const parent = addLine && parentKeyIndent(lines, addLine.index, addLine.indent, docStart, data);
+  return Boolean(parent && /^\s*(?:-\s+)?capabilities\s*:/.test(parent.line));
+}
 
 /**
  * Indices of lines that are the body of a YAML block scalar (`key: |`, `- >-`):
@@ -130,6 +175,9 @@ class KubernetesModule extends BaseModule {
 
     const rel = repoRelative(projectRoot, file);
     const lines = content.split(/\r?\n/);
+    const data = blockScalarBodies(lines);
+    const docs = docRanges(lines, data);
+    const docFor = (idx) => docs.find((d) => idx >= d.start && idx < d.end) || { start: 0, end: lines.length, kind: null };
     let issues = 0;
 
     let kind = null;
@@ -138,12 +186,15 @@ class KubernetesModule extends BaseModule {
 
     // Track whether we saw a container-level resources block with limits /
     // probes so we can flag "container has no limits" at the end.
-    const containerDiagnostics = this._analyseContainers(content, lines);
+    const containerDiagnostics = this._analyseContainers(content, lines, data, docs);
 
     for (let i = 0; i < lines.length; i += 1) {
+      if (data.has(i)) continue;
       const line = lines[i];
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith('#')) continue;
+      const doc = docFor(i);
+      const docKind = doc.kind || kind;
 
       // 1. privileged: true
       if (/^\s*privileged\s*:\s*true\b/.test(line)) {
@@ -240,34 +291,45 @@ class KubernetesModule extends BaseModule {
         }
       }
 
-      // 7. capabilities.add with dangerous caps (within a few lines of `add:`)
-      if (/^\s*-\s*["']?([A-Z_]+)["']?\s*$/.test(line)) {
-        const cap = line.trim().replace(/^-\s*/, '').replace(/["']/g, '');
-        if (DANGEROUS_CAPS.has(cap)) {
-          // Look up a few lines for `add:` under `capabilities:`
-          const lookback = lines.slice(Math.max(0, i - 6), i).join('\n');
-          if (/capabilities\s*:[\s\S]*add\s*:/.test(lookback)) {
-            issues += this._flag(result, `k8s:dangerous-cap:${cap}:${rel}:${i + 1}`, {
-              severity: 'warning',
-              file: rel,
-              line: i + 1,
-              kind,
-              message: `capabilities.add includes \`${cap}\` — expansive privilege; container can act as root on specific subsystems`,
-              suggestion: `Drop ${cap}. Start from \`drop: [ALL]\` and add only the minimal caps you can prove you need.`,
-            });
+      // 7. capabilities.add with dangerous caps (must be under `capabilities.add:`, never `drop:`)
+      if (!POLICY_KINDS.has(docKind)) {
+        const addedCaps = [];
+        const capItem = line.match(/^(\s*)-\s+["']?([A-Z_]+)["']?\s*(?:#.*)?$/);
+        if (capItem && DANGEROUS_CAPS.has(capItem[2]) && isUnderCapabilitiesAdd(lines, i, capItem[1].length, doc.start, data)) {
+          addedCaps.push(capItem[2]);
+        }
+        const flowAdd = line.match(/^(\s*)add\s*:\s*\[([^\]]+)\]/);
+        if (flowAdd) {
+          const parent = parentKeyIndent(lines, i, flowAdd[1].length, doc.start, data);
+          if (parent && /^\s*(?:-\s+)?capabilities\s*:/.test(parent.line)) {
+            for (const rawCap of flowAdd[2].split(',')) {
+              const cap = rawCap.trim().replace(/^["']|["']$/g, '');
+              if (DANGEROUS_CAPS.has(cap)) addedCaps.push(cap);
+            }
           }
+        }
+        for (const cap of addedCaps) {
+          issues += this._flag(result, `k8s:dangerous-cap:${cap}:${rel}:${i + 1}`, {
+            severity: 'warning', file: rel, line: i + 1, kind: docKind,
+            message: `capabilities.add includes \`${cap}\` — expansive privilege; container can act as root on specific subsystems`,
+            suggestion: `Drop ${cap}. Start from \`drop: [ALL]\` and add only the minimal caps you can prove you need.`,
+          });
         }
       }
 
-      // 8. service type LoadBalancer without source ranges
-      if (/^\s*type\s*:\s*LoadBalancer\b/.test(line)) {
-        const rest = lines.slice(i, Math.min(i + 60, lines.length)).join('\n');
-        if (!/loadBalancerSourceRanges\s*:/.test(rest)) {
+      // 8. service type LoadBalancer without source ranges (Service docs only; excludes internal-only LBs)
+      if (/^\s*type\s*:\s*LoadBalancer\b/.test(line) && (docKind === 'Service' || docKind === 'List' || docKind === 'Template')) {
+        let scopeStart = doc.start;
+        let scopeEnd = doc.end;
+        if (docKind === 'List' || docKind === 'Template') {
+          for (let k = i - 1; k >= doc.start; k -= 1) if (/^\s*-\s+apiVersion\s*:/.test(lines[k])) { scopeStart = k; break; }
+          for (let k = i + 1; k < doc.end; k += 1) if (/^\s*-\s+apiVersion\s*:/.test(lines[k])) { scopeEnd = k; break; }
+        }
+        const scopeText = lines.slice(scopeStart, scopeEnd).filter((l) => !/^\s*#/.test(l)).join('\n');
+        const isSvc = docKind === 'Service' || /^\s*(?:-\s+)?kind\s*:\s*Service\b/m.test(scopeText);
+        if (isSvc && !/\bloadBalancerSourceRanges\b/.test(scopeText) && !INTERNAL_LB_RE.test(scopeText)) {
           issues += this._flag(result, `k8s:lb-open-world:${rel}:${i + 1}`, {
-            severity: 'warning',
-            file: rel,
-            line: i + 1,
-            kind,
+            severity: 'warning', file: rel, line: i + 1, kind: docKind,
             message: 'Service type LoadBalancer without `loadBalancerSourceRanges` — exposes the service to the entire internet',
             suggestion: 'Add `loadBalancerSourceRanges: [<your-CIDRs>]` or front the service with an Ingress + WAF.',
           });
@@ -275,18 +337,26 @@ class KubernetesModule extends BaseModule {
       }
 
       // 9. inline secret in env value
-      const envMatch = line.match(/^\s*(?:-\s+)?name\s*:\s*["']?([A-Z_][A-Z0-9_]*)["']?\s*$/);
-      if (envMatch && /(?:TOKEN|SECRET|PASSWORD|API_KEY|APIKEY)$/i.test(envMatch[1])) {
-        // Peek next few lines for `value: <long>`
-        for (let j = i + 1; j < Math.min(i + 4, lines.length); j += 1) {
-          const v = lines[j].match(/^\s*value\s*:\s*["']?([A-Za-z0-9+/=._-]{16,})["']?\s*$/);
+      const envMatch = line.match(/^(\s*)(?:-\s+)?name\s*:\s*["']?([A-Z_][A-Z0-9_]*)["']?\s*$/);
+      if (envMatch && /(?:TOKEN|SECRET|PASSWORD|API_KEY|APIKEY)$/i.test(envMatch[2])) {
+        const envIndent = envMatch[1].length;
+        // Peek next few lines inside the same env item for `value: <long>`
+        for (let j = i + 1; j < Math.min(i + 4, doc.end); j += 1) {
+          if (data.has(j)) break;
+          const t = lines[j].trim();
+          if (!t || t.startsWith('#')) continue;
+          const ind = lines[j].length - lines[j].trimStart().length;
+          if (ind < envIndent || t.startsWith('-') || /^valueFrom\s*:/.test(t)) break;
+          const v = lines[j].match(/^\s*value\s*:\s*["']?([A-Za-z0-9+/=._-]{16,})["']?\s*(?:#.*)?$/);
           if (v) {
+            const val = v[1];
+            if (val.startsWith('/') || val.startsWith('./') || val.startsWith('.Values.') || PLACEHOLDER_SECRET_RE.test(val)) break;
             issues += this._flag(result, `k8s:inline-secret:${rel}:${j + 1}`, {
               severity: 'warning',
               file: rel,
               line: j + 1,
-              kind,
-              message: `env var \`${envMatch[1]}\` set via \`value:\` with credential-shaped string — plain-text secret in the manifest`,
+              kind: docKind,
+              message: `env var \`${envMatch[2]}\` set via \`value:\` with credential-shaped string — plain-text secret in the manifest`,
               suggestion: 'Use `valueFrom: { secretKeyRef: { name: ..., key: ... } }` so the value lives in a Secret, not the workload spec.',
             });
             break;
@@ -330,52 +400,47 @@ class KubernetesModule extends BaseModule {
    * containers: list, then collect the keys nested under it until the next
    * same-or-lesser-indent sibling.
    */
-  _analyseContainers(content, lines) {
+  _analyseContainers(content, lines, data = blockScalarBodies(lines), docs = docRanges(lines, data)) {
     const results = [];
-    const data = blockScalarBodies(lines);
-    // Find `containers:` anchors and capture subsequent `- name:` children.
+    const docFor = (idx) => docs.find((d) => idx >= d.start && idx < d.end) || { start: 0, end: lines.length, kind: null };
     for (let i = 0; i < lines.length; i += 1) {
-      const m = data.has(i) ? null : lines[i].match(/^(\s*)containers\s*:\s*$/);
-      if (!m) continue;
+      const m = data.has(i) ? null : lines[i].match(/^(\s*)containers\s*:\s*(?:#.*)?$/);
+      const doc = m && docFor(i);
+      if (!m || POLICY_KINDS.has(doc.kind)) continue;
       const baseIndent = m[1].length;
-      // Walk forward collecting items until indent drops back to <= baseIndent
-      let j = i + 1;
-      while (j < lines.length) {
-        const l = lines[j];
-        if (!l.trim() || data.has(j)) { j += 1; continue; }
-        const ind = (l.match(/^(\s*)/) || [''])[0].length;
-        // Items sit deeper than `containers:` (indented) or level with it
-        // (indentless, valid YAML many generators emit): a `- ` line at the
-        // same indent is still this sequence; any other line at that indent ends it.
-        if (ind < baseIndent || (ind === baseIndent && !/^\s*-(\s|$)/.test(l))) break;
-
-        const itemMatch = l.match(/^(\s*)-\s+name\s*:\s*["']?([^"'\s]+)["']?/);
-        if (itemMatch && itemMatch[1].length >= baseIndent) {
-          const itemIndent = itemMatch[1].length;
-          const c = {
-            name: itemMatch[2],
-            line: j + 1,
-            hasLimits: false,
-            hasReadinessProbe: false,
-            hasLivenessProbe: false,
-          };
-          // Walk forward through this container's body
-          let k = j + 1;
-          while (k < lines.length) {
-            const ll = lines[k];
-            if (!ll.trim() || data.has(k)) { k += 1; continue; }
-            const lind = (ll.match(/^(\s*)/) || [''])[0].length;
-            if (lind <= itemIndent) break;
-            if (/^\s*limits\s*:/.test(ll)) c.hasLimits = true;
-            if (/^\s*readinessProbe\s*:/.test(ll)) c.hasReadinessProbe = true;
-            if (/^\s*livenessProbe\s*:/.test(ll)) c.hasLivenessProbe = true;
-            k += 1;
+      let seqIndent = null;
+      for (let j = i + 1; j < doc.end; j += 1) {
+        const l = lines[j], t = l.trim();
+        if (!t || t.startsWith('#') || data.has(j) || HELM_LINE_RE.test(l)) continue;
+        const ind = l.length - l.trimStart().length;
+        if (ind < baseIndent || (ind === baseIndent && !/^-\s*/.test(t))) break;
+        if (seqIndent === null) { if (!/^-(?:\s|$)/.test(t)) break; seqIndent = ind; }
+        if (ind < seqIndent || (ind === seqIndent && !/^-(?:\s|$)/.test(t))) break;
+        if (ind !== seqIndent || !/^-(?:\s|$)/.test(t)) continue;
+        const inlineKey = l.match(/^(\s*-\s+)[^#\s]/), inlineName = l.match(/^\s*-\s+name\s*:\s*["']?([^"'\s#]+)["']?/);
+        const c = { name: inlineName ? inlineName[1] : 'unnamed', line: j + 1, hasImage: /^\s*-\s+image\s*:/.test(l), hasLimits: /^\s*-\s+resources\s*:\s*\{\{/.test(l), hasReadinessProbe: /^\s*-\s+readinessProbe\s*:/.test(l), hasLivenessProbe: /^\s*-\s+livenessProbe\s*:/.test(l) };
+        let bodyPropIndent = inlineKey ? inlineKey[1].length : null, inResourcesIndent = /^\s*-\s+resources\s*:\s*(?:#.*)?$/.test(l) ? bodyPropIndent : null, k = j + 1;
+        for (; k < doc.end; k += 1) {
+          const ll = lines[k], lt = ll.trim();
+          if (!lt || lt.startsWith('#') || data.has(k)) continue;
+          const lind = ll.length - ll.trimStart().length;
+          if (HELM_LINE_RE.test(ll)) { if (inResourcesIndent !== null && !/^\s*\{\{-?\s*end\b/.test(ll)) c.hasLimits = true; continue; }
+          if (lind <= seqIndent) break;
+          if (bodyPropIndent === null) bodyPropIndent = lind;
+          if (inResourcesIndent !== null && lind <= inResourcesIndent) inResourcesIndent = null;
+          if (lind === bodyPropIndent) {
+            const nm = ll.match(/^\s*name\s*:\s*["']?([^"'\s#]+)["']?/);
+            if (nm && c.name === 'unnamed') c.name = nm[1];
+            if (/^\s*image\s*:/.test(ll)) c.hasImage = true;
+            if (/^\s*resources\s*:\s*\{\{/.test(ll)) c.hasLimits = true;
+            else if (/^\s*resources\s*:\s*(?:#.*)?$/.test(ll)) inResourcesIndent = lind;
           }
-          results.push(c);
-          j = k;
-          continue;
+          if (/^\s*limits\s*:/.test(ll)) c.hasLimits = true;
+          if (/^\s*readinessProbe\s*:/.test(ll)) c.hasReadinessProbe = true;
+          if (/^\s*livenessProbe\s*:/.test(ll)) c.hasLivenessProbe = true;
         }
-        j += 1;
+        if (c.hasImage) results.push(c);
+        j = k - 1;
       }
     }
     return results;
