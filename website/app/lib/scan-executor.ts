@@ -433,7 +433,7 @@ async function runGitlabScan(
     files,
     fileContents,
     deadlineMs,
-    coverage: { truncated: loaded.truncated },
+    coverage: { truncated: loaded.truncated, unreadWhy: loaded.unreadWhy },
     ...(scopedModules ? { modules: scopedModules } : {}),
   });
   const engineStopped = engineNotCheckedResult(startTime, engineMeta, "gitlab");
@@ -840,7 +840,7 @@ export async function runScan(
     fileContents,
     token,
     deadlineMs: budgetPlan.engineDeadlineMs,
-    coverage: { truncated: loaded.truncated },
+    coverage: { truncated: loaded.truncated, unreadWhy: loaded.unreadWhy },
     trust: opts.trust,
     ...(opts.licensedModules ? { licensedModules: opts.licensedModules } : {}),
     ...(opts.modules ? { modules: opts.modules } : {}),

@@ -1,0 +1,1067 @@
+{
+  "wave": "P2.1f",
+  "date": "2026-12-05",
+  "source": "real-world-oss-2026-12-05-wave6",
+  "methodology": "ADR-034 §3 real third-party public GitHub OSS sweep across 1,044 fresh Python repos (zero overlap with holdout, real-world, P2.1-P2.1e; MAX_PER_REPO=5; FPs never dropped; hostile-audited against source context).",
+  "ruleFixes": [
+    "src/modules/tls-security.js: mask Python strings, assigned triple-quoted docstrings, and comments via stripPythonStringsAndComments in _scanPy (eliminated docstring/string FPs on securesauce/precli, loophalt/loophalt, alexgreensh/repo-forensics)",
+    "src/core/language-rules/python.js: restrict python:mutable-default to depth-0 def parameters so FastAPI Body(default={}) / Pydantic Field(default=[]) do not false-positive (eliminated FPs on wq19901103wq/wechat-mac-rpa and spyrae/kronos-agent-os)",
+    "src/core/language-rules/python.js: require subprocess import for bare call/run/... in python:shell-injection (eliminated unittest.mock.call FP on Siddhant-K-code/agent-trace) and exempt commands whose only dynamic concat operands are shlex.quote/pipes.quote (eliminated FP on loophalt/loophalt)"
+  ],
+  "summary": {
+    "python:bare-except": {
+      "tp": 305,
+      "fp": 0,
+      "n": 305,
+      "distinctRepos": 94
+    },
+    "python:shell-injection": {
+      "tp": 90,
+      "fp": 0,
+      "n": 90,
+      "distinctRepos": 34
+    },
+    "python:mutable-default": {
+      "tp": 97,
+      "fp": 0,
+      "n": 97,
+      "distinctRepos": 47
+    },
+    "tls-security:py-unverified-context": {
+      "tp": 32,
+      "fp": 0,
+      "n": 32,
+      "distinctRepos": 16
+    }
+  },
+  "repositories": [
+    {
+      "id": "w6-001",
+      "repo": "clearml/clearml-serving",
+      "url": "https://github.com/clearml/clearml-serving",
+      "sha": "c086f4c42fd6bd7240685de5f4becdd1ac766476"
+    },
+    {
+      "id": "w6-002",
+      "repo": "Azure/mlops-project-template",
+      "url": "https://github.com/Azure/mlops-project-template",
+      "sha": "cab2bc09119c460e4e76e6939cc044672fcc1366"
+    },
+    {
+      "id": "w6-003",
+      "repo": "Minituff/nautical-backup",
+      "url": "https://github.com/Minituff/nautical-backup",
+      "sha": "b5731a68399fa2229c7c2d7ab681706c40d4d711"
+    },
+    {
+      "id": "w6-004",
+      "repo": "aristanetworks/ansible-cvp",
+      "url": "https://github.com/aristanetworks/ansible-cvp",
+      "sha": "d38acde421fa8fb4c9bb3fb10ca4bac57469fe37"
+    },
+    {
+      "id": "w6-005",
+      "repo": "bejranonda/LLM-Autonomous-Agent-Plugin-for-Claude",
+      "url": "https://github.com/bejranonda/LLM-Autonomous-Agent-Plugin-for-Claude",
+      "sha": "ccf2959ed7acfd6504546f8c546fa532f76fb8aa"
+    },
+    {
+      "id": "w6-006",
+      "repo": "flyingcircusio/batou",
+      "url": "https://github.com/flyingcircusio/batou",
+      "sha": "c73fbf99ed2b2b761889e7353927280b1ab847df"
+    },
+    {
+      "id": "w6-007",
+      "repo": "borealBytes/dokploy-wizard",
+      "url": "https://github.com/borealBytes/dokploy-wizard",
+      "sha": "363774559862932cb56f46ffa34914c1ff3c71ee"
+    },
+    {
+      "id": "w6-008",
+      "repo": "Azure/azure-devops-cli-extension",
+      "url": "https://github.com/Azure/azure-devops-cli-extension",
+      "sha": "1c71d5a0985da33437c033527631a956f1a58f4c"
+    },
+    {
+      "id": "w6-009",
+      "repo": "dpipstudio/botwave",
+      "url": "https://github.com/dpipstudio/botwave",
+      "sha": "f5fb58ed2f1defda5485d1998120c75331e12902"
+    },
+    {
+      "id": "w6-010",
+      "repo": "BrowserlessAPI/VortexPanel",
+      "url": "https://github.com/BrowserlessAPI/VortexPanel",
+      "sha": "9415340cd4410655601def98020bd6c46805040e"
+    },
+    {
+      "id": "w6-011",
+      "repo": "Amal-David/keyleak-detector",
+      "url": "https://github.com/Amal-David/keyleak-detector",
+      "sha": "95949ab51319f6e0cb3d2271e353d641a19098c1"
+    },
+    {
+      "id": "w6-012",
+      "repo": "MN-BOTS/ShobanaFilterBot",
+      "url": "https://github.com/MN-BOTS/ShobanaFilterBot",
+      "sha": "ce21c9c4c612b3cff2ad68fb36a8645e465393e0"
+    },
+    {
+      "id": "w6-013",
+      "repo": "infobyte/faraday_agent_dispatcher",
+      "url": "https://github.com/infobyte/faraday_agent_dispatcher",
+      "sha": "4980fec43ea2d7790a655c957eeb77ac7342f407"
+    },
+    {
+      "id": "w6-014",
+      "repo": "clearml/clearml-agent",
+      "url": "https://github.com/clearml/clearml-agent",
+      "sha": "b502a924c2c25afbd6f86b13876c7687f186e4b5"
+    },
+    {
+      "id": "w6-015",
+      "repo": "fabriziosalmi/iamnotacoder",
+      "url": "https://github.com/fabriziosalmi/iamnotacoder",
+      "sha": "7e1700f533f6732ee7ee66251efdedb4ea2201c3"
+    },
+    {
+      "id": "w6-016",
+      "repo": "RookieEnough/Morphe-AutoBuilds",
+      "url": "https://github.com/RookieEnough/Morphe-AutoBuilds",
+      "sha": "72fcba407f2ee1326103f19a60f2dd900c7bb158"
+    },
+    {
+      "id": "w6-017",
+      "repo": "initMAX/zabbix-mcp-server",
+      "url": "https://github.com/initMAX/zabbix-mcp-server",
+      "sha": "10d76bbac808af11d7f0c4f0efb537f906760335"
+    },
+    {
+      "id": "w6-018",
+      "repo": "infobyte/faraday-cli",
+      "url": "https://github.com/infobyte/faraday-cli",
+      "sha": "b264cca31dc21ecfde7ecb8d99316bfbfe2eaf80"
+    },
+    {
+      "id": "w6-019",
+      "repo": "MozillaSecurity/ffpuppet",
+      "url": "https://github.com/MozillaSecurity/ffpuppet",
+      "sha": "1217eb8491a7ddd2743cbc66dfdbd6ef67a1bb50"
+    },
+    {
+      "id": "w6-020",
+      "repo": "cybersecsi/RAUDI",
+      "url": "https://github.com/cybersecsi/RAUDI",
+      "sha": "f0d1ee3e76b18f04b853c2c3340dbffc662843f8"
+    },
+    {
+      "id": "w6-021",
+      "repo": "saccofrancesco/supremebot",
+      "url": "https://github.com/saccofrancesco/supremebot",
+      "sha": "74eac177a39e24b86a793e97fda02dc14681d1c8"
+    },
+    {
+      "id": "w6-022",
+      "repo": "google/mobly",
+      "url": "https://github.com/google/mobly",
+      "sha": "1d4b5a8ead1a2345cf01e2fbdbe2657d31582de8"
+    },
+    {
+      "id": "w6-023",
+      "repo": "wq19901103wq/wechat-mac-rpa",
+      "url": "https://github.com/wq19901103wq/wechat-mac-rpa",
+      "sha": "3adfb8893cb6ee1a003996b0b900f046ff923c95"
+    },
+    {
+      "id": "w6-024",
+      "repo": "indiser/ViralContent-Factory",
+      "url": "https://github.com/indiser/ViralContent-Factory",
+      "sha": "b5a6f5a7fbd2f758da0bd0c8f13235bfe6f280af"
+    },
+    {
+      "id": "w6-025",
+      "repo": "bitwarden-labs/admin-scripts",
+      "url": "https://github.com/bitwarden-labs/admin-scripts",
+      "sha": "53e494c412024671efc9376e85ba46e2178674f0"
+    },
+    {
+      "id": "w6-026",
+      "repo": "N4S4/synology-api",
+      "url": "https://github.com/N4S4/synology-api",
+      "sha": "e07665e456198ed2aeba20d8900a7f58d614a832"
+    },
+    {
+      "id": "w6-027",
+      "repo": "InJeCTrL/NeedFree",
+      "url": "https://github.com/InJeCTrL/NeedFree",
+      "sha": "b968c03b60d3cb93ad58b8f99a6ab635a93b3e66"
+    },
+    {
+      "id": "w6-028",
+      "repo": "lukaizj/gzh-article-pipeline",
+      "url": "https://github.com/lukaizj/gzh-article-pipeline",
+      "sha": "d2d583deb7d6ffae1c0c47d6295823e33b667c5b"
+    },
+    {
+      "id": "w6-029",
+      "repo": "SUNET/cnaas-nms",
+      "url": "https://github.com/SUNET/cnaas-nms",
+      "sha": "a283a64c57def1b3ef80d9ef799db5f094811147"
+    },
+    {
+      "id": "w6-030",
+      "repo": "SeiShonagon520/Dayflow",
+      "url": "https://github.com/SeiShonagon520/Dayflow",
+      "sha": "ac6d3e034e23960a995b06e5b23a42ef725b0f43"
+    },
+    {
+      "id": "w6-031",
+      "repo": "DBeath/feedsearch-crawler",
+      "url": "https://github.com/DBeath/feedsearch-crawler",
+      "sha": "072ada775fb45265bd0a85a63b4a91316d9cfb39"
+    },
+    {
+      "id": "w6-032",
+      "repo": "barryallen16/moviemod-scraper",
+      "url": "https://github.com/barryallen16/moviemod-scraper",
+      "sha": "09cb1b52e6f4a2ec1062aec2d4bd4ae73eb01b5a"
+    },
+    {
+      "id": "w6-033",
+      "repo": "misaka10843/copymanga-nasdownloader",
+      "url": "https://github.com/misaka10843/copymanga-nasdownloader",
+      "sha": "7a3f40afb464fec313c62840fcde06030e45c28e"
+    },
+    {
+      "id": "w6-034",
+      "repo": "wan300/12306",
+      "url": "https://github.com/wan300/12306",
+      "sha": "3b2334a01f02f28e00ef1a6b97c242b7237373bb"
+    },
+    {
+      "id": "w6-035",
+      "repo": "polyrabbit/hacker-news-digest",
+      "url": "https://github.com/polyrabbit/hacker-news-digest",
+      "sha": "17091eac82eed6e2c33ee1c08a44adb2fb77321c"
+    },
+    {
+      "id": "w6-036",
+      "repo": "chadi0x/TheBigBrother",
+      "url": "https://github.com/chadi0x/TheBigBrother",
+      "sha": "e62667a3166d64a5a9df9872d4b50d4f7e72e17f"
+    },
+    {
+      "id": "w6-037",
+      "repo": "howie6879/talospider",
+      "url": "https://github.com/howie6879/talospider",
+      "sha": "33a649d1503c250d38c99a864ad67c1bbe37dc87"
+    },
+    {
+      "id": "w6-038",
+      "repo": "mashukui/xhs_one_spider",
+      "url": "https://github.com/mashukui/xhs_one_spider",
+      "sha": "21f7181232cca977553de193dee84761e646b001"
+    },
+    {
+      "id": "w6-039",
+      "repo": "howie6879/hproxy",
+      "url": "https://github.com/howie6879/hproxy",
+      "sha": "1d0ef8cd028e77f229d3c64329628431fef55bd0"
+    },
+    {
+      "id": "w6-040",
+      "repo": "dirtyfilthy/freshonions-torscraper",
+      "url": "https://github.com/dirtyfilthy/freshonions-torscraper",
+      "sha": "9099b1d210f44c26826b5782b6025b377582e403"
+    },
+    {
+      "id": "w6-041",
+      "repo": "FLZ101/dl_coursera",
+      "url": "https://github.com/FLZ101/dl_coursera",
+      "sha": "c4c60ddab20080f8bf52f765f17952b630ae1cda"
+    },
+    {
+      "id": "w6-042",
+      "repo": "mashukui/douyin_one_spider",
+      "url": "https://github.com/mashukui/douyin_one_spider",
+      "sha": "16a611352eecb6e241deb630c455ad87e0e73e2d"
+    },
+    {
+      "id": "w6-043",
+      "repo": "KuiChi-x/reverseloom",
+      "url": "https://github.com/KuiChi-x/reverseloom",
+      "sha": "2ef59592f81a41799af236b631ba2b4eba29e964"
+    },
+    {
+      "id": "w6-044",
+      "repo": "guilhermecgs/ir",
+      "url": "https://github.com/guilhermecgs/ir",
+      "sha": "2c015d010122bd654c5b21cc6a82579dfe975024"
+    },
+    {
+      "id": "w6-045",
+      "repo": "ZYSzys/ZhengFang_System_Spider",
+      "url": "https://github.com/ZYSzys/ZhengFang_System_Spider",
+      "sha": "fd5dd4872c095986d9d83531717a86d98c601016"
+    },
+    {
+      "id": "w6-046",
+      "repo": "he-yufeng/FindJobs-Agent",
+      "url": "https://github.com/he-yufeng/FindJobs-Agent",
+      "sha": "0af6437bae11f00f305e7e39e91c527c3c7e9935"
+    },
+    {
+      "id": "w6-047",
+      "repo": "ConlinH/aio-scrapy",
+      "url": "https://github.com/ConlinH/aio-scrapy",
+      "sha": "47c324d568b865d9ac34d976eea9f6f9e238e459"
+    },
+    {
+      "id": "w6-048",
+      "repo": "MLArtist/WebScraper",
+      "url": "https://github.com/MLArtist/WebScraper",
+      "sha": "bb2c74dac15a8c69ff00bb82013c9a6d73e7a9d2"
+    },
+    {
+      "id": "w6-049",
+      "repo": "pouriya/tir",
+      "url": "https://github.com/pouriya/tir",
+      "sha": "00d38ca72003e453bba1d8a48ecae6378d8630e4"
+    },
+    {
+      "id": "w6-050",
+      "repo": "iamatulsingh/pinscrape",
+      "url": "https://github.com/iamatulsingh/pinscrape",
+      "sha": "107e769ae108f4ecd2759762e40e8a108606e624"
+    },
+    {
+      "id": "w6-051",
+      "repo": "SkywalkerDarren/chatWeb",
+      "url": "https://github.com/SkywalkerDarren/chatWeb",
+      "sha": "2e5e1addf422e587635739fbc590c712beda8271"
+    },
+    {
+      "id": "w6-052",
+      "repo": "xiaofuqing13/redbooks",
+      "url": "https://github.com/xiaofuqing13/redbooks",
+      "sha": "54f082da2c4e21ab898a7f6355fffa574cc01632"
+    },
+    {
+      "id": "w6-053",
+      "repo": "crawlbase/crawlbase-python",
+      "url": "https://github.com/crawlbase/crawlbase-python",
+      "sha": "23c4ce89b905c61ad8a9e361a822ceaec80cbde5"
+    },
+    {
+      "id": "w6-054",
+      "repo": "eight04/ComicCrawler",
+      "url": "https://github.com/eight04/ComicCrawler",
+      "sha": "7d1d0014dbe469d53597fb43aca652f7f4cfc06d"
+    },
+    {
+      "id": "w6-055",
+      "repo": "Insutanto/scrapy-distributed",
+      "url": "https://github.com/Insutanto/scrapy-distributed",
+      "sha": "d9836002fb5be52b0abe98a2b8b1edc01a46cbe3"
+    },
+    {
+      "id": "w6-056",
+      "repo": "mirusu400/Pinterest-infinite-crawler",
+      "url": "https://github.com/mirusu400/Pinterest-infinite-crawler",
+      "sha": "b740fc97179a9956392f3f16da68b1a03a04d429"
+    },
+    {
+      "id": "w6-057",
+      "repo": "scrape-do/scrapedo-scrapers",
+      "url": "https://github.com/scrape-do/scrapedo-scrapers",
+      "sha": "8457cc7666cccd34b1a1b73e96535bb384041dbb"
+    },
+    {
+      "id": "w6-058",
+      "repo": "PadishahIII/SecretScraper",
+      "url": "https://github.com/PadishahIII/SecretScraper",
+      "sha": "0ff3492690c9c8aaebcf81d3521b2ecc5578a891"
+    },
+    {
+      "id": "w6-059",
+      "repo": "doforce/github-trending",
+      "url": "https://github.com/doforce/github-trending",
+      "sha": "43f8ab04b6259911b5fecab990ce454b1731e018"
+    },
+    {
+      "id": "w6-060",
+      "repo": "alexis-brosseau/Ebay-Scraper",
+      "url": "https://github.com/alexis-brosseau/Ebay-Scraper",
+      "sha": "e502e93cc1b1a93e84616d7e8bc07a7e80a17363"
+    },
+    {
+      "id": "w6-061",
+      "repo": "soxoj/socid-extractor",
+      "url": "https://github.com/soxoj/socid-extractor",
+      "sha": "1c6cd0a60379f951702733a03d1ec9c4f05f4a26"
+    },
+    {
+      "id": "w6-062",
+      "repo": "nuhmanpk/WebScrapper",
+      "url": "https://github.com/nuhmanpk/WebScrapper",
+      "sha": "0f9cfa8ae00f18ee931f2574694d329db955341e"
+    },
+    {
+      "id": "w6-063",
+      "repo": "XD-MHLOO/facebook-gql-scraper",
+      "url": "https://github.com/XD-MHLOO/facebook-gql-scraper",
+      "sha": "052ab725978e2923ab772a10991b6e2713f1e1d8"
+    },
+    {
+      "id": "w6-064",
+      "repo": "george-gca/ai_papers_scrapper",
+      "url": "https://github.com/george-gca/ai_papers_scrapper",
+      "sha": "f79254d3f12612c343bf4013929cd038a90ccebb"
+    },
+    {
+      "id": "w6-065",
+      "repo": "danieldotnl/ha-multiscrape",
+      "url": "https://github.com/danieldotnl/ha-multiscrape",
+      "sha": "fc0edd336506c0b8ac8ba785014f806a3bb1503c"
+    },
+    {
+      "id": "w6-066",
+      "repo": "outscraper/outscraper-python",
+      "url": "https://github.com/outscraper/outscraper-python",
+      "sha": "728b8883d4159d03ac4fc380809a7d64e073e575"
+    },
+    {
+      "id": "w6-067",
+      "repo": "ksanjeev284/reddit-universal-scraper",
+      "url": "https://github.com/ksanjeev284/reddit-universal-scraper",
+      "sha": "6ff956bb009f769204c31b9978ee9c6bee28114b"
+    },
+    {
+      "id": "w6-068",
+      "repo": "scrapinghub/spidermon",
+      "url": "https://github.com/scrapinghub/spidermon",
+      "sha": "5bac6dd768463ece308ca67dc9fd18525364c940"
+    },
+    {
+      "id": "w6-069",
+      "repo": "biolds/sosse",
+      "url": "https://github.com/biolds/sosse",
+      "sha": "84d1121290d7d9623d816d1eb2a7d108ddd50b90"
+    },
+    {
+      "id": "w6-070",
+      "repo": "l4rm4nd/LinkedInDumper",
+      "url": "https://github.com/l4rm4nd/LinkedInDumper",
+      "sha": "acd58be500833dc68811e69ecc8234d2593fe49e"
+    },
+    {
+      "id": "w6-071",
+      "repo": "recommend-games/board-game-scraper",
+      "url": "https://github.com/recommend-games/board-game-scraper",
+      "sha": "dd5816e7116d9d199b708246cd1b4a87d65832b9"
+    },
+    {
+      "id": "w6-072",
+      "repo": "alessio-ds/BSCWhalesMonitor",
+      "url": "https://github.com/alessio-ds/BSCWhalesMonitor",
+      "sha": "8a5bb685002deed852ac725a981cdd4d089624f8"
+    },
+    {
+      "id": "w6-073",
+      "repo": "champmq/TheScrapper",
+      "url": "https://github.com/champmq/TheScrapper",
+      "sha": "de4b51d20bd80a147b9dde33f5e31d8fbabc3705"
+    },
+    {
+      "id": "w6-074",
+      "repo": "alephdata/memorious",
+      "url": "https://github.com/alephdata/memorious",
+      "sha": "42bcccfe8f156cf5fa666b191bd51ea737d03b4c"
+    },
+    {
+      "id": "w6-075",
+      "repo": "Krasjet/pdf.tocgen",
+      "url": "https://github.com/Krasjet/pdf.tocgen",
+      "sha": "f31258969aa4402cd343df6edfa92626dd8ede20"
+    },
+    {
+      "id": "w6-076",
+      "repo": "haxsysgit/autopahe",
+      "url": "https://github.com/haxsysgit/autopahe",
+      "sha": "59513a576314977f795d6f589cb57648419e2f03"
+    },
+    {
+      "id": "w6-077",
+      "repo": "Zakaria-laktati/crash-1xbet-monitoring",
+      "url": "https://github.com/Zakaria-laktati/crash-1xbet-monitoring",
+      "sha": "b4dc9e6403e721994d72188555782ef3fae429c2"
+    },
+    {
+      "id": "w6-078",
+      "repo": "AlexMathew/scrapple",
+      "url": "https://github.com/AlexMathew/scrapple",
+      "sha": "0c19c7a2606f6ef5a1225a337c6ab08cb8431906"
+    },
+    {
+      "id": "w6-079",
+      "repo": "marksantiago290/KOLscan-leaderboard-scraping",
+      "url": "https://github.com/marksantiago290/KOLscan-leaderboard-scraping",
+      "sha": "595e614d15415571415b33799a2bc7e7269427f0"
+    },
+    {
+      "id": "w6-080",
+      "repo": "david96182/ninjemail",
+      "url": "https://github.com/david96182/ninjemail",
+      "sha": "92ae0549309539b3def378985621334941fa1dbf"
+    },
+    {
+      "id": "w6-081",
+      "repo": "nilfoer/gwaripper",
+      "url": "https://github.com/nilfoer/gwaripper",
+      "sha": "681c6533669e9825a5c1c6e43c72202ca68652be"
+    },
+    {
+      "id": "w6-082",
+      "repo": "NeoCloud/NeoNetwork",
+      "url": "https://github.com/NeoCloud/NeoNetwork",
+      "sha": "9b1bf1a8268b331778ffdc5a6cec93c29686e212"
+    },
+    {
+      "id": "w6-083",
+      "repo": "RPxGoon/3TH1C4L-MultiTool",
+      "url": "https://github.com/RPxGoon/3TH1C4L-MultiTool",
+      "sha": "83b00107747d2eb45fe0814b16fded3b88b4553f"
+    },
+    {
+      "id": "w6-084",
+      "repo": "tbarbette/npf",
+      "url": "https://github.com/tbarbette/npf",
+      "sha": "9beb0b642ed7475610b7e27854122921c1dde4ca"
+    },
+    {
+      "id": "w6-085",
+      "repo": "openwisp/netjsonconfig",
+      "url": "https://github.com/openwisp/netjsonconfig",
+      "sha": "e1aade208819b4cfcb7ff61c67534a9f83cb3543"
+    },
+    {
+      "id": "w6-086",
+      "repo": "tokyoxpa3/NetRedirector",
+      "url": "https://github.com/tokyoxpa3/NetRedirector",
+      "sha": "ddf9c42e8ec2ce48b88760cb8dfc12561dd63ecf"
+    },
+    {
+      "id": "w6-087",
+      "repo": "feberts/python-game-server",
+      "url": "https://github.com/feberts/python-game-server",
+      "sha": "6fe19ad261f6da3560bfe00d5bff7dceefb93469"
+    },
+    {
+      "id": "w6-088",
+      "repo": "RameenMughal/TryHackMeWriteups",
+      "url": "https://github.com/RameenMughal/TryHackMeWriteups",
+      "sha": "3b3c5f288d76cc331ff7270f1f010863868a9580"
+    },
+    {
+      "id": "w6-089",
+      "repo": "michaelelizarov/linkedin-osint-toolkit",
+      "url": "https://github.com/michaelelizarov/linkedin-osint-toolkit",
+      "sha": "c2b38ae785ee2530d5f5a1a143df6d3633dc158b"
+    },
+    {
+      "id": "w6-090",
+      "repo": "v7lthronyx1/filternet",
+      "url": "https://github.com/v7lthronyx1/filternet",
+      "sha": "32ae12a7ed12e2a18b3559b5e95797535aac208b"
+    },
+    {
+      "id": "w6-091",
+      "repo": "TheGreatRambler/MariOver",
+      "url": "https://github.com/TheGreatRambler/MariOver",
+      "sha": "6737288d752b60def4e16473f881b3a7a7337625"
+    },
+    {
+      "id": "w6-092",
+      "repo": "nuwainfo/ffl",
+      "url": "https://github.com/nuwainfo/ffl",
+      "sha": "24d529e95bf6a69a0894695936fce14ed724573c"
+    },
+    {
+      "id": "w6-093",
+      "repo": "knipknap/exscript",
+      "url": "https://github.com/knipknap/exscript",
+      "sha": "6fd60076e2b56875faf65ea63de272aba223d40b"
+    },
+    {
+      "id": "w6-094",
+      "repo": "Ne00n/wg-mesh",
+      "url": "https://github.com/Ne00n/wg-mesh",
+      "sha": "bb8911813f6a8d7d6b005333467d52cc28f93c87"
+    },
+    {
+      "id": "w6-095",
+      "repo": "Tribler/py-ipv8",
+      "url": "https://github.com/Tribler/py-ipv8",
+      "sha": "5b165e802d1ec2315b3ea5ba3abe27ba313a9eb9"
+    },
+    {
+      "id": "w6-096",
+      "repo": "innogames/serveradmin",
+      "url": "https://github.com/innogames/serveradmin",
+      "sha": "5a42711db3d70264af54df33b391063fe7fab2d9"
+    },
+    {
+      "id": "w6-097",
+      "repo": "aruba/pyaoscx",
+      "url": "https://github.com/aruba/pyaoscx",
+      "sha": "cdda61378e3d090d7b5d2b8074e4c48d65de4834"
+    },
+    {
+      "id": "w6-098",
+      "repo": "GianisTsol/python-p2p",
+      "url": "https://github.com/GianisTsol/python-p2p",
+      "sha": "6c9d5edbd52dd718ff9176b99dbe7428eba47ffd"
+    },
+    {
+      "id": "w6-099",
+      "repo": "dmulyalin/salt-nornir",
+      "url": "https://github.com/dmulyalin/salt-nornir",
+      "sha": "3145c11d1907ab5b9f8ed4a87de3b371bc51d7a8"
+    },
+    {
+      "id": "w6-100",
+      "repo": "subhajit-maji/free-fire-guild-bot-tcp",
+      "url": "https://github.com/subhajit-maji/free-fire-guild-bot-tcp",
+      "sha": "bdff2e41c425fdc38e468c73b7673b7f73d6fe55"
+    },
+    {
+      "id": "w6-101",
+      "repo": "Aakash02A/Networking-Projects",
+      "url": "https://github.com/Aakash02A/Networking-Projects",
+      "sha": "3133d1746bfcf8540d284fabac562cb3abe80e85"
+    },
+    {
+      "id": "w6-102",
+      "repo": "trigger/trigger",
+      "url": "https://github.com/trigger/trigger",
+      "sha": "07030b27ca655ee70e577e7c76653aa1f6d81404"
+    },
+    {
+      "id": "w6-103",
+      "repo": "bachng2017/RENAT",
+      "url": "https://github.com/bachng2017/RENAT",
+      "sha": "98f9af2b0c3c61ba82f3fdb1207eb527888006ef"
+    },
+    {
+      "id": "w6-104",
+      "repo": "N4SOC/fortilogcsv",
+      "url": "https://github.com/N4SOC/fortilogcsv",
+      "sha": "ef4f3cefc02ef012b5d8977eb291f7ad31b3ebc4"
+    },
+    {
+      "id": "w6-105",
+      "repo": "wangtz19/NetMamba",
+      "url": "https://github.com/wangtz19/NetMamba",
+      "sha": "bef641e161553aaf8cf524e73b11b6ca3932e5ed"
+    },
+    {
+      "id": "w6-106",
+      "repo": "drcrypterdotru/warworm-stealer",
+      "url": "https://github.com/drcrypterdotru/warworm-stealer",
+      "sha": "dbcf51f5123652b14d7d6da639304826121ce4d8"
+    },
+    {
+      "id": "w6-107",
+      "repo": "ceodaniyal/Backdoor",
+      "url": "https://github.com/ceodaniyal/Backdoor",
+      "sha": "a1cd6c094cbb09fda3ce595a3a6a87b8e4c3ee49"
+    },
+    {
+      "id": "w6-108",
+      "repo": "ttafsir/evengsdk",
+      "url": "https://github.com/ttafsir/evengsdk",
+      "sha": "ebbd28fce594912fb9a6d3a0e2ef5ae0f2a91604"
+    },
+    {
+      "id": "w6-109",
+      "repo": "fportantier/habu",
+      "url": "https://github.com/fportantier/habu",
+      "sha": "9868861bd728a06bd1df58079311c9245d53ef1a"
+    },
+    {
+      "id": "w6-110",
+      "repo": "twisted/tubes",
+      "url": "https://github.com/twisted/tubes",
+      "sha": "a28e91a08e5bf3303772369e1909c7e118869044"
+    },
+    {
+      "id": "w6-111",
+      "repo": "chiragbiradar/DDoS-Attack-Detection-and-Mitigation",
+      "url": "https://github.com/chiragbiradar/DDoS-Attack-Detection-and-Mitigation",
+      "sha": "1e72fa4383cfb4cf345ca9456cf4c7d615334157"
+    },
+    {
+      "id": "w6-112",
+      "repo": "gavinwei121/Jetmaker",
+      "url": "https://github.com/gavinwei121/Jetmaker",
+      "sha": "2ab884a80d0ecd3e3bc1dcbc254b96c3ae2de486"
+    },
+    {
+      "id": "w6-113",
+      "repo": "josh0xA/Espionage",
+      "url": "https://github.com/josh0xA/Espionage",
+      "sha": "2d57edddcd6f5ed2ad83375646fbf62fbe355e5c"
+    },
+    {
+      "id": "w6-114",
+      "repo": "jamiecaesar/securecrt-tools",
+      "url": "https://github.com/jamiecaesar/securecrt-tools",
+      "sha": "916cdfd42ee65e605a460a7fd05713c9db047e03"
+    },
+    {
+      "id": "w6-115",
+      "repo": "containernet/containernet",
+      "url": "https://github.com/containernet/containernet",
+      "sha": "8e0aabef8f23def3961b30897dd486191d9bd693"
+    },
+    {
+      "id": "w6-116",
+      "repo": "loophalt/loophalt",
+      "url": "https://github.com/loophalt/loophalt",
+      "sha": "5d7832edbdbe2c087b92c1730e2004c5a99b5cc3"
+    },
+    {
+      "id": "w6-117",
+      "repo": "CERT-Polska/mailgoose",
+      "url": "https://github.com/CERT-Polska/mailgoose",
+      "sha": "4757db7871ce0b57b5a66bd139e89b85341442d0"
+    },
+    {
+      "id": "w6-118",
+      "repo": "SpamScope/mail-parser",
+      "url": "https://github.com/SpamScope/mail-parser",
+      "sha": "a5e31f02d63156fec0a59953667b1a392ef84476"
+    },
+    {
+      "id": "w6-119",
+      "repo": "Aabyss-Team/Threat-Broadcast-Plus",
+      "url": "https://github.com/Aabyss-Team/Threat-Broadcast-Plus",
+      "sha": "2c9d37cd928b6941450d4c693bbb4c28a4c56a6d"
+    },
+    {
+      "id": "w6-120",
+      "repo": "ZySec-AI/project-zysec",
+      "url": "https://github.com/ZySec-AI/project-zysec",
+      "sha": "7a1218887f52de62d42dcbf50dfce5f6ebbfa22f"
+    },
+    {
+      "id": "w6-121",
+      "repo": "cisco-ai-defense/mcp-scanner",
+      "url": "https://github.com/cisco-ai-defense/mcp-scanner",
+      "sha": "abe6492d241843cf8b7016d80e3b2f5fe08d512b"
+    },
+    {
+      "id": "w6-122",
+      "repo": "secfoo-com/secfoo",
+      "url": "https://github.com/secfoo-com/secfoo",
+      "sha": "4404dc04732a017eec87e59529b988992d41ba64"
+    },
+    {
+      "id": "w6-123",
+      "repo": "microsoft/scitt-ccf-ledger",
+      "url": "https://github.com/microsoft/scitt-ccf-ledger",
+      "sha": "cba68ae587b31df01f22d39383908efa263a7cf2"
+    },
+    {
+      "id": "w6-124",
+      "repo": "openfga/python-sdk",
+      "url": "https://github.com/openfga/python-sdk",
+      "sha": "41179df0195c9397dd0ecc9c03497568f9403813"
+    },
+    {
+      "id": "w6-125",
+      "repo": "VoltCyclone/PCILeechFWGenerator",
+      "url": "https://github.com/VoltCyclone/PCILeechFWGenerator",
+      "sha": "ffcc399b6c8bafa04a1f7df78eae86fd119a0121"
+    },
+    {
+      "id": "w6-126",
+      "repo": "securesauce/precli",
+      "url": "https://github.com/securesauce/precli",
+      "sha": "e9342cf5260909397d6dbe04b8a79046eeb827db"
+    },
+    {
+      "id": "w6-127",
+      "repo": "Exploit-Garbage/0day-Rubbish",
+      "url": "https://github.com/Exploit-Garbage/0day-Rubbish",
+      "sha": "146ce85c2ed05a95baeb2487bdc8b2b9b4289d9b"
+    },
+    {
+      "id": "w6-128",
+      "repo": "gensecaihq/Wazuh-MCP-Server",
+      "url": "https://github.com/gensecaihq/Wazuh-MCP-Server",
+      "sha": "5fa9b0e726711a1b6ab426e590c661e988578e06"
+    },
+    {
+      "id": "w6-129",
+      "repo": "dajiaji/python-cwt",
+      "url": "https://github.com/dajiaji/python-cwt",
+      "sha": "3beaafda557d288c8c13715ad5617d8915d791c7"
+    },
+    {
+      "id": "w6-130",
+      "repo": "psono/psono-server",
+      "url": "https://github.com/psono/psono-server",
+      "sha": "ccf9925c6ae7f99d297eea29145dd59ded261767"
+    },
+    {
+      "id": "w6-131",
+      "repo": "openziti/ziti-sdk-py",
+      "url": "https://github.com/openziti/ziti-sdk-py",
+      "sha": "81428ad94923a6a98c231cc02ee15c569f79720e"
+    },
+    {
+      "id": "w6-132",
+      "repo": "nocomplexity/codeaudit",
+      "url": "https://github.com/nocomplexity/codeaudit",
+      "sha": "cbd65f466a823252af10bb41abe33a8aed5fd4e6"
+    },
+    {
+      "id": "w6-133",
+      "repo": "pypa/pip-audit",
+      "url": "https://github.com/pypa/pip-audit",
+      "sha": "864264baeb9a9e30115a0f2838fe4769cf5a0840"
+    },
+    {
+      "id": "w6-134",
+      "repo": "jaurakunal/isitsecure",
+      "url": "https://github.com/jaurakunal/isitsecure",
+      "sha": "a11eec40d301a78e264959af2e1d211af281b7b2"
+    },
+    {
+      "id": "w6-135",
+      "repo": "xiaYuTian11/maskit",
+      "url": "https://github.com/xiaYuTian11/maskit",
+      "sha": "6486342a5f38f61242ac687bf0a462895ce96403"
+    },
+    {
+      "id": "w6-136",
+      "repo": "k0retux/fuddly",
+      "url": "https://github.com/k0retux/fuddly",
+      "sha": "3f2c72d313606b83c874d9ba4d907657e929979d"
+    },
+    {
+      "id": "w6-137",
+      "repo": "LeiLiLab/susvibes",
+      "url": "https://github.com/LeiLiLab/susvibes",
+      "sha": "1d76a15c96f5cc55d5d154d87d9b02d4a3fbc343"
+    },
+    {
+      "id": "w6-138",
+      "repo": "adferrand/dnsrobocert",
+      "url": "https://github.com/adferrand/dnsrobocert",
+      "sha": "6be0cc7250ac542cf133c1d3bc8d599416aea6bd"
+    },
+    {
+      "id": "w6-139",
+      "repo": "wenet-e2e/wespeaker",
+      "url": "https://github.com/wenet-e2e/wespeaker",
+      "sha": "9fecd6cb4f47475d01761d87c826298dff4ef18c"
+    },
+    {
+      "id": "w6-140",
+      "repo": "a43992899/MARBLE",
+      "url": "https://github.com/a43992899/MARBLE",
+      "sha": "dca915f2907e2dfd7e737ae3c29a06b44daf4b7e"
+    },
+    {
+      "id": "w6-141",
+      "repo": "UVA-Computer-Vision-Lab/wild-rayzer",
+      "url": "https://github.com/UVA-Computer-Vision-Lab/wild-rayzer",
+      "sha": "95744f59aeb4e9871fbe0910c3690b6f0a210a95"
+    },
+    {
+      "id": "w6-142",
+      "repo": "hash3liZer/Proxverter",
+      "url": "https://github.com/hash3liZer/Proxverter",
+      "sha": "da681d863a532b33801d4b65f7f6480a7fb064be"
+    },
+    {
+      "id": "w6-143",
+      "repo": "tegal1337/SslScanner",
+      "url": "https://github.com/tegal1337/SslScanner",
+      "sha": "f1b7fb6a83035c4f658c8c62a4cd9dc1f3c754f6"
+    },
+    {
+      "id": "w6-144",
+      "repo": "lucthienphong1120/EagleEye",
+      "url": "https://github.com/lucthienphong1120/EagleEye",
+      "sha": "a888b53e246cad5733c05f22d8b178682bd24537"
+    },
+    {
+      "id": "w6-145",
+      "repo": "SagarBiswas-MultiHAT/TCP-Playground",
+      "url": "https://github.com/SagarBiswas-MultiHAT/TCP-Playground",
+      "sha": "c715e3c369e7ea04658b89efc4b84974667e3395"
+    },
+    {
+      "id": "w6-146",
+      "repo": "dlenski/what-vpn",
+      "url": "https://github.com/dlenski/what-vpn",
+      "sha": "9386b8b29d34d82633831eab77b426db6b2ed827"
+    },
+    {
+      "id": "w6-147",
+      "repo": "quarkslab/peetch",
+      "url": "https://github.com/quarkslab/peetch",
+      "sha": "2ec684d103687d1e5435e1a09e427272962b35d9"
+    },
+    {
+      "id": "w6-148",
+      "repo": "deveappcool-sys/g1-acq",
+      "url": "https://github.com/deveappcool-sys/g1-acq",
+      "sha": "45091b639646dadb9470138743dcab00fc5258f3"
+    },
+    {
+      "id": "w6-149",
+      "repo": "unseensnick/Solverr",
+      "url": "https://github.com/unseensnick/Solverr",
+      "sha": "3ed5df84054999fc0cfec923a566999250aa1665"
+    },
+    {
+      "id": "w6-150",
+      "repo": "PaulOgier/GoogleWorkspaceScripts",
+      "url": "https://github.com/PaulOgier/GoogleWorkspaceScripts",
+      "sha": "4bc5285996b00eaec9920ff66d8bbf8d3ade0ff1"
+    },
+    {
+      "id": "w6-151",
+      "repo": "LennesVP/TREMEND",
+      "url": "https://github.com/LennesVP/TREMEND",
+      "sha": "c782fd9503cd3058236ad8863bb33723d241fa42"
+    },
+    {
+      "id": "w6-152",
+      "repo": "JustVugg/Wiredigg",
+      "url": "https://github.com/JustVugg/Wiredigg",
+      "sha": "b4ca115c8bf6610a1749fab6fc608648440cb503"
+    },
+    {
+      "id": "w6-153",
+      "repo": "fnzv/trsh",
+      "url": "https://github.com/fnzv/trsh",
+      "sha": "f34dda6e6c9beec307fc04962e03bbe4e9d521a5"
+    },
+    {
+      "id": "w6-154",
+      "repo": "PJDude/dude",
+      "url": "https://github.com/PJDude/dude",
+      "sha": "5cc78aefd5cecf371b1716e8103e53fd2d44a770"
+    },
+    {
+      "id": "w6-155",
+      "repo": "infobyte/faraday_plugins",
+      "url": "https://github.com/infobyte/faraday_plugins",
+      "sha": "bf9f3952bd996aa55e10b9d39b9b02e8f66114e6"
+    },
+    {
+      "id": "w6-156",
+      "repo": "flashnuke/wifi-deauth",
+      "url": "https://github.com/flashnuke/wifi-deauth",
+      "sha": "d90acf78f0f655dad8a62066c683b3d9d2468730"
+    },
+    {
+      "id": "w6-157",
+      "repo": "nyxgeek/onedrive_user_enum",
+      "url": "https://github.com/nyxgeek/onedrive_user_enum",
+      "sha": "120a8f5c9095e7e7ac21cdc5bea89829a879224e"
+    },
+    {
+      "id": "w6-158",
+      "repo": "sinXne0/pineapple-pager-payloads",
+      "url": "https://github.com/sinXne0/pineapple-pager-payloads",
+      "sha": "9a83c2d7a5ff517807aead610d8fd061b6907054"
+    },
+    {
+      "id": "w6-159",
+      "repo": "Hackerest/pwneye",
+      "url": "https://github.com/Hackerest/pwneye",
+      "sha": "feafea7616bef4ea4d3581695febb3cede608104"
+    },
+    {
+      "id": "w6-160",
+      "repo": "Craftzman7/pentest-mcp",
+      "url": "https://github.com/Craftzman7/pentest-mcp",
+      "sha": "14dffca8e6f4bec48c2704921cf7e1fed4cd09cd"
+    },
+    {
+      "id": "w6-161",
+      "repo": "noptrix/httpgrep",
+      "url": "https://github.com/noptrix/httpgrep",
+      "sha": "45e4fabb2efd47e99380bd84e51d927ecf25c5f4"
+    }
+  ],
+  "negativeControls": [
+    {
+      "repo": "stephrobert/stephrobert",
+      "url": "https://github.com/stephrobert/stephrobert",
+      "sha": "1666291294d007bcb0a049395a94d741be73aba4"
+    },
+    {
+      "repo": "SivaSaiKrishnaSuryadevara/docker-mcp-guardian",
+      "url": "https://github.com/SivaSaiKrishnaSuryadevara/docker-mcp-guardian",
+      "sha": "c220933ab3ce1c5ed5e5130e1237feac8417bce2"
+    },
+    {
+      "repo": "commit-check/commit-check-action",
+      "url": "https://github.com/commit-check/commit-check-action",
+      "sha": "56336a2ebf707ece54c60b8fcd5405ea51d822ce"
+    },
+    {
+      "repo": "vinson-lee01/ops-engineering-roadmap",
+      "url": "https://github.com/vinson-lee01/ops-engineering-roadmap",
+      "sha": "b2470a7f85fda96d6d2a71ba3fdb722dbd5ad51d"
+    },
+    {
+      "repo": "Lethe044/hermes-incident-commander",
+      "url": "https://github.com/Lethe044/hermes-incident-commander",
+      "sha": "d6ed42e4b25c0a3b7fb97acc87420ee4e1a29b40"
+    },
+    {
+      "repo": "kirillDevPro/cloud-control-bot",
+      "url": "https://github.com/kirillDevPro/cloud-control-bot",
+      "sha": "14c9ae1debc1bb3fc203674f53039e98517b8ae5"
+    },
+    {
+      "repo": "pyladies/pyladiescon-portal",
+      "url": "https://github.com/pyladies/pyladiescon-portal",
+      "sha": "f0d0f368152dcdb80592c343aec4a50986e52dc5"
+    },
+    {
+      "repo": "Techikrish/devops-cloud-interview-scenarios",
+      "url": "https://github.com/Techikrish/devops-cloud-interview-scenarios",
+      "sha": "1b663c70c29cbb6c8169de5598b966b48f763339"
+    },
+    {
+      "repo": "rorkai/app-store-connect-cli-skills",
+      "url": "https://github.com/rorkai/app-store-connect-cli-skills",
+      "sha": "13194595ab6e438f3d2695101d654510c527731d"
+    },
+    {
+      "repo": "containers/ansible-podman-collections",
+      "url": "https://github.com/containers/ansible-podman-collections",
+      "sha": "1f7b27be18639fe37a12a3c0c7d6164b09dfe795"
+    },
+    {
+      "repo": "call518/MCP-OpenStack-Ops",
+      "url": "https://github.com/call518/MCP-OpenStack-Ops",
+      "sha": "edec253eb89443c09054795f9e1d65a63691c33a"
+    },
+    {
+      "repo": "commandoperator/cmdop-sdk",
+      "url": "https://github.com/commandoperator/cmdop-sdk",
+      "sha": "ffc39e233f4d3e924f3b68edabd8cfa46201617b"
+    }
+  ]
+}

@@ -255,13 +255,12 @@ class TestResult {
     // keep today's behaviour for deterministic findings and get the safer
     // (non-blocking) behaviour for model ones.
     this._modelVerdictsBlock = options.modelVerdictsBlock === true;
-    // ADR-021 Stage 1: rule standing gates blocking (src/core/rule-standing.js
-    // `standingDecision`, the one decision). Off when absent, so a TestResult
-    // built directly keeps today's behaviour.
+    // ADR-021: rule standing gates blocking (src/core/rule-standing.js).
     this._sovereign = options.sovereign === true;
     this._sovereignCalibration = options.sovereignCalibration;
     this._sovereignInvariants = options.sovereignInvariants;
     this._enforceStanding = options.enforceStanding === true || this._sovereign;
+    this._hosted = options.hosted === true;
     this._standingNow = options.now;
   }
 
@@ -401,7 +400,7 @@ class TestResult {
       // protected family's floor follow what the finding IS, whichever module emitted it.
       const ruleId = _ruleIdentity({ name, file: details.file || details.filePath });
       const cls = require('./finding-registry').classify(`${typeof details.classMessage === 'string' ? details.classMessage : (details.message || '')} ${name || ''}`);
-      const stamp = _ruleStanding.standingFor(ruleId, this.module, { cls });
+      const stamp = _ruleStanding.standingFor(ruleId, this.module, { cls, hosted: this._hosted });
       if (stamp) check.standing = stamp;
       if (this._sovereign && _sovereignBridge) {
         _sovereignBridge.applyUnifiedSovereignStanding(check, {
@@ -794,16 +793,15 @@ class GateTestRunner extends EventEmitter {
       || (config && typeof config.get === 'function' && config.get('gate.modelVerdictsBlock') === true)
       // off-by-default: 2026-11-19 policy (class b): a model-judged finding has no measured precision standing (Doctrine 16), so it never blocks alone unless asked
       || process.env.GATETEST_MODEL_VERDICTS_BLOCK === '1';
-    // ADR-021 Stage 1: rule standing gates blocking. Explicit option > config
-    // `gate.enforceStanding` > hosted default on; GATETEST_ENFORCE_STANDING
-    // 1/0 beats all (src/core/rule-standing.js `enforcementOn`, the one rule).
-    // Sovereign mode (--sovereign) enforces strict standing (there is no grace period since 2026-11-29).
+    // ADR-021 Stage 2 (KI 242): explicit > config > hosted/CLI default on; env 1/0 beats all; --sovereign always strict.
     this._sovereign = options.sovereign === true;
+    this._hosted = require('./hosted-mode').isHosted(this.options);
     this._enforceStanding = this._sovereign ? true : (_ruleStanding ? _ruleStanding.enforcementOn({
-      explicit: options.enforceStanding === true ? true
+      explicit: typeof options.enforceStanding === 'boolean' ? options.enforceStanding
         : (config && typeof config.get === 'function' && typeof config.get('gate.enforceStanding') === 'boolean'
-          ? config.get('gate.enforceStanding') : options.enforceStanding),
-      hosted: require('./hosted-mode').isHosted(this.options),
+          ? config.get('gate.enforceStanding') : undefined),
+      hosted: this._hosted,
+      cli: options.cli === true,
     }) : false);
     // Shared source cache and single-pass AST parse index across all modules
     const projectRoot = (config && config.projectRoot) || process.cwd();
@@ -909,16 +907,15 @@ class GateTestRunner extends EventEmitter {
     return this._interruptedRunning.size + this._interruptedNotStarted.length;
   }
 
-  /**
-   * What rule standing did in this run (ADR-021 Stage 1), for the console, the
-   * JSON provenance and the PR comment: never silent about a finding it
-   * lowered to a warning, or reported as not checked.
-   */
+  /** Rule standing summary for console, JSON provenance, and PR comments (ADR-021). */
   _standingSummary() {
+    const loaded = _ruleStanding && this._enforceStanding ? _ruleStanding.loadLedger(undefined, { hosted: this._hosted }) : null;
     return buildStandingSummary(this.results, {
       enforced: this._enforceStanding === true,
+      hosted: this._hosted,
       blockThreshold: this._blockThreshold,
       modelVerdictsBlock: this._modelVerdictsBlock,
+      ...(loaded && loaded.status !== 'ok' ? { ledgerStatus: loaded.status, ledgerReason: loaded.reason } : {}),
     });
   }
 
@@ -1289,6 +1286,7 @@ class GateTestRunner extends EventEmitter {
       confidencePenalties: this._confidencePenalties,
       modelVerdictsBlock: this._modelVerdictsBlock,
       enforceStanding: this._enforceStanding,
+      hosted: this._hosted,
       sovereign: this._sovereign,
       now: this.options.now,
       severityOverride: this.config && typeof this.config.getModuleConfig === 'function'
@@ -2023,14 +2021,14 @@ class GateTestRunner extends EventEmitter {
       ? resolveGateStatus({ gateOpen: true, reportOnly: reportOnlyActive, modulesRan: this.results.length, budgetDeferred: cutCount })
       : rawGateStatus;
 
-    // #19550: a licensed module the caller asked for (--module noSlop, or the
-    // suite named after its entitlement) that could not run is NOT CHECKED, never
-    // PASSED. A real blocking finding elsewhere still BLOCKS.
     const required = licensed.requiredLicensedModules({ suite: this.options.suite, moduleName: this.options.moduleName, requestedModules: this.options.requestedModules });
     const licenseNotChecked = this.results
       .filter((r) => r.licenseNotChecked && required.includes(r.module))
       .map((r) => ({ module: r.module, reason: r.licenseNotChecked }));
     if (licenseNotChecked.length > 0 && gateStatus !== 'BLOCKED') gateStatus = 'NOT_CHECKED';
+    const standingLedgerLoaded = this._enforceStanding && _ruleStanding ? _ruleStanding.loadLedger(undefined, { hosted: this._hosted }) : null;
+    const standingLedgerNotChecked = standingLedgerLoaded && standingLedgerLoaded.status !== 'ok' ? standingLedgerLoaded.reason : null;
+    if (standingLedgerNotChecked && gateStatus !== 'BLOCKED') gateStatus = 'NOT_CHECKED';
     // AUDIT-1 C: a licensed module the caller did NOT ask for by name that sits in the suite they
     // chose (full, nuclear, standard) and did not run for lack of an entitlement is listed as not
     // checked, with its reason, in `summary.licensedNotRun`. It changes neither the verdict nor the
@@ -2131,6 +2129,7 @@ class GateTestRunner extends EventEmitter {
       suite: this.options.suite || null, gateStatus,
       ...(licenseNotChecked.length ? { licenseNotChecked } : {}),
       ...(licensedNotRun.length ? { licensedNotRun } : {}),
+      ...(standingLedgerNotChecked ? { standingLedgerNotChecked } : {}),
       // KI #107: the pre-override verdict and whether admin softening was
       // applied — always present so no reporter can show "PASSED" with no
       // trace that a blocking result was overridden (Forbidden #16).

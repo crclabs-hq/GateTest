@@ -229,12 +229,12 @@ describe('POST /api/scan/fix route enforces fix-tier allow-list fail-closed', ()
 
   it('positive control: authorized MCP key passes without a checkout session; inactive MCP key is refused 402', async () => {
     mcpRow = { status: 'active', stripeSubscriptionId: 'sub_mcp_1', customerEmail: 'mcp@example.com' };
-    const allowed = await invoke(fixBody({ sessionId: undefined, tier: 'full' }), { authorization: `Bearer ${MCP_KEY}` });
+    const allowed = await invoke(fixBody({ sessionId: undefined, scanId: 'scan_mcp_1', tier: 'full' }), { authorization: `Bearer ${MCP_KEY}` });
     assert.equal(allowed.body.reason, 'no_proving_credential', 'active MCP key passed auth gate to credential check');
     assert.equal(calls.stripeLookups, 0, 'MCP key path does not look up a checkout session');
 
     mcpRow = { status: 'canceled', stripeSubscriptionId: 'sub_mcp_1', customerEmail: 'mcp@example.com' };
-    const refused = await invoke(fixBody({ sessionId: undefined, tier: 'full' }), { authorization: `Bearer ${MCP_KEY}` });
+    const refused = await invoke(fixBody({ sessionId: undefined, scanId: 'scan_mcp_1', tier: 'full' }), { authorization: `Bearer ${MCP_KEY}` });
     assert.deepEqual([refused.status, refused.body.code], [402, 'mcp_subscription_inactive']);
   });
 });
