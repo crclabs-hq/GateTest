@@ -49,7 +49,7 @@ Control pairs to add (Doctrine 3), landing with stage 1b: a target equal to a de
 
 ### 2.3 Dogfood (replaces ADR-005 3.8 targets)
 
-The first engagements are on **staging copies** of GateTest, Merjax and Tallrig (Mode S from their own repos first, then Mode H if staging hosts exist). After those, P1 production-safe runs (section 2.4) on gatetest.io, merjax.com and tallrig.com under a production addendum signed by Craig, in a window he picks, with low rates because they share a host (ADR-005 3.8). P2 on our own estate only after stage 3 and the P1 runs. The signed scope in Craig's name stands.
+The first engagements are on **staging copies** of GateTest, Merjax and Tallrig (Mode S from their own repos first, then Mode H if staging hosts exist). After those, P1 production-safe runs (section 2.4) on gatetest.io, merjax.com and tallrig.com under a production addendum signed by Craig, in a window he picks. GateTest now runs on its own dedicated host (`gatetest-1`; shared host 161 was retired 2026-11-02), superseding the shared-host note in ADR-005 3.8, while retaining conservative rate limits on estate staging targets to protect production-adjacent infrastructure. P2 on our own estate only after stage 3 and the P1 runs. The signed scope in Craig's name stands.
 
 ### 2.4 Mode P: live production, opt-in only
 
@@ -129,7 +129,7 @@ Chains of findings (ADR-005 3.10.2) are reported as hypotheses unless every link
 
 ## 6. Steps that need Craig
 
-1. Approve D-PT1 to D-PT4 (merging this amendment).
+1. Approve D-PT1 to D-PT6 (merging this amendment; individual implementation PRs remain gated per stage).
 2. Lawyer: the RoE must include the staging clause, the synthetic-data attestation, the no-production-secrets clause, and the consultant-signer rule (section 3, step 2), plus a separate **production addendum** (two signatures) covering P1 and, as its own sign-off, P2. Adds to ADR-005 section 7 item 2.
 2a. Which compliance standards to target first for Mode P (for example PCI DSS or SOC 2 auditors' expectations); confirm with a compliance adviser what each accepts from staging versus production testing.
 3. Whether to offer the human quality-review tier, and whether to pursue an accredited sign-off (CREST or similar; requirements and cost to be researched, NOT CHECKED here).
@@ -210,8 +210,8 @@ Repair lands in **stage 5** after per-finding retest (it depends on replay and M
 
 Code that runs on a customer's machine can be modified by that customer. The controls therefore shift:
 
-- **Authorization stays ours.** The container refuses to run probes without a valid `gt1` token issued by GateTest for a signed engagement (ADR-005 stage 0). Air-gapped customers receive a token bundle signed for a fixed engagement and window.
-- **Validity is in the report, not the binary.** A report is only valid if `gatetest verify-report` verifies its signature, its engagement and its audit-chain head against our records (or the offline bundle). A run on a modified engine, or outside the signed scope, cannot produce a valid report.
+- **Authorization stays ours (asymmetric signing prerequisite).** The container refuses to run probes without a valid `gt1` token issued by GateTest for a signed engagement (ADR-005 stage 0). Air-gapped customers receive a token bundle signed for a fixed engagement and window. **Current state on `main`:** `src/core/pentest-auth-token.js` (`GATETEST_PENTEST_AUTH_KEY`) currently uses symmetric HMAC-SHA256, so shipping verification into a customer-controlled container would expose the signing secret. Migrating token verification to asymmetric signing (e.g., Ed25519 — private signing key held only by GateTest, public verification key shipped in self-hosted/air-gapped images) is a mandatory prerequisite before stage 6b can claim unforgeable offline authorization.
+- **Validity is in the report, not the binary (asymmetric signing prerequisite).** A report is only valid if `gatetest verify-report` verifies its signature, its engagement and its audit-chain head against our records (or the offline bundle). **Current state on `main`:** `src/core/report-provenance.js` (`GATETEST_REPORT_SIGNING_KEY`) also currently uses symmetric HMAC-SHA256. Migrating both signing paths to asymmetric signing (private signing key held only by GateTest, public verification key shipped in self-hosted/air-gapped images) is a mandatory prerequisite before stage 6b can claim unforgeable offline report verification; otherwise a run on a modified engine holding a symmetric key could forge signatures.
 - **The same checks and nothing more.** The container holds only the non-destructive payload classes; destructive and post-exploitation code does not exist in any build (ADR-005 3.2). Local mode adds no capability beyond what openly available scanners already offer, so a tampered copy gains an attacker nothing new.
 - **Scope rails still run inside the container** (chokepoint, egress proxy, production deny list, kill switch), and the audit log is hash-chained locally and synced to GateTest when online.
 - **Contract and licence** carry the rest: the RoE and the self-hosted licence terms bind the customer to the signed scope (lawyer, Boss Rule 9).
@@ -227,3 +227,7 @@ Self-hosted is **stage 6b**, after the hosted path is proven (stages 0 to 5 and 
 
 ### 9.5 NOT CHECKED
 
+- Asymmetric signing keypair migration (Ed25519), keypair rotation, and revocation distribution in air-gapped environments.
+- Hardware or container-image attestation (e.g., signed OCI digests / execution attestation) to prove an air-gapped runner was unmodified.
+- Offline container and bundle size, dependency closure, and air-gapped update delivery mechanics.
+- Nested-virtualization / microVM availability on customer CI runners and self-hosted infrastructure for local Mode S sandboxes.
