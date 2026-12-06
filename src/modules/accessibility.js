@@ -18,6 +18,10 @@ const { launchBrowser } = require('../core/browser-launcher');
 
 const { NAMED_COLORS } = require('./accessibility-colors');
 const { cssHasMotion } = require('./accessibility-motion');
+const {
+  TAG_SCAN_CAP: HTML_TAG_SCAN_CAP, COMPONENT_MARKUP_RE, holeEnd, readHtmlAttrValue,
+  findMissingAltImages, findInvalidRoles, isNonLandmarkHtmlDoc, hasMainLandmark,
+} = require('./accessibility-markup');
 
 // Reusable fragments/partials/components get their labels and alt text from
 // the page that includes them; a missing attribute THERE is a warning, on a
@@ -140,53 +144,7 @@ function hasReducedMotionHookGuard(content, relPath, ctx) {
 }
 
 // --- <html> opening-tag attribute reader (a11y:html-lang) -------------------
-const HTML_TAG_SCAN_CAP = 4096;
 const HTML_TAG_CANDIDATE_CAP = 50;
-// A template hole is text the engine fills in: `{{ … }}` / `{% … %}`
-// (Django, Jinja, Handlebars), `<% … %>` (ERB / EJS), `<? … ?>` (PHP), `${…}`
-// and, where a value or attribute starts, a JSX `{…}`.
-const HOLE_CLOSERS = { '{{': '}}', '{%': '%}', '<%': '%>', '<?': '?>' };
-
-function braceEnd(s, i) {
-  let depth = 0;
-  for (let j = i; j < s.length; j++) {
-    const c = s[j];
-    if (c === '"' || c === "'" || c === '`') {
-      const q = c;
-      for (j++; j < s.length && s[j] !== q; j++) if (s[j] === '\\') j++;
-    } else if (c === '{') depth++;
-    else if (c === '}' && --depth === 0) return j + 1;
-  }
-  return s.length;
-}
-
-/** End index of the template hole starting at `i`, or -1 when none starts there. */
-function holeEnd(s, i, jsxBrace) {
-  const two = s.slice(i, i + 2);
-  if (HOLE_CLOSERS[two]) {
-    const e = s.indexOf(HOLE_CLOSERS[two], i + 2);
-    return e === -1 ? s.length : e + 2;
-  }
-  if (two === '${' || (jsxBrace && s[i] === '{')) return braceEnd(s, i + (two === '${' ? 1 : 0));
-  return -1;
-}
-
-function readHtmlAttrValue(s, i) {
-  let v = '';
-  const q = s[i] === '"' || s[i] === "'" ? s[i] : '';
-  if (q) i++;
-  else {
-    const h = holeEnd(s, i, true);
-    if (h !== -1) return { value: s.slice(i, h), end: h, hole: true };
-  }
-  while (i < s.length && (q ? s[i] !== q : !/[\s>]/.test(s[i]))) {
-    const h = holeEnd(s, i, false);
-    const e = h === -1 ? i + 1 : h;
-    v += s.slice(i, e);
-    i = e;
-  }
-  return { value: v, end: q ? i + 1 : i };
-}
 
 /**
  * Does the `<html …>` tag opening at `start` of `s` carry a real
@@ -217,7 +175,7 @@ function htmlTagLang(full, start) {
     while (/\s/.test(s[i] || '')) i++;
     const { value, end, hole } = readHtmlAttrValue(s, i);
     i = end;
-    if (/^(?:xml:)?lang$/i.test(name) && (hole || /^(?:[A-Za-z0-9]|\{\{|\{%|<%|<\?|\$\{)/.test(value.trim()))) return true;
+    if (/^(?:xml:)?lang$/i.test(name) && (hole || /^(?:[A-Za-z0-9]|\{\{|\{%|<%|<\?|\$\{|\$[A-Za-z_])/.test(value.trim()))) return true;
     // Framework-bound forms: Vue `:lang` / `v-bind:lang`, Angular `[lang]` /
     // `[attr.lang]`. The expression is the engine's to evaluate: any value.
     // A literal empty value (`undefined`, `null`, `''`) is not a language.
@@ -528,7 +486,7 @@ class AccessibilityModule extends BaseModule {
         this._checkFormLabels(relPath, content, result, { file, projectRoot, at, collapse });
         this._checkHeadingHierarchy(relPath, content, result, at);
         this._checkAriaUsage(relPath, content, result, at);
-        this._checkLandmarks(relPath, content, result);
+        this._checkLandmarks(relPath, content, result, at);
         this._checkFocusManagement(relPath, content, result, at);
         this._checkReducedMotion(relPath, content, result, { file, projectRoot });
       }
@@ -624,42 +582,15 @@ class AccessibilityModule extends BaseModule {
   }
 
   _checkImages(relPath, content, result, at) {
-    // Match <img> case-sensitively in JSX/TSX/JS/TS (<Img> is a component, #30958), case-insensitively in HTML.
-    const imgRegex = typeof relPath === 'string' && !/^[a-z]+:\/\//i.test(relPath) && /\.(?:[cm]?[jt]sx?|mdx)$/i.test(relPath) ? /<img\b([^>]*?)>/g : /<img\b([^>]*?)>/gi;
-    let match;
-    while ((match = imgRegex.exec(content)) !== null) {
-      const attrs = match[1];
-      const where = at ? at(match.index) : {};
-      // The `[^>]*?` stops at the FIRST `>`, which is not always this tag's own.
-      // In JSX a tag can be split across expression boundaries — the badge page
-      // renders a copy-paste HTML snippet as
-      //
-      //   {`<a ...><img src="https://…/api/badge?repo=`}
-      //   <span className="text-emerald-400">owner/repo</span>
-      //   {`" alt="GateTest"></a>`}
-      //
-      // so the first `>` we reach belongs to the <span>, the captured "attrs"
-      // swallow `<span className="…"`, and the alt (which IS there, one line
-      // further down) is never seen. A `<` inside the attributes means we never
-      // found this tag's closing bracket — we have not observed whether alt is
-      // present, so we must not claim it is missing. Reporting our own parse
-      // overrun as a defect in the customer's page is the bug e530232d fixed
-      // for the live-browser checks; this is the static-parse version of it.
-      if (attrs.includes('<')) continue;
-      // The template engine splices this tag's attribute set in (`<img src=…
-      // {{ rendition.attrs }}>`, wagtail: the rendition's attrs carry alt):
-      // alt is written where the template renders it, so its absence here is
-      // unobserved. One definition: the form-label check's _splicesAttributes.
-      if (this._splicesAttributes(attrs)) continue;
-      if (!/\balt\s*=/i.test(attrs)) {
-        result.addCheck(`a11y:img-alt:${relPath}`, false, {
-          ...(FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/')) ? { severity: 'warning' } : {}),
-          file: relPath,
-          ...where,
-          message: 'Image missing alt attribute',
-          suggestion: 'Add alt="description" for informative images or alt="" for decorative',
-        });
-      }
+    const isFragment = FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/'));
+    for (const hit of findMissingAltImages(relPath, content, (raw) => this._splicesAttributes(raw))) {
+      result.addCheck(`a11y:img-alt:${relPath}`, false, {
+        ...(isFragment ? { severity: 'warning' } : {}),
+        file: relPath,
+        ...(at ? at(hit.index) : {}),
+        message: 'Image missing alt attribute',
+        suggestion: 'Add alt="description" for informative images or alt="" for decorative',
+      });
     }
   }
 
@@ -1095,43 +1026,13 @@ class AccessibilityModule extends BaseModule {
   }
 
   _checkAriaUsage(relPath, content, result, at) {
-    // Check for invalid ARIA roles.
-    // No space before = so we don't match TypeScript type declarations like
-    // `type Role = "user"` which the case-insensitive flag would otherwise
-    // turn into a false-positive "role = user".
-    const roleRegex = /(?<![\w-])role=["'](\w+)["']/gi;
-    // WAI-ARIA 1.2 concrete roles (+ `comment`). The abstract roles (command,
-    // composite, input, landmark, range, roletype, section, sectionhead,
-    // select, structure, widget, window) are deliberately absent: authors
-    // must not use them, so they stay flagged.
-    const validRoles = new Set([
-      'alert', 'alertdialog', 'application', 'article', 'banner',
-      'blockquote', 'button', 'caption', 'cell', 'checkbox', 'code',
-      'columnheader', 'combobox', 'comment', 'complementary', 'contentinfo',
-      'definition', 'deletion', 'dialog', 'directory', 'document',
-      'emphasis', 'feed', 'figure', 'form', 'generic', 'grid', 'gridcell',
-      'group', 'heading', 'img', 'insertion', 'link', 'list', 'listbox',
-      'listitem', 'log', 'main', 'marquee', 'math', 'menu', 'menubar',
-      'menuitem', 'menuitemcheckbox', 'menuitemradio', 'meter',
-      'navigation', 'none', 'note', 'option', 'paragraph', 'presentation',
-      'progressbar', 'radio', 'radiogroup', 'region', 'row', 'rowgroup',
-      'rowheader', 'scrollbar', 'search', 'searchbox', 'separator',
-      'slider', 'spinbutton', 'status', 'strong', 'subscript',
-      'superscript', 'switch', 'tab', 'table', 'tablist', 'tabpanel',
-      'term', 'textbox', 'time', 'timer', 'toolbar', 'tooltip', 'tree',
-      'treegrid', 'treeitem',
-    ]);
-
-    let match;
-    while ((match = roleRegex.exec(content)) !== null) {
-      if (!validRoles.has(match[1].toLowerCase())) {
-        result.addCheck(`a11y:invalid-role:${relPath}`, false, {
-          file: relPath,
-          ...(at ? at(match.index) : {}),
-          message: `Invalid ARIA role: "${match[1]}"`,
-          suggestion: 'Use a valid WAI-ARIA role',
-        });
-      }
+    for (const hit of findInvalidRoles(relPath, content)) {
+      result.addCheck(`a11y:invalid-role:${relPath}`, false, {
+        file: relPath,
+        ...(at ? at(hit.index) : {}),
+        message: `Invalid ARIA role: "${hit.role}"`,
+        suggestion: 'Use a valid WAI-ARIA role',
+      });
     }
   }
 
@@ -1158,7 +1059,7 @@ class AccessibilityModule extends BaseModule {
     // `<Html>` in e-mail templates), and a local wrapper may supply it. Only
     // Next's `Html` from next/document (no default; it may be aliased,
     // `{ Html as Doc }`) is the element in disguise.
-    const jsx = /\.(?:tsx|jsx|mdx)$/i.test(relPath);
+    const jsx = COMPONENT_MARKUP_RE.test(relPath);
     const nextAlias = nextDocumentHtmlName(content);
     const tags = [];
     const tagRe = /<html(?=[\s>/])/gi;
@@ -1197,25 +1098,24 @@ class AccessibilityModule extends BaseModule {
     });
   }
 
-  _checkLandmarks(relPath, content, result) {
+  _checkLandmarks(relPath, content, result, at) {
     // Only check standalone HTML files, not React/Vue/Svelte components.
     // TSX/JSX files render as part of a component tree; the <main> will
     // live in a child page component, not the layout wrapper.
-    if (!/<html[\s>]/i.test(content) || !/<head[\s>]/i.test(content)) return;
+    const htmlMatch = /<html[\s>]/i.exec(content);
+    if (!htmlMatch || !/<head[\s>]/i.test(content)) return;
     if (/\.(tsx?|jsx?|vue|svelte)$/i.test(relPath)) return;
     // A body with no static content — only a <script> (django admin
     // popup_response.html closes itself) — has no landmarks in the file to
     // audit; whatever it shows is rendered at runtime (as an SPA shell's).
-    if (isScriptCarrier(content)) return;
+    if (isScriptCarrier(content) || isNonLandmarkHtmlDoc(content)) return;
     // An e-mail template is read by a mail client, which has no landmarks.
     if (isEmailTemplate(String(relPath).replace(/\\/g, '/'), content)) return;
 
-    const landmarks = ['<main', 'role="main"', '<nav', 'role="navigation"'];
-    const hasMain = landmarks.slice(0, 2).some(l => content.includes(l));
-
-    if (!hasMain) {
+    if (!hasMainLandmark(content)) {
       result.addCheck(`a11y:landmark-main:${relPath}`, false, {
         file: relPath,
+        ...(at ? at(htmlMatch.index) : {}),
         message: 'Missing main landmark',
         suggestion: 'Add <main> element or role="main" to primary content area',
       });

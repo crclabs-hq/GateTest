@@ -1,69 +1,13 @@
 /**
  * ReDoS / Catastrophic-Regex Detector Module.
  *
- * User submits crafted input, a "simple" regex takes seconds to complete,
- * the request worker pool fills up, and the service is effectively DoSed
- * with nothing in the access log more suspicious than a long request
- * body. Classic CVE-generating class — Express body-parser 2017,
- * moment.js 2022, node-fetch 2021, trim 2020, every-url-parser-regex
- * ever written. The fix is always trivial (rewrite the pattern) but the
- * detection is what fails: most teams only find out when a prod box
- * goes to 100% CPU.
+ * Detects catastrophic backtracking shapes and user-controlled RegExp construction:
+ *   - error:   `redos:nested-quantifier:<rel>:<line>` — nested quantifiers (`(a+)+`, `(.+)+`)
+ *   - error:   `redos:overlapping-alternation:<rel>:<line>` — overlapping alternation inside quantifier
+ *   - error:   `redos:user-controlled-regex:<rel>:<line>` — unescaped request/user taint passed to RegExp() (CWE-1333)
+ *   - warning: `redos:greedy-backtrack:<rel>:<line>` — unanchored multiple greedy wildcards
  *
- * The formal problem of "is this regex catastrophic?" is NP-hard, but
- * three syntactic anti-patterns catch ~90% of real-world ReDoS
- * vulnerabilities with zero false positives:
- *
- *   1. Nested quantifier where the inner element can match empty or has
- *      its own quantifier: `(a+)+`, `(a*)*`, `(a+)*`, `(a*)+`,
- *      `(.+)+`, `([abc]+)*`
- *   2. Alternation inside a quantifier where branches overlap:
- *      `(a|a)*`, `(\d|\d+)*`, `(abc|abcd)*`
- *   3. Greedy `.*` followed by a long required literal — can trigger
- *      backtracking explosion with specific inputs.
- *
- * Plus one behavioural rule that isn't about the regex shape but about
- * data flow:
- *
- *   4. `new RegExp(userInput)` / `RegExp(req.body.x)` — user-controlled
- *      regex construction is an injection vector (CWE-1333 /
- *      CWE-185). Even a safe-looking regex becomes catastrophic if
- *      the user provides the source.
- *
- * Competitors:
- *   - ESLint `no-misleading-character-class` catches a narrow subset,
- *     nothing about backtracking.
- *   - `safe-regex` (npm) is unmaintained (last published 2021) and
- *     has a high false-positive rate.
- *   - `recheck` is accurate but requires CI integration most teams
- *     never set up.
- *   - SonarQube has one "Denial-of-Service via regex" rule; Semgrep
- *     has a few narrow patterns; nothing unifies shape + data-flow.
- *
- * Rules:
- *
- *   error:   Nested quantifier on an inner element that is itself
- *            quantified or can match empty string.
- *            (rule: `redos:nested-quantifier:<rel>:<line>`)
- *
- *   error:   Alternation with overlapping branches inside a
- *            quantified group — `(a|a)*`, `(\d|\d+)*`.
- *            (rule: `redos:overlapping-alternation:<rel>:<line>`)
- *
- *   error:   `new RegExp(x)` / `RegExp(x)` where `x` is a
- *            request/body/query/param source — user-controlled
- *            regex construction.
- *            (rule: `redos:user-controlled-regex:<rel>:<line>`)
- *
- *   warning: Greedy `.*` / `.+` followed by a required literal
- *            further in the pattern — backtracking-prone.
- *            (rule: `redos:greedy-backtrack:<rel>:<line>`)
- *
- * Suppressions:
- *   - `// redos-ok` on the same or preceding line.
- *   - Test / spec / fixture paths downgrade error → warning.
- *   - Content inside line / block comments is ignored.
- *
+ * Suppressions: `// redos-ok` on same or preceding line; test/fixture paths downgrade error -> warning.
  * TODO(gluecron): host-neutral — pure static source scan.
  */
 
@@ -90,10 +34,10 @@ const REASON_TEXT = {
 // main's shape checks: the fallback for a pattern the analysis could NOT check (still counted as not checked, never caught
 // less often than on main, review 34ddfe45). They test the pattern's text; they never build a RegExp from it.
 const LEGACY_SHAPES = [
-  ['nested-quantifier', /\(\s*(?:\?\s*:)?(?:\\[wds]|\.|\[\^?[^\]]*\])[*+](?:\?)?\s*\)\s*[*+]/],
-  ['nested-quantifier', /\(\?\s*:\s*(?:\\[wds]|\.|\[\^?[^\]]*\])[*+](?:\?)?\s*\)\s*[*+]/],
-  ['overlapping-alternation', /\((?:\?\s*:)?\s*([^()|]+)\s*\|\s*\1[+*]?\s*\)\s*[*+]/],
-  ['overlapping-alternation', /\((?:\?\s*:)?\s*(\\[dws]|[A-Za-z])\s*\|\s*\1[+*]\s*\)\s*[*+]/],
+  ['nested-quantifier', /\(\s*(?:\?\s*:)?(?:\\[wds]|\.|\[\^?[^\]]*\])[*+](?:\?)?\s*\)[*+]/],
+  ['nested-quantifier', /\(\?\s*:\s*(?:\\[wds]|\.|\[\^?[^\]]*\])[*+](?:\?)?\s*\)[*+]/],
+  ['overlapping-alternation', /\((?:\?\s*:)?\s*([^()|]+)\s*\|\s*\1[+*]?\s*\)[*+]/],
+  ['overlapping-alternation', /\((?:\?\s*:)?\s*(\\[dws]|[A-Za-z])\s*\|\s*\1[+*]\s*\)[*+]/],
 ];
 const legacyShape = (pat) => (LEGACY_SHAPES.find(([, re]) => re.test(pat)) || [])[0] || null;
 const LEGACY_LEAD = { 'nested-quantifier': 'Nested quantifier in regex', 'overlapping-alternation': 'Alternation with overlapping branches inside quantifier' };
@@ -111,9 +55,9 @@ const SOURCE_EXTS = new Set([
 ]);
 
 
-// Request-taint sources. Narrow on purpose — we only want to flag the
-// classic injection shapes.
-const TAINT_RE = /\b(?:req|request|ctx|event|input|body|query|params?|headers?|cookies?|userInput|rawInput|user[A-Za-z]*)(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])*\b/;
+// Request-taint sources (request receiver or explicit user-input identifier — never bare `body`/`param`/`cookie`/`event`) and regex-escape helpers.
+const TAINT_RE = /\b(?:(?:req|request|ctx|event)\s*\??\.\s*(?:request\s*\??\.\s*)?(?:body|query|params|payload|headers|cookies|signedCookies|url|originalUrl|queryStringParameters|multiValueQueryStringParameters|pathParameters)|userInput|rawInput|user(?:Pattern|Query|Regex|RegExp|Search|Filter|Term|Text|String|Value|Data|Param|Params|Arg|Args|Field|Expr|Expression|Keyword|Word))\b(?:\s*\??\.\s*[A-Za-z_$][\w$]*|\s*\[[^\]]+\])*/;
+const SAFE_REGEX_ESCAPE_RE = /^(?:(?:[A-Za-z_$][\w$]*\.)*(?:escapeRegExp|escapeRegex|escapeStringRegexp|escapeRe|regExpEscape)|RegExp\.escape)\s*\(/i;
 
 // ---- Shape-based catastrophic-regex patterns ------------------------
 //
@@ -139,12 +83,65 @@ const PY_ARGS_BEFORE_FLAGS = { compile: 0, sub: 2, split: 1 };
 // `import regex as re` or a local `RegExp` binding changes what a call means: nothing in that file is direct
 const FOREIGN_ENGINE_RE = /^\s*(?:import\s+regex\b|from\s+regex\s+import)|\b(?:const|let|var|function|class)\s+RegExp\b|\bRegExp\s*=[^=]/m;
 
-// The argument of a call matched on the masked line, read from the raw line
-// over the same span — the finding quotes what the author wrote, not the
-// blanks the mask left where a string literal sat.
-function rawCallArgument(line, m) {
-  const call = line.slice(m.index, m.index + m[0].length);
-  return call.slice(call.indexOf('(') + 1, -1).trim();
+function matchingClose(s, idx) {
+  const open = s[idx];
+  const close = open === '(' ? ')' : '}';
+  for (let i = idx, d = 0; i < s.length; i += 1) {
+    if (s[i] === open) d += 1;
+    else if (s[i] === close && (d -= 1) === 0) return i;
+  }
+  return -1;
+}
+
+function skipTemplateEnd(s, start) {
+  for (let i = start + 1; i < s.length; i += 1) {
+    if (s[i] === '$' && s[i + 1] === '{') {
+      const end = matchingClose(s, i + 1);
+      if (end < 0) return -1;
+      i = end;
+    } else if (s[i] === '`') return i;
+  }
+  return -1;
+}
+
+/** First argument span `[start, end]` after `(` at `openParen` on a masked line (balanced parens/brackets/braces). */
+function firstCallArgSpan(code, openParen) {
+  for (let k = openParen + 1, d = 0; k < code.length; k += 1) {
+    const ch = code[k];
+    if ('([{'.includes(ch)) d += 1;
+    else if (')]}'.includes(ch)) { if (d === 0) return [openParen + 1, k]; d -= 1; }
+    else if (ch === ',' && d === 0) return [openParen + 1, k];
+  }
+  return [openParen + 1, code.length];
+}
+
+/** True iff every tainted sub-expression in `expr` (on a masked line) is completely wrapped by a recognised regex-escape helper. */
+function isSafeRegExpExpr(expr) {
+  let s = expr.trim();
+  while (s.startsWith('(') && matchingClose(s, 0) === s.length - 1) s = s.slice(1, -1).trim();
+  if (!s || !TAINT_RE.test(s)) return true;
+  const parts = [];
+  for (let i = 0, st = 0, d = 0; i <= s.length; i += 1) {
+    if (i === s.length) { if (parts.length) parts.push(s.slice(st)); break; }
+    const ch = s[i];
+    if (ch === '`' && d === 0) { const e = skipTemplateEnd(s, i); if (e < 0) return false; i = e; }
+    else if ('([{'.includes(ch)) d += 1;
+    else if (')]}'.includes(ch)) d = Math.max(0, d - 1);
+    else if (ch === '+' && d === 0) { parts.push(s.slice(st, i)); st = i + 1; }
+  }
+  if (parts.length) return parts.every(isSafeRegExpExpr);
+  if (s.startsWith('`') && skipTemplateEnd(s, 0) === s.length - 1) {
+    for (let i = 1; i < s.length - 1; i += 1) {
+      if (s[i] === '$' && s[i + 1] === '{') {
+        const end = matchingClose(s, i + 1);
+        if (end < 0 || !isSafeRegExpExpr(s.slice(i + 2, end))) return false;
+        i = end;
+      }
+    }
+    return true;
+  }
+  const esc = SAFE_REGEX_ESCAPE_RE.exec(s);
+  return Boolean(esc && matchingClose(s, esc[0].length - 1) === s.length - 1);
 }
 
 /** A template literal's text with each `${...}` (braces counted, so `${s.replace(/[{}]/g, '')}` is one) as UNKNOWN_TEXT. */
@@ -325,21 +322,23 @@ class RedosModule extends BaseModule {
       }
 
       // Data-flow rule: new RegExp(tainted) / RegExp(tainted)
-      const ctorMatch = /\b(?:new\s+)?RegExp\s*\(\s*([^)]+?)\s*\)/.exec(code);
-      if (ctorMatch) {
-        const arg = rawCallArgument(line, ctorMatch);
-        // Only flag if arg looks like user input, not a string literal
-        const isLiteral = /^['"`]/.test(arg.trim());
-        if (!isLiteral && TAINT_RE.test(arg)) {
+      const ctorScanRe = /\b(?:new\s+)?RegExp\s*\(/g;
+      let ctorMatch;
+      while ((ctorMatch = ctorScanRe.exec(code)) !== null) {
+        const [argStart, argEnd] = firstCallArgSpan(code, ctorMatch.index + ctorMatch[0].length - 1);
+        const codeArg = code.slice(argStart, argEnd).trim();
+        if (TAINT_RE.test(codeArg) && !isSafeRegExpExpr(codeArg)) {
+          const arg = line.slice(argStart, argEnd).trim();
           const lineNo = i + 1;
           result.addCheck(`redos:user-controlled-regex:${rel}:${lineNo}`, false, {
             severity: isTest ? 'warning' : 'error',
-            message: `User-controlled source passed to RegExp constructor — injection risk (CWE-1333): ${arg.trim().slice(0, 60)}`,
+            message: `User-controlled source passed to RegExp constructor — injection risk (CWE-1333): ${arg.slice(0, 60)}`,
             file: rel,
             line: lineNo,
-            source: arg.trim().slice(0, 80),
+            source: arg.slice(0, 80),
           });
           issues += 1;
+          break;
         }
       }
     }
