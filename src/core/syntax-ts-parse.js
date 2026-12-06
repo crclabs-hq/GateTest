@@ -11,11 +11,6 @@ function loadTs() {
     return (cachedTs = require('typescript'));
   } catch (err) {
     if (err && err.code !== 'MODULE_NOT_FOUND') return (cachedTs = null);
-  }
-  try {
-    return (cachedTs = require('../../website/node_modules/typescript'));
-  } catch (err) {
-    if (err && err.code !== 'MODULE_NOT_FOUND') return (cachedTs = null);
     return (cachedTs = null);
   }
 }
@@ -23,14 +18,19 @@ function loadTs() {
 const STRING_DIAGS = new Set([1002, 1160]);
 const REGEX_PRE_CH = /[=(,;:!&|?{}[\n+\-*<>%^~]/;
 const REGEX_PRE_KW = new Set(['return', 'case', 'throw', 'in', 'of', 'typeof', 'void', 'delete', 'yield', 'await', 'new', 'else', 'do']);
+const JSX_TAG_OPEN_RE = /^<(?:>|([A-Za-z_$][\w$.:-]*)(?=[\s/>]))/;
 
-// Linear O(n) fallback scanner for non-JSX .ts files when optional `typescript` is absent.
-// Handles comments, regex literals (with [...] char classes & escapes), and nested `${...}` template holes.
-function scanTsStringsFallback(s) {
+// Linear O(n) fallback scanner when optional `typescript` peer is absent.
+// Handles comments, regex literals ([...] char classes & escapes), nested `${...}` template holes,
+// and (when `isJsx` is true) JSX tags/attributes/children without false positives on JSX prose apostrophes.
+function scanTsStringsFallback(s, isJsx = false) {
   let line = 1;
   let lastSig = '\n';
   let lastWord = '';
+  let jsxDepth = 0;
   const holeDepths = [];
+  const jsxExprDepths = [];
+
   const scanTplBody = (from) => {
     for (let j = from; j < s.length; j += 1) {
       if (s[j] === '\\') { if (s[j + 1] === '\n') line += 1; j += 1; continue; }
@@ -52,9 +52,63 @@ function scanTsStringsFallback(s) {
     }
     return -1;
   };
+  const scanJsxOpenTagEnd = (from) => {
+    let depth = 0;
+    for (let j = from; j < s.length; j += 1) {
+      const d = s[j];
+      if (d === '\n') { line += 1; continue; }
+      if (d === '/' && s[j + 1] === '/') { while (j < s.length && s[j] !== '\n') j += 1; if (j < s.length) line += 1; continue; }
+      if (d === '/' && s[j + 1] === '*') { for (j += 2; j < s.length && !(s[j] === '*' && s[j + 1] === '/'); j += 1) if (s[j] === '\n') line += 1; j += 1; continue; }
+      if (d === '{') { depth += 1; continue; }
+      if (d === '}') { if (depth > 0) depth -= 1; continue; }
+      if (d === '`') {
+        const start = line;
+        for (j += 1; j < s.length; j += 1) {
+          if (s[j] === '\\') { if (s[j + 1] === '\n') line += 1; j += 1; continue; }
+          if (s[j] === '\n') line += 1;
+          else if (s[j] === '`') break;
+        }
+        if (j >= s.length) return { err: { line: start, message: 'Unterminated template literal.' } };
+        continue;
+      }
+      if (d === "'" || d === '"') {
+        const q = d; const qLine = line; let closed = false;
+        for (j += 1; j < s.length && s[j] !== '\n' && s[j] !== '\r'; j += 1) {
+          if (s[j] === '\\') { j += 1; continue; }
+          if (s[j] === q) { closed = true; break; }
+        }
+        if (!closed) return { err: { line: qLine, message: 'Unterminated string literal.' } };
+        continue;
+      }
+      if (depth === 0 && d === '>') return { end: j, selfClose: s[j - 1] === '/' };
+    }
+    return { end: s.length - 1, selfClose: true };
+  };
+
   for (let i = 0; i < s.length; i += 1) {
     const ch = s[i];
     if (ch === '\n') { line += 1; continue; }
+
+    // Inside JSX children text (not inside a `{...}` JS expression): skip prose until `<` or `{`.
+    if (isJsx && jsxDepth > 0 && jsxExprDepths.length === 0) {
+      if (ch === '{') { jsxExprDepths.push(1); lastSig = '{'; lastWord = ''; continue; }
+      if (ch === '<') {
+        if (s[i + 1] === '/') {
+          const closeGt = s.indexOf('>', i + 2);
+          if (closeGt >= 0) {
+            for (let k = i; k < closeGt; k += 1) if (s[k] === '\n') line += 1;
+            i = closeGt; jsxDepth = Math.max(0, jsxDepth - 1); lastSig = '>'; lastWord = ''; continue;
+          }
+        }
+        if (JSX_TAG_OPEN_RE.test(s.slice(i, i + 64))) {
+          const r = scanJsxOpenTagEnd(i + 1);
+          if (r.err) return r.err;
+          i = r.end; if (!r.selfClose) jsxDepth += 1; lastSig = '>'; lastWord = ''; continue;
+        }
+      }
+      continue;
+    }
+
     if (ch === ' ' || ch === '\t' || ch === '\r') continue;
     if (ch === '/' && s[i + 1] === '/') { while (i < s.length && s[i] !== '\n') i += 1; if (i < s.length) line += 1; continue; }
     if (ch === '/' && s[i + 1] === '*') { for (i += 2; i < s.length && !(s[i] === '*' && s[i + 1] === '/'); i += 1) if (s[i] === '\n') line += 1; i += 1; continue; }
@@ -64,6 +118,20 @@ function scanTsStringsFallback(s) {
         i = end;
         while (i + 1 < s.length && /[dgimsuvy]/.test(s[i + 1])) i += 1;
         lastSig = '/'; lastWord = ''; continue;
+      }
+    }
+    if (isJsx && ch === '<' && (REGEX_PRE_CH.test(lastSig) || REGEX_PRE_KW.has(lastWord) || lastSig === '>')) {
+      if (s[i + 1] === '/') {
+        const closeGt = s.indexOf('>', i + 2);
+        if (closeGt >= 0) {
+          for (let k = i; k < closeGt; k += 1) if (s[k] === '\n') line += 1;
+          i = closeGt; jsxDepth = Math.max(0, jsxDepth - 1); lastSig = '>'; lastWord = ''; continue;
+        }
+      }
+      if (JSX_TAG_OPEN_RE.test(s.slice(i, i + 64))) {
+        const r = scanJsxOpenTagEnd(i + 1);
+        if (r.err) return r.err;
+        i = r.end; if (!r.selfClose) jsxDepth += 1; lastSig = '>'; lastWord = ''; continue;
       }
     }
     if (ch === "'" || ch === '"') {
@@ -94,6 +162,12 @@ function scanTsStringsFallback(s) {
           i = r.at; lastSig = '`'; lastWord = ''; continue;
         }
       }
+    } else if (jsxExprDepths.length > 0) {
+      if (ch === '{') jsxExprDepths[jsxExprDepths.length - 1] += 1;
+      else if (ch === '}') {
+        jsxExprDepths[jsxExprDepths.length - 1] -= 1;
+        if (jsxExprDepths[jsxExprDepths.length - 1] === 0) { jsxExprDepths.pop(); lastSig = '}'; lastWord = ''; continue; }
+      }
     }
     if (/[A-Za-z_$]/.test(ch)) {
       const wStart = i;
@@ -107,7 +181,7 @@ function scanTsStringsFallback(s) {
 function findUnterminatedStringLiteral(filePath, content) {
   const ext = path.extname(filePath).toLowerCase();
   const ts = loadTs();
-  if (!ts) return ext === '.ts' ? scanTsStringsFallback(content) : null;
+  if (!ts) return scanTsStringsFallback(content, ext === '.tsx' || ext === '.jsx');
   const kind = ext === '.tsx' ? ts.ScriptKind.TSX : ext === '.jsx' ? ts.ScriptKind.JSX : ts.ScriptKind.TS;
   const sf = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, false, kind);
   const hit = (sf?.parseDiagnostics || []).find((d) => STRING_DIAGS.has(d.code));

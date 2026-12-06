@@ -53,11 +53,13 @@ describe('GT-F.263 / KI 200: apostrophe breaking string literal in TS/TSX/JSX', 
     });
   });
 
-  it('scanTsStringsFallback: QUIET on regex literals with quotes & template ${...} holes; MUST FIRE on broken apostrophe', () => {
+  it('scanTsStringsFallback: QUIET on regex literals, template ${...} holes & JSX prose/comments; MUST FIRE on broken apostrophe', () => {
     assert.equal(scanTsStringsFallback("export const esc = (s: string) => s.replace(/'/g, '&#39;').replace(/[&<>\"']/g, '');\n"), null);
     assert.equal(scanTsStringsFallback("export const r = (s: string) => { return /'/.test(s) ? `ok ${s.replace(/'/g, \"\")}` : `a ${`b ${s}`}`; };\n"), null);
-    const broken = scanTsStringsFallback("const ok = /[&<>\"']/g;\nconst bad = 'Don't break';\n");
-    assert.equal(broken?.line, 2);
+    assert.equal(scanTsStringsFallback("export const V = () => <div /* page's data */><p>Don't forget</p></div>;\n", true), null);
+    assert.equal(scanTsStringsFallback("const ok = /[&<>\"']/g;\nconst bad = 'Don't break';\n")?.line, 2);
+    assert.equal(scanTsStringsFallback("export function C() {\n  const t = 'User's card';\n  return <p>{t}</p>;\n}\n", true)?.line, 2);
+    assert.equal(scanTsStringsFallback("export const C = () => <p title='Can't'>ok</p>;\n", true)?.line, 1);
   });
 });
 
