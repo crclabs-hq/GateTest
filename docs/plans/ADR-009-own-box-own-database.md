@@ -7,7 +7,7 @@
 > "box 161 will be destroyed we need to create own very small database the same as we did for alecrae"
 
 1. GateTest runs on **one box of its own, `gatetest-1`** (Vultr, Ubuntu 24.04, smallest class that passes the sizing check below; Craig picks the class). It is not the ops box, not the estate database box, and shares nothing with Gluecron, Tallrig or AlecRae.
-2. The database is **PostgreSQL 16 on that box, loopback only**, off Neon. The app, the worker and the database share a machine; the box is single-product (the estate rule for stateful boxes).
+2. The database is **PostgreSQL 17 on that box, loopback only**, off Neon. The app, the worker and the database share a machine; the box is single-product (the estate rule for stateful boxes).
 3. **Caddy is the one front door** on that box. The deployment doctrine's "never add a second proxy" rule is rewritten in this PR (see "Rules rewritten"), because the rule's purpose, one proxy owned by the platform and no second listener, is exactly what a single-product box with Caddy gives.
 4. The box is built from git by `scripts/new-box/bootstrap.sh`, the same way AlecRae's `alecrae-1` was: a fresh Ubuntu 24.04 becomes a production host with one reviewed, re-runnable script and no hand-made state.
 5. **GateTest is also a Tallrig tenant** (Craig, later on 2026-11-02, through the Tallrig session; Tallrig records it in its ESTATE_PLAN §3c). It gets its own Tallrig org and keys. It registers DNS, mail routing and monitoring through Tallrig's **public tenant APIs only**. Those keys live in GateTest's own vault like any other secret (ADR-007: Tallrig holds no GateTest secret, and GateTest reads none of Tallrig's). "Shares nothing" in item 1 means no shared host, database or secret store; it does not rule out being a customer of Tallrig's public API. Order of work: the box first, then an end-to-end check before any A record moves, then the tenant pieces. A nameserver move to Tallrig is a separate step and is Craig's call.
@@ -35,7 +35,7 @@ One host, `gatetest-1`:
 | Front door | Caddy from its official apt repo, automatic certificates; the only public listener; `infra/caddy/Caddyfile` |
 | App | `infra/systemd/gatetest-web.service`: `npm run start -p 3000 -H 127.0.0.1`; env files in the existing order, vault `platform.env` last |
 | Runtime | Node pinned in `bootstrap.sh` (sha256 pinned and checked against the published `SHASUMS256.txt`), at or above the engines floor; a test pins the relation |
-| Database | PostgreSQL 16, `listen_addresses = 127.0.0.1`, role and database `gatetest`, password generated on the box straight into `DATABASE_URL` in `.env.local` (mode 600), never printed |
+| Database | PostgreSQL 17, `listen_addresses = 127.0.0.1`, role and database `gatetest`, password generated on the box straight into `DATABASE_URL` in `.env.local` (mode 600), never printed |
 | Redis | **Not installed.** Nothing uses it (measured above). Adding one later is a new decision, not a default |
 | Deploys | Unchanged: `gatetest-pull-deploy.timer` pulls Gluecron main once "CI — merge gate" is green. On this box a drop-in sets `PULL_DEPLOY_INPLACE=1`, restarting the single `gatetest-web` unit; Caddy retries the upstream for 20 seconds, which covers the restart. Blue/green with a proxy switch is not needed for one product on one box and `switch-proxy.sh` edits a Traefik this box does not run |
 | Ticks | Unchanged timers; drop-ins point `GATETEST_TICK_BASE` at loopback |
