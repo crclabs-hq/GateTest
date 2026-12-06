@@ -27,6 +27,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const {
+  getRegisteredWorktreePaths,
+  hasDotGitMarker,
+  isInsideWorktree,
+} = require('./worktree-skip');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const WALK_SKIP = new Set(['node_modules', '.next', '.git', 'coverage', 'dist']);
@@ -43,27 +48,16 @@ function git(root, args) {
   return r.error || r.status !== 0 ? null : r.stdout;
 }
 
-const hasDotGit = (dir) => fs.existsSync(path.join(dir, '.git'));
-
 function isTopOfRepository(root) {
   const top = git(root, ['rev-parse', '--show-toplevel']);
   if (!top) return false;
   try { return fs.realpathSync(top.trim()) === fs.realpathSync(root); } catch { return false; }
 }
 
-/** Absolute worktree roots, other than `root`, that git lists inside `root`. */
+/** Repo-relative posix paths of registered git worktrees nested inside `root`. */
 function nestedWorktrees(root) {
-  const out = git(root, ['worktree', 'list', '--porcelain']) || '';
   const real = fs.realpathSync(root);
-  const found = [];
-  for (const line of out.split('\n')) {
-    if (!line.startsWith('worktree ')) continue;
-    const wt = line.slice('worktree '.length).trim();
-    let rwt = wt;
-    try { rwt = fs.realpathSync(wt); } catch { /* a pruned worktree: its path text still excludes */ }
-    if (rwt !== real && rwt.startsWith(real + path.sep)) found.push(posix(path.relative(real, rwt)));
-  }
-  return found;
+  return getRegisteredWorktreePaths(root).map((wt) => posix(path.relative(real, wt)));
 }
 
 function fromGit(root) {
@@ -76,7 +70,7 @@ function fromGit(root) {
   const insideNested = (dir) => {
     if (dir === '' || dir === '.') return false;
     if (dirVerdict.has(dir)) return dirVerdict.get(dir);
-    const v = hasDotGit(path.join(root, dir)) || insideNested(path.posix.dirname(dir));
+    const v = hasDotGitMarker(path.join(root, dir)) || insideNested(path.posix.dirname(dir));
     dirVerdict.set(dir, v);
     return v;
   };
@@ -92,13 +86,15 @@ function fromGit(root) {
 
 function fromWalk(root) {
   const out = [];
+  const worktreePaths = getRegisteredWorktreePaths(root);
   const walk = (rel) => {
     let entries;
     try { entries = fs.readdirSync(path.join(root, rel), { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
       const child = rel ? `${rel}/${e.name}` : e.name;
+      const absChild = path.join(root, child);
       if (e.isDirectory()) {
-        if (WALK_SKIP.has(e.name) || hasDotGit(path.join(root, child))) continue;
+        if (WALK_SKIP.has(e.name) || isInsideWorktree(absChild, worktreePaths) || hasDotGitMarker(absChild)) continue;
         walk(child);
       } else if (e.isFile() || e.isSymbolicLink()) out.push(child);
     }

@@ -17,21 +17,14 @@ import { secretsFromCatalogue, type CatalogueEntry, type SecretProblem, type Sec
 // CommonJS, required relatively: node:test loads this file outside webpack.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const catalogue = require("./env-catalogue") as {
-  REQUIRED: Array<{ name: string; why: string }>;
-  IMPORTANT: Array<{ name: string; why: string }>;
+  catalogueEntries: () => Array<{ name: string; tier: CatalogueEntry["tier"]; why: string }>;
   ALIASES: Record<string, string[]>;
   isSet: (name: string, env?: Record<string, string | undefined>) => boolean;
   catalogueId: (name: string) => string;
 };
 
 function catalogueEntries(): CatalogueEntry[] {
-  const row = (tier: CatalogueEntry["tier"]) => (v: { name: string; why: string }) => ({
-    name: v.name,
-    id: catalogue.catalogueId(v.name),
-    tier,
-    why: v.why,
-  });
-  return [...catalogue.REQUIRED.map(row("required")), ...catalogue.IMPORTANT.map(row("important"))];
+  return catalogue.catalogueEntries().map((v) => ({ ...v, id: catalogue.catalogueId(v.name) }));
 }
 
 /** set / placeholder / missing for one name, aliases included; the value is never returned. */

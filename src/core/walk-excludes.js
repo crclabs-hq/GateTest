@@ -137,4 +137,16 @@ function isExcludedDirAt(ancestors, name) {
   return WALK_EXCLUDE_SET.has(name) && !isSourceNamedDir(ancestors, name);
 }
 
-module.exports = { WALK_EXCLUDES, WALK_EXCLUDE_SET, RUNTIME_OUTPUT_DIRS, SECRET_SCAN_INCLUDES, isSecretScanPath, isExcludedDir, isExcludedDirAt, isSourceNamedDir };
+/**
+ * Directory paths holding test fixtures or demo apps skipped by standalone
+ * posture auditors when walking a repository root (never when the user targets
+ * a fixture directory directly, because `ancestors` is relative to the root).
+ */
+function isAuditNonProdDir(ancestors, name) {
+  const segs = Array.isArray(ancestors) ? ancestors : [];
+  if (name === 'demos' && segs.length === 0) return true;
+  if (name === 'fixtures' && segs.length >= 1 && /^(?:tests?|__tests__)$/i.test(segs[segs.length - 1])) return true;
+  return false;
+}
+
+module.exports = { WALK_EXCLUDES, WALK_EXCLUDE_SET, RUNTIME_OUTPUT_DIRS, SECRET_SCAN_INCLUDES, isSecretScanPath, isExcludedDir, isExcludedDirAt, isAuditNonProdDir, isSourceNamedDir };

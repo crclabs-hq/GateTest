@@ -13,6 +13,10 @@ const ENGINE_SENTENCES = new Set(Object.values(ENGINE_REASONS).map((r) => r.text
 
 /** The classes, most specific first. Order matters: the first match wins. */
 const CLASSES = Object.freeze([
+  // Part of a module's own job, in the engine's words: first, so a file or rule named in it never picks another class.
+  { key: 'work-limit', test: /work budget/i },
+  { key: 'timeout', test: /time budget/i },
+  { key: 'unread', test: /could not be (?:parsed|read|analysed)|history not read|is not read yet|no readable lockfile|could be read from it|checks incomplete|characters were skipped/i },
   // Lighthouse is a repository-side tool and says "repository" in its reason; it is not a browser check on this scan.
   { key: 'unavailable', test: /lighthouse/i },
   { key: 'browser', test: /browser|chromium|chrome-headless|playwright|webkit|firefox|headless|runtime checks/i },
@@ -33,6 +37,8 @@ const SENTENCES = Object.freeze({
   repository: (n) => `${n} check${n === 1 ? ' needs' : 's need'} a repository and ${n === 1 ? 'is' : 'are'} not part of a website scan`,
   account: (n) => `${n} check${n === 1 ? ' needs' : 's need'} an account scan and did not run`,
   memory: (n) => `${n} check${n === 1 ? '' : 's'} ran out of memory`,
+  'work-limit': (n) => `${n} check${n === 1 ? '' : 's'} reached the work limit before finishing`,
+  unread: (n) => `${n} check${n === 1 ? '' : 's'} could not read part of the input`,
   timeout: (n) => `${n} check${n === 1 ? '' : 's'} timed out before finishing`,
   failed: (n) => `${n} check${n === 1 ? '' : 's'} could not complete on this scan`,
   [UNAVAILABLE]: (n) => `${n} check${n === 1 ? ' is' : 's are'} not available on this scan`,
@@ -45,6 +51,8 @@ const PHRASES = Object.freeze({
   repository: 'needs a repository, so it is not part of a website scan',
   account: 'needs an account scan',
   memory: 'ran out of memory',
+  'work-limit': 'reached its work limit before finishing',
+  unread: 'could not read part of its input',
   timeout: 'timed out before finishing',
   failed: 'could not complete on this scan',
   [UNAVAILABLE]: 'not available on this scan',
@@ -59,6 +67,13 @@ const ALLOWED = Object.freeze([
   // The crash-class sentence (customerCrash below): authored, so a renderer that passes it through customerReason keeps it.
   { re: /^stopped with an internal error$/, out: () => 'stopped with an internal error' },
   { re: /^the site blocked the scanner$/, out: () => 'the site blocked the scanner' },
+  // The WordPress probes (src/modules/wp-*.js, wp-probe-judge.js): "<module>: NOT CHECKED — <reason>. <tail>"; the address in a redirect is dropped.
+  { re: /\b(?:unknown paths answer HTTP ([45]\d\d)|the site answered HTTP ([45]\d\d) to unknown paths), so (?:the site|it) blocks or fails the scanner\b/, out: (m) => `the site answered HTTP ${m[1] || m[2]} to unknown paths, so it blocks or fails the scanner` },
+  { re: /\ba bot-protection (?:block|interstitial) page answered\b|\bthe site rate-limited the scanner\b/, out: () => 'the site blocked the scanner' },
+  { re: /\bevery path answers with a redirect\b/, out: () => 'every path answers with a redirect and redirects are not followed, so nothing was inspected' },
+  { re: /\bthis site answers every address the same way\b/, out: () => 'this site answers every address the same way, so the address test cannot tell whether this path exists' },
+  { re: /^this does not look like a WordPress site, so the WordPress-specific checks were not run$/, out: (m) => m[0] },
+  { re: /\b(?:all \d{1,3} probes|both the [^\n]{1,40} probes)[^\n]{0,80}failed to complete\b|^Homepage fetch failed\b|\bthe homepage could not be read\b|^Could not fetch the homepage\b|^the site could not be reached or blocked the scanner$/, out: () => 'the site could not be reached or blocked the scanner' },
   { re: /^the site did not answer$/, out: () => 'the site did not answer' },
   { re: /^the page answered HTTP (\d{3}) \(blocked or an error page\), so it does not describe the site$/, out: (m) => `the page answered HTTP ${m[1]} (blocked or an error page), so it does not describe the site` },
   { re: /^the page could not be fetched$/, out: () => 'the page could not be fetched' },
@@ -67,6 +82,7 @@ const ALLOWED = Object.freeze([
   { re: /^no TLS handshake within (\d{1,3}) s$/, out: (m) => `no TLS handshake within ${m[1]} s` },
   // describeError() appends the socket error code in parentheses; the code is dropped, never shown.
   { re: /^the TLS handshake did not complete \([A-Za-z0-9_ .:-]{0,80}\)$/, out: () => 'the TLS handshake did not complete' },
+  { re: /^(\d{1,6}) more parts not checked$/, out: (m) => m[0] },
   { re: /^the URL could not be parsed$/, out: () => 'the URL could not be parsed' },
   { re: /^the URL is not https, so there is no TLS to probe$/, out: () => 'the URL is not https, so there is no TLS to probe' },
   { re: /^the page content is an iframe that this scan did not fetch$/, out: () => 'the page content is an iframe that this scan did not fetch' },
@@ -194,8 +210,15 @@ function customerReason(reason, moduleName, fallbackKey) {
   if (own) return own;
   let key = classifyNotChecked(reason, moduleName);
   // A failure's class guess is limited to the classes that describe a failure; "needs a repository" over a raw error would mislead.
-  if (fallbackKey === 'failed' && !['timeout', 'memory', 'failed', 'browser'].includes(key)) key = 'failed';
+  if (fallbackKey === 'failed' && !['timeout', 'memory', 'failed', 'browser', 'work-limit', 'unread'].includes(key)) key = 'failed';
   return PHRASES[key === UNAVAILABLE && fallbackKey && PHRASES[fallbackKey] ? fallbackKey : key];
+}
+
+/** Every not-checked reason of one module, as distinct customer sentences; its own output passes unchanged. */
+function customerNotChecked(m, fallbackKey) {
+  const raw = Array.isArray(m.notCheckedReasons) && m.notCheckedReasons.length > 0 ? m.notCheckedReasons : [m.notChecked || m.reason];
+  const pieces = raw.flatMap((t) => (String(t).split('; ').every(allowedSentence) ? String(t).split('; ') : [t]));
+  return [...new Set(pieces.map((t) => customerReason(t, m.name, fallbackKey)))].join('; ');
 }
 
 /** The three authored sentences for a module that crashed, by class of its raw error (never the error itself). */
@@ -262,10 +285,6 @@ function customerRootCauseWhy(rootCause, why) {
   return { ...rootCause, why: customerReason(why, undefined, 'failed') };
 }
 
-/**
- * The summary line of a stored scan row (dashboard, /api/scan/status). Only authored numeric forms pass ("N modules, M issues",
- * then after a dash the cut sentences above); any other tail is dropped. A raw engine text becomes the standalone failure sentence.
- */
 const FAILED_SENTENCE = 'This scan could not complete.';
 
 /** The authored cut sentences (src/core/gate-status.js, gate-verdict.js), numeric slots only; a glyph may lead. */
@@ -468,21 +487,8 @@ function customerSummary(summary, notCheckedCount, totalModules) {
 }
 
 module.exports = {
-  relativiseWorkPaths,
-  stripWorkRoot,
-  leaksInternals,
-  isRuleId,
-  customerRuleId,
-  isFindingFilePath,
-  FAILED_SENTENCE,
-  customerFailure,
-  customerNotCheckedList,
-  customerModuleChecks,
-  customerScanSummary,
-  isRepoRelativePath,
-  customerSummary,
-  customerRootCause,
-  customerCoverageReason,
-  customerScanError,
-  customerDetail,
-  customerFixError, customerCrash, classifyNotChecked, describeNotChecked, customerReason, summarizeNotChecked, allowedSentence };
+  relativiseWorkPaths, stripWorkRoot, leaksInternals, isRuleId, customerRuleId, isFindingFilePath, FAILED_SENTENCE, customerFailure,
+  customerNotCheckedList, customerModuleChecks, customerScanSummary, isRepoRelativePath, customerSummary, customerRootCause, customerCoverageReason,
+  customerScanError, customerDetail, customerFixError, customerCrash, customerNotChecked, classifyNotChecked, describeNotChecked, customerReason,
+  summarizeNotChecked, allowedSentence,
+};

@@ -10,7 +10,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
 const { analyzeJsTaint, parseJsAst } = require('../src/core/cfg-taint');
-const { anyOperandFromRequest, originVisits } = require('../src/core/cfg-taint-request-origin');
+const { anyOperandFromRequest, originVisits, originWork } = require('../src/core/cfg-taint-request-origin');
 
 function loadTs() {
   try { return require('typescript'); } catch {
@@ -255,8 +255,21 @@ describe('origin graph: each node is expanded once', () => {
   });
   it('many classes sharing a method name are linear, and the one request call is still proven', () => {
     const many = (n, arg) => Array.from({ length: n }, (_, i) => `class K${i} { get(u) { return ${href('u')}; } }\nk${i}.get(${i === n - 1 ? arg : `x${i}`});`).join('\n');
-    const cost = (n) => { const t = process.hrtime.bigint(); hits(many(n, 'x')); return Number(process.hrtime.bigint() - t) / 1e6; };
-    assert.ok(cost(2000) < 1000, 'pairing 2000 definitions with 2000 calls took 1467 ms');
+    const measure = (n) => {
+      const program = parseJsAst(many(n, 'x'), '/app/x.js').ast;
+      const anyProven = program.body.some((s) => s.type === 'ClassDeclaration' && anyOperandFromRequest(s.body.body[0].value.body.body[0].argument, program));
+      return { anyProven, ...originWork(program) };
+    };
+    const [w500, w1000, w2000] = [500, 1000, 2000].map(measure);
+    assert.equal(w500.anyProven || w1000.anyProven || w2000.anyProven, false);
+    for (const m of ['visits', 'edges', 'aliasSteps', 'total']) {
+      assert.ok(w1000[m] < 2.2 * w500[m], `${m} 500->1000 not linear: ${w500[m]} -> ${w1000[m]}`);
+      assert.ok(w2000[m] < 4.5 * w500[m], `${m} 500->2000 not linear: ${w500[m]} -> ${w2000[m]}`);
+    }
+    assert.ok(w2000.total < 80000, `expected linear work budget for 2000 classes, got ${JSON.stringify(w2000)}`);
+    const full2000 = hits(many(2000, 'x'));
+    assert.equal(full2000.length, 2000);
+    assert.ok(full2000.every((f) => !f.proven));
     assert.ok(hits(many(100, 'req.query.u')).some((f) => f.proven));
     assert.ok(hits(many(100, 'x')).every((f) => !f.proven));
   });

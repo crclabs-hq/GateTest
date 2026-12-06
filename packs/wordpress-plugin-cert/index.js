@@ -11,9 +11,12 @@ const { buildRollup, excludeSoc2 } = require('../../src/core/report-renderer');
 
 const PACK_ID = 'wordpress-plugin-cert';
 const PACK_VERSION = '1.0.0';
+const WP_CERT_MAX_FILES = 100000;
 const REPORT_FORMATS = ['md', 'html', 'json', 'sarif'];
 const NETWORK_COPYLEFT_RE = /^(?:AGPL|SSPL|EUPL|CPAL|OSL)\b/i;
 const README_TITLE_RE = /^===\s*\S[^\r\n]*===/m;
+const REST_OPEN_RULES = new Set(['wp-php:rest-open-permission-callback', 'wp-php:rest-open-mutating-route']);
+const astSeenKey = (file, line, rule, message) => (REST_OPEN_RULES.has(rule) ? `${file}|${line}|rest-open` : `${file}|${line}|${rule}|${message || ''}`);
 
 const loadCore = (ctx, name) => (typeof ctx.loadOptionalCore === 'function' ? ctx.loadOptionalCore(name) : null);
 const normLine = (n) => (Number.isInteger(n) && n >= 1 ? n : 1);
@@ -52,7 +55,9 @@ function runPhpAstChecks(ctx, phpFiles, findings, seenAst, notChecked, targetDir
       for (const hit of (res && res.findings) || []) {
         const line = normLine(hit.line);
         const origRule = String(hit.rule || 'wp-php:security');
-        seenAst.add(`${file.relPath}|${line}|${origRule}`);
+        const key = astSeenKey(file.relPath, line, origRule, hit.message);
+        if (seenAst.has(key)) continue;
+        seenAst.add(key);
         blocking += 1;
         findings.push(makeFinding({
           ruleId: 'wp-cert-php-security', prover: 'ast-php', file: file.relPath, line, blocking: true, basis: 'ast-php-proven',
@@ -74,7 +79,7 @@ function runReleaseCertifier(ctx, targetDir, txtFiles, opts, findings, seenAst, 
     pushNotChecked(notChecked, '.', 'releaseCertifier', 'wp-release-certifier core module unavailable');
     return { status: 'NOT CHECKED', certRes: null, blocking: 0, advisory: 0 };
   }
-  const certOpts = {};
+  const certOpts = { maxFiles: opts.maxFiles || WP_CERT_MAX_FILES };
   const previousDir = opts.previousDir || opts.prevDir || ctx.previousDir || ctx.prevDir || null;
   if (previousDir) certOpts.previousDir = previousDir;
   if (opts.privateKeyPem || ctx.privateKeyPem) certOpts.privateKeyPem = opts.privateKeyPem || ctx.privateKeyPem;
@@ -87,7 +92,7 @@ function runReleaseCertifier(ctx, targetDir, txtFiles, opts, findings, seenAst, 
   let advisory = 0;
   for (const hit of certRes.blockingFindings || []) {
     const line = normLine(hit.line);
-    if (hit.source === 'php-ast' && seenAst.has(`${hit.file}|${line}|${hit.ruleId}`)) continue;
+    if (hit.source === 'php-ast' && seenAst.has(astSeenKey(hit.file, line, hit.ruleId, hit.message))) continue;
     blocking += 1;
     findings.push(makeFinding({
       ruleId: hit.source === 'php-ast' ? 'wp-cert-php-security' : 'wp-cert-release-readiness',
@@ -99,14 +104,16 @@ function runReleaseCertifier(ctx, targetDir, txtFiles, opts, findings, seenAst, 
   }
 
   for (const hit of certRes.advisoryFindings || []) {
+    const line = normLine(hit.line);
+    if (hit.source === 'php-ast' && seenAst.has(astSeenKey(hit.file, line, hit.ruleId, hit.message))) continue;
     const isLicenseRule = hit.ruleId === 'wp-cert:license-gpl-compatibility';
     const explicitIncompatible = isLicenseRule && Boolean(certRes.headers && certRes.headers.license)
       && Boolean(certRes.licenseCheck && !certRes.licenseCheck.compatible);
     if (explicitIncompatible) blocking += 1;
     else advisory += 1;
     findings.push(makeFinding({
-      ruleId: isLicenseRule ? 'wp-cert-license-gpl' : 'wp-cert-release-readiness',
-      prover: 'wp-release-certifier', file: hit.file, line: normLine(hit.line),
+      ruleId: isLicenseRule ? 'wp-cert-license-gpl' : (hit.source === 'php-ast' ? 'wp-cert-php-security' : 'wp-cert-release-readiness'),
+      prover: 'wp-release-certifier', file: hit.file, line,
       blocking: explicitIncompatible, basis: explicitIncompatible ? 'wp-license-incompatible' : 'wp-cert-hygiene',
       message: `[${hit.ruleId}] ${hit.message}`, suggestion: hit.remediation, extra: { originalRuleId: hit.ruleId },
     }));
@@ -236,7 +243,9 @@ module.exports = definePack({
       return makeNotCheckedResponse(ctx, targetDir, opts.audience, notChecked);
     }
 
-    const collected = ctx.collectRepoFiles(targetDir, { extensions: ['.php', '.txt'], notChecked });
+    const maxFiles = Number.isInteger(opts.maxFiles) && opts.maxFiles > 0 ? opts.maxFiles : WP_CERT_MAX_FILES;
+    const stats = {};
+    const collected = ctx.collectRepoFiles(targetDir, { extensions: ['.php', '.txt'], notChecked, stats, maxFiles });
     const phpFiles = collected.filter((f) => f.ext === '.php');
     const txtFiles = collected.filter((f) => f.ext === '.txt');
     if (phpFiles.length === 0) {
@@ -247,7 +256,7 @@ module.exports = definePack({
     const findings = [];
     const seenAst = new Set();
     const phpAst = runPhpAstChecks(ctx, phpFiles, findings, seenAst, notChecked, targetDir);
-    const cert = runReleaseCertifier(ctx, targetDir, txtFiles, opts, findings, seenAst, notChecked);
+    const cert = runReleaseCertifier(ctx, targetDir, txtFiles, { ...opts, maxFiles }, findings, seenAst, notChecked);
     const license = runLicenseGraphCheck(ctx, targetDir, opts, findings, notChecked);
 
     const pluginName = (cert.certRes && cert.certRes.headers && cert.certRes.headers.pluginName)
@@ -273,7 +282,13 @@ module.exports = definePack({
       findingsDigest: compliance.correlated ? compliance.correlated.findingsDigest : null,
       inventoryDigest: cert.certRes ? cert.certRes.inventoryDigest : null,
     };
-    const canonical = { packId: PACK_ID, packVersion: PACK_VERSION, verdict, summary, findings, rollups: compliance.frameworkFindings, notChecked };
+    const coverage = {
+      phpFilesRead: phpFiles.length,
+      filesNotRead: Number(stats.notRead) || 0,
+      truncated: Boolean(stats.truncated),
+      complete: !stats.truncated && notChecked.length === 0,
+    };
+    const canonical = { packId: PACK_ID, packVersion: PACK_VERSION, verdict, summary, coverage, findings, rollups: compliance.frameworkFindings, notChecked };
     const rendered = renderArtifacts(ctx, canonical, opts.audience, {
       remediationMarkdown: cert.certRes ? cert.certRes.remediationMarkdown : '',
       correlatedMarkdown: compliance.correlatedMarkdown,

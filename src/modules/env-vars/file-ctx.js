@@ -7,6 +7,8 @@
  * 40,000 reads costs the same per read as a small file.
  */
 
+const { ENV_KEY_RE } = require('./platform-env');
+
 const MAX_ANCESTORS = 64;
 const UNKNOWN_BLOCK = -2;
 const BRACKET_KEY_RE = /(?:\bprocess\.env|(?<![\w$.])env)\[\s*(['"`])( +)\1\s*\]/g;
@@ -23,7 +25,7 @@ function bracketKeyText(masked, lines, lineStart) {
     while ((m = BRACKET_KEY_RE.exec(masked[k])) !== null) {
       const at = m.index + m[0].indexOf(m[1]) + 1;
       const key = lines[k].slice(at, at + m[2].length);
-      if (!/^[A-Z][A-Z0-9_]+$/.test(key)) continue;
+      if (!ENV_KEY_RE.test(key)) continue;
       parts.push(joined.slice(last, lineStart[k] + at), key);
       last = lineStart[k] + at + m[2].length;
     }

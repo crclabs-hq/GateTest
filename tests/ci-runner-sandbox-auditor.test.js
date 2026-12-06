@@ -114,7 +114,7 @@ describe('ci-runner-sandbox-auditor', () => {
     assert.ok(sarif.runs[0].results.length >= 4);
 
     const emptyRun = spawnSync(process.execPath, [CLI, '--target', emptyDir], { encoding: 'utf8' });
-    assert.equal(emptyRun.status, 0);
+    assert.equal(emptyRun.status, 2);
     assert.equal(JSON.parse(emptyRun.stdout).status, 'NOT CHECKED');
   }));
 });

@@ -20,7 +20,18 @@ const { makeTempDir } = require('../helpers/tmp-dir');
 const { HOSTED_UNSAFE_MODULES } = require('../../src/core/hosted-mode');
 
 h.load();
-const BASE = { 'app.js': 'function run(cmd) { return eval(cmd); }\nmodule.exports = { run };\n' };
+// The planted blocking finding is a provider-shaped LIVE credential, which always blocks under the report-first standing
+// (Craig 2026-11-30, PR 10843); the eval of a caller string it used to plant is an unproven rule and no longer blocks.
+// Built at runtime from a seeded generator so no key-shaped literal sits in this file (the self-scan reads tests too).
+const RAND = (n, seed) => {
+  let s = seed;
+  let o = '';
+  const A = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  for (let i = 0; i < n; i++) { s = (s * 1103515245 + 12345) & 0x7fffffff; o += A[s % A.length]; }
+  return o;
+};
+const STRIPE_LIVE = ['sk', 'live', RAND(32, 7)].join('_');
+const BASE = { 'app.js': `const stripeKey = '${STRIPE_LIVE}';\nmodule.exports = { stripeKey };\n` };
 const SCAN_MS = 120000;
 const mark = (m) => `require('fs').writeFileSync(${JSON.stringify(m)}, JSON.stringify(process.env));\n`;
 const bin = (m) => ({ text: `#!/usr/bin/env node\n${mark(m)}`, mode: 0o755 });

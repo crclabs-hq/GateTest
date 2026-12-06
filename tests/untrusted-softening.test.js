@@ -25,7 +25,7 @@ const path = require('node:path');
 
 process.env.GATETEST_NO_TELEMETRY = '1';
 
-const { makeTempDir } = require('./helpers/tmp-dir');
+const { makeTempDir } = require('./helpers/tmp-dir-standing-off'); // pins standing OFF, see the helper
 const { GateTest } = require('../src/index.js');
 const trust = require('../src/core/trust-context');
 const flaky = require('../src/core/flaky-ledger');

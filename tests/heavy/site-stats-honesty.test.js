@@ -61,6 +61,12 @@ function numbersValues(src) {
   return [...block.matchAll(/\{ big: (`[^`]*`|[^,\n{}`]+),\s*text: ("[^"]*"|`[^`]*`)/g)].map((m) => ({ value: m[1].trim(), label: m[2].slice(1, -1) }));
 }
 
+// Every figure of every `<SceneFigures ... figures={[...]}` band in page.tsx.
+function sceneValues(src) {
+  return [...src.matchAll(/figures=\{\[([\s\S]*?)\]\}/g)].flatMap(([, block]) =>
+    [...block.matchAll(/\{ value: (`[^`]*`|"[^"]*"|[^,\n{}`"]+), label: ("[^"]*"|`[^`]*`)/g)].map((m) => ({ value: m[1].trim(), label: m[2].slice(1, -1) })));
+}
+
 describe('site-stats honesty lock', () => {
   it('site-stats.json exists and is well-formed', () => {
     assert.ok(fs.existsSync(STATS_PATH), 'website/app/data/site-stats.json must exist (run scripts/generate-site-stats.js)');
@@ -109,8 +115,16 @@ describe('site-stats honesty lock', () => {
     assert.ok(tests, 'the plate shows the tests-passing stat');
     assert.match(tests.value, /^TESTS_PASSING$/, `tests passing must render tests.displayPassing from the JSON via TESTS_PASSING, not ${tests.value}`);
     if (tests.value === 'TESTS_PASSING') assert.match(data, /export const TESTS_PASSING = siteStats\.tests\.displayPassing;/, 'tests passing must be tests.displayPassing from the JSON');
-    const mods = values.find((v) => /checks in one engine/.test(v.label));
-    assert.ok(mods && mods.value === 'String(CHECKS)', 'the band\'s module count is the modules.total read above, via CHECKS');
+    // The module count is on page.tsx's SceneFigures bands (00d60f34d): still the modules.total read above.
+    const band = sceneValues(home);
+    assert.ok(band.length >= 4, `the SceneFigures bands list their figures (found ${band.length})`);
+    assert.match(home, /^import \{[^}]*\bCHECKS\b[^}]*\} from "\.\/components\/home\/home-data";$/m, 'page.tsx reads CHECKS from home-data');
+    const mods = band.find((v) => v.label === 'checks in one gate');
+    assert.ok(mods && mods.value === 'CHECKS', 'the band\'s module count is the modules.total read above, via CHECKS');
+    for (const { value, label } of band) {
+      if (label === 'answers on every report: passed, found, not checked') continue; // the label lists the three it counts
+      assert.doesNotMatch(value, /^["'`]?\d/, `"${label}" must be read from a data file, not typed: value: ${value}`);
+    }
     assert.doesNotMatch(nums.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, ''), TYPED_COUNT, 'HomeNumbers.tsx must not type a test or module count in a string: read it from home-data');
     for (const f of [HOME_PATH, ...fs.readdirSync(HOME_DIR).filter((n) => n.endsWith('.tsx')).map((n) => path.join(HOME_DIR, n))]) {
       assert.doesNotMatch(typedText(fs.readFileSync(f, 'utf8')), TYPED_COUNT, `${path.relative(ROOT, f)} must not type a test or module count: read it from site-stats.json`);

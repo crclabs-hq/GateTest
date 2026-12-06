@@ -22,11 +22,13 @@ const SAFE_SPECIAL_VARS = new Set([
 const SAFE_NUMERIC_RHS_RE = /^(?:\d+|\$(?:RANDOM|LINENO|SECONDS|SHLVL|PPID|UID|EUID|BASHPID|EPOCHSECONDS|EPOCHREALTIME|\?|\$|!|#)|\$\{(?:RANDOM|LINENO|SECONDS|SHLVL|PPID|UID|EUID|BASHPID|EPOCHSECONDS|EPOCHREALTIME)\})$/;
 const ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)=/;
 const MAX_SUB_DEPTH = 8;
+const MAX_DOLLAR_PAREN_DEPTH = 64;
 const baseCmd = (raw) => (!raw ? '' : raw.slice(raw.lastIndexOf('/') + 1));
 const lineContLen = (src, i) => (src[i] === '\\' && (src[i + 1] === '\n' ? 2 : (src[i + 1] === '\r' && src[i + 2] === '\n' ? 3 : 0))) || 0;
 
-function scanDollarParen(src, start, startLine) {
+function scanDollarParen(src, start, startLine, callDepth = 0) {
   const isArith = src[start + 2] === '('; const openLen = isArith ? 3 : 2;
+  if (callDepth >= MAX_DOLLAR_PAREN_DEPTH) return { end: Math.min(start + openLen, src.length), inner: '', endLine: startLine, isArith };
   let i = start + openLen; let depth = isArith ? 2 : 1; let line = startLine; let mode = 'plain';
   while (i < src.length && depth > 0) {
     const ch = src[i];
@@ -35,7 +37,7 @@ function scanDollarParen(src, start, startLine) {
     if (ch === '\\' && i + 1 < src.length) { if (src[i + 1] === '\n') line += 1; i += 2; continue; }
     if (mode === 'double') {
       if (ch === '"') { mode = 'plain'; i += 1; continue; }
-      if (ch === '$' && src[i + 1] === '(') { const n = scanDollarParen(src, i, line); line = n.endLine; i = n.end; continue; }
+      if (ch === '$' && src[i + 1] === '(') { const n = scanDollarParen(src, i, line, callDepth + 1); line = n.endLine; i = n.end; continue; }
       i += 1; continue;
     }
     if (ch === "'" || ch === '"') { mode = ch === "'" ? 'single' : 'double'; i += 1; continue; }
@@ -297,6 +299,10 @@ function buildAstFromTokens(tokens, inSubstitution = false) {
   return { lists, functions };
 }
 
+function appendAll(dst, src) {
+  for (let i = 0; i < src.length; i += 1) dst.push(src[i]);
+}
+
 /** Parse a shell script into a typed AST plus structural security findings. */
 function parseBashScript(source, options = {}) {
   const { startLine = 1, depth = 0, inSubstitution = false } = options;
@@ -308,8 +314,8 @@ function parseBashScript(source, options = {}) {
   const collectSub = (sub) => {
     if (depth >= MAX_SUB_DEPTH || !sub.text || !sub.text.trim()) return;
     const c = parseBashScript(sub.text, { startLine: sub.line, depth: depth + 1, inSubstitution: true });
-    commands.push(...c.commands); pipelines.push(...c.pipelines); setFlags.push(...c.setFlags);
-    pipeToShellSinks.push(...c.pipeToShellSinks); unquotedExpansions.push(...c.unquotedExpansions); errorSwallows.push(...c.errorSwallows);
+    appendAll(commands, c.commands); appendAll(pipelines, c.pipelines); appendAll(setFlags, c.setFlags);
+    appendAll(pipeToShellSinks, c.pipeToShellSinks); appendAll(unquotedExpansions, c.unquotedExpansions); appendAll(errorSwallows, c.errorSwallows);
   };
 
   for (const list of lists) {

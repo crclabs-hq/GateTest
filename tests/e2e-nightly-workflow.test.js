@@ -280,7 +280,7 @@ function workspace() {
   fs.mkdirSync(path.join(dir, '.gatetest-e2e'));
   fs.writeFileSync(path.join(dir, '.gatetest-e2e', 'not-checked.txt'), '');
   fs.mkdirSync(path.join(dir, 'scripts', 'ops'), { recursive: true });
-  for (const f of ['e2e-summary.js', 'e2e-not-checked.js']) {
+  for (const f of ['e2e-summary.js', 'e2e-not-checked.js', 'e2e-artifact-bound.js']) {
     fs.copyFileSync(path.join(ROOT, 'scripts', 'ops', f), path.join(dir, 'scripts', 'ops', f));
   }
   fs.mkdirSync(path.join(dir, 'website'));

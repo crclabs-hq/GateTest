@@ -21,7 +21,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { makeTempDir } = require('./helpers/tmp-dir');
+const { makeTempDir } = require('./helpers/tmp-dir-standing-off'); // pins standing OFF, see the helper
 
 const ROOT = path.resolve(__dirname, '..');
 const callback = require(path.join(ROOT, 'website', 'app', 'lib', 'github-callback.js'));

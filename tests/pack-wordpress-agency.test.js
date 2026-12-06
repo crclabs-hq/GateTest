@@ -347,4 +347,40 @@ describe('packs/wordpress-agency — Composer license graph, VEX reachability, a
       assert.equal(res.report.fleetSummary.plugins[0].status, 'NOT CHECKED');
     });
   });
+
+  it('full-tree coverage: lifts the 2,000-file default cap and honestly reports NOT CHECKED when an explicit maxFiles cap truncates', () => {
+    withTempDir((tmp) => {
+      const dir = path.join(tmp, 'multi-file-plugin');
+      writePhpPlugin(dir, {
+        'a.php': '<?php\nfunction a_ok() { return esc_html("a"); }\n',
+        'b.php': '<?php\nfunction b_ok() { return esc_html("b"); }\n',
+        'c.php': '<?php\nfunction c_ok() { return esc_html("c"); }\n',
+        'd.php': '<?php\nfunction d_ok() { return esc_html("d"); }\n',
+      });
+
+      const observedMaxFiles = [];
+      const baseCtx = createCoreContext();
+      const spyCtx = {
+        ...baseCtx,
+        collectRepoFiles: (targetDir, opts) => {
+          observedMaxFiles.push(opts && opts.maxFiles);
+          return baseCtx.collectRepoFiles(targetDir, opts);
+        },
+      };
+      const fullRes = loadValidatedPack(PACK_DIR, spyCtx).run({ targetDir: dir });
+      assert.ok(observedMaxFiles[0] >= 100000, `expected full-tree maxFiles >= 100000, got ${observedMaxFiles[0]}`);
+      assert.equal(fullRes.verdict, 'PASSED');
+      assert.equal(fullRes.coverage.complete, true);
+      assert.equal(fullRes.coverage.truncated, false);
+      assert.equal(fullRes.coverage.filesNotRead, 0);
+      assert.equal(fullRes.filesScanned, 4);
+
+      const cappedRes = loadValidatedPack(PACK_DIR, createCoreContext()).run({ targetDir: dir, options: { maxFiles: 2 } });
+      assert.equal(cappedRes.verdict, 'NOT CHECKED');
+      assert.equal(cappedRes.coverage.truncated, true);
+      assert.equal(cappedRes.coverage.filesNotRead, 2);
+      assert.equal(cappedRes.coverage.complete, false);
+      assert.ok(cappedRes.notChecked.some((nc) => nc.reason.includes('file limit reached (2 files read, 2 more matching files not read)')));
+    });
+  });
 });

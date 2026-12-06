@@ -268,9 +268,13 @@ function matchAssignFloat(code) {
 const JS_PROP_FLOAT_RE =
   /(?<![\w$])(?:this|[A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\s*=\s*(parseFloat|Number)\s*\(/;
 
-// Python: `price = float(x)` / `self.total = float(x)`.
-const PY_ASSIGN_FLOAT_RE =
-  /\b(?:self\.)?([A-Za-z_][\w]*)\s*(?::\s*[\w[\]., ]+)?\s*=\s*float\s*\(/;
+const {
+  isFormattedHundredth,
+  NEUTRAL_MONEY_DENY,
+  isConversionConstant,
+  matchPyAssignFloat,
+  isDisplayDivision,
+} = require('./money-float-minor-units');
 
 // `.toFixed(N)`. We capture N so we can check precision.
 // Anchored on the literal `.toFixed(N)` and the receiver read backwards: the unanchored `([A-Za-z_$][\w$]*)\.toFixed` restarted at
@@ -390,10 +394,8 @@ function assignTarget(before) {
 }
 function nameWords(name) {
   return String(name || '')
-    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .split(/[_\-\s]+/)
-    .map((w) => w.toLowerCase())
-    .filter(Boolean);
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z]{2,})([A-Z][a-z])/g, '$1_$2')
+    .split(/[_\-\s$]+/).map((w) => w.toLowerCase()).filter(Boolean);
 }
 function isDisplayTargetName(name) {
   return nameWords(name).some((w) => DISPLAY_TARGET_WORDS.has(w));
@@ -454,7 +456,7 @@ const SQL_COUNT_KEY_RE =
 // The aliased form: `sum(x)::int AS total` / `::bigint as "total"` in a SQL
 // string. The cast says the column is an integer; the alias is the key a row
 // is read back under.
-const SQL_INT_ALIAS_RE = /::\s*(?:int|integer|int4|int8|bigint|smallint)\b[^`'"\n;]*?\bas\s+"?([A-Za-z_$][\w$]*)"?/gi;
+const SQL_INT_ALIAS_RE = /::\s*(?:int|integer|int4|int8|bigint|smallint)\b[^`'"\n;]{0,120}?\bas\s+"?([A-Za-z_$][\w$]*)"?/gi;
 function sqlCountKeys(text) {
   const keys = new Set();
   const re = new RegExp(SQL_COUNT_KEY_RE.source, 'g');
@@ -527,17 +529,10 @@ const UNIT_WORDS = new Set([
 // `hours * tariff`, `size * perByte`: the word `per` of `perMinute|perHour|...`).
 const RATE_WORDS = new Set(['rate', 'fx', 'qty', 'tariff', 'tariffs', 'per', 'billing', 'billings', 'multiplier', 'multipliers', 'factor', 'factors']);
 const TOKEN_RE = /([A-Za-z_$][\w$]*)|(\d[\w.]*|\.\d\w*)|(\n)|([`'"])|(>>>=|\*\*=|&&=|\|\|=|\?\?=|<<=|>>=|>>>|===|!==|\.\.\.|\?\.(?!\d)|=>|==|!=|<=|>=|&&|\|\||\?\?|\+\+|--|\*\*|<<|>>|[-+*/%&|^]=|\S)/g;
-const T_ID = 0;
-const T_NUM = 1;
-const T_QUOTE = 2;
-const T_OP = 3;
+const T_ID = 0, T_NUM = 1, T_QUOTE = 2, T_OP = 3;
 function tokenize(joined) {
-  const kind = [];
-  const text = [];
-  const nl = [];
-  const ln = [];
-  let line = 0;
-  let sawNl = 0;
+  const kind = [], text = [], nl = [], ln = [];
+  let line = 0, sawNl = 0;
   const re = new RegExp(TOKEN_RE.source, 'g');
   let m;
   while ((m = re.exec(joined)) !== null) {
@@ -615,13 +610,8 @@ function isMoneyishName(name) {
 // and `minutes * 60` under a money name is an hourly rate. No unary operators, calls other
 // than the Math list, index access, `||`/`??`/ternary, literals as terms. A generic
 // accumulator (margin, total, balance, credit) may also add or subtract a neutral
-// identifier chain (`b.hours - used`) as long as a unit term is present.
+// identifier chain (`b.hours - used`, excluding NEUTRAL_MONEY_DENY) with a unit term.
 const MATH_FNS = new Set(['ceil', 'floor', 'round', 'trunc', 'max', 'min']);
-const CONVERSION_CONSTANTS = [86400, 3600, 1024, 1000, 365, 60, 24, 7];
-function isConversionConstant(n) {
-  if (n === 1) return true;
-  return n > 1 && CONVERSION_CONSTANTS.some((c) => n % c === 0 && isConversionConstant(n / c));
-}
 const GRAMMAR_DEPTH_CAP = 40;
 function chainOf(g) {
   const { tk } = g;
@@ -666,7 +656,7 @@ function gChain(g, neutralOk) {
     for (const w of nameWords(seg)) if (MONEY_NAME_RE.test(w) || RATE_WORDS.has(w)) { g.ok = false; return; }
   }
   if (nameWords(segs[segs.length - 1]).some((w) => UNIT_WORDS.has(w))) { g.unit = true; return; }
-  if (!neutralOk) g.ok = false;
+  if (!neutralOk || segs.some((seg) => nameWords(seg).some((w) => NEUTRAL_MONEY_DENY.has(w)))) g.ok = false;
 }
 function gDivisor(g) {
   const { tk } = g;
@@ -865,7 +855,6 @@ function isIntegerTimesConstant(line, mArith, opIdx, intNames) {
 }
 
 const { isLoggedInTemplate } = require('./money-float-log-template');
-const { isFormattedHundredth } = require('./money-float-minor-units');
 function isMinorUnitsDisplay(line, mArith, opIdx) {
   if (mArith[2] !== '/') return false;
   const rhs0 = line.slice(opIdx + 1).trimStart();
@@ -880,37 +869,6 @@ function isMinorUnitsDisplay(line, mArith, opIdx) {
   if (DISPLAY_FORMATTER_RE.test(before) || inTemplate) return true;
   const target = assignTarget(before);
   return !!(target && isDisplayTargetName(target[1]));
-}
-
-// A division whose result is only SHOWN: it sits in a JSX `${…}` text hole, or inside the argument list of a locale / currency
-// formatter call (`convertToLocale({ amount: total / item.quantity })`,
-// `formatPrice(price / 100)`, `new Intl.NumberFormat().format(x / 100)`).
-// Nothing is stored or summed, so there is no float to lose. The enclosing
-// `${` or `(` must still be open at the division — a divide that merely
-// follows a formatter on the line does not count, and an assignment, a
-// return or a call to any other function still fires.
-const FORMATTER_CALL_RE = /(?:\bformat[A-Za-z]*|\b[A-Za-z]*Formatter|\bconvert[A-Za-z]*Locale|\.toLocaleString|\bIntl\.NumberFormat)\s*\(\s*$/;
-function isDisplayDivision(line, mArith) {
-  if (mArith[2] !== '/') return false;
-  const before = line.slice(0, mArith.index);
-  // JSX text `<span>${price / 100}</span>`: a literal `$` then a `{…}` hole.
-  // A real template literal (an odd number of backticks before) is NOT this:
-  // an assigned or sent template string stores the value (log-sink tests).
-  if (/>[^<`]*\$\{[^}]*$/.test(before) && (before.match(/`/g) || []).length % 2 === 0) return true;
-  const stack = [];
-  for (let k = 0; k < before.length; k += 1) {
-    const c = before[k];
-    if (c === '(' || c === '{' || c === '[') stack.push(k);
-    else if (c === ')' || c === '}' || c === ']') stack.pop();
-  }
-  for (const open of stack) {
-    if (before[open] !== '(' && before[open] !== '{') continue;
-    if (FORMATTER_CALL_RE.test(before.slice(Math.max(0, open - 80), open + 1))) return true;
-    // `fmt({ amount: x / y })`: the brace is the call's single object argument.
-    if (before[open] === '{' && /\(\s*$/.test(before.slice(0, open))
-      && FORMATTER_CALL_RE.test(before.slice(Math.max(0, before.lastIndexOf('(', open) - 80), before.lastIndexOf('(', open) + 1))) return true;
-  }
-  return false;
 }
 
 // issue #771 (GT-06): JSX prose such as `<p>$19.99/month</p>` or
@@ -994,6 +952,10 @@ class MoneyFloatModule extends BaseModule {
   }
 
   async run(result, config) {
+    if (this._isUrlOnlyScan(config)) {
+      this._notChecked(result, 'moneyFloat reads source files, not a live URL');
+      return;
+    }
     const projectRoot = (config && config.projectRoot) || process.cwd();
     const files = this._collect(projectRoot);
 
@@ -1011,28 +973,38 @@ class MoneyFloatModule extends BaseModule {
       fileCount: files.length,
     });
 
+    const MAX_FILE_BYTES = 5 * 1024 * 1024;
     let issues = 0;
     let filesWithLibrary = 0;
+    let unreadable = 0;
+    let oversize = 0;
 
     for (const abs of files) {
       const rel = repoRelative(projectRoot, abs);
+      let stat;
+      try { stat = fs.statSync(abs); } catch { unreadable += 1; continue; }
+      if (!stat.isFile()) { unreadable += 1; continue; }
+      if (stat.size > MAX_FILE_BYTES) { oversize += 1; continue; }
       let text;
+      try { text = fs.readFileSync(abs, 'utf-8'); } catch { unreadable += 1; continue; }
+      if (typeof text !== 'string' || text.length > MAX_FILE_BYTES) { oversize += 1; continue; }
+
       try {
-        text = fs.readFileSync(abs, 'utf-8');
-      } catch {
-        continue;
+        const hasLibrary = LIBRARY_PATTERNS.some((re) => re.test(text));
+        if (hasLibrary) filesWithLibrary += 1;
+        const ext = path.extname(abs).toLowerCase();
+        if (JS_EXTS.has(ext)) issues += this._scanJs(rel, text, result, hasLibrary);
+        else if (PY_EXTS.has(ext)) issues += this._scanPy(rel, text, result, hasLibrary);
+      } catch (err) {
+        this._notChecked(result, `moneyFloat could not scan ${rel}`, err);
       }
-      if (text.length > 5 * 1024 * 1024) continue;
+    }
 
-      const hasLibrary = LIBRARY_PATTERNS.some((re) => re.test(text));
-      if (hasLibrary) filesWithLibrary += 1;
-
-      const ext = path.extname(abs).toLowerCase();
-      if (JS_EXTS.has(ext)) {
-        issues += this._scanJs(rel, text, result, hasLibrary);
-      } else if (PY_EXTS.has(ext)) {
-        issues += this._scanPy(rel, text, result, hasLibrary);
-      }
+    if (unreadable > 0 || oversize > 0) {
+      const parts = [];
+      if (unreadable > 0) parts.push(`${unreadable} unreadable`);
+      if (oversize > 0) parts.push(`${oversize} over 5 MB limit`);
+      this._notChecked(result, `${unreadable + oversize} file(s) not checked (${parts.join(', ')})`);
     }
 
     if (filesWithLibrary > 0) {
@@ -1081,7 +1053,8 @@ class MoneyFloatModule extends BaseModule {
     const layout = LAYOUT_CONTEXT_RE.test(text);
     const countKeys = sqlCountKeys(text);
     const intNames = integerNames(text);
-    const unitNames = unitDerivedNames(masked);
+    let unitNamesCache = null;
+    const getUnitNames = () => (unitNamesCache || (unitNamesCache = unitDerivedNames(masked)));
     // issue #771 (GT-06): lines inside a toCents/fromMicros-shaped
     // conversion helper are the fix, not the bug — see computeConversionExemptLines.
     const conversionExempt = computeConversionExemptLines(masked);
@@ -1090,7 +1063,7 @@ class MoneyFloatModule extends BaseModule {
     for (let i = 0; i < lines.length; i += 1) {
       const code = masked[i] || '';
       if (!code.trim() || this._suppressed(lines, i) || conversionExempt[i]) continue;
-      const at = { rel, line: i + 1, sev, fileHasMoneyContext, countKeys, intNames, unitNames, layout };
+      const at = { rel, line: i + 1, sev, fileHasMoneyContext, countKeys, intNames, getUnitNames, layout };
       if (!hasLibrary) {
         issues += this._castRule(code, at, result);
         issues += this._arithmeticRule(code, at, result);
@@ -1153,7 +1126,7 @@ class MoneyFloatModule extends BaseModule {
       // Integer minor units added or subtracted are exact.
       const additive = mCompound[2] === '+=' || mCompound[2] === '-=';
       if (additive && (isMinorUnitsIdentifier(mCompound[1]) || rhsIsAllMinorUnits(rhs))) return 0;
-      if (statementIsUnitQuantities(code, at.line - 1, at.unitNames)) return 0;
+      if (statementIsUnitQuantities(code, at.line - 1, at.getUnitNames())) return 0;
       const fires = generic
         ? hasCorroboratingMoneyIdentifier(code, mCompound[1]) && !isTrivialIncrementRhs(rhs)
         : true;
@@ -1265,7 +1238,7 @@ class MoneyFloatModule extends BaseModule {
 
       if (this._suppressed(lines, i)) continue;
 
-      const m = PY_ASSIGN_FLOAT_RE.exec(codeLine);
+      const m = matchPyAssignFloat(codeLine);
       if (m && MONEY_NAME_RE.test(m[1])) {
         result.addCheck(`money-float:py-float-cast:${rel}:${i + 1}`, false, {
           severity: errSev,

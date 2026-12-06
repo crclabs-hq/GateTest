@@ -119,7 +119,6 @@ function tallyVerdicts(verdicts, ledger, decisionOpts) {
   let downgraded = 0;
   let downgradedToWarning = 0;
   let downgradedToNotChecked = 0;
-  let blockingUnderGrace = 0;
   const breakdown = { real: 0, acceptable: 0, falsePositive: 0, unsure: 0 };
 
   for (const v of verdicts) {
@@ -127,7 +126,6 @@ function tallyVerdicts(verdicts, ledger, decisionOpts) {
     const decision = standingDecision(stamp, decisionOpts);
     if (decision.effect === 'unchanged' || decision.effect === 'block') {
       blocking += 1;
-      if (decision.grace) blockingUnderGrace += 1;
       if (v.verdict === 'real') breakdown.real += 1;
       else if (v.verdict === 'acceptable') breakdown.acceptable += 1;
       else if (v.verdict === 'unsure') breakdown.unsure += 1;
@@ -147,7 +145,6 @@ function tallyVerdicts(verdicts, ledger, decisionOpts) {
     downgraded,
     downgradedToWarning,
     downgradedToNotChecked,
-    blockingUnderGrace,
     blockingBreakdown: breakdown,
     nonActionableBlocking,
     nonActionableRate: blocking > 0 ? round4(nonActionableBlocking / blocking) : 0,
@@ -172,15 +169,13 @@ function evaluateEstatePrecision(estateVerdictsPath, ledgerPath, options = {}) {
 
   const now = options.now || new Date('2026-11-26T00:00:00Z');
   const baselineBefore = tallyVerdicts(verdicts, ledger, { enforce: false, now });
-  const stage1Grace = tallyVerdicts(verdicts, ledger, { enforce: true, now, noGrace: false });
-  const sovereignAfter = tallyVerdicts(verdicts, ledger, { enforce: true, now, noGrace: true });
+  const sovereignAfter = tallyVerdicts(verdicts, ledger, { enforce: true, now });
 
   return {
     status: 'checked',
     corpusId: estate.id || path.basename(estateVerdictsPath),
     ledgerCounts: ledger.counts || null,
     estateABaselineBefore: baselineBefore,
-    estateAStage1Grace: stage1Grace,
     estateASovereignAfter: sovereignAfter,
     nonActionableRateBefore: baselineBefore.nonActionableRate,
     nonActionableRateAfter: sovereignAfter.nonActionableRate,

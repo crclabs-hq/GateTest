@@ -26,6 +26,11 @@
 // hand-built except the diff attribution the queue worker adds (`inDiff`).
 // =============================================================================
 
+// This file plants a real blocking finding from a rule that has no judged evidence yet. Since the
+// grace ended (2026-11-29) a hosted run reports such a rule as advisory, so the fixture pins standing
+// OFF (=0, every error blocks) to keep exercising the blocking path it is about.
+process.env.GATETEST_ENFORCE_STANDING = '0';
+
 const { describe, it, before } = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');

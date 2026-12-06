@@ -255,6 +255,7 @@ function handleAssignment(tokens, i, scopeStart, scopeEnd, state) {
 }
 
 function analyzeMethodScope(tokens, scopeStart, scopeEnd, classInfo, filePath, findings) {
+  if (!tokens.length || scopeStart > scopeEnd) return;
   const state = {
     constStrings: new Map(classInfo.constants),
     taintedSql: new Set(),
@@ -346,7 +347,7 @@ function scanJavaSource(source, filePath = 'Main.java') {
   const classCache = new Map();
 
   if (scopes.length === 0) {
-    analyzeMethodScope(tokens, 0, Math.max(0, tokens.length - 1), { constants: new Map(), hasResolveClass: false }, filePath, findings);
+    if (tokens.length > 0) analyzeMethodScope(tokens, 0, tokens.length - 1, { constants: new Map(), hasResolveClass: false }, filePath, findings);
   } else {
     for (let i = 0; i < tokens.length; i += 1) {
       if (enclosing[i] >= 0 && scopes[enclosing[i]].kind === 'type') continue;

@@ -45,6 +45,20 @@ function moduleOf(m) {
   };
 }
 
+/** Per-rule allow-list: class id + clamped non-negative ints (optional fixed/dismissed). */
+function ruleOf(r) {
+  if (!r || typeof r !== 'object') return null;
+  const fixed = count(r.fixed);
+  const dismissed = count(r.dismissed);
+  return {
+    id: r.id,
+    fired: count(r.fired),
+    silenced: count(r.silenced),
+    ...(fixed > 0 ? { fixed } : {}),
+    ...(dismissed > 0 ? { dismissed } : {}),
+  };
+}
+
 /** The record that may leave the machine, rebuilt field by field from any record-shaped object. */
 function narrowRecord(raw) {
   const modules = Array.isArray(raw.modules) ? raw.modules : [];
@@ -61,10 +75,10 @@ function narrowRecord(raw) {
     totalErrors: count(raw.totalErrors),
     totalWarnings: count(raw.totalWarnings),
     modules: modules.slice(0, MAX_MODULES_PER_RECORD).map(moduleOf).filter(Boolean),
-    rules: classRuleCounts(raw.rules).slice(0, MAX_RULES_PER_RECORD),
+    rules: classRuleCounts(raw.rules).slice(0, MAX_RULES_PER_RECORD).map(ruleOf).filter(Boolean),
   };
 }
 
 module.exports = {
-  narrowRecord, moduleOf, suiteOf, sourceOf, surfaceOf, eventIdOf, gateStatusOf, count, SURFACES, MAX_MODULES_PER_RECORD, MAX_RULES_PER_RECORD,
+  narrowRecord, moduleOf, ruleOf, suiteOf, sourceOf, surfaceOf, eventIdOf, gateStatusOf, count, SURFACES, MAX_MODULES_PER_RECORD, MAX_RULES_PER_RECORD,
 };

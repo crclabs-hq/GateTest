@@ -52,6 +52,9 @@ name: Mutation testing — Nightly
 #   - Dispatch inputs arrive as INPUT_<NAME>; a schedule run has none, so the
 #     first step defaults them, validates them once and writes them down.
 #   - Workflow-level `env:` is dropped, so settings are exported per step.
+#   - The evidence (run.log, exit file, mutant journal) lives OUTSIDE the
+#     checkout, in a fresh $E per run (two runs can share a host): runs 34 and
+#     35 lost the checkout and every record with it. $E older than 14 days goes.
 #   - No secrets are referenced. No GitHub issue is opened (the GitHub file
 #     used `gh`, which is not on the runner): the red run is the signal.
 #   - TIME CAPS ARE NOT VERIFIED FOR THIS RUN. precision.yml and
@@ -100,8 +103,13 @@ jobs:
           echo "nproc=$(nproc)"; df -h . | tail -1
           echo "head=$(git rev-parse HEAD 2>/dev/null || echo unknown) user=$(id -un)"
           D=.gatetest/mutation-nightly
+          BASE="${MUTATION_EVIDENCE_DIR:-/var/tmp}"
           rm -rf "$D"
           mkdir -p "$D/reports" "$D/artifact"
+          find "$BASE" -maxdepth 1 -type d -user "$(id -un)" -name 'gatetest-mutation-nightly.*' -mtime +14 -exec rm -rf {} +
+          E="$(mktemp -d "$BASE/gatetest-mutation-nightly.XXXXXX")"
+          echo "$E" > "$D/evidence-dir"
+          echo "checkout=$PWD evidence=$E"
           : > "$D/not-checked.txt"
           MAX="${INPUT_MAX_MUTANTS:-200}"
           BUDGET="${INPUT_BUDGET_MINUTES:-300}"
@@ -169,7 +177,9 @@ jobs:
         if: always()
         run: |
           D=.gatetest/mutation-nightly
+          CHECKOUT="$PWD"
           if [ ! -f "$D/configured" ]; then echo "skipped: the budget was not configured (NOT CHECKED by the verdict)"; exit 0; fi
+          E="$(cat "$D/evidence-dir")"
           BUDGET="$(cat "$D/budget-minutes")"
           LEFT=$(( $(cat "$D/deadline") - $(date +%s) ))
           CAP=$(( (BUDGET + 30) * 60 ))
@@ -181,13 +191,24 @@ jobs:
           if [ "$LEFT" -lt "$CAP" ]; then CAP="$LEFT"; fi
           export GATETEST_NO_TELEMETRY=1
           export GATETEST_HEAVY_MODULE_TIMEOUT_MS=$(( (BUDGET + 20) * 60000 ))
+          export GATETEST_MUTATION_JOURNAL="$E/journal.jsonl"
+          : > "$E/journal.jsonl"
+          tail -n +1 -f "$E/journal.jsonl" &
+          FOLLOW=$!
           START=$(date +%s)
           RC=0
           timeout -k 60 "$CAP" node bin/gatetest.js --module mutation --format json \
-            --report-dir "$D/reports" > "$D/run.json" 2> "$D/run.log" || RC=$?
-          echo "$RC" > "$D/mutation.exit"
+            --report-dir "$D/reports" > "$E/run.json" 2> "$E/run.log" || RC=$?
+          echo "$RC" > "$E/mutation.exit"
+          sleep 1
+          if kill "$FOLLOW"; then echo "journal follower stopped"; fi
           echo "mutation: exit $RC after $(( $(date +%s) - START )) s (cap ${CAP} s)"
-          tail -40 "$D/run.log" || true
+          if [ -s "$E/run.log" ]; then tail -40 "$E/run.log"; fi
+          if [ ! -f "$CHECKOUT/bin/gatetest.js" ]; then
+            echo "NOT CHECKED: the checkout $CHECKOUT was lost during the run; last journal event:"
+            tail -n 1 "$E/journal.jsonl"
+            exit 1
+          fi
 
       # Proves nothing about the code: gathers the evidence for the human
       # reading a red run.
@@ -195,7 +216,12 @@ jobs:
         if: always()
         run: |
           D=.gatetest/mutation-nightly
-          for f in run.json run.log not-checked.txt mutation.exit; do
+          # From $E here, not in the run step: a run step that was stopped never got there.
+          E="$(cat "$D/evidence-dir")"
+          for f in run.json run.log journal.jsonl mutation.exit; do
+            if [ -f "$E/$f" ]; then cp "$E/$f" "$D/"; fi
+          done
+          for f in run.json run.log journal.jsonl not-checked.txt mutation.exit; do
             if [ -f "$D/$f" ]; then cp "$D/$f" "$D/artifact/"; fi
           done
           for f in "$D"/reports/mutation-report.json "$D"/reports/gatetest-report-latest.json; do
@@ -255,13 +281,15 @@ jobs:
           const notChecked = (read('not-checked.txt') || '').split('\n').filter(Boolean);
           const note = (m) => notChecked.push(m);
           const rc = read('mutation.exit');
+          const last = (read('journal.jsonl') || '').split('\n').pop();
+          const inFlight = last ? `; last journal event: ${last}` : '';
           if (!fs.existsSync(`${D}/installed`) && !notChecked.some((l) => l.startsWith('install:'))) {
             note('install: the install step never finished, so no mutant was run');
           }
           if (rc === null && !notChecked.some((l) => l.startsWith('mutation:'))) {
-            note('mutation: the run step never finished, so whether the tests catch bugs is unknown');
+            note('mutation: the run step never finished, so whether the tests catch bugs is unknown' + inFlight);
           } else if (rc === '124' || rc === '137') {
-            note(`mutation: stopped by its time limit (exit ${rc}: the step's timeout or the run deadline), so no score was produced`);
+            note(`mutation: stopped by its time limit (exit ${rc}: the step's timeout or the run deadline), so no score was produced${inFlight}`);
           }
           let verdict = 'none';
           const report = json('reports/gatetest-report-latest.json');

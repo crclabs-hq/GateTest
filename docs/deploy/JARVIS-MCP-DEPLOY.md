@@ -1,5 +1,12 @@
 # Jarvis Deploy Brief — GateTest Remote MCP endpoint
 
+> **Superseded (decision D-AA, 2026-12-05):** The shipped production hosted MCP
+> endpoint is `POST https://gatetest.io/api/mcp` (`website/app/api/mcp/route.ts`,
+> served with the main GateTest site). A separate `mcp.gatetest.io` subdomain and
+> standalone box deploy are deferred; `packages/mcp-remote/` remains an optional
+> self-hosted wrapper only (see `packages/mcp-remote/README.md`). The original
+> 2026-07 deploy brief is retained below for historical reference.
+
 > ⚠️ **Update 2026-07-16:** this doc's original 2026-07-07 note below said the
 > plan was superseded by an in-repo Vercel route and that this box didn't need
 > the deployment. That's out of date — `gatetest-mcp.service` **is** live on

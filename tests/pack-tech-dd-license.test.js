@@ -238,11 +238,11 @@ describe('packs/tech-dd-license — M4.3 Exit Gate (positive & negative controls
         `--packs-dir=${path.join(REPO_ROOT, 'packs')}`,
         '--format=md,html,json,sarif',
       ]);
-      // Phase 1: the audit gate blocks only on ledger standing; the pack's own "block" is advisory here.
-      assert.equal(cliRes.verdict, 'ADVISORY');
-      assert.equal(cliRes.exitCode, 0);
-      assert.equal(cliRes.report.summary.blockingCount, 0);
-      assert.ok(cliRes.report.summary.advisoryCount >= 2);
+      // Ledger standing enforcement: proven `transitive-strong-copyleft` blocks while unproven AST rules remain advisory.
+      assert.equal(cliRes.verdict, 'BLOCKED');
+      assert.equal(cliRes.exitCode, 1);
+      assert.equal(cliRes.report.summary.blockingCount, 1);
+      assert.ok(cliRes.report.summary.advisoryCount >= 1);
     });
   });
 

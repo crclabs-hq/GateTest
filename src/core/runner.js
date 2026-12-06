@@ -33,7 +33,7 @@ const {
   wouldBlockFinding,
   foldBlockingChecks,
 } = require('./confidence');
-const { notCheckedVerdict, noChecksVerdict } = require('./not-checked');
+const { notCheckedVerdict, noChecksVerdict, partialMarkers } = require('./not-checked');
 const _inlineMarkers = require('./inline-markers');
 const licensed = require('./licensed-modules');
 
@@ -64,13 +64,7 @@ try { _acceptRisk = require('./accept-risk'); } catch { _acceptRisk = null; }
 // Trust context (GT-F.93): whether committed softening may be believed at all.
 const _trustContext = require('./trust-context');
 
-function _loadBaselineMatcher(projectRoot) {
-  try {
-    const baseline = require('./baseline');
-    const matcher = baseline.load(projectRoot);
-    return matcher.isEmpty ? null : matcher;
-  } catch { return null; }
-}
+const _baseline = require('./baseline');
 
 /**
  * Reduce a check name to the RULE it came from, dropping the file and line.
@@ -90,6 +84,7 @@ const { ruleIdentity: _ruleIdentity } = require('./rule-identity');
 const _foreignMarkers = require('./foreign-markers');
 const { isOffline: _isOffline } = require('./offline');
 const { resolveGateStatus } = require('./gate-status');
+const { buildStandingSummary } = require('./standing-summary-line');
 
 // Field-measured demotions (the Fifty, move 08) — a rule the field has
 // silenced past the retirement line, with enough findings to trust the
@@ -267,7 +262,6 @@ class TestResult {
     this._sovereignCalibration = options.sovereignCalibration;
     this._sovereignInvariants = options.sovereignInvariants;
     this._enforceStanding = options.enforceStanding === true || this._sovereign;
-    this._standingNoGrace = this._sovereign || options.noGrace === true;
     this._standingNow = options.now;
   }
 
@@ -400,8 +394,8 @@ class TestResult {
     }
     // ADR-021: stamp the rule's standing after `severity` and `wouldBlock`
     // are final; under enforcement (Stage 1) the one decision lowers a
-    // finding of a rule that has not earned blocking, or labels it as
-    // blocking under grace. Every reader below sees the resulting severity.
+    // finding of a rule that has not earned blocking, or reports it
+    // as advisory (unproven). Every reader below sees the resulting severity.
     if (!passed && _ruleStanding) {
       // The defect class (finding-registry's taxonomy, same input as `finding.class`) lets a
       // protected family's floor follow what the finding IS, whichever module emitted it.
@@ -420,7 +414,7 @@ class TestResult {
         _ruleStanding.applyStanding(check, {
           enforce: this._enforceStanding,
           now: this._standingNow,
-          noGrace: this._standingNoGrace,
+          liveCredential: details.liveCredential === true,
         });
       }
     }
@@ -453,19 +447,9 @@ class TestResult {
       }
     }
 
-    // Baseline suppression (KI #66) — a finding grandfathered by
-    // `gatetest --baseline` doesn't block; only NEW findings do. Count-aware:
-    // an aggregated per-file check resurfaces when it grows MORE instances
-    // than were baselined (e.g. a second secret lands in a file that had one).
+    // Baseline suppression (KI #66 / GT-F.127): carry pre-existing findings, block only NEW.
     if (!passed && !check.suppressed && this._baselineMatcher) {
-      const filePath = details.file || details.filePath;
-      const instances = Array.isArray(details.details) && details.details.length > 0
-        ? details.details.length
-        : 1;
-      if (this._baselineMatcher.has(this.module, name, filePath, instances)) {
-        check.suppressed = true;
-        check.suppressReason = 'baseline';
-      }
+      _baseline.applyToCheck(this.module, check, this._baselineMatcher);
     }
 
     // Accepted-risk override (src/core/accept-risk.js) — identity is the
@@ -813,7 +797,7 @@ class GateTestRunner extends EventEmitter {
     // ADR-021 Stage 1: rule standing gates blocking. Explicit option > config
     // `gate.enforceStanding` > hosted default on; GATETEST_ENFORCE_STANDING
     // 1/0 beats all (src/core/rule-standing.js `enforcementOn`, the one rule).
-    // Sovereign mode (--sovereign) enforces strict standing with zero grace.
+    // Sovereign mode (--sovereign) enforces strict standing (there is no grace period since 2026-11-29).
     this._sovereign = options.sovereign === true;
     this._enforceStanding = this._sovereign ? true : (_ruleStanding ? _ruleStanding.enforcementOn({
       explicit: options.enforceStanding === true ? true
@@ -847,7 +831,7 @@ class GateTestRunner extends EventEmitter {
     // baseline the old one must NOT suppress anything — the snapshot has to
     // see the full current state.
     this._captureBaseline = options.captureBaseline === true;
-    const baselineLoaded = this._captureBaseline ? null : _loadBaselineMatcher(projectRoot);
+    const baselineLoaded = this._captureBaseline ? null : _baseline.loadActive(projectRoot);
     const trusted = !this._trust.untrusted;
     this._notApplied = trusted ? null : {
       ignore: ignoreLoaded && Array.isArray(ignoreLoaded.rules) ? ignoreLoaded.rules.length : 0,
@@ -927,19 +911,15 @@ class GateTestRunner extends EventEmitter {
 
   /**
    * What rule standing did in this run (ADR-021 Stage 1), for the console, the
-   * JSON provenance and the PR comment: never silent about a finding it kept
-   * blocking under grace, lowered to a warning, or reported as not checked.
+   * JSON provenance and the PR comment: never silent about a finding it
+   * lowered to a warning, or reported as not checked.
    */
   _standingSummary() {
-    const live = this.results.flatMap(r => r.checks).filter(c => c.standingEffect && !c.suppressed);
-    const by = (pred) => live.filter(pred).length;
-    return {
+    return buildStandingSummary(this.results, {
       enforced: this._enforceStanding === true,
-      graceUntil: _ruleStanding ? _ruleStanding.graceEnd() : null,
-      blockingUnderGrace: by(c => c.standingEffect.grace === true),
-      notBlockingWarning: by(c => c.standingEffect.effect === 'warn'),
-      notChecked: by(c => c.standingEffect.effect === 'not-checked'),
-    };
+      blockThreshold: this._blockThreshold,
+      modelVerdictsBlock: this._modelVerdictsBlock,
+    });
   }
 
   register(name, moduleInstance) {
@@ -1381,14 +1361,12 @@ class GateTestRunner extends EventEmitter {
 
     try {
       // Pass diff-mode context and shared single-pass caches to module
-      const moduleConfig = Object.create(this.config);
-      moduleConfig._runnerOptions = this.options;
-      moduleConfig._sourceCache = this._sourceCache;
-      moduleConfig._parseIndex = this._parseIndex;
-      moduleConfig._plannedModules = this._plannedModules;
-      moduleConfig._budgetDeferredModules = this._budgetDeferredModules;
-      // deployReadiness reads all prior results to compute the aggregate score
-      moduleConfig._allResults = this.results;
+      const moduleConfig = Object.assign(Object.create(this.config), {
+        _runnerOptions: this.options, _sourceCache: this._sourceCache,
+        _parseIndex: this._parseIndex, parseIndex: this._parseIndex,
+        _plannedModules: this._plannedModules, _budgetDeferredModules: this._budgetDeferredModules,
+        _allResults: this.results, // deployReadiness reads all prior results to compute the aggregate score
+      });
       // Incremental: pass file filter to normal modules (not alwaysRunList ones)
       if (this._incrementalMode && this._incrementalFileSet) {
         const incCfg = (this.config && this.config.config && this.config.config.incremental) || {};
@@ -1810,8 +1788,7 @@ class GateTestRunner extends EventEmitter {
     // are listed here too, so a green or warning-only module is never read as "everything checked" (Doctrine 1 and 6).
     const partialNotChecked = this.results
       .filter(r => r.status !== 'skipped' && r.crashed !== true)
-      .flatMap(r => (Array.isArray(r.checks) ? r.checks : [])
-        .filter(c => c && c.notChecked === true && c.partial === true && c.passed !== false)
+      .flatMap(r => partialMarkers(r.checks)
         .map(c => ({ module: r.module, reason: String(c.message || c.name), kind: 'partial' })));
     const skippedNotChecked = skipped.filter(r => r.skipKind === 'not_checked').map(r => ({ module: r.module, reason: String(r.error) })).concat(partialNotChecked);
 
@@ -1984,25 +1961,10 @@ class GateTestRunner extends EventEmitter {
       }
     }
 
-    // Baseline capture (`gatetest --baseline`) — snapshot the full current
-    // failure surface so future runs only fail on NEW findings.
-    let baselineInfo = null;
-    if (this._captureBaseline) {
-      try {
-        const baseline = require('./baseline');
-        const captured = baseline.capture(this.results, this._projectRoot);
-        baselineInfo = { captured: captured.count, path: captured.path, byModule: captured.byModule || {} };
-      } catch (err) {
-        baselineInfo = { error: err.message || String(err) };
-      }
-    } else if (this._baselineMatcher) {
-      baselineInfo = {
-        active: true,
-        fingerprints: this._baselineMatcher.count,
-        suppressed: totalBaselined,
-        capturedAt: this._baselineMatcher.capturedAt,
-      };
-    }
+    // Baseline capture / carried summary (KI #66 / GT-F.127).
+    const { baselineInfo, carried: carriedSummary } = _baseline.summarizeRun(
+      this.results, this._projectRoot, this._baselineMatcher, this._captureBaseline, totalBaselined,
+    );
 
     // GATE DECISION: only CONFIDENT errors block. Failed modules block
     // unconditionally (runtime exceptions, module crashes). Soft errors
@@ -2166,7 +2128,7 @@ class GateTestRunner extends EventEmitter {
 
     return {
       rootCause,
-      gateStatus,
+      suite: this.options.suite || null, gateStatus,
       ...(licenseNotChecked.length ? { licenseNotChecked } : {}),
       ...(licensedNotRun.length ? { licensedNotRun } : {}),
       // KI #107: the pre-override verdict and whether admin softening was
@@ -2283,6 +2245,7 @@ class GateTestRunner extends EventEmitter {
         ? { fileCount: this._incrementalFileSet ? this._incrementalFileSet.size : 0 }
         : null,
       baseline: baselineInfo,
+      carried: carriedSummary,
       // GT-F.93: whether committed softening was believed, and how much of it
       // was applied (trusted) or present and not applied (untrusted).
       trust: _trustContext.buildTrustRecord(this._trust, this._notApplied ? { ...this._notApplied, inlineMarker: inlineTally.notHonoured.reduce((n, m) => n + m.count, 0) } : {
@@ -2351,6 +2314,7 @@ class GateTestRunner extends EventEmitter {
         demoted: totalDemoted,
         infoFindings: totalInfoFindings,
         baselined: totalBaselined,
+        carried: carriedSummary.total,
         ignoreSuppressed: totalIgnoreSuppressed,
         // Open findings whose own module attached a fixer — what
         // `gatetest --fix` can apply with no key (src/core/fixable.js).

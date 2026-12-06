@@ -214,4 +214,33 @@ function scrubLocalPaths(output, projectRoot) {
   return out;
 }
 
-module.exports = { VERDICT, HOSTED_TESTS_NOT_RUN, judgeFix, judgeFixes, tailOutput, scrubLocalPaths, toDiffPath };
+// Isolated sandbox proof gate (GT-F.130): loaded lazily with turbopackIgnore
+// so website/app/lib/fix-proof.js keeps this module pure for Next.js bundling.
+function _loadGate() {
+  return require(/* turbopackIgnore: true */ './fix-proof-gate');
+}
+
+function proveFix(options) {
+  return _loadGate().proveFix(options);
+}
+
+function formatFixProofMarkdown(proof) {
+  return _loadGate().formatFixProofMarkdown(proof);
+}
+
+function gateFixProposal(proposal, proof) {
+  return _loadGate().gateFixProposal(proposal, proof);
+}
+
+module.exports = {
+  VERDICT,
+  HOSTED_TESTS_NOT_RUN,
+  judgeFix,
+  judgeFixes,
+  tailOutput,
+  scrubLocalPaths,
+  toDiffPath,
+  proveFix,
+  formatFixProofMarkdown,
+  gateFixProposal,
+};

@@ -45,7 +45,9 @@ function main() {
     if (opts.out) writeTextAtomicNoFollow(path.resolve(opts.out), rendered);
   } catch (err) { process.stderr.write(`[gatetest-sso-audit] ${err.message || String(err)}\n`); process.exit(2); }
   process.stdout.write(rendered);
-  process.exit(report.status === 'BLOCKED' || (report.status === 'ADVISORY' && opts.strict) ? 1 : 0);
+  process.exitCode = (report.status === 'NOT CHECKED' || report.status === 'NOT_CHECKED')
+    ? 2
+    : (report.status === 'BLOCKED' || (report.status === 'ADVISORY' && opts.strict) ? 1 : 0);
 }
 
 main();

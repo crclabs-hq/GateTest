@@ -222,7 +222,7 @@ describe('WpVersionLeak', () => {
 
   it('flags license.txt accessibility even without version regex (weak signal)', async () => {
     const fetchFn = async (url) => {
-      if (url.endsWith('/license.txt')) return { status: 200, body: 'GPL v2 license text...' };
+      if (url.endsWith('/license.txt')) return { status: 200, body: 'WordPress - Web publishing software\n\nCopyright 2011-2024 by the contributors' };
       return { status: 404, body: '' };
     };
     const mod = new WpVersionLeak();
@@ -309,8 +309,8 @@ describe('WpXmlrpcExposed', () => {
     assert.equal(hit.severity, 'warning');
   });
 
-  it('emits not-exposed when both probes return 403/404', async () => {
-    const fetchFn = async () => ({ status: 403, body: 'Forbidden' });
+  it('emits not-exposed when xmlrpc.php is refused and an unknown path is a plain 404', async () => {
+    const fetchFn = async (url) => (url.endsWith('/xmlrpc.php') ? { status: 403, body: 'Forbidden' } : { status: 404, body: '' });
     const mod = new WpXmlrpc();
     const r = new Result();
     await mod.run(r, { wpXmlrpcExposed: { url: 'https://example.test', fetchFn } });
