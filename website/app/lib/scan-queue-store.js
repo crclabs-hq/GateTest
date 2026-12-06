@@ -33,6 +33,7 @@ const { QUEUE_HEALTH_WINDOW_HOURS } = require('./queue-recency');
 const { isTerminalEngineReason } = require('./scan-memory-budget');
 const { deferForMemorySql } = require('./scan-memory-deferral');
 const { withRunMs } = require('./scan-runtime');
+const { sanitizeCallbackChannels, sanitizeErrorScanResult } = require('./callback-resend');
 const { jsonbSafeStringify } = require('../../../src/core/finding-text');
 const {
   TIER_SCAN_BUDGET_MS,
@@ -838,24 +839,18 @@ const CALLBACK_OUTCOMES = Object.freeze(['delivered', 'failed', 'not_sent', 'not
 const LEGACY_STATE = Object.freeze({ delivered: 'delivered', failed: 'undelivered', not_sent: 'not_sent', not_checked: 'not_checked' });
 const LEGACY_OUTCOME = Object.freeze({ delivered: 'delivered', not_sent: 'not_sent', not_checked: 'not_checked' });
 
-/**
- * The one bounded record of a callback attempt: { outcome, state, status, resends, at, ms?, reason? }.
- * Never carries a token, a URL or a response body: only a number, a timestamp and a short token.
- */
+/** Bounded callback record: { outcome, state, status, resends, at, ms?, reason?, channels?, errorResult? }. */
 function buildCallbackRecord(delivery) {
   const d = delivery && typeof delivery === 'object' ? delivery : {};
   const raw = d.outcome || d.state;
   const outcome = CALLBACK_OUTCOMES.includes(raw) ? raw : (LEGACY_OUTCOME[raw] || 'failed');
-  const record = {
-    outcome,
-    state: LEGACY_STATE[outcome],
-    status: Number(d.status) || 0,
-    resends: Number(d.resends) || 0,
-    at: new Date().toISOString(),
-  };
+  const record = { outcome, state: LEGACY_STATE[outcome], status: Number(d.status) || 0, resends: Number(d.resends) || 0, at: new Date().toISOString() };
   const ms = Number(d.ms);
   if (Number.isFinite(ms) && ms >= 0) record.ms = Math.round(ms);
   if (typeof d.reason === 'string' && /^[a-z0-9_-]{1,40}$/.test(d.reason)) record.reason = d.reason;
+  const channels = sanitizeCallbackChannels(d.channels);
+  if (channels) record.channels = channels;
+  if (outcome !== 'delivered' && d.errorResult && typeof d.errorResult === 'object') record.errorResult = sanitizeErrorScanResult(d.errorResult);
   return record;
 }
 

@@ -39,7 +39,8 @@ const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
 const { recordCompletedScan, hostDomainOf, repoUrlFor } = require('./scan-history-store');
 const { isDeadlineReadPartial } = require('./gate-verdict');
-const { eventIdArgOf } = require('./gluecron-callback');
+const { eventIdArgOf } = require('./gluecron-callback'); // retired-ok: existing module filename
+const { deliverDeadLetterCallback, sanitizeCallbackChannels } = require('./callback-resend');
 const { withPaidRun } = require('./server-spend-guard');
 const { diffScopeRowDecision, baseSourceName, defaultBranchName, BASE_SOURCES } = require('./diff-scope');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
@@ -80,7 +81,7 @@ async function callWithRetry(fn, { attempts = 3, delayMs = 400 } = {}) {
  * nothing (GitHub hosts, test doubles). Recording failure is logged and never
  * fails the scan.
  */
-async function recordDelivery({ queueStore, sql, job, callback, ms, hasSender = true }) {
+async function recordDelivery({ queueStore, sql, job, callback, ms, hasSender = true, errorResult }) {
   const d = callback && typeof callback === 'object' ? callback.delivery : undefined;
   const known = d === 'delivered' || d === 'undelivered' || d === 'not_configured';
   const status = Number(callback && callback.status) || 0;
@@ -90,9 +91,10 @@ async function recordDelivery({ queueStore, sql, job, callback, ms, hasSender = 
   else if (d === 'undelivered') outcome = { outcome: 'failed', reason: status ? 'host_refused' : 'unreachable' };
   else if (d === 'not_configured') outcome = { outcome: 'not_sent', reason: 'not_configured' };
   else outcome = { outcome: 'not_checked', reason: 'sender_reported_nothing' };
+  const channels = sanitizeCallbackChannels(callback && callback.channels);
   if (queueStore && typeof queueStore.recordCallbackDelivery === 'function') {
     try {
-      await queueStore.recordCallbackDelivery(job.id, { ...outcome, status, ms }, sql);
+      await queueStore.recordCallbackDelivery(job.id, { ...outcome, status, ms, ...(channels ? { channels } : {}), ...(errorResult ? { errorResult } : {}) }, sql);
     } catch (err) { // error-ok: the tick still reports the delivery; the row just lacks the record
       console.error('[scan-worker] could not record callback outcome:', err && err.message ? err.message : err);
     }
@@ -664,33 +666,23 @@ async function recordSilentRows({ rows, target, queueStore, sql }) {
  *
  * @returns {Promise<{sent:number, failed:number, skipped:number}>}
  */
-async function notifyReclaimDeadLetters({ rows, sendCallback }) {
+async function notifyReclaimDeadLetters({ rows, sendCallback, queueStore, sql }) {
   const out = { sent: 0, failed: 0, skipped: 0 };
   for (const row of Array.isArray(rows) ? rows : []) {
     const host = row.host || DEFAULT_HOST;
-    if (!sendCallback || !REPO_HOSTS.includes(host)) {
-      out.skipped += 1;
-      continue;
-    }
-    try {
-      await callWithRetry(() => sendCallback({
-        repository: row.repository,
-        sha: row.sha,
-        ref: row.ref,
-        pullRequestNumber: row.pull_request_number,
-        host,
-        ...eventIdArgOf(row),
-        ...installationIdArgOf(row),
-        scanResult: workerLostScanResult(row.last_error),
-      }));
-      out.sent += 1;
-    } catch (err) {
-      out.failed += 1;
-      console.error(
-        '[scan-worker] reclaim dead-letter callback failed after retries:',
-        err && err.message ? err.message : err
-      );
-    }
+    if (!sendCallback || !REPO_HOSTS.includes(host)) { out.skipped += 1; continue; }
+    const scanResult = workerLostScanResult(row.last_error);
+    const res = await deliverDeadLetterCallback({
+      job: row, scanResult, fallbackError: row.last_error, sendCallback, callWithRetry, recordDelivery, queueStore, sql,
+      logLabel: 'reclaim dead-letter callback',
+      callbackArgs: {
+        repository: row.repository, sha: row.sha, ref: row.ref, pullRequestNumber: row.pull_request_number,
+        host, ...eventIdArgOf(row), ...installationIdArgOf(row), scanResult,
+      },
+    });
+    if (res.failed) out.failed += 1;
+    else if (res.skipped) out.skipped += 1;
+    else out.sent += 1;
   }
   return out;
 }
@@ -769,7 +761,7 @@ async function runWorkerTick({
       err && err.message ? err.message : err
     );
   }
-  const notified = await notifyReclaimDeadLetters({ rows: deadLettered, sendCallback });
+  const notified = await notifyReclaimDeadLetters({ rows: deadLettered, sendCallback, queueStore, sql });
 
   const result = await claimAndRunNextJob({
     sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, env, reclaimed, timers, githubApp,
@@ -1170,31 +1162,17 @@ async function claimAndRunNextJob({
     );
   }
 
-  // If this was the final attempt, notify Gluecron so it doesn't wait
-  // indefinitely. The callback helper marks status='error' when
-  // scanResult.error is set. Retried like the success callback — the
-  // dead-letter notification is the LAST signal the customer gets.
+  // Final attempt: notify host with error verdict and persist delivery state + sanitized error result if undelivered (KI 126c).
   if (!willRetry) {
-    try {
-      if (sendCallback) {
-        await callWithRetry(() => sendCallback({
-          repository,
-          sha: job.sha,
-          ref: job.ref,
-          pullRequestNumber: job.pull_request_number,
-          host: job.host || 'gluecron',
-          repoVisibility: jobRepoVisibility(job),
-          ...eventIdArgOf(job),
-          ...installationIdArgOf(job),
-          scanResult,
-        }));
-      }
-    } catch (err) {
-      console.error(
-        '[scan-worker] dead-letter callback failed after retries:',
-        err && err.message ? err.message : err
-      );
-    }
+    await deliverDeadLetterCallback({
+      job, scanResult, fallbackError: errMsg, sendCallback, callWithRetry, recordDelivery, queueStore, sql,
+      logLabel: 'dead-letter callback',
+      callbackArgs: {
+        repository, sha: job.sha, ref: job.ref, pullRequestNumber: job.pull_request_number,
+        host: job.host || DEFAULT_HOST, repoVisibility: jobRepoVisibility(job),
+        ...eventIdArgOf(job), ...installationIdArgOf(job), scanResult,
+      },
+    });
   }
 
   return { ok: false, jobId: job.id, attempts: job.attempts, willRetry, terminal, reclaimed, error: String(errMsg).slice(0, 500) };
