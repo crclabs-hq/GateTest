@@ -1,248 +1,62 @@
-﻿import type { Metadata } from "next";
-import Link from "next/link";
+import type { Metadata } from "next";
 import ComparisonReviewed from "@/app/components/ComparisonReviewed";
-import PageHero from "../../components/site/PageHero";
-import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
-import { NonceScript } from "@/app/lib/seo/NonceScript";
-import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
-import { QUICK_TIER_MODULES } from "@/app/lib/public-facts";
+import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { ComparePage, type CompareData, type Source } from "../../components/marketing/ComparePage";
 
 export const metadata: Metadata = withDefaultOgImage({
-  title: "GateTest vs SonarQube — one gate, no server to run, per-run pricing",
-  description:
-    `GateTest replaces SonarQube with ${TOTAL_MODULES} modules, deterministic by default, AI auto-fix PRs at the Scan + Fix tier and above, and per-scan pricing. No complex setup. No per-seat licensing. Just results.`,
-  keywords: [
-    "SonarQube alternative",
-    "SonarQube vs GateTest",
-    "better than SonarQube",
-    "SonarQube replacement",
-    "AI code quality",
-    "automated code review",
-    "static analysis alternative",
-  ],
-  alternates: {
-    canonical: "/compare/sonarqube",
-  },
+  title: "GateTest vs SonarQube: where each one fits",
+  description: "SonarQube is a self-managed code analysis platform with quality gates. GateTest is a gate you can run from the CLI with a three-state report. Sourced, fair, and when to use both.",
+  alternates: { canonical: "/compare/sonarqube" },
   openGraph: {
-    title: "GateTest vs SonarQube — one gate, no server to run, per-run pricing",
-    description:
-      `GateTest replaces SonarQube with ${TOTAL_MODULES} modules, deterministic by default, AI auto-fix PRs at the Scan + Fix tier and above, and per-scan pricing. No complex setup. No per-seat licensing.`,
+    title: "GateTest vs SonarQube: where each one fits",
+    description: "SonarQube is a self-managed code analysis platform with quality gates. GateTest is a gate you can run from the CLI with a three-state report. Sourced, fair, and when to use both.",
     url: "/compare/sonarqube",
     siteName: "GateTest",
     type: "website",
   },
 });
 
-const faqItems = [
-  {
-    q: "Does GateTest replace SonarQube completely?",
-    a: "Not entirely. GateTest covers code quality, security patterns and duplication in one gate, plus modules SonarQube doesn't ship: AI code review, visual regression, mutation testing (via the GitHub Action, which has a CI runner to drive it), accessibility (WCAG 2.2 AA + AAA-aligned automated audit), performance, Kubernetes manifest scanning, and more. Outside JavaScript and TypeScript, SonarQube's per-language analyzers are deeper than GateTest's pattern-level checks — see the language question below.",
-  },
-  {
-    q: "How does GateTest pricing compare to SonarQube?",
-    a: "SonarQube Cloud and Server are priced by lines of code — tiers jump as your codebase grows, so a 5% increase in LOC can move you up a whole tier. SonarQube Community Build is free but you run (and upgrade, back up and tune) the server yourself. GateTest charges per scan — $29 for a quick scan, $99 for the full engine, charged once at checkout. No server to maintain, no LOC tiers, no annual contracts.",
-  },
-  {
-    q: "Does GateTest post commit statuses and PR comments like SonarQube does?",
-    a: "Yes. Install the GateTest GitHub App (the GitHub Action on the Marketplace runs the same gate in your CI now) and every push gets a commit status (pass/fail) and every PR gets a formatted comment with per-module results, severity counts, and direct links to the issues. Identical workflow integration — better results.",
-  },
-  {
-    q: "Is GateTest harder to set up than SonarQube?",
-    a: "Dramatically easier. SonarQube requires running a server, configuring sonar-project.properties, setting up a scanner in CI, and managing database migrations. GateTest is zero-config: paste your repo URL, pay, get results. The GitHub App or the Marketplace Action scans on every push with no configuration file required.",
-  },
-  {
-    q: "Does GateTest support languages other than JavaScript and TypeScript?",
-    a: "Yes, with an honest caveat: GateTest is deepest on JavaScript/TypeScript. The 9 non-JS language modules (Python, Go, Rust, Java, Ruby, PHP, C#, Kotlin, Swift) are pattern-level checks — thinner than SonarQube's semantic per-language analyzers. Where GateTest wins is breadth per run: security, supply chain, a11y, performance, and AI-code checks all ship in the one $99 full scan.",
-  },
-  {
-    q: "Can GateTest fix the issues it finds, like a PR suggestion?",
-    a: "GateTest goes further than suggestions. The AI-powered auto-fix mode (Scan + Fix, $199) creates an actual pull request with working code changes. SonarQube shows you the issue; GateTest writes the fix. The Forensic Scan tier ($399) adds AI-driven diagnosis per finding, attack-chain correlation across findings, a board-ready CISO report, and a CTO-readable executive summary. Mutation testing also ships via the GitHub Action with mutation: true — runs wherever your CI runs.",
-  },
-];
+// Every statement about SonarQube below carries the vendor documentation URL it was read from
+// (a // source: comment beside it, and a visible link on the page). A claim with no readable
+// source is not on this page. Read 2026-11-24.
+const SRC: Record<string, Source> = {
+  sonar_docs: { label: "SonarQube Server documentation", url: "https://docs.sonarsource.com/sonarqube-server/" },
+};
 
-const comparisonRows = [
-  { feature: `${TOTAL_MODULES} scanning modules`, gatetest: true, competitor: false },
-  { feature: "AI code review", gatetest: true, competitor: false },
-  { feature: "Auto-fix pull requests", gatetest: true, competitor: false },
-  { feature: "Pay per scan (not per seat)", gatetest: true, competitor: false },
-  { feature: "Zero server setup", gatetest: true, competitor: false },
-  { feature: "Accessibility scanning (WCAG 2.2, AA + AAA-aligned)", gatetest: true, competitor: false },
-  { feature: "Visual regression testing", gatetest: true, competitor: false },
-  { feature: "Mutation testing (via GitHub Action)", gatetest: true, competitor: false },
-  { feature: "Kubernetes / Terraform / Dockerfile scanning", gatetest: true, competitor: true },
-  { feature: "Prompt / LLM safety scanning", gatetest: true, competitor: false },
-  { feature: "Per-scan pricing (no per-seat licensing, no annual contract)", gatetest: true, competitor: false },
-  { feature: "Code smell & duplication detection", gatetest: true, competitor: true },
-  { feature: "Security vulnerability detection", gatetest: true, competitor: true },
-  { feature: "CI/CD integration", gatetest: true, competitor: true },
-  { feature: "PR / commit status feedback", gatetest: true, competitor: true },
-];
+const DATA: CompareData = {
+  slug: "sonarqube",
+  name: "SonarQube",
+  what: "a self-managed code analysis platform for automated code quality and security reviews (SonarQube Server), alongside SonarQube Cloud and SonarQube for IDE.",
+  // source: https://docs.sonarsource.com/sonarqube-server/
+  whatSrc: SRC.sonar_docs,
+  leads: [
+    // source: https://docs.sonarsource.com/sonarqube-server/
+    { text: "Quality gates automatically block code with issues from reaching production, and the platform is established for that role.", src: SRC.sonar_docs },
+    // source: https://docs.sonarsource.com/sonarqube-server/
+    { text: "SonarQube Server is self-managed, so you choose where your code is analysed.", src: SRC.sonar_docs },
+    // source: https://docs.sonarsource.com/sonarqube-server/
+    { text: "SonarQube for IDE puts the analysis in your editor.", src: SRC.sonar_docs }
+  ],
+  rows: [
+    // source (their side): https://docs.sonarsource.com/sonarqube-server/
+    { topic: "Where it runs", them: "SonarQube Server you manage, SonarQube Cloud, or in the IDE.", themSrc: SRC.sonar_docs, us: "A CLI in your terminal or CI, and a free scan of a public repository in the browser. No server to run." },
+    // source (their side): https://docs.sonarsource.com/sonarqube-server/
+    { topic: "Merge decision", them: "Quality gates.", themSrc: SRC.sonar_docs, us: "Error-severity findings exit non-zero; the report states passed, found and not checked per module." },
+    // source (their side): https://docs.sonarsource.com/sonarqube-server/
+    { topic: "Breadth", them: "Code quality and security reviews.", themSrc: SRC.sonar_docs, us: `${TOTAL_MODULES} modules including supply chain, accessibility and AI-written-code checks.` }
+  ],
+  both: "Teams with SonarQube quality gates in place can keep them and add GateTest as a second opinion on security and supply chain at the pull request. Teams without one can start with GateTest's CLI and no server.",
+  faq: [
+    { q: "Do I need to host anything to use GateTest?", a: "No. The CLI runs where you run it, and the free scan runs in the browser on a public repository." },
+    { q: "Can GateTest read my existing SonarQube setup?", a: "No. It does not import SonarQube configuration or results." }
+  ],
+};
 
-export default function SonarQubePage() {
-  const jsonLd = {
-    "@context": "https://schema.org",
-    "@type": "FAQPage",
-    mainEntity: faqItems.map((item) => ({
-      "@type": "Question",
-      name: item.q,
-      acceptedAnswer: { "@type": "Answer", text: item.a },
-    })),
-  };
-
+export default function SonarqubeComparePage() {
   return (
-    <main>
-      <NonceScript
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
-      />
-
-      <PageHero
-        eyebrow="Tool Comparison"
-        title={
-          <>
-            GateTest vs SonarQube
-            <br />
-            <span className="text-accent">One gate, no server to run, per-run pricing</span>
-          </>
-        }
-        lede={
-          <>
-            SonarQube was built in 2006 — before AI, before cloud-native CI/CD, before modern
-            security threats. GateTest is built for 2026: {TOTAL_MODULES} modules, deterministic by default, AI auto-fix PRs at the Scan + Fix tier ($199) and above,
-            zero server setup, and per-scan pricing.
-          </>
-        }
-        actions={
-          <>
-            <ScanCta href="/playground" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm" label="Scan My Repo" />
-            <Link href="/modules" className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm">
-              See All {TOTAL_MODULES} Modules
-            </Link>
-          </>
-        }
-      />
-
-      <div className="mx-auto max-w-5xl px-6 py-16 sm:py-20">
-
-        {/* Comparison table */}
-        <section className="mb-16">
-          <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-6">Feature Comparison</h2>
-          <div className="overflow-x-auto">
-            <table className="v2-table min-w-140">
-              <thead>
-                <tr>
-                  <th>Feature</th>
-                  <th className="text-center text-[var(--v2-accent)]">GateTest</th>
-                  <th className="text-center">SonarQube</th>
-                </tr>
-              </thead>
-              <tbody>
-                {comparisonRows.map((row) => (
-                  <tr key={row.feature}>
-                    <td>{row.feature}</td>
-                    <td className="text-center">
-                      {row.gatetest ? (
-                        <span className="text-[var(--v2-ok)] font-bold text-base">&#10003;</span>
-                      ) : (
-                        <span className="text-[var(--v2-muted)]">&#8212;</span>
-                      )}
-                    </td>
-                    <td className="text-center">
-                      {row.competitor ? (
-                        <span className="text-[var(--v2-ok)]/70 font-bold text-base">&#10003;</span>
-                      ) : (
-                        <span className="text-[var(--v2-bad)]/70">&#10007;</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        {/* Key differentiators */}
-        <section className="mb-16">
-          <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-8">How the two differ</h2>
-          <div className="grid sm:grid-cols-2 gap-5">
-            {[
-              {
-                title: "Deterministic gate, model only for the fix",
-                body: "SonarQube runs rules and reports issues. GateTest runs deterministic checks the same way, then on the fix tiers hands each located finding to a model that writes a patch, re-runs the gate against it, adds a regression test and has a second AI reviewer critique the diff.",
-              },
-              {
-                title: "Auto-fix PRs, not just reports",
-                body: "SonarQube tells you what's wrong and leaves you to fix it. At the Scan + Fix tier ($199) and Forensic Scan ($399), GateTest writes the fix and opens a pull request. You review, you merge. No debugging, no manual remediation, no guessing at the right fix.",
-              },
-              {
-                title: "Zero server infrastructure",
-                body: "SonarQube requires a running server, a database, and ongoing maintenance. SonarQube Cloud still requires sonar-project.properties and scanner configuration per project. GateTest: paste URL, get results. No config files, no servers, no ops burden.",
-              },
-              {
-                title: `${TOTAL_MODULES} modules in one scan`,
-                body: "SonarQube focuses on code quality and security patterns. GateTest covers those plus accessibility, visual regression, performance, mutation testing (via the GitHub Action, which has a CI runner to drive it), N+1 queries, race conditions, TLS misconfigs, PII in logs, homoglyph attacks, and more — all in one scan.",
-              },
-              {
-                title: "Pay per scan, not per seat",
-                body: "SonarQube pricing scales with lines of code — the more your codebase grows, the higher the tier. GateTest charges per result: $29 Quick Scan, $99 Full Scan. A 2-million-line monorepo pays the same as a weekend project for the same scan.",
-              },
-              {
-                title: "Faster feedback loop",
-                body: `SonarQube quality gates can take minutes on large projects. The Quick Scan runs ${QUICK_TIER_MODULES} modules and a Full Scan runs the ${HOSTED_FULL_SCAN_MODULES}-module repository suite, so a Quick Scan returns sooner. Every push gets fast feedback — no waiting for a background worker to catch up.`,
-              },
-            ].map((card) => (
-              <div
-                key={card.title}
-                className="card p-5"
-              >
-                <h3 className="text-foreground font-semibold mb-2">{card.title}</h3>
-                <p className="text-foreground-secondary text-sm leading-relaxed">{card.body}</p>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* FAQ */}
-        <section className="mb-16">
-          <h2 className="v2-h2 !text-2xl sm:!text-3xl mb-8">Frequently asked questions</h2>
-          <div className="space-y-4">
-            {faqItems.map((item) => (
-              <div
-                key={item.q}
-                className="card p-5"
-              >
-                <h3 className="text-foreground font-semibold mb-3 leading-snug">{item.q}</h3>
-                <p className="text-foreground-secondary text-sm leading-relaxed">{item.a}</p>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* CTA */}
-        <section className="rounded-2xl border border-accent/20 bg-accent/5 px-6 py-10 sm:p-12 text-center">
-          <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-foreground mb-4">
-            Ready to replace SonarQube?
-          </h2>
-          <p className="text-foreground-secondary mb-8 max-w-xl mx-auto">
-            Paste your repo URL to run the free scan; a Full Scan runs the {HOSTED_FULL_SCAN_MODULES}-module repository suite. No server setup,
-            no config files, no per-seat pricing.
-          </p>
-          <div className="flex flex-col sm:flex-row gap-4 justify-center">
-            <ScanCta href="/playground" className="btn-cta inline-flex items-center justify-center px-8 py-4" label="Scan My Repo" />
-            <Link
-              href="/"
-              className="btn-secondary inline-flex items-center justify-center px-8 py-4"
-            >
-              See All Features
-            </Link>
-          </div>
-          <PaidOnly><p className="text-muted text-xs mt-6">
-            One-time payment per scan via Stripe — scan tiers never auto-renew. Continuous ($49/mo) and hosted MCP ($29/mo) are optional monthly plans.
-          </p></PaidOnly>
-        </section>
-        <ComparisonReviewed slug="sonarqube" />
-      </div>
-    </main>
+    <ComparePage data={DATA}>
+      <ComparisonReviewed slug="sonarqube" />
+    </ComparePage>
   );
 }
