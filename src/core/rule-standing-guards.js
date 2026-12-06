@@ -7,7 +7,66 @@
 
 const MAX_PER_REPO = 5; // ADR-034 §3: cap true positives credited per repository per rule
 const MIN_DISTINCT_REPOS = 12; // ADR-034 §3: floor max(12, ceil(n / 5)) distinct repositories
+const CLOPPER_PEARSON_ALPHA = 0.05; // ADR-034 §3: one-sided 95% exact binomial lower bound
 const minDistinctRepos = (n) => Math.max(MIN_DISTINCT_REPOS, Math.ceil((n || 0) / MAX_PER_REPO));
+
+const LANCZOS_COEFFS = [
+  0.99999999999980993, 676.5203681218851, -1259.1392167224028,
+  771.32342877765313, -176.61502916214059, 12.507343278686905,
+  -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7,
+];
+
+function logGamma(z) {
+  if (z < 0.5) return Math.log(Math.PI / Math.sin(Math.PI * z)) - logGamma(1 - z);
+  const w = z - 1;
+  let x = LANCZOS_COEFFS[0];
+  for (let i = 1; i < LANCZOS_COEFFS.length; i += 1) x += LANCZOS_COEFFS[i] / (w + i);
+  const t = w + 7.5;
+  return 0.5 * Math.log(2 * Math.PI) + (w + 0.5) * Math.log(t) - t + Math.log(x);
+}
+
+/** Exact binomial upper tail P(Bin(n, p) >= tp), computed via log-gamma. */
+function binomUpperTail(tp, n, p, lgN) {
+  if (p <= 0) return 0;
+  if (p >= 1) return 1;
+  const logP = Math.log(p);
+  const logQ = Math.log(1 - p);
+  if (tp > n / 2) {
+    let sum = 0;
+    for (let k = tp; k <= n; k += 1) {
+      sum += Math.exp(lgN - logGamma(k + 1) - logGamma(n - k + 1) + k * logP + (n - k) * logQ);
+    }
+    return sum;
+  }
+  let lower = 0;
+  for (let k = 0; k < tp; k += 1) {
+    lower += Math.exp(lgN - logGamma(k + 1) - logGamma(n - k + 1) + k * logP + (n - k) * logQ);
+  }
+  return Math.max(0, 1 - lower);
+}
+
+/**
+ * Exact one-sided (1 - alpha) Clopper-Pearson lower bound of `tp` successes in
+ * `n` trials (ADR-034 §3); null when n <= 0 or alpha is invalid.
+ * @param {number} tp
+ * @param {number} n
+ * @param {number} [alpha]
+ * @returns {number|null}
+ */
+function clopperPearsonLowerBound(tp, n, alpha = CLOPPER_PEARSON_ALPHA) {
+  if (!Number.isFinite(tp) || !Number.isFinite(n) || !(n > 0) || !(alpha > 0 && alpha < 1)) return null;
+  if (tp <= 0) return 0;
+  if (tp >= n) return Math.pow(alpha, 1 / n);
+  const lgN = logGamma(n + 1);
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 64; i += 1) {
+    const mid = (lo + hi) / 2;
+    if (binomUpperTail(tp, n, mid, lgN) > alpha) hi = mid;
+    else lo = mid;
+  }
+  return Math.max(0, (lo + hi) / 2);
+}
 
 /**
  * The identities one judged row answers to: its fingerprint, and (repo, file, line, rule).
@@ -131,7 +190,7 @@ function promotionCaps(findings, sampling, { minJudged, warningBound, lowerBound
 }
 
 module.exports = {
-  MAX_PER_REPO, MIN_DISTINCT_REPOS, minDistinctRepos,
+  MAX_PER_REPO, MIN_DISTINCT_REPOS, CLOPPER_PEARSON_ALPHA, minDistinctRepos, clopperPearsonLowerBound,
   verdictKeys, bySourceOrder, VERDICT_CLASS, clusterRows, resolveFinding, resolveRows,
   applyRepoSampling, promotionCaps,
 };

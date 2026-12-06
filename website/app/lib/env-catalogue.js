@@ -25,10 +25,11 @@
  */
 
 const { inspectEnvValue } = require('./env-placeholder');
+const { aiModeByok, AI_BYOK_REASON } = require('./health-composite');
 
 // Vars whose absence BREAKS a core user flow (scan / auth / payment).
 const REQUIRED = [
-  { name: "ANTHROPIC_API_KEY", why: "AI review, auto-fix, and the watch cron all throw without it" },
+  { name: "ANTHROPIC_API_KEY", why: "AI review, auto-fix and watch diagnosis do not run without it" },
   { name: "DATABASE_URL", why: "no scan results, sessions, customers, or API keys persist" },
   { name: "SESSION_SECRET", why: "customer + admin login (OAuth) fails to encrypt sessions" },
   { name: "STRIPE_SECRET_KEY", why: "checkout / payment cannot be created" },
@@ -80,6 +81,7 @@ const IMPORTANT = [
 
 // Purely optional integrations.
 const OPTIONAL = [
+  "GATETEST_ENGINE_RESCAN", "GATETEST_ENGINE_FIX_RESCANS",
   "GATETEST_APP_TRUST", "GATETEST_APP_TRUSTED_REPOS", "GATETEST_APP_GIT_BASE",
   "GATETEST_CONSOLE",
   "SLACK_WEBHOOK_URL",
@@ -98,6 +100,7 @@ const OPTIONAL = [
   "GITHUB_WEBHOOK_SECRET", "GITHUB_MARKETPLACE_WEBHOOK_SECRET",
   "GITHUB_TOKEN", "GATETEST_GITHUB_TOKEN", "GITHUB_OAUTH_REDIRECT_URI",
   "MERJAX_CALLBACK_SECRET", "MERJAX_CALLBACK_URL",
+  "MERJAX_FEEDBACK_TOKEN",
   "MERJAX_PAT", "PULL_DEPLOY_GLUECRON_TOKEN_FILE", // retired-ok: compatibility env name
   "GATETEST_INTERNAL_TOKEN", "GATETEST_INTERNAL_API_KEY",
   "INTEGRATIONS_SECRET", "INDEXNOW_KEY",
@@ -138,13 +141,15 @@ const OPTIONAL = [
 // object: `SOME_SECRET: "text"` reads as a hardcoded credential to the
 // secrets module (and to every other scanner a customer runs on this repo).
 const OPTIONAL_WHY_LIST = [
+  { name: "GATETEST_ENGINE_RESCAN", why: "set to 1 to enable ADR-026 engine-fix rescans on open PR heads after a new engine release; defaults off (dark Stage 1)" },
+  { name: "GATETEST_ENGINE_FIX_RESCANS", why: "compatibility flag alias for GATETEST_ENGINE_RESCAN (ADR-026 Stage 1 engine-fix rescans); defaults off" },
   { name: "GATETEST_APP_TRUST", why: "set to trusted to run EVERY repository's scan unsandboxed on the hosted GitHub App server (src/app-server.js); unset, every repository is UNTRUSTED and sandboxed, the safe default" },
   { name: "GATETEST_APP_TRUSTED_REPOS", why: "comma-separated owner/name list the hosted GitHub App server runs unsandboxed; unset, no repository is trusted (src/app-server.js)" },
   { name: "GATETEST_APP_GIT_BASE", why: "git host base URL the hosted GitHub App server clones from; unset keeps https://github.com (src/app-server.js)" },
   { name: "GATETEST_CONSOLE", why: "set to 1 to serve the Mission Control console at /admin (the legacy admin moves to /admin/legacy); unset or anything else keeps the legacy admin and 404s the console routes (ADR-008)" },
   { name: "GATETEST_SHARE_SIGNING_KEY", why: "signs playground share links; unset, a key derived from SESSION_SECRET signs them" },
   { name: "GATETEST_SALES_PAUSED", why: "the sales switch: paid checkout is CLOSED unless this is exactly 0 — unset keeps every paid plan off sale (Craig 2026-10-01)" },
-  { name: "GATETEST_AI_MODE", why: "set to byok to declare server AI off on purpose (customers bring their own key): with no server key the health check reads not-checked instead of down; unset or anything else keeps a missing key a failure" },
+  { name: "GATETEST_AI_MODE", why: "set to byok to declare server AI off on purpose (customers bring their own key): with no server key the health check reads not-checked instead of down and readiness does not require the key; unset or anything else keeps a missing key a failure" },
   { name: "TALLRIG_PUSH_KEY_ID", why: "pairs with TALLRIG_PUSH_SECRET — when set, a Tallrig push whose X-Tallrig-Key-Id differs is refused (key rotation)" },
   { name: "TALLRIG_API_KEY", why: "Tallrig platform mail transport bearer (MAIL_PROVIDER=tallrig) — falls back to TALLRIG_API_TOKEN when unset" },
   { name: "MAIL_PROVIDER", why: "which service sends e-mail: 'resend' or 'tallrig' — unset sends through Resend while RESEND_API_KEY is set" },
@@ -197,6 +202,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "GITHUB_OAUTH_REDIRECT_URI", why: "admin GitHub OAuth redirect override — unset derives it from NEXT_PUBLIC_BASE_URL" },
   { name: "MERJAX_CALLBACK_SECRET", why: "bearer for the scan-result callback to Merjax — without it (or MERJAX_CALLBACK_URL) the callback is skipped" },
   { name: "MERJAX_CALLBACK_URL", why: "where scan results are posted back to Merjax — unset skips the callback" },
+  { name: "MERJAX_FEEDBACK_TOKEN", why: "dedicated Merjax issue-write token for customer feedback and false-positive escalation on ccantynz/gatetest (website/app/lib/feedback-escalation.js, ADR-007) — falls back to MERJAX_API_TOKEN / MERJAX_TOKEN; when none is set, feedback is stored and escalation reports not_checked" },
   { name: "MERJAX_PAT", why: "(alias GLUECRON_PAT) read-only Merjax token for scripts/ops/deploy-lag.js and the deploy-lag field of /api/platform-status; unset makes that field not_checked (no_forge_token), never ok" }, // retired-ok: compatibility env name
   { name: "PULL_DEPLOY_GLUECRON_TOKEN_FILE", why: "path of the read-only Merjax token file the pull-deploy script also reads (default /etc/gatetest/gluecron-ci-read.token); deploy-lag falls back to it when MERJAX_PAT is unset" }, // retired-ok: compatibility env name
   { name: "GATETEST_INTERNAL_TOKEN", why: "internal /api/fixes and /api/releases/notify fall back to the admin password as their bearer" },
@@ -243,6 +249,7 @@ const ALIASES = {
   MERJAX_EMITTER_SECRET: ["GLUECRON_EMITTER_SECRET"],
   MERJAX_BASE_URL: ["GLUECRON_BASE_URL"],
   MERJAX_API_TOKEN: ["GLUECRON_API_TOKEN", "MERJAX_TOKEN", "GLUECRON_TOKEN"],
+  MERJAX_FEEDBACK_TOKEN: ["GLUECRON_FEEDBACK_TOKEN"], // retired-ok: compatibility env alias
   MERJAX_API_URL: ["GLUECRON_API_URL"],
   MERJAX_OAUTH_CLIENT_ID: ["GLUECRON_OAUTH_CLIENT_ID"],
   MERJAX_OAUTH_CLIENT_SECRET: ["GLUECRON_OAUTH_CLIENT_SECRET"],
@@ -270,7 +277,9 @@ const IGNORED = [
       'NODE_EXTRA_CA_CERTS',
       // Set only by the e2e run's own server (website/e2e/fixtures/e2e-env.ts); read by
       // website/app/admin/primitives/visible.js so the fixture page is served there and 404s in production.
-      'GATETEST_E2E_FAKE_UPSTREAMS'],
+      'GATETEST_E2E_FAKE_UPSTREAMS',
+      // The CI runner's temp dir and the nightly mutation workflow's journal file (src/core/suite-sandbox.js).
+      'RUNNER_TEMP', 'GATETEST_MUTATION_JOURNAL'],
   },
   {
     reason: "read by the scan engine (src/) from the CUSTOMER's environment when they run the CLI — not configuration of this website",
@@ -281,7 +290,7 @@ const IGNORED = [
       'GATETEST_MOBILE_URL', 'GATETEST_PERF_BUDGET_URL', 'GATETEST_PURGE_WEBHOOK', 'GATETEST_REPORTS_DIR',
       'GATETEST_RESTART_HOOK', 'GATETEST_SANDBOX_TASK', 'GATETEST_SANDBOX_WORKER', 'GATETEST_VISUAL_URL',
       'GATETEST_MODEL_VERDICTS_BLOCK', 'GATETEST_ENFORCE_STANDING', 'GATETEST_NO_UPSELL', 'GATETEST_WEBHOOK_SECRET', 'GATETEST_API_KEY',
-      'GATETEST_NO_QUARANTINE', 'GATETEST_OFFLINE', 'GATETEST_NO_TELEMETRY', 'GATETEST_TELEMETRY', 'GATETEST_TELEMETRY_URL',
+      'GATETEST_NO_QUARANTINE', 'GATETEST_OFFLINE', 'GATETEST_REGISTRY_CHECK', 'GATETEST_NO_TELEMETRY', 'GATETEST_TELEMETRY', 'GATETEST_TELEMETRY_URL',
       'GATETEST_TELEMETRY_ALLOW_HOST', 'GATETEST_REPORT_SIGNING_KEY', 'GATETEST_SURFACE', 'GOMODCACHE', 'GOPATH'],
   },
   {
@@ -343,12 +352,22 @@ function isSet(name, env) {
  * "Health": "'Ready' defined differently from Overview").
  *
  * @param {Record<string, string|undefined>} [env]
- * @returns {{ ready: boolean, missing: Array<{ name: string, why: string }> }}
+ * @returns {{ ready: boolean, total: number, missing: Array<{ name: string, why: string }> }}
  */
 function ready(env) {
   const source = env || process.env;
-  const missing = REQUIRED.filter((v) => !isSet(v.name, source)).map((v) => ({ name: v.name, why: v.why }));
-  return { ready: missing.length === 0, missing };
+  const required = catalogueEntries(source).filter((e) => e.tier === 'required');
+  const missing = required.filter((v) => !isSet(v.name, source)).map((v) => ({ name: v.name, why: v.why }));
+  return { ready: missing.length === 0, total: required.length, missing };
+}
+
+/**
+ * The ONE answer to "is the missing server AI key deliberate?": the explicit
+ * BYOK flag, no real key and no gateway. Readiness (the key is then optional)
+ * and the deep health AI check both read it, so they cannot disagree.
+ */
+function serverAiOff(env) {
+  return aiModeByok(env) && !isSet('ANTHROPIC_API_KEY', env) && !isSet('AI_BASE_URL', env);
 }
 
 /** Tier of a name in the catalogue, or null when the catalogue does not know it. */
@@ -359,10 +378,8 @@ function functionOf(name) {
 }
 
 function tierOf(name) {
-  if (REQUIRED.some((v) => v.name === name)) return 'required';
-  if (IMPORTANT.some((v) => v.name === name)) return 'important';
-  if (OPTIONAL.includes(name)) return 'optional';
-  return null;
+  const e = catalogueEntries().find((v) => v.name === name);
+  return e ? e.tier : null;
 }
 
 /**
@@ -403,9 +420,11 @@ function nameForCatalogueId(id) {
 }
 
 /** Catalogue entries in display order: required, important, optional. */
-function catalogueEntries() {
+function catalogueEntries(env = process.env) {
+  const off = serverAiOff(env);
   return [
-    ...REQUIRED.map((v) => ({ name: v.name, tier: 'required', why: v.why })),
+    ...REQUIRED.map((v) => (off && v.name === 'ANTHROPIC_API_KEY'
+      ? { name: v.name, tier: 'optional', why: AI_BYOK_REASON } : { name: v.name, tier: 'required', why: v.why })),
     ...IMPORTANT.map((v) => ({ name: v.name, tier: 'important', why: v.why })),
     ...OPTIONAL.map((n) => ({ name: n, tier: 'optional', why: OPTIONAL_WHY[n] || '' })),
   ];
@@ -414,5 +433,5 @@ function catalogueEntries() {
 module.exports = {
   functionOf,
   REQUIRED, IMPORTANT, OPTIONAL, OPTIONAL_WHY, ALIASES, IGNORED,
-  isSet, ready, tierOf, catalogueEntries, catalogueId, nameForCatalogueId,
+  isSet, ready, serverAiOff, tierOf, catalogueEntries, catalogueId, nameForCatalogueId,
 };

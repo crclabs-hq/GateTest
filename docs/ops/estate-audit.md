@@ -55,7 +55,7 @@ SQL
 |---|---|---|
 | `heap-aborts` | engine children are dying out of memory | `journalctl -u gatetest-web --since "1 hour ago" -g "out-of-memory"`; which repos; `scan-memory-budget.js` limits |
 | `scan-health` | a repo or the estate is not getting a verdict | the repo named in the evidence; `scan_queue.last_error` for it |
-| `module-crash` | a module fails with no findings | `result_json` of a recent run; the module's crash in the engine log |
+| `module-crash` | a module stamps `crashed` or fails with zero findings | `result_json` of a recent run; the module's crash in the engine log |
 | `queue-wait` | scans wait too long, or the queue is stuck | `systemctl status gatetest-queue-drain gatetest-tick.timer`; `/api/scan/worker/tick` |
 | `timer-liveness` | a timer stopped firing or the drain is down | `systemctl status <unit>`; `journalctl -u <unit>` |
 | `deploy-lag` | production is behind a green main | `node scripts/ops/deploy-lag.js`; `/api/platform-status` `lastPullDeploy` |

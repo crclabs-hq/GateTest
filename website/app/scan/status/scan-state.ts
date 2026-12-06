@@ -8,6 +8,7 @@ export interface ModuleResult {
   duration: number;
   details?: string[];
   skipped?: string;
+  notChecked?: string | boolean;
 }
 
 export interface BudgetSummary {
@@ -215,13 +216,13 @@ export function cutFallbackSentence(crashed: string[] | undefined): string {
 // ---- one definition of "clean" ----------------------------------------------------------------
 
 interface RunFacts {
-  modules?: ReadonlyArray<{ name: string; status: string; crashed?: unknown }> | null;
+  modules?: ReadonlyArray<{ name: string; status: string; crashed?: unknown; notChecked?: unknown }> | null;
   engineMeta?: { deferred?: ReadonlyArray<{ module: string }> | null; crashed?: { names?: ReadonlyArray<string> | null } | null } | null;
   partial?: { crashed?: ReadonlyArray<string> | null } | null;
 }
 
 /**
- * Every module that did not run to completion, by name: rows the engine skipped, rows stamped `crashed`
+ * Every module that did not run to completion, by name: rows the engine skipped or stamped `notChecked`, rows stamped `crashed`
  * (a module that threw or timed out, GT-F.94: the stamp is on the stored row, a replayed scan keeps it as
  * `engineMeta.crashed.names`), the modules the time budget never started (`engineMeta.deferred`) and the names
  * the verdict lists (`partial.crashed`). The one list every surface reads, so none of them can call a run that
@@ -231,7 +232,7 @@ export function notRunNames(r: RunFacts | null | undefined): string[] {
   const out: string[] = [];
   // A row is run only when its status is exactly passed or failed; skipped, crashed, pending, running, error, timeout
   // or any status this page does not know did not give a result.
-  for (const m of r?.modules ?? []) if (m && (m.crashed || (m.status !== "passed" && m.status !== "failed"))) out.push(String(m.name));
+  for (const m of r?.modules ?? []) if (m && (m.crashed || m.notChecked || (m.status !== "passed" && m.status !== "failed"))) out.push(String(m.name));
   for (const d of r?.engineMeta?.deferred ?? []) if (d && d.module) out.push(String(d.module));
   for (const n of r?.engineMeta?.crashed?.names ?? []) out.push(String(n));
   for (const n of r?.partial?.crashed ?? []) out.push(String(n));

@@ -20,6 +20,7 @@ import { expect, test, type Locator } from "@playwright/test";
 import { E2E_SESSION_SECRET } from "./fixtures/e2e-env";
 import { expectNoHorizontalScroll, expectTapTargets, gotoInTheme, mockSalesStatusPaused, projectOf, saveScreen, TAP_TARGET_MIN } from "./helpers/onboarding";
 import { expectNoBannedHues, expectNoLightSurfacesInBlack, expectWordBesideEveryGlyph } from "./helpers/design-law";
+import { moduleLabel } from "../app/lib/module-label";
 import { MODULE_CATEGORIES, totalModuleCount } from "../app/components/howitworks/modules-data";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -43,6 +44,9 @@ const SPEC = "onboarding-one-severity-map";
 
 test.describe.configure({ timeout: 300_000 });
 const settled = expect.configure({ timeout: 90_000 });
+
+/** A locked chip's title, as page.tsx LockedModuleChip writes it: the customer's label, never the engine id. */
+const lockedTitle = (name: string) => `${moduleLabel(name)}: not in the free suite`;
 
 /** One finding in every band, as the free suite shapes them. */
 const FINDINGS = [
@@ -242,11 +246,14 @@ data: ${JSON.stringify(data)}
     const card = grid.locator(`[data-module="${m.name}"]`);
     await expect(card).toBeVisible();
     await expect(card.locator("[data-glyph]")).toHaveAttribute("data-glyph", "notChecked");
-    await expect(main.locator(`[title="${m.name}: not in the free suite"]`), `${m.name} has a card, so no locked chip`).toHaveCount(0);
+    await expect(main.locator(`[title="${lockedTitle(m.name)}"]`), `${m.name} has a card, so no locked chip`).toHaveCount(0);
   }
-  // Control: modules the run did not return are still drawn as locked.
+  // Control: modules the run did not return are still drawn as locked, each
+  // under exactly this title, so the absence checks above can bite.
   expect(ran.locked.length).toBeGreaterThan(0);
-  await expect(main.locator(`[title="${ran.locked[0].name}: not in the free suite"]`).first()).toBeVisible();
+  const titles = await main.locator('[title$=": not in the free suite"]').evaluateAll((els) => els.map((el) => el.getAttribute("title")));
+  expect([...new Set(titles)].sort()).toEqual([...new Set(ran.locked.map((m) => lockedTitle(m.name)))].sort());
+  await expect(main.locator(`[title="${lockedTitle(ran.locked[0].name)}"]`).first()).toBeVisible();
   // Main's PR 3 replaced the branch's "0/N modules" progress bar with the
   // result line "0 of N modules ran. The rest are not in the free suite."
   await expect(main).toContainText(`0 of ${total} modules ran`);

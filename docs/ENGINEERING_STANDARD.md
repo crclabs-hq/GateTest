@@ -34,8 +34,8 @@ goes to **draft**:
 2. **Red first** — the test that FAILS on the old code, with its failing
    output. A fix without a red-first test is an opinion.
 3. **Checks run** — exact commands and results. For GateTest that means the
-   Bible sweep: `node scripts/run-tests.js --timeout 60000 tests/*.test.js`
-   plain AND under `GITHUB_ACTIONS=true`, eslint, `cd website && npx tsc
+   Bible sweep: `GITHUB_ACTIONS=true node scripts/run-tests.js --timeout 60000 tests/*.test.js`
+   (the Actions environment decides — see `docs/DOCTRINE.md` §8, GT-1.2), eslint, `cd website && npx tsc
    --noEmit && npx next build` when the site is touched, `--list`, and the
    quick self-scan LAST — plus the real-world corpus on any rule-scope
    change (`scripts/real-world-precision.js` locally, or a dispatch of

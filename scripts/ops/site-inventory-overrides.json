@@ -78,6 +78,7 @@
   "/api/admin/auth": {"probe":"mount","expect":[405]},
   "/api/admin/build-status": {"probe":"mount"},
   "/api/admin/compliance": {"probe":"mount"},
+  "/api/admin/dead-repos": {"probe":"mount"},
   "/api/admin/estate-keys": {"probe":"mount"},
   "/api/admin/feedback": {"probe":"mount"},
   "/api/admin/fleet-intelligence": {"probe":"mount"},

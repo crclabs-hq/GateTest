@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const ENFORCER = path.resolve(__dirname, '..', 'scripts', 'enforce-goal-guardrails.mjs');
+const PACK_CONTRACT = path.resolve(__dirname, '..', 'packs', '_sdk', 'pack-contract.js');
 
 const git = (cwd, args) => execFileSync(
   'git',
@@ -161,5 +162,101 @@ describe('scripts/enforce-goal-guardrails.mjs — control pairs', () => {
       assert.equal(res.status, 0, `expected exit 0, got ${res.status}:\n${res.stdout}\n${res.stderr}`);
       assert.match(res.stdout, /Goal guardrails PASSED/);
     });
+  });
+});
+
+function installPack(dir, packId = 'demo-wave-a', entryCode = null) {
+  const packDir = path.join(dir, 'packs', packId);
+  fs.mkdirSync(packDir, { recursive: true });
+  fs.writeFileSync(path.join(packDir, 'pack.json'), JSON.stringify({
+    id: packId,
+    version: '1.0.0',
+    name: `Pack ${packId}`,
+    entry: 'index.js',
+    zeroEgress: true,
+    standingThreshold: 0.95,
+    requiredCoreParsers: ['js-ts'],
+    reportTemplates: ['json'],
+    rules: [{ id: 'sample-rule', defaultVerdict: 'ADVISORY', standing: 'experimental' }],
+  }, null, 2) + '\n');
+  const src = entryCode === null
+    ? `'use strict';\nconst { definePack } = require('../_sdk/pack-contract');\nmodule.exports = definePack({ id: '${packId}', run: () => ({ ok: true }) });\n`
+    : entryCode;
+  fs.writeFileSync(path.join(packDir, 'index.js'), src);
+}
+
+function withPackBaseRepo(baseSetupFn, branchSetupFn, testFn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-goal-guardrails-pack-'));
+  try {
+    git(dir, ['init', '-q', '-b', 'main']);
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', dependencies: {} }, null, 2) + '\n');
+    fs.writeFileSync(path.join(dir, 'README.md'), '# Fixture\n');
+    const sdkDest = path.join(dir, 'packs', '_sdk', 'pack-contract.js');
+    fs.mkdirSync(path.dirname(sdkDest), { recursive: true });
+    fs.copyFileSync(PACK_CONTRACT, sdkDest);
+    baseSetupFn(dir);
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-q', '-m', 'chore: base with sdk']);
+    git(dir, ['checkout', '-q', '-b', 'feat/probe']);
+    branchSetupFn(dir);
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-q', '-m', 'chore: branch change']);
+    testFn(dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe('scripts/goal-guardrails-proof.mjs — --no-proof local vs CI control pairs', () => {
+  it('allows --mode=local --no-proof with existing compliant Wave A packs (no G15 freeze block)', () => {
+    withPackBaseRepo(
+      (d) => { installPack(d, 'demo-wave-a'); },
+      (d) => { fs.writeFileSync(path.join(d, 'README.md'), '# Updated\n'); },
+      (d) => {
+        const res = runEnforcer(d, ['--no-proof']);
+        assert.equal(res.status, 0, `expected exit 0, got ${res.status}:\n${res.stdout}\n${res.stderr}`);
+        assert.match(res.stdout, /\[NOT CHECKED\] G13:PROOF-ARTIFACT/);
+        assert.match(res.stdout, /\[PASS\] G15:PACK-CONTRACT/);
+        assert.match(res.stdout, /Goal guardrails PASSED/);
+      },
+    );
+  });
+
+  it('CONTROL: --mode=ci --no-proof still strictly BLOCKS G13 and G15', () => {
+    withPackBaseRepo(
+      (d) => { installPack(d, 'demo-wave-a'); },
+      (d) => { fs.writeFileSync(path.join(d, 'README.md'), '# Updated\n'); },
+      (d) => {
+        const res = spawnSync(process.execPath, [ENFORCER, '--mode=ci', '--base=main', `--cwd=${d}`, '--no-proof'], { encoding: 'utf8' });
+        assert.notEqual(res.status, 0);
+        assert.match(res.stdout + res.stderr, /\[BLOCKED\] G13:PROOF-ARTIFACT/);
+        assert.match(res.stdout + res.stderr, /\[BLOCKED\] G15:PACK-CONTRACT/);
+        assert.match(res.stdout, /--no-proof is strictly forbidden in --mode=ci/);
+      },
+    );
+  });
+
+  it('CONTROL: --mode=local --no-proof still blocks Wave B packs and pack-contract violations', () => {
+    withPackBaseRepo(
+      () => {},
+      (d) => { installPack(d, 'mcp-security'); },
+      (d) => {
+        const res = runEnforcer(d, ['--no-proof']);
+        assert.notEqual(res.status, 0);
+        assert.match(res.stdout + res.stderr, /\[BLOCKED\] G15:PACK-CONTRACT/);
+        assert.match(res.stdout, /Wave B regulatory packs/);
+      },
+    );
+
+    withPackBaseRepo(
+      () => {},
+      (d) => { installPack(d, 'bad-egress', "'use strict';\nconst axios = require('axios');\nmodule.exports = { id: 'bad-egress', run: () => axios };\n"); },
+      (d) => {
+        const res = runEnforcer(d, ['--no-proof']);
+        assert.notEqual(res.status, 0);
+        assert.match(res.stdout + res.stderr, /\[BLOCKED\] G15:PACK-CONTRACT/);
+        assert.match(res.stdout, /axios/);
+      },
+    );
   });
 });

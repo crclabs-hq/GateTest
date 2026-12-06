@@ -369,6 +369,8 @@ jobs:
             find "$D/artifact/test-results" -name 'trace.zip' -delete
             echo "test-results: $(du -sh website/test-results | cut -f1), $TRACES trace.zip left out of the artifact"
           fi
+          # Run 39's 332 MB was refused (HTTP 413) and nothing was kept.
+          node scripts/ops/e2e-artifact-bound.js "$D/artifact" 80 || echo "artifact: not bounded, the upload may be refused"
           echo "artifact: $(du -sh "$D/artifact" | cut -f1)"
           if [ -s "$NC" ]; then echo "NOT CHECKED so far:"; sed 's/^/  - /' "$NC"; fi
 
@@ -431,7 +433,7 @@ jobs:
           if [ -f "$D/playwright-exit" ]; then
             RC="$(cat "$D/playwright-exit")"
             if [ "$RC" -ne 0 ]; then
-              echo "Playwright exited $RC: the selected specs did not all pass (failing files above; evidence in the website-e2e artifact)"
+              echo "Playwright exited $RC: the selected specs did not all pass (failing files above; the website-e2e artifact holds the evidence only if the Upload evidence log names no refusal)"
               FAILED=1
             fi
           fi

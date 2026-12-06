@@ -15,8 +15,8 @@
  */
 const fs = require('fs');
 const path = require('path');
+const { ENV_KEY_RE } = require('./platform-env');
 
-const ENV_KEY_RE = /^[A-Z][A-Z0-9_]{1,}$/;
 const SCHEMA_VALUE_RE = /^\s*(?:z|v|zod|Joi|yup)\s*\.\s*\w+/;
 const SCHEMA_OPTIONAL_RE = /\.\s*(?:optional|default|nullish|catch|prefault)\s*\(|\boptional\s*\(|\bz\s*\.\s*undefined\b|\.\s*or\s*\(\s*z\s*\.\s*undefined/;
 const VALIDATION_PACKAGE = '@t3-oss/env-';
@@ -50,7 +50,7 @@ function parseSchemaBlock(ctx, s, open, close, entries) {
   let from = open + 1;
   const take = (a, b) => {
     const seg = text.slice(a, b);
-    const mm = /^\s*(?:([A-Z][A-Z0-9_]*)|(["'`])( +)\2)\s*:/.exec(seg);
+    const mm = /^\s*(?:([A-Z][A-Z0-9_]*|npm_config_[a-zA-Z0-9_]+)|(["'`])( +)\2)\s*:/.exec(seg);
     if (!mm) return;
     const keyAt = mm[1] ? a + mm[0].indexOf(mm[1]) : a + mm[0].indexOf(mm[2]) + 1;
     const key = mm[1] || raw.slice(keyAt, keyAt + mm[3].length);

@@ -10,7 +10,7 @@ const path = require('path');
 // so deriving it makes it meaningful rather than decorative.
 const PKG_VERSION = require('../../package.json').version;
 const { buildProvenance, signatureFor, packClaimDigests, REPORT_CLAIM_FIELDS } = require('../core/report-provenance');
-const { resolveReportDir, REPORT_FILE_NAMES } = require('../core/report-paths');
+const { writableReportDir, REPORT_FILE_NAMES } = require('../core/report-paths');
 const { REPORT_SCHEMA_VERSION, REPORT_DEPRECATED } = require('../core/report-schema');
 
 class JsonReporter {
@@ -25,11 +25,8 @@ class JsonReporter {
   }
 
   _onSuiteEnd(summary) {
-    const absDir = resolveReportDir(this.config);
-
-    if (!fs.existsSync(absDir)) {
-      fs.mkdirSync(absDir, { recursive: true });
-    }
+    const absDir = writableReportDir(this.config);
+    if (!absDir) return;
 
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     const filename = `gatetest-report-${timestamp}.json`;

@@ -22,7 +22,7 @@
  */
 
 const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
-const { customerReason, customerCoverageReason, customerRootCause, customerRuleId } = require('./not-checked-copy');
+const { customerReason, customerNotChecked, customerCoverageReason, customerRootCause, customerRuleId } = require('./not-checked-copy');
 const { moduleLabel } = require('./module-label');
 const { isLicensedFinding, licensedNotCheckedLines } = require('./licensed-entitlement');
 const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
@@ -234,13 +234,14 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
   // A red check names what made it red; a green one with findings names
   // what was held back. "N issues found" on its own explains neither.
   const v = computeGateVerdict(scanResult, mode);
+  const nc = notChecked.length > 0 ? `, ${notChecked.length} not checked` : '';
   if (v.state === 'failure') {
     const scope = v.attributed ? ' in this change' : '';
     const held = v.blockingPreExisting > 0 ? ` · ${v.blockingPreExisting} pre-existing not enforced` : '';
     const tag = diffScopeOf(scanResult) ? ' · diff-scoped' : '';
     // Name the first blocker (`rule file:line`, +N more) before the counts so the 140-char cut
     // never drops it.
-    const tail = `${v.blockingInChange} blocking finding${v.blockingInChange === 1 ? '' : 's'}${scope} (${totalIssues} total)${held}${tag}`;
+    const tail = `${v.blockingInChange} blocking finding${v.blockingInChange === 1 ? '' : 's'}${scope} (${totalIssues} total${nc})${held}${tag}`;
     // Up to five names (`rule file:line`), as many as fit in the 140 characters; the rest is "+N more".
     const first = v.blockers && v.blockers.length > 0
       ? `${namedBlockers(v.blockers, { room: 140 - tail.length - 3 })} · `
@@ -248,9 +249,8 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
     return `${first}${tail}`.slice(0, 140);
   }
   if (v.enforced && v.blocking > 0) {
-    return `${totalIssues} issue${totalIssues === 1 ? '' : 's'} found — ${v.blocking} blocking, all pre-existing, not enforced on this change`.slice(0, 140);
+    return `${totalIssues} issue${totalIssues === 1 ? '' : 's'} found — ${v.blocking} blocking, all pre-existing, not enforced on this change${nc}`.slice(0, 140);
   }
-  const nc = notChecked.length > 0 ? `, ${notChecked.length} not checked` : '';
   return `${totalIssues} issue${totalIssues === 1 ? '' : 's'} found across ${moduleCount} module${moduleCount === 1 ? '' : 's'}${nc}${suffix}`.slice(0, 140);
 }
 
@@ -406,7 +406,7 @@ function notCheckedLines(scanResult, modules) {
   }
   const skipped = modules.filter((m) => m && !m.crashed && (m.status === 'skipped' || m.status === 'deferred') && !couldNotLook.some((c) => c.name === m.name)).map((m) => m.name);
   const notRun = [
-    ...couldNotLook.map((m) => `\`${m.name}\` (${customerReason(m.reason, m.name)})`),
+    ...couldNotLook.map((m) => `\`${m.name}\` (${customerNotChecked(m)})`),
     ...deferred.map((d) => `\`${d && d.module ? d.module : d}\`${d && d.runsIn ? ` (runs in ${d.runsIn})` : ''}`),
     ...skipped.filter((n) => !deferred.some((d) => (d && d.module) === n)).map((n) => `\`${n}\``),
   ];

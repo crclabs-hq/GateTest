@@ -13,7 +13,7 @@ const intelligence = require(path.join(ROOT, 'website/app/lib/watchdog-intellige
 const WATCH = { id: 7, owner_login: 'o', target_type: 'repo', target: 'o/r', interval_minutes: 5, enabled: true, last_checked_at: null, last_status: 'healthy', last_issue_count: 0, auto_fix_enabled: true };
 const FAILING = { totalIssues: 2, status: 'degraded', cut: false, modules: [{ name: 'lint', status: 'failed', details: ['src/a.ts:4: Missing return type'] }] };
 
-async function runTick({ remaining = 50_000, scan = async () => FAILING, fix, inFlight = false, watch = WATCH } = {}) {
+async function runTick({ remaining = 50_000, scan = async () => FAILING, fix, inFlight = false, watch = WATCH, serverKey = 'a-server-key', anomalies = [] } = {}) {
   const writes = [];
   const sql = async (strings, ...vals) => {
     const text = strings.join('?').replace(/\s+/g, ' ').trim();
@@ -42,7 +42,7 @@ async function runTick({ remaining = 50_000, scan = async () => FAILING, fix, in
     '@/app/lib/engine-models': { CHEAP_MODEL: 'm' },
     '@/app/lib/anthropic-config': { apiUrl: () => 'http://127.0.0.1:9/x', apiVersion: () => 'x' },
     '@/app/lib/server-spend-guard': { checkServerSpend: async () => ({ allowed: true }), recordServerSpend: async () => ({}), describeNotChecked: () => ({ code: 'c', message: 'm' }), AUTOMATIC_CALLER_HEADER: 'x-auto', WATCH_AUTO_FIX_CALLER: 'watch' },
-    '@/app/lib/watchdog-intelligence': { detectAnomalies: () => [], diagnoseWatchEvent: async () => ({ ok: false }) },
+    '@/app/lib/watchdog-intelligence': { detectAnomalies: () => anomalies, diagnoseWatchEvent: async () => ({ ok: false }) },
     '@/app/lib/watch-tick-calls': calls,
     '@/app/lib/gluecron-client': { gluecronWebBase: () => 'x' },
     '@/app/lib/medic/run': { runMedicSweep: async () => ({ ran: true }) },
@@ -50,6 +50,7 @@ async function runTick({ remaining = 50_000, scan = async () => FAILING, fix, in
     '@/app/lib/mail-transport': { deliver: async () => ({}) },
   });
   process.env.CRON_SECRET = 'sekret';
+  process.env.ANTHROPIC_API_KEY = serverKey;
   const res = await route.GET({ headers: { get: (k) => (k.toLowerCase() === 'authorization' ? 'Bearer sekret' : null) } });
   return { res, writes, fixCalls: () => fixCalls };
 }
@@ -91,6 +92,23 @@ test('control: a fix that answers in time keeps its success row with pr_url', as
   const row = wrote(writes, /'auto_fix_pr'/)[0];
   assert.match(row.text, /pr_url/);
   assert.ok(row.vals.includes('success') && row.vals.includes('https://pr/1'));
+});
+
+test('no server AI key (BYOK): no fix is requested and the skips are recorded as not checked, never as failed', async () => {
+  const critical = [{ kind: 'down', severity: 'critical', detail: 'x' }];
+  const off = await runTick({ serverKey: '', anomalies: critical, fix: { status: 503, data: { error: 'unavailable' } } });
+  assert.equal(off.res.status, 200, 'the tick itself is not failed');
+  assert.equal(off.fixCalls(), 0);
+  for (const re of [/'auto_fix_pr'/, /'diagnosis'/]) {
+    const rows = wrote(off.writes, re);
+    assert.equal(rows.length, 1, String(re));
+    assert.match(rows[0].text, /'skipped'/);
+    assert.match(JSON.stringify(rows[0].vals), /not checked: no server AI key/);
+  }
+  // Control: with a key both run, and neither row says so.
+  const on = await runTick({ anomalies: critical, fix: { status: 200, data: { prUrl: 'x' } } });
+  assert.equal(on.fixCalls(), 1);
+  assert.doesNotMatch(JSON.stringify(on.writes), /no server AI key/);
 });
 
 test('a second fix is not requested while an earlier request may still be running', async () => {

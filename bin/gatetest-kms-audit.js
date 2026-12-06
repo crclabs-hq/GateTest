@@ -50,6 +50,7 @@ function main() {
     const output = opts.format === 'md' ? formatMarkdown(report) : `${JSON.stringify(opts.format === 'sarif' ? formatSarif(report) : report, null, 2)}\n`;
     if (opts.out) writeNoFollow(opts.out, output);
     process.stdout.write(output);
+    if (report.status === 'NOT CHECKED' || report.status === 'NOT_CHECKED') return 2;
     return report.status === 'BLOCKED' || (report.status === 'ADVISORY' && opts.strict) ? 1 : 0;
   } catch (err) {
     process.stderr.write(`gatetest-kms-audit error: ${err && err.message ? err.message : String(err)}\n`);
@@ -57,4 +58,4 @@ function main() {
   }
 }
 
-process.exit(main());
+process.exitCode = main();

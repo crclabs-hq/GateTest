@@ -68,5 +68,5 @@ function main(argv) {
   return report.exitCode;
 }
 
-if (require.main === module) process.exit(main(process.argv.slice(2)));
+if (require.main === module) process.exitCode = main(process.argv.slice(2));
 module.exports = { main, parseArgs };

@@ -146,9 +146,18 @@ A trace records request bodies, and a retried admin sign-in carries the
 admin password in the `/api/admin/auth` POST (measured in PR 6969's review);
 the Summarise step deletes every `trace.zip` from the artifact copy and
 prints how many it left out. Traces stay on the runner; the summary names
-the failing files and lines, which is what a red run needs. The verdict
-prints the summary again, so the log tail names the failing files without
-opening anything.
+the failing files, lines and assertions, which is what a red run needs.
+The artifact is trimmed towards 80 MB (`scripts/ops/e2e-artifact-bound.js`: the
+largest `test-results/` files are left out first and counted in the log). The
+error contexts, results, summary and Playwright log are never trimmed, so when
+they alone are larger the step says so and the upload may be refused. The bound
+is there because run 39's 332 MB was refused with HTTP 413 while the step, being
+`continue-on-error`, read `success` with exit code 1. The verdict
+prints the summary again: the counts, every failing file, then up to 40 tests
+and 40 assertions. On a very red night those push the file list above the
+tail of the log. The verdict does not read the upload: a green night whose
+upload was refused stays green, and only the Upload evidence log says the
+evidence was not stored.
 
 ## Runner notes
 
