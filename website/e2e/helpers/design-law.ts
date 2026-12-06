@@ -20,6 +20,7 @@
  * element instead of saying "false".
  */
 import { expect, type Locator, type Page } from "@playwright/test";
+import { bannedHue } from "../../../tests/helpers/public-hue";
 
 /** Where a page's own content lives; shared chrome (header, footer) belongs to other PRs. */
 export const CONTENT = "main";
@@ -28,10 +29,12 @@ export const CONTENT = "main";
  * Where amber may appear (DESIGN.md section 2: "Amber means a finding and
  * nothing else"): a finding's state mark (a blocking square, a held diamond, a
  * warning), or any element a page marks `data-found` because it IS a finding
- * (a found figure, a found chip, a fix strip). Warm colour anywhere else is
- * still an offender; green is an offender everywhere.
+ * (a found figure, a found chip, a fix strip). `data-finding` marks a report
+ * line or a whole card: a marked line of text is exempt, but a marked block or
+ * card only in its state mark, its figure and its heading. Warm colour anywhere
+ * else is still an offender; green is an offender everywhere.
  */
-export const FOUND_OK = '[data-found], [data-glyph="blocking"], [data-glyph="high"], [data-glyph="medium"]';
+export const FOUND_OK = '[data-found], [data-finding]:is(p, span, code), [data-finding] :is(.hm-found-mark, .hm-hot, .hm-h3-found, .hm-find > b), [data-glyph="blocking"], [data-glyph="high"], [data-glyph="medium"]';
 
 /**
  * Elements whose computed colours are warm or green. Colours are normalised
@@ -39,31 +42,17 @@ export const FOUND_OK = '[data-found], [data-glyph="blocking"], [data-glyph="hig
  * Near-black, near-white and greyish colours carry no hue and are ignored.
  */
 export async function warmOrGreenColours(page: Page, scope = CONTENT): Promise<string[]> {
-  return page.evaluate(([sel, foundOk]) => {
+  const colours = await page.evaluate(([sel, foundOk]) => {
     const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
     const rgba = (css: string) => {
       ctx.clearRect(0, 0, 1, 1);
       ctx.fillStyle = "#000";
       ctx.fillStyle = css;
       ctx.fillRect(0, 0, 1, 1);
-      const d = ctx.getImageData(0, 0, 1, 1).data;
-      return { r: d[0] / 255, g: d[1] / 255, b: d[2] / 255, a: d[3] / 255 };
+      const [r, g, b, a] = Array.from(ctx.getImageData(0, 0, 1, 1).data, (v) => v / 255);
+      return { r, g, b, a };
     };
-    const banned = (css: string) => {
-      if (!css || css === "transparent" || css === "rgba(0, 0, 0, 0)") return null;
-      const { r, g, b, a } = rgba(css);
-      if (a < 0.15) return null;
-      const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2, c = max - min;
-      if (c === 0 || l < 0.1 || l > 0.95) return null;
-      const s = c / (1 - Math.abs(2 * l - 1));
-      if (s < 0.3) return null;
-      let h = max === r ? ((g - b) / c) % 6 : max === g ? (b - r) / c + 2 : (r - g) / c + 4;
-      h = (h * 60 + 360) % 360;
-      if (h < 70 || h >= 330) return `warm ${Math.round(h)}°`;
-      if (h < 165) return `green ${Math.round(h)}°`;
-      return null;
-    };
-    const out: string[] = [];
+    const out: { where: string; c: { r: number; g: number; b: number; a: number }; found: boolean }[] = [];
     for (const root of Array.from(document.querySelectorAll(sel))) {
       for (const el of [root, ...Array.from(root.querySelectorAll("*"))]) {
         if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
@@ -76,17 +65,16 @@ export async function warmOrGreenColours(page: Page, scope = CONTENT): Promise<s
         }
         if (el instanceof SVGElement) props.push(["fill", cs.fill], ["stroke", cs.stroke]);
         for (const [prop, value] of props) {
-          const why = banned(value);
-          if (why && why.startsWith("warm") && el.closest(foundOk)) continue;
-          if (why) {
-            const text = (el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 30);
-            out.push(`${el.tagName.toLowerCase()} "${text}" ${prop} ${value} (${why})`);
-          }
+          if (!value || value === "none") continue;
+          const text = (el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 30);
+          out.push({ where: `${el.tagName.toLowerCase()} "${text}" ${prop} ${value}`, c: rgba(value), found: el.closest(foundOk) !== null });
         }
       }
     }
     return out;
   }, [scope, FOUND_OK] as const);
+  return colours.map((o) => ({ ...o, why: bannedHue(o.c) }))
+    .filter((o) => o.why && !(o.found && o.why.startsWith("warm"))).map((o) => `${o.where} (${o.why})`);
 }
 
 /** Status glyphs that must never stand alone (the legend in §3, plus the old warning sign). */

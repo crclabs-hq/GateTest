@@ -166,9 +166,8 @@ export function evaluateProofGates({
     if (netLocDelta > MAX_NET_LOC_WITHOUT_JUSTIFICATION) {
       g7Reasons.push(`Net LOC delta (+${netLocDelta}) exceeds ${MAX_NET_LOC_WITHOUT_JUSTIFICATION} without locJustification`);
     }
-    if (hasUserPacks) {
-      g15FreezeReasons.push(FREEZE_MSG);
-      if (waveB.length > 0) g15FreezeReasons.push(`Wave B regulatory packs (${waveB.join(', ')}) are FROZEN until Wave A packs pass real-world testing`);
+    if (waveB.length > 0) {
+      g15FreezeReasons.push(`Wave B regulatory packs (${waveB.join(', ')}) are FROZEN until Wave A packs pass real-world testing`);
     }
     const skip = { status: 'NOT CHECKED', reasons: ['Skipped via --no-proof'] };
     return { proofData: null, g3: skip, g7Reasons, g10Deaf: skip, g10PrecisionReasons: [], g10Cve: skip, g13: skip, g15FreezeReasons };
