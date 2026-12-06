@@ -1,14 +1,18 @@
 'use strict';
 // GT-F.263 / KI 200: detect unterminated string literals in .ts/.tsx/.jsx without tsc/node_modules.
-const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('./repo-path');
+const { safeReadTextFile } = require('./module-file-guard');
 
 let cachedTs;
 function loadTs() {
   if (cachedTs !== undefined) return cachedTs;
   for (const m of ['typescript', path.join(__dirname, '..', '..', 'website', 'node_modules', 'typescript')]) {
-    try { return (cachedTs = require(m)); } catch { /* next */ }
+    try {
+      return (cachedTs = require(m));
+    } catch (err) {
+      if (err && err.code !== 'MODULE_NOT_FOUND') return (cachedTs = null);
+    }
   }
   return (cachedTs = null);
 }
@@ -111,8 +115,9 @@ function findUnterminatedStringLiteral(filePath, content) {
 
 function checkTsJsxStringLiterals(files, result, projectRoot) {
   for (const file of files) {
-    let content; try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
-    const hit = findUnterminatedStringLiteral(file, content);
+    const read = safeReadTextFile(file);
+    if (!read.ok) continue;
+    const hit = findUnterminatedStringLiteral(file, read.content);
     if (!hit) continue;
     const relPath = repoRelative(projectRoot, file);
     result.addCheck(`syntax:${relPath}`, false, { file: relPath, line: hit.line, message: `${hit.message} (line ${hit.line})`, suggestion: 'Escape the apostrophe or quote inside the string literal, or switch quote delimiters' });

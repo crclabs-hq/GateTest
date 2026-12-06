@@ -1,8 +1,8 @@
 'use strict';
 // GT-F.263 / KI 200: extract same-origin `/api/...` HTTP client calls from non-test JS/TS files.
-const fs = require('fs');
 const { maskSource } = require('./source-strip');
 const { repoRelative } = require('./repo-path');
+const { safeReadTextFile } = require('./module-file-guard');
 
 const CLIENT_CALL_RE = /(?<![\w$.])(?:fetch|(?:axios|ky|apiClient|httpClient)(?:\s*\.\s*(?:get|post|put|patch|delete|head|request))?)\s*\(\s*(['"`])/g;
 const DYNAMIC_SEG = '__gt_param__';
@@ -42,9 +42,9 @@ function extractClientApiCallsFromText(raw, filePath) {
 function collectClientApiCalls(mod, projectRoot) {
   const out = [];
   for (const file of mod._collectFiles(projectRoot, ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs'])) {
-    if (!mod._isTestPath(repoRelative(projectRoot, file))) {
-      try { out.push(...extractClientApiCallsFromText(fs.readFileSync(file, 'utf-8'), file)); } catch { /* skip */ }
-    }
+    if (mod._isTestPath(repoRelative(projectRoot, file))) continue;
+    const read = safeReadTextFile(file);
+    if (read.ok) out.push(...extractClientApiCallsFromText(read.content, file));
   }
   return out;
 }
