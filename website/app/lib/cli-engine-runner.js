@@ -32,8 +32,8 @@ const { execSync } = require('child_process');
 const { Worker } = require('worker_threads');
 const { spawn } = require('child_process');
 const { AsyncResource } = require('async_hooks');
-// One definition of the env a hosted git child gets (no GIT_* from the box): src/core/hosted-mode.js.
-const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
+// One definition of hosted git env and hosted-unsafe modules (no GIT_* from the box): src/core/hosted-mode.js.
+const { hostedGitEnv, HOSTED_UNSAFE_MODULES } = require('../../../src/core/hosted-mode.js');
 const { toPosix } = require('../../../src/core/repo-path.js');
 const { normaliseCoverage } = require('../../../src/core/tree-coverage.js');
 const { orderForHosted } = require('../../../src/core/hosted-priority.js');
@@ -51,24 +51,7 @@ const { stripWorkRoot } = require('./not-checked-copy');
  */
 
 const DEFAULT_SUITE = 'full';
-
-/**
- * Modules the HOSTED engine must never run, whatever the suite says.
- *
- * The workspace is a customer's repository materialised on OUR production
- * box. Any module that executes something the customer controls is remote
- * code execution by design — the exact shape of the 2025 CodeRabbit breach
- * (a PR-supplied tool config executed with the platform's credentials):
- *   - mutation / chaos          — run the customer's test suite / a browser
- *   - unitTests / integrationTests / e2e — `npm test`, `npm run <script>`,
- *                                  `pytest`, `go test`, cypress…
- *   - lint                      — ESLint LOADS `eslint.config.js`, which is
- *                                  arbitrary JavaScript (stylelint likewise)
- * These modules are first-class in the CLI and the GitHub Action, where the
- * customer's own runner executes the customer's own code. Here they are
- * reported as skipped. (2026-08-18 hardening; see docs/ARCHITECTURE.md.)
- */
-const HOSTED_UNSAFE_MODULES = ['mutation', 'chaos', 'unitTests', 'integrationTests', 'e2e', 'lint'];
+// HOSTED_UNSAFE_MODULES is imported from src/core/hosted-mode.js (single definition) and re-exported below.
 const DEFAULT_TIME_BUDGET_MS = 240_000;
 const DETAIL_CAP_PER_MODULE = 200;
 const MESSAGE_CAP = 300;
