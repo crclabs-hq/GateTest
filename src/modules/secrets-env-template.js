@@ -18,7 +18,7 @@ const { WALK_EXCLUDES, SECRET_SCAN_INCLUDES, isSourceNamedDir } = require('../co
 const { getScanIgnoreMatcher, includeIgnoredFiles } = require('../core/gitignore');
 const { isGateTestOutputFile, configuredReportDirRel } = require('../core/report-paths');
 const { pathInScope } = require('../core/scan-paths');
-const { normToken } = require('../core/ignore-file');
+const { normToken } = require('../core/ignore-rule-id');
 
 const TEMPLATE_EXTENSIONS = ['.example', '.sample', '.template', '.dist'];
 const SEGMENT_CHARS = new Set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-');

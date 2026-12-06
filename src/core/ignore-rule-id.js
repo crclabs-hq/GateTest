@@ -24,8 +24,8 @@
  * another module that merely contains `sink:redirect` further along.
  */
 
-/** Same folding as ignore-file.js `_normToken`: `hardcoded-url`, `hardcoded_url` and `hardcodedUrl` are one token. */
-function normSegment(s) {
+/** Canonical module/rule token folding: `hardcoded-url`, `hardcoded_url` and `hardcodedUrl` are one token. */
+function normToken(s) {
   return String(s || '').toLowerCase().replace(/[^a-z0-9*]/g, '');
 }
 
@@ -35,7 +35,7 @@ function normSegment(s) {
  * @returns {{anyModule:boolean, segments:string[]}|{reason:string}}
  */
 function parseSegmentedRule(body) {
-  const parts = body.split(':').map((p) => normSegment(p.trim()));
+  const parts = body.split(':').map((p) => normToken(p.trim()));
   if (parts.some((p) => p === '')) return { reason: 'empty segment between ":" (expected "module:rule" or a rule id such as "taint:sink:redirect")' };
   const anyModule = parts[0] === '*';
   const segments = anyModule ? parts.slice(1) : parts;
@@ -60,7 +60,7 @@ function leads(keySegments, want) {
  * @param {string} key          the finding's ruleKey or check name
  */
 function segmentedRuleMatches(rule, moduleToken, key) {
-  const keySegments = String(key || '').split(':').map(normSegment);
+  const keySegments = String(key || '').split(':').map(normToken);
   if (rule.anyModule) return leads(keySegments, rule.segments);
   // The line as the report printed the rule id: from the top of the name, or after the module's own prefix.
   if (runAt(keySegments, rule.segments, 0)) return true;
@@ -68,4 +68,4 @@ function segmentedRuleMatches(rule, moduleToken, key) {
   return moduleToken !== '' && rule.segments[0] === moduleToken && leads(keySegments, rule.segments.slice(1));
 }
 
-module.exports = { parseSegmentedRule, segmentedRuleMatches };
+module.exports = { normToken, parseSegmentedRule, segmentedRuleMatches };

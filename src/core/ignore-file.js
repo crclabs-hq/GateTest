@@ -32,7 +32,7 @@ const fs = require('fs');
 const path = require('path');
 const { toPosix } = require('./repo-path');
 const { compileIgnoreGlob, MAX_PATTERN } = require('./glob-match');
-const { parseSegmentedRule, segmentedRuleMatches } = require('./ignore-rule-id');
+const { normToken: _normToken, parseSegmentedRule, segmentedRuleMatches } = require('./ignore-rule-id');
 
 const IGNORE_FILENAME = '.gatetestignore';
 
@@ -45,14 +45,6 @@ const _compileGlob = (glob) => compileIgnoreGlob(glob);
 
 function _normPath(p) {
   return typeof p === 'string' ? toPosix(p) : '';
-}
-
-// Module/rule tokens appear in two spellings: the registry name is camelCase
-// (`hardcodedUrl`) while check names render kebab-case (`hardcoded-url`).
-// Users copy whichever they saw, so comparisons strip all separators —
-// `hardcoded-url`, `hardcoded_url`, and `hardcodedUrl` are the same token.
-function _normToken(s) {
-  return String(s || '').toLowerCase().replace(/[^a-z0-9*]/g, '');
 }
 
 /**
