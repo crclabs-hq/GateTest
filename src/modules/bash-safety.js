@@ -16,6 +16,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const shellParamQuote = require('../core/shell-param-quote');
 const { parseBashScript, extractGuardedCommand, splitShellWords } = require('../core/ast-bash');
+const { safeReadTextFile, resolveProjectRoot, ensureResult, recordFileNotChecked } = require('../core/module-file-guard');
 
 const SWALLOW_OK = marker('gatetest:swallow-ok', /gatetest:swallow-ok/);
 /** `[ -d x ]`, `[[ ! -f x ]]`, `test -s x`, `if ! [ -e x ]`, `$?` — a decision on the artefact. */
@@ -691,29 +692,18 @@ class BashSafetyModule extends BaseModule {
   constructor() { super('bashSafety', 'Bash / Shell Error-Swallow Detector'); }
 
   async run(result, config) {
-    const root = config.projectRoot;
-
+    result = ensureResult(result);
+    const root = resolveProjectRoot(config);
+    let failedOrNotChecked = false;
+    const tracked = { addCheck: (name, passed, meta) => { if (!passed || (meta && meta.notChecked)) failedOrNotChecked = true; return result.addCheck(name, passed, meta); } };
     // One shared walk for both kinds (KI #104) — it replaced a private glob
     // whose exclude test also matched ancestor segments of the project path.
     const { scripts, others: yaml } = collectShellScripts(this, root, YAML_EXTS);
-
-    // Shell scripts
-    for (const file of scripts) {
-      this._scanFile(file, repoRelative(root, file), result, 'shell');
-    }
-
-    // CI YAML — extract run: blocks
-    for (const file of yaml) {
-      this._scanFile(file, repoRelative(root, file), result, 'yaml');
-    }
-
-    // package.json scripts
+    for (const file of scripts) this._scanFile(file, repoRelative(root, file), tracked, 'shell');
+    for (const file of yaml) this._scanFile(file, repoRelative(root, file), tracked, 'yaml');
     const pkgFile = path.join(root, 'package.json');
-    if (fs.existsSync(pkgFile)) {
-      this._scanPackageJson(pkgFile, result);
-    }
-
-    if (result.checks.length === 0 || result.checks.every(c => c.passed)) {
+    if (fs.existsSync(pkgFile)) this._scanPackageJson(pkgFile, tracked);
+    if (!failedOrNotChecked) {
       result.addCheck('bash-safety-clean', true, { severity: 'info', fix: 'No error-swallowing patterns found in shell scripts or CI workflows' });
     }
   }
@@ -756,9 +746,12 @@ class BashSafetyModule extends BaseModule {
   }
 
   _scanFile(file, rel, result, mode) {
-    let content;
-    try { content = fs.readFileSync(file, 'utf8'); } catch { return; }
+    const read = safeReadTextFile(file);
+    if (!read.ok) { recordFileNotChecked(result, 'bash-safety', rel, read); return; }
+    try { this._scanFileContent(read.content, rel, result, mode); } catch (err) { recordFileNotChecked(result, 'bash-safety', rel, err); }
+  }
 
+  _scanFileContent(content, rel, result, mode) {
     const lines = content.split(/\r?\n/);
     if (mode === 'shell') this._reportParamApostrophes(content, lines, rel, result);
     const astRulesByLine = new Map();
@@ -1058,13 +1051,15 @@ class BashSafetyModule extends BaseModule {
   }
 
   _scanPackageJson(file, result) {
+    const read = safeReadTextFile(file);
+    if (!read.ok) { recordFileNotChecked(result, 'bash-safety', 'package.json', read); return; }
     let pkg;
-    try { pkg = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return; }
-
-    const scripts = pkg.scripts || {};
-    for (const [name, cmd] of Object.entries(scripts)) {
+    try { pkg = JSON.parse(read.content); } catch { return; }
+    if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg) || !pkg.scripts || typeof pkg.scripts !== 'object' || Array.isArray(pkg.scripts)) return;
+    for (const [name, cmd] of Object.entries(pkg.scripts)) {
       if (typeof cmd !== 'string') continue;
-      const scriptAst = parseBashScript(cmd);
+      let scriptAst;
+      try { scriptAst = parseBashScript(cmd); } catch (err) { recordFileNotChecked(result, 'bash-safety', 'package.json', err); continue; }
       const scriptRuleCodes = new Set(
         scriptAst.errorSwallows
           .filter((sw) => sw.kind !== 'or-colon' && sw.kind !== 'devnull-or-colon')

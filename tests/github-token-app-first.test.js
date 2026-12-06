@@ -69,15 +69,16 @@ describe('resolveRepoAuth (github host): the installation first, the PAT as fall
   });
 });
 
-describe('feedback escalation: installation first, and a 401 is a refused credential', () => {
+describe('feedback escalation: Merjax vault token via HostBridge, and a 401 is a refused credential', () => {
   const route = fs.readFileSync(path.join(ROOT, 'website/app/api/feedback/route.ts'), 'utf8');
   const { escalate } = require('../website/app/lib/feedback-escalation');
   const decision = { kind: 'issue', title: 't', label: 'l' };
   const event = { surface: 'finding', tier: null, page: 'p', scanId: null, text: 'x' };
 
-  it('the route takes the callback token (installation first), never resolveGithubToken directly', () => {
-    assert.match(route, /githubCallbackToken\(FEEDBACK_REPO\.owner, FEEDBACK_REPO\.repo\)/);
+  it('the route resolves the GateTest vault token (ADR-007), never resolveGithubToken or githubCallbackToken', () => {
+    assert.match(route, /resolveFeedbackToken\(\)/);
     assert.doesNotMatch(route, /await resolveGithubToken\(/);
+    assert.doesNotMatch(route, /githubCallbackToken\(/);
   });
 
   for (const status of [401, 403]) {
