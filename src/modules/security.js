@@ -783,7 +783,7 @@ class SecurityModule extends BaseModule {
         // a gate failure on 4 of 9 real repos in the 2026-08-18 audit.
         result.addCheck('security:npm-audit', true, {
           severity: 'info',
-          notChecked: true,
+          notChecked: true, reasonKind: 'tool-failed',
           message: 'npm audit could not run in this environment (no lockfile, offline, or registry unreachable) — dependency vulnerabilities were not checked here',
           suggestion: 'Run "npm audit" manually or in CI to check for vulnerabilities',
         });
@@ -1108,7 +1108,7 @@ class SecurityModule extends BaseModule {
     if (files.length > 0 && this._cutHere === 0) {
       result.addCheck('security:source-scan', true, {
         message: `Scanned ${files.length} source files`,
-        ...(hasFileNotChecked(this, result) ? { notChecked: true } : {}),
+        ...(hasFileNotChecked(this, result) ? { notChecked: true, reasonKind: 'not-examined' } : {}),
       });
     }
 
@@ -1230,7 +1230,7 @@ class SecurityModule extends BaseModule {
     } else if (reported === 0) {
       result.addCheck('security:sql-injection-scan', true, {
         message: `Scanned ${files.length} source files for SQL injection — none found`,
-        ...(hasFileNotChecked(this, result) ? { notChecked: true } : {}),
+        ...(hasFileNotChecked(this, result) ? { notChecked: true, reasonKind: 'not-examined' } : {}),
       });
     } else {
       // Severity and confidence come from the strongest live constituent
@@ -2232,7 +2232,7 @@ class SecurityModule extends BaseModule {
     } else if (reported === 0) {
       result.addCheck('security:secrets-scan', true, {
         message: `Scanned ${files.length} files for hardcoded secrets — none found`,
-        ...(hasFileNotChecked(this, result) ? { notChecked: true } : {}),
+        ...(hasFileNotChecked(this, result) ? { notChecked: true, reasonKind: 'not-examined' } : {}),
       });
     } else {
       // A rollup has no file, so the confidence layer scores it at 1.0 —
@@ -2277,7 +2277,7 @@ class SecurityModule extends BaseModule {
 
     if (!url) {
       if (urlOnly) {
-        this._notChecked(result, 'URL-only scan has no target URL configured — file checks skipped and security headers not checked');
+        this._notChecked(result, { kind: 'no-target', reason: 'URL-only scan has no target URL configured — file checks skipped and security headers not checked' });
         return;
       }
       result.addCheck('security:headers', true, {
@@ -2550,7 +2550,7 @@ class SecurityModule extends BaseModule {
       } else {
         result.addCheck('security:licenses', true, {
           severity: 'info',
-          ...(depNotChecked ? { notChecked: true } : {}),
+          ...(depNotChecked ? { notChecked: true, reasonKind: 'file-unreadable' } : {}),
           message: 'No copyleft license conflicts detected in dependencies',
         });
       }
