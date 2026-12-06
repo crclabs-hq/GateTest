@@ -293,7 +293,7 @@ GateTest holds customers' code and the keys to their git hosts, and ships a CLI 
 
 ## 16. Every rule has a measured precision and a standing
 
-"Zero false positives" is a target enforced by measurement, not a claim. A rule blocks only while the Wilson lower bound of its judged precision on the corpus is at least 0.95 over at least 20 findings. Below 0.80 it reports *not checked*, with the reason printed. Bars only tighten. Field telemetry can demote a rule but never promote one, and it can never take `secrets`, `supply-chain` or `injection` rules below warning.
+"Zero false positives" is a target enforced by measurement, not a claim. A rule blocks only while its reconciled precision lower bound — the stricter of the two-sided 95% Wilson lower bound (`z = 1.96`, requiring 73 clean findings for 0.95) and the exact one-sided 95% Clopper-Pearson lower bound (`alpha = 0.05`, ADR-034 §3) — is at least 0.95 over at least 20 judged findings spanning `max(12, ceil(tp / 5))` distinct repositories (capped at 5 true positives per repository), with synthetic answer-key evidence never able to promote a rule without at least 20 agreeing real-code judgements (ADR-034 §7). Below 0.80 it reports *not checked*, with the reason printed. Bars only tighten. Field telemetry can demote a rule but never promote one, and it can never take `secrets`, `supply-chain` or `injection` rules below warning.
 
 **Earned by.** `data/rule-demotions.json`, generated once (2026-09-17, zero scans) and never again.
 
