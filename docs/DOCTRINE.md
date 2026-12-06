@@ -36,7 +36,7 @@ repository is the one codebase on which its false-positive rate *cannot* be
 measured. On 2026-09-04 the self-scan was green while express, flask, fastify,
 got, zod and hono were all blocked.
 
-**Method.** `reliability-corpus/real-world.json` pins nineteen third-party
+**Method.** `reliability-corpus/real-world.json` pins twenty third-party
 repositories at exact commits, each with a blocking ceiling that only ratchets
 down, plus OWASP NodeGoat held to a *floor* so precision cannot be bought with
 silence. A floor may be lowered only by judged false-positive verdicts (the one
@@ -249,7 +249,7 @@ whose change count is far larger than the edit.
 ## 13. Commit as coherent units; push and merge without being asked
 
 **The merge is automatic (Craig 2026-09-05: "we need to automatically push
-and merge") — behind the contract.** On Gluecron (since 2026-10-15): the gate
+and merge") — behind the contract.** On Merjax (since 2026-10-15): the gate
 green on the exact head and an independent review recorded on it, then
 the orchestrator arms auto-merge on the reviewed head; see `docs/handoff/LEDGER.json` `mergeContract`. Nobody waits on
 Craig, and a red PR is still never "waiting on review" — a red check means
@@ -293,7 +293,7 @@ GateTest holds customers' code and the keys to their git hosts, and ships a CLI 
 
 ## 16. Every rule has a measured precision and a standing
 
-"Zero false positives" is a target enforced by measurement, not a claim. A rule blocks only while the Wilson lower bound of its judged precision on the corpus is at least 0.95 over at least 20 findings. Below 0.80 it reports *not checked*, with the reason printed. Bars only tighten. Field telemetry can demote a rule but never promote one, and it can never take `secrets`, `supply-chain` or `injection` rules below warning.
+"Zero false positives" is a target enforced by measurement, not a claim. A rule blocks only while its reconciled precision lower bound — the stricter of the two-sided 95% Wilson lower bound (`z = 1.96`, requiring 73 clean findings for 0.95) and the exact one-sided 95% Clopper-Pearson lower bound (`alpha = 0.05`, ADR-034 §3) — is at least 0.95 over at least 20 judged findings spanning `max(12, ceil(tp / 5))` distinct repositories (capped at 5 true positives per repository), with synthetic answer-key evidence never able to promote a rule without at least 20 agreeing real-code judgements (ADR-034 §7). Below 0.80 it reports *not checked*, with the reason printed. Bars only tighten. Field telemetry can demote a rule but never promote one, and it can never take `secrets`, `supply-chain` or `injection` rules below warning.
 
 **Earned by.** `data/rule-demotions.json`, generated once (2026-09-17, zero scans) and never again.
 
@@ -305,8 +305,8 @@ GateTest holds customers' code and the keys to their git hosts, and ships a CLI 
 
 ## How to use this document
 
-- **Starting a session:** read the Bible, then this file, then `docs/THE-FIFTY.md`
-  for the current work queue and `docs/ROADMAP.md` Known Issues.
+- **Starting a session:** read the Bible, then this file, then `docs/BUILD-PLAN.md`
+  and `docs/plans/build-plan.json` for the current work queue and `docs/ROADMAP.md` Known Issues.
 - **Starting a rule change:** principles 2, 3, 5, 8 — corpus, control pair,
   segments, verify in CI.
 - **Starting a refactor:** principles 4, 10, 11, 12 — one definition,
