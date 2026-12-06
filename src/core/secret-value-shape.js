@@ -507,7 +507,7 @@ function valueNamesSomething(value) {
   if (isCredentialShaped(value)) return false;
   if (isTestDataLabel(value)) return true;
   if (FILENAME_VALUE_RE.test(value)) return true;
-  if (SENTINEL_VALUE_RE.test(value) || NEGATIVE_PROBE_RE.test(value)) return true;
+  if (SENTINEL_VALUE_RE.test(value) || NEGATIVE_PROBE_RE.test(value) || CONNECTION_MASK_RE.test(value)) return true;
   return LABEL_VALUE_RE.test(value) && LABEL_CREDENTIAL_WORD_RE.test(value)
     && !LABEL_PLACEHOLDER_WORD_RE.test(value);
 }
