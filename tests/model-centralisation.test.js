@@ -94,16 +94,17 @@ describe('KI #78 / GT-F.45 — FALLBACK_MODEL is wired under spend guard and doc
       if (rel.startsWith('tests/') || rel.includes('engine-models')) continue;
       if (/\bFALLBACK_MODEL\b/.test(fs.readFileSync(path.join(ROOT, rel), 'utf8'))) users.push(rel);
     }
-    for (const target of ['website/app/lib/server-spend-guard.js', 'src/core/ai-fix-engine.js', 'website/app/lib/scan-modules/ai.ts']) {
-      assert.ok(users.includes(target), `expected ${target} to wire FALLBACK_MODEL, found: ${users.join(', ')}`);
-    }
+    assert.deepStrictEqual(
+      users.sort(),
+      ['src/core/ai-fix-engine.js', 'website/app/lib/scan-modules/ai.ts', 'website/app/lib/server-spend-guard.js'].sort(),
+      'FALLBACK_MODEL must be wired in the exact expected server-spend-guard, ai-fix-engine, and scan-modules/ai paths',
+    );
   });
 
   it('both engine-models twins document that FALLBACK_MODEL is wired and drop the stale unwired warning', () => {
     for (const rel of ['website/app/lib/engine-models.js', 'src/core/engine-models.js']) {
-      const src = read(rel);
-      assert.doesNotMatch(src, /DECLARED, NOT WIRED/, `${rel} must not retain the stale unwired notice`);
-      assert.match(src, /GT-F\.45/, `${rel} should document the GT-F.45 fallback retry wiring`);
+      assert.match(read(rel), /GT-F\.45/, `${rel} should document the GT-F.45 fallback retry wiring`);
+      assert.doesNotMatch(read(rel), /DECLARED, NOT WIRED/, `${rel} must not retain the stale unwired notice`);
     }
   });
 });
