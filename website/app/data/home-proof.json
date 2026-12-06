@@ -110,7 +110,7 @@
     "version": "1.63.0",
     "license": "SEE LICENSE IN LICENSE",
     "node": ">=20.0.0",
-    "runtimeDependencies": 4,
+    "runtimeDependencies": 5,
     "installScripts": false,
     "unpackedBytes": 6774041
   }

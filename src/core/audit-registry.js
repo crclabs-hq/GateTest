@@ -14,6 +14,7 @@
  *   spec    `--spec <file> [--json] [--out <O>]`            one OpenAPI file
  *   plugin  `--plugin-dir <p> --json`; its --out is a directory, so the front door writes stdout to --out
  *   file    `--file <f> [--json | --sarif <O>] [--out <O>]`  one input file
+ *   soc2    `--dir <p> [--format F] [--out O] [--md-out ...] [--host-evidence ...] [--policy-manifest ...] [--scan-json ...] [--platform ...] [--sign-key ...] [--verify ...] [--pubkey ...] [--now ...]`
  *
  * A script in `bin/` that is not an entry is listed in EXCLUDED with the reason
  * (`tests/audit-registry.test.js` fails on a script that is neither). Packs are
@@ -61,6 +62,7 @@ const AUDITORS = Object.freeze([
   entry('gatetest-runtime-audit', 'container-runtime', T, 'Container runtime hardening (Docker, containerd, Podman)'),
   entry('gatetest-sbom-validate', 'sbom', 'file', 'SBOM structural validation; input is the SBOM file'),
   entry('gatetest-signing-audit', 'signing', T, 'Artifact signing policy (cosign, Sigstore, GPG)'),
+  entry('gatetest-soc2-audit', 'soc2', 'soc2', 'SOC 2 Type II TSC multi-platform evidence audit (CC1-CC9, A1, C1, P1)'),
   entry('gatetest-ssh-audit', 'ssh', T, 'SSH host and server configuration'),
   entry('gatetest-sso-audit', 'sso', T, 'SAML, SCIM and SSO configuration'),
   entry('gatetest-storage-audit', 'storage', T, 'Object storage posture (S3, GCS, Azure Blob)'),
@@ -85,6 +87,7 @@ const EXCLUDED = Object.freeze({
   'gatetest-compliance-matrix': 'consumes an evidence directory, not source',
   'gatetest-console': 'local web console, not a one-shot audit',
   'gatetest-cra-notify': 'notification workflow, not an audit',
+  'gatetest-crosswalk': 'consumes an evidence directory of reports (--in-dir) or verifies DSSE envelopes, not source',
   'gatetest-dataroom': 'dataroom packager, not an audit',
   'gatetest-doctor': 'environment check, not an audit',
   'gatetest-dora-audit': 'quarantined: synthetic/bespoke-filename-only EU DORA ICT-risk evidence scanner (returns NOT_CHECKED with zero findings on real repos)',
@@ -130,7 +133,7 @@ const FORMATS = Object.freeze(['json', 'sarif', 'cyclonedx', 'md']);
 
 /** The formats an entry can emit, in front-door names. */
 function formatsFor(e) {
-  if (e.style === T) return [...TARGET_FORMATS, ...Object.keys(e.formatMap || {})];
+  if (e.style === T || e.style === 'soc2') return [...TARGET_FORMATS, ...Object.keys(e.formatMap || {})];
   return e.style === D || e.style === 'file' ? ['json', 'sarif'] : ['json'];
 }
 

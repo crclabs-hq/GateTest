@@ -40,6 +40,13 @@ const ALLOWED = Object.freeze([
   { re: /^stopped with an internal error$/, out: () => 'stopped with an internal error' },
   { re: /^(?:reached its work limit before finishing|could not read part of its input)$/, out: (m) => m[0] },
   { re: /^the site blocked the scanner$/, out: () => 'the site blocked the scanner' },
+  // The WordPress probes (src/modules/wp-*.js, wp-probe-judge.js): "<module>: NOT CHECKED — <reason>. <tail>"; the address in a redirect is dropped.
+  { re: /\b(?:unknown paths answer HTTP ([45]\d\d)|the site answered HTTP ([45]\d\d) to unknown paths), so (?:the site|it) blocks or fails the scanner\b/, out: (m) => `the site answered HTTP ${m[1] || m[2]} to unknown paths, so it blocks or fails the scanner` },
+  { re: /\ba bot-protection (?:block|interstitial) page answered\b|\bthe site rate-limited the scanner\b/, out: () => 'the site blocked the scanner' },
+  { re: /\bevery path answers with a redirect\b/, out: () => 'every path answers with a redirect and redirects are not followed, so nothing was inspected' },
+  { re: /\bthis site answers every address the same way\b/, out: () => 'this site answers every address the same way, so the address test cannot tell whether this path exists' },
+  { re: /^this does not look like a WordPress site, so the WordPress-specific checks were not run$/, out: (m) => m[0] },
+  { re: /\b(?:all \d{1,3} probes|both the [^\n]{1,40} probes)[^\n]{0,80}failed to complete\b|^Homepage fetch failed\b|\bthe homepage could not be read\b|^Could not fetch the homepage\b|^the site could not be reached or blocked the scanner$/, out: () => 'the site could not be reached or blocked the scanner' },
   { re: /^the site did not answer$/, out: () => 'the site did not answer' },
   { re: /^the page answered HTTP (\d{3}) \(blocked or an error page\), so it does not describe the site$/, out: (m) => `the page answered HTTP ${m[1]} (blocked or an error page), so it does not describe the site` },
   { re: /^the page could not be fetched$/, out: () => 'the page could not be fetched' },
