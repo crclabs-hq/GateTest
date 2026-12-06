@@ -27,7 +27,14 @@ const { spawnSync } = require('child_process');
 const { runFreshScan } = require('./lib/fresh-scan-report');
 const { cacheDir } = require('./lib/answer-key-fetch');
 const { fetchCommit } = require('./lib/realvuln-load');
-const { readList, LIST_PATH } = require('./lib/holdout-list');
+const { readList, validateHoldoutManifest, LIST_PATH } = require('./lib/holdout-list');
+const {
+  DEFAULT_MAX_PER_RULE,
+  DEFAULT_MAX_TOTAL,
+  validateWeeklyHoldoutManifest,
+  sampleHoldoutFindings,
+} = require('../src/core/weekly-holdout-job');
+const { ruleIdentity } = require('../src/core/rule-identity');
 
 const ROOT = path.join(__dirname, '..');
 const CLI = path.join(ROOT, 'bin', 'gatetest.js');
@@ -35,7 +42,12 @@ const AUDIT = path.join(ROOT, 'bin', 'gatetest-audit.js');
 const MIN = 60 * 1000;
 
 function parseArgs(argv) {
-  const o = { outDir: path.join(ROOT, '.gatetest-holdout', 'out'), list: LIST_PATH, repos: null, shard: null, limit: null, packs: true, dryRun: false };
+  const o = {
+    outDir: path.join(ROOT, '.gatetest-holdout', 'out'),
+    list: LIST_PATH, repos: null, shard: null, limit: null,
+    packs: true, dryRun: false, strictManifest: false,
+    seed: null, maxPerRule: DEFAULT_MAX_PER_RULE, maxTotal: DEFAULT_MAX_TOTAL, sampleOut: null,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--out-dir') o.outDir = path.resolve(argv[++i]);
@@ -45,9 +57,16 @@ function parseArgs(argv) {
     else if (a === '--limit') o.limit = Number(argv[++i]);
     else if (a === '--no-packs') o.packs = false;
     else if (a === '--dry-run') o.dryRun = true;
+    else if (a === '--strict-manifest') o.strictManifest = true;
+    else if (a === '--seed') o.seed = String(argv[++i] || '').trim();
+    else if (a === '--max-per-rule') o.maxPerRule = Number(argv[++i]);
+    else if (a === '--max-total') o.maxTotal = Number(argv[++i]);
+    else if (a === '--sample-out') o.sampleOut = path.resolve(argv[++i]);
     else throw new Error(`unknown option ${a}`);
   }
   if (o.limit !== null && !(Number.isInteger(o.limit) && o.limit > 0)) throw new Error('--limit must be a positive integer');
+  if (!(Number.isInteger(o.maxPerRule) && o.maxPerRule > 0)) throw new Error('--max-per-rule must be a positive integer');
+  if (!(Number.isInteger(o.maxTotal) && o.maxTotal > 0)) throw new Error('--max-total must be a positive integer');
   return o;
 }
 
@@ -112,19 +131,90 @@ function scanRepo(r, o) {
   }
 }
 
+/** Extract blocking findings and unparsed file count from one repo's scan-report.json. */
+function extractBlockingFindings(report, repoRow) {
+  const findings = [];
+  let unparsedFiles = 0;
+  if (!report || typeof report !== 'object') return { findings, unparsedFiles: 1 };
+  if (Number.isInteger(report.unparsedFiles) && report.unparsedFiles > 0) unparsedFiles += report.unparsedFiles;
+  else if (report.summary && Number.isInteger(report.summary.unparsedFiles) && report.summary.unparsedFiles > 0) {
+    unparsedFiles += report.summary.unparsedFiles;
+  }
+  const repo = repoRow.id || repoRow.url || '';
+  const commit = repoRow.sha || '';
+  for (const mod of report.results || []) {
+    if (Number.isInteger(mod.unparsedFiles) && mod.unparsedFiles > 0) unparsedFiles += mod.unparsedFiles;
+    for (const c of mod.checks || []) {
+      if (c.passed || !c.file) continue;
+      if (c.blocking === false || (c.severity && c.severity !== 'error' && c.severity !== 'critical' && c.severity !== 'high')) continue;
+      findings.push({
+        ruleId: c.ruleId || ruleIdentity({ name: c.name, file: c.file }),
+        repo, commit,
+        file: c.file,
+        line: Number.isInteger(c.line) ? c.line : null,
+        severity: c.severity || 'error',
+        message: c.message || c.name || '',
+      });
+    }
+  }
+  return { findings, unparsedFiles };
+}
+
+/** Deterministically sample blocking findings across scanned holdout repos via ADR-034 weekly-holdout-job. */
+function buildHoldoutSample({
+  list, rows = [], outDir = null, seed = null,
+  maxPerRule = DEFAULT_MAX_PER_RULE, maxTotal = DEFAULT_MAX_TOTAL,
+  findings = null, unparsedFiles = null,
+}) {
+  const allFindings = Array.isArray(findings) ? [...findings] : [];
+  let totalUnparsed = Number.isInteger(unparsedFiles) && unparsedFiles >= 0 ? unparsedFiles : 0;
+  if (!Array.isArray(findings)) {
+    for (const row of rows) {
+      if (row.status !== 'scanned') { totalUnparsed += 1; continue; }
+      const reportPath = outDir && row.scan && row.scan.report ? path.join(outDir, row.id, row.scan.report) : null;
+      if (!reportPath || !fs.existsSync(reportPath)) { totalUnparsed += 1; continue; }
+      const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+      const extracted = extractBlockingFindings(report, row);
+      allFindings.push(...extracted.findings);
+      totalUnparsed += extracted.unparsedFiles;
+    }
+  }
+  const effectiveSeed = (typeof seed === 'string' && seed.trim())
+    || (list && typeof list.seed === 'string' && list.seed.trim())
+    || (list && list.week ? `holdout-${list.week}` : '');
+  const sample = sampleHoldoutFindings({
+    findings: allFindings, seed: effectiveSeed, maxPerRule, maxTotal, unparsedFiles: totalUnparsed,
+  });
+  return { schema: 1, week: (list && list.week) || null, ...sample };
+}
+
 function main(argv) {
   const o = parseArgs(argv);
-  const list = readList(o.list);
+  const list = readList(o.list, { strict: o.strictManifest });
+  const manifestValidation = o.strictManifest
+    ? validateWeeklyHoldoutManifest(list)
+    : validateHoldoutManifest(list, { minRepos: 1 });
   const todo = select(list.repos, o);
   if (o.dryRun) { for (const r of todo) console.log(`${r.id}\t${r.language}\t${r.sha}`); return 0; }
   fs.mkdirSync(o.outDir, { recursive: true });
   const rows = todo.map((r) => { const row = scanRepo(r, o); console.log(`${row.status.padEnd(11)} ${r.id} (${row.scan ? row.scan.seconds : 0}s)`); return row; });
+  const sampleDoc = buildHoldoutSample({ list, rows, outDir: o.outDir, seed: o.seed, maxPerRule: o.maxPerRule, maxTotal: o.maxTotal });
+  const sampleName = o.shard ? `sample-${o.shard[0]}of${o.shard[1]}.json` : 'sample.json';
+  const samplePath = o.sampleOut || path.join(o.outDir, sampleName);
+  fs.mkdirSync(path.dirname(samplePath), { recursive: true });
+  fs.writeFileSync(samplePath, `${JSON.stringify(sampleDoc, null, 2)}\n`);
   const name = o.shard ? `manifest-${o.shard[0]}of${o.shard[1]}.json` : 'manifest.json';
-  const doc = { schema: 1, week: list.week, generatedAt: new Date().toISOString(), engine: require('../package.json').version, suite: 'full', packs: o.packs ? packIds() : [], repos: rows };
+  const doc = {
+    schema: 1, week: list.week, generatedAt: new Date().toISOString(),
+    engine: require('../package.json').version, suite: 'full', packs: o.packs ? packIds() : [],
+    manifestValidation: { status: manifestValidation.status, repoCount: manifestValidation.repoCount, violations: manifestValidation.violations },
+    sampleFile: path.relative(o.outDir, samplePath), sampleStatus: sampleDoc.status,
+    repos: rows,
+  };
   fs.writeFileSync(path.join(o.outDir, name), `${JSON.stringify(doc, null, 2)}\n`);
   const bad = rows.filter((r) => r.status !== 'scanned');
   for (const r of rows) for (const n of r.notChecked || []) console.log(`NOT CHECKED ${r.id}: ${n}`);
-  console.log(`Wrote ${path.join(o.outDir, name)}: ${rows.length - bad.length}/${rows.length} repositories scanned`);
+  console.log(`Wrote ${path.join(o.outDir, name)}: ${rows.length - bad.length}/${rows.length} repositories scanned (sample ${sampleDoc.status}: ${sampleDoc.sampled.length}/${sampleDoc.totalFindings} findings)`);
   return bad.length ? 1 : 0;
 }
 
@@ -135,4 +225,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { parseArgs, select, packIds, main };
+module.exports = { parseArgs, select, packIds, extractBlockingFindings, buildHoldoutSample, main };
