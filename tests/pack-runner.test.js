@@ -27,7 +27,7 @@ const { runPackAudit, parseCliArgs } = require(AUDIT_BIN);
 
 // A ledger that has judged these rules proven: the only thing that may let a pack finding block.
 const PROVEN_LEDGER = {
-  rules: ['taint:sql-query', 'taint:command-exec', 'taint:eval'].map((ruleId) => ({ ruleId, module: 'synth-taint-pack', tp: 200, fp: 0, controlPairs: 1 })),
+  rules: ['synth-taint:sql-query', 'synth-taint:command-exec', 'synth-taint:eval'].map((ruleId) => ({ ruleId, module: 'synth-taint-pack', tp: 200, fp: 0, controlPairs: 1 })),
 };
 
 function withTempDir(fn) {
@@ -78,7 +78,7 @@ function writeTempPack(tempRoot, packId, manifestOverrides = {}, entrySource = n
     "      if (taint.status !== 'analyzed') continue;",
     '      for (const hit of taint.findings) {',
     '        findings.push({',
-    '          ruleId: `taint:${hit.sink}`,',
+    '          ruleId: `synth-taint:${hit.sink}`,',
     "          prover: 'cfg-taint',",
     '          file: f.relPath,',
     '          line: hit.line,',

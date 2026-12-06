@@ -23,6 +23,8 @@ const CRON_SPECIAL_RE = /^@(?:reboot|yearly|annually|monthly|weekly|daily|midnig
 const CRON_FIVE_RE = /^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.+)$/;
 const HIGH_FREQ_MIN_RE = /^(?:\*|(?:0-59|\*)\/[1-5])$/;
 const NON_CRON_EXT_RE = /\.(?:md|txt|json|ya?ml|bak|orig|dpkg-[a-z]+|rpmnew|rpmsave)$/i;
+const USER_UNIT_TARGET_RE = /^(?:default|graphical-session|sway-session|hyprland-session|plasma-workspace|gnome-session|pipewire)\.target$/i;
+const USER_UNIT_PATH_RE = /(?:^|\/)systemd\/user\//i;
 
 const defRule = (id, name, severity, title, remediation) => Object.freeze({ id, name, severity, title, remediation });
 const RULES = Object.freeze({
@@ -138,10 +140,17 @@ function parseSystemdDirectives(content, relPath, state, findings) {
     if (!line || line.startsWith('#') || line.startsWith(';')) continue;
     while (line.endsWith('\\') && i + 1 < rawLines.length) { i += 1; line = `${line.slice(0, -1)} ${rawLines[i].trim()}`.trim(); }
     if (line.startsWith('[') && line.endsWith(']')) { section = line.slice(1, -1).trim(); if (section === 'Service') { state.hasService = true; if (!state.serviceLine) state.serviceLine = startLine; } continue; }
-    if (section !== 'Service') continue;
     const eq = line.indexOf('=');
     if (eq <= 0) continue;
     const key = line.slice(0, eq).trim(), val = line.slice(eq + 1).trim(), lower = val.toLowerCase();
+    if (section === 'Install' && key === 'WantedBy') {
+      for (const t of val.split(/\s+/)) {
+        if (USER_UNIT_TARGET_RE.test(t)) state.hasUserTarget = true;
+        if (/^(?:multi-user|graphical|sysinit|basic)\.target$/i.test(t)) state.hasSystemTarget = true;
+      }
+      continue;
+    }
+    if (section !== 'Service') continue;
     if (key === 'User') { state.userVal = lower; state.userLine = startLine; }
     else if (key === 'DynamicUser') state.dynamicUser = isTruth(lower);
     else if (key === 'Type' && val) state.serviceType = lower;
@@ -159,12 +168,13 @@ function parseSystemdDirectives(content, relPath, state, findings) {
 
 function auditSystemdContent(content, relPath, dropins = []) {
   const findings = [];
-  const state = { serviceLine: 0, userLine: 0, userVal: '', serviceType: 'simple', hasService: false, hasExecStart: false, dynamicUser: false, noNewPriv: false, protectSys: false, hasMemoryMax: false, hasRestart: false };
+  const state = { serviceLine: 0, userLine: 0, userVal: '', serviceType: 'simple', hasService: false, hasExecStart: false, dynamicUser: false, noNewPriv: false, protectSys: false, hasMemoryMax: false, hasRestart: false, hasUserTarget: false, hasSystemTarget: false };
   parseSystemdDirectives(content, relPath, state, findings);
   for (const d of dropins) parseSystemdDirectives(d.content, d.relPath, state, findings);
   if (state.hasService && state.hasExecStart) {
-    const runsAsRoot = state.userVal ? (state.userVal === 'root' || state.userVal === '0') : !state.dynamicUser;
-    if (runsAsRoot && !state.noNewPriv && !state.protectSys) findings.push(makeFinding('systemd:service-runs-as-root-without-sandbox', relPath, state.userLine || state.serviceLine || 1, `${state.userVal ? `User=${state.userVal}` : 'Omitted User= (defaults to root)'} without NoNewPrivileges=true or ProtectSystem=strict|full`));
+    const isUserUnit = !state.userVal && (state.hasUserTarget || USER_UNIT_PATH_RE.test(String(relPath || '').replace(/\\/g, '/'))) && !state.hasSystemTarget;
+    const runsAsRoot = state.userVal ? (state.userVal === 'root' || state.userVal === '0') : (!state.dynamicUser && !isUserUnit);
+    if (runsAsRoot && state.serviceType !== 'oneshot' && !state.noNewPriv && !state.protectSys) findings.push(makeFinding('systemd:service-runs-as-root-without-sandbox', relPath, state.userLine || state.serviceLine || 1, `${state.userVal ? `User=${state.userVal}` : 'Omitted User= (defaults to root)'} without NoNewPrivileges=true or ProtectSystem=strict|full`));
     if (state.serviceType !== 'oneshot' && (!state.hasMemoryMax || !state.hasRestart)) {
       const missing = [!state.hasMemoryMax ? 'MemoryMax=' : null, !state.hasRestart ? 'Restart=' : null].filter(Boolean);
       findings.push(makeFinding('systemd:missing-oom-or-restart-guard', relPath, state.serviceLine || 1, `Non-oneshot service unit omits ${missing.join(' and ')} resilience directive(s)`));

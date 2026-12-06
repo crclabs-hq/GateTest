@@ -10,15 +10,23 @@ const crypto = require('node:crypto'), fs = require('node:fs'), path = require('
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 const { isExcludedDirAt } = require('./walk-excludes');
+const { isTestPath } = require('./test-paths');
 
 const GRAPHQL_AUDIT_PREDICATE_TYPE = 'https://gatetest.io/schemas/graphql-security-audit/v1';
 const MAX_FILE_BYTES = 1024 * 1024, MAX_RECOMMENDED_DEPTH = 12, STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0, O_DIRECTORY = fs.constants.O_DIRECTORY || 0;
 const GRAPHQL_EXTS = new Set(['.graphql', '.gql']), CONFIG_NAMES = new Set(['graphql-config.json', 'graphql.config.json']);
-const AUTH_DIRECTIVES = new Set(['auth', 'requireauth', 'authorized', 'authenticated', 'hasrole', 'public']);
-const COST_DIRECTIVES = new Set(['cost', 'complexity', 'ratelimit']), PAGINATION_ARGS = new Set(['first', 'limit', 'pagesize', 'after']);
+const RESTRICTED_AUTH_DIRECTIVES = new Set(['auth', 'requireauth', 'authorized', 'authenticated', 'hasrole']);
+const AUTH_DIRECTIVES = new Set([...RESTRICTED_AUTH_DIRECTIVES, 'public']);
+const COST_DIRECTIVES = new Set(['cost', 'complexity', 'ratelimit']), LIST_BOUND_DIRECTIVES = new Set(['cost', 'complexity', 'ratelimit', 'hasmany', 'manytomany', 'connection']), PAGINATION_ARGS = new Set(['first', 'limit', 'pagesize', 'after', 'take', 'skip', 'offset', 'cursor', 'last', 'before', 'page', 'perpage', 'per_page', 'maxresults', 'nexttoken', 'pagination', 'paging']);
 const DEV_ENVIRONMENTS = new Set(['development', 'dev', 'local', 'test', 'testing']);
 const SENSITIVE_FIELDS = new Set(['password', 'passwordhash', 'passwd', 'secretkey', 'apisecret', 'privatekey', 'ssn', 'taxid', 'refreshtoken', 'cvv']);
+const HIDDEN_DIRECTIVES = new Set(['hidden', 'internal', 'private', 'secret', 'omit']);
+const SENSITIVE_VALUE_TYPES = new Set(['string', 'id', 'int', 'float', 'json', 'bytes', 'secret', 'secretstring', 'password', 'encryptedstring']);
+const NON_EXPOSURE_TYPE_RE = /(?:Filter|OrderBy|SortOrder|Ordering|Input|Where|State)$/i;
+const TOKEN_RESPONSE_TYPE_RE = /(?:^Auth$|^Tokens?$|AuthPayload|AuthResponse|AuthDto|Sign(?:In|Up)?Response|LoginPayload|LoginResponse|TokenPayload|TokenResponse|Tokens?Dto|OAuthToken|SessionResponse)$/i;
+const NON_PROD_SDL_DIR_RE = /^(?:commonTest|androidTest|integrationTest|test_data|snapshots?|__snapshots__|mocks?|testmodels)$/i;
+const SKIP_SDL_NAME_RE = /^(?:datamodel|(?:testing|test|mock|fixture)[-_].*)\.(?:graphql|gql)$/i;
 
 const defRule = (id, name, severity, title, remediation) => Object.freeze({ id, name, severity, title, remediation });
 const RULES = Object.freeze({
@@ -120,11 +128,20 @@ function parseFields(body, fullText, bodyOffset, relPath) {
 }
 
 function parseGraphqlSdl(content, relPath = 'schema.graphql') {
-  const clean = stripSdlTrivia(content), types = [], headerRe = /\b(?:extend\s+)?(type|input|interface)\s+([A-Za-z_]\w*)([^{]*)\{/g;
+  const clean = stripSdlTrivia(content), types = [], headerRe = /\b(?:extend\s+)?(type|input|interface)\s+([A-Za-z_]\w*)\b/g;
   for (let m; (m = headerRe.exec(clean)) !== null;) {
-    const openIdx = headerRe.lastIndex - 1, closeIdx = findMatching(clean, openIdx, '{', '}');
+    let idx = headerRe.lastIndex, openIdx = -1;
+    for (let d = 0; idx < clean.length; idx += 1) {
+      const ch = clean[idx];
+      if (ch === '(') d += 1;
+      else if (ch === ')' && d > 0) d -= 1;
+      else if (d === 0 && ch === '{') { openIdx = idx; break; }
+      else if (d === 0 && ch === '\n' && /^\s*(?:type|input|interface|enum|union|scalar|directive|schema|extend)\b/.test(clean.slice(idx + 1, idx + 32))) break;
+    }
+    if (openIdx === -1) continue;
+    const closeIdx = findMatching(clean, openIdx, '{', '}');
     if (closeIdx === -1) break;
-    const directives = [...m[3].matchAll(/@([A-Za-z_]\w*)/g)].map((d) => d[1].toLowerCase());
+    const directives = [...clean.slice(headerRe.lastIndex, openIdx).matchAll(/@([A-Za-z_]\w*)/g)].map((d) => d[1].toLowerCase());
     types.push({ kind: m[1], name: m[2], directives, fields: parseFields(clean.slice(openIdx + 1, closeIdx), clean, openIdx + 1, relPath), line: lineAt(clean, m.index), file: relPath });
     headerRe.lastIndex = closeIdx + 1;
   }
@@ -134,10 +151,10 @@ function parseGraphqlSdl(content, relPath = 'schema.graphql') {
 function evaluateTypes(types, hasValidConfigLimits) {
   const findings = [], objEdges = new Map(), objNames = new Set(), mutationDirs = new Set();
   for (const t of types) {
-    if (t.kind !== 'type') continue;
+    if (t.kind !== 'type' || t.name.startsWith('__')) continue;
     objNames.add(t.name);
     if (!objEdges.has(t.name)) objEdges.set(t.name, new Set());
-    for (const f of t.fields) if (f.baseType) objEdges.get(t.name).add(f.baseType);
+    for (const f of t.fields) if (f.baseType && !f.args.some((a) => PAGINATION_ARGS.has(a.toLowerCase())) && !f.directives.some((d) => LIST_BOUND_DIRECTIVES.has(d))) objEdges.get(t.name).add(f.baseType);
     if (t.name === 'Mutation') for (const d of t.directives) mutationDirs.add(d);
   }
   const mutationHasAuth = [...mutationDirs].some((d) => AUTH_DIRECTIVES.has(d));
@@ -152,15 +169,17 @@ function evaluateTypes(types, hasValidConfigLimits) {
   };
   let queryBlock = null, queryHasCost = false;
   for (const t of types) {
-    if (t.kind !== 'type') continue;
+    if (t.kind !== 'type' || t.name.startsWith('__')) continue;
     if (t.name === 'Query') {
       if (!queryBlock) queryBlock = t;
       if (t.directives.some((d) => COST_DIRECTIVES.has(d)) || t.fields.some((f) => f.directives.some((d) => COST_DIRECTIVES.has(d)))) queryHasCost = true;
     }
     for (const f of t.fields) {
       if (t.name === 'Mutation' && !mutationHasAuth && !f.directives.some((d) => AUTH_DIRECTIVES.has(d))) findings.push(makeFinding('api-health:graphql-unauthenticated-mutation', f.file, f.line, `Mutation.${f.name} lacks an authorization directive`));
-      if (SENSITIVE_FIELDS.has(f.name.toLowerCase().replace(/_/g, ''))) findings.push(makeFinding('api-health:graphql-sensitive-field-exposure', f.file, f.line, `Output type ${t.name} exposes sensitive field "${f.name}"`));
-      if (f.isList && objNames.has(f.baseType) && canReach(f.baseType, t.name) && !f.args.some((a) => PAGINATION_ARGS.has(a.toLowerCase())) && !f.directives.some((d) => COST_DIRECTIVES.has(d))) findings.push(makeFinding('api-health:graphql-unbounded-cyclic-list', f.file, f.line, `Cyclic list ${t.name}.${f.name}: ${f.returnType} lacks pagination arguments or cost directives`));
+      const normField = f.name.toLowerCase().replace(/_/g, '');
+      const isSensitiveType = !NON_EXPOSURE_TYPE_RE.test(t.name) && !(normField === 'refreshtoken' && TOKEN_RESPONSE_TYPE_RE.test(t.name)) && (!f.baseType || SENSITIVE_VALUE_TYPES.has(f.baseType.toLowerCase()));
+      if (SENSITIVE_FIELDS.has(normField) && isSensitiveType && !f.directives.some((d) => HIDDEN_DIRECTIVES.has(d) || RESTRICTED_AUTH_DIRECTIVES.has(d))) findings.push(makeFinding('api-health:graphql-sensitive-field-exposure', f.file, f.line, `Output type ${t.name} exposes sensitive field "${f.name}"`));
+      if (f.isList && objNames.has(f.baseType) && canReach(f.baseType, t.name) && !f.args.some((a) => PAGINATION_ARGS.has(a.toLowerCase())) && !f.directives.some((d) => LIST_BOUND_DIRECTIVES.has(d))) findings.push(makeFinding('api-health:graphql-unbounded-cyclic-list', f.file, f.line, `Cyclic list ${t.name}.${f.name}: ${f.returnType} lacks pagination arguments or cost directives`));
     }
   }
   if (queryBlock && !queryHasCost && !hasValidConfigLimits) findings.push(makeFinding('api-health:graphql-missing-depth-or-complexity-limit', queryBlock.file, queryBlock.line, 'Query schema has no @cost/@complexity directives and no bounded graphql-config.json limits'));
@@ -192,8 +211,8 @@ function discoverGraphqlTargets(rootDir) {
     for (const ent of items) {
       const abs = path.join(absDir, ent.name), rel = [...ancestors, ent.name].join('/'), kind = classify(ent.name);
       if (ent.isSymbolicLink()) { if (kind) entries.push({ absPath: abs, relPath: rel, kind }); }
-      else if (ent.isDirectory()) { if (!isExcludedDirAt(ancestors, ent.name)) walk(abs, [...ancestors, ent.name]); }
-      else if (ent.isFile() && kind) entries.push({ absPath: abs, relPath: rel, kind });
+      else if (ent.isDirectory()) { if (!isExcludedDirAt(ancestors, ent.name) && !isTestPath(rel) && !NON_PROD_SDL_DIR_RE.test(ent.name)) walk(abs, [...ancestors, ent.name]); }
+      else if (ent.isFile() && kind && !SKIP_SDL_NAME_RE.test(ent.name)) entries.push({ absPath: abs, relPath: rel, kind });
     }
   }(rootReal, []));
   return { ok: true, rootReal, entries, notChecked: [] };

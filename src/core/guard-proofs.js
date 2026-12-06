@@ -167,9 +167,10 @@ function nodePathBindings(masked, lines) {
  */
 function nodeBasenameCallee(masked, lines) {
   const { pathNames, basenameNames } = nodePathBindings(masked, lines);
+  const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const parts = [];
-  if (pathNames.size) parts.push(`(?<![\\w$.])(?:${[...pathNames].join('|').replace(/\$/g, '\\$')})\\s*\\.\\s*(?:(?:posix|win32)\\s*\\.\\s*)?basename`);
-  if (basenameNames.size) parts.push(`(?<![\\w$.])(?:${[...basenameNames].join('|').replace(/\$/g, '\\$')})`);
+  if (pathNames.size) parts.push(`(?<![\\w$.])(?:${[...pathNames].map(esc).join('|')})\\s*\\.\\s*(?:(?:posix|win32)\\s*\\.\\s*)?basename`);
+  if (basenameNames.size) parts.push(`(?<![\\w$.])(?:${[...basenameNames].map(esc).join('|')})`);
   return parts.length ? parts.join('|') : null;
 }
 
