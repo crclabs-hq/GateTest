@@ -118,6 +118,26 @@ describe('every other judged rule is held, and nothing is promoted', () => {
     }
     assert.deepEqual(changed, [QUALITY]);
   });
+
+  it('estate-a + holdout-w49 promotes no rule and moves only QUALITY plus the three holdout-judged rules', () => {
+    const holdoutDoc = JSON.parse(fs.readFileSync(path.join(ROOT, 'reliability-corpus', 'verdicts', 'holdout-w49-2026-11-30.json'), 'utf8'));
+    const withHoldout = generate(ROOT, { judgedSources: [doc, holdoutDoc] });
+    const rank = { unproven: 0, warning: 1, proven: 2 };
+    const changed = [];
+    for (const r of withHoldout.rules) {
+      const was = stampOf(without, r.ruleId, r.module);
+      assert.ok(rank[r.standing] <= rank[was.state], `${r.ruleId} was promoted by holdout-w49`);
+      if (effectOf(withHoldout, r.ruleId, r.module, DURING_GRACE) !== effectOf(without, r.ruleId, r.module, DURING_GRACE)) changed.push(r.ruleId);
+    }
+    // After stage-1 grace ended (#10843), unproven defaults to warn: estate-a moves QUALITY to not-checked,
+    // holdout-w49 moves links:javascript-href (76 FP) and perf:render-blocking (499 FP) to not-checked,
+    // while protected wp-php:xss-echo (25 FP) stays floored at warning with its judged evidence recorded.
+    assert.deepEqual(changed, ['links:javascript-href', 'perf:render-blocking', QUALITY]);
+    const wpRow = rowOf(withHoldout, 'wp-php:xss-echo');
+    assert.equal(wpRow.standing, 'warning');
+    assert.equal(wpRow.fp, 25);
+    assert.equal(effectOf(withHoldout, 'wp-php:xss-echo', 'wordpress', DURING_GRACE), 'warn');
+  });
 });
 
 describe('the verdicts file and the ledger', () => {

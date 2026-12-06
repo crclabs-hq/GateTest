@@ -126,6 +126,29 @@ describe('PrSizeModule — moved lines are not per-file churn', () => {
     assert.ok(hit, '700 raw lines, none of the trivial 400 credited');
     assert.equal(hit.lines, 700);
   });
+
+  it('QUIET: collapsing two byte-identical copies into one canonical file plus two thin shims is a relocation, not churn', async () => {
+    const dup = block('dup', 550);
+    baseWith({ 'a/guard.js': dup, 'web/guard.js': dup });
+    write('core/guard.js', dup);
+    write('a/guard.js', ["'use strict';", "module.exports = require('../core/guard');"]);
+    write('web/guard.js', ["'use strict';", "module.exports = require('../core/guard');"]);
+    commit('deduplicate identical copies');
+    const c = await run();
+    assert.deepEqual(anyBlock(c), [], 'neither identical copy blocks');
+    assert.ok(c.some((x) => x.name === 'pr-size:relocated-source:web/guard.js'));
+  });
+
+  it('FIRES: a non-duplicate file gutted beside an unrelated relocation still blocks on per-file ceiling', async () => {
+    const dup = block('dup', 550);
+    const distinct = block('other', 550);
+    baseWith({ 'a/guard.js': dup, 'web/other.js': distinct });
+    write('core/guard.js', dup);
+    write('a/guard.js', ["'use strict';", "module.exports = require('../core/guard');"]);
+    write('web/other.js', ["'use strict';", "module.exports = require('../core/guard');"]);
+    commit('gut unrelated file');
+    assert.ok(fileTooLarge(await run(), 'web/other.js'), 'non-identical base blob is never credited as a duplicate relocation');
+  });
 });
 
 // Hand-built -U0 diffs: exact control over parsing and block length.

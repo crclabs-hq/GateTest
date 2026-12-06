@@ -193,7 +193,7 @@ describe('jsonc — through the syntax module, not just the helper', () => {
     // The bug was hidden because `catch {}` absorbed a ReferenceError. Pin
     // that a non-parse failure is no longer silently treated as "malformed".
     const src = fs.readFileSync(
-      path.join(__dirname, '..', 'src', 'modules', 'syntax.js'),
+      path.join(__dirname, '..', 'src', 'core', 'syntax-json.js'),
       'utf8',
     );
     assert.ok(
