@@ -138,6 +138,14 @@ describe('ciParamValidator: it says what it did not check', () => {
     assert.match(clean.message, /\.github\/workflows\/build\.yml/);
   });
 
+  test('fires: .merjax/workflows is read too (same step syntax)', async () => {
+    const { unknown } = await scan({
+      '.merjax/workflows/ci.yml': wf('      - uses: actions/setup-node@v4\n        with:\n          node-versoin: 20\n'),
+    });
+    assert.strictEqual(unknown.length, 1);
+    assert.match(unknown[0].file, /^\.merjax\/workflows\/ci\.yml$/);
+  });
+
   test('fires: .gluecron/workflows is read too (same step syntax)', async () => {
     const { unknown } = await scan({
       '.gluecron/workflows/ci.yml': wf('      - uses: actions/setup-node@v4\n        with:\n          node-versoin: 20\n'),

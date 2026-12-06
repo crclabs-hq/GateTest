@@ -5,7 +5,8 @@ const path = require('path');
 
 const DEFAULT_MAX_RUNS_PER_WORKFLOW_PER_DAY = 1;
 const DEFAULT_MAX_TOTAL_RUNS_PER_DAY = 12;
-const DEFAULT_WORKFLOWS_DIR = path.join('.gluecron', 'workflows'); // retired-ok: live workflow directory path
+const DEFAULT_WORKFLOWS_DIR = path.join('.merjax', 'workflows');
+const LEGACY_WORKFLOWS_DIR = path.join('.gluecron', 'workflows'); // retired-ok: compatibility workflow directory fallback
 const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 const DAYS_PER_YEAR = 365;
 const EPSILON = 1e-9;
@@ -213,7 +214,8 @@ function auditScheduledWorkflowDiet(workflows, options = {}) {
 
 function auditRepoScheduledDiet(repoRoot, options = {}) {
   const root = path.resolve(repoRoot || process.cwd());
-  const workflowsDir = path.resolve(root, (options && options.workflowsDir) || DEFAULT_WORKFLOWS_DIR);
+  const defaultDir = fs.existsSync(path.join(root, DEFAULT_WORKFLOWS_DIR)) ? DEFAULT_WORKFLOWS_DIR : LEGACY_WORKFLOWS_DIR;
+  const workflowsDir = path.resolve(root, (options && options.workflowsDir) || defaultDir);
   const notCheckedRepo = (code, reason) => ({
     status: 'NOT CHECKED', reason, repoRoot: root, workflowsDir,
     totalRunsPerDay: 0, totalRunsPerWeek: 0, workflows: [], violations: [{ code, reason, message: reason }],

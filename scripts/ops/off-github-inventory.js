@@ -21,10 +21,11 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { workflowDir } = require('./workflow-dir');
 
 const DOC_PATH = 'docs/ops/off-github.md';
 const GITHUB_DIR = '.github/workflows';
-const GLUECRON_DIR = '.gluecron/workflows';
+const GLUECRON_DIR = workflowDir(); // retired-ok: existing constant name
 
 const INVENTORY_HEADING = /^##\s+Workflow inventory\s*$/;
 const CAPABILITY_HEADING = /^##\s+Gluecron capabilities still missing\s*$/;
@@ -309,10 +310,11 @@ function repoLineCounter(root) {
 
 /** @param {string} root */
 function checkRepo(root) {
+  const wfDir = workflowDir(root);
   return checkInventory({
     markdown: fs.readFileSync(path.join(root, DOC_PATH), 'utf8'),
     githubWorkflows: listWorkflows(path.join(root, GITHUB_DIR)),
-    gluecronWorkflows: listWorkflows(path.join(root, GLUECRON_DIR)),
+    gluecronWorkflows: listWorkflows(path.join(root, wfDir)), // retired-ok: existing checkInventory option key
     lineCountOf: repoLineCounter(root),
   });
 }
