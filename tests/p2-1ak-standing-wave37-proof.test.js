@@ -39,17 +39,24 @@ async function scanFiles(Mod, files, method = 'run') {
 }
 
 describe('P2.1ak Wave 37 — performance & error-swallow standing promotion and FP fixes', () => {
-  it('promotes perf:render-blocking and error-swallow:log-and-eat to proven standing with synced lib/rule-standing.json', () => {
+  it('promotes error-swallow:log-and-eat to proven and honestly holds perf:render-blocking under holdout-w49-2026-11-30 with synced lib/rule-standing.json', () => {
     const webRaw = fs.readFileSync(LEDGER_PATH, 'utf8');
     assert.equal(fs.readFileSync(LIB_LEDGER_PATH, 'utf8'), webRaw, 'lib/rule-standing.json must match website/app/data/rule-standing.json');
     const ledger = JSON.parse(webRaw);
-    for (const ruleId of ['perf:render-blocking', 'error-swallow:log-and-eat']) {
-      const e = ledger.rules.find((r) => r.ruleId === ruleId);
-      assert.ok(e, `${ruleId} missing from ledger`);
-      assert.equal(e.standing, 'proven');
-      assert.equal(e.controlPair, true);
-      assert.ok(e.n >= 73 && e.lowerBound >= 0.95 && e.fp / e.n <= 0.05, `${ruleId} standing bar failed`);
-    }
+    const es = ledger.rules.find((r) => r.ruleId === 'error-swallow:log-and-eat');
+    assert.ok(es, 'error-swallow:log-and-eat missing from ledger');
+    assert.equal(es.standing, 'proven');
+    assert.equal(es.controlPair, true);
+    assert.ok(es.n >= 73 && es.lowerBound >= 0.95 && es.fp / es.n <= 0.05, 'error-swallow:log-and-eat standing bar failed');
+
+    const rb = ledger.rules.find((r) => r.ruleId === 'perf:render-blocking');
+    assert.ok(rb, 'perf:render-blocking missing from ledger');
+    assert.notEqual(rb.standing, 'proven');
+    assert.equal(rb.standing, 'unproven');
+    assert.equal(rb.controlPair, true);
+    assert.ok(rb.lowerBound < 0.95, 'perf:render-blocking lowerBound must remain below 0.95 with holdout FPs');
+    assert.ok(Array.isArray(rb.judged) && rb.judged.some((j) => j.source === 'holdout-w49-2026-11-30' && j.falsePositive > 0), 'holdout-w49-2026-11-30 must be preserved in perf:render-blocking judged sources');
+    assert.ok(rb.judged.some((j) => j.source === 'p2-1ak-real-world-oss-2026-12-05'), 'wave 37 judged source must be preserved');
   });
 
   it('enforces zero holdout/real-world overlap, <= 2 TP per (rule, repo), negative controls, and pinned 40-hex SHAs', () => {

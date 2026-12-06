@@ -18,7 +18,8 @@ const WebHeadersModule = require('../src/modules/web-headers');
 const { ruleIdentity } = require('../src/core/rule-identity');
 const { minDistinctRepos } = require('../src/core/rule-standing');
 
-const PROMOTED = ['async-iteration:async-predicate', 'async-iteration:async-foreach', 'web-headers:cors-wildcard-with-credentials'];
+const APPLIED = ['async-iteration:async-predicate', 'async-iteration:async-foreach', 'web-headers:cors-wildcard-with-credentials'];
+const PROMOTED = ['async-iteration:async-predicate', 'async-iteration:async-foreach'];
 const normSlug = (s) => String(s || '').replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, '').toLowerCase();
 
 async function scanWith(Mod, relPath, content) {
@@ -34,7 +35,7 @@ async function scanWith(Mod, relPath, content) {
 }
 
 describe('P2.1an Wave 40 — async-iteration & web-headers standing promotion and FP fixes', () => {
-  it('promotes all 3 Wave 40 rules to proven standing (n >= 73, WLB >= 0.95) and syncs lib/rule-standing.json', () => {
+  it('promotes async-iteration rules to proven and honestly holds web-headers:cors-wildcard-with-credentials under holdout-w49-2026-11-30 with synced lib/rule-standing.json', () => {
     const webRaw = fs.readFileSync(LEDGER_PATH, 'utf8');
     assert.equal(fs.readFileSync(LIB_LEDGER_PATH, 'utf8'), webRaw, 'lib/rule-standing.json must match website/app/data/rule-standing.json');
     const ledger = JSON.parse(webRaw);
@@ -43,6 +44,14 @@ describe('P2.1an Wave 40 — async-iteration & web-headers standing promotion an
       assert.ok(e && e.standing === 'proven' && e.controlPair === true, `${ruleId} must be proven with controlPair`);
       assert.ok(e.n >= 73 && e.lowerBound >= 0.95 && e.fp / e.n <= 0.05 && e.distinctRepos >= minDistinctRepos(e.tp), `${ruleId} failed standing bar`);
     }
+    const cors = ledger.rules.find((r) => r.ruleId === 'web-headers:cors-wildcard-with-credentials');
+    assert.ok(cors, 'web-headers:cors-wildcard-with-credentials missing from ledger');
+    assert.notEqual(cors.standing, 'proven');
+    assert.equal(cors.standing, 'warning');
+    assert.equal(cors.controlPair, true);
+    assert.ok(cors.lowerBound < 0.95, 'web-headers:cors-wildcard-with-credentials lowerBound must remain below 0.95 with holdout FP');
+    assert.ok(Array.isArray(cors.judged) && cors.judged.some((j) => j.source === 'holdout-w49-2026-11-30' && j.falsePositive > 0), 'holdout-w49-2026-11-30 must be preserved in web-headers:cors-wildcard-with-credentials judged sources');
+    assert.ok(cors.judged.some((j) => j.source === 'p2-1an-real-world-oss-2026-12-05'), 'wave 40 judged source must be preserved');
   });
 
   it('enforces zero holdout/real-world overlap, <= 2 TP per (rule, repo), pinned 40-hex SHAs, and >= 10 clean negative controls', () => {
@@ -51,7 +60,7 @@ describe('P2.1an Wave 40 — async-iteration & web-headers standing promotion an
     const holdoutSet = new Set((JSON.parse(fs.readFileSync(HOLDOUT_PATH, 'utf8')).repos || []).map((r) => normSlug(r.url || r.repo || r)));
     const rwSet = new Set((JSON.parse(fs.readFileSync(REAL_WORLD_PATH, 'utf8')).repos || []).map((r) => normSlug(r.url || r.repo || r.name)));
     assert.equal(verdictsDoc.schemaVersion, 2);
-    assert.deepEqual([...verdictsDoc.apply].sort(), [...PROMOTED].sort());
+    assert.deepEqual([...verdictsDoc.apply].sort(), [...APPLIED].sort());
     const tpPerRuleRepo = new Map();
     for (const v of verdictsDoc.verdicts) {
       const slug = normSlug(v.repo);
