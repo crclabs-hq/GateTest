@@ -66,14 +66,15 @@ run_with_timeout() {
 }
 
 # The key is the @playwright/test version from website/package-lock.json
-# plus the Chromium revision that version pins (playwright-core/browsers.json).
-# A stale cache is safe: `playwright install` checks the revision directory
+# plus the chromium-headless-shell revision that version pins
+# (playwright-core/browsers.json). A stale cache is safe:
+# `playwright install chromium --only-shell` checks the revision directory
 # and downloads what is missing.
 cache_key() {
   local version revision
   version="$(cd "$ROOT" && node -e 'const l=require("./website/package-lock.json");const p=l.packages&&l.packages["node_modules/@playwright/test"];if(!p||!p.version){console.error("@playwright/test is not in website/package-lock.json");process.exit(1)}process.stdout.write(p.version)')"
-  revision="$(cd "$ROOT" && node -e 'const b=require("./website/node_modules/playwright-core/browsers.json");const c=b.browsers.find(x=>x.name==="chromium");if(!c){console.error("no chromium entry in browsers.json");process.exit(1)}process.stdout.write(c.revision)')"
-  printf 'pw-chromium-%s-r%s-linux' "$version" "$revision"
+  revision="$(cd "$ROOT" && node -e 'const b=require("./website/node_modules/playwright-core/browsers.json");const c=b.browsers.find(x=>x.name==="chromium-headless-shell");if(!c){console.error("no chromium-headless-shell entry in browsers.json");process.exit(1)}process.stdout.write(c.revision)')"
+  printf 'pw-chromium-shell-%s-r%s-linux' "$version" "$revision"
 }
 
 cmd="${1:-}"
@@ -98,8 +99,11 @@ case "$cmd" in
     fi
     START=$(date +%s)
     # NOT --with-deps: it runs apt as root and fails on the runner image.
+    # --only-shell: CI and browser tests run headless only; installing
+    # chromium-headless-shell skips full headed Chromium (~450 MB unpacked),
+    # cutting cold install time in half and keeping website/.pw cache-sized.
     RC=0
-    if (cd "$ROOT/website" && run_with_timeout "$INSTALL_TIMEOUT" npx playwright install chromium); then
+    if (cd "$ROOT/website" && run_with_timeout "$INSTALL_TIMEOUT" npx playwright install chromium --only-shell); then
       RC=0
     else
       RC=$?
@@ -109,7 +113,7 @@ case "$cmd" in
       exit 124
     fi
     if [ "$RC" -ne 0 ]; then
-      echo "chromium: npx playwright install chromium failed (egress to cdn.playwright.dev or the unpack)" >&2
+      echo "chromium: npx playwright install chromium --only-shell failed (egress to cdn.playwright.dev or the unpack)" >&2
       exit 1
     fi
     echo "chromium install: $(( $(date +%s) - START )) s, $(du -sh "$PLAYWRIGHT_BROWSERS_PATH" | cut -f1) in $PLAYWRIGHT_BROWSERS_PATH"
@@ -118,7 +122,7 @@ case "$cmd" in
   probe)
     # The system libraries are the image's, not the download's: a browser
     # that installed can still fail to start, so launch it once.
-    if ! (cd "$ROOT/website" && timeout 120 node -e "require('playwright').chromium.launch({ headless: true }).then(async (b) => { console.log('chromium launched:', b.version()); await b.close(); process.exit(0); }).catch((e) => { console.error('chromium launch FAILED:', e && e.message ? e.message : e); process.exit(1); })"); then
+    if ! (cd "$ROOT/website" && run_with_timeout 120 node -e "require('playwright').chromium.launch({ headless: true }).then(async (b) => { console.log('chromium launched:', b.version()); await b.close(); process.exit(0); }).catch((e) => { console.error('chromium launch FAILED:', e && e.message ? e.message : e); process.exit(1); })"); then
       echo "chromium: the installed Chromium did not launch headless here" >&2
       exit 1
     fi

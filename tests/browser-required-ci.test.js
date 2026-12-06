@@ -119,10 +119,10 @@ describe('a real browser test with no browser: skip locally, fail under the flag
 describe(`${SCRIPT} — the one Chromium install`, () => {
   const text = read(SCRIPT);
 
-  it('installs into website/.pw by default, never with --with-deps (apt as root fails on the runner)', () => {
+  it('installs headless shell into website/.pw by default, never with --with-deps (apt as root fails on the runner)', () => {
     const code = stripComments(text);
     assert.match(code, /PLAYWRIGHT_BROWSERS_PATH="\$\{PLAYWRIGHT_BROWSERS_PATH:-\$ROOT\/website\/\.pw\}"/);
-    assert.match(code, /npx playwright install chromium\)/);
+    assert.match(code, /npx playwright install chromium --only-shell\)/);
     assert.doesNotMatch(code, /--with-deps/);
     assert.match(code, /^set -euo pipefail$/m);
   });
@@ -133,15 +133,15 @@ describe(`${SCRIPT} — the one Chromium install`, () => {
     assert.match(r.stderr, /key\|install\|probe/);
   });
 
-  it('key: pw-chromium-<@playwright/test version>-r<chromium revision>-linux, printed and appended to $GITHUB_ENV', { skip: (!HAVE_BASH && 'bash not available') || (!HAVE_WEBSITE_PW && 'website/node_modules not installed (npm ci in website/)') }, () => {
+  it('key: pw-chromium-shell-<@playwright/test version>-r<chromium-headless-shell revision>-linux, printed and appended to $GITHUB_ENV', { skip: (!HAVE_BASH && 'bash not available') || (!HAVE_WEBSITE_PW && 'website/node_modules not installed (npm ci in website/)') }, () => {
     const envFile = path.join(makeTempDir('gt-pw-key-'), 'github_env');
     fs.writeFileSync(envFile, '');
     const r = spawnSync('bash', [SCRIPT, 'key'], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, GITHUB_ENV: envFile } });
     assert.equal(r.status, 0, r.stderr);
     const lock = JSON.parse(read('website/package-lock.json'));
     const version = lock.packages['node_modules/@playwright/test'].version;
-    const revision = JSON.parse(read('website/node_modules/playwright-core/browsers.json')).browsers.find((b) => b.name === 'chromium').revision;
-    const key = `pw-chromium-${version}-r${revision}-linux`;
+    const revision = JSON.parse(read('website/node_modules/playwright-core/browsers.json')).browsers.find((b) => b.name === 'chromium-headless-shell').revision;
+    const key = `pw-chromium-shell-${version}-r${revision}-linux`;
     assert.match(r.stdout, new RegExp(`^cache key: ${key.replace(/\./g, '\\.')}$`, 'm'));
     assert.equal(fs.readFileSync(envFile, 'utf8'), `PW_CACHE_KEY=${key}\n`);
   });
