@@ -108,14 +108,121 @@ describe('module-crash', () => {
     assert.equal((await run('module-crash', { sql: sqlOf([[{ module: 'a', runs: 100, crashed: 5 }, { module: 'b', runs: 4, crashed: 4 }]]) })).state, 'ok');
   });
   it('not_checked: result_json unreadable', async () => assert.equal((await run('module-crash', { sql: failing('x') })).state, 'not_checked'));
-  it('SQL matches real translateResult shapes (crashed string + numeric issues + array findings)', () => {
+  const evalCrashFilter = (sqlText, m) => {
+    const match = /FILTER\s*\(\s*WHERE\s+([\s\S]+?)\)\s*::int\s+AS\s+crashed/i.exec(sqlText);
+    assert.ok(match, 'expected FILTER (WHERE ...) clause in module-crash SQL');
+    const toks = match[1].match(/->>|->|::|<>|'[^']*'|-?\d+|[A-Za-z_]\w*|[(),=]/g) || [];
+    let p = 0;
+    const peek = () => toks[p];
+    const next = () => toks[p++];
+    const kw = (w) => peek() && peek().toUpperCase() === w;
+    const jType = (v) => (v === undefined ? undefined : v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v);
+    const jText = (v) => (v === undefined || v === null ? undefined : typeof v === 'string' ? v : typeof v === 'boolean' ? String(v) : typeof v === 'number' ? String(v) : JSON.stringify(v));
+    const parseOr = () => {
+      let a = parseAnd();
+      while (kw('OR')) { next(); const b = parseAnd(); a = (a === true || b === true) ? true : (a === false && b === false) ? false : undefined; }
+      return a;
+    };
+    const parseAnd = () => {
+      let a = parseCmp();
+      while (kw('AND')) { next(); const b = parseCmp(); a = (a === false || b === false) ? false : (a === true && b === true) ? true : undefined; }
+      return a;
+    };
+    const parseCmp = () => {
+      const a = parseAtom();
+      if (kw('IS')) { next(); const neg = kw('NOT') ? (next(), true) : false; next(); return neg ? a !== undefined : a === undefined; }
+      if (peek() === '=' || peek() === '<>') { const op = next(); const b = parseAtom(); return (a === undefined || b === undefined) ? undefined : (op === '=' ? a === b : a !== b); }
+      return a;
+    };
+    const parseAtom = () => {
+      let v;
+      if (peek() === '(') { next(); v = parseOr(); assert.equal(next(), ')'); }
+      else if (kw('CASE')) {
+        next();
+        const disc = kw('WHEN') ? null : parseOr();
+        let matched = false;
+        while (kw('WHEN')) {
+          next(); const w = parseOr(); assert.ok(kw('THEN')); next(); const t = parseOr();
+          if (!matched && (disc === null ? w === true : disc !== undefined && w !== undefined && disc === w)) { v = t; matched = true; }
+        }
+        if (kw('ELSE')) { next(); const e = parseOr(); if (!matched) v = e; }
+        assert.ok(kw('END')); next();
+      }
+      else if (peek().startsWith("'")) v = next().slice(1, -1);
+      else if (/^-?\d+$/.test(peek())) v = Number(next());
+      else {
+        const id = next();
+        if (peek() === '(') {
+          next(); const args = [];
+          if (peek() !== ')') { args.push(parseOr()); while (peek() === ',') { next(); args.push(parseOr()); } }
+          assert.equal(next(), ')');
+          const fn = id.toLowerCase();
+          if (fn === 'jsonb_typeof') v = jType(args[0]);
+          else if (fn === 'jsonb_array_length') v = Array.isArray(args[0]) ? args[0].length : undefined;
+          else if (fn === 'coalesce') v = args.find((x) => x !== undefined);
+          else if (fn === 'nullif') v = args[0] === undefined || args[0] === args[1] ? undefined : args[0];
+          else throw new Error(`unsupported fn: ${fn}`);
+        } else if (id === 'm' && (peek() === '->' || peek() === '->>')) {
+          const op = next(); const key = next().slice(1, -1);
+          const raw = Object.prototype.hasOwnProperty.call(m, key) ? m[key] : undefined;
+          v = op === '->' ? raw : jText(raw);
+        } else throw new Error(`unexpected token: ${id}`);
+      }
+      while (peek() === '::') {
+        next(); const ty = next().toLowerCase();
+        if (v !== undefined) v = ty === 'jsonb' ? JSON.parse(v) : ty === 'int' ? Number.parseInt(String(v), 10) : v;
+      }
+      return v;
+    };
+    const out = parseOr();
+    assert.equal(p, toks.length);
+    return out === true;
+  };
+  it('FILTER predicate ignores crashed: false and counts crashed: "RangeError" / true under JSONB semantics', async () => {
+    const runEnvs = (envs) => run('module-crash', {
+      sql: async (text) => [{ module: 'moneyFloat', runs: envs.length, crashed: envs.filter((e) => evalCrashFilter(text, e)).length }],
+    });
+    const okRow = { name: 'moneyFloat', status: 'passed', crashed: false, issues: 0, findings: [] };
+    const healthy = await runEnvs([
+      ...Array.from({ length: 5 }, () => okRow),
+      { ...okRow, crashed: '' },
+      { ...okRow, crashed: null },
+      { name: 'moneyFloat', status: 'failed', crashed: false, issues: 2, findings: [{ id: 'a' }] },
+      { name: 'moneyFloat', status: 'failed', issues: 0, findings: [], details: ['[error] finding'] },
+      { name: 'moneyFloat', status: 'failed', issues: ['legacy'], findings: 1 },
+    ]);
+    assert.equal(healthy.state, 'ok');
+    const crashedStr = await runEnvs([
+      ...Array.from({ length: 7 }, () => okRow),
+      ...Array.from({ length: 3 }, () => ({ name: 'moneyFloat', status: 'skipped', crashed: 'RangeError', issues: 0, findings: [] })),
+    ]);
+    assert.equal(crashedStr.state, 'breach');
+    assert.equal(crashedStr.breaches[0].evidence.crashed, 3);
+    const crashedBool = await runEnvs([
+      ...Array.from({ length: 8 }, () => okRow),
+      ...Array.from({ length: 2 }, () => ({ name: 'moneyFloat', status: 'skipped', crashed: true, issues: 0, findings: [] })),
+    ]);
+    assert.equal(crashedBool.state, 'breach');
+    assert.equal(crashedBool.breaches[0].evidence.crashed, 2);
+    const zeroCheckCrash = await runEnvs([
+      ...Array.from({ length: 8 }, () => okRow),
+      ...Array.from({ length: 2 }, () => ({ name: 'moneyFloat', status: 'failed', checks: 0, findings: [] })),
+    ]);
+    assert.equal(zeroCheckCrash.state, 'breach');
+    assert.equal(zeroCheckCrash.breaches[0].evidence.crashed, 2);
+  });
+  it('SQL matches real translateResult shapes (crashed string + numeric issues + array findings, issue #31737)', async () => {
     const probe = require('../scripts/audit/probes/module-crash');
     const { translateResult } = require('../website/app/lib/cli-engine-runner');
+    let query = '';
+    await run('module-crash', { sql: async (text) => { query = text; return []; } });
+    assert.equal(query, probe.SQL);
     // Control 1 (real crash): translateResult stamps crashed string with status='skipped'
     const crashedMod = translateResult({ module: 'ssrf', status: 'failed', errors: 0, passedChecks: 0, error: 'Error: boom', checks: [] });
     assert.equal(typeof crashedMod.crashed, 'string');
     assert.ok(crashedMod.crashed.length > 0);
     assert.equal(crashedMod.status, 'skipped');
+    assert.equal(evalCrashFilter(probe.SQL, crashedMod), true);
     // Control 2 (normal verdict with findings — e.g. moneyFloat / links): numeric issues + array findings, no crashed
     const verdictMod = translateResult({
       module: 'moneyFloat',
@@ -130,10 +237,14 @@ describe('module-crash', () => {
     assert.ok(verdictMod.issues > 0);
     assert.ok(Array.isArray(verdictMod.findings) && verdictMod.findings.length > 0);
     assert.equal(verdictMod.crashed, undefined);
-    // SQL contract: catches crashed string AND reads issues as number + findings as array
-    assert.match(probe.SQL, /NULLIF\(m->>'crashed',\s*''\)\s*IS\s*NOT\s*NULL/i);
-    assert.match(probe.SQL, /jsonb_typeof\(m->'issues'\)[\s\S]*WHEN\s*'number'/i);
-    assert.match(probe.SQL, /jsonb_typeof\(m->'findings'\)[\s\S]*WHEN\s*'array'/i);
+    assert.equal(evalCrashFilter(probe.SQL, verdictMod), false);
+    // SQL contract: catches crashed string/true (never NULLIF which misclassifies crashed:false) AND reads numeric issues + array findings/details
+    assert.match(query, /jsonb_typeof\(m->'crashed'\)\s*=\s*'string'\s+AND\s+m->>'crashed'\s*<>\s*''/i);
+    assert.match(query, /m->'crashed'\s*=\s*'true'::jsonb/i);
+    assert.doesNotMatch(query, /NULLIF\(m->>'crashed'/i);
+    assert.match(query, /jsonb_typeof\(m->'issues'\)[\s\S]*WHEN\s*'number'/i);
+    assert.match(query, /jsonb_typeof\(m->'findings'\)[\s\S]*WHEN\s*'array'/i);
+    assert.match(query, /jsonb_typeof\(m->'details'\)\s*=\s*'array'/i);
   });
 });
 

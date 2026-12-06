@@ -251,7 +251,10 @@ test('nothing ran: the page never shows the green "No issues" card', () => {
   const t = fs.readFileSync(path.join(wsite, 'app/components/UrlScanFlow.tsx'), 'utf8');
   const i = t.indexOf('No issues in the modules we ran');
   assert.ok(i > 0);
-  assert.match(t.slice(0, i), /completenessForCard\([^)]*\)\.state === "none" \? \(\s*\/\/ Nothing ran[\s\S]*?\) : \(\s*<div className="rounded-2xl border border-emerald/);
+  assert.match(t.slice(0, i), /completeness === "none" \? \(\s*\/\/ Nothing ran[\s\S]*?\) : \(/);
+  // Green is the last branch, and never over a partial result.
+  assert.match(t.slice(0, i), /completeness === "partial" \? "border-border[^"]*" : "border-emerald/);
+  assert.match(t, /const completeness = result \? completenessForCard\(/);
 });
 
 test('root cause of a red run: crash and timeout text is dropped, authored classes pass (control pair)', () => {
@@ -295,7 +298,7 @@ test('API errors: a known code gives the authored sentence; the body text is nev
 });
 test('the stat tiles show a dash, not zero, when no check ran; the grade summary uses category labels', () => {
   const t = fs.readFileSync(path.join(wsite, 'app/components/UrlScanFlow.tsx'), 'utf8');
-  assert.match(t, /const none = completenessForCard\(/);
+  assert.match(t, /const none = completeness === "none"/);
   assert.match(t, /label="Findings"/);
   assert.doesNotMatch(t, /Raw findings/);
   const { gradeScan } = require('../website/app/lib/site-grade');
