@@ -24,6 +24,11 @@ import { appInstallUrl } from "@/app/lib/github-app-permissions";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { lookupPaidCheckout } = require("@/app/lib/paid-checkout-lookup") as { lookupPaidCheckout: (o: { sessionId: string; stripeSecretKey: string }) => Promise<unknown> };
 import { bindPaidSession, claimPaidRun, settlePaidRun, markPaidDelivering, fixRunOutcome, type PaidSessionFacts } from "@/app/lib/paid-run-http";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { assertFixTierAllowed, resolveAuthoritativeFixTier } = require("@/app/lib/fix-tier-allowlist") as {
+  assertFixTierAllowed: (tier: unknown) => { ok: true; tier: string } | { ok: false; status: number; headers: Record<string, string>; body: { error: string; code: string; reason: string } };
+  resolveAuthoritativeFixTier: (sessionTier: unknown, paymentIntentTier: unknown) => { ok: true; tier: string | undefined } | { ok: false; status: number; headers: Record<string, string>; body: { error: string; code: string; reason: string } };
+};
 import { resolveCustomerRepoCredential } from "@/app/lib/customer-repo-credential";
 import { cookies } from "next/headers";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
@@ -666,12 +671,7 @@ const TIME_BUDGET_MS = 240_000;
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || "";
 
 // ── Payment verification ────────────────────────────────────────────
-// /api/scan/fix has no free tier — it burns real Anthropic spend and
-// opens a real PR. Every non-admin call must resolve to a completed
-// Stripe payment before any AI work starts. Mirrors the same pattern
-// used in /api/scan/run/route.ts (kept as a separate, self-contained
-// copy — matching how every route in this codebase owns its own small
-// Stripe glue rather than sharing a client).
+// Non-admin /api/scan/fix calls require an active MCP key or a completed Scan+Fix / Forensic payment.
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "";
 
 type PaidSessionLookup = {
@@ -715,14 +715,14 @@ async function verifyFixPayment(
   }
   const existing = looked.session;
   const pi = looked.pi;
+  const resolvedTier = resolveAuthoritativeFixTier(existing.metadata?.tier, pi.metadata?.tier);
+  if (!resolvedTier.ok) {
+    return { ok: false, response: NextResponse.json(resolvedTier.body, { status: resolvedTier.status, headers: resolvedTier.headers }) };
+  }
   return {
     ok: true,
-    paidTier: pi.metadata?.tier,
-    facts: {
-      paid: true,
-      tier: existing.metadata?.tier || pi.metadata?.tier,
-      repoUrl: existing.metadata?.repo_url || pi.metadata?.repo_url,
-    },
+    paidTier: resolvedTier.tier,
+    facts: { paid: true, tier: resolvedTier.tier, repoUrl: existing.metadata?.repo_url || pi.metadata?.repo_url },
     customerEmail: existing.customer_details?.email || existing.customer_email || null,
     stripeCustomerId: typeof existing.customer === "string" ? existing.customer : null,
   };
@@ -1214,10 +1214,9 @@ export async function POST(req: NextRequest) {
     if (!paymentCheck.ok) {
       return paymentCheck.response;
     }
-    // The session must be for a tier that includes fixing AND for THIS repository
-    // (paid-session.js); the claim that makes it single-use is taken just before
-    // the work starts, below.
-    const bound = bindPaidSession("fix", paymentCheck.facts, repoUrl);
+    const tierCheck = assertFixTierAllowed(paymentCheck.facts.tier);
+    if (!tierCheck.ok) return NextResponse.json(tierCheck.body, { status: tierCheck.status, headers: tierCheck.headers });
+    const bound = bindPaidSession("fix", { ...paymentCheck.facts, tier: tierCheck.tier }, repoUrl);
     if (!bound.ok) return bound.response;
     paidBinding = bound;
     // The worklist is the paid scan's own stored findings (paid-fix-worklist.js): refused before the

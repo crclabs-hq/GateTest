@@ -59,19 +59,27 @@ function readFileNoFollow(filePath, realRoot, maxBytes) {
   }
 }
 
-function scanJsonWildcards(content, rel, sections, ecosystem, findings) {
+const COMPOSER_PLATFORM_RE = /^(?:ext-|lib-|php(?:$|[-])|composer(?:-(?:plugin|runtime)-api)?$|hhvm$)/i;
+const CARGO_DEP_SEC_RE = /^(?:(?:workspace|target\.[^.\]]+)\.)?(?:dev-|build-)?dependencies(?:\.|$)|^patch\./i;
+const HEX40_REV_RE = /\brev\s*=\s*["'][0-9a-f]{40}["']/i;
+const GEM_HEX40_REF_RE = /(?:\bref|\bcommit)\s*:\s*['"][0-9a-f]{40}['"]/i;
+
+function scanJsonWildcards(content, rel, sections, ecosystem, findings, workspacePkgNames = null) {
   let obj;
   try { obj = parseJsonText(content); } catch { return; /* error-ok: invalid json handled by prover */ }
   if (!isPlainObj(obj)) return;
+  const bundled = new Set([...(Array.isArray(obj.bundledDependencies) ? obj.bundledDependencies : []), ...(Array.isArray(obj.bundleDependencies) ? obj.bundleDependencies : [])]);
   for (const sec of sections) {
     if (!isPlainObj(obj[sec])) continue;
     for (const [pkg, spec] of Object.entries(obj[sec])) {
       if (typeof spec !== 'string') continue;
       const trimmed = spec.trim();
       if (trimmed !== '*' && trimmed.toLowerCase() !== 'latest') continue;
+      if (ecosystem === 'composer' && COMPOSER_PLATFORM_RE.test(pkg)) continue;
+      if (ecosystem === 'npm' && trimmed === '*' && (bundled.has(pkg) || (workspacePkgNames && workspacePkgNames.has(pkg)))) continue;
       findings.push({
         ruleId: 'dependencies:wildcard-dependency', rule: 'dependencies:wildcard-dependency', cwe: 'CWE-829',
-        verdict: 'ADVISORY', severity: 'warning', ecosystem, file: rel, line: findLine(content, JSON.stringify(pkg)),
+        verdict: 'ADVISORY', severity: 'warning', ecosystem, file: rel, line: findLine(content, `${JSON.stringify(pkg)}:`),
         package: pkg, evidence: { package: pkg, section: sec, spec: trimmed },
         message: `Dependency "${pkg}" in ${rel} uses unpinned wildcard version "${trimmed}"`,
         remediation: 'Pin the dependency to an explicit version range backed by a lockfile.',
@@ -80,31 +88,66 @@ function scanJsonWildcards(content, rel, sections, ecosystem, findings) {
   }
 }
 
+function cargoTableBody(lines, idx) {
+  let start = idx;
+  while (start > 0 && !/^\[[^\]]+\]$/.test(lines[start].replace(/#.*$/, '').trim())) start -= 1;
+  let body = '';
+  for (let j = start + 1; j < lines.length; j += 1) {
+    const c = lines[j].replace(/#.*$/, '').trim();
+    if (/^\[[^\]]+\]$/.test(c)) break;
+    body += `${c}\n`;
+  }
+  return body;
+}
+
+function gemStatementBody(lines, idx) {
+  let start = idx;
+  while (start > 0 && /[,\\]\s*$/.test(lines[start - 1].replace(/#.*$/, '').trim())) start -= 1;
+  let body = lines[start].replace(/#.*$/, '').trim();
+  for (let j = start + 1; j < lines.length && /[,\\]\s*$/.test(body); j += 1) {
+    const next = lines[j].replace(/#.*$/, '').trim();
+    if (!next) break;
+    body += ` ${next}`;
+  }
+  return body;
+}
+
 function scanPolyglotManifest(kind, content, rel, findings) {
   const push = (rule, verdict, ecosystem, line, message, remediation, evidence) => findings.push({
     ruleId: rule, rule, cwe: rule.includes('cleartext') ? 'CWE-354' : 'CWE-829',
     verdict, severity: verdict === 'BLOCKED' ? 'error' : 'warning', ecosystem, file: rel, line, evidence, message, remediation,
   });
   const lines = String(content || '').split(/\r?\n/);
+  let cargoSec = '';
+  let inMavenRepo = false;
   for (let i = 0; i < lines.length; i += 1) {
     const lineNo = i + 1; const raw = lines[i];
     const clean = kind === 'go.mod' ? raw.replace(/\/\/.*$/, '').trim() : (kind === 'pom.xml' ? raw.trim() : raw.replace(/#.*$/, '').trim());
     if (!clean) continue;
     if (kind === 'Cargo.toml') {
+      const secM = /^\[([^\]]+)\]$/.exec(clean);
+      if (secM) { cargoSec = secM[1].trim(); continue; }
+      if (!CARGO_DEP_SEC_RE.test(cargoSec)) continue;
+      const isSubtable = /(?:^|\.)(?:(?:dev-|build-)?dependencies|patch\.(?:"[^"]+"|'[^']+'|[^."'\]]+))\.(?:"[^"]+"|'[^']+'|[^."'\]]+)$/i.test(cargoSec);
+      const tableBody = isSubtable && !clean.includes('{') ? cargoTableBody(lines, i) : clean;
       const httpM = /\b(?:git|registry)\s*=\s*["'](http:\/\/[^"']+)["']/i.exec(clean);
       if (httpM) push('dependencies:cleartext-registry-url', 'BLOCKED', 'cargo', lineNo, `Cargo dependency in ${rel} uses cleartext URL ${httpM[1]}`, 'Switch dependency source to HTTPS.', { url: httpM[1] });
-      else if (/\bgit\s*=\s*["']([^"']+)["']/i.test(clean) && !/\brev\s*=\s*["'][0-9a-f]{40}["']/i.test(clean)) push('dependencies:unpinned-vcs-dep', 'BLOCKED', 'cargo', lineNo, `Cargo git dependency in ${rel} lacks a 40-char commit rev`, 'Pin Cargo git dependencies with rev = "<40-char-sha>".', { line: clean });
-      if (/^[A-Za-z0-9_-]+\s*=\s*(?:["']\*["']|\{[^}]*\bversion\s*=\s*["']\*["'])/.test(clean)) push('dependencies:wildcard-dependency', 'ADVISORY', 'cargo', lineNo, `Cargo dependency in ${rel} uses wildcard "*" version`, 'Pin crate versions explicitly in Cargo.toml.', { line: clean });
+      else if (/\bgit\s*=\s*["']([^"']+)["']/i.test(clean) && !HEX40_REV_RE.test(tableBody)) push('dependencies:unpinned-vcs-dep', 'BLOCKED', 'cargo', lineNo, `Cargo git dependency in ${rel} lacks a 40-char commit rev`, 'Pin Cargo git dependencies with rev = "<40-char-sha>".', { line: clean });
+      if (/^[A-Za-z0-9_-]+\s*=\s*(?:["']\*["']|\{[^}]*\bversion\s*=\s*["']\*["'])/.test(clean) && !/\bpath\s*=/.test(tableBody) && !HEX40_REV_RE.test(tableBody)) {
+        push('dependencies:wildcard-dependency', 'ADVISORY', 'cargo', lineNo, `Cargo dependency in ${rel} uses wildcard "*" version`, 'Pin crate versions explicitly in Cargo.toml.', { line: clean });
+      }
     } else if (kind === 'go.mod') {
       const httpM = /(http:\/\/\S+)/i.exec(clean);
       if (httpM) push('dependencies:cleartext-registry-url', 'BLOCKED', 'go', lineNo, `Go module directive in ${rel} references cleartext URL ${httpM[1]}`, 'Use HTTPS module paths and checksums.', { url: httpM[1] });
     } else if (kind === 'Gemfile') {
       const httpM = /['"](http:\/\/[^'"]+)['"]/i.exec(clean);
       if (httpM) push('dependencies:cleartext-registry-url', 'BLOCKED', 'rubygems', lineNo, `Gemfile in ${rel} uses cleartext source ${httpM[1]}`, 'Use https:// gem sources.', { url: httpM[1] });
-      else if (/\bgit\s*:\s*['"][^'"]+['"]/.test(clean) && !/(?:\bref|\bcommit)\s*:\s*['"][0-9a-f]{40}['"]/i.test(clean)) push('dependencies:unpinned-vcs-dep', 'BLOCKED', 'rubygems', lineNo, `Gemfile git dependency in ${rel} lacks a 40-char commit ref`, 'Pin git gems using ref: "<40-char-sha>".', { line: clean });
+      else if (/\bgit\s*:\s*['"][^'"]+['"]/.test(clean) && !GEM_HEX40_REF_RE.test(gemStatementBody(lines, i))) push('dependencies:unpinned-vcs-dep', 'BLOCKED', 'rubygems', lineNo, `Gemfile git dependency in ${rel} lacks a 40-char commit ref`, 'Pin git gems using ref: "<40-char-sha>".', { line: clean });
     } else if (kind === 'pom.xml') {
-      const httpM = /<url>\s*(http:\/\/[^<\s]+)\s*<\/url>/i.exec(clean);
-      if (httpM) push('dependencies:cleartext-registry-url', 'BLOCKED', 'maven', lineNo, `Maven repository in ${rel} uses cleartext URL ${httpM[1]}`, 'Use HTTPS Maven repositories.', { url: httpM[1] });
+      for (const m of clean.matchAll(/<(\/?)(?:plugin)?repository(?:\s[^>]*)?>|<url(?:\s[^>]*)?>\s*(http:\/\/[^<\s]+)\s*<\/url>/gi)) {
+        if (m[2]) { if (inMavenRepo) push('dependencies:cleartext-registry-url', 'BLOCKED', 'maven', lineNo, `Maven repository in ${rel} uses cleartext URL ${m[2]}`, 'Use HTTPS Maven repositories.', { url: m[2] }); }
+        else if (!m[0].endsWith('/>')) inMavenRepo = m[1] !== '/';
+      }
       if (/<version>\s*(?:LATEST|RELEASE)\s*<\/version>/i.test(clean)) push('dependencies:wildcard-dependency', 'ADVISORY', 'maven', lineNo, `Maven dependency in ${rel} uses floating LATEST/RELEASE version`, 'Pin explicit Maven artifact versions.', { line: clean });
     }
   }
@@ -112,7 +155,7 @@ function scanPolyglotManifest(kind, content, rel, findings) {
 
 function mapLockfileFindings(lockReport, strictIntegrity) {
   return (lockReport.findings || []).map((f) => {
-    if (f.evidence && f.evidence.issue === 'cleartext-http-resolved') {
+    if (f.evidence && (f.evidence.issue === 'cleartext-http-resolved' || f.evidence.issue === 'cleartext-git-transport')) {
       return { ...f, ruleId: 'dependencies:cleartext-registry-url', rule: 'dependencies:cleartext-registry-url', verdict: 'BLOCKED', severity: 'error' };
     }
     const verdict = strictIntegrity ? 'BLOCKED' : 'ADVISORY';
@@ -211,12 +254,46 @@ function verifySupplyChainDsse(dsseEnvelope, publicKeyPem) {
   return { verified: true, ok: true, status: 'verified', keyId: expectedKeyId, verdict: pred.verdict, supplyChainDigestSha256: pred.supplyChainDigestSha256, statement, reason: `DSSE v1 Ed25519 supply-chain attestation verified (verdict=${pred.verdict})` };
 }
 
+function collectWorkspacePkgNames(files, realRoot) {
+  const names = new Set(); const scopes = new Set(); let wsPatterns = [];
+  for (const [rel, { name, content }] of files.entries()) {
+    if (name !== 'package.json') continue;
+    try {
+      const o = parseJsonText(content);
+      if (!isPlainObj(o)) continue;
+      if (typeof o.name === 'string' && o.name.trim()) {
+        const n = o.name.trim(); names.add(n);
+        if (n.startsWith('@') && n.includes('/')) scopes.add(n.slice(0, n.indexOf('/') + 1));
+      }
+      if (rel === 'package.json') {
+        const raw = Array.isArray(o.workspaces) ? o.workspaces : (isPlainObj(o.workspaces) && Array.isArray(o.workspaces.packages) ? o.workspaces.packages : []);
+        wsPatterns = raw.filter((p) => typeof p === 'string' && p.endsWith('/*'));
+      }
+    } catch { /* error-ok: invalid json handled below */ }
+  }
+  if (realRoot && scopes.size > 0 && wsPatterns.length > 0) {
+    for (const pat of wsPatterns) {
+      const base = pat.slice(0, -2); const prefix = base.replace(/\//g, '-');
+      try {
+        const realDir = fs.realpathSync(path.join(realRoot, base));
+        if (realDir !== realRoot && !realDir.startsWith(realRoot + path.sep)) continue;
+        for (const ent of fs.readdirSync(realDir, { withFileTypes: true })) {
+          if (!ent.isDirectory()) continue;
+          for (const sc of scopes) { names.add(`${sc}${ent.name}`); names.add(`${sc}${prefix}-${ent.name}`); }
+        }
+      } catch { /* error-ok: workspace glob dir absent */ }
+    }
+  }
+  return names;
+}
+
 function auditSupplyChainDir(targetDir, opts = {}) {
   const strictIntegrity = opts.strictIntegrity === true;
   const walked = walkSupplyChainDir(targetDir, opts);
   const scannedFiles = []; const findings = []; const notChecked = [...walked.notChecked]; const licenseFilesMap = {};
   let manifestsScanned = 0; let lockfilesScanned = 0; const hostNotJudged = [];
   for (const u of walked.unreadLockfiles || []) notChecked.push({ file: u.file, reason: LOCKFILE_NAMES.has(u.name) ? `${u.name} is present and not read by this auditor (its licences are; resolved sources and integrity are not judged)` : `lockfile format ${u.name} is present and not read by this auditor` });
+  const workspacePkgNames = collectWorkspacePkgNames(walked.files, walked.realRoot);
   for (const [rel, { name, content }] of [...walked.files.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
     if (LOCKFILE_NAMES.has(name) || name === 'package.json' || name === 'composer.json' || name === 'Cargo.toml') licenseFilesMap[rel] = content;
     if (!TARGET_MANIFESTS.has(name)) continue;
@@ -234,7 +311,7 @@ function auditSupplyChainDir(targetDir, opts = {}) {
       if (manRes.verdict === 'NOT CHECKED') { notChecked.push({ file: rel, reason: manRes.reason || 'unparseable-manifest' }); continue; }
       scannedFiles.push(rel); manifestsScanned += 1; findings.push(...manRes.findings);
       if (name === 'requirements.txt' && requirementsLock(content) === 'hash-locked') lockfilesScanned += 1;
-      if (name === 'package.json') scanJsonWildcards(content, rel, ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'], 'npm', findings);
+      if (name === 'package.json') scanJsonWildcards(content, rel, ['dependencies', 'devDependencies', 'optionalDependencies'], 'npm', findings, workspacePkgNames);
       if (name === 'composer.json') scanJsonWildcards(content, rel, ['require', 'require-dev'], 'composer', findings);
     } else {
       scannedFiles.push(rel); if (name === 'go.mod') lockfilesScanned += 1; else manifestsScanned += 1;

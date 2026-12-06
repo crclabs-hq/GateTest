@@ -33,50 +33,23 @@ const { QUEUE_HEALTH_WINDOW_HOURS } = require('./queue-recency');
 const { isTerminalEngineReason } = require('./scan-memory-budget');
 const { withRunMs } = require('./scan-runtime');
 const { jsonbSafeStringify } = require('../../../src/core/finding-text');
+const {
+  TIER_SCAN_BUDGET_MS,
+  HOSTED_SCAN_BUDGET_MS,
+  HOSTED_LOAD_ALLOWANCE_MS,
+  STUCK_MARGIN_MINUTES,
+  STUCK_GRACE_MS,
+  STUCK_RUNNING_MINUTES,
+  STUCK_TIER_MINUTES_MAP,
+  normalizeBudgetTier,
+  getHostedScanBudgetMs,
+  getStuckScanThresholdMinutes,
+  getStuckScanThresholdMs,
+} = require('./hosted-budget');
 
 const MAX_ATTEMPTS = 5;
-/**
- * Wall-clock budget for ONE hosted scan, in ms — the engine run a worker tick
- * performs for a claimed job. One definition (Doctrine #4): scan-executor.ts
- * imports it as its ENGINE_TIME_BUDGET_MS, and the stuck threshold below is
- * derived from it, so the two cannot drift apart again.
- */
-const HOSTED_SCAN_BUDGET_MS = 240_000;
-/**
- * The archive and workspace load's OWN allowance, in ms, taken before the engine starts (head and base
- * archive reads, the changed-file re-reads, the workspace write, the inventory). It is not part of
- * HOSTED_SCAN_BUDGET_MS: measured on Tallrig PR 9741 (2026-11-24) the load took 27-42 s and the engine,
- * whose clock started with the scan, got 198-213 s of its 240 s and cut 14-16 of 81 modules. The total a
- * scan may take is therefore budget + allowance (hosted-budget.js `hostedEngineBudget`); with the worker
- * thread's kill grace (150 s) that is 480 s, inside the stuck threshold below (10 min).
- */
-const HOSTED_LOAD_ALLOWANCE_MS = 90_000;
-/**
- * Minutes a scan may run PAST its budget before its row is called orphaned.
- * Covers one module dispatched just before the deadline (the engine's default
- * per-module timeout is 120 s, src/core/runner.js DEFAULT_MODULE_TIMEOUT_MS —
- * the budget stops modules that have not started, never one in flight), the
- * repo archive / base-ref reads and the host callback, and a tick that fired
- * late. Every hosted run gets the budget as the engine's `budgetMs`
- * (cli-engine-runner.js; always on since GT-3.12, because every caller
- * renders the cut): the repo-host job and the api-host job (POST
- * /api/v1/scans, whose GET returns the cut as `partial` / `checked`) are both
- * time-boxed, so neither can outrun this threshold by more than the margin.
- */
-const STUCK_MARGIN_MINUTES = 6;
-/**
- * A row in status='running' longer than this is stuck: its worker is gone.
- * Derived as the scan budget plus the margin — a legitimately slow scan is
- * never handed to a second worker (before 2026-10-27 this was a flat 5
- * minutes, shorter than a 4-minute budget plus its overrun, so a slow scan
- * was reclaimed on the next 2-minute tick, ran twice and spent twice).
- * One definition — reclaimStuck requeues by it, and the admin Overview's
- * worker panel (admin-overview.ts → classifyWorker) judges a running row by
- * it, so "busy on a long job" can never outlive what the queue itself calls
- * stuck (review of Gluecron #6490, 2026-10-16: a worker that died mid-job
- * read "Gate held" for up to 24 h).
- */
-const STUCK_RUNNING_MINUTES = Math.ceil(HOSTED_SCAN_BUDGET_MS / 60_000) + STUCK_MARGIN_MINUTES;
+/** Per-tier stuck thresholds (minutes) from hosted-budget.js (D-AS), bound as JSONB in reclaimStuck/countRunning. */
+const STUCK_TIER_MINUTES_JSON = jsonbSafeStringify(STUCK_TIER_MINUTES_MAP);
 
 /**
  * Claim priority (KI 162, 2026-11-19). A request the git host's MERGE GATE is waiting on
@@ -1432,7 +1405,10 @@ async function reclaimStuck(sql, opts = {}) {
     WITH due AS (
       SELECT id FROM scan_queue
       WHERE (status = 'running'
-             AND started_at < NOW() - make_interval(mins => ${STUCK_RUNNING_MINUTES}::int))
+             AND started_at < NOW() - make_interval(mins => COALESCE(
+               (${STUCK_TIER_MINUTES_JSON}::jsonb ->> lower(COALESCE(NULLIF(btrim(metadata->>'tier'), ''), NULLIF(btrim(metadata->>'suite'), ''), '')))::int,
+               ${STUCK_RUNNING_MINUTES}::int
+             )))
          OR (status = 'queued' AND attempts >= ${MAX_ATTEMPTS}::int)
       FOR UPDATE SKIP LOCKED
     ), moved AS (
@@ -1847,7 +1823,10 @@ async function countRunning(sql) {
   const rows = await sql`
     SELECT COUNT(*)::int AS n FROM scan_queue
     WHERE status = 'running'
-      AND started_at > NOW() - make_interval(mins => ${STUCK_RUNNING_MINUTES}::int)
+      AND started_at > NOW() - make_interval(mins => COALESCE(
+        (${STUCK_TIER_MINUTES_JSON}::jsonb ->> lower(COALESCE(NULLIF(btrim(metadata->>'tier'), ''), NULLIF(btrim(metadata->>'suite'), ''), '')))::int,
+        ${STUCK_RUNNING_MINUTES}::int
+      ))
   `;
   return Array.isArray(rows) && rows[0] ? Number(rows[0].n) || 0 : 0;
 }
@@ -1897,7 +1876,6 @@ module.exports = {
   isTerminalScanError,
   finalAttemptText,
   isTerminalScanResult,
-  isTerminalScanResult,
   normalizeHost,
   publicStatusFor,
   PUBLIC_STATUS_MAP,
@@ -1917,7 +1895,13 @@ module.exports = {
   STUCK_RUNNING_MINUTES,
   countRunning,
   STUCK_MARGIN_MINUTES,
+  STUCK_GRACE_MS,
   HOSTED_SCAN_BUDGET_MS,
   HOSTED_LOAD_ALLOWANCE_MS,
+  TIER_SCAN_BUDGET_MS,
+  normalizeBudgetTier,
+  getHostedScanBudgetMs,
+  getStuckScanThresholdMinutes,
+  getStuckScanThresholdMs,
   RETRY_BACKOFF_SECONDS,
 };
