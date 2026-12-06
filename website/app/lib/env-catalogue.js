@@ -200,7 +200,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_SUPPORT_AGENT_ENABLED", why: "the support agent's privacy gate (lib/support/chat-handler.js) — unless exactly 1, the chat answers statelessly from the fact sheet and stores nothing (no conversation, no ticket, no model call); set it only once the privacy text and a retention window exist" },
   { name: "GATETEST_SUPPORT_MAX_TICKETS_PER_DAY", why: "support@ hand-off tickets the agent may send per UTC day in total — unset uses DEFAULT_MAX_TICKETS_PER_DAY in website/app/lib/support/budget.js; past it the reply gives the address instead" },
   { name: "GATETEST_SUPPORT_MAX_TICKETS_PER_IP_PER_DAY", why: "support@ hand-off tickets one client may cause per UTC day — unset uses DEFAULT_MAX_TICKETS_PER_IP_PER_DAY in website/app/lib/support/budget.js" },
-  { name: "GATETEST_SUPPORT_RETENTION_DAYS", why: "days a support conversation is kept after its last message (lib/support/store.js) — unset keeps everything; no deletion job runs yet, the purge exists for when Craig sets the window" },
+  { name: "GATETEST_SUPPORT_RETENTION_DAYS", why: "days a support conversation is kept after its last message (lib/support/store.js) — unset keeps everything; maintenance-tick.js schedules the purge only once Craig sets the window" },
   { name: "GITHUB_OAUTH_REDIRECT_URI", why: "admin GitHub OAuth redirect override — unset derives it from NEXT_PUBLIC_BASE_URL" },
   { name: "MERJAX_CALLBACK_SECRET", why: "bearer for the scan-result callback to Merjax — without it (or MERJAX_CALLBACK_URL) the callback is skipped" },
   { name: "MERJAX_CALLBACK_URL", why: "where scan results are posted back to Merjax — unset skips the callback" },
