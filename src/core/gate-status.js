@@ -201,6 +201,9 @@ function budgetVerdictSentence(summary) {
   if (status === 'NOT_CHECKED' && lic.length > 0) {
     return `${GATE_SHAPES.NOT_CHECKED} Not checked: ${lic.map((l) => `${l.module} (${l.reason})`).join('; ')} — the module you asked for did not run, this is not a pass.`;
   }
+  if (status === 'NOT_CHECKED' && summary.standingLedgerNotChecked) {
+    return `${GATE_SHAPES.NOT_CHECKED} Not checked: ${summary.standingLedgerNotChecked} — rule standing could not be verified, this is not a pass.`;
+  }
   if (status === 'NOT_CHECKED') {
     return `${GATE_SHAPES.NOT_CHECKED} Not checked: ${budget} ran out before any of ${plural(intended, 'module')} started — nothing was inspected, this is not a pass.`;
   }

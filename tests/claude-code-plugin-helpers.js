@@ -9,8 +9,11 @@ const ROOT = path.join(__dirname, '..');
 const PLUGIN = path.join(ROOT, 'plugins', 'claude-code');
 const SCRIPTS = path.join(PLUGIN, 'scripts');
 
-// Built at runtime so no source file in this repo contains a credential-shaped literal.
-const AWS_KEY = ['AKIA', 'Q7XB2M9ZPLRT4HVC'].join('');
+// Built at runtime so no source file in this repo contains a credential-shaped literal;
+// valid provider checksum so it blocks as a live credential under ADR-021 Stage 2 CLI standing.
+const { crc32, base62x6 } = require('../src/core/live-credential-format');
+const _ghRand = 'q7Xb2m9ZpLrT4hVc8nKj5wDf3gYs6A';
+const AWS_KEY = `ghp_${_ghRand}${base62x6(crc32(_ghRand))}`;
 
 function git(cwd, ...args) {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8' });

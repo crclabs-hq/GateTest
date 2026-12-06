@@ -49,8 +49,8 @@ function evalFixture() {
   fixtures.push(dir);
   fs.mkdirSync(path.join(dir, 'src'));
   fs.writeFileSync(path.join(dir, 'package.json'), '{ "name": "m4fix", "version": "1.0.0" }\n');
-  fs.writeFileSync(path.join(dir, 'src', 'index.js'),
-    'function run(userInput) {\n  return eval(userInput);\n}\nmodule.exports = { run };\n'); // gluecron:allow-static-scan - fixture string planting eval for the detector test
+  fs.writeFileSync(path.join(dir, 'src', 'index.py'),
+    'def run(user_input):\n    return eval(user_input)\n'); // gluecron:allow-static-scan - fixture string planting eval for the detector test
   return dir;
 }
 
@@ -238,7 +238,7 @@ describe('CLI end to end — the audited command on the audited repo', () => {
   let controlDoc = null;
 
   test('control: without --budget the eval() blocks (exit 1) — the fixture is really blocking (green on old code too)', () => { // gluecron:allow-static-scan — test name string
-    const res = runCli(['--project', dir, '--module', 'codeQuality', '--format', 'json']);
+    const res = runCli(['--project', dir, '--module', 'python', '--format', 'json']);
     controlDoc = JSON.parse(res.stdout);
     assert.equal(res.status, 1, res.stderr);
     assert.equal(controlDoc.gateStatus, 'BLOCKED');

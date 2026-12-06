@@ -23,11 +23,11 @@ const { isoDatePlusDays, buildRecap } = require('../bin/gatetest-baseline');
 const ROOT = path.resolve(__dirname, '..');
 const BIN = path.join(ROOT, 'bin', 'gatetest.js');
 
-// A well-known AWS example key already used as a fixture elsewhere in this
-// suite (tests/scan-honours-gitignore.test.js, tests/mcp-verify-fix.test.js)
-// — real enough in shape to fire the secrets module at blocking confidence,
-// fake enough to commit.
-const BLOCKING_SECRET = 'AKIA' + 'Q7X2P9M4K8R3T6V1'; // real-shaped; the documented example is info now
+// Runtime-assembled live-shaped credential (valid provider checksum) so the
+// secrets module blocks under ADR-021 Stage 2 CLI standing without committing a literal key.
+const { crc32, base62x6 } = require('../src/core/live-credential-format');
+const _ghBody = 'q7X2p9M4k8R3t6V1n5B0c9W2z4H7jL';
+const BLOCKING_SECRET = `ghp_${_ghBody}${base62x6(crc32(_ghBody))}`;
 
 function tmpRepo() {
   const root = makeTempDir('gt-onboard-');

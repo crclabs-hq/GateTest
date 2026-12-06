@@ -38,9 +38,10 @@ before(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-schema-contract-'));
   fs.mkdirSync(path.join(root, 'src'), { recursive: true });
   fs.writeFileSync(path.join(root, 'package.json'), '{"name":"fx","version":"1.0.0"}\n');
-  // A hard-coded credential: the `secrets` module turns it into a real,
-  // failing check with `details[]`, so `findings[]` is non-empty.
-  fs.writeFileSync(path.join(root, 'src', 'a.js'), 'const password = "hunter2hunter2";\n');
+  // A live-shaped hard-coded credential: the `secrets` module turns it into a
+  // real blocking finding with `details[]`, so `findings[]` is non-empty.
+  const liveKey = ['sk', 'live', '51q7X2p9M4k8R3t6V1n5B0c9W2z4H7jL9mK'].join('_');
+  fs.writeFileSync(path.join(root, 'src', 'a.js'), `const stripeKey = "${liveKey}";\n`);
   // BLOCKED is expected (exit non-zero); only the written report matters.
   spawnSync(process.execPath, [CLI, '--project', root, '--module', 'secrets'], {
     env: { ...process.env, GATETEST_NO_TELEMETRY: '1', GATETEST_ADMIN: '' },

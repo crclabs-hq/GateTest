@@ -118,7 +118,7 @@ describe('ignore line with a colon rule id, end to end', () => {
     fs.writeFileSync(path.join(root, 'app.js'), 'function run(code) {\n  return eval(code);\n}\nfunction two(c) {\n  debugger;\n  return c;\n}\nmodule.exports = { run, two };\n'); // gluecron:allow-static-scan — planted fixture
     if (ignoreLine) fs.writeFileSync(path.join(root, '.gatetestignore'), `${ignoreLine}\n`);
     try {
-      const r = spawnSync(process.execPath, [CLI, '--module', 'codeQuality', '--format', 'json', '--project', root], {
+      const r = spawnSync(process.execPath, [CLI, '--module', 'codeQuality', '--no-enforce-standing', '--format', 'json', '--project', root], {
         encoding: 'utf8', timeout: 90000, env: { ...process.env, GATETEST_NO_TELEMETRY: '1', GATETEST_REPORT_SIGNING_KEY: '' },
       });
       return JSON.parse(r.stdout);
