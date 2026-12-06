@@ -15,6 +15,7 @@
 
 const { parseProgram } = require('./ast-ssrf-parse');
 const { createControlFlow, createWork, CONTROL_FLOW_TYPES } = require('./ast-ssrf-loops');
+const { leadingStaticPrefix, collectStaticStrings, unshadowedStaticStrings, isAstInlineArrayAllowlist, isAstHostPinRegexTest } = require('./ssrf-fp-guards');
 
 const REQUEST_SOURCE_RE = /^(?:req|request)\.(?:body|query|params|headers|rawBody)(?:\.|\[|$)|^ctx\.request\.(?:body|query|params|headers)(?:\.|\[|$)|^(?:event|evt)\.(?:body|queryStringParameters|pathParameters|headers)(?:\.|\[|$)|^c\.req\.(?:body|query|param)(?:\(\)|\.|\[|$)/;
 
@@ -88,7 +89,7 @@ function isValidatorName(name) {
   if (allSegs.length === 0 || allSegs.some((s) => NEGATING_SEGS.has(s))) return false;
   const lastSegs = parts[parts.length - 1].replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
   const hasVerb = VALIDATE_VERBS.has(lastSegs[0]) || VALIDATE_VERBS.has(lastSegs[lastSegs.length - 1]);
-  return hasVerb && allSegs.some((s) => VALIDATE_NOUNS.has(s));
+  return (lastSegs.length === 1 && lastSegs[0] === 'guard') || (hasVerb && allSegs.some((s) => VALIDATE_NOUNS.has(s)));
 }
 
 function bindPatternNames(pattern, out = []) {
@@ -143,6 +144,7 @@ function extractGuardTargets(cond, derivedFrom) {
   const resolveRoots = (name) => {
     const roots = new Set();
     if (!name) return roots;
+    if (REQUEST_SOURCE_RE.test(name)) { roots.add(name); return roots; }
     const base = name.split('.')[0];
     roots.add(base);
     if (derivedFrom.has(base)) for (const r of derivedFrom.get(base)) roots.add(r);
@@ -153,6 +155,13 @@ function extractGuardTargets(cond, derivedFrom) {
     if (node.type === 'UnaryExpression' && node.operator === '!') { scan(node.argument); return; }
     if (node.type === 'LogicalExpression') { scan(node.left); scan(node.right); return; }
     if (node.type === 'CallExpression') {
+      if (isAstInlineArrayAllowlist(node)) {
+        for (const a of node.arguments || []) {
+          const mp = urlTargetRoot(a);
+          if (mp && !/\.protocol$/.test(mp)) for (const r of resolveRoots(mp)) validated.add(r);
+        }
+        return;
+      }
       const callee = memberPath(node.callee) || '';
       const last = callee.split('.').pop();
       if (/^(?:has|includes|some)$/.test(last)) {
@@ -166,7 +175,7 @@ function extractGuardTargets(cond, derivedFrom) {
         if (!/\.protocol$/.test(recv) && arg0 && arg0.type === 'Literal' && typeof arg0.value === 'string' && arg0.value.startsWith('.')) {
           for (const r of resolveRoots(recv)) validated.add(r);
         }
-      } else if (isValidatorName(callee)) {
+      } else if (isAstHostPinRegexTest(node, last) || isValidatorName(callee)) {
         for (const a of node.arguments || []) {
           const mp = urlTargetRoot(a);
           if (mp) for (const r of resolveRoots(mp)) validated.add(r);
@@ -232,6 +241,8 @@ function analyzeSsrfAst(code, filePath, options = {}) {
   const fns = collectFunctions(parsed.program);
   const returnHelpers = new Map();
   const sinkHelpers = new Map();
+  const staticStrings = collectStaticStrings(parsed.program);
+  let activeStatics = staticStrings;
   const work = createWork(options.workLimit);
 
   function evalExpr(node, env, derived, onSink) {
@@ -262,8 +273,9 @@ function analyzeSsrfAst(code, filePath, options = {}) {
         const lt = evalExpr(node.left, env, derived, onSink);
         if (lt) return lt;
         const rt = evalExpr(node.right, env, derived, onSink);
-        if (rt && node.left && node.left.type === 'Literal' && typeof node.left.value === 'string') {
-          return templateHoleControlsHost([{ value: { cooked: node.left.value } }], 0) ? rt : null;
+        if (rt) {
+          const prefix = leadingStaticPrefix(node.left, activeStatics);
+          if (prefix !== null && !templateHoleControlsHost([{ value: { cooked: prefix } }], 0)) return null;
         }
         return rt;
       }
@@ -278,14 +290,21 @@ function analyzeSsrfAst(code, filePath, options = {}) {
       case 'CallExpression': {
         const callee = memberPath(node.callee) || '';
         if (REQUEST_SOURCE_RE.test(callee)) return { source: callee, line: lineOf(node) };
-        if (callee === 'String' && node.arguments && node.arguments[0]) return evalExpr(node.arguments[0], env, derived, onSink);
+        if (/^(?:String|encodeURI|decodeURI|decodeURIComponent|(?:url|URL)\.(?:format|parse|resolve))$/.test(callee) && node.arguments && node.arguments[0]) return evalExpr(node.arguments[0], env, derived, onSink);
+        if (node.callee && node.callee.type === 'MemberExpression' && !node.callee.computed && node.callee.property && /^(?:trim|trimStart|trimEnd|toString|valueOf|toLowerCase|toUpperCase)$/.test(node.callee.property.name || '')) return evalExpr(node.callee.object, env, derived, onSink);
         if (isValidatorName(callee)) {
           for (const a of node.arguments || []) {
             const mp = urlTargetRoot(a);
             if (mp) {
-              const base = mp.split('.')[0];
-              env.delete(base);
-              if (derived.has(base)) for (const r of derived.get(base)) env.delete(r);
+              if (REQUEST_SOURCE_RE.test(mp)) {
+                env.set(mp, null);
+              } else {
+                const base = mp.split('.')[0];
+                env.delete(base);
+                if (derived.has(base)) for (const r of derived.get(base)) {
+                  if (REQUEST_SOURCE_RE.test(r)) env.set(r, null); else env.delete(r);
+                }
+              }
             }
           }
           return null;
@@ -318,8 +337,12 @@ function analyzeSsrfAst(code, filePath, options = {}) {
 
   function clearRoots(env, roots) {
     for (const r of roots) {
-      env.delete(r);
-      for (const k of [...env.keys()]) if (k.startsWith(`${r}.`)) env.delete(k);
+      if (REQUEST_SOURCE_RE.test(r)) {
+        env.set(r, null);
+      } else {
+        env.delete(r);
+        for (const k of [...env.keys()]) if (k.startsWith(`${r}.`)) env.delete(k);
+      }
     }
   }
 
@@ -345,7 +368,7 @@ function analyzeSsrfAst(code, filePath, options = {}) {
             if (t) {
               env.set(d.id.name, t);
               const initMp = urlTargetRoot(d.init);
-              if (initMp) {
+              if (initMp && !/\.protocol$/.test(initMp)) {
                 const base = initMp.split('.')[0];
                 const set = new Set([base]);
                 if (derived.has(base)) for (const r of derived.get(base)) set.add(r);
@@ -402,12 +425,13 @@ function analyzeSsrfAst(code, filePath, options = {}) {
 
   function runFn(fnNode, env, onSink, onReturn) {
     if (!fnNode || !fnNode.body) return;
+    const prevStatics = activeStatics;
+    activeStatics = unshadowedStaticStrings(fnNode, staticStrings, bindPatternNames);
     const derived = new Map();
-    if (fnNode.body.type === 'BlockStatement') runStmts(fnNode.body.body, env, derived, onSink, onReturn);
-    else {
-      const t = evalExpr(fnNode.body, env, derived, onSink);
-      if (t && onReturn) onReturn(t);
-    }
+    try {
+      if (fnNode.body.type === 'BlockStatement') runStmts(fnNode.body.body, env, derived, onSink, onReturn);
+      else { const t = evalExpr(fnNode.body, env, derived, onSink); if (t && onReturn) onReturn(t); }
+    } finally { activeStatics = prevStatics; }
   }
 
   for (const [name, info] of fns) {

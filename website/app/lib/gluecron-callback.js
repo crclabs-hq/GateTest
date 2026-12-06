@@ -45,7 +45,7 @@
 const { computeGateVerdict, notCheckedSentence, partialSentence, fallbackSentence, inChangeBlockersOf, diffScopeOf, unreadChangedFilesOf } = require("./gate-verdict");
 const { classifyCallbackRetryable } = require("./callback-retryable");
 const { merjaxEnv } = require("./git-host-config");
-const { customerReason } = require("./not-checked-copy");
+const { customerReason } = require("./not-checked-copy"); const { customerDetails } = require("./customer-scan-payload");
 const { mintFindingIds, scanKeyOf } = require("../../../src/core/finding-label-id");
 const { jsonbSafeStringify } = require("../../../src/core/finding-text");
 
@@ -272,7 +272,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     summary = `${issuesWord}, none blocking${verdict.attributed ? " in this change" : ""} (${verdict.reason})`;
   } else {
     status = "passed";
-    summary = verdict.coverage
+    summary = verdict.coverage && !verdict.coverage.trimmed
       ? `${moduleCount} module${moduleCount === 1 ? "" : "s"}, 0 issues in the files read`
       : `${moduleCount} module${moduleCount === 1 ? "" : "s"} passed, 0 issues`;
   }
@@ -329,7 +329,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     ...(minted > 0 ? { findingIdsMinted: minted } : {}),
     pullRequestNumber: validPullRequestNumber(pullRequestNumber),
     retryable, // verdict-coverage.v3 (GT-F.250): additive boolean; all v2 fields unchanged
-    details: { ...result, verdictScope: "change", wholeRepo: wholeRepoOf(result) },
+    details: { ...customerDetails(result), verdictScope: "change", wholeRepo: wholeRepoOf(result) },
     durationMs,
   };
 }

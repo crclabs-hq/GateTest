@@ -83,35 +83,20 @@ const BaseModule = require('./base-module');
 const { splitLines } = require('../core/text-lines');
 const { analyzeSsrfAst } = require('../core/ast-ssrf');
 const { astSsrfChecks } = require('../core/ast-ssrf-checks');
-
+const { trackFixedOriginVar, hasFixedOriginPrefix, isHelperWrappedExpr, isHostPinRegexTest, matchInlineArrayAllowlist, allOrDisjunctsAllowed } = require('../core/ssrf-fp-guards');
 const SOURCE_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
-
-
-// Every deciding regex runs on the MASKED line (BaseModule._maskedLines:
-// string, regex and comment content blanked, offsets preserved). The raw
-// line is read only where the rule needs what is INSIDE the quotes — the
-// URL argument of the HTTP call, for the metadata-endpoint rule.
-// HTTP client call entrypoints. Matches the call and we extract the
-// first argument from the line / next few lines.
 const HTTP_CLIENT_RES = [
-  /\bfetch\s*\(/,
-  /\baxios\s*\(/,
-  /\baxios\.(?:get|post|put|patch|delete|head|options|request)\s*\(/,
-  /\bgot\s*\(/,
-  /\bgot\.(?:get|post|put|patch|delete|head)\s*\(/,
-  /\bhttp\.(?:get|request)\s*\(/,
-  /\bhttps\.(?:get|request)\s*\(/,
-  /\bneedle\s*\(/,
-  /\bneedle\.(?:get|post|put|delete|head)\s*\(/,
+  /(?:(?<![.?])\b|(?:globalThis|window|self)\.)fetch\s*\(/,
+  /(?<![.?])\baxios\s*\(/, /\baxios\.(?:get|post|put|patch|delete|head|options|request)\s*\(/,
+  /(?<![.?])\bgot\s*\(/, /\bgot\.(?:get|post|put|patch|delete|head)\s*\(/,
+  /\bhttp\.(?:get|request)\s*\(/, /\bhttps\.(?:get|request)\s*\(/,
+  /(?<![.?])\bneedle\s*\(/, /\bneedle\.(?:get|post|put|delete|head)\s*\(/,
   /\bsuperagent\.(?:get|post|put|delete|head)\s*\(/,
-  /\brequest\s*\(/,
-  /\brequest\.(?:get|post|put|delete|head)\s*\(/,
+  /(?<![.?])\brequest\s*\(/, /\brequest\.(?:get|post|put|delete|head)\s*\(/,
   /\bundici\.(?:request|fetch)\s*\(/,
-  /\bky\s*\(/,
-  /\bky\.(?:get|post|put|patch|delete|head)\s*\(/,
+  /(?<![.?])\bky\s*\(/, /\bky\.(?:get|post|put|patch|delete|head)\s*\(/,
 ];
 
-// Request-body / query / params / header taint sources.
 // Inline taint patterns that are OK to flag even without tracking.
 const INLINE_TAINT_RE = /\b(?:req|request|ctx|event)\.(?:body|query|params|headers)[.[][\w$'"[\]]+/;
 
@@ -369,7 +354,7 @@ class SSRFModule extends BaseModule {
     // (declaration, method, arrow, function expression); `if`/`for`/`while`/
     // `switch`/`catch` blocks and nested callbacks never wipe the taint.
     const stack = [{ fn: true, map: new Map(), startLine: 0 }];
-
+    const fixedOriginVars = new Set();
     const allEvents = scopeEvents(masked);
     let pendingAfter = [];
     for (let i = 0; i < lines.length; i += 1) {
@@ -377,6 +362,7 @@ class SSRFModule extends BaseModule {
       pendingAfter = [];
       const code = masked[i] || '';
       if (!code.trim()) continue;
+      trackFixedOriginVar(code, lines[i], fixedOriginVars);
 
       // Scope events for this line (from the one-pass scope walk): leading `}`
       // close first, everything through the last open before the line's code, trailing closes after it.
@@ -394,14 +380,14 @@ class SSRFModule extends BaseModule {
       // --- Track taint assignments ---
       // `const x = req.body.url;` / `let x = req.query.target;` / etc.
       const taintAssign = code.match(
-        /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;]*?\b(?:req|request|ctx|event)\.(?:body|query|params|headers|rawBody)\b/,
+        /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;]*?\b(?:req|request|ctx|event)\.(?:body|query|params|headers|rawBody)\b[^;]*)/,
       );
       const plainDecl = code.match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/);
       if (taintAssign) {
-        top().map.set(taintAssign[1], i);
-      } else if (plainDecl) {
-        top().map.set(plainDecl[1], null); // a same-named local shadows outer taint
-      }
+        const eqOff = lines[i].indexOf('=');
+        const rawRhs = eqOff >= 0 ? lines[i].slice(eqOff + 1) : '';
+        top().map.set(taintAssign[1], (hasFixedOriginPrefix(rawRhs, fixedOriginVars, taintAssign[2], (id) => this._lookupTaint(stack, id) !== null) || isHelperWrappedExpr(taintAssign[2])) ? null : i);
+      } else if (plainDecl) { top().map.set(plainDecl[1], null); }
       // Destructured: `const { url } = req.body;` → treat `url` as tainted
       const destruct = code.match(
         /\b(?:const|let|var)\s*\{\s*([^}]+)\}\s*=\s*[^;]*?\b(?:req|request|ctx|event)\.(?:body|query|params|headers)\b/,
@@ -446,7 +432,7 @@ class SSRFModule extends BaseModule {
       }
 
       // Direct inline taint: `fetch(req.body.url)` / `fetch(req.query.x)`
-      if (INLINE_TAINT_RE.test(argCode)) {
+      if (INLINE_TAINT_RE.test(argCode) && !hasFixedOriginPrefix(argText, fixedOriginVars, argCode, (id) => this._lookupTaint(stack, id) !== null) && !isHelperWrappedExpr(argCode)) {
         // Suppress if a validation call is in scope (same line or
         // preceding 5 lines referencing the argument).
         const inline = argCode.match(INLINE_TAINT_RE);
@@ -466,7 +452,7 @@ class SSRFModule extends BaseModule {
       // Tainted variable reference: the argument's first identifier (including
       // `new URL(taintedVar)` / `String(taintedVar)`) is in the taint map AND
       // no validator ran in between.
-      const firstIdent = argCode.match(/^[\s(]*(?:new\s+URL|String)\s*\(\s*([A-Za-z_$][\w$]*)\b/)
+      const firstIdent = argCode.match(/^[\s(]*(?:new\s+URL|(?:url|URL)\s*\.\s*(?:format|parse|resolve)|String|encodeURI|decodeURI|decodeURIComponent)\s*\(\s*([A-Za-z_$][\w$]*)\b/)
         || argCode.match(/^[\s(]*([A-Za-z_$][\w$]*)\b/);
       const taintLine = firstIdent ? this._lookupTaint(stack, firstIdent[1]) : null;
       if (taintLine != null) {
@@ -694,6 +680,9 @@ class SSRFModule extends BaseModule {
       const rawCore = rawPiece.slice(leadLen, rawPiece.length - trailLen);
       if (!core) continue;
       if (ctx.aliases.has(core)) { atoms.push({ allowed: !neg }); continue; }
+      if (isHostPinRegexTest(rawCore, core, ctx.mention)) { atoms.push({ allowed: !neg }); continue; }
+      const arrAllowed = matchInlineArrayAllowlist(core, matchClose, MAX_SPAN_LINES, ctx.mention, rawCore, ctx.schemes);
+      if (arrAllowed !== null) { if (arrAllowed) atoms.push({ allowed: !neg }); continue; }
       const call = core.match(/^(?:await\s+)?([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\(/);
       if (call) {
         const open = core.indexOf('(', call.index + call[1].length);
@@ -743,8 +732,8 @@ class SSRFModule extends BaseModule {
       if (exits && !cond.includes('&&') && atoms.some((a) => !a.allowed) && this._stopsSink(ctx, m.index) && !(throwOnly && this._throwCaught(ctx, m.index, sinkOff))) return true;
       // Sink in the ELSE of a not-allowed test: reached only when allowed.
       if (this._sinkInElse(W, end, sinkOff) && !cond.includes('&&') && atoms.some((a) => !a.allowed)) return true;
-      // Sink inside the block: reached only when the test says "allowed".
-      if (end >= sinkOff && !cond.includes('||') && atoms.some((a) => a.allowed)) return true;
+      // Sink inside the block: reached only when the test says "allowed" (or all `||` disjuncts do).
+      if (end >= sinkOff && ((!cond.includes('||') && atoms.some((a) => a.allowed)) || allOrDisjunctsAllowed(cond, atoms))) return true;
     }
     return false;
   }

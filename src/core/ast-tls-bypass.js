@@ -203,6 +203,53 @@ function isTlsServerConfig(ancestors, env) {
   return false;
 }
 
+const JS_INSECURE_OPT_OUT_RE = /(?:^|[^a-z])(?:insecure|skip[_-]?cert[_-]?verify|self[_-]?signed|ignore[_-]?(?:ssl|tls|cert)|no[_-]?(?:ssl[_-]?)?verify|skip[_-]?(?:ssl|tls|verify)|disable[_-]?(?:ssl|tls|verify|cert)|bypass[_-]?ssl|unverified)(?:$|[^a-z])/i;
+const JS_VERIFY_OPT_OUT_RE = /(?:^|[^a-z])(?:strict[_-]?ssl|reject[_-]?unauthorized|verify[_-]?(?:ssl|tls|cert|certs|hostname)|ssl[_-]?verify|validate[_-]?cert(?:ificate)?|check[_-]?hostname)(?:$|[^a-z])/i;
+const camelSplit = (s) => s.replace(/([a-z])([A-Z])/g, '$1_$2');
+
+function isOptOutWhen(node, expectTrue) {
+  if (!node || typeof node !== 'object') return false;
+  if (node.type === 'UnaryExpression' && node.operator === '!') return isOptOutWhen(node.argument, !expectTrue);
+  if (node.type === 'BinaryExpression' && /^(?:==|!=)=?$/.test(node.operator)) {
+    const isEq = node.operator[0] === '=';
+    const pair = (e, l) => l && l.type === 'Literal' && typeof l.value === 'boolean'
+      && isOptOutWhen(e, (isEq ? l.value : !l.value) ? expectTrue : !expectTrue);
+    return Boolean(pair(node.left, node.right) || pair(node.right, node.left));
+  }
+  if (node.type === 'LogicalExpression') {
+    if (node.operator === '&&') {
+      return expectTrue
+        ? isOptOutWhen(node.left, true) || isOptOutWhen(node.right, true)
+        : isOptOutWhen(node.left, false) && isOptOutWhen(node.right, false);
+    }
+    if (node.operator === '||') {
+      return expectTrue
+        ? isOptOutWhen(node.left, true) && isOptOutWhen(node.right, true)
+        : isOptOutWhen(node.left, false) || isOptOutWhen(node.right, false);
+    }
+    return false;
+  }
+  if (node.type === 'ChainExpression') return isOptOutWhen(node.expression, expectTrue);
+  let name = null;
+  if (node.type === 'Identifier') name = node.name;
+  else if (node.type === 'MemberExpression') {
+    if (!node.computed && node.property && node.property.type === 'Identifier') name = node.property.name;
+    else if (node.computed && node.property && node.property.type === 'Literal' && typeof node.property.value === 'string') name = node.property.value;
+  }
+  if (!name) return false;
+  const norm = camelSplit(name);
+  if (JS_INSECURE_OPT_OUT_RE.test(norm)) return expectTrue;
+  if (JS_VERIFY_OPT_OUT_RE.test(norm)) return !expectTrue;
+  return false;
+}
+
+function isInsideJsOptOutBranch(branches) {
+  for (let i = branches.length - 1; i >= 0; i -= 1) {
+    if (isOptOutWhen(branches[i].test, !branches[i].elseArm)) return true;
+  }
+  return false;
+}
+
 function isInsideTlsConnectCall(ancestors) {
   for (let i = ancestors.length - 1; i >= 0; i -= 1) {
     const anc = ancestors[i];
@@ -254,8 +301,25 @@ function analyzeJsTlsBypasses(code, filePath, options = {}) {
     findings.push({ id, line, message: RULE_MESSAGES[id] });
   }
 
-  function walk(node, env, ancestors) {
+  function walk(node, env, ancestors, branches) {
     if (!node || typeof node !== 'object') return;
+
+    if (node.type === 'IfStatement' || node.type === 'ConditionalExpression') {
+      ancestors.push(node);
+      if (node.test) walk(node.test, env, ancestors, branches);
+      if (node.consequent) {
+        branches.push({ test: node.test, elseArm: false });
+        walk(node.consequent, new Map(env), ancestors, branches);
+        branches.pop();
+      }
+      if (node.alternate) {
+        branches.push({ test: node.test, elseArm: true });
+        walk(node.alternate, new Map(env), ancestors, branches);
+        branches.pop();
+      }
+      ancestors.pop();
+      return;
+    }
 
     if (node.type === 'BlockStatement' || node.type === 'FunctionDeclaration'
       || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression'
@@ -263,9 +327,9 @@ function analyzeJsTlsBypasses(code, filePath, options = {}) {
       const childEnv = new Map(env);
       ancestors.push(node);
       if (Array.isArray(node.body)) {
-        for (const stmt of node.body) walk(stmt, childEnv, ancestors);
+        for (const stmt of node.body) walk(stmt, childEnv, ancestors, branches);
       } else if (node.body) {
-        walk(node.body, childEnv, ancestors);
+        walk(node.body, childEnv, ancestors, branches);
       }
       ancestors.pop();
       return;
@@ -273,14 +337,14 @@ function analyzeJsTlsBypasses(code, filePath, options = {}) {
 
     if (node.type === 'VariableDeclaration') {
       for (const decl of node.declarations || []) {
-        if (decl.init) walk(decl.init, env, ancestors);
+        if (decl.init) walk(decl.init, env, ancestors, branches);
         bindPattern(decl.id, evalConst(decl.init, env), env);
       }
       return;
     }
 
     if (node.type === 'AssignmentExpression' && node.operator === '=') {
-      walk(node.right, env, ancestors);
+      walk(node.right, env, ancestors, branches);
       if (node.left && node.left.type === 'Identifier') {
         bindPattern(node.left, evalConst(node.right, env), env);
       } else if (node.left && node.left.type === 'MemberExpression') {
@@ -291,7 +355,7 @@ function analyzeJsTlsBypasses(code, filePath, options = {}) {
           emit('js-env-bypass', node);
         } else if (propName && BOOL_PROP_RULES.has(propName)) {
           const rule = BOOL_PROP_RULES.get(propName);
-          if (rhsVal === rule.bad) emit(rule.id, node);
+          if (rhsVal === rule.bad && !isInsideJsOptOutBranch(branches)) emit(rule.id, node);
         }
       }
       return;
@@ -320,12 +384,13 @@ function analyzeJsTlsBypasses(code, filePath, options = {}) {
             if (fileInspectsHandshake && isInsideTlsConnectCall(ancestors)) return;
             if (isTlsServerConfig(ancestors, env)) return;
           }
+          if (isInsideJsOptOutBranch(branches)) return;
           emit(rule.id, node);
         }
       }
       if (node.value) {
         ancestors.push(node);
-        walk(node.value, env, ancestors);
+        walk(node.value, env, ancestors, branches);
         ancestors.pop();
       }
       return;
@@ -335,13 +400,13 @@ function analyzeJsTlsBypasses(code, filePath, options = {}) {
     for (const key of Object.keys(node)) {
       if (key === 'loc' || key === 'start' || key === 'end' || key === 'id' || key === 'params') continue;
       const val = node[key];
-      if (Array.isArray(val)) { for (const child of val) walk(child, env, ancestors); }
-      else if (val && typeof val === 'object' && val.type) walk(val, env, ancestors);
+      if (Array.isArray(val)) { for (const child of val) walk(child, env, ancestors, branches); }
+      else if (val && typeof val === 'object' && val.type) walk(val, env, ancestors, branches);
     }
     ancestors.pop();
   }
 
-  walk(program, new Map(), []);
+  walk(program, new Map(), [], []);
   return { ok: true, findings };
 }
 

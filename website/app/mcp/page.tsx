@@ -42,7 +42,7 @@ const FAQ = [
   },
   {
     q: "How do I get my API key?",
-    a: "Subscribe below. Your key (format: gtmcp_xxx) is emailed to you within seconds of checkout completing.",
+    a: "Subscribe in the hosted endpoint section above. Your key (format: gtmcp_xxx) is emailed to you within seconds of checkout completing.",
   },
   {
     q: "How do I add it to my MCP client?",
@@ -151,10 +151,7 @@ export default function McpPage() {
           Windsurf, any MCP agent.
         </>}
         actions={
-          <>
-            <McpCheckoutButton label={mcpButtonLabel()} />
-            <a href="#install" className="btn-secondary px-6 py-3 text-sm font-semibold rounded-xl">Install free locally</a>
-          </>
+          <a href="#install" className="btn-cta inline-flex items-center px-6 py-3 text-sm font-semibold rounded-xl">Install free locally</a>
         }
       >
         {/* Free install first — the local server is the product's front door */}
@@ -176,6 +173,9 @@ ${LOCAL_SERVER_CONFIG}`}
             Can&apos;t run npm — or want GateTest inside <span className="text-foreground font-semibold">your AI client on web and mobile</span>?
             The hosted endpoint runs the scans on our infrastructure and keeps your scan history.
           </p>
+          <div className="mt-4">
+            <McpCheckoutButton label={mcpButtonLabel()} />
+          </div>
           <PaidOnly>
             <div className="flex items-baseline gap-2 mt-4">
               <span className="font-display text-4xl font-bold text-accent">{tierPrice("mcp").replace("/mo", "")}</span>
@@ -190,7 +190,7 @@ ${LOCAL_SERVER_CONFIG}`}
       <Section
         id="install"
         title="Install anywhere — 30 seconds, any environment"
-        lede="No terminal? No npm? No problem. The hosted endpoint works from your AI client on web and mobile."
+        lede="The free local server runs in any MCP client on your machine. The hosted endpoint, for web and mobile clients, is a separate paid option: its availability is stated above."
       >
         <div className="grid md:grid-cols-2 gap-4">
           <div className="card p-5">
@@ -240,7 +240,7 @@ ${LOCAL_SERVER_CONFIG}`}
           and scan history need the key from the paid hosted endpoint.
         </>}
       >
-        <div className="overflow-x-auto">
+        <div className="hidden sm:block overflow-x-auto">
           <table className="v2-table">
             <thead>
               <tr>
@@ -257,7 +257,7 @@ ${LOCAL_SERVER_CONFIG}`}
                   <td className="text-center">
                     {tool.paid ? (
                       <span className={`inline-flex items-center gap-1 ${TAG} border border-accent/30 rounded-full px-2.5 py-0.5 text-xs font-semibold`}>
-                        <LockIcon /> $29/mo
+                        <LockIcon /> {tierPrice("mcp")}
                       </span>
                     ) : (
                       <span className={`inline-flex items-center gap-1 text-muted border border-border rounded-full px-2.5 py-0.5 text-xs font-semibold`}>
@@ -270,6 +270,25 @@ ${LOCAL_SERVER_CONFIG}`}
             </tbody>
           </table>
         </div>
+        {/* Under 640 px the three-column table is cut off with no scroll cue,
+            so phones get one stacked card per tool. */}
+        <ul className="sm:hidden flex flex-col gap-3 list-none p-0 m-0">
+          {ALL_TOOLS.map((tool, i) => (
+            <li key={i} className="card p-4">
+              <div className="flex items-center justify-between gap-3 mb-1">
+                <span className="v2-mono text-sm break-all">{tool.name}</span>
+                {tool.paid ? (
+                  <span className={`shrink-0 inline-flex items-center gap-1 ${TAG} border border-accent/30 rounded-full px-2.5 py-0.5 text-xs font-semibold`}>
+                    <LockIcon /> {tierPrice("mcp")}
+                  </span>
+                ) : (
+                  <span className="shrink-0 inline-flex items-center gap-1 text-muted border border-border rounded-full px-2.5 py-0.5 text-xs font-semibold">FREE</span>
+                )}
+              </div>
+              <p className="text-muted text-sm">{tool.desc}</p>
+            </li>
+          ))}
+        </ul>
       </Section>
 
       {/* Value props */}
@@ -310,10 +329,9 @@ ${LOCAL_SERVER_CONFIG}`}
           <h2 className="font-display text-3xl font-bold text-foreground mb-4">Ready?</h2>
           <p className="text-muted mb-8">
             Free on your machine: <span className="font-mono text-accent text-sm">npx -y @gatetest/mcp-server</span>.
-            Want it in your AI client on web/mobile? Subscribe and your key arrives in seconds.
+            The hosted endpoint for web and mobile clients is described above.
           </p>
-          <McpCheckoutButton label={mcpButtonLabel()} />
-          <p className="text-muted text-xs mt-3">Cancel anytime · API key emailed when checkout completes · Local server free forever</p>
+          <a href="#install" className="btn-cta inline-flex items-center px-6 py-3 text-sm font-semibold rounded-xl">Install free locally</a>
         </div>
       </Section>
     </main>

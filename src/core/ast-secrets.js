@@ -188,15 +188,43 @@ function evalStaticString(node, bindings, visited = new Set(), depth = 0) {
 const isRegExpConstructor = (node) => Boolean(node && (node.type === 'NewExpression' || node.type === 'CallExpression')
   && node.callee && node.callee.type === 'Identifier' && node.callee.name === 'RegExp');
 
-function walkAst(node, fn, parent = null) {
-  if (!node || typeof node !== 'object') return;
-  if (Array.isArray(node)) { for (const item of node) walkAst(item, fn, parent); return; }
-  if (typeof node.type !== 'string' || isRegExpConstructor(node)) return;
-  fn(node, parent);
-  for (const key of Object.keys(node)) {
-    if (key === 'loc' || key === 'range' || key === 'start' || key === 'end' || key === 'parent') continue;
-    const child = node[key];
-    if (child && typeof child === 'object') walkAst(child, fn, node);
+const MAX_AST_DEPTH = 128;
+const MAX_AST_NODES = 100000;
+
+function walkAst(root, fn) {
+  if (!root || typeof root !== 'object') return;
+  const visited = new WeakSet();
+  const stack = [{ node: root, parent: null, depth: 0 }];
+  let visitedNodes = 0;
+
+  while (stack.length > 0) {
+    const { node, parent, depth } = stack.pop();
+    if (!node || typeof node !== 'object') continue;
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i -= 1) {
+        const item = node[i];
+        if (item && typeof item === 'object') stack.push({ node: item, parent, depth });
+      }
+      continue;
+    }
+    if (typeof node.type !== 'string') continue;
+    if (visited.has(node)) continue;
+    visited.add(node);
+    if (depth > MAX_AST_DEPTH || visitedNodes >= MAX_AST_NODES) continue;
+    if (isRegExpConstructor(node)) continue; // never scan regex pattern assembly
+    visitedNodes += 1;
+
+    fn(node, parent);
+
+    const keys = Object.keys(node);
+    for (let i = keys.length - 1; i >= 0; i -= 1) {
+      const key = keys[i];
+      if (key === 'loc' || key === 'range' || key === 'start' || key === 'end' || key === 'parent') continue;
+      const child = node[key];
+      if (child && typeof child === 'object') {
+        stack.push({ node: child, parent: node, depth: depth + 1 });
+      }
+    }
   }
 }
 

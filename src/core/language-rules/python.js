@@ -14,10 +14,123 @@ const { pythonSqlIsBoundOrQuoted } = require('../python-sql-safety');
 const { pythonMultilineSqlFlow } = require('../multiline-sql-flow');
 const { constantSinkProof } = require('../python-const-sink');
 const { isConfigFileExec } = require('../python-config-file-exec');
+const { stripPythonStringsAndComments } = require('../source-strip');
 
 // The sink's first argument is a constant at that line (constant flow, src/core/const-flow-python.js).
 const constantArg = constantSinkProof({ allowGuard: false });
 const constantOrQuotedLiteralArg = constantSinkProof({ allowGuard: true });
+
+let _maskCache = { content: null, lines: null };
+function maskedLinesForContent(content) {
+  if (_maskCache.content !== content) {
+    _maskCache = { content, lines: stripPythonStringsAndComments(content).split('\n') };
+  }
+  return _maskCache.lines;
+}
+
+/** Extract text inside the call's parens (or first argument when `firstOnly`) from masked lines. */
+function callSliceMasked(maskedLines, i, col, firstOnly) {
+  let depth = 0, started = false, out = '';
+  for (let k = i; k < maskedLines.length && k < i + 10; k += 1) {
+    const ml = maskedLines[k] || '';
+    for (let c = k === i ? col : 0; c < ml.length; c += 1) {
+      const ch = ml[c];
+      if (!started) { if (ch === '(') { started = true; depth = 1; } continue; }
+      if ('([{'.includes(ch)) depth += 1;
+      else if (')]}'.includes(ch)) { depth -= 1; if (depth === 0) return out.trim(); }
+      else if (firstOnly && ch === ',' && depth === 1) return out.trim();
+      out += ch;
+    }
+    out += ' ';
+  }
+  return null;
+}
+
+/** Self-roundtrip deepcopy idiom: `pickle.loads(pickle.dumps(obj))` (and cPickle/_pickle). */
+function isPickleSelfRoundtrip(line, lines, i, m, content) {
+  if (!m || !/^pickle\.loads\s*\(/.test(m[0]) || typeof content !== 'string') return false;
+  const firstArg = callSliceMasked(maskedLinesForContent(content), i, m.index, true);
+  const head = firstArg && /^(?:c|_)?pickle\.dumps\s*\(/.exec(firstArg);
+  if (!head) return false;
+  let depth = 0;
+  for (let c = head[0].length - 1; c < firstArg.length; c += 1) {
+    if (firstArg[c] === '(') depth += 1;
+    else if (firstArg[c] === ')' && --depth === 0) return c === firstArg.length - 1;
+  }
+  return false;
+}
+
+function bindsShadowedBuiltin(trimmed, name) {
+  if (new RegExp(`^(?:async\\s+)?def\\s+${name}\\s*\\(`).test(trimmed)) return true;
+  const fromM = /^from\s+(\S+)\s+import\s+(.+)$/.exec(trimmed);
+  if (fromM && fromM[1] !== 'builtins' && fromM[1] !== '__builtin__') {
+    return fromM[2].replace(/[()]/g, '').split(',').some((it) => {
+      const t = it.trim();
+      const asM = /\bas\s+([A-Za-z_]\w*)$/.exec(t);
+      return asM ? asM[1] === name : t === name;
+    });
+  }
+  const impM = /^import\s+(.+)$/.exec(trimmed);
+  return Boolean(impM && impM[1].split(',').some((it) => new RegExp(`\\bas\\s+${name}\\b`).test(it)));
+}
+
+function advanceHeader(ml, frame) {
+  for (const ch of ml) {
+    if ('([{'.includes(ch)) frame.depth += 1;
+    else if (')]}'.includes(ch) && frame.depth > 0) frame.depth -= 1;
+    else if (ch === ':' && frame.depth === 0) { frame.headerDone = true; return; }
+  }
+}
+
+/**
+ * Proof that a bare `eval(...)`/`exec(...)` call is NOT Python's builtin: 0-arg call, or shadowed by an
+ * unconditional direct-body `def`/`import` in a local/enclosing `def` or at module level (never a `class` method).
+ */
+function isShadowedBuiltin(name) {
+  return (line, lines, i, m, content) => {
+    if (!m || typeof content !== 'string') return false;
+    const maskedLines = maskedLinesForContent(content);
+    if (callSliceMasked(maskedLines, i, m.index, false) === '') return true;
+    const stack = [{ kind: 'module', indent: -1, bodyIndent: 0, depth: 0, headerDone: true, shadowed: false }];
+    let inDef = false;
+    for (let k = 0; k < maskedLines.length; k += 1) {
+      const ml = maskedLines[k];
+      if (!ml.trim()) continue;
+      const top0 = stack[stack.length - 1];
+      if (!top0.headerDone) {
+        if (k === i && stack.some((f) => f.kind !== 'class' && f.shadowed)) return true;
+        advanceHeader(ml, top0);
+        continue;
+      }
+      const ind = indentOf(ml);
+      while (stack.length > 1 && stack[stack.length - 1].indent >= ind) stack.pop();
+      const top = stack[stack.length - 1];
+      if (top.kind === 'def' && top.bodyIndent === null && ind > top.indent) top.bodyIndent = ind;
+      if (k === i) {
+        if (stack.some((f) => f.kind !== 'class' && f.shadowed)) return true;
+        inDef = stack.some((f) => f.kind === 'def') || /^\s*(?:async\s+)?def\s+\w+\s*\([^)]*\)\s*:\s*\S/.test(ml);
+      }
+      if (bindsShadowedBuiltin(ml.trim(), name) && top.kind !== 'class' && ind === top.bodyIndent) top.shadowed = true;
+      const blk = /^\s*(?:async\s+)?(def|class)\s+\w+/.exec(ml);
+      if (blk) {
+        const frame = { kind: blk[1], indent: ind, bodyIndent: null, depth: 0, headerDone: false, shadowed: false };
+        advanceHeader(ml, frame);
+        stack.push(frame);
+      }
+    }
+    return inDef && stack[0].shadowed;
+  };
+}
+
+/** Plain non-f-string literal as the sole argument (`eval('gaussianBlur')`): no external input or globals/locals dict reaches it. */
+function isPlainStringLiteralArg(line, lines, i, m, content) {
+  if (!m || typeof content !== 'string') return false;
+  const allArgs = callSliceMasked(maskedLinesForContent(content), i, m.index, false);
+  return Boolean(allArgs && /^(?:[rRbBuU]{0,2})(?:"""[\s]*"""|'''[\s]*'''|"[\s]*"|'[\s]*')$/.test(allArgs));
+}
+
+const isShadowedEval = isShadowedBuiltin('eval');
+const isShadowedExec = isShadowedBuiltin('exec');
 
 /**
  * A string literal argument that is FORMATTED: a literal followed by `%`,
@@ -196,13 +309,13 @@ const PYTHON_SPEC = {
     // line they typed at an `input()` prompt (django questioner.py:168).
     // Each is a per-variable proof; eval of anything else still fires.
     { name: 'eval', pattern: /(?<![.\w])(?<!def\s)eval\s*\(/, severity: 'error',
-      exempt: (...args) => isPythonStartupFileExec(...args) || isInteractivePromptEval(...args) || constantOrQuotedLiteralArg(...args) || isConfigFileExec(...args),
+      exempt: (...args) => isShadowedEval(...args) || isPlainStringLiteralArg(...args) || isPythonStartupFileExec(...args) || isInteractivePromptEval(...args) || constantOrQuotedLiteralArg(...args) || isConfigFileExec(...args),
       message: 'eval() — arbitrary code execution risk',
       suggestion: 'Use ast.literal_eval for literals, or refactor to avoid eval entirely.' },
     // `(?<![.\w])` — `session.exec(select(...))` (SQLModel) is a method.
     // `exempt` — running the PYTHONSTARTUP file (django shell.py:89); see eval.
     { name: 'exec', pattern: /(?<![.\w])(?<!def\s)exec\s*\(/, severity: 'error',
-      exempt: (...args) => isPythonStartupFileExec(...args) || constantOrQuotedLiteralArg(...args) || isConfigFileExec(...args),
+      exempt: (...args) => isShadowedExec(...args) || isPythonStartupFileExec(...args) || constantOrQuotedLiteralArg(...args) || isConfigFileExec(...args),
       message: 'exec() — arbitrary code execution risk',
       suggestion: 'Refactor to call the target function directly. Exec is rarely needed.' },
     { name: 'bare-except', pattern: /^\s*except\s*:/, severity: 'warning',
@@ -235,7 +348,8 @@ const PYTHON_SPEC = {
       exempt: (line, lines, i, m, content, relPath, repo) => pythonSqlIsBoundOrQuoted(lines, i, repo),
       message: 'Likely SQL string concatenation — SQL injection risk',
       suggestion: 'Use parameterised queries: cursor.execute(sql, params).' },
-    { name: 'pickle-load', pattern: /\bpickle\.loads?\s*\(/, severity: 'warning', exempt: constantArg,
+    { name: 'pickle-load', pattern: /\bpickle\.loads?\s*\(/, severity: 'warning',
+      exempt: (...args) => constantArg(...args) || isPickleSelfRoundtrip(...args),
       message: 'pickle.load on untrusted input = RCE',
       suggestion: 'Use json, or validate the pickle source cryptographically.' },
     // PyYAML's full loader constructs arbitrary Python objects

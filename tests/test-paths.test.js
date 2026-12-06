@@ -112,3 +112,60 @@ describe('test-paths — Go test files, and the stem a test file is named for (G
     for (const v of [undefined, null, '', 0]) assert.strictEqual(testSubjectStem(v), '');
   });
 });
+
+describe('test-paths — Kotlin and Swift test classes, target dirs, and playgrounds', () => {
+  const MATCH = [
+    'src/main/kotlin/com/acme/OrderServiceTest.kt',
+    'FooTests.kt',
+    'Parser.spec.kt',
+    'Build.spec.kts',
+    'shared/src/commonTest/kotlin/FakeSyncer.kt',
+    'shared\\src\\commonTest\\kotlin\\FakeSyncer.kt',
+    'app/src/androidTest/kotlin/App.kt',
+    'app/src/jvmTest/kotlin/Jvm.kt',
+    'src/testFixtures/kotlin/Helper.kt',
+    'Sources/OrderServiceTest.swift',
+    'MyAppTests.swift',
+    'MyAppTests/Checks.swift',
+    'MyAppTests\\Checks.swift',
+    'AppUITests/Flow.swift',
+    'UITesting/Launch.swift',
+    'Demo.playground/Contents.swift',
+    'Demo.playground\\Contents.swift',
+  ];
+  const NO_MATCH = [
+    'src/main/kotlin/Contest.kt',
+    'src/main/kotlin/Latest.kt',
+    'src/main/kotlin/Inspect.kt',
+    'src/main/kotlin/androidx/compose/animation/core/AnimationSpec.kt',
+    'src/main/kotlin/com/acme/TypeSpec.kt',
+    'src/main/kotlin/com/acme/FileSpec.kt',
+    'BuildSpec.kts',
+    'src/main/kotlin/OrderServiceTest.kt.bak',
+    'a/FooTest.kt/b.kt',
+    'src/contest/Main.kt',
+    'src/testing/Main.kt',
+    'src/testutils/Main.kt',
+    'src/pages/testResults/Report.tsx',
+    'src/testAccount/billing.ts',
+    'src/testUtils/Helper.java',
+    'src/features/ABTest/ExperimentService.ts',
+    'src/api/speedTest/server.go',
+    'src/routes/labTests/results.ts',
+    'src/modules/bloodTest/patient.py',
+    'Sources/Contest.swift',
+    'Sources/Latest.swift',
+    'Sources/MyAppTests.swift.bak',
+    'a/MyAppTests.swift/b.swift',
+    'Sources/UITestingHelper/App.swift',
+    'playground/App.swift',
+    '.playground/app.js',
+    'Sources/Demo.playground.swift',
+  ];
+  it('matches Kotlin/Swift test classes, KMP/XCTest target dirs, and .playground bundles', () => {
+    for (const p of MATCH) assert.strictEqual(isTestPath(p), true, p);
+  });
+  it('NEGATIVE CONTROL: rejects production Spec classes, domain *Test/test* dirs, and bare .playground/', () => {
+    for (const p of NO_MATCH) assert.strictEqual(isTestPath(p), false, p);
+  });
+});
