@@ -159,7 +159,8 @@ describe('GT-F.329 Control 5: BYOK precedence, whitespace rejection, and ADR-030
     const findings = [makeBlocking({ findingId: 'gw-1', file: 'src/a.js', line: 1 }), makeBlocking({ findingId: 'gw-2', file: 'src/b.js', line: 2 })];
     const first = await refereeBlockingFindings(findings, { byokKey: 'byok-gw-key', gateway, cache, maxCalls: 1 });
     assert.deepEqual([prompts.length, prompts[0].keyKind, prompts[0].purpose], [1, 'byok', 'ai-referee']);
-    assert.ok(prompts[0].prompt.includes('untrusted(code):'));
+    assert.match(prompts[0].prompt, /<untrusted_code_[0-9a-f]+>/);
+    assert.ok(prompts[0].prompt.includes('# SECURITY: Untrusted Input Handling'));
     assert.deepEqual([first.findings[0].refereeStatus, first.findings[0].blocking], ['demoted', false]);
     assert.ok(!first.findings[0].refereeReason.includes('<script>') && first.findings[0].refereeReason.includes('&lt;script&gt;'));
     assert.deepEqual([first.findings[1].refereeStatus, first.findings[1].reason, first.findings[1].blocking], ['not_refereed', 'referee_call_cap_reached', true]);
