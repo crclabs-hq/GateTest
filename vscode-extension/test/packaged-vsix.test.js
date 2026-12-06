@@ -26,6 +26,12 @@ const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 const { Worker } = require('worker_threads');
+const {
+  auditRepoIdeExtension,
+  auditIdeExtensionManifest,
+  hasPngMagic,
+  parsePngDimensions,
+} = require('../../src/core/ide-extension-packaging');
 
 const EXT_DIR = path.resolve(__dirname, '..');
 const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'package.json'), 'utf8'));
@@ -127,6 +133,41 @@ function fixtureProject() {
   return dir;
 }
 
+// ─── GT-F.62 source-tree packaging & icon audit (always runs, offline) ───────
+
+describe('GT-F.62 extension packaging & icon audit (source tree)', () => {
+  it('verifies manifest, Open VSX compatibility, proprietary license, README, and images/icon.png via auditRepoIdeExtension', () => {
+    const audit = auditRepoIdeExtension(EXT_DIR);
+    assert.strictEqual(manifest.icon, 'images/icon.png', 'package.json icon points at images/icon.png');
+    assert.strictEqual(audit.checkedAssets.icon.status, 'PASSED');
+    assert.strictEqual(audit.checkedAssets.icon.validPng, true);
+    assert.ok(audit.checkedAssets.icon.width >= 128 && audit.checkedAssets.icon.height >= 128, 'icon must be at least 128x128 PNG');
+    assert.strictEqual(audit.checkedAssets.icon.width, audit.checkedAssets.icon.height, 'icon PNG must be square');
+    assert.strictEqual(audit.checkedAssets.readme.status, 'PASSED');
+    assert.strictEqual(audit.checkedAssets.license.status, 'PASSED');
+
+    const iconBytes = fs.readFileSync(path.join(EXT_DIR, 'images', 'icon.png'));
+    assert.strictEqual(hasPngMagic(iconBytes), true, 'images/icon.png has valid PNG magic bytes');
+    const dims = parsePngDimensions(iconBytes);
+    assert.ok(dims && dims.width === audit.checkedAssets.icon.width && dims.height === audit.checkedAssets.icon.height);
+
+    const ignoreLines = fs.readFileSync(path.join(EXT_DIR, '.vscodeignore'), 'utf8')
+      .split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+    assert.ok(!ignoreLines.some((l) => l === 'images/**' || l === 'images/icon.png'), '.vscodeignore must not exclude images/icon.png');
+
+    const nonMainViolations = audit.violations.filter((v) => v.code !== 'main-entrypoint-missing');
+    assert.deepStrictEqual(nonMainViolations, [], 'zero manifest, icon, license, README, or Open VSX violations');
+
+    if (fs.existsSync(path.join(EXT_DIR, 'out', 'extension.js'))) {
+      assert.strictEqual(audit.status, 'PASSED');
+      assert.deepStrictEqual(audit.targets, { vscode: 'PASSED', cursor: 'PASSED', windsurf: 'PASSED' });
+    } else {
+      assert.strictEqual(audit.status, 'BLOCKED');
+      assert.deepStrictEqual(audit.violations.map((v) => v.code), ['main-entrypoint-missing']);
+    }
+  });
+});
+
 // ─── the suite ───────────────────────────────────────────────────────────────
 
 // Skipped per test (not per suite) so the runner's counters say "skipped 4",
@@ -148,7 +189,7 @@ describe('the packaged .vsix', () => {
   });
 
   it('ships the manifest, the LICENSE, the compiled host and the engine bridge + worker', { skip }, () => {
-    for (const f of ['package.json', 'LICENSE.txt', 'out/extension.js', 'engine/engine-bridge.js', 'engine/engine-worker.js', 'engine/usage-meter.js']) {
+    for (const f of ['package.json', 'LICENSE.txt', 'images/icon.png', 'out/extension.js', 'engine/engine-bridge.js', 'engine/engine-worker.js', 'engine/usage-meter.js']) {
       assert.ok(names.includes(`extension/${f}`), `extension/${f} is in the package`);
     }
     assert.ok(names.includes('extension.vsixmanifest'), 'vsixmanifest present');
@@ -158,6 +199,19 @@ describe('the packaged .vsix', () => {
     assert.strictEqual(packaged.version, manifest.version);
     assert.strictEqual(packaged.license, 'SEE LICENSE IN LICENSE');
     assert.match(fs.readFileSync(ext('LICENSE.txt'), 'utf8'), /^Proprietary License/, 'LICENSE text matches package.json "license"');
+    const resolvePackagedAsset = (rel) => {
+      const direct = ext(rel);
+      if (fs.existsSync(direct)) return direct;
+      return rel === 'LICENSE' && fs.existsSync(ext('LICENSE.txt')) ? ext('LICENSE.txt') : null;
+    };
+    const packagedAudit = auditIdeExtensionManifest(packaged, {
+      fileExists: (rel) => Boolean(resolvePackagedAsset(rel)),
+      readFileBytes: (rel) => { const p = resolvePackagedAsset(rel); return p ? fs.readFileSync(p) : null; },
+    });
+    assert.strictEqual(packagedAudit.status, 'PASSED', `packaged .vsix failed GT-F.62 audit: ${JSON.stringify(packagedAudit.violations)}`);
+    assert.deepStrictEqual(packagedAudit.targets, { vscode: 'PASSED', cursor: 'PASSED', windsurf: 'PASSED' });
+    assert.strictEqual(packagedAudit.checkedAssets.icon.validPng, true);
+    assert.ok(packagedAudit.checkedAssets.icon.width >= 128 && packagedAudit.checkedAssets.icon.height >= 128);
     const repoLicense = path.join(EXT_DIR, '..', 'LICENSE');
     if (fs.existsSync(repoLicense)) {
       const norm = (s) => s.replace(/\r\n/g, '\n');
