@@ -6,6 +6,7 @@
  * regex metacharacter escaping.
  */
 
+const { failureDetails } = require('./diagnostic');
 const { safeReadTextFile, recordFileNotChecked } = require('./module-file-guard');
 
 const MAX_AGGREGATE_TEXT_BYTES = 16 * 1024 * 1024;
@@ -17,6 +18,17 @@ function recordSecurityNotChecked(mod, result, rel, detail) {
   if (mod && mod._notCheckedFiles) {
     if (mod._notCheckedFiles.has(key)) return;
     mod._notCheckedFiles.add(key);
+  }
+  if (detail && !(detail instanceof Error) && detail.reason === 'memory-cap') {
+    const name = `security:not-checked:${key}`;
+    if (Array.isArray(result.checks) && result.checks.some((c) => c.name === name)) return;
+    result.addCheck(name, false, failureDetails(`${key} not checked: aggregate scan memory limit exceeded.`, detail.error || null, {
+      severity: 'info',
+      notChecked: true,
+      file: key,
+      reason: 'memory-cap',
+    }));
+    return;
   }
   recordFileNotChecked(result, 'security', key, detail);
 }
