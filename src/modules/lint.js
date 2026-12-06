@@ -10,6 +10,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { resolveMemoryRoot, artifactsDisabled } = require('../core/report-paths');
 const { stabilizeToolOutput } = require('../core/volatile-text');
+const { resolveOfflineEslintBinary, buildOfflineEslintInvocation } = require('../core/cli-eslint-offline');
 
 class LintModule extends BaseModule {
   constructor() {
@@ -18,6 +19,7 @@ class LintModule extends BaseModule {
 
   async run(result, config) {
     const projectRoot = config.projectRoot;
+    this._eslintOptions = config && config.eslintOptions && typeof config.eslintOptions === 'object' ? config.eslintOptions : {};
 
     // ESLint flat config (v8+) uses eslint.config.{mjs,js,cjs,ts}.
     // Also search immediate subdirectories (monorepo pattern like website/).
@@ -112,41 +114,16 @@ class LintModule extends BaseModule {
     }
   }
 
-  // Resolve the locally-installed eslint binary directly, skipping npx's
-  // package-resolution overhead (measurable on every single invocation,
-  // worse on Windows). Falls back to `npx eslint` for repos where eslint
-  // isn't hoisted to this project's own node_modules/.bin.
-  _resolveEslintBin(projectRoot) {
-    const candidates = [
-      path.join(projectRoot, 'node_modules', '.bin', process.platform === 'win32' ? 'eslint.cmd' : 'eslint'),
-      path.join(projectRoot, '..', 'node_modules', '.bin', process.platform === 'win32' ? 'eslint.cmd' : 'eslint'),
-    ];
-    // An argv (see _execFile), never a shell string: the path is built from
-    // the scanned repo's directory names. The Windows `.cmd` shim runs through
-    // cmd.exe (Node refuses to spawn it directly), so there the path is quoted
-    // and `shell` is set; a Windows path cannot hold a double quote.
-    const win = process.platform === 'win32';
-    for (const bin of candidates) {
-      if (fs.existsSync(bin)) return { file: win ? `"${bin}"` : bin, shell: win };
-    }
-    // The repo has no ESLint of its own: use the one GateTest ships (a
-    // dependency), run by node, before reaching for `npx`, which needs a warm
-    // cache or the network and otherwise leaves the repo unlinted.
-    const own = this._bundledEslintBin();
-    if (own) return { file: process.execPath, prefix: [own], shell: false };
-    return { file: win ? 'npx.cmd' : 'npx', prefix: ['eslint'], shell: win };
-  }
-
-  _bundledEslintBin() {
-    try {
-      const pkgPath = require.resolve('eslint/package.json');
-      const bin = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')).bin;
-      const rel = typeof bin === 'string' ? bin : bin && bin.eslint;
-      const abs = rel ? path.join(path.dirname(pkgPath), rel) : null;
-      return abs && fs.existsSync(abs) ? abs : null;
-    } catch {
-      return null;
-    }
+  // GT-F.309 (KI 252): offline ESLint resolution only (target repo -> parent
+  // monorepo -> CLI bundled -> override). Never falls back to `npx`.
+  _resolveEslintBin(projectRoot, opts = {}) {
+    const merged = { ...(this._eslintOptions || {}), ...opts };
+    const local = resolveOfflineEslintBinary({ targetDir: projectRoot, allowBundledFallback: false, platform: merged.platform });
+    const hit = local.ok ? local : resolveOfflineEslintBinary({ ...merged, targetDir: path.dirname(projectRoot) });
+    if (!hit.ok) return null;
+    const win = (merged.platform || process.platform) === 'win32';
+    if (hit.isJsEntrypoint) return { file: process.execPath, prefix: [hit.binaryPath], shell: false, source: hit.source, binaryPath: hit.binaryPath };
+    return { file: win ? `"${hit.binaryPath}"` : hit.binaryPath, shell: win, source: hit.source, binaryPath: hit.binaryPath };
   }
 
   /**
@@ -212,38 +189,58 @@ class LintModule extends BaseModule {
     return i < 0 ? args : [...args.slice(0, i), ...args.slice(i + 2)];
   }
 
-  _runEslint(projectRoot, result) {
-    // Run without --max-warnings so the gate only blocks on actual errors.
-    // Warnings still surface in the report (with their own severity)
-    // but don't fail the gate — that's what the severity system is for.
-    //
-    // --cache makes repeat scans (the common case: local dev loop, CI on
-    // an unchanged tree) dramatically faster — ESLint skips unchanged
-    // files entirely. First run on a cold cache pays full price; every
-    // scan after that doesn't. Cache lives under the artifact root
-    // (`<project>/.gatetest/` by default, the --report-dir otherwise) and is
-    // not used at all under --no-artifacts — until 2026-10-15 it was written
-    // into the checkout under both flags (move 17 audit).
-    const eslintBin = this._resolveEslintBin(projectRoot);
-    // Every value is its own argv element (the cache path follows the report
-    // dir; each ignored directory name comes from the scanned repo). Under the
-    // Windows cmd.exe shim an element is quoted.
-    const q = (s) => (eslintBin.shell ? `"${s}"` : s);
-    const cacheFlags = this._eslintCacheFlags(projectRoot, q);
-    // GT-14a (#771): exclude gitignored / build-output directories so ESLint
-    // never counts errors it can find only because a bundler wrote them —
-    // the same scope `_collectFiles` already honours (issue #767 / #776).
-    const ignoreFlags = this._ignoredDirPatterns(projectRoot)
-      .flatMap((rel) => ['--ignore-pattern', q(`${rel}/**`)]);
-    const argv = [...(eslintBin.prefix || []), '.', '--format', 'json', ...cacheFlags, ...ignoreFlags];
-    const execOpts = { cwd: projectRoot, timeout: 180000, shell: eslintBin.shell };
-    let ran = this._execFile(eslintBin.file, argv, execOpts);
+  _runEslint(projectRoot, result, opts = {}) {
+    const eslintBin = this._resolveEslintBin(projectRoot, opts);
+    if (!eslintBin) {
+      result.addCheck('lint:eslint', false, {
+        severity: 'info',
+        notChecked: true,
+        message: 'ESLint not checked: no offline eslint binary available (eslint_unavailable_offline)',
+        suggestion: 'Install eslint in the project (npm install) or run with a GateTest build that bundles eslint.',
+      });
+      return;
+    }
+    const ignoredDirs = this._ignoredDirPatterns(projectRoot);
+    let command = eslintBin.file;
+    let argv;
+    let execOpts = { cwd: projectRoot, timeout: 180000, shell: eslintBin.shell };
+    if (eslintBin.binaryPath) {
+      const cacheLocation = artifactsDisabled() ? undefined : path.join(resolveMemoryRoot(projectRoot), '.eslintcache');
+      if (cacheLocation) {
+        try { fs.mkdirSync(path.dirname(cacheLocation), { recursive: true }); } catch (err) { void err; }
+      }
+      const hasConfigFile = this._hasConfig(projectRoot, ['eslint.config.mjs', 'eslint.config.js', 'eslint.config.cjs', 'eslint.config.ts', '.eslintrc', '.eslintrc.js', '.eslintrc.json', '.eslintrc.yml', '.eslintrc.yaml', '.eslintrc.cjs']);
+      const pkgJsonConfig = !hasConfigFile && this._hasPackageJsonField(projectRoot, 'eslintConfig');
+      let realBinDir = path.dirname(eslintBin.binaryPath);
+      try { realBinDir = path.dirname(fs.realpathSync(eslintBin.binaryPath)); } catch (err) { void err; }
+      const inv = buildOfflineEslintInvocation(projectRoot, ['.'], {
+        ...(this._eslintOptions || {}),
+        ...opts,
+        allowBundledFallback: eslintBin.source === 'cli_bundled',
+        overridePath: eslintBin.binaryPath,
+        allowedRoots: [projectRoot, path.dirname(projectRoot), realBinDir],
+        ignorePatterns: ignoredDirs.map((rel) => `${rel}/**`),
+        ...(cacheLocation ? { cacheLocation } : {}),
+        ...(pkgJsonConfig ? { configMode: 'legacy' } : {}),
+      });
+      if (!inv.ok) {
+        result.addCheck('lint:eslint', false, { severity: 'info', notChecked: true, message: `ESLint not checked: ${inv.reason}` });
+        return;
+      }
+      command = inv.command;
+      argv = pkgJsonConfig ? inv.args.filter((a) => a !== '--no-eslintrc') : inv.args;
+      execOpts = { cwd: inv.cwd, timeout: 180000, shell: inv.shell, env: inv.env };
+    } else {
+      const q = (s) => (eslintBin.shell ? `"${s}"` : s);
+      const cacheFlags = this._eslintCacheFlags(projectRoot, q);
+      const ignoreFlags = ignoredDirs.flatMap((rel) => ['--ignore-pattern', q(`${rel}/**`)]);
+      argv = [...(eslintBin.prefix || []), '.', '--format', 'json', ...cacheFlags, ...ignoreFlags];
+    }
+    let ran = this._execFile(command, argv, execOpts);
     // ESLint < 7.21 rejects --cache-strategy ("Invalid option"): retry once without it; the retry's result is still reported below, never swallowed.
-    // A project's own ESLint older than 7.21 refuses --cache-strategy with
-    // "Invalid option" and no JSON: that is our flag, not a crash in their code.
     if (ran.exitCode !== 0 && !ran.timedOut && argv.includes('--cache-strategy')
       && /cache-strategy/.test(`${ran.stderr || ''}${ran.stdout || ''}`)) {
-      ran = this._execFile(eslintBin.file, this._withoutCacheStrategy(argv), execOpts);
+      ran = this._execFile(command, this._withoutCacheStrategy(argv), execOpts);
     }
     const { exitCode, stdout, stderr, timedOut } = ran;
 
@@ -384,7 +381,9 @@ class LintModule extends BaseModule {
   }
 
   _eslintAutoFix(projectRoot) {
-    const fix = this._exec('npx eslint . --fix 2>/dev/null', { cwd: projectRoot, timeout: 120000 });
+    const eslintBin = this._resolveEslintBin(projectRoot);
+    if (!eslintBin) return { fixed: false, description: 'ESLint auto-fix skipped: no offline eslint binary available', filesChanged: [] };
+    const fix = this._execFile(eslintBin.file, [...(eslintBin.prefix || []), '.', '--fix'], { cwd: projectRoot, timeout: 120000, shell: eslintBin.shell });
     return {
       fixed: fix.exitCode === 0,
       description: fix.exitCode === 0
