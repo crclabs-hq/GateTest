@@ -655,20 +655,21 @@ function runSlotClaim(sql, concurrency, ownerCap = ownerCapFor(concurrency)) {
     ), busy AS (
       SELECT host, lower(split_part(repository, '/', 1)) AS owner, COUNT(*)::int AS n
       FROM scan_queue WHERE status = 'running' GROUP BY 1, 2
-    ), owner_recency AS (
-      SELECT host, lower(split_part(repository, '/', 1)) AS owner, MAX(started_at) AS last_started_at
-      FROM scan_queue WHERE started_at IS NOT NULL GROUP BY 1, 2
     ), pr_rows AS MATERIALIZED (
       SELECT (lower(p.repository) || '|' || p.sha || '|' || COALESCE(p.ref, '') || '|' || COALESCE(p.triggered_by, '') || '|' || (COALESCE(p.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(cfg.cover_ignored)))::text) AS k
       FROM scan_queue p, cfg
       WHERE p.host = 'github' AND p.status IN ('queued', 'running') AND p.pull_request_number IS NOT NULL
         AND p.attempts < cfg.max_attempts AND p.metadata->>'supersedable' = 'true'
-    ), recent AS (
-      SELECT COALESCE(q.metadata->>'reason' IN (cfg.first_reason, cfg.second_reason), false) AS prio
+    ), recent AS MATERIALIZED (
+      SELECT q.host, lower(split_part(q.repository, '/', 1)) AS owner, q.started_at,
+             COALESCE(q.metadata->>'reason' IN (cfg.first_reason, cfg.second_reason), false) AS prio
       FROM scan_queue q, cfg
       WHERE q.started_at IS NOT NULL
       ORDER BY q.started_at DESC
       LIMIT ${FAIRNESS_EVERY - 1}::int
+    ), owner_recency AS (
+      SELECT host, owner, MAX(started_at) AS last_started_at
+      FROM recent GROUP BY 1, 2
     ), fair AS (
       SELECT (COUNT(*) = ${FAIRNESS_EVERY - 1}::int AND COALESCE(bool_and(prio), false)) AS turn FROM recent
     ), cand AS (

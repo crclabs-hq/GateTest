@@ -52,7 +52,7 @@ function resolveComputeMetrics(event, accountKey) {
   }
   if (durationMs !== null && assignedSize !== null) {
     const built = buildComputeUsageEvent({
-      scanId: typeof event.scanId === 'string' && event.scanId.trim() ? event.scanId.trim() : 'usage-event',
+      scanId: typeof event.scanId === 'string' && event.scanId.trim() ? event.scanId.trim().slice(0, 80) : 'usage-event',
       tenantId: accountKey || 'unattributed',
       tier: assignedSize,
       durationMs,

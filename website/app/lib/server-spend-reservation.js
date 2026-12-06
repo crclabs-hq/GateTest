@@ -5,11 +5,11 @@
  *
  * Closes the check-then-spend concurrency race in `server-spend-guard.js`:
  *   - PostgreSQL (`sql.transaction`): `pg_advisory_xact_lock` per UTC day,
- *     purges TTL-expired reservations, and conditionally inserts a
- *     `suite = 'reserve:<route>'` row in `usage_events` only when
- *     `spent + reserved + estimate <= ceiling`.
+ *     purges only rows whose per-reservation expiry has passed, sums the full
+ *     UTC day `[dayStart, nextDayStart)` so staggered-timestamp calls never
+ *     miss concurrent commits, and conditionally inserts a `reserve:<route>` row.
  *   - Fallback clients (no `.transaction`): per-client serialized async queue
- *     over an in-memory active map with identical TTL and fail-closed checks.
+ *     over an in-memory active map with identical per-row TTL and full-day checks.
  */
 
 const crypto = require('node:crypto');
@@ -17,15 +17,23 @@ const { DEFAULT_RESERVATION_TTL_MS } = require('../../../src/core/ai-spend-reser
 const { usdFor } = require('../../../src/core/budget-tracker');
 
 const RESERVE_SUITE_PREFIX = 'reserve:';
+const EXPIRY_TAG_PREFIX = 'exp:';
+const DAY_MS = 86400_000;
+const MAX_CLOSED_IDS = 2048;
 const memoryStates = new WeakMap();
 
 function getMemoryState(sqlClient) {
   let state = memoryStates.get(sqlClient);
   if (!state) {
-    state = { tail: Promise.resolve(), active: new Map() };
+    state = { tail: Promise.resolve(), active: new Map(), closed: new Map() };
     memoryStates.set(sqlClient, state);
   }
   return state;
+}
+
+function rememberClosed(state, id, status) {
+  state.closed.set(id, status);
+  if (state.closed.size > MAX_CLOSED_IDS) state.closed.delete(state.closed.keys().next().value);
 }
 
 function serialize(sqlClient, fn) {
@@ -92,26 +100,29 @@ function createSpendReservationHelpers(deps) {
     const results = await dbSql.transaction((tx) => [
       tx`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`,
       tx`DELETE FROM usage_events WHERE account_key = ${SERVER_ACCOUNT_KEY}
-          AND suite LIKE 'reserve:%' AND occurred_at < ${p.cutoffIso}::timestamptz`,
+          AND suite LIKE 'reserve:%'
+          AND ((tier LIKE 'exp:%' AND substring(tier FROM 5)::bigint <= ${p.nowMs}::bigint)
+            OR (COALESCE(tier, '') NOT LIKE 'exp:%' AND occurred_at < ${p.defaultCutoffIso}::timestamptz))`,
       tx`WITH existing AS (
-          SELECT id, usd_estimated FROM usage_events
+          SELECT id, usd_estimated, suite FROM usage_events
           WHERE account_key = ${SERVER_ACCOUNT_KEY} AND source_event_id = ${p.reservationId} LIMIT 1
         ), current_spend AS (
           SELECT COALESCE(SUM(usd_estimated), 0)::double precision AS spent_usd FROM usage_events
           WHERE account_key = ${SERVER_ACCOUNT_KEY}
-            AND occurred_at >= ${p.dayStartIso}::timestamptz AND occurred_at <= ${p.nowIso}::timestamptz
+            AND occurred_at >= ${p.dayStartIso}::timestamptz AND occurred_at < ${p.nextDayStartIso}::timestamptz
         ), inserted AS (
           INSERT INTO usage_events (occurred_at, account_key, surface, suite, ai_calls, tokens_in, tokens_out,
-             usd_estimated, key_owner, model_tier, scan_id, source_event_id)
+             usd_estimated, key_owner, model_tier, scan_id, tier, source_event_id)
           SELECT ${p.nowIso}::timestamptz, ${SERVER_ACCOUNT_KEY}, ${SERVER_SURFACE}, ${p.reserveSuite},
-            0, 0, 0, ${p.estimatedUsd}, 'gatetest', ${p.modelTier}, ${p.routeTag}, ${p.reservationId}
+            0, 0, 0, ${p.estimatedUsd}, 'gatetest', ${p.modelTier}, ${p.routeTag}, ${p.expiresTag}, ${p.reservationId}
           FROM current_spend
           WHERE NOT EXISTS (SELECT 1 FROM existing)
             AND ROUND(current_spend.spent_usd * 1000000)::bigint + ${p.estimatedMicros}::bigint <= ${p.ceilingMicros}::bigint
           ON CONFLICT DO NOTHING RETURNING id
         )
         SELECT (SELECT spent_usd FROM current_spend) AS spent_usd, (SELECT id FROM inserted LIMIT 1) AS inserted_id,
-          (SELECT id FROM existing LIMIT 1) AS existing_id, (SELECT usd_estimated FROM existing LIMIT 1) AS existing_usd`,
+          (SELECT id FROM existing LIMIT 1) AS existing_id, (SELECT usd_estimated FROM existing LIMIT 1) AS existing_usd,
+          (SELECT suite FROM existing LIMIT 1) AS existing_suite`,
     ]);
     const row = Array.isArray(results[2]) ? results[2][0] : null;
     const prior = toMicros(row ? row.spent_usd : 0);
@@ -123,6 +134,8 @@ function createSpendReservationHelpers(deps) {
       };
     }
     if (row && row.existing_id != null) {
+      const isActive = typeof row.existing_suite === 'string' && row.existing_suite.startsWith(RESERVE_SUITE_PREFIX);
+      if (!isActive) return unreserved(false, 'reservation-already-settled', p.ceilingMicros, prior, { mode: 'postgres' });
       if (toMicros(row.existing_usd) !== p.estimatedMicros) return unreserved(false, 'request-id-conflict', p.ceilingMicros, prior, { mode: 'postgres' });
       return {
         allowed: true, reserved: true, idempotent: true, mode: 'postgres', reservationId: p.reservationId,
@@ -138,6 +151,10 @@ function createSpendReservationHelpers(deps) {
     return serialize(dbSql, async () => {
       const state = getMemoryState(dbSql);
       purgeExpiredMemory(state, p.nowMs);
+      const closedStatus = state.closed.get(p.reservationId);
+      if (closedStatus === 'settled') {
+        return unreserved(false, 'reservation-already-settled', p.ceilingMicros, activeMemoryMicrosForDay(state, dayKey), { mode: 'memory' });
+      }
       const existing = state.active.get(p.reservationId);
       if (existing) {
         const activeMicros = activeMemoryMicrosForDay(state, dayKey);
@@ -148,7 +165,8 @@ function createSpendReservationHelpers(deps) {
           expiresAt: new Date(existing.expiresAtMs).toISOString(), reason: 'ok',
         };
       }
-      const summary = await summarizeUsage(dbSql, SERVER_ACCOUNT_KEY, { from: p.dayStart, to: p.now });
+      const dayEnd = new Date(p.nextDayStart.getTime() - 1);
+      const summary = await summarizeUsage(dbSql, SERVER_ACCOUNT_KEY, { from: p.dayStart, to: dayEnd });
       const totalBefore = toMicros(summary.totals.usdEstimated) + activeMemoryMicrosForDay(state, dayKey);
       if (totalBefore + p.estimatedMicros > p.ceilingMicros) {
         return unreserved(false, 'daily-budget-reached', p.ceilingMicros, totalBefore, { mode: 'memory' });
@@ -180,12 +198,16 @@ function createSpendReservationHelpers(deps) {
     const now = opts.now instanceof Date && !Number.isNaN(opts.now.getTime()) ? opts.now : new Date();
     const nowMs = now.getTime();
     const dayStart = startOfUtcDay(now);
+    const nextDayStart = new Date(dayStart.getTime() + DAY_MS);
     const params = {
       reservationId: makeReservationId(opts.requestId), route: opts.route, model: opts.model,
       reserveSuite: formatReserveSuite(opts.route), routeTag: formatSettledSuite(opts.route),
       modelTier: modelTierFor(opts.model), estimatedMicros, estimatedUsd: Number((estimatedMicros / 1e6).toFixed(6)),
-      ceilingMicros, dayStart, dayStartIso: dayStart.toISOString(), now, nowMs, nowIso: now.toISOString(),
-      ttlMs, cutoffIso: new Date(nowMs - ttlMs).toISOString(), expiresAt: new Date(nowMs + ttlMs).toISOString(),
+      ceilingMicros, dayStart, nextDayStart, dayStartIso: dayStart.toISOString(),
+      nextDayStartIso: nextDayStart.toISOString(), now, nowMs, nowIso: now.toISOString(), ttlMs,
+      expiresTag: `${EXPIRY_TAG_PREFIX}${nowMs + ttlMs}`,
+      defaultCutoffIso: new Date(nowMs - DEFAULT_RESERVATION_TTL_MS).toISOString(),
+      expiresAt: new Date(nowMs + ttlMs).toISOString(),
     };
     try {
       await ensureSchema(dbSql);
@@ -208,32 +230,72 @@ function createSpendReservationHelpers(deps) {
       ? Number(Number(actualUsd).toFixed(6))
       : Number(usdFor(model, inTok, outTok).toFixed(6));
     const actualMicros = toMicros(measuredUsd);
+    const settledSuite = formatSettledSuite(route);
+    const settledModelTier = modelTierFor(model);
     try {
       await ensureSchema(dbSql);
       if (typeof dbSql.transaction === 'function') {
-        const rows = await dbSql`UPDATE usage_events
-          SET suite = ${formatSettledSuite(route)}, ai_calls = 1, tokens_in = ${inTok}, tokens_out = ${outTok},
-              usd_estimated = ${measuredUsd}, model_tier = ${modelTierFor(model)}
-          WHERE account_key = ${SERVER_ACCOUNT_KEY} AND source_event_id = ${id} AND suite LIKE 'reserve:%'
-          RETURNING id, usd_estimated`;
+        const rows = await dbSql`WITH prior AS (
+            SELECT id, usd_estimated AS prior_usd, suite AS prior_suite, model_tier AS prior_model_tier
+            FROM usage_events
+            WHERE account_key = ${SERVER_ACCOUNT_KEY} AND source_event_id = ${id} AND suite LIKE 'reserve:%'
+            FOR UPDATE
+          ), updated AS (
+            UPDATE usage_events u
+            SET suite = COALESCE(${settledSuite}::text, NULLIF(substring(prior.prior_suite FROM 9), '')),
+                ai_calls = 1, tokens_in = ${inTok}, tokens_out = ${outTok},
+                usd_estimated = ${measuredUsd},
+                model_tier = COALESCE(${settledModelTier}::text, prior.prior_model_tier),
+                tier = NULL
+            FROM prior WHERE u.id = prior.id RETURNING u.id
+          )
+          SELECT updated.id, prior.prior_usd FROM updated JOIN prior ON prior.id = updated.id`;
         const row = Array.isArray(rows) ? rows[0] : null;
-        return row
-          ? { settled: true, mode: 'postgres', id: Number(row.id), reservationId: id, actualMicros, usdEstimated: measuredUsd }
-          : { settled: false, mode: 'postgres', reason: 'reservation-not-found', reservationId: id };
+        if (row) {
+          const reservedMicros = toMicros(row.prior_usd);
+          return {
+            settled: true, mode: 'postgres', id: Number(row.id), reservationId: id, reservedMicros,
+            actualMicros, releasedHeadroomMicros: Math.max(0, reservedMicros - actualMicros), usdEstimated: measuredUsd,
+          };
+        }
+        // Slow call finished after TTL expiry: record actual spend idempotently unless already settled.
+        const existing = await dbSql`SELECT id FROM usage_events
+          WHERE account_key = ${SERVER_ACCOUNT_KEY} AND source_event_id = ${id} LIMIT 1`;
+        if (Array.isArray(existing) && existing.length > 0) {
+          return { settled: false, mode: 'postgres', reason: 'already-settled', reservationId: id };
+        }
+        const ins = await recordUsage(dbSql, {
+          accountKey: SERVER_ACCOUNT_KEY, surface: SERVER_SURFACE, suite: settledSuite,
+          aiCalls: 1, tokensIn: inTok, tokensOut: outTok, usdEstimated: measuredUsd,
+          keyOwner: 'gatetest', modelTier: settledModelTier, occurredAt: now, sourceEventId: id,
+        });
+        return ins.duplicate
+          ? { settled: false, mode: 'postgres', reason: 'already-settled', reservationId: id }
+          : {
+            settled: true, mode: 'postgres', settledAfterExpiry: true, id: ins.id, reservationId: id,
+            reservedMicros: 0, actualMicros, releasedHeadroomMicros: 0, usdEstimated: measuredUsd,
+          };
       }
       return await serialize(dbSql, async () => {
         const state = getMemoryState(dbSql);
+        const closedStatus = state.closed.get(id);
+        if (closedStatus === 'settled') return { settled: false, mode: 'memory', reason: 'already-settled', reservationId: id };
+        if (closedStatus === 'released') return { settled: false, mode: 'memory', reason: 'already-released', reservationId: id };
         const rec = state.active.get(id);
-        if (!rec) return { settled: false, mode: 'memory', reason: 'reservation-not-found', reservationId: id };
-        state.active.delete(id);
+        if (rec) state.active.delete(id);
+        rememberClosed(state, id, 'settled');
         const ins = await recordUsage(dbSql, {
-          accountKey: SERVER_ACCOUNT_KEY, surface: SERVER_SURFACE, suite: formatSettledSuite(route || rec.route),
+          accountKey: SERVER_ACCOUNT_KEY, surface: SERVER_SURFACE,
+          suite: settledSuite || (rec ? formatSettledSuite(rec.route) : null),
           aiCalls: 1, tokensIn: inTok, tokensOut: outTok, usdEstimated: measuredUsd,
-          keyOwner: 'gatetest', modelTier: modelTierFor(model || rec.model), occurredAt: now,
+          keyOwner: 'gatetest', modelTier: settledModelTier || (rec ? modelTierFor(rec.model) : null),
+          occurredAt: now, sourceEventId: id,
         });
+        const reservedMicros = rec ? rec.micros : 0;
         return {
-          settled: true, mode: 'memory', id: ins.id, reservationId: id, reservedMicros: rec.micros,
-          actualMicros, releasedHeadroomMicros: Math.max(0, rec.micros - actualMicros), usdEstimated: measuredUsd,
+          settled: true, mode: 'memory', ...(rec ? {} : { settledAfterExpiry: true }),
+          id: ins.id, reservationId: id, reservedMicros, actualMicros,
+          releasedHeadroomMicros: Math.max(0, reservedMicros - actualMicros), usdEstimated: measuredUsd,
         };
       });
     } catch (err) {
@@ -263,6 +325,7 @@ function createSpendReservationHelpers(deps) {
         const rec = state.active.get(id);
         if (!rec) return { released: false, mode: 'memory', reservationId: id, reason: 'reservation-not-found' };
         state.active.delete(id);
+        rememberClosed(state, id, 'released');
         return { released: true, mode: 'memory', reservationId: id, releasedMicros: rec.micros, reason };
       });
     } catch (err) {

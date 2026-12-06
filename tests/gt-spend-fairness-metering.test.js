@@ -139,6 +139,18 @@ describe('[GT-F.123] Atomic AI spend reservation (in-memory fallback control pai
     assert.equal(paid.allowed, true);
     assert.equal(paid.reserved, false);
     assert.equal(paid.reason, 'paid-run');
+
+    // Staggered-timestamp memory fallback: Call B at T0+5ms blocks Call A at T0.
+    const staggerSql = makeSpendFakeSql();
+    const memB = await guard.reserveSpend({
+      sql: staggerSql, route: '/api/chat', estimatedUsd: 6, requestId: 'mem-b', now: new Date(T0.getTime() + 5),
+    });
+    assert.equal(memB.allowed, true);
+    const memA = await guard.reserveSpend({
+      sql: staggerSql, route: '/api/chat', estimatedUsd: 6, requestId: 'mem-a', now: T0,
+    });
+    assert.equal(memA.allowed, false);
+    assert.equal(memA.reason, 'daily-budget-reached');
   });
 });
 
@@ -169,6 +181,13 @@ describe('[GT-4.6] Compute metering in usage-ledger (unit control pairs)', () =>
     assert.equal(partial.duration_ms, 5000);
     assert.equal(partial.assigned_size, null);
     assert.equal(partial.compute_units, null);
+
+    // Long scanId (>80 chars) slices to 80 chars matching usage-ledger parity.
+    const longScan = Ledger.normalizeUsageEvent({
+      accountKey: 'em:cust1', surface: 'push', scanId: 's'.repeat(150), durationMs: 2000, assignedSize: 'small',
+    });
+    assert.equal(longScan.scan_id.length, 80);
+    assert.equal(longScan.compute_units, 2);
 
     // Invalid size tier or negative duration fails closed.
     assert.throws(() => Ledger.normalizeUsageEvent({ accountKey: 'em:cust1', surface: 'push', assignedSize: 'xxl', durationMs: 1000 }), RangeError);
@@ -241,16 +260,78 @@ pgSuite('[GT-F.123][GT-F.122][GT-4.6] Real PostgreSQL end-to-end verification', 
     const retry = await guard.reserveSpend({ sql, route: '/api/chat', estimatedUsd: 2.5, requestId: 'pg-after-rel', now: T0 });
     assert.equal(retry.allowed, true);
 
-    // Settle one $2.50 reservation at $0.50 actual -> $2.00 headroom reclaimed.
+    // Settle one $2.50 reservation at $0.50 actual (omitting route/model preserves prior values) -> $2.00 headroom reclaimed.
     const settled = await guard.settleSpend({
-      sql, reservationId: allowed[1].reservationId, route: '/api/chat', model: 'claude-sonnet-5', actualUsd: 0.5, now: T0,
+      sql, reservationId: allowed[1].reservationId, actualUsd: 0.5, now: T0,
     });
     assert.equal(settled.settled, true);
+    assert.equal(settled.reservedMicros, 2_500_000);
     assert.equal(settled.actualMicros, 500_000);
+    assert.equal(settled.releasedHeadroomMicros, 2_000_000);
+    const settledRow = (await sql`SELECT suite, model_tier, tier FROM usage_events WHERE id = ${settled.id}`)[0];
+    assert.equal(settledRow.suite, '/api/chat');
+    assert.equal(settledRow.model_tier, Ledger.modelTierFor('claude-sonnet-5'));
+    assert.equal(settledRow.tier, null);
+
+    // Retrying a settled requestId is rejected as already settled (never misreported as active).
+    const retrySettled = await guard.reserveSpend({
+      sql, route: '/api/chat', estimatedUsd: 0.5, requestId: allowed[1].reservationId, now: T0,
+    });
+    assert.equal(retrySettled.allowed, false);
+    assert.equal(retrySettled.reason, 'reservation-already-settled');
+
     const reclaimed = await guard.reserveSpend({ sql, route: '/api/chat', estimatedUsd: 2, requestId: 'pg-reclaimed', now: T0 });
     assert.equal(reclaimed.allowed, true);
     const blockedAfter = await guard.reserveSpend({ sql, route: '/api/chat', estimatedUsd: 0.5, requestId: 'pg-over', now: T0 });
     assert.equal(blockedAfter.allowed, false);
+  });
+
+  it('[GT-F.123] staggered timestamps (T0+5ms vs T0), per-reservation TTL isolation, and late settle after expiry', async () => {
+    await sql`DELETE FROM usage_events`;
+    process.env.GATETEST_DAILY_API_BUDGET_USD = '10';
+    const tPlus5 = new Date(T0.getTime() + 5);
+    const callB = await guard.reserveSpend({
+      sql, route: '/api/chat', estimatedUsd: 6, requestId: 'pg-stagger-b', reservationTtlMs: 60_000, now: tPlus5,
+    });
+    assert.equal(callB.allowed, true);
+    // Call A with earlier timestamp T0 MUST see Call B's committed T0+5ms reservation.
+    const callA = await guard.reserveSpend({
+      sql, route: '/api/chat', estimatedUsd: 6, requestId: 'pg-stagger-a', reservationTtlMs: 60_000, now: T0,
+    });
+    assert.equal(callA.allowed, false);
+    assert.equal(callA.reason, 'daily-budget-reached');
+
+    // A short-TTL caller at T0+5000ms must NOT purge Call B's 60s reservation.
+    const shortCaller = await guard.reserveSpend({
+      sql, route: '/api/chat', estimatedUsd: 6, requestId: 'pg-short-ttl',
+      reservationTtlMs: 1_000, now: new Date(T0.getTime() + 5_000),
+    });
+    assert.equal(shortCaller.allowed, false);
+    assert.equal(shortCaller.reason, 'daily-budget-reached');
+
+    // Slow AI call finishing AFTER its own 1s TTL was purged still books actual spend (never dropped).
+    await sql`DELETE FROM usage_events`;
+    const slowRes = await guard.reserveSpend({
+      sql, route: '/api/chat', estimatedUsd: 4, requestId: 'pg-slow-call', reservationTtlMs: 1_000, now: T0,
+    });
+    assert.equal(slowRes.allowed, true);
+    // Another call at T0+2000ms expires pg-slow-call's reservation row.
+    const nextRes = await guard.reserveSpend({
+      sql, route: '/api/chat', estimatedUsd: 4, requestId: 'pg-after-slow', reservationTtlMs: 60_000, now: new Date(T0.getTime() + 2_000),
+    });
+    assert.equal(nextRes.allowed, true);
+    const lateSettle = await guard.settleSpend({
+      sql, reservationId: slowRes.reservationId, route: '/api/chat', actualUsd: 1.25, now: new Date(T0.getTime() + 2_500),
+    });
+    assert.equal(lateSettle.settled, true);
+    assert.equal(lateSettle.settledAfterExpiry, true);
+    assert.equal(lateSettle.actualMicros, 1_250_000);
+    // Double-settle after late settlement is rejected idempotently.
+    const dupLate = await guard.settleSpend({
+      sql, reservationId: slowRes.reservationId, route: '/api/chat', actualUsd: 1.25, now: new Date(T0.getTime() + 2_600),
+    });
+    assert.equal(dupLate.settled, false);
+    assert.equal(dupLate.reason, 'already-settled');
   });
 
   it('[GT-F.122] Tenant A (5 jobs) vs Tenant B (2 jobs) -> concurrent per-owner cap + sequential round-robin interleaving, plus 50-vs-1', async () => {
