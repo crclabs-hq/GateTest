@@ -1,20 +1,19 @@
 /**
- * TLS / Certificate-Validation-Bypass Detector Module (JS/TS, Python, shell/config).
- * Catches client-side TLS verification bypasses (CWE-295):
- *   JS/TS: `rejectUnauthorized: false`, `NODE_TLS_REJECT_UNAUTHORIZED = "0"`, `strictSSL: false`, `insecure: true`
- *   Python: `verify=False`/`verify_ssl=False`/`ssl=False`, `ssl._create_unverified_context()`,
- *     `check_hostname = False`, `ssl.CERT_NONE`/`cert_reqs='CERT_NONE'`, `urllib3.disable_warnings`
- *   Shell/config (`tls-security:config-bypass`): `NODE_TLS_REJECT_UNAUTHORIZED=0`, `PYTHONHTTPSVERIFY=0`,
- *     `GIT_SSL_NO_VERIFY`, `curl -k/--insecure`, `wget --no-check-certificate`, `git http.sslVerify=false`.
- * Comments, test paths, loopback-only curl/wget healthchecks, and Python TLS server contexts stay quiet.
+ * TLS / Certificate-Validation-Bypass Detector Module.
  *
- * Suppressions:
- *   - `// tls-ok` / `# tls-ok` on same or preceding line.
- *   - Test / spec / fixture / benchmark paths downgrade error → warning,
- *     warning → info via shared `_isTestPath` (src/core/test-paths.js);
- *     `examples/` is NOT a harness and still blocks.
+ * Catches TLS validation disables across JS/TS, Python, and config/shell files:
+ *   JS/TS: `rejectUnauthorized: false`, `NODE_TLS_REJECT_UNAUTHORIZED = "0"`,
+ *          `strictSSL: false`, `insecure: true` (AST prover + masked-line fallback).
+ *   Python: `verify=False` / `verify_ssl=False` / `ssl=False`,
+ *           `ssl._create_unverified_context()`, `.check_hostname = False`,
+ *           `ssl.CERT_NONE` / `cert_reqs='CERT_NONE'`, `urllib3.disable_warnings`.
+ *   Config/shell (`tls-security:config-bypass`): env bypasses, `curl -k`,
+ *           `wget --no-check-certificate`, `git -c http.sslVerify=false`
+ *           (loopback-only curl/wget healthchecks stay quiet).
  *
- * TODO(gluecron): host-neutral — pure static scan.
+ * Suppressions: `// tls-ok` / `# tls-ok` on same or preceding line.
+ * Test/spec/fixture/benchmark paths downgrade error -> warning, warning -> info
+ * via the shared `_isTestPath` (`src/core/test-paths.js`). `examples/` stays live.
  */
 
 const BaseModule = require('./base-module');
@@ -22,21 +21,20 @@ const { marker } = require('../core/inline-markers');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
-const { isShellScript } = require('../core/shell-files');
-const { stripShellLiterals } = require('../core/source-strip');
+const { stripPythonStringsAndComments } = require('../core/source-strip');
 const { analyzeJsTlsBypasses } = require('../core/ast-tls-bypass');
+const { stripHash, configKind, configLineHits } = require('../core/tls-config-bypass');
 
 const JS_EXTS = new Set([
   '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
 ]);
 const PY_EXTS = new Set(['.py']);
 
-
 const SUPPRESS_RE = marker('tls-ok', /\btls-ok\b/);
 
-// JS/TS patterns matched on BaseModule._maskedLines (strings/templates/regex/comments blanked).
+// JS/TS patterns matched on masked lines (strings/comments/regex blanked).
 const JS_REJECT_UNAUTHORIZED_RE = /\brejectUnauthorized\s*:\s*false\b/;
-// Match process.env shape on masked line, then confirm `"0"` on raw line at same offset (sticky).
+// Require `process.env.` / `process.env[...]` prefix; match shape on masked line, confirm `"0"` on raw line.
 const JS_NODE_TLS_ENV_SHAPE_RE =
   /process\.env\s*(?:\.\s*NODE_TLS_REJECT_UNAUTHORIZED|\[\s*['"] *['"]\s*\])\s*=/;
 const JS_NODE_TLS_ENV_RE =
@@ -54,13 +52,14 @@ const JS_RULES = [
   { re: JS_INSECURE_RE, id: 'js-insecure-flag', message: '`insecure: true` disables TLS validation in several HTTP-client configurations.' },
 ];
 
-// Issue #657: raw `tls.connect({ rejectUnauthorized: false })` handshake probes are exempt only
-// when BOTH (1) enclosing callee is `(tls.)?connect(` and (2) same masked file inspects the peer
-// cert (`socket.authorized` / `.getPeerCertificate(` / `authorizationError`). HTTP clients still block.
+// issue #657: raw TLS handshake probe (`tls.connect({ rejectUnauthorized: false })`)
+// is exempted only when BOTH the enclosing call is `(tls.)?connect(` AND the same
+// file grades the handshake (`socket.authorized` / `.getPeerCertificate(` /
+// `authorizationError`), checked on masked text so docstrings cannot forge it.
 const TLS_CONNECT_CALLEE_RE = /(?:^|\.)connect$/;
 const TLS_PROBE_INSPECTION_RE = /\bsocket\s*\.\s*authorized\b|\.\s*getPeerCertificate\s*\(|\bauthorizationError\b/;
 
-/** Walk backward from (lineIdx, col) in maskedLines to find the nearest enclosing call callee. */
+/** Walk backward from (lineIdx, col) in maskedLines to find the enclosing call name. */
 function _enclosingCallName(maskedLines, lineIdx, col) {
   let depth = 0;
   for (let line = lineIdx; line >= 0; line -= 1) {
@@ -82,205 +81,121 @@ function _enclosingCallName(maskedLines, lineIdx, col) {
 }
 
 // Python patterns.
-// `verify=False`, `verify_ssl=False`, `ssl=False` — but NOT `ssl=False`
-// inside a function definition or type annotation. We require it to be
-// preceded by a comma or `(` (i.e. actually an argument).
+// `verify=False`, `verify_ssl=False`, `ssl=False` — preceded by `,` or `(` (an argument).
 const PY_VERIFY_FALSE_RE = /[,(]\s*(verify|verify_ssl|ssl)\s*=\s*False\b/;
 const PY_UNVERIFIED_CTX_RE = /\bssl\._create_unverified_context\s*\(/;
-const PY_CHECK_HOSTNAME_FALSE_RE = /\.check_hostname\s*=\s*False\b/;
+const PY_CHECK_HOSTNAME_FALSE_RE = /(?:(?:^|[^\w.\])])([\w.]+))?\.check_hostname\s*=\s*False\b/g;
+const PY_VERIFY_MODE_CERT_NONE_RE = /(?:(?:^|[^\w.\])])([\w.]+))?\.verify_mode\s*=\s*ssl\.CERT_NONE\b/g;
+const PY_CERT_NONE_CMP_RE = /(?:==|!=|\bis\b)\s*ssl\.CERT_NONE\b|^\s*assert\b/;
+const PY_SERVER_CTX_RE = /\b(?:PROTOCOL_TLS_SERVER|Purpose\.CLIENT_AUTH)\b/;
+const PY_CLIENT_CTX_RE = /\b(?:PROTOCOL_TLS_CLIENT|Purpose\.SERVER_AUTH)\b/;
+const PY_ASSIGN_RE = /^\s*([A-Za-z_][\w.]*)\s*(?::[^=]+)?=(?!=)\s*(.+)$/;
+const PY_SSL_CONTEXT_SUBCLASS_RE = /^class\s+[A-Za-z_]\w*\s*\((?:[^)]*[,\s])?(?:ssl\.)?SSLContext\b[^)]*\)\s*:/;
+const PY_HTTP_OR_APP_CLIENT_RE = /\b(?:urllib|requests|httpx|aiohttp|HTTPSConnection|http\.client|asyncio|grpc|redis|pymongo|paramiko|wrap_socket|websockets|smtplib|imaplib|poplib|ftplib|Elasticsearch|paho|ldap|pymysql|psycopg)\b/;
 // A branch condition that names the caller's TLS opt-out parameter.
-const PY_OPT_OUT_COND_RE = /\b(?:verify|verify_ssl|ssl_verify|verify_tls|insecure|insecure_ssl|no_verify|skip_verify|disable_verify)\b/i;
-// Which arm of `if <cond>:` is the caller's opt-out? `if not verify:` /
-// `if verify is False:` and `else` of `if verify:` are; `if verify:` itself is
-// the verifying arm and stays a finding. A condition naming an insecure flag
-// reads the other way round (`if insecure:` is the opt-out arm).
-const PY_NEGATED_RE = /\bnot\s+(?:\w+\.)*\w*(?:verify|insecure|no_verify|skip_verify)\w*|\b\w*(?:verify|insecure)\w*\s*(?:is|==)\s*(?:False|None)\b|!\s*\w*(?:verify|insecure)/i;
-const PY_INSECURE_COND_RE = /\b(?:insecure|insecure_ssl|no_verify|skip_verify|disable_verify)\b/i;
+const PY_INSECURE_STEM = 'insecure|no_?(?:ssl_?)?verify|skip_?(?:ssl|tls|cert|verify)|disable_?(?:ssl|tls|cert|verify)|bypass_?(?:ssl|tls|cert|verify)|self_?signed|ignore_?(?:ssl|tls|cert|verify)';
+const PY_VERIFY_STEM = 'verify_?(?:ssl|tls|cert|host)|ssl_?verify|ssl_?cert_?(?:ck|check)|validate_?cert|cert_?verify|check_?hostname';
+const PY_INSECURE_TERM = `\\b(?=\\w*(?:${PY_INSECURE_STEM}))\\w+`;
+const PY_OPT_OUT_TERM = `(?:\\b(?=\\w*(?:${PY_INSECURE_STEM}|${PY_VERIFY_STEM}))\\w+|\\bverify)`;
+const PY_OPT_OUT_COND_RE = new RegExp(`${PY_OPT_OUT_TERM}\\b|\\b(?:not\\s+server_hostname|server_hostname\\s+is\\s+None)\\b`, 'i');
+const PY_INSECURE_COND_RE = new RegExp(`${PY_INSECURE_TERM}\\b`, 'i');
+const PY_NEGATED_RE = new RegExp(
+  `\\bnot\\s+\\(?\\s*(?:\\w+(?:\\[[^\\]]*\\])?\\.)*(?:\\w+\\s*[\\[(]\\s*['"]?)?${PY_OPT_OUT_TERM}\\b`
+  + `|${PY_OPT_OUT_TERM}['"]?[\\])]?\\s*(?:(?:is|==)\\s*(?:False|None)|(?:is\\s+not|!=)\\s*True)\\b`
+  + `|(?:!\\s*${PY_OPT_OUT_TERM}|!=\\s*(?:\\w+\\.)*${PY_INSECURE_TERM})\\b`
+  + `|\\b(?:not\\s+server_hostname|server_hostname\\s+is\\s+None)\\b`,
+  'i',
+);
 function pyArmIsOptOut(head, elseArm) {
   if (!PY_OPT_OUT_COND_RE.test(head)) return false;
   const negated = PY_NEGATED_RE.test(head);
   const optOutWhenTrue = PY_INSECURE_COND_RE.test(head) ? !negated : negated;
   return elseArm ? !optOutWhenTrue : optOutWhenTrue;
 }
-const PY_CERT_NONE_RE = /\bssl\.CERT_NONE\b|cert_reqs\s*=\s*['"]CERT_NONE['"]/;
-const PY_CERT_NONE_CMP_RE = /(?:==|!=|\bis\b)\s*ssl\.CERT_NONE\b|^\s*assert\b/;
-const PY_SERVER_CTX_RE = /\b(?:PROTOCOL_TLS_SERVER|Purpose\.CLIENT_AUTH)\b/;
-const PY_CLIENT_CTX_RE = /\b(?:PROTOCOL_TLS_CLIENT|Purpose\.SERVER_AUTH)\b/;
-const PY_BOUNDARY_RE = /^\s*(?:async\s+)?(?:def|class)\b/;
-const PY_RECV_RE = /(?:^|[^\w.])([A-Za-z_][\w.]*)\s*\.\s*(?:verify_mode\s*=\s*(?:ssl\.)?CERT_NONE\b|check_hostname\s*=\s*False\b)/g;
-const PY_ASSIGN_RE = /^\s*([A-Za-z_][\w.]*)\s*(?::[^=]+)?=(?!=)\s*(.+)$/;
-const PY_DISABLE_WARNINGS_RE = /\burllib3\.disable_warnings\s*\([^)]*InsecureRequestWarning/;
-
-function stripHash(line) {
-  let inStr = null;
-  for (let j = 0; j < line.length; j += 1) {
-    const ch = line[j];
-    if (inStr) {
-      if (ch === '\\') { j += 1; continue; }
-      if (ch === inStr) inStr = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") { inStr = ch; continue; }
-    if (ch === '#') return line.slice(0, j);
-  }
-  return line;
+function pyIndentOf(line) {
+  return (line || '').match(/^\s*/)[0].replace(/\t/g, '    ').length;
 }
 
-function isPyServerCtx(lines, idx) {
-  const cur = stripHash(lines[idx] || '');
-  const matches = [...cur.matchAll(PY_RECV_RE)];
-  if (!matches.length || /\bcert_reqs\s*=/.test(cur)) return false;
-  return matches.every((rm) => {
-    for (let j = idx; j >= Math.max(0, idx - 6); j -= 1) {
-      const code = j === idx ? cur.slice(0, rm.index) : stripHash(lines[j] || '');
-      const stmts = code.split(';');
-      for (let k = stmts.length - 1; k >= 0; k -= 1) {
-        const st = stmts[k];
-        if (PY_CLIENT_CTX_RE.test(st) || (/\bcreate_default_context\s*\(/.test(st) && !PY_SERVER_CTX_RE.test(st))) return false;
-        const am = PY_ASSIGN_RE.exec(st);
-        if (am && am[1] === rm[1]) return PY_SERVER_CTX_RE.test(am[2]);
+function pyIsServerContext(maskedLines, i, receiver, matchIndex = 0) {
+  if (!receiver) return false;
+  const curInd = pyIndentOf(maskedLines[i] || '');
+  for (let j = i; j >= Math.max(0, i - 25); j -= 1) {
+    const rawLine = maskedLines[j] || '';
+    const code = j === i ? rawLine.slice(0, matchIndex) : rawLine;
+    const t = code.trim();
+    if (!t) continue;
+    if (j < i && pyIndentOf(rawLine) <= curInd && /^(?:async\s+)?(?:def|class)\b/.test(t)) break;
+    const stmts = code.split(';');
+    for (let k = stmts.length - 1; k >= 0; k -= 1) {
+      const am = PY_ASSIGN_RE.exec(stmts[k]);
+      if (am && am[1] === receiver) {
+        if (PY_CLIENT_CTX_RE.test(am[2]) || (/\bcreate_default_context\s*\(/.test(am[2]) && !PY_SERVER_CTX_RE.test(am[2]))) return false;
+        return PY_SERVER_CTX_RE.test(am[2]);
       }
-      if (PY_BOUNDARY_RE.test(code)) return false;
     }
-    return false;
-  });
+  }
+  return false;
 }
 
-// ---- Configuration and shell files (rule `tls-security:config-bypass`) ----
-const CONFIG_ENV_RULES = [
-  { name: 'NODE_TLS_REJECT_UNAUTHORIZED', bad: /^0$/ },
-  { name: 'PYTHONHTTPSVERIFY', bad: /^0$/ },
-  { name: 'GIT_SSL_NO_VERIFY', bad: /^(?!$)/ },
-];
-const CONFIG_CLI_RULES = [
-  { re: /\bcurl\b[^|;&\n]*?\s(?:--insecure\b|-[A-Za-z]*k[A-Za-z]*(?=\s|$))/, what: '`curl -k` / `--insecure`', loopbackOk: true },
-  { re: /\bwget\b[^|;&\n]*?\s--no-check-certificate\b/, what: '`wget --no-check-certificate`', loopbackOk: true },
-  { re: /\bgit\b[^|;&\n]*?\bhttp\.sslVerify(?:\s*=\s*|\s+)["']?(?:false|0|no|off)\b/i, what: '`git ... http.sslVerify=false`' },
-];
-const LOOPBACK_HOST_RE = /^(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?::(?:\d+|\$\{?[A-Za-z_]\w*\}?))?(?:[/?#]|$)/i;
-const SHELL_SEP_RE = /&&|\|\||[;|]|(?<![<>])&(?![>&])/g;
-const CURL_SHORT_ARG_RE = /^-[sSkfLiIvqO]*[HxXdowuAebcmFTtP]$/;
-const WGET_SHORT_ARG_RE = /^-[qncdmbfFxH]*[oOaAitTeuwPQRIXDlU]$/;
-const LONG_ARG_OPTS = new Set([
-  '--header', '--proxy', '--request', '--data', '--data-raw', '--data-binary', '--data-urlencode',
-  '--output', '--write-out', '--user', '--user-agent', '--referer', '--cookie', '--cookie-jar',
-  '--form', '--max-time', '--connect-timeout', '--retry', '--retry-delay', '--retry-max-time',
-  '--cacert', '--cert', '--key', '--output-document', '--output-file', '--timeout', '--tries',
-  '--wait', '--directory-prefix', '--post-data',
-]);
-
-function splitShellSegments(code, live) {
-  const segs = [];
+function pyIsCertInspectionProbe(lines, i) {
+  const curInd = pyIndentOf(lines[i]);
   let start = 0;
-  let m;
-  SHELL_SEP_RE.lastIndex = 0;
-  while ((m = SHELL_SEP_RE.exec(live)) !== null) {
-    segs.push({ raw: code.slice(start, m.index), live: live.slice(start, m.index) });
-    start = m.index + m[0].length;
+  let defInd = -1;
+  for (let j = i - 1; j >= 0; j -= 1) {
+    const t = lines[j].trim();
+    if (!t || t.startsWith('#')) continue;
+    const ind = pyIndentOf(lines[j]);
+    if (ind < curInd && /^(?:async\s+)?def\b/.test(t)) { start = j; defInd = ind; break; }
   }
-  segs.push({ raw: code.slice(start), live: live.slice(start) });
-  return segs;
-}
-
-function shellTokens(s) {
-  const out = [];
-  let i = 0;
-  while (i < s.length) {
-    while (i < s.length && /[\s()]/.test(s[i])) i += 1;
-    if (i >= s.length) break;
-    let tok = '';
-    while (i < s.length && !/[\s()]/.test(s[i])) {
-      const ch = s[i];
-      if (ch === "'" || ch === '"') {
-        i += 1;
-        while (i < s.length && s[i] !== ch) {
-          if (ch === '"' && s[i] === '\\' && i + 1 < s.length) i += 1;
-          tok += s[i];
-          i += 1;
-        }
-        if (i < s.length) i += 1;
-      } else if (ch === '\\' && i + 1 < s.length) {
-        tok += s[i + 1];
-        i += 2;
-      } else {
-        tok += ch;
-        i += 1;
-      }
+  let end = lines.length;
+  if (defInd >= 0) {
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const t = lines[j].trim();
+      if (!t || t.startsWith('#')) continue;
+      if (pyIndentOf(lines[j]) <= defInd) { end = j; break; }
     }
-    out.push(tok);
+  } else if (lines.length > 60) {
+    return false;
   }
-  return out;
+  const body = lines.slice(start, end).join('\n');
+  const hasClientImport = lines.some((l) => /^\s*(?:import|from)\b/.test(l) && PY_HTTP_OR_APP_CLIENT_RE.test(l));
+  return /\.getpeercert\s*\(/.test(body) && !hasClientImport && !PY_HTTP_OR_APP_CLIENT_RE.test(body);
 }
 
-function targetsLoopbackOnly(seg) {
-  if (/\$\(|`/.test(seg)) return false;
-  const toks = shellTokens(seg);
-  const cmdIdx = toks.findIndex((t) => /(?:^|\/)(?:curl|wget)$/.test(t));
-  if (cmdIdx === -1) return false;
-  const shortArgRe = toks[cmdIdx].endsWith('wget') ? WGET_SHORT_ARG_RE : CURL_SHORT_ARG_RE;
-  const targets = [];
-  let positionalOnly = false;
-  for (let i = cmdIdx + 1; i < toks.length; i += 1) {
-    const t = toks[i];
-    if (!positionalOnly) {
-      if (t === '--') { positionalOnly = true; continue; }
-      if (/^\d*(?:>>?|<<?|&>>?)$/.test(t)) { i += 1; continue; }
-      if (/^(?:\d*[<>]|&>)/.test(t)) continue;
-      if (t === '--url') { if (i + 1 < toks.length) targets.push(toks[++i]); continue; }
-      if (t.startsWith('--url=')) { targets.push(t.slice(6)); continue; }
-      if (shortArgRe.test(t) || LONG_ARG_OPTS.has(t)) { i += 1; continue; }
-      if (t.startsWith('-')) continue;
-    }
-    targets.push(t);
+function pyIsSslContextWrapperInit(lines, i, receiver) {
+  if (receiver !== 'self') return false;
+  const curInd = pyIndentOf(lines[i]);
+  let initIdx = -1;
+  let initInd = -1;
+  for (let j = i - 1; j >= 0; j -= 1) {
+    const t = lines[j].trim();
+    if (!t || t.startsWith('#')) continue;
+    const ind = pyIndentOf(lines[j]);
+    if (ind < curInd && /^def\s+__init__\s*\(/.test(t)) { initIdx = j; initInd = ind; break; }
+    if (ind < curInd && /^(?:async\s+)?(?:def|class)\b/.test(t)) return false;
   }
-  return targets.length > 0 && targets.every((t) => {
-    const m = /^https?:\/\/(.+)$/i.exec(t);
-    return Boolean(m && LOOPBACK_HOST_RE.test(m[1]));
-  });
-}
-
-/** Which kind of configuration file is this, or null? Shell is decided by the engine's one shell predicate. */
-function configKind(abs, rel) {
-  const base = path.basename(rel).toLowerCase();
-  const ext = path.extname(base);
-  if (base === '.env' || base.startsWith('.env.') || ext === '.env') return 'env';
-  if (/^(?:docker|container)file(?:[-_.].*)?$/.test(base) || ext === '.dockerfile') return 'dockerfile';
-  if (ext === '.yml' || ext === '.yaml') return 'yaml';
-  if (ext === '.service') return 'systemd';
-  return isShellScript(abs, rel) ? 'shell' : null;
-}
-
-/** The value assigned to `name` on a configuration line (shell/env `NAME=v`, yaml `NAME: v`, Dockerfile `ENV NAME v`), or null. */
-function assignedValue(code, name, kind) {
-  const sep = kind === 'dockerfile' ? '(?:\\s*=\\s*|\\s+)' : '(?:\\s*=\\s*|\\s*:\\s*)';
-  const m = new RegExp(`(?:^|[\\s"'\\-,;=])${name}["']?${sep}(["']?)([^\\s"';,]*)\\1`).exec(code);
-  return m ? m[2] : null;
-}
-
-/** Findings on one configuration line: [{ id, message }]. `code` has its comment removed. */
-function configLineHits(code, kind) {
-  const hits = [];
-  const command = kind === 'shell' || kind === 'yaml' || (kind === 'dockerfile' && /^\s*(?:RUN|CMD|ENTRYPOINT)\b/i.test(code));
-  // Quoted prose (`echo "export X=0"`, `description: "avoid curl -k"`) is not a command.
-  const live = command ? stripShellLiterals(code) : code;
-  const assignmentsLive = kind === 'shell' || (kind === 'dockerfile' && command) ? live : code;
-  for (const { name, bad } of CONFIG_ENV_RULES) {
-    if (!assignmentsLive.includes(name)) continue;
-    const value = assignedValue(code, name, kind);
-    if (value !== null && bad.test(value)) {
-      hits.push({ id: 'config-bypass', message: `\`${name}=${value}\` in a ${kind} file disables TLS certificate validation for every process that inherits it. MITM risk.` });
+  if (initIdx === -1) return false;
+  let isCtxClass = false;
+  for (let j = initIdx - 1; j >= 0; j -= 1) {
+    const t = lines[j].trim();
+    if (!t || t.startsWith('#')) continue;
+    const ind = pyIndentOf(lines[j]);
+    if (ind < initInd && /^class\s+[A-Za-z_]\w*/.test(t)) {
+      isCtxClass = PY_SSL_CONTEXT_SUBCLASS_RE.test(t);
+      break;
     }
   }
-  if (!command) return hits;
-  const segs = splitShellSegments(code, live);
-  for (const { re, what, loopbackOk } of CONFIG_CLI_RULES) {
-    const matched = segs.filter((s) => re.test(s.live));
-    if (matched.length > 0 && !(loopbackOk && matched.every((s) => targetsLoopbackOnly(s.raw)))) {
-      hits.push({ id: 'config-bypass', message: `${what} turns TLS certificate validation off for that command. MITM risk.` });
-    }
+  if (!isCtxClass) return false;
+  for (let j = initIdx + 1; j < lines.length; j += 1) {
+    const t = lines[j].trim();
+    if (!t || t.startsWith('#')) continue;
+    if (pyIndentOf(lines[j]) <= initInd) break;
+    if (/\b(?:wrap_socket|connect|urlopen|ClientSession)\b/.test(t)) return false;
   }
-  return hits;
+  return true;
 }
+const PY_DISABLE_WARNINGS_RE =
+  /\burllib3\.disable_warnings\s*\([^)]*InsecureRequestWarning/;
 
 class TlsSecurityModule extends BaseModule {
   constructor() {
@@ -292,10 +207,7 @@ class TlsSecurityModule extends BaseModule {
 
   async run(result, config) {
     if (config && config.livePage) {
-      // A fetch's headers/HTML never carry the negotiated TLS protocol or
-      // the peer certificate — that needs its own raw socket connection,
-      // which the single shared `config.livePage` fetch deliberately does
-      // not make (Doctrine §1: no fabricated pass; honestly not-checked).
+      // Fetch headers/HTML never carry negotiated TLS protocol or peer cert; needs a raw socket (Doctrine §1).
       this._notChecked(result, 'this module reads source code for TLS-validation bypass patterns (rejectUnauthorized:false, verify=False, …) — inspecting a live certificate/protocol needs a raw socket connection, which the shared page fetch for this scan does not make');
       return;
     }
@@ -353,10 +265,7 @@ class TlsSecurityModule extends BaseModule {
     });
   }
 
-  // KI #104: the shared walk replaces a private readdir copy so `--diff` /
-  // `--pr` scans only touch changed files. The old walk also skipped every
-  // dot-name (`.storybook/`, `.eslintrc.js`) — kept as a filter so the file
-  // set is unchanged; `.terraform` is the one exclude not in the defaults.
+  // Shared walk (KI #104): skip dot-segments; `.terraform` is excluded in `_collectFiles`.
   _collect(root, all) {
     return all
       .filter((abs) => JS_EXTS.has(path.extname(abs).toLowerCase()) || PY_EXTS.has(path.extname(abs).toLowerCase()))
@@ -398,14 +307,11 @@ class TlsSecurityModule extends BaseModule {
   }
 
   _scanJs(rel, text, result) {
-    const isTest = this._isTestPath(rel);
+    const isTest = this._isTestPath(rel) || /(?:^|\/)(?:jest\.setup|vitest\.setup|wdio\.conf)\./i.test(rel);
     const errSev = isTest ? 'warning' : 'error';
     const lines = text.split(/\r?\n/);
 
-    // Primary path: AST constant-propagation prover (catches shorthand/const
-    // indirection, member assignment, aliased process.env, Object.assign, and
-    // ignores TypeScript type/interface declarations). Falls back to masked-line
-    // scanning only when the parser is unavailable or the file cannot parse.
+    // Primary path: AST constant-propagation prover; falls back to masked-line scan if unparseable.
     const astRes = analyzeJsTlsBypasses(text, rel);
     if (astRes.ok) {
       let issues = 0;
@@ -423,9 +329,7 @@ class TlsSecurityModule extends BaseModule {
     }
 
     const masked = this._maskedLines(text);
-    // Whole-file signal 2 of the tls-probe exemption (issue #657): computed
-    // once per file, not per match — "inspected … in the same function or
-    // file" is satisfied at file scope.
+    // Whole-file signal 2 of the tls-probe exemption (issue #657).
     const fileInspectsHandshake = masked.some((l) => TLS_PROBE_INSPECTION_RE.test(l || ''));
     let issues = 0;
 
@@ -458,34 +362,22 @@ class TlsSecurityModule extends BaseModule {
     return issues;
   }
 
-  /**
-   * Is line `i` inside a branch decided by the caller's own verify /
-   * insecure flag? `if verify is False: ctx.check_hostname = False` (httpx
-   * _config.py) and `if ... and verify: ... else: conn.cert_reqs = "CERT_NONE"`
-   * (requests adapters.py) are a library honouring an explicit opt-out; the
-   * unconditional form stays a finding. Walks up through enclosing headers
-   * (an `else:` is read with its `if`), so the evidence is the branch
-   * condition itself, never the file or the function name.
-   */
   _inPyOptOutBranch(lines, i) {
-    const indentOf = (l) => l.match(/^\s*/)[0].replace(/\t/g, '    ').length;
-    let cur = indentOf(lines[i]);
+    let cur = pyIndentOf(lines[i]);
     for (let j = i - 1; j >= 0 && cur > 0; j -= 1) {
       const l = lines[j];
       if (!l.trim() || /^\s*#/.test(l)) continue;
-      const ind = indentOf(l);
+      const ind = pyIndentOf(l);
       if (ind >= cur) continue;
       cur = ind;
       let head = l.trim();
       let elseArm = false;
       if (/^(else|try|finally)\s*:/.test(head) || /^except\b/.test(head)) {
         if (!/^else\s*:/.test(head)) continue;
-        // Join with the if/elif chain at the same indent.
-        let k = j - 1;
-        for (; k >= 0; k -= 1) {
+        for (let k = j - 1; k >= 0; k -= 1) {
           if (!lines[k].trim()) continue;
-          if (indentOf(lines[k]) === ind && /^\s*(if|elif)\b/.test(lines[k])) { head = lines[k].trim(); elseArm = true; break; }
-          if (indentOf(lines[k]) < ind) break;
+          if (pyIndentOf(lines[k]) === ind && /^\s*(if|elif)\b/.test(lines[k])) { head = lines[k].trim(); elseArm = true; break; }
+          if (pyIndentOf(lines[k]) < ind) break;
         }
       }
       if (/^(if|elif)\b/.test(head) && pyArmIsOptOut(head, elseArm)) return true;
@@ -498,31 +390,15 @@ class TlsSecurityModule extends BaseModule {
     const errSev = isTest ? 'warning' : 'error';
     const warnSev = isTest ? 'info' : 'warning';
     const lines = text.split(/\r?\n/);
+    // Mask Python strings, triple-quoted docstrings (including assigned ones),
+    // and `#` comments with the shared lexer so literal text never fires.
+    const maskedLines = stripPythonStringsAndComments(text).split(/\r?\n/);
     let issues = 0;
-    let inDocstring = false;
-    let docQuote = null;
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
-
-      if (inDocstring) {
-        if (line.includes(docQuote)) {
-          inDocstring = false;
-          docQuote = null;
-        }
-        continue;
-      }
-      const md = line.match(/^\s*(["']{3})/);
-      if (md) {
-        const rest = line.slice(line.indexOf(md[1]) + 3);
-        if (!rest.includes(md[1])) {
-          inDocstring = true;
-          docQuote = md[1];
-          continue;
-        }
-      }
-
-      const codeLine = stripHash(line);
+      const codeLine = maskedLines[i] || '';
+      if (!codeLine.trim()) continue;
 
       if (this._suppressed(lines, i)) continue;
 
@@ -544,7 +420,9 @@ class TlsSecurityModule extends BaseModule {
         });
         issues += 1;
       }
-      if (PY_CHECK_HOSTNAME_FALSE_RE.test(codeLine) && !this._inPyOptOutBranch(lines, i) && !isPyServerCtx(lines, i)) {
+      const chMatches = [...codeLine.matchAll(PY_CHECK_HOSTNAME_FALSE_RE)];
+      if (chMatches.length > 0 && !this._inPyOptOutBranch(lines, i) && !pyIsCertInspectionProbe(lines, i)
+        && chMatches.some((m) => !pyIsServerContext(maskedLines, i, m[1], m.index) && !pyIsSslContextWrapperInit(lines, i, m[1]))) {
         result.addCheck(`tls-security:py-check-hostname-false:${rel}:${i + 1}`, false, {
           severity: errSev,
           message: '`.check_hostname = False` disables hostname validation. An attacker\'s valid cert for a different domain will pass.',
@@ -553,7 +431,22 @@ class TlsSecurityModule extends BaseModule {
         });
         issues += 1;
       }
-      if (PY_CERT_NONE_RE.test(codeLine) && !PY_CERT_NONE_CMP_RE.test(codeLine) && !this._inPyOptOutBranch(lines, i) && !isPyServerCtx(lines, i)) {
+      // `cert_reqs='CERT_NONE'` has a string literal value that masking blanks;
+      // verify each `cert_reqs = "..."` span on the masked line and check `'CERT_NONE'`
+      // at that exact offset on the raw line so trailing `#` comments never fire.
+      const certNoneStrMatch = [...codeLine.matchAll(/\bcert_reqs\s*=\s*['"]\s*['"]/g)]
+        .some((m) => /\bcert_reqs\s*=\s*['"]CERT_NONE['"]/.test(line.slice(m.index, m.index + m[0].length)));
+      const sslCertNoneMatches = [...codeLine.matchAll(/\bssl\.CERT_NONE\b/g)];
+      const isComparisonOnly = PY_CERT_NONE_CMP_RE.test(codeLine)
+        && !/\bverify_mode\s*=(?!=)\s*ssl\.CERT_NONE\b/.test(codeLine);
+      const vmMatches = [...codeLine.matchAll(PY_VERIFY_MODE_CERT_NONE_RE)];
+      const allSslCertNoneAreServer = !certNoneStrMatch
+        && !/\bcert_reqs\s*=/.test(codeLine)
+        && sslCertNoneMatches.length > 0
+        && vmMatches.length === sslCertNoneMatches.length
+        && vmMatches.every((m) => pyIsServerContext(maskedLines, i, m[1], m.index));
+      if ((certNoneStrMatch || (sslCertNoneMatches.length > 0 && !isComparisonOnly && !allSslCertNoneAreServer))
+        && !this._inPyOptOutBranch(lines, i)) {
         result.addCheck(`tls-security:py-cert-none:${rel}:${i + 1}`, false, {
           severity: errSev,
           message: '`ssl.CERT_NONE` / `cert_reqs=\'CERT_NONE\'` disables cert validation — any cert (or no cert) is accepted.',

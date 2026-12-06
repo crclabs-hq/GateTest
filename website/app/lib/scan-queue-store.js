@@ -31,7 +31,9 @@
 const { assertSchema } = require('./migrate/require-schema');
 const { QUEUE_HEALTH_WINDOW_HOURS } = require('./queue-recency');
 const { isTerminalEngineReason } = require('./scan-memory-budget');
+const { deferForMemorySql } = require('./scan-memory-deferral');
 const { withRunMs } = require('./scan-runtime');
+const { sanitizeCallbackChannels, sanitizeErrorScanResult } = require('./callback-resend');
 const { jsonbSafeStringify } = require('../../../src/core/finding-text');
 const {
   TIER_SCAN_BUDGET_MS,
@@ -837,24 +839,18 @@ const CALLBACK_OUTCOMES = Object.freeze(['delivered', 'failed', 'not_sent', 'not
 const LEGACY_STATE = Object.freeze({ delivered: 'delivered', failed: 'undelivered', not_sent: 'not_sent', not_checked: 'not_checked' });
 const LEGACY_OUTCOME = Object.freeze({ delivered: 'delivered', not_sent: 'not_sent', not_checked: 'not_checked' });
 
-/**
- * The one bounded record of a callback attempt: { outcome, state, status, resends, at, ms?, reason? }.
- * Never carries a token, a URL or a response body: only a number, a timestamp and a short token.
- */
+/** Bounded callback record: { outcome, state, status, resends, at, ms?, reason?, channels?, errorResult? }. */
 function buildCallbackRecord(delivery) {
   const d = delivery && typeof delivery === 'object' ? delivery : {};
   const raw = d.outcome || d.state;
   const outcome = CALLBACK_OUTCOMES.includes(raw) ? raw : (LEGACY_OUTCOME[raw] || 'failed');
-  const record = {
-    outcome,
-    state: LEGACY_STATE[outcome],
-    status: Number(d.status) || 0,
-    resends: Number(d.resends) || 0,
-    at: new Date().toISOString(),
-  };
+  const record = { outcome, state: LEGACY_STATE[outcome], status: Number(d.status) || 0, resends: Number(d.resends) || 0, at: new Date().toISOString() };
   const ms = Number(d.ms);
   if (Number.isFinite(ms) && ms >= 0) record.ms = Math.round(ms);
   if (typeof d.reason === 'string' && /^[a-z0-9_-]{1,40}$/.test(d.reason)) record.reason = d.reason;
+  const channels = sanitizeCallbackChannels(d.channels);
+  if (channels) record.channels = channels;
+  if (outcome !== 'delivered' && d.errorResult && typeof d.errorResult === 'object') record.errorResult = sanitizeErrorScanResult(d.errorResult);
   return record;
 }
 
@@ -1125,15 +1121,9 @@ async function markDone(id, resultJson, sql, opts = {}) {
  * @returns {Promise<{updated:boolean, stale:boolean}>}
  */
 async function markFailed(id, error, willRetry, sql, opts = {}) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('markFailed: sql tagged-template is required');
-  }
-  if (id === null || id === undefined) {
-    throw new Error('markFailed: id is required');
-  }
-  const errText = String(
-    error && error.message ? error.message : error || 'unknown error'
-  ).slice(0, 1000);
+  if (!sql || typeof sql !== 'function') throw new Error('markFailed: sql tagged-template is required');
+  if (id === null || id === undefined) throw new Error('markFailed: id is required');
+  const errText = String(error && error.message ? error.message : error || 'unknown error').slice(0, 1000);
 
   const claimed = claimAttempts(opts && opts.claim, 'markFailed');
 
@@ -1274,6 +1264,13 @@ async function releaseForShutdown(id, sql, opts = {}) {
   return writeOutcome(rows, id, claimed, 'releaseForShutdown');
 }
 
+/** Requeue a memory-deferred job (`engine:memory-budget`) without spending an attempt (KI 245). */
+async function deferForMemory(id, error, sql, opts = {}) {
+  const claimed = claimAttempts(opts && opts.claim, 'deferForMemory');
+  const rows = await deferForMemorySql({ id, error, sql, claimed, backoffSec: opts && opts.backoffSeconds !== undefined ? opts.backoffSeconds : RETRY_BACKOFF_SECONDS[0] });
+  return afterWrite(sql, opts, QUEUE_EVENT_KINDS.retry, id, claimed === null ? null : Math.max(0, claimed - 1), writeOutcome(rows, id, claimed, 'deferForMemory'));
+}
+
 /**
  * Mark a job as executed but honestly unable to be checked — Doctrine #1's
  * third state (clean / found / not checked), the terminal state added for
@@ -1291,12 +1288,8 @@ async function releaseForShutdown(id, sql, opts = {}) {
  * @returns {Promise<{updated:boolean, stale:boolean}>}
  */
 async function markNotChecked(id, reason, sql, opts = {}) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('markNotChecked: sql tagged-template is required');
-  }
-  if (id === null || id === undefined) {
-    throw new Error('markNotChecked: id is required');
-  }
+  if (!sql || typeof sql !== 'function') throw new Error('markNotChecked: sql tagged-template is required');
+  if (id === null || id === undefined) throw new Error('markNotChecked: id is required');
   const attempts = claimAttempts(opts && opts.claim, 'markNotChecked');
   const reasonText = String(reason || 'not-checked').slice(0, 200);
   const json = jsonbSafeStringify({ notChecked: true, reason: reasonText, findings: [] });
@@ -1805,6 +1798,7 @@ function withQueueEvents(base, sink) {
     claimNextJobOutcome: (sql, opts) => base.claimNextJobOutcome(sql, on(opts)),
     markDone: (id, r, sql, opts) => base.markDone(id, r, sql, on(opts)),
     markFailed: (id, e, retry, sql, opts) => base.markFailed(id, e, retry, sql, on(opts)),
+    deferForMemory: (id, e, sql, opts) => base.deferForMemory(id, e, sql, on(opts)),
     markNotChecked: (id, why, sql, opts) => base.markNotChecked(id, why, sql, on(opts)),
     deadLetter: (id, e, sql, opts) => base.markFailed(id, e, false, sql, on(opts)),
     reclaimStuck: (sql, opts) => base.reclaimStuck(sql, on(opts)),
@@ -1876,6 +1870,7 @@ module.exports = {
   isTerminalScanError,
   finalAttemptText,
   isTerminalScanResult,
+  deferForMemory,
   normalizeHost,
   publicStatusFor,
   PUBLIC_STATUS_MAP,

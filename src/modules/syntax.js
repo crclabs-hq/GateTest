@@ -551,17 +551,14 @@ class SyntaxModule extends BaseModule {
       });
     }
 
-    // Check for unclosed important tags
-    const importantTags = ['html', 'head', 'body'];
-    for (const tag of importantTags) {
-      const openCount = (content.match(new RegExp(`<${tag}[\\s>]`, 'gi')) || []).length;
-      const closeCount = (content.match(new RegExp(`</${tag}>`, 'gi')) || []).length;
+    // Strip HTML comments and script/style blocks before counting structural tags
+    const stripped = content.replace(/<!--[\s\S]*?-->/g, '').replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+    for (const tag of ['html', 'head', 'body']) {
+      const openCount = (stripped.match(new RegExp(`<${tag}[\\s>]`, 'gi')) || []).length;
+      const closeCount = (stripped.match(new RegExp(`</${tag}>`, 'gi')) || []).length;
       if (openCount > closeCount) {
         result.addCheck(`html:unclosed:${tag}:${relPath}`, false, {
-          file: relPath,
-          severity: 'error',
-          message: `Unclosed <${tag}> tag`,
-          suggestion: `Add closing </${tag}> tag`,
+          file: relPath, severity: 'error', message: `Unclosed <${tag}> tag`, suggestion: `Add closing </${tag}> tag`,
         });
       }
     }

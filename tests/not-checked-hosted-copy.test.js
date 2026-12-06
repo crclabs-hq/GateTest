@@ -44,11 +44,13 @@ describe('GitHub status and comment name a module that could not look', () => {
 describe('a not-checked reason is customer copy', () => {
   it('a reason naming a vendor or key variable becomes neutral text', () => {
     for (const raw of ['NOT CHECKED: AI code review skipped — set ANTHROPIC_API_KEY to enable', 'NOT CHECKED: Agentic exploration skipped — set the Claude key']) {
-      const r = resultOf(engineModule('aiReview', { status: 'skipped', skipKind: 'not_checked', skipped: raw }));
+      const r = resultOf(engineModule('aiReview', { status: 'skipped', skipKind: 'not_checked', reasonKind: 'ai-unavailable', skipped: raw }));
       const s = notCheckedSentence(r);
-      assert.match(s, /AI review is not configured for this scan/);
+      assert.match(s, /AI review was not available on this scan/);
       assert.doesNotMatch(neutralOf(s), FORBIDDEN);
       assert.doesNotMatch(comment(r), /ANTHROPIC|claude/i);
+      const bare = notCheckedSentence(resultOf(engineModule('someOther', { status: 'skipped', skipKind: 'not_checked', skipped: raw })));
+      assert.match(bare, /`someOther` \(not checked on this scan\)/, 'control: a module with no kind is not said to be about AI because its words name a key');
     }
   });
 

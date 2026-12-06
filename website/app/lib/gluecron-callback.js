@@ -45,9 +45,10 @@
 const { computeGateVerdict, notCheckedSentence, partialSentence, fallbackSentence, inChangeBlockersOf, diffScopeOf, unreadChangedFilesOf } = require("./gate-verdict");
 const { classifyCallbackRetryable } = require("./callback-retryable");
 const { merjaxEnv } = require("./git-host-config");
-const { customerReason } = require("./not-checked-copy");
+const { customerReason } = require("./not-checked-copy"); const { customerDetails } = require("./customer-scan-payload");
 const { mintFindingIds, scanKeyOf } = require("../../../src/core/finding-label-id");
 const { jsonbSafeStringify } = require("../../../src/core/finding-text");
+const { resendUndeliveredVerdict: resendWithChannels } = require("./callback-resend");
 
 const EVENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -272,7 +273,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     summary = `${issuesWord}, none blocking${verdict.attributed ? " in this change" : ""} (${verdict.reason})`;
   } else {
     status = "passed";
-    summary = verdict.coverage
+    summary = verdict.coverage && !verdict.coverage.trimmed
       ? `${moduleCount} module${moduleCount === 1 ? "" : "s"}, 0 issues in the files read`
       : `${moduleCount} module${moduleCount === 1 ? "" : "s"} passed, 0 issues`;
   }
@@ -329,7 +330,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     ...(minted > 0 ? { findingIdsMinted: minted } : {}),
     pullRequestNumber: validPullRequestNumber(pullRequestNumber),
     retryable, // verdict-coverage.v3 (GT-F.250): additive boolean; all v2 fields unchanged
-    details: { ...result, verdictScope: "change", wholeRepo: wholeRepoOf(result) },
+    details: { ...customerDetails(result), verdictScope: "change", wholeRepo: wholeRepoOf(result) },
     durationMs,
   };
 }
@@ -539,63 +540,20 @@ async function postGluecronPayload(payload, opts = {}) {
 }
 
 /**
- * Re-send the stored verdict of a completed scan whose callback was recorded
- * as undelivered. Called for a duplicate push event. Never throws; reports
- * { resent:false } when there is nothing to do (delivered, unknown, capped).
- * @param {{ eventId:string, repository?:string, sha?:string, sql:Function, queueStore:object, env?:object, fetchImpl?:Function, sleepImpl?:Function }} a
+ * Re-send the stored verdict (or dead-letter error verdict) whose callback channels
+ * were recorded as undelivered (KI 126b/c). Retries only undelivered channels, capped
+ * at MAX_RESENDS. Never throws.
  */
-async function resendUndeliveredVerdict({ eventId, repository, sha, sql, queueStore, env, fetchImpl, sleepImpl }) {
-  try {
-    if (!queueStore || typeof queueStore.getScanByEventId !== "function" || typeof queueStore.recordCallbackDelivery !== "function") {
-      return { resent: false, reason: "not-checked" };
-    }
-    const row = await queueStore.getScanByEventId(eventId, sql);
-    // The event id alone is not proof of identity: the incoming event must name the same repository and sha.
-    if (!row || row.repository !== repository || row.sha !== sha) return { resent: false, reason: "identity-mismatch" };
-    const chosen = await answeringRow(row, queueStore, sql);
-    if (chosen.reason) return { resent: false, reason: chosen.reason };
-    return await resendRow(chosen.row, { sql, queueStore, env, fetchImpl, sleepImpl });
-  } catch (err) { // error-ok: the duplicate response must not depend on the re-send
-    console.error("[gluecron-callback] re-send failed:", err && err.message ? err.message : err);
-    return { resent: false, reason: "resend-error" };
-  }
-}
-
-const callbackOf = (row) => (row && row.metadata && typeof row.metadata === "object" ? row.metadata.callback : null);
-
-/**
- * The row whose callback answers this one. A coalesced row that got no callback of its own points
- * at it (`callback.via`, KI 163); its verdict, eventId, state and counter are that row's. The
- * pointer is followed only within the same repository and sha (the incoming event was already
- * checked against its own row), and only one hop.
- */
-async function answeringRow(row, queueStore, sql) {
-  const cb = callbackOf(row);
-  if (!cb || cb.via === undefined || cb.via === null) return { row };
-  if (typeof queueStore.getScanById !== "function") return { reason: "not-checked" };
-  const chosen = await queueStore.getScanById(cb.via, sql);
-  // Twins were matched with lower(repository) (markDone coalesce), so the hop compares the same way.
-  const sameRepo = chosen && String(chosen.repository || "").toLowerCase() === String(row.repository || "").toLowerCase();
-  if (!sameRepo || chosen.sha !== row.sha) return { reason: "identity-mismatch" };
-  return { row: chosen };
-}
-
-async function resendRow(row, { sql, queueStore, env, fetchImpl, sleepImpl }) {
-  const cb = callbackOf(row);
-  if (!row || row.status !== "done" || !row.result_json || !cb || cb.state !== "undelivered") {
-    return { resent: false, reason: "nothing-to-resend" };
-  }
-  if (!isRetryableDelivery(cb.status)) return { resent: false, reason: "refused-permanently", status: Number(cb.status) };
-  const resends = Number(cb.resends) || 0;
-  if (resends >= MAX_RESENDS) return { resent: false, reason: "resend-cap" };
-  const out = await sendGluecronCallback({
-    repository: row.repository, sha: row.sha, ref: row.ref || undefined,
-    scanResult: row.result_json, pullRequestNumber: row.pull_request_number, ...eventIdArgOf(row), env: env || process.env, fetchImpl, sleepImpl,
+function resendUndeliveredVerdict(args) {
+  return resendWithChannels(args, {
+    sendHook: sendGluecronCallback, // retired-ok: existing export name
+    retryTransient,
+    isRetryableDelivery,
+    eventIdArgOf,
+    validPullRequestNumber,
+    maxResends: MAX_RESENDS,
+    timeoutMs: FETCH_TIMEOUT_MS,
   });
-  await queueStore.recordCallbackDelivery(row.id, {
-    state: out.sent ? "delivered" : "undelivered", status: out.status || 0, resends: resends + 1,
-  }, sql);
-  return { resent: out.sent, reason: out.sent ? "delivered" : out.reason, status: out.status };
 }
 
 module.exports = {

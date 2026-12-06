@@ -15,44 +15,22 @@
 const { tsToEstree } = require('./ts-estree-adapter');
 const { TYPESCRIPT_MISSING_REASON } = require('./typescript-parser');
 const {
-  isLeadingSlashReplaceExpr,
-  collectStructuralRedirectSanitizers,
-  analyzeJsStructuralPatterns,
+  isLeadingSlashReplaceExpr, collectStructuralRedirectSanitizers, analyzeJsStructuralPatterns,
+  isParameterizedSqlConfigExpr, forkEnv, mergeEnvs, updateBindingMeta, invalidateCallMeta, clearParamMeta, extractAllowlistExitGuard,
 } = require('./cfg-taint-patterns');
 const { analyzeJsExtraPatterns } = require('./cfg-taint-extra');
 const { splitMinified } = require('./minified-source');
 const { analyzeJsStructuralProvers } = require('./cfg-taint-structural');
 const { extractPositiveGuardSanitization, extractNegatedRedirectGuard, analyzeJsWebSinks } = require('./cfg-taint-web-sinks');
 const {
-  ALL_SINKS,
-  REQUEST_SOURCE_RE,
-  NUMERIC_SANITIZERS,
-  SQL_IDENT_SANITIZERS,
-  XSS_SANITIZERS,
-  REDIRECT_SANITIZERS,
-  makeTaint,
-  cloneTaintWithSanitizers,
-  extendTaint,
-  mergeTaints,
-  cloneEnv,
-  joinEnvs,
-  nodeLine,
-  memberPath,
-  isSafeSqlTag,
-  isCryptoDigestChain,
-  isConstantTableLookup,
-  extractBindingNames,
-  stmtAlwaysExits,
-  extractExitGuardSanitization,
-  classifyCallSink,
-  redirectArgIsSafeLiteralShape,
-  isRefererHeaderCall,
-  isRequestSourceCall,
-  collectNamedFunctions,
-  isQuoteDoublingCall,
-  loadTypeScript,
-  parseJsAst,
+  ALL_SINKS, REQUEST_SOURCE_RE, NUMERIC_SANITIZERS, SQL_IDENT_SANITIZERS, XSS_SANITIZERS, REDIRECT_SANITIZERS,
+  makeTaint, cloneTaintWithSanitizers, extendTaint, mergeTaints, nodeLine, memberPath,
+  isSafeSqlTag, isCryptoDigestChain, isConstantTableLookup, extractBindingNames, stmtAlwaysExits,
+  extractExitGuardSanitization, classifyCallSink, redirectArgIsSafeLiteralShape, isRefererHeaderCall,
+  isRequestSourceCall, collectNamedFunctions, isQuoteDoublingCall, loadTypeScript, parseJsAst,
 } = require('./cfg-taint-domain');
+
+const MAX_AST_DEPTH = 128;
 
 const PROPAGATING_METHODS = new Set([
   'trim', 'trimStart', 'trimEnd', 'toLowerCase', 'toUpperCase', 'slice',
@@ -64,6 +42,7 @@ function evalCallOrNew(expr, env, ctx, sinkRecorder) {
   const cp = memberPath(expr.callee) || '';
   const fnShort = cp.split('.').pop() || '';
   const argTaints = (expr.arguments || []).map((a) => evalExpr(a && a.type === 'SpreadElement' ? a.argument : a, env, ctx, sinkRecorder));
+  invalidateCallMeta(expr, cp, env);
 
   if (REQUEST_SOURCE_RE.test(cp) || isRequestSourceCall(expr)) {
     const t = makeTaint(cp, nodeLine(expr));
@@ -101,6 +80,7 @@ function evalCallOrNew(expr, env, ctx, sinkRecorder) {
       const argNode = expr.arguments && expr.arguments[idx];
       const t = argTaints[idx];
       if (!t || t.sanitizedFor.has(sinkInfo.sink)) continue;
+      if (sinkInfo.sink === 'sql-query' && isParameterizedSqlConfigExpr(argNode, env, (e, p) => evalExpr(e, p, ctx, null))) continue;
       if (sinkInfo.sink === 'open-redirect' && redirectArgIsSafeLiteralShape(argNode)) continue;
       if (sinkInfo.sink === 'open-redirect' && t.isReferer && isHighLevelRedirect) continue;
       if (sinkInfo.sink === 'open-redirect' && t.isReferer && t.encodedUrl) continue;
@@ -150,7 +130,7 @@ function evalCallOrNew(expr, env, ctx, sinkRecorder) {
     if (a && (a.type === 'ArrowFunctionExpression' || a.type === 'FunctionExpression')) {
       if (!ctx.analyzedFns || !ctx.analyzedFns.has(a)) {
         if (ctx.analyzedFns) ctx.analyzedFns.add(a);
-        analyzeFunctionBody(a, cloneEnv(env), ctx, sinkRecorder, null);
+        analyzeFunctionBody(a, forkEnv(env), ctx, sinkRecorder, null);
       }
     }
   }
@@ -159,6 +139,11 @@ function evalCallOrNew(expr, env, ctx, sinkRecorder) {
 
 function evalExpr(expr, env, ctx, sinkRecorder) {
   if (!expr) return null;
+  if (ctx.depth >= MAX_AST_DEPTH) { ctx.depthExceeded = true; return null; }
+  ctx.depth += 1;
+  try { return evalExprInner(expr, env, ctx, sinkRecorder); } finally { ctx.depth -= 1; }
+}
+function evalExprInner(expr, env, ctx, sinkRecorder) {
   switch (expr.type) {
     case 'Literal':
     case 'ThisExpression':
@@ -167,7 +152,7 @@ function evalExpr(expr, env, ctx, sinkRecorder) {
     case 'ArrowFunctionExpression':
       if (sinkRecorder && ctx.analyzedFns && !ctx.analyzedFns.has(expr)) {
         ctx.analyzedFns.add(expr);
-        analyzeFunctionBody(expr, cloneEnv(env), ctx, sinkRecorder, null);
+        analyzeFunctionBody(expr, forkEnv(env), ctx, sinkRecorder, null);
       }
       return null;
     case 'Identifier':
@@ -241,6 +226,7 @@ function evalExpr(expr, env, ctx, sinkRecorder) {
     }
     case 'AssignmentExpression': {
       const rhsTaint = evalExpr(expr.right, env, ctx, sinkRecorder);
+      if (expr.left?.type === 'MemberExpression' && expr.left.object?.type === 'Identifier') { env.sqlConfigVars?.delete(expr.left.object.name); env.staticArrayVars?.delete(expr.left.object.name); }
       if (expr.left && expr.left.type === 'MemberExpression' && !expr.left.computed && expr.left.property) {
         const propName = expr.left.property.name;
         if (propName === 'innerHTML' || propName === 'outerHTML') {
@@ -257,6 +243,7 @@ function evalExpr(expr, env, ctx, sinkRecorder) {
       }
       if (expr.left && expr.left.type === 'Identifier') {
         const name = expr.left.name;
+        updateBindingMeta(env, name, expr.operator === '=' ? expr.right : null, (e, p) => evalExpr(e, p, ctx, null));
         const next = rhsTaint ? extendTaint(rhsTaint, name) : null;
         if (expr.operator === '+=' || expr.operator === '||=' || expr.operator === '??=') {
           const prev = env.get(name) || null;
@@ -283,13 +270,20 @@ function analyzeStatements(stmts, env, ctx, sinkRecorder, returnCollector) {
 
 function analyzeStatement(stmt, env, ctx, sinkRecorder, returnCollector) {
   if (!stmt) return env;
+  if (ctx.depth >= MAX_AST_DEPTH) { ctx.depthExceeded = true; return env; }
+  ctx.depth += 1;
+  try { return analyzeStatementInner(stmt, env, ctx, sinkRecorder, returnCollector); } finally { ctx.depth -= 1; }
+}
+function analyzeStatementInner(stmt, env, ctx, sinkRecorder, returnCollector) {
   switch (stmt.type) {
     case 'BlockStatement':
       return analyzeStatements(stmt.body, env, ctx, sinkRecorder, returnCollector);
     case 'VariableDeclaration': {
       for (const decl of stmt.declarations || []) {
         const initTaint = decl.init ? evalExpr(decl.init, env, ctx, sinkRecorder) : null;
-        for (const n of extractBindingNames(decl.id)) env.set(n, initTaint ? extendTaint(initTaint, n) : null);
+        const names = extractBindingNames(decl.id);
+        updateBindingMeta(env, decl.id?.type === 'Identifier' ? decl.id.name : null, decl.init, (e, p) => evalExpr(e, p, ctx, null), names);
+        for (const n of names) env.set(n, initTaint ? extendTaint(initTaint, n) : null);
       }
       return env;
     }
@@ -308,25 +302,25 @@ function analyzeStatement(stmt, env, ctx, sinkRecorder, returnCollector) {
       evalExpr(stmt.test, env, ctx, sinkRecorder);
       const thenExits = stmtAlwaysExits(stmt.consequent);
       const elseExits = stmt.alternate ? stmtAlwaysExits(stmt.alternate) : false;
-      const thenInit = cloneEnv(env);
+      const thenInit = forkEnv(env);
       const posGuard = extractPositiveGuardSanitization(stmt.test);
       if (posGuard && thenInit.get(posGuard.name)) thenInit.set(posGuard.name, cloneTaintWithSanitizers(thenInit.get(posGuard.name), posGuard.sinks));
       const thenEnv = analyzeStatement(stmt.consequent, thenInit, ctx, sinkRecorder, returnCollector);
-      const elseEnv = stmt.alternate ? analyzeStatement(stmt.alternate, cloneEnv(env), ctx, sinkRecorder, returnCollector) : cloneEnv(env);
+      const elseEnv = stmt.alternate ? analyzeStatement(stmt.alternate, forkEnv(env), ctx, sinkRecorder, returnCollector) : forkEnv(env);
       if (thenExits && !elseExits) {
-        const guarded = extractExitGuardSanitization(stmt.test) || extractNegatedRedirectGuard(stmt.test);
+        const guarded = extractExitGuardSanitization(stmt.test) || extractNegatedRedirectGuard(stmt.test) || extractAllowlistExitGuard(stmt.test, env.staticArrayVars);
         if (guarded && elseEnv.get(guarded.name)) {
           elseEnv.set(guarded.name, cloneTaintWithSanitizers(elseEnv.get(guarded.name), guarded.sinks));
         }
         return elseEnv;
       }
       if (elseExits && !thenExits) return thenEnv;
-      return joinEnvs(thenEnv, elseEnv);
+      return mergeEnvs(thenEnv, elseEnv);
     }
     case 'TryStatement': {
-      let merged = analyzeStatement(stmt.block, cloneEnv(env), ctx, sinkRecorder, returnCollector);
+      let merged = analyzeStatement(stmt.block, forkEnv(env), ctx, sinkRecorder, returnCollector);
       if (stmt.handler && stmt.handler.body) {
-        merged = joinEnvs(merged, analyzeStatement(stmt.handler.body, cloneEnv(env), ctx, sinkRecorder, returnCollector));
+        merged = mergeEnvs(merged, analyzeStatement(stmt.handler.body, forkEnv(env), ctx, sinkRecorder, returnCollector));
       }
       if (stmt.finalizer) merged = analyzeStatement(stmt.finalizer, merged, ctx, sinkRecorder, returnCollector);
       return merged;
@@ -339,15 +333,15 @@ function analyzeStatement(stmt, env, ctx, sinkRecorder, returnCollector) {
     case 'ForOfStatement':
     case 'WhileStatement':
     case 'DoWhileStatement': {
-      const pass1 = analyzeStatement(stmt.body, cloneEnv(env), ctx, null, null);
-      const joined = joinEnvs(env, pass1);
-      return joinEnvs(joined, analyzeStatement(stmt.body, cloneEnv(joined), ctx, sinkRecorder, returnCollector));
+      const pass1 = analyzeStatement(stmt.body, forkEnv(env), ctx, null, null);
+      const joined = mergeEnvs(env, pass1);
+      return mergeEnvs(joined, analyzeStatement(stmt.body, forkEnv(joined), ctx, sinkRecorder, returnCollector));
     }
     case 'SwitchStatement': {
       evalExpr(stmt.discriminant, env, ctx, sinkRecorder);
-      let merged = cloneEnv(env);
+      let merged = forkEnv(env);
       for (const c of stmt.cases || []) {
-        merged = joinEnvs(merged, analyzeStatements(c.consequent, cloneEnv(env), ctx, sinkRecorder, returnCollector));
+        merged = mergeEnvs(merged, analyzeStatements(c.consequent, forkEnv(env), ctx, sinkRecorder, returnCollector));
       }
       return merged;
     }
@@ -358,7 +352,7 @@ function analyzeStatement(stmt, env, ctx, sinkRecorder, returnCollector) {
         if (stmt.declaration.type === 'FunctionDeclaration' || stmt.declaration.type === 'FunctionExpression' || stmt.declaration.type === 'ArrowFunctionExpression') {
           if (!ctx.analyzedFns || !ctx.analyzedFns.has(stmt.declaration)) {
             if (ctx.analyzedFns) ctx.analyzedFns.add(stmt.declaration);
-            analyzeFunctionBody(stmt.declaration, cloneEnv(env), ctx, sinkRecorder, null);
+            analyzeFunctionBody(stmt.declaration, forkEnv(env), ctx, sinkRecorder, null);
           }
         } else {
           evalExpr(stmt.declaration, env, ctx, sinkRecorder);
@@ -373,7 +367,7 @@ function analyzeStatement(stmt, env, ctx, sinkRecorder, returnCollector) {
           const fn = m.value || m;
           if (!ctx.analyzedFns || !ctx.analyzedFns.has(fn)) {
             if (ctx.analyzedFns) ctx.analyzedFns.add(fn);
-            analyzeFunctionBody(fn, cloneEnv(env), ctx, sinkRecorder, null);
+            analyzeFunctionBody(fn, forkEnv(env), ctx, sinkRecorder, null);
           }
         } else if (m && m.type === 'PropertyDefinition' && m.value) {
           evalExpr(m.value, env, ctx, sinkRecorder);
@@ -388,6 +382,7 @@ function analyzeStatement(stmt, env, ctx, sinkRecorder, returnCollector) {
 
 function analyzeFunctionBody(fnNode, env, ctx, sinkRecorder, returnCollector) {
   if (!fnNode || !fnNode.body) return;
+  clearParamMeta(fnNode, env);
   if (fnNode.body.type === 'BlockStatement') {
     analyzeStatements(fnNode.body.body, env, ctx, sinkRecorder, returnCollector);
   } else {
@@ -449,12 +444,7 @@ function analyzeJsTaint(code, filePath, options = {}) {
 
   const namedFns = collectNamedFunctions(program);
   const structuralRedirectSanitizers = collectStructuralRedirectSanitizers(namedFns);
-  const ctx = {
-    returnTaintParams: new Map(),
-    sinkParams: new Map(),
-    structuralRedirectSanitizers,
-    analyzedFns: null,
-  };
+  const ctx = { returnTaintParams: new Map(), sinkParams: new Map(), structuralRedirectSanitizers, analyzedFns: null, depth: 0, depthExceeded: false };
   buildHelperSummaries(namedFns, ctx);
   ctx.analyzedFns = new WeakSet();
 
@@ -472,26 +462,27 @@ function analyzeJsTaint(code, filePath, options = {}) {
   for (const [, info] of namedFns) {
     if (!ctx.analyzedFns.has(info.node)) {
       ctx.analyzedFns.add(info.node);
-      analyzeFunctionBody(info.node, cloneEnv(topEnv), ctx, recordFinding, null);
+      analyzeFunctionBody(info.node, forkEnv(topEnv), ctx, recordFinding, null);
     }
   }
-  for (const pf of [
-    ...analyzeJsStructuralPatterns(program, namedFns),
-    ...analyzeJsExtraPatterns(program),
-    ...analyzeJsStructuralProvers(program),
-    ...analyzeJsWebSinks(program, ctx.structuralRedirectSanitizers),
-  ]) {
+  const extraFindings = [];
+  for (const runPass of [() => analyzeJsStructuralPatterns(program, namedFns), () => analyzeJsExtraPatterns(program), () => analyzeJsStructuralProvers(program), () => analyzeJsWebSinks(program, ctx.structuralRedirectSanitizers)]) {
+    try { extraFindings.push(...runPass()); } catch (err) { if (err instanceof RangeError) ctx.depthExceeded = true; else throw err; }
+  }
+  for (const pf of extraFindings) {
     const key = `${pf.sink}:${pf.line}:${pf.source}`;
     if (!seen.has(key)) { seen.add(key); findings.push(pf); }
     else if (pf.proven) for (const f of findings) if (f.structural && `${f.sink}:${f.line}:${f.source}` === key) f.proven = true;
   }
 
+  const notChecked = split.skippedLines.map((n) => `${filePath}:${n} code line over 1000 characters (minified) was not analysed`);
+  if (ctx.depthExceeded) notChecked.push(`${filePath}: AST nesting exceeded maximum depth (${MAX_AST_DEPTH}); deeper branches were not analysed`);
   return {
     status: 'analyzed',
     findings,
-    summary: { functionsAnalyzed: namedFns.size, helperSummaries: ctx.returnTaintParams.size + ctx.sinkParams.size, skippedLongLines: split.skippedLines },
+    summary: { functionsAnalyzed: namedFns.size, helperSummaries: ctx.returnTaintParams.size + ctx.sinkParams.size, skippedLongLines: split.skippedLines, depthExceeded: ctx.depthExceeded },
     // Doctrine 6: a line this run did not read is said so, file:line, wherever the report is read.
-    notChecked: split.skippedLines.map((n) => `${filePath}:${n} code line over 1000 characters (minified) was not analysed`),
+    notChecked,
   };
 }
 

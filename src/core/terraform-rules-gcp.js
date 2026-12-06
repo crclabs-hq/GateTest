@@ -2,10 +2,27 @@
 
 /** GCP Terraform rules: public storage IAM, Cloud SQL exposure, GKE posture, world-open firewall. */
 
+const { evalHclExpr } = require('./ast-hcl');
 const { attr, blocksOf, firstBlock, hasDynamic, toList, exposedAdminPort, hit, isWorldCidr } = require('./terraform-rule-helpers');
 
 const PUBLIC_MEMBERS = new Set(['allUsers', 'allAuthenticatedUsers']);
 const SECURE_SSL_MODES = new Set(['ENCRYPTED_ONLY', 'TRUSTED_CLIENT_CERTIFICATE_REQUIRED']);
+
+function isPureInterpolation(s) {
+  let i = 0;
+  while (i < s.length) {
+    if (s[i] !== '$' || s[i + 1] !== '{') return false;
+    let depth = 1;
+    i += 2;
+    while (i < s.length && depth > 0) {
+      if (s[i] === '$' && s[i + 1] === '{') { depth += 1; i += 2; }
+      else if (s[i] === '}') { depth -= 1; i += 1; }
+      else { i += 1; }
+    }
+    if (depth !== 0) return false;
+  }
+  return s.length > 0;
+}
 
 function storagePublic(res, env) {
   const members = attr(res, 'members', env);
@@ -58,8 +75,16 @@ function gkeCluster(res, env) {
   const auth = firstBlock(res, 'master_auth');
   const user = auth && attr(auth, 'username', env);
   if (user && typeof user.value === 'string' && user.value !== '') {
-    out.push(hit('gcp-gke-basic-auth', user.line, 'GKE master_auth sets a basic-auth `username` — static password access to the Kubernetes API',
-      'Remove `username`/`password` from master_auth and use IAM or client certificates.'));
+    const trimmed = user.value.trim();
+    let resolved = user.value;
+    if (isPureInterpolation(trimmed)) {
+      const ref = /^\$\{\s*((?:var|local)\.[A-Za-z_][A-Za-z0-9_-]*)\s*\}$/.exec(trimmed);
+      resolved = ref ? evalHclExpr(ref[1], env) : undefined;
+    }
+    if (typeof resolved === 'string' && resolved !== '') {
+      out.push(hit('gcp-gke-basic-auth', user.line, 'GKE master_auth sets a basic-auth `username` — static password access to the Kubernetes API',
+        'Remove `username`/`password` from master_auth and use IAM or client certificates.'));
+    }
   }
   const priv = firstBlock(res, 'private_cluster_config');
   const nodes = priv && attr(priv, 'enable_private_nodes', env);

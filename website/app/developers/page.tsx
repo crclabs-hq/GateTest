@@ -11,8 +11,9 @@ import { ACTION_USES, distribution } from "@/app/lib/distribution";
 // captured run (data/developers-sample-run.json) and carries its own version.
 import siteStats from "../data/site-stats.json";
 import sampleRun from "../data/developers-sample-run.json";
-import { REPO_SCAN_TIER_COUNT, SUBSCRIPTION_PLAN_COUNT } from "@/app/lib/public-facts";
+import { CLI_QUICK_SUITE_MODULES, REPO_SCAN_TIER_COUNT, SUBSCRIPTION_PLAN_COUNT } from "@/app/lib/public-facts";
 import { TIERS } from "@/app/lib/checkout-tiers";
+import { proof, SCAN_SECONDS, MEASURED_ON } from "../components/home/home-data";
 import { defaultStats } from "../components/site/StatTiles";
 import { Hero, Section, Card, Terminal } from "../components/v2";
 import CopyButton from "../components/CopyButton";
@@ -102,7 +103,13 @@ const CMD_ROW = "rounded-[var(--v2-radius-sm)] bg-[var(--v2-bg-alt)] text-[var(-
 
 export default function DevelopersPage() {
   const modules = siteStats.modules.total;
-  const stats = defaultStats();
+  // The default tiles carry a green-module count last measured long ago and a
+  // typed speed. This page shows the recorded run's own figures instead.
+  const stats = [
+    ...defaultStats().slice(0, 2),
+    { value: String(CLI_QUICK_SUITE_MODULES), label: "modules in the CLI quick suite" },
+    { value: `${SCAN_SECONDS} s`, label: `quick suite on ${proof.scan.files} files`, note: `median of ${proof.scan.durationRuns} runs · recorded ${MEASURED_ON}` },
+  ];
   return (
     <main>
       <Section wrap={false}>

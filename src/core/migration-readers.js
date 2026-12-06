@@ -87,10 +87,12 @@ function readAddColumn(toks, i, alter, out) {
   const has = (...seq) => topDefn.some((t, x) => seq.every((s, y) => isWord(topDefn[x + y], s)));
   // Column constraint `NOT NULL` at depth 0 — never the SQL predicate `IS NOT NULL` (e.g. WHERE or CHECK).
   const hasNotNull = topDefn.some((t, x) => isWord(t, 'NOT') && isWord(topDefn[x + 1], 'NULL') && !isWord(topDefn[x - 1], 'IS'));
-  // serial types and identity columns carry their own default (a sequence backfills every row).
-  let implicit = topDefn.some((t) => isWord(t) && /^(?:SMALL|BIG)?SERIAL[248]?$/.test(t.u)) || has('GENERATED', 'ALWAYS', 'AS', 'IDENTITY') || has('GENERATED', 'BY', 'DEFAULT', 'AS', 'IDENTITY');
+  // serial types, identity columns, and GENERATED ALWAYS AS (...) STORED/VIRTUAL columns compute their own values for every row.
+  let implicit = topDefn.some((t) => isWord(t) && /^(?:SMALL|BIG)?SERIAL[248]?$/.test(t.u))
+    || has('GENERATED', 'ALWAYS', 'AS')
+    || has('GENERATED', 'BY', 'DEFAULT', 'AS', 'IDENTITY');
   // The COLUMN keyword omitted (MySQL / T-SQL): computed (`GENERATED ... STORED`, `AS (expr)`) and `IDENTITY(1,1)` columns need no
-  // default either. (The `ADD COLUMN ... GENERATED` behaviour is left exactly as it was: a follow-up, not this change.)
+  // default either.
   if (!isWord(toks[i + 1], 'COLUMN')) implicit = implicit || has('GENERATED') || has('IDENTITY') || topDefn.some((t) => isWord(t, 'AS'));
   if (hasNotNull && !has('DEFAULT') && !implicit) {
     out.destructive.push({ rule: 'add-notnull-no-default', line: toks[i].line, pos: i, table: alter || '', excused: false });
@@ -153,7 +155,8 @@ function readCreate(toks, i, out, top, ctx) {
   if (isWord(toks[j], 'IF') && isWord(toks[j + 1], 'NOT') && isWord(toks[j + 2], 'EXISTS')) { ifNotExists = true; j += 3; }
   const q = qname(toks, j);
   if (!q) return;
-  const rec = { kind: kind.toLowerCase(), key: q.key, pos: i, line: toks[i].line, top, plain: !ifNotExists && !mods.includes('TEMP') && !mods.includes('TEMPORARY'), table: '' };
+  const temporary = mods.includes('TEMP') || mods.includes('TEMPORARY');
+  const rec = { kind: kind.toLowerCase(), key: q.key, last: q.last, pos: i, line: toks[i].line, top, plain: !ifNotExists && !temporary, temporary, table: '' };
   if (kind === 'INDEX') {
     // Cap 64 tokens for `ON <table>`: past it the table stays unknown, and an index with an unknown table never excuses a DROP INDEX (the firing side).
     for (let k = q.next; k < toks.length && k < q.next + 64 && !isPunct(toks[k], ';'); k += 1) {
@@ -255,4 +258,28 @@ function whereKind(toks, k) {
   return 'other';
 }
 
-module.exports = { emptyNewTable, isStatementStartKeyword, STMT_START, readAlter, readSetNotNull, readAddColumn, readDrop, readTruncate, readCreate, readUpdate };
+function readNotNullCheck(toks, i, alter, out, top) {
+  if (!alter || !isWord(toks[i + 1], 'CONSTRAINT')) return;
+  const cname = qname(toks, i + 2);
+  if (!cname || !isWord(toks[cname.next], 'CHECK') || !isPunct(toks[cname.next + 1], '(')) return;
+  const cols = new Set();
+  let depth = 0;
+  for (let k = cname.next + 2; k < toks.length; k += 1) {
+    const t = toks[k];
+    if (isPunct(t, '(')) { depth += 1; continue; }
+    if (isPunct(t, ')')) { if (depth === 0) { if (cols.size > 0) out.nnChecks.push({ table: alter, name: cname.key, cols, pos: i, top }); return; } depth -= 1; continue; }
+    if (depth > 0) continue;
+    if (isWord(t, 'OR', 'CASE', 'WHEN', 'ELSE') || (isWord(t, 'NOT') && !isWord(toks[k - 1], 'IS'))) return;
+    if ((t.t === 'w' || t.t === 'i') && !isWord(t, 'AND', 'NOT', 'IS', 'NULL')) {
+      const q = qname(toks, k);
+      if (q && isWord(toks[q.next], 'IS') && isWord(toks[q.next + 1], 'NOT') && isWord(toks[q.next + 2], 'NULL')) { cols.add(q.last); k = q.next + 2; }
+    }
+  }
+}
+
+function readValidateConstraint(toks, i, alter, out, top) {
+  const cname = alter && isWord(toks[i + 1], 'CONSTRAINT') ? qname(toks, i + 2) : null;
+  if (cname) out.validates.push({ table: alter, name: cname.key, pos: i, top });
+}
+
+module.exports = { emptyNewTable, isStatementStartKeyword, STMT_START, readAlter, readSetNotNull, readAddColumn, readDrop, readTruncate, readCreate, readUpdate, readNotNullCheck, readValidateConstraint };

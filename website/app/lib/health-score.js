@@ -219,15 +219,17 @@ function deriveModuleCoverage(results) {
   for (const r of safe) {
     // A module that threw never judged anything: it counts as not checked; one that failed ON FINDINGS judged.
     if (r.crashed === true || failedToRun(r)) {
-      notChecked.push({ module: r.module || r.name || '(unknown)', reason: 'crashed: ' + String(r.error || 'did not complete').slice(0, 200) });
+      notChecked.push({ module: r.module || r.name || '(unknown)', reason: 'crashed: ' + String(r.error || 'did not complete').slice(0, 200), kind: 'failed' });
       continue;
     }
     const nc = (Array.isArray(r.checks) ? r.checks : []).find((c) => c && c.notChecked === true)
-      || (r.status === 'skipped' || r.skipKind ? { message: r.error } : null);
+      || (r.status === 'skipped' || r.skipKind ? { message: r.error, reasonKind: r.reasonKind } : null);
     if (nc) {
+      const kind = nc.reasonKind || r.reasonKind;
       notChecked.push({
         module: r.module || r.name || '(unknown)',
         reason: nc.message || 'not checked',
+        ...(kind ? { kind } : {}),
       });
     }
   }
@@ -285,7 +287,7 @@ function deriveFreeCheckNames(results, liveModules) {
       out.push({
         module: moduleName,
         status: 'not-checked',
-        reason: notCheckedCheck.message || 'not checked',
+        reason: notCheckedCheck.message || 'not checked', ...(notCheckedCheck.reasonKind ? { kind: notCheckedCheck.reasonKind } : {}),
         duration: r.duration,
         checks: [],
       });

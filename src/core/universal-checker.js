@@ -48,10 +48,12 @@ const { GO_SPEC } = require('./language-rules/go');
 const { PYTHON_SPEC } = require('./language-rules/python');
 const { JAVA_SPEC } = require('./language-rules/java');
 const { RUST_SPEC } = require('./language-rules/rust');
-// Proofs for the raw-line specs below (ruby, php, kotlin). The four measured
-// languages import theirs inside src/core/language-rules/.
+const { KOTLIN_SPEC } = require('./language-rules/kotlin');
+const { SWIFT_SPEC } = require('./language-rules/swift');
+// Proofs for the raw-line specs below (ruby, php). The extracted languages
+// import theirs inside src/core/language-rules/.
 const idioms = require('./language-idioms');
-const { shellInterpDowngrade } = require('./language-rules/ruby-shell');
+const { shellInterpDowngrade, isRubyEvalDecl, isShadowedRubyEval } = require('./language-rules/ruby-shell');
 
 /**
  * Skip these files & directories entirely.
@@ -110,7 +112,7 @@ const LANGUAGE_SPECS = {
       // operator input, and is not this question. The ten review inputs
       // that broke the enumerated proof are pinned as blocking in
       // tests/precision-operator-cli-eval-blocks.test.js.
-      { name: 'eval', pattern: /(?<![.\w])(?:instance_|class_|module_)?eval(?:\s*\(\s*|\s+)(?!['"])[A-Za-z_([@$:](?![^\n]*(?:__FILE__|__LINE__|\.lineno\b))/, severity: 'error',
+      { name: 'eval', pattern: /(?<![.\w])(?<!(?<!:):)(?:instance_|class_|module_)?eval(?:\s*\(\s*|\s+)(?!['"]|&|(?:do|if|unless|while|until|end|and|or|then|rescue|else|elsif|when|in)\b)[A-Za-z_([@$:](?![^\n]*(?:__FILE__|__LINE__|\.lineno\b))/, severity: 'error', quietIf: isRubyEvalDecl, exempt: isShadowedRubyEval,
         message: 'eval() of a non-literal expression — arbitrary code execution risk',
         suggestion: 'Refactor to call the target method directly; never eval user-controlled strings.' },
       // `exec` only when bare or on Kernel — `pg_conn.exec("NOTIFY #{...}")`
@@ -198,7 +200,7 @@ const LANGUAGE_SPECS = {
     name: 'csharp',
     displayName: 'C#',
     extensions: ['.cs'],
-    testFilePattern: /Test(s)?\.cs$|(^|\/)(test|tests)\//i,
+    testFilePattern: /Test(s)?\.cs$|(^|\/)(test|tests)\/|\.Tests?\//i,
     patterns: [
       { name: 'console-writeline', pattern: /^\s*Console\.WriteLine\s*\(/, severity: 'info',
         message: 'Console.WriteLine in library code — use a logger',
@@ -212,51 +214,8 @@ const LANGUAGE_SPECS = {
     ],
   },
 
-  kotlin: {
-    name: 'kotlin',
-    displayName: 'Kotlin',
-    extensions: ['.kt', '.kts'],
-    testFilePattern: /Test\.kts?$|(^|\/)test\//i,
-    patterns: [
-      { name: 'not-null-assert', pattern: /!!(?![!=])/, severity: 'warning',
-        message: '!! (not-null assertion) throws NullPointerException — defeats Kotlin null safety',
-        suggestion: 'Use ?.let { }, ?: (Elvis), or handle null explicitly.' },
-      { name: 'println-in-lib', pattern: /^\s*println\s*\(/, severity: 'info',
-        message: 'println in source — use a logger',
-        suggestion: 'Use SLF4J or a Kotlin logging library.' },
-      // `exempt` — TODO("<message> is not supported …") is the deliberate
-      // throw for an option a platform does not offer (ktor MediaDevices.kt),
-      // and so is TODO("… only available for <platform>") as the body of an
-      // `actual` declaration in a source set that excludes that platform
-      // (ktor SessionDeferral.web.kt). A bare TODO() or a "not yet
-      // implemented" message is still a stub.
-      { name: 'todo-call', pattern: /\bTODO\s*\([^)]*\)/, severity: 'error',
-        exempt: idioms.isUnsupportedFeatureTodo,
-        message: 'TODO() placeholder left in code — throws NotImplementedError at runtime',
-        suggestion: 'Replace with real implementation before merge.' },
-    ],
-  },
-
-  swift: {
-    name: 'swift',
-    displayName: 'Swift',
-    extensions: ['.swift'],
-    testFilePattern: /Tests?\.swift$|(^|\/)Tests?\//,
-    patterns: [
-      { name: 'fatal-error', pattern: /\bfatalError\s*\(/, severity: 'warning',
-        message: 'fatalError crashes the app — use only for truly unrecoverable states',
-        suggestion: 'Return an optional, throw, or degrade gracefully.' },
-      { name: 'force-try', pattern: /\btry!\s/, severity: 'warning',
-        message: 'try! crashes on error — handle with do/catch or try?',
-        suggestion: 'Use do { try ... } catch { ... } or try? for optional handling.' },
-      { name: 'force-unwrap', pattern: /!\s*(\.|\)|\r?$|,)/, severity: 'info',
-        message: 'Force-unwrap — verify the value cannot be nil',
-        suggestion: 'Use if-let, guard-let, or the nil-coalescing operator.' },
-      { name: 'print-in-lib', pattern: /^\s*print\s*\(/, severity: 'info',
-        message: 'print() in source — consider os_log or a logger',
-        suggestion: 'Use Logger (Apple Unified Logging) for production code.' },
-    ],
-  },
+  kotlin: KOTLIN_SPEC,
+  swift: SWIFT_SPEC,
 };
 
 /**
@@ -378,10 +337,10 @@ function runLanguageChecks(lang, projectRoot, result, options = {}) {
  * Java and Rust file in test scope: every error dropped to a warning and the
  * gate could not block. The canonical predicate (src/core/test-paths.js)
  * is the one answer, and it knows the language conventions (`_test.go`,
- * `FooTest.java`, `test_x.py`). GT-F.80: the go/python/java/rust specs in
- * language-rules/ no longer carry a pattern of their own. A spec may still
- * declare `testFilePattern` inline here (ruby, php, csharp, kotlin, swift:
- * the table in this file, not yet folded into test-paths.js).
+ * `FooTest.java`, `test_x.py`, Kotlin/Swift test classes and targets). GT-F.80:
+ * the go/python/java/rust/kotlin/swift specs in language-rules/ carry no
+ * pattern of their own. A spec may still declare `testFilePattern` inline here
+ * (ruby, php, csharp: the table in this file, not yet folded into test-paths.js).
  */
 function isTestFile(spec, relPath) {
   return isTestPath(relPath) || Boolean(spec.testFilePattern && spec.testFilePattern.test(relPath));

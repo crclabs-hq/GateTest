@@ -22,7 +22,7 @@
  */
 
 const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
-const { customerReason, customerNotChecked, customerCoverageReason, customerRootCause, customerRuleId } = require('./not-checked-copy');
+const { customerReason, customerNotChecked, customerRootCause, customerRuleId } = require('./not-checked-copy');
 const { moduleLabel } = require('./module-label');
 const { isLicensedFinding, licensedNotCheckedLines } = require('./licensed-entitlement');
 const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
@@ -30,6 +30,7 @@ const { isTierExclusionDeferral } = require('./tier-exclusions');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { GATE_SHAPES } = require('../../../src/core/gate-status.js');
+const { skipLabelOf, notCheckedStatus, partialReadStatus } = require('./skip-reason');
 const { computeGateVerdict, commitStateOf, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, notCheckedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, baseUnreadOf, unreadChangedLines, unreadChangedStatusText, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
@@ -210,13 +211,12 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
   const diffScope = diffScopeOf(scanResult);
   // A read the host or the file cap cut short is never "All N modules passed".
   const cov = verdict.state !== 'failure' ? treeCoverageOf(scanResult) : null;
+  if (cov && cov.trimmed) return notCheckedStatus(`${diffScope ? 'Diff-scoped · ' : ''}${GATE_SHAPES.PARTIAL} Partial: result over the size limit, some details not shown`, [], `, ${totalIssues} issue${totalIssues === 1 ? '' : 's'} found`, suffix);
   if (cov) {
     const lead = diffScope ? 'Diff-scoped · ' : '';
-    const head = `${lead}${GATE_SHAPES.PARTIAL} Partial: ${cov.filesAnalysed !== null && cov.filesInRepo !== null ? `${cov.filesAnalysed} of ${cov.filesInRepo} files read` : 'part of the repository read'}${cov.changedRead ? `, ${cov.changedRead}` : ''}`;
-    const tail = `${cov.changedRead ? ';' : ','} rest not checked${suffix}`;
-    const room = 140 - head.length - tail.length - 4;
-    const why = cov.reason && room > 12 ? ` (${customerCoverageReason(cov.reason).slice(0, room)})` : '';
-    return `${head}${why}${tail}`.slice(0, 140);
+    const head = `${lead}${GATE_SHAPES.PARTIAL} Partial: ${cov.filesAnalysed !== null && cov.filesInRepo !== null ? `${cov.filesAnalysed} of ${cov.filesInRepo} files read` : 'part of the repository read'}`;
+    const found = `, ${totalIssues} issue${totalIssues === 1 ? '' : 's'} found`;
+    return partialReadStatus({ head, found, changedRead: cov.changedRead, short: cov.short, suffix });
   }
   if (diffScope && verdict.state !== 'failure') {
     const found = totalIssues === 0 ? 'clean' : `${totalIssues} issue${totalIssues === 1 ? '' : 's'}`;
@@ -226,7 +226,7 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
   // never "All N modules passed" (Doctrine 1, 6): the count of not-checked ones is in the 140 characters.
   const notChecked = notCheckedModulesOf(scanResult);
   if (notChecked.length > 0 && totalIssues === 0) {
-    return `${GATE_SHAPES.PARTIAL} ${moduleCount - notChecked.length} of ${moduleCount} modules passed, ${notChecked.length} not checked (${notChecked.map((m) => m.name).join(', ')}) — 0 issues found${suffix}`.slice(0, 140);
+    return notCheckedStatus(`${GATE_SHAPES.PARTIAL} ${moduleCount - notChecked.length} of ${moduleCount} modules passed, ${notChecked.length} not checked`, notChecked, ' — 0 issues found', suffix);
   }
   if (totalIssues === 0) {
     return `All ${moduleCount} module${moduleCount === 1 ? '' : 's'} passed — 0 issues found${suffix}`.slice(0, 140);
@@ -360,14 +360,14 @@ function notCheckedLines(scanResult, modules) {
   if (isEngineFallback(scanResult)) {
     out.push(`> ${STATE_MARKS.cannotTell} **${fallbackSentence(scanResult, modules.length)}** The next push re-runs the full engine.`);
   }
-  if (scanResult.coverageTruncated === true && typeof scanResult.filesAnalysed === 'number' && typeof scanResult.filesInRepo === 'number') {
-    const covered = treeCoverageOf(scanResult);
-    const why = covered.reason ? customerCoverageReason(covered.reason) : null;
-    const cause = why ? `the whole-repository archive was not used (${why.slice(0, 200)})` : 'the repository is over the per-scan file cap';
-    out.push(`> **Coverage:** ${scanResult.filesAnalysed} of ${scanResult.filesInRepo} files analysed${covered.changedRead ? `, ${covered.changedRead}` : ''} — ${cause}, so ${scanResult.filesInRepo - scanResult.filesAnalysed} file${scanResult.filesInRepo - scanResult.filesAnalysed === 1 ? ' was' : 's were'} not read.`);
+  const covered = treeCoverageOf(scanResult), unreadFiles = unreadFilesOf(scanResult);
+  if (covered && !covered.trimmed && covered.filesAnalysed !== null && covered.filesInRepo !== null) {
+    // The files no scan can read have their own line below: they are not laid at the cap's door.
+    const n = covered.filesInRepo - covered.filesAnalysed - (unreadFiles ? unreadFiles.total : 0);
+    out.push(`> **Coverage:** ${covered.filesAnalysed} of ${covered.filesInRepo} files analysed${covered.changedRead ? `, ${covered.changedRead}` : ''} — ${covered.cause || 'the repository is over the per-scan file cap'}${n > 0 ? `, so ${n} file${n === 1 ? ' was' : 's were'} not read` : ''}.`);
   }
+  if ((covered && covered.trimmed) || (scanResult.engineMeta && scanResult.engineMeta.resultTruncated)) out.push('> **Trimmed:** every finding is counted, but the result was over the size limit, so some details are not shown.');
   // Files no scan can read (binary, over the per-file limit): said whenever there are any (KI 182).
-  const unreadFiles = unreadFilesOf(scanResult);
   if (unreadFiles) out.push(`> **Not read:** ${unreadFiles.sentence}.`);
   // The changed files that were not read, named with the reason and what to do (the count alone cost a sibling
   // platform a day): the paths go only to the PR on the repository they came from, like a finding's path.
@@ -408,7 +408,7 @@ function notCheckedLines(scanResult, modules) {
   const notRun = [
     ...couldNotLook.map((m) => `\`${m.name}\` (${customerNotChecked(m)})`),
     ...deferred.map((d) => `\`${d && d.module ? d.module : d}\`${d && d.runsIn ? ` (runs in ${d.runsIn})` : ''}`),
-    ...skipped.filter((n) => !deferred.some((d) => (d && d.module) === n)).map((n) => `\`${n}\``),
+    ...skipped.filter((n) => !deferred.some((d) => (d && d.module) === n)).map((n) => skipLabelOf(modules.find((m) => m && m.name === n))),
   ];
   if (notRun.length) out.push(`> **Not checked:** ${notRun.join(', ')}`);
   for (const l of licensedNotCheckedLines(scanResult.engineMeta)) out.push(`> **Not checked:** ${l}`);
@@ -802,7 +802,7 @@ function publicCoverageComplete(scanResult) {
     const noFinding = !(m.issues > 0);
     if (m.error || m.timedOut === true || ((m.status === 'failed' || m.status === 'error' || m.status === 'timeout') && noFinding)) return false;
     if (m.status === 'skipped' || m.status === 'deferred') {
-      const byDesign = standing.has(m.name) || (m.status === 'skipped' && m.checks === 0 && !m.skipped);
+      const byDesign = standing.has(m.name) || (m.status === 'skipped' && m.checks === 0 && (!m.skipped || m.skipReason === 'no-checks'));
       if (!byDesign) return false;
     }
   }

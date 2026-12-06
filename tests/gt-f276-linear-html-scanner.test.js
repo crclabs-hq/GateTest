@@ -149,20 +149,34 @@ describe('[GT-F.276] linear-html-scanner (KI 214)', () => {
   });
 
   it('QUADRATIC CONTROL: assertGrowsLinearly rejects a naive O(n^2) angle-bracket scanner', async () => {
-    // Mimics pre-KI-214 quadratic scanning: each `<` scans forward to EOF looking for `>`.
+    // Mimics pre-KI-214 quadratic scanning: each `<` scans forward char-by-char to EOF looking for `>`.
+    // Using an explicit charCodeAt loop (rather than String.prototype.indexOf) avoids V8 SIMD memchr
+    // shrinking the quadratic term relative to O(n) builtin-call overhead on x86_64 CI runners, so the
+    // 8x growth ratio stays tightly near the theoretical 64x (far above the 22.6x limit).
     function naiveQuadraticScan(src) {
       let misses = 0;
       for (let i = 0; i < src.length; i += 1) {
-        if (src.charCodeAt(i) === 60 && src.indexOf('>', i + 1) === -1) misses += 1;
+        if (src.charCodeAt(i) === 60) {
+          let found = false;
+          for (let j = i + 1; j < src.length; j += 1) {
+            if (src.charCodeAt(j) === 62) { found = true; break; }
+          }
+          if (!found) misses += 1;
+        }
       }
       return misses;
     }
 
+    // Warm up JIT before measuring so V8 tier-up cannot skew small vs large samples mid-round.
+    for (let w = 0; w < 5; w += 1) assert.equal(naiveQuadraticScan('<'.repeat(500)), 500);
+
     await assert.rejects(
       assertGrowsLinearly(assert, 'naive-quadratic-<', (n) => {
         const input = '<'.repeat(n);
-        return () => naiveQuadraticScan(input);
-      }, { sizes: [500, 4000], maxEscalation: 4 }),
+        return () => {
+          assert.equal(naiveQuadraticScan(input), n);
+        };
+      }, { sizes: [500, 4000], maxEscalation: 1 }),
       /super-linear growth/,
     );
   });

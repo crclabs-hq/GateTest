@@ -215,7 +215,15 @@ function gateProblems(text) {
   }
   for (const [s, i] of suites) {
     if (!(key >= 0 && cache > key && install > cache && i > install)) problems.push(`"${s.name}" runs before the Chromium steps`);
-    if (!/^\s*export GATETEST_REQUIRE_BROWSER=1\b/m.test(String(s.run))) problems.push(`"${s.name}" does not export GATETEST_REQUIRE_BROWSER=1`);
+    const runText = String(s.run);
+    const laneMatches = [...runText.matchAll(/--lane '([\w.-]+)(?:@\d+)?=([^']*)'/g)].filter(([, , cmd]) => SUITE_RE.test(cmd));
+    if (laneMatches.length > 0) {
+      for (const [, laneName, cmd] of laneMatches) {
+        if (!/^\s*export GATETEST_REQUIRE_BROWSER=1\b/m.test(cmd)) problems.push(`"${s.name}" lane "${laneName}" does not export GATETEST_REQUIRE_BROWSER=1`);
+      }
+    } else if (!/^\s*export GATETEST_REQUIRE_BROWSER=1\b/m.test(runText)) {
+      problems.push(`"${s.name}" does not export GATETEST_REQUIRE_BROWSER=1`);
+    }
   }
   return problems;
 }
@@ -229,7 +237,7 @@ describe('.gluecron/workflows/ci.yml — the merge gate runs the browser tests',
 
   it('control: each rule fires on a deliberately broken copy', () => {
     const broken = [
-      [raw.replace('          export GATETEST_REQUIRE_BROWSER=1\n          echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"\n          node scripts/run-tests.js --concurrency 4 --timeout 60000 --timings "$SUITE_TMP/test-timings.json" --slowest 15 tests/*.test.js 2>&1 | tee "$SUITE_TMP/test-suite.tap"', '          node scripts/run-tests.js --concurrency 4 --timeout 60000 tests/*.test.js 2>&1 | tee "$SUITE_TMP/test-suite.tap"'), /"Independent checks as concurrent lanes[^"]*" does not export GATETEST_REQUIRE_BROWSER=1/],
+      [raw.replace('          export GATETEST_REQUIRE_BROWSER=1\n', ''), /"Independent checks as concurrent lanes[^"]*" lane "fast-suite-1" does not export GATETEST_REQUIRE_BROWSER=1/],
       [raw.replace('          key: ${{ env.PW_CACHE_KEY }}\n', '          key: ${{ env.PW_CACHE_KEY }}\n          restore-keys: |\n            pw-chromium-\n'), /restore-keys/],
       [raw.replace('          bash scripts/ops/playwright-chromium.sh probe\n', ''), /does not run the launch probe/],
       [raw.replace('          bash scripts/ops/playwright-chromium.sh install\n', '          echo skipped\n'), /does not run the shared install/],
