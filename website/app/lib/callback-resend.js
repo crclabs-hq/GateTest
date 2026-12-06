@@ -2,6 +2,7 @@
 
 /** Multi-channel verdict callback resend & dead-letter error persistence (KI 126b/c). */
 const { computeGateVerdict, commitStateOf, diffScopeLead } = require('./gate-verdict');
+const { redactForLog } = require('./api-error');
 const { merjaxEnv, gitHostBaseUrl } = require('./git-host-config');
 const { siteUrl } = require('./site-url');
 const { buildMarkdownComment } = require('./github-callback');
@@ -12,11 +13,15 @@ const CALLBACK_CHANNELS = Object.freeze(['hook', 'commitStatus', 'prComment']);
 const CHANNEL_STATES = Object.freeze(['delivered', 'undelivered', 'not_configured', 'skipped']);
 const REASON_TOKEN_RE = /^[a-z0-9:_-]{1,64}$/i;
 const CREDENTIAL_URL_RE = /(https?:\/\/)[^/\s@]+@/gi;
-const SECRET_QUERY_RE = /([?&](?:token|key|secret|auth|password|sig)=)[^&\s]+/gi;
+const SIG_QUERY_RE = /([?&]sig=)[^&\s]+/gi;
+const HOST_PAT_RE = /\bglc_[A-Za-z0-9_-]{8,}/g;
 
 function sanitizeErrorText(text) {
-  const clean = String(text || 'scan failed (not checked)').replace(CREDENTIAL_URL_RE, '$1[redacted]@').replace(SECRET_QUERY_RE, '$1[redacted]');
-  return clean.trim().slice(0, 500) || 'scan failed (not checked)';
+  const pre = String(text || 'scan failed (not checked)')
+    .replace(CREDENTIAL_URL_RE, '$1[redacted]@')
+    .replace(SIG_QUERY_RE, '$1[redacted]')
+    .replace(HOST_PAT_RE, '[redacted]');
+  return redactForLog(pre).trim().slice(0, 500) || 'scan failed (not checked)';
 }
 
 /** Bounded, secret-free per-channel delivery map for `metadata.callback.channels`. */

@@ -132,13 +132,18 @@ describe('KI 126(c) control pair 2: dead-letter error callback persistence & res
     });
     await runWorkerTick({
       sql: () => [], queueStore: qs, sendCallback,
-      runScan: async () => ({ status: 'failed', modules: [], totalIssues: 0, notCheckedReason: 'git-host:host_error', error: 'https://user:secret@host.example/repo?token=abc returned 503' }),
+      runScan: async () => ({
+        status: 'failed', modules: [], totalIssues: 0, notCheckedReason: 'git-host:host_error',
+        error: 'https://user:secret@host.example/repo?token=abc&api_key=ak999&sig=s1 Bearer eyJsecret123 glc_patSecret9999 returned 503',
+      }),
     });
     const saved = row.metadata.callback;
     assert.equal(saved.state, 'undelivered');
     assert.equal(saved.status, 503);
     assert.equal(saved.errorResult.status, 'failed');
-    assert.ok(!saved.errorResult.error.includes('secret') && !saved.errorResult.error.includes('token=abc'));
+    for (const leaked of ['secret', 'token=abc', 'ak999', 'sig=s1', 'eyJsecret123', 'glc_patSecret9999']) {
+      assert.ok(!saved.errorResult.error.includes(leaked), `must redact ${leaked}: ${saved.errorResult.error}`);
+    }
 
     const sentHooks = [];
     const res = await duplicatePush(qs, async (url, init) => {
@@ -217,6 +222,31 @@ describe('KI 126 retry-cap control & tick route wiring', () => {
     assert.equal(capped.resent, false);
     assert.equal(capped.reason, 'resend-cap');
     assert.equal(calls, before);
+  });
+
+  it('legacy-row compatibility: done row without channels resends all configured channels; dead row without errorResult is a safe no-op', async () => {
+    const { state, queueStore } = makeStoreRow(doneRow(70, { outcome: 'failed', status: 503, resends: 0 }));
+    const paths = [];
+    const fetchImpl = async (url) => {
+      paths.push(new URL(url).pathname);
+      return url.includes('/issues/42/comments') ? fakeResponse(200, []) : fakeResponse(201, { id: 5 });
+    };
+    const res = await duplicatePush(queueStore, fetchImpl);
+    assert.equal(res.body.callback, 'delivered');
+    assert.ok(paths.some((p) => p.includes('/api/hooks/gatetest')));
+    assert.ok(paths.some((p) => p.includes(`/statuses/${SHA}`)));
+    assert.ok(paths.some((p) => p.includes('/pulls/42/comments')));
+    assert.equal(state.row.metadata.callback.channels.hook.state, 'delivered');
+
+    const deadLegacy = makeStoreRow({
+      id: 71, event_id: EVENT_ID, status: 'dead', repository: 'o/r', sha: SHA, ref: 'refs/heads/main',
+      pull_request_number: null, result_json: null, metadata: { callback: { state: 'undelivered', status: 503, resends: 0 } },
+    });
+    let calls = 0;
+    const out = await cb.resendUndeliveredVerdict({ eventId: EVENT_ID, repository: 'o/r', sha: SHA, sql: () => [], queueStore: deadLegacy.queueStore, env: ENV, fetchImpl: async () => { calls += 1; return fakeResponse(200); }, sleepImpl });
+    assert.equal(out.resent, false);
+    assert.equal(out.reason, 'nothing-to-resend');
+    assert.equal(calls, 0);
   });
 
   it('worker tick route returns per-channel status including prComment failures', () => {
