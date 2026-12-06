@@ -84,12 +84,12 @@ describe('container-runtime-auditor', () => {
     assert.equal(report.notChecked.length, 0);
   }));
 
-  it('returns NOT CHECKED on empty directory and CLI exits 0', () => withTempDir((dir) => {
+  it('returns NOT CHECKED on empty directory and CLI exits 2', () => withTempDir((dir) => {
     const report = auditContainerRuntime(dir);
     assert.equal(report.status, 'NOT CHECKED');
     assert.equal(report.summary.filesAudited, 0);
     const cli = spawnSync(process.execPath, [CLI, '--target', dir, '--format', 'json'], { encoding: 'utf8' });
-    assert.equal(cli.status, 0);
+    assert.equal(cli.status, 2);
     assert.equal(JSON.parse(cli.stdout).status, 'NOT CHECKED');
   }));
 

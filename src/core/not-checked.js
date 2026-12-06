@@ -32,12 +32,17 @@ function isRealFailure(c) {
   return Boolean(c && c.passed === false && !isNotCheckedMarker(c));
 }
 
+/** Every check saying part of the module's job could not run, whatever else the module found: the one definition. */
+function partialMarkers(checks) {
+  return (Array.isArray(checks) ? checks : []).filter((c) => isNotCheckedMarker(c) && c.notChecked === true && c.partial === true);
+}
+
 function notCheckedVerdict(checks) {
   if (!Array.isArray(checks) || checks.length === 0) return null;
   // `partial: true` beside `notChecked: true`: part of the module's job could not run (the tree
   // was read, the history was not). It outranks the `evidence` of the part that did run, so the
   // module is not filed passed. A finding anywhere still wins: never hide a failure.
-  const partial = checks.find((c) => isNotCheckedMarker(c) && c.notChecked === true && c.partial === true);
+  const [partial] = partialMarkers(checks);
   if (partial && !checks.some(isRealFailure)) {
     return { kind: 'not_checked', reason: `NOT CHECKED: ${String(partial.message || partial.name || 'part of the module was not checked')}` };
   }
@@ -102,4 +107,9 @@ function moduleNotCheckedFacts(r, crashedEntry) {
   return { notChecked: false };
 }
 
-module.exports = { notCheckedVerdict, noChecksVerdict, moduleNotCheckedFacts, NO_CHECKS_REASON };
+/** The distinct reasons of those markers, in the order the module recorded them. */
+function partialReasons(checks) {
+  return [...new Set(partialMarkers(checks).map((c) => String(c.message || c.name || 'part of the module was not checked').replace(/^NOT CHECKED:\s*/, '')))];
+}
+
+module.exports = { partialMarkers, partialReasons, notCheckedVerdict, noChecksVerdict, moduleNotCheckedFacts, NO_CHECKS_REASON };

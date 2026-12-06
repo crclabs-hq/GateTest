@@ -85,3 +85,10 @@ noSlop:banned-line@website/app/glossary/glossary-catalog.ts
 # (demos/sovereign-100k/run-demo.js). Scoped solely to the php module on this one
 # deliberately vulnerable fixture; safe-plugin.php and every other PHP file stay enforced.
 php@demos/sovereign-100k/wordpress/acme-plugin.php
+
+# PR 10843 (2026-11-30): the stage-1 grace was deleted outright (Craig 2026-11-29), and with it the
+# tests that asserted the grace constants, graceEnd()/graceActive() and the "blocking under grace" label.
+# fakeFixDetector reads those deleted assertions as "removed" because a test of deleted behaviour has no
+# same-subject replacement; the replacements assert the negation (no symbol, no label). The detector only
+# reads the merge-base..HEAD diff, so this entry is dead weight once PR 10843 merges: delete it then.
+fakeFixDetector@tests/rule-standing-enforcement.test.js

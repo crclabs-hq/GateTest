@@ -14,6 +14,7 @@
  *   spec    `--spec <file> [--json] [--out <O>]`            one OpenAPI file
  *   plugin  `--plugin-dir <p> --json`; its --out is a directory, so the front door writes stdout to --out
  *   file    `--file <f> [--json | --sarif <O>] [--out <O>]`  one input file
+ *   soc2    `--dir <p> [--format F] [--out O] [--md-out ...] [--host-evidence ...] [--policy-manifest ...] [--scan-json ...] [--platform ...] [--sign-key ...] [--verify ...] [--pubkey ...] [--now ...]`
  *
  * A script in `bin/` that is not an entry is listed in EXCLUDED with the reason
  * (`tests/audit-registry.test.js` fails on a script that is neither). Packs are
@@ -28,7 +29,6 @@ const TARGET_FORMATS = Object.freeze(['json', 'md', 'sarif']);
 const entry = (script, kind, style, description, extra = {}) => Object.freeze({ script, kind, style, description, ...extra });
 
 const AUDITORS = Object.freeze([
-  entry('gatetest-ai-act-audit', 'ai-act', D, 'EU AI Act obligations evidence (risk class, logging, oversight)'),
   entry('gatetest-api-audit', 'api', 'spec', 'OpenAPI spec security (auth, scopes, exposure); input is the spec file'),
   entry('gatetest-agent-policy', 'agent-policy', DJ, 'AI agent and MCP tool policy files'),
   entry('gatetest-boot-audit', 'boot', T, 'Boot and kernel integrity (Secure Boot, module signing, lockdown)'),
@@ -38,7 +38,6 @@ const AUDITORS = Object.freeze([
   entry('gatetest-data-policy', 'data-policy', T, 'Data retention and deletion policy posture'),
   entry('gatetest-db-audit', 'db', D, 'Database governance (grants, encryption, exposure)'),
   entry('gatetest-dns-audit', 'dns', T, 'DNS and e-mail posture (SPF, DKIM, DMARC, zone files)'),
-  entry('gatetest-dora-audit', 'dora', DJ, 'EU DORA ICT-risk evidence'),
   entry('gatetest-dr-audit', 'dr', D, 'Disaster-recovery drills and backup evidence'),
   entry('gatetest-env-audit', 'env', DJ, 'Environment and secret-rotation hygiene'),
   entry('gatetest-faas-audit', 'faas', T, 'Serverless function configuration (Lambda, Functions, Workers)'),
@@ -46,19 +45,15 @@ const AUDITORS = Object.freeze([
   entry('gatetest-graphql-audit', 'graphql', D, 'GraphQL schema and server security'),
   entry('gatetest-grpc-audit', 'grpc', T, 'gRPC and protobuf service security'),
   entry('gatetest-helm-audit', 'helm', D, 'Helm charts and Kustomize overlays'),
-  entry('gatetest-hipaa-audit', 'hipaa', D, 'HIPAA Security Rule safeguards evidence'),
   entry('gatetest-host-audit', 'host', D, 'Host and OS hardening configuration'),
   entry('gatetest-iac-audit', 'iac', DJ, 'Infrastructure as code (Terraform, CloudFormation, Kubernetes manifests)'),
   entry('gatetest-iam-audit', 'iam', T, 'Cloud IAM policy privilege and wildcards'),
-  entry('gatetest-iso27001-audit', 'iso27001', D, 'ISO/IEC 27001 Annex A control evidence'),
   entry('gatetest-jwt-audit', 'jwt', T, 'JWT and session handling'),
   entry('gatetest-k8s-rbac', 'k8s-rbac', T, 'Kubernetes RBAC and NetworkPolicy'),
   entry('gatetest-kms-audit', 'kms', T, 'KMS and vault key policy'),
   entry('gatetest-log-audit', 'log', T, 'Observability and audit-log posture'),
   entry('gatetest-mesh-audit', 'mesh', T, 'Service mesh mTLS policy (Istio, Linkerd)'),
   entry('gatetest-mobile-audit', 'mobile', T, 'Mobile app manifests (Android, iOS)'),
-  entry('gatetest-nis2-audit', 'nis2', DJ, 'EU NIS2 readiness evidence'),
-  entry('gatetest-pci-v4-audit', 'pci-dss', D, 'PCI DSS v4.0 control evidence'),
   entry('gatetest-pki-audit', 'pki', D, 'Certificates and PKI (expiry, key size, chains)'),
   entry('gatetest-proxy-audit', 'proxy', D, 'Reverse proxy and ingress configuration'),
   entry('gatetest-registry-audit', 'package-registry', T, 'Package registry and install policy (.npmrc, pip.conf)'),
@@ -67,7 +62,7 @@ const AUDITORS = Object.freeze([
   entry('gatetest-runtime-audit', 'container-runtime', T, 'Container runtime hardening (Docker, containerd, Podman)'),
   entry('gatetest-sbom-validate', 'sbom', 'file', 'SBOM structural validation; input is the SBOM file'),
   entry('gatetest-signing-audit', 'signing', T, 'Artifact signing policy (cosign, Sigstore, GPG)'),
-  entry('gatetest-ssdf-audit', 'ssdf', D, 'NIST SSDF secure-development evidence'),
+  entry('gatetest-soc2-audit', 'soc2', 'soc2', 'SOC 2 Type II TSC multi-platform evidence audit (CC1-CC9, A1, C1, P1)'),
   entry('gatetest-ssh-audit', 'ssh', T, 'SSH host and server configuration'),
   entry('gatetest-sso-audit', 'sso', T, 'SAML, SCIM and SSO configuration'),
   entry('gatetest-storage-audit', 'storage', T, 'Object storage posture (S3, GCS, Azure Blob)'),
@@ -82,6 +77,7 @@ const AUDITORS = Object.freeze([
 /** bin/gatetest-*.js scripts the front door deliberately does not run, each with the reason. */
 const EXCLUDED = Object.freeze({
   'gatetest': 'the main CLI itself',
+  'gatetest-ai-act-audit': 'quarantined: synthetic/bespoke-filename-only EU AI Act evidence scanner (returns NOT_CHECKED with zero findings on real repos)',
   'gatetest-audit': 'the pack runner; packs are reached as `gatetest audit <pack-id>`',
   'gatetest-appliance-verify': 'verifier of a built appliance bundle, not an audit of a codebase',
   'gatetest-baseline': 'own subcommand: `gatetest baseline`',
@@ -93,17 +89,22 @@ const EXCLUDED = Object.freeze({
   'gatetest-cra-notify': 'notification workflow, not an audit',
   'gatetest-dataroom': 'dataroom packager, not an audit',
   'gatetest-doctor': 'environment check, not an audit',
+  'gatetest-dora-audit': 'quarantined: synthetic/bespoke-filename-only EU DORA ICT-risk evidence scanner (returns NOT_CHECKED with zero findings on real repos)',
   'gatetest-drift-tracker': 'compares two snapshots, not one input path',
   'gatetest-evidence-vault': 'evidence store tool',
   'gatetest-fleet-rollup': 'multi-repo roll-up of existing reports',
   'gatetest-forensic-bundle': 'incident bundle builder',
+  'gatetest-hipaa-audit': 'quarantined: synthetic/bespoke-filename-only HIPAA Security Rule evidence scanner (returns NOT_CHECKED with zero findings on real repos)',
+  'gatetest-iso27001-audit': 'quarantined: synthetic/bespoke-filename-only ISO/IEC 27001 evidence scanner (returns NOT_CHECKED with zero findings on real repos)',
   'gatetest-kev-triage': 'needs an SBOM plus a KEV catalogue (two inputs)',
   'gatetest-lsp': 'language server, not an audit',
   'gatetest-mcp': 'MCP server, not an audit',
   'gatetest-model-verify': 'verifier that needs a manifest and a public key',
+  'gatetest-nis2-audit': 'quarantined: synthetic/bespoke-filename-only EU NIS2 evidence scanner (returns NOT_CHECKED with zero findings on real repos)',
   'gatetest-notices': 'licence notice generator',
   'gatetest-oci-attest': 'attestation builder',
   'gatetest-overview': 'estate overview, not an audit',
+  'gatetest-pci-v4-audit': 'quarantined: synthetic/bespoke-filename-only PCI DSS v4.0 evidence scanner (returns NOT_CHECKED with zero findings on real repos)',
   'gatetest-portal': 'multi-repo portal builder',
   'gatetest-promote': 'internal promotion tool',
   'gatetest-quorum-cosign': 'signing tool',
@@ -118,6 +119,7 @@ const EXCLUDED = Object.freeze({
   'gatetest-sbom-diff': 'compares two SBOMs (two inputs)',
   'gatetest-slsa-verify': 'verifier of a provenance file, not an audit of a codebase',
   'gatetest-sovereign': 'own bin entry: `gatetest-sovereign`',
+  'gatetest-ssdf-audit': 'quarantined: synthetic/bespoke-filename-only NIST SSDF evidence scanner (returns NOT_CHECKED with zero findings on real repos)',
   'gatetest-sweep': 'own subcommand: `gatetest sweep`',
   'gatetest-trace': 'own subcommand: `gatetest trace`',
   'gatetest-train': 'own subcommand: `gatetest train`',
@@ -130,7 +132,7 @@ const FORMATS = Object.freeze(['json', 'sarif', 'cyclonedx', 'md']);
 
 /** The formats an entry can emit, in front-door names. */
 function formatsFor(e) {
-  if (e.style === T) return [...TARGET_FORMATS, ...Object.keys(e.formatMap || {})];
+  if (e.style === T || e.style === 'soc2') return [...TARGET_FORMATS, ...Object.keys(e.formatMap || {})];
   return e.style === D || e.style === 'file' ? ['json', 'sarif'] : ['json'];
 }
 

@@ -1139,7 +1139,7 @@ class GateTestConfig {
   }
 
   get(keyPath) {
-    return keyPath.split('.').reduce((obj, key) => obj?.[key], this.config);
+    return (keyPath === 'parseIndex' || keyPath === '_parseIndex') ? (this._parseIndex || this.parseIndex || this.config?.parseIndex) : keyPath.split('.').reduce((obj, key) => obj?.[key], this.config);
   }
 
   /**

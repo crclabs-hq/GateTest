@@ -56,7 +56,9 @@ function main() {
     : opts.format === 'sarif' ? `${JSON.stringify(formatSarif(report), null, 2)}\n` : `${JSON.stringify(envelope || report, null, 2)}\n`;
   if (opts.out) writeOut(opts.out, output);
   process.stdout.write(output);
-  process.exit(report.status === 'BLOCKED' || (opts.strict && report.status === 'ADVISORY') ? 1 : 0);
+  process.exitCode = (report.status === 'NOT CHECKED' || report.status === 'NOT_CHECKED')
+    ? 2
+    : (report.status === 'BLOCKED' || (opts.strict && report.status === 'ADVISORY') ? 1 : 0);
 }
 
 main();

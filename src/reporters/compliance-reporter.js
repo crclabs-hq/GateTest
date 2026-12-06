@@ -14,7 +14,7 @@ const path = require('path');
 const PKG_VERSION = require('../../package.json').version;
 const { buildProvenance, signatureFor, packClaimDigests, PACK_KINDS } = require('../core/report-provenance');
 const { buildComplianceEvidence, renderComplianceMarkdown } = require('../core/compliance-evidence');
-const { resolveReportDir } = require('../core/report-paths');
+const { writableReportDir } = require('../core/report-paths');
 
 class ComplianceReporter {
   constructor(runner, config) {
@@ -24,8 +24,8 @@ class ComplianceReporter {
   }
 
   _onSuiteEnd(summary) {
-    const absDir = resolveReportDir(this.config);
-    fs.mkdirSync(absDir, { recursive: true });
+    const absDir = writableReportDir(this.config);
+    if (!absDir) return;
 
     const evidence = buildComplianceEvidence(summary);
     const provenance = buildProvenance(summary, { projectRoot: this.config.projectRoot });

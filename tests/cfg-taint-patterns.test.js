@@ -180,4 +180,66 @@ describe('JS/TS Generalizable AST/CFG Security Pattern Provers', () => {
     const safeRegex = 'const OK_RE = /^[a-z0-9_-]+$/;\nconst OK_BACKREF = s => s.replace(/(foo)/g, "$1bar");\n';
     assert.deepStrictEqual(analyzeJsTaint(safeRegex, '/app/re-safe.js').findings, []);
   });
+
+  it('<a href> prover: a filesystem listing (axios examples/server.js) is reported unproven, a request value proven', () => {
+    const listing = [
+      "import fs from 'fs';",
+      'const dirs = listDirs(__dirname);',
+      'function listDirs(root) {',
+      '  const out = [];',
+      '  for (const f of fs.readdirSync(root)) out.push(f);',
+      '  return out;',
+      '}',
+      'function tpl() {',
+      '  const links = dirs.map(function (dir) {',
+      "    const url = '/' + dir;",
+      "    return '<li><a href=\"' + url + '\">' + url + '</a></li>';",
+      '  });',
+      "  return '<ul>' + links.join('') + '</ul>';",
+      '}',
+    ].join('\n');
+    const reported = (code) => analyzeJsTaint(code, '/app/server.js').findings.map((f) => [f.sink, f.proven]);
+    assert.deepStrictEqual(reported(listing), [['xss', false]], 'file names may be user-written: reported, unproven');
+
+    const axiosShape = [
+      "import path from 'path'; import url from 'url';",
+      'let dirs;',
+      'const __filename = url.fileURLToPath(import.meta.url);',
+      'const __dirname = path.dirname(__filename);',
+      'function listDirs(root) { const files = fs.readdirSync(root); const dirs = []; for (const f of files) dirs.push(f); return dirs; }',
+      'function tpl() {',
+      "  const links = dirs.map(function (dir) { const url = '/' + dir; return '<li><a href=\"' + url + '\">' + url + '</a></li>'; });",
+      "  return '<ul>' + links.join('') + '</ul>';",
+      '}',
+      'dirs = listDirs(__dirname);',
+      'http.createServer(function (req, res) { let url = req.url; res.end(tpl()); });',
+    ].join('\n');
+    assert.deepStrictEqual(reported(axiosShape), [['xss', false]], 'a handler-local `url` must not poison the template scope');
+
+    const request = [
+      'function page(req) {',
+      '  const url = req.query.next;',
+      "  return '<li><a href=\"' + url + '\">go</a></li>';",
+      '}',
+    ].join('\n');
+    assert.ok(analyzeJsTaint(request, '/app/page.js').findings.some((f) => f.sink === 'xss'), 'req.query into href must fire');
+
+    const proven = (code) => analyzeJsTaint(code, '/app/pr.js').findings.filter((f) => f.source === 'unvalidated-href-url').map((f) => f.proven);
+    assert.deepStrictEqual(proven(request), [true], 'a traced request value is proven');
+    assert.deepStrictEqual(proven("function page(next) { return `<a href=\"${next}\">go</a>`; }"), [false], 'an untraced parameter is a shape match only');
+    assert.deepStrictEqual(proven('function page(req, next) { let a = `<a href="${next}">x</a>`; a += `<a href="${req.query.u}">y</a>`; return a; }'), [true], 'a later proven href is not hidden by an unproven one');
+    assert.deepStrictEqual(proven('function page(req) { return { body: `<a href="${req.query.u}">y</a>` }; }'), [true], 'the slot itself is traced, whatever wraps the markup');
+
+    const unknownParam = "function page(next) { return '<a href=\"' + next + '\">go</a>'; }";
+    assert.ok(analyzeJsTaint(unknownParam, '/app/p2.js').findings.some((f) => f.sink === 'xss'), 'unknown parameter still fires');
+
+    const helperFedByRequest = [
+      'function listDirs(root) { return fs.readdirSync(root); }',
+      'function page(req) {',
+      '  const dirs = listDirs(req.query.dir);',
+      "  return dirs.map(function (d) { return '<a href=\"' + d + '\">x</a>'; }).join('');",
+      '}',
+    ].join('\n');
+    assert.ok(analyzeJsTaint(helperFedByRequest, '/app/p3.js').findings.some((f) => f.sink === 'xss'), 'listing keyed by request input still fires');
+  });
 });

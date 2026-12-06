@@ -43,6 +43,7 @@
  */
 
 const { computeGateVerdict, notCheckedSentence, partialSentence, fallbackSentence, inChangeBlockersOf, diffScopeOf, unreadChangedFilesOf } = require("./gate-verdict");
+const { classifyCallbackRetryable } = require("./callback-retryable");
 const { merjaxEnv } = require("./git-host-config");
 const { customerReason } = require("./not-checked-copy");
 const { mintFindingIds, scanKeyOf } = require("../../../src/core/finding-label-id");
@@ -213,7 +214,7 @@ async function storeFindingIds(payload, { eventId, scanResult, prNumber, storeIm
  * @param {boolean} [opts.readRetrying] the worker re-queued the job once for its deadline-partial read: status "pending"
  * @param {string} [opts.eventId]      the eventId Merjax sent with the event this scan was queued from; echoed when valid, omitted otherwise
  * @param {number|null} [opts.pullRequestNumber] the PR this scan judged; sent as `pullRequestNumber` (null for a push)
- * @returns {{repository:string, sha:string, ref:string, status:"passed"|"failed"|"error"|"pending", summary:string, readPartial?:object, details:object, durationMs:number}}
+ * @returns {{repository:string, sha:string, ref:string, status:"passed"|"failed"|"error"|"pending", summary:string, readPartial?:object, pullRequestNumber:number|null, retryable:boolean, details:object, durationMs:number}}
  */
 function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, eventId, pullRequestNumber }) {
   const result = scanResult || {};
@@ -301,6 +302,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
   const minted = blocking.findings.length;
   const coverage = coverageOf(scanResult);
   const unreadChanged = unreadChangedFilesOf(scanResult);
+  const retryable = classifyCallbackRetryable(scanResult, verdict, status);
   return {
     repository,
     sha,
@@ -326,6 +328,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     // ADR-025: how many of those carry a findingId (the ones we stored); a finding past the cap gets none.
     ...(minted > 0 ? { findingIdsMinted: minted } : {}),
     pullRequestNumber: validPullRequestNumber(pullRequestNumber),
+    retryable, // verdict-coverage.v3 (GT-F.250): additive boolean; all v2 fields unchanged
     details: { ...result, verdictScope: "change", wholeRepo: wholeRepoOf(result) },
     durationMs,
   };
@@ -600,15 +603,10 @@ module.exports = {
   validPullRequestNumber,
   eventIdArgOf,
   buildGluecronPayload,
+  classifyCallbackRetryable,
   coverageOf,
   sendGluecronCallback,
   postGluecronPayload,
   resolveCallbackTarget,
-  retryTransient,
-  retryAfterMs,
-  retryAfterRawMs,
-  isRetryableDelivery,
-  resendUndeliveredVerdict,
-  MAX_ATTEMPTS,
-  MAX_RESENDS,
+  retryTransient, retryAfterMs, retryAfterRawMs, isRetryableDelivery, resendUndeliveredVerdict, MAX_ATTEMPTS, MAX_RESENDS,
 };

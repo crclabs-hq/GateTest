@@ -58,7 +58,9 @@ function main() {
 
   if (opts.out) { const absOut = path.resolve(opts.out); fs.mkdirSync(path.dirname(absOut), { recursive: true }); fs.writeFileSync(absOut, output, 'utf8'); }
   process.stdout.write(output);
-  process.exit(report.status === 'BLOCKED' || (opts.strict && report.status === 'ADVISORY') ? 1 : 0);
+  process.exitCode = (report.status === 'NOT CHECKED' || report.status === 'NOT_CHECKED')
+    ? 2
+    : (report.status === 'BLOCKED' || (opts.strict && report.status === 'ADVISORY') ? 1 : 0);
 }
 
 main();

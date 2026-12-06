@@ -69,7 +69,7 @@ const { findReflectedXss, findHardcodedJwtSecret, REQUEST_DATA_RE } = require('.
 const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules');
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
-const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
+const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets'); const { liveCredentialFlag } = require('../core/synthetic-value');
 const { isCredentialShaped, valueNamesSomething, assignmentNamesSomething, envNamesReadIn, isEnvNameTableEntry, secretShape } = require('../core/secret-value-shape');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const { maskInterpolations, credentialIsFullyExpanded, connectionStringIsDevDefault } = require('../core/connection-string-mask');
@@ -2227,7 +2227,7 @@ class SecurityModule extends BaseModule {
               file: relPath,
               line: i + 1,
               patternType: pattern.name,
-              ...(pattern.identifierKeyed && isTestFile ? { severity: 'warning' } : {}),
+              ...(pattern.identifierKeyed && isTestFile ? { severity: 'warning' } : {}), ...liveCredentialFlag(isTestFile, pattern.name, matchedText, PUBLISHED_EXAMPLE_CREDENTIALS, lines, i),
               message: `Potential ${pattern.name} found in ${relPath}:${i + 1}`,
               preview: redacted,
               suggestion: 'Move this value to environment variables or a secrets manager. Never commit secrets to source control.',

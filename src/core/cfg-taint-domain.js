@@ -7,6 +7,7 @@
 
 const path = require('path');
 const { neutralizeJsx } = require('./jsx-neutralize');
+const { TYPESCRIPT_MISSING_REASON } = require('./typescript-parser');
 
 const ALL_SINKS = new Set([
   'sql-query', 'shell-exec', 'code-eval', 'path-traversal', 'xss', 'open-redirect',
@@ -64,7 +65,7 @@ function parseJsAst(code, filePath, parseIndex, tsOverride = null) {
 
   if (TS_EXTS.has(ext)) {
     const ts = tsOverride || loadTypeScript();
-    if (!ts) return { status: 'parser_unavailable', ast: null, dialect: null };
+    if (!ts) return { status: 'parser_unavailable', ast: null, dialect: null, error: TYPESCRIPT_MISSING_REASON };
     const kind = ext === '.tsx' ? ts.ScriptKind.TSX : ext === '.jsx' ? ts.ScriptKind.JSX : ts.ScriptKind.TS;
     const sf = ts.createSourceFile(filePath, code, ts.ScriptTarget.Latest, true, kind);
     if (sf.parseDiagnostics && sf.parseDiagnostics.length > 0) {
@@ -77,6 +78,26 @@ function parseJsAst(code, filePath, parseIndex, tsOverride = null) {
 }
 
 const REQUEST_SOURCE_RE = /^(?:this\.)?(?:req|request)\.(?:body|query|params|headers)(?:\.|\[|$)|^ctx\.request\.(?:body|query|params)(?:\.|\[|$)|^(?:event|evt|e)\.body(?:\.|\[|$)|^c\.req\.(?:body|query|param)(?:\(\)|\.|\[|$)|^context\.request\.body(?:\.|\[|$)/;
+
+/**
+ * Broad request/untrusted origin pattern for structural provenance (`cfg-taint-request-origin.js`
+ * and `js-alias-facts.js`). Excludes bare `req.url` (to avoid false-blocking base-prefixed path
+ * rewrites like Vite's `base.ts`) and Koa's response `ctx.body`.
+ */
+const ORIGIN_REQUEST_SOURCE_RE = new RegExp([
+  REQUEST_SOURCE_RE.source,
+  String.raw`^(?:this\.)?(?:req|request)\.(?:header|cookies|signedCookies|rawBody|rawHeaders|files|file|fields|payload|hostname|host|originalUrl|path|pathname|nextUrl|searchParams|param)(?:\.|\[|$)`,
+  String.raw`^(?:this\.)?(?:ctx|context)\.(?:req|request)\.(?:body|query|querystring|params|headers|header|cookies|signedCookies|rawBody|rawHeaders|files|file|fields|payload|hostname|host|url|originalUrl|path|pathname|nextUrl|searchParams)(?:\.|\[|$)`,
+  String.raw`^(?:this\.)?(?:ctx|context)\.(?:query|querystring|params|headers|header|cookies|url|originalUrl|path|pathname|href|host|hostname|searchParams|URL)(?:\.|\[|$)`,
+  String.raw`^(?:event|evt)\.(?:queryStringParameters|multiValueQueryStringParameters|pathParameters|headers|multiValueHeaders|rawQueryString|rawPath|cookies|query|params|requestContext|url|request)(?:\.|\[|$)`,
+  String.raw`^e\.(?:queryStringParameters|multiValueQueryStringParameters|pathParameters)(?:\.|\[|$)`,
+  String.raw`^c\.req\.(?:queries|params|header|headers|raw|url|path|cookie|cookies|valid|parseBody)(?:\(\)|\.|\[|$)`,
+  String.raw`(?:^|\.)searchParams(?:\.|\[|$)`,
+  String.raw`^(?:window|globalThis|self|document)\.location(?:\.|\[|$)`,
+  String.raw`^location\.(?:search|hash|href|pathname|origin|host|hostname)(?:\.|\[|$)`,
+  String.raw`^document\.(?:cookie|URL|documentURI|referrer|baseURI)(?:\.|\[|$)`,
+  String.raw`^window\.name$`,
+].join('|'));
 
 const NUMERIC_SANITIZERS = new Set(['Number', 'parseInt', 'parseFloat', 'Boolean', 'BigInt']);
 const SQL_IDENT_SANITIZERS = new Set([
@@ -158,6 +179,7 @@ function nodeLine(node) {
 
 function memberPath(node) {
   if (!node) return null;
+  if (node.type === 'ChainExpression') return memberPath(node.expression);
   if (node.type === 'Identifier') return node.name;
   if (node.type === 'ThisExpression') return 'this';
   if (node.type === 'MemberExpression') {
@@ -434,6 +456,7 @@ function isQuoteDoublingCall(expr) {
 module.exports = {
   ALL_SINKS,
   REQUEST_SOURCE_RE,
+  ORIGIN_REQUEST_SOURCE_RE,
   NUMERIC_SANITIZERS,
   SQL_IDENT_SANITIZERS,
   XSS_SANITIZERS,

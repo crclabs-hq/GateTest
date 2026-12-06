@@ -397,9 +397,12 @@ describe('Terraform IaC Security Prover — Control Pairs (6 Rules)', () => {
         iam_database_authentication_enabled = true
       }
     `;
-    const adv = scanTerraformSource(multiBad, 'multicloud.tf');
+    const adv = scanTerraformSource(multiBad, 'multicloud.tf', { ledger: { rules: [] } });
     assert.equal(adv.verdict, 'ADVISORY');
     assert.equal(adv.summary.blocked, 0);
+    const live = scanTerraformSource(multiBad, 'multicloud.tf');
+    assert.equal(live.verdict, 'BLOCKED');
+    assert.equal(live.summary.blocked, 1);
     const ids = new Set(adv.findings.map((f) => f.ruleId));
     assert.ok(ids.has('terraform:gcp-storage-public-iam'));
     assert.ok(ids.has('terraform:azure-keyvault-no-purge-protection'));

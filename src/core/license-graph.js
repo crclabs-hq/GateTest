@@ -11,22 +11,23 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { isExcludedDir } = require('./walk-excludes');
-const { purlFor } = require('./sbom-cyclonedx');
+const { isTestPath, harnessRootDirs } = require('./test-paths');
+const { purlFor, hashFromIntegrity } = require('./sbom-cyclonedx');
 const { spdxCanonical, spdxException, normalizeLooseLicense, RESTRICTED_RE, STRONG_RE, WEAK_RE, isCompatibleWithRoot } = require('./license-spdx');
 const { collectVendorManifests, composerSubstitutionNotes, relabelGraph } = require('./vendor-manifests');
 const { createOfflineLicenseResolver, detectRootLicense, licenseFieldToString, readRegularFileNoFollow } = require('./license-offline-resolve');
-
-const { parsePnpm, parseYarn, manifestsUnder } = require('./lockfiles/js-lock-graph');
+const { parsePnpm, parseYarn, manifestsUnder, resolveNpmKey, npmWorkspaceScope } = require('./lockfiles/js-lock-graph');
+const { DEFAULT_MAX_LOCKFILE_BYTES } = require('./lockfile-names');
 const PKG_VERSION = require('../../package.json').version;
-const MAX_LOCKFILE_BYTES = 16 * 1024 * 1024;
+const MAX_LOCKFILE_BYTES = DEFAULT_MAX_LOCKFILE_BYTES;
 const LOCKFILE_NAMES = new Set('package-lock.json pnpm-lock.yaml yarn.lock package.json composer.lock composer.json Cargo.lock Cargo.toml go.mod go.sum poetry.lock requirements.txt'.split(' '));
 const STRONG_COPYLEFT = new Set('AGPL-1.0-only AGPL-1.0-or-later AGPL-3.0-only AGPL-3.0-or-later GPL-1.0-only GPL-1.0-or-later GPL-2.0-only GPL-2.0-or-later GPL-3.0-only GPL-3.0-or-later SSPL-1.0 EUPL-1.1 EUPL-1.2 CPAL-1.0 OSL-1.0 OSL-2.0 OSL-2.1 OSL-3.0'.split(' '));
 const WEAK_COPYLEFT = new Set('LGPL-2.0-only LGPL-2.0-or-later LGPL-2.1-only LGPL-2.1-or-later LGPL-3.0-only LGPL-3.0-or-later MPL-1.1 MPL-2.0 EPL-1.0 EPL-2.0 CDDL-1.0 CDDL-1.1 CPL-1.0 SPL-1.0'.split(' '));
 const PERMISSIVE = new Set('MIT MIT-0 ISC BSD-1-Clause BSD-2-Clause BSD-3-Clause BSD-4-Clause Apache-2.0 0BSD Unlicense CC0-1.0 Zlib BlueOak-1.0.0 Python-2.0 WTFPL Artistic-2.0 BSL-1.0 CC-BY-3.0 CC-BY-4.0 PSF-2.0 PostgreSQL NCSA JSON UPL-1.0'.split(' '));
 const LEGACY_ALIASES = Object.freeze({
-  'agpl-1.0': 'AGPL-1.0-only', 'agpl-1.0+': 'AGPL-1.0-or-later', 'agpl-3.0': 'AGPL-3.0-only', 'agpl-3.0+': 'AGPL-3.0-or-later', agplv3: 'AGPL-3.0-only',
-  'gpl-1.0': 'GPL-1.0-only', 'gpl-1.0+': 'GPL-1.0-or-later', 'gpl-2.0': 'GPL-2.0-only', 'gpl-2.0+': 'GPL-2.0-or-later', gplv2: 'GPL-2.0-only',
-  'gpl-3.0': 'GPL-3.0-only', 'gpl-3.0+': 'GPL-3.0-or-later', gplv3: 'GPL-3.0-only',
+  'agpl-1.0': 'AGPL-1.0-only', 'agpl-1.0+': 'AGPL-1.0-or-later', 'agpl-3': 'AGPL-3.0-only', 'agpl-3+': 'AGPL-3.0-or-later', 'agpl-3.0': 'AGPL-3.0-only', 'agpl-3.0+': 'AGPL-3.0-or-later', agplv3: 'AGPL-3.0-only',
+  'gpl-1.0': 'GPL-1.0-only', 'gpl-1.0+': 'GPL-1.0-or-later', 'gpl-2': 'GPL-2.0-only', 'gpl-2+': 'GPL-2.0-or-later', 'gpl-2.0': 'GPL-2.0-only', 'gpl-2.0+': 'GPL-2.0-or-later', gplv2: 'GPL-2.0-only',
+  'gpl-3': 'GPL-3.0-only', 'gpl-3+': 'GPL-3.0-or-later', 'gpl-3.0': 'GPL-3.0-only', 'gpl-3.0+': 'GPL-3.0-or-later', gplv3: 'GPL-3.0-only',
   'lgpl-2.0': 'LGPL-2.0-only', 'lgpl-2.0+': 'LGPL-2.0-or-later', 'lgpl-2.1': 'LGPL-2.1-only', 'lgpl-2.1+': 'LGPL-2.1-or-later',
   'lgpl-3.0': 'LGPL-3.0-only', 'lgpl-3.0+': 'LGPL-3.0-or-later', 'apache 2.0': 'Apache-2.0', apache2: 'Apache-2.0', bsd: 'BSD-3-Clause',
 });
@@ -126,6 +127,7 @@ function collectLockfilesFromDir(targetDir, opts = {}) {
   let realRoot; let rootEntries;
   try { realRoot = fs.realpathSync(targetDir); rootEntries = fs.readdirSync(realRoot, { withFileTypes: true }); }
   catch (err) { return { filesMap, notChecked: [{ file: '.', reason: (err && err.code) || 'unreadable-directory' }] }; }
+  const harness = harnessRootDirs(realRoot);
   const queue = [{ dir: realRoot, relPrefix: '', depth: 0, entries: rootEntries }];
   for (let scanned = 0; queue.length > 0 && scanned < maxFiles;) {
     const { dir, relPrefix, depth, entries: pre } = queue.shift();
@@ -137,7 +139,7 @@ function collectLockfilesFromDir(targetDir, opts = {}) {
       const full = path.join(dir, ent.name);
       if (!isSafeRelPath(rel) || !isContainedInRoot(realRoot, full)) continue;
       if (ent.isSymbolicLink()) { if (LOCKFILE_NAMES.has(ent.name)) notChecked.push({ file: rel, reason: 'symlink-rejected' }); continue; }
-      if (ent.isDirectory() && !isExcludedDir(ent.name) && depth < maxDepth) {
+      if (ent.isDirectory() && !isExcludedDir(ent.name) && !isTestPath(rel, harness) && depth < maxDepth) {
         try { const sub = fs.realpathSync(full); if (isContainedInRoot(realRoot, sub)) queue.push({ dir: sub, relPrefix: rel, depth: depth + 1, entries: null }); }
         catch (err) { notChecked.push({ file: rel, reason: (err && err.code) || 'realpath-error' }); }
       } else if (ent.isFile() && LOCKFILE_NAMES.has(ent.name)) {
@@ -150,14 +152,17 @@ function collectLockfilesFromDir(targetDir, opts = {}) {
   return { filesMap, notChecked };
 }
 
+const NON_SHIPPED_LOCK_RE = /(?:^|\/)(?:vendor-bin|examples?|docs)(?:\/|$)/i;
+
 function makeGraphBuilder() {
   const nodes = new Map(); const edges = new Map();
-  const addPkg = (ecosystem, name, version, lockfile, licenseRaw = '', dev = false, installRel = null) => {
+  const addPkg = (ecosystem, name, version, lockfile, licenseRaw = '', dev = false, installRel = null, integrity = null) => {
+    const isDev = Boolean(dev) || NON_SHIPPED_LOCK_RE.test(String(lockfile || ''));
     const purl = purlFor(name, version, ECOSYSTEM_PURL[ecosystem] || ecosystem);
     const existing = nodes.get(purl);
-    if (existing && existing.dev && !dev) existing.dev = false; // shipped if any instance of this package ships
+    if (existing && existing.dev && !isDev) { existing.dev = false; existing.lockfile = lockfile; } // shipped if any instance of this package ships
     if (!existing || (existing.licenseRaw === '' && licenseRaw !== '')) {
-      nodes.set(purl, { name, version, ecosystem, bomRef: purl, purl, lockfile, dev: Boolean(dev) && (!existing || existing.dev), licenseRaw, ...(installRel ? { installRel } : {}) });
+      nodes.set(purl, { name, version, ecosystem, bomRef: purl, purl, lockfile, dev: isDev && (!existing || existing.dev), licenseRaw, ...(installRel ? { installRel } : {}), ...(integrity ? { integrity } : {}) });
     }
     return purl;
   };
@@ -171,34 +176,28 @@ function makeGraphBuilder() {
   return { nodes, edges, addPkg, addEdge, linkRootsIfNone };
 }
 
-function resolveNpmKey(pkgs, parentKey, depName, firstByName) {
-  for (let prefix = parentKey; ;) {
-    const cand = prefix ? `${prefix}/node_modules/${depName}` : `node_modules/${depName}`;
-    if (pkgs[cand] && typeof pkgs[cand].version === 'string') return cand;
-    if (!prefix) break;
-    const idx = prefix.lastIndexOf('/node_modules/');
-    prefix = idx >= 0 ? prefix.slice(0, idx) : '';
-  }
-  return firstByName.get(depName) || null;
-}
-
 function parseNpmLock(lockText, pkgText, lockRel, graph, opts) {
   const lock = JSON.parse(lockText); const pkgJson = pkgText ? JSON.parse(pkgText) : null;
   const appName = lock?.name || pkgJson?.name || null; const includeDev = opts.includeDev !== false;
   const pkgs = lock?.packages && typeof lock.packages === 'object' ? lock.packages : null;
   if (pkgs) {
-    const keyToRef = new Map(); const firstByName = new Map();
+    const keyToRef = new Map(); const firstByName = new Map(); const pkgEntries = [];
     for (const [key, p] of Object.entries(pkgs)) {
       const idx = key.lastIndexOf('node_modules/');
       if (!key || !p || p.link || typeof p.version !== 'string' || idx < 0) continue;
       const name = p.name || key.slice(idx + 13);
-      keyToRef.set(key, graph.addPkg('npm', name, p.version, lockRel, p.license || '', p.dev, key));
       if (!firstByName.has(name)) firstByName.set(name, key);
+      pkgEntries.push([key, p, name]);
+    }
+    const { wsShippedKeys, testOnlyKeys } = npmWorkspaceScope(pkgs, pkgJson, firstByName);
+    for (const [key, p, name] of pkgEntries) {
+      keyToRef.set(key, graph.addPkg('npm', name, p.version, lockRel, p.license || '', Boolean(p.dev || p.devOptional || testOnlyKeys.has(key)), key, p.integrity));
     }
     const depNames = (o, isRoot) => Object.keys({ ...(o.dependencies || {}), ...(o.optionalDependencies || {}), ...(o.peerDependencies || {}), ...(isRoot && includeDev ? (o.devDependencies || {}) : {}) });
     for (const dep of new Set([...depNames(pkgs[''] || {}, true), ...(pkgJson ? depNames(pkgJson, true) : [])])) {
       const t = resolveNpmKey(pkgs, '', dep, firstByName); if (t) graph.addEdge('root', keyToRef.get(t));
     }
+    for (const k of wsShippedKeys) graph.addEdge('root', keyToRef.get(k));
     for (const [key, p] of Object.entries(pkgs)) {
       const fromRef = keyToRef.get(key);
       if (fromRef) for (const dep of depNames(p, false)) { const t = resolveNpmKey(pkgs, key, dep, firstByName); if (t) graph.addEdge(fromRef, keyToRef.get(t)); }
@@ -210,7 +209,7 @@ function parseNpmLock(lockText, pkgText, lockRel, graph, opts) {
     for (const [name, d] of Object.entries(deps || {})) {
       if (!d || typeof d.version !== 'string') continue;
       count += 1;
-      const ref = graph.addPkg('npm', name, d.version, lockRel, d.license || '', d.dev);
+      const ref = graph.addPkg('npm', name, d.version, lockRel, d.license || '', d.dev, null, d.integrity);
       graph.addEdge(parent, ref); if (d.dependencies) walkV1(d.dependencies, ref);
     }
   };
@@ -341,7 +340,7 @@ function rootLicenseByDir(byDir, fallback) {
     for (const f of ['package.json', 'composer.json']) {
       try { const j = files[f] ? JSON.parse(files[f].content) : null; raw = raw || licenseFieldToString(j); } catch { /* error-ok: an unparseable manifest names no licence */ }
     }
-    raw = raw || (dir === '.' ? fallback : null) || null;
+    raw = raw || fallback || null;
     if (raw) out.set(dir, classifySpdxLicense(normalizeLooseLicense(raw)));
   }
   return out;
@@ -443,7 +442,6 @@ function analyzeLicenseGraph(targetDir, opts = {}) {
   });
   return relabelGraph(graph, vendor.sources);
 }
-
 function deterministicUrnUuid(seed) {
   const h = crypto.createHash('sha256').update(seed).digest('hex');
   const variant = ((parseInt(h.slice(16, 18), 16) & 0x3f) | 0x80).toString(16).padStart(2, '0');
@@ -468,6 +466,7 @@ function buildLicenseCycloneDxBom(graphResult, opts = {}) {
         ...(Array.isArray(pkg.hopPath) && pkg.hopPath.length > 0 ? [{ name: 'gatetest:license:hop-path', value: pkg.hopPath.join(' -> ') }] : []),
       ],
       ...(pkg.tooling ? { scope: 'excluded' } : (pkg.dev ? { scope: 'optional' } : {})),
+      ...(hashFromIntegrity(pkg.integrity) ? { hashes: [hashFromIntegrity(pkg.integrity)] } : {}),
     };
   });
   const validRefs = new Set(['root', ...components.map((c) => c['bom-ref'])]);

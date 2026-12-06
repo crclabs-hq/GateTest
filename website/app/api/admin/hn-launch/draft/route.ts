@@ -54,6 +54,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "missing-comment-fields" }, { status: 400 });
     }
 
+    if (!process.env.ANTHROPIC_API_KEY) {
+      return NextResponse.json({ error: "ai_unavailable", message: "Not checked: no server AI key, so no reply was drafted." }, { status: 503 });
+    }
     let voiceExamples: Array<{ text: string }> = [];
     try {
       const voice = await fetchAuthorRecentComments({ author: HN_AUTHOR, limit: 15 });

@@ -122,6 +122,7 @@ function readDocument(doc, index) {
   const major = Number.parseInt(version, 10);
   if (!(major >= 6 && major <= 9)) return { reason: `pnpm lockfileVersion "${version || 'missing'}" is not supported (6 to 9) in document ${index + 1}` };
   const merged = new Map(); // name@version -> Set of dependency keys (peer variants merged)
+  const integrity = new Map(); // name@version -> resolution.integrity
   for (const section of [doc.packages, doc.snapshots]) {
     for (const [rawKey, e] of Object.entries(section && typeof section === 'object' ? section : {})) {
       const id = splitPnpmKey(rawKey);
@@ -130,6 +131,8 @@ function readDocument(doc, index) {
       const set = merged.get(key) || new Set();
       for (const d of [e && e.dependencies, e && e.optionalDependencies].flatMap(depList)) set.add(d);
       merged.set(key, set);
+      const sri = e && e.resolution && typeof e.resolution === 'object' ? e.resolution.integrity : null;
+      if (typeof sri === 'string' && sri !== '' && !integrity.has(key)) integrity.set(key, sri);
     }
   }
   const roots = doc.importers && typeof doc.importers === 'object' ? doc.importers : { '.': doc };
@@ -140,7 +143,7 @@ function readDocument(doc, index) {
     // pnpm's own env document (packageManagerDependencies, configDependencies): tooling, not part of the shipped graph
     tooling: [imp.packageManagerDependencies, imp.configDependencies].flatMap(depList),
   }));
-  return { merged, importers };
+  return { merged, integrity, importers };
 }
 
 /** Every `---` separated document is read and merged; one that cannot be read makes the whole file not-ok, never a silent drop. */
@@ -158,9 +161,10 @@ function parsePnpmLock(text) {
   const merged = new Map();
   for (const d of docs) for (const [key, set] of d.merged) merged.set(key, new Set([...(merged.get(key) || []), ...set]));
   if (merged.size === 0) return { ok: false, reason: 'pnpm-lock.yaml has no packages map' };
+  const integrity = new Map(docs.flatMap((d) => [...d.integrity]));
   const packages = [...merged.entries()].map(([key, set]) => {
     const at = key.indexOf('@', 1);
-    return { key, name: key.slice(0, at), version: key.slice(at + 1), deps: [...set].filter((d) => d !== key) };
+    return { key, name: key.slice(0, at), version: key.slice(at + 1), deps: [...set].filter((d) => d !== key), ...(integrity.has(key) ? { integrity: integrity.get(key) } : {}) };
   });
   return { ok: true, documents: docs.length, importers: docs.flatMap((d) => d.importers), packages };
 }

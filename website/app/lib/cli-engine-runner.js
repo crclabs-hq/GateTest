@@ -42,6 +42,7 @@ const { expandOneHop, repoWideModules, diffScopeSentence, diffScopeLimit } = req
 const { bandCountsOfResult } = require('./severity-map');
 const { scopedTrust, carriesSuppressed, carryAsFindings } = require('../../../src/core/trust-context.js');
 const { loggedFailure } = require('./api-error');
+const { partialReasons } = require('../../../src/core/not-checked.js');
 const { stripWorkRoot } = require('./not-checked-copy');
 
 /**
@@ -302,13 +303,8 @@ function structuredFindingOf(c) {
 /**
  * One engine module result (`TestResult.toJSON()`) → one website envelope.
  *
- * The engine names its clean and info counts `passedChecks` and
- * `infoFindings` (src/core/runner.js `toJSON`). Until 2026-10-15 this read
- * `r.passed` and `r.info`, which the engine never sets, so every module that
- * ran and found nothing had 0 checks and was reported `skipped`: a clean
- * `syntax` run read as "not run" on every hosted result (measured on a
- * five-file fixture: syntax `skipped`, 0 checks). The old names are still
- * read as a fallback for callers that hand-build the shape.
+ * The engine names its clean and info counts `passedChecks` and `infoFindings` (src/core/runner.js `toJSON`); the
+ * names read until 2026-10-15 (`passed`, `info`) are a fallback for callers that hand-build the shape.
  *
  * `bands` is the severity map's count of this module's findings
  * (src/core/severity-map.js), so a module card can say "1 blocking" or
@@ -322,17 +318,10 @@ function translateResult(r) {
   const totalChecksForModule = errors + warnings + info + passedChecks;
   const issues = errors + warnings;
 
-  // A module that THREW or timed out (runner.js `result.fail(err)`: status
-  // 'failed' plus `error`) and recorded no error check is not a pass and not a
-  // by-design skip: it did not complete. Without this stamp it arrives here as
-  // `{status:'skipped', checks:0}`, indistinguishable from a module with
-  // nothing to check, and every surface reads it as clean (Doctrine #1).
-  // `status` is deliberately not reshaped; `crashed` carries the fact, and
-  // `skipped` (when the engine gave no reason) carries it in words for the
-  // readers that already print a skip reason.
-  // Accepted residual: a module that throws AFTER recording error checks is not
-  // stamped: its findings are in the result and the engine gate is BLOCKED on
-  // them, so it already reads as failed.
+  // A module that THREW or timed out (runner.js `result.fail(err)`: status 'failed' plus `error`) and recorded no error
+  // check did not complete: `crashed` says so (status is not reshaped), and `skipped` says it in words for the readers
+  // that print a skip reason. Unstamped it would read as a module with nothing to check (Doctrine #1). One that throws
+  // AFTER recording error checks is not stamped: the engine gate is BLOCKED on its findings.
   const crashed = r.status === 'failed' && errors === 0
     ? capText(r.error || 'module did not complete', 200)
     : null;
@@ -381,11 +370,22 @@ function translateResult(r) {
     ...(findings.length > 0 ? { findings } : {}),
     bands: bandCountsOfResult(r),
     ...(r.skipped ? { skipped: r.skipped } : {}),
-    // A module that could not look here (runner skipKind 'not_checked', e.g. cveFeed with undetailed advisories): the
-    // reason rides the envelope so the hosted verdict names it beside a clean result (gate-verdict.js notCheckedModulesOf).
-    ...(r.skipKind === 'not_checked' && !crashed ? { notChecked: capText(r.skipped || r.error || 'not checked', 300) } : {}),
+    // A module that could not look here, or at part of its job (every partial marker, whatever it found beside it): the
+    // reasons ride the envelope so the hosted verdict names them (gate-verdict.js notCheckedModulesOf).
+    ...(crashed ? {} : notCheckedOf(r)),
     ...(crashed ? { crashed, ...(r.skipped || status !== 'skipped' ? {} : { skipped: `did not complete: ${crashed}` }) } : {}),
   };
+}
+
+const NOT_CHECKED_PARTS_MAX = 50;
+const NOT_CHECKED_PART_CAP = 600; // long enough that the words naming the cause survive a long path
+
+function notCheckedOf(r) {
+  const parts = partialReasons(r.checks).map((p) => capText(p, NOT_CHECKED_PART_CAP));
+  if (parts.length === 0) return r.skipKind === 'not_checked' ? { notChecked: capText(r.skipped || r.error || 'not checked', 300) } : {};
+  const kept = parts.slice(0, NOT_CHECKED_PARTS_MAX);
+  if (parts.length > kept.length) kept.push(`${parts.length - kept.length} more parts not checked`);
+  return { notChecked: parts[0], notCheckedReasons: kept };
 }
 
 /** Registry names of every module the engine ships (src/core/registry.js, the one list). */

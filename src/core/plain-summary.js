@@ -77,6 +77,7 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
   const soft = checks.softErrors || 0;
   const warnings = checks.warnings || 0;
   const baselined = checks.baselined || 0;
+  const carried = (summary.carried && summary.carried.total) || checks.carried || baselined;
   const ignoreSuppressed = checks.ignoreSuppressed || 0;
   const lines = [];
 
@@ -84,8 +85,8 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
 
   // Baseline transparency — never let grandfathered findings look like a
   // clean bill of health.
-  if (baselined > 0) {
-    lines.push(`  ${c.dim}${baselined} pre-existing finding(s) baselined — not blocking. Refresh: ${baselineCmd}${c.off}`);
+  if (carried > 0) {
+    lines.push(`  ${c.dim}Carried: ${carried} pre-existing finding(s) baselined — not blocking. Refresh: ${baselineCmd}${c.off}`);
   }
 
   // Ignore-suppression transparency (issue #657): a customer whose
@@ -176,7 +177,7 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
     if (summary.diffOnly === true && Array.isArray(summary.changedFiles) && summary.changedFiles.length === 0) {
       lines.push(`  ${c.y}${c.bold}0 files changed:${c.off} no changed file was scanned. Checks that read the whole tree still ran.`);
     }
-    lines.push(`  ${c.g}${c.bold}✓ You're good.${c.off} Nothing${baselined > 0 ? ' NEW' : ''} is blocking this commit.`);
+    lines.push(`  ${c.g}${c.bold}✓ You're good.${c.off} Nothing${carried > 0 ? ' NEW' : ''} is blocking this commit.`);
     const licensedLine = licensedNotRunSentence(summary);
     if (licensedLine) lines.push(`  ${c.dim}${licensedLine}${c.off}`);
     if (soft || warnings) {

@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { isExcludedDirAt } = require('./walk-excludes');
+const { isIllustrationPath } = require('./scan-scope');
 const { runSovereignGate: executeSovereignGate } = require('./sovereign-gate');
 const { analyzePhpWordPress } = require('./ast-php');
 const { collectPluginAuthContext } = require('./ast-php-wp-authz');
@@ -221,10 +222,11 @@ function collectRepoFiles(targetDir, opts = {}) {
       if (truncated || files.length >= maxFiles) { truncated = true; notRead += 1; continue; }
       const content = readRegularFileBounded(full, relPath, rootReal, maxBytes, notChecked);
       if (content === null) continue;
+      const entry = { relPath, ext, illustration: isIllustrationPath(relPath) };
       // lazy: the walk validated the file (size, containment) and dropped the text; `content` re-reads it on access
       // with the same checks, so a caller holds one file at a time. Unreadable on re-read is null.
-      if (opts.lazy === true) files.push(Object.defineProperty({ relPath, ext }, 'content', { enumerable: true, get: () => readRegularFileBounded(full, relPath, rootReal, maxBytes, null) }));
-      else files.push({ relPath, content, ext });
+      if (opts.lazy === true) files.push(Object.defineProperty(entry, 'content', { enumerable: true, get: () => readRegularFileBounded(full, relPath, rootReal, maxBytes, null) }));
+      else files.push({ ...entry, content });
     }
   }
 

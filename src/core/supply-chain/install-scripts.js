@@ -16,6 +16,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { parseJsonText } = require('../json-text');
 
 const HOOKS = ['preinstall', 'install', 'postinstall'];
 const MAX_PACKAGES = 5000;
@@ -119,7 +120,7 @@ function scanInstallScripts(projectRoot) {
     const raw = readSmall(path.join(dir, 'package.json'));
     if (!raw) continue;
     let pkg;
-    try { pkg = JSON.parse(raw); } catch { continue; }
+    try { pkg = parseJsonText(raw); } catch { continue; }
     for (const f of inspectPackage(dir, pkg)) {
       findings.push({ name: pkg.name || path.basename(dir), version: pkg.version || '?', dir: path.relative(projectRoot, dir), ...f });
     }

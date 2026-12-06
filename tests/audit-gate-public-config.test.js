@@ -1,5 +1,10 @@
 'use strict';
 
+// This file plants a real blocking finding from a rule that has no judged evidence yet. Since the
+// grace ended (2026-11-29) a hosted run reports such a rule as advisory, so the fixture pins standing
+// OFF (=0, every error blocks) to keep exercising the blocking path it is about.
+process.env.GATETEST_ENFORCE_STANDING = '0';
+
 /**
  * AUDIT-1 follow-up: the free public PR comment is read by people who did not write the repository, so a
  * committed .gatetest.json (modules.<n>.severity, reportOnlyUntil, enabled:false, ...) must not soften it.

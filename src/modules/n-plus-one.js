@@ -370,15 +370,15 @@ class NPlusOneModule extends BaseModule {
       const code = masked[i] || ''; // masked: every pattern match
       if (!code.trim()) continue;
 
-      const loop = this._enclosingLoop(loopRanges, i, masked);
-      if (loop == null) continue;
-      const loopStart = loop.start;
-
       // Must be an awaited/chained call (to keep false-positive rate
       // low — synchronous reads of in-memory data aren't N+1).
       const hasAwait = /\bawait\b/.test(code);
       const hasThen = /\.(?:then|catch|finally)\s*\(/.test(code);
       if (!hasAwait && !hasThen) continue;
+
+      const loop = this._enclosingLoop(loopRanges, i, masked);
+      if (loop == null) continue;
+      const loopStart = loop.start;
 
       // Check against every query method regex. A call that is itself "not an
       // N+1" (a task-pool wrapper whose argument is a callback, a DDL literal)
@@ -558,108 +558,103 @@ class NPlusOneModule extends BaseModule {
 
   // Find all loop ranges in the file. Each is { start, headerStart, end }
   // (line indices; the body is lines start+1..end). Block-form loops are
-  // resolved on the TOKEN stream: the header's parentheses are balanced, and
-  // the body is whatever STATEMENT follows: a `{...}` block, or a braceless
-  // single statement ending at its own `;`. The old scan took "the first `{`
-  // after the header", so `for (x of xs) await q(x);` borrowed the next
-  // `try {` or function body and blamed it.
+  // resolved on a precomputed O(N) bracket index so bodies of any length
+  // match in O(log L) without quadratic blowup on nested or unclosed input.
   _findLoopRanges(masked, isTestFile) {
+    if (!masked.length) return [];
+    const idx = this._indexBrackets(masked);
     const ranges = [];
     for (let i = 0; i < masked.length; i += 1) {
       for (const { re, kind } of LOOP_OPENERS) {
         const m = re.exec(masked[i]);
-        if (!m) continue;
-        // Test registrations defer their body only in test files; in shipped code
-        // `test(async () => …)` inside a loop is just a call.
-        if (kind === 'barrier' && !isTestFile) continue;
+        if (!m || (kind === 'barrier' && !isTestFile)) continue;
+        const col = m.index + m[0].length - 1;
         if (kind === 'block') {
-          const isDo = /^do\b/.test(m[0]);
-          const col = isDo ? m.index + m[0].length - 1 : m.index + m[0].length - 1;
-          const range = this._blockLoopRange(masked, i, col, isDo);
+          const range = this._blockLoopRange(idx, i, col, /^do\b/.test(m[0]));
           if (range) ranges.push(range);
         } else if (kind === 'barrier-fn') {
-          const range = this._blockLoopRange(masked, i, m.index + m[0].length - 1, false);
+          const range = this._blockLoopRange(idx, i, col, false);
           if (range) ranges.push({ ...range, barrier: true, fnName: /([\w$]+)\s*\($/.exec(m[0])[1] });
         } else {
-          const end = this._findCallbackEnd(masked, i, m.index + m[0].length - 1);
-          if (end < 0) continue;
-          ranges.push({ start: i, headerStart: i, end, ...(kind === 'barrier' ? { barrier: true } : {}) });
+          const end = this._findCallbackEnd(idx, i, col);
+          if (end >= 0) ranges.push({ start: i, headerStart: i, end, ...(kind === 'barrier' ? { barrier: true } : {}) });
         }
       }
     }
     return ranges;
   }
 
-  // Walk characters from (line, col). `visit(ch, line, col)` returns true to
-  // stop; the walk returns the stop position, or null past the limit.
-  _walk(masked, line, col, visit) {
-    for (let i = line; i < masked.length && i < line + 200; i += 1) {
-      const text = masked[i];
-      for (let j = i === line ? col : 0; j < text.length; j += 1) {
-        if (visit(text[j], i, j)) return { line: i, col: j };
-      }
-      if (visit('\n', i, text.length)) return { line: i, col: text.length };
+  _indexBrackets(masked) {
+    const lineStarts = new Int32Array(masked.length);
+    for (let i = 0, off = 0; i < masked.length; i += 1) { lineStarts[i] = off; off += masked[i].length + 1; }
+    const all = masked.join('\n');
+    const pairs = new Int32Array(all.length).fill(-1);
+    const p = [], b = [], k = [];
+    for (let i = 0; i < all.length; i += 1) {
+      const ch = all[i];
+      if (ch === '(') p.push(i); else if (ch === ')' && p.length) pairs[p.pop()] = i;
+      else if (ch === '{') b.push(i); else if (ch === '}' && b.length) pairs[b.pop()] = i;
+      else if (ch === '[') k.push(i); else if (ch === ']' && k.length) pairs[k.pop()] = i;
     }
-    return null;
+    return { all, lineStarts, pairs, bracelessEnd: new Map() };
   }
 
-  _blockLoopRange(masked, line, col, isDo) {
-    let at = { line, col };
-    if (!isDo) {
-      let depth = 0;
-      const close = this._walk(masked, line, col, (ch) => {
-        if (ch === '(') depth += 1;
-        else if (ch === ')') { depth -= 1; return depth === 0; }
-        return false;
-      });
-      if (!close) return null;
-      at = { line: close.line, col: close.col + 1 };
-    }
-    // The first significant character after the header decides the body form.
-    let first = null;
-    this._walk(masked, at.line, at.col, (ch, l, c) => {
-      if (/\s/.test(ch)) return false;
-      first = { ch, line: l, col: c };
-      return true;
-    });
-    if (!first) return null;
-    if (first.ch === '{') return this._bracedRange(masked, line, first);
-    // `do { } while (c);` closes with an empty body; `for (…);` too.
-    if (first.ch === ';' || first.ch === '}') return { start: line, headerStart: line, end: line };
-    // Braceless: one statement, ended by `;` at depth 0 or by a block that closes back to depth 0.
-    let depth = 0;
-    const end = this._walk(masked, first.line, first.col, (ch) => {
-      if ('([{'.includes(ch)) depth += 1;
-      else if (')]}'.includes(ch)) { depth -= 1; return depth <= 0 && ch === '}'; }
-      return ch === ';' && depth === 0;
-    });
-    return end ? { start: line, headerStart: line, end: end.line } : null;
+  _lineOf(lineStarts, offset) {
+    let lo = 0, hi = lineStarts.length - 1;
+    while (lo < hi) { const mid = (lo + hi + 1) >>> 1; if (lineStarts[mid] <= offset) lo = mid; else hi = mid - 1; }
+    return lo;
   }
 
-  _bracedRange(masked, headerLine, open) {
-    let depth = 0;
-    const end = this._walk(masked, open.line, open.col, (ch) => {
-      if (ch === '{') depth += 1;
-      else if (ch === '}') { depth -= 1; return depth === 0; }
-      return false;
-    });
-    return end ? { start: open.line, headerStart: headerLine, end: end.line } : null;
+  _bracelessEnd(idx, startPos) {
+    const { all, pairs, bracelessEnd } = idx;
+    const visited = [];
+    let end = -1;
+    for (let p = startPos; p < all.length; p += 1) {
+      if (bracelessEnd.has(p)) { end = bracelessEnd.get(p); break; }
+      const ch = all[p];
+      if (ch === ';' || ch === '}') { end = p; break; }
+      if (ch === ')' || ch === ']') break;
+      if (ch === '(' || ch === '[' || ch === '{') {
+        if (ch === '(') visited.push(p);
+        const close = pairs[p];
+        if (close < 0) break;
+        if (ch === '{') { end = close; break; }
+        p = close;
+      } else if (ch === '\n') visited.push(p);
+    }
+    for (const v of visited) bracelessEnd.set(v, end);
+    return end;
+  }
+
+  _blockLoopRange(idx, line, col, isDo) {
+    const { all, lineStarts, pairs } = idx;
+    let pos = lineStarts[line] + col;
+    if (!isDo) { pos = pairs[pos]; if (pos < 0) return null; pos += 1; }
+    while (pos < all.length && /\s/.test(all[pos])) pos += 1;
+    if (pos >= all.length) return null;
+    const ch = all[pos];
+    if (ch === '{') {
+      const close = pairs[pos];
+      return close < 0 ? null : { start: this._lineOf(lineStarts, pos), headerStart: line, end: this._lineOf(lineStarts, close) };
+    }
+    if (ch === ';' || ch === '}') return { start: line, headerStart: line, end: line };
+    const end = this._bracelessEnd(idx, pos);
+    return end < 0 ? null : { start: line, headerStart: line, end: this._lineOf(lineStarts, end) };
   }
 
   _namedAgain(masked, loop, decl) {
+    const cache = decl._named || (decl._named = new Map());
+    if (cache.has(loop)) return cache.get(loop);
     const re = new RegExp(`(?<![\\w$.])${decl.fnName.replace(/\$/g, '\\$')}(?![\\w$])`, 'g');
-    const body = masked.slice(loop.start, loop.end + 1).join('\n');
-    return (body.match(re) || []).length > 1;
+    let hits = 0;
+    for (let i = loop.start; i <= loop.end && hits < 2; i += 1) hits += (masked[i].match(re) || []).length;
+    cache.set(loop, hits > 1);
+    return hits > 1;
   }
 
-  _findCallbackEnd(masked, startLine, openParenIdx) {
-    let depth = 0;
-    const end = this._walk(masked, startLine, openParenIdx, (ch) => {
-      if (ch === '(') depth += 1;
-      else if (ch === ')') { depth -= 1; return depth === 0; }
-      return false;
-    });
-    return end ? end.line : -1;
+  _findCallbackEnd(idx, startLine, openParenIdx) {
+    const close = idx.pairs[idx.lineStarts[startLine] + openParenIdx];
+    return close < 0 ? -1 : this._lineOf(idx.lineStarts, close);
   }
 
   _enclosingLoop(ranges, lineIdx, masked) {
@@ -696,7 +691,8 @@ class NPlusOneModule extends BaseModule {
     // per-pass cost ONLY when nothing around it multiplies it: inside a per-row loop it is N times that.
     const ancestors = ranges.filter((r) => !r.barrier && r !== loop && r.headerStart <= loop.headerStart && r.end >= loop.end);
     const header = masked.slice(Math.max(0, loop.headerStart - 1), loop.start + 1).join('\n');
-    const body = masked.slice(loop.start, loop.end + 1).join('\n');
+    const analysis = analyseLoop(masked, lines, loop, file, QUERY_METHOD_RES);
+    const body = analysis.capped ? '' : masked.slice(loop.start, loop.end + 1).join('\n');
     const m = /\bfor\s*\(\s*let\s+([\w$]+)\s*=\s*\d+\s*;\s*\1\s*<=?\s*(?:\d{1,2}|[\w$.]*(?:RETR|ATTEMPT|TRIES)\w*)\s*(;|&&)/i.exec(header)
       || /\bwhile\s*\(\s*([\w$]+)\s*<=?\s*[A-Z_$.]*(?:RETR|ATTEMPT|TRIES)\w*\s*(\)|&&)/i.exec(header);
     const info = {
@@ -705,10 +701,10 @@ class NPlusOneModule extends BaseModule {
       // `i < MAX_RETRIES && rows[i]` is indexed by the data, not a retry count.
       retry: Boolean(m) && !(m[2] === '&&' && /\[|\.length/.test(header.slice(m.index + m[0].length).split(/[;)]/)[0])),
       vars: loopVars(masked.slice(loop.headerStart, loop.start + 1).join('\n')),
-      chases: [...body.matchAll(/(?<![\w$.])([\w$]+(?:\??\.[\w$]+)*)\s*=\s*[\w$.?!]*\bparent\w*/g)],
-      takesElement: TAKES_ELEMENT_RE.test(body),
-      timed: /\bawait\s+(?:delay|sleep|wait|setTimeout)\w*\s*\(|\bnew\s+Promise\s*\([^)]*setTimeout/.test(body),
-      analysis: analyseLoop(masked, lines, loop, file, QUERY_METHOD_RES),
+      chases: body ? [...body.matchAll(/(?<![\w$.])([\w$]+(?:\??\.[\w$]+)*)\s*=\s*[\w$.?!]*\bparent\w*/g)] : [],
+      takesElement: body ? TAKES_ELEMENT_RE.test(body) : false,
+      timed: body ? /\bawait\s+(?:delay|sleep|wait|setTimeout)\w*\s*\(|\bnew\s+Promise\s*\([^)]*setTimeout/.test(body) : false,
+      analysis,
     };
     cache.set(loop, info);
     return info;

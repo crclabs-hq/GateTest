@@ -6,21 +6,50 @@
  * same CFG dataflow & sanitizer narrowing engine as JavaScript files.
  */
 
-function tsLine(sf, pos) {
-  return sf.getLineAndCharacterOfPosition(pos).line + 1;
+function tsLoc(sf, node) {
+  const start = node.getStart(sf);
+  const end = node.getEnd();
+  const lc = sf.getLineAndCharacterOfPosition(start);
+  return { loc: { start: { line: lc.line + 1, column: lc.character } }, start, end };
+}
+
+/**
+ * The loop head, for the binding index only: not enumerable, so the walkers that
+ * treat a LoopStatement as a body are unchanged.
+ */
+function withLoopHead(loop, node, sf, ts) {
+  const each = ts.isForOfStatement(node) || ts.isForInStatement(node);
+  if (!each && !ts.isForStatement(node)) return loop;
+  const init = node.initializer && ts.isVariableDeclarationList(node.initializer)
+    ? {
+      type: 'VariableDeclaration',
+      kind: (node.initializer.flags & ts.NodeFlags.BlockScoped) ? 'let' : 'var',
+      declarations: node.initializer.declarations.map((d) => ({ type: 'VariableDeclarator', id: tsToEstree(d.name, sf, ts), init: d.initializer ? tsToEstree(d.initializer, sf, ts) : null })),
+    }
+    : tsToEstree(node.initializer, sf, ts);
+  const rest = each ? [tsToEstree(node.expression, sf, ts)] : [tsToEstree(node.incrementor, sf, ts)];
+  Object.defineProperty(loop, 'tsHead', { value: [init, ...rest] });
+  Object.defineProperty(loop, 'tsEach', { value: each });
+  return loop;
+}
+
+/** The catch parameter, for the binding index only, as the loop head is. */
+function withCatchParam(clause, node, sf, ts) {
+  const name = node.variableDeclaration && node.variableDeclaration.name;
+  return Object.defineProperty(clause, 'param', { value: name ? tsToEstree(name, sf, ts) : null });
 }
 
 function tsToEstree(node, sf, ts) {
   if (!node) return null;
-  const line = tsLine(sf, node.getStart(sf));
-  const loc = { start: { line } };
+  const span = tsLoc(sf, node);
+  const { loc } = span;
   const K = ts.SyntaxKind;
 
   if (ts.isSourceFile(node)) {
-    return { type: 'Program', loc, body: node.statements.map((s) => tsToEstree(s, sf, ts)).filter(Boolean) };
+    return { type: 'Program', ...span, body: node.statements.map((s) => tsToEstree(s, sf, ts)).filter(Boolean) };
   }
   if (ts.isBlock(node)) {
-    return { type: 'BlockStatement', loc, body: node.statements.map((s) => tsToEstree(s, sf, ts)).filter(Boolean) };
+    return { type: 'BlockStatement', ...span, body: node.statements.map((s) => tsToEstree(s, sf, ts)).filter(Boolean) };
   }
   if (ts.isVariableStatement(node)) {
     const flags = node.declarationList.flags;
@@ -28,10 +57,10 @@ function tsToEstree(node, sf, ts) {
     return {
       type: 'VariableDeclaration',
       kind,
-      loc,
+      ...span,
       declarations: node.declarationList.declarations.map((d) => ({
         type: 'VariableDeclarator',
-        loc: { start: { line: tsLine(sf, d.getStart(sf)) } },
+        ...tsLoc(sf, d),
         id: tsToEstree(d.name, sf, ts),
         init: d.initializer ? tsToEstree(d.initializer, sf, ts) : null,
       })),
@@ -65,6 +94,7 @@ function tsToEstree(node, sf, ts) {
       type,
       loc,
       id: node.name ? tsToEstree(node.name, sf, ts) : null,
+      generator: Boolean(node.asteriskToken),
       params: (node.parameters || []).map((p) => {
         const name = tsToEstree(p.name, sf, ts);
         if (p.dotDotDotToken) return { type: 'RestElement', argument: name, loc };
@@ -91,12 +121,21 @@ function tsToEstree(node, sf, ts) {
       type: 'TryStatement',
       loc,
       block: tsToEstree(node.tryBlock, sf, ts),
-      handler: node.catchClause ? { type: 'CatchClause', body: tsToEstree(node.catchClause.block, sf, ts), loc } : null,
+      handler: node.catchClause ? withCatchParam({ type: 'CatchClause', body: tsToEstree(node.catchClause.block, sf, ts), loc }, node.catchClause, sf, ts) : null,
       finalizer: node.finallyBlock ? tsToEstree(node.finallyBlock, sf, ts) : null,
     };
   }
   if (ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isForInStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node)) {
-    return { type: 'LoopStatement', loc, body: tsToEstree(node.statement, sf, ts) };
+    return withLoopHead({ type: 'LoopStatement', loc, body: tsToEstree(node.statement, sf, ts) }, node, sf, ts);
+  }
+  if (ts.isLabeledStatement(node)) {
+    return { type: 'LabeledStatement', loc, label: tsToEstree(node.label, sf, ts), body: tsToEstree(node.statement, sf, ts) };
+  }
+  if (ts.isBreakStatement(node)) {
+    return { type: 'BreakStatement', loc, label: node.label ? tsToEstree(node.label, sf, ts) : null };
+  }
+  if (ts.isContinueStatement(node)) {
+    return { type: 'ContinueStatement', loc, label: node.label ? tsToEstree(node.label, sf, ts) : null };
   }
   if (ts.isSwitchStatement(node)) {
     return {
@@ -105,90 +144,107 @@ function tsToEstree(node, sf, ts) {
       discriminant: tsToEstree(node.expression, sf, ts),
       cases: node.caseBlock.clauses.map((c) => ({
         type: 'SwitchCase',
-        loc: { start: { line: tsLine(sf, c.getStart(sf)) } },
+        loc: tsLoc(sf, c).loc,
         consequent: c.statements.map((s) => tsToEstree(s, sf, ts)).filter(Boolean),
       })),
     };
   }
   if (ts.isCallExpression(node)) {
-    return { type: 'CallExpression', loc, callee: tsToEstree(node.expression, sf, ts), arguments: node.arguments.map((a) => tsToEstree(a, sf, ts)) };
+    return { type: 'CallExpression', ...span, callee: tsToEstree(node.expression, sf, ts), arguments: node.arguments.map((a) => tsToEstree(a, sf, ts)) };
   }
   if (ts.isNewExpression(node)) {
-    return { type: 'NewExpression', loc, callee: tsToEstree(node.expression, sf, ts), arguments: (node.arguments || []).map((a) => tsToEstree(a, sf, ts)) };
+    return { type: 'NewExpression', ...span, callee: tsToEstree(node.expression, sf, ts), arguments: (node.arguments || []).map((a) => tsToEstree(a, sf, ts)) };
   }
   if (ts.isPropertyAccessExpression(node)) {
-    return { type: 'MemberExpression', loc, computed: false, object: tsToEstree(node.expression, sf, ts), property: tsToEstree(node.name, sf, ts) };
+    return { type: 'MemberExpression', ...span, computed: false, object: tsToEstree(node.expression, sf, ts), property: tsToEstree(node.name, sf, ts) };
   }
   if (ts.isElementAccessExpression(node)) {
-    return { type: 'MemberExpression', loc, computed: true, object: tsToEstree(node.expression, sf, ts), property: tsToEstree(node.argumentExpression, sf, ts) };
+    return { type: 'MemberExpression', ...span, computed: true, object: tsToEstree(node.expression, sf, ts), property: tsToEstree(node.argumentExpression, sf, ts) };
   }
-  if (ts.isIdentifier(node)) return { type: 'Identifier', loc, name: node.text };
-  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return { type: 'Literal', loc, value: node.text };
-  if (ts.isNumericLiteral(node)) return { type: 'Literal', loc, value: Number(node.text) };
-  if (ts.isRegularExpressionLiteral(node)) return { type: 'Literal', loc, value: node.text, regex: { pattern: node.text } };
-  if (node.kind === K.TrueKeyword || node.kind === K.FalseKeyword) return { type: 'Literal', loc, value: node.kind === K.TrueKeyword };
-  if (node.kind === K.NullKeyword) return { type: 'Literal', loc, value: null };
-  if (node.kind === K.ThisKeyword) return { type: 'ThisExpression', loc };
+  if (ts.isIdentifier(node)) return { type: 'Identifier', ...span, name: node.text };
+  if (ts.isStringLiteral(node)) return { type: 'Literal', ...span, value: node.text };
+  if (ts.isNoSubstitutionTemplateLiteral(node)) {
+    const value = { raw: node.rawText ?? node.text, cooked: node.text };
+    return { type: 'TemplateLiteral', ...span, quasis: [{ type: 'TemplateElement', ...span, value, tail: true }], expressions: [] };
+  }
+  if (ts.isNumericLiteral(node)) return { type: 'Literal', ...span, value: Number(node.text) };
+  if (ts.isRegularExpressionLiteral(node)) return { type: 'Literal', ...span, value: node.text, regex: { pattern: node.text } };
+  if (node.kind === K.TrueKeyword || node.kind === K.FalseKeyword) return { type: 'Literal', ...span, value: node.kind === K.TrueKeyword };
+  if (node.kind === K.NullKeyword) return { type: 'Literal', ...span, value: null };
+  if (node.kind === K.ThisKeyword) return { type: 'ThisExpression', ...span };
   if (ts.isMetaProperty(node)) {
     const metaName = node.keywordToken === K.ImportKeyword ? 'import' : 'new';
     return {
       type: 'MetaProperty',
-      loc,
+      ...span,
       meta: { type: 'Identifier', loc, name: metaName },
       property: tsToEstree(node.name, sf, ts),
     };
   }
   if (ts.isTemplateExpression(node)) {
-    const quasis = [{ type: 'TemplateElement', value: { raw: node.head.rawText || node.head.text, cooked: node.head.text } }];
+    const quasis = [{ type: 'TemplateElement', ...tsLoc(sf, node.head), value: { raw: node.head.rawText ?? node.head.text, cooked: node.head.text }, tail: false }];
     const expressions = [];
-    for (const span of node.templateSpans) {
-      expressions.push(tsToEstree(span.expression, sf, ts));
-      quasis.push({ type: 'TemplateElement', value: { raw: span.literal.rawText || span.literal.text, cooked: span.literal.text } });
+    for (let i = 0; i < node.templateSpans.length; i += 1) {
+      const s = node.templateSpans[i];
+      expressions.push(tsToEstree(s.expression, sf, ts));
+      quasis.push({ type: 'TemplateElement', ...tsLoc(sf, s.literal), value: { raw: s.literal.rawText ?? s.literal.text, cooked: s.literal.text }, tail: i === node.templateSpans.length - 1 });
     }
-    return { type: 'TemplateLiteral', loc, quasis, expressions };
+    return { type: 'TemplateLiteral', ...span, quasis, expressions };
   }
   if (ts.isTaggedTemplateExpression(node)) {
-    return { type: 'TaggedTemplateExpression', loc, tag: tsToEstree(node.tag, sf, ts), quasi: tsToEstree(node.template, sf, ts) };
+    return { type: 'TaggedTemplateExpression', ...span, tag: tsToEstree(node.tag, sf, ts), quasi: tsToEstree(node.template, sf, ts) };
   }
   if (ts.isBinaryExpression(node)) {
     const op = ts.tokenToString(node.operatorToken.kind);
     const left = tsToEstree(node.left, sf, ts);
     const right = tsToEstree(node.right, sf, ts);
-    if (op === '=' || op === '+=' || op === '||=' || op === '??=') return { type: 'AssignmentExpression', loc, operator: op, left, right };
-    if (op === '&&' || op === '||' || op === '??') return { type: 'LogicalExpression', loc, operator: op, left, right };
-    return { type: 'BinaryExpression', loc, operator: op, left, right };
+    if (op === ',') {
+      const expressions = left && left.type === 'SequenceExpression' ? [...left.expressions, right] : [left, right];
+      return { type: 'SequenceExpression', ...span, expressions };
+    }
+    if (op === '=' || op === '+=' || op === '||=' || op === '??=') return { type: 'AssignmentExpression', ...span, operator: op, left, right };
+    if (op === '&&' || op === '||' || op === '??') return { type: 'LogicalExpression', ...span, operator: op, left, right };
+    return { type: 'BinaryExpression', ...span, operator: op, left, right };
   }
   if (ts.isPrefixUnaryExpression(node)) {
-    return { type: 'UnaryExpression', loc, operator: ts.tokenToString(node.operator), argument: tsToEstree(node.operand, sf, ts) };
+    return { type: 'UnaryExpression', ...span, operator: ts.tokenToString(node.operator), argument: tsToEstree(node.operand, sf, ts) };
   }
-  if (ts.isTypeOfExpression(node)) return { type: 'UnaryExpression', loc, operator: 'typeof', argument: tsToEstree(node.expression, sf, ts) };
+  if (ts.isTypeOfExpression(node)) return { type: 'UnaryExpression', ...span, operator: 'typeof', argument: tsToEstree(node.expression, sf, ts) };
   if (ts.isConditionalExpression(node)) {
-    return { type: 'ConditionalExpression', loc, test: tsToEstree(node.condition, sf, ts), consequent: tsToEstree(node.whenTrue, sf, ts), alternate: tsToEstree(node.whenFalse, sf, ts) };
+    return { type: 'ConditionalExpression', ...span, test: tsToEstree(node.condition, sf, ts), consequent: tsToEstree(node.whenTrue, sf, ts), alternate: tsToEstree(node.whenFalse, sf, ts) };
   }
-  if (ts.isAwaitExpression(node)) return { type: 'AwaitExpression', loc, argument: tsToEstree(node.expression, sf, ts) };
+  if (ts.isAwaitExpression(node)) return { type: 'AwaitExpression', ...span, argument: tsToEstree(node.expression, sf, ts) };
+  if (ts.isYieldExpression(node)) {
+    return { type: 'YieldExpression', ...span, argument: node.expression ? tsToEstree(node.expression, sf, ts) : null, delegate: Boolean(node.asteriskToken) };
+  }
   if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) || ts.isTypeAssertionExpression(node) || ts.isSatisfiesExpression(node)) {
     return tsToEstree(node.expression, sf, ts);
   }
   if (ts.isObjectLiteralExpression(node)) {
-    return {
+    const object = {
       type: 'ObjectExpression',
-      loc,
+      ...span,
       properties: node.properties.map((p) => {
-        if (ts.isSpreadAssignment(p)) return { type: 'SpreadElement', argument: tsToEstree(p.expression, sf, ts), loc };
+        const pSpan = tsLoc(sf, p);
+        if (ts.isSpreadAssignment(p)) return { type: 'SpreadElement', argument: tsToEstree(p.expression, sf, ts), ...pSpan };
         if (ts.isShorthandPropertyAssignment(p)) {
           const id = tsToEstree(p.name, sf, ts);
-          return { type: 'Property', key: id, value: id, loc };
+          return { type: 'Property', key: id, value: id, ...pSpan };
         }
-        if (ts.isPropertyAssignment(p)) return { type: 'Property', key: tsToEstree(p.name, sf, ts), value: tsToEstree(p.initializer, sf, ts), loc };
+        if (ts.isPropertyAssignment(p)) return { type: 'Property', key: tsToEstree(p.name, sf, ts), value: tsToEstree(p.initializer, sf, ts), ...pSpan };
         return null;
       }).filter(Boolean),
     };
+    // For the binding index only, like the loop head: the walkers keep the shape they always had.
+    const methods = node.properties.filter((p) => p.body && ts.isMethodDeclaration(p)).map((p) => ({ type: 'Property', key: tsToEstree(p.name, sf, ts), value: tsToEstree(p, sf, ts), ...tsLoc(sf, p) }));
+    Object.defineProperty(object, 'tsMethods', { value: methods });
+    return object;
   }
   if (ts.isArrayLiteralExpression(node)) {
     return {
       type: 'ArrayExpression',
-      loc,
-      elements: node.elements.map((e) => (ts.isSpreadElement(e) ? { type: 'SpreadElement', argument: tsToEstree(e.expression, sf, ts), loc } : tsToEstree(e, sf, ts))),
+      ...span,
+      elements: node.elements.map((e) => (ts.isSpreadElement(e) ? { type: 'SpreadElement', argument: tsToEstree(e.expression, sf, ts), ...tsLoc(sf, e) } : tsToEstree(e, sf, ts))),
     };
   }
   if (ts.isSpreadElement(node)) return { type: 'SpreadElement', loc, argument: tsToEstree(node.expression, sf, ts) };

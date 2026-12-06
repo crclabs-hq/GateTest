@@ -137,7 +137,7 @@ function normalizeFindings(results, opts = {}) {
         // not read it. Null when the standing ledger was not available.
         standing: c.standing || null,
         // ADR-021 Stage 1: what enforced standing did to this finding
-        // (blocking under grace, not blocking, or not checked), with its
+        // (advisory because unproven, not blocking, or not checked), with its
         // reason. Null when standing is not enforced or changed nothing.
         standingEffect: c.standingEffect || null,
         // An ACTIVE accepted-risk override (src/core/accept-risk.js, set on

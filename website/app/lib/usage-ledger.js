@@ -59,6 +59,7 @@
 const crypto = require('crypto');
 const { assertSchema } = require('./migrate/require-schema');
 const { publicError } = require('./api-error');
+const scanCost = require('./scan-cost-meter');
 
 const ACCOUNT_KEY_SALT = 'gatetest:usage_ledger:v1';
 
@@ -189,7 +190,6 @@ function modelTierFor(modelId) {
   if (typeof modelId !== 'string' || !modelId.trim()) return null;
   let cheap = null;
   try {
-    // eslint-disable-next-line global-require
     cheap = require('./engine-models').CHEAP_MODEL;
   } catch {
     cheap = null;
@@ -204,7 +204,6 @@ function modelTierFor(modelId) {
 function countBlockingFindings(scanResult) {
   if (!scanResult || typeof scanResult !== 'object') return 0;
   try {
-    // eslint-disable-next-line global-require
     const { computeGateVerdict } = require('./gate-verdict');
     const verdict = computeGateVerdict(scanResult, 'advisory');
     return nonNegInt(verdict && verdict.blocking);
@@ -345,7 +344,6 @@ async function recordUsageDetailed(event, opts = {}) {
   try {
     if (!sql) {
       if (!process.env.DATABASE_URL) return { ok: false, id: null, duplicate: false };
-      // eslint-disable-next-line global-require
       const { createSql } = require('./db-driver');
       sql = createSql(process.env.DATABASE_URL);
     }
@@ -980,4 +978,5 @@ module.exports = {
   lookupCeilings,
   buildUsageReport,
   handleUsageRequest,
+  ...scanCost.bindLedger({ surfaces: SURFACES, redactRepo }),
 };

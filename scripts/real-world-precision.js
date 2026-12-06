@@ -40,6 +40,8 @@
  *   node scripts/real-world-precision.js --ratchet        # lower any ceiling to this run's count (never raise; floors untouched)
  *   node scripts/real-world-precision.js --shard 2/3 --write-json out.json --reports-dir reports/
  *                                                         # one shard of the manifest (see shardOf); never with --ratchet or --repo
+ *   node scripts/real-world-precision.js --affected [--changed-files <csv|file>] [--base-ref <ref>] [--dry-run|--list-selected] [--json]
+ *                                                         # affected-only repos (GT-F.311 / KI 254); unaffected repos marked NOT_CHECKED
  *
  * SHARDS (2026-10-24). Gluecron caps a workflow step at 30 minutes and the
  * whole corpus took ~12 min on a 4-vCPU box, so .gluecron/workflows/
@@ -62,6 +64,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { runFreshScan } = require('./lib/fresh-scan-report');
 const { startHeartbeat } = require('./lib/scan-heartbeat');
+const { resolveCliPlan, formatAffectedPlan, planPayload, buildAffectedJson } = require('./lib/precision-affected');
 
 const ROOT = path.resolve(__dirname, '..');
 const MANIFEST = path.join(ROOT, 'reliability-corpus', 'real-world.json');
@@ -74,18 +77,14 @@ const { controlPairCounts } = require(path.join(ROOT, 'src', 'core', 'control-pa
 const verdictsLib = require('./corpus-verdicts');
 
 
+const VALUE_FLAGS = { '--repo': 'repo', '--write-json': 'writeJson', '--shard': 'shard', '--reports-dir': 'reportsDir', '--changed-files': 'changedFiles', '--base-ref': 'baseRef' };
+const BOOL_FLAGS = { '--update': 'update', '--ratchet': 'ratchet', '--triage': 'triage', '--require-verdicts': 'requireVerdicts', '--keep': 'keep', '--affected': 'affected', '--dry-run': 'dryRun', '--list-selected': 'listSelected', '--json': 'json' };
+
 function parseArgs(argv) {
-  const opts = { repo: null, update: false, keep: false, writeJson: null, ratchet: false, shard: null, reportsDir: null, triage: false, requireVerdicts: false };
+  const opts = { repo: null, update: false, keep: false, writeJson: null, ratchet: false, shard: null, reportsDir: null, triage: false, requireVerdicts: false, affected: false, changedFiles: null, baseRef: null, dryRun: false, listSelected: false, json: false };
   for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--repo') { opts.repo = argv[i + 1]; i += 1; }
-    else if (argv[i] === '--update') opts.update = true;
-    else if (argv[i] === '--ratchet') opts.ratchet = true;
-    else if (argv[i] === '--triage') opts.triage = true;
-    else if (argv[i] === '--require-verdicts') opts.requireVerdicts = true;
-    else if (argv[i] === '--keep') opts.keep = true;
-    else if (argv[i] === '--write-json') { opts.writeJson = argv[i + 1]; i += 1; }
-    else if (argv[i] === '--shard') { opts.shard = argv[i + 1]; i += 1; }
-    else if (argv[i] === '--reports-dir') { opts.reportsDir = argv[i + 1]; i += 1; }
+    if (VALUE_FLAGS[argv[i]]) { opts[VALUE_FLAGS[argv[i]]] = argv[i + 1]; i += 1; }
+    else if (BOOL_FLAGS[argv[i]]) opts[BOOL_FLAGS[argv[i]]] = true;
     else throw new Error(`unknown option ${argv[i]} (an unknown flag must never start a whole-corpus run by accident)`);
   }
   return opts;
@@ -588,49 +587,48 @@ function keepReport(reportText, repo, reportsDir) {
 
 function main() {
   let opts;
-  try {
-    opts = parseArgs(process.argv.slice(2));
-  } catch (err) {
-    console.error(err.message);
-    process.exit(2);
-  }
+  try { opts = parseArgs(process.argv.slice(2)); } catch (err) { console.error(err.message); process.exit(2); }
   const manifest = JSON.parse(fs.readFileSync(MANIFEST, 'utf8'));
 
-  // Refusals come BEFORE the first clone: a shard that cannot be honoured
-  // must not start the whole corpus and call it a shard.
+  // Refusals come BEFORE the first clone.
   let shard = null;
   if (opts.shard !== null) {
-    if (opts.ratchet) {
-      console.error('--ratchet needs the whole corpus: a ceiling lowered from one shard is a ceiling nobody measured the rest against. Run the ratchet on the merged tree without --shard.');
-      process.exit(2);
-    }
-    if (opts.repo) {
-      console.error('--shard cannot be combined with --repo: a shard is a split of the whole manifest, not of a filter.');
-      process.exit(2);
-    }
-    try {
-      shard = parseShard(opts.shard);
-    } catch (err) {
-      console.error(err.message);
-      process.exit(2);
-    }
+    if (opts.ratchet) { console.error('--ratchet needs the whole corpus: a ceiling lowered from one shard is a ceiling nobody measured the rest against. Run the ratchet on the merged tree without --shard.'); process.exit(2); }
+    if (opts.repo) { console.error('--shard cannot be combined with --repo: a shard is a split of the whole manifest, not of a filter.'); process.exit(2); }
+    try { shard = parseShard(opts.shard); } catch (err) { console.error(err.message); process.exit(2); }
   }
 
-  let repos = manifest.repos;
-  if (opts.repo) repos = repos.filter((r) => r.name === opts.repo);
-  if (shard) repos = shardOf(manifest.repos, shard.index, shard.of);
+  let affectedPlan = null;
+  if (opts.affected || opts.changedFiles !== null || opts.baseRef !== null) {
+    try { affectedPlan = resolveCliPlan(opts, manifest, ROOT); } catch (err) { console.error(err.message); process.exit(2); }
+  }
+
+  let repos = affectedPlan ? affectedPlan.selected.map((s) => s.repo) : manifest.repos;
+  if (!affectedPlan && opts.repo) repos = repos.filter((r) => r.name === opts.repo);
+  if (!affectedPlan && shard) repos = shardOf(manifest.repos, shard.index, shard.of);
+
+  const writeJsonFile = (dest, data) => { fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.writeFileSync(dest, `${JSON.stringify(data, null, 2)}\n`); };
+  const engineMeta = () => ({ engineVersion: require(path.join(ROOT, 'package.json')).version, engineCommit: engineCommit() });
+
+  if (opts.dryRun || opts.listSelected) {
+    const plan = affectedPlan || resolveCliPlan({ ...opts, affected: false, changedFiles: null, baseRef: null }, { repos }, ROOT);
+    console.log(formatAffectedPlan(plan, { json: opts.json || opts.listSelected }));
+    if (opts.writeJson) writeJsonFile(opts.writeJson, planPayload(plan));
+    return;
+  }
+  if (affectedPlan && repos.length === 0) {
+    console.log(formatAffectedPlan(affectedPlan, { json: opts.json }));
+    if (opts.writeJson) writeJsonFile(opts.writeJson, buildAffectedJson(affectedPlan, engineMeta(), [], []));
+    return;
+  }
   if (repos.length === 0) {
-    if (shard) {
-      // A shard past the corpus size measures nothing, so it exits 2 and
-      // writes NO JSON: the verdict then reads that shard file as missing
-      // (NOT CHECKED) — the workflow caps shards at 4, far under the corpus.
-      console.error(`Shard ${shard.index}/${shard.of} holds no repo: the manifest has ${manifest.repos.length} repos, so at most ${manifest.repos.length} shards can hold one.`);
-    } else {
-      console.error(`No repo named "${opts.repo}" in ${path.relative(ROOT, MANIFEST)}`);
-    }
+    console.error(shard
+      ? `Shard ${shard.index}/${shard.of} holds no repo: the manifest has ${manifest.repos.length} repos, so at most ${manifest.repos.length} shards can hold one.`
+      : `No repo named "${opts.repo}" in ${path.relative(ROOT, MANIFEST)}`);
     process.exit(2);
   }
   if (shard) console.log(`Shard ${shard.index}/${shard.of}: ${repos.map((r) => r.name).join(', ')}`);
+  if (affectedPlan) console.log(`Affected (${affectedPlan.classification}): ${repos.length}/${manifest.repos.length} selected, ${affectedPlan.skipped.length} NOT_CHECKED — ${affectedPlan.reason}`);
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-realworld-'));
   const failures = [];
@@ -786,55 +784,39 @@ function main() {
     }
   }
 
-  // --write-json <path>. Two contracts, one flag:
-  //   whole corpus — the public precision table. Same contract as
-  //     scripts/generate-site-stats.js: every number is this run's own
-  //     measurement, the page imports the file at build time, nothing is
-  //     typed by hand. Written only when every repo was measured: a partial
-  //     table that omits a failed clone would read as "those repos were fine".
-  //   --shard — evidence for scripts/ops/precision-verdict.js. ALWAYS
-  //     written, because the verdict must know which repos this shard
-  //     measured (absent = NOT CHECKED) and why the others were not
-  //     (`failures`). No per-rule table and no calibration: a shard cannot
-  //     measure them, so it does not pretend to.
+  // --write-json <path>: whole corpus writes the public table when every repo was measured;
+  // --shard writes shard evidence for precision-verdict.js; --affected writes affected + NOT_CHECKED status.
   if (opts.writeJson && shard) {
     writeShard();
     console.log(`\nWrote ${path.relative(ROOT, opts.writeJson)} (shard ${shard.index}/${shard.of}: ${measured.length} of ${repos.length} repos measured, engine ${require(path.join(ROOT, 'package.json')).version}@${engineCommit()})`);
+  } else if (opts.writeJson && affectedPlan) {
+    const out = buildAffectedJson(affectedPlan, engineMeta(), measured, failures);
+    writeJsonFile(opts.writeJson, out);
+    console.log(`\nWrote ${path.relative(ROOT, opts.writeJson)} (affected: ${measured.length} measured, ${affectedPlan.skipped.length} NOT_CHECKED, engine ${out.engineVersion}@${out.engineCommit})`);
   } else if (opts.writeJson) {
     if (measured.length !== repos.length) {
       console.log(`\nNOT writing ${opts.writeJson}: ${repos.length - measured.length} repo(s) could not be measured.`);
     } else {
-      const commit = engineCommit();
+      const { engineVersion, engineCommit: commit } = engineMeta();
+      const allReadable = allFindings.every((r) => Array.isArray(r.findings));
       const out = {
         generatedAt: new Date().toISOString(),
         source: 'scripts/real-world-precision.js',
         note: 'Measured on every run against pinned commits of repositories we do not control. Ceilings only ratchet down. Do not hand-edit — run the script.',
-        engineVersion: require(path.join(ROOT, 'package.json')).version,
-        engineCommit: commit,
-        repos: measured,
-        // Per-rule aggregate (the Fifty, move 02) — same run, same findings,
-        // grouped by rule instead of by repo. Empty (not omitted) when no
-        // findings were retained, so the page can say "awaiting the nightly"
-        // instead of silently rendering nothing.
+        engineVersion, engineCommit: commit, repos: measured,
         rules: aggregateRulesByCorpus(allFindings, manifest, controlPairCounts(path.join(ROOT, 'tests'))),
-        rulesNote: 'Per-rule findings across the corpus, with the count on repositories held to a zero ceiling '
-          + '(our cleanest controls) and how many tests under tests/ are tagged as that rule\'s control pair. '
-          + 'Same run as the table above; regenerated by the nightly dogfood scan, not on every merge.',
-        // Confidence calibration (move 09): the block threshold measured
-        // against the same run. Null, and said so, if any report could not
-        // be read — a calibration on a partial corpus would be typed, not
-        // measured.
-        calibration: allFindings.every((r) => Array.isArray(r.findings))
-          ? calibrate({ repos: allFindings, threshold: BLOCK_THRESHOLD })
-          : null,
-        calibrationNote: allFindings.every((r) => Array.isArray(r.findings))
-          ? `Every error-severity finding of this run, by confidence, against the shipped block threshold ${BLOCK_THRESHOLD}. Written by the same run as the table above.`
-          : 'Not measured: a JSON report could not be read on this run.',
+        rulesNote: 'Per-rule findings across the corpus, with the count on repositories held to a zero ceiling (our cleanest controls) and how many tests under tests/ are tagged as that rule\'s control pair. Same run as the table above; regenerated by the nightly dogfood scan, not on every merge.',
+        calibration: allReadable ? calibrate({ repos: allFindings, threshold: BLOCK_THRESHOLD }) : null,
+        calibrationNote: allReadable ? `Every error-severity finding of this run, by confidence, against the shipped block threshold ${BLOCK_THRESHOLD}. Written by the same run as the table above.` : 'Not measured: a JSON report could not be read on this run.',
       };
-      fs.mkdirSync(path.dirname(opts.writeJson), { recursive: true });
-      fs.writeFileSync(opts.writeJson, `${JSON.stringify(out, null, 2)}\n`);
+      writeJsonFile(opts.writeJson, out);
       console.log(`\nWrote ${path.relative(ROOT, opts.writeJson)} (${measured.length} repos, engine ${out.engineVersion}@${commit})`);
     }
+  }
+
+  if (affectedPlan && affectedPlan.skipped.length) {
+    console.log(`\nUnaffected repos (${affectedPlan.skipped.length} NOT_CHECKED):`);
+    for (const s of affectedPlan.skipped) console.log(`  - ${s.name} [NOT_CHECKED]: ${s.reason}`);
   }
 
   console.log('');
@@ -844,7 +826,8 @@ function main() {
     console.log('');
     process.exit(1);
   }
-  console.log(`REAL-WORLD PRECISION GATE: PASSED (${measured.length} repo(s)${shard ? `, shard ${shard.index}/${shard.of}` : ''})\n`);
+  const suffix = shard ? `, shard ${shard.index}/${shard.of}` : (affectedPlan && affectedPlan.skipped.length ? `; ${affectedPlan.skipped.length} unaffected repo(s) NOT CHECKED` : '');
+  console.log(`REAL-WORLD PRECISION GATE: PASSED (${measured.length} repo(s)${suffix})\n`);
 }
 
 /** The engine's short commit, or 'unknown' — a missing .git only costs the label. */

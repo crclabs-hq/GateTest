@@ -53,7 +53,7 @@
 // own gate-status.js (the console banner and the CLI summary use the same).
 const { unreadCauseText } = require('./oversize-read');
 const { moduleLabel } = require('./module-label');
-const { customerReason, customerCoverageReason, customerRuleId } = require('./not-checked-copy');
+const { customerReason, customerCoverageReason, customerRuleId, customerNotChecked } = require('./not-checked-copy');
 const { ruleIdentity } = require('../../../src/core/rule-identity.js');
 const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES, BUDGET_SKIP_REASON } = require('../../../src/core/gate-status.js');
 
@@ -108,9 +108,8 @@ function crashedModulesOf(scanResult) {
 }
 
 /**
- * The modules that ran, found nothing and said so: they could not look here (`notChecked`, stamped by
- * cli-engine-runner.js `translateResult` from the engine's skipKind 'not_checked'; cveFeed with advisories it could
- * not detail). Not a crash (that is `crashedModulesOf`) and not a licensed module (its own sentence,
+ * The modules that could not look here, or at part of their job, whatever they found (`notChecked`, stamped by
+ * cli-engine-runner.js `translateResult` from the engine's skipKind 'not_checked' and its partial markers). Not a crash (that is `crashedModulesOf`) and not a licensed module (its own sentence,
  * licensed-entitlement.js). A clean result that carries one is never read as "everything checked" (Doctrine 1, 6).
  *
  * @param {object} scanResult
@@ -120,7 +119,7 @@ function notCheckedModulesOf(scanResult) {
   const modules = Array.isArray(scanResult && scanResult.modules) ? scanResult.modules : [];
   return modules
     .filter((m) => m && m.notChecked && !m.crashed && !LICENSED_MODULE_IDS.includes(m.name))
-    .map((m) => ({ name: String(m.name), reason: neutralReason(String(m.notChecked)) }));
+    .map((m) => ({ name: String(m.name), reason: neutralReason(String(m.notChecked)), ...(Array.isArray(m.notCheckedReasons) ? { notCheckedReasons: m.notCheckedReasons.map((t) => neutralReason(String(t), Infinity)) } : {}) }));
 }
 
 /** The longest a not-checked reason runs in a status line or comment before it is cut. */
@@ -132,10 +131,10 @@ const NOT_CHECKED_REASON_MAX = 160;
  * AI provider is not configured for this scan (public copy is vendor-neutral). A long reason is cut at a
  * token boundary with an ellipsis, never mid-word ("lodash@4.17.20" is never "lodash@4.").
  */
-function neutralReason(raw) {
+function neutralReason(raw, max = NOT_CHECKED_REASON_MAX) {
   const text = raw.replace(/^NOT CHECKED:\s*/, '').replace(/\s+/g, ' ').trim();
   if (/\b(claude|anthropic|fable|sonnet|opus|haiku|openai|gpt-?\d)\b|\b[A-Z][A-Z0-9]*_API_KEY\b|\bAPI[ _]?key\b/i.test(text)) return 'AI review is not configured for this scan';
-  if (text.length <= NOT_CHECKED_REASON_MAX) return text;
+  if (text.length <= max) return text;
   const head = text.slice(0, NOT_CHECKED_REASON_MAX);
   // Cut at the last space only when the next character would continue a token.
   const cut = /\s/.test(text[NOT_CHECKED_REASON_MAX]) ? head : head.slice(0, Math.max(head.lastIndexOf(' '), 1));
@@ -146,7 +145,7 @@ function neutralReason(raw) {
 function notCheckedSentence(scanResult) {
   const list = notCheckedModulesOf(scanResult);
   if (list.length === 0) return null;
-  const shown = list.slice(0, 3).map((m) => `\`${m.name}\` (${customerReason(m.reason, m.name)})`).join(', ') + (list.length > 3 ? `, +${list.length - 3} more` : '');
+  const shown = list.slice(0, 3).map((m) => `\`${m.name}\` (${customerNotChecked(m)})`).join(', ') + (list.length > 3 ? `, +${list.length - 3} more` : '');
   return `Not checked: ${shown} — the rest ran; this is not a full pass`;
 }
 

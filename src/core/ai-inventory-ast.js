@@ -10,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { parseJsAst } = require('./cfg-taint-domain');
+const { parseJsonText } = require('./json-text');
 const { tokenizePython, splitLogicalLines } = require('./ast-python-lexer');
 const { readImports, tokenize } = require('./ts-tokens');
 const { isExcludedDirAt } = require('./walk-excludes');
@@ -181,7 +182,7 @@ function parseManifestPackages(relPath, content, notChecked) {
   };
   if (base === 'package.json') {
     try {
-      const pkg = JSON.parse(content);
+      const pkg = parseJsonText(content);
       const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}), ...(pkg.peerDependencies || {}), ...(pkg.optionalDependencies || {}) };
       for (const [n, v] of Object.entries(deps)) pushPkg(n, String(v || '').replace(/^[\^~>=<\s]+/, ''), 'npm');
     } catch (err) { notChecked.push({ path: relPath, reason: `invalid package.json: ${err.message}` }); }

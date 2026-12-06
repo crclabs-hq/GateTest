@@ -184,7 +184,21 @@ async function fixRequestInFlight(sql, watchId) {
   return Array.isArray(rows) && rows.length > 0;
 }
 
+const NO_SERVER_AI = 'not checked: no server AI key';
+
+/**
+ * Why a fix must not be requested now, or null. Without a server key
+ * /api/scan/fix refuses (503 ai_unavailable), which would be recorded here as
+ * a failed fix; at the daily ceiling only the AI step is skipped.
+ */
+async function fixNotChecked({ env, checkSpend, describe }) {
+  if (!env.ANTHROPIC_API_KEY) return { code: NO_SERVER_AI, message: NO_SERVER_AI, reason: NO_SERVER_AI };
+  const spend = await checkSpend();
+  return spend.allowed ? null : { ...describe(spend), reason: spend.reason };
+}
+
 module.exports = {
+  NO_SERVER_AI, fixNotChecked,
   TICK_TOTAL_MS, MEDIC_CAP_MS, RETENTION_CAP_MS, DIAGNOSIS_MIN_MS, FIX_ROUTE_BUDGET_S, fixRequestInFlight,
   SCAN_SERVER_CAP_MS, SCAN_RUN_CAP_MS, SCAN_FIX_CAP_MS, TICK_DEADLINE_MS,
   createDeadline, runWithBudget, scanServer, scanRepo, requestAutoFix,

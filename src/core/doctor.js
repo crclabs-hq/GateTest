@@ -20,6 +20,7 @@ const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
 const { describeUnknownKey } = require('./config-keys');
+const { typescriptStatus } = require('./typescript-parser');
 const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require('./anthropic-config');
 const { merjaxEnv, DEFAULT_GIT_HOST_URL, GIT_HOST_NAME } = require('./git-host-config');
 
@@ -311,6 +312,9 @@ async function runDoctor(opts = {}) {
   // server's to report (`server_version` in platform-status), so it is not read here.
   recordPatchSla(record);
 
+  // ── 6e. TypeScript parser: without it every .ts/.tsx file is NOT CHECKED ──
+  recordTypeScript(record);
+
   // ── 7. Disk space (lightweight check) ───────
   try {
     const diskCheck = trySh('df -h .', { cwd: projectRoot });
@@ -320,6 +324,13 @@ async function runDoctor(opts = {}) {
   } catch { /* error-ok — `df` is a nicety; the doctor report ships without the disk line */ }
 
   return { lines, summary, projectRoot };
+}
+
+/** TypeScript parser line: resolves (ok) or the stated gap with the fix; `resolve` is injectable for tests. */
+function recordTypeScript(record, resolve) {
+  const ts = typescriptStatus(resolve);
+  if (ts.available) record('ok', 'typescript resolves: .ts/.tsx/.mts files are analysed');
+  else record('warn', `typescript is not installed: ${ts.reason}`, 'Install: npm i -D typescript  (an optional peer; without it every TypeScript file is reported NOT CHECKED)');
 }
 
 /** Patch SLA line: ok / behind / breach, or the three-state "not checked" with the reason. */
@@ -378,4 +389,4 @@ function renderDoctor(result) {
   return out.join('\n');
 }
 
-module.exports = { runDoctor, renderDoctor, inspectGateWorkflow, inspectConfig, recordPatchSla };
+module.exports = { runDoctor, renderDoctor, inspectGateWorkflow, inspectConfig, recordPatchSla, recordTypeScript };

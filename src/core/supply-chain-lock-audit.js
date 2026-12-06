@@ -9,12 +9,17 @@ const PKG_VERSION = require('../../package.json').version;
 const { scanPackageManifest, scanPackageLock } = require('./pkg-supply-chain-prover');
 const { analyzeLockfileContents } = require('./license-graph');
 const { isExcludedDirAt } = require('./walk-excludes');
+const { isUnjudgedLockfile } = require('./lockfile-resolved-judge');
+const { parseJsonText } = require('./json-text');
+const { isUnreadLockfile, requirementsLock, unlockedReason } = require('./supply-chain/lock-presence');
+const { parsePnpmLock } = require('./lockfiles/pnpm-lock');
+const { parseYarnLock } = require('./lockfiles/yarn-lock');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 
 const SUPPLY_CHAIN_PREDICATE_TYPE = 'https://gatetest.io/attestations/supply-chain-lock-audit/v1';
-const TARGET_MANIFESTS = new Set(['package.json', 'package-lock.json', 'requirements.txt', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'composer.json', 'Gemfile', 'pom.xml']);
-const LOCKFILE_NAMES = new Set(['package-lock.json', 'composer.lock', 'Cargo.lock', 'go.mod', 'go.sum', 'poetry.lock', 'requirements.txt']);
+const TARGET_MANIFESTS = new Set(['package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'requirements.txt', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'composer.json', 'Gemfile', 'pom.xml']);
+const LOCKFILE_NAMES = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'composer.lock', 'Cargo.lock', 'go.mod', 'go.sum', 'poetry.lock', 'requirements.txt']);
 const VALID_VERDICTS = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
@@ -56,7 +61,7 @@ function readFileNoFollow(filePath, realRoot, maxBytes) {
 
 function scanJsonWildcards(content, rel, sections, ecosystem, findings) {
   let obj;
-  try { obj = JSON.parse(content); } catch { return; /* error-ok: invalid json handled by prover */ }
+  try { obj = parseJsonText(content); } catch { return; /* error-ok: invalid json handled by prover */ }
   if (!isPlainObj(obj)) return;
   for (const sec of sections) {
     if (!isPlainObj(obj[sec])) continue;
@@ -116,7 +121,7 @@ function mapLockfileFindings(lockReport, strictIntegrity) {
 }
 
 function walkSupplyChainDir(targetDir, opts) {
-  const notChecked = []; const files = new Map();
+  const notChecked = []; const files = new Map(); const unreadLockfiles = [];
   if (typeof targetDir !== 'string' || !targetDir.trim()) return { ok: false, reason: 'Invalid or empty target directory', files, notChecked: [{ file: '.', reason: 'invalid-target-dir' }] };
   let realRoot; let rootEntries;
   try { realRoot = fs.realpathSync(targetDir); rootEntries = fs.readdirSync(realRoot, { withFileTypes: true }); }
@@ -148,13 +153,14 @@ function walkSupplyChainDir(targetDir, opts) {
         } catch (err) { notChecked.push({ file: rel, reason: (err && err.code) || 'realpath-error' }); }
         continue;
       }
+      if (ent.isFile() && isUnreadLockfile(ent.name)) unreadLockfiles.push({ file: rel, name: ent.name });
       if (!ent.isFile() || !isTarget) continue;
       const res = readFileNoFollow(full, realRoot, maxBytes);
       if (!res.ok) notChecked.push({ file: rel, reason: res.reason });
       else files.set(rel, { name: ent.name, content: res.content });
     }
   }
-  return { ok: true, realRoot, files, notChecked };
+  return { ok: true, realRoot, files, notChecked, unreadLockfiles };
 }
 
 function buildMarkdownReport(r) {
@@ -209,7 +215,8 @@ function auditSupplyChainDir(targetDir, opts = {}) {
   const strictIntegrity = opts.strictIntegrity === true;
   const walked = walkSupplyChainDir(targetDir, opts);
   const scannedFiles = []; const findings = []; const notChecked = [...walked.notChecked]; const licenseFilesMap = {};
-  let manifestsScanned = 0; let lockfilesScanned = 0;
+  let manifestsScanned = 0; let lockfilesScanned = 0; const hostNotJudged = [];
+  for (const u of walked.unreadLockfiles || []) notChecked.push({ file: u.file, reason: LOCKFILE_NAMES.has(u.name) ? `${u.name} is present and not read by this auditor (its licences are; resolved sources and integrity are not judged)` : `lockfile format ${u.name} is present and not read by this auditor` });
   for (const [rel, { name, content }] of [...walked.files.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
     if (LOCKFILE_NAMES.has(name) || name === 'package.json' || name === 'composer.json' || name === 'Cargo.toml') licenseFilesMap[rel] = content;
     if (!TARGET_MANIFESTS.has(name)) continue;
@@ -217,10 +224,16 @@ function auditSupplyChainDir(targetDir, opts = {}) {
       const lockRes = scanPackageLock(content, { filePath: rel });
       if (lockRes.verdict === 'NOT CHECKED') { notChecked.push({ file: rel, reason: lockRes.reason || 'unparseable-lockfile' }); continue; }
       scannedFiles.push(rel); lockfilesScanned += 1; findings.push(...mapLockfileFindings(lockRes, strictIntegrity));
+    } else if (isUnjudgedLockfile(name)) {
+      const res = name === 'yarn.lock' ? parseYarnLock(content) : parsePnpmLock(content);
+      if (!res.ok) { notChecked.push({ file: rel, reason: `${name} unreadable: ${res.reason}` }); continue; }
+      scannedFiles.push(rel); lockfilesScanned += 1; hostNotJudged.push(rel);
+      notChecked.push({ file: rel, reason: 'lockfile read for packages and licences; resolved hosts and integrity are not judged by this auditor' });
     } else if (name === 'package.json' || name === 'composer.json' || name === 'requirements.txt' || name === 'pyproject.toml') {
       const manRes = scanPackageManifest(content, { filePath: rel });
       if (manRes.verdict === 'NOT CHECKED') { notChecked.push({ file: rel, reason: manRes.reason || 'unparseable-manifest' }); continue; }
       scannedFiles.push(rel); manifestsScanned += 1; findings.push(...manRes.findings);
+      if (name === 'requirements.txt' && requirementsLock(content) === 'hash-locked') lockfilesScanned += 1;
       if (name === 'package.json') scanJsonWildcards(content, rel, ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'], 'npm', findings);
       if (name === 'composer.json') scanJsonWildcards(content, rel, ['require', 'require-dev'], 'composer', findings);
     } else {
@@ -235,13 +248,20 @@ function auditSupplyChainDir(targetDir, opts = {}) {
   }
   const blocked = findings.filter((f) => f.verdict === 'BLOCKED').length;
   const advisory = findings.filter((f) => f.verdict === 'ADVISORY').length;
-  const verdict = (!walked.ok || scannedFiles.length === 0) ? 'NOT CHECKED' : (blocked > 0 ? 'BLOCKED' : (advisory > 0 ? 'ADVISORY' : 'PASSED'));
+  // Zero lockfiles read proves nothing about pinned dependencies: a clean manifest-only pass is NOT CHECKED, never PASSED.
+  // A repo that declares no dependency has nothing to lock and keeps its pass.
+  const unlocked = walked.ok && scannedFiles.length > 0 && lockfilesScanned === 0 && blocked === 0 && advisory === 0
+    ? unlockedReason(walked.files, walked.unreadLockfiles.map((u) => u.file), notChecked, manifestsScanned) : { ok: true };
+  const noLockfileRead = !unlocked.ok;
+  // A yarn/pnpm lockfile is read but not host- or integrity-judged (lockfile-resolved-judge.js): it never carries a clean report to PASSED.
+  const unjudgedOnly = walked.ok && hostNotJudged.length > 0 && blocked === 0 && advisory === 0;
+  const verdict = (!walked.ok || scannedFiles.length === 0 || noLockfileRead || unjudgedOnly) ? 'NOT CHECKED' : (blocked > 0 ? 'BLOCKED' : (advisory > 0 ? 'ADVISORY' : 'PASSED'));
   const exitCode = verdict === 'BLOCKED' ? 1 : (verdict === 'NOT CHECKED' ? 2 : 0);
   const summary = { total: findings.length, blocked, advisory, manifestsScanned, lockfilesScanned, notCheckedCount: notChecked.length };
   const supplyChainDigestSha256 = sha256(canonicalJson({ verdict, strictIntegrity, scannedFiles, notChecked, summary, licenseSummary, findings }));
   const report = {
     verdict, status: verdict, ok: verdict === 'PASSED', exitCode, strictIntegrity,
-    ...(verdict === 'NOT CHECKED' ? { reason: walked.reason || 'No supported manifests or lockfiles found' } : {}),
+    ...(verdict === 'NOT CHECKED' ? { reason: walked.reason || (noLockfileRead ? unlocked.reason : (unjudgedOnly ? `Resolved host not judged for ${hostNotJudged.join(', ')}` : 'No supported manifests or lockfiles found')) } : {}),
     scannedFiles, notChecked, findings, summary, licenseSummary, supplyChainDigestSha256, dsse: null,
   };
   if (opts.privateKeyPem) {

@@ -244,7 +244,7 @@ describe('sovereign turnkey gate + SARIF 2.1.0 + calibrate CLI', () => {
       'resource "aws_neptune_cluster" "nep" { storage_encrypted = false iam_database_authentication_enabled = true }',
       '',
     ].join('\n'));
-    const rep = runSovereignGate({ dir: tfRepo });
+    const rep = runSovereignGate({ dir: tfRepo, ledger: { rules: [] } });
     assert.equal(rep.verdict, 'ADVISORY');
     assert.equal(rep.summary.blockingCount, 0);
     const ids = new Set(rep.advisoryFindings.map((f) => f.ruleId));
@@ -253,6 +253,12 @@ describe('sovereign turnkey gate + SARIF 2.1.0 + calibrate CLI', () => {
     assert.ok(ids.has('terraform:gcp-storage-public-iam'));
     assert.ok(ids.has('terraform:alicloud-oss-public-acl'));
     assert.ok(ids.has('terraform:aws-neptune-unencrypted'));
+
+    // Live committed rule-standing.json: proven terraform:azure-keyvault-no-purge-protection blocks
+    const live = runSovereignGate({ dir: tfRepo });
+    assert.equal(live.verdict, 'BLOCKED');
+    assert.equal(live.summary.blockingCount, 1);
+    assert.ok(live.blockingFindings.some((f) => f.ruleId === 'terraform:azure-keyvault-no-purge-protection'));
   }));
 
   it('calibrate CLI exits 0 when all provers meet >= 0.95 Wilson LB and writes --out JSON', () => withTmp((tmp) => {

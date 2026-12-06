@@ -115,6 +115,82 @@ function startsStatement(flat, m) {
 
 const EXIT_RE = /(?<![\w$.])(?:return|throw|continue|break|process\s*\.\s*exit\s*\(\))(?![\w$])/g;
 const EXIT_AT_RE = /^(?:return|throw|continue|break)(?![\w$])|^process\s*\.\s*exit\s*\(/;
+const DEFAULT_EXIT_PATTERNS = Object.freeze({ blockRe: EXIT_RE, startRe: EXIT_AT_RE });
+
+// Next.js App Router control-flow exits imported from `next/navigation`
+// (`notFound`, `redirect`, `permanentRedirect` all throw and return `never`).
+// Matched ONLY when imported from `next/navigation`: a local `redirect()` or
+// an import from another package (e.g. Remix / React Router, which returns a
+// Response) does not throw and must not silence an unguarded read.
+const NEXT_NAV_IMPORT_RE = /\bimport\s*\{([^}]*)\}\s*from\s*(['"])next\/navigation(?:\.js)?\2/g;
+const NEXT_NAV_NS_IMPORT_RE = /\bimport\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s*(['"])next\/navigation(?:\.js)?\2/g;
+const NEXT_NAV_REQUIRE_RE = /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\(\s*(['"])next\/navigation(?:\.js)?\2\s*\)/g;
+const NEXT_NAV_NS_REQUIRE_RE = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\(\s*(['"])next\/navigation(?:\.js)?\2\s*\)/g;
+const NEXT_NAV_ESM_SPEC_RE = /^\s*(notFound|redirect|permanentRedirect)(?:\s+as\s+([A-Za-z_$][\w$]*))?\s*$/;
+const NEXT_NAV_CJS_SPEC_RE = /^\s*(notFound|redirect|permanentRedirect)(?:\s*:\s*([A-Za-z_$][\w$]*))?\s*$/;
+
+function importedNextExits(raw, text) {
+  const direct = new Set();
+  const ns = new Set();
+  if (!raw || !raw.includes('next/navigation')) return { direct: [], ns: [] };
+  const addNamed = (re, specRe) => {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      if (text[m.index] !== raw[m.index]) continue; // inside a comment or string: not an import
+      const clean = m[1].replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+      for (const part of clean.split(',')) {
+        const sm = specRe.exec(part);
+        if (sm) direct.add(sm[2] || sm[1]);
+      }
+    }
+  };
+  const addNs = (re) => {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      if (text[m.index] !== raw[m.index]) continue;
+      ns.add(m[1]);
+    }
+  };
+  addNamed(NEXT_NAV_IMPORT_RE, NEXT_NAV_ESM_SPEC_RE);
+  addNamed(NEXT_NAV_REQUIRE_RE, NEXT_NAV_CJS_SPEC_RE);
+  addNs(NEXT_NAV_NS_IMPORT_RE);
+  addNs(NEXT_NAV_NS_REQUIRE_RE);
+  return { direct: [...direct], ns: [...ns] };
+}
+
+function exitPatterns(s) {
+  if (s._exitPatterns !== undefined) return s._exitPatterns;
+  const { direct, ns } = importedNextExits(s.raw, s.text);
+  if (direct.length === 0 && ns.length === 0) {
+    s._exitPatterns = DEFAULT_EXIT_PATTERNS;
+    return s._exitPatterns;
+  }
+  const esc = (n) => n.replace(/\$/g, '\\$');
+  const extraFlat = [];
+  const extraStart = [];
+  if (direct.length > 0) {
+    const d = `(?:${direct.map(esc).join('|')})`;
+    extraFlat.push(`${d}\\s*\\(\\)`);
+    extraStart.push(`^${d}\\s*\\(`);
+  }
+  if (ns.length > 0) {
+    const n = `(?:${ns.map(esc).join('|')})`;
+    const fn = '(?:notFound|redirect|permanentRedirect)';
+    extraFlat.push(`${n}\\s*\\.\\s*${fn}\\s*\\(\\)`);
+    extraStart.push(`^${n}\\s*\\.\\s*${fn}\\s*\\(`);
+  }
+  s._exitPatterns = {
+    blockRe: new RegExp(`(?<![\\w$.])(?:return|throw|continue|break|process\\s*\\.\\s*exit\\s*\\(\\)|${extraFlat.join('|')})(?![\\w$])`, 'g'),
+    startRe: new RegExp(`^(?:return|throw|continue|break)(?![\\w$])|^process\\s*\\.\\s*exit\\s*\\(|${extraStart.join('|')}`),
+  };
+  return s._exitPatterns;
+}
+
+function isExitStart(s, text) {
+  return exitPatterns(s).startRe.test(text);
+}
 
 // Parse `if () <body> [else if () <body>]* [else <body>]` from `pos`; true when
 // there is a final else and every body exits.
@@ -123,7 +199,7 @@ function chainExits(s, flat, pos, depth) {
   for (;;) {
     const body = /^\s*(?:\{(\d+)\}|([^;\n]*))/.exec(flat.slice(at));
     if (!body) return false;
-    const exits = body[1] !== undefined ? blockExits(s, Number(body[1]), depth + 1) : EXIT_AT_RE.test(body[2].trim());
+    const exits = body[1] !== undefined ? blockExits(s, Number(body[1]), depth + 1) : isExitStart(s, body[2].trim());
     if (!exits) return false;
     at += body[0].length;
     if (flat[at] === ';') at += 1;
@@ -131,23 +207,25 @@ function chainExits(s, flat, pos, depth) {
     if (!el) return false;
     at += el[0].length;
     const nextIf = /^if\s*\(\)/.exec(flat.slice(at));
-    if (!nextIf) { const last = /^(?:\{(\d+)\}|([^;\n]*))/.exec(flat.slice(at)); return last[1] !== undefined ? blockExits(s, Number(last[1]), depth + 1) : EXIT_AT_RE.test(last[2].trim()); }
+    if (!nextIf) { const last = /^(?:\{(\d+)\}|([^;\n]*))/.exec(flat.slice(at)); return last[1] !== undefined ? blockExits(s, Number(last[1]), depth + 1) : isExitStart(s, last[2].trim()); }
     at += nextIf[0].length;
   }
 }
 
 // Does the block's OWN top level leave the scope: a top-level statement that is
-// `return` / `throw` / `process.exit(...)` / `continue` / `break`, or an if/else
-// chain with a final else whose every branch does. A nested statement (`if (dev)
-// return`), a callback, a short-circuit (`dev && process.exit(1)`) and a ternary
-// do not count.
+// `return` / `throw` / `process.exit(...)` / `continue` / `break` (or an
+// imported `next/navigation` `notFound()` / `redirect()` / `permanentRedirect()`),
+// or an if/else chain with a final else whose every branch does. A nested
+// statement (`if (dev) return`), a callback, a short-circuit (`dev &&
+// process.exit(1)`) and a ternary do not count.
 function blockExits(s, b, depth = 0) {
   if (depth > MAX_NEST) return false;
   const flat = flatten(s, b);
   if (flat === null) return false;
-  EXIT_RE.lastIndex = 0;
+  const { blockRe } = exitPatterns(s);
+  blockRe.lastIndex = 0;
   let m;
-  while ((m = EXIT_RE.exec(flat)) !== null) if (startsStatement(flat, m.index)) return true;
+  while ((m = blockRe.exec(flat)) !== null) if (startsStatement(flat, m.index)) return true;
   const ifRe = /(?<![\w$.])if\s*\(\)/g;
   while ((m = ifRe.exec(flat)) !== null) {
     if (!startsStatement(flat, m.index)) continue;
@@ -156,4 +234,4 @@ function blockExits(s, b, depth = 0) {
   return false;
 }
 
-module.exports = { statementStart, statementEnd, blockExits, STMT_LOOKBACK };
+module.exports = { statementStart, statementEnd, blockExits, isExitStart, STMT_LOOKBACK };

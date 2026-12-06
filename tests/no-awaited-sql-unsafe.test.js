@@ -21,17 +21,11 @@ const ROOT = path.resolve(__dirname, '..');
 const DIRS = ['website/app', 'src', 'scripts', 'bin', 'lib'];
 const EXT = /\.(js|ts|tsx|mjs|cjs)$/;
 const { stripStringsAndComments } = require('../src/core/source-strip');
+const { getRegisteredWorktreePaths, walkRepoFiles } = require('./helpers/worktree-skip');
 const SKIP = new Set(['node_modules', '.next', '.git']);
 
-function files(dir, out = []) {
-  if (!fs.existsSync(dir)) return out;
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (SKIP.has(e.name)) continue;
-    const p = path.join(dir, e.name);
-    if (e.isDirectory()) files(p, out);
-    else if (EXT.test(e.name)) out.push(p);
-  }
-  return out;
+function files(under, worktreePaths) {
+  return walkRepoFiles(ROOT, { under, skipDirs: SKIP, exts: EXT, worktreePaths });
 }
 
 // Offsets of `.unsafe(` calls that are not inside a template-literal `${ }`.
@@ -56,8 +50,9 @@ function statementUnsafeCalls(src) {
 describe('sql.unsafe is only ever an embedded fragment', () => {
   it('no shipped file calls .unsafe( as a statement', () => {
     const offenders = [];
+    const worktreePaths = getRegisteredWorktreePaths(ROOT);
     for (const d of DIRS) {
-      for (const f of files(path.join(ROOT, d))) {
+      for (const f of files(d, worktreePaths)) {
         const src = fs.readFileSync(f, 'utf8');
         for (const at of statementUnsafeCalls(src)) {
           offenders.push(`${path.relative(ROOT, f)}:${src.slice(0, at).split('\n').length}`);

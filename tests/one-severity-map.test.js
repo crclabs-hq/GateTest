@@ -187,7 +187,9 @@ describe('one rule, one severity: the same fixture through every surface', () =>
     const wrong = surfaces.cli.filter((f) => (OLD_MODULE_TABLE[f.module] || 'warning') !== bandOf(f));
     assert.ok(wrong.length >= 2, `expected the old table to disagree with the CLI on 2+ findings, got ${JSON.stringify(wrong.map(keyOf))}`);
     const bands = new Set(surfaces.cli.map((f) => bandOf(f)));
-    for (const b of ['blocking', 'warning', 'info']) assert.ok(bands.has(b), `the fixture yields a ${b} finding: ${JSON.stringify(surfaces.cli.map((f) => [keyOf(f), bandOf(f)]))}`);
+    // No 'blocking' band is required: since the grace ended (2026-11-29) only a proven rule blocks and none has earned it
+    // on this fixture; the fixture still discriminates (the old table called the secret blocking, the map calls it a warning).
+    for (const b of ['warning', 'info']) assert.ok(bands.has(b), `the fixture yields a ${b} finding: ${JSON.stringify(surfaces.cli.map((f) => [keyOf(f), bandOf(f)]))}`);
   });
 
   it('the CLI stamps each finding with the severity map\'s band', () => {

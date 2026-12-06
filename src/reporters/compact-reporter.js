@@ -9,6 +9,7 @@
  */
 const { normalizeFindings } = require('../core/finding-registry');
 const { licenseNotCheckedEntries } = require('../core/gate-status');
+const { formatStandingLines } = require('../core/standing-summary-line');
 
 const MESSAGE_MAX = 160;
 const NON_BLOCKING_CAP = 60;
@@ -89,6 +90,7 @@ function formatCompact(result, opts = {}) {
   if (!deferred.length && !crashed.length && !skippedNotChecked.length && !unreadFiles.length && !unlicensed.length) {
     out.push('NOT CHECKED: none reported');
   }
+  for (const s of formatStandingLines(result.standing)) out.push(s.text);
   return out.join('\n');
 }
 

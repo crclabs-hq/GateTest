@@ -238,11 +238,11 @@ describe('packs/tech-dd-license — M4.3 Exit Gate (positive & negative controls
         `--packs-dir=${path.join(REPO_ROOT, 'packs')}`,
         '--format=md,html,json,sarif',
       ]);
-      // Phase 1: the audit gate blocks only on ledger standing; the pack's own "block" is advisory here.
-      assert.equal(cliRes.verdict, 'ADVISORY');
-      assert.equal(cliRes.exitCode, 0);
-      assert.equal(cliRes.report.summary.blockingCount, 0);
-      assert.ok(cliRes.report.summary.advisoryCount >= 2);
+      // Ledger standing enforcement: proven `transitive-strong-copyleft` blocks while unproven AST rules remain advisory.
+      assert.equal(cliRes.verdict, 'BLOCKED');
+      assert.equal(cliRes.exitCode, 1);
+      assert.equal(cliRes.report.summary.blockingCount, 1);
+      assert.ok(cliRes.report.summary.advisoryCount >= 1);
     });
   });
 
@@ -291,5 +291,95 @@ describe('packs/tech-dd-license — M4.3 Exit Gate (positive & negative controls
       assert.equal(result.dossier.readinessGrade, 'NOT CHECKED');
       assert.ok(result.notChecked.some((nc) => nc.domain === 'licenseCompliance'));
     });
+  });
+});
+
+describe('critical-ast-deal-blocker: sample code is advisory, shipped code blocks (control pair)', () => {
+  const VULN = "function page(req) { const next = req.query.next; return '<a href=\"' + next + '\">go</a>'; }\n";
+  const LISTING = "import fs from 'fs';\nconst dirs = fs.readdirSync(__dirname);\nfunction t() { return dirs.map(function (d) { return '<a href=\"/' + d + '\">x</a>'; }).join(''); }\n";
+  const run = (rel, src) => withTempDir((dir) => {
+    writeFile(dir, rel, src);
+    return loadValidatedPack(PACK_DIR).run({ ...createCoreContext(), targetDir: dir });
+  });
+  const rule = (r) => r.findings.filter((f) => f.ruleId === 'critical-ast-deal-blocker');
+
+  it('req.query into an href blocks in src/ and is advisory under examples/', () => {
+    const shipped = rule(run('src/page.js', VULN));
+    assert.equal(shipped.length, 1);
+    assert.equal(shipped[0].decision.effect, 'block');
+    const sample = rule(run('examples/page.js', VULN));
+    assert.equal(sample.length, 1, 'still reported');
+    assert.equal(sample[0].decision.effect, 'warn');
+  });
+
+  it('vite shapes: an escaped, base-prefixed href and a build-time-defines key walk are reported but never BLOCK; the real tainted shape still blocks', () => {
+    const baseTs = [
+      'function mw(rawBase) {',
+      '  return function (req, res, next) {',
+      '    const url = req.url;',
+      '    const base = rawBase;',
+      '    const redirectPath = joinUrlSegments(base, url);',
+      '    res.end(`did you mean <a href="${escapeHTML(redirectPath)}">x</a>`);',
+      '  };',
+      '}',
+    ].join('\n');
+    const rb = rule(run('src/base.js', baseTs));
+    assert.ok(rb.length >= 1, 'still reported');
+    assert.ok(rb.every((f) => f.decision.effect === 'warn'), 'escaped, base-prefixed href is unproven: advisory');
+
+    const envTs = [
+      'const defines = __DEFINES__;',
+      'const context = {};',
+      'Object.keys(defines).forEach((key) => {',
+      "  const segments = key.split('.');",
+      '  let target = context;',
+      '  for (let i = 0; i < segments.length; i++) {',
+      '    const segment = segments[i];',
+      '    if (i === segments.length - 1) { target[segment] = defines[key]; }',
+      '    else { target = target[segment] || (target[segment] = {}); }',
+      '  }',
+      '});',
+    ].join('\n');
+    const re = rule(run('src/env.js', envTs));
+    assert.ok(re.length >= 1 && re.every((f) => f.decision.effect === 'warn'), 'unproven pollution is advisory');
+
+    const tainted = 'function p(req) { return `<a href="${req.query.next}">x</a>`; }';
+    assert.equal(rule(run('src/tainted.js', tainted))[0].decision.effect, 'block', 'req.query into href blocks');
+  });
+
+  const HREF = (v) => `'<a href="' + ${v} + '">x</a>'`;
+  const WALK = "let cur = config;\n for (let i = 0; i < parts.length - 1; i += 1) { const key = parts[i]; cur = cur[key] || (cur[key] = {}); }\n cur[parts[parts.length - 1]] = 1;";
+  const BLOCKS = {
+    'destructured query': `function page(req, res) { const { u } = req.query; res.send(${HREF('u')}); }\n`,
+    'parameter flow': `function link(u) { return ${HREF('u')}; }\napp.get('/', (req, res) => { res.send(link(req.query.u)); });\n`,
+    'prototype pollution': `app.post('/', (req, res) => { const parts = req.body.path.split('.');\n ${WALK} });\n`,
+    'prototype pollution through a merge helper': "function merge(dst, src) {\n for (const k in src) {\n  if (typeof src[k] === 'object') dst[k] = merge(dst[k] || {}, src[k]);\n  else dst[k] = src[k];\n }\n return dst;\n}\napp.post('/', (req, res) => { merge({}, req.body); });\n",
+    'body stream': `http.createServer((req, res) => { let body = ''; req.on('data', (c) => { body += c; }); req.on('end', () => { res.end(${HREF('body')}); }); });\n`,
+    'a key written from the request': `const visits = {};\nfunction page(req, res) { visits[req.query.url] = 1; let html = ''; for (const u in visits) html += ${HREF('u')}; res.send(html); }\n`,
+    'pushed into what a method returns': `const links = [];\nconst store = { all() { return links; } };\napp.post('/', (req, res) => { store.all().push(req.body.url); res.send(links.map((u) => { return ${HREF('u')}; }).join('')); });\n`,
+    'a named fill under forEach(fn, l)': `function fill(q) { this.push(q); }\nfunction page(req, res) { const l = []; [req.query.u].forEach(fill, l); res.send(${HREF('l[0]')}); }\n`,
+    'an unproven href above a proven one': `function page(req, res, p) { const a = ${HREF('p')};\n res.send(${HREF('req.query.u')}); }\n`,
+    'koa ctx.query': `function page(ctx) { ctx.body = ${HREF('ctx.query.u')}; }\n`,
+    'lambda event.queryStringParameters': `export function handler(event) { return ${HREF('event.queryStringParameters.u')}; }\n`,
+    'req.cookies': `function page(req, res) { res.send(${HREF('req.cookies.u')}); }\n`,
+    'req.get header': `function page(req, res) { const u = req.get('referer'); res.send(${HREF('u')}); }\n`,
+    'hono c.req.header': `app.get('/', (c) => { const u = c.req.header('x-next'); return c.html(${HREF('u')}); });\n`,
+    'url.parse(req.url, true).query': `function page(req, res) { const { query } = url.parse(req.url, true); res.end(${HREF('query.u')}); }\n`,
+    'next req.nextUrl.searchParams': `export function GET(req) { const u = req.nextUrl.searchParams.get('u'); return new Response(${HREF('u')}); }\n`,
+  };
+  for (const [name, src] of Object.entries(BLOCKS)) {
+    it(`BLOCKED, as main: ${name}`, () => {
+      const found = rule(run('src/page.js', src));
+      assert.ok(found.some((f) => f.decision.effect === 'block'), JSON.stringify(found.map((f) => [f.line, f.decision])));
+      assert.ok(rule(run('examples/page.js', src)).every((f) => f.decision.effect === 'warn'), 'sample code stays advisory');
+    });
+  }
+  it('an unproven shape beside no proven one is reported, advisory', () => {
+    const found = rule(run('src/page.js', `function page(p) { return ${HREF('p')}; }\n`));
+    assert.deepEqual(found.map((f) => f.decision.effect), ['warn']);
+  });
+
+  it('a readdirSync-derived href is reported in both places and blocks in neither', () => {
+    for (const rel of ['src/t.js', 'examples/t.js']) assert.deepEqual(rule(run(rel, LISTING)).map((f) => f.decision.effect), ['warn']);
   });
 });

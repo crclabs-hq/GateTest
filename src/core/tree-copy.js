@@ -6,9 +6,12 @@
  * working tree (the Fifty, move 20: never write to the user's tree).
  *
  * The copy carries the tracked shape of the tree: every file except the
- * walk-excluded directories, with `node_modules` (at any depth) SYMLINKED
- * to the original so installed dependencies resolve without a second
- * install. Bounded: past MAX_FILES or MAX_BYTES the copy is refused and the
+ * walk-excluded directories. `node_modules` (at any depth) is symlinked by
+ * default for callers that only patch source files (e.g. fix-proof-gate.js),
+ * or listed without linking when `symlinkNodeModules: false` so a caller that
+ * runs untrusted/mutated code copies dependencies instead
+ * (src/core/suite-sandbox.js copyDependencies) with no link back to the real
+ * tree. Bounded: past MAX_FILES or MAX_BYTES the copy is refused and the
  * caller reports "not run" instead of mutating in place — a refusal is
  * honest, a silent fallback is the defect this file exists to remove.
  */
@@ -37,16 +40,18 @@ const SKIP = new Set(WALK_EXCLUDES.filter((n) => n !== 'node_modules'));
 
 /**
  * @param {string} projectRoot
- * @param {{prefix?:string, maxFiles?:number, maxBytes?:number}} [opts]
- * @returns {{dir:string, files:number, bytes:number, symlinked:string[]}|{error:string}}
+ * @param {{prefix?:string, maxFiles?:number, maxBytes?:number, onCreated?:(dir:string)=>void, symlinkNodeModules?:boolean}} [opts]
+ * @returns {{dir:string, files:number, bytes:number, symlinked:string[], dependencies:string[]}|{error:string}}
  */
 function copyTreeForSandbox(projectRoot, opts = {}) {
   const maxFiles = opts.maxFiles || MAX_FILES;
   const maxBytes = opts.maxBytes || MAX_BYTES;
+  const symlinkNodeModules = opts.symlinkNodeModules !== false;
   const root = path.resolve(projectRoot);
   let dir;
   try { dir = fs.mkdtempSync(path.join(os.tmpdir(), opts.prefix || 'gt-sandbox-')); } catch (err) { return { error: `cannot create a sandbox: ${err.message}` }; }
-  const stat = { files: 0, bytes: 0, symlinked: [] };
+  if (typeof opts.onCreated === 'function') opts.onCreated(dir);
+  const stat = { files: 0, bytes: 0, symlinked: [], dependencies: [] };
 
   const walk = (src, dst) => {
     let entries;
@@ -56,8 +61,12 @@ function copyTreeForSandbox(projectRoot, opts = {}) {
       const from = path.join(src, e.name);
       const to = path.join(dst, e.name);
       if (e.name === 'node_modules' && (e.isDirectory() || e.isSymbolicLink())) {
-        fs.symlinkSync(from, to, 'junction');
-        stat.symlinked.push(repoRelative(root, from));
+        const rel = repoRelative(root, from);
+        stat.dependencies.push(rel);
+        if (symlinkNodeModules) {
+          fs.symlinkSync(from, to, 'junction');
+          stat.symlinked.push(rel);
+        }
         continue;
       }
       if (SKIP.has(e.name)) continue;
@@ -130,7 +139,7 @@ function initSandboxIndex(dir) {
 /** Best-effort removal; never throws. */
 function removeTree(dir) {
   if (!dir) return;
-  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); } catch { /* error-ok — a leftover temp dir is not a scan failure */ }
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* error-ok — a leftover temp dir is not a scan failure */ }
 }
 
 module.exports = { copyTreeForSandbox, initSandboxIndex, removeTree, MAX_FILES };

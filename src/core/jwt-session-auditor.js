@@ -3,7 +3,7 @@
 /** Sovereign Offline JWT, Cookie-Flag & Session-Hardening Auditor (zero-egress, DSSE v1). */
 
 const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
-const { isExcludedDirAt } = require('./walk-excludes');
+const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 
@@ -122,12 +122,12 @@ function auditJsonObject(node, file, ctx, depth = 0) {
   const algs = [node.alg, node.algorithm, ...(Array.isArray(node.algorithms) ? node.algorithms : [])].filter((a) => typeof a === 'string');
   let hasHmac = false;
   for (const a of algs) {
-    if (a.trim().toLowerCase() === 'none') { ctx.configChecked = true; ctx.findings.push(makeFinding('auth-bypass:jwt-alg-none', file, 1, 'JWT configuration permits algorithm "none"')); }
+    if (a.trim().toLowerCase() === 'none') { ctx.configChecked = true; ctx.configsAudited += 1; ctx.findings.push(makeFinding('auth-bypass:jwt-alg-none', file, 1, 'JWT configuration permits algorithm "none"')); }
     if (HMAC_ALG_RE.test(a.trim())) hasHmac = true;
   }
   for (const secKey of ['secret', 'signingSecret', 'jwtSecret']) {
     if (typeof node[secKey] === 'string' && (hasHmac || !algs.length)) {
-      ctx.configChecked = true;
+      ctx.configChecked = true; ctx.configsAudited += 1;
       if (Buffer.byteLength(node[secKey], 'utf8') < MIN_HMAC_SECRET_BYTES || WEAK_SECRET_RE.test(node[secKey])) ctx.findings.push(makeFinding('security:jwt-weak-secret', file, 1, `JWT config "${secKey}" is weak (<${MIN_HMAC_SECRET_BYTES} bytes or default literal)`));
     }
   }
@@ -174,7 +174,7 @@ function auditFileContent(content, relPath, ext, ctx, explicit) {
     const base = path.basename(relPath);
     if (!explicit && !AUDIT_JSON_NAME_RE.test(base) && !hasSessionStructure(parsed)) return false;
     auditJsonObject(parsed, relPath, ctx);
-    return ctx.configChecked || ctx.tokensAudited > bTok || ctx.cookiesAudited > bCook || ctx.findings.length > bFind || AUDIT_JSON_NAME_RE.test(base);
+    return ctx.configChecked || ctx.tokensAudited > bTok || ctx.cookiesAudited > bCook || ctx.findings.length > bFind;
   }
   return false;
 }
@@ -190,7 +190,7 @@ function collectCandidateFiles(targetPath) {
     for (const e of entries) {
       if (e.isSymbolicLink()) continue;
       const full = path.join(dir, e.name);
-      if (e.isDirectory()) { if (!isExcludedDirAt(ancestors, e.name)) walk(full, [...ancestors, e.name]); }
+      if (e.isDirectory()) { if (!isExcludedDirAt(ancestors, e.name) && !isAuditNonProdDir(ancestors, e.name)) walk(full, [...ancestors, e.name]); }
       else if (e.isFile()) {
         const ext = path.extname(e.name).toLowerCase();
         if (ext === '.json' && SKIP_JSON_NAMES.has(e.name.toLowerCase())) continue;
@@ -203,7 +203,7 @@ function collectCandidateFiles(targetPath) {
 }
 
 function auditTarget(targetPath, opts = {}) {
-  const disc = collectCandidateFiles(targetPath), ctx = { findings: [], tokensAudited: 0, cookiesAudited: 0, configChecked: false }, files = [], notChecked = [...disc.notChecked];
+  const disc = collectCandidateFiles(targetPath), ctx = { findings: [], tokensAudited: 0, cookiesAudited: 0, configsAudited: 0, configChecked: false }, files = [], notChecked = [...disc.notChecked];
   for (const item of disc.files) {
     const read = readFileSafe(item.absPath, disc.rootReal);
     if (!read.ok) { notChecked.push({ path: item.relPath, code: read.code, reason: read.reason }); continue; }
@@ -211,7 +211,8 @@ function auditTarget(targetPath, opts = {}) {
   }
   ctx.findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.rule.localeCompare(b.rule) || a.message.localeCompare(b.message));
   const blocking = ctx.findings.filter((f) => f.severity === 'BLOCKING').length, advisory = ctx.findings.filter((f) => f.severity === 'ADVISORY').length;
-  const status = !files.length ? 'NOT CHECKED' : (blocking ? 'BLOCKED' : (advisory ? 'ADVISORY' : 'PASSED'));
+  const auditedSomething = files.length > 0 && (ctx.tokensAudited > 0 || ctx.cookiesAudited > 0 || ctx.configsAudited > 0);
+  const status = !auditedSomething ? 'NOT CHECKED' : (blocking ? 'BLOCKED' : (advisory ? 'ADVISORY' : 'PASSED'));
   const reason = status === 'NOT CHECKED' ? (notChecked.length ? `Audit incomplete: ${notChecked.length} path(s) could not be checked` : 'No JWT, session config, HAR, or cookie header files found')
     : (status === 'BLOCKED' ? `Detected ${blocking} blocking JWT/session hardening finding(s)` : (status === 'ADVISORY' ? `Detected ${advisory} advisory JWT claim/TTL finding(s)` : `Audited ${files.length} file(s) with 0 blocking and 0 advisory findings`));
   return {
