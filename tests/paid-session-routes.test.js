@@ -37,9 +37,10 @@ let stripe; let claimTable; let calls; let state; let restore;
 function claimsSql() {
   return async (strings, ...v) => {
     const text = strings.join('?').replace(/\s+/g, ' ').trim();
-    // The stored scan the paid fix is bound to (paid-fix-worklist.js): one finding, the one fixBody() names.
+    // The stored scan the fix is bound to (paid-fix-worklist.js / fix-stored-binding.js).
     if (text.startsWith('SELECT repo_url, status, results FROM scans')) {
-      return [{ repo_url: A, status: 'completed', results: [{ name: 'm', status: 'failed', findings: [{ rule: 'r', severity: 'error', message: 'x', file: 'a.js', line: null }] }] }];
+      const repoForScan = v[0] === 'scan_admin_b' ? B : A;
+      return [{ repo_url: repoForScan, status: 'completed', results: [{ name: 'm', status: 'failed', findings: [{ rule: 'r', severity: 'error', message: 'x', file: 'a.js', line: null }] }] }];
     }
     if (text.startsWith('INSERT INTO paid_session_claims')) {
       const [sid, kind, target, tier, max, stale] = v;
@@ -223,7 +224,7 @@ describe('fix route: the session is bound to its repository and consumed', () =>
   it('the operator (admin session) still resolves the server token, and needs no purchase (control)', async () => {
     state.admin = true;
     const POST = loadFix();
-    const r = await j(await POST(req(fixBody({ sessionId: undefined, repoUrl: B }))));
+    const r = await j(await POST(req(fixBody({ sessionId: undefined, scanId: 'scan_admin_b', repoUrl: B }))));
     assert.equal(calls.resolveRepoAuth.length, 1, 'the admin path asked for the server credential');
     assert.equal(r.status, 503, 'the double has no token, so the route says so');
     assert.equal(claimTable.size, 0, 'admin runs are not claims');

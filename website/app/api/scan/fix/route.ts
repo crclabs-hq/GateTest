@@ -658,6 +658,12 @@ const { loadStoredScan, planPaidFix, withWorklistNotes, buildPaidInput } = requi
     | { ok: false; status: number; headers?: Record<string, string>; body: object };
   withWorklistNotes: (res: Response, plan: { refused: object[]; legacy: boolean }) => Promise<Response>;
 };
+const { bindStoredScanFix } = require("@/app/lib/fix-stored-binding") as {
+  bindStoredScanFix: (opts: { sql: unknown; input: unknown; repoUrl: string; tier: string }) => Promise<
+    | { ok: true; plan: { refused: object[]; legacy: boolean }; input: object; targetKey: string }
+    | { ok: false; status: number; headers?: Record<string, string>; body: object }
+  >;
+};
 /** The database for the stored-scan read; null (read as not checked) when there is none. */
 function storedScanSql(): unknown { try { return process.env.DATABASE_URL ? getDb() : null; } catch { return null; } } // error-ok: no database is "not checked"
 export const maxDuration = 300;
@@ -1123,39 +1129,17 @@ export async function POST(req: NextRequest) {
     originalFileContents?: OriginalFileInput[];
     originalFindingsByModule?: Record<string, string[]>;
     tier?: string;
-    // Stripe checkout session id — required for non-admin requests, verified
-    // against Stripe before any AI work runs. See verifyFixPayment() above.
+    // Stripe checkout session id (paid checkout path) or stored scan id (hosted-MCP / admin paths).
     sessionId?: string;
-    // Customer-supplied GitHub PAT — used for ONE request only, never
-    // stored, never logged. When supplied AND validated, overrides the
-    // server-side resolveRepoAuth fallback so customers without our
-    // GitHub App installed can still get the fix PR opened on their repo.
-    //
-    // Expected shape: `ghp_*` (classic), `github_pat_*` (fine-grained),
-    // or any GH-issued token. Must have `repo` scope (or `contents:write`
-    // + `pull_requests:write` for fine-grained).
-    //
-    // Security:
-    //   - Validated against /repos/<owner>/<repo> via probe BEFORE we
-    //     waste any Anthropic tokens on the fix loop.
-    //   - Used only to push the branch + open the PR; not echoed anywhere.
-    //   - JavaScript can't truly zero memory but the variable goes out
-    //     of scope as soon as the request returns.
+    scanId?: string;
+    // Customer-supplied GitHub PAT (ghp_* / github_pat_*): probed against /repos/<owner>/<repo>
+    // before any AI work, used for this single request only, never stored or logged.
     customerPat?: string;
-    // Optional explicit model choice (Craig 2026-07-10 — user-selectable
-    // model). Validated against the engine-models allow-list; overrides the
-    // per-tier default on the request tracker.
+    // Optional explicit model choice (validated against engine-models allow-list).
     model?: string;
-    // Customer-supplied Anthropic key (BYOK — Craig 2026-07-10). Same
-    // security contract as customerPat: used for THIS request only, never
-    // stored, never logged, never echoed in any response, PR body, or budget
-    // summary. Shape-checked (sk-ant-*) before use. When present, all fix
-    // calls ride the customer's own key and the per-tier USD cap is lifted
-    // (their budget); the tier token cap stays as runaway protection.
+    // Customer-supplied BYOK key (sk-ant-*): used for this request only, never stored or logged.
     anthropicApiKey?: string;
-    // Retired 2026-11-22: GateTest uses one AI provider, so there is no second
-    // model to cross-check against. The field is still read so an old client's
-    // request gets an explicit "not available" note, never a silent success.
+    // Retired 2026-11-22: GateTest uses one AI provider; field kept so callers get an explicit note.
     consensus?: boolean;
   };
   try {
@@ -1167,8 +1151,8 @@ export async function POST(req: NextRequest) {
   const { repoUrl } = input;
   let rawIssues: IssueInput[] | undefined = Array.isArray(input.issues) ? input.issues : undefined;
 
-  // A paid-session caller names no issue text: the worklist comes from its stored scan (below).
-  if (!repoUrl || (!input.sessionId && (!rawIssues || rawIssues.length === 0))) {
+  // Stored-scan callers (paid session, hosted MCP, admin) bind by sessionId/scanId; no raw issue text needed.
+  if (!repoUrl || (!input.sessionId && !input.scanId && (!rawIssues || rawIssues.length === 0) && (!Array.isArray(input.findingIds) || input.findingIds.length === 0))) {
     return NextResponse.json({ error: "Missing repoUrl or issues", code: "invalid_request" }, { status: 400 });
   }
 
@@ -1237,6 +1221,18 @@ export async function POST(req: NextRequest) {
     rawIssues = input.issues;
     ledgerEmail = paymentCheck.customerEmail;
     ledgerStripeCustomerId = paymentCheck.stripeCustomerId;
+  }
+  if (mcpEntitlement.state === "active" || isAdmin) {
+    const boundFix = await bindStoredScanFix({
+      sql: storedScanSql(),
+      input,
+      repoUrl,
+      tier: mcpEntitlement.state === "active" ? "full" : (input.tier || "full"),
+    });
+    if (!boundFix.ok) return NextResponse.json(boundFix.body, { status: boundFix.status, headers: boundFix.headers });
+    worklistPlan = boundFix.plan;
+    input = boundFix.input as typeof input;
+    rawIssues = input.issues;
   }
 
   if (!rawIssues || rawIssues.length === 0) {
