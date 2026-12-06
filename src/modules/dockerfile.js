@@ -220,8 +220,10 @@ class DockerfileModule extends BaseModule {
     const image = stage.resolvedImage;
     if (!image || image.toLowerCase() === 'scratch') return 0;
 
-    // Unresolved build-arg (e.g. `ARG BASE` + `FROM $BASE`) is parameterized at build time.
-    if (image.includes('$')) return 0;
+    // Unresolved build-arg (e.g. `ARG BASE` + `FROM $BASE`) or template expression
+    // (e.g. Jinja `FROM {{ spec.s2i_base }}` or ERB `FROM <%= base %>`) is parameterized
+    // at build/render time, not an untagged image reference.
+    if (image.includes('$') || image.includes('{{') || image.includes('<%')) return 0;
 
     // Digest-pinned images are always reproducible.
     if (image.includes('@sha256:')) return 0;

@@ -62,7 +62,7 @@ const {
   TRAVERSAL_PROBES, ABSOLUTE_PROBES, KEY_PROBES, KEY_PROBES_DEEP, hasUnverifiableRegex, nodeBasenameCallee,
 } = require('../core/guard-proofs');
 const { makeImportResolver } = require('../core/import-resolve');
-const { valueIsPrefixed, sendFileRootIsConstant } = require('../core/sink-prefix');
+const { valueIsPrefixed, sendFileRootIsConstant, firstCallArg, isRouteRegexSafeParam0, isAllowlistIndexOfGuarded } = require('../core/sink-prefix');
 const { gitignoreCovers } = require('../core/gitignore-covers');
 // REQUEST_DATA_RE: the one definition of "request data" for the sink rules.
 const { findReflectedXss, findHardcodedJwtSecret, REQUEST_DATA_RE } = require('../core/request-sink-rules');
@@ -1723,9 +1723,8 @@ class SecurityModule extends BaseModule {
       ? /(?:^|\/)(?:src\/modules|src\/core|tests)\//
       : /(?:^|\/)tests\//;
 
-    const FS_SINK_RE = new RegExp(String.raw`\b(?:fs|fsp|fsPromises)\s*\.\s*(?:promises\s*\.\s*)?(?:readFile|readFileSync|writeFile|writeFileSync|appendFile|appendFileSync|createReadStream|createWriteStream|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|open|openSync)\s*\([^)]*${REQUEST_DATA_RE.source}`);
-    // sendFile/download take a path just as directly.
-    const RES_SINK_RE = new RegExp(String.raw`\bres\s*\.\s*(?:sendFile|download)\s*\([^)]*${REQUEST_DATA_RE.source}`);
+    const FS_CALL_RE = /\b(?:fs|fsp|fsPromises)\s*\.\s*(?:promises\s*\.\s*)?(?:readFile|readFileSync|writeFile|writeFileSync|appendFile|appendFileSync|createReadStream|createWriteStream|unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|open|openSync)\s*\(/;
+    const RES_CALL_RE = /\bres\s*\.\s*(?:sendFile|download)\s*\(/;
 
     for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file);
@@ -1735,20 +1734,19 @@ class SecurityModule extends BaseModule {
       if (content === null) continue;
       try {
       const lines = content.split(/\r?\n/);
-      // Sinks are matched on the masked line (BaseModule._maskedLines): a
-      // `fs.readFile(… + req.query.file)` quoted in a string, a template
-      // literal or a block comment reads nothing.
       const masked = this._maskedLines(content);
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         if (this._isCommentLine(line)) continue;
         const code = masked[i] || '';
-        const m = code.match(FS_SINK_RE) || code.match(RES_SINK_RE);
+        const m = code.match(FS_CALL_RE) || code.match(RES_CALL_RE);
         if (!m) continue;
+        const pathArg = firstCallArg(code, m.index + m[0].length - 1);
+        if (!REQUEST_DATA_RE.test(pathArg)) continue;
 
         const resolve = makeImportResolver({ projectRoot, file, lines, cache: importCache });
-        if (this._traversalGuarded(lines, masked, i, code, resolve)) continue;
+        if (this._traversalGuarded(lines, masked, i, code, resolve, pathArg, m.index)) continue;
 
         result.addCheck(`security:path-traversal:${relPath}:${i + 1}`, false, {
           file: relPath,
@@ -1756,7 +1754,7 @@ class SecurityModule extends BaseModule {
           line: i + 1,
           column: m.index,
           severity: 'error',
-          message: `${relPath}:${i + 1} CRITICAL: request input reaches a filesystem path — "../../etc/passwd" escapes the intended directory (path.join normalises "..", it does not reject it)${this._guardNotes(lines, masked, i, taintedExpressions(code, REQUEST_DATA_RE), this._traversalProbes(lines[i], code, { lines, masked, resolve }), resolve)}`,
+          message: `${relPath}:${i + 1} CRITICAL: request input reaches a filesystem path — "../../etc/passwd" escapes the intended directory (path.join normalises "..", it does not reject it)${this._guardNotes(lines, masked, i, taintedExpressions(pathArg, REQUEST_DATA_RE), this._traversalProbes(lines[i], code, { lines, masked, resolve }, pathArg), resolve)}`,
           suggestion: 'Take path.basename() of the user value, or resolve() it and verify the result startsWith the intended root before touching the filesystem. path.join alone is not a defence.',
         });
         break; // one finding per file; the remedy is the same throughout
@@ -1765,29 +1763,21 @@ class SecurityModule extends BaseModule {
     }
   }
 
-  /**
-   * The guard must cover the SAME request value that reaches the sink and
-   * dominate it (src/core/guard-coverage.js). A `startsWith` or `basename`
-   * on some other input within a few lines used to clear the finding.
-   */
-  _traversalGuarded(lines, masked, i, code, resolve) {
-    const tainted = taintedExpressions(code, REQUEST_DATA_RE);
-    // basename() discards directory parts; wrapped around the value it is the fix.
-    // Only Node's path.basename counts: a local identity function named basename is not a sanitiser.
+  _traversalGuarded(lines, masked, i, code, resolve, pathArg = code, sinkCol = Infinity) {
+    const tainted = taintedExpressions(pathArg, REQUEST_DATA_RE);
     const basenameCallee = nodeBasenameCallee(masked, lines);
     if (basenameCallee) {
       let basenameRe;
       try { basenameRe = new RegExp(basenameCallee); } catch { basenameRe = new RegExp(escapeRegExp(basenameCallee)); }
-      if (tainted.some((e) => wrappedBy(code, e, basenameRe))) return true;
+      if (tainted.some((e) => wrappedBy(pathArg, e, basenameRe))) return true;
     }
-    // res.sendFile(v, { root: <PROVEN constant> }): Express confines the value to root.
-    if (tainted.some((e) => sendFileRootIsConstant(lines[i], e, { lines, masked, resolve }))) return true;
-    // ... and so is a same-file helper that returns basename(its parameter) on every path.
-    if (tainted.some((e) => sanitisedBy(code, e, { lines, masked, resolve }))) return true;
-    // The actual defences. path.join is NOT one of them.
+    if (tainted.length === 1 && sendFileRootIsConstant(lines[i], tainted[0], { lines, masked, resolve, sinkIdx: i })) return true;
+    if (tainted.some((e) => sanitisedBy(pathArg, e, { lines, masked, resolve }))) return true;
+    if (isRouteRegexSafeParam0(lines, i, pathArg, tainted, masked, sinkCol)) return true;
+    if (isAllowlistIndexOfGuarded(masked, i, tainted, sinkCol)) return true;
     const isGuardOp = (cond, raw) =>
       /\bstartsWith\s*\(|\.includes\s*\(\s*['"`]\.\.['"`]\s*\)|\bindexOf\s*\(\s*['"`]\.\.['"`]\s*\)|\bbasename\s*\(|\.test\s*\(|allow(?:ed)?[_-]?(?:list|files|paths)|\.\s*(?:has|includes)\s*\(|\bin\s+[A-Za-z_$]/i.test(raw);
-    return guardCoversSink({ lines, masked, sinkIdx: i, tainted, isGuardOp, probes: this._traversalProbes(lines[i], code, { lines, masked, resolve }), resolve });
+    return guardCoversSink({ lines, masked, sinkIdx: i, tainted, isGuardOp, probes: this._traversalProbes(lines[i], code, { lines, masked, resolve }, pathArg), resolve });
   }
 
   /**
@@ -1796,8 +1786,8 @@ class SecurityModule extends BaseModule {
    * prefix (`'/data/' + v`) or `path.join(root, v)` keeps it inside, but
    * `fs.readFile(v)`, `res.sendFile(v)` and `path.resolve(root, v)` do not.
    */
-  _traversalProbes(rawLine, code, ctx) {
-    const values = taintedExpressions(code, REQUEST_DATA_RE);
+  _traversalProbes(rawLine, code, ctx, pathArg = code) {
+    const values = taintedExpressions(pathArg, REQUEST_DATA_RE);
     const prefixed = (e) => {
       // A constant before the value (src/core/sink-prefix.js).
       return valueIsPrefixed(code, rawLine, e, ctx);
