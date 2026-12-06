@@ -150,6 +150,59 @@ function hasHandshakeInspection(root) {
   return found;
 }
 
+const SERVER_CALLEE_NAMES = new Set([
+  'createServer',
+  'createSecureServer',
+  'createHttpsServer',
+  'createTlsServer',
+  'Server',
+]);
+
+function calleeNameOf(node) {
+  if (!node) return null;
+  const c = node.callee;
+  if (!c) return null;
+  if (c.type === 'Identifier') return c.name;
+  if (c.type === 'MemberExpression' && !c.computed && c.property && c.property.type === 'Identifier') {
+    return c.property.name;
+  }
+  return null;
+}
+
+const FUNCTION_BOUNDARY_TYPES = new Set([
+  'FunctionDeclaration',
+  'FunctionExpression',
+  'ArrowFunctionExpression',
+  'FunctionBodyWrapper',
+]);
+
+/**
+ * In Node.js `https.createServer` / `tls.createServer` / `http2.createSecureServer`
+ * (and server `TLSSocket` options carrying `isServer: true` or `requestCert`),
+ * `rejectUnauthorized: false` configures optional client mTLS authentication
+ * rather than disabling outbound server-certificate verification.
+ */
+function isTlsServerConfig(ancestors, env) {
+  const obj = ancestors[ancestors.length - 1];
+  if (obj && obj.type === 'ObjectExpression') {
+    for (const prop of obj.properties || []) {
+      if (prop.type !== 'Property') continue;
+      const key = propKeyName(prop, env);
+      if (key === 'requestCert') return true;
+      if (key === 'isServer' && evalConst(prop.value, env) === true) return true;
+    }
+  }
+  for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+    const anc = ancestors[i];
+    if (FUNCTION_BOUNDARY_TYPES.has(anc.type)) return false;
+    if (anc.type === 'CallExpression' || anc.type === 'NewExpression') {
+      const name = calleeNameOf(anc);
+      return Boolean(name && SERVER_CALLEE_NAMES.has(name));
+    }
+  }
+  return false;
+}
+
 const JS_INSECURE_OPT_OUT_RE = /(?:^|[^a-z])(?:insecure|skip[_-]?cert[_-]?verify|self[_-]?signed|ignore[_-]?(?:ssl|tls|cert)|no[_-]?(?:ssl[_-]?)?verify|skip[_-]?(?:ssl|tls|verify)|disable[_-]?(?:ssl|tls|verify|cert)|bypass[_-]?ssl|unverified)(?:$|[^a-z])/i;
 const JS_VERIFY_OPT_OUT_RE = /(?:^|[^a-z])(?:strict[_-]?ssl|reject[_-]?unauthorized|verify[_-]?(?:ssl|tls|cert|certs|hostname)|ssl[_-]?verify|validate[_-]?cert(?:ificate)?|check[_-]?hostname)(?:$|[^a-z])/i;
 const camelSplit = (s) => s.replace(/([a-z])([A-Z])/g, '$1_$2');
@@ -200,6 +253,7 @@ function isInsideJsOptOutBranch(branches) {
 function isInsideTlsConnectCall(ancestors) {
   for (let i = ancestors.length - 1; i >= 0; i -= 1) {
     const anc = ancestors[i];
+    if (FUNCTION_BOUNDARY_TYPES.has(anc.type)) return false;
     if (anc.type === 'CallExpression' || anc.type === 'NewExpression') {
       return anc.type === 'CallExpression' && calleeEndsWithConnect(anc);
     }
@@ -326,8 +380,9 @@ function analyzeJsTlsBypasses(code, filePath, options = {}) {
       if (k && BOOL_PROP_RULES.has(k)) {
         const rule = BOOL_PROP_RULES.get(k);
         if (evalConst(node.value, env) === rule.bad) {
-          if (rule.id === 'js-reject-unauthorized' && fileInspectsHandshake && isInsideTlsConnectCall(ancestors)) {
-            return;
+          if (rule.id === 'js-reject-unauthorized') {
+            if (fileInspectsHandshake && isInsideTlsConnectCall(ancestors)) return;
+            if (isTlsServerConfig(ancestors, env)) return;
           }
           if (isInsideJsOptOutBranch(branches)) return;
           emit(rule.id, node);
