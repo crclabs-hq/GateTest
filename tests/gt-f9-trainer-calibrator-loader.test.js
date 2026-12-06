@@ -8,6 +8,7 @@ const { makeTempDir } = require('./helpers/tmp-dir');
 
 const {
   DEFAULT_MAX_AGE_DAYS, DEFAULT_MIN_SAMPLES,
+  computeCalibratedWeight, sanitizeDismissalStats, loadDismissalsStore,
   loadCalibrationStore, applyCalibratedConfidence, evaluateTrainerNightlyHonesty,
 } = require('../src/core/trainer-calibrator-loader');
 const CC = require('../website/app/lib/trainers/confidence-calibrator.js');
@@ -329,5 +330,143 @@ describe('GT-F.9 wired confidence-calibrator — end-to-end control pairs', () =
     const loaded = loadCalibrationStore(pollutedPath, { now: NOW });
     assert.strictEqual(loaded.status, 'NOT CHECKED');
     assert.match(loaded.reason, /fixture-polluted/);
+  });
+
+  it('(d) rejects out-of-range numeric timestamps without throwing while accepting valid epoch ms', () => {
+    const validMs = Date.parse('2026-11-15T00:00:00.000Z');
+    const res = sanitizeDismissalStats([
+      { rule: 'sec:huge-pos', totalDismissals: 10, uniqueIps: 5, reasonBreakdown: { 'false-positive': 8 }, firstSeenAt: 1e20 },
+      { rule: 'sec:huge-neg', totalDismissals: 10, uniqueIps: 5, reasonBreakdown: { 'false-positive': 8 }, lastSeenAt: -1e20 },
+      { rule: 'sec:max-safe', totalDismissals: 10, uniqueIps: 5, reasonBreakdown: { 'false-positive': 8 }, firstSeenAt: Number.MAX_SAFE_INTEGER },
+      { rule: 'sec:valid-ms', totalDismissals: 10, uniqueIps: 5, reasonBreakdown: { 'false-positive': 8 }, firstSeenAt: validMs, lastSeenAt: validMs + 1000 },
+    ]);
+    assert.strictEqual(res.corruptRecordsExcluded, 3);
+    assert.strictEqual(res.stats.length, 1);
+    assert.strictEqual(res.stats[0].rule, 'sec:valid-ms');
+    assert.strictEqual(res.stats[0].firstSeenAt, '2026-11-15T00:00:00.000Z');
+    assert.strictEqual(res.stats[0].lastSeenAt, '2026-11-15T00:00:01.000Z');
+    assert.ok(res.notChecked.some((n) => /3 corrupt record/.test(n.reason)));
+
+    const dir = makeTempDir('gt-f9-ts-');
+    const badTsStore = writeJson(dir, 'huge-ts.json', {
+      trainedAt: 1e20, sampleCount: 40, rules: { 'sec:ok': { weight: 0.5 } },
+    });
+    const loaded = loadCalibrationStore(badTsStore, { now: NOW });
+    assert.strictEqual(loaded.status, 'NOT CHECKED');
+  });
+
+  it('(e) keeps reviewer-attention weight monotonically non-increasing across tiers when suppressibleRatio dominates', () => {
+    const at9Ips = CC._classifyRule({
+      rule: 'noise:suppress-all',
+      uniqueIps: 9,
+      totalDismissals: 20,
+      reasonBreakdown: { intended: 20 },
+    });
+    const at10Ips = CC._classifyRule({
+      rule: 'noise:suppress-all',
+      uniqueIps: 10,
+      totalDismissals: 20,
+      reasonBreakdown: { intended: 20 },
+    });
+    assert.strictEqual(at9Ips.kind, 'add-suppression-marker');
+    assert.strictEqual(at9Ips.weight, 0);
+    assert.strictEqual(at10Ips.kind, 'reviewer-attention');
+    assert.strictEqual(at10Ips.fpRatio, 0);
+    assert.strictEqual(at10Ips.suppressibleRatio, 1);
+    assert.strictEqual(at10Ips.weight, 0);
+    assert.ok(at10Ips.weight <= at9Ips.weight);
+
+    // Control pair: fpRatio=0 and suppressibleRatio=0 stays weight=1.
+    const otherOnly = CC._classifyRule({
+      rule: 'noise:other-only',
+      uniqueIps: 12,
+      totalDismissals: 25,
+      reasonBreakdown: { other: 25 },
+    });
+    assert.strictEqual(otherOnly.kind, 'reviewer-attention');
+    assert.strictEqual(otherOnly.fpRatio, 0);
+    assert.strictEqual(otherOnly.suppressibleRatio, 0);
+    assert.strictEqual(otherOnly.weight, 1);
+    assert.strictEqual(computeCalibratedWeight({ fpRatio: 0, suppressibleRatio: 1 }), 0);
+    assert.strictEqual(computeCalibratedWeight({ fpRatio: 0, suppressibleRatio: 0 }), 1);
+  });
+
+  it('(f) redacts credentials and flattens multiline errors in reader and statsByRule catch blocks and warnOnce', async () => {
+    const secretErr = 'connect failed postgresql://alice:s3cr3t@db.example/prod\nstack line 2\r\nstack line 3';
+    const warnings = [];
+
+    const fromStats = await loadDismissalsStore({
+      statsByRule: async () => { throw new Error(secretErr); },
+      warnOnce: (m) => warnings.push(m),
+    });
+    assert.strictEqual(fromStats.status, 'NOT CHECKED');
+    assert.strictEqual(fromStats.notChecked.length, 1);
+    const statsReason = fromStats.notChecked[0].reason;
+    assert.ok(statsReason.includes('postgresql://***@db.example/prod'));
+    assert.ok(!statsReason.includes('alice:s3cr3t'));
+    assert.ok(!statsReason.includes('stack line 2'));
+    assert.ok(!/[\r\n]/.test(statsReason));
+    assert.strictEqual(warnings.length, 1);
+    assert.ok(warnings[0].includes('postgresql://***@db.example/prod'));
+    assert.ok(!warnings[0].includes('alice:s3cr3t'));
+    assert.ok(!/[\r\n]/.test(warnings[0]));
+
+    const fromReader = await loadDismissalsStore({
+      env: { DATABASE_URL: 'postgresql://alice:s3cr3t@ep-x.neon.tech/prod' },
+      _makeReader: () => { throw new Error(secretErr); },
+    });
+    assert.strictEqual(fromReader.status, 'NOT CHECKED');
+    const readerReason = fromReader.notChecked[0].reason;
+    assert.ok(readerReason.includes('postgresql://***@db.example/prod'));
+    assert.ok(!readerReason.includes('alice:s3cr3t'));
+    assert.ok(!/[\r\n]/.test(readerReason));
+
+    // Negative control: clean error without credentials keeps message intact on one line.
+    const cleanErr = await loadDismissalsStore({
+      statsByRule: async () => { throw new Error('query timeout after 5s'); },
+    });
+    assert.match(cleanErr.notChecked[0].reason, /query timeout after 5s/);
+  });
+
+  it('(g) trims rule identifiers before forbidden/fixture checks and guards non-array sanitizeDismissalStats input', () => {
+    for (const nonArr of [null, undefined, {}, 'not-array', 42]) {
+      const res = sanitizeDismissalStats(nonArr);
+      assert.deepStrictEqual(res.stats, []);
+      assert.strictEqual(res.corruptRecordsExcluded, 1);
+      assert.strictEqual(res.notChecked.length, 1);
+      assert.match(res.notChecked[0].reason, /non_array_input/);
+    }
+
+    const padded = sanitizeDismissalStats([
+      { rule: ' __proto__ ', totalDismissals: 10, uniqueIps: 5, reasonBreakdown: { 'false-positive': 8 } },
+      { rule: ' rule-A ', totalDismissals: 10, uniqueIps: 5, reasonBreakdown: { 'false-positive': 8 } },
+      { rule: ' security:trimmed ', totalDismissals: 10, uniqueIps: 5, reasonBreakdown: { 'false-positive': 8 } },
+    ]);
+    assert.strictEqual(padded.corruptRecordsExcluded, 1);
+    assert.strictEqual(padded.fixtureRecordsExcluded.count, 1);
+    assert.strictEqual(padded.fixtureRecordsExcluded.keys['rule-A'], 1);
+    assert.strictEqual(padded.stats.length, 1);
+    assert.strictEqual(padded.stats[0].rule, 'security:trimmed');
+
+    // Same trimming guard in loadCalibrationStore / normalizeRuleEntry.
+    const dir = makeTempDir('gt-f9-trim-');
+    const protoStore = writeJson(dir, 'proto.json', {
+      trainedAt: FRESH_TS, sampleCount: 30, rules: { ' __proto__ ': { weight: 0.5 } },
+    });
+    assert.strictEqual(loadCalibrationStore(protoStore, { now: NOW }).status, 'NOT CHECKED');
+
+    const fixtureStore = writeJson(dir, 'fixture.json', {
+      trainedAt: FRESH_TS, sampleCount: 30, rules: { ' rule-A ': { weight: 0.5 } },
+    });
+    const fixRes = loadCalibrationStore(fixtureStore, { now: NOW });
+    assert.strictEqual(fixRes.status, 'NOT CHECKED');
+    assert.match(fixRes.reason, /fixture-polluted/);
+
+    const validPaddedStore = writeJson(dir, 'trimmed-ok.json', {
+      trainedAt: FRESH_TS, sampleCount: 30, rules: { ' security:trimmed ': { weight: 0.5 } },
+    });
+    const okRes = loadCalibrationStore(validPaddedStore, { now: NOW });
+    assert.strictEqual(okRes.status, 'PASSED');
+    assert.strictEqual(okRes.calibration.rules['security:trimmed'].weight, 0.5);
   });
 });

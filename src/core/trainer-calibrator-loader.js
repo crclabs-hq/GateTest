@@ -30,9 +30,21 @@ const round4 = (v) => Number(v.toFixed(4));
 function computeCalibratedWeight(raw) {
   if (!isPlainObject(raw)) return undefined;
   if (isUnitNumber(raw.weight)) return round4(raw.weight);
-  if (isUnitNumber(raw.fpRatio)) return round4(1 - raw.fpRatio);
-  if (isUnitNumber(raw.suppressibleRatio)) return round4(1 - raw.suppressibleRatio);
+  const hasFp = isUnitNumber(raw.fpRatio);
+  const hasSup = isUnitNumber(raw.suppressibleRatio);
+  if (hasFp && hasSup) return round4(1 - Math.max(raw.fpRatio, raw.suppressibleRatio));
+  if (hasFp) return round4(1 - raw.fpRatio);
+  if (hasSup) return round4(1 - raw.suppressibleRatio);
   return undefined;
+}
+
+function sanitizeErrorMessage(err) {
+  const raw = String((err && err.message) || err || 'unknown error');
+  const firstLine = raw.split(/\r?\n/).map((line) => line.trim()).find(Boolean) || 'unknown error';
+  return firstLine
+    .replace(/(\bpostgres(?:ql)?:\/\/)[^\s@]+@/gi, '$1***@')
+    .replace(/:\/\/[^@\s/]+@/g, '://***@')
+    .replace(/(\bpassword=)[^\s&;]+/gi, '$1***');
 }
 
 function notChecked(reason, extra = {}) {
@@ -41,7 +53,7 @@ function notChecked(reason, extra = {}) {
 
 function parseTimestampMs(raw) {
   const val = raw.trainedAt ?? raw.generatedAt ?? raw.calibratedAt ?? raw.updatedAt;
-  if (typeof val === 'number') return Number.isFinite(val) && val > 0 ? val : null;
+  if (typeof val === 'number') return Number.isFinite(val) && val > 0 && Number.isFinite(new Date(val).getTime()) ? val : null;
   if (typeof val !== 'string' || !val.trim()) return null;
   const ms = Date.parse(val);
   return Number.isFinite(ms) ? ms : null;
@@ -66,28 +78,29 @@ function validateBuckets(rawBuckets) {
 }
 
 function normalizeRuleEntry(raw, ruleId) {
-  if (!ruleId || typeof ruleId !== 'string' || FORBIDDEN_KEYS.has(ruleId)) {
+  const trimmedRuleId = typeof ruleId === 'string' ? ruleId.trim() : '';
+  if (!trimmedRuleId || FORBIDDEN_KEYS.has(trimmedRuleId)) {
     return { error: 'calibration store contains an invalid rule identifier' };
   }
-  if (KNOWN_FIXTURE_RULE_KEYS.has(ruleId)) {
-    return { error: `calibration store contains fixture-polluted rule "${ruleId}"` };
+  if (KNOWN_FIXTURE_RULE_KEYS.has(trimmedRuleId)) {
+    return { error: `calibration store contains fixture-polluted rule "${trimmedRuleId}"` };
   }
-  if (!isPlainObject(raw)) return { error: `calibration entry for "${ruleId}" must be an object` };
+  if (!isPlainObject(raw)) return { error: `calibration entry for "${trimmedRuleId}" must be an object` };
   for (const k of ['weight', 'threshold', 'slope', 'fpRatio', 'suppressibleRatio']) {
     if (raw[k] !== undefined && !isUnitNumber(raw[k])) {
-      return { error: `rule "${ruleId}" field "${k}" must be a finite number in [0, 1]` };
+      return { error: `rule "${trimmedRuleId}" field "${k}" must be a finite number in [0, 1]` };
     }
   }
   if (raw.intercept !== undefined && (typeof raw.intercept !== 'number' || !Number.isFinite(raw.intercept) || raw.intercept < -1 || raw.intercept > 1)) {
-    return { error: `rule "${ruleId}" field "intercept" must be a finite number in [-1, 1]` };
+    return { error: `rule "${trimmedRuleId}" field "intercept" must be a finite number in [-1, 1]` };
   }
   const samples = raw.sampleCount ?? raw.samples ?? raw.totalDismissals;
-  if (samples !== undefined && !isNonNegInt(samples)) return { error: `rule "${ruleId}" sample count must be a non-negative integer` };
+  if (samples !== undefined && !isNonNegInt(samples)) return { error: `rule "${trimmedRuleId}" sample count must be a non-negative integer` };
 
   let buckets = null;
   if (raw.buckets !== undefined) {
     const res = validateBuckets(raw.buckets);
-    if (res.error) return { error: `rule "${ruleId}": ${res.error}` };
+    if (res.error) return { error: `rule "${trimmedRuleId}": ${res.error}` };
     buckets = res.buckets;
   }
   let weight = raw.weight;
@@ -95,7 +108,7 @@ function normalizeRuleEntry(raw, ruleId) {
     weight = computeCalibratedWeight(raw);
   }
   if (weight === undefined && raw.slope === undefined && !buckets) {
-    return { error: `rule "${ruleId}" has no valid slope, weight, or buckets` };
+    return { error: `rule "${trimmedRuleId}" has no valid slope, weight, or buckets` };
   }
   const entry = {
     ...(weight !== undefined && { weight }),
@@ -105,7 +118,7 @@ function normalizeRuleEntry(raw, ruleId) {
     ...(buckets && { buckets }),
     ...(samples !== undefined && { sampleCount: samples }),
   };
-  return { entry, samples: samples || 0 };
+  return { ruleId: trimmedRuleId, entry, samples: samples || 0 };
 }
 
 function extractRules(parsed) {
@@ -120,7 +133,7 @@ function extractRules(parsed) {
   for (const [ruleId, raw] of pairs) {
     const res = normalizeRuleEntry(raw, ruleId);
     if (res.error) return { error: res.error };
-    rules[ruleId] = res.entry;
+    rules[res.ruleId] = res.entry;
     ruleSampleSum += res.samples;
   }
   return { rules, ruleCount: Object.keys(rules).length, ruleSampleSum };
@@ -211,26 +224,27 @@ function applyCalibratedConfidence(rawScore, ruleId, loadedStore) {
   if (!loadedStore || loadedStore.status !== 'PASSED' || !loadedStore.loaded || !loadedStore.calibration) {
     return { score: rawScore, calibrated: false, status: 'NOT CHECKED', reason: (loadedStore && loadedStore.reason) || 'calibration store is not loaded' };
   }
-  if (!ruleId || typeof ruleId !== 'string' || FORBIDDEN_KEYS.has(ruleId)) {
+  const trimmedRuleId = typeof ruleId === 'string' ? ruleId.trim() : '';
+  if (!trimmedRuleId || FORBIDDEN_KEYS.has(trimmedRuleId)) {
     return { score: rawScore, calibrated: false, status: 'NOT CHECKED', reason: 'ruleId is missing or invalid' };
   }
   const rules = loadedStore.calibration.rules;
-  const entry = rules && Object.prototype.hasOwnProperty.call(rules, ruleId) ? rules[ruleId] : null;
-  if (!entry) return { score: rawScore, calibrated: false, status: 'NOT CHECKED', ruleId, reason: `no calibration entry for rule "${ruleId}"` };
+  const entry = rules && Object.prototype.hasOwnProperty.call(rules, trimmedRuleId) ? rules[trimmedRuleId] : null;
+  if (!entry) return { score: rawScore, calibrated: false, status: 'NOT CHECKED', ruleId: trimmedRuleId, reason: `no calibration entry for rule "${trimmedRuleId}"` };
 
   let score;
   if (Array.isArray(entry.buckets) && entry.buckets.length > 0) {
     const matched = matchBucket(rawScore, entry.buckets);
-    if (matched === null) return { score: rawScore, calibrated: false, status: 'NOT CHECKED', ruleId, reason: 'rawScore outside calibration buckets' };
+    if (matched === null) return { score: rawScore, calibrated: false, status: 'NOT CHECKED', ruleId: trimmedRuleId, reason: 'rawScore outside calibration buckets' };
     score = round4(clamp01(matched));
   } else if (typeof entry.slope === 'number') {
     score = round4(clamp01(rawScore * entry.slope + (typeof entry.intercept === 'number' ? entry.intercept : 0)));
   } else if (typeof entry.weight === 'number') {
     score = round4(clamp01(rawScore * entry.weight));
   } else {
-    return { score: rawScore, calibrated: false, status: 'NOT CHECKED', ruleId, reason: 'rule entry lacks calibration parameters' };
+    return { score: rawScore, calibrated: false, status: 'NOT CHECKED', ruleId: trimmedRuleId, reason: 'rule entry lacks calibration parameters' };
   }
-  return { score, calibrated: true, status: 'PASSED', ruleId };
+  return { score, calibrated: true, status: 'PASSED', ruleId: trimmedRuleId };
 }
 
 function evaluateTrainerNightlyHonesty(runSummary, options = {}) {
@@ -266,7 +280,10 @@ function toIsoOrInvalid(val) {
     const ms = Date.parse(val);
     return Number.isFinite(ms) ? { ok: true, value: new Date(ms).toISOString() } : { ok: false };
   }
-  if (typeof val === 'number' && Number.isFinite(val)) return { ok: true, value: new Date(val).toISOString() };
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    const d = new Date(val);
+    return Number.isFinite(d.getTime()) ? { ok: true, value: d.toISOString() } : { ok: false };
+  }
   return { ok: false };
 }
 
@@ -275,24 +292,36 @@ function sanitizeReasonBreakdown(raw) {
   if (!isPlainObject(raw)) return { ok: false };
   const clean = {};
   for (const [k, v] of Object.entries(raw)) {
-    if (FORBIDDEN_KEYS.has(k) || !isNonNegInt(v)) return { ok: false };
+    if (FORBIDDEN_KEYS.has(k.trim()) || !isNonNegInt(v)) return { ok: false };
     clean[k] = v;
   }
   return { ok: true, value: clean };
 }
 
 function sanitizeDismissalStats(rawStats) {
+  if (!Array.isArray(rawStats)) {
+    return {
+      stats: [],
+      fixtureRecordsExcluded: { count: 0, keys: {} },
+      corruptRecordsExcluded: 1,
+      notChecked: [{
+        input: 'finding_dismissals',
+        reason: 'finding_dismissals input must be an array (non_array_input)',
+      }],
+    };
+  }
   const stats = [];
   const fixtureKeys = {};
   let fixtureCount = 0;
   let corruptRecordsExcluded = 0;
   for (const raw of rawStats) {
-    if (!isPlainObject(raw) || typeof raw.rule !== 'string' || !raw.rule.trim() || FORBIDDEN_KEYS.has(raw.rule)) {
+    const rule = isPlainObject(raw) && typeof raw.rule === 'string' ? raw.rule.trim() : '';
+    if (!rule || FORBIDDEN_KEYS.has(rule)) {
       corruptRecordsExcluded += 1;
       continue;
     }
-    if (KNOWN_FIXTURE_RULE_KEYS.has(raw.rule)) {
-      fixtureKeys[raw.rule] = (fixtureKeys[raw.rule] || 0) + 1;
+    if (KNOWN_FIXTURE_RULE_KEYS.has(rule)) {
+      fixtureKeys[rule] = (fixtureKeys[rule] || 0) + 1;
       fixtureCount += 1;
       continue;
     }
@@ -306,7 +335,7 @@ function sanitizeDismissalStats(rawStats) {
       continue;
     }
     stats.push({
-      rule: raw.rule,
+      rule,
       totalDismissals: raw.totalDismissals,
       uniqueScans: raw.uniqueScans !== undefined ? raw.uniqueScans : null,
       uniqueIps: raw.uniqueIps,
@@ -367,7 +396,7 @@ async function loadDismissalsStore(opts = {}) {
       statsByRule = make({ databaseUrl: env.DATABASE_URL, fetchImpl: opts.fetchImpl });
       if (typeof statsByRule !== 'function') throw new Error('the reader exports no statsByRule');
     } catch (err) {
-      const msg = String((err && err.message) || err).split('\n')[0];
+      const msg = sanitizeErrorMessage(err);
       return {
         status: 'NOT CHECKED', stats: [], ...emptyMeta,
         notChecked: [{ input, reason: `the finding_dismissals store could not be read (${msg}), so no finding_dismissals were read` }],
@@ -380,10 +409,11 @@ async function loadDismissalsStore(opts = {}) {
     rawStats = await statsByRule(sinceDays);
     if (!Array.isArray(rawStats)) throw new Error('statsByRule returned no list');
   } catch (err) {
-    if (typeof opts.warnOnce === 'function') opts.warnOnce(`statsByRule failed: ${err && err.message}`);
+    const msg = sanitizeErrorMessage(err);
+    if (typeof opts.warnOnce === 'function') opts.warnOnce(`statsByRule failed: ${msg}`);
     return {
       status: 'NOT CHECKED', stats: [], ...emptyMeta,
-      notChecked: [{ input, reason: `reading finding_dismissals failed (${(err && err.message) || err})` }],
+      notChecked: [{ input, reason: `reading finding_dismissals failed (${msg})` }],
     };
   }
 
@@ -400,6 +430,6 @@ async function loadDismissalsStore(opts = {}) {
 
 module.exports = {
   DEFAULT_MAX_AGE_DAYS, DEFAULT_MIN_SAMPLES, MAX_STORE_BYTES, KNOWN_FIXTURE_RULE_KEYS,
-  computeCalibratedWeight, sanitizeDismissalStats, loadDismissalsStore,
+  computeCalibratedWeight, sanitizeErrorMessage, sanitizeDismissalStats, loadDismissalsStore,
   loadCalibrationStore, applyCalibratedConfidence, evaluateTrainerNightlyHonesty,
 };
