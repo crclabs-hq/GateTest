@@ -78,6 +78,7 @@ const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { parseShardSpec, selectShard } = require('./lib/test-shards');
 
 const SUMMARY_RE = /^# (tests|suites|pass|fail|cancelled|skipped|todo) (\d+)$/;
 const END_RE = /^# duration_ms /;
@@ -124,7 +125,7 @@ function expandGlob(arg) {
 }
 
 function parseArgs(argv) {
-  const opts = { timeout: 60000, fileTimeout: 15 * 60 * 1000, concurrency: Math.max(1, Math.min(4, os.cpus().length)), out: null, sharedTmp: false, timings: null, slowest: 0, heartbeat: HEARTBEAT_MS, files: [] };
+  const opts = { timeout: 60000, fileTimeout: 15 * 60 * 1000, concurrency: Math.max(1, Math.min(4, os.cpus().length)), out: null, sharedTmp: false, timings: null, slowest: 0, heartbeat: HEARTBEAT_MS, shard: null, files: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--timings') {
@@ -141,9 +142,11 @@ function parseArgs(argv) {
     else if (a === '--concurrency') opts.concurrency = Number(argv[++i]);
     else if (a === '--out') opts.out = argv[++i];
     else if (a === '--shared-tmp') opts.sharedTmp = true;
+    else if (a === '--shard') opts.shard = parseShardSpec(argv[++i]);
     else opts.files.push(...expandGlob(a));
   }
-  if (!opts.files.length) opts.files = fs.readdirSync('tests').filter((f) => f.endsWith('.test.js')).map((f) => path.join('tests', f));
+  if (!opts.files.length) opts.files = fs.readdirSync('tests').filter((f) => f.endsWith('.test.js')).map((f) => path.join('tests', f)).sort();
+  if (opts.shard) opts.files = selectShard(opts.files, opts.shard);
   return opts;
 }
 
@@ -492,4 +495,4 @@ if (require.main === module) {
   main().catch((err) => { process.stderr.write(`run-tests: ${err.message}\n`); process.exitCode = 2; });
 }
 
-module.exports = { heartbeatLine, skipsFromTap, renderSkips, timingsRecords, renderSlowest };
+module.exports = { heartbeatLine, skipsFromTap, renderSkips, timingsRecords, renderSlowest, parseShardSpec, selectShard };
