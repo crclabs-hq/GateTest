@@ -665,7 +665,7 @@ const { bindStoredScanFix } = require("@/app/lib/fix-stored-binding") as {
   >;
 };
 const { resolveHostedRecipeOwnerId, tryScreenedHostedRecipeLookup } = require("@/app/lib/hosted-recipe-lookup") as {
-  resolveHostedRecipeOwnerId: (ctx: { stripeCustomerId?: string | null; mcpSubscriptionId?: string | null; email?: string | null; host?: string; owner?: string }) => string | null;
+  resolveHostedRecipeOwnerId: (ctx: { stripeCustomerId?: string | null; mcpSubscriptionId?: string | null; email?: string | null; checkoutSessionId?: string | null; isAdmin?: boolean; host?: string; owner?: string }) => string | null;
   tryScreenedHostedRecipeLookup: (opts: {
     sql: unknown; ownerId: string | null; filePath: string; originalContent: string;
     issues: Array<{ module: string; issue: string }>; moduleHint: string;
@@ -1634,7 +1634,10 @@ export async function POST(req: NextRequest) {
   const fixes: Fix[] = [];
   const errors: string[] = [];
   const recipeSql = storedScanSql();
-  const recipeOwnerId = resolveHostedRecipeOwnerId({ stripeCustomerId: ledgerStripeCustomerId, mcpSubscriptionId, email: ledgerEmail, host, owner });
+  const recipeOwnerId = resolveHostedRecipeOwnerId({
+    stripeCustomerId: ledgerStripeCustomerId, mcpSubscriptionId, email: ledgerEmail,
+    checkoutSessionId: paidBinding ? input.sessionId : null, isAdmin, host, owner,
+  });
   const recipeFixedFiles = new Set<string>();
   const recipeStats = { hits: 0, aiCallsSaved: 0, rejected: 0, lookupNotChecked: 0 };
 
@@ -1838,29 +1841,33 @@ export async function POST(req: NextRequest) {
       }
 
       // GT-F.300: owner-scoped deterministic recipe lookup ($0 AI cost) screened before accepting.
-      const recipeRes = await tryScreenedHostedRecipeLookup({
-        sql: recipeSql, ownerId: recipeOwnerId, filePath, originalContent,
-        issues: fileIssues.map((i) => ({ module: i.module || "unknown", issue: i.text })),
-        moduleHint: fileIssues[0]?.module || "unknown",
-        screenOutput: screenFixOutput, screenSecurity: securityScreen.screenSecurityRegressions,
-      });
-      if (recipeRes.hit && recipeRes.fixedContent) {
-        fixes.push({ file: filePath, original: originalContent, fixed: recipeRes.fixedContent, issues: fileIssueTexts });
-        recipeFixedFiles.add(filePath);
-        recipeStats.hits += 1;
-        recipeStats.aiCallsSaved += recipeRes.aiCallsSaved || 1;
-        attemptHistoryByFile[filePath] = {
-          attempts: [{ attemptNumber: 1, startedAt: Date.now(), durationMs: 0, outcome: "success", validationReason: "hosted-recipe (no AI call)", qualityIssues: [], claudeError: null }],
-          summary: `recipe: ${recipeRes.recipeId || "matched"} — applied without an AI call`,
-          success: true,
-        };
-        state.consecutiveNetworkErrors = 0;
-        return;
-      }
-      if (recipeRes.status === "NOT CHECKED") recipeStats.lookupNotChecked += 1;
-      else if (recipeRes.status === "BLOCKED") {
-        recipeStats.rejected += 1;
-        console.warn(`[scan/fix] hosted recipe rejected for ${filePath}: ${recipeRes.reason || "blocked"}`);
+      if (!recipeOwnerId) {
+        recipeStats.lookupNotChecked += 1;
+      } else {
+        const recipeRes = await tryScreenedHostedRecipeLookup({
+          sql: recipeSql, ownerId: recipeOwnerId, filePath, originalContent,
+          issues: fileIssues.map((i) => ({ module: i.module || "unknown", issue: i.text })),
+          moduleHint: fileIssues[0]?.module || "unknown",
+          screenOutput: screenFixOutput, screenSecurity: securityScreen.screenSecurityRegressions,
+        });
+        if (recipeRes.hit && recipeRes.fixedContent) {
+          fixes.push({ file: filePath, original: originalContent, fixed: recipeRes.fixedContent, issues: fileIssueTexts });
+          recipeFixedFiles.add(filePath);
+          recipeStats.hits += 1;
+          recipeStats.aiCallsSaved += recipeRes.aiCallsSaved || 1;
+          attemptHistoryByFile[filePath] = {
+            attempts: [{ attemptNumber: 1, startedAt: Date.now(), durationMs: 0, outcome: "success", validationReason: "hosted-recipe (no AI call)", qualityIssues: [], claudeError: null }],
+            summary: `recipe: ${recipeRes.recipeId || "matched"} — applied without an AI call`,
+            success: true,
+          };
+          state.consecutiveNetworkErrors = 0;
+          return;
+        }
+        if (recipeRes.status === "NOT CHECKED") recipeStats.lookupNotChecked += 1;
+        else if (recipeRes.status === "BLOCKED") {
+          recipeStats.rejected += 1;
+          console.warn(`[scan/fix] hosted recipe rejected for ${filePath}: ${recipeRes.reason || "blocked"}`);
+        }
       }
 
       // Surgical-fix path when every issue has a line number (bytes outside slice stay byte-identical).

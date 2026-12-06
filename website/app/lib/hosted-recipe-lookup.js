@@ -229,15 +229,20 @@ async function tryHostedFixRecipeLookup(opts) {
 }
 
 function resolveHostedRecipeOwnerId(ctx = {}) {
-  const { stripeCustomerId, mcpSubscriptionId, email, host, owner } = ctx || {};
+  const { stripeCustomerId, mcpSubscriptionId, email, checkoutSessionId, isAdmin, host, owner } = ctx || {};
   const stripe = normalizeOwnerId(stripeCustomerId);
   if (stripe) return `stripe:${stripe}`;
   const mcp = normalizeOwnerId(mcpSubscriptionId);
   if (mcp) return `mcp:${mcp}`;
   const mail = normalizeOwnerId(email);
   if (mail) return `email:${mail.toLowerCase()}`;
-  const repoOwner = normalizeOwnerId(owner);
-  return repoOwner ? `repo:${normalizeModuleHint(host || 'github')}:${repoOwner.toLowerCase()}` : null;
+  const checkout = normalizeOwnerId(checkoutSessionId);
+  if (checkout) return `checkout:${checkout}`;
+  if (isAdmin === true) {
+    const repoOwner = normalizeOwnerId(owner);
+    return repoOwner ? `admin:${normalizeModuleHint(host || 'github')}:${repoOwner.toLowerCase()}` : 'admin';
+  }
+  return null;
 }
 
 async function tryScreenedHostedRecipeLookup(opts) {

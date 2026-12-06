@@ -16,12 +16,14 @@ const ledger = require('./helpers/schema-ledger');
 
 installTsRequire();
 const W = require('../website/app/lib/paid-fix-worklist.js');
-const { buildOwnerScopedModule } = require('../website/app/lib/hosted-recipe-lookup.js');
+const { buildOwnerScopedModule, resolveHostedRecipeOwnerId } = require('../website/app/lib/hosted-recipe-lookup.js');
+const { recordOwnerScopedFixRecipes } = require('../website/app/lib/fix-recipe-recorder.js');
 const { recordSuccessfulFixes } = require('../website/app/lib/fix-recipe-store.js');
 
 const REPO_URL = 'https://github.com/acme/widgets';
 const MCP_KEY_A = `gtmcp_${'a'.repeat(64)}`;
 const MCP_KEY_B = `gtmcp_${'b'.repeat(64)}`;
+const MCP_KEY_ANON = `gtmcp_${'c'.repeat(64)}`;
 const PAT = `ghp_${'p'.repeat(36)}`;
 const FILE_PATH = 'src/session.js';
 const ORIG_SRC = 'const cookieOpts = { httpOnly: false, secure: true };\nmodule.exports = cookieOpts;\n';
@@ -103,13 +105,15 @@ function installDoubles() {
   Module._load = function load(request, ...rest) {
     if (/(^|\/)db$/.test(request)) return { getDb: () => sql };
     if (/gluecron-client$/.test(request)) return git; // retired-ok: compatibility filename website/app/lib/gluecron-client.ts
-    if (/admin-auth-origin$/.test(request)) return { isAdminRequestSameOriginAsync: async () => false };
+    if (/admin-auth-origin$/.test(request)) return { isAdminRequestSameOriginAsync: async () => state.isAdmin };
+    if (/paid-session-claims$/.test(request)) return { claim: async () => ({ state: 'won', attempts: 1 }), complete: async () => true, markDelivering: async () => true, release: async () => true };
     if (/db-rate-limit$/.test(request)) return { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) };
     if (/mcp-subscription-store$/.test(request)) {
       return {
         findByApiKey: async (_sql, key) => {
           if (key === MCP_KEY_A) return { status: 'active', stripeSubscriptionId: 'sub_owner_a', customerEmail: 'a@acme.test' };
           if (key === MCP_KEY_B) return { status: 'active', stripeSubscriptionId: 'sub_owner_b', customerEmail: 'b@other.test' };
+          if (key === MCP_KEY_ANON) return { status: 'active', stripeSubscriptionId: null, customerEmail: null };
           return null;
         },
       };
@@ -121,6 +125,15 @@ function installDoubles() {
 
 function loadFixPost() {
   return loadRoute('website/app/api/scan/fix/route.ts', {
+    '@/app/lib/paid-checkout-lookup': {
+      lookupPaidCheckout: async () => ({
+        state: 'paid',
+        session: { customer: null, customer_email: null, customer_details: null, metadata: { tier: 'scan_fix', repo_url: REPO_URL } },
+        pi: { metadata: { tier: 'scan_fix', repo_url: REPO_URL }, status: 'succeeded' },
+      }),
+    },
+    '@/app/lib/architecture-annotator': { annotateArchitecture: async () => ({ ok: false, body: null, reason: 'skipped' }), renderArchitectureComment: () => '' },
+    '@/app/lib/pair-review': { runPairReview: async () => ({ reviews: [], averages: null, reviewed: 0, skipped: 1, summary: 'skipped' }), renderReviewComment: () => '' },
     '@/app/lib/fix-workspace-hydrator': {
       hydrateFixWorkspace: async () => ({
         fileContents: [{ path: FILE_PATH, content: ORIG_SRC }],
@@ -148,7 +161,7 @@ function loadFixPost() {
 
 const makeReq = (body, key = MCP_KEY_A) => ({
   json: async () => body,
-  headers: new Headers({ Authorization: `Bearer ${key}` }),
+  headers: new Headers(key ? { Authorization: `Bearer ${key}` } : {}),
   url: 'http://localhost/api/scan/fix',
 });
 
@@ -159,7 +172,7 @@ beforeEach(() => {
   ledger.at(3);
   recipeRows = new Map();
   calls = { anthropic: [], commits: [], recipeLookups: 0, recipeInserts: 0 };
-  state = { aiReply: FIXED_SRC, lookupThrows: false, recordThrows: false };
+  state = { aiReply: FIXED_SRC, lookupThrows: false, recordThrows: false, isAdmin: false };
   const realFetch = global.fetch;
   global.fetch = async (url, o = {}) => {
     const u = String(url);
@@ -284,5 +297,65 @@ describe('Bundle B-Fix (GT-F.300 + GT-F.301): /api/scan/fix recipe flywheel cont
     assert.equal(calls.anthropic.length, 0, 'flywheel round-trip must replay recorded recipe with 0 AI calls');
     assert.equal(replayBody.recipes.hits, 1);
     assert.equal(replayBody.recipes.aiCallsSaved, 1);
+  });
+
+  it('TENANT ISOLATION CONTROL 1 (fail-closed unauthenticated): null principal skips lookup/recorder with 0 DB calls and 0 rejected pollution', async () => {
+    assert.equal(resolveHostedRecipeOwnerId({ host: 'github', owner: 'acme' }), null);
+    const directRec = await recordOwnerScopedFixRecipes({
+      sql: createInMemorySql(), fixes: [{ file: FILE_PATH, original: ORIG_SRC, fixed: FIXED_SRC, issues: [ISSUE_TEXT] }],
+      issuesByFile: new Map([[FILE_PATH, [{ text: ISSUE_TEXT, line: 1, module: 'security' }]]]), ownerId: null, repo: 'acme/widgets',
+    });
+    assert.deepEqual(directRec, { recorded: 0, status: 'not_checked', checked: false, reason: 'invalid_owner_id', skippedRejected: 1 });
+    assert.equal(calls.recipeInserts, 0);
+
+    await seedRecipe('admin:github:acme', FIXED_SRC);
+    const res = await loadFixPost()(makeReq({ repoUrl: REPO_URL, scanId: 'scan_1', findingIds: [FINDING_ID], customerPat: PAT }, MCP_KEY_ANON));
+    const body = await res.json();
+    assert.deepEqual([res.status, body.status, calls.recipeLookups, calls.recipeInserts], [200, 'pr_created', 0, 0]);
+    assert.deepEqual(body.recipes, { hits: 0, aiCallsSaved: 0, rejected: 0, lookupNotChecked: 1, recorded: 0, recorderStatus: 'not_checked' });
+    assert.ok(calls.anthropic.length >= 1, 'falls through cleanly to AI');
+  });
+
+  it('TENANT ISOLATION CONTROL 2 (admin vs customer on same org): distinct namespaces never read each other recipes', async () => {
+    const adminOwner = resolveHostedRecipeOwnerId({ isAdmin: true, host: 'github', owner: 'acme' });
+    assert.equal(adminOwner, 'admin:github:acme');
+    assert.notEqual(adminOwner, resolveHostedRecipeOwnerId({ mcpSubscriptionId: 'sub_owner_a', host: 'github', owner: 'acme' }));
+
+    await seedRecipe(adminOwner, FIXED_SRC);
+    const POST = loadFixPost();
+    const custBody = await (await POST(makeReq({ repoUrl: REPO_URL, scanId: 'scan_1', findingIds: [FINDING_ID], customerPat: PAT }, MCP_KEY_A))).json();
+    assert.equal(custBody.recipes.hits, 0, 'non-admin customer must never read admin recipes');
+    assert.ok(calls.anthropic.length >= 1);
+
+    recipeRows.clear();
+    calls.anthropic.length = 0;
+    await seedRecipe('mcp:sub_owner_a', FIXED_SRC);
+    await seedRecipe('checkout:cs_guest_a', FIXED_SRC);
+    state.isAdmin = true;
+    const adminBody = await (await POST(makeReq({ repoUrl: REPO_URL, sessionId: 'cs_guest_a', findingIds: [FINDING_ID], customerPat: PAT }, null))).json();
+    assert.equal(adminBody.recipes.hits, 0, 'admin must never read customer or guest checkout recipes');
+    assert.ok(calls.anthropic.length >= 1);
+    assert.equal(adminBody.recipes.recorded, 1);
+    assert.ok([...recipeRows.values()].some((r) => r.module === buildOwnerScopedModule('admin:github:acme', 'security')));
+  });
+
+  it('TENANT ISOLATION CONTROL 3 (guest checkout A vs B on same org): distinct checkoutSessionIds do not share recipes', async () => {
+    const ownerA = resolveHostedRecipeOwnerId({ checkoutSessionId: 'cs_guest_a', host: 'github', owner: 'acme' });
+    const ownerB = resolveHostedRecipeOwnerId({ checkoutSessionId: 'cs_guest_b', host: 'github', owner: 'acme' });
+    assert.deepEqual([ownerA, ownerB], ['checkout:cs_guest_a', 'checkout:cs_guest_b']);
+    assert.notEqual(ownerA, ownerB);
+
+    await seedRecipe(ownerA, FIXED_SRC);
+    const POST = loadFixPost();
+    const resB = await POST(makeReq({ repoUrl: REPO_URL, sessionId: 'cs_guest_b', findingIds: [FINDING_ID], customerPat: PAT }, null));
+    const bodyB = await resB.json();
+    assert.deepEqual([resB.status, bodyB.status, bodyB.recipes.hits, bodyB.recipes.recorded], [200, 'pr_created', 0, 1]);
+    assert.ok(calls.anthropic.length >= 1, 'guest session B must fall through to AI');
+    assert.ok([...recipeRows.values()].some((r) => r.module === buildOwnerScopedModule('checkout:cs_guest_b', 'security')));
+
+    calls.anthropic.length = 0;
+    const resA = await POST(makeReq({ repoUrl: REPO_URL, sessionId: 'cs_guest_a', findingIds: [FINDING_ID], customerPat: PAT }, null));
+    const bodyA = await resA.json();
+    assert.deepEqual([resA.status, bodyA.status, calls.anthropic.length, bodyA.recipes.hits, bodyA.recipes.aiCallsSaved], [200, 'pr_created', 0, 1, 1]);
   });
 });
