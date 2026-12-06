@@ -26,6 +26,7 @@ const CSS_PROP_RE = /(?:^|[\s;{])(?:--[a-zA-Z0-9_-]+|font-family|font-size|backg
 const CSS_DISTINCT_PROP_RE = /(?:^|[\s;{])(?:--[a-zA-Z0-9_-]+|font-family|font-size|background-image|background-color)\s*:/i;
 const STYLE_OPEN_RE = /<style(?=[\s>])[^>]*>/gi, STYLE_CLOSE_RE = /<\/style(?=[\s>])/gi, SCRIPT_OPEN_RE = /<script(?=[\s>])[^>]*>/gi, SCRIPT_CLOSE_RE = /<\/script(?=[\s>])/gi;
 const NON_CSS_KEYWORD_RE = /^(?:const|let|var|return|throw|export|import|function|class|if|else|for|while|switch|case|try|catch|finally|new|typeof|await|yield|query|mutation|subscription|fragment)\b/;
+const CSS_DECL_TOK_RE = /\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|[();]/g;
 
 let _acorn, _stripTs;
 function getParsers() {
@@ -207,20 +208,18 @@ function isCssDeclarationContext(before, after) {
   const closeIdx = openIdx >= 0 ? after.indexOf('}') : -1;
   if (openIdx < 0 || closeIdx < 0) return false;
   const inBlock = before.slice(openIdx + 1);
-  let lastSemi = -1, quote = '', paren = 0;
-  for (let i = 0; i < inBlock.length; i += 1) {
-    const ch = inBlock[i];
-    if (quote) { if (ch === '\\') i += 1; else if (ch === quote) quote = ''; }
-    else if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === '(') paren += 1; else if (ch === ')') paren = Math.max(0, paren - 1); else if (ch === ';' && paren === 0) lastSemi = i;
+  let lastSemi = -1, paren = 0;
+  CSS_DECL_TOK_RE.lastIndex = 0;
+  for (let m = CSS_DECL_TOK_RE.exec(inBlock); m; m = CSS_DECL_TOK_RE.exec(inBlock)) {
+    if (m[0] === '(') paren += 1; else if (m[0] === ')') paren = Math.max(0, paren - 1); else if (m[0] === ';' && paren === 0) lastSemi = m.index;
   }
   const curDecl = inBlock.slice(lastSemi + 1), colonIdx = curDecl.indexOf(':'), beforeColon = colonIdx >= 0 ? curDecl.slice(0, colonIdx) : curDecl;
   if (colonIdx < 0 || !CSS_PROP_RE.test(curDecl.slice(0, colonIdx + 1))) return false;
   if ((beforeColon.match(/\(/g) || []).length > (beforeColon.match(/\)/g) || []).length || /["']\s*$/.test(beforeColon)) return false;
   const beforeOpen = before.slice(0, openIdx), rawSel = beforeOpen.slice(Math.max(beforeOpen.lastIndexOf('}'), beforeOpen.lastIndexOf('{'), beforeOpen.lastIndexOf(';')) + 1).trim();
-  if (!rawSel || /[=:,(\[?]$/.test(rawSel) || rawSel.endsWith('=>') || NON_CSS_KEYWORD_RE.test(rawSel) || /(?:^|[^\[]\s)=/.test(rawSel.replace(/\[[^\]]*\]/g, ''))) return false;
-  const isSigilSel = /^[.#@:*&\[]/.test(rawSel);
-  if (!isSigilSel && !/^(?:[a-z]|__EXPR__)(?:[\s>+~,.:#\[\]="'*a-zA-Z0-9_-]*)$/.test(rawSel)) return false;
+  if (!rawSel || /[=:,([?]$/.test(rawSel) || rawSel.endsWith('=>') || NON_CSS_KEYWORD_RE.test(rawSel) || /(?:^|[^[]\s)=/.test(rawSel.replace(/\[[^\]]*\]/g, ''))) return false;
+  const isSigilSel = /^[.#@:*&[]/.test(rawSel);
+  if (!isSigilSel && !/^(?:[a-z]|__EXPR__)(?:[\s>+~,.:#[\]="'*a-zA-Z0-9_-]*)$/.test(rawSel)) return false;
   const restInBlock = after.slice(0, closeIdx), hasSemicolon = restInBlock.includes(';') || inBlock.includes(';');
   if (!hasSemicolon && /,\s*[a-zA-Z_$][\w$]*\s*:/.test(restInBlock)) return false;
   return hasSemicolon || isSigilSel || CSS_DISTINCT_PROP_RE.test(inBlock);
