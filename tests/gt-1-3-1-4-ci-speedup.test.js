@@ -10,7 +10,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const { parseShardSpec, selectShard } = require('../scripts/lib/test-shards');
-const { projectModuleResultAtThreshold, evaluateUnifiedReport, formatSummary } = require('../scripts/ci/unified-self-scan');
+const { collectCrashedModules, projectModuleResultAtThreshold, evaluateUnifiedReport, formatSummary, validateExtraArgs } = require('../scripts/ci/unified-self-scan');
 const { DEFAULT_CONFIG } = require('../src/core/config');
 const { BLOCK_THRESHOLD } = require('../src/core/confidence');
 const { VERDICT } = require('../src/core/unified-suite-derivation');
@@ -33,9 +33,7 @@ describe('[GT-1.3] deterministic test sharding (scripts/lib/test-shards.js + run
   });
 
   it('rejects invalid shard specs and empty shards (fail-closed)', () => {
-    for (const bad of ['', '0/2', '3/2', '1/0', 'abc', '1', '1/2/3', null, undefined]) {
-      assert.throws(() => parseShardSpec(bad), /--shard/);
-    }
+    for (const bad of ['', '0/2', '3/2', '1/0', 'abc', '1', '1/2/3', null, undefined]) assert.throws(() => parseShardSpec(bad), /--shard/);
     assert.throws(() => selectShard([], '1/2'), /empty file list/);
     assert.throws(() => selectShard(['a.test.js', 'b.test.js'], '3/3'), /selected 0/);
   });
@@ -44,14 +42,11 @@ describe('[GT-1.3] deterministic test sharding (scripts/lib/test-shards.js + run
     let dir;
     before(() => {
       dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-shard-e2e-'));
-      const passBody = "const { test } = require('node:test'); test('ok', () => {});\n";
-      const failBody = "const { test } = require('node:test'); const assert = require('node:assert'); test('boom', () => assert.equal(1, 2));\n";
-      for (const [name, body] of [['a.test.js', passBody], ['b.test.js', failBody], ['c.test.js', passBody], ['d.test.js', passBody]]) {
-        fs.writeFileSync(path.join(dir, name), body);
-      }
+      const ok = "const { test } = require('node:test'); test('ok', () => {});\n";
+      const fail = "const { test } = require('node:test'); const assert = require('node:assert'); test('boom', () => assert.equal(1, 2));\n";
+      for (const [n, b] of [['a.test.js', ok], ['b.test.js', fail], ['c.test.js', ok], ['d.test.js', ok]]) fs.writeFileSync(path.join(dir, n), b);
     });
     after(() => fs.rmSync(dir, { recursive: true, force: true }));
-
     const runShard = (spec) => {
       const r = spawnSync(process.execPath, [RUN_TESTS, '--timeout', '5000', '--shard', spec, '*.test.js'], { cwd: dir, encoding: 'utf8', timeout: 30000 });
       return { code: r.status, out: r.stdout + r.stderr };
@@ -62,13 +57,11 @@ describe('[GT-1.3] deterministic test sharding (scripts/lib/test-shards.js + run
       assert.equal(r1.code, 0, r1.out);
       assert.match(r1.out, /^# files 2$/m);
       assert.match(r1.out, /SUITE: PASSED/);
-
       const r2 = runShard('2/2');
       assert.equal(r2.code, 1, r2.out);
       assert.match(r2.out, /^# files 2$/m);
       assert.match(r2.out, /b\.test\.js/);
       assert.match(r2.out, /SUITE: FAILED/);
-
       const bad = runShard('3/2');
       assert.equal(bad.code, 2, bad.out);
       assert.match(bad.out, /--shard/);
@@ -84,7 +77,7 @@ function buildFullReport(overrides = {}, extra = {}) {
   }));
   return {
     gatetest: { gateStatus: extra.fullGateStatus || VERDICT.PASSED },
-    summary: { modelVerdictsBlock: extra.modelVerdictsBlock === true, notCheckedModules: extra.notCheckedModules || [] },
+    summary: { modelVerdictsBlock: extra.modelVerdictsBlock === true, notChecked: extra.notChecked || [], skippedNotChecked: extra.skippedNotChecked || [] },
     failures: extra.failures || [],
     results,
   };
@@ -93,10 +86,7 @@ function buildFullReport(overrides = {}, extra = {}) {
 describe('[GT-1.4] unified-self-scan: single full scan enforces BOTH full (0.95) and derived quick (0.70)', () => {
   it('CONTROL 1 (anti-weakening): quick error with 0.70 <= confidence < 0.95 blocks derived quick even when full@0.95 passed', () => {
     const report = buildFullReport({
-      secrets: {
-        status: 'passed', errors: 1, blockingErrors: 0, softErrors: 1,
-        checks: [{ name: 'secrets:token', passed: false, severity: 'error', confidence: 0.80, file: 'src/a.js', line: 12 }],
-      },
+      secrets: { status: 'passed', errors: 1, blockingErrors: 0, softErrors: 1, checks: [{ name: 'secrets:token', passed: false, severity: 'error', confidence: 0.80, file: 'src/a.js', line: 12 }] },
     });
     const ev = evaluateUnifiedReport(report, { fullExitCode: 0 });
     assert.equal(ev.quickThreshold, BLOCK_THRESHOLD);
@@ -108,20 +98,8 @@ describe('[GT-1.4] unified-self-scan: single full scan enforces BOTH full (0.95)
 
   it('CONTROL 2: soft errors (< 0.70), suppressed, and overridden checks do not falsely block derived quick', () => {
     const report = buildFullReport({
-      syntax: {
-        status: 'passed', errors: 2, blockingErrors: 0, softErrors: 2,
-        checks: [
-          { name: 'syntax:doc', passed: false, severity: 'error', confidence: 0.30 },
-          { name: 'syntax:test', passed: false, severity: 'error', confidence: 0.60 },
-        ],
-      },
-      hardcodedUrl: {
-        status: 'passed', errors: 2, blockingErrors: 0, softErrors: 2,
-        checks: [
-          { name: 'url:sup', passed: false, severity: 'error', confidence: 1.0, suppressed: true },
-          { name: 'url:ovr', passed: false, severity: 'error', confidence: 1.0, overriddenBy: { id: 'risk-1' } },
-        ],
-      },
+      syntax: { status: 'passed', errors: 2, checks: [{ name: 'syntax:doc', passed: false, severity: 'error', confidence: 0.30 }, { name: 'syntax:test', passed: false, severity: 'error', confidence: 0.60 }] },
+      hardcodedUrl: { status: 'passed', errors: 2, checks: [{ name: 'url:sup', passed: false, severity: 'error', confidence: 1.0, suppressed: true }, { name: 'url:ovr', passed: false, severity: 'error', confidence: 1.0, overriddenBy: { id: 'risk-1' } }] },
     });
     const ev = evaluateUnifiedReport(report, { fullExitCode: 0 });
     assert.equal(ev.quickVerdict.status, VERDICT.PASSED);
@@ -141,29 +119,38 @@ describe('[GT-1.4] unified-self-scan: single full scan enforces BOTH full (0.95)
     const missing = buildFullReport();
     missing.results = missing.results.filter((r) => r.module !== 'lint');
     assert.equal(evaluateUnifiedReport(missing, { fullExitCode: 0 }).exitCode, 3);
-
-    const skippedNc = buildFullReport({ terraform: { status: 'skipped', skipKind: 'not_checked', checks: [{ name: 'tf:nc', passed: true, notChecked: true }] } });
-    assert.equal(evaluateUnifiedReport(skippedNc, { fullExitCode: 0 }).exitCode, 3);
-
-    const skippedNa = buildFullReport({ terraform: { status: 'skipped', skipKind: 'not_applicable', checks: [{ name: 'tf:na', passed: true, notApplicable: true }] } });
-    assert.equal(evaluateUnifiedReport(skippedNa, { fullExitCode: 0 }).exitCode, 0);
-
-    const historyPartial = buildFullReport({
-      secrets: { status: 'passed', checks: [{ name: 'secrets:tree', passed: true, severity: 'info', evidence: true }, { name: 'secrets:history', passed: true, severity: 'info', notChecked: true, partial: true }] },
-    });
+    assert.equal(evaluateUnifiedReport(buildFullReport({ terraform: { status: 'skipped', skipKind: 'not_checked', checks: [{ name: 'tf:nc', passed: true, notChecked: true }] } }), { fullExitCode: 0 }).exitCode, 3);
+    assert.equal(evaluateUnifiedReport(buildFullReport({ terraform: { status: 'skipped', skipKind: 'not_applicable', checks: [{ name: 'tf:na', passed: true, notApplicable: true }] } }), { fullExitCode: 0 }).exitCode, 0);
+    const historyPartial = buildFullReport({ secrets: { status: 'passed', checks: [{ name: 'secrets:tree', passed: true, severity: 'info', evidence: true }, { name: 'secrets:history', passed: true, severity: 'info', notChecked: true, partial: true }] } });
     assert.equal(evaluateUnifiedReport(historyPartial, { fullExitCode: 0 }).quickVerdict.status, VERDICT.PASSED);
-
     const realPartial = buildFullReport({ secrets: { status: 'passed', checks: [{ name: 'secrets:tree', passed: true, severity: 'info', notChecked: true, partial: true }] } });
     assert.equal(evaluateUnifiedReport(realPartial, { fullExitCode: 0 }).exitCode, 3);
   });
 
-  it('CONTROL 5: crashed module, missing report fail closed; model-judged finding respects modelVerdictsBlock', () => {
+  it('CONTROL 5: crashed/notChecked modules, missing report, --suite overrides fail closed; deferred security:secret:* at [0.70, 0.95) blocks quick', () => {
     const crashed = buildFullReport({ webHeaders: { status: 'failed', checks: [], error: 'Module "webHeaders" could not load: undici' } }, { failures: [{ module: 'webHeaders', crashed: true }] });
     assert.equal(evaluateUnifiedReport(crashed, { fullExitCode: 0 }).exitCode, 1);
+    assert.deepEqual([...collectCrashedModules({ summary: { notChecked: [{ module: 'lint', kind: 'crashed' }], skippedNotChecked: [{ module: 'syntax', loadFailed: true }] } })].sort(), ['lint', 'syntax']);
     assert.equal(evaluateUnifiedReport(null, { fullExitCode: 0 }).exitCode, 3);
-    const proj = projectModuleResultAtThreshold({
-      module: 'lint', status: 'passed', checks: [{ name: 'lint:model', passed: false, severity: 'error', confidence: 0.9, verdictSource: 'model' }],
-    }, { threshold: 0.7, modelVerdictsBlock: false });
-    assert.equal(proj.errors, 0);
+    assert.equal(projectModuleResultAtThreshold({ module: 'lint', status: 'passed', checks: [{ name: 'lint:model', passed: false, severity: 'error', confidence: 0.9, verdictSource: 'model' }] }, { threshold: 0.7, modelVerdictsBlock: false }).errors, 0);
+
+    // Deferred security:secret:* at 0.80 (non-blocking under full@0.95) MUST block derived quick@0.70.
+    const evDeferred = evaluateUnifiedReport(buildFullReport({
+      security: { status: 'passed', errors: 1, checks: [{ name: 'security:secret:src/app.js:42', passed: false, severity: 'error', confidence: 0.80, file: 'src/app.js', line: 42 }] },
+    }), { fullExitCode: 0 });
+    assert.equal(evDeferred.quickVerdict.status, VERDICT.BLOCKED);
+    assert.deepEqual(evDeferred.quickVerdict.blockingModules, ['secrets']);
+    assert.equal(evDeferred.exitCode, 1);
+    assert.match(formatSummary(evDeferred), /security:secret:src\/app\.js:42/);
+
+    // Control: non-secret security error and low-confidence security:secret (< 0.70) stay quiet for derived quick.
+    const evDeferredClean = evaluateUnifiedReport(buildFullReport({
+      security: { status: 'passed', errors: 2, checks: [{ name: 'security:sqli', passed: false, severity: 'error', confidence: 0.85 }, { name: 'security:secret:docs/a.md:5', passed: false, severity: 'error', confidence: 0.30 }] },
+    }), { fullExitCode: 0 });
+    assert.equal(evDeferredClean.exitCode, 0);
+
+    for (const bad of [['--suite', 'quick'], ['--suite=minimal'], ['--suite', 'full']]) {
+      assert.throws(() => validateExtraArgs(bad), /always runs --suite full/);
+    }
   });
 });

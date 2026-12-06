@@ -122,7 +122,8 @@ const EVERY_CHECK = [
   'scripts/ci/unified-self-scan.js',
   '--shard 1/2',
   '--shard 2/2',
-  '--suite full --confidence-threshold 0.95 --parallel --skip-module mutation --skip-module e2e --skip-module unitTests --skip-module dataIntegrity --skip-module cveFeed',
+  "'--suite', 'full'",
+  '--confidence-threshold 0.95 --parallel --skip-module mutation --skip-module e2e --skip-module unitTests --skip-module dataIntegrity --skip-module cveFeed',
   'npm run build',
 ];
 
@@ -157,11 +158,12 @@ describe('ci.yml still runs every check', () => {
   it('every lane is declared in a run-lanes step; install, probe, unified scan and build stay sequential', () => {
     const lanes = [];
     for (const r of runs) for (const m of r.matchAll(/--lane '([\w.-]+)(?:@\d+)?=/g)) lanes.push(m[1]);
-    for (const want of ['fast-suite-1', 'fast-suite-2', 'tsc', 'lint', 'modules-load', 'secrets', 'sovereign-oracles', 'pg-stores', 'pg-queue', 'app-server-untrusted', 'ci-templates', 'package-smoke', 'inert-sweep']) {
+    for (const want of ['fast-suite-1', 'fast-suite-2', 'tsc', 'lint', 'modules-load', 'secrets', 'sovereign-oracles', 'pg-stores', 'pg-queue', 'app-server-untrusted', 'ci-templates', 'package-smoke', 'inert-sweep', 'unified-self-scan']) {
       assert.ok(lanes.includes(want), `lane ${want} is missing`);
     }
     const scanStep = steps.find((s) => /Self-scan and full scan/.test(s.name || ''));
     assert.ok(scanStep, 'unified self-scan + full-scan step missing');
+    assert.match(String(scanStep.run || ''), /run-lanes\.js --timeout-ms 1200000/);
     assert.match(String(scanStep.run || ''), /scripts\/ci\/unified-self-scan\.js/);
     assert.ok(corpus.includes('deriveSuiteVerdictFromFull'), 'unified-self-scan must derive the quick verdict via deriveSuiteVerdictFromFull');
     const names = steps.map((s) => s.name);
@@ -229,15 +231,19 @@ describe('ci.yml still runs every check', () => {
     }
   });
 
-  it('heavy test step packs 8-core runner cleanly (--max-parallel 3, 2 balanced fast-suite shards at --concurrency 4 --timeout 60000, LPT lane order)', () => {
+  it('heavy test step packs 2-seat 8-core runner cleanly (--max-parallel 2, 2 shards at --concurrency 3, peak <= 6 workers/job, LPT lane order)', () => {
     const EXPECTED_LANES = ['fast-suite-1', 'fast-suite-2', 'pg-stores', 'pg-queue', 'app-server-untrusted', 'ci-templates', 'package-smoke', 'inert-sweep'];
     const checkHeavyPacking = (script) => {
       const problems = [];
-      if (!/--max-parallel\s+3\b/.test(script)) problems.push('missing --max-parallel 3 on heavy test step');
+      if (!/--max-parallel\s+2\b/.test(script)) problems.push('missing --max-parallel 2 on heavy test step (safe for 2-seat maxSteps:2 runners)');
+      const shardWorkers = [];
       for (const shard of ['1/2', '2/2']) {
-        const re = new RegExp(`node scripts\\/run-tests\\.js\\s+--shard\\s+${shard.replace('/', '\\/')}\\s+--concurrency\\s+4\\s+--timeout\\s+60000\\b`);
-        if (!re.test(script)) problems.push(`missing fast-suite shard ${shard} with --concurrency 4 --timeout 60000`);
+        const re = new RegExp(`node scripts\\/run-tests\\.js\\s+--shard\\s+${shard.replace('/', '\\/')}\\s+--concurrency\\s+(\\d+)\\s+--timeout\\s+60000\\b`);
+        const m = script.match(re);
+        if (!m || Number(m[1]) !== 3) problems.push(`fast-suite shard ${shard} must run with --concurrency 3 --timeout 60000`);
+        else shardWorkers.push(Number(m[1]));
       }
+      if (shardWorkers.reduce((a, b) => a + b, 0) > 6) problems.push('combined shard concurrency exceeds 6 workers/job 2-seat budget');
       if (!/--lane 'pg-stores=[^\n']*--concurrency\s+2\b/.test(script)) {
         problems.push('pg-stores must stay capped at --concurrency 2');
       }
@@ -251,11 +257,11 @@ describe('ci.yml still runs every check', () => {
     assert.ok(heavy, 'heavy test lane step must exist');
     const script = String(heavy.run || '');
     assert.deepEqual(checkHeavyPacking(script), []);
-    // Positive controls (Doctrine #3): each regression is caught.
-    assert.ok(checkHeavyPacking(script.replace('--max-parallel 3', '--max-parallel 2')).some((p) => /--max-parallel 3/.test(p)));
+    // Positive controls (Doctrine #3): each regression is caught, including oversubscribed concurrency.
+    assert.ok(checkHeavyPacking(script.replace('--max-parallel 2', '--max-parallel 3')).some((p) => /--max-parallel 2/.test(p)));
     assert.ok(checkHeavyPacking(script.replace('--shard 1/2 ', '')).some((p) => /shard 1\/2/.test(p)));
     assert.ok(checkHeavyPacking(script.replace('--shard 2/2 ', '')).some((p) => /shard 2\/2/.test(p)));
-    assert.ok(checkHeavyPacking(script.replace('--concurrency 4 ', '--concurrency 6 ')).some((p) => /--concurrency 4/.test(p)));
+    assert.ok(checkHeavyPacking(script.replace('--concurrency 3 ', '--concurrency 4 ')).some((p) => /--concurrency 3/.test(p)));
     assert.ok(checkHeavyPacking(script.replace('--timeout 60000', '--timeout 30000')).some((p) => /--timeout 60000/.test(p)));
     assert.ok(checkHeavyPacking(script.replace(/--lane 'pg-stores=([^\n']*?)--concurrency 2/, "--lane 'pg-stores=$1--concurrency 4")).some((p) => /pg-stores/.test(p)));
     assert.ok(checkHeavyPacking(script.replace(/--lane 'inert-sweep=[^\n]+'/, '')).some((p) => /8 lanes/.test(p)));

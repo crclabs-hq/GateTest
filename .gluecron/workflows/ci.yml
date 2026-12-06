@@ -281,14 +281,17 @@ jobs:
       # nproc=8, 15 GB.
       # Static fast-fail lanes (tsc, lint, modules-load, secrets,
       # sovereign-oracles) already ran before Chromium above (`--max-parallel 4`).
-      # This step packs an 8-core / 15 GB Merjax runner at `--max-parallel 3`
-      # (GT-1.3): Slot 1 runs `fast-suite-1` (`--shard 1/2 --concurrency 4`) and
-      # Slot 2 runs `fast-suite-2` (`--shard 2/2 --concurrency 4`) across all 8
-      # cores simultaneously (deterministic round-robin partition of
-      # `tests/*.test.js` with zero dropped or duplicated files), while Slot 3
-      # drains the six sibling heavy lanes sequentially in LPT order:
-      # `pg-stores`, `pg-queue`, `app-server-untrusted`, `ci-templates`,
-      # `package-smoke`, `inert-sweep`.
+      # This step packs each 2-seat (`maxSteps: 2`) 8-core / 15 GB Merjax runner
+      # at `--max-parallel 2` (GT-1.3): Slots 1 & 2 run `fast-suite-1`
+      # (`--shard 1/2 --concurrency 3`) and `fast-suite-2` (`--shard 2/2
+      # --concurrency 3`) concurrently (deterministic round-robin partition of
+      # `tests/*.test.js` with zero dropped or duplicated files), keeping peak
+      # concurrency per job strictly `3 + 3 = 6` workers (<= 12 across 2 seats
+      # on 8 cores, preventing the 60 s timeout flakes seen in runs
+      # #4193/#4196/#4197), and never running 2 shards alongside `pg-stores`.
+      # Once the two shards drain, Slots 1 & 2 drain the six sibling heavy
+      # lanes in LPT order: `pg-stores`, `pg-queue`, `app-server-untrusted`,
+      # `ci-templates`, `package-smoke`, `inert-sweep`.
       # fast-suite-1 / fast-suite-2 = "All tests pass" (sharded 1/2 + 2/2),
       # pg-stores / pg-queue / app-server-untrusted / ci-templates /
       # package-smoke / inert-sweep = the six heavy-file lanes (each PG lane
@@ -331,7 +334,7 @@ jobs:
       # `grep -A 14 "^✗ "` below.
       - name: Independent checks as concurrent lanes (tests, heavy files)
         run: |
-          node scripts/ci/run-lanes.js --timeout-ms 1200000 --max-parallel 3 \
+          node scripts/ci/run-lanes.js --timeout-ms 1200000 --max-parallel 2 \
             --lane 'fast-suite-1@900=set -o pipefail
           SUITE_TMP="$(mktemp -d)" || exit 1
           trap "rm -rf \"$SUITE_TMP\"" EXIT
@@ -339,7 +342,7 @@ jobs:
           export GATETEST_REQUIRE_BABEL=1
           export GATETEST_REQUIRE_BROWSER=1
           echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"
-          node scripts/run-tests.js --shard 1/2 --concurrency 4 --timeout 60000 --timings "$SUITE_TMP/test-timings.json" --slowest 15 tests/*.test.js 2>&1 | tee "$SUITE_TMP/test-suite.tap"
+          node scripts/run-tests.js --shard 1/2 --concurrency 3 --timeout 60000 --timings "$SUITE_TMP/test-timings.json" --slowest 15 tests/*.test.js 2>&1 | tee "$SUITE_TMP/test-suite.tap"
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
             echo "=========================================================="
@@ -355,7 +358,7 @@ jobs:
           export GATETEST_REQUIRE_BABEL=1
           export GATETEST_REQUIRE_BROWSER=1
           echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"
-          node scripts/run-tests.js --shard 2/2 --concurrency 4 --timeout 60000 --timings "$SUITE_TMP/test-timings.json" --slowest 15 tests/*.test.js 2>&1 | tee "$SUITE_TMP/test-suite.tap"
+          node scripts/run-tests.js --shard 2/2 --concurrency 3 --timeout 60000 --timings "$SUITE_TMP/test-timings.json" --slowest 15 tests/*.test.js 2>&1 | tee "$SUITE_TMP/test-suite.tap"
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
             echo "=========================================================="
@@ -376,20 +379,19 @@ jobs:
       # and the only step that writes tracked files (the build's prebuild) runs
       # after it. GT-1.4 runs `--suite full --parallel` ONCE through
       # `scripts/lib/first-party-cli.js` (with an isolated temp GATETEST_REPORT_DIR
-      # outside the checkout) and derives the `quick` self-scan verdict via
+      # outside the checkout, bounded by run-lanes.js 20-min timeout + 30 s
+      # heartbeat) and derives the `quick` self-scan verdict via
       # `src/core/unified-suite-derivation.js` at the standalone `quick`
-      # confidence threshold (0.70), enforcing both gates without executing the
-      # 42 quick modules twice.
+      # confidence threshold (0.70, including deferred `security:secret:*` checks),
+      # enforcing both gates without executing the 42 quick modules twice.
       # cveFeed (module 125, OSV.dev live advisories) is skipped on THIS step only: its answer changes with the
       # day an advisory is published, so a merge gate that ran it would go red on main with no commit to blame.
       # It runs for customers, and nightly on this repo (dogfood-nightly.yml). Our own lockfiles hold 28 high
       # advisories today: Known Issue in docs/ROADMAP.md.
       - name: Self-scan and full scan (unified single full scan + derived quick verdict)
         run: >-
-          GATETEST_NO_TELEMETRY=1
-          node scripts/ci/unified-self-scan.js
-          --suite full --confidence-threshold 0.95 --parallel
-          --skip-module mutation --skip-module e2e --skip-module unitTests --skip-module dataIntegrity --skip-module cveFeed
+          node scripts/ci/run-lanes.js --timeout-ms 1200000
+          --lane 'unified-self-scan=export GATETEST_NO_TELEMETRY=1 && node scripts/ci/unified-self-scan.js --confidence-threshold 0.95 --parallel --skip-module mutation --skip-module e2e --skip-module unitTests --skip-module dataIntegrity --skip-module cveFeed'
 
       # Last, because it is the heaviest step and the likeliest to hit the
       # runner's memory ceiling; everything cheaper has already reported.

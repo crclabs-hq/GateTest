@@ -22,10 +22,19 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const FIRST_PARTY_CLI = path.join(ROOT, 'scripts', 'lib', 'first-party-cli.js');
 const CHECK_ERROR_SUMMARY_RE = /^\d+\s+error\(s\):/i;
 
-// `src/core/secret-history.js` skips `secrets:history` under `--suite quick`.
 function isFullOnlyCheckInQuickModule(moduleName, check) {
   if (moduleName !== 'secrets' || !check || typeof check.name !== 'string') return false;
   return check.name === 'secrets:history' || check.name.startsWith('secrets:history:');
+}
+
+// `src/modules/secrets.js` defers `(file, line)` matches to `security:secret:*` under `--suite full`.
+function deferredSecuritySecretChecks(results) {
+  const out = [];
+  for (const r of Array.isArray(results) ? results : []) {
+    if (!r || r.module !== 'security' || !Array.isArray(r.checks)) continue;
+    for (const c of r.checks) if (c && typeof c.name === 'string' && c.name.startsWith('security:secret:')) out.push(c);
+  }
+  return out;
 }
 
 function collectCrashedModules(report) {
@@ -33,8 +42,12 @@ function collectCrashedModules(report) {
   for (const f of Array.isArray(report && report.failures) ? report.failures : []) {
     if (f && f.crashed === true && typeof f.module === 'string') crashed.add(f.module);
   }
-  const nc = report && report.summary && Array.isArray(report.summary.notCheckedModules) ? report.summary.notCheckedModules : [];
-  for (const m of nc) if (m && typeof m.module === 'string') crashed.add(m.module);
+  const summary = (report && report.summary) || {};
+  for (const list of [summary.notChecked, summary.skippedNotChecked]) {
+    for (const m of Array.isArray(list) ? list : []) {
+      if (m && typeof m.module === 'string' && (m.crashed === true || m.loadFailed === true || m.kind === 'crashed')) crashed.add(m.module);
+    }
+  }
   return crashed;
 }
 
@@ -45,11 +58,10 @@ function projectModuleResultAtThreshold(entry, opts = {}) {
   const modelVerdictsBlock = opts.modelVerdictsBlock === true;
   const crashedModules = opts.crashedModules instanceof Set ? opts.crashedModules : new Set();
   const targetSuite = opts.targetSuite || 'quick';
-
+  const extraChecks = Array.isArray(opts.extraChecks) ? opts.extraChecks : [];
   const rawChecks = Array.isArray(entry.checks) ? entry.checks : [];
-  const checks = targetSuite === 'quick'
-    ? rawChecks.filter((c) => !isFullOnlyCheckInQuickModule(entry.module, c))
-    : rawChecks;
+  const filtered = targetSuite === 'quick' ? rawChecks.filter((c) => !isFullOnlyCheckInQuickModule(entry.module, c)) : rawChecks;
+  const checks = extraChecks.length > 0 ? [...filtered, ...extraChecks] : filtered;
   const blockingChecks = checks.filter((c) => isBlockingCheck(c, threshold, modelVerdictsBlock));
   const warningCount = checks.filter((c) => c && !c.passed && !c.suppressed && c.severity === 'warning').length;
   const crashed = entry.crashed === true || (typeof entry.module === 'string' && crashedModules.has(entry.module));
@@ -57,16 +69,9 @@ function projectModuleResultAtThreshold(entry, opts = {}) {
   const isBlocked = crashed || blockingChecks.length > 0 || nonCheckFailure;
 
   const projected = { ...entry, checks, crashed, errors: blockingChecks.length, warnings: warningCount, blockingChecks };
-  if (isBlocked) {
-    projected.status = 'failed';
-    projected.passed = false;
-  } else if (entry.status === 'skipped') {
-    projected.status = 'skipped';
-    delete projected.passed;
-  } else {
-    projected.status = 'passed';
-    projected.passed = true;
-  }
+  if (isBlocked) { projected.status = 'failed'; projected.passed = false; }
+  else if (entry.status === 'skipped') { projected.status = 'skipped'; delete projected.passed; }
+  else { projected.status = 'passed'; projected.passed = true; }
   return projected;
 }
 
@@ -76,43 +81,32 @@ function evaluateUnifiedReport(report, opts = {}) {
   const targetSuite = opts.targetSuite || 'quick';
   const quickThreshold = typeof opts.quickThreshold === 'number' ? opts.quickThreshold : BLOCK_THRESHOLD;
   const suites = opts.suites || DEFAULT_CONFIG.suites;
-  const fullGateStatus = (report && report.gatetest && report.gatetest.gateStatus)
-    || (fullExitCode === 0 ? VERDICT.PASSED : VERDICT.BLOCKED);
+  const fullGateStatus = (report && report.gatetest && report.gatetest.gateStatus) || (fullExitCode === 0 ? VERDICT.PASSED : VERDICT.BLOCKED);
 
   if (targetSuite === 'quick') {
     const subset = verifyQuickIsSubsetOfFull(suites);
     if (!subset.isSubset) {
       return {
-        exitCode: fullExitCode !== 0 ? fullExitCode : 3,
-        fullExitCode,
-        fullGateStatus,
-        quickThreshold,
-        quickVerdict: {
-          status: VERDICT.NOT_CHECKED, targetSuite, includedModules: [], missingModules: subset.missingFromFull || [],
-          notCheckedModules: [], blockingModules: [], blockingCount: 0, warningCount: 0, derivedFrom: 'full',
-        },
-        blockingFindings: [],
+        exitCode: fullExitCode !== 0 ? fullExitCode : 3, fullExitCode, fullGateStatus, quickThreshold, blockingFindings: [],
+        quickVerdict: { status: VERDICT.NOT_CHECKED, targetSuite, includedModules: [], missingModules: subset.missingFromFull || [], notCheckedModules: [], blockingModules: [], blockingCount: 0, warningCount: 0, derivedFrom: 'full' },
         error: subset.error || `suites.quick is not a subset of suites.full (missing: ${(subset.missingFromFull || []).join(', ')})`,
       };
     }
   }
-
   if (!report || typeof report !== 'object' || !Array.isArray(report.results)) {
     return {
-      exitCode: fullExitCode !== 0 ? fullExitCode : 3,
-      fullExitCode,
-      fullGateStatus,
-      quickThreshold,
+      exitCode: fullExitCode !== 0 ? fullExitCode : 3, fullExitCode, fullGateStatus, quickThreshold, blockingFindings: [],
       quickVerdict: deriveSuiteVerdictFromFull(null, { targetSuite, suites }),
-      blockingFindings: [],
       error: 'full scan report is missing or has no results array',
     };
   }
 
   const modelVerdictsBlock = Boolean(report.summary && report.summary.modelVerdictsBlock === true);
   const crashedModules = collectCrashedModules(report);
+  const deferredSecrets = targetSuite === 'quick' ? deferredSecuritySecretChecks(report.results) : [];
   const projected = report.results.map((entry) => projectModuleResultAtThreshold(entry, {
     threshold: quickThreshold, modelVerdictsBlock, crashedModules, targetSuite,
+    extraChecks: entry && entry.module === 'secrets' ? deferredSecrets : [],
   }));
   const quickVerdict = deriveSuiteVerdictFromFull({ results: projected }, { targetSuite, suites });
   const targetSet = new Set(Array.isArray(suites[targetSuite]) ? suites[targetSuite] : []);
@@ -126,10 +120,7 @@ function evaluateUnifiedReport(report, opts = {}) {
       });
     }
   }
-
-  const exitCode = fullExitCode !== 0 ? fullExitCode
-    : quickVerdict.status === VERDICT.BLOCKED ? 1
-    : quickVerdict.status !== VERDICT.PASSED ? 3 : 0;
+  const exitCode = fullExitCode !== 0 ? fullExitCode : quickVerdict.status === VERDICT.BLOCKED ? 1 : quickVerdict.status !== VERDICT.PASSED ? 3 : 0;
   return { exitCode, fullExitCode, fullGateStatus, quickThreshold, quickVerdict, blockingFindings, error: null };
 }
 
@@ -154,15 +145,22 @@ function formatSummary(ev) {
   return `${lines.join('\n')}\n`;
 }
 
-function runUnifiedSelfScan(cliArgs, opts = {}) {
+function validateExtraArgs(cliArgs) {
   const args = Array.isArray(cliArgs) ? cliArgs : [];
-  if (!args.includes('--suite')) throw new Error('unified-self-scan requires explicit --suite full arguments');
+  for (const a of args) {
+    if (a === '--suite' || String(a).startsWith('--suite=')) throw new Error(`unified-self-scan always runs --suite full; do not pass ${a}`);
+  }
+  return args;
+}
+
+function runUnifiedSelfScan(cliArgs, opts = {}) {
+  const extraArgs = validateExtraArgs(cliArgs);
   const ownedDir = !opts.reportDir;
   const reportDir = opts.reportDir || fs.mkdtempSync(path.join(os.tmpdir(), 'gt-unified-scan-'));
   const out = typeof opts.out === 'function' ? opts.out : (s) => process.stdout.write(s);
   const errOut = typeof opts.err === 'function' ? opts.err : (s) => process.stderr.write(s);
   try {
-    const r = spawnSync(process.execPath, [FIRST_PARTY_CLI, ...args], {
+    const r = spawnSync(process.execPath, [FIRST_PARTY_CLI, '--suite', 'full', ...extraArgs], {
       cwd: opts.cwd || ROOT,
       env: { ...process.env, GATETEST_NO_TELEMETRY: '1', GATETEST_REPORT_DIR: reportDir },
       stdio: opts.stdio || 'inherit',
@@ -178,9 +176,7 @@ function runUnifiedSelfScan(cliArgs, opts = {}) {
     out(formatSummary(ev));
     return ev;
   } finally {
-    if (ownedDir) {
-      try { fs.rmSync(reportDir, { recursive: true, force: true }); } catch { /* error-ok — best-effort temp cleanup */ }
-    }
+    if (ownedDir) { try { fs.rmSync(reportDir, { recursive: true, force: true }); } catch { /* error-ok — best-effort temp cleanup */ } }
   }
 }
 
@@ -189,4 +185,4 @@ if (require.main === module) {
   catch (err) { process.stderr.write(`unified-self-scan: ${err.message}\n`); process.exit(2); }
 }
 
-module.exports = { projectModuleResultAtThreshold, evaluateUnifiedReport, formatSummary, runUnifiedSelfScan };
+module.exports = { collectCrashedModules, deferredSecuritySecretChecks, projectModuleResultAtThreshold, evaluateUnifiedReport, formatSummary, validateExtraArgs, runUnifiedSelfScan };
