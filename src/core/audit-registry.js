@@ -87,6 +87,7 @@ const EXCLUDED = Object.freeze({
   'gatetest-compliance-matrix': 'consumes an evidence directory, not source',
   'gatetest-console': 'local web console, not a one-shot audit',
   'gatetest-cra-notify': 'notification workflow, not an audit',
+  'gatetest-crosswalk': 'consumes an evidence directory of reports (--in-dir) or verifies DSSE envelopes, not source',
   'gatetest-dataroom': 'dataroom packager, not an audit',
   'gatetest-doctor': 'environment check, not an audit',
   'gatetest-dora-audit': 'quarantined: synthetic/bespoke-filename-only EU DORA ICT-risk evidence scanner (returns NOT_CHECKED with zero findings on real repos)',
