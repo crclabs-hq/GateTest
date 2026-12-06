@@ -74,7 +74,6 @@ async function probeAnthropic(apiKey, timeoutMs = 8000, opts = {}) {
   }
   const started = Date.now();
   const res = await callModel({
-    provider: 'anthropic',
     model: 'claude-sonnet-5',
     apiKey,
     keySource: 'cli',
