@@ -7,6 +7,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { scanHtmlLinear, stripHtmlCommentsLinear } = require('../src/core/linear-html-scanner');
+const { assertGrowsLinearly } = require('./helpers/growth-guard');
 
 function measureMs(fn, reps = 1) {
   const start = process.hrtime.bigint();
@@ -123,7 +124,7 @@ describe('[GT-F.276] linear-html-scanner (KI 214)', () => {
     assert.ok(rClosed.elapsedMs < 150, `stripHtmlCommentsLinear 25k closed comments took ${rClosed.elapsedMs.toFixed(2)}ms`);
   });
 
-  it('LINEAR SCALING CONTROL: N=20k -> N=100k stays strictly below quadratic ratio for all adversarial shapes', () => {
+  it('LINEAR SCALING CONTROL: CPU-time growth across 8x input stays linear for all adversarial shapes', async () => {
     const shapes = [
       { name: 'repeated-<', make: (n) => '<'.repeat(n), fn: scanHtmlLinear },
       { name: 'unterminated-comment', make: (n) => '<!-- ' + 'a'.repeat(n), fn: scanHtmlLinear },
@@ -132,19 +133,38 @@ describe('[GT-F.276] linear-html-scanner (KI 214)', () => {
     ];
 
     for (const { name, make, fn } of shapes) {
-      const small = make(20000);
-      const large = make(100000);
-      fn(small);
-      fn(large);
-      const tSmall = measureMs(() => fn(small), 5).perRunMs;
-      const tLarge = measureMs(() => fn(large), 5).perRunMs;
-      // Linear 5x input growth should stay well below 25x quadratic growth.
-      const ratio = tLarge / Math.max(tSmall, 0.15);
-      assert.ok(
-        ratio < 14 && tLarge < 150,
-        `${name}: non-linear scaling (20k=${tSmall.toFixed(3)}ms, 100k=${tLarge.toFixed(3)}ms, ratio=${ratio.toFixed(2)}x)`
-      );
+      // maxEscalation: 8 keeps the largest climbed input (1.28 MB) safely inside scanHtmlLinear's 5 MB DEFAULT_MAX_BYTES.
+      await assertGrowsLinearly(assert, name, (n) => {
+        const input = make(n);
+        return () => {
+          const res = fn(input);
+          if (typeof res === 'string') {
+            assert.equal(res.length, input.length);
+          } else {
+            assert.equal(res.status, 'PASSED');
+          }
+        };
+      }, { sizes: [20000, 160000], maxEscalation: 8 });
     }
+  });
+
+  it('QUADRATIC CONTROL: assertGrowsLinearly rejects a naive O(n^2) angle-bracket scanner', async () => {
+    // Mimics pre-KI-214 quadratic scanning: each `<` scans forward to EOF looking for `>`.
+    function naiveQuadraticScan(src) {
+      let misses = 0;
+      for (let i = 0; i < src.length; i += 1) {
+        if (src.charCodeAt(i) === 60 && src.indexOf('>', i + 1) === -1) misses += 1;
+      }
+      return misses;
+    }
+
+    await assert.rejects(
+      assertGrowsLinearly(assert, 'naive-quadratic-<', (n) => {
+        const input = '<'.repeat(n);
+        return () => naiveQuadraticScan(input);
+      }, { sizes: [500, 4000], maxEscalation: 4 }),
+      /super-linear growth/,
+    );
   });
 
   it('COMMENT BLANKER CONTROL PAIR: preserves exact line numbers and blanks unterminated comments', () => {
