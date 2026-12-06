@@ -15,6 +15,7 @@ or installs into a temp dir. None needs a secret.
 | `fire-test-webhook.js` | Does the webhook path accept a signed event? | run by hand |
 | `vapron-link-check.js`, `run-vapron-repair.js` | Platform link / repair checks (pre-rename filenames) | run by hand |
 | `close-retired-code-scanning-categories.sh` | KI #105 — delete stale Code Scanning categories | run by hand with `gh` |
+| `skills-eval-check.js` | Do `.claude/skills/README.md` check states honestly match `evals/RESULTS.json` (GT-F.159)? `0` passed, `1` blocked (untruthful claim, failed verdict, or `--strict` with unverified skills), `2` not checked. | run locally / CI |
 
 ## Post-publish smoke — `smoke-published.js`
 

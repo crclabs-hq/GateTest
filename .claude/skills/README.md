@@ -2,7 +2,7 @@
 
 Design: `docs/plans/ADR-014-claude-skills.md`. A skill is a procedure that links to the rule; the rule keeps its one home. The rules for the skills themselves are in ADR section 4 and are enforced by `tests/claude-skills.test.js`.
 
-Check state is **not checked** for every skill until its evals have a recorded run (GT-F.159). `not built` means the directory does not exist yet.
+Check state is **not checked** for every skill until its evals have a recorded run in `evals/RESULTS.json` (GT-F.159). Verify README check-state truthfulness with `node scripts/ops/skills-eval-check.js` (add `--strict` to fail closed while any skill remains `not checked`). `not built` means the directory does not exist yet.
 
 | # | Skill | Fires on | Stage | Check state |
 |---|---|---|---|---|
