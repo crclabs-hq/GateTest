@@ -94,7 +94,7 @@ function cachePoisoning(lines, triggers) {
 
 const ARTIFACT_DL_RE = /\bgh\s+run\s+download\b|\bgh\s+api\b[^\n]*\/artifacts|uses\s*:\s*['"]?dawidd6\/action-download-artifact@/i;
 const SINK_RE = /(?:>>?|\btee\s+-a)\s*["']?\$\{?(?:GITHUB_ENV|GITHUB_OUTPUT|GITHUB_PATH)\b/;
-const READ_RE = /\b(?:cat|jq|head|tail)\b|<\s*[^\s<(]|\$\(\s*</;
+const READ_RE = /\b(?:cat|jq|head|tail)\b|(?<!<)<(?!<)\s*[^\s<(]|\$\(\s*</;
 const VALIDATOR_RE = /=~|\bgrep\b[^\n]*['"]\^[^\n]*\$['"]/;
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -124,7 +124,25 @@ function downloadOf(lines, step) {
 
 function runLinesOf(lines, step, after) {
   const out = [];
-  for (let i = Math.max(step.start, after); i < step.end; i += 1) if (isLive(lines[i])) out.push({ text: lines[i], idx: i });
+  let inRun = false;
+  let runIndent = -1;
+  for (let i = step.start; i < step.end; i += 1) {
+    const raw = lines[i];
+    if (!isLive(raw)) continue;
+    const ind = indentOf(raw);
+    const runKey = /^\s*(?:-\s*)?run\s*:\s*(.*)$/.exec(raw);
+    if (runKey) {
+      const val = runKey[1].trim();
+      runIndent = ind + (/^\s*-\s*/.test(raw) ? raw.match(/^\s*-\s*/)[0].length - ind : 0);
+      inRun = /^[|>]/.test(val);
+      if (!inRun && val && i >= after) out.push({ text: val, idx: i });
+      continue;
+    }
+    if (inRun) {
+      if (ind <= runIndent) { inRun = false; continue; }
+      if (i >= after) out.push({ text: raw, idx: i });
+    }
+  }
   return out;
 }
 
