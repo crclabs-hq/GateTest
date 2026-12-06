@@ -530,8 +530,8 @@ function loadLedger(filePath, opts = {}) {
       byRule: new Map(ledger.rules.map((r) => [r.ruleId, r])), memo: new Map(),
     };
   } catch (err) {
-    const code = err && typeof err.code === 'string' ? err.code : ((err && err.safeReason) || 'unreadable');
-    value = { status: 'not-checked', reason: `rule-standing ledger unavailable (${code})` };
+    const detail = err && typeof err.code === 'string' ? err.code : ((err && err.safeReason) || 'unreadable');
+    value = { status: 'not-checked', reason: `rule-standing ledger unavailable (${detail})` };
   }
   _cache = { filePath: target, value };
   return value;
