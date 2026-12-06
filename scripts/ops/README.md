@@ -8,6 +8,8 @@ or installs into a temp dir. None needs a secret.
 | Script | Asks | Workflow |
 |---|---|---|
 | `readiness-probe.js` | Is gatetest.io serving the product right now? | `estate-probe.yml` (every 3 hours, Readiness steps) |
+| `break-glass-deploy-verify.js` | Offline break-glass bundle verifier, LKG selector, and atomic switch planner (`src/core/break-glass-deploy-verify.js`; exit `0` PASSED, `1` BLOCKED, `2` NOT CHECKED). | run by hand or via `break-glass-deploy.sh` |
+| `break-glass-deploy.sh` | Pre-flight gated break-glass deploy wrapper (`--verify-only` or `--run-pull-deploy --mirror-origin <url>`, see `docs/deploy/BREAK-GLASS-DEPLOY.md`). | run by hand during git-host outage |
 | `deploy-lag.js` | Is production on Merjax main? `ok` (0), `behind` (1: main green 30+ min, live differs), `not_checked` (3). Cheap (two GETs and a run list), so the session Stop hook and the sweep (step 10) call it; the same verdict is `deploy` in `/api/platform-status`. | the sweep, the Stop hook |
 | `platform-feedback-inbox.js` | Are any sibling platforms reporting GateTest bugs or false positives (`platform-feedback` label on `ccantynz/gatetest`)? `ok` (0), `open_feedback` (1), `not_checked` (3). Ignores unlabelled automated scanner noise. | session start (`CLAUDE.md`) |
 | `smoke-published.js` | Does every PUBLISHED artifact install and run for a stranger? | `post-publish-smoke.yml` (every 6 h + after each publish) |
