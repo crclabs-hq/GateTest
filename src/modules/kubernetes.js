@@ -36,6 +36,7 @@
 
 const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
+const { stripYamlComment } = require('../core/k8s-yaml-parse');
 const BaseModule = require('./base-module');
 
 // Excludes beyond BaseModule._collectFiles' defaults (KI #104).
@@ -47,22 +48,6 @@ const SKIPPED_DIRS = ['.github/workflows'];
 const DANGEROUS_CAPS = new Set(['SYS_ADMIN', 'NET_ADMIN', 'NET_RAW', 'ALL', 'SYS_PTRACE']);
 
 const BLOCK_SCALAR_RE = /(?::|^\s*-)\s+[|>][-+0-9]*\s*(?:#.*)?$/;
-
-function stripYamlComment(line) {
-  let quote = null;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (quote) {
-      if (ch === '\\' && quote === '"') { i += 1; continue; }
-      if (ch === quote) quote = null;
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
-      return line.slice(0, i);
-    }
-  }
-  return line;
-}
 
 /**
  * Indices of lines that are the body of a YAML block scalar (`key: |`, `- >-`):
