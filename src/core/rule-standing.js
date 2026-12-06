@@ -509,9 +509,10 @@ function actionableSummary(ledger) {
 let _cache = null;
 let _ledgerOverride = null;
 
-/** Load the ledger once per process (falling back to lib/rule-standing.json in published tarballs without website/). Never throws. */
-function loadLedger(filePath) {
-  const envLedger = filePath === undefined && !_ledgerOverride ? process.env.GATETEST_STANDING_LEDGER : null;
+/** Load the ledger once per process (falling back to lib/rule-standing.json in published tarballs). Never throws. */
+function loadLedger(filePath, opts = {}) {
+  const hosted = Boolean(opts && opts.hosted === true);
+  const envLedger = !hosted && filePath === undefined && !_ledgerOverride ? process.env.GATETEST_STANDING_LEDGER : null;
   const target = filePath !== undefined ? filePath : (_ledgerOverride || envLedger || DEFAULT_LEDGER_PATH);
   if (_cache && _cache.filePath === target) return _cache.value;
   let value;
@@ -521,14 +522,16 @@ function loadLedger(filePath) {
       if (filePath === undefined && !_ledgerOverride && !envLedger && e && e.code === 'ENOENT') raw = fs.readFileSync(SHIPPED_LEDGER_PATH, 'utf8');
       else throw e;
     }
-    const ledger = JSON.parse(raw);
-    if (!ledger || !Array.isArray(ledger.rules)) throw new Error('no rules array');
+    let ledger;
+    try { ledger = JSON.parse(raw); } catch { throw Object.assign(new Error('invalid JSON'), { safeReason: 'invalid JSON' }); }
+    if (!ledger || !Array.isArray(ledger.rules)) throw Object.assign(new Error('invalid schema'), { safeReason: 'invalid schema' });
     value = {
       status: 'ok', ledger, sha256: crypto.createHash('sha256').update(raw).digest('hex'),
       byRule: new Map(ledger.rules.map((r) => [r.ruleId, r])), memo: new Map(),
     };
   } catch (err) {
-    value = { status: 'not-checked', reason: `rule-standing ledger unavailable (${err.code || err.message})` };
+    const code = err && typeof err.code === 'string' ? err.code : ((err && err.safeReason) || 'unreadable');
+    value = { status: 'not-checked', reason: `rule-standing ledger unavailable (${code})` };
   }
   _cache = { filePath: target, value };
   return value;
@@ -550,7 +553,7 @@ function _useLedger(file) { _ledgerOverride = file; _cache = null; }
 function standingFor(ruleId, module, opts = {}) {
   const loaded = opts.ledger
     ? { status: 'ok', byRule: new Map(opts.ledger.rules.map((r) => [r.ruleId, r])), memo: new Map() }
-    : loadLedger(opts.ledgerPath);
+    : loadLedger(opts.ledgerPath, { hosted: opts.hosted === true });
   if (loaded.status !== 'ok' || !ruleId) return null;
   const key = `${module || ''}\u0000${ruleId}\u0000${opts.cls || ''}`;
   let stamp = loaded.memo.get(key);
@@ -576,7 +579,7 @@ function standingFor(ruleId, module, opts = {}) {
  */
 function provenanceLine(opts = {}) {
   const enforcement = opts.enforce ? 'enforced' : 'shadow';
-  const loaded = loadLedger(opts.ledgerPath);
+  const loaded = loadLedger(opts.ledgerPath, { hosted: opts.hosted === true });
   if (loaded.status !== 'ok') return { status: 'not checked', reason: loaded.reason, enforcement };
   const l = loaded.ledger;
   return {

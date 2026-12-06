@@ -45,6 +45,7 @@ function buildStandingSummary(results, opts = {}) {
   return {
     enforced,
     enforcedReason: enforced ? 'enforced' : 'not-enforced-plain-cli',
+    ...(opts.hosted === true ? { hosted: true } : {}),
     ...(opts.ledgerStatus ? { ledgerStatus: opts.ledgerStatus } : {}),
     ...(opts.ledgerReason ? { ledgerReason: opts.ledgerReason } : {}),
     notBlockingWarning: byEffect((c) => c.standingEffect.effect === 'warn'),
@@ -94,12 +95,12 @@ function formatStandingLines(standing) {
   if (count > 0) {
     return [{
       tone: 'yellow',
-      text: `Rule standing: NOT enforced (plain CLI) — ${count} blocking finding(s) from unproven rules; pass --enforce-standing to gate by measured precision`,
+      text: `Rule standing: NOT enforced (opted out) — ${count} blocking finding(s) from unproven rules; drop --no-enforce-standing and unset GATETEST_ENFORCE_STANDING=0 to gate by measured precision`,
     }];
   }
   return [{
     tone: 'dim',
-    text: 'Rule standing: NOT enforced (plain CLI; pass --enforce-standing to gate by measured precision)',
+    text: 'Rule standing: NOT enforced (opted out; drop --no-enforce-standing and unset GATETEST_ENFORCE_STANDING=0 to gate by measured precision)',
   }];
 }
 

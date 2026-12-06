@@ -161,7 +161,7 @@ describe('KI 242: plain CLI enforces Doctrine 16 rule standing by default (ADR-0
     assert.ok(report.summary.standing.notChecked >= 1);
   });
 
-  it('fail-closed control: missing or corrupt rule-standing.json exits NOT_CHECKED (3) and never silently passes', () => {
+  it('fail-closed control: missing or corrupt rule-standing.json exits NOT_CHECKED (3), never prints --budget, and never leaks file bytes', () => {
     const cleanDir = writeFiles({ 'src/clean.py': 'def add(a, b):\n    return a + b\n' });
     const rep = makeTempDir('gt-ki242-bad-ledger-');
 
@@ -177,13 +177,45 @@ describe('KI 242: plain CLI enforces Doctrine 16 rule standing by default (ADR-0
     assert.equal(mDoc.summary.standing.ledgerStatus, 'not-checked');
     assert.equal(mDoc.provenance.ruleStanding.status, 'not checked');
 
+    const sentinel = 'TOP_SECRET_LEAK_MARKER_999';
     const corruptFile = path.join(makeTempDir('gt-ki242-corrupt-'), 'corrupt.json');
-    fs.writeFileSync(corruptFile, '{not valid json!!!');
+    fs.writeFileSync(corruptFile, `${sentinel} not valid json!!!`);
     const corruptRes = runCli(
       ['--project', cleanDir, '--report-dir', rep, '--module', 'python'],
       { GATETEST_STANDING_LEDGER: corruptFile },
     );
     assert.equal(corruptRes.status, 3, `corrupt ledger must exit 3 (NOT_CHECKED), got ${corruptRes.status}:\n${corruptRes.stdout}`);
     assert.match(corruptRes.stdout, /NOT CHECKED/);
+    assert.match(corruptRes.stdout, /invalid JSON/);
+    assert.match(corruptRes.stdout, /restore rule-standing\.json/);
+    assert.doesNotMatch(corruptRes.stdout, /--budget/, 'missing/corrupt ledger must never blame --budget');
+    assert.ok(!corruptRes.stdout.includes(sentinel) && !corruptRes.stderr.includes(sentinel), 'corrupt ledger must never leak leading file bytes');
+
+    const strictRes = runCli(
+      ['--project', cleanDir, '--report-dir', rep, '--module', 'python', '--strict'],
+      { GATETEST_STANDING_LEDGER: corruptFile },
+    );
+    assert.equal(strictRes.status, 2, '--strict turns NOT_CHECKED into usage error (exit 2)');
+    assert.match(strictRes.stderr, /rule-standing ledger unavailable \(invalid JSON\)/);
+    assert.doesNotMatch(strictRes.stderr, /--budget/);
+  });
+
+  it('security control: hosted mode ignores GATETEST_STANDING_LEDGER while local mode honours it', () => {
+    const standing = require('../src/core/rule-standing');
+    const prev = process.env.GATETEST_STANDING_LEDGER;
+    const missing = path.join(makeTempDir('gt-ki242-hosted-env-'), 'nonexistent.json');
+    process.env.GATETEST_STANDING_LEDGER = missing;
+    try {
+      standing._resetCache();
+      const hostedLoaded = standing.loadLedger(undefined, { hosted: true });
+      assert.equal(hostedLoaded.status, 'ok', 'hosted mode must ignore GATETEST_STANDING_LEDGER and load committed ledger');
+      const localLoaded = standing.loadLedger(undefined, { hosted: false });
+      assert.equal(localLoaded.status, 'not-checked', 'local mode honours GATETEST_STANDING_LEDGER');
+      assert.equal(localLoaded.reason, 'rule-standing ledger unavailable (ENOENT)');
+    } finally {
+      if (prev === undefined) delete process.env.GATETEST_STANDING_LEDGER;
+      else process.env.GATETEST_STANDING_LEDGER = prev;
+      standing._resetCache();
+    }
   });
 });

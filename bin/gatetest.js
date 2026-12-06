@@ -1394,19 +1394,17 @@ async function main() {
     maybeNoticeGitignore(projectRoot);
   }
 
-  // Move 4 — a budget cut is never a pass (src/core/gate-status.js):
-  // PARTIAL exits 0, NOT_CHECKED (nothing ran) exits 3, and under --strict
-  // either is a USAGE failure (exit 2, same family as a bad --project path).
-  // One exit-code definition: src/core/json-output.js `scanExitCode`.
+  // Move 4: PARTIAL exits 0, NOT_CHECKED exits 3, --strict makes either a usage failure (exit 2).
   const exitCode = interrupts.exitCode() !== null ? interrupts.exitCode() : scanExitCode(summary, { strict: args.strict === true });
   if (exitCode === USAGE_EXIT_CODE) {
-    // Say the actual cause: a budget cut, or a licensed module the caller asked for that could not run.
     const unlicensed = Array.isArray(summary.licenseNotChecked) ? summary.licenseNotChecked : [];
     const cause = summary.budgetDeferredCount > 0
       ? `--budget ${budgetS}s was exhausted after ${summary.budgetDeferredCount} module(s) were deferred`
-      : (unlicensed.length > 0
-        ? `${unlicensed.map((l) => l.module).join(', ')} was asked for but could not run (${unlicensed.map((l) => l.reason).join('; ')})`
-        : `the run finished ${summary.gateStatus}, not checked in full`);
+      : (summary.standingLedgerNotChecked
+        ? summary.standingLedgerNotChecked
+        : (unlicensed.length > 0
+          ? `${unlicensed.map((l) => l.module).join(', ')} was asked for but could not run (${unlicensed.map((l) => l.reason).join('; ')})`
+          : `the run finished ${summary.gateStatus}, not checked in full`));
     console.error(
       `[GateTest] Usage error: ${cause}, and --strict treats an incomplete run as a usage failure ` +
       `(exit ${USAGE_EXIT_CODE}).`

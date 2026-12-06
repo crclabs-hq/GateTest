@@ -255,13 +255,12 @@ class TestResult {
     // keep today's behaviour for deterministic findings and get the safer
     // (non-blocking) behaviour for model ones.
     this._modelVerdictsBlock = options.modelVerdictsBlock === true;
-    // ADR-021 Stage 1: rule standing gates blocking (src/core/rule-standing.js
-    // `standingDecision`, the one decision). Off when absent, so a TestResult
-    // built directly keeps today's behaviour.
+    // ADR-021: rule standing gates blocking (src/core/rule-standing.js).
     this._sovereign = options.sovereign === true;
     this._sovereignCalibration = options.sovereignCalibration;
     this._sovereignInvariants = options.sovereignInvariants;
     this._enforceStanding = options.enforceStanding === true || this._sovereign;
+    this._hosted = options.hosted === true;
     this._standingNow = options.now;
   }
 
@@ -401,7 +400,7 @@ class TestResult {
       // protected family's floor follow what the finding IS, whichever module emitted it.
       const ruleId = _ruleIdentity({ name, file: details.file || details.filePath });
       const cls = require('./finding-registry').classify(`${typeof details.classMessage === 'string' ? details.classMessage : (details.message || '')} ${name || ''}`);
-      const stamp = _ruleStanding.standingFor(ruleId, this.module, { cls });
+      const stamp = _ruleStanding.standingFor(ruleId, this.module, { cls, hosted: this._hosted });
       if (stamp) check.standing = stamp;
       if (this._sovereign && _sovereignBridge) {
         _sovereignBridge.applyUnifiedSovereignStanding(check, {
@@ -796,11 +795,12 @@ class GateTestRunner extends EventEmitter {
       || process.env.GATETEST_MODEL_VERDICTS_BLOCK === '1';
     // ADR-021 Stage 2 (KI 242): explicit > config > hosted/CLI default on; env 1/0 beats all; --sovereign always strict.
     this._sovereign = options.sovereign === true;
+    this._hosted = require('./hosted-mode').isHosted(this.options);
     this._enforceStanding = this._sovereign ? true : (_ruleStanding ? _ruleStanding.enforcementOn({
       explicit: typeof options.enforceStanding === 'boolean' ? options.enforceStanding
         : (config && typeof config.get === 'function' && typeof config.get('gate.enforceStanding') === 'boolean'
           ? config.get('gate.enforceStanding') : undefined),
-      hosted: require('./hosted-mode').isHosted(this.options),
+      hosted: this._hosted,
       cli: options.cli === true,
     }) : false);
     // Shared source cache and single-pass AST parse index across all modules
@@ -909,9 +909,10 @@ class GateTestRunner extends EventEmitter {
 
   /** Rule standing summary for console, JSON provenance, and PR comments (ADR-021). */
   _standingSummary() {
-    const loaded = _ruleStanding && this._enforceStanding ? _ruleStanding.loadLedger() : null;
+    const loaded = _ruleStanding && this._enforceStanding ? _ruleStanding.loadLedger(undefined, { hosted: this._hosted }) : null;
     return buildStandingSummary(this.results, {
       enforced: this._enforceStanding === true,
+      hosted: this._hosted,
       blockThreshold: this._blockThreshold,
       modelVerdictsBlock: this._modelVerdictsBlock,
       ...(loaded && loaded.status !== 'ok' ? { ledgerStatus: loaded.status, ledgerReason: loaded.reason } : {}),
@@ -1285,6 +1286,7 @@ class GateTestRunner extends EventEmitter {
       confidencePenalties: this._confidencePenalties,
       modelVerdictsBlock: this._modelVerdictsBlock,
       enforceStanding: this._enforceStanding,
+      hosted: this._hosted,
       sovereign: this._sovereign,
       now: this.options.now,
       severityOverride: this.config && typeof this.config.getModuleConfig === 'function'
@@ -2024,7 +2026,7 @@ class GateTestRunner extends EventEmitter {
       .filter((r) => r.licenseNotChecked && required.includes(r.module))
       .map((r) => ({ module: r.module, reason: r.licenseNotChecked }));
     if (licenseNotChecked.length > 0 && gateStatus !== 'BLOCKED') gateStatus = 'NOT_CHECKED';
-    const standingLedgerLoaded = this._enforceStanding && _ruleStanding ? _ruleStanding.loadLedger() : null;
+    const standingLedgerLoaded = this._enforceStanding && _ruleStanding ? _ruleStanding.loadLedger(undefined, { hosted: this._hosted }) : null;
     const standingLedgerNotChecked = standingLedgerLoaded && standingLedgerLoaded.status !== 'ok' ? standingLedgerLoaded.reason : null;
     if (standingLedgerNotChecked && gateStatus !== 'BLOCKED') gateStatus = 'NOT_CHECKED';
     // AUDIT-1 C: a licensed module the caller did NOT ask for by name that sits in the suite they

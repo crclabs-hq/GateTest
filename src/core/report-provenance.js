@@ -255,7 +255,10 @@ function buildProvenance(summary, opts = {}) {
     policy: { configFile, ignoreFile },
     // Which rule-standing ledger labelled the findings (ADR-021 Stage 0):
     // 'shadow' means the label is informational and decides nothing.
-    ruleStanding: ruleStandingLine({ enforce: Boolean(summary.standing && summary.standing.enforced) }),
+    ruleStanding: ruleStandingLine({
+      enforce: Boolean(summary.standing && summary.standing.enforced),
+      hosted: Boolean(summary.standing && summary.standing.hosted),
+    }),
     findings: { count: fingerprints.length, sha256: sha256(fingerprints.join('\n')) },
   };
 }
