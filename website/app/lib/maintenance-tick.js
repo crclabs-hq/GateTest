@@ -17,12 +17,19 @@ const { telemetryDir } = require('../../../src/core/telemetry-home');
 
 const MAINTENANCE_JOB = 'retention_and_hot_row_maintenance';
 const MERJAX_SUPERSEDE_LOOKBACK_DAYS = 7;
+// Slim scan_queue.result_json at 8d (>= 8d supersede floor, < 14d scan_queue purge window).
+const SCAN_QUEUE_SLIM_AGE_DAYS = SCAN_QUEUE_MIN_DAYS;
 const DEFAULT_SLIM_AGE_DAYS = 30;
 const DEFAULT_SLIM_BATCH = 100;
 const MAX_SLIM_BATCH = 1_000;
 const DEFAULT_TMP_MAX_AGE_MS = DAY_MS;
 const DEFAULT_TELEMETRY_MAX_BYTES = 10 * 1024 * 1024;
 const DEFAULT_TELEMETRY_BACKUPS = 5;
+// Exclude support_messages from generic retention purge so purgeExpiredConversations
+// (strictly gated by GATETEST_SUPPORT_RETENTION_DAYS) is the single source of truth.
+const RETENTION_MAINTENANCE_CLASSES = Object.freeze(
+  Object.keys(RETENTION_POLICY).filter((k) => RETENTION_POLICY[k].table !== 'support_messages').sort(),
+);
 
 const execParamSql = (sql, text, params) => (typeof sql.query === 'function' ? sql.query(text, params) : sql(text, params));
 const rowsOf = (res) => (Array.isArray(res) ? res : (res && Array.isArray(res.rows) ? res.rows : null));
@@ -30,7 +37,6 @@ const parseDate = (now) => {
   const d = now === undefined ? new Date() : (now instanceof Date ? new Date(now.getTime()) : new Date(now));
   return Number.isFinite(d.getTime()) ? d : null;
 };
-
 const defaultTelemetryFiles = (env) => {
   const dir = telemetryDir(env);
   return ['session-fixes.jsonl', path.join('telemetry', 'fix-attempts.jsonl'), 'mcp-telemetry.jsonl'].map((f) => path.join(dir, f));
@@ -61,7 +67,7 @@ function rotateFiles(files, maxBytes, maxBackups, dryRun) {
   return { status: hasError ? 'NOT CHECKED' : 'PASSED', files: entries };
 }
 
-/** GT-4.2: slim aged scan_queue.result_json (>30d), roll up daily usage, sweep /tmp, rotate telemetry JSONL. */
+/** GT-4.2: slim aged scan_queue.result_json, roll up daily usage, sweep /tmp, rotate telemetry JSONL. */
 async function slimHotRows(opts = {}) {
   const {
     sql, env = process.env, dryRun = false, ageDays = DEFAULT_SLIM_AGE_DAYS, batchSize = DEFAULT_SLIM_BATCH,
@@ -106,18 +112,29 @@ async function slimHotRows(opts = {}) {
 
   let dailyRollup = { status: 'PASSED', bucketCount: 0, skippedRows: 0, buckets: [] };
   try {
-    const usageRows = rowsOf(await execParamSql(sql, 'SELECT occurred_at, surface, tier, model_tier, tokens_in, tokens_out, usd_estimated, wall_ms, bytes_read FROM usage_events WHERE occurred_at >= $1 ORDER BY occurred_at ASC LIMIT $2', [rollupCutoffIso, batchSize])) || [];
-    const apiRows = rowsOf(await execParamSql(sql, 'SELECT created_at, tier, duration_ms FROM api_calls WHERE created_at >= $1 ORDER BY created_at ASC LIMIT $2', [rollupCutoffIso, batchSize])) || [];
-    const rolled = rollupDailyUsageRows([...usageRows, ...apiRows]);
-    if (rolled.status !== 'ok') { hasError = true; dailyRollup = { status: 'NOT CHECKED', bucketCount: 0, skippedRows: 0, buckets: [] }; }
-    else dailyRollup = { status: 'PASSED', bucketCount: rolled.buckets.length, skippedRows: rolled.skippedRows, buckets: rolled.buckets };
+    const usageRows = rowsOf(await execParamSql(sql, 'SELECT occurred_at, surface, tier, model_tier, tokens_in, tokens_out, usd_estimated, wall_ms, bytes_read FROM usage_events WHERE occurred_at >= $1 ORDER BY occurred_at ASC LIMIT $2', [rollupCutoffIso, batchSize]));
+    const apiRows = rowsOf(await execParamSql(sql, 'SELECT created_at, tier, duration_ms FROM api_calls WHERE created_at >= $1 ORDER BY created_at ASC LIMIT $2', [rollupCutoffIso, batchSize]));
+    if (!usageRows || !apiRows) {
+      hasError = true;
+      dailyRollup = { status: 'NOT CHECKED', bucketCount: 0, skippedRows: 0, buckets: [], reason: 'unreadable-usage-rows' };
+    } else {
+      const rolled = rollupDailyUsageRows([...usageRows, ...apiRows]);
+      if (rolled.status !== 'ok') { hasError = true; dailyRollup = { status: 'NOT CHECKED', bucketCount: 0, skippedRows: 0, buckets: [] }; }
+      else dailyRollup = { status: 'PASSED', bucketCount: rolled.buckets.length, skippedRows: rolled.skippedRows, buckets: rolled.buckets };
+    }
   } catch (err) {
     hasError = true;
     dailyRollup = { status: 'NOT CHECKED', bucketCount: 0, skippedRows: 0, buckets: [], reason: loggedFailure('maintenance-tick', err, 'daily-rollup-failed') };
   }
 
-  const tmpSweep = sweepExpiredTempEntries({ tmpDir, prefixes: tmpPrefixes, maxAgeMs: tmpMaxAgeMs, now: nowDate.getTime(), dryRun });
-  if (tmpSweep.status !== 'ok') hasError = true;
+  let tmpSweep;
+  try {
+    tmpSweep = sweepExpiredTempEntries({ tmpDir, prefixes: tmpPrefixes, maxAgeMs: tmpMaxAgeMs, now: nowDate.getTime(), dryRun });
+    if (tmpSweep.status !== 'ok') hasError = true;
+  } catch (err) {
+    hasError = true;
+    tmpSweep = { status: 'not_checked', reason: loggedFailure('maintenance-tick', err, 'tmp-sweep-failed'), removed: [], kept: [], bytesFreed: 0, skippedForeign: 0 };
+  }
   const telemetry = rotateFiles(Array.isArray(telemetryFiles) ? telemetryFiles : defaultTelemetryFiles(env), telemetryMaxBytes, telemetryMaxBackups, dryRun);
   if (telemetry.status !== 'PASSED') hasError = true;
   return { status: hasError ? 'NOT CHECKED' : 'PASSED', dryRun, scanQueue, dailyRollup, tmpSweep, telemetry };
@@ -129,7 +146,7 @@ const summarizeRetention = (r) => ({
   tables: (r.results || []).map((t) => ({ dataClass: t.dataClass, table: t.table, status: t.status, deletedRows: t.deletedRows, wouldDeleteRows: t.wouldDeleteRows })),
 });
 
-/** Throttled worker-tick maintenance hook (GT-4.1 retention purge + support purge + GT-4.2 hot-row slim). Never throws. */
+/** Throttled worker-tick maintenance hook (GT-4.1 retention purge + gated support purge + GT-4.2 hot-row slim). Never throws. */
 async function runMaintenanceTick(opts = {}) {
   try {
     const { sql, env = process.env, dryRun = false, minIntervalMs = DAY_MS, retryAfterMs = HOUR_MS, maxRowsPerTable = DEFAULT_MAX_ROWS, slimOpts = {} } = opts || {};
@@ -137,9 +154,12 @@ async function runMaintenanceTick(opts = {}) {
     const nowDate = parseDate(opts && opts.now);
     if (!nowDate) return { ran: false, status: 'NOT CHECKED', reason: 'invalid-now-timestamp' };
 
-    await ensureMaintenanceTable(sql);
-    if (!(await claimRun(sql, MAINTENANCE_JOB, { now: nowDate, minIntervalMs, retryAfterMs }))) return { ran: false, status: 'SKIPPED', reason: 'not-due' };
-    const plan = planRetentionPurge({ now: nowDate, maxRowsPerTable });
+    // Dry runs must never claim or write maintenance_runs (would suppress live maintenance for 24h).
+    if (!dryRun) {
+      await ensureMaintenanceTable(sql);
+      if (!(await claimRun(sql, MAINTENANCE_JOB, { now: nowDate, minIntervalMs, retryAfterMs }))) return { ran: false, status: 'SKIPPED', reason: 'not-due' };
+    }
+    const plan = planRetentionPurge({ now: nowDate, maxRowsPerTable, tables: RETENTION_MAINTENANCE_CLASSES });
     const retentionRaw = await executeRetentionPurge({ sql, plan, now: nowDate, dryRun });
     const retention = summarizeRetention(retentionRaw);
     let support = { state: dryRun ? 'dry_run' : 'not_configured', purged: 0 };
@@ -147,12 +167,17 @@ async function runMaintenanceTick(opts = {}) {
       try { support = await purgeExpiredConversations(sql, { env, now: nowDate }); }
       catch (err) { support = { state: 'not_checked', purged: 0, reason: loggedFailure('maintenance-tick', err, 'support-purge-failed') }; }
     }
-    const hotRowSlim = await slimHotRows({ sql, env, now: nowDate, dryRun, ...slimOpts });
-    const anyFailed = retention.status !== 'PASSED' || hotRowSlim.status !== 'PASSED' || support.state === 'not_checked';
-    const anyCapped = (retentionRaw.results || []).some((r) => r.deletedRows >= maxRowsPerTable);
+    const effectiveBatch = Number.isInteger(slimOpts.batchSize) ? slimOpts.batchSize : DEFAULT_SLIM_BATCH;
+    const hotRowSlim = await slimHotRows({ sql, env, now: nowDate, dryRun, ageDays: SCAN_QUEUE_SLIM_AGE_DAYS, ...slimOpts });
+    const supportBad = support.state === 'not_checked' || support.state === 'misconfigured';
+    const anyFailed = retention.status !== 'PASSED' || hotRowSlim.status !== 'PASSED' || supportBad;
+    const anyCapped = (retentionRaw.results || []).some((r) => r.deletedRows >= maxRowsPerTable)
+      || Boolean(hotRowSlim.scanQueue && hotRowSlim.scanQueue.checked >= effectiveBatch);
     const summary = { ran: true, status: retention.status === 'BLOCKED' ? 'BLOCKED' : (anyFailed ? 'NOT CHECKED' : 'PASSED'), retention, support, hotRowSlim };
-    try { await finishRun(sql, MAINTENANCE_JOB, { status: anyFailed ? 'error' : (anyCapped ? 'partial' : 'ok'), detail: summary, now: new Date() }); }
-    catch (err) { loggedFailure('maintenance-tick', err, 'finish-run-record-failed'); }
+    if (!dryRun) {
+      try { await finishRun(sql, MAINTENANCE_JOB, { status: anyFailed ? 'error' : (anyCapped ? 'partial' : 'ok'), detail: summary, now: nowDate }); }
+      catch (err) { loggedFailure('maintenance-tick', err, 'finish-run-record-failed'); }
+    }
     return summary;
   } catch (err) {
     return { ran: false, status: 'NOT CHECKED', reason: loggedFailure('maintenance-tick', err, 'maintenance-tick-failed') };
@@ -160,7 +185,7 @@ async function runMaintenanceTick(opts = {}) {
 }
 
 module.exports = {
-  MAINTENANCE_JOB, MERJAX_SUPERSEDE_LOOKBACK_DAYS, SCAN_QUEUE_MIN_DAYS, RETENTION_POLICY,
-  DEFAULT_SLIM_AGE_DAYS, DEFAULT_SLIM_BATCH, DEFAULT_TMP_MAX_AGE_MS,
-  DEFAULT_TELEMETRY_MAX_BYTES, DEFAULT_TELEMETRY_BACKUPS, slimHotRows, runMaintenanceTick,
+  MAINTENANCE_JOB, MERJAX_SUPERSEDE_LOOKBACK_DAYS, SCAN_QUEUE_MIN_DAYS, SCAN_QUEUE_SLIM_AGE_DAYS,
+  RETENTION_POLICY, RETENTION_MAINTENANCE_CLASSES, DEFAULT_SLIM_AGE_DAYS, DEFAULT_SLIM_BATCH,
+  DEFAULT_TMP_MAX_AGE_MS, DEFAULT_TELEMETRY_MAX_BYTES, DEFAULT_TELEMETRY_BACKUPS, slimHotRows, runMaintenanceTick,
 };

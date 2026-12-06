@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * Scheduled CLI runner for GT-4.1 (retention + support purge) & GT-4.2 (hot-row slimming).
+ * Scheduled CLI runner for GT-4.1 (retention + gated support purge) & GT-4.2 (hot-row slimming).
  * Safe by default (--dry-run); pass --live to execute bounded deletions/compaction.
  * Three-state exit: 0 = PASSED, 1 = BLOCKED, 2 = NOT CHECKED.
  */
@@ -9,10 +9,12 @@
 const { createSql, closePools } = require('../../website/app/lib/db-driver');
 const { planRetentionPurge, executeRetentionPurge, DEFAULT_MAX_ROWS } = require('../../website/app/lib/retention-policy');
 const { purgeExpiredConversations } = require('../../website/app/lib/support/store');
-const { slimHotRows, DEFAULT_SLIM_AGE_DAYS, DEFAULT_SLIM_BATCH } = require('../../website/app/lib/maintenance-tick');
+const {
+  RETENTION_MAINTENANCE_CLASSES, SCAN_QUEUE_SLIM_AGE_DAYS, DEFAULT_SLIM_BATCH, slimHotRows,
+} = require('../../website/app/lib/maintenance-tick');
 
 function parseArgs(argv) {
-  const opts = { dryRun: true, maxRows: DEFAULT_MAX_ROWS, slimAgeDays: DEFAULT_SLIM_AGE_DAYS, slimBatch: DEFAULT_SLIM_BATCH, tables: undefined };
+  const opts = { dryRun: true, maxRows: DEFAULT_MAX_ROWS, slimAgeDays: SCAN_QUEUE_SLIM_AGE_DAYS, slimBatch: DEFAULT_SLIM_BATCH, tables: undefined };
   for (const arg of argv) {
     if (arg === '--live') opts.dryRun = false;
     else if (arg === '--dry-run') opts.dryRun = true;
@@ -30,12 +32,21 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
   if (!env.DATABASE_URL) return { exitCode: 2, report: { status: 'NOT CHECKED', reason: 'DATABASE_URL not set', dryRun: opts.dryRun } };
   const sql = createSql(env.DATABASE_URL, {}, env);
   const now = new Date();
+  const scoped = Array.isArray(opts.tables);
+  const wantSupport = !scoped || opts.tables.some((t) => t === 'support_messages' || t === 'support_messages_archived');
+  const wantSlim = !scoped || opts.tables.some((t) => t === 'scan_queue' || t === 'scan_queue_finished');
   try {
-    const plan = planRetentionPurge({ now, maxRowsPerTable: opts.maxRows, tables: opts.tables });
+    const plan = planRetentionPurge({ now, maxRowsPerTable: opts.maxRows, tables: scoped ? opts.tables : RETENTION_MAINTENANCE_CLASSES });
     const retention = await executeRetentionPurge({ sql, plan, now, dryRun: opts.dryRun });
-    const support = opts.dryRun ? { state: 'dry_run', purged: 0 } : await purgeExpiredConversations(sql, { env, now });
-    const hotRowSlim = await slimHotRows({ sql, env, now, dryRun: opts.dryRun, ageDays: opts.slimAgeDays, batchSize: opts.slimBatch });
-    const status = retention.status === 'BLOCKED' ? 'BLOCKED' : (retention.status === 'PASSED' && hotRowSlim.status === 'PASSED' ? 'PASSED' : 'NOT CHECKED');
+    const support = !wantSupport
+      ? { state: 'skipped', purged: 0 }
+      : (opts.dryRun ? { state: 'dry_run', purged: 0 } : await purgeExpiredConversations(sql, { env, now }));
+    const hotRowSlim = !wantSlim
+      ? { status: 'SKIPPED', reason: 'outside-tables-filter' }
+      : await slimHotRows({ sql, env, now, dryRun: opts.dryRun, ageDays: opts.slimAgeDays, batchSize: opts.slimBatch });
+    const supportBad = support.state === 'not_checked' || support.state === 'misconfigured';
+    const slimOk = hotRowSlim.status === 'PASSED' || hotRowSlim.status === 'SKIPPED';
+    const status = retention.status === 'BLOCKED' ? 'BLOCKED' : (retention.status === 'PASSED' && slimOk && !supportBad ? 'PASSED' : 'NOT CHECKED');
     return { exitCode: status === 'PASSED' ? 0 : (status === 'BLOCKED' ? 1 : 2), report: { status, dryRun: opts.dryRun, nowIso: now.toISOString(), retention, support, hotRowSlim } };
   } finally {
     await closePools();
