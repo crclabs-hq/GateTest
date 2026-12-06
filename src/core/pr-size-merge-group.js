@@ -16,14 +16,7 @@ const { gitSync } = require('./hosted-mode');
 const { honoured } = require('./inline-markers');
 
 function readEventName(env = process.env) {
-  return String(
-    (env && (
-      env.GITHUB_EVENT_NAME
-      || env.MERJAX_EVENT_NAME
-      || env.GLUECRON_EVENT_NAME // retired-ok: GLUECRON_EVENT_NAME compatibility alias
-    ))
-    || '',
-  ).trim();
+  return String((env && env.GITHUB_EVENT_NAME) || '').trim();
 }
 
 const DIFF_GIT_OPTS = { maxBuffer: 64 * 1024 * 1024, timeout: 60000 };
@@ -98,11 +91,13 @@ function detectMergeBatch({ projectRoot, runnerOptions, moduleConfig, hosted, en
 }
 
 function getSliceDiff(projectRoot, base, sha) {
+  if (!isSafeRevision(base) || !isSafeRevision(sha)) return { ok: false, out: '', error: 'unsafe revision' };
   const res = tryGit(projectRoot, ['diff', '--numstat', '-M', '-C', `${base}..${sha}`], DIFF_GIT_OPTS);
   return { ok: res.ok, out: res.out, error: res.error };
 }
 
 function getSliceDeletedFiles(projectRoot, base, sha) {
+  if (!isSafeRevision(base) || !isSafeRevision(sha)) return { ok: false, files: new Set(), error: 'unsafe revision' };
   const res = tryGit(
     projectRoot,
     ['diff', '--diff-filter=D', '--name-only', '-z', '-M', '-C', `${base}..${sha}`],
@@ -114,10 +109,12 @@ function getSliceDeletedFiles(projectRoot, base, sha) {
 }
 
 function sliceContentDiffArgs(base, sha) {
+  if (!isSafeRevision(base) || !isSafeRevision(sha)) return null;
   return ['diff', '-U0', '--no-color', '--no-ext-diff', '-M', '-C', `${base}..${sha}`];
 }
 
 function hasSliceBypass(projectRoot, base, sha) {
+  if (!isSafeRevision(base) || !isSafeRevision(sha)) return false;
   const hit = tryGit(
     projectRoot,
     ['log', `${base}..${sha}`, '--fixed-strings', '--grep=[pr-size-ok]', '--format=%H', '-n', '1'],
@@ -127,11 +124,13 @@ function hasSliceBypass(projectRoot, base, sha) {
 }
 
 function fileExistsAtCommit(projectRoot, sha, relPath) {
+  if (!isSafeRevision(sha)) return false;
   const rel = String(relPath).replace(/\\/g, '/');
   return tryGit(projectRoot, ['cat-file', '-e', `${sha}:${rel}`]).ok;
 }
 
 function isGeneratedBaselineAtCommit(projectRoot, sha, relPath, headerRe) {
+  if (!isSafeRevision(sha)) return false;
   const rel = String(relPath).replace(/\\/g, '/');
   if (!rel.endsWith('.json')) return false;
   const sizeRes = tryGit(projectRoot, ['cat-file', '-s', `${sha}:${rel}`]);

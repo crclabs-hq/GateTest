@@ -15,10 +15,11 @@ const { execFileSync } = require('node:child_process');
 
 const PrSizeModule = require('../src/modules/pr-size');
 const {
-  resolveMergeBatchChain, evaluateMergeBatch, getSliceDiff, isGeneratedBaselineAtCommit,
+  resolveMergeBatchChain, evaluateMergeBatch, getSliceDiff, getSliceDeletedFiles,
+  sliceContentDiffArgs, hasSliceBypass, isGeneratedBaselineAtCommit,
 } = require('../src/core/pr-size-merge-group');
 
-const ENV_KEYS = ['GITHUB_EVENT_NAME', 'MERJAX_EVENT_NAME', 'GLUECRON_EVENT_NAME', 'GITHUB_BASE_REF', 'GITHUB_EVENT_PATH']; // retired-ok: test saves/restores legacy alias
+const ENV_KEYS = ['GITHUB_EVENT_NAME', 'GITHUB_BASE_REF', 'GITHUB_EVENT_PATH'];
 const lines = (tag, n) => Array.from({ length: n }, (_, i) => `const ${tag}_${i} = ${i};`).join('\n') + '\n';
 
 function createRepo() {
@@ -101,13 +102,6 @@ describe('PrSizeModule — merge_group multi-PR batch verification', () => {
     assert.ok(summary && summary.passed);
     assert.equal(summary.mergeGroupBatch, 3);
     assert.match(summary.message, /merge_group batch \(3 PRs checked individually\)/);
-
-    // MERJAX_EVENT_NAME alias behaves identically.
-    delete process.env.GITHUB_EVENT_NAME;
-    process.env.MERJAX_EVENT_NAME = 'merge_group';
-    const withMerjax = await runPrSize(repo.dir);
-    assert.deepEqual(blockingErrors(withMerjax), []);
-    assert.equal(withMerjax.find((c) => c.name === 'pr-size:summary').mergeGroupBatch, 3);
   });
 
   it('NEGATIVE CONTROL 1: a 1,200-line PR hidden inside a 3-PR merge_group batch still blocks and cites its SHA', async () => {
@@ -250,5 +244,9 @@ describe('PrSizeModule — merge_group multi-PR batch verification', () => {
       assert.equal(summary.failedSlices, 1);
     }
     assert.equal(isGeneratedBaselineAtCommit(repo.dir, badSha, 'config/gen.json', /^/), false);
+    assert.equal(getSliceDiff(repo.dir, '--output=/tmp/x', sha1).ok, false);
+    assert.equal(getSliceDeletedFiles(repo.dir, '--output=/tmp/x', sha1).ok, false);
+    assert.equal(sliceContentDiffArgs('--output=/tmp/x', sha1), null);
+    assert.equal(hasSliceBypass(repo.dir, '--output=/tmp/x', sha1), false);
   });
 });
