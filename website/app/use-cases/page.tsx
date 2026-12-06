@@ -1,15 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { USE_CASES } from "./use-cases-catalog";
-import {
-  contentMetadata,
-  collectionPageSchema,
-  breadcrumbSchema,
-  jsonLd,
-} from "../lib/seo/schema";
-import PageHero from "../components/site/PageHero";
-import Section from "../components/site/Section";
+import { contentMetadata, collectionPageSchema, jsonLd } from "../lib/seo/schema";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { MarketingPage, Block } from "../components/marketing/MarketingPage";
+import { ListVisual } from "../components/marketing/visuals";
 
 export const metadata: Metadata = contentMetadata({
   title: "Use cases — what you can gate with GateTest",
@@ -29,45 +24,50 @@ export default function UseCasesIndexPage() {
   const items = USE_CASES.map((u) => ({ name: u.title, path: `/use-cases/${u.slug}` }));
 
   return (
-    <main>
+    <>
       <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(collectionPageSchema({ name: "GateTest use cases", description: "Concrete jobs GateTest does in CI and at the pull request.", path: "/use-cases", items })) }} />
-      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(breadcrumbSchema([{ name: "GateTest", path: "/" }, { name: "Use cases" }])) }} />
-
-      <div className="section-alt relative z-10 -mb-8">
-        <nav aria-label="Breadcrumb" className="mx-auto max-w-7xl px-6 pt-6 flex flex-wrap items-center gap-2 text-sm text-muted">
-          <Link href="/" className="hover:text-foreground transition-colors">GateTest</Link>
-          <span aria-hidden="true">/</span>
-          <span className="text-foreground-secondary">Use cases</span>
-        </nav>
-      </div>
-
-      <PageHero
-        eyebrow="Use cases"
-        title="What you can gate with GateTest"
-        lede={
-          <>
-            GateTest is one automated gate between your code and your main branch.
-            Here&apos;s the work it actually does — each with the config to wire it up.
-          </>
-        }
-        actions={
-          <Link href="/glossary" className="btn-secondary px-5 py-2.5 text-sm">
-            Glossary &rarr;
-          </Link>
-        }
-      />
-
-      <Section>
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {USE_CASES.map((u) => (
-            <Link key={u.slug} href={`/use-cases/${u.slug}`} className="card block p-5">
-              <h2 className="font-display text-foreground font-semibold leading-snug mb-1.5">{u.title}</h2>
-              <p className="text-accent text-xs mb-2">{u.intent}</p>
-              <p className="text-foreground-secondary text-sm leading-relaxed">{u.shortDef.slice(0, 130)}{u.shortDef.length > 130 ? "…" : ""}</p>
-            </Link>
-          ))}
-        </div>
-      </Section>
-    </main>
+      <MarketingPage
+        breadcrumbs={[{ name: "Home", path: "/" }, { name: "Use cases" }]}
+        hero={{
+          scene: "teams",
+          badge: `${USE_CASES.length} jobs, each with the config`,
+          title: "One gate between your code and main.",
+          lede: "Block a pull request on a security finding, gate on risky dependencies, scan a monorepo, or send findings to GitHub code scanning. Each use case below ships with the config to wire it up.",
+          audience: "engineering leads who want the merge decision made by a check, not by whoever happened to review.",
+          secondary: { label: "How the scan works", href: "/how-it-works" },
+          visual: (
+            <ListVisual
+              title="Jobs the gate does"
+              rows={USE_CASES.slice(0, 6).map((u) => ({ label: "gate", note: u.title }))}
+              caption="Each is a page below with the steps and a config you can copy."
+            />
+          ),
+        }}
+        features={{
+          title: "Built around the merge decision",
+          items: [
+            { title: "Fails the job, not your day", body: "Error-severity findings exit non-zero and block the merge. Warnings are reported and never block unless you ask." },
+            { title: "Says what it did not check", body: "A module that could not run reports not checked, with the reason. A silent pass is the bug we refuse to ship." },
+            { title: "Runs where you already run CI", body: "The same command works in GitHub Actions, any other CI, a pre-push hook or your terminal." },
+          ],
+        }}
+        faq={[
+          { q: "Do I need the GitHub App to use these?", a: "No. Every use case here can run from the CLI in any CI. The GitHub App adds pull-request comments and commit statuses without writing a workflow." },
+          { q: "Will a gate block my whole backlog on day one?", a: "No. A baseline snapshot of current findings can be committed so the gate fails only on new ones; the use cases explain how." },
+        ]}
+      >
+        <Block title="Pick the job you need">
+          <div className="mk-grid">
+            {USE_CASES.map((u) => (
+              <Link key={u.slug} href={`/use-cases/${u.slug}`} className="mk-glass mk-card">
+                <h3>{u.title}</h3>
+                <span className="mk-mono" style={{ color: "var(--ink-2)" }}>{u.intent}</span>
+                <p>{u.shortDef.slice(0, 130)}{u.shortDef.length > 130 ? "…" : ""}</p>
+              </Link>
+            ))}
+          </div>
+        </Block>
+      </MarketingPage>
+    </>
   );
 }
