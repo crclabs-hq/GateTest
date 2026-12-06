@@ -11,7 +11,8 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { scanWebsite } from "@/app/lib/website-scanner";
+import { scanWebsite, type RenderShellVerdict } from "@/app/lib/website-scanner";
+import { renderUrlInWorker, WEB_REQUEST_CONTEXT } from "../../../../../src/core/url-render-worker";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
   resolveAndValidateUrl: (input: string) => Promise<{ ok: true; url: URL } | { ok: false; reason: string }>;
@@ -68,7 +69,15 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const result = await scanWebsite(validated.url.toString());
+    const runRenderGate = renderUrlInWorker as (args: {
+      url: string;
+      staticHtml: string;
+      executionContext: string;
+    }) => Promise<RenderShellVerdict>;
+    const result = await scanWebsite(validated.url.toString(), {
+      renderShell: (targetUrl, staticHtml) =>
+        runRenderGate({ url: targetUrl, staticHtml, executionContext: WEB_REQUEST_CONTEXT }),
+    });
     return NextResponse.json(result);
   } catch (err) {
     console.error("[api/scan/url] URL_SCAN_FAILED:", err instanceof Error ? err.message : String(err));

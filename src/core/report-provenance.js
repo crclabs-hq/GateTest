@@ -140,7 +140,7 @@ const LEGACY_WARNING = 'legacy pack: changeDetection, notChecked and notAssessed
  */
 const PACK_KINDS = Object.freeze({
   'pci-evidence': Object.freeze(['gatetest', 'framework', 'inventory', 'changeDetection', 'notChecked', 'notAssessed']),
-  'cra-evidence': Object.freeze(['gatetest', 'framework', 'sbom', 'notChecked', 'notAssessed']),
+  'cra-evidence': Object.freeze(['gatetest', 'framework', 'sbom', 'vulnerabilityHandlingLog', 'notChecked', 'notAssessed']),
   'eaa-evidence': Object.freeze(['gatetest', 'framework', 'accessibility', 'statement', 'notChecked', 'notAssessed']),
   'compliance-evidence': Object.freeze(['gatetest', 'frameworks', 'totals', 'attribution']),
 });

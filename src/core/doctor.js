@@ -21,7 +21,8 @@ const path = require('path');
 const { execSync } = require('child_process');
 const { describeUnknownKey } = require('./config-keys');
 const { typescriptStatus } = require('./typescript-parser');
-const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require('./anthropic-config');
+const { callModel } = require('./ai-gateway');
+const { redactText } = require('./redact');
 const { merjaxEnv, DEFAULT_GIT_HOST_URL, GIT_HOST_NAME } = require('./git-host-config');
 
 // ANSI colour codes — terminal-only; html-aware viewers will see plain text.
@@ -67,40 +68,30 @@ function trySh(cmd, opts = {}) {
  *   { ok: true, latencyMs }                — key works
  *   { ok: false, reason: '...' }           — key missing / invalid / rate-limited
  */
-async function probeAnthropic(apiKey, timeoutMs = 8000) {
+async function probeAnthropic(apiKey, timeoutMs = 8000, opts = {}) {
   if (!apiKey) {
     return { ok: false, reason: 'ANTHROPIC_API_KEY env var is not set' };
   }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
   const started = Date.now();
-  try {
-    const res = await fetch(anthropicApiUrl(), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'anthropic-version': anthropicVersion(),
-        'x-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        model: 'claude-sonnet-5',
-        max_tokens: 1,
-        messages: [{ role: 'user', content: 'hi' }],
-      }),
-      signal: controller.signal,
-    });
-    const latencyMs = Date.now() - started;
-    if (res.status === 200) return { ok: true, latencyMs };
-    if (res.status === 401) return { ok: false, reason: `key rejected (HTTP 401 — invalid or revoked)`, latencyMs };
-    if (res.status === 429) return { ok: false, reason: `rate limit hit (HTTP 429 — try again in a moment)`, latencyMs };
-    if (res.status === 402) return { ok: false, reason: `out of credit (HTTP 402 — top up at console.anthropic.com)`, latencyMs };
-    return { ok: false, reason: `unexpected HTTP ${res.status}`, latencyMs };
-  } catch (err) {
-    if (err.name === 'AbortError') return { ok: false, reason: 'timeout (network or DNS issue?)' };
-    return { ok: false, reason: err.message || String(err) };
-  } finally {
-    clearTimeout(timer);
-  }
+  const res = await callModel({
+    provider: 'anthropic',
+    model: 'claude-sonnet-5',
+    apiKey,
+    keySource: 'cli',
+    maxTokens: 1,
+    timeoutMs,
+    messages: [{ role: 'user', content: 'hi' }],
+    fetchImpl: opts.fetchImpl,
+  });
+  const latencyMs = Date.now() - started;
+  if (res.ok) return { ok: true, latencyMs };
+  if (res.code === 'OFFLINE') return { ok: false, reason: 'skipped (GATETEST_OFFLINE=1)', latencyMs };
+  if (res.code === 'TIMEOUT') return { ok: false, reason: 'timeout (network or DNS issue?)' };
+  if (res.httpStatus === 401) return { ok: false, reason: 'key rejected (HTTP 401 — invalid or revoked)', latencyMs };
+  if (res.httpStatus === 429) return { ok: false, reason: 'rate limit hit (HTTP 429 — try again in a moment)', latencyMs };
+  if (res.httpStatus === 402) return { ok: false, reason: 'out of credit (HTTP 402 — top up at console.anthropic.com)', latencyMs };
+  if (typeof res.httpStatus === 'number') return { ok: false, reason: `unexpected HTTP ${res.httpStatus}`, latencyMs };
+  return { ok: false, reason: redactText(res.reason || res.code || 'probe failed') };
 }
 
 /**
@@ -389,4 +380,4 @@ function renderDoctor(result) {
   return out.join('\n');
 }
 
-module.exports = { runDoctor, renderDoctor, inspectGateWorkflow, inspectConfig, recordPatchSla, recordTypeScript };
+module.exports = { runDoctor, renderDoctor, probeAnthropic, inspectGateWorkflow, inspectConfig, recordPatchSla, recordTypeScript };
