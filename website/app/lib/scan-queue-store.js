@@ -31,52 +31,26 @@
 const { assertSchema } = require('./migrate/require-schema');
 const { QUEUE_HEALTH_WINDOW_HOURS } = require('./queue-recency');
 const { isTerminalEngineReason } = require('./scan-memory-budget');
+const { deferForMemorySql } = require('./scan-memory-deferral');
 const { withRunMs } = require('./scan-runtime');
 const { jsonbSafeStringify } = require('../../../src/core/finding-text');
+const {
+  TIER_SCAN_BUDGET_MS,
+  HOSTED_SCAN_BUDGET_MS,
+  HOSTED_LOAD_ALLOWANCE_MS,
+  STUCK_MARGIN_MINUTES,
+  STUCK_GRACE_MS,
+  STUCK_RUNNING_MINUTES,
+  STUCK_TIER_MINUTES_MAP,
+  normalizeBudgetTier,
+  getHostedScanBudgetMs,
+  getStuckScanThresholdMinutes,
+  getStuckScanThresholdMs,
+} = require('./hosted-budget');
 
 const MAX_ATTEMPTS = 5;
-/**
- * Wall-clock budget for ONE hosted scan, in ms — the engine run a worker tick
- * performs for a claimed job. One definition (Doctrine #4): scan-executor.ts
- * imports it as its ENGINE_TIME_BUDGET_MS, and the stuck threshold below is
- * derived from it, so the two cannot drift apart again.
- */
-const HOSTED_SCAN_BUDGET_MS = 240_000;
-/**
- * The archive and workspace load's OWN allowance, in ms, taken before the engine starts (head and base
- * archive reads, the changed-file re-reads, the workspace write, the inventory). It is not part of
- * HOSTED_SCAN_BUDGET_MS: measured on Tallrig PR 9741 (2026-11-24) the load took 27-42 s and the engine,
- * whose clock started with the scan, got 198-213 s of its 240 s and cut 14-16 of 81 modules. The total a
- * scan may take is therefore budget + allowance (hosted-budget.js `hostedEngineBudget`); with the worker
- * thread's kill grace (150 s) that is 480 s, inside the stuck threshold below (10 min).
- */
-const HOSTED_LOAD_ALLOWANCE_MS = 90_000;
-/**
- * Minutes a scan may run PAST its budget before its row is called orphaned.
- * Covers one module dispatched just before the deadline (the engine's default
- * per-module timeout is 120 s, src/core/runner.js DEFAULT_MODULE_TIMEOUT_MS —
- * the budget stops modules that have not started, never one in flight), the
- * repo archive / base-ref reads and the host callback, and a tick that fired
- * late. Every hosted run gets the budget as the engine's `budgetMs`
- * (cli-engine-runner.js; always on since GT-3.12, because every caller
- * renders the cut): the repo-host job and the api-host job (POST
- * /api/v1/scans, whose GET returns the cut as `partial` / `checked`) are both
- * time-boxed, so neither can outrun this threshold by more than the margin.
- */
-const STUCK_MARGIN_MINUTES = 6;
-/**
- * A row in status='running' longer than this is stuck: its worker is gone.
- * Derived as the scan budget plus the margin — a legitimately slow scan is
- * never handed to a second worker (before 2026-10-27 this was a flat 5
- * minutes, shorter than a 4-minute budget plus its overrun, so a slow scan
- * was reclaimed on the next 2-minute tick, ran twice and spent twice).
- * One definition — reclaimStuck requeues by it, and the admin Overview's
- * worker panel (admin-overview.ts → classifyWorker) judges a running row by
- * it, so "busy on a long job" can never outlive what the queue itself calls
- * stuck (review of Gluecron #6490, 2026-10-16: a worker that died mid-job
- * read "Gate held" for up to 24 h).
- */
-const STUCK_RUNNING_MINUTES = Math.ceil(HOSTED_SCAN_BUDGET_MS / 60_000) + STUCK_MARGIN_MINUTES;
+/** Per-tier stuck thresholds (minutes) from hosted-budget.js (D-AS), bound as JSONB in reclaimStuck/countRunning. */
+const STUCK_TIER_MINUTES_JSON = jsonbSafeStringify(STUCK_TIER_MINUTES_MAP);
 
 /**
  * Claim priority (KI 162, 2026-11-19). A request the git host's MERGE GATE is waiting on
@@ -1152,15 +1126,9 @@ async function markDone(id, resultJson, sql, opts = {}) {
  * @returns {Promise<{updated:boolean, stale:boolean}>}
  */
 async function markFailed(id, error, willRetry, sql, opts = {}) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('markFailed: sql tagged-template is required');
-  }
-  if (id === null || id === undefined) {
-    throw new Error('markFailed: id is required');
-  }
-  const errText = String(
-    error && error.message ? error.message : error || 'unknown error'
-  ).slice(0, 1000);
+  if (!sql || typeof sql !== 'function') throw new Error('markFailed: sql tagged-template is required');
+  if (id === null || id === undefined) throw new Error('markFailed: id is required');
+  const errText = String(error && error.message ? error.message : error || 'unknown error').slice(0, 1000);
 
   const claimed = claimAttempts(opts && opts.claim, 'markFailed');
 
@@ -1301,6 +1269,13 @@ async function releaseForShutdown(id, sql, opts = {}) {
   return writeOutcome(rows, id, claimed, 'releaseForShutdown');
 }
 
+/** Requeue a memory-deferred job (`engine:memory-budget`) without spending an attempt (KI 245). */
+async function deferForMemory(id, error, sql, opts = {}) {
+  const claimed = claimAttempts(opts && opts.claim, 'deferForMemory');
+  const rows = await deferForMemorySql({ id, error, sql, claimed, backoffSec: opts && opts.backoffSeconds !== undefined ? opts.backoffSeconds : RETRY_BACKOFF_SECONDS[0] });
+  return afterWrite(sql, opts, QUEUE_EVENT_KINDS.retry, id, claimed === null ? null : Math.max(0, claimed - 1), writeOutcome(rows, id, claimed, 'deferForMemory'));
+}
+
 /**
  * Mark a job as executed but honestly unable to be checked — Doctrine #1's
  * third state (clean / found / not checked), the terminal state added for
@@ -1318,12 +1293,8 @@ async function releaseForShutdown(id, sql, opts = {}) {
  * @returns {Promise<{updated:boolean, stale:boolean}>}
  */
 async function markNotChecked(id, reason, sql, opts = {}) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('markNotChecked: sql tagged-template is required');
-  }
-  if (id === null || id === undefined) {
-    throw new Error('markNotChecked: id is required');
-  }
+  if (!sql || typeof sql !== 'function') throw new Error('markNotChecked: sql tagged-template is required');
+  if (id === null || id === undefined) throw new Error('markNotChecked: id is required');
   const attempts = claimAttempts(opts && opts.claim, 'markNotChecked');
   const reasonText = String(reason || 'not-checked').slice(0, 200);
   const json = jsonbSafeStringify({ notChecked: true, reason: reasonText, findings: [] });
@@ -1432,7 +1403,10 @@ async function reclaimStuck(sql, opts = {}) {
     WITH due AS (
       SELECT id FROM scan_queue
       WHERE (status = 'running'
-             AND started_at < NOW() - make_interval(mins => ${STUCK_RUNNING_MINUTES}::int))
+             AND started_at < NOW() - make_interval(mins => COALESCE(
+               (${STUCK_TIER_MINUTES_JSON}::jsonb ->> lower(COALESCE(NULLIF(btrim(metadata->>'tier'), ''), NULLIF(btrim(metadata->>'suite'), ''), '')))::int,
+               ${STUCK_RUNNING_MINUTES}::int
+             )))
          OR (status = 'queued' AND attempts >= ${MAX_ATTEMPTS}::int)
       FOR UPDATE SKIP LOCKED
     ), moved AS (
@@ -1829,6 +1803,7 @@ function withQueueEvents(base, sink) {
     claimNextJobOutcome: (sql, opts) => base.claimNextJobOutcome(sql, on(opts)),
     markDone: (id, r, sql, opts) => base.markDone(id, r, sql, on(opts)),
     markFailed: (id, e, retry, sql, opts) => base.markFailed(id, e, retry, sql, on(opts)),
+    deferForMemory: (id, e, sql, opts) => base.deferForMemory(id, e, sql, on(opts)),
     markNotChecked: (id, why, sql, opts) => base.markNotChecked(id, why, sql, on(opts)),
     deadLetter: (id, e, sql, opts) => base.markFailed(id, e, false, sql, on(opts)),
     reclaimStuck: (sql, opts) => base.reclaimStuck(sql, on(opts)),
@@ -1847,7 +1822,10 @@ async function countRunning(sql) {
   const rows = await sql`
     SELECT COUNT(*)::int AS n FROM scan_queue
     WHERE status = 'running'
-      AND started_at > NOW() - make_interval(mins => ${STUCK_RUNNING_MINUTES}::int)
+      AND started_at > NOW() - make_interval(mins => COALESCE(
+        (${STUCK_TIER_MINUTES_JSON}::jsonb ->> lower(COALESCE(NULLIF(btrim(metadata->>'tier'), ''), NULLIF(btrim(metadata->>'suite'), ''), '')))::int,
+        ${STUCK_RUNNING_MINUTES}::int
+      ))
   `;
   return Array.isArray(rows) && rows[0] ? Number(rows[0].n) || 0 : 0;
 }
@@ -1897,7 +1875,7 @@ module.exports = {
   isTerminalScanError,
   finalAttemptText,
   isTerminalScanResult,
-  isTerminalScanResult,
+  deferForMemory,
   normalizeHost,
   publicStatusFor,
   PUBLIC_STATUS_MAP,
@@ -1917,7 +1895,13 @@ module.exports = {
   STUCK_RUNNING_MINUTES,
   countRunning,
   STUCK_MARGIN_MINUTES,
+  STUCK_GRACE_MS,
   HOSTED_SCAN_BUDGET_MS,
   HOSTED_LOAD_ALLOWANCE_MS,
+  TIER_SCAN_BUDGET_MS,
+  normalizeBudgetTier,
+  getHostedScanBudgetMs,
+  getStuckScanThresholdMinutes,
+  getStuckScanThresholdMs,
   RETRY_BACKOFF_SECONDS,
 };

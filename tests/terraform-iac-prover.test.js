@@ -453,7 +453,7 @@ describe('Directory Scanner Security, Excludes & 1 MB Stress Performance', () =>
     assert.equal(emptyRes.filesScanned, 0);
   });
 
-  it('scans a 1 MB .tf file in linear time (< 500 ms)', () => {
+  it('scans a 1 MB .tf file and detects the tail finding', () => {
     const chunk = [
       '# generated terraform resource block for stress test',
       'resource "aws_ebs_volume" "vol_template" {',
@@ -467,13 +467,10 @@ describe('Directory Scanner Security, Excludes & 1 MB Stress Performance', () =>
     const bigTf = chunk.repeat(repeats) + '\nresource "aws_instance" "tail" { metadata_options { http_tokens = "optional" } }\n';
     assert.ok(Buffer.byteLength(bigTf, 'utf8') >= 1024 * 1024);
 
-    const t0 = performance.now();
+    // Linear CPU-time scaling and quadratic control live in tests/terraform-iac-prover-growth.test.js.
     const res = scanTerraformSource(bigTf, 'stress-1mb.tf');
-    const elapsedMs = performance.now() - t0;
-
     assert.equal(res.verdict, 'ADVISORY');
     assert.equal(res.findings.length, 1);
     assert.equal(res.findings[0].ruleId, 'tf-imds-v1-allowed');
-    assert.ok(elapsedMs < 500, `expected < 500 ms for 1 MB .tf, took ${elapsedMs.toFixed(1)} ms`);
   });
 });

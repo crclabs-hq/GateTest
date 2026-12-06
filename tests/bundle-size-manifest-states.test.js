@@ -52,7 +52,9 @@ describe('crash reasons are vendor-neutral', () => {
       { name: 'other', crashed: 'ENOENT: no such file' },
     ] });
     assert.ok(!/anthropic|401|api[ -]?key/i.test(out[0].reason), out[0].reason);
-    assert.strictEqual(out[0].reason, 'AI review is not configured for this scan');
+    assert.strictEqual(out[0].reason, 'not checked on this scan', 'a refused key is not "not configured": the reason is never guessed from its words');
+    const { customerReason } = require('../website/app/lib/not-checked-copy');
+    assert.strictEqual(customerReason(out[0].reason, 'aiReview', 'failed'), 'could not complete on this scan', 'what the customer reads for a crash');
     assert.strictEqual(out[1].reason, 'ENOENT: no such file');
   });
 });

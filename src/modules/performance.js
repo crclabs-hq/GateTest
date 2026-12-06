@@ -133,7 +133,7 @@ class PerformanceModule extends BaseModule {
     if (this._notAnalysed > 0 || lighthouseSkipped) {
       result.addCheck('performance:not-checked', true, {
         severity: 'info',
-        notChecked: true,
+        notChecked: true, reasonKind: 'stopped-at-budget',
         message: `Performance scan stopped at its time budget (${Math.round((budgetMs * MODULE_BUDGET_SHARE) / 1000)}s of the module's ${Math.round(budgetMs / 1000)}s): ` +
           `${this._notAnalysed} file(s) not analysed${lighthouseSkipped ? '; Lighthouse not run' : ''}. Findings cover only the rest.`,
         notAnalysed: this._notAnalysed,
@@ -150,11 +150,11 @@ class PerformanceModule extends BaseModule {
     const why = notCheckedReason(next);
     if (next.state === 'dev' || next.routes.length === 0) {
       for (const name of ['perf:bundle-js', 'perf:bundle-css']) {
-        result.addCheck(name, true, { severity: 'info', notChecked: true, message: `NOT CHECKED: ${why}` });
+        result.addCheck(name, true, { severity: 'info', notChecked: true, reasonKind: 'build-unreadable', message: `NOT CHECKED: ${why}` });
       }
       return true;
     }
-    if (why) result.addCheck('perf:bundle-partial', true, { severity: 'info', notChecked: true, message: `NOT CHECKED: part of the build: ${why}` });
+    if (why) result.addCheck('perf:bundle-partial', true, { severity: 'info', notChecked: true, reasonKind: 'build-unreadable', message: `NOT CHECKED: part of the build: ${why}` });
     const budget = perfConfig.budget || {};
     const judge = (kind, key, limit, label) => {
       const top = next[key];
@@ -781,7 +781,7 @@ class PerformanceModule extends BaseModule {
     if (this._isHosted()) {
       result.addCheck('perf:lighthouse:not-checked', false, {
         severity: 'info',
-        notChecked: true,
+        notChecked: true, reasonKind: 'hosted-no-execution',
         message: hostedNotCheckedReason('Lighthouse audit', 'npx would resolve it from your repository'),
       });
       return;

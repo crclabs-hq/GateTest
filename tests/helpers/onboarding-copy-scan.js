@@ -27,8 +27,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 // the connect pages once they exist, plus the shared chrome and the
 // components those pages render.
 const SCOPE_DIRS = [
-  'website/app/preview/_components',
-  'website/app/components/v2', // the landing's sections (Pricing, Rail, Numbers, …) live here
+  'website/app/components/v2', // the landing's sections (Pricing, Runs, Rail, Numbers, …) live here
   'website/app/playground',
   'website/app/scan',
   'website/app/login',

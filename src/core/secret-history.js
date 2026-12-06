@@ -23,6 +23,9 @@
 const fs = require('fs');
 const path = require('path');
 const { gitSync } = require('./hosted-mode');
+const { DEFAULT_MAX_MODULE_FILE_BYTES, safeReadTextFile, recordFileNotChecked } = require('./module-file-guard');
+
+const MAX_SPARSE_LINE = 50000;
 
 const DEFAULT_MAX_COMMITS = 500;
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
@@ -173,7 +176,7 @@ function checkHistory(mod, projectRoot, result, config, treeSecrets, deps) {
     result.addCheck('secrets:history', true, { severity: 'info', notChecked: true, partial: true, message: partialNote(0) });
     return;
   }
-  const hits = historyHits(mod, projectRoot, scan.files);
+  const hits = historyHits(mod, projectRoot, scan.files, result);
   const MAX_REPORTED = 50;
   // One finding per commit and file, like the tree scan's one per file.
   const groups = new Map();
@@ -208,16 +211,15 @@ function checkHistory(mod, projectRoot, result, config, treeSecrets, deps) {
  * second one (a moved or re-indented key); the same removed line seen in
  * several commits is reported once, at the newest.
  */
-function historyHits(mod, projectRoot, files) {
+function historyHits(mod, projectRoot, files, result) {
   const sink = { addCheck() {} };
   const hits = [];
   const seen = new Set();
   const nowCache = new Map();
   const currentLines = (rel) => {
     if (!nowCache.has(rel)) {
-      let set = null;
-      try { set = new Set(fs.readFileSync(path.join(projectRoot, rel), 'utf-8').split(/\r?\n/).map((l) => l.trim())); } catch { set = null; } // error-ok: a deleted file has no current lines
-      nowCache.set(rel, set);
+      const read = safeReadTextFile(path.join(projectRoot, rel));
+      nowCache.set(rel, read.ok ? new Set(read.content.split(/\r?\n/).map((l) => l.trim())) : null);
     }
     return nowCache.get(rel);
   };
@@ -225,19 +227,57 @@ function historyHits(mod, projectRoot, files) {
     const now = currentLines(f.path);
     const kept = new Map([...f.lines].filter(([, text]) => text.trim() && !(now && now.has(text.trim())) && !seen.has(`${f.path}\0${text.trim()}`)));
     if (kept.size === 0) continue;
-    const max = Math.max(...kept.keys());
-    const sparse = Array.from({ length: max }, (_, i) => kept.get(i + 1) || '').join('\n');
-    const { found } = mod._findInContent(sparse, f.path, f.path, f.path, sink);
+    let max = 0;
+    for (const ln of kept.keys()) if (ln > max) max = ln;
+    let content;
+    let lineMap = null;
+    if (max > MAX_SPARSE_LINE) {
+      const sortedLines = [...kept.keys()].sort((a, b) => a - b);
+      const packedLines = [];
+      const packedMap = [];
+      let totalBytes = 0;
+      let truncated = false;
+      let prevLn = null;
+      for (const ln of sortedLines) {
+        if (prevLn !== null && ln > prevLn + 1) { packedLines.push(''); packedMap.push(0); totalBytes += 1; }
+        const lineText = kept.get(ln);
+        const bytes = Buffer.byteLength(lineText, 'utf8') + 1;
+        if (totalBytes + bytes > DEFAULT_MAX_MODULE_FILE_BYTES) { truncated = true; break; }
+        totalBytes += bytes;
+        packedLines.push(lineText);
+        packedMap.push(ln);
+        prevLn = ln;
+      }
+      if (truncated) {
+        recordFileNotChecked(result, 'secrets', `history:${f.path}`, {
+          reason: 'oversize',
+          size: totalBytes,
+          maxBytes: DEFAULT_MAX_MODULE_FILE_BYTES,
+        });
+      }
+      lineMap = packedMap;
+      content = packedLines.join('\n');
+    } else {
+      content = Array.from({ length: max }, (_, i) => kept.get(i + 1) || '').join('\n');
+    }
+    let found;
+    try {
+      ({ found } = mod._findInContent(content, f.path, f.path, f.path, sink));
+    } catch (err) {
+      recordFileNotChecked(result, 'secrets', `history:${f.path}`, err);
+      continue;
+    }
     const isTest = mod._isTestPath(f.path);
     const isProse = /\.(?:md|mdx|markdown|txt|rst|adoc)$/i.test(f.path);
     for (const d of found) {
       if ((isTest || isProse) && !d.live) continue; // an illustration, not a leak (same tiers as the tree scan)
-      const text = kept.get(d.line);
+      const origLine = lineMap ? (lineMap[d.line - 1] || d.line) : d.line;
+      const text = kept.get(origLine);
       if (text) seen.add(`${f.path}\0${text.trim()}`);
-      hits.push({ sha: f.sha, removedIn: f.removedIn, path: f.path, line: d.line, type: d.type, shape: d.shape, preview: d.preview });
+      hits.push({ sha: f.sha, removedIn: f.removedIn, path: f.path, line: origLine, type: d.type, shape: d.shape, preview: d.preview });
     }
   }
   return hits;
 }
 
-module.exports = { checkHistory, readRemovedLines, parseRemovedLines, DEFAULT_MAX_COMMITS, DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_MS };
+module.exports = { checkHistory, historyHits, readRemovedLines, parseRemovedLines, DEFAULT_MAX_COMMITS, DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_MS };

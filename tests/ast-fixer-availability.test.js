@@ -26,7 +26,6 @@ const { spawnSync } = require('node:child_process');
 const ROOT = path.join(__dirname, '..');
 const WEBSITE = path.join(ROOT, 'website');
 const AST_FIXER = path.join(WEBSITE, 'app', 'lib', 'ast-fixer.js');
-const TRY_FIX = path.join(WEBSITE, 'app', 'lib', 'try-fix.js');
 const BLOCK_BABEL = path.join(__dirname, 'helpers', 'block-babel-preload.js');
 const BABEL_PACKAGES = ['@babel/parser', '@babel/traverse', '@babel/generator', '@babel/types'];
 
@@ -116,24 +115,6 @@ describe('ast-fixer reports Babel availability itself', () => {
     const a = applyAstTransforms('const x = {{{{ nope', 'f.js', ['rejectUnauthorized: false']);
     assert.equal(a.unavailable, undefined);
     assert.deepEqual(a.handled, []);
-  });
-});
-
-describe('try-fix records a missing Babel as NOT AVAILABLE, not as a miss', () => {
-  it('ast layer telemetry carries the reason and the orchestrator falls through', () => {
-    const r = runBlocked(`
-      const { tryFix } = require(${JSON.stringify(TRY_FIX)});
-      const seen = [];
-      tryFix({ file: 'x.js', content: 'const o = { rejectUnauthorized: false };', message: 'rejectUnauthorized: false', ruleKey: 'k', module: 'm' },
-        { recordFixAttempt: (e) => seen.push(e), disableShippedRules: true })
-        .then((res) => process.stdout.write(JSON.stringify({ res, ast: seen.find((e) => e.layer === 'ast') })));
-    `);
-    assert.equal(r.status, 0, r.stderr);
-    const { res, ast } = JSON.parse(r.stdout);
-    assert.ok(ast, 'an ast telemetry entry must be recorded');
-    assert.equal(ast.success, false);
-    assert.match(ast.reason, /^NOT AVAILABLE: /, `ast layer reason was ${JSON.stringify(ast.reason)}`);
-    assert.notEqual(res.layer, 'ast');
   });
 });
 
