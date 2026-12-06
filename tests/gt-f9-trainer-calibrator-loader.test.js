@@ -10,6 +10,7 @@ const {
   DEFAULT_MAX_AGE_DAYS, DEFAULT_MIN_SAMPLES,
   loadCalibrationStore, applyCalibratedConfidence, evaluateTrainerNightlyHonesty,
 } = require('../src/core/trainer-calibrator-loader');
+const CC = require('../website/app/lib/trainers/confidence-calibrator.js');
 
 const NOW = '2026-12-04T12:00:00.000Z';
 const FRESH_TS = '2026-12-02T12:00:00.000Z';
@@ -187,5 +188,146 @@ describe('GT-F.9 evaluateTrainerNightlyHonesty — control pairs', () => {
     assert.strictEqual(noDb.status, 'NOT CHECKED');
     assert.strictEqual(noDb.passed, false);
     assert.ok(noDb.reasons.some((r) => /DATABASE_URL/.test(r)));
+  });
+});
+
+describe('GT-F.9 wired confidence-calibrator — end-to-end control pairs', () => {
+  it('(a) missing, placeholder, non-Neon, or invalid local store produces NOT CHECKED with exact single reason', async () => {
+    const unset = await CC.calibrate({ env: {} });
+    assert.strictEqual(unset.status, 'NOT CHECKED');
+    assert.strictEqual(unset.notChecked.length, 1);
+    assert.match(unset.notChecked[0].reason, /DATABASE_URL is not set/);
+
+    const placeholder = await CC.calibrate({ env: { DATABASE_URL: '${{ secrets.DATABASE_URL }}' } });
+    assert.strictEqual(placeholder.status, 'NOT CHECKED');
+    assert.strictEqual(placeholder.notChecked.length, 1);
+    assert.match(placeholder.notChecked[0].reason, /DATABASE_URL is not set/);
+
+    const nonNeon = await CC.calibrate({ env: { DATABASE_URL: 'postgres://u:p@localhost:5432/gt' } });
+    assert.strictEqual(nonNeon.status, 'NOT CHECKED');
+    assert.strictEqual(nonNeon.notChecked.length, 1);
+    assert.match(nonNeon.notChecked[0].reason, /localhost, which is not a Neon host/);
+
+    const dir = makeTempDir('gt-f9-wired-bad-');
+    const missingStore = await CC.calibrate({ storePath: path.join(dir, 'absent.json'), now: NOW });
+    assert.strictEqual(missingStore.status, 'NOT CHECKED');
+    assert.strictEqual(missingStore.notChecked.length, 1);
+    assert.strictEqual(missingStore.notChecked[0].input, 'calibration_store');
+    assert.match(missingStore.notChecked[0].reason, /not found/);
+
+    const corruptPath = path.join(dir, 'corrupt.json');
+    fs.writeFileSync(corruptPath, '{bad-json', 'utf8');
+    const corruptStore = await CC.calibrate({ storePath: corruptPath, now: NOW });
+    assert.strictEqual(corruptStore.status, 'NOT CHECKED');
+    assert.strictEqual(corruptStore.notChecked.length, 1);
+    assert.match(corruptStore.notChecked[0].reason, /corrupt JSON/);
+
+    // Persisting an unset-DB report and reloading it must never silently pass.
+    const latestPath = writeJson(dir, 'confidence-calibrator-latest.json', unset);
+    const reloaded = loadCalibrationStore(latestPath, { now: new Date().toISOString() });
+    assert.strictEqual(reloaded.status, 'NOT CHECKED');
+    assert.match(reloaded.reason, /DATABASE_URL is not set/);
+  });
+
+  it('(b) valid dismissals records calibrate weights honestly and round-trip through loadCalibrationStore', async () => {
+    const dir = makeTempDir('gt-f9-wired-ok-');
+    const report = await CC.calibrate({
+      statsByRule: async () => [
+        {
+          rule: 'secrets:generic',
+          totalDismissals: 15,
+          uniqueScans: 10,
+          uniqueIps: 5,
+          reasonBreakdown: { 'false-positive': 12, other: 3 },
+          firstSeenAt: new Date('2026-11-01T00:00:00Z'),
+          lastSeenAt: new Date('2026-12-01T00:00:00Z'),
+        },
+        {
+          rule: 'noise:comment',
+          totalDismissals: 10,
+          uniqueScans: 8,
+          uniqueIps: 6,
+          reasonBreakdown: { intended: 6, 'wont-fix': 2, other: 2 },
+          firstSeenAt: '2026-11-10T00:00:00Z',
+          lastSeenAt: '2026-12-02T00:00:00Z',
+        },
+      ],
+    });
+    assert.strictEqual(report.status, 'PASSED');
+    assert.deepStrictEqual(report.notChecked, []);
+    assert.strictEqual(report.rulesAnalysed, 2);
+    assert.strictEqual(report.sampleCount, 25);
+    assert.strictEqual(report.recommendations.length, 2);
+    assert.strictEqual(report.recommendations[0].weight, 0.2);
+    assert.strictEqual(report.recommendations[1].weight, 0.2);
+
+    const latestPath = writeJson(dir, 'confidence-calibrator-latest.json', report);
+    const loaded = CC.loadCalibrationStore(latestPath, { now: new Date().toISOString() });
+    assert.strictEqual(loaded.status, 'PASSED');
+    assert.strictEqual(loaded.ruleCount, 2);
+    assert.strictEqual(loaded.sampleCount, 25);
+
+    const applied = CC.applyCalibratedConfidence(0.9, 'secrets:generic', loaded);
+    assert.deepStrictEqual(applied, { score: 0.18, calibrated: true, status: 'PASSED', ruleId: 'secrets:generic' });
+
+    const honesty = CC.evaluateTrainerNightlyHonesty({
+      storeWritten: true,
+      sampleCount: report.sampleCount,
+      validRules: report.recommendations.length,
+      errors: [],
+      notChecked: report.notChecked,
+    });
+    assert.strictEqual(honesty.status, 'PASSED');
+    assert.strictEqual(honesty.passed, true);
+
+    // Loading that persisted valid store via calibrate({ storePath }) also passes cleanly.
+    const viaStore = await CC.calibrate({ storePath: latestPath, now: new Date().toISOString() });
+    assert.strictEqual(viaStore.status, 'PASSED');
+    assert.deepStrictEqual(viaStore.notChecked, []);
+    assert.strictEqual(viaStore.rulesAnalysed, 2);
+    assert.strictEqual(viaStore.calibration.rules['secrets:generic'].weight, 0.2);
+  });
+
+  it('(c) fixture-polluted and corrupt entries are excluded and surfaced as NOT CHECKED without crashing', async () => {
+    const report = await CC.calibrate({
+      statsByRule: async () => [
+        null,
+        { rule: '__proto__', totalDismissals: 10, uniqueIps: 5, reasonBreakdown: { 'false-positive': 10 } },
+        { rule: 'security:bad-date', totalDismissals: 10, uniqueIps: 5, reasonBreakdown: { 'false-positive': 8 }, firstSeenAt: new Date('invalid') },
+        { rule: 'security:neg', totalDismissals: -3, uniqueIps: 5, reasonBreakdown: { 'false-positive': 8 } },
+        { rule: 'security:bad-breakdown', totalDismissals: 10, uniqueIps: 5, reasonBreakdown: { 'false-positive': Number.NaN } },
+        { rule: 'totally-novel-rule', totalDismissals: 50, uniqueScans: 20, uniqueIps: 15, reasonBreakdown: { 'false-positive': 45, other: 5 } },
+        { rule: 'rule-A', totalDismissals: 30, uniqueScans: 10, uniqueIps: 8, reasonBreakdown: { 'false-positive': 25, other: 5 } },
+        {
+          rule: 'security:real-rule',
+          totalDismissals: 12,
+          uniqueScans: 6,
+          uniqueIps: 4,
+          reasonBreakdown: { 'false-positive': 9, other: 3 },
+          firstSeenAt: new Date('2026-11-01T00:00:00Z'),
+          lastSeenAt: new Date('2026-12-01T00:00:00Z'),
+        },
+      ],
+    });
+    assert.strictEqual(report.status, 'NOT CHECKED');
+    assert.strictEqual(report.rulesAnalysed, 1);
+    assert.strictEqual(report.recommendations.length, 1);
+    assert.strictEqual(report.recommendations[0].rule, 'security:real-rule');
+    assert.strictEqual(report.fixtureRecordsExcluded.count, 2);
+    assert.strictEqual(report.corruptRecordsExcluded, 5);
+    assert.ok(report.notChecked.some((n) => /fixture-polluted/.test(n.reason) && /totally-novel-rule/.test(n.reason)));
+    assert.ok(report.notChecked.some((n) => /5 corrupt record/.test(n.reason)));
+    const md = CC.renderMarkdown(report);
+    assert.match(md, /## NOT CHECKED/);
+
+    // Direct store loader also refuses a JSON store polluted with known test-fixture rule keys.
+    const dir = makeTempDir('gt-f9-fixture-store-');
+    const pollutedPath = writeJson(dir, 'polluted.json', {
+      trainedAt: FRESH_TS, sampleCount: 50,
+      rules: { 'totally-novel-rule': { weight: 0.4, sampleCount: 50 } },
+    });
+    const loaded = loadCalibrationStore(pollutedPath, { now: NOW });
+    assert.strictEqual(loaded.status, 'NOT CHECKED');
+    assert.match(loaded.reason, /fixture-polluted/);
   });
 });

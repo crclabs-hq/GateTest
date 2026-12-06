@@ -15,12 +15,25 @@ const DEFAULT_MIN_SAMPLES = 20;
 const MAX_STORE_BYTES = 5 * 1024 * 1024;
 const MS_PER_DAY = 86400000;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const KNOWN_FIXTURE_RULE_KEYS = new Set([
+  'totally-novel-rule', 'novel-rule-x', 'no-such-rule', 'test-rule-key',
+  'rule-A', 'rule-B', 'rule-C', 'rule-a', 'rule-b', 'rule-c',
+  'rare-rule', 'old-rule',
+]);
 
 const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const isUnitNumber = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1;
 const isNonNegInt = (v) => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
 const round4 = (v) => Number(v.toFixed(4));
+
+function computeCalibratedWeight(raw) {
+  if (!isPlainObject(raw)) return undefined;
+  if (isUnitNumber(raw.weight)) return round4(raw.weight);
+  if (isUnitNumber(raw.fpRatio)) return round4(1 - raw.fpRatio);
+  if (isUnitNumber(raw.suppressibleRatio)) return round4(1 - raw.suppressibleRatio);
+  return undefined;
+}
 
 function notChecked(reason, extra = {}) {
   return { status: 'NOT CHECKED', loaded: false, stale: false, reason, calibration: null, ...extra };
@@ -56,6 +69,9 @@ function normalizeRuleEntry(raw, ruleId) {
   if (!ruleId || typeof ruleId !== 'string' || FORBIDDEN_KEYS.has(ruleId)) {
     return { error: 'calibration store contains an invalid rule identifier' };
   }
+  if (KNOWN_FIXTURE_RULE_KEYS.has(ruleId)) {
+    return { error: `calibration store contains fixture-polluted rule "${ruleId}"` };
+  }
   if (!isPlainObject(raw)) return { error: `calibration entry for "${ruleId}" must be an object` };
   for (const k of ['weight', 'threshold', 'slope', 'fpRatio', 'suppressibleRatio']) {
     if (raw[k] !== undefined && !isUnitNumber(raw[k])) {
@@ -76,8 +92,7 @@ function normalizeRuleEntry(raw, ruleId) {
   }
   let weight = raw.weight;
   if (weight === undefined && raw.slope === undefined && !buckets) {
-    if (raw.fpRatio !== undefined) weight = round4(1 - raw.fpRatio);
-    else if (raw.suppressibleRatio !== undefined) weight = round4(1 - raw.suppressibleRatio);
+    weight = computeCalibratedWeight(raw);
   }
   if (weight === undefined && raw.slope === undefined && !buckets) {
     return { error: `rule "${ruleId}" has no valid slope, weight, or buckets` };
@@ -244,7 +259,147 @@ function evaluateTrainerNightlyHonesty(runSummary, options = {}) {
   return { status, passed: status === 'PASSED', storeWritten, sampleCount, validRules, errorCount: errors.length, reasons };
 }
 
+function toIsoOrInvalid(val) {
+  if (val === null || val === undefined) return { ok: true, value: null };
+  if (val instanceof Date) return Number.isFinite(val.getTime()) ? { ok: true, value: val.toISOString() } : { ok: false };
+  if (typeof val === 'string' && val.trim()) {
+    const ms = Date.parse(val);
+    return Number.isFinite(ms) ? { ok: true, value: new Date(ms).toISOString() } : { ok: false };
+  }
+  if (typeof val === 'number' && Number.isFinite(val)) return { ok: true, value: new Date(val).toISOString() };
+  return { ok: false };
+}
+
+function sanitizeReasonBreakdown(raw) {
+  if (raw === undefined || raw === null) return { ok: true, value: {} };
+  if (!isPlainObject(raw)) return { ok: false };
+  const clean = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (FORBIDDEN_KEYS.has(k) || !isNonNegInt(v)) return { ok: false };
+    clean[k] = v;
+  }
+  return { ok: true, value: clean };
+}
+
+function sanitizeDismissalStats(rawStats) {
+  const stats = [];
+  const fixtureKeys = {};
+  let fixtureCount = 0;
+  let corruptRecordsExcluded = 0;
+  for (const raw of rawStats) {
+    if (!isPlainObject(raw) || typeof raw.rule !== 'string' || !raw.rule.trim() || FORBIDDEN_KEYS.has(raw.rule)) {
+      corruptRecordsExcluded += 1;
+      continue;
+    }
+    if (KNOWN_FIXTURE_RULE_KEYS.has(raw.rule)) {
+      fixtureKeys[raw.rule] = (fixtureKeys[raw.rule] || 0) + 1;
+      fixtureCount += 1;
+      continue;
+    }
+    const breakdown = sanitizeReasonBreakdown(raw.reasonBreakdown);
+    const firstSeen = toIsoOrInvalid(raw.firstSeenAt);
+    const lastSeen = toIsoOrInvalid(raw.lastSeenAt);
+    const scansOk = raw.uniqueScans === undefined || raw.uniqueScans === null || isNonNegInt(raw.uniqueScans);
+    if (!isNonNegInt(raw.totalDismissals) || !isNonNegInt(raw.uniqueIps) || !scansOk
+      || !breakdown.ok || !firstSeen.ok || !lastSeen.ok) {
+      corruptRecordsExcluded += 1;
+      continue;
+    }
+    stats.push({
+      rule: raw.rule,
+      totalDismissals: raw.totalDismissals,
+      uniqueScans: raw.uniqueScans !== undefined ? raw.uniqueScans : null,
+      uniqueIps: raw.uniqueIps,
+      reasonBreakdown: breakdown.value,
+      firstSeenAt: firstSeen.value,
+      lastSeenAt: lastSeen.value,
+    });
+  }
+  const notChecked = [];
+  if (fixtureCount > 0) {
+    const named = Object.entries(fixtureKeys).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} (${n})`).join(', ');
+    notChecked.push({
+      input: 'finding_dismissals',
+      reason: `finding_dismissals holds ${fixtureCount} fixture-polluted record(s) (${named}); excluded from calibration`,
+    });
+  }
+  if (corruptRecordsExcluded > 0) {
+    notChecked.push({
+      input: 'finding_dismissals',
+      reason: `finding_dismissals contained ${corruptRecordsExcluded} corrupt record(s) that were rejected`,
+    });
+  }
+  return {
+    stats,
+    fixtureRecordsExcluded: { count: fixtureCount, keys: fixtureKeys },
+    corruptRecordsExcluded,
+    notChecked,
+  };
+}
+
+function isUnsetDatabaseUrl(val) {
+  if (typeof val !== 'string') return true;
+  const trimmed = val.trim();
+  return !trimmed || /^\$\{\{\s*secrets\.[A-Z0-9_]+\s*\}\}$/.test(trimmed);
+}
+
+async function loadDismissalsStore(opts = {}) {
+  const sinceDays = opts.sinceDays || 90;
+  const env = opts.env || process.env;
+  const input = 'finding_dismissals';
+  const emptyMeta = { loadedStore: null, fixtureRecordsExcluded: { count: 0, keys: {} }, corruptRecordsExcluded: 0 };
+
+  if (opts.storePath !== undefined && typeof opts.statsByRule !== 'function') {
+    const loaded = loadCalibrationStore(opts.storePath, { now: opts.now, maxAgeDays: opts.maxAgeDays, minSamples: opts.minSamples });
+    const nc = loaded.status === 'PASSED' ? [] : [{ input: 'calibration_store', reason: loaded.reason }];
+    return { status: loaded.status, stats: [], ...emptyMeta, loadedStore: loaded, notChecked: nc };
+  }
+
+  let statsByRule = null;
+  if (typeof opts.statsByRule === 'function') {
+    statsByRule = opts.statsByRule;
+  } else if (isUnsetDatabaseUrl(env.DATABASE_URL)) {
+    return { status: 'NOT CHECKED', stats: [], ...emptyMeta, notChecked: [{ input, reason: 'DATABASE_URL is not set, so no finding_dismissals were read' }] };
+  } else {
+    try {
+      const make = typeof opts._makeReader === 'function' ? opts._makeReader : opts.makeDefaultReader;
+      if (typeof make !== 'function') throw new Error('no finding_dismissals reader configured');
+      statsByRule = make({ databaseUrl: env.DATABASE_URL, fetchImpl: opts.fetchImpl });
+      if (typeof statsByRule !== 'function') throw new Error('the reader exports no statsByRule');
+    } catch (err) {
+      const msg = String((err && err.message) || err).split('\n')[0];
+      return {
+        status: 'NOT CHECKED', stats: [], ...emptyMeta,
+        notChecked: [{ input, reason: `the finding_dismissals store could not be read (${msg}), so no finding_dismissals were read` }],
+      };
+    }
+  }
+
+  let rawStats;
+  try {
+    rawStats = await statsByRule(sinceDays);
+    if (!Array.isArray(rawStats)) throw new Error('statsByRule returned no list');
+  } catch (err) {
+    if (typeof opts.warnOnce === 'function') opts.warnOnce(`statsByRule failed: ${err && err.message}`);
+    return {
+      status: 'NOT CHECKED', stats: [], ...emptyMeta,
+      notChecked: [{ input, reason: `reading finding_dismissals failed (${(err && err.message) || err})` }],
+    };
+  }
+
+  const clean = sanitizeDismissalStats(rawStats);
+  return {
+    status: clean.notChecked.length > 0 ? 'NOT CHECKED' : 'PASSED',
+    stats: clean.stats,
+    loadedStore: null,
+    notChecked: clean.notChecked,
+    fixtureRecordsExcluded: clean.fixtureRecordsExcluded,
+    corruptRecordsExcluded: clean.corruptRecordsExcluded,
+  };
+}
+
 module.exports = {
-  DEFAULT_MAX_AGE_DAYS, DEFAULT_MIN_SAMPLES, MAX_STORE_BYTES,
+  DEFAULT_MAX_AGE_DAYS, DEFAULT_MIN_SAMPLES, MAX_STORE_BYTES, KNOWN_FIXTURE_RULE_KEYS,
+  computeCalibratedWeight, sanitizeDismissalStats, loadDismissalsStore,
   loadCalibrationStore, applyCalibratedConfidence, evaluateTrainerNightlyHonesty,
 };
