@@ -222,4 +222,49 @@ function assessPageContent(html) {
   return base;
 }
 
-module.exports = { assessPageContent, bodyOf, DOMINANT_TEXT_MAX };
+/** The coverage kind of a page that was not read at all: no score or grade can stand for it. */
+const UNREACHABLE = 'unreachable';
+
+// A challenge answered 2xx: in a SHORT page, BOTH a challenge title AND a challenge-only marker (an article that quotes one, or
+// Cloudflare's script on an ordinary page, is a page). Imperva and SiteGround: a page with no text of its own, only the challenge.
+const CHALLENGE_TITLE_RE = /<title[^>]*>\s*(just a moment|attention required|checking your browser|please wait|one more step|security check|are you (a )?human\??|verify you are human|access denied|request blocked|you have been blocked)[^<]*<\/title>/i;
+const CHALLENGE_MARKER_RE = /cf[-_]chl|challenge-platform\/[^"']*orchestrate|_Incapsula_Resource|Checking your browser before accessing|Pardon Our Interruption/i;
+const CHALLENGE_ONLY_RE = /_Incapsula_Resource|\.well-known\/sgcaptcha\//i;
+const CHALLENGE_MAX_BYTES = 16 * 1024;
+
+/** Is this 2xx answer a bot-protection challenge, not the page? @param {{status?: number, html?: string, headers?: any}} page */
+function isChallengePage(page) {
+  const html = String(page.html || '');
+  if (!(page.status >= 200 && page.status < 300)) return false;
+  const h = page.headers || {};
+  if (String((typeof h.get === 'function' ? h.get('cf-mitigated') : h['cf-mitigated']) || '').toLowerCase() === 'challenge') return true;
+  if (html.length >= CHALLENGE_MAX_BYTES) return false;
+  if (CHALLENGE_TITLE_RE.test(html) && CHALLENGE_MARKER_RE.test(html)) return true;
+  if (!CHALLENGE_ONLY_RE.test(html)) return false;
+  const inert = stripInert(html);
+  return !hasEmptyMount(inert) && /^(?:Request unsuccessful\. Incapsula|$)/i.test(visibleText(bodyOf(inert)).trim());
+}
+
+/** Why the fetched page cannot stand for the site, or null when it can. */
+function pageProblem(livePage) {
+  if (!livePage) return 'the page could not be fetched';
+  if (typeof livePage.status === 'number' && (livePage.status >= 400 || isChallengePage(livePage))) {
+    return `the page answered HTTP ${livePage.status} (blocked or an error page), so it does not describe the site`;
+  }
+  return null;
+}
+
+/** The coverage of a page that was not read, or null when it was. */
+function unreachableCoverage(livePage) {
+  const reason = pageProblem(livePage);
+  return reason ? { inspected: false, kind: UNREACHABLE, reason, inlinedIframes: 0 } : null;
+}
+
+/** The top-level not-checked entry for a page whose content was not read (empty when it was, or when nobody judged it). */
+function contentNotChecked(coverage) {
+  if (!coverage || coverage.inspected !== false) return [];
+  const reason = coverage.kind === UNREACHABLE ? coverage.reason : `page content loaded by JavaScript/iframe was not inspected: ${coverage.reason}`;
+  return [{ module: 'page-content', reason }];
+}
+
+module.exports = { assessPageContent, bodyOf, DOMINANT_TEXT_MAX, UNREACHABLE, isChallengePage, pageProblem, unreachableCoverage, contentNotChecked };

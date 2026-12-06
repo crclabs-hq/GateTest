@@ -58,7 +58,7 @@ export function NotCheckedLines({ notCheckedModules, notCheckedReasons, totalMod
   const lines = summarizeNotChecked(reasons);
   return (
     <div className="text-sm text-foreground-secondary mt-4 pt-4 border-t border-border">
-      <p className="font-medium text-foreground">{names.length} of {totalModules ?? names.length} checks did not run on this scan</p>
+      <p className="font-medium text-foreground">{names.length} of {Math.max(totalModules ?? 0, names.length)} checks did not run on this scan</p>
       <ul className="list-disc pl-5 mt-2 space-y-1.5 leading-relaxed">
         {lines.map((l) => <li key={l.key}>{l.text}</li>)}
       </ul>
@@ -70,14 +70,14 @@ export function HealthScoreCard({ score, grade, summary, completeness: serverCom
   // One definition of "did every check run" (lib/health-score.js): never
   // green when partial, no grade when nothing ran.
   const completeness = completenessForCard({ completeness: serverCompleteness, notCheckedModules, totalModules });
-  const noGrade = completeness.state === "none";
-  const partial = completeness.state === "partial";
+  const noGrade = completeness.state === "none" || grade === null || score === null;
+  const partial = !noGrade && completeness.state === "partial";
   const colors = gradeBandClasses(grade, completeness.state);
   const [displayScore, setDisplayScore] = useState(0);
 
   useEffect(() => {
     let current = 0;
-    const target = score;
+    const target = score ?? 0;
     const stepMs = 18;
     const steps = 40;
     const inc = target / steps;
@@ -115,11 +115,11 @@ export function HealthScoreCard({ score, grade, summary, completeness: serverCom
             </span>
             <div>
               <p className="text-lg font-semibold text-foreground">
-                {noGrade ? "Not checked" : `Grade ${grade}`}
+                {noGrade ? (completeness.checkedCount > 0 ? "No grade" : "Not checked") : `Grade ${grade}`}
                 {partial && <span className={`ml-2 text-sm font-medium ${colors.text}`}>· {completeness.label}</span>}
               </p>
               <p className="text-sm text-muted">
-                {noGrade && "No check produced a result, so there is no grade"}
+                {noGrade && (completeness.checkedCount > 0 ? "The page could not be read, so there is no grade" : "No check produced a result, so there is no grade")}
                 {partial && `${partialPhrase(grade, completeness.notCheckedCount)} — the grade covers only the checks that ran`}
                 {!noGrade && !partial && grade === "A" && "Excellent — your site is well-hardened"}
                 {!noGrade && !partial && grade === "B" && "Good — a few hardening opportunities"}
