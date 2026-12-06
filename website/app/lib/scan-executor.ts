@@ -22,7 +22,7 @@ import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSum
 import { changedLines, lineInChange, renameSources } from "./changed-lines";
 import { planDiffScope, baseForMergeHead, mergedInParent, BASE_SOURCES } from "./diff-scope";
 import { HOSTED_SCAN_BUDGET_MS, HOSTED_LOAD_ALLOWANCE_MS } from "./scan-queue-store";
-import { hostedEngineBudget, getHostedScanBudgetMs } from "./hosted-budget";
+import { hostedEngineBudget, getHostedScanBudgetMs, normalizeExecutorTier } from "./hosted-budget";
 import { readBlob } from "./gluecron-client";
 import { customerFailure, customerReason } from "./not-checked-copy";
 import { loggedFailure } from "./api-error";
@@ -61,8 +61,8 @@ const { gateMetadataParams, completedModulesOf } = require("./gate-verdict") as 
   completedModulesOf: (r: unknown, total: number) => number;
 };
 
-/** Safe set of tier names — anything outside this set falls back to "quick". */
 const KNOWN_TIERS = new Set(Object.keys(TIERS));
+const resolveExecutorTier = (tier: string): string => { const m = normalizeExecutorTier(tier, ""); return KNOWN_TIERS.has(m) ? m : (KNOWN_TIERS.has(tier) ? tier : "quick"); };
 
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "";
 /** In-memory quick tier: a small, fast sample is the point (free funnel). */
@@ -324,7 +324,7 @@ export async function runScanDirect(
     return emptyResult(startTime, "No files provided");
   }
 
-  const normalisedTier = KNOWN_TIERS.has(tier) ? tier : "quick";
+  const normalisedTier = resolveExecutorTier(tier);
   const capped = files.slice(0, CLI_ENGINE_TIERS.has(normalisedTier) ? ENGINE_MAX_FILES : QUICK_MAX_FILES);
   const filePaths = capped.map((f) => f.path);
 
@@ -385,7 +385,7 @@ async function runGitlabScan(
   startTime: number,
   scopedModules?: string[]
 ): Promise<ScanResult> {
-  const normalisedTier = KNOWN_TIERS.has(tier) ? tier : "quick";
+  const normalisedTier = resolveExecutorTier(tier);
   const engineTier = CLI_ENGINE_TIERS.has(normalisedTier);
   const deadlineMs = startTime + getHostedScanBudgetMs(normalisedTier);
 
@@ -513,7 +513,7 @@ export async function runScan(
   // A missing token is not fatal for a PUBLIC repo — loadRepoFiles reads the
   // anonymous archive. Private repos surface the real read failure below.
   const token = auth.token || "";
-  const normalisedTier = KNOWN_TIERS.has(tier) ? tier : "quick";
+  const normalisedTier = resolveExecutorTier(tier);
   const engineTier = CLI_ENGINE_TIERS.has(normalisedTier);
   // The archive and workspace load has its own allowance; the engine budget starts when the engine starts (hosted-budget.js).
   const loadDeadlineMs = startTime + HOSTED_LOAD_ALLOWANCE_MS;

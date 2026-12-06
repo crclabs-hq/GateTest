@@ -24,7 +24,7 @@ const { spawn } = require('node:child_process');
 const { captureWorkerError } = require('./worker-capture');
 const { hostDomainOf, repoUrlFor } = require('./scan-history-store');
 const { SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
-const { workerWallClockMs } = require('./hosted-budget');
+const { workerWallClockMs, normalizeExecutorTier } = require('./hosted-budget');
 const { egressCanary } = require('./scan-egress-canary');
 const { validateScanResult } = require('./scan-result-schema');
 
@@ -163,7 +163,9 @@ async function loadCredential(api, job, now = Date.now(), margin = DEFAULT_LIMIT
 /** Run one job in a fresh child over `transport`. Resolves { ok, result } | { ok:false, error, terminal }. */
 async function runJobInChild({ job, token, runnerPath, transport, requireWall, limits = DEFAULT_LIMITS }) {
   const meta = job && typeof job.metadata === 'object' && job.metadata ? job.metadata : null;
-  const jobTier = (job && typeof job.tier === 'string' && job.tier) || (meta && (meta.tier || meta.suite)) || 'deterministic';
+  const rawTier = [job && job.tier, meta && meta.tier, meta && meta.suite]
+    .find((v) => typeof v === 'string' && v.trim() !== '');
+  const jobTier = normalizeExecutorTier(rawTier, 'deterministic');
   const effectiveLimits = limits === DEFAULT_LIMITS ? limitsForTier(jobTier, DEFAULT_LIMITS) : limits;
   const doc = {
     repoUrl: repoUrlFor(hostDomainOf(job.host), job.repository), tier: jobTier, ref: job.sha || null,

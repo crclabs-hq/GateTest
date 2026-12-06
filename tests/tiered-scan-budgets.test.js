@@ -20,6 +20,7 @@ const { loadTsTree } = require('./helpers/load-ts-tree');
 const queueStore = require('../website/app/lib/scan-queue-store.js');
 const hostedBudget = require('../website/app/lib/hosted-budget.js');
 const workerProcess = require('../website/app/lib/scan-worker-process.js');
+const scanWorkerEntry = require('../scripts/scan-worker.js');
 
 const {
   HOSTED_SCAN_BUDGET_MS,
@@ -222,7 +223,11 @@ describe('D-AS — scan-executor.ts and scan-worker-process.js wire tiered budge
           fileContents: [{ path: 'index.js', content: 'export const x = 1;\n' }],
           truncated: false,
         }),
-        loadGitlabRepoFiles: async () => { throw new Error('not used'); },
+        loadGitlabRepoFiles: async () => ({
+          paths: ['index.js'],
+          fileContents: [{ path: 'index.js', content: 'export const x = 1;\n' }],
+          truncated: false,
+        }),
         resolveRepoAuth: async () => ({ token: 'tok', source: 'test' }),
         isRepoNotFound: () => false,
       },
@@ -288,7 +293,101 @@ describe('D-AS — scan-executor.ts and scan-worker-process.js wire tiered budge
 
     assert.strictEqual(sent[0].limits.wallClockMs, 420_000, 'quick wallClockMs = 240s + 90s + 90s');
     assert.strictEqual(sent[1].limits.wallClockMs, 1_080_000, 'forensic wallClockMs = 900s + 90s + 90s');
+    assert.strictEqual(sent[1].doc.tier, 'nuclear', 'forensic maps to canonical executor tier nuclear');
     assert.ok(sent[1].limits.wallClockMs + WORKER_KILL_GRACE_MS < getStuckScanThresholdMs('forensic'));
     assert.strictEqual(sent[2].limits.wallClockMs, 12_345, 'caller-supplied custom limits are preserved');
+  });
+
+  it('REGRESSION — scan-executor normalises forensic -> nuclear (900s) and aliases in runScan, runScanDirect, and runGitlabScan (never downgraded to quick)', async () => {
+    capturedDeadlines.length = 0;
+    const ghRes = await runScan('https://github.com/acme/demo', 'forensic');
+    assert.strictEqual(ghRes.status, 'complete');
+    assert.strictEqual(ghRes.engineMeta.engineBudgetMs, 900_000);
+    assert.strictEqual(capturedDeadlines.at(-1).tier, 'nuclear');
+
+    const glRes = await runScan('https://gitlab.com/acme/demo', '  FORENSIC  ');
+    assert.strictEqual(glRes.status, 'complete');
+    const glCall = capturedDeadlines.at(-1);
+    assert.strictEqual(glCall.tier, 'nuclear');
+    assert.ok(glCall.deadlineMs - glCall.now > 895_000 && glCall.deadlineMs - glCall.now <= 900_000);
+
+    const directFiles = [{ path: 'index.js', content: 'export const a = 1;\n' }];
+    for (const [input, wantTier, wantBudget] of [
+      ['forensic', 'nuclear', 900_000],
+      ['scan+fix', 'scan_fix', 600_000],
+      ['scan-fix', 'scan_fix', 600_000],
+      ['  FULL  ', 'full', 300_000],
+      ['deterministic', 'deterministic', 240_000],
+      ['bogus', 'quick', 240_000],
+      ['__proto__', 'quick', 240_000],
+    ]) {
+      capturedDeadlines.length = 0;
+      await runScanDirect(directFiles, input, 'demo');
+      const call = capturedDeadlines[0];
+      assert.strictEqual(call.tier, wantTier, `runScanDirect(${JSON.stringify(input)}) tier`);
+      const remaining = call.deadlineMs - call.now;
+      assert.ok(remaining > wantBudget - 5_000 && remaining <= wantBudget, `runScanDirect(${JSON.stringify(input)}) budget ~${wantBudget}ms (got ${remaining}ms)`);
+    }
+  });
+
+  it('REGRESSION — scan-worker-process maps non-executor suite labels / whitespace / non-strings to deterministic (never quick), while forensic -> nuclear + 1080s', async () => {
+    const sent = [];
+    const transport = {
+      kind: 'local',
+      exchange: async (doc, limits) => {
+        sent.push({ doc, limits });
+        return { text: JSON.stringify({ ok: true, result: { status: 'complete', modules: [], totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0, duration: 1 } }) };
+      },
+    };
+    const baseJob = { host: 'github', repository: 'acme/repo', sha: 'b'.repeat(40), base_sha: null };
+
+    const deterministicCases = [
+      { metadata: { suite: 'web' } },
+      { metadata: { suite: 'wp' } },
+      { metadata: { tier: '   ' } },
+      { metadata: { tier: 123 } },
+      { metadata: { tier: { bad: true } } },
+      { metadata: { tier: '__proto__' } },
+      { metadata: { tier: 'constructor' } },
+      { metadata: null },
+    ];
+    for (const patch of deterministicCases) {
+      await workerProcess.runJobInChild({ job: { ...baseJob, ...patch }, token: 't', runnerPath: '/r', transport, requireWall: false });
+      const last = sent.at(-1);
+      assert.strictEqual(last.doc.tier, 'deterministic', `case ${JSON.stringify(patch)} -> deterministic`);
+      assert.strictEqual(last.limits.wallClockMs, 420_000, `case ${JSON.stringify(patch)} -> 420s`);
+    }
+
+    for (const [patch, wantTier, wantWall] of [
+      [{ metadata: { tier: 'forensic' } }, 'nuclear', 1_080_000],
+      [{ metadata: { tier: '  ', suite: 'forensic' } }, 'nuclear', 1_080_000],
+      [{ metadata: { tier: 999, suite: 'scan+fix' } }, 'scan_fix', 780_000],
+      [{ metadata: { tier: 'FULL' } }, 'full', 480_000],
+    ]) {
+      await workerProcess.runJobInChild({ job: { ...baseJob, ...patch }, token: 't', runnerPath: '/r', transport, requireWall: false });
+      const last = sent.at(-1);
+      assert.strictEqual(last.doc.tier, wantTier, `case ${JSON.stringify(patch)} -> ${wantTier}`);
+      assert.strictEqual(last.limits.wallClockMs, wantWall, `case ${JSON.stringify(patch)} -> ${wantWall}ms`);
+      assert.strictEqual(last.doc.wallClockMs, wantWall, `doc.wallClockMs matches limits for ${wantTier}`);
+    }
+  });
+
+  it('REGRESSION — scripts/scan-worker.js child permits 480s/780s/1080s wallClockMs and caps >1080s safely', () => {
+    const { resolveChildWallClockMs, DEFAULT_CHILD_WALL_CLOCK_MS, MAX_CHILD_WALL_CLOCK_MS } = scanWorkerEntry;
+    assert.strictEqual(DEFAULT_CHILD_WALL_CLOCK_MS, 420_000);
+    assert.strictEqual(MAX_CHILD_WALL_CLOCK_MS, 1_080_000);
+
+    // Tiered and explicit smaller limits are honoured without truncation to 330s
+    for (const ms of [1_500, 420_000, 480_000, 780_000, 1_080_000]) {
+      assert.strictEqual(resolveChildWallClockMs(JSON.stringify({ wallClockMs: ms })), ms, `wallClockMs=${ms}`);
+    }
+    // Excessive values are capped at the Forensic ceiling (1_080_000 ms)
+    assert.strictEqual(resolveChildWallClockMs(JSON.stringify({ wallClockMs: 1_080_001 })), 1_080_000);
+    assert.strictEqual(resolveChildWallClockMs(JSON.stringify({ wallClockMs: 9_999_999 })), 1_080_000);
+
+    // Missing, non-positive, non-finite, or malformed inputs fall back safely to Quick (420s)
+    for (const raw of ['{}', 'not-json', '{"wallClockMs":0}', '{"wallClockMs":-5}', '{"wallClockMs":"bad"}', '{"wallClockMs":null}']) {
+      assert.strictEqual(resolveChildWallClockMs(raw), 420_000, `fallback for ${raw}`);
+    }
   });
 });
