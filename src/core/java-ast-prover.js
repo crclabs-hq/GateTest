@@ -17,7 +17,7 @@ const path = require('node:path');
 const { isExcludedDirAt } = require('./walk-excludes');
 const {
   tokenizeJava, findMatchingToken, splitCallArgs, splitTopLevelPlus,
-  evalConstantString, isPureConstantExpr, buildBraceScopes, getMethodScope,
+  evalConstantString, isPureConstantExpr, isConstantTernary, enclosingMethodName, buildBraceScopes, getMethodScope,
   getHeaderParamTokens, findAssignedVarBefore, collectClassInfo,
 } = require('./java-ast-lexer');
 
@@ -44,6 +44,8 @@ const FILE_IO_CTORS = new Set(['FileInputStream', 'FileOutputStream', 'FileReade
 const FILES_IO_PREFIXES = ['read', 'write', 'newInputStream', 'newOutputStream', 'newBufferedReader', 'newBufferedWriter', 'lines', 'copy', 'delete'];
 const JAVA_MODIFIERS = new Set(['public', 'private', 'protected', 'static', 'final', 'volatile', 'transient', 'synchronized', 'abstract', 'native', 'var']);
 
+const QUALIFIED_CONST_RE = /^[A-Z][A-Z0-9_]{2,}$/;
+
 function isSqlDynamicExpr(expr, state) {
   if (!expr || expr.length === 0) return false;
   if (expr.length === 1 && expr[0].type === 'ident') return state.taintedSql.has(expr[0].value);
@@ -66,11 +68,11 @@ function isSqlDynamicExpr(expr, state) {
   }
   const parts = splitTopLevelPlus(expr);
   if (parts.length < 2) return false;
-  let hasSqlText = false;
-  let hasDynamic = false;
+  let hasSqlText = false, hasDynamic = false;
   for (const part of parts) {
     const cVal = evalConstantString(part, state.constStrings);
     if (cVal !== null) { if (SQL_KEYWORD_RE.test(cVal)) hasSqlText = true; }
+    else if (part.length === 3 && part[0].type === 'ident' && part[1].value === '.' && QUALIFIED_CONST_RE.test(part[2].value)) continue;
     else {
       hasDynamic = true;
       if (part.length === 1 && part[0].type === 'ident' && state.taintedSql.has(part[0].value)) hasSqlText = true;
@@ -125,22 +127,88 @@ function exprHasNormalize(expr) {
   return false;
 }
 
-function hasXxeHardening(tokens, scopeStart, scopeEnd, varName, constStrings) {
+const XXE_HELPER_RE = /^(?:(?:disable|block|prevent|disallow).*?(?:external|entit|dtd|doctype|xxe)|(?:secure|harden).*?(?:factory|parser|xml)|configureSecure\w*)/i;
+const XXE_DERIVE_METHODS = new Set(['newDocumentBuilder', 'newSAXParser', 'getXMLReader', 'createXMLStreamReader', 'createXMLEventReader']);
+const SAFE_OIS_WORDS = new Set(['filter', 'filtered', 'filtering', 'safe', 'restrict', 'restricted', 'restricting', 'allowlist', 'allowlisted', 'whitelist', 'whitelisted']);
+const UNSAFE_OIS_RE = /unsafe|unfilter|unrestrict|insecure|disallow|allow_?(?:all|any|every)|(?:no|without|bypass|skip|disable)_?(?:filter|restrict|allowlist|whitelist)|not_?safe/i;
+const isFalseVal = (v) => v === 'false' || v === 'Boolean.FALSE';
+
+function isFilteredOisFactoryRhs(rhs) {
+  let hasSafe = false;
+  for (const x of rhs) {
+    if (x.type !== 'ident') continue;
+    if (UNSAFE_OIS_RE.test(x.value)) return false;
+    const words = x.value.replace(/([a-z])([A-Z])/g, '$1_$2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2').toLowerCase().split('_').filter(Boolean);
+    if (words.some((w) => SAFE_OIS_WORDS.has(w)) || words.some((w, idx) => w === 'allow' && words[idx + 1] === 'list')) hasSafe = true;
+  }
+  return hasSafe;
+}
+function isXxeFeatureHardened(k, v, toks, constStrings) {
+  if (/disallow-doctype-decl|DISALLOW_DOCTYPE/i.test(k) && v === 'true') return 'full';
+  if (/external-general-entities|EXTERNAL_GENERAL_ENTITIES/i.test(k) && isFalseVal(v)) return 'gen';
+  if (/external-parameter-entities|EXTERNAL_PARAMETER_ENTITIES/i.test(k) && isFalseVal(v)) return 'param';
+  if (/IS_SUPPORTING_EXTERNAL_ENTITIES|isSupportingExternalEntities|SUPPORT_DTD|supportDTD/i.test(k) && isFalseVal(v)) return 'full';
+  return /ACCESS_EXTERNAL_DTD/i.test(k) && evalConstantString(toks, constStrings) === '' ? 'full' : null;
+}
+function collectDerivedXmlVars(tokens, scopeStart, scopeEnd, varName) {
+  const vars = new Set([varName]);
+  for (let i = scopeStart + 1; i <= scopeEnd; i += 1) {
+    if (tokens[i].value !== '=' || tokens[i - 1].type !== 'ident') continue;
+    let end = i + 1;
+    while (end <= scopeEnd && tokens[end].value !== ';' && tokens[end].value !== '{') end += 1;
+    for (let k = i + 1; k + 2 < end; k += 1) {
+      if (tokens[k].type === 'ident' && vars.has(tokens[k].value) && tokens[k + 1].value === '.' && XXE_DERIVE_METHODS.has(tokens[k + 2].value)) { vars.add(tokens[i - 1].value); break; }
+    }
+  }
+  return vars;
+}
+function hasXxeHardening(tokens, scopeStart, scopeEnd, varName, constStrings, callIdx) {
+  if (!varName) {
+    for (let i = scopeStart; i < callIdx; i += 1) {
+      if (tokens[i].type === 'ident' && XXE_HELPER_RE.test(tokens[i].value) && tokens[i + 1]?.value === '(' && callIdx > i + 1 && callIdx < findMatchingToken(tokens, i + 1, '(', ')')) return true;
+    }
+    return false;
+  }
+  const relatedVars = collectDerivedXmlVars(tokens, scopeStart, scopeEnd, varName);
+  let disGen = false, disParam = false;
+  const hitFeature = (kToks, vToks) => {
+    const h = isXxeFeatureHardened(evalConstantString(kToks, constStrings) || kToks.map((x) => x.value).join(''), vToks.map((x) => x.value).join(''), vToks, constStrings);
+    if (h === 'full') return true;
+    if (h === 'gen') disGen = true; else if (h === 'param') disParam = true;
+    return false;
+  };
   for (let i = scopeStart; i <= scopeEnd; i += 1) {
     const t = tokens[i];
-    if (t.type !== 'ident' || i === scopeStart || tokens[i - 1].value !== '.' || i + 1 > scopeEnd || tokens[i + 1].value !== '(') continue;
-    const recv = i >= 2 && tokens[i - 2].type === 'ident' ? tokens[i - 2].value : null;
-    if (varName && recv && recv !== varName) continue;
-    const args = splitCallArgs(tokens, i + 1, findMatchingToken(tokens, i + 1, '(', ')'));
-    if (args.length < 2) continue;
-    const keyStr = evalConstantString(args[0], constStrings) || args[0].map((x) => x.value).join('');
-    const valStr = args[1].map((x) => x.value).join('');
-    if (t.value === 'setFeature' && /disallow-doctype-decl|DISALLOW_DOCTYPE/i.test(keyStr) && valStr === 'true') return true;
-    if (t.value === 'setProperty' && /IS_SUPPORTING_EXTERNAL_ENTITIES|isSupportingExternalEntities|SUPPORT_DTD|supportDTD/i.test(keyStr)
-      && (valStr === 'false' || valStr === 'Boolean.FALSE')) return true;
-    if (t.value === 'setAttribute' && /ACCESS_EXTERNAL_DTD/i.test(keyStr) && evalConstantString(args[1], constStrings) === '') return true;
+    if (t.type !== 'ident' || i + 1 > scopeEnd || tokens[i + 1].value !== '(') continue;
+    const isMethod = i > scopeStart && tokens[i - 1].value === '.';
+    const recv = isMethod && i >= 2 && tokens[i - 2].type === 'ident' ? tokens[i - 2].value : null;
+    const closeP = findMatchingToken(tokens, i + 1, '(', ')');
+    const args = splitCallArgs(tokens, i + 1, closeP);
+    if (t.value === 'setEntityResolver' && isMethod && recv && relatedVars.has(recv)) {
+      const b = tokens.slice(i + 1, closeP);
+      const hasEmptySrc = b.some((x) => x.value === 'InputSource')
+        && b.some((x, k) => (x.value === 'StringReader' && b[k + 1]?.value === '(' && b[k + 2]?.type === 'string' && b[k + 2].value === '')
+          || (x.value === 'ByteArrayInputStream' && b.slice(k + 1, k + 8).some((y, m, arr) => y.value === 'byte' && arr[m + 2]?.value === '0')));
+      if (hasEmptySrc && !b.some((x, k) => (x.value === 'return' || x.value === '->') && b[k + 1]?.value === 'null')) return true;
+      continue;
+    }
+    if (XXE_HELPER_RE.test(t.value) && ((callIdx > i + 1 && callIdx < closeP) || args.some((a) => a.length === 1 && relatedVars.has(a[0].value)))) return true;
+    if (t.value === 'setFeature' && args.length >= 3 && args[0].length === 1 && relatedVars.has(args[0][0].value)) { if (hitFeature(args[1], args[2])) return true; continue; }
+    if (isMethod && recv && relatedVars.has(recv) && args.length >= 2 && (t.value === 'setFeature' || t.value === 'setProperty' || t.value === 'setAttribute') && hitFeature(args[0], args[1])) return true;
   }
-  return false;
+  return disGen && disParam;
+}
+
+function isDomCreationOnly(tokens, callIdx, scopeEnd) {
+  const lim = Math.min(scopeEnd, callIdx + 60);
+  let hasCreate = false;
+  for (let i = callIdx + 1; i < lim; i += 1) {
+    if (tokens[i].type === 'ident' && tokens[i - 1].value === '.' && tokens[i + 1].value === '(') {
+      if (tokens[i].value === 'parse') return false;
+      if (tokens[i].value === 'newDocument' || tokens[i].value === 'getDOMImplementation') hasCreate = true;
+    }
+  }
+  return hasCreate;
 }
 
 function hasResolveClassInRange(tokens, start, end) {
@@ -198,48 +266,44 @@ function checkPathSinkArg(tokens, scopeStart, callIdx, argTokens, state, filePat
 }
 
 function handleAssignment(tokens, i, scopeStart, scopeEnd, state) {
-  const t = tokens[i];
-  const lhs = tokens[i - 1].value;
-  const isDecl = i >= scopeStart + 2 && tokens[i - 2].type === 'ident' && !JAVA_MODIFIERS.has(tokens[i - 2].value);
-  const declType = isDecl ? tokens[i - 2].value : '';
-  let end = i + 1;
-  let pDepth = 0;
-  let bDepth = 0;
+  const t = tokens[i], lhs = tokens[i - 1].value;
+  const declType = i >= scopeStart + 2 && tokens[i - 2].type === 'ident' && !JAVA_MODIFIERS.has(tokens[i - 2].value) ? tokens[i - 2].value : '';
+  let end = i + 1, pDepth = 0, bDepth = 0;
   while (end <= scopeEnd) {
     const v = tokens[end].value;
-    if (v === '(') pDepth += 1;
-    else if (v === ')' && pDepth > 0) pDepth -= 1;
-    else if (v === '{') bDepth += 1;
-    else if (v === '}' && bDepth > 0) bDepth -= 1;
+    if (v === '(') pDepth += 1; else if (v === ')' && pDepth > 0) pDepth -= 1;
+    else if (v === '{') bDepth += 1; else if (v === '}' && bDepth > 0) bDepth -= 1;
     else if ((v === ';' || (v === ')' && pDepth === 0)) && bDepth === 0) break;
     end += 1;
   }
   const rhs = tokens.slice(i + 1, end);
 
-  if (declType === 'ObjectInputStream' || (rhs[0] && rhs[0].value === 'new' && rhs[1] && rhs[1].value === 'ObjectInputStream')) {
+  if (declType === 'ByteArrayOutputStream' || rhs.some((x) => x.value === 'ByteArrayOutputStream')) state.baosVars.add(lhs);
+  if (rhs.some((x) => x.value === 'ByteArrayInputStream') && rhs.some((x) => x.type === 'ident' && state.baosVars.has(x.value))) state.localBaisVars.add(lhs);
+  const isNewOis = rhs.some((x, idx) => x.value === 'new' && rhs.slice(idx + 1, idx + 8).some((y) => y.value === 'ObjectInputStream'));
+  if ((declType === 'ObjectInputStream' || isNewOis) && (isNewOis || !isFilteredOisFactoryRhs(rhs))) {
     state.oisVars.add(lhs);
-    if (hasResolveClassInRange(tokens, i + 1, Math.min(end, scopeEnd))) state.oisSafeAnon.add(lhs);
+    if (hasResolveClassInRange(tokens, i + 1, Math.min(end, scopeEnd)) || rhs.some((x) => x.type === 'ident' && (state.localBaisVars.has(x.value) || state.baosVars.has(x.value)))) state.oisSafeAnon.add(lhs);
   }
   if (declType === 'ProcessBuilder' || (rhs[0] && rhs[0].value === 'new' && rhs[1] && rhs[1].value === 'ProcessBuilder')) state.processBuilderVars.add(lhs);
   if (declType === 'Runtime' || (rhs.length >= 4 && rhs[0].value === 'Runtime' && rhs[2].value === 'getRuntime')) state.runtimeVars.add(lhs);
 
   if (t.value === '+=') {
-    const prevConst = state.constStrings.get(lhs);
-    const rhsConst = evalConstantString(rhs, state.constStrings);
+    const prevConst = state.constStrings.get(lhs), rhsConst = evalConstantString(rhs, state.constStrings);
     if (prevConst !== undefined && rhsConst !== null) state.constStrings.set(lhs, prevConst + rhsConst);
     else if ((prevConst && SQL_KEYWORD_RE.test(prevConst)) || state.taintedSql.has(lhs) || (rhsConst ? SQL_KEYWORD_RE.test(rhsConst) : isSqlDynamicExpr(rhs, state))) {
-      state.taintedSql.add(lhs);
-      state.constStrings.delete(lhs);
+      state.taintedSql.add(lhs); state.constStrings.delete(lhs);
     }
   } else {
     const cVal = evalConstantString(rhs, state.constStrings);
-    if (cVal !== null) { state.constStrings.set(lhs, cVal); state.taintedSql.delete(lhs); }
+    if (cVal !== null || isConstantTernary(rhs, state.constStrings)) { state.constStrings.set(lhs, cVal !== null ? cVal : ''); state.taintedSql.delete(lhs); }
     else {
       state.constStrings.delete(lhs);
       if (isSqlDynamicExpr(rhs, state)) state.taintedSql.add(lhs);
       if (rhs.length >= 4 && rhs[0].value === 'new' && rhs[1].value === 'StringBuilder' && rhs[2].value === '(') {
         const sbArgs = splitCallArgs(rhs, 2, findMatchingToken(rhs, 2, '(', ')'));
-        if (sbArgs.length === 1) {
+        if (sbArgs.length === 0) state.constStrings.set(lhs, '');
+        else if (sbArgs.length === 1) {
           const initStr = evalConstantString(sbArgs[0], state.constStrings);
           if (initStr !== null) state.constStrings.set(lhs, initStr);
           else if (isSqlDynamicExpr(sbArgs[0], state)) state.taintedSql.add(lhs);
@@ -247,30 +311,20 @@ function handleAssignment(tokens, i, scopeStart, scopeEnd, state) {
       }
     }
   }
-
   if (isDynamicPathCtor(rhs, state.constStrings)) state.pathVars.set(lhs, { normalized: exprHasNormalize(rhs) });
-  else if (rhs[0] && rhs[0].type === 'ident' && state.pathVars.has(rhs[0].value)) {
-    state.pathVars.set(lhs, { normalized: state.pathVars.get(rhs[0].value).normalized || exprHasNormalize(rhs) });
-  }
+  else if (rhs[0] && rhs[0].type === 'ident' && state.pathVars.has(rhs[0].value)) state.pathVars.set(lhs, { normalized: state.pathVars.get(rhs[0].value).normalized || exprHasNormalize(rhs) });
 }
 
 function analyzeMethodScope(tokens, scopeStart, scopeEnd, classInfo, filePath, findings) {
   if (!tokens.length || scopeStart > scopeEnd) return;
   const state = {
-    constStrings: new Map(classInfo.constants),
-    taintedSql: new Set(),
-    runtimeVars: new Set(),
-    processBuilderVars: new Set(),
-    oisVars: new Set(),
-    oisSafeAnon: new Set(),
-    pathVars: new Map(),
+    constStrings: new Map(classInfo.constants), taintedSql: new Set(), runtimeVars: new Set(), processBuilderVars: new Set(),
+    oisVars: new Set(), oisSafeAnon: new Set(), baosVars: new Set(), localBaisVars: new Set(), pathVars: new Map(),
   };
-
+  const methodName = enclosingMethodName(tokens, scopeStart);
   const paramToks = getHeaderParamTokens(tokens, scopeStart);
   for (let p = 0; p < paramToks.length - 1; p += 1) {
-    if (paramToks[p].type === 'ident' && paramToks[p].value === 'ObjectInputStream' && paramToks[p + 1].type === 'ident') {
-      state.oisVars.add(paramToks[p + 1].value);
-    }
+    if (paramToks[p].type === 'ident' && paramToks[p].value === 'ObjectInputStream' && paramToks[p + 1].type === 'ident') state.oisVars.add(paramToks[p + 1].value);
   }
 
   for (let i = scopeStart; i <= scopeEnd; i += 1) {
@@ -323,11 +377,12 @@ function analyzeMethodScope(tokens, scopeStart, scopeEnd, classInfo, filePath, f
     }
     if (XXE_FACTORIES.has(recv) && XXE_CTORS.has(method)) {
       const assignedVar = findAssignedVarBefore(tokens, i - 2, scopeStart);
-      if (!assignedVar || !hasXxeHardening(tokens, scopeStart, scopeEnd, assignedVar, state.constStrings)) {
+      if (recv === 'DocumentBuilderFactory' && isDomCreationOnly(tokens, i, scopeEnd)) continue;
+      if (!hasXxeHardening(tokens, scopeStart, scopeEnd, assignedVar || null, state.constStrings, i)) {
         emitFinding(findings, 'java-xxe-unsafe-parser', filePath, t.line, `${recv}.${method}() created without disallow-doctype-decl or external entity hardening`, 'Disable DOCTYPE declarations or external entities on the XML parser factory.');
       }
     }
-    if (method === 'readObject') {
+    if (method === 'readObject' && methodName !== 'readObjectOverride') {
       const isInlineOis = i >= scopeStart + 4 && tokens[i - 2].value === ')' && tokens.slice(Math.max(scopeStart, i - 12), i).some((x) => x.value === 'ObjectInputStream');
       if ((state.oisVars.has(recv) || isInlineOis) && !(recv && state.oisSafeAnon.has(recv)) && !classInfo.hasResolveClass && !hasObjectInputFilterBefore(tokens, scopeStart, i, recv || null)) {
         emitFinding(findings, 'java-unsafe-deserialization', filePath, t.line, 'ObjectInputStream.readObject() invoked without ObjectInputFilter or resolveClass() allowlist', 'Configure ois.setObjectInputFilter(...) with an explicit class allowlist before calling readObject().');
@@ -350,7 +405,7 @@ function scanJavaSource(source, filePath = 'Main.java') {
     if (tokens.length > 0) analyzeMethodScope(tokens, 0, tokens.length - 1, { constants: new Map(), hasResolveClass: false }, filePath, findings);
   } else {
     for (let i = 0; i < tokens.length; i += 1) {
-      if (enclosing[i] >= 0 && scopes[enclosing[i]].kind === 'type') continue;
+      if (enclosing[i] < 0 || scopes[enclosing[i]].kind === 'type') continue;
       const m = getMethodScope(scopes, enclosing, i, tokens.length);
       const key = `${m.start}:${m.end}`;
       if (analyzedRanges.has(key)) { i = m.end; continue; }
