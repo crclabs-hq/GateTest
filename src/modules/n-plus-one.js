@@ -59,7 +59,7 @@
  * method signatures to the query-method table.
  */
 
-const fs = require('fs');
+const { safeReadTextFile, resolveProjectRoot, ensureResult, recordFileNotChecked } = require('../core/module-file-guard');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { reasonedMarkerAt } = require('../core/inline-markers');
@@ -320,39 +320,34 @@ class NPlusOneModule extends BaseModule {
   }
 
   async run(result, config) {
-    const projectRoot = config.projectRoot;
+    result = ensureResult(result);
+    const projectRoot = resolveProjectRoot(config);
     // Shared walk replaced a private readdir sweep so --diff scans shrink the file set (KI #104).
     const files = this._collectFiles(projectRoot, SOURCE_EXTS, EXTRA_EXCLUDES);
 
     if (files.length === 0) {
-      result.addCheck('n-plus-one:no-files', true, {
-        severity: 'info',
-        message: 'No JS/TS source files found — skipping',
-      });
+      result.addCheck('n-plus-one:no-files', true, { severity: 'info', message: 'No JS/TS source files found — skipping' });
       return;
     }
 
-    result.addCheck('n-plus-one:scanning', true, {
-      severity: 'info',
-      message: `Scanning ${files.length} JS/TS file(s)`,
-    });
+    result.addCheck('n-plus-one:scanning', true, { severity: 'info', message: `Scanning ${files.length} JS/TS file(s)` });
 
     let issues = 0;
-    for (const file of files) {
-      issues += this._scanFile(file, projectRoot, result);
-    }
+    let anyNotChecked = false;
+    const tracked = { addCheck: (name, passed, meta) => { if (meta && meta.notChecked) anyNotChecked = true; return result.addCheck(name, passed, meta); } };
+    for (const file of files) issues += this._scanFile(file, projectRoot, tracked);
 
-    result.addCheck('n-plus-one:summary', true, {
-      severity: 'info',
-      message: `N+1 scan: ${files.length} file(s), ${issues} issue(s)`,
-    });
+    result.addCheck('n-plus-one:summary', true, { severity: 'info', ...(anyNotChecked ? { notChecked: true } : {}), message: `N+1 scan: ${files.length} file(s), ${issues} issue(s)` });
   }
 
   _scanFile(file, projectRoot, result) {
-    let content;
-    try { content = fs.readFileSync(file, 'utf-8'); } catch { return 0; }
-
     const rel = repoRelative(projectRoot, file);
+    const read = safeReadTextFile(file);
+    if (!read.ok) { recordFileNotChecked(result, 'n-plus-one', rel, read); return 0; }
+    try { return this._scanContent(read.content, file, rel, result); } catch (err) { recordFileNotChecked(result, 'n-plus-one', rel, err); return 0; }
+  }
+
+  _scanContent(content, file, rel, result) {
     const lines = content.split(/\r?\n/);
     const masked = this._maskedLines(content);
     let issues = 0;

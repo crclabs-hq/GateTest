@@ -1,101 +1,22 @@
 /**
  * Async-Iteration Module — async callbacks in the wrong iterator.
  *
- * JavaScript's array iterators were designed before async/await and
- * they interact with Promises in silently-broken ways. Every team has
- * these bugs. None of the mainstream linters catch the real ones.
- *
- * THE FOUR BUGS:
- *
- *   (1) `.reduce(async (acc, item) => { ... })` — "async reducer"
- *       The accumulator becomes a Promise chain. Every iteration the
- *       callback has to `await acc` to get the previous value. You've
- *       accidentally serialised what looked like a functional pipeline,
- *       and if you *don't* await `acc` your spreads/concats start
- *       returning `{ then: [Function] }` shaped garbage.
- *
- *   (2) `.filter(async x => ...)` — "async filter"
- *       The filter predicate now returns a Promise. Promises are
- *       truthy. Every single item passes the filter. Your 10,000-item
- *       list "works" on small test data because the elements happen to
- *       match anyway. It ships. Production fails silently in ways you
- *       can't trace.
- *
- *   (3) `.some(async x => ...)` / `.every(async x => ...)` — same
- *       shape as filter. `some` returns true on the first item; `every`
- *       returns true for all items. Short-circuit semantics don't
- *       survive contact with Promises.
- *
- *   (4) `.forEach(async x => { await ... })` — "async forEach"
- *       forEach ignores the return values. The developer wrote
- *       `await` inside expecting sequential execution; instead
- *       forEach fires every callback in parallel, doesn't await any
- *       of them, errors get swallowed and ordering is lost. The
- *       outer function returns *before* the inner awaits resolve.
- *
- *   (5) `.map(async x => ...)` without `Promise.all` — "unwrapped map"
- *       map returns an array of Promises. If the caller then does
- *       `for (const r of results) console.log(r)`, they're logging
- *       Promise objects, not values. Warning-level because the "fix"
- *       (wrap in `Promise.all`) is so common that most real map calls
- *       ARE wrapped and we only flag the unwrapped ones.
+ * Rules:
+ *   error:   `async-iteration:async-reduce:<rel>:<line>` — `.reduce(async ...)`
+ *            without awaiting the accumulator turns it into a Promise chain.
+ *   error:   `async-iteration:async-predicate:<rel>:<line>` — `.filter`/`.some`/
+ *            `.every`/`.find*` with an async callback (Promise is always truthy).
+ *   warning: `async-iteration:async-foreach:<rel>:<line>` — `.forEach(async ...)`
+ *            ignores returned Promises (exempts known async cursors/streams/iterables).
+ *   warning: `async-iteration:unwrapped-map:<rel>:<line>` — `.map`/`.flatMap(async ...)`
+ *            not wrapped in `Promise.all(...)` / `.then(...)`.
+ *   warning: `async-iteration:stream-decode-stall:<rel>:<line>` — whole stream
+ *            buffered and newline-split in one synchronous step on a server path
+ *            without a <= 1 MiB byte cap (`src/core/stream-decode-stall.js`).
  *
  * False-positive avoidance:
- *   - `Promise.all(arr.map(async ...))` and `await Promise.all(...)`
- *     — fine, never flag
- *   - `.map(async ...)` whose result is immediately `await`ed as part
- *     of `Promise.all` — fine
- *   - Test/spec/fixture files — downgrade error → warning (real bugs,
- *     but tests intentionally use weird shapes)
- *   - Comments / strings — ignored
- *   - Explicit `// async-iteration-ok` marker on the same or
- *     preceding line — respected
- *
- * Competitors:
- *   - ESLint `no-async-promise-executor` — catches `new Promise(async ...)`
- *     only. Nothing for .reduce/.filter/.some/.every.
- *   - ESLint `no-array-callback-reference` — unrelated.
- *   - `eslint-plugin-unicorn/no-await-in-promise-methods` — narrow
- *     Promise.all/allSettled case only.
- *   - `@typescript-eslint/no-floating-promises` — catches some .forEach
- *     cases but only if strict TypeScript config is on AND result is
- *     not assigned.
- *   - `@typescript-eslint/no-misused-promises` — closest competitor,
- *     but opt-in, narrow, and misses `.reduce` entirely.
- *   - SonarQube — one rule for `forEach`, nothing else.
- *
- * Rules:
- *
- *   error:   `arr.reduce(async ...)` — silent serialisation + Promise
- *            accumulator anti-pattern.
- *            (rule: `async-iteration:async-reduce:<rel>:<line>`)
- *
- *   error:   `arr.filter(async ...)` / `.some(async ...)` /
- *            `.every(async ...)` — Promise is truthy, predicate is
- *            meaningless.
- *            (rule: `async-iteration:async-predicate:<rel>:<line>`)
- *
- *   warning: `arr.forEach(async ...)` — forEach ignores returned
- *            Promises, the enclosing function finishes before the
- *            awaits do.
- *            (rule: `async-iteration:async-foreach:<rel>:<line>`)
- *
- *   warning: `arr.map(async ...)` not wrapped in `Promise.all(...)` —
- *            resulting array is Promises, not values.
- *            (rule: `async-iteration:unwrapped-map:<rel>:<line>`)
- *
- *   warning: a whole child-process / HTTP stream read into memory, then
- *            split on newlines and walked in ONE synchronous step on a
- *            server path (a handler, or reachable from one through the import graph), with no byte cap of 1 MiB or less — a measured
- *            364 ms event-loop stall (Gluecron #7740). Decode per chunk with
- *            `new TextDecoder().decode(chunk, { stream: true })`, carry the
- *            partial line, and yield every ~15 ms, or cap the bytes. The
- *            analysis is `src/core/stream-decode-stall.js`; the producer,
- *            cap and split may sit one call apart (the import graph's
- *            resolution) and an unresolvable cap or callee reads "not checked".
- *            (rule: `async-iteration:stream-decode-stall:<rel>:<line>`)
- *
- * TODO(gluecron): host-neutral — pure JS/TS source scan.
+ *   - `Promise.all(arr.map(async ...))`, awaited streams/cursors/AsyncIterables,
+ *     comments/strings (masked), test-path severity downgrade, and `// async-iteration-ok`.
  */
 
 const fs = require('fs');
@@ -147,23 +68,138 @@ function isInsidePromiseCombinator(before) {
 const REDUCER_LOOKAHEAD_LINES = 200;
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/**
- * Does the async reducer whose call opens at (line `at`, column `open`) await
- * its own accumulator — the first parameter — in its body? Read on the MASKED
- * lines, so `'await acc'` inside a string or a comment does not count.
- * Only a plain identifier first parameter is judged (`async ({ a }, x)` is
- * not), `await acc` / `(await acc)` count, `await check(acc)` does not (the
- * accumulator is handed on, not unwrapped), and a call that never closes is
- * "no": the finding stands.
- */
+const ASYNC_ITERABLE_RE = /\b(?:Bluebird|AveAzul|scramjet|AsyncArray|AsyncIterable|FSAsyncIterable|swear)\b|(?<![.\w$])\$\$\s*\(|\belement\s*\.\s*all\s*\(|\.(?:where|chatType)\s*\(/;
+const NON_ARRAY_RECEIVER_RE = /['"`]\s*$/;
+const ASYNC_CHAIN_METHODS = new Set(['toArray', 'mapSeries', 'tap', 'first', 'get', 'use', 'command', 'read']);
+const SYNC_ARRAY_METHODS = new Set(['split', 'map', 'filter', 'slice', 'concat', 'flat', 'flatMap', 'reverse', 'toArray', 'readdir', 'readFile', 'readdirSync']);
+const MONGO_CURSOR_MODS = new Set(['sort', 'limit', 'skip', 'project', 'batchSize', 'hint', 'maxTimeMS', 'collation', 'readPref']);
+const ASYNC_FACTORY_CALLS = new Set(['createReadStream', 'opendir', 'createInterface', 'aggregate', 'cursor', 'watch', 'listCollections', 'listDatabases', 'listIndexes', 'pipe']);
+const STREAM_FROM_ROOTS = new Set(['Readable', 'Transform', 'PassThrough']);
+const MONGO_ROOT_RE = /^(?:db|coll?(?:ection)?|mongo\w*|bucket)$/i;
+const ASYNC_RECEIVER_SUFFIX_RE = /(?:cursor|stream|readable|observable|asyncIterable|asyncIterator|asyncGenerator)$/i;
+const CONTINUATION_END_RE = /(?:(?<!\+)\+|(?<!-)-|[.,(:?[=*/%&|^!~<>]|=>|\b(?:await|new|else|do|try|case|in|of))$/;
+const CONTINUATION_START_RE = /^(?:\?\.|[.)\]}])/;
+
+function findCloseParen(text, start) {
+  for (let k = start, d = 0; k < text.length; k += 1) {
+    if (text[k] === '(') d += 1;
+    else if (text[k] === ')' && --d === 0) return k;
+  }
+  return -1;
+}
+
+function extractStatementHead(masked, lineIdx, matchIdx) {
+  const raw = [...masked.slice(Math.max(0, lineIdx - 10), lineIdx), masked[lineIdx].slice(0, matchIdx)];
+  let depth = 0;
+  const scan = (s) => {
+    for (let k = s.length - 1; k >= 0; k -= 1) {
+      if (s[k] === ')' || s[k] === ']' || s[k] === '}') depth += 1;
+      else if (s[k] === '(' || s[k] === '[' || s[k] === '{') depth -= 1;
+    }
+  };
+  let first = raw.length - 1;
+  let firstTrim = raw[first].trim();
+  scan(raw[first]);
+  for (let i = raw.length - 2; i >= 0 && depth >= 0; i -= 1) {
+    const tr = raw[i].trim();
+    if (!tr) continue;
+    if (tr.endsWith(';') && depth === 0) break;
+    if (!(depth > 0 || !firstTrim || CONTINUATION_START_RE.test(firstTrim) || CONTINUATION_END_RE.test(tr))) break;
+    first = i;
+    firstTrim = tr;
+    scan(raw[i]);
+  }
+  const joined = raw.slice(first).join('\n');
+  for (let k = joined.length - 1, d = 0; k >= 0; k -= 1) {
+    const ch = joined[k];
+    if (ch === ')' || ch === ']' || ch === '}') {
+      if (ch === '}' && d === 0 && joined.slice(k + 1).trim() && !/^(?:\?\.|\.)/.test(joined.slice(k + 1).trim())) return joined.slice(k + 1);
+      d += 1;
+    } else if (ch === '(' || ch === '[' || ch === '{') {
+      if (d === 0) return joined.slice(k + 1);
+      d -= 1;
+    } else if (ch === ';' && d === 0) return joined.slice(k + 1);
+  }
+  return joined;
+}
+
+function parseReceiverChain(head) {
+  let top = '';
+  for (let i = 0, d = 0; i < head.length; i += 1) {
+    const ch = head[i];
+    if (ch === '(' || ch === '[') { if (d === 0) top += ch; d += 1; }
+    else if (ch === ')' || ch === ']') { if (d === 1) top += ch; d = Math.max(0, d - 1); }
+    else if (d === 0) top += ch;
+  }
+  top = top.trim();
+  const segments = [];
+  let i = top.length - 1;
+  while (i >= 0) {
+    while (i >= 0 && /\s/.test(top[i])) i -= 1;
+    const called = i >= 1 && top[i] === ')' && top[i - 1] === '(';
+    if (called) { i -= 2; while (i >= 0 && /\s/.test(top[i])) i -= 1; }
+    const end = i + 1;
+    while (i >= 0 && /[\w$]/.test(top[i])) i -= 1;
+    const name = top.slice(i + 1, end);
+    if (!name || !/^[A-Za-z_$]/.test(name)) return null;
+    segments.push({ name, called });
+    while (i >= 0 && /\s/.test(top[i])) i -= 1;
+    if (i >= 0 && top[i] === '.') { i -= top[i - 1] === '?' ? 2 : 1; continue; }
+    break;
+  }
+  if (!segments.length) return null;
+  segments.reverse();
+  let pre = top.slice(0, i + 1).trimEnd();
+  if (pre.endsWith('new') && (pre.length === 3 || !/[\w$.]/.test(pre[pre.length - 4]))) pre = pre.slice(0, -3).trimEnd();
+  const awaited = pre.endsWith('await') && (pre.length === 5 || !/[\w$.]/.test(pre[pre.length - 6]));
+  return { segments, awaited };
+}
+
+function isAsyncForeachChain(head) {
+  const parsed = parseReceiverChain(head);
+  if (!parsed) return false;
+  const { segments, awaited } = parsed;
+  const last = segments[segments.length - 1];
+  if (last.called && SYNC_ARRAY_METHODS.has(last.name)) return false;
+  let idx = segments.length - 1;
+  while (idx >= 0 && segments[idx].called && MONGO_CURSOR_MODS.has(segments[idx].name)) idx -= 1;
+  if (idx >= 0 && segments[idx].called && (segments[idx].name === 'cursor' || segments[idx].name === 'aggregate') && (idx >= 1 || awaited)) return true;
+  if (!awaited) return false;
+  if (ASYNC_RECEIVER_SUFFIX_RE.test(last.name) || (last.called && ASYNC_FACTORY_CALLS.has(last.name))) return true;
+  if (segments.length >= 2 && last.called && last.name === 'from' && STREAM_FROM_ROOTS.has(segments[segments.length - 2].name)) return true;
+  if (segments.some((s, k) => s.name === 'fsPromises' || (s.name === 'fs' && segments[k + 1] && segments[k + 1].name === 'promises'))) return true;
+  return idx >= 1 && segments[idx].called && segments[idx].name === 'find' && segments.slice(0, idx).some((s) => MONGO_ROOT_RE.test(s.name));
+}
+
+function hasAsyncChainedTail(masked, lineIdx, openCol) {
+  if (openCol === -1) return false;
+  const text = [masked[lineIdx].slice(openCol), ...masked.slice(lineIdx + 1, lineIdx + REDUCER_LOOKAHEAD_LINES)].join('\n');
+  let pos = findCloseParen(text, 0);
+  if (pos === -1) return false;
+  pos += 1;
+  while (pos < text.length) {
+    const m = /^\s*\??\.\s*([A-Za-z_$][\w$]*)\s*\(/.exec(text.slice(pos));
+    if (!m) return false;
+    if (ASYNC_CHAIN_METHODS.has(m[1])) return true;
+    const close = findCloseParen(text, pos + m[0].length - 1);
+    if (close === -1) return false;
+    pos = close + 1;
+  }
+  return false;
+}
+
+function isAsyncCapableIterator(masked, lineIdx, matchIdx, method, fileHasAsyncIterable) {
+  if (NON_ARRAY_RECEIVER_RE.test(masked[lineIdx].slice(0, matchIdx))) return true;
+  const head = extractStatementHead(masked, lineIdx, matchIdx);
+  if (ASYNC_ITERABLE_RE.test(head)) return true;
+  if (method === 'forEach' && isAsyncForeachChain(head)) return true;
+  if (fileHasAsyncIterable && /\.(?:dirents|subdirs|files)\s*\(/.test(head)) return true;
+  return hasAsyncChainedTail(masked, lineIdx, masked[lineIdx].indexOf('(', matchIdx));
+}
+
 function awaitsAccumulator(masked, at, open) {
   const text = [masked[at].slice(open), ...masked.slice(at + 1, at + 1 + REDUCER_LOOKAHEAD_LINES)].join('\n');
-  let depth = 0;
-  let close = -1;
-  for (let k = 0; k < text.length; k += 1) {
-    if (text[k] === '(') depth += 1;
-    else if (text[k] === ')' && --depth === 0) { close = k; break; }
-  }
+  const close = findCloseParen(text, 0);
   if (close === -1) return false;
   const callback = text.slice(1, close);
   const head = /^\s*async\s*(?:function\s*[\w$]*\s*)?\(\s*([A-Za-z_$][\w$]*)\s*[,)]/.exec(callback)
@@ -231,6 +267,7 @@ class AsyncIterationModule extends BaseModule {
     // `.forEach(async` inside a doc string, a template a generator writes to
     // disk, or a block comment that opened lines earlier is data, not a call.
     const masked = this._maskedLines(content);
+    const fileHasAsyncIterable = /\b(?:FS)?AsyncIterable\b|\bAsyncArray\b/.test(content);
     let issues = this._scanStreamStalls(file, rel, content, masked, result);
 
     for (let i = 0; i < lines.length; i += 1) {
@@ -301,6 +338,7 @@ class AsyncIterationModule extends BaseModule {
         }
 
         if (method === 'filter' || method === 'some' || method === 'every' || method === 'find' || method === 'findIndex' || method === 'findLast' || method === 'findLastIndex') {
+          if (isAsyncCapableIterator(masked, i, m.index, method, fileHasAsyncIterable)) continue;
           issues += this._flag(result, `async-iteration:async-predicate:${rel}:${i + 1}`, {
             severity: isTestFile ? 'warning' : 'error',
             file: rel,
@@ -313,6 +351,7 @@ class AsyncIterationModule extends BaseModule {
         }
 
         if (method === 'forEach') {
+          if (isAsyncCapableIterator(masked, i, m.index, method, fileHasAsyncIterable)) continue;
           issues += this._flag(result, `async-iteration:async-foreach:${rel}:${i + 1}`, {
             severity: isTestFile ? 'info' : 'warning',
             file: rel,
