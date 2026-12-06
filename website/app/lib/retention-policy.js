@@ -172,7 +172,7 @@ function planRetentionPurge(opts = {}) {
   return { status: 'PASSED', nowIso: nowDate.toISOString(), maxRowsPerTable, statements, violations: [] };
 }
 
-const runQuery = (sql, text, params) => (typeof sql === 'function' ? sql(text, params) : sql.query(text, params));
+const runQuery = (sql, text, params) => (typeof sql.query === 'function' ? sql.query(text, params) : sql(text, params));
 
 function parseNonNegInt(raw) {
   if (raw === undefined || raw === null || raw === '' || typeof raw === 'boolean') return null;

@@ -48,7 +48,7 @@ import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { makeEstateFeed } = require("@/app/lib/estate-flywheel") as { makeEstateFeed: (deps: { recordBatch: (records: unknown[]) => Promise<{ ok: boolean; reason?: string }> }) => (job: unknown) => Promise<{ state: string }> };
 import { record as recordModuleStatsRows } from "@/app/lib/control/stores/module-stats";
-
+import { runMaintenanceTick } from "@/app/lib/maintenance-tick";
 // CommonJS interop.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const scanWorker = require("@/app/lib/scan-worker");
@@ -308,8 +308,15 @@ export async function POST(req: NextRequest) {
         jobs = { state: "not_checked", reason: loggedFailure("worker-tick", err, "job drain failed") };
       }
     }
+    // GT-4.1 + GT-4.2: throttled daily retention purge (8d scan_queue floor + support purge) & hot-row slimming.
+    let maintenance: unknown = { ran: false, status: "NOT CHECKED", reason: "maintenance skipped" };
+    try {
+      maintenance = await runMaintenanceTick({ sql, env: process.env });
+    } catch (err) { // error-ok — maintenance never turns a completed scan tick into an error
+      maintenance = { ran: false, status: "NOT CHECKED", reason: loggedFailure("worker-tick", err, "maintenance tick failed") };
+    }
     const persistence = (result as { persistence?: unknown })?.persistence ?? heartbeat;
-    return NextResponse.json({ ...result, persistence, heartbeat, jobs, console: consoleState, events: consoleOk ? (eventsReport.dropped > 0 ? { state: "not_checked", ...eventsReport } : { state: "ok", ...eventsReport }) : { state: "not_checked", reason: "console schema not asserted" } }, { status: 200 });
+    return NextResponse.json({ ...result, persistence, heartbeat, jobs, maintenance, console: consoleState, events: consoleOk ? (eventsReport.dropped > 0 ? { state: "not_checked", ...eventsReport } : { state: "ok", ...eventsReport }) : { state: "not_checked", reason: "console schema not asserted" } }, { status: 200 });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "worker tick crashed";
     console.error("[scan-worker/tick] crashed:", msg);
