@@ -57,7 +57,8 @@ function looksLikeAwsSecret(s) {
 /** Does a 40-character AWS secret sit on this line or beside it? (`lines` is the raw file; `i` the 0-based line.) */
 function awsSecretPairNear(lines, i) {
   const window = [lines[i - 1], lines[i], lines[i + 1]].filter((l) => typeof l === 'string').join('\n');
-  const re = /(?<![A-Za-z0-9/+=])[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])/g;
+  // Dotenv writes `AWS_SECRET_ACCESS_KEY=<40-char>` without quotes: allow `=` immediately before the value while requiring the secret itself to start with a non-`=` base64 char.
+  const re = /(?<![A-Za-z0-9/+])[A-Za-z0-9/+][A-Za-z0-9/+=]{39}(?![A-Za-z0-9/+=])/g;
   let m;
   while ((m = re.exec(window)) !== null) if (looksLikeAwsSecret(m[0])) return true;
   return false;
