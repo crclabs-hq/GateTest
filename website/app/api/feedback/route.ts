@@ -76,6 +76,9 @@ const { createLimiter, PRESETS } = require("@lib/rate-limit") as {
   };
   PRESETS: Record<string, { windowMs: number; maxRequests: number }>;
 };
+const { redactForLog } = require("@/app/lib/api-error") as {
+  redactForLog: (text: string) => string;
+};
 const { validateFeedbackBody } = require("@/app/lib/feedback-redact") as {
   validateFeedbackBody: (body: unknown) => { ok: true; event: FeedbackEvent } | { ok: false; status: 400; error: string };
 };
@@ -140,10 +143,15 @@ async function runEscalation(sql: Sql, event: FeedbackEvent, rowId: string | nul
     }
     const decision = escalationDecision(event, prior);
     const outcome = await escalate({ decision, event, rowId, bridge });
-    if (outcome.escalated) await markEscalated(sql, rowId, { issueNumber: outcome.issueNumber, ref: outcome.ref });
-    else console.warn(`[feedback] stored row ${rowId} but could not escalate: ${outcome.reason}`);
-    // The escalation's own reason can carry the git host's error text; the caller gets a fixed one.
-    if (outcome.escalated) return outcome;
+    if (outcome.escalated) {
+      try {
+        await markEscalated(sql, rowId, { issueNumber: outcome.issueNumber, ref: outcome.ref });
+      } catch (stampErr) {
+        console.warn(`[feedback] escalated row ${rowId} (issue #${outcome.issueNumber}) but markEscalated failed: ${redactForLog(stampErr instanceof Error ? stampErr.message : String(stampErr))}`);
+      }
+      return outcome;
+    }
+    console.warn(`[feedback] stored row ${rowId} but could not escalate: ${redactForLog(String(outcome.reason || "unknown"))}`);
     // A refused credential is said as such, never folded into a generic failure (Doctrine 1).
     return {
       status: "not_checked",
@@ -152,7 +160,7 @@ async function runEscalation(sql: Sql, event: FeedbackEvent, rowId: string | nul
       reason: outcome.credentialRefused ? "git host refused the credential" : "escalation did not complete",
     };
   } catch (err) {
-    console.warn(`[feedback] stored row ${rowId} but could not escalate: escalation failed: ${err instanceof Error ? err.message : String(err)}`);
+    console.warn(`[feedback] stored row ${rowId} but could not escalate: escalation failed: ${redactForLog(err instanceof Error ? err.message : String(err))}`);
     return { status: "not_checked", checked: false, escalated: false, reason: "escalation failed" };
   }
 }
@@ -194,7 +202,7 @@ export async function POST(req: NextRequest) {
     sql = getDb();
     rowId = await recordFeedback(sql, event);
   } catch (err) {
-    console.warn("[feedback] recordFeedback failed:", err instanceof Error ? err.message : String(err));
+    console.warn("[feedback] recordFeedback failed:", redactForLog(err instanceof Error ? err.message : String(err)));
     return NextResponse.json({ ok: false, error: "could not record feedback" }, { status: 500 });
   }
 

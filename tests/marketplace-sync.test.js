@@ -269,10 +269,10 @@ const NON_INSTALLATION_CALLS = {
  * NON_INSTALLATION_CALLS.
  */
 const KNOWN_UNDECLARED = {};
+
 /** Files that name the GitHub API without calling its REST endpoints, and why. */
 const NO_CALL_FILES = {
   'website/app/lib/csp.js': 'names api.github.com in connect-src; no request is made',
-  'src/core/host-bridge-issues.js': 'names api.github.com only to route issue escalation to Merjax host bridge; GitHub calls are rejected or delegated',
 };
 
 /** Classify one call. `unknown` and `undeclared-scope` are the failures. */

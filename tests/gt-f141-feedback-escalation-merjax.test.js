@@ -48,9 +48,19 @@ describe('GT-F.141: FEEDBACK_REPO, HostBridge contract, and ADR-007 vault token 
   it('targets ccantynz/gatetest on the Merjax HostBridge, never crclabs-hq/GateTest or api.github.com', () => {
     assert.deepEqual(esc.FEEDBACK_REPO, { owner: 'ccantynz', repo: 'gatetest' });
     assert.equal(esc.FEEDBACK_HOST, HOST_KEY);
-    const src = fs.readFileSync(path.join(ROOT, 'website/app/lib/feedback-escalation.js'), 'utf8');
-    assert.doesNotMatch(src, /api\.github\.com/);
-    assert.doesNotMatch(src, /crclabs-hq/);
+    for (const rel of ['website/app/lib/feedback-escalation.js', 'src/core/feedback-escalation.js', 'src/core/host-bridge-issues.js']) {
+      const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      assert.doesNotMatch(src, /api\.github\.com/, `${rel} must not name api.github.com`);
+      assert.doesNotMatch(src, /crclabs-hq/, `${rel} must not name crclabs-hq`);
+    }
+    const issuesHelper = require('../src/core/host-bridge-issues');
+    assert.equal(issuesHelper.hasIssueEndpoint(HOST_KEY), true);
+    assert.equal(issuesHelper.hasIssueEndpoint('github'), false);
+    assert.equal(issuesHelper.issuePathFor('github', 'a', 'b'), null);
+    assert.equal(
+      issuesHelper.joinBaseUrl('https://merjax.com/subpath/', '/api/v3/repos/ccantynz/gatetest/issues').toString(),
+      'https://merjax.com/subpath/api/v3/repos/ccantynz/gatetest/issues',
+    );
   });
 
   it('HostBridge defines abstract issue primitives and the Merjax bridge implements them', async () => {
@@ -185,5 +195,49 @@ describe('GT-F.141: negative / honesty control — unset token reports NOT CHECK
     assert.match(route, /checked:\s*outcome\.checked/);
     assert.doesNotMatch(route, /githubCallbackToken/);
     assert.doesNotMatch(route, /api\.github\.com/);
+    assert.match(route, /redactForLog/);
+    assert.match(route, /try\s*\{\s*await markEscalated\(/);
+  });
+
+  it('hardens against malformed 201 issue numbers, placeholder tokens, non-positive ids, and 5xx retries', async () => {
+    const srv500 = await startFakeMerjaxServer(() => ({ status: 500, data: { message: 'boom' } }));
+    try {
+      const r500 = await esc.escalate({
+        decision: esc.escalationDecision(event),
+        event,
+        rowId: '8',
+        env: { MERJAX_FEEDBACK_TOKEN: VALID_TOKEN, MERJAX_BASE_URL: srv500.baseUrl },
+        timeoutMs: 2000,
+      });
+      assert.equal(r500.status, 'not_checked');
+      assert.equal(r500.checked, false);
+      assert.equal(srv500.calls.length, 1, 'noRetry must fail fast on 500 without retrying POST');
+    } finally {
+      await srv500.close();
+    }
+
+    const malformed = await esc.escalate({
+      decision: esc.escalationDecision(event),
+      event,
+      rowId: '9',
+      token: VALID_TOKEN,
+      baseUrl: 'https://merjax.com',
+      fetchImpl: async () => ({ status: 201, json: async () => ({ number: 0 }) }),
+    });
+    assert.equal(malformed.status, 'not_checked');
+    assert.equal(malformed.escalated, false);
+
+    assert.equal(esc.createFeedbackBridge({ token: 'placeholder' }), null);
+    assert.equal(esc.createFeedbackBridge({ token: '   ' }), null);
+    assert.equal(await esc.isIssueOpen({ token: VALID_TOKEN, issueNumber: 0, fetchImpl: async () => { throw new Error('should not call'); } }), false);
+    assert.equal(await esc.isIssueOpen({ token: VALID_TOKEN, issueNumber: -3, fetchImpl: async () => { throw new Error('should not call'); } }), false);
+    const rPlaceholderBridge = await esc.escalate({
+      decision: esc.escalationDecision(event),
+      event,
+      rowId: '10',
+      bridge: new MerjaxBridge({ token: 'placeholder', fetchImpl: async () => { throw new Error('should not call'); } }),
+    });
+    assert.equal(rPlaceholderBridge.status, 'not_checked');
+    assert.equal(rPlaceholderBridge.reason, 'no git host credential configured');
   });
 });
