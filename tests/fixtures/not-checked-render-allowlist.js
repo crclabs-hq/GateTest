@@ -69,8 +69,17 @@ module.exports = [
   { file: 'app/lib/github-callback.js', label: 'statusResult.reason', why: LOG },
   { file: 'app/lib/github-callback.js', label: 'commentResult.reason', why: LOG },
   { file: 'app/lib/gluecron-callback.js', label: 'verdict.reason', why: 'the verdict sentence from computeGateVerdict, whose module reasons are already routed' }, // retired-ok: gluecron-* file names are compatibility names
-  { file: 'app/lib/gluecron-callback.js', label: 'chosen.reason', why: 'a bookkeeping code returned to the resend caller' }, // retired-ok: gluecron-* file names are compatibility names
-  { file: 'app/lib/gluecron-callback.js', label: 'out.reason', why: 'a bookkeeping code returned to the resend caller' }, // retired-ok: gluecron-* file names are compatibility names
+  { file: 'app/lib/callback-resend.js', label: 'src.error', why: 'dead-letter error redacted via redactForLog before persisting; rendered via customerReason on resend' },
+  { file: 'app/lib/callback-resend.js', label: 'src.notCheckedReason', why: 'bounded machine token validated by REASON_TOKEN_RE for classifyCallbackRetryable, never rendered' },
+  { file: 'app/lib/callback-resend.js', label: 'out.notCheckedReason', why: 'bounded machine token stored on errorResult for classifyCallbackRetryable, never rendered' },
+  { file: 'app/lib/callback-resend.js', label: '{local:out}', why: 'sanitized dead-letter errorResult object returned by sanitizeErrorScanResult; reads checked at their own lines' },
+  { file: 'app/lib/callback-resend.js', label: 'verdict.reason', why: 'the verdict sentence from computeGateVerdict, whose module reasons are already routed' },
+  { file: 'app/lib/callback-resend.js', label: '{local:description}', why: 'commit status description composed from diffScopeLead(verdict) and routed verdict.reason' },
+  { file: 'app/lib/callback-resend.js', label: 'res.reason', why: 'a bookkeeping code returned to the resend caller' },
+  { file: 'app/lib/callback-resend.js', label: 'sendPrCommentChannel()', why: 'a helper returning channel delivery bookkeeping; its watched reads are checked at their own lines' },
+  { file: 'app/lib/callback-resend.js', label: 'out.reason', why: 'a bookkeeping code returned to the resend caller' },
+  { file: 'app/lib/callback-resend.js', label: '{local:lastFailReason}', why: 'a bookkeeping code returned to the resend caller' },
+  { file: 'app/lib/callback-resend.js', label: 'chosen.reason', why: 'a bookkeeping code returned to the resend caller' },
   { file: 'app/lib/slack-notifier.js', label: 'finding.message', why: FINDING + '; posted to the customer\'s own Slack' },
   { file: 'app/lib/slack-notifier.js', label: 'e.reason', why: 'the delivery result returned to the caller; not posted' },
   { file: 'app/lib/weekly-digest.js', label: 'e.message', why: 'thrown to the cron runner and logged; not in the e-mail' },
@@ -199,7 +208,6 @@ module.exports = [
   { file: "app/lib/gate-verdict.js", label: "budgetDeferredNamesOf()", why: "a helper that builds comment/report text from authored parts; its watched reads are checked at their own lines" },
   { file: "app/lib/gate-verdict.js", label: "blockingFindingsOf()", why: "a helper that builds comment/report text from authored parts; its watched reads are checked at their own lines" },
   { file: "app/lib/github-callback.js", label: "postPrComment()", why: "a helper that builds comment/report text from authored parts; its watched reads are checked at their own lines" },
-  { file: "app/lib/gluecron-callback.js", label: "resendRow()", why: "a helper that builds comment/report text from authored parts; its watched reads are checked at their own lines" }, // retired-ok: gluecron-* file names are compatibility names
   { file: "app/lib/release-notifier.js", label: "String(err)", why: "logged or returned to an operator job; not a visitor-facing field" },
   { file: "app/lib/slack-notifier.js", label: "postToWebhook()", why: "a helper that builds comment/report text from authored parts; its watched reads are checked at their own lines" },
   { file: "app/lib/support/admin-report.js", label: "String(err)", why: "logged or returned to an operator job; not a visitor-facing field" },
@@ -213,7 +221,7 @@ module.exports = [
   { file: "app/lib/admin-platforms.ts", label: "String(err)", fn: "addAdminPlatform", auth: "app/api/admin/platforms/route.ts:41", guard: "requireAdminRouteAsync", why: "api/admin/platforms/route.ts:16 requireAdminRouteAsync: an admin route" },
   { file: "app/lib/admin-platforms.ts", label: "err.message", fn: "deleteAdminPlatform", auth: "app/api/admin/platforms/route.ts:73", guard: "requireAdminRouteAsync", why: "api/admin/platforms/route.ts:16 requireAdminRouteAsync: an admin route" },
   { file: "app/lib/admin-platforms.ts", label: "String(err)", fn: "deleteAdminPlatform", auth: "app/api/admin/platforms/route.ts:73", guard: "requireAdminRouteAsync", why: "api/admin/platforms/route.ts:16 requireAdminRouteAsync: an admin route" },
-  { file: "app/lib/estate-flywheel.js", label: "err.message", fn: "makeEstateFeed", auth: "app/api/scan/worker/tick/route.ts:213", guard: "isAuthorisedTick", why: "api/scan/worker/tick/route.ts:213 checks the Bearer CRON_SECRET before the tick runs; the feed result goes to the tick summary" },
+  { file: "app/lib/estate-flywheel.js", label: "err.message", fn: "makeEstateFeed", auth: "app/api/scan/worker/tick/route.ts:227", guard: "isAuthorisedTick", why: "api/scan/worker/tick/route.ts:227 checks the Bearer CRON_SECRET before the tick runs; the feed result goes to the tick summary" },
   { file: "app/lib/estate-sweep.js", label: "err.message", fn: "sweepOne", auth: "app/api/estate/sweep/route.ts:46", guard: "isAuthorisedTick", why: "api/estate/sweep/route.ts:46 isAuthorisedTick (Bearer CRON_SECRET): the sweep result is read by the cron, not a visitor" },
   { file: "app/lib/heal/store.js", label: "err.message", fn: "ensureHealLogTable", auth: "app/api/heal/sentry-webhook/route.ts:198", guard: "verifySignature", why: "api/heal/sentry-webhook/route.ts:196 verifies the Sentry HMAC signature (401 at :199) before this runs; the heal log is operator-only" },
   { file: "app/lib/heal/store.js", label: "String(err)", fn: "ensureHealLogTable", auth: "app/api/heal/sentry-webhook/route.ts:198", guard: "verifySignature", why: "api/heal/sentry-webhook/route.ts:196 verifies the Sentry HMAC signature (401 at :199) before this runs; the heal log is operator-only" },
