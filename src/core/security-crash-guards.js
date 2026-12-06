@@ -20,9 +20,9 @@ function recordSecurityNotChecked(mod, result, rel, detail) {
     mod._notCheckedFiles.add(key);
   }
   if (detail && !(detail instanceof Error) && detail.reason === 'memory-cap') {
-    const name = `security:not-checked:${key}`;
-    if (Array.isArray(result.checks) && result.checks.some((c) => c.name === name)) return;
-    result.addCheck(name, false, failureDetails(`${key} not checked: aggregate scan memory limit exceeded.`, detail.error || null, {
+    const checkName = `security:not-checked:${key}`;
+    if (Array.isArray(result.checks) && result.checks.some((c) => c && c.name === checkName)) return;
+    result.addCheck(checkName, false, failureDetails(`${key} not checked: aggregate scan memory limit exceeded.`, detail.error || null, {
       severity: 'info',
       notChecked: true,
       file: key,
