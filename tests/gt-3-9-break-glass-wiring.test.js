@@ -22,6 +22,7 @@ const PULL_DEPLOY_DOC = path.join(ROOT, 'docs', 'deploy', 'PULL-DEPLOY.md');
 const BREAK_GLASS_DOC = path.join(ROOT, 'docs', 'deploy', 'BREAK-GLASS-DEPLOY.md');
 
 const HAVE_BASH = spawnSync('bash', ['--version'], { stdio: 'ignore' }).status === 0;
+const HAVE_MKFIFO = spawnSync('mkfifo', ['--help'], { stdio: 'ignore' }).error == null;
 
 function makeSignedBundleFixture(overrides = {}) {
   const dir = makeTempDir('gt-3-9-wiring-');
@@ -148,6 +149,43 @@ describe('[GT-3.9] scripts/ops/break-glass-deploy-verify.js CLI', () => {
     const badFlag = runVerifier(['--nonexistent-flag']);
     assert.equal(badFlag.code, 2);
     assert.match(badFlag.stderr, /Unknown argument/);
+
+    for (const badBool of ['--help=1', '--json=false', '--require-signature=false']) {
+      const r = runVerifier(['verify', '--bundle', f.bundlePath, '--manifest', f.manifestPath, badBool]);
+      assert.equal(r.code, 2, `${badBool} must exit 2`);
+      assert.match(r.stderr, /does not accept a value/);
+    }
+  });
+
+  it('FIFO DoS protection: named pipe passed to --public-key-file or --releases-file exits 2 promptly via O_NONBLOCK', { skip: !HAVE_MKFIFO }, () => {
+    const f = makeSignedBundleFixture();
+    const fifoPath = path.join(f.dir, 'hang-trap.fifo');
+    const mk = spawnSync('mkfifo', [fifoPath], { encoding: 'utf8' });
+    assert.equal(mk.status, 0, mk.stderr);
+    try {
+      const keyRes = spawnSync(process.execPath, [
+        VERIFIER_CLI, 'verify',
+        '--bundle', f.bundlePath, '--manifest', f.manifestPath,
+        '--expected-sha256', f.sha256, '--public-key-file', fifoPath,
+        '--signature-file', f.sigPath, '--json',
+      ], { cwd: ROOT, encoding: 'utf8', timeout: 5000 });
+      assert.equal(keyRes.signal, null, 'verifier must not hang on a FIFO');
+      assert.equal(keyRes.status, 2, keyRes.stdout + keyRes.stderr);
+      const keyPayload = JSON.parse(keyRes.stdout);
+      assert.equal(keyPayload.status, 'NOT CHECKED');
+      assert.match(keyPayload.reason, /^public_key_(?:not_regular_file|unreadable_file)$/);
+
+      const relRes = spawnSync(process.execPath, [
+        VERIFIER_CLI, 'select-lkg', '--releases-file', fifoPath, '--json',
+      ], { cwd: ROOT, encoding: 'utf8', timeout: 5000 });
+      assert.equal(relRes.signal, null, 'select-lkg must not hang on a FIFO');
+      assert.equal(relRes.status, 2, relRes.stdout + relRes.stderr);
+      const relPayload = JSON.parse(relRes.stdout);
+      assert.equal(relPayload.status, 'NOT CHECKED');
+      assert.match(relPayload.reason, /^releases_(?:not_regular_file|unreadable_file)$/);
+    } finally {
+      fs.rmSync(fifoPath, { force: true });
+    }
   });
 
   it('select-lkg & plan-switch control pairs enforce 3-state exit codes and containment', () => {
@@ -262,6 +300,72 @@ describe('[GT-3.9] scripts/ops/break-glass-deploy.sh & scripts/deploy/pull-deplo
     assert.equal(unchecked.status, 2, unchecked.stdout + unchecked.stderr);
     assert.equal(fs.existsSync(markerPath), false, 'pull-deploy MUST NOT run when verifier returns NOT CHECKED');
   });
+
+  it('bypass controls: --help=1, --help, select-lkg, plan-switch, and invalid --mirror-origin fail closed and NEVER invoke pull-deploy', { skip: !HAVE_BASH }, () => {
+    const f = makeSignedBundleFixture();
+    const stubPath = path.join(f.dir, 'stub-pull-deploy.sh');
+    const markerPath = path.join(f.dir, 'pull-deploy-bypass-check.env');
+    const invPath = path.join(f.dir, 'releases.json');
+    fs.writeFileSync(invPath, JSON.stringify({
+      releases: [{ id: 'rel-1', builtAt: '2026-12-06T00:00:00Z', verified: true, healthPassed: true }],
+    }));
+    fs.writeFileSync(stubPath, [
+      '#!/usr/bin/env bash',
+      'set -euo pipefail',
+      `printf 'ORIGIN=%s\\n' "$PULL_DEPLOY_EXPECTED_ORIGIN" > "${markerPath}"`,
+      'exit 0',
+    ].join('\n'), { mode: 0o755 });
+
+    const baseEnv = { ...process.env, BREAK_GLASS_PULL_DEPLOY_SCRIPT: stubPath };
+    const goodMirror = 'https://github.com/crclabs-hq/GateTest';
+
+    // Help / boolean smuggling and non-verify subcommands MUST fail closed.
+    const bypassAttempts = [
+      { label: '--help=1', expected: 2, args: ['--run-pull-deploy', '--mirror-origin', goodMirror, '--help=1'] },
+      { label: '--help with --run-pull-deploy', expected: 2, args: ['--run-pull-deploy', '--mirror-origin', goodMirror, '--help'] },
+      { label: 'verify --help=1', expected: 2, args: ['--run-pull-deploy', '--mirror-origin', goodMirror, 'verify', '--help=1'] },
+      { label: 'verify --json=false', expected: 2, args: ['--run-pull-deploy', '--mirror-origin', goodMirror, 'verify', '--bundle', f.bundlePath, '--manifest', f.manifestPath, '--expected-sha256', f.sha256, '--json=false'] },
+      { label: 'select-lkg subcommand', expected: 1, args: ['--run-pull-deploy', '--mirror-origin', goodMirror, 'select-lkg', '--releases-file', invPath] },
+      { label: 'plan-switch subcommand', expected: 1, args: ['--run-pull-deploy', '--mirror-origin', goodMirror, 'plan-switch', '--target-release', 'rel-1'] },
+    ];
+    for (const attempt of bypassAttempts) {
+      const r = spawnSync('bash', [WRAPPER_SH, ...attempt.args], { cwd: ROOT, env: baseEnv, encoding: 'utf8' });
+      assert.equal(r.status, attempt.expected, `${attempt.label}: got ${r.status} (${r.stdout}${r.stderr})`);
+      assert.equal(fs.existsSync(markerPath), false, `${attempt.label} MUST NEVER invoke pull-deploy`);
+    }
+
+    // Invalid --mirror-origin schemes / shapes MUST fail closed (exit 1) and NEVER invoke pull-deploy.
+    const badMirrors = [
+      'http://github.com/crclabs-hq/GateTest',
+      'file:///tmp/repo',
+      'https://github.com/crclabs-hq/GateTest extra',
+      '-bad-flag',
+      'https://github.com',
+      'https://user:pass@github.com/crclabs-hq/GateTest',
+    ];
+    for (const badOrigin of badMirrors) {
+      const r = spawnSync('bash', [
+        WRAPPER_SH, '--run-pull-deploy', '--mirror-origin', badOrigin,
+        'verify', '--bundle', f.bundlePath, '--manifest', f.manifestPath,
+        '--expected-sha256', f.sha256, '--public-key-file', f.pubKeyPath,
+        '--signature-file', f.sigPath, '--require-signature',
+      ], { cwd: ROOT, env: baseEnv, encoding: 'utf8' });
+      assert.equal(r.status, 1, `bad mirror ${JSON.stringify(badOrigin)} must exit 1, got ${r.status}`);
+      assert.equal(fs.existsSync(markerPath), false, `bad mirror ${JSON.stringify(badOrigin)} MUST NEVER invoke pull-deploy`);
+    }
+
+    // NEGATIVE CONTROL: valid SSH mirror URL (git@host:path) succeeds after verified bundle.
+    const sshMirror = 'git@github.com:crclabs-hq/GateTest.git';
+    const sshOk = spawnSync('bash', [
+      WRAPPER_SH, '--run-pull-deploy', '--mirror-origin', sshMirror,
+      'verify', '--bundle', f.bundlePath, '--manifest', f.manifestPath,
+      '--expected-sha256', f.sha256, '--public-key-file', f.pubKeyPath,
+      '--signature-file', f.sigPath, '--require-signature',
+    ], { cwd: ROOT, env: baseEnv, encoding: 'utf8' });
+    assert.equal(sshOk.status, 0, sshOk.stdout + sshOk.stderr);
+    assert.equal(fs.existsSync(markerPath), true);
+    assert.match(fs.readFileSync(markerPath, 'utf8'), /^ORIGIN=git@github\.com:crclabs-hq\/GateTest\.git$/m);
+  });
 });
 
 describe('[GT-3.9] docs/deploy/PULL-DEPLOY.md and docs/deploy/BREAK-GLASS-DEPLOY.md runbook integrity', () => {
@@ -280,6 +384,7 @@ describe('[GT-3.9] docs/deploy/PULL-DEPLOY.md and docs/deploy/BREAK-GLASS-DEPLOY
     assert.match(bgDoc, /scripts\/ops\/break-glass-deploy-verify\.js/);
     assert.match(bgDoc, /scripts\/ops\/break-glass-deploy\.sh/);
     assert.match(bgDoc, /src\/core\/break-glass-deploy-verify\.js/);
+    assert.match(bgDoc, /git -C \/opt\/gatetest remote set-url origin/);
 
     const broken = docTruth.brokenCitations('docs/deploy/BREAK-GLASS-DEPLOY.md', bgDoc, { root: ROOT });
     assert.deepEqual(broken, [], `broken citations in BREAK-GLASS-DEPLOY.md: ${broken.map((b) => b.message).join('; ')}`);

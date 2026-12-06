@@ -2,7 +2,7 @@
 # break-glass-deploy.sh — offline break-glass verification & mirror pull-deploy gate (GT-3.9).
 #
 # Runs scripts/ops/break-glass-deploy-verify.js FIRST and refuses fail-closed on
-# BLOCKED (exit 1) or NOT CHECKED (exit 2). Only after verification exits 0 can
+# BLOCKED (exit 1) or NOT CHECKED (exit 2). Only after `verify` exits 0 can
 # --run-pull-deploy hand off to scripts/deploy/pull-deploy.sh with an explicit
 # mirror origin (PULL_DEPLOY_EXPECTED_ORIGIN).
 #
@@ -18,20 +18,46 @@ usage() {
   cat <<'EOF'
 Usage:
   scripts/ops/break-glass-deploy.sh --verify-only [verify|select-lkg|plan-switch] [verifier-args...]
-  scripts/ops/break-glass-deploy.sh --run-pull-deploy --mirror-origin <url> [verifier-args...]
+  scripts/ops/break-glass-deploy.sh --run-pull-deploy --mirror-origin <url> verify [verify-args...]
 
 Modes:
   --verify-only      Run offline pre-flight verification only and exit 0/1/2 (default)
-  --run-pull-deploy  Run offline bundle verification FIRST; only on exit 0 (PASSED),
+  --run-pull-deploy  Run offline bundle verification (`verify`) FIRST; only on exit 0 (PASSED),
                      invoke scripts/deploy/pull-deploy.sh with PULL_DEPLOY_EXPECTED_ORIGIN
-                     set to --mirror-origin and PULL_DEPLOY_RETRY_NOW=1.
-  -h, --help         Show this help text and exit 0
+                     set to --mirror-origin (https://<host>/<path> or git@<host>:<path>)
+                     and PULL_DEPLOY_RETRY_NOW=1.
+  -h, --help         Show this help text and exit 0 (only outside --run-pull-deploy)
 
 Exit codes:
   0 = PASSED (or pull-deploy succeeded)
-  1 = BLOCKED (verification blocked or pull-deploy failed)
+  1 = BLOCKED (verification blocked, unsafe mirror URL, disallowed subcommand, or pull-deploy failed)
   2 = NOT CHECKED (missing input, unreadable artifact, or usage error)
 EOF
+}
+
+validate_mirror_origin() {
+  local origin="$1"
+  if [ -z "$origin" ]; then
+    echo "[break-glass] NOT CHECKED: --run-pull-deploy requires --mirror-origin <url>" >&2
+    return 2
+  fi
+  case "$origin" in
+    -*)
+      echo "[break-glass] BLOCKED: --mirror-origin must not start with '-'" >&2
+      return 1
+      ;;
+  esac
+  if [[ "$origin" =~ [[:space:][:cntrl:]] ]]; then
+    echo "[break-glass] BLOCKED: --mirror-origin must not contain whitespace or control characters" >&2
+    return 1
+  fi
+  local https_re='^https://[A-Za-z0-9._-]+(:[0-9]{1,5})?/[A-Za-z0-9._/@+-]+$'
+  local ssh_re='^git@[A-Za-z0-9._-]+:[A-Za-z0-9._/@+-]+$'
+  if [[ "$origin" =~ $https_re ]] || [[ "$origin" =~ $ssh_re ]]; then
+    return 0
+  fi
+  echo "[break-glass] BLOCKED: --mirror-origin must be https://<host>/<path> or git@<host>:<path>" >&2
+  return 1
 }
 
 if [ "$#" -eq 0 ]; then
@@ -41,13 +67,22 @@ fi
 
 MODE="verify-only"
 MIRROR_ORIGIN=""
+MIRROR_ORIGIN_SET=0
 VERIFIER_ARGS=()
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -h|--help)
+      if [ "$MODE" = "run-pull-deploy" ]; then
+        echo "[break-glass] NOT CHECKED: $1 is not permitted with --run-pull-deploy" >&2
+        exit 2
+      fi
       usage
       exit 0
+      ;;
+    --help=*|-h=*|--verify-only=*|--run-pull-deploy=*)
+      echo "[break-glass] NOT CHECKED: boolean option does not accept a value ($1)" >&2
+      exit 2
       ;;
     --verify-only)
       MODE="verify-only"
@@ -58,19 +93,17 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --mirror-origin)
-      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
-        echo "[break-glass] ERROR: --mirror-origin requires a non-empty URL" >&2
+      if [ "$#" -lt 2 ]; then
+        echo "[break-glass] NOT CHECKED: --mirror-origin requires a URL value" >&2
         exit 2
       fi
       MIRROR_ORIGIN="$2"
+      MIRROR_ORIGIN_SET=1
       shift 2
       ;;
     --mirror-origin=*)
       MIRROR_ORIGIN="${1#--mirror-origin=}"
-      if [ -z "$MIRROR_ORIGIN" ]; then
-        echo "[break-glass] ERROR: --mirror-origin requires a non-empty URL" >&2
-        exit 2
-      fi
+      MIRROR_ORIGIN_SET=1
       shift
       ;;
     *)
@@ -90,21 +123,38 @@ if [ "${#VERIFIER_ARGS[@]}" -eq 0 ]; then
   exit 2
 fi
 
+for arg in "${VERIFIER_ARGS[@]}"; do
+  case "$arg" in
+    -h|--help|--help=*|-h=*)
+      echo "[break-glass] NOT CHECKED: help option '$arg' is not permitted in verifier arguments" >&2
+      exit 2
+      ;;
+  esac
+done
+
 if [ "$MODE" = "verify-only" ]; then
   exec node "$VERIFIER_SCRIPT" "${VERIFIER_ARGS[@]}"
 fi
 
-if [ -z "$MIRROR_ORIGIN" ]; then
+if [ "$MIRROR_ORIGIN_SET" -ne 1 ]; then
   echo "[break-glass] NOT CHECKED: --run-pull-deploy requires --mirror-origin <url>" >&2
   exit 2
 fi
 
-case "$MIRROR_ORIGIN" in
-  *$'\n'*|*$'\r'*)
-    echo "[break-glass] BLOCKED: --mirror-origin must be a single line" >&2
-    exit 1
-    ;;
-esac
+ORIGIN_RC=0
+if validate_mirror_origin "$MIRROR_ORIGIN"; then
+  ORIGIN_RC=0
+else
+  ORIGIN_RC=$?
+fi
+if [ "$ORIGIN_RC" -ne 0 ]; then
+  exit "$ORIGIN_RC"
+fi
+
+if [ "${VERIFIER_ARGS[0]}" != "verify" ]; then
+  echo "[break-glass] BLOCKED: --run-pull-deploy requires the 'verify' subcommand (got '${VERIFIER_ARGS[0]}')" >&2
+  exit 1
+fi
 
 if [ ! -r "$PULL_DEPLOY_SCRIPT" ]; then
   echo "[break-glass] NOT CHECKED: pull-deploy script not found at $PULL_DEPLOY_SCRIPT" >&2

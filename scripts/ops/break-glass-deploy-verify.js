@@ -39,7 +39,8 @@ function readBoundedTextFile(filePath, maxBytes = MAX_TEXT_BYTES) {
   }
   let fd;
   try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+    fd = fs.openSync(filePath, openFlags);
   } catch (err) {
     const code = err && err.code ? err.code : 'ERR_FS';
     const isLink = code === 'ELOOP' || code === 'EMLINK';
@@ -132,14 +133,17 @@ function parseArgs(argv) {
     idx += 1;
     return next;
   };
+  const assertNoInlineValue = (flag, inlineVal) => {
+    if (inlineVal !== null) throw new Error(`${flag} does not accept a value`);
+  };
   for (; idx < argv.length; idx += 1) {
     const raw = argv[idx];
     const eq = raw.startsWith('--') ? raw.indexOf('=') : -1;
     const flag = eq >= 0 ? raw.slice(0, eq) : raw;
     const inlineVal = eq >= 0 ? raw.slice(eq + 1) : null;
-    if (flag === '--help' || flag === '-h') opts.help = true;
-    else if (flag === '--json') opts.json = true;
-    else if (flag === '--require-signature') opts.requireSignature = true;
+    if (flag === '--help' || flag === '-h') { assertNoInlineValue(flag, inlineVal); opts.help = true; }
+    else if (flag === '--json') { assertNoInlineValue(flag, inlineVal); opts.json = true; }
+    else if (flag === '--require-signature') { assertNoInlineValue(flag, inlineVal); opts.requireSignature = true; }
     else if (flag === '--bundle') opts.bundlePath = valueOf(flag, inlineVal);
     else if (flag === '--manifest') opts.manifestPath = valueOf(flag, inlineVal);
     else if (flag === '--expected-sha256') opts.expectedSha256 = valueOf(flag, inlineVal);

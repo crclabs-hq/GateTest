@@ -40,7 +40,9 @@ What `src/core/break-glass-deploy-verify.js` enforces before returning `PASSED` 
 
 ## 2. Break-glass hotfix deploy from a fallback mirror
 
-Once the offline bundle verification passes (`exit 0`), deploy the verified commit from the fallback mirror (for example GitHub) through `scripts/ops/break-glass-deploy.sh`. The wrapper runs `scripts/ops/break-glass-deploy-verify.js` **first** and refuses fail-closed without invoking `scripts/deploy/pull-deploy.sh` if verification exits `1` (`BLOCKED`) or `2` (`NOT CHECKED`).
+Once the offline bundle verification passes (`exit 0`), deploy the verified commit from the fallback mirror (for example GitHub) through `scripts/ops/break-glass-deploy.sh`. The wrapper validates `--mirror-origin` (`https://<host>/<path>` or `git@<host>:<path>` only), requires the `verify` subcommand, runs `scripts/ops/break-glass-deploy-verify.js` **first**, and refuses fail-closed without invoking `scripts/deploy/pull-deploy.sh` if verification exits `1` (`BLOCKED`) or `2` (`NOT CHECKED`).
+
+Because `scripts/deploy/pull-deploy.sh` checks `git remote get-url origin` against `PULL_DEPLOY_EXPECTED_ORIGIN`, record the box's current primary `origin` URL and point `origin` at the mirror URL before running `--run-pull-deploy`:
 
 ```bash
 # Dry-run verification only (never touches git or production):
@@ -54,6 +56,8 @@ scripts/ops/break-glass-deploy.sh --verify-only verify \
 
 # Verified break-glass deploy on the production box (owner-run):
 sudo systemctl disable --now gatetest-pull-deploy.timer
+PRIMARY_ORIGIN="$(sudo git -C /opt/gatetest remote get-url origin)"
+sudo git -C /opt/gatetest remote set-url origin https://github.com/crclabs-hq/GateTest
 sudo scripts/ops/break-glass-deploy.sh --run-pull-deploy \
   --mirror-origin https://github.com/crclabs-hq/GateTest \
   verify \
@@ -94,7 +98,7 @@ node scripts/ops/break-glass-deploy-verify.js plan-switch \
 
 ## 4. Restoring normal operations & quarterly drill
 
-1. Once the primary git host recovers, confirm the hotfix commit is merged on `main` (so `origin/main` is a fast-forward of the deployed commit), verify `git remote get-url origin`, and re-enable `gatetest-pull-deploy.timer` (`sudo systemctl enable --now gatetest-pull-deploy.timer`).
+1. Once the primary git host recovers, confirm the hotfix commit is merged on `main` (so `origin/main` is a fast-forward of the deployed commit), restore `origin` to the primary remote (`sudo git -C /opt/gatetest remote set-url origin <primary-origin-url>`), verify `sudo git -C /opt/gatetest fetch origin main`, and re-enable `gatetest-pull-deploy.timer` (`sudo systemctl enable --now gatetest-pull-deploy.timer`).
 2. **Quarterly drill checklist:** Treat the primary git host as unavailable, verify a signed no-op bundle with `scripts/ops/break-glass-deploy.sh --verify-only`, run the mirror-origin break-glass deploy on a no-op commit, confirm `/api/platform-status` serves the drilled commit, and record the drill date and commit SHA.
 
 ## Automated tests
