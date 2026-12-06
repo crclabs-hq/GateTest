@@ -84,8 +84,6 @@ const WALKED_PAGES = [
  */
 // `width` limits an entry to one viewport: the rail is not rendered at 390.
 const OWNED_ELSEWHERE: { path: string; scope: "main" | "footer"; width?: Width; match: RegExp; owner: string }[] = [
-  { path: "/", scope: "main", width: 1440, match: /^(?:div\.v2-rail-fill|span\.v2-rail-dot) /, owner: "landing rail marks in ink (components/v2/Rail.tsx): PR 1c, the replay on /" },
-  { path: "/", scope: "main", match: /^span\.inline-block\.w-(?:3|px)\./, owner: "precision chart legend swatches (preview/_components/PrecisionChart.tsx): no §7 PR owns them; listed under Needs Craig" },
   { path: "/", scope: "footer", match: /^div\.w-[67]\.h-[67]\.rounded /, owner: "StackBar product tiles (components/StackBar.tsx): Tallrig chrome, §2; site-wide black theme is Craig's parked decision (§8)" },
   { path: "/quickstart", scope: "footer", match: /^div\.w-[67]\.h-[67]\.rounded /, owner: "StackBar product tiles (components/StackBar.tsx): Tallrig chrome, §2; site-wide black theme is Craig's parked decision (§8)" },
 ];

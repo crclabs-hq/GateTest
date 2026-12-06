@@ -13,3 +13,4 @@ export { Terminal } from "./Terminal";
 export { Stat } from "./Stat";
 export { Callout } from "./Callout";
 export { Hero } from "./Hero";
+export { Runs } from "./Runs";

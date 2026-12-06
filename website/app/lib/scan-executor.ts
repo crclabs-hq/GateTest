@@ -22,7 +22,7 @@ import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSum
 import { changedLines, lineInChange, renameSources } from "./changed-lines";
 import { planDiffScope, baseForMergeHead, mergedInParent, BASE_SOURCES } from "./diff-scope";
 import { HOSTED_SCAN_BUDGET_MS, HOSTED_LOAD_ALLOWANCE_MS } from "./scan-queue-store";
-import { hostedEngineBudget } from "./hosted-budget";
+import { hostedEngineBudget, getHostedScanBudgetMs, normalizeExecutorTier } from "./hosted-budget";
 import { readBlob } from "./gluecron-client";
 import { customerFailure, customerReason } from "./not-checked-copy";
 import { loggedFailure } from "./api-error";
@@ -61,8 +61,8 @@ const { gateMetadataParams, completedModulesOf } = require("./gate-verdict") as 
   completedModulesOf: (r: unknown, total: number) => number;
 };
 
-/** Safe set of tier names — anything outside this set falls back to "quick". */
 const KNOWN_TIERS = new Set(Object.keys(TIERS));
+const resolveExecutorTier = (tier: string): string => { const m = normalizeExecutorTier(tier, ""); return KNOWN_TIERS.has(m) ? m : (KNOWN_TIERS.has(tier) ? tier : "quick"); };
 
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "";
 /** In-memory quick tier: a small, fast sample is the point (free funnel). */
@@ -72,7 +72,7 @@ const ENGINE_MAX_FILES = 4000;
 /** Wall-clock budget for one hosted engine run (worker tick / Stripe job).
  *  One definition with the queue's stuck threshold (scan-queue-store.js
  *  STUCK_RUNNING_MINUTES is derived from it): a slow scan is never reclaimed. */
-const ENGINE_TIME_BUDGET_MS: number = HOSTED_SCAN_BUDGET_MS;
+export const ENGINE_TIME_BUDGET_MS: number = HOSTED_SCAN_BUDGET_MS;
 
 /** Files that must be present for monorepo/workspace discovery and the
  *  modules that read conventions — loaded first when any cap applies. */
@@ -324,7 +324,7 @@ export async function runScanDirect(
     return emptyResult(startTime, "No files provided");
   }
 
-  const normalisedTier = KNOWN_TIERS.has(tier) ? tier : "quick";
+  const normalisedTier = resolveExecutorTier(tier);
   const capped = files.slice(0, CLI_ENGINE_TIERS.has(normalisedTier) ? ENGINE_MAX_FILES : QUICK_MAX_FILES);
   const filePaths = capped.map((f) => f.path);
 
@@ -334,7 +334,7 @@ export async function runScanDirect(
     repo: projectName || "upload",
     files: filePaths,
     fileContents: capped,
-    deadlineMs: startTime + ENGINE_TIME_BUDGET_MS,
+    deadlineMs: startTime + getHostedScanBudgetMs(normalisedTier),
   });
   const engineStopped = engineNotCheckedResult(startTime, engineMeta, "direct");
   if (engineStopped) return engineStopped;
@@ -385,9 +385,9 @@ async function runGitlabScan(
   startTime: number,
   scopedModules?: string[]
 ): Promise<ScanResult> {
-  const normalisedTier = KNOWN_TIERS.has(tier) ? tier : "quick";
+  const normalisedTier = resolveExecutorTier(tier);
   const engineTier = CLI_ENGINE_TIERS.has(normalisedTier);
-  const deadlineMs = startTime + ENGINE_TIME_BUDGET_MS;
+  const deadlineMs = startTime + getHostedScanBudgetMs(normalisedTier);
 
   let loaded;
   try {
@@ -513,7 +513,7 @@ export async function runScan(
   // A missing token is not fatal for a PUBLIC repo — loadRepoFiles reads the
   // anonymous archive. Private repos surface the real read failure below.
   const token = auth.token || "";
-  const normalisedTier = KNOWN_TIERS.has(tier) ? tier : "quick";
+  const normalisedTier = resolveExecutorTier(tier);
   const engineTier = CLI_ENGINE_TIERS.has(normalisedTier);
   // The archive and workspace load has its own allowance; the engine budget starts when the engine starts (hosted-budget.js).
   const loadDeadlineMs = startTime + HOSTED_LOAD_ALLOWANCE_MS;
@@ -830,7 +830,7 @@ export async function runScan(
     changedSetComplete: headUnread === 0 && changedAllRead === true,
   });
   // The engine's budget starts now, not at the scan's start: the load above had its own allowance.
-  const budgetPlan = hostedEngineBudget({ startTime, now: Date.now(), engineBudgetMs: ENGINE_TIME_BUDGET_MS, loadAllowanceMs: HOSTED_LOAD_ALLOWANCE_MS });
+  const budgetPlan = hostedEngineBudget({ startTime, now: Date.now(), engineBudgetMs: getHostedScanBudgetMs(normalisedTier), loadAllowanceMs: HOSTED_LOAD_ALLOWANCE_MS });
   const { modules, totalIssues, engineUsed, findings, findingSummary, rootCause, engineMeta } = await runEngineForTier({
     tier: normalisedTier,
     owner,
