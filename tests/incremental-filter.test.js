@@ -89,9 +89,9 @@ describe('universal-checker.runLanguageChecks — incremental filter', () => {
   it('scans ONLY files in the incremental set when supplied', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gatetest-uc-'));
     try {
-      const inSet = write(dir, 'in.py', 'eval("1+1")\n');
-      write(dir, 'out1.py', 'eval("2+2")\n');
-      write(dir, 'out2.py', 'eval("3+3")\n');
+      const inSet = write(dir, 'in.py', 'eval(expr_a)\n');
+      write(dir, 'out1.py', 'eval(expr_b)\n');
+      write(dir, 'out2.py', 'eval(expr_c)\n');
 
       // No filter — all three should fire
       const fullResult = new TestResult('python');
@@ -120,7 +120,7 @@ describe('universal-checker.runLanguageChecks — incremental filter', () => {
   it('reports "no files changed since base ref" when filter empties the list', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gatetest-uc-'));
     try {
-      write(dir, 'a.py', 'eval("1")\n');
+      write(dir, 'a.py', 'eval(expr_a)\n');
       const result = new TestResult('python');
       result.start();
       runLanguageChecks('python', dir, result, {
@@ -137,8 +137,8 @@ describe('universal-checker.runLanguageChecks — incremental filter', () => {
   it('empty Set is treated as "no filter" (full scan)', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gatetest-uc-'));
     try {
-      write(dir, 'a.py', 'eval("1")\n');
-      write(dir, 'b.py', 'eval("2")\n');
+      write(dir, 'a.py', 'eval(expr_a)\n');
+      write(dir, 'b.py', 'eval(expr_b)\n');
       const result = new TestResult('python');
       result.start();
       runLanguageChecks('python', dir, result, {

@@ -17,7 +17,8 @@ const TABLE = Object.assign(Object.create(null), gcp.RULES, azure.RULES, aliclou
 /** Hits (`{id, line, message, suggestion}`) for one `resource` node; [] for other types. */
 function scanMultiCloud(res, env, ctx) {
   const rule = TABLE[res.type];
-  return rule ? rule(res, env, ctx) : [];
+  const effectiveEnv = (ctx && ctx.env) || env;
+  return rule ? rule(res, effectiveEnv, ctx) : [];
 }
 
 module.exports = { scanMultiCloud, MULTICLOUD_RESOURCE_TYPES: Object.keys(TABLE) };
