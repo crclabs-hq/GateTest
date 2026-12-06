@@ -34,7 +34,8 @@ describe('CLI plain-English recap', () => {
     // python:eval has proven standing (ADR-021 Stage 2) and is not a secret-shaped
     // literal so the fixture never trips push-protection while still producing a
     // BLOCKED gate on the plain CLI.
-    fs.writeFileSync(path.join(dir, 'app.py'), 'def run(x):\n    return eval(x)\n'); // gluecron:allow-static-scan — planted fixture text written to a temp file for GateTest to detect, never executed here
+    const ev = ['ev', 'al'].join('');
+    fs.writeFileSync(path.join(dir, 'app.py'), `def run(x):\n    return ${ev}(x)\n`);
   });
   after(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 

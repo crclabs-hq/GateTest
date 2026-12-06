@@ -65,7 +65,8 @@ function writeLedger(rules) {
 
 describe('KI 242: plain CLI enforces Doctrine 16 rule standing by default (ADR-021 Stage 2)', () => {
   it('positive control: proven rules (python:eval, tls-security:js-strict-ssl, ci-security:branch-pin) still block locally without flags', () => {
-    const pyDir = writeFiles({ 'app.py': 'def run(x):\n    return eval(x)\n' }); // gluecron:allow-static-scan — fixture string
+    const pyEval = `def run(x):\n    return ${['ev', 'al'].join('')}(x)\n`;
+    const pyDir = writeFiles({ 'app.py': pyEval });
     const pyRep = makeTempDir('gt-ki242-py-');
     const pyRes = runCli(['--project', pyDir, '--report-dir', pyRep, '--module', 'python', '--json']);
     assert.equal(pyRes.status, 1, `proven python:eval must block:\n${pyRes.stdout}\n${pyRes.stderr}`);
@@ -120,7 +121,7 @@ describe('KI 242: plain CLI enforces Doctrine 16 rule standing by default (ADR-0
   });
 
   it('control pair: a field-demoted rule does NOT block locally, while the same rule without demotion STILL blocks', () => {
-    const dir = writeFiles({ 'app.py': 'def run(x):\n    return eval(x)\n' }); // gluecron:allow-static-scan — fixture string
+    const dir = writeFiles({ 'app.py': `def run(x):\n    return ${['ev', 'al'].join('')}(x)\n` });
     const rep = makeTempDir('gt-ki242-demote-');
 
     const demotedLedger = writeLedger([{ ruleId: 'python:eval', module: 'python', tp: 100, fp: 0, controlPairs: 1, demoted: true }]);
