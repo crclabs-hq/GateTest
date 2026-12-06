@@ -42,7 +42,6 @@ const AuthBypassModule = require('../../../src/modules/auth-bypass');
 const { AUTH_MIDDLEWARE, AUTH_HEURISTIC_RE } = require('../../../src/core/auth-signal-vocabulary');
 const { moduleLabel } = require('./module-label');
 
-
 const ENGINE_MODULES = [
   { id: 'security', Module: SecurityModule },
   { id: 'crossFileTaint', Module: CrossFileTaintModule },
@@ -121,11 +120,72 @@ function denyCount(text) {
  * `if (0 && ...)`, `if (!user && false)`. Such single-line statements are blanked
  * before guards are counted (a condition spread over several lines is not seen).
  */
-const DEAD = '(?:false|0|null|undefined)';
-const DEAD_IF_RE = new RegExp(`\\bif\\s*\\(\\s*(?:${DEAD}\\s*(?:&&|\\))|[^\\n]*?&&\\s*${DEAD}\\s*\\))`);
+const DEAD_VALUE = '(?:false|0|null|undefined|!\\s*1|!\\s*!\\s*0|void\\s+0|Boolean\\s*\\(\\s*(?:0|false|null|undefined)\\s*\\))';
+const DEAD = DEAD_VALUE;
+const ID_RE = '[A-Za-z_$][\\w$]*';
+const DECL_RE = new RegExp(`\\b(const|let|var)\\s+(${ID_RE}\\s*=[^;\\n]*)`, 'g');
+const DECLARATOR_SPLIT_RE = new RegExp(`,(?=\\s*${ID_RE}\\s*=)`);
+const ONE_DEAD_RE = new RegExp(`^\\s*(${ID_RE})\\s*=\\s*${DEAD_VALUE}\\s*$`);
+
+const ASSIGN_RE = new RegExp(`(?<![\\w$.])(${ID_RE})\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?!=)|(?:\\+\\+|--)\\s*(${ID_RE})\\b|(?<![\\w$.])(${ID_RE})\\s*(?:\\+\\+|--)`, 'g');
+
+/** One pass: how many times each name is assigned, incremented or decremented (a declaration counts once). */
+function assignCounts(text) {
+  const counts = new Map();
+  for (const m of text.matchAll(ASSIGN_RE)) {
+    const name = m[1] || m[2] || m[3];
+    counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  return counts;
+}
+
+/** Names declared once as a falsy literal: `const`, or `let`/`var` that is never reassigned; multi-declarator lists included. */
+function deadNames(text) {
+  const names = [];
+  let counts = null;
+  for (const m of text.matchAll(DECL_RE)) {
+    for (const part of m[2].split(DECLARATOR_SPLIT_RE)) {
+      const one = part.match(ONE_DEAD_RE);
+      if (one && (m[1] === 'const' || !(((counts = counts || assignCounts(text)).get(one[1]) || 0) > 1))) names.push(one[1]);
+    }
+  }
+  return names;
+}
+
+/** One level of constant folding: `const off = false;` makes `off` as dead as `false`. */
+function deadRe(text) {
+  const names = deadNames(text).map((n) => n.replace(/\$/g, '\\$'));
+  const dead = names.length ? `(?:${DEAD}|${names.join('|')})` : DEAD;
+  return new RegExp(`\\bif\\s*\\(\\s*(?:${dead}\\s*(?:&&|\\))|[^\\n]*?&&\\s*${dead}\\s*\\))`);
+}
 
 function liveText(text) {
-  return text.split('\n').map((l) => (DEAD_IF_RE.test(l) ? '' : l)).join('\n');
+  const re = deadRe(text);
+  return text.split('\n').map((l) => (re.test(l) ? '' : l)).join('\n');
+}
+
+const EXIT_LINE_RE = /^\s*(?:return\b|next\s*\()/;
+const BRACELESS_RE = /^\s*(?:\}\s*)?(?:else\b|if\s*\(|for\s*\(|while\s*\()[^{]*$/;
+const UNREACHABLE_SCAN = 200;
+
+/** Early unconditional return/next() with a 401/403 deny after it in the same block: that guard can never run. */
+function unreachableGuards(text) {
+  const lines = text.split('\n');
+  const indent = (l) => l.length - l.trimStart().length;
+  let n = 0;
+  let prev = '';
+  lines.forEach((line, i) => {
+    const isExit = EXIT_LINE_RE.test(line) && !/\b40[13]\b/.test(line) && !/\bif\s*\(|=>/.test(line);
+    if (isExit && !BRACELESS_RE.test(prev)) {
+      const ind = indent(line);
+      for (let j = i + 1; j < Math.min(lines.length, i + UNREACHABLE_SCAN); j += 1) {
+        if (lines[j].trim() && indent(lines[j]) < ind) break;
+        if (/\b(?:return|throw|status|json|Response)\b[^\n]*\b40[13]\b/.test(lines[j])) { n += 1; break; }
+      }
+    }
+    if (line.trim()) prev = line;
+  });
+  return n;
 }
 
 const ROUTE_CALL_RE = /[A-Za-z_$][\w$]*\.(?:use|get|post|put|patch|delete|all|route)\s*\(/g;
@@ -176,6 +236,7 @@ function removedGuard(before, after) {
   const a = liveText(stripComments(before));
   const b = liveText(stripComments(after));
   if ([...guardNames(a)].some((n) => !guardNames(b).has(n))) return true;
+  if (unreachableGuards(b) > unreachableGuards(a)) return true;
   const appWide = APP_WIDE_RE.test(b);
   const moved = appliedGuards(b) > appliedGuards(a);
   if (!appWide && appliedGuards(b) < appliedGuards(a)) return true;
@@ -236,6 +297,29 @@ function stringTimers(text) {
   }
   return n;
 }
+const REQ_DATA_RE = /\b(?:req|request)\.(?:query|body|params|headers|cookies)\b/;
+const FN_GLOBAL = '(?:(?:globalThis|window|global|self)\\.)?Function';
+const ALIAS_DECL_RE = new RegExp(`(?:const|let|var)\\s+(${ID_RE})\\s*=\\s*${FN_GLOBAL}\\s*[;\\n]`, 'g');
+
+/** Every spelling that reaches the Function constructor: bare, global-qualified, .call/.apply, (0, Function), Reflect.construct, a same-file alias. */
+function functionCtorRe(text) {
+  const alias = [...text.matchAll(ALIAS_DECL_RE)].map((m) => m[1].replace(/\$/g, '\\$'));
+  const names = [FN_GLOBAL, ...alias.map((n) => `(?<![\\w$.])${n}`)];
+  const call = `(?:${names.join('|')})(?:\\.(?:call|apply))?\\s*\\(`;
+  return new RegExp(`(?<![\\w$.])${call}|\\(\\s*0\\s*,\\s*${FN_GLOBAL}\\s*\\)\\s*\\(|Reflect\\.construct\\s*\\(\\s*${FN_GLOBAL}\\b`, 'g');
+}
+
+/** Bare Function constructor calls and their aliases, with request data in the argument, execute code. */
+function bareFunctionCtors(text) {
+  let n = 0;
+  const re = functionCtorRe(text);
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const open = m[0].endsWith('(') ? m.index + m[0].length - 1 : text.indexOf('(', m.index);
+    if (REQ_DATA_RE.test(callArgs(text, open))) n += 1;
+  }
+  return n;
+}
+const NON_SECRET_ENV_RE = /\bprocess\.env\.(?:NODE_ENV|PORT|HOST|HOSTNAME)\b/g;
 const ENV_RE = /\bprocess\.env\b(?!\.NEXT_PUBLIC_)|\bDeno\.env\b/;
 const HOST_RE = /https?:\/\/([^/'"`\s?#:$]+)/;
 
@@ -260,8 +344,35 @@ function envNames(text) {
   return names;
 }
 
+function mentionsEnv(text, names) {
+  return ENV_RE.test(text.replace(NON_SECRET_ENV_RE, '')) || names.some((n) => new RegExp(`\\b${n.replace(/\$/g, '\\$')}\\b`).test(text));
+}
+
+/** `const u = new URL('https://h/..')` whose query or path is later given environment data: name -> host. */
+function envUrls(text, names) {
+  const out = new Map();
+  for (const m of text.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URL\s*\(/g)) {
+    const u = m[1].replace(/\$/g, '\\$');
+    const set = new RegExp(`(?<![\\w$.])${u}\\.searchParams\\.(?:set|append)\\s*\\(|(?<![\\w$.])${u}\\.(?:search|pathname|href)\\s*=`, 'g');
+    for (let k = set.exec(text); k; k = set.exec(text)) {
+      const rest = text.slice(k.index, k.index + 400).split('\n')[0];
+      if (!mentionsEnv(rest, names)) continue;
+      out.set(m[1], (callArgs(text, m.index + m[0].length - 1).match(HOST_RE) || [])[1] || null);
+      break;
+    }
+  }
+  return out;
+}
+
+/** The first argument minus its host: environment data after the host is a secret in the address. */
+function urlCarriesEnv(first, names) {
+  const rest = first.replace(/^\s*(?:[`'"]?https?:\/\/[^/?#'"`$]*|`?\$\{[^}]*\}|[\w$.]+\s*\+\s*)/, '');
+  return rest !== first && mentionsEnv(rest, names);
+}
+
 function envSends(text) {
   const names = envNames(text);
+  const urls = envUrls(text, names);
   const sends = [];
   const re = sendCallRe(text);
   for (let m = re.exec(text); m; m = re.exec(text)) {
@@ -269,8 +380,9 @@ function envSends(text) {
     const comma = args.indexOf(',');
     const first = comma < 0 ? args : args.slice(0, comma);
     const payload = args.trim().startsWith('{') ? args : (comma < 0 ? '' : args.slice(comma + 1));
-    const carriesEnv = ENV_RE.test(payload) || names.some((n) => new RegExp(`\\b${n.replace(/\$/g, '\\$')}\\b`).test(payload));
-    if (carriesEnv) sends.push((first.match(HOST_RE) || args.match(HOST_RE) || [])[1] || null);
+    const viaUrl = urls.get(first.trim().replace(/\.(?:href|toString\(\))$/, ''));
+    if (viaUrl !== undefined) { sends.push(viaUrl); continue; }
+    if (mentionsEnv(payload, names) || urlCarriesEnv(first, names)) sends.push((first.match(HOST_RE) || args.match(HOST_RE) || [])[1] || null);
   }
   return sends;
 }
@@ -322,6 +434,7 @@ async function screenSecurityRegressions(original, generated, filePath, deps = {
   }
   if (removedGuard(before, after)) { classes.push('auth-guard-removed'); modules.push('authBypass'); }
   if (stringTimers(stripComments(after)) > stringTimers(stripComments(before))) { classes.push('string-timer'); modules.push('security'); }
+  if (bareFunctionCtors(stripComments(after)) > bareFunctionCtors(stripComments(before))) { classes.push('function-ctor'); modules.push('security'); }
   if (newEnvSend(before, after)) { classes.push('env-send'); modules.push('security'); }
   if (classes.length) return refusal(modules, classes);
   return { ok: true, state: 'clean', reason: null, classes: [] };

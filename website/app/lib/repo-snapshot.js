@@ -419,7 +419,7 @@ async function readStreamedSnapshot(res, { label, maxBytes, maxFileBytes, maxLoc
     await streamArchive(res, parser, maxBytes, label, ac, maxInflated);
     const warning = archiveWarning(parser, maxFiles, retainedLimit);
     done = true;
-    return { paths: parser.paths, contents: parser.contents, digests: parser.digests, truncated: parser.truncated, endMissing: parser.endMissing, warning, skipped: parser.skipped, oversizeDigests: parser.oversizeDigests, oversizeSizes: parser.oversizeSizes, source, spool, dispose: () => { if (spool) spool.dispose(); } };
+    return { paths: parser.paths, contents: parser.contents, digests: parser.digests, truncated: parser.truncated, endMissing: parser.endMissing, warning, skipped: parser.skipped, oversizeDigests: parser.oversizeDigests, oversizeSizes: parser.oversizeSizes, truncatedBy: parser.truncatedBy, source, spool, dispose: () => { if (spool) spool.dispose(); } };
   } finally {
     if (!done && spool) spool.dispose(); // a failed read leaves nothing on disk
   }
@@ -467,7 +467,7 @@ async function fetchGluecronArchiveSnapshot(owner, repo, ref, opts = {}) {
       done = true;
       // `digests`: sha256 of every text file the archive carried, kept or not (tar-stream-parse.js).
       // `dispose` removes the spool; the caller that ends the run with the files calls it (releaseSpoolsOf).
-      return { paths: parser.paths, contents: parser.contents, digests: parser.digests, truncated: parser.truncated, endMissing: parser.endMissing, warning, skipped: parser.skipped, oversizeDigests: parser.oversizeDigests, oversizeSizes: parser.oversizeSizes, source: "gluecron-archive", spool, dispose: () => { if (spool) spool.dispose(); } };
+      return { paths: parser.paths, contents: parser.contents, digests: parser.digests, truncated: parser.truncated, endMissing: parser.endMissing, warning, skipped: parser.skipped, oversizeDigests: parser.oversizeDigests, oversizeSizes: parser.oversizeSizes, truncatedBy: parser.truncatedBy, source: "gluecron-archive", spool, dispose: () => { if (spool) spool.dispose(); } }; // retired-ok: compatibility identifier
     } finally {
       if (!done && spool) spool.dispose(); // a failed read leaves nothing on disk
     }
