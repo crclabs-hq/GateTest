@@ -18,8 +18,18 @@ const path = require('node:path');
 const h = require('../helpers/app-server-harness');
 const { makeTempDir } = require('../helpers/tmp-dir');
 
-// A planted blocking finding with no secret-shaped literal: eval of a caller string.
-const SECRET_SRC = 'function run(cmd) { return eval(cmd); }\nmodule.exports = { run };\n';
+// A planted blocking finding that blocks under the report-first standing (Craig 2026-11-30, PR 10843): a provider-shaped
+// LIVE credential always blocks, an unproven rule (the eval of a caller string this file used to plant) no longer does.
+// Built at runtime from a seeded generator so no key-shaped literal sits in this file (the self-scan reads tests too).
+const RAND = (n, seed) => {
+  let s = seed;
+  let o = '';
+  const A = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  for (let i = 0; i < n; i++) { s = (s * 1103515245 + 12345) & 0x7fffffff; o += A[s % A.length]; }
+  return o;
+};
+const STRIPE_LIVE = ['sk', 'live', RAND(32, 7)].join('_');
+const SECRET_SRC = `const stripeKey = '${STRIPE_LIVE}';\nmodule.exports = { stripeKey };\n`;
 const BASE_FILES = { 'app.js': SECRET_SRC, 'package.json': '{"name":"x","version":"1.0.0"}' };
 
 const SCAN_MS = 90000;

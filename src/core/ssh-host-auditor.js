@@ -5,7 +5,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { isExcludedDirAt } = require('./walk-excludes');
+const { isExcludedDirAt, isAuditNonProdDir } = require('./walk-excludes');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
 const { canonicalJson } = require('./report-provenance');
 
@@ -139,8 +139,8 @@ function auditSysctlContent(content, relPath) {
 
 function classifyByPath(relPath) {
   const norm = relPath.replace(/\\/g, '/'), base = path.posix.basename(norm), parent = path.posix.basename(path.posix.dirname(norm));
-  if (base === 'sshd_config' || base.endsWith('.sshd_config') || (parent === 'sshd_config.d' && base.endsWith('.conf'))) return 'ssh';
-  if (base === 'sysctl.conf' || (parent === 'sysctl.d' && base.endsWith('.conf'))) return 'sysctl';
+  if (base === 'sshd_config' || base.endsWith('.sshd_config') || ((parent === 'sshd_config.d' || parent === 'ssh') && base.endsWith('.conf'))) return 'ssh';
+  if (base === 'sysctl.conf' || ((parent === 'sysctl.d' || parent === 'sysctl') && base.endsWith('.conf'))) return 'sysctl';
   if (/^cloud-init.*\.ya?ml$/i.test(base) || /^user-data(?:\.[A-Za-z0-9_-]+)?$/i.test(base)) return 'cloud-init';
   return null;
 }
@@ -167,7 +167,7 @@ function discoverTargets(targetPath) {
     for (const e of entries) {
       const full = path.join(dir, e.name), rel = [...ancestors, e.name].join('/');
       if (e.isSymbolicLink()) { if (classifyByPath(rel)) notChecked.push({ path: rel, code: 'ELOOP', reason: 'Symlink refused' }); continue; }
-      if (e.isDirectory()) { if (!isExcludedDirAt(ancestors, e.name)) walk(full, [...ancestors, e.name]); continue; }
+      if (e.isDirectory()) { if (!isExcludedDirAt(ancestors, e.name) && !isAuditNonProdDir(ancestors, e.name)) walk(full, [...ancestors, e.name]); continue; }
       if (e.isFile() && (classifyByPath(rel) || /\.(?:ya?ml|cfg|conf|txt)$/i.test(e.name) || !e.name.includes('.'))) inspectFile(full, rel);
     }
   };

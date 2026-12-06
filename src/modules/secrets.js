@@ -1,8 +1,4 @@
-/**
- * Secrets Module - Scans for hardcoded secrets, API keys, tokens, and passwords.
- * Zero tolerance for secrets in source code or git history.
- */
-
+/** Secrets Module — scans source code, dotenv templates, and git history for hardcoded credentials. */
 const BaseModule = require('./base-module');
 const { honoured } = require('../core/inline-markers');
 const { findRepoRoot, isOwnGateTestRepo } = require('../core/repo-root');
@@ -14,7 +10,9 @@ const { WALK_EXCLUDES, isSecretScanPath } = require('../core/walk-excludes');
 const { literalKindAt } = require('../core/source-strip');
 const { checkHistory } = require('../core/secret-history');
 const { ParseIndex } = require('../core/parse-index');
-const { findAstReconstructedSecrets } = require('../core/ast-secrets');
+const { isRealLookingValue, pemKeyMaterialFollows, matchIsLiveCredential } = require('../core/synthetic-value');
+const { findAstReconstructedSecrets, findIdentifierShapeCandidates, matchVendorPattern, extractQuotedSlot, quotedLiteralContinues } = require('../core/ast-secrets');
+const { checkEnvTemplates } = require('./secrets-env-template');
 
 /**
  * Values that ANNOUNCE they are not credentials.
@@ -287,23 +285,23 @@ const NEXT_LINE_ENDS_ENTRY_RE = new RegExp([
 const LITERAL_LOOKAHEAD_LINES = 20;
 
 /**
- * Is the string literal that closes on this line the WHOLE right-hand side? Positive and total:
- * after the closing quote, closers `) ] }`, whitespace, complete `/* c *\/` comments and `as const`
- * are skipped, then a line comment (`//`, `#`) ends the line. What remains must be empty or begin with
- * `,` or `;` (the entry ended). When it is empty the NEXT non-blank, non-comment-only line decides: it
- * must close the structure or positively start a new entry (NEXT_LINE_ENDS_ENTRY_RE: a closer, `,`, `;`, a
- * key followed by `:`, `=` or `=>`, or a statement keyword). An accept list: a word operator (and, or, if, in,
- * instanceof) or any symbol operator is not prose. So are twenty lines of blanks and comments, an
- * unterminated `/*`, or code after the literal (a false alarm, never a false quiet).
- * @param {string} after text after the closing quote
- * @param {string[]} lines the file's lines
- * @param {number} i index of the line holding the literal
- * @returns {boolean}
+ * Is the string literal closing on this line the WHOLE RHS? Rejects literals preceded by `[`/`{`
+ * (array/object elements) or followed by `,` inside unmatched `(` (comma/arg lists), operators,
+ * unterminated `/*`, or non-terminating next lines.
  */
-function literalIsWholeValue(after, lines, i) {
+function literalIsWholeValue(after, lines, i, before = '') {
+  if (/[[{]/.test(String(before))) return false;
+  let openParens = (String(before).match(/\(/g) || []).length;
   let rest = String(after).replace(/\r/g, '');
   for (;;) {
-    rest = rest.replace(/^[\s)\]}]+/, '');
+    const trimmed = rest.replace(/^[\s)\]}]+/, '');
+    if (openParens > 0) {
+      const consumed = rest.slice(0, rest.length - trimmed.length);
+      for (let k = 0; k < consumed.length && openParens > 0; k += 1) {
+        if (consumed[k] === ')') openParens -= 1;
+      }
+    }
+    rest = trimmed;
     if (rest.startsWith('/*')) {
       const close = rest.indexOf('*/');
       if (close < 0) return false;
@@ -312,6 +310,7 @@ function literalIsWholeValue(after, lines, i) {
       rest = rest.replace(/^as\s+const\b/, '');
     } else break;
   }
+  if (openParens > 0) return false;
   if (rest.startsWith('//') || rest.startsWith('#')) rest = '';
   if (rest.startsWith(',') || rest.startsWith(';')) return true;
   if (rest !== '') return false;
@@ -325,9 +324,6 @@ function literalIsWholeValue(after, lines, i) {
   }
   return false;
 }
-const SYNTHETIC_RUN_RE = /(.)\1{5,}|(.{2,4})\2{3,}/;
-const KEY_MATERIAL_RE = /[A-Za-z0-9+/=]{48,}/g;
-const SEQUENTIAL_RUN = 8;
 
 /**
  * The identifier-keyed patterns: matched on the NAME (`token = "…"`), any
@@ -481,19 +477,6 @@ const DOCTEST_LINE_RE = /^\s*(?:>>>|\.\.\.)\s/;
  */
 const DOC_CONTEXT_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.py', '.go', '.rs', '.java']);
 
-/** Eight or more characters each one code point after (or before) the last. */
-function hasSequentialRun(value, n = SEQUENTIAL_RUN) {
-  let up = 1;
-  let down = 1;
-  for (let i = 1; i < value.length; i += 1) {
-    const d = value.charCodeAt(i) - value.charCodeAt(i - 1);
-    up = d === 1 ? up + 1 : 1;
-    down = d === -1 ? down + 1 : 1;
-    if (up >= n || down >= n) return true;
-  }
-  return false;
-}
-
 // Does this env file carry at least one `KEY=value` / `KEY: value` line (optionally
 // `export KEY=value`)? Comments and blank lines are not assignments. A file we
 // cannot read answers yes — an unreadable `.env` is not evidence of safety, the
@@ -632,44 +615,10 @@ class SecretsModule extends BaseModule {
   }
 
   /**
-   * True when the quoted value in a `key: 'value'` match reads as English
-   * prose rather than a credential.
-   *
-   * Why this exists: the pattern rules key off the IDENTIFIER (`secret`,
-   * `token`, `api_key`), so any object that maps env-var names to
-   * human-readable descriptions trips them — a documentation map, not a
-   * leak. Found by GateTest's own self-scan on
-   * scripts/marketplace-preflight.js (`CRON_SECRET: 'the scan queue is
-   * never drained ...'`).
-   *
-   * The test is deliberately conservative — a value only counts as prose
-   * when it has 4+ whitespace-separated words AND contains no contiguous
-   * 12-char run mixing letters with digits/`+/=` (the signature of a real
-   * key). A multi-word passphrase like `'correct horse battery staple'`
-   * is the one shape this could mask, so the token test stays strict and
-   * anything with key-like entropy is still reported.
-   *
-   * @param {string} match - full regex match, e.g. `SECRET: 'some words'`
-   * @returns {boolean}
-   */
-  /**
    * True when the quoted value REFERENCES a secret instead of containing one:
    * a shell expansion, a command substitution, or an interpolation.
-   *
-   * Why this exists: this exact false positive blocked GateTest's OWN CI for
-   * days. `scripts/deploy/tick.sh:34` reads the secret out of a file —
-   *
-   *   SECRET="$(sed -n 's/^CRON_SECRET=//p' "$ENV_FILE" | head -n1)"
-   *
-   * — and the `secret\s*[:=]\s*['"]...` rule matched `SECRET="` followed by
-   * eight-plus characters. That line is the OPPOSITE of a hardcoded secret:
-   * it is the safe pattern we tell customers to use. GATE: BLOCKED on it,
-   * which is both a false positive and a Forbidden #25 violation (we must
-   * never block our own operators).
-   *
    * Deliberately narrow — the value must START with the expansion, so a real
-   * credential that merely contains a `$` later is still reported. A secrets
-   * module must fail toward detection, never toward silence.
+   * credential that merely contains a `$` later is still reported.
    *
    * @param {string} match - full regex match, e.g. `SECRET="$(cmd)"`
    * @returns {boolean}
@@ -845,13 +794,14 @@ class SecretsModule extends BaseModule {
    * @returns {boolean}
    */
   _isLabelValue(match, scanLine, m) {
+    if (scanLine && m) {
+      const slot = extractQuotedSlot(scanLine, m);
+      if (!slot) return false;
+      const isInert = (v) => assignmentNamesSomething(slot.identifier, v, { readNames: this._readNames });
+      return !quotedLiteralContinues(slot.beforeQuote, slot.afterQuote, isInert) && isInert(slot.value);
+    }
     const q = match.match(/['"]([^'"]*)$/);
-    if (!q) return false;
-    // The full assigned name: what precedes the keyword on the line, then the
-    // keyword. Called with the match alone, only the keyword is known.
-    const before = scanLine ? (scanLine.slice(0, m.index).match(/[\w$]*$/) || [''])[0] : '';
-    const named = match.match(/^[\w$]*/)[0];
-    return assignmentNamesSomething(before + named, q[1], { readNames: this._readNames });
+    return Boolean(q && assignmentNamesSomething(match.match(/^[\w$]*/)[0], q[1], { readNames: this._readNames }));
   }
 
   /**
@@ -982,15 +932,13 @@ class SecretsModule extends BaseModule {
    */
   _couldBeLive(pattern, value, lines, i) {
     if (!VENDOR_SHAPED_TYPES.has(pattern.type)) return false;
-    if (pattern.type === 'Private Key') {
-      // Key material on the header's own line (after the header) or the
-      // next line, whose tail is not a typed run.
-      const after = lines[i].slice(lines[i].indexOf(value) + value.length);
-      const window = `${after}\n${lines[i + 1] || ''}`;
-      return (window.match(KEY_MATERIAL_RE) || []).some((run) => !SYNTHETIC_RUN_RE.test(run.slice(-32)));
-    }
-    if (PUBLISHED_EXAMPLE_CREDENTIALS.has(value)) return false;
-    return !SYNTHETIC_RUN_RE.test(value) && !hasSequentialRun(value);
+    if (pattern.type === 'Private Key') return pemKeyMaterialFollows(lines, i, value);
+    return isRealLookingValue(value, PUBLISHED_EXAMPLE_CREDENTIALS);
+  }
+
+  /** A provider-shaped LIVE credential (src/core/synthetic-value.js `matchIsLiveCredential`); the caller adds the file condition. */
+  _isLiveCredential(pattern, value, lines, i) {
+    return this._couldBeLive(pattern, value, lines, i) && matchIsLiveCredential(pattern.type, value, lines, i);
   }
 
   /**
@@ -1199,19 +1147,10 @@ class SecretsModule extends BaseModule {
     return value;
   }
 
-  /** The assigned name and the whole quoted value of a name-keyed match, through the closing quote; null when the literal is not the whole right-hand side. */
+  /** The assigned name and whole quoted value of a name-keyed match; null when not the whole RHS. */
   _wholeQuotedSlotValue(scanLine, m, lines, i) {
-    const quote = (m[0].match(/(['"])[^'"]*$/) || [])[1];
-    if (!quote) return null;
-    const rest = scanLine.slice(m.index + m[0].length);
-    const end = rest.indexOf(quote);
-    // No closing quote on the line, or the literal is not the whole right-hand side (`'a' + 'b'`,
-    // `.concat(`, `% x`, `.format(`, `'a' 'b'`, a `\` continuation, `|| 'b'`, an operand on a later line):
-    // the first literal is then not the whole value.
-    if (end < 0 || !literalIsWholeValue(rest.slice(end + 1), lines || [], i)) return null;
-    const value = m[0].slice(m[0].lastIndexOf(quote) + 1) + rest.slice(0, end);
-    const before = (scanLine.slice(0, m.index).match(/[\w$]*$/) || [''])[0];
-    return { identifier: before + m[0].match(/^[\w$]*/)[0], value };
+    const slot = extractQuotedSlot(scanLine, m);
+    return (slot && literalIsWholeValue(slot.afterQuote, lines || [], i, slot.beforeQuote)) ? slot : null;
   }
 
   _tokenSlotHoldsProse(scanLine, m, lines, i) {
@@ -1219,21 +1158,50 @@ class SecretsModule extends BaseModule {
     return slot !== null && this._isProseTokenValue(slot.identifier, slot.value);
   }
 
-  /**
-   * `create_api_key: "create an API key"` (Sazvy, apps/api verified-email.ts): a UI-copy map whose
-   * KEY names an API key and whose value is an English sentence. The evidence is the value's own
-   * shape, never the slot's name: the whole quoted value is a sentence of ordinary message words
-   * (src/core/message-vocabulary.js: every token positively known, function words in a quarter), so
-   * any digit, symbol, unlisted word or interior capital keeps it a candidate key. A slot that
-   * names a passphrase (password, secret, seed...) never takes it.
-   */
+  _isApiKeyCopyValue(identifier, value, lines, i, sameLinePrefix) {
+    const words = String(identifier).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w.toLowerCase());
+    if (words.some((w) => PASSPHRASE_SLOT_WORDS.has(w))) return false;
+    if (!this._isCopySlot(words, lines, i, sameLinePrefix)) return false;
+    return isMessageText(value, this._readNames);
+  }
+
   _apiKeySlotHoldsProse(scanLine, m, lines, i) {
     const slot = this._wholeQuotedSlotValue(scanLine, m, lines, i);
-    if (slot === null) return false;
-    const words = String(slot.identifier).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w.toLowerCase());
-    if (words.some((w) => PASSPHRASE_SLOT_WORDS.has(w))) return false;
-    if (!this._isCopySlot(words, lines, i, scanLine.slice(0, m.index))) return false;
-    return isMessageText(slot.value, this._readNames);
+    return slot !== null && this._isApiKeyCopyValue(slot.identifier, slot.value, lines, i, scanLine.slice(0, m.index));
+  }
+
+  _isIdentShapeSuppressed(cand, lines, masked, python, documentedLines) {
+    const i = cand.line - 1;
+    const line = lines[i] || '';
+    const checkAllow = (idx) => {
+      const cur = lines[idx] || '';
+      const prev = idx > 0 ? lines[idx - 1] : '';
+      return honoured('secrets-ok', /\bsecrets-ok\b/.test(cur) || /\bsecrets-ok\b/.test(prev))
+        || honoured('gitleaks:allow', /\bgitleaks:allow\b/i.test(cur) || /\bgitleaks:allow\b/i.test(prev));
+    };
+    if (checkAllow(i) || (cand.assignLine && cand.assignLine !== cand.line && checkAllow(cand.assignLine - 1))) return true;
+    const trimmed = line.trimStart();
+    if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('#') || trimmed.startsWith('/*')) return true;
+    if (DOCTEST_LINE_RE.test(line) || (masked && this._inDocContext(lines, masked, i, python))) return true;
+    const val = String(cand.value || '');
+    if (val.length < 8) return true;
+    if (documentedExamplesIn(val).length > 0) { documentedLines.push(cand.line); return true; }
+    if (isFillerValue(val.toLowerCase()) || MASKED_VALUE_RE.test(val)) return true;
+    const safeVal = val.replace(/['"]/g, '');
+    const synth = `${cand.identifier}="${safeVal}`;
+    const synthM = { 0: synth, index: 0 };
+    if (TEMPLATE_SLOT_VALUE_RE.test(synth) || BCRYPT_HASH_VALUE_RE.test(synth)) return true;
+    if (!carriesLiveCredential(this.patterns, VENDOR_SHAPED_TYPES, val) && holdsNonCredentialText(synth, cand.beforeSlot || '')) return true;
+    if (cand.isWholeLiteral && this._looksLikeProse(synth, synth, synthM, lines, i)) return true;
+    if (this._looksLikeReference(synth)) return true;
+    if (this._isSelfReferentialValue(synth, synthM)) return true;
+    if (this._isPublicByDesign(lines, i, synth, masked, cand.col || 0)) return true;
+    if (assignmentNamesSomething(cand.identifier, val, { readNames: this._readNames })) return true;
+    if (cand.isWholeLiteral && cand.type === 'Token' && this._isProseTokenValue(cand.identifier, val)) return true;
+    if (cand.isWholeLiteral && cand.type === 'API Key' && this._isApiKeyCopyValue(cand.identifier, val, lines, i, cand.beforeSlot || '')) return true;
+    if (isEnvNameTableEntry(lines, i, this._readNames)) return true;
+    if (OAUTH_ENUM_VALUES.has(val.toLowerCase()) && OAUTH_FIELD_RE.test(line)) return true;
+    return false;
   }
 
   /**
@@ -1617,6 +1585,7 @@ class SecretsModule extends BaseModule {
             shape: secretShape(m[0]),
             // Decides the tier in a test tree or prose; irrelevant in src/.
             live: this._couldBeLive(pattern, m[0], lines, i),
+            liveCredential: this._isLiveCredential(pattern, m[0], lines, i),
           });
           break;
         }
@@ -1624,36 +1593,37 @@ class SecretsModule extends BaseModule {
       }
     }
 
-    // AST-backed reconstructed/obfuscated vendor credential pass (split concat,
-    // const folding, template splice, array join, static base64 decoding).
+    // AST-backed vendor reconstruction pass + KI-213 identifier expression shapes.
     const vendorPatterns = this.patterns.filter((p) => VENDOR_SHAPED_TYPES.has(p.type));
-    const astHits = findAstReconstructedSecrets(file, content, {
-      parseIndex: this._parseIndex || null,
-      vendorPatterns,
-    });
-    if (astHits.length > 0) {
-      const foundLines = new Set(found.map((f) => f.line));
-      for (const hit of astHits) {
-        if (foundLines.has(hit.line)) continue;
-        const lineText = lines[hit.line - 1] || '';
-        const prevText = hit.line > 1 ? (lines[hit.line - 2] || '') : '';
-        if (honoured('secrets-ok', /\bsecrets-ok\b/.test(lineText) || /\bsecrets-ok\b/.test(prevText))
-          || honoured('gitleaks:allow', /\bgitleaks:allow\b/i.test(lineText) || /\bgitleaks:allow\b/i.test(prevText))) continue;
-        if (documentedExamplesIn(hit.match).length > 0) {
-          documentedLines.push(hit.line);
-          continue;
-        }
-        if (isFillerValue(hit.match.toLowerCase()) || MASKED_VALUE_RE.test(hit.match) || /\.{3,}|\u2026/.test(hit.match)) continue;
-        const pat = vendorPatterns.find((p) => p.type === hit.type) || { type: hit.type };
-        foundLines.add(hit.line);
-        found.push({
-          type: `${hit.type} (${hit.via})`,
-          line: hit.line,
-          preview: safePreview(lineText, hit.match, hit.type),
-          shape: secretShape(hit.match),
-          live: this._couldBeLive(pat, hit.match, lines, hit.line - 1),
-        });
-      }
+    const foundLines = new Set(found.map((f) => f.line));
+    for (const hit of findAstReconstructedSecrets(file, content, { parseIndex: this._parseIndex || null, vendorPatterns })) {
+      if (foundLines.has(hit.line)) continue;
+      const lineText = lines[hit.line - 1] || '';
+      const prevText = hit.line > 1 ? (lines[hit.line - 2] || '') : '';
+      if (honoured('secrets-ok', /\bsecrets-ok\b/.test(lineText) || /\bsecrets-ok\b/.test(prevText))
+        || honoured('gitleaks:allow', /\bgitleaks:allow\b/i.test(lineText) || /\bgitleaks:allow\b/i.test(prevText))) continue;
+      if (documentedExamplesIn(hit.match).length > 0) { documentedLines.push(hit.line); continue; }
+      if (isFillerValue(hit.match.toLowerCase()) || MASKED_VALUE_RE.test(hit.match) || /\.{3,}|\u2026/.test(hit.match)) continue;
+      const pat = vendorPatterns.find((p) => p.type === hit.type) || { type: hit.type };
+      foundLines.add(hit.line);
+      found.push({
+        type: `${hit.type} (${hit.via})`, line: hit.line, preview: safePreview(lineText, hit.match, hit.type),
+        shape: secretShape(hit.match), live: this._couldBeLive(pat, hit.match, lines, hit.line - 1),
+        liveCredential: this._isLiveCredential(pat, hit.match, lines, hit.line - 1),
+      });
+    }
+    for (const cand of findIdentifierShapeCandidates(file, content, { parseIndex: this._parseIndex || null })) {
+      if (foundLines.has(cand.line) || this._isIdentShapeSuppressed(cand, lines, masked, python, documentedLines)) continue;
+      const lineText = lines[cand.line - 1] || '';
+      const vm = matchVendorPattern(vendorPatterns, cand.value);
+      const hitType = vm ? vm.pattern.type : cand.type;
+      const hitVal = vm ? vm.match : cand.value;
+      foundLines.add(cand.line);
+      found.push({
+        type: `${hitType} (${cand.via})`, line: cand.line, preview: safePreview(lineText, hitVal, hitType),
+        shape: secretShape(hitVal), live: vm ? this._couldBeLive(vm.pattern, vm.match, lines, cand.line - 1) : false,
+        liveCredential: vm ? this._isLiveCredential(vm.pattern, vm.match, lines, cand.line - 1) : false,
+      });
     }
 
     return { found, documentedLines };
@@ -1700,6 +1670,7 @@ class SecretsModule extends BaseModule {
           file: relPath,
           line: 1,
           message: 'Private key material is committed in this file',
+          ...(this._isTestPath(relUnix) ? {} : { liveCredential: true }),
           details: [{ type: 'Private Key', line: 1, preview: path.basename(file) }],
           suggestion: 'Remove the key from the repository, rotate it, and add the file pattern to .gitignore',
         });
@@ -1765,7 +1736,9 @@ class SecretsModule extends BaseModule {
         //   prose, could be live       error at confidence 1 (lifted out of the doc discount)
         //   prose, illustration        info
         const live = found.some((f) => f.live);
-        const details = found.map(({ live: _live, shape: _shape, ...f }) => f);
+        const details = found.map(({ live: _live, liveCredential: _lc, shape: _shape, ...f }) => f);
+        // Craig 2026-11-30: a provider-shaped live credential outside a test tree always blocks (standingDecision).
+        const liveCredential = !isTest && found.some((f) => f.liveCredential);
         // Pattern name, line, first four characters and length of each match,
         // never a value: what the owner needs to triage (stored as `evidence`).
         const evidence = found.slice(0, 5)
@@ -1799,13 +1772,15 @@ class SecretsModule extends BaseModule {
           // An explicit confidence wins over the signal-based score, so this
           // lifts a vendor-shaped credential back out of the doc discount.
           ...(isProse && live ? { confidence: 1 } : {}),
+          ...(liveCredential ? { liveCredential: true } : {}),
           suggestion,
         });
       }
     }
 
-    // Check for .env files committed to git
+    // Check for .env files committed to git and live credentials in dotenv templates
     this._checkEnvFiles(projectRoot, result);
+    totalSecrets += checkEnvTemplates(this, projectRoot, result, { inFixtureDir: (d) => FIXTURE_PATH_RE.test(d), repoRelative });
 
     // Check .gitignore for secret file patterns
     this._checkGitignore(projectRoot, result, vouched);

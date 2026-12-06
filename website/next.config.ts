@@ -130,7 +130,10 @@ const nextConfig: NextConfig = {
   turbopack: {
     root: repoRoot,
   },
-  serverExternalPackages: ["ssh2", "undici"],
+  // Keep ssh2 (native bindings), typescript (runtime cross-fix-syntax-gate.js),
+  // and undici (SSRF DNS-pinned dispatcher) external so Next.js traces them
+  // from node_modules instead of bundling.
+  serverExternalPackages: ["ssh2", "typescript", "undici"],
   async redirects() {
     return [
       {

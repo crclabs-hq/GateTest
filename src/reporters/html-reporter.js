@@ -11,7 +11,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { resolveReportDir, REPORT_FILE_NAMES } = require('../core/report-paths');
+const { writableReportDir, REPORT_FILE_NAMES } = require('../core/report-paths');
 const { GATE_LABELS } = require('../core/gate-status');
 
 class HtmlReporter {
@@ -26,11 +26,8 @@ class HtmlReporter {
   }
 
   _onSuiteEnd(summary) {
-    const absDir = resolveReportDir(this.config);
-
-    if (!fs.existsSync(absDir)) {
-      fs.mkdirSync(absDir, { recursive: true });
-    }
+    const absDir = writableReportDir(this.config);
+    if (!absDir) return;
 
     // Save this scan to history
     const historyPath = path.join(absDir, 'scan-history.json');

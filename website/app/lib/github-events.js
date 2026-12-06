@@ -41,6 +41,7 @@
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { verifyGitHubSignature } = require('./github-signature');
+const { checkWebhook } = require('./dead-repo-guard');
 const { resolveWebhookInstallation } = require('./installation-store');
 // The ONE definition of "is this repository public" (GT-D.7): the signed
 // payload's `repository.private`, a real boolean or "not checked".
@@ -503,7 +504,9 @@ async function processGitHubEvent({
 
   const payload = extracted.payload;
 
-  // Backpressure — mirror the Signal Bus path so a spike doesn't blow the queue.
+  const dead = await checkWebhook({ sql, host: 'github', repository: payload.repository, installationId: payload.installationId });
+  if (dead.skip) return { status: 202, body: { queued: false, skipped: dead.reason, eventId: payload.eventId, since: dead.since } };
+  // Backpressure, as on the Signal Bus path.
   let depth = 0;
   try {
     depth = await queueStore.getQueueDepth(sql);
@@ -540,12 +543,9 @@ async function processGitHubEvent({
     return { status: 500, body: { error: msg } };
   }
 
-  // Enqueue-time `pending` commit status (2026-08-18 audit advancement
-  // #11). Between the push and the scan completing, the customer's commit
-  // previously showed NOTHING from GateTest — indistinguishable from "the
-  // integration is dead". Fire-and-forget: a status failure never affects
-  // the webhook response, and no token simply skips it (posting statuses
-  // is the callback path's problem to report).
+  // Enqueue-time `pending` commit status (2026-08-18 audit advancement #11): between the push and the scan
+  // the commit showed NOTHING, indistinguishable from a dead integration. Fire-and-forget: a status failure
+  // never affects the webhook response, and no token skips it (the callback path reports that).
   if (!enq.duplicate && payload.repository && payload.repository.includes('/') && payload.sha) {
     try {
       // eslint-disable-next-line global-require

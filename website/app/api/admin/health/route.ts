@@ -32,25 +32,20 @@ import type { RepoFile } from "@/app/lib/scan-modules";
 
 // Resolved through engine-models so GATETEST_CHEAP_MODEL reaches this
 // route — it was an inline literal, invisible to the override (KI #78).
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { CHEAP_MODEL } = require("@/app/lib/engine-models") as { CHEAP_MODEL: string };
 // The AI probe spends GateTest's own key, so it sits under the daily ceiling too.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { checkServerSpend, recordServerSpend, describeNotChecked } = require("@/app/lib/server-spend-guard") as {
   checkServerSpend: (opts: { sql?: unknown; now?: Date }) => Promise<{ allowed: boolean; reason: string }>;
   recordServerSpend: (opts: { route: string; model: string; inputTokens: number; outputTokens: number }) => Promise<{ recorded: boolean; reason?: string }>;
   describeNotChecked: (check: { reason?: string }) => { code: string; message: string };
 };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { endpoint: () => { hostname: string; port: number }; apiPath: (r?: string) => string; apiVersion: () => string };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const catalogue = require("@/app/lib/env-catalogue") as {
-  REQUIRED: Array<{ name: string }>;
   IMPORTANT: Array<{ name: string }>;
+  serverAiOff: (env: Record<string, string | undefined>) => boolean;
   isSet: (name: string, env: Record<string, string | undefined>) => boolean;
-  ready: (env: Record<string, string | undefined>) => { ready: boolean; missing: Array<{ name: string; why: string }> };
+  ready: (env: Record<string, string | undefined>) => { ready: boolean; total: number; missing: Array<{ name: string; why: string }> };
 };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { SELF_TEST_CHECKS, selfTestLabel } = require("@/app/lib/health-composite") as {
   SELF_TEST_CHECKS: ReadonlyArray<{ id: string; label: string }>;
   selfTestLabel: (id: string) => string;
@@ -119,7 +114,7 @@ async function checkEnv(): Promise<Check> {
   if (important.length > 0) {
     return check("env", "warn", `Ready. ${important.length} important not set: ${important.join(", ")}`);
   }
-  return check("env", "ok", `Ready — all ${catalogue.REQUIRED.length} required and ${catalogue.IMPORTANT.length} important variables set`);
+  return check("env", "ok", `Ready — all ${verdict.total} required and ${catalogue.IMPORTANT.length} important variables set`);
 }
 
 async function checkDatabase(): Promise<Check> {
@@ -188,6 +183,7 @@ async function checkPayments(): Promise<Check> {
 async function checkAi(): Promise<Check> {
   const started = Date.now();
   const key = process.env.ANTHROPIC_API_KEY || "";
+  if (catalogue.serverAiOff(env())) return check("ai", "warn", "Not checked: server AI off by design (BYOK), so no probe was sent");
   if (!catalogue.isSet("ANTHROPIC_API_KEY", env())) {
     return check("ai", "fail", "ANTHROPIC_API_KEY is not set — review and fix calls fail without it");
   }

@@ -16,6 +16,7 @@ const {
   applyMutation,
   generateMutations,
   applyCandidate,
+  mutantOutcome,
 } = require('../src/core/mutation-engine');
 
 function findOp(name) {
@@ -403,4 +404,13 @@ test('generateMutations — skips module.exports boilerplate line', () => {
   const candidates = generateMutations(source);
   const boilerplateLine = candidates.find(c => c.original.includes('module.exports'));
   assert.equal(boilerplateLine, undefined, 'module.exports line must not produce a candidate');
+});
+
+test('mutantOutcome: only a suite that ran to a failing end is a kill', () => {
+  const of = (o) => mutantOutcome({ exitCode: 1, timedOut: false, spawnError: null, ...o });
+  assert.equal(of({}), 'killed');
+  assert.equal(of({ exitCode: 0 }), 'survived');
+  assert.equal(of({ timedOut: true }), 'inconclusive');
+  assert.equal(of({ spawnError: 'EAGAIN' }), 'inconclusive');
+  assert.equal(of({ spawnError: 'ENOREPORT' }), 'inconclusive', 'the guard died without a result');
 });

@@ -10,7 +10,8 @@
 // instead of asking the reader to open the HTML report. The report's own
 // `stats` block is the count of record (expected / unexpected / flaky /
 // skipped, Playwright's words); the failing files are walked from the suite
-// tree, keyed by spec file and the project each failure ran in.
+// tree, keyed by spec file and the project each failure ran in, and each
+// distinct failing assertion is printed once (its message and where it threw).
 //
 // A failure whose error's FIRST LINE is one of scripts/ops/e2e-not-checked.js's
 // host-gap messages (the spec could not measure on this host — no colour
@@ -26,8 +27,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { HOST_GAPS } = require('./e2e-not-checked');
 
-/** Terminal colour codes the JSON reporter leaves inside error messages. */
-const ANSI_RE = /\u001b\[[0-9;]*m/g;
+/** Terminal escapes in a message: OSC (title, link), CSI (colour, cursor, erase), any other ESC pair. */
+const ESCAPE_RE = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]|\u001b[ -/]*[0-~]?/g;
+const CONTROL_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
+
+/** The printable lines of a reported text: nothing in it can move, hide or recolour the log's own lines. */
+function cleanLines(text) {
+  return String(text).replace(ESCAPE_RE, '').split(/\r\n|\r|\n/).map((l) => l.replace(CONTROL_RE, '').trim()).filter(Boolean);
+}
 
 /**
  * The first line of a failed test's error, as a reader would quote it:
@@ -43,11 +50,39 @@ function errorFirstLine(test) {
     const r = attempts[i] || {};
     const errs = [r.error, ...(Array.isArray(r.errors) ? r.errors : [])].filter((e) => e && typeof e.message === 'string');
     for (const e of errs) {
-      const line = e.message.replace(ANSI_RE, '').split('\n').map((l) => l.trim()).find((l) => l);
+      const [line] = cleanLines(e.message);
       if (line) return line.replace(/^(?:[A-Za-z]*Error|AssertionError):\s*/, '');
     }
   }
   return '';
+}
+
+/** How much of one failure's message is printed. */
+const MAX_DETAIL_LINES = 12;
+const MAX_DETAIL_WIDTH = 200;
+
+/**
+ * The failing assertion of a test: the message of the last attempt that
+ * recorded one (its Locator / Expected / Received lines included, colour codes
+ * stripped, bounded) and where it threw; [] when none was recorded. Only the
+ * message and the location are read: never the stack, snippet or attachments.
+ * @param {{results?: Array<{error?: {message?: string, location?: object}, errors?: Array<{message?: string, location?: object}>}>}} test
+ * @returns {string[]}
+ */
+function errorDetail(test) {
+  const attempts = Array.isArray(test.results) ? test.results : [];
+  for (let i = attempts.length - 1; i >= 0; i -= 1) {
+    const r = attempts[i] || {};
+    const err = [r.error, ...(Array.isArray(r.errors) ? r.errors : [])].find((e) => e && typeof e.message === 'string' && e.message.trim());
+    if (!err) continue;
+    const all = cleanLines(err.message);
+    const lines = all.slice(0, MAX_DETAIL_LINES).map((l) => (l.length > MAX_DETAIL_WIDTH ? `${l.slice(0, MAX_DETAIL_WIDTH)}…` : l));
+    if (all.length > lines.length) lines.push(`… ${all.length - lines.length} more line(s) in results.json`);
+    const at = err.location || r.errorLocation;
+    if (at && at.file) lines.push(`at ${path.basename(at.file)}:${at.line}`);
+    return lines;
+  }
+  return [];
 }
 
 /**
@@ -71,7 +106,7 @@ function collectSpecs(report) {
  * @param {object} report
  * @returns {{counts: {expected: number, unexpected: number, flaky: number, skipped: number, total: number},
  *   durationMs: number, failingFiles: Array<{file: string, unexpected: number, projects: string[]}>,
- *   failingTests: Array<{file: string, line: number, title: string, project: string, error: string}>,
+ *   failingTests: Array<{file: string, line: number, title: string, project: string, error: string, detail: string[]}>,
  *   notChecked: Array<{key: string, message: string, fix: string,
  *     tests: Array<{file: string, line: number, title: string, project: string, error: string}>}>}}
  */
@@ -93,7 +128,7 @@ function summarize(report) {
     for (const test of spec.tests || []) {
       if (test.status !== 'unexpected') continue;
       const project = test.projectName || test.projectId || 'default';
-      failingTests.push({ file: spec.file, line: spec.line, title: spec.title, project, error: errorFirstLine(test) });
+      failingTests.push({ file: spec.file, line: spec.line, title: cleanLines(spec.title).join(' '), project, error: errorFirstLine(test), detail: errorDetail(test) });
       const row = byFile.get(spec.file) || { file: spec.file, unexpected: 0, projects: new Set() };
       row.unexpected += 1;
       row.projects.add(project);
@@ -127,6 +162,30 @@ function notCheckedLines(summary) {
 }
 
 /**
+ * Every distinct failing assertion once, with the projects it failed in: the
+ * counts say how much is red, this says why, without opening the artifact.
+ * @param {ReturnType<typeof summarize>} summary
+ * @returns {string[]}
+ */
+function assertionLines(summary) {
+  const groups = new Map();
+  for (const t of summary.failingTests) {
+    const key = JSON.stringify([t.file, t.line, t.title, t.detail]);
+    if (!groups.has(key)) groups.set(key, { ...t, projects: new Set() });
+    groups.get(key).projects.add(t.project);
+  }
+  if (groups.size === 0) return [];
+  const all = [...groups.values()];
+  const out = [`failing assertions (${all.length} distinct):`];
+  for (const g of all.slice(0, MAX_TEST_LINES)) {
+    out.push(`  * ${g.file}:${g.line} [${[...g.projects].sort().join(', ')}] ${g.title}`);
+    for (const l of g.detail.length ? g.detail : ['no error was recorded by any attempt']) out.push(`      | ${l}`);
+  }
+  if (all.length > MAX_TEST_LINES) out.push(`  … and ${all.length - MAX_TEST_LINES} more distinct failing assertion(s) in results.json`);
+  return out;
+}
+
+/**
  * The text the workflow prints: one counts line, then the failing files.
  * @param {ReturnType<typeof summarize>} summary
  * @returns {string}
@@ -154,6 +213,7 @@ function render(summary) {
       lines.push(`      … and ${summary.failingTests.length - shown.length} more failing test(s); the full list is in results.json`);
     }
   }
+  lines.push(...assertionLines(summary));
   if (summary.notChecked.length > 0) {
     lines.push(`NOT CHECKED (${summary.notChecked.length}): failures that say this runner could not measure, not that the code is wrong`);
     for (const line of notCheckedLines(summary)) lines.push(`  - ${line}`);
@@ -220,7 +280,7 @@ function main(argv, io = {}) {
   return 0;
 }
 
-module.exports = { summarize, render, main, errorFirstLine, notCheckedLines, MAX_TEST_LINES };
+module.exports = { summarize, render, main, errorFirstLine, errorDetail, notCheckedLines, MAX_TEST_LINES };
 
 if (require.main === module) {
   process.exitCode = main(process.argv.slice(2));

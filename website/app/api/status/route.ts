@@ -49,7 +49,6 @@ import { isAdminRequestAsync } from "@/app/lib/admin-auth";
 import { adminSigninPosture } from "@/app/lib/admin-signin-posture";
 // The ONE reader of the health verdict, shared with /api/platform-status.
 import { readPlatformHealth } from "@/app/lib/platform-health-read";
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { findPlaceholders } = require("@/app/lib/env-placeholder");
 // Which brand the platform variables are pointed at (Vapron → Tallrig rename,
 // Craig 2026-09-14): names only, so the readiness card shows a flipped
@@ -58,11 +57,9 @@ const { platformPointing } = require("@/app/lib/platform-config");
 // Same authorisation the worker tick route uses (scan/worker/tick/route.ts)
 // — imported, not re-implemented, so "who may see operator detail" has one
 // definition (Doctrine #4).
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { isAuthorisedTick } = require("@/app/lib/scan-worker");
 // What the rate limiters count in (shared database / per instance / not
 // checked): one definition, next to the limiter wiring it describes (GT-F.85).
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { limiterPosture } = require("@/app/lib/db-rate-limit");
 
 export const dynamic = "force-dynamic";
@@ -79,7 +76,8 @@ const catalogue = require("@/app/lib/env-catalogue") as {
   IMPORTANT: Array<{ name: string; why: string }>;
   OPTIONAL: string[];
   isSet: (name: string, env: Record<string, string | undefined>) => boolean;
-  ready: (env: Record<string, string | undefined>) => { ready: boolean; missing: Array<{ name: string; why: string }> };
+  catalogueEntries: () => Array<{ name: string; tier: string }>;
+  ready: (env: Record<string, string | undefined>) => { ready: boolean; total: number; missing: Array<{ name: string; why: string }> };
   catalogueId: (name: string) => string;
   functionOf: (name: string) => string | null;
 };
@@ -103,7 +101,6 @@ function isSet(name: string): boolean {
 async function healthFields(commit: string, builtAt: string | null) {
   let sql: unknown = null;
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     sql = (require("@/app/lib/db") as { getDb: () => unknown }).getDb();
   } catch {
     // not checked: no database connection; the self-scan note reads not_checked.
@@ -173,7 +170,7 @@ export async function GET(req: NextRequest) {
   const verdict = catalogue.ready(process.env as Record<string, string | undefined>);
   const missing = verdict.missing.map((v) => ({ name: publicName(v.name), why: v.why }));
   const importantMissing = IMPORTANT.filter((v) => !isSet(v.name)).map((v) => ({ name: publicName(v.name), why: v.why, function: catalogue.functionOf(v.name) }));
-  const optionalMissing = OPTIONAL.filter((n) => !isSet(n)).map(publicName);
+  const optionalMissing = catalogue.catalogueEntries().filter((e) => e.tier === "optional" && !isSet(e.name)).map((e) => publicName(e.name));
 
   // PRESENT-BUT-FAKE. `isSet` only asks "length > 0", which is how
   // GATETEST_PRIVATE_KEY sat in production holding the literal documentation
@@ -234,9 +231,7 @@ export async function GET(req: NextRequest) {
   // below reads it (a configured but silent store is "not checked", not "shared").
   let storeReachable = false;
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { getDb } = require("@/app/lib/db") as { getDb: () => unknown };
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const queueStore = require("@/app/lib/scan-queue-store") as {
       getQueueStats: (sql: unknown) => Promise<Record<string, unknown>>;
     };
@@ -277,8 +272,8 @@ export async function GET(req: NextRequest) {
       environment: process.env.VERCEL_ENV || process.env.NODE_ENV || "unknown",
       // Present-count so a healthy deploy reads cleanly.
       summary: {
-        required_set: REQUIRED.length - missing.length,
-        required_total: REQUIRED.length,
+        required_set: verdict.total - missing.length,
+        required_total: verdict.total,
         important_set: IMPORTANT.length - importantMissing.length,
         important_total: IMPORTANT.length,
       },

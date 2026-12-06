@@ -249,9 +249,8 @@ describe('FlakyTestsModule — nondeterminism', () => {
     ].join('\n'));
     const r = await run(tmp);
     const names = r.checks.filter((c) => c.name.startsWith('flaky-tests:real-clock:')).map((c) => c.name);
-    assert.strictEqual(names.length, 7, names.join(', '));
-    // the performance.now() / hrtime lines (11 and 13) are among them: those clocks entered the rule here
-    assert.ok(names.some((n) => n.endsWith(':11')) && names.some((n) => n.endsWith(':13')), names.join(', '));
+    // All 6 tight assertion lines fire (lines 5, 6, 7, 8, 12, 13); start/elapsed declarations (2, 4, 9, 11) do not.
+    assert.deepStrictEqual(names, [5, 6, 7, 8, 12, 13].map((l) => `flaky-tests:real-clock:a.test.js:${l}`));
     const one = r.checks.find((c) => c.name.startsWith('flaky-tests:real-clock:'));
     assert.match(one.message, /tight wall-clock ceiling/);
     assert.match(one.suggestion, /growth/);

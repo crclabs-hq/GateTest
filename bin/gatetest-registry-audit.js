@@ -56,7 +56,9 @@ function main() {
       : `${JSON.stringify(dsse ? { ...report, dsse } : report, null, 2)}\n`;
   if (opts.out) { const abs = path.resolve(opts.out); fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.writeFileSync(abs, output, 'utf8'); }
   process.stdout.write(output);
-  process.exit(report.status === 'BLOCKED' || (opts.strict && report.status === 'ADVISORY') ? 1 : 0);
+  process.exitCode = (report.status === 'NOT CHECKED' || report.status === 'NOT_CHECKED')
+    ? 2
+    : (report.status === 'BLOCKED' || (opts.strict && report.status === 'ADVISORY') ? 1 : 0);
 }
 
 main();

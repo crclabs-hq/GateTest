@@ -164,6 +164,7 @@ function analyzeDocument(uri, text, languageIdOrIndex, parseIndexArg) {
 
   if (isPolyglot) {
     const polyRes = analyzePolyglotSource(text, filePath, { languageId });
+    for (const message of (polyRes && polyRes.notChecked) || []) push({ line: 1, severity: 'info', code: `${polyglotLang}:not-checked`, message });
     for (const hit of (polyRes && polyRes.findings) || []) {
       push({
         line: hit.line || 1,

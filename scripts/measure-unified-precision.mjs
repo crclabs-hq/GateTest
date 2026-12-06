@@ -188,7 +188,6 @@ export function measureUnifiedPrecision(options = {}) {
     historicalCorpusId: estate.corpusId,
     ledgerCounts: estate.ledgerCounts,
     estateABaselineBefore: histBefore,
-    estateAStage1Grace: estate.estateAStage1Grace,
     estateAHistoricalLegacy: {
       corpusId: estate.corpusId,
       totalJudged: histBefore.totalJudged,

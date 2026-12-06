@@ -59,7 +59,7 @@ interface SanitizedScanRecord {
   totalErrors: number;
   totalWarnings: number;
   modules: Array<{ name: string; errors: number; warnings: number; soft: number; status: string }>;
-  rules: Array<{ id: string; fired: number; silenced: number }>;
+  rules: Array<{ id: string; fired: number; silenced: number; fixed?: number; dismissed?: number }>;
 }
 
 type SanitizeResult =
@@ -143,7 +143,7 @@ export async function recordScanBatch(rawRecords: unknown[]): Promise<IngestResu
 
 interface RuleNoiseRow {
   ts: string;
-  rules: Array<{ id: string; fired: number; silenced: number }>;
+  rules: Array<{ id: string; fired: number; silenced: number; fixed?: number; dismissed?: number }>;
 }
 
 type RuleNoiseRead =

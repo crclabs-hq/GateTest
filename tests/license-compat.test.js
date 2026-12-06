@@ -24,6 +24,7 @@ const REFUSED = {
   'GPL-3.0-or-later': ['GPL-2.0-only', 'AGPL-3.0-or-later', 'CDDL-1.1'],
   'AGPL-3.0-only': ['GPL-2.0-only', 'EPL-1.0', 'SSPL-1.0'],
   'AGPL-3.0-or-later': ['GPL-2.0-only', 'EPL-2.0', 'SSPL-1.0'],
+  'CECILL-2.1': ['AGPL-3.0-only', 'EPL-2.0', 'SSPL-1.0'],
 };
 
 describe('ROOT_COMPAT table', () => {

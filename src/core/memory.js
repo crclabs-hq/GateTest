@@ -25,9 +25,10 @@
  */
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { isExcludedDir } = require('./walk-excludes');
-const { resolveMemoryRoot, resolveSeededRead, resolveReportDir, artifactsDisabled } = require('./report-paths');
+const { resolveMemoryRoot, resolveSeededRead, resolveReportDir, artifactsDisabled, isReadOnlyError, isExistingDirUnwritable } = require('./report-paths');
 
 class MemoryStore {
   constructor(projectRoot) {
@@ -47,9 +48,14 @@ class MemoryStore {
   }
 
   _ensureDir() {
-    if (artifactsDisabled()) return;
-    if (!fs.existsSync(this.dir)) {
+    if (artifactsDisabled()) return false;
+    if (isExistingDirUnwritable(this.dir, os.tmpdir())) return false;
+    try {
       fs.mkdirSync(this.dir, { recursive: true });
+      return true;
+    } catch (err) {
+      if (isReadOnlyError(err)) return false; // error-ok: non-blocking memory degrades on read-only fs
+      throw err;
     }
   }
 
@@ -71,15 +77,21 @@ class MemoryStore {
   }
 
   _writeJson(file, data) {
-    if (artifactsDisabled()) return;
-    this._ensureDir();
-    fs.writeFileSync(file, JSON.stringify(data, null, 2));
+    if (artifactsDisabled() || !this._ensureDir()) return;
+    try {
+      fs.writeFileSync(file, JSON.stringify(data, null, 2));
+    } catch (err) {
+      if (!isReadOnlyError(err)) throw err; // error-ok: non-blocking memory degrades on read-only fs
+    }
   }
 
   _appendJsonl(file, obj) {
-    if (artifactsDisabled()) return;
-    this._ensureDir();
-    fs.appendFileSync(file, JSON.stringify(obj) + '\n');
+    if (artifactsDisabled() || !this._ensureDir()) return;
+    try {
+      fs.appendFileSync(file, JSON.stringify(obj) + '\n');
+    } catch (err) {
+      if (!isReadOnlyError(err)) throw err; // error-ok: non-blocking memory degrades on read-only fs
+    }
   }
 
   _readJsonl(file) {

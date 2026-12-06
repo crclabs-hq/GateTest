@@ -20,6 +20,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
+const { makeTempDir } = require('./helpers/tmp-dir');
+
 const ROOT = path.resolve(__dirname, '..');
 const WORKFLOW = '.gluecron/workflows/mutation-nightly.yml';
 
@@ -104,6 +106,17 @@ function shapeProblems(text) {
   if (/\|\|\s*true\s*$/m.test(run.split('\n').filter((l) => /gatetest\.js --module mutation|--report-dir/.test(l)).join('\n'))) {
     problems.push('the mutation command\'s exit is swallowed');
   }
+  // Runs 34 and 35 lost the checkout and the records in it; $D is inside it.
+  const facts = String((byName['Runner facts'] || {}).run || '');
+  if (!/BASE="\$\{MUTATION_EVIDENCE_DIR:-\/var\/tmp\}"/.test(facts)) problems.push('the evidence directory is not outside the checkout');
+  if (!/E="\$\(mktemp -d "\$BASE\/[^"]*\.X{6}"\)"\n\s*echo "\$E" > "\$D\/evidence-dir"/.test(facts)) problems.push('the evidence directory is not per run');
+  for (const step of ['Run mutation testing', 'Collect evidence']) {
+    if (!/E="\$\(cat "\$D\/evidence-dir"\)"/.test(String((byName[step] || {}).run || ''))) problems.push(`${step} does not read this run's evidence directory`);
+  }
+  for (const [what, re] of [['run.log', /2> "\$E\/run\.log"/], ['the exit file', /echo "\$RC" > "\$E\/mutation\.exit"/], ['the mutant journal', /export GATETEST_MUTATION_JOURNAL="\$E\/journal\.jsonl"/]]) {
+    if (!re.test(run)) problems.push(`${what} is not written outside the checkout`);
+  }
+  if (!/if \[ ! -f "\$CHECKOUT\/bin\/gatetest\.js" \]/.test(run)) problems.push('a lost checkout is not reported by the run step (no later step can)');
   const cfg = String((byName['Configure the nightly budget'] || {}).run || '');
   if (!/timeBudgetMs/.test(cfg)) problems.push('timeBudgetMs is not written (the module stops at 120 s without it)');
   if (!/maxMutants/.test(cfg)) problems.push('maxMutants is not written');
@@ -147,6 +160,13 @@ describe('mutation nightly workflow shape', () => {
     ['mutantTimeoutCapMs that raises nothing', (t) => t.replace('maxMutants: Number(process.env.MAX),', 'maxMutants: Number(process.env.MAX), mutantTimeoutCapMs: 1000,'), /mutantTimeoutCapMs is written as 1000/],
     ['text output, not json', (t) => t.replace('--module mutation --format json', '--module mutation'), /--format json/],
     ['no timeout around the run', (t) => t.replace('timeout -k 60 "$CAP" node bin', 'node bin'), /not wrapped in a timeout/],
+    ['run.log inside the checkout', (t) => t.replace('2> "$E/run.log"', '2> "$D/run.log"'), /run\.log is not written outside/],
+    ['exit file inside the checkout', (t) => t.replace('> "$E/mutation.exit"', '> "$D/mutation.exit"'), /exit file is not written outside/],
+    ['no mutant journal', (t) => t.replace('export GATETEST_MUTATION_JOURNAL=', 'export NOPE='), /mutant journal is not written outside/],
+    ['evidence dir relative', (t) => t.replace(':-/var/tmp}', ':-.gatetest}'), /not outside the checkout/],
+    ['one evidence dir for every run', (t) => t.replace('$(mktemp -d "$BASE/gatetest-mutation-nightly.XXXXXX")', '$BASE/gatetest-mutation-nightly'), /not per run/],
+    ['collection reads another directory', (t) => t.replace(/E="\$\(cat "\$D\/evidence-dir"\)"(?=\n\s*for f)/, 'E=/var/tmp/x'), /Collect evidence does not read/],
+    ['lost checkout unreported', (t) => t.replace('if [ ! -f "$CHECKOUT/bin/gatetest.js" ]', 'if false'), /lost checkout is not reported/],
     ['on the hour', (t) => t.replace("'2 6 * * *'", "'0 6 * * *'"), /1-3 minutes off the hour/],
     ['collides with precision', (t) => t.replace("'2 6 * * *'", "'2 5 * * *'"), /collides with the 05:00/],
     ['PR trigger', (t) => t.replace('  workflow_dispatch:\n    inputs:', '  pull_request:\n  workflow_dispatch:\n    inputs:'), /unexpected triggers/],
@@ -188,6 +208,10 @@ describe('the files that name the nightly agree', () => {
 const parsed = loadYaml(raw);
 const STEPS = Object.fromEntries(parsed.jobs.mutation.steps.map((s) => [s.name, s]));
 
+// Never the workflow's default: that directory belongs to the nightly itself,
+// whose suite runs this file.
+const EVIDENCE = makeTempDir('gt-mut-evidence-');
+
 function runStep(name, cwd, env = {}) {
   // NODE_TEST_CONTEXT makes a nested `node --test` (the fixture's own suite,
   // run by the module as its mutation baseline) report through this test's
@@ -196,7 +220,7 @@ function runStep(name, cwd, env = {}) {
   const { NODE_TEST_CONTEXT: _ctx, ...plain } = process.env;
   const r = spawnSync('bash', ['-c', STEPS[name].run], {
     cwd,
-    env: { ...plain, GATETEST_NO_TELEMETRY: '1', GT_REPO_ROOT: ROOT, ...env },
+    env: { ...plain, GATETEST_NO_TELEMETRY: '1', GT_REPO_ROOT: ROOT, MUTATION_EVIDENCE_DIR: EVIDENCE, ...env },
     encoding: 'utf8',
     timeout: 120000,
   });
@@ -252,6 +276,16 @@ describe('mutation nightly verdict', () => {
     const r = verdict((d) => put(d, 'mutation.exit', '124'));
     assert.equal(r.rc, 1, r.out);
     assert.match(r.out, /stopped by its time limit \(exit 124/);
+  });
+
+  it('an unfinished run names the mutant in flight from the journal', () => {
+    const r = verdict((d) => {
+      put(d, 'mutation.exit', '137');
+      put(d, 'journal.jsonl', '{"event":"mutant-end","mutant":"src/a.js:1:x"}\n{"event":"mutant-start","mutant":"src/b.js:9:math-add"}\n');
+    });
+    assert.equal(r.rc, 1, r.out);
+    assert.match(r.out, /last journal event: .*mutant-start.*src\/b\.js:9:math-add/);
+    assert.doesNotMatch(r.out, /src\/a\.js/);
   });
 
   it('a score below the threshold FAILS red', () => {
@@ -359,6 +393,30 @@ describe('mutation nightly steps, end to end on a small project', () => {
       assert.equal(fs.readFileSync(path.join(d, '.gatetest.json'), 'utf8'), '{"owner":"fixture"}\n', 'the tracked config is back as found');
       assert.equal(o['Verdict — what was NOT checked'].rc, 1, o['Verdict — what was NOT checked'].out);
       assert.match(o['Verdict — what was NOT checked'].out, /FAIL: mutation score \d+% is below the 80% threshold/);
+    } finally {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it('a run that loses the checkout is red, and the evidence outside it names the mutant', () => {
+    const d = project({ killing: true });
+    try {
+      // `bin` is the fixture's link to the engine: unlinking it is what "the checkout is gone" means to the step, and harms nothing.
+      const bin = path.join(d, 'bin');
+      const victim = Buffer.from(bin).toString('hex');
+      fs.appendFileSync(path.join(d, 'tests', 'a.test.js'), `\nif (big(5)) { const f = require('node:fs'); for (const n of ['${victim}', '${Buffer.from(path.join(d, 'package.json')).toString('hex')}']) f.unlinkSync(Buffer.from(n, 'hex').toString()); }\n`);
+      for (const n of ['Runner facts', 'Install all workspaces', 'Configure the nightly budget']) runStep(n, d, { INPUT_BUDGET_MINUTES: '5' });
+      const evidence = fs.readFileSync(path.join(d, '.gatetest/mutation-nightly/evidence-dir'), 'utf8').trim();
+      assert.ok(evidence.startsWith(EVIDENCE + path.sep), evidence);
+      const other = project({ killing: true });
+      runStep('Runner facts', other);
+      assert.notEqual(fs.readFileSync(path.join(other, '.gatetest/mutation-nightly/evidence-dir'), 'utf8').trim(), evidence, 'a second run on the host has its own');
+      fs.rmSync(other, { recursive: true, force: true });
+      const r = runStep('Run mutation testing', d);
+      assert.equal(r.rc, 1, r.out);
+      assert.match(r.out, /NOT CHECKED: the checkout .* was lost during the run/);
+      assert.match(r.out, /"event":"checkout-lost".*"mutant":"src\/a\.js:3:boundary-gt"/);
+      for (const f of ['run.log', 'journal.jsonl', 'mutation.exit']) assert.ok(fs.existsSync(path.join(evidence, f)), f);
     } finally {
       fs.rmSync(d, { recursive: true, force: true });
     }

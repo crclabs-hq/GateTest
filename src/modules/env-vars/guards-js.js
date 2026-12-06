@@ -12,9 +12,8 @@
  */
 const { blockAt, MAX_ANCESTORS, UNKNOWN_BLOCK } = require('./file-ctx');
 const { tokenize, unmask, condClass, factsAfter, EMPTY } = require('./expr');
-const { statementStart, statementEnd, blockExits, STMT_LOOKBACK } = require('./statement');
+const { statementStart, statementEnd, blockExits, isExitStart, STMT_LOOKBACK } = require('./statement');
 
-const EXIT_START_RE = /^(?:return|throw|continue|break)(?![\w$])|^process\s*\.\s*exit\s*\(/;
 const REF_HINT_RE = /process\s*\.\s*env|(?<![\w$.])env\b/;
 const CASE_RE = /(?<![\w$.])(?:case|default)(?![\w$])|[{(]/g;
 
@@ -137,7 +136,7 @@ function analyzeHeader(s, m, ifNeg) {
     exits = m[1] === 'if' && cls.neg.size > 0 && blockExits(s, body);
   } else {
     bodyEnd = statementEnd(text, j);
-    exits = m[1] === 'if' && cls.neg.size > 0 && EXIT_START_RE.test(text.slice(j, j + 40));
+    exits = m[1] === 'if' && cls.neg.size > 0 && isExitStart(s, text.slice(j, j + 80));
   }
   if (!exits || bodyEnd === -1 || !isBlockStatement(s, m.index)) return;
   const gb = blockAt(s, m.index);

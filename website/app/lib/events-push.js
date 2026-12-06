@@ -41,6 +41,7 @@
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const crypto = require('crypto');
+const { checkWebhook } = require('./dead-repo-guard');
 const { defaultBranchName, BASE_SOURCES, baseSourceName } = require('./diff-scope');
 const { merjaxEnv } = require('./git-host-config');
 const { resendUndeliveredVerdict, validEventId } = require('./gluecron-callback');
@@ -317,6 +318,11 @@ async function processPushEvent({
     const found = await lookupPullRequest(sql, { repository: payload.repository, sha: payload.sha, host: 'gluecron' });
     if (found) payload.pullRequestNumber = found;
   }
+
+  // A repository that failed not-found / no-access N times in a row is skipped (stated, listed in admin, self-clearing);
+  // an explicit re-request is a person asking, so it always runs.
+  const dead = isRerequest(parsed, payload) ? { skip: false } : await checkWebhook({ sql, host: 'gluecron', repository: payload.repository }); // retired-ok: stored host name
+  if (dead.skip) return { status: 202, body: { queued: false, skipped: dead.reason, since: dead.since } };
 
   // Backpressure — don't let the queue balloon past THRESHOLD.
   let depth = 0;
