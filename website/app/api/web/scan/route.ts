@@ -371,16 +371,12 @@ export async function POST(req: NextRequest) {
   // it belongs on the platform worker, not in this request.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { resolvePageContent } = require("@/app/lib/live-scan-config") as {
-    resolvePageContent: (page: NonNullable<typeof fetchedPage>, opts?: { timeoutMs?: number }) => Promise<{ livePage: NonNullable<typeof fetchedPage>; coverage: ContentCoverage }>;
+    resolvePageContent: (page: typeof fetchedPage, opts?: { timeoutMs?: number }) => Promise<{ livePage: typeof fetchedPage; coverage: ContentCoverage }>;
   };
-  const resolved = fetchedPage
-    ? await deadline.raceOr(
-        resolvePageContent(fetchedPage, { timeoutMs: perPageMs }),
-        { livePage: fetchedPage, coverage: { inspected: false, kind: "budget", reason: "the scan budget ran out before the page's embedded content was fetched", inlinedIframes: 0 } as ContentCoverage },
-      )
-    : null;
-  const livePage = resolved ? resolved.livePage : null;
-  const contentCoverage: ContentCoverage | null = resolved ? resolved.coverage : null;
+  const { livePage, coverage: contentCoverage } = await deadline.raceOr(
+    resolvePageContent(fetchedPage, { timeoutMs: perPageMs }),
+    { livePage: fetchedPage, coverage: { inspected: false, kind: "budget", reason: "the scan budget ran out before the page's embedded content was fetched", inlinedIframes: 0 } as ContentCoverage },
+  );
 
   try {
     const gt = new GateTest(workspace, {
@@ -458,19 +454,20 @@ export async function POST(req: NextRequest) {
     };
   };
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { computeHealthScore, completenessOf, deriveModuleCoverage, deriveFreeCheckNames, LIVE_URL_MODULES } = require("@/app/lib/health-score") as {
+  const { computeHealthScore, contentNotChecked, deriveModuleCoverage, deriveFreeCheckNames, LIVE_URL_MODULES } = require("@/app/lib/health-score") as {
     computeHealthScore: (
       clusters: Array<{ severity: string; isHighSignal: boolean; count: number; ruleKey?: string }>,
       moduleCoverage?: { totalModules: number; checkedModules: number; notChecked: Array<{ module: string; reason: string }> },
       contentCoverage?: ContentCoverage,
     ) => {
-      score: number;
-      grade: 'A' | 'B' | 'C' | 'D' | 'F';
+      score: number | null;
+      grade: 'A' | 'B' | 'C' | 'D' | 'F' | null;
+      completeness: unknown;
       deductions: Array<unknown>;
       summary: string;
       coverage?: { totalModules: number; checkedModules: number; notCheckedModules: string[] };
     };
-    completenessOf: (cov: { totalModules: number; checkedModules: number; notChecked: Array<{ module: string; reason: string }> }) => unknown;
+    contentNotChecked: (cov: ContentCoverage) => Array<{ module: string; reason: string }>;
     deriveModuleCoverage: (results: typeof summary.results) => { totalModules: number; checkedModules: number; notChecked: Array<{ module: string; reason: string }> };
     deriveFreeCheckNames: (results: typeof summary.results, liveModules?: string[]) => Array<{ module: string; status: 'checked' | 'not-checked'; reason?: string; duration?: number; checks: Array<{ name: string; passed: boolean; severity: string }> }>;
     LIVE_URL_MODULES: string[];
@@ -541,7 +538,7 @@ export async function POST(req: NextRequest) {
   // with its plain-English sentence, not a silent gap (see markRuntimeNotChecked).
   if (runtimeGate.status === "unavailable") moduleCoverage = markRuntimeNotChecked(moduleCoverage, runtimeGate.reason);
 
-  const healthScore = computeHealthScore(clusterResult.clusters, moduleCoverage, contentCoverage || undefined);
+  const healthScore = computeHealthScore(clusterResult.clusters, moduleCoverage, contentCoverage);
   // GT-D.9: graded from the same module results the Health Score reads, plus the
   // handshake awaited above. A spent budget is a not-checked TLS category, never a pass.
   const siteGrade = gradeScan({ results: summary.results || [], livePage, tls: tlsResult, targetUrl, contentCoverage });
@@ -566,11 +563,8 @@ export async function POST(req: NextRequest) {
     verdictSource: c.verdictSource,
   }));
 
-  // Top-level not-checked entry (Doctrine 1/6): content loaded by script was never read.
-  const contentNotChecked: Array<{ module: string; reason: string }> =
-    contentCoverage && contentCoverage.inspected === false
-      ? [{ module: "page-content", reason: `page content loaded by JavaScript/iframe was not inspected: ${contentCoverage.reason}` }]
-      : [];
+  // Top-level not-checked entry (Doctrine 1/6): the page, or content loaded by script, was never read.
+  const unread = contentNotChecked(contentCoverage);
 
   const streamUrl = siteUrl("/api/web/scan/stream");
   const result = {
@@ -583,11 +577,7 @@ export async function POST(req: NextRequest) {
       grade: healthScore.grade,
       summary: healthScore.summary,
       // The one completeness verdict, counting the top-level page-content entry too.
-      completeness: completenessOf({
-        totalModules: moduleCoverage.totalModules + contentNotChecked.length,
-        checkedModules: moduleCoverage.checkedModules,
-        notChecked: moduleCoverage.notChecked.concat(contentNotChecked),
-      }),
+      completeness: healthScore.completeness,
     },
     // Was the page's main content read? inspected:false = a client-rendered shell
     // or JS-filled iframe was graded on its wrapper only (score capped, listed below).
@@ -605,12 +595,12 @@ export async function POST(req: NextRequest) {
     // Say what was not checked wherever the result is read (Doctrine #6).
     totalModules: moduleCoverage.totalModules,
     checkedModules: moduleCoverage.checkedModules,
-    notCheckedModules: moduleCoverage.notChecked.map((n) => n.module).concat(contentNotChecked.map((n) => n.module)),
+    notCheckedModules: moduleCoverage.notChecked.map((n) => n.module).concat(unread.map((n) => n.module)),
     // Issue #658 item 1: carry the module's own not-checked reason through
     // the persisted/returned scan record (and, since the share-link is this
     // same JSON re-encoded client-side, through the share payload too) —
     // before this fix only the bare module name survived past this route.
-    notCheckedReasons: customerNotCheckedList(moduleCoverage.notChecked.concat(contentNotChecked)),
+    notCheckedReasons: customerNotCheckedList(moduleCoverage.notChecked.concat(unread)),
     // Free regardless of `preview` — check NAMES are not the paid part,
     // only the fix guidance in `findings[].body` is (item 4).
     moduleChecks: customerModuleChecks(moduleChecks),

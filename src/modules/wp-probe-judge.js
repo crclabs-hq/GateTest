@@ -16,19 +16,12 @@ const { failureDetails, diagnosticText } = require('../core/diagnostic');
 const fs = require('fs');
 const path = require('path');
 const { guardedFetch } = require('../core/guarded-fetch');
+const { isChallengePage } = require('../core/page-content-assess');
 
 const PREFIX_BYTES = 2048;
 
 // A challenge answered with an error status: the block page may say any of these.
 const BLOCK_PAGE_RE = /just a moment|cf[-_]chl|cdn-cgi\/challenge|challenge-platform|attention required|checking your browser|enable javascript and cookies|request blocked|incapsula|_Incapsula_Resource|sucuri website firewall|access denied|you have been blocked|captcha|are you (a )?(human|robot)|akamai|reference #[0-9a-f]+\./i;
-// A challenge answered 200 (an interstitial): BOTH a specific title AND a
-// challenge-only marker (or Cloudflare's cf-mitigated: challenge header), in a
-// SHORT page. A small page titled "Are you human?" or an article that quotes
-// cf_chl_opt is a page, not a challenge.
-const INTERSTITIAL_TITLE_RE = /<title[^>]*>\s*(just a moment|attention required|checking your browser|please wait[^<]*|one more step|security check|are you (a )?human\??|verify you are human|access denied|request blocked|you have been blocked)[^<]*<\/title>/i;
-const INTERSTITIAL_MARKER_RE = /cf[-_]chl[-_]|__cf_chl|cf_chl_opt|_Incapsula_Resource|Checking your browser before accessing|Pardon Our Interruption/i;
-const INTERSTITIAL_MAX_BYTES = 16 * 1024;
-
 const HTML_RE = /^\s*(<!doctype html|<html|<head|<body|<\?xml)/i;
 const SQL_RE = /CREATE TABLE|INSERT INTO|DROP TABLE IF EXISTS|LOCK TABLES|^-- (MySQL|MariaDB|PostgreSQL) (database )?dump|^-- (Server version|Host: .*Database:|Dumping data for table|Table structure for table|Dump completed)|^SET (NAMES|SQL_MODE|FOREIGN_KEY_CHECKS|statement_timeout|client_encoding|@OLD_)|^\/\*!\d{5}/im;
 
@@ -80,7 +73,7 @@ function viewOf(res) {
 /**
  * Why a response means "the site refused to be measured", or null.
  * An error status (>= 400) carrying a block-page signature, a 429, or a short
- * 2xx interstitial page. A full page that merely contains a captcha widget is
+ * 2xx interstitial page (page-content-assess.js). A full page that merely contains a captcha widget is
  * not a challenge. `strict` (the baseline request) also treats a bare
  * 401/403/503/5xx as blocked: every unknown path being refused leaves nothing
  * to compare against.
@@ -89,10 +82,8 @@ function blockedReason(res, strict) {
   const status = res.status;
   if (status === 429) return 'the site rate-limited the scanner (429)';
   const v = viewOf(res);
-  const head = v.text.slice(0, 4096);
-  if (status >= 400 && BLOCK_PAGE_RE.test(head)) return `a bot-protection block page answered (HTTP ${status})`;
-  if (status >= 200 && status < 300 && v.isHtml && v.buf.length < INTERSTITIAL_MAX_BYTES
-    && ((INTERSTITIAL_TITLE_RE.test(head) && INTERSTITIAL_MARKER_RE.test(head)) || isChallengeHeader(res))) {
+  if (status >= 400 && BLOCK_PAGE_RE.test(v.text.slice(0, 4096))) return `a bot-protection block page answered (HTTP ${status})`;
+  if (isChallengePage({ status, html: v.text, headers: isChallengeHeader(res) ? { 'cf-mitigated': 'challenge' } : {} })) {
     return `a bot-protection interstitial page answered (HTTP ${status})`;
   }
   if (strict && (status === 401 || status === 403 || status === 503 || status >= 500)) {
@@ -111,7 +102,7 @@ async function baselineProbe(probe, base, timeoutMs) {
 /**
  * Learn the site's soft-404 signature from TWO random paths that cannot exist
  * (a catch-all whose body varies per path still shares its content type and
- * shape). Returns { soft, fps, redirect } or { notChecked: reason }.
+ * shape). Returns { soft, fps, redirect, refused } or { notChecked: reason }; `refused` gates ABSENCE verdicts only.
  */
 async function learnBaseline(probe, base, timeoutMs) {
   const tries = [await baselineProbe(probe, base, timeoutMs), await baselineProbe(probe, base, timeoutMs)];
@@ -122,7 +113,28 @@ async function learnBaseline(probe, base, timeoutMs) {
   }
   const soft = tries.filter((t) => t.res.status >= 200 && t.res.status < 300);
   const redirect = tries.every((t) => t.res.status >= 300 && t.res.status < 400);
-  return { soft: soft.length > 0, fps: soft.map((t) => viewOf(t.res)), redirect, target: redirect ? redirectTarget(tries[0].res, base) : '' };
+  return { soft: soft.length > 0, fps: soft.map((t) => viewOf(t.res)), pages: soft.map((t) => t.res), redirect, target: redirect ? redirectTarget(tries[0].res, base) : '', refused: refusedReason(tries[0].res) };
+}
+
+/**
+ * Does the site refuse an address that cannot exist? Then "this path did not answer" proves nothing about
+ * the path, and an absence verdict is NOT CHECKED. Returns the reason, or null when absence means absence.
+ */
+async function refusalReason(probe, base, timeoutMs) {
+  const { res } = await baselineProbe(probe, base, timeoutMs);
+  return res ? refusedReason(res) : null;
+}
+
+/** Why this answer to an impossible address makes every ABSENCE unprovable. It never removes a positive finding. */
+function refusedReason(res) {
+  return blockedReason(res, true) || (res.status === 405 ? 'unknown paths answer HTTP 405, so the site blocks or fails the scanner' : null);
+}
+
+/** Why an absence on this site proves nothing: it refuses, redirects or answers 200 to everything. Null when it can be judged. */
+function unjudgeableReason(baseline) {
+  if (baseline.notChecked || baseline.refused) return baseline.notChecked || baseline.refused;
+  if (baseline.redirect) return redirectReason(baseline);
+  return baseline.soft ? 'this site answers every address the same way, so the address test cannot tell whether this path exists' : null;
 }
 
 /** origin + path of a redirect's Location (no query string, no fragment), or ''. */
@@ -142,6 +154,17 @@ function redirectReason(baseline) {
 
 const sameAsBaseline = (f, baseline) => !!(baseline && baseline.soft
   && baseline.fps.some((fp) => fp.hash === f.hash || (fp.type === f.type && (f.type !== '' || fp.isHtml === f.isHtml))));
+
+/** A page's tag sequence, title and, with no markup, its text, with the asked address taken out. */
+function pageKey(res) {
+  const text = String(res.body || '').replace(/gt-baseline-[0-9a-f]+|wp-login\.php|wp-admin\/?/gi, '');
+  const tags = (text.match(/<[a-zA-Z][a-zA-Z0-9-]*/g) || []).join('').toLowerCase();
+  const t = text.match(/<title[^>]*>([^<]*)</i);
+  return `${t ? t[1].trim() : ''}|${tags || text.trim()}`;
+}
+
+/** Is this answer the very page the site serves for an address that cannot exist? */
+const isCatchAllPage = (res, baseline) => (baseline.pages || []).some((p) => pageKey(p) === pageKey(res));
 
 // Kinds whose silence on a catch-all site would hide a likely-sensitive file.
 const HIGH_VALUE = new Set(['config', 'log', 'env', 'git-head', 'git-config', 'sql', 'archive', 'listing']);
@@ -210,4 +233,4 @@ function isWebRoot(dir) {
   return has('wp-load.php') && has('wp-includes');
 }
 
-module.exports = { redirectReason, learnBaseline, classifyProbe, blockedReason, viewOf, addNotChecked, fetchPrefix, isWebRoot };
+module.exports = { redirectReason, refusalReason, refusedReason, isCatchAllPage, unjudgeableReason, learnBaseline, classifyProbe, blockedReason, viewOf, addNotChecked, fetchPrefix, isWebRoot };

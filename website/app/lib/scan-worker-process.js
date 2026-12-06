@@ -23,7 +23,8 @@ const { spawn } = require('node:child_process');
 
 const { captureWorkerError } = require('./worker-capture');
 const { hostDomainOf, repoUrlFor } = require('./scan-history-store');
-const { HOSTED_SCAN_BUDGET_MS, HOSTED_LOAD_ALLOWANCE_MS, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
+const { SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
+const { workerWallClockMs, normalizeExecutorTier } = require('./hosted-budget');
 const { egressCanary } = require('./scan-egress-canary');
 const { validateScanResult } = require('./scan-result-schema');
 
@@ -51,10 +52,15 @@ const ALLOWED_PREFIX = 'GATETEST_SCAN_';
 const ALLOWED_CATALOGUE_NAMES = Object.freeze(['NEXT_PUBLIC_BASE_URL', 'NODE_ENV', 'PATH', 'HOME', 'GATETEST_SCAN_CONCURRENCY']);
 
 const DEFAULT_LIMITS = Object.freeze({
-  wallClockMs: HOSTED_SCAN_BUDGET_MS + HOSTED_LOAD_ALLOWANCE_MS + 90_000, // the load allowance, the engine's own budget, plus one in-flight module's margin
+  wallClockMs: workerWallClockMs('quick'), // the load allowance, the engine's own budget, plus one in-flight module's margin
   maxResultBytes: 8 * 1024 * 1024, // also the cap on everything the child may write back
   credentialMarginMs: 30_000,
 });
+
+/** Wall-clock and size limits derived from the job's tier budget (D-AS). */
+function limitsForTier(tier, base = DEFAULT_LIMITS) {
+  return { ...base, wallClockMs: workerWallClockMs(tier) };
+}
 
 /** 'inline' (default: scans run in the web process, NOT isolated) or 'separate'. Anything else throws. */
 function workerMode(env = process.env) {
@@ -156,11 +162,16 @@ async function loadCredential(api, job, now = Date.now(), margin = DEFAULT_LIMIT
 
 /** Run one job in a fresh child over `transport`. Resolves { ok, result } | { ok:false, error, terminal }. */
 async function runJobInChild({ job, token, runnerPath, transport, requireWall, limits = DEFAULT_LIMITS }) {
+  const meta = job && typeof job.metadata === 'object' && job.metadata ? job.metadata : null;
+  const rawTier = [job && job.tier, meta && meta.tier, meta && meta.suite]
+    .find((v) => typeof v === 'string' && v.trim() !== '');
+  const jobTier = normalizeExecutorTier(rawTier, 'deterministic');
+  const effectiveLimits = limits === DEFAULT_LIMITS ? limitsForTier(jobTier, DEFAULT_LIMITS) : limits;
   const doc = {
-    repoUrl: repoUrlFor(hostDomainOf(job.host), job.repository), tier: 'deterministic', ref: job.sha || null,
-    baseRef: job.base_sha || null, token: token || null, runnerPath, requireWall, wallClockMs: limits.wallClockMs,
+    repoUrl: repoUrlFor(hostDomainOf(job.host), job.repository), tier: jobTier, ref: job.sha || null,
+    baseRef: job.base_sha || null, token: token || null, runnerPath, requireWall, wallClockMs: effectiveLimits.wallClockMs,
   };
-  const ex = await transport.exchange(doc, limits);
+  const ex = await transport.exchange(doc, effectiveLimits);
   if (ex.error) return { ok: false, error: ex.error, terminal: ex.terminal };
   let ans;
   try { ans = JSON.parse(ex.text); } catch (err) { captureWorkerError(err, 'scan-worker:child-answer'); return { ok: false, error: 'scan child wrote an unreadable answer', terminal: false }; }
@@ -214,7 +225,7 @@ async function runLoop({ stop, sleep = (ms) => new Promise((r) => setTimeout(r, 
 }
 
 module.exports = {
-  FLAG, MODES, ROLE_NAME, ALLOWED_ENV, ALLOWED_PREFIX, ALLOWED_CATALOGUE_NAMES, DEFAULT_LIMITS,
+  FLAG, MODES, ROLE_NAME, ALLOWED_ENV, ALLOWED_PREFIX, ALLOWED_CATALOGUE_NAMES, DEFAULT_LIMITS, limitsForTier,
   workerMode, envViolations, egressCanary, establishIsolation, loadCredential, exchangeOver, socketTransport, localTransport,
   runJobInChild, processOneJob, runLoop, resolveChildEntry: () => path.resolve(__dirname, '..', '..', '..', 'scripts', 'scan-worker.js'),
 };
