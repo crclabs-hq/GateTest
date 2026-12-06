@@ -309,7 +309,7 @@ function functionCtorRe(text) {
   return new RegExp(`(?<![\\w$.])${call}|\\(\\s*0\\s*,\\s*${FN_GLOBAL}\\s*\\)\\s*\\(|Reflect\\.construct\\s*\\(\\s*${FN_GLOBAL}\\b`, 'g');
 }
 
-/** `Function(...)` and its aliases, with request data in the argument, are eval. */
+/** Bare Function constructor calls and their aliases, with request data in the argument, execute code. */
 function bareFunctionCtors(text) {
   let n = 0;
   const re = functionCtorRe(text);
