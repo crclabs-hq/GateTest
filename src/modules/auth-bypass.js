@@ -56,6 +56,10 @@ const {
   realPublicAnnotations, annotationBetween, headerVerifyingGuard: _headerVerifyingGuard,
   blankPresenceOnlyGuards, isFailedVerdict: _isFailedVerdict,
 } = require('../core/auth-bypass-text');
+const {
+  bodyBraceAfterParams, arrowBodyStart, arrowExprBody, topStatements, boundVarPrefix, isStatementEndAfterCall,
+  returnsInstanceofTernary, isSyncDefinition,
+} = require('../core/auth-bypass-stmt');
 const { ParseIndex } = require('../core/parse-index');
 const { analyzeAuthBypassAst } = require('../core/ast-auth-bypass');
 const { lazySessionKeys, paramIdentityFindings } = require('../core/auth-bypass-idor-params');
@@ -93,7 +97,7 @@ const EXPRESS_ROUTE_RE = /\b(app|router|hono|fastify|server|api|route[rs]?)\s*\.
 // Next.js App Router: exported async function GET/POST/PUT/PATCH/DELETE
 // An exported ARROW handler (`export const POST = async (req) => {`) is the same route (KI 174):
 // its parameter list is parenthesised and its body is a block, so it reads like a declaration.
-const NEXTJS_EXPORT_RE = /^export\s+(?:(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE|ALL)\s*\(|const\s+(GET|POST|PUT|PATCH|DELETE|ALL)\b(?=\s*(?::[^=\n]+)?=\s*(?:async\s*)?\([^)]*\)\s*(?::[^=\n{]+)?=>\s*\{))/gm;
+const NEXTJS_EXPORT_RE = /^export\s+(?:(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE|ALL)\s*\(|const\s+(GET|POST|PUT|PATCH|DELETE|ALL)\b(?=\s*(?::[^=\n]+)?=\s*(?:async\s*)?\([^)]*\)\s*(?::[^=\n]+)?=>\s*\{))/gm;
 
 // Kept as named aliases for readers of the code paths below; all four are
 // the same registration grammar.
@@ -227,6 +231,8 @@ function extractHandlerBody(content, matchIndex) {
       if (code[i] === '(') pd++;
       else if (code[i] === ')' && --pd === 0) { from = i + 1; break; }
     }
+    const bodyOpen = bodyBraceAfterParams(code, from);
+    if (bodyOpen !== -1) from = bodyOpen;
   }
   for (let i = from; i < code.length; i++) {
     if (code[i] === '{') {
@@ -781,10 +787,11 @@ const exits = (body) => ENFORCES_RE.test(body) && !PASSES_ON_RE.test(body);
  * the one-hop delegation rule (KI 175).
  */
 function resultEnforced(tail, v) {
-  const word = v ? new RegExp(`\\b${escapeRe(v)}\\b`) : null;
+  if (!v) return false;
+  const word = new RegExp(`\\b${escapeRe(v)}\\b`);
   const ifs = /\bif\s*\(/g;
   let im;
-  while (word && (im = ifs.exec(tail)) !== null) {
+  while ((im = ifs.exec(tail)) !== null) {
     const op = im.index + im[0].length - 1;
     const cond = balancedArgs(tail, op);
     if (!word.test(cond)) continue;
@@ -794,7 +801,7 @@ function resultEnforced(tail, v) {
     const elseM = /^\s*else\b\s*/.exec(tail.slice(afterBody, afterBody + 60));
     if (exits(body) || (elseM && exits(consequentAt(tail, afterBody + elseM[0].length)))) return true;
   }
-  return false;
+  return returnsInstanceofTernary(stripStringsAndComments(tail), v);
 }
 
 /**
@@ -818,7 +825,7 @@ function resultEnforced(tail, v) {
  * a failure branch with an else are left alone.
  */
 function withoutInertGuards(text, guardKind = () => 'unresolved') {
-  const FAILURE_COND_RE = /(?:^|[^=!<>&|])!(?!=)|!==?|===?\s*(?:false|null|undefined)\b/;
+  const FAILURE_COND_RE = /(?:^|[^=!<>&|])!(?!=)|!==?|===?\s*(?:false|null|undefined)\b|\binstanceof\s+(?:Next)?Response\b/;
   const RESPONSE_RE = /\bres\.|\.status\s*\(|\.end\s*\(|\.send\w*\s*\(|\.json\s*\(|\bredirect\s*\(|\bthrow\b|\bc\.(?:text|json|body)\s*\(/;
   const isGuardName = (n) => AUTH_SIGNAL_RE.test(n) || LOOPBACK_GUARD_RE.test(n) || COMPARE_FN_RE.test(n);
   const chars = text.split('');
@@ -840,22 +847,22 @@ function withoutInertGuards(text, guardKind = () => 'unresolved') {
   // instead of throwing) whose result is assigned (`const auth = await
   // requireActor(..)`) or discarded is inert unless the result is tested and the
   // failure branch exits. Shapes 1-2 already judge a guard named in an `if`.
-  const callRe = /(?:(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*)?((?:await\s+)?([A-Za-z_$][\w$.]*)\s*\((?:[^()]|\([^()]*\))*\))\s*;/g;
-  const pre = chars.join('');
-  while ((m = callRe.exec(pre)) !== null) {
+  const callRe = /((?:await\s+)?([A-Za-z_$][\w$.]*)\s*\((?:[^()]|\([^()]*\))*\))([ \t]*;)?/g;
+  const pre = chars.join(''); const maskedPre = stripStringsAndComments(pre);
+  while ((m = callRe.exec(maskedPre)) !== null) {
     // `resolve*Access` returns a level the handler branches on, not a verdict, so
     // the result need not gate the handler
-    if (!isGuardName(m[3]) || /(?:^|\.)resolve\w*Access$/.test(m[3])) continue;
+    if (!isGuardName(m[2]) || /(?:^|\.)resolve\w*Access$/.test(m[2])) continue;
     // Only a guard whose definition we read and which returns a verdict is
     // judged here; one that throws / redirects / returns a Response stops the
     // handler by itself, and one we cannot read keeps counting (not judged).
-    if (guardKind(m[3]) !== 'verdict') continue;
-    const before = pre.slice(0, m.index).split(/[;{}\n]/).pop();
-    if (/\b(?:return|if|while)\b/.test(before) || (!m[1] && /\S/.test(before))) continue;
-    const v = m[1];
+    if (guardKind(m[2]) !== 'verdict') continue;
+    if (!isStatementEndAfterCall(maskedPre, m.index + m[0].length, Boolean(m[3]))) continue;
+    const prefix = boundVarPrefix(maskedPre, m.index);
+    if (!prefix) continue;
     const tail = pre.slice(m.index + m[0].length);
-    const enforced = resultEnforced(tail, v);
-    if (!enforced) blank(m.index, m[0].length - 1);
+    const enforced = resultEnforced(tail, prefix.name);
+    if (!enforced) blank(prefix.start, m.index + m[1].length - prefix.start);
   }
 
   // 1 + 2. `if` guards, judged on the text with shape 3 already blanked
@@ -947,7 +954,7 @@ function navigationThrowers(content) {
  * the method name on any receiver.
  */
 const SAFE_BUILTIN_CALLS = Object.freeze({
-  bare: ['String', 'Number', 'Boolean', 'Error', 'Response'],
+  bare: ['String', 'Number', 'Boolean', 'Error', 'Response', 'NextResponse'],
   dotted: ['JSON.stringify', 'Response.json', 'NextResponse.json', 'Object.keys', 'Object.entries', 'Array.isArray'],
   roots: ['console'],
   // Web API reads that return null rather than throw. Matched as `<receiver>.<holder>.get|has(..)`
@@ -1142,7 +1149,8 @@ function makeGuardClassifier(projectRoot, files) {
     const params = paramListOf(def.text, def.name);
     if (refusesOnAuth(code, params, { refusers: navigationRefusers(def.text), imported: importedLocals(def.text) })) return true;
     const inner = (n) => classify(def.file, def.text, n, new Set());
-    return leadingGateCall(code, code.indexOf('{') + 1, params,
+    const expr = /^\s*\{/.test(code) ? null : arrowExprBody(code, def.name);
+    return leadingGateCall(expr !== null ? `return ${expr};` : code, expr !== null ? 0 : code.indexOf('{') + 1, params,
       (n) => n !== def.name && (AUTH_SIGNAL_RE.test(n) || provesGate(def.file, def.text, n, depth + 1, seen)), inner, { inDefinition: true }) !== null;
   };
   return (file, content) => {
@@ -1164,6 +1172,18 @@ function makeGuardClassifier(projectRoot, files) {
       const body = def ? bodiesOf(def.file, def.text).get(def.name) : undefined;
       return body === undefined ? null : { file: def.file, text: def.text, name: def.name, body };
     };
+    const isSyncFrom = (f, text, name, seen = new Set()) => {
+      const def = defIn(f, text, name);
+      if (!def) return false;
+      const key = `${def.file}#${def.name}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      const ok = isSyncDefinition(stripStringsAndComments(def.text), def.name, stripStringsAndComments(def.body),
+        (callee) => isSyncFrom(def.file, def.text, callee, seen));
+      seen.delete(key);
+      return ok;
+    };
+    kindOf.isSync = (name) => isSyncFrom(file, content, name);
     return kindOf;
   };
 }
@@ -1408,25 +1428,6 @@ function refusesOnAuth(code, params, ctx) {
   return false;
 }
 
-/** Top-level statements of a masked body as [start, end) offsets. */
-function topStatements(code) {
-  const out = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < code.length; i += 1) {
-    const ch = code[i];
-    if ('([{'.includes(ch)) depth += 1;
-    else if (')]}'.includes(ch)) depth -= 1;
-    const closes = ch === '}' && depth === 0 && !/^\s*(?:else|catch|finally)\b/.test(code.slice(i + 1, i + 12));
-    if ((ch === ';' && depth === 0) || closes) {
-      if (/\S/.test(code.slice(start, i + 1))) out.push([start, i + 1]);
-      start = i + 1;
-    }
-  }
-  if (/\S/.test(code.slice(start))) out.push([start, code.length]);
-  return out;
-}
-
 const BENIGN_CALL_RE = /^(?:URL|URLSearchParams|parseInt|parseFloat|Date|JSON\.parse|Object\.\w+|Math\.\w+)$|\.(?:get|has|json|text|formData|trim|toLowerCase|split|startsWith|endsWith)$/;
 const callIsEffectful = (c) => !isSafeBuiltin(c.chain) && !BENIGN_CALL_RE.test(c.chain.join('.'));
 const PURE_ARG_RE = /^(?:[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*|-?\d+(?:\.\d+)?|(["'])\s*\1)$/;
@@ -1437,13 +1438,16 @@ function argsPure(args, param) {
   return parts[0] === param && parts.every((x) => PURE_ARG_RE.test(x));
 }
 
-/** The one statement allowed to follow `const r = await G(req)`: a positive test of r that returns r itself, with no else. */
+/** The one statement allowed to follow `const r = [await] G(req)`: a positive test of r that returns r itself, with no else. */
 function resultReturned(code, stmts, i, v) {
   const next = stmts[i + 1];
   if (!next) return false;
+  const nextText = code.slice(next[0], next[1]);
+  if (/^\s*return\b/.test(nextText) && returnsInstanceofTernary(nextText, v)) return true;
   const r = escapeRe(v);
-  const re = new RegExp(`^\\s*if\\s*\\(\\s*(?:${r}\\s+instanceof\\s+(?:Next)?Response|${r})\\s*\\)\\s*(?:return\\s+${r}\\s*;?|\\{\\s*return\\s+${r}\\s*;?\\s*\\})\\s*;?\\s*$`);
-  return re.test(code.slice(next[0], next[1])) && !/^\s*else\b/.test(code.slice(next[1]));
+  const inst = `${r}\\s+instanceof\\s+(?:Next)?Response`;
+  const re = new RegExp(`^\\s*if\\s*\\(\\s*(?:${inst}(?:\\s*\\|\\|\\s*${inst})?|${r})\\s*\\)\\s*(?:return\\s+${r}\\s*;?|\\{\\s*return\\s+${r}\\s*;?\\s*\\})\\s*;?\\s*$`);
+  return re.test(nextText) && !/^\s*else\b/.test(code.slice(next[1]));
 }
 
 /** Parameter list text of the function `name` defined in `text` ('' when not found). */
@@ -1509,8 +1513,9 @@ function leadingGateCall(code, from, params, isGate, kindOf, opts = {}) {
       if (code[close] !== ')' || /\S/.test(code.slice(close + 1, b).replace(/;/g, '')) || !argsPure(args, param)) return null;
       const hit = { name: m[4], at: a + m[0].lastIndexOf(m[4]) };
       if (m[1]) return hit;
-      // A gate DEFINITION may call a sync verdict gate (`const o = requireOwner(req); if (o instanceof Response) return o;`)
-      if (m[2]) return (m[3] || opts.inDefinition) && resultReturned(code, stmts, i, m[2]) ? hit : null;
+      // A sync verdict gate (`const o = requireOwner(req); if (o instanceof Response) return o;`) needs no await.
+      const syncOk = opts.inDefinition || (typeof kindOf.isSync === 'function' && kindOf.isSync(m[4]));
+      if (m[2]) return (m[3] || syncOk) && resultReturned(code, stmts, i, m[2]) ? hit : null;
       return m[3] && !opts.inTry && kindOf(m[4]) === 'stops' ? hit : null;
     }
     // `try { const g = await gate(req); if (g instanceof Response) return g; ... } catch`: the gate leads the try body.
@@ -1557,7 +1562,8 @@ function declaredVerdictGates(code, stmts, i, v) {
   const condLen = balancedArgs(code, open).length;
   const cond = code.slice(open + 1, open + 1 + condLen).replace(/\s+/g, ' ').trim();
   const x = escapeRe(v);
-  const positive = new RegExp(`^(?:${x}|${x}\\s+instanceof\\s+(?:Next)?Response)$`).test(cond);
+  const inst = `${x}\\s+instanceof\\s+(?:Next)?Response`;
+  const positive = new RegExp(`^(?:${x}|${inst}(?:\\s*\\|\\|\\s*${inst})?)$`).test(cond);
   if (!positive && !isFailedVerdict(cond, v)) return false;
   if (/^\s*else\b/.test(code.slice(next[1], next[1] + 12))) return false;
   const body = unbrace(code.slice(open + condLen + 2, next[1]));
@@ -1605,30 +1611,6 @@ function unwrapGateKind(kindOf) {
   return f;
 }
 
-/**
- * Offset of a function declaration's body brace after its parameter list. A return type annotation
- * may itself hold braces (`: Promise<{ keys: string[] } | Response> {`, `: { a: 1 } | Response {`),
- * so the body brace is the first `{` at bracket depth 0 that follows a type's end (an identifier,
- * `>`, `]`, `)` or `}`), not one that follows `:`, `|`, `&`, `<`, `,` or `=>`.
- */
-function bodyBraceAfterParams(code, from) {
-  let i = from;
-  while (/\s/.test(code[i] || '')) i += 1;
-  if (code[i] !== ':') return code.indexOf('{', from);
-  let depth = 0;
-  let prev = ':';
-  for (i += 1; i < code.length; i += 1) {
-    const ch = code[i];
-    if (/\s/.test(ch)) continue;
-    if (ch === '{' && depth === 0 && /[\w$>\])}]/.test(prev)) return i;
-    if ('<([{'.includes(ch)) depth += 1;
-    else if ('>)]}'.includes(ch) && !(ch === '>' && prev === '=')) depth -= 1;
-    else if (ch === ';' && depth === 0) return -1;
-    prev = ch;
-  }
-  return -1;
-}
-
 let namedFnContent = null;
 let namedFnBodies = null;
 /** name -> body text for the functions and arrow consts defined in a file. */
@@ -1636,25 +1618,38 @@ function namedFunctionBodies(content) {
   if (content === namedFnContent) return namedFnBodies;
   const code = maskOf(content);
   const out = new Map();
-  const re = /(?:^|[\s;])(?:export\s+)?(?:(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::\s*[^=\n{]+)?=>)/g;
+  const re = /(?:^|[\s;])(?:export\s+)?(?:(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:(\()|[A-Za-z_$][\w$]*\s*=>))/g;
   let m;
   while ((m = re.exec(code)) !== null) {
     const name = m[1] || m[2];
     if (out.has(name)) continue;
     const from = m.index + m[0].length;
-    // A function declaration ends its match at `(`: skip the parameter list, so
-    // `opts: { role: string }` is not read as the body.
-    const afterParams = m[1] ? from + balancedArgs(code, from - 1).length + 1 : from - 1;
-    const open = m[1] ? bodyBraceAfterParams(code, afterParams) : code.indexOf('{', afterParams);
-    const stop = code.indexOf(';', from);
-    if (open === -1 || (stop !== -1 && stop < open && m[2])) {
-      out.set(name, content.slice(m.index, m.index + 300));
+    let bodyFrom = -1;
+    let exprStart = -1;
+    if (m[1]) {
+      bodyFrom = bodyBraceAfterParams(code, from + balancedArgs(code, from - 1).length + 1);
+    } else if (m[3]) {
+      const arrowAfter = arrowBodyStart(code, from + balancedArgs(code, from - 1).length + 1);
+      if (arrowAfter === -1) continue;
+      exprStart = arrowAfter;
+      const ws = code.slice(arrowAfter).match(/^\s*/)[0].length;
+      if (code[arrowAfter + ws] === '{') bodyFrom = arrowAfter + ws;
+    } else {
+      exprStart = from;
+      const ws = code.slice(from).match(/^\s*/)[0].length;
+      if (code[from + ws] === '{') bodyFrom = from + ws;
+    }
+    if (bodyFrom === -1) {
+      if (m[2]) {
+        const first = exprStart !== -1 ? topStatements(code.slice(exprStart))[0] : null;
+        out.set(name, content.slice(m.index, first ? exprStart + first[1] : m.index + 300));
+      }
       continue;
     }
     let depth = 0;
-    for (let i = open; i < code.length; i += 1) {
+    for (let i = bodyFrom; i < code.length; i += 1) {
       if (code[i] === '{') depth += 1;
-      else if (code[i] === '}' && (depth -= 1) === 0) { out.set(name, content.slice(open, i + 1)); break; }
+      else if (code[i] === '}' && (depth -= 1) === 0) { out.set(name, content.slice(bodyFrom, i + 1)); break; }
     }
   }
   namedFnContent = content;
