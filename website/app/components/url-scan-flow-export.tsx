@@ -11,14 +11,14 @@ export function formatFindingsForAgent(result: ScanResult): string {
   lines.push(`# GateTest scan report — paste-ready for your AI coding agent`);
   lines.push("");
   lines.push(`**Site scanned:** ${result.targetUrl}`);
-  lines.push(`**Health Score:** ${result.healthScore.score} / 100 (Grade ${result.healthScore.grade})`);
+  lines.push(`**Health Score:** ${result.healthScore.grade ? `${result.healthScore.score} / 100 (Grade ${result.healthScore.grade})` : "not checked"}`);
   lines.push(`**Summary:** ${customerSummary(result.healthScore.summary, result.notCheckedModules?.length ?? 0, result.totalModules ?? 0)}`);
   if (result.notCheckedModules && result.notCheckedModules.length > 0) {
     // Issue #643 — say what was not checked wherever the result is read;
     // this export is pasted verbatim into an agent's context, so it needs
     // its own explicit line rather than relying on the summary sentence.
     const reasons = result.notCheckedReasons && result.notCheckedReasons.length > 0 ? result.notCheckedReasons : result.notCheckedModules.map((module) => ({ module, reason: "" }));
-    lines.push(`**Not checked:** ${result.notCheckedModules.length} of ${result.totalModules ?? result.notCheckedModules.length} checks did not run on this scan: ${summarizeNotChecked(reasons).map((l) => l.text).join("; ")}.`);
+    lines.push(`**Not checked:** ${result.notCheckedModules.length} of ${Math.max(result.totalModules ?? 0, result.notCheckedModules.length)} checks did not run on this scan: ${summarizeNotChecked(reasons).map((l) => l.text).join("; ")}.`);
   }
   lines.push("");
   lines.push(`## Task for the agent`);

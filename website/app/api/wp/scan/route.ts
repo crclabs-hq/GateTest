@@ -223,14 +223,14 @@ export async function POST(req: NextRequest) {
   // blindly: a "not checked" result arrives as a passing info check.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { buildWpScanResult } = require("@/app/wp/wp-scan-state") as {
-    buildWpScanResult: (args: { summary: unknown; fullReport: boolean; authenticatedScan: boolean }) => Record<string, unknown>;
+    buildWpScanResult: (args: { summary: unknown; fullReport: boolean; authenticatedScan: boolean; livePage: unknown }) => Record<string, unknown>;
   };
 
   return NextResponse.json({
     targetUrl,
     scannedAt: new Date().toISOString(),
     duration: Date.now() - startTime,
-    ...buildWpScanResult({ summary, fullReport, authenticatedScan: Boolean(sanitizedAuth) }),
+    ...buildWpScanResult({ summary, fullReport, authenticatedScan: Boolean(sanitizedAuth), livePage }),
   });
 }
 

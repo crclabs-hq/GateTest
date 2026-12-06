@@ -54,7 +54,7 @@ describe('[GT-F.295] playwright-chromium.sh install timeout (control pairs)', { 
     assert.match(res.stderr, /NOT CHECKED:.*timed out after 1s/i);
     assert.equal(fs.existsSync(path.join(dir, 'started')), true, 'fake installer must have started');
     assert.equal(fs.existsSync(path.join(dir, 'finished')), false, 'stalled installer must be terminated before finishing');
-    assert.equal(fs.readFileSync(path.join(dir, 'argv'), 'utf8').trim(), 'playwright install chromium');
+    assert.equal(fs.readFileSync(path.join(dir, 'argv'), 'utf8').trim(), 'playwright install chromium --only-shell');
   });
 
   it('NEGATIVE CONTROL: a fast fake installer is not cut and exits 0', () => {
@@ -67,14 +67,14 @@ describe('[GT-F.295] playwright-chromium.sh install timeout (control pairs)', { 
     assert.equal(res.status, 0, `expected exit 0, got ${res.status}\nstdout=${res.stdout}\nstderr=${res.stderr}`);
     assert.equal(fs.existsSync(path.join(dir, 'finished')), true);
     assert.equal(fs.existsSync(path.join(pwDir, 'chromium-fake')), true);
-    assert.equal(fs.readFileSync(path.join(dir, 'argv'), 'utf8').trim(), 'playwright install chromium');
+    assert.equal(fs.readFileSync(path.join(dir, 'argv'), 'utf8').trim(), 'playwright install chromium --only-shell');
     assert.doesNotMatch(res.stderr, /NOT CHECKED|timed out/i);
   });
 
   it('FAIL-CLOSED: a non-timeout installer failure exits 1 without misreporting a timeout', () => {
     const { res } = runInstallWithFakeNpx('exit 7', { PLAYWRIGHT_INSTALL_TIMEOUT: '10' });
     assert.equal(res.status, 1, `expected exit 1, got ${res.status}\nstderr=${res.stderr}`);
-    assert.match(res.stderr, /npx playwright install chromium failed/);
+    assert.match(res.stderr, /npx playwright install chromium --only-shell failed/);
     assert.doesNotMatch(res.stderr, /timed out/i);
   });
 

@@ -150,4 +150,99 @@ describe('GT-F.325: AST/CFG XSS & Open Redirect Recall (CWE-79, CWE-601)', () =>
       assert.deepStrictEqual(analyzeJsTaint(tsSafe, '/app/safe.ts', { ts: tsCompiler }).findings, []);
     }
   });
+
+  it('Self-href reload control pairs: quiet on unmodified current-page URL reloads, fires on XSS, extraction, transform, mixed taint, shadowed bindings, server sinks, optional chaining, and multi-arg methods', () => {
+    const safeReloads = [
+      'window.location.href = window.location.href;',
+      'window.location.href = ((_a = this.location) === null || _a === void 0 ? void 0 : _a.toString()) || window.location.href;',
+      'window.location.href = this.location?.toString() || window.location.href;',
+      'const cur = document.URL; window.location.replace(cur);',
+      'window.location.assign(String(document.documentURI.trim()));',
+      'let u = null; u ||= window.location.href; window.location.href = u;',
+      'window.location.href ||= window.location.href;',
+      'function visit(location) { window.location.href = location.href; }',
+      'function go() { const location = new URL("/home", window.location.origin); window.location.href = location.href; }',
+      'function f(req, xs) { const next = req.query.next; xs.forEach((next) => { window.location.href = next; }); }',
+      'window.location.href += CommonParams.get(\'arg_separator\') + \'session_expired=1\';',
+      'const suffix = \'#section\'; window.location.href += suffix;',
+      'window.location.href += `#${section}`;',
+    ];
+    for (const [idx, code] of safeReloads.entries()) {
+      const out = analyzeJsTaint(code, `/app/self-reload-${idx}.js`);
+      assert.strictEqual(out.findings.filter((f) => f.sink === 'open-redirect').length, 0,
+        `self-reload ${idx} should not fire open-redirect, got ${JSON.stringify(out.findings)}`);
+    }
+
+    const xssOnSelfHref = analyzeJsTaint('function f(el) { el.innerHTML = window.location.href; }', '/app/self-href-xss.js');
+    assert.ok(xssOnSelfHref.findings.some((f) => f.sink === 'xss'),
+      `window.location.href -> innerHTML must still fire xss, got ${JSON.stringify(xssOnSelfHref.findings)}`);
+
+    const xssLogicalAssign = analyzeJsTaint('function f(req, s) { let h = "<b>ok</b>"; h ||= req.query.x; s.bypassSecurityTrustHtml(h); }', '/app/logical-assign-xss.js');
+    assert.ok(xssLogicalAssign.findings.some((f) => f.sink === 'xss'),
+      `logical assignment taint must invalidate constVars/sanXssVars for xss, got ${JSON.stringify(xssLogicalAssign.findings)}`);
+
+    const domXssShadowedGlobals = [
+      'export function mount(window, document) { document.write(window.location.search); }',
+      'function f(el) { const { location } = window; el.innerHTML = location.hash; }',
+    ];
+    for (const [idx, code] of domXssShadowedGlobals.entries()) {
+      const out = analyzeJsTaint(code, `/app/dom-xss-global-param-${idx}.js`);
+      assert.ok(out.findings.some((f) => f.sink === 'xss'),
+        `dom xss with window/document/location binding ${idx} must still fire xss: ${code}`);
+    }
+
+    const vulnRedirects = [
+      'const next = new URL(window.location.href).searchParams.get("next"); window.location.href = next;',
+      'window.location.href = window.location.href.slice(10);',
+      'window.location.href = window.location.href.split("next=")[1];',
+      'function f(req) { window.location.href = req.query.next || window.location.href; }',
+      'window.location.href = location.pathname;',
+      'window.location.href = window.location.href + "?next=1";',
+      'window.location.href = `${window.location.href}?next=1`;',
+      // 1. Compound logical assignments preserve attacker taint
+      'function f(req) { let u = req.query.next; u ||= window.location.href; window.location.href = u; }',
+      'function f(req) { let u = req.query.next; u ??= window.location.href; window.location.href = u; }',
+      'function f(req) { let u = req.query.next; u &&= window.location.href; window.location.href = u; }',
+      // 2. Inline/chained assignment expressions return updated LHS taint
+      'function f(req) { let u = req.query.next; window.location.href = (u += window.location.href); }',
+      'function f(req) { let u = req.query.next; window.location.href = (u ||= window.location.href); }',
+      'function f(req) { let u = req.query.next; window.location.href = (u ??= window.location.href); }',
+      'function f() { let u = window.location.href; window.location.href = (u += "?next=1"); }',
+      // 3. Shadowed local bindings & server-side redirect sinks never suppressed by selfHref
+      'function handler({ query: location }, res) { res.redirect(location.href); }',
+      'function handler(req) { const location = req.body; window.location.href = location.href; }',
+      'function handler(req) { const document = req.query; window.location.href = document.URL; }',
+      'function handler(req) { const window = { location: { href: req.query.next } }; location.replace(window.location.href); }',
+      'function handler(req, res) { res.redirect(window.location.href); }',
+      'function handler(req, res) { res.location(document.URL); }',
+      // 4. Optional chaining (ChainExpression) taint propagation
+      'function f(req) { window.location.href = req.query?.next || window.location.href; }',
+      'function f() { window.location.href = new URLSearchParams(window.location.search)?.get("next") || window.location.href; }',
+      'function f(req) { const location = req.body; window.location.href = location?.href; }',
+      // 5. Multi-argument PROP_METHODS merge all argument taints
+      'function f(req, obj) { window.location.href = obj.toString(window.location.href, req.query.next); }',
+      'function f(req, obj) { window.location.href = obj.replace(window.location.href, req.query.next); }',
+      // 6. Untainted window/document/location bindings still track client taint sources
+      'const init = (window) => { window.location.href = new URLSearchParams(window.location.search).get("next"); };',
+      // 7. Member & computed-member compound assignments (+=, ||=, ??=, &&=) preserve LHS taint
+      'function f(req) { const obj = { u: req.query.next }; window.location.href = (obj.u ||= window.location.href); }',
+      'function f(req) { const obj = { u: req.query.next }; window.location.href = (obj.u ??= window.location.href); }',
+      'function f(req) { const obj = { u: req.query.next }; window.location.href = (obj.u &&= window.location.href); }',
+      'function f(req) { const arr = [req.query.next]; window.location.href = (arr[0] += window.location.href); }',
+      'function f(req) { const arr = [req.query.next]; window.location.href = (arr[0] ||= window.location.href); }',
+      'function f(req) { const arr = [req.query.next]; window.location.href = (arr[0] ??= window.location.href); }',
+      'function f(req) { const arr = [req.query.next]; window.location.href = (arr[0] &&= window.location.href); }',
+      'window.location.href += window.location.href;',
+      'function f(req) { window.location.href += req.query.next; }',
+      'function f(req) { window.location.href ||= req.query.next; }',
+      // 8. Object/Array literals never preserve selfHref
+      'window.location.href = [\'//evil.com\', window.location.href];',
+      'window.location.href = { a: \'//evil.com\', b: window.location.href };',
+    ];
+    for (const [idx, code] of vulnRedirects.entries()) {
+      const out = analyzeJsTaint(code, `/app/self-href-vuln-${idx}.js`);
+      assert.ok(out.findings.some((f) => f.sink === 'open-redirect'),
+        `vuln redirect ${idx} must still fire open-redirect: ${code}`);
+    }
+  });
 });

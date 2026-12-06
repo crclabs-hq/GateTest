@@ -166,7 +166,7 @@ const PYTHON_SPEC = {
         const call = /\byaml\.(?:load|load_all)\s*(?=\()/.exec(ctx.masked);
         if (!call) return null; // unsafe_load / full_load have no safe Loader to pass
         const args = callArguments(ctx, call.index + call[0].length);
-        return /\bLoader\s*=\s*(?:yaml\.)?C?(?:SafeLoader|BaseLoader)\b/.test(args) ? 'an explicit safe Loader' : null;
+        return /(?:\bLoader\s*=\s*|,\s*)(?:yaml\.)?C?(?:SafeLoader|BaseLoader)\b/.test(args) ? 'an explicit safe Loader' : null;
       } },
     // A formatted command string handed to a shell: os.system / os.popen
     // always use one; subprocess only with shell=True. A constant string or
