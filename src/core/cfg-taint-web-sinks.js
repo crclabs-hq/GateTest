@@ -12,9 +12,11 @@ const FN_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFun
 const LOOP_TYPES = new Set(['ForStatement', 'ForOfStatement', 'ForInStatement', 'WhileStatement', 'DoWhileStatement', 'LoopStatement']);
 const BYPASS_TRUST = new Set(['bypassSecurityTrustHtml', 'bypassSecurityTrustScript', 'bypassSecurityTrustResourceUrl', 'bypassSecurityTrustUrl', 'bypassSecurityTrustStyle']);
 const PROP_METHODS = new Set(['trim', 'trimStart', 'trimEnd', 'toLowerCase', 'toUpperCase', 'slice', 'substring', 'substr', 'replace', 'replaceAll', 'concat', 'join', 'toString', 'padStart', 'padEnd', 'get', 'getAll']);
+const SELF_HREF_IDENTITY_METHODS = new Set(['toString', 'trim', 'trimStart', 'trimEnd']);
 const REQ_DESTRUCT_KEYS = new Set(['query', 'params', 'body', 'headers', 'cookies']);
 const HTML_TAG_RE = /<[a-z][a-z0-9]*(?:[\s/>]|$)/i;
 const CLIENT_SRC_RE = /^(?:(?:window|document)\.)?location\.(?:hash|search|href|pathname)\b|^document\.(?:URL|documentURI|referrer)\b|^(?:this\.)?(?:route|activatedRoute)\.snapshot\.(?:queryParams|params|paramMap|queryParamMap)\b/;
+const SELF_HREF_RE = /^(?:(?:window|document)\.)?location\.href$|^document\.(?:URL|documentURI)$/;
 const EXTRA_REQ_RE = /^(?:this\.)?(?:req|request)\.(?:url|originalUrl|path|cookies)(?:\.|\[|$)|^ctx\.(?:query|params)(?:\.|\[|$)/;
 const REDIR_VALIDATOR_RE = /^(?:isRedirectAllowed|isSafeRedirect|isAllowedRedirect|isValidRedirect|isAllowedUrl|isSafeUrl|isValidUrl|isTrustedUrl|validateRedirect|checkRedirect)$/i;
 const GEN_VALIDATOR_RE = /^(?:isValid|isSafe|isAllowed|isTrusted|verify|validate|assertSafe|checkSafe)/i;
@@ -76,11 +78,12 @@ function extractNegatedRedirectGuard(test) {
   return null;
 }
 
-const mkTaint = (source, line, client = false, html = false, san = new Set(), isReferer = false) => ({ source, line, client, html, san: new Set(san), isReferer });
+const mkTaint = (source, line, client = false, html = false, san = new Set(), isReferer = false, selfHref = false) => ({ source, line, client, html, san: new Set(san), isReferer, selfHref });
+const clearSelfHref = (t) => (t?.selfHref ? { ...t, san: new Set(t.san), selfHref: false } : t);
 const addSan = (t, sinks) => { const s = new Set(t.san); for (const k of sinks) s.add(k); return { ...t, san: s }; };
 const mergeT = (a, b, extraHtml = false) => (!a && !b ? null : (!a || !b
-  ? (extraHtml ? { ...(a || b), san: new Set((a || b).san), html: true } : (a || b))
-  : { source: a.source, line: a.line, client: a.client || b.client, html: a.html || b.html || extraHtml, san: new Set([...a.san].filter((s) => b.san.has(s))), isReferer: a.isReferer && b.isReferer }));
+  ? (extraHtml ? { ...(a || b), san: new Set((a || b).san), html: true, selfHref: false } : (a || b))
+  : { source: a.source, line: a.line, client: a.client || b.client, html: a.html || b.html || extraHtml, san: new Set([...a.san].filter((s) => b.san.has(s))), isReferer: a.isReferer && b.isReferer, selfHref: !extraHtml && Boolean(a.selfHref && b.selfHref) }));
 const cloneEnv = (e) => new Map([...e].map(([k, v]) => [k, v ? { ...v, san: new Set(v.san) } : null]));
 const joinEnvs = (a, b) => new Map([...new Set([...a.keys(), ...b.keys()])].map((k) => [k, mergeT(a.get(k), b.get(k))]));
 const isHtmlLit = (n) => n?.type === 'Literal' && typeof n.value === 'string' && HTML_TAG_RE.test(n.value);
@@ -146,7 +149,7 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
     const htmlVars = new Set(initState.htmlVars); const state = { plainText: initState.plainText };
     const childState = () => ({ constVars, sanXssVars, htmlVars, plainText: false });
     const checkRedir = (argNode, t, line, label, highLevel) => {
-      if (t && !t.san.has('open-redirect') && !redirectArgIsSafeLiteralShape(argNode) && !(t.isReferer && highLevel)) emit('open-redirect', line, t.source, t.line, [t.source, label]);
+      if (t && !t.selfHref && !t.san.has('open-redirect') && !redirectArgIsSafeLiteralShape(argNode) && !(t.isReferer && highLevel)) emit('open-redirect', line, t.source, t.line, [t.source, label]);
     };
     const evalExpr = (e, env) => {
       if (!e || e.type === 'Literal' || e.type === 'ThisExpression') return null;
@@ -154,17 +157,17 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
       if (e.type === 'Identifier') return env.get(e.name) || null;
       if (e.type === 'MemberExpression') {
         const mp = memberPath(e) || '';
-        if (CLIENT_SRC_RE.test(mp)) return mkTaint(mp, nodeLine(e), true);
+        if (CLIENT_SRC_RE.test(mp)) return mkTaint(mp, nodeLine(e), true, false, new Set(), false, SELF_HREF_RE.test(mp));
         if (REQUEST_SOURCE_RE.test(mp) || EXTRA_REQ_RE.test(mp)) return mkTaint(mp, nodeLine(e), false);
-        return isConstantTableLookup(e) ? null : evalExpr(e.object, env);
+        return isConstantTableLookup(e) ? null : clearSelfHref(evalExpr(e.object, env));
       }
       if (e.type === 'AwaitExpression' || e.type === 'UnaryExpression') return evalExpr(e.argument, env);
-      if (e.type === 'BinaryExpression') return e.operator === '+' ? mergeT(evalExpr(e.left, env), evalExpr(e.right, env), isHtmlLit(e.left) || isHtmlLit(e.right) || htmlVars.has(e.left?.name) || htmlVars.has(e.right?.name)) : null;
+      if (e.type === 'BinaryExpression') return e.operator === '+' ? clearSelfHref(mergeT(evalExpr(e.left, env), evalExpr(e.right, env), isHtmlLit(e.left) || isHtmlLit(e.right) || htmlVars.has(e.left?.name) || htmlVars.has(e.right?.name))) : null;
       if (e.type === 'LogicalExpression') return mergeT(evalExpr(e.left, env), evalExpr(e.right, env));
       if (e.type === 'ConditionalExpression') { evalExpr(e.test, env); return mergeT(evalExpr(e.consequent, env), evalExpr(e.alternate, env)); }
       if (e.type === 'TemplateLiteral') {
         const html = (e.quasis || []).some((q) => q?.value && HTML_TAG_RE.test(q.value.cooked ?? q.value.raw ?? ''));
-        return (e.expressions || []).reduce((acc, sub) => mergeT(acc, evalExpr(sub, env), html), null);
+        return clearSelfHref((e.expressions || []).reduce((acc, sub) => mergeT(acc, evalExpr(sub, env), html), null));
       }
       if (e.type === 'ObjectExpression') return (e.properties || []).reduce((acc, p) => mergeT(acc, evalExpr(p.type === 'SpreadElement' ? p.argument : p.value, env)), null);
       if (e.type === 'ArrayExpression') return (e.elements || []).reduce((acc, el) => mergeT(acc, evalExpr(el?.type === 'SpreadElement' ? el.argument : el, env)), null);
@@ -177,7 +180,7 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
         } else if (e.left?.type === 'Identifier') {
           const name = e.left.name; const html = htmlVars.has(name) || isHtmlLit(e.right);
           if (html) htmlVars.add(name);
-          if (e.operator === '+=') { const prev = env.get(name); env.set(name, mergeT(prev, (!prev && rhs && redirectArgIsSafeLiteralShape(e.right)) ? addSan(rhs, ['open-redirect']) : rhs, html)); }
+          if (e.operator === '+=') { const prev = env.get(name); env.set(name, clearSelfHref(mergeT(prev, (!prev && rhs && redirectArgIsSafeLiteralShape(e.right)) ? addSan(rhs, ['open-redirect']) : rhs, html))); }
           else { env.set(name, rhs); if (isSafeXssExpr(e.right, constVars, sanXssVars, true)) constVars.add(name); else constVars.delete(name); if (isSafeXssExpr(e.right, constVars, sanXssVars, false)) sanXssVars.add(name); else sanXssVars.delete(name); }
         }
         return rhs;
@@ -207,9 +210,10 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
           else if (short === 'redirect' && args.length >= 1) { const i = args.length >= 2 ? 1 : 0; checkRedir(args[i], argT[i], nodeLine(e), `${chain.root}.redirect`, true); }
           else if (short === 'location' && args.length >= 1) checkRedir(args[0], argT[0], nodeLine(e), `${chain.root}.location`, false);
         }
-        if (PROP_METHODS.has(short)) return mergeT(evalExpr(e.callee.object, env), argT.find(Boolean));
+        if (PROP_METHODS.has(short)) { const t = mergeT(evalExpr(e.callee.object, env), argT.find(Boolean)); return SELF_HREF_IDENTITY_METHODS.has(short) ? t : clearSelfHref(t); }
       }
-      return (cp === 'URLSearchParams' || cp === 'URL' || cp === 'String' || cp === 'decodeURIComponent' || cp === 'decodeURI') ? argT.reduce((a, t) => mergeT(a, t), null) : null;
+      if (cp === 'String') return argT.reduce((a, t) => mergeT(a, t), null);
+      return (cp === 'URLSearchParams' || cp === 'URL' || cp === 'decodeURIComponent' || cp === 'decodeURI') ? clearSelfHref(argT.reduce((a, t) => mergeT(a, t), null)) : null;
     };
     const runStmts = (stmts, env) => (stmts || []).reduce((cur, s) => runStmt(s, cur), env);
     const runStmt = (s, env) => {

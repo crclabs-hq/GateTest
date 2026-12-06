@@ -150,4 +150,37 @@ describe('GT-F.325: AST/CFG XSS & Open Redirect Recall (CWE-79, CWE-601)', () =>
       assert.deepStrictEqual(analyzeJsTaint(tsSafe, '/app/safe.ts', { ts: tsCompiler }).findings, []);
     }
   });
+
+  it('Self-href reload control pairs: quiet on unmodified current-page URL reloads, fires on XSS, extraction, transform, and mixed taint', () => {
+    const safeReloads = [
+      'window.location.href = window.location.href;',
+      'window.location.href = ((_a = this.location) === null || _a === void 0 ? void 0 : _a.toString()) || window.location.href;',
+      'const cur = document.URL; window.location.replace(cur);',
+      'window.location.assign(String(document.documentURI.trim()));',
+    ];
+    for (const [idx, code] of safeReloads.entries()) {
+      const out = analyzeJsTaint(code, `/app/self-reload-${idx}.js`);
+      assert.strictEqual(out.findings.filter((f) => f.sink === 'open-redirect').length, 0,
+        `self-reload ${idx} should not fire open-redirect, got ${JSON.stringify(out.findings)}`);
+    }
+
+    const xssOnSelfHref = analyzeJsTaint('function f(el) { el.innerHTML = window.location.href; }', '/app/self-href-xss.js');
+    assert.ok(xssOnSelfHref.findings.some((f) => f.sink === 'xss'),
+      `window.location.href -> innerHTML must still fire xss, got ${JSON.stringify(xssOnSelfHref.findings)}`);
+
+    const vulnRedirects = [
+      'const next = new URL(window.location.href).searchParams.get("next"); window.location.href = next;',
+      'window.location.href = window.location.href.slice(10);',
+      'window.location.href = window.location.href.split("next=")[1];',
+      'function f(req) { window.location.href = req.query.next || window.location.href; }',
+      'window.location.href = location.pathname;',
+      'window.location.href = window.location.href + "?next=1";',
+      'window.location.href = `${window.location.href}?next=1`;',
+    ];
+    for (const [idx, code] of vulnRedirects.entries()) {
+      const out = analyzeJsTaint(code, `/app/self-href-vuln-${idx}.js`);
+      assert.ok(out.findings.some((f) => f.sink === 'open-redirect'),
+        `vuln redirect ${idx} must still fire open-redirect: ${code}`);
+    }
+  });
 });
