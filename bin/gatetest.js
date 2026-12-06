@@ -997,8 +997,8 @@ async function main() {
     // The Fifty, move 14 — CLI flag wins; config key / env var are read
     // inside GateTestRunner's constructor when this is absent.
     ...(args.modelVerdictsBlock === true ? { modelVerdictsBlock: true } : {}),
-    // ADR-021 Stage 2 (KI 242): plain CLI enforces rule standing by default; --no-enforce-standing opts out.
-    cli: true,
+    // ADR-021 Stage 2 (KI 242): plain CLI enforces standing by default; first-party internal wrapper keeps raw CI/corpus checks.
+    cli: !require('../src/core/licensed-modules').isFirstPartyGranted(),
     ...(args.enforceStanding === true ? { enforceStanding: true } : (args.noEnforceStanding === true ? { enforceStanding: false } : {})),
     // Sovereign appliance posture — strict standing (zero unproven blocking).
     ...(args.sovereign === true ? { sovereign: true } : {}),

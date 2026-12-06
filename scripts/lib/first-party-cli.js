@@ -10,8 +10,5 @@
  * only way to get the grant is to run this repository file.
  */
 
-if (process.env.GATETEST_ENFORCE_STANDING === undefined) {
-  process.env.GATETEST_ENFORCE_STANDING = '0';
-}
 require('../../src/core/licensed-modules').grantFirstParty();
 require('../../bin/gatetest.js');
