@@ -78,6 +78,7 @@ const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { loadTimingsMap, emitPartialSweepReport } = require('./lib/sweep-deadline');
 
 const SUMMARY_RE = /^# (tests|suites|pass|fail|cancelled|skipped|todo) (\d+)$/;
 const END_RE = /^# duration_ms /;
@@ -124,19 +125,15 @@ function expandGlob(arg) {
 }
 
 function parseArgs(argv) {
-  const opts = { timeout: 60000, fileTimeout: 15 * 60 * 1000, concurrency: Math.max(1, Math.min(4, os.cpus().length)), out: null, sharedTmp: false, timings: null, slowest: 0, heartbeat: HEARTBEAT_MS, shard: null, files: [] };
+  const opts = { timeout: 60000, fileTimeout: 15 * 60 * 1000, concurrency: Math.max(1, Math.min(4, os.cpus().length)), out: null, sharedTmp: false, timings: null, timingsIn: null, slowest: 0, heartbeat: HEARTBEAT_MS, deadlineMs: null, shard: null, files: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === '--timings') {
-      opts.timings = argv[++i];
-      if (!opts.timings || opts.timings.startsWith('--')) throw new Error('--timings needs a path to write');
-    } else if (a === '--slowest') {
-      opts.slowest = Number(argv[++i]);
-      if (!Number.isInteger(opts.slowest) || opts.slowest < 1) throw new Error('--slowest needs a whole number of files, 1 or more');
-    } else if (a === '--heartbeat') {
-      opts.heartbeat = Number(argv[++i]);
-      if (!Number.isInteger(opts.heartbeat) || opts.heartbeat < 0) throw new Error('--heartbeat needs a whole number of milliseconds, 0 or more (0 = off)');
-    } else if (a === '--timeout') opts.timeout = Number(argv[++i]);
+    if (a === '--timings') { opts.timings = argv[++i]; if (!opts.timings || opts.timings.startsWith('--')) throw new Error('--timings needs a path to write'); }
+    else if (a === '--timings-in') { opts.timingsIn = argv[++i]; if (!opts.timingsIn || opts.timingsIn.startsWith('--')) throw new Error('--timings-in needs a path to read'); }
+    else if (a === '--slowest') { opts.slowest = Number(argv[++i]); if (!Number.isInteger(opts.slowest) || opts.slowest < 1) throw new Error('--slowest needs a whole number of files, 1 or more'); }
+    else if (a === '--heartbeat') { opts.heartbeat = Number(argv[++i]); if (!Number.isInteger(opts.heartbeat) || opts.heartbeat < 0) throw new Error('--heartbeat needs a whole number of milliseconds, 0 or more (0 = off)'); }
+    else if (a === '--deadline-ms') { opts.deadlineMs = Number(argv[++i]); if (!Number.isInteger(opts.deadlineMs) || opts.deadlineMs < 1) throw new Error('--deadline-ms needs a positive whole number of milliseconds'); }
+    else if (a === '--timeout') opts.timeout = Number(argv[++i]);
     else if (a === '--file-timeout') opts.fileTimeout = Number(argv[++i]);
     else if (a === '--concurrency') opts.concurrency = Number(argv[++i]);
     else if (a === '--out') opts.out = argv[++i];
@@ -145,7 +142,7 @@ function parseArgs(argv) {
     else opts.files.push(...expandGlob(a));
   }
   if (!opts.files.length) opts.files = fs.readdirSync('tests').filter((f) => f.endsWith('.test.js')).map((f) => path.join('tests', f)).sort();
-  if (opts.shard) opts.files = require('./lib/test-shards').selectShard(opts.files, opts.shard);
+  if (opts.shard) opts.files = require('./lib/test-shards').selectShard(opts.files, opts.shard, { timingsByFile: opts.timingsIn ? loadTimingsMap(opts.timingsIn) : undefined });
   return opts;
 }
 
@@ -263,9 +260,15 @@ function makeTmp(parent, prefix) {
 function removeTmp(dir) {
   try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* error-ok — a handle still open on Windows; the root sweep at exit retries */ }
 }
+let activeRun = null;
 process.on('exit', () => { if (tmpRoot) removeTmp(tmpRoot); });
 for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, () => { for (const c of live) killTree(c); process.exit(sig === 'SIGINT' ? 130 : 143); });
+  process.on(sig, () => {
+    const inFlight = [...running.keys()];
+    for (const c of live) killTree(c);
+    if (activeRun) emitPartialSweepReport(activeRun, inFlight, verdict, null);
+    process.exit(sig === 'SIGINT' ? 130 : 143);
+  });
 }
 
 /** What a file left in its temp dir, minus TMP_ALLOW. */
@@ -434,12 +437,10 @@ function heartbeatLine(done, total, runningMap, now) {
   return `# runner: heartbeat ${done}/${total} files done, ${runningMap.size} running${tail}`;
 }
 
-async function pool(items, n, fn) {
+async function pool(items, n, fn, shouldStop = () => false) {
   const results = new Array(items.length);
   let next = 0;
-  const worker = async () => {
-    while (next < items.length) { const i = next++; results[i] = await fn(items[i]); }
-  };
+  const worker = async () => { while (next < items.length && !shouldStop()) { const i = next++; results[i] = await fn(items[i]); } };
   await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
   return results;
 }
@@ -447,18 +448,18 @@ async function pool(items, n, fn) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const t0 = Date.now();
-  if (!opts.sharedTmp) {
-    tmpRoot = makeTmp(os.tmpdir(), 'gt-rt-');
-    compileCacheDir = makeTmp(tmpRoot, 'cc');
-  }
+  if (!opts.sharedTmp) { tmpRoot = makeTmp(os.tmpdir(), 'gt-rt-'); compileCacheDir = makeTmp(tmpRoot, 'cc'); }
   let doneCount = 0;
-  const beat = opts.heartbeat > 0 ? setInterval(() => {
-    process.stderr.write(`${heartbeatLine(doneCount, opts.files.length, running, Date.now())}\n`);
-  }, opts.heartbeat) : null;
+  const runState = { files: opts.files, completed: [], aborted: false, reported: false, inFlightAtAbort: [], deadlineMs: opts.deadlineMs };
+  activeRun = runState;
+  const beat = opts.heartbeat > 0 ? setInterval(() => { process.stderr.write(`${heartbeatLine(doneCount, opts.files.length, running, Date.now())}\n`); }, opts.heartbeat) : null;
+  const deadlineTimer = opts.deadlineMs ? setTimeout(() => { if (runState.aborted) return; runState.aborted = true; runState.inFlightAtAbort = [...running.keys()]; for (const c of live) killTree(c); }, opts.deadlineMs) : null;
   let results;
   try {
-    results = await pool(opts.files, opts.concurrency, async (f) => { const r = await runFile(f, opts); doneCount += 1; return r; });
-  } finally { clearInterval(beat); }
+    results = await pool(opts.files, opts.concurrency, async (f) => { const r = await runFile(f, opts); if (!runState.aborted) { runState.completed.push(r); doneCount += 1; } return r; }, () => runState.aborted);
+  } finally { clearInterval(beat); clearTimeout(deadlineTimer); }
+  if (runState.aborted) { process.exitCode = emitPartialSweepReport(runState, runState.inFlightAtAbort, verdict, printFailure); return; }
+  runState.reported = true;
   const totals = { files: results.length, tests: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0, unfinished: 0, failedFiles: 0, tmpLeaking: 0 };
   let bad = 0;
   for (const r of results) {
@@ -494,4 +495,4 @@ if (require.main === module) {
   main().catch((err) => { process.stderr.write(`run-tests: ${err.message}\n`); process.exitCode = 2; });
 }
 
-module.exports = { heartbeatLine, skipsFromTap, renderSkips, timingsRecords, renderSlowest };
+module.exports = { heartbeatLine, skipsFromTap, renderSkips, timingsRecords, renderSlowest, loadTimingsMap };

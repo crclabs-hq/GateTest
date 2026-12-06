@@ -4,10 +4,12 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
+const { spawnSync } = require('child_process');
 const { makeTempDir } = require('./helpers/tmp-dir');
 const { STATES, STAGE4_SKILLS, auditSkillsStage4 } = require('../src/core/skills-stage4-contract');
 
 const REPO = path.join(__dirname, '..');
+const STAGE4_CLI = path.join(REPO, 'scripts', 'ops', 'skills-stage4-check.js');
 
 function plantRepo(files) {
   const root = makeTempDir('gt-f158-');
@@ -165,18 +167,37 @@ describe('GT-F.158 ADR-014 Stage 4 skills contract', () => {
     assert.ok(badManifest.reasons.some((r) => r.includes('README.md unreadable')));
   });
 
-  it('real-repo read-only audit of current checkout reports honest three-state status', () => {
+  it('real-repo read-only audit of current checkout passes all 3 Stage 4 skills with honest README state', () => {
     const report = auditSkillsStage4(REPO);
     assert.equal(report.stage, 'stage-4');
     assert.equal(report.planRow, 'GT-F.158');
     assert.equal(report.designDocPresent, true);
     assert.equal(report.readmePresent, true);
     assert.equal(report.skills.length, 3);
-    assert.equal(report.status, STATES.NOT_CHECKED);
-    assert.deepEqual(report.summary, { total: 3, passed: 0, blocked: 0, notChecked: 3 });
+    assert.equal(report.status, STATES.PASSED);
+    assert.deepEqual(report.summary, { total: 3, passed: 3, blocked: 0, notChecked: 0 });
     for (const skill of report.skills) {
-      assert.equal(skill.status, STATES.NOT_CHECKED);
-      assert.equal(skill.readmeState, 'not built');
+      assert.equal(skill.status, STATES.PASSED, `${skill.name} findings: ${skill.findings.join('; ')}`);
+      assert.equal(skill.readmeState, 'not checked');
     }
+  });
+
+  it('production CLI scripts/ops/skills-stage4-check.js exits 0 on repo, 1 on blocked fixture, 2 on missing root', () => {
+    const passRes = spawnSync(process.execPath, [STAGE4_CLI, '--root', REPO, '--json'], { encoding: 'utf8', timeout: 10000 });
+    assert.equal(passRes.status, 0, passRes.stdout + passRes.stderr);
+    const parsed = JSON.parse(passRes.stdout);
+    assert.equal(parsed.status, STATES.PASSED);
+    assert.deepEqual(parsed.summary, { total: 3, passed: 3, blocked: 0, notChecked: 0 });
+
+    const brokenRoot = plantRepo(validFixture({
+      '.claude/skills/public-copy/SKILL.md': '---\nname: public-copy\ndescription: Write copy.\n---\n## Steps\n1. Auto-publish copy.\n2. NOT CHECKED.\n',
+    }));
+    const blockRes = spawnSync(process.execPath, [STAGE4_CLI, '--root', brokenRoot], { encoding: 'utf8', timeout: 10000 });
+    assert.equal(blockRes.status, 1, blockRes.stdout + blockRes.stderr);
+    assert.match(blockRes.stdout, /skills-stage4: BLOCKED/);
+
+    const missingRes = spawnSync(process.execPath, [STAGE4_CLI, '--root', makeTempDir('gt-f158-cli-empty-')], { encoding: 'utf8', timeout: 10000 });
+    assert.equal(missingRes.status, 2, missingRes.stdout + missingRes.stderr);
+    assert.match(missingRes.stdout, /skills-stage4: NOT CHECKED/);
   });
 });

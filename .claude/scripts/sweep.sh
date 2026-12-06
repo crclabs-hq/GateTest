@@ -70,11 +70,24 @@ if [ "$clean_tree" -eq 0 ]; then
 # list and never a pass (measured 2026-11-20: a sweep killed at 785/1315 files printed
 # "Tests failing:" and no file).
 tests_log="${SWEEP_TMP_DIR}/gatetest-sweep-tests.log"
-node scripts/run-tests.js --timeout 60000 tests/*.test.js >"$tests_log" 2>&1
+tests_args=(--timeout 60000 --deadline-ms "${SWEEP_DEADLINE_MS:-780000}")
+if [ -n "${SWEEP_SHARD:-}" ]; then
+  tests_args+=(--shard "$SWEEP_SHARD")
+fi
+if [ -n "${SWEEP_TIMINGS_FILE:-}" ] && [ -f "$SWEEP_TIMINGS_FILE" ]; then
+  tests_args+=(--timings-in "$SWEEP_TIMINGS_FILE")
+fi
+node scripts/run-tests.js "${tests_args[@]}" tests/*.test.js >"$tests_log" 2>&1
 tests_rc=$?
 if [ "$tests_rc" -ne 0 ]; then
   if grep -aq '^SUITE: ' "$tests_log"; then
     failed=$(grep -aE "^(✗ |not ok|# fail|SUITE: FAILED)" "$tests_log" | head -5 | sed 's/^/    /')
+    findings+=$'\n- Tests failing:\n'"$failed"
+  elif grep -aq '^SWEEP PARTIAL_NOT_CHECKED:' "$tests_log"; then
+    partial=$(grep -aE "^(SWEEP PARTIAL_NOT_CHECKED:|Reason:|Timed out|Not run|Unstarted)" "$tests_log" | head -6 | sed 's/^/    /')
+    findings+=$'\n- Tests NOT CHECKED: the suite stopped before finishing all files (exit '"$tests_rc"$'; '"$tests_log"$'):\n'"$partial"
+  elif grep -aq '^SWEEP FAILED:' "$tests_log"; then
+    failed=$(grep -aE "^(SWEEP FAILED:|Reason:|Failed|✗ )" "$tests_log" | head -6 | sed 's/^/    /')
     findings+=$'\n- Tests failing:\n'"$failed"
   else
     last=$(grep -a 'heartbeat' "$tests_log" | tail -1 | sed 's/^# runner: heartbeat /    last progress: /')
@@ -106,6 +119,15 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
     if [ -n "$todos" ]; then
       findings+=$'\n- TODO/FIXME in touched files:\n'"$todos"
     fi
+  fi
+fi
+
+# 5. Agent MCP tool diet check (GT-F.139)
+if [ -f "$REPO/scripts/ops/agent-mcp-diet-check.js" ] && [ -d "$REPO/.claude/agents" ]; then
+  diet_out=$(node scripts/ops/agent-mcp-diet-check.js 2>&1)
+  diet_rc=$?
+  if [ "$diet_rc" -ne 0 ]; then
+    findings+=$'\n- Agent MCP tool diet violation or not checked (exit '"$diet_rc"$'):\n'"$(echo "$diet_out" | head -10 | sed 's/^/    /')"
   fi
 fi
 fi # clean_tree -eq 0
