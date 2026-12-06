@@ -11,6 +11,7 @@ const { repoRelative } = require('../core/repo-path');
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const PROPS_SPREAD_RE = /\{\s*\.\.\.\s*(?:props|rest|restProps|otherProps|inputProps|\$\$restProps|attrs)\s*\}/;
 const { isNonUserFacingPage, isEmailTemplate, importedHtmlName, isSpaShell, isImageRenderer, isScriptCarrier, replaceMarkupComments } = require('../core/scan-scope');
+const { stripHtmlCommentsLinear } = require('../core/linear-html-scanner');
 const { maskSource } = require('../core/source-strip');
 const { lineLocator } = require('../core/line-at');
 const { isApiEndpointPath } = require('../core/api-path');
@@ -662,21 +663,14 @@ class AccessibilityModule extends BaseModule {
     // primitive. Checking it produces one guaranteed false positive per
     // design system (shadcn/ui, Radix wrappers; 2026-08-18 audit).
     if (/(^|\/)(components?\/ui|ui\/primitives?|primitives?)\/(input|textarea|select|checkbox|radio|switch|form)[^/]*$/i.test(relPath.replace(/\\/g, '/'))) return;
-    // Strip HTML and JSX comments so a commented-out <input> is not
-    // "unlabelled" (offsets preserved: the blank is the comment's length).
-    // In a script file, a JS comment that OPENS a line too — a JSDoc
-    // `@param {HTMLInputElement} el  the name <input> element` is prose
-    // (Gluecron workflow-secrets.tsx:160, 2026-10-03). Only line-initial
-    // comments: `accept="image/*"` mid-line must not open a "comment".
-    // Newlines are kept so line numbers stay true.
+    // Strip comments preserving offsets/newlines (GT-F.276: O(n) linear comment blanker for HTML;
+    // JSX + line-initial JS comments + top-level code samples for script files).
     const isScript = /\.(?:[cm]?[jt]sx?)$/i.test(relPath);
-    const contentNoComments = replaceMarkupComments(content, (m) => m.replace(/[^\n]/g, ' '))
-      .replace(isScript ? /^[ \t]*\/\*[\s\S]*?\*\/|^[ \t]*\/\/[^\n]*/gm : /(?!)/g, (m) => m.replace(/[^\n]/g, ' '))
-      // A code SAMPLE held in a top-level `const EXAMPLE = \`…\`;` is a
-      // string a docs page prints, not markup it renders (Tallrig
-      // docs/components/catalog.tsx:73). Only that declaration shape: a
-      // JSX attribute's template (`class={\`…\`}`) must keep scanning.
-      .replace(isScript ? CODE_SAMPLE_DECL_RE : /(?!)/g, (m) => m.replace(/[^\n]/g, ' '));
+    const contentNoComments = isScript
+      ? replaceMarkupComments(content, (m) => m.replace(/[^\n]/g, ' '))
+        .replace(/^[ \t]*\/\*[\s\S]*?\*\/|^[ \t]*\/\/[^\n]*/gm, (m) => m.replace(/[^\n]/g, ' '))
+        .replace(CODE_SAMPLE_DECL_RE, (m) => m.replace(/[^\n]/g, ' '))
+      : stripHtmlCommentsLinear(content);
     const at = ctx && ctx.at;
     const collapse = ctx && ctx.collapse;
     // Uppercase-initial definitions in this file, in order, so a literal
@@ -993,10 +987,11 @@ class AccessibilityModule extends BaseModule {
   }
 
   _checkHeadingHierarchy(relPath, content, result, at) {
+    const scanned = /\.(?:[cm]?[jt]sx?)$/i.test(relPath) ? content : stripHtmlCommentsLinear(content);
     const headingRegex = /<h([1-6])\b/gi;
     const headings = [];
     let match;
-    while ((match = headingRegex.exec(content)) !== null) {
+    while ((match = headingRegex.exec(scanned)) !== null) {
       headings.push({ level: parseInt(match[1]), index: match.index });
     }
 

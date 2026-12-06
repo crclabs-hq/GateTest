@@ -162,6 +162,7 @@ export async function POST(req: NextRequest) {
         const { GateTest } = require(/* turbopackIgnore: true */ engineEntry) as {
           GateTest: new (root: string, opts?: Record<string, unknown>) => {
             init: () => { runSuite: (name: string) => Promise<unknown> };
+            runSuite: (name: string) => Promise<unknown>;
             config: { set?: (key: string, value: unknown) => void; data?: Record<string, unknown> };
           };
         };
@@ -211,32 +212,25 @@ export async function POST(req: NextRequest) {
             }
           },
         });
+        // ONE three-state builder + URL handoff shared with /api/wp/scan (wp-scan-state.js).
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { applyWpHostedSiteUrl, buildWpScanResult } = require("@/app/wp/wp-scan-state") as {
+          applyWpHostedSiteUrl: (gt: unknown, targetUrl: string) => Record<string, unknown>;
+          buildWpScanResult: (args: { summary: unknown; fullReport: boolean; authenticatedScan: boolean; wpScanOptions?: unknown; livePage: unknown }) => Record<string, unknown>;
+        };
         gt.init();
         applyLiveScanConfig(gt, { targetUrl, livePage, sanitizedAuth });
-        // wpUrl is a WP-module-only fallback (src/modules/wp-*.js reads
-        // config.targetUrl first, config.wpUrl second) kept for
-        // back-compat; applyLiveScanConfig itself only knows about
-        // targetUrl/webUrl/livePage.
-        if (gt.config && typeof (gt.config as { set?: (k: string, v: unknown) => void }).set === "function") {
-          (gt.config as { set: (k: string, v: unknown) => void }).set("wpUrl", targetUrl);
-        } else if (gt.config && (gt.config as { data?: Record<string, unknown> }).data) {
-          (gt.config as { data: Record<string, unknown> }).data.wpUrl = targetUrl;
-        }
-        const summary: unknown = await gt.init().runSuite("wp");
-
-        // ONE three-state builder shared with /api/wp/scan (wp-scan-state.js):
-        // findings, notChecked (module, reason), verdict and the paywall state.
-        // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { buildWpScanResult } = require("@/app/wp/wp-scan-state") as {
-          buildWpScanResult: (args: { summary: unknown; fullReport: boolean; authenticatedScan: boolean; livePage: unknown }) => Record<string, unknown>;
-        };
+        // GT-F.265 / KI 203: wire validated wpUrl/siteUrl once and call runSuite("wp")
+        // directly without re-running gt.init().
+        const wpScanOptions = applyWpHostedSiteUrl(gt, targetUrl);
+        const summary: unknown = await gt.runSuite("wp");
 
         send("complete", {
           scanId,
           targetUrl,
           scannedAt: new Date().toISOString(),
           duration: Date.now() - startTime,
-          ...buildWpScanResult({ summary, fullReport, authenticatedScan: Boolean(sanitizedAuth), livePage }),
+          ...buildWpScanResult({ summary, fullReport, authenticatedScan: Boolean(sanitizedAuth), wpScanOptions, livePage }),
           // ONE decision with /api/web/scan: dispatch only when fully configured,
           // otherwise an explicit reason code — never a silent default (KI #111).
           runtime: await gateRuntimeScan({ scanId, targetUrl, suite: "wp", ...(sanitizedAuth ? { auth: sanitizedAuth } : {}) }),
