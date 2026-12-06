@@ -101,6 +101,7 @@ const { taintReachesSqlText, blankSanitised, blankSanitiserCalls, sanitisedKind,
 const { PATH_SINKS, blankDigests, digestApi, digestOnlyFunctions } = require('../core/digest-sanitisers');
 const { analyseEscapers, functionKinds, blankCalls, sinkContext, kindFits } = require('../core/escape-sanitisers');
 const { bindingScopes, lineOffsets } = require('../core/binding-scopes');
+const { resolveRelativeFile, selectIncrementalTaintFiles, readFileTextSafe } = require('../core/cross-file-taint-scope');
 // Only a `const` can be path-safe: any other binding can be written again.
 const CONST_DECL_RE = /^\s*(?:export\s+)?const\s+[\w$]+\s*=/;
 
@@ -778,18 +779,24 @@ class CrossFileTaintModule extends BaseModule {
       return;
     }
 
+    const inc = this._incrementalContext;
+    const changedAbs = (inc && inc.changedFilesAbs instanceof Set && inc.changedFilesAbs.size > 0) ? inc.changedFilesAbs : null;
+    const scoped = changedAbs ? selectIncrementalTaintFiles(files, this._runFiles, changedAbs) : null;
+    const filesToAnalyse = scoped ? scoped.filesToAnalyse : files;
+    const changedInRun = scoped ? scoped.changedInRun : null;
+
     // Phase 1: build import graph and per-file analysis
     const fileData = new Map();  // absPath → { taintedExports, importedBindings, sinkHits }
     const importGraph = new Map(); // importer → Set<importee>
     const parseIndex = config && config._parseIndex ? config._parseIndex : null;
 
-    for (const abs of files) {
+    for (const abs of filesToAnalyse) {
       if (pastAnalysis()) break;
       const data = this._analyseFile(abs, projectRoot, this._runFiles, parseIndex);
       fileData.set(abs, data);
       importGraph.set(abs, data.importedFrom);
     }
-    const notAnalysed = files.length - fileData.size;
+    const notAnalysed = filesToAnalyse.length - fileData.size;
 
     // Phase 2a: report local taint → local sink (same-file, direct path).
     // ssrf.js covers HTTP sinks; this module covers ALL sinks (eval, exec,
@@ -807,9 +814,10 @@ class CrossFileTaintModule extends BaseModule {
 
       const rel = repoRelative(projectRoot, abs);
       const isTest = this._isTestPath(rel);
-      if (!isTest) this._reportDelimiterInjection(rel, data.lines, result);
+      const isChanged = !changedInRun || changedInRun.has(abs);
+      if (isChanged && !isTest) this._reportDelimiterInjection(rel, data.lines, result);
 
-      for (const hit of data.sinkHits) {
+      for (const hit of isChanged ? data.sinkHits : []) {
         if (SUPPRESS_TAINT_OK_RE.test(hit.rawLine)) continue;
         const esc = this._domEscapeVerdict(hit, data.localTaintedVars, abs, fileData);
         if (esc.cleared) continue;
@@ -858,7 +866,7 @@ class CrossFileTaintModule extends BaseModule {
         'open-redirect': 'redirect',
       };
       const lineHitKeys = new Set(data.sinkHits.map((h) => `${h.line}:${h.sink}`));
-      for (const cf of data.cfgFindings || []) {
+      for (const cf of isChanged ? (data.cfgFindings || []) : []) {
         const mappedSink = CFG_SINK_MAP[cf.sink] || cf.sink;
         const rawLine = data.lines[cf.line - 1] || '';
         if (SUPPRESS_TAINT_OK_RE.test(rawLine)) continue;
@@ -883,6 +891,7 @@ class CrossFileTaintModule extends BaseModule {
 
       // Phase 2b: cross-file — imported binding from a tainted-export file used at a sink here.
       for (const [importee, bindings] of data.importedBindings) {
+        if (!isChanged && !changedInRun.has(importee)) continue;
         const importeeData = fileData.get(importee);
         if (!importeeData) continue;
 
@@ -932,6 +941,7 @@ class CrossFileTaintModule extends BaseModule {
       // is a plain helper whose parameter simply happens to be dangerous
       // when called with attacker input (route handler -> db helper).
       for (const [importee, bindings] of data.importedBindings) {
+        if (!isChanged && !changedInRun.has(importee)) continue;
         const importeeData = fileData.get(importee);
         if (!importeeData || importeeData.paramTaintFunctions.size === 0) continue;
 
@@ -1022,7 +1032,7 @@ class CrossFileTaintModule extends BaseModule {
         severity: 'info',
         notChecked: true,
         partial: true,
-        message: `Taint analysis stopped at its time budget (${Math.round((config._moduleTimeoutMs * BUDGET_SHARE) / 1000)}s of the module's ${Math.round(config._moduleTimeoutMs / 1000)}s): ${notAnalysed} of ${files.length} file(s) not analysed and ${phase2Cut} analysed file(s) not traced across files. Findings below cover only the rest.`,
+        message: `Taint analysis stopped at its time budget (${Math.round((config._moduleTimeoutMs * BUDGET_SHARE) / 1000)}s of the module's ${Math.round(config._moduleTimeoutMs / 1000)}s): ${notAnalysed} of ${filesToAnalyse.length} file(s) not analysed and ${phase2Cut} analysed file(s) not traced across files. Findings below cover only the rest.`,
         notAnalysed,
         notTraced: phase2Cut,
       });
@@ -1030,8 +1040,8 @@ class CrossFileTaintModule extends BaseModule {
 
     result.addCheck('cross-file-taint:summary', true, {
       severity: 'info',
-      message: `${files.length - notAnalysed} of ${files.length} file(s) scanned, ${totalSourcesFound} taint source(s), ${seen.size} taint path(s) found (${totalCrossHops} cross-file)`,
-      fileCount: files.length,
+      message: `${filesToAnalyse.length - notAnalysed} of ${filesToAnalyse.length} file(s) scanned, ${totalSourcesFound} taint source(s), ${seen.size} taint path(s) found (${totalCrossHops} cross-file)`,
+      fileCount: filesToAnalyse.length,
       localSources: totalSourcesFound,
       crossFilePaths: seen.size,
       crossFileHops: totalCrossHops,
@@ -1713,7 +1723,8 @@ class CrossFileTaintModule extends BaseModule {
     this._escapeMemo = this._escapeMemo || new Map();
     if (!this._escapeMemo.has(abs)) {
       const d = fileData.get(abs);
-      this._escapeMemo.set(abs, analyseEscapers(d ? d.lines.join('\n') : ''));
+      const src = d ? d.lines.join('\n') : ((this._runFiles && this._runFiles.has(abs) && readFileTextSafe(abs)) || '');
+      this._escapeMemo.set(abs, analyseEscapers(src));
     }
     return this._escapeMemo.get(abs);
   }
@@ -1803,25 +1814,7 @@ class CrossFileTaintModule extends BaseModule {
   }
 
   _resolve(spec, fromDir, fileSet) {
-    const exts = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts'];
-    const base = path.resolve(fromDir, spec);
-
-    // Try exact
-    if (fileSet.has(base)) return base;
-
-    // Try adding extensions
-    for (const ext of exts) {
-      const candidate = base + ext;
-      if (fileSet.has(candidate)) return candidate;
-    }
-
-    // Try index file
-    for (const ext of exts) {
-      const candidate = path.join(base, `index${ext}`);
-      if (fileSet.has(candidate)) return candidate;
-    }
-
-    return null;
+    return resolveRelativeFile(spec, fromDir, fileSet);
   }
 }
 
