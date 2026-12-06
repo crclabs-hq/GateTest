@@ -1,19 +1,13 @@
 ﻿import Link from "next/link";
-import { readSalesState } from "@/app/lib/sales-state";
 import { tierPrice } from "@/app/lib/format-price";
 import { PaidOnly } from "@/app/components/ScanCta";
-import PageHero from "../components/site/PageHero";
-import Section from "../components/site/Section";
-import { Card, Stat, Callout } from "../components/v2";
+import { MarketingPage, Block } from "../components/marketing/MarketingPage";
+import { ListVisual } from "../components/marketing/visuals";
 import siteStats from "../data/site-stats.json";
 import { PLATFORM_NAME, PLATFORM_HOST, PLATFORM_SITE_URL } from "../lib/platform-config";
 import { siteUrl } from "@/app/lib/site-url";
 
 // gatetest.io/stack — "One team, three products" page.
-//
-// Boss Rule #8 — all customer-facing copy below is a draft for Craig's
-// final review. Drafted by GateTest session 016MgmXrLw4Y35fnyTBLS96m
-// on 2026-05-13.
 
 export const metadata = {
   alternates: { canonical: siteUrl("/stack") },
@@ -24,312 +18,135 @@ export const metadata = {
 
 export default function StackPage() {
   return (
-    <main>
-      <PageHero
-        eyebrow="One team, three products"
-        title={
-          <>
-            GateTest gates it.
-            <br />
-            Merjax hosts it.
-            <br />
-            <span className="text-accent">{PLATFORM_NAME} runs it.</span>
-          </>
-        }
-        lede={
-          <>
-            Three independent products. One team behind them. Each one solves a different
-            piece of the &quot;running real software in production without losing sleep&quot;
-            problem — and they&apos;re designed to be useful on their own or together.
-            We use these every day, so you can use them every day.
-          </>
-        }
-        actions={
-          <>
-            <Link href="/playground" className="btn-cta inline-flex items-center justify-center px-6 py-3 text-sm">
-              Scan a repo free
-            </Link>
-            <a
-              href="https://merjax.com"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn-secondary inline-flex items-center justify-center px-6 py-3 text-sm"
-            >
-              Visit Merjax <span aria-hidden="true" className="ml-1">→</span>
-            </a>
-          </>
-        }
-      >
-        <ol className="grid gap-3">
-          {STEPS.map((s, i) => (
-            <li key={s.name} className="card p-5 flex items-start gap-4">
-              <span className="font-mono text-xs text-accent mt-1 shrink-0">0{i + 1}</span>
-              <div>
-                <div className="font-display font-semibold text-foreground">{s.name}</div>
-                <p className="text-sm text-foreground-secondary leading-relaxed mt-1">{s.does}</p>
-              </div>
-            </li>
-          ))}
-        </ol>
-      </PageHero>
-
-      <Section eyebrow="The products" title="Use whichever solves your problem">
-        <div className="grid lg:grid-cols-3 gap-6">
+    <MarketingPage
+      breadcrumbs={[{ name: "Home", path: "/" }, { name: "How the stack fits" }]}
+      hero={{
+        scene: "platform",
+        title: `GateTest gates it. Merjax hosts it. ${PLATFORM_NAME} runs it.`,
+        lede: "Three independent products from one team. Each solves a different piece of running real software without losing sleep, and each works on its own.",
+        audience: "teams who want the gate, the git host or the platform, and do not want to adopt all three to get one.",
+        secondary: { label: "Visit Merjax", href: "https://merjax.com" },
+        visual: (
+          <ListVisual
+            title="Three products, three jobs"
+            rows={STEPS.map((x, n) => ({ label: `0${n + 1}`, note: `${x.name}. ${x.does}` }))}
+            caption="Each product is complete without the other two."
+          />
+        ),
+      }}
+      proof={{
+        figures: [
+          { value: siteStats.modules.total, label: "modules in the GateTest gate" },
+          { value: "3", label: "independent products, each usable alone" },
+          { value: "3", label: "answers on every GateTest report: passed, found, not checked" },
+        ],
+      }}
+      faq={[
+        { q: "Do I need all three products?", a: "No. Use GateTest without ever signing up for Merjax, and the platform without ever touching GateTest. The choice stays yours." },
+        { q: "Is there one login across them?", a: `Not yet. There is no single login or shared console across GateTest, Merjax and ${PLATFORM_NAME}. Each keeps its own sign-in, dashboard and bill today.` },
+        { q: "Does GateTest scan Merjax repositories?", a: "Yes. A push to a Merjax repository lands on the same queue GateTest scans from for GitHub, so the same checks run on the diff wherever the code lives." },
+      ]}
+      closing={{ title: "Start with the gate.", body: "Run the free scan on a public repository. No signup, and no other product required.", secondary: { label: "Visit Merjax", href: "https://merjax.com" } }}
+    >
+      <Block title="Use whichever solves your problem" lede="Every product below is complete without the other two.">
+        <div className="mk-grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 320px), 1fr))" }}>
           {PRODUCTS.map((p) => (
-            <div key={p.name} className={`${p.highlighted ? "card-highlight" : "card"} p-8 flex flex-col`}>
-              <div className="flex items-center gap-3 mb-5">
-                <div className={`w-10 h-10 rounded-lg ${p.badgeColor} flex items-center justify-center flex-shrink-0`}>
-                  <span className="text-white font-bold text-sm font-mono">{p.badge}</span>
-                </div>
-                <h3 className="font-display font-bold text-2xl text-foreground">{p.name}</h3>
-              </div>
-              <p className="text-base text-foreground leading-relaxed mb-4 font-medium">{p.tagline}</p>
-              <p className="text-sm text-foreground-secondary leading-relaxed mb-6">{p.body}</p>
-              <ul className="text-sm text-foreground-secondary space-y-2 mb-6">
-                {p.bullets.flatMap((b) => (typeof b === "string" ? [b] : readSalesState() === "open" ? [b.paid] : [])).map((b) => (
-                  <li key={b} className="flex items-start gap-2">
-                    <span className="text-accent mt-0.5 font-bold" aria-hidden="true">✓</span>
-                    <span>{b}</span>
-                  </li>
-                ))}
-              </ul>
-              <div className="mt-auto">
+            <div key={p.name} className="mk-glass mk-card">
+              <span className="mk-mono">{p.badge}</span>
+              <h3>{p.heading}</h3>
+              <p style={{ color: "var(--ink)", marginBottom: 10 }}>{p.tagline}</p>
+              <p>{p.body}</p>
+              {p.paidLine && <PaidOnly><p style={{ marginTop: 12 }}>{p.paidLine}</p></PaidOnly>}
+              {p.notes.map((note) => <p key={note} style={{ marginTop: 12 }}>{note}</p>)}
+              <p style={{ marginTop: 16 }}>
                 {p.external ? (
-                  <a
-                    href={p.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm"
-                  >
-                    Visit {p.name} <span aria-hidden="true">→</span>
-                  </a>
+                  <a href={p.href} target="_blank" rel="noopener noreferrer" style={{ color: "var(--sky)" }}>{p.cta}</a>
                 ) : (
-                  <Link href={p.href} className="btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm">
-                    Open {p.name} <span aria-hidden="true">→</span>
-                  </Link>
+                  <Link href={p.href} style={{ color: "var(--sky)" }}>{p.cta}</Link>
                 )}
-              </div>
+              </p>
             </div>
           ))}
         </div>
-      </Section>
+      </Block>
 
-      <Section alt narrow title="Why three products instead of one big one">
-        <div className="text-base text-foreground-secondary leading-relaxed space-y-4">
-          <p>
-            We could have built one mega-product. We didn&apos;t, because no real customer wants
-            a mega-product. They want{" "}
-            <span className="font-semibold text-foreground">the tool that solves the problem they have right now</span>{" "}
-            — and they want to be able to drop it for a different tool tomorrow without unsubscribing
-            from anything.
-          </p>
-          <p>
-            So we built three small products that share a philosophy but not a billing surface.
-            Use GateTest without ever signing up for Merjax. Use {PLATFORM_NAME} without ever touching
-            GateTest. Or use all three. The choice stays yours.
-          </p>
-          <p>
-            The shared philosophy: <span className="font-semibold text-foreground">pay-per-use where it works,
-            no-subscription-pressure, and explicit about what each tool does and does not do.</span>
-          </p>
+      <Block title="Why three products instead of one big one">
+        <div className="mk-prose">
+          <p>We could have built one mega-product. We didn&apos;t, because no real customer wants a mega-product. They want <b>the tool that solves the problem they have right now</b>, and they want to be able to drop it for a different tool tomorrow without unsubscribing from anything.</p>
+          <p>So we built three small products that share a philosophy but not a billing surface. Use GateTest without ever signing up for Merjax. Use {PLATFORM_NAME} without ever touching GateTest. Or use all three.</p>
+          <p>The shared philosophy: <b>pay-per-use where it works, no subscription pressure, and explicit about what each tool does and does not do.</b></p>
         </div>
-      </Section>
+      </Block>
 
-      <Section title="Each product, on its own">
-        <p className="text-sm text-foreground-secondary leading-relaxed mb-8 max-w-2xl">
-          Every product below is complete without the other two. Buy one, buy all three,
-          or pair one with tools you already run — nothing here needs a sibling product
-          to work.
-        </p>
-        <div className="grid lg:grid-cols-3 gap-6">
-          <Card className="p-6 flex flex-col">
-            <h3 className="font-display font-bold text-lg text-foreground mb-2">GateTest</h3>
-            <p className="text-sm font-semibold text-foreground mb-3">
-              CI quality gate for AI-written code.
-            </p>
-            <p className="text-sm text-foreground-secondary leading-relaxed mb-4">
-              Scans your repository or your live URL with the same {siteStats.modules.total}-module
-              engine — security, performance, accessibility, SEO, supply chain, AI safety. Fails
-              the job only on findings outside your committed baseline.
-            </p>
-            <Stat
-              value="B · 85/100"
-              label="Free scan on expressjs/express, graded by an independent buyer walk"
-              source="Verified by Tallrig's buyer-walk report, 22 Sep 2026"
-            />
-            <ul className="text-xs text-foreground-secondary space-y-1.5 my-4">
-              <li>
-                Quick suite on a real 77-package customer monorepo: 69 minutes cut to under
-                ten (9 m 55 s) after one engine fix
-              </li>
-              <li>
-                A real customer tree: 438 blocking findings down to 237 in a day, catching two
-                genuine bugs the customer fixed
-              </li>
-            </ul>
-            <PaidOnly><p className="text-sm text-foreground-secondary mb-4">
-              From {tierPrice("quick")} per scan &mdash; per-scan tiers need no subscription.
-            </p></PaidOnly>
-            <p className="text-xs text-foreground-secondary italic mb-6">
-              Runs on GitHub or any CI you already use.
-            </p>
-            <div className="mt-auto">
-              <Link href="/playground" className="btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm">
-                Scan a repo free <span aria-hidden="true">→</span>
-              </Link>
-            </div>
-          </Card>
-
-          <Card className="p-6 flex flex-col">
-            <h3 className="font-display font-bold text-lg text-foreground mb-2">{MERJAX_NAME} <span className="text-sm font-normal text-muted">(formerly Gluecron)</span></h3>
-            <p className="text-sm font-semibold text-foreground mb-3">
-              Git hosting with the gate on every push.
-            </p>
-            <p className="text-sm text-foreground-secondary leading-relaxed mb-4">
-              A git host built for agents.
-            </p>
-            <p className="text-xs text-foreground-secondary italic mb-6">
-              Its own CI gate runs on every push &mdash; nothing external required.
-            </p>
-            <div className="mt-auto">
-              <a
-                href="https://merjax.com"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm"
-              >
-                Visit Merjax <span aria-hidden="true">→</span>
-              </a>
-            </div>
-          </Card>
-
-          <Card className="p-6 flex flex-col">
-            <h3 className="font-display font-bold text-lg text-foreground mb-2">{PLATFORM_NAME}</h3>
-            <p className="text-sm font-semibold text-foreground mb-3">
-              The developer platform for the next decade.
-            </p>
-            <p className="text-sm text-foreground-secondary leading-relaxed mb-4">
-              Deploy your services and scheduled jobs, run managed Postgres, send email, and
-              register and serve your domains from one dashboard, on infrastructure {PLATFORM_NAME}{" "}
-              owns and operates. One bill, one place.
-            </p>
-            <p className="text-sm text-foreground-secondary mb-4">
-              {PLATFORM_HOST} states its own initial JavaScript weight, measured and stamped at
-              build time &mdash; 110 KB on 23 September 2026. Check it in your browser&apos;s
-              network panel.
-            </p>
-            <p className="text-sm text-foreground-secondary mb-4">
-              Free with no card, Pro from $20/mo, Scale from $99/mo, Enterprise by conversation
-              &mdash; every product on one bill with metered overage.
-            </p>
-            <p className="text-xs text-foreground-secondary italic mb-6">
-              A new release has to answer its health check before any traffic moves to it, and
-              the last good release keeps serving until it does.
-            </p>
-            <div className="mt-auto">
-              <a
-                href={PLATFORM_SITE_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm"
-              >
-                Visit {PLATFORM_NAME} <span aria-hidden="true">→</span>
-              </a>
-            </div>
-          </Card>
+      <Block title="Better together (optional)">
+        <div className="mk-glass mk-feat" data-cols="3">
+          <div>
+            <h3>Add GateTest to Merjax</h3>
+            <p>A push to a Merjax repo lands on the same Signal Bus queue GateTest already scans from for GitHub: the same checks on the diff, wherever the code lives.</p>
+          </div>
+          <div>
+            <h3>Add GateTest to {PLATFORM_NAME}</h3>
+            <p>GateTest checks the change before it is pushed; {PLATFORM_NAME}&apos;s gate checks the release before it goes live. A bad change is stopped at the first door, with the same verdict you would have seen at the second.</p>
+          </div>
+          <div>
+            <h3>All three</h3>
+            <p>Two independent gates, one on the diff and one on the deploy, from one team, in front of a git host built for the same agents writing the code.</p>
+          </div>
         </div>
-      </Section>
-
-      <Section alt narrow title="Better together (optional)">
-        <ul className="text-sm text-foreground-secondary space-y-4">
-          <Card as="li" className="p-5">
-            <span className="font-semibold text-foreground">Add GateTest to Merjax:</span>{" "}
-            a push to a Merjax repo lands on the same Signal Bus queue GateTest already scans
-            from for GitHub &mdash; the same checks on the diff, wherever the code lives.
-          </Card>
-          <Card as="li" className="p-5">
-            <span className="font-semibold text-foreground">Add GateTest to {PLATFORM_NAME}:</span>{" "}
-            GateTest checks the change before it is pushed; {PLATFORM_NAME}&apos;s gate checks the
-            release before it goes live. Add GateTest and a bad change is stopped at the first
-            door, with the same verdict you would have seen at the second.
-          </Card>
-          <Card as="li" className="p-5">
-            <span className="font-semibold text-foreground">All three:</span>{" "}
-            two independent gates &mdash; one on the diff, one on the deploy &mdash; from one team,
-            in front of a git host built for the same agents writing the code.
-          </Card>
-        </ul>
-        <div className="mt-6">
-          <Callout tone="accent">
-            Not built yet: there is no single login or shared console across GateTest, Merjax
-            and {PLATFORM_NAME}. Each keeps its own sign-in, its own dashboard and its own bill
-            today.
-          </Callout>
-        </div>
-      </Section>
-    </main>
+        <p className="mk-src">Not built yet: there is no single login or shared console across GateTest, Merjax and {PLATFORM_NAME}. Each keeps its own sign-in, its own dashboard and its own bill today.</p>
+      </Block>
+    </MarketingPage>
   );
 }
 
-// The avatar is the product's own name, never initials typed from memory: two
-// of them once read "Gc" and "Ct", the initials of names the estate retired.
+// The avatar is derived from the product's own name, never typed from memory.
 const MERJAX_NAME = "Merjax";
 const avatarInitials = (name: string): string => name.slice(0, 2);
-
-const STEPS = [
-  { name: "GateTest gates it", does: `${siteStats.modules.total} modules on every push. Failing scans block the merge; paid tiers open the fix PR.` },
-  { name: "Merjax hosts it", does: "A git host built for AI agents — repos, branches, PRs and webhooks the way an agent expects them." },
-  { name: `${PLATFORM_NAME} runs it`, does: "Scheduled jobs and background work at the edge, with zero infrastructure to manage." },
-];
 
 const PRODUCTS = [
   {
     name: "GateTest",
     badge: "G",
-    badgeColor: "bg-accent",
+    heading: <>GateTest</>,
     tagline: "CI quality gate for AI-written code.",
-    body:
-      `QA + security audit for your codebase OR your live website. ${siteStats.modules.total} modules covering security, performance, accessibility, SEO, supply chain, AI safety. Pay per scan, not per seat.`,
-    bullets: [
-      "Free preview shows your top issues — no card, no signup",
-      { paid: `Pay-per-scan from ${tierPrice("quick")} — per-scan tiers need no subscription` },
-      "Same engine scans your code AND your live URL",
-      "Plain-language report you can hand to anyone",
-    ],
-    href: "/",
+    body: `Scans your repository or your live URL with the same ${siteStats.modules.total}-module engine: security, performance, accessibility, SEO, supply chain and AI safety. Fails the job only on findings outside your committed baseline.`,
+    paidLine: `From ${tierPrice("quick")} per scan. Per-scan tiers need no subscription.`,
+    notes: ["Runs on GitHub or any CI you already use."],
+    href: "/playground",
+    cta: "Scan a repo free",
     external: false,
-    highlighted: true,
   },
   {
     name: MERJAX_NAME,
     badge: avatarInitials(MERJAX_NAME),
-    badgeColor: "bg-indigo-500",
-    tagline: "The git host built for AI agents.",
-    body:
-      "A git host designed from day one for the era when most of the code is being written by AI agents. Programmatic webhook API, agent-friendly auth, agent-aware tooling. GateTest scans Merjax repos first-class through its Signal Bus.",
-    bullets: [
-      "Repos, branches, PRs — done the way an agent expects them",
-      "Programmatic webhook registration via REST (no clicking through UIs)",
-      "PAT auth that just works for agents",
-      "No code-AI-training opt-in question because there's no opt-in",
-    ],
+    heading: <>{MERJAX_NAME} <span style={{ fontWeight: 400, fontSize: 14, color: "var(--ink-2)" }}>(formerly Gluecron)</span></>, // retired-ok: factual rename note ("formerly Gluecron")
+    tagline: "Git hosting with the gate on every push.",
+    body: "A git host built for agents. Its own CI gate runs on every push, with nothing external required.",
+    paidLine: null,
+    notes: [],
     href: "https://merjax.com",
+    cta: "Visit Merjax",
     external: true,
   },
   {
     name: PLATFORM_NAME,
     badge: avatarInitials(PLATFORM_NAME),
-    badgeColor: "bg-amber-500",
-    tagline: "Scheduled jobs with a record per run.",
-    body:
-      `Scheduled jobs, background tasks and event-driven work, each run recorded with its start time, exit status, output and duration. Jobs are defined in code and dispatched by ${PLATFORM_NAME}; there is no server to provision.`,
-    bullets: [
-      "A row per run: fired at, exit status, output, duration",
-      "No server to provision or patch",
-      "Jobs are defined in code and readable by tooling, including agents",
-      "Billed per run that executes",
+    heading: <>{PLATFORM_NAME}</>,
+    tagline: "The developer platform for the next decade.",
+    body: `Deploy your services and scheduled jobs, run managed Postgres, send email, and register and serve your domains from one dashboard, on infrastructure ${PLATFORM_NAME} owns and operates. One bill, one place.`,
+    paidLine: null,
+    notes: [
+      `Its plans and prices are set on ${PLATFORM_HOST}, not here.`,
+      "A new release has to answer its health check before any traffic moves to it, and the last good release keeps serving until it does.",
     ],
     href: PLATFORM_SITE_URL,
+    cta: `Visit ${PLATFORM_NAME}`,
     external: true,
   },
+];
+
+const STEPS = [
+  { name: "GateTest gates it", does: `${siteStats.modules.total} modules on every push. Failing scans block the merge; paid tiers open the fix PR.` },
+  { name: "Merjax hosts it", does: "A git host built for AI agents — repos, branches, PRs and webhooks the way an agent expects them." },
+  { name: `${PLATFORM_NAME} runs it`, does: "Scheduled jobs and background work at the edge, with zero infrastructure to manage." },
 ];

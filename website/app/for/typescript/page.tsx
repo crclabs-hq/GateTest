@@ -1,12 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
-import PageHero from "../../components/site/PageHero";
-import Section from "../../components/site/Section";
-import { NonceScript } from "@/app/lib/seo/NonceScript";
-import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { FREE_SCAN_LABEL } from "@/app/components/ScanCta";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
-import { moduleLabel } from "@/app/lib/module-label";
+import { MarketingPage, Block } from "../../components/marketing/MarketingPage";
+import { ModuleGrid, ExampleList } from "../../components/marketing/blocks";
 
 export const metadata: Metadata = withDefaultOgImage({
   title: "TypeScript Code Quality & Strict Mode Enforcement — GateTest",
@@ -116,148 +114,40 @@ const caughtExamples = [
   },
 ];
 
-const severityTone = (severity: string) =>
-  severity === "error" ? "text-danger bg-danger/10 border-danger/20" : "text-warning bg-warning/10 border-warning/20";
-
-const INLINE_CODE = "text-warning bg-warning/10 px-1 rounded text-xs";
-
 export default function TypeScriptPage() {
-  const jsonLd = {
-    "@context": "https://schema.org",
-    "@type": "FAQPage",
-    mainEntity: faqItems.map((item) => ({
-      "@type": "Question",
-      name: item.q,
-      acceptedAnswer: { "@type": "Answer", text: item.a },
-    })),
-  };
-
   return (
-    <main>
-      <NonceScript
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
-      />
-
-      <div className="section-alt relative z-10 -mb-8">
-        <nav aria-label="Breadcrumb" className="mx-auto max-w-7xl px-6 pt-6 flex flex-wrap items-center gap-2 text-sm text-muted">
-          <Link href="/" className="hover:text-foreground transition-colors">GateTest</Link>
-          <span aria-hidden="true">/</span>
-          <Link href="/for" className="hover:text-foreground transition-colors">For</Link>
-          <span aria-hidden="true">/</span>
-          <span className="text-foreground-secondary">TypeScript</span>
-        </nav>
-      </div>
-
-      <PageHero
-        eyebrow="Language-specific scanning"
-        title={
-          <>
-            TypeScript Code Quality
-            <br />
-            <span className="text-accent">&amp; Strict Mode Enforcement</span>
-          </>
-        }
-        lede={
-          <>
-            TypeScript gives you a type system. GateTest makes sure it stays honest — catching
-            tsconfig regressions, @ts-ignore abuse, any-type leaks, circular imports, async
-            anti-patterns, and 60+ more failure modes before they reach production.
-          </>
-        }
-        actions={
-          <>
-            <ScanCta href="/" className="btn-cta px-6 py-3 text-sm" label="Scan My TypeScript Repo" />
-            <Link href="/" className="btn-secondary px-6 py-3 text-sm">
-              See All {TOTAL_MODULES} Modules
-            </Link>
-          </>
-        }
-      />
-
-      <Section title="TypeScript-specific modules">
-        {/* The strictness erosion problem */}
-        <div className="mb-12 rounded-xl border border-warning/25 bg-warning/5 p-6">
-          {/* fake-fix-ok — demo page showing examples of what GateTest catches */}
-          <h3 className="font-display text-lg font-semibold text-warning mb-3">The strictness erosion problem</h3>
-          <p className="text-foreground-secondary text-sm mb-4 leading-relaxed">
-            TypeScript strict mode exists to catch a whole class of runtime errors at compile time.
-            But it&rsquo;s trivially easy to erode: one PR adds <code className={INLINE_CODE}>{'// @ts-ignore'}</code> to unblock a merge,
-            another sets <code className={INLINE_CODE}>skipLibCheck: true</code> to silence a noisy dependency,
-            a third disables <code className={INLINE_CODE}>strictNullChecks</code> to speed up a deadline.
-            Six months later, the type system is decorative.
-          </p>
-          <p className="text-foreground-secondary text-sm leading-relaxed">
-            GateTest makes strictness erosion impossible to merge silently — every tsconfig regression
-            is a gate failure that blocks the PR, and every reason-less suppression annotation surfaces
-            as a warning on the diff.
-          </p>
+    <MarketingPage
+      breadcrumbs={[{ name: "Home", path: "/" }, { name: "For", path: "/for" }, { name: "TypeScript" }]}
+      hero={{
+        scene: "security",
+        badge: "For TypeScript",
+        title: "Keep TypeScript honest after the deadline passes.",
+        lede: "Strict mode erodes one type suppression at a time. GateTest blocks tsconfig regressions, reason-less suppressions, any-type leaks, circular imports and async anti-patterns at the pull request.",
+        audience: "TypeScript teams who want the type system to stay a guarantee instead of a decoration.",
+        secondary: { label: `See all ${TOTAL_MODULES} modules`, href: "/modules" },
+        buy: { tier: "full", label: "Buy a Full Scan" },
+      }}
+      faq={faqItems}
+      closing={{ title: "Keep TypeScript strict.", body: `${FREE_SCAN_LABEL} on a public repository, no signup.`, secondary: { label: "Also for Next.js", href: "/for/nextjs" } }}
+    >
+      <Block title="The strictness erosion problem">
+        <div className="mk-prose">
+          <p>TypeScript strict mode catches a whole class of runtime errors at compile time, and it is easy to erode. One pull request adds a suppression to unblock a merge, another sets skipLibCheck to silence a noisy dependency, a third disables strictNullChecks to hit a deadline. Months later the type system is decorative.</p>
+          <p>GateTest turns every tsconfig regression into a gate failure and surfaces each reason-less suppression on the diff.</p>
         </div>
-
-        <div className="grid sm:grid-cols-2 gap-5">
-          {tsModules.map((mod) => (
-            <div key={mod.name} className="card p-5">
-              <code className="text-accent text-sm font-mono block mb-3">{moduleLabel(mod.name)}</code>
-              <ul className="space-y-1.5">
-                {mod.checks.map((check) => (
-                  <li key={check} className="flex items-start gap-2 text-xs text-foreground-secondary">
-                    <span className="text-success shrink-0 mt-0.5" aria-hidden="true">&#10003;</span>
-                    {check}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))}
-        </div>
-      </Section>
-
-      <Section alt title="What GateTest catches in TypeScript">
-        <div className="space-y-4">
-          {caughtExamples.map((item) => (
-            <div key={item.code} className="card p-5">
-              <div className="flex items-center gap-2 mb-3">
-                <span className={`text-xs font-semibold px-2 py-0.5 rounded border ${severityTone(item.severity)}`}>{item.severity}</span>
-                <code className="text-accent text-xs">{moduleLabel(item.module)}</code>
-              </div>
-              <pre className="text-xs font-mono bg-panel text-panel-foreground border border-panel-border rounded-lg p-3 mb-3 overflow-x-auto leading-relaxed">{item.code}</pre>
-              <p className="text-muted text-xs">
-                <span className="text-success">Fix: </span>{item.fix}
-              </p>
-            </div>
-          ))}
-        </div>
-      </Section>
-
-      <Section title="Frequently asked questions">
-        <div className="space-y-4">
-          {faqItems.map((item) => (
-            <div key={item.q} className="card p-5">
-              <h3 className="text-foreground font-semibold mb-3 leading-snug">{item.q}</h3>
-              <p className="text-foreground-secondary text-sm leading-relaxed">{item.a}</p>
-            </div>
-          ))}
-        </div>
-      </Section>
-
-      <Section alt>
-        <div className="rounded-2xl border border-accent/20 bg-accent/5 p-8 sm:p-10 text-center">
-          <h2 className="font-display text-3xl font-bold text-foreground mb-4">
-            Keep TypeScript strict. Ship with confidence.
-          </h2>
-          <p className="text-foreground-secondary mb-8 max-w-xl mx-auto">
-            Gate every PR against strictness regressions, circular imports, async anti-patterns, and 60+ more failure modes. One price per scan, no seats.
-          </p>
-          <ScanCta href="/" className="btn-cta px-8 py-4" label="Scan My TypeScript Repo" />
-          <PaidOnly><p className="text-muted text-xs mt-6">
-            One-time charge at checkout for per-scan tiers — no per-seat licensing. Continuous ($49/mo) is optional if you want every push scanned.
-          </p></PaidOnly>
-        </div>
-        <p className="mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-sm text-muted">
-          <span>Also for:</span>
-          <Link href="/for/nextjs" className="hover:text-accent transition-colors">Next.js</Link>
-          <Link href="/for/nodejs" className="hover:text-accent transition-colors">Node.js</Link>
-        </p>
-      </Section>
-    </main>
+      </Block>
+      <Block title="TypeScript-specific modules">
+        <ModuleGrid items={tsModules.map((m) => ({ name: m.name, bullets: m.checks }))} />
+      </Block>
+      <Block title="What GateTest catches in TypeScript" lede="Illustrative examples written for this page.">
+        <ExampleList items={caughtExamples.map((c) => ({ code: c.code, module: c.module, severity: c.severity, detail: <>Fix: {c.fix}</> }))} />
+      </Block>
+      <Block title="Also for">
+        <ul className="mk-chips">
+          <li><Link href="/for/nextjs">Next.js</Link></li>
+          <li><Link href="/for/nodejs">Node.js</Link></li>
+        </ul>
+      </Block>
+    </MarketingPage>
   );
 }
