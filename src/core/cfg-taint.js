@@ -14,45 +14,20 @@
 
 const { tsToEstree } = require('./ts-estree-adapter');
 const { TYPESCRIPT_MISSING_REASON } = require('./typescript-parser');
-const {
-  isLeadingSlashReplaceExpr,
-  collectStructuralRedirectSanitizers,
-  analyzeJsStructuralPatterns,
-} = require('./cfg-taint-patterns');
+const { isLeadingSlashReplaceExpr, collectStructuralRedirectSanitizers, analyzeJsStructuralPatterns } = require('./cfg-taint-patterns');
 const { analyzeJsExtraPatterns } = require('./cfg-taint-extra');
 const { splitMinified } = require('./minified-source');
 const { analyzeJsStructuralProvers } = require('./cfg-taint-structural');
 const { extractPositiveGuardSanitization, extractNegatedRedirectGuard, analyzeJsWebSinks } = require('./cfg-taint-web-sinks');
 const {
-  ALL_SINKS,
-  REQUEST_SOURCE_RE,
-  NUMERIC_SANITIZERS,
-  SQL_IDENT_SANITIZERS,
-  XSS_SANITIZERS,
-  REDIRECT_SANITIZERS,
-  makeTaint,
-  cloneTaintWithSanitizers,
-  extendTaint,
-  mergeTaints,
-  cloneEnv,
-  joinEnvs,
-  nodeLine,
-  memberPath,
-  isSafeSqlTag,
-  isCryptoDigestChain,
-  isConstantTableLookup,
-  extractBindingNames,
-  stmtAlwaysExits,
-  extractExitGuardSanitization,
-  classifyCallSink,
-  redirectArgIsSafeLiteralShape,
-  isRefererHeaderCall,
-  isRequestSourceCall,
-  collectNamedFunctions,
-  isQuoteDoublingCall,
-  loadTypeScript,
-  parseJsAst,
+  ALL_SINKS, REQUEST_SOURCE_RE, NUMERIC_SANITIZERS, SQL_IDENT_SANITIZERS, XSS_SANITIZERS, REDIRECT_SANITIZERS,
+  makeTaint, cloneTaintWithSanitizers, extendTaint, mergeTaints, cloneEnv, joinEnvs, nodeLine, memberPath,
+  isSafeSqlTag, isCryptoDigestChain, isConstantTableLookup, extractBindingNames, stmtAlwaysExits,
+  extractExitGuardSanitization, classifyCallSink, redirectArgIsSafeLiteralShape, isRefererHeaderCall,
+  isRequestSourceCall, collectNamedFunctions, isQuoteDoublingCall, loadTypeScript, parseJsAst,
 } = require('./cfg-taint-domain');
+
+const MAX_AST_DEPTH = 128;
 
 const PROPAGATING_METHODS = new Set([
   'trim', 'trimStart', 'trimEnd', 'toLowerCase', 'toUpperCase', 'slice',
@@ -159,6 +134,11 @@ function evalCallOrNew(expr, env, ctx, sinkRecorder) {
 
 function evalExpr(expr, env, ctx, sinkRecorder) {
   if (!expr) return null;
+  if (ctx.depth >= MAX_AST_DEPTH) { ctx.depthExceeded = true; return null; }
+  ctx.depth += 1;
+  try { return evalExprInner(expr, env, ctx, sinkRecorder); } finally { ctx.depth -= 1; }
+}
+function evalExprInner(expr, env, ctx, sinkRecorder) {
   switch (expr.type) {
     case 'Literal':
     case 'ThisExpression':
@@ -283,6 +263,11 @@ function analyzeStatements(stmts, env, ctx, sinkRecorder, returnCollector) {
 
 function analyzeStatement(stmt, env, ctx, sinkRecorder, returnCollector) {
   if (!stmt) return env;
+  if (ctx.depth >= MAX_AST_DEPTH) { ctx.depthExceeded = true; return env; }
+  ctx.depth += 1;
+  try { return analyzeStatementInner(stmt, env, ctx, sinkRecorder, returnCollector); } finally { ctx.depth -= 1; }
+}
+function analyzeStatementInner(stmt, env, ctx, sinkRecorder, returnCollector) {
   switch (stmt.type) {
     case 'BlockStatement':
       return analyzeStatements(stmt.body, env, ctx, sinkRecorder, returnCollector);
@@ -449,12 +434,7 @@ function analyzeJsTaint(code, filePath, options = {}) {
 
   const namedFns = collectNamedFunctions(program);
   const structuralRedirectSanitizers = collectStructuralRedirectSanitizers(namedFns);
-  const ctx = {
-    returnTaintParams: new Map(),
-    sinkParams: new Map(),
-    structuralRedirectSanitizers,
-    analyzedFns: null,
-  };
+  const ctx = { returnTaintParams: new Map(), sinkParams: new Map(), structuralRedirectSanitizers, analyzedFns: null, depth: 0, depthExceeded: false };
   buildHelperSummaries(namedFns, ctx);
   ctx.analyzedFns = new WeakSet();
 
@@ -475,23 +455,24 @@ function analyzeJsTaint(code, filePath, options = {}) {
       analyzeFunctionBody(info.node, cloneEnv(topEnv), ctx, recordFinding, null);
     }
   }
-  for (const pf of [
-    ...analyzeJsStructuralPatterns(program, namedFns),
-    ...analyzeJsExtraPatterns(program),
-    ...analyzeJsStructuralProvers(program),
-    ...analyzeJsWebSinks(program, ctx.structuralRedirectSanitizers),
-  ]) {
+  const extraFindings = [];
+  for (const runPass of [() => analyzeJsStructuralPatterns(program, namedFns), () => analyzeJsExtraPatterns(program), () => analyzeJsStructuralProvers(program), () => analyzeJsWebSinks(program, ctx.structuralRedirectSanitizers)]) {
+    try { extraFindings.push(...runPass()); } catch (err) { if (err instanceof RangeError) ctx.depthExceeded = true; else throw err; }
+  }
+  for (const pf of extraFindings) {
     const key = `${pf.sink}:${pf.line}:${pf.source}`;
     if (!seen.has(key)) { seen.add(key); findings.push(pf); }
     else if (pf.proven) for (const f of findings) if (f.structural && `${f.sink}:${f.line}:${f.source}` === key) f.proven = true;
   }
 
+  const notChecked = split.skippedLines.map((n) => `${filePath}:${n} code line over 1000 characters (minified) was not analysed`);
+  if (ctx.depthExceeded) notChecked.push(`${filePath}: AST nesting exceeded maximum depth (${MAX_AST_DEPTH}); deeper branches were not analysed`);
   return {
     status: 'analyzed',
     findings,
-    summary: { functionsAnalyzed: namedFns.size, helperSummaries: ctx.returnTaintParams.size + ctx.sinkParams.size, skippedLongLines: split.skippedLines },
+    summary: { functionsAnalyzed: namedFns.size, helperSummaries: ctx.returnTaintParams.size + ctx.sinkParams.size, skippedLongLines: split.skippedLines, depthExceeded: ctx.depthExceeded },
     // Doctrine 6: a line this run did not read is said so, file:line, wherever the report is read.
-    notChecked: split.skippedLines.map((n) => `${filePath}:${n} code line over 1000 characters (minified) was not analysed`),
+    notChecked,
   };
 }
 

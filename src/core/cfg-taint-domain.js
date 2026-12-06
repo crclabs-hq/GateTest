@@ -177,26 +177,35 @@ function nodeLine(node) {
   return (node && node.loc && node.loc.start && node.loc.start.line) || 1;
 }
 
+const MAX_MEMBER_DEPTH = 256;
 function memberPath(node) {
-  if (!node) return null;
-  if (node.type === 'ChainExpression') return memberPath(node.expression);
-  if (node.type === 'Identifier') return node.name;
-  if (node.type === 'ThisExpression') return 'this';
-  if (node.type === 'MemberExpression') {
-    const obj = memberPath(node.object);
-    if (!obj) return null;
-    if (node.computed) {
-      if (node.property && node.property.type === 'Literal') return `${obj}[${JSON.stringify(node.property.value)}]`;
-      return `${obj}[*]`;
+  const parts = [];
+  let cur = node;
+  let depth = 0;
+  while (cur) {
+    if (++depth > MAX_MEMBER_DEPTH) return null;
+    if (cur.type === 'ChainExpression') { cur = cur.expression; continue; }
+    if (cur.type === 'Identifier') { parts.push(cur.name); break; }
+    if (cur.type === 'ThisExpression') { parts.push('this'); break; }
+    if (cur.type === 'MemberExpression') {
+      if (cur.computed) {
+        parts.push(cur.property && cur.property.type === 'Literal' ? `[${JSON.stringify(cur.property.value)}]` : '[*]');
+      } else {
+        const prop = cur.property && cur.property.name;
+        if (!prop) return null;
+        parts.push(`.${prop}`);
+      }
+      cur = cur.object;
+      continue;
     }
-    const prop = node.property && node.property.name;
-    return prop ? `${obj}.${prop}` : null;
+    if (cur.type === 'CallExpression' && cur.callee && cur.callee.type === 'MemberExpression') {
+      parts.push('()');
+      cur = cur.callee;
+      continue;
+    }
+    return null;
   }
-  if (node.type === 'CallExpression' && node.callee && node.callee.type === 'MemberExpression') {
-    const p = memberPath(node.callee);
-    return p ? `${p}()` : null;
-  }
-  return null;
+  return parts.length ? parts.reverse().join('') : null;
 }
 
 function isSafeSqlTag(tagNode) {
@@ -413,8 +422,13 @@ function paramNamesOf(fnNode) {
 
 function collectNamedFunctions(program) {
   const fns = new Map();
-  function visit(node) {
-    if (!node || typeof node !== 'object') return;
+  if (!program || typeof program !== 'object') return fns;
+  const stack = [program];
+  let visited = 0;
+  while (stack.length > 0 && visited < 100000) {
+    const node = stack.pop();
+    if (!node || typeof node !== 'object') continue;
+    visited += 1;
     if (node.type === 'FunctionDeclaration' && node.id && node.id.name) {
       fns.set(node.id.name, { name: node.id.name, node, params: paramNamesOf(node) });
     } else if (node.type === 'VariableDeclaration') {
@@ -425,17 +439,19 @@ function collectNamedFunctions(program) {
         }
       }
     } else if (node.type === 'ExportNamedDeclaration' && node.declaration) {
-      visit(node.declaration);
-      return;
+      stack.push(node.declaration);
+      continue;
     }
-    for (const key of Object.keys(node)) {
+    const keys = Object.keys(node);
+    for (let i = keys.length - 1; i >= 0; i -= 1) {
+      const key = keys[i];
       if (key === 'loc' || key === 'range') continue;
       const val = node[key];
-      if (Array.isArray(val)) for (const item of val) visit(item);
-      else if (val && typeof val === 'object' && val.type) visit(val);
+      if (Array.isArray(val)) {
+        for (let j = val.length - 1; j >= 0; j -= 1) if (val[j] && typeof val[j] === 'object') stack.push(val[j]);
+      } else if (val && typeof val === 'object' && val.type) stack.push(val);
     }
   }
-  visit(program);
   return fns;
 }
 
@@ -454,33 +470,11 @@ function isQuoteDoublingCall(expr) {
 }
 
 module.exports = {
-  ALL_SINKS,
-  REQUEST_SOURCE_RE,
-  ORIGIN_REQUEST_SOURCE_RE,
-  NUMERIC_SANITIZERS,
-  SQL_IDENT_SANITIZERS,
-  XSS_SANITIZERS,
-  REDIRECT_SANITIZERS,
-  makeTaint,
-  cloneTaintWithSanitizers,
-  extendTaint,
-  mergeTaints,
-  cloneEnv,
-  joinEnvs,
-  nodeLine,
-  memberPath,
-  isSafeSqlTag,
-  isCryptoDigestChain,
-  isConstantTableLookup,
-  extractBindingNames,
-  stmtAlwaysExits,
-  extractExitGuardSanitization,
-  classifyCallSink,
-  redirectArgIsSafeLiteralShape,
-  isRefererHeaderCall,
-  isRequestSourceCall,
-  collectNamedFunctions,
-  isQuoteDoublingCall,
-  loadTypeScript,
-  parseJsAst,
+  ALL_SINKS, REQUEST_SOURCE_RE, ORIGIN_REQUEST_SOURCE_RE, NUMERIC_SANITIZERS,
+  SQL_IDENT_SANITIZERS, XSS_SANITIZERS, REDIRECT_SANITIZERS,
+  makeTaint, cloneTaintWithSanitizers, extendTaint, mergeTaints, cloneEnv, joinEnvs,
+  nodeLine, memberPath, isSafeSqlTag, isCryptoDigestChain, isConstantTableLookup,
+  extractBindingNames, stmtAlwaysExits, extractExitGuardSanitization, classifyCallSink,
+  redirectArgIsSafeLiteralShape, isRefererHeaderCall, isRequestSourceCall,
+  collectNamedFunctions, isQuoteDoublingCall, loadTypeScript, parseJsAst,
 };

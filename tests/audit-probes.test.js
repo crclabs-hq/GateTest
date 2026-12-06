@@ -379,6 +379,55 @@ describe('corpus', () => {
     assert.equal((await run('corpus', { forgeToken: '', getForge: async () => { throw new Error('unused'); } })).state, 'not_checked');
     assert.equal((await run('corpus', { forgeToken: 't', getForge: async () => ({ ok: false, status: 503, body: null }) })).state, 'not_checked');
   });
+  it('regression #32405: queries workflow-scoped precision.yml endpoint, not repo-wide runs', async () => {
+    const corpus = require('../scripts/audit/probes/corpus');
+    assert.equal(corpus.WORKFLOW_FILE, 'precision.yml');
+    const seenUrls = [];
+    const getForge = async (url) => {
+      seenUrls.push(url);
+      if (url.endsWith('/actions/workflows/precision.yml/runs?per_page=20')) {
+        return { ok: true, status: 200, body: { workflow_runs: [w(6, 'success')] } };
+      }
+      // Simulates high-traffic repo where repo-wide /actions/runs?per_page=100 contains only CI merge-gate runs.
+      return { ok: true, status: 200, body: { workflow_runs: Array.from({ length: 100 }, (_, i) => w(i * 0.1, 'success', 'CI — merge gate')) } };
+    };
+    const r = await run('corpus', { forgeToken: 't', forgeApi: 'https://forge.example/api/v2/repos/o/r', getForge });
+    assert.equal(r.state, 'ok');
+    assert.deepEqual(seenUrls, ['https://forge.example/api/v2/repos/o/r/actions/workflows/precision.yml/runs?per_page=20']);
+    assert.ok(!seenUrls.some((u) => u.includes('/actions/runs?per_page=100')));
+  });
+  it('control pair on workflow-scoped endpoint: green ok vs red/stale/empty/in-progress breach vs malformed not_checked', async () => {
+    const scoped = (res) => ({
+      forgeToken: 't',
+      getForge: async (url) => {
+        assert.match(url, /\/actions\/workflows\/precision\.yml\/runs\?per_page=20$/);
+        return res;
+      },
+    });
+    // Positive control: recent green run -> ok
+    assert.equal((await run('corpus', scoped({ ok: true, status: 200, body: { workflow_runs: [w(4, 'success')] } }))).state, 'ok');
+    // Negative controls: red run -> red-run breach; stale/empty/in-progress-only -> no-recent-run breach
+    const red = await run('corpus', scoped({ ok: true, status: 200, body: { workflow_runs: [w(4, 'failure')] } }));
+    assert.equal(red.state, 'breach');
+    assert.equal(red.breaches[0].key, 'red-run');
+    const stale = await run('corpus', scoped({ ok: true, status: 200, body: { workflow_runs: [w(40, 'success')] } }));
+    assert.equal(stale.state, 'breach');
+    assert.equal(stale.breaches[0].key, 'no-recent-run');
+    const empty = await run('corpus', scoped({ ok: true, status: 200, body: { workflow_runs: [] } }));
+    assert.equal(empty.state, 'breach');
+    assert.equal(empty.breaches[0].key, 'no-recent-run');
+    assert.match(empty.breaches[0].summary, /precision\.yml/);
+    const runningOnly = await run('corpus', scoped({
+      ok: true,
+      status: 200,
+      body: { workflow_runs: [{ name: 'Precision corpus — Nightly', status: 'in_progress', conclusion: null, updated_at: hoursAgo(1), id: 8, head_sha: 'def' }] },
+    }));
+    assert.equal(runningOnly.state, 'breach');
+    assert.equal(runningOnly.breaches[0].key, 'no-recent-run');
+    // Three-state honesty: forge error or missing workflow_runs -> not_checked
+    assert.equal((await run('corpus', scoped({ ok: false, status: 500, body: null, error: 'HTTP 500' }))).state, 'not_checked');
+    assert.equal((await run('corpus', scoped({ ok: true, status: 200, body: {} }))).state, 'not_checked');
+  });
 });
 
 describe('fp-candidates (reads the finding_outcomes table only)', () => {

@@ -176,64 +176,9 @@ function renderPriorArtPrompt(summary, opts = {}) {
   return lines.join('\n');
 }
 
-/**
- * High-level facade: given a fingerprint, the storage helper, and the
- * sql client, run the lookup + summarise + render in one call. Returns
- * either { context: string, summary: object, sampleSize: number } when
- * useful prior-art was found, or null when there's nothing to add.
- *
- * @param {object} opts
- * @param {object} opts.fingerprint - the freshly-extracted fingerprint
- * @param {string} opts.repoUrlHash - hashed URL of the CURRENT repo (excluded from results)
- * @param {Function} opts.findSimilarFingerprints - inject from storage layer
- * @param {Function} opts.sql
- * @param {number} [opts.limit] - default 10 (more samples → better stats)
- * @returns {Promise<{context: string, summary: object, sampleSize: number} | null>}
- */
-async function fetchPriorArt(opts) {
-  const {
-    fingerprint,
-    repoUrlHash,
-    findSimilarFingerprints,
-    sql,
-    limit = 10,
-  } = opts;
-
-  if (!fingerprint || !fingerprint.fingerprintSignature) return null;
-  if (typeof findSimilarFingerprints !== 'function') return null;
-  if (typeof sql !== 'function') return null;
-
-  let rows;
-  try {
-    rows = await findSimilarFingerprints({
-      sql,
-      fingerprintSignature: fingerprint.fingerprintSignature,
-      frameworkVersions: fingerprint.frameworkVersions || {},
-      excludeRepoUrlHash: repoUrlHash || null,
-      limit,
-    });
-  } catch {
-    // Brain unavailable — never block the diagnoser, just skip prior-art.
-    return null;
-  }
-
-  const summary = summariseSimilarScans(rows);
-  if (!summary) return null;
-
-  const context = renderPriorArtPrompt(summary);
-  if (!context) return null;
-
-  return {
-    context,
-    summary,
-    sampleSize: summary.sampleSize,
-  };
-}
-
 module.exports = {
   MIN_SAMPLE_SIZE,
   percentile,
   summariseSimilarScans,
   renderPriorArtPrompt,
-  fetchPriorArt,
 };

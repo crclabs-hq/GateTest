@@ -665,7 +665,7 @@ class ErrorSwallowModule extends BaseModule {
 
       // 1. Empty catch block — `catch (err) {}` or `catch {}` on one
       //    line, OR `catch (err) {` followed immediately by `}`.
-      const catchOnLine = code.match(/\bcatch\s*(?:\(([^)]*)\))?\s*\{/);
+      const catchOnLine = code.match(/(?<!\.)\bcatch\s*(?:\(([^()]*)\))?\s*\{/);
       if (catchOnLine && !this._isSuppressed(lines, i)) {
         const block = this._collectBlockBody(masked, lines, i, catchOnLine.index);
         // `body` is the raw text between the braces; `code` the same text with
@@ -779,7 +779,7 @@ class ErrorSwallowModule extends BaseModule {
       const handlerOpen = code.match(/process\.on\s*\(\s*['"`]/);
       const globalHandler = handlerOpen
         && line.slice(handlerOpen.index + handlerOpen[0].length).match(/^(uncaughtException|unhandledRejection)['"`]/);
-      if (globalHandler && !this._isSuppressed(lines, i)) {
+      if (globalHandler && !isHarness && !this._isSuppressed(lines, i) && /(?:=>|\bfunction\b)/.test(code.slice(handlerOpen.index))) {
         // Look at next ~8 lines for a throw/exit/log-with-rethrow
         const windowText = masked.slice(i, Math.min(masked.length, i + 10)).join('\n');
         const hasExit = /\bprocess\.exit\s*\(/.test(windowText);
@@ -1704,7 +1704,7 @@ class ErrorSwallowModule extends BaseModule {
   // True if the catch body only contains `console.*` calls (or a
   // comment) and no throw / reject / return with an error.
   _isLogAndEat(body) {
-    const lines = body.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('//'));
+    const lines = body.split(/[\r\n;]+/).map((l) => l.trim()).filter((l) => l && !l.startsWith('//'));
     if (lines.length === 0) return false;
     // Must not throw or reject or return an error value
     if (/\bthrow\b/.test(body)) return false;

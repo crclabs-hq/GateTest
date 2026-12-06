@@ -279,6 +279,11 @@ function findRebuiltTablesFromAst(nodes) {
     const from = r.table.toLowerCase(); const to = r.target.toLowerCase();
     if (from !== to && copies.some((c) => c.targetTable.toLowerCase() === from && c.sourceTable.toLowerCase() === to)) rebuilt.add(to);
   }
+  // Postgres/MySQL swap-then-drop rebuild: original table X (whose rows were unconditionally copied into X_p
+  // and replaced by RENAME X_p TO X) is renamed X -> X_legacy before DROP TABLE X_legacy.
+  for (const r of renames) {
+    if (rebuilt.has(r.table.toLowerCase())) rebuilt.add(r.target.toLowerCase());
+  }
   const shadows = new Set();
   for (const n of nodes) {
     const m = n.type === 'CreateTable' && /^(?:__new_|new_)([A-Za-z_][\w]*)$/i.exec(n.table);
