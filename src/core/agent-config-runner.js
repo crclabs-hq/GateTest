@@ -1,45 +1,40 @@
 'use strict';
 
 /**
- * Agent Config Security Module (GT-S.9 — module #126 prep).
+ * Agent Config Security Runner (GT-S.9).
  *
- * Audits AI coding-agent configuration files (`.claude/settings.json`,
- * `.claude/settings.local.json`, `.mcp.json`, `mcp.json`, `.cursor/*`,
- * `.vscode/mcp.json`, `.agent/*`, `opencode.json`, `package.json`, and
- * `.claude/scripts/*.sh`) via the structured static analyzer in
- * `src/core/agent-config-analyzer.js` (JSON.parse + shared shell AST parser).
+ * Bridges `src/core/agent-config-analyzer.js` (structured JSON.parse + shared
+ * shell AST parser) into GateTest's `TestResult` contract with canonical OOM
+ * bounds (`safeReadTextFile`), honest `notChecked` recording, and Doctrine 16
+ * report-only warning severity.
  *
- * Rules (report-only warning severity until proven under Doctrine 16):
- *   - agent-config:allow-all-permissions  wildcard / bypass-all tool permissions
- *   - agent-config:hook-curl-pipe-shell   remote fetch piped into a shell sink
- *   - agent-config:skip-permissions-flag  --dangerously-skip-permissions / --yolo
- *   - agent-config:unpinned-mcp-server    unpinned npx/uvx/docker MCP servers
- *
- * Three-state honesty: oversize, unreadable, or malformed config files are
- * recorded as `notChecked: true`, and `agent-config:clean` is never emitted
- * when any discovered file failed to parse or read.
+ * Emits strictly under the registered `agentic:` namespace:
+ *   - agentic:agent-config:allow-all-permissions
+ *   - agentic:agent-config:hook-curl-pipe-shell
+ *   - agentic:agent-config:skip-permissions-flag
+ *   - agentic:agent-config:unpinned-mcp-server
+ *   - agentic:agent-config:not-checked
  */
 
-const BaseModule = require('./base-module');
-const { repoRelative } = require('../core/repo-path');
-const { pathInScope } = require('../core/scan-paths');
+const { repoRelative } = require('./repo-path');
+const { pathInScope } = require('./scan-paths');
 const {
   safeReadTextFile,
   recordFileNotChecked,
   resolveProjectRoot,
   ensureResult,
-} = require('../core/module-file-guard');
+} = require('./module-file-guard');
 const {
   RULE_IDS,
   discoverAgentConfigFiles,
   analyzeAgentConfigContent,
-} = require('../core/agent-config-analyzer');
+} = require('./agent-config-analyzer');
 
 const RULE_CHECK_IDS = Object.freeze({
-  [RULE_IDS.ALLOW_ALL_PERMISSIONS]: 'agent-config:allow-all-permissions',
-  [RULE_IDS.HOOK_CURL_PIPE_SHELL]: 'agent-config:hook-curl-pipe-shell',
-  [RULE_IDS.SKIP_PERMISSIONS_FLAG]: 'agent-config:skip-permissions-flag',
-  [RULE_IDS.UNPINNED_MCP_SERVER]: 'agent-config:unpinned-mcp-server',
+  [RULE_IDS.ALLOW_ALL_PERMISSIONS]: 'agentic:agent-config:allow-all-permissions',
+  [RULE_IDS.HOOK_CURL_PIPE_SHELL]: 'agentic:agent-config:hook-curl-pipe-shell',
+  [RULE_IDS.SKIP_PERMISSIONS_FLAG]: 'agentic:agent-config:skip-permissions-flag',
+  [RULE_IDS.UNPINNED_MCP_SERVER]: 'agentic:agent-config:unpinned-mcp-server',
 });
 
 const SUGGESTIONS = Object.freeze({
@@ -80,7 +75,7 @@ function resolveFindingLine(content, finding) {
 }
 
 function recordUnparsedFile(result, rel, reason) {
-  const name = `agent-config:not-checked:${rel}`;
+  const name = `agentic:agent-config:not-checked:${rel}`;
   if (Array.isArray(result.checks) && result.checks.some((c) => c.name === name)) return;
   result.addCheck(name, false, {
     severity: 'info',
@@ -110,7 +105,7 @@ function auditAgentConfigs(result, config, opts = {}) {
 
   if (files.length === 0) {
     if (emitNoFilesCheck) {
-      safeResult.addCheck('agent-config:no-files', true, {
+      safeResult.addCheck('agentic:agent-config:no-files', true, {
         severity: 'info',
         notApplicable: true,
         message: 'No agent configuration files found to audit',
@@ -128,7 +123,7 @@ function auditAgentConfigs(result, config, opts = {}) {
     const read = maxBytes ? safeReadTextFile(absPath, maxBytes) : safeReadTextFile(absPath);
     if (!read.ok) {
       unparsedCount += 1;
-      recordFileNotChecked(safeResult, 'agent-config', rel, read);
+      recordFileNotChecked(safeResult, 'agentic:agent-config', rel, read);
       continue;
     }
 
@@ -142,7 +137,7 @@ function auditAgentConfigs(result, config, opts = {}) {
 
     for (const finding of analysis.findings) {
       findingsCount += 1;
-      const checkId = RULE_CHECK_IDS[finding.ruleId] || 'agent-config:not-checked';
+      const checkId = RULE_CHECK_IDS[finding.ruleId] || 'agentic:agent-config:not-checked';
       const line = resolveFindingLine(read.content, finding);
       safeResult.addCheck(checkId, false, {
         severity: 'warning',
@@ -161,7 +156,7 @@ function auditAgentConfigs(result, config, opts = {}) {
 
   if (findingsCount === 0 && unparsedCount === 0 && checkedCount > 0) {
     if (emitCleanCheck) {
-      safeResult.addCheck('agent-config:clean', true, {
+      safeResult.addCheck('agentic:agent-config:clean', true, {
         severity: 'info',
         message: `Agent configuration audit passed (${checkedCount} file${checkedCount === 1 ? '' : 's'} checked, 0 issues)`,
       });
@@ -173,33 +168,8 @@ function auditAgentConfigs(result, config, opts = {}) {
   return { status, checkedCount, findingsCount, unparsedCount };
 }
 
-class AgentConfigModule extends BaseModule {
-  constructor() {
-    super(
-      'agentConfig',
-      'Agent Config Security — audits AI coding-agent permissions, shell hooks, permission-bypass flags, and unpinned MCP servers',
-    );
-  }
-
-  async run(result, config) {
-    const safeResult = ensureResult(result);
-    if (this._isUrlOnlyScan(config)) {
-      this._notChecked(safeResult, 'URL-only scan has no repository agent config files to audit');
-      return;
-    }
-    const changedFilesAbs = (
-      this._respectsIncremental !== false
-      && this._incrementalContext
-      && this._incrementalContext.changedFilesAbs instanceof Set
-    ) ? this._incrementalContext.changedFilesAbs : null;
-    auditAgentConfigs(safeResult, config, {
-      scanPathFilter: this._scanPathFilter || null,
-      changedFilesAbs,
-    });
-  }
-}
-
-AgentConfigModule.auditAgentConfigs = auditAgentConfigs;
-AgentConfigModule.RULE_CHECK_IDS = RULE_CHECK_IDS;
-
-module.exports = AgentConfigModule;
+module.exports = {
+  RULE_CHECK_IDS,
+  resolveFindingLine,
+  auditAgentConfigs,
+};

@@ -25,7 +25,7 @@
  */
 
 const BaseModule = require('./base-module');
-const { auditAgentConfigs } = require('./agent-config');
+const { auditAgentConfigs } = require('../core/agent-config-runner');
 const { failureDetails } = require('../core/diagnostic');
 const fs = require('fs');
 const path = require('path');
