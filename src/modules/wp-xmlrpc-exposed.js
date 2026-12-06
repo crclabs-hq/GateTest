@@ -32,7 +32,7 @@ const { guardedFetch } = require('../core/guarded-fetch');
 const { failureDetails } = require('../core/diagnostic');
 const { readBoundedText } = require('../core/bounded-body');
 const BaseModule = require('./base-module');
-const { blockedReason, addNotChecked } = require('./wp-probe-judge');
+const { blockedReason, addNotChecked, refusalReason } = require('./wp-probe-judge');
 
 const GET_FINGERPRINT = /XML-RPC server accepts POST requests only/i;
 const POST_FINGERPRINT = /<methodResponse>|<methodCall>|<param>/i;
@@ -82,11 +82,13 @@ class WpXmlrpcExposedModule extends BaseModule {
     let postFailed = false;
     let getSignal = false;
     let getStatus = 0;
+    let answered = false; // WordPress's own XML-RPC answer, at any status: proof of WordPress, not an exposure
     try {
       const res = await fetchFn(xmlrpcUrl, { method: 'GET', timeoutMs });
       const blocked = blockedReason(res, false);
       if (blocked) throw new Error(blocked);
       getStatus = res.status;
+      answered = answered || GET_FINGERPRINT.test(String(res.body || ''));
       if (res.status >= 200 && res.status < 300 && typeof res.body === 'string') {
         getSignal = GET_FINGERPRINT.test(res.body);
       }
@@ -113,6 +115,7 @@ class WpXmlrpcExposedModule extends BaseModule {
       const blocked = blockedReason(res, false);
       if (blocked) throw new Error(blocked);
       postStatus = res.status;
+      answered = answered || /<methodResponse>/i.test(String(res.body || ''));
       if (res.status >= 200 && res.status < 300 && typeof res.body === 'string') {
         postSignal = POST_FINGERPRINT.test(res.body);
         pingbackAvailable = PINGBACK_AVAILABLE_REGEX.test(res.body);
@@ -126,6 +129,7 @@ class WpXmlrpcExposedModule extends BaseModule {
     }
 
     const exposed = getSignal || postSignal;
+    if (answered) result.addCheck('wp-xmlrpc:answered', true, { severity: 'info', wordpressProof: true, message: '/xmlrpc.php answered as WordPress.' });
     if (!exposed) {
       // "DISABLED OR BLOCKED" IS A FINDING; A FAILED PROBE IS NOT.
       //
@@ -143,6 +147,11 @@ class WpXmlrpcExposedModule extends BaseModule {
             + `(${xmlrpcUrl} could not be reached). This is not a clean result; xmlrpc.php may `
             + 'still be exposed.',
         });
+        return;
+      }
+      const refused = await refusalReason(fetchFn, normalised, timeoutMs);
+      if (refused) {
+        addNotChecked(result, 'wp-xmlrpc:not-checked', `wpXmlrpcExposed: NOT CHECKED — ${refused}. This is not a clean result.`);
         return;
       }
       const partial = getFailed || postFailed
@@ -211,7 +220,7 @@ class WpXmlrpcExposedModule extends BaseModule {
       }, { ...this._egress(), follow: false });
       // A body that cannot be read in full throws (bounded-body.js): the probe is then reported not checked, never judged on a partial page.
       const body = await readBoundedText(res, { maxBytes: 32 * 1024, signal: ac.signal });
-      return { status: res.status, body };
+      return { status: res.status, body, mitigated: res.headers.get('cf-mitigated') || '' };
     } finally {
       clearTimeout(timer);
     }

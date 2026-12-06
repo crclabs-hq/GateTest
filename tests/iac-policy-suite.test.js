@@ -79,13 +79,23 @@ describe('Sovereign IaC Policy Suite — multi-domain controls & DSSE attestatio
     writeFiles(dir, { 'tf/sg.tf': multiTf, 'k8s/pod.yaml': VULN_K8S, 'sql/rls.sql': VULN_SQL });
 
     // Empty unproven ledger: ADVISORY, 0 blocking across all 3 domains
-    const adv = auditIacDirectory(dir, { ledger: { rules: [] } });
-    assert.equal(adv.verdict, 'ADVISORY');
-    assert.equal(adv.summary.blocked, 0);
-    assert.equal(adv.domains.terraform.verdict, 'ADVISORY');
-    assert.equal(adv.domains.kubernetes.verdict, 'ADVISORY');
-    assert.equal(adv.domains.sqlRls.verdict, 'ADVISORY');
-    const rules = new Set(adv.findings.map((f) => f.rule));
+    const unprovenAll = auditIacDirectory(dir, { ledger: { rules: [] } });
+    assert.equal(unprovenAll.verdict, 'ADVISORY');
+    assert.equal(unprovenAll.summary.blocked, 0);
+    assert.equal(unprovenAll.domains.terraform.verdict, 'ADVISORY');
+    assert.equal(unprovenAll.domains.kubernetes.verdict, 'ADVISORY');
+    assert.equal(unprovenAll.domains.sqlRls.verdict, 'ADVISORY');
+
+    // Default live ledger (website/app/data/rule-standing.json):
+    // terraform:azure-nsg-open-admin (P2.1d Wave 4) and terraform:gcp-storage-public-iam (P2.1l Wave 12)
+    // earned proven standing -> BLOCKED (2); unproven domains (kubernetes, sqlRls) remain ADVISORY.
+    const live = auditIacDirectory(dir);
+    assert.equal(live.verdict, 'BLOCKED');
+    assert.equal(live.summary.blocked, 2);
+    assert.equal(live.domains.terraform.verdict, 'BLOCKED');
+    assert.equal(live.domains.kubernetes.verdict, 'ADVISORY');
+    assert.equal(live.domains.sqlRls.verdict, 'ADVISORY');
+    const rules = new Set(live.findings.map((f) => f.rule));
     assert.ok(rules.has('tf-open-security-group'));
     assert.ok(rules.has('terraform:gcp-storage-public-iam'));
     assert.ok(rules.has('terraform:azure-nsg-open-admin'));
@@ -94,12 +104,6 @@ describe('Sovereign IaC Policy Suite — multi-domain controls & DSSE attestatio
     assert.ok(rules.has('iac-k8s-privileged-container'));
     assert.ok(rules.has('sql-rls-permissive-policy'));
     assert.ok(rules.has('sql-public-or-anon-grant-all'));
-
-    // Live committed rule-standing.json: proven terraform:gcp-storage-public-iam blocks Terraform
-    const live = auditIacDirectory(dir);
-    assert.equal(live.verdict, 'BLOCKED');
-    assert.equal(live.domains.terraform.verdict, 'BLOCKED');
-    assert.equal(live.domains.sqlRls.verdict, 'ADVISORY');
 
     // Proven in ledger: BLOCKED across all 3 domains
     const blocked = auditIacDirectory(dir, { ledger: PROVEN_IAC_LEDGER });

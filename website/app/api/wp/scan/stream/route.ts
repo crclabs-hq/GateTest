@@ -228,7 +228,7 @@ export async function POST(req: NextRequest) {
         // findings, notChecked (module, reason), verdict and the paywall state.
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const { buildWpScanResult } = require("@/app/wp/wp-scan-state") as {
-          buildWpScanResult: (args: { summary: unknown; fullReport: boolean; authenticatedScan: boolean }) => Record<string, unknown>;
+          buildWpScanResult: (args: { summary: unknown; fullReport: boolean; authenticatedScan: boolean; livePage: unknown }) => Record<string, unknown>;
         };
 
         send("complete", {
@@ -236,7 +236,7 @@ export async function POST(req: NextRequest) {
           targetUrl,
           scannedAt: new Date().toISOString(),
           duration: Date.now() - startTime,
-          ...buildWpScanResult({ summary, fullReport, authenticatedScan: Boolean(sanitizedAuth) }),
+          ...buildWpScanResult({ summary, fullReport, authenticatedScan: Boolean(sanitizedAuth), livePage }),
           // ONE decision with /api/web/scan: dispatch only when fully configured,
           // otherwise an explicit reason code — never a silent default (KI #111).
           runtime: await gateRuntimeScan({ scanId, targetUrl, suite: "wp", ...(sanitizedAuth ? { auth: sanitizedAuth } : {}) }),

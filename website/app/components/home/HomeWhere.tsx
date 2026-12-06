@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 /**
  * "Where it runs": the table of surfaces (GitHub App, terminal, editor, MCP,
  * other CI hosts, any live site) kept from the previous home page. The table
- * itself is preview/_components/Runs.tsx, built from lib/distribution.ts, so
+ * itself is components/v2/Runs.tsx, built from lib/distribution.ts, so
  * a surface that is gated off (the Action while its repository is private)
  * stays off here. Restyled by wrapping it in one glass plate; the rows keep
  * the site's table styles.

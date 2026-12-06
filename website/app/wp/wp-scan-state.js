@@ -28,6 +28,8 @@ const { clusterAndRankUrlFindings } = require('../lib/url-finding-clusterer');
 const { computeHealthScore, deriveModuleCoverage } = require('../lib/health-score');
 const { customerNotCheckedList } = require('../lib/not-checked-copy');
 const { redactForLog } = require('../lib/api-error');
+const { WP_ONLY_MODULES, NOT_WORDPRESS_REASON, isNotWordPress } = require('../../../src/core/wp-site');
+const { unreachableCoverage, contentNotChecked } = require('../../../src/core/page-content-assess');
 const { salesPaused, SALES_PAUSED_LINE } = require('../lib/sales-pause');
 
 const PREVIEW_LIMIT = 3;
@@ -35,9 +37,10 @@ const CHECKOUT_PATH = '/checkout?tier=wp_health';
 
 /**
  * @param {{results?: Array<object>, notCheckedModules?: Array<{module: string, error?: string}>}} summary
+ * @param {object|null} [livePage] the fetched home page  @param {object|null} [content] its coverage when it was not read
  * @returns {{totalModules: number, checkedModules: number, notChecked: Array<{module: string, reason: string}>}}
  */
-function deriveWpCoverage(summary) {
+function deriveWpCoverage(summary, livePage, content) {
   const results = Array.isArray(summary && summary.results) ? summary.results : [];
   const coverage = deriveModuleCoverage(results);
   const notChecked = coverage.notChecked.slice();
@@ -50,9 +53,11 @@ function deriveWpCoverage(summary) {
   for (const c of Array.isArray(summary && summary.notCheckedModules) ? summary.notCheckedModules : []) {
     if (c && c.module) add(c.module, 'the check failed to finish', c.error);
   }
-  for (const r of results) {
-    if (r && r.skipKind === 'not_checked') add(r.module || r.name || '(unknown)', r.error || 'not checked');
+  // "Nothing exposed" on a site that is not WordPress is not a WordPress result (src/core/wp-site.js).
+  if (isNotWordPress(livePage, results)) {
+    for (const r of results) if (r && WP_ONLY_MODULES.includes(r.module || r.name)) add(r.module || r.name, NOT_WORDPRESS_REASON);
   }
+  for (const n of contentNotChecked(content)) add(n.module, n.reason);
   // A module "really ran" when it recorded at least one check, was not marked
   // not-checked and was not filed skipped (nothing to look at there).
   let ran = 0;
@@ -63,7 +68,7 @@ function deriveWpCoverage(summary) {
     ran += 1;
   }
   // Mapped here, at the one place the list is built: /api/wp/scan and the stream's complete event both read it.
-  return { totalModules: results.length, checkedModules: ran, notChecked: customerNotCheckedList(notChecked) };
+  return { totalModules: coverage.totalModules, checkedModules: ran, notChecked: customerNotCheckedList(notChecked) };
 }
 
 function wpVerdict({ checkedModules, notChecked, findingCount }) {
@@ -97,9 +102,9 @@ function buildWpPaywall({ preview, remainingCount, paused }) {
  * Turn the engine's suite summary into the scan response body (everything the
  * route returns except what only the route knows).
  *
- * @param {{summary: object, fullReport: boolean, authenticatedScan?: boolean, paused?: boolean}} args
+ * @param {{summary: object, fullReport: boolean, authenticatedScan?: boolean, paused?: boolean, livePage?: object|null}} args  `livePage` null = the home page could not be fetched; absent = not judged
  */
-function buildWpScanResult({ summary, fullReport, authenticatedScan = false, paused = salesPaused() }) {
+function buildWpScanResult({ summary, fullReport, authenticatedScan = false, paused = salesPaused(), livePage }) {
   const allFindings = [];
   for (const r of (summary && summary.results) || []) {
     if (!Array.isArray(r.checks)) continue;
@@ -110,13 +115,16 @@ function buildWpScanResult({ summary, fullReport, authenticatedScan = false, pau
     }
   }
   const clusterResult = clusterAndRankUrlFindings(allFindings);
-  const score = computeHealthScore(clusterResult.clusters);
-  const coverage = deriveWpCoverage(summary);
+  const content = livePage === undefined ? null : unreachableCoverage(livePage);
+  const coverage = deriveWpCoverage(summary, livePage, content);
+  const findingCount = clusterResult.clusters.length;
   const verdict = wpVerdict({
-    checkedModules: coverage.checkedModules,
+    checkedModules: content && findingCount === 0 ? 0 : coverage.checkedModules,
     notChecked: coverage.notChecked,
-    findingCount: clusterResult.clusters.length,
+    findingCount,
   });
+  const score = computeHealthScore(clusterResult.clusters, { ...coverage, notChecked: coverage.notChecked.filter((n) => n.module !== 'page-content') }, content || undefined);
+  const graded = verdict !== 'not_checked';
   const preview = !fullReport;
   const visible = preview ? clusterResult.clusters.slice(0, PREVIEW_LIMIT) : clusterResult.clusters;
   const findings = visible.map((c) => ({
@@ -126,7 +134,7 @@ function buildWpScanResult({ summary, fullReport, authenticatedScan = false, pau
   }));
   const sentence = verdictSentence(verdict, coverage.notChecked.length);
   return {
-    healthScore: { score: score.score, grade: score.grade, summary: sentence || score.summary },
+    healthScore: { score: graded ? score.score : null, grade: graded ? score.grade : null, summary: sentence || score.summary, completeness: score.completeness },
     verdict,
     totalModules: coverage.totalModules,
     checkedModules: coverage.checkedModules,
