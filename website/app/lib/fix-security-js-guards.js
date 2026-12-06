@@ -3,12 +3,17 @@
 /**
  * Pure JS/TS lexical helpers for the paid-fix security-regression screen
  * (`website/app/lib/fix-security-regression.js`):
- *   - string-aware comment stripping and string masking (preserving offsets),
+ *   - delegates string/comment/regex/JSX masking to `src/core/source-strip.js`
+ *     (offset-preserving, single source of truth),
  *   - balanced-delimiter scanning for calls and multi-line conditions,
- *   - dead-condition auth-guard blanking over single- and multi-line `if` headers,
- *   - bounded fixed-point multi-hop alias resolution (cycle-safe, position-aware)
- *     for dynamic constructor references, environment objects, and network clients.
+ *   - dead-condition auth-guard blanking over single-, multi-line, and nested
+ *     braceless `if` statements,
+ *   - bounded fixed-point multi-hop alias resolution (max 8 hops, cycle-safe,
+ *     lexical-scope & reassignment/shadowing-aware) for dynamic constructor
+ *     references, environment objects, and network clients.
  */
+
+const { stripStringsAndComments } = require('../../../src/core/source-strip');
 
 const MAX_ALIAS_HOPS = 8;
 const SCAN_LIMIT = 8000;
@@ -30,114 +35,33 @@ const GLOBAL_FN_SEED_RE = /^(?:(?:globalThis|window|global|self)\.)?Function$|^(
 const OBJ_FN_ACCESS_RE = new RegExp(`^(${ID_RE})(?:\\.Function|\\[\\s*['"]Function['"]\\s*\\])$`);
 const BOOLEAN_WRAP_RE = /^Boolean\s*\(([\s\S]*)\)$/;
 const TS_AS_RE = /\s+as\s+[A-Za-z_$][\w$.<>|[\]\s]*$/;
+const NESTED_CTRL_RE = /^(?:if|for(?:\s+await)?|while)\s*\(/;
 
 const escapeId = (name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const blankKeepLines = (slice) => slice.replace(/[^\n]/g, ' ');
-const isQuote = (ch) => ch === '\'' || ch === '"' || ch === '`';
+const blankKeepLines = (slice) => slice.replace(/[^\n\r]/g, ' ');
 
-function skipTemplateBlock(text, start, end) {
-  let depth = 1;
-  let i = start;
-  for (; i < end && depth > 0; i += 1) {
-    if (isQuote(text[i])) i = skipString(text, i, end);
-    else if (text[i] === '{') depth += 1;
-    else if (text[i] === '}') depth -= 1;
-  }
-  return i;
-}
-
-/** Advance past a quoted string starting at `start`; returns closing quote index or `end`. */
-function skipString(text, start, end) {
-  const q = text[start];
-  for (let i = start + 1; i < end; i += 1) {
-    if (text[i] === '\\') { i += 1; continue; }
-    if (q === '`' && text[i] === '$' && text[i + 1] === '{') { i = skipTemplateBlock(text, i + 2, end) - 1; continue; }
-    if (text[i] === q) return i;
-  }
-  return end;
-}
-
-/** Strip JS/TS block and line comments outside quoted strings, preserving newlines and offsets. */
-function stripJsComments(text) {
-  const n = text.length;
-  const out = [];
-  let seg = 0;
-  for (let i = 0; i < n; i += 1) {
-    if (isQuote(text[i])) { i = skipString(text, i, n); continue; }
-    if (text[i] !== '/' || text[i - 1] === '\\' || (text[i + 1] !== '*' && text[i + 1] !== '/')) continue;
-    out.push(text.slice(seg, i));
-    let j = i + 2;
-    if (text[i + 1] === '*') {
-      while (j < n && !(text[j] === '*' && text[j + 1] === '/')) j += 1;
-      j = j < n ? j + 2 : n;
-    } else {
-      while (j < n && text[j] !== '\n') j += 1;
-    }
-    out.push(blankKeepLines(text.slice(i, j)));
-    seg = j;
-    i = j - 1;
-  }
-  return seg === 0 ? text : `${out.join('')}${text.slice(seg)}`;
-}
-
-/** Replace quoted string contents with spaces (preserving template `${...}` expressions and offsets). */
-function maskQuotedStrings(text) {
-  const n = text.length;
-  const out = [];
-  let seg = 0;
-  for (let i = 0; i < n; i += 1) {
-    const ch = text[i];
-    if (ch === '\'' || ch === '"') {
-      const close = skipString(text, i, n);
-      out.push(text.slice(seg, i + 1), close > i + 1 ? blankKeepLines(text.slice(i + 1, close)) : '');
-      seg = close;
-      i = close;
-    } else if (ch === '`') {
-      out.push(text.slice(seg, i + 1));
-      let lit = ++i;
-      while (i < n && text[i] !== '`') {
-        if (text[i] === '\\') { i += 2; continue; }
-        if (text[i] === '$' && text[i + 1] === '{') {
-          if (i > lit) out.push(blankKeepLines(text.slice(lit, i)));
-          const exprEnd = skipTemplateBlock(text, i + 2, n);
-          out.push(maskQuotedStrings(text.slice(i, exprEnd)));
-          i = exprEnd;
-          lit = exprEnd;
-          continue;
-        }
-        i += 1;
-      }
-      if (i > lit) out.push(blankKeepLines(text.slice(lit, i)));
-      seg = i;
-    }
-  }
-  return seg === 0 ? text : `${out.join('')}${text.slice(seg)}`;
-}
-
-/** Find matching closing delimiter for `openCh` at `openIdx`, skipping strings. Returns -1 if unmatched. */
-function findMatchingDelim(text, openIdx, openCh, closeCh, limit = SCAN_LIMIT) {
+/** Find matching closing delimiter on `masked` (already stripped of comments/strings/regexes). */
+function findMatchingDelim(masked, openIdx, openCh, closeCh, limit = SCAN_LIMIT) {
   let depth = 0;
-  const end = Math.min(text.length, openIdx + limit);
+  const end = Math.min(masked.length, openIdx + limit);
   for (let i = openIdx; i < end; i += 1) {
-    if (isQuote(text[i])) { i = skipString(text, i, end); continue; }
-    if (text[i] === openCh) depth += 1;
-    else if (text[i] === closeCh && --depth === 0) return i;
+    if (masked[i] === openCh) depth += 1;
+    else if (masked[i] === closeCh && --depth === 0) return i;
   }
   return -1;
 }
 
-/** Text between `(` at `open` and its matching `)` (string-aware, bounded). */
-function callArgs(text, open) {
-  const close = findMatchingDelim(text, open, '(', ')', 4000);
-  return close >= 0 ? text.slice(open + 1, close) : text.slice(open + 1, Math.min(text.length, open + 4000));
+/** Text between `(` at `open` and its matching `)` (scanned on `masked`, sliced from `raw`). */
+function callArgs(raw, open, masked = stripStringsAndComments(raw)) {
+  const close = findMatchingDelim(masked, open, '(', ')', 4000);
+  return close >= 0 ? raw.slice(open + 1, close) : raw.slice(open + 1, Math.min(raw.length, open + 4000));
 }
 
-/** Scan top-level characters from `start` until `stopAt(i, ch)` returns a stop index (or delimiter underflow). */
-function scanTopLevel(text, start, limit, stopAt) {
+/** Scan top-level characters on `masked` from `start` until `stopAt(i, ch)` returns a stop index. */
+function scanTopLevel(masked, start, limit, stopAt) {
   let p = 0; let b = 0; let c = 0;
   for (let i = start; i < limit; i += 1) {
-    const ch = text[i];
-    if (isQuote(ch)) { i = skipString(text, i, limit); continue; }
+    const ch = masked[i];
     if (ch === '(') p += 1; else if (ch === ')') { if (p === 0) return i; p -= 1; }
     else if (ch === '[') b += 1; else if (ch === ']') { if (b === 0) return i; b -= 1; }
     else if (ch === '{') c += 1; else if (ch === '}') { if (c === 0) return i; c -= 1; }
@@ -149,11 +73,11 @@ function scanTopLevel(text, start, limit, stopAt) {
   return limit;
 }
 
-// ---- dead-condition auth guard blanking (single-line and multi-line) ----------------
+// ---- dead-condition auth guard blanking (single-, multi-line, and nested) -----------
 
-function assignCounts(text) {
+function assignCounts(masked) {
   const counts = new Map();
-  for (const m of text.matchAll(ASSIGN_RE)) {
+  for (const m of masked.matchAll(ASSIGN_RE)) {
     const name = m[1] || m[2] || m[3];
     counts.set(name, (counts.get(name) || 0) + 1);
   }
@@ -161,12 +85,12 @@ function assignCounts(text) {
 }
 
 /** Names bound once to a falsy literal (or bounded constant-alias chain) and never reassigned. */
-function deadNames(text) {
+function deadNames(masked) {
   const dead = new Set();
   const edges = [];
   let counts = null;
-  const once = (kw, name) => kw === 'const' || !(((counts = counts || assignCounts(text)).get(name) || 0) > 1);
-  for (const m of text.matchAll(DECL_RE)) {
+  const once = (kw, name) => kw === 'const' || !(((counts = counts || assignCounts(masked)).get(name) || 0) > 1);
+  for (const m of masked.matchAll(DECL_RE)) {
     for (const part of m[2].split(DECLARATOR_SPLIT_RE)) {
       const one = part.match(ONE_DEAD_RE);
       if (one && once(m[1], one[1])) { dead.add(one[1]); continue; }
@@ -184,21 +108,23 @@ function deadNames(text) {
   return dead;
 }
 
-function unwrapParens(raw) {
+function unwrapParens(raw, masked = stripStringsAndComments(raw)) {
   let s = raw.trim();
-  while (s.startsWith('(') && s.endsWith(')') && findMatchingDelim(s, 0, '(', ')', s.length) === s.length - 1) {
+  let m = masked.trim();
+  while (m.startsWith('(') && m.endsWith(')') && findMatchingDelim(m, 0, '(', ')', m.length) === m.length - 1) {
     s = s.slice(1, -1).trim();
+    m = m.slice(1, -1).trim();
   }
   return s;
 }
 
-function splitTopLevel(expr, sep) {
+function splitTopLevel(expr, sep, masked = stripStringsAndComments(expr)) {
   const parts = [];
   let seg = 0;
   let skipUntil = -1;
-  scanTopLevel(expr, 0, expr.length, (i) => {
+  scanTopLevel(masked, 0, masked.length, (i) => {
     if (i < skipUntil) return null;
-    if (expr.startsWith(sep, i) && (sep.length === 1 || expr[i + sep.length] !== '=')) {
+    if (masked.startsWith(sep, i) && (sep.length === 1 || masked[i + sep.length] !== '=')) {
       parts.push(expr.slice(seg, i));
       seg = i + sep.length;
       skipUntil = seg;
@@ -208,14 +134,14 @@ function splitTopLevel(expr, sep) {
   return seg === 0 ? null : [...parts, expr.slice(seg)];
 }
 
-/** True iff a JS/TS condition expression is statically dead (always falsy). */
+/** True iff a JS/TS condition expression (already masked) is statically dead (always falsy). */
 function isDeadCondition(raw, deadSet, depth = 0) {
   if (depth > MAX_ALIAS_HOPS) return false;
-  const expr = unwrapParens(raw);
+  const expr = unwrapParens(raw, raw);
   if (!expr) return false;
-  const orParts = splitTopLevel(expr, '||');
+  const orParts = splitTopLevel(expr, '||', expr);
   if (orParts) return orParts.every((part) => isDeadCondition(part, deadSet, depth + 1));
-  const andParts = splitTopLevel(expr, '&&');
+  const andParts = splitTopLevel(expr, '&&', expr);
   if (andParts) return andParts.some((part) => isDeadCondition(part, deadSet, depth + 1));
   const compact = expr.replace(/\s+/g, ' ');
   if (DEAD_ATOM_RE.test(compact) || deadSet.has(compact)) return true;
@@ -223,116 +149,151 @@ function isDeadCondition(raw, deadSet, depth = 0) {
   return boolWrap ? isDeadCondition(boolWrap[1], deadSet, depth + 1) : false;
 }
 
-function deadIfEnd(text, closeParen) {
+/** End index of a dead `if (...)` consequent: braced block, nested braceless control, or single statement. */
+function deadIfEnd(masked, closeParen, depth = 0) {
+  if (depth > MAX_ALIAS_HOPS) return closeParen + 1;
   let i = closeParen + 1;
-  while (i < text.length && /\s/.test(text[i])) i += 1;
-  if (i >= text.length) return closeParen + 1;
-  if (text[i] === '{') {
-    const closeBrace = findMatchingDelim(text, i, '{', '}', SCAN_LIMIT);
+  while (i < masked.length && /\s/.test(masked[i])) i += 1;
+  if (i >= masked.length) return closeParen + 1;
+  if (masked[i] === '{') {
+    const closeBrace = findMatchingDelim(masked, i, '{', '}', SCAN_LIMIT);
     return closeBrace >= 0 ? closeBrace + 1 : i + 1;
   }
-  const limit = Math.min(text.length, i + SCAN_LIMIT);
-  return scanTopLevel(text, i, limit, (pos, ch) => {
+  const nested = masked.slice(i, i + 32).match(NESTED_CTRL_RE);
+  if (nested) {
+    const innerClose = findMatchingDelim(masked, i + nested[0].length - 1, '(', ')', SCAN_LIMIT);
+    if (innerClose >= 0) {
+      let end = deadIfEnd(masked, innerClose, depth + 1);
+      if (depth > 0) {
+        const elseMatch = masked.slice(end, end + 32).match(/^\s*else\b/);
+        if (elseMatch) end = deadIfEnd(masked, end + elseMatch[0].length - 1, depth + 1);
+      }
+      return end;
+    }
+  }
+  const limit = Math.min(masked.length, i + SCAN_LIMIT);
+  return scanTopLevel(masked, i, limit, (pos, ch) => {
     if (ch === ';') return pos + 1;
     if (ch === '\n') {
       let next = pos + 1;
-      while (next < limit && (text[next] === ' ' || text[next] === '\t')) next += 1;
-      if (text[next] !== '.') return pos;
+      while (next < limit && (masked[next] === ' ' || masked[next] === '\t')) next += 1;
+      if (masked[next] !== '.') return pos;
     }
     return null;
   });
 }
 
-/** Blank every dead `if (...) <consequent>` statement (single- or multi-line), preserving newlines. */
-function liveText(text) {
-  const deadSet = deadNames(text);
-  const masked = maskQuotedStrings(text);
+/** Blank every dead `if (...) <consequent>` on already-masked JS/TS code, preserving newlines. */
+function liveText(masked) {
+  const deadSet = deadNames(masked);
   const ifRe = /(?<![\w$.])if\s*\(/g;
   const out = [];
   let seg = 0;
   for (let m = ifRe.exec(masked); m; m = ifRe.exec(masked)) {
-    const close = findMatchingDelim(text, m.index + m[0].length - 1, '(', ')', SCAN_LIMIT);
-    if (close < 0 || !isDeadCondition(text.slice(m.index + m[0].length, close), deadSet)) continue;
-    const end = deadIfEnd(text, close);
-    out.push(text.slice(seg, m.index), blankKeepLines(text.slice(m.index, end)));
+    const close = findMatchingDelim(masked, m.index + m[0].length - 1, '(', ')', SCAN_LIMIT);
+    if (close < 0 || !isDeadCondition(masked.slice(m.index + m[0].length, close), deadSet)) continue;
+    const end = deadIfEnd(masked, close, 0);
+    out.push(masked.slice(seg, m.index), blankKeepLines(masked.slice(m.index, end)));
     seg = end;
     ifRe.lastIndex = end;
   }
-  return seg === 0 ? text : `${out.join('')}${text.slice(seg)}`;
+  return seg === 0 ? masked : `${out.join('')}${masked.slice(seg)}`;
 }
 
 // ---- bounded fixed-point multi-hop alias resolution ---------------------------------
 
-function readRhsExpr(text, start, stopAtComma) {
-  const end = scanTopLevel(text, start, Math.min(text.length, start + 2000), (pos, ch) => {
+function readRhsExpr(raw, masked, start, stopAtComma) {
+  const end = scanTopLevel(masked, start, Math.min(masked.length, start + 2000), (pos, ch) => {
     if (ch === ';' || (stopAtComma && ch === ',')) return pos;
     if (ch === '\n') {
-      const soFar = text.slice(start, pos).trim();
+      const soFar = masked.slice(start, pos).trim();
       if (soFar && !/(?:&&|\|\||\?\?|[+\-*/%&|^=?:.,])$/.test(soFar)) return pos;
     }
     return null;
   });
-  return { rhs: text.slice(start, end).trim(), end };
+  return { rhs: raw.slice(start, end).trim(), maskedRhs: masked.slice(start, end).trim(), end };
 }
 
-function extractObjectProps(objName, rhs, index, out) {
-  if (!rhs.startsWith('{') || !rhs.endsWith('}')) return;
-  const inner = rhs.slice(1, -1);
-  for (const part of (splitTopLevel(inner, ',') || [inner]).map((s) => s.trim()).filter((s) => s && !s.startsWith('...'))) {
-    const colon = part.indexOf(':');
-    if (colon < 0) { if (BARE_ID_RE.test(part)) out.push({ name: `${objName}.${part}`, rhs: part, index }); continue; }
-    const key = part.slice(0, colon).trim().replace(/^['"]|['"]$/g, '');
-    const val = part.slice(colon + 1).trim();
-    if (BARE_ID_RE.test(key) && val) out.push({ name: `${objName}.${key}`, rhs: val, index });
+function extractObjectProps(objName, rhs, maskedRhs, index, out) {
+  if (!maskedRhs.startsWith('{') || !maskedRhs.endsWith('}')) return;
+  const innerRaw = rhs.slice(1, -1);
+  const innerMask = maskedRhs.slice(1, -1);
+  const partsRaw = splitTopLevel(innerRaw, ',', innerMask) || [innerRaw];
+  const partsMask = splitTopLevel(innerMask, ',', innerMask) || [innerMask];
+  for (let i = 0; i < partsRaw.length; i += 1) {
+    const part = partsRaw[i].trim();
+    const mPart = (partsMask[i] || '').trim();
+    if (!part || part.startsWith('...')) continue;
+    const colon = mPart.indexOf(':');
+    if (colon < 0) { if (BARE_ID_RE.test(part)) out.push({ name: `${objName}.${part}`, rhs: part, maskedRhs: mPart, index }); continue; }
+    const key = part.slice(0, part.indexOf(':')).trim().replace(/^['"]|['"]$/g, '');
+    const val = part.slice(part.indexOf(':') + 1).trim();
+    const mVal = mPart.slice(colon + 1).trim();
+    if (BARE_ID_RE.test(key) && val) out.push({ name: `${objName}.${key}`, rhs: val, maskedRhs: mVal, index });
   }
 }
 
-/** Extract declarations, destructurings, object-literal props, and reassignments in source order. */
-function extractBindings(code) {
+/** Attach enclosing `{ ... }` lexical scope `{ start, end, depth }` to every sorted binding in O(N). */
+function attachScopes(masked, bindings) {
+  const stack = [{ start: 0, end: masked.length, depth: 0 }];
+  let bi = 0;
+  for (let i = 0; i < masked.length; i += 1) {
+    while (bi < bindings.length && bindings[bi].index <= i) { bindings[bi].scope = stack[stack.length - 1]; bi += 1; }
+    if (masked[i] === '{') stack.push({ start: i, end: masked.length, depth: stack.length });
+    else if (masked[i] === '}' && stack.length > 1) stack.pop().end = i;
+  }
+  while (bi < bindings.length) { bindings[bi].scope = stack[0]; bi += 1; }
+}
+
+/** Extract declarations, destructurings, object-literal props, function params, and reassignments. */
+function extractBindings(raw, masked = stripStringsAndComments(raw)) {
   const bindings = [];
   const declPositions = new Set();
-  const masked = maskQuotedStrings(code);
   const destructRe = /\b(?:const|let|var)\s*\{([^}]*)\}\s*(?::\s*[^=;\n]+)?=\s*/g;
   for (let m = destructRe.exec(masked); m; m = destructRe.exec(masked)) {
-    const { rhs } = readRhsExpr(code, m.index + m[0].length, false);
+    const { rhs, maskedRhs } = readRhsExpr(raw, masked, m.index + m[0].length, false);
     if (!rhs) continue;
-    const inside = code.slice(m.index + m[0].indexOf('{') + 1, m.index + m[0].indexOf('}'));
-    for (const part of inside.split(',').map((s) => s.trim()).filter(Boolean)) {
+    for (const part of m[1].split(',').map((s) => s.trim()).filter(Boolean)) {
       if (part.startsWith('...')) {
         const rest = part.slice(3).trim();
-        if (BARE_ID_RE.test(rest)) bindings.push({ name: rest, rhs, index: m.index });
+        if (BARE_ID_RE.test(rest)) bindings.push({ name: rest, rhs, maskedRhs, index: m.index });
         continue;
       }
       const [orig, alias] = part.split('=')[0].trim().split(':').map((s) => s && s.trim());
       const local = alias || orig;
-      if (BARE_ID_RE.test(orig) && BARE_ID_RE.test(local)) bindings.push({ name: local, rhs: `${rhs}.${orig}`, index: m.index });
+      if (BARE_ID_RE.test(orig) && BARE_ID_RE.test(local)) {
+        bindings.push({ name: local, rhs: `${rhs}.${orig}`, maskedRhs: `${maskedRhs}.${orig}`, index: m.index });
+      }
     }
   }
   const declStartRe = /\b(?:const|let|var)\s+(?=[A-Za-z_$])/g;
   for (let m = declStartRe.exec(masked); m; m = declStartRe.exec(masked)) {
-    for (let pos = m.index + m[0].length; pos < code.length;) {
-      while (pos < code.length && /\s/.test(code[pos])) pos += 1;
-      const idMatch = code.slice(pos, pos + 128).match(new RegExp(`^(${ID_RE})`));
+    for (let pos = m.index + m[0].length; pos < masked.length;) {
+      while (pos < masked.length && /\s/.test(masked[pos])) pos += 1;
+      const idMatch = masked.slice(pos, pos + 128).match(new RegExp(`^(${ID_RE})`));
       if (!idMatch) break;
       const name = idMatch[1];
       const nameIdx = pos;
       pos += name.length;
-      while (pos < code.length && (code[pos] === ' ' || code[pos] === '\t')) pos += 1;
-      if (code[pos] === ':') {
+      while (pos < masked.length && (masked[pos] === ' ' || masked[pos] === '\t')) pos += 1;
+      if (masked[pos] === ':') {
         let angle = 0;
-        pos = scanTopLevel(code, pos + 1, code.length, (i, ch) => {
+        pos = scanTopLevel(masked, pos + 1, masked.length, (i, ch) => {
           if (ch === '<') { angle += 1; return null; }
           if (ch === '>' && angle > 0) { angle -= 1; return null; }
           return angle === 0 && /[=,;\n]/.test(ch) ? i : null;
         });
       }
-      if (code[pos] === '=' && code[pos + 1] !== '=' && code[pos + 1] !== '>') {
+      if (masked[pos] === '=' && masked[pos + 1] !== '=' && masked[pos + 1] !== '>') {
         declPositions.add(nameIdx);
-        const { rhs, end } = readRhsExpr(code, pos + 1, true);
-        if (rhs) { bindings.push({ name, rhs, index: nameIdx }); extractObjectProps(name, rhs, nameIdx, bindings); }
+        const { rhs, maskedRhs, end } = readRhsExpr(raw, masked, pos + 1, true);
+        if (rhs) {
+          bindings.push({ name, rhs, maskedRhs, index: nameIdx });
+          extractObjectProps(name, rhs, maskedRhs, nameIdx, bindings);
+        }
         pos = end;
       }
-      if (code[pos] === ',') { pos += 1; continue; }
+      if (masked[pos] === ',') { pos += 1; continue; }
       break;
     }
   }
@@ -341,13 +302,23 @@ function extractBindings(code) {
     const name = m[1];
     const nameIdx = m.index + m[0].indexOf(name);
     if (declPositions.has(nameIdx)) continue;
-    const { rhs } = readRhsExpr(code, m.index + m[0].length, false);
-    if (rhs) bindings.push({ name, rhs, index: nameIdx });
+    const { rhs, maskedRhs } = readRhsExpr(raw, masked, m.index + m[0].length, false);
+    if (rhs) bindings.push({ name, rhs, maskedRhs, index: nameIdx });
   }
-  return bindings.sort((a, b) => a.index - b.index);
+  const paramRe = new RegExp(`(?:\\bfunction(?:\\s+${ID_RE})?\\s*\\(([^)]*)\\)\\s*\\{|\\(([^)]*)\\)\\s*=>\\s*\\{)`, 'g');
+  for (let m = paramRe.exec(masked); m; m = paramRe.exec(masked)) {
+    const bodyIdx = m.index + m[0].length;
+    for (const part of (m[1] || m[2] || '').split(',')) {
+      const pName = part.replace(/^\s*\.\.\./, '').split(/[=:]/)[0].trim();
+      if (BARE_ID_RE.test(pName)) bindings.push({ name: pName, rhs: '', maskedRhs: '', index: bodyIdx });
+    }
+  }
+  bindings.sort((a, b) => a.index - b.index);
+  attachScopes(masked, bindings);
+  return bindings;
 }
 
-/** Bounded fixed-point alias timeline (max 8 hops, cycle-safe, reassignment/shadowing-aware). */
+/** Bounded fixed-point alias timeline (max 8 hops, cycle-safe, lexical-scope & reassignment-aware). */
 function resolveAliasTimeline(bindings, classifyRhs, maxHops = MAX_ALIAS_HOPS) {
   const states = new Array(bindings.length).fill(false);
   const byName = new Map();
@@ -358,12 +329,17 @@ function resolveAliasTimeline(bindings, classifyRhs, maxHops = MAX_ALIAS_HOPS) {
   const isTaintedAt = (name, pos, allowForward = true) => {
     const list = byName.get(name);
     if (!list) return false;
-    let lo = 0; let hi = list.length - 1; let found = -1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if (bindings[list[mid]].index < pos) { found = list[mid]; lo = mid + 1; } else hi = mid - 1;
+    let bestPrior = -1;
+    let firstTop = -1;
+    for (let i = 0; i < list.length; i += 1) {
+      const idx = list[i];
+      const b = bindings[idx];
+      if (!b.scope || pos < b.scope.start || pos > b.scope.end) continue;
+      if (b.index < pos) bestPrior = idx;
+      else if (firstTop < 0 && b.scope.depth === 0) firstTop = idx;
     }
-    return found >= 0 ? states[found] : (allowForward ? states[list[0]] : false);
+    if (bestPrior >= 0) return states[bestPrior];
+    return allowForward && firstTop >= 0 ? states[firstTop] : false;
   };
   for (let hop = 0; hop < maxHops; hop += 1) {
     let changed = false;
@@ -387,10 +363,10 @@ function normalizeAliasRhs(raw) {
 }
 
 /** Resolve multi-hop aliases to the dynamic constructor and global-object aliases. */
-function resolveFunctionCtorAliases(code) {
+function resolveFunctionCtorAliases(raw, masked = stripStringsAndComments(raw)) {
   const empty = { names: [], isTaintedAt: () => false };
-  if (!/\bFunction\b/.test(code)) return { fn: empty, globals: empty };
-  const bindings = extractBindings(code);
+  if (!/\bFunction\b/.test(raw)) return { fn: empty, globals: empty };
+  const bindings = extractBindings(raw, masked);
   const globals = resolveAliasTimeline(bindings, (b, isGlobal) => {
     const rhs = normalizeAliasRhs(b.rhs);
     return GLOBAL_OBJ_RE.test(rhs) || (BARE_ID_RE.test(rhs) && isGlobal(rhs));
@@ -405,7 +381,7 @@ function resolveFunctionCtorAliases(code) {
   return { fn, globals };
 }
 
-/** True iff `cleanExpr` (string-masked) references `name` as a value, not an object key or property. */
+/** True iff `cleanExpr` (string/comment/regex-masked) references `name` as a value, not an object key. */
 function exprReferencesName(cleanExpr, name) {
   const re = new RegExp(`(?<![\\w$.])${escapeId(name)}(?![\\w$])`, 'g');
   for (let m = re.exec(cleanExpr); m; m = re.exec(cleanExpr)) {
@@ -416,12 +392,12 @@ function exprReferencesName(cleanExpr, name) {
 }
 
 /** Resolve multi-hop aliases carrying environment data (`process.env` / `Deno.env`). */
-function resolveEnvAliases(code) {
-  if (!ENV_RE.test(code)) return { names: [], isTaintedAt: () => false };
-  const bindings = extractBindings(code);
+function resolveEnvAliases(raw, masked = stripStringsAndComments(raw)) {
+  if (!ENV_RE.test(masked)) return { names: [], isTaintedAt: () => false };
+  const bindings = extractBindings(raw, masked);
   const refRe = new RegExp(`(?<![\\w$.])(?:${ID_RE}(?:\\.${ID_RE})?)`, 'g');
   return resolveAliasTimeline(bindings, (b, isEnv) => {
-    const clean = maskQuotedStrings(b.rhs).replace(NON_SECRET_ENV_RE, '');
+    const clean = b.maskedRhs.replace(NON_SECRET_ENV_RE, '');
     if (ENV_RE.test(clean)) return true;
     for (const ref of clean.match(refRe) || []) {
       if (isEnv(ref) && exprReferencesName(clean, ref)) return true;
@@ -433,8 +409,9 @@ function resolveEnvAliases(code) {
 }
 
 /** Resolve multi-hop aliases to seed network functions or client objects. */
-function expandNetworkAliases(code, seedFns, seedObjs, extraBindings = []) {
-  const bindings = [...extractBindings(code), ...extraBindings].sort((a, b) => a.index - b.index);
+function expandNetworkAliases(raw, masked, seedFns, seedObjs, extraBindings = []) {
+  const bindings = [...extractBindings(raw, masked), ...extraBindings].sort((a, b) => a.index - b.index);
+  attachScopes(masked, bindings);
   const match = (seeds) => resolveAliasTimeline(bindings, (b, isSeen) => {
     const rhs = normalizeAliasRhs(b.rhs);
     return seeds.has(rhs) || ((BARE_ID_RE.test(rhs) || PROP_REF_RE.test(rhs)) && isSeen(rhs));
@@ -443,7 +420,7 @@ function expandNetworkAliases(code, seedFns, seedObjs, extraBindings = []) {
 }
 
 module.exports = {
-  MAX_ALIAS_HOPS, NON_SECRET_ENV_RE, ENV_RE, escapeId, stripJsComments, maskQuotedStrings, callArgs,
+  MAX_ALIAS_HOPS, NON_SECRET_ENV_RE, ENV_RE, escapeId, stripStringsAndComments, callArgs,
   deadNames, isDeadCondition, liveText, extractBindings,
   resolveFunctionCtorAliases, resolveEnvAliases, expandNetworkAliases, exprReferencesName,
 };

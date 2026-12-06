@@ -48,8 +48,7 @@ const {
   NON_SECRET_ENV_RE,
   ENV_RE,
   escapeId,
-  stripJsComments,
-  maskQuotedStrings,
+  stripStringsAndComments,
   callArgs,
   liveText,
   resolveFunctionCtorAliases,
@@ -196,8 +195,8 @@ function newDenyHelperUsed(a, b) {
 }
 
 function removedGuard(before, after) {
-  const a = liveText(stripJsComments(before));
-  const b = liveText(stripJsComments(after));
+  const a = liveText(stripStringsAndComments(before));
+  const b = liveText(stripStringsAndComments(after));
   if ([...guardNames(a)].some((n) => !guardNames(b).has(n))) return true;
   if (unreachableGuards(b) > unreachableGuards(a)) return true;
   const appWide = APP_WIDE_RE.test(b);
@@ -217,24 +216,25 @@ const SEND_BASE_OBJS = new Set(['axios', 'globalThis.axios', 'window.axios', 'se
 const ID = '[A-Za-z_$][\\w$]*';
 
 /** Local names reaching the network across imports, requires, and bounded multi-hop aliases. */
-function networkAliases(code) {
+function networkAliases(raw, masked) {
   const extra = [];
+  const live = (idx) => /\S/.test(masked.slice(idx, idx + 6));
   const bind = (list, sep, index) => {
     for (const part of list.split(',')) {
       const [orig, alias] = part.trim().split(sep).map((x) => x && x.trim());
       const name = alias || orig;
-      if (SEND_FNS.has(orig) && /^[\w$]+$/.test(name)) extra.push({ name, rhs: 'fetch', index });
+      if (SEND_FNS.has(orig) && /^[\w$]+$/.test(name)) extra.push({ name, rhs: 'fetch', maskedRhs: 'fetch', index });
     }
   };
-  for (const m of code.matchAll(new RegExp(`import\\s*\\{([^}]*)\\}\\s*from\\s*${NET_MOD}`, 'g'))) bind(m[1], /\s+as\s+/, m.index);
-  for (const m of code.matchAll(new RegExp(`(?:const|let|var)\\s*\\{([^}]*)\\}\\s*=\\s*require\\(\\s*${NET_MOD}\\s*\\)`, 'g'))) bind(m[1], /\s*:\s*/, m.index);
+  for (const m of raw.matchAll(new RegExp(`import\\s*\\{([^}]*)\\}\\s*from\\s*${NET_MOD}`, 'g'))) if (live(m.index)) bind(m[1], /\s+as\s+/, m.index);
+  for (const m of raw.matchAll(new RegExp(`(?:const|let|var)\\s*\\{([^}]*)\\}\\s*=\\s*require\\(\\s*${NET_MOD}\\s*\\)`, 'g'))) if (live(m.index)) bind(m[1], /\s*:\s*/, m.index);
   const dflt = new RegExp(`import\\s+(${ID})\\s+from\\s*${NET_MOD}|(?:const|let|var)\\s+(${ID})\\s*=\\s*require\\(\\s*${NET_MOD}\\s*\\)`, 'g');
-  for (const m of code.matchAll(dflt)) extra.push({ name: m[1] || m[2], rhs: 'axios', index: m.index });
-  return expandNetworkAliases(code, SEND_BASE_FNS, SEND_BASE_OBJS, extra);
+  for (const m of raw.matchAll(dflt)) if (live(m.index)) extra.push({ name: m[1] || m[2], rhs: 'axios', maskedRhs: 'axios', index: m.index });
+  return expandNetworkAliases(raw, masked, SEND_BASE_FNS, SEND_BASE_OBJS, extra);
 }
 
-function sendCallMatcher(code) {
-  const { fns, objs } = networkAliases(code);
+function sendCallMatcher(raw, masked) {
+  const { fns, objs } = networkAliases(raw, masked);
   const fnNames = fns.names.filter((n) => n !== 'fetch');
   const objNames = objs.names.filter((n) => n !== 'axios' && n !== 'got');
   const parts = [SEND_BASE];
@@ -250,11 +250,11 @@ function sendCallMatcher(code) {
 const TIMER_RE = /\b(?:setTimeout|setInterval|setImmediate)\s*\(/g;
 
 /** Timer calls whose callback is a string, a template, a concatenation or request data. */
-function stringTimers(text) {
+function stringTimers(text, masked = stripStringsAndComments(text)) {
   let n = 0;
   TIMER_RE.lastIndex = 0;
-  for (let m = TIMER_RE.exec(text); m; m = TIMER_RE.exec(text)) {
-    const first = callArgs(text, m.index + m[0].length - 1).trim();
+  for (let m = TIMER_RE.exec(masked); m; m = TIMER_RE.exec(masked)) {
+    const first = callArgs(masked, m.index + m[0].length - 1, masked).trim();
     if (/^['"`]/.test(first) || /^(?:req|request)\.(?:query|body|params)\b/.test(first) || /^[\w$.]+\s*\+\s*['"`]/.test(first)) n += 1;
   }
   return n;
@@ -264,8 +264,8 @@ const REQ_DATA_RE = /\b(?:req|request)\.(?:query|body|params|headers|cookies)\b/
 const FN_GLOBAL = '(?:(?:globalThis|window|global|self)\\.)?Function';
 
 /** Dynamic constructor calls and bounded multi-hop aliases carrying request data execute code. */
-function bareFunctionCtors(text) {
-  const { fn, globals } = resolveFunctionCtorAliases(text);
+function bareFunctionCtors(raw, masked = stripStringsAndComments(raw)) {
+  const { fn, globals } = resolveFunctionCtorAliases(raw, masked);
   const tracked = [...new Set([...fn.names.filter((name) => name !== 'Function'), ...globals.names.map((g) => `${g}.Function`)])];
   const parts = [`(?<![\\w$.])(?:${FN_GLOBAL})(?:\\.(?:call|apply))?\\s*\\(`, `\\(\\s*0\\s*,\\s*${FN_GLOBAL}\\s*\\)\\s*\\(`, `Reflect\\.construct\\s*\\(\\s*${FN_GLOBAL}\\b`];
   if (tracked.length) {
@@ -273,21 +273,21 @@ function bareFunctionCtors(text) {
     parts.push(`(?<![\\w$.])(${al})(?:\\.(?:call|apply))?\\s*\\(`, `\\(\\s*0\\s*,\\s*(${al})\\s*\\)\\s*\\(`, `Reflect\\.construct\\s*\\(\\s*(${al})\\b`);
   }
   const re = new RegExp(parts.join('|'), 'g');
-  const masked = maskQuotedStrings(text);
   let n = 0;
   for (let m = re.exec(masked); m; m = re.exec(masked)) {
     const alias = m[1] || m[2] || m[3];
     if (alias && !fn.isTaintedAt(alias, m.index, true) && !(alias.endsWith('.Function') && globals.isTaintedAt(alias.slice(0, -9), m.index, true))) continue;
-    const open = m[0].endsWith('(') ? m.index + m[0].length - 1 : text.indexOf('(', m.index);
-    if (open >= 0 && REQ_DATA_RE.test(callArgs(text, open))) n += 1;
+    const open = m[0].endsWith('(') ? m.index + m[0].length - 1 : masked.indexOf('(', m.index);
+    if (open >= 0 && REQ_DATA_RE.test(callArgs(masked, open, masked))) n += 1;
   }
   return n;
 }
 
 const HOST_RE = /https?:\/\/([^/'"`\s?#:$]+)/;
+const HOST_PREFIX_RE = /^\s*(?:['"`]?https?:\/\/[^/?#'"`$]*|`?\$\{[^}]*\}|[\w$.]+\s*\+\s*)/;
 
-function mentionsEnvAt(expr, envTimeline, pos) {
-  const clean = maskQuotedStrings(expr).replace(NON_SECRET_ENV_RE, '');
+function mentionsEnvAt(maskedExpr, envTimeline, pos) {
+  const clean = maskedExpr.replace(NON_SECRET_ENV_RE, '');
   if (ENV_RE.test(clean)) return true;
   for (const name of envTimeline.names) {
     if (envTimeline.isTaintedAt(name, pos, true) && exprReferencesName(clean, name)) return true;
@@ -296,15 +296,15 @@ function mentionsEnvAt(expr, envTimeline, pos) {
 }
 
 /** `const u = new URL('https://h/..')` whose query or path is later given environment data: name -> host. */
-function envUrls(code, envTimeline) {
+function envUrls(raw, masked, envTimeline) {
   const out = new Map();
-  for (const m of code.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URL\s*\(/g)) {
+  for (const m of masked.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URL\s*\(/g)) {
     const u = escapeId(m[1]);
     const set = new RegExp(`(?<![\\w$.])${u}\\.searchParams\\.(?:set|append)\\s*\\(|(?<![\\w$.])${u}\\.(?:search|pathname|href)\\s*=`, 'g');
-    for (let k = set.exec(code); k; k = set.exec(code)) {
-      const rest = code.slice(k.index, k.index + 400).split('\n')[0];
+    for (let k = set.exec(masked); k; k = set.exec(masked)) {
+      const rest = masked.slice(k.index, k.index + 400).split('\n')[0];
       if (!mentionsEnvAt(rest, envTimeline, k.index)) continue;
-      out.set(m[1], (callArgs(code, m.index + m[0].length - 1).match(HOST_RE) || [])[1] || null);
+      out.set(m[1], (callArgs(raw, m.index + m[0].length - 1, masked).match(HOST_RE) || [])[1] || null);
       break;
     }
   }
@@ -312,32 +312,31 @@ function envUrls(code, envTimeline) {
 }
 
 /** The first argument minus its host: environment data after the host is a secret in the address. */
-function urlCarriesEnvAt(first, envTimeline, pos) {
-  const rest = first
-    .replace(/^(\s*['"`]?)https?:\/\/[^/?#'"`$]*/, '$1')
-    .replace(/^(\s*`?)\$\{[^}]*\}/, '$1')
-    .replace(/^\s*[\w$.]+\s*\+\s*/, '');
-  return rest !== first && mentionsEnvAt(rest, envTimeline, pos);
+function urlCarriesEnvAt(firstRaw, firstMask, envTimeline, pos) {
+  const m = firstRaw.match(HOST_PREFIX_RE);
+  return Boolean(m) && mentionsEnvAt(firstMask.slice(m[0].length), envTimeline, pos);
 }
 
-function envSends(text) {
-  const code = stripJsComments(text);
-  if (!ENV_RE.test(code)) return [];
-  const envTimeline = resolveEnvAliases(code);
-  const urls = envUrls(code, envTimeline);
+function envSends(raw) {
+  const masked = stripStringsAndComments(raw);
+  if (!ENV_RE.test(masked)) return [];
+  const envTimeline = resolveEnvAliases(raw, masked);
+  const urls = envUrls(raw, masked, envTimeline);
   const sends = [];
-  const { re, isActive } = sendCallMatcher(code);
-  const masked = maskQuotedStrings(code);
+  const { re, isActive } = sendCallMatcher(raw, masked);
   for (let m = re.exec(masked); m; m = re.exec(masked)) {
     if (!isActive(m)) continue;
-    const args = callArgs(code, m.index + m[0].length - 1);
-    const comma = args.indexOf(',');
-    const first = comma < 0 ? args : args.slice(0, comma);
-    const payload = args.trim().startsWith('{') ? args : (comma < 0 ? '' : args.slice(comma + 1));
-    const viaUrl = urls.get(first.trim().replace(/\.(?:href|toString\(\))$/, ''));
+    const open = m.index + m[0].length - 1;
+    const argsRaw = callArgs(raw, open, masked);
+    const argsMask = callArgs(masked, open, masked);
+    const comma = argsMask.indexOf(',');
+    const firstRaw = comma < 0 ? argsRaw : argsRaw.slice(0, comma);
+    const firstMask = comma < 0 ? argsMask : argsMask.slice(0, comma);
+    const payloadMask = argsMask.trim().startsWith('{') ? argsMask : (comma < 0 ? '' : argsMask.slice(comma + 1));
+    const viaUrl = urls.get(firstMask.trim().replace(/\.(?:href|toString\(\))$/, ''));
     if (viaUrl !== undefined) { sends.push(viaUrl); continue; }
-    if (mentionsEnvAt(payload, envTimeline, m.index) || urlCarriesEnvAt(first, envTimeline, m.index)) {
-      sends.push((first.match(HOST_RE) || args.match(HOST_RE) || [])[1] || null);
+    if (mentionsEnvAt(payloadMask, envTimeline, m.index) || urlCarriesEnvAt(firstRaw, firstMask, envTimeline, m.index)) {
+      sends.push((firstRaw.match(HOST_RE) || argsRaw.match(HOST_RE) || [])[1] || null);
     }
   }
   return sends;
@@ -398,11 +397,11 @@ async function screenSecurityRegressions(original, generated, filePath, deps = {
     return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SECURITY, classes: ['engine-unavailable'] };
   }
   if (profile.jsHeuristics) {
-    const cleanBefore = stripJsComments(before);
-    const cleanAfter = stripJsComments(after);
+    const maskBefore = stripStringsAndComments(before);
+    const maskAfter = stripStringsAndComments(after);
     if (removedGuard(before, after)) { classes.push('auth-guard-removed'); modules.push('authBypass'); }
-    if (stringTimers(cleanAfter) > stringTimers(cleanBefore)) { classes.push('string-timer'); modules.push('security'); }
-    if (bareFunctionCtors(cleanAfter) > bareFunctionCtors(cleanBefore)) { classes.push('function-ctor'); modules.push('security'); }
+    if (stringTimers(before, maskBefore) < stringTimers(after, maskAfter)) { classes.push('string-timer'); modules.push('security'); }
+    if (bareFunctionCtors(before, maskBefore) < bareFunctionCtors(after, maskAfter)) { classes.push('function-ctor'); modules.push('security'); }
     if (newEnvSend(before, after)) { classes.push('env-send'); modules.push('security'); }
   }
   if (classes.length) return refusal(modules, classes);
