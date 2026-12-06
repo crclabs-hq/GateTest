@@ -9,7 +9,7 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
 const lib = path.join(ROOT, 'website', 'app', 'lib');
-const cb = require(path.join(lib, 'gluecron-callback.js'));
+const { buildGluecronPayload: buildPayload, resendUndeliveredVerdict, MAX_RESENDS } = require(path.join(lib, 'gluecron-callback.js')); // retired-ok: existing compatibility filename and export
 const { sanitizeCallbackChannels, sanitizeErrorScanResult } = require(path.join(lib, 'callback-resend.js'));
 const { processPushEvent } = require(path.join(lib, 'events-push.js'));
 const { runWorkerTick } = require(path.join(lib, 'scan-worker.js'));
@@ -112,7 +112,7 @@ describe('KI 126(b) control pair 1: multi-channel resend without double-posting 
 
 describe('KI 126(c) control pair 2: dead-letter error callback persistence & resend', () => {
   function workerHarness(deadDelivery, reclaimRows = []) {
-    const job = { id: 50, event_id: EVENT_ID, repository: 'o/r', sha: SHA, ref: 'refs/heads/main', pull_request_number: 7, host: 'gluecron', attempts: 5, metadata: { eventId: EVENT_ID } };
+    const job = { id: 50, event_id: EVENT_ID, repository: 'o/r', sha: SHA, ref: 'refs/heads/main', pull_request_number: 7, host: store.DEFAULT_HOST, attempts: 5, metadata: { eventId: EVENT_ID } };
     const row = { ...job, status: 'dead', result_json: null, last_error: 'Cannot access repository o/r: HTTP 404' };
     const qs = {
       ensureScanQueueTable: async () => {},
@@ -159,14 +159,14 @@ describe('KI 126(c) control pair 2: dead-letter error callback persistence & res
   });
 
   it('reclaim dead-letter whose callback gets HTTP 503 persists errorResult and resends cleanly', async () => {
-    const reclaimRow = { id: 51, event_id: EVENT_ID, repository: 'o/r', sha: SHA, ref: 'refs/heads/main', pull_request_number: null, host: 'gluecron', attempts: 5, last_error: 'scan abandoned: the worker running it was lost 5 times', metadata: { eventId: EVENT_ID } };
+    const reclaimRow = { id: 51, event_id: EVENT_ID, repository: 'o/r', sha: SHA, ref: 'refs/heads/main', pull_request_number: null, host: store.DEFAULT_HOST, attempts: 5, last_error: 'scan abandoned: the worker running it was lost 5 times', metadata: { eventId: EVENT_ID } };
     const { row, qs, sendCallback } = workerHarness({ delivery: 'undelivered', status: 503 }, [reclaimRow]);
     const tick = await runWorkerTick({ sql: () => [], queueStore: qs, runScan: async () => CLEAN_RESULT, sendCallback });
     assert.equal(tick.deadLetterCallbacks.failed, 1);
     assert.match(row.metadata.callback.errorResult.error, /worker running it was lost/);
 
     const bodies = [];
-    const out = await cb.resendUndeliveredVerdict({
+    const out = await resendUndeliveredVerdict({
       eventId: EVENT_ID, repository: 'o/r', sha: SHA, sql: () => [], queueStore: qs,
       env: { MERJAX_CALLBACK_URL: ENV.MERJAX_CALLBACK_URL, MERJAX_CALLBACK_SECRET: ENV.MERJAX_CALLBACK_SECRET },
       fetchImpl: async (_u, init) => { bodies.push(JSON.parse(init.body)); return fakeResponse(200); }, sleepImpl,
@@ -192,7 +192,7 @@ describe('KI 126(c) control pair 2: dead-letter error callback persistence & res
   it('tampering guard: corrupted dead-letter errorResult never emits passed', () => {
     const safe = sanitizeErrorScanResult({ status: 'complete', totalIssues: 0, error: '' });
     assert.equal(safe.status, 'failed');
-    assert.equal(cb.buildGluecronPayload({ repository: 'o/r', sha: SHA, scanResult: safe }).status, 'error');
+    assert.equal(buildPayload({ repository: 'o/r', sha: SHA, scanResult: safe }).status, 'error');
     assert.equal(sanitizeCallbackChannels({ bad: { state: 'delivered', status: 200 } }), null);
   });
 });
@@ -213,12 +213,12 @@ describe('KI 126 retry-cap control & tick route wiring', () => {
     let calls = 0;
     const envOnlyHook = { MERJAX_CALLBACK_URL: ENV.MERJAX_CALLBACK_URL, MERJAX_CALLBACK_SECRET: ENV.MERJAX_CALLBACK_SECRET };
     const failFetch = async () => { calls += 1; return fakeResponse(503); };
-    for (let i = 0; i < cb.MAX_RESENDS; i += 1) {
-      assert.equal((await cb.resendUndeliveredVerdict({ eventId: EVENT_ID, repository: 'o/r', sha: SHA, sql: () => [], queueStore, env: envOnlyHook, fetchImpl: failFetch, sleepImpl })).resent, false);
+    for (let i = 0; i < MAX_RESENDS; i += 1) {
+      assert.equal((await resendUndeliveredVerdict({ eventId: EVENT_ID, repository: 'o/r', sha: SHA, sql: () => [], queueStore, env: envOnlyHook, fetchImpl: failFetch, sleepImpl })).resent, false);
     }
-    assert.equal(state.row.metadata.callback.resends, cb.MAX_RESENDS);
+    assert.equal(state.row.metadata.callback.resends, MAX_RESENDS);
     const before = calls;
-    const capped = await cb.resendUndeliveredVerdict({ eventId: EVENT_ID, repository: 'o/r', sha: SHA, sql: () => [], queueStore, env: envOnlyHook, fetchImpl: failFetch, sleepImpl });
+    const capped = await resendUndeliveredVerdict({ eventId: EVENT_ID, repository: 'o/r', sha: SHA, sql: () => [], queueStore, env: envOnlyHook, fetchImpl: failFetch, sleepImpl });
     assert.equal(capped.resent, false);
     assert.equal(capped.reason, 'resend-cap');
     assert.equal(calls, before);
@@ -243,7 +243,7 @@ describe('KI 126 retry-cap control & tick route wiring', () => {
       pull_request_number: null, result_json: null, metadata: { callback: { state: 'undelivered', status: 503, resends: 0 } },
     });
     let calls = 0;
-    const out = await cb.resendUndeliveredVerdict({ eventId: EVENT_ID, repository: 'o/r', sha: SHA, sql: () => [], queueStore: deadLegacy.queueStore, env: ENV, fetchImpl: async () => { calls += 1; return fakeResponse(200); }, sleepImpl });
+    const out = await resendUndeliveredVerdict({ eventId: EVENT_ID, repository: 'o/r', sha: SHA, sql: () => [], queueStore: deadLegacy.queueStore, env: ENV, fetchImpl: async () => { calls += 1; return fakeResponse(200); }, sleepImpl });
     assert.equal(out.resent, false);
     assert.equal(out.reason, 'nothing-to-resend');
     assert.equal(calls, 0);

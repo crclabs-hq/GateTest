@@ -5,7 +5,7 @@
   "note": "Measured by running the real validator on each probe; do not edit by hand. Refused bodies are HTTP 400 with error \"malformed: <error>\".",
   "provenance": {
     "sourceFile": "website/app/lib/events-push.js",
-    "sourceBlobSha": "abeadcccb3ac0c7c8022f5d836ec618dfd3f93d7"
+    "sourceBlobSha": "d8e8cd610846dd674165dce94c23fa7243c17201"
   },
   "limits": {
     "supersedesMaxLen": 200,
