@@ -29,8 +29,9 @@ const SUPER_RE = /\$_(GET|POST|REQUEST|COOKIE|SERVER)\b/g;
 const SERVER_TAINTED_RE = /^\$_SERVER\[\s*['"]?(HTTP_\w+|REQUEST_URI|QUERY_STRING|PHP_SELF|PATH_INFO|PATH_TRANSLATED|ORIG_PATH_INFO|PHP_AUTH_USER|PHP_AUTH_PW|PHP_AUTH_DIGEST)\b/;
 // A call whose result cannot carry markup when it wraps the value.
 const SAFE_CALLS = new Set([
-  'htmlspecialchars', 'htmlentities', 'esc_html', 'esc_attr', 'esc_url', 'esc_textarea',
+  'htmlspecialchars', 'htmlentities', 'html_escape', 'esc_html', 'esc_attr', 'esc_url', 'esc_textarea',
   'wp_kses', 'wp_kses_post', 'intval', 'floatval', 'absint', 'urlencode', 'rawurlencode',
+  'strtotime', 'number_format', 'round', 'floor', 'ceil', 'abs', 'ord', 'crc32', 'md5', 'sha1',
 ]);
 // A call that answers a boolean or a number about the value: the value itself goes no further.
 const PREDICATE_CALLS = new Set([
@@ -38,14 +39,41 @@ const PREDICATE_CALLS = new Set([
   'strlen', 'mb_strlen', 'defined',
 ]);
 const PREDICATE_PREFIXES = ['is_', 'ctype_'];
+const NON_PASSTHROUGH_CALLS = new Set([
+  'mysql_query', 'mysqli_query', 'pg_query', 'sqlite_query',
+  'file_get_contents', 'readfile', 'file',
+]);
 const SAFE_CAST_RE = /\(\s*(?:int|integer|float|double|bool|boolean)\s*\)\s*$/;
 // An operator whose result is a boolean: `==`, `!=`, `===`, `!==`, `<>`, `<`, `>`, `<=`, `>=`, `&&`, `||`, `!` (never `=>` or `->`).
 const BOOL_BEFORE_RE = /(?:[!=]==?|<>|<=|>=|(?<![-=])[<>]|&&|\|\||!|\band|\bor)\s*$/;
 const BOOL_AFTER_RE = /^\s*(?:[!=]==?|<>|<=|>=|(?<![-=])[<>]|&&|\|\||\band\b|\bor\b)/;
+// PHP arithmetic operators (`+`, `-`, `*`, `/`, `%`, `**`) coerce operands to int/float,
+// so `echo $_GET['offset'] + 6` cannot output HTML markup (string concat is `.`, never `+`).
+const ARITH_BEFORE_RE = /(?:\*\*|(?<![/*+-])[+\-*/%])\s*$/;
+const ARITH_AFTER_RE = /^\s*(?:\*\*|[+\-*/%](?![>/*=]))/;
 const REGION_CAP = 4000; // a statement longer than this is not followed (keeps a hostile line linear)
 
 function isPredicate(fn) {
   return PREDICATE_CALLS.has(fn) || PREDICATE_PREFIXES.some((p) => fn.startsWith(p));
+}
+
+/** Is the superglobal at `at` used as a lookup key inside `$arr[...]` (not an array literal `[...]`)? */
+function isArraySubscriptKey(masked, stmtStart, at) {
+  let depth = 0;
+  for (let k = at - 1; k >= stmtStart; k -= 1) {
+    if (masked[k] === ']') depth += 1;
+    else if (masked[k] === '[') {
+      if (depth > 0) { depth -= 1; continue; }
+      let p = k - 1;
+      while (p >= stmtStart && /\s/.test(masked[p])) p -= 1;
+      if (p >= stmtStart && /[\w)\]]/.test(masked[p])) {
+        const kw = /\b(echo|print|return|case|yield)\s*$/.exec(masked.slice(Math.max(stmtStart, p - 12), p + 1));
+        if (!kw) return true;
+      }
+      return false;
+    }
+  }
+  return false;
 }
 
 /** Is the superglobal at `at` inside the parens of a call that escapes it or only measures it? */
@@ -55,9 +83,11 @@ function isInsideSafeCall(masked, stmtStart, at) {
     if (masked[k] === ')') depth += 1;
     else if (masked[k] === '(') {
       if (depth > 0) { depth -= 1; continue; }
-      const fn = /([A-Za-z_]\w*)\s*$/.exec(masked.slice(Math.max(stmtStart, k - 60), k));
-      const name = fn ? fn[1].toLowerCase() : '';
-      if (SAFE_CALLS.has(name) || isPredicate(name)) return true;
+      const slice = masked.slice(Math.max(stmtStart, k - 60), k);
+      const fn = /(->|\?->|::)?\s*([A-Za-z_]\w*)\s*$/.exec(slice);
+      if (fn && fn[1]) return true; // object/static method call (`$repo->getById($_POST['id'])`)
+      const name = fn ? fn[2].toLowerCase() : '';
+      if (SAFE_CALLS.has(name) || NON_PASSTHROUGH_CALLS.has(name) || isPredicate(name)) return true;
     }
   }
   return false;
@@ -161,8 +191,10 @@ function conditionRanges(masked, start, end) {
 function valueFlows(masked, stmtStart, at, to, conds) {
   if (conds.some(([a, b]) => at >= a && at < b)) return false;
   const before = masked.slice(stmtStart, at);
-  if (SAFE_CAST_RE.test(before) || BOOL_BEFORE_RE.test(before)) return false;
-  if (BOOL_AFTER_RE.test(masked.slice(to, to + 12))) return false;
+  if (SAFE_CAST_RE.test(before) || BOOL_BEFORE_RE.test(before) || ARITH_BEFORE_RE.test(before)) return false;
+  const after = masked.slice(to, to + 12);
+  if (BOOL_AFTER_RE.test(after) || ARITH_AFTER_RE.test(after)) return false;
+  if (isArraySubscriptKey(masked, stmtStart, at)) return false;
   return !isInsideSafeCall(masked, stmtStart, at);
 }
 

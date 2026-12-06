@@ -181,7 +181,8 @@ const LANGUAGE_SPECS = {
         exempt: (...args) => idioms.isInsideStringLiteral(...args) || idioms.isVarExportRoundTrip(...args),
         message: 'eval() in PHP — arbitrary code execution',
         suggestion: 'Refactor. eval is almost never the right answer.' },
-      { name: 'mysql-legacy', pattern: /\bmysql_(query|connect|fetch_)/, severity: 'error',
+      { name: 'mysql-legacy', pattern: /(?<![\w$>:])(?<!function\s)mysql_(?:query|connect|pconnect|fetch_(?:array|assoc|field|lengths|object|row))\s*\(/, severity: 'error',
+        exempt: idioms.isInsideStringLiteral,
         message: 'mysql_* functions removed in PHP 7',
         suggestion: 'Migrate to mysqli or PDO with prepared statements.' },
       // A request value anywhere in an echo / print / printf / `<?=` expression
