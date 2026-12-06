@@ -75,15 +75,19 @@ function referencedFile(pkgDir, cmd) {
 
 function readContainedRef(pkgDir, ref) {
   const cleanRef = ref.replace(/^\.\//, '');
-  if (!cleanRef || cleanRef.includes('..')) return { escaped: true, ref: cleanRef };
+  if (!cleanRef || cleanRef.includes('..')) {
+    return { escaped: true, ref: cleanRef, reason: 'install script path traverses outside package root' };
+  }
   const candidate = path.resolve(pkgDir, cleanRef);
   if (!fs.existsSync(candidate)) return { missing: true, ref: cleanRef };
   try {
     const base = fs.realpathSync(pkgDir);
     const real = fs.realpathSync(candidate);
-    if (!real.startsWith(base + path.sep)) return { escaped: true, ref: cleanRef };
+    if (!real.startsWith(base + path.sep)) {
+      return { escaped: true, ref: cleanRef, reason: 'install script symlink resolves outside package root' };
+    }
     const text = readSmall(real);
-    if (text === null) return { unreadable: true, ref: cleanRef };
+    if (text === null) return { unreadable: true, ref: cleanRef, reason: 'install script unreadable or exceeds size limit' };
     return { ref: cleanRef, text };
   } catch (err) {
     return { unreadable: true, ref: cleanRef, reason: err && err.message ? err.message : 'unreadable' };
@@ -95,6 +99,7 @@ function collectStage0Artifact(pkgDir, pkg, options = {}) {
   const files = {};
   const refToHook = new Map();
   const existingRefs = new Set();
+  const refErrors = new Map();
   for (const hook of STAGE0_HOOKS) {
     const cmd = scripts[hook];
     if (typeof cmd !== 'string' || !cmd.trim()) continue;
@@ -105,16 +110,19 @@ function collectStage0Artifact(pkgDir, pkg, options = {}) {
       if (loaded.text !== undefined) {
         files[loaded.ref] = loaded.text;
         existingRefs.add(loaded.ref);
-      } else if (loaded.unreadable) {
+      } else if (loaded.escaped || loaded.unreadable) {
         existingRefs.add(loaded.ref);
+        if (loaded.reason) refErrors.set(loaded.ref, loaded.reason);
       }
     }
   }
   const hash = crypto.createHash('sha256').update(JSON.stringify(scripts));
   for (const k of Object.keys(files).sort()) hash.update(`\0${k}\0${files[k]}`);
+  for (const k of [...refErrors.keys()].sort()) hash.update(`\0err:${k}\0${refErrors.get(k)}`);
+  const contentDigest = `sha256-${hash.digest('hex').slice(0, 24)}`;
   const integrity = typeof options.integrity === 'string' && options.integrity.trim()
-    ? options.integrity.trim()
-    : `sha256-${hash.digest('hex').slice(0, 24)}`;
+    ? `${options.integrity.trim()}+${contentDigest}`
+    : contentDigest;
   return {
     artifact: {
       ecosystem: 'npm',
@@ -126,15 +134,16 @@ function collectStage0Artifact(pkgDir, pkg, options = {}) {
     },
     refToHook,
     existingRefs,
+    refErrors,
   };
 }
 
 function inspectPackageStage0(pkgDir, pkg, options = {}) {
   const scripts = pkg && pkg.scripts && typeof pkg.scripts === 'object' ? pkg.scripts : {};
   if (!STAGE0_HOOKS.some((h) => typeof scripts[h] === 'string' && scripts[h].trim())) return null;
-  const { artifact, refToHook, existingRefs } = collectStage0Artifact(pkgDir, pkg, options);
+  const { artifact, refToHook, existingRefs, refErrors } = collectStage0Artifact(pkgDir, pkg, options);
   const verdict = analyzePackageArtifactStage0(artifact, { cache: options.cache || null });
-  return { verdict, refToHook, existingRefs };
+  return { verdict, refToHook, existingRefs, refErrors };
 }
 
 function loadLockfileIntegrities(projectRoot) {
@@ -204,7 +213,7 @@ function inspectPackage(pkgDir, pkg, unparsedOut = null, options = {}) {
   }
   const stage0 = inspectPackageStage0(pkgDir, pkg, options);
   if (stage0) {
-    const { verdict, refToHook, existingRefs } = stage0;
+    const { verdict, refToHook, existingRefs, refErrors } = stage0;
     if (verdict.verdict === 'malicious') {
       for (const sig of verdict.signals) {
         const hookMatch = /^package\.json:scripts\.(\w+)$/.exec(sig.source);
@@ -217,13 +226,14 @@ function inspectPackage(pkgDir, pkg, unparsedOut = null, options = {}) {
           cacheKey: verdict.cacheKey,
         });
       }
-    } else if (verdict.verdict === 'not_checked' && Array.isArray(unparsedOut)) {
+    }
+    if (Array.isArray(unparsedOut) && Array.isArray(verdict.unparsedFiles) && verdict.unparsedFiles.length > 0) {
       const seenFiles = new Set(unparsedOut.map((u) => u.file));
-      for (const uFile of verdict.unparsedFiles || []) {
+      for (const uFile of verdict.unparsedFiles) {
         const isInline = uFile.startsWith('package.json:scripts.');
         if ((isInline || existingRefs.has(uFile)) && !seenFiles.has(uFile)) {
           seenFiles.add(uFile);
-          unparsedOut.push({ file: uFile, reason: verdict.reason || 'stage0 unparseable install script' });
+          unparsedOut.push({ file: uFile, reason: refErrors.get(uFile) || verdict.reason || 'stage0 unparseable install script' });
         }
       }
     }

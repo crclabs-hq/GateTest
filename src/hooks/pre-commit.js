@@ -210,20 +210,26 @@ async function runPreCommit(options = {}) {
   return evaluatePreCommitFiles(projectRoot, files, { failOnNotChecked });
 }
 
-if (require.main === module) {
-  const parsed = parsePreCommitArgs(process.argv.slice(2));
-  runPreCommit(parsed).then((verdict) => {
+async function main(argv = process.argv.slice(2)) {
+  const parsed = parsePreCommitArgs(argv);
+  try {
+    const verdict = await runPreCommit(parsed);
     const output = parsed.json ? JSON.stringify(verdict, null, 2) : verdict.summary;
     const stream = verdict.shouldBlock ? process.stderr : process.stdout;
     stream.write(`${output}\n`);
-    process.exit(verdict.exitCode);
-  }).catch((err) => {
+    return verdict.exitCode;
+  } catch (err) {
     process.stderr.write(`GateTest pre-commit hook error: ${err && err.message ? err.message : String(err)}\n`);
-    process.exit(2);
-  });
+    return 2;
+  }
+}
+
+if (require.main === module) {
+  main().then((code) => process.exit(code));
 }
 
 module.exports = {
+  main,
   runPreCommit,
   evaluatePreCommitFiles,
   collectStagedFiles,

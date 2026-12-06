@@ -383,7 +383,7 @@ class LintModule extends BaseModule {
   _eslintAutoFix(projectRoot) {
     const eslintBin = this._resolveEslintBin(projectRoot);
     if (!eslintBin) return { fixed: false, description: 'ESLint auto-fix skipped: no offline eslint binary available', filesChanged: [] };
-    const fix = this._execFile(eslintBin.file, [...(eslintBin.prefix || []), '.', '--fix'], { cwd: projectRoot, timeout: 120000, shell: eslintBin.shell });
+    const fix = this._execFile(eslintBin.file, [...(eslintBin.prefix || []), '.', '--fix'], { cwd: projectRoot, timeout: 120000, shell: eslintBin.shell, env: { ...process.env, npm_config_offline: 'true' } });
     return {
       fixed: fix.exitCode === 0,
       description: fix.exitCode === 0

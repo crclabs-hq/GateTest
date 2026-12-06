@@ -89,8 +89,12 @@ describe('[GT-F.163] Stage 0 static detonation wired into install-scripts & depe
     assert.equal(summary.stage0.malicious, 2);
   });
 
-  it('caches Stage 0 verdicts by package@version + integrity and invalidates on tampered content', () => {
+  it('caches Stage 0 verdicts by package@version + integrity and invalidates on on-disk tampering even when package-lock.json integrity is unchanged', () => {
     const cache = createDetonationCache();
+    writeFile(root, 'package-lock.json', {
+      lockfileVersion: 3,
+      packages: { '': {}, 'node_modules/demo-pkg': { version: '1.0.0', integrity: 'sha512-locked-v1' } },
+    });
     addPkg('demo-pkg', '1.0.0', { postinstall: 'node hook.js' }, { 'hook.js': 'console.log("ok");\n' });
     const first = scanInstallScripts(root, { cache });
     assert.equal(first.findings.length, 0);
@@ -100,7 +104,7 @@ describe('[GT-F.163] Stage 0 static detonation wired into install-scripts & depe
     assert.equal(second.findings.length, 0);
     assert.deepEqual(second.stage0.cacheStats, { hits: 1, misses: 1, size: 1 });
 
-    // Tamper hook.js — content-derived integrity changes, causing cache miss & malicious verdict.
+    // Tamper hook.js on disk while package-lock.json stays untouched — content digest invalidates cache.
     writeFile(root, 'node_modules/demo-pkg/hook.js', "eval(Buffer.from('Y29uc29sZS5sb2coMSk=', 'base64').toString());\n");
     const tampered = scanInstallScripts(root, { cache });
     assert.equal(tampered.findings.length, 1);
@@ -108,8 +112,20 @@ describe('[GT-F.163] Stage 0 static detonation wired into install-scripts & depe
     assert.deepEqual(tampered.stage0.cacheStats, { hits: 1, misses: 2, size: 2 });
   });
 
-  it('THREE-STATE HONESTY: unparseable JS hook script reports notChecked, never silently clean', async () => {
+  it('THREE-STATE HONESTY: unparseable JS, symlink escape, and .. path traversal report notChecked, never silently clean', async () => {
     addPkg('broken-hook', '1.0.0', { postinstall: 'node broken.js' }, { 'broken.js': 'const x = {{{ not valid js' });
+    writeFile(root, 'outside/evil.js', "eval(atob('x'));\n");
+    addPkg('sym-escape', '1.0.0', { postinstall: 'node setup.js' });
+    fs.symlinkSync(path.join(root, 'outside', 'evil.js'), path.join(root, 'node_modules', 'sym-escape', 'setup.js'));
+    addPkg('dotdot-escape', '1.0.0', { postinstall: 'node ../../outside/evil.js' });
+    addPkg('dotdot-missing', '1.0.0', { postinstall: 'node ../../nonexistent-escape.js' });
+
+    const scan = scanInstallScripts(root);
+    assert.ok(scan.unparsed.some((u) => u.name === 'broken-hook' && u.file === 'broken.js'), JSON.stringify(scan.unparsed));
+    assert.ok(scan.unparsed.some((u) => u.name === 'sym-escape' && u.file === 'setup.js' && /outside package root/i.test(u.reason)), JSON.stringify(scan.unparsed));
+    assert.ok(scan.unparsed.some((u) => u.name === 'dotdot-escape' && u.file === '../../outside/evil.js' && /outside package root/i.test(u.reason)), JSON.stringify(scan.unparsed));
+    assert.ok(scan.unparsed.some((u) => u.name === 'dotdot-missing' && u.file === '../../nonexistent-escape.js' && /traverses outside package root/i.test(u.reason)), JSON.stringify(scan.unparsed));
+
     const result = makeCollector();
     await new DependenciesModule().run(result, { projectRoot: root });
     const nc = result.checks.find((c) => c.name === 'dependencies:install-script:not-checked' && c.notChecked === true);
@@ -301,18 +317,47 @@ describe('[GT-D.13] BitbucketReporter, AzureDevOpsReporter, pre-commit hook & .p
     assert.equal(cliNc.status, 2, cliNc.stdout);
   });
 
-  it('.pre-commit-hooks.yaml is valid YAML and registers runnable GateTest pre-commit hooks', () => {
+  it('.pre-commit-hooks.yaml executes via installed bin from an external consumer repo cwd (exit 0/1/2)', () => {
     const raw = fs.readFileSync(path.join(ROOT, '.pre-commit-hooks.yaml'), 'utf8');
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
     const hooks = yaml.load(raw);
     assert.ok(Array.isArray(hooks) && hooks.length >= 2);
-    const ids = hooks.map((h) => h.id);
-    assert.ok(ids.includes('gatetest-pre-commit'));
-    assert.ok(ids.includes('gatetest-quick'));
+    const mainHook = hooks.find((h) => h.id === 'gatetest-pre-commit');
+    const quickHook = hooks.find((h) => h.id === 'gatetest-quick');
+    assert.ok(mainHook && quickHook);
     for (const h of hooks) {
       assert.equal(h.language, 'node');
-      assert.match(h.entry, /^node src\/hooks\/pre-commit\.js\b/);
       assert.ok(Array.isArray(h.stages) && h.stages.includes('pre-commit'));
+      const [binName] = h.entry.split(/\s+/);
+      assert.ok(pkg.bin[binName], `entry bin "${binName}" must be declared in package.json bin`);
     }
-    assert.ok(fs.existsSync(path.join(ROOT, 'src/hooks/pre-commit.js')));
+
+    // Simulate pre-commit.com language:node env: bin on PATH, cwd = external consumer repo outside GateTest.
+    const binDir = makeTempDir('gt-w3-pc-bin-');
+    const consumer = makeTempDir('gt-w3-pc-consumer-');
+    try {
+      const [binName, ...entryArgs] = mainHook.entry.split(/\s+/);
+      const binTarget = path.join(ROOT, pkg.bin[binName]);
+      const shimPath = path.join(binDir, binName);
+      fs.writeFileSync(shimPath, `#!/bin/sh\nexec "${process.execPath}" "${binTarget}" "$@"\n`, { mode: 0o755 });
+      writeFile(consumer, 'ok.js', 'export const x = 1;\n');
+      writeFile(consumer, 'bad.js', 'debugger;\n');
+      const env = { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH || ''}`, GATETEST_NO_TELEMETRY: '1' };
+
+      const pass = spawnSync(binName, [...entryArgs, 'ok.js'], { cwd: consumer, env, encoding: 'utf8' });
+      assert.equal(pass.status, 0, `expected exit 0 on clean file: ${pass.stderr || pass.stdout}`);
+      assert.match(pass.stdout, /GateTest PASSED/);
+
+      const fail = spawnSync(binName, [...entryArgs, 'bad.js'], { cwd: consumer, env, encoding: 'utf8' });
+      assert.equal(fail.status, 1, `expected exit 1 on debugger: ${fail.stdout || fail.stderr}`);
+      assert.match(fail.stderr, /GateTest BLOCKED/);
+
+      const nc = spawnSync(binName, [...entryArgs, 'missing.js'], { cwd: consumer, env, encoding: 'utf8' });
+      assert.equal(nc.status, 2, `expected exit 2 on missing file: ${nc.stdout || nc.stderr}`);
+      assert.match(nc.stderr, /GateTest NOT CHECKED/);
+    } finally {
+      fs.rmSync(binDir, { recursive: true, force: true });
+      fs.rmSync(consumer, { recursive: true, force: true });
+    }
   });
 });
