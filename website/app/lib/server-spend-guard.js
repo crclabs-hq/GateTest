@@ -45,9 +45,11 @@
 const {
   recordUsage,
   summarizeUsage,
+  ensureSchema,
   modelTierFor,
   startOfUtcDay,
 } = require('./usage-ledger');
+const { createSpendReservationHelpers } = require('./server-spend-reservation');
 
 // src/core/budget-tracker.js is the engine-side pricing twin — same
 // MODEL_PRICING table as website/app/lib/budget-tracker.js
@@ -152,6 +154,10 @@ const NOT_CHECKED = {
   'tier-token-cap-exceeded': { code: 'tier_token_cap_exceeded', message: 'not checked: tier AI token cap reached' },
   'tier-cap-misconfigured': { code: 'tier_cap_misconfigured', message: 'not checked: tier AI budget cap is misconfigured' },
   'tier-spend-invalid': { code: 'tier_spend_invalid', message: 'not checked: tier AI spend could not be verified' },
+  'invalid-estimate': { code: 'budget_estimate_invalid', message: 'not checked: AI spend estimate is invalid' },
+  'invalid-reservation-ttl': { code: 'budget_ttl_invalid', message: 'not checked: AI spend reservation TTL is invalid' },
+  'request-id-conflict': { code: 'budget_reservation_conflict', message: 'not checked: AI spend reservation id conflicted' },
+  'reservation-already-settled': { code: 'budget_reservation_settled', message: 'not checked: AI spend reservation id already settled' },
 };
 
 /**
@@ -373,13 +379,14 @@ async function executeWithFallbackRetry({
   primaryModel, fallbackModel = FALLBACK_MODEL, invoke, route = 'fallback-retry',
   tier, tierCapUsd, tracker, spentUsd, prompt = '', estimatedInputTokens, estimatedOutputTokens,
   maxOutputTokens = 0, sql, now = new Date(), isCustomerKey = false, skipDailyCheck = false,
-  recordLedger = true, detectRefusal = isRefusalResponse,
+  recordLedger = true, detectRefusal = isRefusalResponse, atomicReserve = false,
 } = {}) {
   const activeTracker = tracker || getCurrentTracker();
   const byok = Boolean(isCustomerKey || (activeTracker && activeTracker.byok));
   const promptIn = estimatedInputTokens !== undefined ? Math.max(0, Math.round(Number(estimatedInputTokens) || 0)) : estimateTokens(prompt);
   const callsBeforePrimary = activeTracker ? activeTracker.callCount : 0;
   let callsBeforeFallback = callsBeforePrimary;
+  let fallbackReservation = null;
   const targetFallback = fallbackModel !== undefined ? fallbackModel : resolveFallbackModel(primaryModel);
 
   return callWithRefusalFallback({
@@ -388,18 +395,36 @@ async function executeWithFallbackRetry({
     detectRefusal,
     invoke: async (model, meta) => {
       if (meta.isFallback && activeTracker) callsBeforeFallback = activeTracker.callCount;
-      return invoke(model, meta);
+      try {
+        return await invoke(model, meta);
+      } catch (err) {
+        if (meta.isFallback && fallbackReservation && fallbackReservation.reserved) {
+          await releaseSpend({ sql, reservationId: fallbackReservation.reservationId, reason: 'fallback-failed' });
+          fallbackReservation = null;
+        }
+        throw err;
+      }
     },
     checkBudget: async ({ primaryResponse }) => {
       const pUsage = extractUsageTokens(primaryResponse, promptIn);
       let effectiveSpent = spentUsd;
       if (activeTracker && activeTracker.callCount === callsBeforePrimary && primaryResponse) activeTracker.record(prompt || '', primaryResponse, primaryModel);
       else if (effectiveSpent !== undefined && primaryResponse) effectiveSpent = Number(effectiveSpent) + usdFor(primaryModel, pUsage.inputTokens, pUsage.outputTokens);
-      return checkFallbackSpendBudget({
+      const check = await checkFallbackSpendBudget({
         tier, tierCapUsd, tracker: activeTracker, spentUsd: effectiveSpent,
         estimatedInputTokens: estimatedInputTokens !== undefined ? promptIn : (pUsage.inputTokens || promptIn),
-        estimatedOutputTokens, maxOutputTokens, fallbackModel: targetFallback, sql, now, isCustomerKey: byok, skipDailyCheck,
+        estimatedOutputTokens, maxOutputTokens, fallbackModel: targetFallback, sql, now, isCustomerKey: byok,
+        skipDailyCheck: skipDailyCheck || atomicReserve,
       });
+      if (!check.allowed || !atomicReserve || byok || isPaidRun() || skipDailyCheck) return check;
+      const trimmed = typeof route === 'string' && route.trim() ? route.trim() : 'fallback-retry';
+      const res = await reserveSpend({
+        sql, route: trimmed.endsWith(':fallback') ? trimmed : `${trimmed}:fallback`, model: targetFallback,
+        estimatedMicros: Math.max(1, check.projectedMicros || 1), now, isCustomerKey: byok,
+      });
+      if (!res.allowed) return { ...check, allowed: false, reason: res.reason, dailyCheck: res };
+      fallbackReservation = res;
+      return { ...check, dailyCheck: res };
     },
     onFallbackResult: async ({ fallbackModel: usedModel, fallbackResponse }) => {
       const usage = extractUsageTokens(fallbackResponse, promptIn);
@@ -407,6 +432,15 @@ async function executeWithFallbackRetry({
       const trimmed = typeof route === 'string' && route.trim() ? route.trim() : 'fallback-retry';
       const fallbackRoute = trimmed.endsWith(':fallback') ? trimmed : `${trimmed}:fallback`;
       const baseRow = { model: usedModel, route: fallbackRoute, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens };
+      if (fallbackReservation && fallbackReservation.reserved) {
+        const res = fallbackReservation;
+        fallbackReservation = null;
+        const settled = await settleSpend({
+          sql, reservationId: res.reservationId, route: fallbackRoute, model: usedModel,
+          inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, now, isCustomerKey: byok,
+        });
+        return { recorded: settled.settled, ...settled, ...baseRow, usdEstimated: settled.usdEstimated !== undefined ? settled.usdEstimated : usdFor(usedModel, usage.inputTokens, usage.outputTokens) };
+      }
       if (recordLedger === false) return { recorded: false, reason: 'ledger-disabled', ...baseRow, usdEstimated: usdFor(usedModel, usage.inputTokens, usage.outputTokens) };
       const rec = await recordServerSpend({ sql, route: fallbackRoute, model: usedModel, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, now, isCustomerKey: byok });
       return { ...rec, ...baseRow, usdEstimated: rec.usdEstimated !== undefined ? rec.usdEstimated : usdFor(usedModel, usage.inputTokens, usage.outputTokens) };
@@ -414,16 +448,41 @@ async function executeWithFallbackRetry({
   });
 }
 
+const {
+  reserveSpend,
+  settleSpend,
+  releaseSpend,
+  withReservedSpend,
+  DEFAULT_RESERVATION_TTL_MS,
+} = createSpendReservationHelpers({
+  SERVER_ACCOUNT_KEY,
+  SERVER_SURFACE,
+  toMicros,
+  parseCeilingUsd,
+  tryDefaultSql,
+  isPaidRun,
+  recordUsage,
+  summarizeUsage,
+  ensureSchema,
+  modelTierFor,
+  startOfUtcDay,
+});
+
 module.exports = {
   SERVER_ACCOUNT_KEY,
   AUTOMATIC_CALLER_HEADER,
   WATCH_AUTO_FIX_CALLER,
+  DEFAULT_RESERVATION_TTL_MS,
   isAutomaticFixCaller,
   bookFixSpend,
   withPaidRun,
   isPaidRun,
   checkServerSpend,
   recordServerSpend,
+  reserveSpend,
+  settleSpend,
+  releaseSpend,
+  withReservedSpend,
   describeNotChecked,
   checkFallbackSpendBudget,
   executeWithFallbackRetry,
