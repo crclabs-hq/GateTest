@@ -91,19 +91,10 @@ class DockerfileModule extends BaseModule {
     let issues = 0;
     const aptUpdates = [];
 
+    const finalStage = ast.stages.length > 0 ? ast.stages[ast.stages.length - 1] : null;
+
     for (const stage of ast.stages) {
       issues += this._checkFromStage(stage, rel, result);
-
-      for (const rootHit of stage.explicitRootUsers) {
-        result.addCheck(`dockerfile:root-user:${rel}:${rootHit.line}`, false, {
-          severity: 'warning',
-          file: rel,
-          line: rootHit.line,
-          message: `Dockerfile explicitly switches to root (USER ${rootHit.user}) — use an unprivileged user`,
-          suggestion: 'RUN groupadd -r app && useradd -r -g app app; USER app',
-        });
-        issues += 1;
-      }
 
       let stageAptNoRecommends = false;
       for (const inst of stage.instructions) {
@@ -112,7 +103,7 @@ class DockerfileModule extends BaseModule {
           if (APT_NO_RECOMMENDS_CONF_RE.test(cmd) && APT_CONF_PATH_RE.test(cmd)) {
             stageAptNoRecommends = true;
           }
-          issues += this._checkRun(cmd, rel, inst.startLine, aptUpdates, result, vars, { aptNoRecommends: stageAptNoRecommends });
+          issues += this._checkRun(cmd, rel, inst.startLine, aptUpdates, result, vars, inst.flags, { aptNoRecommends: stageAptNoRecommends });
         } else if (inst.type === 'COPY') {
           const copyText = [inst.raw || '', inst.rawArgs || '', inst.heredoc || ''].join('\n');
           if (APT_NO_RECOMMENDS_CONF_RE.test(copyText) && APT_CONF_PATH_RE.test(copyText)) {
@@ -135,7 +126,20 @@ class DockerfileModule extends BaseModule {
     }
 
     // Final stage determines the runtime user of the shipped image.
-    const finalStage = ast.stages.length > 0 ? ast.stages[ast.stages.length - 1] : null;
+    // Report explicit USER root/0 only when the final runtime stage still ends as root
+    // (skipping intermediate builder stages and temporary USER root -> USER app drops).
+    if (finalStage && isRootUser(finalStage.effectiveUser) && finalStage.explicitRootUsers.length > 0) {
+      const lastRootHit = finalStage.explicitRootUsers[finalStage.explicitRootUsers.length - 1];
+      result.addCheck(`dockerfile:root-user:${rel}:${lastRootHit.line}`, false, {
+        severity: 'warning',
+        file: rel,
+        line: lastRootHit.line,
+        message: `Dockerfile explicitly switches to root (USER ${lastRootHit.user}) — use an unprivileged user`,
+        suggestion: 'RUN groupadd -r app && useradd -r -g app app; USER app',
+      });
+      issues += 1;
+    }
+
     if (finalStage && !finalStage.hasNonRootBase && (!finalStage.effectiveUser || isRootUser(finalStage.effectiveUser))) {
       result.addCheck(`dockerfile:no-user:${rel}`, false, {
         severity: 'warning',
@@ -190,7 +194,7 @@ class DockerfileModule extends BaseModule {
     return issues;
   }
 
-  _checkRun(line, rel, startLine, aptUpdates, result, vars = {}, stageOpts = {}) {
+  _checkRun(line, rel, startLine, aptUpdates, result, vars = {}, flags = [], stageOpts = {}) {
     let issues = 0;
 
     // curl | sh / wget | sh / download-pipe-shell
@@ -238,8 +242,18 @@ class DockerfileModule extends BaseModule {
       issues += 1;
     }
 
-    // apt-get install without cleanup => layer bloat
-    if (/\bapt-get\s+install\b/.test(line) && !/rm\s+-rf\s+\/var\/lib\/apt\/lists/.test(line)) {
+    const cacheMountTargets = (flags || [])
+      .filter((f) => f && f.name === 'mount' && /(?:^|,)type=cache(?:,|$)/i.test(f.value || ''))
+      .map((f) => {
+        const m = /(?:^|,)(?:target|dst|destination)=([^,\s]+)/i.exec(f.value || '');
+        return m ? m[1] : '';
+      });
+    const hasAptListsCacheMount = cacheMountTargets.some((t) => /\/var\/lib\/apt\/lists/i.test(t));
+    const hasPipCacheMount = cacheMountTargets.some((t) => /pip/i.test(t));
+
+    // apt-get install without cleanup => layer bloat (BuildKit cache mounts are never committed to the layer)
+    const cleansAptLists = /\brm\s+(?:-[rf]{2}|-[rf]\s+-[rf])\s+["']?\/var\/lib\/apt\/lists\b/.test(line);
+    if (/\bapt-get\s+install\b/.test(line) && !cleansAptLists && !hasAptListsCacheMount) {
       result.addCheck(`dockerfile:apt-no-cleanup:${rel}:${startLine}`, false, {
         severity: 'info',
         file: rel,
@@ -255,8 +269,9 @@ class DockerfileModule extends BaseModule {
       aptUpdates.push(startLine);
     }
 
-    // pip install without --no-cache-dir
-    if (/\bpip(3)?\s+install\b/.test(line) && !/--no-cache-dir/.test(line)) {
+    // pip install without --no-cache-dir (unless BuildKit pip cache mount or ENV PIP_NO_CACHE_DIR is active)
+    const envPipNoCache = /^(?:1|true|yes|on)$/i.test(String(vars.PIP_NO_CACHE_DIR || '').trim());
+    if (/\bpip(3)?\s+install\b/.test(line) && !/--no-cache-dir/.test(line) && !hasPipCacheMount && !envPipNoCache) {
       result.addCheck(`dockerfile:pip-cache:${rel}:${startLine}`, false, {
         severity: 'info',
         file: rel,
