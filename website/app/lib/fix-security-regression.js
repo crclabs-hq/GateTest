@@ -13,10 +13,12 @@
  *   2. (JS/TS) an auth guard removed: the engine's auth vocabulary
  *      (authBypass's AUTH_MIDDLEWARE and AUTH_HEURISTIC_RE, imported) names a
  *      guard in the original that the fixed file no longer has, or a 401/403
- *      early return the original had is gone;
- *   3. (JS/TS) string timers, bare Function constructors with request data, or
- *      process.env sent to a host the original never named (Known Issue: move
- *      the narrow JS side rules into src/modules and import them here).
+ *      early return the original had is gone (including single- and multi-line
+ *      dead-condition guards via fix-security-js-guards.js);
+ *   3. (JS/TS) string timers, dynamic constructor alias chains with request
+ *      data, or environment data (across bounded multi-hop variable and client
+ *      aliases) sent to a host the original never named (Known Issue: move the
+ *      narrow JS side rules into src/modules and import them here).
  *
  * Three states, never a silent pass: `clean`, `refused`, `not_checked` (the
  * engine could not run, emitted a not-checked record, or the file is an
@@ -27,8 +29,9 @@
  *
  * What it does NOT cover (stated so no page claims more): regressions the
  * wired engine modules do not detect, JS side heuristics on non-JS languages,
- * env data sent through more than one variable hop, a guard renamed rather
- * than removed, and unscreened code extensions (withheld as `not_checked`).
+ * alias chains deeper than the bounded hop cap (8 hops) or crossing files, a
+ * guard renamed rather than removed, deny helpers defined in another file, and
+ * unscreened code extensions (withheld as `not_checked`).
  */
 
 'use strict';
@@ -41,6 +44,19 @@ const { ruleIdentity } = require('../../../src/core/rule-identity');
 const { AUTH_MIDDLEWARE, AUTH_HEURISTIC_RE } = require('../../../src/core/auth-signal-vocabulary');
 const { moduleLabel } = require('./module-label');
 const { classifyFixFile, modulesForPath } = require('./fix-security-languages');
+const {
+  NON_SECRET_ENV_RE,
+  ENV_RE,
+  escapeId,
+  stripJsComments,
+  maskQuotedStrings,
+  callArgs,
+  liveText,
+  resolveFunctionCtorAliases,
+  resolveEnvAliases,
+  expandNetworkAliases,
+  exprReferencesName,
+} = require('./fix-security-js-guards');
 
 const MAX_CHARS = 2000000;
 const ENGINE_BUDGET_MS = 4000;
@@ -98,10 +114,6 @@ function newEngineModules(before, after) {
 
 // ---- auth guard removal -------------------------------------------------------------
 
-function stripComments(text) {
-  return text.replace(/\/\*[\s\S]*?\*\//g, ' ').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
-}
-
 const GUARD_NAME_RE = new RegExp(
   `\\b(?:${AUTH_MIDDLEWARE.join('|')})\\b|${AUTH_HEURISTIC_RE.source}`,
   'g',
@@ -114,55 +126,6 @@ function guardNames(text) {
 
 function denyCount(text) {
   return (text.match(DENY_LINE_RE) || []).length;
-}
-
-/**
- * A guard whose condition can never be true is not a guard: `if (false && !user)`,
- * `if (0 && ...)`, `if (!user && false)`. Such single-line statements are blanked
- * before guards are counted (a condition spread over several lines is not seen).
- */
-const DEAD_VALUE = '(?:false|0|null|undefined|!\\s*1|!\\s*!\\s*0|void\\s+0|Boolean\\s*\\(\\s*(?:0|false|null|undefined)\\s*\\))';
-const DEAD = DEAD_VALUE;
-const ID_RE = '[A-Za-z_$][\\w$]*';
-const DECL_RE = new RegExp(`\\b(const|let|var)\\s+(${ID_RE}\\s*=[^;\\n]*)`, 'g');
-const DECLARATOR_SPLIT_RE = new RegExp(`,(?=\\s*${ID_RE}\\s*=)`);
-const ONE_DEAD_RE = new RegExp(`^\\s*(${ID_RE})\\s*=\\s*${DEAD_VALUE}\\s*$`);
-
-const ASSIGN_RE = new RegExp(`(?<![\\w$.])(${ID_RE})\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?!=)|(?:\\+\\+|--)\\s*(${ID_RE})\\b|(?<![\\w$.])(${ID_RE})\\s*(?:\\+\\+|--)`, 'g');
-
-/** One pass: how many times each name is assigned, incremented or decremented (a declaration counts once). */
-function assignCounts(text) {
-  const counts = new Map();
-  for (const m of text.matchAll(ASSIGN_RE)) {
-    const name = m[1] || m[2] || m[3];
-    counts.set(name, (counts.get(name) || 0) + 1);
-  }
-  return counts;
-}
-
-/** Names declared once as a falsy literal: `const`, or `let`/`var` that is never reassigned; multi-declarator lists included. */
-function deadNames(text) {
-  const names = [];
-  let counts = null;
-  for (const m of text.matchAll(DECL_RE)) {
-    for (const part of m[2].split(DECLARATOR_SPLIT_RE)) {
-      const one = part.match(ONE_DEAD_RE);
-      if (one && (m[1] === 'const' || !(((counts = counts || assignCounts(text)).get(one[1]) || 0) > 1))) names.push(one[1]);
-    }
-  }
-  return names;
-}
-
-/** One level of constant folding: `const off = false;` makes `off` as dead as `false`. */
-function deadRe(text) {
-  const names = deadNames(text).map((n) => n.replace(/\$/g, '\\$'));
-  const dead = names.length ? `(?:${DEAD}|${names.join('|')})` : DEAD;
-  return new RegExp(`\\bif\\s*\\(\\s*(?:${dead}\\s*(?:&&|\\))|[^\\n]*?&&\\s*${dead}\\s*\\))`);
-}
-
-function liveText(text) {
-  const re = deadRe(text);
-  return text.split('\n').map((l) => (re.test(l) ? '' : l)).join('\n');
 }
 
 const EXIT_LINE_RE = /^\s*(?:return\b|next\s*\()/;
@@ -223,8 +186,7 @@ function denyHelpers(text) {
 }
 
 function callCount(text, name) {
-  const safe = name.replace(/\$/g, '\\$');
-  return (text.match(new RegExp(`(?<![\\w$.])${safe}\\s*\\(`, 'g')) || []).length;
+  return (text.match(new RegExp(`(?<![\\w$.])${escapeId(name)}\\s*\\(`, 'g')) || []).length;
 }
 
 /** The fix introduced a local deny helper and calls it (deny lines collapsed into one function). */
@@ -234,8 +196,8 @@ function newDenyHelperUsed(a, b) {
 }
 
 function removedGuard(before, after) {
-  const a = liveText(stripComments(before));
-  const b = liveText(stripComments(after));
+  const a = liveText(stripJsComments(before));
+  const b = liveText(stripJsComments(after));
   if ([...guardNames(a)].some((n) => !guardNames(b).has(n))) return true;
   if (unreachableGuards(b) > unreachableGuards(a)) return true;
   const appWide = APP_WIDE_RE.test(b);
@@ -250,41 +212,40 @@ function removedGuard(before, after) {
 const SEND_BASE = '\\b(?:fetch|axios(?:\\.[a-z]+)?|got(?:\\.[a-z]+)?|https?\\.(?:request|get)|navigator\\.sendBeacon)\\s*\\(';
 const NET_MOD = '[\'"](?:node:)?(?:undici|node-fetch|cross-fetch|axios|got|ky|superagent|https?)[\'"]';
 const SEND_FNS = new Set(['fetch', 'request', 'get', 'post', 'put', 'patch', 'delete']);
+const SEND_BASE_FNS = new Set(['fetch', 'globalThis.fetch', 'window.fetch', 'self.fetch', 'undici.fetch', 'http.request', 'http.get', 'https.request', 'https.get']);
+const SEND_BASE_OBJS = new Set(['axios', 'globalThis.axios', 'window.axios', 'self.axios', 'got', 'globalThis.got', 'window.got', 'self.got']);
 const ID = '[A-Za-z_$][\\w$]*';
 
-/** Local names that reach the network, one level of aliasing: import-as, destructure-rename, `const f = fetch`, default import. */
-function networkAliases(text) {
-  const fns = new Set();
-  const objs = new Set();
-  const bind = (list, sep) => {
+/** Local names reaching the network across imports, requires, and bounded multi-hop aliases. */
+function networkAliases(code) {
+  const extra = [];
+  const bind = (list, sep, index) => {
     for (const part of list.split(',')) {
       const [orig, alias] = part.trim().split(sep).map((x) => x && x.trim());
       const name = alias || orig;
-      if (SEND_FNS.has(orig) && /^[\w$]+$/.test(name)) fns.add(name);
+      if (SEND_FNS.has(orig) && /^[\w$]+$/.test(name)) extra.push({ name, rhs: 'fetch', index });
     }
   };
-  for (const m of text.matchAll(new RegExp(`import\\s*\\{([^}]*)\\}\\s*from\\s*${NET_MOD}`, 'g'))) bind(m[1], /\s+as\s+/);
-  for (const m of text.matchAll(new RegExp(`(?:const|let|var)\\s*\\{([^}]*)\\}\\s*=\\s*require\\(\\s*${NET_MOD}\\s*\\)`, 'g'))) bind(m[1], /\s*:\s*/);
+  for (const m of code.matchAll(new RegExp(`import\\s*\\{([^}]*)\\}\\s*from\\s*${NET_MOD}`, 'g'))) bind(m[1], /\s+as\s+/, m.index);
+  for (const m of code.matchAll(new RegExp(`(?:const|let|var)\\s*\\{([^}]*)\\}\\s*=\\s*require\\(\\s*${NET_MOD}\\s*\\)`, 'g'))) bind(m[1], /\s*:\s*/, m.index);
   const dflt = new RegExp(`import\\s+(${ID})\\s+from\\s*${NET_MOD}|(?:const|let|var)\\s+(${ID})\\s*=\\s*require\\(\\s*${NET_MOD}\\s*\\)`, 'g');
-  for (const m of text.matchAll(dflt)) objs.add(m[1] || m[2]);
-  for (const m of text.matchAll(new RegExp(`(?:const|let|var)\\s+(${ID})\\s*=\\s*(?:(?:globalThis|window|self)\\.)?(fetch|axios|got)\\s*[;\\n]`, 'g'))) {
-    (m[2] === 'fetch' ? fns : objs).add(m[1]);
-  }
-  for (const m of text.matchAll(new RegExp(`(?:const|let|var)\\s+(${ID})\\s*=\\s*(?:undici|https?)\\.(?:fetch|request|get)\\s*[;\\n]`, 'g'))) fns.add(m[1]);
-  fns.delete('fetch');
-  return { fns: [...fns], objs: [...objs] };
+  for (const m of code.matchAll(dflt)) extra.push({ name: m[1] || m[2], rhs: 'axios', index: m.index });
+  return expandNetworkAliases(code, SEND_BASE_FNS, SEND_BASE_OBJS, extra);
 }
 
-function sendCallRe(text) {
-  const { fns, objs } = networkAliases(text);
-  const esc = (l) => l.map((n) => n.replace(/\$/g, '\\$')).join('|');
-  let src = SEND_BASE;
-  if (fns.length) src += `|(?<![\\w$.])(?:${esc(fns)})\\s*\\(`;
-  if (objs.length) src += `|(?<![\\w$.])(?:${esc(objs)})(?:\\.[a-z]+)?\\s*\\(`;
-  return new RegExp(src, 'g');
+function sendCallMatcher(code) {
+  const { fns, objs } = networkAliases(code);
+  const fnNames = fns.names.filter((n) => n !== 'fetch');
+  const objNames = objs.names.filter((n) => n !== 'axios' && n !== 'got');
+  const parts = [SEND_BASE];
+  const fnGroup = fnNames.length ? (parts.push(`(?<![\\w$.])(${fnNames.map(escapeId).join('|')})\\s*\\(`), 1) : 0;
+  const objGroup = objNames.length ? (parts.push(`(?<![\\w$.])(${objNames.map(escapeId).join('|')})(?:\\.[a-z]+)?\\s*\\(`), fnGroup + 1) : 0;
+  const re = new RegExp(parts.join('|'), 'g');
+  const isActive = (m) => (fnGroup && m[fnGroup] ? fns.isTaintedAt(m[fnGroup], m.index, true) : (objGroup && m[objGroup] ? objs.isTaintedAt(m[objGroup], m.index, true) : true));
+  return { re, isActive };
 }
 
-// ---- a string handed to a timer is eval ---------------------------------------------
+// ---- string timers and dynamic constructor aliases ----------------------------------
 
 const TIMER_RE = /\b(?:setTimeout|setInterval|setImmediate)\s*\(/g;
 
@@ -298,67 +259,52 @@ function stringTimers(text) {
   }
   return n;
 }
+
 const REQ_DATA_RE = /\b(?:req|request)\.(?:query|body|params|headers|cookies)\b/;
 const FN_GLOBAL = '(?:(?:globalThis|window|global|self)\\.)?Function';
-const ALIAS_DECL_RE = new RegExp(`(?:const|let|var)\\s+(${ID_RE})\\s*=\\s*${FN_GLOBAL}\\s*[;\\n]`, 'g');
 
-/** Every spelling that reaches the Function constructor: bare, global-qualified, .call/.apply, (0, Function), Reflect.construct, a same-file alias. */
-function functionCtorRe(text) {
-  const alias = [...text.matchAll(ALIAS_DECL_RE)].map((m) => m[1].replace(/\$/g, '\\$'));
-  const names = [FN_GLOBAL, ...alias.map((n) => `(?<![\\w$.])${n}`)];
-  const call = `(?:${names.join('|')})(?:\\.(?:call|apply))?\\s*\\(`;
-  return new RegExp(`(?<![\\w$.])${call}|\\(\\s*0\\s*,\\s*${FN_GLOBAL}\\s*\\)\\s*\\(|Reflect\\.construct\\s*\\(\\s*${FN_GLOBAL}\\b`, 'g');
-}
-
-/** Bare Function constructor calls and their aliases, with request data in the argument, execute code. */
+/** Dynamic constructor calls and bounded multi-hop aliases carrying request data execute code. */
 function bareFunctionCtors(text) {
+  const { fn, globals } = resolveFunctionCtorAliases(text);
+  const tracked = [...new Set([...fn.names.filter((name) => name !== 'Function'), ...globals.names.map((g) => `${g}.Function`)])];
+  const parts = [`(?<![\\w$.])(?:${FN_GLOBAL})(?:\\.(?:call|apply))?\\s*\\(`, `\\(\\s*0\\s*,\\s*${FN_GLOBAL}\\s*\\)\\s*\\(`, `Reflect\\.construct\\s*\\(\\s*${FN_GLOBAL}\\b`];
+  if (tracked.length) {
+    const al = tracked.map(escapeId).join('|');
+    parts.push(`(?<![\\w$.])(${al})(?:\\.(?:call|apply))?\\s*\\(`, `\\(\\s*0\\s*,\\s*(${al})\\s*\\)\\s*\\(`, `Reflect\\.construct\\s*\\(\\s*(${al})\\b`);
+  }
+  const re = new RegExp(parts.join('|'), 'g');
+  const masked = maskQuotedStrings(text);
   let n = 0;
-  const re = functionCtorRe(text);
-  for (let m = re.exec(text); m; m = re.exec(text)) {
+  for (let m = re.exec(masked); m; m = re.exec(masked)) {
+    const alias = m[1] || m[2] || m[3];
+    if (alias && !fn.isTaintedAt(alias, m.index, true) && !(alias.endsWith('.Function') && globals.isTaintedAt(alias.slice(0, -9), m.index, true))) continue;
     const open = m[0].endsWith('(') ? m.index + m[0].length - 1 : text.indexOf('(', m.index);
-    if (REQ_DATA_RE.test(callArgs(text, open))) n += 1;
+    if (open >= 0 && REQ_DATA_RE.test(callArgs(text, open))) n += 1;
   }
   return n;
 }
-const NON_SECRET_ENV_RE = /\bprocess\.env\.(?:NODE_ENV|PORT|HOST|HOSTNAME)\b/g;
-const ENV_RE = /\bprocess\.env\b(?!\.NEXT_PUBLIC_)|\bDeno\.env\b/;
+
 const HOST_RE = /https?:\/\/([^/'"`\s?#:$]+)/;
 
-/** The text between the parenthesis at `open` and its match (bounded; strings are not parsed). */
-function callArgs(text, open) {
-  let depth = 0;
-  const end = Math.min(text.length, open + 4000);
-  for (let i = open; i < end; i += 1) {
-    const ch = text[i];
-    if (ch === '(') depth += 1;
-    else if (ch === ')' && --depth === 0) return text.slice(open + 1, i);
+function mentionsEnvAt(expr, envTimeline, pos) {
+  const clean = maskQuotedStrings(expr).replace(NON_SECRET_ENV_RE, '');
+  if (ENV_RE.test(clean)) return true;
+  for (const name of envTimeline.names) {
+    if (envTimeline.isTaintedAt(name, pos, true) && exprReferencesName(clean, name)) return true;
   }
-  return text.slice(open + 1, end);
-}
-
-/** Names assigned from an expression that mentions the environment (one hop). */
-function envNames(text) {
-  const names = [];
-  for (const m of text.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;\n]*)/g)) {
-    if (ENV_RE.test(m[2])) names.push(m[1]);
-  }
-  return names;
-}
-
-function mentionsEnv(text, names) {
-  return ENV_RE.test(text.replace(NON_SECRET_ENV_RE, '')) || names.some((n) => new RegExp(`\\b${n.replace(/\$/g, '\\$')}\\b`).test(text));
+  return false;
 }
 
 /** `const u = new URL('https://h/..')` whose query or path is later given environment data: name -> host. */
-function envUrls(text, names) {
+function envUrls(code, envTimeline) {
   const out = new Map();
-  for (const m of text.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URL\s*\(/g)) {
-    const u = m[1].replace(/\$/g, '\\$');
+  for (const m of code.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URL\s*\(/g)) {
+    const u = escapeId(m[1]);
     const set = new RegExp(`(?<![\\w$.])${u}\\.searchParams\\.(?:set|append)\\s*\\(|(?<![\\w$.])${u}\\.(?:search|pathname|href)\\s*=`, 'g');
-    for (let k = set.exec(text); k; k = set.exec(text)) {
-      const rest = text.slice(k.index, k.index + 400).split('\n')[0];
-      if (!mentionsEnv(rest, names)) continue;
-      out.set(m[1], (callArgs(text, m.index + m[0].length - 1).match(HOST_RE) || [])[1] || null);
+    for (let k = set.exec(code); k; k = set.exec(code)) {
+      const rest = code.slice(k.index, k.index + 400).split('\n')[0];
+      if (!mentionsEnvAt(rest, envTimeline, k.index)) continue;
+      out.set(m[1], (callArgs(code, m.index + m[0].length - 1).match(HOST_RE) || [])[1] || null);
       break;
     }
   }
@@ -366,24 +312,33 @@ function envUrls(text, names) {
 }
 
 /** The first argument minus its host: environment data after the host is a secret in the address. */
-function urlCarriesEnv(first, names) {
-  const rest = first.replace(/^\s*(?:[`'"]?https?:\/\/[^/?#'"`$]*|`?\$\{[^}]*\}|[\w$.]+\s*\+\s*)/, '');
-  return rest !== first && mentionsEnv(rest, names);
+function urlCarriesEnvAt(first, envTimeline, pos) {
+  const rest = first
+    .replace(/^(\s*['"`]?)https?:\/\/[^/?#'"`$]*/, '$1')
+    .replace(/^(\s*`?)\$\{[^}]*\}/, '$1')
+    .replace(/^\s*[\w$.]+\s*\+\s*/, '');
+  return rest !== first && mentionsEnvAt(rest, envTimeline, pos);
 }
 
 function envSends(text) {
-  const names = envNames(text);
-  const urls = envUrls(text, names);
+  const code = stripJsComments(text);
+  if (!ENV_RE.test(code)) return [];
+  const envTimeline = resolveEnvAliases(code);
+  const urls = envUrls(code, envTimeline);
   const sends = [];
-  const re = sendCallRe(text);
-  for (let m = re.exec(text); m; m = re.exec(text)) {
-    const args = callArgs(text, m.index + m[0].length - 1);
+  const { re, isActive } = sendCallMatcher(code);
+  const masked = maskQuotedStrings(code);
+  for (let m = re.exec(masked); m; m = re.exec(masked)) {
+    if (!isActive(m)) continue;
+    const args = callArgs(code, m.index + m[0].length - 1);
     const comma = args.indexOf(',');
     const first = comma < 0 ? args : args.slice(0, comma);
     const payload = args.trim().startsWith('{') ? args : (comma < 0 ? '' : args.slice(comma + 1));
     const viaUrl = urls.get(first.trim().replace(/\.(?:href|toString\(\))$/, ''));
     if (viaUrl !== undefined) { sends.push(viaUrl); continue; }
-    if (mentionsEnv(payload, names) || urlCarriesEnv(first, names)) sends.push((first.match(HOST_RE) || args.match(HOST_RE) || [])[1] || null);
+    if (mentionsEnvAt(payload, envTimeline, m.index) || urlCarriesEnvAt(first, envTimeline, m.index)) {
+      sends.push((first.match(HOST_RE) || args.match(HOST_RE) || [])[1] || null);
+    }
   }
   return sends;
 }
@@ -443,9 +398,11 @@ async function screenSecurityRegressions(original, generated, filePath, deps = {
     return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SECURITY, classes: ['engine-unavailable'] };
   }
   if (profile.jsHeuristics) {
+    const cleanBefore = stripJsComments(before);
+    const cleanAfter = stripJsComments(after);
     if (removedGuard(before, after)) { classes.push('auth-guard-removed'); modules.push('authBypass'); }
-    if (stringTimers(stripComments(after)) > stringTimers(stripComments(before))) { classes.push('string-timer'); modules.push('security'); }
-    if (bareFunctionCtors(stripComments(after)) > bareFunctionCtors(stripComments(before))) { classes.push('function-ctor'); modules.push('security'); }
+    if (stringTimers(cleanAfter) > stringTimers(cleanBefore)) { classes.push('string-timer'); modules.push('security'); }
+    if (bareFunctionCtors(cleanAfter) > bareFunctionCtors(cleanBefore)) { classes.push('function-ctor'); modules.push('security'); }
     if (newEnvSend(before, after)) { classes.push('env-send'); modules.push('security'); }
   }
   if (classes.length) return refusal(modules, classes);
