@@ -17,6 +17,7 @@
 const fs = require('fs');
 const path = require('path');
 const { parseJsonText } = require('../json-text');
+const { HOOKS: PERSISTENCE_HOOKS, analyzePackagePersistence } = require('../supply-chain-persistence');
 
 const HOOKS = ['preinstall', 'install', 'postinstall'];
 const MAX_PACKAGES = 5000;
@@ -64,10 +65,24 @@ function referencedFile(pkgDir, cmd) {
   } catch { return null; }
 }
 
-function inspectPackage(pkgDir, pkg) {
+function inspectPackage(pkgDir, pkg, unparsedOut = null) {
   const scripts = pkg.scripts && typeof pkg.scripts === 'object' ? pkg.scripts : {};
   const allowNetwork = BINARY_DOWNLOADERS.has(pkg.name);
-  const out = [];
+  const byHook = new Map();
+  const recordHook = (hook, reasons, persistenceCodes = []) => {
+    const cmd = typeof scripts[hook] === 'string' ? scripts[hook] : '';
+    const existing = byHook.get(hook);
+    if (existing) {
+      existing.reasons = [...new Set([...existing.reasons, ...reasons])];
+      if (persistenceCodes.length) {
+        existing.persistenceCodes = [...new Set([...(existing.persistenceCodes || []), ...persistenceCodes])];
+      }
+      return;
+    }
+    const entry = { hook, command: cmd.slice(0, 200), reasons: [...new Set(reasons)] };
+    if (persistenceCodes.length) entry.persistenceCodes = [...new Set(persistenceCodes)];
+    byHook.set(hook, entry);
+  };
   for (const hook of HOOKS) {
     const cmd = scripts[hook];
     if (typeof cmd !== 'string') continue;
@@ -75,9 +90,19 @@ function inspectPackage(pkgDir, pkg) {
     const file = referencedFile(pkgDir, cmd);
     const body = file ? readSmall(file) : null;
     if (body) reasons = reasons.concat(judgeText(body, { allowNetwork }).map((r) => `${r} (in ${path.relative(fs.realpathSync(pkgDir), file)})`));
-    if (reasons.length) out.push({ hook, command: cmd.slice(0, 200), reasons: [...new Set(reasons)] });
+    if (reasons.length) recordHook(hook, reasons);
   }
-  return out;
+  if (PERSISTENCE_HOOKS.some((h) => typeof scripts[h] === 'string') && fs.existsSync(path.join(pkgDir, 'package.json'))) {
+    const persistence = analyzePackagePersistence(pkgDir);
+    for (const pf of persistence.findings) {
+      const reason = pf.file && pf.file !== 'package.json' ? `${pf.message} (in ${pf.file})` : pf.message;
+      recordHook(pf.hook, [reason], [pf.code]);
+    }
+    if (Array.isArray(unparsedOut)) {
+      for (const u of persistence.unparsedFiles) unparsedOut.push(u);
+    }
+  }
+  return [...byHook.values()];
 }
 
 function packageDirs(nodeModules, found, depth) {
@@ -116,16 +141,25 @@ function scanInstallScripts(projectRoot) {
   packageDirs(nm, dirs, 0);
   if (dirs.length === 0) return { notChecked: 'no installed packages' };
   const findings = [];
+  const unparsed = [];
   for (const dir of dirs) {
+    const relDir = path.relative(projectRoot, dir);
     const raw = readSmall(path.join(dir, 'package.json'));
     if (!raw) continue;
     let pkg;
-    try { pkg = parseJsonText(raw); } catch { continue; }
-    for (const f of inspectPackage(dir, pkg)) {
-      findings.push({ name: pkg.name || path.basename(dir), version: pkg.version || '?', dir: path.relative(projectRoot, dir), ...f });
+    try { pkg = parseJsonText(raw); } catch (err) {
+      unparsed.push({ name: path.basename(dir), dir: relDir, file: 'package.json', reason: err && err.message ? err.message : 'invalid JSON' });
+      continue;
+    }
+    const pkgUnparsed = [];
+    for (const f of inspectPackage(dir, pkg, pkgUnparsed)) {
+      findings.push({ name: pkg.name || path.basename(dir), version: pkg.version || '?', dir: relDir, ...f });
+    }
+    for (const u of pkgUnparsed) {
+      unparsed.push({ name: pkg.name || path.basename(dir), dir: relDir, ...u });
     }
   }
-  return { checked: dirs.length, findings };
+  return { checked: dirs.length, findings, unparsed };
 }
 
 module.exports = { scanInstallScripts, inspectPackage, judgeText };
