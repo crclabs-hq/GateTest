@@ -104,28 +104,30 @@ function isEnvExpr(n, envVars, depth = 0) {
   }
   return false;
 }
-function containsEnvExpr(node, envVars, depth = 0) {
+function containsEnvExpr(node, envVars, envOptsVars, depth = 0) {
   if (!node || typeof node !== 'object' || depth > 16) return false;
   if (isEnvExpr(node, envVars)) return true;
+  if (envOptsVars && node.type === 'Identifier' && envOptsVars.has(node.name)) return true;
   if (node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') return false;
-  if (node.type === 'MemberExpression' && isEnvExpr(node.object, envVars)) return false;
+  if (node.type === 'MemberExpression' && isProcessEnv(node.object)) return false;
   if (node.type === 'CallExpression' && node.callee && (node.callee.type === 'FunctionExpression' || node.callee.type === 'ArrowFunctionExpression')) {
-    if (containsEnvExpr(node.callee.body, envVars, depth + 1)) return true;
+    if (containsEnvExpr(node.callee.body, envVars, envOptsVars, depth + 1)) return true;
   }
   for (const key of Object.keys(node)) {
     if (key === 'loc' || key === 'start' || key === 'end') continue;
     const val = node[key];
-    if (Array.isArray(val)) { if (val.some((c) => containsEnvExpr(c, envVars, depth + 1))) return true; }
-    else if (val && typeof val.type === 'string' && containsEnvExpr(val, envVars, depth + 1)) return true;
+    if (Array.isArray(val)) { if (val.some((c) => containsEnvExpr(c, envVars, envOptsVars, depth + 1))) return true; }
+    else if (val && typeof val.type === 'string' && containsEnvExpr(val, envVars, envOptsVars, depth + 1)) return true;
   }
   return false;
 }
-function argHasUnsafeEnv(arg, envVars, allowOptsEnv) {
-  if (!allowOptsEnv || !arg || arg.type !== 'ObjectExpression') return containsEnvExpr(arg, envVars);
+function argHasUnsafeEnv(arg, envVars, envOptsVars, allowOptsEnv) {
+  if (allowOptsEnv && arg && arg.type === 'Identifier' && envOptsVars && envOptsVars.has(arg.name)) return false;
+  if (!allowOptsEnv || !arg || arg.type !== 'ObjectExpression') return containsEnvExpr(arg, envVars, envOptsVars);
   return (arg.properties || []).some((p) => {
-    if (p.type === 'SpreadElement') return containsEnvExpr(p.argument, envVars);
+    if (p.type === 'SpreadElement') return containsEnvExpr(p.argument, envVars, envOptsVars);
     const k = p.key && !p.computed ? (p.key.name || literalStr(p.key)) : null;
-    return k !== 'env' && containsEnvExpr(p.value, envVars);
+    return k !== 'env' && containsEnvExpr(p.value, envVars, envOptsVars);
   });
 }
 
@@ -164,17 +166,22 @@ function containsDecoder(node, decodedVars) {
   return found;
 }
 
-function inspectJsCall(node, sourceName, decodedVars, envVars, state, signals) {
+function inspectJsCall(node, sourceName, decodedVars, envVars, envOptsVars, state, signals) {
   const full = calleeName(node.callee);
   const prop = full.includes('.') ? full.split('.').pop() : full;
   const args = node.arguments || [];
   if (full === 'require' && isNetModule(literalStr(args[0]))) state.netEgress = true;
   if (full === 'fetch' || /^(?:https?|net|dns)\.(?:request|get|connect|createConnection|lookup|resolve)/.test(full)) state.netEgress = true;
   if (full === 'Object.assign') {
-    if (args[0] && args[0].type === 'Identifier' && args.slice(1).some((a) => isEnvExpr(a, envVars))) envVars.add(args[0].name);
+    if (args.slice(1).some((a) => containsEnvExpr(a, envVars, envOptsVars))) {
+      let cur = args[0];
+      while (cur && cur.type === 'MemberExpression') cur = cur.object;
+      if (cur && cur.type === 'Identifier') envVars.add(cur.name);
+      else if (args[0] && args[0].type !== 'ObjectExpression') state.credRead = true;
+    }
   } else {
     const isExecCall = EXEC_FUNCS.has(prop) || prop === 'fork';
-    if (args.some((a) => argHasUnsafeEnv(a, envVars, isExecCall))) state.credRead = true;
+    if (args.some((a) => argHasUnsafeEnv(a, envVars, envOptsVars, isExecCall))) state.credRead = true;
   }
   if (/path\.(?:join|resolve)$/.test(full)) {
     const joined = extractPathArg(node);
@@ -199,11 +206,13 @@ function analyzeJsAst(ast, sourceName) {
   const signals = [];
   const decodedVars = new Set();
   const envVars = new Set();
+  const envOptsVars = new Set();
   const state = { credRead: false, netEgress: false };
   walkAst(ast, (node) => {
     if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier') {
       if (containsDecoder(node.init)) decodedVars.add(node.id.name);
-      if (argHasUnsafeEnv(node.init, envVars, true)) envVars.add(node.id.name);
+      if (argHasUnsafeEnv(node.init, envVars, envOptsVars, true)) envVars.add(node.id.name);
+      else if (containsEnvExpr(node.init, envVars, envOptsVars)) envOptsVars.add(node.id.name);
     }
     if (node.type === 'VariableDeclarator' && node.id.type === 'ObjectPattern' && isEnvExpr(node.init, envVars)) {
       for (const p of node.id.properties) {
@@ -213,7 +222,8 @@ function analyzeJsAst(ast, sourceName) {
     }
     if (node.type === 'AssignmentExpression' && node.left.type === 'Identifier') {
       if (containsDecoder(node.right)) decodedVars.add(node.left.name);
-      if (argHasUnsafeEnv(node.right, envVars, true)) envVars.add(node.left.name);
+      if (argHasUnsafeEnv(node.right, envVars, envOptsVars, true)) envVars.add(node.left.name);
+      else if (containsEnvExpr(node.right, envVars, envOptsVars)) envOptsVars.add(node.left.name);
     }
     if (node.type === 'ImportDeclaration' && isNetModule(literalStr(node.source))) state.netEgress = true;
     if (node.type === 'MemberExpression' && isEnvExpr(node.object, envVars)) {
@@ -223,7 +233,7 @@ function analyzeJsAst(ast, sourceName) {
     const lit = literalStr(node);
     if (lit && SENSITIVE_PATH_RE.test(lit)) state.credRead = true;
     if (node.type === 'NewExpression' && calleeName(node.callee) === 'XMLHttpRequest') state.netEgress = true;
-    if (node.type === 'CallExpression' || node.type === 'NewExpression') inspectJsCall(node, sourceName, decodedVars, envVars, state, signals);
+    if (node.type === 'CallExpression' || node.type === 'NewExpression') inspectJsCall(node, sourceName, decodedVars, envVars, envOptsVars, state, signals);
   });
   if (state.credRead && state.netEgress) signals.push(makeSignal('cred-env-exfil', sourceName, 'reads credentials or sensitive env and performs network egress'));
   return signals;
