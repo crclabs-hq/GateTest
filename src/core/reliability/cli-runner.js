@@ -15,11 +15,108 @@
 
 "use strict";
 
+const fs = require("fs");
+const path = require("path");
 const { loadCorpus, renderCorpusSummary } = require("./corpus-loader.js");
 const { runSuite } = require("./runner.js");
 const { createScannerAdapter } = require("./scanner-adapter.js");
 const { createCodeScannerAdapter } = require("./code-scanner-adapter.js");
 const { captureBaselines, compareCaseToBaseline } = require("./baseline-store.js");
+const { detectDrift, renderDriftMarkdown, extractSuiteRun } = require("./drift-detector.js");
+
+function notCheckedResult(message, json) {
+  const error = message.startsWith("NOT CHECKED:") ? message : `NOT CHECKED: ${message}`;
+  return {
+    exitCode: 2,
+    output: json ? JSON.stringify({ status: "NOT CHECKED", error }, null, 2) : error,
+    summary: { status: "NOT CHECKED", error },
+  };
+}
+
+/**
+ * Load and schema-validate a prior suite run from `--compare-run <path>` or
+ * an in-memory `baselineSuite` object. Always fails closed with `NOT CHECKED`.
+ */
+function loadBaselineRun({ compareRunPath, baselineSuite, _fs = fs }) {
+  const fail = (error) => ({ ok: false, error: error.startsWith("NOT CHECKED:") ? error : `NOT CHECKED: ${error}` });
+  if (compareRunPath != null) {
+    if (typeof compareRunPath !== "string" || !compareRunPath.trim()) {
+      return fail("--compare-run path must be a non-empty string");
+    }
+    const fsys = _fs || fs;
+    let raw;
+    try {
+      if (typeof fsys.lstatSync === "function") {
+        const st = fsys.lstatSync(compareRunPath);
+        if (st && typeof st.isSymbolicLink === "function" && st.isSymbolicLink()) {
+          return fail(`refusing to read --compare-run symlink "${compareRunPath}"`);
+        }
+      }
+      raw = fsys.readFileSync(compareRunPath, "utf8");
+    } catch (err) {
+      return fail(`unable to read --compare-run file "${compareRunPath}": ${err.message || String(err)}`);
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      return fail(`corrupt JSON in --compare-run file "${compareRunPath}": ${err.message || String(err)}`);
+    }
+    try {
+      return { ok: true, suite: extractSuiteRun(parsed, "baseline") };
+    } catch (err) {
+      return fail(err && err.message ? err.message : String(err));
+    }
+  }
+  if (baselineSuite != null) {
+    try {
+      return { ok: true, suite: extractSuiteRun(baselineSuite, "baseline") };
+    } catch (err) {
+      return fail(err && err.message ? err.message : String(err));
+    }
+  }
+  return { ok: true, suite: null };
+}
+
+/**
+ * Persist a JSON suite report atomically (tmp file + rename) with symlink guard.
+ */
+function writeReportAtomic(destPath, payload, _fs = fs) {
+  if (typeof destPath !== "string" || !destPath.trim()) {
+    throw new Error("NOT CHECKED: --out path must be a non-empty string");
+  }
+  const fsys = _fs || fs;
+  if (typeof fsys.lstatSync === "function" && fsys.existsSync(destPath)) {
+    const st = fsys.lstatSync(destPath);
+    if (st && typeof st.isSymbolicLink === "function" && st.isSymbolicLink()) {
+      throw new Error(`NOT CHECKED: refusing to write --out through symlink "${destPath}"`);
+    }
+  }
+  const dir = path.dirname(destPath);
+  if (dir && !fsys.existsSync(dir)) {
+    fsys.mkdirSync(dir, { recursive: true });
+  }
+  const content = JSON.stringify(payload, null, 2) + "\n";
+  const tmp = `${destPath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fsys.writeFileSync(tmp, content, "utf8");
+    if (typeof fsys.renameSync === "function") {
+      fsys.renameSync(tmp, destPath);
+    } else {
+      fsys.writeFileSync(destPath, content, "utf8");
+      if (typeof fsys.unlinkSync === "function") fsys.unlinkSync(tmp);
+    }
+  } catch (err) {
+    if (typeof fsys.unlinkSync === "function" && fsys.existsSync(tmp)) {
+      try {
+        fsys.unlinkSync(tmp);
+      } catch (cleanupErr) {
+        err.cleanupError = cleanupErr;
+      }
+    }
+    throw err;
+  }
+}
 
 /**
  * Run the reliability sweep.
@@ -47,6 +144,9 @@ async function runReliabilityCli({
   json = false,
   captureBaselines: shouldCaptureBaselines = false,
   compareBaselines: shouldCompareBaselines = false,
+  compareRunPath = null,
+  baselineSuite = null,
+  outPath = null,
   // Opt-in gate mode. Default stays exit 0 ("painkiller philosophy" — a
   // customer running the corpus should never be blocked by it). CI passes
   // strict:true so a false-positive regression can actually fail the build,
@@ -61,6 +161,14 @@ async function runReliabilityCli({
   if (!corpusRoot) {
     return { exitCode: 2, output: "corpusRoot is required", summary: null };
   }
+
+  // Fail closed before scanning if a baseline comparison report is missing,
+  // unreadable, corrupt JSON, or fails schema validation.
+  const baselineCheck = loadBaselineRun({ compareRunPath, baselineSuite, _fs });
+  if (!baselineCheck.ok) {
+    return notCheckedResult(baselineCheck.error, json);
+  }
+  const resolvedBaselineSuite = baselineCheck.suite;
 
   const loaded = loadCorpus(corpusRoot, _fs);
   if (loaded.cases.length === 0) {
@@ -126,15 +234,48 @@ async function runReliabilityCli({
     }));
   }
 
+  // Optional: compare suite run against a prior saved suite report
+  let suiteDrift = null;
+  if (resolvedBaselineSuite) {
+    try {
+      suiteDrift = detectDrift({
+        baseline: resolvedBaselineSuite,
+        latest: suite,
+        strict: true,
+      });
+    } catch (err) {
+      return notCheckedResult(
+        err && err.message ? err.message : `drift detection failed: ${String(err)}`,
+        json,
+      );
+    }
+  }
+
+  const reportPayload = { suite, captureResult, driftPerCase, suiteDrift };
+  if (outPath !== null && outPath !== undefined) {
+    try {
+      writeReportAtomic(outPath, reportPayload, _fs);
+    } catch (err) {
+      return notCheckedResult(
+        err && err.message && err.message.startsWith("NOT CHECKED:")
+          ? err.message
+          : `unable to write --out report "${outPath}": ${err ? err.message : String(err)}`,
+        json,
+      );
+    }
+  }
+
   const output = json
-    ? JSON.stringify({ suite, captureResult, driftPerCase }, null, 2)
-    : renderSuiteMarkdown(suite, loaded, { captureResult, driftPerCase });
+    ? JSON.stringify(reportPayload, null, 2)
+    : renderSuiteMarkdown(suite, loaded, { captureResult, driftPerCase, suiteDrift });
   // Default 0 (informational, painkiller philosophy). Under --strict, a failed
-  // case, an invalid manifest, or baseline drift is a build failure.
+  // case, an invalid manifest, baseline drift, or suite drift regressions fail.
+  const suiteRegressions = suiteDrift ? suiteDrift.regressions.length : 0;
   const strictFailures = strict
     ? suite.failed
       + loaded.invalid.length
       + (driftPerCase ? driftPerCase.filter((d) => d.status === "drift").length : 0)
+      + suiteRegressions
     : 0;
 
   return {
@@ -150,6 +291,9 @@ async function runReliabilityCli({
       baselinesWritten: captureResult ? captureResult.filter((r) => r.status === "written").length : null,
       casesWithDrift: driftPerCase ? driftPerCase.filter((d) => d.status === "drift").length : null,
       casesWithoutBaseline: driftPerCase ? driftPerCase.filter((d) => d.status === "no-baseline").length : null,
+      suiteRegressions: suiteDrift ? suiteRegressions : null,
+      suiteFixes: suiteDrift ? suiteDrift.fixes.length : null,
+      outPath: outPath || null,
     },
   };
 }
@@ -213,10 +357,17 @@ function renderSuiteMarkdown(suite, loaded, extras = {}) {
     }
   }
 
+  if (extras.suiteDrift) {
+    lines.push("");
+    lines.push(renderDriftMarkdown(extras.suiteDrift));
+  }
+
   return lines.join("\n");
 }
 
 module.exports = {
   runReliabilityCli,
   renderSuiteMarkdown,
+  loadBaselineRun,
+  writeReportAtomic,
 };

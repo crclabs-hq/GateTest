@@ -28,6 +28,47 @@
 
 "use strict";
 
+function isPlainObject(v) {
+  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+
+/**
+ * Validate a suite run object has a well-formed `results` array so malformed
+ * reports fail closed instead of silently reporting 0 regressions.
+ */
+function validateSuiteRun(run, label = "suite") {
+  const bad = (msg) => { throw new Error(`NOT CHECKED: invalid ${label} report: ${msg}`); };
+  if (!isPlainObject(run)) bad("expected JSON object");
+  if (!Array.isArray(run.results)) bad('missing "results" array');
+  for (let i = 0; i < run.results.length; i += 1) {
+    const entry = run.results[i];
+    if (!isPlainObject(entry)) bad(`results[${i}] must be an object`);
+    if (typeof entry.name !== "string" || !entry.name.trim()) bad(`results[${i}].name must be a non-empty string`);
+    if (typeof entry.passed !== "boolean") bad(`results[${i}].passed must be a boolean`);
+    if (entry.issues !== undefined && !Array.isArray(entry.issues)) bad(`results[${i}].issues must be an array`);
+    if (entry.totals !== undefined && !isPlainObject(entry.totals)) bad(`results[${i}].totals must be an object`);
+  }
+  return run;
+}
+
+/**
+ * Unwrap a CLI JSON report (`{ suite: { results: [...] } }`) or direct
+ * `runSuite()` object (`{ results: [...] }`) and validate its schema.
+ */
+function extractSuiteRun(payload, label = "suite") {
+  if (!isPlainObject(payload)) {
+    throw new Error(`NOT CHECKED: invalid ${label} report: expected JSON object`);
+  }
+  let suite = payload;
+  if (Object.prototype.hasOwnProperty.call(payload, "suite")) {
+    if (!isPlainObject(payload.suite)) {
+      throw new Error(`NOT CHECKED: invalid ${label} report: "suite" must be an object`);
+    }
+    suite = payload.suite;
+  }
+  return validateSuiteRun(suite, label);
+}
+
 function indexByName(suiteRun) {
   const out = new Map();
   for (const r of (suiteRun && suiteRun.results) || []) {
@@ -51,7 +92,9 @@ function percentile(nums, p) {
 }
 
 function summariseDurations(results) {
-  const durations = results.filter((r) => typeof r.durationMs === "number").map((r) => r.durationMs);
+  const durations = results
+    .filter((r) => typeof r.durationMs === "number" && Number.isFinite(r.durationMs))
+    .map((r) => r.durationMs);
   return {
     medianMs: median(durations),
     p95Ms: percentile(durations, 95),
@@ -63,13 +106,33 @@ function summariseDurations(results) {
  * Detect drift between baseline and latest suite runs.
  *
  * @param {object} args
- * @param {object} args.baseline   suiteRun JSON from prior nightly
- * @param {object} args.latest     suiteRun JSON from current nightly
+ * @param {object} args.baseline   suiteRun JSON from prior run (or CLI `{ suite }` envelope)
+ * @param {object} args.latest     suiteRun JSON from current run (or CLI `{ suite }` envelope)
+ * @param {boolean} [args.strict]  when true, null/undefined baseline or latest also fail closed
  * @returns {object}               drift report
  */
-function detectDrift({ baseline, latest }) {
-  const baseIdx = indexByName(baseline || { results: [] });
-  const latestIdx = indexByName(latest || { results: [] });
+function detectDrift(args) {
+  if (!isPlainObject(args)) {
+    throw new Error("NOT CHECKED: detectDrift requires an options object with baseline and latest");
+  }
+  const { baseline, latest, strict = false } = args;
+  let normBase;
+  let normLatest;
+  if (baseline == null) {
+    if (strict) throw new Error("NOT CHECKED: invalid baseline report: baseline is required");
+    normBase = { results: [] };
+  } else {
+    normBase = extractSuiteRun(baseline, "baseline");
+  }
+  if (latest == null) {
+    if (strict) throw new Error("NOT CHECKED: invalid latest report: latest is required");
+    normLatest = { results: [] };
+  } else {
+    normLatest = extractSuiteRun(latest, "latest");
+  }
+
+  const baseIdx = indexByName(normBase);
+  const latestIdx = indexByName(normLatest);
 
   const baseNames = new Set(baseIdx.keys());
   const latestNames = new Set(latestIdx.keys());
@@ -88,9 +151,9 @@ function detectDrift({ baseline, latest }) {
     const base = baseIdx.get(name);
     const lat = latestIdx.get(name);
     if (base.passed === false && lat.passed === true) {
-      fixes.push({ name, baselineIssues: base.issues, latestIssues: [] });
+      fixes.push({ name, baselineIssues: Array.isArray(base.issues) ? base.issues : [], latestIssues: [] });
     } else if (base.passed === true && lat.passed === false) {
-      regressions.push({ name, latestIssues: lat.issues, baselineIssues: [] });
+      regressions.push({ name, latestIssues: Array.isArray(lat.issues) ? lat.issues : [], baselineIssues: [] });
     } else {
       unchanged.push(name);
     }
@@ -103,24 +166,24 @@ function detectDrift({ baseline, latest }) {
   // "we added a noisy module" or "we silently lost a rule" pattern.
   const sumTotals = (run) => {
     let errs = 0, warns = 0;
-    for (const r of (run && run.results) || []) {
+    for (const r of run.results) {
       if (r && r.totals) {
-        errs += r.totals.errors || 0;
-        warns += r.totals.warnings || 0;
+        if (Number.isFinite(r.totals.errors)) errs += r.totals.errors;
+        if (Number.isFinite(r.totals.warnings)) warns += r.totals.warnings;
       }
     }
     return { errors: errs, warnings: warns };
   };
-  const baseTotals = sumTotals(baseline);
-  const latestTotals = sumTotals(latest);
+  const baseTotals = sumTotals(normBase);
+  const latestTotals = sumTotals(normLatest);
 
-  const basePerf = summariseDurations((baseline && baseline.results) || []);
-  const latPerf = summariseDurations((latest && latest.results) || []);
+  const basePerf = summariseDurations(normBase.results);
+  const latPerf = summariseDurations(normLatest.results);
 
   return {
     summary: {
-      baselineRunId: baseline?.runId || null,
-      latestRunId: latest?.runId || null,
+      baselineRunId: normBase.runId || null,
+      latestRunId: normLatest.runId || null,
       casesAdded: newCases.length,
       casesRemoved: removedCases.length,
       newlyFailing: regressions.length,
@@ -149,10 +212,15 @@ function detectDrift({ baseline, latest }) {
  * nightly-run PR description.
  */
 function renderDriftReport(drift) {
+  if (!isPlainObject(drift) || !isPlainObject(drift.summary) || !Array.isArray(drift.regressions)) {
+    throw new Error("NOT CHECKED: invalid drift report for rendering");
+  }
   const lines = [];
   lines.push("## GateTest reliability — nightly drift report");
   lines.push("");
   const s = drift.summary;
+  const medianDelta = Number.isFinite(s.performanceDelta?.medianMs) ? s.performanceDelta.medianMs : 0;
+  const p95Delta = Number.isFinite(s.performanceDelta?.p95Ms) ? s.performanceDelta.p95Ms : 0;
   lines.push("| Metric | Value |");
   lines.push("| --- | --- |");
   lines.push(`| Cases added | ${s.casesAdded} |`);
@@ -162,8 +230,8 @@ function renderDriftReport(drift) {
   lines.push(`| Unchanged | ${s.unchanged} |`);
   lines.push(`| Findings delta (errors) | ${s.findingsDelta.errors >= 0 ? "+" : ""}${s.findingsDelta.errors} |`);
   lines.push(`| Findings delta (warnings) | ${s.findingsDelta.warnings >= 0 ? "+" : ""}${s.findingsDelta.warnings} |`);
-  lines.push(`| Median scan time Δ | ${s.performanceDelta.medianMs >= 0 ? "+" : ""}${s.performanceDelta.medianMs.toFixed(0)}ms |`);
-  lines.push(`| p95 scan time Δ | ${s.performanceDelta.p95Ms >= 0 ? "+" : ""}${s.performanceDelta.p95Ms.toFixed(0)}ms |`);
+  lines.push(`| Median scan time Δ | ${medianDelta >= 0 ? "+" : ""}${medianDelta.toFixed(0)}ms |`);
+  lines.push(`| p95 scan time Δ | ${p95Delta >= 0 ? "+" : ""}${p95Delta.toFixed(0)}ms |`);
   lines.push("");
 
   if (drift.regressions.length > 0) {
@@ -175,19 +243,19 @@ function renderDriftReport(drift) {
     }
     lines.push("");
   }
-  if (drift.fixes.length > 0) {
+  if (Array.isArray(drift.fixes) && drift.fixes.length > 0) {
     lines.push(`### ✅ Fixed (${drift.fixes.length})`);
     lines.push("");
     for (const f of drift.fixes) lines.push(`- **${f.name}**`);
     lines.push("");
   }
-  if (drift.newCases.length > 0) {
+  if (Array.isArray(drift.newCases) && drift.newCases.length > 0) {
     lines.push(`### ➕ New cases (${drift.newCases.length})`);
     lines.push("");
     for (const n of drift.newCases) lines.push(`- ${n}`);
     lines.push("");
   }
-  if (drift.removedCases.length > 0) {
+  if (Array.isArray(drift.removedCases) && drift.removedCases.length > 0) {
     lines.push(`### ➖ Removed cases (${drift.removedCases.length})`);
     lines.push("");
     for (const n of drift.removedCases) lines.push(`- ${n}`);
@@ -200,6 +268,9 @@ function renderDriftReport(drift) {
 module.exports = {
   detectDrift,
   renderDriftReport,
+  renderDriftMarkdown: renderDriftReport,
+  validateSuiteRun,
+  extractSuiteRun,
   median,
   percentile,
 };
