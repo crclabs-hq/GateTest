@@ -29,7 +29,7 @@ const { handleChat, handleSupportMessage, supportAgentEnabled } = require('../we
 const { supportReport } = require('../website/app/lib/support/admin-report');
 
 const NOW = new Date('2026-12-07T04:00:00Z');
-const SECRET = 'test-session-secret-not-real'; // gluecron:allow-secret
+const SECRET = 'test-session-secret-not-real'; // merjax:allow-secret
 const makeLimiter = () => new RateLimiter({ ...PRESETS.chat, now: () => NOW.getTime() });
 
 beforeEach(() => ledger.at(1));
