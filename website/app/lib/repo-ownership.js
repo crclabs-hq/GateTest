@@ -18,6 +18,8 @@
  * 'not_checked'. Only 'owned' authorises; 'not_checked' maps to 503.
  */
 
+const { withTenantQuery } = require('./tenant-rls');
+
 /** "https://github.com/Owner/Repo.git/" -> { owner: 'owner', key: 'github.com/owner/repo' } or null */
 function parseRepo(repoUrl) {
   if (typeof repoUrl !== 'string' || repoUrl.length > 300) return null;
@@ -31,10 +33,10 @@ function parseRepo(repoUrl) {
 }
 
 async function paidScanOn(sql, who, repo) {
-  const rows = await sql`SELECT 1 AS ok FROM scans
+  const rows = await withTenantQuery(sql, who, (tx) => tx`SELECT 1 AS ok FROM scans
     WHERE LOWER(customer_email) = ${who}
       AND REGEXP_REPLACE(REGEXP_REPLACE(LOWER(RTRIM(repo_url, '/')), '\\.git$', ''), '^https?://', '') = ${repo.key}
-    LIMIT 1`;
+    LIMIT 1`);
   return rows.length > 0;
 }
 
