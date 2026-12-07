@@ -1,23 +1,11 @@
 'use strict';
 
-// =============================================================================
-// [GT-F.261] One-definition hygiene & hosted git isolation control-pair guard
-// (KIs 197, 198):
-//   1. Single-definition ratchet across src/, lib/, and website/app/ for:
-//        - defaultFetchStripeObject  (canonical: website/app/lib/full-report-auth-core.js)
-//        - classifyProviderReply     (canonical: website/app/lib/paid-checkout-lookup.js)
-//        - HOSTED_UNSAFE_MODULES     (canonical runtime: src/core/hosted-mode.js;
-//                                     sole static mirror: website/app/legal/_facts.js)
-//      Uses real acorn AST parsing for JS/CJS/MJS files and masked-source
-//      scanning (src/core/source-strip.js) for TS/TSX/JSX files, with zero
-//      silent skips and planted-duplicate negative controls proving a second
-//      definition fails the guard.
-//   2. Real git subprocess control pair for GIT_CONFIG_NOSYSTEM=1 and
-//      GIT_CONFIG_GLOBAL=/dev/null proving hostedGitEnv isolates git from
-//      planted GIT_CONFIG_SYSTEM / GIT_CONFIG_GLOBAL fsmonitor & alias configs
-//      while raw unscrubbed env reads and executes them, plus verification of
-//      every hosted git environment builder across src/ and website/app/.
-// =============================================================================
+// [GT-F.261] One-definition hygiene & hosted git isolation control-pair guard (KIs 197, 198):
+//   1. Single-definition ratchet across src/, lib/, website/app/ for defaultFetchStripeObject,
+//      classifyProviderReply, and HOSTED_UNSAFE_MODULES (fail-closed acorn AST for JS/CJS/MJS,
+//      masked-source for TS/TSX/JSX, with planted-duplicate and parse-error negative controls).
+//   2. Real git subprocess control pair for GIT_CONFIG_NOSYSTEM=1 & GIT_CONFIG_GLOBAL=/dev/null
+//      proving hostedGitEnv blocks planted system/global fsmonitor & aliases while raw env runs them.
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
@@ -39,43 +27,23 @@ const scanGitHardening = require('../website/app/lib/scan-git-hardening');
 const fullReportAuthCore = require('../website/app/lib/full-report-auth-core');
 const paidCheckoutLookup = require('../website/app/lib/paid-checkout-lookup');
 const { recordSpawns } = require('./helpers/hosted-git-probe');
-const { makeTempDir } = require('./helpers/tmp-dir');
+const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir');
+const { walkRepoFiles, getRegisteredWorktreePaths } = require('./helpers/worktree-skip');
 
 const ROOT = path.join(__dirname, '..');
 const SCAN_ROOTS = ['src', 'lib', 'website/app'];
 const SOURCE_EXT_RE = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/;
 const JS_AST_EXT_RE = /\.[cm]?js$/;
-const SKIP_DIRS = new Set(['node_modules', '.next', '.git', 'dist', 'build', 'coverage']);
-
-function listSourceFiles(relRoot) {
-  const absRoot = path.join(ROOT, relRoot);
-  if (!fs.existsSync(absRoot)) return [];
-  const out = [];
-  const walk = (dir) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (SKIP_DIRS.has(entry.name)) continue;
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (SOURCE_EXT_RE.test(entry.name)) out.push(full);
-    }
-  };
-  walk(absRoot);
-  return out.sort();
-}
-
-function toPosixRel(absPath) {
-  return path.relative(ROOT, absPath).split(path.sep).join('/');
-}
 
 function parseJsAst(source) {
   const opts = { ecmaVersion: 'latest', allowHashBang: true, allowReturnOutsideFunction: true, locations: true };
   try {
-    return acorn.parse(source, { ...opts, sourceType: 'module' });
-  } catch {
+    return { ast: acorn.parse(source, { ...opts, sourceType: 'module' }), error: null };
+  } catch (moduleErr) {
     try {
-      return acorn.parse(source, { ...opts, sourceType: 'script' });
-    } catch {
-      return null;
+      return { ast: acorn.parse(source, { ...opts, sourceType: 'script' }), error: null };
+    } catch (scriptErr) {
+      return { ast: null, error: scriptErr.message || moduleErr.message || 'acorn parse failed' };
     }
   }
 }
@@ -117,40 +85,35 @@ function lineAtOffset(source, index) {
   return source.slice(0, index).split('\n').length;
 }
 
-/**
- * Find every local definition of `symbolName` in `source`.
- * Parses plain JS/CJS/MJS with acorn AST; falls back to offset-preserving
- * masked-source matching (stripStringsAndComments) for TS/TSX/JSX.
- * Returns { mode: 'ast'|'masked', hits: Array<{ line: number, kind: string }> }.
- */
+// Find local definitions of `symbolName`: fail-closed acorn AST for JS/CJS/MJS, masked-source for TS/TSX/JSX.
 function findSymbolDefinitions(source, symbolName, filePath = 'inline.js') {
   const hits = [];
   if (JS_AST_EXT_RE.test(filePath)) {
-    const ast = parseJsAst(source);
-    if (ast) {
-      walkAst(ast, (node) => {
-        if (node.type === 'FunctionDeclaration' && node.id && node.id.name === symbolName) {
-          hits.push({ line: node.loc.start.line, kind: 'FunctionDeclaration' });
-        } else if (node.type === 'VariableDeclarator' && node.id && node.id.type === 'Identifier'
-          && node.id.name === symbolName && isDefinitionRhs(node.init)) {
-          hits.push({ line: node.loc.start.line, kind: `VariableDeclarator:${node.init.type}` });
-        } else if (node.type === 'AssignmentExpression' && node.left && node.left.type === 'MemberExpression'
-          && !node.left.computed && node.left.property && node.left.property.name === symbolName
-          && isDefinitionRhs(node.right)) {
-          hits.push({ line: node.loc.start.line, kind: `AssignmentExpression:${node.right.type}` });
-        }
-      });
-      return { mode: 'ast', hits };
-    }
+    const { ast, error } = parseJsAst(source);
+    if (!ast) return { mode: 'parse_error', hits, parseError: error };
+    walkAst(ast, (node) => {
+      if (node.type === 'FunctionDeclaration' && node.id && node.id.name === symbolName) {
+        hits.push({ line: node.loc.start.line, kind: 'FunctionDeclaration' });
+      } else if (node.type === 'VariableDeclarator' && node.id && node.id.type === 'Identifier'
+        && node.id.name === symbolName && isDefinitionRhs(node.init)) {
+        hits.push({ line: node.loc.start.line, kind: `VariableDeclarator:${node.init.type}` });
+      } else if (node.type === 'AssignmentExpression' && node.left && node.left.type === 'MemberExpression'
+        && !node.left.computed && node.left.property && node.left.property.name === symbolName
+        && isDefinitionRhs(node.right)) {
+        hits.push({ line: node.loc.start.line, kind: `AssignmentExpression:${node.right.type}` });
+      }
+    });
+    return { mode: 'ast', hits, parseError: null };
   }
 
   const masked = stripStringsAndComments(source);
   const esc = symbolName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const arrowRhs = `(?:async\\s*)?(?:<[^>]*>\\s*)?\\([^)]*\\)(?:\\s*:\\s*[^=;\\n]+?)?\\s*=>`;
+  const arrowRhs = `(?:(?:async\\s*)?(?:<[^>]*>\\s*)?\\([^)]*\\)(?:\\s*:\\s*[^=;\\n]+?)?|(?:async\\s+)?[A-Za-z_$][\\w$]*)\\s*=>`;
+  const defRhs = `(?:(?:async\\s+)?function\\b|${arrowRhs}|(?:Object\\.freeze\\s*\\(\\s*)?\\[)`;
   const patterns = [
     { kind: 'function', re: new RegExp(`\\b(?:async\\s+)?function\\s+${esc}\\s*(?:<[^>]*>\\s*)?\\(`, 'g') },
-    { kind: 'variable', re: new RegExp(`\\b(?:const|let|var)\\s+${esc}\\s*(?::[^=]+)?=\\s*(?:(?:async\\s+)?function\\b|${arrowRhs}|(?:async\\s+)?[A-Za-z_$][\\w$]*\\s*=>|(?:Object\\.freeze\\s*\\(\\s*)?\\[)`, 'g') },
-    { kind: 'assignment', re: new RegExp(`\\.\\s*${esc}\\s*=\\s*(?:(?:async\\s+)?function\\b|${arrowRhs}|(?:Object\\.freeze\\s*\\(\\s*)?\\[)`, 'g') },
+    { kind: 'variable', re: new RegExp(`\\b(?:const|let|var)\\s+${esc}\\s*(?::(?:[^=;\\n]|=>)+)?=(?!=|>)\\s*${defRhs}`, 'g') },
+    { kind: 'assignment', re: new RegExp(`\\.\\s*${esc}\\s*=(?!=|>)\\s*${defRhs}`, 'g') },
   ];
   for (const { kind, re } of patterns) {
     let m;
@@ -158,24 +121,22 @@ function findSymbolDefinitions(source, symbolName, filePath = 'inline.js') {
       hits.push({ line: lineAtOffset(source, m.index), kind });
     }
   }
-  return { mode: 'masked', hits };
+  return { mode: 'masked', hits, parseError: null };
 }
 
-/**
- * Audit a map of `{ relPath -> sourceText }` for single-definition compliance.
- * Fails (ok: false) if the canonical file is missing its definition or if ANY
- * other non-allowlisted file defines `symbolName`.
- */
+// Audit `{ relPath -> sourceText }` for single-definition compliance; fails closed on any JS parse failure.
 function auditSingleDefinition(filesByRel, symbolName, canonicalFile, allowedMirrors = []) {
   const allowed = new Set([canonicalFile, ...allowedMirrors]);
   const definitions = [];
   const unexpected = [];
+  const parseFailures = [];
   let astCount = 0;
   let maskedCount = 0;
 
   for (const [relPath, source] of filesByRel.entries()) {
     const res = findSymbolDefinitions(source, symbolName, relPath);
     if (res.mode === 'ast') astCount += 1;
+    else if (res.mode === 'parse_error') parseFailures.push({ file: relPath, error: res.parseError });
     else maskedCount += 1;
     if (res.hits.length > 0) {
       definitions.push({ file: relPath, hits: res.hits });
@@ -184,15 +145,21 @@ function auditSingleDefinition(filesByRel, symbolName, canonicalFile, allowedMir
   }
 
   const canonicalEntry = definitions.find((d) => d.file === canonicalFile);
-  const ok = Boolean(canonicalEntry && canonicalEntry.hits.length === 1 && unexpected.length === 0);
-  return { ok, definitions, unexpected, scanned: filesByRel.size, astCount, maskedCount };
+  const ok = Boolean(
+    canonicalEntry
+    && canonicalEntry.hits.length === 1
+    && unexpected.length === 0
+    && parseFailures.length === 0,
+  );
+  return { ok, definitions, unexpected, parseFailures, scanned: filesByRel.size, astCount, maskedCount };
 }
 
 function loadRepoSources() {
   const map = new Map();
-  for (const root of SCAN_ROOTS) {
-    for (const abs of listSourceFiles(root)) {
-      map.set(toPosixRel(abs), fs.readFileSync(abs, 'utf8'));
+  const worktreePaths = getRegisteredWorktreePaths(ROOT);
+  for (const under of SCAN_ROOTS) {
+    for (const rel of walkRepoFiles(ROOT, { under, exts: SOURCE_EXT_RE, skipDirs: ['build'], relative: true, worktreePaths })) {
+      map.set(rel, fs.readFileSync(path.join(ROOT, rel), 'utf8'));
     }
   }
   return map;
@@ -201,10 +168,13 @@ function loadRepoSources() {
 describe('[GT-F.261] One-definition ratchet across src/, lib/, and website/app/ (KI 198)', () => {
   const repoSources = loadRepoSources();
 
-  it('scans a substantial JS/TS corpus via acorn AST + masked source with zero empty scan', () => {
+  it('scans a substantial JS/TS corpus via acorn AST + masked source with zero parse failures', () => {
     assert.ok(repoSources.size > 100, `expected >100 source files across ${SCAN_ROOTS.join(', ')}, got ${repoSources.size}`);
+    const jsFileCount = [...repoSources.keys()].filter((rel) => JS_AST_EXT_RE.test(rel)).length;
     const probe = auditSingleDefinition(repoSources, 'defaultFetchStripeObject', 'website/app/lib/full-report-auth-core.js');
+    assert.equal(probe.parseFailures.length, 0, `unexpected JS AST parse failures: ${JSON.stringify(probe.parseFailures)}`);
     assert.ok(probe.astCount > 100, `expected >100 files parsed via acorn AST, got ${probe.astCount}`);
+    assert.equal(probe.astCount, jsFileCount, `expected every JS/CJS/MJS file (${jsFileCount}) to parse via acorn AST`);
     assert.equal(probe.astCount + probe.maskedCount, repoSources.size);
   });
 
@@ -245,50 +215,44 @@ describe('[GT-F.261] One-definition ratchet across src/, lib/, and website/app/ 
     assert.deepStrictEqual([...legalFacts.HOSTED_UNSAFE_MODULES], [...hostedMode.HOSTED_UNSAFE_MODULES]);
   });
 
-  it('CONTROL PAIR: planted second definitions FAIL the ratchet while imports, comments, and strings stay quiet', () => {
+  it('CONTROL PAIR: unparseable .js file fails the ratchet closed', () => {
+    const broken = new Map(repoSources);
+    broken.set('src/core/planted-syntax-error.js', 'function broken( { return ===;\n');
+    const res = auditSingleDefinition(broken, 'defaultFetchStripeObject', 'website/app/lib/full-report-auth-core.js');
+    assert.equal(res.ok, false, 'ratchet MUST fail closed on unparseable .js file');
+    assert.equal(res.parseFailures.length, 1);
+    assert.equal(res.parseFailures[0].file, 'src/core/planted-syntax-error.js');
+    assert.ok(res.parseFailures[0].error, 'parse failure must record error detail');
+  });
+
+  it('CONTROL PAIR: planted second definitions FAIL the ratchet while JS/TS imports, comments, and strings stay quiet', () => {
     const plantedDuplicates = [
-      {
-        symbol: 'defaultFetchStripeObject',
-        canonical: 'website/app/lib/full-report-auth-core.js',
-        file: 'website/app/lib/planted-dup-fn.js',
-        code: 'function defaultFetchStripeObject(p, k) { return Promise.resolve({ p, k }); }\n',
-      },
-      {
-        symbol: 'defaultFetchStripeObject',
-        canonical: 'website/app/lib/full-report-auth-core.js',
-        file: 'website/app/lib/planted-dup-arrow.ts',
-        code: 'export const defaultFetchStripeObject = (p: string): Promise<object> => Promise.resolve({ p });\n',
-      },
-      {
-        symbol: 'classifyProviderReply',
-        canonical: 'website/app/lib/paid-checkout-lookup.js',
-        file: 'website/app/lib/planted-classify.js',
-        code: 'function classifyProviderReply(body) { return { kind: "ok", body }; }\n',
-      },
-      {
-        symbol: 'classifyProviderReply',
-        canonical: 'website/app/lib/paid-checkout-lookup.js',
-        file: 'src/core/planted-classify-export.js',
-        code: 'exports.classifyProviderReply = (body) => ({ kind: "ok", body });\n',
-      },
-      {
-        symbol: 'HOSTED_UNSAFE_MODULES',
-        canonical: 'src/core/hosted-mode.js',
-        file: 'src/core/planted-unsafe.js',
-        code: "const HOSTED_UNSAFE_MODULES = Object.freeze(['lint', 'mutation']);\n",
-      },
+      ['defaultFetchStripeObject', 'website/app/lib/full-report-auth-core.js', 'website/app/lib/planted-dup-fn.js',
+        'function defaultFetchStripeObject(p, k) { return Promise.resolve({ p, k }); }\n'],
+      ['defaultFetchStripeObject', 'website/app/lib/full-report-auth-core.js', 'website/app/lib/planted-dup-arrow.ts',
+        'export const defaultFetchStripeObject = (p: string): Promise<object> => Promise.resolve({ p });\n'],
+      ['defaultFetchStripeObject', 'website/app/lib/full-report-auth-core.js', 'website/app/lib/planted-dup-typed-arrow.ts',
+        'export const defaultFetchStripeObject: (p: string) => Promise<object> = (p) => Promise.resolve({ p });\n'],
+      ['classifyProviderReply', 'website/app/lib/paid-checkout-lookup.js', 'website/app/lib/planted-classify.js',
+        'function classifyProviderReply(body) { return { kind: "ok", body }; }\n'],
+      ['classifyProviderReply', 'website/app/lib/paid-checkout-lookup.js', 'src/core/planted-classify-export.js',
+        'exports.classifyProviderReply = (body) => ({ kind: "ok", body });\n'],
+      ['classifyProviderReply', 'website/app/lib/paid-checkout-lookup.js', 'src/core/planted-classify-export.ts',
+        'exports.classifyProviderReply = body => ({ kind: "ok", body });\n'],
+      ['HOSTED_UNSAFE_MODULES', 'src/core/hosted-mode.js', 'src/core/planted-unsafe.js',
+        "const HOSTED_UNSAFE_MODULES = Object.freeze(['lint', 'mutation']);\n"],
     ];
 
-    for (const tc of plantedDuplicates) {
+    for (const [symbol, canonical, file, code] of plantedDuplicates) {
       const augmented = new Map(repoSources);
-      augmented.set(tc.file, tc.code);
-      const mirrors = tc.symbol === 'HOSTED_UNSAFE_MODULES' ? ['website/app/legal/_facts.js'] : [];
-      const res = auditSingleDefinition(augmented, tc.symbol, tc.canonical, mirrors);
-      assert.equal(res.ok, false, `ratchet MUST fail on planted duplicate ${tc.symbol} in ${tc.file}`);
-      assert.deepEqual(res.unexpected.map((u) => u.file), [tc.file]);
+      augmented.set(file, code);
+      const mirrors = symbol === 'HOSTED_UNSAFE_MODULES' ? ['website/app/legal/_facts.js'] : [];
+      const res = auditSingleDefinition(augmented, symbol, canonical, mirrors);
+      assert.equal(res.ok, false, `ratchet MUST fail on planted duplicate ${symbol} in ${file}`);
+      assert.deepEqual(res.unexpected.map((u) => u.file), [file]);
     }
 
-    const noiseFile = [
+    const jsNoiseFile = [
       '// function defaultFetchStripeObject() {}',
       '/* function classifyProviderReply() {} */',
       "const doc = 'const HOSTED_UNSAFE_MODULES = [\"lint\"];';",
@@ -298,155 +262,201 @@ describe('[GT-F.261] One-definition ratchet across src/, lib/, and website/app/ 
       'module.exports = { doc, defaultFetchStripeObject, classifyProviderReply, HOSTED_UNSAFE_MODULES };',
     ].join('\n');
 
+    const tsNoiseFile = [
+      '// export const defaultFetchStripeObject: (p: string) => Promise<object> = (p) => Promise.resolve({ p });',
+      '/* exports.classifyProviderReply = body => ({ kind: "ok", body }); */',
+      "const doc: string = 'const HOSTED_UNSAFE_MODULES = [\"lint\"];';",
+      "import { defaultFetchStripeObject as fetchFn } from './full-report-auth-core';",
+      'export const defaultFetchStripeObject: (p: string) => Promise<object> = fetchFn;',
+      "import { classifyProviderReply } from './paid-checkout-lookup';",
+      "import { HOSTED_UNSAFE_MODULES } from '../../../src/core/hosted-mode';",
+      'export { doc, classifyProviderReply, HOSTED_UNSAFE_MODULES };',
+    ].join('\n');
+
     for (const sym of ['defaultFetchStripeObject', 'classifyProviderReply', 'HOSTED_UNSAFE_MODULES']) {
-      assert.deepEqual(findSymbolDefinitions(noiseFile, sym, 'website/app/lib/clean-consumer.js').hits, []);
+      const jsQuiet = findSymbolDefinitions(jsNoiseFile, sym, 'website/app/lib/clean-consumer.js');
+      assert.equal(jsQuiet.mode, 'ast');
+      assert.deepEqual(jsQuiet.hits, []);
+
+      const tsQuiet = findSymbolDefinitions(tsNoiseFile, sym, 'website/app/lib/clean-consumer.ts');
+      assert.equal(tsQuiet.mode, 'masked');
+      assert.deepEqual(tsQuiet.hits, []);
     }
   });
 });
 
+function envWithoutGitVars(baseEnv = process.env) {
+  return Object.fromEntries(Object.entries(baseEnv).filter(([k]) => !/^git_/i.test(k)));
+}
+
 function makeHostileGitFixture() {
   const root = makeTempDir('gt-f261-hygiene-git-');
-  const repo = path.join(root, 'repo');
-  const fakeHome = path.join(root, 'home');
-  const systemMarker = path.join(root, 'system-alias-ran');
-  const fsmonitorMarker = path.join(root, 'fsmonitor-ran');
-  fs.mkdirSync(repo);
-  fs.mkdirSync(fakeHome);
+  try {
+    const repo = path.join(root, 'repo');
+    const fakeHome = path.join(root, 'home');
+    const systemMarker = path.join(root, 'system-alias-ran');
+    const globalMarker = path.join(root, 'global-alias-ran');
+    const fsmonitorMarker = path.join(root, 'fsmonitor-ran');
+    fs.mkdirSync(repo);
+    fs.mkdirSync(fakeHome);
 
-  const cleanInitEnv = hostedGitEnv({ ...process.env, HOME: fakeHome, XDG_CONFIG_HOME: fakeHome });
-  const initGit = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env: cleanInitEnv });
-  initGit(['init', '-q', '-b', 'main']);
-  fs.writeFileSync(path.join(repo, 'index.js'), 'module.exports = 1;\n');
-  initGit(['add', 'index.js']);
-  initGit(['-c', 'user.email=test@example.invalid', '-c', 'user.name=Test', 'commit', '-q', '-m', 'seed']);
+    const cleanInitEnv = hostedGitEnv({ ...envWithoutGitVars(process.env), HOME: fakeHome, XDG_CONFIG_HOME: fakeHome });
+    const initGit = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env: cleanInitEnv });
+    initGit(['init', '-q', '-b', 'main']);
+    fs.writeFileSync(path.join(repo, 'index.js'), 'module.exports = 1;\n');
+    initGit(['add', 'index.js']);
+    initGit(['-c', 'user.email=test@example.invalid', '-c', 'user.name=Test', 'commit', '-q', '-m', 'seed']);
 
-  const fsmonitorHook = path.join(root, 'planted-fsmonitor.sh');
-  fs.writeFileSync(fsmonitorHook, `#!/bin/sh\necho ran > ${JSON.stringify(fsmonitorMarker)}\nprintf '/\\0'\n`, { mode: 0o755 });
+    const fsmonitorHook = path.join(root, 'planted-fsmonitor.sh');
+    fs.writeFileSync(fsmonitorHook, `#!/bin/sh\necho ran > ${JSON.stringify(fsmonitorMarker)}\nprintf '/\\0'\n`, { mode: 0o755 });
 
-  const systemCfg = path.join(root, 'planted-system.gitconfig');
-  fs.writeFileSync(systemCfg, [
-    '[gatetest]',
-    '  systemleaked = yes',
-    '[core]',
-    `  fsmonitor = ${fsmonitorHook}`,
-    '[alias]',
-    `  gtprobe = !echo ran > ${JSON.stringify(systemMarker)}`,
-  ].join('\n') + '\n');
+    const systemCfg = path.join(root, 'planted-system.gitconfig');
+    fs.writeFileSync(systemCfg, [
+      '[gatetest]',
+      '  systemleaked = yes',
+      '[core]',
+      `  fsmonitor = ${JSON.stringify(`"${fsmonitorHook}"`)}`,
+      '[alias]',
+      `  gtprobe = ${JSON.stringify(`!echo ran > "${systemMarker}"`)}`,
+    ].join('\n') + '\n');
 
-  const globalCfg = path.join(fakeHome, '.gitconfig');
-  fs.writeFileSync(globalCfg, [
-    '[gatetest]',
-    '  globalleaked = yes',
-  ].join('\n') + '\n');
+    const globalCfg = path.join(fakeHome, '.gitconfig');
+    fs.writeFileSync(globalCfg, [
+      '[gatetest]',
+      '  globalleaked = yes',
+      '[alias]',
+      `  gtglobalprobe = ${JSON.stringify(`!echo ran > "${globalMarker}"`)}`,
+    ].join('\n') + '\n');
 
-  return { repo, fakeHome, systemCfg, globalCfg, systemMarker, fsmonitorMarker };
+    return { root, repo, fakeHome, systemCfg, globalCfg, systemMarker, globalMarker, fsmonitorMarker };
+  } catch (err) {
+    removeTempDir(root);
+    throw err;
+  }
 }
 
 describe('[GT-F.261] Hosted git GIT_CONFIG_NOSYSTEM & GIT_CONFIG_GLOBAL isolation control pair (KI 197)', () => {
-  it('CONTROL PAIR: raw unscrubbed git reads planted system/global configs & runs fsmonitor/alias; hostedGitEnv blocks all of them', () => {
-    const { repo, fakeHome, systemCfg, globalCfg, systemMarker, fsmonitorMarker } = makeHostileGitFixture();
-    const rawHostileEnv = {
-      ...process.env,
-      HOME: fakeHome,
-      XDG_CONFIG_HOME: fakeHome,
-      GIT_CONFIG_SYSTEM: systemCfg,
-      GIT_CONFIG_GLOBAL: globalCfg,
-    };
-    delete rawHostileEnv.GIT_CONFIG_NOSYSTEM;
+  it('CONTROL PAIR: raw unscrubbed git reads planted system/global configs & runs fsmonitor/aliases; hostedGitEnv blocks all of them', () => {
+    const {
+      root, repo, fakeHome, systemCfg, globalCfg, systemMarker, globalMarker, fsmonitorMarker,
+    } = makeHostileGitFixture();
+    try {
+      const rawHostileEnv = {
+        ...envWithoutGitVars(process.env),
+        HOME: fakeHome,
+        XDG_CONFIG_HOME: fakeHome,
+        GIT_CONFIG_SYSTEM: systemCfg,
+        GIT_CONFIG_GLOBAL: globalCfg,
+      };
 
-    // Negative control (unscrubbed env): real git reads BOTH planted configs and executes fsmonitor + alias.
-    const rawCfg = execFileSync('git', ['config', '--list'], { cwd: repo, encoding: 'utf8', env: rawHostileEnv });
-    assert.match(rawCfg, /gatetest\.systemleaked=yes/, 'negative control: raw git must read planted GIT_CONFIG_SYSTEM');
-    assert.match(rawCfg, /gatetest\.globalleaked=yes/, 'negative control: raw git must read planted GIT_CONFIG_GLOBAL');
+      // Negative control (unscrubbed env): real git reads BOTH planted configs and executes fsmonitor + aliases.
+      const rawCfg = execFileSync('git', ['config', '--list'], { cwd: repo, encoding: 'utf8', env: rawHostileEnv });
+      assert.match(rawCfg, /gatetest\.systemleaked=yes/, 'negative control: raw git must read planted GIT_CONFIG_SYSTEM');
+      assert.match(rawCfg, /gatetest\.globalleaked=yes/, 'negative control: raw git must read planted GIT_CONFIG_GLOBAL');
 
-    execFileSync('git', ['status', '--porcelain'], { cwd: repo, encoding: 'utf8', env: rawHostileEnv });
-    assert.equal(fs.existsSync(fsmonitorMarker), true, 'negative control: raw git executes planted core.fsmonitor');
+      execFileSync('git', ['status', '--porcelain'], { cwd: repo, encoding: 'utf8', env: rawHostileEnv });
+      assert.equal(fs.existsSync(fsmonitorMarker), true, 'negative control: raw git executes planted core.fsmonitor');
 
-    execFileSync('git', ['gtprobe'], { cwd: repo, encoding: 'utf8', env: rawHostileEnv });
-    assert.equal(fs.existsSync(systemMarker), true, 'negative control: raw git executes planted system alias');
+      execFileSync('git', ['gtprobe'], { cwd: repo, encoding: 'utf8', env: rawHostileEnv });
+      assert.equal(fs.existsSync(systemMarker), true, 'negative control: raw git executes planted system alias');
 
-    // Reset markers before testing hardened paths.
-    fs.rmSync(fsmonitorMarker, { force: true });
-    fs.rmSync(systemMarker, { force: true });
+      execFileSync('git', ['gtglobalprobe'], { cwd: repo, encoding: 'utf8', env: rawHostileEnv });
+      assert.equal(fs.existsSync(globalMarker), true, 'negative control: raw git executes planted global alias');
 
-    // Mechanism proof: GIT_CONFIG_NOSYSTEM=1 alone disables GIT_CONFIG_SYSTEM in real git.
-    const noSystemOnly = execFileSync('git', ['config', '--list'], {
-      cwd: repo, encoding: 'utf8', env: { ...rawHostileEnv, GIT_CONFIG_NOSYSTEM: '1' },
-    });
-    assert.doesNotMatch(noSystemOnly, /gatetest\.systemleaked/, 'GIT_CONFIG_NOSYSTEM=1 must block GIT_CONFIG_SYSTEM');
+      // Reset markers before testing hardened paths.
+      fs.rmSync(fsmonitorMarker, { force: true });
+      fs.rmSync(systemMarker, { force: true });
+      fs.rmSync(globalMarker, { force: true });
 
-    // Positive control: hostedGitEnv pins GIT_CONFIG_NOSYSTEM=1 + GIT_CONFIG_GLOBAL=os.devNull and strips GIT_CONFIG_SYSTEM.
-    const hardened = hostedGitEnv(rawHostileEnv);
-    assert.equal(hardened.GIT_CONFIG_NOSYSTEM, '1');
-    assert.equal(hardened.GIT_CONFIG_GLOBAL, os.devNull);
-    assert.equal(hardened.GIT_TERMINAL_PROMPT, '0');
-    assert.equal('GIT_CONFIG_SYSTEM' in hardened, false);
+      // Mechanism proof: GIT_CONFIG_NOSYSTEM=1 alone disables GIT_CONFIG_SYSTEM in real git.
+      const noSystemOnly = execFileSync('git', ['config', '--list'], {
+        cwd: repo, encoding: 'utf8', env: { ...rawHostileEnv, GIT_CONFIG_NOSYSTEM: '1' },
+      });
+      assert.doesNotMatch(noSystemOnly, /gatetest\.systemleaked/, 'GIT_CONFIG_NOSYSTEM=1 must block GIT_CONFIG_SYSTEM');
 
-    const hardenedCfg = execFileSync('git', ['config', '--list'], { cwd: repo, encoding: 'utf8', env: hardened });
-    assert.doesNotMatch(hardenedCfg, /gatetest\.systemleaked/);
-    assert.doesNotMatch(hardenedCfg, /gatetest\.globalleaked/);
-    assert.doesNotMatch(hardenedCfg, /core\.fsmonitor/);
+      // Positive control: hostedGitEnv pins GIT_CONFIG_NOSYSTEM=1 + GIT_CONFIG_GLOBAL=os.devNull and strips GIT_CONFIG_SYSTEM.
+      const hardened = hostedGitEnv(rawHostileEnv);
+      assert.equal(hardened.GIT_CONFIG_NOSYSTEM, '1');
+      assert.equal(hardened.GIT_CONFIG_GLOBAL, os.devNull);
+      assert.equal(hardened.GIT_TERMINAL_PROMPT, '0');
+      assert.equal('GIT_CONFIG_SYSTEM' in hardened, false);
 
-    // Real hosted gitSync('status') works cleanly and never triggers planted fsmonitor.
-    const statusOut = gitSync(['status', '--porcelain'], { hosted: true, cwd: repo, encoding: 'utf8', env: rawHostileEnv });
-    assert.equal(statusOut.trim(), '');
-    assert.equal(fs.existsSync(fsmonitorMarker), false, 'hosted gitSync must never trigger planted core.fsmonitor');
+      const hardenedCfg = execFileSync('git', ['config', '--list'], { cwd: repo, encoding: 'utf8', env: hardened });
+      assert.doesNotMatch(hardenedCfg, /gatetest\.systemleaked/);
+      assert.doesNotMatch(hardenedCfg, /gatetest\.globalleaked/);
+      assert.doesNotMatch(hardenedCfg, /core\.fsmonitor/);
 
-    // Real git with hostedGitEnv refuses the planted system alias.
-    const aliasRun = spawnSync('git', ['gtprobe'], { cwd: repo, encoding: 'utf8', env: hardened });
-    assert.notEqual(aliasRun.status, 0, 'planted system alias must not exist under hostedGitEnv');
-    assert.equal(fs.existsSync(systemMarker), false, 'planted system alias must never execute under hostedGitEnv');
+      // Real hosted gitSync('status') works cleanly and never triggers planted fsmonitor.
+      const statusOut = gitSync(['status', '--porcelain'], { hosted: true, cwd: repo, encoding: 'utf8', env: rawHostileEnv });
+      assert.equal(statusOut.trim(), '');
+      assert.equal(fs.existsSync(fsmonitorMarker), false, 'hosted gitSync must never trigger planted core.fsmonitor');
+
+      // Real git with hostedGitEnv refuses both planted system and global aliases.
+      const sysAliasRun = spawnSync('git', ['gtprobe'], { cwd: repo, encoding: 'utf8', env: hardened });
+      assert.notEqual(sysAliasRun.status, 0, 'planted system alias must not exist under hostedGitEnv');
+      assert.equal(fs.existsSync(systemMarker), false, 'planted system alias must never execute under hostedGitEnv');
+
+      const globalAliasRun = spawnSync('git', ['gtglobalprobe'], { cwd: repo, encoding: 'utf8', env: hardened });
+      assert.notEqual(globalAliasRun.status, 0, 'planted global alias must not exist under hostedGitEnv');
+      assert.equal(fs.existsSync(globalMarker), false, 'planted global alias must never execute under hostedGitEnv');
+    } finally {
+      removeTempDir(root);
+    }
   });
 
   it('every hosted git spawn environment path pins GIT_CONFIG_NOSYSTEM=1 and GIT_CONFIG_GLOBAL', () => {
     const emptyHome = makeTempDir('gt-f261-empty-home-');
-    const polluted = {
-      PATH: process.env.PATH,
-      GIT_CONFIG_NOSYSTEM: '0',
-      GIT_CONFIG_SYSTEM: '/tmp/hostile-system.gitconfig',
-      GIT_CONFIG_GLOBAL: '/tmp/hostile-global.gitconfig',
-    };
-
-    // 1. website/app/lib/scan-git-hardening.js gitEnv
-    const workerGitEnv = scanGitHardening.gitEnv(polluted, emptyHome);
-    assert.equal(workerGitEnv.GIT_CONFIG_NOSYSTEM, '1');
-    assert.equal(workerGitEnv.GIT_CONFIG_GLOBAL, '/dev/null');
-    assert.equal('GIT_CONFIG_SYSTEM' in workerGitEnv, false);
-
-    // 2. src/core/suite-env.js sandboxGitEnv
-    const sbEnv = sandboxGitEnv(emptyHome, emptyHome);
-    assert.equal(sbEnv.GIT_CONFIG_NOSYSTEM, '1');
-    assert.equal(sbEnv.GIT_CONFIG_GLOBAL, os.devNull);
-
-    // 3. BaseModule._exec and BaseModule._execFile in hosted mode
-    const rec = recordSpawns();
     try {
-      const mod = new BaseModule('probe', 'probe');
-      mod.hosted = true;
-      mod._exec('git status --porcelain', { cwd: process.cwd(), env: polluted });
-      mod._execFile('git', ['status', '--porcelain'], { cwd: process.cwd(), env: polluted });
-      assert.equal(rec.calls.length, 2);
-      for (const call of rec.calls) {
-        assert.equal(call.options.env.GIT_CONFIG_NOSYSTEM, '1');
-        assert.equal(call.options.env.GIT_CONFIG_GLOBAL, os.devNull);
-        assert.equal('GIT_CONFIG_SYSTEM' in call.options.env, false);
+      const polluted = {
+        PATH: process.env.PATH,
+        GIT_CONFIG_NOSYSTEM: '0',
+        GIT_CONFIG_SYSTEM: '/tmp/hostile-system.gitconfig',
+        GIT_CONFIG_GLOBAL: '/tmp/hostile-global.gitconfig',
+      };
+
+      // 1. website/app/lib/scan-git-hardening.js gitEnv
+      const workerGitEnv = scanGitHardening.gitEnv(polluted, emptyHome);
+      assert.equal(workerGitEnv.GIT_CONFIG_NOSYSTEM, '1');
+      assert.equal(workerGitEnv.GIT_CONFIG_GLOBAL, '/dev/null');
+      assert.equal('GIT_CONFIG_SYSTEM' in workerGitEnv, false);
+
+      // 2. src/core/suite-env.js sandboxGitEnv
+      const sbEnv = sandboxGitEnv(emptyHome, emptyHome);
+      assert.equal(sbEnv.GIT_CONFIG_NOSYSTEM, '1');
+      assert.equal(sbEnv.GIT_CONFIG_GLOBAL, os.devNull);
+
+      // 3. BaseModule._exec and BaseModule._execFile in hosted mode
+      const rec = recordSpawns();
+      try {
+        const mod = new BaseModule('probe', 'probe');
+        mod.hosted = true;
+        mod._exec('git status --porcelain', { cwd: process.cwd(), env: polluted });
+        mod._execFile('git', ['status', '--porcelain'], { cwd: process.cwd(), env: polluted });
+        assert.equal(rec.calls.length, 2);
+        for (const call of rec.calls) {
+          assert.equal(call.options.env.GIT_CONFIG_NOSYSTEM, '1');
+          assert.equal(call.options.env.GIT_CONFIG_GLOBAL, os.devNull);
+          assert.equal('GIT_CONFIG_SYSTEM' in call.options.env, false);
+        }
+      } finally {
+        rec.restore();
+      }
+
+      // 4. cli-engine-runner seedGitRepo routes through hostedGitEnv; app-server scanEnv + cloneEnv pin both vars
+      const runnerSrc = fs.readFileSync(path.join(ROOT, 'website/app/lib/cli-engine-runner.js'), 'utf8');
+      const seedMatch = /function seedGitRepo\([\s\S]*?\n\}/.exec(runnerSrc);
+      assert.ok(seedMatch, 'seedGitRepo must exist in website/app/lib/cli-engine-runner.js');
+      assert.match(seedMatch[0], /env:\s*hostedGitEnv\(/);
+
+      const appServerSrc = fs.readFileSync(path.join(ROOT, 'src/app-server.js'), 'utf8');
+      for (const fnName of ['scanEnv', 'cloneEnv']) {
+        const fnMatch = new RegExp(`function ${fnName}\\([\\s\\S]*?\\n\\}`).exec(appServerSrc);
+        assert.ok(fnMatch, `${fnName} must exist in src/app-server.js`);
+        assert.match(fnMatch[0], /GIT_CONFIG_NOSYSTEM:\s*'1'/);
+        assert.match(fnMatch[0], /GIT_CONFIG_GLOBAL:\s*os\.devNull/);
       }
     } finally {
-      rec.restore();
-    }
-
-    // 4. cli-engine-runner seedGitRepo routes through hostedGitEnv; app-server scanEnv + cloneEnv pin both vars
-    const runnerSrc = fs.readFileSync(path.join(ROOT, 'website/app/lib/cli-engine-runner.js'), 'utf8');
-    const seedMatch = /function seedGitRepo\([\s\S]*?\n\}/.exec(runnerSrc);
-    assert.ok(seedMatch, 'seedGitRepo must exist in website/app/lib/cli-engine-runner.js');
-    assert.match(seedMatch[0], /env:\s*hostedGitEnv\(/);
-
-    const appServerSrc = fs.readFileSync(path.join(ROOT, 'src/app-server.js'), 'utf8');
-    for (const fnName of ['scanEnv', 'cloneEnv']) {
-      const fnMatch = new RegExp(`function ${fnName}\\([\\s\\S]*?\\n\\}`).exec(appServerSrc);
-      assert.ok(fnMatch, `${fnName} must exist in src/app-server.js`);
-      assert.match(fnMatch[0], /GIT_CONFIG_NOSYSTEM:\s*'1'/);
-      assert.match(fnMatch[0], /GIT_CONFIG_GLOBAL:\s*os\.devNull/);
+      removeTempDir(emptyHome);
     }
   });
 });
