@@ -11,7 +11,7 @@ const REQUIRED_UNBUILT_IDS = Object.freeze([
   'soc2-type-2', 'iso-27001', 'saml-sso', 'customer-managed-kms', 'hipaa-baa',
 ]);
 
-const CERT_CLAIM_RE = /\bSOC\s?2\b|\bpen(?:etration)?[- ]?test(?:ing|s)?\b/i;
+const CERT_CLAIM_RE = /\bSOC\s?2\b|\bpen(?:etration)?[- ]?test(?:ing|s)?\b|\bISO(?:\/IEC)?\s*27001\b|\bHIPAA\s+(?:BAA|Business\s+Associate\s+Agreement)\b/i;
 const NEGATION_RE = /\b(no|not|never|neither|nor|without)\b/i;
 
 function isSafeRelativePath(rel) {
@@ -76,7 +76,7 @@ function validateSecurityQuestionnaire(data, opts = {}) {
         if (!existsSync(path.join(repoRoot, rel))) errors.push(`row ${id}: codeEvidence path does not exist on disk: ${rel}`);
       }
     }
-    if (unnegatedCertClaims(row.answer).length > 0) errors.push(`row ${id}: unnegated SOC 2 or penetration-test claim in answer`);
+    if (unnegatedCertClaims(row.answer).length > 0) errors.push(`row ${id}: unnegated certification/attestation claim (SOC 2, ISO 27001, HIPAA BAA, or penetration-test) in answer`);
   }
 
   return { valid: errors.length === 0, errors, counts: summarizeQuestionnaire(data) };

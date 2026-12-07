@@ -12,11 +12,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const {
-  VALID_STATUSES,
-  REQUIRED_UNBUILT_IDS,
-  unnegatedCertClaims,
-  summarizeQuestionnaire,
-  validateSecurityQuestionnaire,
+  VALID_STATUSES, REQUIRED_UNBUILT_IDS, unnegatedCertClaims,
+  summarizeQuestionnaire, validateSecurityQuestionnaire,
 } = require('../website/app/lib/security-questionnaire');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -39,11 +36,7 @@ describe('GT-F.57 security questionnaire data truth checks', () => {
       if (row.status === 'available' || row.status === 'partial') {
         assert.ok(row.codeEvidence.length >= 1, `row ${row.id} lacks codeEvidence`);
         for (const rel of row.codeEvidence) {
-          assert.equal(
-            fs.existsSync(path.join(REPO_ROOT, rel)),
-            true,
-            `row ${row.id} cites missing file: ${rel}`,
-          );
+          assert.equal(fs.existsSync(path.join(REPO_ROOT, rel)), true, `row ${row.id} cites missing file: ${rel}`);
         }
       }
     }
@@ -111,12 +104,7 @@ describe('GT-F.57 control pairs — validator rejects dishonest or broken rows',
     const res = validateSecurityQuestionnaire(makeSynthetic({}), { repoRoot: REPO_ROOT });
     assert.equal(res.valid, true);
     assert.deepEqual(res.errors, []);
-    assert.deepEqual(summarizeQuestionnaire(makeSynthetic({})), {
-      available: 1,
-      partial: 0,
-      not_available: 0,
-      total: 1,
-    });
+    assert.deepEqual(summarizeQuestionnaire(makeSynthetic({})), { available: 1, partial: 0, not_available: 0, total: 1 });
   });
 
   it('rejects a synthetic row citing a nonexistent codeEvidence path', () => {
@@ -135,20 +123,36 @@ describe('GT-F.57 control pairs — validator rejects dishonest or broken rows',
     }
   });
 
-  it('rejects path traversal and unnegated SOC 2 / penetration-test claims', () => {
+  it('rejects path traversal and enforces control pairs for SOC 2, ISO 27001, HIPAA BAA, and pen-test claims', () => {
     const traversal = makeSynthetic({ codeEvidence: ['../etc/passwd'] });
     const traversalRes = validateSecurityQuestionnaire(traversal, { repoRoot: REPO_ROOT });
     assert.equal(traversalRes.valid, false);
     assert.ok(traversalRes.errors.some((e) => /invalid codeEvidence path/.test(e)));
 
-    const badCert = makeSynthetic({
-      status: 'not_available',
-      answer: 'We hold a SOC 2 Type II report.',
-      codeEvidence: [],
-    });
-    const certRes = validateSecurityQuestionnaire(badCert, { repoRoot: REPO_ROOT });
-    assert.equal(certRes.valid, false);
-    assert.ok(certRes.errors.some((e) => /unnegated SOC 2 or penetration-test claim/.test(e)));
+    for (const answer of [
+      'We hold a SOC 2 Type II report.',
+      'We are ISO 27001 certified.',
+      'GateTest maintains ISO/IEC 27001 certification.',
+      'We execute a HIPAA BAA on request.',
+    ]) {
+      const res = validateSecurityQuestionnaire(
+        makeSynthetic({ status: 'not_available', answer, codeEvidence: [] }),
+        { repoRoot: REPO_ROOT },
+      );
+      assert.equal(res.valid, false, `unnegated claim must fail: ${answer}`);
+      assert.ok(res.errors.some((e) => /unnegated certification\/attestation claim/.test(e)));
+    }
+
+    for (const answer of [
+      'Not available. GateTest does not hold an ISO/IEC 27001 certification today.',
+      'Not available. GateTest does not offer a HIPAA BAA today.',
+    ]) {
+      const res = validateSecurityQuestionnaire(
+        makeSynthetic({ status: 'not_available', answer, codeEvidence: [] }),
+        { repoRoot: REPO_ROOT },
+      );
+      assert.equal(res.valid, true, `negated not_available row must pass: ${answer}`);
+    }
   });
 });
 
@@ -200,23 +204,17 @@ describe('GT-F.57 security-questionnaire library unit coverage', () => {
       assert.deepEqual(unnegatedCertClaims(v), []);
     }
     for (const claim of [
-      'We are SOC 2 Type II certified.',
-      'SOC2 attestation is available on request.',
-      'Annual penetration testing is completed by a third party.',
-      'External pen-tests run quarterly.',
-      'We passed a pen test last month.',
-    ]) {
-      assert.deepEqual(unnegatedCertClaims(claim), [claim]);
-    }
+      'We are SOC 2 Type II certified.', 'SOC2 attestation is available on request.',
+      'Annual penetration testing is completed by a third party.', 'External pen-tests run quarterly.',
+      'We passed a pen test last month.', 'We hold ISO 27001 certification.',
+      'Our ISO/IEC 27001 audit is current.', 'Enterprise plans include a HIPAA BAA.',
+    ]) assert.deepEqual(unnegatedCertClaims(claim), [claim]);
     for (const negated of [
-      'We do not hold a SOC 2 report.',
-      'No penetration testing has been performed yet.',
-      'We have never completed a SOC2 audit.',
-      'Neither SOC 2 nor ISO 27001 is claimed.',
-      'Operates without third-party pen-testing.',
-    ]) {
-      assert.deepEqual(unnegatedCertClaims(negated), []);
-    }
+      'We do not hold a SOC 2 report.', 'No penetration testing has been performed yet.',
+      'We have never completed a SOC2 audit.', 'Neither SOC 2 nor ISO 27001 is claimed.',
+      'Operates without third-party pen-testing.', 'We do not hold an ISO/IEC 27001 certification.',
+      'No HIPAA BAA is available today.',
+    ]) assert.deepEqual(unnegatedCertClaims(negated), []);
     assert.deepEqual(
       unnegatedCertClaims('We do not have ISO 27001. We are SOC 2 certified.'),
       ['We are SOC 2 certified.'],
@@ -363,16 +361,21 @@ describe('GT-F.57 security-questionnaire library unit coverage', () => {
       makeValidQuestionnaire({
         rows: [
           { id: 'honest-soc2', category: 'compliance', status: 'not_available', question: 'SOC 2?', answer: 'We do not have SOC 2 certification.', codeEvidence: [] },
+          { id: 'honest-iso', category: 'compliance', status: 'not_available', question: 'ISO?', answer: 'Not available. We do not hold ISO/IEC 27001.', codeEvidence: [] },
+          { id: 'honest-hipaa', category: 'compliance', status: 'not_available', question: 'HIPAA?', answer: 'Not available. We do not sign a HIPAA BAA.', codeEvidence: [] },
           { id: 'dishonest-soc2', category: 'compliance', status: 'available', question: 'SOC 2?', answer: 'We are SOC 2 Type II certified.', codeEvidence: ['src/auth/verify.js'] },
           { id: 'dishonest-pentest', category: 'compliance', status: 'partial', question: 'Pen testing?', answer: 'External penetration testing is performed annually.', codeEvidence: ['src/audit/logger.js'] },
+          { id: 'dishonest-iso', category: 'compliance', status: 'available', question: 'ISO?', answer: 'We maintain ISO/IEC 27001 compliance.', codeEvidence: ['src/auth/verify.js'] },
+          { id: 'dishonest-hipaa', category: 'compliance', status: 'available', question: 'HIPAA?', answer: 'Enterprise customers receive a HIPAA BAA.', codeEvidence: ['src/auth/verify.js'] },
         ],
       }),
       { repoRoot: '/repo', existsSync: fakeExists },
     );
     assert.equal(certRes.valid, false);
+    const certMsg = 'unnegated certification/attestation claim (SOC 2, ISO 27001, HIPAA BAA, or penetration-test) in answer';
     assert.deepEqual(certRes.errors, [
-      'row dishonest-soc2: unnegated SOC 2 or penetration-test claim in answer',
-      'row dishonest-pentest: unnegated SOC 2 or penetration-test claim in answer',
+      `row dishonest-soc2: ${certMsg}`, `row dishonest-pentest: ${certMsg}`,
+      `row dishonest-iso: ${certMsg}`, `row dishonest-hipaa: ${certMsg}`,
     ]);
 
     const defaultFsRes = validateSecurityQuestionnaire(
