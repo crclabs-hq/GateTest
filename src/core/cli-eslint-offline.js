@@ -177,6 +177,62 @@ function detectRepoEslintConfig(cwd) {
   return { flatPath: findFirst(FLAT_CONFIG_FILES), legacyPath: findFirst(LEGACY_CONFIG_FILES) };
 }
 
+function readJsonSafe(filePath) {
+  if (!isRegularFile(filePath)) return null;
+  try { return JSON.parse(fs.readFileSync(filePath, 'utf8')); } catch (err) { return err ? null : null; }
+}
+
+function readDeclaredEslintRange(cwd) {
+  const pkg = readJsonSafe(path.join(cwd, 'package.json'));
+  for (const sec of ['devDependencies', 'dependencies', 'peerDependencies', 'optionalDependencies']) {
+    if (pkg && pkg[sec] && typeof pkg[sec].eslint === 'string' && pkg[sec].eslint.trim()) return pkg[sec].eslint.trim();
+  }
+  return null;
+}
+
+function readEslintPackageVersion(binaryPath) {
+  let dir = path.dirname(realPathSafe(binaryPath) || binaryPath);
+  for (let i = 0; i < 4; i += 1) {
+    const pkg = readJsonSafe(path.join(dir, 'package.json'));
+    if (pkg && pkg.name === 'eslint' && typeof pkg.version === 'string') return pkg.version.trim();
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+function comparatorAllowsMajor(token, major) {
+  if (/^[*xX]/.test(token)) return true;
+  const m = /^(>=|<=|>|<|\^|~|=)?v?(\d+)(?:\.(\d+|[*xX]))?(?:\.(\d+|[*xX]))?/.exec(token);
+  if (!m) return true;
+  const [op, n] = [m[1] || '=', Number(m[2])];
+  const hasMinor = Boolean(m[3] && !/[*xX]/.test(m[3]));
+  const sub = (m[3] && m[3] !== '0' && !/[*xX]/.test(m[3])) || (m[4] && m[4] !== '0' && !/[*xX]/.test(m[4]));
+  if (op === '>=') return major >= n;
+  if (op === '>') return hasMinor ? major >= n : major > n;
+  if (op === '<=') return major <= n;
+  if (op === '<') return sub ? major <= n : major < n;
+  return major === n;
+}
+
+function rangeAllowsMajor(range, major) {
+  const trimmed = typeof range === 'string' ? range.trim() : '';
+  if (!trimmed || /^[*xX]$|^(?:latest|next|canary|file:|workspace:|git|http|npm:)/i.test(trimmed)) return true;
+  return trimmed.split(/\s*\|\|\s*/).some((branch) => {
+    const normalized = branch.trim().replace(/(>=|<=|>|<|\^|~|=)\s+/g, '$1');
+    const hyp = /^v?(\d+)(?:\.[\d*xX]+)*\s+-\s+v?(\d+)/.exec(normalized);
+    return hyp ? (major >= Number(hyp[1]) && major <= Number(hyp[2])) : normalized.split(/\s+/).filter(Boolean).every((tok) => comparatorAllowsMajor(tok, major));
+  });
+}
+
+function checkBundledEslintVersionCompat(cwd, binaryPath) {
+  const pinnedRange = readDeclaredEslintRange(cwd);
+  const bundledVersion = pinnedRange ? readEslintPackageVersion(binaryPath) : null;
+  const m = bundledVersion && /^(\d+)/.exec(bundledVersion);
+  return (!m || rangeAllowsMajor(pinnedRange, Number(m[1]))) ? null : { pinnedRange, bundledVersion, detail: `project pins eslint ${pinnedRange}, bundled fallback is ${bundledVersion}` };
+}
+
 function normalizeTargetFiles(files) {
   const list = files === undefined || files === null ? ['.'] : files;
   if (!Array.isArray(list)) return { error: 'invalid_file_argument' };
@@ -210,6 +266,10 @@ function buildOfflineEslintInvocation(targetDir, files, options = {}) {
   const cwd = path.resolve(targetDir);
   const resolved = resolveOfflineEslintBinary({ ...opts, targetDir: cwd });
   if (!resolved.ok) return fail('NOT CHECKED', resolved.reason, null, resolved.overrideRejected ? { overrideRejected: true } : {});
+  if (resolved.source === 'cli_bundled') {
+    const mismatch = checkBundledEslintVersionCompat(cwd, resolved.binaryPath);
+    if (mismatch) return fail('NOT CHECKED', 'eslint_major_version_mismatch', cwd, mismatch);
+  }
   const normalized = normalizeTargetFiles(files);
   if (normalized.error) return fail(normalized.error === 'no_files_provided' ? 'NOT CHECKED' : 'BLOCKED', normalized.error, cwd);
 
