@@ -12,11 +12,12 @@
  * The option the runner reads is `licensedModules: string[]` (registry names).
  *
  * The module ids and the entitlement string are imported from
- * src/core/licensed-modules.js (the engine's one home); nothing is copied.
+ * src/core/licensed-modules-catalog.js (the engine's browser-safe home,
+ * re-exported by src/core/licensed-modules.js); nothing is copied.
  */
 
 const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
-const { LICENSED_MODULES } = require('../../../src/core/licensed-modules');
+const { LICENSED_MODULES } = require('../../../src/core/licensed-modules-catalog');
 
 /** Registry names of the modules that need an entitlement. */
 const LICENSED_MODULE_IDS = Object.freeze(Object.keys(LICENSED_MODULES));

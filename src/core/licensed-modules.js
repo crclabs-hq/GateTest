@@ -15,20 +15,10 @@
 const licenseClient = require('./license-client');
 const { siteUrl } = require('./site-url');
 const { allPackEntitlements } = require('./paid-packs');
-
-/** module id -> entitlement. Add a licensed module here and nowhere else. */
-const LICENSED_MODULES = Object.freeze({ noSlop: 'no-slop' });
+const { LICENSED_MODULES, isLicensed, entitlementFor } = require('./licensed-modules-catalog');
 
 const KEY_ENV_VAR = 'GATETEST_API_KEY';
 const NOT_CHECKED_NO_KEY = `No-Slop Gate needs a GateTest key (${siteUrl('/pricing').replace(/^https?:\/\//, '')})`;
-
-function isLicensed(moduleName) {
-  return Object.prototype.hasOwnProperty.call(LICENSED_MODULES, moduleName);
-}
-
-function entitlementFor(moduleName) {
-  return isLicensed(moduleName) ? LICENSED_MODULES[moduleName] : null;
-}
 
 /**
  * The licensed modules whose absence makes THIS run NOT CHECKED (Doctrine 1,

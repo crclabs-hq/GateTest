@@ -11,6 +11,7 @@ const path = require('node:path');
 const ROOT = path.resolve(__dirname, '..');
 const ent = require(path.join(ROOT, 'website/app/lib/licensed-entitlement.js'));
 const { LICENSED_MODULES } = require(path.join(ROOT, 'src/core/licensed-modules.js'));
+const { LICENSED_MODULES: CATALOG_MODULES } = require(path.join(ROOT, 'src/core/licensed-modules-catalog.js'));
 const ledger = require('./helpers/schema-ledger');
 
 // The table is created by the migration runner (ADR-003); the store only asks the ledger.
@@ -25,10 +26,10 @@ describe('licensed module ids: imported from the engine home, never copied', () 
   });
 
   it('the website ids are exactly the engine ids, and the files import the engine file', () => {
+    assert.strictEqual(LICENSED_MODULES, CATALOG_MODULES, 'licensed-modules re-exports the catalog object');
     assert.deepStrictEqual([...ent.LICENSED_MODULE_IDS], Object.keys(LICENSED_MODULES));
-    for (const f of ['website/app/lib/licensed-entitlement.js', 'website/app/lib/license-verify.js']) {
-      assert.match(read(f), /require\('\.\.\/\.\.\/\.\.\/src\/core\/licensed-modules'\)/, `${f} imports the engine home`);
-    }
+    assert.match(read('website/app/lib/licensed-entitlement.js'), /require\('\.\.\/\.\.\/\.\.\/src\/core\/licensed-modules-catalog'\)/, 'licensed-entitlement.js imports the browser-safe engine catalog');
+    assert.match(read('website/app/lib/license-verify.js'), /require\('\.\.\/\.\.\/\.\.\/src\/core\/licensed-modules'\)/, 'license-verify.js imports the engine home');
     assert.doesNotMatch(read('website/app/lib/licensed-entitlement.js'), /Object\.freeze\(\['noSlop'\]\)/, 'no local list');
   });
 

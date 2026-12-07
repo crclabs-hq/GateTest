@@ -279,5 +279,9 @@ describe('GT-F.126 licensed-modules resolveEntitlements integration', () => {
     assert.equal(expired.source, 'none');
     assert.equal(expired.entitlements.size, 0);
     assert.match(expired.keyReason, /^not checked: /);
+
+    const nullEnv = await verify('', { env: null });
+    assert.equal(nullEnv.ok, false);
+    assert.match(nullEnv.reason, /^not checked: no key supplied/);
   });
 });

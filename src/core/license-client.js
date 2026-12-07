@@ -50,6 +50,12 @@ function notChecked(why) {
   return { ok: false, reason: `not checked: ${why}` };
 }
 
+function safeIsoDate(ms) {
+  if (!Number.isFinite(ms)) return null;
+  const d = new Date(ms);
+  return Number.isFinite(d.getTime()) ? d.toISOString() : null;
+}
+
 function normalizePem(value) {
   if (typeof value !== 'string') return value;
   const trimmed = value.trim();
@@ -132,13 +138,13 @@ function verifyOffline(token, options, env) {
       entitlements: [...claims.features],
       org: claims.orgId,
       tier: claims.tier,
-      expiresAt: new Date(claims.expiresAt).toISOString(),
+      expiresAt: safeIsoDate(claims.expiresAt),
       source: 'offline_token',
       grace: Boolean(verdict.inGrace),
     };
     if (verdict.inGrace) {
       const graceUntilMs = claims.expiresAt + (claims.gracePeriodSec * 1000);
-      result.graceUntil = new Date(graceUntilMs).toISOString();
+      result.graceUntil = safeIsoDate(graceUntilMs);
       result.graceRemainingSec = verdict.graceRemainingSec;
       result.warning = `offline entitlement token is in grace period (${verdict.graceRemainingSec}s remaining)`;
     }
@@ -206,7 +212,7 @@ async function verify(key, opts = {}) {
     ? options.offlineToken
     : (env && typeof env[OFFLINE_TOKEN_ENV_VAR] === 'string' ? env[OFFLINE_TOKEN_ENV_VAR] : '');
   const offlineToken = typeof rawOffline === 'string' ? rawOffline.trim() : '';
-  const offlineMode = options.offline === true || (options.offline !== false && isOffline(env));
+  const offlineMode = options.offline === true || (options.offline !== false && Boolean(env && isOffline(env)));
 
   if (k.startsWith(TOKEN_PREFIX_DOT)) return verifyOffline(k, options, env);
   if (!k && offlineToken) return verifyOffline(offlineToken, options, env);
