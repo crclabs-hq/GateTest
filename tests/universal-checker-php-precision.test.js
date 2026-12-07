@@ -184,6 +184,13 @@ describe('universal-checker PHP precision (php:mysql-legacy, php:unescaped-super
           'echo $obj?->raw($_GET["x"]);',
           'echo Html::tag("div", $_GET["x"]);',
           'echo $view->wrap("<p>" . $_GET["x"] . "</p>");',
+          "echo $this->escape($_GET['name']);",
+          'echo $wpdb->prepare("SELECT * FROM users WHERE name = %s", $_GET["x"]);',
+          'echo $request->query("fallback", $_GET["x"]);',
+          'echo $this->db->escape($_GET["x"]);',
+          'echo $template->execute($_GET["x"]);',
+          'echo $html->e("div", $_GET["x"]);',
+          'echo $pdo->query("SELECT " . $_GET["x"])->fetchColumn();',
         ].join('\n') + '\n',
       );
 
@@ -191,8 +198,11 @@ describe('universal-checker PHP precision (php:mysql-legacy, php:unescaped-super
       runLanguageChecks('php', tmpDir, result);
       const hits = findingsFor(result, 'unescaped-super');
 
-      assert.equal(hits.length, 13);
-      assert.deepEqual(hits.map((h) => h.line), [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+      assert.equal(hits.length, 20);
+      assert.deepEqual(
+        hits.map((h) => h.line),
+        [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21],
+      );
       for (const hit of hits) {
         assert.equal(hit.severity, 'error');
       }
@@ -209,9 +219,15 @@ describe('universal-checker PHP precision (php:mysql-legacy, php:unescaped-super
           "echo htmlspecialchars($_GET['name'], ENT_QUOTES, 'UTF-8');",
           "echo esc_html($_GET['name']);",
           "echo esc_attr($_POST['label']);",
-          "echo $this->escape($_GET['name']);",
-          "echo $escaper->escapeHtml($_GET['name']);",
+          "echo $view->escapeHtml($_GET['x']);",
+          "echo $view->escape_html($_GET['x']);",
+          "echo Html::esc($_GET['x']);",
           "echo $repo->count($_GET['name']);",
+          "echo $guard->exists($_GET['id']);",
+          "echo $set->has($_GET['k']);",
+          "echo $set->contains($_GET['k']);",
+          "echo $validator->isValid($_GET['x']);",
+          "echo $bag->isEmpty($_GET['x']);",
           "echo (int) $_GET['id'];",
           "echo intval($_GET['page']);",
         ].join('\n') + '\n',

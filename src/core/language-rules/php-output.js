@@ -46,11 +46,10 @@ const PREDICATE_PREFIXES = ['is_', 'ctype_'];
 const NON_PASSTHROUGH_CALLS = new Set([
   'mysql_query', 'mysqli_query', 'pg_query', 'sqlite_query',
 ]);
-// Strict allowlist of object/static method names whose return value is HTML-escaped,
-// a DB statement/result handle, or a boolean/numeric measure (never passthrough/render/format).
+// Strict allowlist of object/static method names whose return value is unambiguously
+// HTML-escaped or a boolean predicate (never DB/SQL escaping, query/prepare/execute, or passthrough).
 const SAFE_METHOD_CALLS = new Set([
-  'escape', 'e', 'esc', 'escapehtml', 'escape_html',
-  'prepare', 'query', 'execute',
+  'escapehtml', 'escape_html', 'esc',
   'exists', 'has', 'contains', 'isvalid', 'isempty',
 ]);
 const SAFE_CAST_RE = /\(\s*(?:int|integer|float|double|bool|boolean)\s*\)\s*$/;
