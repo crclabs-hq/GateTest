@@ -171,22 +171,29 @@ function createClient({ env = process.env, fetchImpl = globalThis.fetch } = {}) 
     return open.find((p) => p.head && p.head.ref === head) || null;
   }
 
-  /** 'created' | 'updated', the number and URL. One open PR per head branch. */
-  async function upsertPull({ head, base, title, body }) {
+  /** 'created' | 'updated', the number, URL, and actual server-reported draft state. One open PR per head branch. */
+  async function upsertPull({ head, base, title, body, draft }) {
+    const draftOf = (primary, fallback) => {
+      if (primary && typeof primary.draft === 'boolean') return primary.draft;
+      if (fallback && typeof fallback.draft === 'boolean') return fallback.draft;
+      return null;
+    };
     const existing = await findOpenPull(head, base);
     if (existing) {
-      await request('PATCH', `/pulls/${existing.number}`, { body: { title, body } });
-      return { action: 'updated', number: existing.number, url: existing.html_url || null };
+      const patched = await request('PATCH', `/pulls/${existing.number}`, { body: { title, body } });
+      return { action: 'updated', number: existing.number, url: existing.html_url || null, draft: draftOf(patched.data, existing) };
     }
-    const res = await request('POST', '/pulls', { body: { title, head, base, body }, accept: [422] });
+    const payload = typeof draft === 'boolean' ? { title, head, base, body, draft } : { title, head, base, body };
+    const res = await request('POST', '/pulls', { body: payload, accept: [422] });
     if (res.status === 422) {
       // A 422 is also "a pull request already exists" when two runs race.
       const raced = await findOpenPull(head, base);
       if (!raced) throw new ForgeError(`POST /pulls refused (HTTP 422): ${String((res.data && res.data.message) || '').slice(0, 200)}`, 422);
-      await request('PATCH', `/pulls/${raced.number}`, { body: { title, body } });
-      return { action: 'updated', number: raced.number, url: raced.html_url || null };
+      const patched = await request('PATCH', `/pulls/${raced.number}`, { body: { title, body } });
+      return { action: 'updated', number: raced.number, url: raced.html_url || null, draft: draftOf(patched.data, raced) };
     }
-    return { action: 'created', number: res.data.number, url: res.data.html_url || null };
+    const created = res.data && typeof res.data === 'object' ? res.data : {};
+    return { action: 'created', number: created.number, url: created.html_url || null, draft: draftOf(created) };
   }
 
   /** Start a workflow on a ref (the one run kind a job token may still start). */
