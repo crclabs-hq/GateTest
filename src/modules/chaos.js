@@ -206,6 +206,7 @@ class ChaosModule extends BaseModule {
         retries: 2,
         backoffMs: 250,
         waitUntil: 'networkidle',
+        onRetry: () => { failedRequests.length = 0; },
       });
       await page.waitForTimeout(2000);
 
@@ -302,6 +303,7 @@ class ChaosModule extends BaseModule {
         retries: 2,
         backoffMs: 250,
         waitUntil: 'domcontentloaded',
+        onRetry: () => { blockedResources.length = 0; },
       });
       await page.waitForTimeout(1000);
 

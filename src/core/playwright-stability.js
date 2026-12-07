@@ -30,6 +30,13 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_BACKOFF_MS = 500;
 const NON_RETRYABLE_NAVIGATION_RE = /ERR_NAME_NOT_RESOLVED|ERR_BLOCKED_BY_CLIENT|ERR_INVALID_URL|ERR_CERT_|ERR_DISALLOWED_URL_SCHEME/i;
 const TRANSPARENT_GIF_1X1 = Buffer.from('R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==', 'base64');
+const STUB_FALLBACK = { status: 204, body: '', headers: { 'content-type': 'text/plain' } };
+const STUB_BY_TYPE = new Map([
+  ['image', { status: 200, contentType: 'image/gif', body: TRANSPARENT_GIF_1X1 }],
+  ['document', { status: 200, contentType: 'text/html', body: '' }],
+  ['script', { status: 200, contentType: 'application/javascript', body: '' }],
+  ['stylesheet', { status: 200, contentType: 'text/css', body: '' }],
+]);
 
 // ---------------------------------------------------------------------------
 // Third-party patterns — block requests to known tracking domains and
@@ -225,11 +232,8 @@ async function installThirdPartyStubs(page, opts = {}) {
         const url = req && typeof req.url === 'function' ? req.url() : '';
         if (isThirdPartyUrl(url, targetOpts)) {
           stubbed += 1;
-          if (req && typeof req.resourceType === 'function' && req.resourceType() === 'image') {
-            await route.fulfill({ status: 200, contentType: 'image/gif', body: TRANSPARENT_GIF_1X1 });
-          } else {
-            await route.fulfill({ status: 204, body: '', headers: { 'content-type': 'text/plain' } });
-          }
+          const type = req && typeof req.resourceType === 'function' ? req.resourceType() : '';
+          await route.fulfill({ ...(STUB_BY_TYPE.get(type) || STUB_FALLBACK) });
           return;
         }
         await passThrough();

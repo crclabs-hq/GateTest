@@ -76,7 +76,7 @@ async function runStubs(opts, reqs) {
   const counters = await installThirdPartyStubs({ route: async (_p, h) => { handler = h; } }, opts);
   const actions = [];
   for (const r of reqs) {
-    const req = { url: () => r.url, ...(r.type ? { resourceType: () => r.type } : {}), ...(r.nav ? { isNavigationRequest: () => true } : {}) };
+    const req = { url: () => r.url, ...(r.type ? { resourceType: () => r.type } : {}), ...(r.nav ? { isNavigationRequest: () => true } : {}), ...(r.subframe ? { frame: () => ({ parentFrame: () => ({}) }) } : {}) };
     await handler({
       request: () => req,
       fulfill: async (resp) => actions.push({ url: r.url, action: 'fulfill', status: resp.status, resp }),
@@ -145,19 +145,37 @@ describe('GT-S.0 positive control — transient ERR_CONNECTION_RESET recovers on
     assert.ok(ce && ce.details.length === 1 && ce.details[0].text === 'real attempt-2 failure');
   });
 
-  it('chaos _preflight recovers from transient reset on baseline load', async () => {
-    let attempts = 0;
-    const page = {
-      route: async () => {},
-      goto: async () => {
-        if (++attempts === 1) throw new Error('page.goto: net::ERR_CONNECTION_RESET');
-        return { status: () => 200, headers: () => ({}) };
-      },
-      title: async () => 'Healthy App',
+  it('chaos _preflight recovers from transient reset & retry clears stale chaos arrays', async () => {
+    const runChaos = async (method, pattern, staleUrl, liveUrl) => {
+      let attempt = 0;
+      const routes = new Map();
+      const page = {
+        route: async (p, h) => { routes.set(p, h); },
+        goto: async () => {
+          if (pattern) routes.get(pattern)({ request: () => ({ url: () => (attempt === 0 ? staleUrl : liveUrl) }), abort: () => {}, continue: () => {} });
+          if (++attempt === 1) throw new Error('page.goto: net::ERR_CONNECTION_RESET');
+          return { status: () => 200, headers: () => ({}) };
+        },
+        title: async () => 'Healthy App', waitForTimeout: async () => {}, evaluate: async () => true,
+      };
+      const checks = [];
+      const browser = { newContext: async () => ({ newPage: async () => page, close: async () => {} }) };
+      const ret = await new ChaosModule()[method](browser, 'http://127.0.0.1:4123/', { addCheck: (name, passed, meta) => checks.push({ name, passed, meta }) });
+      return { attempt, ret, check: checks[0] };
     };
-    const browser = { newContext: async () => ({ newPage: async () => page, close: async () => {} }) };
-    assert.equal(await new ChaosModule()._preflight(browser, 'http://127.0.0.1:4123/'), null);
-    assert.equal(attempts, 2);
+    const pre = await runChaos('_preflight');
+    assert.equal(pre.ret, null);
+    assert.equal(pre.attempt, 2);
+    const origRandom = Math.random;
+    Math.random = () => 0.9;
+    try {
+      const api = await runChaos('_testApiFailures', '**/api/**', 'http://127.0.0.1:4123/api/stale', 'http://127.0.0.1:4123/api/live');
+      assert.equal(api.attempt, 2);
+      assert.deepEqual(api.check.meta.details, ['http://127.0.0.1:4123/api/live']);
+    } finally { Math.random = origRandom; }
+    const css = await runChaos('_testMissingResources', '**/*.css', 'http://127.0.0.1:4123/stale.css', 'http://127.0.0.1:4123/live.css');
+    assert.equal(css.attempt, 2);
+    assert.match(css.check.meta.message, /\(1 stylesheets blocked\)/);
   });
 });
 
@@ -270,13 +288,19 @@ describe('GT-S.0 same-origin / localhost control — third-party stubs never blo
       { url: 'https://sentry.io/app.js', type: 'script' },
       { url: 'https://cdn.sentry.io/app.js', type: 'script' },
       { url: 'https://www.google-analytics.com/analytics.js', type: 'script' },
+      { url: 'https://www.googletagmanager.com/ns.html?id=GTM-1', type: 'document', subframe: true },
+      { url: 'https://static.hotjar.com/theme.css', type: 'stylesheet' },
+      { url: 'https://api.segment.io/v1/t', type: 'fetch' },
     ]);
-    assert.equal(counters.stubbed, 1);
-    assert.deepEqual(actions.map(({ url, action, status }) => (status ? { url, action, status } : { url, action })), [
-      { url: 'https://sentry.io/', action: 'fallback' },
-      { url: 'https://sentry.io/app.js', action: 'fallback' },
-      { url: 'https://cdn.sentry.io/app.js', action: 'fallback' },
-      { url: 'https://www.google-analytics.com/analytics.js', action: 'fulfill', status: 204 },
+    assert.equal(counters.stubbed, 4);
+    assert.deepEqual(actions.map(({ action, resp }) => (resp ? { action, status: resp.status, ct: resp.contentType || resp.headers?.['content-type'] } : { action })), [
+      { action: 'fallback' },
+      { action: 'fallback' },
+      { action: 'fallback' },
+      { action: 'fulfill', status: 200, ct: 'application/javascript' },
+      { action: 'fulfill', status: 200, ct: 'text/html' },
+      { action: 'fulfill', status: 200, ct: 'text/css' },
+      { action: 'fulfill', status: 204, ct: 'text/plain' },
     ]);
     assert.equal(isThirdPartyUrl('https://cdn.sentry.io/app.js', { targetUrl: 'https://www.sentry.io/' }), false);
     const navNoTarget = await runStubs(undefined, [{ url: 'https://sentry.io/', type: 'document', nav: true }]);
