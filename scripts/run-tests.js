@@ -228,10 +228,8 @@ function spawnTestFile(file, opts, tmpDir, telemetryDir, compileCacheDir) {
   // its top rule keys were this suite's fixtures (src/core/telemetry-home.js).
   // A sibling of tmpDir, not inside it, so a telemetry write is not a leak.
   if (telemetryDir) env.GATETEST_TELEMETRY_DIR = telemetryDir;
-  // Share one runner-owned V8 bytecode compile cache across all spawned files
-  // instead of discarding $TMPDIR/node-compile-cache on every file exit. Lives
-  // beside per-file tmpDir under tmpRoot so per-file leak checks stay strict
-  // and the runner removes it cleanly on exit.
+  // Share one runner-owned V8 compile cache beside per-file tmpDir under tmpRoot
+  // (cleaned on exit; skipped when NODE_DISABLE_COMPILE_CACHE=1 or caller set it).
   if (compileCacheDir && !env.NODE_COMPILE_CACHE) env.NODE_COMPILE_CACHE = compileCacheDir;
   return spawn(process.execPath, ['--test', `--test-timeout=${opts.timeout}`, '--test-reporter=tap', file], {
     stdio: ['ignore', 'pipe', 'pipe'], env, detached: !WIN,
@@ -449,7 +447,10 @@ async function pool(items, n, fn, shouldStop = () => false) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const t0 = Date.now();
-  if (!opts.sharedTmp) { tmpRoot = makeTmp(os.tmpdir(), 'gt-rt-'); compileCacheDir = makeTmp(tmpRoot, 'cc'); }
+  if (!opts.sharedTmp) {
+    tmpRoot = makeTmp(os.tmpdir(), 'gt-rt-');
+    if (process.env.NODE_DISABLE_COMPILE_CACHE !== '1' && !process.env.NODE_COMPILE_CACHE) compileCacheDir = makeTmp(tmpRoot, 'cc');
+  }
   let doneCount = 0;
   const runState = { files: opts.files, completed: [], aborted: false, reported: false, inFlightAtAbort: [], deadlineMs: opts.deadlineMs };
   activeRun = runState;
@@ -458,6 +459,8 @@ async function main() {
   let results;
   try {
     results = await pool(opts.files, opts.concurrency, async (f) => { const r = await runFile(f, opts); if (!runState.aborted) { runState.completed.push(r); doneCount += 1; } return r; }, () => runState.aborted);
+  } catch (err) {
+    runState.aborted = true; for (const c of live) killTree(c); if (tmpRoot) { removeTmp(tmpRoot); tmpRoot = null; compileCacheDir = null; } throw err;
   } finally { clearInterval(beat); clearTimeout(deadlineTimer); }
   if (runState.aborted) { process.exitCode = require('./lib/sweep-deadline').emitPartialSweepReport(runState, runState.inFlightAtAbort, verdict, printFailure); return; }
   runState.reported = true;
@@ -484,16 +487,12 @@ async function main() {
   process.stdout.write(`\n# files ${totals.files}\n# tests ${totals.tests}\n# pass ${totals.pass}\n# fail ${totals.fail}\n# cancelled ${totals.cancelled}\n# skipped ${totals.skipped}\n# todo ${totals.todo}\n# files that did not finish ${totals.unfinished}\n${opts.sharedTmp ? '' : `# files that left temp entries ${totals.tmpLeaking}\n`}# duration_s ${secs}\n`);
   process.stdout.write(`\n${renderSkips(results)}`);
   if (opts.slowest) process.stdout.write(`\n${renderSlowest(records, opts.slowest)}`);
-  if (bad) {
-    process.stdout.write(`\nSUITE: FAILED — ${bad} of ${totals.files} file(s) failed or did not finish\n`);
-    process.exitCode = 1;
-  } else {
-    process.stdout.write(`\nSUITE: PASSED — every one of ${totals.files} file(s) reported its summary\n`);
-  }
+  if (bad) { process.stdout.write(`\nSUITE: FAILED — ${bad} of ${totals.files} file(s) failed or did not finish\n`); process.exitCode = 1; }
+  else process.stdout.write(`\nSUITE: PASSED — every one of ${totals.files} file(s) reported its summary\n`);
 }
 
 if (require.main === module) {
-  main().catch((err) => { process.stderr.write(`run-tests: ${err.message}\n`); process.exitCode = 2; });
+  main().catch((err) => { for (const c of live) killTree(c); if (tmpRoot) { removeTmp(tmpRoot); tmpRoot = null; } process.stderr.write(`run-tests: ${err.message}\n`); process.exitCode = 2; });
 }
 
 module.exports = { heartbeatLine, skipsFromTap, renderSkips, timingsRecords, renderSlowest };
