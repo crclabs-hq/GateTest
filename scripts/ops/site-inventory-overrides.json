@@ -160,6 +160,7 @@
   "/api/dissent": {"probe":"mount","expect":[405]},
   "/api/estate/intake": {"probe":"mount","expect":[405]},
   "/api/estate/sweep": {"probe":"mount","expect":[405]},
+  "/api/events/labels": {"probe":"mount","expect":[405]},
   "/api/events/push": {"probe":"mount","expect":[405]},
   "/api/feedback": {"probe":"mount","expect":[405]},
   "/api/finding/dismiss": {"probe":"mount","expect":[405]},
