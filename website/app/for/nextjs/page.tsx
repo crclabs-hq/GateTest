@@ -43,7 +43,7 @@ const nextjsModules = [
   {
     name: "importCycle",
     label: "Import Cycle Detection",
-    description: "Finds circular imports across App Router pages, layouts, components, and server actions. Uses Tarjan's SCC algorithm — catches the bugs that reproduce randomly based on module-cache order.",
+    description: "Finds circular imports across App Router pages, layouts, components, and server actions. Uses Tarjan's SCC algorithm — a source of bugs that depend on module-cache order.",
     tag: "Reliability",
   },
   {
@@ -73,7 +73,7 @@ const nextjsModules = [
   {
     name: "accessibility",
     label: "Accessibility (WCAG 2.2 automated audit — AA + AAA-aligned)",
-    description: "Full accessibility audit — missing alt text, ARIA label gaps, keyboard navigation, focus indicators, color contrast, and structured landmark regions.",
+    description: "Accessibility checks — missing alt text, missing ARIA labels, keyboard navigation, focus indicators, color contrast, and structured landmark regions.",
     tag: "UX",
   },
   {
@@ -99,19 +99,19 @@ const nextjsModules = [
 const faqItems = [
   {
     q: "Does GateTest understand Next.js App Router conventions?",
-    a: "Yes. GateTest's Dead Code module recognises Next.js App Router reserved exports — page.tsx, layout.tsx, route.ts, loading.tsx, error.tsx, not-found.tsx, robots.ts, sitemap.ts, opengraph-image.tsx — and never flags them as unused, even if nothing explicitly imports them. The OpenAPI Drift module harvests routes from app/api/**/route.ts files with exported HTTP method functions.",
+    a: "Yes. GateTest's Dead Code module recognises Next.js App Router reserved exports — page.tsx, layout.tsx, route.ts, loading.tsx, error.tsx, not-found.tsx, robots.ts, sitemap.ts, opengraph-image.tsx — and does not flag them as unused. The OpenAPI Drift module harvests routes from app/api/**/route.ts files with exported HTTP method functions.",
   },
   {
     q: "Does GateTest check my next.config.js for security issues?",
-    a: "Yes. The Web Headers module reads next.config.js (including the headers() async function), your hosting platform's JSON config, and _headers files. It flags: CSP with unsafe-eval (blocks arbitrary JS execution) or unsafe-inline (XSS risk), wildcard Access-Control-Allow-Origin combined with credentials: true (CORS credential leakage), HSTS max-age below 180 days (HSTS preload ineligible), and missing X-Content-Type-Options (MIME-sniffing attacks).",
+    a: "Yes. The Web Headers module reads next.config.js (including the headers() async function), your hosting platform's JSON config, and _headers files. It flags: CSP with unsafe-eval (allows string-to-code execution) or unsafe-inline (XSS risk), wildcard Access-Control-Allow-Origin combined with credentials: true (CORS credential leakage), HSTS max-age below 180 days (HSTS preload ineligible), and missing X-Content-Type-Options (MIME-sniffing attacks).",
   },
   {
     q: "Can GateTest detect environment variable issues in Next.js apps?",
-    a: "Yes. The Env Vars module cross-references your .env.example, hosting-config env declarations, and actual process.env.* reads in source code. For Next.js specifically, it flags NEXT_PUBLIC_* variables — these are bundled into client JavaScript and visible to all users. If you accidentally declare NEXT_PUBLIC_STRIPE_SECRET_KEY, GateTest catches it before it ships.",
+    a: "Yes. The Env Vars module cross-references your .env.example, hosting-config env declarations, and actual process.env.* reads in source code. For Next.js specifically, it flags NEXT_PUBLIC_* variables — these are bundled into client JavaScript and visible in the browser. If you accidentally declare NEXT_PUBLIC_API_SECRET_KEY, GateTest flags it.",
   },
   {
     q: "Does GateTest validate TypeScript strictness for Next.js projects?",
-    a: "Yes. The TypeScript Strictness module walks your tsconfig.json (including JSONC with comments), tsconfig.app.json, tsconfig.node.json, and any tsconfig.*.json files. It catches: strict: false (error), noImplicitAny: false (error), @ts-nocheck annotations (error), and unreasoned @ts-ignore without an explanation comment (warning). Test tsconfig files are allowed to relax strictness — production configs are not.",
+    a: "Yes. The TypeScript Strictness module walks your tsconfig.json (including JSONC with comments), tsconfig.app.json, tsconfig.node.json, and other tsconfig.*.json files. It reports strict: false and noImplicitAny: false as warnings, file-level nocheck directives as errors, and type-suppression comments without an explanation as warnings. Test tsconfig files are allowed to relax strictness — production configs are not.",
   },
   {
     q: "Does GateTest scan Next.js Server Actions?",
@@ -119,7 +119,7 @@ const faqItems = [
   },
   {
     q: "How does GateTest handle deployment checks?",
-    a: "GateTest reads your hosting platform's JSON config for security header configuration, env var declarations, and cron job expressions. The Cron Expression module validates crons[].schedule fields in that config — catching impossible cron expressions like '0 0 31 2 *' (Feb 31 — never fires) before they reach production.",
+    a: "GateTest reads your hosting platform's JSON config for security header configuration, env var declarations, and cron job expressions. The Cron Expression module validates crons[].schedule fields in that config — flagging cron expressions like '0 0 31 2 *' that name a date that does not exist (Feb 31) before they reach production.",
   },
 ];
 
@@ -128,13 +128,13 @@ const realBugs = [
     bug: "NEXT_PUBLIC_API_SECRET exposed in client bundle", // prompt-safety-ok — demo description
     module: "Env Vars + Prompt Safety",
     severity: "error",
-    detail: "Any NEXT_PUBLIC_* variable is bundled into JavaScript sent to every user's browser. GateTest flags this at the CI gate before it reaches production.",
+    detail: "NEXT_PUBLIC_* variables are bundled into the JavaScript sent to the browser. GateTest flags it at the CI gate.",
   },
   {
     bug: "import cycle: app/components/Modal → app/lib/auth → app/components/Modal",
     module: "importCycle",
     severity: "error",
-    detail: "Circular imports in Next.js cause random 'undefined' values depending on module-cache initialization order. Tarjan's SCC finds every cycle — not just the obvious ones.",
+    detail: "Circular imports in Next.js cause random 'undefined' values depending on module-cache initialization order. Tarjan's SCC algorithm reports the cycles it finds in the import graph.",
   },
   {
     bug: "Strict-Transport-Security max-age=86400 in next.config.js headers()",
@@ -146,7 +146,7 @@ const realBugs = [
     bug: "await prisma.user.findMany() inside users.map(async u => ...)",
     module: "nPlusOne",
     severity: "error",
-    detail: "N+1 queries in Next.js Server Components and API routes are invisible to linters. GateTest detects database calls inside loop bodies — including .map(), .forEach(), .filter(), and for loops.",
+    detail: "N+1 queries in Next.js Server Components and API routes are a pattern GateTest looks for: database calls inside loop bodies — including .map(), .forEach(), .filter(), and for loops.",
   },
 ];
 

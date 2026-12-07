@@ -65,7 +65,7 @@ export async function generateMetadata({ params }: PageParams): Promise<Metadata
  */
 const CAPABILITIES = [
   { title: "Secrets", line: "AWS keys, GitHub tokens, Stripe keys, passwords, private keys and database strings, caught before they are committed.", href: "/modules/secrets", tag: "secrets" },
-  { title: "Supply chain", line: "A live advisory lookup for every pinned dependency in your lockfiles, malicious-package reports included.", href: "/modules/cve-feed", tag: "cveFeed" },
+  { title: "Supply chain", line: "A live advisory lookup for pinned dependencies in your lockfiles, malicious-package reports included.", href: "/modules/cve-feed", tag: "cveFeed" },
   { title: "Injection and taint", line: "User input followed to dangerous sinks, across files and module boundaries.", href: "/modules/cross-file-taint", tag: "crossFileTaint" },
   { title: "Accessibility", line: "A WCAG 2.2 automated audit: missing alt text, ARIA labels, keyboard traps and heading hierarchy.", href: "/modules/accessibility", tag: "accessibility" },
   { title: "Performance", line: "Dependency count, bundle size and image optimisation checks.", usLine: "Dependency count, bundle size and image optimization checks.", href: "/modules/performance", tag: "performance" },
@@ -131,7 +131,7 @@ export default async function CountryPage({ params }: PageParams) {
               <p className="fc-eyebrow">{profile.eyebrow}</p>
               <h1 className="fc-h1">{profile.headline}</h1>
               <p className="fc-lede">{profile.lede}</p>
-              <p className="fc-sub">{MODULE_COUNT} modules, one verdict, and a plain list of anything the scan could not check.</p>
+              <p className="fc-sub">{MODULE_COUNT} modules, one verdict, and a plain list of what the scan could not check.</p>
               <div className="fc-acts">
                 <ScanCta href="/scan" className="btn-cta hm-btn" label="Scan your repository free" />
                 <a href="#held" className="btn-secondary hm-btn">See a real report</a>
@@ -221,7 +221,7 @@ export default async function CountryPage({ params }: PageParams) {
                 </table>
               </div>
               <ul className="fc-notes-list">
-                <li>GateTest is a code-quality and security scanner, not a compliance auditor, and it offers no SOC 2 compliance scan and no penetration testing. Any audit needs a qualified human assessor.</li>
+                <li>GateTest is a code-quality and security scanner, not a compliance auditor, and it offers no SOC 2 compliance scan and no penetration testing. It is not a certification or an audit.</li>
                 {data.countryCaveats.map((c) => (<li key={c}>{c}</li>))}
               </ul>
               <ul className="fc-sources">

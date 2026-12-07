@@ -31,7 +31,7 @@ const COMPARISONS: { slug: string; name: string; tagline: string }[] = [
   { slug: "github-code-scanning", name: "GitHub code scanning", tagline: "A GitHub feature that analyses a repository and accepts SARIF from other tools." },
   { slug: "deepsource", name: "DeepSource", tagline: "A platform that shows bugs, security issues and anti-patterns, with Autofix." },
   { slug: "semgrep", name: "Semgrep", tagline: "A code scanning platform where you write rules, with Supply Chain and Secrets products." },
-  { slug: "codeql", name: "CodeQL", tagline: "GitHub's code analysis engine: write a query to find every variant of a vulnerability." },
+  { slug: "codeql", name: "CodeQL", tagline: "GitHub's code analysis engine: write a query to find variants of a vulnerability." },
 ];
 
 export default function CompareIndexPage() {
@@ -39,13 +39,13 @@ export default function CompareIndexPage() {
 
   return (
     <>
-      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(collectionPageSchema({ name: "GateTest comparisons", description: "Fair, sourced comparisons of GateTest against the tools it replaces or complements.", path: "/compare", items })) }} /* gluecron:allow-static-scan — ld+json built from this page's constant data; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */ />
+      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(collectionPageSchema({ name: "GateTest comparisons", description: "Fair, sourced comparisons of GateTest against SonarQube, Snyk, ESLint, GitHub code scanning, DeepSource, Semgrep and CodeQL.", path: "/compare", items })) }} /* gluecron:allow-static-scan — ld+json built from this page's constant data; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */ />
       <MarketingPage
         breadcrumbs={[{ name: "Home", path: "/" }, { name: "Compare" }]}
         hero={{
           badge: `${COMPARISONS.length} comparisons`,
           title: "Where GateTest fits next to the tools you already run.",
-          lede: `Each page says where the other tool leads, where GateTest differs, and when to run both. Every statement about another tool links to its own documentation, and where we could not read it we say so.`,
+          lede: `Each page says where the other tool leads, where GateTest differs, and when to run both. Each statement about another tool links to its own documentation, and where we could not read it we say so.`,
           audience: "teams weighing GateTest against, or alongside, a scanner they already use.",
           secondary: { label: `See all ${TOTAL_MODULES} modules`, href: "/modules" },
           visual: (
@@ -61,13 +61,13 @@ export default function CompareIndexPage() {
           title: "The rules we hold ourselves to",
           items: [
             { title: "Sourced or removed", body: "A statement about another product stays only if we read it in that product's own documentation. The rest was removed." },
-            { title: "Their strengths first", body: "Every page opens with where the other tool leads, because that is what a fair buyer needs to know." },
+            { title: "Their strengths first", body: "Each page opens with where the other tool leads, because that is what a fair buyer needs to know." },
             { title: "Dated", body: "Each page shows the date it was last changed. If something is out of date, tell us and we correct it." },
           ],
         }}
         faq={[
           { q: "Why do some pages say Not read?", a: "If we could not read a vendor's documentation when we prepared the page, we do not guess what its product does. We say Not read and link where to look." },
-          { q: "Does GateTest replace these tools?", a: "Sometimes, sometimes it complements them. Each page says where to use both." },
+          { q: "Should we run GateTest alongside these tools?", a: "Often yes, depending on what you already run. Each page says where the other tool leads and where to use both." },
         ]}
       >
         <Block title="Choose a comparison">

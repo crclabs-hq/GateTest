@@ -41,7 +41,7 @@ const DATA: CompareData = {
     // source (their side): https://docs.deepsource.com/
     { topic: "Automatic fixes", them: "Autofix.", themSrc: SRC.ds_docs, us: "Fix tiers: a model writes a patch for a located finding, the gate re-runs on it and a regression test is added." },
     // source (their side): https://docs.deepsource.com/
-    { topic: "Reporting what did not run", them: "See its documentation.", themSrc: SRC.ds_docs, us: "Every module is passed, found or not checked; a check that could not run is never counted as a pass." }
+    { topic: "Reporting what did not run", them: "See its documentation.", themSrc: SRC.ds_docs, us: "Each module is passed, found or not checked; a check that could not run is never counted as a pass." }
   ],
   both: "If DeepSource already comments on your pull requests, GateTest can run beside it as the gate that decides the merge, with its own report. Read the two side by side on one repository before choosing.",
   faq: [
