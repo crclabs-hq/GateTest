@@ -318,6 +318,10 @@ describe('GT-S.17 Stage 5 — Surface 5: src/core/ci-adapter-reports.js', () => 
       assert.equal(out.includes('extraSecret123') || out.includes('secretTail'), false);
     }
     assert.equal(redactSecrets(`Bearer ${FIXTURES.github} ok`), 'Bearer [REDACTED:github_token] ok');
+    // Regression: key=value assignments with canonical tokens emit [REDACTED] and stay idempotent.
+    assert.equal(redactSecrets(`Leaked token=${FIXTURES.github}`), 'Leaked token=[REDACTED]');
+    assert.equal(redactSecrets(`token="${FIXTURES.github}"`), 'token=[REDACTED]');
+    assert.equal(redactSecrets('Leaked token=[REDACTED]'), 'Leaked token=[REDACTED]');
   });
 });
 

@@ -30,7 +30,7 @@ function redactSecrets(input) {
     '$1 [REDACTED]',
   );
   return text.replace(
-    /\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|client[_-]?secret)\s*([:=])\s*(['"]?)(?!\[REDACTED(?::[a-z_]+)?\]\3(?:[\s"',;)}\]]|$))(?:\[REDACTED(?::[a-z_]+)?\][^\s'",;)}\]]+|[^\s'",;)}\]]{4,})\3/gi,
+    /\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|client[_-]?secret)\s*([:=])\s*(['"]?)(?!\[REDACTED\]\3(?:[\s"',;)}\]]|$))(?:\[REDACTED(?::[a-z_]+)?\][^\s'",;)}\]]*|[^\s'",;)}\]]{4,})\3/gi,
     '$1$2[REDACTED]',
   );
 }
