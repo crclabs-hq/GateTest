@@ -52,8 +52,9 @@ function resolveEstimatedMicros(opts, toMicros) {
     const m = Number(opts.estimatedMicros);
     return Number.isInteger(m) && m > 0 ? m : null;
   }
-  if (opts.estimatedUsd !== undefined) {
-    const u = Number(opts.estimatedUsd);
+  const rawUsd = opts.estimatedUsd !== undefined ? opts.estimatedUsd : opts.estimatedCostUsd;
+  if (rawUsd !== undefined) {
+    const u = Number(rawUsd);
     if (!Number.isFinite(u) || u <= 0) return null;
     const m = toMicros(u);
     return m > 0 ? m : null;
@@ -86,7 +87,7 @@ function activeMemoryMicrosForDay(state, dayKey) {
 }
 
 const unreserved = (allowed, reason, ceilingMicros = null, spentMicros = 0, extra = {}) => ({
-  allowed, reserved: false, reservationId: null, reservedMicros: 0, spentMicros, ceilingMicros, reason, ...extra,
+  allowed, notChecked: !allowed, reserved: false, reservationId: null, reservedMicros: 0, spentMicros, ceilingMicros, reason, ...extra,
 });
 
 function createSpendReservationHelpers(deps) {
@@ -128,7 +129,7 @@ function createSpendReservationHelpers(deps) {
     const prior = toMicros(row ? row.spent_usd : 0);
     if (row && row.inserted_id != null) {
       return {
-        allowed: true, reserved: true, idempotent: false, mode: 'postgres', reservationId: p.reservationId,
+        allowed: true, notChecked: false, reserved: true, idempotent: false, mode: 'postgres', reservationId: p.reservationId,
         rowId: Number(row.inserted_id), reservedMicros: p.estimatedMicros,
         spentMicros: prior + p.estimatedMicros, ceilingMicros: p.ceilingMicros, expiresAt: p.expiresAt, reason: 'ok',
       };
@@ -138,7 +139,7 @@ function createSpendReservationHelpers(deps) {
       if (!isActive) return unreserved(false, 'reservation-already-settled', p.ceilingMicros, prior, { mode: 'postgres' });
       if (toMicros(row.existing_usd) !== p.estimatedMicros) return unreserved(false, 'request-id-conflict', p.ceilingMicros, prior, { mode: 'postgres' });
       return {
-        allowed: true, reserved: true, idempotent: true, mode: 'postgres', reservationId: p.reservationId,
+        allowed: true, notChecked: false, reserved: true, idempotent: true, mode: 'postgres', reservationId: p.reservationId,
         rowId: Number(row.existing_id), reservedMicros: p.estimatedMicros,
         spentMicros: prior, ceilingMicros: p.ceilingMicros, expiresAt: p.expiresAt, reason: 'ok',
       };
@@ -160,7 +161,7 @@ function createSpendReservationHelpers(deps) {
         const activeMicros = activeMemoryMicrosForDay(state, dayKey);
         if (existing.micros !== p.estimatedMicros) return unreserved(false, 'request-id-conflict', p.ceilingMicros, activeMicros, { mode: 'memory' });
         return {
-          allowed: true, reserved: true, idempotent: true, mode: 'memory', reservationId: p.reservationId,
+          allowed: true, notChecked: false, reserved: true, idempotent: true, mode: 'memory', reservationId: p.reservationId,
           reservedMicros: existing.micros, spentMicros: activeMicros, ceilingMicros: p.ceilingMicros,
           expiresAt: new Date(existing.expiresAtMs).toISOString(), reason: 'ok',
         };
@@ -175,7 +176,7 @@ function createSpendReservationHelpers(deps) {
         micros: p.estimatedMicros, expiresAtMs: p.nowMs + p.ttlMs, dayKey, route: p.route || null, model: p.model || null,
       });
       return {
-        allowed: true, reserved: true, idempotent: false, mode: 'memory', reservationId: p.reservationId,
+        allowed: true, notChecked: false, reserved: true, idempotent: false, mode: 'memory', reservationId: p.reservationId,
         reservedMicros: p.estimatedMicros, spentMicros: totalBefore + p.estimatedMicros,
         ceilingMicros: p.ceilingMicros, expiresAt: p.expiresAt, reason: 'ok',
       };
@@ -199,9 +200,10 @@ function createSpendReservationHelpers(deps) {
     const nowMs = now.getTime();
     const dayStart = startOfUtcDay(now);
     const nextDayStart = new Date(dayStart.getTime() + DAY_MS);
+    const route = opts.route !== undefined ? opts.route : opts.feature;
     const params = {
-      reservationId: makeReservationId(opts.requestId), route: opts.route, model: opts.model,
-      reserveSuite: formatReserveSuite(opts.route), routeTag: formatSettledSuite(opts.route),
+      reservationId: makeReservationId(opts.requestId), route, model: opts.model,
+      reserveSuite: formatReserveSuite(route), routeTag: formatSettledSuite(route),
       modelTier: modelTierFor(opts.model), estimatedMicros, estimatedUsd: Number((estimatedMicros / 1e6).toFixed(6)),
       ceilingMicros, dayStart, nextDayStart, dayStartIso: dayStart.toISOString(),
       nextDayStartIso: nextDayStart.toISOString(), now, nowMs, nowIso: now.toISOString(), ttlMs,
@@ -218,7 +220,7 @@ function createSpendReservationHelpers(deps) {
     }
   }
 
-  async function settleSpend({ sql, reservationId, route, model, inputTokens = 0, outputTokens = 0, actualUsd, now = new Date(), isCustomerKey = false } = {}) {
+  async function settleSpend({ sql, reservationId, route, feature, model, inputTokens = 0, outputTokens = 0, actualUsd, actualCostUsd, now = new Date(), isCustomerKey = false } = {}) {
     if (isCustomerKey) return { settled: false, reason: 'byok' };
     if (typeof reservationId !== 'string' || !reservationId.trim()) return { settled: false, reason: 'missing-reservation-id' };
     const id = reservationId.trim().slice(0, 64);
@@ -226,11 +228,12 @@ function createSpendReservationHelpers(deps) {
     if (!dbSql) return { settled: false, reason: 'ledger-unavailable', reservationId: id };
     const inTok = Number(inputTokens) > 0 ? Math.round(Number(inputTokens)) : 0;
     const outTok = Number(outputTokens) > 0 ? Math.round(Number(outputTokens)) : 0;
-    const measuredUsd = actualUsd !== undefined && Number.isFinite(Number(actualUsd)) && Number(actualUsd) >= 0
-      ? Number(Number(actualUsd).toFixed(6))
+    const rawActual = actualUsd !== undefined ? actualUsd : actualCostUsd;
+    const measuredUsd = rawActual !== undefined && Number.isFinite(Number(rawActual)) && Number(rawActual) >= 0
+      ? Number(Number(rawActual).toFixed(6))
       : Number(usdFor(model, inTok, outTok).toFixed(6));
     const actualMicros = toMicros(measuredUsd);
-    const settledSuite = formatSettledSuite(route);
+    const settledSuite = formatSettledSuite(route !== undefined ? route : feature);
     const settledModelTier = modelTierFor(model);
     try {
       await ensureSchema(dbSql);
@@ -334,17 +337,82 @@ function createSpendReservationHelpers(deps) {
     }
   }
 
+  async function settleServerSpend(reservationOrOpts, extraOpts = {}) {
+    if (reservationOrOpts && typeof reservationOrOpts === 'object' && 'reserved' in reservationOrOpts) {
+      const merged = { ...extraOpts };
+      if (!reservationOrOpts.reserved) {
+        if (reservationOrOpts.reason === 'byok' || reservationOrOpts.reason === 'paid-run' || merged.isCustomerKey || isPaidRun()) {
+          return { settled: false, recorded: false, reason: reservationOrOpts.reason || (merged.isCustomerKey ? 'byok' : 'paid-run') };
+        }
+        if (reservationOrOpts.reason !== 'not-configured') {
+          return { settled: false, recorded: false, reason: reservationOrOpts.reason || 'not-reserved' };
+        }
+        const dbSql = merged.sql || tryDefaultSql();
+        if (!dbSql) return { settled: false, recorded: false, reason: 'ledger-unavailable' };
+        const inTok = Number(merged.inputTokens) > 0 ? Math.round(Number(merged.inputTokens)) : 0;
+        const outTok = Number(merged.outputTokens) > 0 ? Math.round(Number(merged.outputTokens)) : 0;
+        const rawActual = merged.actualUsd !== undefined ? merged.actualUsd : merged.actualCostUsd;
+        const measuredUsd = rawActual !== undefined && Number.isFinite(Number(rawActual)) && Number(rawActual) >= 0
+          ? Number(Number(rawActual).toFixed(6))
+          : Number(usdFor(merged.model, inTok, outTok).toFixed(6));
+        if (inTok === 0 && outTok === 0 && measuredUsd === 0) return { settled: false, recorded: false, reason: 'no-usage' };
+        try {
+          const ins = await recordUsage(dbSql, {
+            accountKey: SERVER_ACCOUNT_KEY, surface: SERVER_SURFACE,
+            suite: formatSettledSuite(merged.route !== undefined ? merged.route : merged.feature),
+            aiCalls: 1, tokensIn: inTok, tokensOut: outTok, usdEstimated: measuredUsd,
+            keyOwner: 'gatetest', modelTier: modelTierFor(merged.model), occurredAt: merged.now || new Date(),
+          });
+          return { settled: false, recorded: true, id: ins.id, actualMicros: toMicros(measuredUsd), usdEstimated: measuredUsd, reason: 'not-configured' };
+        } catch (err) {
+          console.warn('[server-spend-guard] settleServerSpend: write failed (continuing):', err && err.message ? err.message : err);
+          return { settled: false, recorded: false, reason: 'write-failed' };
+        }
+      }
+      return settleSpend({ ...merged, reservationId: reservationOrOpts.reservationId });
+    }
+    return settleSpend(reservationOrOpts);
+  }
+
+  async function releaseServerSpend(reservationOrOpts, extraOpts = {}) {
+    if (reservationOrOpts && typeof reservationOrOpts === 'object' && 'reserved' in reservationOrOpts) {
+      if (!reservationOrOpts.reserved) return { released: false, reason: reservationOrOpts.reason || 'not-reserved' };
+      return releaseSpend({ ...extraOpts, reservationId: reservationOrOpts.reservationId });
+    }
+    return releaseSpend(reservationOrOpts);
+  }
+
   async function withReservedSpend(opts, fn) {
     const reservation = await reserveSpend(opts);
     if (!reservation.allowed) return { allowed: false, reservation, settlement: null, result: null };
-    if (!reservation.reserved) return { allowed: true, reservation, settlement: null, result: await fn(reservation) };
+    const effectiveRoute = opts.route !== undefined ? opts.route : opts.feature;
+    if (!reservation.reserved) {
+      const result = await fn(reservation);
+      if (reservation.reason === 'not-configured' && typeof opts.extractUsage === 'function' && !opts.isCustomerKey && !isPaidRun()) {
+        const usage = opts.extractUsage(result);
+        if (usage && usage.release !== true && usage.skipRecord !== true) {
+          const settlement = await settleServerSpend(reservation, {
+            sql: opts.sql, route: effectiveRoute, model: usage.model || opts.model,
+            inputTokens: usage.inputTokens || 0, outputTokens: usage.outputTokens || 0,
+            actualUsd: usage.actualUsd, actualCostUsd: usage.actualCostUsd, now: opts.now, isCustomerKey: opts.isCustomerKey,
+          });
+          return { allowed: true, reservation, settlement, result };
+        }
+      }
+      return { allowed: true, reservation, settlement: null, result };
+    }
     try {
       const result = await fn(reservation);
       const usage = typeof opts.extractUsage === 'function' ? (opts.extractUsage(result) || {}) : {};
+      if (usage.release === true) {
+        await releaseSpend({ sql: opts.sql, reservationId: reservation.reservationId, reason: usage.reason || 'call-not-billed' });
+        return { allowed: true, reservation, settlement: null, released: true, result };
+      }
       const settlement = await settleSpend({
-        sql: opts.sql, reservationId: reservation.reservationId, route: opts.route,
+        sql: opts.sql, reservationId: reservation.reservationId, route: effectiveRoute,
         model: usage.model || opts.model, inputTokens: usage.inputTokens || 0,
-        outputTokens: usage.outputTokens || 0, actualUsd: usage.actualUsd, now: opts.now, isCustomerKey: opts.isCustomerKey,
+        outputTokens: usage.outputTokens || 0, actualUsd: usage.actualUsd, actualCostUsd: usage.actualCostUsd,
+        now: opts.now, isCustomerKey: opts.isCustomerKey,
       });
       return { allowed: true, reservation, settlement, result };
     } catch (err) {
@@ -353,7 +421,11 @@ function createSpendReservationHelpers(deps) {
     }
   }
 
-  return { reserveSpend, settleSpend, releaseSpend, withReservedSpend, DEFAULT_RESERVATION_TTL_MS };
+  return {
+    reserveSpend, settleSpend, releaseSpend, withReservedSpend,
+    reserveServerSpend: reserveSpend, settleServerSpend, releaseServerSpend,
+    withServerSpendReservation: withReservedSpend, DEFAULT_RESERVATION_TTL_MS,
+  };
 }
 
 module.exports = { RESERVE_SUITE_PREFIX, DEFAULT_RESERVATION_TTL_MS, createSpendReservationHelpers };

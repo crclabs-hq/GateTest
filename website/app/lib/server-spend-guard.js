@@ -449,23 +449,12 @@ async function executeWithFallbackRetry({
 }
 
 const {
-  reserveSpend,
-  settleSpend,
-  releaseSpend,
-  withReservedSpend,
+  reserveSpend, settleSpend, releaseSpend, withReservedSpend,
+  reserveServerSpend, settleServerSpend, releaseServerSpend, withServerSpendReservation,
   DEFAULT_RESERVATION_TTL_MS,
 } = createSpendReservationHelpers({
-  SERVER_ACCOUNT_KEY,
-  SERVER_SURFACE,
-  toMicros,
-  parseCeilingUsd,
-  tryDefaultSql,
-  isPaidRun,
-  recordUsage,
-  summarizeUsage,
-  ensureSchema,
-  modelTierFor,
-  startOfUtcDay,
+  SERVER_ACCOUNT_KEY, SERVER_SURFACE, toMicros, parseCeilingUsd, tryDefaultSql,
+  isPaidRun, recordUsage, summarizeUsage, ensureSchema, modelTierFor, startOfUtcDay,
 });
 
 module.exports = {
@@ -483,6 +472,10 @@ module.exports = {
   settleSpend,
   releaseSpend,
   withReservedSpend,
+  reserveServerSpend,
+  settleServerSpend,
+  releaseServerSpend,
+  withServerSpendReservation,
   describeNotChecked,
   checkFallbackSpendBudget,
   executeWithFallbackRetry,
