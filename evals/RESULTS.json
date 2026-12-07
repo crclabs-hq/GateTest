@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "planRow": "GT-F.159",
+  "date": "2026-12-06",
+  "model": "not-executed",
+  "commit": "90b82f9fd",
+  "runId": "gt-f159-initial-not-checked",
+  "note": "Honest initial ADR-014 §4 rule 6 ledger. No headless eval sessions have been executed yet; every skill stays NOT CHECKED until both positive and negative runs are recorded.",
+  "skills": {
+    "adr-author": {
+      "status": "not_checked",
+      "positive": "NOT CHECKED",
+      "negative": "NOT CHECKED"
+    },
+    "design-system": {
+      "status": "not_checked",
+      "positive": "NOT CHECKED",
+      "negative": "NOT CHECKED"
+    },
+    "merge-contract": {
+      "status": "not_checked",
+      "positive": "NOT CHECKED",
+      "negative": "NOT CHECKED"
+    },
+    "new-module": {
+      "status": "not_checked",
+      "positive": "NOT CHECKED",
+      "negative": "NOT CHECKED"
+    },
+    "page-2026": {
+      "status": "not_checked",
+      "positive": "NOT CHECKED",
+      "negative": "NOT CHECKED"
+    },
+    "public-copy": {
+      "status": "not_checked",
+      "positive": "NOT CHECKED",
+      "negative": "NOT CHECKED"
+    },
+    "red-main": {
+      "status": "not_checked",
+      "positive": "NOT CHECKED",
+      "negative": "NOT CHECKED"
+    },
+    "rule-precision": {
+      "status": "not_checked",
+      "positive": "NOT CHECKED",
+      "negative": "NOT CHECKED"
+    },
+    "session-close": {
+      "status": "not_checked",
+      "positive": "NOT CHECKED",
+      "negative": "NOT CHECKED"
+    },
+    "store-to-migration": {
+      "status": "not_checked",
+      "positive": "NOT CHECKED",
+      "negative": "NOT CHECKED"
+    },
+    "sweep": {
+      "status": "not_checked",
+      "positive": "NOT CHECKED",
+      "negative": "NOT CHECKED"
+    },
+    "sync-surfaces": {
+      "status": "not_checked",
+      "positive": "NOT CHECKED",
+      "negative": "NOT CHECKED"
+    }
+  }
+}
