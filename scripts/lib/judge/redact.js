@@ -1,33 +1,51 @@
 'use strict';
 /**
- * Packet redactor for the judging harness (ADR-034 section 9): every line that
- * leaves the machine passes through here first. Line count is preserved (the
- * packet quotes lines by number), so each line is redacted on its own.
- * Reuses the audit redactor (e-mail, bearer, URL credentials, private IPs, host
- * paths) and the credential-shape test the secrets scanner uses; adds the
- * well-known provider token prefixes and PEM header lines.
+ * Packet redactor for the judging harness (ADR-034 section 9 / ADR-030 GT-S.17):
+ * every line that leaves the machine passes through here first. Line count is
+ * strictly preserved (the packet quotes lines by number), so each line is
+ * redacted on its own.
+ *
+ * Delegates all provider tokens, PEM headers/footers, JWTs, Bearer/Basic auth
+ * headers, and URL credentials to the single canonical redactor
+ * (`src/core/redact.js`), then applies `src/core/audit-evidence-redactor.js`
+ * for PII/evidence scrubbing (emails, private IPs, host paths, query secrets)
+ * and `isCredentialShaped` from `src/core/secret-value-shape.js` for unprefixed
+ * high-entropy credentials.
  */
-const { redactText } = require('../../../src/core/audit-evidence-redactor');
+const { redactTextWithCount } = require('../../../src/core/redact');
+const { redactText: redactAuditEvidence } = require('../../../src/core/audit-evidence-redactor');
 const { isCredentialShaped } = require('../../../src/core/secret-value-shape');
 
-const TOKEN_PREFIX_RE = /\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|glpat-[A-Za-z0-9_-]{15,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})/g;
-const PEM_LINE_RE = /-----(?:BEGIN|END) [A-Z0-9 -]{0,40}PRIVATE\s+KEY-----/g;
 const LONG_TOKEN_RE = /[A-Za-z0-9+/_=-]{24,}/g;
+const LOWER_PATH_RE = /^\/?[a-z][a-z0-9_-]*(?:\/[a-z0-9_-]+)+$/;
+
+function isLikelyPath(tok) {
+  if (!tok.includes('/')) return false;
+  return LOWER_PATH_RE.test(tok) || !/[0-9+=]/.test(tok);
+}
 
 /** Redact one line. @returns {{text:string, count:number}} */
 function redactLine(line) {
-  let count = 0;
-  const hit = () => { count += 1; return '[REDACTED:SECRET]'; };
-  let out = String(line ?? '').replace(PEM_LINE_RE, hit).replace(TOKEN_PREFIX_RE, hit);
-  out = out.replace(LONG_TOKEN_RE, (tok) => (isCredentialShaped(tok) ? hit() : tok));
-  const r = redactText(out, { salt: 'judge-harness' });
-  return { text: r.text, count: count + r.redactionCount };
+  const canonical = redactTextWithCount(String(line ?? ''));
+  let count = canonical.count;
+  const audit = redactAuditEvidence(canonical.text, { salt: 'judge-harness' });
+  count += audit.redactionCount;
+  const text = audit.text.replace(LONG_TOKEN_RE, (tok) => {
+    if (isLikelyPath(tok) || !isCredentialShaped(tok)) return tok;
+    count += 1;
+    return '[REDACTED:SECRET]';
+  });
+  return { text, count };
 }
 
-/** Redact a block of text line by line. */
+/** Redact a block of text line by line. @returns {{text:string, count:number}} */
 function redactBlock(text) {
   let count = 0;
-  const lines = String(text ?? '').split('\n').map((l) => { const r = redactLine(l); count += r.count; return r.text; });
+  const lines = String(text ?? '').split('\n').map((l) => {
+    const r = redactLine(l);
+    count += r.count;
+    return r.text;
+  });
   return { text: lines.join('\n'), count };
 }
 
