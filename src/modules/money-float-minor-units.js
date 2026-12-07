@@ -1,12 +1,14 @@
 'use strict';
 
-const FORMATTED_HUNDREDTH_RE = /^100(?:\.0+)?\s*\)+\s*\.\s*(?:toFixed\s*\(\s*2\s*\)|toLocaleString\s*\()/;
+const FORMATTED_HUNDREDTH_RE = /^100(?:\.0+)?\s*\)+\s*\.\s*(?:toFixed\s*\(\s*2\s*\)|toLocaleString\s*\(|format\s*\()/;
 const JSX_CLOSE_HUNDREDTH_RE = /^(?:100(?:\.0+)?|1000|10000|1e2|1e3|1e4)\s*\)*\s*\}/;
 const JSX_OPEN_TAG_RE = /^<[A-Za-z_][\w$.:-]*(?:[\s/>]|$)/;
 const COERCE_FN_TAIL_RE = /(?:^|[^\w$.])(?:Number|parseFloat)$/;
 const UNARY_PLUS_CTX_RE = /(?:^|[=(,?:;[{>&|!~]|\breturn|=>)\s*$/;
+const UNARY_PLUS_CALL_RE = /(?:^|[=(,?:;[{>&|!~]|\breturn|=>)\s*\+(?!\+)\s*[A-Za-z_$][\w$.]*$/;
 
-// O(1) tail check: true when formatted output is immediately coerced back into a JS float.
+// Linear O(n) check: true when formatted output is immediately coerced back into a JS float
+// (including outer coercion around formatter wrappers like `Number(numeral(cents / 100).format(...))`).
 function isNumericCoercionWrap(before) {
   if (!before) return false;
   let end = before.length; let openParens = 0;
@@ -15,7 +17,18 @@ function isNumericCoercionWrap(before) {
     end -= 1;
   }
   if (openParens > 0 && COERCE_FN_TAIL_RE.test(before.slice(Math.max(0, end - 40), end))) return true;
-  return end > 0 && before[end - 1] === '+' && before[end - 2] !== '+' && UNARY_PLUS_CTX_RE.test(before.slice(Math.max(0, end - 41), end - 1));
+  if (end > 0 && before[end - 1] === '+' && before[end - 2] !== '+' && UNARY_PLUS_CTX_RE.test(before.slice(Math.max(0, end - 41), end - 1))) return true;
+  const stack = [];
+  for (let k = 0; k < before.length; k += 1) {
+    if (before[k] === '(') stack.push(k);
+    else if (before[k] === ')') stack.pop();
+  }
+  for (const open of stack) {
+    if (open === 0 || before[open - 1] === '(') continue;
+    const prefix = before.slice(Math.max(0, open - 40), open).trimEnd();
+    if (COERCE_FN_TAIL_RE.test(prefix) || UNARY_PLUS_CALL_RE.test(prefix)) return true;
+  }
+  return false;
 }
 
 function isFormattedHundredth(rhs, before = '') {
