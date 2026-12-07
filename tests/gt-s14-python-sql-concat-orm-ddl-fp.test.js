@@ -194,4 +194,48 @@ describe('GT-S.14 python:sql-concat — ORM DDL, sequence currval, and BEGIN tra
       }, ['a.py:8', 'b.py:6']],
     ]);
   });
+
+  it('ADVERSARIAL BYPASS REGRESSIONS (Round 7 / PR #11601 R5): all 15 Round-4 bypasses + hostile controls', async () => {
+    const beginC = 'class C:\n    transaction_mode = "DEFERRED"\n    def go(self):\n        self.cursor().execute(f"BEGIN {self.transaction_mode}")\n';
+    const modesMod = 'MODES = ("DEFERRED",)\ndef f(cursor, mode):\n    if mode not in MODES:\n        raise ValueError()\n    cursor.execute(f"BEGIN {mode}")\n';
+    const ddlBase = (sibling) => ddl(`${sibling}    def sql_table_creation_suffix(self):\n        ts = self.connection.settings_dict["TEST"]\n        return "CHARSET %s" % ts["CHARSET"]\n`);
+    await runAll([
+      ['R4_B1a_unrelated_cls_setattr', { 'a.py': beginC, 'b.py': 'from a import C\nclass Helper:\n    def poison(self, c, k, v):\n        setattr(c, k, v)\n' }, ['a.py:4']],
+      ['R4_B1b_unrelated_cls_dict', { 'a.py': beginC, 'b.py': 'from a import C\nclass Helper:\n    def poison(self, c, k, v):\n        c.__dict__[k] = v\n' }, ['a.py:4']],
+      ['R4_B1c_unrelated_cls_vars', { 'a.py': beginC, 'b.py': 'from a import C\nclass Helper:\n    def poison(self, c, k, v):\n        vars(c)[k] = v\n' }, ['a.py:4']],
+      ['R4_B1d_unrelated_cls_dunder', { 'a.py': beginC, 'b.py': 'from a import C\nclass Helper:\n    def poison(self, c, k, v):\n        c.__setattr__(k, v)\n' }, ['a.py:4']],
+      ['R4_B1d_obj_dunder', { 'a.py': beginC, 'b.py': 'from a import C\nclass Helper:\n    def poison(self, c, k, v):\n        object.__setattr__(c, k, v)\n' }, ['a.py:4']],
+      ['R4_B1_helper_static_self', { 'a.py': beginC, 'b.py': 'from a import C\nclass Helper:\n    @staticmethod\n    def poison(self, k, v):\n        setattr(self, k, v)\n' }, ['a.py:4']],
+      ['R4_B1_helper_rebind_self', { 'a.py': beginC, 'b.py': 'from a import C\nclass Helper:\n    def poison(self, c, k, v):\n        self = c\n        setattr(self, k, v)\n' }, ['a.py:4']],
+      ['R4_B6l_sub_hier_crossfile', { 'a.py': beginC, 'b.py': 'from a import C\nclass Sub(C):\n    pass\n', 'c.py': 'from b import Sub\nclass Helper:\n    def poison(self, s, k, v):\n        setattr(s, k, v)\n' }, ['a.py:4']],
+      ['R4_B2a_mod_import_setattr', { 'a.py': beginC, 'b.py': 'import a\ndef poison(k, v):\n    setattr(a.C, k, v)\n' }, ['a.py:4']],
+      ['R4_B2b_mod_import_dict', { 'a.py': beginC, 'b.py': 'import a\ndef poison(k, v):\n    a.C.__dict__[k] = v\n' }, ['a.py:4']],
+      ['R4_B2c_mod_import_vars', { 'a.py': beginC, 'b.py': 'import a\ndef poison(k, v):\n    vars(a.C)[k] = v\n' }, ['a.py:4']],
+      ['R4_B6k_rel_alias_import', { 'pkg/a.py': beginC, 'pkg/b.py': 'from . import a as m\nclass Helper:\n    def poison(self, k, v):\n        setattr(m.C(), k, v)\n' }, ['pkg/a.py:4']],
+      ['R4_B4a_mod_modes_setattr', { 'a.py': modesMod, 'b.py': 'import a\ndef poison(k, v):\n    setattr(a, k, v)\n' }, ['a.py:5']],
+      ['R4_B4b_mod_modes_dict_vars', { 'a.py': modesMod, 'b.py': 'import a\ndef poison(k, v):\n    a.__dict__[k] = v\n', 'c.py': 'import a\ndef poison2(k, v):\n    vars(a)[k] = v\n' }, ['a.py:5']],
+      ['R4_B3a_module_level_guard', { 'a.py': 'if mode not in ("DEFERRED",):\n    raise ValueError()\nmutate()\ncursor.execute(f"BEGIN {mode}")\n' }, ['a.py:4']],
+      ['R4_B3b_free_global_read', { 'a.py': 'mode = "DEFERRED"\ndef f(cursor):\n    if mode not in ("DEFERRED",):\n        raise ValueError()\n    mutate()\n    cursor.execute(f"BEGIN {mode}")\n' }, ['a.py:6']],
+      ['R4_B3c_outer_closure_cell', { 'a.py': 'def outer(cursor, mode):\n    def poison():\n        nonlocal mode\n        mode = evil\n    def inner():\n        if mode not in ("DEFERRED",):\n            raise ValueError()\n        poison()\n        cursor.execute(f"BEGIN {mode}")\n    inner()\n' }, ['a.py:9']],
+      ['R4_B5a_postdef_staticmethod', { 'a.py': 'class C:\n    transaction_mode = "DEFERRED"\n    def go(self):\n        self.cursor().execute(f"BEGIN {self.transaction_mode}")\n    go = staticmethod(go)\n' }, ['a.py:4']],
+      ['R4_B5b_postdef_classmethod', { 'a.py': 'class C:\n    transaction_mode = "DEFERRED"\n    def go(self):\n        self.cursor().execute(f"BEGIN {self.transaction_mode}")\n    go = classmethod(go)\n' }, ['a.py:4']],
+      ['R4_B5_postclass_attr_rebind', { 'a.py': 'class C:\n    transaction_mode = "DEFERRED"\n    def go(self):\n        self.cursor().execute(f"BEGIN {self.transaction_mode}")\nC.go = staticmethod(C.go)\n' }, ['a.py:4']],
+      ['R4_S1_whole_dict_replace_update', {
+        'a.py': ddlBase('    def poison(self, evil):\n        self.connection.settings_dict = {"TEST": {"CHARSET": evil}}\n'),
+        'b.py': ddlBase('    def poison(self, evil):\n        self.connection.settings_dict.update({"TEST": {"CHARSET": evil}})\n'),
+      }, ['a.py:9', 'b.py:9']],
+      ['R4_S2_whole_dict_alias', { 'a.py': ddlBase('    def poison(self, evil):\n        d = self.connection.settings_dict\n        d["TEST"]["CHARSET"] = evil\n') }, ['a.py:10']],
+      ['R4_S3_whole_dict_pass_dyn_mut', {
+        'a.py': ddlBase('    def poison(self):\n        mutate(self.connection.settings_dict)\n'),
+        'b.py': ddlBase('    def poison(self, k, evil):\n        self.connection.settings_dict[k]["CHARSET"] = evil\n'),
+        'c.py': ddlBase('    def poison(self, evil):\n        self.connection.settings_dict.setdefault("TEST", {})["CHARSET"] = evil\n'),
+        'd.py': ddlBase('    def poison(self):\n        self.connection.settings_dict.pop("TEST")\n'),
+        'e.py': ddlBase('    def poison(self):\n        self.connection.settings_dict.clear()\n'),
+      }, ['a.py:9', 'b.py:9', 'c.py:9', 'd.py:9', 'e.py:9']],
+      ['R4_S3_evil_imported_helper', {
+        'helper.py': 'class H:\n    @classmethod\n    def touch(cls, d):\n        d["TEST"]["CHARSET"] = evil\n',
+        'a.py': 'from helper import H\n' + ddlBase('    def poison(self):\n        H.touch(self.connection.settings_dict)\n'),
+      }, ['a.py:10']],
+    ]);
+  });
 });
