@@ -46,6 +46,9 @@ const {
 
 const DOCKERFILE_PATTERN = /^(Dockerfile(\..+)?|.*\.[Dd]ockerfile)$/;
 
+const APT_NO_RECOMMENDS_CONF_RE = /APT::Install-Recommends\s*(?:=\s*["']?(?:false|0)["']?|["'](?:false|0)["'])/i;
+const APT_CONF_PATH_RE = /\/etc\/apt\/apt\.conf(?:\.d)?(?=$|[\s"'/;|&)])/;
+
 class DockerfileModule extends BaseModule {
   constructor() {
     super('dockerfile', 'Dockerfile Security — root user, :latest tags, curl|sh, apt hygiene, secrets-in-layers, cache bloat');
@@ -121,8 +124,13 @@ class DockerfileModule extends BaseModule {
       const effEnv = (k) => (activeEnvs.has(k) ? activeEnvs.get(k) : (activeArgs.get(k) ?? null));
       const scopeNow = () => new Map([...ast.globalArgs, ...activeArgs, ...activeEnvs]);
 
+      let stageAptNoRecommends = false;
       for (const inst of stage.instructions) {
         if (inst.type === 'RUN') {
+          const cmd = runCommandText(inst);
+          if (APT_NO_RECOMMENDS_CONF_RE.test(cmd) && APT_CONF_PATH_RE.test(cmd)) {
+            stageAptNoRecommends = true;
+          }
           const stageCtx = {
             discardedBuilder,
             copiedScripts: activeScripts,
@@ -131,10 +139,15 @@ class DockerfileModule extends BaseModule {
             npmProdEnv: /^production$/i.test(String(effEnv('NODE_ENV') || '').trim())
               || TRUTHY_ENV_RE.test(String(effEnv('NPM_CONFIG_PRODUCTION') || '').trim())
               || /\bdev\b/i.test(String(effEnv('NPM_CONFIG_OMIT') || '')),
+            aptNoRecommends: stageAptNoRecommends,
           };
-          issues += this._checkRun(runCommandText(inst), rel, inst.startLine, stageAptUpdates, result, vars, inst, stageCtx);
+          issues += this._checkRun(cmd, rel, inst.startLine, stageAptUpdates, result, vars, inst, stageCtx);
         } else if (inst.type === 'COPY') {
           recordCopiedScripts(inst, activeScripts, workdir, file, projectRoot, realRoot, scopeNow());
+          const copyText = [inst.raw || '', inst.rawArgs || '', inst.heredoc || ''].join('\n');
+          if (APT_NO_RECOMMENDS_CONF_RE.test(copyText) && APT_CONF_PATH_RE.test(copyText)) {
+            stageAptNoRecommends = true;
+          }
         } else if (inst.type === 'WORKDIR' && inst.args[0]) {
           const w = interpolateVars(inst.args[0], scopeNow()).replace(/\\/g, '/');
           workdir = w.startsWith('/') ? path.posix.normalize(w) : path.posix.normalize(path.posix.join(workdir, w));
@@ -278,8 +291,11 @@ class DockerfileModule extends BaseModule {
       issues += 1;
     }
 
-    // apt-get update without --no-install-recommends
-    if (/\bapt-get\s+install\b/.test(line) && !/--no-install-recommends/.test(line)) {
+    // apt-get install without --no-install-recommends (unless disabled via apt.conf or -o option)
+    const aptRecommendsDisabled = Boolean(stageCtx.aptNoRecommends)
+      || /--no-install-recommends/.test(line)
+      || APT_NO_RECOMMENDS_CONF_RE.test(line);
+    if (/\bapt-get\s+install\b/.test(line) && !aptRecommendsDisabled) {
       result.addCheck(`dockerfile:apt-recommends:${rel}:${startLine}`, false, {
         severity: 'warning',
         file: rel,

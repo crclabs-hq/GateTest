@@ -402,9 +402,10 @@ describe('GO_SPEC line pattern rules', () => {
 
   test('http-no-timeout matches ListenAndServe and ListenAndServeTLS only on http package', () => {
     const rule = getRule('http-no-timeout');
-    expect(rule.pattern.test('\thttp.ListenAndServe(":8080", nil)')).toBe(true);
-    expect(rule.pattern.test('\thttp.ListenAndServeTLS(":443", cert, key, nil)')).toBe(true);
-    expect(rule.pattern.test('\tsrv.ListenAndServe()')).toBe(false);
+    expect(rule.detect(makeCtx(['\thttp.ListenAndServe(":8080", nil)'], 0))).toBe(true);
+    expect(rule.detect(makeCtx(['\thttp.ListenAndServeTLS(":443", cert, key, nil)'], 0))).toBe(true);
+    expect(rule.detect(makeCtx(['\tsrv.ListenAndServe()'], 0))).toBe(false);
+    expect(rule.detect(makeCtx(['\ts.http.ListenAndServe()'], 0))).toBe(false);
   });
 
   test('fmt-println-lib and goroutine-wait-missing match expected Go idioms', () => {

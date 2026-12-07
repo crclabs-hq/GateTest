@@ -48,8 +48,8 @@ const {
   isQueuePausedByEnv, buildPausedOutcome, readScanQueuePauseState, setScanQueuePaused,
 } = require('./scan-queue-pause');
 const {
-  checkTenantQueueQuota, selectFairQueueCandidate, assignTenantShard, claimNextJobInShards,
-  selectNextFairJob, evaluateTenantQuota, simulateFairnessP95,
+  resolveTenantDailyQuota, quotaRefusalResponse, checkTenantQueueQuota, selectFairQueueCandidate,
+  assignTenantShard, claimNextJobInShards, selectNextFairJob, evaluateTenantQuota, simulateFairnessP95,
 } = require('./scan-queue-fairness');
 
 const MAX_ATTEMPTS = 5;
@@ -436,12 +436,7 @@ async function enqueueScan({
   metadata = null,
   supersedes = false,
   supersedesEventId = null,
-  dailyQuota = null,
-  shardCount = null,
-  checkPaused = false,
-  emit = false,
-  sink = undefined,
-  sql,
+  dailyQuota = null, shardCount = null, checkPaused = false, emit = false, sink = undefined, env = process.env, sql,
 }) {
   if (!sql || typeof sql !== 'function') {
     throw new Error('enqueueScan: sql tagged-template is required');
@@ -483,9 +478,10 @@ async function enqueueScan({
     metaObj = { ...(metaObj || {}), shardKey: shard.shardId, shardCount: shard.shardCount };
   }
   const metadataJson = metaObj === null ? null : jsonbSafeStringify(metaObj);
-  if (dailyQuota !== null && dailyQuota !== undefined) {
-    const quota = await checkTenantQueueQuota(sql, { repository, dailyLimit: dailyQuota, host: safeHost });
-    if (!quota.allowed) return { duplicate: false, id: null, superseded: 0, supersededIds: [], quota };
+  const quotaCfg = resolveTenantDailyQuota({ dailyQuota, env });
+  if (quotaCfg.enforced) {
+    const quota = await checkTenantQueueQuota(sql, { repository, dailyLimit: quotaCfg.dailyLimit, host: safeHost });
+    if (!quota.allowed) return { duplicate: false, id: null, superseded: 0, supersededIds: [], notChecked: true, quota };
   }
 
   // NO host notice is sent for a superseded head, on purpose. Merjax's GateTest hook
@@ -1876,7 +1872,7 @@ module.exports = {
   SCAN_CONCURRENCY_DEFAULT, SCAN_CONCURRENCY_MAX, SLOT_HEARTBEAT_SECONDS, SLOT_STALE_SECONDS,
   DEFERRED_CONCURRENCY_CAP, DEFERRED_PAUSED, QUEUE_PAUSED_REASON, QUEUE_PAUSED_CONTROL_KEY,
   readScanQueuePauseState, setScanQueuePaused, isQueuePausedByEnv,
-  checkTenantQueueQuota, selectFairQueueCandidate, assignTenantShard, claimNextJobInShards,
+  resolveTenantDailyQuota, quotaRefusalResponse, checkTenantQueueQuota, selectFairQueueCandidate, assignTenantShard, claimNextJobInShards,
   selectNextFairJob, evaluateTenantQuota, simulateFairnessP95,
   WORKER_LOST_PREFIX, WORKER_LOST_SUFFIX, STUCK_RUNNING_MINUTES, countRunning,
   STUCK_MARGIN_MINUTES, STUCK_GRACE_MS, HOSTED_SCAN_BUDGET_MS, HOSTED_LOAD_ALLOWANCE_MS,

@@ -267,6 +267,22 @@ const sqlSprintf = (ctx) => sprintfSqlKind(ctx) === 'value';
 /** The same call where every verb is a table / sequence name of the code's own and the values are bound: not injection of a value, still a name that must be trusted. */
 const sqlSprintfIdentifier = (ctx) => sprintfSqlKind(ctx) === 'identifier';
 
+/**
+ * Package-level `http.ListenAndServe(addr, handler)` / `ListenAndServeTLS(...)`
+ * uses the default zero-timeout server (Slowloris DoS). A method call on a
+ * struct field (`s.http.ListenAndServe()`) calls ListenAndServe on a configured
+ * `*http.Server` (often with ReadHeaderTimeout/ReadTimeout already set) and
+ * takes zero arguments — never flag `.http.ListenAndServe` or zero-arg calls.
+ */
+function httpListenAndServeNoTimeout(ctx) {
+  return codeMatches(ctx, /\bhttp\.ListenAndServe(?:TLS)?\s*\(/g).some(({ index, end }) => {
+    const before = ctx.masked.slice(0, index);
+    if (/\.\s*$/.test(before)) return false;
+    if (/^\s*\)/.test(ctx.masked.slice(end))) return false;
+    return true;
+  });
+}
+
 const GO_SPEC = {
   name: 'go',
   displayName: 'Go',
@@ -317,7 +333,7 @@ const GO_SPEC = {
     { name: 'tls-insecure-skip-verify', detect: tlsInsecureSkipVerify, severity: 'error',
       message: 'TLS certificate verification disabled (InsecureSkipVerify: true) — CWE-295',
       suggestion: 'Remove it, or pin the expected certificate with RootCAs / VerifyPeerCertificate.' },
-    { name: 'http-no-timeout', pattern: /\bhttp\.ListenAndServe(?:TLS)?\s*\(/, severity: 'warning',
+    { name: 'http-no-timeout', detect: httpListenAndServeNoTimeout, severity: 'warning',
       message: 'http.ListenAndServe has no read/write timeouts — slow clients hold connections open',
       suggestion: 'Use &http.Server{ReadHeaderTimeout: …, ReadTimeout: …} and call its ListenAndServe.' },
     { name: 'defer-in-loop', detect: deferInLoop, severity: 'warning',

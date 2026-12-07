@@ -30,8 +30,12 @@ const SERVER_TAINTED_RE = /^\$_SERVER\[\s*['"]?(HTTP_\w+|REQUEST_URI|QUERY_STRIN
 // A call whose result cannot carry markup when it wraps the value.
 const SAFE_CALLS = new Set([
   'htmlspecialchars', 'htmlentities', 'esc_html', 'esc_attr', 'esc_url', 'esc_textarea',
-  'wp_kses', 'wp_kses_post', 'intval', 'floatval', 'absint', 'urlencode', 'rawurlencode',
+  'esc_js', 'esc_xml', 'attribute_escape', 'wp_kses', 'wp_kses_post', 'wp_kses_data',
+  'intval', 'floatval', 'absint', 'number_format', 'number_format_i18n',
+  'urlencode', 'rawurlencode', 'wp_create_nonce', 'wp_hash', 'md5', 'sha1', 'crc32',
 ]);
+// WordPress plural-selector calls whose 3rd argument (index 2) is only measured as a count.
+const PLURAL_COUNT_CALLS = new Set(['_n', '_nx']);
 // A call that answers a boolean or a number about the value: the value itself goes no further.
 const PREDICATE_CALLS = new Set([
   'isset', 'empty', 'array_key_exists', 'key_exists', 'in_array', 'count', 'sizeof',
@@ -39,13 +43,29 @@ const PREDICATE_CALLS = new Set([
 ]);
 const PREDICATE_PREFIXES = ['is_', 'ctype_'];
 const SAFE_CAST_RE = /\(\s*(?:int|integer|float|double|bool|boolean)\s*\)\s*$/;
-// An operator whose result is a boolean: `==`, `!=`, `===`, `!==`, `<>`, `<`, `>`, `<=`, `>=`, `&&`, `||`, `!` (never `=>` or `->`).
-const BOOL_BEFORE_RE = /(?:[!=]==?|<>|<=|>=|(?<![-=])[<>]|&&|\|\||!|\band|\bor)\s*$/;
-const BOOL_AFTER_RE = /^\s*(?:[!=]==?|<>|<=|>=|(?<![-=])[<>]|&&|\|\||\band\b|\bor\b)/;
+// An operator whose result is a boolean or number (PHP string concat is `.`, never `+`):
+// `==`, `!=`, `===`, `!==`, `<>`, `<`, `>`, `<=`, `>=`, `&&`, `||`, `!`, binary `+`, `-`, `*`, `/`, `%` (never `=>`, `->`, `++`, `--`).
+const BOOL_BEFORE_RE = /(?:[!=]==?|<>|<=|>=|(?<![-=])[<>]|&&|\|\||!|\band|\bor|(?<![+])\+|\*(?!\/)|(?<![*])\/(?!\/)|%|(?<![-])-)\s*$/;
+const BOOL_AFTER_RE = /^\s*(?:[!=]==?|<>|<=|>=|(?<![-=])[<>]|&&|\|\||\band\b|\bor\b|\+(?!\+)|-(?![->])|\*(?!\/)|\/(?![/*])|%)/;
+// Precedes `[` when `[...]` is a subscript on a variable/property/call (not an array literal like `echo [...]`).
+const SUBSCRIPT_BASE_RE = /(?:\$[A-Za-z_]\w*|(?:->|::)\s*[A-Za-z_]\w*|[)\]])\s*$/;
 const REGION_CAP = 4000; // a statement longer than this is not followed (keeps a hostile line linear)
 
 function isPredicate(fn) {
   return PREDICATE_CALLS.has(fn) || PREDICATE_PREFIXES.some((p) => fn.startsWith(p));
+}
+
+/** 0-based top-level argument index of `at` inside the call starting at `openParen`. */
+function callArgIndex(masked, openParen, at) {
+  let depth = 0;
+  let arg = 0;
+  for (let i = openParen + 1; i < at; i += 1) {
+    const c = masked[i];
+    if (c === '(' || c === '[' || c === '{') depth += 1;
+    else if ((c === ')' || c === ']' || c === '}') && depth > 0) depth -= 1;
+    else if (c === ',' && depth === 0) arg += 1;
+  }
+  return arg;
 }
 
 /** Is the superglobal at `at` inside the parens of a call that escapes it or only measures it? */
@@ -58,6 +78,7 @@ function isInsideSafeCall(masked, stmtStart, at) {
       const fn = /([A-Za-z_]\w*)\s*$/.exec(masked.slice(Math.max(stmtStart, k - 60), k));
       const name = fn ? fn[1].toLowerCase() : '';
       if (SAFE_CALLS.has(name) || isPredicate(name)) return true;
+      if (PLURAL_COUNT_CALLS.has(name) && callArgIndex(masked, k, at) === 2) return true;
     }
   }
   return false;
@@ -157,12 +178,26 @@ function conditionRanges(masked, start, end) {
   return t.conds;
 }
 
+/** Is `at` inside the `[...]` subscript of another expression (e.g. `$messages[$_GET['m']]`), not an array literal? */
+function isInsideArraySubscript(masked, stmtStart, at) {
+  let depth = 0;
+  for (let k = at - 1; k >= stmtStart; k -= 1) {
+    if (masked[k] === ']') depth += 1;
+    else if (masked[k] === '[') {
+      if (depth > 0) { depth -= 1; continue; }
+      if (SUBSCRIPT_BASE_RE.test(masked.slice(Math.max(stmtStart, k - 80), k))) return true;
+    }
+  }
+  return false;
+}
+
 /** Can the value at `at` (a superglobal ending at `to`) reach the output? */
 function valueFlows(masked, stmtStart, at, to, conds) {
   if (conds.some(([a, b]) => at >= a && at < b)) return false;
   const before = masked.slice(stmtStart, at);
   if (SAFE_CAST_RE.test(before) || BOOL_BEFORE_RE.test(before)) return false;
   if (BOOL_AFTER_RE.test(masked.slice(to, to + 12))) return false;
+  if (isInsideArraySubscript(masked, stmtStart, at)) return false;
   return !isInsideSafeCall(masked, stmtStart, at);
 }
 
