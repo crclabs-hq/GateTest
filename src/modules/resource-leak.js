@@ -114,20 +114,18 @@ const ACQUIRE_PATTERNS = [
   },
 ];
 
-// setInterval specifically — different rule (we check return-value
-// capture and `clearInterval`).
-// `global.setInterval` / `globalThis.setInterval` / `window.setInterval` is the
-// same timer as the bare call.
+// setInterval — capture, return, method-decl, and `clearInterval` checks.
 const SI = '(?:(?:global|globalThis|window|self)\\s*\\.\\s*)?setInterval\\s*\\(';
-const SETINTERVAL_ASSIGNED_RE = new RegExp(`\\b(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*(?::[^=]+)?=\\s*${SI}`);
-// `this.t = setInterval(...)` / `self.timer = ...`: the handle lives on an object.
-const SETINTERVAL_PROP_RE = new RegExp(`(?<![\\w$.])((?:this|[A-Za-z_$][\\w$]*)(?:\\s*\\.\\s*[A-Za-z_$][\\w$]*)+)\\s*=(?!=)\\s*${SI}`);
-// `t = setInterval(...)` on an already-declared binding.
-const SETINTERVAL_REASSIGN_RE = new RegExp(`(?<![\\w$.])([A-Za-z_$][\\w$]*)\\s*=(?!=)\\s*${SI}`);
-// `timers.push(setInterval(...))`: the handle goes into a collection.
+const COND_PREFIX = '(?:[^;={}]*[?:&|]\\s*)?';
+const SETINTERVAL_ASSIGNED_RE = new RegExp(`\\b(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*(?::[^=]+)?=\\s*${COND_PREFIX}${SI}`);
+const SETINTERVAL_PROP_RE = new RegExp(`(?<![\\w$.])((?:this|[A-Za-z_$][\\w$]*)(?:\\s*\\.\\s*[A-Za-z_$][\\w$]*)+)\\s*(?:[?&|]{2}|(?<![=!<>]))=(?![=>])\\s*${COND_PREFIX}${SI}`);
+const SETINTERVAL_REASSIGN_RE = new RegExp(`(?<![\\w$.])([A-Za-z_$][\\w$]*)\\s*(?:[?&|]{2}|(?<![=!<>]))=(?![=>])\\s*${COND_PREFIX}${SI}`);
 const SETINTERVAL_COLLECT_RE = new RegExp(`\\.\\s*(?:push|unshift|add|set)\\s*\\([^()]*?${SI}`);
 const SETINTERVAL_BARE_RE = new RegExp(`(?:^|[;\\s])${SI}`);
-const SETINTERVAL_ANY_ASSIGN_RE = new RegExp(`=(?!=)\\s*${SI}`);
+const SETINTERVAL_ANY_ASSIGN_RE = new RegExp(`(?<![=!<>])=(?![=>])\\s*${COND_PREFIX}${SI}`);
+const SETINTERVAL_RETURN_OR_DECL_RE = new RegExp(`(?:\\breturn\\s+|=>\\s*|\\bfunction\\s+|\\b(?:public|private|protected|static|async|declare|abstract)\\s+)${SI}|\\bsetInterval\\s*\\([^()]*\\)\\s*(?::\\s*[^={;]+)?\\{`);
+const SETINTERVAL_KEEPALIVE_RE = new RegExp(`${SI}\\s*(?:\\(\\s*\\)\\s*=>\\s*\\{\\s*\\}|function\\s*\\(\\s*\\)\\s*\\{\\s*\\})\\s*,\\s*(?:0x7f{6,7}|2147483647|1\\s*<<\\s*30)\\s*\\)`, 'i');
+const SETINTERVAL_TERNARY_LINE_RE = new RegExp(`^\\s*[?:]\\s*${SI}`);
 
 // Issue #633 (Tallrig false-positive report): a setInterval that lives
 // inside a process-entrypoint function — start/startServer/main/run/init/
@@ -288,9 +286,10 @@ class ResourceLeakModule extends BaseModule {
         continue;
       }
       if (siBare && !collected && !SETINTERVAL_ANY_ASSIGN_RE.test(line)
+        && !SETINTERVAL_RETURN_OR_DECL_RE.test(line)
         && !this._isInsideInterfaceDeclaration(lines, i)
         && !this._isUnrefdInterval(lines, i)) {
-        const entrypoint = this._isProcessEntrypoint(lines, i, rawLines, siBare.index + siBare[0].length - 1);
+        const entrypoint = SETINTERVAL_KEEPALIVE_RE.test(line) || this._isProcessEntrypoint(lines, i, rawLines, siBare.index + siBare[0].length - 1);
         issues += this._flag(result, `resource-leak:setinterval:${rel}:${i + 1}`, {
           severity: (isTestFile || entrypoint) ? 'info' : 'error',
           file: rel,
@@ -389,7 +388,7 @@ class ResourceLeakModule extends BaseModule {
     }
     // Ternary-assigned: `const h = cond ? setInterval(...) : null;` split over
     // lines, the handle unref'd (or cleared) further down.
-    if (/^\s*[?:]\s*setInterval/.test(lines[index])) {
+    if (SETINTERVAL_TERNARY_LINE_RE.test(lines[index])) {
       for (let k = index - 1; k >= Math.max(0, index - 3); k -= 1) {
         const m = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/.exec(lines[k] || '');
         if (m) return this._isIntervalCleared(lines, index, m[1]);

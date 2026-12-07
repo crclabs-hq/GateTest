@@ -7,12 +7,21 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { makeTempDir } = require('./helpers/tmp-dir');
 const {
   VERDICT,
   partitionTestFilesIntoShards,
   summarizeSweepExecution,
   formatSweepSummaryLine,
 } = require('../src/core/sweep-shard-reporter');
+const { selectShard } = require('../scripts/lib/test-shards');
+
+const ROOT = path.resolve(__dirname, '..');
+const RUN_TESTS = path.join(ROOT, 'scripts', 'run-tests.js');
+const SWEEP_SCRIPTS = path.join(ROOT, '.claude', 'scripts');
 
 function makeFileList(count) {
   return Array.from({ length: count }, (_, i) => `tests/suite-${String(i + 1).padStart(2, '0')}.test.js`);
@@ -182,5 +191,129 @@ describe('GT-F.278 Control 4: failing file reports FAILED', () => {
     assert.equal(summary.finishedCount, 6);
     assert.equal(summary.notRunCount, 4);
     assert.match(formatSweepSummaryLine(summary), /SWEEP FAILED: 6\/10 finished, 4 not checked/);
+  });
+});
+
+describe('GT-F.278 Production Wiring: scripts/lib/test-shards.js, scripts/run-tests.js, and .claude/scripts/sweep.sh', () => {
+  it('selectShard balances uneven files via LPT when timingsByFile is supplied', () => {
+    const files = ['a.test.js', 'b.test.js', 'c.test.js', 'd.test.js'];
+    const timingsByFile = { 'a.test.js': 5000, 'b.test.js': 4500, 'c.test.js': 1000, 'd.test.js': 500 };
+    const s1 = selectShard(files, '1/2', { timingsByFile });
+    const s2 = selectShard(files, '2/2', { timingsByFile });
+    assert.deepEqual([...s1, ...s2].sort(), files);
+    const sum = (list) => list.reduce((acc, f) => acc + timingsByFile[f], 0);
+    assert.equal(sum(s1), 5500, `expected balanced shard 1 (5500ms), got ${sum(s1)}ms (${s1.join(',')})`);
+    assert.equal(sum(s2), 5500, `expected balanced shard 2 (5500ms), got ${sum(s2)}ms (${s2.join(',')})`);
+  });
+
+  it('run-tests.js --deadline-ms stops cleanly on a slow file and prints SWEEP PARTIAL_NOT_CHECKED (exit 2, never PASSED)', () => {
+    const dir = makeTempDir('gt-f278-deadline-');
+    const fast = path.join(dir, 'a-fast.test.js');
+    const slow = path.join(dir, 'b-slow.test.js');
+    const queued = path.join(dir, 'c-queued.test.js');
+    fs.writeFileSync(fast, "const { test } = require('node:test'); test('fast', () => {});\n");
+    fs.writeFileSync(slow, "const { test } = require('node:test'); test('slow', async () => { await new Promise((r) => setTimeout(r, 15000)); });\n");
+    fs.writeFileSync(queued, "const { test } = require('node:test'); test('queued', () => {});\n");
+
+    const r = spawnSync(
+      process.execPath,
+      [RUN_TESTS, '--concurrency', '1', '--timeout', '20000', '--file-timeout', '20000', '--deadline-ms', '1500', '--heartbeat', '0', fast, slow, queued],
+      { cwd: dir, encoding: 'utf8', timeout: 15000 },
+    );
+    const out = `${r.stdout}\n${r.stderr}`;
+    assert.equal(r.status, 2, out);
+    assert.match(out, /SWEEP PARTIAL_NOT_CHECKED: 1\/3 finished, 2 not checked \(1 passed, 0 failed, 1 timed out, deadline 1500ms\)/);
+    assert.match(out, /Timed out \(1\): .*b-slow\.test\.js/);
+    assert.match(out, /Not run \(1\): .*c-queued\.test\.js/);
+    assert.doesNotMatch(out, /SUITE: PASSED/);
+  });
+
+  it('run-tests.js --deadline-ms reports SWEEP FAILED (exit 1) when a completed file failed before cutoff', () => {
+    const dir = makeTempDir('gt-f278-deadline-fail-');
+    const bad = path.join(dir, 'a-fail.test.js');
+    const slow = path.join(dir, 'b-slow.test.js');
+    fs.writeFileSync(bad, "const { test } = require('node:test'); const assert = require('node:assert'); test('boom', () => assert.equal(1, 2));\n");
+    fs.writeFileSync(slow, "const { test } = require('node:test'); test('slow', async () => { await new Promise((r) => setTimeout(r, 15000)); });\n");
+
+    const r = spawnSync(
+      process.execPath,
+      [RUN_TESTS, '--concurrency', '1', '--timeout', '20000', '--file-timeout', '20000', '--deadline-ms', '1500', '--heartbeat', '0', bad, slow],
+      { cwd: dir, encoding: 'utf8', timeout: 15000 },
+    );
+    const out = `${r.stdout}\n${r.stderr}`;
+    assert.equal(r.status, 1, out);
+    assert.match(out, /SWEEP FAILED: 1\/2 finished, 1 not checked \(0 passed, 1 failed, 1 timed out, deadline 1500ms\)/);
+    assert.doesNotMatch(out, /SUITE: PASSED/);
+  });
+
+  it('run-tests.js --timings-in + --shard partitions and runs real shards end-to-end', () => {
+    const dir = makeTempDir('gt-f278-timings-in-');
+    const ok = "const { test } = require('node:test'); test('ok', () => {});\n";
+    for (const f of ['a.test.js', 'b.test.js', 'c.test.js', 'd.test.js']) fs.writeFileSync(path.join(dir, f), ok);
+    const timingsFile = path.join(dir, 'timings.json');
+    fs.writeFileSync(timingsFile, JSON.stringify([
+      { file: 'a.test.js', ms: 5000 },
+      { file: 'b.test.js', ms: 4500 },
+      { file: 'c.test.js', ms: 1000 },
+      { file: 'd.test.js', ms: 500 },
+    ]));
+
+    for (const shard of ['1/2', '2/2']) {
+      const r = spawnSync(
+        process.execPath,
+        [RUN_TESTS, '--timeout', '5000', '--heartbeat', '0', '--timings-in', timingsFile, '--shard', shard, '*.test.js'],
+        { cwd: dir, encoding: 'utf8', timeout: 20000 },
+      );
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, /^# files 2$/m);
+      assert.match(r.stdout, /SUITE: PASSED/);
+    }
+  });
+
+  it('.claude/scripts/sweep.sh surfaces SWEEP PARTIAL_NOT_CHECKED per-file counts on stderr (exit 2)', () => {
+    const dir = makeTempDir('gt-f278-sweep-sh-');
+    const repo = path.join(dir, 'repo');
+    fs.mkdirSync(path.join(repo, '.claude', 'scripts'), { recursive: true });
+    for (const f of ['sweep.sh', 'sweep-verdict.sh', 'sweep-build.sh']) {
+      fs.copyFileSync(path.join(SWEEP_SCRIPTS, f), path.join(repo, '.claude', 'scripts', f));
+    }
+    fs.mkdirSync(path.join(dir, 'bin'));
+    fs.mkdirSync(path.join(dir, 'tmp'));
+    const stubNode = [
+      '#!/usr/bin/env bash',
+      'if [ "$1" = "scripts/run-tests.js" ]; then',
+      '  echo "SWEEP PARTIAL_NOT_CHECKED: 7/10 finished, 3 not checked (7 passed, 0 failed, 1 timed out, deadline 780000ms)"',
+      '  echo "Reason: Sweep incomplete after 780000ms deadline: 7/10 finished, 3 not checked (1 timed out, 2 not run)."',
+      '  exit 2',
+      'fi',
+      'exit 0',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(dir, 'bin', 'node'), stubNode);
+    fs.chmodSync(path.join(dir, 'bin', 'node'), 0o755);
+    spawnSync('git', ['init', '-q'], { cwd: repo });
+    fs.writeFileSync(path.join(repo, 'changed.txt'), 'dirty\n');
+
+    const r = spawnSync('bash', [path.join(repo, '.claude', 'scripts', 'sweep.sh')], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, SWEEP_TMP_DIR: path.join(dir, 'tmp') },
+    });
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /Tests NOT CHECKED: the suite stopped before finishing all files/);
+    assert.match(r.stderr, /SWEEP PARTIAL_NOT_CHECKED: 7\/10 finished, 3 not checked/);
+    assert.doesNotMatch(r.stderr, /Tests failing/);
+  });
+
+  it('standalone copy of scripts/run-tests.js without scripts/lib/ runs cleanly (lazy-load guard)', () => {
+    const dir = makeTempDir('gt-f278-standalone-');
+    const standalone = path.join(dir, 'run-tests.js');
+    const okTest = path.join(dir, 'ok.test.js');
+    fs.copyFileSync(RUN_TESTS, standalone);
+    fs.writeFileSync(okTest, "const { test } = require('node:test'); test('standalone ok', () => {});\n");
+    const r = spawnSync(process.execPath, [standalone, '--timeout', '5000', '--heartbeat', '0', okTest], {
+      cwd: dir, encoding: 'utf8', timeout: 15000,
+    });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /SUITE: PASSED/);
   });
 });

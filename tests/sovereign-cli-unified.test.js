@@ -41,7 +41,7 @@ describe('unified Sovereign standing bridge (runner.js <-> sovereign-policy.js)'
     assert.equal(normalizeSovereignRuleId('sql:unsafe-migration-lock'), 'sql:unsafe-migration-lock');
   });
 
-  it('Phase 1: sovereign TestResult no longer blocks calibration-only AST/CFG provers (advisory until the ledger judges them)', () => {
+  it('Phase 1: sovereign TestResult blocks ledger-proven rules and keeps calibration-only AST/CFG provers advisory until judged', () => {
     const r = new TestResult('php', { blockThreshold: 0.7, sovereign: true });
     r.addCheck('wp-php:wpdb-sqli', false, {
       severity: 'error',
@@ -65,13 +65,22 @@ describe('unified Sovereign standing bridge (runner.js <-> sovereign-policy.js)'
       confidence: 0.95,
     });
 
-    assert.equal(r.blockingErrorChecks.length, 0);
+    assert.equal(r.blockingErrorChecks.length, 1);
+    assert.equal(r.blockingErrorChecks[0].name, 'taint:sink:sql-query:api/users.js:13');
     for (const c of r.checks) {
-      assert.equal(c.severity, 'warning');
-      assert.equal(c.standing.state, 'warning');
-      assert.equal(c.standing.basis, 'unproven-downgraded');
-      assert.equal(c.standing.enforced, true);
-      assert.equal(c.standing.effect, 'warn');
+      if (c.name.startsWith('taint:sink:sql-query:')) {
+        assert.equal(c.severity, 'error');
+        assert.equal(c.standing.state, 'proven');
+        assert.equal(c.standing.basis, 'ledger-proven');
+        assert.equal(c.standing.enforced, true);
+        assert.equal(c.standing.effect, 'block');
+      } else {
+        assert.equal(c.severity, 'warning');
+        assert.equal(c.standing.state, 'warning');
+        assert.equal(c.standing.basis, 'unproven-downgraded');
+        assert.equal(c.standing.enforced, true);
+        assert.equal(c.standing.effect, 'warn');
+      }
     }
   });
 

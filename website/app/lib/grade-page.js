@@ -34,6 +34,14 @@ const { partialSummaryOf } = require('./gate-verdict');
 const { isPublicRepo, SCAN_HOSTS } = require('./scan-history-store');
 const { TRUST } = require('../../../src/core/trust-context');
 const { countBands } = require('../../../src/core/severity-map');
+const { ALLOWED_KINDS, parsePublicGradeRoute } = require('../../../src/core/public-grade-page-guard');
+const {
+  evaluateVerifiedPublicGrade,
+  buildGradeResponseHeaders,
+  applyGuardToModel,
+  siteModelFromRow,
+  resolveSiteGradePage: resolveSiteGradeWithFlag,
+} = require('./grade-page-site');
 
 // Only GitHub scans are read: the slug names no host.
 const GRADE_HOST = 'github';
@@ -52,7 +60,10 @@ function gradePagesEnabled(env) {
 }
 
 function validSlug(owner, repo) {
-  return typeof owner === 'string' && typeof repo === 'string' && NAME_RE.test(owner) && NAME_RE.test(repo);
+  if (typeof owner !== 'string' || typeof repo !== 'string') return false;
+  if (!NAME_RE.test(owner) || !NAME_RE.test(repo)) return false;
+  const parsed = parsePublicGradeRoute(`/r/${owner}/${repo}`);
+  return parsed.ok === true && parsed.kind === ALLOWED_KINDS.REPO;
 }
 
 function parseJson(v) {
@@ -128,7 +139,10 @@ function modelFromRow(row) {
  */
 async function resolveGradePage({ owner, repo, env, getSql }) {
   if (!gradePagesEnabled(env)) return { kind: 'not_found' };
-  if (!validSlug(owner, repo) || typeof getSql !== 'function') return { kind: 'not_found' };
+  const route = parsePublicGradeRoute(`/r/${String(owner || '')}/${String(repo || '')}`);
+  if (!route.ok || route.kind !== ALLOWED_KINDS.REPO || !validSlug(owner, repo) || typeof getSql !== 'function') {
+    return { kind: 'not_found' };
+  }
   let rows;
   try {
     const sql = getSql();
@@ -147,8 +161,34 @@ async function resolveGradePage({ owner, repo, env, getSql }) {
   } catch {
     return { kind: 'not_found' };
   }
-  const model = Array.isArray(rows) && rows[0] ? modelFromRow(rows[0]) : null;
-  return model ? { kind: 'page', model } : { kind: 'not_found' };
+  const row = Array.isArray(rows) && rows[0] ? rows[0] : null;
+  const rawModel = row ? modelFromRow(row) : null;
+  if (!rawModel) return { kind: 'not_found' };
+  const rawResult = parseJson(row.result_json) || {};
+  const { guard, headers } = evaluateVerifiedPublicGrade({
+    kind: ALLOWED_KINDS.REPO,
+    target: route.target,
+    model: rawModel,
+    rawResult,
+    explicitlyRequested: rawResult.explicitlyRequested !== false,
+    optedOut: Boolean(row.opted_out || rawResult.optedOut),
+  });
+  if (!guard.eligible) return { kind: 'not_found' };
+  return { kind: 'page', model: applyGuardToModel(rawModel, guard), guard, headers };
 }
 
-module.exports = { FLAG, GRADE_HOST, gradePagesEnabled, validSlug, modelFromRow, resolveGradePage };
+function resolveSiteGradePage({ domain, env, getSql }) {
+  return resolveSiteGradeWithFlag({ domain, env, getSql, isEnabled: gradePagesEnabled });
+}
+
+module.exports = {
+  FLAG,
+  GRADE_HOST,
+  gradePagesEnabled,
+  validSlug,
+  modelFromRow,
+  siteModelFromRow,
+  resolveGradePage,
+  resolveSiteGradePage,
+  buildGradeResponseHeaders,
+};

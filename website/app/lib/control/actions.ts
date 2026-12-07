@@ -20,6 +20,7 @@ import {
 } from "./contracts";
 import { ACTIONS, findAction, registryProblems } from "./actions/registry";
 import { sessionRevoke } from "./actions/session";
+import { queuePause } from "./actions/queue-pause";
 import { auditKey, insertQuery, readHead } from "./audit";
 import { eventQuery } from "./events";
 import { atLeast } from "./roles";
@@ -55,7 +56,7 @@ function handlerFailed(name: string, err: unknown): ExecResult {
 const refuseStepUp: ConsumeStepUpGrant = async () => ({ ok: false, reason: "step-up verification is not wired" });
 
 export { defineAction };
-export { ACTIONS, findAction, sessionRevoke };
+export { ACTIONS, findAction, sessionRevoke, queuePause };
 
 // ── the executor ────────────────────────────────────────────────────────────
 

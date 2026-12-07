@@ -22,7 +22,7 @@
  */
 
 const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
-const { customerReason, customerNotChecked, customerCoverageReason, customerRootCause, customerRuleId } = require('./not-checked-copy');
+const { customerReason, customerNotChecked, customerRootCause, customerRuleId } = require('./not-checked-copy');
 const { moduleLabel } = require('./module-label');
 const { isLicensedFinding, licensedNotCheckedLines } = require('./licensed-entitlement');
 const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
@@ -30,7 +30,10 @@ const { isTierExclusionDeferral } = require('./tier-exclusions');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { GATE_SHAPES } = require('../../../src/core/gate-status.js');
+const { skipLabelOf, notCheckedStatus, partialReadStatus } = require('./skip-reason');
 const { computeGateVerdict, commitStateOf, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, notCheckedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, baseUnreadOf, unreadChangedLines, unreadChangedStatusText, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
+const { amberCommentLines } = require('./hosted-verdict-adapter');
+const { extractEngineFixMeta, formatGithubEngineFixNote } = require('./engine-fix-rescan-worker');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
 // Gluecron path. Relative require: this file also runs under plain node in
@@ -98,36 +101,12 @@ function resolveGitHubToken(env) {
 }
 
 /**
- * Map a scan result to a GitHub commit-status state.
- *
- * Mode handling (Option A — advisory by default, opt-in to strict):
- *   - 'advisory' (default): findings DO NOT turn the check red. Customer
- *     sees the count + advisory note. Their gate stays green so a mature
- *     codebase can install GateTest without spamming every PR red on
- *     install day. This matches the workflow's `--report-only` default.
- *     Customer flips `.gatetest.json` `mode` to `strict` when ready.
- *   - 'strict': any error-severity finding → failure check, branch
- *     protection rules block the merge. The traditional gate behaviour.
- *
- * Scan-execution failures (scan errored, never completed, etc.) always
- * return 'error' regardless of mode — that's a GateTest problem, not a
- * customer-code finding, and the customer needs to know about it.
- *
- * The decision itself lives in gate-verdict.js (shared with the Gluecron
- * callback): only CONFIDENT errors fail, and only ones IN THIS CHANGE when
- * the base commit was known. The previous body of this function read
- * `module.checks` as an array; the engine emits a number, so strict mode
- * could never go red (measured 2026-09-02).
- *
- * @param {object} scanResult
- * @param {'advisory'|'strict'|'admin'} [mode='advisory']
- * A partial scan with no blocking finding is 'error' (KI 169), never 'success'.
- *
+ * Map a scan result to a GitHub commit-status state ('advisory'|'strict'|'admin').
+ * Shared verdict decision lives in gate-verdict.js; partial runs with no blocker stay 'error'.
  * @returns {'success'|'failure'|'error'|'pending'}
  */
 function toCommitState(scanResult, mode = 'advisory', opts = {}) {
   const verdict = computeGateVerdict(scanResult, mode, opts);
-  // The one definition of the commit state is gate-verdict.js's (KI 169, Doctrine 6).
   return commitStateOf(scanResult, verdict);
 }
 
@@ -210,26 +189,28 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
   const diffScope = diffScopeOf(scanResult);
   // A read the host or the file cap cut short is never "All N modules passed".
   const cov = verdict.state !== 'failure' ? treeCoverageOf(scanResult) : null;
+  if (cov && cov.trimmed) return notCheckedStatus(`${diffScope ? 'Diff-scoped · ' : ''}${GATE_SHAPES.PARTIAL} Partial: result over the size limit, some details not shown`, [], `, ${totalIssues} issue${totalIssues === 1 ? '' : 's'} found`, suffix);
   if (cov) {
     const lead = diffScope ? 'Diff-scoped · ' : '';
-    const head = `${lead}${GATE_SHAPES.PARTIAL} Partial: ${cov.filesAnalysed !== null && cov.filesInRepo !== null ? `${cov.filesAnalysed} of ${cov.filesInRepo} files read` : 'part of the repository read'}${cov.changedRead ? `, ${cov.changedRead}` : ''}`;
-    const tail = `${cov.changedRead ? ';' : ','} rest not checked${suffix}`;
-    const room = 140 - head.length - tail.length - 4;
-    const why = cov.reason && room > 12 ? ` (${customerCoverageReason(cov.reason).slice(0, room)})` : '';
-    return `${head}${why}${tail}`.slice(0, 140);
+    const head = `${lead}${GATE_SHAPES.PARTIAL} Partial: ${cov.filesAnalysed !== null && cov.filesInRepo !== null ? `${cov.filesAnalysed} of ${cov.filesInRepo} files read` : 'part of the repository read'}`;
+    const found = `, ${totalIssues} issue${totalIssues === 1 ? '' : 's'} found`;
+    return partialReadStatus({ head, found, changedRead: cov.changedRead, short: cov.short, suffix });
   }
   if (diffScope && verdict.state !== 'failure') {
     const found = totalIssues === 0 ? 'clean' : `${totalIssues} issue${totalIssues === 1 ? '' : 's'}`;
     return `Diff-scoped: ${diffScope.changedFiles} changed file${diffScope.changedFiles === 1 ? '' : 's'} ${found} · ${diffScope.repoWideChecks.ranWholeTree.length} repo-wide checks ran${suffix}`.slice(0, 140);
   }
-  // A module that could not look here (cveFeed with undetailed advisories) is a green status with an asterisk,
-  // never "All N modules passed" (Doctrine 1, 6): the count of not-checked ones is in the 140 characters.
+  const efNote = formatGithubEngineFixNote(opts);
+  const withEf = (text) => (efNote ? `${text}${efNote.statusSuffix}` : text).slice(0, 140);
   const notChecked = notCheckedModulesOf(scanResult);
   if (notChecked.length > 0 && totalIssues === 0) {
-    return `${GATE_SHAPES.PARTIAL} ${moduleCount - notChecked.length} of ${moduleCount} modules passed, ${notChecked.length} not checked (${notChecked.map((m) => m.name).join(', ')}) — 0 issues found${suffix}`.slice(0, 140);
+    return withEf(notCheckedStatus(`${GATE_SHAPES.PARTIAL} ${moduleCount - notChecked.length} of ${moduleCount} modules passed, ${notChecked.length} not checked`, notChecked, ' — 0 issues found', suffix));
+  }
+  if (verdict.amber && totalIssues === 0 && verdict.hostedVerdict) {
+    return withEf(`${GATE_SHAPES.PARTIAL} ${verdict.hostedVerdict.label}${suffix}`);
   }
   if (totalIssues === 0) {
-    return `All ${moduleCount} module${moduleCount === 1 ? '' : 's'} passed — 0 issues found${suffix}`.slice(0, 140);
+    return withEf(`All ${moduleCount} module${moduleCount === 1 ? '' : 's'} passed — 0 issues found${suffix}`);
   }
   // A red check names what made it red; a green one with findings names
   // what was held back. "N issues found" on its own explains neither.
@@ -360,14 +341,14 @@ function notCheckedLines(scanResult, modules) {
   if (isEngineFallback(scanResult)) {
     out.push(`> ${STATE_MARKS.cannotTell} **${fallbackSentence(scanResult, modules.length)}** The next push re-runs the full engine.`);
   }
-  if (scanResult.coverageTruncated === true && typeof scanResult.filesAnalysed === 'number' && typeof scanResult.filesInRepo === 'number') {
-    const covered = treeCoverageOf(scanResult);
-    const why = covered.reason ? customerCoverageReason(covered.reason) : null;
-    const cause = why ? `the whole-repository archive was not used (${why.slice(0, 200)})` : 'the repository is over the per-scan file cap';
-    out.push(`> **Coverage:** ${scanResult.filesAnalysed} of ${scanResult.filesInRepo} files analysed${covered.changedRead ? `, ${covered.changedRead}` : ''} — ${cause}, so ${scanResult.filesInRepo - scanResult.filesAnalysed} file${scanResult.filesInRepo - scanResult.filesAnalysed === 1 ? ' was' : 's were'} not read.`);
+  const covered = treeCoverageOf(scanResult), unreadFiles = unreadFilesOf(scanResult);
+  if (covered && !covered.trimmed && covered.filesAnalysed !== null && covered.filesInRepo !== null) {
+    // The files no scan can read have their own line below: they are not laid at the cap's door.
+    const n = covered.filesInRepo - covered.filesAnalysed - (unreadFiles ? unreadFiles.total : 0);
+    out.push(`> **Coverage:** ${covered.filesAnalysed} of ${covered.filesInRepo} files analysed${covered.changedRead ? `, ${covered.changedRead}` : ''} — ${covered.cause || 'the repository is over the per-scan file cap'}${n > 0 ? `, so ${n} file${n === 1 ? ' was' : 's were'} not read` : ''}.`);
   }
+  if ((covered && covered.trimmed) || (scanResult.engineMeta && scanResult.engineMeta.resultTruncated)) out.push('> **Trimmed:** every finding is counted, but the result was over the size limit, so some details are not shown.');
   // Files no scan can read (binary, over the per-file limit): said whenever there are any (KI 182).
-  const unreadFiles = unreadFilesOf(scanResult);
   if (unreadFiles) out.push(`> **Not read:** ${unreadFiles.sentence}.`);
   // The changed files that were not read, named with the reason and what to do (the count alone cost a sibling
   // platform a day): the paths go only to the PR on the repository they came from, like a finding's path.
@@ -408,7 +389,7 @@ function notCheckedLines(scanResult, modules) {
   const notRun = [
     ...couldNotLook.map((m) => `\`${m.name}\` (${customerNotChecked(m)})`),
     ...deferred.map((d) => `\`${d && d.module ? d.module : d}\`${d && d.runsIn ? ` (runs in ${d.runsIn})` : ''}`),
-    ...skipped.filter((n) => !deferred.some((d) => (d && d.module) === n)).map((n) => `\`${n}\``),
+    ...skipped.filter((n) => !deferred.some((d) => (d && d.module) === n)).map((n) => skipLabelOf(modules.find((m) => m && m.name === n))),
   ];
   if (notRun.length) out.push(`> **Not checked:** ${notRun.join(', ')}`);
   for (const l of licensedNotCheckedLines(scanResult.engineMeta)) out.push(`> **Not checked:** ${l}`);
@@ -521,23 +502,15 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
   const ownerRepoParts = String(repository || '').split('/');
   const owner = ownerRepoParts[0] || '';
   const repoName = ownerRepoParts[1] || '';
-  const verdict = computeGateVerdict(scanResult, mode);
+  const verdict = computeGateVerdict(scanResult, mode, opts);
   const state = verdict.state;
   const totalIssues = typeof (scanResult && scanResult.totalIssues) === 'number' ? scanResult.totalIssues : 0;
-  // Advisory mode with findings: surface them in the comment body, but
-  // ICON stays neutral and headline calls it out as advisory.
   const advisoryWithFindings = mode === 'advisory' && totalIssues > 0 && state === 'success';
-  // Enforcing mode, findings present, but none of them blocking in THIS
-  // change — the tick is green and the headline must say why, or the
-  // reader assumes the scanner missed what it actually held back.
   const heldBack = verdict.enforced && state === 'success' && totalIssues > 0;
-  // A pass from the in-memory fallback is a pass over a subset of modules
-  // — it may not wear the green tick (move 17).
   const fallbackPartial = isEngineFallback(scanResult);
-  // Same rule for a scan the time budget cut short: success state, never the
-  // green mark, and the headline names the budget (not an engine fallback).
   const budgetCut = state === 'success' ? verdict.cut : null;
-  const partial = fallbackPartial || !!budgetCut;
+  const amberPartial = state === 'success' && !budgetCut && !fallbackPartial && Boolean(verdict.amber && verdict.hostedVerdict);
+  const partial = fallbackPartial || !!budgetCut || amberPartial;
   const icon = headlineMark(state, advisoryWithFindings || partial);
   const budgetHeadline = budgetCut ? cutHeadline(budgetCut) : null;
   const headline = state === 'error'
@@ -546,14 +519,15 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
       ? budgetHeadline
       : state === 'failure'
         ? `${verdict.blockingInChange} blocking finding${verdict.blockingInChange === 1 ? '' : 's'}${verdict.attributed ? ' in this change' : ''}`
-        // An engine fallback ran a subset: it is partial, never "Passed".
         : fallbackPartial
           ? `Partial scan, not a pass — engine fallback${totalIssues > 0 ? `, ${totalIssues} finding${totalIssues === 1 ? '' : 's'}, none blocking` : ''}`
           : advisoryWithFindings
             ? `${totalIssues} finding${totalIssues === 1 ? '' : 's'} (advisory)`
             : heldBack
               ? `Passed — ${totalIssues} finding${totalIssues === 1 ? '' : 's'}, none blocking${verdict.attributed ? ' in this change' : ''}`
-              : 'All checks passed';
+              : amberPartial
+                ? verdict.hostedVerdict.label
+                : 'All checks passed';
   const shortSha = sha ? sha.slice(0, 7) : '???????';
 
   const lines = [
@@ -575,12 +549,11 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
     lines.push(`**${modules.length} modules** scanned in **${durationSec}s** — **${totalIssues} issue${totalIssues === 1 ? '' : 's'}** found`);
     lines.push('');
 
-    // What this scan did NOT check (the Fifty, move 17). A report that only
-    // lists findings implies the rest was verified. Three things can make
-    // that implication false, and until 2026-09-05 none of them reached
-    // the reader: the full engine falling back to the in-memory tier, the
-    // file cap truncating coverage, and modules deferred or skipped.
     for (const l of notCheckedLines(scanResult, modules)) lines.push(l);
+    const amberLines = amberCommentLines(verdict.hostedVerdict);
+    if (amberLines.length) lines.push(...amberLines, '');
+    const efNote = formatGithubEngineFixNote(opts);
+    if (efNote) lines.push(efNote.commentLine, '');
 
     // Modules with issues first, then passed modules (collapsed).
     const failed = modules.filter((m) => m.issues > 0 || m.status === 'failed');
@@ -802,7 +775,7 @@ function publicCoverageComplete(scanResult) {
     const noFinding = !(m.issues > 0);
     if (m.error || m.timedOut === true || ((m.status === 'failed' || m.status === 'error' || m.status === 'timeout') && noFinding)) return false;
     if (m.status === 'skipped' || m.status === 'deferred') {
-      const byDesign = standing.has(m.name) || (m.status === 'skipped' && m.checks === 0 && !m.skipped);
+      const byDesign = standing.has(m.name) || (m.status === 'skipped' && m.checks === 0 && (!m.skipped || m.skipReason === 'no-checks'));
       if (!byDesign) return false;
     }
   }
@@ -1123,8 +1096,10 @@ async function sendGithubCallback(opts) {
   // to 'strict' via .gatetest.json when ready.
   const mode = await fetchRepoMode(owner, repo, token, doFetch, mergedEnv);
 
-  const state = toCommitState(scanResult, mode, { readRetrying });
-  const description = buildDescription(scanResult, mode, { readRetrying });
+  const engineFixMeta = extractEngineFixMeta(opts);
+  const verdictOpts = { readRetrying, isPaidScan: Boolean(opts.isPaidScan), ...(engineFixMeta ? { engineFix: engineFixMeta } : {}) };
+  const state = toCommitState(scanResult, mode, verdictOpts);
+  const description = buildDescription(scanResult, mode, verdictOpts);
 
   const statusResult = await postCommitStatus({
     owner, repo, sha, state, description, targetUrl, token, fetchImpl: doFetch,
@@ -1160,7 +1135,7 @@ async function sendGithubCallback(opts) {
       // displays advisory headline/upgrade-note when appropriate. The body
       // includes GATETEST_PR_COMMENT_MARKER at the bottom which postPrComment
       // auto-detects to PATCH a prior bot comment instead of stacking.
-      const body = buildMarkdownComment(repository, sha, scanResult, targetUrl, mode);
+      const body = buildMarkdownComment(repository, sha, scanResult, targetUrl, mode, verdictOpts);
       commentResult = await postPrComment({
         owner, repo, prNumber: pullRequestNumber, body, token, fetchImpl: doFetch,
       });
@@ -1179,6 +1154,7 @@ async function sendGithubCallback(opts) {
     // what they returned before.
     ...(commentMode === 'public' ? { commentMode, visibility, commentAction: commentResult.action } : {}),
     ...(commentMode !== 'public' && visibility === VISIBILITY.NOT_CHECKED && pullRequestNumber ? { visibility } : {}),
+    ...(engineFixMeta ? { engineFix: { source: engineFixMeta.source, engine_version: engineFixMeta.engineVersion, supersedes_event_id: engineFixMeta.supersedesEventId } } : {}),
   };
 }
 

@@ -186,7 +186,8 @@ async function applyIssueRecipe(ctx, current, entry) {
   try {
     applied = ctx.resolveApply(current, recipe);
   } catch (err) {
-    return { done: true, result: blocked('recipe_apply_failed', true, { error: redactForLog(err instanceof Error ? err.message : String(err)) }) };
+    console.warn('[hosted-recipe-lookup] recipe apply failed:', redactForLog(err instanceof Error ? err.message : String(err)));
+    return { done: true, result: blocked('recipe_apply_failed', true) };
   }
   if (applied === null || applied === undefined) return { done: true, result: cacheMiss() };
   if (typeof applied !== 'string') return { done: true, result: blocked('recipe_output_invalid', true) };
@@ -227,8 +228,52 @@ async function tryHostedFixRecipeLookup(opts) {
   };
 }
 
+function resolveHostedRecipeOwnerId(ctx = {}) {
+  const { stripeCustomerId, mcpSubscriptionId, email, checkoutSessionId, isAdmin, host, owner } = ctx || {};
+  const stripe = normalizeOwnerId(stripeCustomerId);
+  if (stripe) return `stripe:${stripe}`;
+  const mcp = normalizeOwnerId(mcpSubscriptionId);
+  if (mcp) return `mcp:${mcp}`;
+  const mail = normalizeOwnerId(email);
+  if (mail) return `email:${mail.toLowerCase()}`;
+  const checkout = normalizeOwnerId(checkoutSessionId);
+  if (checkout) return `checkout:${checkout}`;
+  if (isAdmin === true) {
+    const repoOwner = normalizeOwnerId(owner);
+    return repoOwner ? `admin:${normalizeModuleHint(host || 'github')}:${repoOwner.toLowerCase()}` : 'admin';
+  }
+  return null;
+}
+
+async function tryScreenedHostedRecipeLookup(opts) {
+  const res = await tryHostedFixRecipeLookup(opts);
+  if (!res.hit) return res;
+  if (typeof opts.screenOutput === 'function') {
+    let out;
+    try { out = opts.screenOutput(opts.originalContent, res.fixedContent, opts.filePath); } catch (err) {
+      console.warn('[hosted-recipe-lookup] recipe output screen threw:', redactForLog(err instanceof Error ? err.message : String(err)));
+      return blocked('recipe_output_screened', true);
+    }
+    if (!out || !out.ok) return blocked('recipe_output_screened', true, { screenReason: (out && out.reason) || 'not applied' });
+  }
+  if (typeof opts.screenSecurity === 'function') {
+    let sec;
+    try { sec = await opts.screenSecurity(opts.originalContent, res.fixedContent, opts.filePath); } catch (err) {
+      console.warn('[hosted-recipe-lookup] recipe security screen threw:', redactForLog(err instanceof Error ? err.message : String(err)));
+      return blocked('recipe_security_not_checked', true);
+    }
+    if (!sec || !sec.ok) {
+      const reason = sec && sec.state === 'not_checked' ? 'recipe_security_not_checked' : 'recipe_security_regression';
+      return blocked(reason, true, { securityVerdict: sec || { ok: false, state: 'not_checked', classes: [] } });
+    }
+  }
+  return res;
+}
+
 module.exports = {
   tryHostedFixRecipeLookup,
+  tryScreenedHostedRecipeLookup,
+  resolveHostedRecipeOwnerId,
   buildOwnerScopedModule,
   validateRelativeFilePath,
   findIntroducedSecrets,

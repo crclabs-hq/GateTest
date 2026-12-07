@@ -78,6 +78,7 @@ class JsonReporter {
         rootCause: summary.rootCause || null,
         // ADR-021 Stage 1: what rule standing did to this run's findings.
         standing: summary.standing || null,
+        ...(summary.aiReferee ? { aiReferee: summary.aiReferee } : {}),
         // Onboarding mode (move 15): `enforcing: false` is the one field a
         // consumer must check before trusting `gateStatus: PASSED` as "no
         // blocking findings" — under an active --report-only(-until) window

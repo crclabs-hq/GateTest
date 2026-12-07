@@ -18,8 +18,9 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
+const { workflowDir } = require('./workflow-dir');
+
 const ROOT = path.join(__dirname, '..', '..');
-const WORKFLOW_DIR = '.gluecron/workflows';
 const SYSTEMD_DIR = 'scripts/deploy/systemd';
 // The web unit: bound to loopback on gatetest-1 (the old gatetest-web@ template, box 161, is gone).
 const WEB_UNIT = 'infra/systemd/gatetest-web.service';
@@ -84,8 +85,9 @@ function cadenceTruth(root = ROOT) {
   const yaml = loadYaml();
   const truth = new Map();
   const list = (dir) => { try { return fs.readdirSync(path.join(root, dir)); } catch { return []; } }; // error-ok — a missing dir resolves nothing
-  for (const f of list(WORKFLOW_DIR).filter((n) => n.endsWith('.yml'))) {
-    const crons = workflowCrons(yaml.load(read(root, `${WORKFLOW_DIR}/${f}`)));
+  const wfDir = workflowDir(root);
+  for (const f of list(wfDir).filter((n) => n.endsWith('.yml'))) {
+    const crons = workflowCrons(yaml.load(read(root, `${wfDir}/${f}`)));
     truth.set(f, { crons: crons.map(cronCadence).filter(Boolean), raw: crons });
   }
   for (const f of list(SYSTEMD_DIR).filter((n) => n.endsWith('.timer'))) {
@@ -106,7 +108,7 @@ const CLAIM_RES = [
 const HISTORY_RE = /\b(ran|was|were|became|until|old|used to|instead)\b/i;
 // A sentence with one of these says a schedule was taken away; none of its cadence claims are checked.
 const REMOVAL_RE = /\b(removed|deleted|dropped|no longer)\b/i;
-const REF_RE = /(?:\.gluecron\/workflows\/|scripts\/deploy\/systemd\/)?[A-Za-z0-9._@-]+\.(?:yml|timer)\b/g;
+const REF_RE = /(?:\.(?:merjax|gluecron)\/workflows\/|scripts\/deploy\/systemd\/)?[A-Za-z0-9._@-]+\.(?:yml|timer)\b/g; // retired-ok: compatibility workflow directory
 
 /**
  * Cadence claims in a doc: [{ line, subject, kind, ..., text }]. `subject` is the workflow or timer

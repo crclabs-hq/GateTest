@@ -20,7 +20,8 @@ const path = require('path');
 // host id -> a directory of *.yml, or file names at the root
 const CI_LOCATIONS = [
   { host: 'github', dir: ['.github', 'workflows'] },
-  { host: 'gluecron', dir: ['.gluecron', 'workflows'] },
+  { host: 'merjax', dir: ['.merjax', 'workflows'] },
+  { host: 'gluecron', dir: ['.gluecron', 'workflows'] }, // retired-ok: compatibility host id
   { host: 'woodpecker', dir: ['.woodpecker'] },
   { host: 'circleci', dir: ['.circleci'] },
   { host: 'buildkite', dir: ['.buildkite'] },

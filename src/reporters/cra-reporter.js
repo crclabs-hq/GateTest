@@ -10,6 +10,7 @@ const path = require('path');
 const PKG_VERSION = require('../../package.json').version;
 const { buildProvenance, signatureFor, packClaimDigests, PACK_KINDS } = require('../core/report-provenance');
 const { buildCycloneDx } = require('../core/sbom-cyclonedx');
+const { buildCraVulnerabilityHandlingLog } = require('../core/compliance-evidence');
 const { writableReportDir } = require('../core/report-paths');
 
 const CRA_CLAIM_FIELDS = PACK_KINDS['cra-evidence'];
@@ -22,11 +23,13 @@ const NOT_ASSESSED = Object.freeze([
 ]);
 
 /** Pure: the pack body (without provenance) for a project root. */
-function buildCraPack(projectRoot, { timestamp } = {}) {
+function buildCraPack(projectRoot, { timestamp, vulnerabilityLog } = {}) {
   const sbom = buildCycloneDx(projectRoot, { timestamp, version: PKG_VERSION });
+  const vulnerabilityHandlingLog = buildCraVulnerabilityHandlingLog(projectRoot, vulnerabilityLog || {});
   return {
-    framework: 'EU Cyber Resilience Act (Regulation (EU) 2024/2847), SBOM evidence',
+    framework: 'EU Cyber Resilience Act (Regulation (EU) 2024/2847), SBOM and vulnerability-handling evidence',
     sbom: { status: sbom.status, reason: sbom.reason || null, parsedLockfiles: sbom.parsed, document: sbom.bom },
+    vulnerabilityHandlingLog,
     notChecked: sbom.notChecked,
     notAssessed: NOT_ASSESSED,
   };
@@ -42,7 +45,8 @@ class CraReporter {
   _onSuiteEnd(summary) {
     const absDir = writableReportDir(this.config);
     if (!absDir) return;
-    const pack = buildCraPack(this.config.projectRoot, { timestamp: summary.timestamp });
+    const vulnerabilityLog = this.config && typeof this.config.get === 'function' ? this.config.get('cra.vulnerabilityHandlingLog') : undefined;
+    const pack = buildCraPack(this.config.projectRoot, { timestamp: summary.timestamp, vulnerabilityLog });
     const provenance = buildProvenance(summary, { projectRoot: this.config.projectRoot });
     const report = {
       gatetest: { version: PKG_VERSION, timestamp: summary.timestamp, gateStatus: summary.gateStatus, kind: 'cra-evidence' },

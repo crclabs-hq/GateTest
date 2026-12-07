@@ -20,6 +20,8 @@ const TEXT_METHODS = new Set(['encode', 'decode', 'strip']);
 
 // Public verification material (PEM public key or certificate, OpenSSH public key) is not a secret.
 const PUBLIC_MATERIAL_RE = /^\s*(?:-----BEGIN (?:RSA |EC )?(?:PUBLIC KEY|CERTIFICATE)-----|(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d+)\s)/;
+// Documented HMAC-Extract KDF domain-separation salt (e.g. Telegram Bot API WebAppData).
+const PUBLIC_HMAC_SALT_RE = /^WebAppData$/;
 const isP = (t, v) => t && t.type !== 'string' && t.value === v;
 const isStr = (t) => t && t.type === 'string' && !String(t.prefix || '').includes('f') && t.value.length > 0;
 
@@ -87,6 +89,17 @@ function isPublic(tokens, scopes) {
   if (tokens.length === 0) return false;
   if (tokens.length === 1 && tokens[0].type === 'ident') return lookup(scopes, tokens[0].value) === 'pub';
   return isStr(tokens[0]) && PUBLIC_MATERIAL_RE.test(tokens[0].value);
+}
+
+/** Is this token run a documented public HMAC-Extract KDF salt literal (e.g. Telegram WebAppData)? */
+function isPublicHmacSalt(tokens) {
+  if (tokens.length === 0) return false;
+  if (tokens.every(isStr)) return PUBLIC_HMAC_SALT_RE.test(tokens.map((t) => t.value).join(''));
+  if (isStr(tokens[0]) && isP(tokens[1], '.') && tokens[2] && TEXT_METHODS.has(tokens[2].value)
+    && isP(tokens[3], '(') && matching(tokens, 3) === tokens.length - 1) {
+    return PUBLIC_HMAC_SALT_RE.test(tokens[0].value);
+  }
+  return false;
 }
 
 function sinkAt(tokens, i) {
@@ -160,7 +173,11 @@ function analyzePythonCryptoKeys(source) {
       if (!sink) continue;
       const close = matching(tk, sink.open);
       const key = argAt(splitArgs(tk, sink.open + 1, close > 0 ? close : tk.length), sink.index, sink.kw);
-      if (isLiteral(key, scopes) && !(sink.verify && isPublic(key, scopes))) findings.push({ id: 'hardcoded-crypto-key', sink: sink.label, jwt: Boolean(sink.jwt), line: tk[i].line });
+      if (isLiteral(key, scopes)
+        && !(sink.verify && isPublic(key, scopes))
+        && !(sink.label === 'hmac.new' && isPublicHmacSalt(key))) {
+        findings.push({ id: 'hardcoded-crypto-key', sink: sink.label, jwt: Boolean(sink.jwt), line: tk[i].line });
+      }
     }
   }
   return { ok: true, findings };

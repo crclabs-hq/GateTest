@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { SITE_URL } from "@/app/lib/site-url";
 import {
+  CWE_EDITION,
   getAllCweSlugs,
   getCweBySlug,
   getRelatedCwes,
@@ -89,8 +90,8 @@ export default async function CwePage({ params }: PageParams) {
             : `Not with a dedicated rule today. ${cwe.name} depends on application logic or runtime behaviour that a static pattern cannot see on its own. ${cwe.remediation}`,
         },
     {
-      q: `What rank is ${cwe.name} in the CWE Top 25?`,
-      a: `${cwe.name} is ranked #${cwe.rank} in the MITRE 2023 CWE Top 25 Most Dangerous Software Weaknesses list. The ranking reflects both prevalence (how often it appears in real CVEs) and severity (the typical impact when it's exploited).`,
+      q: `What rank is ${cwe.name} in the ${CWE_EDITION} CWE Top 25?`,
+      a: `${cwe.name} is ranked #${cwe.rank} in the MITRE ${CWE_EDITION} CWE Top 25 Most Dangerous Software Weaknesses list. The ranking reflects both prevalence (how often it appears in real CVEs) and severity (the typical impact when it's exploited).`,
     },
   ];
 
@@ -130,7 +131,7 @@ export default async function CwePage({ params }: PageParams) {
       </div>
 
       <PageHero
-        eyebrow={<>CWE Top 25 — #{cwe.rank}</>}
+        eyebrow={<>CWE Top 25 ({CWE_EDITION} edition) — #{cwe.rank}</>}
         title={cwe.name}
         lede={
           <>
@@ -210,7 +211,7 @@ export default async function CwePage({ params }: PageParams) {
           <div className="grid sm:grid-cols-2 gap-3">
             {related.map((r) => (
               <Link key={r.slug} href={`/find/${r.slug}`} className="card block p-4">
-                <div className="text-xs font-mono text-accent mb-1">CWE-{r.id} &middot; #{r.rank} in Top 25</div>
+                <div className="text-xs font-mono text-accent mb-1">CWE-{r.id} &middot; #{r.rank} in the {CWE_EDITION} Top 25</div>
                 <div className="text-foreground font-semibold mb-1">{r.name}</div>
                 <div className="text-foreground-secondary text-sm leading-snug">{r.shortDesc.slice(0, 120)}{r.shortDesc.length > 120 ? "…" : ""}</div>
               </Link>

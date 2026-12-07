@@ -773,7 +773,7 @@ class CrossFileTaintModule extends BaseModule {
     if (files.length === 0) {
       result.addCheck('cross-file-taint:no-files', true, {
         severity: 'info',
-        notApplicable: true,
+        notApplicable: true, reasonKind: 'no-target',
         message: 'No JS/TS source files to scan',
       });
       return;
@@ -1030,7 +1030,7 @@ class CrossFileTaintModule extends BaseModule {
     if (cut > 0) {
       result.addCheck('cross-file-taint:not-checked', true, {
         severity: 'info',
-        notChecked: true,
+        notChecked: true, reasonKind: 'stopped-at-budget',
         partial: true,
         message: `Taint analysis stopped at its time budget (${Math.round((config._moduleTimeoutMs * BUDGET_SHARE) / 1000)}s of the module's ${Math.round(config._moduleTimeoutMs / 1000)}s): ${notAnalysed} of ${filesToAnalyse.length} file(s) not analysed and ${phase2Cut} analysed file(s) not traced across files. Findings below cover only the rest.`,
         notAnalysed,

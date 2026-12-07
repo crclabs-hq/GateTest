@@ -49,17 +49,33 @@ const { flagIsOptIn, blockIndex, enclosingBlocks, blockClose } = require('./js-f
 
 /** A debug/verbose flag: an identifier or member chain whose last segment names one. */
 const FLAG_RE = /^(?:[A-Za-z_$][\w$]*\??\.)*(?:is)?(?:debug|verbose)(?:Mode|Logging|Enabled)?$/i;
+const ENV_DEBUG_FLAG_RE = /^process\??\.env\??\.(?:[A-Z0-9_]+_(?:DEBUG|VERBOSE)|(?:DEBUG|VERBOSE)_[A-Z0-9_]+|DEBUG|VERBOSE)$/i;
+const TRUTHY_FLAG_LIT_RE = /^(?:true|['"`](?:1|true|yes|on)['"`])$/i;
 // No two `\s*` meet across an optional token: that shape backtracks
 // quadratically on a long run of spaces (review of #6980).
 const DEPRECATION_RE = /^\s*(?:\[\s*)?deprecat(?:ion|ed)(?:\s+warning)?\s*(?:\]|:|-|–|—)/i;
 
+const isDebugFlagName = (name) => FLAG_RE.test(name) || ENV_DEBUG_FLAG_RE.test(name);
+
+/** Extract opt-in flag name from a single `&&` clause: bare `flag` or `flag === true/'1'/'true'/'yes'/'on'`. */
+function flagInClause(maskedClause, rawClause) {
+  const m = maskedClause.replace(/\s+/g, '');
+  if (!/[|=!?,]/.test(m)) return isDebugFlagName(m) ? m : null;
+  const eq = /^([^=!<>|&?,]+)==={0,1}([^=!<>|&?,]*)$/.exec(m);
+  if (!eq || !isDebugFlagName(eq[1])) return null;
+  const rawEq = /^[^=]+===?\s*([\s\S]+?)\s*$/.exec((rawClause || '').trim());
+  return rawEq && TRUTHY_FLAG_LIT_RE.test(rawEq[1].trim()) ? eq[1] : null;
+}
+
 /** True when `cond` (masked text of an if condition) holds only if an opt-in debug/verbose flag is on. */
-function conditionRequiresFlag(cond, state, pos, blocks) {
+function conditionRequiresFlag(cond, state, pos, blocks, rawCond = null) {
   const flat = flattenParens(cond).replace(/\?\./g, '.');
-  if (/\|\||\?\?|\?|,|!|=/.test(flat.replace(/&&/g, ''))) return false;
-  return flat.split('&&').some((part) => {
-    const p = part.replace(/\s+/g, '');
-    return FLAG_RE.test(p) && flagIsOptIn(state, pos, blocks, p);
+  if (/\|\||\?\?|\?|,|!/.test(flat.replace(/&&/g, ''))) return false;
+  const maskedParts = flat.split('&&');
+  const rawParts = rawCond ? flattenParens(rawCond).replace(/\?\./g, '.').split('&&') : [];
+  return maskedParts.some((part, i) => {
+    const flag = flagInClause(part, rawParts[i] || part);
+    return Boolean(flag && flagIsOptIn(state, pos, blocks, flag));
   });
 }
 
@@ -67,7 +83,7 @@ function conditionRequiresFlag(cond, state, pos, blocks) {
 function negatedFlag(cond) {
   const c = cond.replace(/\s+/g, '');
   const m = /^!\(?([^()]*)\)?$/.exec(c);
-  return m && FLAG_RE.test(m[1]) ? m[1] : null;
+  return m && isDebugFlagName(m[1]) ? m[1] : null;
 }
 
 /** `text` with everything inside nested parens blanked (one level of the condition is what counts). */
@@ -86,7 +102,7 @@ function flattenParens(text) {
  * elseBefore } where `elseBefore` says the `if` is itself an `else if`.
  * Null otherwise.
  */
-function ifHeaderBefore(code, at) {
+function ifHeaderBefore(code, at, raw = null) {
   const close = skipWsBack(code, at - 1);
   if (close < 0 || code[close] !== ')') return null;
   const open = matchBackward(code, close);
@@ -95,7 +111,7 @@ function ifHeaderBefore(code, at) {
   if (kw < 1 || code.slice(kw - 1, kw + 1) !== 'if' || /[\w$]/.test(code[kw - 2] || '')) return null;
   const before = skipWsBack(code, kw - 2);
   const elseBefore = before >= 3 && code.slice(before - 3, before + 1) === 'else' && !/[\w$]/.test(code[before - 4] || '');
-  return { cond: code.slice(open + 1, close), ifAt: kw - 1, elseBefore };
+  return { cond: code.slice(open + 1, close), rawCond: raw ? raw.slice(open + 1, close) : null, ifAt: kw - 1, elseBefore };
 }
 
 /**
@@ -263,8 +279,8 @@ function deliberateReason(rawLines, maskedLines, index, col, repo, file) {
 
   const blocks = enclosingBlocks(idx, pos);
   // Braceless consequent: `if (debug) console.log(…)`.
-  const bare = ifHeaderBefore(code, pos);
-  if (bare && conditionRequiresFlag(bare.cond, state, pos, blocks)) return `runs only when \`${bare.cond.trim()}\` is on (opt-in diagnostics)`;
+  const bare = ifHeaderBefore(code, pos, raw);
+  if (bare && conditionRequiresFlag(bare.cond, state, pos, blocks, bare.rawCond)) return `runs only when \`${bare.cond.trim()}\` is on (opt-in diagnostics)`;
 
   // Short-circuit statement: `opts.verbose && console.log(…)`.
   const amp = skipWsBack(code, pos - 1);
@@ -287,8 +303,8 @@ function deliberateReason(rawLines, maskedLines, index, col, repo, file) {
   // a declaration inside it is only bound when the block runs.)
   let hoisted = false;
   for (const open of blocks) {
-    const head = ifHeaderBefore(code, open);
-    if (head && conditionRequiresFlag(head.cond, state, pos, blocks)) return `runs only when \`${head.cond.trim()}\` is on (opt-in diagnostics)`;
+    const head = ifHeaderBefore(code, open, raw);
+    if (head && conditionRequiresFlag(head.cond, state, pos, blocks, head.rawCond)) return `runs only when \`${head.cond.trim()}\` is on (opt-in diagnostics)`;
     if (!hoisted && earlyReturnGuardBefore(state, open, pos, blocks)) return 'runs only after a debug/verbose early-return guard (opt-in diagnostics)';
     if (isFunctionDeclarationBody(code, open)) hoisted = true;
   }

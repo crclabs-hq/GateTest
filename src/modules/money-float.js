@@ -268,13 +268,7 @@ function matchAssignFloat(code) {
 const JS_PROP_FLOAT_RE =
   /(?<![\w$])(?:this|[A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\s*=\s*(parseFloat|Number)\s*\(/;
 
-const {
-  isFormattedHundredth,
-  NEUTRAL_MONEY_DENY,
-  isConversionConstant,
-  matchPyAssignFloat,
-  isDisplayDivision,
-} = require('./money-float-minor-units');
+const { isFormattedHundredth, isNumericCoercionWrap, NEUTRAL_MONEY_DENY, isConversionConstant, matchPyAssignFloat, isDisplayDivision } = require('./money-float-minor-units');
 
 // `.toFixed(N)`. We capture N so we can check precision.
 // Anchored on the literal `.toFixed(N)` and the receiver read backwards: the unanchored `([A-Za-z_$][\w$]*)\.toFixed` restarted at
@@ -857,14 +851,15 @@ function isIntegerTimesConstant(line, mArith, opIdx, intNames) {
 const { isLoggedInTemplate } = require('./money-float-log-template');
 function isMinorUnitsDisplay(line, mArith, opIdx) {
   if (mArith[2] !== '/') return false;
+  const before = line.slice(0, mArith.index);
+  if (isNumericCoercionWrap(before)) return false;
   const rhs0 = line.slice(opIdx + 1).trimStart();
-  if (isFormattedHundredth(rhs0)) return true;
+  if (isFormattedHundredth(rhs0, before)) return true;
   if (!MINOR_UNITS_NAME_RE.test(mArith[1])) return false;
   const rhs = rhs0;
-  if (!/^(?:100|1000|10000|1e2|1e3|1e4)\b/.test(rhs)) return false;
+  if (!/^(?:100(?:\.0+)?|1000|10000|1e2|1e3|1e4)\b/.test(rhs)) return false;
   // `(cents / 100).toFixed(2)` — the formatter FOLLOWS the division.
-  if (/^(?:100|1000|10000|1e2|1e3|1e4)\s*\)+\s*\.(?:toFixed|toLocaleString)\s*\(/.test(rhs)) return true;
-  const before = line.slice(0, mArith.index);
+  if (/^(?:100(?:\.0+)?|1000|10000|1e2|1e3|1e4)\s*\)+\s*\.\s*(?:toFixed|toLocaleString)\s*\(/.test(rhs)) return true;
   const inTemplate = /\$\{[^}]*$/.test(before);
   if (DISPLAY_FORMATTER_RE.test(before) || inTemplate) return true;
   const target = assignTarget(before);
@@ -1063,7 +1058,8 @@ class MoneyFloatModule extends BaseModule {
     for (let i = 0; i < lines.length; i += 1) {
       const code = masked[i] || '';
       if (!code.trim() || this._suppressed(lines, i) || conversionExempt[i]) continue;
-      const at = { rel, line: i + 1, sev, fileHasMoneyContext, countKeys, intNames, getUnitNames, layout };
+      const prevCode = i > 0 ? (masked[i - 1] || '') : '';
+      const at = { rel, line: i + 1, sev, fileHasMoneyContext, countKeys, intNames, getUnitNames, layout, prevCode };
       if (!hasLibrary) {
         issues += this._castRule(code, at, result);
         issues += this._arithmeticRule(code, at, result);
@@ -1163,7 +1159,7 @@ class MoneyFloatModule extends BaseModule {
     if (isGeometryUse(code, mArith, opIdx, at.layout)) return 0;
     const isDisplayOfMinorUnits = isMinorUnitsDisplay(code, mArith, opIdx);
     const isExactIntegerScale = isIntegerTimesConstant(code, mArith, opIdx, at.intNames);
-    const fires = !isRegexLiteralTail && !isDisplayOfMinorUnits && !isDisplayDivision(code, mArith) && !isExactIntegerScale && (generic ? hasCorroboratingMoneyIdentifier(code, mArith[1]) : true);
+    const fires = !isRegexLiteralTail && !isDisplayOfMinorUnits && !isDisplayDivision(code, mArith, at.prevCode) && !isExactIntegerScale && (generic ? hasCorroboratingMoneyIdentifier(code, mArith[1]) : true);
     if (!fires) return 0;
     result.addCheck(`money-float:arithmetic:${at.rel}:${at.line}`, false, {
       severity: isLoggedInTemplate(code) ? 'info' : at.sev.err,

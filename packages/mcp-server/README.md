@@ -7,7 +7,7 @@
 - **Verify the fix** — `verify_fix` re-runs the gate on exactly the files you edited and returns a pass/fail result.
 - **Root Cause** — `resolve_stack_trace` turns a minified bundle location into the original file:line via source maps. `blame_regression` finds which git commit introduced a specific line — read-only, never checks out or mutates the working tree.
 
-30 tools. 125-module engine. Stdio transport — no account, no webhook, no infra.
+31 tools. 125-module engine. Stdio transport — no account, no webhook, no infra.
 
 ## Install in 1 command
 

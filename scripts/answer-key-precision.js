@@ -21,19 +21,30 @@
 
 const fs = require('fs');
 const path = require('path');
+const { spawnSync } = require('child_process');
 const { runFreshScan } = require('./lib/fresh-scan-report');
 const { ensureDataset } = require('./lib/answer-key-fetch');
 const RV = require('./lib/realvuln-run');
 const S = require('./lib/answer-key-scoring');
 const { ruleIdentity } = require('../src/core/rule-identity');
+const {
+  filterCleanVulCommitPair,
+  clopperPearsonLowerBound,
+  scoreAnswerKeyStage2,
+  assertNoLabCacheInRepo,
+} = require('../src/core/answer-key-stage2');
 
 const ROOT = path.join(__dirname, '..');
 const GATETEST = path.join(ROOT, 'bin', 'gatetest.js');
 const KEY_DIR = path.join(ROOT, 'reliability-corpus', 'answer-keys');
 const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+const round4 = (n) => (n === null || n === undefined ? null : Math.round(n * 10000) / 10000);
 
 function parseArgs(argv) {
-  const o = { datasets: null, outDir: KEY_DIR, date: new Date().toISOString().slice(0, 10), list: false, repos: null, resume: false };
+  const o = {
+    datasets: null, outDir: KEY_DIR, date: new Date().toISOString().slice(0, 10),
+    list: false, repos: null, resume: false, stage2Pairs: null, checkHygiene: false,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--dataset') { o.datasets = String(argv[++i] || '').split(',').filter(Boolean); }
@@ -42,12 +53,69 @@ function parseArgs(argv) {
     else if (a === '--list') o.list = true;
     else if (a === '--resume') o.resume = true;
     else if (a === '--repos') o.repos = Number(argv[++i]);
+    else if (a === '--stage2-pairs') o.stage2Pairs = path.resolve(argv[++i]);
+    else if (a === '--check-hygiene') o.checkHygiene = true;
     else if (a === '--write-verdicts') throw new Error('--write-verdicts is reserved and not implemented: the verdict combiner is being changed (accumulate-across-files), so no answer-key verdicts are written yet (ADR-034 stage 2)');
     else throw new Error(`unknown option ${a}`);
   }
   if (o.repos !== null && !(Number.isInteger(o.repos) && o.repos > 0)) throw new Error('--repos must be a positive integer');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(o.date)) throw new Error(`--date must be YYYY-MM-DD, got ${o.date}`);
   return o;
+}
+
+/** Verify no lab-cache directories or raw benchmark artifacts are tracked in git (ADR-034 GT-F.316). */
+function verifyRepoLabCacheHygiene(repoRoot = ROOT, trackedFiles = null) {
+  let files = trackedFiles;
+  if (!Array.isArray(files)) {
+    const res = spawnSync('git', ['ls-files'], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    if (res.error || res.status !== 0) {
+      return { clean: false, status: 'NOT CHECKED', violations: ['unable to enumerate tracked repository files via git ls-files'] };
+    }
+    files = String(res.stdout || '').split(/\r?\n/).filter(Boolean);
+  }
+  const check = assertNoLabCacheInRepo(files);
+  return { ...check, status: check.clean ? 'PASSED' : 'BLOCKED' };
+}
+
+/** Score ADR-034 Stage 2 fix-commit pairs via CleanVul filtering, control pairs, and exact Clopper-Pearson lower bounds. */
+function scoreStage2Pairs({ pairs, findingsByKey, options = {} }) {
+  const list = Array.isArray(pairs) ? pairs : [];
+  const cleanVul = { checked: 0, accepted: 0, rejected: 0, rejectedIds: [] };
+  for (const p of list) {
+    const hasShas = Boolean(p && (p.preFixSha !== undefined || p.fixSha !== undefined));
+    if (options.enforceCleanVul === true || (options.enforceCleanVul !== false && hasShas)) {
+      cleanVul.checked += 1;
+      const cv = filterCleanVulCommitPair(p);
+      if (cv.accepted) cleanVul.accepted += 1;
+      else {
+        cleanVul.rejected += 1;
+        cleanVul.rejectedIds.push(p && (p.id || p.key) ? String(p.id || p.key) : '(missing-id)');
+      }
+    }
+  }
+  const scored = scoreAnswerKeyStage2(list, findingsByKey, options);
+  const ruleList = Object.values(scored.rules);
+  let tp = 0; let fp = 0; let fn = 0;
+  for (const r of ruleList) { tp += r.tp; fp += r.fp; fn += r.fn; }
+  const fired = tp + fp;
+  const alpha = options.alpha ?? 0.05;
+  const overallLb = fired > 0 ? round4(clopperPearsonLowerBound(tp, fired, alpha)) : null;
+  const status = scored.pairsScored === 0 || scored.uncheckedKeys.length > 0 || ruleList.some((r) => r.status === 'NOT CHECKED')
+    ? 'NOT CHECKED'
+    : (ruleList.some((r) => r.status === 'BLOCKED') ? 'BLOCKED' : 'PASSED');
+  return {
+    status,
+    pairsScored: scored.pairsScored,
+    uncheckedKeys: scored.uncheckedKeys,
+    cleanVul,
+    totals: {
+      tp, fp, fn,
+      precision: fired > 0 ? round4(tp / fired) : null,
+      recall: tp + fn > 0 ? round4(tp / (tp + fn)) : null,
+      clopperPearsonLower95: overallLb,
+    },
+    rules: scored.rules,
+  };
 }
 
 /** Labelled items of one fetched dataset: { items, excluded, bad }. */
@@ -101,6 +169,25 @@ function scanDataset(ds, dir, run = runFreshScan) {
 function scoreOne(ds, map, deps = {}, opts = {}) {
   if (ds.kind === 'realvuln') return RV.scoreRealVuln(ds, map, deps, opts);
   const base = { ruleScope: ds.ruleScope, id: ds.id, title: ds.title, url: ds.url, sha: ds.sha, ref: ds.ref, license: ds.license, licenseNote: ds.licenseNote, modules: ds.modules };
+  if (ds.kind === 'stage2-pairs') {
+    try {
+      const loaded = deps.loadStage2
+        ? deps.loadStage2(ds)
+        : { pairs: ds.pairs || readJson(ds.pairsFile), findingsByKey: ds.findingsByKey || readJson(ds.findingsFile) };
+      const s2 = scoreStage2Pairs({
+        pairs: loaded.pairs, findingsByKey: loaded.findingsByKey,
+        options: { alpha: ds.alpha, provenBound: ds.provenBound, enforceCleanVul: ds.enforceCleanVul },
+      });
+      const trusted = s2.pairsScored > 0 && s2.uncheckedKeys.length === 0;
+      return {
+        ...base, kind: 'stage2-pairs', status: trusted ? 'scored' : 'not checked', trusted,
+        stage2Status: s2.status, pairsScored: s2.pairsScored, uncheckedKeys: s2.uncheckedKeys,
+        cleanVul: s2.cleanVul, totals: s2.totals, rules: Object.values(s2.rules), cwes: [],
+      };
+    } catch (err) { // error-ok — reported as NOT CHECKED, never a score
+      return { ...base, kind: 'stage2-pairs', status: 'not checked', reason: String(err && err.message ? err.message : err) };
+    }
+  }
   try {
     const { dir, reused } = (deps.ensure || ensureDataset)(ds);
     const { items, excluded, bad, missingFiles } = loadItems(ds, dir, map);
@@ -109,12 +196,15 @@ function scoreOne(ds, map, deps = {}, opts = {}) {
     const scored = S.scoreDataset(items, findings, map, ds.ruleScope);
     const controls = S.checkControls(ds.controls, findings);
     const trusted = controls.length > 0 && controls.every((c) => c.ok);
+    const totals = S.totals(scored.cwes);
+    const fired = totals.tp + totals.fp;
+    totals.clopperPearsonLower95 = fired > 0 ? round4(clopperPearsonLowerBound(totals.tp, fired)) : null;
     return {
       ...base, status: trusted ? 'scored' : 'scored-untrusted', cacheReused: reused, controls, trusted,
       items: items.length, vulnerableItems: items.filter((i) => i.vulnerable).length,
       excludedChallenges: excluded, malformedLabelRows: bad.length, labelFilesMissing: missingFiles,
       modulesRun: modules, findingsOnDataset: findings.length,
-      totals: S.totals(scored.cwes), cwes: scored.cwes, rules: scored.rules, unlabelled: scored.unlabelled,
+      totals, cwes: scored.cwes, rules: scored.rules, unlabelled: scored.unlabelled,
     };
   } catch (err) { // error-ok — the reason is the answer: reported as NOT CHECKED, never as a score
     return { ...base, status: 'not checked', reason: String(err && err.message ? err.message : err) };
@@ -132,8 +222,13 @@ function rankings(rules) {
 }
 
 function summarise(d) {
-  const lines = [`\n== ${d.title} (${d.license}, ${d.sha.slice(0, 10)}) ==`];
-  if (d.status === 'not checked') return [...lines, `NOT CHECKED: ${d.reason}`];
+  const lines = [`\n== ${d.title} (${d.license || 'stage2'}, ${(d.sha || 'stage2').slice(0, 10)}) ==`];
+  if (d.status === 'not checked') return [...lines, `NOT CHECKED: ${d.reason || `${(d.uncheckedKeys || []).length} unchecked key(s)`}`];
+  if (d.kind === 'stage2-pairs') {
+    const t = d.totals;
+    lines.push(`stage-2 pairs scored ${d.pairsScored} (unchecked ${d.uncheckedKeys.length}); TP ${t.tp} FP ${t.fp} FN ${t.fn}; precision ${pct(t.precision)} (CP-95 ${pct(t.clopperPearsonLower95)}) recall ${pct(t.recall)}; status ${d.stage2Status}`);
+    return lines;
+  }
   if (d.matcher) return [...lines, ...RV.summarise(d, rankings, pct)];
   if (!d.trusted) lines.push(`UNTRUSTED: a control failed: ${d.controls.filter((c) => !c.ok).map((c) => `${c.kind} ${c.rule} @ ${c.file}`).join('; ')}`);
   const t = d.totals;
@@ -174,9 +269,26 @@ function formatResultsJson(doc) {
 
 function main(argv, deps = {}) {
   const opts = parseArgs(argv);
+  if (opts.checkHygiene) {
+    const hygiene = verifyRepoLabCacheHygiene(deps.repoRoot || ROOT, deps.repoFiles || null);
+    console.log(`lab-cache hygiene: ${hygiene.status} (${hygiene.violations.length} violation(s))`);
+    for (const v of hygiene.violations) console.error(`  - ${v}`);
+    return hygiene.clean ? 0 : 1;
+  }
   const manifest = readJson(path.join(KEY_DIR, 'datasets.json'));
   const map = readJson(path.join(KEY_DIR, 'map.json'));
   if (opts.list) { for (const d of manifest.datasets) console.log(`${d.id}\t${d.license}\t${d.sha}\t${d.url}`); return 0; }
+  const hygiene = verifyRepoLabCacheHygiene(deps.repoRoot || ROOT, deps.repoFiles || null);
+  if (!hygiene.clean) throw new Error(`lab-cache hygiene ${hygiene.status}: ${hygiene.violations.join(', ')}`);
+  if (opts.stage2Pairs) {
+    const payload = readJson(opts.stage2Pairs);
+    const s2 = scoreStage2Pairs({ pairs: payload.pairs, findingsByKey: payload.findingsByKey, options: payload.options || {} });
+    fs.mkdirSync(opts.outDir, { recursive: true });
+    const out = path.join(opts.outDir, `stage2-results-${opts.date}.json`);
+    fs.writeFileSync(out, `${JSON.stringify({ schema: 1, date: opts.date, ...s2 }, null, 2)}\n`);
+    console.log(`stage-2 (${s2.status}): ${s2.pairsScored} pairs scored, ${s2.uncheckedKeys.length} unchecked -> ${out}`);
+    return s2.status === 'PASSED' ? 0 : 1;
+  }
   // An opt-in dataset (RealVuln: tens of targets fetched and scanned) runs only when named.
   const wanted = opts.datasets || manifest.datasets.filter((d) => !d.optIn).map((d) => d.id);
   const unknown = wanted.filter((id) => !manifest.datasets.some((d) => d.id === id));
@@ -205,4 +317,7 @@ if (require.main === module) {
   }
 }
 
-module.exports = { parseArgs, loadItems, findingsFromReport, scoreOne, rankings, formatResultsJson, main };
+module.exports = {
+  parseArgs, loadItems, findingsFromReport, scoreOne, scoreStage2Pairs,
+  verifyRepoLabCacheHygiene, rankings, formatResultsJson, main,
+};

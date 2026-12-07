@@ -242,12 +242,15 @@ describe('no grace (ended 2026-11-29, Craig): under-evidenced rules are advisory
 });
 
 describe('enforcement switch', () => {
-  it('hosted defaults on, the CLI off, the env and an explicit false win', () => {
+  it('hosted and CLI default on, raw runner off, the env and an explicit false win', () => {
     assert.equal(standing.enforcementOn({ hosted: true, env: {} }), true);
+    assert.equal(standing.enforcementOn({ cli: true, env: {} }), true);
     assert.equal(standing.enforcementOn({ hosted: false, env: {} }), false);
     assert.equal(standing.enforcementOn({ explicit: true, env: {} }), true);
     assert.equal(standing.enforcementOn({ hosted: true, explicit: false, env: {} }), false);
+    assert.equal(standing.enforcementOn({ cli: true, explicit: false, env: {} }), false);
     assert.equal(standing.enforcementOn({ hosted: true, env: { GATETEST_ENFORCE_STANDING: '0' } }), false);
+    assert.equal(standing.enforcementOn({ cli: true, env: { GATETEST_ENFORCE_STANDING: '0' } }), false);
     assert.equal(standing.enforcementOn({ env: { GATETEST_ENFORCE_STANDING: '1' } }), true);
   });
 });

@@ -21,10 +21,11 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { workflowDir } = require('./workflow-dir');
 
 const DOC_PATH = 'docs/ops/off-github.md';
 const GITHUB_DIR = '.github/workflows';
-const GLUECRON_DIR = '.gluecron/workflows';
+const GLUECRON_DIR = workflowDir(); // retired-ok: existing constant name
 
 const INVENTORY_HEADING = /^##\s+Workflow inventory\s*$/;
 const CAPABILITY_HEADING = /^##\s+Gluecron capabilities still missing\s*$/;
@@ -179,11 +180,12 @@ function tallrigProblems(markdown, lineCountOf) {
  * Row-level problems: an unknown status, a moved row without its file, a
  * blocked row without a named capability, an id the capability table lacks.
  * @param {InventoryRow} row
- * @param {Set<string>} gluecronSet
+ * @param {Set<string>} wfSet
  * @param {Set<string>} capabilities
+ * @param {string} wfDir
  * @returns {string[]}
  */
-function rowProblems(row, gluecronSet, capabilities) {
+function rowProblems(row, wfSet, capabilities, wfDir) {
   const at = `${DOC_PATH}:${row.line} (${row.workflow})`;
   const out = [];
   if (!Object.hasOwn(STATUSES, row.status)) {
@@ -192,7 +194,7 @@ function rowProblems(row, gluecronSet, capabilities) {
   if (row.status === 'moved' || row.status === 'native') {
     const base = row.gluecron ? path.posix.basename(row.gluecron) : '';
     if (!base) out.push(`${at}: status ${row.status} but the Gluecron file column is empty`);
-    else if (!gluecronSet.has(base)) out.push(`${at}: names ${GLUECRON_DIR}/${base}, which does not exist`);
+    else if (!wfSet.has(base)) out.push(`${at}: names ${wfDir}/${base}, which does not exist`);
     // A native row IS the Gluecron file's row: its first cell must be that
     // file's own name, or the row describes nothing on disk.
     else if (row.status === 'native' && base !== row.workflow) out.push(`${at}: status native but the first cell is not the Gluecron file's own name (${base})`);
@@ -212,19 +214,21 @@ function rowProblems(row, gluecronSet, capabilities) {
  * `lineCountOf` (file → line count, null when missing) turns on the Tallrig
  * citation check; the repo check always passes it.
  * @param {{ markdown: string, githubWorkflows: string[], gluecronWorkflows: string[],
- *   lineCountOf?: (file: string) => number | null }} input
+ *   lineCountOf?: (file: string) => number | null, wfDir?: string }} input
  * @returns {string[]}
  */
-function checkInventory({ markdown, githubWorkflows, gluecronWorkflows, lineCountOf }) {
+function checkInventory(input) {
+  const { markdown, lineCountOf, wfDir = GLUECRON_DIR } = input; // retired-ok: existing default dir constant
   const tallrig = lineCountOf ? tallrigProblems(markdown, lineCountOf) : [];
-  return [...inventoryProblems({ markdown, githubWorkflows, gluecronWorkflows }), ...tallrig];
+  return [...inventoryProblems(input, wfDir), ...tallrig];
 }
 
 /**
  * @param {{ markdown: string, githubWorkflows: string[], gluecronWorkflows: string[] }} input
+ * @param {string} wfDir
  * @returns {string[]}
  */
-function inventoryProblems({ markdown, githubWorkflows, gluecronWorkflows }) {
+function inventoryProblems({ markdown, githubWorkflows, gluecronWorkflows }, wfDir) { // retired-ok: existing checkInventory option key
   const rows = parseInventory(markdown);
   const capabilityList = parseCapabilities(markdown);
   if (!rows) return [`${DOC_PATH} has no "## Workflow inventory" section`];
@@ -233,7 +237,7 @@ function inventoryProblems({ markdown, githubWorkflows, gluecronWorkflows }) {
 
   const problems = [];
   const capabilities = new Set(capabilityList);
-  const gluecronSet = new Set(gluecronWorkflows);
+  const wfSet = new Set(gluecronWorkflows); // retired-ok: existing checkInventory option key
   const seen = new Map();
   for (const row of rows) {
     if (!WORKFLOW_FILE.test(row.workflow)) {
@@ -242,7 +246,7 @@ function inventoryProblems({ markdown, githubWorkflows, gluecronWorkflows }) {
     }
     if (seen.has(row.workflow)) problems.push(`${DOC_PATH}:${row.line}: ${row.workflow} has a second row (first at line ${seen.get(row.workflow)})`);
     seen.set(row.workflow, row.line);
-    problems.push(...rowProblems(row, gluecronSet, capabilities));
+    problems.push(...rowProblems(row, wfSet, capabilities, wfDir));
   }
   for (const wf of githubWorkflows) {
     if (!seen.has(wf)) problems.push(`${GITHUB_DIR}/${wf} has no row in ${DOC_PATH} "Workflow inventory" — add one: moved, portable, blocked (name the G- capability), stays or retire`);
@@ -261,7 +265,7 @@ function inventoryProblems({ markdown, githubWorkflows, gluecronWorkflows }) {
   }
   const named = new Set(rows.filter((r) => r.gluecron).map((r) => path.posix.basename(r.gluecron)));
   for (const wf of gluecronWorkflows) {
-    if (!named.has(wf)) problems.push(`${GLUECRON_DIR}/${wf} is named by no inventory row`);
+    if (!named.has(wf)) problems.push(`${wfDir}/${wf} is named by no inventory row`);
   }
   const used = new Set(rows.flatMap((r) => r.needs));
   for (const id of capabilities) {
@@ -309,10 +313,12 @@ function repoLineCounter(root) {
 
 /** @param {string} root */
 function checkRepo(root) {
+  const wfDir = workflowDir(root);
   return checkInventory({
     markdown: fs.readFileSync(path.join(root, DOC_PATH), 'utf8'),
     githubWorkflows: listWorkflows(path.join(root, GITHUB_DIR)),
-    gluecronWorkflows: listWorkflows(path.join(root, GLUECRON_DIR)),
+    gluecronWorkflows: listWorkflows(path.join(root, wfDir)), // retired-ok: existing checkInventory option key
+    wfDir,
     lineCountOf: repoLineCounter(root),
   });
 }

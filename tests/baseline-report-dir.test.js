@@ -54,7 +54,7 @@ function scan(root, extraArgs = [], extraEnv = {}) {
   delete base.GATETEST_REPORT_DIR;
   delete base.GATETEST_NO_ARTIFACTS;
   const env = { ...base, ...tempDirEnv(makeTempDir('gt-baseline-rd-tmp-')), GATETEST_NO_TELEMETRY: '1', ...extraEnv };
-  const r = spawnSync(process.execPath, [BIN, '--project', root, '--module', 'security', ...extraArgs], {
+  const r = spawnSync(process.execPath, [BIN, '--project', root, '--module', 'security', '--no-enforce-standing', ...extraArgs], {
     env, encoding: 'utf8', timeout: 90000,
   });
   return { status: r.status, out: (r.stdout || '') + (r.stderr || '') };

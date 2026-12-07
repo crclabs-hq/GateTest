@@ -120,20 +120,33 @@ function buildWpHostedScanOptions(baseOptions, siteUrlInput, urlOptions = {}) {
   };
 }
 
-function indexModuleResults(moduleResults) {
+function resolveExpectedChecks(options) {
+  const raw = options && Array.isArray(options.expectedChecks) ? options.expectedChecks
+    : (options && Array.isArray(options.wpChecksExpected) ? options.wpChecksExpected : null);
+  if (!raw || raw.length === 0) return WP_ELEVEN_CHECKS;
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const id = normalizeWpCheckId(item);
+    if (id && !seen.has(id)) { seen.add(id); out.push(id); }
+  }
+  return out.length > 0 ? out : WP_ELEVEN_CHECKS;
+}
+
+function indexModuleResults(moduleResults, expectedSet = WP_ELEVEN_CHECK_SET) {
   const byId = new Map();
   if (Array.isArray(moduleResults)) {
     for (const entry of moduleResults) {
       if (!entry || typeof entry !== 'object') continue;
       const id = normalizeWpCheckId(entry.module || entry.id || entry.name || entry.checkId);
-      if (id && WP_ELEVEN_CHECK_SET.has(id)) byId.set(id, entry);
+      if (id && expectedSet.has(id)) byId.set(id, entry);
     }
     return byId;
   }
   if (moduleResults && typeof moduleResults === 'object') {
     for (const [key, entry] of Object.entries(moduleResults)) {
       const id = normalizeWpCheckId(key);
-      if (id && WP_ELEVEN_CHECK_SET.has(id) && entry && typeof entry === 'object') byId.set(id, entry);
+      if (id && expectedSet.has(id) && entry && typeof entry === 'object') byId.set(id, entry);
     }
   }
   return byId;
@@ -173,14 +186,14 @@ function inspectCheckEntry(entry) {
   return { executed: true, blocking, skipReason: null };
 }
 
-function collectCoverageBuckets(moduleResults) {
-  const byId = indexModuleResults(moduleResults);
+function collectCoverageBuckets(moduleResults, expectedChecks = WP_ELEVEN_CHECKS) {
+  const byId = indexModuleResults(moduleResults, new Set(expectedChecks));
   const executedChecks = [];
   const missingChecks = [];
   const blockingChecks = [];
   const skippedReasons = {};
 
-  for (const id of WP_ELEVEN_CHECKS) {
+  for (const id of expectedChecks) {
     const verdict = inspectCheckEntry(byId.get(id));
     if (!verdict.executed) {
       missingChecks.push(id);
@@ -193,14 +206,14 @@ function collectCoverageBuckets(moduleResults) {
   return { executedChecks, missingChecks, blockingChecks, skippedReasons };
 }
 
-function buildCoverageResult(status, buckets, siteUrlProvided, message) {
+function buildCoverageResult(status, buckets, siteUrlProvided, message, totalExpected = WP_ELEVEN_CHECKS.length) {
   return {
     status,
     executedChecks: buckets.executedChecks,
     missingChecks: buckets.missingChecks,
     blockingChecks: buckets.blockingChecks,
     skippedReasons: buckets.skippedReasons,
-    totalExpected: WP_ELEVEN_CHECKS.length,
+    totalExpected,
     siteUrlProvided,
     message,
   };
@@ -208,28 +221,29 @@ function buildCoverageResult(status, buckets, siteUrlProvided, message) {
 
 function evaluateWpElevenCheckCoverage(moduleResults, options = {}) {
   const siteUrlProvided = Boolean(options && options.siteUrlProvided === true);
-  const totalExpected = WP_ELEVEN_CHECKS.length;
+  const expectedChecks = resolveExpectedChecks(options);
+  const totalExpected = expectedChecks.length;
 
   if (!siteUrlProvided) {
     const suffix = options && typeof options.wpChecksSkippedReason === 'string' && options.wpChecksSkippedReason
       ? ` (${options.wpChecksSkippedReason})` : '';
-    const empty = { executedChecks: [], missingChecks: [...WP_ELEVEN_CHECKS], blockingChecks: [], skippedReasons: {} };
+    const empty = { executedChecks: [], missingChecks: [...expectedChecks], blockingChecks: [], skippedReasons: {} };
     const msg = `Live WordPress checks were not checked: no validated hosted site URL was provided${suffix}, so ${totalExpected} WordPress checks could not run.`;
-    return buildCoverageResult('NOT CHECKED', empty, false, msg);
+    return buildCoverageResult('NOT CHECKED', empty, false, msg, totalExpected);
   }
 
-  const buckets = collectCoverageBuckets(moduleResults);
+  const buckets = collectCoverageBuckets(moduleResults, expectedChecks);
   if (buckets.blockingChecks.length > 0) {
     const extra = buckets.missingChecks.length > 0 ? ` (${buckets.missingChecks.length} additional check(s) did not run: ${buckets.missingChecks.join(', ')}).` : '.';
     const msg = `WordPress hosted scan blocked: ${buckets.blockingChecks.length} check(s) reported blocking findings (${buckets.blockingChecks.join(', ')})${extra}`;
-    return buildCoverageResult('BLOCKED', buckets, true, msg);
+    return buildCoverageResult('BLOCKED', buckets, true, msg, totalExpected);
   }
   if (buckets.missingChecks.length > 0) {
     const msg = `WordPress hosted scan incomplete: ${buckets.executedChecks.length} of ${totalExpected} checks executed; ${buckets.missingChecks.length} did not run (${buckets.missingChecks.join(', ')}). Refusing PASSED.`;
-    return buildCoverageResult('NOT CHECKED', buckets, true, msg);
+    return buildCoverageResult('NOT CHECKED', buckets, true, msg, totalExpected);
   }
   const msg = `All ${totalExpected} WordPress checks executed cleanly against the hosted site URL with zero blocking findings.`;
-  return buildCoverageResult('PASSED', buckets, true, msg);
+  return buildCoverageResult('PASSED', buckets, true, msg, totalExpected);
 }
 
 module.exports = {

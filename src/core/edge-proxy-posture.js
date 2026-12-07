@@ -118,10 +118,85 @@ function isDynamicUpstream(rawTarget) {
   return /\$(?:arg_|http_)/i.test(authority) || /^\$request_uri\b/i.test(authority);
 }
 
+const ORIGIN_FLAG_GUARD_RE = /^if\s*\(\s*\$(?:cors(?:_?(?:allow\w*|origin\w*|valid\w*|ok|enabled))?|allow\w*(?:origin|cors)\w*|origin\w*allow\w*)\b(?![^)]*=\s*["']?(?:0|false|no|off)["']?\s*\))/i;
+const NGINX_ORIGIN_CMP_RE = /^if\s*\(\s*\$http_origin\s*(=|~\*?)\s*(.+)\)\s*(?:\{|$)/i;
+const APACHE_ORIGIN_CMP_RE = /^<If\s+[^>]*%\{HTTP:Origin\}\s*(==|=~|in)\s*(.+?)\s*(?:&&|\|\||["']?\s*>)/i;
+const LITERAL_HOST_RE = /(?:(?<![a-z0-9-])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z]{2,}\b|\blocalhost\b|(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d))/i;
+const REGEX_HOST_RE = /(?:(?<![a-z0-9-])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\)?\\{1,2}\.(?:\(\?:?)?[a-z]{2,}\b|\blocalhost\b|(?<!\d)(?:\d{1,3}\\{1,2}\.){3}\d{1,3}(?!\d))/i;
+
+function unwrapRegexLiteral(raw) {
+  if (raw.length < 2) return raw;
+  const mPref = raw[0] === 'm' && '/#|!'.includes(raw[1]);
+  const delim = mPref ? raw[1] : ('/#|!'.includes(raw[0]) ? raw[0] : null);
+  const start = mPref ? 2 : 1;
+  if (!delim) return raw;
+  const last = raw.lastIndexOf(delim);
+  return last >= start && /^[a-z]*$/i.test(raw.slice(last + 1)) ? raw.slice(start, last).trim() : raw;
+}
+
+function splitTopLevelAlternation(pat) {
+  const parts = [];
+  let depth = 0, inClass = false, start = 0;
+  for (let i = 0; i < pat.length; i += 1) {
+    const ch = pat[i];
+    if (ch === '\\') { i += 1; continue; }
+    if (inClass) { if (ch === ']') inClass = false; continue; }
+    if (ch === '[') inClass = true;
+    else if (ch === '(') depth += 1;
+    else if (ch === ')' && depth > 0) depth -= 1;
+    else if (ch === '|' && depth === 0) { parts.push(pat.slice(start, i)); start = i + 1; }
+  }
+  parts.push(pat.slice(start));
+  return parts;
+}
+
+function stripCharClasses(pat) {
+  let out = '', inClass = false;
+  for (let i = 0; i < pat.length; i += 1) {
+    const ch = pat[i];
+    if (ch === '\\' && i + 1 < pat.length) { if (!inClass) out += ch + pat[i + 1]; i += 1; continue; }
+    if (inClass) { if (ch === ']') { inClass = false; out += ' '; } continue; }
+    if (ch === '[') inClass = true;
+    else out += ch;
+  }
+  return out;
+}
+
+function isOriginAllowlistGuard(clean) {
+  if (ORIGIN_FLAG_GUARD_RE.test(clean)) return true;
+  const m = NGINX_ORIGIN_CMP_RE.exec(clean) || APACHE_ORIGIN_CMP_RE.exec(clean);
+  if (!m) return false;
+  const op = m[1].toLowerCase();
+  const raw = unquote(m[2]);
+  if (!raw || raw.length > 4096) return false;
+  if (op === '=' || op === '==' || op === 'in') return LITERAL_HOST_RE.test(raw);
+  const pat = unwrapRegexLiteral(raw);
+  if (!pat) return false;
+  for (const rawBranch of splitTopLevelAlternation(pat)) {
+    const branch = rawBranch.trim();
+    if (!branch.startsWith('^') || !branch.endsWith('$') || branch.endsWith('\\$')) return false;
+    const body = branch.slice(1, -1).replace(/\\\//g, '/').trim();
+    if (!body || /(?<!\\)\.[*+]|\]\s*[*+?]\s*[a-z0-9]/i.test(body)) return false;
+    const stripped = stripCharClasses(body).replace(/^(?:\(\?:?)?https?\??:\/\/\)?\??/i, '').trim();
+    if (!stripped || !REGEX_HOST_RE.test(stripped)) return false;
+  }
+  return true;
+}
+
 function analyzeProxyConfig(relPath, kind, content) {
   const findings = [];
   const push = (ruleId, severity, cwe, line, message) => findings.push({ ruleId, severity, cwe, kind, file: relPath, line, message });
-  let wildcardOriginLine = null, credsTrueLine = null, hasHsts = false, hasNosniff = false, caddyHeaderDepth = 0;
+  const newScope = (guarded) => ({ wildcardLine: null, reflectedLine: null, credsLine: null, guarded });
+  const scopes = [newScope(false)];
+  const reportedCors = new Set();
+  const flushScope = (sc) => {
+    const originLine = sc.wildcardLine !== null ? sc.wildcardLine : (!sc.guarded ? sc.reflectedLine : null);
+    if (originLine !== null && sc.credsLine !== null && !reportedCors.has(originLine)) {
+      reportedCors.add(originLine);
+      push('web-headers:wildcard-cors-with-credentials', 'BLOCKED', 'CWE-942', originLine, `Wildcard or reflected CORS origin paired with credentialed responses at ${relPath}:${originLine} and line ${sc.credsLine}`);
+    }
+  };
+  let hasHsts = false, hasNosniff = false, caddyHeaderDepth = 0;
   const lines = content.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
     const lineNo = i + 1;
@@ -130,6 +205,25 @@ function analyzeProxyConfig(relPath, kind, content) {
     if (kind === 'caddy') {
       if (/^header\b[^{]*\{\s*$/i.test(clean)) { caddyHeaderDepth += 1; continue; }
       if (caddyHeaderDepth > 0 && clean === '}') { caddyHeaderDepth -= 1; continue; }
+    }
+    if (kind === 'apache') {
+      if (/^<\/(?:VirtualHost|Directory|DirectoryMatch|Location|LocationMatch|Files|FilesMatch|IfModule|If)\b/i.test(clean)) {
+        if (scopes.length > 1) flushScope(scopes.pop());
+        continue;
+      }
+      if (/^<(?:VirtualHost|Directory|DirectoryMatch|Location|LocationMatch|Files|FilesMatch|IfModule|If)\b/i.test(clean)) {
+        scopes.push(newScope(scopes[scopes.length - 1].guarded || isOriginAllowlistGuard(clean)));
+        continue;
+      }
+    } else {
+      const opens = (clean.match(/\{/g) || []).length;
+      const closes = (clean.match(/\}/g) || []).length;
+      if (opens > closes && !/^add_header\b/i.test(clean)) {
+        const guarded = scopes[scopes.length - 1].guarded || isOriginAllowlistGuard(clean);
+        for (let k = 0; k < opens - closes; k += 1) scopes.push(newScope(guarded));
+      } else if (closes > opens && !/^add_header\b/i.test(clean)) {
+        for (let k = 0; k < closes - opens && scopes.length > 1; k += 1) flushScope(scopes.pop());
+      }
     }
     const tlsM = TLS_RE[kind].exec(clean);
     if (tlsM) {
@@ -140,8 +234,12 @@ function analyzeProxyConfig(relPath, kind, content) {
     }
     const hdr = parseHeaderDirective(clean, kind, caddyHeaderDepth > 0);
     if (hdr) {
-      if (hdr.name === 'access-control-allow-origin' && (hdr.value === '*' || /\$http_origin\b|\{http\.request\.header\.origin\}/i.test(hdr.value)) && wildcardOriginLine === null) wildcardOriginLine = lineNo;
-      if (hdr.name === 'access-control-allow-credentials' && hdr.value.toLowerCase() === 'true' && credsTrueLine === null) credsTrueLine = lineNo;
+      const sc = scopes[scopes.length - 1];
+      if (hdr.name === 'access-control-allow-origin') {
+        if (hdr.value === '*' && sc.wildcardLine === null) sc.wildcardLine = lineNo;
+        else if (/\$http_origin\b|\{http\.request\.header\.origin\}|%\{(?:http[:_]origin|req:origin)\}/i.test(hdr.value) && sc.reflectedLine === null) sc.reflectedLine = lineNo;
+      }
+      if (hdr.name === 'access-control-allow-credentials' && hdr.value.toLowerCase() === 'true' && sc.credsLine === null) sc.credsLine = lineNo;
       if (hdr.name === 'strict-transport-security' && hdr.value.length > 0) hasHsts = true;
       if (hdr.name === 'x-content-type-options' && /\bnosniff\b/i.test(hdr.value)) hasNosniff = true;
     }
@@ -158,7 +256,7 @@ function analyzeProxyConfig(relPath, kind, content) {
       push('web-headers:directory-listing-enabled', 'BLOCKED', 'CWE-548', lineNo, `Caddy directory browsing enabled via file_server browse at ${relPath}:${lineNo}`);
     }
   }
-  if (wildcardOriginLine !== null && credsTrueLine !== null) push('web-headers:wildcard-cors-with-credentials', 'BLOCKED', 'CWE-942', wildcardOriginLine, `Wildcard or reflected CORS origin paired with credentialed responses at ${relPath}:${wildcardOriginLine} and line ${credsTrueLine}`);
+  while (scopes.length > 0) flushScope(scopes.pop());
   if (!hasHsts) push('web-headers:missing-baseline-security-headers', 'ADVISORY', 'CWE-693', 1, `Missing Strict-Transport-Security header in ${relPath}`);
   if (!hasNosniff) push('web-headers:missing-baseline-security-headers', 'ADVISORY', 'CWE-693', 1, `Missing X-Content-Type-Options nosniff header in ${relPath}`);
   return findings;
