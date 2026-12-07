@@ -297,3 +297,62 @@ describe('GT-S.17 Control Pair 4: Round-2 differential regression probes (short/
     }
   });
 });
+
+describe('GT-S.17 Control Pair 5: Round-3 prose/env-var/key-assignment quiet controls & dotted/padded positive controls', () => {
+  it('leaves English prose, trailing periods, hyphenated words, key assignments, and SCREAMING_SNAKE_CASE env vars untouched', () => {
+    const quietProseAndIds = [
+      'Use Bearer authentication.',
+      'treat the issued key as you would any bearer credential.',
+      'HMAC when the header is present; bearer otherwise. A body',
+      'Identity and payment are bearer strings.**',
+      'public-status-collect.ts passes the bearer server-side',
+      'Bearer password="x"',
+      'Bearer api_key="x"',
+      'Bearer CRON_SECRET',
+      'Bearer RESEND_API_KEY',
+      'Bearer TALLRIG_API_KEY',
+      'Bearer SOME_LONG_ENVIRONMENT_VARIABLE_NAME',
+    ];
+    for (const line of quietProseAndIds) {
+      assert.equal(canonical.containsSecretShape(line), false, `canonical containsSecretShape FP: ${line}`);
+      assert.equal(canonical.redactText(line), line, `canonical redactText FP: ${line}`);
+      const auditRes = redactText(line, { salt: SALT });
+      assert.equal(auditRes.redactionCount, 0, `audit redactText FP: ${line} -> ${auditRes.text}`);
+      assert.equal(auditRes.text, line);
+      assert.deepEqual(detectResidualText(line), [], `audit detectResidualText FP: ${line}`);
+    }
+  });
+
+  it('redacts trailing-period tokens, dotted JWTs, single-= and ==-padded base64 tokens cleanly in linear time', () => {
+    const jwtTok = J('eyJhbGciOiJIUzI1NiJ9', '.', 'eyJzdWIiOiIxMjMifQ', '.', 'abc123def456');
+    const positiveCases = [
+      { label: 'tok + trailing period', input: 'Bearer tok_12345678.', expectedCanon: 'Bearer [REDACTED:auth_header].', raw: 'tok_12345678', endsDot: true },
+      { label: 'JWT + trailing period', input: `Bearer ${jwtTok}.`, expectedCanon: 'Bearer [REDACTED:auth_header].', raw: jwtTok, endsDot: true },
+      { label: 'dotted token', input: 'Bearer tok_12345678.extra', expectedCanon: 'Bearer [REDACTED:auth_header]', raw: 'tok_12345678.extra', endsDot: false },
+      { label: 'single-= base64 Bearer', input: 'Bearer dXNlcjpwYXN=', expectedCanon: 'Bearer [REDACTED:auth_header]', raw: 'dXNlcjpwYXN=', endsDot: false },
+      { label: 'double-== base64 Bearer', input: 'Bearer abcdefghijklmnopqr==', expectedCanon: 'Bearer [REDACTED:auth_header]', raw: 'abcdefghijklmnopqr==', endsDot: false },
+    ];
+    for (const c of positiveCases) {
+      assert.equal(canonical.containsSecretShape(c.input), true, `${c.label}: canonical missed`);
+      const canonOut = canonical.redactText(c.input);
+      assert.equal(canonOut, c.expectedCanon, `${c.label}: canonical mismatch`);
+      assert.equal(canonical.containsSecretShape(canonOut), false, `${c.label}: canonical residual`);
+      assert.equal(canonical.redactText(canonOut), canonOut, `${c.label}: canonical not idempotent`);
+
+      assert.deepEqual(detectResidualText(c.input), ['BEARER_TOKEN'], `${c.label}: audit missed residual`);
+      const auditOut = redactText(c.input, { salt: SALT });
+      assert.equal(auditOut.counts.BEARER_TOKEN, 1, `${c.label}: audit count`);
+      assert.equal(auditOut.text.includes(c.raw), false, `${c.label}: audit leaked raw`);
+      if (c.endsDot) assert.equal(auditOut.text.endsWith('.'), true, `${c.label}: audit swallowed trailing period: ${auditOut.text}`);
+      assert.deepEqual(detectResidualText(auditOut.text), [], `${c.label}: audit residual remained`);
+      assert.equal(redactText(auditOut.text, { salt: SALT }).redactionCount, 0, `${c.label}: audit not idempotent`);
+    }
+
+    const redosProbe = `Bearer ${'a.'.repeat(50000)}`;
+    const t0 = performance.now();
+    canonical.redactText(redosProbe);
+    redactText(redosProbe, { salt: SALT });
+    const elapsedMs = performance.now() - t0;
+    assert.ok(elapsedMs < 50, `expected linear-time dotted Bearer scan (< 50ms), took ${elapsedMs.toFixed(2)}ms`);
+  });
+});

@@ -8,8 +8,10 @@
 function isAuthTokenShape(prefix, token) {
   if (typeof prefix !== 'string' || typeof token !== 'string' || !token) return false;
   if (/^authorization/i.test(prefix)) return true;
+  if (/^[A-Z]+(?:_[A-Z]+)+$/.test(token)) return false;
+  if (/^[A-Za-z][A-Za-z0-9_]*=$/.test(token) && (token.length % 4 !== 0 || token.includes('_') || /^[a-z]+=$|^[A-Z]+=$/.test(token))) return false;
   if (/^basic\b/i.test(prefix)) return token.length >= 16 && !/^[A-Za-z_-]+$/.test(token);
-  return token.length >= 24 || !/^[A-Za-z]+$/.test(token);
+  return token.length >= 24 || !/^[A-Za-z_-]+$/.test(token);
 }
 
 const REDACT_RULES = Object.freeze([
@@ -43,7 +45,7 @@ const REDACT_RULES = Object.freeze([
   },
   {
     kind: 'auth_header',
-    re: /(\b(?:Bearer|Basic)[ \t]+)([A-Za-z0-9._~+/=-]{8,})(?![A-Za-z0-9._~+/=-])/gi,
+    re: /(\b(?:Bearer|Basic)[ \t]+)([A-Za-z0-9_~+/-][A-Za-z0-9._~+/=-]{6,}[A-Za-z0-9_~+/=-])(?!\.?[A-Za-z0-9_~+/=-])/gi,
     replace: '$1[REDACTED:auth_header]',
     guard: isAuthTokenShape,
   },
