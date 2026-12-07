@@ -39,7 +39,7 @@ export default function CompareIndexPage() {
 
   return (
     <>
-      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(collectionPageSchema({ name: "GateTest comparisons", description: "Fair, sourced comparisons of GateTest against the tools it replaces or complements.", path: "/compare", items })) }} />
+      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(collectionPageSchema({ name: "GateTest comparisons", description: "Fair, sourced comparisons of GateTest against the tools it replaces or complements.", path: "/compare", items })) }} /* gluecron:allow-static-scan — ld+json built from this page's constant data; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */ />
       <MarketingPage
         breadcrumbs={[{ name: "Home", path: "/" }, { name: "Compare" }]}
         hero={{
