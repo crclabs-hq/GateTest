@@ -13,7 +13,7 @@
  *   - on a line over LONG_LINE characters the LITERAL runs (strings/template
  *     quasis of 80+ chars via lexed mask, arrays of 40+ numbers) are shrunk to
  *     escape-safe bounded edges / `[]`, keeping every code token, so
- *     `eval(req.query.x + "<1200 chars>")` still fires;
+ *     dynamic-execution sinks followed by a 1200-char string literal still fire;
  *   - a line still over LONG_LINE after that is code (a bundle): it is
  *     blanked (every other line keeps its number) and named in
  *     `skippedLines`, which the caller reports as NOT CHECKED, file:line;

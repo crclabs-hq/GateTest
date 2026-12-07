@@ -148,10 +148,6 @@ function extractConstructors(sources) {
   return [...seen.values()].filter((e) => roots.has(e.segs[0]));
 }
 
-// Shared module/parser infrastructure never defines rule-id enums; walking into AST adapters
-// would harvest syntax tokens (`const`/`let`/`var`/`constructor`/`get`/`set`/`default`) as rule IDs.
-const ENUM_SKIP_FILES = new Set(['base-module.js', 'ts-estree-adapter.js', 'typescript-parser.js', 'parse-index.js', 'parse-index-facts.js']);
-
 /** head -> the values our source spells for it; a head nothing emits or spells is in `stale`. */
 function enumValues(constructors, sources, enumHeads) {
   const values = new Map();
@@ -159,8 +155,7 @@ function enumValues(constructors, sources, enumHeads) {
     const root = head.split(':')[0];
     let files = new Set(constructors.filter((c) => c.segs[0] === root).flatMap((c) => [...c.files]));
     for (let hop = 0; hop < 2; hop++) {
-      files = new Set([...files, ...[...files].flatMap((f) => sources.get(f).requires)]
-        .filter((f) => sources.has(f) && !ENUM_SKIP_FILES.has(path.basename(f))));
+      files = new Set([...files, ...[...files].flatMap((f) => sources.get(f).requires)].filter((f) => sources.has(f) && !f.endsWith('base-module.js')));
     }
     values.set(head, [...new Set(names.flatMap((n) => (n.startsWith('=') ? [n.slice(1)] : [...files].flatMap((f) => [...(sources.get(f).named.get(n) || [])]))))]);
   }
@@ -227,4 +222,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { ENUM_HEADS, ENUM_SKIP_FILES, generate, enumValues, buildIds, wholeIds, trackedSources, isDynamic, LIST_PATH };
+module.exports = { ENUM_HEADS, generate, buildIds, wholeIds, trackedSources, isDynamic, LIST_PATH };

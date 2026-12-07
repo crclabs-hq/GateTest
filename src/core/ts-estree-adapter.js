@@ -114,14 +114,14 @@ function tsToEstree(node, sf, ts) {
     };
   }
   if (ts.isConstructorDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)) {
-    const kind = ts.isConstructorDeclaration(node) ? 'constructor' : ts.isGetAccessorDeclaration(node) ? 'get' : 'set';
+    const methodKind = ts.isConstructorDeclaration(node) ? 'constructor' : ts.isGetAccessorDeclaration(node) ? 'get' : 'set';
     const computed = Boolean(node.name && ts.isComputedPropertyName(node.name));
     const key = ts.isConstructorDeclaration(node)
-      ? { type: 'Identifier', ...span, name: 'constructor' }
+      ? { type: 'Identifier', ...span, name: methodKind }
       : (computed ? tsToEstree(node.name.expression, sf, ts) : tsToEstree(node.name, sf, ts));
     const isStatic = Boolean((node.modifiers || []).some((m) => m.kind === K.StaticKeyword));
     const value = { type: 'FunctionExpression', ...span, id: null, generator: false, params: adaptParams(node.parameters, sf, ts), body: node.body ? tsToEstree(node.body, sf, ts) : null };
-    return { type: 'MethodDefinition', ...span, kind, key, computed, static: isStatic, value };
+    return { type: 'MethodDefinition', ...span, kind: methodKind, key, computed, static: isStatic, value };
   }
   if (ts.isExpressionStatement(node)) return { type: 'ExpressionStatement', ...span, expression: tsToEstree(node.expression, sf, ts) };
   if (ts.isReturnStatement(node)) return { type: 'ReturnStatement', ...span, argument: node.expression ? tsToEstree(node.expression, sf, ts) : null };
