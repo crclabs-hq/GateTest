@@ -172,13 +172,14 @@ function createClient({ env = process.env, fetchImpl = globalThis.fetch } = {}) 
   }
 
   /** 'created' | 'updated', the number and URL. One open PR per head branch. */
-  async function upsertPull({ head, base, title, body }) {
+  async function upsertPull({ head, base, title, body, draft }) {
     const existing = await findOpenPull(head, base);
     if (existing) {
       await request('PATCH', `/pulls/${existing.number}`, { body: { title, body } });
       return { action: 'updated', number: existing.number, url: existing.html_url || null };
     }
-    const res = await request('POST', '/pulls', { body: { title, head, base, body }, accept: [422] });
+    const payload = typeof draft === 'boolean' ? { title, head, base, body, draft } : { title, head, base, body };
+    const res = await request('POST', '/pulls', { body: payload, accept: [422] });
     if (res.status === 422) {
       // A 422 is also "a pull request already exists" when two runs race.
       const raced = await findOpenPull(head, base);

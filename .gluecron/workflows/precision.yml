@@ -13,63 +13,23 @@ name: Precision corpus — Nightly
 # (docs/ops/off-github.md). This file is that corpus, born on Gluecron; the
 # day it is green for a week the real-world half can be weighed for the gate.
 #
-# Facts this file relies on (Gluecron, as read by the e2e nightly and
-# trainer-nightly headers; measured numbers in docs/ops/precision-nightly.md):
-#   - A step is capped at 30 minutes. The whole real-world corpus took ~12 min
-#     on a 4-vCPU box (2026-10-24), too close to the cap on a slower executor,
-#     so it runs as SHARD STEPS: `--shard k/N` scans every N-th repo of the
-#     manifest (scripts/real-world-precision.js shardOf), so each repo is in
-#     exactly one shard. The `shards` input picks N (1-4, default 3); there are
-#     four shard steps and a step whose k > N says so and does nothing.
-#   - THE RUN DEADLINE. One job budget is not enough on its own: four hung
-#     shards could spend it before the Verdict runs. Runner facts records a
-#     deadline (the 55-minute budget less a 10-minute reserve), and every
-#     work step wraps itself in `timeout` capped at
-#     its own limit (shard and determinism 1200 s, each corpus 600 s, the
-#     install 600 s — all under the 30-minute step cap) or the time left,
-#     whichever is less. A hang is exit 124 inside the step, which the verdict
-#     names; a step that starts with under a minute left writes its own NOT
-#     CHECKED line and does not run. The clock starts in Runner facts, the
-#     first step: the checkout before it (and any queueing) is NOT on the
-#     clock, so the reserve covers it as well as Collect, Upload (bounded by
-#     its own step timeout-minutes), Restore and the Verdict. Checkout time
-#     on the runner is not measured; on the shared checkout it is a fetch of
-#     an existing clone.
-#   - With `timeout-minutes` the job gets one budget (src/lib/run-timeouts.ts).
-#     This repo's notes on Gluecron's caps disagree and neither was
-#     re-verified for this file: fleet-crawl.yml (2026-10-18) cites a hard
-#     30-minute step / 60-minute run cap (workflow-runner.ts
-#     STEP_BUDGET_HARD_CAP_MS, STUCK_RUN_MS); docs/ops/off-github.md:51
-#     (2026-10-16) says timeout-minutes is honoured up to 480. Built to the
-#     stricter reading: 55 for the job, every step limit under 28 minutes.
-#     Measured on a
-#     4-vCPU box (2026-10-24): shards 310 / 249 / 150 s, known-good 11 s,
-#     known-bad 10 s, determinism 162 s — ~16 min of work with the install.
-#   - Dispatch inputs arrive as INPUT_<NAME> in a step's environment. A
-#     schedule run has none: Runner facts defaults them (job=all, shards=3),
-#     validates them once and writes them to .gatetest-precision/ for every
-#     later step, so no step re-parses an input.
-#   - `actions/upload-artifact` is the Gluecron built-in; on a runner with its
-#     own checkout it is skipped with a note (docs/ops/e2e-nightly.md). The
-#     verdict never depends on it.
-#   - Workflow-level `env:` is dropped, so GATETEST_NO_TELEMETRY is exported
-#     in each step. This workflow references NO secrets.
-#
-# THREE STATES (docs/DOCTRINE.md #1, #6; the e2e nightly's discipline). A
-# selected part that did not finish (install failed, a step timed out with
-# exit 124/137, a shard JSON missing, a manifest repo no shard measured) is
-# NOT CHECKED and the verdict is red on purpose. A ceiling breach or a floor
-# undercut is a FAIL, red. Findings that are not evidence about rule
-# precision — npm audit (today's advisory feed) and unit-tests:run (the
-# pinned project's own test suite under this runner's toolchain and user) —
-# are printed per repo and never judged (NOT_RULE_EVIDENCE in
-# scripts/real-world-precision.js); Runner facts prints which toolchains the
-# runner has, which is why the second kind is environment evidence. Green
-# means: every selected part ran to the end and passed, and every manifest
-# repo was measured at its pinned commit and stayed within its bound.
-#
-# The ratchet (--ratchet, lowering ceilings) NEVER runs here: it needs the
-# whole corpus on the merged tree, and the script refuses it with --shard.
+# Runner facts (Merjax; full numbers in docs/ops/precision-nightly.md):
+#   - Step cap 30 minutes -> SHARD STEPS (`--shard k/N`, 1-4, default 3).
+#   - RUN DEADLINE: Runner facts writes budget (55 min) less 10-min reserve;
+#     work steps cap `timeout` at own limit or time left (checkout before
+#     Runner facts is NOT on the clock; reserve covers checkout + tail steps).
+#   - Cap notes disagree and neither was re-verified: fleet-crawl.yml cites
+#     STEP_BUDGET_HARD_CAP_MS (30m) / STUCK_RUN_MS (60m); off-github.md:51
+#     cites timeout-minutes up to 480. Built to stricter reading (55m / <28m).
+#   - Inputs arrive as INPUT_<NAME> (schedule defaults: job=all, shards=3).
+#   - `actions/upload-artifact` is advisory; verdict never depends on it.
+#   - Workflow-level `env:` is dropped; export GATETEST_NO_TELEMETRY per step.
+#     No stored secrets: only the standing-update step gets per-job
+#     GITHUB_TOKEN (as MERJAX_TOKEN) for draft PRs (never auto-merged).
+# THREE STATES (Doctrine #1/#6): unfinished part -> NOT CHECKED (red);
+# ceiling breach / floor undercut -> FAIL (red); npm audit & unit-tests:run
+# are NOT_RULE_EVIDENCE (printed, never judged).
+# Ceiling `--ratchet` NEVER runs here (requires whole corpus on merged tree).
 
 on:
   schedule:
@@ -89,6 +49,13 @@ on:
         description: 'How many shard steps the real-world corpus is split across (1-4); every repo lands in exactly one'
         type: string
         default: '3'
+
+# contents: push precision/nightly-standing-update. pull-requests: open/update
+# the draft PR (never auto-merged). actions: dispatch ci.yml on that branch.
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
 
 jobs:
   precision:
@@ -358,6 +325,40 @@ jobs:
           rm -rf "$TMPDIR"
           exit "$RC"
 
+      # Proves: regenerated rule standing passes the ADR-015 standing-ratchet
+      # guard (src/core/standing-ratchet-guard.js); any loosening fails closed
+      # (exit 1), zero diff is a no-op, and a valid standing change opens or
+      # updates a draft PR on precision/nightly-standing-update (never
+      # auto-merged; missing token or host refusal is NOT CHECKED, exit 3).
+      - name: Rule standing update (draft PR, ratchet-guarded)
+        if: always()
+        env:
+          MERJAX_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          D=.gatetest-precision
+          if [ ! -f "$D/job" ]; then echo "skipped: Runner facts did not validate the inputs"; exit 0; fi
+          case "$(cat "$D/job")" in all) ;; *) echo "not selected (job=$(cat "$D/job"))"; exit 0 ;; esac
+          if [ ! -f "$D/installed" ]; then echo "skipped: the install did not finish (NOT CHECKED by the verdict)"; exit 0; fi
+          LEFT=$(( $(cat "$D/deadline") - $(date +%s) ))
+          if [ "$LEFT" -lt 60 ]; then
+            echo "standing-pr: the job's time budget was spent before this step started, so rule standing updates were not checked" >> "$D/not-checked.txt"
+            echo "NOT CHECKED: no time left in the job budget for standing-pr"
+            exit 0
+          fi
+          CAP=180
+          if [ "$LEFT" -lt "$CAP" ]; then CAP="$LEFT"; fi
+          export GATETEST_NO_TELEMETRY=1
+          START=$(date +%s)
+          RC=0
+          timeout -k 30 "$CAP" node scripts/ops/precision-standing-pr.js --apply --dispatch ci.yml --summary-out "$D/standing-pr-summary.md" || RC=$?
+          echo "$RC" > "$D/standing-pr.exit"
+          echo "standing-pr: exit $RC after $(( $(date +%s) - START )) s"
+          if [ "$RC" -eq 3 ]; then
+            echo "standing-pr: NOT CHECKED (exit 3 — missing token, unreadable ledger, or forge refused/unreachable)" >> "$D/not-checked.txt"
+            exit 0
+          fi
+          exit "$RC"
+
       # Proves nothing about the code: assembles the evidence — every shard
       # JSON, not-checked.txt and each repo's JSON report (copied by
       # --reports-dir, never the clones) as one tarball — and prints its size
@@ -371,6 +372,7 @@ jobs:
           for f in "$D"/shard-*.json "$D"/not-checked.txt; do
             if [ -f "$f" ]; then cp "$f" "$D/artifact/"; fi
           done
+          if [ -f "$D/standing-pr-summary.md" ]; then cp "$D/standing-pr-summary.md" "$D/artifact/"; fi
           # The reports are ~1.1 MB a repo raw and ~18:1 compressible
           # (measured: 7 repos, 7.8 MB raw, 440 KB as tar.gz), so they go up
           # as one tarball.
@@ -469,6 +471,9 @@ jobs:
             node scripts/ops/precision-verdict.js --not-checked-file "$NC" "${FILES[@]}" || VRC=$?
             echo "--------------------------------------"
             if [ "$VRC" -ne 0 ]; then FAILED=1; fi ;;
+          esac
+          case "$JOB" in all)
+            part standing-pr "whether rule standing updates passed the ratchet guard" ;;
           esac
           if [ "$JOB" != "all" ]; then echo "job=$JOB: the other parts were not selected by request (this run says nothing about them)"; fi
           if [ "$FAILED" -ne 0 ]; then

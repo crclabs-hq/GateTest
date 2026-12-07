@@ -28,7 +28,8 @@ should also gate PRs is a later decision, made on a week of green nights.
 | Known-bad corpus (strict) | same, `--category known-bad` | exit code |
 | Determinism | `node scripts/determinism-check.js` (the full suite twice on this tree) | exit code |
 | Real-world shard 1–4 | `node scripts/real-world-precision.js --shard k/N --write-json .gatetest-precision/shard-k.json --reports-dir .gatetest-precision/reports` (packed into `artifact/reports.tar.gz` by Collect evidence) | `scripts/ops/precision-verdict.js` |
-| Collect / Upload evidence | shard JSONs + each repo's JSON report → artifact `precision-corpus` (upload: `timeout-minutes: 3`) | — (advisory) |
+| Rule standing update (draft PR, ratchet-guarded) | `node scripts/ops/precision-standing-pr.js --apply --dispatch ci.yml --summary-out .gatetest-precision/standing-pr-summary.md` (`job=all` only) | `src/core/standing-ratchet-guard.js` (exit 0 noop/draft PR, exit 1 BLOCKED, exit 3 NOT CHECKED) |
+| Collect / Upload evidence | shard JSONs + standing summary + each repo's JSON report → artifact `precision-corpus` (upload: `timeout-minutes: 3`) | — (advisory) |
 | Restore tracked files | `git diff --name-only`, then `git checkout --` each | — |
 | Verdict — what was NOT checked | every selected part's exit code, then `precision-verdict.js` over `shard-1..N.json` | **the answer** |
 
@@ -248,7 +249,14 @@ merge-base with `origin/main`) and fails if a ceiling was raised or removed, a
 `PROVEN_BOUND` / `WARNING_BOUND` / `Z` lowered, or a rule's standing in
 `website/app/data/rule-standing.json` rose with no more judged findings. No base
 resolvable is reported NOT CHECKED, never a pass. There is no escape hatch.
-The nightly does not yet open a ratchet PR (it has no Merjax write token).
+On `job=all`, the workflow runs `scripts/ops/precision-standing-pr.js --apply`
+(dispatching the merge gate on the branch) to regenerate
+`website/app/data/rule-standing.json` and `lib/rule-standing.json` through
+`src/core/standing-ratchet-guard.js`: zero standing diff is a no-op, any
+loosening fails closed (`BLOCKED`, exit 1, refusing branch/PR creation), a
+missing or refused token reports `NOT CHECKED` (exit 3), and a valid standing
+transition opens or updates a **draft** PR on `precision/nightly-standing-update`
+(never auto-merged).
 
 Ceilings only go down (`--ratchet`), and only on the **whole corpus on the
 merged tree**: a ceiling lowered from one shard is a ceiling nobody measured
@@ -327,7 +335,10 @@ everything in the log and does not depend on it.
 both corpora and determinism: no tracked file changed. The
   restore step still checks out any tracked file a future scan rewrites and
   names it.
-- **No secrets.** Nothing here needs one; the shape test fails on `secrets.`.
+- **No stored secrets.** Only the standing-update step receives the per-job
+  `secrets.GITHUB_TOKEN` (as `MERJAX_TOKEN`) to open/update the draft PR; the
+  shape test fails on any other `secrets.` reference or any token passed to a
+  corpus step.
 - **No `|| true`.** Our own bashSafety rule (`pipe-true`) blocks it, and the
   merge gate's quick self-scan does not run bashSafety, so the shape test
   pins its absence.
