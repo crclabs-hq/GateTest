@@ -7,10 +7,10 @@
 Inspected directly in `website/app/layout.tsx`, `website/app/globals.css`, `website/public/fonts/README.md`, and `DESIGN.md` (§3):
 
 - **Display (`--font-display`) and UI Sans (`--font-sans`):** `Schibsted Grotesk` variable WOFF2 (`website/public/fonts/schibsted-grotesk-latin-400-600.woff2`, `46,864` bytes, weight axis `400 600`, SIL OFL 1.1). Loaded via `next/font/local` with `display: "swap"`. Both display headings and UI prose share one face, limiting brand distinction at hero scale.
-- **Monospace (`--font-mono`):** `Geist Mono` variable WOFF2 (`website/public/fonts/geist-mono-latin.woff2`, `31,288` bytes, weight axis `100 900`, SIL OFL 1.1). `Geist` / `Geist Mono` sits explicitly on the practitioner research C1 slop-signal list (`docs/research/2026-11-05-practitioner-research.md` §3, alongside `Inter`, `Space Grotesk`, `Plus Jakarta Sans`, and `Instrument Serif`). Legacy `website/public/fonts/geist-latin.woff2` (`28,356` bytes) remains on disk solely for the flagged console (`GATETEST_CONSOLE=1`).
+- **Monospace (`--font-mono`):** `Geist Mono` variable WOFF2 (`website/public/fonts/geist-mono-latin.woff2`, `31,288` bytes, weight axis `100 900`, SIL OFL 1.1). `Geist` / `Geist Mono` sits explicitly on the practitioner research C1 slop-signal list (`docs/research/2026-11-05-practitioner-research.md` §3, alongside `Inter`, `Space Grotesk`, and `Instrument Serif`). Legacy `website/public/fonts/geist-latin.woff2` (`28,356` bytes) remains on disk solely for the flagged console (`GATETEST_CONSOLE=1`).
 - **Hard constraints carried forward by all three options:**
   - **Zero external font egress:** Self-hosted `.woff2` files in `website/public/fonts/` loaded via `next/font/local` only (enforced by `tests/website-no-network-fonts.test.js`; zero Google Fonts or external CDN requests at build or runtime).
-  - **Weight discipline:** `400`, `500`, and `600` only (`website/app/globals.css` locks `h1..h6, b, strong` to `font-weight: 600` with `text-wrap: balance`).
+  - **Weight discipline:** `400`, `500`, and `600` only (`website/app/globals.css` locks `h1..h6, b, strong` to `font-weight: 600` and applies `text-wrap: balance` to `h1, h2, h3, .font-display`).
   - **Dark-surface legibility:** Crisp anti-aliased rendering on navy `#040B22` ground and glass plates (`--ink` `#F2F6FF`, `--ink-2` `#B9C6E4`), strict tabular numerals (`font-variant-numeric: tabular-nums`) for rule tables, timestamps, and commit SHAs.
 
 ---
@@ -49,7 +49,7 @@ Inspected directly in `website/app/layout.tsx`, `website/app/globals.css`, `webs
 | Surface Slot | Size / Weight | Token | Sample Content |
 |---|---|---|---|
 | Public Hero H1 | `clamp(40px, 5.6vw, 92px)` / `600` | `--font-display` | `Deterministic CI gate for AI-written code.` |
-| Section Heading | `clamp(32px, 4vw, 60px)` / `600` | `--font-display` | `102 proven rules. Zero silent skips.` |
+| Section Heading | `clamp(32px, 4vw, 60px)` / `600` | `--font-display` | `102 proven rules. Zero silent skips.` *(illustrative specimen copy)* |
 | Body / Report Prose | `16px–18px` / `400` (`500` UI labels) | `--font-sans` | `Unparsed files record NOT CHECKED and never sign PASSED.` |
 | Rule / Diff / Tally Column | `12.5px–14px` / `400–500` (`tabular-nums`) | `--font-mono` | `ci-security:tag-pin   proven   470/470   LB 0.9919   37fbb02b8` |
 
