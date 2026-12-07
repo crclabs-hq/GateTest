@@ -22,6 +22,9 @@ describe('rust-ast-prover fast-path & reusable-scope equivalence', () => {
       'r#match r#type r#123 r# r## br cr',
       'let αβγ = 1_000u64 + 3.14f32; for i in 0..=10 { x <<= 1; y >>= 2; }',
       'a::b -> c => d..e == f != g <= h >= i && j || k << l >> m += n -= o *= p /= q %= r',
+      'let x = a:\u043E;',
+      'let x = a:\u043D;',
+      'let x = a.\u2E2E;',
     ];
     for (let idx = 0; idx < cases.length; idx += 1) {
       const src = cases[idx];
@@ -80,6 +83,8 @@ describe('rust-ast-prover fast-path & reusable-scope equivalence', () => {
       ['fn f(u: &str) { r#PathBuf::from("/a").join(u); }', 'rust-path-traversal'],
       ['fn f(u: &str) { fs /* comment */ :: read_to_string(u); }', 'rust-path-traversal'],
       ['fn f(p: *const u8) { r#unsafe { *p }; }', 'rust-unsafe-missing-safety-comment'],
+      ['fn f(u: &str) { let mut r#let = Command::new("sh"); r#let.arg("-c"); r#let.arg(u); }', 'rust-command-injection'],
+      ['fn f(u: &str) { let mut r#const = Command::new("sh"); r#const.arg("-c"); r#const.arg(u); }', 'rust-command-injection'],
     ];
     for (const [src, ruleId] of triggers) {
       const res = scanRustSource(src, 'trigger.rs');

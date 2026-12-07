@@ -136,7 +136,7 @@ function countRustTokensFast(src) {
       const c1 = src.charCodeAt(i + 1);
       const c2 = i + 2 < len ? src.charCodeAt(i + 2) : -1;
       if (c2 === 61 && ((c === 46 && c1 === 46) || (c === 60 && c1 === 60) || (c === 62 && c1 === 62))) step = 3;
-      else if (TWO_PUNCT.has((c << 8) | c1)) step = 2;
+      else if (c1 < 128 && TWO_PUNCT.has((c << 8) | c1)) step = 2;
     }
     tokenCount += 1; i += step;
   }
@@ -325,6 +325,15 @@ function scanRustSource(source, filePath = '<memory>') {
     }
     if (t.type !== 'ident') continue;
 
+    if (activeBuilders > 0 && tokens[i + 1] && tokens[i + 1].value === '.' && tokens[i + 2] && tokens[i + 2].value === 'arg' && tokens[i + 3] && tokens[i + 3].value === '(') {
+      const builder = getBuilder(t.value);
+      const callArgs = builder ? splitTopLevelArgs(tokens, i + 4, findMatchingDelim(tokens, i + 3, '(', ')')) : null;
+      if (builder && callArgs && callArgs[0]) {
+        if (!builder.hasShellFlag && isShellExecFlag(callArgs[0])) builder.hasShellFlag = true;
+        else if (builder.hasShellFlag && !isLiteral(callArgs[0])) emit('rust-command-injection', tokens[i + 2].line, 'Non-literal command passed to shell Command builder', `${t.value}.arg(...)`);
+      }
+    }
+
     if (t.value === 'let' || t.value === 'const') {
       const vi = (tokens[i + 1] && tokens[i + 1].value === 'mut') ? i + 2 : i + 1;
       if (tokens[vi] && tokens[vi].type === 'ident') {
@@ -356,15 +365,6 @@ function scanRustSource(source, filePath = '<memory>') {
         }
       }
       continue;
-    }
-
-    if (activeBuilders > 0 && tokens[i + 1] && tokens[i + 1].value === '.' && tokens[i + 2] && tokens[i + 2].value === 'arg' && tokens[i + 3] && tokens[i + 3].value === '(') {
-      const builder = getBuilder(t.value);
-      const callArgs = builder ? splitTopLevelArgs(tokens, i + 4, findMatchingDelim(tokens, i + 3, '(', ')')) : null;
-      if (builder && callArgs && callArgs[0]) {
-        if (!builder.hasShellFlag && isShellExecFlag(callArgs[0])) builder.hasShellFlag = true;
-        else if (builder.hasShellFlag && !isLiteral(callArgs[0])) emit('rust-command-injection', tokens[i + 2].line, 'Non-literal command passed to shell Command builder', `${t.value}.arg(...)`);
-      }
     }
 
     if (t.value === 'Command' && tokens[i + 1] && tokens[i + 1].value === '::' && tokens[i + 2] && tokens[i + 2].value === 'new' && tokens[i + 3] && tokens[i + 3].value === '(') {
