@@ -296,7 +296,7 @@ function nameSites(repo, name) {
       const close = closing(masked, open);
       if (close === -1) { answer = null; break; }
       const receiver = recv ? (recv[1] ? 'super()' : recv[2].replace(/\s+/g, '')) : null;
-      answer.calls.push({ src, receiver, args: splitArgs(masked.slice(open + 1, close), src.text.slice(open + 1, close)) });
+      answer.calls.push({ src, at, receiver, args: splitArgs(masked.slice(open + 1, close), src.text.slice(open + 1, close)) });
     }
     if (!answer) break;
   }
@@ -363,6 +363,19 @@ function argumentFor(call, param, index, bound) {
   return found.length === indexes.filter((k) => k >= 0).length ? found : null;
 }
 
+/** Verify every def in `sites` takes `param` at the same positional index/boundness with no default. */
+function sharedParamSpec(sites, param) {
+  let index = null, bound = null;
+  for (const d of sites.defs) {
+    const params = defParams(d.masked, d.open);
+    const k = params ? params.findIndex((p) => p.name === param) : -1;
+    if (k === -1 || params[k].kind !== 'positional' || params[k].hasDefault) return null;
+    const b = params[0].name === 'self' || params[0].name === 'cls';
+    if (index === null) { index = k; bound = b; } else if (index !== k || bound !== b) return null;
+  }
+  return index === null ? null : { index, bound };
+}
+
 /**
  * literal-only parameter: is `param` — a parameter of the `_private`
  * function whose def opens at `defOpen` (masked line `defLine` of the file
@@ -372,26 +385,14 @@ function paramIsAlwaysLiteral(repo, fnName, param) {
   if (!/^_[A-Za-z]/.test(fnName) || /^__.*__$/.test(fnName)) return false;
   const sites = nameSites(repo, fnName);
   if (!sites || sites.calls.length === 0) return false;
-  // Every definition of the name must take `param` at the same position:
-  // a call is proven against the one signature all of them share.
-  let index = null;
-  let bound = null;
-  for (const d of sites.defs) {
-    const params = defParams(d.masked, d.open);
-    if (!params) return false;
-    const k = params.findIndex((p) => p.name === param);
-    if (k === -1 || params[k].kind !== 'positional' || params[k].hasDefault) return false;
-    const b = params.length > 0 && (params[0].name === 'self' || params[0].name === 'cls');
-    if (index === null) { index = k; bound = b; } else if (index !== k || bound !== b) return false;
-  }
-  if (index === null) return false;
-  if (sites.defs.some((d) => dynamicallyReachable(repo, fnName, d.src, enclosingClass(d.masked, d.at)))) return false;
+  const spec = sharedParamSpec(sites, param);
+  if (!spec || sites.defs.some((d) => dynamicallyReachable(repo, fnName, d.src, enclosingClass(d.masked, d.at)))) return false;
   // A method name chosen by outside input and called anywhere in the repo
   // (`getattr(connection.ops, request.GET["m"])(…)`, py8) can reach any
   // method of any object that code holds: no literal-only proof stands.
   if (dynamicLookups(repo).some((d) => d.fromInput && d.called)) return false;
   return sites.calls.every((c) => {
-    const args = argumentFor(c, param, index, bound);
+    const args = argumentFor(c, param, spec.index, spec.bound);
     return Boolean(args) && args.every((a) => STRING_LITERAL_RE.test(a));
   });
 }
@@ -450,4 +451,45 @@ function methodNeverMutatesArg(repo, method, argIndex, className = null) {
   return true;
 }
 
-module.exports = { nameSites, paramIsAlwaysLiteral, methodNeverMutatesArg, computedNameCouldBe, dynamicLookups, enclosingClass, defParams, closingBracket: closing, STRING_LITERAL_RE, IDENT_RE };
+const DDL_SUFFIX_CALL_RE = /^self\s*\.\s*(_?(?:sql_table_creation_suffix|get_database_create_suffix|[a-z_]*creation_suffix|[a-z_]*create_suffix))\s*\(/;
+
+function isDdlSuffixHelperCall(expr, repo, className) {
+  const e = expr.trim();
+  if (e === '""' || e === "''") return true;
+  const m = repo && !INPUT_RE.test(e) && DDL_SUFFIX_CALL_RE.exec(e);
+  const sites = m && closing(e, m[0].length - 1) === e.length - 1 && nameSites(repo, m[1]);
+  return Boolean(sites && sites.defs.length > 0 && !computedNameCouldBe(repo, m[1], className)
+    && sites.defs.every((d) => !INPUT_RE.test(defBody(d.masked, d.at).join('\n'))));
+}
+
+function dictParamAlwaysQuoted(lines, at, ident, keys, repo, opts, helpers) {
+  const masked = repo && keys.length > 0 ? helpers.maskedLinesOf(lines) : null;
+  const scope = masked && helpers.scopeOf(masked, at);
+  const def = scope && scope.defLine >= 0 && /^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/.exec(masked[scope.defLine]);
+  const fnName = def && /^_[A-Za-z]/.test(def[1]) && !/^__.*__$/.test(def[1]) ? def[1] : null;
+  const selfB = fnName ? helpers.bindingSites(masked, scope, ident) : [];
+  const sites = selfB.length === 1 && selfB[0] === scope.defLine ? nameSites(repo, fnName) : null;
+  const spec = sites && sites.defs.length > 0 && sites.calls.length > 0 ? sharedParamSpec(sites, ident) : null;
+  if (!spec || sites.defs.some((d) => dynamicallyReachable(repo, fnName, d.src, enclosingClass(d.masked, d.at)))
+    || dynamicLookups(repo).some((d) => d.fromInput && d.called)
+    || (spec.bound && !methodNeverMutatesArg(repo, fnName, spec.index - 1, helpers.classOf(masked, scope.defLine)))) return false;
+  let rootCalls = 0;
+  for (const c of sites.calls) {
+    const args = argumentFor(c, ident, spec.index, spec.bound);
+    if (!args || args.length === 0) return false;
+    const cLines = c.src.text.split('\n'), cMasked = maskedOf(repo, c.src).split('\n');
+    const cIdx = c.src.text.slice(0, c.at).split('\n').length - 1, cScope = helpers.scopeOf(cMasked, cIdx);
+    if (c.receiver === 'super()') {
+      const inOv = cScope.defLine >= 0 && new RegExp(`^\\s*(?:async\\s+)?def\\s+${escapeRe(fnName)}\\s*\\(`).test(cMasked[cScope.defLine]);
+      const ovB = inOv ? helpers.bindingSites(cMasked, cScope, ident) : [];
+      if (!inOv || args.length !== 1 || args[0].trim() !== ident || ovB.length !== 1 || ovB[0] !== cScope.defLine) return false;
+      continue;
+    }
+    rootCalls += 1;
+    const ok = args.every((argExpr) => { const a = argExpr.trim(); return IDENT_RE.test(a) ? helpers.quotedDictOperand(cLines, cIdx, a, keys, repo, opts, cMasked) : a.startsWith('{') && helpers.inlineDictIsSafe(a, keys, repo, cMasked, cScope.defLine, opts); });
+    if (!ok) return false;
+  }
+  return rootCalls > 0;
+}
+
+module.exports = { nameSites, paramIsAlwaysLiteral, methodNeverMutatesArg, computedNameCouldBe, dynamicLookups, enclosingClass, defParams, defBody, isDdlSuffixHelperCall, dictParamAlwaysQuoted, closingBracket: closing, INPUT_RE, STRING_LITERAL_RE, IDENT_RE };

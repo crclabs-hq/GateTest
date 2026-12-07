@@ -225,9 +225,10 @@ const PG = [
 
 describe('python:sql-concat — a quote_name dict passed through a method first', () => {
   // db/base.py:3 is django base/creation.py:215 — `CREATE DATABASE` over a
-  // PARAMETER, not proven here (a residual), so it fires in every case.
-  it('silent: django base/creation.py:253 and postgresql/creation.py:83 (through `_quote_name`)', () => {
-    assert.deepStrictEqual(errorsIn({ 'db/base.py': BASE, 'db/pg.py': PG }), ['db/base.py:3']);
+  // `_private` dict PARAMETER: silent once every repo caller passes an unmutated
+  // quoted dict (GT-S.14), and fires whenever any positive control breaks a link.
+  it('silent: django base/creation.py:215, :253 and postgresql/creation.py:83 (through `_quote_name`)', () => {
+    assert.deepStrictEqual(errorsIn({ 'db/base.py': BASE, 'db/pg.py': PG }), []);
   });
 
   it('POSITIVE CONTROL: the key the format uses is not quoted', () => {
