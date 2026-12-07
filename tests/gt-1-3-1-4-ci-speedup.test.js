@@ -202,6 +202,53 @@ function ciDiskDietProblems(ymlText) {
       }
     }
   }
+  const cacheStep = steps.find((s) => s && s.name === 'Workspace npm cache');
+  if (!cacheStep) {
+    problems.push('missing Workspace npm cache step');
+  } else if (cacheStep.id !== 'npm-cache') {
+    problems.push('Workspace npm cache step must declare id: npm-cache so Install all workspaces can read cache-hit');
+  }
+
+  const installStep = steps.find((s) => s && s.name === 'Install all workspaces');
+  if (!installStep) {
+    problems.push('missing Install all workspaces step');
+  } else {
+    const installRun = String(installStep.run || '');
+    const installCmdIdx = installRun.indexOf('scripts/install-workspaces.sh');
+    if (installCmdIdx < 0) problems.push('Install all workspaces step must run scripts/install-workspaces.sh');
+    const guardedRmRe = /if\s+\[\s*"\$\{\{\s*steps\.npm-cache\.outputs\.cache-hit\s*\}\}"\s*=\s*"true"\s*\]\s*;\s*then[\s\S]*?rm\s+-rf\s+[^\n]*\.gatetest\/npm-cache[^\n]*[\s\S]*?\bfi\b/;
+    const guardedMatch = guardedRmRe.exec(installRun);
+    if (!guardedMatch) {
+      problems.push('Install all workspaces must delete .gatetest/npm-cache strictly inside a steps.npm-cache.outputs.cache-hit == "true" guard');
+    } else {
+      if (installCmdIdx >= 0 && guardedMatch.index < installCmdIdx) {
+        problems.push('Install all workspaces must reclaim .gatetest/npm-cache after scripts/install-workspaces.sh');
+      }
+      const outsideGuard = installRun.replace(guardedRmRe, '');
+      if (/rm\s+-rf\s+[^\n]*\.gatetest\/npm-cache/.test(outsideGuard)) {
+        problems.push('Install all workspaces must not unconditionally delete .gatetest/npm-cache on cache miss');
+      }
+    }
+  }
+
+  const buildStep = steps.find((s) => s && s.name === 'Website builds clean');
+  if (!buildStep) {
+    problems.push('missing Website builds clean step');
+  } else {
+    const buildRun = String(buildStep.run || '');
+    const buildCmdIdx = buildRun.indexOf('cd website && npm run build');
+    if (buildCmdIdx < 0) problems.push('Website builds clean step must still run cd website && npm run build');
+    const singleQuotedPwdTrap = /^\s*trap\s+'[^']*\$PWD\/website\/\.next[^']*'\s+EXIT\b/m;
+    const buildTrapRe = /^\s*trap\s+"rm\s+-rf\s+[^\n]*website\/\.next[^\n]*"\s+EXIT\b/m;
+    const buildTrapMatch = buildTrapRe.exec(buildRun);
+    if (singleQuotedPwdTrap.test(buildRun)) {
+      problems.push('Website builds clean EXIT trap must expand $PWD before cd website (use double quotes, not single quotes)');
+    } else if (!buildTrapMatch) {
+      problems.push('Website builds clean step must install an EXIT trap deleting website/.next');
+    } else if (buildCmdIdx >= 0 && buildTrapMatch.index > buildCmdIdx) {
+      problems.push('Website builds clean EXIT trap must be registered before cd website && npm run build');
+    }
+  }
   return problems;
 }
 
@@ -210,7 +257,7 @@ describe('[GT-1.3] CI runner disk diet (merge-gate workflow)', () => {
   const mergeGate = Object.values(requiredChecks).find((v) => v && typeof v === 'object' && v.workflow);
   const ciRaw = fs.readFileSync(path.join(ROOT, mergeGate.workflow), 'utf8');
 
-  it('enforces --incremental false on tsc and an EXIT trap cleaning website/.pw on browser-tests', () => {
+  it('enforces tsc --incremental false, browser-tests website/.pw trap, cache-hit npm-cache reclaim, and website/.next trap', () => {
     assert.deepEqual(ciDiskDietProblems(ciRaw), []);
   });
 
@@ -229,6 +276,90 @@ describe('[GT-1.3] CI runner disk diet (merge-gate workflow)', () => {
     );
     assert.notEqual(lateTrap, withoutTrap, 'late trap mutation must apply');
     assert.ok(ciDiskDietProblems(lateTrap).some((p) => /before playwright-chromium\.sh install/.test(p)));
+  });
+
+  it('control: catches missing npm-cache id, unconditional npm-cache delete, and broken website/.next EXIT trap', () => {
+    const withoutId = ciRaw.replace(/^\s*id:\s*npm-cache\r?\n/m, '');
+    assert.notEqual(withoutId, ciRaw, 'id: npm-cache anchor must exist');
+    assert.ok(ciDiskDietProblems(withoutId).some((p) => /id: npm-cache/.test(p)));
+
+    const unguardedRm = ciRaw
+      .replace(/^\s*if\s+\[\s*"\$\{\{\s*steps\.npm-cache\.outputs\.cache-hit\s*\}\}"\s*=\s*"true"\s*\]\s*;\s*then\r?\n/m, '')
+      .replace(/^\s*fi\r?\n(?=\s*\n\s*# FAST-FAIL STATIC GATE)/m, '');
+    assert.notEqual(unguardedRm, ciRaw, 'cache-hit guard anchor must exist');
+    assert.ok(ciDiskDietProblems(unguardedRm).some((p) => /cache-hit == "true" guard/.test(p)));
+
+    const extraUnconditionalRm = ciRaw.replace(
+      '          bash scripts/install-workspaces.sh\n',
+      '          bash scripts/install-workspaces.sh\n          rm -rf "$PWD/.gatetest/npm-cache"\n',
+    );
+    assert.ok(ciDiskDietProblems(extraUnconditionalRm).some((p) => /unconditionally delete \.gatetest\/npm-cache/.test(p)));
+
+    const withoutBuildTrap = ciRaw.replace(/^\s*trap\s+"rm\s+-rf\s+\\"\$PWD\/website\/\.next\\""\s+EXIT\r?\n/m, '');
+    assert.notEqual(withoutBuildTrap, ciRaw, 'website/.next EXIT trap anchor must exist');
+    assert.ok(ciDiskDietProblems(withoutBuildTrap).some((p) => /deleting website\/\.next/.test(p)));
+
+    const singleQuotedBuildTrap = ciRaw.replace(
+      'trap "rm -rf \\"$PWD/website/.next\\"" EXIT',
+      "trap 'rm -rf \"$PWD/website/.next\"' EXIT",
+    );
+    assert.notEqual(singleQuotedBuildTrap, ciRaw, 'single-quoted trap mutation must apply');
+    assert.ok(ciDiskDietProblems(singleQuotedBuildTrap).some((p) => /before cd website/.test(p)));
+
+    const lateBuildTrap = withoutBuildTrap.replace(
+      'cd website && npm run build',
+      'cd website && npm run build\n          trap "rm -rf \\"$PWD/website/.next\\"" EXIT',
+    );
+    assert.ok(ciDiskDietProblems(lateBuildTrap).some((p) => /before cd website && npm run build/.test(p)));
+  });
+
+  it('Install all workspaces cache-hit block reclaims .gatetest/npm-cache ONLY on cache-hit=true (preserves on miss)', () => {
+    const wf = loadYaml(ciRaw);
+    const steps = Object.values(wf.jobs).flatMap((j) => j.steps || []);
+    const installStep = steps.find((s) => s && s.name === 'Install all workspaces');
+    assert.ok(installStep, 'Install all workspaces step must exist');
+    const guardMatch = String(installStep.run || '').match(/if\s+\[\s*"\$\{\{\s*steps\.npm-cache\.outputs\.cache-hit\s*\}\}"[\s\S]*?\bfi\b/);
+    assert.ok(guardMatch, 'cache-hit cleanup block must exist');
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-npm-cache-diet-'));
+    try {
+      for (const [cacheHitValue, shouldExist] of [['true', false], ['false', true], ['', true]]) {
+        const cacheDir = path.join(dir, '.gatetest', 'npm-cache', '_cacache');
+        fs.mkdirSync(cacheDir, { recursive: true });
+        fs.writeFileSync(path.join(cacheDir, 'tarball.tgz'), 'stub');
+        const expanded = guardMatch[0].replace('${{ steps.npm-cache.outputs.cache-hit }}', cacheHitValue);
+        const r = spawnSync('bash', ['-c', `set -euo pipefail\n${expanded}\n`], { cwd: dir, encoding: 'utf8', timeout: 15000 });
+        assert.equal(r.status, 0, `cache-hit=${JSON.stringify(cacheHitValue)} failed: ${r.stderr}`);
+        assert.equal(fs.existsSync(path.join(dir, '.gatetest', 'npm-cache')), shouldExist, `cache-hit=${JSON.stringify(cacheHitValue)}: expected exists=${shouldExist}`);
+        if (!shouldExist) assert.match(r.stdout, /disk-diet: reclaimed \.gatetest\/npm-cache/);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('Website builds clean EXIT trap deletes website/.next on both pass and failure exits even after cd website', () => {
+    const wf = loadYaml(ciRaw);
+    const steps = Object.values(wf.jobs).flatMap((j) => j.steps || []);
+    const buildStep = steps.find((s) => s && s.name === 'Website builds clean');
+    assert.ok(buildStep, 'Website builds clean step must exist');
+    const trapLine = String(buildStep.run || '').split(/\r?\n/).find((l) => /^\s*trap\s+/.test(l));
+    assert.ok(trapLine, 'Website builds clean must contain a trap line');
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-next-trap-'));
+    try {
+      for (const [label, tailCmd, expectedCode] of [['pass', 'cd website && exit 0', 0], ['fail', 'cd website && exit 9', 9]]) {
+        const nextDir = path.join(dir, 'website', '.next', 'cache', 'webpack');
+        fs.mkdirSync(nextDir, { recursive: true });
+        fs.writeFileSync(path.join(nextDir, '0.pack'), 'stub');
+        const script = `set -euo pipefail\n${trapLine.trim()}\n${tailCmd}\n`;
+        const r = spawnSync('bash', ['-c', script], { cwd: dir, encoding: 'utf8', timeout: 15000 });
+        assert.equal(r.status, expectedCode, `${label}: expected exit ${expectedCode}, got ${r.status}: ${r.stderr}`);
+        assert.equal(fs.existsSync(path.join(dir, 'website', '.next')), false, `${label}: website/.next must be removed on EXIT after cd website`);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('browser-tests EXIT trap from ci.yml actually deletes website/.pw on both pass and failure exits', () => {

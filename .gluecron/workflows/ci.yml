@@ -194,6 +194,7 @@ jobs:
       # while npm ci verifies every tarball integrity hash against
       # package-lock.json.
       - name: Workspace npm cache
+        id: npm-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .gatetest/npm-cache
@@ -205,12 +206,20 @@ jobs:
       # has a lockfile (root, website/, integrations), with retries, backed by
       # the workspace-local npm cache above (scoped to this step only).
       - name: Install all workspaces
-        run: >-
-          NPM_CONFIG_CACHE="$PWD/.gatetest/npm-cache"
-          NPM_CONFIG_PREFER_OFFLINE=true
-          NPM_CONFIG_AUDIT=false
-          NPM_CONFIG_FUND=false
+        run: |
+          set -euo pipefail
+          NPM_CONFIG_CACHE="$PWD/.gatetest/npm-cache" \
+          NPM_CONFIG_PREFER_OFFLINE=true \
+          NPM_CONFIG_AUDIT=false \
+          NPM_CONFIG_FUND=false \
           bash scripts/install-workspaces.sh
+          # Reclaim ~600-800 MB of restored npm tarballs on exact cache hit:
+          # nothing after install reads .gatetest/npm-cache, and actions/cache
+          # post-step is a no-op when cache-hit=true (GT-1.3 disk diet).
+          if [ "${{ steps.npm-cache.outputs.cache-hit }}" = "true" ]; then
+            rm -rf "$PWD/.gatetest/npm-cache"
+            echo "disk-diet: reclaimed .gatetest/npm-cache; $(df -h . | tail -1)"
+          fi
 
       # FAST-FAIL STATIC GATE (~20-35 s across 4 concurrent lanes). Runs right
       # after install and BEFORE the test/PG/browser lanes so a TypeScript,
@@ -374,4 +383,7 @@ jobs:
       # (so a stale deploy stays visible) and the changelog, and both were
       # blocking on GitHub's Test + Build.
       - name: Website builds clean
-        run: cd website && npm run build
+        run: |
+          set -euo pipefail
+          trap "rm -rf \"$PWD/website/.next\"" EXIT
+          cd website && npm run build
