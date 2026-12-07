@@ -3,7 +3,7 @@
 /**
  * Worker-only headless Playwright renderer adapter for url-render-worker (GT-F.140).
  * Pre-launch SSRF/DNS check, hop-by-hop 3xx redirect guard, WebSocket SSRF guard,
- * WebRTC stripping, hard timeout, HTML byte cap, fail-closed `not_checked`.
+ * WebRTC/Worker/popup hardening, hard timeout, HTML byte cap, fail-closed `not_checked`.
  */
 
 const net = require('node:net');
@@ -17,7 +17,7 @@ const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
 const MAX_REDIRECT_HOPS = 5;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
 const NON_NETWORK_PROTOCOLS = new Set(['data:', 'blob:', 'about:']);
-const WEBRTC_STRIP_SCRIPT = '(() => { for (const k of ["RTCPeerConnection","webkitRTCPeerConnection","mozRTCPeerConnection","RTCDataChannel"]) { try { Object.defineProperty(globalThis, k, { value: undefined, configurable: false, writable: false }); } catch { globalThis[k] = undefined; } } })();';
+const WEBRTC_STRIP_SCRIPT = '(() => { for (const k of ["RTCPeerConnection","webkitRTCPeerConnection","mozRTCPeerConnection","RTCDataChannel","Worker","SharedWorker"]) { try { Object.defineProperty(globalThis, k, { value: undefined, configurable: false, writable: false }); } catch { globalThis[k] = undefined; } } try { Object.defineProperty(globalThis, "open", { value: () => null, configurable: false, writable: false }); } catch { globalThis.open = () => null; } })();';
 const WS_REFUSAL_SCRIPT = "window.WebSocket = function WebSocket() { throw new DOMException('WebSocket refused by render egress guard', 'SecurityError'); };";
 
 const isLoopbackHost = (h) => LOOPBACK_HOSTS.has(h) || /^127\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})$/.test(h);
@@ -85,7 +85,7 @@ async function installRenderWebSocketGuard(context, targetOrigin, opts = {}) {
   return { ok: false, reason: 'websocket_guard_unavailable' };
 }
 
-async function installRenderRouteGuard(page, targetOrigin, opts = {}) {
+async function installRenderRouteGuard(context, targetOrigin, opts = {}) {
   const blockedRequests = opts.blockedRequests || [];
   blockedRequests.blockedRedirectReason = null;
   const verdicts = new Map();
@@ -107,7 +107,7 @@ async function installRenderRouteGuard(page, targetOrigin, opts = {}) {
     if (verdict && verdict.ok) return { ok: true };
     return { ok: false, reason: isRedirect && mainFrame ? 'ssrf_redirect_blocked' : ((verdict && verdict.reason) || 'blocked') };
   };
-  await page.route('**/*', async (route, request) => {
+  await context.route('**/*', async (route, request) => {
     const pass = () => (typeof route.fallback === 'function' ? route.fallback() : route.continue());
     const req = request || (typeof route.request === 'function' ? route.request() : null);
     const href = req && typeof req.url === 'function' ? req.url() : '';
@@ -120,13 +120,18 @@ async function installRenderRouteGuard(page, targetOrigin, opts = {}) {
     if (typeof route.fetch !== 'function' || typeof route.fulfill !== 'function') return abort(route, href, 'route_fetch_unavailable', mainFrame);
     let currentUrl = parsed;
     let hopMethod = req && typeof req.method === 'function' ? req.method() : 'GET';
+    let downgradedToGet = false;
     let response;
     try {
       for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
         const fetchOpts = hop === 0 ? { maxRedirects: 0 } : { url: currentUrl.href, method: hopMethod, maxRedirects: 0 };
-        if (hop > 0 && currentUrl.origin !== parsed.origin && req && typeof req.headers === 'function') {
-          const { host: _h, authorization: _a, cookie: _c, ...safeHeaders } = req.headers();
-          fetchOpts.headers = safeHeaders;
+        if (hop > 0) {
+          if (downgradedToGet) fetchOpts.postData = '';
+          const crossOrigin = currentUrl.origin !== parsed.origin;
+          if ((crossOrigin || downgradedToGet) && req && typeof req.headers === 'function') {
+            const drop = new Set([...(crossOrigin ? ['host', 'authorization', 'cookie'] : []), ...(downgradedToGet ? ['content-length', 'content-type'] : [])]);
+            fetchOpts.headers = Object.fromEntries(Object.entries(req.headers()).filter(([k]) => !drop.has(k.toLowerCase())));
+          }
         }
         response = await route.fetch(fetchOpts);
         const status = typeof response.status === 'function' ? response.status() : 200;
@@ -139,7 +144,7 @@ async function installRenderRouteGuard(page, targetOrigin, opts = {}) {
         try { nextUrl = new URL(location, currentUrl.href); } catch { return abort(route, String(location), 'ssrf_redirect_blocked', mainFrame, true); }
         const hopVerdict = await checkNetworkUrl(nextUrl, mainFrame, true);
         if (!hopVerdict.ok) return abort(route, nextUrl.href, hopVerdict.reason, mainFrame, true);
-        if (status === 303 || ((status === 301 || status === 302) && hopMethod === 'POST')) hopMethod = 'GET';
+        if (status === 303 || ((status === 301 || status === 302) && hopMethod === 'POST')) { hopMethod = 'GET'; downgradedToGet = true; }
         currentUrl = nextUrl;
       }
       const rawHeaders = typeof response.headers === 'function' ? response.headers() : null;
@@ -190,14 +195,15 @@ function createPlaywrightUrlRenderer(config = {}) {
       const guardOpts = { allowLoopbackForTest, _dnsAdapter: config._dnsAdapter, blockedRequests };
       const wsGuard = await installRenderWebSocketGuard(context, targetOrigin, guardOpts);
       if (!wsGuard.ok) return failClosed(wsGuard.reason, true, { blockedRequests });
+      await installRenderRouteGuard(context, targetOrigin, guardOpts);
       const page = await context.newPage();
-      await installRenderRouteGuard(page, targetOrigin, guardOpts);
+      if (typeof context.on === 'function') context.on('page', (p) => { if (p !== page) p.close().catch(() => { /* error-ok — popup close */ }); });
       await installThirdPartyStubs(page, { targetUrl: preCheck.url.href });
       try {
         await stableGoto(page, preCheck.url.href, { retries: 1, timeout: effectiveTimeout, budgetMs: effectiveTimeout, waitUntil: config.waitUntil || 'networkidle' });
       } catch (navErr) {
         if (blockedRequests.blockedRedirectReason) return failClosed(blockedRequests.blockedRedirectReason, true, { blockedRequests });
-        if (blockedRequests.length > 0) return failClosed(blockedRequests[0].reason, true, { blockedRequests });
+        if (blockedRequests.length > 0 && /ERR_BLOCKED_BY_CLIENT|ERR_ABORTED/i.test(String((navErr && navErr.message) || navErr))) return failClosed(blockedRequests[0].reason, true, { blockedRequests });
         if (signal && signal.aborted) return failClosed('render_aborted');
         return failClosed(navErr && navErr.name === 'TimeoutError' ? 'render_timeout' : `render_error: ${shortError(navErr)}`);
       }

@@ -22,34 +22,24 @@ function hasLocalChromium() {
   try { return fs.existsSync(pw.chromium.executablePath()); } catch { return false; }
 }
 
-function makeFakePlaywright({ content = SSR_HTML, gotoErr = null, contentErr = null, finalUrl = 'https://app.example.com/spa', onLaunch } = {}) {
-  const events = [];
-  const initScripts = [];
+function makeFakePlaywright({ content = SSR_HTML, gotoErr = null, contentErr = null, finalUrl = 'https://app.example.com/spa', onLaunch, onGoto } = {}) {
+  const events = [], initScripts = [], routeHandlers = [];
   const page = {
     route: async () => events.push('page.route'),
-    goto: async (u) => { events.push(`goto:${u}`); if (gotoErr) throw gotoErr; return { status: () => 200 }; },
-    url: () => finalUrl,
-    content: async () => { if (contentErr) throw contentErr; return content; },
+    goto: async (u) => { events.push(`goto:${u}`); if (onGoto) await onGoto(routeHandlers); if (gotoErr) throw gotoErr; return { status: () => 200 }; },
+    url: () => finalUrl, content: async () => { if (contentErr) throw contentErr; return content; },
   };
   const context = {
-    route: async () => events.push('context.route'), routeWebSocket: async () => events.push('context.routeWebSocket'),
-    addInitScript: async (s) => initScripts.push(s), newPage: async () => page, close: async () => events.push('context.close'),
+    on: (ev) => events.push(`context.on:${ev}`), route: async (_p, h) => { events.push('context.route'); routeHandlers.push(h); },
+    routeWebSocket: async () => events.push('context.routeWebSocket'), addInitScript: async (s) => initScripts.push(s),
+    newPage: async () => page, close: async () => events.push('context.close'),
   };
-  const browser = {
-    newContext: async (o) => { events.push(`newContext:${o && o.serviceWorkers}`); return context; },
-    close: async () => events.push('browser.close'),
-  };
+  const browser = { newContext: async (o) => { events.push(`newContext:${o && o.serviceWorkers}`); return context; }, close: async () => events.push('browser.close') };
   return { playwright: { chromium: { launch: async () => { events.push('launch'); if (onLaunch) onLaunch(); return browser; } } }, events, initScripts };
 }
 
 describe('GT-F.140 Playwright worker renderer adapter — real loopback HTTP + SSRF controls', () => {
-  let attacker;
-  let victim;
-  let attackerUrl;
-  let victimPort;
-  let spaHits = 0;
-  let victimHits = [];
-  let wsUpgradeHits = 0;
+  let attacker, victim, attackerUrl, victimPort, spaHits = 0, victimHits = [], wsUpgradeHits = 0;
 
   before(async () => {
     victim = http.createServer((req, res) => {
@@ -62,17 +52,17 @@ describe('GT-F.140 Playwright worker renderer adapter — real loopback HTTP + S
     await new Promise((r) => victim.listen(0, '127.0.0.1', r));
     victimPort = victim.address().port;
     const victimBase = `http://127.0.0.1:${victimPort}`;
-    const redirects = {
-      '/same-origin-redir': '/spa', '/redir-victim': `${victimBase}/secret`,
-      '/boomerang': `${victimBase}/bounce-back`, '/bounce': `${victimBase}/secret`,
-    };
+    const redirects = { '/same-origin-redir': '/spa', '/redir-victim': `${victimBase}/secret`, '/boomerang': `${victimBase}/bounce-back`, '/bounce': `${victimBase}/secret` };
     const pages = {
       '/ssr': SSR_HTML,
       '/subresource-ssrf': '<!doctype html><html><body><div id="root">safe rendered page content without leaked victim secrets at all</div><img src="/bounce"><iframe src="/bounce"></iframe><div id="leak"></div><script>fetch("/bounce").then(r=>r.text()).then(t=>{document.getElementById("leak").textContent=t;}).catch(()=>{});</script></body></html>',
       '/ws-ssrf': `<!doctype html><html><body><div id="root">websocket probe page content rendered inside scan worker cleanly</div><script>try{new WebSocket("ws://127.0.0.1:${victimPort}/ws-probe");}catch{}</script></body></html>`,
+      '/popup-worker-ssrf': `<!doctype html><html><body><div id="out"></div><script>const r1=window.open("/redir-victim","_blank"),r2=window.open("${victimBase}/popup","_blank");try{new Worker("/w.js");}catch{}try{new SharedWorker("/w.js");}catch{}const f=document.createElement("iframe");document.body.appendChild(f);try{f.contentWindow.open("${victimBase}/if-pop","_blank");}catch{}try{new f.contentWindow.Worker("/w.js");}catch{}document.getElementById("out").textContent=[String(r1),String(r2),typeof Worker,typeof SharedWorker].join(",");</script></body></html>`,
+      '/anchor-popup': '<!doctype html><html><body><a id="p" href="/redir-victim" target="_blank">p</a><script>document.getElementById("p").click();</script></body></html>',
     };
     attacker = http.createServer((req, res) => {
       if (req.url === '/spa') { spaHits += 1; res.writeHead(200, { 'content-type': 'text/html' }); res.end(SPA_HTML); return; }
+      if (req.url === '/w.js') { res.writeHead(200, { 'content-type': 'application/javascript' }); res.end(`new WebSocket("ws://127.0.0.1:${victimPort}/worker-ws");`); return; }
       if (redirects[req.url]) { res.writeHead(302, { location: redirects[req.url] }); res.end(); return; }
       if (pages[req.url]) { res.writeHead(200, { 'content-type': 'text/html' }); res.end(pages[req.url]); return; }
       res.writeHead(404); res.end('not found');
@@ -134,6 +124,9 @@ describe('GT-F.140 Playwright worker renderer adapter — real loopback HTTP + S
 
     const wsRes = await direct({ url: `${attackerUrl}/ws-ssrf`, timeoutMs: 15_000 });
     assert.ok(typeof wsRes.html === 'string' && wsRes.blockedRequests.some((b) => b.url.includes('/ws-probe')));
+    const pwRes = await direct({ url: `${attackerUrl}/popup-worker-ssrf`, timeoutMs: 15_000 });
+    assert.match(pwRes.html, /null,null,undefined,undefined/);
+    await direct({ url: `${attackerUrl}/anchor-popup`, timeoutMs: 15_000 });
     assert.deepEqual(victimHits, []);
     assert.equal(wsUpgradeHits, 0);
   });
@@ -168,32 +161,37 @@ describe('GT-F.140 Playwright worker renderer adapter — real loopback HTTP + S
     const blocked = await installRenderRouteGuard({ route: async (_p, h) => handlers.push(h) }, 'https://app.example.com', {
       _dnsAdapter: { lookup: async (host) => [{ address: host === 'app.example.com' ? '93.184.216.34' : '10.0.0.5', family: 4 }] },
     });
-    const dispatch = async (url, { nav = false, type = 'fetch', hopStatus = 200, hopLocation = null } = {}) => {
-      let action = null;
-      const req = { url: () => url, method: () => 'GET', isNavigationRequest: () => nav, resourceType: () => type, frame: () => ({ parentFrame: () => null }) };
+    const dispatch = async (url, { nav = false, type = 'fetch', method = 'GET', headers = {}, hops = null, hopStatus = 200, hopLocation = null } = {}) => {
+      let action = null, hopIdx = 0;
+      const fetched = [];
+      const req = { url: () => url, method: () => method, headers: () => headers, isNavigationRequest: () => nav, resourceType: () => type, frame: () => ({ parentFrame: () => null }) };
       await handlers[0]({
         request: () => req, fallback: () => { action = 'fallback'; }, fulfill: async () => { action = 'fulfill'; }, abort: (c) => { action = `abort:${c}`; },
-        fetch: async () => ({ status: () => hopStatus, headers: () => (hopLocation ? { location: hopLocation } : {}) }),
+        fetch: async (opts) => { fetched.push(opts); const h = hops ? (hops[hopIdx++] || { s: 200 }) : { s: hopStatus, l: hopLocation }; return { status: () => h.s, headers: () => (h.l ? { location: h.l } : {}) }; },
       }, req);
-      return action;
+      return { action, fetched };
     };
-    assert.equal(await dispatch('https://app.example.com/app.js'), 'fulfill');
-    assert.equal(await dispatch('https://user:pass@app.example.com/secret'), 'abort:blockedbyclient');
-    assert.equal(await dispatch('data:text/plain,ok'), 'fallback');
-    assert.equal(await dispatch('about:blank', { nav: true, type: 'document' }), 'fallback');
-    assert.equal(await dispatch('data:text/html,<h1>x</h1>', { nav: true, type: 'document' }), 'abort:blockedbyclient');
-    assert.equal(await dispatch('https://app.example.com/go', { nav: true, type: 'document', hopStatus: 302, hopLocation: 'http://169.254.169.254/latest' }), 'abort:blockedbyclient');
+    assert.equal((await dispatch('https://app.example.com/app.js')).action, 'fulfill');
+    assert.equal((await dispatch('https://user:pass@app.example.com/secret')).action, 'abort:blockedbyclient');
+    assert.equal((await dispatch('data:text/plain,ok')).action, 'fallback');
+    assert.equal((await dispatch('about:blank', { nav: true, type: 'document' })).action, 'fallback');
+    assert.equal((await dispatch('data:text/html,<h1>x</h1>', { nav: true, type: 'document' })).action, 'abort:blockedbyclient');
+    assert.equal((await dispatch('https://app.example.com/go', { nav: true, type: 'document', hopStatus: 302, hopLocation: 'http://169.254.169.254/latest' })).action, 'abort:blockedbyclient');
     assert.equal(blocked.blockedRedirectReason, 'cross_origin_redirect');
-    assert.equal(await dispatch('http://127.0.0.1:8080/admin'), 'abort:blockedbyclient');
-    assert.equal(await dispatch('file:///etc/passwd'), 'abort:blockedbyclient');
+    assert.equal((await dispatch('http://127.0.0.1:8080/admin')).action, 'abort:blockedbyclient');
+    assert.equal((await dispatch('file:///etc/passwd')).action, 'abort:blockedbyclient');
+    const postDowngrade = await dispatch('https://app.example.com/submit', { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': '12', 'x-ok': '1' }, hops: [{ s: 302, l: '/done' }, { s: 200 }] });
+    assert.deepEqual([postDowngrade.action, postDowngrade.fetched[1].method, postDowngrade.fetched[1].postData, postDowngrade.fetched[1].headers], ['fulfill', 'GET', '', { 'x-ok': '1' }]);
+
+    const timeoutErr = Object.assign(new Error('Navigation timeout'), { name: 'TimeoutError' });
+    const timeoutFake = makeFakePlaywright({ gotoErr: timeoutErr, onGoto: async (hs) => hs[0]({ request: () => ({ url: () => 'http://127.0.0.1/x', isNavigationRequest: () => false, resourceType: () => 'image', frame: () => ({ parentFrame: () => null }) }), abort: () => {} }) });
+    assert.equal((await createPlaywrightUrlRenderer({ playwright: timeoutFake.playwright, _dnsAdapter: PUBLIC_DNS })({ url: 'https://app.example.com/spa' })).reason, 'render_timeout');
 
     const bigFake = makeFakePlaywright({ content: LARGE_HTML });
     assert.equal((await renderUrlForWorkerScan({ url: 'https://app.example.com/spa', staticHtml: SPA_HTML, maxBytes: 256, playwright: bigFake.playwright, _dnsAdapter: PUBLIC_DNS })).reason, 'rendered_html_too_large');
-    assert.ok(bigFake.initScripts.includes(WEBRTC_STRIP_SCRIPT) && bigFake.events.includes('context.close') && bigFake.events.includes('browser.close'));
+    assert.ok(bigFake.initScripts.includes(WEBRTC_STRIP_SCRIPT) && bigFake.events.includes('context.route') && bigFake.events.includes('context.on:page') && bigFake.events.includes('context.close') && bigFake.events.includes('browser.close'));
 
-    const stack = [path.join(__dirname, '..', 'website', 'app', 'api')];
-    while (stack.length) {
-      const dir = stack.pop();
+    for (let dir, stack = [path.join(__dirname, '..', 'website', 'app', 'api')]; (dir = stack.pop());) {
       for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, e.name);
         if (e.isDirectory()) stack.push(full);
