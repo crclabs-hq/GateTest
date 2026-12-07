@@ -26,10 +26,10 @@ const REDACT_RULES = Object.freeze([
   { kind: 'gatetest_mcp_token', re: /\bgtmcp_[A-Za-z0-9]{8,}\b/g, replace: '[REDACTED:gatetest_mcp_token]' },
   { kind: 'google_api_key', re: /\bAIza[0-9A-Za-z_-]{35}\b/g, replace: '[REDACTED:google_api_key]' },
   // Authorization Bearer / Basic headers and standalone bearer/basic tokens
-  { kind: 'auth_header', re: /(\bAuthorization\s*[:=]\s*["']?(?:Bearer|Basic)\s+)[^\s"',;)}\]]+/gi, replace: '$1[REDACTED:auth_header]' },
+  { kind: 'auth_header', re: /(\bAuthorization\s*[:=]\s*["']?(?:Bearer|Basic)\s+)(?!\[REDACTED:[a-z_]+\](?:[\s"',;)}\]]|$))(?:\[REDACTED:[a-z_]+\])?[^\s"',;)}\]]+/gi, replace: '$1[REDACTED:auth_header]' },
   { kind: 'auth_header', re: /(\b(?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{20,}\b/g, replace: '$1[REDACTED:auth_header]' },
   // Standalone three-segment JWTs
-  { kind: 'jwt', re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{3,}\b/g, replace: '[REDACTED:jwt]' },
+  { kind: 'jwt', re: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{3,}(?![A-Za-z0-9_-])/g, replace: '[REDACTED:jwt]' },
   // URLs with embedded user:pass credentials (scheme://user:pass@host)
   { kind: 'url_credentials', re: /(\b[a-z][a-z0-9+.-]{1,15}:\/\/)([^/\s:@"'`<>]+):([^/\s@"'`<>]+)@/gi, replace: '$1[REDACTED:url_credentials]@' },
 ]);
@@ -47,9 +47,9 @@ const LOG_CONTROL_CHARS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 const LOG_REDACT_RULES = Object.freeze([
   { kind: 'cookie_header', re: /\b(Set-Cookie|Cookie)\s*:\s*[^\r\n]*/gi, replace: '$1: [REDACTED:cookie_header]' },
   { kind: 'url_credentials', re: /(\b[a-z][a-z0-9+.-]{1,15}:\/\/)[^\s/@:]+:[^/@\r\n]*@/gi, replace: '$1[REDACTED:url_credentials]@' },
-  { kind: 'auth_header', re: /\bBearer\s+(?!\[REDACTED:[a-z_]+\])[^\s,;"']+/gi, replace: 'Bearer [REDACTED:auth_header]' },
-  { kind: 'auth_header', re: /\bBasic\s+(?!\[REDACTED:[a-z_]+\])[A-Za-z0-9+/=_-]{6,}/g, replace: 'Basic [REDACTED:auth_header]' },
-  { kind: 'credential_kv', re: /((?:api[_-]?key|access[_-]?token|auth[_-]?token|secret[_-]?key[_-]?base|secret[_-]?key|client[_-]?secret|token|secret|password|passwd|pwd|authorization|signature|session|cookie|key)["']?\s*[:=]\s*["']?)(?!\[REDACTED:[a-z_]+\]|(?:Bearer|Basic)\s+\[REDACTED:)[^\s"'&,;}]{3,}/gi, replace: '$1[REDACTED:credential]' },
+  { kind: 'auth_header', re: /\bBearer\s+(?!\[REDACTED:[a-z_]+\](?:[\s,;"']|$))[^\s,;"']+/gi, replace: 'Bearer [REDACTED:auth_header]' },
+  { kind: 'auth_header', re: /\bBasic\s+(?!\[REDACTED:[a-z_]+\](?:[^A-Za-z0-9+/=_-]|$))(?:\[REDACTED:[a-z_]+\][A-Za-z0-9+/=_-]+|[A-Za-z0-9+/=_-]{6,})/g, replace: 'Basic [REDACTED:auth_header]' },
+  { kind: 'credential_kv', re: /((?:api[_-]?key|access[_-]?token|auth[_-]?token|secret[_-]?key[_-]?base|secret[_-]?key|client[_-]?secret|token|secret|password|passwd|pwd|authorization|signature|session|cookie|key)["']?\s*[:=]\s*["']?)(?!\[REDACTED:[a-z_]+\](?:[\s"'&,;}]|$)|(?:Bearer|Basic)\s+\[REDACTED:[a-z_]+\](?:[\s"'&,;}]|$))[^\s"'&,;}]{3,}/gi, replace: '$1[REDACTED:credential]' },
   { kind: 'stripe_key', re: /\b(?:sk|pk|rk)_(?:live|test)_[0-9A-Za-z]{8,}\b/g, replace: '[REDACTED:stripe_key]' },
 ]);
 
@@ -110,14 +110,18 @@ function redactForLog(text, maxLen = 500) {
     ? (typeof text.stack === 'string' && text.stack ? text.stack : String(text.message || ''))
     : (text == null ? '' : String(text));
   if (!raw) return '';
+  LOG_ANSI_RE.lastIndex = 0;
+  LOG_CONTROL_CHARS_RE.lastIndex = 0;
+  // Strip ANSI escapes and non-newline control chars first so split/wrapped
+  // secrets cannot bypass matching while \r/\n remain intact for line-scoped rules.
+  let out = raw.replace(LOG_ANSI_RE, '').replace(LOG_CONTROL_CHARS_RE, '');
   LOG_TRUNCATED_PEM_RE.lastIndex = 0;
-  let out = raw.replace(LOG_TRUNCATED_PEM_RE, '[REDACTED:pem_private_key]');
+  out = out.replace(LOG_TRUNCATED_PEM_RE, '[REDACTED:pem_private_key]');
   out = redactText(out);
   for (const rule of LOG_REDACT_RULES) {
     rule.re.lastIndex = 0;
     out = out.replace(rule.re, rule.replace);
   }
-  out = out.replace(LOG_ANSI_RE, '').replace(LOG_CONTROL_CHARS_RE, '');
   const limit = typeof maxLen === 'number' && Number.isFinite(maxLen) && maxLen >= 0 ? Math.floor(maxLen) : 500;
   return out.slice(0, limit);
 }

@@ -118,6 +118,64 @@ describe('GT-S.17 Stage 2 Control Pair 1: firing controls — secrets in message
     assert.equal(webApiError.redactForLog(null), '');
     assert.equal(webApiError.redactForLog(undefined), '');
   });
+
+  it('redacts ANSI-wrapped and NUL-split secrets while preserving newline boundaries for Cookie headers', () => {
+    const synthAnthropic = J('sk', '-ant-', 'api03-', 'AnsiSplitTestKey0123456789abcd');
+    const ansiAnthropic = webApiError.redactForLog(`\x1b[31m${synthAnthropic}\x1b[0m`);
+    assert.equal(ansiAnthropic, '[REDACTED:anthropic_key]');
+    assert.equal(ansiAnthropic.includes('AnsiSplitTestKey'), false);
+
+    const ansiBearer = webApiError.redactForLog('\x1b[31mBearer AnsiBearerTok998877\x1b[0m');
+    assert.equal(ansiBearer, 'Bearer [REDACTED:auth_header]');
+    assert.equal(ansiBearer.includes('AnsiBearerTok998877'), false);
+
+    const nulSplit = webApiError.redactForLog(J('sk-ant-', '\x00', 'api03-NulSplitTestKey0123456789ab'));
+    assert.equal(nulSplit, '[REDACTED:anthropic_key]');
+    assert.equal(nulSplit.includes('NulSplitTestKey'), false);
+
+    const multiLineCookie = webApiError.redactForLog('Cookie: secretCookieVal99\nnextLineSafe');
+    assert.equal(multiLineCookie, 'Cookie: [REDACTED:cookie_header]\nnextLineSafe');
+    assert.equal(multiLineCookie.includes('secretCookieVal99'), false);
+    assert.ok(multiLineCookie.includes('\nnextLineSafe'), 'next line after Cookie header must remain intact');
+  });
+
+  it('handles 100 KB adversarial JWT prefix input in linear time with zero ReDoS stall', () => {
+    const adversarial = 'eyJ-'.repeat(25000);
+    assert.equal(adversarial.length, 100000);
+    const t0 = performance.now();
+    const textOut = canonical.redactText(adversarial);
+    const logOut = webApiError.redactForLog(adversarial);
+    const elapsedMs = performance.now() - t0;
+    assert.equal(textOut.length, 100000);
+    assert.equal(logOut.length, 500);
+    assert.ok(elapsedMs < 500, `expected linear-time JWT scan (< 500 ms), took ${elapsedMs.toFixed(1)} ms`);
+  });
+
+  it('redacts compound secret suffixes completely and avoids stray trailing brackets on pre-redacted Authorization headers', () => {
+    const compoundKv = webApiError.redactForLog(J('api_key=', 'whsec', '_', '12345678', '-restOfSecret'));
+    assert.equal(compoundKv, 'api_key=[REDACTED:credential]');
+    assert.equal(compoundKv.includes('restOfSecret'), false);
+
+    const compoundBearer = webApiError.redactForLog(J('Bearer ', 'ghp', '_', '12345678901234567890', ':secretSuffix'));
+    assert.equal(compoundBearer, 'Bearer [REDACTED:auth_header]');
+    assert.equal(compoundBearer.includes('secretSuffix'), false);
+
+    const compoundBasic = webApiError.redactForLog(J('Basic ', 'ghp', '_', '12345678901234567890', '-basicSuffix'));
+    assert.equal(compoundBasic, 'Basic [REDACTED:auth_header]');
+    assert.equal(compoundBasic.includes('basicSuffix'), false);
+
+    const authMcpInput = J('Authorization: Bearer ', 'gtmcp', '_', 'Stage2McpToken0123456789');
+    const authMcpLog = webApiError.redactForLog(authMcpInput);
+    const authMcpText = canonical.redactText(authMcpInput);
+    assert.equal(authMcpLog, 'Authorization: Bearer [REDACTED:gatetest_mcp_token]');
+    assert.equal(authMcpText, 'Authorization: Bearer [REDACTED:gatetest_mcp_token]');
+    assert.equal(authMcpLog.includes(']]'), false, `stray trailing bracket in ${authMcpLog}`);
+
+    const authMcpCompound = webApiError.redactForLog(`${authMcpInput}-compoundTail`);
+    assert.equal(authMcpCompound, 'Authorization: Bearer [REDACTED:auth_header]');
+    assert.equal(authMcpCompound.includes('compoundTail'), false);
+    assert.equal(authMcpCompound.includes(']]'), false);
+  });
 });
 
 describe('GT-S.17 Stage 2 Control Pair 2: quiet controls — ordinary error text and code stay legible and unmangled', () => {
