@@ -83,7 +83,11 @@ function makeForge(opts = {}) {
         if (opts.pullRacesInto) state.pulls.push(opts.pullRacesInto);
         return json(422, { message: 'A pull request already exists' });
       }
-      const pr = { number: state.nextPull++, state: 'open', title: body.title, body: body.body, head: { ref: body.head }, html_url: 'https://gluecron.test/pr' };
+      const pr = {
+        number: state.nextPull++, state: 'open', title: body.title, body: body.body,
+        head: { ref: body.head }, html_url: 'https://gluecron.test/pr',
+        ...(opts.forceDraft !== undefined ? { draft: opts.forceDraft } : (typeof body.draft === 'boolean' ? { draft: body.draft } : {})),
+      };
       state.pulls.push(pr);
       return json(201, pr);
     }
@@ -300,6 +304,27 @@ describe('forge-rest — idempotent pull request upsert, never merged', () => {
     await c.dispatchWorkflow('ci.yml', args.head);
     assert.equal(forge.calls.some((x) => /merge/i.test(x.path)), false);
     assert.equal(forge.calls.some((x) => x.method === 'PUT'), false);
+  });
+
+  it('draft control pair: sends draft: true on POST and returns the forge-reported draft state honestly', async () => {
+    const honoured = makeForge();
+    const c1 = clientFor(honoured, glueEnv());
+    const created = await c1.upsertPull({ ...args, draft: true });
+    const post1 = honoured.calls.find((x) => x.method === 'POST' && x.path.endsWith('/pulls'));
+    assert.equal(post1.body.draft, true);
+    assert.equal(created.draft, true);
+    const updated = await c1.upsertPull({ ...args, title: 'Report 2', draft: true });
+    assert.equal(updated.draft, true);
+
+    const ignored = makeForge({ forceDraft: false });
+    const resFalse = await clientFor(ignored, glueEnv()).upsertPull({ ...args, draft: true });
+    const post2 = ignored.calls.find((x) => x.method === 'POST' && x.path.endsWith('/pulls'));
+    assert.equal(post2.body.draft, true);
+    assert.equal(resFalse.draft, false, 'must report server draft: false honestly instead of hardcoding true');
+
+    const omitted = makeForge();
+    const resNull = await clientFor(omitted, glueEnv()).upsertPull(args);
+    assert.equal(resNull.draft, null);
   });
 });
 

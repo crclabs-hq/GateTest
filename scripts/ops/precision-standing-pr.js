@@ -15,7 +15,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { evaluateStandingRatchet, buildStandingChangePrSummary } = require('../../src/core/standing-ratchet-guard');
-const { PROVEN_BOUND } = require('../../src/core/rule-standing');
+const { PROVEN_BOUND, MIN_JUDGED, WARNING_BOUND, Z } = require('../../src/core/rule-standing');
 const { merjaxEnv, gitHostBaseUrl } = require('../../src/core/git-host-config');
 const { generate, render } = require('../generate-rule-standing');
 const { createClient, ForgeNotChecked } = require('./forge-rest');
@@ -26,7 +26,57 @@ const DEFAULT_BASE = 'main';
 const WEB_LEDGER_REL = 'website/app/data/rule-standing.json';
 const LIB_LEDGER_REL = 'lib/rule-standing.json';
 const PROTECTED_BRANCHES = new Set(['main', 'master']);
+const THRESHOLD_FLOORS = Object.freeze([
+  ['provenBound', PROVEN_BOUND],
+  ['minJudged', MIN_JUDGED],
+  ['warningBound', WARNING_BOUND],
+  ['z', Z],
+]);
+const GIT_NOT_CHECKED_RE = /\b(401|403)\b|Authentication failed|Invalid username or (password|token)|could not read Username|Permission denied|Could not resolve|unable to access|Connection refused|Failed to connect|timed out|Network is unreachable|Temporary failure in name resolution/i;
 const isPlaceholder = (v) => typeof v === 'string' && v.includes('${{');
+
+function scrubSecrets(text, token) {
+  let out = String(text || '');
+  if (typeof token === 'string' && token.length > 0) {
+    out = out.split(token).join('[REDACTED]');
+    const b64 = Buffer.from(token, 'utf8').toString('base64');
+    if (b64.length >= 6) out = out.split(b64).join('[REDACTED]');
+    const basicB64 = Buffer.from(`x-access-token:${token}`, 'utf8').toString('base64');
+    if (basicB64.length >= 6) out = out.split(basicB64).join('[REDACTED]');
+  }
+  out = out.replace(/Authorization:\s*(Bearer|Basic)\s+\S+/gi, 'Authorization: $1 [REDACTED]');
+  return out;
+}
+
+function buildIsolatedGitEnv(env = {}, token = '') {
+  const clean = {};
+  const source = env && typeof env === 'object' ? env : {};
+  for (const [k, v] of Object.entries(source)) {
+    if (v === undefined || /^git_/i.test(k)) continue;
+    clean[k] = v;
+  }
+  if (!clean.PATH && process.env.PATH) clean.PATH = process.env.PATH;
+  clean.GIT_CONFIG_NOSYSTEM = '1';
+  clean.GIT_CONFIG_GLOBAL = os.devNull;
+  clean.GIT_TERMINAL_PROMPT = '0';
+  if (token) {
+    clean.GIT_CONFIG_COUNT = '1';
+    clean.GIT_CONFIG_KEY_0 = 'http.extraHeader';
+    clean.GIT_CONFIG_VALUE_0 = `Authorization: Bearer ${token}`;
+  }
+  return clean;
+}
+
+function classifyGitError(err, token, context) {
+  if (err instanceof ForgeNotChecked) return new ForgeNotChecked(scrubSecrets(err.message, token));
+  if (err && err._classified) return err;
+  const detail = scrubSecrets([err && err.stderr, err && err.stdout, err && err.message].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim(), token);
+  const msg = context ? `${context}: ${detail || `git exit ${err && err.status}`}` : (detail || `git failed (exit ${err && err.status})`);
+  if (GIT_NOT_CHECKED_RE.test(detail)) return new ForgeNotChecked(msg);
+  const wrapped = new Error(msg);
+  wrapped._classified = true;
+  return wrapped;
+}
 
 function resolveToken(env = process.env) {
   for (const [source, raw] of [['MERJAX_TOKEN', merjaxEnv('TOKEN', env)], ['GITHUB_TOKEN', env && env.GITHUB_TOKEN], ['GH_TOKEN', env && env.GH_TOKEN]]) {
@@ -49,18 +99,30 @@ function countStandings(ledger) {
 
 function enforceProvenBoundFloor(afterLedger, ratchet) {
   if (ratchet.status === 'NOT CHECKED') return ratchet;
-  const bound = afterLedger && afterLedger.thresholds && afterLedger.thresholds.provenBound;
-  if (typeof bound === 'number' && Number.isFinite(bound) && bound < PROVEN_BOUND && !ratchet.violations.some((v) => v.code === 'threshold_loosened')) {
-    const violations = [...ratchet.violations, { code: 'threshold_loosened', ruleId: null, message: `threshold "provenBound" (${bound}) is below PROVEN_BOUND (${PROVEN_BOUND})` }];
-    return {
-      ...ratchet,
-      status: 'BLOCKED',
-      requiresPr: false,
-      violations,
-      summary: ratchet.summary.replace(/^(PASSED|BLOCKED)/, 'BLOCKED').replace(/violations=\d+/, `violations=${violations.length}`),
-    };
+  const added = [];
+  const thresholds = afterLedger && afterLedger.thresholds;
+  const hasKeyViolation = (key) => ratchet.violations.some((v) => v.code === 'threshold_loosened' && String(v.message || '').includes(`"${key}"`));
+  if (!thresholds || typeof thresholds !== 'object' || Array.isArray(thresholds)) {
+    if (!ratchet.violations.some((v) => v.code === 'threshold_loosened')) {
+      added.push({ code: 'threshold_loosened', ruleId: null, message: 'after ledger is missing required thresholds block' });
+    }
+  } else {
+    for (const [key, floor] of THRESHOLD_FLOORS) {
+      const val = thresholds[key];
+      if ((typeof val !== 'number' || !Number.isFinite(val) || val < floor) && !hasKeyViolation(key)) {
+        added.push({ code: 'threshold_loosened', ruleId: null, message: `threshold "${key}" (${String(val)}) is below required floor (${floor})` });
+      }
+    }
   }
-  return ratchet;
+  if (!added.length) return ratchet;
+  const violations = [...ratchet.violations, ...added];
+  return {
+    ...ratchet,
+    status: 'BLOCKED',
+    requiresPr: false,
+    violations,
+    summary: ratchet.summary.replace(/^(PASSED|BLOCKED)/, 'BLOCKED').replace(/violations=\d+/, `violations=${violations.length}`),
+  };
 }
 
 function buildStandingPrProposal({ ratchet, beforeLedger, afterLedger, branch = DEFAULT_BRANCH, base = DEFAULT_BASE, date }) {
@@ -97,21 +159,36 @@ function buildStandingPrProposal({ ratchet, beforeLedger, afterLedger, branch = 
   };
 }
 
-function publishStandingBranch({ branch, base, renderedLedger, token, env = process.env, commitMessage }) {
-  if (!branch || PROTECTED_BRANCHES.has(branch) || branch === base) {
-    throw new Error(`refusing to push standing update to protected/base branch "${branch}"`);
+function resolveCloneUrl({ env, remoteUrl, allowLocalRemote }) {
+  const assertHttpUrl = (raw, label) => {
+    let parsed;
+    try { parsed = new URL(raw); } catch { parsed = null; } // error-ok — invalid URL fails closed below
+    if (!parsed || !/^https?:$/i.test(parsed.protocol) || !/^https?:\/\//i.test(raw)) {
+      throw new Error(`refusing unsupported ${label} "${raw}" (expected http:// or https://)`);
+    }
+    return raw;
+  };
+  if (remoteUrl !== null && remoteUrl !== undefined) {
+    const trimmed = String(remoteUrl).trim();
+    if (allowLocalRemote === true && path.isAbsolute(trimmed) && !trimmed.startsWith('-')) return trimmed;
+    return assertHttpUrl(trimmed, 'remote URL');
   }
   const repo = String((env && env.GITHUB_REPOSITORY) || '').trim();
   if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) throw new ForgeNotChecked(`GITHUB_REPOSITORY is "${repo}", expected owner/name`);
-  const serverUrl = String((env && env.GITHUB_SERVER_URL) || gitHostBaseUrl(env)).replace(/\/+$/, '');
-  const gitEnv = {
-    ...process.env, GIT_TERMINAL_PROMPT: '0',
-    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: `Authorization: Bearer ${token}`,
-  };
+  const serverUrl = assertHttpUrl(String((env && env.GITHUB_SERVER_URL) || gitHostBaseUrl(env)).trim().replace(/\/+$/, ''), 'server URL');
+  return `${serverUrl}/${repo}.git`;
+}
+
+function publishStandingBranch({ branch, base, renderedLedger, token, env = process.env, commitMessage, remoteUrl = null, allowLocalRemote = false }) {
+  if (!branch || PROTECTED_BRANCHES.has(branch) || branch === base) {
+    throw new Error(`refusing to push standing update to protected/base branch "${branch}"`);
+  }
+  const cloneUrl = resolveCloneUrl({ env, remoteUrl, allowLocalRemote });
+  const gitEnv = buildIsolatedGitEnv(env, token);
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'precision-standing-pr-'));
   const git = (args, cwd = work) => execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   try {
-    git(['clone', '--quiet', '--depth', '1', '--branch', base, `${serverUrl}/${repo}.git`, work], os.tmpdir());
+    git(['clone', '--quiet', '--depth', '1', '--branch', base, '--', cloneUrl, work], os.tmpdir());
     git(['config', 'user.name', 'gatetest-precision[bot]']);
     git(['config', 'user.email', 'gatetest-precision@users.noreply.github.com']);
     git(['checkout', '-q', '-B', branch]);
@@ -121,14 +198,21 @@ function publishStandingBranch({ branch, base, renderedLedger, token, env = proc
       fs.writeFileSync(dest, renderedLedger);
     }
     git(['add', WEB_LEDGER_REL, LIB_LEDGER_REL]);
-    try { git(['diff', '--cached', '--quiet']); return { pushed: false, branch, reason: 'already_up_to_date' }; } catch { /* staged diff present */ } // error-ok — git diff --quiet exits 1 when changes exist
+    try {
+      git(['diff', '--cached', '--quiet']);
+      return { pushed: false, branch, reason: 'already_up_to_date' };
+    } catch (diffErr) {
+      if (diffErr.status !== 1) throw classifyGitError(diffErr, token, 'git diff --cached failed');
+    }
     git(['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', commitMessage]);
     let remoteSha = '';
     try { remoteSha = git(['ls-remote', '--exit-code', '--heads', 'origin', branch]).trim().split(/\s+/)[0] || ''; } catch (err) {
-      if (err.status !== 2) throw new Error(`cannot list remote branch "${branch}" (git exit ${err.status})`);
+      if (err.status !== 2) throw classifyGitError(err, token, `cannot list remote branch "${branch}"`);
     }
     git(remoteSha ? ['push', `--force-with-lease=${branch}:${remoteSha}`, 'origin', branch] : ['push', 'origin', branch]);
     return { pushed: true, branch, sha: git(['rev-parse', 'HEAD']).trim() };
+  } catch (err) {
+    throw classifyGitError(err, token);
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }
@@ -142,7 +226,29 @@ async function runPrecisionStandingPr(options = {}) {
   const date = options.date || new Date().toISOString().slice(0, 10);
   const env = options.env || process.env;
   const beforeLedger = Object.prototype.hasOwnProperty.call(options, 'beforeLedger') ? options.beforeLedger : readLedgerJson(path.join(root, WEB_LEDGER_REL));
-  const afterLedger = Object.prototype.hasOwnProperty.call(options, 'afterLedger') ? options.afterLedger : generate(root);
+  let afterLedger;
+  if (Object.prototype.hasOwnProperty.call(options, 'afterLedger')) {
+    afterLedger = options.afterLedger;
+  } else {
+    try {
+      afterLedger = generate(root);
+    } catch (err) {
+      const reason = `NOT CHECKED: failed to generate rule standing ledger (${err && err.message ? err.message : String(err)})`;
+      const ratchet = {
+        status: 'NOT CHECKED',
+        transitions: { status: 'NOT CHECKED', reason, promoted: [], demoted: [], added: [], removed: [], unchanged: [] },
+        violations: [{ code: 'generator_failed', ruleId: null, message: reason }],
+        requiresPr: false,
+        summary: reason,
+      };
+      const summaryMarkdown = buildStandingChangePrSummary(ratchet);
+      if (options.summaryOut) {
+        fs.mkdirSync(path.dirname(options.summaryOut), { recursive: true });
+        fs.writeFileSync(options.summaryOut, summaryMarkdown);
+      }
+      return { status: 'NOT CHECKED', action: 'not_checked', exitCode: 3, reason, ratchet, summaryMarkdown, proposal: null, pr: null };
+    }
+  }
 
   const ratchet = enforceProvenBoundFloor(afterLedger, evaluateStandingRatchet(beforeLedger, afterLedger, options.ratchetOptions || {}));
   const summaryMarkdown = buildStandingChangePrSummary(ratchet);
@@ -165,13 +271,22 @@ async function runPrecisionStandingPr(options = {}) {
   }
   try {
     const published = await (options.publishBranch || publishStandingBranch)({ branch, base, renderedLedger: render(afterLedger), token, env, commitMessage: proposal.title });
+    if (!published || published.pushed === false) {
+      return { status: 'PASSED', action: 'noop', exitCode: 0, reason: (published && published.reason) || 'already_up_to_date', ratchet, summaryMarkdown, proposal, published: published || { pushed: false, branch, reason: 'already_up_to_date' }, dispatched: null, pr: null };
+    }
     const client = options.client || createClient({ env: { ...env, GITHUB_TOKEN: token }, fetchImpl: options.fetchImpl });
     const pr = await client.upsertPull({ head: branch, base, title: proposal.title, body: proposal.body, draft: true });
     const dispatched = options.dispatch ? await client.dispatchWorkflow(options.dispatch, branch) : null;
-    return { status: 'PASSED', action: pr.action === 'updated' ? 'updated_draft_pr' : 'created_draft_pr', exitCode: 0, reason: `${pr.action} draft PR #${pr.number}`, ratchet, summaryMarkdown, proposal, published, dispatched, pr: { ...pr, draft: true, autoMerge: false } };
+    const actualDraft = typeof pr.draft === 'boolean' ? pr.draft : null;
+    const prLabel = actualDraft === true ? 'draft PR' : (actualDraft === false ? 'PR (draft=false)' : 'PR (draft=unknown)');
+    const action = pr.action === 'updated'
+      ? (actualDraft === true ? 'updated_draft_pr' : 'updated_pr')
+      : (actualDraft === true ? 'created_draft_pr' : 'created_pr');
+    return { status: 'PASSED', action, exitCode: 0, reason: `${pr.action} ${prLabel} #${pr.number}`, ratchet, summaryMarkdown, proposal, published, dispatched, pr: { ...pr, draft: actualDraft, autoMerge: false } };
   } catch (err) {
-    if (err instanceof ForgeNotChecked) return { status: 'NOT CHECKED', action: 'not_checked', exitCode: 3, reason: `NOT CHECKED: ${err.message}`, ratchet, summaryMarkdown, proposal, pr: null };
-    return { status: 'BLOCKED', action: 'error', exitCode: 1, reason: err.message, ratchet, summaryMarkdown, proposal, pr: null };
+    const safeMessage = scrubSecrets(err && err.message ? err.message : String(err), token);
+    if (err instanceof ForgeNotChecked) return { status: 'NOT CHECKED', action: 'not_checked', exitCode: 3, reason: `NOT CHECKED: ${safeMessage}`, ratchet, summaryMarkdown, proposal, pr: null };
+    return { status: 'BLOCKED', action: 'error', exitCode: 1, reason: safeMessage, ratchet, summaryMarkdown, proposal, pr: null };
   }
 }
 
@@ -205,4 +320,4 @@ async function main(argv, io = { stdout: process.stdout, stderr: process.stderr 
 }
 
 if (require.main === module) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
-module.exports = { DEFAULT_BRANCH, DEFAULT_BASE, resolveToken, buildStandingPrProposal, publishStandingBranch, runPrecisionStandingPr, parseArgs, main };
+module.exports = { DEFAULT_BRANCH, DEFAULT_BASE, resolveToken, scrubSecrets, buildIsolatedGitEnv, enforceProvenBoundFloor, buildStandingPrProposal, publishStandingBranch, runPrecisionStandingPr, parseArgs, main };

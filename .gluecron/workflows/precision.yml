@@ -125,6 +125,41 @@ jobs:
           fi
           touch .gatetest-precision/installed
 
+      # Proves: regenerated rule standing passes the ADR-015 standing-ratchet
+      # guard (src/core/standing-ratchet-guard.js); runs on the clean checkout
+      # before any third-party corpus code executes. Any loosening fails closed
+      # (exit 1), zero diff is a no-op, and a valid standing change opens or
+      # updates a draft PR on precision/nightly-standing-update (never
+      # auto-merged; missing token or host refusal is NOT CHECKED, exit 3).
+      - name: Rule standing update (draft PR, ratchet-guarded)
+        if: always()
+        env:
+          MERJAX_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          D=.gatetest-precision
+          if [ ! -f "$D/job" ]; then echo "skipped: Runner facts did not validate the inputs"; exit 0; fi
+          case "$(cat "$D/job")" in all) ;; *) echo "not selected (job=$(cat "$D/job"))"; exit 0 ;; esac
+          if [ ! -f "$D/installed" ]; then echo "skipped: the install did not finish (NOT CHECKED by the verdict)"; exit 0; fi
+          LEFT=$(( $(cat "$D/deadline") - $(date +%s) ))
+          if [ "$LEFT" -lt 60 ]; then
+            echo "standing-pr: the job's time budget was spent before this step started, so rule standing updates were not checked" >> "$D/not-checked.txt"
+            echo "NOT CHECKED: no time left in the job budget for standing-pr"
+            exit 0
+          fi
+          CAP=180
+          if [ "$LEFT" -lt "$CAP" ]; then CAP="$LEFT"; fi
+          export GATETEST_NO_TELEMETRY=1
+          START=$(date +%s)
+          RC=0
+          timeout -k 30 "$CAP" node scripts/ops/precision-standing-pr.js --apply --dispatch ci.yml --summary-out "$D/standing-pr-summary.md" || RC=$?
+          echo "$RC" > "$D/standing-pr.exit"
+          echo "standing-pr: exit $RC after $(( $(date +%s) - START )) s"
+          if [ "$RC" -eq 3 ]; then
+            echo "standing-pr: NOT CHECKED (exit 3 — missing token, unreadable ledger, or forge refused/unreachable)" >> "$D/not-checked.txt"
+            exit 0
+          fi
+          exit "$RC"
+
       # Proves: code asserted to be CORRECT produces no finding — any finding
       # on a known-good case is a false positive by definition (KI #75).
       - name: Known-good corpus (strict)
@@ -323,40 +358,6 @@ jobs:
           echo "$RC" > "$D/shard-$K.exit"
           echo "shard $K/$N: exit $RC after $(( $(date +%s) - START )) s"
           rm -rf "$TMPDIR"
-          exit "$RC"
-
-      # Proves: regenerated rule standing passes the ADR-015 standing-ratchet
-      # guard (src/core/standing-ratchet-guard.js); any loosening fails closed
-      # (exit 1), zero diff is a no-op, and a valid standing change opens or
-      # updates a draft PR on precision/nightly-standing-update (never
-      # auto-merged; missing token or host refusal is NOT CHECKED, exit 3).
-      - name: Rule standing update (draft PR, ratchet-guarded)
-        if: always()
-        env:
-          MERJAX_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          D=.gatetest-precision
-          if [ ! -f "$D/job" ]; then echo "skipped: Runner facts did not validate the inputs"; exit 0; fi
-          case "$(cat "$D/job")" in all) ;; *) echo "not selected (job=$(cat "$D/job"))"; exit 0 ;; esac
-          if [ ! -f "$D/installed" ]; then echo "skipped: the install did not finish (NOT CHECKED by the verdict)"; exit 0; fi
-          LEFT=$(( $(cat "$D/deadline") - $(date +%s) ))
-          if [ "$LEFT" -lt 60 ]; then
-            echo "standing-pr: the job's time budget was spent before this step started, so rule standing updates were not checked" >> "$D/not-checked.txt"
-            echo "NOT CHECKED: no time left in the job budget for standing-pr"
-            exit 0
-          fi
-          CAP=180
-          if [ "$LEFT" -lt "$CAP" ]; then CAP="$LEFT"; fi
-          export GATETEST_NO_TELEMETRY=1
-          START=$(date +%s)
-          RC=0
-          timeout -k 30 "$CAP" node scripts/ops/precision-standing-pr.js --apply --dispatch ci.yml --summary-out "$D/standing-pr-summary.md" || RC=$?
-          echo "$RC" > "$D/standing-pr.exit"
-          echo "standing-pr: exit $RC after $(( $(date +%s) - START )) s"
-          if [ "$RC" -eq 3 ]; then
-            echo "standing-pr: NOT CHECKED (exit 3 — missing token, unreadable ledger, or forge refused/unreachable)" >> "$D/not-checked.txt"
-            exit 0
-          fi
           exit "$RC"
 
       # Proves nothing about the code: assembles the evidence — every shard

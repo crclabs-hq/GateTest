@@ -24,11 +24,11 @@ should also gate PRs is a later decision, made on a week of green nights.
 |---|---|---|
 | Runner facts | node, cores, memory, disk, tmpdir, user, and whether `go`, `python3`, `ruby`, `java` exist — **printed, never asserted** | — (validates the inputs, writes them for every later step) |
 | Install root dependencies | `npm ci --ignore-scripts` at the root only | NOT CHECKED if it fails |
+| Rule standing update (draft PR, ratchet-guarded) | `node scripts/ops/precision-standing-pr.js --apply --dispatch ci.yml --summary-out .gatetest-precision/standing-pr-summary.md` (`job=all` only; runs on the clean checkout before any third-party corpus code executes) | `src/core/standing-ratchet-guard.js` (exit 0 noop/draft PR, exit 1 BLOCKED, exit 3 NOT CHECKED) |
 | Known-good corpus (strict) | `node bin/gatetest-reliability.js --corpus reliability-corpus --category known-good --strict` | exit code |
 | Known-bad corpus (strict) | same, `--category known-bad` | exit code |
 | Determinism | `node scripts/determinism-check.js` (the full suite twice on this tree) | exit code |
 | Real-world shard 1–4 | `node scripts/real-world-precision.js --shard k/N --write-json .gatetest-precision/shard-k.json --reports-dir .gatetest-precision/reports` (packed into `artifact/reports.tar.gz` by Collect evidence) | `scripts/ops/precision-verdict.js` |
-| Rule standing update (draft PR, ratchet-guarded) | `node scripts/ops/precision-standing-pr.js --apply --dispatch ci.yml --summary-out .gatetest-precision/standing-pr-summary.md` (`job=all` only) | `src/core/standing-ratchet-guard.js` (exit 0 noop/draft PR, exit 1 BLOCKED, exit 3 NOT CHECKED) |
 | Collect / Upload evidence | shard JSONs + standing summary + each repo's JSON report → artifact `precision-corpus` (upload: `timeout-minutes: 3`) | — (advisory) |
 | Restore tracked files | `git diff --name-only`, then `git checkout --` each | — |
 | Verdict — what was NOT checked | every selected part's exit code, then `precision-verdict.js` over `shard-1..N.json` | **the answer** |

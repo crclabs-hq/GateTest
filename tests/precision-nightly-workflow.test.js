@@ -24,8 +24,8 @@ const MAX_SHARDS = 4;
 const SHARD_STEPS = Array.from({ length: MAX_SHARDS }, (_, i) => `Real-world shard ${i + 1}`);
 const STANDING_STEP = 'Rule standing update (draft PR, ratchet-guarded)';
 const STEP_NAMES = [
-  'Runner facts', 'Install root dependencies', 'Known-good corpus (strict)',
-  'Known-bad corpus (strict)', 'Determinism', ...SHARD_STEPS, STANDING_STEP,
+  'Runner facts', 'Install root dependencies', STANDING_STEP, 'Known-good corpus (strict)',
+  'Known-bad corpus (strict)', 'Determinism', ...SHARD_STEPS,
   'Collect evidence', 'Upload evidence', 'Restore tracked files (shared checkout)',
   'Verdict — what was NOT checked',
 ];
@@ -151,8 +151,9 @@ function shapeProblems(text) {
 
   const standing = byName[STANDING_STEP] || {};
   const standingRun = String(standing.run || '');
+  if (stepNames.indexOf(STANDING_STEP) >= stepNames.indexOf(SHARD_STEPS[0])) problems.push(`${STANDING_STEP} must run before ${SHARD_STEPS[0]}`);
   if (!/node scripts\/ops\/precision-standing-pr\.js --apply --dispatch ci\.yml/.test(standingRun)) problems.push(`${STANDING_STEP} does not run scripts/ops/precision-standing-pr.js --apply --dispatch ci.yml`);
-  if (!/echo "\$RC" > "\$D\/standing-pr\.exit"/.test(standingRun) || !/if \[ "\$RC" -eq 3 \]; then/.test(standingRun)) problems.push(`${STANDING_STEP} does not record standing-pr.exit and treat exit 3 as NOT CHECKED`);
+  if (!/echo "\$RC" > "\$D\/standing-pr\.exit"/.test(standingRun) || !/if \[ "\$RC" -eq 3 \]; then[\s\S]*>> "\$D\/not-checked\.txt"/.test(standingRun)) problems.push(`${STANDING_STEP} does not record standing-pr.exit and treat exit 3 as NOT CHECKED`);
   if ((standing.env || {}).MERJAX_TOKEN !== '${{ secrets.GITHUB_TOKEN }}') problems.push(`${STANDING_STEP} does not pass per-job secrets.GITHUB_TOKEN as MERJAX_TOKEN`);
   problems.push(...budgetProblems(STANDING_STEP, standingRun));
 
@@ -188,7 +189,7 @@ function shapeProblems(text) {
 
   const badSecrets = [...text.matchAll(/secrets\.([A-Za-z0-9_]+)/g)].map((m) => m[1]).filter((n) => n !== 'GITHUB_TOKEN');
   if (badSecrets.length) problems.push(`references secrets.${badSecrets.join(', ')} — only per-job secrets.GITHUB_TOKEN on ${STANDING_STEP} is allowed`);
-  for (const st of steps) if (st.name !== STANDING_STEP && /secrets\./.test(JSON.stringify(st))) problems.push(`step "${st.name}" references secrets. — only ${STANDING_STEP} may receive the job token`);
+  for (const st of steps) if (st.name !== STANDING_STEP && /secrets\.|MERJAX_TOKEN|GITHUB_TOKEN/.test(JSON.stringify(st))) problems.push(`step "${st.name}" receives token/secrets — only ${STANDING_STEP} may receive the job token`);
   if (/--auto-merge|merjax_merge_pr/.test(text)) problems.push('standing PR workflow must never merge or arm auto-merge');
   if (/--ratchet/.test(text)) problems.push('--ratchet appears in the workflow (never from a shard, never from a nightly)');
   if (/\|\|\s*true\b/.test(text)) problems.push('a `|| true` masks a failure (bashSafety pipe-true blocks the gate)');
@@ -283,6 +284,11 @@ describe(`${WORKFLOW}: shape`, () => {
       [text.replace('for f in "$D"/shard-*.json "$D"/not-checked.txt; do', 'for f in "$D"/not-checked.txt; do'), /copy the shard JSONs/],
       [`${text}\n        env:\n          T: \${{ secrets.X }}`, /references secrets\./],
       [text.replace('precision-standing-pr.js --apply --dispatch ci.yml', 'precision-standing-pr.js --dry-run'), /precision-standing-pr\.js --apply/],
+      [text.replace('precision-standing-pr.js --apply --dispatch ci.yml', 'precision-standing-pr.js --apply --auto-merge --dispatch ci.yml'), /never merge or arm auto-merge/],
+      [text.replace('if [ "$RC" -eq 3 ]; then', 'if false; then'), /treat exit 3 as NOT CHECKED/],
+      [text.replace('part standing-pr ', 'echo standing-pr '), /verdict does not judge standing-pr/],
+      [shard2(text, '        if: always()\n', '        if: always()\n        env:\n          MERJAX_TOKEN: leaked\n'), /receives token\/secrets/],
+      [(() => { const s = text.indexOf(`      - name: ${STANDING_STEP}`); const e = text.indexOf('      - name: Known-good'); const c = text.indexOf('      - name: Collect evidence'); return text.slice(0, s) + text.slice(e, c) + text.slice(s, e) + text.slice(c); })(), /must run before Real-world shard 1/],
       [text.replace('git status --short --untracked-files=no', 'git status --short --untracked-files=no || true'), /\|\| true/],
     ];
     for (const [mutant, expect] of broken) {
