@@ -2178,7 +2178,7 @@ class AuthBypassDetector extends BaseModule {
     const fileKindOf = this._guardClassifier(file, content);
     const { ast: routerAst, getAst: getRouterAst, rules: routerAuthRules } = collectRouterAuthRules({
       file, content, kindOf: fileKindOf, kindOfFor: this._guardClassifier,
-      hasAuth, withoutInertGuards, stripComments, balancedArgs, parseIndex: this._parseIndex,
+      hasAuth, withoutInertGuards, stripComments, parseIndex: this._parseIndex,
     });
     const guardedLoopbackFrom = routerLevelLoopbackOffset(content);
     const seen = new Set();
@@ -2198,7 +2198,7 @@ class AuthBypassDetector extends BaseModule {
 
         const matchIdx = m.index;
         // Registered after a matching router-level auth middleware on the same receiver → protected.
-        if (isRouterAuthGuarded(routerAuthRules, receiver, routePath, matchIdx)) continue;
+        if (isRouterAuthGuarded(routerAuthRules, receiver, routePath, matchIdx, method)) continue;
         if (method === 'route' && isMountedSubAppSelfGuarded({
           file, content, ast: routerAst, getAst: getRouterAst, receiver, matchIdx,
           kindOf: fileKindOf, kindOfFor: this._guardClassifier,

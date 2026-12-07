@@ -70,7 +70,8 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
-const { stripStringsAndComments, stripPythonStringsAndComments, stripLineLiterals, literalKindAt } = require('../core/source-strip');
+const { stripStringsAndComments, stripPythonStringsAndComments, stripLineLiterals } = require('../core/source-strip');
+const { markJsStringLiteralOffsets, markPythonStringLiteralOffsets, splitLinesWithOffsets } = require('../core/string-literal-lexer');
 const JS_FAMILY = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts']);
 
 const SOURCE_EXTS = new Set([
@@ -227,7 +228,7 @@ class HomoglyphModule extends BaseModule {
     // Locale and doc files are allowed any Unicode.
     if (isLocale || isDoc) return 0;
 
-    const lines = content.split(/\r?\n/);
+    const { lines, lineStarts } = splitLinesWithOffsets(content);
     // "Where do the strings, comments and regex literals begin and end" has
     // one definition for JavaScript / TypeScript (src/core/source-strip.js,
     // whole-file, offset-preserving). The line-level heuristic below is only
@@ -238,6 +239,7 @@ class HomoglyphModule extends BaseModule {
     const jsStripped = JS_FAMILY.has(ext)
       ? stripStringsAndComments(content).split(/\r?\n/)
       : (ext === '.py' ? stripPythonStringsAndComments(content).split(/\r?\n/) : null);
+    let stringMask = undefined;
     let issues = 0;
 
     for (let i = 0; i < lines.length; i += 1) {
@@ -249,13 +251,18 @@ class HomoglyphModule extends BaseModule {
       // Rule 1: Bidi-override / isolate chars anywhere in the line.
       if (BIDI_RE.test(scanLine)) {
         const offset = (i === 0 && line.charCodeAt(0) === 0xFEFF) ? 1 : 0;
+        if (isRedteamTest && stringMask === undefined) {
+          stringMask = JS_FAMILY.has(ext)
+            ? markJsStringLiteralOffsets(content)
+            : (ext === '.py' ? markPythonStringLiteralOffsets(content) : null);
+        }
         const codepoints = [];
-        let allInString = isRedteamTest && jsStripped !== null;
+        let allInString = isRedteamTest && stringMask !== null;
         for (let col = 0; col < scanLine.length; col += 1) {
           const ch = scanLine[col];
           if (!BIDI_RE.test(ch)) continue;
           codepoints.push('U+' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0'));
-          if (allInString && literalKindAt(lines, jsStripped, i, col + offset) !== 'string') {
+          if (allInString && stringMask[lineStarts[i] + col + offset] !== 1) {
             allInString = false;
           }
         }
