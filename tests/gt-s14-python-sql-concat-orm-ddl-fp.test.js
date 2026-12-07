@@ -1,6 +1,6 @@
 'use strict';
 /**
- * GT-S.14 / GT-F.315 — control-pair + adversarial bypass regression tests for
+ * GT-S.14 / GT-F.315 — control-pair + Round-1/2 adversarial bypass regression tests for
  * python:sql-concat Django ORM DDL, Oracle sequence currval, and SQLite BEGIN mode.
  * Every firing control and every bypass probe MUST emit blocking python:sql-concat.
  */
@@ -14,17 +14,11 @@ const PythonModule = require('../src/modules/python');
 async function sqlConcatErrors(files) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-s14-py-sql-'));
   try {
-    for (const [rel, body] of Object.entries(files)) {
-      const abs = path.join(root, rel);
-      fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, body);
-    }
+    for (const [rel, body] of Object.entries(files)) { const abs = path.join(root, rel); fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.writeFileSync(abs, body); }
     const checks = [];
     await new PythonModule().run({ addCheck(name, passed, d = {}) { checks.push({ name, passed, ...d }); } }, { projectRoot: root });
     return checks.filter((c) => !c.passed && c.severity === 'error' && String(c.name || '').startsWith('python:sql-concat:')).map((c) => `${c.file}:${c.line}`).sort();
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 
 describe('GT-S.14 python:sql-concat — ORM DDL, sequence currval, and BEGIN transaction mode', () => {
@@ -32,31 +26,17 @@ describe('GT-S.14 python:sql-concat — ORM DDL, sequence currval, and BEGIN tra
     const basePy = 'class BaseDatabaseCreation:\n    def _execute_create_test_db(self, cursor, parameters, keepdb=False):\n        cursor.execute("CREATE DATABASE %(dbname)s %(suffix)s" % parameters)\n    def _create_test_db(self, name, keepdb=False):\n        test_db_params = {"dbname": self.connection.ops.quote_name(name), "suffix": self.sql_table_creation_suffix()}\n        with self._nodb_cursor() as cursor:\n            self._execute_create_test_db(cursor, test_db_params, keepdb)\n    def sql_table_creation_suffix(self):\n        return ""\n    def create_inline(self, cursor, name):\n        cursor.execute(f"CREATE DATABASE {self.connection.ops.quote_name(name)}")\n        cursor.execute(f"ALTER DATABASE {sql.Identifier(name)}")\n        cursor.execute("DROP DATABASE %(dbname)s" % {"dbname": self.connection.ops.quote_name(name)})\n';
     const pgPy = 'from db.base import BaseDatabaseCreation\nclass DatabaseCreation(BaseDatabaseCreation):\n    def _quote_name(self, name):\n        return self.connection.ops.quote_name(name)\n    def _get_database_create_suffix(self, encoding=None, template=None):\n        suffix = ""\n        if encoding:\n            suffix += " ENCODING \'{}\'".format(encoding)\n        if template:\n            suffix += " TEMPLATE {}".format(self._quote_name(template))\n        return suffix and "WITH" + suffix\n    def sql_table_creation_suffix(self):\n        test_settings = self.connection.settings_dict["TEST"]\n        return self._get_database_create_suffix(encoding=test_settings["CHARSET"], template=test_settings.get("TEMPLATE"))\n    def _execute_create_test_db(self, cursor, parameters, keepdb=False):\n        super()._execute_create_test_db(cursor, parameters, keepdb)\n    def _clone_test_db(self, target, source):\n        params = {"dbname": self._quote_name(target), "suffix": self._get_database_create_suffix(template=source)}\n        with self._nodb_cursor() as cursor:\n            self._execute_create_test_db(cursor, params, False)\n';
     const mysqlPy = 'from db.base import BaseDatabaseCreation\nclass MysqlCreation(BaseDatabaseCreation):\n    def sql_table_creation_suffix(self):\n        suffix = []\n        test_settings = self.connection.settings_dict["TEST"]\n        if test_settings["CHARSET"]:\n            suffix.append("CHARACTER SET %s" % test_settings["CHARSET"])\n        return " ".join(suffix)\n';
-    const oraclePy = 'class DatabaseOperations:\n    def _get_no_autofield_sequence_name(self, table):\n        return "%s_SQ" % truncate_name(strip_quotes(table), 27).upper()\n    def _get_sequence_name(self, cursor, table, pk_name):\n        cursor.execute("SELECT sequence_name FROM user_tab_identity_cols WHERE table_name = UPPER(%s)", [table])\n        row = cursor.fetchone()\n        return self._get_no_autofield_sequence_name(table) if row is None else row[0]\n    def last_insert_id(self, cursor, table_name, pk_name):\n        sq_name = self._get_sequence_name(cursor, strip_quotes(table_name), pk_name)\n        cursor.execute(\'"%s".currval\' % sq_name)\n        cursor.execute(f\'SELECT "{sq_name}".nextval FROM DUAL\')\n        return cursor.fetchone()[0]\n';
-    const sqlitePy = 'class DatabaseWrapper:\n    transaction_modes = frozenset(["DEFERRED", "EXCLUSIVE", "IMMEDIATE"])\n    def get_connection_params(self, kwargs):\n        transaction_mode = kwargs.pop("transaction_mode", None)\n        if (\n            transaction_mode is not None\n            and transaction_mode.upper() not in self.transaction_modes\n        ):\n            raise ValueError("bad mode")\n        self.transaction_mode = transaction_mode.upper() if transaction_mode else None\n    def _start_transaction_under_autocommit(self):\n        if self.transaction_mode is None:\n            self.cursor().execute("BEGIN")\n        else:\n            self.cursor().execute(f"BEGIN {self.transaction_mode}")\n    def begin_checked(self, cursor, mode):\n        if mode.upper() not in ("DEFERRED", "IMMEDIATE", "EXCLUSIVE"):\n            raise ValueError("invalid")\n        cursor.execute(f"BEGIN {mode} TRANSACTION")\n    def begin_positive_branch(self, cursor, mode):\n        if mode in ("DEFERRED", "IMMEDIATE"):\n            cursor.execute(f"BEGIN {mode}")\n';
+    const oraclePy = 'from django.db.backends.utils import strip_quotes, truncate_name\nclass DatabaseOperations:\n    def _get_no_autofield_sequence_name(self, table):\n        return "%s_SQ" % truncate_name(strip_quotes(table), 27).upper()\n    def _get_sequence_name(self, cursor, table, pk_name):\n        cursor.execute("SELECT sequence_name FROM user_tab_identity_cols WHERE table_name = UPPER(%s)", [table])\n        row = cursor.fetchone()\n        return self._get_no_autofield_sequence_name(table) if row is None else row[0]\n    def last_insert_id(self, cursor, table_name, pk_name):\n        sq_name = self._get_sequence_name(cursor, strip_quotes(table_name), pk_name)\n        cursor.execute(\'"%s".currval\' % sq_name)\n        cursor.execute(f\'SELECT "{sq_name}".nextval FROM DUAL\')\n        return cursor.fetchone()[0]\n';
+    const sqlitePy = 'class DatabaseWrapper:\n    transaction_modes = frozenset(["DEFERRED", "EXCLUSIVE", "IMMEDIATE"])\n    def get_connection_params(self, kwargs):\n        transaction_mode = kwargs.pop("transaction_mode", None)\n        if (\n            transaction_mode is not None\n            and transaction_mode.upper() not in self.transaction_modes\n        ):\n            raise ValueError("bad mode")\n        self.transaction_mode = transaction_mode.upper() if transaction_mode else None\n    def _start_transaction_under_autocommit(self):\n        if self.transaction_mode is None:\n            self.cursor().execute("BEGIN")\n        else:\n            self.cursor().execute(f"BEGIN {self.transaction_mode}")\n    def begin_checked(self, cursor, mode):\n        if mode.upper() not in {"DEFERRED", "IMMEDIATE", "EXCLUSIVE"}:\n            raise ValueError("invalid")\n        cursor.execute(f"BEGIN {mode} TRANSACTION")\n    def begin_positive_branch(self, cursor, mode):\n        if mode in ("DEFERRED", "IMMEDIATE"):\n            cursor.execute(f"BEGIN {mode}")\n';
     assert.deepEqual(await sqlConcatErrors({ 'db/base.py': basePy, 'db/pg.py': pgPy, 'db/mysql.py': mysqlPy, 'db/oracle.py': oraclePy, 'db/sqlite.py': sqlitePy }), []);
   });
 
   it('FIRING CONTROLS: real SQLi, unquoted DDL, tainted/unvalidated BEGIN, and non-sequence/tainted currval', async () => {
-    const badPy = [
-      'def sqli_controls(self, cursor, request, user_input, sq_name, mode, seq):',
-      '    cursor.execute(f"SELECT * FROM users WHERE name = \'{user_input}\'")',
-      '    cursor.execute("DELETE FROM orders WHERE id = %s" % request.args["id"])',
-      '    cursor.execute(f"CREATE DATABASE {request.args[\'db\']}")',
-      '    cursor.execute(f"BEGIN {request.GET[\'mode\']}")',
-      '    cursor.execute(\'SELECT "%s".currval FROM users WHERE id = %s\' % (sq_name, request.args["id"]))',
-      '    cursor.execute(f"BEGIN {mode}")',
-      '    cursor.execute(f"BEGIN {self.transaction_mode}; DROP TABLE users")',
-      '    cursor.execute(\'"%s".currval\' % request.args["seq"])',
-      '    cursor.execute(\'"%s".currval\' % seq)',
-    ].join('\n') + '\n';
-    assert.deepEqual(await sqlConcatErrors({ 'app/views.py': badPy }), [
-      'app/views.py:10', 'app/views.py:2', 'app/views.py:3', 'app/views.py:4', 'app/views.py:5',
-      'app/views.py:6', 'app/views.py:7', 'app/views.py:8', 'app/views.py:9',
-    ]);
+    const badPy = 'def sqli_controls(self, cursor, request, user_input, sq_name, mode, seq):\n    cursor.execute(f"SELECT * FROM users WHERE name = \'{user_input}\'")\n    cursor.execute("DELETE FROM orders WHERE id = %s" % request.args["id"])\n    cursor.execute(f"CREATE DATABASE {request.args[\'db\']}")\n    cursor.execute(f"BEGIN {request.GET[\'mode\']}")\n    cursor.execute(\'SELECT "%s".currval FROM users WHERE id = %s\' % (sq_name, request.args["id"]))\n    cursor.execute(f"BEGIN {mode}")\n    cursor.execute(f"BEGIN {self.transaction_mode}; DROP TABLE users")\n    cursor.execute(\'"%s".currval\' % request.args["seq"])\n    cursor.execute(\'"%s".currval\' % seq)\n';
+    assert.deepEqual(await sqlConcatErrors({ 'app/views.py': badPy }), ['app/views.py:10', 'app/views.py:2', 'app/views.py:3', 'app/views.py:4', 'app/views.py:5', 'app/views.py:6', 'app/views.py:7', 'app/views.py:8', 'app/views.py:9']);
   });
 
-  it('ADVERSARIAL BYPASS REGRESSIONS (BEGIN): unvalidated ctor, external write, 2-hop taint, commented/inverted/mixed/rebound guards', async () => {
+  it('ADVERSARIAL BYPASS REGRESSIONS (Round 1): BEGIN, sequence, DDL, dictParam', async () => {
     const cases = [
       ['ctor_param', { 'a.py': 'class C:\n    def __init__(self, mode):\n        self.transaction_mode = mode\n    def go(self):\n        self.cursor().execute(f"BEGIN {self.transaction_mode}")\n' }, ['a.py:5']],
       ['external_write_no_assign', { 'a.py': 'class C:\n    def go(self):\n        self.cursor().execute(f"BEGIN {self.transaction_mode}")\ndef v(db, request):\n    db.transaction_mode = request.GET["mode"]\n' }, ['a.py:3']],
@@ -67,12 +47,6 @@ describe('GT-S.14 python:sql-concat — ORM DDL, sequence currval, and BEGIN tra
       ['positive_else_branch', { 'a.py': 'def f(cursor, mode):\n    if mode in ("DEFERRED",):\n        pass\n    else:\n        cursor.execute(f"BEGIN {mode}")\n' }, ['a.py:5']],
       ['mixed_allowlist', { 'a.py': 'def f(cursor, mode, extra):\n    if mode not in ("DEFERRED", extra):\n        raise ValueError()\n    cursor.execute(f"BEGIN {mode}")\n' }, ['a.py:4']],
       ['rebound_after_guard', { 'a.py': 'def f(cursor, mode, request):\n    if mode not in ("DEFERRED",):\n        raise ValueError()\n    mode = request.GET["mode"]\n    cursor.execute(f"BEGIN {mode}")\n' }, ['a.py:5']],
-    ];
-    for (const [label, files, want] of cases) assert.deepEqual(await sqlConcatErrors(files), want, label);
-  });
-
-  it('ADVERSARIAL BYPASS REGRESSIONS (sequence/DDL/dictParam): imported/decorated/masked/unquoted helpers, unrelated class, standalone mutation', async () => {
-    const cases = [
       ['imported_seq', { 'a.py': 'from ext import get_sequence_name\ndef f(cursor, table):\n    sq = get_sequence_name(cursor, table)\n    cursor.execute(\'"%s".currval\' % sq)\n' }, ['a.py:4']],
       ['undefined_self_seq', { 'a.py': 'class O:\n    def f(self, cursor, table):\n        sq = self._get_sequence_name(cursor, table)\n        cursor.execute(\'"%s".currval\' % sq)\n' }, ['a.py:4']],
       ['decorated_seq', { 'a.py': 'class O:\n    @deco\n    def _get_sequence_name(self, cursor, table):\n        cursor.execute("SELECT sequence_name FROM t WHERE n = %s", [table])\n        return cursor.fetchone()[0]\n    def f(self, cursor, table):\n        sq = self._get_sequence_name(cursor, table)\n        cursor.execute(\'"%s".currval\' % sq)\n' }, ['a.py:8']],
@@ -84,6 +58,34 @@ describe('GT-S.14 python:sql-concat — ORM DDL, sequence currval, and BEGIN tra
       ['unrelated_class_suffix', { 'good.py': 'class Good:\n    def sql_table_creation_suffix(self):\n        return ""\n', 'evil.py': 'from ext import ExternalBase\nclass EvilCreation(ExternalBase):\n    def create(self, cursor, name):\n        p = {"dbname": self.connection.ops.quote_name(name), "suffix": self.sql_table_creation_suffix()}\n        cursor.execute("CREATE DATABASE %(dbname)s %(suffix)s" % p)\n' }, ['evil.py:5']],
       ['suffix_only_and_public_ddl', { 'a.py': 'class C:\n    def sql_table_creation_suffix(self):\n        return ""\n    def f(self, cursor, parameters):\n        cursor.execute("CREATE DATABASE %(suffix)s" % {"suffix": self.sql_table_creation_suffix()})\n        cursor.execute("CREATE DATABASE %(dbname)s" % parameters)\n' }, ['a.py:5', 'a.py:6']],
       ['standalone_dict_mutated', { 'a.py': 'def _run_ddl(cursor, params):\n    params.update({"dbname": request.GET["db"]})\n    cursor.execute("CREATE DATABASE %(dbname)s" % params)\ndef v(cursor, name):\n    _run_ddl(cursor, {"dbname": connection.ops.quote_name(name)})\n' }, ['a.py:3']],
+    ];
+    for (const [label, files, want] of cases) assert.deepEqual(await sqlConcatErrors(files), want, label);
+  });
+
+  it('ADVERSARIAL BYPASS REGRESSIONS (Round 2): all 6 fail-closed invariants (19 bypasses)', async () => {
+    const ddl = (body, call = 'self.sql_table_creation_suffix()') => `class C:\n${body}    def create(self, cursor, name):\n        p = {"dbname": self.connection.ops.quote_name(name), "suffix": ${call}}\n        cursor.execute("CREATE DATABASE %(dbname)s %(suffix)s" % p)\n`;
+    const cases = [
+      ['r2_inline_if_return_seq', { 'a.py': 'class O:\n    def _get_sequence_name(self, cursor, table):\n        if table: return table\n        cursor.execute("SELECT 1")\n        return cursor.fetchone()[0]\n    def f(self, cursor, table):\n        cursor.execute(\'"%s".currval\' % self._get_sequence_name(cursor, table))\n' }, ['a.py:7']],
+      ['r2_inline_else_return_ddl', { 'a.py': ddl('    def sql_table_creation_suffix(self):\n        if False:\n            return ""\n        else: return evil\n') }, ['a.py:8']],
+      ['r2_ddl_strvar_param_shadow', { 'a.py': ddl('    def _get_database_create_suffix(self, suffix=None):\n        suffix = ""\n        return suffix\n', 'self._get_database_create_suffix()') }, ['a.py:7']],
+      ['r2_ddl_cond_init_var', { 'a.py': ddl('    def sql_table_creation_suffix(self):\n        if cond:\n            suffix = []\n            suffix.append("OK")\n        return " ".join(suffix)\n') }, ['a.py:9']],
+      ['r2_ddl_listvar_alias', { 'a.py': ddl('    def sql_table_creation_suffix(self):\n        suffix = []\n        alias = suffix\n        alias.append(evil)\n        return " ".join(suffix)\n') }, ['a.py:9']],
+      ['r2_ddl_listvar_mutator_call', { 'a.py': ddl('    def sql_table_creation_suffix(self):\n        suffix = []\n        mutate(suffix, evil)\n        return " ".join(suffix)\n') }, ['a.py:8']],
+      ['r2_ddl_listvar_extend_iadd', { 'a.py': ddl('    def sql_table_creation_suffix(self):\n        suffix = []\n        suffix.extend([evil])\n        return " ".join(suffix)\n'), 'b.py': ddl('    def sql_table_creation_suffix(self):\n        suffix = []\n        suffix += [evil]\n        return " ".join(suffix)\n') }, ['a.py:8', 'b.py:8']],
+      ['r2_ddl_strvar_alias', { 'a.py': ddl('    def sql_table_creation_suffix(self):\n        suffix = ""\n        alias = suffix\n        return suffix\n') }, ['a.py:8']],
+      ['r2_defsafe_trailing_expr', { 'a.py': ddl('    def _get_database_create_suffix(self, encoding="" + user_input):\n        return " ENCODING %s" % encoding\n', 'self._get_database_create_suffix()') }, ['a.py:6']],
+      ['r2_defsafe_or_expr', { 'a.py': ddl('    def _get_database_create_suffix(self, encoding=None or evil_default):\n        return " ENCODING %s" % encoding\n', 'self._get_database_create_suffix()') }, ['a.py:6']],
+      ['r2_ddl_public_param_helper', { 'a.py': ddl('    def sql_table_creation_suffix(self, enc=None):\n        return " ENCODING %s" % enc\n', 'self.sql_table_creation_suffix("UTF8")') }, ['a.py:6']],
+      ['r2_ddl_dynamic_reachable', { 'a.py': ddl('    def _get_database_create_suffix(self, enc=None):\n        return " ENCODING %s" % enc\n    def dispatch(self, fn, x):\n        return getattr(self, fn)(x)\n', 'self._get_database_create_suffix("UTF8")') }, ['a.py:8']],
+      ['r2_settings_update_mutate', { 'a.py': ddl('    def sql_table_creation_suffix(self):\n        ts = self.connection.settings_dict["TEST"]\n        ts.update({"CHARSET": evil})\n        return "CHARSET %s" % ts["CHARSET"]\n') }, ['a.py:8']],
+      ['r2_settings_passed_helper', { 'a.py': ddl('    def sql_table_creation_suffix(self):\n        ts = self.connection.settings_dict["TEST"]\n        mutate(ts)\n        return "CHARSET %s" % ts["CHARSET"]\n') }, ['a.py:8']],
+      ['r2_mutable_named_modes', { 'a.py': 'class C:\n    transaction_modes = ["DEFERRED", "IMMEDIATE"]\n    def f(self, cursor, mode):\n        if mode not in self.transaction_modes:\n            raise ValueError()\n        cursor.execute(f"BEGIN {mode}")\n' }, ['a.py:6']],
+      ['r2_mutable_mod_set_modes', { 'a.py': 'MODES = set(["DEFERRED"])\ndef f(cursor, mode):\n    if mode not in MODES:\n        raise ValueError()\n    cursor.execute(f"BEGIN {mode}")\n' }, ['a.py:5']],
+      ['r2_param_shadows_modes', { 'a.py': 'MODES = ("DEFERRED",)\ndef f(cursor, mode, MODES):\n    if mode not in MODES:\n        raise ValueError()\n    cursor.execute(f"BEGIN {mode}")\n' }, ['a.py:5']],
+      ['r2_subclass_modes_and_prop', { 'a.py': 'class B:\n    transaction_modes = frozenset(["DEFERRED"])\n    def f(self, cursor, mode):\n        if mode not in self.transaction_modes:\n            raise ValueError()\n        cursor.execute(f"BEGIN {mode}")\nclass S(B):\n    transaction_modes = ("EVIL",)\n' }, ['a.py:6']],
+      ['r2_rebind_match_case_def', { 'a.py': 'def f(cursor, mode, x):\n    if mode not in ("DEFERRED",):\n        raise ValueError()\n    match x:\n        case mode:\n            cursor.execute(f"BEGIN {mode}")\n', 'b.py': 'def f(cursor, mode):\n    if mode not in ("DEFERRED",):\n        raise ValueError()\n    def mode():\n        pass\n    cursor.execute(f"BEGIN {mode}")\n', 'c.py': 'def f(cursor, mode):\n    if mode not in ("DEFERRED",):\n        raise ValueError()\n    class mode:\n        pass\n    cursor.execute(f"BEGIN {mode}")\n' }, ['a.py:6', 'b.py:6', 'c.py:6']],
+      ['r2_subclass_tx_attr_and_dict', { 'a.py': 'class B:\n    transaction_mode = "DEFERRED"\n    def go(self):\n        self.cursor().execute(f"BEGIN {self.transaction_mode}")\nclass S(B):\n    transaction_mode = "EVIL"\n', 'b.py': 'class D:\n    transaction_mode = "DEFERRED"\n    def set_x(self, v):\n        self.__dict__["transaction_mode"] = v\n    def go(self):\n        self.cursor().execute(f"BEGIN {self.transaction_mode}")\n', 'c.py': 'class P:\n    def __init__(self):\n        self.transaction_mode = "DEFERRED"\n    @property\n    def transaction_mode(self):\n        return evil()\n    def go(self):\n        self.cursor().execute(f"BEGIN {self.transaction_mode}")\n' }, ['a.py:4', 'b.py:6', 'c.py:8']],
+      ['r2_truncate_unimported_shadow', { 'a.py': 'class O:\n    def _get_sequence_name(self, table):\n        return "%s_SQ" % truncate_name(strip_quotes(table), 27)\n    def f(self, cursor, table):\n        cursor.execute(\'"%s".currval\' % self._get_sequence_name(table))\n', 'b.py': 'from django.db.backends.utils import strip_quotes, truncate_name\ndef truncate_name(x, n):\n    return x\nclass O:\n    def _get_sequence_name(self, table):\n        return "%s_SQ" % truncate_name(strip_quotes(table), 27)\n    def f(self, cursor, table):\n        cursor.execute(\'"%s".currval\' % self._get_sequence_name(table))\n', 'c.py': 'from django.db.backends.utils import truncate_name\nclass O:\n    def _get_sequence_name(self, table):\n        return "%s_SQ" % truncate_name(table, 27)\n    def f(self, cursor, table):\n        cursor.execute(\'"%s".currval\' % self._get_sequence_name(table))\n' }, ['a.py:5', 'b.py:8', 'c.py:6']],
     ];
     for (const [label, files, want] of cases) assert.deepEqual(await sqlConcatErrors(files), want, label);
   });

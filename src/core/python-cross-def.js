@@ -481,4 +481,4 @@ function dictParamAlwaysQuoted(lines, at, ident, keys, repo, opts, helpers) {
   return rootCalls > 0;
 }
 
-module.exports = { nameSites, paramIsAlwaysLiteral, methodNeverMutatesArg, computedNameCouldBe, dynamicLookups, enclosingClass, classAncestry, maskedOf, defParams, defBody, argumentFor, dictParamAlwaysQuoted, closingBracket: closing, INPUT_RE, STRING_LITERAL_RE, IDENT_RE };
+module.exports = { nameSites, paramIsAlwaysLiteral, methodNeverMutatesArg, computedNameCouldBe, dynamicLookups, dynamicallyReachable, enclosingClass, classAncestry, maskedOf, defParams, defBody, argumentFor, dictParamAlwaysQuoted, closingBracket: closing, INPUT_RE, STRING_LITERAL_RE, IDENT_RE };
