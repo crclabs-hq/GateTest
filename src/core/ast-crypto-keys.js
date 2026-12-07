@@ -29,6 +29,8 @@ const CIPHER_OBJECTS = new Set(['AES', 'DES', 'TripleDES', 'Rabbit', 'RC4', 'RC4
 const HMAC_RE = /^Hmac(?:MD5|SHA(?:1|3|224|256|384|512)|RIPEMD160)$/;
 // Public verification material: a PEM public key or certificate, or an OpenSSH public key. Never a secret.
 const PUBLIC_MATERIAL_RE = /^\s*(?:-----BEGIN (?:RSA |EC )?(?:PUBLIC KEY|CERTIFICATE)-----|(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d+)\s)/;
+// Documented HMAC-Extract KDF domain-separation labels where the secret is fed to .update() (e.g. Telegram WebAppData).
+const PUBLIC_HMAC_SALT_RE = /^WebAppData$/;
 const FUNCTION_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
 const BLOCK_TYPES = new Set(['BlockStatement', 'ForStatement', 'ForInStatement', 'ForOfStatement', 'CatchClause', 'SwitchStatement', 'StaticBlock']);
 const MAX_AST_DEPTH = 128;
@@ -154,6 +156,15 @@ function isPublicValue(n, scope, depth = 0) {
   return false;
 }
 
+/** Is this expression a documented public HMAC-Extract KDF salt literal (e.g. Telegram WebAppData)? */
+function isPublicHmacSalt(n, depth = 0) {
+  if (!n || depth > MAX_AST_DEPTH) return false;
+  if (n.type === 'Literal') return typeof n.value === 'string' && PUBLIC_HMAC_SALT_RE.test(n.value);
+  if (n.type === 'TemplateLiteral') return n.expressions.length === 0 && PUBLIC_HMAC_SALT_RE.test(n.quasis[0].value.cooked);
+  if (n.type === 'CallExpression' && propName(n.callee) === 'from') return isPublicHmacSalt(n.arguments[0], depth + 1);
+  return false;
+}
+
 /** The key argument and a label when `call` is a crypto sink, else null. */
 function sinkOf(call, imp) {
   const c = call.callee;
@@ -233,7 +244,9 @@ function analyzeJsCryptoKeys(code, filePath) {
     }
     if (n.type === 'CallExpression') {
       const sink = sinkOf(n, imp);
-      if (sink && sink.key && isLiteralKey(sink.key, scope) && !(sink.verify && isPublicValue(sink.key, scope))) {
+      if (sink && sink.key && isLiteralKey(sink.key, scope)
+        && !(sink.verify && isPublicValue(sink.key, scope))
+        && !(sink.label === 'createHmac' && isPublicHmacSalt(sink.key))) {
         findings.push({ id: 'hardcoded-crypto-key', sink: sink.label, jwt: Boolean(sink.jwt), line: n.loc.start.line });
       }
     }
