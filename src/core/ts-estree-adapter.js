@@ -43,6 +43,16 @@ function withCatchParam(clause, node, sf, ts) {
   return Object.defineProperty(clause, 'param', { value: name ? tsToEstree(name, sf, ts) : null });
 }
 
+function adaptParams(params, sf, ts) {
+  return (params || []).map((p) => {
+    const pSpan = tsLoc(sf, p);
+    const name = tsToEstree(p.name, sf, ts);
+    if (p.dotDotDotToken) return { type: 'RestElement', argument: name, ...pSpan };
+    if (p.initializer) return { type: 'AssignmentPattern', left: name, right: tsToEstree(p.initializer, sf, ts), ...pSpan };
+    return name;
+  });
+}
+
 function tsToEstree(node, sf, ts) {
   if (!node) return null;
   const span = tsLoc(sf, node);
@@ -99,15 +109,19 @@ function tsToEstree(node, sf, ts) {
       ...span,
       id: node.name ? tsToEstree(node.name, sf, ts) : null,
       generator: Boolean(node.asteriskToken),
-      params: (node.parameters || []).map((p) => {
-        const pSpan = tsLoc(sf, p);
-        const name = tsToEstree(p.name, sf, ts);
-        if (p.dotDotDotToken) return { type: 'RestElement', argument: name, ...pSpan };
-        if (p.initializer) return { type: 'AssignmentPattern', left: name, right: tsToEstree(p.initializer, sf, ts), ...pSpan };
-        return name;
-      }),
+      params: adaptParams(node.parameters, sf, ts),
       body: node.body ? tsToEstree(node.body, sf, ts) : null,
     };
+  }
+  if (ts.isConstructorDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)) {
+    const kind = ts.isConstructorDeclaration(node) ? 'constructor' : ts.isGetAccessorDeclaration(node) ? 'get' : 'set';
+    const computed = Boolean(node.name && ts.isComputedPropertyName(node.name));
+    const key = ts.isConstructorDeclaration(node)
+      ? { type: 'Identifier', ...span, name: 'constructor' }
+      : (computed ? tsToEstree(node.name.expression, sf, ts) : tsToEstree(node.name, sf, ts));
+    const isStatic = Boolean((node.modifiers || []).some((m) => m.kind === K.StaticKeyword));
+    const value = { type: 'FunctionExpression', ...span, id: null, generator: false, params: adaptParams(node.parameters, sf, ts), body: node.body ? tsToEstree(node.body, sf, ts) : null };
+    return { type: 'MethodDefinition', ...span, kind, key, computed, static: isStatic, value };
   }
   if (ts.isExpressionStatement(node)) return { type: 'ExpressionStatement', ...span, expression: tsToEstree(node.expression, sf, ts) };
   if (ts.isReturnStatement(node)) return { type: 'ReturnStatement', ...span, argument: node.expression ? tsToEstree(node.expression, sf, ts) : null };

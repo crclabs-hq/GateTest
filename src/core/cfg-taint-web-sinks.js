@@ -6,6 +6,7 @@ const {
   nodeLine, memberPath, isConstantTableLookup, extractBindingNames, stmtAlwaysExits,
   redirectArgIsSafeLiteralShape, isRefererHeaderCall, isRequestSourceCall,
 } = require('./cfg-taint-domain');
+const { TYPESCRIPT_MISSING_REASON } = require('./typescript-parser');
 const { isLeadingSlashReplaceExpr } = require('./cfg-taint-patterns');
 
 const FN_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
@@ -26,7 +27,9 @@ const SUBSTR_ALLOW_FN_RE = /(?:redirect.*allow|allow.*redirect|isValidRedirect|i
 const SAFE_MIME_RE = /^(?:text\/plain|application\/json|text|json)(?:\s*;|$)/i;
 const HTML_MIME_RE = /^(?:text\/html|html|application\/xhtml\+xml)(?:\s*;|$)/i;
 const URL_HOST_PROPS = new Set(['hostname', 'host', 'origin']);
-const CFG_WEB_PREFILTER_RE = /\b(?:bypassSecurityTrust(?:Html|Script|ResourceUrl|Url|Style)|(?:route|activatedRoute)\.(?:snapshot|queryParams|params)|location\.(?:hash|search|href|pathname)|document\.(?:URL|documentURI|referrer)|(?:req|request)\.(?:url|originalUrl|path|cookies)|ctx\.(?:query|params)|(?:isRedirectAllowed|isSafeRedirect|isValidRedirect|checkRedirect|validateRedirect|redirectAllowlist))\b|\{\s*(?:query|params|body|headers|cookies)\b/;
+const EQ_OPS = new Set(['===', '==']);
+const NEQ_OPS = new Set(['!==', '!=']);
+const CFG_WEB_PREFILTER_RE = /\b(?:bypassSecurityTrust(?:Html|Script|ResourceUrl|Url|Style)|(?:route|activatedRoute)\.(?:snapshot|queryParams|params)|location\.(?:hash|search|href|pathname)|document\.(?:URL|documentURI|referrer)|(?:req|request)\.(?:url|originalUrl|path|cookies)|ctx\.(?:query|params)|(?:isRedirectAllowed|isSafeRedirect|isAllowedRedirect|allowRedirect|isValidRedirect|checkRedirect|validateRedirect|redirectAllowlist))\b|\{[^}\n;]{0,120}\b(?:query|params|body|headers|cookies)\b/;
 const hasCfgWebSinkCandidate = (text) => typeof text === 'string' && CFG_WEB_PREFILTER_RE.test(text);
 
 function walkAst(node, visitor, skipFns = false, isRoot = true) {
@@ -58,12 +61,42 @@ function extractUrlHostIdents(arg, urlSourceOf) {
   return null;
 }
 
-function extractPositiveGuardSanitization(test, urlSourceOf = null) {
+function isTrustedHostCompareTarget(other, urlIds, urlSourceOf, env) {
+  if (!other) return false;
+  if (other.type === 'Literal') return typeof other.value === 'string' && other.value.length > 0;
+  if (other.type === 'Identifier') return !urlIds.includes(other.name) && !(env && env.get(other.name));
+  if (other.type === 'MemberExpression') {
+    const mp = memberPath(other) || '';
+    if (!mp || REQUEST_SOURCE_RE.test(mp) || EXTRA_REQ_RE.test(mp)) return false;
+    if (/^(?:(?:window|self|document)\.)?location\.(?:origin|hostname|host)$/.test(mp)) return true;
+    if (CLIENT_SRC_RE.test(mp)) return false;
+    const otherUrlIds = extractUrlHostIdents(other, urlSourceOf);
+    if (otherUrlIds && otherUrlIds.some((id) => urlIds.includes(id))) return false;
+    const root = rootIdentifier(other);
+    return !(root && (urlIds.includes(root) || (env && env.get(root))));
+  }
+  return false;
+}
+
+function extractUrlHostEqGuard(expr, ops, urlSourceOf, env) {
+  if (!expr || expr.type !== 'BinaryExpression' || !ops.has(expr.operator)) return null;
+  for (const [candidate, other] of [[expr.left, expr.right], [expr.right, expr.left]]) {
+    const urlIds = extractUrlHostIdents(candidate, urlSourceOf);
+    if (urlIds && isTrustedHostCompareTarget(other, urlIds, urlSourceOf, env)) {
+      return { name: urlIds[0], names: urlIds, sinks: new Set(['open-redirect']) };
+    }
+  }
+  return null;
+}
+
+function extractPositiveGuardSanitization(test, urlSourceOf = null, env = null) {
   if (!test) return null;
   const parts = logicalParts(test, '&&');
   for (const p of parts) {
     const id = slashStartsWithId(p, '/');
     if (id && parts.some((q) => q.type === 'UnaryExpression' && q.operator === '!' && isDoubleSlashTest(q.argument, id))) return { name: id, sinks: new Set(['open-redirect']) };
+    const eqGuard = extractUrlHostEqGuard(p, EQ_OPS, urlSourceOf, env);
+    if (eqGuard) return eqGuard;
   }
   for (const p of parts) {
     if (p?.type !== 'CallExpression') continue;
@@ -85,14 +118,16 @@ function extractPositiveGuardSanitization(test, urlSourceOf = null) {
   return null;
 }
 
-function extractNegatedRedirectGuard(test, urlSourceOf = null) {
+function extractNegatedRedirectGuard(test, urlSourceOf = null, env = null) {
   if (!test) return null;
   const parts = logicalParts(test, '||');
   for (const p of parts) {
+    const neqGuard = extractUrlHostEqGuard(p, NEQ_OPS, urlSourceOf, env);
+    if (neqGuard) return neqGuard;
     if (p.type !== 'UnaryExpression' || p.operator !== '!') continue;
     const id = slashStartsWithId(p.argument, '/');
     if (id && parts.some((q) => isDoubleSlashTest(q, id))) return { name: id, sinks: new Set(['open-redirect']) };
-    const inner = extractPositiveGuardSanitization(p.argument, urlSourceOf);
+    const inner = extractPositiveGuardSanitization(p.argument, urlSourceOf, env);
     if (inner) return inner;
   }
   return null;
@@ -311,12 +346,12 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
       if (s.type === 'ReturnStatement' || s.type === 'ThrowStatement') { if (s.argument) evalExpr(s.argument, env); return env; }
       if (s.type === 'IfStatement') {
         evalExpr(s.test, env);
-        const thenInit = cloneEnv(env); const pos = extractPositiveGuardSanitization(s.test, urlSourceOf);
+        const thenInit = cloneEnv(env); const pos = extractPositiveGuardSanitization(s.test, urlSourceOf, env);
         if (pos) for (const nm of (pos.names || [pos.name])) if (thenInit.get(nm)) thenInit.set(nm, addSan(thenInit.get(nm), pos.sinks));
         const thenEnv = runStmt(s.consequent, thenInit);
         const elseEnv = s.alternate ? runStmt(s.alternate, cloneEnv(env)) : cloneEnv(env);
         if (stmtAlwaysExits(s.consequent) && !(s.alternate && stmtAlwaysExits(s.alternate))) {
-          const neg = extractNegatedRedirectGuard(s.test, urlSourceOf);
+          const neg = extractNegatedRedirectGuard(s.test, urlSourceOf, env);
           if (neg) for (const nm of (neg.names || [neg.name])) if (elseEnv.get(nm)) elseEnv.set(nm, addSan(elseEnv.get(nm), neg.sinks));
           return elseEnv;
         }
@@ -354,4 +389,43 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
   return findings;
 }
 
-module.exports = { extractPositiveGuardSanitization, extractNegatedRedirectGuard, analyzeJsWebSinks, hasCfgWebSinkCandidate };
+function applyCfgTaintResult(data, cfg, hasReqSrc, rel) {
+  if (!cfg) return;
+  if (cfg.status === 'analyzed') {
+    if (cfg.findings.length > 0) data.cfgFindings = hasReqSrc ? cfg.findings : cfg.findings.filter((f) => f.sink === 'xss' || f.sink === 'open-redirect');
+    if (Array.isArray(cfg.notChecked) && cfg.notChecked.length > 0) {
+      const reason = cfg.notChecked.map((s) => { const idx = rel ? s.indexOf(rel) : -1; return idx >= 0 ? s.slice(idx) : s; }).join('; ');
+      data.cfgNotChecked = { file: rel, status: 'not_checked_partial', reasonKind: 'not-examined', reason };
+    }
+    return;
+  }
+  const reasonKind = cfg.status === 'parser_unavailable' ? 'tool-missing'
+    : (cfg.status === 'not_checked_minified' || cfg.status === 'file_too_large') ? 'not-examined' : 'file-unreadable';
+  const reason = cfg.status === 'parser_unavailable'
+    ? (cfg.error || TYPESCRIPT_MISSING_REASON)
+    : (cfg.error ? `${cfg.status}: ${cfg.error}` : cfg.status);
+  data.cfgNotChecked = { file: rel, status: cfg.status, reasonKind, reason };
+}
+
+function emitCfgNotChecked(result, fileData, changedInRun) {
+  const byStatus = new Map();
+  for (const [abs, data] of fileData) {
+    if (changedInRun && !changedInRun.has(abs)) continue;
+    const nc = data && data.cfgNotChecked;
+    if (!nc) continue;
+    let group = byStatus.get(nc.status);
+    if (!group) { group = { status: nc.status, reasonKind: nc.reasonKind, files: [], details: [] }; byStatus.set(nc.status, group); }
+    group.files.push(nc.file);
+    group.details.push(`${nc.file} (${nc.reason})`);
+  }
+  for (const g of byStatus.values()) {
+    const sample = g.details.slice(0, 5).join('; ') + (g.details.length > 5 ? `; +${g.details.length - 5} more` : '');
+    result.addCheck('cross-file-taint:not-checked', true, {
+      severity: 'info', notChecked: true, partial: true, reasonKind: g.reasonKind, status: g.status,
+      files: g.files, unparsedCount: g.files.length,
+      message: `AST/CFG taint analysis could not inspect ${g.files.length} file(s) [${g.status}]: ${sample}`,
+    });
+  }
+}
+
+module.exports = { extractPositiveGuardSanitization, extractNegatedRedirectGuard, analyzeJsWebSinks, hasCfgWebSinkCandidate, applyCfgTaintResult, emitCfgNotChecked };

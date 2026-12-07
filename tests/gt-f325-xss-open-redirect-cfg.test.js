@@ -6,8 +6,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { analyzeJsTaint, hasCfgWebSinkCandidate } = require('../src/core/cfg-taint');
-const { parseTypeScriptSource } = require('../src/core/typescript-parser');
+const { parseTypeScriptSource, TYPESCRIPT_MISSING_REASON } = require('../src/core/typescript-parser');
 const { tsToEstree } = require('../src/core/ts-estree-adapter');
+const { ParseIndex } = require('../src/core/parse-index');
 const CrossFileTaint = require('../src/modules/cross-file-taint');
 
 let tsCompiler = null;
@@ -272,6 +273,11 @@ describe('GT-F.325: AST/CFG XSS & Open Redirect Recall (CWE-79, CWE-601)', () =>
       'function h(req, res) { const to = req.query.to; if (!DENYLIST.has(new URL(to).hostname)) res.redirect(to); }',
       'function h(req, res) { const to = req.query.to; if (ALLOWED_PROTOS.has(new URL(to).protocol)) res.redirect(to); }',
       'function h(req, res) { const to = req.query.to; if (to.startsWith("https://trusted.example")) res.redirect(to); }',
+      'function h(req, res) { const to = req.query.to; if (new URL(to).protocol === "https:") res.redirect(to); }',
+      'function h(req, res) { const to = req.query.to; const u = new URL(to); if (u.origin === req.headers.origin) res.redirect(to); }',
+      'function h(req, res) { const to = req.query.to; const u = new URL(to); if (u.origin !== "https://example.com") res.redirect(to); }',
+      'function h(req, res) { const to = req.query.to; const exp = req.query.host; const u = new URL(to); if (u.hostname === exp) res.redirect(to); }',
+      'function h(req, res) { const to = req.query.to; const u = new URL(to); if (u.origin === u.origin) res.redirect(to); }',
     ]) assert.ok(analyzeJsTaint(code, '/app/js-redir.js').findings.some((f) => f.sink === 'open-redirect'), code);
     for (const code of [
       'function s1(req, res) { const to = req.query.to; if (ALLOWED_HOSTS.has(new URL(to).hostname)) return res.redirect(to); return res.status(400).end(); }',
@@ -280,6 +286,11 @@ describe('GT-F.325: AST/CFG XSS & Open Redirect Recall (CWE-79, CWE-601)', () =>
       'function s4(req, res) { res.writeHead(302, { Location: "/dashboard" }); res.end(); }',
       'function s5(req, res) { const to = req.query.to; if (ALLOWED_HOSTS.has(new URL(to).hostname)) { res.writeHead(302, { Location: to }); } res.end(); }',
       'function s6(req, res, flag) { const to = req.query.to; const parsed = new URL(to); if (flag) log(1); else log(2); if (ALLOWED_HOSTS.has(parsed.host)) return res.redirect(to); return res.status(400).end(); }',
+      'function s7(req, res, origin) { const to = req.query.to; if (new URL(to, origin).origin === origin) return res.redirect(to); return res.status(400).end(); }',
+      'function s8(req, res) { const to = req.query.to; const u = new URL(to); if (u.origin === "https://example.com") return res.redirect(to); return res.status(400).end(); }',
+      'function s9(req, res) { const to = req.query.to; const u = new URL(to); if (u.hostname === "example.com") return res.redirect(to); return res.status(400).end(); }',
+      'function s10(req, res, origin) { const to = req.query.to; const u = new URL(to, origin); if (u.origin !== origin) return res.status(400).end(); res.redirect(to); }',
+      'function s11(req, res) { const to = req.query.to; const u = new URL(to); if (u.origin !== "https://example.com") return res.status(400).end(); res.redirect(to); }',
     ]) assert.deepStrictEqual(analyzeJsTaint(code, '/app/js-redir-safe.js').findings, [], code);
   });
 
@@ -288,7 +299,11 @@ describe('GT-F.325: AST/CFG XSS & Open Redirect Recall (CWE-79, CWE-601)', () =>
       'this.sanitizer.bypassSecurityTrustHtml(q)',
       'this.route.snapshot.queryParams.q',
       'const isRedirectAllowed = (u) => u.includes(a);',
+      'const isAllowedRedirect = (u) => u.includes(a);',
+      'const allowRedirect = (u) => u.includes(a);',
       'const h = ({ query }, res) => res.redirect(query.to);',
+      'const h = ({ user, query }, res) => res.redirect(query.to);',
+      'const h = ({ a, params }, res) => res.redirect(params.next);',
       'el.innerHTML = location.hash.slice(1);',
     ]) assert.strictEqual(hasCfgWebSinkCandidate(src), true, src);
     for (const src of [
@@ -336,6 +351,27 @@ describe('GT-F.325: AST/CFG XSS & Open Redirect Recall (CWE-79, CWE-601)', () =>
       const res = parseTypeScriptSource(tsCompiler, '/app/bad.ts', bad, tsCompiler.ScriptKind.TS);
       assert.strictEqual(res.ok, false, `must stay parse_error: ${bad}`);
     }
+  });
+
+  it('tsToEstree Constructor/GetAccessor/SetAccessor: fires XSS in fragment & full class and stays quiet on literal/sanitized controls', async () => {
+    if (!tsCompiler) return;
+    const ctorFrag = 'constructor(private route: ActivatedRoute, private sanitizer: DomSanitizer) {\n  const q = this.route.snapshot.queryParams.q;\n  this.v = this.sanitizer.bypassSecurityTrustHtml(q);\n}\n';
+    const fullCls = `export class Comp {\n  ${ctorFrag}  get safeHtml() { const q = this.route.snapshot.queryParams.q; return this.sanitizer.bypassSecurityTrustHtml(q); }\n  set html(q: string) { this.v = this.sanitizer.bypassSecurityTrustHtml(q); }\n}\n`;
+    const est = tsToEstree(parseTypeScriptSource(tsCompiler, '/app/c.ts', fullCls, tsCompiler.ScriptKind.TS).ast, parseTypeScriptSource(tsCompiler, '/app/c.ts', fullCls, tsCompiler.ScriptKind.TS).ast, tsCompiler);
+    assert.deepStrictEqual(est.body[0].body.map((m) => `${m.type}:${m.kind}`), ['MethodDefinition:constructor', 'MethodDefinition:get', 'MethodDefinition:set']);
+    assert.ok(analyzeJsTaint(ctorFrag, '/app/ctor-frag.ts', { ts: tsCompiler }).findings.some((f) => f.sink === 'xss' && f.line === 3));
+    const fullOut = analyzeJsTaint(fullCls, '/app/ctor-full.ts', { ts: tsCompiler });
+    assert.strictEqual(fullOut.findings.filter((f) => f.sink === 'xss').length, 3, JSON.stringify(fullOut.findings));
+    const quietCls = 'export class Safe {\n  constructor(private route: ActivatedRoute, private sanitizer: DomSanitizer) { const q = this.route.snapshot.queryParams.q; this.v = this.sanitizer.bypassSecurityTrustHtml(DOMPurify.sanitize(q)); }\n  get safeHtml() { return this.sanitizer.bypassSecurityTrustHtml("<b>ok</b>"); }\n  set html(q: string) { this.v = this.sanitizer.bypassSecurityTrustHtml(escapeHtml(q)); }\n}\n';
+    assert.deepStrictEqual(analyzeJsTaint(quietCls, '/app/ctor-safe.ts', { ts: tsCompiler }).findings, []);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-f325-ctor-'));
+    try {
+      fs.writeFileSync(path.join(root, 'ctor.ts'), fullCls);
+      const checks = [];
+      await new CrossFileTaint().run({ addCheck(rule, passed, meta = {}) { checks.push({ rule, passed, ...meta }); } }, { projectRoot: root, _parseIndex: new ParseIndex(root, { ts: tsCompiler }) });
+      assert.strictEqual(checks.filter((c) => !c.passed && /taint:sink:dom-inject/.test(c.rule)).length, 3);
+      assert.deepStrictEqual(checks.filter((c) => c.notChecked), []);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
   it('CrossFileTaintModule end-to-end: fires XSS & open-redirect without req.* pre-filter and stays quiet on safe neighbours', async () => {
@@ -391,12 +427,41 @@ describe('GT-F.325: AST/CFG XSS & Open Redirect Recall (CWE-79, CWE-601)', () =>
       for (const quietFile of ['src/safe-angular.js', 'src/safe-redirect.js', 'src/safe-destructured.js']) {
         assert.deepStrictEqual(failed.filter((c) => c.file === quietFile), [], `${quietFile} must be quiet`);
       }
+      assert.deepStrictEqual(checks.filter((c) => c.notChecked), []);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it('GT-F.325 proof artifact records real Juice Shop XSS & redirect > 0, NodeGoat floor, and 0 blocking negative-control FPs', () => {
+  it('CrossFileTaintModule three-state honesty: emits cross-file-taint:not-checked on parser_unavailable and parse_error (never silent pass)', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-f325-honest-'));
+    try {
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(path.join(root, 'src/vuln-angular.ts'), 'export class S { constructor(private route: any, private sanitizer: any) { this.v = this.sanitizer.bypassSecurityTrustHtml(this.route.snapshot.queryParams.q); } }\n');
+      const noTsChecks = [];
+      await new CrossFileTaint().run(
+        { addCheck(rule, passed, meta = {}) { noTsChecks.push({ rule, passed, ...meta }); } },
+        { projectRoot: root, _parseIndex: { parse: () => ({ ok: false, reason: 'parser_unavailable', error: TYPESCRIPT_MISSING_REASON }) } },
+      );
+      const nc1 = noTsChecks.find((c) => c.rule === 'cross-file-taint:not-checked' && c.notChecked === true);
+      assert.ok(nc1 && nc1.partial === true && nc1.reasonKind === 'tool-missing' && nc1.status === 'parser_unavailable', JSON.stringify(noTsChecks));
+      assert.ok(nc1.message.includes('src/vuln-angular.ts') && nc1.message.includes(TYPESCRIPT_MISSING_REASON), nc1.message);
+
+      fs.writeFileSync(path.join(root, 'src/broken.ts'), 'export class Broken { f() { const q = this.route.snapshot.queryParams.q; const x = ; this.sanitizer.bypassSecurityTrustHtml(q); } }\n');
+      fs.unlinkSync(path.join(root, 'src/vuln-angular.ts'));
+      const badChecks = [];
+      const badIdx = tsCompiler ? new ParseIndex(root, { ts: tsCompiler }) : { parse: () => ({ ok: false, reason: 'parse_error', error: 'Expression expected.' }) };
+      await new CrossFileTaint().run(
+        { addCheck(rule, passed, meta = {}) { badChecks.push({ rule, passed, ...meta }); } },
+        { projectRoot: root, _parseIndex: badIdx },
+      );
+      const nc2 = badChecks.find((c) => c.rule === 'cross-file-taint:not-checked' && c.notChecked === true);
+      assert.ok(nc2 && nc2.partial === true && nc2.reasonKind === 'file-unreadable' && nc2.status === 'parse_error', JSON.stringify(badChecks));
+      assert.ok(nc2.message.includes('src/broken.ts') && nc2.message.includes('parse_error'), nc2.message);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('GT-F.325 proof artifact records real Juice Shop XSS & redirect > 0, honest unparsedFiles, NodeGoat floor, and 0 blocking negative-control FPs', () => {
     const proofPath = path.join(__dirname, '..', 'docs', 'proofs', 'gt-f325-xss-open-redirect-recall-2026-12-07.json');
     const proof = JSON.parse(fs.readFileSync(proofPath, 'utf8'));
     assert.strictEqual(proof.milestone, 'GT-F.325');
@@ -406,6 +471,9 @@ describe('GT-F.325: AST/CFG XSS & Open Redirect Recall (CWE-79, CWE-601)', () =>
     assert.ok(proof.juiceShopCodefixes.cwe601.tp > 0);
     assert.ok(proof.juiceShopFullApp.appFindings.some((f) => f.sink === 'dom-inject'));
     assert.ok(proof.juiceShopFullApp.appFindings.some((f) => f.sink === 'redirect'));
+    assert.strictEqual(proof.juiceShopFullApp.unparsedFiles, proof.juiceShopFullApp.notCheckedFiles.length);
+    assert.ok(proof.juiceShopFullApp.unparsedFiles > 0);
+    assert.strictEqual(proof.juiceShopFullApp.productionAppUnparsedFiles, 0);
     assert.strictEqual(proof.nodeGoatFloor.ok, true);
     assert.ok(proof.nodeGoatFloor.blocking >= proof.nodeGoatFloor.floor);
     assert.strictEqual(proof.nodeGoatFloor.plantedFiring, proof.nodeGoatFloor.plantedTotal);

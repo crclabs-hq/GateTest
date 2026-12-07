@@ -20,7 +20,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { BoundedLru } = require('./bounded-lru');
 const { extractEstreeFacts, extractTypeScriptFacts } = require('./parse-index-facts');
-const { parseTypeScriptSource } = require('./typescript-parser');
+const { TYPESCRIPT_MISSING_REASON, parseTypeScriptSource } = require('./typescript-parser');
 
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
 const TS_OR_JSX_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.jsx']);
@@ -175,7 +175,7 @@ class ParseIndex {
       const acorn = this._acorn || loadAcorn();
       if (!acorn) {
         this._stats.unsupported += 1;
-        entry = { ok: false, filePath: absPath, language, hash, ast: null, size: 256, reason: 'parser_unavailable' };
+        entry = { ok: false, filePath: absPath, language, hash, ast: null, size: 256, reason: 'parser_unavailable', error: TYPESCRIPT_MISSING_REASON };
       } else {
         try {
           const ast = parseEstree(text, absPath, acorn);
@@ -211,7 +211,7 @@ class ParseIndex {
       const ts = this._ts || loadTypeScript();
       if (!ts) {
         this._stats.unsupported += 1;
-        entry = { ok: false, filePath: absPath, language, hash, ast: null, size: 256, reason: 'parser_unavailable' };
+        entry = { ok: false, filePath: absPath, language, hash, ast: null, size: 256, reason: 'parser_unavailable', error: TYPESCRIPT_MISSING_REASON };
       } else {
         const res = parseTypeScriptAst(text, absPath, ts);
         if (res.ok) {

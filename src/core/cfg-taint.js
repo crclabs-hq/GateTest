@@ -21,7 +21,7 @@ const {
 const { analyzeJsExtraPatterns } = require('./cfg-taint-extra');
 const { splitMinified } = require('./minified-source');
 const { analyzeJsStructuralProvers } = require('./cfg-taint-structural');
-const { extractPositiveGuardSanitization, extractNegatedRedirectGuard, analyzeJsWebSinks, hasCfgWebSinkCandidate } = require('./cfg-taint-web-sinks');
+const { extractPositiveGuardSanitization, extractNegatedRedirectGuard, analyzeJsWebSinks, hasCfgWebSinkCandidate, applyCfgTaintResult, emitCfgNotChecked } = require('./cfg-taint-web-sinks');
 const {
   ALL_SINKS, REQUEST_SOURCE_RE, NUMERIC_SANITIZERS, SQL_IDENT_SANITIZERS, XSS_SANITIZERS, REDIRECT_SANITIZERS,
   makeTaint, cloneTaintWithSanitizers, extendTaint, mergeTaints, nodeLine, memberPath,
@@ -308,12 +308,12 @@ function analyzeStatementInner(stmt, env, ctx, sinkRecorder, returnCollector) {
       const thenExits = stmtAlwaysExits(stmt.consequent);
       const elseExits = stmt.alternate ? stmtAlwaysExits(stmt.alternate) : false;
       const thenInit = forkEnv(env);
-      const posGuard = extractPositiveGuardSanitization(stmt.test, env.urlSourceOf);
+      const posGuard = extractPositiveGuardSanitization(stmt.test, env.urlSourceOf, env);
       if (posGuard) for (const nm of (posGuard.names || [posGuard.name])) if (thenInit.get(nm)) thenInit.set(nm, cloneTaintWithSanitizers(thenInit.get(nm), posGuard.sinks));
       const thenEnv = analyzeStatement(stmt.consequent, thenInit, ctx, sinkRecorder, returnCollector);
       const elseEnv = stmt.alternate ? analyzeStatement(stmt.alternate, forkEnv(env), ctx, sinkRecorder, returnCollector) : forkEnv(env);
       if (thenExits && !elseExits) {
-        const guarded = extractExitGuardSanitization(stmt.test) || extractNegatedRedirectGuard(stmt.test, env.urlSourceOf) || extractAllowlistExitGuard(stmt.test, env.staticArrayVars);
+        const guarded = extractExitGuardSanitization(stmt.test) || extractNegatedRedirectGuard(stmt.test, env.urlSourceOf, env) || extractAllowlistExitGuard(stmt.test, env.staticArrayVars);
         if (guarded) for (const nm of (guarded.names || [guarded.name])) if (elseEnv.get(nm)) elseEnv.set(nm, cloneTaintWithSanitizers(elseEnv.get(nm), guarded.sinks));
         return elseEnv;
       }
@@ -433,7 +433,7 @@ function analyzeJsTaint(code, filePath, options = {}) {
   const split = splitMinified(code);
   if (split.reason) return { status: 'not_checked_minified', findings: [], summary: { functionsAnalyzed: 0, helperSummaries: 0 }, error: split.reason };
   code = split.code; // over-long lines are blanked, the rest is analysed
-  const ts = options.ts || loadTypeScript();
+  const ts = options.ts || (options.parseIndex && options.parseIndex._ts) || loadTypeScript();
   const parsed = parseJsAst(code, filePath, options.parseIndex, ts);
   if (parsed.status !== 'ok') {
     return { status: parsed.status, findings: [], summary: { functionsAnalyzed: 0, helperSummaries: 0 }, error: parsed.error || null };
@@ -489,4 +489,4 @@ function analyzeJsTaint(code, filePath, options = {}) {
   };
 }
 
-module.exports = { analyzeJsTaint, parseJsAst, ALL_SINKS, hasCfgWebSinkCandidate };
+module.exports = { analyzeJsTaint, parseJsAst, ALL_SINKS, hasCfgWebSinkCandidate, applyCfgTaintResult, emitCfgNotChecked };
