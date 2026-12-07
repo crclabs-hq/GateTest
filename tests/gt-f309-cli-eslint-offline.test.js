@@ -212,5 +212,21 @@ describe('[GT-F.309] buildOfflineEslintInvocation (control pairs)', () => {
     const v9Inv = buildOfflineEslintInvocation(v9Repo, ['.'], { cliRoot: ROOT });
     assert.equal(v9Inv.ok, true);
     assert.equal(v9Inv.source, 'cli_bundled');
+
+    // Control pairs for `>` with minor/patch zeros and whitespace-separated comparators
+    const checkRange = (range, expectOk) => {
+      const dir = makeTempDir('gt-f309-rng-');
+      writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'rng-app', devDependencies: { eslint: range } }));
+      writeFile(path.join(dir, 'eslint.config.mjs'), 'export default [];\n');
+      const inv = buildOfflineEslintInvocation(dir, ['.'], { cliRoot: ROOT });
+      assert.equal(inv.ok, expectOk, `range "${range}" expected ok=${expectOk}, got ${JSON.stringify(inv)}`);
+      if (!expectOk) assert.equal(inv.reason, 'eslint_major_version_mismatch');
+    };
+    for (const okRange of ['>9.0.0', '>9.0', '>9.0.0 <10.0.0', '> 9.0.0 < 10.0.0', '>= 8.0.0', '>= 9.0.0', '<9.1.0']) {
+      checkRange(okRange, true);
+    }
+    for (const badRange of ['>9', '>9.x', '< 9.0.0', '>= 8.0.0 < 9.0.0', '^ 8.47.0']) {
+      checkRange(badRange, false);
+    }
   });
 });

@@ -207,9 +207,12 @@ function comparatorAllowsMajor(token, major) {
   const m = /^(>=|<=|>|<|\^|~|=)?v?(\d+)(?:\.(\d+|[*xX]))?(?:\.(\d+|[*xX]))?/.exec(token);
   if (!m) return true;
   const [op, n] = [m[1] || '=', Number(m[2])];
+  const hasMinor = Boolean(m[3] && !/[*xX]/.test(m[3]));
   const sub = (m[3] && m[3] !== '0' && !/[*xX]/.test(m[3])) || (m[4] && m[4] !== '0' && !/[*xX]/.test(m[4]));
-  if (op === '>=' || op === '>') return op === '>=' || sub ? major >= n : major > n;
-  if (op === '<=' || op === '<') return op === '<=' || sub ? major <= n : major < n;
+  if (op === '>=') return major >= n;
+  if (op === '>') return hasMinor ? major >= n : major > n;
+  if (op === '<=') return major <= n;
+  if (op === '<') return sub ? major <= n : major < n;
   return major === n;
 }
 
@@ -217,8 +220,9 @@ function rangeAllowsMajor(range, major) {
   const trimmed = typeof range === 'string' ? range.trim() : '';
   if (!trimmed || /^[*xX]$|^(?:latest|next|canary|file:|workspace:|git|http|npm:)/i.test(trimmed)) return true;
   return trimmed.split(/\s*\|\|\s*/).some((branch) => {
-    const hyp = /^v?(\d+)(?:\.[\d*xX]+)*\s+-\s+v?(\d+)/.exec(branch.trim());
-    return hyp ? (major >= Number(hyp[1]) && major <= Number(hyp[2])) : branch.trim().split(/\s+/).filter(Boolean).every((tok) => comparatorAllowsMajor(tok, major));
+    const normalized = branch.trim().replace(/(>=|<=|>|<|\^|~|=)\s+/g, '$1');
+    const hyp = /^v?(\d+)(?:\.[\d*xX]+)*\s+-\s+v?(\d+)/.exec(normalized);
+    return hyp ? (major >= Number(hyp[1]) && major <= Number(hyp[2])) : normalized.split(/\s+/).filter(Boolean).every((tok) => comparatorAllowsMajor(tok, major));
   });
 }
 
