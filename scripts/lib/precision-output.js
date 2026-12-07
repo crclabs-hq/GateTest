@@ -48,30 +48,55 @@ function resolveDefaultPrecisionVerdictGate(manifest, verdictsDoc, opts = {}, co
     : verdictsLib.evaluateCorpusVerdictCoverage(manifest, verdictsDoc);
   const baseMode = verdictsLib.resolveRequireVerdictsMode(cliArgs, coverage);
   if (baseMode.source === 'conflict' || effectiveOpts.noRequireVerdicts) {
-    return { coverage, mode: baseMode, failures: baseMode.source === 'conflict' ? [baseMode.reason] : [] };
+    return { coverage, mode: baseMode, failures: baseMode.status === 'BLOCKED' ? [baseMode.reason] : [] };
   }
+  const enforcedSource = effectiveOpts.requireVerdicts ? 'cli-flag' : 'default-on';
   if (coverage.status === 'NOT CHECKED') {
     return {
       coverage,
-      mode: { ...baseMode, enabled: true, source: effectiveOpts.requireVerdicts ? 'cli-flag' : 'default-on', status: 'NOT CHECKED' },
+      mode: { ...baseMode, enabled: true, source: enforcedSource, status: 'NOT CHECKED' },
       failures: [`corpus verdict coverage NOT CHECKED (--require-verdicts is ON by default): ${coverage.reason}`],
     };
+  }
+  if (coverage.status === 'PASSED') {
+    const mode = baseMode.enabled
+      ? baseMode
+      : {
+        ...baseMode,
+        enabled: true,
+        source: enforcedSource,
+        status: 'PASSED',
+        reason: 'all corpus repos have verified verdicts under --require-verdicts (default ON)',
+      };
+    return { coverage, mode, failures: [] };
   }
   const mode = baseMode.enabled
     ? baseMode
     : {
       ...baseMode,
       enabled: true,
-      source: effectiveOpts.requireVerdicts ? 'cli-flag' : 'default-on',
+      source: enforcedSource,
       status: 'BLOCKED',
       reason: `enforced --require-verdicts (default ON) refuses silent bypass: ${coverage.missingRepos.length} unjudged repo(s), ${coverage.invalidVerdicts.length} invalid verdict(s)`,
     };
   const missingList = coverage.missingRepos.length ? ` — missing: ${coverage.missingRepos.join(', ')}` : '';
   const invalidNote = coverage.invalidVerdicts.length ? `; ${coverage.invalidVerdicts.length} invalid verdict(s)` : '';
-  const failures = coverage.status === 'PASSED'
-    ? []
-    : [`corpus verdict coverage ${coverage.judgedCount}/${coverage.totalCount} (${coverage.status}; --require-verdicts ON by default)${missingList}${invalidNote}`];
+  const extraNote = coverage.extraVerdictRepos && coverage.extraVerdictRepos.length ? `; ${coverage.extraVerdictRepos.length} unknown repo(s)` : '';
+  const failures = [`corpus verdict coverage ${coverage.judgedCount}/${coverage.totalCount} (${coverage.status}; --require-verdicts ON by default)${missingList}${invalidNote}${extraNote}`];
   return { coverage, mode, failures };
+}
+
+/** Format the final PASS banner suffix for scripts/real-world-precision.js without hiding NOT CHECKED verdict status. */
+function formatPrecisionBannerSuffix({ shard = null, affectedPlan = null, verdictGate = null } = {}) {
+  const base = shard
+    ? `, shard ${shard.index}/${shard.of}`
+    : (affectedPlan && affectedPlan.skipped && affectedPlan.skipped.length
+      ? `; ${affectedPlan.skipped.length} unaffected repo(s) NOT CHECKED`
+      : '');
+  const verdictSuffix = verdictGate && verdictGate.mode && verdictGate.mode.status === 'NOT CHECKED'
+    ? '; verdict coverage NOT CHECKED'
+    : '';
+  return `${base}${verdictSuffix}`;
 }
 
 /** Load website/app/data/rule-standing.json; returns null when missing/unreadable (NOT CHECKED). */
@@ -146,6 +171,7 @@ module.exports = {
   verdictCliArgs,
   resolvePrecisionVerdictMode,
   resolveDefaultPrecisionVerdictGate,
+  formatPrecisionBannerSuffix,
   loadRuleStandingLedger,
   buildPrecisionOutput,
   buildShardPayload,

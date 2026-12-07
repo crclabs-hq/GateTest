@@ -65,7 +65,7 @@ const { spawnSync } = require('child_process');
 const { runFreshScan } = require('./lib/fresh-scan-report');
 const { startHeartbeat } = require('./lib/scan-heartbeat');
 const { resolveCliPlan, formatAffectedPlan, planPayload, buildAffectedJson } = require('./lib/precision-affected');
-const { resolvePrecisionVerdictMode, resolveDefaultPrecisionVerdictGate, loadRuleStandingLedger, buildPrecisionOutput, buildShardPayload } = require('./lib/precision-output');
+const { resolvePrecisionVerdictMode, resolveDefaultPrecisionVerdictGate, formatPrecisionBannerSuffix, loadRuleStandingLedger, buildPrecisionOutput, buildShardPayload } = require('./lib/precision-output');
 
 const ROOT = path.resolve(__dirname, '..');
 const MANIFEST = path.join(ROOT, 'reliability-corpus', 'real-world.json');
@@ -814,7 +814,7 @@ function main() {
     console.log('');
     process.exit(1);
   }
-  const suffix = shard ? `, shard ${shard.index}/${shard.of}` : (affectedPlan && affectedPlan.skipped.length ? `; ${affectedPlan.skipped.length} unaffected repo(s) NOT CHECKED` : '');
+  const suffix = formatPrecisionBannerSuffix({ shard, affectedPlan, verdictGate });
   console.log(`REAL-WORLD PRECISION GATE: PASSED (${measured.length} repo(s)${suffix})\n`);
 }
 

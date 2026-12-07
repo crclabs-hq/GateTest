@@ -227,17 +227,33 @@ function runCorpusVerdictsCli(argv = process.argv.slice(2)) {
   }
   const coverage = loadCorpusVerdictCoverage(opts.corpusDir);
   const baseMode = resolveRequireVerdictsMode(cliArgs, coverage);
-  const mode = (opts.noRequireVerdicts || baseMode.enabled || coverage.status === VERDICT_GATE_STATUS.NOT_CHECKED)
-    ? (coverage.status === VERDICT_GATE_STATUS.NOT_CHECKED && !opts.noRequireVerdicts
-      ? { ...baseMode, enabled: true, source: opts.requireVerdicts ? 'cli-flag' : 'default-on', status: VERDICT_GATE_STATUS.NOT_CHECKED }
-      : baseMode)
-    : {
-      ...baseMode,
-      enabled: true,
-      source: opts.requireVerdicts ? 'cli-flag' : 'default-on',
-      status: VERDICT_GATE_STATUS.BLOCKED,
-      reason: `enforced --require-verdicts (default ON) refuses silent bypass: ${coverage.missingRepos.length} unjudged repo(s), ${coverage.invalidVerdicts.length} invalid verdict(s)`,
-    };
+  const enforcedSource = opts.requireVerdicts ? 'cli-flag' : 'default-on';
+  let mode;
+  if (opts.noRequireVerdicts) {
+    mode = baseMode;
+  } else if (coverage.status === VERDICT_GATE_STATUS.NOT_CHECKED) {
+    mode = { ...baseMode, enabled: true, source: enforcedSource, status: VERDICT_GATE_STATUS.NOT_CHECKED };
+  } else if (coverage.status === VERDICT_GATE_STATUS.PASSED) {
+    mode = baseMode.enabled
+      ? baseMode
+      : {
+        ...baseMode,
+        enabled: true,
+        source: enforcedSource,
+        status: VERDICT_GATE_STATUS.PASSED,
+        reason: 'all corpus repos have verified verdicts under --require-verdicts (default ON)',
+      };
+  } else {
+    mode = baseMode.enabled
+      ? baseMode
+      : {
+        ...baseMode,
+        enabled: true,
+        source: enforcedSource,
+        status: VERDICT_GATE_STATUS.BLOCKED,
+        reason: `enforced --require-verdicts (default ON) refuses silent bypass: ${coverage.missingRepos.length} unjudged repo(s), ${coverage.invalidVerdicts.length} invalid verdict(s)`,
+      };
+  }
   let exitCode = 0;
   if (mode.status === VERDICT_GATE_STATUS.BLOCKED) exitCode = 1;
   else if (mode.status === VERDICT_GATE_STATUS.NOT_CHECKED && mode.enabled) exitCode = 2;
