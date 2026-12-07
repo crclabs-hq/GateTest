@@ -24,6 +24,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
+const { auditWpPluginGplBoundary, executeWpConnectorScan } = require('../src/core/wp-connector-client');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const PLUGIN_SLUG = 'gatetest-health-check';
@@ -185,31 +186,106 @@ function listZipEntries(file) {
   return names;
 }
 
+const TEXT_AUDIT_EXT_RE = /\.(?:php|js|mjs|cjs|ts|tsx|jsx|css|txt|md|json|html?|xml|ya?ml|sh)$/i;
+
 /**
- * Build the plugin zip. Returns { outFile, entries } — every entry is
- * `<slug>/<path>` so the archive unpacks to one plugin folder.
+ * Enforce the ADR-034 GPL/IP boundary over every shippable file in `pluginDir`.
+ * Runs `auditWpPluginGplBoundary` from `src/core/wp-connector-client.js`.
+ */
+function auditPluginDirectory(pluginDir = PLUGIN_DIR) {
+  const rel = collectPluginFiles(pluginDir);
+  const files = rel.map((p) => ({
+    path: p,
+    content: TEXT_AUDIT_EXT_RE.test(p) ? fs.readFileSync(path.join(pluginDir, p), 'utf8') : '',
+  }));
+  return auditWpPluginGplBoundary(files);
+}
+
+/**
+ * Execute an end-to-end thin-connector API scan round-trip using the plugin's
+ * declared version and `executeWpConnectorScan` (zero local scanner engine).
+ */
+function verifyPluginConnector(options = {}, fetchImpl) {
+  const ver = options.pluginVersion || pluginVersion(options.pluginDir || PLUGIN_DIR, options.slug || PLUGIN_SLUG);
+  return executeWpConnectorScan({ ...options, pluginVersion: ver }, fetchImpl);
+}
+
+/**
+ * Build the plugin zip. Returns { outFile, entries, gplBoundaryAudit } — every
+ * entry is `<slug>/<path>` so the archive unpacks to one plugin folder. Refuses
+ * to build (fail-closed) if `auditWpPluginGplBoundary` reports anything other
+ * than PASSED.
  */
 function buildPluginZip({ pluginDir = PLUGIN_DIR, outFile = DEFAULT_OUT, slug = PLUGIN_SLUG } = {}) {
   const rel = collectPluginFiles(pluginDir);
   if (!rel.includes(`${slug}.php`)) {
     throw new Error(`${pluginDir} has no ${slug}.php — the main plugin file must be named after the slug`);
   }
+  const gplBoundaryAudit = auditPluginDirectory(pluginDir);
+  if (gplBoundaryAudit.status !== 'PASSED') {
+    const leaks = gplBoundaryAudit.engineLeakViolations.map((v) => `${v.path} (${v.reason})`).join('; ');
+    const missing = gplBoundaryAudit.missingHeaderFiles.join(', ');
+    const detail = [
+      leaks ? `engine leaks: ${leaks}` : '',
+      missing ? `missing GPL header: ${missing}` : '',
+      gplBoundaryAudit.reason || '',
+    ].filter(Boolean).join(' | ');
+    throw new Error(`GPL boundary check ${gplBoundaryAudit.status} for ${pluginDir}: ${detail}`);
+  }
   const epoch = (process.env.SOURCE_DATE_EPOCH ? Number(process.env.SOURCE_DATE_EPOCH) : FIXED_EPOCH_SECONDS) * 1000;
   const files = rel.map((p) => ({ name: `${slug}/${p}`, data: fs.readFileSync(path.join(pluginDir, p)) }));
   const entries = writeZip(outFile, files, new Date(epoch));
-  return { outFile, entries };
+  return { outFile, entries, gplBoundaryAudit };
 }
 
-module.exports = { buildPluginZip, pluginVersion, collectPluginFiles, listZipEntries, PLUGIN_DIR, PLUGIN_SLUG };
+module.exports = {
+  buildPluginZip,
+  auditPluginDirectory,
+  verifyPluginConnector,
+  pluginVersion,
+  collectPluginFiles,
+  listZipEntries,
+  PLUGIN_DIR,
+  PLUGIN_SLUG,
+};
 
 if (require.main === module) {
   const args = process.argv.slice(2);
-  const outIdx = args.indexOf('--out');
-  const outFile = outIdx >= 0 && args[outIdx + 1] ? path.resolve(args[outIdx + 1]) : DEFAULT_OUT;
-  const { entries } = buildPluginZip({ outFile });
-  const bytes = fs.statSync(outFile).size;
-  const sha256 = require('node:crypto').createHash('sha256').update(fs.readFileSync(outFile)).digest('hex');
-  console.log(`${path.relative(process.cwd(), outFile)} — ${entries.length} files, ${bytes} bytes`);
-  console.log(`sha256 ${sha256}`);
-  for (const e of listZipEntries(outFile)) console.log(`  ${String(e.size).padStart(7)}  ${e.name}`);
+  const flag = (name) => {
+    const idx = args.indexOf(name);
+    return idx >= 0 && args[idx + 1] ? args[idx + 1] : null;
+  };
+  const verifyApi = flag('--verify-api');
+  if (verifyApi) {
+    const siteUrl = flag('--site');
+    if (!siteUrl) {
+      console.error('usage: build-wp-plugin-zip.js --verify-api <apiBaseUrl> --site <siteUrl> [--allow-loopback] [--token <tok>] [--json]');
+      process.exit(2);
+    }
+    const asJson = args.includes('--json');
+    verifyPluginConnector({
+      apiBaseUrl: verifyApi,
+      siteUrl,
+      apiToken: flag('--token') || process.env.GATETEST_WP_API_TOKEN || '',
+      wpVersion: flag('--wp-version') || '',
+      phpVersion: flag('--php-version') || '',
+      allowLoopbackForTest: args.includes('--allow-loopback'),
+    }).then((res) => {
+      if (asJson) console.log(JSON.stringify(res, null, 2));
+      else console.log(`wp-connector verify: ${res.status} (http=${res.httpStatus ?? 'none'}, findings=${res.findings.length})`);
+      process.exitCode = res.status === 'PASSED' ? 0 : (res.status === 'BLOCKED' ? 1 : 2);
+    }, (err) => {
+      console.error(`wp-connector verify failed: ${err && err.message ? err.message : String(err)}`);
+      process.exitCode = 2;
+    });
+  } else {
+    const outArg = flag('--out');
+    const outFile = outArg ? path.resolve(outArg) : DEFAULT_OUT;
+    const { entries, gplBoundaryAudit } = buildPluginZip({ outFile });
+    const bytes = fs.statSync(outFile).size;
+    const sha256 = require('node:crypto').createHash('sha256').update(fs.readFileSync(outFile)).digest('hex');
+    console.log(`${path.relative(process.cwd(), outFile)} — ${entries.length} files, ${bytes} bytes (GPL boundary: ${gplBoundaryAudit.status})`);
+    console.log(`sha256 ${sha256}`);
+    for (const e of listZipEntries(outFile)) console.log(`  ${String(e.size).padStart(7)}  ${e.name}`);
+  }
 }

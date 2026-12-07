@@ -248,4 +248,42 @@ function stripHtmlCommentsLinear(input) {
   return chunks.join('');
 }
 
-module.exports = { DEFAULT_MAX_BYTES, scanHtmlLinear, stripHtmlCommentsLinear };
+const SPA_MOUNT_IDS = new Set(['root', 'app', '__next', '__nuxt', 'svelte', 'q-app']);
+const SPA_MOUNT_TAGS = new Set(['app-root', 'router-view']);
+const SPA_MOUNT_TAG_RE = /<app-root\b|<router-view\b|%sveltekit\.body%/i;
+const SPA_ID_ATTR_RE = /\bid=["'](?:root|app|__next|__nuxt|svelte|q-app)["']/i;
+
+function hasSpaMount(body) {
+  if (typeof body !== 'string' || body.length === 0) return false;
+  if (SPA_MOUNT_TAG_RE.test(body)) return true;
+  const scan = scanHtmlLinear(body);
+  if (scan.status === 'PASSED') {
+    for (const tag of scan.tags) {
+      if (tag.closing) continue;
+      const lower = tag.name.toLowerCase();
+      if (SPA_MOUNT_TAGS.has(lower)) return true;
+      if ((lower === 'div' || lower === 'main') && tag.attributes.some((a) => a.quoted && a.name.toLowerCase() === 'id' && SPA_MOUNT_IDS.has(a.value.toLowerCase()))) return true;
+    }
+  }
+  const openRe = /<(?:div|main)/gi;
+  let pos = 0;
+  while (pos < body.length) {
+    openRe.lastIndex = pos;
+    const m = openRe.exec(body);
+    if (!m) break;
+    const gt = body.indexOf('>', m.index + m[0].length);
+    const end = gt === -1 ? body.length : gt;
+    if (SPA_ID_ATTR_RE.test(body.slice(m.index, end))) return true;
+    if (gt === -1) break;
+    pos = gt + 1;
+  }
+  return false;
+}
+
+function isEmptyHtmlFragment(input) {
+  if (typeof input !== 'string' || input.trim() !== '') return false;
+  const scan = scanHtmlLinear(input);
+  return scan.status === 'PASSED' && scan.tags.length === 0;
+}
+
+module.exports = { DEFAULT_MAX_BYTES, scanHtmlLinear, stripHtmlCommentsLinear, hasSpaMount, isEmptyHtmlFragment };

@@ -18,6 +18,8 @@ const { HtmlReporter } = require('./reporters/html-reporter');
 const { SarifReporter } = require('./reporters/sarif-reporter');
 const { GitlabReporter } = require('./reporters/gitlab-reporter');
 const { JunitReporter } = require('./reporters/junit-reporter');
+const { BitbucketReporter } = require('./reporters/bitbucket-reporter');
+const { AzureDevOpsReporter } = require('./reporters/azure-devops-reporter');
 const { ComplianceReporter } = require('./reporters/compliance-reporter');
 const { CraReporter } = require('./reporters/cra-reporter');
 const { EaaReporter } = require('./reporters/eaa-reporter');
@@ -253,6 +255,8 @@ class GateTest {
     if (this.options.sarif && !noArtifacts) new SarifReporter(runner, this.config);
     if (this.options.gitlab && !noArtifacts) new GitlabReporter(runner, this.config);
     if (this.options.junit && !noArtifacts) new JunitReporter(runner, this.config);
+    if (this.options.bitbucket && !noArtifacts) new BitbucketReporter(runner, this.config);
+    if (this.options.azureDevops && !noArtifacts) new AzureDevOpsReporter(runner, this.config);
     if (this.options.compliance && !noArtifacts) new ComplianceReporter(runner, this.config);
     if (this.options.cra && !noArtifacts) new CraReporter(runner, this.config);
     if (this.options.eaa && !noArtifacts) new EaaReporter(runner, this.config);
@@ -326,6 +330,8 @@ module.exports = {
   SarifReporter,
   GitlabReporter,
   JunitReporter,
+  BitbucketReporter,
+  AzureDevOpsReporter,
   GithubAnnotationsReporter,
   CiSummaryReporter,
   // Host abstraction — Gluecron-first (CLAUDE.md → STRATEGIC DIRECTION).

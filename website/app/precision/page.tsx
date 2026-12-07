@@ -3,8 +3,10 @@ import Link from "next/link";
 import { contentMetadata, breadcrumbSchema, jsonLd } from "../lib/seo/schema";
 import precision from "../data/precision.json";
 import headToHead from "../data/head-to-head.json";
+import ruleStanding from "../data/rule-standing.json";
 import siteStats from "../data/site-stats.json";
 import { buildTable, stalenessSentence } from "../lib/head-to-head";
+import { resolvePrecisionStanding } from "../lib/public-precision-page-data";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { freshness, MAX_AGE_DAYS } = require("../lib/data-freshness") as {
   freshness: (g: string, max: number, o?: { engineVersion?: string }) => { label: string; current: boolean; ageDays: number | null };
@@ -72,6 +74,7 @@ const recallRows = rows.filter((r) => typeof r.floor === "number");
 // says so rather than silently disappearing.
 const ruleRows = ((precision as { rules?: PrecisionRule[] }).rules ?? []) as PrecisionRule[];
 const rulesNote = (precision as { rulesNote?: string }).rulesNote ?? "";
+const standingView = resolvePrecisionStanding(precision, ruleStanding);
 const commitUrl = (r: Row) => `${r.url.replace(/\.git$/, "")}/commit/${r.sha}`;
 const precisionFresh = freshness(precision.generatedAt, MAX_AGE_DAYS.precision, { engineVersion: precision.engineVersion });
 
@@ -251,6 +254,23 @@ export default function PrecisionPage() {
               ? "The corpus job runs nightly on the git host."
               : `That is ${precisionFresh.ageDays ?? "an unknown number of"} days ago: the corpus job runs nightly, but its result reaches this page only when it is published, so treat these figures as a past measurement.`}
           </p>
+          {standingView.verified && standingView.counts ? (
+            <p className="mt-3 text-sm text-[var(--v2-muted)] max-w-[66ch] leading-relaxed" data-precision-standing-status={standingView.status}>
+              Rule standing ledger{standingView.generatedDate ? ` (${standingView.generatedDate})` : ""}:{" "}
+              <span className="v2-mono text-[var(--v2-fg)]">{standingView.counts.provenBlockingCount}</span> blocking,{" "}
+              <span className="v2-mono text-[var(--v2-fg)]">{standingView.counts.advisoryCount}</span> advisory,{" "}
+              <span className="v2-mono text-[var(--v2-fg)]">{standingView.counts.belowBarNotCheckedCount}</span> NOT CHECKED across{" "}
+              <span className="v2-mono text-[var(--v2-fg)]">{standingView.counts.totalRules}</span> rules (
+              <span className="v2-mono text-[var(--v2-fg)]">{standingView.counts.totalJudged}</span> judged findings:{" "}
+              <span className="v2-mono text-[var(--v2-fg)]">{standingView.counts.totalTp}</span> true positives,{" "}
+              <span className="v2-mono text-[var(--v2-fg)]">{standingView.counts.totalFp}</span> false positives).{" "}
+              {standingView.methodNote}
+            </p>
+          ) : (
+            <p className="mt-3 text-sm text-warning max-w-[66ch] leading-relaxed" data-precision-standing-status={standingView.status}>
+              Rule standing ledger: NOT CHECKED &mdash; standing counts are withheld until ledger verification passes.
+            </p>
+          )}
         </section>
 
         <section className="mt-12">

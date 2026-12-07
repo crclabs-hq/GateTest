@@ -1,0 +1,532 @@
+{
+  "wave": "P2.1g",
+  "date": "2026-12-05",
+  "source": "real-world-oss-2026-12-05-wave7",
+  "methodology": "ADR-034 §3 real third-party public GitHub OSS sweep (zero overlap with holdout, real-world, P2.1-P2.1f; MAX_PER_REPO=5; FPs never dropped; hostile-audited against source context).",
+  "ruleFixes": [
+    "src/modules/kubernetes.js: wire blockScalarBodies(lines) into _scanFile so embedded ConfigMap/script block scalars never trigger manifest rules",
+    "src/modules/kubernetes.js: skip Helm/Kustomize/envsubst template expressions ({{, $, <% ), YAML anchors/aliases (&image, *image), null/empty markers, and HTTP(S) icon URLs in k8s:image-tag (eliminated 220+ real-world template/anchor/URL FPs across Helm/GitOps repos)"
+  ],
+  "summary": {
+    "k8s:image-tag": {
+      "tp": 190,
+      "fp": 0,
+      "n": 190,
+      "distinctRepos": 62
+    },
+    "k8s:privileged": {
+      "tp": 73,
+      "fp": 0,
+      "n": 73,
+      "distinctRepos": 30
+    }
+  },
+  "repositories": [
+    {
+      "id": "w7-001",
+      "repo": "hobby-kube/manifests",
+      "url": "https://github.com/hobby-kube/manifests",
+      "sha": "516a1ba6f931a8702aba2a426c6ac675523cf555"
+    },
+    {
+      "id": "w7-002",
+      "repo": "hatam-abolghasemi/Pickle",
+      "url": "https://github.com/hatam-abolghasemi/Pickle",
+      "sha": "00d933b7a5f2436ca2f2ef3f9b1cc2c3cbf1f12f"
+    },
+    {
+      "id": "w7-003",
+      "repo": "tjungbauer/openshift-clusterconfig-gitops",
+      "url": "https://github.com/tjungbauer/openshift-clusterconfig-gitops",
+      "sha": "e62d8d9af2943a878eb7cda4410f9e9a0cf956cb"
+    },
+    {
+      "id": "w7-004",
+      "repo": "fhoekstra/home-ops",
+      "url": "https://github.com/fhoekstra/home-ops",
+      "sha": "ba13748e424a2610a46613312ee8cc378c64c1a2"
+    },
+    {
+      "id": "w7-005",
+      "repo": "chr1sd/home-ops",
+      "url": "https://github.com/chr1sd/home-ops",
+      "sha": "491a010054a42ff00ec4ec98c17b642dfaadf459"
+    },
+    {
+      "id": "w7-006",
+      "repo": "muhlba91/homelab-home-cluster-applications",
+      "url": "https://github.com/muhlba91/homelab-home-cluster-applications",
+      "sha": "7af6e37b57a31971aab59f04aabb8422e6b15317"
+    },
+    {
+      "id": "w7-007",
+      "repo": "angelnu/k8s-gitops",
+      "url": "https://github.com/angelnu/k8s-gitops",
+      "sha": "399d58279620b909013c2d57b103ee92fedb9e69"
+    },
+    {
+      "id": "w7-008",
+      "repo": "vince-riv/argo-diff",
+      "url": "https://github.com/vince-riv/argo-diff",
+      "sha": "e8fd41eb8e67667a48b4cdd4666f8cd7108b7529"
+    },
+    {
+      "id": "w7-009",
+      "repo": "tholinka/home-ops",
+      "url": "https://github.com/tholinka/home-ops",
+      "sha": "3108e84a6e2bcc47c30549a1b836801784ddd6c9"
+    },
+    {
+      "id": "w7-010",
+      "repo": "rwaltr/home-ops",
+      "url": "https://github.com/rwaltr/home-ops",
+      "sha": "88de21966006297297f6bc6fca5e07012e4c4356"
+    },
+    {
+      "id": "w7-011",
+      "repo": "hyperspike/forge-operator",
+      "url": "https://github.com/hyperspike/forge-operator",
+      "sha": "56454f25abdcf068cc864f7d551309f993dd7aa3"
+    },
+    {
+      "id": "w7-012",
+      "repo": "slok/kahoy",
+      "url": "https://github.com/slok/kahoy",
+      "sha": "0b7d7aa7d4086dbc036945294e2b7d9f00435d25"
+    },
+    {
+      "id": "w7-013",
+      "repo": "adampetrovic/home-ops",
+      "url": "https://github.com/adampetrovic/home-ops",
+      "sha": "5430c09f85ddc05ff29b80e6c7032ff9d74dc8d1"
+    },
+    {
+      "id": "w7-014",
+      "repo": "procinger/turing-pi-v2-cluster",
+      "url": "https://github.com/procinger/turing-pi-v2-cluster",
+      "sha": "5e6c33ce7ff806ef313d37a64cc7a0cffb9180e6"
+    },
+    {
+      "id": "w7-015",
+      "repo": "lunarway/release-manager",
+      "url": "https://github.com/lunarway/release-manager",
+      "sha": "5139ed5a79f86519426e7a289f25c036ea7a2a03"
+    },
+    {
+      "id": "w7-016",
+      "repo": "budimanjojo/home-cluster",
+      "url": "https://github.com/budimanjojo/home-cluster",
+      "sha": "ba9e3461d2ee1a3abe90aff3fd810e2cfea1a2dd"
+    },
+    {
+      "id": "w7-017",
+      "repo": "ahmsay/Solidvessel",
+      "url": "https://github.com/ahmsay/Solidvessel",
+      "sha": "64603de00ff0b7c108a25332a3d2951fbbedda98"
+    },
+    {
+      "id": "w7-018",
+      "repo": "fabito/htk8s",
+      "url": "https://github.com/fabito/htk8s",
+      "sha": "f3af6df57a5f175a7587607fc7f0f4f67156e8f6"
+    },
+    {
+      "id": "w7-019",
+      "repo": "zacheryph/k8s-gitops",
+      "url": "https://github.com/zacheryph/k8s-gitops",
+      "sha": "8bbca0fa815d7f2043ef825cfd0de685de7415bf"
+    },
+    {
+      "id": "w7-020",
+      "repo": "guarnz/deadvalues",
+      "url": "https://github.com/guarnz/deadvalues",
+      "sha": "bf976a16c96760c62ac6339a8a985231006777d9"
+    },
+    {
+      "id": "w7-021",
+      "repo": "argoproj-labs/rollouts-plugin-trafficrouter-gatewayapi",
+      "url": "https://github.com/argoproj-labs/rollouts-plugin-trafficrouter-gatewayapi",
+      "sha": "4f469d89da7d7627f063447492b8a9f902e17578"
+    },
+    {
+      "id": "w7-022",
+      "repo": "epam/edp-cluster-add-ons",
+      "url": "https://github.com/epam/edp-cluster-add-ons",
+      "sha": "9c34dabc575489b5533035999cc08405809076bf"
+    },
+    {
+      "id": "w7-023",
+      "repo": "zebernst/homelab",
+      "url": "https://github.com/zebernst/homelab",
+      "sha": "7f4154921bbaf9366cde80177216b6eaa78c1387"
+    },
+    {
+      "id": "w7-024",
+      "repo": "freelensapp/freelens-fluxcd-extension",
+      "url": "https://github.com/freelensapp/freelens-fluxcd-extension",
+      "sha": "5c3b7aa5c2949123f209491192b27d08d4bf512f"
+    },
+    {
+      "id": "w7-025",
+      "repo": "ergho/homelab-ops",
+      "url": "https://github.com/ergho/homelab-ops",
+      "sha": "cf1070f7f5fd3a9d1039de576cbd434cc8bf9665"
+    },
+    {
+      "id": "w7-026",
+      "repo": "mfin/homelab",
+      "url": "https://github.com/mfin/homelab",
+      "sha": "43b1689f7b2475743635503940815a99205926bf"
+    },
+    {
+      "id": "w7-027",
+      "repo": "maxim-grin/homelab",
+      "url": "https://github.com/maxim-grin/homelab",
+      "sha": "12dd7b72e7d3b2c9c13c3cdf551b1f28a00da994"
+    },
+    {
+      "id": "w7-028",
+      "repo": "stubbi/hermes-operator",
+      "url": "https://github.com/stubbi/hermes-operator",
+      "sha": "1d10ea7ca1bedc182a2bac9f70c415401dd50f69"
+    },
+    {
+      "id": "w7-029",
+      "repo": "sholdee/drydock",
+      "url": "https://github.com/sholdee/drydock",
+      "sha": "47442cbd5f4cbf52a691f134595edcdabf5c999d"
+    },
+    {
+      "id": "w7-030",
+      "repo": "spirkaa/infra",
+      "url": "https://github.com/spirkaa/infra",
+      "sha": "90eac99c6e57d14b5ddfefb130dce59f42d630b0"
+    },
+    {
+      "id": "w7-031",
+      "repo": "allenporter/k8s-gitops",
+      "url": "https://github.com/allenporter/k8s-gitops",
+      "sha": "3476ca86b7ce85bf2261fcd720ffbf08625bdc25"
+    },
+    {
+      "id": "w7-032",
+      "repo": "pablodelarco/kubernetes-homelab",
+      "url": "https://github.com/pablodelarco/kubernetes-homelab",
+      "sha": "33b51254850171268ce2c5ce96c560fb064da626"
+    },
+    {
+      "id": "w7-033",
+      "repo": "kuberik/kuberik",
+      "url": "https://github.com/kuberik/kuberik",
+      "sha": "016ef26e3fdb7717f0db88cb43b7534cf81192b5"
+    },
+    {
+      "id": "w7-034",
+      "repo": "mmontes11/k8s-infrastructure",
+      "url": "https://github.com/mmontes11/k8s-infrastructure",
+      "sha": "cf023af7aecd55dcb857ce51ba2dadad9b15c1f1"
+    },
+    {
+      "id": "w7-035",
+      "repo": "fenio/homelab",
+      "url": "https://github.com/fenio/homelab",
+      "sha": "13a88b7d7d59929b24142d1a69ed59a1e354c083"
+    },
+    {
+      "id": "w7-036",
+      "repo": "serhii-myronets/terraform-talos-gitops-cluster",
+      "url": "https://github.com/serhii-myronets/terraform-talos-gitops-cluster",
+      "sha": "5cc038f0455dfb68bfed37bd64cfd114ff0ff2b3"
+    },
+    {
+      "id": "w7-037",
+      "repo": "toboshii/home-ops",
+      "url": "https://github.com/toboshii/home-ops",
+      "sha": "b16119e828316df78f73d378bf7c386bad9dac12"
+    },
+    {
+      "id": "w7-038",
+      "repo": "geraldwuhoo/homelab-iac",
+      "url": "https://github.com/geraldwuhoo/homelab-iac",
+      "sha": "599836c29769524753c5b32bb46074c578bf2869"
+    },
+    {
+      "id": "w7-039",
+      "repo": "DoodleScheduling/flux-build",
+      "url": "https://github.com/DoodleScheduling/flux-build",
+      "sha": "46a2c6d362d6fa1626ce679e934a950c4ab49e03"
+    },
+    {
+      "id": "w7-040",
+      "repo": "brainfair/awesome-flux-infra",
+      "url": "https://github.com/brainfair/awesome-flux-infra",
+      "sha": "d17d910c8b599a258929483f667cc593bd932938"
+    },
+    {
+      "id": "w7-041",
+      "repo": "PalenaAI/litellm-operator",
+      "url": "https://github.com/PalenaAI/litellm-operator",
+      "sha": "caf97b88291a9caf732c80b73e9ec7bd6aa10d11"
+    },
+    {
+      "id": "w7-042",
+      "repo": "isometry/github-token-manager",
+      "url": "https://github.com/isometry/github-token-manager",
+      "sha": "571efb9ae02dbfc5e5ebcb7124a8c53a1f865b14"
+    },
+    {
+      "id": "w7-043",
+      "repo": "adobe/rules_gitops",
+      "url": "https://github.com/adobe/rules_gitops",
+      "sha": "16ff312741391e1772df69d5cedc687d7f1400f7"
+    },
+    {
+      "id": "w7-044",
+      "repo": "o-be-one/kubernetes-at-home",
+      "url": "https://github.com/o-be-one/kubernetes-at-home",
+      "sha": "7ae418c539e82ba77f6d0ee6296e5407381e6017"
+    },
+    {
+      "id": "w7-045",
+      "repo": "inno-devops-labs/SRE-Intro",
+      "url": "https://github.com/inno-devops-labs/SRE-Intro",
+      "sha": "785a002bd9e2f5b1845537b6b61193da63e22ed7"
+    },
+    {
+      "id": "w7-046",
+      "repo": "chrede88/home-ops",
+      "url": "https://github.com/chrede88/home-ops",
+      "sha": "5b334ea6d9dfd8571ee9b37df6ab16216c984f64"
+    },
+    {
+      "id": "w7-047",
+      "repo": "SuchanMadhikarmi/kubernetes-zero-to-production",
+      "url": "https://github.com/SuchanMadhikarmi/kubernetes-zero-to-production",
+      "sha": "aaef2c839380b3b6a9ac52564bc1b9c84992c4ba"
+    },
+    {
+      "id": "w7-048",
+      "repo": "hyperspike/argocd-cluster-register",
+      "url": "https://github.com/hyperspike/argocd-cluster-register",
+      "sha": "ec1e53d79aa477b32bdd558151d1ad2c07f35d41"
+    },
+    {
+      "id": "w7-049",
+      "repo": "nicholaswilde/home-cluster",
+      "url": "https://github.com/nicholaswilde/home-cluster",
+      "sha": "c39d2c5976e8520a1815416745c36d1eb01a5e3c"
+    },
+    {
+      "id": "w7-050",
+      "repo": "pipe-cd/examples",
+      "url": "https://github.com/pipe-cd/examples",
+      "sha": "0765b001b0fe473ebfd7c2b79a7ec7dfa2c44834"
+    },
+    {
+      "id": "w7-051",
+      "repo": "devxp-tech/gitops",
+      "url": "https://github.com/devxp-tech/gitops",
+      "sha": "6893145fc32c6f9804badf006b9b08867b4c9959"
+    },
+    {
+      "id": "w7-052",
+      "repo": "sourcegraph/deploy-sourcegraph-k8s",
+      "url": "https://github.com/sourcegraph/deploy-sourcegraph-k8s",
+      "sha": "01cf60807baaca72c34d15f43c9be2d6f63d2cea"
+    },
+    {
+      "id": "w7-053",
+      "repo": "Mininglamp-OSS/octo-deployment",
+      "url": "https://github.com/Mininglamp-OSS/octo-deployment",
+      "sha": "0134ab21f44ff07c8be1de83b749937e1b11506b"
+    },
+    {
+      "id": "w7-054",
+      "repo": "jr0dd/home-ops",
+      "url": "https://github.com/jr0dd/home-ops",
+      "sha": "80c8e0fc131dc965dc5eb19cb9b5b84e6732a3d6"
+    },
+    {
+      "id": "w7-055",
+      "repo": "kbst/terraform-provider-kustomization",
+      "url": "https://github.com/kbst/terraform-provider-kustomization",
+      "sha": "701bfca08449c6b149de656711a54243cdaad9b1"
+    },
+    {
+      "id": "w7-056",
+      "repo": "adsblol/infra",
+      "url": "https://github.com/adsblol/infra",
+      "sha": "b4712ea731855fc0ba71755eddff623521795e42"
+    },
+    {
+      "id": "w7-057",
+      "repo": "DevOpsHiveHQ/kustomize-plugin-merger",
+      "url": "https://github.com/DevOpsHiveHQ/kustomize-plugin-merger",
+      "sha": "65d83da48e90ef18a884a420696cb70e4dad1a9b"
+    },
+    {
+      "id": "w7-058",
+      "repo": "bbl/secretize",
+      "url": "https://github.com/bbl/secretize",
+      "sha": "c7235e48f276abadb0e428d846d9c59051b0aed5"
+    },
+    {
+      "id": "w7-059",
+      "repo": "terotuomala/k3s-kustomize-skaffold-k3d-example",
+      "url": "https://github.com/terotuomala/k3s-kustomize-skaffold-k3d-example",
+      "sha": "24b3802ef79cf871762ef392c900367677406755"
+    },
+    {
+      "id": "w7-060",
+      "repo": "yeahdongcn/kustohelmize",
+      "url": "https://github.com/yeahdongcn/kustohelmize",
+      "sha": "cfc03ca9aaf4eb3c86b0a72eb777d14514c4aa5a"
+    },
+    {
+      "id": "w7-061",
+      "repo": "mihailtd/demo-monorepo",
+      "url": "https://github.com/mihailtd/demo-monorepo",
+      "sha": "e1a2231346aa19b14097fc7b4eab977a841b6181"
+    },
+    {
+      "id": "w7-062",
+      "repo": "benthosdev/benthos-captain",
+      "url": "https://github.com/benthosdev/benthos-captain",
+      "sha": "c884e63ddbf92f4976b3cbfac1a8da8bc9c5815e"
+    },
+    {
+      "id": "w7-063",
+      "repo": "tuupola/php-docker-k8s",
+      "url": "https://github.com/tuupola/php-docker-k8s",
+      "sha": "12c2ed6116764a62a843621f77051ceb3bc18351"
+    },
+    {
+      "id": "w7-064",
+      "repo": "Randsw/proxmox-capi-talos",
+      "url": "https://github.com/Randsw/proxmox-capi-talos",
+      "sha": "079f580ab48262bea6a3b0282981f0cdf8b20c95"
+    },
+    {
+      "id": "w7-065",
+      "repo": "L-U-C-K-Y/kustomize-with-multiple-envs",
+      "url": "https://github.com/L-U-C-K-Y/kustomize-with-multiple-envs",
+      "sha": "25ca275cbe90a16b7117da1e2474913699ad5d78"
+    },
+    {
+      "id": "w7-066",
+      "repo": "kubeshop/monokle-cli",
+      "url": "https://github.com/kubeshop/monokle-cli",
+      "sha": "78302b1240204b8ec091366a6bc2614530eef14e"
+    },
+    {
+      "id": "w7-067",
+      "repo": "lanzafame/ipfs-cluster-k8s",
+      "url": "https://github.com/lanzafame/ipfs-cluster-k8s",
+      "sha": "59a3f85d8c152c28aa833609fac3a438ddcee7eb"
+    },
+    {
+      "id": "w7-068",
+      "repo": "pngouin/k8s-ory-example",
+      "url": "https://github.com/pngouin/k8s-ory-example",
+      "sha": "ef583e243e25ae960004bb5b2cd3a2289c8e2ce6"
+    },
+    {
+      "id": "w7-069",
+      "repo": "treebeardtech/kubeflow-bootstrap",
+      "url": "https://github.com/treebeardtech/kubeflow-bootstrap",
+      "sha": "8bbd294d45f1c6cde313f38cfdc4e3a485ad690a"
+    },
+    {
+      "id": "w7-070",
+      "repo": "helmut-hoffer-von-ankershoffen/jetson",
+      "url": "https://github.com/helmut-hoffer-von-ankershoffen/jetson",
+      "sha": "b8dd14f8e35d10b406292287d3162eb08cdb48f7"
+    },
+    {
+      "id": "w7-071",
+      "repo": "vjanz/kubernetes-demo-gitops",
+      "url": "https://github.com/vjanz/kubernetes-demo-gitops",
+      "sha": "89e82746a2ffd3d471ccefddf588d5b934764450"
+    },
+    {
+      "id": "w7-072",
+      "repo": "romapres2010/goapp",
+      "url": "https://github.com/romapres2010/goapp",
+      "sha": "6076d7efb95b6a50b909f82ffffc11f7e8ef048d"
+    },
+    {
+      "id": "w7-073",
+      "repo": "ilya-lesikov/gke-demo",
+      "url": "https://github.com/ilya-lesikov/gke-demo",
+      "sha": "1e83901c670a6be505362bacafee87568521fc9c"
+    },
+    {
+      "id": "w7-074",
+      "repo": "orangeboyChen/codebuddy2api",
+      "url": "https://github.com/orangeboyChen/codebuddy2api",
+      "sha": "6fd34a35bcf669402875bc97e6c2c9509ec9aa01"
+    }
+  ],
+  "negativeControls": [
+    {
+      "repo": "Pumba98/flux2-gitops",
+      "url": "https://github.com/Pumba98/flux2-gitops",
+      "sha": "5e398fe27414ea186df0ccd47f267d2cb40f437c"
+    },
+    {
+      "repo": "opspresso/argocd-env-apps",
+      "url": "https://github.com/opspresso/argocd-env-apps",
+      "sha": "8d3b41b965a3d2467429e9b2d9e10fcb4ccb7a96"
+    },
+    {
+      "repo": "Obmondo/kubeaid-cli",
+      "url": "https://github.com/Obmondo/kubeaid-cli",
+      "sha": "4ea9cb6fc65dbfe04eebd2968d0ab73e5bb120ad"
+    },
+    {
+      "repo": "eyulf/homelab",
+      "url": "https://github.com/eyulf/homelab",
+      "sha": "c72b16000a216fc5a90fe180acea17f706e29cb8"
+    },
+    {
+      "repo": "Minh141120/awesome-homelab",
+      "url": "https://github.com/Minh141120/awesome-homelab",
+      "sha": "84cf0e2f036dad2e9417dfb2c74b1dfd8c51d0dd"
+    },
+    {
+      "repo": "cloudogu/gitops-build-lib",
+      "url": "https://github.com/cloudogu/gitops-build-lib",
+      "sha": "b8886cd1b0da96cda96086ae8fdaed6a3c361d96"
+    },
+    {
+      "repo": "elastic/harp",
+      "url": "https://github.com/elastic/harp",
+      "sha": "cb677ec97979958fd8058019d2cf028978b5d274"
+    },
+    {
+      "repo": "hammadhaqqani/awesome-devops-ai",
+      "url": "https://github.com/hammadhaqqani/awesome-devops-ai",
+      "sha": "6b5defa268f1a93c63bbf9f800a5f02f3b09e944"
+    },
+    {
+      "repo": "mykso/myks",
+      "url": "https://github.com/mykso/myks",
+      "sha": "66068b080e8e50eaf51841684a2084c15ecceab9"
+    },
+    {
+      "repo": "raffis/gitops-zombies",
+      "url": "https://github.com/raffis/gitops-zombies",
+      "sha": "1285d082fd0b1de6c42d472f40260cb13c14a204"
+    },
+    {
+      "repo": "edenlabllc/rmk",
+      "url": "https://github.com/edenlabllc/rmk",
+      "sha": "d43bd9c96e92c04faaca37d3ac8adf9a5206e672"
+    },
+    {
+      "repo": "stefanprodan/flux-aio",
+      "url": "https://github.com/stefanprodan/flux-aio",
+      "sha": "31e7372782c6b2617091e6608f7151260f50802b"
+    }
+  ]
+}

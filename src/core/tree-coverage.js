@@ -55,8 +55,11 @@ function treePath(p) {
  * missing from the workspace on a COMPLETE read. Presence is judged from this list
  * (`presentButUnread`), never from the workspace alone.
  *
+ * `unreadReasons` ({ path: sentence }) says why a listed lockfile was not handed over: a rule that needs the
+ * file reports that reason (`unreadReasonsOf`), not "absent".
+ *
  * @param {object|null|undefined} raw
- * @returns {{ truncated: boolean, filesAnalysed: number|null, filesInRepo: number|null, treePaths: Set<string>|null } | null}
+ * @returns {{ truncated: boolean, filesAnalysed: number|null, filesInRepo: number|null, treePaths: Set<string>|null, unreadReasons?: Map<string, string> } | null}
  */
 function normaliseCoverage(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -64,7 +67,9 @@ function normaliseCoverage(raw) {
   const list = Array.isArray(raw.treePaths) ? raw.treePaths : raw.treePaths instanceof Set ? [...raw.treePaths] : null;
   const treePaths = list ? new Set(list.map(treePath).filter(Boolean)) : null;
   if (!truncated && !treePaths) return null;
-  return { truncated, filesAnalysed: wholeNumber(raw.filesAnalysed), filesInRepo: wholeNumber(raw.filesInRepo), treePaths };
+  const given = raw.unreadReasons && typeof raw.unreadReasons === 'object' ? raw.unreadReasons : null;
+  const pairs = given ? (given instanceof Map ? [...given] : Object.entries(given)).filter(([p, why]) => treePath(p) && typeof why === 'string' && why) : [];
+  return { truncated, filesAnalysed: wholeNumber(raw.filesAnalysed), filesInRepo: wholeNumber(raw.filesInRepo), treePaths, ...(pairs.length ? { unreadReasons: new Map(pairs.map(([p, why]) => [treePath(p), why.slice(0, 200)])) } : {}) };
 }
 
 /**
@@ -103,6 +108,12 @@ function presentButUnread(source, rels) {
   return rels.map(treePath).filter((r) => r && c.treePaths.has(r));
 }
 
+/** Every listed file the loader gave a reason for not reading: `[path, sentence]` in path order; empty without reasons. */
+function unreadReasonsOf(source) {
+  const c = coverageOf(source);
+  return c && c.unreadReasons ? [...c.unreadReasons].sort((a, b) => (a[0] < b[0] ? -1 : 1)) : [];
+}
+
 /** The coverage fact without the tree list: what a result or a verdict carries. */
 function publicCoverage(source) {
   const c = coverageOf(source);
@@ -121,4 +132,4 @@ function partialTreeCounts(source) {
   return 'only part of the repository was read';
 }
 
-module.exports = { normaliseCoverage, coverageOf, isPartialTree, presentButUnread, publicCoverage, partialTreeCounts };
+module.exports = { normaliseCoverage, coverageOf, isPartialTree, presentButUnread, unreadReasonsOf, publicCoverage, partialTreeCounts };

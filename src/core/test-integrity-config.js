@@ -54,7 +54,7 @@ const RUNNER_CONFIG_NAME_RE = /^(?:(?:jest|vitest|vitest\.workspace|playwright|c
 // A file shared with other tools (a linter, a formatter, a build): `[section]` files, package.json, Makefile, CI.
 const SECTIONED_NAME_RE = /^(?:tox\.ini|setup\.cfg|pyproject\.toml)$/i;
 const OTHER_SHARED_NAME_RE = /^(?:package\.json|(?:GNU)?Makefile|\.gitlab-ci\.yml|azure-pipelines\.yml)$/i;
-const CI_DIRS = new Set(['.github', '.gluecron', '.gitea', '.circleci']);
+const CI_DIRS = new Set(['.github', '.merjax', '.gluecron', '.gitea', '.circleci']); // retired-ok: compatibility workflow directory
 
 const baseName = (file) => String(file).replace(/\\/g, '/').split('/').pop();
 

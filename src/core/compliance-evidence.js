@@ -20,6 +20,8 @@
  * Pure: takes the runner summary, returns data. The reporter writes files.
  */
 
+const fs = require('fs');
+const path = require('path');
 const {
   getComplianceMapping, hasExplicitMapping, listMappedModules,
   OWASP_TOP10, CIS_CONTROLS,
@@ -177,4 +179,180 @@ function renderComplianceMarkdown(evidence, meta = {}) {
   return lines.join('\n');
 }
 
-module.exports = { buildComplianceEvidence, renderComplianceMarkdown, bucketOf };
+const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
+const CRA_MAX_READ_BYTES = 64 * 1024;
+const CRA_WORDING_NOTICE = 'Supporting vulnerability-handling evidence only; does not certify EU CRA conformity or replace legal counsel.';
+
+function readRepoFileSafe(projectRoot, relPath) {
+  if (!projectRoot || typeof projectRoot !== 'string') return null;
+  try {
+    const rootReal = fs.realpathSync(projectRoot);
+    const candidate = path.join(rootReal, relPath);
+    const st = fs.lstatSync(candidate);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > CRA_MAX_READ_BYTES) return null;
+    const real = fs.realpathSync(candidate);
+    const prefix = rootReal.endsWith(path.sep) ? rootReal : `${rootReal}${path.sep}`;
+    return real.startsWith(prefix) ? fs.readFileSync(real, 'utf8') : null;
+  } catch { return null; } // error-ok — optional evidence file absent or unreadable
+}
+
+function parseIsoUtc(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!ISO_UTC_RE.test(trimmed)) return null;
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? { ms, iso: new Date(ms).toISOString() } : null;
+}
+
+function trimNonEmpty(v) {
+  return typeof v === 'string' && v.trim().length > 0 ? v.trim() : null;
+}
+
+function discoverDisclosureContact(projectRoot, explicitContact) {
+  const direct = trimNonEmpty(explicitContact);
+  if (direct) return { status: 'recorded', source: 'explicit', contact: direct, reason: null };
+  for (const rel of ['.well-known/security.txt', 'security.txt', 'SECURITY.md']) {
+    const text = readRepoFileSafe(projectRoot, rel);
+    if (!text) continue;
+    const contactLine = text.match(/^\s*Contact\s*:\s*(\S+)/mi);
+    const emailMatch = text.match(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/);
+    const hit = contactLine ? contactLine[1].trim() : (emailMatch ? emailMatch[0] : null);
+    if (hit) return { status: 'recorded', source: rel, contact: hit, reason: null };
+  }
+  return {
+    status: 'not_checked',
+    source: null,
+    contact: null,
+    reason: 'No SECURITY.md, .well-known/security.txt, or explicit disclosure contact found',
+  };
+}
+
+function normalizeCraRecord(raw) {
+  const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const id = trimNonEmpty(r.id);
+  const detected = parseIsoUtc(r.detectedAt);
+  const warn24 = parseIsoUtc(r.earlyWarning24hAt);
+  const notif72 = parseIsoUtc(r.notification72hAt);
+  const final14 = parseIsoUtc(r.finalReport14dAt);
+  const patchVersion = trimNonEmpty(r.patchVersion);
+  const remediationSummary = trimNonEmpty(r.remediationSummary);
+  const deadline24Ms = detected ? detected.ms + 24 * 3600 * 1000 : null;
+  const deadline72Ms = detected ? detected.ms + 72 * 3600 * 1000 : null;
+  const deadline14dMs = detected ? detected.ms + 14 * 24 * 3600 * 1000 : null;
+
+  const missingFields = [];
+  if (!id) missingFields.push('id');
+  if (!detected) missingFields.push('detectedAt');
+  if (!warn24) missingFields.push('earlyWarning24hAt');
+  if (!notif72) missingFields.push('notification72hAt');
+  if (!patchVersion) missingFields.push('patchVersion');
+  if (!remediationSummary) missingFields.push('remediationSummary');
+
+  const enisa24hStatus = !detected || !warn24 ? 'not_checked' : (warn24.ms <= deadline24Ms ? 'recorded_within_sla' : 'recorded_late');
+  const enisa72hStatus = !detected || !notif72 ? 'not_checked' : (notif72.ms <= deadline72Ms ? 'recorded_within_sla' : 'recorded_late');
+
+  return {
+    id,
+    status: missingFields.length === 0 ? 'recorded' : 'not_checked',
+    detectedAtUtc: detected ? detected.iso : null,
+    enisaNotificationTrail: {
+      earlyWarning24hAtUtc: warn24 ? warn24.iso : null,
+      earlyWarning24hDeadlineUtc: deadline24Ms !== null ? new Date(deadline24Ms).toISOString() : null,
+      earlyWarning24hStatus: enisa24hStatus,
+      notification72hAtUtc: notif72 ? notif72.iso : null,
+      notification72hDeadlineUtc: deadline72Ms !== null ? new Date(deadline72Ms).toISOString() : null,
+      notification72hStatus: enisa72hStatus,
+      finalReport14dAtUtc: final14 ? final14.iso : null,
+      finalReport14dDeadlineUtc: deadline14dMs !== null ? new Date(deadline14dMs).toISOString() : null,
+    },
+    remediation: {
+      status: patchVersion && remediationSummary ? 'recorded' : 'not_checked',
+      patchVersion,
+      summary: remediationSummary,
+    },
+    missingFields,
+  };
+}
+
+/**
+ * EU CRA vulnerability-handling log builder (GT-D.14): captures disclosure
+ * contact, 24h/72h ENISA notification trail, and patch/remediation records.
+ * Honest `not_checked` whenever fields are absent — never fabricates dates.
+ */
+function buildCraVulnerabilityHandlingLog(projectRoot, options = {}) {
+  let fileData = null;
+  let fileParseReason = null;
+  const hasExplicitRecords = Array.isArray(options.records) || Array.isArray(options.enisaNotifications);
+  if (!hasExplicitRecords && projectRoot) {
+    const rawJson = readRepoFileSafe(projectRoot, '.gatetest/cra-vuln-log.json');
+    if (rawJson !== null) {
+      try { fileData = JSON.parse(rawJson); } catch { fileParseReason = '.gatetest/cra-vuln-log.json is invalid JSON'; }
+    }
+  }
+  const explicitContact = options.disclosureContact || (fileData && !Array.isArray(fileData) ? fileData.disclosureContact : null);
+  const disclosureContact = discoverDisclosureContact(projectRoot, explicitContact);
+  const rawRecords = Array.isArray(options.records)
+    ? options.records
+    : (Array.isArray(options.enisaNotifications)
+      ? options.enisaNotifications
+      : (Array.isArray(fileData) ? fileData : (fileData && Array.isArray(fileData.records) ? fileData.records : [])));
+  const entries = rawRecords.map(normalizeCraRecord);
+
+  const missingFields = [];
+  if (disclosureContact.status !== 'recorded') missingFields.push('disclosureContact');
+  if (entries.length === 0) missingFields.push('records');
+  entries.forEach((entry, idx) => {
+    for (const f of entry.missingFields) missingFields.push(`records[${idx}].${f}`);
+  });
+
+  let status = 'recorded';
+  let reason = null;
+  if (fileParseReason) {
+    status = 'not_checked';
+    reason = fileParseReason;
+  } else if (disclosureContact.status !== 'recorded' && entries.length === 0) {
+    status = 'not_checked';
+    reason = 'No vulnerability-handling records or disclosure contact provided';
+  } else if (missingFields.length > 0) {
+    status = 'partial';
+    reason = 'One or more vulnerability-handling fields are absent and remain not_checked';
+  }
+
+  return {
+    status,
+    reason,
+    disclosureContact,
+    records: entries,
+    missingFields,
+    wordingNotice: CRA_WORDING_NOTICE,
+  };
+}
+
+function renderCraVulnerabilityHandlingMarkdown(log) {
+  const lines = [
+    '## EU CRA Vulnerability-Handling Log (Evidence)',
+    '',
+    `Status: **${String(log.status || 'not_checked').toUpperCase()}**${log.reason ? ` — ${log.reason}` : ''}`,
+    `Disclosure contact: ${log.disclosureContact && log.disclosureContact.contact ? `${log.disclosureContact.contact} (${log.disclosureContact.source})` : 'NOT CHECKED'}`,
+    '',
+  ];
+  if (!Array.isArray(log.records) || log.records.length === 0) {
+    lines.push('No vulnerability-handling entries recorded (NOT CHECKED).', '');
+  } else {
+    lines.push('| ID | Detected (UTC) | 24h ENISA | 72h ENISA | Patch | Status |', '|---|---|---|---|---|---|');
+    for (const r of log.records) {
+      lines.push(`| ${r.id || 'NOT CHECKED'} | ${r.detectedAtUtc || 'NOT CHECKED'} | ${r.enisaNotificationTrail.earlyWarning24hStatus} | ${r.enisaNotificationTrail.notification72hStatus} | ${r.remediation.patchVersion || 'NOT CHECKED'} | ${r.status} |`);
+    }
+    lines.push('');
+  }
+  lines.push(`_${log.wordingNotice || CRA_WORDING_NOTICE}_`, '');
+  return lines.join('\n');
+}
+
+module.exports = {
+  buildComplianceEvidence,
+  renderComplianceMarkdown,
+  bucketOf,
+  buildCraVulnerabilityHandlingLog,
+  renderCraVulnerabilityHandlingMarkdown,
+};

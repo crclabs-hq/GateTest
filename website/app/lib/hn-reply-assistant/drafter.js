@@ -28,6 +28,7 @@ const { wrapUntrusted, scanOutputForLeaks, ANTI_INJECTION_PREAMBLE } = require("
 // Daily server-key ceiling (Usage Doctrine Meter 3, rule 9): this caller spends
 // GateTest's own key, so it is checked before and booked after.
 const { checkServerSpend, recordServerSpend, describeNotChecked } = require("../server-spend-guard");
+const { modules: { total: TOTAL_MODULES } } = require("../../data/site-stats.json");
 
 const DRAFT_BANNER = "[DRAFT — REVIEW BEFORE POSTING]";
 const MAX_VOICE_EXAMPLES = 8;
@@ -69,7 +70,7 @@ function composeSystemPrompt({ voiceExamples = [], productContext = {} } = {}) {
     "",
     "Style rules:",
     "- Direct, no marketing speak. HN punishes hype.",
-    "- Concrete numbers when claiming things (125 modules, $99/scan, etc.)",
+    `- Concrete numbers when claiming things (${TOTAL_MODULES} modules, $99/scan, etc.)`,
     "- Concede points the commenter has right — never argue for the sake of arguing.",
     "- If the commenter raises a feature we don't have yet, say so and add it to the public roadmap.",
     "- If they ask about a competitor we honestly lose to (CodeQL on deep taint), say so.",

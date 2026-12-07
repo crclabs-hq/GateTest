@@ -88,6 +88,7 @@ const { apiBaseUrl, siteUrl } = require('../src/core/site-url.js');
 const { withRef } = require('../src/core/attribution.js');
 const { budgetVerdictSentence, GATE_LABELS, licenseNotCheckedEntries } = require('../src/core/gate-status.js');
 const { applyEmbedderArtifactPolicy, resolveVisualStorage, artifactsDisabled } = require('../src/core/report-paths.js');
+const { DEFECT_INTAKE_TOOL_SPEC, dispatchDefectIntakeTool } = require('../src/core/defect-intake.js');
 
 // Move 17 (2026-10-15): this server scans checkouts it does not own, and
 // until now every scan_local / run_module / verify_fix wrote eight files
@@ -967,6 +968,11 @@ const TOOLS = [
         maxFiles: { type: 'number', description: 'Optional maximum file cap when scanning realCorpusDir (1-10000)' },
       },
     },
+  },
+  {
+    name: 'report_defect',
+    description: DEFECT_INTAKE_TOOL_SPEC.description,
+    inputSchema: DEFECT_INTAKE_TOOL_SPEC.inputSchema,
   },
 ];
 
@@ -2716,6 +2722,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'sovereign_ci_template':
       case 'sovereign_trust_verify':
       case 'sovereign_calibrate':    _result = dispatchSovereignTool(name, args); break;
+      case 'report_defect':          _result = await handleReportDefect(args); break;
       default:
         _result = { content: [{ type: 'text', text: `Unknown tool: ${name}` }], isError: true };
     }
@@ -2825,31 +2832,19 @@ function describeArtifactPolicy(policy) {
   return `scans write nothing into the checkout${dropped}`;
 }
 
+function handleReportDefect(args, options) {
+  return dispatchDefectIntakeTool(args, options);
+}
+
 // Test-only surface — NOT part of the MCP protocol. See tests/mcp-verify-fix.test.js,
 // tests/mcp-eyes-tools.test.js and tests/report-dir-everywhere.test.js.
 export {
-  TOOLS,
-  isBrowserSkipCheck,
-  ARTIFACT_POLICY,
+  TOOLS, isBrowserSkipCheck, ARTIFACT_POLICY,
   handleScanLocal, handleRunModule, handleFixIssue, handleExplainFinding, handleVerifyFix,
-  handleCaptureScreenshot,
-  handleGetVisualDiff,
-  handleRunLiveChecks,
-  handleGetProductionErrors,
-  handleRunTests,
-  handleStreamLogs,
-  handleQueryDb,
-  handleHttpRequest,
-  handleResolveStackTrace,
-  handleBlameRegression,
-  handleSovereignAibom,
-  handleSovereignPhpAudit,
-  handleSovereignIdeAudit,
-  handleSovereignCiTemplate,
-  handleSovereignTrustVerify,
-  handleSovereignCalibrate,
-  normalizeRelPath,
-  pathsTailMatch,
-  collectFlaggedChecks,
-  formatScanResult,
+  handleCaptureScreenshot, handleGetVisualDiff, handleRunLiveChecks, handleGetProductionErrors,
+  handleRunTests, handleStreamLogs, handleQueryDb, handleHttpRequest,
+  handleResolveStackTrace, handleBlameRegression, handleReportDefect,
+  handleSovereignAibom, handleSovereignPhpAudit, handleSovereignIdeAudit,
+  handleSovereignCiTemplate, handleSovereignTrustVerify, handleSovereignCalibrate,
+  normalizeRelPath, pathsTailMatch, collectFlaggedChecks, formatScanResult,
 };

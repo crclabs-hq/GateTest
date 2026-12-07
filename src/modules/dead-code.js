@@ -12,6 +12,12 @@ const { buildImportGraph, reverseGraph, JS_EXTS } = require('../core/import-grap
 const { pythonImporters } = require('../core/python-imports');
 const { parseExportsWithAcorn } = require('./dead-code-extractor');
 const { isPartialTree, partialTreeCounts } = require('../core/tree-coverage');
+const { maskSource } = require('../core/source-strip');
+
+// GT-F.263 / KI 200: module-private preload allow-list declarations that are
+// never referenced anywhere in the file (unwired allow-list / dead security list).
+const PRELOAD_ALLOWLIST_DECL_RE = /^[ \t]*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]{1,120})?=\s*(?:\[|\{|new\s+(?:Set|Map)\s*\(|Object\.freeze\s*\()/gm;
+const PRELOAD_ALLOWLIST_NAME_RE = /(?:preload[\w$]*(?:allow|white|permit|list|set|origins?|hosts?|paths?|urls?|assets?)|(?:allow|allowed|white|whitelisted|permit|permitted)[\w$]*preload)/i;
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -85,20 +91,21 @@ class DeadCodeModule extends BaseModule {
     if (scanRootIsSubtree(projectRoot)) {
       result.addCheck('dead-code:subtree-not-checked', true, {
         severity: 'info',
-        notChecked: true,
+        notChecked: true, reasonKind: 'scan-root',
         message: 'Unused-export and orphaned-file checks not run: the scan path is a subdirectory of a repository, so importers outside it are invisible. Scan the repository root to check them.',
       });
     } else if (isPartialTree(config)) {
       // "Nothing imports it" is an ABSENCE: the importer may be in a file this run never read.
       result.addCheck('dead-code:partial-tree-not-checked', true, {
         severity: 'info',
-        notChecked: true,
+        notChecked: true, reasonKind: 'partial-tree',
         message: `Unused-export and orphaned-file checks NOT run: ${partialTreeCounts(config)}, so importers in unread files are invisible.`,
       });
     } else {
       totalIssues += this._flagUnusedExports(index, result, ignorePatterns);
       totalIssues += this._flagOrphanedFiles(index, result, ignorePatterns, reach);
     }
+    totalIssues += this._flagUnusedPreloadAllowlists(files, projectRoot, result, ignorePatterns);
     totalIssues += this._flagCommentedOutBlocks(files, projectRoot, result, ignorePatterns);
 
     result.addCheck('dead-code:summary', true, {
@@ -277,6 +284,33 @@ class DeadCodeModule extends BaseModule {
         }
       }
       emit(runStart, run);
+    }
+    return issues;
+  }
+
+  _flagUnusedPreloadAllowlists(files, projectRoot, result, ignorePatterns = []) {
+    let issues = 0;
+    for (const file of files) {
+      if (path.extname(file).toLowerCase() === '.py') continue;
+      const rel = repoRelative(projectRoot, file);
+      if (this._isTestPath(rel) || this._matchesIgnorePattern(rel, ignorePatterns)) continue;
+      let content; try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      if (!/preload/i.test(content)) continue;
+      const masked = maskSource(content, file);
+      PRELOAD_ALLOWLIST_DECL_RE.lastIndex = 0;
+      let m;
+      while ((m = PRELOAD_ALLOWLIST_DECL_RE.exec(masked)) !== null) {
+        const name = m[1];
+        if (!PRELOAD_ALLOWLIST_NAME_RE.test(name)) continue;
+        const uses = masked.match(new RegExp(`(?<![\\w$.])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w$])`, 'g')) || [];
+        if (uses.length > 1) continue;
+        const line = masked.slice(0, m.index).split(/\r?\n/).length;
+        issues += this._flag(result, `dead-code:unused-preload-allowlist:${rel}:${line}:${name}`, {
+          severity: 'warning', file: rel, line, symbol: name,
+          message: `\`${name}\` at ${rel}:${line} declares a preload allow-list that is never referenced — wire it up or delete the dead list`,
+          suggestion: `Reference \`${name}\` in your preload check or remove the unused declaration.`,
+        });
+      }
     }
     return issues;
   }

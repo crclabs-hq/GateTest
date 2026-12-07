@@ -37,6 +37,10 @@ const { Caps, anthropicJudge, judgeAll } = require('./lib/judge/client');
 const { combine } = require('./lib/judge/stats');
 const C = require('./lib/judge/calibration');
 const { buildOutputs } = require('./lib/judge/verdicts');
+const {
+  adjudicateFindingJudgments,
+  rollupRuleStandingFromJudgments,
+} = require('../src/core/judging-adjudication');
 const { cacheDir: keyCacheDir } = require('./lib/answer-key-fetch');
 const agent = require('./lib/judge/agent');
 
@@ -44,7 +48,13 @@ const DEFAULT_CALIBRATION = path.join(__dirname, '..', 'reliability-corpus', 'ju
 const DATASETS = path.join(__dirname, '..', 'reliability-corpus', 'answer-keys', 'datasets.json');
 
 function parseArgs(argv) {
-  const o = { reports: [], calibrate: false, limit: 200, maxCalls: 400, maxUsd: 5, calibration: DEFAULT_CALIBRATION, calibrationOut: DEFAULT_CALIBRATION, outDir: path.join('.gatetest', 'judge-out'), cacheDir: null, repoLabel: 'unspecified', date: new Date().toISOString().slice(0, 10), models: {} };
+  const o = {
+    reports: [], calibrate: false, limit: 200, maxCalls: 400, maxUsd: 5,
+    calibration: DEFAULT_CALIBRATION, calibrationOut: DEFAULT_CALIBRATION,
+    outDir: path.join('.gatetest', 'judge-out'), cacheDir: null,
+    repoLabel: 'unspecified', date: new Date().toISOString().slice(0, 10),
+    models: {}, adjudications: null, strictIndependence: false, rollupOut: null,
+  };
   const val = (i) => { if (i >= argv.length) throw new Error(`${argv[i - 1]} needs a value`); return argv[i]; };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -68,6 +78,9 @@ function parseArgs(argv) {
     else if (a === '--baseline-findings') o.baselineFindings = path.resolve(val(++i));
     else if (a === '--repos-dir') o.reposDir = path.resolve(val(++i));
     else if (a === '--key-results') o.keyResults = path.resolve(val(++i));
+    else if (a === '--adjudications') o.adjudications = path.resolve(val(++i));
+    else if (a === '--strict-independence') o.strictIndependence = true;
+    else if (a === '--rollup-out') o.rollupOut = path.resolve(val(++i));
     else throw new Error(`unknown option ${a}`);
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(o.date)) throw new Error(`--date must be YYYY-MM-DD, got ${o.date}`);
@@ -185,21 +198,55 @@ async function liveRows(o, judge, log) {
   return { rows, models, notChecked, caps };
 }
 
+/** Load optional third-party adjudications keyed by finding id. */
+function loadAdjudications(file) {
+  if (!file) return null;
+  const raw = readJson(file);
+  if (Array.isArray(raw)) {
+    const map = {};
+    for (const item of raw) {
+      if (item && (item.id || item.findingId)) map[item.id || item.findingId] = item;
+    }
+    return map;
+  }
+  if (raw && typeof raw === 'object') return raw;
+  throw new Error('--adjudications file must be a JSON object or array');
+}
+
+/** Adjudicate and roll up a batch of dual-judge records directly through ADR-034 adjudication. */
+function evaluateJudgementBatch(records, options = {}) {
+  const outcomes = Array.isArray(records) ? records.map((rec) => adjudicateFindingJudgments(rec)) : [];
+  const rollup = rollupRuleStandingFromJudgments(records, options);
+  return { outcomes, rollup };
+}
+
 async function judgeReports(o, judge, log) {
   if (!o.importJudgements && (!o.reports.length || !o.root)) throw new Error('judging needs --report and --root (or use --calibrate)');
   const calibration = fs.existsSync(o.calibration) ? readJson(o.calibration) : null;
+  const adjudications = o.adjudications ? loadAdjudications(o.adjudications) : null;
   const src = o.importJudgements ? importedRows(o, log) : await liveRows(o, judge, log);
   if (src.done) return src.done;
   const { rows, models, notChecked, caps } = src;
-  const out = buildOutputs({ rows, models, calibration, kappa: combine(rows).kappa, repoLabel: o.repoLabel, judgedOn: o.date });
+  const unbuildableCount = Object.values(notChecked).reduce((s, n) => s + n, 0);
+  const out = buildOutputs({
+    rows, models, calibration, kappa: combine(rows).kappa,
+    repoLabel: o.repoLabel, judgedOn: o.date,
+    adjudications, strictIndependence: o.strictIndependence, unparsedFiles: unbuildableCount,
+  });
   writeJson(path.join(o.outDir, `${out.doc.id}.json`), out.doc);
   writeJson(path.join(o.outDir, `${out.doc.id}.review.json`), out.review);
-  const nc = out.counts.notChecked + Object.values(notChecked).reduce((s, n) => s + n, 0);
-  log(`judged ${out.counts.findings}: agreed ${out.counts.agreed}, emitted ${out.counts.emitted}, disputed ${out.counts.disputed}, invalid ${out.counts.invalid}, not checked ${nc}, kappa ${out.doc.source.kappa}, spend $${caps.usd.toFixed(4)} in ${caps.calls} calls`);
-  if (src.rejected && (src.rejected.unknownIds.length || src.rejected.unattributedLines)) return { exitCode: 3, summary: { ...out.counts, notCheckedTotal: nc, rejected: src.rejected } };
+  if (o.rollupOut) writeJson(o.rollupOut, out.standingRollup);
+  const nc = out.counts.notChecked + unbuildableCount;
+  log(`judged ${out.counts.findings}: agreed ${out.counts.agreed}, adjudicated ${out.counts.adjudicated}, emitted ${out.counts.emitted}, disputed ${out.counts.disputed}, invalid ${out.counts.invalid}, blocked ${out.counts.blocked}, not checked ${nc}, kappa ${out.doc.source.kappa}, spend $${caps.usd.toFixed(4)} in ${caps.calls} calls`);
+  if (src.rejected && (src.rejected.unknownIds.length || src.rejected.unattributedLines)) {
+    return { exitCode: 3, summary: { ...out.counts, notCheckedTotal: nc, rejected: src.rejected, standingRollup: out.standingRollup } };
+  }
   // An imported answer whose quote is not in its packet cannot be told from a guess: it reads NOT CHECKED too.
   const unchecked = nc + (src.rejected ? out.counts.invalid : 0);
-  return { exitCode: unchecked ? 3 : 0, summary: { ...out.counts, notCheckedTotal: nc, unbuildable: notChecked, gated: out.gated.length } };
+  return {
+    exitCode: unchecked ? 3 : 0,
+    summary: { ...out.counts, notCheckedTotal: nc, unbuildable: notChecked, gated: out.gated.length, standingRollup: out.standingRollup },
+  };
 }
 
 /** Entry point; `deps.judge` and `deps.env` are injectable so tests never touch the network. */
@@ -229,4 +276,4 @@ if (require.main === module) {
   run(process.argv.slice(2)).then((r) => process.exit(r.exitCode), (err) => { process.stderr.write(`judge-findings: ${err.message}\n`); process.exit(1); });
 }
 
-module.exports = { run, parseArgs, resolveModels };
+module.exports = { run, parseArgs, resolveModels, loadAdjudications, evaluateJudgementBatch };

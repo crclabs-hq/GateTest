@@ -343,8 +343,8 @@ function engineReport(dir, reportDir) {
 test('real engine: the gate blocks a fixture repo, the report drives a stub-model patch, the engine re-run verifies it', async () => {
   const dir = tmp();
   try {
-    // Assembled at run time so this file holds no secret-shaped literal.
-    const token = ['ghp', '1234567890abcdefghijklmnopqrstuvwxyz12'].join('_');
+    const { crc32, base62x6 } = require('../src/core/live-credential-format'); // runtime-built checksummed token
+    const token = `ghp_q7X2p9M4k8R3t6V1n5B0c9W2z4H7jL${base62x6(crc32('q7X2p9M4k8R3t6V1n5B0c9W2z4H7jL'))}`;
     const bad = `const express = require('express');\nconst app = express();\nconst token = '${token}';\napp.get('/', (req, res) => res.send('ok'));\n`;
     fs.writeFileSync(path.join(dir, 'server.js'), bad);
     fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"fx","version":"1.0.0"}\n');

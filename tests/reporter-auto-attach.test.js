@@ -103,22 +103,47 @@ const WORKFLOW = fs.readFileSync(path.join(__dirname, '..', '.gluecron', 'workfl
 function suiteRunLines(text) {
   return text.split('\n').filter((l) => /^\s*node scripts\/run-tests\.js\b[^\n]*tests\/\*\.test\.js/.test(l));
 }
+function isSingleDisjointSuitePass(text) {
+  const runs = suiteRunLines(text);
+  if (runs.length === 0) return false;
+  if (runs.length === 1) return !/--shard\b/.test(runs[0]) || /--shard\s+1\/1\b/.test(runs[0]);
+  const seen = new Set();
+  for (const line of runs) {
+    const m = /--shard\s+(\d+)\/(\d+)\b/.exec(line);
+    if (!m) return false;
+    const idx = Number(m[1]);
+    const count = Number(m[2]);
+    if (count !== runs.length || idx < 1 || idx > count || seen.has(idx)) return false;
+    seen.add(idx);
+  }
+  return seen.size === runs.length;
+}
 function actionsExportBeforeSuite(text) {
   const lines = text.split('\n');
-  const at = lines.findIndex((l) => /^\s*node scripts\/run-tests\.js\b[^\n]*tests\/\*\.test\.js/.test(l));
-  if (at < 0) return false;
-  const before = lines.slice(0, at).join('\n');
-  return /^\s*export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq\/GateTest\s*$/m.test(before);
+  const suiteIdxs = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (/^\s*node scripts\/run-tests\.js\b[^\n]*tests\/\*\.test\.js/.test(lines[i])) suiteIdxs.push(i);
+  }
+  if (suiteIdxs.length === 0) return false;
+  return suiteIdxs.every((at) => {
+    let start = 0;
+    for (let j = at - 1; j >= 0; j -= 1) {
+      if (/--lane\s+'/.test(lines[j])) { start = j; break; }
+    }
+    const before = lines.slice(start, at).join('\n');
+    return /^\s*export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq\/GateTest\s*$/m.test(before);
+  });
 }
 
-test('merge gate: exactly one full-suite run, and it exports the Actions environment first', () => {
-  assert.strictEqual(suiteRunLines(WORKFLOW).length, 1, 'the gate must run tests/*.test.js once');
-  assert.ok(actionsExportBeforeSuite(WORKFLOW), 'the suite step must export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=... before running');
+test('merge gate: exactly one full-suite pass (unsharded or disjoint shards 1..N), and every shard exports the Actions environment first', () => {
+  assert.strictEqual(isSingleDisjointSuitePass(WORKFLOW), true, 'the gate must run each file in tests/*.test.js exactly once');
+  assert.ok(actionsExportBeforeSuite(WORKFLOW), 'every suite lane must export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=... before running');
 });
 
-test('control: a second suite run, or a dropped export, is caught by the same checks', () => {
+test('control: a duplicate suite run, or a dropped export on any shard, is caught by the same checks', () => {
   const twice = WORKFLOW.replace(/^(\s*)(node scripts\/run-tests\.js[^\n]*tests\/\*\.test\.js[^\n]*)$/m, '$1$2\n$1$2');
-  assert.strictEqual(suiteRunLines(twice).length, 2);
+  assert.strictEqual(isSingleDisjointSuitePass(twice), false);
+  assert.strictEqual(suiteRunLines(twice).length, suiteRunLines(WORKFLOW).length + 1);
   const dropped = WORKFLOW.replace(/^\s*export GITHUB_ACTIONS=true[^\n]*\n/m, '');
   assert.ok(!actionsExportBeforeSuite(dropped));
 });

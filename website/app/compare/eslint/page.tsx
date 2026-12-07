@@ -36,11 +36,11 @@ export const metadata: Metadata = withDefaultOgImage({
 const faqItems = [
   {
     q: "Does GateTest replace ESLint, or do I use both?",
-    a: `GateTest includes an ESLint-equivalent lint module as one of ${TOTAL_MODULES}. You get linting plus security scanning, performance analysis, accessibility checks, AI code review, mutation testing, and 60+ more dimensions — all in a single scan. Most teams use GateTest at the CI gate and optionally keep ESLint running in their editor for instant feedback while coding.`,
+    a: `GateTest includes an ESLint-equivalent lint module as one of ${TOTAL_MODULES}. You get linting plus security scanning, performance analysis, accessibility checks, AI code review, and mutation testing (via the GitHub Action) — all in a single scan. GateTest is built to run as the gate in CI; you can keep ESLint running in your editor for instant feedback while coding.`,
   },
   {
     q: "ESLint is free. Why would I pay for GateTest?",
-    a: "ESLint catches style and pattern violations. GateTest catches bugs that cost real money: N+1 queries degrading your database, race conditions in auth flows, SSRF vulnerabilities in API handlers, PII leaking into logs, float arithmetic breaking financial calculations. ESLint can't find any of those. The cost of one production incident exceeds a year of GateTest scans.",
+    a: "ESLint catches style and pattern violations. GateTest catches bugs that cost real money: N+1 queries degrading your database, race conditions in auth flows, SSRF vulnerabilities in API handlers, PII leaking into logs, float arithmetic breaking financial calculations. ESLint can't find any of those.",
   },
   {
     q: "Does GateTest require an .eslintrc or configuration files?",

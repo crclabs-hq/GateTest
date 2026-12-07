@@ -12,6 +12,7 @@ const { repoRelative } = require('../core/repo-path');
 const { stabilizeToolOutput } = require('../core/volatile-text');
 const { WALK_EXCLUDE_SET } = require('../core/walk-excludes');
 const { classifyJsonFile } = require('../core/syntax-json');
+const { checkTsJsxStringLiterals } = require('../core/syntax-ts-parse');
 const { checkConflictMarkers } = require('./syntax-conflict-markers');
 const { resolveOwnTypeScript, hostedNotCheckedReason } = require('../core/hosted-mode');
 
@@ -177,17 +178,12 @@ class SyntaxModule extends BaseModule {
       if (this._checkJsSyntax(file, result, projectRoot)) parsedOk.add(file);
     }
 
-    // TypeScript
+    // TypeScript & JSX (also catches broken-string literals without requiring tsc/node_modules)
     const tsFiles = this._collectFiles(projectRoot, ['.ts', '.tsx']);
-    if (tsFiles.length > 0) {
-      this._checkTypeScript(projectRoot, result, config);
-    }
-
-    // JSX (React)
+    if (tsFiles.length > 0) this._checkTypeScript(projectRoot, result, config);
     const jsxFiles = this._collectFiles(projectRoot, ['.jsx']);
-    for (const file of jsxFiles) {
-      this._checkJsxSyntax(file, result, projectRoot);
-    }
+    for (const file of jsxFiles) this._checkJsxSyntax(file, result, projectRoot);
+    checkTsJsxStringLiterals([...tsFiles, ...jsxFiles], result, projectRoot);
 
     // JSON
     const jsonFiles = this._collectFiles(projectRoot, ['.json']);
@@ -551,17 +547,14 @@ class SyntaxModule extends BaseModule {
       });
     }
 
-    // Check for unclosed important tags
-    const importantTags = ['html', 'head', 'body'];
-    for (const tag of importantTags) {
-      const openCount = (content.match(new RegExp(`<${tag}[\\s>]`, 'gi')) || []).length;
-      const closeCount = (content.match(new RegExp(`</${tag}>`, 'gi')) || []).length;
+    // Strip HTML comments and script/style blocks before counting structural tags
+    const stripped = content.replace(/<!--[\s\S]*?-->/g, '').replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+    for (const tag of ['html', 'head', 'body']) {
+      const openCount = (stripped.match(new RegExp(`<${tag}[\\s>]`, 'gi')) || []).length;
+      const closeCount = (stripped.match(new RegExp(`</${tag}>`, 'gi')) || []).length;
       if (openCount > closeCount) {
         result.addCheck(`html:unclosed:${tag}:${relPath}`, false, {
-          file: relPath,
-          severity: 'error',
-          message: `Unclosed <${tag}> tag`,
-          suggestion: `Add closing </${tag}> tag`,
+          file: relPath, severity: 'error', message: `Unclosed <${tag}> tag`, suggestion: `Add closing </${tag}> tag`,
         });
       }
     }

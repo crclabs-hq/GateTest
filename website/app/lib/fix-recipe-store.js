@@ -239,14 +239,14 @@ async function tryRecipeFix({ sql, content, filePath, issueObjects }) {
  * @param {string} [moduleHint]
  */
 async function recordSuccessfulFixes(sql, fixes, moduleHint = 'unknown') {
-  if (typeof sql !== 'function') return;
-  const promises = fixes.flatMap(({ file, original, fixed, issues }) =>
+  if (typeof sql !== 'function') return { recorded: 0, failed: 0, errors: [] };
+  const results = await Promise.allSettled(fixes.flatMap(({ file, original, fixed, issues }) =>
     issues.map(issue =>
       recordRecipe({ sql, module: moduleHint, issue, filePath: file, beforeContent: original, afterContent: fixed })
-        .catch(() => {}) // error-ok — individual recipe recording failures are non-blocking by design
     )
-  );
-  await Promise.allSettled(promises);
+  ));
+  const errors = results.filter(r => r.status === 'rejected').map(r => r.reason);
+  return { recorded: results.length - errors.length, failed: errors.length, errors };
 }
 
 /**

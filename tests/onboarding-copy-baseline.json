@@ -35,8 +35,5 @@
   },
   "website/app/scan/url/page.tsx": {
     "colour": 29
-  },
-  "website/app/web/page.tsx": {
-    "colour": 3
   }
 }

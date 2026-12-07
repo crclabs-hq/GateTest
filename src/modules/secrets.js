@@ -12,7 +12,9 @@ const { checkHistory } = require('../core/secret-history');
 const { ParseIndex } = require('../core/parse-index');
 const { isRealLookingValue, pemKeyMaterialFollows, matchIsLiveCredential } = require('../core/synthetic-value');
 const { findAstReconstructedSecrets, findIdentifierShapeCandidates, matchVendorPattern, extractQuotedSlot, quotedLiteralContinues } = require('../core/ast-secrets');
+const { safeReadTextFile, resolveProjectRoot, ensureResult, recordFileNotChecked } = require('../core/module-file-guard');
 const { checkEnvTemplates } = require('./secrets-env-template');
+const { isAgentCredentialPath, redactProviderKeys, findStructuredSecrets, buildSecretCheckPayload } = require('./secrets-structured');
 
 /**
  * Values that ANNOUNCE they are not credentials.
@@ -485,13 +487,9 @@ const DOC_CONTEXT_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.
 // dotenv loaders) is an assignment too; a bare `KEY:` with nothing after it is not.
 const ENV_ASSIGNMENT_RE = /^\s*(?:export\s+)?[A-Za-z_][\w.-]*\s*(?:=|:\s*[^\s#])/;
 function envFileHasAssignment(file) {
-  let text;
-  try {
-    text = fs.readFileSync(file, 'utf-8');
-  } catch {
-    return true;
-  }
-  return text.split(/\r?\n/).some((l) => ENV_ASSIGNMENT_RE.test(l));
+  const read = safeReadTextFile(file);
+  if (!read.ok) return true;
+  return read.content.split(/\r?\n/).some((l) => ENV_ASSIGNMENT_RE.test(l));
 }
 
 /**
@@ -565,7 +563,7 @@ function redactSecrets(text) {
     const flags = p.regex.flags.includes('g') ? p.regex.flags : `${p.regex.flags}g`;
     out = out.replace(new RegExp(p.regex.source, flags), `[REDACTED ${p.type}]`);
   }
-  return out;
+  return redactProviderKeys(out);
 }
 
 /**
@@ -1316,7 +1314,11 @@ class SecretsModule extends BaseModule {
       if (this._incrementalContext) secMod._incrementalContext = this._incrementalContext;
       if (this._scanPathFilter) secMod._scanPathFilter = this._scanPathFilter;
       if (this._scanLimits) secMod._scanLimits = this._scanLimits;
-      secMod._scanForSecrets(projectRoot, sink);
+      const budgetMs = config && config._moduleTimeoutMs;
+      secMod._budgetAt = typeof budgetMs === 'number' && budgetMs > 0 ? Date.now() + budgetMs * 0.5 : null;
+      secMod._notCheckedFiles = new Set();
+      secMod._openCaches();
+      try { secMod._scanForSecrets(projectRoot, sink); } finally { secMod._closeCaches(); }
       for (const c of checks) {
         if (c.passed || !String(c.name).startsWith('security:secret:') || !c.file || !c.line) continue;
         const key = String(c.file).replace(/\\/g, '/');
@@ -1344,6 +1346,7 @@ class SecretsModule extends BaseModule {
    */
   _findInContent(content, file, relUnix, relPath, result) {
     const lines = content.split(/\r?\n/);
+    const scanLines = new Array(lines.length).fill(null);
     const found = [];
     const documentedLines = [];
     this._readNames = envNamesReadIn(content);
@@ -1442,8 +1445,8 @@ class SecretsModule extends BaseModule {
         );
       }
 
-      // Skip comment lines
       if (isFullLineComment) continue;
+      scanLines[i] = scanLine;
 
       // An UNQUOTED multi-word value in a dotenv file: `ADMIN_PASSWORD=orbit
       // cactus lantern velvet`. Every pattern below needs a quote, so a
@@ -1566,7 +1569,7 @@ class SecretsModule extends BaseModule {
             // text inside a long JSON string (a ledger note naming a
             // command). Agent files (settings, transcripts) never take it:
             // a token pasted into an allow-rule is exactly what they hold.
-            if (ext === '.json' && !isSecretScanPath(relUnix) && !jsonKeyIsCredential(line) && this._valueInsideProseString(scanLine, m)) { if (!pattern.regex.global) break; continue; }
+            if (ext === '.json' && !(isSecretScanPath(relUnix) || isAgentCredentialPath(relUnix)) && !jsonKeyIsCredential(line) && this._valueInsideProseString(scanLine, m)) { if (!pattern.regex.global) break; continue; }
             if (this._isOAuthEnumValue(scanLine, m)) { if (!pattern.regex.global) break; continue; }
             if (DOCTEST_LINE_RE.test(line)) { if (!pattern.regex.global) break; continue; }
             if (masked && this._inDocContext(lines, masked, i, python)) { if (!pattern.regex.global) break; continue; }
@@ -1626,38 +1629,46 @@ class SecretsModule extends BaseModule {
       });
     }
 
-    return { found, documentedLines };
+    const structured = findStructuredSecrets({
+      content, relUnix, lines, scanLines, foundLines,
+      ctx: {
+        safePreview,
+        documentedExamplesIn,
+        isRegexLiteral: masked ? (idx, col) => this._inRegexLiteral(lines, masked, idx, col) : null,
+        isLiveCredential: (label, tok, idx) => matchIsLiveCredential(label, tok, lines, idx),
+        isLineSuppressed: (lineNum) => {
+          const cur = lines[lineNum - 1] || '';
+          const prev = lineNum > 1 ? (lines[lineNum - 2] || '') : '';
+          return honoured('secrets-ok', /\bsecrets-ok\b/.test(cur) || /\bsecrets-ok\b/.test(prev))
+            || honoured('gitleaks:allow', /\bgitleaks:allow\b/i.test(cur) || /\bgitleaks:allow\b/i.test(prev));
+        },
+      },
+    });
+    found.push(...structured.findings);
+    return { found, documentedLines, unparsedFiles: structured.unparsedFiles };
   }
 
   async run(result, config) {
+    result = ensureResult(result);
     this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
-    const projectRoot = config.projectRoot;
-    this._parseIndex = config.parseIndex || new ParseIndex(projectRoot);
-    const sourceExtensions = SOURCE_EXTENSIONS;
-
-    const files = this._collectFiles(projectRoot, sourceExtensions, [], { agentFiles: true });
+    if (this._isUrlOnlyScan(config)) {
+      this._notChecked(result, 'this module reads source files for hardcoded secrets, not a live URL — no project files were provided for this scan');
+      return;
+    }
+    const projectRoot = resolveProjectRoot(config);
+    this._parseIndex = (config && (config._parseIndex || config.parseIndex)) || new ParseIndex(projectRoot);
+    const files = this._collectFiles(projectRoot, SOURCE_EXTENSIONS, [], { agentFiles: true });
     const securityOwns = this._linesSecurityReports(projectRoot, config);
     let totalSecrets = 0;
-    // Key files this scan has already judged — reported as private key
-    // material, or recognised as public. The .gitignore hygiene check below
-    // must not escalate to a second blocking finding for the same file.
+    let notCheckedFiles = 0;
     const vouched = new Set();
 
     for (const file of files) {
       const relPath = repoRelative(projectRoot, file);
-
-      // Skip test fixtures, example and mock files — by SEGMENT and by
-      // basename token, not substring (doctrine §5): `includes('mock')`
-      // also skipped `src/mockingbird.ts`, `includes('example')` skipped
-      // `counterexample-search/` (2026-09-05).
-      if (FIXTURE_PATH_RE.test(relPath.replace(/\\/g, '/'))) continue;
-
-      // Skip GateTest's own detector module source files (they contain literal
-      // pattern strings for the rules they implement). Never skip `src/modules/`
-      // in customer repositories (NestJS, Angular, modular Node/TS).
       const relUnix = relPath.replace(/\\/g, '/');
+      if (FIXTURE_PATH_RE.test(relUnix)) continue;
       if (isOwnGateTestRepo(projectRoot) && /(?:^|\/)src[\\/]modules[\\/]/.test(relUnix)) continue;
-
+      try {
       if (KEY_FILE_EXTENSIONS.has(path.extname(file).toLowerCase())) {
         const kind = this._classifyKeyFile(file);
         if (kind === 'public') { vouched.add(relUnix); continue; }
@@ -1667,9 +1678,7 @@ class SecretsModule extends BaseModule {
         totalSecrets += 1;
         result.addCheck(`secrets:${relPath}`, false, {
           severity: this._isTestPath(relUnix) ? 'warning' : 'error',
-          file: relPath,
-          line: 1,
-          message: 'Private key material is committed in this file',
+          file: relPath, line: 1, message: 'Private key material is committed in this file',
           ...(this._isTestPath(relUnix) ? {} : { liveCredential: true }),
           details: [{ type: 'Private Key', line: 1, preview: path.basename(file) }],
           suggestion: 'Remove the key from the repository, rotate it, and add the file pattern to .gitignore',
@@ -1677,8 +1686,13 @@ class SecretsModule extends BaseModule {
         continue;
       }
 
-      const content = fs.readFileSync(file, 'utf-8');
-      const { found, documentedLines } = this._findInContent(content, file, relUnix, relPath, result);
+      const read = safeReadTextFile(file);
+      if (!read.ok) { recordFileNotChecked(result, 'secrets', relPath, read); notCheckedFiles += 1; continue; }
+      const { found, documentedLines, unparsedFiles } = this._findInContent(read.content, file, relUnix, relPath, result);
+      if (unparsedFiles && unparsedFiles.length > 0) {
+        recordFileNotChecked(result, 'secrets', relPath, { reason: 'scan-error', error: unparsedFiles.map((u) => u.reason).join('; ') });
+        notCheckedFiles += 1;
+      }
 
       // ONE DETECTOR PER LINE: a line `security:secret` reports in this same
       // run is reported there, per line (the diff-only comment attributes a
@@ -1700,98 +1714,29 @@ class SecretsModule extends BaseModule {
 
       if (found.length > 0) {
         totalSecrets += found.length;
-        // One definition of "test path" for the whole engine (base-module
-        // TEST_PATH_RE). The private copy this replaced did not know
-        // `js_tests/` or `runtime-tests/`, so django's QUnit fixtures blocked.
         const isTest = this._isTestPath(relUnix);
-
-        // PROSE vs CONFIG vs CODE.
-        //
-        // Documentation is read for credentials (a key pasted into a README is
-        // leaked), but documentation is also the one place a generic
-        // `password: "myPassword"` is expected rather than alarming. Measured
-        // on axios @81df7a5: nine findings across its HTTP Basic auth docs in
-        // four languages, all of them the library explaining itself.
-        //
-        // So in prose, only a VENDOR-SHAPED credential is confident enough to
-        // block. Those are unmistakable by their value alone — nobody writes
-        // `AKIA…` or a PEM header to illustrate a concept. Generic
-        // identifier-keyed patterns keep default scoring, which applies the
-        // doc-file discount and leaves them visible but non-blocking.
-        //
-        // Config formats are deliberately NOT prose. A credential in a
-        // `.yaml`, `.toml`, `.ini` or `.env` is real, and that boundary is
-        // the one someone will be tempted to move later.
         const isProse = /\.(?:md|mdx|markdown|txt|rst|adoc)$/i.test(relUnix);
-        // A vendor-shaped value that is not a published example, not visibly
-        // synthetic, and (for a PEM) has key material behind it — see
-        // PUBLISHED_EXAMPLE_CREDENTIALS. Everything else in a test tree or
-        // in prose is an illustration: reported at info so it stays on the
-        // record without becoming a Code Scanning alert on every pull
-        // request (the SARIF reporter drops info; 53 test files and two docs
-        // were alerts on 2026-09-13). The tiers, in order:
-        //   src/                       error   (nothing here applies)
-        //   test tree, could be live   warning ("a test file does not make an AWS key fake")
-        //   test tree, fixture         info
-        //   prose, could be live       error at confidence 1 (lifted out of the doc discount)
-        //   prose, illustration        info
-        const live = found.some((f) => f.live);
-        const details = found.map(({ live: _live, liveCredential: _lc, shape: _shape, ...f }) => f);
-        // Craig 2026-11-30: a provider-shaped live credential outside a test tree always blocks (standingDecision).
-        const liveCredential = !isTest && found.some((f) => f.liveCredential);
-        // Pattern name, line, first four characters and length of each match,
-        // never a value: what the owner needs to triage (stored as `evidence`).
-        const evidence = found.slice(0, 5)
-          .map((f) => `${f.type} at line ${f.line}: ${f.shape}`)
-          .join('; ') + (found.length > 5 ? `; and ${found.length - 5} more` : '');
-        let severity = 'error';
-        let message = `${found.length} potential secret(s) found (${[...new Set(found.map((f) => f.type))].slice(0, 4).join(', ')})`;
-        let suggestion = 'Move secrets to environment variables and add file to .gitignore';
-        if (isTest && !live) {
-          severity = 'info';
-          message = `${found.length} credential-shaped fixture(s) in a test file — on record, not a leak`;
-          suggestion = 'Nothing to change unless one of these is a real credential — then it does not belong in a test either: read it from an env var.';
-        } else if (isTest) {
-          severity = 'warning';
-        } else if (isProse && !live) {
-          severity = 'info';
-          message = `${found.length} credential-shaped example(s) in documentation — on record, not a leak`;
-          suggestion = 'Nothing to change unless one of these is a real credential — then rotate it and replace it with a placeholder such as `<your-api-key>`.';
-        }
-
-        result.addCheck(`secrets:${relPath}`, false, {
-          severity,
-          file: relPath,
-          // One finding per file, but it names a line: the first match is
-          // where an inline annotation or a surgical fix goes; every match
-          // keeps its own line in `details` (#842 DR-b).
-          line: found[0].line,
-          message,
-          evidence,
-          details,
-          // An explicit confidence wins over the signal-based score, so this
-          // lifts a vendor-shaped credential back out of the doc discount.
-          ...(isProse && live ? { confidence: 1 } : {}),
-          ...(liveCredential ? { liveCredential: true } : {}),
-          suggestion,
-        });
+        result.addCheck(`secrets:${relPath}`, false, buildSecretCheckPayload(found, { relPath, isTest, isProse }));
       }
+      } catch (err) { recordFileNotChecked(result, 'secrets', relPath, err); notCheckedFiles += 1; }
     }
 
-    // Check for .env files committed to git and live credentials in dotenv templates
-    this._checkEnvFiles(projectRoot, result);
-    totalSecrets += checkEnvTemplates(this, projectRoot, result, { inFixtureDir: (d) => FIXTURE_PATH_RE.test(d), repoRelative });
-
-    // Check .gitignore for secret file patterns
-    this._checkGitignore(projectRoot, result, vouched);
-
-    // GT-S.7: credentials that were committed and later deleted (not in `quick`).
-    this._checkHistory(projectRoot, result, config, totalSecrets);
+    for (const [label, fn] of [
+      ['env-files', () => this._checkEnvFiles(projectRoot, result)],
+      ['env-templates', () => { totalSecrets += checkEnvTemplates(this, projectRoot, result, { inFixtureDir: (d) => FIXTURE_PATH_RE.test(d), repoRelative }); }],
+      ['gitignore', () => this._checkGitignore(projectRoot, result, vouched)],
+      ['history', () => this._checkHistory(projectRoot, result, config, totalSecrets)],
+    ]) {
+      try { fn(); } catch (err) { recordFileNotChecked(result, 'secrets', label, err); notCheckedFiles += 1; }
+    }
 
     if (totalSecrets === 0) {
-      // `evidence`: a coverage figure, so a not-checked note from the history
-      // pass never files this module, which did read the tree, as not checked.
-      result.addCheck('secrets-scan', true, { message: `Scanned ${files.length} files, no secrets found`, evidence: true });
+      const hadNotChecked = notCheckedFiles > 0 || (Array.isArray(result.checks) && result.checks.some((c) => c && c.notChecked && String(c.name || '').startsWith('secrets:not-checked:')));
+      result.addCheck('secrets-scan', true, {
+        message: `Scanned ${files.length} files, no secrets found`,
+        evidence: true,
+        ...(hadNotChecked ? { notChecked: true } : {}),
+      });
     }
   }
 
@@ -1819,7 +1764,7 @@ class SecretsModule extends BaseModule {
     for (const filename of dangerousFiles) {
       const filePath = path.join(projectRoot, filename);
       if (fs.existsSync(filePath)) {
-        const verdict = this._trackedFileVerdict(filename, filePath);
+        const verdict = this._trackedFileVerdict(filename, filePath, result);
         if (!verdict) continue;
         // Is it tracked by git? Three answers, not two:
         //   exit 0            → tracked: report the verdict.
@@ -1868,13 +1813,15 @@ class SecretsModule extends BaseModule {
    *
    * @returns {{severity: string, message: string}|null}
    */
-  _trackedFileVerdict(filename, filePath) {
-    let content = '';
-    try {
-      content = fs.readFileSync(filePath, 'utf-8');
-    } catch (err) {
-      return { severity: 'warning', message: `${filename} is tracked by git but could not be read (${err.message}) — verify it holds no credential` };
+  _trackedFileVerdict(filename, filePath, result) {
+    const read = safeReadTextFile(filePath);
+    if (!read.ok) {
+      recordFileNotChecked(result, 'secrets', filename, read);
+      if (read.error === 'Not a regular file') return null;
+      const why = read.reason === 'oversize' ? `exceeds ${read.maxBytes}-byte scan limit` : (read.error || 'unreadable');
+      return { severity: 'warning', message: `${filename} is tracked by git but could not be read (${why}) — verify it holds no credential` };
     }
+    const content = read.content;
     const lines = content.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#') && !l.startsWith(';'));
     const tracked = `${filename} is tracked by git`;
 
@@ -1995,7 +1942,9 @@ class SecretsModule extends BaseModule {
       return;
     }
 
-    const content = fs.readFileSync(gitignorePath, 'utf-8');
+    const read = safeReadTextFile(gitignorePath);
+    if (!read.ok) { recordFileNotChecked(result, 'secrets', '.gitignore', read); return; }
+    const content = read.content;
     const requiredPatterns = ['.env', '*.pem', '*.key'];
 
     // The pattern is judged by what the .gitignore IGNORES (a probe path of

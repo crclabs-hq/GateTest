@@ -1,74 +1,17 @@
 /**
  * Race-Condition Module — check-then-act, TOCTOU, get-then-set.
  *
- * Concurrency bugs are the most expensive class of production bugs:
- * hard to reproduce, impossible to debug from logs, only surface
- * under load. The most common shape is "check, then act":
+ * Scans JS/TS files for check-then-act patterns within a forward window
+ * (bounded to the enclosing function scope for fs TOCTOU):
  *
- *   1. Check a condition (`fs.exists(p)`, `await getUser(id)`,
- *      `await db.findFirst({ email })`).
- *   2. Act on the result (`fs.writeFile(p, ...)`, `await updateUser
- *      (id, ...)`, `await db.create({ email })`).
- *
- * Between step 1 and step 2, a concurrent request changes the state
- * out from under you. Result: duplicate rows, overwritten writes,
- * files clobbered, TOCTOU vulnerabilities.
- *
- * The fix is always one of:
- *   - Atomic primitives (`fs.open(path, 'wx')`, `INSERT ... ON
- *     CONFLICT`, compare-and-swap).
- *   - Wrap in a transaction with `SERIALIZABLE` or `SELECT ... FOR
- *     UPDATE`.
- *   - Use a unique constraint + catch the duplicate-key error.
- *
- * Competitors: nothing. SonarQube has a couple of Java-specific
- * concurrency rules. Nobody scans JS/TS for these patterns.
- *
- * Approach (line-heuristic, no AST):
- *
- *   Scan JS/TS files. For each `await`/sync "check" call, look ahead
- *   up to 15 lines (or to the end of the current function body) for
- *   a related "act" call. If the check and act mention the same
- *   variable or key and no transaction wrapper is visible, flag.
- *
- * Patterns recognised:
- *
- *   fs TOCTOU:
- *     `fs.exists(p)` / `fs.existsSync(p)` / `fs.stat(p)` followed
- *     by `fs.writeFile(p, ...)` / `fs.unlink(p)` / `fs.rename(p)`
- *     → error (classic TOCTOU, also a CWE-367 security issue)
- *
- *   DB upsert race:
- *     `await db.x.findFirst({ where: { ... } })` / `.findUnique`
- *     followed by `await db.x.create(...)` / `.update(...)` with
- *     no visible `$transaction` / `SERIALIZABLE` / unique-constraint
- *     try/catch → warning (the `getOrCreate` anti-pattern)
- *
- *   Counter get-then-set:
- *     `await X.get(...)` / `.find` followed by `await X.set(...)` /
- *     `.update` that writes a value derived from the previous get
- *     → warning (lost-update on concurrent counters)
- *
- *   Auth check-then-act:
- *     `const user = await getUser(id)` followed by
- *     `await updateUser(id, { ... })` without a transaction →
- *     warning (authorization bypass via concurrent role change)
- *
- * Rules:
- *
- *   error:   `fs.exists*`/`fs.stat` followed by a mutating `fs.*`
- *            call on the same path. This is a CWE-367 TOCTOU bug.
+ *   error:   `fs.exists*`/`fs.stat`/`fs.lstat`/`fs.access` followed by a
+ *            mutating `fs.*` call on the same path (CWE-367 TOCTOU).
  *            (rule: `race-condition:fs-toctou:<rel>:<line>`)
- *
- *   warning: find*-then-create / find*-then-update without a
- *            transaction wrapper visible in the enclosing function.
+ *   warning: find*-then-create / find*-then-update without a transaction,
+ *            lock, or unique-constraint guard.
  *            (rule: `race-condition:get-or-create:<rel>:<line>`)
- *
- *   warning: counter-style get-then-set where the set value is
- *            derived from the get.
+ *   warning: counter-style get-then-set / ORM read-modify-write.
  *            (rule: `race-condition:lost-update:<rel>:<line>`)
- *
- * TODO(gluecron): host-neutral.
  */
 
 const fs = require('fs');
@@ -302,10 +245,11 @@ class RaceConditionModule extends BaseModule {
 
         // Include the tail of the current line (anything after the
         // check expression) so single-line `if (exists(p)) unlink(p)`
-        // patterns are caught.
+        // patterns are caught, stopping at the enclosing function boundary.
         const tailAt = m.index + m[0].length + pathExpr.length;
-        const window = `${line.slice(tailAt)}\n${this._forwardWindow(lines, i, 15)}`;
-        const windowCode = `${code.slice(tailAt)}\n${this._forwardWindow(masked, i, 15)}`;
+        const fwd = this._scopedForwardWindow(lines, masked, i, m.index, 15);
+        const window = `${line.slice(tailAt)}\n${fwd.raw}`;
+        const windowCode = `${code.slice(tailAt)}\n${fwd.code}`;
 
         // Find a mutate call whose FIRST ARGUMENT actually references
         // the same path expression. This avoids false-positives when
@@ -313,19 +257,17 @@ class RaceConditionModule extends BaseModule {
         // path (e.g. a nearby function).
         const normalizedPath = pathExpr.replace(/['"`]/g, '').trim();
         if (!normalizedPath) break;
-        const pathToken = this._escapeRegex(normalizedPath);
         const mutateRegexGlobal = new RegExp(mutateRe.source, 'g');
         let mutateMatch = null;
         let gm;
         while ((gm = mutateRegexGlobal.exec(windowCode)) !== null) {
-          // The mutate's first argument, balanced, so a nested call is
-          // compared whole: the check's expression must be the argument or a
-          // token inside it, never merely its prefix. The call is found on the
-          // masked window; its argument is read from the raw one.
+          // Compare the whole balanced first argument so a parent-dir check
+          // (`existsSync(dir)`) never matches a child file (`rmSync(path.join(dir, f))`).
           const after = window.slice(gm.index + gm[0].length, gm.index + gm[0].length + 200);
           const afterCode = windowCode.slice(gm.index + gm[0].length, gm.index + gm[0].length + 200);
+          if (/\bopen(?:Sync)?\s*\($/.test(gm[0]) && this._isReadOnlyOpen(after, afterCode)) continue;
           const firstArg = balancedFirstArg(after, afterCode).replace(/['"`]/g, '').trim();
-          if (firstArg === normalizedPath || (!/[(]/.test(normalizedPath) && new RegExp(`(?:^|[^\\w$])${pathToken}(?:[^\\w$]|$)`).test(firstArg))) {
+          if (firstArg === normalizedPath) {
             mutateMatch = gm;
             break;
           }
@@ -442,6 +384,68 @@ class RaceConditionModule extends BaseModule {
 
   _forwardWindow(lines, startLine, count) {
     return lines.slice(startLine + 1, Math.min(lines.length, startLine + 1 + count)).join('\n');
+  }
+
+  /** Forward window bounded to the enclosing function scope so a sibling function's fs mutate never blames this check. */
+  _scopedForwardWindow(lines, masked, startLine, checkCol, count) {
+    const before = (masked[startLine] || '').slice(0, checkCol);
+    const arrowIdx = before.lastIndexOf('=>');
+    if (arrowIdx !== -1) {
+      let inExprArrow = true, pd = 0;
+      for (const ch of before.slice(arrowIdx + 2)) {
+        if (ch === '{' || ch === ';' || (pd === 0 && ch === ',')) { inExprArrow = false; break; }
+        if (ch === '(' || ch === '[') pd += 1;
+        else if ((ch === ')' || ch === ']') && --pd < 0) { inExprArrow = false; break; }
+      }
+      if (inExprArrow) return { raw: '', code: '' };
+    }
+    let depth = 0, fnDepth = 0;
+    for (let k = startLine; k >= Math.max(0, startLine - 120); k -= 1) {
+      const txt = k === startLine ? before : (masked[k] || '');
+      for (let c = txt.length - 1; c >= 0; c -= 1) {
+        if (txt[c] === '}') depth += 1;
+        else if (txt[c] === '{') {
+          if (depth > 0) { depth -= 1; continue; }
+          fnDepth += 1;
+          const head = ((masked[k - 1] || '') + '\n' + txt.slice(0, c)).slice(-160);
+          const ctrl = /(?:^|[;{}])\s*(?:\}\s*)?(?:if|for|while|switch|try|catch|else|do|finally|with)\b[^;{}]*$/.test(head);
+          if (!ctrl && (/\bfunction\b|=>/.test(head) || /(?:^|[;{}])\s*(?:(?:static|async|public|private|protected)\s+)*\*?\s*[A-Za-z_$][\w$]*\s*\([^)]*\)\s*(?::\s*[^={]+)?\s*$/.test(head))) { k = -1; break; }
+        }
+      }
+    }
+    let cur = fnDepth;
+    const rawOut = [], codeOut = [];
+    for (const ch of (masked[startLine] || '').slice(checkCol)) {
+      if (ch === '{') cur += 1;
+      else if (ch === '}' && --cur <= 0 && fnDepth > 0) return { raw: '', code: '' };
+    }
+    for (let k = startLine + 1, end = Math.min(lines.length, startLine + 1 + count); k < end; k += 1) {
+      const mc = masked[k] || '';
+      if (fnDepth === 0 && /^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\b/.test(mc)) break;
+      let cut = -1;
+      for (let c = 0; c < mc.length; c += 1) {
+        if (mc[c] === '{') cur += 1;
+        else if (mc[c] === '}' && --cur <= 0 && fnDepth > 0) { cut = c; break; }
+      }
+      if (cut !== -1) { rawOut.push(lines[k].slice(0, cut)); codeOut.push(mc.slice(0, cut)); break; }
+      rawOut.push(lines[k]); codeOut.push(mc);
+    }
+    return { raw: rawOut.join('\n'), code: codeOut.join('\n') };
+  }
+
+  /** True when `fs.open(p)` / `fs.openSync(p, 'r')` opens read-only (default `'r'` or explicit read-only flag). */
+  _isReadOnlyOpen(after, afterCode) {
+    let depth = 0, comma = -1;
+    for (let i = 0; i < afterCode.length; i += 1) {
+      const ch = afterCode[i];
+      if (ch === '(' || ch === '[' || ch === '{') depth += 1;
+      else if (ch === ')' || ch === ']' || ch === '}') { if (depth === 0) break; depth -= 1; }
+      else if (ch === ',' && depth === 0) { comma = i; break; }
+    }
+    if (comma === -1) return true;
+    const flag = balancedFirstArg(after.slice(comma + 1), afterCode.slice(comma + 1));
+    return /^(?:['"`](?:r|rs|sr)['"`]|(?:[A-Za-z_$][\w$]*\.)*O_RDONLY)$/.test(flag)
+      || (/\bO_RDONLY\b/.test(flag) && !/\bO_(?:WRONLY|RDWR|CREAT|TRUNC|APPEND)\b/.test(flag));
   }
 
   _escapeRegex(s) {

@@ -123,3 +123,59 @@ test('control: an unreadable package-lock is not-checked with the reason', () =>
   assert.equal(r.status, 'not-checked');
   assert.match(r.reason, /unreadable/);
 });
+
+test('GT-D.14 vulnerability-handling log: absent fields yield honest not_checked with zero fabricated dates', () => {
+  const dir = fixture({ 'package-lock.json': lockV3 });
+  const pack = buildCraPack(dir);
+  assert.equal(pack.vulnerabilityHandlingLog.status, 'not_checked');
+  assert.equal(pack.vulnerabilityHandlingLog.disclosureContact.status, 'not_checked');
+  assert.equal(pack.vulnerabilityHandlingLog.disclosureContact.contact, null);
+  assert.deepEqual(pack.vulnerabilityHandlingLog.records, []);
+  assert.ok(pack.vulnerabilityHandlingLog.missingFields.includes('disclosureContact'));
+  assert.ok(pack.vulnerabilityHandlingLog.missingFields.includes('records'));
+  assert.match(pack.vulnerabilityHandlingLog.wordingNotice, /evidence only/i);
+  assert.doesNotMatch(pack.vulnerabilityHandlingLog.wordingNotice, /\bcompliant\b/i);
+});
+
+test('GT-D.14 vulnerability-handling log: complete 24h/72h ENISA trail, disclosure contact, and patch record sign and verify', () => {
+  const { renderCraVulnerabilityHandlingMarkdown } = require('../src/core/compliance-evidence');
+  const dir = fixture({
+    'package-lock.json': lockV3,
+    'SECURITY.md': '# Security Policy\nContact: security@acme.example\n',
+  });
+  fs.mkdirSync(path.join(dir, '.gatetest'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.gatetest', 'cra-vuln-log.json'), JSON.stringify({
+    records: [{
+      id: 'VULN-2026-01',
+      detectedAt: '2026-10-01T10:00:00Z',
+      earlyWarning24hAt: '2026-10-01T20:00:00Z',
+      notification72hAt: '2026-10-03T12:00:00Z',
+      patchVersion: '2.1.1',
+      remediationSummary: 'Patched token parser and published advisory.',
+    }],
+  }));
+  const pack = runReporter(dir, KEY);
+  assert.equal(verifyReport(pack, KEY).ok, true);
+  const log = pack.vulnerabilityHandlingLog;
+  assert.equal(log.status, 'recorded');
+  assert.equal(log.disclosureContact.contact, 'security@acme.example');
+  assert.equal(log.disclosureContact.source, 'SECURITY.md');
+  assert.equal(log.records[0].enisaNotificationTrail.earlyWarning24hStatus, 'recorded_within_sla');
+  assert.equal(log.records[0].enisaNotificationTrail.notification72hStatus, 'recorded_within_sla');
+  assert.equal(log.records[0].remediation.status, 'recorded');
+  const md = renderCraVulnerabilityHandlingMarkdown(log);
+  assert.match(md, /VULN-2026-01/);
+  assert.match(md, /recorded_within_sla/);
+
+  // Partial control: missing 72h notification and patch -> honest partial + not_checked, zero fabricated dates
+  const partialPack = buildCraPack(dir, {
+    vulnerabilityLog: {
+      records: [{ id: 'VULN-2026-02', detectedAt: '2026-10-01T10:00:00Z' }],
+    },
+  });
+  assert.equal(partialPack.vulnerabilityHandlingLog.status, 'partial');
+  assert.equal(partialPack.vulnerabilityHandlingLog.records[0].enisaNotificationTrail.earlyWarning24hAtUtc, null);
+  assert.equal(partialPack.vulnerabilityHandlingLog.records[0].enisaNotificationTrail.earlyWarning24hStatus, 'not_checked');
+  assert.equal(partialPack.vulnerabilityHandlingLog.records[0].enisaNotificationTrail.notification72hStatus, 'not_checked');
+  assert.equal(partialPack.vulnerabilityHandlingLog.records[0].remediation.status, 'not_checked');
+});

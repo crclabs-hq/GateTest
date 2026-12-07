@@ -197,7 +197,7 @@ describe('class 1: no route returns an error\'s own text', () => {
     'admin/integrations/tallrig', 'admin/keys', 'admin/learning/cron', 'admin/learning/refresh',
     'admin/learning', 'admin/learning/trend', 'admin/metrics/fp-rate', 'admin/metrics/launch',
     'admin/platforms', 'admin/seo/submit', 'admin/stats', 'admin/triage/pipeline',
-    'admin/triage', 'checkout', 'db/init', 'dissent', 'estate/sweep', 'heal/sentry-webhook',
+    'admin/triage', 'checkout', 'dissent', 'estate/sweep', 'heal/sentry-webhook',
     'integrations/ai-generators', 'medic/status', 'scan/server-fix', 'scan/worker/tick',
     'status', 'watches', 'watches/tick', 'web/scan',
   ].map((d) => `${d}/route.ts`);

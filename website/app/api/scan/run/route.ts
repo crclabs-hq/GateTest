@@ -50,7 +50,7 @@ const { withPaidRun } = require("@/app/lib/server-spend-guard") as {
 import { sendGluecronCallback, validEventId } from "@/app/lib/gluecron-callback";
 import { extractIssuesFromModules, type ModuleLike } from "@/app/lib/issue-extractor";
 import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
-import { customerReason } from "@/app/lib/not-checked-copy";
+import { customerReason, customerCoverageCause } from "@/app/lib/not-checked-copy"; import { coverageFieldsOf } from "../../../../../src/core/coverage-reason";
 import { redactForLog } from "@/app/lib/api-error";
 
 // GT-3.12 — a scan cut short by its time budget is partial or not checked,
@@ -184,7 +184,7 @@ interface ScanRepoResult {
   /** honesty fields — how much of the repo the engine actually saw */
   filesAnalysed?: number;
   filesInRepo?: number;
-  coverageTruncated?: boolean;
+  coverageTruncated?: boolean; coverageReason?: string | null; coverageReasonKind?: string | null;
   readCoverage?: ReadCoverage | null;
   engine?: "cli" | "runTier";
   /** the engine's verdict, what it held back and the budget cut (GT-3.12) */
@@ -313,7 +313,7 @@ async function scanRepo(host: "github" | "gluecron", owner: string, repo: string
     authSource: auth.source,
     filesAnalysed: fileContents.length,
     filesInRepo: files.length,
-    coverageTruncated: loaded.truncated,
+    ...coverageFieldsOf(loaded, { filesAnalysed: fileContents.length, filesInRepo: files.length, cap: engineTier ? ENGINE_MAX_FILES : QUICK_MAX_FILES }),
     // Files the host refused: the verdict reads partial / not checked, never clean.
     readCoverage: loaded.readCoverage && loaded.readCoverage.unread > 0 ? loaded.readCoverage : null,
     engine: engineUsed,
@@ -759,7 +759,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
       filesAnalysed: result.filesAnalysed ?? null,
       filesInRepo: result.filesInRepo ?? null,
       truncated: result.coverageTruncated ?? false,
-      engine: result.engine ?? null,
+      engine: result.engine ?? null, reason: customerCoverageCause(result)?.cause ?? null,
       // ADR-011: licensed modules this run was not entitled to (not checked, never a pass).
       licensedNotChecked: Array.isArray(result.engineMeta?.licensedNotChecked) ? result.engineMeta.licensedNotChecked : [],
     },

@@ -9,7 +9,7 @@
  * scope) climb to their enclosing header by indentation.
  */
 
-const { SQL_SHAPE_RE, indentOf, codeMatches, stringLiteralAt, enclosingHeader } = require('./shared');
+const { SQL_SHAPE_RE, indentOf, codeMatches, stringLiteralAt, enclosingHeader, sqlView, splitCallArgs, verbIsSqlIdentifier } = require('./shared');
 const { goSqlConcatFlow } = require('../multiline-sql-flow');
 const { nilMapWrite } = require('../go-nil-map-flow');
 
@@ -20,6 +20,34 @@ function enclosingGoFunc(maskedLines, index) {
     if (m) return m[1];
   }
   return null;
+}
+
+const TLS_SKIP_VERIFY_RE = /\bInsecureSkipVerify\s*(?::|=)\s*true\b/;
+const CUSTOM_TLS_VERIFIER_RE = /\b(?:VerifyConnection|VerifyPeerCertificate)\s*(?::|=(?!=))(?!\s*nil\b)/;
+
+/**
+ * Go's `crypto/tls` requires `InsecureSkipVerify: true` when implementing
+ * custom certificate pinning / DANE / TOFU via `VerifyConnection` or
+ * `VerifyPeerCertificate`. Exempt only when a non-nil verifier callback is
+ * assigned in the same enclosing Go function (read on `ctx.maskedLines` so
+ * comments and strings never trigger the exemption).
+ */
+function tlsInsecureSkipVerify(ctx) {
+  if (!TLS_SKIP_VERIFY_RE.test(ctx.masked)) return false;
+  const lines = ctx.maskedLines || [ctx.masked];
+  const idx = ctx.index || 0;
+  let lo = Math.max(0, idx - 25);
+  for (let k = idx; k >= lo; k -= 1) {
+    if (/^func\s/.test(lines[k])) { lo = k; break; }
+  }
+  let hi = Math.min(lines.length - 1, idx + 25);
+  for (let k = idx + 1; k <= hi; k += 1) {
+    if (/^func\s/.test(lines[k])) { hi = k - 1; break; }
+  }
+  for (let k = lo; k <= hi; k += 1) {
+    if (CUSTOM_TLS_VERIFIER_RE.test(lines[k])) return false;
+  }
+  return true;
 }
 
 /**
@@ -67,76 +95,42 @@ function deferInLoop(ctx) {
 
 // A `%s`/`%v`/`%q` verb. %d / %f cannot carry a quote; these can.
 const SQL_VERB_RE = /%[-+# 0-9.]*[sqv]/g;
-// Where a verb stands as a NAME, not a value: after a clause keyword that takes
-// a table or sequence (`FROM %s`, `INSERT INTO %s`, `UPDATE %s`), inside a
-// quoted identifier (`` `%s` ``, `"%s"`), as a qualifier (`%s.max_index`), or as
-// the sequence argument of setval/nextval/currval. Read on a view of the SQL
-// with string literals and comments blanked, so a keyword inside `'copied from
-// %s'` is not a clause and a `?` inside a comment is not a bound value.
-const IDENT_BEFORE_RE = /\b(?:FROM|INTO|UPDATE|JOIN|TABLE|SEQUENCE|REFERENCES)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?$/i;
-const SEQ_BEFORE_RE = /\b(?:setval|nextval|currval)\s*\(\s*'$/i;
 // Where an interpolated name may come from. A name read from the request is
 // the injection (CWE-89), whatever the position; only a constant, the code's
 // own identifier or an allow-list lookup is a mere name.
 const TAINT_RE = /\b(?:r|req|request|httpReq)\s*\.|\b(?:URL|FormValue|PostFormValue|PostForm|Form|Header|Cookie|Cookies|Body|PathValue|QueryParam|QueryParams|Param|Params|Query|GetQuery|DefaultQuery|URLParam|Vars|Args|Input)\b/;
 
-/** SQL with `'…'` literal contents, `--` / `/* *\/` comments blanked (same length). Returns the view and, per index, whether it sits inside a single-quoted literal. */
-function sqlView(text) {
-  const view = text.split('');
-  const inString = new Array(text.length).fill(false);
-  const verbAt = new Array(text.length).fill(false); // a verb inside a literal stays visible, to be judged as a value
-  for (const v of text.matchAll(SQL_VERB_RE)) for (let k = v.index; k < v.index + v[0].length; k += 1) verbAt[k] = true;
-  let i = 0;
-  while (i < text.length) {
-    const ch = text[i];
-    if (ch === '-' && text[i + 1] === '-') { while (i < text.length && text[i] !== '\n') { view[i] = ' '; i += 1; } continue; }
-    if (ch === '/' && text[i + 1] === '*') {
-      const end = text.indexOf('*/', i + 2);
-      const stop = end < 0 ? text.length : end + 2;
-      for (; i < stop; i += 1) view[i] = ' ';
-      continue;
-    }
-    if (ch === "'") {
-      let j = i + 1;
-      while (j < text.length && !(text[j] === "'" && text[j + 1] !== "'")) j += text[j] === "'" ? 2 : 1;
-      for (let k = i + 1; k < Math.min(j, text.length); k += 1) { inString[k] = true; if (!verbAt[k]) view[k] = ' '; }
-      i = j + 1;
-      continue;
-    }
-    i += 1;
+/** True when `arg` is a package-local string `const` in this Go file. */
+function isGoStrConst(ctx, arg) {
+  if (!/^[A-Za-z_]\w*$/.test(arg)) return false;
+  const re = new RegExp(`^\\s*(?:const\\s+)?${arg}\\s*(?:string\\s*)?=\\s*["'\`][^"'\`]*["'\`]`);
+  let inBlock = false;
+  for (const l of ctx.rawLines) {
+    if (/^\s*const\s*\(/.test(l)) { inBlock = true; continue; }
+    if (inBlock && /^\s*\)/.test(l)) { inBlock = false; continue; }
+    if ((inBlock || /^\s*const\b/.test(l)) && re.test(l)) return true;
   }
-  return { view: view.join(''), inString };
+  return false;
 }
 
-function verbIsIdentifier(view, inString, at, len) {
-  const before = view.slice(0, at);
-  const after = view.slice(at + len);
-  if (inString[at]) return SEQ_BEFORE_RE.test(before) && after.startsWith("'");
-  if (IDENT_BEFORE_RE.test(before) || /^\.[A-Za-z_]/.test(after)) return true;
-  return /[`"]$/.test(before) && /^[`"]/.test(after);
-}
-
-/** Top-level comma-split of an argument list, respecting strings and nesting. */
-function splitArgs(src) {
-  const out = [];
-  let depth = 0;
-  let cur = '';
-  for (let i = 0; i < src.length; i += 1) {
-    const ch = src[i];
-    if (ch === '"' || ch === '`' || ch === "'") {
-      let j = i + 1;
-      while (j < src.length && src[j] !== ch) j += ch !== '`' && src[j] === '\\' ? 2 : 1;
-      cur += src.slice(i, j + 1);
-      i = j;
-      continue;
-    }
-    if ('([{'.includes(ch)) depth += 1;
-    else if (')]}'.includes(ch)) { if (depth === 0) break; depth -= 1; }
-    if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; continue; }
-    cur += ch;
+/** True when `arg` is proven in the enclosing Go function to hold only `?` / `$n` SQL placeholders. */
+function isProvenGoPlaceholders(ctx, arg) {
+  const repRe = /\bstrings\.Repeat\s*\(\s*["'`]\s*,?\s*\?\s*,?\s*["'`]/;
+  const joinRe = /\bstrings\.Join\s*\(\s*([A-Za-z_]\w*)\s*,\s*["'`]\s*,\s*["'`]\s*\)/;
+  if (repRe.test(arg)) return true;
+  let from = ctx.index;
+  while (from > 0 && ctx.index - from < 200 && !/^func\b/.test(ctx.maskedLines[from])) from -= 1;
+  const litArr = new Set(); const rhsList = [];
+  const idRe = /^[A-Za-z_]\w*$/.test(arg) ? new RegExp(`^\\s*${arg}\\s*(?::=|=)(?!=)\\s*(.+)$`) : null;
+  for (let k = from; k < ctx.index; k += 1) {
+    const raw = ctx.rawLines[k];
+    const am = /\b([A-Za-z_]\w*)(?:\[[^\]]+\]\s*=|\s*=\s*append\s*\(\s*\1\s*,)\s*(?:["'`]\?["'`]|fmt\.Sprintf\s*\(\s*["'`]\$%d["'`])/.exec(raw);
+    if (am) litArr.add(am[1]);
+    if (idRe) { const m = idRe.exec(raw); if (m) rhsList.push(m[1]); }
   }
-  if (cur.trim()) out.push(cur.trim());
-  return out;
+  const inlineJoin = joinRe.exec(arg);
+  if (inlineJoin) return litArr.has(inlineJoin[1]);
+  return rhsList.length > 0 && rhsList.every((rhs) => repRe.test(rhs) || Boolean(joinRe.exec(rhs) && litArr.has(joinRe.exec(rhs)[1])));
 }
 
 const ASSIGN_RE = /^\s*(?:var\s+)?([A-Za-z_][\w]*(?:\s*,\s*[A-Za-z_][\w]*)*)(?:\[[^\]]*\]|\.[\w]+)*\s*(?::=|=)(?!=)\s*(.+)$/;
@@ -183,39 +177,86 @@ function argIsTainted(ctx, arg) {
  * lines it continues onto with `"..." +`) and its arguments after the format.
  */
 function sprintfParts(ctx, end) {
+  let start = end;
+  while (start < ctx.raw.length && /\s/.test(ctx.raw[start])) start += 1;
+  const q = ctx.raw[start];
   const first = stringLiteralAt(ctx.raw, end);
   if (first === null) return null;
   let text = first;
-  let line = ctx.raw;
-  for (let k = ctx.index + 1; k < ctx.rawLines.length && k < ctx.index + 8 && /"\s*\+\s*$/.test(line); k += 1) {
-    line = ctx.rawLines[k];
-    const more = stringLiteralAt(line, 0);
-    if (more === null) break;
-    text += more;
+  let tailStartLine = ctx.index + 1;
+  let tailHead = ctx.raw.slice(end);
+  if (q === '`' && ctx.raw.indexOf('`', start + 1) === -1) {
+    // Multi-line Go raw backtick SQL literal: read until the closing backtick so
+    // bound `$1`/`?` parameters on subsequent lines are visible to the classifier.
+    let closed = false;
+    for (let k = ctx.index + 1; k < ctx.rawLines.length && k < ctx.index + 24; k += 1) {
+      const l = ctx.rawLines[k];
+      const closeAt = l.indexOf('`');
+      if (closeAt >= 0) {
+        text += `\n${l.slice(0, closeAt)}`;
+        tailHead = `""${l.slice(closeAt + 1)}`;
+        tailStartLine = k + 1;
+        closed = true;
+        break;
+      }
+      text += `\n${l}`;
+    }
+    if (!closed) return { text, args: [] };
+  } else {
+    let line = ctx.raw;
+    for (let k = ctx.index + 1; k < ctx.rawLines.length && k < ctx.index + 8 && /"\s*\+\s*$/.test(line); k += 1) {
+      line = ctx.rawLines[k];
+      const more = stringLiteralAt(line, 0);
+      if (more === null) break;
+      text += more;
+    }
   }
-  const tail = ctx.raw.slice(end) + '\n' + ctx.rawLines.slice(ctx.index + 1, ctx.index + 9).join('\n');
-  const args = splitArgs(tail);
-  return { text, args: args.slice(1) };
+  const tail = `${tailHead}\n${ctx.rawLines.slice(tailStartLine, tailStartLine + 8).join('\n')}`;
+  return { text, args: splitCallArgs(tail).slice(1) };
 }
+
+const GO_QUOTED_IDENT_RE = /\b(?:quoteIdent(?:ifier)?|QuoteIdent(?:ifier)?|QuoteTable(?:Name)?|quote\.(?:Table|Ident)|strconv\.QuoteToASCII)\s*\(/;
 
 /**
  * Classify one `fmt.Sprintf("<SQL>", ...)`: 'value' when any verb stands where
  * a value goes, or its argument can come from a request, or the query binds
- * nothing; 'identifier' when every verb names a table or sequence from the
- * code's own data AND the values are bound with `?` / `$n`.
+ * nothing (unless every verb is an explicitly identifier-quoted name);
+ * 'identifier' when every verb names a table or sequence from the code's own
+ * data AND the values are bound with `?` / `$n` (or explicitly quoted).
  */
 function sprintfSqlKind(ctx) {
   let kind = null;
   for (const { end } of codeMatches(ctx, /\bfmt\.Sprintf\s*\(/g)) {
     const first = stringLiteralAt(ctx.raw, end);
-    if (first === null || !SQL_SHAPE_RE.test(first) || !/%[-+# 0-9.]*[sqv]/.test(first)) continue;
+    if (first === null || !SQL_SHAPE_RE.test(first)) continue;
     const parts = sprintfParts(ctx, end);
+    if (!parts || !/%[-+# 0-9.]*[sqv]/.test(parts.text)) continue;
     const text = parts.text.replace(/%%/g, '__');
-    const { view, inString } = sqlView(text);
+    const { view, inString } = sqlView(text, SQL_VERB_RE);
     const verbs = [...view.matchAll(SQL_VERB_RE)];
-    const named = verbs.length > 0 && !/%\[/.test(text) && verbs.length <= parts.args.length
-      && verbs.every((v, n) => verbIsIdentifier(view, inString, v.index, v[0].length) && !argIsTainted(ctx, parts.args[n]));
-    if (!named || !/\?|\$\d/.test(view)) return 'value';
+    let hasBoundPlaceholders = /\?|\$\d/.test(view);
+    if (verbs.length === 0 || /%\[/.test(text) || verbs.length > parts.args.length) return 'value';
+    let allConst = true;
+    let allQuotedIdent = true;
+    let allSafe = true;
+    for (let n = 0; n < verbs.length; n += 1) {
+      const v = verbs[n];
+      const arg = parts.args[n];
+      if (!arg || argIsTainted(ctx, arg)) { allConst = false; allQuotedIdent = false; allSafe = false; continue; }
+      if (!isGoStrConst(ctx, arg)) allConst = false;
+      const isIdent = verbIsSqlIdentifier(view, inString, v.index, v[0].length, arg);
+      if (!isIdent || !GO_QUOTED_IDENT_RE.test(arg)) allQuotedIdent = false;
+      if (isIdent) continue;
+      const before = view.slice(0, v.index);
+      const after = view.slice(v.index + v[0].length);
+      if (!inString[v.index] && /\b(?:IN|VALUES)\s*\(\s*$/i.test(before) && /^\s*\)/.test(after) && isProvenGoPlaceholders(ctx, arg)) {
+        hasBoundPlaceholders = true;
+        continue;
+      }
+      allSafe = false;
+    }
+    if (allConst) { kind = kind || 'const'; continue; }
+    if (!allSafe || (!hasBoundPlaceholders && !allQuotedIdent)) return 'value';
     kind = 'identifier';
   }
   return kind;
@@ -271,9 +312,10 @@ const GO_SPEC = {
       message: 'panic() call — library code should return errors, not panic',
       suggestion: 'Return an error value. Reserve panic for truly unrecoverable conditions.',
       quietIf: (ctx) => {
+        if (ctx.maskedLines.some((l) => /^\s*package\s+main\b/.test(l))) return 'panic in executable package main, not library code';
         const fn = enclosingGoFunc(ctx.maskedLines, ctx.index);
-        if (fn === 'init') return 'panic during package initialisation (Effective Go)';
-        if (fn && /^Must(?:[A-Z_]\w*)?$/.test(fn)) return 'Must* helper panics by contract';
+        if (fn === 'init' || fn === 'main') return 'panic during package initialisation or entrypoint (Effective Go)';
+        if (fn && /^[Mm]ust(?:[A-Z_]\w*)?$/.test(fn)) return 'Must*/must* helper panics by contract';
         return null;
       } },
     { name: 'goroutine-wait-missing', pattern: /^\s*go\s+func\s*\(/, severity: 'info',
@@ -288,7 +330,7 @@ const GO_SPEC = {
     { name: 'sql-concat', detect: goSqlConcatFlow, severity: 'error',
       message: 'SQL built by string concatenation — SQL injection risk (CWE-89)',
       suggestion: 'Pass values as query arguments: db.Query("… WHERE id = $1", id).' },
-    { name: 'tls-insecure-skip-verify', pattern: /\bInsecureSkipVerify\s*(?::|=)\s*true\b/, severity: 'error',
+    { name: 'tls-insecure-skip-verify', detect: tlsInsecureSkipVerify, severity: 'error',
       message: 'TLS certificate verification disabled (InsecureSkipVerify: true) — CWE-295',
       suggestion: 'Remove it, or pin the expected certificate with RootCAs / VerifyPeerCertificate.' },
     { name: 'http-no-timeout', detect: httpListenAndServeNoTimeout, severity: 'warning',

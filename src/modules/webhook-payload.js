@@ -87,7 +87,8 @@ const WEBHOOK_DECORATOR_RE = new RegExp(
 // The payload being read, in the frameworks the grammar covers: Express /
 // Koa `req.body.x`, Fastify `request.body.x`, Koa `ctx.request.body`, Next
 // App Router / Hono / Elysia `await req.json()` / `await c.req.json()`.
-const BODY_ACCESS_RE   = /\b(?:req|request)\s*\.\s*body\s*\.\s*[a-zA-Z_$]|\bctx\s*\.\s*request\s*\.\s*body\b|\bawait\s+(?:req|request|c\s*\.\s*req)\s*\.\s*json\s*\(/;
+// Excludes Fetch API ReadableStream methods (`req.body.getReader()`) used by raw-body helpers.
+const BODY_ACCESS_RE   = /\b(?:req|request)\s*\.\s*body\s*\.\s*(?!(?:getReader|pipeTo|pipeThrough|cancel|tee|locked|values)\b)[a-zA-Z_$]|\bctx\s*\.\s*request\s*\.\s*body\b|\bawait\s+(?:req|request|c\s*\.\s*req)\s*\.\s*json\s*\(/;
 
 // Shape/schema validation only. A signature header, an HMAC or a verifier call is NOT here: reading or mentioning one
 // proves nothing, so verification is credited only when it gates the body use (src/core/webhook-verification.js).
@@ -115,7 +116,7 @@ const VALIDATION_SIGNALS = [
 // The body held in a name: `const event = req.body`, `const { data } = await req.json()`.
 // Aliases are tracked inside one handler; an alias is "used" when the name
 // appears anywhere beyond its own declaration.
-const BODY_SOURCE = String.raw`(?:await\s+)?\(?\s*(?:(?:req|request)\s*\.\s*body|ctx\s*\.\s*request\s*\.\s*body|(?:req|request|c\s*\.\s*req)\s*\.\s*json\s*\(\s*\))(?!\s*\.\s*[A-Za-z_$])`;
+const BODY_SOURCE = String.raw`(?:await\s+)?\(?\s*(?:(?:req|request)\s*\.\s*body|ctx\s*\.\s*request\s*\.\s*body|(?:req|request|c\s*\.\s*req)\s*\.\s*json\s*\(\s*\))(?!\s*\??\.\s*[A-Za-z_$])`;
 const BODY_ALIAS_RE = new RegExp(String.raw`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*${BODY_SOURCE}`, 'g');
 const BODY_DESTRUCT_RE = new RegExp(String.raw`\b(?:const|let|var)\s*\{([^}]*)\}\s*(?::[^=;]+)?=\s*${BODY_SOURCE}`, 'g');
 const SCHEMA_CALL = String.raw`\.\s*(?:parse|safeParse|parseAsync|safeParseAsync|validate|validateSync|validateAsync|Check|Decode)\s*\(\s*(?:[\w$.]+\s*,\s*)?(?:await\s+)?`;
@@ -204,14 +205,16 @@ class WebhookPayloadValidator extends BaseModule {
       // Strings and comments blanked, offsets kept: every decision below is made on code, never on a comment or a string.
       const masked = maskSource(content, rel);
 
-      // Extract handler bodies for webhook routes
-      const handlerBodies = isWebhookFile
-        ? [{ body: content, route: rel, line: 1, start: 0, middleware: '' }]
-        : this._extractWebhookHandlers(content, masked);
+      // Extract handler bodies for webhook routes; prefer explicit route registrations
+      // even inside webhook-named files so route-level signature/auth middleware is preserved.
+      const extracted = this._extractWebhookHandlers(content, masked, isWebhookFile);
+      const handlerBodies = extracted.length > 0
+        ? extracted
+        : (isWebhookFile ? [{ body: content, route: rel, line: 1, start: 0, middleware: '' }] : []);
       const uses = useCalls(masked).filter((m) => SIGNATURE_MW_RE.test(m.args)).map((m) => m.index);
 
       for (const { body, route, line, start, middleware: routeMw } of handlerBodies) {
-        const middleware = `${routeMw} ${uses.some((u) => u < start) ? 'verifyWebhookSignature' : ''} ${this._guardsBefore(masked, start)}`;
+        const middleware = `${routeMw} ${uses.some((u) => start === 0 || u < start) ? 'verifyWebhookSignature' : ''} ${this._guardsBefore(masked, start)}`;
         webhookHandlers++;
         const code = masked.slice(start, start + body.length);
 
@@ -272,7 +275,7 @@ class WebhookPayloadValidator extends BaseModule {
     }
   }
 
-  _extractWebhookHandlers(content, masked = content) {
+  _extractWebhookHandlers(content, masked = content, isWebhookFile = false) {
     const handlers = [];
     const seen = new Set();
     const take = (index, route, body, middleware = '') => {
@@ -285,6 +288,7 @@ class WebhookPayloadValidator extends BaseModule {
       re.lastIndex = 0;
       let m;
       while ((m = re.exec(content)) !== null) {
+        if (masked[m.index] !== content[m.index]) continue;
         // For a decorator the body is the method that follows; its
         // signature (`@Body() dto: CreateDto`) is part of what we judge.
         let body;
@@ -298,14 +302,16 @@ class WebhookPayloadValidator extends BaseModule {
       }
       re.lastIndex = 0;
     }
-    // A route whose path does not say webhook is still a receiver when its handler reads a provider signature header.
+    // A route whose path does not say webhook is still a receiver when in a webhook file (excluding CRUD management subpaths) or when its handler reads a provider signature header.
+    const MGMT_ROUTE_RE = /^\/(?:configure|config|verify|register|create|settings|test|retry)(?:\/|$)/i;
     ANY_POST_ROUTE_RE.lastIndex = 0;
     let any;
     while ((any = ANY_POST_ROUTE_RE.exec(content)) !== null) {
+      if (masked[any.index] !== content[any.index]) continue;
       const body = this._extractFunctionBody(content, any.index);
       const start = content.indexOf(body, any.index);
       if (start < 0 || seen.has(start)) continue;
-      if (signatureHeaderRead(masked.slice(start, start + body.length), body)) take(any.index, any[1], body, this._middlewareBetween(masked, any.index + any[0].length, start));
+      if ((isWebhookFile && !MGMT_ROUTE_RE.test(any[1])) || signatureHeaderRead(masked.slice(start, start + body.length), body)) take(any.index, any[1], body, this._middlewareBetween(masked, any.index + any[0].length, start));
     }
     return handlers;
   }

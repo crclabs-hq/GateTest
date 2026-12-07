@@ -172,6 +172,62 @@ describe('auditRepoScheduledDiet (disk & real repo)', () => {
     });
   });
 
+  it('resolves .merjax/workflows only when it is a readable directory containing workflow YAML (control pairs)', () => {
+    const legacyRel = path.join('.gluecron', 'workflows'); // retired-ok: test fixture path
+    const merjaxRel = path.join('.merjax', 'workflows');
+    const dailyYaml = "on:\n  schedule:\n    - cron: '15 3 * * *'\n";
+    const weeklyYaml = "on:\n  schedule:\n    - cron: '0 2 * * 0'\n";
+
+    // Missing .merjax/workflows -> falls back to legacy dir
+    withTempDir((dir) => {
+      fs.mkdirSync(path.join(dir, legacyRel), { recursive: true });
+      fs.writeFileSync(path.join(dir, legacyRel, 'ci.yml'), dailyYaml);
+      const res = auditRepoScheduledDiet(dir);
+      assert.equal(res.status, 'PASSED');
+      assert.equal(res.workflowsDir, path.resolve(dir, legacyRel));
+      assert.equal(res.totalRunsPerDay, 1);
+    });
+
+    // Empty .merjax/workflows or .gitkeep only while legacy dir has ci.yml -> falls back to legacy dir
+    withTempDir((dir) => {
+      fs.mkdirSync(path.join(dir, legacyRel), { recursive: true });
+      fs.writeFileSync(path.join(dir, legacyRel, 'ci.yml'), dailyYaml);
+      fs.mkdirSync(path.join(dir, merjaxRel), { recursive: true });
+      const emptyRes = auditRepoScheduledDiet(dir);
+      assert.equal(emptyRes.status, 'PASSED');
+      assert.equal(emptyRes.workflowsDir, path.resolve(dir, legacyRel));
+
+      fs.writeFileSync(path.join(dir, merjaxRel, '.gitkeep'), '');
+      const gitkeepRes = auditRepoScheduledDiet(dir);
+      assert.equal(gitkeepRes.status, 'PASSED');
+      assert.equal(gitkeepRes.workflowsDir, path.resolve(dir, legacyRel));
+    });
+
+    // Non-directory file at .merjax/workflows -> falls back safely to legacy dir without crashing
+    withTempDir((dir) => {
+      fs.mkdirSync(path.join(dir, legacyRel), { recursive: true });
+      fs.writeFileSync(path.join(dir, legacyRel, 'ci.yml'), dailyYaml);
+      fs.mkdirSync(path.join(dir, '.merjax'), { recursive: true });
+      fs.writeFileSync(path.join(dir, merjaxRel), 'not a directory\n');
+      const res = auditRepoScheduledDiet(dir);
+      assert.equal(res.status, 'PASSED');
+      assert.equal(res.workflowsDir, path.resolve(dir, legacyRel));
+    });
+
+    // .merjax/workflows/ci.yml present -> prefers .merjax/workflows over legacy dir
+    withTempDir((dir) => {
+      fs.mkdirSync(path.join(dir, legacyRel), { recursive: true });
+      fs.writeFileSync(path.join(dir, legacyRel, 'ci.yml'), dailyYaml);
+      fs.mkdirSync(path.join(dir, merjaxRel), { recursive: true });
+      fs.writeFileSync(path.join(dir, merjaxRel, 'ci.yml'), weeklyYaml);
+      const res = auditRepoScheduledDiet(dir);
+      assert.equal(res.status, 'PASSED');
+      assert.equal(res.workflowsDir, path.resolve(dir, merjaxRel));
+      assert.equal(res.workflows[0].path, '.merjax/workflows/ci.yml');
+      assert.ok(Math.abs(res.totalRunsPerDay - 1 / 7) < 1e-9);
+    });
+  });
+
   it('audits real repository workflows honestly and detects high-frequency probe vs relaxed ceiling', () => {
     const strict = auditRepoScheduledDiet(ROOT);
     assert.ok(strict.workflows.length >= 15);

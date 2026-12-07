@@ -60,14 +60,15 @@
 const { maskSource } = require('./source-strip');
 const { execIdentBefore, leftmostMatches } = require('./ident-before');
 const { findFunctions, matchForward } = require('./js-functions');
-const { valueIsRequestPassword, boundFromRequest, storedFieldVersusRequest, NOT_A_RECORD_RE, rewritesRequestPasswordWithHash } = require('./password-request');
+const { valueIsRequestPassword, boundFromRequest, storedFieldVersusRequest, NOT_A_RECORD_RE, rewritesRequestPasswordWithHash, NON_DB_CREATE_RE, reassignedWithHash, daoCreateHashProof } = require('./password-request');
 
 const PASSWORD_NAME = 'password|passwd|pass|pwd';
 const PASSWORD_IDENT_RE = new RegExp(`^(?:${PASSWORD_NAME})$`, 'i');
 
 // A hashing / KDF CALL in live code. Identifiers survive masking; the call
 // shape (`.x(` or `name(`) is what distinguishes use from an unused import.
-const HASH_CALL_RE = /\b(?:bcrypt\w*|argon2\w*|scrypt\w*|pbkdf2\w*)\s*\.\s*\w+\s*\(|\b(?:hash|hashSync|hashPassword|hashpw|scrypt|scryptSync|pbkdf2|pbkdf2Sync|createHash|genSalt|genSaltSync|digest|subtle\s*\.\s*\w+)\s*\(/;
+// `promisify(bcrypt.hash)` / `promisify(crypto.pbkdf2)` also binds a live KDF.
+const HASH_CALL_RE = /\b(?:bcrypt\w*|argon2\w*|scrypt\w*|pbkdf2\w*)\s*\.\s*\w+\s*\(|\b(?:hash|hashSync|hashPassword|hashpw|scrypt|scryptSync|pbkdf2|pbkdf2Sync|createHash|genSalt|genSaltSync|digest|subtle\s*\.\s*\w+)\s*\(|\bpromisify\s*\(\s*(?:bcrypt\w*|argon2\w*|scrypt\w*|pbkdf2\w*|crypto)\s*\.\s*(?:hash|scrypt|pbkdf2)\w*/;
 
 // The persistence calls a document/row is written with (Mongo driver,
 // Mongoose, Sequelize, Prisma, TypeORM, Knex). `.set`, `.add`, `.put` are
@@ -120,7 +121,8 @@ function addHookProof(text, masked) {
     const close = matchBrace(masked, open);
     if (close === -1) continue;
     if (HASH_CALL_RE.test(masked.slice(open, close + 1))) return true;
-    if (/^\s*,\s*[A-Za-z_$][\w$]*\s*\)$/.test(text.slice(m.index + m[0].length, close + 1)) && HASH_CALL_RE.test(masked)) return true;
+    const hookBody = masked.slice(open, close + 1);
+    if (HASH_CALL_RE.test(masked) && (/^\s*,\s*[A-Za-z_$][\w$]*\s*\)$/.test(text.slice(m.index + m[0].length, close + 1)) || new RegExp(`\\b[A-Za-z_$][\\w$]*\\s*\\.\\s*(?:${PASSWORD_NAME})\\s*=\\s*(?:await\\s+)?[^;\\n]*\\b(?:\\w*hash\\w*|bcrypt\\w*|encrypt\\w*|digest\\w*)\\s*\\(`, 'i').test(hookBody))) return true;
   }
   return false;
 }
@@ -193,6 +195,7 @@ function hashesPasswordOnModel(raw) {
     () => addHookProof(text, masked),
     () => schemaSetterProof(masked),
     () => columnTransformerProof(masked),
+    () => daoCreateHashProof(masked, PASSWORD_NAME, HASH_CALL_RE, matchForward),
     () => rewritesRequestPasswordWithHash(masked, PASSWORD_NAME, HASH_CALL_RE),
   ];
   return proofs.some((proof) => { try { return proof(); } catch { return false; } });
@@ -269,20 +272,29 @@ function findPlaintextStored(raw, masked, fns, repoHashes = false) {
     const inline = new RegExp(`\\.\\s*${PERSIST_RE}\\s*\\(\\s*(?:[\\w$]+\\s*,\\s*)?$`).test(before);
     let persisted = inline;
     let receiver = '';
+    let persistMethod = '';
     if (inline) {
-      const chain = new RegExp(`([\\w$]+(?:\\s*(?:\\.\\s*[\\w$]+|\\(\\s*\\)))*)\\s*\\.\\s*${PERSIST_RE}\\s*\\(\\s*(?:[\\w$]+\\s*,\\s*)?$`).exec(before);
+      const chain = new RegExp(`([\\w$]+(?:\\s*(?:\\.\\s*[\\w$]+|\\(\\s*\\)))*)\\s*\\.\\s*(${PERSIST_RE})\\s*\\(\\s*(?:[\\w$]+\\s*,\\s*)?$`).exec(before);
       receiver = chain ? chain[1] : '';
+      persistMethod = chain ? chain[2] : '';
     }
     if (!persisted && bound) {
       const rest = masked.slice(open, fn.bodyEnd);
-      const call = new RegExp(`([\\w$.\\s()]*?)\\.\\s*${PERSIST_RE}\\s*\\(\\s*${bound[1]}\\b`).exec(rest);
-      persisted = !!call;
-      if (call) receiver = call[1];
+      const call = new RegExp(`([\\w$.\\s()]*?)\\.\\s*(${PERSIST_RE})\\s*\\(\\s*${bound[1]}\\b`).exec(rest);
+      if (call) {
+        const between = rest.slice(0, call.index);
+        if (!reassignedWithHash(between, masked.slice(fn.bodyStart, open), bound[1], key, HASH_CALL_RE)) {
+          persisted = true;
+          receiver = call[1];
+          persistMethod = call[2];
+        }
+      }
     }
     if (!persisted) continue;
-    // The receiver chain names an identity provider (`management.users.create`)
-    // or the object carries Auth0's `connection` key: the provider hashes it.
+    // The receiver chain names an identity provider (`management.users.create`),
+    // a non-DB DTO/client factory (`LoginUserDto.create`), or Auth0's `connection` key.
     if (IDP_RECEIVER_RE.test(receiver)) continue;
+    if (persistMethod === 'create' && NON_DB_CREATE_RE.test(receiver.trim())) continue;
     if (/[{,]\s*connection\b\s*[,}:]/.test(masked.slice(open, matchBrace(masked, open) + 1))) continue;
     out.push({
       rule: 'plaintext-password-stored',
@@ -362,7 +374,7 @@ function findPlaintextCompare(raw, masked) {
   const FIELD_RE = new RegExp(`(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\.(?:${PASSWORD_NAME})\\s*[!=]==?\\s*(${PASSWORD_NAME})\\b(?!\\s*[.(\\[])|\\b(${PASSWORD_NAME})\\s*[!=]==?\\s*([A-Za-z_$][\\w$]*)\\.(?:${PASSWORD_NAME})\\b`, 'gi');
   while ((m = FIELD_RE.exec(masked)) !== null) {
     const record = m[1] || m[4];
-    if (/^(?:req|request|body|ctx|params|query|form|input|data|args|options|opts|this)$/i.test(record)) continue;
+    if (NOT_A_RECORD_RE.test(record)) continue;
     push(m.index, `\`${record}.password\` is compared to the submitted password with \`===\` — the stored value is the plaintext password (CWE-256)`);
   }
   // 3. `<record>.password === req.body.password` — a stored field against the

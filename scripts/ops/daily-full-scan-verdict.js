@@ -19,6 +19,13 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const {
+  ESTATE_FRESH_HOURS,
+  SUBMIT_FAILURE_EXIT_CODE,
+  verifyEstateReportSubmission,
+  evaluateEstateFreshness,
+  formatSubmitFailure,
+} = require('../../src/core/estate-daily-intake');
 
 /** Files read below this share of the tracked files is RED (binary and ignored files are not read). */
 const MIN_READ_SHARE = 0.95;
@@ -62,6 +69,22 @@ function judge(f) {
   const blocking = rep && rep.counts && typeof rep.counts.blocking === 'number' ? rep.counts.blocking : null;
   if (blocking === null || blocking === undefined) { if (rep) red.push('blocking findings: not checked (the report carries no count)'); }
   else if (blocking > 0) red.push(`${blocking} blocking finding(s) on main`);
+  if (f.estateSubmission) {
+    const subCheck = verifyEstateReportSubmission({ ...f.estateSubmission, report: f.signed });
+    if (!subCheck.ok) red.push(formatSubmitFailure(subCheck).message);
+  }
+  if (f.submitError) {
+    red.push(formatSubmitFailure(f.submitError).message);
+  } else if (f.submitResult && (f.submitResult.ok === false || f.submitResult.accepted === false)) {
+    red.push(formatSubmitFailure(f.submitResult).message);
+  }
+  if (f.estateFreshness) {
+    const fresh = evaluateEstateFreshness(f.estateFreshness);
+    if (fresh.status !== 'green') {
+      const stale = fresh.staleRepos.length ? ` (${fresh.staleRepos.join(', ')})` : '';
+      red.push(`estate freshness ${fresh.status} (${ESTATE_FRESH_HOURS}h window): ${fresh.reason}${stale}`);
+    }
+  }
   const m = f.signed && f.signed.summary && f.signed.summary.modules ? f.signed.summary.modules : {};
   const prov = f.signed && f.signed.provenance && f.signed.provenance.modules ? f.signed.provenance.modules : {};
   const lines = [
@@ -73,9 +96,49 @@ function judge(f) {
   return { red, lines };
 }
 
+/**
+ * Submit a signed full report to the ADR-027 estate intake endpoint.
+ * Pre-validates locally when signingKey is provided; never silent on error (exit code 4).
+ */
+async function submitSignedReport({ signed, intakeUrl, token, repo, commitSha, signingKey, fetchFn = global.fetch }) {
+  if (!signed || typeof signed !== 'object') return formatSubmitFailure('signed report is missing');
+  if (!intakeUrl || !token || !repo) return formatSubmitFailure('missing intakeUrl, token, or repo');
+  const rawBody = JSON.stringify(signed);
+  if (signingKey) {
+    const precheck = verifyEstateReportSubmission({
+      repo,
+      tokenRepo: repo,
+      signingKey,
+      payloadBytes: Buffer.byteLength(rawBody, 'utf8'),
+      report: signed,
+      commitSha,
+    });
+    if (!precheck.ok) return formatSubmitFailure(precheck);
+  }
+  if (typeof fetchFn !== 'function') return formatSubmitFailure('fetch implementation unavailable');
+  try {
+    const headers = {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+      'x-gatetest-repo': repo,
+    };
+    if (commitSha) headers['x-gatetest-commit'] = commitSha;
+    const res = await fetchFn(intakeUrl, { method: 'POST', headers, body: rawBody });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || body.accepted !== true) {
+      return formatSubmitFailure({ accepted: false, statusCode: res.status || 500, code: body.code || body.reason || 'rejected', detail: body.detail });
+    }
+    const label = body.duplicate ? `SUBMIT: DUPLICATE id=${body.id ?? 'unknown'}` : `SUBMIT: ACCEPTED id=${body.id ?? 'unknown'} repo=${repo} sha=${commitSha || 'unknown'}`;
+    return { ok: true, exitCode: 0, duplicate: Boolean(body.duplicate), id: body.id ?? null, message: label };
+  } catch (err) {
+    return formatSubmitFailure(err);
+  }
+}
+
 function main(dir) {
   const reportName = (() => { const r = readJson(path.join(dir, 'report.json')); return r && typeof r.report === 'string' ? path.basename(r.report) : 'gatetest-report-latest.json'; })();
   const num = (name) => { const t = readText(dir, name); return t === null || t === '' ? null : Number(t); };
+  const submitError = readText(dir, 'submit-error.txt');
   const { red, lines } = judge({
     sha: readText(dir, 'sha.txt'),
     report: readJson(path.join(dir, 'report.json')),
@@ -84,12 +147,13 @@ function main(dir) {
     scanExit: num('scan-exit.txt'),
     verifyExit: num('verify-exit.txt'),
     filesTotal: readText(dir, 'files-total.txt'),
+    submitError: submitError || undefined,
   });
   for (const l of lines) console.log(l);
   if (red.length === 0) { console.log('VERDICT: GREEN'); return 0; }
   for (const r of red) console.log(`RED: ${r}`);
   console.log('VERDICT: RED');
-  return 1;
+  return submitError ? SUBMIT_FAILURE_EXIT_CODE : 1;
 }
 
 if (require.main === module) {
@@ -98,4 +162,4 @@ if (require.main === module) {
   process.exit(main(dir));
 }
 
-module.exports = { judge, parseBanner, MIN_READ_SHARE };
+module.exports = { judge, parseBanner, submitSignedReport, MIN_READ_SHARE, SUBMIT_FAILURE_EXIT_CODE };

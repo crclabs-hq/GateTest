@@ -1,0 +1,338 @@
+{
+  "generatedFrom": "packs/*/pack.json",
+  "packs": [
+    {
+      "id": "ai-app-rescue",
+      "version": "1.0.0",
+      "category": "AppSec",
+      "name": "AI-Built App Pre-Launch Audit",
+      "situation": "We built it fast with AI and launch next week",
+      "description": "Offline checks for rapidly built full-stack web apps (Next.js, Express, Supabase, Firebase, Prisma): AST and taint analysis, SQL migration review, and a plain-English pre-launch readiness scorecard.",
+      "ruleCount": 6,
+      "inputs": [
+        "JavaScript / TypeScript",
+        "SQL migrations"
+      ],
+      "reports": [
+        "Markdown",
+        "HTML",
+        "JSON",
+        "SARIF"
+      ],
+      "zeroEgress": true,
+      "rules": [
+        {"id":"missing-api-auth","cwe":"CWE-306","title":"Unauthenticated state-changing API route"},
+        {"id":"permissive-rls-migration","cwe":"CWE-284","title":"Disabled or permissive Row Level Security migration"},
+        {"id":"exposed-service-role-key","cwe":"CWE-798","title":"Privileged service-role or admin credential exposed to client bundle"},
+        {"id":"client-trusted-user-id","cwe":"CWE-639","title":"Database query trusts client-supplied user or tenant identity (IDOR)"},
+        {"id":"unprepared-sql-raw","cwe":"CWE-89","title":"Unprepared raw SQL call interpolates dynamic expressions"},
+        {"id":"cfg-taint-injection","cwe":"CWE-20","title":"Untrusted request input flows to dangerous execution or query sink"}
+      ]
+    },
+    {
+      "id": "cloud-iac-supply-chain",
+      "version": "1.0.0",
+      "category": "Cloud",
+      "name": "Cloud IaC and Supply-Chain Audit",
+      "situation": "Our infrastructure is Terraform and Kubernetes",
+      "description": "Offline audit of cloud infrastructure and supply chain: Terraform, Kubernetes, SQL row-level-security migrations, and npm, PyPI, PHP, Go and Rust manifests.",
+      "ruleCount": 5,
+      "inputs": [
+        "Terraform",
+        "SQL migrations",
+        "CI workflows",
+        "Lockfiles"
+      ],
+      "reports": [
+        "Markdown",
+        "HTML",
+        "JSON",
+        "SARIF"
+      ],
+      "zeroEgress": true,
+      "rules": [
+        {"id":"iac-terraform-security-misconfig","cwe":null},
+        {"id":"iac-kubernetes-workload-risk","cwe":null},
+        {"id":"iac-sql-rls-migration-gap","cwe":null},
+        {"id":"supply-chain-manifest-risk","cwe":null},
+        {"id":"compliance-framework-gap","cwe":null}
+      ]
+    },
+    {
+      "id": "compliance-posture",
+      "version": "1.0.0",
+      "category": "AppSec",
+      "name": "Security Posture Audit",
+      "situation": "A customer wants evidence before they sign",
+      "description": "Offline posture audit for WordPress and other systems: HTTP, TLS and exposed-file snapshots, wp-config hardening, signed scope-of-engagement checks, and correlation with external SARIF results.",
+      "ruleCount": 6,
+      "inputs": [
+        "JavaScript / TypeScript",
+        "PHP",
+        "Lockfiles"
+      ],
+      "reports": [
+        "Markdown",
+        "HTML",
+        "JSON",
+        "SARIF"
+      ],
+      "zeroEgress": true,
+      "rules": [
+        {"id":"posture-missing-security-headers","cwe":null},
+        {"id":"posture-exposed-sensitive-artifact","cwe":null},
+        {"id":"staging-wp-config-hardening-gap","cwe":null},
+        {"id":"roe-scope-authorization-missing","cwe":null},
+        {"id":"external-sarif-critical-finding","cwe":null},
+        {"id":"compliance-framework-gap","cwe":null}
+      ]
+    },
+    {
+      "id": "enterprise-supply-chain-posture",
+      "version": "1.0.0",
+      "category": "Supply chain",
+      "name": "Supply-Chain and Web Posture Scorecard",
+      "situation": "Our security lead wants one scorecard before each release",
+      "description": "Offline checks of web server security headers (CORS, CSP and HSTS on Next.js, Nginx, Caddy and Apache), staging release integrity, the package supply chain and developer editor extensions, rolled up into one executive scorecard.",
+      "ruleCount": 5,
+      "inputs": [
+        "JavaScript / TypeScript"
+      ],
+      "reports": [
+        "Markdown",
+        "HTML",
+        "JSON",
+        "SARIF"
+      ],
+      "zeroEgress": true,
+      "rules": [
+        {"id":"esp-web-posture-blocker","cwe":null},
+        {"id":"esp-staging-integrity-blocker","cwe":null},
+        {"id":"esp-supply-chain-blocker","cwe":null},
+        {"id":"esp-ide-extension-risk","cwe":null},
+        {"id":"esp-compliance-posture-gap","cwe":null}
+      ]
+    },
+    {
+      "id": "mergers-dataroom",
+      "version": "1.0.0",
+      "category": "Due diligence",
+      "name": "M&A Data Room and Board Brief",
+      "situation": "Our lawyers need the code ready for a deal data room",
+      "description": "Offline technical due diligence for a transaction: transitive copyleft license paths, CycloneDX 1.6 attribution notices, a data-room manifest for counsel and a briefing for the board.",
+      "ruleCount": 5,
+      "inputs": [
+        "JavaScript / TypeScript"
+      ],
+      "reports": [
+        "Markdown",
+        "HTML",
+        "JSON",
+        "SARIF"
+      ],
+      "zeroEgress": true,
+      "rules": [
+        {"id":"dd-license-copyleft-blocker","cwe":null},
+        {"id":"dd-security-deal-blocker","cwe":null},
+        {"id":"dd-attribution-notices-gap","cwe":null},
+        {"id":"dd-dataroom-readiness","cwe":null},
+        {"id":"dd-board-risk-advisory","cwe":null}
+      ]
+    },
+    {
+      "id": "polyglot-appsec",
+      "version": "1.0.0",
+      "category": "AppSec",
+      "name": "Polyglot Application Security Audit",
+      "situation": "We ship services in Go, Java, Python or Rust",
+      "description": "Offline application security audit across Go, Rust, Java, C#/.NET, Python and JavaScript/TypeScript, using AST and control-flow analysis with reports for engineers and for executives.",
+      "ruleCount": 7,
+      "inputs": [
+        "Go",
+        "Rust",
+        "Java",
+        "Python",
+        "JavaScript / TypeScript"
+      ],
+      "reports": [
+        "Markdown",
+        "HTML",
+        "JSON",
+        "SARIF"
+      ],
+      "zeroEgress": true,
+      "rules": [
+        {"id":"polyglot-go-ast-security","cwe":null},
+        {"id":"polyglot-rust-ast-security","cwe":null},
+        {"id":"polyglot-java-ast-security","cwe":null},
+        {"id":"polyglot-csharp-ast-security","cwe":null},
+        {"id":"polyglot-python-ast-security","cwe":null},
+        {"id":"polyglot-jsts-cfg-taint","cwe":null},
+        {"id":"compliance-framework-gap","cwe":null}
+      ]
+    },
+    {
+      "id": "sovereign-ai-risk-dossier",
+      "version": "1.0.0",
+      "category": "Audit",
+      "name": "AI Model Inventory and Agent-Policy Audit",
+      "situation": "We need to show what AI our software uses and what our agents may do",
+      "description": "Offline audit of the AI in a codebase: an inventory of models, weights, prompts and agent manifests, least-privilege checks on agent policies, conformity readiness, an incident-readiness dossier and a board risk brief.",
+      "ruleCount": 4,
+      "inputs": [
+        "JavaScript / TypeScript"
+      ],
+      "reports": [
+        "Markdown",
+        "HTML",
+        "JSON",
+        "SARIF"
+      ],
+      "zeroEgress": true,
+      "rules": [
+        {"id":"airisk-agent-policy-blocker","cwe":null},
+        {"id":"airisk-conformity-gap","cwe":null},
+        {"id":"airisk-inventory-oversight-gap","cwe":null},
+        {"id":"airisk-incident-readiness-gap","cwe":null}
+      ]
+    },
+    {
+      "id": "sovereign-oci-agent-zero-trust",
+      "version": "1.0.0",
+      "category": "Containers",
+      "name": "Container and AI Agent Egress Audit",
+      "situation": "Our containers and AI agents must never phone home",
+      "description": "Offline checks of Dockerfile and Compose hardening, the network-egress policies of AI agents and MCP servers, and an incident-readiness dossier for the EU Cyber Resilience Act.",
+      "ruleCount": 3,
+      "inputs": [
+        "JavaScript / TypeScript"
+      ],
+      "reports": [
+        "Markdown",
+        "HTML",
+        "JSON",
+        "SARIF"
+      ],
+      "zeroEgress": true,
+      "rules": [
+        {"id":"sovereign-oci-hardening","cwe":null},
+        {"id":"sovereign-agent-zero-egress","cwe":null},
+        {"id":"sovereign-compliance-gap","cwe":null}
+      ]
+    },
+    {
+      "id": "sovereign-release-attestation",
+      "version": "1.0.0",
+      "category": "Release",
+      "name": "Release Attestation and SIEM Export",
+      "situation": "We need a signed record of every release",
+      "description": "Offline release-gate checks: JS/TS taint analysis, symbol-level VEX reachability, SARIF regression diffing, signed attestation and ledger checks, trend diffing, executive scorecards, PR comments and SIEM exports.",
+      "ruleCount": 5,
+      "inputs": [
+        "JavaScript / TypeScript"
+      ],
+      "reports": [
+        "Markdown",
+        "HTML",
+        "JSON",
+        "SARIF"
+      ],
+      "zeroEgress": true,
+      "rules": [
+        {"id":"rel-vex-reachable-blocker","cwe":null},
+        {"id":"rel-sarif-new-regression","cwe":null},
+        {"id":"rel-taint-release-blocker","cwe":null},
+        {"id":"rel-ledger-attestation-gap","cwe":null},
+        {"id":"rel-trend-degradation","cwe":null}
+      ]
+    },
+    {
+      "id": "tech-dd-license",
+      "version": "1.0.0",
+      "category": "Due diligence",
+      "name": "M&A Technical Due Diligence and License Review",
+      "situation": "We are buying a company and need its code checked",
+      "description": "Offline technical due-diligence review for acquisitions: transitive copyleft license contamination with dependency paths, CycloneDX SBOM and AIBOM, reachable CVEs, and an executive data-room dossier.",
+      "ruleCount": 6,
+      "inputs": [
+        "JavaScript / TypeScript",
+        "PHP",
+        "Python",
+        "Lockfiles",
+        "CycloneDX SBOM"
+      ],
+      "reports": [
+        "Markdown",
+        "HTML",
+        "JSON",
+        "SARIF",
+        "CycloneDX"
+      ],
+      "zeroEgress": true,
+      "rules": [
+        {"id":"transitive-strong-copyleft","cwe":null},
+        {"id":"incompatible-spdx-license","cwe":null},
+        {"id":"missing-package-license","cwe":null},
+        {"id":"source-available-license","cwe":null},
+        {"id":"critical-ast-deal-blocker","cwe":null},
+        {"id":"reachable-advisory-cve","cwe":null}
+      ]
+    },
+    {
+      "id": "wordpress-agency",
+      "version": "1.0.0",
+      "category": "WordPress",
+      "name": "WordPress Plugin Pre-Deploy Check",
+      "situation": "We deploy WordPress plugins for clients",
+      "description": "Offline WordPress plugin release checks: previous-release versus new-release supply-chain diff, and Composer dependency and license review across a fleet.",
+      "ruleCount": 9,
+      "inputs": [
+        "PHP",
+        "Lockfiles"
+      ],
+      "reports": [
+        "Markdown",
+        "HTML",
+        "JSON",
+        "SARIF"
+      ],
+      "zeroEgress": true,
+      "rules": [
+        {"id":"wp-wpdb-sqli","cwe":null},
+        {"id":"wp-untrusted-define","cwe":null},
+        {"id":"wp-unauth-ajax-mutation","cwe":null},
+        {"id":"wp-rest-open-permission-callback","cwe":null},
+        {"id":"wp-unauth-state-mutation","cwe":null},
+        {"id":"wp-xss-echo","cwe":null},
+        {"id":"wp-loose-in-array-guard","cwe":null},
+        {"id":"wp-diff-supply-chain","cwe":null},
+        {"id":"composer-license-sca","cwe":null}
+      ]
+    },
+    {
+      "id": "wordpress-plugin-cert",
+      "version": "1.0.0",
+      "category": "WordPress",
+      "name": "WordPress Plugin Pre-Release Check",
+      "situation": "We ship a plugin to WordPress.org",
+      "description": "WordPress.org plugin pre-release check: PHP AST security analysis, release hygiene, previous-release diff review and GPL license compatibility.",
+      "ruleCount": 4,
+      "inputs": [
+        "PHP"
+      ],
+      "reports": [
+        "Markdown",
+        "HTML",
+        "JSON",
+        "SARIF"
+      ],
+      "zeroEgress": true,
+      "rules": [
+        {"id":"wp-cert-php-security","cwe":null},
+        {"id":"wp-cert-release-readiness","cwe":null},
+        {"id":"wp-cert-license-gpl","cwe":null},
+        {"id":"wp-cert-compliance-gap","cwe":null}
+      ]
+    }
+  ]
+}

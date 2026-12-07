@@ -99,7 +99,10 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
   const allNames = onDisk.map((m) => m.name);
   // Objects created by migrations after the baseline: the stores' own DDL cannot carry them, so (d)
   // leaves them out of the comparison (their own proof is that the runner applied them in (a)).
-  const laterNames = schemaNames(onDisk.slice(1).flatMap((m) => m.blocks));
+  const laterBlocks = onDisk.slice(1).flatMap((m) => m.blocks);
+  const laterNames = schemaNames(laterBlocks);
+  const laterPolicies = [...new Set(laterBlocks.map((b) => (b.trim().match(/^CREATE\s+POLICY\s+(\w+)\s+ON\s+/i) || [])[1]).filter(Boolean))];
+  const laterRlsTables = [...new Set(laterBlocks.map((b) => (b.trim().match(/^ALTER\s+TABLE\s+(?:public\.)?(\w+)\s+(?:ENABLE|FORCE)\s+ROW\s+LEVEL\s+SECURITY\b/i) || [])[1]).filter(Boolean))];
   let a;
 
   after(async () => {
@@ -116,6 +119,7 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     assert.equal(allNames[0], '0001_baseline');
     assert.ok(laterNames.tables.includes('paid_session_claims'), 'migration 0003 is part of this proof');
     assert.ok(laterNames.functions.includes('mcp_subscriptions_fill_key_hash') && laterNames.triggers.includes('mcp_subscriptions_fill_key_hash'), 'migration 0011 function and trigger are collected');
+    assert.ok(laterPolicies.includes('scans_tenant_isolation') && laterRlsTables.includes('scans'), 'migration 0016 RLS policies and FORCE RLS are collected');
     const rows = await a.query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'", []);
     const have = new Set(rows.map((x) => x.table_name));
     assert.deepEqual(baselineNames.tables.filter((t) => !have.has(t)), []);
@@ -153,8 +157,11 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     const convertedIndexes = baselineNames.indexes.filter((i) => !storeIndexes.includes(i));
     assert.ok(convertedTables.length > 0 && convertedTables.length < baselineNames.tables.length, `${convertedTables.length} converted tables`);
     // Tables a later migration owns have no store DDL to compare with: their proof is their own heavy test.
-    const omit = [...convertedTables, ...convertedIndexes, ...laterNames.tables, ...laterNames.indexes, ...laterNames.functions, ...laterNames.triggers];
-    const fromBaseline = dumpOf('mig_a', omit);
+    const omit = [...convertedTables, ...convertedIndexes, ...laterNames.tables, ...laterNames.indexes, ...laterNames.functions, ...laterNames.triggers, ...laterPolicies];
+    const rlsToggleRe = laterRlsTables.length
+      ? new RegExp(`^ALTER TABLE (?:ONLY )?(?:public\\.)?(?:${laterRlsTables.join('|')}) (?:ENABLE|FORCE) ROW LEVEL SECURITY$`, 'i')
+      : null;
+    const fromBaseline = dumpOf('mig_a', omit).filter((s) => !(rlsToggleRe && rlsToggleRe.test(s)));
     const fromStores = dumpOf('mig_stores', omit);
     // Derived floor: every table still compared yields at least one statement (its CREATE), so the
     // dump cannot be empty or truncated; a typed count went stale with every stage 3b batch.

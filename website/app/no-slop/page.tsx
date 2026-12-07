@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
-import PageHero from "../components/site/PageHero";
-import Section from "../components/site/Section";
 import NoSlopCheckout from "./NoSlopCheckout";
 import { siteUrl } from "@/app/lib/site-url";
 import { NO_SLOP_GATE_CHECKS } from "@/app/lib/no-slop-gate-product";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { MarketingPage, Block } from "../components/marketing/MarketingPage";
+import { CommandVisual } from "../components/marketing/visuals";
 
 export const metadata: Metadata = withDefaultOgImage({
   alternates: { canonical: siteUrl("/no-slop") },
@@ -26,43 +26,59 @@ const STEPS: Array<[string, string]> = [
 
 export default function NoSlopPage() {
   return (
-    <main>
-      <PageHero
-        eyebrow="No-Slop Gate"
-        title={<>Stop the habits a reviewer would reject</>}
-        lede={<>
-          The No-Slop module reads your whole repository and the lines a pull request adds. One key switches it on
-          wherever GateTest runs, for every repo in your org. It is also included in every Full, Scan + Fix and
-          Forensic scan and in Continuous.
-        </>}
-      >
-        <NoSlopCheckout />
-      </PageHero>
-
-      <Section eyebrow="What it checks" title="One gate, in CI and in review">
-        <ul className="grid gap-3 sm:grid-cols-2 text-sm text-[var(--foreground-secondary)]">
+    <MarketingPage
+      breadcrumbs={[{ name: "Home", path: "/" }, { name: "No-Slop Gate" }]}
+      hero={{
+        badge: "No-Slop Gate",
+        title: "Stop the habits a reviewer would reject.",
+        lede: "The No-Slop module reads your whole repository and the lines a pull request adds, and blocks stubs, fake successes and unfinished work before they merge.",
+        audience: "teams merging AI-written code who want the review's repeat comments enforced by a check.",
+        primary: { label: "How the key works", href: "#key" },
+        secondary: { label: "What it checks", href: "#checks" },
+        buy: { tier: "no-slop-gate", label: "Get the No-Slop Gate" },
+        visual: (
+          <CommandVisual
+            title="No-Slop suite, on the lines a pull request adds"
+            lines={[
+              { kind: "p", text: STEPS[0][1] },
+              { kind: "d", text: "Without a key the module reports: not checked. It never reports a pass it did not earn." },
+            ]}
+            caption="The command is the one shown under Where the key goes."
+          />
+        ),
+      }}
+      proof={{
+        figures: [
+          { value: NO_SLOP_GATE_CHECKS.length, label: "checks in the gate" },
+          { value: "1", label: "key covers every repository in your org" },
+          { value: "3", label: "answers: passed, found, not checked" },
+        ],
+      }}
+      faq={[
+        { q: "What happens without a key?", a: "The module reports not checked. It never reports a pass it did not earn, and it never errors the run." },
+        { q: "Where does it run?", a: "In the CLI, the GitHub Action and the MCP server wherever the key is set. It is also included in every Full, Scan + Fix and Forensic scan and in Continuous." },
+        { q: "Does one key cover several repositories?", a: "Yes. One key covers every repository under the same owner or organisation." },
+      ]}
+      closing={{ title: "Make the review's repeat comments a check.", body: "Read how the key works, then run the gate on the lines your next pull request adds.", primary: { label: "Where the key goes", href: "#key" }, secondary: { label: "All modules", href: "/modules" }, buy: { tier: "no-slop-gate", label: "Get the No-Slop Gate" } }}
+    >
+      <Block id="checks" title="One gate, in CI and in review">
+        <div className="mk-glass mk-feat" data-cols="2">
           {NO_SLOP_GATE_CHECKS.map((check) => (
-            <li key={check} className="flex items-start gap-2">
-              <span aria-hidden className="text-[var(--accent)]">&#10003;</span>
-              <span>{check}</span>
-            </li>
+            <div key={check}><p style={{ color: "var(--ink)" }}>{check}</p></div>
           ))}
-        </ul>
-        <p className="text-xs text-[var(--muted)] mt-4 max-w-2xl">
-          Without a key the module reports <strong>not checked</strong>. It never reports a pass it did not earn.
-        </p>
-      </Section>
-
-      <Section eyebrow="Use your key" title="Where the key goes" alt>
-        <dl className="grid gap-4 max-w-3xl">
+        </div>
+      </Block>
+      <Block id="key" title="Where the key goes" lede="The same key switches the gate on in all three places.">
+        <div className="mk-glass mk-feat" data-cols="2" style={{ marginBottom: 32 }}>
           {STEPS.map(([label, line]) => (
             <div key={label}>
-              <dt className="text-sm font-semibold">{label}</dt>
-              <dd className="mt-1 text-sm font-mono text-[var(--foreground-secondary)] break-words">{line}</dd>
+              <h3>{label}</h3>
+              <p className="mk-mono" style={{ fontSize: 14, overflowWrap: "anywhere" }}>{line}</p>
             </div>
           ))}
-        </dl>
-      </Section>
-    </main>
+        </div>
+        <NoSlopCheckout />
+      </Block>
+    </MarketingPage>
   );
 }

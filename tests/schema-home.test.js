@@ -16,6 +16,7 @@ const path = require('node:path');
 const { makeTempDir } = require('./helpers/tmp-dir');
 const { DDL_ALLOW_LIST, CONVERTED_STORES, NOT_DDL, filesWithDdl, statementsOf, schemaNames, ROOT } = require('./helpers/ddl-extract');
 const { parseBlocks } = require('../website/app/lib/migrate/runner');
+const { auditInlineDdlSprawl, discoverSchemaMigrations } = require('../src/core/schema-migration-runner');
 
 const roots = [];
 function plant(files) {
@@ -73,7 +74,7 @@ describe('the real tree', () => {
     assert.deepEqual([...DDL_ALLOW_LIST], [...DDL_ALLOW_LIST].sort());
     assert.equal(new Set(DDL_ALLOW_LIST).size, DDL_ALLOW_LIST.length);
     assert.deepEqual(DDL_ALLOW_LIST.filter((f) => NOT_DDL.includes(f)), []);
-    assert.equal(DDL_ALLOW_LIST.length, 3, 'size changed: update this number in the same commit that shrinks the list');
+    assert.equal(DDL_ALLOW_LIST.length, 1, 'size changed: update this number in the same commit that shrinks the list');
   });
 
   it('no allow-listed statement is built by interpolation (the extractor could not read it)', () => {
@@ -126,5 +127,34 @@ describe('baseline and stores cannot disagree', () => {
   it('control: a planted store table would be reported as missing from the baseline', () => {
     const planted = schemaNames([...DDL_ALLOW_LIST.flatMap((f) => statementsOf(f)).map((s) => s.sql), 'CREATE TABLE IF NOT EXISTS planted_table (id INT)']);
     assert.deepEqual(planted.tables.filter((t) => !inBaseline.tables.includes(t)), ['planted_table']);
+  });
+});
+
+describe('GT-4.3 stage 4: schema-migration-runner inline DDL sprawl & discovery guard', () => {
+  it('auditInlineDdlSprawl confirms /api/db/init and all converted stores have zero inline CREATE TABLE sprawl', () => {
+    const entries = Object.keys(CONVERTED_STORES).map((rel) => ({
+      path: rel,
+      content: fs.readFileSync(path.join(ROOT, rel), 'utf8'),
+    }));
+    const audit = auditInlineDdlSprawl(entries);
+    assert.equal(audit.status, 'PASSED', JSON.stringify(audit.sprawlSites));
+    assert.deepEqual(audit.sprawlSites, []);
+    assert.equal(audit.scannedCount, entries.length);
+  });
+
+  it('control: auditInlineDdlSprawl blocks a planted inline CREATE TABLE in db/init', () => {
+    const planted = auditInlineDdlSprawl([
+      { path: 'website/app/api/db/init/route.ts', content: 'await sql`CREATE TABLE IF NOT EXISTS leaked_table (id INT)`;\n' },
+    ]);
+    assert.equal(planted.status, 'BLOCKED');
+    assert.equal(planted.sprawlSites.length, 1);
+    assert.equal(planted.sprawlSites[0].table, 'leaked_table');
+  });
+
+  it('discoverSchemaMigrations validates website/migrations/schema as PASSED and monotonic', () => {
+    const disc = discoverSchemaMigrations(path.join(ROOT, 'website', 'migrations', 'schema'));
+    assert.equal(disc.status, 'PASSED', JSON.stringify(disc.violations));
+    assert.ok(disc.migrations.length >= 1);
+    assert.equal(disc.migrations[0].filename, '0001_baseline.sql');
   });
 });

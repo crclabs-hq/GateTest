@@ -8,12 +8,18 @@ const {
   isLockfilePath,
   DEFAULT_MAX_LOCKFILE_BYTES,
 } = require('../../../src/core/lockfile-names.js');
+const {
+  DEFAULT_LOCKFILE_BUDGET_BYTES,
+  createLockfileTextBudget,
+} = require('../../../src/core/lockfile-text-budget.js');
 
 const DEFAULT_MAX_FILE_BYTES = 1024 * 1024; // single-file cap (matches GitHub Contents API's 1 MB)
 
 module.exports = {
   DEFAULT_MAX_FILE_BYTES,
   DEFAULT_MAX_LOCKFILE_BYTES,
+  DEFAULT_LOCKFILE_BUDGET_BYTES,
   LOCKFILE_NAMES,
   isLockfilePath,
+  createLockfileTextBudget,
 };
