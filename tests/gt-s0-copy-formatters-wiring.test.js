@@ -76,6 +76,37 @@ describe('GT-S.0 formatFindingsAsMarkdown control pairs', () => {
     });
     assert.equal(out, '[ERROR] xss src/view.tsx:19 — first second');
   });
+
+  it('ignores non-finite or smaller totalCount values (never emits "2 of 1" or "1 of NaN")', () => {
+    const two = [
+      { severity: 'error', module: 'lint', file: 'a.ts', line: 1, message: 'one' },
+      { severity: 'warning', module: 'lint', file: 'b.ts', line: 2, message: 'two' },
+    ];
+    for (const badTotal of [1, 0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const out = formatFindingsAsMarkdown({ findings: two, totalCount: badTotal });
+      assert.match(out, /^# GateTest findings — 2\n/, `badTotal=${String(badTotal)} must not emit "of"`);
+      assert.doesNotMatch(out, /of/);
+    }
+    const filtered = formatFindingsAsMarkdown({ findings: two, totalCount: 5 });
+    assert.match(filtered, /^# GateTest findings — 2 of 5\n/);
+  });
+
+  it('normalizes whitespace-only module/file and newline-suffixed file before formatting', () => {
+    const md = formatFindingsAsMarkdown({
+      findings: [
+        { severity: 'error', module: '  \n\t ', file: '   \r\n ', line: 10, message: 'blank loc' },
+        { severity: 'warning', module: 'secrets\n', file: 'src/a.ts\r\n', line: 42, message: 'clean loc' },
+      ],
+    });
+    assert.match(md, /- \[ \] \*\*ERROR\*\* `unknown` — blank loc/);
+    assert.doesNotMatch(md, /`:10`|``/);
+    assert.match(md, /- \[ \] \*\*WARNING\*\* `secrets` `src\/a\.ts:42` — clean loc/);
+
+    const blankLine = formatFindingAsLine({ severity: 'error', module: '  ', file: ' \n ', line: 10, message: 'blank' });
+    assert.equal(blankLine, '[ERROR] unknown — blank');
+    const cleanLine = formatFindingAsLine({ severity: 'warning', module: 'lint\n', file: 'src/a.ts\n', line: 42, message: 'ok' });
+    assert.equal(cleanLine, '[WARNING] lint src/a.ts:42 — ok');
+  });
 });
 
 describe('GT-S.0 formatScanTranscript control pairs', () => {
@@ -127,6 +158,19 @@ describe('GT-S.0 formatScanTranscript control pairs', () => {
     });
     assert.equal(out, `# gatetest --suite quick acme/web\n\n${defaultPrefixFor('error')}request failed`);
   });
+
+  it('coerces nullish custom prefixFor returns to empty string and strips leading CRLF runs cleanly', () => {
+    const out = formatScanTranscript({
+      prefixFor: (type) => (type === 'missing' ? undefined : type === 'nil' ? null : '[OK] '),
+      logs: [
+        { type: 'missing', message: 'first line' },
+        { type: 'nil', message: 'second line' },
+        { type: 'ok', message: '\r\n\r\nGATE: PASSED' },
+      ],
+    });
+    assert.equal(out, 'first line\nsecond line\n\n[OK] GATE: PASSED');
+    assert.doesNotMatch(out, /undefined|null|\r/);
+  });
 });
 
 describe('GT-S.0 static wiring, accessibility, lifecycle cleanup, and token hygiene', () => {
@@ -157,6 +201,8 @@ describe('GT-S.0 static wiring, accessibility, lifecycle cleanup, and token hygi
     assert.match(copyBtnSrc, /mountedRef\.current\s*=\s*false/);
     assert.match(copyBtnSrc, /variant === "report"/);
     assert.match(copyBtnSrc, /aria-label=\{aria\}/);
+    assert.match(copyBtnSrc, /\$\{label\} copy blocked/);
+    assert.match(copyBtnSrc, /state === "error" \? "Blocked" : \(buttonText \|\| "Copy"\)/);
     assert.match(copyBtnSrc, /minHeight:\s*32,\s*minWidth:\s*32/);
   });
 

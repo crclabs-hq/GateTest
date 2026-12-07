@@ -47,7 +47,7 @@ function formatFindingsAsMarkdown(opts) {
 
   const lines = [];
   const headerCount =
-    typeof totalCount === 'number' && totalCount !== findings.length
+    typeof totalCount === 'number' && Number.isFinite(totalCount) && totalCount > findings.length
       ? `${findings.length} of ${totalCount}`
       : `${findings.length}`;
   const cleanTitle = title ? singleLine(title) : '';
@@ -59,9 +59,11 @@ function formatFindingsAsMarkdown(opts) {
   for (const f of findings) {
     if (!f) continue;
     const sev = singleLine(f.severity || 'finding').toUpperCase() || 'FINDING';
-    const mod = f.module ? inlineCode(f.module) : '`unknown`';
-    const where = f.file
-      ? ` ${inlineCode(`${f.file}${f.line ? ':' + f.line : ''}`)}`
+    const cleanMod = singleLine(f.module);
+    const mod = cleanMod ? inlineCode(cleanMod) : '`unknown`';
+    const cleanFile = singleLine(f.file);
+    const where = cleanFile
+      ? ` ${inlineCode(`${cleanFile}${f.line ? ':' + f.line : ''}`)}`
       : '';
     const msg = singleLine(f.message);
     lines.push(`- [ ] **${sev}** ${mod}${where} — ${msg}`);
@@ -77,7 +79,8 @@ function formatFindingAsLine(f) {
   if (!f) return '';
   const sev = singleLine(f.severity || 'finding').toUpperCase() || 'FINDING';
   const mod = singleLine(f.module) || 'unknown';
-  const where = f.file ? ` ${singleLine(f.file)}${f.line ? ':' + f.line : ''}` : '';
+  const cleanFile = singleLine(f.file);
+  const where = cleanFile ? ` ${cleanFile}${f.line ? ':' + f.line : ''}` : '';
   const msg = singleLine(f.message);
   return `[${sev}] ${mod}${where} — ${msg}`;
 }
@@ -102,9 +105,10 @@ function formatScanTranscript(opts) {
   if (cleanCommand) lines.push(`# ${cleanCommand}`, '');
   for (const l of valid) {
     const rawMsg = String(l.message ?? '');
-    const prefix = resolvePrefix(l.type);
-    if (rawMsg.startsWith('\n')) {
-      lines.push('', `${prefix}${rawMsg.replace(/^\n+/, '')}`);
+    const prefix = String(resolvePrefix(l.type) ?? '');
+    const leadMatch = rawMsg.match(/^(?:\r?\n)+/);
+    if (leadMatch) {
+      lines.push('', `${prefix}${rawMsg.slice(leadMatch[0].length)}`);
     } else {
       lines.push(`${prefix}${rawMsg}`);
     }

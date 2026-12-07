@@ -93,7 +93,12 @@ export default function CopyButton({
     }
   }
 
-  const aria = state === "copied" ? `${label} copied` : `Copy ${label}`;
+  const aria =
+    state === "copied"
+      ? `${label} copied`
+      : state === "error"
+        ? `${label} copy blocked`
+        : `Copy ${label}`;
   const tooltip = title || aria;
 
   if (variant === "report") {
@@ -150,7 +155,7 @@ export default function CopyButton({
       >
         {state === "copied" ? <CheckIcon /> : state === "error" ? <ErrorIcon /> : <ClipboardIcon />}
         <span>
-          {state === "copied" ? "Copied" : state === "error" ? "Blocked" : "Copy"}
+          {state === "copied" ? "Copied" : state === "error" ? "Blocked" : (buttonText || "Copy")}
         </span>
       </button>
     );
