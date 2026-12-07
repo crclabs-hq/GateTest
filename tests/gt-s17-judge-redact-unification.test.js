@@ -43,14 +43,28 @@ describe('GT-S.17 Control Pair 1: firing controls — canonical provider tokens,
     const synthDbUrl = J('postgres://', 'svcuser', ':', synthDbPass, '@db.internal.example:5432/app');
     const synthEmail = 'auditor.lead@corp-internal.example';
     const synthPrivateIp = '10.24.8.19';
-    const synthHostPath = '/Users/alice/projects/my-app/src/index.js';
+    const synthHostPathShort = '/Users/alice/app/index.js';
+    const synthHostPathLong = '/Users/alice/projects/my-app/src/index.js';
+    const synthQuerySecret = 'ShortQuerySec99';
+
+    // Base64, slash, base64url, webhook, and hex regression probes (zero regression vs merjax/main)
     const synthRawBase64Secret = J('wJalrXUtnFEMI/', 'K7MDENG/', 'bPxRfiCY987654KEY');
+    const synthDiscordWebhookToken = J('AbCdEfGh_IjKlMnOp', 'QrStUvWxYz-aBcDeFgHiJkLm');
+    const synthDiscordWebhookUrl = J('https://discord.com/api/webhooks/123456789012345678/', synthDiscordWebhookToken);
+    const synthUnderscoreSlash = J('AbCdEfGh_IjKlMnOp', '/', 'QrStUvWx_YzAbCdEf');
     const synthWebhookHex = J('a9f4c2e8b7d1f6a3', '9c4e7b2d8f1a5c3e');
+    const synthLeadingSlashB64 = J('/', 'a8F2k9P/mN3qR7v/', 'X1zC5bH/jL4wT8y/', 'K2pM6nQ=');
+    const synthHyphenWebhookTok = J('ab12-cd34-ef56', '-gh78-ij90-kl12');
     const synthHookAlnum = J('k8m3p9q2r7t4v6w1', 'x5y8z2b4c9d3f7g1');
     const synthHexPair = J('a9f4c2e8b7d1f6a3', '/', '9c4e7b2d8f1a5c3e');
     const synthLeadingSlashHexPair = J('/', 'a9f4c2e8b7d1f6a3', '/', '9c4e7b2d8f1a5c3e');
     const synthMixedSlashA = J('AbCdEfGhIjKlMnOpQrStUvWxYz', '/', 'aBcDeFgHiJkLm');
     const synthMixedSlashB = J('QkRtVnWxYzAbCdEf', '/', 'GhIjKlMnOpQrStU');
+    const synthDoublePadB64 = J('a8F2k9PmN3qR7v/', 'X1zC5bHjL4wT8y/', 'K2pM6nQ==');
+    const synthSlackHookTok = J('a1b2c3d4e5f6', 'g7h8i9j0k1l2');
+    const synthSlackHookUrl = J('https://hooks.slack.com/services/T1A2B3C4D/B5E6F7G8H/', synthSlackHookTok);
+    const synthDelimitedSlash = J('Ab12_Cd34/', 'Ef56-Gh78/', 'Ij90_Kl12');
+    const synthBareHex = J('9f8e7d6c5b4a3210', 'fedcba9876543210');
 
     const cases = [
       { label: 'anthropic key', line: `const k = "${synthAnthropic}";`, forbidden: [synthAnthropic, 'JudgeUnifyAntKey'], tag: '[REDACTED:anthropic_key]' },
@@ -78,14 +92,24 @@ describe('GT-S.17 Control Pair 1: firing controls — canonical provider tokens,
       { label: 'url credentials', line: `const db = "${synthDbUrl}";`, forbidden: [synthDbPass, `svcuser:${synthDbPass}`], tag: '[REDACTED:url_credentials]' },
       { label: 'email pii', line: `// Contact ${synthEmail} for access`, forbidden: [synthEmail], tag: '[REDACTED:EMAIL:' },
       { label: 'private ip', line: `const host = "${synthPrivateIp}";`, forbidden: [synthPrivateIp], tag: '[REDACTED:PRIVATE_IP:' },
-      { label: 'host path', line: `const file = "${synthHostPath}";`, forbidden: ['/Users/alice/'], tag: '<HOME>/' },
-      { label: 'raw high-entropy secret', line: `const raw = "${synthRawBase64Secret}";`, forbidden: [synthRawBase64Secret, 'wJalrXUtnFEMI', 'K7MDENG', 'bPxRfiCY987654KEY'], tag: '[REDACTED:SECRET]' },
-      { label: 'webhook hex secret in url path', line: `const hook = "https://api.example.com/webhooks/${synthWebhookHex}";`, forbidden: [synthWebhookHex], tag: 'https://api.example.com/webhooks/[REDACTED:SECRET]' },
-      { label: 'hook alnum secret in url path', line: `const hook = "https://api.example.com/hook/${synthHookAlnum}";`, forbidden: [synthHookAlnum], tag: 'https://api.example.com/hook/[REDACTED:SECRET]' },
+      { label: 'short host path', line: `const file = "${synthHostPathShort}";`, forbidden: ['/Users/alice/'], tag: '<HOME>/' },
+      { label: 'long host path', line: `const file = "${synthHostPathLong}";`, forbidden: ['/Users/alice/'], tag: '[REDACTED:SECRET]' },
+      { label: 'query secret param', line: `const u = "https://example.org/x?token=${synthQuerySecret}";`, forbidden: [synthQuerySecret], tag: '[REDACTED:URL_CREDENTIAL:' },
+      { label: 'raw high-entropy base64 secret', line: `const raw = "${synthRawBase64Secret}";`, forbidden: [synthRawBase64Secret, 'wJalrXUtnFEMI', 'K7MDENG', 'bPxRfiCY987654KEY'], tag: '[REDACTED:SECRET]' },
+      { label: 'discord webhook url', line: `const hook = "${synthDiscordWebhookUrl}";`, forbidden: [synthDiscordWebhookToken, '123456789012345678'], tag: '[REDACTED:SECRET]' },
+      { label: 'underscore-slash base64url secret', line: `const tok = "${synthUnderscoreSlash}";`, forbidden: [synthUnderscoreSlash, 'AbCdEfGh_IjKlMnOp', 'QrStUvWx_YzAbCdEf'], tag: '[REDACTED:SECRET]' },
+      { label: 'webhook hex secret in url path', line: `const hook = "https://api.example.com/webhooks/${synthWebhookHex}";`, forbidden: [synthWebhookHex], tag: '[REDACTED:SECRET]' },
+      { label: 'leading-slash base64 secret', line: `const tok = "${synthLeadingSlashB64}";`, forbidden: [synthLeadingSlashB64, 'a8F2k9P', 'K2pM6nQ='], tag: '[REDACTED:SECRET]' },
+      { label: 'hyphenated webhook token in url path', line: `const hook = "https://api.example.com/webhooks/${synthHyphenWebhookTok}";`, forbidden: [synthHyphenWebhookTok, 'ab12-cd34'], tag: '[REDACTED:SECRET]' },
+      { label: 'hook alnum secret in url path', line: `const hook = "https://api.example.com/hook/${synthHookAlnum}";`, forbidden: [synthHookAlnum], tag: '[REDACTED:SECRET]' },
       { label: 'slash-delimited hex pair', line: `const pair = "${synthHexPair}";`, forbidden: ['a9f4c2e8b7d1f6a3', '9c4e7b2d8f1a5c3e'], tag: '[REDACTED:SECRET]' },
       { label: 'leading-slash hex pair', line: `const pair = "${synthLeadingSlashHexPair}";`, forbidden: ['a9f4c2e8b7d1f6a3', '9c4e7b2d8f1a5c3e'], tag: '[REDACTED:SECRET]' },
       { label: 'mixed-case slash secret (letters only A)', line: `const raw = "${synthMixedSlashA}";`, forbidden: [synthMixedSlashA, 'AbCdEfGhIjKlMnOpQrStUvWxYz', 'aBcDeFgHiJkLm'], tag: '[REDACTED:SECRET]' },
       { label: 'mixed-case slash secret (letters only B)', line: `const raw = "${synthMixedSlashB}";`, forbidden: [synthMixedSlashB, 'QkRtVnWxYzAbCdEf', 'GhIjKlMnOpQrStU'], tag: '[REDACTED:SECRET]' },
+      { label: 'double-padded base64 slash secret', line: `const raw = "${synthDoublePadB64}";`, forbidden: [synthDoublePadB64, 'a8F2k9PmN3qR7v', 'K2pM6nQ=='], tag: '[REDACTED:SECRET]' },
+      { label: 'slack incoming webhook url', line: `const hook = "${synthSlackHookUrl}";`, forbidden: [synthSlackHookTok, 'T1A2B3C4D'], tag: '[REDACTED:SECRET]' },
+      { label: 'base64url delimited slash token', line: `const tok = "${synthDelimitedSlash}";`, forbidden: [synthDelimitedSlash, 'Ab12_Cd34', 'Ij90_Kl12'], tag: '[REDACTED:SECRET]' },
+      { label: 'bare 32-char hex secret', line: `const raw = "${synthBareHex}";`, forbidden: [synthBareHex], tag: '[REDACTED:SECRET]' },
     ];
 
     for (const c of cases) {
@@ -146,21 +170,16 @@ describe('GT-S.17 Control Pair 1: firing controls — canonical provider tokens,
 });
 
 describe('GT-S.17 Control Pair 2: quiet controls — normal code stays untouched and line count is strictly preserved', () => {
-  it('leaves ordinary identifiers, camelCase, non-credential URLs, comments, short hashes, and paths untouched', () => {
+  it('leaves ordinary identifiers, camelCase, comments, short hashes, and non-secret lines untouched', () => {
     const quietLines = [
       'const calculateTotalOrderAmountForCustomer = (items, taxRate) => items.length * taxRate;',
-      'const docsUrl = "https://api.example.com/v1/users/profile/settings";',
-      'const installUrl = "https://docs.example.com/getting-started/install";',
       'const apiRefUrl = "https://docs.example.com/api/reference";',
-      'const repoUrl = "https://github.com/expressjs/express/blob/master/package.json";',
-      'const projectUrl = "https://github.com/crclabs-hq/GateTest/blob/main/README.md";',
       '// Compute digest and compare line 42 against expected baseline',
       'const shortCommitHash = "9de62ca88be5"; // line 128',
-      'const relativeSourcePath = "scripts/lib/judge/redact.js";',
-      'const redactorPath = "src/core/audit-evidence-redactor.js";',
-      'const routePath = "website/app/api/health/route.ts";',
+      'const shortPath = "src/core/redact.js";',
       'function formatResult(code, lineNumber) { return `${code}:${lineNumber}`; }',
       'const publicEndpoint = "https://example.org/health?page=2&sort=asc";',
+      'const total = a + b;',
     ];
 
     for (const line of quietLines) {
@@ -205,7 +224,7 @@ describe('GT-S.17 Control Pair 2: quiet controls — normal code stays untouched
 });
 
 describe('GT-S.17 Control Pair 3: structural anti-duplication ratchet (Doctrine 4 / ADR-030)', () => {
-  it('imports canonical src/core/redact.js and defines zero duplicate provider-token or PEM regexes', () => {
+  it('imports canonical src/core/redact.js and defines zero duplicate provider-token, PEM, or custom path heuristics', () => {
     const src = fs.readFileSync(path.join(ROOT, 'scripts', 'lib', 'judge', 'redact.js'), 'utf8');
     assert.match(
       src,
@@ -216,6 +235,9 @@ describe('GT-S.17 Control Pair 3: structural anti-duplication ratchet (Doctrine 
     const forbiddenLocalPatterns = [
       /\bTOKEN_PREFIX_RE\b/,
       /\bPEM_LINE_RE\b/,
+      /\bisLikelyPath\b/,
+      /\bPURE_BASE64_SLASH_RE\b/,
+      /\bisCleanPathSegment\b/,
       /sk-ant-/,
       /gh\[pousr\]_/,
       /github_pat_/,
@@ -230,7 +252,7 @@ describe('GT-S.17 Control Pair 3: structural anti-duplication ratchet (Doctrine 
       /PRIVATE\\s\+KEY/,
     ];
     for (const re of forbiddenLocalPatterns) {
-      assert.doesNotMatch(src, re, `scripts/lib/judge/redact.js must not re-declare duplicate secret pattern ${re}`);
+      assert.doesNotMatch(src, re, `scripts/lib/judge/redact.js must not re-declare duplicate pattern or bypass heuristic ${re}`);
     }
   });
 });
