@@ -2302,7 +2302,7 @@ class AuthBypassDetector extends BaseModule {
         const lineNo = sr.line;
         const lineText = lines[lineNo - 1] || '';
         const approxOffset = lines.slice(0, Math.max(0, lineNo - 1)).join('\n').length;
-        if (isRouterAuthGuarded(routerAuthRules, sr.receiver, sr.route, approxOffset)) continue;
+        if (isRouterAuthGuarded(routerAuthRules, sr.receiver, sr.route, approxOffset, String(sr.method || '').toLowerCase())) continue;
         if (honoured('auth-public', lineText.includes('// auth-public') || lineText.includes('// no-auth'))) continue;
         const body = sr.callText;
         if (isHttpClientCall({ content, masked: maskOf(content), receiver: sr.receiver, start: approxOffset, end: approxOffset + body.length })) continue;

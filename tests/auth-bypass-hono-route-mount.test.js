@@ -48,6 +48,10 @@ async function scanFiles(files, extraCfg = {}) {
 
 const REAL_AUTH = 'export function controlAuth() { return async (c: any, next: any) => { const a = c.req.header("authorization"); if (!a) return c.json({ error: "unauthorized" }, 401); return next(); }; }\n';
 const NOOP_AUTH = 'export function controlAuth() { return async (c: any, next: any) => { console.log(c.req.path); return next(); }; }\n';
+const NOOP_REQUIRE_AUTH = 'export function requireAuth() { return async (_c: any, next: any) => next(); }\n';
+const NOOP_APIKEY_PARAM_AUTH = 'export function controlAuth(apiKey?: string) { return async (_c: any, next: any) => next(); }\n';
+const NOOP_NESTED_REQUIRE_AUTH = 'export function controlAuth() { return function requireAuth(c: any, next: any) { return next(); }; }\n';
+const NOOP_NESTED_APIKEY_AUTH = 'export function controlAuth() { return async (apiKey: any, next: any) => next(); }\n';
 const DEAD_BRANCH_AUTH = [
   'function innerCheck(c: any) { const a = c.req.header("authorization"); if (!a) return c.json({ error: "unauthorized" }, 401); return null; }',
   'export function controlAuth() { return async (c: any, next: any) => { if (false) { innerCheck(c); } return next(); }; }',
@@ -146,6 +150,16 @@ describe('authBypass — Hono app.route() mounts (#28925, #28852, #28743)', () =
     ['sub-app with embedded wildcard r.use("/*/admin", controlAuth()) is rejected', REAL_AUTH, SELF_SUB_MID_WILD,
       deployApp('const app = new Hono(); app.route("/build-lease", buildLeaseRoutes()); export default app;', '')],
     ['project-local middleware that is a no-op is rejected on app.use', NOOP_AUTH, BARE_SUB,
+      deployApp('const app = new Hono(); app.use("*", controlAuth()); app.route("/build-lease", buildLeaseRoutes()); export default app;')],
+    ['project-local no-op named requireAuth() cannot self-match its own name', NOOP_REQUIRE_AUTH, BARE_SUB,
+      deployApp('import { requireAuth } from "./control-auth";\nconst app = new Hono(); app.use("*", requireAuth()); app.route("/build-lease", buildLeaseRoutes()); export default app;', '')],
+    ['inline named function requireAuth(c, next) no-op cannot self-match its own name', REAL_AUTH, BARE_SUB,
+      deployApp("const app = new Hono(); app.use('*', function requireAuth(c: any, next: any) { return next(); }); app.route('/build-lease', buildLeaseRoutes()); export default app;", '')],
+    ['no-op factory with unused apiKey parameter cannot self-match its own parameter', NOOP_APIKEY_PARAM_AUTH, BARE_SUB,
+      deployApp('const app = new Hono(); app.use("*", controlAuth()); app.route("/build-lease", buildLeaseRoutes()); export default app;')],
+    ['no-op factory returning nested named function requireAuth cannot self-match nested name', NOOP_NESTED_REQUIRE_AUTH, BARE_SUB,
+      deployApp('const app = new Hono(); app.use("*", controlAuth()); app.route("/build-lease", buildLeaseRoutes()); export default app;')],
+    ['no-op factory returning nested arrow with unused apiKey parameter cannot self-match nested param', NOOP_NESTED_APIKEY_AUTH, BARE_SUB,
       deployApp('const app = new Hono(); app.use("*", controlAuth()); app.route("/build-lease", buildLeaseRoutes()); export default app;')],
     ['middleware with auth helper only inside dead if (false) branch is rejected', DEAD_BRANCH_AUTH, BARE_SUB,
       deployApp('const app = new Hono(); app.use("*", controlAuth()); app.route("/build-lease", buildLeaseRoutes()); export default app;')],

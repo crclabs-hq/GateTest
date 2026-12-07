@@ -39,10 +39,11 @@ function parseUsePath(raw) {
 }
 
 function isNonStaticPathArg(node) {
-  if (!node || typeof node !== 'object') return false;
-  return (node.type === 'TemplateLiteral' && Boolean(node.expressions && node.expressions.length))
-    || node.type === 'BinaryExpression'
-    || (node.type === 'Literal' && (Boolean(node.regex) || typeof node.value !== 'string'));
+  const n = unwrapParens(node);
+  if (!n || typeof n !== 'object') return false;
+  return (n.type === 'TemplateLiteral' && Boolean(n.expressions && n.expressions.length))
+    || n.type === 'BinaryExpression'
+    || (n.type === 'Literal' && (Boolean(n.regex) || typeof n.value !== 'string'));
 }
 
 function forEachChild(node, fn) {
@@ -149,21 +150,29 @@ function staticTruthiness(node) {
 }
 
 function stripDeadBranchesFromNode(src, fnNode) {
-  const fnRange = nodeRange(fnNode);
-  if (!fnRange) return '';
-  const chars = src.slice(fnRange[0], fnRange[1]).split('');
+  const bodyRange = nodeRange(fnNode && fnNode.body);
+  if (!bodyRange) return '';
+  const chars = src.slice(bodyRange[0], bodyRange[1]).split('');
+  const blankRange = (r) => {
+    if (!r) return;
+    for (let i = Math.max(0, r[0] - bodyRange[0]), to = Math.min(chars.length, r[1] - bodyRange[0]); i < to; i += 1) {
+      if (chars[i] !== '\n' && chars[i] !== '\r') chars[i] = ' ';
+    }
+  };
   const blankNode = (n) => {
     if (!n || typeof n !== 'object') return;
     const r = nodeRange(n);
-    if (!r) { forEachChild(n, blankNode); return; }
-    for (let i = Math.max(0, r[0] - fnRange[0]), to = Math.min(chars.length, r[1] - fnRange[0]); i < to; i += 1) {
-      if (chars[i] !== '\n' && chars[i] !== '\r') chars[i] = ' ';
-    }
+    if (r) blankRange(r); else forEachChild(n, blankNode);
   };
   function walk(n) {
     if (!n || typeof n !== 'object') return;
     if (Array.isArray(n)) { for (const x of n) walk(x); return; }
     if (typeof n.type !== 'string') return;
+    if (isFunctionNode(n)) {
+      if (n.id) blankNode(n.id);
+      if (Array.isArray(n.params)) n.params.forEach(blankNode);
+      walk(n.body); return;
+    }
     if (n.type === 'IfStatement') {
       const truth = staticTruthiness(n.test);
       if (truth === false) { blankNode(n.consequent); if (n.alternate) walk(n.alternate); return; }
