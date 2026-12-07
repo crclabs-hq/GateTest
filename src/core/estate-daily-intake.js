@@ -2,6 +2,7 @@
 /** ADR-027 Daily Estate Full Scan — intake verification, tenant isolation, 26h freshness, CLI errors. */
 const crypto = require('crypto');
 const { MIN_SIGNING_KEY_LENGTH, REPORT_CLAIM_FIELDS, verifyReport, canonicalJson, packClaimDigests } = require('./report-provenance');
+const { redactText } = require('./redact');
 
 const ESTATE_FRESH_HOURS = 26, ESTATE_FRESHNESS_MAX_AGE_MS = ESTATE_FRESH_HOURS * 3600000, SUBMIT_FAILURE_EXIT_CODE = 4;
 const DEFAULT_MAX_PAST_MS = 3600000, DEFAULT_MAX_FUTURE_MS = 300000, MAX_REPORT_BYTES = 8 * 1024 * 1024, MAX_DATE_MS = 8.64e15;
@@ -195,9 +196,12 @@ function evaluateEstateFreshness(input) {
 }
 
 function redactTokens(t) {
-  return String(t || '').replace(/\b(?:gtes|gtns|gtmcp)_[A-Za-z0-9_-]+/g, '[redacted-key]')
-    .replace(/\b(Bearer|Basic)\s+[^\s)]+/gi, '$1 [redacted]').replace(/\b(x-api-key)\s*[:=]\s*[^\s)]+/gi, '$1: [redacted]')
-    .replace(/:\/\/[^/\s@]+@/g, '://[redacted]@').replace(/([?&](?:token|key|api_key|secret)=)[^&\s)'"]+/gi, '$1[redacted]').trim();
+  return redactText(String(t || ''))
+    .replace(/\b(?:gtes|gtns|gtmcp)_[A-Za-z0-9_-]+/g, '[redacted-key]')
+    .replace(/\b(Bearer|Basic)\s+(?!\[REDACTED:[a-z_]+\])[^\s)]+/gi, '$1 [redacted]')
+    .replace(/\b(x-api-key)\s*[:=]\s*[^\s)]+/gi, '$1: [redacted]')
+    .replace(/:\/\/(?!\[REDACTED:[a-z_]+\]@)[^/\s@]+@/g, '://[redacted]@')
+    .replace(/([?&](?:token|key|api_key|secret)=)[^&\s)'"]+/gi, '$1[redacted]').trim();
 }
 function formatSubmitFailure(error) {
   let message = 'SUBMIT: NOT SENT unknown submission error';

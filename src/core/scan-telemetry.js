@@ -33,6 +33,7 @@ const MAX_MODULE_LEN = 100;
 const { ruleIdentity, classRuleId, classListAvailable, CLASS_LIST_NOT_CHECKED } = require('./rule-identity');
 const { narrowRecord, surfaceOf: _surface, count: _int, SURFACES, MAX_MODULES_PER_RECORD } = require('./telemetry-record');
 const { buildActedOnByRule } = require('./acted-on-rate');
+const { redactText } = require('./redact');
 
 /**
  * Per-rule signal for the flywheel leaderboard (the Fifty, move 07; GT-F.128):
@@ -169,9 +170,27 @@ function telemetryEnabled(projectRoot) {
 
 function _sanitiseModuleName(s) {
   if (typeof s !== 'string') return null;
-  // Module names are our own identifiers, but strip path separators defensively
-  // so a malformed result can never smuggle a path into the record.
-  return s.replace(/[/\\]/g, '-').slice(0, MAX_MODULE_LEN);
+  // Module names are our own identifiers, but redact secret shapes and strip
+  // path separators defensively so a malformed result can never leak secrets or paths.
+  return redactText(s).replace(/[/\\]/g, '-').slice(0, MAX_MODULE_LEN);
+}
+
+function _sanitiseSuppressedRules(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const p of raw) {
+    if (!p || typeof p !== 'object') continue;
+    const mod = _sanitiseModuleName(p.module);
+    const ruleKey = typeof p.ruleKey === 'string' ? redactText(p.ruleKey) : '';
+    if (!mod || !ruleKey) continue;
+    out.push({
+      ...p,
+      module: mod,
+      ruleKey,
+      ...(typeof p.pattern === 'string' ? { pattern: redactText(p.pattern) } : {}),
+    });
+  }
+  return out;
 }
 
 /** Per-module counts, custom modules included: the local memory reads all of them. */
@@ -266,7 +285,7 @@ function recordScanFindings(summary, opts = {}) {
     if (listed) {
       try {
         fs.mkdirSync(path.dirname(filePath), { recursive: true });
-        fs.appendFileSync(filePath, JSON.stringify(record) + '\n', 'utf-8');
+        fs.appendFileSync(filePath, redactText(JSON.stringify(record)) + '\n', 'utf-8');
       } catch { /* best-effort local write */ } // error-ok
     }
 
@@ -293,7 +312,7 @@ function recordScanFindings(summary, opts = {}) {
       // modules[m].suppressions for modules that already exist in memory, and
       // recordScan is what creates them on a first-ever scan.
       try {
-        const suppressed = Array.isArray(summary.suppressedRules) ? summary.suppressedRules : [];
+        const suppressed = _sanitiseSuppressedRules(summary.suppressedRules);
         if (suppressed.length > 0 && typeof persistentMemory.recordSuppressions === 'function') {
           persistentMemory.recordSuppressions(projectRoot, suppressed);
         }
@@ -318,4 +337,6 @@ module.exports = {
   SCAN_FINDINGS_FILE,
   // Exposed for tests.
   _buildRecord,
+  _sanitiseModuleName,
+  _sanitiseSuppressedRules,
 };

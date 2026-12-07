@@ -9,6 +9,7 @@
 
 const crypto = require('crypto');
 const { isBlockingFinding } = require('./confidence');
+const { redactText } = require('./redact');
 
 const MAX_BB_ANNOTATIONS = 1000;
 const DEFAULT_BB_ANNOTATIONS = 100;
@@ -21,18 +22,13 @@ const SEVERITY_RANK = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
 const BB_ANNOTATION_TYPE = { CRITICAL: 'VULNERABILITY', HIGH: 'VULNERABILITY', MEDIUM: 'BUG', LOW: 'CODE_SMELL' };
 
 function redactSecrets(input) {
-  let text = String(input == null ? '' : input).replace(/[\r\n\t]+/g, ' ').trim();
-  if (!text) return '';
-  text = text.replace(/-----BEGIN [A-Z0-9 ]{3,32}-----[\s\S]*?-----END [A-Z0-9 ]{3,32}-----/g, '[REDACTED_PEM]');
-  text = text.replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1[REDACTED]@');
-  text = text.replace(/\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [REDACTED]');
-  text = text.replace(
-    /\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|client[_-]?secret)\s*([:=])\s*(['"]?)[^\s'",;)}\]]{4,}\3/gi,
-    '$1$2[REDACTED]',
-  );
+  const raw = String(input == null ? '' : input);
+  if (!raw.trim()) return '';
+  let text = redactText(raw).replace(/[\r\n\t]+/g, ' ').trim();
+  text = text.replace(/\b(Bearer|Basic|Token)\s+(?!\[REDACTED(?::[a-z_]+)?\])[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [REDACTED]');
   return text.replace(
-    /\b(?:gh[pousr]_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{10,}|npm_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,}|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}|sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16})\b/g,
-    '[REDACTED]',
+    /\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|client[_-]?secret)\s*([:=])\s*(['"]?)(?!\[REDACTED(?::[a-z_]+)?\])[^\s'",;)}\]]{4,}\3/gi,
+    '$1$2[REDACTED]',
   );
 }
 
