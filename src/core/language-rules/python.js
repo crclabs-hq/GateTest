@@ -11,6 +11,7 @@
 const { indentOf, isCodeAt } = require('./shared');
 const { isPythonStartupFileExec, isInteractivePromptEval } = require('../language-idioms');
 const { pythonSqlIsBoundOrQuoted } = require('../python-sql-safety');
+const { isBeginOrSequenceSqlCallSafe } = require('../python-sql-idioms');
 const { pythonMultilineSqlFlow } = require('../multiline-sql-flow');
 const { constantSinkProof } = require('../python-const-sink');
 const { isConfigFileExec } = require('../python-config-file-exec');
@@ -350,7 +351,7 @@ const PYTHON_SPEC = {
     // line is not reported at all, and everything it cannot prove still
     // fires.
     { name: 'sql-concat', detect: (ctx) => formattedCall(ctx, SQL_EXEC_RE) || formattedCall(ctx, SQL_QUERY_RE, { requireSqlKeyword: true }) || pythonMultilineSqlFlow(ctx), severity: 'error',
-      exempt: (line, lines, i, m, content, relPath, repo) => pythonSqlIsBoundOrQuoted(lines, i, repo),
+      exempt: (line, lines, i, m, content, relPath, repo) => pythonSqlIsBoundOrQuoted(lines, i, repo, isBeginOrSequenceSqlCallSafe),
       message: 'Likely SQL string concatenation — SQL injection risk',
       suggestion: 'Use parameterised queries: cursor.execute(sql, params).' },
     { name: 'pickle-load', pattern: /\bpickle\.loads?\s*\(/, severity: 'warning',
