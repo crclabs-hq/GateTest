@@ -250,6 +250,14 @@ describe('GT-F.262 hosted wiring: real git repo + scan-executor preserve PR diff
     glcImpl = async (_p, limits) => { assert.deepEqual(limits, { maxBytes: CAP }); return { status: realClient.RESPONSE_TOO_LARGE, data: {} }; };
     assert.equal((await hostMod.fetchCompareFiles('acme', 'demo', 'main', 'a'.repeat(40), 'tok', 'gluecron')).reason, 'compare-response-too-large'); // retired-ok: compatibility identifier
 
+    // Non-OK GitHub responses cancel their body cleanly and surface cancel failures in the structured reason
+    let errBodyCancelled = false;
+    fetchImpl = async () => new Response(new ReadableStream({ cancel() { errBodyCancelled = true; } }), { status: 502 });
+    assert.equal((await hostMod.fetchCompareFiles('acme', 'demo', 'main', 'a'.repeat(40), 'tok', 'github')).reason, 'GitHub HTTP 502');
+    assert.equal(errBodyCancelled, true);
+    fetchImpl = async () => ({ ok: false, status: 502, body: { cancel: async () => { throw new Error('stream reset'); } } });
+    assert.equal((await hostMod.fetchCompareFiles('acme', 'demo', 'main', 'a'.repeat(40), 'tok', 'github')).reason, 'GitHub HTTP 502 (body cancel failed: stream reset)');
+
     // 4c. Truncated host-tree: absent non-removed PR file -> unreadableChanged (NOT deleted) and refuses narrowing; explicitly removed stays deleted
     const repo = buildMergeMainHostedRepo(t);
     const truncMissingEx = loadHostedExecutor({

@@ -38,7 +38,13 @@ export async function fetchCompareFiles(owner: string, repo: string, base: strin
     let raw: unknown;
     if (host === "github") {
       const res = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?per_page=1`, { headers: { "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json", ...githubAuthHeader(token) }, signal: AbortSignal.timeout(15_000) });
-      if (!res.ok) { try { await res.body?.cancel(); } catch { /* error-ok */ } return { reason: `${label} HTTP ${res.status}` }; }
+      if (!res.ok) {
+        let cancelNote = "";
+        if (res.body) {
+          try { await res.body.cancel(); } catch (cancelErr) { cancelNote = ` (body cancel failed: ${cancelErr instanceof Error ? cancelErr.message : String(cancelErr)})`; }
+        }
+        return { reason: `${label} HTTP ${res.status}${cancelNote}` };
+      }
       if (typeof readCappedText !== "function") return { reason: "compare response reader unavailable" };
       const text = await readCappedText(res, COMPARE_MAX_BYTES);
       if (text === null) return { reason: "compare-response-too-large" };
