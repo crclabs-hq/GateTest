@@ -1,8 +1,8 @@
 'use strict';
 /**
- * Support agent policy, retention window, daily AI cap, and per-ticket caps
- * (GT-F.14) — single source of truth for policy resolution and fail-closed
- * quota enforcement.
+ * Support agent policy, retention window, daily AI cap, ticket caps, and
+ * per-ticket turn cap (GT-F.14) — unified over store.js and budget.js so
+ * every caller reads the same single-source-of-truth parsers.
  *
  * Privacy gate: GATETEST_SUPPORT_AGENT_ENABLED stays strictly OFF unless exact
  * '1' (stateless OFF guarantee). Invalid configured values fail closed as
@@ -10,67 +10,42 @@
  * with `notChecked: true` (Three-State Honesty).
  */
 
+const { supportRetentionDays, RETENTION_ENV: RETENTION_DAYS_ENV, MIN_RETENTION_DAYS, MAX_RETENTION_DAYS } = require('./store');
+const {
+  SUPPORT_DAILY_AI_BUDGET_ENV: DAILY_AI_BUDGET_ENV, MAX_TICKETS_PER_DAY_ENV, MAX_TICKETS_PER_IP_ENV,
+  DEFAULT_MAX_TICKETS_PER_DAY, DEFAULT_MAX_TICKETS_PER_IP_PER_DAY, supportDailyCap, supportTicketCaps, positiveIntEnv,
+} = require('./budget');
+
 // off-by-default: 2026-12-07 same privacy gate as chat-handler.js supportAgentEnabled (class d); docs/ops/FEATURE-SWITCHES.md
 const AGENT_ENABLED_ENV = 'GATETEST_SUPPORT_AGENT_ENABLED';
-const RETENTION_DAYS_ENV = 'GATETEST_SUPPORT_RETENTION_DAYS';
-const DAILY_AI_CAP_USD_ENV = 'GATETEST_SUPPORT_DAILY_AI_CAP_USD';
-const DAILY_AI_BUDGET_FALLBACK_ENV = 'GATETEST_SUPPORT_DAILY_AI_BUDGET_USD';
-const MAX_TICKETS_PER_DAY_ENV = 'GATETEST_SUPPORT_MAX_TICKETS_PER_DAY';
 const MAX_TURNS_PER_TICKET_ENV = 'GATETEST_SUPPORT_MAX_TURNS_PER_TICKET';
-
-const DEFAULT_RETENTION_DAYS = 30;
-const MIN_RETENTION_DAYS = 1;
-const MAX_RETENTION_DAYS = 365;
-const DEFAULT_DAILY_AI_BUDGET_USD = 5;
-const DEFAULT_MAX_TICKETS_PER_USER_PER_DAY = 10;
 const DEFAULT_MAX_TURNS_PER_TICKET = 20;
 const PRIVACY_NOTICE_VERSION = '2026-12-07.v1';
 
 const QUOTA_REASONS = Object.freeze({
-  ok: 'ok',
-  disabled: 'disabled',
-  misconfigured: 'misconfigured',
-  ledgerUnavailable: 'ledger-unavailable',
-  dailyAiCap: 'daily-ai-cap',
-  dailyTicketCap: 'daily-ticket-cap',
-  ticketTurnCap: 'ticket-turn-cap',
+  ok: 'ok', disabled: 'disabled', misconfigured: 'misconfigured', ledgerUnavailable: 'ledger-unavailable',
+  dailyAiCap: 'daily-ai-cap', dailyTicketCap: 'daily-ticket-cap', ticketTurnCap: 'ticket-turn-cap',
 });
 
-const readRawEnv = (env, name) => (env && typeof env === 'object' && typeof env[name] === 'string' ? env[name].trim() : '');
 const isNonNegativeNumber = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
-const isNonNegativeInt = (v) => typeof v === 'number' && Number.isInteger(v) && v >= 0;
-
-function parsePositiveInt(env, name, fallback, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
-  const raw = readRawEnv(env, name);
-  if (!raw) return { ok: true, value: fallback, source: 'default' };
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n < min || n > max) {
-    return { ok: false, value: null, error: `${name} must be an integer between ${min} and ${max}` };
-  }
-  return { ok: true, value: n, source: 'env' };
-}
-
-function parseDailyAiCapUsd(env) {
-  const primaryRaw = readRawEnv(env, DAILY_AI_CAP_USD_ENV);
-  const envName = primaryRaw ? DAILY_AI_CAP_USD_ENV : DAILY_AI_BUDGET_FALLBACK_ENV;
-  const raw = primaryRaw || readRawEnv(env, DAILY_AI_BUDGET_FALLBACK_ENV);
-  if (!raw) return { ok: true, value: DEFAULT_DAILY_AI_BUDGET_USD, source: 'default' };
-  const n = Number(raw);
-  const rounded = Math.round(n * 1e6) / 1e6;
-  if (!Number.isFinite(n) || n <= 0 || rounded <= 0) {
-    return { ok: false, value: null, error: `${envName} must be a positive finite USD amount` };
-  }
-  return { ok: true, value: rounded, source: 'env' };
-}
+const isNonNegativeInt = (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+const toMicros = (v) => {
+  if (!isNonNegativeNumber(v)) return null;
+  const m = Math.round(v * 1e6);
+  return Number.isSafeInteger(m) ? m : null;
+};
 
 /** Plain-English runtime privacy disclosure text tied dynamically to retentionDays. */
 function formatPrivacyNotice({ enabled, valid, retentionDays }) {
   if (!enabled) {
     return 'Support chat is currently in stateless mode: answers come only from published product information and nothing you type is stored.';
   }
-  if (!valid || !Number.isInteger(retentionDays)) {
-    return 'Support chat policy configuration is invalid; storage and automated AI responses are paused until the operator corrects it.';
+  const invalidMsg = 'Support chat policy configuration is invalid; storage and automated AI responses are paused until the operator corrects it.';
+  if (!valid) return invalidMsg;
+  if (retentionDays === null) {
+    return 'Support chat stores your conversation to continue the thread and hand off unresolved issues to a person. Credentials and payment card numbers are redacted before storage. No automatic conversation retention deletion window is configured yet.';
   }
+  if (!isNonNegativeInt(retentionDays) || retentionDays < MIN_RETENTION_DAYS || retentionDays > MAX_RETENTION_DAYS) return invalidMsg;
   const unit = retentionDays === 1 ? 'day' : 'days';
   return `Support chat stores your conversation to continue the thread and hand off unresolved issues to a person. Credentials and payment card numbers are redacted before storage, and conversations are retained for up to ${retentionDays} ${unit} after the last message.`;
 }
@@ -81,81 +56,89 @@ function resolveSupportAgentPolicy(env = process.env) {
   // off-by-default: 2026-12-07 privacy text, retention window and caps stay gated behind exact '1' (class d); docs/ops/FEATURE-SWITCHES.md
   const enabled = source[AGENT_ENABLED_ENV] === '1';
 
-  const retention = parsePositiveInt(source, RETENTION_DAYS_ENV, DEFAULT_RETENTION_DAYS, { min: MIN_RETENTION_DAYS, max: MAX_RETENTION_DAYS });
-  const dailyCap = parseDailyAiCapUsd(source);
-  const maxTickets = parsePositiveInt(source, MAX_TICKETS_PER_DAY_ENV, DEFAULT_MAX_TICKETS_PER_USER_PER_DAY);
-  const maxTurns = parsePositiveInt(source, MAX_TURNS_PER_TICKET_ENV, DEFAULT_MAX_TURNS_PER_TICKET);
+  const retention = supportRetentionDays(source);
+  const dailyCap = supportDailyCap(source);
+  const ticketCaps = supportTicketCaps(source);
+  const maxTurns = positiveIntEnv(source, MAX_TURNS_PER_TICKET_ENV, DEFAULT_MAX_TURNS_PER_TICKET);
 
-  const errors = [retention, dailyCap, maxTickets, maxTurns].filter((e) => !e.ok).map((e) => e.error);
+  const errors = [];
+  if (retention.configured && !retention.valid) errors.push(`${RETENTION_DAYS_ENV} must be an integer between ${MIN_RETENTION_DAYS} and ${MAX_RETENTION_DAYS}`);
+  if (dailyCap.configured && !dailyCap.valid) errors.push(`${DAILY_AI_BUDGET_ENV} must be a positive finite USD amount`);
+  if (ticketCaps.global < 1) errors.push(`${MAX_TICKETS_PER_DAY_ENV} must be a positive integer`);
+  if (ticketCaps.perIp < 1) errors.push(`${MAX_TICKETS_PER_IP_ENV} must be a positive integer`);
+  if (!maxTurns.ok) errors.push(`${MAX_TURNS_PER_TICKET_ENV} must be a positive integer`);
+
   const valid = errors.length === 0;
+  const retentionDays = retention.valid ? retention.days : null;
+  const dailyAiBudgetUsd = dailyCap.valid ? dailyCap.micros / 1e6 : null;
 
   return Object.freeze({
     enabled,
     stateless: !enabled,
     valid,
     errors: Object.freeze(errors),
-    retentionDays: retention.value,
-    dailyAiBudgetUsd: dailyCap.value,
-    maxTicketsPerUserPerDay: maxTickets.value,
-    maxTurnsPerTicket: maxTurns.value,
+    retentionConfigured: retention.configured,
+    retentionDays,
+    dailyAiBudgetConfigured: dailyCap.configured,
+    dailyAiBudgetUsd,
+    maxTicketsPerDay: ticketCaps.global > 0 ? ticketCaps.global : null,
+    maxTicketsPerIpPerDay: ticketCaps.perIp > 0 ? ticketCaps.perIp : null,
+    maxTurnsPerTicket: maxTurns.ok ? maxTurns.value : null,
     privacyNoticeVersion: PRIVACY_NOTICE_VERSION,
-    privacyNoticeText: formatPrivacyNotice({ enabled, valid, retentionDays: retention.value }),
+    privacyNoticeText: formatPrivacyNotice({ enabled, valid, retentionDays }),
   });
 }
 
-/** Pure fail-closed enforcement of support agent policy and usage caps. */
-function evaluateSupportQuota({
-  policy,
-  dailyAiSpentUsd = 0,
-  userTicketsToday = 0,
-  ticketTurns = 0,
-  ledgerAvailable = true,
-} = {}) {
+/** Pure fail-closed enforcement of the per-ticket user-turn cap. */
+function evaluateTicketTurnQuota(ticketTurns, policy) {
   if (!policy || typeof policy !== 'object') return { allowed: false, reason: QUOTA_REASONS.misconfigured };
-  if (policy.enabled !== true) return { allowed: false, reason: QUOTA_REASONS.disabled, stateless: true };
-  if (
-    policy.valid !== true
-    || !isNonNegativeNumber(policy.dailyAiBudgetUsd) || policy.dailyAiBudgetUsd <= 0
-    || !isNonNegativeInt(policy.maxTicketsPerUserPerDay) || policy.maxTicketsPerUserPerDay < 1
-    || !isNonNegativeInt(policy.maxTurnsPerTicket) || policy.maxTurnsPerTicket < 1
-  ) {
+  if (policy.valid !== true || !isNonNegativeInt(policy.maxTurnsPerTicket) || policy.maxTurnsPerTicket < 1) {
     return { allowed: false, reason: QUOTA_REASONS.misconfigured, errors: Array.isArray(policy.errors) ? [...policy.errors] : [] };
   }
-  if (ledgerAvailable !== true) return { allowed: false, reason: QUOTA_REASONS.ledgerUnavailable, notChecked: true };
-  if (!isNonNegativeNumber(dailyAiSpentUsd) || !isNonNegativeInt(userTicketsToday) || !isNonNegativeInt(ticketTurns)) {
-    return { allowed: false, reason: QUOTA_REASONS.ledgerUnavailable, notChecked: true };
-  }
-
-  const capMicros = Math.round(policy.dailyAiBudgetUsd * 1e6);
-  const spentMicros = Math.round(dailyAiSpentUsd * 1e6);
-  const remaining = {
-    dailyAiBudgetUsd: Math.max(0, capMicros - spentMicros) / 1e6,
-    userTicketsToday: Math.max(0, policy.maxTicketsPerUserPerDay - userTicketsToday),
-    ticketTurns: Math.max(0, policy.maxTurnsPerTicket - ticketTurns),
-  };
-
-  if (spentMicros >= capMicros) return { allowed: false, reason: QUOTA_REASONS.dailyAiCap, remaining };
-  if (userTicketsToday >= policy.maxTicketsPerUserPerDay) return { allowed: false, reason: QUOTA_REASONS.dailyTicketCap, remaining };
+  if (!isNonNegativeInt(ticketTurns)) return { allowed: false, reason: QUOTA_REASONS.ledgerUnavailable, notChecked: true };
+  const remaining = { ticketTurns: Math.max(0, policy.maxTurnsPerTicket - ticketTurns) };
   if (ticketTurns >= policy.maxTurnsPerTicket) return { allowed: false, reason: QUOTA_REASONS.ticketTurnCap, remaining };
   return { allowed: true, reason: QUOTA_REASONS.ok, remaining };
 }
 
+/** Pure fail-closed enforcement of support agent policy and usage caps. */
+function evaluateSupportQuota({
+  policy, dailyAiSpentUsd = 0, ticketsToday = 0, ipTicketsToday = 0, ticketTurns = 0, ledgerAvailable = true,
+} = {}) {
+  if (!policy || typeof policy !== 'object') return { allowed: false, reason: QUOTA_REASONS.misconfigured };
+  if (policy.enabled !== true) return { allowed: false, reason: QUOTA_REASONS.disabled, stateless: true };
+  const capMicros = policy.dailyAiBudgetUsd === null ? null : toMicros(policy.dailyAiBudgetUsd);
+  if (
+    policy.valid !== true
+    || (policy.dailyAiBudgetUsd !== null && (capMicros === null || capMicros <= 0))
+    || !isNonNegativeInt(policy.maxTicketsPerDay) || policy.maxTicketsPerDay < 1
+    || !isNonNegativeInt(policy.maxTicketsPerIpPerDay) || policy.maxTicketsPerIpPerDay < 1
+    || !isNonNegativeInt(policy.maxTurnsPerTicket) || policy.maxTurnsPerTicket < 1
+  ) {
+    return { allowed: false, reason: QUOTA_REASONS.misconfigured, errors: Array.isArray(policy.errors) ? [...policy.errors] : [] };
+  }
+  const spentMicros = toMicros(dailyAiSpentUsd);
+  if (ledgerAvailable !== true || spentMicros === null || !isNonNegativeInt(ticketsToday) || !isNonNegativeInt(ipTicketsToday) || !isNonNegativeInt(ticketTurns)) {
+    return { allowed: false, reason: QUOTA_REASONS.ledgerUnavailable, notChecked: true };
+  }
+  const remaining = {
+    dailyAiBudgetUsd: capMicros === null ? null : Math.max(0, capMicros - spentMicros) / 1e6,
+    ticketsToday: Math.max(0, policy.maxTicketsPerDay - ticketsToday),
+    ipTicketsToday: Math.max(0, policy.maxTicketsPerIpPerDay - ipTicketsToday),
+    ticketTurns: Math.max(0, policy.maxTurnsPerTicket - ticketTurns),
+  };
+  if (capMicros !== null && spentMicros >= capMicros) return { allowed: false, reason: QUOTA_REASONS.dailyAiCap, remaining };
+  if (ticketsToday >= policy.maxTicketsPerDay || ipTicketsToday >= policy.maxTicketsPerIpPerDay) {
+    return { allowed: false, reason: QUOTA_REASONS.dailyTicketCap, remaining };
+  }
+  const turn = evaluateTicketTurnQuota(ticketTurns, policy);
+  if (!turn.allowed) return { allowed: false, reason: turn.reason, remaining };
+  return { allowed: true, reason: QUOTA_REASONS.ok, remaining };
+}
+
 module.exports = {
-  AGENT_ENABLED_ENV,
-  RETENTION_DAYS_ENV,
-  DAILY_AI_CAP_USD_ENV,
-  DAILY_AI_BUDGET_FALLBACK_ENV,
-  MAX_TICKETS_PER_DAY_ENV,
-  MAX_TURNS_PER_TICKET_ENV,
-  DEFAULT_RETENTION_DAYS,
-  MIN_RETENTION_DAYS,
-  MAX_RETENTION_DAYS,
-  DEFAULT_DAILY_AI_BUDGET_USD,
-  DEFAULT_MAX_TICKETS_PER_USER_PER_DAY,
-  DEFAULT_MAX_TURNS_PER_TICKET,
-  PRIVACY_NOTICE_VERSION,
-  QUOTA_REASONS,
-  formatPrivacyNotice,
-  resolveSupportAgentPolicy,
-  evaluateSupportQuota,
+  AGENT_ENABLED_ENV, RETENTION_DAYS_ENV, DAILY_AI_BUDGET_ENV, MAX_TICKETS_PER_DAY_ENV, MAX_TICKETS_PER_IP_ENV,
+  MAX_TURNS_PER_TICKET_ENV, MIN_RETENTION_DAYS, MAX_RETENTION_DAYS, DEFAULT_MAX_TICKETS_PER_DAY,
+  DEFAULT_MAX_TICKETS_PER_IP_PER_DAY, DEFAULT_MAX_TURNS_PER_TICKET, PRIVACY_NOTICE_VERSION, QUOTA_REASONS,
+  formatPrivacyNotice, resolveSupportAgentPolicy, evaluateTicketTurnQuota, evaluateSupportQuota,
 };

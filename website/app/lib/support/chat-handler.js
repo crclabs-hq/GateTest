@@ -38,7 +38,7 @@ const { MAX_MESSAGE_CHARS, wordCount } = require('./intent');
 const { PRESETS: RATE_PRESETS } = require('../../../../lib/rate-limit');
 const { supportTicketCaps, ticketCapReason } = require('./budget');
 const { SUPPORT_EMAIL } = require('../site-url');
-const { resolveSupportAgentPolicy, evaluateSupportQuota } = require('./policy');
+const { resolveSupportAgentPolicy, evaluateTicketTurnQuota, QUOTA_REASONS } = require('./policy');
 
 /**
  * The privacy gate (adversarial review of #6989): until Craig has the
@@ -52,7 +52,7 @@ function supportAgentEnabled(env) {
   // Exactly "1": no trimming, so " 1 ", "1\n" and "01" are all OFF — what
   // the comment above says, and the safe reading of a mistyped value.
   // off-by-default: 2026-11-19 privacy text, retention window and AI spend on the server key are Craig's (class d); docs/ops/FEATURE-SWITCHES.md
-  return Boolean(env) && env[AGENT_ENABLED_ENV] === '1';
+  return Boolean(env) && env[AGENT_ENABLED_ENV] === '1' && resolveSupportAgentPolicy(env).valid;
 }
 
 /** Hand-offs that file a ticket by themselves: the customer asked for a person, for something only a person can do, or wrote in a script only a person can read. */
@@ -192,26 +192,35 @@ async function handleSupportMessage({ body, session, clientIp, env, sql, deliver
     conversation.contact_email = contact;
   }
 
-  const history = await store.historyOf(sql, conversation.id);
-  const userTurns = history.filter((m) => m.role === 'user').length;
-  const turnQuota = evaluateSupportQuota({
-    policy: { ...policy, enabled: true },
-    dailyAiSpentUsd: 0,
-    userTicketsToday: 0,
-    ticketTurns: userTurns,
-    ledgerAvailable: true,
-  });
-  if (!turnQuota.allowed && turnQuota.reason === 'ticket-turn-cap') {
+  let userTurns = null;
+  try {
+    userTurns = await store.countUserTurns(sql, conversation.id);
+  } catch {
+    userTurns = null; // error-ok — unreadable turn count fails closed as 503
+  }
+  const turnQuota = evaluateTicketTurnQuota(userTurns, policy);
+  if (!turnQuota.allowed) {
+    if (turnQuota.reason === QUOTA_REASONS.ticketTurnCap) {
+      return {
+        status: 429,
+        body: {
+          error: 'ticket_turn_cap',
+          reason: turnQuota.reason,
+          conversationId: conversation.id,
+          text: `This conversation has reached its turn limit. Start a new conversation or e-mail ${SUPPORT_EMAIL} for further help.`,
+        },
+      };
+    }
     return {
-      status: 429,
+      status: 503,
       body: {
-        error: 'ticket_turn_cap',
+        error: 'turn_quota_unavailable',
         reason: turnQuota.reason,
-        conversationId: conversation.id,
-        text: `This conversation has reached its turn limit. Start a new conversation or e-mail ${SUPPORT_EMAIL} for further help.`,
+        notChecked: Boolean(turnQuota.notChecked),
       },
     };
   }
+  const history = await store.historyOf(sql, conversation.id);
   const account = sessionEmail ? await ownAccountFacts(sql, sessionEmail) : null;
 
   const result = await answerQuestion(
@@ -336,8 +345,7 @@ async function handleStatelessMessage({ body, env, clientIp, limiter, now = new 
  * (the route's in-process lib/rate-limit RateLimiter) only when it is off.
  */
 async function handleChat({ body, session, clientIp, env, getSql, deliver, statelessLimiter, fetch: fetchImpl, now = new Date() }) {
-  const policy = resolveSupportAgentPolicy(env);
-  if (!policy.enabled || !policy.valid) return handleStatelessMessage({ body, env, clientIp, limiter: statelessLimiter, now });
+  if (!supportAgentEnabled(env)) return handleStatelessMessage({ body, env, clientIp, limiter: statelessLimiter, now });
   return handleSupportMessage({ body, session, clientIp, env, sql: getSql(), deliver, fetch: fetchImpl, now });
 }
 
