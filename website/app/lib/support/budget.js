@@ -195,15 +195,18 @@ function supportDailyCap(env) {
   const raw = envString(env, SUPPORT_DAILY_AI_BUDGET_ENV);
   if (!raw) return { configured: false, valid: false, micros: null };
   const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return { configured: true, valid: false, micros: null };
-  return { configured: true, valid: true, micros: Math.round(n * 1e6) };
+  const rounded = Math.round(n * 1e6);
+  if (!Number.isFinite(n) || n <= 0 || !Number.isFinite(rounded) || rounded <= 0 || !Number.isSafeInteger(rounded) || n > 1e6) {
+    return { configured: true, valid: false, micros: null };
+  }
+  return { configured: true, valid: true, micros: rounded };
 }
 
 function positiveIntEnv(env, name, fallback) {
   const raw = envString(env, name);
   if (!raw) return { ok: true, value: fallback, source: 'default' };
   const n = Number(raw);
-  if (!Number.isInteger(n) || n <= 0) return { ok: false, raw };
+  if (!Number.isSafeInteger(n) || n <= 0) return { ok: false, raw };
   return { ok: true, value: n, source: 'env' };
 }
 
@@ -412,6 +415,7 @@ module.exports = {
   REASON_PLATFORM_PREFIX,
   modelStateFor,
   supportDailyCap,
+  positiveIntEnv,
   supportCallCaps,
   worstCaseMicros,
   supportSpentTodayMicros,

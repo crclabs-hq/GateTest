@@ -63,6 +63,8 @@ const MAX_STORED_MESSAGE_CHARS = 4000;
 const CONVERSATION_ID_RE = /^sc_[A-Za-z0-9_-]{22}$/;
 // off-by-default: 2026-11-19 unset keeps every conversation: the retention window is a privacy decision; maintenance-tick schedules purge only once set (class c, d)
 const RETENTION_ENV = 'GATETEST_SUPPORT_RETENTION_DAYS';
+const MIN_RETENTION_DAYS = 1;
+const MAX_RETENTION_DAYS = 3650;
 
 function dayOf(now) {
   return new Date(now).toISOString().slice(0, 10);
@@ -135,6 +137,14 @@ async function historyOf(sql, conversationId, limit = HISTORY_LIMIT) {
     ) recent ORDER BY id ASC`;
   // Rows stored before cards were redacted are cleaned on the way out, so they reach neither the model nor a ticket.
   return rows.map((r) => ({ role: r.role, content: redactCardData(r.content) }));
+}
+
+/** Total user turns recorded in this conversation (unbounded by HISTORY_LIMIT). */
+async function countUserTurns(sql, conversationId) {
+  const rows = await sql`SELECT COUNT(*)::int AS count FROM support_messages WHERE conversation_id = ${conversationId} AND role = 'user'`;
+  if (!Array.isArray(rows) || rows.length !== 1) return null;
+  const count = rows[0] && rows[0].count;
+  return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : null;
 }
 
 async function appendMessage(sql, { conversationId, role, content, state = null, modelState = null, citations = null, now = new Date() }) {
@@ -344,7 +354,7 @@ function supportRetentionDays(env) {
   const raw = env && typeof env[RETENTION_ENV] === 'string' ? env[RETENTION_ENV].trim() : '';
   if (!raw) return { configured: false, valid: false, days: null };
   const n = Number(raw);
-  if (!Number.isInteger(n) || n <= 0) return { configured: true, valid: false, days: null };
+  if (!Number.isSafeInteger(n) || n < MIN_RETENTION_DAYS || n > MAX_RETENTION_DAYS) return { configured: true, valid: false, days: null };
   return { configured: true, valid: true, days: n };
 }
 
@@ -394,6 +404,8 @@ module.exports = {
   RATINGS,
   CONTROL_MODEL,
   RETENTION_ENV,
+  MIN_RETENTION_DAYS,
+  MAX_RETENTION_DAYS,
   HISTORY_LIMIT,
   MAX_STORED_MESSAGE_CHARS,
   dayOf,
@@ -404,6 +416,7 @@ module.exports = {
   createConversation,
   conversationFor,
   historyOf,
+  countUserTurns,
   appendMessage,
   recordOutcome,
   setContactEmail,
