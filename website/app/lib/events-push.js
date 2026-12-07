@@ -91,14 +91,15 @@ function verifyBearer(headerValue, secret) {
  * as Gluecron's own scheme (gluecron-com-78, PR #5624): the version tag,
  * repository, ref, sha, baseSha-or-empty, mode — joined with a newline.
  */
-/** The queue row's metadata: the sender's own eventId, the default branch, the reason, the base's source and optional diffFiles count, when valid. */
-function queueMetadata(sentEventId, defaultBranch, reason, baseSource, diffFileCount) {
+/** The queue row's metadata: the sender's own eventId, the default branch, the reason, the base's source and optional diffFiles metadata, when valid. */
+function queueMetadata(sentEventId, defaultBranch, reason, baseSource, diffFileCount, diffFilesTruncated) {
   const meta = {};
   if (baseSource && baseSource !== BASE_SOURCES.UNKNOWN) meta.baseSource = baseSource;
   if (validEventId(sentEventId)) meta.eventId = sentEventId;
   if (defaultBranch) meta.defaultBranch = defaultBranch;
   if (reason) meta.reason = reason;
   if (Number.isInteger(diffFileCount) && diffFileCount >= 0) meta.diffFiles = diffFileCount;
+  if (diffFilesTruncated === true) meta.diffFilesTruncated = true;
   return Object.keys(meta).length > 0 ? meta : null;
 }
 
@@ -262,6 +263,7 @@ function validatePushPayload(parsed) {
       reason,
       baseSource,
       ...(diffInfo.diffFileCount !== null ? { diffFileCount: diffInfo.diffFileCount } : {}),
+      ...(diffInfo.truncated === true ? { diffFilesTruncated: true } : {}),
     },
   };
 }
@@ -356,7 +358,7 @@ async function processPushEvent({
   }
 
   let enq;
-  const rowMetadata = queueMetadata(sentEventId, payload.defaultBranch, payload.reason, payload.baseSource, payload.diffFileCount);
+  const rowMetadata = queueMetadata(sentEventId, payload.defaultBranch, payload.reason, payload.baseSource, payload.diffFileCount, payload.diffFilesTruncated);
   try {
     enq = await queueStore.enqueueScan({
       eventId: payload.eventId,
@@ -373,6 +375,7 @@ async function processPushEvent({
       // The host named the request this one replaces: only that queued row is superseded.
       supersedesEventId: payload.supersedes,
       ...(Number.isInteger(payload.diffFileCount) ? { diffFiles: payload.diffFileCount } : {}),
+      ...(payload.diffFilesTruncated === true ? { diffFilesTruncated: true } : {}),
       // The id the sender itself put in the body, kept so the status callback can
       // echo it. Never the derived idempotency key: that is ours, not the host's.
       ...(rowMetadata ? { metadata: rowMetadata } : {}),

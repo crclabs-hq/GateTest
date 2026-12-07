@@ -33,7 +33,7 @@ const shutdown = require('./scan-shutdown');
 const drain = require('./scan-drain'); const { withStopDetail } = require('./scan-stop-detail');
 const { handleMemoryDeferral } = require('./scan-memory-deferral');
 const { recordJobOutcome } = require('./dead-repo-guard');
-const { MAX_ATTEMPTS, isTerminalScanResult, finalAttemptText, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
+const { MAX_ATTEMPTS, MERGE_GATE_REASON, isTerminalScanResult, finalAttemptText, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
@@ -49,7 +49,7 @@ const { licensedModulesForRun } = require('./licensed-entitlement');
 const { isValidRef } = require('./forensic-scan');
 const { isDataError } = require('../../../src/core/finding-text');
 const { runWithSuppressedCarried, runWithTrust, splitCarried, stripSuppressed, withUnsoftenedConfigView } = require('../../../src/core/trust-context');
-const { DEFAULT_MAX_DIFF_FILES, holdJobForDiffSize } = require('../../../src/core/diff-size-breaker');
+const { DEFAULT_MAX_DIFF_FILES, applyDiffSizeBreaker } = require('../../../src/core/diff-size-breaker');
 const { loggedFailure } = require('./api-error');
 
 /**
@@ -845,11 +845,6 @@ async function claimAndRunNextJob({
     };
   }
 
-  // GT-F.65 (KI #34): hold pushes exceeding MAX_DIFF_FILES before subscription/AI/scan execution.
-  const rowMeta = parseJobMetadata(job) || {};
-  const diffHeld = await holdJobForDiffSize({ job, rowMeta, maxDiffFiles, queueStore, sql, claimOf, isStale, staleTickResult, reclaimed });
-  if (diffHeld) return diffHeld;
-
   // The URL carries the HOST. scan-executor only needs owner/repo from it,
   // but findActiveByRepo keys Continuous subscriptions on host/owner — so a
   // Gluecron job labelled github.com looked up the wrong host's subscription
@@ -897,6 +892,11 @@ async function claimAndRunNextJob({
         scanTier = tier;
       }
     }
+  }
+  const rowMeta = parseJobMetadata(job) || {};
+  if (continuousSubscription && scanTier === 'full' && paidRun) {
+    const diffOut = await applyDiffSizeBreaker({ job, rowMeta, maxDiffFiles, mergeGateReason: MERGE_GATE_REASON, queueStore, sql, claimOf, isStale, staleTickResult, reclaimed, deliverCallback: (scanResult) => deliverDeadLetterCallback({ job, scanResult, fallbackError: scanResult.detail, sendCallback, callWithRetry, recordDelivery, queueStore, sql, logLabel: 'diff-size hold callback', callbackArgs: { repository, sha: job.sha, ref: job.ref, pullRequestNumber: job.pull_request_number, host: job.host || DEFAULT_HOST, repoVisibility: jobRepoVisibility(job), ...eventIdArgOf(job), ...installationIdArgOf(job), scanResult } }) });
+    if (diffOut && diffOut.downgradeToDeterministic) { scanTier = tier; paidRun = false; } else if (diffOut) return diffOut;
   }
 
   // ADR-011: the No-Slop Gate entitlement comes from what this run is: a

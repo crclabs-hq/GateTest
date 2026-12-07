@@ -257,7 +257,7 @@ const SUPERSEDING_HOSTS = Object.freeze(['github', 'gluecron']);
  * #9309 coalescing, one callback per group). One definition of the keys and hosts; the claim and
  * markDone SQL below read them bound.
  */
-const JOIN_IGNORED_METADATA_KEYS = Object.freeze(['eventId', 'supersedable', 'supersededBy', 'callback', 'readRetry', 'coalescedFrom', 'reason']);
+const JOIN_IGNORED_METADATA_KEYS = Object.freeze(['eventId', 'supersedable', 'supersededBy', 'callback', 'readRetry', 'coalescedFrom', 'reason', 'diffFiles', 'diffFilesTruncated']);
 const JOIN_IGNORED_JSON = jsonbSafeStringify(JOIN_IGNORED_METADATA_KEYS);
 const JOIN_HOSTS_JSON = jsonbSafeStringify(SUPERSEDING_HOSTS);
 /**
@@ -433,7 +433,7 @@ async function enqueueScan({
   pullRequestNumber = null,
   baseSha = null,
   host = DEFAULT_HOST,
-  triggeredBy = null, metadata = null, diffFiles = null, supersedes = false,
+  triggeredBy = null, metadata = null, diffFiles = null, diffFilesTruncated = false, supersedes = false,
   supersedesEventId = null,
   dailyQuota = null, shardCount = null, checkPaused = false, emit = false, sink = undefined, env = process.env, sql,
 }) {
@@ -468,7 +468,7 @@ async function enqueueScan({
     metaObj = { ...metadata };
   }
   if (supersedes === true && SUPERSEDING_HOSTS.includes(safeHost)) metaObj = { ...(metaObj || {}), supersedable: true };
-  metaObj = applyDiffFilesMetadata(metaObj, diffFiles);
+  metaObj = applyDiffFilesMetadata(metaObj, diffFiles, { truncated: diffFilesTruncated === true });
   if (shardCount !== null && shardCount !== undefined) {
     const shard = assignTenantShard(repository, { shardCount });
     if (shard.status !== 'ok') throw new Error(`enqueueScan: unable to assign tenant shard (${shard.reason})`);
