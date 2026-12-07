@@ -2,7 +2,7 @@
 'use strict';
 /**
  * CLI for deterministic, fail-closed cleanup of fixture-polluted `fix-attempts.jsonl` (GT-F.9).
- * Exit codes: 0 CLEAN/CLEANED/dry-run, 1 dry-run POLLUTED with --fail-on-polluted, 2 NOT CHECKED or bad args.
+ * Exit codes: 0 CLEAN/CLEANED/dry-run, 1 dry-run POLLUTED with --fail-on-polluted, 2 NOT CHECKED, 64 bad args (EX_USAGE).
  */
 
 const path = require('path');
@@ -17,8 +17,11 @@ function parseArgs(argv) {
     else if (a === '--json') opts.json = true;
     else if (a === '--fail-on-polluted') opts.failOnPolluted = true;
     else if (a === '--help' || a === '-h') opts.help = true;
-    else if (a === '--path' && argv[i + 1] !== undefined) opts.path = argv[++i];
-    else if (a.startsWith('--path=')) opts.path = a.slice(7);
+    else if (a === '--path' || a.startsWith('--path=')) {
+      const val = a === '--path' ? argv[++i] : a.slice(7);
+      if (val === undefined || !val.trim() || val.startsWith('-')) throw new Error('--path requires a non-empty file path');
+      opts.path = val;
+    }
     else throw new Error(`unknown or incomplete argument "${a}"`);
   }
   return opts;
@@ -28,7 +31,7 @@ function main(argv, io = { stdout: process.stdout, stderr: process.stderr }) {
   let opts;
   try { opts = parseArgs(argv); } catch (err) {
     io.stderr.write(`clean-fix-attempts: ${err.message}\n`);
-    return 2;
+    return 64;
   }
   if (opts.help) {
     io.stdout.write('Usage: node scripts/ops/clean-fix-attempts.js [--path <jsonl>] [--apply] [--fail-on-polluted] [--json]\n');

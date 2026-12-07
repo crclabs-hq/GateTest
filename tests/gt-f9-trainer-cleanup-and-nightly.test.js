@@ -12,6 +12,7 @@ const PM = require('../website/app/lib/trainers/pattern-miner');
 
 const ROOT = path.resolve(__dirname, '..');
 const CLEAN_CLI = path.join(ROOT, 'scripts', 'ops', 'clean-fix-attempts.js');
+const NOT_CHECKED_CLI = path.join(ROOT, 'scripts', 'ops', 'trainer-not-checked.js');
 const FLYWHEEL_WF = path.join(ROOT, '.gluecron', 'workflows', 'flywheel-train.yml'); // retired-ok: literal workflow directory path
 const TRAINER_WF = path.join(ROOT, '.gluecron', 'workflows', 'trainer-nightly.yml'); // retired-ok: literal workflow directory path
 
@@ -107,6 +108,14 @@ describe('GT-F.9 fix-attempts store cleanup — negative & fail-closed controls'
     assert.equal(JSON.parse(corruptCli.stdout).status, 'NOT CHECKED');
     assert.match(JSON.parse(corruptCli.stdout).reason, /1 malformed JSONL line/);
     assert.equal(fs.readFileSync(corruptPath, 'utf8'), corruptBefore, 'corrupt store must never be rewritten');
+
+    for (const bad of [['--path', '--apply'], ['--path', ''], ['--path=']]) {
+      assert.equal(spawnSync(process.execPath, [CLEAN_CLI, ...bad], { encoding: 'utf8' }).status, 64, `expected EX_USAGE 64 for ${bad.join(' ')}`);
+    }
+    for (const bad of [['--existing='], ['--existing'], ['--existing', '--foo']]) {
+      const r = spawnSync(process.execPath, [NOT_CHECKED_CLI, ...bad], { encoding: 'utf8' });
+      assert.notEqual(r.status, 0, `expected non-zero exit for ${bad.join(' ')}`);
+    }
   });
 });
 
@@ -122,6 +131,9 @@ describe('GT-F.9 nightly workflow contract — honest single-NOT-CHECKED verdict
     assert.doesNotMatch(code, /\|\|\s*echo\s+["']\{\}["']/);
     assert.match(code, /scripts\/ops\/clean-fix-attempts\.js\s+--path\s+"\$STORE"\s+--apply\s+--json/);
     assert.match(code, /DATABASE_URL:\s*\$\{\{\s*secrets\.DATABASE_URL\s*\}\}/);
+    const calibStep = stepScript(flywheelYml, 'Run confidence-calibrator check');
+    const rmIdx = calibStep.indexOf('rm -f .flywheel/confidence-calibrator.json');
+    assert.ok(rmIdx >= 0 && rmIdx < calibStep.indexOf('confidence-calibrator.js'), 'must remove stale .flywheel/confidence-calibrator.json before running calibrator');
   });
 
   it('flywheel-train.yml reports exactly ONE honest NOT CHECKED reason when DATABASE_URL is unset or placeholder, and PASSED only when clean', () => {
@@ -133,6 +145,7 @@ describe('GT-F.9 nightly workflow contract — honest single-NOT-CHECKED verdict
       for (const rel of ['scripts', 'website', 'src']) fs.symlinkSync(path.join(ROOT, rel), path.join(runDir, rel));
       fs.mkdirSync(path.join(runDir, '.flywheel'), { recursive: true });
       fs.writeFileSync(path.join(runDir, '.flywheel', 'not-checked.txt'), '', 'utf8');
+      fs.writeFileSync(path.join(runDir, '.flywheel', 'confidence-calibrator.json'), '{"notChecked":[]}', 'utf8');
 
       const cal = spawnSync('bash', ['-e', '-c', calibScript], { cwd: runDir, encoding: 'utf8', env: { ...process.env, DATABASE_URL: dbVal } });
       assert.equal(cal.status, 0, cal.stderr);
@@ -160,10 +173,29 @@ describe('GT-F.9 nightly workflow contract — honest single-NOT-CHECKED verdict
     assert.match(missing.stdout, /NOT CHECKED: setup step never ran/);
   });
 
-  it('trainer-nightly.yml cleans fixture-polluted fix-attempts before running pattern-miner', () => {
+  it('trainer-nightly.yml cleans fixture-polluted fix-attempts before pattern-miner, guards empty stores, and surfaces real .reason on exit 2', () => {
     const cleanIdx = trainerYml.indexOf('name: Clean fixture-polluted fix-attempts store');
     const minerIdx = trainerYml.indexOf('name: Run pattern-miner trainer');
     assert.ok(cleanIdx > 0 && cleanIdx < minerIdx, 'cleanup step must run before pattern-miner');
-    assert.match(trainerYml.slice(cleanIdx, minerIdx), /scripts\/ops\/clean-fix-attempts\.js\s+--path\s+"\$STORE"\s+--apply/);
+    const cleanScript = stepScript(trainerYml, 'Clean fixture-polluted fix-attempts store');
+    assert.match(cleanScript, /if \[ -L "\$STORE" \] \|\| \[ -s "\$STORE" \]; then/);
+    assert.match(cleanScript, /scripts\/ops\/clean-fix-attempts\.js\s+--path\s+"\$STORE"\s+--apply/);
+
+    const runStep = (setupStore) => {
+      const dir = makeTempDir('gt-f9-tn-step-');
+      for (const rel of ['scripts', 'src']) fs.symlinkSync(path.join(ROOT, rel), path.join(dir, rel));
+      const home = path.join(dir, 'home');
+      const store = path.join(home, '.gatetest', 'telemetry', 'fix-attempts.jsonl');
+      setupStore(store);
+      const r = spawnSync('bash', ['-e', '-c', cleanScript], { cwd: dir, encoding: 'utf8', env: { ...process.env, HOME: home } });
+      assert.equal(r.status, 0, r.stderr);
+      return fs.readFileSync(path.join(dir, '.gatetest-train', 'not-checked.txt'), 'utf8').trim();
+    };
+    assert.equal(runStep((s) => writeJsonl(s, [])), '', '0-byte store must not emit duplicate NOT CHECKED');
+    assert.match(runStep((s) => writeJsonl(s, ['{bad-json'])), /1 malformed JSONL line/);
+    assert.match(runStep((s) => {
+      fs.mkdirSync(path.dirname(s), { recursive: true });
+      fs.symlinkSync('/nonexistent/target.jsonl', s);
+    }), /regular file/);
   });
 });

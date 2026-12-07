@@ -73,8 +73,9 @@ jobs:
           RC=0
           node scripts/ops/clean-fix-attempts.js --path "$STORE" --apply --json > .flywheel/cleanup-report.json || RC=$?
           if [ "$RC" -eq 2 ]; then
-            echo "fix-attempts-cleanup: store missing, empty, or unreadable ($STORE)" >> .flywheel/not-checked.txt
-            echo "NOT CHECKED: fix-attempts-cleanup: store missing, empty, or unreadable ($STORE)"
+            REASON=$(node -e 'const fs=require("fs"); try { const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); const s=r&&typeof r.reason==="string"?r.reason.replace(/\s+/g," ").trim():""; process.stdout.write(s||"store missing, empty, or unreadable"); } catch { process.stdout.write("store missing, empty, or unreadable"); }' .flywheel/cleanup-report.json)
+            echo "fix-attempts-cleanup: ${REASON} ($STORE)" >> .flywheel/not-checked.txt
+            echo "NOT CHECKED: fix-attempts-cleanup: ${REASON} ($STORE)"
           elif [ "$RC" -ne 0 ]; then
             echo "fix-attempts-cleanup failed with exit $RC" >&2
             exit "$RC"
@@ -94,7 +95,7 @@ jobs:
               echo "confidence-calibrator: DATABASE_URL is not set in Merjax secrets, so finding_dismissals were not read" >> .flywheel/not-checked.txt
               ;;
           esac
-          rm -f "$HOME/.gatetest/trainers/confidence-calibrator-latest.json"
+          rm -f .flywheel/confidence-calibrator.json "$HOME/.gatetest/trainers/confidence-calibrator-latest.json"
           node website/app/lib/trainers/confidence-calibrator.js > .flywheel/confidence-calibrator.md
           if [ -f "$HOME/.gatetest/trainers/confidence-calibrator-latest.json" ]; then
             cp "$HOME/.gatetest/trainers/confidence-calibrator-latest.json" .flywheel/confidence-calibrator.json

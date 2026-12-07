@@ -56,16 +56,13 @@ function main(argv, existingPath = '.gatetest-train/not-checked.txt') {
   const pairs = [];
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === '--existing') {
-      if (argv[i + 1] === undefined) {
-        process.stderr.write('trainer-not-checked: --existing requires a file path\n');
+    if (arg === '--existing' || arg.startsWith('--existing=')) {
+      const val = arg === '--existing' ? argv[++i] : arg.slice(11);
+      if (val === undefined || !val.trim() || val.startsWith('-')) {
+        process.stderr.write('trainer-not-checked: --existing requires a non-empty file path\n');
         return 2;
       }
-      resolvedExisting = argv[++i];
-      continue;
-    }
-    if (arg.startsWith('--existing=')) {
-      resolvedExisting = arg.slice(11);
+      resolvedExisting = val;
       continue;
     }
     pairs.push(arg);

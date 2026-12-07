@@ -7,6 +7,7 @@
  * `trainer-calibrator-loader.js`, and `scripts/ops/clean-fix-attempts.js`.
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -83,13 +84,15 @@ function buildResult(storePath, apply, fields) {
 }
 
 function writeAtomic(storePath, content) {
-  const tmpPath = path.join(path.dirname(storePath), `.${path.basename(storePath)}.clean.${process.pid}.${Date.now()}.tmp`);
+  const tmpPath = path.join(path.dirname(storePath), `.${path.basename(storePath)}.clean.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
   try {
-    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
+    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     fs.renameSync(tmpPath, storePath);
     return { ok: true };
   } catch (err) {
-    try { fs.rmSync(tmpPath, { force: true }); } catch (rmErr) { void rmErr; }
+    if (!err || err.code !== 'EEXIST') {
+      try { fs.rmSync(tmpPath, { force: true }); } catch (rmErr) { void rmErr; }
+    }
     return { ok: false, error: (err && err.code) || (err && err.message) || 'write failed' };
   }
 }
