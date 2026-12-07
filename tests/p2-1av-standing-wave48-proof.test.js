@@ -35,7 +35,9 @@ describe('P2.1av Wave 48 standing proof — php:unescaped-super & php:mysql-lega
     const webRaw = fs.readFileSync(STANDING_PATH, 'utf8');
     const libRaw = fs.readFileSync(LIB_STANDING_PATH, 'utf8');
     assert.equal(webRaw, libRaw, 'lib/rule-standing.json must match website/app/data/rule-standing.json byte-for-byte');
+    assert.ok(!webRaw.includes('(undefined)'), 'rule-standing.json must not contain (undefined) provenance');
     const ledger = JSON.parse(webRaw);
+    assert.ok(ledger.counts.proven >= 104, `expected >= 104 proven rules, got ${ledger.counts.proven}`);
     const byId = new Map(ledger.rules.map((r) => [r.ruleId, r]));
 
     for (const ruleId of PROMOTED_RULES) {
@@ -69,11 +71,21 @@ describe('P2.1av Wave 48 standing proof — php:unescaped-super & php:mysql-lega
     assert.ok(vDoc.verdicts.length >= 300);
 
     const tpCounts = new Map();
+    const otherRuleRepos = new Set();
+    const verdictsDir = path.join(ROOT, 'reliability-corpus', 'verdicts');
+    for (const f of fs.readdirSync(verdictsDir)) {
+      if (!f.endsWith('.json') || f === 'p2-1av-real-world-oss-2026-12-07.json') continue;
+      const otherDoc = JSON.parse(fs.readFileSync(path.join(verdictsDir, f), 'utf8'));
+      for (const ov of (Array.isArray(otherDoc) ? otherDoc : (otherDoc.verdicts || []))) {
+        if (ov.repo) otherRuleRepos.add(`${ov.rule}\u0000${normSlug(ov.repo)}`);
+      }
+    }
     for (const v of vDoc.verdicts) {
       assert.ok(PROMOTED_RULES.includes(v.rule), `unexpected rule: ${v.rule}`);
       const slug = normSlug(v.repo);
       assert.ok(!hSet.has(slug), `holdout overlap: ${v.repo}`);
       assert.ok(!rwSet.has(slug), `real-world.json overlap: ${v.repo}`);
+      assert.ok(!otherRuleRepos.has(`${v.rule}\u0000${slug}`), `cross-wave per-(rule, repo) overlap: ${v.rule} @ ${v.repo}`);
       if (v.verdict === 'real') {
         const k = `${v.rule}\u0000${slug}`;
         const n = (tpCounts.get(k) || 0) + 1;
@@ -112,6 +124,9 @@ describe('P2.1av Wave 48 standing proof — php:unescaped-super & php:mysql-lega
       php("echo $_GET['id'] - 1;"),
       php("echo 10 - $_GET['page'];"),
       php("echo $_POST['qty'] * 2;"),
+      php("echo $_GET['total'] / 2;"),
+      php("echo $_GET['idx'] % 5;"),
+      php("echo $_GET['base'] ** 2;"),
       php("echo $floors->getByBuilding($_POST['buildingID']);"),
       php("echo $repo?->findBySlug($_GET['slug']);"),
       php("echo Model::findById($_POST['id']);"),
@@ -119,6 +134,9 @@ describe('P2.1av Wave 48 standing proof — php:unescaped-super & php:mysql-lega
       php("echo file_get_contents($_GET['file']);"),
       php('echo mysql_result(mysql_query("SELECT name FROM t WHERE id=" . $_GET[\'id\']), 0);'),
       php("echo $sValsArray[$_GET['sortBy']];"),
+      php("echo $this->map[$_GET['k']];"),
+      php("echo Map::ITEMS[$_GET['k']];"),
+      php("echo _n('one', 'many', $_GET['n']);"),
       php("echo date('Y-m-d', strtotime($_GET['startdate']));"),
       php("echo number_format($_GET['total'], 2);"),
       php("echo html_escape($_GET['start_date']);"),
@@ -130,9 +148,26 @@ describe('P2.1av Wave 48 standing proof — php:unescaped-super & php:mysql-lega
 
     const unsafeCases = [
       php("echo $_GET['x'];"),
+      php("echo $_GET['x'] . 'foo';"),
       php("echo '<p>' . $_GET['a'] . '</p>';"),
       php("echo $_POST['a'] . ' + 1';"),
+      php("echo $_GET['x'] .= 'foo';"),
+      php("echo ++$_GET['x'];"),
+      php("echo $_GET['x']++;"),
+      php("echo $_GET['x'] /* comment */;"),
+      php("echo /* comment */ $_GET['x'];"),
+      php("echo $_GET['x'] // comment"),
+      php("echo $_GET[$_POST['x']];"),
+      php("echo $_SERVER[$_GET['k']];"),
+      php("echo $arr[0] . $_GET['k'];"),
       php("echo [$_GET['a']][0];"),
+      php("echo $obj->foo() . $_POST['id'];"),
+      php("echo ($obj->foo() . $_POST['id']);"),
+      php("echo $obj->foo($_GET['a']) . $_POST['id'];"),
+      php("echo Foo::bar() . $_POST['id'];"),
+      php("echo $obj->prop . $_POST['id'];"),
+      php("echo _n($_GET['a'], 'many', 2);"),
+      php("echo _n_noop('one', 'many', $_GET['domain']);"),
       php("echo date($_GET['fmt']);"),
       php('echo json_encode($_GET);'),
       php("echo basename($_SERVER['PHP_SELF']);"),
@@ -151,6 +186,7 @@ describe('P2.1av Wave 48 standing proof — php:unescaped-super & php:mysql-lega
       php('$res = $db->mysql_query($sql);'),
       php('$res = DB::mysql_query($sql);'),
       php('function mysql_connect($h, $u, $p) { return mysqli_connect($h, $u, $p); }'),
+      php('function   mysql_connect($h, $u, $p) { return mysqli_connect($h, $u, $p); }'),
       php('function mysql_query($q) { return mysqli_query($GLOBALS["conn"], $q); }'),
       php('$msg = "migrate away from mysql_query() and mysql_connect()";'),
       php('// legacy note: mysql_fetch_assoc() was removed in PHP 7'),
@@ -166,6 +202,9 @@ describe('P2.1av Wave 48 standing proof — php:unescaped-super & php:mysql-lega
       php('while ($row = mysql_fetch_array($res)) { echo $row[0]; }'),
       php('$row = mysql_fetch_assoc($res);'),
       php('$row = mysql_fetch_row($res);'),
+      php('function mysql_connect($h, $u, $p) { return mysql_connect($h, $u, $p); }'),
+      php('function mysql_connect($h, $u, $p) { return mysqli_connect($h, $u, $p); }\n$c = mysql_connect($a, $b, $c);'),
+      php("$label = 'mysql_connect('; $c = mysql_connect($a, $b, $c);"),
     ];
     for (const src of unsafeCases) {
       assert.ok(found('php', src, 'mysql-legacy').length >= 1, `expected >= 1 hit for:\n${src}`);

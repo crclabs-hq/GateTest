@@ -30,9 +30,13 @@ const SERVER_TAINTED_RE = /^\$_SERVER\[\s*['"]?(HTTP_\w+|REQUEST_URI|QUERY_STRIN
 // A call whose result cannot carry markup when it wraps the value.
 const SAFE_CALLS = new Set([
   'htmlspecialchars', 'htmlentities', 'html_escape', 'esc_html', 'esc_attr', 'esc_url', 'esc_textarea',
-  'wp_kses', 'wp_kses_post', 'intval', 'floatval', 'absint', 'urlencode', 'rawurlencode',
-  'strtotime', 'number_format', 'round', 'floor', 'ceil', 'abs', 'ord', 'crc32', 'md5', 'sha1',
+  'esc_js', 'esc_xml', 'attribute_escape', 'wp_kses', 'wp_kses_post', 'wp_kses_data',
+  'intval', 'floatval', 'absint', 'number_format', 'number_format_i18n',
+  'strtotime', 'round', 'floor', 'ceil', 'abs', 'ord',
+  'urlencode', 'rawurlencode', 'wp_create_nonce', 'wp_hash', 'md5', 'sha1', 'crc32',
 ]);
+// WordPress plural-selector calls whose 3rd argument (index 2) is only measured as a count.
+const PLURAL_COUNT_CALLS = new Set(['_n', '_nx']);
 // A call that answers a boolean or a number about the value: the value itself goes no further.
 const PREDICATE_CALLS = new Set([
   'isset', 'empty', 'array_key_exists', 'key_exists', 'in_array', 'count', 'sizeof',
@@ -44,36 +48,31 @@ const NON_PASSTHROUGH_CALLS = new Set([
   'file_get_contents', 'readfile', 'file',
 ]);
 const SAFE_CAST_RE = /\(\s*(?:int|integer|float|double|bool|boolean)\s*\)\s*$/;
-// An operator whose result is a boolean: `==`, `!=`, `===`, `!==`, `<>`, `<`, `>`, `<=`, `>=`, `&&`, `||`, `!` (never `=>` or `->`).
-const BOOL_BEFORE_RE = /(?:[!=]==?|<>|<=|>=|(?<![-=])[<>]|&&|\|\||!|\band|\bor)\s*$/;
-const BOOL_AFTER_RE = /^\s*(?:[!=]==?|<>|<=|>=|(?<![-=])[<>]|&&|\|\||\band\b|\bor\b)/;
-// PHP arithmetic operators (`+`, `-`, `*`, `/`, `%`, `**`) coerce operands to int/float,
-// so `echo $_GET['offset'] + 6` cannot output HTML markup (string concat is `.`, never `+`).
-const ARITH_BEFORE_RE = /(?:\*\*|(?<![/*+-])[+\-*/%])\s*$/;
-const ARITH_AFTER_RE = /^\s*(?:\*\*|[+\-*/%](?![>/*=]))/;
+// An operator whose result is a boolean or number (PHP string concat is `.`, never `+`):
+// `==`, `!=`, `===`, `!==`, `<>`, `<`, `>`, `<=`, `>=`, `&&`, `||`, `!`, binary `+`, `-`, `*`, `/`, `%`, `**` (never `=>`, `->`, `++`, `--`).
+const BOOL_BEFORE_RE = /(?:[!=]==?|<>|<=|>=|(?<![-=])[<>]|&&|\|\||!|\band|\bor|(?<![+])\+|\*(?!\/)|(?<![*])\/(?!\/)|%|(?<![-])-)\s*$/;
+const BOOL_AFTER_RE = /^\s*(?:[!=]==?|<>|<=|>=|(?<![-=])[<>]|&&|\|\||\band\b|\bor\b|\+(?!\+)|-(?![->])|\*(?!\/)|\/(?![/*])|%)/;
+// Precedes `[` when `[...]` is a subscript on a variable/property/call (not an array literal like `echo [...]`).
+const SUBSCRIPT_BASE_RE = /(?:\$[A-Za-z_]\w*|(?:->|::)\s*[A-Za-z_]\w*|[)\]])\s*$/;
+// Indexing directly into a request superglobal (`$_GET[$_POST['x']]`, `$_SERVER[$_GET['k']]`) still carries request data.
+const SUPER_BASE_RE = /\$_(?:GET|POST|REQUEST|COOKIE|SERVER)\s*$/;
 const REGION_CAP = 4000; // a statement longer than this is not followed (keeps a hostile line linear)
 
 function isPredicate(fn) {
   return PREDICATE_CALLS.has(fn) || PREDICATE_PREFIXES.some((p) => fn.startsWith(p));
 }
 
-/** Is the superglobal at `at` used as a lookup key inside `$arr[...]` (not an array literal `[...]`)? */
-function isArraySubscriptKey(masked, stmtStart, at) {
+/** 0-based top-level argument index of `at` inside the call starting at `openParen`. */
+function callArgIndex(masked, openParen, at) {
   let depth = 0;
-  for (let k = at - 1; k >= stmtStart; k -= 1) {
-    if (masked[k] === ']') depth += 1;
-    else if (masked[k] === '[') {
-      if (depth > 0) { depth -= 1; continue; }
-      let p = k - 1;
-      while (p >= stmtStart && /\s/.test(masked[p])) p -= 1;
-      if (p >= stmtStart && /[\w)\]]/.test(masked[p])) {
-        const kw = /\b(echo|print|return|case|yield)\s*$/.exec(masked.slice(Math.max(stmtStart, p - 12), p + 1));
-        if (!kw) return true;
-      }
-      return false;
-    }
+  let arg = 0;
+  for (let i = openParen + 1; i < at; i += 1) {
+    const c = masked[i];
+    if (c === '(' || c === '[' || c === '{') depth += 1;
+    else if ((c === ')' || c === ']' || c === '}') && depth > 0) depth -= 1;
+    else if (c === ',' && depth === 0) arg += 1;
   }
-  return false;
+  return arg;
 }
 
 /** Is the superglobal at `at` inside the parens of a call that escapes it or only measures it? */
@@ -88,6 +87,7 @@ function isInsideSafeCall(masked, stmtStart, at) {
       if (fn && fn[1]) return true; // object/static method call (`$repo->getById($_POST['id'])`)
       const name = fn ? fn[2].toLowerCase() : '';
       if (SAFE_CALLS.has(name) || NON_PASSTHROUGH_CALLS.has(name) || isPredicate(name)) return true;
+      if (PLURAL_COUNT_CALLS.has(name) && callArgIndex(masked, k, at) === 2) return true;
     }
   }
   return false;
@@ -187,14 +187,28 @@ function conditionRanges(masked, start, end) {
   return t.conds;
 }
 
+/** Is `at` inside the `[...]` subscript of a non-superglobal expression (e.g. `$messages[$_GET['m']]`), not an array literal? */
+function isInsideArraySubscript(masked, stmtStart, at) {
+  let depth = 0;
+  for (let k = at - 1; k >= stmtStart; k -= 1) {
+    if (masked[k] === ']') depth += 1;
+    else if (masked[k] === '[') {
+      if (depth > 0) { depth -= 1; continue; }
+      const base = masked.slice(Math.max(stmtStart, k - 80), k);
+      if (SUPER_BASE_RE.test(base)) return false;
+      if (SUBSCRIPT_BASE_RE.test(base)) return true;
+    }
+  }
+  return false;
+}
+
 /** Can the value at `at` (a superglobal ending at `to`) reach the output? */
 function valueFlows(masked, stmtStart, at, to, conds) {
   if (conds.some(([a, b]) => at >= a && at < b)) return false;
   const before = masked.slice(stmtStart, at);
-  if (SAFE_CAST_RE.test(before) || BOOL_BEFORE_RE.test(before) || ARITH_BEFORE_RE.test(before)) return false;
-  const after = masked.slice(to, to + 12);
-  if (BOOL_AFTER_RE.test(after) || ARITH_AFTER_RE.test(after)) return false;
-  if (isArraySubscriptKey(masked, stmtStart, at)) return false;
+  if (SAFE_CAST_RE.test(before) || BOOL_BEFORE_RE.test(before)) return false;
+  if (BOOL_AFTER_RE.test(masked.slice(to, to + 12))) return false;
+  if (isInsideArraySubscript(masked, stmtStart, at)) return false;
   return !isInsideSafeCall(masked, stmtStart, at);
 }
 

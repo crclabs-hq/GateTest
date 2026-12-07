@@ -41,8 +41,11 @@ const TEST_CODE_QUIET_RULES = new Set(['wp-php:unauth-state-mutation', 'wp-php:x
 
 const AUTH_GUARDS = new Set([
   'wp_verify_nonce', 'check_ajax_referer', 'check_admin_referer', 'current_user_can',
-  'wp_validate_auth_cookie', 'wp_authenticate', 'wp_check_password', 'hash_equals',
-  'is_user_logged_in',
+  'wp_validate_auth_cookie', 'wp_authenticate', 'wp_authenticate_username_password',
+  'wp_authenticate_email_password', 'wp_authenticate_application_password', 'wp_signon',
+  'wp_check_password', 'check_password_reset_key', 'password_verify', 'hash_equals',
+  'hash_hmac', 'openssl_verify', 'sodium_crypto_sign_verify_detached', 'verify_signature',
+  'verifycallback', 'is_user_logged_in',
 ]);
 const STATE_MUTATORS = new Set([
   'update_option', 'delete_option', 'add_option', 'update_site_option',
@@ -117,9 +120,14 @@ function fnAlwaysReturnsTrue(bodyTokens) {
   return hasReturnTrue && !hasNonTrivialReturn;
 }
 
+const AUTH_GUARD_HELPER_RE = /^(?:verify_nonce|check_nonce|verify_ajax_nonce|check_ajax_nonce|verify_csrf|verify_signature|verify_permission|check_permission)/i;
+
 function bodyHasAuthGuard(bodyTokens) {
   for (let i = 0; i < bodyTokens.length; i += 1) {
-    if (bodyTokens[i].type === 'ident' && AUTH_GUARDS.has(bodyTokens[i].value.toLowerCase())) return true;
+    if (bodyTokens[i].type !== 'ident') continue;
+    const lower = bodyTokens[i].value.toLowerCase();
+    if (AUTH_GUARDS.has(lower)) return true;
+    if (AUTH_GUARD_HELPER_RE.test(lower) && bodyTokens[i + 1] && bodyTokens[i + 1].value === '(') return true;
   }
   return false;
 }

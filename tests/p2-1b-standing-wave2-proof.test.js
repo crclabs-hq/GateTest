@@ -187,8 +187,9 @@ describe('P2.1b Wave 2 promoted rules in website/app/data/rule-standing.json', (
   it('honestly keeps rules with real FPs or insufficient sample size at warning (never inflated to proven)', () => {
     // Note: go:tls-insecure-skip-verify earned proven in Wave 3 (P2.1c, 90/90 across 53 repos),
     // dockerfile:apt-recommends earned proven in Wave 10 (P2.1j),
-    // tls-security:py-unverified-context earned proven in Wave 11 (P2.1k), and python:pickle-load in Wave 27 (P2.1aa).
-    for (const ruleId of ['dockerfile:apt-split', 'dockerfile:root-user']) {
+    // tls-security:py-unverified-context earned proven in Wave 11 (P2.1k),
+    // python:pickle-load earned proven in Wave 27 (P2.1aa), and dockerfile:root-user in Wave 49 (P2.1aw).
+    for (const ruleId of ['dockerfile:apt-split', 'go:defer-in-loop']) {
       const row = ledger.rules.find((r) => r.ruleId === ruleId);
       assert.ok(row, `${ruleId} must appear in ledger`);
       assert.equal(row.standing, 'warning', `${ruleId} must honestly remain warning`);

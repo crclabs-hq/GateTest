@@ -3,7 +3,7 @@
   "wave": "P2.1av",
   "generatedOn": "2026-12-07",
   "verdictFile": "reliability-corpus/verdicts/p2-1av-real-world-oss-2026-12-07.json",
-  "method": "Real third-party public GitHub PHP OSS repos (1 repo per owner, disjoint from holdout/list.json, real-world.json, and Waves 1-47; TP capped <= 2 per (rule, repo), FP uncapped). Ships root-cause FP fixes in php-output.js (numeric arithmetic coercion, array subscript lookup keys, numeric/hash builtins, CodeIgniter html_escape, object/static method calls, and non-passthrough DB/file-read calls) and universal-checker.js (php:mysql-legacy excludes method calls, polyfill definitions, and string literals).",
+  "method": "Real third-party public GitHub PHP OSS repos (1 repo per owner, zero overlap with holdout/list.json or real-world.json, and zero per-(rule, repo) overlap with Waves 1-47 or Wave 49 — 13 php:mysql-legacy repos already judged in Wave 25 / p2-1y removed during main sync; TP capped <= 2 per (rule, repo), FP uncapped). Ships root-cause FP fixes in php-output.js (numeric arithmetic coercion, non-superglobal array subscript lookup keys, numeric/hash builtins, CodeIgniter html_escape, object/static method calls, and non-passthrough DB/file-read calls) and universal-checker.js (php:mysql-legacy excludes method calls, polyfill definitions, and string literals).",
   "rulesPromoted": {
     "php:unescaped-super": {
       "n": 339,
@@ -12,20 +12,38 @@
       "distinctRepos": 182
     },
     "php:mysql-legacy": {
-      "n": 128,
-      "real": 128,
+      "n": 102,
+      "real": 102,
       "falsePositive": 0,
-      "distinctRepos": 64
+      "distinctRepos": 51
     }
   },
   "rulesHonestlyHeld": [
-    {"ruleId":"php:eval","reason":"Requires >= 110 clean real-world TPs past vendor-prefixed/ libs (1 prior holdout FP) — held for a dedicated follow-up."},
-    {"ruleId":"wp-php:xss-echo","reason":"High FP volume on real WordPress plugins (helper return values) — held pending WordPress AST sanitizer precision pass."},
-    {"ruleId":"wp-php:rest-open-permission-callback","reason":"Public form/consent REST endpoints legitimately use __return_true — held pending public-endpoint allow-list analysis."},
-    {"ruleId":"wp-php:unauth-state-mutation","reason":"Held pending real-world WordPress plugin authorization audit."},
-    {"ruleId":"wp-php:wpdb-sqli","reason":"Low hit rate across sampled repos (below n >= 73 floor) — held."}
+    {
+      "ruleId": "php:eval",
+      "reason": "Requires >= 110 clean real-world TPs past vendor-prefixed/ libs (1 prior holdout FP) — held for a dedicated follow-up."
+    },
+    {
+      "ruleId": "wp-php:xss-echo",
+      "reason": "High FP volume on real WordPress plugins (helper return values) — held pending WordPress AST sanitizer precision pass."
+    },
+    {
+      "ruleId": "wp-php:rest-open-permission-callback",
+      "reason": "Public form/consent REST endpoints legitimately use __return_true — held pending public-endpoint allow-list analysis."
+    },
+    {
+      "ruleId": "wp-php:unauth-state-mutation",
+      "reason": "Held pending real-world WordPress plugin authorization audit."
+    },
+    {
+      "ruleId": "wp-php:wpdb-sqli",
+      "reason": "Low hit rate across sampled repos (below n >= 73 floor) — held."
+    }
   ],
-  "negativeControls": {"cleanRepos":12,"falseBlocks":0},
+  "negativeControls": {
+    "cleanRepos": 12,
+    "falseBlocks": 0
+  },
   "repositories": [
     {"slug":"0xdabbad00/filescannner_webapp","url":"https://github.com/0xdabbad00/filescannner_webapp",
      "sha":"623eb6a84398cee564477cce33819c1dc37edf6c","origin":"github-code-search-2026-12-07"},
@@ -61,8 +79,6 @@
      "sha":"6b8561744594008d9b4f50cb7e40f9ebf16a95d4","origin":"github-code-search-2026-12-07"},
     {"slug":"Anivs00/Vaidya","url":"https://github.com/Anivs00/Vaidya",
      "sha":"d553337f34492f71d3125b024f29ac442d5b91ee","origin":"github-code-search-2026-12-07"},
-    {"slug":"AppTapp/Lima-Installer","url":"https://github.com/AppTapp/Lima-Installer",
-     "sha":"95a0183ac12a99a3b96ead363c955de8005cb5e2","origin":"github-code-search-2026-12-07"},
     {"slug":"architshukla/Plagiarism-Checker","url":"https://github.com/architshukla/Plagiarism-Checker",
      "sha":"04770da98de87839481416985774228621124ba7","origin":"github-code-search-2026-12-07"},
     {"slug":"AshleyTRS/HTML-CSS-and-PHP-Project","url":"https://github.com/AshleyTRS/HTML-CSS-and-PHP-Project",
@@ -83,8 +99,6 @@
      "sha":"4e44401cd122b4d671fe5a0dd5abef4b588c421d","origin":"github-code-search-2026-12-07"},
     {"slug":"BianTan/Tu","url":"https://github.com/BianTan/Tu",
      "sha":"11bfba357ba67445f8bf0e18f5a9cd74d144fc0c","origin":"github-code-search-2026-12-07"},
-    {"slug":"bitcloud/GTUG-HTML5-Campout","url":"https://github.com/bitcloud/GTUG-HTML5-Campout",
-     "sha":"e815c7cfac01da7e5ef180adc0614a157d2437b4","origin":"github-code-search-2026-12-07"},
     {"slug":"bitcrystal/bitcoinexchange-final","url":"https://github.com/bitcrystal/bitcoinexchange-final",
      "sha":"66d7c4dc514f09fad2c887aba7088881646256ab","origin":"github-code-search-2026-12-07"},
     {"slug":"BlondelSeumo/SaaS-Business-Accounting-Software","url":"https://github.com/BlondelSeumo/SaaS-Business-Accounting-Software",
@@ -113,10 +127,6 @@
      "sha":"3d9b1ae269d26be20b1db57f48288ce15b3a0bd6","origin":"github-code-search-2026-12-07"},
     {"slug":"chatelao/php-addressbook","url":"https://github.com/chatelao/php-addressbook",
      "sha":"7a4e35422515a6d8e159b9da8b80b61d974cae7e","origin":"github-code-search-2026-12-07"},
-    {"slug":"chriscareycode/nagiostv-ndoutils","url":"https://github.com/chriscareycode/nagiostv-ndoutils",
-     "sha":"5c28b2e921edb549bc64e498b41959d2641ecc30","origin":"github-code-search-2026-12-07"},
-    {"slug":"claudiopizzillo/PIAF-HMS","url":"https://github.com/claudiopizzillo/PIAF-HMS",
-     "sha":"389d2633441b65ced1c104212cd62be2bfca21e5","origin":"github-code-search-2026-12-07"},
     {"slug":"codeforpakistan/DiseaseOutbreakWarningSystem","url":"https://github.com/codeforpakistan/DiseaseOutbreakWarningSystem",
      "sha":"bbac9788df9e0dc4975f699d81bb84f4a8abc705","origin":"github-code-search-2026-12-07"},
     {"slug":"CoffeeCatShark/compshop-backup","url":"https://github.com/CoffeeCatShark/compshop-backup",
@@ -153,8 +163,6 @@
      "sha":"4189372ffeff09bf14f731f67a9de90c7b413ebe","origin":"negative-control-2026-12-07"},
     {"slug":"dudxoor68/teamProject","url":"https://github.com/dudxoor68/teamProject",
      "sha":"9bac5e439df7d61e7463bfed59f31fd966ac50b2","origin":"github-code-search-2026-12-07"},
-    {"slug":"DulceBick/MiniERP","url":"https://github.com/DulceBick/MiniERP",
-     "sha":"e2f5b0fb4f30a281bf3ccf1769965206f93ad2ad","origin":"github-code-search-2026-12-07"},
     {"slug":"Eddie-Wong-SS/OpticalManagement","url":"https://github.com/Eddie-Wong-SS/OpticalManagement",
      "sha":"c525ae105721face076a262a67ff90894831ffbb","origin":"github-code-search-2026-12-07"},
     {"slug":"egotong/nows","url":"https://github.com/egotong/nows",
@@ -231,14 +239,10 @@
      "sha":"040c96eb8cf9947488bd01b8de99b607b0519f7d","origin":"github-code-search-2026-12-07"},
     {"slug":"Jeak/ggLog","url":"https://github.com/Jeak/ggLog",
      "sha":"63397c67195257b6d7f370b247d224fbf299c7eb","origin":"github-code-search-2026-12-07"},
-    {"slug":"JermingFan/wechatCampus","url":"https://github.com/JermingFan/wechatCampus",
-     "sha":"4470f3a0b86c019116fc0a17b7c9d91002e47dde","origin":"github-code-search-2026-12-07"},
     {"slug":"JiaFeiX/NotePad_Live","url":"https://github.com/JiaFeiX/NotePad_Live",
      "sha":"a402c45a9d059e9829f9576a97ffed002d33870b","origin":"github-code-search-2026-12-07"},
     {"slug":"jicksy/Online-Food-Ordering","url":"https://github.com/jicksy/Online-Food-Ordering",
      "sha":"6f8ad5597d5762ce9e2a3ec90c400d6232d3db8d","origin":"github-code-search-2026-12-07"},
-    {"slug":"jmbsoft/TGPX","url":"https://github.com/jmbsoft/TGPX",
-     "sha":"49953a15f63e895bbecb3d05e70468e927de6d29","origin":"github-code-search-2026-12-07"},
     {"slug":"jnurdinn/NextCeph","url":"https://github.com/jnurdinn/NextCeph",
      "sha":"26a163298858aafb1f71ff6054e854aec3a910ae","origin":"github-code-search-2026-12-07"},
     {"slug":"joashp/simple-shopping-cart","url":"https://github.com/joashp/simple-shopping-cart",
@@ -255,8 +259,6 @@
      "sha":"71880b49f018267ccb69b1d3e621307726992b47","origin":"github-code-search-2026-12-07"},
     {"slug":"justkaran/gittager","url":"https://github.com/justkaran/gittager",
      "sha":"a0c882ea1f6e7e3c0aa5e2968c07b9ae8e370519","origin":"github-code-search-2026-12-07"},
-    {"slug":"JVDProjects/cisco-sipbook","url":"https://github.com/JVDProjects/cisco-sipbook",
-     "sha":"5dc7bb2312a3c98831ee02462c4018c368f63d05","origin":"github-code-search-2026-12-07"},
     {"slug":"jwr/ecDB","url":"https://github.com/jwr/ecDB",
      "sha":"b52904ded6a0b410f0fe62467dab5241eb996fe6","origin":"github-code-search-2026-12-07"},
     {"slug":"k1b3r/IPTV_Multicast-monitoring","url":"https://github.com/k1b3r/IPTV_Multicast-monitoring",
@@ -299,8 +301,6 @@
      "sha":"9e6a668576796988b51499c3a8c853d4aad9b3e2","origin":"github-code-search-2026-12-07"},
     {"slug":"mashumabduljabbar/spk-saw-penentuanjurusan","url":"https://github.com/mashumabduljabbar/spk-saw-penentuanjurusan",
      "sha":"78511e97f4fcdf637467f33650f2f33d1159a70d","origin":"github-code-search-2026-12-07"},
-    {"slug":"Math-Game-MCA/Math-Game-MCA.github.io","url":"https://github.com/Math-Game-MCA/Math-Game-MCA.github.io",
-     "sha":"84d202ebf9476d6f335d420b84a6f33bcd9cb496","origin":"github-code-search-2026-12-07"},
     {"slug":"matiboux/ImgShot-v1","url":"https://github.com/matiboux/ImgShot-v1",
      "sha":"32afcaf8a83d73b9aa6650a0413f5dfafe49f6e4","origin":"github-code-search-2026-12-07"},
     {"slug":"MD-MAFUJUL-HASAN/Online-Payroll-Management-System","url":"https://github.com/MD-MAFUJUL-HASAN/Online-Payroll-Management-System",
@@ -347,16 +347,12 @@
      "sha":"33c96eb0826246048f624e9b34cfc15e8af12684","origin":"github-code-search-2026-12-07"},
     {"slug":"openstate/Mijnpolitiek","url":"https://github.com/openstate/Mijnpolitiek",
      "sha":"a7860b25707cf6a8be7ef785c49c2c585995b9c5","origin":"github-code-search-2026-12-07"},
-    {"slug":"OpenWebGlobe/GlobeGame","url":"https://github.com/OpenWebGlobe/GlobeGame",
-     "sha":"0eed876c364fc74ce1182f328f49117b9f73d69a","origin":"github-code-search-2026-12-07"},
     {"slug":"oppiet30/devana","url":"https://github.com/oppiet30/devana",
      "sha":"d021604af4cdfbd25add0bdad95f95caf761fc9f","origin":"github-code-search-2026-12-07"},
     {"slug":"P0wir/Programowanie-Aplikacji-WWW","url":"https://github.com/P0wir/Programowanie-Aplikacji-WWW",
      "sha":"98222c94cb30291a4643cde91bfb3700e4759a20","origin":"github-code-search-2026-12-07"},
     {"slug":"patlaka/Minecraft-Website","url":"https://github.com/patlaka/Minecraft-Website",
      "sha":"a33d098ea3f28ee446ccd3160a1ec16e69e19881","origin":"github-code-search-2026-12-07"},
-    {"slug":"penguin1969/xteriumgame","url":"https://github.com/penguin1969/xteriumgame",
-     "sha":"cad0d8ca43bdbdf4aa9de926f61332dd7edde566","origin":"github-code-search-2026-12-07"},
     {"slug":"PENTAMIS/MIS-Final-Project","url":"https://github.com/PENTAMIS/MIS-Final-Project",
      "sha":"700fdefad283a7778efce8ee5d40ada43cf7543a","origin":"github-code-search-2026-12-07"},
     {"slug":"pharajking/Live-Tv-Streaming-Web-Application-","url":"https://github.com/pharajking/Live-Tv-Streaming-Web-Application-",
@@ -383,8 +379,6 @@
      "sha":"9c987fbb5098801c8b9a750420d4d87f6037c4b0","origin":"github-code-search-2026-12-07"},
     {"slug":"QwertyRider/TBSource","url":"https://github.com/QwertyRider/TBSource",
      "sha":"f82da84371dfeb137d5944215cb9ed6f43f68f13","origin":"github-code-search-2026-12-07"},
-    {"slug":"RackTables/racktables-contribs","url":"https://github.com/RackTables/racktables-contribs",
-     "sha":"be09da344d34c7e4f7ddbcd0ce4b3dd4967c8ebf","origin":"github-code-search-2026-12-07"},
     {"slug":"ralfbecker/ranking","url":"https://github.com/ralfbecker/ranking",
      "sha":"46b844616fa35f0d7baafa18275659526d7998a9","origin":"github-code-search-2026-12-07"},
     {"slug":"ramsey/uuid","url":"https://github.com/ramsey/uuid",
@@ -495,8 +489,6 @@
      "sha":"ca0f04149bef9bf555e8aa2d80e8f51c72452c01","origin":"github-code-search-2026-12-07"},
     {"slug":"torans/api_doc","url":"https://github.com/torans/api_doc",
      "sha":"457081178aa702e6c17630bad944e0185702c47c","origin":"github-code-search-2026-12-07"},
-    {"slug":"torne/Tiny-Tiny-RSS","url":"https://github.com/torne/Tiny-Tiny-RSS",
-     "sha":"a4234239568f14dbad890dd7eeb3208fe5922193","origin":"github-code-search-2026-12-07"},
     {"slug":"TrinataBhayanaka/simbada-kotawaringin","url":"https://github.com/TrinataBhayanaka/simbada-kotawaringin",
      "sha":"55be9433e9c61fd34a7b9fa7fe518bd57e08f7b0","origin":"github-code-search-2026-12-07"},
     {"slug":"tsnaik/Resume-Maker","url":"https://github.com/tsnaik/Resume-Maker",

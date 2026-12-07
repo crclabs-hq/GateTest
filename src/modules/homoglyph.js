@@ -71,6 +71,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { stripStringsAndComments, stripPythonStringsAndComments, stripLineLiterals } = require('../core/source-strip');
+const { markJsStringLiteralOffsets, markPythonStringLiteralOffsets, splitLinesWithOffsets } = require('../core/string-literal-lexer');
 const JS_FAMILY = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts']);
 
 const SOURCE_EXTS = new Set([
@@ -82,6 +83,7 @@ const SOURCE_EXTS = new Set([
 
 // Paths / basenames where unicode is expected and allowed.
 const LOCALE_PATH_RE = /(?:^|\/)(?:locales?|i18n|lang(?:uages?)?|translations?|intl|l10n)(?:\/|$)/i;
+const REDTEAM_PATH_RE = /(?:^|\/)red[-_]?team(?:\/|$)/i;
 const LOCALE_EXT_RE = /\.(?:po|pot|xliff|xlf|arb|lang|locale|mo)$/i;
 const DOC_EXT_RE = /\.(?:md|mdx|markdown|rst|txt)$/i;
 
@@ -221,11 +223,12 @@ class HomoglyphModule extends BaseModule {
     const isLocale = LOCALE_PATH_RE.test(relFwd) || LOCALE_EXT_RE.test(relFwd);
     const isDoc = DOC_EXT_RE.test(relFwd);
     const isTestFile = this._isTestPath(relFwd);
+    const isRedteamTest = isTestFile && REDTEAM_PATH_RE.test(relFwd);
 
     // Locale and doc files are allowed any Unicode.
     if (isLocale || isDoc) return 0;
 
-    const lines = content.split(/\r?\n/);
+    const { lines, lineStarts } = splitLinesWithOffsets(content);
     // "Where do the strings, comments and regex literals begin and end" has
     // one definition for JavaScript / TypeScript (src/core/source-strip.js,
     // whole-file, offset-preserving). The line-level heuristic below is only
@@ -236,6 +239,7 @@ class HomoglyphModule extends BaseModule {
     const jsStripped = JS_FAMILY.has(ext)
       ? stripStringsAndComments(content).split(/\r?\n/)
       : (ext === '.py' ? stripPythonStringsAndComments(content).split(/\r?\n/) : null);
+    let stringMask = undefined;
     let issues = 0;
 
     for (let i = 0; i < lines.length; i += 1) {
@@ -246,11 +250,24 @@ class HomoglyphModule extends BaseModule {
 
       // Rule 1: Bidi-override / isolate chars anywhere in the line.
       if (BIDI_RE.test(scanLine)) {
-        const codepoints = [...scanLine]
-          .filter((ch) => BIDI_RE.test(ch))
-          .map((ch) => 'U+' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0'));
+        const offset = (i === 0 && line.charCodeAt(0) === 0xFEFF) ? 1 : 0;
+        if (isRedteamTest && stringMask === undefined) {
+          stringMask = JS_FAMILY.has(ext)
+            ? markJsStringLiteralOffsets(content)
+            : (ext === '.py' ? markPythonStringLiteralOffsets(content) : null);
+        }
+        const codepoints = [];
+        let allInString = isRedteamTest && stringMask !== null;
+        for (let col = 0; col < scanLine.length; col += 1) {
+          const ch = scanLine[col];
+          if (!BIDI_RE.test(ch)) continue;
+          codepoints.push('U+' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0'));
+          if (allInString && stringMask[lineStarts[i] + col + offset] !== 1) {
+            allInString = false;
+          }
+        }
         issues += this._flag(result, `homoglyph:bidi-override:${rel}:${i + 1}`, {
-          severity: isTestFile ? 'warning' : 'error',
+          severity: allInString ? 'info' : (isTestFile ? 'warning' : 'error'),
           file: rel,
           line: i + 1,
           codepoints,

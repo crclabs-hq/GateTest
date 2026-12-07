@@ -36,10 +36,14 @@ type FallbackAttempt = {
   ok: boolean; response: ParsedApiResult | null; model: string; retried: boolean;
   refused: boolean; fallbackRefused: boolean; fallbackBlocked: boolean; fallbackBlockedReason: string | null;
 };
+type SpendReservation = { allowed: boolean; reserved?: boolean; reservationId?: string | null; reason: string };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { checkServerSpend, recordServerSpend, describeNotChecked, isPaidRun, executeWithFallbackRetry } = require("../server-spend-guard") as {
+const { checkServerSpend, recordServerSpend, reserveServerSpend, settleServerSpend, releaseServerSpend, describeNotChecked, isPaidRun, executeWithFallbackRetry } = require("../server-spend-guard") as {
   checkServerSpend: (opts: { sql?: unknown; now?: Date }) => Promise<{ allowed: boolean; reason: string }>;
   recordServerSpend: (opts: { route: string; model: string; inputTokens: number; outputTokens: number }) => Promise<{ recorded: boolean; reason?: string }>;
+  reserveServerSpend?: (opts: { route: string; model: string; estimatedInputTokens: number; estimatedOutputTokens: number }) => Promise<SpendReservation>;
+  settleServerSpend?: (res: SpendReservation, opts: { route: string; model: string; inputTokens: number; outputTokens: number }) => Promise<{ settled: boolean; recorded?: boolean; reason?: string }>;
+  releaseServerSpend?: (res: SpendReservation, opts?: { reason?: string }) => Promise<{ released: boolean; reason?: string }>;
   describeNotChecked: (check: { reason?: string }) => { code: string; message: string };
   isPaidRun: () => boolean;
   executeWithFallbackRetry?: (opts: Record<string, unknown>) => Promise<FallbackAttempt>;
@@ -175,15 +179,29 @@ export const aiReview: ModuleRunner = async (ctx: ModuleContext): Promise<Module
     return { checks: 0, issues: 0, details: [], skipped: "No eligible source files for AI review" };
   }
 
+  const prompt = buildAiReviewPrompt(files);
   const paid = isPaidRun();
+  let reservation: SpendReservation | null = null;
   if (!paid) {
-    const spendCheck = await checkServerSpend({});
-    if (!spendCheck.allowed) {
-      return { checks: 0, issues: 0, details: [], skipped: `AI review ${describeNotChecked(spendCheck).message}` };
+    reservation = typeof reserveServerSpend === "function"
+      ? await reserveServerSpend({
+          route: "scan-modules/ai",
+          model: MODEL,
+          estimatedInputTokens: Math.max(1, Math.ceil(prompt.length / 4)),
+          estimatedOutputTokens: MAX_TOKENS,
+        })
+      : await checkServerSpend({});
+    if (!reservation.allowed) {
+      return { checks: 0, issues: 0, details: [], skipped: `AI review ${describeNotChecked(reservation).message}` };
     }
   }
-
-  const prompt = buildAiReviewPrompt(files);
+  const releasePrimary = async (reason: string) => {
+    if (reservation && reservation.reserved && typeof releaseServerSpend === "function") {
+      const held = reservation;
+      reservation = null;
+      await releaseServerSpend(held, { reason });
+    }
+  };
 
   let attempt: FallbackAttempt;
   const runWithFallback = typeof executeWithFallbackRetry === "function"
@@ -198,6 +216,7 @@ export const aiReview: ModuleRunner = async (ctx: ModuleContext): Promise<Module
         ? String((ctx as unknown as Record<string, unknown>).tier) : "full",
       prompt,
       maxOutputTokens: MAX_TOKENS,
+      atomicReserve: typeof reserveServerSpend === "function",
       invoke: async (chosenModel: string) => {
         const raw = await callWithRetry(apiKey, prompt, chosenModel);
         let parsed: Record<string, unknown> | null = null;
@@ -206,20 +225,27 @@ export const aiReview: ModuleRunner = async (ctx: ModuleContext): Promise<Module
       },
     });
   } catch (err) {
+    await releasePrimary("network-error");
     console.error("[scan-modules/ai] network error:", err instanceof Error ? err.message : String(err));
     return { checks: 1, issues: 1, details: ["AI review network error"] };
   }
 
   const result = attempt.response;
-  if (!result) return { checks: 1, issues: 1, details: ["AI review response parse failed"] };
+  if (!result) {
+    await releasePrimary("empty-response");
+    return { checks: 1, issues: 1, details: ["AI review response parse failed"] };
+  }
   if (attempt.fallbackBlocked) {
+    await releasePrimary("fallback-blocked");
     return { checks: 0, issues: 0, details: [], skipped: `AI review fallback ${describeNotChecked({ reason: attempt.fallbackBlockedReason || undefined }).message}` };
   }
   if (attempt.fallbackRefused) {
+    await releasePrimary("fallback-refused");
     return { checks: 0, issues: 0, details: [], skipped: "AI review not checked: primary and fallback models refused" };
   }
 
   if (result.status !== 200) {
+    await releasePrimary(`http-${result.status}`);
     return { checks: 1, issues: 1, details: [`AI review failed: status ${result.status}`] };
   }
 
@@ -236,7 +262,19 @@ export const aiReview: ModuleRunner = async (ctx: ModuleContext): Promise<Module
       tokensIn = usage.input_tokens;
       tokensOut = usage.output_tokens;
       costUsd = (tokensIn / 1_000_000) * rate.input + (tokensOut / 1_000_000) * rate.output;
-      if (!paid && !attempt.retried) await recordServerSpend({ route: "scan-modules/ai", model: usedModel, inputTokens: tokensIn, outputTokens: tokensOut });
+      if (!paid && !attempt.retried) {
+        if (reservation && typeof settleServerSpend === "function") {
+          const held = reservation;
+          reservation = null;
+          await settleServerSpend(held, { route: "scan-modules/ai", model: usedModel, inputTokens: tokensIn, outputTokens: tokensOut });
+        } else {
+          await recordServerSpend({ route: "scan-modules/ai", model: usedModel, inputTokens: tokensIn, outputTokens: tokensOut });
+        }
+      } else if (attempt.retried) {
+        await releasePrimary("fallback-settled");
+      }
+    } else {
+      await releasePrimary("usage-missing");
     }
     const content = parsed?.content as Array<{ text?: string }> | undefined;
     if (!Array.isArray(content) || content.length === 0 || typeof content[0]?.text !== "string") {
@@ -244,6 +282,7 @@ export const aiReview: ModuleRunner = async (ctx: ModuleContext): Promise<Module
     }
     textOut = content[0].text;
   } catch {
+    await releasePrimary("parse-failed");
     return { checks: 1, issues: 1, details: ["AI review response parse failed"] };
   }
 

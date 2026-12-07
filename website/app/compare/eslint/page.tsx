@@ -48,7 +48,7 @@ const DATA: CompareData = {
   ],
   both: "Keep ESLint in your editor and pre-commit hook for style and correctness. Add GateTest at the pull request for the security, dependency and infrastructure checks a linter is not built to make.",
   faq: [
-    { q: "Do I have to remove ESLint?", a: "No. GateTest does not replace your lint rules, and the two do not conflict." },
+    { q: "Do I have to remove ESLint?", a: "No. GateTest runs alongside your lint rules, and the two do not conflict." },
     { q: "Does GateTest lint my code style?", a: "Style is ESLint's job. GateTest focuses on defects that decide whether a change is safe to merge." }
   ],
 };

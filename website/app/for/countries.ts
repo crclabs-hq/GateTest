@@ -162,7 +162,7 @@ export const COUNTRIES: Country[] = [
         clause: "UK GDPR Article 32: security of processing",
         module: "secrets",
         explanation:
-          "Article 32 requires appropriate technical and organisational measures. A credential committed to a repository is an avoidable exposure; secrets flags hardcoded keys, tokens, private keys and password-bearing database URLs before they merge.",
+          "Article 32 covers appropriate technical and organisational measures. A credential committed to a repository is an avoidable exposure; secrets flags hardcoded keys, tokens, private keys and password-bearing database URLs before they merge.",
         source: "https://www.legislation.gov.uk/eur/2016/679/contents",
       },
       {
@@ -170,7 +170,7 @@ export const COUNTRIES: Country[] = [
         clause: "UK GDPR Article 32: web-layer controls",
         module: "webHeaders",
         explanation:
-          "Web Headers reads your config files for a CSP that allows unsafe-eval, HSTS shorter than 180 days, wildcard CORS with credentials and a missing X-Content-Type-Options header. These are findings in how the site is configured, not a statement that Article 32 requires a specific header.",
+          "Web Headers reads your config files for a CSP that allows unsafe-eval, HSTS shorter than 180 days, wildcard CORS with credentials and a missing X-Content-Type-Options header. These are findings in how the site is configured, not a statement that Article 32 prescribes a specific header.",
         source: "https://www.legislation.gov.uk/eur/2016/679/contents",
       },
       {
@@ -234,7 +234,7 @@ export const COUNTRIES: Country[] = [
         clause: "GDPR Article 32: security of processing",
         module: "secrets",
         explanation:
-          "Article 32 requires appropriate technical and organisational measures. secrets flags committed AWS-style access keys, GitHub tokens, payment keys, chat tokens, private-key blocks, JWTs and password-bearing database URLs before they merge.",
+          "Article 32 covers appropriate technical and organisational measures. secrets flags committed AWS-style access keys, GitHub tokens, payment keys, chat tokens, private-key blocks, JWTs and password-bearing database URLs before they merge.",
         source: "https://eur-lex.europa.eu/eli/reg/2016/679/oj",
       },
       {
@@ -329,7 +329,7 @@ export const COUNTRIES: Country[] = [
         clause: "Essential Eight: patch applications",
         module: "dependencies",
         explanation:
-          "The Essential Eight includes patching applications. GateTest sees your application's dependencies, not your servers or desktops: dependencies flags wildcard and latest pins, deprecated packages and missing lockfiles across every major ecosystem.",
+          "The Essential Eight includes patching applications. GateTest sees your application's dependencies, not your servers or desktops: dependencies flags wildcard and latest pins, deprecated packages and missing lockfiles across major package ecosystems.",
         source: "https://www.cyber.gov.au/resources-business-and-government/essential-cyber-security/essential-eight",
       },
     ],
@@ -410,7 +410,7 @@ export const COUNTRIES: Country[] = [
       "A Christchurch SaaS team selling to New Zealand public-sector buyers",
     ],
     countryCaveats: [
-      "The NZISM is the manual for New Zealand government agencies, and others adopt it voluntarily. GateTest does not certify or accredit any system against it.",
+      "The NZISM is the manual for New Zealand government agencies, and others adopt it voluntarily. GateTest does not certify or accredit a system against it.",
       "The Privacy Act 2020 can reach an overseas business that carries on business in New Zealand, so a team outside New Zealand may still be covered. Check the Act or the Privacy Commissioner's guidance.",
     ],
     sources: [
@@ -432,7 +432,7 @@ export const COUNTRIES: Country[] = [
     metaDescription:
       "Code-level findings for Singapore teams under the PDPA and the MAS Technology Risk Management Guidelines: secrets, TLS, cookies, SSRF and dependencies.",
     whyGateTestFits:
-      `The PDPA requires organisations to protect the personal data they hold, and MAS expects regulated financial institutions to follow its Technology Risk Management Guidelines. GateTest's ${TOTAL_MODULES} modules report the secret, transport, session and dependency findings in code that bear on both.`,
+      `The PDPA sets protection obligations for organisations holding personal data, and MAS expects regulated financial institutions to follow its Technology Risk Management Guidelines. GateTest's ${TOTAL_MODULES} modules report the secret, transport, session and dependency findings in code that bear on both.`,
     topThreeModules: ["secrets", "tlsSecurity", "dependencies"],
     complianceBullets: [
       {
@@ -531,7 +531,7 @@ export const COUNTRIES: Country[] = [
         clause: "PIPEDA section 10.1: breaches of security safeguards",
         module: "logPii",
         explanation:
-          "PIPEDA requires reporting breaches of security safeguards that pose a real risk of significant harm. Personal data written into logs widens what a breach exposes; Log PII flags log calls that write it.",
+          "PIPEDA covers breach reporting for security safeguards that pose a real risk of significant harm. Personal data written into logs widens what a breach exposes; Log PII flags log calls that write it.",
         source: "https://www.priv.gc.ca/en/privacy-topics/privacy-laws-in-canada/the-personal-information-protection-and-electronic-documents-act-pipeda/",
       },
       {

@@ -36,7 +36,7 @@ export function Journey({ org = "organization" }: { org?: string }) {
           <article className="hm-plate fc-path" aria-labelledby="fc-p2">
             <p className="fc-path-tag">Growing team</p>
             <h3 id="fc-p2">A gate on every pull request.</h3>
-            <p>The CI gate and the GitHub App comment on the change itself, with only the new findings. On public repositories that is free. Continuous scans every push across every repository under your organisation.</p>
+            <p>The CI gate and the GitHub App comment on the change itself, with only the new findings. On public repositories that is free. Continuous scans every push across repositories under your organisation.</p>
             <PaidOnly>
               <p><b>{buyPrice("continuous")}</b> for the whole organisation: no per-seat and no per-repository charge.</p>
               <BuyLink tier="continuous" label="Start Continuous" price={false} className="fc-path-go" />
@@ -54,7 +54,7 @@ export function Journey({ org = "organization" }: { org?: string }) {
           <article className="hm-plate fc-path" aria-labelledby="fc-p3">
             <p className="fc-path-tag">Enterprise</p>
             <h3 id="fc-p3">{org === "organisation" ? "Organisation" : "Organization"}-wide, with a record.</h3>
-            <p>Signed reports, the compliance evidence pack and org-wide scanning, scoped with you. Assurance modes (manual, assisted, autopilot) are coming and in design. Write to <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.</p>
+            <p>Signed reports, the evidence pack and org-wide scanning, scoped with you. Assurance modes (manual, assisted, autopilot) are coming and in design. Write to <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.</p>
             <pre className="fc-art" aria-label="Shape of a signed report"><code>{`"signature": {
   "algorithm": "HMAC-SHA256",
   "keyId": "<12 hex characters>",

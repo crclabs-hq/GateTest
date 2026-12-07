@@ -41,14 +41,14 @@ const DATA: CompareData = {
     // source (their side): https://docs.github.com/en/code-security/code-scanning/introduction-to-code-scanning/about-code-scanning
     { topic: "What it is", them: "A GitHub feature that runs analysis (CodeQL is its engine) and collects SARIF.", themSrc: SRC.gh_cs, us: "A standalone engine and CLI that also emits SARIF." },
     // source (their side): https://docs.github.com/en/code-security/code-scanning/introduction-to-code-scanning/about-code-scanning
-    { topic: "Private repositories", them: "Needs a GitHub Code Security license, per its documentation.", themSrc: SRC.gh_cs, us: "The CLI is MIT-licensed and runs in your own CI, on any repository you can read." },
+    { topic: "Private repositories", them: "Needs a GitHub Code Security license, per its documentation.", themSrc: SRC.gh_cs, us: "The CLI is MIT-licensed and runs in your own CI, on a repository you can read." },
     // source (their side): https://docs.github.com/en/code-security/code-scanning/introduction-to-code-scanning/about-code-scanning
     { topic: "Fixes", them: "Copilot Autofix suggests fixes for code scanning alerts.", themSrc: SRC.gh_cs, us: "Fix tiers: a model writes a patch for a located finding, the gate re-runs on it and a regression test is added." }
   ],
-  both: "The two fit together. Run GateTest in CI with --sarif and upload the result to code scanning, so every finding shows up on the pull request next to the ones GitHub produces.",
+  both: "The two fit together. Run GateTest in CI with --sarif and upload the result to code scanning, so findings show up on the pull request next to the ones GitHub produces.",
   faq: [
     { q: "Can GateTest findings appear in GitHub code scanning?", a: "Yes. GateTest writes SARIF with the --sarif flag, and code scanning accepts SARIF from third-party tools." },
-    { q: "Is GateTest a replacement for code scanning?", a: "It can be a second source of findings or a replacement, depending on what you need. Code scanning is the place to read results; GateTest is one of the tools that can produce them." }
+    { q: "Can GateTest feed into code scanning?", a: "Yes. GateTest can run as a second source of findings inside code scanning, or standalone in CI. Code scanning is the place to read results; GateTest is one of the tools that can produce them." }
   ],
 };
 

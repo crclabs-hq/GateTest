@@ -17,7 +17,7 @@ const {
   evaluateSecondOpinionEligibility,
   runGuardedSecondOpinion,
 } = require('../../../src/core/forensic-second-opinion-guard');
-const { checkServerSpend, recordServerSpend, isPaidRun } = require('./server-spend-guard');
+const { reserveServerSpend, settleServerSpend, releaseServerSpend, recordServerSpend, isPaidRun } = require('./server-spend-guard');
 
 const SECOND_OPINION_COPY = Object.freeze({
   completed: 'verified',
@@ -38,41 +38,81 @@ function forensicReportPath(scanDate) {
   return `gatetest-reports/forensic-diagnosis-${d}.md`;
 }
 
+function parseNonNegativeNumber(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) && raw >= 0 ? raw : null;
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  }
+  return null;
+}
+
 function buildDefaultSpendAdapters({ sql, isCustomerKey = false, route = 'forensic:second-opinion' } = {}) {
   let seq = 0;
+  const active = new Map();
+  let lastSettled = null;
   return {
-    reserveFn: async ({ estimatedCents }) => {
+    reserveFn: async ({ estimatedCents, model }) => {
       if (isCustomerKey || isPaidRun()) {
         seq += 1;
         return { allowed: true, reservationId: `so-bypass-${seq}` };
       }
-      const check = await checkServerSpend({ sql });
-      if (!check.allowed) {
+      const res = await reserveServerSpend({
+        sql, route, model,
+        estimatedCostUsd: Math.max(0.000001, Number(estimatedCents) / 100),
+        isCustomerKey: Boolean(isCustomerKey),
+      });
+      if (!res.allowed) {
         return {
           allowed: false,
-          status: check.reason === 'daily-budget-reached' ? 'BLOCKED' : 'NOT CHECKED',
-          reason: check.reason === 'daily-budget-reached' ? 'budget_exhausted' : 'budget_unreadable',
+          status: res.reason === 'daily-budget-reached' ? 'BLOCKED' : 'NOT CHECKED',
+          reason: res.reason === 'daily-budget-reached' ? 'budget_exhausted' : 'budget_unreadable',
         };
       }
-      if (check.ceilingMicros !== null) {
-        const remainingCents = (check.ceilingMicros - check.spentMicros) / 10000;
-        if (remainingCents < estimatedCents) {
-          return { allowed: false, status: 'BLOCKED', reason: 'budget_exhausted' };
-        }
+      if (res.reserved) {
+        active.set(res.reservationId, res);
+        return { allowed: true, reservationId: res.reservationId };
       }
       seq += 1;
-      return { allowed: true, reservationId: `so-${Date.now()}-${seq}` };
+      return { allowed: true, reservationId: `so-unconfigured-${seq}` };
     },
-    settleFn: async () => ({ settled: true }),
-    releaseFn: async () => ({ released: true }),
-    recordUsageFn: async (usage) => recordServerSpend({
-      sql,
-      route,
-      model: usage.model,
-      inputTokens: usage.tokensIn,
-      outputTokens: usage.tokensOut,
-      isCustomerKey: Boolean(isCustomerKey),
-    }),
+    settleFn: async ({ reservationId, model, tokensIn, tokensOut, actualCents } = {}) => {
+      const held = active.get(reservationId);
+      if (!held) return { settled: true };
+      active.delete(reservationId);
+      lastSettled = null;
+      const actualCentsNum = parseNonNegativeNumber(actualCents);
+      const settlement = await settleServerSpend(held, {
+        sql, route, model, inputTokens: tokensIn, outputTokens: tokensOut,
+        actualCostUsd: actualCentsNum !== null ? actualCentsNum / 100 : undefined,
+        isCustomerKey: Boolean(isCustomerKey),
+      });
+      if (!settlement || !settlement.settled) {
+        throw new Error('spend settlement failed');
+      }
+      lastSettled = settlement;
+      return { settled: true };
+    },
+    releaseFn: async ({ reservationId } = {}) => {
+      const held = active.get(reservationId);
+      if (!held) return { released: true };
+      active.delete(reservationId);
+      await releaseServerSpend(held, { sql, reason: 'second-opinion-aborted' });
+      return { released: true };
+    },
+    recordUsageFn: async (usage) => {
+      if (isCustomerKey) return { recorded: false, reason: 'byok' };
+      if (isPaidRun()) return { recorded: false, reason: 'paid-run' };
+      if (lastSettled && lastSettled.settled) {
+        const receipt = lastSettled;
+        lastSettled = null;
+        return { recorded: true, id: receipt.id, usdEstimated: receipt.usdEstimated };
+      }
+      return recordServerSpend({
+        sql, route, model: usage.model, inputTokens: usage.tokensIn,
+        outputTokens: usage.tokensOut, isCustomerKey: Boolean(isCustomerKey),
+      });
+    },
   };
 }
 

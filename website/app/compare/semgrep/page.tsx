@@ -33,7 +33,7 @@ const DATA: CompareData = {
   whatSrc: SRC.semgrep_docs,
   leads: [
     // source: https://docs.semgrep.dev/writing-rules/rule-syntax
-    { text: "Custom rules are the point: you can write a rule for a pattern only your codebase has, and the rule syntax includes an optional fix field for simple search-and-replace fixes.", src: SRC.semgrep_rule },
+    { text: "Custom rules are the point: you can write a rule for a pattern only your codebase has, and the rule syntax includes an optional fix field for simple search-and-replace fixes.", src: SRC.semgrep_rule }, // claim-ok: quotes Semgrep docs on search-and-replace fix syntax
     // source: https://docs.semgrep.dev/
     { text: "Supply Chain scanning is listed with reachability analysis across 11 languages.", src: SRC.semgrep_docs },
     // source: https://docs.semgrep.dev/
@@ -43,15 +43,15 @@ const DATA: CompareData = {
     // source (their side): https://docs.semgrep.dev/
     { topic: "How checks are defined", them: "Rules you write or import.", themSrc: SRC.semgrep_docs, us: `Maintained modules that ship with the engine: ${TOTAL_MODULES} of them.` },
     // source (their side): https://docs.semgrep.dev/writing-rules/rule-syntax
-    { topic: "Automatic fixes", them: "A rule's optional fix field, described as simple search-and-replace.", themSrc: SRC.semgrep_rule, us: "Fix tiers: a model writes a patch for a located finding, the gate re-runs on it and a regression test is added." },
+    { topic: "Automatic fixes", them: "A rule's optional fix field, described as simple search-and-replace.", themSrc: SRC.semgrep_rule, us: "Fix tiers: a model writes a patch for a located finding, the gate re-runs on it and a regression test is added." }, // claim-ok: quotes Semgrep docs on search-and-replace fix syntax
     // source (their side): https://docs.semgrep.dev/
     { topic: "Dependencies and secrets", them: "Supply Chain and Secrets products.", themSrc: SRC.semgrep_docs, us: "The Supply Chain and Secrets modules run in the same scan and the same report." }
   ],
-  both: "Keep Semgrep for the rules only your team can write. Let GateTest run the maintained checks and make the merge decision, and read both on the same pull request. Neither needs the other to work.",
+  both: "Keep Semgrep for the rules specific to your team. Let GateTest run the maintained checks and make the merge decision, and read both on the same pull request. Neither needs the other to work.",
   faq: [
-    { q: "Does GateTest replace Semgrep rules I have already written?", a: "No. Rules specific to your code are what Semgrep is built for. GateTest ships maintained checks and does not run your Semgrep rules." },
-    { q: "Which one reports what it could not check?", a: "GateTest reports every module as passed, found or not checked, and a check that could not run is never counted as a pass. For how Semgrep reports skipped work, read its documentation." },
-    { q: "Can I try GateTest without changing my pipeline?", a: "Yes. Run the free scan on a public repository, or run the CLI locally. It does not need your Semgrep setup to change." }
+    { q: "Does GateTest run Semgrep rules I have already written?", a: "No. Custom rules specific to your codebase are what Semgrep is built for; GateTest ships maintained checks and leaves custom rules to your existing setup." },
+    { q: "Which one reports what it could not check?", a: "GateTest reports each module as passed, found or not checked, and a check that could not run is never counted as a pass. For how Semgrep reports skipped work, read its documentation." },
+    { q: "Can I try GateTest without changing my pipeline?", a: "Yes. Run the free scan on a public repository, or run the CLI locally. Your existing Semgrep setup stays untouched." }
   ],
 };
 

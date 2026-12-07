@@ -158,10 +158,29 @@ describe('GATETEST_REQUIRE_BABEL: a missing Babel fails CI instead of skipping',
     }
   });
 
-  // Step-based, like tests/browser-required-ci.test.js: every step that runs
-  // the root suite exports both flags before the suite command.
+  // Step-based, like tests/browser-required-ci.test.js: single-step root
+  // suites (publish.yml) export both flags before the suite command; sharded
+  // lane workflows (ci.yml, GT-1.5) export GATETEST_REQUIRE_BABEL=1 on every
+  // fast-suite shard and BOTH flags on the dedicated browser-tests lane.
   const SUITE_RE = /scripts\/run-tests\.js[^\n]*tests\/\*\.test\.js/;
   const FLAGS = ['GATETEST_REQUIRE_BABEL', 'GATETEST_REQUIRE_BROWSER'];
+  function checkBlockFlags(label, run, requiredFlags, suiteRe) {
+    const out = [];
+    const at = run.search(suiteRe);
+    if (at < 0) return [`${label} does not invoke scripts/run-tests.js`];
+    for (const f of requiredFlags) {
+      const flag = run.search(new RegExp(`^\\s*export [^\\n]*\\b${f}=1\\b`, 'm'));
+      if (flag < 0 || flag > at) out.push(`${label} does not export ${f}=1 before the suite`);
+    }
+    // The log says which flags the suite ran under (review of PR 7008,
+    // 635e5168): one echo line before the suite names every required flag.
+    const echo = run.split('\n').find((l, i, all) => /^\s*echo /.test(l) && all.slice(0, i).join('\n').length < at
+      && requiredFlags.some((f) => l.includes(`${f}=1`)));
+    if (!echo || requiredFlags.some((f) => !echo.includes(`${f}=1`))) {
+      out.push(`${label} does not echo ${requiredFlags.map((f) => `${f}=1`).join(' and ')} before the suite`);
+    }
+    return out;
+  }
   function suiteFlagProblems(text) {
     let yaml;
     try { yaml = require(path.join(ROOT, 'node_modules', 'js-yaml')); } catch { yaml = require('js-yaml'); }
@@ -172,28 +191,30 @@ describe('GATETEST_REQUIRE_BABEL: a missing Babel fails CI instead of skipping',
     const problems = [];
     for (const st of suites) {
       const run = String(st.run);
-      const at = run.search(SUITE_RE);
-      for (const f of FLAGS) {
-        const flag = run.search(new RegExp(`^\\s*export [^\\n]*\\b${f}=1\\b`, 'm'));
-        if (flag < 0 || flag > at) problems.push(`"${st.name}" does not export ${f}=1 before the suite`);
+      const lanes = [...run.matchAll(/--lane '([\w.-]+)(?:@\d+)?=([^']*)'/g)];
+      if (lanes.length > 0) {
+        const fastLanes = lanes.filter(([, , cmd]) => SUITE_RE.test(cmd));
+        const browserLane = lanes.find(([, name]) => name === 'browser-tests');
+        for (const [, name, cmd] of fastLanes) {
+          problems.push(...checkBlockFlags(`"${st.name}" lane "${name}"`, cmd, ['GATETEST_REQUIRE_BABEL'], SUITE_RE));
+        }
+        if (!browserLane) problems.push(`"${st.name}" has no browser-tests lane exporting ${FLAGS.join(' and ')}`);
+        else problems.push(...checkBlockFlags(`"${st.name}" lane "browser-tests"`, browserLane[2], FLAGS, /scripts\/run-tests\.js/));
+      } else {
+        problems.push(...checkBlockFlags(`"${st.name}"`, run, FLAGS, SUITE_RE));
       }
-      // The log says which flags the suite ran under (review of PR 7008,
-      // 635e5168): one echo line before the suite names every flag.
-      const echo = run.split('\n').find((l, i, all) => /^\s*echo /.test(l) && all.slice(0, i).join('\n').length < at
-        && FLAGS.some((f) => l.includes(`${f}=1`)));
-      if (!echo || FLAGS.some((f) => !echo.includes(`${f}=1`))) problems.push(`"${st.name}" does not echo ${FLAGS.map((f) => `${f}=1`).join(' and ')} before the suite`);
     }
     return problems;
   }
 
-  it('the merge gate and the publish workflow export both flags on every root-suite step', () => {
+  it('the merge gate and the publish workflow export required flags on every root-suite step/lane', () => {
     for (const wf of ['ci.yml', 'publish.yml']) {
       const text = fs.readFileSync(path.join(ROOT, '.gluecron', 'workflows', wf), 'utf8');
       assert.deepEqual(suiteFlagProblems(text), [], wf);
     }
   });
 
-  it('control: a suite step whose echo names only the browser flag is flagged', () => {
+  it('control: a suite step/lane whose echo names only the browser flag is flagged', () => {
     for (const wf of ['ci.yml', 'publish.yml']) {
       const text = fs.readFileSync(path.join(ROOT, '.gluecron', 'workflows', wf), 'utf8');
       const mutant = text.split('echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1').join('echo "browser: GATETEST_REQUIRE_BROWSER=1');
@@ -202,7 +223,7 @@ describe('GATETEST_REQUIRE_BABEL: a missing Babel fails CI instead of skipping',
     }
   });
 
-  it('control: a suite step without GATETEST_REQUIRE_BABEL=1 is flagged', () => {
+  it('control: a suite step/lane without GATETEST_REQUIRE_BABEL=1 is flagged', () => {
     for (const wf of ['ci.yml', 'publish.yml']) {
       const text = fs.readFileSync(path.join(ROOT, '.gluecron', 'workflows', wf), 'utf8');
       const mutant = text.replace('          export GATETEST_REQUIRE_BABEL=1\n', '');

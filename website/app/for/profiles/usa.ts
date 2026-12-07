@@ -14,7 +14,7 @@ export const usa: CountryProfile = {
     "The CLI and the GitHub Action run when your pipeline runs, so a push from Pacific time is checked at the moment of the push, not in someone else's morning.",
   teamLine: "Your repository, your pull requests, your pace. Here is how a US team gets involved.",
   enterpriseLine:
-    "Rolling GateTest out across an organization? Enterprise is contact-based: org-wide scanning, signed reports and the compliance evidence pack, scoped with you.",
+    "Rolling GateTest out across an organization? Enterprise is contact-based: org-wide scanning, signed reports and the evidence pack, scoped with you.",
   regulationPages: [
     { slug: "hipaa", label: "HIPAA" },
     { slug: "ccpa", label: "CCPA" },

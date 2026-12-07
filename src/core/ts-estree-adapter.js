@@ -92,25 +92,26 @@ function tsToEstree(node, sf, ts) {
       : ts.isArrowFunction(node) ? 'ArrowFunctionExpression' : 'FunctionExpression';
     return {
       type,
-      loc,
+      ...span,
       id: node.name ? tsToEstree(node.name, sf, ts) : null,
       generator: Boolean(node.asteriskToken),
       params: (node.parameters || []).map((p) => {
+        const pSpan = tsLoc(sf, p);
         const name = tsToEstree(p.name, sf, ts);
-        if (p.dotDotDotToken) return { type: 'RestElement', argument: name, loc };
-        if (p.initializer) return { type: 'AssignmentPattern', left: name, right: tsToEstree(p.initializer, sf, ts), loc };
+        if (p.dotDotDotToken) return { type: 'RestElement', argument: name, ...pSpan };
+        if (p.initializer) return { type: 'AssignmentPattern', left: name, right: tsToEstree(p.initializer, sf, ts), ...pSpan };
         return name;
       }),
       body: node.body ? tsToEstree(node.body, sf, ts) : null,
     };
   }
-  if (ts.isExpressionStatement(node)) return { type: 'ExpressionStatement', loc, expression: tsToEstree(node.expression, sf, ts) };
-  if (ts.isReturnStatement(node)) return { type: 'ReturnStatement', loc, argument: node.expression ? tsToEstree(node.expression, sf, ts) : null };
-  if (ts.isThrowStatement(node)) return { type: 'ThrowStatement', loc, argument: node.expression ? tsToEstree(node.expression, sf, ts) : null };
+  if (ts.isExpressionStatement(node)) return { type: 'ExpressionStatement', ...span, expression: tsToEstree(node.expression, sf, ts) };
+  if (ts.isReturnStatement(node)) return { type: 'ReturnStatement', ...span, argument: node.expression ? tsToEstree(node.expression, sf, ts) : null };
+  if (ts.isThrowStatement(node)) return { type: 'ThrowStatement', ...span, argument: node.expression ? tsToEstree(node.expression, sf, ts) : null };
   if (ts.isIfStatement(node)) {
     return {
       type: 'IfStatement',
-      loc,
+      ...span,
       test: tsToEstree(node.expression, sf, ts),
       consequent: tsToEstree(node.thenStatement, sf, ts),
       alternate: node.elseStatement ? tsToEstree(node.elseStatement, sf, ts) : null,
@@ -247,8 +248,8 @@ function tsToEstree(node, sf, ts) {
       elements: node.elements.map((e) => (ts.isSpreadElement(e) ? { type: 'SpreadElement', argument: tsToEstree(e.expression, sf, ts), ...tsLoc(sf, e) } : tsToEstree(e, sf, ts))),
     };
   }
-  if (ts.isSpreadElement(node)) return { type: 'SpreadElement', loc, argument: tsToEstree(node.expression, sf, ts) };
-  if (ts.isExportAssignment(node)) return { type: 'ExportDefaultDeclaration', loc, declaration: tsToEstree(node.expression, sf, ts) };
+  if (ts.isSpreadElement(node)) return { type: 'SpreadElement', ...span, argument: tsToEstree(node.expression, sf, ts) };
+  if (ts.isExportAssignment(node)) return { type: 'ExportDefaultDeclaration', ...span, declaration: tsToEstree(node.expression, sf, ts) };
   if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
     return { type: 'ClassBodyContainer', loc, body: node.members.map((m) => tsToEstree(m, sf, ts)).filter(Boolean) };
   }

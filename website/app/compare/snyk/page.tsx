@@ -40,7 +40,7 @@ const DATA: CompareData = {
     // source (their side): https://docs.snyk.io/
     { topic: "Automatic fixes", them: "Not read.", themSrc: SRC.snyk_docs, us: "Fix tiers: a model writes a patch for a located finding, the gate re-runs on it and a regression test is added." },
     // source (their side): https://docs.snyk.io/
-    { topic: "Reporting what did not run", them: "Not read.", themSrc: SRC.snyk_docs, us: "Every module is passed, found or not checked, and a check that could not run is never counted as a pass." }
+    { topic: "Reporting what did not run", them: "Not read.", themSrc: SRC.snyk_docs, us: "Each module is passed, found or not checked, and a check that could not run is never counted as a pass." }
   ],
   both: `Many teams run a dependency or code scanner already. Run GateTest on the same repository, read both reports, and keep whichever tells you something the other does not. Start with the ${FREE_SCAN_LABEL} button.`,
   faq: [

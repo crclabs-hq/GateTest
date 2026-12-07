@@ -36,7 +36,7 @@ export const metadata: Metadata = withDefaultOgImage({
 const faqItems = [
   {
     q: "How does GateTest enforce TypeScript strict mode?",
-    a: "GateTest's TypeScript Strictness module walks every tsconfig.json in your project (including JSONC with // comments, tsconfig.app.json, tsconfig.node.json). It flags strict: false (error — disables all strict checks at once), noImplicitAny: false (error — allows untyped code), skipLibCheck: true (warning — hides type errors in dependencies), strictNullChecks: false (warning — allows null/undefined anywhere), and strictFunctionTypes: false (warning — breaks function parameter type safety).",
+    a: "GateTest's TypeScript Strictness module walks tsconfig.json files in your project (including JSONC with // comments, tsconfig.app.json, tsconfig.node.json). It reports strict: false, noImplicitAny: false, skipLibCheck: true, strictNullChecks: false, and strictFunctionTypes: false as warnings, and file-level nocheck directives as errors.",
   },
   {
     q: "Can GateTest detect @ts-ignore abuse?",
@@ -44,11 +44,11 @@ const faqItems = [
   },
   {
     q: "Does GateTest find unused TypeScript exports?",
-    a: "Yes. The Dead Code module detects exported symbols that nothing in the codebase imports, files that nothing imports, and commented-out code blocks of 10+ lines. It understands Next.js App Router conventions so page.tsx, layout.tsx, and route.ts exports are never false-positively flagged.",
+    a: "Yes. The Dead Code module detects exported symbols that nothing in the codebase imports, files that nothing imports, and commented-out code blocks of 10+ lines. It understands Next.js App Router conventions so page.tsx, layout.tsx, and route.ts exports are treated as used.",
   },
   {
     q: "How does GateTest detect circular imports in TypeScript projects?",
-    a: "The Import Cycle module builds a dependency graph from your .ts and .tsx files — resolving relative specifiers through extension fallback and ./x/index.ts lookup. It uses Tarjan's strongly-connected-component algorithm to find every cycle of 2+ files. Type-only imports (import type, export type) are correctly excluded — they're erased at build time and can't cause runtime TDZ errors.",
+    a: "The Import Cycle module builds a dependency graph from your .ts and .tsx files — resolving relative specifiers through extension fallback and ./x/index.ts lookup. It uses Tarjan's strongly-connected-component algorithm to report cycles of 2+ files. Type-only imports (import type, export type) are correctly excluded — they're erased at build time and can't cause runtime TDZ errors.",
   },
   {
     q: "Does GateTest catch async/await mistakes in TypeScript?",
@@ -91,7 +91,7 @@ const caughtExamples = [
   {
     code: '// tsconfig.json\n{ "compilerOptions": { "strict": false } }',
     module: "typescriptStrictness",
-    severity: "error",
+    severity: "warning",
     fix: "Remove strict: false to re-enable all strict type checks",
   },
   {
@@ -121,7 +121,7 @@ export default function TypeScriptPage() {
       hero={{
         badge: "For TypeScript",
         title: "Keep TypeScript honest after the deadline passes.",
-        lede: "Strict mode erodes one type suppression at a time. GateTest blocks tsconfig regressions, reason-less suppressions, any-type leaks, circular imports and async anti-patterns at the pull request.",
+        lede: "Strict mode erodes one type suppression at a time. GateTest reports tsconfig regressions, reason-less suppressions, any-type leaks, circular imports and async anti-patterns at the pull request.",
         audience: "TypeScript teams who want the type system to stay a guarantee instead of a decoration.",
         secondary: { label: `See all ${TOTAL_MODULES} modules`, href: "/modules" },
         buy: { tier: "full", label: "Buy a Full Scan" },
@@ -132,7 +132,7 @@ export default function TypeScriptPage() {
       <Block title="The strictness erosion problem">
         <div className="mk-prose">
           <p>TypeScript strict mode catches a whole class of runtime errors at compile time, and it is easy to erode. One pull request adds a suppression to unblock a merge, another sets skipLibCheck to silence a noisy dependency, a third disables strictNullChecks to hit a deadline. Months later the type system is decorative.</p>
-          <p>GateTest turns every tsconfig regression into a gate failure and surfaces each reason-less suppression on the diff.</p>
+          <p>GateTest reports tsconfig strictness settings and suppression comments with no reason as warnings. Only file-level nocheck directives are reported as errors.</p>
         </div>
       </Block>
       <Block title="TypeScript-specific modules">
