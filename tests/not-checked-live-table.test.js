@@ -5,13 +5,15 @@
 //   module x { 500, plain 403, CDN 403 with no challenge signal, CDN 503, connection
 //   refused, 429, 403 + cf-mitigated, 403 + CDN server + "Just a moment" title,
 //   200 titled "Access Denied Policy" }  ->  finding | NOT CHECKED | judged normally.
-// Real local HTTP servers and a real browser. With no browser the cases are
-// skipped, loudly: that is "not checked", never a pass.
+// Real local HTTP servers and a real browser. Without one the cases skip with
+// the reason locally — or FAIL under GATETEST_REQUIRE_BROWSER=1 as CI runs
+// them (tests/helpers/browser.js).
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const Module = require('node:module');
 const { makeTempDir } = require('./helpers/tmp-dir');
+const { browserUnavailable } = require('./helpers/browser');
 const { serve, refusedUrl, launchBrowser, closeServers } = require('./helpers/live-fixture');
 
 const RuntimeErrorsModule = require('../src/modules/runtime-errors');
@@ -145,7 +147,7 @@ function kindOf(module, r) {
 
 for (const [module, expected] of Object.entries(TABLE)) {
   test(`${module}: failing start URL -> ${CASES.map((c, i) => `${c}=${expected[i]}`).join(' ')}`, { timeout: 45000 }, async (t) => {
-    if (env.skipReason) return t.skip(env.skipReason);
+    if (env.skipReason) return browserUnavailable(t, env.skipReason);
     const outcomes = await Promise.all(CASES.map(async (c) => ({ c, r: await DRIVERS[module](urls[c]) })));
     for (const { c, r } of outcomes) {
       const want = expected[CASES.indexOf(c)];

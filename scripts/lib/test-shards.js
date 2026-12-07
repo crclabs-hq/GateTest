@@ -9,9 +9,40 @@
  * duplicated files and fails closed on empty shards.
  */
 
+const path = require('node:path');
 const { partitionTestFilesIntoShards } = require('../../src/core/sweep-shard-reporter');
 
 const SHARD_RE = /^(\d+)\/(\d+)$/;
+
+function normalizeRelPath(p) {
+  return String(p).replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+/**
+ * Remove explicitly excluded test files before sharding. Fails closed if any
+ * excluded entry does not match a file in `files` (prevents silent typos from
+ * leaving a browser test inside a non-browser shard) or if 0 files remain.
+ */
+function excludeFiles(files, excludes) {
+  if (!Array.isArray(files) || files.length === 0) throw new Error('--exclude cannot filter an empty file list');
+  if (!Array.isArray(excludes) || excludes.length === 0) return [...files];
+  const byNorm = new Map();
+  const byAbs = new Map();
+  for (const f of files) {
+    byNorm.set(normalizeRelPath(f), f);
+    byAbs.set(path.resolve(f), f);
+  }
+  const drop = new Set();
+  for (const raw of excludes) {
+    if (typeof raw !== 'string' || !raw.trim()) throw new Error('--exclude needs a non-empty file path');
+    const hit = byNorm.get(normalizeRelPath(raw.trim())) || byAbs.get(path.resolve(raw.trim()));
+    if (!hit) throw new Error(`--exclude matched no test file: ${raw}`);
+    drop.add(hit);
+  }
+  const kept = files.filter((f) => !drop.has(f));
+  if (kept.length === 0) throw new Error(`--exclude removed all ${files.length} test file(s)`);
+  return kept;
+}
 
 function parseShardSpec(raw) {
   if (typeof raw !== 'string' || !SHARD_RE.test(raw.trim())) {
@@ -43,4 +74,4 @@ function selectShard(files, spec, options = {}) {
   return picked;
 }
 
-module.exports = { parseShardSpec, selectShard };
+module.exports = { parseShardSpec, selectShard, excludeFiles };

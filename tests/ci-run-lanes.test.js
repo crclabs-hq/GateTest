@@ -155,10 +155,10 @@ describe('ci.yml still runs every check', () => {
     for (const m of yml.matchAll(/--lane '([^']*)'/g)) assert.doesNotMatch(m[1], /\|\|\s*true/, m[1]);
   });
 
-  it('every lane is declared in a run-lanes step; install, probe, unified scan and build stay sequential', () => {
+  it('every lane is declared in a run-lanes step; install, unified scan and build stay sequential; Chromium is isolated to browser-tests', () => {
     const lanes = [];
     for (const r of runs) for (const m of r.matchAll(/--lane '([\w.-]+)(?:@\d+)?=/g)) lanes.push(m[1]);
-    for (const want of ['fast-suite-1', 'fast-suite-2', 'tsc', 'lint', 'modules-load', 'secrets', 'sovereign-oracles', 'pg-stores', 'pg-queue', 'app-server-untrusted', 'ci-templates', 'package-smoke', 'inert-sweep', 'unified-self-scan']) {
+    for (const want of ['fast-suite-1', 'fast-suite-2', 'browser-tests', 'tsc', 'lint', 'modules-load', 'secrets', 'sovereign-oracles', 'pg-stores', 'pg-queue', 'app-server-untrusted', 'ci-templates', 'package-smoke', 'inert-sweep', 'unified-self-scan']) {
       assert.ok(lanes.includes(want), `lane ${want} is missing`);
     }
     const scanStep = steps.find((s) => /Self-scan and full scan/.test(s.name || ''));
@@ -171,10 +171,10 @@ describe('ci.yml still runs every check', () => {
     assert.ok(idx(/Workspace npm cache$/) >= 0, 'workspace npm cache step missing');
     assert.ok(idx(/Workspace npm cache$/) < idx(/Install all workspaces/), 'npm cache must restore before workspace install');
     assert.ok(idx(/Install all workspaces/) < idx(/Fast-fail static gate/), 'fast-fail static gate runs after install');
-    assert.ok(idx(/Fast-fail static gate/) < idx(/Chromium install and launch probe/), 'fast-fail static gate must run before Chromium install/probe');
+    assert.equal(idx(/Chromium cache/), -1, 'broken Chromium actions/cache step must not exist in ci.yml (GT-1.5)');
     assert.ok(idx(/Fast-fail static gate/) < idx(/concurrent lanes \(tests/), 'fast-fail static gate must run before heavy test lanes');
     assert.ok(idx(/Install all workspaces/) < idx(/concurrent lanes \(tests/));
-    assert.ok(idx(/Chromium install and launch probe/) < idx(/concurrent lanes \(tests/));
+    assert.equal(idx(/Chromium install/), -1, 'top-level Chromium install step must not block non-browser shards; Chromium lives inside browser-tests (GT-1.5)');
     assert.ok(idx(/Self-scan and full scan/) < idx(/Website builds clean/), 'the build writes tracked files, so it runs after the scans');
     assert.ok(idx(/concurrent lanes \(tests/) < idx(/Self-scan and full scan/), 'scans judge the tree after the test lanes');
   });
@@ -232,7 +232,7 @@ describe('ci.yml still runs every check', () => {
   });
 
   it('heavy test step packs 2-seat 8-core runner cleanly (--max-parallel 2, 2 shards at --concurrency 3, peak <= 6 workers/job, LPT lane order)', () => {
-    const EXPECTED_LANES = ['fast-suite-1', 'fast-suite-2', 'pg-stores', 'pg-queue', 'app-server-untrusted', 'ci-templates', 'package-smoke', 'inert-sweep'];
+    const EXPECTED_LANES = ['fast-suite-1', 'fast-suite-2', 'browser-tests', 'pg-stores', 'pg-queue', 'app-server-untrusted', 'ci-templates', 'package-smoke', 'inert-sweep'];
     const checkHeavyPacking = (script) => {
       const problems = [];
       if (!/--max-parallel\s+2\b/.test(script)) problems.push('missing --max-parallel 2 on heavy test step (safe for 2-seat maxSteps:2 runners)');
@@ -249,7 +249,7 @@ describe('ci.yml still runs every check', () => {
       }
       const lanes = [...script.matchAll(/--lane '([\w.-]+)(?:@\d+)?=/g)].map((m) => m[1]);
       if (lanes.length !== EXPECTED_LANES.length || lanes.some((l, i) => l !== EXPECTED_LANES[i])) {
-        problems.push(`expected 8 lanes in LPT order [${EXPECTED_LANES.join(', ')}], got [${lanes.join(', ')}]`);
+        problems.push(`expected 9 lanes in LPT order [${EXPECTED_LANES.join(', ')}], got [${lanes.join(', ')}]`);
       }
       return problems;
     };
@@ -264,7 +264,7 @@ describe('ci.yml still runs every check', () => {
     assert.ok(checkHeavyPacking(script.replace('--concurrency 3 ', '--concurrency 4 ')).some((p) => /--concurrency 3/.test(p)));
     assert.ok(checkHeavyPacking(script.replace('--timeout 60000', '--timeout 30000')).some((p) => /--timeout 60000/.test(p)));
     assert.ok(checkHeavyPacking(script.replace(/--lane 'pg-stores=([^\n']*?)--concurrency 2/, "--lane 'pg-stores=$1--concurrency 4")).some((p) => /pg-stores/.test(p)));
-    assert.ok(checkHeavyPacking(script.replace(/--lane 'inert-sweep=[^\n]+'/, '')).some((p) => /8 lanes/.test(p)));
+    assert.ok(checkHeavyPacking(script.replace(/--lane 'inert-sweep=[^\n]+'/, '')).some((p) => /9 lanes/.test(p)));
     assert.ok(checkHeavyPacking(script.replace('pg-stores=', 'x-stores=').replace('package-smoke=', 'pg-stores=')).some((p) => /LPT order/.test(p)));
   });
 

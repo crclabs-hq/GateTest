@@ -124,7 +124,7 @@ function expandGlob(arg) {
 }
 
 function parseArgs(argv) {
-  const opts = { timeout: 60000, fileTimeout: 15 * 60 * 1000, concurrency: Math.max(1, Math.min(4, os.cpus().length)), out: null, sharedTmp: false, timings: null, timingsIn: null, slowest: 0, heartbeat: HEARTBEAT_MS, deadlineMs: null, shard: null, files: [] };
+  const opts = { timeout: 60000, fileTimeout: 15 * 60 * 1000, concurrency: Math.max(1, Math.min(4, os.cpus().length)), out: null, sharedTmp: false, timings: null, timingsIn: null, slowest: 0, heartbeat: HEARTBEAT_MS, deadlineMs: null, shard: null, exclude: [], files: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--timings') { opts.timings = argv[++i]; if (!opts.timings || opts.timings.startsWith('--')) throw new Error('--timings needs a path to write'); }
@@ -138,9 +138,11 @@ function parseArgs(argv) {
     else if (a === '--out') opts.out = argv[++i];
     else if (a === '--shared-tmp') opts.sharedTmp = true;
     else if (a === '--shard') opts.shard = require('./lib/test-shards').parseShardSpec(argv[++i]);
+    else if (a === '--exclude') { const ex = argv[++i]; if (!ex || ex.startsWith('--')) throw new Error('--exclude needs a file path'); opts.exclude.push(ex); }
     else opts.files.push(...expandGlob(a));
   }
   if (!opts.files.length) opts.files = fs.readdirSync('tests').filter((f) => f.endsWith('.test.js')).map((f) => path.join('tests', f)).sort();
+  if (opts.exclude.length) opts.files = require('./lib/test-shards').excludeFiles(opts.files, opts.exclude);
   if (opts.shard) opts.files = require('./lib/test-shards').selectShard(opts.files, opts.shard, { timingsByFile: opts.timingsIn ? require('./lib/sweep-deadline').loadTimingsMap(opts.timingsIn) : undefined });
   return opts;
 }

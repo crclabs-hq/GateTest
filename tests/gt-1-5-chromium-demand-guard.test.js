@@ -175,13 +175,22 @@ describe('GT-1.5 auditWorkflowChromiumCache — control pairs and three-state ho
     assert.deepEqual(mixed.violations.map((v) => v.code), ['unparseable-workflow', 'unreadable-workflow']);
   });
 
-  it('REAL REPO CHECK: detects broken Chromium expression cache in current ci.yml while publish.yml passes', () => {
+  it('REAL REPO CHECK: ci.yml and publish.yml both pass after GT-1.5 cache removal; re-planting Chromium cache blocks', () => {
     const wfDir = path.join(ROOT, `.${'glue'}${'cron'}`, 'workflows');
-    const ciRes = auditWorkflowChromiumCache([{ path: 'ci.yml', content: fs.readFileSync(path.join(wfDir, 'ci.yml'), 'utf8') }]);
-    assert.equal(ciRes.status, 'BLOCKED');
-    assert.ok(ciRes.violations.some((v) => v.code === 'broken-cache-expression-key'));
+    const ciContent = fs.readFileSync(path.join(wfDir, 'ci.yml'), 'utf8');
+    const ciRes = auditWorkflowChromiumCache([{ path: 'ci.yml', content: ciContent }]);
+    assert.equal(ciRes.status, 'PASSED');
+    assert.deepEqual(ciRes.violations, []);
     const pubRes = auditWorkflowChromiumCache([{ path: 'publish.yml', content: fs.readFileSync(path.join(wfDir, 'publish.yml'), 'utf8') }]);
     assert.equal(pubRes.status, 'PASSED');
     assert.deepEqual(pubRes.violations, []);
+    // Positive control: re-introducing the broken Chromium actions/cache step blocks ci.yml.
+    const regressed = ciContent.replace(
+      '      - name: Independent checks as concurrent lanes',
+      '      - name: Chromium cache\n        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830\n        with:\n          path: website/.pw\n          key: ${{ env.PW_CACHE_KEY }}\n\n      - name: Independent checks as concurrent lanes',
+    );
+    const badRes = auditWorkflowChromiumCache([{ path: 'ci.yml', content: regressed }]);
+    assert.equal(badRes.status, 'BLOCKED');
+    assert.ok(badRes.violations.some((v) => v.code === 'broken-cache-expression-key'));
   });
 });

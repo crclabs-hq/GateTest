@@ -38,20 +38,20 @@ name: CI — merge gate
 # (`runs-on: self`). Steps run in order and the first non-zero exit fails
 # the job. There is no continue-on-error, so nothing advisory belongs here.
 # The runner image (Dockerfile.runner) is Debian with git, curl, bun 1.3 and
-# Node 22 with npm. Every step here is a plain `run:` except the Chromium
-# cache, which is Gluecron's built-in `actions/cache` (it runs on the runner
-# against the job's checkout and a cache problem is never a step failure —
-# measured on the Website E2E nightly, run 1, 2026-10-24). Env is exported
+# Node 22 with npm. Every step here is a plain `run:` except the workspace
+# npm cache (`actions/cache` for `.gatetest/npm-cache`). Env is exported
 # inside each step because job-level `env:` support is not verified; a value
 # one step hands the next goes through $GITHUB_ENV (docs/ops/off-github.md).
 #
-# Real-browser tests (tests/helpers/browser.js): the suite steps export
-# GATETEST_REQUIRE_BROWSER=1, so a browser test that cannot launch Chromium
-# FAILS here instead of skipping. Chromium comes from the same install the
-# Website E2E nightly uses, one definition: scripts/ops/playwright-chromium.sh,
-# into website/.pw, cached under the Playwright version + Chromium revision.
-# Before 2026-10-25 this gate installed no browser, so those tests always
-# skipped and nothing said so (run 453: `# skipped 5`; 2 with a browser).
+# Real-browser tests (tests/helpers/browser.js, GT-1.5): isolated to the
+# dedicated `browser-tests` lane inside the concurrent-lanes step. Only that
+# lane installs and probes Chromium headless shell via the one shared script
+# (`scripts/ops/playwright-chromium.sh install && probe` into `website/.pw`)
+# and exports `GATETEST_REQUIRE_BROWSER=1` so a missing browser FAILS loudly
+# instead of skipping. The broken `actions/cache` step for `website/.pw`
+# (expression key + 279 MB archive over the 100 MiB cap) is removed, and the
+# non-browser test shards (`fast-suite-1`, `fast-suite-2`) exclude the four
+# browser test files and download 0 MB of Chromium.
 #
 # timeout-minutes: without it each step is capped at 10 minutes. Declaring
 # it gives the job one 60-minute budget, so a slow step (tests, next build)
@@ -213,10 +213,10 @@ jobs:
           bash scripts/install-workspaces.sh
 
       # FAST-FAIL STATIC GATE (~20-35 s across 4 concurrent lanes). Runs right
-      # after install and BEFORE Chromium setup and the 10-minute test/PG lanes
-      # so a TypeScript, ESLint, module-load, committed-secret, stale-doc, or
-      # sovereign guardrail failure aborts in under 35 seconds instead of burning
-      # a full runner seat.
+      # after install and BEFORE the test/PG/browser lanes so a TypeScript,
+      # ESLint, module-load, committed-secret, stale-doc, or sovereign
+      # guardrail failure aborts in under 35 seconds instead of burning a full
+      # runner seat.
       - name: Fast-fail static gate as concurrent lanes (tsc, lint, modules-load, secrets, stale-doc, sovereign-oracles)
         run: |
           node scripts/ci/run-lanes.js --timeout-ms 300000 --max-parallel 4 \
@@ -227,72 +227,33 @@ jobs:
             --lane 'stale-doc=node scripts/ops/stale-doc-check.js' \
             --lane 'sovereign-oracles=ORACLE_TMP="$(mktemp -d)" && trap "rm -rf \"$ORACLE_TMP\"" EXIT && bash -n scripts/adversarial-verify.sh && bash -n .githooks/pre-push && bash -n infra/appliance/install.sh && node scripts/adversarial-probes.mjs --all --out "$ORACLE_TMP/ci-sovereign-proof.json" && node demos/sovereign-100k/run-demo.js --out "$ORACLE_TMP/ci-sovereign-demo" && node scripts/ci/verify-merge-group-guardrails.mjs --base=origin/main --proof="$ORACLE_TMP/ci-goal-proof.json" --build-script=scripts/build-goal-proof.mjs --enforce-script=scripts/enforce-goal-guardrails.mjs'
 
-      # Chromium for the suite's real-browser tests. The key is the
-      # @playwright/test version + the Chromium revision it pins, written to
-      # $GITHUB_ENV for the cache step.
-      - name: Chromium cache key
-        run: bash scripts/ops/playwright-chromium.sh key
-
-      # A miss or a cache error is not a step failure; the install step says
-      # which. Gluecron saves the path only after a fully green job.
-      # Exact key only, no `restore-keys`: a prefix restore after a Playwright
-      # upgrade brought back the old revision, the install added the new one
-      # beside it, and the saved website/.pw grew by a browser per upgrade
-      # (review of PR 7006, e7152c09).
-      # It has never hit on Gluecron (runs 456, 460, 463, 466: "cache miss for
-      # key=pw-chromium-1.60.0-r1223-linux"), and it cannot today, for two
-      # reasons on Gluecron's side (measured 2026-10-25, PR body "Item 3c"):
-      # the post-job save reads the step's RAW `with.key` — the unexpanded
-      # `${{ env.PW_CACHE_KEY }}` — so it would store under that literal
-      # string; and website/.pw r1223 is 279 MB as tar.gz, over the cache's
-      # 100 MiB cap (MAX_CACHE_BYTES), so the store answers 413. Both
-      # failures are logged only on the Gluecron server, never in this job.
-      # The step stays: it is correct as written and starts hitting when
-      # Gluecron fixes the save (the install then only checks the revision).
-      - name: Chromium cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: website/.pw
-          key: ${{ env.PW_CACHE_KEY }}
-
-      # Install (a restored cache makes this a check of the revision dir)
-      # and launch once headless. Only after both succeed is the browsers
-      # path handed to the later steps — a broken install leaves the suite
-      # with no browser, and GATETEST_REQUIRE_BROWSER=1 turns that red.
-      - name: Chromium install and launch probe
-        run: |
-          set -euo pipefail
-          START=$(date +%s)
-          export PLAYWRIGHT_BROWSERS_PATH="$PWD/website/.pw"
-          bash scripts/ops/playwright-chromium.sh install
-          bash scripts/ops/playwright-chromium.sh probe
-          echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
-          echo "chromium ready for the suite: $(( $(date +%s) - START )) s"
-
       # CONCURRENT LANES (one job, one runner seat). Every check from here to
-      # the build is independent of the others once the install and the
-      # Chromium probe are done, so they run as lanes of ONE step:
+      # the build is independent of the others once the workspace install is
+      # done, so they run as lanes of ONE step:
       # scripts/ci/run-lanes.js starts them together, gives each its own log
-      # and exit code, prints every log in a labelled block, then a summary,
-      # and fails the step naming each failing lane. A failing lane never
-      # cancels the others; a lane over its timeout is killed and FAILS.
+      # and exit code, prints every log in a labelled block, then a summary
+      # table, and fails the step naming each failing lane. A failing lane
+      # never cancels the others; a lane over its timeout is killed and FAILS.
       # Each lane carries its own env, exactly as its separate step had it.
       # Not merged into one process: the Self-scan and the Website build stay
       # AFTER this step (see below). Measured 2026-11-17 on the pool runner:
       # nproc=8, 15 GB.
-      # Static fast-fail lanes (tsc, lint, modules-load, secrets,
-      # sovereign-oracles) already ran before Chromium above (`--max-parallel 4`).
+      # Static fast-fail lanes (tsc, lint, modules-load, secrets, stale-doc,
+      # sovereign-oracles) already ran above (`--max-parallel 4`).
       # This step packs each 2-seat (`maxSteps: 2`) 8-core / 15 GB Merjax runner
-      # at `--max-parallel 2` (GT-1.3): Slots 1 & 2 run `fast-suite-1`
+      # at `--max-parallel 2` (GT-1.3 + GT-1.5): Slots 1 & 2 run `fast-suite-1`
       # (`--shard 1/2 --concurrency 3`) and `fast-suite-2` (`--shard 2/2
       # --concurrency 3`) concurrently (deterministic round-robin partition of
-      # `tests/*.test.js` with zero dropped or duplicated files), keeping peak
-      # concurrency per job strictly `3 + 3 = 6` workers (<= 12 across 2 seats
-      # on 8 cores, preventing the 60 s timeout flakes seen in runs
-      # #4193/#4196/#4197), and never running 2 shards alongside `pg-stores`.
-      # Once the two shards drain, Slots 1 & 2 drain the six sibling heavy
-      # lanes in LPT order: `pg-stores`, `pg-queue`, `app-server-untrusted`,
-      # `ci-templates`, `package-smoke`, `inert-sweep`.
+      # non-browser `tests/*.test.js` with zero dropped or duplicated files and
+      # 0 MB of Chromium downloaded), keeping peak concurrency per job strictly
+      # `3 + 3 = 6` workers (<= 12 across 2 seats on 8 cores, preventing the
+      # 60 s timeout flakes seen in runs #4193/#4196/#4197), and never running
+      # 2 shards alongside `pg-stores`.
+      # Once the two non-browser shards drain, Slots 1 & 2 drain `browser-tests`
+      # (the only lane that runs `playwright-chromium.sh install && probe` with
+      # `GATETEST_REQUIRE_BROWSER=1` over the four real-browser test files) and
+      # the six sibling heavy lanes in LPT order: `pg-stores`, `pg-queue`,
+      # `app-server-untrusted`, `ci-templates`, `package-smoke`, `inert-sweep`.
       # fast-suite-1 / fast-suite-2 = "All tests pass" (sharded 1/2 + 2/2),
       # pg-stores / pg-queue / app-server-untrusted / ci-templates /
       # package-smoke / inert-sweep = the six heavy-file lanes (each PG lane
@@ -341,9 +302,8 @@ jobs:
           trap "rm -rf \"$SUITE_TMP\"" EXIT
           export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest
           export GATETEST_REQUIRE_BABEL=1
-          export GATETEST_REQUIRE_BROWSER=1
-          echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"
-          node scripts/run-tests.js --shard 1/2 --concurrency 3 --timeout 60000 --timings "$SUITE_TMP/test-timings.json" --slowest 15 tests/*.test.js 2>&1 | tee "$SUITE_TMP/test-suite.tap"
+          echo "required: GATETEST_REQUIRE_BABEL=1 (non-browser shard; Chromium isolated to browser-tests lane)"
+          node scripts/run-tests.js --shard 1/2 --concurrency 3 --timeout 60000 --exclude tests/browser-required-ci.test.js --exclude tests/mcp-eyes-tools.test.js --exclude tests/mobile-clipped-text.test.js --exclude tests/not-checked-live-table.test.js --timings "$SUITE_TMP/test-timings.json" --slowest 15 tests/*.test.js 2>&1 | tee "$SUITE_TMP/test-suite.tap"
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
             echo "=========================================================="
@@ -357,9 +317,8 @@ jobs:
           trap "rm -rf \"$SUITE_TMP\"" EXIT
           export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest
           export GATETEST_REQUIRE_BABEL=1
-          export GATETEST_REQUIRE_BROWSER=1
-          echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"
-          node scripts/run-tests.js --shard 2/2 --concurrency 3 --timeout 60000 --timings "$SUITE_TMP/test-timings.json" --slowest 15 tests/*.test.js 2>&1 | tee "$SUITE_TMP/test-suite.tap"
+          echo "required: GATETEST_REQUIRE_BABEL=1 (non-browser shard; Chromium isolated to browser-tests lane)"
+          node scripts/run-tests.js --shard 2/2 --concurrency 3 --timeout 60000 --exclude tests/browser-required-ci.test.js --exclude tests/mcp-eyes-tools.test.js --exclude tests/mobile-clipped-text.test.js --exclude tests/not-checked-live-table.test.js --timings "$SUITE_TMP/test-timings.json" --slowest 15 tests/*.test.js 2>&1 | tee "$SUITE_TMP/test-suite.tap"
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
             echo "=========================================================="
@@ -368,6 +327,17 @@ jobs:
             grep -A 14 "^✗ " "$SUITE_TMP/test-suite.tap" || echo "(no failing file block found; failure may be a process-level error)"
             exit "$STATUS"
           fi' \
+            --lane 'browser-tests@600=set -euo pipefail
+          START=$(date +%s)
+          export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest
+          export GATETEST_REQUIRE_BABEL=1
+          export GATETEST_REQUIRE_BROWSER=1
+          export PLAYWRIGHT_BROWSERS_PATH="$PWD/website/.pw"
+          echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"
+          bash scripts/ops/playwright-chromium.sh install
+          bash scripts/ops/playwright-chromium.sh probe
+          echo "chromium ready for browser-tests: $(( $(date +%s) - START )) s"
+          node scripts/run-tests.js --concurrency 2 --timeout 60000 tests/browser-required-ci.test.js tests/mcp-eyes-tools.test.js tests/mobile-clipped-text.test.js tests/not-checked-live-table.test.js' \
             --lane 'pg-stores=GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --concurrency 2 --timeout 120000 tests/heavy/admin-session-store-pg.test.js tests/heavy/support-inbound-pg.test.js tests/heavy/installation-store-pg.test.js tests/heavy/noise-dismissals-pg.test.js tests/heavy/control-core-pg.test.js tests/heavy/db-backup-pg.test.js tests/heavy/db-migrate-pg.test.js tests/heavy/console-migrate-pg.test.js tests/heavy/control-actions-rowcount-pg.test.js tests/heavy/control-jobs-pg.test.js tests/heavy/control-search-pg.test.js tests/heavy/control-rate-pg.test.js tests/heavy/queue-events-isolation-pg.test.js' \
             --lane 'pg-queue=GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 300000 tests/heavy/scan-queue-real-postgres.test.js' \
             --lane 'app-server-untrusted=node scripts/run-tests.js --timeout 600000 tests/heavy/app-server-no-exec.test.js tests/heavy/app-server-untrusted.test.js' \
