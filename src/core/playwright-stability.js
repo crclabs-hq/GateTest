@@ -14,7 +14,7 @@
  *
  * Public API:
  *   stableGoto(page, url, opts)        — 3-strike navigation with backoff
- *   installThirdPartyStubs(page)       — route-block tracking + analytics
+ *   installThirdPartyStubs(page, opts) — route-block tracking + analytics
  *   stabilisedContext(browser, opts)   — context + stubs installed
  *
  * RESILIENCE: never throws on stub-installation failure (best-effort).
@@ -28,6 +28,18 @@ const { guardBrowser } = require('./ssrf-guard');
 const DEFAULT_RETRIES = 3;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_BACKOFF_MS = 500;
+const NON_RETRYABLE_NAVIGATION_RE = /ERR_NAME_NOT_RESOLVED|ERR_BLOCKED_BY_CLIENT|ERR_INVALID_URL|ERR_CERT_|ERR_DISALLOWED_URL_SCHEME/i;
+const TRANSPARENT_GIF_1X1 = Buffer.from('R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==', 'base64');
+const STUB_FALLBACK = { status: 204, body: '', headers: { 'content-type': 'text/plain' } };
+const JSON_STUB = Object.freeze({ status: 200, contentType: 'application/json', body: '{}' });
+const STUB_BY_TYPE = new Map([
+  ['image', { status: 200, contentType: 'image/gif', body: TRANSPARENT_GIF_1X1 }],
+  ['document', { status: 200, contentType: 'text/html', body: '' }],
+  ['script', { status: 200, contentType: 'application/javascript', body: '' }],
+  ['stylesheet', { status: 200, contentType: 'text/css', body: '' }],
+  ['fetch', JSON_STUB],
+  ['xhr', JSON_STUB],
+]);
 
 // ---------------------------------------------------------------------------
 // Third-party patterns — block requests to known tracking domains and
@@ -65,13 +77,61 @@ const THIRD_PARTY_HOSTS = [
 // Pattern matching
 // ---------------------------------------------------------------------------
 
-function isThirdPartyUrl(url) {
-  if (typeof url !== 'string') return false;
-  const lower = url.toLowerCase();
-  for (const h of THIRD_PARTY_HOSTS) {
-    if (lower.includes(h)) return true;
+function matchesHost(host, target) {
+  return host === target || host.endsWith(`.${target}`);
+}
+
+function extractTargetHost(opts) {
+  const raw = opts && typeof opts === 'object' ? (opts.targetHost || opts.targetUrl || opts.targetOrigin) : opts;
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const s = raw.trim();
+  try {
+    return new URL(s.includes('://') ? s : `https://${s}`).hostname.toLowerCase() || null;
+  } catch {
+    return null;
   }
-  return false;
+}
+
+function isFirstPartyForTarget(reqHost, targetHost, matchedEntries) {
+  if (!targetHost) return false;
+  if (matchesHost(reqHost, targetHost) || matchesHost(targetHost, reqHost)) return true;
+  if (targetHost.startsWith('www.') && targetHost.indexOf('.', 4) !== -1 && matchesHost(reqHost, targetHost.slice(4))) return true;
+  return matchedEntries.some((e) => {
+    const slash = e.indexOf('/');
+    return matchesHost(targetHost, slash === -1 ? e : e.slice(0, slash));
+  });
+}
+
+function isMainFrameNavigation(req) {
+  if (!req) return false;
+  let frame = null;
+  if (typeof req.frame === 'function') {
+    try { frame = req.frame(); } catch { frame = null; }
+  }
+  if (frame && typeof frame.parentFrame === 'function' && frame.parentFrame()) return false;
+  return (typeof req.isNavigationRequest === 'function' && req.isNavigationRequest())
+    || (typeof req.resourceType === 'function' && req.resourceType() === 'document');
+}
+
+function isThirdPartyUrl(url, opts) {
+  if (typeof url !== 'string') return false;
+  let parsed;
+  try { parsed = new URL(url); } catch { return false; }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  const host = parsed.hostname.toLowerCase();
+  const pathname = parsed.pathname.toLowerCase();
+  const matched = THIRD_PARTY_HOSTS.filter((entry) => {
+    const slash = entry.indexOf('/');
+    return slash === -1 ? matchesHost(host, entry) : matchesHost(host, entry.slice(0, slash)) && pathname.startsWith(entry.slice(slash));
+  });
+  if (matched.length === 0) return false;
+  const targetHost = extractTargetHost(opts);
+  return !(targetHost && isFirstPartyForTarget(host, targetHost, matched));
+}
+
+function isNonRetryableError(err) {
+  const msg = err && err.message ? String(err.message) : String(err || '');
+  return NON_RETRYABLE_NAVIGATION_RE.test(msg);
 }
 
 // ---------------------------------------------------------------------------
@@ -80,36 +140,58 @@ function isThirdPartyUrl(url) {
 
 /**
  * page.goto with a 3-strike retry. Returns the response on success.
+ * HTTP 4xx/5xx responses resolve normally and are returned immediately without
+ * retrying. Deterministic permanent failures (DNS NXDOMAIN, SSRF abort, invalid
+ * URL, TLS cert errors) fail closed without wasting retry backoff.
  *
  * @param {object} page                Playwright Page
  * @param {string} url
  * @param {object} [opts]
  * @param {number} [opts.retries=3]
  * @param {number} [opts.timeout=15000]
+ * @param {number} [opts.budgetMs]     Optional total wall-clock budget across attempts
  * @param {number} [opts.backoffMs=500]
  * @param {string} [opts.waitUntil='networkidle']
+ * @param {Function} [opts.onRetry]    Optional hook invoked before each retry attempt
  * @returns {Promise<object>}          Playwright Response
  */
 async function stableGoto(page, url, opts = {}) {
-  const retries = Number.isFinite(opts.retries) ? opts.retries : DEFAULT_RETRIES;
+  const retries = Number.isFinite(opts.retries) && opts.retries >= 1
+    ? Math.floor(opts.retries)
+    : DEFAULT_RETRIES;
   const timeout = Number.isFinite(opts.timeout) ? opts.timeout : DEFAULT_TIMEOUT_MS;
   const backoffMs = Number.isFinite(opts.backoffMs) ? opts.backoffMs : DEFAULT_BACKOFF_MS;
   const waitUntil = opts.waitUntil || 'networkidle';
+  const deadline = Number.isFinite(opts.budgetMs) ? Date.now() + opts.budgetMs : null;
 
   let lastErr = null;
+  let attemptsUsed = 0;
   for (let attempt = 1; attempt <= retries; attempt++) {
+    const attemptTimeout = deadline === null
+      ? timeout
+      : Math.min(timeout, Math.max(1, deadline - Date.now()));
+    attemptsUsed = attempt;
     try {
-      const response = await page.goto(url, { timeout, waitUntil });
+      const response = await page.goto(url, { timeout: attemptTimeout, waitUntil });
       return response;
     } catch (err) {
       lastErr = err;
+      if (isNonRetryableError(err)) break;
       if (attempt < retries) {
         const wait = backoffMs * Math.pow(2, attempt - 1);
+        if (deadline !== null && Date.now() + wait >= deadline) break;
         await sleep(wait);
+        if (typeof opts.onRetry === 'function') opts.onRetry(attempt, err);
       }
     }
   }
-  throw new Error(`stableGoto: all ${retries} attempts failed for ${url}: ${lastErr && lastErr.message}`);
+  const summary = attemptsUsed === retries
+    ? `all ${retries} attempts failed`
+    : `failed after ${attemptsUsed} of ${retries} attempts`;
+  const wrapped = new Error(`stableGoto: ${summary} for ${url}: ${lastErr && lastErr.message}`);
+  if (lastErr && lastErr.name === 'TimeoutError') wrapped.name = 'TimeoutError';
+  if (lastErr) wrapped.cause = lastErr;
+  throw wrapped;
 }
 
 function sleep(ms) {
@@ -127,29 +209,39 @@ function sleep(ms) {
  * Best-effort: if page.route is not a function, returns silently.
  *
  * @param {object} page
+ * @param {object} [opts]
+ * @param {string} [opts.targetUrl]    Target URL whose host/subdomains stay first-party
  * @returns {Promise<{ stubbed: number }>}
  */
-async function installThirdPartyStubs(page) {
+async function installThirdPartyStubs(page, opts = {}) {
   if (!page || typeof page.route !== 'function') {
     return { stubbed: 0 };
   }
+  const targetHost = extractTargetHost(opts);
+  const targetOpts = targetHost ? { targetHost } : undefined;
   let stubbed = 0;
   try {
     await page.route('**', async (route, request) => {
+      // Use route.fallback() in Playwright so non-third-party requests chain into
+      // earlier page.route handlers and context.route handlers (such as SSRF guard
+      // and same-origin auth headers). Fall back to route.continue() for minimal mocks.
+      const passThrough = () => (typeof route.fallback === 'function' ? route.fallback() : route.continue());
       try {
-        const url = request.url();
-        if (isThirdPartyUrl(url)) {
-          stubbed += 1;
-          await route.fulfill({
-            status: 204,
-            body: '',
-            headers: { 'content-type': 'text/plain' },
-          });
+        const req = request || (typeof route.request === 'function' ? route.request() : null);
+        if (isMainFrameNavigation(req)) {
+          await passThrough();
           return;
         }
-        await route.continue();
+        const url = req && typeof req.url === 'function' ? req.url() : '';
+        if (isThirdPartyUrl(url, targetOpts)) {
+          stubbed += 1;
+          const type = req && typeof req.resourceType === 'function' ? req.resourceType() : '';
+          await route.fulfill({ ...(STUB_BY_TYPE.get(type) || STUB_FALLBACK) });
+          return;
+        }
+        await passThrough();
       } catch {
-        try { await route.continue(); } catch { /* error-ok — the route is already handled or the page is gone; nothing to continue */ }
+        try { await passThrough(); } catch { /* error-ok — the route is already handled or the page is gone; nothing to continue */ }
       }
     });
   } catch {
@@ -185,7 +277,7 @@ async function stabilisedContext(browser, opts = {}) {
   }
   const context = await guardBrowser(browser, opts.hosted !== false).newContext(opts.contextOpts || {});
   const page = await context.newPage();
-  const counters = await installThirdPartyStubs(page);
+  const counters = await installThirdPartyStubs(page, opts);
   return { context, page, counters };
 }
 
