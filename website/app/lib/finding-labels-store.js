@@ -8,10 +8,7 @@ const { parseNearby, evidenceWeight } = require('../../../src/core/finding-label
 const SCHEMA_VERSION = 17;
 const RETENTION_DAYS = 400;
 const REJECT_RETENTION_DAYS = 30;
-const REJECT_REASONS = new Set([
-  'malformed_json', 'schema_invalid', 'stale_batch', 'unknown_finding_id',
-  'finding_mismatch', 'payload_too_large', 'invalid_signature', 'rejected',
-]);
+const REJECT_REASONS = new Set(['malformed_json', 'schema_invalid', 'stale_batch', 'unknown_finding_id', 'finding_mismatch', 'payload_too_large', 'invalid_signature', 'rejected']);
 
 async function requireSql(sql, fn) {
   if (typeof sql !== 'function') throw new Error(`${fn}: sql is required`);
@@ -24,7 +21,7 @@ async function recordFindingLabels(sql, batch) {
   const labels = Array.isArray(batch.labels) ? batch.labels : [];
   const uniqueIds = [...new Set(labels.map((l) => l.findingId))];
   const found = uniqueIds.length === 0 ? [] : await sql`
-    SELECT finding_id AS "findingId", rule, file, line, trusted FROM scan_finding_ids
+    SELECT finding_id AS "findingId", pr_number AS "prNumber", rule, file, line, trusted FROM scan_finding_ids
     WHERE tenant = ${s.tenant} AND host = ${s.host} AND repository = ${s.repository}
       AND finding_id = ANY(${uniqueIds}::text[])`;
   const byId = new Map((found || []).map((r) => [r.findingId, r]));
@@ -33,7 +30,8 @@ async function recordFindingLabels(sql, batch) {
 
   const mismatchedIds = [...new Set(labels.filter((l) => {
     const r = byId.get(l.findingId);
-    return (l.rule !== undefined && l.rule !== r.rule) || (l.file !== undefined && l.file !== r.file) || (l.line !== undefined && l.line !== r.line);
+    const prBad = batch.prNumber !== undefined && batch.prNumber !== null && r.prNumber !== null && r.prNumber !== undefined && batch.prNumber !== Number(r.prNumber);
+    return prBad || (l.rule !== undefined && l.rule !== r.rule) || (l.file !== undefined && l.file !== r.file) || (l.line !== undefined && l.line !== r.line);
   }).map((l) => l.findingId))];
   if (mismatchedIds.length > 0) return { ok: false, code: 'finding_mismatch', mismatchedIds };
 
@@ -42,8 +40,7 @@ async function recordFindingLabels(sql, batch) {
   for (const l of labels) {
     const weight = evidenceWeight(l.evidence, byId.get(l.findingId).trusted === true);
     const inserted = await sql`
-      INSERT INTO finding_labels
-        (finding_id, tenant, host, repository, merge_sha, label, evidence, nearby, reason, weight, emitted_at, check_state)
+      INSERT INTO finding_labels (finding_id, tenant, host, repository, merge_sha, label, evidence, nearby, reason, weight, emitted_at, check_state)
       VALUES (${l.findingId}, ${s.tenant}, ${s.host}, ${s.repository}, ${batch.mergeSha}, ${l.label},
         ${l.evidence}, ${parseNearby(l.evidence)}, ${typeof l.reason === 'string' ? l.reason : null}, ${weight}, ${batch.emittedAt}, 'checked')
       ON CONFLICT (finding_id, evidence) DO NOTHING RETURNING finding_id`;
@@ -70,15 +67,19 @@ async function listFindingLabels(sql, { host, repository, findingId } = {}) {
     ORDER BY received_at DESC, id DESC`) || [];
 }
 
+const assertPositiveDays = (d) => { if (!Number.isInteger(d) || d < 1) throw new RangeError('prune days must be a positive integer'); };
+
 async function pruneFindingLabels(sql, days = RETENTION_DAYS) {
+  assertPositiveDays(days);
   await requireSql(sql, 'pruneFindingLabels');
-  const rows = await sql`DELETE FROM finding_labels WHERE received_at < NOW() - (${Number(days)} * INTERVAL '1 day') RETURNING id`;
+  const rows = await sql`DELETE FROM finding_labels WHERE received_at < NOW() - (${days} * INTERVAL '1 day') RETURNING id`;
   return rows ? rows.length : 0;
 }
 
 async function pruneLabelRejects(sql, days = REJECT_RETENTION_DAYS) {
+  assertPositiveDays(days);
   await requireSql(sql, 'pruneLabelRejects');
-  const rows = await sql`DELETE FROM finding_label_rejects WHERE received_at < NOW() - (${Number(days)} * INTERVAL '1 day') RETURNING id`;
+  const rows = await sql`DELETE FROM finding_label_rejects WHERE received_at < NOW() - (${days} * INTERVAL '1 day') RETURNING id`;
   return rows ? rows.length : 0;
 }
 

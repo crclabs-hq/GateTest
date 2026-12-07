@@ -26,12 +26,10 @@ describe('POST /api/events/labels pure handler (ADR-025 stage 2)', () => {
     const raw = JSON.stringify(fixture.valid[0].batch);
     const store = makeStore(async () => ({ ok: true, accepted: 1, duplicates: 0, total: 1 }));
     const noSec = await invoke(raw, store, { env: {} });
-    assert.equal(noSec.status, 503);
-    assert.equal(noSec.headers['Cache-Control'], 'private, no-store');
+    assert.deepEqual([noSec.status, noSec.headers['Cache-Control']], [503, 'private, no-store']);
     for (const sig of [null, '', `Bearer ${SECRET}`, sign(raw, 'wrong')]) {
       const r = await invoke(raw, store, { sig });
-      assert.equal(r.status, 401);
-      assert.equal(r.headers['Cache-Control'], 'private, no-store');
+      assert.deepEqual([r.status, r.headers['Cache-Control']], [401, 'private, no-store']);
     }
   });
 
@@ -44,8 +42,7 @@ describe('POST /api/events/labels pure handler (ADR-025 stage 2)', () => {
       assert.equal(r.headers['Cache-Control'], 'private, no-store');
     }
     const dup = await invoke(JSON.stringify(fixture.valid[0].batch), makeStore(async () => ({ ok: true, accepted: 0, duplicates: 1, total: 1 })));
-    assert.equal(dup.status, 200);
-    assert.equal(dup.body.duplicate, true);
+    assert.deepEqual([dup.status, dup.body.duplicate], [200, true]);
   });
 
   it('refuses invalid fixture batches, bad JSON (400), and >128KiB payloads (413) with reject audit', async () => {
@@ -71,32 +68,37 @@ describe('POST /api/events/labels pure handler (ADR-025 stage 2)', () => {
     assert.equal((await at(-299)).res.status, 202);
     assert.equal((await at(59)).res.status, 202);
     const stale = await at(-301);
-    assert.equal(stale.res.status, 401);
-    assert.equal(stale.res.body.error, 'stale_batch');
-    assert.equal(stale.rejects[0].reason, 'stale_batch');
+    assert.deepEqual([stale.res.status, stale.res.body.error, stale.rejects[0].reason], [401, 'stale_batch', 'stale_batch']);
     assert.equal((await at(61)).res.status, 401);
+    for (const badDate of ['2026-02-31T10:00:00Z', '2026-04-31T10:00:00Z', '2026-02-29T10:00:00Z']) {
+      const store = makeStore(async () => { throw new Error('must not write rollover date'); });
+      const r = await invoke(JSON.stringify({ ...fixture.valid[0].batch, emittedAt: badDate }), store);
+      assert.deepEqual([r.status, store.rejects[0].reason], [400, 'schema_invalid'], badDate);
+    }
+    for (const okDate of ['2026-02-28T10:00:00Z', '2024-02-29T10:00:00Z']) {
+      const r = await invoke(JSON.stringify({ ...fixture.valid[0].batch, emittedAt: okDate }), makeStore(async () => ({ ok: true, accepted: 1, duplicates: 0, total: 1 })), { now: () => Date.parse(okDate) });
+      assert.equal(r.status, 202, okDate);
+    }
   });
 
   it('maps cross-repo unknown_finding_id (422 + reject) and schema_not_checked (503)', async () => {
     const raw = JSON.stringify(fixture.valid[0].batch);
     const crossStore = makeStore(async () => ({ ok: false, code: 'unknown_finding_id', unknownIds: [`f1_${'0'.repeat(32)}`] }));
     const r422 = await invoke(raw, crossStore);
-    assert.equal(r422.status, 422);
-    assert.equal(r422.body.error, 'unknown_finding_id');
-    assert.equal(crossStore.rejects[0].reason, 'unknown_finding_id');
+    assert.deepEqual([r422.status, r422.body.error, crossStore.rejects[0].reason], [422, 'unknown_finding_id', 'unknown_finding_id']);
 
     const behindStore = makeStore(async () => { throw new SchemaNotCheckedError('schema at 16, needs 17'); });
     const r503 = await invoke(raw, behindStore);
-    assert.equal(r503.status, 503);
-    assert.equal(r503.body.error, 'not_checked');
-    assert.equal(r503.body.reason, 'schema_behind');
-    assert.equal(r503.headers['Cache-Control'], 'private, no-store');
+    assert.deepEqual([r503.status, r503.body.error, r503.body.reason, r503.headers['Cache-Control']], [503, 'not_checked', 'schema_behind', 'private, no-store']);
   });
 
-  it('computes canonical evidence weights and 0.25x untrusted scaling', () => {
+  it('computes ADR-025 §2.3 weights (only inline markers step down 0.5 -> 0.25 when untrusted)', () => {
     assert.deepEqual([parseNearby('fix-touched-nearby(3)'), parseNearby('fix-touched-line')], [3, null]);
-    assert.deepEqual([evidenceWeight('fix-touched-line', true), evidenceWeight('fix-touched-line', false)], [1.0, 0.25]);
-    assert.deepEqual([evidenceWeight('fix-touched-nearby(3)', true), evidenceWeight('fix-touched-nearby(4)', true)], [0.5, 0.25]);
-    assert.deepEqual([evidenceWeight('inline-marker:secrets-ok', true), evidenceWeight('inline-marker:secrets-ok', false)], [0.5, 0.125]);
+    assert.deepEqual([evidenceWeight('fix-touched-line', true), evidenceWeight('fix-touched-line', false)], [1.0, 1.0]);
+    assert.deepEqual([evidenceWeight('fix-touched-nearby(3)', true), evidenceWeight('fix-touched-nearby(3)', false)], [0.5, 0.5]);
+    assert.deepEqual([evidenceWeight('fix-touched-nearby(4)', true), evidenceWeight('fix-touched-nearby(4)', false)], [0.25, 0.25]);
+    assert.deepEqual([evidenceWeight('gatetestignore', true), evidenceWeight('gatetestignore', false)], [0.5, 0.5]);
+    assert.deepEqual([evidenceWeight('inline-marker:secrets-ok', true), evidenceWeight('inline-marker:secrets-ok', false)], [0.5, 0.25]);
+    assert.deepEqual([evidenceWeight('error-ok', true), evidenceWeight('error-ok', false)], [0.5, 0.25]);
   });
 });

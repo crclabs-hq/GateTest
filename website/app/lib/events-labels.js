@@ -4,7 +4,7 @@
 const { verifySignalSignature } = require('./events-push');
 const { merjaxEnv } = require('./git-host-config');
 const { publicSchemaReason } = require('./migrate/require-schema');
-const { validateBatch } = require('../../../src/core/finding-labels-contract');
+const { validateBatch, parseStrictEmittedAt } = require('../../../src/core/finding-labels-contract');
 
 const MAX_BODY_BYTES = 128 * 1024;
 const MAX_PAST_MS = 300 * 1000;
@@ -39,7 +39,7 @@ async function processLabelBatch({ rawBody, signatureHeader, env, sql, labelsSto
     await tryRecordReject(sql, labelsStore, { host: obj.host || '', repository: obj.repository || '', reason: 'schema_invalid' });
     return reply(400, { error: 'malformed', details: errors.slice(0, 50) });
   }
-  const emittedMs = Date.parse(parsed.emittedAt);
+  const emittedMs = parseStrictEmittedAt(parsed.emittedAt);
   const nowMs = Number(now());
   if (!Number.isFinite(emittedMs) || (nowMs - emittedMs) > MAX_PAST_MS || (emittedMs - nowMs) > MAX_FUTURE_MS) {
     await tryRecordReject(sql, labelsStore, { host: parsed.host, repository: parsed.repository, reason: 'stale_batch' });
