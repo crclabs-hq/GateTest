@@ -15,7 +15,12 @@ const STAGE0_NAME = 'stage0-deterministic';
 const STAGE0_HEADER = Object.freeze({ schemaVersion: STAGE0_SCHEMA_VERSION, stage: STAGE0_NAME, requiresPaidModel: false });
 const DEFAULT_MAX_TP_PER_REPO = 2; // ADR-034 per-repo TP cap (FPs are never capped)
 const REWARD_WEIGHTS = Object.freeze({ verifiedTp: 1, verifiedFp: -5, unsure: 0, notChecked: 0 });
-const DEFAULT_GATE_POLICY = Object.freeze({ minSamples: 73, minLowerBound: PROVEN_BOUND, maxFpRate: 0.05, minDistinctRepos: 50 });
+const DEFAULT_GATE_POLICY = Object.freeze({
+  minSamples: Math.max(73, MIN_JUDGED),
+  minLowerBound: PROVEN_BOUND,
+  maxFpRate: 0.05,
+  minDistinctRepos: Math.max(50, MIN_DISTINCT_REPOS),
+});
 
 const VALID_VERDICTS = new Set(['real', 'false-positive', 'acceptable', 'unsure']);
 const VERDICT_SEVERITY = Object.freeze({ 'false-positive': 3, unsure: 2, real: 1, acceptable: 1 });
@@ -31,6 +36,7 @@ const isVerifiedTp = (r) => isTpVerdict(r.verdict) && r.fixVerified !== false;
 const isUnsafeKey = (k) => UNSAFE_KEYS.has(k);
 const hasNullByte = (s) => typeof s === 'string' && s.includes('\u0000');
 const isNonNegInt = (v) => Number.isSafeInteger(v) && v >= 0;
+const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v) && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
 const pickPatternShape = (a, b) => (a && b ? (a <= b ? a : b) : (a || b || null));
 
 function toHoldoutSet(holdoutRepos) {
@@ -175,7 +181,12 @@ function ingestOutcomeCorpus(records, opts = {}) {
 
 function dominantPatternShape(records) {
   const counts = new Map();
-  for (const r of records) if (r.patternShape) counts.set(r.patternShape, (counts.get(r.patternShape) || 0) + 1);
+  for (const r of records) {
+    if (r && typeof r === 'object' && isNonEmpty(r.patternShape)) {
+      const shape = r.patternShape.trim();
+      counts.set(shape, (counts.get(shape) || 0) + 1);
+    }
+  }
   if (counts.size === 0) return null;
   return [...counts.entries()].sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : 1))[0][0];
 }
@@ -194,15 +205,26 @@ function scoreOutcomeRewards(corpus) {
   let totalUnknownVerdicts = 0;
 
   for (const ruleId of Object.keys(corpus.byRule).sort()) {
+    if (!isNonEmpty(ruleId) || ruleId.trim() !== ruleId || isUnsafeKey(ruleId) || hasNullByte(ruleId)) {
+      throw new TypeError(`scoreOutcomeRewards: invalid or unsafe ruleId key (${JSON.stringify(ruleId)})`);
+    }
     const bucket = corpus.byRule[ruleId];
+    if (!bucket || typeof bucket !== 'object') {
+      throw new TypeError(`scoreOutcomeRewards: bucket for ruleId ${JSON.stringify(ruleId)} must be an object`);
+    }
+    const records = bucket.records === undefined ? [] : bucket.records;
+    if (!Array.isArray(records)) {
+      throw new TypeError(`scoreOutcomeRewards: bucket.records for ruleId ${JSON.stringify(ruleId)} must be an array`);
+    }
     let tp = 0; let fp = 0; let unsure = 0; let verifiedFixes = 0; let unverifiedFixes = 0; let unknownVerdicts = 0; let reward = 0;
     const tpRepos = new Set();
 
-    for (const r of bucket.records || []) {
+    for (const r of records) {
       if (!r || typeof r !== 'object') { unknownVerdicts += 1; reward += REWARD_WEIGHTS.notChecked; continue; }
       if (isTpVerdict(r.verdict)) {
-        if (r.fixVerified === false) { unverifiedFixes += 1; reward += REWARD_WEIGHTS.notChecked; }
-        else { tp += 1; if (r.fixVerified === true) verifiedFixes += 1; reward += REWARD_WEIGHTS.verifiedTp; tpRepos.add(r.repoSlug); }
+        if (!isNonEmpty(r.repoSlug) || hasNullByte(r.repoSlug)) { unknownVerdicts += 1; reward += REWARD_WEIGHTS.notChecked; }
+        else if (r.fixVerified === false) { unverifiedFixes += 1; reward += REWARD_WEIGHTS.notChecked; }
+        else { tp += 1; if (r.fixVerified === true) verifiedFixes += 1; reward += REWARD_WEIGHTS.verifiedTp; tpRepos.add(normSlug(r.repoSlug)); }
       } else if (r.verdict === 'false-positive') { fp += 1; reward += REWARD_WEIGHTS.verifiedFp; }
       else if (r.verdict === 'unsure') { unsure += 1; reward += REWARD_WEIGHTS.unsure; }
       else { unknownVerdicts += 1; reward += REWARD_WEIGHTS.notChecked; }
@@ -212,7 +234,7 @@ function scoreOutcomeRewards(corpus) {
     const n = tp + fp + unsure;
     const ruleNotChecked = (bucket.notChecked === undefined ? 0 : Number(bucket.notChecked)) + globalUnattributed + unknownVerdicts;
     byRule[ruleId] = {
-      ruleId, requiresPaidModel: false, patternShape: dominantPatternShape(bucket.records || []),
+      ruleId, requiresPaidModel: false, patternShape: dominantPatternShape(records),
       n, tp, fp, unsure, verifiedFixes, unverifiedFixes, notChecked: ruleNotChecked,
       unverifiedCount: ruleNotChecked + unverifiedFixes, distinctRepos: tpRepos.size,
       cappedTpCount: bucket.cappedTpCount === undefined ? 0 : Number(bucket.cappedTpCount),
@@ -229,12 +251,30 @@ function scoreOutcomeRewards(corpus) {
   };
 }
 
-function validateGatePolicy(opts = {}) {
-  const p = { ...DEFAULT_GATE_POLICY, ...opts };
-  if (!Number.isInteger(p.minSamples) || p.minSamples < MIN_JUDGED) throw new RangeError(`evaluateStage0Gate: minSamples must be >= ${MIN_JUDGED}`);
-  if (typeof p.minLowerBound !== 'number' || !Number.isFinite(p.minLowerBound) || p.minLowerBound < PROVEN_BOUND || p.minLowerBound > 1) throw new RangeError(`evaluateStage0Gate: minLowerBound must be within [${PROVEN_BOUND}, 1]`);
-  if (typeof p.maxFpRate !== 'number' || !Number.isFinite(p.maxFpRate) || p.maxFpRate < 0 || p.maxFpRate > 0.05) throw new RangeError('evaluateStage0Gate: maxFpRate must be within [0, 0.05]');
-  if (!Number.isInteger(p.minDistinctRepos) || p.minDistinctRepos < MIN_DISTINCT_REPOS) throw new RangeError(`evaluateStage0Gate: minDistinctRepos must be >= ${MIN_DISTINCT_REPOS}`);
+function validateGatePolicy(opts) {
+  if (opts !== undefined && !isPlainObject(opts)) {
+    throw new TypeError('evaluateStage0Gate: policy options must be a plain object');
+  }
+  const src = opts === undefined ? {} : opts;
+  const pick = (k) => (Object.prototype.hasOwnProperty.call(src, k) && src[k] !== undefined ? src[k] : DEFAULT_GATE_POLICY[k]);
+  const p = {
+    minSamples: pick('minSamples'),
+    minLowerBound: pick('minLowerBound'),
+    maxFpRate: pick('maxFpRate'),
+    minDistinctRepos: pick('minDistinctRepos'),
+  };
+  if (!Number.isSafeInteger(p.minSamples) || p.minSamples < DEFAULT_GATE_POLICY.minSamples) {
+    throw new RangeError(`evaluateStage0Gate: minSamples must be a safe integer >= ${DEFAULT_GATE_POLICY.minSamples}`);
+  }
+  if (typeof p.minLowerBound !== 'number' || !Number.isFinite(p.minLowerBound) || p.minLowerBound < DEFAULT_GATE_POLICY.minLowerBound || p.minLowerBound > 1) {
+    throw new RangeError(`evaluateStage0Gate: minLowerBound must be within [${DEFAULT_GATE_POLICY.minLowerBound}, 1]`);
+  }
+  if (typeof p.maxFpRate !== 'number' || !Number.isFinite(p.maxFpRate) || p.maxFpRate < 0 || p.maxFpRate > DEFAULT_GATE_POLICY.maxFpRate) {
+    throw new RangeError(`evaluateStage0Gate: maxFpRate must be within [0, ${DEFAULT_GATE_POLICY.maxFpRate}]`);
+  }
+  if (!Number.isSafeInteger(p.minDistinctRepos) || p.minDistinctRepos < DEFAULT_GATE_POLICY.minDistinctRepos) {
+    throw new RangeError(`evaluateStage0Gate: minDistinctRepos must be a safe integer >= ${DEFAULT_GATE_POLICY.minDistinctRepos}`);
+  }
   return p;
 }
 
@@ -310,8 +350,19 @@ function distillCandidateRule(candidate, gateResult) {
   if (!gateResult || typeof gateResult !== 'object' || gateResult.decision !== 'PROMOTE') {
     throw new Error(`distillCandidateRule: refusing to distill non-PROMOTE verdict (${(gateResult && gateResult.decision) || 'MISSING'})`);
   }
-  const recheck = evaluateStage0Gate(candidate, gateResult.thresholds || {});
+  if (gateResult.thresholds !== undefined && !isPlainObject(gateResult.thresholds)) {
+    throw new TypeError('distillCandidateRule: gateResult.thresholds must be a plain object when provided');
+  }
+  if (gateResult.metrics !== undefined && !isPlainObject(gateResult.metrics)) {
+    throw new TypeError('distillCandidateRule: gateResult.metrics must be a plain object when provided');
+  }
+  const recheck = evaluateStage0Gate(candidate, gateResult.thresholds);
   if (recheck.decision !== 'PROMOTE') throw new Error(`distillCandidateRule: candidate failed fail-closed recheck (${recheck.decision}: ${recheck.reasons.join('; ')})`);
+  if (gateResult.metrics && gateResult.metrics.ruleId !== undefined) {
+    if (!isNonEmpty(gateResult.metrics.ruleId) || gateResult.metrics.ruleId.trim() !== recheck.metrics.ruleId) {
+      throw new Error(`distillCandidateRule: gateResult.metrics.ruleId mismatch (${gateResult.metrics.ruleId} !== ${recheck.metrics.ruleId})`);
+    }
+  }
   const patternShape = isNonEmpty(candidate.patternShape) ? candidate.patternShape.trim() : null;
   const manifestDigest = crypto.createHash('sha256').update(JSON.stringify({ ...STAGE0_HEADER, ruleId, patternShape, metrics: recheck.metrics })).digest('hex');
   return { ...STAGE0_HEADER, ruleId, patternShape, manifestDigest, metrics: recheck.metrics, gate: { decision: recheck.decision, reasons: [], thresholds: recheck.thresholds } };
@@ -324,7 +375,7 @@ function runStage0Pipeline(records, opts = {}) {
   const gates = Object.create(null); const distilled = Object.create(null);
   for (const ruleId of Object.keys(scores.byRule).sort()) {
     const candidate = scores.byRule[ruleId];
-    const gate = evaluateStage0Gate(candidate, opts.gatePolicy || {});
+    const gate = evaluateStage0Gate(candidate, opts.gatePolicy);
     gates[ruleId] = gate;
     if (gate.decision === 'PROMOTE') distilled[ruleId] = distillCandidateRule(candidate, gate);
   }

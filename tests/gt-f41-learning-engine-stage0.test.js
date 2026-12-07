@@ -287,4 +287,70 @@ describe('GT-F.41 Hostile-audit hardening control pairs', () => {
     assert.equal(scored.byRule['sec:x'].notChecked, 1);
     assert.equal(scored.byRule['sec:x'].unverifiedCount, 1);
   });
+
+  it('R2-F1: enforces Stage 0 policy floors, plain-object key picking, and distillCandidateRule threshold/ruleId integrity', () => {
+    const cand50 = { ruleId: 'sec:ok', tp: 73, fp: 0, unsure: 0, n: 73, distinctRepos: 50, reward: 73 };
+    const cand60 = { ruleId: 'sec:ok', tp: 73, fp: 0, unsure: 0, n: 73, distinctRepos: 60, reward: 73 };
+    const policyKeys = ['maxFpRate', 'minDistinctRepos', 'minLowerBound', 'minSamples'];
+
+    for (const badOpts of ['abc', null, []]) {
+      assert.throws(() => stage0.evaluateStage0Gate(cand50, badOpts), TypeError);
+      assert.throws(() => stage0.distillCandidateRule(cand50, { decision: 'PROMOTE', thresholds: badOpts }), TypeError);
+    }
+    for (const weak of [{ minDistinctRepos: 12 }, { minSamples: 20 }, { minSamples: Number.MAX_SAFE_INTEGER + 1 }]) {
+      assert.throws(() => stage0.evaluateStage0Gate(cand50, weak), RangeError);
+      assert.throws(() => stage0.distillCandidateRule(cand50, { decision: 'PROMOTE', thresholds: weak }), RangeError);
+    }
+    assert.throws(() => stage0.distillCandidateRule(cand50, { decision: 'PROMOTE', metrics: { ruleId: 'sec:other' } }), /ruleId mismatch/);
+
+    const held60 = stage0.evaluateStage0Gate(cand50, { minDistinctRepos: 60, extra: 'drop-me' });
+    assert.equal(held60.decision, 'HOLD');
+    assert.deepEqual(Object.keys(held60.thresholds).sort(), policyKeys);
+    assert.equal(held60.thresholds.minDistinctRepos, 60);
+
+    const promo60 = stage0.evaluateStage0Gate(cand60, { minDistinctRepos: 60, extra: 'drop-me' });
+    assert.equal(promo60.decision, 'PROMOTE');
+    const distilled = stage0.distillCandidateRule(cand60, { ...promo60, metrics: { ruleId: '  sec:ok  ' } });
+    assert.equal(distilled.gate.thresholds.minDistinctRepos, 60);
+    assert.deepEqual(Object.keys(distilled.gate.thresholds).sort(), policyKeys);
+  });
+
+  it('R2-F2: guards dominantPatternShape against null, fails closed on missing repoSlug, normalizes repoSlug, and rejects unsafe ruleId keys', () => {
+    const withNull = stage0.scoreOutcomeRewards({
+      notChecked: 0,
+      byRule: {
+        'sec:mix': {
+          notChecked: 0,
+          records: [
+            null,
+            { verdict: 'real', fixVerified: true, repoSlug: '  Org/Repo-A  ', patternShape: '  ast:ok  ' },
+            { verdict: 'real', fixVerified: true, repoSlug: 'org/repo-a', patternShape: 'ast:ok' },
+            { verdict: 'real', fixVerified: true },
+            { verdict: 'acceptable', fixVerified: true, repoSlug: '   ' },
+          ],
+        },
+      },
+    });
+    const r = withNull.byRule['sec:mix'];
+    assert.equal(r.patternShape, 'ast:ok');
+    assert.equal(r.tp, 2);
+    assert.equal(r.distinctRepos, 1);
+    assert.equal(r.notChecked, 3);
+    assert.equal(r.unverifiedCount, 3);
+    assert.equal(withNull.notChecked, 3);
+    assert.equal(stage0.evaluateStage0Gate(r).decision, 'HOLD');
+
+    const cleanOnly = stage0.scoreOutcomeRewards({
+      notChecked: 0,
+      byRule: { 'sec:mix': { notChecked: 0, records: [{ verdict: 'real', fixVerified: true, repoSlug: 'Org/Repo-A', patternShape: 'ast:ok' }] } },
+    });
+    assert.equal(cleanOnly.byRule['sec:mix'].notChecked, 0);
+    assert.equal(cleanOnly.byRule['sec:mix'].distinctRepos, 1);
+
+    for (const badKey of ['constructor', 'prototype', '__proto__', 'sec:a\u0000b', '', '  sec:pad  ']) {
+      const byRule = Object.create(null);
+      byRule[badKey] = { notChecked: 0, records: [] };
+      assert.throws(() => stage0.scoreOutcomeRewards({ notChecked: 0, byRule }), TypeError);
+    }
+  });
 });
