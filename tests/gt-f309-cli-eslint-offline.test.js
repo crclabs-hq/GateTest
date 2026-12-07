@@ -185,4 +185,48 @@ describe('[GT-F.309] buildOfflineEslintInvocation (control pairs)', () => {
     assert.equal(parsed.length, 1);
     assert.equal(parsed[0].errorCount, 0);
   });
+
+  it('CONTROL PAIR (version mismatch): bundled ESLint v9 returns NOT CHECKED on a repo pinning ESLint v8 (e.g. express), but runs on compatible ^8||^9 or ^9', () => {
+    const v8Repo = makeTempDir('gt-f309-v8-');
+    writeFile(path.join(v8Repo, 'package.json'), JSON.stringify({ name: 'v8-app', devDependencies: { eslint: '8.47.0' } }));
+    writeFile(path.join(v8Repo, '.eslintrc.json'), JSON.stringify({ rules: { 'no-unused-vars': 'error' } }));
+    writeFile(path.join(v8Repo, 'index.js'), 'try { x(); } catch (e) {}\n');
+
+    const mismatch = buildOfflineEslintInvocation(v8Repo, ['.'], { cliRoot: ROOT });
+    assert.equal(mismatch.ok, false);
+    assert.equal(mismatch.status, 'NOT CHECKED');
+    assert.equal(mismatch.reason, 'eslint_major_version_mismatch');
+    assert.equal(mismatch.pinnedRange, '8.47.0');
+    assert.match(String(mismatch.bundledVersion || ''), /^9\./);
+
+    const dualRepo = makeTempDir('gt-f309-dual-');
+    writeFile(path.join(dualRepo, 'package.json'), JSON.stringify({ name: 'dual-app', devDependencies: { eslint: '^8.57.0 || ^9.0.0' } }));
+    writeFile(path.join(dualRepo, 'eslint.config.mjs'), 'export default [];\n');
+    const dualInv = buildOfflineEslintInvocation(dualRepo, ['.'], { cliRoot: ROOT });
+    assert.equal(dualInv.ok, true);
+    assert.equal(dualInv.source, 'cli_bundled');
+
+    const v9Repo = makeTempDir('gt-f309-v9-');
+    writeFile(path.join(v9Repo, 'package.json'), JSON.stringify({ name: 'v9-app', devDependencies: { eslint: '^9.10.0' } }));
+    writeFile(path.join(v9Repo, 'eslint.config.mjs'), 'export default [];\n');
+    const v9Inv = buildOfflineEslintInvocation(v9Repo, ['.'], { cliRoot: ROOT });
+    assert.equal(v9Inv.ok, true);
+    assert.equal(v9Inv.source, 'cli_bundled');
+
+    // Control pairs for `>` with minor/patch zeros and whitespace-separated comparators
+    const checkRange = (range, expectOk) => {
+      const dir = makeTempDir('gt-f309-rng-');
+      writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'rng-app', devDependencies: { eslint: range } }));
+      writeFile(path.join(dir, 'eslint.config.mjs'), 'export default [];\n');
+      const inv = buildOfflineEslintInvocation(dir, ['.'], { cliRoot: ROOT });
+      assert.equal(inv.ok, expectOk, `range "${range}" expected ok=${expectOk}, got ${JSON.stringify(inv)}`);
+      if (!expectOk) assert.equal(inv.reason, 'eslint_major_version_mismatch');
+    };
+    for (const okRange of ['>9.0.0', '>9.0', '>9.0.0 <10.0.0', '> 9.0.0 < 10.0.0', '>= 8.0.0', '>= 9.0.0', '<9.1.0']) {
+      checkRange(okRange, true);
+    }
+    for (const badRange of ['>9', '>9.x', '< 9.0.0', '>= 8.0.0 < 9.0.0', '^ 8.47.0']) {
+      checkRange(badRange, false);
+    }
+  });
 });

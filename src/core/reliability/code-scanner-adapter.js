@@ -186,6 +186,7 @@ async function scanCode({
     "--suite", tier,
     "--project", codeRootAbs,
     "--report-only", // never block from the CLI exit code; we read the report
+    "--no-enforce-standing", // evaluate raw rule severities (matches scripts/lib/first-party-cli.js after GT-F.133)
     ...childReport.args,
   ];
   try {

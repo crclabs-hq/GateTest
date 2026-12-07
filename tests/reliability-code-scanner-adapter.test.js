@@ -291,6 +291,7 @@ test("scanCode: spawns gatetest with right args and parses report", async () => 
   assert.ok(exec.calls[0].args.includes("--project"));
   assert.ok(exec.calls[0].args.includes("/repo"));
   assert.ok(exec.calls[0].args.includes("--report-only"));
+  assert.ok(exec.calls[0].args.includes("--no-enforce-standing"), "reliability corpus must evaluate raw rule severities, not standing-demoted CLI output");
   const args = exec.calls[0].args;
   assert.equal(args[args.indexOf("--report-dir") + 1], child.dir, "the child is TOLD where to write");
   assert.equal(exec.calls[0].opts.env.GATETEST_NO_ARTIFACTS, "0", "the parent needs the report, so artifacts stay on for the child");

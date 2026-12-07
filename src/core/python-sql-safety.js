@@ -37,11 +37,15 @@
  * default answer is "not safe".
  */
 const { splitTopLevel, stripPythonStringsAndComments } = require('./source-strip');
-const { nameSites, paramIsAlwaysLiteral, methodNeverMutatesArg, computedNameCouldBe, enclosingClass, closingBracket } = require('./python-cross-def');
+const { nameSites, paramIsAlwaysLiteral, methodNeverMutatesArg, computedNameCouldBe, enclosingClass, dictParamAlwaysQuoted, closingBracket } = require('./python-cross-def');
+const { isDdlSuffixHelperCall } = require('./python-sql-idioms');
 
 // Named, not "anything with quote in it" (Doctrine §5: tokens). The names the
 // DB-API backends actually use for identifier quoting.
-const ESCAPER_CALL_RE = /^(?:[A-Za-z_]\w*\s*\.\s*)*(?:quote_name|quote_ident|quote_identifier)\s*\(/;
+const ESCAPER_CALL_RE = /^(?:(?:[A-Za-z_]\w*\s*\.\s*)*(?:quote_name|quote_ident|quote_identifier)|(?:[A-Za-z_]\w*\s*\.\s*)*sql\s*\.\s*Identifier)\s*\(/;
+const DDL_DATABASE_RE = /^\s*(?:CREATE|ALTER|DROP)\s+DATABASE\s+/i;
+const DISALLOWED_DDL_SQL_RE = /;|\b(?:SELECT|INSERT|UPDATE|DELETE|UNION|WHERE|EXEC|EXECUTE|CALL|MERGE|REPLACE)\b/i;
+const isDdlDatabaseSql = (inner) => DDL_DATABASE_RE.test(inner) && !DISALLOWED_DDL_SQL_RE.test(inner);
 // Every call to a query method ON THE LINE is judged, not the first (review
 // of #6803: `execute("..%s" % table); execute("..%s" % request.args["t"])`
 // was cleared by its first call). Located on the masked line, so a call named
@@ -259,14 +263,50 @@ function isQuoteWrapperCall(expr, repo, masked, defLine) {
   });
 }
 
+function parseDictValues(text, raw, open, close) {
+  const values = new Map();
+  let offset = open + 1;
+  for (const piece of splitTopLevel(text.slice(open + 1, close), ',')) {
+    const start = text.indexOf(piece, offset);
+    offset = start + piece.length;
+    if (!piece.trim()) continue;
+    const kv = /^\s*(["'])\s*\1\s*:\s*/.exec(piece);
+    const keyRaw = raw.slice(start, start + piece.length);
+    const key = kv && /^\s*(["'])([^"'\\]*)\1\s*:/.exec(keyRaw);
+    if (!key) return null; // a `**spread` or computed key: not proven
+    const value = keyRaw.slice(kv[0].length).trim();
+    if (!values.has(key[2])) values.set(key[2], []);
+    values.get(key[2]).push(value);
+  }
+  return values;
+}
+
+function dictValuesAreSafe(values, keys, repo, masked, defLine, opts = {}) {
+  let hasQuoted = false;
+  for (const k of keys) {
+    const vs = values.get(k);
+    if (!vs) return false;
+    if (vs.every((v) => isEscaperCall(v) || isQuoteWrapperCall(v, repo, masked, defLine))) { hasQuoted = true; continue; }
+    if (!opts.allowDdlSuffix || !vs.every((v) => isDdlSuffixHelperCall(v, repo, masked, defLine, idiomHelpers))) return false;
+  }
+  return hasQuoted;
+}
+
+function inlineDictIsSafe(dictText, keys, repo, masked, defLine, opts) {
+  const raw = dictText.trim();
+  const text = raw.startsWith('{') ? stripPythonStringsAndComments(raw) : '';
+  const values = text && closingBracket(text, 0) === raw.length - 1 ? parseDictValues(text, raw, 0, raw.length - 1) : null;
+  return Boolean(values) && dictValuesAreSafe(values, keys, repo, masked, defLine, opts);
+}
+
 /**
  * Shape 4: `"…%(k)s…" % ident` where `ident` is bound once in this function
- * to a dict literal whose value for every used key is quoted, and is
- * otherwise only read.
+ * to a dict literal whose value for every used key is quoted (or, for DDL
+ * `CREATE|ALTER|DROP DATABASE`, a verified suffix helper beside a quoted key).
  */
-function quotedDictOperand(lines, at, ident, keys, repo) {
+function quotedDictOperand(lines, at, ident, keys, repo, opts = {}, preMasked = null) {
   if (!repo || keys.length === 0) return false;
-  const masked = maskedLinesOf(lines);
+  const masked = preMasked || maskedLinesOf(lines);
   const scope = scopeOf(masked, at);
   const sites = bindingSites(masked, scope, ident);
   if (sites.length !== 1 || sites[0] >= at) return false;
@@ -279,25 +319,8 @@ function quotedDictOperand(lines, at, ident, keys, repo) {
   const close = closingBracket(text, open);
   if (close === -1) return false;
   if (text.slice(close + 1, text.indexOf('\n', close) === -1 ? undefined : text.indexOf('\n', close)).trim()) return false;
-  const values = new Map();
-  let offset = open + 1;
-  for (const piece of splitTopLevel(text.slice(open + 1, close), ',')) {
-    const start = text.indexOf(piece, offset);
-    offset = start + piece.length;
-    if (!piece.trim()) continue;
-    const kv = /^\s*(["'])\s*\1\s*:\s*/.exec(piece);
-    if (!kv) return false; // a `**spread`, a computed key: not proven
-    const keyRaw = raw.slice(start, start + piece.length);
-    const key = /^\s*(["'])([^"'\\]*)\1\s*:/.exec(keyRaw);
-    if (!key) return false;
-    const value = keyRaw.slice(kv[0].length).trim();
-    if (!values.has(key[2])) values.set(key[2], []);
-    values.get(key[2]).push(value);
-  }
-  for (const k of keys) {
-    const vs = values.get(k);
-    if (!vs || !vs.every((v) => isEscaperCall(v) || isQuoteWrapperCall(v, repo, masked, scope.defLine))) return false;
-  }
+  const values = parseDictValues(text, raw, open, close);
+  if (!values || !dictValuesAreSafe(values, keys, repo, masked, scope.defLine, opts)) return false;
   // Every other use of the dict in the function only reads it.
   const word = new RegExp(`(?<![.\\w])${escapeRe(ident)}(?!\\w)`, 'g');
   for (let i = site + 1; i <= scope.end; i += 1) {
@@ -394,18 +417,33 @@ function isPlaceholderArg(lines, at, expr) {
   return IDENT_RE.test(e) && assignedFromPlaceholderJoin(lines, at, e);
 }
 
-/** Is the one query call whose `(` is at `open` provably bound or quoted? */
-function callIsSafe(lines, at, line, code, open, repo) {
-  const close = closingParen(code, open);
-  // Shape 5a: f-string whose ONLY `{...}` holes are proven DB-API bind-marker joins.
+const dictHelpers = { maskedLinesOf, scopeOf, bindingSites, classOf, quotedDictOperand, inlineDictIsSafe };
+const idiomHelpers = { bindingSites, scopeOf, closingParen, isEscaperCall, assignedFromEscaper, classDefines, isQuoteWrapperCall, classOf };
+
+function ddlArgsAreSafe(lines, at, args, repo, masked) {
+  const defLine = scopeOf(masked, at).defLine;
+  let hasQuoted = false;
+  for (const arg of args) {
+    const a = arg.trim();
+    if (!a) return false;
+    if (isEscaperCall(a) || (IDENT_RE.test(a) && assignedFromEscaper(lines, at, a)) || isQuoteWrapperCall(a, repo, masked, defLine)) { hasQuoted = true; continue; }
+    if (!isDdlSuffixHelperCall(a, repo, masked, defLine, idiomHelpers)) return false;
+  }
+  return hasQuoted;
+}
+function callIsSafe(lines, at, line, code, open, repo, extraCallSafe) {
+  const close = closingParen(code, open), masked = maskedLinesOf(lines);
   const fq = /^\s*[fF][rR]?(["'])/.exec(code.slice(open + 1));
   if (fq && close !== -1) {
     const start = open + 1 + fq[0].length - 1;
     if (!code.startsWith(fq[1].repeat(3), start)) {
       const end = code.indexOf(fq[1], start + 1);
       if (end !== -1 && /^\s*(?:,|\))/.test(code.slice(end + 1))) {
-        const holes = extractFStringHoles(line.slice(start + 1, end));
+        const inner = line.slice(start + 1, end);
+        const holes = extractFStringHoles(inner);
         if (holes && holes.length > 0 && holes.every((h) => isPlaceholderArg(lines, at, h))) return true;
+        if (extraCallSafe && extraCallSafe({ style: 'fstring', inner, args: holes, lines, masked, at, repo, helpers: idiomHelpers })) return true;
+        if (holes && holes.length > 0 && isDdlDatabaseSql(inner) && ddlArgsAreSafe(lines, at, holes, repo, masked)) return true;
       }
     }
     return false;
@@ -416,41 +454,44 @@ function callIsSafe(lines, at, line, code, open, repo) {
   if (code.startsWith(q[1].repeat(3), start)) return false; // triple-quoted: not judged
   const end = code.indexOf(q[1], start + 1); // interiors are blanked, so the next quote closes it
   if (end === -1) return false; // literal runs past the line
+  const inner = line.slice(start + 1, end);
   const rest = code.slice(end + 1);
   if (/^\s*,/.test(rest)) return true; // `%s` is a placeholder; the driver binds the values
-  // Shape 5b: `"... IN ({})".format(",".join("?" * len(ids)), ...)` — only bind markers formatted.
+  // Shape 5b (+ DDL / BEGIN / sequence idioms) for `.format(...)`.
   const fmt = /^\s*\.\s*format\s*\(/.exec(rest);
   if (fmt && close !== -1) {
     const fmtOpen = end + 1 + fmt[0].length - 1;
     const fmtClose = closingParen(code, fmtOpen);
     if (fmtClose === -1 || fmtClose >= close || !/^\s*(?:,|\))/.test(code.slice(fmtClose + 1))) return false;
     const fmtArgs = splitTopLevel(line.slice(fmtOpen + 1, fmtClose), ',').map((p) => p.trim()).filter(Boolean);
-    return fmtArgs.length > 0 && fmtArgs.every((p) => isPlaceholderArg(lines, at, p));
+    if (fmtArgs.length === 0) return false;
+    if (fmtArgs.every((p) => isPlaceholderArg(lines, at, p))) return true;
+    if (extraCallSafe && extraCallSafe({ style: 'format', inner, args: fmtArgs, lines, masked, at, repo, helpers: idiomHelpers })) return true;
+    return isDdlDatabaseSql(inner) && ddlArgsAreSafe(lines, at, fmtArgs, repo, masked);
   }
-  if (!/^\s*%/.test(rest)) return false;
-  if (close === -1) return false; // the call continues on another line
+  if (!/^\s*%/.test(rest) || close === -1) return false;
   let operand = line.slice(end + 1 + rest.indexOf('%') + 1, close).trim();
-  // A mapping format (`%(dbname)s`) takes ONE dict operand: shape 4.
+  const allowDdlSuffix = isDdlDatabaseSql(inner);
   const keys = [...line.slice(start, end + 1).matchAll(/%\((\w+)\)/g)].map((k) => k[1]);
-  if (keys.length > 0) return IDENT_RE.test(operand) && quotedDictOperand(lines, at, operand, keys, repo);
+  if (keys.length > 0) {
+    const opts = { allowDdlSuffix };
+    if (operand.startsWith('{')) return inlineDictIsSafe(operand, keys, repo, masked, scopeOf(masked, at).defLine, opts);
+    if (!IDENT_RE.test(operand)) return false;
+    return quotedDictOperand(lines, at, operand, keys, repo, opts)
+      || (allowDdlSuffix && dictParamAlwaysQuoted(lines, at, operand, keys, repo, opts, dictHelpers));
+  }
   if (operand.startsWith('(') && closingParen(operand, 0) === operand.length - 1) operand = operand.slice(1, -1);
   const parts = splitTopLevel(operand, ',').map((p) => p.trim()).filter(Boolean);
-  return parts.length > 0 && parts.every((p) => operandIsSafe(lines, at, p, repo));
+  if (parts.length === 0) return false;
+  if (extraCallSafe && extraCallSafe({ style: 'percent', inner, args: parts, lines, masked, at, repo, helpers: idiomHelpers })) return true;
+  return parts.every((p) => operandIsSafe(lines, at, p, repo)) || (allowDdlSuffix && ddlArgsAreSafe(lines, at, parts, repo, masked));
 }
 
-/**
- * @param {string[]} lines  the file's lines
- * @param {number} at       index of the line the sql-concat pattern matched
- * @param {{texts: Function}|null} [repo]  the run's repo view (universal-checker);
- *   without it shapes 3 and 4 are not judged
- * @returns {boolean} true only when EVERY query call on the line provably
- *   builds no SQL from input (and there is at least one)
- */
-function pythonSqlIsBoundOrQuoted(lines, at, repo = null) {
+function pythonSqlIsBoundOrQuoted(lines, at, repo = null, extraCallSafe = null) {
   const line = lines[at].replace(/\r$/, '');
   const code = maskedLinesOf(lines)[at].replace(/\r$/, '');
   const opens = [...code.matchAll(CALL_OPEN_RE)].map((m) => m.index + m[0].length - 1);
-  return opens.length > 0 && opens.every((open) => callIsSafe(lines, at, line, code, open, repo));
+  return opens.length > 0 && opens.every((open) => callIsSafe(lines, at, line, code, open, repo, extraCallSafe));
 }
 
-module.exports = { pythonSqlIsBoundOrQuoted };
+module.exports = { pythonSqlIsBoundOrQuoted, bindingSites, scopeOf, closingParen, isEscaperCall, assignedFromEscaper };

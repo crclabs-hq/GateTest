@@ -33,6 +33,7 @@ const zlib = require("node:zlib");
 const { githubCredential, bearerHeaderFor, bearerHeaderForRedirect } = require("./host-credential");
 const { readWithRetry } = require("./host-read");
 const { TarStreamParser, snapshotDigestsComplete, resolveMaxLockfileBytes, resolveMaxLockfileBudgetBytes, field, octal, looksBinary } = require("./tar-stream-parse");
+const { unsafeArchiveEntryReason } = require("./scan-git-hardening");
 const { SnapshotSpool } = require("./snapshot-spool");
 
 const DEFAULT_MAX_BYTES = 40 * 1024 * 1024; // compressed archive cap
@@ -108,11 +109,12 @@ function parseTar(buf, { maxFileBytes = DEFAULT_MAX_FILE_BYTES, maxLockfileBytes
     if (pendingLongName) { name = pendingLongName; pendingLongName = null; }
     if (paxPath) { name = paxPath; paxPath = null; }
     if (type !== "0" && type !== "\0" && type !== "7") continue; // dirs, links, etc.
+    if (unsafeArchiveEntryReason(name) !== null) continue;
 
     // Drop the archive's top-level "{repo}-{ref}/" directory.
     const slash = name.indexOf("/");
     const rel = slash === -1 ? name : name.slice(slash + 1);
-    if (!rel) continue;
+    if (!rel || unsafeArchiveEntryReason(rel) !== null) continue;
     allPaths.push(rel);
     const fileLimit = isLockfilePath(rel) ? lockfileCap : maxFileBytes;
     // The reason a listed file is never read (Doctrine 6): reported on every verdict by gate-verdict.js.

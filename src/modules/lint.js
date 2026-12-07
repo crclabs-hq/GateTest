@@ -224,7 +224,11 @@ class LintModule extends BaseModule {
         ...(pkgJsonConfig ? { configMode: 'legacy' } : {}),
       });
       if (!inv.ok) {
-        result.addCheck('lint:eslint', false, { severity: 'info', notChecked: true, message: `ESLint not checked: ${inv.reason}` });
+        const message = inv.detail ? `ESLint not checked: ${inv.reason} (${inv.detail})` : `ESLint not checked: ${inv.reason}`;
+        const suggestion = inv.reason === 'eslint_major_version_mismatch'
+          ? 'Install project dependencies (npm install) so GateTest runs the project\'s pinned ESLint version.'
+          : undefined;
+        result.addCheck('lint:eslint', false, { severity: 'info', notChecked: true, message, ...(suggestion ? { suggestion } : {}) });
         return;
       }
       command = inv.command;

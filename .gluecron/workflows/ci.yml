@@ -194,6 +194,7 @@ jobs:
       # while npm ci verifies every tarball integrity hash against
       # package-lock.json.
       - name: Workspace npm cache
+        id: npm-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .gatetest/npm-cache
@@ -205,12 +206,25 @@ jobs:
       # has a lockfile (root, website/, integrations), with retries, backed by
       # the workspace-local npm cache above (scoped to this step only).
       - name: Install all workspaces
-        run: >-
-          NPM_CONFIG_CACHE="$PWD/.gatetest/npm-cache"
-          NPM_CONFIG_PREFER_OFFLINE=true
-          NPM_CONFIG_AUDIT=false
-          NPM_CONFIG_FUND=false
+        run: |
+          set -euo pipefail
+          NPM_CONFIG_CACHE="$PWD/.gatetest/npm-cache" \
+          NPM_CONFIG_PREFER_OFFLINE=true \
+          NPM_CONFIG_AUDIT=false \
+          NPM_CONFIG_FUND=false \
           bash scripts/install-workspaces.sh
+          # Reclaim ~600-800 MB of restored npm tarballs on exact cache hit:
+          # nothing after install reads .gatetest/npm-cache, and actions/cache
+          # post-step is a no-op when cache-hit=true (GT-1.3 disk diet).
+          if [ "${{ steps.npm-cache.outputs.cache-hit }}" = "true" ]; then
+            rm -rf "$PWD/.gatetest/npm-cache"
+            echo "disk-diet: reclaimed .gatetest/npm-cache; $(df -h . | tail -1)"
+          fi
+          # Reclaim ~250-350 MB of vscode-extension/node_modules after npm ci
+          # has verified vscode-extension/package-lock.json: zero steps in
+          # CI — merge gate read vscode-extension/node_modules (GT-1.3 phase 2B).
+          rm -rf "$PWD/vscode-extension/node_modules"
+          echo "disk-diet: reclaimed vscode-extension/node_modules; $(df -h . | tail -1)"
 
       # FAST-FAIL STATIC GATE (~20-35 s across 4 concurrent lanes). Runs right
       # after install and BEFORE the test/PG/browser lanes so a TypeScript,
@@ -220,7 +234,7 @@ jobs:
       - name: Fast-fail static gate as concurrent lanes (tsc, lint, modules-load, secrets, stale-doc, sovereign-oracles)
         run: |
           node scripts/ci/run-lanes.js --timeout-ms 300000 --max-parallel 4 \
-            --lane 'tsc=cd website && npx tsc --noEmit -p .' \
+            --lane 'tsc=cd website && npx tsc --noEmit -p . --incremental false' \
             --lane 'lint=npm run lint' \
             --lane 'modules-load=bash scripts/ci/check-modules-load.sh' \
             --lane 'secrets=bash scripts/ci/check-key-shapes.sh' \
@@ -303,6 +317,11 @@ jobs:
           export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest
           export GATETEST_REQUIRE_BABEL=1
           echo "required: GATETEST_REQUIRE_BABEL=1 (non-browser shard; Chromium isolated to browser-tests lane)"
+          AVAIL_MB="$(df -Pm . | awk "NR==2 {print \$4}")"
+          if [ "${AVAIL_MB:-0}" -lt 2048 ]; then
+            export NODE_DISABLE_COMPILE_CACHE=1
+            echo "disk-diet: tight disk (${AVAIL_MB} MB free < 2048 MB), disabling NODE_COMPILE_CACHE"
+          fi
           node scripts/run-tests.js --shard 1/2 --concurrency 3 --timeout 60000 --exclude tests/browser-required-ci.test.js --exclude tests/mcp-eyes-tools.test.js --exclude tests/mobile-clipped-text.test.js --exclude tests/not-checked-live-table.test.js --timings "$SUITE_TMP/test-timings.json" --slowest 15 tests/*.test.js 2>&1 | tee "$SUITE_TMP/test-suite.tap"
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
@@ -318,6 +337,11 @@ jobs:
           export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest
           export GATETEST_REQUIRE_BABEL=1
           echo "required: GATETEST_REQUIRE_BABEL=1 (non-browser shard; Chromium isolated to browser-tests lane)"
+          AVAIL_MB="$(df -Pm . | awk "NR==2 {print \$4}")"
+          if [ "${AVAIL_MB:-0}" -lt 2048 ]; then
+            export NODE_DISABLE_COMPILE_CACHE=1
+            echo "disk-diet: tight disk (${AVAIL_MB} MB free < 2048 MB), disabling NODE_COMPILE_CACHE"
+          fi
           node scripts/run-tests.js --shard 2/2 --concurrency 3 --timeout 60000 --exclude tests/browser-required-ci.test.js --exclude tests/mcp-eyes-tools.test.js --exclude tests/mobile-clipped-text.test.js --exclude tests/not-checked-live-table.test.js --timings "$SUITE_TMP/test-timings.json" --slowest 15 tests/*.test.js 2>&1 | tee "$SUITE_TMP/test-suite.tap"
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
@@ -333,6 +357,7 @@ jobs:
           export GATETEST_REQUIRE_BABEL=1
           export GATETEST_REQUIRE_BROWSER=1
           export PLAYWRIGHT_BROWSERS_PATH="$PWD/website/.pw"
+          trap "rm -rf \"$PWD/website/.pw\"" EXIT
           echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"
           bash scripts/ops/playwright-chromium.sh install
           bash scripts/ops/playwright-chromium.sh probe
@@ -373,4 +398,7 @@ jobs:
       # (so a stale deploy stays visible) and the changelog, and both were
       # blocking on GitHub's Test + Build.
       - name: Website builds clean
-        run: cd website && npm run build
+        run: |
+          set -euo pipefail
+          trap "rm -rf \"$PWD/website/.next\"" EXIT
+          cd website && npm run build
