@@ -8,7 +8,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { normalizeRepo, normalizeSha, MAX_REPORT_BYTES, SUBMIT_FAILURE_EXIT_CODE, formatSubmitFailure } = require('./estate-daily-intake');
+const { normalizeRepo, normalizeSha, MAX_REPORT_BYTES, SUBMIT_FAILURE_EXIT_CODE, formatSubmitFailure, verifyEstateReportSubmission } = require('./estate-daily-intake');
 const { signReport, readGitHeadSha, MIN_SIGNING_KEY_LENGTH } = require('./report-provenance');
 const { isOffline } = require('./offline');
 const { redactForLog } = require('./redact');
@@ -20,6 +20,7 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_TIMEOUT_MS = 120_000;
 const MAX_GIT_CONFIG_BYTES = 256 * 1024;
 const TOKEN_VALUE_RE = /^[\x21-\x7e]{8,512}$/;
+const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 const pathPrefix = (d) => (d.endsWith(path.sep) ? d : d + path.sep);
@@ -113,7 +114,7 @@ function validateEndpointUrl(rawUrl, explicitOverride) {
 }
 
 function scrubMessage(text, secrets = []) {
-  let out = String(text || '');
+  let out = String(text || '').replace(/[\r\n]+/g, ' ');
   for (const s of secrets) if (typeof s === 'string' && s.length >= 6) out = out.split(s).join('[REDACTED]');
   return redactForLog(out, 500);
 }
@@ -125,9 +126,16 @@ function makeFailure(code, rawError, { statusCode = null, accepted = false, secr
   return { ok: false, accepted: false, exitCode: SUBMIT_FAILURE_EXIT_CODE, statusCode, code, message: scrubMessage(formatted.message, secrets) };
 }
 
-function formatAcceptedLine(data, repo, commitSha) {
-  const idPart = data && data.id !== undefined && data.id !== null ? ` id=${data.id}` : '';
-  return `${data && data.duplicate === true ? 'SUBMIT: DUPLICATE' : 'SUBMIT: ACCEPTED'}${idPart} repo=${repo} sha=${commitSha}`;
+function sanitizeAcceptedId(id, secrets = []) {
+  if (id === undefined || id === null) return null;
+  if (typeof id === 'number') return Number.isFinite(id) ? id : 'redacted';
+  return typeof id === 'string' && SAFE_ID_RE.test(id) ? scrubMessage(id, secrets) : 'redacted';
+}
+
+function formatAcceptedLine(data, repo, commitSha, secrets = []) {
+  const safeId = sanitizeAcceptedId(data && data.id, secrets);
+  const idPart = safeId !== null ? ` id=${safeId}` : '';
+  return scrubMessage(`${data && data.duplicate === true ? 'SUBMIT: DUPLICATE' : 'SUBMIT: ACCEPTED'}${idPart} repo=${repo} sha=${commitSha}`, secrets);
 }
 
 /** Submit a signed full GateTest report to the ADR-027 estate intake endpoint (fail-closed). */
@@ -172,6 +180,8 @@ async function submitEstateReport(opts = {}) {
   const body = JSON.stringify(signedReport);
   const bytes = Buffer.byteLength(body, 'utf8');
   if (bytes > MAX_REPORT_BYTES) return makeFailure('too-large', `report payload (${bytes} bytes) exceeds maximum ${MAX_REPORT_BYTES} bytes`, { secrets });
+  const precheck = verifyEstateReportSubmission({ repo: repoCheck.repo, tokenRepo: repoCheck.repo, signingKey, payloadBytes: bytes, report: JSON.parse(body), commitSha });
+  if (!precheck.ok || !precheck.accepted) return makeFailure(precheck.code || 'invalid-report', precheck.detail || 'report failed local intake verification', { secrets });
 
   const doFetch = typeof opts.fetchImpl === 'function' ? opts.fetchImpl : (typeof globalThis.fetch === 'function' ? globalThis.fetch : null);
   if (!doFetch) return makeFailure('no-fetch', 'fetch implementation unavailable', { secrets });
@@ -193,7 +203,7 @@ async function submitEstateReport(opts = {}) {
     let data = null;
     try { data = await res.json(); } catch { data = null; } // error-ok — non-JSON body handled below
     if (res.status >= 200 && res.status < 300 && data && data.accepted === true) {
-      return { ok: true, statusCode: res.status, accepted: true, duplicate: Boolean(data.duplicate), id: data.id ?? null, record: data.record || null, message: formatAcceptedLine(data, repoCheck.repo, commitSha) };
+      return { ok: true, statusCode: res.status, accepted: true, duplicate: Boolean(data.duplicate), id: sanitizeAcceptedId(data.id, secrets), record: data.record || null, message: formatAcceptedLine(data, repoCheck.repo, commitSha, secrets) };
     }
     const code = (data && (data.code || data.reason)) || `http-${res.status}`;
     const detail = (data && (data.detail || data.message)) || (res.status >= 200 && res.status < 300 ? 'intake did not confirm accepted: true' : '');

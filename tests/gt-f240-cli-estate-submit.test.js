@@ -171,17 +171,22 @@ describe('GT-F.240 CLI --submit flag and ADR-027 estate intake client', () => {
     }
   });
 
-  it('fails closed with exit 4 and ZERO network egress on missing credentials, offline/sovereign mode, and non-full suite', async () => {
+  it('fails closed with exit 4 and ZERO network egress on missing credentials, offline/sovereign, baseline, diff, report-only, and non-full suite', async () => {
     const dir = makeTempRepo();
     try {
       received = [];
+      const fullEnv = { GATETEST_ESTATE_INTAKE_TOKEN: FIXTURE_AUTH, GATETEST_REPORT_SIGNING_KEY: FIXTURE_HMAC_GOOD };
+      const base = ['--submit', '--submit-url', endpointUrl, '--submit-repo', REPO_SLUG, '--no-artifacts', '--project', dir];
       const cases = [
-        [['--suite', 'full', '--submit', '--submit-url', endpointUrl, '--submit-repo', REPO_SLUG, '--no-artifacts', '--project', dir], { GATETEST_REPORT_SIGNING_KEY: FIXTURE_HMAC_GOOD }],
-        [['--suite', 'full', '--submit', '--submit-url', endpointUrl, '--submit-repo', REPO_SLUG, '--no-artifacts', '--project', dir], { GATETEST_ESTATE_INTAKE_TOKEN: FIXTURE_AUTH }],
-        [['--suite', 'full', '--submit', '--offline', '--submit-url', endpointUrl, '--submit-repo', REPO_SLUG, '--no-artifacts', '--project', dir], { GATETEST_ESTATE_INTAKE_TOKEN: FIXTURE_AUTH, GATETEST_REPORT_SIGNING_KEY: FIXTURE_HMAC_GOOD }],
-        [['--suite', 'full', '--submit', '--sovereign', '--submit-url', endpointUrl, '--submit-repo', REPO_SLUG, '--no-artifacts', '--project', dir], { GATETEST_ESTATE_INTAKE_TOKEN: FIXTURE_AUTH, GATETEST_REPORT_SIGNING_KEY: FIXTURE_HMAC_GOOD }],
-        [['--suite', 'full', '--submit', '--submit-url', endpointUrl, '--submit-repo', REPO_SLUG, '--no-artifacts', '--project', dir], { GATETEST_OFFLINE: 'true', GATETEST_ESTATE_INTAKE_TOKEN: FIXTURE_AUTH, GATETEST_REPORT_SIGNING_KEY: FIXTURE_HMAC_GOOD }],
-        [['--suite', 'quick', '--submit', '--submit-url', endpointUrl, '--submit-repo', REPO_SLUG, '--no-artifacts', '--project', dir], { GATETEST_ESTATE_INTAKE_TOKEN: FIXTURE_AUTH, GATETEST_REPORT_SIGNING_KEY: FIXTURE_HMAC_GOOD }],
+        [['--suite', 'full', ...base], { GATETEST_REPORT_SIGNING_KEY: FIXTURE_HMAC_GOOD }],
+        [['--suite', 'full', ...base], { GATETEST_ESTATE_INTAKE_TOKEN: FIXTURE_AUTH }],
+        [['--suite', 'full', '--offline', ...base], fullEnv],
+        [['--suite', 'full', '--sovereign', ...base], fullEnv],
+        [['--suite', 'full', ...base], { ...fullEnv, GATETEST_OFFLINE: 'true' }],
+        [['--suite', 'quick', ...base], fullEnv],
+        [['--suite', 'full', '--baseline', ...base], fullEnv],
+        [['--suite', 'full', '--diff', ...base], fullEnv],
+        [['--suite', 'full', '--report-only', ...base], fullEnv],
       ];
       for (const [cliArgs, env] of cases) {
         const res = await runCli(cliArgs, env);
@@ -216,7 +221,21 @@ describe('GT-F.240 CLI --submit flag and ADR-027 estate intake client', () => {
       fetchImpl: async () => { throw new Error(`ECONNREFUSED Bearer ${FIXTURE_AUTH} key=${FIXTURE_HMAC_GOOD}`); },
     });
     assert.deepEqual([leaked.ok, leaked.exitCode], [false, SUBMIT_FAILURE_EXIT_CODE]);
-    assert.equal(leaked.message.includes(FIXTURE_AUTH), false);
-    assert.equal(leaked.message.includes(FIXTURE_HMAC_GOOD), false);
+    assert.equal(leaked.message.includes(FIXTURE_AUTH) || leaked.message.includes(FIXTURE_HMAC_GOOD), false);
+
+    // Budgeted/capped report fails closed locally before fetch; hostile 200 id is sanitized & scrubbed.
+    const capped = makeUnitReport();
+    capped.provenance.honesty.budgetLimited = true;
+    const capRes = await submitEstateReport({ report: capped, repo: REPO_SLUG, endpointUrl, token: FIXTURE_AUTH, signingKey: FIXTURE_HMAC_GOOD, env: {}, fetchImpl: async () => { calls++; } });
+    assert.deepEqual([capRes.ok, capRes.exitCode, capRes.code, calls], [false, SUBMIT_FAILURE_EXIT_CODE, 'not-full', 0]);
+
+    for (const badId of [`leak-${FIXTURE_AUTH}-${FIXTURE_HMAC_GOOD}\ninjected`, `leak-${FIXTURE_AUTH}-${FIXTURE_HMAC_GOOD}`]) {
+      const okRes = await submitEstateReport({
+        report: makeUnitReport(), repo: REPO_SLUG, endpointUrl, token: FIXTURE_AUTH, signingKey: FIXTURE_HMAC_GOOD, env: {},
+        fetchImpl: async () => ({ status: 200, json: async () => ({ ok: true, accepted: true, id: badId }) }),
+      });
+      assert.equal(okRes.ok, true);
+      assert.equal(okRes.message.includes(FIXTURE_AUTH) || okRes.message.includes(FIXTURE_HMAC_GOOD) || /[\r\n]/.test(okRes.message), false, okRes.message);
+    }
   });
 });

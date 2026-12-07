@@ -283,7 +283,8 @@ const HELP = `
                        enforcement (zero unproven rules may block), air-gapped
                        offline mode (--offline), and telemetry suppression in
                        a single flag.
-    --submit           Sign and POST full-suite report to ADR-027 estate intake (exit 4 on failure)
+    --submit           Sign and POST full-suite report to ADR-027 estate intake
+                       (requires GATETEST_ESTATE_INTAKE_TOKEN & GATETEST_REPORT_SIGNING_KEY; exit 4 on failure)
     --submit-url <url> Override estate intake endpoint URL (or GATETEST_ESTATE_INTAKE_URL)
     --submit-repo <slug>
                        Override owner/repo slug for --submit (or GATETEST_ESTATE_REPO)
@@ -1315,6 +1316,10 @@ async function main() {
   // snapshot. Capturing is setup, not a gate run — exit green so a team
   // can baseline a red repo, which is the entire point.
   if (args.baseline) {
+    if (args.submit === true) {
+      console.error('SUBMIT: NOT SENT — --submit cannot be combined with --baseline');
+      return finish(summary, require('../src/core/estate-daily-intake').SUBMIT_FAILURE_EXIT_CODE);
+    }
     const b = summary.baseline || {};
     if (b.error) {
       console.error(`\n  \x1b[31m[GateTest] Baseline capture failed: ${b.error}\x1b[0m\n`);
