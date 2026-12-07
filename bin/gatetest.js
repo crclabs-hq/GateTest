@@ -276,6 +276,9 @@ const HELP = `
     --no-enforce-standing
                        Opt out of CLI rule-standing enforcement (prints a loud
                        notice; also gate.enforceStanding: false or GATETEST_ENFORCE_STANDING=0).
+    --ai-referee       Opt into demote-only BYOK AI referee (requires
+                       GATETEST_BYOK_API_KEY; fails closed as not_refereed).
+    --no-ai-referee    Opt out of AI referee (overrides env/config; wins if paired).
     --sovereign        Sovereign appliance mode: activates strict rule-standing
                        enforcement (zero unproven rules may block), air-gapped
                        offline mode (--offline), and telemetry suppression in
@@ -795,6 +798,7 @@ async function main() {
     const result = await runDoctor({
       projectRoot,
       probeAnthropic: !args.doctorQuick && !isOffline(),
+      ...(args.noAiReferee === true ? { aiReferee: false } : (args.aiReferee === true ? { aiReferee: true } : {})),
     });
     console.log(renderDoctor(result));
     process.exit(result.summary.bad > 0 ? 1 : 0);
@@ -971,36 +975,21 @@ async function main() {
     silent: jsonMode,
     sarif: args.sarif || false,
     gitlab: args.gitlab || false,
-    // --all restores the full per-module finding dump. Default output is a
-    // ranked shortlist: 813 streamed warnings reads as noise and the
-    // developer stops running the tool.
-    showAll: args.all || false,
-    // Issue #770 — every module's elapsed plus a running total, printed
-    // once after the run. Default output (no flag) is unchanged.
-    timings: args.timings || false,
+    showAll: args.all || false, // --all restores full per-module finding dump instead of ranked shortlist.
+    timings: args.timings || false, // Issue #770: print every module's elapsed + running total.
     junit: args.junit || false,
     compliance: args.compliance || false,
     cra: args.cra || false,
     eaa: args.eaa || false,
     githubAnnotations: args.githubAnnotations || false,
-    // Report-only mode — gate reports findings but never fails the
-    // workflow on them. Strict mode (default OFF) reverses this and
-    // blocks on confident errors. See `runner.js` for the mechanism.
-    reportOnly: args.reportOnly === true && args.strict !== true,
-    // --strict also makes an EMPTY scan (no source files under the root) a
-    // failed gate — see runner.js `nothingChecked`.
-    strict: args.strict === true,
-    // Move 15 (onboarding mode) — already validated above; the
-    // `.gatetest.json` `reportOnlyUntil` fallback is read inside
-    // GateTestRunner's constructor when this is absent.
+    reportOnly: args.reportOnly === true && args.strict !== true, // Report-only unless --strict overrides.
+    strict: args.strict === true, // --strict also fails an empty scan (runner.js nothingChecked).
     ...(typeof args.reportOnlyUntil === 'string' ? { reportOnlyUntil: args.reportOnlyUntil } : {}),
-    // The Fifty, move 14 — CLI flag wins; config key / env var are read
-    // inside GateTestRunner's constructor when this is absent.
     ...(args.modelVerdictsBlock === true ? { modelVerdictsBlock: true } : {}),
     // ADR-021 Stage 2 (KI 242): plain CLI enforces standing by default; first-party internal wrapper keeps raw CI/corpus checks.
     cli: !require('../src/core/licensed-modules').isFirstPartyGranted(),
     ...(args.enforceStanding === true ? { enforceStanding: true } : (args.noEnforceStanding === true ? { enforceStanding: false } : {})),
-    // Sovereign appliance posture — strict standing (zero unproven blocking).
+    ...(args.noAiReferee === true ? { aiReferee: false } : (args.aiReferee === true ? { aiReferee: true } : {})),
     ...(args.sovereign === true ? { sovereign: true } : {}),
     ...(args.baseline ? { captureBaseline: true } : {}),
     ...(incrementalSince ? { incrementalSince } : {}),

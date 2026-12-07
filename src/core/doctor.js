@@ -141,7 +141,7 @@ function inspectConfig(projectRoot) {
       .find((f) => fs.existsSync(path.join(projectRoot, f))) || null;
     const present = Boolean(file);
     const parseError = warned.find((w) => /Failed to parse/.test(w)) || null;
-    return { present, file, parseError, entries: cfg.unknownKeyEntries || [] };
+    return { present, file, parseError, entries: cfg.unknownKeyEntries || [], config: cfg };
   } finally {
     console.error = original;
   }
@@ -305,6 +305,13 @@ async function runDoctor(opts = {}) {
   // ── 6e. TypeScript parser: without it every .ts/.tsx file is NOT CHECKED ──
   recordTypeScript(record);
 
+  // ── 6f. Demote-only BYOK AI referee posture (GT-F.329) ────────────
+  recordAiReferee(record, {
+    config: cfgReport.config,
+    env: opts.env || process.env,
+    ...(typeof opts.aiReferee === 'boolean' ? { aiReferee: opts.aiReferee } : {}),
+  });
+
   // ── 7. Disk space (lightweight check) ───────
   try {
     const diskCheck = trySh('df -h .', { cwd: projectRoot });
@@ -321,6 +328,37 @@ function recordTypeScript(record, resolve) {
   const ts = typescriptStatus(resolve);
   if (ts.available) record('ok', 'typescript resolves: .ts/.tsx/.mts files are analysed');
   else record('warn', `typescript is not installed: ${ts.reason}`, 'Install: npm i -D typescript  (an optional peer; without it every TypeScript file is reported NOT CHECKED)');
+}
+
+/** Demote-only BYOK AI referee posture (GT-F.329): silent when off; active (ok) or fail-closed warn when opted in. */
+function recordAiReferee(record, opts = {}) {
+  const { resolveAiRefereeConfig } = require('./runner-ai-referee');
+  const { resolveRefereeKey } = require('./ai-referee');
+  const env = opts.env || process.env;
+  const options = typeof opts.aiReferee === 'boolean' ? { aiReferee: opts.aiReferee } : (opts.options || {});
+  const cfg = resolveAiRefereeConfig({ config: opts.config, options, env });
+  if (!cfg.enabled) return;
+  if (env && env.GATETEST_OFFLINE === '1') {
+    record(
+      'warn',
+      `ai-referee opted in (${cfg.source}) but GATETEST_OFFLINE=1 — fail-closed not_refereed (blockers remain BLOCKED)`,
+      'Unset GATETEST_OFFLINE or omit --offline to allow BYOK referee calls',
+    );
+    return;
+  }
+  const keyInfo = resolveRefereeKey({ env });
+  if (keyInfo.apiKey) {
+    record('ok', `ai-referee opted in (${cfg.source}): demote-only BYOK referee active (${keyInfo.keySource})`);
+  } else {
+    const extra = env && env.ANTHROPIC_API_KEY
+      ? ' (ANTHROPIC_API_KEY alone is not used by the BYOK referee)'
+      : '';
+    record(
+      'warn',
+      `ai-referee opted in (${cfg.source}) but GATETEST_BYOK_API_KEY is not set — fail-closed not_refereed (blockers remain BLOCKED)`,
+      `Set a BYOK key: export GATETEST_BYOK_API_KEY=sk-ant-...${extra}`,
+    );
+  }
 }
 
 /** Patch SLA line: ok / behind / breach, or the three-state "not checked" with the reason. */
@@ -379,4 +417,4 @@ function renderDoctor(result) {
   return out.join('\n');
 }
 
-module.exports = { runDoctor, renderDoctor, probeAnthropic, inspectGateWorkflow, inspectConfig, recordPatchSla, recordTypeScript };
+module.exports = { runDoctor, renderDoctor, probeAnthropic, inspectGateWorkflow, inspectConfig, recordPatchSla, recordTypeScript, recordAiReferee };

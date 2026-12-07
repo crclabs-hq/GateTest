@@ -319,6 +319,8 @@ function buildJsonOutput(summary, ctx) {
     // message}` each — always an array, so an empty list says "none".
     notChecked: [...(Array.isArray(summary.notChecked) ? summary.notChecked : []), ...moduleNotChecked(moduleTimings, notChecked), ...partialNotChecked(summary)],
     fileSizeLimit: summary.fileSizeLimit || null,
+    // GT-F.329: demote-only BYOK AI referee summary; omitted when off by default.
+    ...(summary.aiReferee ? { aiReferee: summary.aiReferee } : {}),
   };
 }
 
