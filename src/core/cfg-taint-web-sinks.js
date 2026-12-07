@@ -422,7 +422,7 @@ function analyzeJsWebSinks(program, structuralRedirectSanitizers = new Set()) {
 function applyCfgTaintResult(data, cfg, hasReqSrc, rel) {
   if (!cfg) return;
   if (cfg.status === 'analyzed') {
-    if (cfg.findings.length > 0) data.cfgFindings = hasReqSrc ? cfg.findings : cfg.findings.filter((f) => f.sink === 'xss' || f.sink === 'open-redirect');
+    if (cfg.findings.length > 0) data.cfgFindings = hasReqSrc ? cfg.findings : cfg.findings.filter((f) => (f.sink === 'xss' || f.sink === 'open-redirect') && !(f.structural && f.proven === false));
     if (Array.isArray(cfg.notChecked) && cfg.notChecked.length > 0) {
       const reason = cfg.notChecked.map((s) => { const idx = rel ? s.indexOf(rel) : -1; return idx >= 0 ? s.slice(idx) : s; }).join('; ');
       data.cfgNotChecked = { file: rel, status: 'not_checked_partial', reasonKind: 'not-examined', reason };

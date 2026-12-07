@@ -378,6 +378,8 @@ describe('GT-F.325: AST/CFG XSS & Open Redirect Recall (CWE-79, CWE-601)', () =>
         'src/safe-redirect.js': 'const allow = new Set(["https://example.test/ok"]);\nexport const isRedirectAllowed = (url) => {\n  let ok = false;\n  for (const a of allow) { ok = ok || url === a; }\n  return ok;\n};',
         'src/vuln-destructured.js': 'export const go = ({ query }, res) => { res.redirect(query.to); };\n',
         'src/safe-destructured.js': 'export const go = ({ query }, res) => { const to = query.to; if (allowlist.has(to)) res.redirect(to); };\n',
+        'src/vuln-destructured-href.js': 'export const greet = ({ query }, res) => { res.send(`<a href="${query.next}">Continue</a>`); };\n',
+        'src/safe-mail-template.js': 'function escapeHtml(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }\nfunction mailShell(title, link) { const html = `<div><h1>${escapeHtml(title)}</h1><a href="${escapeHtml(link)}">Open</a></div>`; return { text: title, html }; }\nexport function verifyEmail({ to, link }) { const body = mailShell("Confirm", link); return { to, subject: "Confirm", ...body }; }\n',
       };
       for (const [rel, body] of Object.entries(fixtures)) fs.writeFileSync(path.join(root, rel), body);
       const checks = [];
@@ -386,7 +388,8 @@ describe('GT-F.325: AST/CFG XSS & Open Redirect Recall (CWE-79, CWE-601)', () =>
       assert.ok(failed.some((c) => c.file === 'src/vuln-angular.js' && /dom-inject/.test(c.rule) && c.line === 4), JSON.stringify(failed));
       assert.ok(failed.some((c) => c.file === 'src/vuln-redirect.js' && /redirect/.test(c.rule) && c.line === 4), JSON.stringify(failed));
       assert.ok(failed.some((c) => c.file === 'src/vuln-destructured.js' && /redirect/.test(c.rule) && c.line === 1), JSON.stringify(failed));
-      for (const q of ['src/safe-angular.js', 'src/safe-redirect.js', 'src/safe-destructured.js']) assert.deepStrictEqual(failed.filter((c) => c.file === q), [], q);
+      assert.ok(failed.some((c) => c.file === 'src/vuln-destructured-href.js' && /dom-inject/.test(c.rule) && c.line === 1), JSON.stringify(failed));
+      for (const q of ['src/safe-angular.js', 'src/safe-redirect.js', 'src/safe-destructured.js', 'src/safe-mail-template.js']) assert.deepStrictEqual(failed.filter((c) => c.file === q), [], q);
       assert.deepStrictEqual(checks.filter((c) => c.notChecked), []);
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
