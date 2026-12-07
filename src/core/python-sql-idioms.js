@@ -4,7 +4,7 @@
  * Oracle `'"%s".currval'` sequence helpers, and DDL `CREATE|ALTER|DROP DATABASE` suffix helpers.
  */
 const { tokenizePython, splitLogicalLines } = require('./ast-python-lexer');
-const { nameSites, computedNameCouldBe, dynamicLookups, dynamicallyReachable, enclosingClass, classAncestry, defParams, argumentFor, closingBracket, INPUT_RE, IDENT_RE } = require('./python-cross-def');
+const { nameSites, computedNameCouldBe, dynamicLookups, dynamicallyReachable, enclosingClass, classAncestry, maskedOf, defParams, argumentFor, closingBracket, INPUT_RE, IDENT_RE } = require('./python-cross-def');
 const TX_MODES = new Set(['DEFERRED', 'IMMEDIATE', 'EXCLUSIVE', 'READ UNCOMMITTED', 'READ COMMITTED', 'REPEATABLE READ', 'SERIALIZABLE']);
 const TX_ATTR = /^self\s*\.\s*(_?(?:transaction_mode|isolation_level))$/, SEQ_FN = /^_(?:get_)?(?:[a-z_]*_)?sequence_name$/, DDL_FN = /^_?(?:sql_table_creation_suffix|get_database_create_suffix|[a-z_]*creation_suffix|[a-z_]*create_suffix)$/;
 const BEGIN_RE = { fstring: /^\s*BEGIN\s+\{([^{}]+)\}(?:\s+TRANSACTION)?\s*$/i, percent: /^\s*BEGIN\s+%s(?:\s+TRANSACTION)?\s*$/i, format: /^\s*BEGIN\s+\{\}(?:\s+TRANSACTION)?\s*$/i };
@@ -14,14 +14,53 @@ const ASSIGN_OPS = new Set(['=', '+=', '-=', '*=', '/=', '//=', '%=', '**=', '&=
 const isPlainStr = (t) => Boolean(t && t.type === 'string' && !t.prefix.includes('f')), isTxLit = (t) => isPlainStr(t) && TX_MODES.has(t.value.trim().toUpperCase());
 const isOpen = (t) => t?.type === 'punct' && (t.value === '(' || t.value === '[' || t.value === '{'), isClose = (t) => t?.type === 'punct' && (t.value === ')' || t.value === ']' || t.value === '}');
 const SEMI = { type: 'punct', value: ';' };
+const DIRECT_CLS_RE = /^[^\S\n]*class\s+([A-Za-z_]\w*)\s*(?:\(([^)]*)\))?\s*:/gm;
+function scanFExpr(s, i, out, emitSelf, rec = 0) {
+  if (rec > 16) return s.length;
+  let depth = 0, q = '';
+  const start = i;
+  for (; i < s.length; i += 1) {
+    const c = s[i];
+    if (q) {
+      if (c === '\\') { i += 1; continue; }
+      if (q.length === 3 ? s.slice(i, i + 3) === q : c === q) { i += q.length - 1; q = ''; }
+      continue;
+    }
+    if (c === "'" || c === '"') { q = s[i + 1] === c && s[i + 2] === c ? c + c + c : c; i += q.length - 1; continue; }
+    if (c === '(' || c === '[' || c === '{') { depth += 1; continue; }
+    if (c === ')' || c === ']') { if (depth > 0) depth -= 1; continue; }
+    if (c === '}') {
+      if (depth === 0) { if (emitSelf) { const ex = s.slice(start, i).trim(); if (ex) out.push(ex); } return i; }
+      depth -= 1; continue;
+    }
+    if (c === ':' && depth === 0) {
+      if (emitSelf) { const ex = s.slice(start, i).trim(); if (ex) out.push(ex); }
+      for (i += 1; i < s.length; i += 1) {
+        if (s[i] === '{') i = scanFExpr(s, i + 1, out, true, rec + 1);
+        else if (s[i] === '}') return i;
+      }
+      return s.length;
+    }
+  }
+  if (emitSelf) { const ex = s.slice(start).trim(); if (ex) out.push(ex); }
+  return s.length;
+}
+function extractFormatSpecExprs(body) {
+  const out = [];
+  for (let i = 0; i < body.length; i += 1) {
+    if (body[i] === '{') { if (body[i + 1] === '{') { i += 1; continue; } i = scanFExpr(body, i + 1, out, false); }
+    else if (body[i] === '}' && body[i + 1] === '}') i += 1;
+  }
+  return out;
+}
 function expandTokens(tk, d = 0) {
-  if (d >= 6 || !tk.some((t) => t.type === 'string' && t.interpolations?.length > 0)) return tk;
+  if (d >= 6 || !tk.some((t) => t.type === 'string' && t.prefix.includes('f') && t.value.includes('{'))) return tk;
   const out = [];
   for (const t of tk) {
     out.push(t);
-    if (t.type !== 'string' || !t.interpolations?.length) continue;
-    for (const ex of t.interpolations) out.push(SEMI, ...expandTokens(tokenizePython(ex), d + 1), SEMI);
-    if (t.prefix.includes('f') && /:[^{}]*\{/.test(t.value)) for (const m of t.value.matchAll(/:[^{}]*\{([^{}]+)\}/g)) out.push(SEMI, ...expandTokens(tokenizePython(m[1]), d + 1), SEMI);
+    if (t.type !== 'string' || !t.prefix.includes('f') || !t.value.includes('{')) continue;
+    for (const ex of t.interpolations || []) out.push(SEMI, ...expandTokens(tokenizePython(ex), d + 1), SEMI);
+    for (const ex of extractFormatSpecExprs(t.value)) out.push(SEMI, ...expandTokens(tokenizePython(ex), d + 1), SEMI);
   }
   return out;
 }
@@ -31,14 +70,47 @@ let _tokCache = { src: null, stmts: null };
 const logicalLinesOf = (text) => (_tokCache.src === text ? _tokCache.stmts : (_tokCache = { src: text, stmts: splitLogicalLines(tokenizePython(text)) }).stmts);
 const matchClose = (toks, open) => { if (!isOpen(toks[open])) return -1; for (let i = open, d = 0; i < toks.length; i += 1) { if (isOpen(toks[i])) d += 1; else if (isClose(toks[i]) && --d === 0) return i; } return -1; };
 const unwrapToks = (toks) => { let a = toks; while (a.length >= 2 && a[0].type === 'punct' && a[0].value === '(' && matchClose(a, 0) === a.length - 1) a = a.slice(1, -1); return a; };
-const toksToText = (toks) => toks.map((t) => (t.type === 'string' ? (t.prefix.includes('f') ? `f"${t.value}"` : '""') : t.value)).join(' ');
+const toksToText = (toks) => toks.map((t) => (t.type === 'string' ? '""' : t.value)).join(' ');
 const toksHaveInput = (toks) => INPUT_RE.test(toksToText(expandTokens(toks)));
 const blockEnd = (stmts, i) => { let e = i; for (let j = i + 1; j < stmts.length && stmts[j].indent > stmts[i].indent; j += 1) e = j; return e; };
-const stmtIdxAt = (stmts, line1) => { let b = -1; for (let i = 0; i < stmts.length && stmts[i].line <= line1; i += 1) b = i; return b; };
+const stmtIdxAt = (stmts, line1) => { let b = -1; for (let i = 0; i < stmts.length && stmts[i].line <= line1; i += 1) { if (stmts[i].line === line1) return i; b = i; } return b; };
 const splitToks = (toks, sep) => { const out = []; let d = 0, cur = []; for (const t of toks) { if (isOpen(t)) d += 1; else if (isClose(t) && d > 0) d -= 1; if (d === 0 && t.type !== 'string' && t.value === sep) { out.push(cur); cur = []; } else cur.push(t); } return [...out, cur]; };
 const splitTernary = (toks) => { const a = splitToks(toks, 'if'), b = a.length === 2 ? splitToks(a[1], 'else') : []; return b.length === 2 ? { thenT: a[0], condT: b[0], elseT: b[1] } : null; };
+const parseBasesText = (raw) => (!raw || !raw.trim() ? [] : raw.split(',').map((p) => p.trim()).filter(Boolean).map((p) => (IDENT_RE.test(p) ? p : '*')));
+function definedClassesOf(repo) {
+  if (repo._pyDefinedCls) return repo._pyDefinedCls;
+  const defined = new Set(), bases = new Map();
+  for (const src of repo.texts().sources) {
+    if (!/\.pyi?$/.test(src.rel) || !/\bclass\b/.test(src.text)) continue;
+    for (const m of maskedOf(repo, src).matchAll(DIRECT_CLS_RE)) {
+      defined.add(m[1]);
+      if (!bases.has(m[1])) bases.set(m[1], new Set());
+      for (const b of parseBasesText(m[2])) bases.get(m[1]).add(b);
+    }
+  }
+  return (repo._pyDefinedCls = { defined, bases });
+}
+const directBasesOfStmt = (tk) => { if (tk[2]?.value !== '(') return []; const cl = matchClose(tk, 2); return cl < 0 ? ['*'] : splitToks(tk.slice(3, cl), ',').filter((p) => p.length > 0).map((p) => (p.length === 1 && p[0].type === 'ident' ? p[0].value : '*')); };
+function allAncestorsKnown(repo, stmts, cls) {
+  if (!cls) return false;
+  const ownBases = directBasesOfStmt(stmts[cls.start].tokens);
+  if (ownBases.length === 0) return true;
+  if (ownBases.some((b) => b === '*')) return false;
+  if (repo && repo.texts().blind) return false;
+  const map = repo ? definedClassesOf(repo) : null;
+  const localDefs = map ? null : new Map(stmts.filter((s) => s.tokens[0]?.value === 'class' && s.tokens[1]?.type === 'ident').map((s) => [s.tokens[1].value, directBasesOfStmt(s.tokens)]));
+  const q = [...ownBases], seen = new Set([cls.name]);
+  while (q.length > 0) {
+    const cur = q.pop();
+    if (cur === 'object' || seen.has(cur)) continue;
+    seen.add(cur);
+    if (map ? !map.defined.has(cur) : !localDefs.has(cur)) return false;
+    for (const b of (map ? map.bases.get(cur) : localDefs.get(cur)) || []) { if (b === '*') return false; q.push(b); }
+  }
+  return true;
+}
 const sameHierarchy = (repo, c1, c2) => { if (!c1 || !c2 || c1 === c2) return true; const anc = classAncestry(repo); return Boolean(anc.get(c1)?.has(c2) || anc.get(c2)?.has(c1) || [...anc.values()].some((s) => s.has(c1) && s.has(c2))); };
-const classOrAncestorDefines = (repo, masked, defLine, cls, fn, sites, helpers) => { if (helpers.classDefines(masked, defLine, fn)) return true; const anc = cls ? classAncestry(repo) : null, myAnc = anc?.get(cls); return Boolean(myAnc && [...myAnc].every((a) => a === 'object' || anc.has(a)) && sites.defs.some((d) => myAnc.has(enclosingClass(d.masked, d.at)))); };
+const classOrAncestorDefines = (repo, masked, defLine, cls, fn, sites, helpers) => { if (helpers.classDefines(masked, defLine, fn)) return true; const anc = cls ? classAncestry(repo) : null, myAnc = anc?.get(cls), defCls = cls && repo ? definedClassesOf(repo).defined : null; return Boolean(myAnc && defCls && [...myAnc].every((a) => a === 'object' || defCls.has(a)) && sites.defs.some((d) => myAnc.has(enclosingClass(d.masked, d.at)))); };
 function enclosingBlock(stmts, idx, kind) {
   for (let i = idx - 1, lim = stmts[idx].indent; i >= 0; i -= 1) {
     if (stmts[i].indent >= lim) continue;
@@ -85,12 +157,11 @@ function isTxModesContainer(toks, stmts, cls, sc, repo, srcText) {
   const t = unwrapToks(toks);
   if (t.length === 3 && (t[0].value === 'self' || t[0].value === 'cls') && t[1].value === '.' && t[2].type === 'ident' && cls) {
     const attr = t[2].value;
-    if (hasExternalAttrWrite(repo, srcText, stmts, attr, cls, cls.name, true)) return false;
-    let found = null, writes = 0, bInd = -1;
+    if (!allAncestorsKnown(repo, stmts, cls) || hasExternalAttrWrite(repo, srcText, stmts, attr, cls, cls.name, true)) return false;
+    let found = null, writes = 0, bInd = stmts[cls.start + 1]?.indent;
     for (let i = cls.start + 1; i <= cls.end; i += 1) {
-      const st = stmts[i], tk = st.tokens, inDef = enclosingBlock(stmts, i, 'def');
-      if (bInd < 0) bInd = st.indent;
-      if ((!inDef || inDef.start < cls.start) && stmtRebinds(tk, attr)) { writes += 1; if (st.indent === bInd && tk[0]?.value === attr && tk[1]?.value === '=') found = tk.slice(2); }
+      const st = stmts[i], tk = st.tokens, inDef = enclosingBlock(stmts, i, 'def'), inCls = enclosingBlock(stmts, i, 'class');
+      if (inCls?.start === cls.start && (!inDef || inDef.start < cls.start) && stmtRebinds(tk, attr)) { writes += 1; if (st.indent === bInd && tk[0]?.value === attr && tk[1]?.value === '=') found = tk.slice(2); }
     }
     return writes === 1 && found !== null && isTxModesLit(found, true);
   }
@@ -102,8 +173,10 @@ function isTxModesContainer(toks, stmts, cls, sc, repo, srcText) {
 }
 const matchInCheck = (toks, v, neg) => { const t = unwrapToks(toks); if (t[0]?.value !== v) return null; const k = t[1]?.value === '.' && t[2]?.value === 'upper' && t[3]?.value === '(' && t[4]?.value === ')' ? 5 : 1; return neg ? (t[k]?.value === 'not' && t[k + 1]?.value === 'in' ? t.slice(k + 2) : null) : (t[k]?.value === 'in' ? t.slice(k + 1) : null); };
 const isNotNone = (toks, v) => { const t = unwrapToks(toks); return t.length === 4 && t[0].value === v && t[1].value === 'is' && t[2].value === 'not' && t[3].value === 'None'; };
-function isVarDominatedByTxGuard(varName, stmts, sc, targetIdx, cls, allowNull, repo, srcText) {
-  for (let i = sc.bodyStart; i < targetIdx; i += 1) {
+function isVarDominatedByTxGuard(varName, stmts, sc, targetIdx, cls, allowNull, repo, srcText, line1 = stmts[targetIdx].line) {
+  const targetLine = stmts[targetIdx].line;
+  if (stmts.some((s) => (s.line === targetLine || s.line === line1) && stmtRebinds(s.tokens, varName))) return false;
+  for (let i = sc.bodyStart; i < targetIdx && stmts[i].line < targetLine && stmts[i].line < line1; i += 1) {
     const tk = stmts[i].tokens;
     if (tk[0]?.value !== 'if' || stmts.slice(i, targetIdx + 1).some((s) => stmtRebinds(s.tokens, varName))) continue;
     let colon = -1;
@@ -136,14 +209,15 @@ const isBadSetattr = (tk, k, attr, allowDyn) => {
   const cl = matchClose(tk, k + 1), args = cl > k ? splitToks(tk.slice(k + 2, cl), ',') : [], a1 = args[1] ? unwrapToks(args[1]) : [];
   return cl <= k || args.some((a) => a.some((x) => isPlainStr(x) && x.value === attr)) || (allowDyn && !(args.length >= 2 && !args[0].some((x) => x.value === '*' || x.value === '**') && a1.length === 1 && isPlainStr(a1[0]) && a1[0].value !== attr));
 };
+const hasDynAttrEscape = (tk) => tk.some((x, k) => x.type === 'ident' && (x.value === '__dict__' || x.value === '__setattr__' || (x.value === 'vars' && tk[k - 1]?.value !== '.' && tk[k + 1]?.type === 'punct' && tk[k + 1]?.value === '(')));
 function hasExternalAttrWrite(repo, srcText, stmts, attr, cls, clsName, isConst = false) {
   const scan = (sList, isCur, sText) => sList.some((st, i) => {
-    const tk = expandTokens(st.tokens), enc = enclosingBlock(sList, i, 'class'), inCur = Boolean(cls && isCur && i >= cls.start && i <= cls.end);
+    const tk = expandTokens(st.tokens), enc = enclosingBlock(sList, i, 'class'), inCur = Boolean(cls && isCur && enc?.start === cls.start);
     const sameCls = !enc || !clsName || !repo || sameHierarchy(repo, clsName, enc.name), inDef = enc && enclosingBlock(sList, i, 'def');
-    if (sameCls && tk.some((x) => x.type === 'ident' && x.value === '__dict__')) return true;
+    const allowDyn = isCur || sameCls || Boolean(clsName && sText.includes(clsName));
+    if (hasDynAttrEscape(tk) && (allowDyn || tk.some((x) => isPlainStr(x) && x.value === attr))) return true;
     if (enc && sameCls && ((tk[0]?.value === 'def' && tk[1]?.value === attr) || (tk[0]?.value === 'async' && tk[1]?.value === 'def' && tk[2]?.value === attr))) return true;
     if (enc && !inCur && sameCls && (!inDef || inDef.start < enc.start) && stmtRebinds(tk, attr) && !(st.tokens[0]?.value === attr && st.tokens[1]?.value === '=' && (isConst ? isTxModesLit(st.tokens.slice(2), true) : (st.tokens.length === 3 && (isTxLit(st.tokens[2]) || st.tokens[2].value === 'None'))))) return true;
-    const allowDyn = isCur || sameCls || Boolean(clsName && sText.includes(clsName));
     return tk.some((t, k) => isBadSetattr(tk, k, attr, allowDyn) || (t.value === '.' && tk[k + 1]?.value === attr && isAttrWrite(tk, k) && (isConst || tk[k - 1]?.value !== 'self' || (!inCur && sameCls))));
   });
   const curHit = scan(stmts, true, srcText);
@@ -151,7 +225,26 @@ function hasExternalAttrWrite(repo, srcText, stmts, attr, cls, clsName, isConst 
   const curNorm = srcText.replace(/\r/g, '');
   return repo.texts().blind || computedNameCouldBe(repo, attr, clsName) || repo.texts().sources.some((s) => /\.pyi?$/.test(s.rel) && s.text.includes(attr) && s.text.replace(/\r/g, '') !== curNorm && scan(logicalLinesOf(s.text), false, s.text));
 }
-const singleTxLitVar = (v, stmts, sc, before, allowNone) => { let found = null, binds = 0; for (let i = sc.bodyStart; i <= sc.end; i += 1) if (stmtRebinds(stmts[i].tokens, v)) { binds += 1; if (i < before && stmts[i].tokens[0]?.value === v && stmts[i].tokens[1]?.value === '=') found = stmts[i].tokens.slice(2); } return binds === 1 && found?.length === 1 && ((allowNone && found[0].value === 'None') || isTxLit(found[0])); };
+function singleDirectBind(v, stmts, sc, before) {
+  const tDef = enclosingBlock(stmts, before, 'def'), tCls = enclosingBlock(stmts, before, 'class');
+  const bInd = tDef ? stmts[tDef.start + 1]?.indent : (tCls ? stmts[tCls.start + 1]?.indent : 0);
+  let bindIdx = -1, binds = 0;
+  for (let i = sc.bodyStart; i <= sc.end; i += 1) {
+    const st = stmts[i], tk = st.tokens;
+    if (!stmtRebinds(tk, v)) continue;
+    binds += 1;
+    if (i < before && st.line < stmts[before].line && st.indent === bInd
+      && enclosingBlock(stmts, i, 'def')?.start === tDef?.start
+      && enclosingBlock(stmts, i, 'class')?.start === tCls?.start
+      && tk[0]?.value === v && tk[1]?.value === '=') bindIdx = i;
+  }
+  return binds === 1 && bindIdx >= 0 ? { bindIdx, rhs: stmts[bindIdx].tokens.slice(2), tDef, tCls } : null;
+}
+function singleTxLitVar(v, stmts, sc, before, allowNone, repo, srcText) {
+  const b = singleDirectBind(v, stmts, sc, before);
+  if (!b || (!b.tDef && repo && hasExternalAttrWrite(repo, srcText, stmts, v, b.tCls, b.tCls?.name, false))) return false;
+  return b.rhs.length === 1 && ((allowNone && b.rhs[0].value === 'None') || isTxLit(b.rhs[0]));
+}
 const txRhsVar = (rhs) => { const t = unwrapToks(rhs), tern = splitTernary(t), base = tern ? unwrapToks(tern.thenT) : t; if (tern) { const e = unwrapToks(tern.elseT), c = unwrapToks(tern.condT), v = base[0]?.value; if (e.length !== 1 || e[0].value !== 'None' || !v || (c.length === 1 ? c[0].value !== v : !isNotNone(c, v))) return null; } return base.length === 1 && base[0].type === 'ident' ? base[0].value : (base.length === 5 && base[0].type === 'ident' && base.slice(1).map((x) => x.value).join('') === '.upper()' ? base[0].value : null); };
 function isBeginModeSafe(lines, at, expr, repo) {
   const e = expr.trim(), srcText = lines.join('\n'), stmts = logicalLinesOf(srcText), idx = e && !INPUT_RE.test(e) ? stmtIdxAt(stmts, at + 1) : -1;
@@ -159,25 +252,28 @@ function isBeginModeSafe(lines, at, expr, repo) {
   const attrM = TX_ATTR.exec(e);
   if (attrM) {
     const cls = enclosingBlock(stmts, idx, 'class'), attr = attrM[1];
-    if (!cls || hasExternalAttrWrite(repo, srcText, stmts, attr, cls, cls.name)) return false;
+    if (!cls || !allAncestorsKnown(repo, stmts, cls) || hasExternalAttrWrite(repo, srcText, stmts, attr, cls, cls.name)) return false;
     let count = 0;
+    const bInd = stmts[cls.start + 1]?.indent;
     for (let i = cls.start + 1; i <= cls.end; i += 1) {
-      const tk = stmts[i].tokens, inDef = enclosingBlock(stmts, i, 'def');
-      if ((!inDef || inDef.start < cls.start) && stmtRebinds(tk, attr)) { if (tk[0]?.value !== attr || tk[1]?.value !== '=' || tk.length !== 3 || (!isTxLit(tk[2]) && tk[2].value !== 'None')) return false; if (isTxLit(tk[2])) count += 1; continue; }
+      const tk = stmts[i].tokens, inDef = enclosingBlock(stmts, i, 'def'), inCls = enclosingBlock(stmts, i, 'class');
+      if (inCls?.start !== cls.start) continue;
+      if ((!inDef || inDef.start < cls.start) && stmtRebinds(tk, attr)) { if (stmts[i].indent !== bInd || tk[0]?.value !== attr || tk[1]?.value !== '=' || tk.length !== 3 || (!isTxLit(tk[2]) && tk[2].value !== 'None')) return false; if (isTxLit(tk[2])) count += 1; continue; }
       for (let k = 0; k < tk.length; k += 1) {
         if (tk[k].value !== 'self' || tk[k + 1]?.value !== '.' || tk[k + 2]?.value !== attr || !isAttrWrite(tk, k + 1)) continue;
         if (tk[k + 3]?.value !== '=') return false;
         const rhs = tk.slice(k + 4), isLit = rhs.length === 1 && (rhs[0].value === 'None' || isTxLit(rhs[0])), v = (count += 1, isLit) ? null : txRhsVar(rhs), sc = v && scopeRangeOf(stmts, i);
-        if (!isLit && (!v || (!isVarDominatedByTxGuard(v, stmts, sc, i, cls, true, repo, srcText) && !(!sc.params.has(v) && singleTxLitVar(v, stmts, sc, i, true))))) return false;
+        if (!isLit && (!v || (!isVarDominatedByTxGuard(v, stmts, sc, i, cls, true, repo, srcText) && !(!sc.params.has(v) && singleTxLitVar(v, stmts, sc, i, true, repo, srcText))))) return false;
       }
     }
     return count > 0;
   }
   const sc = IDENT_RE.test(e) ? scopeRangeOf(stmts, idx) : null, cls = sc && enclosingBlock(stmts, idx, 'class');
-  return Boolean(sc) && ((!sc.params.has(e) && singleTxLitVar(e, stmts, sc, idx, false)) || isVarDominatedByTxGuard(e, stmts, sc, idx, cls, false, repo, srcText));
+  return Boolean(sc) && ((!sc.params.has(e) && singleTxLitVar(e, stmts, sc, idx, false, repo, srcText)) || isVarDominatedByTxGuard(e, stmts, sc, idx, cls, false, repo, srcText, at + 1));
 }
 const isDottedChain = (tk) => tk.length > 0 && tk.length % 2 === 1 && tk.every((x, i) => (i % 2 === 0 ? x.type === 'ident' : x.value === '.'));
 const isEscaperToks = (toks) => { const t = unwrapToks(toks), o = t.findIndex((x) => x.type === 'punct' && x.value === '('); return o >= 1 && matchClose(t, o) === t.length - 1 && isDottedChain(t.slice(0, o)) && (ESCAPERS.has(t[o - 1].value) || (t[o - 1].value === 'Identifier' && t[o - 2]?.value === '.' && t[o - 3]?.value === 'sql')); };
+const isQuoteWrapperToks = (t, repo, maskedAll, defLine, helpers) => t.length >= 5 && t[0].value === 'self' && t[1].value === '.' && t[2].type === 'ident' && t[3].type === 'punct' && t[3].value === '(' && matchClose(t, 3) === t.length - 1 && helpers.isQuoteWrapperCall(toksToText(t), repo, maskedAll, defLine);
 const importsFromDjangoDbUtils = (stmts, name) => { let ok = false; for (const st of stmts) { const tk = st.tokens, impI = st.indent === 0 && tk[0]?.value === 'from' ? tk.findIndex((x) => x.value === 'import') : -1; if (impI > 1 && tk.slice(1, impI).map((x) => x.value).join('') === 'django.db.backends.utils' && splitToks(unwrapToks(tk.slice(impI + 1)), ',').some((p) => p.length === 1 && p[0].type === 'ident' && p[0].value === name)) { ok = true; continue; } if (stmtRebinds(tk, name)) return false; } return ok; };
 function isTruncateToks(toks, stmts) {
   let t = unwrapToks(toks);
@@ -201,7 +297,7 @@ function isSafeSeqRet(toks, retIdx, info, execCur, rowVars, repo, helpers, depth
   if (t.length === 0 || toksHaveInput(t)) return false;
   const tern = splitTernary(t);
   if (tern) return !toksHaveInput(tern.condT) && isSafeSeqRet(tern.thenT, retIdx, info, execCur, rowVars, repo, helpers, depth) && isSafeSeqRet(tern.elseT, retIdx, info, execCur, rowVars, repo, helpers, depth);
-  if ((t.length === 1 && (t[0].value === 'None' || isPlainStr(t[0]))) || isEscaperToks(t) || isTruncateToks(t, info.stmts) || helpers.isQuoteWrapperCall(toksToText(t), repo, info.maskedAll, info.defLine)) return true;
+  if ((t.length === 1 && (t[0].value === 'None' || isPlainStr(t[0]))) || isEscaperToks(t) || isTruncateToks(t, info.stmts) || isQuoteWrapperToks(t, repo, info.maskedAll, info.defLine, helpers)) return true;
   if (t.length >= 3 && isPlainStr(t[0]) && /^[A-Za-z0-9_%]+$/.test(t[0].value) && t[1].value === '%' && (isTruncateToks(t.slice(2), info.stmts) || isEscaperToks(t.slice(2)))) return true;
   if (t.length === 8 && execCur.has(t[0].value) && retIdx > execCur.get(t[0].value) && t.slice(1).map((x) => x.value).join('') === '.fetchone()[0]') return true;
   if (t.length === 4 && rowVars.has(t[0].value) && retIdx > rowVars.get(t[0].value) && t.slice(1).map((x) => x.value).join('') === '[0]') return true;
@@ -225,33 +321,46 @@ function verifySeqHelper(fn, isSelf, masked, defLine, repo, helpers, depth) {
     return info.returns.every((r) => isSafeSeqRet(r.toks, r.idx, info, execCur, rowVars, repo, helpers, depth));
   });
 }
-function anyIdentTainted(expr, lines, masked, scope, limit, helpers, seen = new Set()) {
-  if (INPUT_RE.test(expr)) return true;
-  for (const m of expr.matchAll(/(?<![.\w])([A-Za-z_]\w*)\b/g)) {
-    if (PY_KW.has(m[1]) || seen.has(m[1])) continue;
-    seen.add(m[1]);
-    for (const s of helpers.bindingSites(masked, scope, m[1])) {
-      if (s > limit || s === scope.defLine) continue;
-      const code = lines[s].replace(/\r$/, '').slice(0, masked[s].trimEnd().length), eq = code.indexOf('=');
-      if (INPUT_RE.test(code) || (eq >= 0 && anyIdentTainted(code.slice(eq + 1), lines, masked, scope, s - 1, helpers, seen))) return true;
+function anyIdentTainted(toks, stmts, sc, targetIdx, seen = new Set()) {
+  const etk = expandTokens(toks);
+  if (toksHaveInput(etk)) return true;
+  const targetLine = stmts[targetIdx]?.line ?? 0;
+  for (let k = 0; k < etk.length; k += 1) {
+    const t = etk[k];
+    if (t.type !== 'ident' || etk[k - 1]?.value === '.' || PY_KW.has(t.value) || seen.has(t.value)) continue;
+    const nm = t.value;
+    seen.add(nm);
+    for (let i = sc.bodyStart; i <= sc.end && stmts[i].line <= targetLine; i += 1) {
+      const st = stmts[i];
+      if (!stmtRebinds(st.tokens, nm)) continue;
+      const stToks = expandTokens(st.tokens);
+      if (toksHaveInput(stToks)) return true;
+      if (st.tokens[0]?.value === 'case') {
+        let mIdx = -1;
+        for (let m = i - 1; m >= sc.bodyStart; m -= 1) if (stmts[m].indent < st.indent && stmts[m].tokens[0]?.value === 'match') { mIdx = m; break; }
+        if (mIdx < 0 || anyIdentTainted(stmts[mIdx].tokens.slice(1), stmts, sc, mIdx, seen)) return true;
+        continue;
+      }
+      const rhs = st.tokens[0]?.value === nm && ASSIGN_OPS.has(st.tokens[1]?.value) ? st.tokens.slice(2) : stToks;
+      if (anyIdentTainted(rhs, stmts, sc, i > sc.bodyStart ? i - 1 : i, seen)) return true;
     }
   }
   return false;
 }
-const isSeqHelperCall = (expr, lines, masked, sc, at, repo, helpers) => {
+const isSeqHelperCall = (rawToks, stmts, tokSc, targetIdx, masked, sc, repo, helpers) => {
   if (!repo || repo.texts().blind) return false;
-  const tk = unwrapToks(tokenizePython(expr.trim())), isSelf = tk[0]?.value === 'self' && tk[1]?.value === '.', fnI = isSelf ? 2 : 0, op = fnI + 1;
-  return tk[fnI]?.type === 'ident' && SEQ_FN.test(tk[fnI].value) && tk[op]?.type === 'punct' && tk[op]?.value === '(' && matchClose(tk, op) === tk.length - 1 && !toksHaveInput(tk) && !anyIdentTainted(toksToText(expandTokens(tk.slice(op + 1, -1))), lines, masked, sc, at, helpers) && verifySeqHelper(tk[fnI].value, isSelf, masked, sc.defLine, repo, helpers, 0);
+  const tk = unwrapToks(rawToks), isSelf = tk[0]?.value === 'self' && tk[1]?.value === '.', fnI = isSelf ? 2 : 0, op = fnI + 1;
+  return tk[fnI]?.type === 'ident' && SEQ_FN.test(tk[fnI].value) && tk[op]?.type === 'punct' && tk[op]?.value === '(' && matchClose(tk, op) === tk.length - 1 && !toksHaveInput(tk) && !anyIdentTainted(tk.slice(op + 1, -1), stmts, tokSc, targetIdx) && verifySeqHelper(tk[fnI].value, isSelf, masked, sc.defLine, repo, helpers, 0);
 };
 function isSequenceNameSafe(lines, masked, at, expr, repo, helpers) {
-  const e = expr.trim(), sc = e && !INPUT_RE.test(e) ? helpers.scopeOf(masked, at) : null;
-  if (!sc) return false;
-  if (helpers.isEscaperCall(e) || isSeqHelperCall(e, lines, masked, sc, at, repo, helpers)) return true;
-  if (!IDENT_RE.test(e)) return false;
-  if (helpers.assignedFromEscaper(lines, at, e)) return true;
-  const sites = helpers.bindingSites(masked, sc, e), code = sites.length === 1 && sites[0] < at && sites[0] !== sc.defLine ? lines[sites[0]].replace(/\r$/, '').slice(0, masked[sites[0]].trimEnd().length) : '';
-  const am = code && new RegExp(`^\\s*${e}\\s*=(?!=)\\s*(.+?)\\s*$`).exec(code);
-  return Boolean(am) && isSeqHelperCall(am[1], lines, masked, sc, sites[0], repo, helpers);
+  const e = expr.trim(), eToks = e ? tokenizePython(e) : [], srcText = lines.join('\n'), stmts = logicalLinesOf(srcText), idx = e && !toksHaveInput(eToks) ? stmtIdxAt(stmts, at + 1) : -1;
+  if (idx < 0) return false;
+  const sc = helpers.scopeOf(masked, at), tokSc = scopeRangeOf(stmts, idx);
+  if (isEscaperToks(eToks) || isSeqHelperCall(eToks, stmts, tokSc, idx, masked, sc, repo, helpers)) return true;
+  if (!IDENT_RE.test(e) || tokSc.params.has(e)) return false;
+  const b = singleDirectBind(e, stmts, tokSc, idx);
+  if (!b || toksHaveInput(b.rhs) || (!b.tDef && repo && hasExternalAttrWrite(repo, srcText, stmts, e, b.tCls, b.tCls?.name, false))) return false;
+  return isEscaperToks(b.rhs) || isSeqHelperCall(b.rhs, stmts, tokSc, b.bindIdx, masked, sc, repo, helpers);
 }
 function isBeginOrSequenceSqlCallSafe({ style, inner, args, lines, masked, at, repo, helpers }) {
   if (style === 'fstring') { if (inner.includes('{{') || inner.includes('}}')) return false; const txM = BEGIN_RE.fstring.exec(inner), seqM = !txM && SEQ_RE.fstring.exec(inner); return txM ? isBeginModeSafe(lines, at, txM[1], repo) : Boolean(seqM) && isSequenceNameSafe(lines, masked, at, seqM[1], repo, helpers); }
@@ -265,21 +374,33 @@ const readStep = (tk, i, key) => {
 const settingsPre = (tk) => (tk[0]?.value === 'self' && tk[1]?.value === '.' ? (tk[2]?.value === 'connection' && tk[3]?.value === '.' && tk[4]?.value === 'settings_dict' ? 5 : (tk[2]?.value === 'settings_dict' ? 3 : -1)) : -1);
 const isSettingsRhs = (tk) => { const p = settingsPre(tk); return p > 0 && readStep(tk, p, 'TEST') === tk.length; };
 const isSafeSettingsUse = (tk, k) => { const e = readStep(tk, k + 1, null); return e > 0 && !ASSIGN_OPS.has(tk[e]?.value) && tk[e]?.value !== '.' && tk[e]?.value !== '['; };
-const settingsDictIsPure = (body, bInd, vars) => body.every((st) => {
+const settingsDictIsPure = (body, bInd, vars, testOnly = false) => body.every((st) => {
   const etk = expandTokens(st.tokens);
   if (!etk.some((t) => t.type === 'ident' && t.value === 'settings_dict')) return true;
-  if (etk.some((t) => t.type === 'ident' && t.value === 'del')) return false;
+  if (etk.some((t) => t.type === 'ident' && t.value === 'del') && (!testOnly || etk.some((t, k) => t.type === 'ident' && t.value === 'settings_dict' && readStep(etk, k + 1, 'TEST') > 0))) return false;
   const safeBind = st.indent === bInd && st.tokens[0]?.type === 'ident' && vars.has(st.tokens[0].value) && st.tokens[1]?.value === '=' && isSettingsRhs(st.tokens.slice(2));
-  return etk.every((t, k) => { if (t.type !== 'ident' || t.value !== 'settings_dict') return true; if (safeBind && k < st.tokens.length) return true; const e1 = readStep(etk, k + 1, 'TEST'), e2 = e1 > 0 ? readStep(etk, e1, null) : -1; return e2 > 0 && etk[k - 1]?.value === '.' && !ASSIGN_OPS.has(etk[e2]?.value) && etk[e2]?.value !== '.' && etk[e2]?.value !== '[' && !isAttrWrite(etk, k - 1); });
+  return etk.every((t, k) => { if (t.type !== 'ident' || t.value !== 'settings_dict') return true; if (safeBind && k < st.tokens.length) return true; const e1 = readStep(etk, k + 1, 'TEST'); if (testOnly && e1 < 0) return true; const e2 = e1 > 0 ? readStep(etk, e1, null) : -1; return e2 > 0 && etk[k - 1]?.value === '.' && !ASSIGN_OPS.has(etk[e2]?.value) && etk[e2]?.value !== '.' && etk[e2]?.value !== '[' && !isAttrWrite(etk, k - 1); });
 });
 const isSettingsLookup = (toks, sInfo) => { if (!sInfo?.pure) return false; const t = unwrapToks(toks), p = settingsPre(t), e1 = p > 0 ? readStep(t, p, 'TEST') : -1; return (sInfo.vars.has(t[0]?.value) && readStep(t, 1, null) === t.length) || (e1 > 0 && readStep(t, e1, null) === t.length); };
-function settingsVarsIn(stmts, start, end) {
+function classSettingsTestPure(stmts, cls) {
+  for (let i = cls.start + 1; i <= cls.end; i += 1) {
+    const tk = stmts[i].tokens;
+    if (tk[0]?.value === 'def' || (tk[0]?.value === 'async' && tk[1]?.value === 'def')) {
+      const end = blockEnd(stmts, i);
+      if (stmts.slice(i + 1, end + 1).some((s) => { const e = expandTokens(s.tokens); return e.some((t, k) => t.type === 'ident' && t.value === 'settings_dict' && readStep(e, k + 1, 'TEST') > 0); }) && !settingsVarsIn(stmts, i + 1, end, false, true).pure) return false;
+      i = end;
+    }
+  }
+  return true;
+}
+function settingsVarsIn(stmts, start, end, checkClass = true, testOnly = false) {
   const body = start <= end ? stmts.slice(start, end + 1) : [], bInd = body[0]?.indent, vars = new Set();
   for (let i = 0; i < body.length; i += 1) {
     const tk = body[i].tokens, nm = tk[0]?.value;
     if (body[i].indent === bInd && tk[0]?.type === 'ident' && tk[1]?.value === '=' && isSettingsRhs(tk.slice(2)) && body.every((x, j) => { if (j === i || !mentionsIdent(x.tokens, nm)) return true; const etk = expandTokens(x.tokens); return j > i && !stmtRebinds(x.tokens, nm) && !etk.some((t) => t.type === 'ident' && t.value === 'del') && etk.every((t, k) => !(t.type === 'ident' && t.value === nm && etk[k - 1]?.value !== '.') || isSafeSettingsUse(etk, k)); })) vars.add(nm);
   }
-  return { vars, pure: settingsDictIsPure(body, bInd, vars) };
+  const cls = checkClass && start > 0 && start <= end ? enclosingBlock(stmts, start, 'class') : null;
+  return { vars, pure: settingsDictIsPure(body, bInd, vars, testOnly) && (!cls || classSettingsTestPure(stmts, cls)) };
 }
 function paramAlwaysSettingsOrLit(repo, fn, sites, d, pName) {
   if (!/^_[A-Za-z]/.test(fn) || /^__.*__$/.test(fn) || !sites || sites.calls.length === 0 || sites.defs.some((df) => dynamicallyReachable(repo, fn, df.src, enclosingClass(df.masked, df.at))) || dynamicLookups(repo).some((x) => x.fromInput && x.called)) return false;
@@ -296,7 +417,7 @@ function paramAlwaysSettingsOrLit(repo, fn, sites, d, pName) {
 function isSafeDdlOp(toks, ctx) {
   const t = unwrapToks(toks);
   if (t.length === 0 || toksHaveInput(t)) return false;
-  if ((t.length === 1 && isPlainStr(t[0])) || isEscaperToks(t) || ctx.helpers.isQuoteWrapperCall(toksToText(t), ctx.repo, ctx.info.maskedAll, ctx.info.defLine) || isSettingsLookup(t, ctx.sVars)) return true;
+  if ((t.length === 1 && isPlainStr(t[0])) || isEscaperToks(t) || isQuoteWrapperToks(t, ctx.repo, ctx.info.maskedAll, ctx.info.defLine, ctx.helpers) || isSettingsLookup(t, ctx.sVars)) return true;
   return t.length === 1 && t[0].type === 'ident' && ctx.pNames.has(t[0].value) && ctx.info.body.every((s) => !stmtRebinds(s.tokens, t[0].value)) && paramAlwaysSettingsOrLit(ctx.repo, ctx.fn, ctx.sites, ctx.d, t[0].value);
 }
 function isSafeDdlToks(toks, ctx) {
@@ -305,7 +426,7 @@ function isSafeDdlToks(toks, ctx) {
   const tern = splitTernary(t);
   if (tern) return !toksHaveInput(tern.condT) && isSafeDdlToks(tern.thenT, ctx) && isSafeDdlToks(tern.elseT, ctx);
   for (const sep of ['and', 'or', '+']) { const ps = splitToks(t, sep); if (ps.length > 1) return ps.every((p) => isSafeDdlToks(p, ctx)); }
-  if ((t.length === 1 && (isPlainStr(t[0]) || ctx.strVars.has(t[0].value))) || isEscaperToks(t) || ctx.helpers.isQuoteWrapperCall(toksToText(t), ctx.repo, ctx.info.maskedAll, ctx.info.defLine)) return true;
+  if ((t.length === 1 && (isPlainStr(t[0]) || ctx.strVars.has(t[0].value))) || isEscaperToks(t) || isQuoteWrapperToks(t, ctx.repo, ctx.info.maskedAll, ctx.info.defLine, ctx.helpers)) return true;
   if (t.length === 6 && isPlainStr(t[0]) && t[1].value === '.' && t[2].value === 'join' && t[3].value === '(' && ctx.listVars.has(t[4].value) && t[5].value === ')') return true;
   if (t.length >= 5 && isPlainStr(t[0]) && t[1].value === '.' && t[2].value === 'format' && t[3].value === '(' && matchClose(t, 3) === t.length - 1) { const fa = splitToks(t.slice(4, -1), ',').filter((p) => p.length > 0); return fa.length > 0 && fa.every((a) => isSafeDdlOp(a, ctx)); }
   if (t.length >= 3 && isPlainStr(t[0]) && t[1].value === '%') { const pa = splitToks(unwrapToks(t.slice(2)), ',').filter((p) => p.length > 0); return pa.length > 0 && pa.every((a) => isSafeDdlOp(a, ctx)); }
