@@ -183,7 +183,7 @@ function scrubEvent(event) {
     const logentry = { ...event.logentry };
     if (typeof logentry.message === "string") logentry.message = scrubString(logentry.message);
     if (typeof logentry.formatted === "string") logentry.formatted = scrubString(logentry.formatted);
-    if (Array.isArray(logentry.params)) logentry.params = scrubObject(logentry.params);
+    if (logentry.params && typeof logentry.params === "object") logentry.params = scrubObject(logentry.params);
     event.logentry = logentry;
   }
 

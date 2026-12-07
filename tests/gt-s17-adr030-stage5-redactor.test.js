@@ -1,18 +1,9 @@
 'use strict';
 
-// =============================================================================
-// GT-S.17 / ADR-030 Stage 5 — Canonical Redactor Wiring Control-Pair Tests
-// =============================================================================
-// Verifies all 6 Stage 5 surfaces wire src/core/redact.js:
-//   1. website/app/lib/sentry-scrubber.js
-//   2. website/app/lib/public-status.js
-//   3. website/app/lib/medic/propose.js
-//   4. src/core/scan-telemetry.js
-//   5. src/core/ci-adapter-reports.js
-//   6. src/core/estate-daily-intake.js
-// Every surface has a planted-secret (must redact) + clean-text (must preserve)
-// control pair. Secret fixtures are assembled dynamically to avoid raw literals.
-// =============================================================================
+// GT-S.17 / ADR-030 Stage 5 — Canonical Redactor Wiring Control-Pair Tests.
+// Covers all 6 Stage 5 surfaces (sentry-scrubber, public-status, medic/propose,
+// scan-telemetry, ci-adapter-reports, estate-daily-intake) with planted-secret
+// + clean-control pairs. Secret fixtures are joined dynamically.
 
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
@@ -24,11 +15,7 @@ const { scrubEvent, scrubBreadcrumb, scrubRequest, scrubObject } = require('../w
 const { redactIfLeaky, UNKNOWN_DETAIL } = require('../website/app/lib/public-status');
 const { proposeDraftPr } = require('../website/app/lib/medic/propose');
 const scanTelemetry = require('../src/core/scan-telemetry');
-const {
-  redactSecrets,
-  formatBitbucketCodeInsights,
-  formatPreCommitHookVerdict,
-} = require('../src/core/ci-adapter-reports');
+const { redactSecrets, formatBitbucketCodeInsights, formatPreCommitHookVerdict } = require('../src/core/ci-adapter-reports');
 const { formatSubmitFailure, SUBMIT_FAILURE_EXIT_CODE } = require('../src/core/estate-daily-intake');
 
 const j = (...parts) => parts.join('');
@@ -53,56 +40,32 @@ describe('GT-S.17 Stage 5 — Surface 1: website/app/lib/sentry-scrubber.js', ()
     const big = 'z'.repeat(5 * 1024);
     const event = {
       message: `API failed with ${FIXTURES.anthropic}`,
-      logentry: {
-        message: `gh auth ${FIXTURES.github}`,
-        formatted: `aws ${FIXTURES.aws}`,
-        params: [FIXTURES.npm, 'ok-param'],
-      },
+      logentry: { message: `gh auth ${FIXTURES.github}`, formatted: `aws ${FIXTURES.aws}`, params: [FIXTURES.npm, 'ok-param'] },
       exception: {
-        values: [
-          {
-            type: 'Error',
-            value: `connect failed for ${FIXTURES.dbUrl}`,
-            stacktrace: {
-              frames: [
-                {
-                  filename: 'app/api/route.ts',
-                  context_line: `const k = "${FIXTURES.openai}";`,
-                  pre_context: [`// key ${FIXTURES.google}`, 'const ok = 1;'],
-                  post_context: [`return "${FIXTURES.npm}";`],
-                  vars: {
-                    body: 'customer-code',
-                    huge: big,
-                    note: `token=${FIXTURES.gitlab}`,
-                    ok: 'benign-local',
-                  },
-                },
-              ],
-            },
+        values: [{
+          type: 'Error',
+          value: `connect failed for ${FIXTURES.dbUrl}`,
+          stacktrace: {
+            frames: [{
+              filename: 'app/api/route.ts',
+              context_line: `const k = "${FIXTURES.openai}";`,
+              pre_context: [`// key ${FIXTURES.google}`, 'const ok = 1;'],
+              post_context: [`return "${FIXTURES.npm}";`],
+              vars: { body: 'customer-code', huge: big, note: `token=${FIXTURES.gitlab}`, ok: 'benign-local' },
+            }],
           },
-        ],
+        }],
       },
-      extra: {
-        nested: { info: `mcp ${FIXTURES.gtmcp}` },
-        items: [FIXTURES.anthropic, big, 'safe-item'],
-      },
+      extra: { nested: { info: `mcp ${FIXTURES.gtmcp}` }, items: [FIXTURES.anthropic, big, 'safe-item'] },
       contexts: { runtime: { detail: `jwt ${FIXTURES.jwt}` } },
       tags: { hint: `slack ${FIXTURES.slack}`, env: 'prod' },
       request: {
         url: FIXTURES.dbUrl,
         query_string: `k=${FIXTURES.github}`,
-        headers: {
-          authorization: `Bearer ${FIXTURES.jwt}`,
-          'x-trace': `key ${FIXTURES.anthropic}`,
-          'content-type': 'application/json',
-        },
+        headers: { authorization: `Bearer ${FIXTURES.jwt}`, 'x-trace': `key ${FIXTURES.anthropic}`, 'content-type': 'application/json' },
       },
       breadcrumbs: [
-        {
-          type: 'http',
-          message: `called upstream with ${FIXTURES.anthropic}`,
-          data: { detail: `using ${FIXTURES.github}`, ok: 'clean' },
-        },
+        { type: 'http', message: `called upstream with ${FIXTURES.anthropic}`, data: { detail: `using ${FIXTURES.github}`, ok: 'clean' } },
         { type: 'info', message: big },
       ],
     };
@@ -138,6 +101,15 @@ describe('GT-S.17 Stage 5 — Surface 1: website/app/lib/sentry-scrubber.js', ()
     assert.equal(out.request.headers['content-type'], 'application/json');
     assert.match(out.breadcrumbs[0].message, /\[REDACTED:anthropic_key\]/);
     assert.match(out.breadcrumbs[1].message, /^\[redacted: oversize \d+ KB\]$/);
+
+    // Regression: object-shaped named logentry.params (Sentry LogEntry schema).
+    const namedParams = scrubEvent({
+      logentry: { message: 'Named', params: { keyHint: FIXTURES.anthropic, body: 'cust-code', safe: 'ok' } },
+    });
+    assert.equal(JSON.stringify(namedParams).includes(FIXTURES.anthropic), false);
+    assert.match(namedParams.logentry.params.keyHint, /\[REDACTED:anthropic_key\]/);
+    assert.equal(namedParams.logentry.params.body, '[redacted: sensitive]');
+    assert.equal(namedParams.logentry.params.safe, 'ok');
   });
 
   it('control: leaves clean benign Sentry events, requests, objects, and breadcrumbs untouched', () => {
@@ -146,16 +118,8 @@ describe('GT-S.17 Stage 5 — Surface 1: website/app/lib/sentry-scrubber.js', ()
       logentry: { message: 'Worker started', formatted: 'Worker started on slot 2' },
       exception: {
         values: [{
-          type: 'RangeError',
-          value: 'Maximum depth exceeded',
-          stacktrace: {
-            frames: [{
-              context_line: 'return computeScore(items);',
-              pre_context: ['const items = list.slice(0, 10);'],
-              post_context: ['}'],
-              vars: { count: 10, label: 'quick-suite' },
-            }],
-          },
+          type: 'RangeError', value: 'Maximum depth exceeded',
+          stacktrace: { frames: [{ context_line: 'return computeScore(items);', pre_context: ['const items = list.slice(0, 10);'], post_context: ['}'], vars: { count: 10, label: 'quick-suite' } }] },
         }],
       },
       extra: { notes: ['alpha', 'beta'] },
@@ -175,21 +139,14 @@ describe('GT-S.17 Stage 5 — Surface 1: website/app/lib/sentry-scrubber.js', ()
 describe('GT-S.17 Stage 5 — Surface 2: website/app/lib/public-status.js', () => {
   it('replaces canonical secrets wholesale with UNKNOWN_DETAIL and preserves benign status copy', () => {
     for (const secret of [
-      `provider rejected ${FIXTURES.anthropic}`,
-      `key ${FIXTURES.aws} invalid`,
-      `token ${FIXTURES.gitlab} expired`,
-      `registry ${FIXTURES.npm}`,
-      `session ${FIXTURES.jwt}`,
-      `mcp ${FIXTURES.gtmcp}`,
-      FIXTURES.pem,
+      `provider rejected ${FIXTURES.anthropic}`, `key ${FIXTURES.aws} invalid`, `token ${FIXTURES.gitlab} expired`,
+      `registry ${FIXTURES.npm}`, `session ${FIXTURES.jwt}`, `mcp ${FIXTURES.gtmcp}`, FIXTURES.pem,
     ]) {
       assert.equal(redactIfLeaky(secret), UNKNOWN_DETAIL, `must replace: ${secret}`);
     }
     for (const benign of [
-      'Serving requests on version 1.61.1.',
-      '4 queued, 2 running, none stuck.',
-      'Last delivery accepted 3 min ago.',
-      'Checkout and subscription updates working.',
+      'Serving requests on version 1.61.1.', '4 queued, 2 running, none stuck.',
+      'Last delivery accepted 3 min ago.', 'Checkout and subscription updates working.',
     ]) {
       assert.equal(redactIfLeaky(benign), benign);
     }
@@ -267,6 +224,17 @@ describe('GT-S.17 Stage 5 — Surface 4: src/core/scan-telemetry.js', () => {
       assert.match(scanTelemetry._sanitiseModuleName(`custom-${FIXTURES.anthropic}`), /\[REDACTED:anthropic_key\]/);
       assert.equal(scanTelemetry._sanitiseModuleName('secrets'), 'secrets');
 
+      // Regression: _sanitiseSuppressedRules deeply redacts extra string/object fields & record write uses redactObject before JSON.stringify.
+      const supClean = scanTelemetry._sanitiseSuppressedRules([
+        { module: 'secrets', ruleKey: 'secrets:aws-key', pattern: 'tests/**', reason: `saw ${FIXTURES.github}`, extra: { k: FIXTURES.aws, ok: 'benign' } },
+      ]);
+      assert.equal(JSON.stringify(supClean).includes(FIXTURES.github), false);
+      assert.equal(JSON.stringify(supClean).includes(FIXTURES.aws), false);
+      assert.match(supClean[0].reason, /\[REDACTED:github_token\]/);
+      assert.match(supClean[0].extra.k, /\[REDACTED:aws_access_key\]/);
+      assert.equal(supClean[0].extra.ok, 'benign');
+      assert.match(fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'scan-telemetry.js'), 'utf8'), /JSON\.stringify\(redactObject\(record\)\)/);
+
       const summary = {
         gateStatus: 'BLOCKED',
         duration: 420,
@@ -337,6 +305,19 @@ describe('GT-S.17 Stage 5 — Surface 5: src/core/ci-adapter-reports.js', () => 
       findings: [{ ruleId: 'lint:unused', severity: 'low', file: 'src/util.js', line: 12, message: benign, blocking: false }],
     });
     assert.ok(pc.summary.includes(benign));
+
+    // Regression: compound tokens (canonical prefix + trailing secret tail) never leak tail.
+    for (const [input, expected] of [
+      [`Bearer ${FIXTURES.github}.extraSecret123`, 'Bearer [REDACTED]'],
+      [`Bearer ${FIXTURES.github}:extraSecret123`, 'Bearer [REDACTED]'],
+      [`password=${FIXTURES.github}.extraSecret123`, 'password=[REDACTED]'],
+      [`token="${FIXTURES.anthropic}:secretTail"`, 'token=[REDACTED]'],
+    ]) {
+      const out = redactSecrets(input);
+      assert.equal(out, expected, `compound input failed: ${input} -> ${out}`);
+      assert.equal(out.includes('extraSecret123') || out.includes('secretTail'), false);
+    }
+    assert.equal(redactSecrets(`Bearer ${FIXTURES.github} ok`), 'Bearer [REDACTED:github_token] ok');
   });
 });
 
@@ -361,12 +342,17 @@ describe('GT-S.17 Stage 5 — Surface 6: src/core/estate-daily-intake.js', () =>
     assert.match(dirty.message, /\[redacted-key\]/);
 
     const benign = formatSubmitFailure({
-      accepted: false,
-      statusCode: 403,
-      code: 'repo-not-in-scope',
+      accepted: false, statusCode: 403, code: 'repo-not-in-scope',
       detail: 'token repo scope does not match submission repo',
     });
     assert.equal(benign.exitCode, SUBMIT_FAILURE_EXIT_CODE);
     assert.equal(benign.message, 'SUBMIT: REJECTED 403 repo-not-in-scope (token repo scope does not match submission repo)');
+
+    // Regression: compound Bearer tokens with trailing secret tails never leak tail.
+    for (const raw of [`Bearer ${FIXTURES.github}:extraSecret123`, `Bearer ${FIXTURES.github}.extraSecret123`]) {
+      const res = formatSubmitFailure(raw);
+      assert.equal(res.message.includes(FIXTURES.github) || res.message.includes('extraSecret123'), false, res.message);
+    }
+    assert.match(formatSubmitFailure(`Bearer ${FIXTURES.github} retry-later`).message, /\[REDACTED:github_token\] retry-later$/);
   });
 });

@@ -25,9 +25,12 @@ function redactSecrets(input) {
   const raw = String(input == null ? '' : input);
   if (!raw.trim()) return '';
   let text = redactText(raw).replace(/[\r\n\t]+/g, ' ').trim();
-  text = text.replace(/\b(Bearer|Basic|Token)\s+(?!\[REDACTED(?::[a-z_]+)?\])[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [REDACTED]');
+  text = text.replace(
+    /\b(Bearer|Basic|Token)\s+(?!\[REDACTED(?::[a-z_]+)?\](?:[\s"',;)}\]]|$))(?:\[REDACTED(?::[a-z_]+)?\][^\s"',;)}\]]+|[A-Za-z0-9._~+/=-]{8,}[^\s"',;)}\]]*)/gi,
+    '$1 [REDACTED]',
+  );
   return text.replace(
-    /\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|client[_-]?secret)\s*([:=])\s*(['"]?)(?!\[REDACTED(?::[a-z_]+)?\])[^\s'",;)}\]]{4,}\3/gi,
+    /\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|client[_-]?secret)\s*([:=])\s*(['"]?)(?!\[REDACTED(?::[a-z_]+)?\]\3(?:[\s"',;)}\]]|$))(?:\[REDACTED(?::[a-z_]+)?\][^\s'",;)}\]]+|[^\s'",;)}\]]{4,})\3/gi,
     '$1$2[REDACTED]',
   );
 }

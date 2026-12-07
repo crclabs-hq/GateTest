@@ -198,7 +198,7 @@ function evaluateEstateFreshness(input) {
 function redactTokens(t) {
   return redactText(String(t || ''))
     .replace(/\b(?:gtes|gtns|gtmcp)_[A-Za-z0-9_-]+/g, '[redacted-key]')
-    .replace(/\b(Bearer|Basic)\s+(?!\[REDACTED:[a-z_]+\])[^\s)]+/gi, '$1 [redacted]')
+    .replace(/\b(Bearer|Basic)\s+(?!\[REDACTED:[a-z_]+\](?:[\s)"',;]|$))(?:\[REDACTED:[a-z_]+\])?[^\s)]+/gi, '$1 [redacted]')
     .replace(/\b(x-api-key)\s*[:=]\s*[^\s)]+/gi, '$1: [redacted]')
     .replace(/:\/\/(?!\[REDACTED:[a-z_]+\]@)[^/\s@]+@/g, '://[redacted]@')
     .replace(/([?&](?:token|key|api_key|secret)=)[^&\s)'"]+/gi, '$1[redacted]').trim();

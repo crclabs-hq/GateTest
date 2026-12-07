@@ -33,7 +33,7 @@ const MAX_MODULE_LEN = 100;
 const { ruleIdentity, classRuleId, classListAvailable, CLASS_LIST_NOT_CHECKED } = require('./rule-identity');
 const { narrowRecord, surfaceOf: _surface, count: _int, SURFACES, MAX_MODULES_PER_RECORD } = require('./telemetry-record');
 const { buildActedOnByRule } = require('./acted-on-rate');
-const { redactText } = require('./redact');
+const { redactText, redactObject } = require('./redact');
 
 /**
  * Per-rule signal for the flywheel leaderboard (the Fifty, move 07; GT-F.128):
@@ -183,12 +183,10 @@ function _sanitiseSuppressedRules(raw) {
     const mod = _sanitiseModuleName(p.module);
     const ruleKey = typeof p.ruleKey === 'string' ? redactText(p.ruleKey) : '';
     if (!mod || !ruleKey) continue;
-    out.push({
-      ...p,
-      module: mod,
-      ruleKey,
-      ...(typeof p.pattern === 'string' ? { pattern: redactText(p.pattern) } : {}),
-    });
+    const cleaned = redactObject(p);
+    cleaned.module = mod;
+    cleaned.ruleKey = ruleKey;
+    out.push(cleaned);
   }
   return out;
 }
@@ -285,7 +283,7 @@ function recordScanFindings(summary, opts = {}) {
     if (listed) {
       try {
         fs.mkdirSync(path.dirname(filePath), { recursive: true });
-        fs.appendFileSync(filePath, redactText(JSON.stringify(record)) + '\n', 'utf-8');
+        fs.appendFileSync(filePath, JSON.stringify(redactObject(record)) + '\n', 'utf-8');
       } catch { /* best-effort local write */ } // error-ok
     }
 
