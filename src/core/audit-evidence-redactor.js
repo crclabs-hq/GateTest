@@ -5,27 +5,32 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { canonicalJson } = require('./report-provenance');
 const { DSSE_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, keyIdForPublicKey } = require('./merge-attestation');
+const { REDACT_RULES } = require('./redact');
 const REDACTION_CERT_PREDICATE_TYPE = 'https://gatetest.io/schemas/audit-redaction-certificate/v1';
 const MAX_BUNDLE_FILE_BYTES = 16 * 1024 * 1024;
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const VALID_VERDICTS = new Set(['PASSED', 'BLOCKED', 'ADVISORY', 'NOT CHECKED']);
 const CATEGORIES = Object.freeze(['EMAIL', 'BEARER_TOKEN', 'URL_CREDENTIAL', 'PRIVATE_IP', 'HOST_PATH', 'PEM_BLOCK', 'JSON_SECRET']);
 const SENSITIVE_JSON_KEYS = new Set(['password', 'secret', 'apikey', 'accesstoken', 'refreshtoken', 'privatekey', 'clientsecret']);
-const PEM_BLOCK_RE = /-----BEGIN [A-Z0-9 -]{0,40}PRIVATE\s+KEY-----[\s\S]{0,16384}?-----END [A-Z0-9 -]{0,40}PRIVATE\s+KEY-----/g;
-const URL_USERINFO_RE = /\b([a-z][a-z0-9+.-]{1,15}:\/\/)([^/\s"'`@<>[\]]+:[^/\s"'`@<>[\]]+)@([^\s"'`<>]+)/gi;
+const cloneCanonicalRules = (kind) => {
+  const rules = REDACT_RULES.filter((r) => r.kind === kind).map((r) => new RegExp(r.re.source, r.re.flags));
+  if (rules.length === 0) throw new Error(`Missing canonical REDACT_RULES entry for "${kind}"`);
+  return Object.freeze(rules);
+};
+const [PEM_BLOCK_RE] = cloneCanonicalRules('pem_private_key');
+const [URL_USERINFO_RE] = cloneCanonicalRules('url_credentials');
+const AUTH_HEADER_RES = cloneCanonicalRules('auth_header');
 const URL_QUERY_SECRET_RE = /([?&](?:access_token|api_key|apikey|password|secret|token)=)([^&#\s"'`<>[\]]+)/gi;
-const BEARER_TOKEN_RE = /(\b(?:Authorization\s*:\s*)?Bearer[ \t]+)([A-Za-z0-9._~+/=-]{8,})/gi;
 const EMAIL_RE = /(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,8})(?![A-Za-z0-9._%+-])/g;
 const PRIVATE_IP_RE = /(?<![0-9.])(?:10(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2}|192\.168(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2})(?![0-9.])/g;
 const HOST_PATH_RE = /(?:(?<![A-Za-z0-9_])\/(?:Users|home)\/[A-Za-z0-9._-]{1,64}\/|(?<![A-Za-z0-9_])[A-Za-z]:\\Users\\[A-Za-z0-9._-]{1,64}\\)/g;
-const RESIDUAL_PATTERNS = [[PEM_BLOCK_RE, 'PEM_BLOCK'], [URL_USERINFO_RE, 'URL_CREDENTIAL'], [URL_QUERY_SECRET_RE, 'URL_CREDENTIAL'], [EMAIL_RE, 'EMAIL'], [PRIVATE_IP_RE, 'PRIVATE_IP'], [HOST_PATH_RE, 'HOST_PATH']];
+const RESIDUAL_PATTERNS = [[PEM_BLOCK_RE, 'PEM_BLOCK'], [URL_USERINFO_RE, 'URL_CREDENTIAL'], [URL_QUERY_SECRET_RE, 'URL_CREDENTIAL'], ...AUTH_HEADER_RES.map((re) => [re, 'BEARER_TOKEN']), [EMAIL_RE, 'EMAIL'], [PRIVATE_IP_RE, 'PRIVATE_IP'], [HOST_PATH_RE, 'HOST_PATH']];
 const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const toPosix = (p) => String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
 const emptyCounts = () => ({ EMAIL: 0, BEARER_TOKEN: 0, URL_CREDENTIAL: 0, PRIVATE_IP: 0, HOST_PATH: 0, PEM_BLOCK: 0, JSON_SECRET: 0 });
 const isSensitiveJsonKey = (k) => SENSITIVE_JSON_KEYS.has(String(k || '').toLowerCase().replace(/[_-]/g, ''));
 const isJsonExt = (p) => /\.(?:json|sarif)$/i.test(String(p || ''));
 const resolveSalt = (s) => (typeof s === 'string' && s.length > 0 ? s : crypto.randomBytes(32).toString('hex'));
-const hasBearerShape = (pfx, tok) => /^authorization/i.test(pfx) || tok.length >= 24 || !/^[A-Za-z]+$/.test(tok);
 const sumCounts = (c) => CATEGORIES.reduce((acc, cat) => acc + (c[cat] || 0), 0);
 const mergeCounts = (dst, src) => { for (const cat of CATEGORIES) dst[cat] = (dst[cat] || 0) + (src[cat] || 0); return dst; };
 const pseudonym = (category, rawValue, salt) => `[REDACTED:${category}:${crypto.createHmac('sha256', resolveSalt(salt)).update(String(rawValue)).digest('hex').slice(0, 10)}]`;
@@ -35,9 +40,13 @@ function redactText(input, opts = {}) {
   const counts = opts.counts || emptyCounts();
   const bump = (cat) => { counts[cat] = (counts[cat] || 0) + 1; };
   let out = String(input ?? '').replace(PEM_BLOCK_RE, (m) => { bump('PEM_BLOCK'); return pseudonym('PEM_BLOCK', m, salt); });
-  out = out.replace(URL_USERINFO_RE, (_, s, creds, host) => { bump('URL_CREDENTIAL'); return `${s}${pseudonym('URL_CREDENTIAL', creds, salt)}@${host}`; });
+  out = out.replace(URL_USERINFO_RE, (_, scheme, user, pass) => { bump('URL_CREDENTIAL'); return `${scheme}${pseudonym('URL_CREDENTIAL', `${user}:${pass}`, salt)}@`; });
   out = out.replace(URL_QUERY_SECRET_RE, (_, pfx, val) => { bump('URL_CREDENTIAL'); return `${pfx}${pseudonym('URL_CREDENTIAL', val, salt)}`; });
-  out = out.replace(BEARER_TOKEN_RE, (full, pfx, tok) => (hasBearerShape(pfx, tok) ? (bump('BEARER_TOKEN'), `${pfx}${pseudonym('BEARER_TOKEN', tok, salt)}`) : full));
+  for (const re of AUTH_HEADER_RES) {
+    re.lastIndex = 0;
+    out = out.replace(re, (full, pfx) => { bump('BEARER_TOKEN'); return `${pfx}${pseudonym('BEARER_TOKEN', full.slice(pfx.length), salt)}`; });
+    re.lastIndex = 0;
+  }
   out = out.replace(EMAIL_RE, (m) => { bump('EMAIL'); return pseudonym('EMAIL', m, salt); });
   out = out.replace(PRIVATE_IP_RE, (m) => { bump('PRIVATE_IP'); return pseudonym('PRIVATE_IP', m, salt); });
   out = out.replace(HOST_PATH_RE, () => { bump('HOST_PATH'); return '<HOME>/'; });
@@ -63,10 +72,6 @@ function detectResidualText(text) {
   const hits = new Set();
   const str = String(text ?? '');
   for (const [re, cat] of RESIDUAL_PATTERNS) { re.lastIndex = 0; if (re.test(str)) hits.add(cat); re.lastIndex = 0; }
-  BEARER_TOKEN_RE.lastIndex = 0;
-  let m;
-  while ((m = BEARER_TOKEN_RE.exec(str)) !== null) { if (hasBearerShape(m[1], m[2])) { hits.add('BEARER_TOKEN'); break; } }
-  BEARER_TOKEN_RE.lastIndex = 0;
   return [...hits];
 }
 function detectResidualJson(node, hits = new Set()) {
@@ -265,4 +270,4 @@ function verifyRedactionCertificate(envelope, publicKeyPem) {
   return { verified: true, ok: true, verdict: pred.verdict, exitCode, keyId: expectedKeyId, predicateType: statement.predicateType, inputDigestSha256: pred.inputDigestSha256 || null, outputDigestSha256: pred.outputDigestSha256 || null, redactionCount: pred.redactionCount || 0, statement, reason: `Verified Ed25519 DSSE Redaction Certificate (verdict=${pred.verdict}, files=${pred.filesProcessed})` };
 }
 
-module.exports = { REDACTION_CERT_PREDICATE_TYPE, CATEGORIES, pseudonym, redactText, redactJsonValue, redactFile, redactDirectory, safeReadFile, safeWriteFileAtomic, signRedactionCertificate, verifyRedactionCertificate };
+module.exports = { REDACTION_CERT_PREDICATE_TYPE, CATEGORIES, pseudonym, redactText, redactJsonValue, detectResidualText, detectResidualJson, redactFile, redactDirectory, safeReadFile, safeWriteFileAtomic, signRedactionCertificate, verifyRedactionCertificate };

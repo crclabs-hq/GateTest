@@ -27,12 +27,12 @@ const REDACT_RULES = Object.freeze([
   { kind: 'google_api_key', re: /\bAIza[0-9A-Za-z_-]{35}\b/g, replace: '[REDACTED:google_api_key]' },
   { kind: 'huggingface_token', re: /\bhf_[A-Za-z0-9]{20,}\b/g, replace: '[REDACTED:huggingface_token]' },
   // Authorization Bearer / Basic headers and standalone bearer/basic tokens
-  { kind: 'auth_header', re: /(\bAuthorization\s*[:=]\s*["']?(?:Bearer|Basic)\s+)(?!\[REDACTED:[a-z_]+\](?:[\s"',;)}\]]|$))(?:\[REDACTED:[a-z_]+\])?[^\s"',;)}\]]+/gi, replace: '$1[REDACTED:auth_header]' },
+  { kind: 'auth_header', re: /(\bAuthorization\s*[:=]\s*["']?(?:Bearer|Basic)\s+)(?!\[REDACTED:[A-Za-z_]+(?::[0-9a-f]+)?\](?:[\s"',;)}\]]|$))(?:\[REDACTED:[A-Za-z_]+(?::[0-9a-f]+)?\])?[^\s"',;)}\]]+/gi, replace: '$1[REDACTED:auth_header]' },
   { kind: 'auth_header', re: /(\b(?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{20,}\b/g, replace: '$1[REDACTED:auth_header]' },
   // Standalone three-segment JWTs
   { kind: 'jwt', re: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{3,}(?![A-Za-z0-9_-])/g, replace: '[REDACTED:jwt]' },
   // URLs with embedded user:pass credentials (scheme://user:pass@host)
-  { kind: 'url_credentials', re: /(\b[a-z][a-z0-9+.-]{1,15}:\/\/)(?!\[REDACTED:[a-z_]+\]@)([^/\s:@"'`<>]+):([^/\s@"'`<>]+)@/gi, replace: '$1[REDACTED:url_credentials]@' },
+  { kind: 'url_credentials', re: /(\b[a-z][a-z0-9+.-]{1,15}:\/\/)(?!\[REDACTED:[A-Za-z_]+(?::[0-9a-f]+)?\]@)([^/\s:@"'`<>]+):([^/\s@"'`<>]+)@/gi, replace: '$1[REDACTED:url_credentials]@' },
 ]);
 
 /**
