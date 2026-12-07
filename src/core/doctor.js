@@ -24,6 +24,8 @@ const { typescriptStatus } = require('./typescript-parser');
 const { callModel } = require('./ai-gateway');
 const { redactText } = require('./redact');
 const { merjaxEnv, DEFAULT_GIT_HOST_URL, GIT_HOST_NAME } = require('./git-host-config');
+const { isOffline } = require('./offline');
+const { resolveTrust } = require('./trust-context');
 
 // ANSI colour codes — terminal-only; html-aware viewers will see plain text.
 const C = {
@@ -309,6 +311,8 @@ async function runDoctor(opts = {}) {
   recordAiReferee(record, {
     config: cfgReport.config,
     env: opts.env || process.env,
+    ...(opts.trust !== undefined ? { trust: opts.trust } : {}),
+    ...(opts.offline !== undefined ? { offline: opts.offline } : {}),
     ...(typeof opts.aiReferee === 'boolean' ? { aiReferee: opts.aiReferee } : {}),
   });
 
@@ -336,12 +340,13 @@ function recordAiReferee(record, opts = {}) {
   const { resolveRefereeKey } = require('./ai-referee');
   const env = opts.env || process.env;
   const options = typeof opts.aiReferee === 'boolean' ? { aiReferee: opts.aiReferee } : (opts.options || {});
-  const cfg = resolveAiRefereeConfig({ config: opts.config, options, env });
+  const trust = opts.trust && typeof opts.trust === 'object' ? opts.trust : resolveTrust(opts, env);
+  const cfg = resolveAiRefereeConfig({ config: opts.config, options, trust, env });
   if (!cfg.enabled) return;
-  if (env && env.GATETEST_OFFLINE === '1') {
+  if (Boolean(opts.offline) || isOffline(env)) {
     record(
       'warn',
-      `ai-referee opted in (${cfg.source}) but GATETEST_OFFLINE=1 — fail-closed not_refereed (blockers remain BLOCKED)`,
+      `ai-referee opted in (${cfg.source}) but offline mode is active (GATETEST_OFFLINE / --offline) — fail-closed not_refereed (blockers remain BLOCKED)`,
       'Unset GATETEST_OFFLINE or omit --offline to allow BYOK referee calls',
     );
     return;

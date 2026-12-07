@@ -19,6 +19,7 @@
 const { isBlockingCheck } = require('./confidence');
 const { ruleIdentity } = require('./rule-identity');
 const { CHEAP_MODEL } = require('./engine-models');
+const { isOffline } = require('./offline');
 const {
   DEFAULT_MIN_CONFIDENCE,
   DEFAULT_MAX_CALLS,
@@ -209,7 +210,8 @@ async function applyRunnerAiReferee(results, ctx = {}) {
   }
 
   const usingDefaultGateway = !cfg.judgeFn && !cfg.gateway;
-  if (usingDefaultGateway && cfg.env && cfg.env.GATETEST_OFFLINE === '1') {
+  const offline = Boolean(ctx.options && (ctx.options.offline || ctx.options.sovereign)) || isOffline(cfg.env);
+  if (usingDefaultGateway && offline) {
     for (const { check } of entryById.values()) stampCheckNotRefereed(check, 'offline');
     return {
       enabled: true, status: 'not_checked', reason: 'offline',

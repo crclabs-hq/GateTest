@@ -16,6 +16,7 @@ const ROOT = path.join(__dirname, '..');
 const BIN = path.join(ROOT, 'bin', 'gatetest.js');
 const { parseArgs } = require(path.join(ROOT, 'src', 'core', 'cli-args.js'));
 const { runDoctor, recordAiReferee } = require(path.join(ROOT, 'src', 'core', 'doctor.js'));
+const { applyRunnerAiReferee } = require(path.join(ROOT, 'src', 'core', 'runner-ai-referee.js'));
 
 const BASE_ENV = {
   PATH: process.env.PATH,
@@ -206,11 +207,26 @@ describe('GT-F.329: doctor.js BYOK AI referee posture controls', () => {
     assert.equal(withKey[0].kind, 'ok');
     assert.match(withKey[0].line, /demote-only BYOK referee active/);
 
-    // 5. Opted in + offline -> fail-closed warn even when BYOK key is present.
-    const offline = capture({ env: { GATETEST_AI_REFEREE: '1', GATETEST_BYOK_API_KEY: 'sk-ant-byok-test', GATETEST_OFFLINE: '1' } });
-    assert.equal(offline.length, 1);
-    assert.equal(offline[0].kind, 'warn');
-    assert.match(offline[0].line, /GATETEST_OFFLINE=1/);
+    // 5. Opted in + offline ('1', 'true', or opts.offline) -> fail-closed warn even when BYOK key is present.
+    for (const opts of [
+      { env: { GATETEST_AI_REFEREE: '1', GATETEST_BYOK_API_KEY: 'sk-ant-byok-test', GATETEST_OFFLINE: '1' } },
+      { env: { GATETEST_AI_REFEREE: '1', GATETEST_BYOK_API_KEY: 'sk-ant-byok-test', GATETEST_OFFLINE: 'true' } },
+      { offline: true, env: { GATETEST_AI_REFEREE: '1', GATETEST_BYOK_API_KEY: 'sk-ant-byok-test' } },
+    ]) {
+      const offline = capture(opts);
+      assert.equal(offline.length, 1);
+      assert.equal(offline[0].kind, 'warn');
+      assert.match(offline[0].line, /offline mode is active/);
+      assert.match(offline[0].line, /not_refereed/);
+    }
+
+    // 5b. Negative control: GATETEST_OFFLINE=false is NOT offline -> active ok.
+    const notOffline = capture({
+      env: { GATETEST_AI_REFEREE: '1', GATETEST_BYOK_API_KEY: 'sk-ant-byok-test', GATETEST_OFFLINE: 'false' },
+    });
+    assert.equal(notOffline.length, 1);
+    assert.equal(notOffline[0].kind, 'ok');
+    assert.match(notOffline[0].line, /demote-only BYOK referee active/);
 
     // 6. Explicit opt-out overrides env opt-in -> silent.
     assert.deepEqual(capture({ aiReferee: false, env: { GATETEST_AI_REFEREE: '1' } }), []);
@@ -244,5 +260,75 @@ describe('GT-F.329: doctor.js BYOK AI referee posture controls', () => {
     const cliOptOut = runCli(dir, ['--doctor', '--doctor-quick', '--no-ai-referee']);
     assert.equal(cliOptOut.status, 0, cliOptOut.stdout);
     assert.doesNotMatch(cliOptOut.stdout, /ai-referee opted in/);
+  });
+
+  it('control pair: GATETEST_TRUST=untrusted withholds .gatetest.json opt-in in doctor while --ai-referee still opts in', async () => {
+    const dir = makeTempDir('gt-f329-trust-');
+    fs.writeFileSync(path.join(dir, '.gatetest.json'), JSON.stringify({ gate: { aiReferee: true } }));
+
+    // Untrusted env must withhold committed config opt-in in runDoctor + CLI --doctor.
+    const untrustedDoc = await runDoctor({
+      projectRoot: dir,
+      probeAnthropic: false,
+      env: { GATETEST_TRUST: 'untrusted', GATETEST_BYOK_API_KEY: 'sk-ant-byok-test' },
+    });
+    assert.equal(untrustedDoc.lines.find((l) => /ai-referee opted in/.test(l.line)), undefined);
+
+    const cliUntrusted = runCli(
+      dir,
+      ['--doctor', '--doctor-quick'],
+      { GATETEST_TRUST: 'untrusted', GATETEST_BYOK_API_KEY: 'sk-ant-byok-test' },
+    );
+    assert.equal(cliUntrusted.status, 0, cliUntrusted.stdout);
+    assert.doesNotMatch(cliUntrusted.stdout, /ai-referee opted in/);
+
+    // Control: explicit CLI --ai-referee STILL opts in under GATETEST_TRUST=untrusted.
+    const cliExplicit = runCli(
+      dir,
+      ['--doctor', '--doctor-quick', '--ai-referee'],
+      { GATETEST_TRUST: 'untrusted', GATETEST_BYOK_API_KEY: 'sk-ant-byok-test' },
+    );
+    assert.equal(cliExplicit.status, 0, cliExplicit.stdout);
+    assert.match(cliExplicit.stdout, /ai-referee opted in \(option\): demote-only BYOK referee active \(byok_env\)/);
+  });
+
+  it('control pair: GATETEST_OFFLINE=true fails closed (zero egress) in doctor & CLI scan while GATETEST_OFFLINE=false does not', async () => {
+    const dir = makeBrokenProject();
+    const offlineEnv = {
+      GATETEST_OFFLINE: 'true',
+      GATETEST_BYOK_API_KEY: 'sk-ant-test-123',
+      HTTPS_PROXY: 'http://127.0.0.1:9',
+      HTTP_PROXY: 'http://127.0.0.1:9',
+    };
+
+    const docOffline = runCli(dir, ['--doctor', '--doctor-quick', '--ai-referee'], offlineEnv);
+    assert.equal(docOffline.status, 0, docOffline.stdout);
+    assert.match(docOffline.stdout, /ai-referee opted in \(option\).*offline mode is active.*not_refereed/);
+    assert.doesNotMatch(docOffline.stdout, /demote-only BYOK referee active/);
+
+    const scanOffline = runCli(
+      dir,
+      ['--module', 'syntax', '--no-enforce-standing', '--ai-referee', '--json', '--no-artifacts'],
+      offlineEnv,
+    );
+    assert.equal(scanOffline.status, 1, scanOffline.stderr);
+    const scanDoc = JSON.parse(scanOffline.stdout);
+    assert.equal(scanDoc.gateStatus, 'BLOCKED');
+    assert.deepEqual(
+      [scanDoc.aiReferee.status, scanDoc.aiReferee.reason, scanDoc.aiReferee.keySource],
+      ['not_checked', 'offline', 'none'],
+    );
+
+    // Direct runner-ai-referee control: GATETEST_OFFLINE=true -> offline; GATETEST_OFFLINE=false -> NOT offline.
+    const mkRes = () => [{ module: 'syntax', checks: [{ name: 'parse-error', passed: false, severity: 'error', file: 'src/broken.js', line: 1 }] }];
+    const offSummary = await applyRunnerAiReferee(mkRes(), {
+      options: { aiReferee: { enabled: true, env: { GATETEST_OFFLINE: 'true', GATETEST_BYOK_API_KEY: 'sk-ant-test-123' } } },
+    });
+    assert.deepEqual([offSummary.status, offSummary.reason, offSummary.keySource], ['not_checked', 'offline', 'none']);
+
+    const onlineNoKey = await applyRunnerAiReferee(mkRes(), {
+      options: { aiReferee: { enabled: true, env: { GATETEST_OFFLINE: 'false' } } },
+    });
+    assert.deepEqual([onlineNoKey.status, onlineNoKey.reason, onlineNoKey.keySource], ['not_checked', 'no_byok_key', 'none']);
   });
 });

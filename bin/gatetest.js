@@ -726,7 +726,7 @@ async function main() {
   // AI-backed paths need api.anthropic.com, so they are refused out loud
   // rather than run against a network that is not there.
   const { isOffline, enableOffline } = require('../src/core/offline');
-  if (args.offline) enableOffline();
+  if (args.offline || isOffline()) enableOffline();
   // --include-ignored (issue #767): opt back into scanning paths matched by
   // the repo's .gitignore and the built-in build-output name set. Same
   // process-wide-switch shape as --offline above (src/core/gitignore.js
@@ -798,6 +798,7 @@ async function main() {
     const result = await runDoctor({
       projectRoot,
       probeAnthropic: !args.doctorQuick && !isOffline(),
+      offline: Boolean(args.offline || args.sovereign || isOffline()),
       ...(args.noAiReferee === true ? { aiReferee: false } : (args.aiReferee === true ? { aiReferee: true } : {})),
     });
     console.log(renderDoctor(result));
