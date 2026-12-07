@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
 import "./globals.css";
 import { ChatWidget } from "./components/ChatWidget";
+import { ConsentBanner } from "./components/ConsentBanner";
 import { readSalesState } from "./lib/sales-state";
 import { SiteHeader, SiteFooter } from "./components/SiteChrome";
 import { organizationSchema, webSiteSchema, jsonLd } from "./lib/seo/schema";
@@ -210,6 +211,7 @@ export default async function RootLayout({
             min-w-0 makes it respect the actual available width instead. */}
         <div className="flex-1 flex flex-col min-w-0">{children}</div>
         <SiteFooter salesState={readSalesState()} />
+        <ConsentBanner />
         <ChatWidget />
       </body>
     </html>
