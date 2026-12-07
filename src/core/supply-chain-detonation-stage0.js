@@ -70,8 +70,14 @@ function walkAst(node, visit) {
 
 function parseJsAst(code) {
   for (const sourceType of ['script', 'module']) {
-    try { return acorn.parse(code, { ecmaVersion: 'latest', sourceType, allowHashBang: true }); }
-    catch (err) { if (sourceType === 'module') return null; }
+    try {
+      return acorn.parse(code, {
+        ecmaVersion: 'latest',
+        sourceType,
+        allowHashBang: true,
+        allowReturnOutsideFunction: sourceType === 'script',
+      });
+    } catch (err) { if (sourceType === 'module') return null; }
   }
   return null;
 }
@@ -86,6 +92,11 @@ function literalStr(node) {
 const isProcessEnv = (n) => Boolean(n && n.type === 'MemberExpression' && !n.computed
   && n.object.type === 'Identifier' && n.object.name === 'process'
   && n.property.type === 'Identifier' && n.property.name === 'env');
+const isEnvRef = (n, envVars) => isProcessEnv(n) || Boolean(envVars && n && n.type === 'Identifier' && envVars.has(n.name));
+const isEnvCloneExpr = (n, envVars) => Boolean(n && (
+  (n.type === 'CallExpression' && calleeName(n.callee) === 'Object.assign' && (n.arguments || []).some((a) => isEnvRef(a, envVars)))
+  || (n.type === 'ObjectExpression' && (n.properties || []).some((p) => p.type === 'SpreadElement' && isEnvRef(p.argument, envVars)))
+));
 
 function calleeName(c) {
   if (!c) return '';
@@ -122,13 +133,13 @@ function containsDecoder(node, decodedVars) {
   return found;
 }
 
-function inspectJsCall(node, sourceName, decodedVars, state, signals) {
+function inspectJsCall(node, sourceName, decodedVars, envVars, state, signals) {
   const full = calleeName(node.callee);
   const prop = full.includes('.') ? full.split('.').pop() : full;
   const args = node.arguments || [];
   if (full === 'require' && isNetModule(literalStr(args[0]))) state.netEgress = true;
   if (full === 'fetch' || /^(?:https?|net|dns)\.(?:request|get|connect|createConnection|lookup|resolve)/.test(full)) state.netEgress = true;
-  if (args.some((a) => isProcessEnv(a))) state.credRead = true;
+  if (full !== 'Object.assign' && args.some((a) => isEnvRef(a, envVars))) state.credRead = true;
   if (/path\.(?:join|resolve)$/.test(full)) {
     const joined = extractPathArg(node);
     if (joined && SENSITIVE_PATH_RE.test(joined)) state.credRead = true;
@@ -151,16 +162,23 @@ function inspectJsCall(node, sourceName, decodedVars, state, signals) {
 function analyzeJsAst(ast, sourceName) {
   const signals = [];
   const decodedVars = new Set();
+  const envVars = new Set();
   const state = { credRead: false, netEgress: false };
   walkAst(ast, (node) => {
-    if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && containsDecoder(node.init)) decodedVars.add(node.id.name);
+    if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier') {
+      if (containsDecoder(node.init)) decodedVars.add(node.id.name);
+      if (isEnvRef(node.init, envVars) || isEnvCloneExpr(node.init, envVars)) envVars.add(node.id.name);
+    }
     if (node.type === 'VariableDeclarator' && node.id.type === 'ObjectPattern' && isProcessEnv(node.init)) {
       for (const p of node.id.properties) {
         const k = p.key && (p.key.name || literalStr(p.key));
         if (k && SENSITIVE_ENV_RE.test(k)) state.credRead = true;
       }
     }
-    if (node.type === 'AssignmentExpression' && node.left.type === 'Identifier' && containsDecoder(node.right)) decodedVars.add(node.left.name);
+    if (node.type === 'AssignmentExpression' && node.left.type === 'Identifier') {
+      if (containsDecoder(node.right)) decodedVars.add(node.left.name);
+      if (isEnvRef(node.right, envVars) || isEnvCloneExpr(node.right, envVars)) envVars.add(node.left.name);
+    }
     if (node.type === 'ImportDeclaration' && isNetModule(literalStr(node.source))) state.netEgress = true;
     if (node.type === 'MemberExpression' && isProcessEnv(node.object)) {
       const key = node.computed ? literalStr(node.property) : node.property.name;
@@ -169,7 +187,7 @@ function analyzeJsAst(ast, sourceName) {
     const lit = literalStr(node);
     if (lit && SENSITIVE_PATH_RE.test(lit)) state.credRead = true;
     if (node.type === 'NewExpression' && calleeName(node.callee) === 'XMLHttpRequest') state.netEgress = true;
-    if (node.type === 'CallExpression' || node.type === 'NewExpression') inspectJsCall(node, sourceName, decodedVars, state, signals);
+    if (node.type === 'CallExpression' || node.type === 'NewExpression') inspectJsCall(node, sourceName, decodedVars, envVars, state, signals);
   });
   if (state.credRead && state.netEgress) signals.push(makeSignal('cred-env-exfil', sourceName, 'reads credentials or sensitive env and performs network egress'));
   return signals;
@@ -206,6 +224,7 @@ function analyzeNpmArtifact(artifact, fileMap) {
   const scripts = pkg.scripts && typeof pkg.scripts === 'object' ? pkg.scripts : {};
   const signals = [];
   const unparsedFiles = [];
+  const absentPrepareRefs = new Set(Array.isArray(artifact.absentPrepareRefs) ? artifact.absentPrepareRefs : []);
   const refRe = /(?:^|&&|\|\||;)\s*node\s+(?:--[\w=-]+\s+)*['"]?(\.?\/?[\w@./-]+\.(?:c|m)?js)['"]?(?=\s|$|&&|\|\||;)/g;
   for (const hook of NPM_HOOKS) {
     const cmd = scripts[hook];
@@ -214,6 +233,7 @@ function analyzeNpmArtifact(artifact, fileMap) {
     refRe.lastIndex = 0;
     for (let m = refRe.exec(cmd); m; m = refRe.exec(cmd)) {
       const ref = m[1].replace(/^\.\//, '');
+      if (hook === 'prepare' && !ref.includes('..') && !fileMap.has(ref) && absentPrepareRefs.has(ref)) continue;
       const ast = !ref.includes('..') && fileMap.has(ref) ? parseJsAst(fileMap.get(ref)) : null;
       if (!ast) unparsedFiles.push(ref);
       else signals.push(...analyzeJsAst(ast, ref));
