@@ -412,4 +412,24 @@ describe('every id constructor and every registered module', () => {
     assert.deepEqual(gen.buildIds(extra, new Map([['brandnew:rule:${pkg.name}', ['x']]])),
       ['brandnew', 'brandnew:rule', 'brandnew:rule:x', 'brandnew:rule:x:tail']);
   });
+
+  it('CONTROL parser/AST adapter tokens (constructor/get/set/const/let/var/default) never leak as rule IDs while real helpers still enumerate', () => {
+    const idSet = new Set(data.ids);
+    for (const spurious of [
+      'dependencies:lockfile-drift:constructor', 'dependencies:lockfile-drift:get', 'dependencies:lockfile-drift:set',
+      'dependencies:lockfile-drift:const', 'dependencies:lockfile-drift:let', 'dependencies:lockfile-drift:var',
+      'security:constructor', 'security:header:constructor', 'security:default', 'security:header:default',
+    ]) assert.equal(idSet.has(spurious), false, `spurious parser token leaked: ${spurious}`);
+    for (const genuine of ['dependencies:lockfile-drift:missing', 'dependencies:lockfile-drift:mismatch', 'security:header:content-security-policy']) {
+      assert.equal(idSet.has(genuine), true, `genuine rule class missing: ${genuine}`);
+    }
+    const mod = '/src/modules/demo.js'; const mid = '/src/core/helper.js'; const adapter = '/src/core/ts-estree-adapter.js';
+    const sources = new Map([
+      [mod, { requires: [mid], named: new Map() }],
+      [mid, { requires: [adapter], named: new Map([['kind', new Set(['real-rule'])]]) }],
+      [adapter, { requires: [], named: new Map([['kind', new Set(['constructor', 'get', 'set'])], ['name', new Set(['constructor'])]]) }],
+    ]);
+    const ctors = [{ segs: ['demo', '${f.kind}'], files: new Set([mod]) }];
+    assert.deepEqual(gen.enumValues(ctors, sources, { 'demo:${f.kind}': ['kind'] }).values.get('demo:${f.kind}'), ['real-rule']);
+  });
 });
