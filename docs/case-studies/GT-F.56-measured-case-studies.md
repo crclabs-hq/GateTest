@@ -18,7 +18,7 @@
 **Standing rollup (`website/app/data/rule-standing.json`, 2026-12-07 snapshot):** `45` total rules (`38` proven, `7` warning, `0` unproven). Proven cohort totals `n = 4244`, `tp = 4236`, `fp = 8` (lower bounds `0.9500`–`0.9859`).
 
 **Pinned third-party proof bundles:**
-- `docs/proofs/p2-1d-real-world-oss-2026-12-05.json`: `155` distinct repositories, `635` judged findings, `5` promoted cloud IaC rules, `1` honestly held (`dockerfile:apt-no-cleanup`, later refined and promoted in Wave 17 `docs/proofs/p2-1ad-real-world-oss-2026-12-05.json`).
+- `docs/proofs/p2-1d-real-world-oss-2026-12-05.json`: `155` distinct repositories, `635` judged findings, `5` promoted cloud IaC rules, `1` honestly held (`dockerfile:apt-no-cleanup`, later refined and promoted in Wave 30 (P2.1ad) `docs/proofs/p2-1ad-real-world-oss-2026-12-05.json`).
 - `docs/proofs/p2-1ap-real-world-oss-2026-12-05.json`: `127` distinct repositories, `5` promoted rules (`k8s` and `systemd`), `2` rules honestly held (`k8s:inline-secret`, `systemd:unsafe-exec-start-command`), negative controls: `10` clean repos (`5` k8s, `5` systemd), `0` false blocks (`unparsedFiles: not recorded in these proof bundles`).
 - `docs/proofs/p2-1b-real-world-oss-2026-12-04.json`: `310` distinct repositories, `417` judged findings, `4` promoted rules (`terraform`, `dockerfile`, `ci-security`), `5` honestly held.
 
