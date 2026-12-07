@@ -34,6 +34,7 @@ const { failureDetails } = require('../core/diagnostic');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
 const { launchBrowser } = require('../core/browser-launcher');
+const { stableGoto, installThirdPartyStubs } = require('../core/playwright-stability');
 const { accessBlock, pageTitle } = require('./live-access');
 
 const HYDRATION_HINTS = [
@@ -127,6 +128,7 @@ class RuntimeErrorsModule extends BaseModule {
       userAgent: botUserAgent(),
     });
     const page = await ctx.newPage();
+    await installThirdPartyStubs(page, { targetUrl: url });
 
     /** @type {{pageErrors:Array, consoleErrors:Array, consoleWarnings:Array, requestFailures:Array, cspViolations:Array, mixedContent:Array, hydration:Array, deprecations:Array, navigationFailure:string|null, finalUrl:string|null, status:number|null}} */
     const captured = {
@@ -191,9 +193,28 @@ class RuntimeErrorsModule extends BaseModule {
     });
 
     const timeoutMs = typeof cfg.timeoutMs === 'number' ? cfg.timeoutMs : 25000;
+    const retries = Number.isFinite(cfg.retries) ? cfg.retries : 3;
+    const backoffMs = Number.isFinite(cfg.backoffMs) ? cfg.backoffMs : 500;
+    const resetCaptured = () => {
+      captured.pageErrors.length = 0;
+      captured.consoleErrors.length = 0;
+      captured.consoleWarnings.length = 0;
+      captured.requestFailures.length = 0;
+      captured.cspViolations.length = 0;
+      captured.mixedContent.length = 0;
+      captured.hydration.length = 0;
+      captured.deprecations.length = 0;
+    };
 
     try {
-      const resp = await page.goto(url, { timeout: timeoutMs, waitUntil: 'networkidle' });
+      const resp = await stableGoto(page, url, {
+        timeout: timeoutMs,
+        budgetMs: timeoutMs,
+        retries,
+        backoffMs,
+        waitUntil: 'networkidle',
+        onRetry: resetCaptured,
+      });
       captured.finalUrl = page.url();
       captured.status = resp ? resp.status() : null;
       captured.headers = resp && typeof resp.headers === 'function' ? resp.headers() : {};
