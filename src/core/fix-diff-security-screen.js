@@ -169,8 +169,33 @@ function collectAstFindings(ast) {
   return findings;
 }
 
+// Lightweight TestResult-compatible collector so fix-diff screening never pulls
+// in src/core/runner.js (and its subprocess helpers) into hosted scanner graphs.
+function createScreenResult(moduleName, projectRoot) {
+  return {
+    module: moduleName,
+    status: 'pending',
+    error: null,
+    checks: [],
+    fixes: [],
+    _projectRoot: projectRoot || null,
+    start() { this.status = 'running'; },
+    pass() { this.status = 'passed'; },
+    fail(err) { this.status = 'failed'; this.error = err; },
+    skip(reason) { this.status = 'skipped'; this.error = reason; },
+    addCheck(name, passed, details = {}) {
+      const d = details && typeof details === 'object' ? details : {};
+      let severity = d.severity || (passed ? 'info' : 'error');
+      if (!passed && d.rollup === true) severity = 'info';
+      this.checks.push({ name, passed, timestamp: Date.now(), ...d, severity });
+    },
+    addFix(check, description, filesChanged = []) {
+      this.fixes.push({ check, description, filesChanged, timestamp: Date.now() });
+    },
+  };
+}
+
 async function runEngineOnContent(relPath, content, timeoutMs) {
-  const { TestResult } = require('./runner');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), `gt-fixdiff-${process.pid}-`));
   try {
     const full = path.join(root, relPath);
@@ -180,7 +205,7 @@ async function runEngineOnContent(relPath, content, timeoutMs) {
     const findings = [];
     const perModuleMs = Math.max(1000, Math.floor(timeoutMs / (engineModules.length * 2)));
     for (const { id, Module } of engineModules) {
-      const result = new TestResult(id, { projectRoot: root });
+      const result = createScreenResult(id, root);
       await new Module().run(result, { projectRoot: root, _moduleTimeoutMs: perModuleMs });
       if (result.status === 'failed' && result.error) throw new Error(`${id} module failed: ${result.error}`);
       for (const c of result.checks) {
