@@ -11,6 +11,19 @@
  * (transcript copy), and the AIBuilderHandoff component.
  */
 
+function singleLine(value) {
+  return String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
+}
+
+function inlineCode(value) {
+  const s = singleLine(value);
+  if (!s.includes('`')) return `\`${s}\``;
+  const runs = s.match(/`+/g) || [];
+  const fence = '`'.repeat(Math.max(...runs.map((r) => r.length)) + 1);
+  const pad = s.startsWith('`') || s.endsWith('`') ? ' ' : '';
+  return `${fence}${pad}${s}${pad}${fence}`;
+}
+
 /**
  * Format an array of findings as a markdown checklist suitable for
  * pasting into Slack, Linear, GitHub Issues, Notion, Cursor chat, etc.
@@ -30,25 +43,27 @@ function formatFindingsAsMarkdown(opts) {
     title = null,
   } = opts || {};
 
-  if (!Array.isArray(findings) || findings.length === 0) return '';
+  if (!Array.isArray(findings) || findings.length === 0 || !findings.some(Boolean)) return '';
 
   const lines = [];
   const headerCount =
     typeof totalCount === 'number' && totalCount !== findings.length
       ? `${findings.length} of ${totalCount}`
       : `${findings.length}`;
-  lines.push(title ? `# ${title}` : `# GateTest findings — ${headerCount}`);
-  if (repoUrl) lines.push(`Repo: ${repoUrl}`);
+  const cleanTitle = title ? singleLine(title) : '';
+  lines.push(cleanTitle ? `# ${cleanTitle}` : `# GateTest findings — ${headerCount}`);
+  const cleanRepo = repoUrl ? singleLine(repoUrl) : '';
+  if (cleanRepo) lines.push(`Repo: ${cleanRepo}`);
   lines.push('');
 
   for (const f of findings) {
     if (!f) continue;
-    const sev = String(f.severity || 'finding').toUpperCase();
-    const mod = f.module ? `\`${f.module}\`` : '`unknown`';
+    const sev = singleLine(f.severity || 'finding').toUpperCase() || 'FINDING';
+    const mod = f.module ? inlineCode(f.module) : '`unknown`';
     const where = f.file
-      ? ` \`${f.file}${f.line ? ':' + f.line : ''}\``
+      ? ` ${inlineCode(`${f.file}${f.line ? ':' + f.line : ''}`)}`
       : '';
-    const msg = String(f.message ?? '').trim();
+    const msg = singleLine(f.message);
     lines.push(`- [ ] **${sev}** ${mod}${where} — ${msg}`);
   }
   return lines.join('\n');
@@ -60,10 +75,10 @@ function formatFindingsAsMarkdown(opts) {
  */
 function formatFindingAsLine(f) {
   if (!f) return '';
-  const sev = String(f.severity || 'finding').toUpperCase();
-  const mod = f.module || 'unknown';
-  const where = f.file ? ` ${f.file}${f.line ? ':' + f.line : ''}` : '';
-  const msg = String(f.message ?? '').trim();
+  const sev = singleLine(f.severity || 'finding').toUpperCase() || 'FINDING';
+  const mod = singleLine(f.module) || 'unknown';
+  const where = f.file ? ` ${singleLine(f.file)}${f.line ? ':' + f.line : ''}` : '';
+  const msg = singleLine(f.message);
   return `[${sev}] ${mod}${where} — ${msg}`;
 }
 
@@ -77,13 +92,22 @@ function formatFindingAsLine(f) {
  *   defaults to the same prefix scheme LiveScanTerminal uses inline.
  */
 function formatScanTranscript(opts) {
-  const { logs, command = null, prefixFor = defaultPrefixFor } = opts || {};
+  const { logs, command = null, prefixFor } = opts || {};
   if (!Array.isArray(logs) || logs.length === 0) return '';
+  const valid = logs.filter(Boolean);
+  if (valid.length === 0) return '';
+  const resolvePrefix = typeof prefixFor === 'function' ? prefixFor : defaultPrefixFor;
   const lines = [];
-  if (command) lines.push(`# ${command}`, '');
-  for (const l of logs) {
-    if (!l) continue;
-    lines.push(`${prefixFor(l.type)}${l.message ?? ''}`);
+  const cleanCommand = command ? singleLine(command) : '';
+  if (cleanCommand) lines.push(`# ${cleanCommand}`, '');
+  for (const l of valid) {
+    const rawMsg = String(l.message ?? '');
+    const prefix = resolvePrefix(l.type);
+    if (rawMsg.startsWith('\n')) {
+      lines.push('', `${prefix}${rawMsg.replace(/^\n+/, '')}`);
+    } else {
+      lines.push(`${prefix}${rawMsg}`);
+    }
   }
   return lines.join('\n');
 }

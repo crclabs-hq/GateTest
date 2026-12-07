@@ -25,16 +25,20 @@
  * for accessibility (e.g. "Copy file path src/foo.ts:42").
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 
 interface Props {
   text: string;
   /** Short description of what's being copied — used in aria-label and toast */
   label?: string;
   /** Visual variant */
-  variant?: "icon" | "label" | "inline";
+  variant?: "icon" | "label" | "inline" | "report";
+  /** Optional visible button label when variant is "report" or "label" */
+  buttonText?: string;
   /** Optional className override */
   className?: string;
+  /** Optional inline style override */
+  style?: CSSProperties;
   /** Called once after a successful copy (e.g. for analytics) */
   onCopy?: () => void;
   /** Optional title attribute (tooltip on hover) */
@@ -47,11 +51,21 @@ export default function CopyButton({
   text,
   label = "text",
   variant = "icon",
+  buttonText,
   className = "",
+  style,
   onCopy,
   title,
 }: Props) {
   const [state, setState] = useState<State>("idle");
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (state !== "copied" && state !== "error") return;
@@ -63,9 +77,11 @@ export default function CopyButton({
     e.stopPropagation();
     e.preventDefault();
     if (state !== "idle") return;
+    if (!text) return;
     setState("pending");
     try {
       const ok = await copyToClipboard(text);
+      if (!mountedRef.current) return;
       if (ok) {
         setState("copied");
         if (onCopy) onCopy();
@@ -73,12 +89,28 @@ export default function CopyButton({
         setState("error");
       }
     } catch {
-      setState("error");
+      if (mountedRef.current) setState("error");
     }
   }
 
   const aria = state === "copied" ? `${label} copied` : `Copy ${label}`;
   const tooltip = title || aria;
+
+  if (variant === "report") {
+    return (
+      <button
+        type="button"
+        onClick={handleCopy}
+        disabled={state === "pending"}
+        aria-label={aria}
+        title={tooltip}
+        className={`btn-secondary rp-btn ${className}`.trim()}
+        style={{ minHeight: 32, minWidth: 32, ...style }}
+      >
+        {state === "copied" ? "Copied" : state === "error" ? "Copy blocked" : (buttonText || "Copy")}
+      </button>
+    );
+  }
 
   if (variant === "inline") {
     return (
