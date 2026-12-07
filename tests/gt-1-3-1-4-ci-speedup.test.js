@@ -205,8 +205,10 @@ function ciDiskDietProblems(ymlText) {
   return problems;
 }
 
-describe('[GT-1.3] CI runner disk diet (.gluecron/workflows/ci.yml)', () => {
-  const ciRaw = fs.readFileSync(path.join(ROOT, '.gluecron', 'workflows', 'ci.yml'), 'utf8');
+describe('[GT-1.3] CI runner disk diet (merge-gate workflow)', () => {
+  const requiredChecks = require('../scripts/ops/required-checks');
+  const mergeGate = Object.values(requiredChecks).find((v) => v && typeof v === 'object' && v.workflow);
+  const ciRaw = fs.readFileSync(path.join(ROOT, mergeGate.workflow), 'utf8');
 
   it('enforces --incremental false on tsc and an EXIT trap cleaning website/.pw on browser-tests', () => {
     assert.deepEqual(ciDiskDietProblems(ciRaw), []);
