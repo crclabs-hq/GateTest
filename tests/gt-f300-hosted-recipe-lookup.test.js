@@ -150,7 +150,7 @@ describe('GT-F.300 hosted-recipe-lookup control pairs', () => {
     assert.deepEqual([throwingStore.hit, throwingStore.shouldCallAi, throwingStore.status, throwingStore.reason],
       [false, true, 'NOT CHECKED', 'recipe_store_unavailable']);
     assert.ok(!throwingStore.error.includes(secretPw), 'DB credentials must be redacted');
-    assert.ok(!throwingStore.error.includes(`admin:${secretPw}`), 'DB username:password pair must be redacted');
+    assert.equal(throwingStore.error.includes(`admin:${secretPw}`), false, 'DB username:password pair must be redacted');
     assert.match(throwingStore.error, /postgres:\/\/\[REDACTED:url_credentials\]@db\.internal:5432\/prod/);
 
     ledger.at(0);
