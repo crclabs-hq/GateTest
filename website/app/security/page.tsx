@@ -2,6 +2,7 @@ import "../proof-page.css";
 import Link from "next/link";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { breadcrumbSchema, contentMetadata, jsonLd } from "@/app/lib/seo/schema";
+import questionnaireRaw from "@/app/data/security-questionnaire.json";
 import {
   IN_SCOPE,
   OUT_OF_SCOPE,
@@ -11,11 +12,23 @@ import {
   SECURITY_CONTACT,
   SECURITY_TXT_URL,
 } from "./disclosure-policy";
+import { QuestionnaireTable, type SecurityQuestionnaireData } from "./QuestionnaireTable";
+
+const QUESTIONNAIRE = questionnaireRaw as SecurityQuestionnaireData;
+
+const SUMMARY = QUESTIONNAIRE.rows.reduce(
+  (acc, row) => {
+    acc[row.status] += 1;
+    acc.total += 1;
+    return acc;
+  },
+  { available: 0, partial: 0, not_available: 0, total: 0 },
+);
 
 export const metadata = contentMetadata({
-  title: "Report a security vulnerability | GateTest",
+  title: "Security questionnaire and vulnerability disclosure | GateTest",
   description:
-    "How to report a security issue in GateTest: where to send it, what to include, what is in scope, when you will hear back, and the safe-harbour terms for good-faith research.",
+    "Code-verified answers to the enterprise security questionnaire (available, partial, or not available) alongside GateTest's vulnerability disclosure policy and safe harbour.",
   path: "/security",
 });
 
@@ -26,7 +39,7 @@ export default function SecurityPage() {
     <main className="pp">
       <NonceScript
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: jsonLd(breadcrumbSchema([{ name: "GateTest", path: "/" }, { name: "Trust", path: "/trust" }, { name: "Report a vulnerability" }])) }} /* gluecron:allow-static-scan — ld+json built from constant literals; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */
+        dangerouslySetInnerHTML={{ __html: jsonLd(breadcrumbSchema([{ name: "GateTest", path: "/" }, { name: "Trust", path: "/trust" }, { name: "Security" }])) }} /* gluecron:allow-static-scan — ld+json built from constant literals; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */
       />
 
       <section className="pp-hero" aria-labelledby="sec-h1">
@@ -40,49 +53,81 @@ export default function SecurityPage() {
             <ol>
               <li><Link href="/">GateTest</Link></li>
               <li><Link href="/trust">Trust</Link></li>
-              <li aria-current="page">Report a vulnerability</li>
+              <li aria-current="page">Security</li>
             </ol>
           </nav>
           <div className="pp-hero-grid">
             <div>
-              <h1 id="sec-h1">Found a vulnerability? Tell us first</h1>
+              <h1 id="sec-h1">Security facts backed by code</h1>
               <p className="pp-lede">
-                We read every report, answer within five business days, and will not take action against research done in
-                good faith. This page says what to send, what is in scope, and what happens next.
+                Every enterprise questionnaire row below cites the repository file that enforces it or states plainly that
+                it is not available. Vulnerability disclosure terms and safe harbour follow on the same page.
               </p>
               <div className="pp-acts">
-                <a className="btn-primary pp-btn" href={MAILTO}>E-mail your report</a>
-                <a className="btn-secondary pp-btn" href="#safe-harbour">Read the safe harbour</a>
+                <a className="btn-primary pp-btn" href="#questionnaire">Read the questionnaire</a>
+                <a className="btn-secondary pp-btn" href="#disclosure">Report a vulnerability</a>
               </div>
             </div>
             <div className="pp-plate pp-plate-pad">
-              <h2 style={{ fontSize: 23, letterSpacing: "-0.02em", maxWidth: "none" }}>Where reports go</h2>
+              <h2 style={{ fontSize: 23, letterSpacing: "-0.02em", maxWidth: "none" }}>Questionnaire snapshot</h2>
               <p className="pp-body" style={{ margin: "10px 0 0" }}>
-                One address, read by the people who fix things:
+                {SUMMARY.total} rows verified against code on {QUESTIONNAIRE.lastVerified}:
               </p>
-              <p style={{ margin: "14px 0 0", font: "500 clamp(18px, 2vw, 24px) var(--font-mono)", overflowWrap: "anywhere" }}>
-                <a className="pp-link" href={MAILTO}>{SECURITY_CONTACT}</a>
-              </p>
-              <ul className="pp-rows" data-plain style={{ marginTop: 18 }}>
-                {RESPONSE_STEPS.slice(0, 1).map((s) => (
-                  <li key={s.when}>
-                    <span className="pp-orb" aria-hidden="true" />
-                    <span className="pp-v"><b style={{ color: "var(--ink)", fontWeight: 600 }}>{s.when}.</b> {s.what}</span>
-                  </li>
-                ))}
+              <ul className="pp-rows" data-plain style={{ marginTop: 14 }}>
+                <li>
+                  <span className="pp-orb" aria-hidden="true" />
+                  <span className="pp-v"><b style={{ color: "var(--ink)", fontWeight: 600 }}>{SUMMARY.available} available.</b> Enforced in code with verified file paths.</span>
+                </li>
+                <li>
+                  <span className="pp-dia" aria-hidden="true" />
+                  <span className="pp-v"><b style={{ color: "var(--ink)", fontWeight: 600 }}>{SUMMARY.partial} partial.</b> Implemented with explicit, documented limits.</span>
+                </li>
+                <li>
+                  <span className="pp-ring" aria-hidden="true" />
+                  <span className="pp-v"><b style={{ color: "var(--ink)", fontWeight: 600 }}>{SUMMARY.not_available} not available.</b> Unbuilt controls and unheld certifications.</span>
+                </li>
               </ul>
             </div>
           </div>
         </div>
       </section>
 
-      <section className="pp-sec" data-glow="r" aria-labelledby="sec-next">
+      <section className="pp-sec" id="questionnaire" data-glow="l" data-band aria-labelledby="sec-q">
+        <div className="pp-in">
+          <h2 id="sec-q">Enterprise security questionnaire</h2>
+          <p className="pp-sec-lede">{QUESTIONNAIRE.policy}</p>
+          <div className="pp-plate pp-plate-pad" style={{ marginTop: "clamp(24px, 3vw, 36px)" }}>
+            <div className="pp-cols">
+              <div>
+                <h3><span className="pp-orb" aria-hidden="true" />Available ({SUMMARY.available})</h3>
+                <p>Backed by live repository code paths verified by automated tests.</p>
+              </div>
+              <div>
+                <h3><span className="pp-dia" aria-hidden="true" />Partial ({SUMMARY.partial})</h3>
+                <p>Implemented in part; known limits are stated in the answer row.</p>
+              </div>
+              <div>
+                <h3><span className="pp-ring" aria-hidden="true" />Not available ({SUMMARY.not_available})</h3>
+                <p>Not built or not certified today; never implied or counted as passed.</p>
+              </div>
+            </div>
+          </div>
+          <QuestionnaireTable data={QUESTIONNAIRE} />
+        </div>
+      </section>
+
+      <section className="pp-sec" id="disclosure" data-glow="r" aria-labelledby="sec-next">
         <div className="pp-in pp-two">
           <div>
-            <h2 id="sec-next">What happens after you write</h2>
+            <h2 id="sec-next">Report a vulnerability</h2>
             <p className="pp-sec-lede">
-              You will not be asked to wait in silence. These are the steps, in order, and the first one has a clock.
+              We read every report, answer within five business days, and will not take action against good-faith research.
+              Write to <a className="pp-link" href={MAILTO}>{SECURITY_CONTACT}</a>.
             </p>
+            <div className="pp-acts">
+              <a className="btn-primary pp-btn" href={MAILTO}>E-mail your report</a>
+              <a className="btn-secondary pp-btn" href="#safe-harbour">Read the safe harbour</a>
+            </div>
           </div>
           <div className="pp-plate pp-plate-pad">
             <ol className="pp-steps">
@@ -120,7 +165,7 @@ export default function SecurityPage() {
 
       <section className="pp-sec" data-glow="r" aria-labelledby="sec-scope">
         <div className="pp-in">
-          <h2 id="sec-scope">Scope</h2>
+          <h2 id="sec-scope">Disclosure scope</h2>
           <p className="pp-sec-lede">
             If you are unsure whether something is in scope, ask before you test it.
           </p>
@@ -168,13 +213,13 @@ export default function SecurityPage() {
         </div>
         <div className="pp-hero-scrim" aria-hidden="true" />
         <div className="pp-in pp-close-in">
-          <h2 id="sec-close">Ready to send it?</h2>
+          <h2 id="sec-close">Need more detail?</h2>
           <p className="pp-sec-lede">
-            The same policy is published for tools at <a className="pp-link" href={SECURITY_TXT_URL}>security.txt</a>. For what
-            we do with your code day to day, read <Link className="pp-link" href="/trust">Trust and security</Link>.
+            The disclosure policy is also published at <a className="pp-link" href={SECURITY_TXT_URL}>security.txt</a>. For
+            full infrastructure and data handling detail, read <Link className="pp-link" href="/trust">Trust and security</Link>.
           </p>
           <div className="pp-acts">
-            <a className="btn-primary pp-btn" href={MAILTO}>E-mail your report</a>
+            <a className="btn-primary pp-btn" href={MAILTO}>E-mail security</a>
             <Link className="btn-secondary pp-btn" href="/trust">Read Trust and security</Link>
           </div>
         </div>
