@@ -33,6 +33,7 @@ const PUBLIC_MATERIAL_RE = /^\s*(?:-----BEGIN (?:RSA |EC )?(?:PUBLIC KEY|CERTIFI
 const PUBLIC_HMAC_SALT_RE = /^WebAppData$/;
 const FUNCTION_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
 const BLOCK_TYPES = new Set(['BlockStatement', 'ForStatement', 'ForInStatement', 'ForOfStatement', 'CatchClause', 'SwitchStatement', 'StaticBlock']);
+const MAX_AST_DEPTH = 128;
 
 let _acorn;
 let _strip;
@@ -66,13 +67,13 @@ function parse(code, filePath) {
   return { ok: false, reason: 'parse_error' };
 }
 
-function patternNames(p, out = []) {
-  if (!p) return out;
+function patternNames(p, out = [], depth = 0) {
+  if (!p || depth > MAX_AST_DEPTH) return out;
   if (p.type === 'Identifier') out.push(p.name);
-  else if (p.type === 'ObjectPattern') for (const x of p.properties) patternNames(x.type === 'RestElement' ? x.argument : x.value, out);
-  else if (p.type === 'ArrayPattern') for (const x of p.elements) patternNames(x, out);
-  else if (p.type === 'RestElement') patternNames(p.argument, out);
-  else if (p.type === 'AssignmentPattern') patternNames(p.left, out);
+  else if (p.type === 'ObjectPattern') for (const x of p.properties) patternNames(x.type === 'RestElement' ? x.argument : x.value, out, depth + 1);
+  else if (p.type === 'ArrayPattern') for (const x of p.elements) patternNames(x, out, depth + 1);
+  else if (p.type === 'RestElement') patternNames(p.argument, out, depth + 1);
+  else if (p.type === 'AssignmentPattern') patternNames(p.left, out, depth + 1);
   return out;
 }
 
@@ -94,9 +95,11 @@ function collectImports(program) {
     } else if (/^crypto-js\/(?:aes|tripledes|rabbit|rc4)$/.test(spec)) imp.cipherObjs.add(local);
     else if (spec === 'crypto' || spec === 'node:crypto') imp.bare.set(local, imported);
   };
-  (function scan(n) {
+  let depthExceeded = false;
+  (function scan(n, depth) {
     if (!n || typeof n !== 'object') return;
-    if (Array.isArray(n)) { n.forEach(scan); return; }
+    if (Array.isArray(n)) { for (const item of n) scan(item, depth); return; }
+    if (depth > MAX_AST_DEPTH) { depthExceeded = true; return; }
     if (n.type === 'ImportDeclaration') {
       for (const s of n.specifiers) {
         note(String(n.source.value), s.local.name, s.type === 'ImportSpecifier' ? s.imported.name : s.type === 'ImportNamespaceSpecifier' ? '*' : 'default');
@@ -109,8 +112,9 @@ function collectImports(program) {
         for (const p of n.id.properties) if (p.type === 'Property' && p.key.type === 'Identifier' && p.value.type === 'Identifier') note(spec, p.value.name, p.key.name);
       }
     }
-    for (const k of Object.keys(n)) if (k !== 'loc') { const v = n[k]; if (v && typeof v === 'object') scan(v); }
-  }(program));
+    for (const k of Object.keys(n)) if (k !== 'loc') { const v = n[k]; if (v && typeof v === 'object') scan(v, depth + 1); }
+  }(program, 0));
+  imp.depthExceeded = depthExceeded;
   return imp;
 }
 
@@ -120,21 +124,21 @@ class Scope {
 }
 
 /** Is this expression a literal key: a string/Buffer/hex/byte-array literal, or a const bound to one? */
-function isLiteralKey(n, scope) {
-  if (!n) return false;
+function isLiteralKey(n, scope, depth = 0) {
+  if (!n || depth > MAX_AST_DEPTH) return false;
   switch (n.type) {
     case 'Literal': return typeof n.value === 'string' && n.value.length > 0;
     case 'TemplateLiteral': return n.expressions.length === 0 && n.quasis[0].value.cooked.length > 0;
-    case 'BinaryExpression': return n.operator === '+' && isLiteralKey(n.left, scope) && isLiteralKey(n.right, scope);
+    case 'BinaryExpression': return n.operator === '+' && isLiteralKey(n.left, scope, depth + 1) && isLiteralKey(n.right, scope, depth + 1);
     case 'Identifier': return ['lit', 'pub'].includes(scope.find(n.name));
     case 'ArrayExpression': return n.elements.length > 0 && n.elements.every(isNumberLit);
-    case 'NewExpression': return n.callee.type === 'Identifier' && /^(?:Uint8Array|Buffer)$/.test(n.callee.name) && n.arguments.length > 0 && isLiteralKey(n.arguments[0], scope);
+    case 'NewExpression': return n.callee.type === 'Identifier' && /^(?:Uint8Array|Buffer)$/.test(n.callee.name) && n.arguments.length > 0 && isLiteralKey(n.arguments[0], scope, depth + 1);
     case 'CallExpression': {
       const c = n.callee;
       const p = propName(c);
-      if (p === 'from' && c.object.type === 'Identifier' && /^(?:Buffer|Uint8Array)$/.test(c.object.name)) return isLiteralKey(n.arguments[0], scope);
-      if (p === 'encode' && c.object.type === 'NewExpression' && c.object.callee.type === 'Identifier' && c.object.callee.name === 'TextEncoder') return isLiteralKey(n.arguments[0], scope);
-      if (p === 'parse' && propName(c.object) && c.object.object && propName(c.object.object) === 'enc') return isLiteralKey(n.arguments[0], scope);
+      if (p === 'from' && c.object.type === 'Identifier' && /^(?:Buffer|Uint8Array)$/.test(c.object.name)) return isLiteralKey(n.arguments[0], scope, depth + 1);
+      if (p === 'encode' && c.object.type === 'NewExpression' && c.object.callee.type === 'Identifier' && c.object.callee.name === 'TextEncoder') return isLiteralKey(n.arguments[0], scope, depth + 1);
+      if (p === 'parse' && propName(c.object) && c.object.object && propName(c.object.object) === 'enc') return isLiteralKey(n.arguments[0], scope, depth + 1);
       return false;
     }
     default: return false;
@@ -142,22 +146,22 @@ function isLiteralKey(n, scope) {
 }
 
 /** Is this expression public verification material, resolved through a const binding? */
-function isPublicValue(n, scope) {
-  if (!n) return false;
+function isPublicValue(n, scope, depth = 0) {
+  if (!n || depth > MAX_AST_DEPTH) return false;
   if (n.type === 'Literal') return typeof n.value === 'string' && PUBLIC_MATERIAL_RE.test(n.value);
   if (n.type === 'TemplateLiteral') return n.expressions.length === 0 && PUBLIC_MATERIAL_RE.test(n.quasis[0].value.cooked);
   if (n.type === 'Identifier') return scope.find(n.name) === 'pub';
-  if (n.type === 'BinaryExpression') return n.operator === '+' && isPublicValue(n.left, scope);
-  if (n.type === 'CallExpression' && propName(n.callee) === 'from') return isPublicValue(n.arguments[0], scope);
+  if (n.type === 'BinaryExpression') return n.operator === '+' && isPublicValue(n.left, scope, depth + 1);
+  if (n.type === 'CallExpression' && propName(n.callee) === 'from') return isPublicValue(n.arguments[0], scope, depth + 1);
   return false;
 }
 
 /** Is this expression a documented public HMAC-Extract KDF salt literal (e.g. Telegram WebAppData)? */
-function isPublicHmacSalt(n) {
-  if (!n) return false;
+function isPublicHmacSalt(n, depth = 0) {
+  if (!n || depth > MAX_AST_DEPTH) return false;
   if (n.type === 'Literal') return typeof n.value === 'string' && PUBLIC_HMAC_SALT_RE.test(n.value);
   if (n.type === 'TemplateLiteral') return n.expressions.length === 0 && PUBLIC_HMAC_SALT_RE.test(n.quasis[0].value.cooked);
-  if (n.type === 'CallExpression' && propName(n.callee) === 'from') return isPublicHmacSalt(n.arguments[0]);
+  if (n.type === 'CallExpression' && propName(n.callee) === 'from') return isPublicHmacSalt(n.arguments[0], depth + 1);
   return false;
 }
 
@@ -210,26 +214,28 @@ function analyzeJsCryptoKeys(code, filePath) {
     }
   }
 
-  function walk(n, scope) {
+  let depthExceeded = Boolean(imp.depthExceeded);
+  function walk(n, scope, depth = 0) {
     if (!n || typeof n !== 'object') return;
-    if (Array.isArray(n)) { for (const c of n) walk(c, scope); return; }
+    if (Array.isArray(n)) { for (const c of n) walk(c, scope, depth); return; }
+    if (depth > MAX_AST_DEPTH) { depthExceeded = true; return; }
     if (FUNCTION_TYPES.has(n.type)) {
       const inner = new Scope(scope);
       if (n.type === 'FunctionExpression' && n.id) inner.vars.set(n.id.name, 'other');
-      for (const p of n.params) { declare(inner, patternNames(p)); walk(p, inner); }
-      if (n.body.type === 'BlockStatement') { hoist(inner, n.body.body); walk(n.body.body, inner); } else walk(n.body, inner);
+      for (const p of n.params) { declare(inner, patternNames(p)); walk(p, inner, depth + 1); }
+      if (n.body.type === 'BlockStatement') { hoist(inner, n.body.body); walk(n.body.body, inner, depth + 1); } else walk(n.body, inner, depth + 1);
       return;
     }
     if (BLOCK_TYPES.has(n.type)) {
       const inner = new Scope(scope);
       if (n.type === 'CatchClause' && n.param) declare(inner, patternNames(n.param));
       if (n.type === 'BlockStatement') hoist(inner, n.body);
-      for (const k of Object.keys(n)) if (k !== 'loc') walk(n[k], inner);
+      for (const k of Object.keys(n)) if (k !== 'loc') walk(n[k], inner, depth + 1);
       return;
     }
     if (n.type === 'VariableDeclaration') {
       for (const d of n.declarations) {
-        walk(d.init, scope);
+        walk(d.init, scope, depth + 1);
         const names = patternNames(d.id);
         if (n.kind === 'const' && d.id.type === 'Identifier' && isLiteralKey(d.init, scope)) scope.vars.set(d.id.name, isPublicValue(d.init, scope) ? 'pub' : 'lit');
         else declare(scope, names);
@@ -244,13 +250,13 @@ function analyzeJsCryptoKeys(code, filePath) {
         findings.push({ id: 'hardcoded-crypto-key', sink: sink.label, jwt: Boolean(sink.jwt), line: n.loc.start.line });
       }
     }
-    for (const k of Object.keys(n)) if (k !== 'loc') { const v = n[k]; if (v && typeof v === 'object') walk(v, scope); }
+    for (const k of Object.keys(n)) if (k !== 'loc') { const v = n[k]; if (v && typeof v === 'object') walk(v, scope, depth + 1); }
   }
 
   const top = new Scope(null);
   hoist(top, parsed.program.body);
-  walk(parsed.program.body, top);
-  return { ok: true, findings };
+  walk(parsed.program.body, top, 0);
+  return depthExceeded ? { ok: false, reason: 'depth_exceeded', findings } : { ok: true, findings };
 }
 
 module.exports = { analyzeJsCryptoKeys };

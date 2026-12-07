@@ -5,11 +5,11 @@
 // where it differentiates (live browser checks, hydration mismatch
 // detection, real CSP violation capture).
 
-import Link from "next/link";
 import { UrlScanFlow } from "@/app/components/UrlScanFlow";
+import FocusScanButton from "@/app/components/FocusScanButton";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import siteStats from "../data/site-stats.json";
-import { Hero, Section, Card } from "../components/v2";
+import { MarketingPage, Block } from "../components/marketing/MarketingPage";
 import { siteUrl } from "@/app/lib/site-url";
 import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
 
@@ -17,134 +17,97 @@ export const metadata = {
   alternates: { canonical: siteUrl("/web") },
   title: "GateTest — Live Website Health Check, Security + Runtime Audit",
   description:
-    "Paste any URL. We run live HTTPS, security-header, TLS, cookie, accessibility, SEO, broken-link and page-weight probes against your site. Plain-English report with a 0-100 health score. The real-browser runtime pass (JavaScript errors, hydration mismatches, CSP violations) is rolling out and is reported separately when it runs.",
+    "Paste any URL. We run live HTTPS, security-header, TLS, cookie, accessibility, SEO, broken-link and page-weight probes against your site. Plain-English report with a 0-100 health score. The real-browser runtime pass (JavaScript errors, hydration mismatches, CSP violations) runs only when a browser worker is available, and the report says when it did not run.",
 };
 
 export default function WebLanding() {
   return (
-    <main>
-      <Section wrap={false}>
-        {/* On a phone the empty band above the kicker pushes the form onto the fold, where the fixed support
-            launcher (components/ChatWidget.tsx) sits over the input and the Scan button; pulling the hero up
-            keeps the whole form above the launcher at 390x844. */}
-        <div className="v2-wrap v2-wrap-pull-up">
-          <Hero
-            align="center"
-            kicker="For any website"
-            title={<>What&apos;s actually wrong with your website?</>}
-            lede={<>
-              Most scanners only check what your server <em>says</em> it does.
-              We probe your live site — security headers, TLS, cookies,
-              accessibility, SEO, broken links, page weight — and tell you what
-              is actually wrong. One 0-100 score. Plain-English fixes. The
-              real-browser pass (JavaScript errors, broken hydration, CSP
-              violations) is rolling out: when it can&apos;t run, the report says
-              so instead of pretending.
-            </>}
-            actions={
-              <UrlScanFlow
-                suite="web"
-                endpoint="/api/web/scan"
-                streamEndpoint="/api/web/scan/stream"
-                recommendEndpoint="/api/scan/recommend"
-              />
-            }
-          />
-        </div>
-      </Section>
-
-      <Section>
-        <div className="v2-kicker mb-3">what we look for</div>
-        <h2 className="v2-h2 max-w-2xl mb-10">
-          We don&apos;t just check what your server <em>claims</em>. Live probes run against your site on every scan; the real-Chromium checks below are marked while that pass is still rolling out.
-        </h2>
-        <div className="grid sm:grid-cols-2 gap-6">
+    <MarketingPage
+      breadcrumbs={[{ name: "Home", path: "/" }, { name: "Websites" }]}
+      hero={{
+        scene: "web",
+        badge: "For any website",
+        title: "What's actually wrong with your website?",
+        lede: "Most scanners only check what your server says it does. We probe your live site (security headers, TLS, cookies, accessibility, SEO, broken links, page weight) and tell you what is wrong, with one 0-100 score and plain-English fixes.",
+        audience: "site owners and the developers they hand the report to. The real-browser pass runs only when a browser worker is available; when it cannot run, the report says so.",
+        primaryNode: <FocusScanButton className="btn-cta">Scan my site</FocusScanButton>,
+        secondary: { label: "What we look for", href: "#looks" },
+        buy: { tier: "web_scan", label: "Unlock the full report" },
+        visual: (
+          <div id="scan" className="mk-visual mk-glass" style={{ padding: "clamp(16px, 2vw, 28px)" }}>
+            <UrlScanFlow
+              suite="web"
+              endpoint="/api/web/scan"
+              streamEndpoint="/api/web/scan/stream"
+              recommendEndpoint="/api/scan/recommend"
+            />
+          </div>
+        ),
+      }}
+      proof={{
+        figures: [
+          { value: siteStats.suites.web, label: "modules in the live-site suite" },
+          { value: "0-100", label: "one health score, with the three fixes that move it most" },
+          { value: "0", label: "accounts needed for the free preview" },
+        ],
+        source: <>The suite size comes from the engine&apos;s suite table (site-stats.json), out of the {TOTAL_MODULES}-module engine.</>,
+      }}
+      faq={[
+        { q: "What does the free preview show?", a: "The top three highest-signal issues, your 0-100 health score and a plain-English summary. No signup." },
+        { q: "Does it run a real browser?", a: "The real-browser pass (JavaScript errors, hydration mismatches, CSP violations) runs only when a browser worker is available. When it cannot run, the report says so instead of reporting a pass." },
+        { q: "Is there a WordPress-specific scan?", a: "Yes, on the WordPress page." },
+      ]}
+      closing={{
+        title: "Ready when you are.",
+        body: "Paste a URL and read the report.",
+        primaryNode: <FocusScanButton className="btn-cta">Scan my site</FocusScanButton>,
+        secondary: { label: "WordPress scan", href: "/wp" },
+        buy: { tier: "web_scan", label: "Unlock the full report" },
+      }}
+    >
+      <Block id="looks" title="What we look for" lede="Live probes run against your site on every scan. The checks marked browser pass need a browser worker, and the report says when they did not run.">
+        <div className="mk-grid">
           {PAINKILLERS.map(({ title, pain, what, browserPass }) => (
-            <Card key={title}>
-              <h3 className="font-semibold text-lg mb-2 text-[var(--v2-fg)]">
-                {title}
-                {browserPass && (
-                  <span className="ml-2 align-middle inline-block v2-kicker rounded-full border border-[var(--v2-warn)]/40 px-2 py-0.5 !text-2xs font-semibold text-[var(--v2-warn)]">
-                    browser pass · rolling out
-                  </span>
-                )}
-              </h3>
-              <p className="text-sm text-[var(--v2-bad)] mb-3">
-                <span className="font-semibold">Why it matters: </span>
-                {pain}
-              </p>
-              <p className="text-sm text-[var(--v2-muted)]">
-                <span className="font-semibold text-[var(--v2-fg)]">What we check: </span>
-                {what}
-              </p>
-            </Card>
+            <div key={title} className="mk-glass mk-card">
+              <h3>{title}{browserPass && <span className="mk-badge" style={{ marginLeft: 10, marginBottom: 0, fontSize: 12.5, padding: "2px 10px" }}>browser pass · when a worker is available</span>}</h3>
+              <p><b style={{ color: "var(--ink)" }}>Why it matters: </b>{pain}</p>
+              <p style={{ marginTop: 10 }}><b style={{ color: "var(--ink)" }}>What we check: </b>{what}</p>
+            </div>
           ))}
         </div>
-      </Section>
+      </Block>
 
-      <Section tight>
-        <h2 className="v2-h2 mb-6">Cluster-first, noise-last</h2>
-        <p className="text-base sm:text-lg text-[var(--v2-muted)] leading-relaxed max-w-3xl">
-          A typical site scan returns 800-1000 raw findings — mostly the
-          same root cause repeated across pages. We collapse them into
-          ~20 root-cause clusters ranked highest-signal first, score the
-          site 0-100, and tell you the three things that move the needle
-          most. The other 977 findings are the same fix repeated — you
-          shouldn&apos;t pay (in attention or money) for noise.
+      <Block title="Cluster-first, noise-last">
+        <p className="mk-prose">
+          One root cause often shows up on many pages, so a site scan can return the same finding over and over. We collapse those into root-cause clusters ranked highest-signal first and score the site 0-100, so the list you read is the fixes to make, not the same fix repeated.
         </p>
-      </Section>
+      </Block>
 
       {/* Prices are a paid prompt: shown only while sales are open. Paused,
           the free preview stays described and nothing is offered for sale. */}
       <SalesGate
         closed={
-          <Section tight>
-            <h2 className="v2-h2 mb-4">What the free preview gives you</h2>
-            <p className="text-base text-[var(--v2-muted)] mb-4 max-w-2xl">
-              The top three highest-signal issues, your 0-100 Health Score and a plain-English summary. No signup.
-            </p>
+          <Block title="What the free preview gives you">
+            <p className="mk-prose">The top three highest-signal issues, your 0-100 Health Score and a plain-English summary. No signup.</p>
             <SalesClosedNote />
-          </Section>
+          </Block>
         }
       >
-      <Section>
-        <div className="v2-kicker mb-3">pay per scan. no subscription required for the one-shot</div>
-        <h2 className="v2-h2 mb-10">Honest pricing</h2>
-        <div className="grid sm:grid-cols-2 gap-6 max-w-3xl">
-          {TIERS.map((tier) => (
-            <Card key={tier.name} className={tier.highlighted ? "!border-[var(--v2-accent)]" : ""}>
-              <h3 className="font-semibold text-xl mb-1 text-[var(--v2-fg)]">{tier.name}</h3>
-              <div className="flex items-baseline gap-1 mb-1">
-                <span className="v2-mono text-3xl font-medium text-[var(--v2-fg)]">{tier.price}</span>
-                <span className="text-sm text-[var(--v2-muted)]">/ {tier.cadence}</span>
+        <Block title="Honest pricing" lede="Pay per scan. No subscription required for the one-shot.">
+          <div className="mk-grid">
+            {TIERS.map((tier) => (
+              <div key={tier.name} className="mk-glass mk-card">
+                <h3>{tier.name}</h3>
+                <p><b style={{ color: "var(--ink)", fontSize: 28 }}>{tier.price}</b> / {tier.cadence}</p>
+                <ul className="mk-prose" style={{ paddingLeft: "1.1em", marginTop: 14, fontSize: 15.5 }}>
+                  {tier.includes.map((line) => <li key={line}>{line}</li>)}
+                </ul>
               </div>
-              <ul className="space-y-2 text-sm mt-4 text-[var(--v2-muted)]">
-                {tier.includes.map((line) => (
-                  <li key={line} className="flex items-start gap-2">
-                    <span className="text-[var(--v2-accent)]" aria-hidden>✓</span>
-                    <span>{line}</span>
-                  </li>
-                ))}
-              </ul>
-            </Card>
-          ))}
-        </div>
-      </Section>
+            ))}
+          </div>
+        </Block>
       </SalesGate>
-
-      <Section tight>
-        <div className="text-center">
-          <h2 className="v2-h2 mb-6">Ready when you are.</h2>
-          <Link href="#top" className="v2-btn v2-btn-primary">Scan my site</Link>
-          <p className="text-xs text-[var(--v2-muted)] mt-6">
-            Same engine as the developer <Link href="/" className="text-[var(--v2-accent)] hover:underline">GateTest</Link> CLI —
-            this scan runs its {siteStats.suites.web}-module live-site suite (header, TLS, cookie, accessibility,
-            SEO and link probes; the headless-browser runtime pass is rolling out) out of the {TOTAL_MODULES}-module engine. WordPress
-            owner? <Link href="/wp" className="text-[var(--v2-accent)] hover:underline">WordPress-specific scan here</Link>.
-          </p>
-        </div>
-      </Section>
-    </main>
+    </MarketingPage>
   );
 }
 

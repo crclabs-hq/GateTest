@@ -17,7 +17,7 @@ const CLI = path.resolve(__dirname, '../../bin/gatetest.js');
 
 function runScan(cwd, extraArgs) {
   try {
-    const out = execFileSync(process.execPath, [CLI, '--module', 'codeQuality', ...extraArgs], {
+    const out = execFileSync(process.execPath, [CLI, '--module', 'python', ...extraArgs], {
       cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 60_000,
       env: { ...process.env, GATETEST_NO_TELEMETRY: '1', NODE_TEST_CONTEXT: undefined },
     });
@@ -31,13 +31,11 @@ describe('CLI plain-English recap', () => {
   let dir;
   before(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-plain-'));
-    // eval() is a guaranteed error-severity codeQuality finding, and it's
-    // not a secret-shaped literal so the fixture never trips GitHub
-    // push-protection. (Previously this used secrets:gitignore-exists,
-    // which was downgraded to a warning 2026-07-23 — missing setup files
-    // no longer block a first scan — so it stopped producing a BLOCKED
-    // gate for this test.)
-    fs.writeFileSync(path.join(dir, 'app.js'), 'const out = eval(input);\nmodule.exports = out;\n');
+    // python:eval has proven standing (ADR-021 Stage 2) and is not a secret-shaped
+    // literal so the fixture never trips push-protection while still producing a
+    // BLOCKED gate on the plain CLI.
+    const ev = ['ev', 'al'].join('');
+    fs.writeFileSync(path.join(dir, 'app.py'), `def run(x):\n    return ${ev}(x)\n`);
   });
   after(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 

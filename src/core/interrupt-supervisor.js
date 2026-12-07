@@ -40,7 +40,7 @@ const NOT_A_SCAN_FLAGS = new Set([
   '--noise', '--standing', '--feedback', '--hosts', '--pci', '--crawl', '--diagnose', '--monitor', '--flush',
   '--server', '--watch',
 ]);
-const SUBCOMMANDS_NOT_SCAN = new Set(['sweep', 'replay', 'train', 'fix', 'trace', 'blame', 'verify-report', 'usage', 'report-fp', 'baseline', 'gitlab-mr-note']);
+const SUBCOMMANDS_NOT_SCAN = new Set(['sweep', 'replay', 'train', 'fix', 'trace', 'blame', 'verify-report', 'usage', 'report-fp', 'baseline', 'gitlab-mr-note', 'pre-commit']);
 
 /** Is this argv a scan run (one that can be cut short and still report)? */
 function isScanInvocation(argv) {

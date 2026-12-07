@@ -4,8 +4,8 @@ const fs = require('fs');
 const path = require('path');
 
 const WORKFLOW_CANDIDATES = Object.freeze([
-  '.gluecron/workflows/e2e.yml', // retired-ok: existing workflow directory on disk
   '.merjax/workflows/e2e.yml',
+  '.gluecron/workflows/e2e.yml', // retired-ok: compatibility workflow directory fallback
   '.github/workflows/e2e.yml',
 ]);
 const SPEC_DIR_CANDIDATES = Object.freeze(['website/e2e', 'website/tests/e2e']);

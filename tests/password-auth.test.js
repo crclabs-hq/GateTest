@@ -496,15 +496,15 @@ describe('wiring — routes, pages, schema, gate', () => {
   it('the schema is additive and the baseline (the schema home, ADR-003) owns it; the store carries no DDL', () => {
     const store = baselineText(); // the baseline replaces the store as the operand: the DDL moved there
     const src = read('website/app/lib/password-auth-store.js');
-    const sql = read('website/app/lib/schema.sql');
     const init = read('website/app/api/db/init/route.ts');
+    assert.equal(fs.existsSync(path.join(ROOT, 'website/app/lib/schema.sql')), false, 'legacy schema.sql stays retired (ADR-003 stage 4)');
     for (const col of ['password_hash TEXT', 'email_verified_at TIMESTAMPTZ', 'password_updated_at TIMESTAMPTZ']) {
       assert.match(store, new RegExp(`ALTER TABLE customers ADD COLUMN IF NOT EXISTS ${col}`));
-      assert.match(sql, new RegExp(`ALTER TABLE customers ADD COLUMN IF NOT EXISTS ${col}`));
+      assert.doesNotMatch(src, new RegExp(`ADD COLUMN.*${col.split(' ')[0]}`, 'i'));
     }
     for (const t of ['auth_tokens', 'auth_login_failures']) {
       assert.match(store, new RegExp(`CREATE TABLE IF NOT EXISTS ${t} \\(`));
-      assert.match(sql, new RegExp(`CREATE TABLE IF NOT EXISTS ${t} \\(`));
+      assert.match(store, new RegExp(`CREATE INDEX IF NOT EXISTS idx_${t}_\\w+ ON ${t}\\(`));
     }
     assert.match(store, /kind TEXT NOT NULL CHECK \(kind IN \('verify', 'reset'\)\)/);
     assert.match(store, /token_hash TEXT NOT NULL UNIQUE/);

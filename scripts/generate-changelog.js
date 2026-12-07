@@ -64,7 +64,7 @@ function areaOf(file) {
   if (top === 'src' || top === 'bin') return 'engine';
   if (top === 'website') return 'website';
   if (top === 'integrations' || file === 'action.yml') return 'integrations';
-  if (top === '.github' || top === '.gluecron') return 'ci';
+  if (top === '.github' || top === '.merjax' || top === '.gluecron') return 'ci'; // retired-ok: compatibility workflow directory
   if (top === 'tests') return 'tests';
   if (top === 'reliability-corpus') return 'corpus';
   if (top === 'scripts') return 'tooling';

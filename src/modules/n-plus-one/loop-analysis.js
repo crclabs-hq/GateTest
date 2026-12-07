@@ -285,4 +285,23 @@ function writesRowData(callSrc, vars) {
   return toks.some((t, k) => vars.includes(t) && toks[k - 1] !== '.' && toks[k - 1] !== '?.' && !(toks[k + 1] === ':' && (toks[k - 1] === '{' || toks[k - 1] === ',')));
 }
 
-module.exports = { blank, analyseLoop, argsAreSafe, PAGE_MARK_RE, pageSizeExprs, literalAbove1, advances, endsOnBatch, resultVarOf, setBasedBatchArg, TAKES_ELEMENT_RE, loopVars, writesRowData };
+// GT-F.263 / KI 201: query inside a per-iteration transaction callback opened in the loop.
+const PER_ITER_TX_RE = /(?:\.\s*\$?transaction|\bwith(?:Account|Tenant|Org|User)?(?:Transaction|Tx))\s*\(/;
+function isIsolatedTransactionLoop(masked, loop, lineIdx) {
+  if (!loop || lineIdx <= loop.start) return false;
+  for (let l = Math.max(loop.start + 1, lineIdx - 40); l <= lineIdx; l += 1) {
+    const m = PER_ITER_TX_RE.exec(masked[l] || '');
+    if (!m) continue;
+    let depth = 0; let opened = false;
+    for (let k = l; k <= Math.min(loop.end, l + 80); k += 1) {
+      const txt = masked[k] || '';
+      for (let c = k === l ? m.index + m[0].length - 1 : 0; c < txt.length; c += 1) {
+        if (txt[c] === '(') { depth += 1; opened = true; }
+        else if (txt[c] === ')' && --depth === 0 && opened) { if (k >= lineIdx) return true; k = loop.end + 1; break; }
+      }
+    }
+  }
+  return false;
+}
+
+module.exports = { blank, analyseLoop, argsAreSafe, PAGE_MARK_RE, pageSizeExprs, literalAbove1, advances, endsOnBatch, resultVarOf, setBasedBatchArg, TAKES_ELEMENT_RE, loopVars, writesRowData, isIsolatedTransactionLoop };

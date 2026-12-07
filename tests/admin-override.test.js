@@ -38,7 +38,7 @@ const ROOT = path.resolve(__dirname, '..');
 // untracked worktrees beside it is tens of GB. An empty temp dir keeps every assertion and bounds the walk.
 const RUN_ROOT = makeTempDir('gt-admin-run-');
 const BIN = path.join(ROOT, 'bin', 'gatetest.js');
-const FAKE_KEY = ['sk_live_51', 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij'].join(''); // split so this file isn't its own finding
+const FAKE_KEY = ['sk', 'live', '51q7X2p9M4k8R3t6V1n5B0c9W2z4H7jL9mK'].join('_'); // runtime-assembled live-shaped key so this file isn't its own finding
 
 /** A fixture whose `.gatetest.json` carries the SAME admin config as this repo's. */
 function makeAdminFixture() {

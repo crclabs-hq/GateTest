@@ -18,7 +18,13 @@
  */
 
 const crypto = require("node:crypto");
-const { DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_LOCKFILE_BYTES, isLockfilePath } = require("./snapshot-limits");
+const {
+  DEFAULT_MAX_FILE_BYTES,
+  DEFAULT_MAX_LOCKFILE_BYTES,
+  DEFAULT_LOCKFILE_BUDGET_BYTES,
+  isLockfilePath,
+  createLockfileTextBudget,
+} = require("./snapshot-limits");
 
 const BLOCK = 512;
 const MAX_META_BYTES = 64 * 1024; // a long-name / PAX record over this is ignored (its path is lost; the entry keeps its header name)
@@ -36,6 +42,13 @@ function resolveMaxLockfileBytes(maxLockfileBytes, maxFileBytes) {
       : Math.max(base, DEFAULT_MAX_LOCKFILE_BYTES);
   }
   return Math.max(base, DEFAULT_MAX_LOCKFILE_BYTES);
+}
+
+/** Resolve the per-scan cumulative lockfile-text budget (default 48 MiB, GT-F.313). */
+function resolveMaxLockfileBudgetBytes(maxLockfileBudgetBytes) {
+  return typeof maxLockfileBudgetBytes === "number" && Number.isSafeInteger(maxLockfileBudgetBytes) && maxLockfileBudgetBytes > 0
+    ? maxLockfileBudgetBytes
+    : DEFAULT_LOCKFILE_BUDGET_BYTES;
 }
 
 /** Resolve the in-memory retained heap budget (positive finite integer). */
@@ -83,7 +96,7 @@ class TarStreamParser {
    * Every non-binary file within `maxFileBytes` is DIGESTED whether or not its text is kept (`digests`), so the
    * retention budget (`maxFiles`, `maxRetainedBytes`) bounds memory and never the answer to "which files differ".
    */
-  constructor({ maxFileBytes = DEFAULT_MAX_FILE_BYTES, maxLockfileBytes, maxFiles, maxRetainedBytes, maxTotalBytes, maxEntries = DEFAULT_MAX_ENTRIES, onlyPaths = null, spool = null } = {}) {
+  constructor({ maxFileBytes = DEFAULT_MAX_FILE_BYTES, maxLockfileBytes, maxLockfileBudgetBytes, maxFiles, maxRetainedBytes, maxTotalBytes, maxEntries = DEFAULT_MAX_ENTRIES, onlyPaths = null, spool = null } = {}) {
     // With a `spool` (snapshot-spool.js) a kept file is written to disk as it finishes and `contents` is the lazy
     // reader over it: the retention budget below is unchanged, the text just never sits in this process's heap.
     this.spool = spool;
@@ -91,6 +104,8 @@ class TarStreamParser {
     this.digests = new Map();
     this.maxFileBytes = maxFileBytes;
     this.maxLockfileBytes = resolveMaxLockfileBytes(maxLockfileBytes, maxFileBytes);
+    this.maxLockfileBudgetBytes = resolveMaxLockfileBudgetBytes(maxLockfileBudgetBytes);
+    this.lockfileBudget = createLockfileTextBudget({ maxBytes: this.maxLockfileBudgetBytes });
     this.maxFiles = maxFiles;
     this.maxRetainedBytes = maxRetainedBytes;
     this.hasMaxRetainedBytes = typeof maxRetainedBytes === "number" && Number.isFinite(maxRetainedBytes) && maxRetainedBytes > 0;
@@ -189,6 +204,9 @@ class TarStreamParser {
       if (this.explicitMaxTotalBytes && !this.spool && this.retainedBytes + size > this.maxTotalBytes) {
         return { ...skip, kind: "heap-skip", name: rel, size, hash: crypto.createHash("sha256"), probe: Buffer.alloc(0) };
       }
+      if (!this.lockfileBudget.admit(rel, size).admitted) {
+        return { ...skip, kind: "lockfile-budget-skip", name: rel, size, hash: crypto.createHash("sha256"), probe: Buffer.alloc(0) };
+      }
       return { ...skip, kind: "file", name: rel, keep: true };
     }
     // Streamed and digested either way; kept only while the budget allows.
@@ -198,6 +216,9 @@ class TarStreamParser {
     }
     if (decision === "skip") {
       return { ...skip, kind: "digest-skip", name: rel, size, hash: crypto.createHash("sha256"), probe: Buffer.alloc(0) };
+    }
+    if (!this.lockfileBudget.admit(rel, size).admitted) {
+      return { ...skip, kind: "lockfile-budget-skip", name: rel, size, hash: crypto.createHash("sha256"), probe: Buffer.alloc(0) };
     }
     return { ...skip, kind: "file", name: rel, keep: true };
   }
@@ -232,7 +253,7 @@ class TarStreamParser {
     const cur = this.cur;
     const n = Math.min(cur.remaining, buf.length);
     if (n > 0) {
-      if (cur.kind === "hash" || cur.kind === "heap-skip" || cur.kind === "digest-skip") {
+      if (cur.kind === "hash" || cur.kind === "heap-skip" || cur.kind === "digest-skip" || cur.kind === "lockfile-budget-skip") {
         cur.hash.update(buf.subarray(0, n));
         if (cur.probe.length < 8192) cur.probe = Buffer.concat([cur.probe, buf.subarray(0, Math.min(n, 8192 - cur.probe.length))]);
       }
@@ -266,6 +287,13 @@ class TarStreamParser {
       this.skipped.set(cur.name, "heap-budget");
       this.heapBudgetHit = true;
       this.markTruncated("bytes");
+      return;
+    }
+    if (cur.kind === "lockfile-budget-skip") {
+      if (looksBinary(cur.probe)) { this.skipped.set(cur.name, "binary"); return; }
+      this.digests.set(cur.name, cur.hash.digest("hex"));
+      this.skipped.set(cur.name, "lockfile-budget");
+      this.markTruncated("lockfile-budget");
       return;
     }
     if (cur.kind === "digest-skip") {
@@ -315,6 +343,7 @@ module.exports = {
   TarStreamParser,
   snapshotDigestsComplete,
   resolveMaxLockfileBytes,
+  resolveMaxLockfileBudgetBytes,
   field,
   octal,
   looksBinary,
@@ -323,4 +352,5 @@ module.exports = {
   DEFAULT_MAX_ENTRIES,
   DEFAULT_MAX_TOTAL_BYTES,
   DEFAULT_MAX_LOCKFILE_BYTES,
+  DEFAULT_LOCKFILE_BUDGET_BYTES,
 };

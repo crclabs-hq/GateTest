@@ -9,23 +9,93 @@
  * as in the java rule).
  */
 
+const { maskSource } = require('../source-strip');
+
 // no type | Exception, System.Exception or global::System.Exception with an optional name, optional `when (…)`, then `{`
-// on the same line (group 1 is what follows it) or the line ends (Allman style: `{` is on the next).
-const CATCH_HEAD_RE = /\bcatch\s*(?:\(\s*(?:global\s*::\s*)?(?:[A-Za-z_]\w*\s*\.\s*)*Exception\b[^)]*\))?\s*(?:when\s*\(.*\)\s*)?(?:\{(.*)|\s*)$/;
+// on the same line (group 3 is what follows it) or the line ends (Allman style: `{` is on the next).
+const CATCH_HEAD_RE = /\bcatch\s*(?:\(\s*(?:global\s*::\s*)?(?:[A-Za-z_]\w*\s*\.\s*)*Exception(?:\s+([A-Za-z_]\w*))?\s*\))?\s*(?:when\s*\((.*)\)\s*)?(?:\{(.*)|\s*)$/;
+const SPECIFIC_TYPE_RE = /^(?:global\s*::\s*)?(?:[A-Za-z_]\w*\s*\.\s*)*([A-Za-z_]\w*)$/;
+const BROAD_TYPES = new Set(['Exception', 'object', 'not']);
+
+/** Strip matching balanced outer parentheses from `expr` (using canonical C# literal masking). */
+function stripOuterParens(expr) {
+  let s = expr.trim();
+  while (s.startsWith('(') && s.endsWith(')')) {
+    const code = maskSource(s, 'a.cs');
+    let depth = 0, wraps = true;
+    for (let i = 0; i < code.length; i += 1) {
+      if (code[i] === '(') depth += 1;
+      else if (code[i] === ')') depth -= 1;
+      if (depth === 0 && i < code.length - 1) { wraps = false; break; }
+    }
+    if (!wraps || depth !== 0) break;
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+/** Split `expr` on top-level `op` outside parens/brackets/literals; returns null if unbalanced. */
+function splitTopLevelOp(expr, op) {
+  const code = maskSource(expr, 'a.cs');
+  const parts = [];
+  let depth = 0, start = 0;
+  for (let i = 0; i < code.length; i += 1) {
+    const ch = code[i];
+    if (ch === '(' || ch === '[' || ch === '{') depth += 1;
+    else if (ch === ')' || ch === ']' || ch === '}') { depth -= 1; if (depth < 0) return null; }
+    else if (depth === 0 && code.startsWith(op, i)) { parts.push(expr.slice(start, i)); i += op.length - 1; start = i + 1; }
+  }
+  return depth === 0 ? [...parts, expr.slice(start)] : null;
+}
+
+/** True when a `when (...)` clause narrows `varName` to specific exception subtypes or passes it to a positive classifier predicate. */
+function isNarrowWhenFilter(varName, whenExpr) {
+  if (!varName || !whenExpr) return false;
+  const trimmed = stripOuterParens(whenExpr);
+  const disjuncts = splitTopLevelOp(trimmed, '||');
+  if (!disjuncts || disjuncts.length > 1) return false;
+  const conjuncts = splitTopLevelOp(trimmed, '&&');
+  if (!conjuncts) return false;
+  const typeClauseRe = new RegExp(`^${varName}\\s+is\\s+([^()]+?)$`);
+  const predCallRe = new RegExp(`^(?:[A-Za-z_]\\w*\\s*\\.\\s*)*[A-Za-z_]\\w*\\s*\\(\\s*${varName}\\s*(?:,[^)]*)?\\)$`);
+  return conjuncts.some((rawPart) => {
+    const part = stripOuterParens(rawPart);
+    if (part !== rawPart.trim() && isNarrowWhenFilter(varName, part)) return true;
+    const tm = typeClauseRe.exec(part);
+    if (tm) {
+      const types = tm[1].split(/\s+or\s+/);
+      return types.length > 0 && types.every((t) => {
+        const sm = SPECIFIC_TYPE_RE.exec(t.trim());
+        return Boolean(sm) && !BROAD_TYPES.has(sm[1]);
+      });
+    }
+    return predCallRe.test(part);
+  });
+}
 
 /**
- * Judge a block opened at `braceAt` of line `index`: the raw text inside it when
+ * Judge a block opened at `braceAt` of line `index`: `{ inside, trailing }` when
  * it closes with nothing but whitespace and comments between, else null.
  */
-function emptyBlockText(ctx, index, braceAt) {
+function emptyBlockInfo(ctx, index, braceAt) {
   const masked = ctx.maskedLines[index];
   const rest = masked.slice(braceAt + 1);
-  if (rest.trim().startsWith('}')) return ctx.rawLines[index].slice(braceAt + 1, braceAt + 1 + rest.indexOf('}'));
+  if (rest.trim().startsWith('}')) {
+    const closeCol = braceAt + 1 + rest.indexOf('}');
+    return {
+      inside: ctx.rawLines[index].slice(braceAt + 1, closeCol),
+      trailing: ctx.rawLines[index].slice(closeCol + 1),
+    };
+  }
   if (rest.trim() !== '') return null;
   let inside = ctx.rawLines[index].slice(braceAt + 1);
   for (let k = index + 1; k < ctx.maskedLines.length; k += 1) {
     const line = ctx.maskedLines[k];
-    if (line.trim()) return line.trim().startsWith('}') ? inside : null;
+    if (line.trim()) {
+      if (!line.trim().startsWith('}')) return null;
+      const closeCol = line.indexOf('}');
+      return { inside, trailing: ctx.rawLines[k].slice(closeCol + 1) };
+    }
     inside += `\n${ctx.rawLines[k]}`;
   }
   return null;
@@ -44,10 +114,14 @@ function nextLineBrace(ctx) {
 function detectEmptyCatchAll(ctx) {
   const m = CATCH_HEAD_RE.exec(ctx.masked);
   if (!m) return false;
-  const open = m[1] === undefined ? nextLineBrace(ctx) : { index: ctx.index, braceAt: ctx.masked.length - m[1].length - 1 };
+  if (isNarrowWhenFilter(m[1], m[2])) return false;
+  const open = m[3] === undefined ? nextLineBrace(ctx) : { index: ctx.index, braceAt: ctx.masked.length - m[3].length - 1 };
   if (!open) return false;
-  const inside = emptyBlockText(ctx, open.index, open.braceAt);
-  return inside !== null && !/\/\/|\/\*/.test(inside);
+  const block = emptyBlockInfo(ctx, open.index, open.braceAt);
+  if (!block) return false;
+  if (/\/\/|\/\*/.test(block.inside)) return false;
+  if (/^\s*(?:\/\/|\/\*)/.test(block.trailing)) return false;
+  return true;
 }
 
 module.exports = { detectEmptyCatchAll };

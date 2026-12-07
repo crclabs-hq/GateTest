@@ -455,8 +455,8 @@ describe('claimNextJob — one statement claims a job AND a free slot (GT-3.13)'
     assert.match(text, /ORDER BY s\.slot\s+FOR UPDATE OF s SKIP LOCKED\s+LIMIT 1/);
     // 2. the job is only claimed when a slot was locked
     assert.match(text, /cand AS \(\s*SELECT scan_queue\.id,[\s\S]*FROM scan_queue CROSS JOIN cfg[\s\S]*WHERE EXISTS \(SELECT 1 FROM slot\)/);
-    assert.match(text, /win AS \([\s\S]*ORDER BY cand\.bucket, cand\.owner_running, cand\.c_next, cand\.id\s+LIMIT/);
-    assert.match(text, /next AS \(\s*SELECT q\.id FROM scan_queue q\s+JOIN win[\s\S]*ORDER BY win\.bucket, win\.owner_running, q\.next_run_at ASC, q\.id ASC\s+FOR UPDATE OF q SKIP LOCKED/);
+    assert.match(text, /win AS \([\s\S]*ORDER BY cand\.bucket, cand\.owner_running, cand\.owner_last_started ASC NULLS FIRST, cand\.c_next, cand\.id\s+LIMIT/);
+    assert.match(text, /next AS \(\s*SELECT q\.id FROM scan_queue q\s+JOIN win[\s\S]*ORDER BY win\.bucket, win\.owner_running, win\.owner_last_started ASC NULLS FIRST, q\.next_run_at ASC, q\.id ASC\s+FOR UPDATE OF q SKIP LOCKED/);
     // 3. the slot is pointed at the claimed job and attempt, in the same statement
     assert.match(text, /UPDATE scan_slots s\s+SET job_id = claimed\.id, attempts = claimed\.attempts, claimed_at = NOW\(\)\s+FROM slot, claimed/);
   });

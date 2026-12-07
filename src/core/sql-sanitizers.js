@@ -46,17 +46,29 @@ const SQL_BUILDER_CALL_RE = /(?<![\w$])sql\s*\.\s*(?:identifier|literal)\s*\(/g;
 const QUOTE_DOUBLING_RE = /^[\w$.]+(?:\s*\([^()]*\))?\s*\.\s*replace(?:All)?\s*\(\s*(?:\/"\/g|'"'|"\\"")\s*,\s*(?:'""'|"\\"\\""|`""`)\s*\)$/;
 
 /**
- * For every `(` of `masked`, the index just past its matching `)`, or -1 (Int32Array, one stack
- * pass). The same answer `closeOf` used to count out per call, in O(n) for all calls together.
+ * For every `(` of `masked`, the index just past its matching `)`, or 0 when unmatched (Int32Array,
+ * one stack pass; a valid end is always >= 1 so zero-initialisation avoids an O(n) fill(-1) pass).
+ * The same answer `closeOf` used to count out per call, in O(n) for all calls together.
  */
 function closeTable(masked) {
-  const table = new Int32Array(masked.length).fill(-1);
+  const len = masked.length;
+  const table = new Int32Array(len);
   const stack = [];
-  for (let k = 0; k < masked.length; k += 1) {
-    if (masked[k] === '(') stack.push(k);
-    else if (masked[k] === ')' && stack.length) table[stack.pop()] = k + 1;
+  for (let k = 0; k < len; k += 1) {
+    const c = masked.charCodeAt(k);
+    if (c === 40) stack.push(k);
+    else if (c === 41 && stack.length) table[stack.pop()] = k + 1;
   }
   return table;
+}
+
+function isSpaceCode(c) {
+  return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11
+    || (c > 127 && /\s/.test(String.fromCharCode(c)));
+}
+
+function isIdentCode(c) {
+  return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95 || c === 36;
 }
 
 /** Start of the receiver chain (`a.b.` of `a.b.escapeId(`) that ends right before `nameAt`; `nameAt` when none. */
@@ -64,12 +76,12 @@ function chainStart(masked, nameAt) {
   let start = nameAt;
   for (;;) {
     let k = start - 1;
-    while (k >= 0 && /\s/.test(masked[k])) k -= 1;
-    if (masked[k] !== '.') return start;
+    while (k >= 0 && isSpaceCode(masked.charCodeAt(k))) k -= 1;
+    if (k < 0 || masked.charCodeAt(k) !== 46) return start;
     k -= 1;
-    while (k >= 0 && /\s/.test(masked[k])) k -= 1;
+    while (k >= 0 && isSpaceCode(masked.charCodeAt(k))) k -= 1;
     const identEnd = k;
-    while (k >= 0 && /[\w$]/.test(masked[k])) k -= 1;
+    while (k >= 0 && isIdentCode(masked.charCodeAt(k))) k -= 1;
     if (k === identEnd) return start;
     start = k + 1;
   }
@@ -88,42 +100,18 @@ function formatKind(rawArgs) {
   return i ? 'ident' : (l ? 'literal' : null);
 }
 
-/**
- * The SQL-quote state machine behind `sqlStateBefore`, resumable char by char: 'none' | 'single' |
- * 'double' | 'line' / 'block' (inside a `--` / block comment, reported as 'comment'). Comments are
- * recognised by looking BACK one char (`p`), so a pair split across two appended pieces is still seen.
- */
-class QuoteMachine {
-  constructor() { this.st = 'none'; this.p = ''; }
-
-  feed(ch) {
-    const { st } = this;
-    if (st === 'line') { if (ch === '\n') { this.st = 'none'; this.p = ''; } return; }
-    if (st === 'block') {
-      if (this.p === '*' && ch === '/') { this.st = 'none'; this.p = ''; } else this.p = ch;
-      return;
-    }
-    if (st === 'none') {
-      if (ch === '-' && this.p === '-') { this.st = 'line'; this.p = ''; return; }
-      if (ch === '*' && this.p === '/') { this.st = 'block'; this.p = ''; return; }
-    }
-    if (ch === "'" && st !== 'double') this.st = st === 'single' ? 'none' : 'single';
-    else if (ch === '"' && st !== 'single') this.st = st === 'double' ? 'none' : 'double';
-    this.p = ch;
-  }
-
-  get name() { return this.st === 'line' || this.st === 'block' ? 'comment' : this.st; }
-}
-
-const QUOTES = new Set(["'", '"', '`']);
+// SQL-quote state codes for `SqlStateScanner`: 0 none, 1 single, 2 double, 3 line comment, 4 block comment.
+const STATE_NAMES = ['none', 'single', 'double', 'comment', 'comment'];
 
 /** Index of the `}` closing the hole whose `{` is at `open` (line.length when it never closes). */
 function holeEnd(line, open) {
   let depth = 0;
   let e = open;
-  for (; e < line.length; e += 1) {
-    if (line[e] === '{') depth += 1;
-    else if (line[e] === '}' && --depth === 0) break;
+  const len = line.length;
+  for (; e < len; e += 1) {
+    const c = line.charCodeAt(e);
+    if (c === 123) depth += 1;
+    else if (c === 125 && --depth === 0) break;
   }
   return e;
 }
@@ -131,52 +119,81 @@ function holeEnd(line, open) {
 /**
  * Reads the string/template pieces of one JS line from `from`, template holes elided, and answers
  * "where does SQL text stand at `idx`" for ascending `idx`: each char of the line is fed to the
- * machine once. An `idx` before what was already read starts over.
+ * quote/comment state machine once. An `idx` before what was already read starts over.
+ * Comments are recognised by looking back one charCode (`p`), so a pair split across two appended
+ * pieces is still seen; states live directly on the scanner so reset/re-init allocates nothing.
  */
 class SqlStateScanner {
-  constructor(line, from) { this.line = line; this.from = from; this.reset(); }
+  constructor() { this.line = null; this.from = 0; this.st = 0; this.p = 0; this.i = 0; this.delim = 0; this.k = 0; }
 
-  reset() { this.m = new QuoteMachine(); this.i = this.from; this.delim = ''; this.k = 0; }
+  init(line, from) { this.line = line; this.from = from; this.reset(); }
+
+  reset() { this.st = 0; this.p = 0; this.i = this.from; this.delim = 0; this.k = 0; }
+
+  feed(c) {
+    const { st } = this;
+    if (st === 3) { if (c === 10) { this.st = 0; this.p = 0; } return; }
+    if (st === 4) {
+      if (this.p === 42 && c === 47) { this.st = 0; this.p = 0; } else this.p = c;
+      return;
+    }
+    if (st === 0) {
+      if (c === 45 && this.p === 45) { this.st = 3; this.p = 0; return; }
+      if (c === 42 && this.p === 47) { this.st = 4; this.p = 0; return; }
+    }
+    if (c === 39 && st !== 2) this.st = st === 1 ? 0 : 1;
+    else if (c === 34 && st !== 1) this.st = st === 2 ? 0 : 2;
+    this.p = c;
+  }
 
   stateAt(idx) {
     if (idx < (this.delim ? this.k : this.i)) this.reset();
     const { line } = this;
+    const end = idx < line.length ? idx : line.length;
     for (;;) {
       if (!this.delim) {
-        while (this.i < idx && this.i < line.length && !QUOTES.has(line[this.i])) this.i += 1;
-        if (this.i >= idx || this.i >= line.length) return this.m.name;
-        this.delim = line[this.i];
-        this.k = this.i + 1;
+        let { i } = this;
+        while (i < end) {
+          const c = line.charCodeAt(i);
+          if (c === 39 || c === 34 || c === 96) break;
+          i += 1;
+        }
+        this.i = i;
+        if (i >= end) return STATE_NAMES[this.st];
+        this.delim = line.charCodeAt(i);
+        this.k = i + 1;
       }
-      if (!this.readSegment(idx)) return this.m.name;
+      if (!this.readSegment(idx, end)) return STATE_NAMES[this.st];
       this.i = this.k + 1;
-      this.delim = '';
+      this.delim = 0;
     }
   }
 
   /** Feed the open segment up to `idx`. false: `idx` reached (or inside a hole); true: the segment ended (closed or line end). */
-  readSegment(idx) {
+  readSegment(idx, end) {
     const { line, delim } = this;
-    for (; this.k < line.length && this.k < idx; this.k += 1) {
-      const ch = line[this.k];
-      if (ch === '\\') { this.k += 1; this.m.feed('X'); continue; }
-      if (ch === delim) return true;
-      if (delim === '`' && ch === '$' && line[this.k + 1] === '{') {
-        const e = holeEnd(line, this.k + 1);
-        if (idx <= e) return false;
-        this.m.feed('X');
-        this.k = e;
+    let { k } = this;
+    for (; k < end; k += 1) {
+      const c = line.charCodeAt(k);
+      if (c === 92) { k += 1; this.feed(88); continue; }
+      if (c === delim) { this.k = k; return true; }
+      if (delim === 96 && c === 36 && line.charCodeAt(k + 1) === 123) {
+        const e = holeEnd(line, k + 1);
+        if (idx <= e) { this.k = k; return false; }
+        this.feed(88);
+        k = e;
         continue;
       }
-      this.m.feed(ch);
+      this.feed(c);
     }
-    return this.k < idx;
+    this.k = k;
+    return k < idx;
   }
 }
 
 // One-entry memo: callers walk the holes of ONE text in ascending order (`holeIsSanitised` per `${}`),
 // and each call used to rescan the line from `from`: quadratic. Same line and `from` resume the scan.
-let lastScanner = null;
+const lastScanner = new SqlStateScanner();
 
 /**
  * Where SQL text stands at `idx` of a JS line: 'single' (inside '...'), 'double'
@@ -185,7 +202,7 @@ let lastScanner = null;
  * text: a quote inside the other kind does not toggle (`'"'` is single).
  */
 function sqlStateBefore(line, idx, from = 0) {
-  if (!lastScanner || lastScanner.from !== from || lastScanner.line !== line) lastScanner = new SqlStateScanner(line, from);
+  if (lastScanner.line !== line || lastScanner.from !== from) lastScanner.init(line, from);
   return lastScanner.stateAt(idx);
 }
 
@@ -219,14 +236,15 @@ function sanitisedSpans(text) {
   if (!SPAN_CANDIDATE_RE.test(raw)) return [];
   const masked = stripStringsAndComments(raw);
   const spans = [];
-  const closes = closeTable(masked);
+  let closes = null;
   const scan = (re, kindOf, withChain = false) => {
     re.lastIndex = 0;
     let m;
     while ((m = re.exec(masked)) !== null) {
+      if (!closes) closes = closeTable(masked);
       const open = m.index + m[0].length - 1;
       const end = closes[open];
-      if (end === -1) continue;
+      if (!end) continue;
       const start = withChain ? chainStart(masked, m.index) : m.index;
       const quoting = kindOf(m[0], raw.slice(open + 1, end - 1));
       if (quoting) spans.push({ start, end, kind: 'call', quoting });

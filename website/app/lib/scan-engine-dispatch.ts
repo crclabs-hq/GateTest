@@ -38,6 +38,7 @@
 const { OUT_OF_MEMORY_NOT_CHECKED, ENGINE_REASONS } = require("./scan-memory-budget") as { OUT_OF_MEMORY_NOT_CHECKED: string; ENGINE_REASONS: Record<string, { terminal: boolean; text: string }> };
 import { runTier, type RepoFile, type ModuleResultEnvelope } from "./scan-modules";
 import { TIERS } from "./checkout-tiers";
+import * as unreadLockfiles from "../../../src/core/supply-chain/unread-lockfiles";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { releaseSpoolsOf } = require("./snapshot-spool") as { releaseSpoolsOf: (files: unknown) => number };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -91,7 +92,7 @@ interface EngineDispatchInput {
    *  `fileContents` (what it handed over) and gives it to the engine (src/core/tree-coverage.js):
    *  an "X is absent" check is NOT CHECKED on a truncated tree, and for a file the tree lists but
    *  the loader dropped (lockfiles, bundles, source maps). Absent = the caller makes no claim. */
-  coverage?: { truncated: boolean };
+  coverage?: { truncated: boolean; unreadWhy?: import("./gluecron-client").UnreadWhy }; // retired-ok: compatibility file name
   /** ADR-020: run the engine's diff mode over these changed files (and their one-hop neighbours). Absent = a full scan. */
   diffScope?: { base: string; changed: string[] };
   /** A visitor's free scan (preview, playground): may use every engine slot. Absent = a queue or paid scan, which
@@ -157,7 +158,7 @@ interface CliEngineRunner {
     trust?: "trusted" | "untrusted";
     modules?: string[];
     licensedModules?: string[];
-    coverage?: { truncated: boolean; filesAnalysed: number; filesInRepo: number; treePaths: string[] };
+    coverage?: { truncated: boolean; filesAnalysed: number; filesInRepo: number; treePaths: string[]; unreadReasons?: Record<string, string> };
     diffScope?: { base: string; changed: string[] };
     interactive?: boolean;
   }) => Promise<{
@@ -293,7 +294,7 @@ async function runEngineForTierInner(input: EngineDispatchInput): Promise<Engine
         trust,
         licensedModules,
         ...(input.coverage
-          ? { coverage: { truncated: input.coverage.truncated === true, filesAnalysed: fileContents.length, filesInRepo: files.length, treePaths: files } }
+          ? { coverage: { truncated: input.coverage.truncated === true, filesAnalysed: fileContents.length, filesInRepo: files.length, treePaths: files, unreadReasons: unreadLockfiles.unreadLockfileReasons(files, fileContents, input.coverage) } }
           : {}),
         ...(modules ? { modules } : {}),
         ...(input.diffScope && !modules ? { diffScope: input.diffScope } : {}),

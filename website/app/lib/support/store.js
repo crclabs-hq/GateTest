@@ -39,8 +39,8 @@
  * Retention is Craig's decision, not this module's: GATETEST_SUPPORT_
  * RETENTION_DAYS sets how long a conversation is kept after its last
  * activity. Unset, nothing is ever deleted. purgeExpiredConversations() is
- * the one deletion path, and NOTHING calls it yet — no deletion job is
- * armed until the window is chosen (tests/support-store.test.js pins both).
+ * the one deletion path, called only from website/app/lib/maintenance-tick.js
+ * and off-by-default until the window is set (tests/support-store.test.js pins both).
  *
  * Conventions: the caller injects the tagged-template `sql`; no state is
  * held between requests (Forbidden #2).
@@ -61,7 +61,7 @@ const CONTROL_MODEL = 'model';
 const HISTORY_LIMIT = 16;
 const MAX_STORED_MESSAGE_CHARS = 4000;
 const CONVERSATION_ID_RE = /^sc_[A-Za-z0-9_-]{22}$/;
-// off-by-default: 2026-11-19 unset keeps every conversation: the retention window is a privacy decision, and no deletion job runs yet (class c, d)
+// off-by-default: 2026-11-19 unset keeps every conversation: the retention window is a privacy decision; maintenance-tick schedules purge only once set (class c, d)
 const RETENTION_ENV = 'GATETEST_SUPPORT_RETENTION_DAYS';
 
 function dayOf(now) {
@@ -337,7 +337,7 @@ function supportCounters(sql) {
   };
 }
 
-// ── retention (configurable; no job calls the purge yet) ──────────────────
+// ── retention (configurable; scheduled via maintenance-tick only when set) ─
 
 /** The retention window. Unset is "keep everything", never zero. */
 function supportRetentionDays(env) {

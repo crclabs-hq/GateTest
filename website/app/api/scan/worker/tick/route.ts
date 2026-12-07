@@ -48,7 +48,7 @@ import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { makeEstateFeed } = require("@/app/lib/estate-flywheel") as { makeEstateFeed: (deps: { recordBatch: (records: unknown[]) => Promise<{ ok: boolean; reason?: string }> }) => (job: unknown) => Promise<{ state: string }> };
 import { record as recordModuleStatsRows } from "@/app/lib/control/stores/module-stats";
-
+import { runMaintenanceTick } from "@/app/lib/maintenance-tick";
 // CommonJS interop.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const scanWorker = require("@/app/lib/scan-worker");
@@ -78,10 +78,16 @@ interface CallbackArgs {
   eventId?: string;
 }
 
+interface ChannelState {
+  state: "delivered" | "undelivered" | "not_configured" | "skipped";
+  status: number;
+}
+
 /** Three-state delivery the worker records: delivered / undelivered (with the host's status) / not_configured. */
 interface Delivery {
   delivery: "delivered" | "undelivered" | "not_configured";
   status: number;
+  channels?: { hook: ChannelState; commitStatus: ChannelState; prComment: ChannelState };
 }
 
 async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
@@ -140,60 +146,68 @@ async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
     let delivery: Delivery["delivery"] = hook.sent
       ? "delivered"
       : hook.reason === "missing-config" ? "not_configured" : "undelivered";
-    let failedStatus = hook.status ?? 0;
-    // Host parity (vapron-4f, 2026-09-02): GitHub jobs got a commit status
-    // AND a PR comment; Gluecron jobs got only the gate_runs hook. Post the
-    // same verdict as a commit status so the commit itself shows it. Best
-    // effort — the hook is the gate; a 404 from an instance without the
-    // statuses endpoint is logged, never fatal.
+    let failedStatus = hook.sent ? 0 : (hook.status ?? 0);
+    const channels: NonNullable<Delivery["channels"]> = {
+      hook: { state: delivery, status: hook.status ?? (hook.sent ? 200 : 0) },
+      commitStatus: { state: "skipped", status: 0 },
+      prComment: { state: "skipped", status: 0 },
+    };
     const parts = args.repository.split("/");
     if (parts.length === 2) {
       try {
         const verdict = computeGateVerdict(scanResult, "strict", { readRetrying: args.readRetrying === true });
-        const res = await retryTransient(() => postGluecronStatus(
+        const res = await retryTransient(() => postGluecronStatus( // retired-ok: existing client import
           parts[0], parts[1], args.sha, commitStateOf(scanResult, verdict), "gatetest / scan",
           `${diffScopeLead(verdict)}${verdict.reason || ""}`.slice(0, 140), "", `${siteUrl()}/scan/status`,
         ));
-        if (res.status < 200 || res.status >= 300) {
+        if (res.status >= 200 && res.status < 300) {
+          channels.commitStatus = { state: "delivered", status: res.status };
+        } else {
+          channels.commitStatus = { state: "undelivered", status: res.status || 0 };
           if (delivery === "delivered") delivery = "undelivered";
           failedStatus = failedStatus || res.status;
-          console.warn(`[worker-tick] Gluecron commit status for ${args.repository}@${args.sha.slice(0, 7)} → ${res.status}`);
+          console.warn(`[worker-tick] Host commit status for ${args.repository}@${args.sha.slice(0, 7)} → ${res.status}`);
         }
       } catch (err) { // error-ok — the gate_runs hook already carried the verdict
+        channels.commitStatus = { state: "undelivered", status: 0 };
         if (delivery === "delivered") delivery = "undelivered";
-        console.warn("[worker-tick] Gluecron commit status failed:", err instanceof Error ? err.message : String(err));
+        console.warn("[worker-tick] Host commit status failed:", err instanceof Error ? err.message : String(err));
       }
-      // Host parity (move 7, 2026-10-15): a GitHub PR got the ranked,
-      // single, updated-in-place GateTest comment; a Gluecron PR got none.
-      // Same renderer (enforcing verdict, like the hook), same upsert.
       if (args.readRetrying !== true && typeof args.pullRequestNumber === "number" && args.pullRequestNumber > 0) {
-        await postGluecronPrComment(parts[0], parts[1], args.pullRequestNumber, args.repository, args.sha, scanResult);
+        const prRes = await postGluecronPrComment(parts[0], parts[1], args.pullRequestNumber, args.repository, args.sha, scanResult); // retired-ok: existing helper
+        channels.prComment = { state: prRes.ok ? "delivered" : "undelivered", status: prRes.status };
+        if (!prRes.ok) {
+          if (delivery === "delivered") delivery = "undelivered";
+          failedStatus = failedStatus || prRes.status;
+        }
       }
     }
-    return { delivery, status: failedStatus };
+    return { delivery, status: delivery === "delivered" ? (channels.hook.status || 200) : failedStatus, channels };
   }
 }
 
-/** The gate comment on a Gluecron PR. Never throws; the outcome is logged. */
-async function postGluecronPrComment(
+/** The gate comment on a PR. Never throws; the outcome is logged and returned for channel tracking. */
+async function postGluecronPrComment( // retired-ok: existing helper name
   owner: string,
   repo: string,
   prNumber: number,
   repository: string,
   sha: string,
   scanResult: object
-): Promise<void> {
+): Promise<{ ok: boolean; status: number }> {
   try {
     const body = buildMarkdownComment(repository, sha, scanResult, `${siteUrl()}/scan/status`, "strict", {
-      webBase: gluecronWebBase(),
-      host: "gluecron",
+      webBase: gluecronWebBase(), // retired-ok: existing client export
+      host: "gluecron", // retired-ok: existing host identifier
     });
-    const result = await upsertGluecronPrComment(owner, repo, prNumber, body, "", PR_COMMENT_MARKER, "gluecron");
-    const line = `[worker-tick] Gluecron PR comment ${repository}#${prNumber}: ${describeCommentUpsert(result)}`;
+    const result = await upsertGluecronPrComment(owner, repo, prNumber, body, "", PR_COMMENT_MARKER, "gluecron"); // retired-ok: existing client export
+    const line = `[worker-tick] Host PR comment ${repository}#${prNumber}: ${describeCommentUpsert(result)}`;
     if (result.ok) console.log(line);
     else console.warn(line);
+    return { ok: Boolean(result.ok), status: result.status ?? (result.ok ? 200 : 0) };
   } catch (err) { // error-ok — the hook and the commit status already carried the verdict
-    console.warn("[worker-tick] Gluecron PR comment failed:", err instanceof Error ? err.message : String(err));
+    console.warn("[worker-tick] Host PR comment failed:", err instanceof Error ? err.message : String(err));
+    return { ok: false, status: 0 };
   }
 }
 
@@ -294,8 +308,15 @@ export async function POST(req: NextRequest) {
         jobs = { state: "not_checked", reason: loggedFailure("worker-tick", err, "job drain failed") };
       }
     }
+    // GT-4.1 + GT-4.2: throttled daily retention purge (8d scan_queue floor + support purge) & hot-row slimming.
+    let maintenance: unknown = { ran: false, status: "NOT CHECKED", reason: "maintenance skipped" };
+    try {
+      maintenance = await runMaintenanceTick({ sql, env: process.env });
+    } catch (err) { // error-ok — maintenance never turns a completed scan tick into an error
+      maintenance = { ran: false, status: "NOT CHECKED", reason: loggedFailure("worker-tick", err, "maintenance tick failed") };
+    }
     const persistence = (result as { persistence?: unknown })?.persistence ?? heartbeat;
-    return NextResponse.json({ ...result, persistence, heartbeat, jobs, console: consoleState, events: consoleOk ? (eventsReport.dropped > 0 ? { state: "not_checked", ...eventsReport } : { state: "ok", ...eventsReport }) : { state: "not_checked", reason: "console schema not asserted" } }, { status: 200 });
+    return NextResponse.json({ ...result, persistence, heartbeat, jobs, maintenance, console: consoleState, events: consoleOk ? (eventsReport.dropped > 0 ? { state: "not_checked", ...eventsReport } : { state: "ok", ...eventsReport }) : { state: "not_checked", reason: "console schema not asserted" } }, { status: 200 });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "worker tick crashed";
     console.error("[scan-worker/tick] crashed:", msg);

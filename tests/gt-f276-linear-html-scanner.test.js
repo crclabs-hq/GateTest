@@ -149,20 +149,34 @@ describe('[GT-F.276] linear-html-scanner (KI 214)', () => {
   });
 
   it('QUADRATIC CONTROL: assertGrowsLinearly rejects a naive O(n^2) angle-bracket scanner', async () => {
-    // Mimics pre-KI-214 quadratic scanning: each `<` scans forward to EOF looking for `>`.
+    // Mimics pre-KI-214 quadratic scanning: each `<` scans forward char-by-char to EOF looking for `>`.
+    // Using an explicit charCodeAt loop (rather than String.prototype.indexOf) avoids V8 SIMD memchr
+    // shrinking the quadratic term relative to O(n) builtin-call overhead on x86_64 CI runners, so the
+    // 8x growth ratio stays tightly near the theoretical 64x (far above the 22.6x limit).
     function naiveQuadraticScan(src) {
       let misses = 0;
       for (let i = 0; i < src.length; i += 1) {
-        if (src.charCodeAt(i) === 60 && src.indexOf('>', i + 1) === -1) misses += 1;
+        if (src.charCodeAt(i) === 60) {
+          let found = false;
+          for (let j = i + 1; j < src.length; j += 1) {
+            if (src.charCodeAt(j) === 62) { found = true; break; }
+          }
+          if (!found) misses += 1;
+        }
       }
       return misses;
     }
 
+    // Warm up JIT before measuring so V8 tier-up cannot skew small vs large samples mid-round.
+    for (let w = 0; w < 5; w += 1) assert.equal(naiveQuadraticScan('<'.repeat(500)), 500);
+
     await assert.rejects(
       assertGrowsLinearly(assert, 'naive-quadratic-<', (n) => {
         const input = '<'.repeat(n);
-        return () => naiveQuadraticScan(input);
-      }, { sizes: [500, 4000], maxEscalation: 4 }),
+        return () => {
+          assert.equal(naiveQuadraticScan(input), n);
+        };
+      }, { sizes: [500, 4000], maxEscalation: 1 }),
       /super-linear growth/,
     );
   });
@@ -181,5 +195,37 @@ describe('[GT-F.276] linear-html-scanner (KI 214)', () => {
     assert.equal(stripped.includes('<!--'), false);
     assert.equal(stripped.includes('tail'), false);
     assert.equal(stripped.includes('line6'), false);
+  });
+
+  it('PRODUCTION WIRING CONTROL PAIR: scan-scope isSpaShell/isScriptCarrier + accessibility HTML checks stay accurate and O(n)', async () => {
+    const { isSpaShell, isScriptCarrier } = require('../src/core/scan-scope');
+    const AccessibilityModule = require('../src/modules/accessibility');
+
+    // Control pair: scan-scope SPA shell & script carrier detection
+    assert.equal(isSpaShell('<html><body><div id="root"></div><script>boot()</script></body></html>'), true);
+    assert.equal(isSpaShell('<html><body><div id="root"></div><p>Real page copy longer than forty characters here.</p></body></html>'), false);
+    assert.equal(isScriptCarrier('<html><head></head><body><script>close()</script><!-- c --></body></html>'), true);
+    assert.equal(isScriptCarrier('<html><head></head><body><main><p>content</p></main></body></html>'), false);
+
+    // Pathological repeated `<div ` (previously quadratic in isSpaShell) runs in linear O(n) time
+    await assertGrowsLinearly(assert, 'isSpaShell-repeated-div', (n) => {
+      const html = `<html><body>${'<div '.repeat(Math.floor(n / 5))}</body></html>`;
+      return () => { assert.equal(isSpaShell(html), false); };
+    }, { sizes: [20000, 160000], maxEscalation: 8 });
+
+    // Control pair: accessibility _checkFormLabels & _checkHeadingHierarchy use linear HTML comment stripping
+    const mod = new AccessibilityModule();
+    const runChecks = (html) => {
+      const checks = [];
+      const res = { addCheck(name, passed, details = {}) { if (!passed) checks.push({ name, ...details }); } };
+      mod._checkFormLabels('page.html', html, res);
+      mod._checkHeadingHierarchy('page.html', html, res);
+      return checks;
+    };
+    const quiet = runChecks('<html><body><!-- <input type="text"> <h3>skip</h3> --><h1>Title</h1><h2>Sub</h2><!-- unterminated <input type="email">');
+    assert.deepEqual(quiet, []);
+    const loud = runChecks('<html><body><h1>Title</h1><h3>Skip</h3><input type="text"></body></html>');
+    assert.equal(loud.some((c) => c.name === 'a11y:input-label:page.html'), true);
+    assert.equal(loud.some((c) => c.name === 'a11y:heading-hierarchy:page.html'), true);
   });
 });

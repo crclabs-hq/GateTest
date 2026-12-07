@@ -42,8 +42,8 @@ const { expandOneHop, repoWideModules, diffScopeSentence, diffScopeLimit } = req
 const { bandCountsOfResult } = require('./severity-map');
 const { scopedTrust, carriesSuppressed, carryAsFindings } = require('../../../src/core/trust-context.js');
 const { loggedFailure } = require('./api-error');
-const { partialReasons } = require('../../../src/core/not-checked.js');
-const { stripWorkRoot } = require('./not-checked-copy');
+const { partialEntries } = require('../../../src/core/not-checked.js');
+const { stripWorkRoot } = require('./not-checked-copy'); const { skipFieldsOf } = require('./skip-reason');
 
 /**
  * @typedef {{ path: string; content: string }} RepoFile
@@ -352,7 +352,7 @@ function translateResult(r) {
     details,
     ...(findings.length > 0 ? { findings } : {}),
     bands: bandCountsOfResult(r),
-    ...(r.skipped ? { skipped: r.skipped } : {}),
+    ...skipFieldsOf(r, totalChecksForModule === 0 && !crashed, status, capText),
     // A module that could not look here, or at part of its job (every partial marker, whatever it found beside it): the
     // reasons ride the envelope so the hosted verdict names them (gate-verdict.js notCheckedModulesOf).
     ...(crashed ? {} : notCheckedOf(r)),
@@ -364,11 +364,11 @@ const NOT_CHECKED_PARTS_MAX = 50;
 const NOT_CHECKED_PART_CAP = 600; // long enough that the words naming the cause survive a long path
 
 function notCheckedOf(r) {
-  const parts = partialReasons(r.checks).map((p) => capText(p, NOT_CHECKED_PART_CAP));
-  if (parts.length === 0) return r.skipKind === 'not_checked' ? { notChecked: capText(r.skipped || r.error || 'not checked', 300) } : {};
-  const kept = parts.slice(0, NOT_CHECKED_PARTS_MAX);
-  if (parts.length > kept.length) kept.push(`${parts.length - kept.length} more parts not checked`);
-  return { notChecked: parts[0], notCheckedReasons: kept };
+  const entries = partialEntries(r.checks);
+  if (entries.length === 0) return r.skipKind === 'not_checked' ? { notChecked: capText(r.skipped || r.error || 'not checked', 300) } : {};
+  const reasons = entries.slice(0, NOT_CHECKED_PARTS_MAX).map((e) => capText(e.text, NOT_CHECKED_PART_CAP)); const kinds = entries.slice(0, NOT_CHECKED_PARTS_MAX).map((e) => e.kind);
+  if (entries.length > NOT_CHECKED_PARTS_MAX) { reasons.push(`${entries.length - NOT_CHECKED_PARTS_MAX} more parts not checked`); kinds.push(null); }
+  return { notChecked: reasons[0], notCheckedReasons: reasons, ...(kinds.some(Boolean) ? { notCheckedKinds: kinds } : {}) };
 }
 
 /** Registry names of every module the engine ships (src/core/registry.js, the one list). */

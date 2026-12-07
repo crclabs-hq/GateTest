@@ -41,8 +41,16 @@ const path = require('path');
 const ROOT = path.resolve(__dirname, '..');
 const VERDICTS = path.join(ROOT, 'reliability-corpus', 'verdicts.json');
 const { fingerprint } = require(path.join(ROOT, 'src', 'core', 'baseline'));
+const {
+  STATUS: VERDICT_GATE_STATUS,
+  VALID_VERDICTS,
+  DEFAULT_TARGET_REPOS,
+  evaluateCorpusVerdictCoverage,
+  resolveRequireVerdictsMode,
+  loadAndEvaluateCorpusVerdicts,
+} = require(path.join(ROOT, 'src', 'core', 'corpus-verdicts-gate'));
 
-const VERDICT_KINDS = ['real', 'false-positive', 'environment'];
+const VERDICT_KINDS = VALID_VERDICTS;
 
 /** The identity of a finding (`{module, rule, file}` as findingsFromReport shapes it). */
 function identityOf(f) {
@@ -181,7 +189,27 @@ function validateVerdicts(doc, manifest) {
   return errs;
 }
 
+/**
+ * Evaluate manifest-wide verdict coverage and resolve effective `--require-verdicts`
+ * mode (GT-S.14): flips on automatically once all 20/20 repos are honestly judged,
+ * stays explicitly NOT CHECKED below 20/20 without the flag, and fails closed on
+ * conflicting `--require-verdicts` / `--no-require-verdicts` flags.
+ */
+function evaluateCoverageForGate(manifest, doc, cliArgs = [], options = {}) {
+  const coverage = evaluateCorpusVerdictCoverage(manifest, doc, options);
+  const mode = resolveRequireVerdictsMode(cliArgs, coverage);
+  return { coverage, mode };
+}
+
+/** Load manifest + verdicts from disk and evaluate GT-S.14 coverage honestly. */
+function loadCorpusVerdictCoverage(corpusDir = path.dirname(VERDICTS), options = {}) {
+  return loadAndEvaluateCorpusVerdicts(corpusDir, options);
+}
+
 module.exports = {
-  VERDICTS, VERDICT_KINDS, identityOf, matchVerdicts, judgeVerdicts, judgeForGate,
+  VERDICTS, VERDICT_KINDS, VERDICT_GATE_STATUS, DEFAULT_TARGET_REPOS,
+  identityOf, matchVerdicts, judgeVerdicts, judgeForGate,
   summaryLine, triageEntries, loadVerdicts, validateVerdicts,
+  evaluateCorpusVerdictCoverage, resolveRequireVerdictsMode, loadAndEvaluateCorpusVerdicts,
+  evaluateCoverageForGate, loadCorpusVerdictCoverage,
 };

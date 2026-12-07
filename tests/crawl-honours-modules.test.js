@@ -137,7 +137,7 @@ describe('gatetest --crawl honours --module / --suite (issue #802, CLI level)', 
     fs.rmSync(projectRoot, { recursive: true, force: true });
   });
 
-  const base = (url) => ['--crawl', url, '--project', projectRoot, '--crawl-max', '3', '--crawl-page-timeout', '3000', '--no-artifacts'];
+  const base = (url) => ['--crawl', url, '--project', projectRoot, '--crawl-max', '3', '--crawl-page-timeout', '3000', '--no-artifacts', '--no-enforce-standing'];
 
   it('CONTROL: `--crawl` alone is unchanged, the crawl runs and no page-level module does', async () => {
     const r = await runCli(base(poor.url));

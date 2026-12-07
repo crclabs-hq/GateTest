@@ -59,9 +59,12 @@ describe('report-renderer — real BLOCKED multi-language report on demos/sovere
       repo: 'acme/sovereign-100k', commitSha: sha, branch: 'main',
     });
     assert.equal(report.verdict, 'BLOCKED');
-    // Only the customer's own invariants block; built-in provers are advisory without ledger standing.
-    assert.ok(report.blockingFindings.length >= 1);
-    assert.ok(report.blockingFindings.every((f) => f.decision.basis === 'custom-invariant-verified'));
+    // Only ledger-proven rules (taint:sql-query) and verified customer invariants block;
+    // unproven built-in provers (wp-php:wpdb-sqli) remain advisory.
+    assert.ok(report.blockingFindings.length >= 2);
+    assert.ok(report.blockingFindings.some((f) => f.ruleId === 'taint:sql-query' && f.decision.basis === 'ledger-proven'));
+    assert.ok(report.blockingFindings.some((f) => f.decision.basis === 'custom-invariant-verified'));
+    assert.ok(report.blockingFindings.every((f) => f.decision.basis === 'ledger-proven' || f.decision.basis === 'custom-invariant-verified'));
 
     const plainMd = renderReport(report, { format: 'md', audience: 'plain-english' });
     assert.match(plainMd, /# Verification Summary — BLOCKED/);

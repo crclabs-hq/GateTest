@@ -316,8 +316,10 @@ function unreachedWorkflows(runs, from, known = []) {
   return [...oldest.entries()].filter(([, t]) => !(t < from)).map(([k]) => k).sort();
 }
 
+const { workflowPath } = require('./ops/workflow-dir');
+
 /** The `name:` of each workflow file in dir: the definition of record. */
-function knownWorkflowNames(dir = path.join(__dirname, '..', '.gluecron', 'workflows'), fsImpl = fs) {
+function knownWorkflowNames(dir = workflowPath(path.join(__dirname, '..')), fsImpl = fs) {
   try {
     return fsImpl.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).map((f) => {
       const m = /^name:\s*(.+?)\s*$/m.exec(fsImpl.readFileSync(path.join(dir, f), 'utf8').replace(/\r/g, ''));

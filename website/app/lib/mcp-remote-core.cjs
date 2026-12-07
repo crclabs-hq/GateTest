@@ -18,6 +18,7 @@ const MODULES = require('./mcp-remote-modules.json');
 const { loggedFailure, customerHostedFailure, isKnownApiErrorCode, redactForLog } = require('./api-error');
 const { customerModules, customerFindings } = require('./customer-scan-payload');
 const { customerFixError, customerReason, customerFailure } = require('./not-checked-copy');
+const { DEFECT_INTAKE_TOOL_SPEC, dispatchDefectIntakeTool } = require('../../../src/core/defect-intake');
 
 /** The text of a failed hosted call: the registry sentence for the body's `code` (api-error.js), else a generic sentence for the status class; `error` is logged, never returned. */
 function hostedFailure(where, status, data) {
@@ -235,6 +236,7 @@ const TOOLS = [
       required: ['repoUrl', 'file', 'issue'],
     },
   },
+  DEFECT_INTAKE_TOOL_SPEC,
 ];
 
 // ---------------------------------------------------------------------------
@@ -270,7 +272,7 @@ function renderQuickStartPrompt(args) {
     '**If it is a public GitHub repo** — call `scan_repo`. Free, no key needed.',
     '',
     'After the scan, summarise the health grade and top findings for the user, and',
-    'mention the full 125-module deep scan at https://gatetest.io for anything the',
+    `mention the full ${MODULES.count}-module deep scan at https://gatetest.io for anything the`,
     'free preview redacted.',
   ].join('\n');
 }
@@ -312,7 +314,7 @@ function formatHostedFindings(title, findings) {
 // Core factory
 // ---------------------------------------------------------------------------
 
-function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis.fetch, now = Date.now, onToolCall = null } = {}) {
+function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis.fetch, now = Date.now, onToolCall = null, defectBridge = null, defectToken, env = process.env } = {}) {
   const base = String(apiBase).replace(/\/+$/, '');
   const validateKey = createKeyValidator({ apiBase: base, fetchImpl, now });
 
@@ -459,6 +461,10 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
         '```json\n' + JSON.stringify(closedBody(data), null, 2) + '\n```',
       );
     },
+
+    async report_defect(args) {
+      return dispatchDefectIntakeTool(args, { bridge: defectBridge, token: defectToken, fetchImpl, env, now });
+    },
   };
 
   /**
@@ -560,16 +566,6 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
 }
 
 module.exports = {
-  KEY_STALE_MAX_MS,
-  createMcpCore,
-  extractKey,
-  KEY_HEADERS,
-  keyShapeValid,
-  createKeyValidator,
-  formatHostedFindings,
-  TOOLS,
-  PROMPTS,
-  FREE_TOOLS,
-  SERVER_INFO,
-  PROTOCOL_VERSION,
+  KEY_STALE_MAX_MS, createMcpCore, extractKey, KEY_HEADERS, keyShapeValid, createKeyValidator,
+  formatHostedFindings, TOOLS, PROMPTS, FREE_TOOLS, SERVER_INFO, PROTOCOL_VERSION,
 };
