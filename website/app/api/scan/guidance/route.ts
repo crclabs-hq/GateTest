@@ -18,6 +18,7 @@ import { CUSTOMER_COOKIE_NAME } from "@/app/lib/customer-session";
 import { accountFromToken } from "@/app/lib/verified-account";
 import { csrfOk } from "@/app/lib/password-auth-http";
 import { getDb } from "@/app/lib/db";
+import { classifyAnthropicError, formatAnthropicError } from "@/app/lib/anthropic-error";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { verifyMcpFixEntitlement } = require("@/app/lib/mcp-fix-entitlement") as {
@@ -69,6 +70,7 @@ interface Guidance {
   why: string;
   steps: string[];
   commands?: string[];
+  providerError?: { kind: string; status: number; message: string };
 }
 
 // Known patterns — instant guidance without calling Claude.
@@ -240,7 +242,21 @@ async function askClaudeGuidance(issue: IssueInput, onUsage?: (u: { inputTokens:
       },
     }, body);
 
-    if (res.status !== 200) throw new Error(`API ${res.status}`);
+    if (res.status !== 200) {
+      const classified = classifyAnthropicError(res.status, res.data);
+      const formatted = formatAnthropicError(classified);
+      return {
+        module: issue.module,
+        detail: issue.detail,
+        title: "AI guidance unavailable",
+        why: formatted,
+        steps: [
+          ...(classified.action ? [classified.action] : []),
+          "Investigate the issue manually in the meantime.",
+        ],
+        providerError: { kind: classified.kind, status: classified.status, message: formatted },
+      };
+    }
 
     const usage = res.data.usage as { input_tokens?: number; output_tokens?: number } | undefined;
     if (onUsage) onUsage({ inputTokens: usage?.input_tokens || 0, outputTokens: usage?.output_tokens || 0 });
@@ -380,7 +396,7 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({
     total: issues.length,
     matchedPatterns: guidance.length - claudeResults.length,
-    aiGenerated: claudeResults.filter((r) => r.status === "fulfilled").length,
+    aiGenerated: claudeResults.filter((r) => r.status === "fulfilled" && !r.value.providerError).length,
     guidance,
   });
 }

@@ -6,6 +6,7 @@
 
 import https from "https";
 import type { ModuleRunner, ModuleContext, ModuleOutput, RepoFile } from "./types";
+import { classifyAnthropicError, formatAnthropicError } from "../anthropic-error";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { priceFor } = require("../budget-tracker");
@@ -245,8 +246,14 @@ export const aiReview: ModuleRunner = async (ctx: ModuleContext): Promise<Module
   }
 
   if (result.status !== 200) {
-    await releasePrimary(`http-${result.status}`);
-    return { checks: 1, issues: 1, details: [`AI review failed: status ${result.status}`] };
+    const classified = classifyAnthropicError(result.status, result.body);
+    await releasePrimary(`http-${result.status}:${classified.kind}`);
+    return {
+      checks: 0,
+      issues: 0,
+      details: [],
+      skipped: `AI review not checked (${classified.kind}, HTTP ${result.status}): ${formatAnthropicError(classified)}`,
+    };
   }
 
   let textOut: string;
