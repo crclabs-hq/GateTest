@@ -11,12 +11,7 @@ const { spawn } = require('node:child_process');
 const { parseArgs } = require('../src/core/cli-args');
 const { verifyEstateReportSubmission, SUBMIT_FAILURE_EXIT_CODE, MAX_REPORT_BYTES } = require('../src/core/estate-daily-intake');
 const { buildProvenance } = require('../src/core/report-provenance');
-const {
-  submitEstateReport,
-  validateEndpointUrl,
-  parseRepoFromRemoteUrl,
-  resolveSubmitRepo,
-} = require('../src/core/estate-submit-client');
+const { submitEstateReport, validateEndpointUrl, parseRepoFromRemoteUrl, resolveSubmitRepo } = require('../src/core/estate-submit-client');
 
 const CLI_BIN = path.resolve(__dirname, '..', 'bin', 'gatetest.js');
 const REPO_SLUG = 'ccantynz/gatetest';
