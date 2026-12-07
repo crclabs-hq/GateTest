@@ -127,10 +127,11 @@ const OPTIONAL = [
   "GATETEST_MEDIC_DAILY_AI_BUDGET_USD", "GATETEST_MEDIC_SURGEON_MAX_PER_SWEEP", "GATETEST_MEDIC_SURGEON_REPO",
   // The support agent's own caps (lib/support/budget.js). Read through the
   // agent's injected `env`; unset cap means the agent never calls a model.
-  "GATETEST_SUPPORT_DAILY_AI_BUDGET_USD", "GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_CONVERSATION", "GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_IP_PER_DAY",
+  "GATETEST_SUPPORT_DAILY_AI_BUDGET_USD", "GATETEST_SUPPORT_DAILY_AI_CAP_USD", "GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_CONVERSATION", "GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_IP_PER_DAY",
   "GATETEST_SUPPORT_MAX_ESCALATIONS_PER_CONVERSATION", "GATETEST_SUPPORT_MAX_ESCALATIONS_PER_IP_PER_DAY",
   "GATETEST_SUPPORT_RETENTION_DAYS",
   "GATETEST_SUPPORT_AGENT_ENABLED", "GATETEST_SUPPORT_MAX_TICKETS_PER_DAY", "GATETEST_SUPPORT_MAX_TICKETS_PER_IP_PER_DAY",
+  "GATETEST_SUPPORT_MAX_TURNS_PER_TICKET",
   // Which forwarded-for entry is the client (lib/client-ip.js, read from
   // the repo-root lib/, so the drift walk below does not see it —
   // tests/client-ip.test.js pins these two names instead).
@@ -194,6 +195,8 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_MEDIC_SURGEON_MAX_PER_SWEEP", why: "observed production errors the surgeon rung diagnoses per sweep — unset uses the default in website/app/lib/medic/budget.js (DEFAULT_SURGEON_MAX_PER_SWEEP)" },
   { name: "GATETEST_MEDIC_SURGEON_REPO", why: "owner/repo on Merjax the surgeon rung opens draft PRs against — unset uses the code of record (DEFAULT_SURGEON_REPO in website/app/lib/medic/budget.js)" },
   { name: "GATETEST_SUPPORT_DAILY_AI_BUDGET_USD", why: "the support agent's OWN daily AI cap in USD (lib/support/budget.js) — unset means the agent makes no model call at all: it answers from the generated fact sheet only and hands the conversation to a person; it sits under GATETEST_DAILY_API_BUDGET_USD, never beside it" },
+  { name: "GATETEST_SUPPORT_DAILY_AI_CAP_USD", why: "support agent policy daily AI spend ceiling in USD (lib/support/policy.js, GT-F.14) — defaults to 5.00 USD when unset; invalid or non-positive values fail closed (misconfigured)" },
+  { name: "GATETEST_SUPPORT_MAX_TURNS_PER_TICKET", why: "maximum user turns allowed per support conversation/ticket (lib/support/policy.js, GT-F.14) — defaults to 20; invalid or non-positive values fail closed (misconfigured)" },
   { name: "GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_CONVERSATION", why: "model calls one support conversation may make — unset uses DEFAULT_MAX_CALLS_PER_CONVERSATION in website/app/lib/support/budget.js; past it the agent answers from the fact sheet only" },
   { name: "GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_IP_PER_DAY", why: "model calls one client IP may cause per UTC day across its support conversations — unset uses DEFAULT_MAX_CALLS_PER_IP_PER_DAY in website/app/lib/support/budget.js" },
   { name: "GATETEST_SUPPORT_MAX_ESCALATIONS_PER_CONVERSATION", why: "escalation-tier model calls one support conversation may make — unset uses DEFAULT_MAX_ESCALATIONS_PER_CONVERSATION in website/app/lib/support/budget.js; past it a hard question is answered from the fact sheet and handed to a person" },

@@ -37,6 +37,8 @@ const { redactFeedbackText, redactCardData } = require('../feedback-redact');
 const { MAX_MESSAGE_CHARS, wordCount } = require('./intent');
 const { PRESETS: RATE_PRESETS } = require('../../../../lib/rate-limit');
 const { supportTicketCaps, ticketCapReason } = require('./budget');
+const { SUPPORT_EMAIL } = require('../site-url');
+const { resolveSupportAgentPolicy, evaluateSupportQuota } = require('./policy');
 
 /**
  * The privacy gate (adversarial review of #6989): until Craig has the
@@ -185,7 +187,31 @@ async function handleSupportMessage({ body, session, clientIp, env, sql, deliver
     conversation.contact_email = contact;
   }
 
+  const policy = resolveSupportAgentPolicy(env);
+  if (!policy.valid) {
+    return { status: 503, body: { error: 'Support chat policy is misconfigured.' } };
+  }
+
   const history = await store.historyOf(sql, conversation.id);
+  const userTurns = history.filter((m) => m.role === 'user').length;
+  const turnQuota = evaluateSupportQuota({
+    policy: { ...policy, enabled: true },
+    dailyAiSpentUsd: 0,
+    userTicketsToday: 0,
+    ticketTurns: userTurns,
+    ledgerAvailable: true,
+  });
+  if (!turnQuota.allowed && turnQuota.reason === 'ticket-turn-cap') {
+    return {
+      status: 429,
+      body: {
+        error: 'ticket_turn_cap',
+        reason: turnQuota.reason,
+        conversationId: conversation.id,
+        text: `This conversation has reached its turn limit. Start a new conversation or e-mail ${SUPPORT_EMAIL} for further help.`,
+      },
+    };
+  }
   const account = sessionEmail ? await ownAccountFacts(sql, sessionEmail) : null;
 
   const result = await answerQuestion(
@@ -310,7 +336,8 @@ async function handleStatelessMessage({ body, env, clientIp, limiter, now = new 
  * (the route's in-process lib/rate-limit RateLimiter) only when it is off.
  */
 async function handleChat({ body, session, clientIp, env, getSql, deliver, statelessLimiter, fetch: fetchImpl, now = new Date() }) {
-  if (!supportAgentEnabled(env)) return handleStatelessMessage({ body, env, clientIp, limiter: statelessLimiter, now });
+  const policy = resolveSupportAgentPolicy(env);
+  if (!policy.enabled || !policy.valid) return handleStatelessMessage({ body, env, clientIp, limiter: statelessLimiter, now });
   return handleSupportMessage({ body, session, clientIp, env, sql: getSql(), deliver, fetch: fetchImpl, now });
 }
 
