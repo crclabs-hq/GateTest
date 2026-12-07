@@ -173,62 +173,88 @@ function stepsOf(text) {
   return Object.values((wf && wf.jobs) || {}).flatMap((j) => j.steps || []);
 }
 
+const BROWSER_TEST_FILES = [
+  'tests/browser-required-ci.test.js',
+  'tests/mcp-eyes-tools.test.js',
+  'tests/mobile-clipped-text.test.js',
+  'tests/not-checked-live-table.test.js',
+];
+const CHROMIUM_CACHE_HINT_RE = /(?:^|\/)\.pw(?:\/|$)|ms-playwright|playwright|chromium|pw[-_]chromium|PW_CACHE_KEY/i;
+
 /**
- * The merge gate: key → cache → install+probe, all before the first suite
- * step; the install hands PLAYWRIGHT_BROWSERS_PATH on only after the probe;
- * every suite step sets GATETEST_REQUIRE_BROWSER=1.
+ * GT-1.5 merge gate contract:
+ *   - No broken Chromium `actions/cache` step (`website/.pw` / `PW_CACHE_KEY`).
+ *   - No top-level Chromium install/probe step blocking non-browser shards.
+ *   - Non-browser `fast-suite-*` shards exclude every browser test file and
+ *     neither install Chromium nor set `GATETEST_REQUIRE_BROWSER=1`.
+ *   - Dedicated `browser-tests` lane installs & probes Chromium with
+ *     `set -euo pipefail`, `PLAYWRIGHT_BROWSERS_PATH="$PWD/website/.pw"`, and
+ *     `GATETEST_REQUIRE_BROWSER=1` BEFORE running every browser test file.
  */
 function gateProblems(text) {
   const problems = [];
   let steps;
   try { steps = stepsOf(text); } catch (err) { return [`did not parse: ${err.message}`]; }
-  const idx = (name) => steps.findIndex((s) => s.name === name);
-  const key = idx('Chromium cache key');
-  const cache = idx('Chromium cache');
-  const install = idx('Chromium install and launch probe');
-  const suites = steps.map((s, i) => [s, i]).filter(([s]) => SUITE_RE.test(String(s.run || '')));
+  for (const s of steps) {
+    const uses = String(s.uses || '');
+    const cacheHint = `${s.name || ''} ${(s.with && s.with.path) || ''} ${(s.with && s.with.key) || ''}`;
+    if (/^actions\/cache@/.test(uses) && CHROMIUM_CACHE_HINT_RE.test(cacheHint)) {
+      problems.push(`broken Chromium actions/cache step "${s.name || uses}" must be removed (GT-1.5)`);
+    }
+    const run = String(s.run || '');
+    if (!/--lane '/.test(run) && /playwright-chromium\.sh\s+(?:install|probe)\b/.test(run)) {
+      problems.push(`top-level step "${s.name}" installs/probes Chromium outside the dedicated browser-tests lane`);
+    }
+  }
+  const suites = steps.filter((s) => SUITE_RE.test(String(s.run || '')));
   if (!suites.length) problems.push('no step runs the root suite');
-  if (key < 0 || !/^bash scripts\/ops\/playwright-chromium\.sh key$/.test(String(steps[key].run).trim())) problems.push('no "Chromium cache key" step running the shared script');
-  if (cache < 0) problems.push('no "Chromium cache" step');
-  else {
-    const c = steps[cache];
-    if (!/^actions\/cache@/.test(String(c.uses))) problems.push('the Chromium cache is not actions/cache');
-    if (!c.with || c.with.path !== 'website/.pw') problems.push('the cache path is not website/.pw (the e2e nightly\'s)');
-    if (!c.with || c.with.key !== '${{ env.PW_CACHE_KEY }}') problems.push('the cache key is not ${{ env.PW_CACHE_KEY }}');
-    // Review of PR 7006 (e7152c09): a prefix restore brings back an older
-    // revision after a Playwright upgrade, the install adds the new one beside
-    // it, and the saved cache grows by a browser per upgrade. Exact key only.
-    if (c.with && ('restore-keys' in c.with || 'restoreKeys' in c.with)) problems.push('the Chromium cache has restore-keys — a prefix restore grows website/.pw with stale revisions; use the exact key only');
-  }
-  if (install < 0) problems.push('no "Chromium install and launch probe" step');
-  else {
-    const run = String(steps[install].run || '');
-    const i = run.indexOf('playwright-chromium.sh install');
-    const p = run.indexOf('playwright-chromium.sh probe');
-    const e = run.indexOf('>> "$GITHUB_ENV"');
-    if (i < 0) problems.push('the install step does not run the shared install');
-    if (p < 0) problems.push('the install step does not run the launch probe');
-    if (!/^\s*set -euo pipefail/m.test(run)) problems.push('the install step has no set -e, so a failed install would fall through');
-    if (!/export PLAYWRIGHT_BROWSERS_PATH="\$PWD\/website\/\.pw"/.test(run)) problems.push('the install step does not use website/.pw');
-    if (e < 0 || !/PLAYWRIGHT_BROWSERS_PATH=\$PLAYWRIGHT_BROWSERS_PATH" >> "\$GITHUB_ENV"/.test(run)) problems.push('the install step does not hand PLAYWRIGHT_BROWSERS_PATH to the later steps');
-    else if (e < i || e < p) problems.push('the browsers path is handed on before the install and the probe succeeded');
-  }
-  for (const [s, i] of suites) {
-    if (!(key >= 0 && cache > key && install > cache && i > install)) problems.push(`"${s.name}" runs before the Chromium steps`);
-    const runText = String(s.run);
-    const laneMatches = [...runText.matchAll(/--lane '([\w.-]+)(?:@\d+)?=([^']*)'/g)].filter(([, , cmd]) => SUITE_RE.test(cmd));
-    if (laneMatches.length > 0) {
-      for (const [, laneName, cmd] of laneMatches) {
-        if (!/^\s*export GATETEST_REQUIRE_BROWSER=1\b/m.test(cmd)) problems.push(`"${s.name}" lane "${laneName}" does not export GATETEST_REQUIRE_BROWSER=1`);
+  for (const s of suites) {
+    const runText = String(s.run || '');
+    const allLanes = [...runText.matchAll(/--lane '([\w.-]+)(?:@\d+)?=([^']*)'/g)];
+    const fastShards = allLanes.filter(([, name, cmd]) => /^fast-suite(?:-\d+)?$/.test(name) || SUITE_RE.test(cmd));
+    if (!fastShards.length) problems.push(`"${s.name}" has no fast-suite shard lanes`);
+    for (const [, laneName, cmd] of fastShards) {
+      if (/playwright-chromium\.sh\s+(?:install|probe)\b/.test(cmd)) {
+        problems.push(`non-browser lane "${laneName}" must not invoke playwright-chromium.sh`);
       }
-    } else if (!/^\s*export GATETEST_REQUIRE_BROWSER=1\b/m.test(runText)) {
-      problems.push(`"${s.name}" does not export GATETEST_REQUIRE_BROWSER=1`);
+      if (/\bGATETEST_REQUIRE_BROWSER=1\b/.test(cmd)) {
+        problems.push(`non-browser lane "${laneName}" must not export GATETEST_REQUIRE_BROWSER=1`);
+      }
+      for (const bf of BROWSER_TEST_FILES) {
+        if (!cmd.includes(`--exclude ${bf}`)) {
+          problems.push(`non-browser lane "${laneName}" does not --exclude ${bf}`);
+        }
+      }
+    }
+    const browserLane = allLanes.find(([, name]) => name === 'browser-tests');
+    if (!browserLane) {
+      problems.push(`"${s.name}" has no dedicated "browser-tests" lane`);
+    } else {
+      const cmd = browserLane[2];
+      const runIdx = cmd.indexOf('scripts/run-tests.js');
+      const installIdx = cmd.indexOf('playwright-chromium.sh install');
+      const probeIdx = cmd.indexOf('playwright-chromium.sh probe');
+      const flagIdx = cmd.search(/^\s*export [^\n]*\bGATETEST_REQUIRE_BROWSER=1\b/m);
+      if (!/^\s*set -euo pipefail/m.test(cmd)) problems.push('browser-tests lane has no set -euo pipefail, so a failed install would fall through');
+      if (!/export PLAYWRIGHT_BROWSERS_PATH="\$PWD\/website\/\.pw"/.test(cmd)) problems.push('browser-tests lane does not set PLAYWRIGHT_BROWSERS_PATH="$PWD/website/.pw"');
+      if (installIdx < 0) problems.push('browser-tests lane does not run the shared install');
+      if (probeIdx < 0) problems.push('browser-tests lane does not run the launch probe');
+      if (flagIdx < 0) problems.push('browser-tests lane does not export GATETEST_REQUIRE_BROWSER=1');
+      if (runIdx < 0) problems.push('browser-tests lane does not run scripts/run-tests.js');
+      else {
+        if (installIdx >= 0 && installIdx > runIdx) problems.push('browser-tests lane installs Chromium after running tests');
+        if (probeIdx >= 0 && probeIdx > runIdx) problems.push('browser-tests lane probes Chromium after running tests');
+        if (flagIdx >= 0 && flagIdx > runIdx) problems.push('browser-tests lane exports GATETEST_REQUIRE_BROWSER=1 after running tests');
+      }
+      for (const bf of BROWSER_TEST_FILES) {
+        if (!cmd.includes(bf)) problems.push(`browser-tests lane does not run ${bf}`);
+      }
     }
   }
   return problems;
 }
 
-describe('.gluecron/workflows/ci.yml — the merge gate runs the browser tests', () => {
+describe('.gluecron/workflows/ci.yml — the merge gate isolates Chromium to browser-tests (GT-1.5)', () => {
   const raw = read('.gluecron/workflows/ci.yml');
 
   it('holds every rule', () => {
@@ -236,15 +262,25 @@ describe('.gluecron/workflows/ci.yml — the merge gate runs the browser tests',
   });
 
   it('control: each rule fires on a deliberately broken copy', () => {
+    const withBrokenCache = raw.replace(
+      '      - name: Independent checks as concurrent lanes',
+      '      - name: Chromium cache\n        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830\n        with:\n          path: website/.pw\n          key: ${{ env.PW_CACHE_KEY }}\n\n      - name: Independent checks as concurrent lanes',
+    );
+    const withTopLevelInstall = raw.replace(
+      '      - name: Independent checks as concurrent lanes',
+      '      - name: Chromium install\n        run: bash scripts/ops/playwright-chromium.sh install\n\n      - name: Independent checks as concurrent lanes',
+    );
     const broken = [
-      [raw.replace('          export GATETEST_REQUIRE_BROWSER=1\n', ''), /"Independent checks as concurrent lanes[^"]*" lane "fast-suite-1" does not export GATETEST_REQUIRE_BROWSER=1/],
-      [raw.replace('          key: ${{ env.PW_CACHE_KEY }}\n', '          key: ${{ env.PW_CACHE_KEY }}\n          restore-keys: |\n            pw-chromium-\n'), /restore-keys/],
+      [raw.replace('          export GATETEST_REQUIRE_BROWSER=1\n', ''), /browser-tests lane does not export GATETEST_REQUIRE_BROWSER=1/],
+      [withBrokenCache, /broken Chromium actions\/cache step/],
+      [withTopLevelInstall, /outside the dedicated browser-tests lane/],
       [raw.replace('          bash scripts/ops/playwright-chromium.sh probe\n', ''), /does not run the launch probe/],
       [raw.replace('          bash scripts/ops/playwright-chromium.sh install\n', '          echo skipped\n'), /does not run the shared install/],
-      [raw.replace('          echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"\n', ''), /does not hand PLAYWRIGHT_BROWSERS_PATH/],
-      [raw.replace('          path: website/.pw', '          path: ~/.cache/ms-playwright'), /cache path is not website\/\.pw/],
-      [raw.replace('run: bash scripts/ops/playwright-chromium.sh key', 'run: echo "PW_CACHE_KEY=x" >> "$GITHUB_ENV"'), /no "Chromium cache key" step/],
-      [raw.replace('          set -euo pipefail\n          START=$(date +%s)\n', '          START=$(date +%s)\n'), /no set -e/],
+      [raw.replace('          export PLAYWRIGHT_BROWSERS_PATH="$PWD/website/.pw"\n', ''), /PLAYWRIGHT_BROWSERS_PATH/],
+      [raw.replace('--lane \'browser-tests@600=set -euo pipefail\n', '--lane \'browser-tests@600=set -o pipefail\n'), /no set -euo pipefail/],
+      [raw.replace('tests/mcp-eyes-tools.test.js tests/mobile-clipped-text.test.js', 'tests/mcp-eyes-tools.test.js'), /browser-tests lane does not run tests\/mobile-clipped-text\.test\.js/],
+      [raw.replace(' --exclude tests/mcp-eyes-tools.test.js', ''), /does not --exclude tests\/mcp-eyes-tools\.test\.js/],
+      [raw.replace('          export GATETEST_REQUIRE_BABEL=1\n', '          export GATETEST_REQUIRE_BABEL=1\n          export GATETEST_REQUIRE_BROWSER=1\n'), /non-browser lane "fast-suite-1" must not export GATETEST_REQUIRE_BROWSER=1/],
     ];
     for (const [mutant, expect] of broken) {
       assert.notEqual(mutant, raw, `mutation applied: ${expect}`);
@@ -382,7 +418,7 @@ describe('every real-browser test goes through tests/helpers/browser.js', () => 
   });
 
   it('the known browser tests use the helper', () => {
-    for (const f of ['tests/mcp-eyes-tools.test.js', 'tests/mobile-clipped-text.test.js']) {
+    for (const f of ['tests/mcp-eyes-tools.test.js', 'tests/mobile-clipped-text.test.js', 'tests/not-checked-live-table.test.js']) {
       assert.match(read(f), /require\('\.\/helpers\/browser'\)/, f);
       assert.match(read(f), /browserUnavailable\(t, /, f);
     }
