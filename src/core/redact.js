@@ -6,8 +6,8 @@
  */
 const REDACT_RULES = Object.freeze([
   // PEM private key blocks (full block first, then standalone header/footer fallback)
-  { kind: 'pem_private_key', re: /-{5}BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-{5}[\s\S]*?-{5}END (?:[A-Z0-9 ]+ )?PRIVATE KEY-{5}/g, replace: '[REDACTED:pem_private_key]' },
-  { kind: 'pem_private_key', re: /-{5}(?:BEGIN|END) (?:[A-Z0-9 ]+ )?PRIVATE KEY-{5}/g, replace: '[REDACTED:pem_private_key]' },
+  { kind: 'pem_private_key', re: /-{5}BEGIN (?:[A-Z0-9 -]{1,40} )?PRIVATE KEY-{5}(?:(?!-{5}BEGIN )[\s\S]){0,16384}?-{5}END (?:[A-Z0-9 -]{1,40} )?PRIVATE KEY-{5}/g, replace: '[REDACTED:pem_private_key]' },
+  { kind: 'pem_private_key', re: /-{5}(?:BEGIN|END) (?:[A-Z0-9 -]{1,40} )?PRIVATE KEY-{5}/g, replace: '[REDACTED:pem_private_key]' },
   // Anthropic keys (must precede generic OpenAI sk- rule)
   { kind: 'anthropic_key', re: /\bsk-ant-(?:api\d{2}-|admin\d{2}-)?[A-Za-z0-9_-]{20,}\b/g, replace: '[REDACTED:anthropic_key]' },
   // Stripe live / restricted keys and webhook signing secrets
@@ -42,7 +42,7 @@ const REDACT_RULES = Object.freeze([
  * while server logs also scrub Cookie headers, query/JSON secret assignments,
  * short Bearer/Basic tokens, spaced URL passwords, and truncated PEM payloads.
  */
-const LOG_TRUNCATED_PEM_RE = /-{5}BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-{5}[\s\S]*?(?:-{5}END (?:[A-Z0-9 ]+ )?PRIVATE KEY-{5}|$)/g;
+const LOG_TRUNCATED_PEM_RE = /-{5}BEGIN (?:[A-Z0-9 -]{1,40} )?PRIVATE KEY-{5}[\s\S]*?(?:-{5}END (?:[A-Z0-9 -]{1,40} )?PRIVATE KEY-{5}|$)/g;
 const LOG_ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g;
 const LOG_CONTROL_CHARS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 const LOG_REDACT_RULES = Object.freeze([

@@ -37,12 +37,20 @@ describe('GT-S.17 Control Pair 1: firing controls — canonical provider tokens,
     const synthBasic = J('Authorization: Basic ', 'dXNlcjpwYXNz');
     const synthPemHeader = J('-----BEGIN RSA PRIVATE', ' KEY-----');
     const synthPemFooter = J('-----END RSA PRIVATE', ' KEY-----');
+    const synthRsaPssPemHeader = J('-----BEGIN RSA-PSS PRIVATE', ' KEY-----');
+    const synthRsaPssPemFooter = J('-----END RSA-PSS PRIVATE', ' KEY-----');
     const synthDbPass = 'JudgePgSecretPass99';
     const synthDbUrl = J('postgres://', 'svcuser', ':', synthDbPass, '@db.internal.example:5432/app');
     const synthEmail = 'auditor.lead@corp-internal.example';
     const synthPrivateIp = '10.24.8.19';
     const synthHostPath = '/Users/alice/projects/my-app/src/index.js';
     const synthRawBase64Secret = J('wJalrXUtnFEMI/', 'K7MDENG/', 'bPxRfiCY987654KEY');
+    const synthWebhookHex = J('a9f4c2e8b7d1f6a3', '9c4e7b2d8f1a5c3e');
+    const synthHookAlnum = J('k8m3p9q2r7t4v6w1', 'x5y8z2b4c9d3f7g1');
+    const synthHexPair = J('a9f4c2e8b7d1f6a3', '/', '9c4e7b2d8f1a5c3e');
+    const synthLeadingSlashHexPair = J('/', 'a9f4c2e8b7d1f6a3', '/', '9c4e7b2d8f1a5c3e');
+    const synthMixedSlashA = J('AbCdEfGhIjKlMnOpQrStUvWxYz', '/', 'aBcDeFgHiJkLm');
+    const synthMixedSlashB = J('QkRtVnWxYzAbCdEf', '/', 'GhIjKlMnOpQrStU');
 
     const cases = [
       { label: 'anthropic key', line: `const k = "${synthAnthropic}";`, forbidden: [synthAnthropic, 'JudgeUnifyAntKey'], tag: '[REDACTED:anthropic_key]' },
@@ -65,11 +73,19 @@ describe('GT-S.17 Control Pair 1: firing controls — canonical provider tokens,
       { label: 'basic header', line: synthBasic, forbidden: ['dXNlcjpwYXNz'], tag: '[REDACTED:auth_header]' },
       { label: 'pem header', line: synthPemHeader, forbidden: ['BEGIN RSA PRIVATE'], tag: '[REDACTED:pem_private_key]' },
       { label: 'pem footer', line: synthPemFooter, forbidden: ['END RSA PRIVATE'], tag: '[REDACTED:pem_private_key]' },
+      { label: 'rsa-pss pem header', line: synthRsaPssPemHeader, forbidden: ['BEGIN RSA-PSS PRIVATE'], tag: '[REDACTED:pem_private_key]' },
+      { label: 'rsa-pss pem footer', line: synthRsaPssPemFooter, forbidden: ['END RSA-PSS PRIVATE'], tag: '[REDACTED:pem_private_key]' },
       { label: 'url credentials', line: `const db = "${synthDbUrl}";`, forbidden: [synthDbPass, `svcuser:${synthDbPass}`], tag: '[REDACTED:url_credentials]' },
       { label: 'email pii', line: `// Contact ${synthEmail} for access`, forbidden: [synthEmail], tag: '[REDACTED:EMAIL:' },
       { label: 'private ip', line: `const host = "${synthPrivateIp}";`, forbidden: [synthPrivateIp], tag: '[REDACTED:PRIVATE_IP:' },
       { label: 'host path', line: `const file = "${synthHostPath}";`, forbidden: ['/Users/alice/'], tag: '<HOME>/' },
-      { label: 'raw high-entropy secret', line: `const raw = "${synthRawBase64Secret}";`, forbidden: [synthRawBase64Secret], tag: '[REDACTED:SECRET]' },
+      { label: 'raw high-entropy secret', line: `const raw = "${synthRawBase64Secret}";`, forbidden: [synthRawBase64Secret, 'wJalrXUtnFEMI', 'K7MDENG', 'bPxRfiCY987654KEY'], tag: '[REDACTED:SECRET]' },
+      { label: 'webhook hex secret in url path', line: `const hook = "https://api.example.com/webhooks/${synthWebhookHex}";`, forbidden: [synthWebhookHex], tag: 'https://api.example.com/webhooks/[REDACTED:SECRET]' },
+      { label: 'hook alnum secret in url path', line: `const hook = "https://api.example.com/hook/${synthHookAlnum}";`, forbidden: [synthHookAlnum], tag: 'https://api.example.com/hook/[REDACTED:SECRET]' },
+      { label: 'slash-delimited hex pair', line: `const pair = "${synthHexPair}";`, forbidden: ['a9f4c2e8b7d1f6a3', '9c4e7b2d8f1a5c3e'], tag: '[REDACTED:SECRET]' },
+      { label: 'leading-slash hex pair', line: `const pair = "${synthLeadingSlashHexPair}";`, forbidden: ['a9f4c2e8b7d1f6a3', '9c4e7b2d8f1a5c3e'], tag: '[REDACTED:SECRET]' },
+      { label: 'mixed-case slash secret (letters only A)', line: `const raw = "${synthMixedSlashA}";`, forbidden: [synthMixedSlashA, 'AbCdEfGhIjKlMnOpQrStUvWxYz', 'aBcDeFgHiJkLm'], tag: '[REDACTED:SECRET]' },
+      { label: 'mixed-case slash secret (letters only B)', line: `const raw = "${synthMixedSlashB}";`, forbidden: [synthMixedSlashB, 'QkRtVnWxYzAbCdEf', 'GhIjKlMnOpQrStU'], tag: '[REDACTED:SECRET]' },
     ];
 
     for (const c of cases) {
@@ -104,6 +120,29 @@ describe('GT-S.17 Control Pair 1: firing controls — canonical provider tokens,
     assert.equal(res.text.includes('END RSA PRIVATE'), false);
     assert.equal(canonical.containsSecretShape(res.text), false);
   });
+
+  it('redacts full hyphenated RSA-PSS PEM blocks and runs in linear time on 50KB unclosed PEM headers', () => {
+    const rsaPssBody = 'MIIEowIBAAKCAQEA9x8k2m4p7q1r3s5t6u7v8w9x0y1z2a3b4c5d6e7f';
+    const fullRsaPss = [
+      J('-----BEGIN RSA-PSS PRIVATE', ' KEY-----'),
+      rsaPssBody,
+      J('-----END RSA-PSS PRIVATE', ' KEY-----'),
+    ].join('\n');
+    const redactedFull = canonical.redactTextWithCount(fullRsaPss);
+    assert.equal(redactedFull.count, 1);
+    assert.equal(redactedFull.text, '[REDACTED:pem_private_key]');
+    assert.equal(redactedFull.text.includes(rsaPssBody), false);
+
+    // 50KB of repeated unclosed PEM headers must complete in linear time (< 50ms) with zero quadratic backtracking.
+    const repeatedHeader = `${J('-----BEGIN PRIVATE', ' KEY-----')}\n`.repeat(1800);
+    assert.ok(repeatedHeader.length >= 50000, `expected >= 50KB adversarial input, got ${repeatedHeader.length}`);
+    const t0 = performance.now();
+    const res = canonical.redactTextWithCount(repeatedHeader);
+    const elapsedMs = performance.now() - t0;
+    assert.equal(res.count, 1800);
+    assert.equal(res.text.includes('BEGIN PRIVATE'), false);
+    assert.ok(elapsedMs < 50, `expected linear-time PEM scan (< 50ms), took ${elapsedMs.toFixed(2)}ms`);
+  });
 });
 
 describe('GT-S.17 Control Pair 2: quiet controls — normal code stays untouched and line count is strictly preserved', () => {
@@ -111,11 +150,15 @@ describe('GT-S.17 Control Pair 2: quiet controls — normal code stays untouched
     const quietLines = [
       'const calculateTotalOrderAmountForCustomer = (items, taxRate) => items.length * taxRate;',
       'const docsUrl = "https://api.example.com/v1/users/profile/settings";',
+      'const installUrl = "https://docs.example.com/getting-started/install";',
+      'const apiRefUrl = "https://docs.example.com/api/reference";',
       'const repoUrl = "https://github.com/expressjs/express/blob/master/package.json";',
       'const projectUrl = "https://github.com/crclabs-hq/GateTest/blob/main/README.md";',
       '// Compute digest and compare line 42 against expected baseline',
       'const shortCommitHash = "9de62ca88be5"; // line 128',
       'const relativeSourcePath = "scripts/lib/judge/redact.js";',
+      'const redactorPath = "src/core/audit-evidence-redactor.js";',
+      'const routePath = "website/app/api/health/route.ts";',
       'function formatResult(code, lineNumber) { return `${code}:${lineNumber}`; }',
       'const publicEndpoint = "https://example.org/health?page=2&sort=asc";',
     ];
