@@ -38,6 +38,15 @@ function forensicReportPath(scanDate) {
   return `gatetest-reports/forensic-diagnosis-${d}.md`;
 }
 
+function parseNonNegativeNumber(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) && raw >= 0 ? raw : null;
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  }
+  return null;
+}
+
 function buildDefaultSpendAdapters({ sql, isCustomerKey = false, route = 'forensic:second-opinion' } = {}) {
   let seq = 0;
   const active = new Map();
@@ -71,11 +80,17 @@ function buildDefaultSpendAdapters({ sql, isCustomerKey = false, route = 'forens
       const held = active.get(reservationId);
       if (!held) return { settled: true };
       active.delete(reservationId);
-      lastSettled = await settleServerSpend(held, {
+      lastSettled = null;
+      const actualCentsNum = parseNonNegativeNumber(actualCents);
+      const settlement = await settleServerSpend(held, {
         sql, route, model, inputTokens: tokensIn, outputTokens: tokensOut,
-        actualCostUsd: Number.isFinite(Number(actualCents)) ? Number(actualCents) / 100 : undefined,
+        actualCostUsd: actualCentsNum !== null ? actualCentsNum / 100 : undefined,
         isCustomerKey: Boolean(isCustomerKey),
       });
+      if (!settlement || !settlement.settled) {
+        throw new Error('spend settlement failed');
+      }
+      lastSettled = settlement;
       return { settled: true };
     },
     releaseFn: async ({ reservationId } = {}) => {
@@ -86,6 +101,8 @@ function buildDefaultSpendAdapters({ sql, isCustomerKey = false, route = 'forens
       return { released: true };
     },
     recordUsageFn: async (usage) => {
+      if (isCustomerKey) return { recorded: false, reason: 'byok' };
+      if (isPaidRun()) return { recorded: false, reason: 'paid-run' };
       if (lastSettled && lastSettled.settled) {
         const receipt = lastSettled;
         lastSettled = null;

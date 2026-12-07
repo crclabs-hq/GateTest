@@ -47,15 +47,30 @@ const formatReserveSuite = (route) => `${RESERVE_SUITE_PREFIX}${typeof route ===
 const formatSettledSuite = (route) => (typeof route === 'string' && route.trim() ? route.trim().slice(0, 40) : null);
 const makeReservationId = (requestId) => (typeof requestId === 'string' && requestId.trim() ? requestId.trim().slice(0, 64) : `res:${crypto.randomUUID()}`);
 
+function parseNonNegativeNumber(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) && raw >= 0 ? raw : null;
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  }
+  return null;
+}
+
+function resolveMeasuredUsd(actualUsd, actualCostUsd, model, inTok, outTok) {
+  const parsed = parseNonNegativeNumber(actualUsd ?? actualCostUsd);
+  return parsed !== null ? Number(parsed.toFixed(6)) : Number(usdFor(model, inTok, outTok).toFixed(6));
+}
+
 function resolveEstimatedMicros(opts, toMicros) {
   if (opts.estimatedMicros !== undefined) {
+    if (typeof opts.estimatedMicros === 'boolean') return null;
     const m = Number(opts.estimatedMicros);
     return Number.isInteger(m) && m > 0 ? m : null;
   }
-  const rawUsd = opts.estimatedUsd !== undefined ? opts.estimatedUsd : opts.estimatedCostUsd;
-  if (rawUsd !== undefined) {
-    const u = Number(rawUsd);
-    if (!Number.isFinite(u) || u <= 0) return null;
+  const rawUsd = opts.estimatedUsd ?? opts.estimatedCostUsd;
+  if (rawUsd !== undefined && rawUsd !== null) {
+    const u = parseNonNegativeNumber(rawUsd);
+    if (u === null || u <= 0) return null;
     const m = toMicros(u);
     return m > 0 ? m : null;
   }
@@ -102,8 +117,8 @@ function createSpendReservationHelpers(deps) {
       tx`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`,
       tx`DELETE FROM usage_events WHERE account_key = ${SERVER_ACCOUNT_KEY}
           AND suite LIKE 'reserve:%'
-          AND ((tier LIKE 'exp:%' AND substring(tier FROM 5)::bigint <= ${p.nowMs}::bigint)
-            OR (COALESCE(tier, '') NOT LIKE 'exp:%' AND occurred_at < ${p.defaultCutoffIso}::timestamptz))`,
+          AND (CASE WHEN tier ~ '^exp:[0-9]+$' THEN substring(tier FROM 5)::bigint <= ${p.nowMs}::bigint ELSE false END
+            OR (COALESCE(tier, '') !~ '^exp:[0-9]+$' AND occurred_at < ${p.defaultCutoffIso}::timestamptz))`,
       tx`WITH existing AS (
           SELECT id, usd_estimated, suite FROM usage_events
           WHERE account_key = ${SERVER_ACCOUNT_KEY} AND source_event_id = ${p.reservationId} LIMIT 1
@@ -184,12 +199,12 @@ function createSpendReservationHelpers(deps) {
   }
 
   async function reserveSpend(opts = {}) {
+    if (opts.isCustomerKey) return unreserved(true, 'byok', null);
+    if (isPaidRun()) return unreserved(true, 'paid-run', null);
     const ceiling = parseCeilingUsd();
     if (!ceiling.configured) return unreserved(true, 'not-configured');
     if (!ceiling.valid) return unreserved(false, 'misconfigured');
     const ceilingMicros = toMicros(ceiling.usd);
-    if (opts.isCustomerKey) return unreserved(true, 'byok', ceilingMicros);
-    if (isPaidRun()) return unreserved(true, 'paid-run', ceilingMicros);
     const estimatedMicros = resolveEstimatedMicros(opts, toMicros);
     if (estimatedMicros === null) return unreserved(false, 'invalid-estimate', ceilingMicros);
     const ttlMs = resolveTtlMs(opts.reservationTtlMs);
@@ -228,10 +243,7 @@ function createSpendReservationHelpers(deps) {
     if (!dbSql) return { settled: false, reason: 'ledger-unavailable', reservationId: id };
     const inTok = Number(inputTokens) > 0 ? Math.round(Number(inputTokens)) : 0;
     const outTok = Number(outputTokens) > 0 ? Math.round(Number(outputTokens)) : 0;
-    const rawActual = actualUsd !== undefined ? actualUsd : actualCostUsd;
-    const measuredUsd = rawActual !== undefined && Number.isFinite(Number(rawActual)) && Number(rawActual) >= 0
-      ? Number(Number(rawActual).toFixed(6))
-      : Number(usdFor(model, inTok, outTok).toFixed(6));
+    const measuredUsd = resolveMeasuredUsd(actualUsd, actualCostUsd, model, inTok, outTok);
     const actualMicros = toMicros(measuredUsd);
     const settledSuite = formatSettledSuite(route !== undefined ? route : feature);
     const settledModelTier = modelTierFor(model);
@@ -285,8 +297,6 @@ function createSpendReservationHelpers(deps) {
         if (closedStatus === 'settled') return { settled: false, mode: 'memory', reason: 'already-settled', reservationId: id };
         if (closedStatus === 'released') return { settled: false, mode: 'memory', reason: 'already-released', reservationId: id };
         const rec = state.active.get(id);
-        if (rec) state.active.delete(id);
-        rememberClosed(state, id, 'settled');
         const ins = await recordUsage(dbSql, {
           accountKey: SERVER_ACCOUNT_KEY, surface: SERVER_SURFACE,
           suite: settledSuite || (rec ? formatSettledSuite(rec.route) : null),
@@ -294,6 +304,8 @@ function createSpendReservationHelpers(deps) {
           keyOwner: 'gatetest', modelTier: settledModelTier || (rec ? modelTierFor(rec.model) : null),
           occurredAt: now, sourceEventId: id,
         });
+        if (rec) state.active.delete(id);
+        rememberClosed(state, id, 'settled');
         const reservedMicros = rec ? rec.micros : 0;
         return {
           settled: true, mode: 'memory', ...(rec ? {} : { settledAfterExpiry: true }),
@@ -342,7 +354,10 @@ function createSpendReservationHelpers(deps) {
       const merged = { ...extraOpts };
       if (!reservationOrOpts.reserved) {
         if (reservationOrOpts.reason === 'byok' || reservationOrOpts.reason === 'paid-run' || merged.isCustomerKey || isPaidRun()) {
-          return { settled: false, recorded: false, reason: reservationOrOpts.reason || (merged.isCustomerKey ? 'byok' : 'paid-run') };
+          const skipReason = reservationOrOpts.reason === 'byok' || reservationOrOpts.reason === 'paid-run'
+            ? reservationOrOpts.reason
+            : (merged.isCustomerKey ? 'byok' : 'paid-run');
+          return { settled: false, recorded: false, reason: skipReason };
         }
         if (reservationOrOpts.reason !== 'not-configured') {
           return { settled: false, recorded: false, reason: reservationOrOpts.reason || 'not-reserved' };
@@ -351,10 +366,7 @@ function createSpendReservationHelpers(deps) {
         if (!dbSql) return { settled: false, recorded: false, reason: 'ledger-unavailable' };
         const inTok = Number(merged.inputTokens) > 0 ? Math.round(Number(merged.inputTokens)) : 0;
         const outTok = Number(merged.outputTokens) > 0 ? Math.round(Number(merged.outputTokens)) : 0;
-        const rawActual = merged.actualUsd !== undefined ? merged.actualUsd : merged.actualCostUsd;
-        const measuredUsd = rawActual !== undefined && Number.isFinite(Number(rawActual)) && Number(rawActual) >= 0
-          ? Number(Number(rawActual).toFixed(6))
-          : Number(usdFor(merged.model, inTok, outTok).toFixed(6));
+        const measuredUsd = resolveMeasuredUsd(merged.actualUsd, merged.actualCostUsd, merged.model, inTok, outTok);
         if (inTok === 0 && outTok === 0 && measuredUsd === 0) return { settled: false, recorded: false, reason: 'no-usage' };
         try {
           const ins = await recordUsage(dbSql, {

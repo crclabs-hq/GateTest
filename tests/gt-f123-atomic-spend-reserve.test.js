@@ -31,6 +31,12 @@ const schemaLedger = require('./helpers/schema-ledger');
 const T0 = new Date('2026-12-07T03:00:00Z');
 const ENV_KEYS = ['GATETEST_DAILY_API_BUDGET_USD', 'DATABASE_URL', 'ANTHROPIC_API_KEY'];
 
+function makeGate() {
+  let release;
+  const promise = new Promise((resolve) => { release = resolve; });
+  return { promise, release };
+}
+
 function makeLedgerSql() {
   const rows = [];
   const queries = [];
@@ -97,19 +103,22 @@ describe('[GT-F.123] Atomic server spend reservation primitives', () => {
     assert.equal(naive.filter((r) => r.allowed).length, N, 'control: naive checkServerSpend races and allows all N');
 
     // Atomic reservation: strictly N-1 (5) proceed and settle; 1 is blocked before handler runs.
-    const outcomes = await Promise.all(
-      Array.from({ length: N }, (_, idx) => guard.withServerSpendReservation(
-        {
-          sql, feature: '/api/scan/guidance', model: CHEAP_MODEL, estimatedCostUsd: 1, now: T0,
-          extractUsage: () => ({ actualCostUsd: 1 }),
-        },
-        async () => {
-          inFlightRan += 1;
-          await new Promise((r) => setTimeout(r, 15));
-          return { idx };
-        },
-      )),
-    );
+    const gate = makeGate();
+    const pending = Array.from({ length: N }, (_, idx) => guard.withServerSpendReservation(
+      {
+        sql, feature: '/api/scan/guidance', model: CHEAP_MODEL, estimatedCostUsd: 1, now: T0,
+        extractUsage: () => ({ actualCostUsd: 1 }),
+      },
+      async () => {
+        inFlightRan += 1;
+        if (inFlightRan > N - 1) gate.release();
+        await gate.promise;
+        return { idx };
+      },
+    ));
+    await Promise.race(pending);
+    gate.release();
+    const outcomes = await Promise.all(pending);
 
     const allowed = outcomes.filter((o) => o.allowed);
     const blocked = outcomes.filter((o) => !o.allowed);
@@ -201,17 +210,34 @@ describe('[GT-F.123] Atomic server spend reservation primitives', () => {
     assert.equal(badCfg.notChecked, true);
   });
 
-  it('CONTROL PAIR: BYOK is a zero-DB no-op; unset ceiling allows AND still records usage', async () => {
-    process.env.GATETEST_DAILY_API_BUDGET_USD = '0.01';
-    const byokSql = makeLedgerSql();
-    const byok = await guard.withServerSpendReservation(
-      { sql: byokSql, feature: '/api/chat', estimatedCostUsd: 99, isCustomerKey: true, now: T0, extractUsage: () => ({ actualCostUsd: 5 }) },
-      async () => 'byok-ok',
-    );
-    assert.equal(byok.allowed, true);
-    assert.equal(byok.result, 'byok-ok');
-    assert.equal(byok.reservation.reason, 'byok');
-    assert.equal(byokSql.queries.length, 0, 'BYOK never touches DB');
+  it('CONTROL PAIR: BYOK & paid-run bypass under unset AND "0" ceiling without booking to server:gatetest', async () => {
+    for (const cfg of [undefined, '0']) {
+      if (cfg === undefined) delete process.env.GATETEST_DAILY_API_BUDGET_USD;
+      else process.env.GATETEST_DAILY_API_BUDGET_USD = cfg;
+      const byokSql = makeLedgerSql();
+      const byokRes = await guard.reserveServerSpend({ sql: byokSql, feature: '/api/chat', estimatedCostUsd: 99, isCustomerKey: true, now: T0 });
+      assert.equal(byokRes.allowed, true);
+      assert.equal(byokRes.reason, 'byok');
+      const byokSettle = await guard.settleServerSpend(byokRes, { sql: byokSql, feature: '/api/chat', model: CHEAP_MODEL, inputTokens: 1000, outputTokens: 200, now: T0 });
+      assert.equal(byokSettle.recorded, false);
+      assert.equal(byokSettle.reason, 'byok');
+      assert.equal(byokSql.queries.length, 0, 'BYOK never touches DB');
+
+      const paidSql = makeLedgerSql();
+      const paidRes = await guard.withPaidRun(true, () => guard.reserveServerSpend({ sql: paidSql, feature: '/api/chat', estimatedCostUsd: 99, now: T0 }));
+      assert.equal(paidRes.allowed, true);
+      assert.equal(paidRes.reason, 'paid-run');
+      const paidSettle = await guard.withPaidRun(true, () => guard.settleServerSpend(paidRes, { sql: paidSql, feature: '/api/chat', model: CHEAP_MODEL, inputTokens: 1000, outputTokens: 200, now: T0 }));
+      assert.equal(paidSettle.recorded, false);
+      assert.equal(paidSettle.reason, 'paid-run');
+      assert.equal(paidSql.queries.length, 0, 'paid run never touches DB');
+    }
+
+    // Negative controls: unpaid server key fails closed on "0" and meters on unset ceiling.
+    process.env.GATETEST_DAILY_API_BUDGET_USD = '0';
+    const unpaidBad = await guard.reserveServerSpend({ sql: makeLedgerSql(), feature: '/api/chat', estimatedCostUsd: 1, now: T0 });
+    assert.equal(unpaidBad.allowed, false);
+    assert.equal(unpaidBad.reason, 'misconfigured');
 
     delete process.env.GATETEST_DAILY_API_BUDGET_USD;
     const uncfgSql = makeLedgerSql();
@@ -224,6 +250,47 @@ describe('[GT-F.123] Atomic server spend reservation primitives', () => {
     assert.equal(uncfg.settlement.recorded, true, 'unset ceiling still records spend in usage_events');
     assert.equal(uncfgSql.rows.length, 1);
   });
+
+  it('ACTUAL COST PARSING & MEMORY SETTLE RETRY: null/""/false never coerce to $0; failed settle preserves reservation', async () => {
+    process.env.GATETEST_DAILY_API_BUDGET_USD = '1';
+    const expectedTokenUsd = Number(usdFor(CHEAP_MODEL, 1000, 200).toFixed(6));
+    assert.ok(expectedTokenUsd > 0);
+    for (const bad of [{ actualUsd: null }, { actualCostUsd: '' }, { actualCostUsd: false }]) {
+      const sql = makeLedgerSql();
+      const res = await guard.reserveServerSpend({ sql, feature: '/api/chat', estimatedCostUsd: 0.1, now: T0 });
+      const settled = await guard.settleServerSpend(res, { sql, feature: '/api/chat', model: CHEAP_MODEL, inputTokens: 1000, outputTokens: 200, ...bad, now: T0 });
+      assert.equal(settled.settled, true);
+      assert.equal(settled.usdEstimated, expectedTokenUsd);
+    }
+    const sqlFallback = makeLedgerSql();
+    const resFb = await guard.reserveServerSpend({ sql: sqlFallback, feature: '/api/chat', estimatedCostUsd: 0.1, now: T0 });
+    const fbSettled = await guard.settleServerSpend(resFb, { sql: sqlFallback, feature: '/api/chat', actualUsd: null, actualCostUsd: 0.04, now: T0 });
+    assert.equal(fbSettled.actualMicros, 40_000);
+    const resZero = await guard.reserveServerSpend({ sql: sqlFallback, feature: '/api/chat', estimatedCostUsd: 0.1, now: T0 });
+    const zeroSettled = await guard.settleServerSpend(resZero, { sql: sqlFallback, feature: '/api/chat', actualUsd: 0, now: T0 });
+    assert.equal(zeroSettled.actualMicros, 0);
+
+    // Memory-mode settleSpend failure keeps reservation active until a retry succeeds.
+    process.env.GATETEST_DAILY_API_BUDGET_USD = '0.10';
+    let failInsert = true;
+    const baseSql = makeLedgerSql();
+    const flakySql = (strings, ...values) => {
+      const text = (typeof strings === 'string' ? strings : strings.join('?')).trim();
+      if (/^INSERT INTO usage_events/i.test(text) && failInsert) return Promise.reject(new Error('transient write fail'));
+      return baseSql(strings, ...values);
+    };
+    const held = await guard.reserveServerSpend({ sql: flakySql, feature: '/api/chat', estimatedCostUsd: 0.10, now: T0 });
+    assert.equal(held.reserved, true);
+    const failedSettle = await guard.settleServerSpend(held, { sql: flakySql, feature: '/api/chat', actualCostUsd: 0.05, now: T0 });
+    assert.equal(failedSettle.settled, false);
+    assert.equal(failedSettle.reason, 'write-failed');
+    const blockedWhileHeld = await guard.reserveServerSpend({ sql: flakySql, feature: '/api/chat', estimatedCostUsd: 0.05, now: T0 });
+    assert.equal(blockedWhileHeld.allowed, false, 'failed settle must not release active reservation');
+    failInsert = false;
+    const retrySettle = await guard.settleServerSpend(held, { sql: flakySql, feature: '/api/chat', actualCostUsd: 0.05, now: T0 });
+    assert.equal(retrySettle.settled, true);
+    assert.equal(retrySettle.actualMicros, 50_000);
+  });
 });
 
 describe('[GT-F.123] Real production callers serialize concurrently under daily ceiling', () => {
@@ -235,15 +302,18 @@ describe('[GT-F.123] Real production callers serialize concurrently under daily 
     neonState.sql = makeLedgerSql();
 
     let modelCalls = 0;
+    const gate = makeGate();
     global.fetch = async () => {
       modelCalls += 1;
-      await new Promise((r) => setTimeout(r, 15));
+      if (modelCalls > 3) gate.release();
+      await gate.promise;
       return { ok: true, json: async () => ({ usage: { input_tokens: 10, output_tokens: 800 }, content: [{ type: 'text', text: 'ok' }] }) };
     };
 
-    const results = await Promise.allSettled(
-      Array.from({ length: 4 }, () => defaultAnthropicCall({ systemPrompt: 's', userPrompt: 'u' })),
-    );
+    const pending = Array.from({ length: 4 }, () => defaultAnthropicCall({ systemPrompt: 's', userPrompt: 'u' }));
+    await Promise.race(pending.map((p) => p.catch(() => null)));
+    gate.release();
+    const results = await Promise.allSettled(pending);
     assert.equal(results.filter((r) => r.status === 'fulfilled').length, 3);
     const rejected = results.filter((r) => r.status === 'rejected');
     assert.equal(rejected.length, 1);
@@ -269,23 +339,77 @@ describe('[GT-F.123] Real production callers serialize concurrently under daily 
     process.env.GATETEST_DAILY_API_BUDGET_USD = '0.35';
     const sql = makeLedgerSql();
     let modelCalls = 0;
+    const gate = makeGate();
     const callOne = (idx) => requestGuardedSecondOpinion({
       sql, finding: { id: `f-${idx}`, detail: 'sql injection in handler' },
       prompt: 'verify finding', provider: 'anthropic', model: CHEAP_MODEL,
       estimatedCents: 10, maxEstimatedCents: 25, allowedProviders: ['anthropic'],
       callModelFn: async () => {
         modelCalls += 1;
-        await new Promise((r) => setTimeout(r, 15));
+        if (modelCalls > 3) gate.release();
+        await gate.promise;
         return { text: 'confirmed', tokensIn: 100, tokensOut: 50, actualCents: 10 };
       },
     });
-    const outcomes = await Promise.all([0, 1, 2, 3].map(callOne));
+    const pending = [0, 1, 2, 3].map(callOne);
+    await Promise.race(pending);
+    gate.release();
+    const outcomes = await Promise.all(pending);
     assert.equal(outcomes.filter((o) => o.ok).length, 3);
     const blocked = outcomes.filter((o) => !o.ok);
     assert.equal(blocked.length, 1);
     assert.equal(blocked[0].reason, 'budget_exhausted');
     assert.equal(modelCalls, 3);
     assert.equal(sql.rows.length, 3, 'settled once per call without double-recording');
+  });
+
+  it('forensic second-opinion CONTROL PAIR: paid/BYOK skip server:gatetest; failed settle propagates settlement_failed without double-recording', async () => {
+    process.env.GATETEST_DAILY_API_BUDGET_USD = '0.35';
+    const paidSql = makeLedgerSql();
+    const paidOut = await guard.withPaidRun(true, () => requestGuardedSecondOpinion({
+      sql: paidSql, finding: { id: 'f-paid', detail: 'sql injection' },
+      prompt: 'verify finding', provider: 'anthropic', model: CHEAP_MODEL,
+      estimatedCents: 10, maxEstimatedCents: 25, allowedProviders: ['anthropic'],
+      callModelFn: async () => ({ text: 'confirmed', tokensIn: 100, tokensOut: 50, actualCents: 10 }),
+    }));
+    assert.equal(paidOut.ok, true);
+    assert.deepEqual(paidOut.usageReceipt, { recorded: false, reason: 'paid-run' });
+    assert.equal(paidSql.queries.length, 0, 'paid Forensic run never writes to server:gatetest');
+
+    const byokSql = makeLedgerSql();
+    const byokOut = await requestGuardedSecondOpinion({
+      sql: byokSql, isCustomerKey: true, finding: { id: 'f-byok', detail: 'sql injection' },
+      prompt: 'verify finding', provider: 'anthropic', model: CHEAP_MODEL,
+      estimatedCents: 10, maxEstimatedCents: 25, allowedProviders: ['anthropic'],
+      callModelFn: async () => ({ text: 'confirmed', tokensIn: 100, tokensOut: 50, actualCents: 10 }),
+    });
+    assert.equal(byokOut.ok, true);
+    assert.deepEqual(byokOut.usageReceipt, { recorded: false, reason: 'byok' });
+    assert.equal(byokSql.queries.length, 0);
+
+    // Failed settlement fails closed (settlement_failed) and never falls through to recordServerSpend.
+    let insertAttempts = 0;
+    const baseSql = makeLedgerSql();
+    const failSettleSql = (strings, ...values) => {
+      const text = (typeof strings === 'string' ? strings : strings.join('?')).trim();
+      if (/^INSERT INTO usage_events/i.test(text)) {
+        insertAttempts += 1;
+        return Promise.reject(new Error('settle write error'));
+      }
+      return baseSql(strings, ...values);
+    };
+    const failed = await requestGuardedSecondOpinion({
+      sql: failSettleSql, finding: { id: 'f-fail', detail: 'sql injection' },
+      prompt: 'verify finding', provider: 'anthropic', model: CHEAP_MODEL,
+      estimatedCents: 10, maxEstimatedCents: 25, allowedProviders: ['anthropic'],
+      callModelFn: async () => ({ text: 'confirmed', tokensIn: 100, tokensOut: 50, actualCents: 10 }),
+    });
+    assert.equal(failed.ok, false);
+    assert.equal(failed.status, 'NOT CHECKED');
+    assert.equal(failed.reason, 'settlement_failed');
+    assert.equal(failed.settled, false);
+    assert.equal(failed.metered, false);
+    assert.equal(insertAttempts, 1, 'failed settle never falls through to a duplicate recordServerSpend insert');
   });
 
   it('hosted aiReview: 4 parallel calls against ceiling fitting 3 -> strictly 3 call Anthropic, 1 honestly skipped', async () => {
@@ -298,23 +422,28 @@ describe('[GT-F.123] Real production callers serialize concurrently under daily 
     neonState.sql = makeLedgerSql();
 
     let modelCalls = 0;
+    const gate = makeGate();
     mock.method(https, 'request', (_opts, cb) => {
       modelCalls += 1;
+      if (modelCalls > 3) gate.release();
       const req = new EventEmitter();
       req.setTimeout = () => {}; req.write = () => {};
       req.end = () => {
-        setTimeout(() => {
+        gate.promise.then(() => {
           const res = new EventEmitter();
           res.statusCode = 200;
           cb(res);
           res.emit('data', Buffer.from(JSON.stringify({ usage: { input_tokens: 500, output_tokens: 100 }, content: [{ type: 'text', text: '[]' }] })));
           res.emit('end');
-        }, 15);
+        });
       };
       return req;
     });
     const { aiReview } = loadRoute('website/app/lib/scan-modules/ai.ts', {});
-    const outcomes = await Promise.all([0, 1, 2, 3].map(() => aiReview(ctx)));
+    const pending = [0, 1, 2, 3].map(() => aiReview(ctx));
+    await Promise.race(pending);
+    gate.release();
+    const outcomes = await Promise.all(pending);
     assert.equal(outcomes.filter((o) => !o.skipped).length, 3);
     const skipped = outcomes.filter((o) => o.skipped);
     assert.equal(skipped.length, 1);
