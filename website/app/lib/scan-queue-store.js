@@ -43,6 +43,7 @@ const {
 const {
   extractOwner, planFairDrainOrder, evaluateOwnerCapCompliance, MIN_PER_OWNER_CAP, MAX_PER_OWNER_CAP,
 } = require('../../../src/core/queue-owner-round-robin');
+const { applyDiffFilesMetadata, buildNotCheckedResult } = require('../../../src/core/diff-size-breaker');
 const {
   QUEUE_PAUSED_CONTROL_KEY, DEFERRED_PAUSED, QUEUE_PAUSED_REASON,
   isQueuePausedByEnv, buildPausedOutcome, readScanQueuePauseState, setScanQueuePaused,
@@ -432,9 +433,7 @@ async function enqueueScan({
   pullRequestNumber = null,
   baseSha = null,
   host = DEFAULT_HOST,
-  triggeredBy = null,
-  metadata = null,
-  supersedes = false,
+  triggeredBy = null, metadata = null, diffFiles = null, supersedes = false,
   supersedesEventId = null,
   dailyQuota = null, shardCount = null, checkPaused = false, emit = false, sink = undefined, env = process.env, sql,
 }) {
@@ -445,10 +444,7 @@ async function enqueueScan({
   if (!repository) throw new Error('enqueueScan: repository is required');
   if (!sha) throw new Error('enqueueScan: sha is required');
 
-  const prNum =
-    pullRequestNumber === null || pullRequestNumber === undefined
-      ? null
-      : Number(pullRequestNumber);
+  const prNum = pullRequestNumber === null || pullRequestNumber === undefined ? null : Number(pullRequestNumber);
 
   const safeHost = normalizeHost(host);
   const safeBase = typeof baseSha === 'string' && /^[0-9a-f]{40}$/i.test(baseSha) ? baseSha : null;
@@ -472,6 +468,7 @@ async function enqueueScan({
     metaObj = { ...metadata };
   }
   if (supersedes === true && SUPERSEDING_HOSTS.includes(safeHost)) metaObj = { ...(metaObj || {}), supersedable: true };
+  metaObj = applyDiffFilesMetadata(metaObj, diffFiles);
   if (shardCount !== null && shardCount !== undefined) {
     const shard = assignTenantShard(repository, { shardCount });
     if (shard.status !== 'ok') throw new Error(`enqueueScan: unable to assign tenant shard (${shard.reason})`);
@@ -1323,7 +1320,7 @@ async function markNotChecked(id, reason, sql, opts = {}) {
   if (id === null || id === undefined) throw new Error('markNotChecked: id is required');
   const attempts = claimAttempts(opts && opts.claim, 'markNotChecked');
   const reasonText = String(reason || 'not-checked').slice(0, 200);
-  const json = jsonbSafeStringify({ notChecked: true, reason: reasonText, findings: [] });
+  const json = jsonbSafeStringify(buildNotCheckedResult(reasonText, opts && opts.detail));
   const rows = await sql`
     WITH moved AS (
       UPDATE scan_queue

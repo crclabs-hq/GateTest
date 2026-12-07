@@ -50,6 +50,7 @@ const { duplicateAnswer } = require('./events-push-duplicate');
 const { findPullRequestForHead, isRerequest } = require('./scan-pr-lookup');
 const { SUPERSEDES_MAX_LEN, QUEUE_REASON_MAX_LEN, MERGE_GATE_REASON } = require('./scan-queue-store');
 const { safeEqual } = require('./github-signature');
+const { extractDiffFileCount } = require('../../../src/core/diff-size-breaker');
 
 // Backpressure threshold. Above this queue depth we 429.
 const QUEUE_FULL_THRESHOLD = 500;
@@ -90,13 +91,14 @@ function verifyBearer(headerValue, secret) {
  * as Gluecron's own scheme (gluecron-com-78, PR #5624): the version tag,
  * repository, ref, sha, baseSha-or-empty, mode — joined with a newline.
  */
-/** The queue row's metadata: the sender's own eventId, the default branch, the reason and the base's source it stated, when valid. */
-function queueMetadata(sentEventId, defaultBranch, reason, baseSource) {
+/** The queue row's metadata: the sender's own eventId, the default branch, the reason, the base's source and optional diffFiles count, when valid. */
+function queueMetadata(sentEventId, defaultBranch, reason, baseSource, diffFileCount) {
   const meta = {};
   if (baseSource && baseSource !== BASE_SOURCES.UNKNOWN) meta.baseSource = baseSource;
   if (validEventId(sentEventId)) meta.eventId = sentEventId;
   if (defaultBranch) meta.defaultBranch = defaultBranch;
   if (reason) meta.reason = reason;
+  if (Number.isInteger(diffFileCount) && diffFileCount >= 0) meta.diffFiles = diffFileCount;
   return Object.keys(meta).length > 0 ? meta : null;
 }
 
@@ -140,6 +142,12 @@ function normaliseLegacyPayload(parsed) {
     ...(parsed.reason !== undefined ? { reason: parsed.reason } : {}),
     ...(parsed.baseSource !== undefined ? { baseSource: parsed.baseSource } : {}),
     ...(parsed.supersedes !== undefined ? { supersedes: parsed.supersedes } : {}),
+    ...(parsed.diff_files !== undefined ? { diff_files: parsed.diff_files } : {}),
+    ...(parsed.changed_files !== undefined ? { changed_files: parsed.changed_files } : {}),
+    ...(parsed.diffFiles !== undefined ? { diffFiles: parsed.diffFiles } : {}),
+    ...(parsed.changedFiles !== undefined ? { changedFiles: parsed.changedFiles } : {}),
+    ...(parsed.files !== undefined ? { files: parsed.files } : {}),
+    ...(parsed.commits !== undefined ? { commits: parsed.commits } : {}),
   };
 }
 
@@ -235,6 +243,8 @@ function validatePushPayload(parsed) {
   let baseSource = baseSha ? baseSourceName(p.baseSource) : BASE_SOURCES.UNKNOWN;
   if (reason === MERGE_GATE_REASON && baseSha) baseSource = BASE_SOURCES.MERGE_BASE;
 
+  const diffInfo = extractDiffFileCount(p);
+
   return {
     ok: true,
     payload: {
@@ -251,6 +261,7 @@ function validatePushPayload(parsed) {
       defaultBranch: defaultBranchName(p.defaultBranch),
       reason,
       baseSource,
+      ...(diffInfo.diffFileCount !== null ? { diffFileCount: diffInfo.diffFileCount } : {}),
     },
   };
 }
@@ -345,6 +356,7 @@ async function processPushEvent({
   }
 
   let enq;
+  const rowMetadata = queueMetadata(sentEventId, payload.defaultBranch, payload.reason, payload.baseSource, payload.diffFileCount);
   try {
     enq = await queueStore.enqueueScan({
       eventId: payload.eventId,
@@ -360,9 +372,10 @@ async function processPushEvent({
       supersedes: typeof sentEventId === 'string' && sentEventId.length > 0,
       // The host named the request this one replaces: only that queued row is superseded.
       supersedesEventId: payload.supersedes,
+      ...(Number.isInteger(payload.diffFileCount) ? { diffFiles: payload.diffFileCount } : {}),
       // The id the sender itself put in the body, kept so the status callback can
       // echo it. Never the derived idempotency key: that is ours, not the host's.
-      ...(queueMetadata(sentEventId, payload.defaultBranch, payload.reason, payload.baseSource) ? { metadata: queueMetadata(sentEventId, payload.defaultBranch, payload.reason, payload.baseSource) } : {}),
+      ...(rowMetadata ? { metadata: rowMetadata } : {}),
       env,
       sql,
     });
