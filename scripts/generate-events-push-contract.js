@@ -95,6 +95,9 @@ function probeTable() {
   add('legacy', 'gate.ts shape with baseSha (uppercase lowercased)', legacy({ emittedAt: AT, baseSha: 'B'.repeat(40) }));
   add('legacy', 'legacy keeps reason, supersedes and defaultBranch', legacy({ emittedAt: AT, reason: 'merge_gate', supersedes: 'evt-1', defaultBranch: 'main' }));
   add('legacy', 'legacy repository not a string stays untouched (refused)', legacy({ repository: 5 }));
+  add('diffFiles', 'files array: deduplicated count extracted', full({ files: ['src/a.js', './src//a.js'] }));
+  add('diffFiles', 'commits added/modified/removed: unique count extracted', full({ commits: [{ added: ['a.js'], modified: ['b.js'] }] }));
+  add('diffFiles', 'explicit diff_files integer accepted', full({ diff_files: 25 }));
   return t;
 }
 

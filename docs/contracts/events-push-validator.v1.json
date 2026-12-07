@@ -5,13 +5,13 @@
   "note": "Measured by running the real validator on each probe; do not edit by hand. Refused bodies are HTTP 400 with error \"malformed: <error>\".",
   "provenance": {
     "sourceFile": "website/app/lib/events-push.js",
-    "sourceBlobSha": "d2763a073d7bc1ab0210ddb17692bcc0e588e5b0"
+    "sourceBlobSha": "091889c63067834b87d19d52bbfa888148439042"
   },
   "limits": {
     "supersedesMaxLen": 200,
     "reasonMaxLen": 32
   },
-  "probeCount": 63,
+  "probeCount": 66,
   "probes": [
     {
       "field": "shape",
@@ -1276,6 +1276,105 @@
       },
       "verdict": "refused",
       "error": "eventId is required"
+    },
+    {
+      "field": "diffFiles",
+      "label": "files array: deduplicated count extracted",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "files": [
+          "src/a.js",
+          "./src//a.js"
+        ]
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null,
+        "baseSource": "unknown",
+        "diffFileCount": 1
+      }
+    },
+    {
+      "field": "diffFiles",
+      "label": "commits added/modified/removed: unique count extracted",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "commits": [
+          {
+            "added": [
+              "a.js"
+            ],
+            "modified": [
+              "b.js"
+            ]
+          }
+        ]
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null,
+        "baseSource": "unknown",
+        "diffFileCount": 2
+      }
+    },
+    {
+      "field": "diffFiles",
+      "label": "explicit diff_files integer accepted",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "diff_files": 25
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null,
+        "baseSource": "unknown",
+        "diffFileCount": 25
+      }
     }
   ]
 }
