@@ -83,11 +83,15 @@ describe('GT-F.272 & GT-F.263 corpus validation proof integrity', () => {
 });
 
 describe('GT-F.272 real-world control pair: numeral(.../100).format() vs numeric coercion / stored float', () => {
-  it('QUIET on display-only .format() chains (atareshawty/SpendingTracker shape)', async () => {
+  it('QUIET on display-only .format() chains and binary string concatenation (atareshawty/SpendingTracker shape)', async () => {
     for (const code of [
       'value.formattedCost = numeral(value.cost / 100).format(moneyFormatString);',
       'purchase.formattedCost = numeral(purchase.cost / 100).format("$0,0.00");',
       'export const s = (cents / 100).format("0.00");',
+      'export const s = \'$\' + (numeral(cents / 100).format("0.00"));',
+      'export const s = \'$\' + Intl.NumberFormat("en-US").format(cents / 100);',
+      'export const s = \'$\' + new Intl.NumberFormat("en-US").format(cents / 100);',
+      'export const s = a + (numeral(cents / 100).format("0.00"));',
     ]) {
       assert.deepEqual((await scanMoneyFloat(code)).map((h) => h.name), [], code);
     }
@@ -97,7 +101,13 @@ describe('GT-F.272 real-world control pair: numeral(.../100).format() vs numeric
     for (const code of [
       'export const n = Number(numeral(cents / 100).format("0.00"));',
       'export const n = parseFloat(numeral(cents / 100).format("0.00"));',
+      'export const n = parseInt(numeral(cents / 100).format("0.00"), 10);',
       'export const n = +numeral(cents / 100).format("0.00");',
+      'export const n = +(numeral(cents / 100).format("0.00"));',
+      'export const n = +(Intl.NumberFormat("en-US").format(cents / 100));',
+      'export const n = +Intl.NumberFormat("en-US").format(cents / 100);',
+      'export const n = +new Intl.NumberFormat("en-US").format(cents / 100);',
+      'export const n = +new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(cents / 100);',
       'amount = zeroDecimalCurrency ? amount : amount / 100;\nconst total = (quantity * amount).toFixed(2);',
     ]) {
       assert.ok((await scanMoneyFloat(code)).some((h) => h.name.startsWith('money-float:arithmetic:')), code);

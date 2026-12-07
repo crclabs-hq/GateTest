@@ -22,7 +22,7 @@ Scanned **1,374** files across **9** public third-party JS/TS commerce and payme
 
 Executed `scripts/real-world-precision.js` across all 20 pinned repositories in `reliability-corpus/real-world.json` (5 shards, full suite):
 
-- **19/20** repositories at or under ceiling (`django` 18 <= 19, `prisma` 3 <= 5, `hono` 6 <= 6, all zero-ceiling repos except `express` at 0).
+- **19/20** repositories within ceiling/floor (`django` 18 <= 19, `prisma` 3 <= 5, `hono` 6 <= 6, `NodeGoat` 41 >= 41 recall floor, all zero-ceiling repos except `express` are at 0).
 - **NodeGoat recall floor:** **41 blocking** (floor 41), **19/19** planted vulnerabilities firing on their own line.
 - **Changed-rule regressions:** **0** across all 7 changed modules (`moneyFloat`, `syntax`, `deadCode`, `deployContract`, `accessibility`, `codeQuality`, `nPlusOne`). On `express`, the single blocking finding is an unrelated pre-existing `lint:eslint` finding at `lib/view.js:202` (`changedRulesBlocking = 0`).
 - **Unparsed target checks:** `2` (`fastify` and `trpc` each emit `typescript-strict:extends-not-checked` for un-installed external `tsconfig` bases).

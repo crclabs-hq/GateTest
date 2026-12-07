@@ -3,30 +3,82 @@
 const FORMATTED_HUNDREDTH_RE = /^100(?:\.0+)?\s*\)+\s*\.\s*(?:toFixed\s*\(\s*2\s*\)|toLocaleString\s*\(|format\s*\()/;
 const JSX_CLOSE_HUNDREDTH_RE = /^(?:100(?:\.0+)?|1000|10000|1e2|1e3|1e4)\s*\)*\s*\}/;
 const JSX_OPEN_TAG_RE = /^<[A-Za-z_][\w$.:-]*(?:[\s/>]|$)/;
-const COERCE_FN_TAIL_RE = /(?:^|[^\w$.])(?:Number|parseFloat)$/;
+const CHAIN_CHAR_RE = /[\w$.]/;
+const COERCE_FN_TAIL_RE = /(?:^|[^\w$.])(?:(?:Number\s*\.\s*)?(?:parseFloat|parseInt)|Number)$/;
 const UNARY_PLUS_CTX_RE = /(?:^|[=(,?:;[{>&|!~]|\breturn|=>)\s*$/;
-const UNARY_PLUS_CALL_RE = /(?:^|[=(,?:;[{>&|!~]|\breturn|=>)\s*\+(?!\+)\s*[A-Za-z_$][\w$.]*$/;
+
+function isUnaryPlusAt(before, plusIdx) {
+  if (plusIdx < 0 || before[plusIdx] !== '+') return false;
+  if (plusIdx > 0 && before[plusIdx - 1] === '+') return false;
+  let q = plusIdx;
+  while (q > 0 && (before[q - 1] === ' ' || before[q - 1] === '\t')) q -= 1;
+  if (q === 0) return true;
+  return UNARY_PLUS_CTX_RE.test(before.slice(Math.max(0, q - 12), q));
+}
 
 // Linear O(n) check: true when formatted output is immediately coerced back into a JS float
-// (including outer coercion around formatter wrappers like `Number(numeral(cents / 100).format(...))`).
+// (including outer coercion around formatter chains like `+new Intl.NumberFormat(...).format(...)`
+// or `Number(numeral(cents / 100).format(...))`).
 function isNumericCoercionWrap(before) {
   if (!before) return false;
-  let end = before.length; let openParens = 0;
-  while (end > 0 && (before[end - 1] === ' ' || before[end - 1] === '\t' || before[end - 1] === '(')) {
-    if (before[end - 1] === '(') openParens += 1;
-    end -= 1;
-  }
-  if (openParens > 0 && COERCE_FN_TAIL_RE.test(before.slice(Math.max(0, end - 40), end))) return true;
-  if (end > 0 && before[end - 1] === '+' && before[end - 2] !== '+' && UNARY_PLUS_CTX_RE.test(before.slice(Math.max(0, end - 41), end - 1))) return true;
+  let end = before.length;
+  while (end > 0 && (before[end - 1] === ' ' || before[end - 1] === '\t')) end -= 1;
+  if (isUnaryPlusAt(before, end - 1)) return true;
+
   const stack = [];
+  const pairOpen = new Map();
   for (let k = 0; k < before.length; k += 1) {
-    if (before[k] === '(') stack.push(k);
-    else if (before[k] === ')') stack.pop();
+    const ch = before[k];
+    if (ch === '(') stack.push(k);
+    else if (ch === ')' && stack.length > 0) pairOpen.set(k, stack.pop());
   }
+
   for (const open of stack) {
-    if (open === 0 || before[open - 1] === '(') continue;
-    const prefix = before.slice(Math.max(0, open - 40), open).trimEnd();
-    if (COERCE_FN_TAIL_RE.test(prefix) || UNARY_PLUS_CALL_RE.test(prefix)) return true;
+    let p = open;
+    while (p > 0 && (before[p - 1] === ' ' || before[p - 1] === '\t')) p -= 1;
+    const openTrimmed = p;
+    if (p > 0 && COERCE_FN_TAIL_RE.test(before.slice(Math.max(0, p - 32), p))) return true;
+
+    let moved = true;
+    while (moved && p > 0) {
+      moved = false;
+      while (p > 0 && (before[p - 1] === ' ' || before[p - 1] === '\t')) p -= 1;
+      if (p > 0 && before[p - 1] === ')' && pairOpen.has(p - 1)) {
+        p = pairOpen.get(p - 1);
+        moved = true;
+        continue;
+      }
+      const start = p;
+      while (p > 0) {
+        const c = before[p - 1];
+        if (CHAIN_CHAR_RE.test(c) || (c === '?' && before[p] === '.')) { p -= 1; continue; }
+        break;
+      }
+      if (p < start) {
+        let q = p;
+        while (q > 0 && (before[q - 1] === ' ' || before[q - 1] === '\t')) q -= 1;
+        const startsWithDot = before[p] === '.' || (before[p] === '?' && before[p + 1] === '.');
+        if (startsWithDot && q > 0 && ((before[q - 1] === ')' && pairOpen.has(q - 1)) || (q < p && CHAIN_CHAR_RE.test(before[q - 1])))) {
+          p = q;
+          moved = true;
+        } else if (q > 0 && before[q - 1] === '.') {
+          p = q;
+          moved = true;
+        }
+      }
+    }
+
+    if (p < openTrimmed) {
+      let q = p;
+      while (q > 0 && (before[q - 1] === ' ' || before[q - 1] === '\t')) q -= 1;
+      if ((q < p || before[p] === '(') && q >= 3 && before.slice(q - 3, q) === 'new' && (q === 3 || !CHAIN_CHAR_RE.test(before[q - 4]))) {
+        p = q - 3;
+      } else {
+        p = q;
+      }
+    }
+    while (p > 0 && (before[p - 1] === ' ' || before[p - 1] === '\t')) p -= 1;
+    if (isUnaryPlusAt(before, p - 1)) return true;
   }
   return false;
 }
@@ -143,7 +195,7 @@ function isDisplayDivision(line, mArith, prevLine = '') {
   }
   if (prevLine && /^(?:\s|\()*$/.test(before)) {
     const pTrim = prevLine.trimEnd();
-    if (pTrim.endsWith('(') && FORMATTER_CALL_RE.test(pTrim.slice(Math.max(0, pTrim.length - 80)))) return true;
+    if (pTrim.endsWith('(') && !isNumericCoercionWrap(pTrim) && FORMATTER_CALL_RE.test(pTrim.slice(Math.max(0, pTrim.length - 80)))) return true;
   }
   return false;
 }
