@@ -92,17 +92,21 @@ function parseStatement(c) {
 function parseCompound(c, kw, lo) {
   const start = c.i;
   c.i += 1;
+  const hdrStart = c.i;
   if (isOp(c.peek(), '(')) c.parens();
+  const hdrToks = c.toks.slice(hdrStart, c.i);
   const body = [];
-  if (!c.done()) body.push(parseStatement(c));
+  const bodyHdrToks = [];
+  if (!c.done()) { bodyHdrToks.push([]); body.push(parseStatement(c)); }
   while (kw === 'try' && (isId(c.peek(), 'catch') || isId(c.peek(), 'finally'))) {
     c.i += 1;
-    if (isOp(c.peek(), '(')) c.parens();
+    bodyHdrToks.push(isOp(c.peek(), '(') ? c.parens() : []);
     body.push(parseStatement(c));
   }
   if (kw === 'do' && isId(c.peek(), 'while')) { c.i += 1; c.parens(); c.until(';'); }
   const toks = c.toks.slice(start, c.i);
-  return { kind: kw, lo, hi: (c.toks[c.i - 1] || { line: lo }).line, toks, body, hdrHi: lo };
+  const hdrHi = hdrToks.length ? hdrToks[hdrToks.length - 1].line : lo - 1;
+  return { kind: kw, lo, hi: (c.toks[c.i - 1] || { line: lo }).line, toks, hdrToks, body, bodyHdrToks, hdrHi };
 }
 
 function parseSwitchBody(c) {
@@ -195,6 +199,63 @@ function applyOpaque(node, S) {
 
 const contains = (n, t) => n.lo <= t && t <= n.hi;
 
+function hasSideEffectOp(toks) {
+  for (let i = 0; i < toks.length; i += 1) {
+    const t = toks[i];
+    if (t.t !== 'op') continue;
+    if (t.v === '=' || COMPOUND_OPS.has(t.v) || (t.v.endsWith('=') && t.v !== '==' && t.v !== '!=' && t.v !== '<=' && t.v !== '>=')) {
+      return true;
+    }
+    const next = toks[i + 1];
+    if (next && next.t === 'op' && ((t.v === '+' && next.v === '+') || (t.v === '-' && next.v === '-'))) return true;
+  }
+  return false;
+}
+
+/**
+ * Evaluate a Java 14+ arrow switch expression (`switch (x) { case 0 -> "a"; default -> "b"; }`)
+ * when every branch yields a compile-time scalar constant and no trailing tokens follow `}`.
+ * Side effects in the switch subject (e.g. `switch (tbl = userInput)`) are invalidated in `S`
+ * before evaluating branches so outer constants are never falsely preserved.
+ */
+function evalArrowSwitchExpr(toks, S) {
+  if (!isId(toks[0], 'switch') || !isOp(toks[1], '(')) return null;
+  const c = new Cursor(toks);
+  c.i = 1;
+  const subjectToks = c.parens();
+  if (!isOp(c.peek(), '{')) return null;
+  const subjectAst = hasSideEffectOp(subjectToks) ? null : parseTokens(subjectToks, 'java');
+  if (subjectAst) F.evalNode(subjectAst, S);
+  else applyOpaque({ toks: subjectToks }, S);
+  c.i += 1;
+  const values = [];
+  let hasDefault = false;
+  const wasPure = S.pure;
+  S.pure = true;
+  try {
+    while (!c.done() && !isOp(c.peek(), '}')) {
+      const kw = c.peek();
+      if (!isId(kw, 'case') && !isId(kw, 'default')) return null;
+      if (isId(kw, 'default')) hasDefault = true;
+      c.i += 1;
+      const lbl = c.until('->');
+      if (!isId(kw, 'default') && lbl.length === 0) return null;
+      if (hasSideEffectOp(lbl)) applyOpaque({ toks: lbl }, S);
+      if (isOp(c.peek(), '{')) return null;
+      const exprToks = c.until(';');
+      if (exprToks.length === 0 || hasSideEffectOp(exprToks)) return null;
+      const ast = parseTokens(exprToks, 'java');
+      const v = ast ? F.scalar(F.evalNode(ast, S)) : null;
+      if (!v || v.k !== 'c') return null;
+      values.push(...v.v);
+    }
+  } finally {
+    S.pure = wasPure;
+  }
+  if (!isOp(c.peek(), '}') || c.i !== toks.length - 1 || !hasDefault || values.length === 0) return null;
+  return F.cset(values);
+}
+
 function simple(node, S) {
   const toks = node.toks;
   let depth = 0;
@@ -213,9 +274,15 @@ function simple(node, S) {
   const lhs = toks.filter((x, i) => i < eq && !isId(x, 'final'));
   const name = lhs.length && isId(lhs[lhs.length - 1]) && lhs.every((x) => isId(x) || isOp(x, '.') || isOp(x, '<') || isOp(x, '>') || isOp(x, ',') || isOp(x, '[') || isOp(x, ']')) ? lhs[lhs.length - 1].v : null;
   const decl = name && (lhs.length === 1 || isId(lhs[lhs.length - 2]) || isOp(lhs[lhs.length - 2], '>') || isOp(lhs[lhs.length - 2], ']'));
-  const rhs = parseTokens(toks.slice(eq + 1), 'java');
-  if (!name || !decl || !rhs || (lhs.length > 1 && lhs.some((x) => isOp(x, '[')))) { applyOpaque(node, S); return; }
+  const rhsToks = toks.slice(eq + 1);
   const op = toks[eq].v;
+  if (name && decl && op === '=' && !(lhs.length > 1 && lhs.some((x) => isOp(x, '['))) && isId(rhsToks[0], 'switch')) {
+    const swVal = evalArrowSwitchExpr(rhsToks, S);
+    if (swVal) S.vars.set(name, swVal); else applyOpaque(node, S);
+    return;
+  }
+  const rhs = parseTokens(rhsToks, 'java');
+  if (!name || !decl || !rhs || (lhs.length > 1 && lhs.some((x) => isOp(x, '[')))) { applyOpaque(node, S); return; }
   let value;
   if (op === '=') value = F.evalNode(rhs, S);
   else value = F.scalar(F.evalNode({ t: 'bin', op: op[0], l: { t: 'name', n: name }, r: rhs }, S));
@@ -253,7 +320,8 @@ function matchGroups(groups, S, subject) {
 
 function runSwitch(node, S, target) {
   if (!node.groups) { applyOpaque(node, S); return { state: S, reached: false, dead: false }; }
-  const subject = parseTokens(node.subject, 'java');
+  const subject = hasSideEffectOp(node.subject) ? null : parseTokens(node.subject, 'java');
+  if (!subject) applyOpaque({ toks: node.subject }, S);
   const entries = matchGroups(node.groups, S, subject) || new Set([...node.groups.keys(), -1]);
   const live = [];
   for (const e of entries) {
@@ -293,12 +361,25 @@ function enter(n, S, target) {
     for (const branch of [n.then, n.other]) if (branch && contains(branch, target)) return runBlock([branch], F.cloneState(S), target);
   }
   if (n.kind === 'switch' && n.groups) {
+    const sub = F.cloneState(S);
+    const subject = hasSideEffectOp(n.subject) ? null : parseTokens(n.subject, 'java');
+    if (subject) F.evalNode(subject, sub);
+    else applyOpaque({ toks: n.subject }, sub);
     const g = n.groups.find((x) => x.stmts.some((s) => contains(s, target)));
-    if (g) return runBlock(g.stmts, F.cloneState(S), target);
+    if (g) return runBlock(g.stmts, sub, target);
   }
   const sub = F.cloneState(S);
-  if (n.kind === 'try' || n.kind === 'synchronized') applyOpaque({ ...n, body: [] }, sub); else applyOpaque(n, sub);
-  const inner = (n.body || []).find((b) => contains(b, target));
+  const body = n.body || [];
+  let innerIdx = -1;
+  for (let i = body.length - 1; i >= 0; i -= 1) if (contains(body[i], target)) { innerIdx = i; break; }
+  const inner = innerIdx >= 0 ? body[innerIdx] : null;
+  if (n.kind === 'try' || n.kind === 'synchronized') {
+    applyOpaque({ toks: n.hdrToks || [] }, sub);
+    for (let i = 0; i < innerIdx; i += 1) applyOpaque(body[i], sub);
+    for (let i = 0; i <= innerIdx; i += 1) applyOpaque({ toks: (n.bodyHdrToks && n.bodyHdrToks[i]) || [] }, sub);
+  } else {
+    applyOpaque(n, sub);
+  }
   return inner ? runBlock([inner], sub, target) : { state: sub, reached: false, dead: false };
 }
 
@@ -334,4 +415,4 @@ function statementRhs(rawLines, maskedLines, line) {
   return eq < 0 ? null : parseTokens(found.toks.slice(eq + 1), 'java');
 }
 
-module.exports = { stateBefore, statementRhs };
+module.exports = { stateBefore, statementRhs, withoutComments };
