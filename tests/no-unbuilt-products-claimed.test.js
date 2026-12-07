@@ -129,6 +129,26 @@ const ALLOWLIST = {
   'website/app/lib/mcp-remote-modules.json': [
     { includes: '(dormant — not run by any scan; reserved for a future penetration-testing product)', reason: 'generated from the five dormant src/modules/live-*.js probes; says they are NOT run and NOT sold' },
   ],
+  'website/app/data/security-questionnaire.json': [
+    {
+      includes: '"status": "not_available", "answer": "Not available. GateTest does not hold a SOC 2 Type I or SOC 2 Type II report and does not offer SOC 2 control mapping today."',
+      reason: 'security questionnaire row soc2-type-2: marked not_available and states GateTest does NOT hold a SOC 2 report or offer SOC 2 mapping',
+    },
+    {
+      includes: '"status": "not_available", "answer": "Not available. GateTest does not have an independent penetration-test report and does not include penetration testing in any plan."',
+      reason: 'security questionnaire row pentest-report: marked not_available and states GateTest does NOT have a pen-test report or include penetration testing in any plan',
+    },
+  ],
+  'website/app/lib/security-questionnaire.js': [
+    {
+      includes: "'soc2-type-2', 'iso-27001', 'saml-sso', 'customer-managed-kms', 'hipaa-baa',",
+      reason: 'REQUIRED_UNBUILT_IDS: row id enforced to remain status not_available in security-questionnaire.json, not a product claim',
+    },
+    {
+      includes: 'unnegated certification/attestation claim (SOC 2, ISO 27001, HIPAA BAA, or penetration-test) in answer',
+      reason: 'honesty validator error message rejecting any unnegated SOC 2 or penetration-test claim in questionnaire answers',
+    },
+  ],
 };
 
 function isCommentLine(file, line) {

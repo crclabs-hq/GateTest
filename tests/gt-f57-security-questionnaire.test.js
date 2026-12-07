@@ -86,7 +86,7 @@ describe('GT-F.57 control pairs — validator rejects dishonest or broken rows',
     schemaVersion: 1,
     lastVerified: '2026-12-07',
     policy: 'Test policy',
-    categories: [{ id: 'cat-1', title: 'Category 1', summary: 'Summary' }],
+    categories: [{ id: 'cat-1', title: 'Category 1', description: 'Category description' }],
     rows: [
       {
         id: 'synthetic-row',

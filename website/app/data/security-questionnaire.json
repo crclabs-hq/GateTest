@@ -3,12 +3,12 @@
   "lastVerified": "2026-12-07",
   "policy": "Every row answered Available or Partial cites verified code paths in this repository. Unbuilt controls and unheld certifications are marked Not available.",
   "categories": [
-    {"id": "data-handling", "title": "Data Handling & Zero-Egress CLI", "summary": "How local CLI runs and hosted scans handle repository files, telemetry, and optional AI features."},
-    {"id": "isolation-retention", "title": "Hosted Scan Isolation & Retention", "summary": "Execution boundaries for hosted scans, network egress guards, and data retention posture."},
-    {"id": "auth-access", "title": "Authentication & Access Control", "summary": "Session security, operator controls, least-privilege git integrations, and enterprise identity status."},
-    {"id": "encryption-secrets", "title": "Encryption & Secrets Handling", "summary": "Transport security, browser headers, envelope encryption, webhook integrity, and key management."},
-    {"id": "precision-honesty", "title": "Precision Governance & Three-State Honesty", "summary": "How GateTest prevents silent passes, governs blocking rules, and signs verification reports."},
-    {"id": "compliance-certifications", "title": "Compliance & Certifications", "summary": "Published legal agreements, framework mappings, disclosure policy, and unheld third-party attestations."}
+    {"id": "data-handling", "title": "Data Handling & Zero-Egress CLI", "description": "How local CLI runs and hosted scans handle repository files, telemetry, and optional AI features."},
+    {"id": "isolation-retention", "title": "Hosted Scan Isolation & Retention", "description": "Execution boundaries for hosted scans, network egress guards, and data retention posture."},
+    {"id": "auth-access", "title": "Authentication & Access Control", "description": "Session security, operator controls, least-privilege git integrations, and enterprise identity status."},
+    {"id": "encryption-secrets", "title": "Encryption & Secrets Handling", "description": "Transport security, browser headers, envelope encryption, webhook integrity, and key management."},
+    {"id": "precision-honesty", "title": "Precision Governance & Three-State Honesty", "description": "How GateTest prevents silent passes, governs blocking rules, and signs verification reports."},
+    {"id": "compliance-certifications", "title": "Compliance & Certifications", "description": "Published legal agreements, framework mappings, disclosure policy, and unheld third-party attestations."}
   ],
   "rows": [
     {"id": "cli-zero-egress-local-scan", "category": "data-handling", "question": "Does the CLI scan source code locally without uploading repository files?", "status": "available", "answer": "Deterministic CLI analysis runs locally on your machine or CI runner with no source code upload. Optional anonymous telemetry records only module names and counts, and is disabled with GATETEST_NO_TELEMETRY=1 or \"telemetry\": false.", "codeEvidence": ["src/core/scan-telemetry.js", "src/core/telemetry-uploader.js", "src/core/install-id.js"]},

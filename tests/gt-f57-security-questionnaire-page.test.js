@@ -75,9 +75,9 @@ function buildSampleTableData() {
     lastVerified: '2026-04-01',
     policy: 'Every claim links directly to verified source files.',
     categories: [
-      { id: 'access-control', title: 'Access Control', summary: 'Authentication, tenant isolation, and role checks.' },
-      { id: 'compliance', title: 'Compliance', summary: 'Third-party certifications and audit readiness.' },
-      { id: 'empty-section', title: 'Unused Section', summary: 'Should not be rendered when no rows reference this category.' },
+      { id: 'access-control', title: 'Access Control', description: 'Authentication, tenant isolation, and role checks.' },
+      { id: 'compliance', title: 'Compliance', description: 'Third-party certifications and audit readiness.' },
+      { id: 'empty-section', title: 'Unused Section', description: 'Should not be rendered when no rows reference this category.' },
     ],
     rows: [
       {
@@ -164,7 +164,7 @@ describe('QuestionnaireTable SSR rendering', () => {
   it('handles empty rows, orphan categories, and HTML-escapes special characters', () => {
     const emptyHtml = renderTable({
       schemaVersion: 1, lastVerified: '2026-04-01', policy: 'Empty state check.',
-      categories: [{ id: 'net', title: 'Network', summary: 'Network controls.' }],
+      categories: [{ id: 'net', title: 'Network', description: 'Network controls.' }],
       rows: [],
     });
     assert.deepEqual(
@@ -176,7 +176,7 @@ describe('QuestionnaireTable SSR rendering', () => {
 
     const orphanHtml = renderTable({
       schemaVersion: 1, lastVerified: '2026-04-01', policy: 'Orphan category check.',
-      categories: [{ id: 'crypto', title: 'Encryption', summary: 'Data protection.' }],
+      categories: [{ id: 'crypto', title: 'Encryption', description: 'Data protection.' }],
       rows: [
         { id: 'CR-01', category: 'crypto', question: 'Is TLS enforced?', status: 'available', answer: 'TLS 1.3.', codeEvidence: ['infra/tls.conf'] },
         { id: 'ORPHAN-01', category: 'unlisted', question: 'Unmapped control', status: 'available', answer: 'Orphan.', codeEvidence: [] },
@@ -191,7 +191,7 @@ describe('QuestionnaireTable SSR rendering', () => {
 
     const xssHtml = renderTable({
       schemaVersion: 1, lastVerified: '2026-04-01', policy: 'XSS escaping check.',
-      categories: [{ id: 'appsec', title: 'AppSec & Escaping', summary: 'Handles <unsafe> input.' }],
+      categories: [{ id: 'appsec', title: 'AppSec & Escaping', description: 'Handles <unsafe> input.' }],
       rows: [{
         id: 'AS-01', category: 'appsec', question: 'Are <script> tags escaped?', status: 'available',
         answer: 'Outputs "escaped" & safe HTML.', codeEvidence: ['src/render/<safe>&clean.ts'],

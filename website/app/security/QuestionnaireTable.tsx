@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 export type QuestionnaireStatus = "available" | "partial" | "not_available";
-export type QuestionnaireCategory = { id: string; title: string; summary: string };
+export type QuestionnaireCategory = { id: string; title: string; description: string };
 export type QuestionnaireRow = {
   id: string;
   category: string;
@@ -82,7 +82,7 @@ export function QuestionnaireTable({ data }: { data: SecurityQuestionnaireData }
         return (
           <div key={cat.id} id={`q-${cat.id}`} className="pp-plate pp-plate-pad" style={{ marginTop: 24 }}>
             <h3>{cat.title}</h3>
-            <p className="pp-body" style={{ margin: "8px 0 18px" }}>{cat.summary}</p>
+            <p className="pp-body" style={{ margin: "8px 0 18px" }}>{cat.description}</p>
             <div className="pp-tablewrap">
               <table className="pp-table">
                 <caption>{cat.title}: {rows.length} {rows.length === 1 ? "row" : "rows"} shown</caption>
